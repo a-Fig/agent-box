@@ -679,7 +679,7 @@ func (w *world) span(start time.Time, step time.Duration, n int, upto time.Time,
 	}
 	for i, ws := range waits {
 		if len(ws) > 0 {
-			h.Buckets[i].Queued.Started, h.Buckets[i].Queued.MedianWaitSeconds = len(ws), median(ws)
+			h.Buckets[i].Queued.Started, h.Buckets[i].Queued.MedianWaitSeconds, h.Buckets[i].Queued.P90WaitSeconds = len(ws), median(ws), p90(ws)
 		}
 	}
 	for _, s := range w.segments {
@@ -718,6 +718,13 @@ func median(ds []float64) float64 {
 		return math.Round(ds[n/2])
 	}
 	return math.Round((ds[n/2-1] + ds[n/2]) / 2)
+}
+
+// p90 is the 90th percentile of ds by nearest rank, in whole seconds: the
+// smallest value at least 90% of ds are at or under.
+func p90(ds []float64) float64 {
+	slices.Sort(ds)
+	return math.Round(ds[int(math.Ceil(0.9*float64(len(ds))))-1])
 }
 
 // repoShort is a repo's last path element, as the page names it.

@@ -356,7 +356,7 @@ mode full; now                                                        # 202, the
 curl -s "$U/api/history?range=day" | python -c "import json,sys; b=json.load(sys.stdin)['buckets'][-1]; print(sum(b['jobs']['byResult'].values()), b['queued'])"
 ```
 
-The last line prints this hour's job count and `{'jobs', 'started', 'medianWaitSeconds'}`. Both
+The last line prints this hour's job count and `{'jobs', 'started', 'medianWaitSeconds', 'p90WaitSeconds'}`. Both
 grow after the next two checks. The page shows the same numbers under History.
 
 ### Pushed result
