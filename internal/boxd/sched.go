@@ -769,7 +769,8 @@ func (w *Watcher) startJob(ctx context.Context, it *queued, reuse bool, sz mode.
 // (#53). A throwaway gets jobrun.EndedKeep, as box gives it, so a launch
 // short of room can take it (spareThrowaways, box's keptThrowaways): its exit
 // and tail are in boxd's history, which box job reads once the box is gone
-// (#90). A repo box gets idleTTL.
+// (#90). A repo box gets idleTTL. A box whose expiry is still setup's
+// protected one gets the reaper's check instead (reapNow).
 // With w.mu held.
 //
 // Each try of the write (SetConfigIf) reads the box, then checks, as
@@ -818,7 +819,39 @@ func (w *Watcher) reapEnded(j *dash.Job) {
 		if err != nil {
 			w.logf("boxd: after %s's job: %v", box, err)
 		}
+		if err := w.reapNow(ctx, job); err != nil {
+			w.logf("reaper: defer %s: %v", box, err)
+		}
 	}()
+}
+
+// reapNow runs the reaper timer's check (reapInstance) on the box a job ended
+// on, when its expiry is still setup's protected one (#266). Neither box's
+// markIdle nor reapEnded's own write changes that expiry, so without this the
+// box keeps it until the timer's next pass, up to a minute later, and box can't
+// reuse it or count it as room meanwhile (#346). It takes the same evidence and
+// conditional write as the timer, which stays the fallback; whichever writes
+// second finds the expiry changed and leaves it.
+func (w *Watcher) reapNow(ctx context.Context, job dash.Job) error {
+	ins, err := w.Incus.Instances(ctx)
+	if err != nil {
+		return err
+	}
+	for _, in := range ins {
+		if in.Name != job.Box || !ranOnInstance(job, in) || !mode.ProtectedDeadline(in.Config[jobrun.ExpiresKey]) {
+			continue
+		}
+		w.mu.Lock()
+		busy := w.boxBusy(job.Box, job.Box+"."+job.ID)
+		w.mu.Unlock()
+		if busy {
+			return nil
+		}
+		ctx, cancel := context.WithTimeout(ctx, jobrun.EvictTTL/2)
+		defer cancel()
+		return w.reapInstance(ctx, in, false)
+	}
+	return nil
 }
 
 // sweepEnded catches, once for each box, on the first poll that scans it
