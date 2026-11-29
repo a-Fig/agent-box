@@ -195,13 +195,13 @@ func TestMemSwapMaxIsFromOneReading(t *testing.T) {
 	u.w.Poll(ctx)
 	u.step(3*time.Second, 50, 3<<30)
 	u.w.Poll(ctx)
-	u.cur.swap = 5 << 29
+	u.cur.swap = 3 << 30
 	u.step(3*time.Second, 50, 1<<29)
 	if !u.w.EndJob(ctx, dash.JobEndedBody{Box: "widget", ID: "20261124-175900-ab12", EndedAt: u.c.now()}) {
 		t.Fatal("the end wasn't taken")
 	}
 	got := u.w.Hist.Finished(Filter{Limit: 1}).Jobs[0].Usage
-	if got == nil || got.MemMax != 3<<30 || got.SwapMax == nil || *got.SwapMax != 5<<29 || got.MemSwapMax == nil || *got.MemSwapMax != 3<<30 {
+	if got == nil || got.MemMax != 3<<30 || got.SwapMax == nil || *got.SwapMax != 3<<30 || got.MemSwapMax == nil || *got.MemSwapMax != 7<<29 {
 		t.Fatalf("usage: %+v", got)
 	}
 }

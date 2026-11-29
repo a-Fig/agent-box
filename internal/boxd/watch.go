@@ -111,11 +111,14 @@ func (w *Watcher) Run(ctx context.Context, coolIdle, keepWarm bool) {
 	defer t.Stop()
 	prune := time.NewTicker(time.Hour)
 	defer prune.Stop()
-	if err := w.Hist.Prune(); err != nil {
-		w.logf("boxd: %v", err)
-	}
 	for {
 		w.Poll(ctx)
+		// Once the first poll has read how long to keep the history, and when that changes.
+		if w.Hist.takePruneDue() {
+			if err := w.Hist.Prune(); err != nil {
+				w.logf("boxd: %v", err)
+			}
+		}
 		if coolIdle {
 			w.coolIdleThrowaways(ctx, keepWarm)
 		} else {
@@ -160,6 +163,7 @@ func (w *Watcher) Poll(ctx context.Context) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.polled = true
+	w.Hist.SetDays(historyDays(proj.Config)) // before the jobs: applyJobs asks which are too old
 	boxes := map[string]dash.Box{}
 	present := map[string]Instance{}
 	for _, in := range ins {
@@ -367,6 +371,9 @@ func (w *Watcher) applyJobs(now time.Time, ins []Instance, scans map[string][]sc
 			if !ok {
 				if old, done := w.Hist.Job(key); done && old.State != dash.JobRunning && old.State != dash.JobPaused {
 					continue // recorded as ended already
+				}
+				if s.State != "running" && w.Hist.Expired(started) {
+					continue // pruned, though its box still has its files
 				}
 				j = w.newJob(key, id, box, started, in, s.Meta)
 				w.live[key] = j
@@ -678,6 +685,7 @@ func (w *Watcher) applyMachine(now time.Time, ins []Instance, proj Project, boxe
 	case dash.EnforcerTray, dash.EnforcerHeadless:
 		m.Enforcer = e
 	}
+	m.HistoryDays = historyDays(cfg)
 	m.Caps, m.Allocated, m.Room = allot(cfg, proj, ins)
 	if w.WSLMemory != nil {
 		m.WSLMemory = w.WSLMemory()

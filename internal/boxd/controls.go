@@ -29,6 +29,7 @@ func (s *Server) controlRoutes(mux *http.ServeMux) {
 	mux.Handle("POST /api/mode", control(http.HandlerFunc(s.mode)))
 	mux.Handle("POST /api/machine/name", control(http.HandlerFunc(s.rename)))
 	mux.Handle("POST /api/machine/updates", control(http.HandlerFunc(s.setUpdates)))
+	mux.Handle("POST /api/machine/history", control(http.HandlerFunc(s.setHistoryDays)))
 	mux.Handle("POST /api/machine/updates/back", control(http.HandlerFunc(s.backToStable)))
 	mux.Handle("POST /api/jobs/{key}/cancel", control(http.HandlerFunc(s.cancelJob)))
 	mux.Handle("POST /api/boxes/{name}/delete", control(http.HandlerFunc(s.deleteBox)))
