@@ -104,6 +104,9 @@ until a stable release passes it. **Go back to stable** on the dashboard does go
   follow nightly, and stayed there until a newer stable release;
 - a rollback pin (`boxtray-update.json`) doesn't stop it, back or forward, as boxd has no pin, and
   a hold is never lowered (a second press, or a stale page, gets 409);
+- so the tray rolled back by hand onto a nightly at or below the hold doesn't stay there: at
+  its next check it leaves, forward on nightly and to stable on stable. To stay on such a
+  nightly, set updates Off first;
 - builds from before #329 know no hold (`Version.channels` is false), so they aren't offered it;
 - the nightly channel takes no nightly that isn't newer than the hold, so the same nightly doesn't
   come straight back. Murmur hit that loop (its #1197): releases from before its hold didn't know
