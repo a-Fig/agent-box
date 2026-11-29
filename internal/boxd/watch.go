@@ -62,6 +62,9 @@ type Watcher struct {
 	lastProj     Project
 	listed       bool // lastIns is from a poll that listed the boxes
 	cpu          map[string]cpuMark
+	useMarks     map[string]useMark // box -> its last reading (usage.go)
+	boxAggs      map[string]*boxAgg // box UID -> its use since its last line
+	jobAggs      map[string]*useAgg // live job key -> its use
 	lastMode     *modeRec
 	sampled      time.Time
 	subs         map[chan dash.Event]struct{}
@@ -80,6 +83,7 @@ func (w *Watcher) init() {
 	}
 	w.boxes, w.known, w.live = map[string]dash.Box{}, map[string]boxRec{}, map[string]*dash.Job{}
 	w.repoOf, w.cpu, w.subs = map[string]string{}, map[string]cpuMark{}, map[chan dash.Event]struct{}{}
+	w.useMarks, w.boxAggs, w.jobAggs = map[string]useMark{}, map[string]*boxAgg{}, map[string]*useAgg{}
 	w.died, w.qview = map[string]time.Time{}, map[string]dash.Job{}
 	w.noRoom, w.started = map[string]time.Time{}, map[string]dash.Job{}
 	w.promoting = map[string]bool{}
@@ -150,7 +154,7 @@ func (w *Watcher) Poll(ctx context.Context) {
 		}
 		return
 	}
-	scans := w.scanAll(ctx, ins)
+	scans, use := w.scanAll(ctx, ins)
 
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -159,6 +163,9 @@ func (w *Watcher) Poll(ctx context.Context) {
 	present := map[string]Instance{}
 	for _, in := range ins {
 		present[in.Name] = in
+	}
+	for _, in := range ins {
+		w.track(now, in, use[in.Name])
 	}
 	// Jobs first, so a box's repo is known before the box is built.
 	w.applyJobs(now, ins, scans, "")
@@ -180,11 +187,12 @@ func (w *Watcher) Poll(ctx context.Context) {
 }
 
 // scanAll scans the running boxes' job files, in parallel. A box missing from
-// the result couldn't be scanned.
-func (w *Watcher) scanAll(ctx context.Context, ins []Instance) map[string][]scanned {
+// the result couldn't be scanned. It also returns each scanned box's counters,
+// where it could read them.
+func (w *Watcher) scanAll(ctx context.Context, ins []Instance) (map[string][]scanned, map[string]*counters) {
 	var mu sync.Mutex
 	var wg sync.WaitGroup
-	out := map[string][]scanned{}
+	out, use := map[string][]scanned{}, map[string]*counters{}
 	for _, in := range ins {
 		if in.Status != "Running" {
 			continue
@@ -202,6 +210,9 @@ func (w *Watcher) scanAll(ctx context.Context, ins []Instance) map[string][]scan
 			}
 			mu.Lock()
 			out[name] = parseScan(b, skip)
+			if c, ok := parseCounters(b); ok {
+				use[name] = &c
+			}
 			mu.Unlock()
 		}(in.Name)
 	}
@@ -211,12 +222,12 @@ func (w *Watcher) scanAll(ctx context.Context, ins []Instance) map[string][]scan
 	// such a box counts as not scanned this time. A successful list that confirms a box is gone
 	// keeps its last scan. If the list fails, none of the scans can be verified.
 	if len(out) == 0 {
-		return out
+		return out, use
 	}
 	now, err := w.Incus.Instances(ctx)
 	if err != nil {
 		w.logf("boxd: verifying scans: %v", err)
-		return nil
+		return nil, nil
 	}
 	uid := map[string]string{}
 	for _, in := range now {
@@ -225,9 +236,10 @@ func (w *Watcher) scanAll(ctx context.Context, ins []Instance) map[string][]scan
 	for _, in := range ins {
 		if u, ok := uid[in.Name]; ok && u != boxUID(in) {
 			delete(out, in.Name)
+			delete(use, in.Name)
 		}
 	}
-	return out
+	return out, use
 }
 
 // holds says whether a box created at created can be the box a job started at
@@ -263,6 +275,7 @@ func ranOn(j dash.Job, b dash.Box) bool {
 // live yet (it ran between two polls, or a poll's scan is still in flight)
 // boxd scans that box now and then applies the report.
 func (w *Watcher) EndJob(ctx context.Context, b dash.JobEndedBody) bool {
+	w.lastReading(ctx, b)
 	if w.endJob(b) {
 		return true
 	}
@@ -274,7 +287,7 @@ func (w *Watcher) EndJob(ctx context.Context, b dash.JobEndedBody) bool {
 		if in.Name != b.Box || in.Status != "Running" {
 			continue
 		}
-		scans := w.scanAll(ctx, []Instance{in})
+		scans, _ := w.scanAll(ctx, []Instance{in})
 		w.mu.Lock()
 		w.applyJobs(w.Now().UTC(), []Instance{in}, scans, in.Name)
 		w.mu.Unlock()
@@ -448,6 +461,8 @@ func (w *Watcher) promotePoolJob(box, job string) {
 func (w *Watcher) settle(key string, j *dash.Job, before dash.Job) {
 	ended := j.State == dash.JobDone || j.State == dash.JobLost
 	if ended {
+		j.Usage = w.jobAggs[key].result()
+		delete(w.jobAggs, key)
 		r := record{Type: recJobEnd, Job: j}
 		if j.EndedAt != nil {
 			r.At = *j.EndedAt
@@ -579,6 +594,7 @@ func (w *Watcher) applyBoxes(now time.Time, ins []Instance, boxes map[string]das
 		if _, ok := boxes[name]; !ok {
 			w.emit(dash.Event{Name: dash.EventBoxGone, Data: dash.BoxGone{Name: name, Machine: w.MachineID}})
 			delete(w.cpu, name)
+			delete(w.useMarks, name)
 			delete(w.repoOf, name)
 		}
 	}
@@ -734,7 +750,8 @@ func (w *Watcher) sample(now time.Time, ins []Instance, boxes map[string]dash.Bo
 	for _, in := range ins {
 		s.MemUsed += boxes[in.Name].MemUsed
 	}
-	if err := w.Hist.Samples([]sample{s}); err != nil {
+	s.Queued = len(w.queuedJobs())
+	if err := w.Hist.Samples(append([]sample{s}, w.useSamples(now)...)); err != nil {
 		w.logf("boxd: history: %v", err)
 	}
 }

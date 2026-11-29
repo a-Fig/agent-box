@@ -75,17 +75,19 @@ type controlRec struct {
 	By     string `json:"by"`
 }
 
-// sample is one line of a samples file, each minute, for the machine. Files
-// written before 2026-11-25 also hold a line per box ("kind":"box"), which
-// nothing reads.
+// sample is one line of a samples file: each minute, one for the machine and
+// one per box with what it used (kind "use", in Use). Files written before
+// 2026-11-25 also hold a line per box of kind "box", which nothing reads.
 type sample struct {
 	V        int       `json:"v"`
 	At       time.Time `json:"at"`
-	Kind     string    `json:"kind"` // machine
-	MemUsed  int64     `json:"memUsed"`
+	Kind     string    `json:"kind"` // machine or use
+	MemUsed  int64     `json:"memUsed,omitempty"`
 	MemCap   int64     `json:"memCap,omitempty"`
 	MemAlloc int64     `json:"memAlloc,omitempty"` // what boxes hold of the cap
 	WSL      int64     `json:"wslMemory,omitempty"`
+	Queued   int       `json:"queued,omitempty"` // jobs waiting in the queue
+	Use      *boxUse   `json:"use,omitempty"`
 }
 
 type boxSpan struct {

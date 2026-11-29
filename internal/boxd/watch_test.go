@@ -44,6 +44,7 @@ type fakeIncus struct {
 	runChecks  int                 // running-jobs scripts run
 	afterRun   func(box string)    // runs after each running-jobs script, under f.mu
 	onScan     func(box string)    // runs, under the lock, as a scan of box starts
+	counters   string              // the counters line each scan starts with
 }
 
 func (f *fakeIncus) InstanceBusy(ctx context.Context, name string) (bool, error) {
@@ -177,6 +178,7 @@ func (f *fakeIncus) Exec(_ context.Context, box, script string, args ...string) 
 			f.onScan(box)
 		}
 		var b strings.Builder
+		b.WriteString(f.counters)
 		for _, j := range f.jobs[box] {
 			meta, tail := "-", "-"
 			if !skip[j.name] {

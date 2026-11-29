@@ -260,9 +260,20 @@ otherwise), masks the tail as it masks every tail, records the end, and answers 
   - box created and box deleted;
   - mode changes and controls (with the device; a mode request is a control);
   - refusals.
-- **`samples-YYYY-MM-DD.jsonl`**, kept 14 days: a line for the machine each minute (memory used,
-  the cap, what boxes hold of it, WSL's memory). Files from before 2026-11-25 also have a line per
-  box, which nothing reads.
+- **`samples-YYYY-MM-DD.jsonl`**, kept 14 days. Each minute they get:
+  - a line for the machine: memory used, the cap, what boxes hold of it, WSL's memory, and how many
+    jobs are queued;
+  - a line per box (kind `use`, #337): its size, what it used (`dash.Usage`), and how many seconds
+    it spent working, running a job under 5% CPU, on with no job, frozen, or stopped.
+
+  Files from before 2026-11-25 also have a line per box of kind `box`, which nothing reads.
+
+A finished job's event also has its `dash.Usage` (#177). `internal/boxd/usage.go` adds both up from
+the polls, and as `box` reports a job's end, boxd takes one more reading. Memory leaves out the file
+cache but keeps tmpfs, which can't be reclaimed. Incus's own memory figure includes the cache, as
+does the live page's. Time waiting for a core comes from `cpu.pressure`: `cpu.stat` shows no
+throttling, since `limits.cpu` pins a box to cores and sets no quota. Two readings more than a
+minute apart, or across a change of state, aren't counted.
 
 How the files are written and read:
 - Every line has `"v": 1`. A reader skips a truncated last line, so a crash mid-write loses one
