@@ -97,7 +97,12 @@ func (c *Client) doJSON(ctx context.Context, method, path string, auth bool, req
 	if httpClient == nil {
 		httpClient = defaultHTTPClient
 	}
-	resp, err := httpClient.Do(req)
+	// Never follow a redirect: Go keeps Authorization on a same-host redirect even from https to
+	// http, which would send the token in cleartext. A 3xx comes back as an error below, as the
+	// cloud runner's client does (cmd/box/cloudhost.go).
+	noRedirect := *httpClient
+	noRedirect.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	resp, err := noRedirect.Do(req)
 	if err != nil {
 		return fmt.Errorf("controller: %s %s: %w", method, path, err)
 	}
@@ -113,7 +118,12 @@ func (c *Client) doJSON(ctx context.Context, method, path string, auth bool, req
 		if json.Unmarshal(respBytes, &er) == nil && (er.Error != "" || er.Message != "") {
 			return &APIError{Status: resp.StatusCode, Code: er.Error, Message: er.Message}
 		}
-		return &APIError{Status: resp.StatusCode, Message: strings.TrimSpace(string(respBytes))}
+		// A body that isn't the error envelope (a proxy's HTML page) is cut, since boxd logs it.
+		msg := strings.TrimSpace(string(respBytes))
+		if len(msg) > maxErrorMessage {
+			msg = msg[:maxErrorMessage] + "…"
+		}
+		return &APIError{Status: resp.StatusCode, Message: msg}
 	}
 
 	if dst != nil {
@@ -125,3 +135,6 @@ func (c *Client) doJSON(ctx context.Context, method, path string, auth bool, req
 }
 
 var defaultHTTPClient = &http.Client{Timeout: DefaultTimeout}
+
+// maxErrorMessage bounds a non-envelope error body kept in APIError.Message.
+const maxErrorMessage = 512

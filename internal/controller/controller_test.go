@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -426,5 +427,42 @@ func TestValidHostIDAndSanitizeAndURL(t *testing.T) {
 		if got := ValidControllerURL(raw); got != want {
 			t.Errorf("ValidControllerURL(%q) = %v, want %v", raw, got, want)
 		}
+	}
+}
+
+// A redirect is never followed, so the bearer token can't follow it (to plain http, say), and
+// a body that isn't the error envelope is cut before it reaches a log.
+func TestClientRefusesRedirectAndCutsErrorBody(t *testing.T) {
+	var gotAuth atomic.Bool
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "" {
+			gotAuth.Store(true)
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer target.Close()
+	redirector := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL+r.URL.Path, http.StatusTemporaryRedirect)
+	}))
+	defer redirector.Close()
+
+	c := &Client{URL: redirector.URL, Token: "client-secret"}
+	_, err := c.Hosts(context.Background())
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) || apiErr.Status != http.StatusTemporaryRedirect {
+		t.Fatalf("Hosts through a redirect: err = %v, want an APIError with status 307", err)
+	}
+	if gotAuth.Load() {
+		t.Fatal("the redirect was followed with the token")
+	}
+
+	page := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadGateway)
+		_, _ = w.Write([]byte(strings.Repeat("<html>", 2000)))
+	}))
+	defer page.Close()
+	_, err = (&Client{URL: page.URL, Token: "client-secret"}).Hosts(context.Background())
+	if !errors.As(err, &apiErr) || len(apiErr.Message) > maxErrorMessage+len("…") {
+		t.Fatalf("Hosts against an HTML error page: err = %v, want a message cut to %d bytes", err, maxErrorMessage)
 	}
 }
