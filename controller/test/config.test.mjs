@@ -36,6 +36,27 @@ test("controller/wrangler.jsonc configures Worker + SQLite Fleet DO with no D1, 
   ]);
 });
 
+test("controller/wrangler.jsonc serves the dashboard's page from internal/dash/static, the Worker first for /api/*", () => {
+  const wrangler = JSON.parse(
+    stripJsoncComments(fs.readFileSync(path.join(CONTROLLER, "wrangler.jsonc"), "utf8"))
+  );
+  assert.deepEqual(wrangler.assets, {
+    directory: "../internal/dash/static",
+    run_worker_first: ["/api/*"],
+  });
+  const dir = path.resolve(CONTROLLER, wrangler.assets.directory);
+  assert.ok(fs.existsSync(path.join(dir, "index.html")));
+
+  // The Go that embeds the page for boxd isn't uploaded with it.
+  const ignore = fs.readFileSync(path.join(dir, ".assetsignore"), "utf8").split(/\r?\n/);
+  assert.ok(ignore.includes("*.go"), ".assetsignore must leave out *.go");
+
+  // The page gets boxd's headers on Cloudflare too (static_test.go checks they match).
+  const headers = fs.readFileSync(path.join(dir, "_headers"), "utf8");
+  assert.match(headers, /^\/\*$/m);
+  assert.match(headers, /^  Content-Security-Policy: default-src 'self';/m);
+});
+
 test("controller/package.json matches ESM and wrangler version conventions", () => {
   const pkg = JSON.parse(fs.readFileSync(path.join(CONTROLLER, "package.json"), "utf8"));
   const sitePkg = JSON.parse(fs.readFileSync(path.join(ROOT, "site", "package.json"), "utf8"));

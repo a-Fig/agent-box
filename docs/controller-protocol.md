@@ -48,6 +48,8 @@ Non-2xx JSON responses use the same error envelope as `runner-v1`:
 | `404` | `not_found` | Unknown route | — |
 | `413` | `too_large` | Request body exceeds `262144` bytes (`256 KiB`) | [`error-too-large.json`](protocol/controller-v1/error-too-large.json) |
 
+The dashboard's `/api/*` on the same Worker ([dashboard-cloud.md](dashboard-cloud.md)) is checked with Cloudflare Access instead of bearer tokens, and adds `503` `not_configured` (Access isn't set up) and `404` `not_on_controller` (a boxd path the controller doesn't answer).
+
 ## Endpoints
 
 ### `GET /v1/health`

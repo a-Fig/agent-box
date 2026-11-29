@@ -1,8 +1,11 @@
+import { findJob, mergeStates } from "./dash.js";
 import {
   HOST_ID_RE,
   MAX_BODY_BYTES,
+  isApiPath,
   jsonError,
   jsonResponse,
+  matchApiRoute,
   matchRoute,
   readLimitedBody,
   toRFC3339,
@@ -56,7 +59,59 @@ export class Fleet {
         requests INTEGER NOT NULL
       )`
     );
+    // Small settings and marks: "viewer_seen_at" is when an owner last made an /api/* request.
+    this.#sql.exec(
+      `CREATE TABLE IF NOT EXISTS meta (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+      )`
+    );
     this.#initialized = true;
+  }
+
+  #setMeta(key, value) {
+    this.#sql.exec(
+      `INSERT INTO meta (key, value) VALUES (?, ?)
+       ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+      key,
+      value
+    );
+  }
+
+  /**
+   * When an owner last made an /api/* request (RFC 3339), or null if none has. Phase B's
+   * command poll interval reads it.
+   * @returns {string | null}
+   */
+  viewerSeenAt() {
+    this.#ensureSchema();
+    const rows = this.#sql.exec("SELECT value FROM meta WHERE key = 'viewer_seen_at'").toArray();
+    return rows.length ? rows[0].value : null;
+  }
+
+  // The dashboard's /api/*, for an owner the Worker has checked with Cloudflare Access.
+  #api(request, url) {
+    if (request.headers.get("x-controller-role") !== "owner") {
+      return jsonError(403, "forbidden", "Token lacks permission for this endpoint.");
+    }
+    this.#ensureSchema();
+    const now = this.#currentDate();
+    const nowIso = toRFC3339(now);
+    this.#recordUsage(nowIso.slice(0, 10));
+    this.#setMeta("viewer_seen_at", nowIso);
+
+    const matched = matchApiRoute(request.method, url.pathname);
+    if (matched?.route === "state") {
+      const rows = this.#sql.exec("SELECT id, state, seen_at FROM hosts").toArray();
+      return jsonResponse(200, mergeStates(rows, now, STALE_MS, toRFC3339));
+    }
+    if (matched?.route === "job") {
+      const rows = this.#sql.exec("SELECT state, seen_at FROM hosts").toArray();
+      const job = findJob(rows, matched.key);
+      if (job) return jsonResponse(200, job);
+      return jsonError(404, "not_on_controller", "The controller has only the jobs hosts last reported; older ones are on the host's own dashboard.");
+    }
+    return jsonError(404, "not_on_controller", "This is on the host's own dashboard, not the controller's.");
   }
 
   #recordUsage(day) {
@@ -68,12 +123,15 @@ export class Fleet {
   }
 
   /**
-   * Handles controller-v1 requests routed to the singleton Fleet Durable Object.
+   * Handles controller-v1 and dashboard /api/* requests routed to the singleton Fleet Durable Object.
    * @param {Request} request
    * @returns {Promise<Response>}
    */
   async fetch(request) {
     const url = new URL(request.url);
+    if (isApiPath(url.pathname)) {
+      return this.#api(request, url);
+    }
     const matched = matchRoute(url.pathname);
     if (!matched) {
       return jsonError(404, "not_found", "Unknown route.");
