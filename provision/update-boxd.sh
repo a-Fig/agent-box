@@ -1,9 +1,13 @@
 #!/usr/bin/env bash
 # update-boxd.sh [TAG]: install a released boxd in the agents distro, as root.
-# agent-box-update.timer runs it hourly with no TAG: it takes GitHub's latest
-# release, which is never a prerelease, and only when that is newer than the
-# installed boxd. With a TAG it installs that release, a prerelease or an
-# older one included, as a move made by hand (docs/releasing.md).
+# agent-box-update.timer runs it hourly with no TAG: it takes the release the
+# host's update channel chooses (#329), off, stable or nightly, set on the
+# dashboard and kept in the agents project (user.agent-box.updates and
+# user.agent-box.update-hold). The installed boxd chooses it
+# (boxd -update-target); one from before that takes GitHub's latest stable
+# release when it is newer, as before. With a TAG it installs that release, a
+# prerelease or an older one included, as a move made by hand
+# (docs/releasing.md).
 #
 # It downloads the release's boxd, unit and install-boxd.sh, checks them
 # against the release's SHA256SUMS, runs the new boxd with -version and
@@ -64,6 +68,34 @@ if [ -z "$TAG" ]; then
     say "boxd is a dev build ($cur), not a release: not updating (update-boxd.sh TAG installs one)"
     exit 0
   fi
+  # Unread, the choice isn't taken for stable: Off would install, and a held nightly come back.
+  channel=$(incus project get agents user.agent-box.updates </dev/null) || fail "can't read the host's update choice"
+  hold=$(incus project get agents user.agent-box.update-hold </dev/null) || fail "can't read the host's update choice"
+  if [ "$channel" = off ]; then
+    exit 0 # off on the dashboard: quiet, as an up-to-date hour is
+  fi
+  errs=$(mktemp)
+  rc=0
+  TAG=$("$BOXD" -update-target -channel "$channel" -hold "$hold" 2>"$errs") || rc=$?
+  why=$(cat "$errs")
+  rm -f "$errs"
+  case $rc in
+    0)
+      [ -n "$TAG" ] || exit 0 # nothing newer on the channel: quiet
+      if [ -n "$hold" ] && newer "$cur" "$TAG"; then
+        say "going back to stable: $cur to $TAG, as asked on the dashboard"
+      fi
+      ;;
+    *)
+      # A boxd from before -update-target fails on the flag: the latest stable release, below.
+      case $why in
+        *"flag provided but not defined"*) TAG= ;;
+        *) fail "choosing a release: $why" ;;
+      esac
+      ;;
+  esac
+fi
+if [ -z "$TAG" ]; then
   latest=$(mktemp)
   status=$(curl -sL -m 30 -o "$latest" -w '%{http_code}' -H 'Accept: application/vnd.github+json' \
     "https://api.github.com/repos/$REPO/releases/latest") || status="curl failed"

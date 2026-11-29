@@ -91,7 +91,7 @@ func runHeadless() {
 		Idle: trayRunning,
 		Beat: hb.beat,
 		Logf: lg.Printf,
-		Maintain: autoUpdater(os.Args[1:], lg.Printf, func(start func() bool) {
+		Maintain: autoUpdater(os.Args[1:], inc, lg.Printf, func(start func() bool) {
 			if start() {
 				os.Exit(0)
 			}
