@@ -88,8 +88,9 @@ either, and the page says when it does. The tray and boxd pick their release wit
 `update.Target` (`internal/update/channel.go`); `update-boxd.sh` asks the installed boxd for it
 (`boxd -update-target`). box, which has no hold, takes its channel's release
 (`update.ChannelRelease`). If the choice can't be read, a check is skipped rather than taken for
-stable. Installing an older release by hand pins the channel's release, so the hourly check
-doesn't undo it, on nightly too.
+stable. For the tray and box, installing an older release by hand pins the channel's release,
+so the hourly check doesn't undo it, on nightly too. `update-boxd.sh` has no pin: a boxd
+installed by hand that is older than its channel's release is replaced at the next hourly run.
 
 Moving from nightly to stable doesn't go back to an older release, as in Murmur: a nightly stays
 until a stable release passes it. **Go back to stable** on the dashboard does go back:
@@ -138,8 +139,8 @@ and `AGENT_BOX_NO_UPDATE=1` turns all of this off.
     homes), and T3 and Codex sessions here use different ones, so every `box mcp` also runs that
     sync hourly;
   - by hand: `box update` checks now, `box update --version <tag>` installs a release, a
-    nightly or a test prerelease, and `box status` says when a newer stable release is out.
-    Installing one older than the latest stable release pins it like a rollback, until
+    nightly or a test prerelease, and `box status` says when a newer release on its channel is
+    out. Installing one older than the channel's latest release pins it like a rollback, until
     `box update` or a newer release.
 - **boxtray.exe** (`cmd/boxtray/update.go`). The active enforcer, tray or headless, reads the
   host's channel and hold from the project hourly and installs that channel's newer release (or
