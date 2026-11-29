@@ -102,7 +102,8 @@
         },
         "updates": {
           "channel": "stable"
-        }
+        },
+        "historyDays": 180
       }
     ],
     "boxes": [],
@@ -778,6 +779,23 @@
       "refused": 0,
       "queued": 0
     },
+    "runTimes": {
+      "all": {
+        "jobs": 0,
+        "mean": 0,
+        "p10": 0,
+        "p50": 0,
+        "p90": 0,
+        "p99": 0,
+        "max": 0
+      },
+      "byResult": {},
+      "bySize": {},
+      "byRepo": {},
+      "byKind": {}
+    },
+    "sizeUse": [],
+    "boxTime": {},
     "queued": {
       "jobs": 0,
       "started": 0,
@@ -991,6 +1009,23 @@
       "refused": 0,
       "queued": 0
     },
+    "runTimes": {
+      "all": {
+        "jobs": 0,
+        "mean": 0,
+        "p10": 0,
+        "p50": 0,
+        "p90": 0,
+        "p99": 0,
+        "max": 0
+      },
+      "byResult": {},
+      "bySize": {},
+      "byRepo": {},
+      "byKind": {}
+    },
+    "sizeUse": [],
+    "boxTime": {},
     "queued": {
       "jobs": 0,
       "started": 0,
@@ -1825,6 +1860,23 @@
       "refused": 0,
       "queued": 0
     },
+    "runTimes": {
+      "all": {
+        "jobs": 0,
+        "mean": 0,
+        "p10": 0,
+        "p50": 0,
+        "p90": 0,
+        "p99": 0,
+        "max": 0
+      },
+      "byResult": {},
+      "bySize": {},
+      "byRepo": {},
+      "byKind": {}
+    },
+    "sizeUse": [],
+    "boxTime": {},
     "queued": {
       "jobs": 0,
       "started": 0,

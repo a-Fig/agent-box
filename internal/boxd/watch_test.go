@@ -25,6 +25,8 @@ import (
 // fakeIncus is a project whose boxes and job files a test sets.
 type fakeIncus struct {
 	busyOperation bool
+	busyFirst     int // the first n InstanceBusy calls also report busy
+	busyChecks    int // InstanceBusy calls
 	mu            sync.Mutex
 	ins           []Instance
 	cfg           map[string]string
@@ -44,12 +46,14 @@ type fakeIncus struct {
 	runChecks  int                 // running-jobs scripts run
 	afterRun   func(box string)    // runs after each running-jobs script, under f.mu
 	onScan     func(box string)    // runs, under the lock, as a scan of box starts
+	counters   string              // the counters line each scan starts with
 }
 
 func (f *fakeIncus) InstanceBusy(ctx context.Context, name string) (bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return f.busyOperation, ctx.Err()
+	f.busyChecks++
+	return f.busyOperation || f.busyChecks <= f.busyFirst, ctx.Err()
 }
 
 func (f *fakeIncus) FileRange(ctx context.Context, box, path string, offset, limit int64) ([]byte, int64, error) {
@@ -177,6 +181,7 @@ func (f *fakeIncus) Exec(_ context.Context, box, script string, args ...string) 
 			f.onScan(box)
 		}
 		var b strings.Builder
+		b.WriteString(f.counters)
 		for _, j := range f.jobs[box] {
 			meta, tail := "-", "-"
 			if !skip[j.name] {

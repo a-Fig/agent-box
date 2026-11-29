@@ -37,14 +37,14 @@ const jobStateFn = `jobstate() {
 }
 `
 
-// scanScript prints one line per job in the box:
+// scanScript prints the box's counters (usageScript), then one line per job in the box:
 //
 //	J <job> <state> <exit|-> <logbytes> <exit mtime|0> <meta base64|-> <tail base64|->
 //
 // It looks at the newest maxScanJobs jobs only (job names sort by start).
 // Jobs named in its arguments (ones boxd has already recorded as ended) get
 // "-" for meta and tail, so a long-lived box costs little to scan.
-var scanScript = "# boxd scan\n" + jobrun.AliveFn + jobStateFn + fmt.Sprintf(`cd %s 2>/dev/null || exit 0
+var scanScript = "# boxd scan\n" + usageScript + jobrun.AliveFn + jobStateFn + fmt.Sprintf(`cd %s 2>/dev/null || exit 0
 declare -A skip; for s in "$@"; do skip[$s]=1; done
 logs=(*.log); [ -e "${logs[0]}" ] || exit 0
 n=%d; first=$(( ${#logs[@]} > n ? ${#logs[@]} - n : 0 ))
