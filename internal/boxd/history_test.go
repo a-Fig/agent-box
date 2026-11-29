@@ -169,6 +169,10 @@ func TestHistoryCountsQueuedJobsAndWaits(t *testing.T) {
 		if w := h.Range(dash.RangeWeek, Live{}).Buckets[6].Queued; w.Jobs != 3 || w.Started != 4 || w.MedianWaitSeconds != 1500 || w.P90WaitSeconds != 3000 {
 			t.Fatalf("week: %+v", w)
 		}
+		// The day's p90 comes from its four waits, not from its buckets' figures.
+		if q, want := r.Queued, (dash.QueueCounts{Jobs: 3, Started: 4, MedianWaitSeconds: 1500, P90WaitSeconds: 3000}); q != want {
+			t.Fatalf("day total: %+v, want %+v", q, want)
+		}
 	}
 	check(h)
 	h2, err := OpenHistory(dir, func() time.Time { return t0 })

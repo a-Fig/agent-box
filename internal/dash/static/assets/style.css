@@ -1542,14 +1542,36 @@ a.hbar:hover .truncate {
   font-size: 0.75rem;
   color: var(--muted-foreground);
 }
-/* The change against the span before (#292): small and quiet, as more jobs is neither good nor bad.
-   The queued tile's waits (.wait) share the look. */
+/* The change against the span before (#292): small and quiet, as more jobs is neither good nor bad. */
 .stat .delta {
   display: block;
   margin-top: 0.25rem;
   font-size: 0.6875rem;
   color: var(--muted-foreground);
   font-variant-numeric: tabular-nums;
+}
+/* The queued tile's waits: p50 and p90 over a bar, solid to p50 and faint on to p90. */
+.wait-strip {
+  display: block;
+  width: 100%;
+  max-width: 220px;
+  height: auto;
+  margin-top: 0.5rem;
+  overflow: visible;
+}
+.wait-strip .ws-v {
+  font-size: 15px;
+  font-weight: 600;
+  fill: var(--foreground);
+  font-variant-numeric: tabular-nums;
+}
+.wait-strip .ws-90 {
+  fill: var(--muted-foreground);
+}
+.wait-strip .ws-k {
+  font-size: 11px;
+  font-weight: 500;
+  fill: var(--muted-foreground);
 }
 /* A chart mark that opens Jobs. */
 .chart rect.go {

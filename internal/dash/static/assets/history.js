@@ -229,7 +229,7 @@ function timeline(d, range) {
     const bx = left + step * i + step * 0.2;
     if (n) kids.push(s("rect", { x: bx, y: 100 - (n / qmax) * 26, width: Math.max(2, step * 0.6), height: (n / qmax) * 26, rx: 2, fill: "var(--s7)" }));
     const lines = [label(b, range) + ": " + (n ? n + " queued" : "none queued")];
-    if (q.started) lines.push(q.started + " started; waited " + dur(q.medianWaitSeconds) + " p50, " + dur(q.p90WaitSeconds || 0) + " p90");
+    if (q.started) lines.push(q.started + " started; waited " + cdur(q.medianWaitSeconds) + " p50, " + cdur(q.p90WaitSeconds) + " p90");
     queuedHits.push(s("rect", tip(lines.join("\n"), { class: "hit", x: left + step * i, y: 70, width: step, height: 30 })));
   });
   kids.push(s("g", { class: "row" }, queuedHits));
@@ -263,6 +263,58 @@ function totals(buckets, get) {
   const out = {};
   for (const b of buckets) for (const [k, v] of Object.entries(get(b) || {})) out[k] = (out[k] || 0) + v;
   return out;
+}
+
+// A wait in one unit, for scanning: 45s, 14m, 1.5h.
+function cdur(x) {
+  x = Math.round(x || 0);
+  return x < 60 ? x + "s" : x < 3600 ? Math.round(x / 60) + "m" : (x / 3600).toFixed(1).replace(/\.0$/, "") + "h";
+}
+
+// The queued tile's strip: a solid bar to the median wait, a faint one on to p90, each end labelled.
+function waitStrip(p50, p90) {
+  const w = 200, max = Math.max(p90, 1) * 1.08;
+  const x50 = (p50 / max) * w, x90 = (p90 / max) * w;
+  return s("svg", { class: "wait-strip", viewBox: `0 0 ${w} 40`, role: "img", "aria-label": "Queue wait: p50 " + cdur(p50) + ", p90 " + cdur(p90) },
+    s("text", { class: "ws-v", x: 0, y: 14 }, cdur(p50), s("tspan", { class: "ws-k" }, " p50")),
+    s("text", { class: "ws-v ws-90", x: w, y: 14, "text-anchor": "end" }, cdur(p90), s("tspan", { class: "ws-k" }, " p90")),
+    s("rect", { x: 0, y: 24, width: w, height: 8, rx: 4, fill: "var(--muted)" }),
+    s("rect", { x: 0, y: 24, width: Math.max(8, x90), height: 8, rx: 4, fill: "var(--s7)", "fill-opacity": 0.35 }),
+    s("rect", { x: 0, y: 24, width: Math.max(8, x50), height: 8, rx: 4, fill: "var(--s7)" }),
+  );
+}
+
+// Queue wait per bucket: a solid column to the median, a faint cap on to p90, so a tall faint
+// part is a long tail. Empty buckets had no queued run start.
+function waitColumns(buckets, range, height = 150) {
+  const top = 8, bottom = 18, left = 34;
+  const plotH = height - top - bottom;
+  const q = (b) => b.queued || {};
+  const top90 = Math.max(60, ...buckets.map((b) => q(b).p90WaitSeconds || 0));
+  const tick = [30, 60, 120, 300, 600, 900, 1800, 3600, 7200, 14400].find((t) => top90 / t <= 4) || 28800;
+  const max = Math.ceil(top90 / tick) * tick;
+  const step = (W - left) / buckets.length;
+  const bw = Math.max(2, Math.min(28, step * 0.62));
+  const kids = [];
+  for (let v = 0; v <= max; v += tick) {
+    const y = top + plotH * (1 - v / max);
+    kids.push(s("line", { class: "axis", x1: left, x2: W, y1: y, y2: y }), s("text", { x: left - 6, y: y + 3, "text-anchor": "end" }, v ? cdur(v) : "0"));
+  }
+  const every = Math.ceil(buckets.length / (range === "day" ? 6 : 7));
+  buckets.forEach((b, i) => {
+    const x = left + step * i + (step - bw) / 2;
+    const { started = 0, medianWaitSeconds: p50 = 0, p90WaitSeconds: p90 = 0 } = q(b);
+    if (started) {
+      const y50 = top + plotH * (1 - p50 / max), y90 = top + plotH * (1 - p90 / max);
+      kids.push(s("rect", { x, y: y90, width: bw, height: Math.max(2, top + plotH - y90), rx: 3, fill: "var(--s7)", "fill-opacity": 0.3 }));
+      kids.push(s("rect", { x, y: y50, width: bw, height: Math.max(2, top + plotH - y50), rx: 3, fill: "var(--s7)" }));
+      kids.push(s("line", { x1: x, x2: x + bw, y1: y90, y2: y90, stroke: "var(--s7)", "stroke-width": 2, "stroke-linecap": "round" }));
+    }
+    if (i % every === 0) kids.push(s("text", { x: x + bw / 2, y: height - 4, "text-anchor": "middle" }, label(b, range)));
+    const t = started ? label(b, range) + ": " + started + " started\np50 " + cdur(p50) + " · p90 " + cdur(p90) : label(b, range) + ": no queued run started";
+    kids.push(s("rect", tip(t, { class: "hit", x: left + step * i, y: top, width: step, height: plotH })));
+  });
+  return rove(s("svg", { viewBox: `0 0 ${W} ${height}`, role: "group", "aria-label": "Queue wait per " + (range === "day" ? "hour" : "day") }, kids));
 }
 
 function chart(title, sub, body, wide) {
@@ -325,13 +377,10 @@ const history = {
     const jobsN = sum(byResult);
     const hours = sum(totals(B, (b) => b.boxHours.bySize));
     const refused = sum(totals(B, (b) => b.refusals.byWhy));
-    // Queued runs, and their wait over the range at p50 and p90: each bucket's figure weighted by
-    // the queued runs that started in it, as the run-time medians are below. For p90 that is
-    // rougher than for the median, but close enough to read from.
+    // Queued runs, and the waits of those that started, over the range.
     const queuedN = B.reduce((a, b) => a + (b.queued?.jobs || 0), 0);
-    const startedN = B.reduce((a, b) => a + (b.queued?.started || 0), 0);
-    const waitAt = (k) => (startedN ? B.reduce((a, b) => a + (b.queued?.[k] || 0) * (b.queued?.started || 0), 0) / startedN : 0);
-    const wait = waitAt("medianWaitSeconds"), wait90 = waitAt("p90WaitSeconds");
+    const Q = d.queued || {};
+    const startedN = Q.started || 0, wait = Q.medianWaitSeconds, wait90 = Q.p90WaitSeconds;
     // Of the jobs not cancelled, the share that passed, in whole percent; null with none.
     const rate = (r) => {
       const n = sum(r) - (r.cancelled || 0);
@@ -373,13 +422,14 @@ const history = {
           [rateNow == null ? "—" : rateNow + "%", "pass rate", rateNow == null || rateThen == null ? (rateThen == null ? "none " + was : "") : delta(rateNow, rateThen, " pts"), "Of the jobs that ended and weren't cancelled, the share that passed."],
           [hours.toFixed(hours < 10 ? 1 : 0), "box-hours", delta(hours, P.boxHours || 0, "", hours >= 10), "Hours boxes existed, added up over all boxes: two boxes for an hour are 2 box-hours."],
           [refused, "turned away", delta(refused, P.refused || 0), REFUSED_HINT],
-          [queuedN, "queued", delta(queuedN, P.queued || 0), QUEUED_HINT + (startedN ? " The waits are of those that started: p50 is the median, p90 what 9 in 10 waited at most." : ""), startedN ? "wait " + dur(wait) + " p50 · " + dur(wait90) + " p90" : ""],
-        ].map(([v, l, dl, about, more]) => h("div", { class: "group stat" }, h("b", null, String(v)), h("span", hint(about, {}, true), l), more ? h("small", { class: "delta wait" }, more) : null, dl ? h("small", { class: "delta" }, dl) : null)),
+          [queuedN, "queued", delta(queuedN, P.queued || 0), QUEUED_HINT + (startedN ? " The waits are of those that started: p50 is the median, p90 what 9 in 10 waited at most." : ""), startedN ? waitStrip(wait, wait90) : null],
+        ].map(([v, l, dl, about, more]) => h("div", { class: "group stat" }, h("b", null, String(v)), h("span", hint(about, {}, true), l), more || null, dl ? h("small", { class: "delta" }, dl) : null)),
       ),
       h(
         "div",
         { class: "charts" },
         chart("Mode", "The PC's mode, and the runs it turned away or queued in each " + (range === "day" ? "hour" : "day") + ".", [sized(wide, () => timeline(d, range)), legend(modeKeys, (k) => MODE_COLORS[k], modeLabel, (k) => MODE_HINTS[k]), h("div", { class: "legend" }, h("span", hint(REFUSED_HINT, {}, true), h("i", { "data-bg": "var(--s8)" }), "Runs refused (hover for why)"), h("span", hint(QUEUED_HINT, {}, true), h("i", { "data-bg": "var(--s7)" }), "Runs queued (hover for waits)"))], true),
+        chart("Queue wait", "How long queued runs waited to start: the solid part is the median (p50), the faint cap p90, what 9 in 10 waited at most.", [sized(wide, () => waitColumns(B, range)), h("div", { class: "legend" }, h("span", null, h("i", { "data-bg": "var(--s7)" }), "p50"), h("span", null, h("i", { "data-bg": "color-mix(in srgb, var(--s7) 35%, transparent)" }), "p90"))], true),
         chart("Jobs by result", "Jobs started in " + per + ". Click a bar, or tap it twice, for its jobs.", [sized(wide, () => columns(B, range, (b) => b.jobs.byResult, ["pass", "fail", "cancelled", "lost"], (k) => RESULT_COLORS[k], String, 150, (b) => spanOf(b, range))), legend(["pass", "fail", "cancelled", "lost"], (k) => RESULT_COLORS[k], undefined, (k) => RESULT_HINTS[k])], true),
         chart("Box-hours by size", "How long boxes existed.", [sized(half, () => columns(B, range, (b) => b.boxHours.bySize, SIZES, (k) => slot(SIZES.indexOf(k)), (v) => String(Math.round(v * 10) / 10))), legend(sizesSeen.length ? sizesSeen : SIZES, (k) => slot(SIZES.indexOf(k)), undefined, (k) => SIZE_HINTS[k])]),
         chart("Memory in use", "Mean of the minute samples; the cap is " + bytes(Math.max(...B.map((b) => b.memCap))) + "." + (range === "month" ? " Samples are kept 14 days." : ""), sized(half, () => memory(B, range))),

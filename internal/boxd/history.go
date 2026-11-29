@@ -590,6 +590,7 @@ func (h *History) Range(rng string, live Live) dash.History {
 	back := time.Duration(n) * step
 	out := dash.History{Range: rng, Buckets: h.buckets(start, step, n, now),
 		Previous: dash.Total(h.buckets(start.Add(-back), step, n, now.Add(-back)))}
+	out.Queued = dash.QueueTotal(out.Buckets)
 	h.mu.Lock()
 	out.Segments = segments(h.modes, start, now, live.Mode)
 	h.mu.Unlock()
@@ -675,14 +676,15 @@ func (h *History) buckets(start time.Time, step time.Duration, n int, upto time.
 	}
 	for i, ws := range waits {
 		if len(ws) > 0 {
-			out[i].Queued.Started, out[i].Queued.MedianWaitSeconds, out[i].Queued.P90WaitSeconds = len(ws), median(ws), p90(ws)
+			out[i].Queued.Started, out[i].Queued.MedianWaitSeconds, out[i].Queued.P90WaitSeconds = len(ws), dash.Median(ws), dash.P90(ws)
+			out[i].Waits = ws
 		}
 	}
 	h.mu.Unlock()
 
 	for i, byRepo := range durs {
 		for r, ds := range byRepo {
-			out[i].MedianSeconds.ByRepo[r] = median(ds)
+			out[i].MedianSeconds.ByRepo[r] = dash.Median(ds)
 		}
 	}
 	return out
@@ -802,22 +804,6 @@ func earlier(a, b time.Time) time.Time {
 }
 
 func round2(f float64) float64 { return math.Round(f*100) / 100 }
-
-func median(ds []float64) float64 {
-	slices.Sort(ds)
-	n := len(ds)
-	if n%2 == 1 {
-		return math.Round(ds[n/2])
-	}
-	return math.Round((ds[n/2-1] + ds[n/2]) / 2)
-}
-
-// p90 is the 90th percentile of ds by nearest rank, in whole seconds: the
-// smallest value at least 90% of ds are at or under.
-func p90(ds []float64) float64 {
-	slices.Sort(ds)
-	return math.Round(ds[int(math.Ceil(0.9*float64(len(ds))))-1])
-}
 
 // JobByID finds the newest recorded job of a box name and ID.
 func (h *History) JobByID(box, id string) (dash.Job, bool) {

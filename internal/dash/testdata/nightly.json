@@ -1146,6 +1146,12 @@
       "boxHours": 0,
       "refused": 0,
       "queued": 0
+    },
+    "queued": {
+      "jobs": 2,
+      "started": 2,
+      "medianWaitSeconds": 1039,
+      "p90WaitSeconds": 1263
     }
   },
   "week": {
@@ -1389,6 +1395,12 @@
       "boxHours": 0,
       "refused": 0,
       "queued": 0
+    },
+    "queued": {
+      "jobs": 2,
+      "started": 2,
+      "medianWaitSeconds": 1039,
+      "p90WaitSeconds": 1263
     }
   },
   "month": {
@@ -2253,6 +2265,12 @@
       "boxHours": 0,
       "refused": 0,
       "queued": 0
+    },
+    "queued": {
+      "jobs": 2,
+      "started": 2,
+      "medianWaitSeconds": 1039,
+      "p90WaitSeconds": 1263
     }
   },
   "logs": {}

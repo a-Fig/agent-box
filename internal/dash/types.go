@@ -14,6 +14,7 @@ import (
 	"io"
 	"math"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -474,6 +475,9 @@ type Bucket struct {
 	MemSamples    int           `json:"memSamples"` // minute samples behind MemUsed: 0 is no data, not no use
 	MemCap        int64         `json:"memCap"`
 	Queued        QueueCounts   `json:"queued"`
+	// Waits are the waits behind Queued, so a range's p50 and p90 come from
+	// the waits themselves rather than from its buckets' figures.
+	Waits []float64 `json:"-"`
 }
 
 // QueueCounts is a bucket's jobs queued (by when they were queued, cancelled
@@ -528,6 +532,8 @@ type History struct {
 	Buckets  []Bucket  `json:"buckets"`
 	Segments []Segment `json:"segments"`
 	Previous Totals    `json:"previous"`
+	// Queued is the whole range's queue: QueueTotal of the buckets.
+	Queued QueueCounts `json:"queued"`
 }
 
 // Totals adds up a span of buckets: jobs by result (a running job has none
@@ -556,6 +562,40 @@ func Total(bs []Bucket) Totals {
 	}
 	t.BoxHours = math.Round(t.BoxHours*100) / 100
 	return t
+}
+
+// QueueTotal is the queue over bs: the jobs queued, and the waits of every
+// queued job that started, at p50 and p90.
+func QueueTotal(bs []Bucket) QueueCounts {
+	var q QueueCounts
+	var ws []float64
+	for _, b := range bs {
+		q.Jobs += b.Queued.Jobs
+		ws = append(ws, b.Waits...)
+	}
+	if len(ws) > 0 {
+		q.Started, q.MedianWaitSeconds, q.P90WaitSeconds = len(ws), Median(ws), P90(ws)
+	}
+	return q
+}
+
+// Median is the middle of ds in whole seconds, the mean of the middle two for
+// an even count. It sorts ds, which must not be empty.
+func Median(ds []float64) float64 {
+	slices.Sort(ds)
+	n := len(ds)
+	if n%2 == 1 {
+		return math.Round(ds[n/2])
+	}
+	return math.Round((ds[n/2-1] + ds[n/2]) / 2)
+}
+
+// P90 is the 90th percentile of ds by nearest rank, in whole seconds: the
+// smallest value at least 90% of ds are at or under. It sorts ds, which must
+// not be empty.
+func P90(ds []float64) float64 {
+	slices.Sort(ds)
+	return math.Round(ds[int(math.Ceil(0.9*float64(len(ds))))-1])
 }
 
 // Why a run was turned away with exit 75: RefusalBody.Why and the key of a
