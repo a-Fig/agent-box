@@ -66,6 +66,7 @@ type Watcher struct {
 	sampled      time.Time
 	subs         map[chan dash.Event]struct{}
 	idleStopping string          // box selected by the idle stop worker
+	reapRetry    time.Duration   // reapNow's wait between tries; 0 is 2s
 	deleting     map[string]bool // dashboard deletes in flight
 }
 

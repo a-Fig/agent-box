@@ -25,6 +25,8 @@ import (
 // fakeIncus is a project whose boxes and job files a test sets.
 type fakeIncus struct {
 	busyOperation bool
+	busyFirst     int // the first n InstanceBusy calls also report busy
+	busyChecks    int // InstanceBusy calls
 	mu            sync.Mutex
 	ins           []Instance
 	cfg           map[string]string
@@ -49,7 +51,8 @@ type fakeIncus struct {
 func (f *fakeIncus) InstanceBusy(ctx context.Context, name string) (bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return f.busyOperation, ctx.Err()
+	f.busyChecks++
+	return f.busyOperation || f.busyChecks <= f.busyFirst, ctx.Err()
 }
 
 func (f *fakeIncus) FileRange(ctx context.Context, box, path string, offset, limit int64) ([]byte, int64, error) {

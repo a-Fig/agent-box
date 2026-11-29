@@ -820,10 +820,14 @@ func (w *Watcher) reapEnded(j *dash.Job) {
 			w.logf("boxd: after %s's job: %v", box, err)
 		}
 		if err := w.reapNow(ctx, job); err != nil {
-			w.logf("reaper: defer %s: %v", box, err)
+			w.logf("boxd: reap %s now: %v", box, err)
 		}
 	}()
 }
+
+// reapNowTries is how many times reapNow runs the check while an Incus
+// operation is open on the box: about 20s at the default 2s apart.
+const reapNowTries = 10
 
 // reapNow runs the reaper timer's check (reapInstance) on the box a job ended
 // on, when its expiry is still setup's protected one (#266). Neither box's
@@ -832,14 +836,25 @@ func (w *Watcher) reapEnded(j *dash.Job) {
 // reuse it or count it as room meanwhile (#346). It takes the same evidence and
 // conditional write as the timer, which stays the fallback; whichever writes
 // second finds the expiry changed and leaves it.
+//
+// The check defers while any Incus operation is open on the box, and boxd's
+// poll often sees a job end while box's follow exec (box run, box job, a push
+// wait) is still open: up to ~10s for its digest. So that one case is tried
+// again, reading the box afresh each time, for about 20s; after that it is
+// left to the timer.
 func (w *Watcher) reapNow(ctx context.Context, job dash.Job) error {
-	ins, err := w.Incus.Instances(ctx)
-	if err != nil {
-		return err
+	wait := w.reapRetry
+	if wait == 0 {
+		wait = 2 * time.Second
 	}
-	for _, in := range ins {
-		if in.Name != job.Box || !ranOnInstance(job, in) || !mode.ProtectedDeadline(in.Config[jobrun.ExpiresKey]) {
-			continue
+	for try := 1; ; try++ {
+		ins, err := w.Incus.Instances(ctx)
+		if err != nil {
+			return err
+		}
+		i := slices.IndexFunc(ins, func(in Instance) bool { return in.Name == job.Box })
+		if i < 0 || !ranOnInstance(job, ins[i]) || !mode.ProtectedDeadline(ins[i].Config[jobrun.ExpiresKey]) {
+			return nil
 		}
 		w.mu.Lock()
 		busy := w.boxBusy(job.Box, job.Box+"."+job.ID)
@@ -847,11 +862,18 @@ func (w *Watcher) reapNow(ctx context.Context, job dash.Job) error {
 		if busy {
 			return nil
 		}
-		ctx, cancel := context.WithTimeout(ctx, jobrun.EvictTTL/2)
-		defer cancel()
-		return w.reapInstance(ctx, in, false)
+		rctx, cancel := context.WithTimeout(ctx, jobrun.EvictTTL/2)
+		err = w.reapInstance(rctx, ins[i], false)
+		cancel()
+		if !errors.Is(err, errIncusBusy) || try == reapNowTries {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(wait):
+		}
 	}
-	return nil
 }
 
 // sweepEnded catches, once for each box, on the first poll that scans it

@@ -2,6 +2,7 @@ package boxd
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"testing"
 	"time"
@@ -146,5 +147,59 @@ func TestReapNowAndTimerWriteOnce(t *testing.T) {
 		if len(f.expirySets) != 1 || got.Config[jobrun.ExpiresKey] != want || len(f.cli) != 0 {
 			t.Fatalf("writes %v, expiry %s (want %s), cli %v", f.expirySets, got.Config[jobrun.ExpiresKey], want, f.cli)
 		}
+	}
+}
+
+// boxd often sees a job end while box's follow exec is still open on the box,
+// which makes the check defer (#346 review). It tries again until the exec
+// closes and writes the kept expiry then.
+func TestReapNowWaitsOutFollowExec(t *testing.T) {
+	now := t0.Add(2 * time.Minute)
+	end := t0.Add(time.Minute)
+	f := &fakeIncus{busyFirst: 1, ins: []Instance{nowThrowaway()}, jobs: map[string][]fakeJob{
+		nowBox: {{name: nowJob, state: "done", exit: "0", endedAt: end.Unix()}},
+	}}
+	w := &Watcher{Incus: f, Now: func() time.Time { return now }, MachineID: "pc", Logf: t.Logf, reapRetry: time.Millisecond}
+	job := dash.Job{ID: "20261124-180000-ab12", Box: nowBox, Machine: "pc", BoxUID: "u1", StartedAt: t0}
+	if err := w.reapNow(context.Background(), job); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := f.instance(nowBox)
+	if want := end.Add(jobrun.EndedKeep).Format(time.RFC3339); got.Config[jobrun.ExpiresKey] != want || len(f.expirySets) != 1 {
+		t.Fatalf("expiry %s (want %s), writes %v", got.Config[jobrun.ExpiresKey], want, f.expirySets)
+	}
+	if f.busyChecks != 2 {
+		t.Fatalf("%d busy checks, want 2", f.busyChecks)
+	}
+}
+
+// An Incus operation that stays open past the retries leaves the box to the
+// timer: no write, and the timer's next pass, once it closes, writes it.
+func TestReapNowGivesUpToTimer(t *testing.T) {
+	now := t0.Add(2 * time.Minute)
+	end := t0.Add(time.Minute)
+	f := &fakeIncus{busyOperation: true, ins: []Instance{nowThrowaway()}, jobs: map[string][]fakeJob{
+		nowBox: {{name: nowJob, state: "done", exit: "0", endedAt: end.Unix()}},
+	}}
+	w := &Watcher{Incus: f, Now: func() time.Time { return now }, MachineID: "pc", Logf: t.Logf, reapRetry: time.Millisecond}
+	job := dash.Job{ID: "20261124-180000-ab12", Box: nowBox, Machine: "pc", BoxUID: "u1", StartedAt: t0}
+	if err := w.reapNow(context.Background(), job); !errors.Is(err, errIncusBusy) {
+		t.Fatalf("err %v, want %v", err, errIncusBusy)
+	}
+	got, _ := f.instance(nowBox)
+	if got.Config[jobrun.ExpiresKey] != jobrun.ProtectedExpiry || len(f.expirySets) != 0 || len(f.cli) != 0 {
+		t.Fatalf("wrote while busy: %v, writes %v, cli %v", got.Config, f.expirySets, f.cli)
+	}
+	if f.busyChecks != reapNowTries {
+		t.Fatalf("%d busy checks, want %d", f.busyChecks, reapNowTries)
+	}
+	f.set(func() { f.busyOperation = false })
+	timer := &Watcher{Incus: f, Now: func() time.Time { return now }, Logf: t.Logf}
+	if err := timer.ReapExpired(context.Background(), false); err != nil {
+		t.Fatal(err)
+	}
+	got, _ = f.instance(nowBox)
+	if want := end.Add(jobrun.EndedKeep).Format(time.RFC3339); got.Config[jobrun.ExpiresKey] != want {
+		t.Fatalf("timer: expiry %s, want %s", got.Config[jobrun.ExpiresKey], want)
 	}
 }
