@@ -130,9 +130,9 @@ check succeeds. Boxd keeps the last successful result in memory, so it starts fr
 restart. `Machine.Config` carries the sizes, times and GPU flag (boxd needs `/dev/dxg` and a project that doesn't block GPU devices, as `box` does (`block`, or the key unset on a `restricted=true` project, where Incus defaults it to block); a cap set to 0 reads 0, an unset one "no limit"); a host with no tray or no GPU says so.
 `internal/dash/devserver/host.test.mjs` checks it in a browser against the devserver.
 
-**Settings** (2026-11-26, #158; trimmed by #290) holds only what can be changed here and isn't
-about a host: the theme and whether running jobs' logs start folded (#325), both saved in this
-browser. A host's name, mode and other settings are on its own page (Tyler, 2026-11-28).
+**Settings** (2026-11-26, #158; trimmed by #290) holds only what can be changed here: the
+theme and whether running jobs' logs start folded (#325), both saved in this browser. A host's
+name and mode stay on its own page (Tyler, 2026-11-28); its update switch will be here (#329).
 
 **History**: charts over a day or a week:
 - jobs per day by result;

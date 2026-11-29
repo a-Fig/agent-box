@@ -1,6 +1,6 @@
 // The Settings page, laid out as Murmur's: a row per setting with a line under it saying what it
-// does, saved at once. It holds only what can be changed here and isn't about a host (#290, #325):
-// what this browser remembers. A host's name, mode and what it reports are on its page (host.js).
+// does, saved at once. It holds only what can be changed here (#290): today, what this browser
+// remembers (#325). A host's name, mode and what it reports are on its page (host.js).
 
 import { h } from "./dom.js";
 import { changed } from "./store.js";
@@ -87,7 +87,7 @@ const settings = {
       h(
         "div",
         { class: "page" },
-        h("div", { class: "page-head" }, h("p", null, "Changes save as you make them, in this browser only. A host's settings are on its page under Fleet.")),
+        h("div", { class: "page-head" }, h("p", null, "Changes save as you make them, in this browser only. A host's name and mode are on its page under Fleet.")),
         section(
           "This browser",
           null,
