@@ -1,6 +1,18 @@
 import { createAccessVerifier, parseOwners } from "./access.js";
 import { Fleet } from "./fleet.js";
-import { HOST_ID_RE, MAX_BODY_BYTES, isApiPath, jsonError, jsonResponse, matchRoute, readLimitedBody } from "./http.js";
+import {
+  HOST_ID_RE,
+  MAX_BODY_BYTES,
+  MAX_CONTROL_BYTES,
+  MAX_PAUSE_BYTES,
+  MAX_RESULT_REQUEST_BYTES,
+  isApiPath,
+  jsonError,
+  jsonResponse,
+  matchRoute,
+  readLimitedBody,
+  requiredRole,
+} from "./http.js";
 
 export { Fleet };
 
@@ -33,11 +45,15 @@ function extractBearer(request) {
   return m ? m[1] : "";
 }
 
+// requiredRole is "host", "client" or "any" (either token).
 function authorize(request, env, requiredRole) {
   const token = extractBearer(request);
   const isHost = constantTimeEqual(token, env?.HOST_TOKEN);
   const isClient = constantTimeEqual(token, env?.CLIENT_TOKEN);
-  if (requiredRole === "host") {
+  if (requiredRole === "any") {
+    if (isHost) return { ok: true, role: "host" };
+    if (isClient) return { ok: true, role: "client" };
+  } else if (requiredRole === "host") {
     if (isHost) return { ok: true, role: "host" };
     if (isClient) return { ok: false, response: jsonError(403, "forbidden", "Token lacks permission for this endpoint.") };
   } else {
@@ -74,11 +90,23 @@ async function handleApi(request, env, verify) {
   if (!owners.has(checked.email.toLowerCase())) {
     return jsonError(403, "forbidden", "This Access login isn't one of the controller's owners.");
   }
+  // The Fleet object trusts x-controller-by as the verified Access email: only this Worker
+  // can reach it, and it sets the header itself.
+  const headers = new Headers({ "x-controller-role": "owner", "x-controller-by": checked.email });
+  for (const name of ["content-type", "x-agent-box", "x-agent-box-host"]) {
+    const value = request.headers.get(name);
+    if (value !== null) headers.set(name, value);
+  }
+  let body;
+  if (request.method === "POST") {
+    const limited = await readLimitedBody(request, MAX_CONTROL_BYTES);
+    if (limited.tooLarge) {
+      return jsonError(413, "too_large", `Request body exceeds the ${MAX_CONTROL_BYTES}-byte limit.`);
+    }
+    body = limited.bytes;
+  }
   const url = new URL(request.url);
-  return fleetStub(env).fetch(new Request(url.toString(), {
-    method: request.method,
-    headers: { "x-controller-role": "owner" },
-  }));
+  return fleetStub(env).fetch(new Request(url.toString(), { method: request.method, headers, body }));
 }
 
 /**
@@ -106,25 +134,31 @@ export function makeWorker(options = {}) {
   };
 }
 
+// The routes that take a body, and its limit in bytes.
+const BODY_LIMITS = {
+  host_state: MAX_BODY_BYTES,
+  command_result: MAX_RESULT_REQUEST_BYTES,
+  cloud_pause: MAX_PAUSE_BYTES,
+};
+
 async function handleV1(request, env, url) {
   const matched = matchRoute(url.pathname);
   if (!matched) {
     return jsonError(404, "not_found", "Unknown route.");
   }
-  if (request.method !== matched.method) {
-    return jsonError(405, "method_not_allowed", "Method not allowed.", { Allow: matched.method });
+  if (!matched.methods.includes(request.method)) {
+    return jsonError(405, "method_not_allowed", "Method not allowed.", { Allow: matched.methods.join(", ") });
   }
   if (matched.route === "health") {
     return jsonResponse(200, { ok: true, protocol: 1 });
   }
 
-  const requiredRole = matched.route === "host_state" ? "host" : "client";
-  const auth = authorize(request, env, requiredRole);
+  const auth = authorize(request, env, requiredRole(matched, request.method));
   if (!auth.ok) {
     return auth.response;
   }
 
-  if (matched.route === "host_state" && !HOST_ID_RE.test(matched.rawId)) {
+  if (matched.rawId !== undefined && !HOST_ID_RE.test(matched.rawId)) {
     return jsonError(400, "bad_request", "Invalid host ID.");
   }
 
@@ -134,10 +168,11 @@ async function handleV1(request, env, url) {
   headers.set("x-controller-role", auth.role);
 
   let body;
-  if (matched.route === "host_state") {
-    const limited = await readLimitedBody(request, MAX_BODY_BYTES);
+  const limit = BODY_LIMITS[matched.route];
+  if (limit !== undefined && request.method !== "GET") {
+    const limited = await readLimitedBody(request, limit);
     if (limited.tooLarge) {
-      return jsonError(413, "too_large", "Request body exceeds the 262144-byte limit.");
+      return jsonError(413, "too_large", `Request body exceeds the ${limit}-byte limit.`);
     }
     body = limited.bytes;
   }
