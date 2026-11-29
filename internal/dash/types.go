@@ -12,9 +12,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"net/url"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 )
 
 // Modes a machine can be in, as the tray writes user.agent-box.mode.
@@ -81,10 +84,32 @@ type Machine struct {
 	WSLMemory     int64        `json:"wslMemory"` // bytes the distro's VM holds now
 	Boxd          *Version     `json:"boxd"`      // the boxd serving this; null if its build has no commit
 	Tray          *Version     `json:"tray"`      // the enforcer's build, user.agent-box.tray-version; null: unknown
-	Config        Config       `json:"config"`    // how this host is set up, for the Settings page
+	Config        Config       `json:"config"`    // how this host is set up, for its host page
+	// Host is the whole machine as Windows sees it, which boxd can't from inside WSL: the active
+	// enforcer reports it with its heartbeat (#294). Null when it doesn't (a tray from before #294).
+	Host *HostUsage `json:"host"`
 }
 
-// Config is how a host is set up, read-only: what the Settings page shows of it. The sizes and
+// HostUsage is the whole machine now: its logical CPUs and how busy they are (all of them, 0 to
+// 100), its physical memory and how much is in use, and its GPU when it has an NVIDIA one.
+type HostUsage struct {
+	At       time.Time `json:"at"`
+	CPUs     int       `json:"cpus"`
+	CPUPct   float64   `json:"cpuPct"`
+	MemTotal int64     `json:"memTotal"`
+	MemUsed  int64     `json:"memUsed"`
+	GPU      *GPUUsage `json:"gpu,omitempty"`
+}
+
+// GPUUsage is a GPU's memory and how busy it is (0 to 100), as nvidia-smi reports them.
+type GPUUsage struct {
+	Name     string  `json:"name"`
+	MemTotal int64   `json:"memTotal"`
+	MemUsed  int64   `json:"memUsed"`
+	Pct      float64 `json:"pct"`
+}
+
+// Config is how a host is set up, read-only: what its host page shows of it. The sizes and
 // durations are boxd's own constants, the caps are Machine.Caps. Nothing here is written from the
 // page: the tray owns the mode and its CPUs, the project holds the caps.
 type Config struct {
@@ -341,9 +366,12 @@ type State struct {
 	Jobs     []Job     `json:"jobs"`
 	// Queue reports whether this boxd accepts queued jobs (POST /api/queue).
 	// Absent or false means no fleet queue capability.
-	Queue   bool        `json:"queue,omitempty"`
-	Updates *UpdateInfo `json:"updates,omitempty"`
-	Now     time.Time   `json:"now"`
+	Queue bool `json:"queue,omitempty"`
+	// Priority is this host's scheduling priority reported by boxd (higher
+	// wins; nil when unset, meaning default 0).
+	Priority *int        `json:"priority,omitempty"`
+	Updates  *UpdateInfo `json:"updates,omitempty"`
+	Now      time.Time   `json:"now"`
 }
 
 // FinishedInState is how many finished jobs State.Jobs keeps.
@@ -423,6 +451,7 @@ type Bucket struct {
 	Refusals      RefusalCounts `json:"refusals"`
 	MedianSeconds Medians       `json:"medianSeconds"`
 	MemUsed       int64         `json:"memUsed"`
+	MemSamples    int           `json:"memSamples"` // minute samples behind MemUsed: 0 is no data, not no use
 	MemCap        int64         `json:"memCap"`
 	Queued        QueueCounts   `json:"queued"`
 }
@@ -445,16 +474,67 @@ type Segment struct {
 
 // Ranges of GET /api/history.
 const (
-	RangeDay  = "day"
-	RangeWeek = "week"
+	RangeDay   = "day"
+	RangeWeek  = "week"
+	RangeMonth = "month"
 )
 
-// History is GET /api/history?range=day|week: 24 hourly buckets or 7 daily
-// ones, oldest first, the last one holding now.
+// Ranges lists them in display order.
+var Ranges = []string{RangeDay, RangeWeek, RangeMonth}
+
+// Window is a range's buckets ending with the one holding now: 24 hours,
+// or 7 or 30 UTC days. ok is false for a range that isn't one of Ranges.
+func Window(rng string, now time.Time) (start time.Time, step time.Duration, n int, ok bool) {
+	now = now.UTC()
+	switch rng {
+	case RangeDay:
+		step, n = time.Hour, 24
+	case RangeWeek:
+		step, n = 24*time.Hour, 7
+	case RangeMonth:
+		step, n = 24*time.Hour, 30
+	default:
+		return time.Time{}, 0, 0, false
+	}
+	return now.Truncate(step).Add(-time.Duration(n-1) * step), step, n, true
+}
+
+// History is GET /api/history?range=day|week|month: 24 hourly buckets, or 7
+// or 30 daily ones, oldest first, the last one holding now. Previous adds up
+// the same span just before it, for the page's "vs yesterday" (#292).
 type History struct {
 	Range    string    `json:"range"`
 	Buckets  []Bucket  `json:"buckets"`
 	Segments []Segment `json:"segments"`
+	Previous Totals    `json:"previous"`
+}
+
+// Totals adds up a span of buckets: jobs by result (a running job has none
+// yet, so it isn't counted), box-hours, runs refused and runs queued.
+type Totals struct {
+	ByResult map[string]int `json:"byResult"`
+	BoxHours float64        `json:"boxHours"`
+	Refused  int            `json:"refused"`
+	Queued   int            `json:"queued"`
+}
+
+// Total adds up bs.
+func Total(bs []Bucket) Totals {
+	t := Totals{ByResult: map[string]int{}}
+	for _, b := range bs {
+		for r, n := range b.Jobs.ByResult {
+			t.ByResult[r] += n
+		}
+		for _, h := range b.BoxHours.BySize {
+			t.BoxHours += h
+		}
+		for _, n := range b.Refusals.ByWhy {
+			t.Refused += n
+		}
+		t.Queued += b.Queued.Jobs
+	}
+	t.BoxHours = math.Round(t.BoxHours*100) / 100
+	return t
 }
 
 // Why a run was turned away with exit 75: RefusalBody.Why and the key of a
@@ -508,6 +588,24 @@ type JobEndedBody struct {
 // set until the tray applies it.
 type ModeBody struct {
 	Mode string `json:"mode"`
+}
+
+// NameBody is POST /api/machine/name: the host's new name on the page (#291). Empty goes back
+// to the name boxd's config gives it. The reply is the Machine.
+type NameBody struct {
+	Name string `json:"name"`
+}
+
+// MaxMachineName is the most characters a host's name may have.
+const MaxMachineName = 40
+
+// ValidMachineName says whether a trimmed name may be a host's: at most MaxMachineName characters,
+// with no control characters (one line) and no format characters, such as a bidi override that
+// would turn the text around it backwards wherever the name is shown.
+func ValidMachineName(name string) bool {
+	return utf8.RuneCountInString(name) <= MaxMachineName && !strings.ContainsFunc(name, func(r rune) bool {
+		return unicode.IsControl(r) || unicode.Is(unicode.Cf, r)
+	})
 }
 
 // BoxBody names which box a control is for: the box of the path's name made at CreatedAt.

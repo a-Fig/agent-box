@@ -359,7 +359,7 @@ func TestTrimState(t *testing.T) {
 		})
 	}
 	orig := dash.State{
-		Machines: []dash.Machine{{ID: "pc"}},
+		Machines: []dash.Machine{{ID: "pc", Host: &dash.HostUsage{CPUs: 16, CPUPct: 12.5}}},
 		Boxes:    []dash.Box{{Name: "b1"}},
 		Jobs:     jobs,
 		Now:      base,
@@ -368,6 +368,10 @@ func TestTrimState(t *testing.T) {
 	trimmed := TrimState(orig)
 	if len(orig.Jobs) != 28 {
 		t.Fatalf("TrimState mutated input length to %d", len(orig.Jobs))
+	}
+	// The whole-machine usage the tray reports (#294) travels to the controller untouched.
+	if h := trimmed.Machines[0].Host; h == nil || h.CPUs != 16 || h.CPUPct != 12.5 {
+		t.Fatalf("trimmed Machine.Host = %+v, want CPUs 16 at 12.5%%", h)
 	}
 	if len(trimmed.Jobs) != 3+MaxFinishedJobs {
 		t.Fatalf("len(trimmed.Jobs) = %d, want %d", len(trimmed.Jobs), 3+MaxFinishedJobs)

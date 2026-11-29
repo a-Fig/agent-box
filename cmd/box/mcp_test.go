@@ -324,6 +324,20 @@ func TestMissingReason(t *testing.T) {
 	}
 }
 
+// An agent that hasn't read the schema sends timeout "900" (#312): a bare
+// number is seconds, and a value that is neither says the expected form.
+func TestMCPDuration(t *testing.T) {
+	for in, want := range map[string]time.Duration{"": time.Minute, "900": 15 * time.Minute, "15m": 15 * time.Minute, "90s": 90 * time.Second} {
+		if got, err := mcpDuration("timeout", in, time.Minute); err != nil || got != want {
+			t.Errorf("mcpDuration(%q) = %v, %v; want %v", in, got, err, want)
+		}
+	}
+	_, err := mcpDuration("timeout", "soon", 0)
+	if err == nil || err.Error() != `timeout takes a duration like "15m" or a number of seconds, not "soon"` {
+		t.Errorf("bad value's error = %v", err)
+	}
+}
+
 func TestTailBuffer(t *testing.T) {
 	b := &tailBuffer{max: 4}
 	b.Write([]byte("abc"))

@@ -45,6 +45,9 @@ type Config struct {
 	CoolIdleThrowaways bool `json:"coolIdleThrowaways"`
 	// Controller optionally publishes trimmed host state to a fleet controller.
 	Controller *ControllerConfig `json:"controller,omitempty"`
+	// Priority is this host's scheduling priority reported in /api/state
+	// (higher wins; nil when unset, meaning default 0).
+	Priority *int `json:"priority,omitempty"`
 }
 
 // DefaultListen is the port docs/ui.md picked, so nothing else on the
