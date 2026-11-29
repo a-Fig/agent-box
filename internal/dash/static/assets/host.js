@@ -10,7 +10,7 @@
 import { h, icon, bytes, dur, plural, timeEl } from "./dom.js";
 import { S, post, applyUpdates, trayAlive, changed, jobsOf } from "./store.js";
 import { hint } from "./tip.js";
-import { section, empty, machineCard, banners, runningRow, boxRow, queued, queueSection } from "./views.js";
+import { section, empty, machineCard, banners, runningRow, boxRow, queued, queueSection, control } from "./views.js";
 import { row, group } from "./settings.js";
 import { drift, releaseStatus } from "./versions.js";
 import { useSection } from "./use.js";
@@ -72,12 +72,11 @@ function latestRow(machineId) {
     [u?.checkedAt ? timeEl("ago", u.checkedAt, "Last checked ") : "Not checked yet", ". Running builds stay as they are."],
     [
       value(u?.checkedAt ? u.latest || "none published" : "unknown"),
-      h(
-        "button",
+      control(
+        "check-updates-" + machineId,
         {
           class: "btn btn-sm btn-outline settings-check",
           type: "button",
-          "data-key": "check-updates-" + machineId,
           "aria-disabled": checking ? "true" : null,
           onclick: checkUpdates,
         },
@@ -198,7 +197,7 @@ async function saveRename(id, input) {
 
 function nameHead(m, el) {
   if (ed?.id !== m.id) {
-    return h("div", { class: "host-name" }, h("h2", null, m.name), h("button", { class: "icon-btn", type: "button", title: "Rename", "aria-label": "Rename " + m.name, "data-key": "rename-open", onclick: () => startRename(m) }, icon("pencil")));
+    return h("div", { class: "host-name" }, h("h2", null, m.name), control("rename-open", { class: "icon-btn", type: "button", title: S.cloud ? null : "Rename", "aria-label": "Rename " + m.name, onclick: () => startRename(m) }, icon("pencil")));
   }
   const key = "rename-" + m.id;
   let input = el.querySelector(`[data-key="${CSS.escape(key)}"]`);

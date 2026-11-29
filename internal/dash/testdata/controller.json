@@ -1,0 +1,3923 @@
+{
+  "name": "controller",
+  "about": "The page on Cloudflare: the fleet controller's copy of two hosts, the PC heard from 20s ago and a second PC last heard from 4 minutes ago.",
+  "state": {
+    "machines": [
+      {
+        "id": "pc",
+        "name": "Gaming PC",
+        "reachable": true,
+        "mode": "full",
+        "modeRequested": null,
+        "trayLastSeen": "2026-11-24T17:29:48Z",
+        "enforcer": "tray",
+        "caps": {
+          "cpu": 24,
+          "memory": 12884901888,
+          "instances": 6,
+          "disk": 161061273600
+        },
+        "allocated": {
+          "cpu": 10,
+          "memory": 10737418240,
+          "instances": 3,
+          "disk": 115964116992
+        },
+        "room": {
+          "small": 1,
+          "medium": 0,
+          "large": 0,
+          "gpu": 0
+        },
+        "wslMemory": 6956672613,
+        "boxd": {
+          "commit": "e823842a1f0c9d6b7e5a4c3b2d1e0f9a8b7c6d5e",
+          "time": "2026-11-23T15:30:00Z",
+          "modified": false
+        },
+        "tray": {
+          "commit": "e823842a1f0c9d6b7e5a4c3b2d1e0f9a8b7c6d5e",
+          "time": "2026-11-23T15:30:00Z",
+          "modified": false
+        },
+        "config": {
+          "sizes": [
+            {
+              "name": "small",
+              "sharedCpus": 1,
+              "fullCpus": 2,
+              "memory": 2147483648,
+              "disk": 19327352832,
+              "gpu": false
+            },
+            {
+              "name": "medium",
+              "sharedCpus": 2,
+              "fullCpus": 4,
+              "memory": 4294967296,
+              "disk": 32212254720,
+              "gpu": false
+            },
+            {
+              "name": "large",
+              "sharedCpus": 4,
+              "fullCpus": 8,
+              "memory": 8589934592,
+              "disk": 42949672960,
+              "gpu": false
+            },
+            {
+              "name": "gpu",
+              "sharedCpus": 4,
+              "fullCpus": 6,
+              "memory": 8589934592,
+              "disk": 42949672960,
+              "gpu": true
+            }
+          ],
+          "gpu": true,
+          "capped": {
+            "cpu": true,
+            "memory": true,
+            "instances": true,
+            "disk": true
+          },
+          "idleExpiry": 7200,
+          "jobExpiry": 86400,
+          "keptAfterJob": 1800
+        },
+        "host": {
+          "at": "2026-11-24T17:29:48Z",
+          "cpus": 32,
+          "cpuPct": 38,
+          "memTotal": 34359738368,
+          "memUsed": 18767832677,
+          "gpu": {
+            "name": "NVIDIA GeForce RTX 3080",
+            "memTotal": 10737418240,
+            "memUsed": 1887436800,
+            "pct": 6
+          }
+        },
+        "seenAt": "2026-11-24T17:29:40Z",
+        "updates": {
+          "channel": "stable"
+        }
+      },
+      {
+        "id": "studio",
+        "name": "Studio PC",
+        "reachable": true,
+        "mode": "shared",
+        "modeRequested": null,
+        "trayLastSeen": "2026-11-24T17:25:46Z",
+        "enforcer": "tray",
+        "caps": {
+          "cpu": 16,
+          "memory": 8589934592,
+          "instances": 4,
+          "disk": 107374182400
+        },
+        "allocated": {
+          "cpu": 4,
+          "memory": 4294967296,
+          "instances": 1,
+          "disk": 64424509440
+        },
+        "room": {
+          "small": 2,
+          "medium": 1,
+          "large": 0,
+          "gpu": 0
+        },
+        "wslMemory": 4294967296,
+        "boxd": {
+          "commit": "1378501c4d2e8f7a6b5c4d3e2f1a0b9c8d7e6f5a",
+          "time": "2026-11-22T15:30:00Z",
+          "modified": false
+        },
+        "tray": {
+          "commit": "1378501c4d2e8f7a6b5c4d3e2f1a0b9c8d7e6f5a",
+          "time": "2026-11-22T15:30:00Z",
+          "modified": false
+        },
+        "config": {
+          "sizes": [
+            {
+              "name": "small",
+              "sharedCpus": 1,
+              "fullCpus": 2,
+              "memory": 2147483648,
+              "disk": 19327352832,
+              "gpu": false
+            },
+            {
+              "name": "medium",
+              "sharedCpus": 2,
+              "fullCpus": 4,
+              "memory": 4294967296,
+              "disk": 32212254720,
+              "gpu": false
+            },
+            {
+              "name": "large",
+              "sharedCpus": 4,
+              "fullCpus": 8,
+              "memory": 8589934592,
+              "disk": 42949672960,
+              "gpu": false
+            },
+            {
+              "name": "gpu",
+              "sharedCpus": 4,
+              "fullCpus": 6,
+              "memory": 8589934592,
+              "disk": 42949672960,
+              "gpu": true
+            }
+          ],
+          "gpu": false,
+          "gpuWhy": "device",
+          "capped": {
+            "cpu": true,
+            "memory": true,
+            "instances": true,
+            "disk": true
+          },
+          "idleExpiry": 7200,
+          "jobExpiry": 86400,
+          "keptAfterJob": 1800
+        },
+        "host": {
+          "at": "2026-11-24T17:25:46Z",
+          "cpus": 16,
+          "cpuPct": 22,
+          "memTotal": 17179869184,
+          "memUsed": 11811160064
+        },
+        "seenAt": "2026-11-24T17:26:00Z",
+        "stale": true,
+        "updates": null
+      }
+    ],
+    "boxes": [
+      {
+        "name": "lantern",
+        "machine": "pc",
+        "size": "medium",
+        "gpu": false,
+        "state": "running",
+        "throwaway": false,
+        "repo": "https://github.com/acme/lantern",
+        "createdAt": "2026-11-24T12:30:00Z",
+        "uid": "d0af87b2-0e64-354c-08a1-627c705599c5",
+        "expiresAt": "2026-11-25T17:10:00Z",
+        "memUsed": 3049426780,
+        "memLimit": 4294967296,
+        "cpus": 4,
+        "cpuPct": 93
+      },
+      {
+        "name": "tidepool-3c1a",
+        "machine": "pc",
+        "size": "medium",
+        "gpu": false,
+        "state": "running",
+        "throwaway": true,
+        "repo": "https://github.com/acme/tidepool",
+        "createdAt": "2026-11-24T17:26:00Z",
+        "uid": "11a84493-4c36-de0d-59fa-0c02a162bd98",
+        "expiresAt": "2026-11-25T17:26:00Z",
+        "memUsed": 2491081031,
+        "memLimit": 4294967296,
+        "cpus": 4,
+        "cpuPct": 81
+      },
+      {
+        "name": "orbit-android",
+        "machine": "pc",
+        "size": "small",
+        "gpu": false,
+        "state": "running",
+        "throwaway": false,
+        "repo": "https://github.com/acme/orbit-android",
+        "createdAt": "2026-11-24T14:30:00Z",
+        "uid": "f9583ea5-2fb0-72d5-e8b5-ae1e7b49fb05",
+        "expiresAt": "2026-11-24T18:44:00Z",
+        "memUsed": 472446402,
+        "memLimit": 2147483648,
+        "cpus": 2,
+        "cpuPct": 2
+      },
+      {
+        "name": "sparrow-ml",
+        "machine": "studio",
+        "size": "medium",
+        "gpu": false,
+        "state": "running",
+        "throwaway": false,
+        "repo": "https://github.com/acme/sparrow-ml",
+        "createdAt": "2026-11-24T16:20:00Z",
+        "uid": "62527752-a135-5fef-8f9a-5605bfe84c20",
+        "expiresAt": "2026-11-25T16:20:00Z",
+        "memUsed": 2233382993,
+        "memLimit": 4294967296,
+        "cpus": 2,
+        "cpuPct": 86
+      }
+    ],
+    "jobs": [
+      {
+        "key": "tidepool-3c1a/20261124-172620-fb23/2026-11-24T17:26:20Z",
+        "id": "20261124-172620-fb23",
+        "box": "tidepool-3c1a",
+        "boxUid": "11a84493-4c36-de0d-59fa-0c02a162bd98",
+        "machine": "pc",
+        "state": "running",
+        "exit": null,
+        "startedAt": "2026-11-24T17:26:20Z",
+        "endedAt": null,
+        "reason": "Whole vitest suite after the router refactor; it spawns a worker per core.",
+        "command": "npx vitest run",
+        "kind": "js-test",
+        "repo": "https://github.com/acme/tidepool",
+        "branch": "feat/router-cache",
+        "commit": "722260c729fd4540144aadb6b39b91fc4e71dee9",
+        "agent": {
+          "client": "codex",
+          "session": "brisk-heron",
+          "host": "dev-laptop",
+          "worktree": "C:\\Users\\dev\\src\\tidepool"
+        },
+        "size": "medium",
+        "gpu": false,
+        "tail": " ✓ src/hydrate.test.ts (14 tests) 170ms\n ✓ src/router/cache.test.ts (25 tests) 143ms\n ✓ src/store/session.test.ts (5 tests) 654ms\n ✓ src/ui/Button.test.tsx (16 tests) 822ms\n ✓ src/api/client.test.ts (8 tests) 177ms\n ✓ src/hydrate.test.ts (12 tests) 733ms\n ✓ src/router/cache.test.ts (32 tests) 386ms\n ✓ src/store/session.test.ts (20 tests) 424ms\n ✓ src/ui/Button.test.tsx (28 tests) 52ms\n ✓ src/api/client.test.ts (14 tests) 275ms\n ✓ src/hydrate.test.ts (25 tests) 216ms\n ✓ src/router/cache.test.ts (27 tests) 451ms\n ✓ src/store/session.test.ts (13 tests) 215ms\n ✓ src/ui/Button.test.tsx (3 tests) 77ms\n ✓ src/api/client.test.ts (7 tests) 631ms\n ✓ src/hydrate.test.ts (25 tests) 880ms\n ✓ src/router/cache.test.ts (25 tests) 670ms\n ✓ src/store/session.test.ts (10 tests) 891ms\n ✓ src/ui/Button.test.tsx (10 tests) 276ms\n ✓ src/api/client.test.ts (27 tests) 711ms\n ✓ src/hydrate.test.ts (16 tests) 451ms\n ✓ src/router/cache.test.ts (5 tests) 907ms\n ✓ src/store/session.test.ts (4 tests) 612ms\n ✓ src/ui/Button.test.tsx (7 tests) 110ms\n ✓ src/api/client.test.ts (27 tests) 138ms\n ✓ src/hydrate.test.ts (3 tests) 97ms\n ✓ src/router/cache.test.ts (32 tests) 689ms\n ✓ src/store/session.test.ts (32 tests) 719ms\n ✓ src/ui/Button.test.tsx (5 tests) 210ms\n ✓ src/api/client.test.ts (24 tests) 273ms\n ✓ src/hydrate.test.ts (29 tests) 243ms\n ✓ src/router/cache.test.ts (21 tests) 378ms\n ✓ src/store/session.test.ts (13 tests) 670ms\n ✓ src/ui/Button.test.tsx (14 tests) 556ms\n ✓ src/api/client.test.ts (10 tests) 312ms\n ✓ src/hydrate.test.ts (13 tests) 392ms\n ✓ src/router/cache.test.ts (7 tests) 595ms\n ✓ src/store/session.test.ts (9 tests) 440ms\n ✓ src/ui/Button.test.tsx (18 tests) 668ms\n ✓ src/api/client.test.ts (23 tests) 68ms\n ✓ src/hydrate.test.ts (29 tests) 780ms\n ✓ src/router/cache.test.ts (15 tests) 333ms\n ✓ src/store/session.test.ts (31 tests) 232ms\n ✓ src/ui/Button.test.tsx (23 tests) 749ms\n ✓ src/api/client.test.ts (25 tests) 731ms\n",
+        "queuedAt": null,
+        "position": 0,
+        "why": ""
+      },
+      {
+        "key": "lantern/20261124-172348-e401/2026-11-24T17:23:48Z",
+        "id": "20261124-172348-e401",
+        "box": "lantern",
+        "boxUid": "d0af87b2-0e64-354c-08a1-627c705599c5",
+        "machine": "pc",
+        "state": "running",
+        "exit": null,
+        "startedAt": "2026-11-24T17:23:48Z",
+        "endedAt": null,
+        "reason": "Full -race suite before opening the PR; it pins every core.",
+        "command": "go test -race ./...",
+        "kind": "go-test",
+        "repo": "https://github.com/acme/lantern",
+        "branch": "feat/resumable-sync",
+        "commit": "d743ad44edbac7c610ece60018cbaba949a39eb7",
+        "agent": {
+          "client": "claude-code",
+          "session": "quiet-otter",
+          "host": "dev-laptop",
+          "worktree": "C:\\Users\\dev\\src\\lantern\\.claude\\worktrees\\agent-3f1c"
+        },
+        "size": "medium",
+        "gpu": false,
+        "tail": "ok  \tgithub.com/acme/lantern/internal/config\t1.201s\nok  \tgithub.com/acme/lantern/internal/metrics\t4.847s\n?   \tgithub.com/acme/lantern/cmd/lantern\t[no test files]\nok  \tgithub.com/acme/lantern/internal/wire\t9.049s\nok  \tgithub.com/acme/lantern/internal/cache\t5.731s\nok  \tgithub.com/acme/lantern/internal/store\t7.536s\nok  \tgithub.com/acme/lantern/internal/sync\t8.685s\nok  \tgithub.com/acme/lantern/internal/api\t5.835s\nok  \tgithub.com/acme/lantern/internal/config\t6.717s\n?   \tgithub.com/acme/lantern/internal/metrics\t[no test files]\nok  \tgithub.com/acme/lantern/cmd/lantern\t6.498s\nok  \tgithub.com/acme/lantern/internal/wire\t3.533s\nok  \tgithub.com/acme/lantern/internal/cache\t7.583s\nok  \tgithub.com/acme/lantern/internal/store\t7.572s\nok  \tgithub.com/acme/lantern/internal/sync\t8.689s\nok  \tgithub.com/acme/lantern/internal/api\t1.745s\n?   \tgithub.com/acme/lantern/internal/config\t[no test files]\nok  \tgithub.com/acme/lantern/internal/metrics\t7.184s\nok  \tgithub.com/acme/lantern/cmd/lantern\t5.609s\nok  \tgithub.com/acme/lantern/internal/wire\t3.718s\nok  \tgithub.com/acme/lantern/internal/cache\t1.873s\nok  \tgithub.com/acme/lantern/internal/store\t8.729s\nok  \tgithub.com/acme/lantern/internal/sync\t5.024s\n?   \tgithub.com/acme/lantern/internal/api\t[no test files]\nok  \tgithub.com/acme/lantern/internal/config\t7.295s\nok  \tgithub.com/acme/lantern/internal/metrics\t1.480s\nok  \tgithub.com/acme/lantern/cmd/lantern\t2.564s\nok  \tgithub.com/acme/lantern/internal/wire\t7.856s\nok  \tgithub.com/acme/lantern/internal/cache\t8.494s\nok  \tgithub.com/acme/lantern/internal/store\t8.119s\n?   \tgithub.com/acme/lantern/internal/sync\t[no test files]\nok  \tgithub.com/acme/lantern/internal/api\t4.439s\nok  \tgithub.com/acme/lantern/internal/config\t4.677s\nok  \tgithub.com/acme/lantern/internal/metrics\t4.326s\nok  \tgithub.com/acme/lantern/cmd/lantern\t0.425s\nok  \tgithub.com/acme/lantern/internal/wire\t9.208s\nok  \tgithub.com/acme/lantern/internal/cache\t1.301s\n?   \tgithub.com/acme/lantern/internal/store\t[no test files]\nok  \tgithub.com/acme/lantern/internal/sync\t5.690s\n",
+        "queuedAt": null,
+        "position": 0,
+        "why": ""
+      },
+      {
+        "key": "sparrow-ml/20261124-172100-2400/2026-11-24T17:21:00Z",
+        "id": "20261124-172100-2400",
+        "box": "sparrow-ml",
+        "boxUid": "62527752-a135-5fef-8f9a-5605bfe84c20",
+        "machine": "studio",
+        "state": "running",
+        "exit": null,
+        "startedAt": "2026-11-24T17:21:00Z",
+        "endedAt": null,
+        "reason": "Property tests take 12 minutes here; running them on a box while I write the docs.",
+        "command": "uv run pytest -x tests/",
+        "kind": "py-test",
+        "repo": "https://github.com/acme/sparrow-ml",
+        "branch": "fix/tokenizer-pad",
+        "commit": "03eb1daf3a6902f5f6984eafab80f4130f0cd196",
+        "agent": {
+          "client": "cli",
+          "session": "sparrow-wt-2",
+          "host": "dev-laptop",
+          "worktree": "C:\\Users\\dev\\src\\sparrow-wt-2"
+        },
+        "size": "medium",
+        "gpu": false,
+        "tail": "tests/test_model.py ................................. [ 41%]\ntests/test_schedule.py ............................. [ 43%]\ntests/test_tokenizer.py ............................. [ 44%]\ntests/test_data.py ................................... [ 46%]\ntests/test_model.py ............... [ 47%]\ntests/test_schedule.py ......................... [ 49%]\ntests/test_tokenizer.py ........................... [ 50%]\ntests/test_data.py ................ [ 52%]\ntests/test_model.py ................. [ 53%]\ntests/test_schedule.py ......... [ 55%]\ntests/test_tokenizer.py .................... [ 56%]\ntests/test_data.py .......................... [ 58%]\ntests/test_model.py ................. [ 60%]\ntests/test_schedule.py ................ [ 61%]\ntests/test_tokenizer.py ................... [ 63%]\ntests/test_data.py ................................... [ 64%]\ntests/test_model.py ........................... [ 66%]\ntests/test_schedule.py ........................... [ 67%]\ntests/test_tokenizer.py ........................... [ 69%]\ntests/test_data.py ................... [ 70%]\ntests/test_model.py ................. [ 72%]\ntests/test_schedule.py ................. [ 73%]\ntests/test_tokenizer.py .................................. [ 75%]\ntests/test_data.py ................................... [ 76%]\ntests/test_model.py ............. [ 78%]\ntests/test_schedule.py ........... [ 80%]\ntests/test_tokenizer.py ......................... [ 81%]\ntests/test_data.py .............. [ 83%]\ntests/test_model.py ................................... [ 84%]\ntests/test_schedule.py ............................ [ 86%]\ntests/test_tokenizer.py ......... [ 87%]\ntests/test_data.py .............................. [ 89%]\ntests/test_model.py ............ [ 90%]\ntests/test_schedule.py ................ [ 92%]\ntests/test_tokenizer.py ............................... [ 93%]\ntests/test_data.py ..................................... [ 95%]\ntests/test_model.py .................. [ 96%]\ntests/test_schedule.py ........................ [ 98%]\ntests/test_tokenizer.py ................ [100%]\n",
+        "queuedAt": null,
+        "position": 0,
+        "why": ""
+      },
+      {
+        "key": "orbit-android-028a/20261124-162919-5029/2026-11-24T16:29:19Z",
+        "id": "20261124-162919-5029",
+        "box": "orbit-android-028a",
+        "boxUid": "2b6fa83e-4a32-f49b-7ce3-11151b085579",
+        "machine": "pc",
+        "state": "done",
+        "exit": 0,
+        "startedAt": "2026-11-24T16:29:19Z",
+        "endedAt": "2026-11-24T16:37:56Z",
+        "reason": "Robolectric unit tests for the sync change; the full run needs a lot of disk.",
+        "command": "./gradlew :app:testDebugUnitTest",
+        "kind": "gradle",
+        "repo": "https://github.com/acme/orbit-android",
+        "branch": "main",
+        "commit": "f8c15d9d5d11a545dfe0e75285f3d6123b9cf973",
+        "agent": {
+          "client": "claude-code",
+          "session": "amber-fox",
+          "host": "dev-laptop",
+          "worktree": "C:\\Users\\dev\\src\\orbit-android\\.claude\\worktrees\\agent-9b20"
+        },
+        "size": "large",
+        "gpu": false,
+        "tail": "$ ./gradlew :app:testDebugUnitTest\n\u003e Task :app:compileDebugKotlin\n\u003e Task :app:processDebugResources\n\u003e Task :core:testDebugUnitTest\n\u003e Task :app:testDebugUnitTest\n\u003e Task :sync:testDebugUnitTest\n\u003e Task :app:compileDebugKotlin\n\u003e Task :app:processDebugResources\n\u003e Task :core:testDebugUnitTest\n\u003e Task :app:testDebugUnitTest\n\u003e Task :sync:testDebugUnitTest\n\u003e Task :app:compileDebugKotlin\nBUILD SUCCESSFUL in 7m 12s\n",
+        "queuedAt": null,
+        "position": 0,
+        "why": ""
+      },
+      {
+        "key": "tidepool-a214/20261124-135957-706b/2026-11-24T13:59:57Z",
+        "id": "20261124-135957-706b",
+        "box": "tidepool-a214",
+        "boxUid": "1bf04878-51cb-348f-ffac-51bed39d48ae",
+        "machine": "pc",
+        "state": "done",
+        "exit": 0,
+        "startedAt": "2026-11-24T13:59:57Z",
+        "endedAt": "2026-11-24T14:01:32Z",
+        "reason": "Production build to check the bundle size budget.",
+        "command": "npm run build",
+        "kind": "build",
+        "repo": "https://github.com/acme/tidepool",
+        "branch": "fix/hydration-flash",
+        "commit": "fe641079eedeaee203c73f2a6f2046acb816cfaf",
+        "agent": {
+          "client": "codex",
+          "session": "brisk-heron",
+          "host": "dev-laptop",
+          "worktree": "C:\\Users\\dev\\src\\tidepool"
+        },
+        "size": "small",
+        "gpu": false,
+        "tail": "$ npm run build\n  CC   build/tidepool/obj00.o\n  CC   build/tidepool/obj01.o\n  CC   build/tidepool/obj02.o\n  CC   build/tidepool/obj03.o\n  CC   build/tidepool/obj04.o\n  CC   build/tidepool/obj05.o\n  CC   build/tidepool/obj06.o\n  CC   build/tidepool/obj07.o\n  CC   build/tidepool/obj08.o\n  CC   build/tidepool/obj09.o\n",
+        "queuedAt": null,
+        "position": 0,
+        "why": ""
+      },
+      {
+        "key": "sparrow-ml/20261124-105103-5bf1/2026-11-24T10:51:03Z",
+        "id": "20261124-105103-5bf1",
+        "box": "sparrow-ml",
+        "boxUid": "f58f2737-9235-6686-96a8-e7da0700cb73",
+        "machine": "pc",
+        "state": "done",
+        "exit": 1,
+        "startedAt": "2026-11-24T10:51:03Z",
+        "endedAt": "2026-11-24T10:54:05Z",
+        "reason": "Property tests take 12 minutes here; running them on a box while I write the docs.",
+        "command": "uv run pytest -x tests/",
+        "kind": "py-test",
+        "repo": "https://github.com/acme/sparrow-ml",
+        "branch": "fix/tokenizer-pad",
+        "commit": "86d55a484f32bf8793d6346e8732ce4791c4b81f",
+        "agent": {
+          "client": "cli",
+          "session": "sparrow-wt-2",
+          "host": "dev-laptop",
+          "worktree": "C:\\Users\\dev\\src\\sparrow-wt-2"
+        },
+        "size": "medium",
+        "gpu": false,
+        "tail": "$ uv run pytest -x tests/\ntests/test_tokenizer.py ......... [  3%]\ntests/test_data.py ....................... [  6%]\ntests/test_model.py ................................ [ 10%]\ntests/test_schedule.py ........ [ 13%]\ntests/test_tokenizer.py .................. [ 16%]\ntests/test_data.py ............................... [ 20%]\ntests/test_model.py ............................... [ 23%]\ntests/test_schedule.py ................ [ 26%]\ntests/test_tokenizer.py ......... [ 30%]\ntests/test_data.py ............................... [ 33%]\ntests/test_model.py ............ [ 36%]\ntests/test_schedule.py ........................ [ 40%]\ntests/test_tokenizer.py ........................... [ 43%]\ntests/test_data.py ............. [ 46%]\ntests/test_model.py ................... [ 50%]\ntests/test_schedule.py ............. [ 53%]\ntests/test_tokenizer.py .............. [ 56%]\ntests/test_data.py ...................... [ 60%]\ntests/test_model.py .................... [ 63%]\ntests/test_schedule.py ......... [ 66%]\ntests/test_tokenizer.py ........... [ 70%]\ntests/test_data.py ..................... [ 73%]\ntests/test_model.py ..................................... [ 76%]\ntests/test_schedule.py .................................. [ 80%]\ntests/test_tokenizer.py ........... [ 83%]\ntests/test_data.py ................. [ 86%]\ntests/test_model.py ................................. [ 90%]\ntests/test_schedule.py ............................ [ 93%]\ntests/test_tokenizer.py ........... [ 96%]\ntests/test_data.py .......... [100%]\nerror: process exited with status 1\n",
+        "queuedAt": null,
+        "position": 0,
+        "why": ""
+      },
+      {
+        "key": "tidepool/20261124-074637-6aa5/2026-11-24T07:46:37Z",
+        "id": "20261124-074637-6aa5",
+        "box": "tidepool",
+        "boxUid": "8d7878ac-cad2-3d3d-4bfa-f09f197e9aff",
+        "machine": "pc",
+        "state": "done",
+        "exit": 1,
+        "startedAt": "2026-11-24T07:46:37Z",
+        "endedAt": "2026-11-24T07:53:31Z",
+        "reason": "Whole vitest suite after the router refactor; it spawns a worker per core.",
+        "command": "npx vitest run",
+        "kind": "js-test",
+        "repo": "https://github.com/acme/tidepool",
+        "branch": "main",
+        "commit": "8abf62aebb4a1508f7037c03ce42853652cf31d6",
+        "agent": {
+          "client": "codex",
+          "session": "brisk-heron",
+          "host": "dev-laptop",
+          "worktree": "C:\\Users\\dev\\src\\tidepool"
+        },
+        "size": "medium",
+        "gpu": false,
+        "tail": "$ npx vitest run\n ✓ src/router/cache.test.ts (21 tests) 708ms\n ✓ src/store/session.test.ts (21 tests) 551ms\n ✓ src/ui/Button.test.tsx (30 tests) 773ms\n ✓ src/api/client.test.ts (18 tests) 792ms\n ✓ src/hydrate.test.ts (13 tests) 223ms\n ✓ src/router/cache.test.ts (25 tests) 690ms\n ✓ src/store/session.test.ts (27 tests) 61ms\n ✓ src/ui/Button.test.tsx (23 tests) 333ms\n ✓ src/api/client.test.ts (21 tests) 255ms\n ✗ src/router/cache.test.ts \u003e evicts the oldest entry\n   AssertionError: expected 3 to be 2\n Test Files  1 failed | 41 passed (42)\n",
+        "queuedAt": null,
+        "position": 0,
+        "why": ""
+      },
+      {
+        "key": "tidepool/20261124-071344-2075/2026-11-24T07:13:44Z",
+        "id": "20261124-071344-2075",
+        "box": "tidepool",
+        "boxUid": "8d7878ac-cad2-3d3d-4bfa-f09f197e9aff",
+        "machine": "pc",
+        "state": "done",
+        "exit": 2,
+        "startedAt": "2026-11-24T07:13:44Z",
+        "endedAt": "2026-11-24T07:18:12Z",
+        "reason": "Whole vitest suite after the router refactor; it spawns a worker per core.",
+        "command": "npx vitest run",
+        "kind": "js-test",
+        "repo": "https://github.com/acme/tidepool",
+        "branch": "main",
+        "commit": "1602318845df868796cc43a80d0f0d42bddff241",
+        "agent": {
+          "client": "codex",
+          "session": "brisk-heron",
+          "host": "dev-laptop",
+          "worktree": "C:\\Users\\dev\\src\\tidepool"
+        },
+        "size": "medium",
+        "gpu": false,
+        "tail": "$ npx vitest run\n ✓ src/router/cache.test.ts (18 tests) 525ms\n ✓ src/store/session.test.ts (25 tests) 768ms\n ✓ src/ui/Button.test.tsx (11 tests) 496ms\n ✓ src/api/client.test.ts (13 tests) 336ms\n ✓ src/hydrate.test.ts (14 tests) 166ms\n ✓ src/router/cache.test.ts (21 tests) 400ms\n ✓ src/store/session.test.ts (10 tests) 844ms\n ✓ src/ui/Button.test.tsx (18 tests) 890ms\n ✓ src/api/client.test.ts (18 tests) 695ms\n ✓ src/hydrate.test.ts (3 tests) 840ms\n ✓ src/router/cache.test.ts (25 tests) 104ms\n ✓ src/store/session.test.ts (3 tests) 433ms\n ✓ src/ui/Button.test.tsx (9 tests) 225ms\n ✗ src/router/cache.test.ts \u003e evicts the oldest entry\n   AssertionError: expected 3 to be 2\n Test Files  1 failed | 41 passed (42)\n",
+        "queuedAt": null,
+        "position": 0,
+        "why": ""
+      },
+      {
+        "key": "sparrow-ml-88c5/20261124-070708-0cab/2026-11-24T07:07:08Z",
+        "id": "20261124-070708-0cab",
+        "box": "sparrow-ml-88c5",
+        "boxUid": "f1b69d71-73ad-f303-adfa-56b910d7e660",
+        "machine": "pc",
+        "state": "done",
+        "exit": 0,
+        "startedAt": "2026-11-24T07:07:08Z",
+        "endedAt": "2026-11-24T07:26:55Z",
+        "reason": "Fine-tuning smoke test; it needs CUDA.",
+        "command": "uv run python train.py --smoke --steps 200",
+        "kind": "gpu",
+        "repo": "https://github.com/acme/sparrow-ml",
+        "branch": "fix/tokenizer-pad",
+        "commit": "76376861fbb113e19e685e666468592b0d891afd",
+        "agent": {
+          "client": "claude-code",
+          "session": "still-pine",
+          "host": "dev-laptop",
+          "worktree": "C:\\Users\\dev\\src\\sparrow-ml"
+        },
+        "size": "gpu",
+        "gpu": true,
+        "tail": "$ uv run python train.py --smoke --steps 200\nstep    5/200  loss 2.8229  lr 2.0e-4  4.0 it/s  gpu mem 6.4 GiB\nstep   11/200  loss 2.7756  lr 2.0e-4  3.7 it/s  gpu mem 6.8 GiB\nstep   16/200  loss 2.7613  lr 2.0e-4  3.4 it/s  gpu mem 6.4 GiB\nstep   22/200  loss 2.7141  lr 2.0e-4  3.2 it/s  gpu mem 6.8 GiB\nstep   27/200  loss 2.6716  lr 2.0e-4  3.4 it/s  gpu mem 6.4 GiB\nstep   33/200  loss 2.6091  lr 2.0e-4  4.0 it/s  gpu mem 6.0 GiB\nstep   38/200  loss 2.5734  lr 2.0e-4  3.6 it/s  gpu mem 6.0 GiB\nstep   44/200  loss 2.5437  lr 2.0e-4  4.0 it/s  gpu mem 6.4 GiB\nstep   50/200  loss 2.4955  lr 2.0e-4  4.0 it/s  gpu mem 6.7 GiB\nstep   55/200  loss 2.4467  lr 2.0e-4  3.2 it/s  gpu mem 6.3 GiB\nstep   61/200  loss 2.4317  lr 2.0e-4  3.5 it/s  gpu mem 6.8 GiB\nstep   66/200  loss 2.4012  lr 2.0e-4  3.1 it/s  gpu mem 6.6 GiB\n",
+        "queuedAt": null,
+        "position": 0,
+        "why": ""
+      },
+      {
+        "key": "orbit-android/20261124-070214-14b3/2026-11-24T07:02:14Z",
+        "id": "20261124-070214-14b3",
+        "box": "orbit-android",
+        "boxUid": "0c8c4f0c-6ab0-7962-39fe-aeff124ea4ed",
+        "machine": "pc",
+        "state": "done",
+        "exit": 0,
+        "startedAt": "2026-11-24T07:02:14Z",
+        "endedAt": "2026-11-24T07:09:26Z",
+        "reason": "Lint and a release build, so the PR's CI isn't the first to see them.",
+        "command": "./gradlew lint assembleRelease",
+        "kind": "gradle",
+        "repo": "https://github.com/acme/orbit-android",
+        "branch": "fix/sync-retry",
+        "commit": "b4ac17558a711c9b761ea8fda5b38d7b155626b5",
+        "agent": {
+          "client": "claude-code",
+          "session": "amber-fox",
+          "host": "dev-laptop",
+          "worktree": "C:\\Users\\dev\\src\\orbit-android\\.claude\\worktrees\\agent-9b20"
+        },
+        "size": "medium",
+        "gpu": false,
+        "tail": "$ ./gradlew lint assembleRelease\n\u003e Task :app:compileDebugKotlin\n\u003e Task :app:processDebugResources\n\u003e Task :core:testDebugUnitTest\n\u003e Task :app:testDebugUnitTest\n\u003e Task :sync:testDebugUnitTest\n\u003e Task :app:compileDebugKotlin\n\u003e Task :app:processDebugResources\n\u003e Task :core:testDebugUnitTest\n\u003e Task :app:testDebugUnitTest\n\u003e Task :sync:testDebugUnitTest\n\u003e Task :app:compileDebugKotlin\n\u003e Task :app:processDebugResources\n\u003e Task :core:testDebugUnitTest\n\u003e Task :app:testDebugUnitTest\n\u003e Task :sync:testDebugUnitTest\n\u003e Task :app:compileDebugKotlin\n\u003e Task :app:processDebugResources\n\u003e Task :core:testDebugUnitTest\n\u003e Task :app:testDebugUnitTest\n\u003e Task :sync:testDebugUnitTest\n\u003e Task :app:compileDebugKotlin\n\u003e Task :app:processDebugResources\n\u003e Task :core:testDebugUnitTest\n\u003e Task :app:testDebugUnitTest\n\u003e Task :sync:testDebugUnitTest\n\u003e Task :app:compileDebugKotlin\n\u003e Task :app:processDebugResources\n\u003e Task :core:testDebugUnitTest\n\u003e Task :app:testDebugUnitTest\n\u003e Task :sync:testDebugUnitTest\nBUILD SUCCESSFUL in 7m 12s\n",
+        "queuedAt": null,
+        "position": 0,
+        "why": ""
+      },
+      {
+        "key": "lantern/20261124-063238-0971/2026-11-24T06:32:38Z",
+        "id": "20261124-063238-0971",
+        "box": "lantern",
+        "boxUid": "bc8fa418-6964-3bcf-a512-1e76a381d00f",
+        "machine": "pc",
+        "state": "done",
+        "exit": 0,
+        "startedAt": "2026-11-24T06:32:38Z",
+        "endedAt": "2026-11-24T06:35:08Z",
+        "reason": "Cross-compiling the release binaries for two platforms at once.",
+        "command": "go build ./cmd/... \u0026\u0026 GOOS=windows go build ./cmd/...",
+        "kind": "go-build",
+        "repo": "https://github.com/acme/lantern",
+        "branch": "feat/resumable-sync",
+        "commit": "6b4acf83e795927e7363e79082e73e6795dffd96",
+        "agent": {
+          "client": "claude-code",
+          "session": "quiet-otter",
+          "host": "dev-laptop",
+          "worktree": "C:\\Users\\dev\\src\\lantern\\.claude\\worktrees\\agent-3f1c"
+        },
+        "size": "medium",
+        "gpu": false,
+        "tail": "$ go build ./cmd/... \u0026\u0026 GOOS=windows go build ./cmd/...\ngithub.com/acme/lantern/internal/store\ngithub.com/acme/lantern/internal/sync\ngithub.com/acme/lantern/internal/api\ngithub.com/acme/lantern/internal/config\ngithub.com/acme/lantern/internal/metrics\ngithub.com/acme/lantern/cmd/lantern\ngithub.com/acme/lantern/internal/wire\ngithub.com/acme/lantern/internal/cache\ngithub.com/acme/lantern/internal/store\ngithub.com/acme/lantern/internal/sync\ngithub.com/acme/lantern/internal/api\ngithub.com/acme/lantern/internal/config\ngithub.com/acme/lantern/internal/metrics\ngithub.com/acme/lantern/cmd/lantern\ngithub.com/acme/lantern/internal/wire\ngithub.com/acme/lantern/internal/cache\ngithub.com/acme/lantern/internal/store\ngithub.com/acme/lantern/internal/sync\ngithub.com/acme/lantern/internal/api\ngithub.com/acme/lantern/internal/config\ngithub.com/acme/lantern/internal/metrics\ngithub.com/acme/lantern/cmd/lantern\ngithub.com/acme/lantern/internal/wire\ngithub.com/acme/lantern/internal/cache\ngithub.com/acme/lantern/internal/store\ngithub.com/acme/lantern/internal/sync\ngithub.com/acme/lantern/internal/api\ngithub.com/acme/lantern/internal/config\ngithub.com/acme/lantern/internal/metrics\ngithub.com/acme/lantern/cmd/lantern\n",
+        "queuedAt": null,
+        "position": 0,
+        "why": ""
+      },
+      {
+        "key": "tidepool-8719/20261124-060813-0d68/2026-11-24T06:08:13Z",
+        "id": "20261124-060813-0d68",
+        "box": "tidepool-8719",
+        "boxUid": "a6ad6355-1927-c706-3874-d368b7d6e019",
+        "machine": "pc",
+        "state": "done",
+        "exit": 0,
+        "startedAt": "2026-11-24T06:08:13Z",
+        "endedAt": "2026-11-24T06:11:56Z",
+        "reason": "Whole vitest suite after the router refactor; it spawns a worker per core.",
+        "command": "npx vitest run",
+        "kind": "js-test",
+        "repo": "https://github.com/acme/tidepool",
+        "branch": "main",
+        "commit": "0e51fe6c97424bc0785f5728250f27c461eb34f9",
+        "agent": {
+          "client": "codex",
+          "session": "brisk-heron",
+          "host": "dev-laptop",
+          "worktree": "C:\\Users\\dev\\src\\tidepool"
+        },
+        "size": "medium",
+        "gpu": false,
+        "tail": "$ npx vitest run\n ✓ src/router/cache.test.ts (14 tests) 803ms\n ✓ src/store/session.test.ts (28 tests) 457ms\n ✓ src/ui/Button.test.tsx (18 tests) 129ms\n ✓ src/api/client.test.ts (15 tests) 747ms\n ✓ src/hydrate.test.ts (19 tests) 71ms\n ✓ src/router/cache.test.ts (20 tests) 639ms\n ✓ src/store/session.test.ts (29 tests) 772ms\n ✓ src/ui/Button.test.tsx (25 tests) 46ms\n ✓ src/api/client.test.ts (23 tests) 345ms\n ✓ src/hydrate.test.ts (13 tests) 281ms\n ✓ src/router/cache.test.ts (21 tests) 520ms\n ✓ src/store/session.test.ts (23 tests) 335ms\n ✓ src/ui/Button.test.tsx (13 tests) 621ms\n Test Files  42 passed (42)\n      Tests  611 passed (611)\n",
+        "queuedAt": null,
+        "position": 0,
+        "why": ""
+      },
+      {
+        "key": "tidepool-8cf0/20261124-060113-c92b/2026-11-24T06:01:13Z",
+        "id": "20261124-060113-c92b",
+        "box": "tidepool-8cf0",
+        "boxUid": "4da6f920-b24d-3192-fa57-a6e533a7a6e5",
+        "machine": "pc",
+        "state": "done",
+        "exit": 0,
+        "startedAt": "2026-11-24T06:01:13Z",
+        "endedAt": "2026-11-24T06:02:58Z",
+        "reason": "Production build to check the bundle size budget.",
+        "command": "npm run build",
+        "kind": "build",
+        "repo": "https://github.com/acme/tidepool",
+        "branch": "feat/router-cache",
+        "commit": "750b103cfbca8353f1d54a59c1b8e847bc463437",
+        "agent": {
+          "client": "codex",
+          "session": "brisk-heron",
+          "host": "dev-laptop",
+          "worktree": "C:\\Users\\dev\\src\\tidepool"
+        },
+        "size": "small",
+        "gpu": false,
+        "tail": "$ npm run build\n  CC   build/tidepool/obj00.o\n  CC   build/tidepool/obj01.o\n  CC   build/tidepool/obj02.o\n  CC   build/tidepool/obj03.o\n  CC   build/tidepool/obj04.o\n  CC   build/tidepool/obj05.o\n  CC   build/tidepool/obj06.o\n  CC   build/tidepool/obj07.o\n  CC   build/tidepool/obj08.o\n  CC   build/tidepool/obj09.o\n  CC   build/tidepool/obj10.o\n  CC   build/tidepool/obj11.o\n",
+        "queuedAt": null,
+        "position": 0,
+        "why": ""
+      },
+      {
+        "key": "sparrow-ml/20261124-054637-ff1c/2026-11-24T05:46:37Z",
+        "id": "20261124-054637-ff1c",
+        "box": "sparrow-ml",
+        "boxUid": "f58f2737-9235-6686-96a8-e7da0700cb73",
+        "machine": "pc",
+        "state": "lost",
+        "exit": null,
+        "startedAt": "2026-11-24T05:46:37Z",
+        "endedAt": "2026-11-24T05:57:28Z",
+        "reason": "Property tests take 12 minutes here; running them on a box while I write the docs.",
+        "command": "uv run pytest -x tests/",
+        "kind": "py-test",
+        "repo": "https://github.com/acme/sparrow-ml",
+        "branch": "fix/tokenizer-pad",
+        "commit": "9c1f44d1a2680e2a6b897bd2d091c12838c9f71c",
+        "agent": {
+          "client": "cli",
+          "session": "sparrow-wt-2",
+          "host": "dev-laptop",
+          "worktree": "C:\\Users\\dev\\src\\sparrow-wt-2"
+        },
+        "size": "medium",
+        "gpu": false,
+        "tail": "$ uv run pytest -x tests/\ntests/test_tokenizer.py ....................... [  6%]\ntests/test_data.py .......................... [ 13%]\ntests/test_model.py ......... [ 20%]\ntests/test_schedule.py ................................ [ 26%]\ntests/test_tokenizer.py ............ [ 33%]\ntests/test_data.py ............................. [ 40%]\ntests/test_model.py .............. [ 46%]\ntests/test_schedule.py .......................... [ 53%]\ntests/test_tokenizer.py ........................ [ 60%]\ntests/test_data.py .................. [ 66%]\ntests/test_model.py ......... [ 73%]\ntests/test_schedule.py .................................. [ 80%]\ntests/test_tokenizer.py ................................. [ 86%]\ntests/test_data.py ......................... [ 93%]\ntests/test_model.py ......................... [100%]\n",
+        "queuedAt": "2026-11-24T05:39:09Z",
+        "position": 0,
+        "why": ""
+      },
+      {
+        "key": "tidepool-1b01/20261124-053436-7fdf/2026-11-24T05:34:36Z",
+        "id": "20261124-053436-7fdf",
+        "box": "tidepool-1b01",
+        "boxUid": "f16a837a-0bca-4008-1111-5e04bb2d0550",
+        "machine": "pc",
+        "state": "done",
+        "exit": 0,
+        "startedAt": "2026-11-24T05:34:36Z",
+        "endedAt": "2026-11-24T05:40:26Z",
+        "reason": "Whole vitest suite after the router refactor; it spawns a worker per core.",
+        "command": "npx vitest run",
+        "kind": "js-test",
+        "repo": "https://github.com/acme/tidepool",
+        "branch": "main",
+        "commit": "87d440d6b0574b6d722c013af25103586bdd35d3",
+        "agent": {
+          "client": "codex",
+          "session": "brisk-heron",
+          "host": "dev-laptop",
+          "worktree": "C:\\Users\\dev\\src\\tidepool"
+        },
+        "size": "medium",
+        "gpu": false,
+        "tail": "$ npx vitest run\n ✓ src/router/cache.test.ts (22 tests) 913ms\n ✓ src/store/session.test.ts (5 tests) 765ms\n ✓ src/ui/Button.test.tsx (16 tests) 216ms\n ✓ src/api/client.test.ts (14 tests) 140ms\n ✓ src/hydrate.test.ts (12 tests) 312ms\n ✓ src/router/cache.test.ts (19 tests) 308ms\n ✓ src/store/session.test.ts (12 tests) 631ms\n ✓ src/ui/Button.test.tsx (3 tests) 548ms\n ✓ src/api/client.test.ts (31 tests) 502ms\n ✓ src/hydrate.test.ts (23 tests) 92ms\n ✓ src/router/cache.test.ts (4 tests) 244ms\n ✓ src/store/session.test.ts (18 tests) 791ms\n ✓ src/ui/Button.test.tsx (32 tests) 494ms\n ✓ src/api/client.test.ts (30 tests) 273ms\n ✓ src/hydrate.test.ts (16 tests) 569ms\n ✓ src/router/cache.test.ts (6 tests) 862ms\n Test Files  42 passed (42)\n      Tests  611 passed (611)\n",
+        "queuedAt": null,
+        "position": 0,
+        "why": ""
+      },
+      {
+        "key": "sparrow-ml-6e37/20261124-034907-bbc7/2026-11-24T03:49:07Z",
+        "id": "20261124-034907-bbc7",
+        "box": "sparrow-ml-6e37",
+        "boxUid": "1423df33-e254-f998-35f6-43b640ef177d",
+        "machine": "pc",
+        "state": "done",
+        "exit": 0,
+        "startedAt": "2026-11-24T03:49:07Z",
+        "endedAt": "2026-11-24T04:08:47Z",
+        "reason": "Fine-tuning smoke test; it needs CUDA.",
+        "command": "uv run python train.py --smoke --steps 200",
+        "kind": "gpu",
+        "repo": "https://github.com/acme/sparrow-ml",
+        "branch": "main",
+        "commit": "981f5ba69fb45b68c7a62031c15217fc56148b40",
+        "agent": {
+          "client": "cli",
+          "session": "sparrow-wt-2",
+          "host": "dev-laptop",
+          "worktree": "C:\\Users\\dev\\src\\sparrow-wt-2"
+        },
+        "size": "gpu",
+        "gpu": true,
+        "tail": "$ uv run python train.py --smoke --steps 200\nstep    6/200  loss 2.8188  lr 2.0e-4  3.9 it/s  gpu mem 6.8 GiB\nstep   12/200  loss 2.8003  lr 2.0e-4  3.8 it/s  gpu mem 6.7 GiB\nstep   18/200  loss 2.7441  lr 2.0e-4  3.9 it/s  gpu mem 6.6 GiB\nstep   24/200  loss 2.7168  lr 2.0e-4  3.9 it/s  gpu mem 6.1 GiB\nstep   30/200  loss 2.6501  lr 2.0e-4  3.9 it/s  gpu mem 6.3 GiB\nstep   36/200  loss 2.6086  lr 2.0e-4  3.8 it/s  gpu mem 6.3 GiB\nstep   42/200  loss 2.5627  lr 2.0e-4  3.8 it/s  gpu mem 6.0 GiB\nstep   48/200  loss 2.5656  lr 2.0e-4  3.8 it/s  gpu mem 6.5 GiB\nstep   54/200  loss 2.5100  lr 2.0e-4  3.6 it/s  gpu mem 6.6 GiB\nstep   60/200  loss 2.4764  lr 2.0e-4  3.1 it/s  gpu mem 6.5 GiB\nstep   66/200  loss 2.4214  lr 2.0e-4  3.1 it/s  gpu mem 6.7 GiB\n",
+        "queuedAt": null,
+        "position": 0,
+        "why": ""
+      },
+      {
+        "key": "sparrow-ml/20261124-032945-c569/2026-11-24T03:29:45Z",
+        "id": "20261124-032945-c569",
+        "box": "sparrow-ml",
+        "boxUid": "f58f2737-9235-6686-96a8-e7da0700cb73",
+        "machine": "pc",
+        "state": "done",
+        "exit": 0,
+        "startedAt": "2026-11-24T03:29:45Z",
+        "endedAt": "2026-11-24T03:34:40Z",
+        "reason": "Property tests take 12 minutes here; running them on a box while I write the docs.",
+        "command": "uv run pytest -x tests/",
+        "kind": "py-test",
+        "repo": "https://github.com/acme/sparrow-ml",
+        "branch": "exp/lora-rank",
+        "commit": "c02ba0f5d51a2e375096fd2b10b9392f4503aea5",
+        "agent": {
+          "client": "claude-code",
+          "session": "still-pine",
+          "host": "dev-laptop",
+          "worktree": "C:\\Users\\dev\\src\\sparrow-ml"
+        },
+        "size": "medium",
+        "gpu": false,
+        "tail": "$ uv run pytest -x tests/\ntests/test_tokenizer.py .............. [  3%]\ntests/test_data.py ............................ [  6%]\ntests/test_model.py ...................... [ 10%]\ntests/test_schedule.py .................... [ 13%]\ntests/test_tokenizer.py ............................... [ 16%]\ntests/test_data.py ............ [ 20%]\ntests/test_model.py ..................... [ 23%]\ntests/test_schedule.py ............................. [ 26%]\ntests/test_tokenizer.py ............. [ 30%]\ntests/test_data.py ........................... [ 33%]\ntests/test_model.py .......... [ 36%]\ntests/test_schedule.py ................ [ 40%]\ntests/test_tokenizer.py ............................. [ 43%]\ntests/test_data.py ............... [ 46%]\ntests/test_model.py ........................... [ 50%]\ntests/test_schedule.py .............................. [ 53%]\ntests/test_tokenizer.py ............................... [ 56%]\ntests/test_data.py ........ [ 60%]\ntests/test_model.py .................................... [ 63%]\ntests/test_schedule.py ......... [ 66%]\ntests/test_tokenizer.py ................................. [ 70%]\ntests/test_data.py ........... [ 73%]\ntests/test_model.py ................... [ 76%]\ntests/test_schedule.py .................. [ 80%]\ntests/test_tokenizer.py ......... [ 83%]\ntests/test_data.py ........................ [ 86%]\ntests/test_model.py ......................... [ 90%]\ntests/test_schedule.py ................... [ 93%]\ntests/test_tokenizer.py ............ [ 96%]\ntests/test_data.py .................................. [100%]\n======== 318 passed in 412.80s ========\n",
+        "queuedAt": null,
+        "position": 0,
+        "why": ""
+      },
+      {
+        "key": "sparrow-ml/20261124-021832-a792/2026-11-24T02:18:32Z",
+        "id": "20261124-021832-a792",
+        "box": "sparrow-ml",
+        "boxUid": "f58f2737-9235-6686-96a8-e7da0700cb73",
+        "machine": "pc",
+        "state": "done",
+        "exit": 0,
+        "startedAt": "2026-11-24T02:18:32Z",
+        "endedAt": "2026-11-24T02:26:16Z",
+        "reason": "Property tests take 12 minutes here; running them on a box while I write the docs.",
+        "command": "uv run pytest -x tests/",
+        "kind": "py-test",
+        "repo": "https://github.com/acme/sparrow-ml",
+        "branch": "fix/tokenizer-pad",
+        "commit": "86f0b1dcb30e5568e7f1843cc5141db383f2b109",
+        "agent": {
+          "client": "claude-code",
+          "session": "still-pine",
+          "host": "dev-laptop",
+          "worktree": "C:\\Users\\dev\\src\\sparrow-ml"
+        },
+        "size": "medium",
+        "gpu": false,
+        "tail": "$ uv run pytest -x tests/\ntests/test_tokenizer.py ..................................... [  3%]\ntests/test_data.py ......................... [  6%]\ntests/test_model.py .................. [ 10%]\ntests/test_schedule.py ................................. [ 13%]\ntests/test_tokenizer.py ............................. [ 16%]\ntests/test_data.py ...................... [ 20%]\ntests/test_model.py ..................................... [ 23%]\ntests/test_schedule.py .............. [ 26%]\ntests/test_tokenizer.py ........................... [ 30%]\ntests/test_data.py .......... [ 33%]\ntests/test_model.py .................... [ 36%]\ntests/test_schedule.py .................... [ 40%]\ntests/test_tokenizer.py ...................... [ 43%]\ntests/test_data.py ................ [ 46%]\ntests/test_model.py ................... [ 50%]\ntests/test_schedule.py ................................... [ 53%]\ntests/test_tokenizer.py .................................... [ 56%]\ntests/test_data.py ............... [ 60%]\ntests/test_model.py ............................ [ 63%]\ntests/test_schedule.py ..................................... [ 66%]\ntests/test_tokenizer.py .......................... [ 70%]\ntests/test_data.py .................................... [ 73%]\ntests/test_model.py .......................... [ 76%]\ntests/test_schedule.py ................... [ 80%]\ntests/test_tokenizer.py .................... [ 83%]\ntests/test_data.py ............................. [ 86%]\ntests/test_model.py ............. [ 90%]\ntests/test_schedule.py .................... [ 93%]\ntests/test_tokenizer.py .......................... [ 96%]\ntests/test_data.py .................... [100%]\n======== 318 passed in 412.80s ========\n",
+        "queuedAt": null,
+        "position": 0,
+        "why": ""
+      },
+      {
+        "key": "sparrow-ml-8889/20261124-012326-451e/2026-11-24T01:23:26Z",
+        "id": "20261124-012326-451e",
+        "box": "sparrow-ml-8889",
+        "boxUid": "1e802051-cca8-65e2-29da-7dca26b1611d",
+        "machine": "pc",
+        "state": "done",
+        "exit": 0,
+        "startedAt": "2026-11-24T01:23:26Z",
+        "endedAt": "2026-11-24T01:36:43Z",
+        "reason": "Fine-tuning smoke test; it needs CUDA.",
+        "command": "uv run python train.py --smoke --steps 200",
+        "kind": "gpu",
+        "repo": "https://github.com/acme/sparrow-ml",
+        "branch": "exp/lora-rank",
+        "commit": "86129d589565384263b648e0093f9f1235a5c0e9",
+        "agent": {
+          "client": "claude-code",
+          "session": "still-pine",
+          "host": "dev-laptop",
+          "worktree": "C:\\Users\\dev\\src\\sparrow-ml"
+        },
+        "size": "gpu",
+        "gpu": true,
+        "tail": "$ uv run python train.py --smoke --steps 200\nstep    4/200  loss 2.8428  lr 2.0e-4  3.3 it/s  gpu mem 6.5 GiB\nstep    8/200  loss 2.7665  lr 2.0e-4  3.3 it/s  gpu mem 6.5 GiB\nstep   12/200  loss 2.7531  lr 2.0e-4  3.4 it/s  gpu mem 6.0 GiB\nstep   16/200  loss 2.7052  lr 2.0e-4  4.0 it/s  gpu mem 6.2 GiB\nstep   20/200  loss 2.6836  lr 2.0e-4  3.9 it/s  gpu mem 6.5 GiB\nstep   25/200  loss 2.6020  lr 2.0e-4  3.2 it/s  gpu mem 6.7 GiB\nstep   29/200  loss 2.6051  lr 2.0e-4  3.8 it/s  gpu mem 6.3 GiB\nstep   33/200  loss 2.5463  lr 2.0e-4  3.0 it/s  gpu mem 6.0 GiB\nstep   37/200  loss 2.5144  lr 2.0e-4  3.7 it/s  gpu mem 6.6 GiB\nstep   41/200  loss 2.4492  lr 2.0e-4  3.5 it/s  gpu mem 6.0 GiB\nstep   45/200  loss 2.4192  lr 2.0e-4  3.2 it/s  gpu mem 6.5 GiB\nstep   50/200  loss 2.3904  lr 2.0e-4  3.3 it/s  gpu mem 6.0 GiB\nstep   54/200  loss 2.3634  lr 2.0e-4  3.4 it/s  gpu mem 6.0 GiB\nstep   58/200  loss 2.3028  lr 2.0e-4  3.5 it/s  gpu mem 6.6 GiB\nstep   62/200  loss 2.2474  lr 2.0e-4  3.7 it/s  gpu mem 6.4 GiB\nstep   66/200  loss 2.2425  lr 2.0e-4  3.3 it/s  gpu mem 6.1 GiB\n",
+        "queuedAt": null,
+        "position": 0,
+        "why": ""
+      },
+      {
+        "key": "orbit-android/20261124-002010-754a/2026-11-24T00:20:10Z",
+        "id": "20261124-002010-754a",
+        "box": "orbit-android",
+        "boxUid": "0c8c4f0c-6ab0-7962-39fe-aeff124ea4ed",
+        "machine": "pc",
+        "state": "done",
+        "exit": 0,
+        "startedAt": "2026-11-24T00:20:10Z",
+        "endedAt": "2026-11-24T00:25:56Z",
+        "reason": "Lint and a release build, so the PR's CI isn't the first to see them.",
+        "command": "./gradlew lint assembleRelease",
+        "kind": "gradle",
+        "repo": "https://github.com/acme/orbit-android",
+        "branch": "main",
+        "commit": "1a7e9f8b890b8328441814eadf2783cef397afa9",
+        "agent": {
+          "client": "claude-code",
+          "session": "amber-fox",
+          "host": "dev-laptop",
+          "worktree": "C:\\Users\\dev\\src\\orbit-android\\.claude\\worktrees\\agent-9b20"
+        },
+        "size": "medium",
+        "gpu": false,
+        "tail": "$ ./gradlew lint assembleRelease\n\u003e Task :app:compileDebugKotlin\n\u003e Task :app:processDebugResources\n\u003e Task :core:testDebugUnitTest\n\u003e Task :app:testDebugUnitTest\n\u003e Task :sync:testDebugUnitTest\n\u003e Task :app:compileDebugKotlin\n\u003e Task :app:processDebugResources\n\u003e Task :core:testDebugUnitTest\n\u003e Task :app:testDebugUnitTest\n\u003e Task :sync:testDebugUnitTest\n\u003e Task :app:compileDebugKotlin\n\u003e Task :app:processDebugResources\n\u003e Task :core:testDebugUnitTest\n\u003e Task :app:testDebugUnitTest\n\u003e Task :sync:testDebugUnitTest\n\u003e Task :app:compileDebugKotlin\n\u003e Task :app:processDebugResources\n\u003e Task :core:testDebugUnitTest\n\u003e Task :app:testDebugUnitTest\n\u003e Task :sync:testDebugUnitTest\n\u003e Task :app:compileDebugKotlin\n\u003e Task :app:processDebugResources\n\u003e Task :core:testDebugUnitTest\n\u003e Task :app:testDebugUnitTest\n\u003e Task :sync:testDebugUnitTest\n\u003e Task :app:compileDebugKotlin\n\u003e Task :app:processDebugResources\n\u003e Task :core:testDebugUnitTest\n\u003e Task :app:testDebugUnitTest\n\u003e Task :sync:testDebugUnitTest\nBUILD SUCCESSFUL in 7m 12s\n",
+        "queuedAt": null,
+        "position": 0,
+        "why": ""
+      },
+      {
+        "key": "tidepool-2a42/20261123-234953-2c66/2026-11-23T23:49:53Z",
+        "id": "20261123-234953-2c66",
+        "box": "tidepool-2a42",
+        "boxUid": "b8eb5740-c524-9fc3-eec4-69e6aaed8140",
+        "machine": "pc",
+        "state": "done",
+        "exit": 1,
+        "startedAt": "2026-11-23T23:49:53Z",
+        "endedAt": "2026-11-23T23:56:27Z",
+        "reason": "Whole vitest suite after the router refactor; it spawns a worker per core.",
+        "command": "npx vitest run",
+        "kind": "js-test",
+        "repo": "https://github.com/acme/tidepool",
+        "branch": "feat/router-cache",
+        "commit": "8e028a7cf3954af0776427dc705e93e390076831",
+        "agent": {
+          "client": "codex",
+          "session": "brisk-heron",
+          "host": "dev-laptop",
+          "worktree": "C:\\Users\\dev\\src\\tidepool"
+        },
+        "size": "medium",
+        "gpu": false,
+        "tail": "$ npx vitest run\n ✓ src/router/cache.test.ts (22 tests) 225ms\n ✓ src/store/session.test.ts (30 tests) 131ms\n ✓ src/ui/Button.test.tsx (14 tests) 194ms\n ✓ src/api/client.test.ts (9 tests) 49ms\n ✓ src/hydrate.test.ts (13 tests) 391ms\n ✓ src/router/cache.test.ts (9 tests) 668ms\n ✓ src/store/session.test.ts (8 tests) 773ms\n ✓ src/ui/Button.test.tsx (13 tests) 920ms\n ✓ src/api/client.test.ts (24 tests) 374ms\n ✓ src/hydrate.test.ts (11 tests) 858ms\n ✓ src/router/cache.test.ts (15 tests) 299ms\n ✓ src/store/session.test.ts (4 tests) 493ms\n ✓ src/ui/Button.test.tsx (12 tests) 222ms\n ✓ src/api/client.test.ts (10 tests) 260ms\n ✓ src/hydrate.test.ts (11 tests) 594ms\n ✗ src/router/cache.test.ts \u003e evicts the oldest entry\n   AssertionError: expected 3 to be 2\n Test Files  1 failed | 41 passed (42)\n",
+        "queuedAt": null,
+        "position": 0,
+        "why": ""
+      },
+      {
+        "key": "lantern-ecc7/20261123-230843-ef65/2026-11-23T23:08:43Z",
+        "id": "20261123-230843-ef65",
+        "box": "lantern-ecc7",
+        "boxUid": "e2e1b8a5-5ac5-52e1-45ac-b4df0bfd28bb",
+        "machine": "pc",
+        "state": "done",
+        "exit": 0,
+        "startedAt": "2026-11-23T23:08:43Z",
+        "endedAt": "2026-11-23T23:21:31Z",
+        "reason": "Release build with the full test matrix, about 20 minutes.",
+        "command": "make release",
+        "kind": "build",
+        "repo": "https://github.com/acme/lantern",
+        "branch": "fix/store-lock-order",
+        "commit": "7c87d4be97d1380e34b024fa300ec666f5189acb",
+        "agent": {
+          "client": "claude-code",
+          "session": "quiet-otter",
+          "host": "dev-laptop",
+          "worktree": "C:\\Users\\dev\\src\\lantern\\.claude\\worktrees\\agent-3f1c"
+        },
+        "size": "large",
+        "gpu": false,
+        "tail": "$ make release\n  CC   build/lantern/obj00.o\n  CC   build/lantern/obj01.o\n  CC   build/lantern/obj02.o\n  CC   build/lantern/obj03.o\n  CC   build/lantern/obj04.o\n  CC   build/lantern/obj05.o\n  CC   build/lantern/obj06.o\n  CC   build/lantern/obj07.o\n  CC   build/lantern/obj08.o\n  CC   build/lantern/obj09.o\n  CC   build/lantern/obj10.o\n  CC   build/lantern/obj11.o\n  CC   build/lantern/obj12.o\n  CC   build/lantern/obj13.o\n",
+        "queuedAt": null,
+        "position": 0,
+        "why": ""
+      },
+      {
+        "key": "lantern/20261123-215909-cccf/2026-11-23T21:59:09Z",
+        "id": "20261123-215909-cccf",
+        "box": "lantern",
+        "boxUid": "06de45a1-c1f3-94a8-1d81-658b0968a322",
+        "machine": "pc",
+        "state": "done",
+        "exit": 0,
+        "startedAt": "2026-11-23T21:59:09Z",
+        "endedAt": "2026-11-23T22:01:34Z",
+        "reason": "Cross-compiling the release binaries for two platforms at once.",
+        "command": "go build ./cmd/... \u0026\u0026 GOOS=windows go build ./cmd/...",
+        "kind": "go-build",
+        "repo": "https://github.com/acme/lantern",
+        "branch": "feat/metrics-export",
+        "commit": "ccc3c1f4a242f2fec0e70a7a96b24ba7c33b0738",
+        "agent": {
+          "client": "claude-code",
+          "session": "quiet-otter",
+          "host": "dev-laptop",
+          "worktree": "C:\\Users\\dev\\src\\lantern\\.claude\\worktrees\\agent-3f1c"
+        },
+        "size": "medium",
+        "gpu": false,
+        "tail": "$ go build ./cmd/... \u0026\u0026 GOOS=windows go build ./cmd/...\ngithub.com/acme/lantern/internal/store\ngithub.com/acme/lantern/internal/sync\ngithub.com/acme/lantern/internal/api\ngithub.com/acme/lantern/internal/config\ngithub.com/acme/lantern/internal/metrics\ngithub.com/acme/lantern/cmd/lantern\ngithub.com/acme/lantern/internal/wire\ngithub.com/acme/lantern/internal/cache\ngithub.com/acme/lantern/internal/store\ngithub.com/acme/lantern/internal/sync\ngithub.com/acme/lantern/internal/api\ngithub.com/acme/lantern/internal/config\ngithub.com/acme/lantern/internal/metrics\ngithub.com/acme/lantern/cmd/lantern\ngithub.com/acme/lantern/internal/wire\ngithub.com/acme/lantern/internal/cache\ngithub.com/acme/lantern/internal/store\ngithub.com/acme/lantern/internal/sync\ngithub.com/acme/lantern/internal/api\ngithub.com/acme/lantern/internal/config\ngithub.com/acme/lantern/internal/metrics\ngithub.com/acme/lantern/cmd/lantern\ngithub.com/acme/lantern/internal/wire\ngithub.com/acme/lantern/internal/cache\ngithub.com/acme/lantern/internal/store\ngithub.com/acme/lantern/internal/sync\ngithub.com/acme/lantern/internal/api\ngithub.com/acme/lantern/internal/config\ngithub.com/acme/lantern/internal/metrics\ngithub.com/acme/lantern/cmd/lantern\n",
+        "queuedAt": null,
+        "position": 0,
+        "why": ""
+      },
+      {
+        "key": "lantern-7ede/20261123-210625-8bd1/2026-11-23T21:06:25Z",
+        "id": "20261123-210625-8bd1",
+        "box": "lantern-7ede",
+        "boxUid": "8edc8b53-d127-57b5-9c4c-9a9f9e316644",
+        "machine": "pc",
+        "state": "done",
+        "exit": 0,
+        "startedAt": "2026-11-23T21:06:25Z",
+        "endedAt": "2026-11-23T21:18:18Z",
+        "reason": "Release build with the full test matrix, about 20 minutes.",
+        "command": "make release",
+        "kind": "build",
+        "repo": "https://github.com/acme/lantern",
+        "branch": "fix/store-lock-order",
+        "commit": "d33a86c9368c62281d3a71927ac52041f388653b",
+        "agent": {
+          "client": "claude-code",
+          "session": "quiet-otter",
+          "host": "dev-laptop",
+          "worktree": "C:\\Users\\dev\\src\\lantern\\.claude\\worktrees\\agent-3f1c"
+        },
+        "size": "large",
+        "gpu": false,
+        "tail": "$ make release\n  CC   build/lantern/obj00.o\n  CC   build/lantern/obj01.o\n  CC   build/lantern/obj02.o\n  CC   build/lantern/obj03.o\n  CC   build/lantern/obj04.o\n  CC   build/lantern/obj05.o\n  CC   build/lantern/obj06.o\n  CC   build/lantern/obj07.o\n  CC   build/lantern/obj08.o\n  CC   build/lantern/obj09.o\n  CC   build/lantern/obj10.o\n",
+        "queuedAt": null,
+        "position": 0,
+        "why": ""
+      },
+      {
+        "key": "orbit-android/20261123-203830-6b6e/2026-11-23T20:38:30Z",
+        "id": "20261123-203830-6b6e",
+        "box": "orbit-android",
+        "boxUid": "4d1c6b58-99a6-83e9-5e22-c41178f32774",
+        "machine": "pc",
+        "state": "done",
+        "exit": 1,
+        "startedAt": "2026-11-23T20:38:30Z",
+        "endedAt": "2026-11-23T20:43:05Z",
+        "reason": "Lint and a release build, so the PR's CI isn't the first to see them.",
+        "command": "./gradlew lint assembleRelease",
+        "kind": "gradle",
+        "repo": "https://github.com/acme/orbit-android",
+        "branch": "main",
+        "commit": "a549b5f8d9715d815c51175a4d62bf50dedf0da9",
+        "agent": {
+          "client": "claude-code",
+          "session": "amber-fox",
+          "host": "dev-laptop",
+          "worktree": "C:\\Users\\dev\\src\\orbit-android\\.claude\\worktrees\\agent-9b20"
+        },
+        "size": "medium",
+        "gpu": false,
+        "tail": "$ ./gradlew lint assembleRelease\n\u003e Task :app:compileDebugKotlin\n\u003e Task :app:processDebugResources\n\u003e Task :core:testDebugUnitTest\n\u003e Task :app:testDebugUnitTest\n\u003e Task :sync:testDebugUnitTest\n\u003e Task :app:compileDebugKotlin\n\u003e Task :app:processDebugResources\n\u003e Task :core:testDebugUnitTest\n\u003e Task :app:testDebugUnitTest\n\u003e Task :sync:testDebugUnitTest\n\u003e Task :app:compileDebugKotlin\n\u003e Task :app:processDebugResources\n\u003e Task :core:testDebugUnitTest\n\u003e Task :app:testDebugUnitTest\n\u003e Task :sync:testDebugUnitTest\n\u003e Task :app:compileDebugKotlin\n\u003e Task :app:processDebugResources\n\u003e Task :core:testDebugUnitTest\n\u003e Task :app:testDebugUnitTest\n\u003e Task :sync:testDebugUnitTest\n\u003e Task :app:compileDebugKotlin\n\u003e Task :app:processDebugResources\n\u003e Task :core:testDebugUnitTest\n\u003e Task :app:testDebugUnitTest\n\u003e Task :sync:testDebugUnitTest\n\u003e Task :app:compileDebugKotlin\n\u003e Task :app:processDebugResources\n\u003e Task :core:testDebugUnitTest\n\u003e Task :app:testDebugUnitTest\n\u003e Task :sync:testDebugUnitTest\nerror: process exited with status 1\n",
+        "queuedAt": null,
+        "position": 0,
+        "why": ""
+      },
+      {
+        "key": "lantern-95ca/20261123-201417-2706/2026-11-23T20:14:17Z",
+        "id": "20261123-201417-2706",
+        "box": "lantern-95ca",
+        "boxUid": "138688db-b3c6-23dd-4e09-d30a4589a9bb",
+        "machine": "pc",
+        "state": "done",
+        "exit": 0,
+        "startedAt": "2026-11-23T20:14:17Z",
+        "endedAt": "2026-11-23T20:26:23Z",
+        "reason": "Release build with the full test matrix, about 20 minutes.",
+        "command": "make release",
+        "kind": "build",
+        "repo": "https://github.com/acme/lantern",
+        "branch": "feat/metrics-export",
+        "commit": "71160520cb39ca496a8b243c6d9cd75a28b4a30a",
+        "agent": {
+          "client": "claude-code",
+          "session": "quiet-otter",
+          "host": "dev-laptop",
+          "worktree": "C:\\Users\\dev\\src\\lantern\\.claude\\worktrees\\agent-3f1c"
+        },
+        "size": "large",
+        "gpu": false,
+        "tail": "$ make release\n  CC   build/lantern/obj00.o\n  CC   build/lantern/obj01.o\n  CC   build/lantern/obj02.o\n  CC   build/lantern/obj03.o\n  CC   build/lantern/obj04.o\n  CC   build/lantern/obj05.o\n  CC   build/lantern/obj06.o\n  CC   build/lantern/obj07.o\n  CC   build/lantern/obj08.o\n  CC   build/lantern/obj09.o\n  CC   build/lantern/obj10.o\n  CC   build/lantern/obj11.o\n  CC   build/lantern/obj12.o\n  CC   build/lantern/obj13.o\n",
+        "queuedAt": null,
+        "position": 0,
+        "why": ""
+      },
+      {
+        "key": "orbit-android-e28d/20261123-195651-958f/2026-11-23T19:56:51Z",
+        "id": "20261123-195651-958f",
+        "box": "orbit-android-e28d",
+        "boxUid": "eeffbc80-dba3-074c-9504-7268475f713e",
+        "machine": "pc",
+        "state": "done",
+        "exit": 0,
+        "startedAt": "2026-11-23T19:56:51Z",
+        "endedAt": "2026-11-23T20:04:47Z",
+        "reason": "Lint and a release build, so the PR's CI isn't the first to see them.",
+        "command": "./gradlew lint assembleRelease",
+        "kind": "gradle",
+        "repo": "https://github.com/acme/orbit-android",
+        "branch": "fix/sync-retry",
+        "commit": "26880602bb87a90fbfc9b42f714dc50d62b1b162",
+        "agent": {
+          "client": "claude-code",
+          "session": "amber-fox",
+          "host": "dev-laptop",
+          "worktree": "C:\\Users\\dev\\src\\orbit-android\\.claude\\worktrees\\agent-9b20"
+        },
+        "size": "medium",
+        "gpu": false,
+        "tail": "$ ./gradlew lint assembleRelease\n\u003e Task :app:compileDebugKotlin\n\u003e Task :app:processDebugResources\n\u003e Task :core:testDebugUnitTest\n\u003e Task :app:testDebugUnitTest\n\u003e Task :sync:testDebugUnitTest\n\u003e Task :app:compileDebugKotlin\n\u003e Task :app:processDebugResources\n\u003e Task :core:testDebugUnitTest\n\u003e Task :app:testDebugUnitTest\n\u003e Task :sync:testDebugUnitTest\n\u003e Task :app:compileDebugKotlin\n\u003e Task :app:processDebugResources\n\u003e Task :core:testDebugUnitTest\n\u003e Task :app:testDebugUnitTest\nBUILD SUCCESSFUL in 7m 12s\n",
+        "queuedAt": null,
+        "position": 0,
+        "why": ""
+      },
+      {
+        "key": "orbit-android-d5eb/20261123-183138-1538/2026-11-23T18:31:38Z",
+        "id": "20261123-183138-1538",
+        "box": "orbit-android-d5eb",
+        "boxUid": "aee85146-a835-f50f-d1d3-4b1ea97e66e3",
+        "machine": "pc",
+        "state": "done",
+        "exit": 0,
+        "startedAt": "2026-11-23T18:31:38Z",
+        "endedAt": "2026-11-23T18:42:26Z",
+        "reason": "",
+        "command": "./gradlew :app:testDebugUnitTest",
+        "kind": "gradle",
+        "repo": "https://github.com/acme/orbit-android",
+        "branch": "feat/offline-queue",
+        "commit": "2bf356c3ae80e52050a3c8c47c4c6b35b5a7ce04",
+        "agent": {
+          "client": "claude-code",
+          "session": "amber-fox",
+          "host": "dev-laptop",
+          "worktree": "C:\\Users\\dev\\src\\orbit-android\\.claude\\worktrees\\agent-9b20"
+        },
+        "size": "large",
+        "gpu": false,
+        "tail": "$ ./gradlew :app:testDebugUnitTest\n\u003e Task :app:compileDebugKotlin\n\u003e Task :app:processDebugResources\n\u003e Task :core:testDebugUnitTest\n\u003e Task :app:testDebugUnitTest\n\u003e Task :sync:testDebugUnitTest\n\u003e Task :app:compileDebugKotlin\n\u003e Task :app:processDebugResources\n\u003e Task :core:testDebugUnitTest\n\u003e Task :app:testDebugUnitTest\n\u003e Task :sync:testDebugUnitTest\n\u003e Task :app:compileDebugKotlin\nBUILD SUCCESSFUL in 7m 12s\n",
+        "queuedAt": null,
+        "position": 0,
+        "why": ""
+      },
+      {
+        "key": "lantern-8113/20261123-175725-56a0/2026-11-23T17:57:25Z",
+        "id": "20261123-175725-56a0",
+        "box": "lantern-8113",
+        "boxUid": "2d796d52-93aa-1da9-2a81-4afa55cb8460",
+        "machine": "pc",
+        "state": "done",
+        "exit": 0,
+        "startedAt": "2026-11-23T17:57:25Z",
+        "endedAt": "2026-11-23T18:01:14Z",
+        "reason": "Checking the whole module after rebasing on main, while I keep editing.",
+        "command": "go vet ./... \u0026\u0026 go test ./...",
+        "kind": "go-test",
+        "repo": "https://github.com/acme/lantern",
+        "branch": "fix/store-lock-order",
+        "commit": "b217f8c65411cf821eea6567301c26bdbbf10f53",
+        "agent": {
+          "client": "claude-code",
+          "session": "quiet-otter",
+          "host": "dev-laptop",
+          "worktree": "C:\\Users\\dev\\src\\lantern\\.claude\\worktrees\\agent-3f1c"
+        },
+        "size": "medium",
+        "gpu": false,
+        "tail": "$ go vet ./... \u0026\u0026 go test ./...\nok  \tgithub.com/acme/lantern/internal/store\t2.431s\nok  \tgithub.com/acme/lantern/internal/sync\t4.137s\nok  \tgithub.com/acme/lantern/internal/api\t4.946s\n?   \tgithub.com/acme/lantern/internal/config\t[no test files]\nok  \tgithub.com/acme/lantern/internal/metrics\t8.056s\nok  \tgithub.com/acme/lantern/cmd/lantern\t2.684s\nok  \tgithub.com/acme/lantern/internal/wire\t3.553s\nok  \tgithub.com/acme/lantern/internal/cache\t3.188s\n",
+        "queuedAt": null,
+        "position": 0,
+        "why": ""
+      }
+    ],
+    "source": "controller",
+    "now": "2026-11-24T17:30:00Z"
+  },
+  "jobs": {
+    "jobs": [
+      {
+        "key": "orbit-android-028a/20261124-162919-5029/2026-11-24T16:29:19Z",
+        "id": "20261124-162919-5029",
+        "box": "orbit-android-028a",
+        "boxUid": "2b6fa83e-4a32-f49b-7ce3-11151b085579",
+        "machine": "pc",
+        "state": "done",
+        "exit": 0,
+        "startedAt": "2026-11-24T16:29:19Z",
+        "endedAt": "2026-11-24T16:37:56Z",
+        "reason": "Robolectric unit tests for the sync change; the full run needs a lot of disk.",
+        "command": "./gradlew :app:testDebugUnitTest",
+        "kind": "gradle",
+        "repo": "https://github.com/acme/orbit-android",
+        "branch": "main",
+        "commit": "f8c15d9d5d11a545dfe0e75285f3d6123b9cf973",
+        "agent": {
+          "client": "claude-code",
+          "session": "amber-fox",
+          "host": "dev-laptop",
+          "worktree": "C:\\Users\\dev\\src\\orbit-android\\.claude\\worktrees\\agent-9b20"
+        },
+        "size": "large",
+        "gpu": false,
+        "tail": "$ ./gradlew :app:testDebugUnitTest\n\u003e Task :app:compileDebugKotlin\n\u003e Task :app:processDebugResources\n\u003e Task :core:testDebugUnitTest\n\u003e Task :app:testDebugUnitTest\n\u003e Task :sync:testDebugUnitTest\n\u003e Task :app:compileDebugKotlin\n\u003e Task :app:processDebugResources\n\u003e Task :core:testDebugUnitTest\n\u003e Task :app:testDebugUnitTest\n\u003e Task :sync:testDebugUnitTest\n\u003e Task :app:compileDebugKotlin\nBUILD SUCCESSFUL in 7m 12s\n",
+        "queuedAt": null,
+        "position": 0,
+        "why": ""
+      },
+      {
+        "key": "tidepool-a214/20261124-135957-706b/2026-11-24T13:59:57Z",
+        "id": "20261124-135957-706b",
+        "box": "tidepool-a214",
+        "boxUid": "1bf04878-51cb-348f-ffac-51bed39d48ae",
+        "machine": "pc",
+        "state": "done",
+        "exit": 0,
+        "startedAt": "2026-11-24T13:59:57Z",
+        "endedAt": "2026-11-24T14:01:32Z",
+        "reason": "Production build to check the bundle size budget.",
+        "command": "npm run build",
+        "kind": "build",
+        "repo": "https://github.com/acme/tidepool",
+        "branch": "fix/hydration-flash",
+        "commit": "fe641079eedeaee203c73f2a6f2046acb816cfaf",
+        "agent": {
+          "client": "codex",
+          "session": "brisk-heron",
+          "host": "dev-laptop",
+          "worktree": "C:\\Users\\dev\\src\\tidepool"
+        },
+        "size": "small",
+        "gpu": false,
+        "tail": "$ npm run build\n  CC   build/tidepool/obj00.o\n  CC   build/tidepool/obj01.o\n  CC   build/tidepool/obj02.o\n  CC   build/tidepool/obj03.o\n  CC   build/tidepool/obj04.o\n  CC   build/tidepool/obj05.o\n  CC   build/tidepool/obj06.o\n  CC   build/tidepool/obj07.o\n  CC   build/tidepool/obj08.o\n  CC   build/tidepool/obj09.o\n",
+        "queuedAt": null,
+        "position": 0,
+        "why": ""
+      },
+      {
+        "key": "sparrow-ml/20261124-105103-5bf1/2026-11-24T10:51:03Z",
+        "id": "20261124-105103-5bf1",
+        "box": "sparrow-ml",
+        "boxUid": "f58f2737-9235-6686-96a8-e7da0700cb73",
+        "machine": "pc",
+        "state": "done",
+        "exit": 1,
+        "startedAt": "2026-11-24T10:51:03Z",
+        "endedAt": "2026-11-24T10:54:05Z",
+        "reason": "Property tests take 12 minutes here; running them on a box while I write the docs.",
+        "command": "uv run pytest -x tests/",
+        "kind": "py-test",
+        "repo": "https://github.com/acme/sparrow-ml",
+        "branch": "fix/tokenizer-pad",
+        "commit": "86d55a484f32bf8793d6346e8732ce4791c4b81f",
+        "agent": {
+          "client": "cli",
+          "session": "sparrow-wt-2",
+          "host": "dev-laptop",
+          "worktree": "C:\\Users\\dev\\src\\sparrow-wt-2"
+        },
+        "size": "medium",
+        "gpu": false,
+        "tail": "$ uv run pytest -x tests/\ntests/test_tokenizer.py ......... [  3%]\ntests/test_data.py ....................... [  6%]\ntests/test_model.py ................................ [ 10%]\ntests/test_schedule.py ........ [ 13%]\ntests/test_tokenizer.py .................. [ 16%]\ntests/test_data.py ............................... [ 20%]\ntests/test_model.py ............................... [ 23%]\ntests/test_schedule.py ................ [ 26%]\ntests/test_tokenizer.py ......... [ 30%]\ntests/test_data.py ............................... [ 33%]\ntests/test_model.py ............ [ 36%]\ntests/test_schedule.py ........................ [ 40%]\ntests/test_tokenizer.py ........................... [ 43%]\ntests/test_data.py ............. [ 46%]\ntests/test_model.py ................... [ 50%]\ntests/test_schedule.py ............. [ 53%]\ntests/test_tokenizer.py .............. [ 56%]\ntests/test_data.py ...................... [ 60%]\ntests/test_model.py .................... [ 63%]\ntests/test_schedule.py ......... [ 66%]\ntests/test_tokenizer.py ........... [ 70%]\ntests/test_data.py ..................... [ 73%]\ntests/test_model.py ..................................... [ 76%]\ntests/test_schedule.py .................................. [ 80%]\ntests/test_tokenizer.py ........... [ 83%]\ntests/test_data.py ................. [ 86%]\ntests/test_model.py ................................. [ 90%]\ntests/test_schedule.py ............................ [ 93%]\ntests/test_tokenizer.py ........... [ 96%]\ntests/test_data.py .......... [100%]\nerror: process exited with status 1\n",
+        "queuedAt": null,
+        "position": 0,
+        "why": ""
+      },
+      {
+        "key": "tidepool/20261124-074637-6aa5/2026-11-24T07:46:37Z",
+        "id": "20261124-074637-6aa5",
+        "box": "tidepool",
+        "boxUid": "8d7878ac-cad2-3d3d-4bfa-f09f197e9aff",
+        "machine": "pc",
+        "state": "done",
+        "exit": 1,
+        "startedAt": "2026-11-24T07:46:37Z",
+        "endedAt": "2026-11-24T07:53:31Z",
+        "reason": "Whole vitest suite after the router refactor; it spawns a worker per core.",
+        "command": "npx vitest run",
+        "kind": "js-test",
+        "repo": "https://github.com/acme/tidepool",
+        "branch": "main",
+        "commit": "8abf62aebb4a1508f7037c03ce42853652cf31d6",
+        "agent": {
+          "client": "codex",
+          "session": "brisk-heron",
+          "host": "dev-laptop",
+          "worktree": "C:\\Users\\dev\\src\\tidepool"
+        },
+        "size": "medium",
+        "gpu": false,
+        "tail": "$ npx vitest run\n ✓ src/router/cache.test.ts (21 tests) 708ms\n ✓ src/store/session.test.ts (21 tests) 551ms\n ✓ src/ui/Button.test.tsx (30 tests) 773ms\n ✓ src/api/client.test.ts (18 tests) 792ms\n ✓ src/hydrate.test.ts (13 tests) 223ms\n ✓ src/router/cache.test.ts (25 tests) 690ms\n ✓ src/store/session.test.ts (27 tests) 61ms\n ✓ src/ui/Button.test.tsx (23 tests) 333ms\n ✓ src/api/client.test.ts (21 tests) 255ms\n ✗ src/router/cache.test.ts \u003e evicts the oldest entry\n   AssertionError: expected 3 to be 2\n Test Files  1 failed | 41 passed (42)\n",
+        "queuedAt": null,
+        "position": 0,
+        "why": ""
+      },
+      {
+        "key": "tidepool/20261124-071344-2075/2026-11-24T07:13:44Z",
+        "id": "20261124-071344-2075",
+        "box": "tidepool",
+        "boxUid": "8d7878ac-cad2-3d3d-4bfa-f09f197e9aff",
+        "machine": "pc",
+        "state": "done",
+        "exit": 2,
+        "startedAt": "2026-11-24T07:13:44Z",
+        "endedAt": "2026-11-24T07:18:12Z",
+        "reason": "Whole vitest suite after the router refactor; it spawns a worker per core.",
+        "command": "npx vitest run",
+        "kind": "js-test",
+        "repo": "https://github.com/acme/tidepool",
+        "branch": "main",
+        "commit": "1602318845df868796cc43a80d0f0d42bddff241",
+        "agent": {
+          "client": "codex",
+          "session": "brisk-heron",
+          "host": "dev-laptop",
+          "worktree": "C:\\Users\\dev\\src\\tidepool"
+        },
+        "size": "medium",
+        "gpu": false,
+        "tail": "$ npx vitest run\n ✓ src/router/cache.test.ts (18 tests) 525ms\n ✓ src/store/session.test.ts (25 tests) 768ms\n ✓ src/ui/Button.test.tsx (11 tests) 496ms\n ✓ src/api/client.test.ts (13 tests) 336ms\n ✓ src/hydrate.test.ts (14 tests) 166ms\n ✓ src/router/cache.test.ts (21 tests) 400ms\n ✓ src/store/session.test.ts (10 tests) 844ms\n ✓ src/ui/Button.test.tsx (18 tests) 890ms\n ✓ src/api/client.test.ts (18 tests) 695ms\n ✓ src/hydrate.test.ts (3 tests) 840ms\n ✓ src/router/cache.test.ts (25 tests) 104ms\n ✓ src/store/session.test.ts (3 tests) 433ms\n ✓ src/ui/Button.test.tsx (9 tests) 225ms\n ✗ src/router/cache.test.ts \u003e evicts the oldest entry\n   AssertionError: expected 3 to be 2\n Test Files  1 failed | 41 passed (42)\n",
+        "queuedAt": null,
+        "position": 0,
+        "why": ""
+      },
+      {
+        "key": "sparrow-ml-88c5/20261124-070708-0cab/2026-11-24T07:07:08Z",
+        "id": "20261124-070708-0cab",
+        "box": "sparrow-ml-88c5",
+        "boxUid": "f1b69d71-73ad-f303-adfa-56b910d7e660",
+        "machine": "pc",
+        "state": "done",
+        "exit": 0,
+        "startedAt": "2026-11-24T07:07:08Z",
+        "endedAt": "2026-11-24T07:26:55Z",
+        "reason": "Fine-tuning smoke test; it needs CUDA.",
+        "command": "uv run python train.py --smoke --steps 200",
+        "kind": "gpu",
+        "repo": "https://github.com/acme/sparrow-ml",
+        "branch": "fix/tokenizer-pad",
+        "commit": "76376861fbb113e19e685e666468592b0d891afd",
+        "agent": {
+          "client": "claude-code",
+          "session": "still-pine",
+          "host": "dev-laptop",
+          "worktree": "C:\\Users\\dev\\src\\sparrow-ml"
+        },
+        "size": "gpu",
+        "gpu": true,
+        "tail": "$ uv run python train.py --smoke --steps 200\nstep    5/200  loss 2.8229  lr 2.0e-4  4.0 it/s  gpu mem 6.4 GiB\nstep   11/200  loss 2.7756  lr 2.0e-4  3.7 it/s  gpu mem 6.8 GiB\nstep   16/200  loss 2.7613  lr 2.0e-4  3.4 it/s  gpu mem 6.4 GiB\nstep   22/200  loss 2.7141  lr 2.0e-4  3.2 it/s  gpu mem 6.8 GiB\nstep   27/200  loss 2.6716  lr 2.0e-4  3.4 it/s  gpu mem 6.4 GiB\nstep   33/200  loss 2.6091  lr 2.0e-4  4.0 it/s  gpu mem 6.0 GiB\nstep   38/200  loss 2.5734  lr 2.0e-4  3.6 it/s  gpu mem 6.0 GiB\nstep   44/200  loss 2.5437  lr 2.0e-4  4.0 it/s  gpu mem 6.4 GiB\nstep   50/200  loss 2.4955  lr 2.0e-4  4.0 it/s  gpu mem 6.7 GiB\nstep   55/200  loss 2.4467  lr 2.0e-4  3.2 it/s  gpu mem 6.3 GiB\nstep   61/200  loss 2.4317  lr 2.0e-4  3.5 it/s  gpu mem 6.8 GiB\nstep   66/200  loss 2.4012  lr 2.0e-4  3.1 it/s  gpu mem 6.6 GiB\n",
+        "queuedAt": null,
+        "position": 0,
+        "why": ""
+      },
+      {
+        "key": "orbit-android/20261124-070214-14b3/2026-11-24T07:02:14Z",
+        "id": "20261124-070214-14b3",
+        "box": "orbit-android",
+        "boxUid": "0c8c4f0c-6ab0-7962-39fe-aeff124ea4ed",
+        "machine": "pc",
+        "state": "done",
+        "exit": 0,
+        "startedAt": "2026-11-24T07:02:14Z",
+        "endedAt": "2026-11-24T07:09:26Z",
+        "reason": "Lint and a release build, so the PR's CI isn't the first to see them.",
+        "command": "./gradlew lint assembleRelease",
+        "kind": "gradle",
+        "repo": "https://github.com/acme/orbit-android",
+        "branch": "fix/sync-retry",
+        "commit": "b4ac17558a711c9b761ea8fda5b38d7b155626b5",
+        "agent": {
+          "client": "claude-code",
+          "session": "amber-fox",
+          "host": "dev-laptop",
+          "worktree": "C:\\Users\\dev\\src\\orbit-android\\.claude\\worktrees\\agent-9b20"
+        },
+        "size": "medium",
+        "gpu": false,
+        "tail": "$ ./gradlew lint assembleRelease\n\u003e Task :app:compileDebugKotlin\n\u003e Task :app:processDebugResources\n\u003e Task :core:testDebugUnitTest\n\u003e Task :app:testDebugUnitTest\n\u003e Task :sync:testDebugUnitTest\n\u003e Task :app:compileDebugKotlin\n\u003e Task :app:processDebugResources\n\u003e Task :core:testDebugUnitTest\n\u003e Task :app:testDebugUnitTest\n\u003e Task :sync:testDebugUnitTest\n\u003e Task :app:compileDebugKotlin\n\u003e Task :app:processDebugResources\n\u003e Task :core:testDebugUnitTest\n\u003e Task :app:testDebugUnitTest\n\u003e Task :sync:testDebugUnitTest\n\u003e Task :app:compileDebugKotlin\n\u003e Task :app:processDebugResources\n\u003e Task :core:testDebugUnitTest\n\u003e Task :app:testDebugUnitTest\n\u003e Task :sync:testDebugUnitTest\n\u003e Task :app:compileDebugKotlin\n\u003e Task :app:processDebugResources\n\u003e Task :core:testDebugUnitTest\n\u003e Task :app:testDebugUnitTest\n\u003e Task :sync:testDebugUnitTest\n\u003e Task :app:compileDebugKotlin\n\u003e Task :app:processDebugResources\n\u003e Task :core:testDebugUnitTest\n\u003e Task :app:testDebugUnitTest\n\u003e Task :sync:testDebugUnitTest\nBUILD SUCCESSFUL in 7m 12s\n",
+        "queuedAt": null,
+        "position": 0,
+        "why": ""
+      },
+      {
+        "key": "lantern/20261124-063238-0971/2026-11-24T06:32:38Z",
+        "id": "20261124-063238-0971",
+        "box": "lantern",
+        "boxUid": "bc8fa418-6964-3bcf-a512-1e76a381d00f",
+        "machine": "pc",
+        "state": "done",
+        "exit": 0,
+        "startedAt": "2026-11-24T06:32:38Z",
+        "endedAt": "2026-11-24T06:35:08Z",
+        "reason": "Cross-compiling the release binaries for two platforms at once.",
+        "command": "go build ./cmd/... \u0026\u0026 GOOS=windows go build ./cmd/...",
+        "kind": "go-build",
+        "repo": "https://github.com/acme/lantern",
+        "branch": "feat/resumable-sync",
+        "commit": "6b4acf83e795927e7363e79082e73e6795dffd96",
+        "agent": {
+          "client": "claude-code",
+          "session": "quiet-otter",
+          "host": "dev-laptop",
+          "worktree": "C:\\Users\\dev\\src\\lantern\\.claude\\worktrees\\agent-3f1c"
+        },
+        "size": "medium",
+        "gpu": false,
+        "tail": "$ go build ./cmd/... \u0026\u0026 GOOS=windows go build ./cmd/...\ngithub.com/acme/lantern/internal/store\ngithub.com/acme/lantern/internal/sync\ngithub.com/acme/lantern/internal/api\ngithub.com/acme/lantern/internal/config\ngithub.com/acme/lantern/internal/metrics\ngithub.com/acme/lantern/cmd/lantern\ngithub.com/acme/lantern/internal/wire\ngithub.com/acme/lantern/internal/cache\ngithub.com/acme/lantern/internal/store\ngithub.com/acme/lantern/internal/sync\ngithub.com/acme/lantern/internal/api\ngithub.com/acme/lantern/internal/config\ngithub.com/acme/lantern/internal/metrics\ngithub.com/acme/lantern/cmd/lantern\ngithub.com/acme/lantern/internal/wire\ngithub.com/acme/lantern/internal/cache\ngithub.com/acme/lantern/internal/store\ngithub.com/acme/lantern/internal/sync\ngithub.com/acme/lantern/internal/api\ngithub.com/acme/lantern/internal/config\ngithub.com/acme/lantern/internal/metrics\ngithub.com/acme/lantern/cmd/lantern\ngithub.com/acme/lantern/internal/wire\ngithub.com/acme/lantern/internal/cache\ngithub.com/acme/lantern/internal/store\ngithub.com/acme/lantern/internal/sync\ngithub.com/acme/lantern/internal/api\ngithub.com/acme/lantern/internal/config\ngithub.com/acme/lantern/internal/metrics\ngithub.com/acme/lantern/cmd/lantern\n",
+        "queuedAt": null,
+        "position": 0,
+        "why": ""
+      },
+      {
+        "key": "tidepool-8719/20261124-060813-0d68/2026-11-24T06:08:13Z",
+        "id": "20261124-060813-0d68",
+        "box": "tidepool-8719",
+        "boxUid": "a6ad6355-1927-c706-3874-d368b7d6e019",
+        "machine": "pc",
+        "state": "done",
+        "exit": 0,
+        "startedAt": "2026-11-24T06:08:13Z",
+        "endedAt": "2026-11-24T06:11:56Z",
+        "reason": "Whole vitest suite after the router refactor; it spawns a worker per core.",
+        "command": "npx vitest run",
+        "kind": "js-test",
+        "repo": "https://github.com/acme/tidepool",
+        "branch": "main",
+        "commit": "0e51fe6c97424bc0785f5728250f27c461eb34f9",
+        "agent": {
+          "client": "codex",
+          "session": "brisk-heron",
+          "host": "dev-laptop",
+          "worktree": "C:\\Users\\dev\\src\\tidepool"
+        },
+        "size": "medium",
+        "gpu": false,
+        "tail": "$ npx vitest run\n ✓ src/router/cache.test.ts (14 tests) 803ms\n ✓ src/store/session.test.ts (28 tests) 457ms\n ✓ src/ui/Button.test.tsx (18 tests) 129ms\n ✓ src/api/client.test.ts (15 tests) 747ms\n ✓ src/hydrate.test.ts (19 tests) 71ms\n ✓ src/router/cache.test.ts (20 tests) 639ms\n ✓ src/store/session.test.ts (29 tests) 772ms\n ✓ src/ui/Button.test.tsx (25 tests) 46ms\n ✓ src/api/client.test.ts (23 tests) 345ms\n ✓ src/hydrate.test.ts (13 tests) 281ms\n ✓ src/router/cache.test.ts (21 tests) 520ms\n ✓ src/store/session.test.ts (23 tests) 335ms\n ✓ src/ui/Button.test.tsx (13 tests) 621ms\n Test Files  42 passed (42)\n      Tests  611 passed (611)\n",
+        "queuedAt": null,
+        "position": 0,
+        "why": ""
+      },
+      {
+        "key": "tidepool-8cf0/20261124-060113-c92b/2026-11-24T06:01:13Z",
+        "id": "20261124-060113-c92b",
+        "box": "tidepool-8cf0",
+        "boxUid": "4da6f920-b24d-3192-fa57-a6e533a7a6e5",
+        "machine": "pc",
+        "state": "done",
+        "exit": 0,
+        "startedAt": "2026-11-24T06:01:13Z",
+        "endedAt": "2026-11-24T06:02:58Z",
+        "reason": "Production build to check the bundle size budget.",
+        "command": "npm run build",
+        "kind": "build",
+        "repo": "https://github.com/acme/tidepool",
+        "branch": "feat/router-cache",
+        "commit": "750b103cfbca8353f1d54a59c1b8e847bc463437",
+        "agent": {
+          "client": "codex",
+          "session": "brisk-heron",
+          "host": "dev-laptop",
+          "worktree": "C:\\Users\\dev\\src\\tidepool"
+        },
+        "size": "small",
+        "gpu": false,
+        "tail": "$ npm run build\n  CC   build/tidepool/obj00.o\n  CC   build/tidepool/obj01.o\n  CC   build/tidepool/obj02.o\n  CC   build/tidepool/obj03.o\n  CC   build/tidepool/obj04.o\n  CC   build/tidepool/obj05.o\n  CC   build/tidepool/obj06.o\n  CC   build/tidepool/obj07.o\n  CC   build/tidepool/obj08.o\n  CC   build/tidepool/obj09.o\n  CC   build/tidepool/obj10.o\n  CC   build/tidepool/obj11.o\n",
+        "queuedAt": null,
+        "position": 0,
+        "why": ""
+      },
+      {
+        "key": "sparrow-ml/20261124-054637-ff1c/2026-11-24T05:46:37Z",
+        "id": "20261124-054637-ff1c",
+        "box": "sparrow-ml",
+        "boxUid": "f58f2737-9235-6686-96a8-e7da0700cb73",
+        "machine": "pc",
+        "state": "lost",
+        "exit": null,
+        "startedAt": "2026-11-24T05:46:37Z",
+        "endedAt": "2026-11-24T05:57:28Z",
+        "reason": "Property tests take 12 minutes here; running them on a box while I write the docs.",
+        "command": "uv run pytest -x tests/",
+        "kind": "py-test",
+        "repo": "https://github.com/acme/sparrow-ml",
+        "branch": "fix/tokenizer-pad",
+        "commit": "9c1f44d1a2680e2a6b897bd2d091c12838c9f71c",
+        "agent": {
+          "client": "cli",
+          "session": "sparrow-wt-2",
+          "host": "dev-laptop",
+          "worktree": "C:\\Users\\dev\\src\\sparrow-wt-2"
+        },
+        "size": "medium",
+        "gpu": false,
+        "tail": "$ uv run pytest -x tests/\ntests/test_tokenizer.py ....................... [  6%]\ntests/test_data.py .......................... [ 13%]\ntests/test_model.py ......... [ 20%]\ntests/test_schedule.py ................................ [ 26%]\ntests/test_tokenizer.py ............ [ 33%]\ntests/test_data.py ............................. [ 40%]\ntests/test_model.py .............. [ 46%]\ntests/test_schedule.py .......................... [ 53%]\ntests/test_tokenizer.py ........................ [ 60%]\ntests/test_data.py .................. [ 66%]\ntests/test_model.py ......... [ 73%]\ntests/test_schedule.py .................................. [ 80%]\ntests/test_tokenizer.py ................................. [ 86%]\ntests/test_data.py ......................... [ 93%]\ntests/test_model.py ......................... [100%]\n",
+        "queuedAt": "2026-11-24T05:39:09Z",
+        "position": 0,
+        "why": ""
+      },
+      {
+        "key": "tidepool-1b01/20261124-053436-7fdf/2026-11-24T05:34:36Z",
+        "id": "20261124-053436-7fdf",
+        "box": "tidepool-1b01",
+        "boxUid": "f16a837a-0bca-4008-1111-5e04bb2d0550",
+        "machine": "pc",
+        "state": "done",
+        "exit": 0,
+        "startedAt": "2026-11-24T05:34:36Z",
+        "endedAt": "2026-11-24T05:40:26Z",
+        "reason": "Whole vitest suite after the router refactor; it spawns a worker per core.",
+        "command": "npx vitest run",
+        "kind": "js-test",
+        "repo": "https://github.com/acme/tidepool",
+        "branch": "main",
+        "commit": "87d440d6b0574b6d722c013af25103586bdd35d3",
+        "agent": {
+          "client": "codex",
+          "session": "brisk-heron",
+          "host": "dev-laptop",
+          "worktree": "C:\\Users\\dev\\src\\tidepool"
+        },
+        "size": "medium",
+        "gpu": false,
+        "tail": "$ npx vitest run\n ✓ src/router/cache.test.ts (22 tests) 913ms\n ✓ src/store/session.test.ts (5 tests) 765ms\n ✓ src/ui/Button.test.tsx (16 tests) 216ms\n ✓ src/api/client.test.ts (14 tests) 140ms\n ✓ src/hydrate.test.ts (12 tests) 312ms\n ✓ src/router/cache.test.ts (19 tests) 308ms\n ✓ src/store/session.test.ts (12 tests) 631ms\n ✓ src/ui/Button.test.tsx (3 tests) 548ms\n ✓ src/api/client.test.ts (31 tests) 502ms\n ✓ src/hydrate.test.ts (23 tests) 92ms\n ✓ src/router/cache.test.ts (4 tests) 244ms\n ✓ src/store/session.test.ts (18 tests) 791ms\n ✓ src/ui/Button.test.tsx (32 tests) 494ms\n ✓ src/api/client.test.ts (30 tests) 273ms\n ✓ src/hydrate.test.ts (16 tests) 569ms\n ✓ src/router/cache.test.ts (6 tests) 862ms\n Test Files  42 passed (42)\n      Tests  611 passed (611)\n",
+        "queuedAt": null,
+        "position": 0,
+        "why": ""
+      },
+      {
+        "key": "sparrow-ml-6e37/20261124-034907-bbc7/2026-11-24T03:49:07Z",
+        "id": "20261124-034907-bbc7",
+        "box": "sparrow-ml-6e37",
+        "boxUid": "1423df33-e254-f998-35f6-43b640ef177d",
+        "machine": "pc",
+        "state": "done",
+        "exit": 0,
+        "startedAt": "2026-11-24T03:49:07Z",
+        "endedAt": "2026-11-24T04:08:47Z",
+        "reason": "Fine-tuning smoke test; it needs CUDA.",
+        "command": "uv run python train.py --smoke --steps 200",
+        "kind": "gpu",
+        "repo": "https://github.com/acme/sparrow-ml",
+        "branch": "main",
+        "commit": "981f5ba69fb45b68c7a62031c15217fc56148b40",
+        "agent": {
+          "client": "cli",
+          "session": "sparrow-wt-2",
+          "host": "dev-laptop",
+          "worktree": "C:\\Users\\dev\\src\\sparrow-wt-2"
+        },
+        "size": "gpu",
+        "gpu": true,
+        "tail": "$ uv run python train.py --smoke --steps 200\nstep    6/200  loss 2.8188  lr 2.0e-4  3.9 it/s  gpu mem 6.8 GiB\nstep   12/200  loss 2.8003  lr 2.0e-4  3.8 it/s  gpu mem 6.7 GiB\nstep   18/200  loss 2.7441  lr 2.0e-4  3.9 it/s  gpu mem 6.6 GiB\nstep   24/200  loss 2.7168  lr 2.0e-4  3.9 it/s  gpu mem 6.1 GiB\nstep   30/200  loss 2.6501  lr 2.0e-4  3.9 it/s  gpu mem 6.3 GiB\nstep   36/200  loss 2.6086  lr 2.0e-4  3.8 it/s  gpu mem 6.3 GiB\nstep   42/200  loss 2.5627  lr 2.0e-4  3.8 it/s  gpu mem 6.0 GiB\nstep   48/200  loss 2.5656  lr 2.0e-4  3.8 it/s  gpu mem 6.5 GiB\nstep   54/200  loss 2.5100  lr 2.0e-4  3.6 it/s  gpu mem 6.6 GiB\nstep   60/200  loss 2.4764  lr 2.0e-4  3.1 it/s  gpu mem 6.5 GiB\nstep   66/200  loss 2.4214  lr 2.0e-4  3.1 it/s  gpu mem 6.7 GiB\n",
+        "queuedAt": null,
+        "position": 0,
+        "why": ""
+      },
+      {
+        "key": "sparrow-ml/20261124-032945-c569/2026-11-24T03:29:45Z",
+        "id": "20261124-032945-c569",
+        "box": "sparrow-ml",
+        "boxUid": "f58f2737-9235-6686-96a8-e7da0700cb73",
+        "machine": "pc",
+        "state": "done",
+        "exit": 0,
+        "startedAt": "2026-11-24T03:29:45Z",
+        "endedAt": "2026-11-24T03:34:40Z",
+        "reason": "Property tests take 12 minutes here; running them on a box while I write the docs.",
+        "command": "uv run pytest -x tests/",
+        "kind": "py-test",
+        "repo": "https://github.com/acme/sparrow-ml",
+        "branch": "exp/lora-rank",
+        "commit": "c02ba0f5d51a2e375096fd2b10b9392f4503aea5",
+        "agent": {
+          "client": "claude-code",
+          "session": "still-pine",
+          "host": "dev-laptop",
+          "worktree": "C:\\Users\\dev\\src\\sparrow-ml"
+        },
+        "size": "medium",
+        "gpu": false,
+        "tail": "$ uv run pytest -x tests/\ntests/test_tokenizer.py .............. [  3%]\ntests/test_data.py ............................ [  6%]\ntests/test_model.py ...................... [ 10%]\ntests/test_schedule.py .................... [ 13%]\ntests/test_tokenizer.py ............................... [ 16%]\ntests/test_data.py ............ [ 20%]\ntests/test_model.py ..................... [ 23%]\ntests/test_schedule.py ............................. [ 26%]\ntests/test_tokenizer.py ............. [ 30%]\ntests/test_data.py ........................... [ 33%]\ntests/test_model.py .......... [ 36%]\ntests/test_schedule.py ................ [ 40%]\ntests/test_tokenizer.py ............................. [ 43%]\ntests/test_data.py ............... [ 46%]\ntests/test_model.py ........................... [ 50%]\ntests/test_schedule.py .............................. [ 53%]\ntests/test_tokenizer.py ............................... [ 56%]\ntests/test_data.py ........ [ 60%]\ntests/test_model.py .................................... [ 63%]\ntests/test_schedule.py ......... [ 66%]\ntests/test_tokenizer.py ................................. [ 70%]\ntests/test_data.py ........... [ 73%]\ntests/test_model.py ................... [ 76%]\ntests/test_schedule.py .................. [ 80%]\ntests/test_tokenizer.py ......... [ 83%]\ntests/test_data.py ........................ [ 86%]\ntests/test_model.py ......................... [ 90%]\ntests/test_schedule.py ................... [ 93%]\ntests/test_tokenizer.py ............ [ 96%]\ntests/test_data.py .................................. [100%]\n======== 318 passed in 412.80s ========\n",
+        "queuedAt": null,
+        "position": 0,
+        "why": ""
+      },
+      {
+        "key": "sparrow-ml/20261124-021832-a792/2026-11-24T02:18:32Z",
+        "id": "20261124-021832-a792",
+        "box": "sparrow-ml",
+        "boxUid": "f58f2737-9235-6686-96a8-e7da0700cb73",
+        "machine": "pc",
+        "state": "done",
+        "exit": 0,
+        "startedAt": "2026-11-24T02:18:32Z",
+        "endedAt": "2026-11-24T02:26:16Z",
+        "reason": "Property tests take 12 minutes here; running them on a box while I write the docs.",
+        "command": "uv run pytest -x tests/",
+        "kind": "py-test",
+        "repo": "https://github.com/acme/sparrow-ml",
+        "branch": "fix/tokenizer-pad",
+        "commit": "86f0b1dcb30e5568e7f1843cc5141db383f2b109",
+        "agent": {
+          "client": "claude-code",
+          "session": "still-pine",
+          "host": "dev-laptop",
+          "worktree": "C:\\Users\\dev\\src\\sparrow-ml"
+        },
+        "size": "medium",
+        "gpu": false,
+        "tail": "$ uv run pytest -x tests/\ntests/test_tokenizer.py ..................................... [  3%]\ntests/test_data.py ......................... [  6%]\ntests/test_model.py .................. [ 10%]\ntests/test_schedule.py ................................. [ 13%]\ntests/test_tokenizer.py ............................. [ 16%]\ntests/test_data.py ...................... [ 20%]\ntests/test_model.py ..................................... [ 23%]\ntests/test_schedule.py .............. [ 26%]\ntests/test_tokenizer.py ........................... [ 30%]\ntests/test_data.py .......... [ 33%]\ntests/test_model.py .................... [ 36%]\ntests/test_schedule.py .................... [ 40%]\ntests/test_tokenizer.py ...................... [ 43%]\ntests/test_data.py ................ [ 46%]\ntests/test_model.py ................... [ 50%]\ntests/test_schedule.py ................................... [ 53%]\ntests/test_tokenizer.py .................................... [ 56%]\ntests/test_data.py ............... [ 60%]\ntests/test_model.py ............................ [ 63%]\ntests/test_schedule.py ..................................... [ 66%]\ntests/test_tokenizer.py .......................... [ 70%]\ntests/test_data.py .................................... [ 73%]\ntests/test_model.py .......................... [ 76%]\ntests/test_schedule.py ................... [ 80%]\ntests/test_tokenizer.py .................... [ 83%]\ntests/test_data.py ............................. [ 86%]\ntests/test_model.py ............. [ 90%]\ntests/test_schedule.py .................... [ 93%]\ntests/test_tokenizer.py .......................... [ 96%]\ntests/test_data.py .................... [100%]\n======== 318 passed in 412.80s ========\n",
+        "queuedAt": null,
+        "position": 0,
+        "why": ""
+      },
+      {
+        "key": "sparrow-ml-8889/20261124-012326-451e/2026-11-24T01:23:26Z",
+        "id": "20261124-012326-451e",
+        "box": "sparrow-ml-8889",
+        "boxUid": "1e802051-cca8-65e2-29da-7dca26b1611d",
+        "machine": "pc",
+        "state": "done",
+        "exit": 0,
+        "startedAt": "2026-11-24T01:23:26Z",
+        "endedAt": "2026-11-24T01:36:43Z",
+        "reason": "Fine-tuning smoke test; it needs CUDA.",
+        "command": "uv run python train.py --smoke --steps 200",
+        "kind": "gpu",
+        "repo": "https://github.com/acme/sparrow-ml",
+        "branch": "exp/lora-rank",
+        "commit": "86129d589565384263b648e0093f9f1235a5c0e9",
+        "agent": {
+          "client": "claude-code",
+          "session": "still-pine",
+          "host": "dev-laptop",
+          "worktree": "C:\\Users\\dev\\src\\sparrow-ml"
+        },
+        "size": "gpu",
+        "gpu": true,
+        "tail": "$ uv run python train.py --smoke --steps 200\nstep    4/200  loss 2.8428  lr 2.0e-4  3.3 it/s  gpu mem 6.5 GiB\nstep    8/200  loss 2.7665  lr 2.0e-4  3.3 it/s  gpu mem 6.5 GiB\nstep   12/200  loss 2.7531  lr 2.0e-4  3.4 it/s  gpu mem 6.0 GiB\nstep   16/200  loss 2.7052  lr 2.0e-4  4.0 it/s  gpu mem 6.2 GiB\nstep   20/200  loss 2.6836  lr 2.0e-4  3.9 it/s  gpu mem 6.5 GiB\nstep   25/200  loss 2.6020  lr 2.0e-4  3.2 it/s  gpu mem 6.7 GiB\nstep   29/200  loss 2.6051  lr 2.0e-4  3.8 it/s  gpu mem 6.3 GiB\nstep   33/200  loss 2.5463  lr 2.0e-4  3.0 it/s  gpu mem 6.0 GiB\nstep   37/200  loss 2.5144  lr 2.0e-4  3.7 it/s  gpu mem 6.6 GiB\nstep   41/200  loss 2.4492  lr 2.0e-4  3.5 it/s  gpu mem 6.0 GiB\nstep   45/200  loss 2.4192  lr 2.0e-4  3.2 it/s  gpu mem 6.5 GiB\nstep   50/200  loss 2.3904  lr 2.0e-4  3.3 it/s  gpu mem 6.0 GiB\nstep   54/200  loss 2.3634  lr 2.0e-4  3.4 it/s  gpu mem 6.0 GiB\nstep   58/200  loss 2.3028  lr 2.0e-4  3.5 it/s  gpu mem 6.6 GiB\nstep   62/200  loss 2.2474  lr 2.0e-4  3.7 it/s  gpu mem 6.4 GiB\nstep   66/200  loss 2.2425  lr 2.0e-4  3.3 it/s  gpu mem 6.1 GiB\n",
+        "queuedAt": null,
+        "position": 0,
+        "why": ""
+      },
+      {
+        "key": "orbit-android/20261124-002010-754a/2026-11-24T00:20:10Z",
+        "id": "20261124-002010-754a",
+        "box": "orbit-android",
+        "boxUid": "0c8c4f0c-6ab0-7962-39fe-aeff124ea4ed",
+        "machine": "pc",
+        "state": "done",
+        "exit": 0,
+        "startedAt": "2026-11-24T00:20:10Z",
+        "endedAt": "2026-11-24T00:25:56Z",
+        "reason": "Lint and a release build, so the PR's CI isn't the first to see them.",
+        "command": "./gradlew lint assembleRelease",
+        "kind": "gradle",
+        "repo": "https://github.com/acme/orbit-android",
+        "branch": "main",
+        "commit": "1a7e9f8b890b8328441814eadf2783cef397afa9",
+        "agent": {
+          "client": "claude-code",
+          "session": "amber-fox",
+          "host": "dev-laptop",
+          "worktree": "C:\\Users\\dev\\src\\orbit-android\\.claude\\worktrees\\agent-9b20"
+        },
+        "size": "medium",
+        "gpu": false,
+        "tail": "$ ./gradlew lint assembleRelease\n\u003e Task :app:compileDebugKotlin\n\u003e Task :app:processDebugResources\n\u003e Task :core:testDebugUnitTest\n\u003e Task :app:testDebugUnitTest\n\u003e Task :sync:testDebugUnitTest\n\u003e Task :app:compileDebugKotlin\n\u003e Task :app:processDebugResources\n\u003e Task :core:testDebugUnitTest\n\u003e Task :app:testDebugUnitTest\n\u003e Task :sync:testDebugUnitTest\n\u003e Task :app:compileDebugKotlin\n\u003e Task :app:processDebugResources\n\u003e Task :core:testDebugUnitTest\n\u003e Task :app:testDebugUnitTest\n\u003e Task :sync:testDebugUnitTest\n\u003e Task :app:compileDebugKotlin\n\u003e Task :app:processDebugResources\n\u003e Task :core:testDebugUnitTest\n\u003e Task :app:testDebugUnitTest\n\u003e Task :sync:testDebugUnitTest\n\u003e Task :app:compileDebugKotlin\n\u003e Task :app:processDebugResources\n\u003e Task :core:testDebugUnitTest\n\u003e Task :app:testDebugUnitTest\n\u003e Task :sync:testDebugUnitTest\n\u003e Task :app:compileDebugKotlin\n\u003e Task :app:processDebugResources\n\u003e Task :core:testDebugUnitTest\n\u003e Task :app:testDebugUnitTest\n\u003e Task :sync:testDebugUnitTest\nBUILD SUCCESSFUL in 7m 12s\n",
+        "queuedAt": null,
+        "position": 0,
+        "why": ""
+      },
+      {
+        "key": "tidepool-2a42/20261123-234953-2c66/2026-11-23T23:49:53Z",
+        "id": "20261123-234953-2c66",
+        "box": "tidepool-2a42",
+        "boxUid": "b8eb5740-c524-9fc3-eec4-69e6aaed8140",
+        "machine": "pc",
+        "state": "done",
+        "exit": 1,
+        "startedAt": "2026-11-23T23:49:53Z",
+        "endedAt": "2026-11-23T23:56:27Z",
+        "reason": "Whole vitest suite after the router refactor; it spawns a worker per core.",
+        "command": "npx vitest run",
+        "kind": "js-test",
+        "repo": "https://github.com/acme/tidepool",
+        "branch": "feat/router-cache",
+        "commit": "8e028a7cf3954af0776427dc705e93e390076831",
+        "agent": {
+          "client": "codex",
+          "session": "brisk-heron",
+          "host": "dev-laptop",
+          "worktree": "C:\\Users\\dev\\src\\tidepool"
+        },
+        "size": "medium",
+        "gpu": false,
+        "tail": "$ npx vitest run\n ✓ src/router/cache.test.ts (22 tests) 225ms\n ✓ src/store/session.test.ts (30 tests) 131ms\n ✓ src/ui/Button.test.tsx (14 tests) 194ms\n ✓ src/api/client.test.ts (9 tests) 49ms\n ✓ src/hydrate.test.ts (13 tests) 391ms\n ✓ src/router/cache.test.ts (9 tests) 668ms\n ✓ src/store/session.test.ts (8 tests) 773ms\n ✓ src/ui/Button.test.tsx (13 tests) 920ms\n ✓ src/api/client.test.ts (24 tests) 374ms\n ✓ src/hydrate.test.ts (11 tests) 858ms\n ✓ src/router/cache.test.ts (15 tests) 299ms\n ✓ src/store/session.test.ts (4 tests) 493ms\n ✓ src/ui/Button.test.tsx (12 tests) 222ms\n ✓ src/api/client.test.ts (10 tests) 260ms\n ✓ src/hydrate.test.ts (11 tests) 594ms\n ✗ src/router/cache.test.ts \u003e evicts the oldest entry\n   AssertionError: expected 3 to be 2\n Test Files  1 failed | 41 passed (42)\n",
+        "queuedAt": null,
+        "position": 0,
+        "why": ""
+      },
+      {
+        "key": "lantern-ecc7/20261123-230843-ef65/2026-11-23T23:08:43Z",
+        "id": "20261123-230843-ef65",
+        "box": "lantern-ecc7",
+        "boxUid": "e2e1b8a5-5ac5-52e1-45ac-b4df0bfd28bb",
+        "machine": "pc",
+        "state": "done",
+        "exit": 0,
+        "startedAt": "2026-11-23T23:08:43Z",
+        "endedAt": "2026-11-23T23:21:31Z",
+        "reason": "Release build with the full test matrix, about 20 minutes.",
+        "command": "make release",
+        "kind": "build",
+        "repo": "https://github.com/acme/lantern",
+        "branch": "fix/store-lock-order",
+        "commit": "7c87d4be97d1380e34b024fa300ec666f5189acb",
+        "agent": {
+          "client": "claude-code",
+          "session": "quiet-otter",
+          "host": "dev-laptop",
+          "worktree": "C:\\Users\\dev\\src\\lantern\\.claude\\worktrees\\agent-3f1c"
+        },
+        "size": "large",
+        "gpu": false,
+        "tail": "$ make release\n  CC   build/lantern/obj00.o\n  CC   build/lantern/obj01.o\n  CC   build/lantern/obj02.o\n  CC   build/lantern/obj03.o\n  CC   build/lantern/obj04.o\n  CC   build/lantern/obj05.o\n  CC   build/lantern/obj06.o\n  CC   build/lantern/obj07.o\n  CC   build/lantern/obj08.o\n  CC   build/lantern/obj09.o\n  CC   build/lantern/obj10.o\n  CC   build/lantern/obj11.o\n  CC   build/lantern/obj12.o\n  CC   build/lantern/obj13.o\n",
+        "queuedAt": null,
+        "position": 0,
+        "why": ""
+      },
+      {
+        "key": "lantern/20261123-215909-cccf/2026-11-23T21:59:09Z",
+        "id": "20261123-215909-cccf",
+        "box": "lantern",
+        "boxUid": "06de45a1-c1f3-94a8-1d81-658b0968a322",
+        "machine": "pc",
+        "state": "done",
+        "exit": 0,
+        "startedAt": "2026-11-23T21:59:09Z",
+        "endedAt": "2026-11-23T22:01:34Z",
+        "reason": "Cross-compiling the release binaries for two platforms at once.",
+        "command": "go build ./cmd/... \u0026\u0026 GOOS=windows go build ./cmd/...",
+        "kind": "go-build",
+        "repo": "https://github.com/acme/lantern",
+        "branch": "feat/metrics-export",
+        "commit": "ccc3c1f4a242f2fec0e70a7a96b24ba7c33b0738",
+        "agent": {
+          "client": "claude-code",
+          "session": "quiet-otter",
+          "host": "dev-laptop",
+          "worktree": "C:\\Users\\dev\\src\\lantern\\.claude\\worktrees\\agent-3f1c"
+        },
+        "size": "medium",
+        "gpu": false,
+        "tail": "$ go build ./cmd/... \u0026\u0026 GOOS=windows go build ./cmd/...\ngithub.com/acme/lantern/internal/store\ngithub.com/acme/lantern/internal/sync\ngithub.com/acme/lantern/internal/api\ngithub.com/acme/lantern/internal/config\ngithub.com/acme/lantern/internal/metrics\ngithub.com/acme/lantern/cmd/lantern\ngithub.com/acme/lantern/internal/wire\ngithub.com/acme/lantern/internal/cache\ngithub.com/acme/lantern/internal/store\ngithub.com/acme/lantern/internal/sync\ngithub.com/acme/lantern/internal/api\ngithub.com/acme/lantern/internal/config\ngithub.com/acme/lantern/internal/metrics\ngithub.com/acme/lantern/cmd/lantern\ngithub.com/acme/lantern/internal/wire\ngithub.com/acme/lantern/internal/cache\ngithub.com/acme/lantern/internal/store\ngithub.com/acme/lantern/internal/sync\ngithub.com/acme/lantern/internal/api\ngithub.com/acme/lantern/internal/config\ngithub.com/acme/lantern/internal/metrics\ngithub.com/acme/lantern/cmd/lantern\ngithub.com/acme/lantern/internal/wire\ngithub.com/acme/lantern/internal/cache\ngithub.com/acme/lantern/internal/store\ngithub.com/acme/lantern/internal/sync\ngithub.com/acme/lantern/internal/api\ngithub.com/acme/lantern/internal/config\ngithub.com/acme/lantern/internal/metrics\ngithub.com/acme/lantern/cmd/lantern\n",
+        "queuedAt": null,
+        "position": 0,
+        "why": ""
+      },
+      {
+        "key": "lantern-7ede/20261123-210625-8bd1/2026-11-23T21:06:25Z",
+        "id": "20261123-210625-8bd1",
+        "box": "lantern-7ede",
+        "boxUid": "8edc8b53-d127-57b5-9c4c-9a9f9e316644",
+        "machine": "pc",
+        "state": "done",
+        "exit": 0,
+        "startedAt": "2026-11-23T21:06:25Z",
+        "endedAt": "2026-11-23T21:18:18Z",
+        "reason": "Release build with the full test matrix, about 20 minutes.",
+        "command": "make release",
+        "kind": "build",
+        "repo": "https://github.com/acme/lantern",
+        "branch": "fix/store-lock-order",
+        "commit": "d33a86c9368c62281d3a71927ac52041f388653b",
+        "agent": {
+          "client": "claude-code",
+          "session": "quiet-otter",
+          "host": "dev-laptop",
+          "worktree": "C:\\Users\\dev\\src\\lantern\\.claude\\worktrees\\agent-3f1c"
+        },
+        "size": "large",
+        "gpu": false,
+        "tail": "$ make release\n  CC   build/lantern/obj00.o\n  CC   build/lantern/obj01.o\n  CC   build/lantern/obj02.o\n  CC   build/lantern/obj03.o\n  CC   build/lantern/obj04.o\n  CC   build/lantern/obj05.o\n  CC   build/lantern/obj06.o\n  CC   build/lantern/obj07.o\n  CC   build/lantern/obj08.o\n  CC   build/lantern/obj09.o\n  CC   build/lantern/obj10.o\n",
+        "queuedAt": null,
+        "position": 0,
+        "why": ""
+      },
+      {
+        "key": "orbit-android/20261123-203830-6b6e/2026-11-23T20:38:30Z",
+        "id": "20261123-203830-6b6e",
+        "box": "orbit-android",
+        "boxUid": "4d1c6b58-99a6-83e9-5e22-c41178f32774",
+        "machine": "pc",
+        "state": "done",
+        "exit": 1,
+        "startedAt": "2026-11-23T20:38:30Z",
+        "endedAt": "2026-11-23T20:43:05Z",
+        "reason": "Lint and a release build, so the PR's CI isn't the first to see them.",
+        "command": "./gradlew lint assembleRelease",
+        "kind": "gradle",
+        "repo": "https://github.com/acme/orbit-android",
+        "branch": "main",
+        "commit": "a549b5f8d9715d815c51175a4d62bf50dedf0da9",
+        "agent": {
+          "client": "claude-code",
+          "session": "amber-fox",
+          "host": "dev-laptop",
+          "worktree": "C:\\Users\\dev\\src\\orbit-android\\.claude\\worktrees\\agent-9b20"
+        },
+        "size": "medium",
+        "gpu": false,
+        "tail": "$ ./gradlew lint assembleRelease\n\u003e Task :app:compileDebugKotlin\n\u003e Task :app:processDebugResources\n\u003e Task :core:testDebugUnitTest\n\u003e Task :app:testDebugUnitTest\n\u003e Task :sync:testDebugUnitTest\n\u003e Task :app:compileDebugKotlin\n\u003e Task :app:processDebugResources\n\u003e Task :core:testDebugUnitTest\n\u003e Task :app:testDebugUnitTest\n\u003e Task :sync:testDebugUnitTest\n\u003e Task :app:compileDebugKotlin\n\u003e Task :app:processDebugResources\n\u003e Task :core:testDebugUnitTest\n\u003e Task :app:testDebugUnitTest\n\u003e Task :sync:testDebugUnitTest\n\u003e Task :app:compileDebugKotlin\n\u003e Task :app:processDebugResources\n\u003e Task :core:testDebugUnitTest\n\u003e Task :app:testDebugUnitTest\n\u003e Task :sync:testDebugUnitTest\n\u003e Task :app:compileDebugKotlin\n\u003e Task :app:processDebugResources\n\u003e Task :core:testDebugUnitTest\n\u003e Task :app:testDebugUnitTest\n\u003e Task :sync:testDebugUnitTest\n\u003e Task :app:compileDebugKotlin\n\u003e Task :app:processDebugResources\n\u003e Task :core:testDebugUnitTest\n\u003e Task :app:testDebugUnitTest\n\u003e Task :sync:testDebugUnitTest\nerror: process exited with status 1\n",
+        "queuedAt": null,
+        "position": 0,
+        "why": ""
+      },
+      {
+        "key": "lantern-95ca/20261123-201417-2706/2026-11-23T20:14:17Z",
+        "id": "20261123-201417-2706",
+        "box": "lantern-95ca",
+        "boxUid": "138688db-b3c6-23dd-4e09-d30a4589a9bb",
+        "machine": "pc",
+        "state": "done",
+        "exit": 0,
+        "startedAt": "2026-11-23T20:14:17Z",
+        "endedAt": "2026-11-23T20:26:23Z",
+        "reason": "Release build with the full test matrix, about 20 minutes.",
+        "command": "make release",
+        "kind": "build",
+        "repo": "https://github.com/acme/lantern",
+        "branch": "feat/metrics-export",
+        "commit": "71160520cb39ca496a8b243c6d9cd75a28b4a30a",
+        "agent": {
+          "client": "claude-code",
+          "session": "quiet-otter",
+          "host": "dev-laptop",
+          "worktree": "C:\\Users\\dev\\src\\lantern\\.claude\\worktrees\\agent-3f1c"
+        },
+        "size": "large",
+        "gpu": false,
+        "tail": "$ make release\n  CC   build/lantern/obj00.o\n  CC   build/lantern/obj01.o\n  CC   build/lantern/obj02.o\n  CC   build/lantern/obj03.o\n  CC   build/lantern/obj04.o\n  CC   build/lantern/obj05.o\n  CC   build/lantern/obj06.o\n  CC   build/lantern/obj07.o\n  CC   build/lantern/obj08.o\n  CC   build/lantern/obj09.o\n  CC   build/lantern/obj10.o\n  CC   build/lantern/obj11.o\n  CC   build/lantern/obj12.o\n  CC   build/lantern/obj13.o\n",
+        "queuedAt": null,
+        "position": 0,
+        "why": ""
+      },
+      {
+        "key": "orbit-android-e28d/20261123-195651-958f/2026-11-23T19:56:51Z",
+        "id": "20261123-195651-958f",
+        "box": "orbit-android-e28d",
+        "boxUid": "eeffbc80-dba3-074c-9504-7268475f713e",
+        "machine": "pc",
+        "state": "done",
+        "exit": 0,
+        "startedAt": "2026-11-23T19:56:51Z",
+        "endedAt": "2026-11-23T20:04:47Z",
+        "reason": "Lint and a release build, so the PR's CI isn't the first to see them.",
+        "command": "./gradlew lint assembleRelease",
+        "kind": "gradle",
+        "repo": "https://github.com/acme/orbit-android",
+        "branch": "fix/sync-retry",
+        "commit": "26880602bb87a90fbfc9b42f714dc50d62b1b162",
+        "agent": {
+          "client": "claude-code",
+          "session": "amber-fox",
+          "host": "dev-laptop",
+          "worktree": "C:\\Users\\dev\\src\\orbit-android\\.claude\\worktrees\\agent-9b20"
+        },
+        "size": "medium",
+        "gpu": false,
+        "tail": "$ ./gradlew lint assembleRelease\n\u003e Task :app:compileDebugKotlin\n\u003e Task :app:processDebugResources\n\u003e Task :core:testDebugUnitTest\n\u003e Task :app:testDebugUnitTest\n\u003e Task :sync:testDebugUnitTest\n\u003e Task :app:compileDebugKotlin\n\u003e Task :app:processDebugResources\n\u003e Task :core:testDebugUnitTest\n\u003e Task :app:testDebugUnitTest\n\u003e Task :sync:testDebugUnitTest\n\u003e Task :app:compileDebugKotlin\n\u003e Task :app:processDebugResources\n\u003e Task :core:testDebugUnitTest\n\u003e Task :app:testDebugUnitTest\nBUILD SUCCESSFUL in 7m 12s\n",
+        "queuedAt": null,
+        "position": 0,
+        "why": ""
+      },
+      {
+        "key": "orbit-android-d5eb/20261123-183138-1538/2026-11-23T18:31:38Z",
+        "id": "20261123-183138-1538",
+        "box": "orbit-android-d5eb",
+        "boxUid": "aee85146-a835-f50f-d1d3-4b1ea97e66e3",
+        "machine": "pc",
+        "state": "done",
+        "exit": 0,
+        "startedAt": "2026-11-23T18:31:38Z",
+        "endedAt": "2026-11-23T18:42:26Z",
+        "reason": "",
+        "command": "./gradlew :app:testDebugUnitTest",
+        "kind": "gradle",
+        "repo": "https://github.com/acme/orbit-android",
+        "branch": "feat/offline-queue",
+        "commit": "2bf356c3ae80e52050a3c8c47c4c6b35b5a7ce04",
+        "agent": {
+          "client": "claude-code",
+          "session": "amber-fox",
+          "host": "dev-laptop",
+          "worktree": "C:\\Users\\dev\\src\\orbit-android\\.claude\\worktrees\\agent-9b20"
+        },
+        "size": "large",
+        "gpu": false,
+        "tail": "$ ./gradlew :app:testDebugUnitTest\n\u003e Task :app:compileDebugKotlin\n\u003e Task :app:processDebugResources\n\u003e Task :core:testDebugUnitTest\n\u003e Task :app:testDebugUnitTest\n\u003e Task :sync:testDebugUnitTest\n\u003e Task :app:compileDebugKotlin\n\u003e Task :app:processDebugResources\n\u003e Task :core:testDebugUnitTest\n\u003e Task :app:testDebugUnitTest\n\u003e Task :sync:testDebugUnitTest\n\u003e Task :app:compileDebugKotlin\nBUILD SUCCESSFUL in 7m 12s\n",
+        "queuedAt": null,
+        "position": 0,
+        "why": ""
+      },
+      {
+        "key": "lantern-8113/20261123-175725-56a0/2026-11-23T17:57:25Z",
+        "id": "20261123-175725-56a0",
+        "box": "lantern-8113",
+        "boxUid": "2d796d52-93aa-1da9-2a81-4afa55cb8460",
+        "machine": "pc",
+        "state": "done",
+        "exit": 0,
+        "startedAt": "2026-11-23T17:57:25Z",
+        "endedAt": "2026-11-23T18:01:14Z",
+        "reason": "Checking the whole module after rebasing on main, while I keep editing.",
+        "command": "go vet ./... \u0026\u0026 go test ./...",
+        "kind": "go-test",
+        "repo": "https://github.com/acme/lantern",
+        "branch": "fix/store-lock-order",
+        "commit": "b217f8c65411cf821eea6567301c26bdbbf10f53",
+        "agent": {
+          "client": "claude-code",
+          "session": "quiet-otter",
+          "host": "dev-laptop",
+          "worktree": "C:\\Users\\dev\\src\\lantern\\.claude\\worktrees\\agent-3f1c"
+        },
+        "size": "medium",
+        "gpu": false,
+        "tail": "$ go vet ./... \u0026\u0026 go test ./...\nok  \tgithub.com/acme/lantern/internal/store\t2.431s\nok  \tgithub.com/acme/lantern/internal/sync\t4.137s\nok  \tgithub.com/acme/lantern/internal/api\t4.946s\n?   \tgithub.com/acme/lantern/internal/config\t[no test files]\nok  \tgithub.com/acme/lantern/internal/metrics\t8.056s\nok  \tgithub.com/acme/lantern/cmd/lantern\t2.684s\nok  \tgithub.com/acme/lantern/internal/wire\t3.553s\nok  \tgithub.com/acme/lantern/internal/cache\t3.188s\n",
+        "queuedAt": null,
+        "position": 0,
+        "why": ""
+      }
+    ],
+    "more": false
+  },
+  "day": {
+    "range": "day",
+    "buckets": [
+      {
+        "start": "2026-11-23T18:00:00Z",
+        "jobs": {
+          "byResult": {
+            "pass": 1
+          },
+          "byKind": {
+            "gradle": 1
+          },
+          "byRepo": {
+            "orbit-android": 1
+          },
+          "byAgent": {
+            "amber-fox": 1
+          }
+        },
+        "boxHours": {
+          "bySize": {
+            "large": 0.2,
+            "medium": 0.02
+          }
+        },
+        "refusals": {
+          "byWhy": {}
+        },
+        "medianSeconds": {
+          "byRepo": {
+            "orbit-android": 648
+          }
+        },
+        "memUsed": 839339417,
+        "memSamples": 60,
+        "memCap": 12884901888,
+        "queued": {
+          "jobs": 0,
+          "started": 0,
+          "medianWaitSeconds": 0
+        }
+      },
+      {
+        "start": "2026-11-23T19:00:00Z",
+        "jobs": {
+          "byResult": {
+            "pass": 1
+          },
+          "byKind": {
+            "gradle": 1
+          },
+          "byRepo": {
+            "orbit-android": 1
+          },
+          "byAgent": {
+            "amber-fox": 1
+          }
+        },
+        "boxHours": {
+          "bySize": {
+            "medium": 0.07
+          }
+        },
+        "refusals": {
+          "byWhy": {}
+        },
+        "medianSeconds": {
+          "byRepo": {
+            "orbit-android": 476
+          }
+        },
+        "memUsed": 117565258,
+        "memSamples": 60,
+        "memCap": 12884901888,
+        "queued": {
+          "jobs": 0,
+          "started": 0,
+          "medianWaitSeconds": 0
+        }
+      },
+      {
+        "start": "2026-11-23T20:00:00Z",
+        "jobs": {
+          "byResult": {
+            "fail": 1,
+            "pass": 1
+          },
+          "byKind": {
+            "build": 1,
+            "gradle": 1
+          },
+          "byRepo": {
+            "lantern": 1,
+            "orbit-android": 1
+          },
+          "byAgent": {
+            "amber-fox": 1,
+            "quiet-otter": 1
+          }
+        },
+        "boxHours": {
+          "bySize": {
+            "large": 0.22,
+            "medium": 0.46
+          }
+        },
+        "refusals": {
+          "byWhy": {}
+        },
+        "medianSeconds": {
+          "byRepo": {
+            "lantern": 726,
+            "orbit-android": 275
+          }
+        },
+        "memUsed": 1487594723,
+        "memSamples": 60,
+        "memCap": 12884901888,
+        "queued": {
+          "jobs": 0,
+          "started": 0,
+          "medianWaitSeconds": 0
+        }
+      },
+      {
+        "start": "2026-11-23T21:00:00Z",
+        "jobs": {
+          "byResult": {
+            "pass": 2
+          },
+          "byKind": {
+            "build": 1,
+            "go-build": 1
+          },
+          "byRepo": {
+            "lantern": 2
+          },
+          "byAgent": {
+            "quiet-otter": 2
+          }
+        },
+        "boxHours": {
+          "bySize": {
+            "large": 0.21,
+            "medium": 1.03
+          }
+        },
+        "refusals": {
+          "byWhy": {}
+        },
+        "medianSeconds": {
+          "byRepo": {
+            "lantern": 429
+          }
+        },
+        "memUsed": 2857152317,
+        "memSamples": 60,
+        "memCap": 12884901888,
+        "queued": {
+          "jobs": 0,
+          "started": 0,
+          "medianWaitSeconds": 0
+        }
+      },
+      {
+        "start": "2026-11-23T22:00:00Z",
+        "jobs": {
+          "byResult": {},
+          "byKind": {},
+          "byRepo": {},
+          "byAgent": {}
+        },
+        "boxHours": {
+          "bySize": {
+            "medium": 1.72
+          }
+        },
+        "refusals": {
+          "byWhy": {}
+        },
+        "medianSeconds": {
+          "byRepo": {}
+        },
+        "memUsed": 4013269907,
+        "memSamples": 60,
+        "memCap": 12884901888,
+        "queued": {
+          "jobs": 0,
+          "started": 0,
+          "medianWaitSeconds": 0
+        }
+      },
+      {
+        "start": "2026-11-23T23:00:00Z",
+        "jobs": {
+          "byResult": {
+            "fail": 1,
+            "pass": 1
+          },
+          "byKind": {
+            "build": 1,
+            "js-test": 1
+          },
+          "byRepo": {
+            "lantern": 1,
+            "tidepool": 1
+          },
+          "byAgent": {
+            "brisk-heron": 1,
+            "quiet-otter": 1
+          }
+        },
+        "boxHours": {
+          "bySize": {
+            "large": 0.23,
+            "medium": 1.13
+          }
+        },
+        "refusals": {
+          "byWhy": {}
+        },
+        "medianSeconds": {
+          "byRepo": {
+            "lantern": 768,
+            "tidepool": 394
+          }
+        },
+        "memUsed": 4186043828,
+        "memSamples": 60,
+        "memCap": 12884901888,
+        "queued": {
+          "jobs": 0,
+          "started": 0,
+          "medianWaitSeconds": 0
+        }
+      },
+      {
+        "start": "2026-11-24T00:00:00Z",
+        "jobs": {
+          "byResult": {
+            "pass": 1
+          },
+          "byKind": {
+            "gradle": 1
+          },
+          "byRepo": {
+            "orbit-android": 1
+          },
+          "byAgent": {
+            "amber-fox": 1
+          }
+        },
+        "boxHours": {
+          "bySize": {
+            "medium": 0.71
+          }
+        },
+        "refusals": {
+          "byWhy": {}
+        },
+        "medianSeconds": {
+          "byRepo": {
+            "orbit-android": 346
+          }
+        },
+        "memUsed": 1217716198,
+        "memSamples": 60,
+        "memCap": 12884901888,
+        "queued": {
+          "jobs": 0,
+          "started": 0,
+          "medianWaitSeconds": 0
+        }
+      },
+      {
+        "start": "2026-11-24T01:00:00Z",
+        "jobs": {
+          "byResult": {
+            "pass": 1
+          },
+          "byKind": {
+            "gpu": 1
+          },
+          "byRepo": {
+            "sparrow-ml": 1
+          },
+          "byAgent": {
+            "still-pine": 1
+          }
+        },
+        "boxHours": {
+          "bySize": {
+            "gpu": 0.24,
+            "medium": 1
+          }
+        },
+        "refusals": {
+          "byWhy": {}
+        },
+        "medianSeconds": {
+          "byRepo": {
+            "sparrow-ml": 797
+          }
+        },
+        "memUsed": 2982150628,
+        "memSamples": 60,
+        "memCap": 12884901888,
+        "queued": {
+          "jobs": 0,
+          "started": 0,
+          "medianWaitSeconds": 0
+        }
+      },
+      {
+        "start": "2026-11-24T02:00:00Z",
+        "jobs": {
+          "byResult": {
+            "pass": 1
+          },
+          "byKind": {
+            "py-test": 1
+          },
+          "byRepo": {
+            "sparrow-ml": 1
+          },
+          "byAgent": {
+            "still-pine": 1
+          }
+        },
+        "boxHours": {
+          "bySize": {
+            "medium": 1.14
+          }
+        },
+        "refusals": {
+          "byWhy": {
+            "mypc": 2
+          }
+        },
+        "medianSeconds": {
+          "byRepo": {
+            "sparrow-ml": 464
+          }
+        },
+        "memUsed": 2014677710,
+        "memSamples": 60,
+        "memCap": 12884901888,
+        "queued": {
+          "jobs": 0,
+          "started": 0,
+          "medianWaitSeconds": 0
+        }
+      },
+      {
+        "start": "2026-11-24T03:00:00Z",
+        "jobs": {
+          "byResult": {
+            "pass": 2
+          },
+          "byKind": {
+            "gpu": 1,
+            "py-test": 1
+          },
+          "byRepo": {
+            "sparrow-ml": 2
+          },
+          "byAgent": {
+            "sparrow-wt-2": 1,
+            "still-pine": 1
+          }
+        },
+        "boxHours": {
+          "bySize": {
+            "gpu": 0.2,
+            "medium": 1.02
+          }
+        },
+        "refusals": {
+          "byWhy": {
+            "mypc": 1
+          }
+        },
+        "medianSeconds": {
+          "byRepo": {
+            "sparrow-ml": 738
+          }
+        },
+        "memUsed": 2857704256,
+        "memSamples": 60,
+        "memCap": 12884901888,
+        "queued": {
+          "jobs": 0,
+          "started": 0,
+          "medianWaitSeconds": 0
+        }
+      },
+      {
+        "start": "2026-11-24T04:00:00Z",
+        "jobs": {
+          "byResult": {},
+          "byKind": {},
+          "byRepo": {},
+          "byAgent": {}
+        },
+        "boxHours": {
+          "bySize": {
+            "gpu": 0.15,
+            "medium": 1
+          }
+        },
+        "refusals": {
+          "byWhy": {}
+        },
+        "medianSeconds": {
+          "byRepo": {}
+        },
+        "memUsed": 2636410462,
+        "memSamples": 60,
+        "memCap": 12884901888,
+        "queued": {
+          "jobs": 0,
+          "started": 0,
+          "medianWaitSeconds": 0
+        }
+      },
+      {
+        "start": "2026-11-24T05:00:00Z",
+        "jobs": {
+          "byResult": {
+            "lost": 1,
+            "pass": 1
+          },
+          "byKind": {
+            "js-test": 1,
+            "py-test": 1
+          },
+          "byRepo": {
+            "sparrow-ml": 1,
+            "tidepool": 1
+          },
+          "byAgent": {
+            "brisk-heron": 1,
+            "sparrow-wt-2": 1
+          }
+        },
+        "boxHours": {
+          "bySize": {
+            "medium": 0.93
+          }
+        },
+        "refusals": {
+          "byWhy": {
+            "mypc": 1
+          }
+        },
+        "medianSeconds": {
+          "byRepo": {
+            "tidepool": 350
+          }
+        },
+        "memUsed": 1889807089,
+        "memSamples": 60,
+        "memCap": 12884901888,
+        "queued": {
+          "jobs": 1,
+          "started": 1,
+          "medianWaitSeconds": 448
+        }
+      },
+      {
+        "start": "2026-11-24T06:00:00Z",
+        "jobs": {
+          "byResult": {
+            "pass": 3
+          },
+          "byKind": {
+            "build": 1,
+            "go-build": 1,
+            "js-test": 1
+          },
+          "byRepo": {
+            "lantern": 1,
+            "tidepool": 2
+          },
+          "byAgent": {
+            "brisk-heron": 2,
+            "quiet-otter": 1
+          }
+        },
+        "boxHours": {
+          "bySize": {
+            "medium": 1.55,
+            "small": 0.05
+          }
+        },
+        "refusals": {
+          "byWhy": {}
+        },
+        "medianSeconds": {
+          "byRepo": {
+            "lantern": 150,
+            "tidepool": 164
+          }
+        },
+        "memUsed": 3692959712,
+        "memSamples": 60,
+        "memCap": 12884901888,
+        "queued": {
+          "jobs": 0,
+          "started": 0,
+          "medianWaitSeconds": 0
+        }
+      },
+      {
+        "start": "2026-11-24T07:00:00Z",
+        "jobs": {
+          "byResult": {
+            "fail": 2,
+            "pass": 2
+          },
+          "byKind": {
+            "gpu": 1,
+            "gradle": 1,
+            "js-test": 2
+          },
+          "byRepo": {
+            "orbit-android": 1,
+            "sparrow-ml": 1,
+            "tidepool": 2
+          },
+          "byAgent": {
+            "amber-fox": 1,
+            "brisk-heron": 2,
+            "still-pine": 1
+          }
+        },
+        "boxHours": {
+          "bySize": {
+            "gpu": 0.35,
+            "medium": 3.74
+          }
+        },
+        "refusals": {
+          "byWhy": {}
+        },
+        "medianSeconds": {
+          "byRepo": {
+            "orbit-android": 432,
+            "sparrow-ml": 1187,
+            "tidepool": 341
+          }
+        },
+        "memUsed": 9808190080,
+        "memSamples": 60,
+        "memCap": 12884901888,
+        "queued": {
+          "jobs": 0,
+          "started": 0,
+          "medianWaitSeconds": 0
+        }
+      },
+      {
+        "start": "2026-11-24T08:00:00Z",
+        "jobs": {
+          "byResult": {},
+          "byKind": {},
+          "byRepo": {},
+          "byAgent": {}
+        },
+        "boxHours": {
+          "bySize": {
+            "medium": 2.59
+          }
+        },
+        "refusals": {
+          "byWhy": {}
+        },
+        "medianSeconds": {
+          "byRepo": {}
+        },
+        "memUsed": 5606369836,
+        "memSamples": 60,
+        "memCap": 12884901888,
+        "queued": {
+          "jobs": 0,
+          "started": 0,
+          "medianWaitSeconds": 0
+        }
+      },
+      {
+        "start": "2026-11-24T09:00:00Z",
+        "jobs": {
+          "byResult": {},
+          "byKind": {},
+          "byRepo": {},
+          "byAgent": {}
+        },
+        "boxHours": {
+          "bySize": {
+            "medium": 1.05
+          }
+        },
+        "refusals": {
+          "byWhy": {}
+        },
+        "medianSeconds": {
+          "byRepo": {}
+        },
+        "memUsed": 2466147308,
+        "memSamples": 60,
+        "memCap": 12884901888,
+        "queued": {
+          "jobs": 0,
+          "started": 0,
+          "medianWaitSeconds": 0
+        }
+      },
+      {
+        "start": "2026-11-24T10:00:00Z",
+        "jobs": {
+          "byResult": {
+            "fail": 1
+          },
+          "byKind": {
+            "py-test": 1
+          },
+          "byRepo": {
+            "sparrow-ml": 1
+          },
+          "byAgent": {
+            "sparrow-wt-2": 1
+          }
+        },
+        "boxHours": {
+          "bySize": {
+            "medium": 0.17
+          }
+        },
+        "refusals": {
+          "byWhy": {}
+        },
+        "medianSeconds": {
+          "byRepo": {
+            "sparrow-ml": 182
+          }
+        },
+        "memUsed": 295365482,
+        "memSamples": 60,
+        "memCap": 12884901888,
+        "queued": {
+          "jobs": 0,
+          "started": 0,
+          "medianWaitSeconds": 0
+        }
+      },
+      {
+        "start": "2026-11-24T11:00:00Z",
+        "jobs": {
+          "byResult": {},
+          "byKind": {},
+          "byRepo": {},
+          "byAgent": {}
+        },
+        "boxHours": {
+          "bySize": {
+            "medium": 1
+          }
+        },
+        "refusals": {
+          "byWhy": {}
+        },
+        "medianSeconds": {
+          "byRepo": {}
+        },
+        "memUsed": 1781098386,
+        "memSamples": 60,
+        "memCap": 12884901888,
+        "queued": {
+          "jobs": 0,
+          "started": 0,
+          "medianWaitSeconds": 0
+        }
+      },
+      {
+        "start": "2026-11-24T12:00:00Z",
+        "jobs": {
+          "byResult": {},
+          "byKind": {},
+          "byRepo": {},
+          "byAgent": {}
+        },
+        "boxHours": {
+          "bySize": {
+            "medium": 1.4
+          }
+        },
+        "refusals": {
+          "byWhy": {}
+        },
+        "medianSeconds": {
+          "byRepo": {}
+        },
+        "memUsed": 3130175685,
+        "memSamples": 60,
+        "memCap": 12884901888,
+        "queued": {
+          "jobs": 0,
+          "started": 0,
+          "medianWaitSeconds": 0
+        }
+      },
+      {
+        "start": "2026-11-24T13:00:00Z",
+        "jobs": {
+          "byResult": {
+            "pass": 1
+          },
+          "byKind": {
+            "build": 1
+          },
+          "byRepo": {
+            "tidepool": 1
+          },
+          "byAgent": {
+            "brisk-heron": 1
+          }
+        },
+        "boxHours": {
+          "bySize": {
+            "medium": 1,
+            "small": 0.02
+          }
+        },
+        "refusals": {
+          "byWhy": {}
+        },
+        "medianSeconds": {
+          "byRepo": {
+            "tidepool": 95
+          }
+        },
+        "memUsed": 3068038905,
+        "memSamples": 60,
+        "memCap": 12884901888,
+        "queued": {
+          "jobs": 0,
+          "started": 0,
+          "medianWaitSeconds": 0
+        }
+      },
+      {
+        "start": "2026-11-24T14:00:00Z",
+        "jobs": {
+          "byResult": {},
+          "byKind": {},
+          "byRepo": {},
+          "byAgent": {}
+        },
+        "boxHours": {
+          "bySize": {
+            "medium": 1,
+            "small": 0.53
+          }
+        },
+        "refusals": {
+          "byWhy": {}
+        },
+        "medianSeconds": {
+          "byRepo": {}
+        },
+        "memUsed": 3312829592,
+        "memSamples": 60,
+        "memCap": 12884901888,
+        "queued": {
+          "jobs": 0,
+          "started": 0,
+          "medianWaitSeconds": 0
+        }
+      },
+      {
+        "start": "2026-11-24T15:00:00Z",
+        "jobs": {
+          "byResult": {},
+          "byKind": {},
+          "byRepo": {},
+          "byAgent": {}
+        },
+        "boxHours": {
+          "bySize": {
+            "medium": 1,
+            "small": 1
+          }
+        },
+        "refusals": {
+          "byWhy": {}
+        },
+        "medianSeconds": {
+          "byRepo": {}
+        },
+        "memUsed": 3521873182,
+        "memSamples": 60,
+        "memCap": 12884901888,
+        "queued": {
+          "jobs": 0,
+          "started": 0,
+          "medianWaitSeconds": 0
+        }
+      },
+      {
+        "start": "2026-11-24T16:00:00Z",
+        "jobs": {
+          "byResult": {
+            "pass": 1
+          },
+          "byKind": {
+            "gradle": 1
+          },
+          "byRepo": {
+            "orbit-android": 1
+          },
+          "byAgent": {
+            "amber-fox": 1
+          }
+        },
+        "boxHours": {
+          "bySize": {
+            "large": 0.16,
+            "medium": 1.67,
+            "small": 1
+          }
+        },
+        "refusals": {
+          "byWhy": {}
+        },
+        "medianSeconds": {
+          "byRepo": {
+            "orbit-android": 517
+          }
+        },
+        "memUsed": 5524745367,
+        "memSamples": 60,
+        "memCap": 12884901888,
+        "queued": {
+          "jobs": 0,
+          "started": 0,
+          "medianWaitSeconds": 0
+        }
+      },
+      {
+        "start": "2026-11-24T17:00:00Z",
+        "jobs": {
+          "byResult": {},
+          "byKind": {},
+          "byRepo": {},
+          "byAgent": {}
+        },
+        "boxHours": {
+          "bySize": {
+            "medium": 1.07,
+            "small": 0.5
+          }
+        },
+        "refusals": {
+          "byWhy": {}
+        },
+        "medianSeconds": {
+          "byRepo": {}
+        },
+        "memUsed": 3043700155,
+        "memSamples": 60,
+        "memCap": 12884901888,
+        "queued": {
+          "jobs": 0,
+          "started": 0,
+          "medianWaitSeconds": 0
+        }
+      }
+    ],
+    "segments": [
+      {
+        "start": "2026-11-23T18:00:00Z",
+        "end": "2026-11-24T02:30:00Z",
+        "mode": "shared"
+      },
+      {
+        "start": "2026-11-24T02:30:00Z",
+        "end": "2026-11-24T05:30:00Z",
+        "mode": "mypc"
+      },
+      {
+        "start": "2026-11-24T05:30:00Z",
+        "end": "2026-11-24T17:30:00Z",
+        "mode": "full"
+      }
+    ],
+    "previous": {
+      "byResult": {},
+      "boxHours": 0,
+      "refused": 0,
+      "queued": 0
+    }
+  },
+  "week": {
+    "range": "week",
+    "buckets": [
+      {
+        "start": "2026-11-18T00:00:00Z",
+        "jobs": {
+          "byResult": {},
+          "byKind": {},
+          "byRepo": {},
+          "byAgent": {}
+        },
+        "boxHours": {
+          "bySize": {}
+        },
+        "refusals": {
+          "byWhy": {}
+        },
+        "medianSeconds": {
+          "byRepo": {}
+        },
+        "memUsed": 0,
+        "memSamples": 1440,
+        "memCap": 12884901888,
+        "queued": {
+          "jobs": 0,
+          "started": 0,
+          "medianWaitSeconds": 0
+        }
+      },
+      {
+        "start": "2026-11-19T00:00:00Z",
+        "jobs": {
+          "byResult": {},
+          "byKind": {},
+          "byRepo": {},
+          "byAgent": {}
+        },
+        "boxHours": {
+          "bySize": {}
+        },
+        "refusals": {
+          "byWhy": {}
+        },
+        "medianSeconds": {
+          "byRepo": {}
+        },
+        "memUsed": 0,
+        "memSamples": 1440,
+        "memCap": 12884901888,
+        "queued": {
+          "jobs": 0,
+          "started": 0,
+          "medianWaitSeconds": 0
+        }
+      },
+      {
+        "start": "2026-11-20T00:00:00Z",
+        "jobs": {
+          "byResult": {},
+          "byKind": {},
+          "byRepo": {},
+          "byAgent": {}
+        },
+        "boxHours": {
+          "bySize": {}
+        },
+        "refusals": {
+          "byWhy": {}
+        },
+        "medianSeconds": {
+          "byRepo": {}
+        },
+        "memUsed": 0,
+        "memSamples": 1440,
+        "memCap": 12884901888,
+        "queued": {
+          "jobs": 0,
+          "started": 0,
+          "medianWaitSeconds": 0
+        }
+      },
+      {
+        "start": "2026-11-21T00:00:00Z",
+        "jobs": {
+          "byResult": {},
+          "byKind": {},
+          "byRepo": {},
+          "byAgent": {}
+        },
+        "boxHours": {
+          "bySize": {}
+        },
+        "refusals": {
+          "byWhy": {}
+        },
+        "medianSeconds": {
+          "byRepo": {}
+        },
+        "memUsed": 0,
+        "memSamples": 1440,
+        "memCap": 12884901888,
+        "queued": {
+          "jobs": 0,
+          "started": 0,
+          "medianWaitSeconds": 0
+        }
+      },
+      {
+        "start": "2026-11-22T00:00:00Z",
+        "jobs": {
+          "byResult": {},
+          "byKind": {},
+          "byRepo": {},
+          "byAgent": {}
+        },
+        "boxHours": {
+          "bySize": {}
+        },
+        "refusals": {
+          "byWhy": {}
+        },
+        "medianSeconds": {
+          "byRepo": {}
+        },
+        "memUsed": 0,
+        "memSamples": 1440,
+        "memCap": 12884901888,
+        "queued": {
+          "jobs": 0,
+          "started": 0,
+          "medianWaitSeconds": 0
+        }
+      },
+      {
+        "start": "2026-11-23T00:00:00Z",
+        "jobs": {
+          "byResult": {
+            "fail": 2,
+            "pass": 7
+          },
+          "byKind": {
+            "build": 3,
+            "go-build": 1,
+            "go-test": 1,
+            "gradle": 3,
+            "js-test": 1
+          },
+          "byRepo": {
+            "lantern": 5,
+            "orbit-android": 3,
+            "tidepool": 1
+          },
+          "byAgent": {
+            "amber-fox": 3,
+            "brisk-heron": 1,
+            "quiet-otter": 5
+          }
+        },
+        "boxHours": {
+          "bySize": {
+            "large": 0.86,
+            "medium": 4.48
+          }
+        },
+        "refusals": {
+          "byWhy": {}
+        },
+        "medianSeconds": {
+          "byRepo": {
+            "lantern": 713,
+            "orbit-android": 476,
+            "tidepool": 394
+          }
+        },
+        "memUsed": 665952868,
+        "memSamples": 1440,
+        "memCap": 12884901888,
+        "queued": {
+          "jobs": 0,
+          "started": 0,
+          "medianWaitSeconds": 0
+        }
+      },
+      {
+        "start": "2026-11-24T00:00:00Z",
+        "jobs": {
+          "byResult": {
+            "fail": 3,
+            "lost": 1,
+            "pass": 13
+          },
+          "byKind": {
+            "build": 2,
+            "go-build": 1,
+            "gpu": 3,
+            "gradle": 3,
+            "js-test": 4,
+            "py-test": 4
+          },
+          "byRepo": {
+            "lantern": 1,
+            "orbit-android": 3,
+            "sparrow-ml": 7,
+            "tidepool": 6
+          },
+          "byAgent": {
+            "amber-fox": 3,
+            "brisk-heron": 6,
+            "quiet-otter": 1,
+            "sparrow-wt-2": 3,
+            "still-pine": 4
+          }
+        },
+        "boxHours": {
+          "bySize": {
+            "gpu": 0.93,
+            "large": 0.16,
+            "medium": 23.03,
+            "small": 3.09
+          }
+        },
+        "refusals": {
+          "byWhy": {
+            "mypc": 4
+          }
+        },
+        "medianSeconds": {
+          "byRepo": {
+            "lantern": 150,
+            "orbit-android": 432,
+            "sparrow-ml": 631,
+            "tidepool": 246
+          }
+        },
+        "memUsed": 2503254115,
+        "memSamples": 1440,
+        "memCap": 12884901888,
+        "queued": {
+          "jobs": 1,
+          "started": 1,
+          "medianWaitSeconds": 448
+        }
+      }
+    ],
+    "segments": [
+      {
+        "start": "2026-11-23T17:30:00Z",
+        "end": "2026-11-24T02:30:00Z",
+        "mode": "shared"
+      },
+      {
+        "start": "2026-11-24T02:30:00Z",
+        "end": "2026-11-24T05:30:00Z",
+        "mode": "mypc"
+      },
+      {
+        "start": "2026-11-24T05:30:00Z",
+        "end": "2026-11-24T17:30:00Z",
+        "mode": "full"
+      }
+    ],
+    "previous": {
+      "byResult": {},
+      "boxHours": 0,
+      "refused": 0,
+      "queued": 0
+    }
+  },
+  "month": {
+    "range": "month",
+    "buckets": [
+      {
+        "start": "2026-10-26T00:00:00Z",
+        "jobs": {
+          "byResult": {},
+          "byKind": {},
+          "byRepo": {},
+          "byAgent": {}
+        },
+        "boxHours": {
+          "bySize": {}
+        },
+        "refusals": {
+          "byWhy": {}
+        },
+        "medianSeconds": {
+          "byRepo": {}
+        },
+        "memUsed": 0,
+        "memSamples": 0,
+        "memCap": 12884901888,
+        "queued": {
+          "jobs": 0,
+          "started": 0,
+          "medianWaitSeconds": 0
+        }
+      },
+      {
+        "start": "2026-10-27T00:00:00Z",
+        "jobs": {
+          "byResult": {},
+          "byKind": {},
+          "byRepo": {},
+          "byAgent": {}
+        },
+        "boxHours": {
+          "bySize": {}
+        },
+        "refusals": {
+          "byWhy": {}
+        },
+        "medianSeconds": {
+          "byRepo": {}
+        },
+        "memUsed": 0,
+        "memSamples": 0,
+        "memCap": 12884901888,
+        "queued": {
+          "jobs": 0,
+          "started": 0,
+          "medianWaitSeconds": 0
+        }
+      },
+      {
+        "start": "2026-10-28T00:00:00Z",
+        "jobs": {
+          "byResult": {},
+          "byKind": {},
+          "byRepo": {},
+          "byAgent": {}
+        },
+        "boxHours": {
+          "bySize": {}
+        },
+        "refusals": {
+          "byWhy": {}
+        },
+        "medianSeconds": {
+          "byRepo": {}
+        },
+        "memUsed": 0,
+        "memSamples": 0,
+        "memCap": 12884901888,
+        "queued": {
+          "jobs": 0,
+          "started": 0,
+          "medianWaitSeconds": 0
+        }
+      },
+      {
+        "start": "2026-10-29T00:00:00Z",
+        "jobs": {
+          "byResult": {},
+          "byKind": {},
+          "byRepo": {},
+          "byAgent": {}
+        },
+        "boxHours": {
+          "bySize": {}
+        },
+        "refusals": {
+          "byWhy": {}
+        },
+        "medianSeconds": {
+          "byRepo": {}
+        },
+        "memUsed": 0,
+        "memSamples": 0,
+        "memCap": 12884901888,
+        "queued": {
+          "jobs": 0,
+          "started": 0,
+          "medianWaitSeconds": 0
+        }
+      },
+      {
+        "start": "2026-10-30T00:00:00Z",
+        "jobs": {
+          "byResult": {},
+          "byKind": {},
+          "byRepo": {},
+          "byAgent": {}
+        },
+        "boxHours": {
+          "bySize": {}
+        },
+        "refusals": {
+          "byWhy": {}
+        },
+        "medianSeconds": {
+          "byRepo": {}
+        },
+        "memUsed": 0,
+        "memSamples": 0,
+        "memCap": 12884901888,
+        "queued": {
+          "jobs": 0,
+          "started": 0,
+          "medianWaitSeconds": 0
+        }
+      },
+      {
+        "start": "2026-10-31T00:00:00Z",
+        "jobs": {
+          "byResult": {},
+          "byKind": {},
+          "byRepo": {},
+          "byAgent": {}
+        },
+        "boxHours": {
+          "bySize": {}
+        },
+        "refusals": {
+          "byWhy": {}
+        },
+        "medianSeconds": {
+          "byRepo": {}
+        },
+        "memUsed": 0,
+        "memSamples": 0,
+        "memCap": 12884901888,
+        "queued": {
+          "jobs": 0,
+          "started": 0,
+          "medianWaitSeconds": 0
+        }
+      },
+      {
+        "start": "2026-11-01T00:00:00Z",
+        "jobs": {
+          "byResult": {},
+          "byKind": {},
+          "byRepo": {},
+          "byAgent": {}
+        },
+        "boxHours": {
+          "bySize": {}
+        },
+        "refusals": {
+          "byWhy": {}
+        },
+        "medianSeconds": {
+          "byRepo": {}
+        },
+        "memUsed": 0,
+        "memSamples": 0,
+        "memCap": 12884901888,
+        "queued": {
+          "jobs": 0,
+          "started": 0,
+          "medianWaitSeconds": 0
+        }
+      },
+      {
+        "start": "2026-11-02T00:00:00Z",
+        "jobs": {
+          "byResult": {},
+          "byKind": {},
+          "byRepo": {},
+          "byAgent": {}
+        },
+        "boxHours": {
+          "bySize": {}
+        },
+        "refusals": {
+          "byWhy": {}
+        },
+        "medianSeconds": {
+          "byRepo": {}
+        },
+        "memUsed": 0,
+        "memSamples": 0,
+        "memCap": 12884901888,
+        "queued": {
+          "jobs": 0,
+          "started": 0,
+          "medianWaitSeconds": 0
+        }
+      },
+      {
+        "start": "2026-11-03T00:00:00Z",
+        "jobs": {
+          "byResult": {},
+          "byKind": {},
+          "byRepo": {},
+          "byAgent": {}
+        },
+        "boxHours": {
+          "bySize": {}
+        },
+        "refusals": {
+          "byWhy": {}
+        },
+        "medianSeconds": {
+          "byRepo": {}
+        },
+        "memUsed": 0,
+        "memSamples": 0,
+        "memCap": 12884901888,
+        "queued": {
+          "jobs": 0,
+          "started": 0,
+          "medianWaitSeconds": 0
+        }
+      },
+      {
+        "start": "2026-11-04T00:00:00Z",
+        "jobs": {
+          "byResult": {},
+          "byKind": {},
+          "byRepo": {},
+          "byAgent": {}
+        },
+        "boxHours": {
+          "bySize": {}
+        },
+        "refusals": {
+          "byWhy": {}
+        },
+        "medianSeconds": {
+          "byRepo": {}
+        },
+        "memUsed": 0,
+        "memSamples": 0,
+        "memCap": 12884901888,
+        "queued": {
+          "jobs": 0,
+          "started": 0,
+          "medianWaitSeconds": 0
+        }
+      },
+      {
+        "start": "2026-11-05T00:00:00Z",
+        "jobs": {
+          "byResult": {},
+          "byKind": {},
+          "byRepo": {},
+          "byAgent": {}
+        },
+        "boxHours": {
+          "bySize": {}
+        },
+        "refusals": {
+          "byWhy": {}
+        },
+        "medianSeconds": {
+          "byRepo": {}
+        },
+        "memUsed": 0,
+        "memSamples": 0,
+        "memCap": 12884901888,
+        "queued": {
+          "jobs": 0,
+          "started": 0,
+          "medianWaitSeconds": 0
+        }
+      },
+      {
+        "start": "2026-11-06T00:00:00Z",
+        "jobs": {
+          "byResult": {},
+          "byKind": {},
+          "byRepo": {},
+          "byAgent": {}
+        },
+        "boxHours": {
+          "bySize": {}
+        },
+        "refusals": {
+          "byWhy": {}
+        },
+        "medianSeconds": {
+          "byRepo": {}
+        },
+        "memUsed": 0,
+        "memSamples": 0,
+        "memCap": 12884901888,
+        "queued": {
+          "jobs": 0,
+          "started": 0,
+          "medianWaitSeconds": 0
+        }
+      },
+      {
+        "start": "2026-11-07T00:00:00Z",
+        "jobs": {
+          "byResult": {},
+          "byKind": {},
+          "byRepo": {},
+          "byAgent": {}
+        },
+        "boxHours": {
+          "bySize": {}
+        },
+        "refusals": {
+          "byWhy": {}
+        },
+        "medianSeconds": {
+          "byRepo": {}
+        },
+        "memUsed": 0,
+        "memSamples": 0,
+        "memCap": 12884901888,
+        "queued": {
+          "jobs": 0,
+          "started": 0,
+          "medianWaitSeconds": 0
+        }
+      },
+      {
+        "start": "2026-11-08T00:00:00Z",
+        "jobs": {
+          "byResult": {},
+          "byKind": {},
+          "byRepo": {},
+          "byAgent": {}
+        },
+        "boxHours": {
+          "bySize": {}
+        },
+        "refusals": {
+          "byWhy": {}
+        },
+        "medianSeconds": {
+          "byRepo": {}
+        },
+        "memUsed": 0,
+        "memSamples": 0,
+        "memCap": 12884901888,
+        "queued": {
+          "jobs": 0,
+          "started": 0,
+          "medianWaitSeconds": 0
+        }
+      },
+      {
+        "start": "2026-11-09T00:00:00Z",
+        "jobs": {
+          "byResult": {},
+          "byKind": {},
+          "byRepo": {},
+          "byAgent": {}
+        },
+        "boxHours": {
+          "bySize": {}
+        },
+        "refusals": {
+          "byWhy": {}
+        },
+        "medianSeconds": {
+          "byRepo": {}
+        },
+        "memUsed": 0,
+        "memSamples": 0,
+        "memCap": 12884901888,
+        "queued": {
+          "jobs": 0,
+          "started": 0,
+          "medianWaitSeconds": 0
+        }
+      },
+      {
+        "start": "2026-11-10T00:00:00Z",
+        "jobs": {
+          "byResult": {},
+          "byKind": {},
+          "byRepo": {},
+          "byAgent": {}
+        },
+        "boxHours": {
+          "bySize": {}
+        },
+        "refusals": {
+          "byWhy": {}
+        },
+        "medianSeconds": {
+          "byRepo": {}
+        },
+        "memUsed": 0,
+        "memSamples": 1440,
+        "memCap": 12884901888,
+        "queued": {
+          "jobs": 0,
+          "started": 0,
+          "medianWaitSeconds": 0
+        }
+      },
+      {
+        "start": "2026-11-11T00:00:00Z",
+        "jobs": {
+          "byResult": {},
+          "byKind": {},
+          "byRepo": {},
+          "byAgent": {}
+        },
+        "boxHours": {
+          "bySize": {}
+        },
+        "refusals": {
+          "byWhy": {}
+        },
+        "medianSeconds": {
+          "byRepo": {}
+        },
+        "memUsed": 0,
+        "memSamples": 1440,
+        "memCap": 12884901888,
+        "queued": {
+          "jobs": 0,
+          "started": 0,
+          "medianWaitSeconds": 0
+        }
+      },
+      {
+        "start": "2026-11-12T00:00:00Z",
+        "jobs": {
+          "byResult": {},
+          "byKind": {},
+          "byRepo": {},
+          "byAgent": {}
+        },
+        "boxHours": {
+          "bySize": {}
+        },
+        "refusals": {
+          "byWhy": {}
+        },
+        "medianSeconds": {
+          "byRepo": {}
+        },
+        "memUsed": 0,
+        "memSamples": 1440,
+        "memCap": 12884901888,
+        "queued": {
+          "jobs": 0,
+          "started": 0,
+          "medianWaitSeconds": 0
+        }
+      },
+      {
+        "start": "2026-11-13T00:00:00Z",
+        "jobs": {
+          "byResult": {},
+          "byKind": {},
+          "byRepo": {},
+          "byAgent": {}
+        },
+        "boxHours": {
+          "bySize": {}
+        },
+        "refusals": {
+          "byWhy": {}
+        },
+        "medianSeconds": {
+          "byRepo": {}
+        },
+        "memUsed": 0,
+        "memSamples": 1440,
+        "memCap": 12884901888,
+        "queued": {
+          "jobs": 0,
+          "started": 0,
+          "medianWaitSeconds": 0
+        }
+      },
+      {
+        "start": "2026-11-14T00:00:00Z",
+        "jobs": {
+          "byResult": {},
+          "byKind": {},
+          "byRepo": {},
+          "byAgent": {}
+        },
+        "boxHours": {
+          "bySize": {}
+        },
+        "refusals": {
+          "byWhy": {}
+        },
+        "medianSeconds": {
+          "byRepo": {}
+        },
+        "memUsed": 0,
+        "memSamples": 1440,
+        "memCap": 12884901888,
+        "queued": {
+          "jobs": 0,
+          "started": 0,
+          "medianWaitSeconds": 0
+        }
+      },
+      {
+        "start": "2026-11-15T00:00:00Z",
+        "jobs": {
+          "byResult": {},
+          "byKind": {},
+          "byRepo": {},
+          "byAgent": {}
+        },
+        "boxHours": {
+          "bySize": {}
+        },
+        "refusals": {
+          "byWhy": {}
+        },
+        "medianSeconds": {
+          "byRepo": {}
+        },
+        "memUsed": 0,
+        "memSamples": 1440,
+        "memCap": 12884901888,
+        "queued": {
+          "jobs": 0,
+          "started": 0,
+          "medianWaitSeconds": 0
+        }
+      },
+      {
+        "start": "2026-11-16T00:00:00Z",
+        "jobs": {
+          "byResult": {},
+          "byKind": {},
+          "byRepo": {},
+          "byAgent": {}
+        },
+        "boxHours": {
+          "bySize": {}
+        },
+        "refusals": {
+          "byWhy": {}
+        },
+        "medianSeconds": {
+          "byRepo": {}
+        },
+        "memUsed": 0,
+        "memSamples": 1440,
+        "memCap": 12884901888,
+        "queued": {
+          "jobs": 0,
+          "started": 0,
+          "medianWaitSeconds": 0
+        }
+      },
+      {
+        "start": "2026-11-17T00:00:00Z",
+        "jobs": {
+          "byResult": {},
+          "byKind": {},
+          "byRepo": {},
+          "byAgent": {}
+        },
+        "boxHours": {
+          "bySize": {}
+        },
+        "refusals": {
+          "byWhy": {}
+        },
+        "medianSeconds": {
+          "byRepo": {}
+        },
+        "memUsed": 0,
+        "memSamples": 1440,
+        "memCap": 12884901888,
+        "queued": {
+          "jobs": 0,
+          "started": 0,
+          "medianWaitSeconds": 0
+        }
+      },
+      {
+        "start": "2026-11-18T00:00:00Z",
+        "jobs": {
+          "byResult": {},
+          "byKind": {},
+          "byRepo": {},
+          "byAgent": {}
+        },
+        "boxHours": {
+          "bySize": {}
+        },
+        "refusals": {
+          "byWhy": {}
+        },
+        "medianSeconds": {
+          "byRepo": {}
+        },
+        "memUsed": 0,
+        "memSamples": 1440,
+        "memCap": 12884901888,
+        "queued": {
+          "jobs": 0,
+          "started": 0,
+          "medianWaitSeconds": 0
+        }
+      },
+      {
+        "start": "2026-11-19T00:00:00Z",
+        "jobs": {
+          "byResult": {},
+          "byKind": {},
+          "byRepo": {},
+          "byAgent": {}
+        },
+        "boxHours": {
+          "bySize": {}
+        },
+        "refusals": {
+          "byWhy": {}
+        },
+        "medianSeconds": {
+          "byRepo": {}
+        },
+        "memUsed": 0,
+        "memSamples": 1440,
+        "memCap": 12884901888,
+        "queued": {
+          "jobs": 0,
+          "started": 0,
+          "medianWaitSeconds": 0
+        }
+      },
+      {
+        "start": "2026-11-20T00:00:00Z",
+        "jobs": {
+          "byResult": {},
+          "byKind": {},
+          "byRepo": {},
+          "byAgent": {}
+        },
+        "boxHours": {
+          "bySize": {}
+        },
+        "refusals": {
+          "byWhy": {}
+        },
+        "medianSeconds": {
+          "byRepo": {}
+        },
+        "memUsed": 0,
+        "memSamples": 1440,
+        "memCap": 12884901888,
+        "queued": {
+          "jobs": 0,
+          "started": 0,
+          "medianWaitSeconds": 0
+        }
+      },
+      {
+        "start": "2026-11-21T00:00:00Z",
+        "jobs": {
+          "byResult": {},
+          "byKind": {},
+          "byRepo": {},
+          "byAgent": {}
+        },
+        "boxHours": {
+          "bySize": {}
+        },
+        "refusals": {
+          "byWhy": {}
+        },
+        "medianSeconds": {
+          "byRepo": {}
+        },
+        "memUsed": 0,
+        "memSamples": 1440,
+        "memCap": 12884901888,
+        "queued": {
+          "jobs": 0,
+          "started": 0,
+          "medianWaitSeconds": 0
+        }
+      },
+      {
+        "start": "2026-11-22T00:00:00Z",
+        "jobs": {
+          "byResult": {},
+          "byKind": {},
+          "byRepo": {},
+          "byAgent": {}
+        },
+        "boxHours": {
+          "bySize": {}
+        },
+        "refusals": {
+          "byWhy": {}
+        },
+        "medianSeconds": {
+          "byRepo": {}
+        },
+        "memUsed": 0,
+        "memSamples": 1440,
+        "memCap": 12884901888,
+        "queued": {
+          "jobs": 0,
+          "started": 0,
+          "medianWaitSeconds": 0
+        }
+      },
+      {
+        "start": "2026-11-23T00:00:00Z",
+        "jobs": {
+          "byResult": {
+            "fail": 2,
+            "pass": 7
+          },
+          "byKind": {
+            "build": 3,
+            "go-build": 1,
+            "go-test": 1,
+            "gradle": 3,
+            "js-test": 1
+          },
+          "byRepo": {
+            "lantern": 5,
+            "orbit-android": 3,
+            "tidepool": 1
+          },
+          "byAgent": {
+            "amber-fox": 3,
+            "brisk-heron": 1,
+            "quiet-otter": 5
+          }
+        },
+        "boxHours": {
+          "bySize": {
+            "large": 0.86,
+            "medium": 4.48
+          }
+        },
+        "refusals": {
+          "byWhy": {}
+        },
+        "medianSeconds": {
+          "byRepo": {
+            "lantern": 713,
+            "orbit-android": 476,
+            "tidepool": 394
+          }
+        },
+        "memUsed": 600599441,
+        "memSamples": 1440,
+        "memCap": 12884901888,
+        "queued": {
+          "jobs": 0,
+          "started": 0,
+          "medianWaitSeconds": 0
+        }
+      },
+      {
+        "start": "2026-11-24T00:00:00Z",
+        "jobs": {
+          "byResult": {
+            "fail": 3,
+            "lost": 1,
+            "pass": 13
+          },
+          "byKind": {
+            "build": 2,
+            "go-build": 1,
+            "gpu": 3,
+            "gradle": 3,
+            "js-test": 4,
+            "py-test": 4
+          },
+          "byRepo": {
+            "lantern": 1,
+            "orbit-android": 3,
+            "sparrow-ml": 7,
+            "tidepool": 6
+          },
+          "byAgent": {
+            "amber-fox": 3,
+            "brisk-heron": 6,
+            "quiet-otter": 1,
+            "sparrow-wt-2": 3,
+            "still-pine": 4
+          }
+        },
+        "boxHours": {
+          "bySize": {
+            "gpu": 0.93,
+            "large": 0.16,
+            "medium": 23.03,
+            "small": 3.09
+          }
+        },
+        "refusals": {
+          "byWhy": {
+            "mypc": 4
+          }
+        },
+        "medianSeconds": {
+          "byRepo": {
+            "lantern": 150,
+            "orbit-android": 432,
+            "sparrow-ml": 631,
+            "tidepool": 246
+          }
+        },
+        "memUsed": 2552793572,
+        "memSamples": 1440,
+        "memCap": 12884901888,
+        "queued": {
+          "jobs": 1,
+          "started": 1,
+          "medianWaitSeconds": 448
+        }
+      }
+    ],
+    "segments": [
+      {
+        "start": "2026-11-23T17:30:00Z",
+        "end": "2026-11-24T02:30:00Z",
+        "mode": "shared"
+      },
+      {
+        "start": "2026-11-24T02:30:00Z",
+        "end": "2026-11-24T05:30:00Z",
+        "mode": "mypc"
+      },
+      {
+        "start": "2026-11-24T05:30:00Z",
+        "end": "2026-11-24T17:30:00Z",
+        "mode": "full"
+      }
+    ],
+    "previous": {
+      "byResult": {},
+      "boxHours": 0,
+      "refused": 0,
+      "queued": 0
+    }
+  },
+  "logs": {
+    "lantern/20261123-215909-cccf/2026-11-23T21:59:09Z": "$ go build ./cmd/... \u0026\u0026 GOOS=windows go build ./cmd/...\ngithub.com/acme/lantern/internal/store\ngithub.com/acme/lantern/internal/sync\ngithub.com/acme/lantern/internal/api\ngithub.com/acme/lantern/internal/config\ngithub.com/acme/lantern/internal/metrics\ngithub.com/acme/lantern/cmd/lantern\ngithub.com/acme/lantern/internal/wire\ngithub.com/acme/lantern/internal/cache\ngithub.com/acme/lantern/internal/store\ngithub.com/acme/lantern/internal/sync\ngithub.com/acme/lantern/internal/api\ngithub.com/acme/lantern/internal/config\ngithub.com/acme/lantern/internal/metrics\ngithub.com/acme/lantern/cmd/lantern\ngithub.com/acme/lantern/internal/wire\ngithub.com/acme/lantern/internal/cache\ngithub.com/acme/lantern/internal/store\ngithub.com/acme/lantern/internal/sync\ngithub.com/acme/lantern/internal/api\ngithub.com/acme/lantern/internal/config\ngithub.com/acme/lantern/internal/metrics\ngithub.com/acme/lantern/cmd/lantern\ngithub.com/acme/lantern/internal/wire\ngithub.com/acme/lantern/internal/cache\ngithub.com/acme/lantern/internal/store\ngithub.com/acme/lantern/internal/sync\ngithub.com/acme/lantern/internal/api\ngithub.com/acme/lantern/internal/config\ngithub.com/acme/lantern/internal/metrics\ngithub.com/acme/lantern/cmd/lantern\n",
+    "lantern/20261124-063238-0971/2026-11-24T06:32:38Z": "$ go build ./cmd/... \u0026\u0026 GOOS=windows go build ./cmd/...\ngithub.com/acme/lantern/internal/store\ngithub.com/acme/lantern/internal/sync\ngithub.com/acme/lantern/internal/api\ngithub.com/acme/lantern/internal/config\ngithub.com/acme/lantern/internal/metrics\ngithub.com/acme/lantern/cmd/lantern\ngithub.com/acme/lantern/internal/wire\ngithub.com/acme/lantern/internal/cache\ngithub.com/acme/lantern/internal/store\ngithub.com/acme/lantern/internal/sync\ngithub.com/acme/lantern/internal/api\ngithub.com/acme/lantern/internal/config\ngithub.com/acme/lantern/internal/metrics\ngithub.com/acme/lantern/cmd/lantern\ngithub.com/acme/lantern/internal/wire\ngithub.com/acme/lantern/internal/cache\ngithub.com/acme/lantern/internal/store\ngithub.com/acme/lantern/internal/sync\ngithub.com/acme/lantern/internal/api\ngithub.com/acme/lantern/internal/config\ngithub.com/acme/lantern/internal/metrics\ngithub.com/acme/lantern/cmd/lantern\ngithub.com/acme/lantern/internal/wire\ngithub.com/acme/lantern/internal/cache\ngithub.com/acme/lantern/internal/store\ngithub.com/acme/lantern/internal/sync\ngithub.com/acme/lantern/internal/api\ngithub.com/acme/lantern/internal/config\ngithub.com/acme/lantern/internal/metrics\ngithub.com/acme/lantern/cmd/lantern\n",
+    "lantern/20261124-172348-e401/2026-11-24T17:23:48Z": "$ go test -race ./...\nok  \tgithub.com/acme/lantern/internal/store\t7.110s\nok  \tgithub.com/acme/lantern/internal/sync\t0.413s\nok  \tgithub.com/acme/lantern/internal/api\t6.240s\n?   \tgithub.com/acme/lantern/internal/config\t[no test files]\nok  \tgithub.com/acme/lantern/internal/metrics\t1.473s\nok  \tgithub.com/acme/lantern/cmd/lantern\t5.132s\nok  \tgithub.com/acme/lantern/internal/wire\t3.601s\nok  \tgithub.com/acme/lantern/internal/cache\t1.401s\nok  \tgithub.com/acme/lantern/internal/store\t8.568s\nok  \tgithub.com/acme/lantern/internal/sync\t6.776s\n?   \tgithub.com/acme/lantern/internal/api\t[no test files]\nok  \tgithub.com/acme/lantern/internal/config\t3.769s\nok  \tgithub.com/acme/lantern/internal/metrics\t8.083s\nok  \tgithub.com/acme/lantern/cmd/lantern\t4.543s\nok  \tgithub.com/acme/lantern/internal/wire\t5.002s\nok  \tgithub.com/acme/lantern/internal/cache\t2.345s\nok  \tgithub.com/acme/lantern/internal/store\t6.546s\n?   \tgithub.com/acme/lantern/internal/sync\t[no test files]\nok  \tgithub.com/acme/lantern/internal/api\t3.689s\nok  \tgithub.com/acme/lantern/internal/config\t0.932s\nok  \tgithub.com/acme/lantern/internal/metrics\t3.695s\nok  \tgithub.com/acme/lantern/cmd/lantern\t3.142s\nok  \tgithub.com/acme/lantern/internal/wire\t6.128s\nok  \tgithub.com/acme/lantern/internal/cache\t5.275s\n?   \tgithub.com/acme/lantern/internal/store\t[no test files]\nok  \tgithub.com/acme/lantern/internal/sync\t1.170s\nok  \tgithub.com/acme/lantern/internal/api\t8.585s\nok  \tgithub.com/acme/lantern/internal/config\t5.628s\nok  \tgithub.com/acme/lantern/internal/metrics\t2.400s\nok  \tgithub.com/acme/lantern/cmd/lantern\t7.676s\nok  \tgithub.com/acme/lantern/internal/wire\t8.580s\n?   \tgithub.com/acme/lantern/internal/cache\t[no test files]\nok  \tgithub.com/acme/lantern/internal/store\t8.959s\nok  \tgithub.com/acme/lantern/internal/sync\t4.311s\nok  \tgithub.com/acme/lantern/internal/api\t7.173s\nok  \tgithub.com/acme/lantern/internal/config\t9.215s\nok  \tgithub.com/acme/lantern/internal/metrics\t1.134s\nok  \tgithub.com/acme/lantern/cmd/lantern\t7.338s\n?   \tgithub.com/acme/lantern/internal/wire\t[no test files]\nok  \tgithub.com/acme/lantern/internal/cache\t6.650s\nok  \tgithub.com/acme/lantern/internal/store\t6.340s\nok  \tgithub.com/acme/lantern/internal/sync\t2.543s\nok  \tgithub.com/acme/lantern/internal/api\t6.437s\nok  \tgithub.com/acme/lantern/internal/config\t1.201s\nok  \tgithub.com/acme/lantern/internal/metrics\t4.847s\n?   \tgithub.com/acme/lantern/cmd/lantern\t[no test files]\nok  \tgithub.com/acme/lantern/internal/wire\t9.049s\nok  \tgithub.com/acme/lantern/internal/cache\t5.731s\nok  \tgithub.com/acme/lantern/internal/store\t7.536s\nok  \tgithub.com/acme/lantern/internal/sync\t8.685s\nok  \tgithub.com/acme/lantern/internal/api\t5.835s\nok  \tgithub.com/acme/lantern/internal/config\t6.717s\n?   \tgithub.com/acme/lantern/internal/metrics\t[no test files]\nok  \tgithub.com/acme/lantern/cmd/lantern\t6.498s\nok  \tgithub.com/acme/lantern/internal/wire\t3.533s\nok  \tgithub.com/acme/lantern/internal/cache\t7.583s\nok  \tgithub.com/acme/lantern/internal/store\t7.572s\nok  \tgithub.com/acme/lantern/internal/sync\t8.689s\nok  \tgithub.com/acme/lantern/internal/api\t1.745s\n?   \tgithub.com/acme/lantern/internal/config\t[no test files]\nok  \tgithub.com/acme/lantern/internal/metrics\t7.184s\nok  \tgithub.com/acme/lantern/cmd/lantern\t5.609s\nok  \tgithub.com/acme/lantern/internal/wire\t3.718s\nok  \tgithub.com/acme/lantern/internal/cache\t1.873s\nok  \tgithub.com/acme/lantern/internal/store\t8.729s\nok  \tgithub.com/acme/lantern/internal/sync\t5.024s\n?   \tgithub.com/acme/lantern/internal/api\t[no test files]\nok  \tgithub.com/acme/lantern/internal/config\t7.295s\nok  \tgithub.com/acme/lantern/internal/metrics\t1.480s\nok  \tgithub.com/acme/lantern/cmd/lantern\t2.564s\nok  \tgithub.com/acme/lantern/internal/wire\t7.856s\nok  \tgithub.com/acme/lantern/internal/cache\t8.494s\nok  \tgithub.com/acme/lantern/internal/store\t8.119s\n?   \tgithub.com/acme/lantern/internal/sync\t[no test files]\nok  \tgithub.com/acme/lantern/internal/api\t4.439s\nok  \tgithub.com/acme/lantern/internal/config\t4.677s\nok  \tgithub.com/acme/lantern/internal/metrics\t4.326s\nok  \tgithub.com/acme/lantern/cmd/lantern\t0.425s\nok  \tgithub.com/acme/lantern/internal/wire\t9.208s\nok  \tgithub.com/acme/lantern/internal/cache\t1.301s\n?   \tgithub.com/acme/lantern/internal/store\t[no test files]\nok  \tgithub.com/acme/lantern/internal/sync\t5.690s\n",
+    "orbit-android/20261123-203830-6b6e/2026-11-23T20:38:30Z": "$ ./gradlew lint assembleRelease\n\u003e Task :app:compileDebugKotlin\n\u003e Task :app:processDebugResources\n\u003e Task :core:testDebugUnitTest\n\u003e Task :app:testDebugUnitTest\n\u003e Task :sync:testDebugUnitTest\n\u003e Task :app:compileDebugKotlin\n\u003e Task :app:processDebugResources\n\u003e Task :core:testDebugUnitTest\n\u003e Task :app:testDebugUnitTest\n\u003e Task :sync:testDebugUnitTest\n\u003e Task :app:compileDebugKotlin\n\u003e Task :app:processDebugResources\n\u003e Task :core:testDebugUnitTest\n\u003e Task :app:testDebugUnitTest\n\u003e Task :sync:testDebugUnitTest\n\u003e Task :app:compileDebugKotlin\n\u003e Task :app:processDebugResources\n\u003e Task :core:testDebugUnitTest\n\u003e Task :app:testDebugUnitTest\n\u003e Task :sync:testDebugUnitTest\n\u003e Task :app:compileDebugKotlin\n\u003e Task :app:processDebugResources\n\u003e Task :core:testDebugUnitTest\n\u003e Task :app:testDebugUnitTest\n\u003e Task :sync:testDebugUnitTest\n\u003e Task :app:compileDebugKotlin\n\u003e Task :app:processDebugResources\n\u003e Task :core:testDebugUnitTest\n\u003e Task :app:testDebugUnitTest\n\u003e Task :sync:testDebugUnitTest\nerror: process exited with status 1\n",
+    "orbit-android/20261124-002010-754a/2026-11-24T00:20:10Z": "$ ./gradlew lint assembleRelease\n\u003e Task :app:compileDebugKotlin\n\u003e Task :app:processDebugResources\n\u003e Task :core:testDebugUnitTest\n\u003e Task :app:testDebugUnitTest\n\u003e Task :sync:testDebugUnitTest\n\u003e Task :app:compileDebugKotlin\n\u003e Task :app:processDebugResources\n\u003e Task :core:testDebugUnitTest\n\u003e Task :app:testDebugUnitTest\n\u003e Task :sync:testDebugUnitTest\n\u003e Task :app:compileDebugKotlin\n\u003e Task :app:processDebugResources\n\u003e Task :core:testDebugUnitTest\n\u003e Task :app:testDebugUnitTest\n\u003e Task :sync:testDebugUnitTest\n\u003e Task :app:compileDebugKotlin\n\u003e Task :app:processDebugResources\n\u003e Task :core:testDebugUnitTest\n\u003e Task :app:testDebugUnitTest\n\u003e Task :sync:testDebugUnitTest\n\u003e Task :app:compileDebugKotlin\n\u003e Task :app:processDebugResources\n\u003e Task :core:testDebugUnitTest\n\u003e Task :app:testDebugUnitTest\n\u003e Task :sync:testDebugUnitTest\n\u003e Task :app:compileDebugKotlin\n\u003e Task :app:processDebugResources\n\u003e Task :core:testDebugUnitTest\n\u003e Task :app:testDebugUnitTest\n\u003e Task :sync:testDebugUnitTest\nBUILD SUCCESSFUL in 7m 12s\n",
+    "orbit-android/20261124-070214-14b3/2026-11-24T07:02:14Z": "$ ./gradlew lint assembleRelease\n\u003e Task :app:compileDebugKotlin\n\u003e Task :app:processDebugResources\n\u003e Task :core:testDebugUnitTest\n\u003e Task :app:testDebugUnitTest\n\u003e Task :sync:testDebugUnitTest\n\u003e Task :app:compileDebugKotlin\n\u003e Task :app:processDebugResources\n\u003e Task :core:testDebugUnitTest\n\u003e Task :app:testDebugUnitTest\n\u003e Task :sync:testDebugUnitTest\n\u003e Task :app:compileDebugKotlin\n\u003e Task :app:processDebugResources\n\u003e Task :core:testDebugUnitTest\n\u003e Task :app:testDebugUnitTest\n\u003e Task :sync:testDebugUnitTest\n\u003e Task :app:compileDebugKotlin\n\u003e Task :app:processDebugResources\n\u003e Task :core:testDebugUnitTest\n\u003e Task :app:testDebugUnitTest\n\u003e Task :sync:testDebugUnitTest\n\u003e Task :app:compileDebugKotlin\n\u003e Task :app:processDebugResources\n\u003e Task :core:testDebugUnitTest\n\u003e Task :app:testDebugUnitTest\n\u003e Task :sync:testDebugUnitTest\n\u003e Task :app:compileDebugKotlin\n\u003e Task :app:processDebugResources\n\u003e Task :core:testDebugUnitTest\n\u003e Task :app:testDebugUnitTest\n\u003e Task :sync:testDebugUnitTest\nBUILD SUCCESSFUL in 7m 12s\n",
+    "sparrow-ml/20261124-021832-a792/2026-11-24T02:18:32Z": "$ uv run pytest -x tests/\ntests/test_tokenizer.py ..................................... [  3%]\ntests/test_data.py ......................... [  6%]\ntests/test_model.py .................. [ 10%]\ntests/test_schedule.py ................................. [ 13%]\ntests/test_tokenizer.py ............................. [ 16%]\ntests/test_data.py ...................... [ 20%]\ntests/test_model.py ..................................... [ 23%]\ntests/test_schedule.py .............. [ 26%]\ntests/test_tokenizer.py ........................... [ 30%]\ntests/test_data.py .......... [ 33%]\ntests/test_model.py .................... [ 36%]\ntests/test_schedule.py .................... [ 40%]\ntests/test_tokenizer.py ...................... [ 43%]\ntests/test_data.py ................ [ 46%]\ntests/test_model.py ................... [ 50%]\ntests/test_schedule.py ................................... [ 53%]\ntests/test_tokenizer.py .................................... [ 56%]\ntests/test_data.py ............... [ 60%]\ntests/test_model.py ............................ [ 63%]\ntests/test_schedule.py ..................................... [ 66%]\ntests/test_tokenizer.py .......................... [ 70%]\ntests/test_data.py .................................... [ 73%]\ntests/test_model.py .......................... [ 76%]\ntests/test_schedule.py ................... [ 80%]\ntests/test_tokenizer.py .................... [ 83%]\ntests/test_data.py ............................. [ 86%]\ntests/test_model.py ............. [ 90%]\ntests/test_schedule.py .................... [ 93%]\ntests/test_tokenizer.py .......................... [ 96%]\ntests/test_data.py .................... [100%]\n======== 318 passed in 412.80s ========\n",
+    "sparrow-ml/20261124-032945-c569/2026-11-24T03:29:45Z": "$ uv run pytest -x tests/\ntests/test_tokenizer.py .............. [  3%]\ntests/test_data.py ............................ [  6%]\ntests/test_model.py ...................... [ 10%]\ntests/test_schedule.py .................... [ 13%]\ntests/test_tokenizer.py ............................... [ 16%]\ntests/test_data.py ............ [ 20%]\ntests/test_model.py ..................... [ 23%]\ntests/test_schedule.py ............................. [ 26%]\ntests/test_tokenizer.py ............. [ 30%]\ntests/test_data.py ........................... [ 33%]\ntests/test_model.py .......... [ 36%]\ntests/test_schedule.py ................ [ 40%]\ntests/test_tokenizer.py ............................. [ 43%]\ntests/test_data.py ............... [ 46%]\ntests/test_model.py ........................... [ 50%]\ntests/test_schedule.py .............................. [ 53%]\ntests/test_tokenizer.py ............................... [ 56%]\ntests/test_data.py ........ [ 60%]\ntests/test_model.py .................................... [ 63%]\ntests/test_schedule.py ......... [ 66%]\ntests/test_tokenizer.py ................................. [ 70%]\ntests/test_data.py ........... [ 73%]\ntests/test_model.py ................... [ 76%]\ntests/test_schedule.py .................. [ 80%]\ntests/test_tokenizer.py ......... [ 83%]\ntests/test_data.py ........................ [ 86%]\ntests/test_model.py ......................... [ 90%]\ntests/test_schedule.py ................... [ 93%]\ntests/test_tokenizer.py ............ [ 96%]\ntests/test_data.py .................................. [100%]\n======== 318 passed in 412.80s ========\n",
+    "sparrow-ml/20261124-105103-5bf1/2026-11-24T10:51:03Z": "$ uv run pytest -x tests/\ntests/test_tokenizer.py ......... [  3%]\ntests/test_data.py ....................... [  6%]\ntests/test_model.py ................................ [ 10%]\ntests/test_schedule.py ........ [ 13%]\ntests/test_tokenizer.py .................. [ 16%]\ntests/test_data.py ............................... [ 20%]\ntests/test_model.py ............................... [ 23%]\ntests/test_schedule.py ................ [ 26%]\ntests/test_tokenizer.py ......... [ 30%]\ntests/test_data.py ............................... [ 33%]\ntests/test_model.py ............ [ 36%]\ntests/test_schedule.py ........................ [ 40%]\ntests/test_tokenizer.py ........................... [ 43%]\ntests/test_data.py ............. [ 46%]\ntests/test_model.py ................... [ 50%]\ntests/test_schedule.py ............. [ 53%]\ntests/test_tokenizer.py .............. [ 56%]\ntests/test_data.py ...................... [ 60%]\ntests/test_model.py .................... [ 63%]\ntests/test_schedule.py ......... [ 66%]\ntests/test_tokenizer.py ........... [ 70%]\ntests/test_data.py ..................... [ 73%]\ntests/test_model.py ..................................... [ 76%]\ntests/test_schedule.py .................................. [ 80%]\ntests/test_tokenizer.py ........... [ 83%]\ntests/test_data.py ................. [ 86%]\ntests/test_model.py ................................. [ 90%]\ntests/test_schedule.py ............................ [ 93%]\ntests/test_tokenizer.py ........... [ 96%]\ntests/test_data.py .......... [100%]\nerror: process exited with status 1\n",
+    "sparrow-ml/20261124-172100-2400/2026-11-24T17:21:00Z": "$ uv run pytest -x tests/\ntests/test_tokenizer.py .............. [  1%]\ntests/test_data.py .......... [  3%]\ntests/test_model.py ............. [  4%]\ntests/test_schedule.py ................................... [  6%]\ntests/test_tokenizer.py ............................... [  7%]\ntests/test_data.py ..................... [  9%]\ntests/test_model.py ............................. [ 10%]\ntests/test_schedule.py .............. [ 12%]\ntests/test_tokenizer.py ................................ [ 13%]\ntests/test_data.py ....................... [ 15%]\ntests/test_model.py .................................. [ 16%]\ntests/test_schedule.py ...................... [ 18%]\ntests/test_tokenizer.py ................... [ 20%]\ntests/test_data.py ............... [ 21%]\ntests/test_model.py .................................. [ 23%]\ntests/test_schedule.py ............... [ 24%]\ntests/test_tokenizer.py ........... [ 26%]\ntests/test_data.py ................................. [ 27%]\ntests/test_model.py .................................... [ 29%]\ntests/test_schedule.py ............................... [ 30%]\ntests/test_tokenizer.py ................................... [ 32%]\ntests/test_data.py ....................... [ 33%]\ntests/test_model.py ..................... [ 35%]\ntests/test_schedule.py .......... [ 36%]\ntests/test_tokenizer.py ............. [ 38%]\ntests/test_data.py ............................... [ 40%]\ntests/test_model.py ................................. [ 41%]\ntests/test_schedule.py ............................. [ 43%]\ntests/test_tokenizer.py ............................. [ 44%]\ntests/test_data.py ................................... [ 46%]\ntests/test_model.py ............... [ 47%]\ntests/test_schedule.py ......................... [ 49%]\ntests/test_tokenizer.py ........................... [ 50%]\ntests/test_data.py ................ [ 52%]\ntests/test_model.py ................. [ 53%]\ntests/test_schedule.py ......... [ 55%]\ntests/test_tokenizer.py .................... [ 56%]\ntests/test_data.py .......................... [ 58%]\ntests/test_model.py ................. [ 60%]\ntests/test_schedule.py ................ [ 61%]\ntests/test_tokenizer.py ................... [ 63%]\ntests/test_data.py ................................... [ 64%]\ntests/test_model.py ........................... [ 66%]\ntests/test_schedule.py ........................... [ 67%]\ntests/test_tokenizer.py ........................... [ 69%]\ntests/test_data.py ................... [ 70%]\ntests/test_model.py ................. [ 72%]\ntests/test_schedule.py ................. [ 73%]\ntests/test_tokenizer.py .................................. [ 75%]\ntests/test_data.py ................................... [ 76%]\ntests/test_model.py ............. [ 78%]\ntests/test_schedule.py ........... [ 80%]\ntests/test_tokenizer.py ......................... [ 81%]\ntests/test_data.py .............. [ 83%]\ntests/test_model.py ................................... [ 84%]\ntests/test_schedule.py ............................ [ 86%]\ntests/test_tokenizer.py ......... [ 87%]\ntests/test_data.py .............................. [ 89%]\ntests/test_model.py ............ [ 90%]\ntests/test_schedule.py ................ [ 92%]\ntests/test_tokenizer.py ............................... [ 93%]\ntests/test_data.py ..................................... [ 95%]\ntests/test_model.py .................. [ 96%]\ntests/test_schedule.py ........................ [ 98%]\ntests/test_tokenizer.py ................ [100%]\n",
+    "tidepool-3c1a/20261124-172620-fb23/2026-11-24T17:26:20Z": "$ npx vitest run\n ✓ src/router/cache.test.ts (5 tests) 204ms\n ✓ src/store/session.test.ts (25 tests) 524ms\n ✓ src/ui/Button.test.tsx (8 tests) 439ms\n ✓ src/api/client.test.ts (25 tests) 706ms\n ✓ src/hydrate.test.ts (32 tests) 353ms\n ✓ src/router/cache.test.ts (19 tests) 468ms\n ✓ src/store/session.test.ts (11 tests) 158ms\n ✓ src/ui/Button.test.tsx (12 tests) 428ms\n ✓ src/api/client.test.ts (29 tests) 81ms\n ✓ src/hydrate.test.ts (5 tests) 116ms\n ✓ src/router/cache.test.ts (13 tests) 633ms\n ✓ src/store/session.test.ts (30 tests) 501ms\n ✓ src/ui/Button.test.tsx (11 tests) 796ms\n ✓ src/api/client.test.ts (26 tests) 496ms\n ✓ src/hydrate.test.ts (3 tests) 547ms\n ✓ src/router/cache.test.ts (12 tests) 420ms\n ✓ src/store/session.test.ts (26 tests) 908ms\n ✓ src/ui/Button.test.tsx (12 tests) 217ms\n ✓ src/api/client.test.ts (15 tests) 478ms\n ✓ src/hydrate.test.ts (12 tests) 217ms\n ✓ src/router/cache.test.ts (13 tests) 273ms\n ✓ src/store/session.test.ts (23 tests) 709ms\n ✓ src/ui/Button.test.tsx (5 tests) 813ms\n ✓ src/api/client.test.ts (8 tests) 222ms\n ✓ src/hydrate.test.ts (11 tests) 315ms\n ✓ src/router/cache.test.ts (32 tests) 738ms\n ✓ src/store/session.test.ts (24 tests) 440ms\n ✓ src/ui/Button.test.tsx (25 tests) 494ms\n ✓ src/api/client.test.ts (12 tests) 415ms\n ✓ src/hydrate.test.ts (14 tests) 170ms\n ✓ src/router/cache.test.ts (25 tests) 143ms\n ✓ src/store/session.test.ts (5 tests) 654ms\n ✓ src/ui/Button.test.tsx (16 tests) 822ms\n ✓ src/api/client.test.ts (8 tests) 177ms\n ✓ src/hydrate.test.ts (12 tests) 733ms\n ✓ src/router/cache.test.ts (32 tests) 386ms\n ✓ src/store/session.test.ts (20 tests) 424ms\n ✓ src/ui/Button.test.tsx (28 tests) 52ms\n ✓ src/api/client.test.ts (14 tests) 275ms\n ✓ src/hydrate.test.ts (25 tests) 216ms\n ✓ src/router/cache.test.ts (27 tests) 451ms\n ✓ src/store/session.test.ts (13 tests) 215ms\n ✓ src/ui/Button.test.tsx (3 tests) 77ms\n ✓ src/api/client.test.ts (7 tests) 631ms\n ✓ src/hydrate.test.ts (25 tests) 880ms\n ✓ src/router/cache.test.ts (25 tests) 670ms\n ✓ src/store/session.test.ts (10 tests) 891ms\n ✓ src/ui/Button.test.tsx (10 tests) 276ms\n ✓ src/api/client.test.ts (27 tests) 711ms\n ✓ src/hydrate.test.ts (16 tests) 451ms\n ✓ src/router/cache.test.ts (5 tests) 907ms\n ✓ src/store/session.test.ts (4 tests) 612ms\n ✓ src/ui/Button.test.tsx (7 tests) 110ms\n ✓ src/api/client.test.ts (27 tests) 138ms\n ✓ src/hydrate.test.ts (3 tests) 97ms\n ✓ src/router/cache.test.ts (32 tests) 689ms\n ✓ src/store/session.test.ts (32 tests) 719ms\n ✓ src/ui/Button.test.tsx (5 tests) 210ms\n ✓ src/api/client.test.ts (24 tests) 273ms\n ✓ src/hydrate.test.ts (29 tests) 243ms\n ✓ src/router/cache.test.ts (21 tests) 378ms\n ✓ src/store/session.test.ts (13 tests) 670ms\n ✓ src/ui/Button.test.tsx (14 tests) 556ms\n ✓ src/api/client.test.ts (10 tests) 312ms\n ✓ src/hydrate.test.ts (13 tests) 392ms\n ✓ src/router/cache.test.ts (7 tests) 595ms\n ✓ src/store/session.test.ts (9 tests) 440ms\n ✓ src/ui/Button.test.tsx (18 tests) 668ms\n ✓ src/api/client.test.ts (23 tests) 68ms\n ✓ src/hydrate.test.ts (29 tests) 780ms\n ✓ src/router/cache.test.ts (15 tests) 333ms\n ✓ src/store/session.test.ts (31 tests) 232ms\n ✓ src/ui/Button.test.tsx (23 tests) 749ms\n ✓ src/api/client.test.ts (25 tests) 731ms\n"
+  }
+}

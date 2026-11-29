@@ -48,6 +48,7 @@ var scenarios = []struct {
 	{"headless", "Nobody is logged on to the PC: the headless enforcer holds Full, and a request for Shared from a phone waits for the tray.", buildHeadless},
 	{"lost", "boxd restarted and found a job's box gone: the job is lost.", buildLost},
 	{"week", "A week of history: jobs, box-hours, modes and refusals.", buildWeek},
+	{"controller", "The page on Cloudflare: the fleet controller's copy of two hosts, the PC heard from 20s ago and a second PC last heard from 4 minutes ago.", buildController},
 	{"nightly", "The host follows nightlies: boxd and the tray run last night's, and Go back to stable is offered.", buildNightly},
 }
 
@@ -157,7 +158,9 @@ type world struct {
 	logs     map[string]string
 	segments []dash.Segment
 	refusals []refusal
-	since    time.Time // how far back history goes
+	since    time.Time      // how far back history goes
+	others   []dash.Machine // hosts besides the PC, in the controller's scenario
+	source   string         // State.Source
 	updates  *dash.UpdateInfo
 }
 
@@ -277,7 +280,7 @@ func (w *world) running(b *dash.Box, r *repo, ri int, branch string, ago time.Du
 	started := w.now.Add(-ago)
 	id := started.Format("20060102-150405") + "-" + w.hex(4)
 	j := dash.Job{
-		Key: dash.JobKey(b.Name, id, started), ID: id, Box: b.Name, BoxUID: b.UID, Machine: machineID, State: state,
+		Key: dash.JobKey(b.Name, id, started), ID: id, Box: b.Name, BoxUID: b.UID, Machine: b.Machine, State: state,
 		StartedAt: started, Reason: rn.reason, Command: rn.command, Kind: dash.Classify(rn.command, b.GPU),
 		Repo: r.url, Branch: branch, Commit: w.hex(40), Agent: agentFor(r, w.rnd), Size: b.Size, GPU: b.GPU,
 	}
@@ -481,10 +484,15 @@ func Allot(m *dash.Machine, boxes []dash.Box) {
 // state's job list, the jobs page and the history.
 func (w *world) finish(name, about string) Scenario {
 	m := &w.machine
-	Allot(m, w.boxes)
+	w.allotOn(m)
+	for i := range w.others {
+		w.allotOn(&w.others[i])
+	}
 	var used int64
 	for _, b := range w.boxes {
-		used += b.MemUsed
+		if b.Machine == m.ID {
+			used += b.MemUsed
+		}
 	}
 	m.WSLMemory = max(m.WSLMemory, used+900<<20)
 	if m.Host != nil {
@@ -538,12 +546,27 @@ func (w *world) finish(name, about string) Scenario {
 	return Scenario{
 		Name:  name,
 		About: about,
-		State: dash.State{Machines: []dash.Machine{*m}, Boxes: boxes, Jobs: state, Now: w.now, Updates: w.updates},
+		State: dash.State{Machines: append([]dash.Machine{*m}, w.others...), Boxes: boxes, Jobs: state, Source: w.source, Now: w.now, Updates: w.updates},
 		Jobs:  dash.JobsPage{Jobs: done},
 		Day:   w.historyFor(dash.RangeDay, done),
 		Week:  w.historyFor(dash.RangeWeek, done),
 		Month: w.historyFor(dash.RangeMonth, done),
 		Logs:  w.logs,
+	}
+}
+
+// allotOn runs Allot for m with the boxes on it.
+func (w *world) allotOn(m *dash.Machine) {
+	var on []dash.Box
+	var at []int
+	for i, b := range w.boxes {
+		if b.Machine == m.ID {
+			on, at = append(on, b), append(at, i)
+		}
+	}
+	Allot(m, on)
+	for k, i := range at {
+		w.boxes[i] = on[k]
 	}
 }
 
@@ -882,6 +905,37 @@ func buildWeek(w *world) {
 	w.refuse()
 	w.refuseRecent(dash.RefusedFull, 6, 5*24*time.Hour)
 	w.refuseRecent(dash.RefusedGPUBusy, 3, 6*24*time.Hour)
+}
+
+// buildController is the state the fleet controller serves the page on Cloudflare
+// (docs/dashboard-cloud.md): the busy PC, which reported 20s ago, beside a second PC whose last
+// report is 4 minutes old, so it is stale. The second PC's box and job are shown as it reported
+// them.
+func buildController(w *world) {
+	buildBusy(w)
+	w.source = dash.SourceController
+	seen := w.now.Add(-20 * time.Second)
+	w.machine.SeenAt = &seen
+
+	heard := w.now.Add(-4 * time.Minute)
+	tray := heard.Add(-14 * time.Second)
+	built := w.now.Add(-50 * time.Hour)
+	v := dash.Version{Commit: "1378501c4d2e8f7a6b5c4d3e2f1a0b9c8d7e6f5a", Time: &built}
+	studio := dash.Machine{
+		ID: "studio", Name: "Studio PC", Reachable: true, Mode: dash.ModeShared,
+		TrayLastSeen: &tray, Enforcer: dash.EnforcerTray,
+		Caps:      dash.Resources{CPU: 16, Memory: 8 << 30, Instances: 4, Disk: 100 << 30},
+		WSLMemory: 4 << 30,
+		Boxd:      &v, Tray: &v,
+		Config: hostConfig(false),
+		Host:   &dash.HostUsage{At: tray, CPUs: 16, CPUPct: 22, MemTotal: 16 << 30, MemUsed: 11 << 30},
+		SeenAt: &heard, Stale: true,
+	}
+	b := w.box("sparrow-ml", "medium", sparrow, dash.BoxRunning, false, 70*time.Minute, 22*time.Hour+50*time.Minute)
+	b.Machine = studio.ID
+	w.load(b, 0.52, 0.86)
+	w.running(b, sparrow, 0, "fix/tokenizer-pad", 9*time.Minute, dash.JobRunning)
+	w.others = append(w.others, studio)
 }
 
 // Logs.

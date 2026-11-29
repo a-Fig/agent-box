@@ -1,17 +1,23 @@
-// What the page knows of the PC, how it stays current, and the controls. The page polls nothing:
-// one /api/events stream sends the whole state first, then each machine, box or job that changes,
-// whole. When the stream drops, the page asks /api/state; when that fails too, the PC is
+// What the page knows of the PC, how it stays current, and the controls. From boxd the page polls
+// nothing: one /api/events stream sends the whole state first, then each machine, box or job that
+// changes, whole. When the stream drops, the page asks /api/state; when that fails too, the PC is
 // unreachable, and it asks again every 10s (docs/ui.md).
+//
+// On Cloudflare the fleet controller serves the page, and its state says source "controller"
+// (docs/dashboard-cloud.md). It has no stream: the page asks /api/state every 10s while the tab is
+// visible, and once when it becomes visible again. A failed ask keeps what the page shows.
 
 import { clock } from "./dom.js";
 
-export { S, api, post, applyUpdates, start, retryNow, changed, setChanged, toast, jobsOf, machineOf, boxOf, trayAlive, RETRY_MS };
+export { S, api, post, applyUpdates, start, retryNow, changed, setChanged, toast, jobsOf, machineOf, boxOf, trayAlive, heardAt, RETRY_MS };
 
 const RETRY_MS = 10000;
+const POLL_MS = 10000; // the controller's /api/state, while the tab is visible
 const TRAY_STALE_MS = 90000; // dash.TrayStaleAfter
 
 const S = {
-  conn: "loading", // loading, live, down
+  conn: "loading", // loading, live, down; on the controller also lagging, when an ask failed
+  cloud: false, // served by the fleet controller on Cloudflare (State.source "controller")
   lastTry: 0,
   nextTry: 0,
   machines: new Map(),
@@ -44,7 +50,7 @@ async function api(path, opts = {}) {
   try {
     res = await fetch(path, { ...opts, signal: opts.signal || AbortSignal.timeout(15000), headers: { Accept: "application/json", ...(opts.headers || {}) } });
   } catch {
-    throw new ApiError(0, "unreachable", "The PC didn't answer.");
+    throw new ApiError(0, "unreachable", S.cloud ? "Cloudflare didn't answer." : "The PC didn't answer.");
   }
   if (res.status === 204) return null;
   let body = null;
@@ -52,7 +58,9 @@ async function api(path, opts = {}) {
     body = await res.json();
   } catch {}
   if (!res.ok) {
-    const fallback = res.status >= 502 ? "The PC didn't answer." : "Request failed (" + res.status + ").";
+    const fallback = res.status >= 502 ? (S.cloud ? "Cloudflare didn't answer." : "The PC didn't answer.") : "Request failed (" + res.status + ").";
+    // The controller's envelope is { error: code, message }; boxd's is { error: message, code }.
+    if (typeof body?.message === "string") throw new ApiError(res.status, body.error || "http-" + res.status, body.message || fallback);
     throw new ApiError(res.status, body?.code || "http-" + res.status, body?.error || fallback, body?.warning);
   }
   return body;
@@ -78,6 +86,7 @@ function applyState(st) {
   S.boxes = new Map((st.boxes || []).map((b) => [b.machine + "/" + b.name, b]));
   S.jobs = new Map((st.jobs || []).map((j) => [j.key, j]));
   applyUpdates(st.updates);
+  S.cloud = st.source === "controller";
   S.gen++;
   S.conn = "live";
 }
@@ -91,11 +100,27 @@ async function start() {
   try {
     applyState(await api("/api/state"));
     changed();
-    openStream();
+    if (S.cloud) poll();
+    else openStream();
   } catch {
-    down();
+    if (!S.cloud) return down();
+    S.conn = "lagging";
+    changed();
+    poll();
   }
 }
+
+// The controller's next ask, while the tab is visible.
+function poll() {
+  clearTimeout(retryTimer);
+  if (!document.hidden) retryTimer = setTimeout(start, POLL_MS);
+}
+
+document.addEventListener("visibilitychange", () => {
+  if (!S.cloud) return;
+  if (document.hidden) clearTimeout(retryTimer);
+  else start();
+});
 
 function down() {
   es?.close();
@@ -167,6 +192,13 @@ function boxOf(machine, name) {
   return S.boxes.get(machine + "/" + name);
 }
 
+// When what the page shows of m was true: now from boxd, and from the controller when the host last
+// reported (seenAt). A host's own times, such as the tray's heartbeat, are judged at that moment,
+// so a host the controller last heard from minutes ago shows as it was then, not as broken.
+function heardAt(m) {
+  return m.seenAt ? Date.parse(m.seenAt) : clock.now();
+}
+
 function trayAlive(m) {
-  return !!m.trayLastSeen && clock.now() - Date.parse(m.trayLastSeen) < TRAY_STALE_MS;
+  return !!m.trayLastSeen && heardAt(m) - Date.parse(m.trayLastSeen) < TRAY_STALE_MS;
 }

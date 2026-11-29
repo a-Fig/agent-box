@@ -7,7 +7,7 @@ import { S, api, post, changed, toast, jobsOf, boxOf, trayAlive } from "./store.
 import { fleetLine } from "./use.js";
 import { hint, hideTip } from "./tip.js";
 
-export { overview, boxes, jobs, jobsHref, modeDot, jobDetail, confirmDialog, checkDialog, empty, section, modeLabel, jobBox, fold, machineCard, banners, runningRow, boxRow, queued, queueSection, tailsOpen, setTails, MODE_HINTS, RESULT_HINTS };
+export { overview, boxes, jobs, jobsHref, modeDot, jobDetail, confirmDialog, checkDialog, empty, section, modeLabel, jobBox, fold, machineCard, banners, runningRow, boxRow, queued, queueSection, control, tailsOpen, setTails, MODE_HINTS, RESULT_HINTS };
 
 const MODES = [
   ["full", "Full"],
@@ -165,8 +165,16 @@ async function act(key, fn, done) {
   }
 }
 
-// A control: its data-key lets the page put the focus back on it after a redraw.
+// A control: its data-key lets the page put the focus back on it after a redraw. On Cloudflare the
+// controller can't carry controls to a host yet (docs/dashboard-cloud.md, phase B), so each is
+// drawn as it is, disabled, and says so. It stays focusable and hoverable (aria-disabled, not
+// disabled), so its tip can say why.
+const LATER = "Controls arrive with the next release.";
 function control(key, props, ...kids) {
+  if (S.cloud) {
+    const { onclick, disabled, ...rest } = props;
+    return h("button", hint(LATER, { ...rest, type: "button", "data-key": key, "aria-disabled": "true" }), ...kids);
+  }
   return h("button", { ...props, "data-key": key, disabled: props.disabled || busy.has(key) }, ...kids);
 }
 
@@ -459,6 +467,17 @@ function machineCard(m, linked = false) {
 
 function banners(m) {
   const out = [];
+  // On Cloudflare, a host the controller hasn't heard from for 3 minutes: it is shown as it last
+  // reported, not as down, since the controller can't tell asleep from a dropped connection.
+  if (m.stale && m.seenAt)
+    out.push(
+      h(
+        "div",
+        { class: "banner banner-quiet", role: "status" },
+        icon("clock"),
+        h("div", null, h("strong", null, timeEl("ago", m.seenAt, "Last heard from " + m.name + " ", ". ")), "It may be asleep or off. Its mode, boxes and jobs are as it last reported them."),
+      ),
+    );
   if (!trayAlive(m))
     out.push(
       h(
@@ -628,6 +647,8 @@ function rowClick(e, b) {
 function loadBoxJobs(b) {
   const k = boxKey(b);
   const prev = boxJobs.get(k);
+  // The controller has no history: only the jobs in the state, which boxDone adds.
+  if (S.cloud) return boxJobs.set(k, { state: "pc", jobs: [], last: null, more: false, gen: S.gen });
   // Until boxd answers, the row keeps what it showed: after a reconnect the stream holds a new
   // snapshot, which may lack jobs the old one had.
   const mine = { state: "loading", jobs: prev?.shown || prev?.jobs || [], last: prev?.last || null, more: prev?.more || false, gen: S.gen };
@@ -709,7 +730,7 @@ function boxDetail(b, job) {
   let now;
   if (job) now = runningRow(job, false);
   else if (!known) {
-    const why = load?.state === "error" ? " Its job history couldn't load, so since when isn't known." : "";
+    const why = load?.state === "error" ? " Its job history couldn't load, so since when isn't known." : load?.state === "pc" ? " Its job history is on the PC's dashboard." : "";
     now = h("p", { class: "box-idle" }, h("span", { class: "dot dot-off" }), h("span", null, "Idle." + why));
   } else {
     const since = last ? last.endedAt || last.startedAt : b.createdAt;
@@ -719,7 +740,8 @@ function boxDetail(b, job) {
     now = h("p", { class: "box-idle" }, h("span", { class: "dot dot-off" }), h("span", null, "Idle since ", h("span", { title: stamp(since) }, hhmm(since)), tail));
   }
   let before = null;
-  if (done.length) before = [done.map(boxJobRow), load?.more || all.length > BOX_JOBS ? h("p", { class: "row-empty" }, "Its last " + BOX_JOBS + " jobs; Jobs has the rest.") : null];
+  if (done.length) before = [done.map(boxJobRow), load?.state === "pc" ? h("p", { class: "row-empty" }, "Jobs before these are on the PC's dashboard.") : load?.more || all.length > BOX_JOBS ? h("p", { class: "row-empty" }, "Its last " + BOX_JOBS + " jobs; Jobs has the rest.") : null];
+  else if (load?.state === "pc") before = h("p", { class: "row-empty" }, "Its finished jobs are on the PC's dashboard.");
   else if (load?.state === "loading") before = h("p", { class: "row-empty" }, "Loading its jobs…");
   else if (load?.state !== "error") before = h("p", { class: "row-empty" }, "No finished jobs on this box yet.");
   const err =
@@ -821,6 +843,8 @@ function matches(j) {
 }
 
 async function fetchJobs(more = false) {
+  // The controller has no history: Jobs lists the state's jobs, filtered here.
+  if (S.cloud) return changed();
   const seq = ++list.seq;
   list.loading = true;
   list.error = "";
@@ -886,7 +910,8 @@ const jobs = {
     this.filters = h("div", { class: "filters" });
     this.search = h("label", { class: "field search" }, icon("search"), search);
     this.listEl = h("div", { class: "section" });
-    el.replaceChildren(h("div", { class: "page" }, h("div", { class: "page-head" }, h("p", null, "What agents ran on boxes, and why.")), h("div", { class: "section" }, this.filters, this.listEl)));
+    const about = S.cloud ? "What agents ran on boxes, and why: each host's running jobs and its last 50 finished. Older jobs are on the PC's dashboard." : "What agents ran on boxes, and why.";
+    el.replaceChildren(h("div", { class: "page" }, h("div", { class: "page-head" }, h("p", null, about)), h("div", { class: "section" }, this.filters, this.listEl)));
     fetchJobs();
     this.update(el);
   },
@@ -1111,7 +1136,8 @@ const jobDetail = {
       }
       const now = lookups.get(key);
       let body = empty("retry", "Loading the job…", null);
-      if (now?.state === "missing") body = empty("search", "Job not found", "boxd has no job with this key. Its history keeps jobs for 180 days.", h("a", { class: "btn btn-sm btn-outline", href: "#jobs" }, "Back to Jobs"));
+      const gone = S.cloud ? "The controller has no job with this key: it keeps each host's running jobs and its last 50 finished. Older jobs are on the PC's dashboard." : "boxd has no job with this key. Its history keeps jobs for 180 days.";
+      if (now?.state === "missing") body = empty("search", "Job not found", gone, h("a", { class: "btn btn-sm btn-outline", href: "#jobs" }, "Back to Jobs"));
       if (now?.state === "error")
         body = empty("alert", "Couldn't load the job", now.error, h("button", { class: "btn btn-sm btn-outline", onclick: () => ((now.state = "retry"), changed()) }, "Try again"));
       el.replaceChildren(h("div", { class: "page" }, body));
@@ -1127,7 +1153,9 @@ const jobDetail = {
       stopTail();
       tailer.key = j.key;
       tailer.offset = 0;
-      tailer.gone = !jobBox(j);
+      // On Cloudflare there are no logs (docs/dashboard-cloud.md): the tail the host last reported is
+      // all the page has.
+      tailer.gone = S.cloud || !jobBox(j);
       tailer.status = "";
       tailer.pre.textContent = tailer.gone ? j.tail || "" : "";
       if (!tailer.gone) pull(j, tailer.seq);
@@ -1168,9 +1196,16 @@ const jobDetail = {
         ),
       ),
     );
-    const note = tailer.gone ? "The box is gone, so this is the kept tail: the log's last 2 KiB." : tailer.status;
+    const note = S.cloud
+      ? j.tail
+        ? "The whole log is on the PC's dashboard. This is its last 2 KiB, as the host last reported it."
+        : "The log is on the PC's dashboard."
+      : tailer.gone
+        ? "The box is gone, so this is the kept tail: the log's last 2 KiB."
+        : tailer.status;
     this.logHead.replaceChildren(h("span", null, live && !tailer.gone ? h("span", { class: "dot dot-on dot-live" }) : null), h("span", null, note || "Log"));
     if (j.state === "lost" && !j.tail) tailer.pre.textContent = "No log was kept: the box went before boxd could read it.";
+    tailer.pre.hidden = S.cloud && !j.tail;
   },
   leave() {
     stopTail();

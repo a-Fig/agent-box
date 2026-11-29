@@ -109,6 +109,36 @@ func TestScenariosShowTheirCase(t *testing.T) {
 	if s := get("lost"); count(s.State.Jobs, dash.JobLost) == 0 {
 		t.Error("lost has no lost job")
 	}
+	ctl := get("controller")
+	if ctl.State.Source != dash.SourceController || len(ctl.State.Machines) != 2 {
+		t.Fatalf("controller: source %q, %d machines", ctl.State.Source, len(ctl.State.Machines))
+	}
+	for _, m := range ctl.State.Machines {
+		if m.SeenAt == nil || m.Stale != (ctl.State.Now.Sub(*m.SeenAt) > dash.HostStaleAfter) {
+			t.Errorf("controller: %s seen at %v, stale %v", m.ID, m.SeenAt, m.Stale)
+		}
+		boxes, jobs := 0, 0
+		for _, b := range ctl.State.Boxes {
+			if b.Machine == m.ID {
+				boxes++
+			}
+		}
+		for _, j := range ctl.State.Jobs {
+			if j.Machine == m.ID && j.State == dash.JobRunning {
+				jobs++
+			}
+		}
+		if boxes == 0 || jobs == 0 {
+			t.Errorf("controller: %s has %d boxes and %d running jobs", m.ID, boxes, jobs)
+		}
+	}
+	if !ctl.State.Machines[1].Stale || ctl.State.Machines[0].Stale {
+		t.Error("controller: want the PC fresh and the second host stale")
+	}
+	// Scenarios from boxd carry neither field.
+	if b := get("busy"); b.State.Source != "" || b.State.Machines[0].SeenAt != nil {
+		t.Error("busy carries the controller's fields")
+	}
 	week := get("week")
 	days := map[string]bool{}
 	for _, j := range week.Jobs.Jobs {

@@ -5,7 +5,7 @@
 // and every chart with two or more series a legend, so nothing rests on color alone.
 
 import { h, s, icon, dur, bytes, stamp, clock } from "./dom.js";
-import { api, changed } from "./store.js";
+import { S, api, changed } from "./store.js";
 import { empty, section, modeLabel, jobsHref, MODE_HINTS, RESULT_HINTS } from "./views.js";
 import { rove, hint } from "./tip.js";
 
@@ -273,9 +273,16 @@ const history = {
   mount(el) {
     this.sig = "";
     this.update(el);
-    load(H.range);
+    if (!S.cloud) load(H.range);
   },
   update(el) {
+    // On Cloudflare the controller keeps each host's last report, not its history
+    // (docs/dashboard-cloud.md).
+    if (S.cloud) {
+      if (this.sig !== "cloud") el.replaceChildren(h("div", { class: "page" }, empty("chart", "History is on the PC's dashboard", "This page on Cloudflare has what each host last reported, not its history. The PC's own dashboard, on the tailnet, has the charts.")));
+      this.sig = "cloud";
+      return;
+    }
     // Only its own changes redraw it: the stream's events would otherwise redraw the charts every
     // few seconds and close a tooltip being read.
     const sig = [H.range, H.at[H.range], H.loading[H.range], H.error[H.range], el.clientWidth].join("|");
