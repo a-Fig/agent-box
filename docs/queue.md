@@ -2,7 +2,7 @@
 
 A run that cannot start now can wait on the host instead of falling back to the laptop.
 `box job <id>` follows it, and `box cancel <id>` takes it off.
-For the commands, start with [Using `box`](../README.md#using-box); this page covers queue
+For the commands, start with [Using `box`](box.md); this page covers queue
 behaviour, storage, scheduling and the API.
 
 _Origin: planned 2026-11-24 at Tyler's request; the design below is Claude's, built first and
