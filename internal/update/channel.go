@@ -3,8 +3,9 @@ package update
 // A host's or a laptop's choice of what installs on its own (#329, from Tyler, 2026-11-28), as in
 // Murmur's internal/update/setting.go: Off, On (stable releases, the default) or On, nightly. Going
 // back to stable from a nightly holds that nightly, as Murmur's murmur.updateSkip does (#1045
-// there): the next check installs the latest stable release even though it is older, and no
-// nightly installs again until one is newer than the one held.
+// there): no nightly installs again until one is newer than the one held. A part running the held
+// nightly, or an older one, leaves it at its next check: on the nightly channel for a nightly newer
+// than the hold when one is out (#354), else for the latest stable release, even though it is older.
 
 import (
 	"context"
@@ -25,8 +26,7 @@ const (
 const (
 	ChannelKey = "user.agent-box.updates"
 	// HoldKey is the nightly a host went back to stable from. A part running it, or an older
-	// prerelease, goes back to the latest stable release; the nightly channel takes no prerelease
-	// that isn't newer than it.
+	// prerelease, leaves it (Held); the nightly channel takes no prerelease that isn't newer than it.
 	HoldKey = "user.agent-box.update-hold"
 )
 
@@ -69,10 +69,23 @@ func Nightly(tag string) bool { return ValidTag(tag) && strings.Contains(tag, "-
 // Prerelease says tag is a release tag with a prerelease part: a nightly or a test prerelease.
 func Prerelease(tag string) bool { return ValidTag(tag) && strings.Contains(tag, "-") }
 
-// GoingBack says a part running running goes back to stable from hold: it runs that prerelease,
-// or an older one.
-func GoingBack(running, hold string) bool {
+// Held says a part running running runs the nightly held by Go back to stable, or an older
+// prerelease, so it leaves it at its next check (Target says for which release).
+func Held(running, hold string) bool {
 	return Prerelease(running) && ValidTag(hold) && !After(running, hold)
+}
+
+// GoingBack says a part running running that installs target goes back to stable from hold: it
+// is held, and target is no newer than it.
+func GoingBack(running, target, hold string) bool {
+	return Held(running, hold) && !After(target, running)
+}
+
+// PinSkips says a rollback pin on skip (box update --rollback, boxtray --update) keeps a part
+// running running from installing target. A held part leaves its nightly anyway: Go back to stable
+// was asked for after the pin, and boxd, which has no pin, leaves it too.
+func PinSkips(target, skip, running, hold string) bool {
+	return target == skip && !Held(running, hold)
 }
 
 // Lister is what Target asks GitHub.
@@ -83,34 +96,40 @@ type Lister interface {
 
 // Target is the release a part running running installs on its own, on channel with hold (the
 // nightly gone back from, or ""), and whether it installs one at all. A dev build ("") installs
-// nothing, and nor does Off. Going back takes the latest stable release, older or not; otherwise
-// only a newer release installs.
+// nothing, and nor does Off. Otherwise only a newer release installs, except for a held part
+// (Held), which takes the latest stable release, older or not. On the nightly channel the newest
+// release comes first: one newer than the hold installs, so a held part goes forward to it rather
+// than back to a stable release that may be too old to follow nightly again (#354); the hold is
+// only passed, never lowered.
 func Target(ctx context.Context, gh Lister, channel, running, hold string) (Release, bool, error) {
 	channel = Channel(channel)
 	if running == "" || channel == ChannelOff {
 		return Release{}, false, nil
 	}
-	if GoingBack(running, hold) {
-		rel, err := gh.Latest(ctx)
+	if channel == ChannelNightly {
+		rel, err := gh.Newest(ctx)
 		if errors.Is(err, ErrNoStable) {
 			return Release{}, false, nil
 		}
-		return rel, err == nil && rel.Tag != running, err
-	}
-	var rel Release
-	var err error
-	if channel == ChannelNightly {
-		rel, err = gh.Newest(ctx)
-		if err == nil && Prerelease(rel.Tag) && ValidTag(hold) && !After(rel.Tag, hold) {
-			rel, err = gh.Latest(ctx) // held: stable until a newer nightly
+		if err != nil {
+			return Release{}, false, err
 		}
-	} else {
-		rel, err = gh.Latest(ctx)
+		if !ValidTag(hold) || After(rel.Tag, hold) {
+			return rel, After(rel.Tag, running), nil
+		}
+		// Nothing newer than the hold: stable, as on the stable channel.
 	}
+	rel, err := gh.Latest(ctx)
 	if errors.Is(err, ErrNoStable) {
 		return Release{}, false, nil
 	}
-	return rel, err == nil && After(rel.Tag, running), err
+	if err != nil {
+		return Release{}, false, err
+	}
+	if Held(running, hold) {
+		return rel, rel.Tag != running, nil
+	}
+	return rel, After(rel.Tag, running), nil
 }
 
 // Newest is the newest release, stable or nightly, by tag order (After): the nightly channel. Test
