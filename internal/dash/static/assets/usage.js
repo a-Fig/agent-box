@@ -2,7 +2,7 @@
 // bars of how boxes spend their time, and a finished job's own use. boxd works them out over the
 // whole range (internal/dash/summary.go); nothing here adds up buckets.
 
-import { h, dur, bytes, plural } from "./dom.js";
+import { h, dur, bytes, plural, stamp } from "./dom.js";
 import { hint } from "./tip.js";
 
 export { runTimesTable, sizeUseTable, boxTimeBars, jobUse, RUN_BY };
@@ -26,8 +26,7 @@ function figures(name, cols, rows) {
   );
 }
 
-// Under this many jobs the p99 is close to the longest one, so that is shown instead
-// (dash.P99Jobs).
+// Under this many jobs the p99 is the longest one, so it is shown as that (dash.P99Jobs).
 const P99_JOBS = 100;
 const RUN_BY = [
   ["byResult", "Result", "Passed and failed jobs apart: a job that fails early makes the times look shorter."],
@@ -61,9 +60,11 @@ function runTimesTable(rt, by) {
 
 const of = (n, all) => (all ? n + " of " + all : "—");
 
-function sizeUseTable(rows) {
+// ended is how many jobs passed or failed in the range: those with no usage aren't in the rows.
+function sizeUseTable(rows, ended = 0) {
   if (!rows?.length) return none("No usage recorded in this range yet. It is kept for each job that ends, unless it was too short to read.");
   const left = rows.reduce((a, u) => a + u.shared + u.unread, 0);
+  const unrecorded = ended - left - rows.reduce((a, u) => a + u.jobs, 0);
   const two = (u, a, b) => (u.jobs ? a + "% / " + b + "%" : "—");
   return [
     figures(
@@ -92,6 +93,7 @@ function sizeUseTable(rows) {
       ]),
     ),
     left ? h("p", { class: "sub" }, plural(left, "job") + " left out, for sharing a box with another job or because boxd read too little of the run.") : null,
+    unrecorded > 0 ? h("p", { class: "sub" }, plural(unrecorded, "more job") + " had no usage: too short to read, or from before it was recorded.") : null,
   ];
 }
 
@@ -104,8 +106,9 @@ const TIME = [
   ["stopped", "Stopped", "color-mix(in oklab, var(--foreground) 22%, transparent)", "Off, but it still counts against the room for new boxes."],
 ];
 
-// sizes is the host's size table (Machine.config.sizes), for the room idle boxes hold.
-function boxTimeBars(times, sizes) {
+// sizes is the host's size table (Machine.config.sizes), for the room idle boxes hold. since is
+// when the range's box data starts, if that is well after the range does.
+function boxTimeBars(times, sizes, since) {
   const names = Object.keys(times || {}).sort(bySize);
   const total = (t) => TIME.reduce((a, [k]) => a + t[k], 0);
   if (!names.some((n) => total(times[n]) > 0)) return none("No box time recorded in this range yet.");
@@ -150,6 +153,7 @@ function boxTimeBars(times, sizes) {
         ? "With no job, on or stopped, boxes held " + hours(all.cpu) + " CPU-hours and " + hours(all.mem / 2 ** 30) + " GiB-hours of room. " + (all.queued > 0 ? dur(all.queued) + " of that box time passed while jobs were queued." : "No jobs were queued then.")
         : "No box was without a job.",
     ),
+    since ? h("p", { class: "sub" }, "The first box data in this range is from " + stamp(since) + ".") : null,
   ];
 }
 

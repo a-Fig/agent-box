@@ -107,6 +107,27 @@ func TestPruneWaitsForTheSettingAndStaysPruned(t *testing.T) {
 	}
 }
 
+// Box data that covers the range, or none at all, needs no note.
+func TestBoxTimeSinceOnlyForPartOfTheRange(t *testing.T) {
+	h, err := OpenHistory(t.TempDir(), func() time.Time { return t0 })
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Written before the first Range, which caches the days before today.
+	start, _, _, _ := dash.Window(dash.RangeDay, t0)
+	h.Samples([]sample{{At: start.Add(time.Minute), Kind: "use", Use: &boxUse{Size: "small", Idle: 60}}})
+	if r := h.Range(dash.RangeDay, Live{}); r.BoxTimeSince != nil || r.BoxTime["small"].Idle != 60 {
+		t.Fatalf("from the start: %+v since %v", r.BoxTime, r.BoxTimeSince)
+	}
+	none, err := OpenHistory(t.TempDir(), func() time.Time { return t0 })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := none.Range(dash.RangeDay, Live{}); r.BoxTimeSince != nil {
+		t.Fatalf("no data: since %v", r.BoxTimeSince)
+	}
+}
+
 func TestBoxTimeFromSamples(t *testing.T) {
 	dir := t.TempDir()
 	now := t0
@@ -132,6 +153,9 @@ func TestBoxTimeFromSamples(t *testing.T) {
 		if len(r.BoxTime) != 2 || r.BoxTime["medium"] != (dash.BoxTime{Working: 30, Low: 20, Idle: 120, Stopped: 10, WhileQueued: 30}) ||
 			r.BoxTime["large"] != (dash.BoxTime{Frozen: 60}) {
 			t.Fatalf("box time: %+v", r.BoxTime)
+		}
+		if want := t0.Add(-20 * time.Hour); r.BoxTimeSince == nil || !r.BoxTimeSince.Equal(want) {
+			t.Fatalf("box time since %v, want %v", r.BoxTimeSince, want)
 		}
 		if b := r.Buckets[len(r.Buckets)-2]; b.MemSamples != 2 || b.MemUsed != 1<<30 {
 			t.Fatalf("memory: %+v", b)

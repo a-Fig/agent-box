@@ -580,6 +580,9 @@ type History struct {
 	RunTimes RunTimeSet         `json:"runTimes"`
 	SizeUse  []SizeUse          `json:"sizeUse"`
 	BoxTime  map[string]BoxTime `json:"boxTime"` // by size
+	// BoxTimeSince is the hour of the range's first box data, when that is over a bucket after the
+	// range starts: BoxTime then covers only part of it.
+	BoxTimeSince *time.Time `json:"boxTimeSince,omitempty"`
 }
 
 // Totals adds up a span of buckets: jobs by result (a running job has none

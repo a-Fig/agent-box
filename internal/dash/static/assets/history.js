@@ -279,7 +279,7 @@ const history = {
   update(el) {
     // Only its own changes redraw it: the stream's events would otherwise redraw the charts every
     // few seconds and close a tooltip being read.
-    const sig = [H.range, H.by, H.at[H.range], H.loading[H.range], H.error[H.range], el.clientWidth].join("|");
+    const sig = [H.range, H.by, [...S.machines.values()][0]?.historyDays, H.at[H.range], H.loading[H.range], H.error[H.range], el.clientWidth].join("|");
     if (sig === this.sig && el.firstChild) return;
     this.sig = sig;
     const seg = h(
@@ -340,7 +340,11 @@ const history = {
     const was = PREV[range];
     // The change against the span before: "+4 vs yesterday".
     // One decimal, or whole numbers beside a number shown whole (box-hours from 10 on).
+    // Keeping 30 days deletes the 30 days before, so there is nothing to compare with.
+    const kept = [...S.machines.values()][0]?.historyDays;
+    const gone = range === "month" && kept > 0 && kept < 60;
     const delta = (now, then, unit = "", whole = true) => {
+      if (gone) return "";
       if (then === 0 && now > 0 && !unit) return "none " + was;
       const dlt = whole ? Math.round(now - then) : Math.round((now - then) * 10) / 10;
       return dlt === 0 ? "same as " + was : (dlt > 0 ? "+" : "−") + Math.abs(dlt) + unit + " vs " + was;
@@ -365,7 +369,7 @@ const history = {
         // Short labels and a big number; under each, the change against the span before (#292).
         [
           [jobsN, "jobs", delta(jobsN, sum(P.byResult || {})), "Jobs started in the range that have ended. Running jobs count once they end."],
-          [rateNow == null ? "—" : rateNow + "%", "pass rate", rateNow == null || rateThen == null ? (rateThen == null ? "none " + was : "") : delta(rateNow, rateThen, " pts"), "Of the jobs that ended and weren't cancelled, the share that passed."],
+          [rateNow == null ? "—" : rateNow + "%", "pass rate", gone ? "" : rateNow == null || rateThen == null ? (rateThen == null ? "none " + was : "") : delta(rateNow, rateThen, " pts"), "Of the jobs that ended and weren't cancelled, the share that passed."],
           [hours.toFixed(hours < 10 ? 1 : 0), "box-hours", delta(hours, P.boxHours || 0, "", hours >= 10), "Hours boxes existed, added up over all boxes: two boxes for an hour are 2 box-hours."],
           [refused, "turned away", delta(refused, P.refused || 0), REFUSED_HINT],
           [queuedN, startedN ? "queued · " + dur(wait) + " wait" : "queued", delta(queuedN, P.queued || 0), QUEUED_HINT + (startedN ? " The wait is the median of those that started." : "")],
@@ -379,8 +383,8 @@ const history = {
         chart("Box-hours by size", "How long boxes existed.", [sized(half, () => columns(B, range, (b) => b.boxHours.bySize, SIZES, (k) => slot(SIZES.indexOf(k)), (v) => String(Math.round(v * 10) / 10))), legend(sizesSeen.length ? sizesSeen : SIZES, (k) => slot(SIZES.indexOf(k)), undefined, (k) => SIZE_HINTS[k])]),
         chart("Memory in use", "Mean of the minute samples; the cap is " + bytes(Math.max(...B.map((b) => b.memCap))) + ".", sized(half, () => memory(B, range))),
         chart("How long jobs take", "Jobs that passed or failed, from start to end. Time paused in My PC counts; time in the queue doesn't.", [by, runTimesTable(d.runTimes, H.by)], true),
-        chart("How full each size gets", "What jobs used of their boxes. CPU and memory are apart, as a job can need a size for only one of them.", sizeUseTable(d.sizeUse), true),
-        chart("How boxes spend their time", "Each size's box time, from the minute samples.", boxTimeBars(d.boxTime, sizeSpecs), true),
+        chart("How full each size gets", "What jobs used of their boxes. CPU and memory are apart, as a job can need a size for only one of them.", sizeUseTable(d.sizeUse, d.runTimes?.all?.jobs), true),
+        chart("How boxes spend their time", "Each size's box time, from the minute samples.", boxTimeBars(d.boxTime, sizeSpecs, d.boxTimeSince), true),
         // The ranked bars share one color that is neither a mode's nor a result's.
         chart("What agents use boxes for", "Jobs by kind.", hbars(Object.entries(totals(B, (b) => b.jobs.byKind)), () => "var(--s7)", String, 6, "", (k) => ({ f: { kind: k, since }, say: "Open these jobs" }))),
         chart("Median run time", "Per repo, jobs that passed or failed.", hbars(medians, () => "var(--s7)", dur, 6, "(no repo)", (k) => ({ f: { repo: k, since }, say: "Open these jobs" }))),

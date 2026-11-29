@@ -18,11 +18,11 @@ type RunTimes struct {
 	P10  float64 `json:"p10"`
 	P50  float64 `json:"p50"`
 	P90  float64 `json:"p90"`
-	P99  float64 `json:"p99"` // close to Max under P99Jobs jobs
+	P99  float64 `json:"p99"` // the same as Max under P99Jobs jobs
 	Max  float64 `json:"max"`
 }
 
-// P99Jobs is how few jobs make a p99 no more than the longest job or so: the page shows Max then.
+// P99Jobs is how many jobs a p99 needs: with fewer it is the longest one, which the page shows as Max.
 const P99Jobs = 100
 
 // RunTimeSet splits the range's passed and failed jobs. Cancelled and lost ones didn't run to

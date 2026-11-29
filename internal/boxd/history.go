@@ -613,7 +613,11 @@ func (h *History) Range(rng string, live Live) dash.History {
 	h.mu.Unlock()
 	out.RunTimes = dash.RunTimesOf(jobs, start, now)
 	out.SizeUse = dash.SizeUseOf(jobs, HostConfig(false).Sizes, start, now)
-	out.BoxTime = h.fillSamples(out.Buckets, step, live.MemCap)
+	var first time.Time
+	out.BoxTime, first = h.fillSamples(out.Buckets, step, live.MemCap)
+	if first.Sub(start) > step {
+		out.BoxTimeSince = &first
+	}
 	return out
 }
 
@@ -744,11 +748,11 @@ func segments(modes []modeAt, start, now time.Time, cur modeRec) []dash.Segment 
 
 // fillSamples sets each bucket's MemUsed (the mean of the machine's minute
 // samples) and MemCap (the largest cap sampled, else the cap now), and
-// returns the range's box time by size.
-func (h *History) fillSamples(bs []dash.Bucket, step time.Duration, capNow int64) map[string]dash.BoxTime {
+// returns the range's box time by size and the first hour that has any.
+func (h *History) fillSamples(bs []dash.Bucket, step time.Duration, capNow int64) (boxTime map[string]dash.BoxTime, first time.Time) {
 	boxes := map[string]dash.BoxTime{}
 	if len(bs) == 0 {
-		return boxes
+		return boxes, first
 	}
 	today := h.now().UTC().Format("2006-01-02")
 	from, to := bs[0].Start, bs[len(bs)-1].Start.Add(step)
@@ -765,6 +769,9 @@ func (h *History) fillSamples(bs []dash.Bucket, step time.Duration, capNow int64
 			sums[i].sum += a.sum
 			sums[i].n += a.n
 			sums[i].cap = max(sums[i].cap, a.cap)
+			if len(ha.boxes) > 0 && first.IsZero() {
+				first = t
+			}
 			for size, bt := range ha.boxes {
 				sum := boxes[size]
 				sum.Add(bt)
@@ -785,7 +792,7 @@ func (h *History) fillSamples(bs []dash.Bucket, step time.Duration, capNow int64
 	for size, bt := range boxes {
 		boxes[size] = bt.Round()
 	}
-	return boxes
+	return boxes, first
 }
 
 // sampleDay reads a day's samples into 24 hourly sums; a finished day is
