@@ -1,0 +1,13 @@
+{
+  "pollSec": 3,
+  "commands": [
+    {
+      "id": "c-7f3a9e12d4b8",
+      "method": "POST",
+      "path": "/api/mode",
+      "body": {"mode": "shared"},
+      "by": "owner@example.com",
+      "createdAt": "2026-11-29T18:04:11Z"
+    }
+  ]
+}
