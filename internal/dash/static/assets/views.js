@@ -6,7 +6,7 @@ import { h, icon, clock, dur, bytes, pct, shortRepo, plural, stamp, hhmm, timeEl
 import { S, api, post, changed, toast, jobsOf, boxOf, trayAlive } from "./store.js";
 import { hint, hideTip } from "./tip.js";
 
-export { overview, boxes, jobs, jobsHref, modeDot, jobDetail, confirmDialog, checkDialog, empty, section, modeLabel, jobBox, fold, machineCard, banners, runningRow, boxRow, queued, queueSection, MODE_HINTS, RESULT_HINTS };
+export { overview, boxes, jobs, jobsHref, modeDot, jobDetail, confirmDialog, checkDialog, empty, section, modeLabel, jobBox, fold, machineCard, banners, runningRow, boxRow, queued, queueSection, modeSwitch, modeNote, tailsOpen, setTails, MODE_HINTS, RESULT_HINTS };
 
 const MODES = [
   ["full", "Full"],
@@ -391,32 +391,45 @@ function enforcerName(m) {
   return m.enforcer === "headless" ? "headless enforcer" : "tray";
 }
 
-// On Overview (linked) the name opens the host's page; the host's page has its name as its
-// heading, so its card leaves the name out.
-function machineCard(m, linked = false) {
-  const now = clock.now();
-  const alive = trayAlive(m);
-  const headless = alive && m.enforcer === "headless";
+// The mode switch, and the line saying what is happening with the mode: on Overview, the host's page
+// and Settings (#325), so all three show a pending request the same way.
+function modeSwitch(m, cls = "") {
   const req = m.modeRequested;
-  const switcher = h(
+  return h(
     "div",
-    { class: "segmented segmented-lg", role: "group", "aria-label": "Mode" },
+    { class: "segmented" + cls, role: "group", "aria-label": "Mode" },
     MODES.map(([id, label]) => {
       const pending = req?.mode === id;
       const tip = MODE_HINTS[id] + (pending ? " Asked from " + req.by + "; it applies once the " + enforcerName(m) + " picks it up." : "");
       return control("mode-" + m.id + "-" + id, hint(tip, { "aria-pressed": !req && m.mode === id ? "true" : "false", class: pending ? "pending" : null, disabled: busy.has("mode-" + m.id), onclick: () => setMode(m, id) }), label, pending ? h("span", { class: "muted" }, "· pending") : null);
     }),
   );
-  const state = h("span", { class: "badge " + modeBadge(m.mode) }, modeLabel(m.mode));
-  const enforcerBadge = headless ? h("span", hint("Nobody is logged on to the PC, so the headless enforcer, a background task, applies the mode. The tray takes over at logon.", { class: "badge badge-outline" }, true), "headless") : null;
+}
+
+function modeNote(m) {
+  const alive = trayAlive(m);
+  const req = m.modeRequested;
   let note = null;
   if (req) {
     const what = modeLabel(req.mode);
     if (!alive) note = h("p", { class: "mode-note pending" }, what + " is waiting: nothing is applying requests. The " + enforcerName(m) + " was last seen ", m.trayLastSeen ? timeEl("ago", m.trayLastSeen) : "never", ".");
     else note = h("p", { class: "mode-note pending" }, "Switching to " + what + ": the " + enforcerName(m) + " applies it within a few seconds.");
-  } else if (headless) note = h("p", { class: "mode-note" }, "Nobody is logged on to the PC, so the headless enforcer applies the mode. The tray takes over at logon.");
+  } else if (alive && m.enforcer === "headless") note = h("p", { class: "mode-note" }, "Nobody is logged on to the PC, so the headless enforcer applies the mode. The tray takes over at logon.");
   else if (m.mode === "mypc") note = h("p", { class: "mode-note" }, "Boxes are frozen. Pick Shared or Full to let agents run.");
   else note = h("p", { class: "mode-note" }, m.mode === "full" ? "Boxes get their size's Full CPUs." : "Boxes get their size's Shared CPUs, so the PC stays smooth.");
+  return note;
+}
+
+// On Overview (linked) the name opens the host's page; the host's page has its name as its
+// heading, so its card leaves the name out.
+function machineCard(m, linked = false) {
+  const now = clock.now();
+  const alive = trayAlive(m);
+  const headless = alive && m.enforcer === "headless";
+  const switcher = modeSwitch(m, " segmented-lg");
+  const state = h("span", { class: "badge " + modeBadge(m.mode) }, modeLabel(m.mode));
+  const enforcerBadge = headless ? h("span", hint("Nobody is logged on to the PC, so the headless enforcer, a background task, applies the mode. The tray takes over at logon.", { class: "badge badge-outline" }, true), "headless") : null;
+  const note = modeNote(m);
 
   const meter = (label, used, cap, fmt, tip) => {
     const p = pct(used, cap);

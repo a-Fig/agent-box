@@ -1012,6 +1012,32 @@ a.machine-name:hover {
 .settings-error {
   margin-top: 0.25rem;
 }
+.settings-name {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-width: 0;
+}
+.settings-name .field {
+  width: 14rem;
+  flex-shrink: 1;
+}
+.settings-name [aria-disabled="true"] {
+  cursor: progress;
+  opacity: 0.65;
+}
+.settings-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  color: var(--muted-foreground);
+  border-radius: var(--control-radius);
+}
+.settings-link:hover {
+  color: var(--foreground);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
 .settings-check[aria-disabled="true"] {
   cursor: progress;
   opacity: 0.65;
