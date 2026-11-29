@@ -44,7 +44,7 @@ export function mergeStates(rows, now, staleMs, toRFC3339) {
     const seenMs = Date.parse(row.seen_at);
     const stale = Number.isFinite(seenMs) ? nowMs - seenMs > staleMs : true;
     for (const m of list(state.machines)) {
-      if (isPlainObject(m)) machines.push({ ...m, seenAt: row.seen_at, stale });
+      if (isPlainObject(m)) machines.push({ ...m, seenAt: row.seen_at, stale, controllerId: row.id });
     }
     boxes.push(...list(state.boxes));
     jobs.push(...list(state.jobs));

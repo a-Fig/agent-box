@@ -132,7 +132,7 @@ test("GET /api/state joins every host's cached state, marks stale hosts and says
       ["lab-linux", "2026-11-27T15:45:00Z", true],
       ["pc", "2026-11-27T15:49:00Z", false],
     ]);
-    assert.deepEqual(state.machines[1], { ...pcState.machines[0], seenAt: "2026-11-27T15:49:00Z", stale: false });
+    assert.deepEqual(state.machines[1], { ...pcState.machines[0], seenAt: "2026-11-27T15:49:00Z", stale: false, controllerId: "pc" });
     assert.deepEqual(state.boxes, [...lab.state.boxes, ...pcState.boxes]);
     assert.deepEqual(state.jobs, [...lab.state.jobs, ...pcState.jobs]);
 

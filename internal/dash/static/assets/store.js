@@ -92,7 +92,8 @@ async function api(path, opts = {}) {
 // command every second for up to a minute, and handles the host's reply as boxd's own.
 async function post(path, body, host) {
   const headers = { "Content-Type": "application/json", "X-Agent-Box": "1" };
-  if (S.cloud && host) headers["X-Agent-Box-Host"] = host;
+  // The controller files hosts by boxd's controller ID, which can differ from the machine ID.
+  if (S.cloud && host) headers["X-Agent-Box-Host"] = S.machines.get(host)?.controllerId || host;
   const r = await request(path, { method: "POST", body: JSON.stringify(body || {}), headers });
   if (S.cloud && r.status === 202 && r.body?.status === "queued" && typeof r.body.id === "string") {
     const got = await command(r.body.id);
