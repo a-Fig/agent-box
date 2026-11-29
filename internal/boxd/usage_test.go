@@ -16,12 +16,13 @@ import (
 )
 
 func TestParseCounters(t *testing.T) {
-	// The file cache is left out, and tmpfs, which the kernel counts in it, is put back.
-	c, ok := parseCounters([]byte("U 1000 700 200 5 -1 2\nJ a b\n"))
-	if want := (counters{mem: 500, cpuWait: 5, memWait: -1, oom: 2}); !ok || c != want {
+	// The file cache and reclaimable kernel memory are left out, and tmpfs, which the kernel
+	// counts in the cache, is put back.
+	c, ok := parseCounters([]byte("U 1000 700 200 100 300 5 -1 2\nJ a b\n"))
+	if want := (counters{mem: 400, swap: 300, cpuWait: 5, memWait: -1, oom: 2}); !ok || c != want {
 		t.Fatalf("counters %+v, %v", c, ok)
 	}
-	for _, s := range []string{"", "U 1000 700 5 -1 2\n", "U x 700 200 5 5 2\n"} {
+	for _, s := range []string{"", "U 1000 700 200 300 5 -1 2\n", "U x 700 200 100 300 5 5 2\n"} {
 		if c, ok := parseCounters([]byte(s)); ok {
 			t.Errorf("%q gave %+v", s, c)
 		}
@@ -89,7 +90,7 @@ func (u *useBox) step(d time.Duration, pct float64, mem int64) {
 		state.CPU.Usage += int64(pct / 100 * 2 * float64(d))
 		u.in.State = &state
 		u.f.ins = []Instance{u.in}
-		u.f.counters = fmt.Sprintf("U %d 0 0 %d %d %d\n", mem, u.cur.cpuWait, u.cur.memWait, u.cur.oom)
+		u.f.counters = fmt.Sprintf("U %d 0 0 0 %d %d %d %d\n", mem, u.cur.swap, u.cur.cpuWait, u.cur.memWait, u.cur.oom)
 	})
 }
 
@@ -101,10 +102,11 @@ func TestJobUsageIsRecordedWhenItEnds(t *testing.T) {
 	u.step(3*time.Second, 50, 1<<30)
 	u.w.Poll(ctx)
 	u.cur.cpuWait += 3e6 // stalled for the whole interval
+	u.cur.swap = 1 << 30
 	u.step(3*time.Second, 100, 15<<28)
 	u.w.Poll(ctx)
 	// An out-of-memory kill after the last poll, then box's report.
-	u.cur.oom = 1
+	u.cur.oom, u.cur.swap = 1, 0
 	u.step(2*time.Second, 100, 1<<30)
 	if !u.w.EndJob(ctx, dash.JobEndedBody{Box: "widget", ID: "20261124-175900-ab12", Exit: 137, EndedAt: u.c.now()}) {
 		t.Fatal("the end wasn't taken")
@@ -119,11 +121,75 @@ func TestJobUsageIsRecordedWhenItEnds(t *testing.T) {
 	if got.MemLimit != 4<<30 || got.MemMax != 15<<28 || got.MemHighSeconds != 3 || got.OOMKills != 1 || got.Shared {
 		t.Errorf("memory: %+v", got)
 	}
+	if got.SwapMax == nil || *got.SwapMax != 1<<30 || got.SwapAvg == nil || *got.SwapAvg != 3<<30/8 {
+		t.Errorf("swap: %+v", got)
+	}
 	if got.CPUWaitPct == nil || *got.CPUWaitPct != 37.5 || got.MemWaitPct == nil || *got.MemWaitPct != 0 {
 		t.Errorf("waits: %+v", got)
 	}
 	if len(u.w.jobAggs) != 0 {
 		t.Errorf("left %d totals behind", len(u.w.jobAggs))
+	}
+}
+
+// The kernel's count still holds a kill from a stretch that isn't counted, whether a scan failed,
+// the box was frozen or the gap was long. A kill from before the job isn't the job's.
+func TestOOMKillsOutliveSkippedReadings(t *testing.T) {
+	ctx := context.Background()
+	for name, skipped := range map[string]func(u *useBox){
+		"failed scan": func(u *useBox) {
+			u.step(3*time.Second, 50, 1<<30)
+			u.f.set(func() { u.f.counters = "" })
+			u.w.Poll(ctx)
+			u.step(3*time.Second, 50, 1<<30)
+		},
+		"freeze": func(u *useBox) {
+			u.in.Status = "Frozen"
+			u.step(3*time.Second, 0, 1<<30)
+			u.w.Poll(ctx)
+			u.in.Status = "Running"
+			u.step(3*time.Second, 50, 1<<30)
+		},
+		"long gap": func(u *useBox) { u.step(2*time.Minute, 50, 1<<30) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			u := newUseBox(t, fakeJob{name: "widget.20261124-175900-ab12", state: "running", meta: metaJSON})
+			u.cur.oom = 4 // from before the job
+			u.step(0, 0, 1<<30)
+			u.w.Poll(ctx)
+			u.cur.oom = 5
+			skipped(u)
+			if !u.w.EndJob(ctx, dash.JobEndedBody{Box: "widget", ID: "20261124-175900-ab12", Exit: 137, EndedAt: u.c.now()}) {
+				t.Fatal("the end wasn't taken")
+			}
+			if got := u.w.Hist.Finished(Filter{Limit: 1}).Jobs[0].Usage; got == nil || got.OOMKills != 1 {
+				t.Errorf("job: %+v", got)
+			}
+			var box int64
+			for _, l := range useLines(t, u.dir) {
+				if l.Usage != nil {
+					box += l.Usage.OOMKills
+				}
+			}
+			for _, b := range u.w.boxAggs {
+				box += b.agg.oom
+			}
+			if box != 1 {
+				t.Errorf("the box's lines have %d kills", box)
+			}
+		})
+	}
+}
+
+func TestOOMCount(t *testing.T) {
+	var o oomCount
+	for i, s := range []struct {
+		c    *counters
+		want int64
+	}{{nil, 0}, {&counters{oom: 3}, 0}, {nil, 0}, {&counters{oom: 5}, 2}, {&counters{oom: 1}, 0}, {&counters{oom: 2}, 1}} {
+		if got := o.since(s.c); got != s.want {
+			t.Errorf("reading %d: %d kills, want %d", i, got, s.want)
+		}
 	}
 }
 

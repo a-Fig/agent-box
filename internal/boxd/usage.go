@@ -29,21 +29,23 @@ const (
 // counters is one reading of a box's cgroup. The waits are the total microseconds some task
 // stalled for a core or for memory, or -1 on a kernel without pressure figures.
 type counters struct {
-	mem              int64 // without the file cache, but with tmpfs, which can't be reclaimed
+	mem              int64 // RAM without the file cache (but with tmpfs) or reclaimable kernel memory
+	swap             int64 // -1 when the kernel doesn't say
 	cpuWait, memWait int64
 	oom              int64 // out-of-memory kills since the box started
 }
 
-// usageScript prints the line parseCounters reads, "U <current> <file> <shmem> <cpu wait> <memory
-// wait> <oom kills>", with bash's own reads, so a poll starts no extra processes in the box.
+// usageScript prints the line parseCounters reads, "U <current> <file> <shmem>
+// <slab_reclaimable> <swap> <cpu wait> <memory wait> <oom kills>", with bash's own reads, so a poll starts no extra processes in the box.
 const usageScript = `( cd /sys/fs/cgroup 2>/dev/null || exit 0
-cur= file= shmem= cw=-1 mw=-1 oom=
+cur= file= shmem= slab= swap=-1 cw=-1 mw=-1 oom=
 read -r cur < memory.current
-while read -r k v; do case $k in file) file=$v;; shmem) shmem=$v;; esac; done < memory.stat
+read -r swap < memory.swap.current
+while read -r k v; do case $k in file) file=$v;; shmem) shmem=$v;; slab_reclaimable) slab=$v;; esac; done < memory.stat
 while read -r k v; do [ "$k" = oom_kill ] && oom=$v; done < memory.events
 while read -r k a b c t; do [ "$k" = some ] && cw=${t#total=}; done < cpu.pressure
 while read -r k a b c t; do [ "$k" = some ] && mw=${t#total=}; done < memory.pressure
-echo "U $cur $file $shmem $cw $mw $oom" ) 2>/dev/null
+echo "U $cur $file $shmem $slab $swap $cw $mw $oom" ) 2>/dev/null
 `
 
 // parseCounters finds usageScript's line in a scan's output. ok is false when it is missing or
@@ -51,10 +53,10 @@ echo "U $cur $file $shmem $cw $mw $oom" ) 2>/dev/null
 func parseCounters(out []byte) (c counters, ok bool) {
 	for l := range strings.Lines(string(out)) {
 		f := strings.Fields(l)
-		if len(f) != 7 || f[0] != "U" {
+		if len(f) != 9 || f[0] != "U" {
 			continue
 		}
-		var n [6]int64
+		var n [8]int64
 		for i := range n {
 			v, err := strconv.ParseInt(f[i+1], 10, 64)
 			if err != nil {
@@ -62,9 +64,30 @@ func parseCounters(out []byte) (c counters, ok bool) {
 			}
 			n[i] = v
 		}
-		return counters{mem: max(n[0]-n[1]+n[2], 0), cpuWait: n[3], memWait: n[4], oom: n[5]}, true
+		return counters{mem: max(n[0]-n[1]+n[2]-n[3], 0), swap: n[4], cpuWait: n[5], memWait: n[6], oom: n[7]}, true
 	}
 	return counters{}, false
+}
+
+// oomCount follows the kernel's running count of out-of-memory kills. It keeps the last good
+// reading, so a failed scan, a freeze or a long gap doesn't lose a kill.
+type oomCount struct {
+	n  int64
+	ok bool
+}
+
+// since is the kills since the last good reading. The first reading, or one after a restart set
+// the count back, only says where to count from.
+func (o *oomCount) since(c *counters) int64 {
+	if c == nil {
+		return 0
+	}
+	d := c.oom - o.n
+	if !o.ok || d < 0 {
+		d = 0
+	}
+	o.n, o.ok = c.oom, true
+	return d
 }
 
 // useMark is a box's last reading.
@@ -74,6 +97,7 @@ type useMark struct {
 	status string
 	cpu    int64 // nanoseconds
 	c      *counters
+	oom    oomCount
 }
 
 // useAgg adds up readings, each weighted by the time since the one before it.
@@ -84,12 +108,15 @@ type useAgg struct {
 	cpus                             int
 	cpuWaitSecs, cpuWait             float64
 	memWaitSecs, memWait             float64
+	swapSecs, swapSum                float64
+	swapMax                          int64
 	oom                              int64
+	oomSeen                          oomCount // a job's: where its kills are counted from
 	shared                           bool
 }
 
 func (a *useAgg) result() *dash.Usage {
-	if a == nil || (a.cpuSecs == 0 && a.memSecs == 0) {
+	if a == nil || (a.cpuSecs == 0 && a.memSecs == 0 && a.oom == 0) {
 		return nil
 	}
 	u := &dash.Usage{CPUs: a.cpus, CPUSeconds: round2(a.cpuSecs), CPUMaxPct: round2(a.cpuMax),
@@ -100,6 +127,10 @@ func (a *useAgg) result() *dash.Usage {
 	}
 	if a.memSecs > 0 {
 		u.MemAvg = int64(a.memSum / a.memSecs)
+	}
+	if a.swapSecs > 0 {
+		avg, most := int64(a.swapSum/a.swapSecs), a.swapMax
+		u.SwapAvg, u.SwapMax = &avg, &most
 	}
 	wait := func(stalled, secs float64) *float64 {
 		if secs == 0 {
@@ -147,17 +178,48 @@ func (w *Watcher) track(now time.Time, in Instance, c *counters) {
 	if in.State != nil {
 		mark.cpu = in.State.CPU.Usage
 	}
+	if same {
+		mark.oom = prev.oom
+	}
+	kills := mark.oom.since(c)
 	w.useMarks[in.Name] = mark
-	if !same || prev.status != in.Status || now.Sub(prev.at) > maxUseGap {
+	if !same {
+		return
+	}
+	line := func() *boxAgg {
+		b := w.boxAggs[uid]
+		if b == nil {
+			b = &boxAgg{boxUse: boxUse{Box: in.Name, UID: uid}}
+			w.boxAggs[uid] = b
+		}
+		b.Size = mode.SizeOf(in.Config).Name
+		return b
+	}
+	if kills > 0 {
+		line().agg.oom += kills
+	}
+	var jobs []*useAgg
+	for key, j := range w.live {
+		if j.Box != in.Name || !ranOnInstance(*j, in) {
+			continue
+		}
+		a := w.jobAggs[key]
+		if a == nil {
+			a = &useAgg{}
+			// The last poll's scan found the job, so its count is where the job's starts. Without
+			// one, the job's first good reading is, so it isn't given earlier kills.
+			a.oomSeen.since(prev.c)
+			w.jobAggs[key] = a
+		}
+		a.oom += a.oomSeen.since(c)
+		jobs = append(jobs, a)
+	}
+	// Kills are a running count, so they are taken above. What follows needs a known stretch of time.
+	if prev.status != in.Status || now.Sub(prev.at) > maxUseGap {
 		return
 	}
 	secs := now.Sub(prev.at).Seconds()
-	b := w.boxAggs[uid]
-	if b == nil {
-		b = &boxAgg{boxUse: boxUse{Box: in.Name, UID: uid}}
-		w.boxAggs[uid] = b
-	}
-	b.Size = mode.SizeOf(in.Config).Name
+	b := line()
 	switch in.Status {
 	case "Frozen":
 		b.Frozen += secs
@@ -202,10 +264,14 @@ func (w *Watcher) track(now time.Time, in Instance, c *counters) {
 		if limit > 0 && float64(c.mem) >= highPct/100.0*float64(limit) {
 			a.memHigh += secs
 		}
+		if c.swap >= 0 {
+			a.swapSecs += secs
+			a.swapSum += float64(c.swap) * secs
+			a.swapMax = max(a.swapMax, c.swap)
+		}
 		if prev.c == nil {
 			return
 		}
-		a.oom += max(c.oom-prev.c.oom, 0)
 		if d := c.cpuWait - prev.c.cpuWait; prev.c.cpuWait >= 0 && d >= 0 {
 			a.cpuWaitSecs += secs
 			a.cpuWait += float64(d) / 1e6
@@ -217,18 +283,7 @@ func (w *Watcher) track(now time.Time, in Instance, c *counters) {
 	}
 	add(&b.agg)
 
-	var jobs []string
-	for key, j := range w.live {
-		if j.Box == in.Name && ranOnInstance(*j, in) {
-			jobs = append(jobs, key)
-		}
-	}
-	for _, key := range jobs {
-		a := w.jobAggs[key]
-		if a == nil {
-			a = &useAgg{}
-			w.jobAggs[key] = a
-		}
+	for _, a := range jobs {
 		a.shared = a.shared || len(jobs) > 1
 		add(a)
 	}

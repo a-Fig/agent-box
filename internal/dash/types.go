@@ -331,8 +331,10 @@ type Job struct {
 
 // Usage is what a box used over some time, from boxd's readings about every 3 seconds: a maximum
 // is the highest reading, so a spike between two can be missed. CPU is a share of the box's
-// limits.cpu, from 0 to 100, and memory leaves out the file cache. "High" is at or above 90% of
-// the limit.
+// limits.cpu, from 0 to 100. Memory is RAM without the file cache or reclaimable kernel memory, so
+// it stops near the limit while a box swaps: what it needed is that and its swap. "High" is at or
+// above 90% of the limit. Compare CPUSeconds and MemSeconds with a job's length: a boxd restart
+// drops what came before it (OOM kills too), and time frozen isn't read.
 type Usage struct {
 	CPUs           int     `json:"cpus"`       // limits.cpu, the most it was: the mode changes it
 	CPUSeconds     float64 `json:"cpuSeconds"` // how long CPU was read for (not CPU time): 0 is no data
@@ -344,6 +346,8 @@ type Usage struct {
 	MemAvg         int64   `json:"memAvg"`
 	MemMax         int64   `json:"memMax"`
 	MemHighSeconds float64 `json:"memHighSeconds"`
+	SwapAvg        *int64  `json:"swapAvg"` // null when there's no data
+	SwapMax        *int64  `json:"swapMax"`
 	// How much of the time some task stalled for a core or for memory, from 0 to 100. Null when
 	// there's no data. Other boxes on the same cores raise CPUWaitPct too.
 	CPUWaitPct *float64 `json:"cpuWaitPct"`

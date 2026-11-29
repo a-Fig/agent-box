@@ -269,8 +269,11 @@ otherwise), masks the tail as it masks every tail, records the end, and answers 
   Files from before 2026-11-25 also have a line per box of kind `box`, which nothing reads.
 
 A finished job's event also has its `dash.Usage` (#177). `internal/boxd/usage.go` adds both up from
-the polls, and as `box` reports a job's end, boxd takes one more reading. Memory leaves out the file
-cache but keeps tmpfs, which can't be reclaimed. Incus's own memory figure includes the cache, as
+the polls, and as `box` reports a job's end, boxd takes one more reading. Memory is RAM without
+the file cache or reclaimable kernel memory, but with tmpfs, which can't be reclaimed. Swap is kept
+apart: a box swaps before it runs out of memory, so its RAM figure stops near the limit, and its swap
+shows how much more it needed. Out-of-memory kills are counted from the last good reading, so a
+failed scan or a freeze loses none. A boxd restart drops a running job's use so far. Incus's own memory figure includes the cache, as
 does the live page's. Time waiting for a core comes from `cpu.pressure`: `cpu.stat` shows no
 throttling, since `limits.cpu` pins a box to cores and sets no quota. Two readings more than a
 minute apart, or across a change of state, aren't counted.
