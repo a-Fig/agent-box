@@ -73,6 +73,36 @@ func TestPageAndState(t *testing.T) {
 	}
 }
 
+// The controller scenario answers as the fleet controller does in phase A: the state, with when
+// each host last reported, and single jobs; everything else is on the PC's dashboard.
+func TestControllerScenario(t *testing.T) {
+	_, ts := start(t, "controller")
+	code, _, body := call(t, ts, "GET", "/api/state", "", false)
+	var st dash.State
+	if code != 200 || json.Unmarshal(body, &st) != nil {
+		t.Fatalf("state: %d %s", code, body)
+	}
+	if st.Source != dash.SourceController || len(st.Machines) != 2 {
+		t.Fatalf("state: source %q, %d machines", st.Source, len(st.Machines))
+	}
+	if pc, other := st.Machines[0], st.Machines[1]; pc.Stale || pc.SeenAt == nil || t0.Sub(*pc.SeenAt) >= 15*time.Second || !other.Stale {
+		t.Errorf("hosts: pc seen %v stale %v, %s stale %v", pc.SeenAt, pc.Stale, other.ID, other.Stale)
+	}
+	if code, _, _ := call(t, ts, "GET", "/api/jobs/"+key(st.Jobs[0]), "", false); code != 200 {
+		t.Errorf("job: %d", code)
+	}
+	for _, p := range []string{"/api/events", "/api/jobs?limit=5", "/api/jobs/" + key(st.Jobs[0]) + "/log?offset=0", "/api/history?range=day"} {
+		code, _, body := call(t, ts, "GET", p, "", false)
+		var e controllerError
+		if json.Unmarshal(body, &e); code != 404 || e.Error != "not_on_controller" || e.Message == "" {
+			t.Errorf("%s: %d %s", p, code, body)
+		}
+	}
+	if code, _, _ := call(t, ts, "POST", "/api/mode", `{"mode":"full"}`, true); code != 404 {
+		t.Errorf("mode: %d, want 404 until phase B", code)
+	}
+}
+
 // The controls answer as boxd will.
 func TestControls(t *testing.T) {
 	s, ts := start(t, "mypc")

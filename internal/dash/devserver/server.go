@@ -101,6 +101,18 @@ func (s *server) snapshot() dash.State {
 	st.Machines = slices.Clone(st.Machines)
 	st.Boxes = slices.Clone(st.Boxes)
 	st.Jobs = slices.Clone(st.Jobs)
+	if st.Source == dash.SourceController {
+		// As the controller's cache: a host that is still reporting pushed within its last 15s, the
+		// others keep the time of their last report, and Stale follows from it.
+		for i := range st.Machines {
+			m := &st.Machines[i]
+			if !m.Stale {
+				seen := st.Now.Truncate(15 * time.Second)
+				m.SeenAt = &seen
+			}
+			m.Stale = m.SeenAt != nil && st.Now.Sub(*m.SeenAt) > dash.HostStaleAfter
+		}
+	}
 	return st
 }
 

@@ -379,12 +379,19 @@ code {
     color 0.15s var(--ease),
     scale 0.15s var(--ease);
 }
-.btn:active:not(:disabled) {
+.btn:active:not(:disabled, [aria-disabled="true"]) {
   scale: 0.97;
 }
 .btn:disabled {
   opacity: 0.64;
   pointer-events: none;
+}
+/* A control the page can't send yet (on Cloudflare): it keeps its pointer events for its tip. */
+.btn[aria-disabled="true"],
+.icon-btn[aria-disabled="true"],
+.segmented button[aria-disabled="true"] {
+  opacity: 0.64;
+  cursor: not-allowed;
 }
 .btn-sm {
   height: 1.75rem;
@@ -837,6 +844,20 @@ code {
   display: none;
   margin-left: -0.375rem;
 }
+/* On Cloudflare: what this copy of the page is, under the header. */
+.source-line {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.375rem var(--gutter);
+  border-bottom: 1px solid var(--border);
+  font-size: 0.75rem;
+  color: var(--muted-foreground);
+}
+.source-line .icon {
+  width: 0.875rem;
+  height: 0.875rem;
+}
 .content {
   flex: 1;
   min-height: 0;
@@ -1215,6 +1236,14 @@ a.machine-name:hover {
 }
 .banner-bad .icon {
   color: var(--destructive-foreground);
+}
+/* A notice that isn't a fault, such as a host last heard from a while ago. */
+.banner-quiet {
+  border-color: var(--border);
+  background: color-mix(in oklab, var(--input) 20%, transparent);
+}
+.banner-quiet .icon {
+  color: var(--muted-foreground);
 }
 .banner strong {
   font-weight: 600;

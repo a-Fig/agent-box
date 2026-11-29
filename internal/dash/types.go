@@ -88,7 +88,16 @@ type Machine struct {
 	// Host is the whole machine as Windows sees it, which boxd can't from inside WSL: the active
 	// enforcer reports it with its heartbeat (#294). Null when it doesn't (a tray from before #294).
 	Host *HostUsage `json:"host"`
+	// SeenAt and Stale are set only by the fleet controller, which serves the page on Cloudflare
+	// (docs/dashboard-cloud.md); boxd never sets them. SeenAt is when the host last reported its
+	// state, and Stale is true once that is more than HostStaleAfter ago: the page then says when
+	// it last heard from the host, and still shows its mode, boxes and jobs as last reported.
+	SeenAt *time.Time `json:"seenAt,omitempty"`
+	Stale  bool       `json:"stale,omitempty"`
 }
+
+// HostStaleAfter is how long after a host's last report the controller marks it Stale.
+const HostStaleAfter = 180 * time.Second
 
 // HostUsage is the whole machine now: its logical CPUs and how busy they are (all of them, 0 to
 // 100), its physical memory and how much is in use, and its GPU when it has an NVIDIA one.
@@ -371,8 +380,16 @@ type State struct {
 	// wins; nil when unset, meaning default 0).
 	Priority *int        `json:"priority,omitempty"`
 	Updates  *UpdateInfo `json:"updates,omitempty"`
-	Now      time.Time   `json:"now"`
+	// Source is SourceController when the fleet controller built this state from the hosts' last
+	// reports, for the page on Cloudflare: the page then polls GET /api/state instead of opening
+	// the event stream, and leaves logs, history and controls to the PC's own dashboard. boxd
+	// never sets it.
+	Source string    `json:"source,omitempty"`
+	Now    time.Time `json:"now"`
 }
+
+// SourceController is State.Source on the page the fleet controller serves.
+const SourceController = "controller"
 
 // FinishedInState is how many finished jobs State.Jobs keeps.
 const FinishedInState = 50

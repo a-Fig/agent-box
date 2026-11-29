@@ -420,7 +420,10 @@ The page polls nothing. It opens one `GET /api/events` server-sent-events stream
   - headless: nobody logged on, the headless enforcer holding Full, a mode request waiting for the
     tray;
   - a lost job;
-  - a week of history.
+  - a week of history;
+  - controller: the page on Cloudflare (`source: "controller"`, [dashboard-cloud.md](dashboard-cloud.md)),
+    with a fresh host and a stale one. The devserver then answers only `/api/state` and
+    `/api/jobs/{key}`, as the controller does.
 - **The devserver** is `internal/dash/devserver`, like Murmur's `internal/web/devserver`. It serves
   the page with a chosen fixture, replays SSE events on a timer, and fakes the controls. The page is
   built against it, so the page and `boxd` are built at the same time.
