@@ -98,6 +98,7 @@ func (s *server) routes() http.Handler {
 	api("GET /api/history", s.handleHistory)
 	api("POST /api/mode", s.control(s.handleMode))
 	api("POST /api/machine/name", s.control(s.handleName))
+	api("POST /api/machine/history", s.control(s.handleHistoryDays))
 	api("POST /api/machine/updates", s.control(s.handleUpdates))
 	api("POST /api/machine/updates/back", s.control(s.handleBack))
 	api("POST /api/jobs/{key}/cancel", s.control(s.handleCancel))

@@ -91,6 +91,20 @@ type Machine struct {
 	// Updates is the host's update choice for its boxd and tray, set from the page (#329). Null
 	// from a boxd from before it.
 	Updates *UpdateSetting `json:"updates"`
+	// HistoryDays is how many days of history the host keeps, one of HistoryDays, set from the page
+	// (#337). 0 from a boxd from before it.
+	HistoryDays int `json:"historyDays"`
+}
+
+// HistoryDays are the choices for Machine.HistoryDays, shortest first.
+var HistoryDays = []int{30, 90, 180, 365}
+
+// DefaultHistoryDays is how many days of history a host keeps until that is set.
+const DefaultHistoryDays = 180
+
+// HistoryDaysBody is POST /api/machine/history. Fewer days than before deletes what is older.
+type HistoryDaysBody struct {
+	Days int `json:"days"`
 }
 
 // UpdateSetting is what a host's boxd and tray install on their own: Channel is "off", "stable"
@@ -350,7 +364,7 @@ type Usage struct {
 	MemHighSeconds float64 `json:"memHighSeconds"`
 	SwapAvg        *int64  `json:"swapAvg"` // null when there's no data
 	SwapMax        *int64  `json:"swapMax"`
-	MemSwapMax     *int64  `json:"memSwapMax"` // the most RAM and swap in one reading; null when there's no data
+	MemSwapMax     *int64  `json:"memSwapMax"` // the most RAM and swap in one reading; null when swap can't be read, even if RAM was
 	// How much of the time some task stalled for a core or for memory, from 0 to 100. Null when
 	// there's no data. Other boxes on the same cores raise CPUWaitPct too.
 	CPUWaitPct *float64 `json:"cpuWaitPct"`
@@ -562,6 +576,10 @@ type History struct {
 	Buckets  []Bucket  `json:"buckets"`
 	Segments []Segment `json:"segments"`
 	Previous Totals    `json:"previous"`
+	// The whole range's, worked out from its jobs and minute samples (summary.go).
+	RunTimes RunTimeSet         `json:"runTimes"`
+	SizeUse  []SizeUse          `json:"sizeUse"`
+	BoxTime  map[string]BoxTime `json:"boxTime"` // by size
 }
 
 // Totals adds up a span of buckets: jobs by result (a running job has none

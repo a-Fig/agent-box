@@ -398,6 +398,24 @@ func (s *server) handleUpdates(r *http.Request, body []byte) (int, any, error) {
 	return http.StatusOK, *m, nil
 }
 
+// handleHistoryDays sets how long the host keeps its history, as boxd's POST /api/machine/history
+// (#337). The fixture's history stays as it is.
+func (s *server) handleHistoryDays(r *http.Request, body []byte) (int, any, error) {
+	var b dash.HistoryDaysBody
+	if err := decode(body, &b); err != nil {
+		return 0, nil, err
+	}
+	if !slices.Contains(dash.HistoryDays, b.Days) {
+		return 0, nil, fail(http.StatusBadRequest, dash.CodeBadRequest, "days is one of %v", dash.HistoryDays)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	m := s.machine()
+	m.HistoryDays = b.Days
+	s.publish(dash.EventMachine, *m)
+	return http.StatusOK, *m, nil
+}
+
 // handleBack is Go back to stable, as boxd's POST /api/machine/updates/back: it holds the nightly
 // boxd and the tray run. Nothing goes back here; on a real host each part does at its hourly check.
 func (s *server) handleBack(r *http.Request, body []byte) (int, any, error) {

@@ -115,6 +115,7 @@ func TestHistoryRangeAndPrune(t *testing.T) {
 
 	// Pruning drops the 40-day-old tail from its file, and a reopened
 	// history skips a truncated last line.
+	h.SetDays(dash.DefaultHistoryDays)
 	if err := h.Prune(); err != nil {
 		t.Fatal(err)
 	}
@@ -133,6 +134,11 @@ func TestHistoryRangeAndPrune(t *testing.T) {
 		t.Fatal("read a truncated line")
 	}
 	now = t0.Add(200 * 24 * time.Hour)
+	h2.Prune()
+	if _, err := os.Stat(old); err != nil {
+		t.Fatal("pruned before it knew how long to keep")
+	}
+	h2.SetDays(dash.DefaultHistoryDays)
 	h2.Prune()
 	if _, err := os.Stat(old); !os.IsNotExist(err) {
 		t.Fatal("180-day file kept")
