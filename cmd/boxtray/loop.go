@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
 	"time"
 
 	"github.com/a-Fig/agent-box/internal/dash"
 	"github.com/a-Fig/agent-box/internal/mode"
+	"github.com/a-Fig/agent-box/internal/update"
 	"github.com/a-Fig/agent-box/internal/version"
 )
 
@@ -146,7 +148,9 @@ type heartbeat struct {
 }
 
 func newHeartbeat(inc mode.Incus, who string, logf func(string, ...any)) *heartbeat {
-	b, _ := json.Marshal(version.Get())
+	v := version.Get()
+	v.UpdatesOff = update.EnvOff(os.Getenv(update.NoUpdateEnv)) // the page says it overrides the host's choice
+	b, _ := json.Marshal(v)
 	return &heartbeat{inc: inc, who: who, build: string(b), every: heartbeatEvery, logf: logf}
 }
 

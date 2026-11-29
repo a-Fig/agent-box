@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -803,7 +804,8 @@ func TestRunningHasNoExitCode(t *testing.T) {
 	if v, ok := st["exitCode"]; !ok || v != nil {
 		t.Errorf("exitCode = %v (present %v), want null", v, ok)
 	}
-	if strings.Contains(text, "exit code") || strings.Contains(text, "130") {
+	// 130 as a word: the text also carries commit hashes, and a random one can contain "130".
+	if strings.Contains(text, "exit code") || regexp.MustCompile(`\b130\b`).MatchString(text) {
 		t.Errorf("text gives a running job an exit code: %q", text)
 	}
 	job := st["job"].(string)

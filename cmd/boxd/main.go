@@ -34,9 +34,28 @@ func main() {
 	reap := flag.Bool("reap", false, "run one expiry pass without starting the HTTP service")
 	project := flag.String("project", mode.Project, "Incus project for the expiry pass")
 	dryRun := flag.Bool("dry-run", false, "report expiry decisions without writing or deleting")
+	target := flag.Bool("update-target", false, "print the release update-boxd.sh installs over this boxd on -channel with -hold, or nothing, and exit")
+	channel := flag.String("channel", "", "with -update-target: the host's update channel (off, stable or nightly)")
+	hold := flag.String("hold", "", "with -update-target: the nightly the host went back to stable from")
 	flag.Parse()
 	if *showVersion {
 		fmt.Println(version.Text("boxd", version.Get()))
+		return
+	}
+	if *target {
+		// update-boxd.sh asks the boxd it would replace, so the choice of release is internal/update's,
+		// as the tray's is (#329). A boxd from before it fails on the flag, and the script takes the
+		// latest stable release itself, as before.
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
+		rel, ok, err := update.Target(ctx, update.Client{}, *channel, version.Tag, *hold)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "boxd: update target:", err)
+			os.Exit(1)
+		}
+		if ok {
+			fmt.Println(rel.Tag)
+		}
 		return
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
@@ -70,6 +89,7 @@ func main() {
 	if v := version.Get(); v.Commit != "" {
 		start := time.Now().UTC().Truncate(time.Second)
 		v.Since = &start
+		v.UpdatesOff = updatesOff()
 		ver = &v
 	}
 	w := &boxd.Watcher{Version: ver, Queue: queue, Priority: cfg.Priority, Whois: boxd.TailscaleWhois,
@@ -135,4 +155,21 @@ func wslMemory() int64 {
 func hasGPU() bool {
 	_, err := os.Stat("/dev/dxg")
 	return err == nil
+}
+
+// updatesOff says AGENT_BOX_NO_UPDATE turns agent-box-update.timer off, as update-boxd.sh reads it:
+// from /etc/agent-box/update.env, the timer's environment file. The page says it overrides the
+// host's choice. Read at start: a change shows after boxd restarts.
+func updatesOff() bool {
+	b, err := os.ReadFile("/etc/agent-box/update.env")
+	if err != nil {
+		return false
+	}
+	off := false
+	for line := range strings.Lines(string(b)) {
+		if k, v, ok := strings.Cut(strings.TrimSpace(line), "="); ok && strings.TrimSpace(k) == update.NoUpdateEnv {
+			off = update.EnvOff(strings.Trim(strings.TrimSpace(v), `"'`))
+		}
+	}
+	return off
 }

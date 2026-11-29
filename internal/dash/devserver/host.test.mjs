@@ -130,12 +130,91 @@ test("matching release badges keep keyboard focus on the same component after a 
   assert.equal(await tray.evaluate((el) => el === document.activeElement), true);
 });
 
-test("Settings holds only what can be changed, and is reached from the sidebar's foot", async (t) => {
-  const { page } = await hostPage(t);
+test("Settings holds the host's Updates and this browser's choices, and is reached from the sidebar's foot", async (t) => {
+  const { page, state } = await hostPage(t);
   await page.locator(".sidebar-foot").getByRole("link", { name: "Settings" }).click();
-  await page.getByRole("heading", { name: "Appearance", exact: true }).waitFor();
+  await page.getByRole("heading", { name: "This browser", exact: true }).waitFor();
+  assert.deepEqual(await page.locator(".content .row-title").allTextContents(), [state.machines[0].name, "Theme", "Running job logs"]);
   assert.equal(await page.getByRole("heading", { name: "Builds", exact: true }).count(), 0);
   assert.equal(await page.locator(".sidebar-menu").getByRole("link", { name: "Settings" }).count(), 0);
+});
+
+test("Settings' Updates row says what runs, switches the channel and goes back to stable", async (t) => {
+  const nightly = "v0.3.2-nightly.20261128.1";
+  const { page, state } = await hostPage(t, (state) => {
+    const m = state.machines[0];
+    m.boxd = { ...m.boxd, tag: nightly, channels: true };
+    m.tray = { ...m.tray, commit: m.boxd.commit, tag: nightly, updatesOff: true, channels: true };
+    m.updates = { channel: "nightly" };
+    state.updates = { latest: "v0.3.1", nightly, checkedAt: state.now };
+  });
+  const m = state.machines[0];
+  const sent = [];
+  const reply = (body) => ({ ...m, updates: { channel: body.channel || "nightly", ...(body.channel ? {} : { hold: nightly }) } });
+  for (const path of ["**/api/machine/updates", "**/api/machine/updates/back"]) {
+    await page.route(path, (route) => {
+      const body = route.request().postDataJSON();
+      sent.push([new URL(route.request().url()).pathname, body]);
+      return route.fulfill({ json: reply(body) });
+    });
+  }
+  await page.goto(fixture + "/#settings");
+  const updates = row(page, m.name);
+  await updates.getByText("Runs " + nightly + ". Up to date.").waitFor();
+  await updates.getByText(/AGENT_BOX_NO_UPDATE turns the tray's updates off/).waitFor();
+  assert.equal(await updates.getByRole("button", { name: "On, nightly" }).getAttribute("aria-pressed"), "true");
+
+  await updates.getByRole("button", { name: "Go back to stable" }).click();
+  await updates.getByText("Going back to the latest stable release from " + nightly + " at the hourly check.").waitFor();
+  // Held: nothing more to go back from, and the line no longer calls the nightly up to date.
+  assert.equal(await updates.getByRole("button", { name: "Go back to stable" }).count(), 0);
+  assert.equal(await updates.getByText("Up to date.").count(), 0);
+
+  await updates.getByRole("button", { name: "Off", exact: true }).click();
+  await page.waitForFunction((k) => document.querySelector(`[data-key="${k}"]`)?.getAttribute("aria-pressed") === "true", "updates-" + m.id + "-off");
+  assert.deepEqual(sent, [
+    ["/api/machine/updates/back", {}],
+    ["/api/machine/updates", { channel: "off" }],
+  ]);
+
+  // A failed change says why in the row.
+  await page.unroute("**/api/machine/updates");
+  await page.route("**/api/machine/updates", (route) => route.fulfill({ status: 502, json: { error: "Incus didn't answer", code: "incus" } }));
+  await updates.getByRole("button", { name: "On", exact: true }).click();
+  await updates.getByRole("alert").filter({ hasText: "Incus didn't answer" }).waitFor();
+});
+
+test("Settings has no Updates row for a boxd from before the choice", async (t) => {
+  const { page } = await hostPage(t, (state) => {
+    delete state.machines[0].updates;
+  });
+  await page.goto(fixture + "/#settings");
+  await page.getByRole("heading", { name: "This browser", exact: true }).waitFor();
+  assert.equal(await page.getByRole("heading", { name: "Updates", exact: true }).count(), 0);
+});
+
+test("two arrow keys before a redraw move a choice twice", async (t) => {
+  const { page } = await hostPage(t);
+  await page.goto(fixture + "/#settings");
+  await page.getByRole("radio", { name: "Dark" }).click();
+  await page.getByRole("radio", { name: "Dark", checked: true }).waitFor();
+  await page.evaluate(() => {
+    for (let i = 0; i < 2; i++) document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true, cancelable: true }));
+  });
+  await page.getByRole("radio", { name: "Light", checked: true }).waitFor();
+});
+
+test("Settings' choices take the arrow keys and last through a reload", async (t) => {
+  const { page } = await hostPage(t);
+  await page.goto(fixture + "/#settings");
+  await page.getByRole("radio", { name: "Folded" }).focus();
+  await page.keyboard.press("ArrowRight");
+  await page.getByRole("radio", { name: "Open", checked: true }).waitFor();
+  assert.equal(await page.getByRole("radio", { name: "Open" }).evaluate((el) => el === document.activeElement), true);
+  await page.getByRole("radio", { name: "Light" }).click();
+  await page.reload();
+  await page.getByRole("radio", { name: "Open", checked: true }).waitFor();
+  await page.getByRole("radio", { name: "Light", checked: true }).waitFor();
 });
 
 test("a host in the sidebar's Fleet opens its page", async (t) => {
