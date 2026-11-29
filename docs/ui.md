@@ -33,7 +33,9 @@ One server, one page, three ways in.
     menu, which carries the AppUserModelID `dev.afig.agentbox` that the window's process takes,
     so the window's taskbar button pins as the shortcut and starts `box app` again
     (`internal/desktop/launcher_windows.go`, ported from Murmur's).
-  - The tray on the PC gets an **Open dashboard** item, which opens the same window (not built, 2026-11-25).
+  - The tray on the PC has an **Open dashboard** item, which opens the same window
+    (`boxtray.exe --dashboard --url <url>`, a process of its own), or the browser if the window
+    can't be made.
   - Any browser on the tailnet, a phone included.
 
 ### Why a server on the PC rather than `box ui` serving from the laptop like `mur ui`
@@ -98,6 +100,9 @@ answers, the window goes to it (2026-11-24).
 **Overview**, the first screen, answering "what's happening on my PC right now":
 - each machine (today the PC; later guest hosts, #8): its mode (Full, Shared or My PC), a mode
   request waiting to be applied, what fits now (`box status`'s room), the caps against what is allocated, and whether the tray is alive;
+- the fleet in one line: its CPUs and memory, what boxes use of them, and what is open to agents
+  (#294). A host's page splits each of its CPUs, memory and GPU into Windows and apps, WSL, boxes,
+  promised to boxes, open to agents and kept for the owner;
 - each box: name, repo, size, state, memory and CPU use, and its expiry;
 - running jobs: command, agent, repo and branch, how long they have run, and a live log tail.
 
@@ -358,10 +363,10 @@ The page polls nothing. It opens one `GET /api/events` server-sent-events stream
 |---|---|
 | `GET /api/state` | `{machines, boxes, jobs, updates, now}`. `jobs` holds the running, paused and queued jobs plus the last 50 finished. `updates` is `{latest, checkedAt}`. Before the first successful check, `checkedAt` is omitted. An empty `latest` after a successful check means there is no stable release. |
 | `GET /api/events` | SSE, as above |
-| `GET /api/jobs?repo=&agent=&kind=&machine=&result=&box=&uid=&created=&q=&before=&limit=` | `{jobs, more, last}`: finished jobs from history, newest first. `repo` is the URL or its last element, `agent` the session, `box` with `machine`, `uid` and `created` (its `createdAt`) one box: its jobs as above, and `last`, the one of them that ended last (400 without all four), `q` a substring of the reason, the command or the branch (each field on its own), with both sides lower-cased by Go's `strings.ToLower` (Unicode's simple mapping, code point by code point; the page folds the same way), `limit` 1 to 200 (50). Jobs are ordered by `startedAt` and then key, newest first, and `before` is the last job's key: the page after it. Start times have one-second resolution, so a time alone would skip jobs that started together. `more` says there are more. |
+| `GET /api/jobs?repo=&agent=&kind=&machine=&result=&since=&until=&box=&uid=&created=&q=&before=&limit=` | `{jobs, more, last}`: finished jobs from history, newest first. `repo` is the URL or its last element, `agent` the session, `box` with `machine`, `uid` and `created` (its `createdAt`) one box: its jobs as above, and `last`, the one of them that ended last (400 without all four), `q` a substring of the reason, the command or the branch (each field on its own), with both sides lower-cased by Go's `strings.ToLower` (Unicode's simple mapping, code point by code point; the page folds the same way), `since` and `until` (RFC 3339) the jobs that started in `[since, until)`, which History's charts open, `limit` 1 to 200 (50). Jobs are ordered by `startedAt` and then key, newest first, and `before` is the last job's key: the page after it. Start times have one-second resolution, so a time alone would skip jobs that started together. `more` says there are more. |
 | `GET /api/jobs/{key}` | one `Job`, running or from history, for a job the page has let go |
 | `GET /api/jobs/{key}/log?offset=` | `{offset, data, eof, paused}`, at most 64KiB per call, cut at a UTF-8 character's start. `offset` is where to ask next. `eof` means nothing more for now. For a finished job whose original box is stopped, boxd reads the file in place and returns `stopped: true` and `logBytes`. `stopped=1` requests only stopped files, with an optional byte `limit` and `dataBase64` when the exact bytes aren't valid UTF-8. Once the box is gone, the page shows the kept `tail`. |
-| `GET /api/history?range=day\|week` | `{range, buckets, segments}`, where each bucket is `{start, jobs: {byResult, byKind, byRepo, byAgent}, boxHours: {bySize}, refusals: {byWhy}, medianSeconds: {byRepo}, memUsed, memCap}`, oldest first. A day has 24 hourly buckets, a week 7 daily ones, each a UTC day. `jobs` counts by start; `memUsed` is the mean of the minute samples. The mode timeline is `segments: [{start, end, mode}]`. |
+| `GET /api/history?range=day\|week\|month` | `{range, buckets, segments, previous}`, where each bucket is `{start, jobs: {byResult, byKind, byRepo, byAgent}, boxHours: {bySize}, refusals: {byWhy}, medianSeconds: {byRepo}, memUsed, memSamples, memCap}`, oldest first. A day has 24 hourly buckets, a week 7 daily ones and a month 30, each a UTC day. `previous` is `{byResult, boxHours, refused, queued}` added up over the span just before, cut where now falls in this one (at 18:00, a day's `previous` runs to 18:00 the day before), for the page's change against it. `jobs` counts by start; `memUsed` is the mean of the minute samples and `memSamples` how many there were. Samples are kept 14 days, so a month's older days have `memSamples` 0: no data, not no use. The mode timeline is `segments: [{start, end, mode}]`. |
 | `POST /api/mode` | `{mode}`. 202 with the `Machine`, its `modeRequested` set until the tray applies it. |
 | `POST /api/jobs/{key}/cancel` | 200 with the `Job`, ended with exit 130 |
 | `POST /api/boxes/{name}/delete` | `{createdAt, confirmed?}`. 204. Its running jobs become `lost`. Without `confirmed`, boxd scans a Running or Frozen box fresh and classifies the scan for that request (read-only; a job can start or freeze after the last poll), rechecks identity after the scan, and answers 409 `needs-confirmation` with `{error, code, warning:{active, recent}}` when that box instance has a starting, running or paused job, or one that ended within 2 minutes. When the scan cannot establish the box's state — a probe failure, or a status besides Running, Frozen or Stopped — and no work is known, it answers 502 `incus` and deletes nothing, so the page retries rather than confirming past an unknown; with `confirmed` it deletes as before. Incus deletes by name: a job or a replacement can arrive after the final recheck and before or during the delete call, and that arrival is not covered (#217) |
@@ -378,7 +383,11 @@ The page polls nothing. It opens one `GET /api/events` server-sent-events stream
 - **`Machine`:** `{id, name, reachable, mode, modeRequested: {mode, at, by} | null,
   trayLastSeen, enforcer: tray|headless|"", caps: {cpu,
   memory, instances, disk}, allocated: {cpu, memory, instances, disk}, room: {small, medium, large,
-  gpu}, wslMemory, boxd: Version | null, tray: Version | null}`.
+  gpu}, wslMemory, boxd: Version | null, tray: Version | null, host: HostUsage | null}`.
+  `HostUsage` is `{at, cpus, cpuPct, memTotal, memUsed, gpu: {name, memTotal, memUsed, pct} | absent}`:
+  the whole machine as Windows sees it, which boxd can't from inside WSL. The active enforcer reads
+  it (memory and CPU from Windows, the GPU from `nvidia-smi`) and writes it with its heartbeat to
+  `user.agent-box.host-usage`, every 30s (#294). `null` from a tray older than that.
   `Version` is `{commit, time, modified, tag, since}`, the commit and release a binary was built
   from (`internal/version`). `boxd` is the serving boxd's; `tray` is `user.agent-box.tray-version`,
   which the active enforcer writes when it starts enforcing. `since` is when boxd first saw that build
@@ -431,7 +440,11 @@ The page polls nothing. It opens one `GET /api/events` server-sent-events stream
 - `setup-host.sh` installs `boxd` and `agent-box-boxd.service`, and writes `boxd.json`. It also
   runs `tailscale serve --bg --https=443 http://127.0.0.1:7766`; port 7766 was chosen so nothing
   else on the distro takes it.
-- The tray's **Open dashboard** item opens `https://agent-box.<tailnet>.ts.net` (not built, 2026-11-25).
+- The tray's **Open dashboard** item opens `https://agent-box.<tailnet>.ts.net`. It asks the
+  distro's Tailscale for that name (`tailscale serve status --json`, then `tailscale status
+  --json`), keeps the last answer so a click after Release memory still opens the window (which
+  waits on its "PC unreachable" screen), and takes `dashboard_url` in `boxtray.json` over both
+  (`cmd/boxtray/dashboard.go`). What goes wrong goes to `boxtray.log`.
 - The laptop's `box ui` and `box app` get that address from the `pc` remote's host name.
 
 ## Order of work
@@ -445,7 +458,7 @@ The page polls nothing. It opens one `GET /api/events` server-sent-events stream
    the owner check. History is recorded from here on.
 3. **The page**, against the devserver, then live. This runs in parallel with 2.
 4. **The controls,** with the tray's mode request and the tray's heartbeat.
-5. **`box ui`, `box app`,** the tray's **Open dashboard** (not built, 2026-11-25), and the "PC unreachable" screen.
+5. **`box ui`, `box app`,** the tray's **Open dashboard**, and the "PC unreachable" screen.
 6. **The history page and its charts.**
 
 ## Not now
