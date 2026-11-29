@@ -268,7 +268,9 @@ function totals(buckets, get) {
 // A wait in one unit, for scanning: 45s, 14m, 1.5h.
 function cdur(x) {
   x = Math.round(x || 0);
-  return x < 60 ? x + "s" : x < 3600 ? Math.round(x / 60) + "m" : (x / 3600).toFixed(1).replace(/\.0$/, "") + "h";
+  if (x < 60) return x + "s";
+  const m = Math.round(x / 60);
+  return m < 60 ? m + "m" : (m / 60).toFixed(1).replace(/\.0$/, "") + "h";
 }
 
 // The queued tile's strip: a solid bar to the median wait, a faint one on to p90, each end labelled.
@@ -306,7 +308,7 @@ function waitColumns(buckets, range, height = 150) {
     const { started = 0, medianWaitSeconds: p50 = 0, p90WaitSeconds: p90 = 0 } = q(b);
     if (started) {
       const y50 = top + plotH * (1 - p50 / max), y90 = top + plotH * (1 - p90 / max);
-      kids.push(s("rect", { x, y: y90, width: bw, height: Math.max(2, top + plotH - y90), rx: 3, fill: "var(--s7)", "fill-opacity": 0.3 }));
+      kids.push(s("rect", { x, y: y90, width: bw, height: Math.max(2, top + plotH - y90), rx: 3, fill: "var(--s7)", "fill-opacity": 0.35 }));
       kids.push(s("rect", { x, y: y50, width: bw, height: Math.max(2, top + plotH - y50), rx: 3, fill: "var(--s7)" }));
       kids.push(s("line", { x1: x, x2: x + bw, y1: y90, y2: y90, stroke: "var(--s7)", "stroke-width": 2, "stroke-linecap": "round" }));
     }
