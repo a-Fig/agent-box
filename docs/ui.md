@@ -352,7 +352,7 @@ JSON over HTTPS, on the same origin as the page.
 
 ### Live updates
 
-The page polls nothing. It opens one `GET /api/events` server-sent-events stream.
+From boxd the page polls nothing. It opens one `GET /api/events` server-sent-events stream.
 - The first event is `state`, the full `/api/state`.
 - After that, each event carries one whole object, which replaces the old one: `machine`, `box`,
   `job`, `box-gone`, `job-gone` and `updates`.
@@ -361,6 +361,24 @@ The page polls nothing. It opens one `GET /api/events` server-sent-events stream
 - A running job's `job` events carry its `tail`, so Overview's log tails are live without a call.
 - The one exception is an open log: the page asks `/log` again from its `offset` every 2s while the
   job runs and the answer said `eof`, and every 5s while it says `paused`.
+
+On Cloudflare ([dashboard-cloud.md](dashboard-cloud.md)) there is no stream: the page asks
+`/api/state` every 10s while the tab is visible. A control there is queued for its host, so the
+page asks `GET /api/commands/{id}` every second for up to a minute:
+
+- `post` names the host in `X-Agent-Box-Host`: the machine of the box, job or host page it was
+  pressed on. Each control carries it (`control(key, {host, …})` in `views.js`).
+- The host's reply (`result.status`, `result.body`) goes through the same handling as boxd's, so
+  the toasts and errors are the same. `expired`, or a minute without a result, toasts that the host
+  didn't answer and nothing was done; once the host has taken the control, or an ask went
+  unanswered, the toast says only that the host hasn't said how it went.
+- While it waits the control is disabled and marked `aria-busy`, which breathes.
+- A host not heard from for 3 minutes keeps its controls; their tip says the click expires if it is
+  asleep. The queue's controls and Check for updates aren't on the controller's list: they stay
+  disabled, with a tip that they are on the PC's dashboard.
+- When the first `/api/state` fails, the controller's error envelope (`{error, message}`: Access not
+  set up, a sign-in it refuses) or Access's redirect to its login still says it is the controller,
+  and the page says why in place of "PC unreachable".
 
 ### Endpoints
 
@@ -431,8 +449,10 @@ The page polls nothing. It opens one `GET /api/events` server-sent-events stream
   - a lost job;
   - a week of history;
   - controller: the page on Cloudflare (`source: "controller"`, [dashboard-cloud.md](dashboard-cloud.md)),
-    with a fresh host and a stale one. The devserver then answers only `/api/state` and
-    `/api/jobs/{key}`, as the controller does.
+    with a fresh host and a stale one. The devserver then answers only `/api/state`,
+    `/api/jobs/{key}` and the controls the controller carries, as the controller does: each is
+    answered 202, and `/api/commands/{id}` says `done` with the devserver's own reply a second
+    later for the PC, and `expired` after 3 seconds for the stale host.
 - **The devserver** is `internal/dash/devserver`, like Murmur's `internal/web/devserver`. It serves
   the page with a chosen fixture, replays SSE events on a timer, and fakes the controls. The page is
   built against it, so the page and `boxd` are built at the same time.

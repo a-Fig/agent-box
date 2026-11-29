@@ -6,6 +6,7 @@
 import { h, timeEl } from "./dom.js";
 import { S, post, changed } from "./store.js";
 import { hint } from "./tip.js";
+import { control as button } from "./views.js";
 import { newer } from "./versions.js";
 
 export { updatesRow };
@@ -25,7 +26,7 @@ async function send(m, path, body) {
   errs.delete(m.id);
   changed();
   try {
-    const got = await post(path, body);
+    const got = await post(path, body, m.id);
     if (got?.id) S.machines.set(got.id, got);
   } catch (e) {
     errs.set(m.id, e.message || "That didn't work.");
@@ -103,12 +104,12 @@ function updatesRow(m, row, title) {
   const going = !!hold && ch !== "off" && [m.boxd, m.tray].some((v) => aware(v) && !v.updatesOff && prerelease(v.tag) && !newer(v.tag, hold));
   const control = [
     canGoBack
-      ? h(
-          "button",
+      ? button(
+          "updates-back-" + m.id,
           hint("Install the latest stable release over " + from + ", older or not. No nightly installs again until one is newer than it; stable releases still come.", {
+            host: m.id,
             class: "btn btn-outline btn-xs",
             type: "button",
-            "data-key": "updates-back-" + m.id,
             disabled: sending,
             onclick: () => send(m, "/api/machine/updates/back", {}),
           }),
@@ -120,7 +121,7 @@ function updatesRow(m, row, title) {
       { class: "segmented", role: "group", "aria-label": "Updates on " + m.name },
       // Written on press, one at a time, as the mode switch is.
       CHOICES.map(([id, label, tip]) =>
-        h("button", hint(tip, { "aria-pressed": ch === id ? "true" : "false", "data-key": "updates-" + m.id + "-" + id, disabled: sending, onclick: () => ch !== id && send(m, "/api/machine/updates", { channel: id }) }), label),
+        button("updates-" + m.id + "-" + id, hint(tip, { host: m.id, "aria-pressed": ch === id ? "true" : "false", disabled: sending, onclick: () => ch !== id && send(m, "/api/machine/updates", { channel: id }) }), label),
       ),
     ),
   ];

@@ -5,7 +5,8 @@
 //
 // On Cloudflare the fleet controller serves the page, and its state says source "controller"
 // (docs/dashboard-cloud.md). It has no stream: the page asks /api/state every 10s while the tab is
-// visible, and once when it becomes visible again. A failed ask keeps what the page shows.
+// visible, and once when it becomes visible again. A failed ask keeps what the page shows. Its
+// controls are queued for their host and the page asks after each until the host answers (post).
 
 import { clock } from "./dom.js";
 
@@ -18,6 +19,7 @@ const TRAY_STALE_MS = 90000; // dash.TrayStaleAfter
 const S = {
   conn: "loading", // loading, live, down; on the controller also lagging, when an ask failed
   cloud: false, // served by the fleet controller on Cloudflare (State.source "controller")
+  refused: null, // on Cloudflare, why the controller gave no state yet (an ApiError)
   lastTry: 0,
   nextTry: 0,
   machines: new Map(),
@@ -37,39 +39,94 @@ function changed() {
 }
 
 class ApiError extends Error {
-  constructor(status, code, message, warning) {
+  // cloud: the answer came from the fleet controller, which the page can tell before it has a state.
+  constructor(status, code, message, warning, cloud = false) {
     super(message);
     this.status = status;
     this.code = code;
     this.warning = warning;
+    this.cloud = cloud;
   }
 }
 
-async function api(path, opts = {}) {
+// One request: its status and JSON body. Only a request that got no answer throws.
+async function request(path, opts = {}) {
   let res;
   try {
     res = await fetch(path, { ...opts, signal: opts.signal || AbortSignal.timeout(15000), headers: { Accept: "application/json", ...(opts.headers || {}) } });
   } catch {
     throw new ApiError(0, "unreachable", S.cloud ? "Cloudflare didn't answer." : "The PC didn't answer.");
   }
-  if (res.status === 204) return null;
+  // Cloudflare Access sends a browser whose sign-in ended to its login page. boxd never redirects.
+  if (res.type === "opaqueredirect") throw new ApiError(0, "signed-out", "The Cloudflare sign-in has ended: reload the page to sign in again.", undefined, true);
   let body = null;
-  try {
-    body = await res.json();
-  } catch {}
-  if (!res.ok) {
-    const fallback = res.status >= 502 ? (S.cloud ? "Cloudflare didn't answer." : "The PC didn't answer.") : "Request failed (" + res.status + ").";
+  if (res.status !== 204)
+    try {
+      body = await res.json();
+    } catch {}
+  return { status: res.status, body };
+}
+
+// What the page makes of an answer: its body, or an ApiError that says what went wrong.
+function answer(status, body) {
+  if (status === 204) return null;
+  if (status < 200 || status > 299) {
+    const fallback = status >= 502 ? (S.cloud ? "Cloudflare didn't answer." : "The PC didn't answer.") : "Request failed (" + status + ").";
     // The controller's envelope is { error: code, message }; boxd's is { error: message, code }.
-    if (typeof body?.message === "string") throw new ApiError(res.status, body.error || "http-" + res.status, body.message || fallback);
-    throw new ApiError(res.status, body?.code || "http-" + res.status, body?.error || fallback, body?.warning);
+    if (typeof body?.message === "string") throw new ApiError(status, body.error || "http-" + status, body.message || fallback, undefined, true);
+    throw new ApiError(status, body?.code || "http-" + status, body?.error || fallback, body?.warning);
   }
   return body;
 }
 
+async function api(path, opts = {}) {
+  const { status, body } = await request(path, opts);
+  return answer(status, body);
+}
+
 // Controls are POSTs with a JSON body and the X-Agent-Box header, which another site can't send
-// without a preflight that boxd never grants.
-function post(path, body) {
-  return api(path, { method: "POST", body: JSON.stringify(body || {}), headers: { "Content-Type": "application/json", "X-Agent-Box": "1" } });
+// without a preflight that boxd never grants. host is the machine the control concerns.
+//
+// On Cloudflare the controller queues the control for that host, named in X-Agent-Box-Host, and
+// answers 202 with the command's ID (docs/dashboard-cloud.md, phase B). The page then asks for the
+// command every second for up to a minute, and handles the host's reply as boxd's own.
+async function post(path, body, host) {
+  const headers = { "Content-Type": "application/json", "X-Agent-Box": "1" };
+  // The controller files hosts by boxd's controller ID, which can differ from the machine ID.
+  if (S.cloud && host) headers["X-Agent-Box-Host"] = S.machines.get(host)?.controllerId || host;
+  const r = await request(path, { method: "POST", body: JSON.stringify(body || {}), headers });
+  if (S.cloud && r.status === 202 && r.body?.status === "queued" && typeof r.body.id === "string") {
+    const got = await command(r.body.id);
+    return answer(got.status, got.body);
+  }
+  return answer(r.status, r.body);
+}
+
+const COMMAND_WAIT_MS = 60000; // a control expires a minute after it is queued, uncollected
+const COMMAND_POLL_MS = 1000;
+const NO_ANSWER = "The host didn't answer, so nothing was done. It may be asleep or off.";
+const UNSURE = "The host hasn't said how that went. Look again in a minute.";
+
+// The host's reply to a queued control: { status, body }, as boxd answered it.
+async function command(id) {
+  const until = Date.now() + COMMAND_WAIT_MS;
+  // Once the host has taken the control, or an ask went unanswered, the page can't say nothing was done.
+  let unsure = false;
+  while (Date.now() < until) {
+    await new Promise((ok) => setTimeout(ok, COMMAND_POLL_MS));
+    let c;
+    try {
+      c = await api("/api/commands/" + encodeURIComponent(id));
+    } catch (e) {
+      if (e.status !== 0 && e.status < 500) throw e;
+      unsure = true;
+      continue;
+    }
+    if (c?.status === "done") return { status: c.result?.status || 0, body: c.result?.body ?? null };
+    if (c?.status === "expired") throw new ApiError(0, "expired", NO_ANSWER);
+    if (c?.status !== "queued") unsure = true;
+  }
+  throw new ApiError(0, "expired", unsure ? UNSURE : NO_ANSWER);
 }
 
 function applyUpdates(info) {
@@ -98,12 +155,20 @@ async function start() {
   clearTimeout(retryTimer);
   S.lastTry = Date.now();
   try {
-    applyState(await api("/api/state"));
+    applyState(await api("/api/state", { redirect: "manual" }));
+    S.refused = null;
     changed();
     if (S.cloud) poll();
     else openStream();
-  } catch {
+  } catch (e) {
+    // A first ask the controller refused (Access not set up, a sign-in it doesn't accept) still
+    // says it is the controller: its error envelope, or Access's redirect.
+    if (e.cloud) S.cloud = true;
     if (!S.cloud) return down();
+    if (!S.machines.size) {
+      S.refused = e;
+      return down();
+    }
     S.conn = "lagging";
     changed();
     poll();

@@ -94,6 +94,10 @@ type Machine struct {
 	// it last heard from the host, and still shows its mode, boxes and jobs as last reported.
 	SeenAt *time.Time `json:"seenAt,omitempty"`
 	Stale  bool       `json:"stale,omitempty"`
+	// ControllerID is the host id the controller files this machine under (boxd's controller.id,
+	// by default a cleaned-up machine ID). Controls on Cloudflare name it in X-Agent-Box-Host,
+	// since the two IDs can differ. Set only by the controller.
+	ControllerID string `json:"controllerId,omitempty"`
 	// Updates is the host's update choice for its boxd and tray, set from the page (#329). Null
 	// from a boxd from before it.
 	Updates *UpdateSetting `json:"updates"`

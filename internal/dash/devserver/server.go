@@ -31,8 +31,9 @@ type server struct {
 	player  *fixture.Player
 	plan    map[string]time.Time // when each running job will end
 	tick    int
-	applyAt time.Time // when the tray picks up a mode request
-	name    string    // the fixture's own name for the machine, which a rename to "" goes back to
+	applyAt time.Time     // when the tray picks up a mode request
+	cmds    *commandQueue // the controller's queue of the page's controls, in the controller scenario
+	name    string        // the fixture's own name for the machine, which a rename to "" goes back to
 }
 
 // newest orders finished jobs as /api/jobs pages them: by startedAt, then key, newest first.

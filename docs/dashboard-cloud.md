@@ -75,7 +75,8 @@ The page, when `source` is `"controller"`:
   PC's dashboard, and link to it when the state names it.
   `GET /api/jobs/{key}` answers from the cached jobs; other `GET /api/*` paths answer
   `404 {"error":"not_on_controller"}`;
-- in phase A, shows its controls disabled with the tip "Controls arrive with the next release".
+- in phase A, showed its controls disabled with the tip "Controls arrive with the next release".
+  Phase B sends them (below); the page side is in [ui.md](ui.md#live-updates).
 
 `/api/state` is also how the controller counts viewers: an `/api/*` request by an owner marks
 "seen a viewer at T", which phase B's poll interval reads.
@@ -86,7 +87,7 @@ The page, when `source` is `"controller"`:
 
 The page sends its controls as it does to boxd: the same `POST` paths and bodies, with
 `X-Agent-Box: 1` and a JSON body of at most 16 KiB. On Cloudflare it also sends
-`X-Agent-Box-Host: <host id>`, the host the control concerns: the machine of the box, job or
+`X-Agent-Box-Host: <host id>`, the controller's id for the host the control concerns (each machine in `/api/state` carries it as `controllerId`, since boxd's `controller.id` can differ from its machine ID): the machine of the box, job or
 host page it was pressed on.
 
 The Worker accepts only these paths (the same list boxd checks):

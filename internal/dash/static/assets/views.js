@@ -3,7 +3,7 @@
 // redraws only around them, so typing and scrolling survive the stream's events.
 
 import { h, icon, clock, dur, bytes, pct, shortRepo, plural, stamp, hhmm, timeEl } from "./dom.js";
-import { S, api, post, changed, toast, jobsOf, boxOf, trayAlive } from "./store.js";
+import { S, api, post, changed, toast, jobsOf, boxOf, machineOf, trayAlive } from "./store.js";
 import { fleetLine } from "./use.js";
 import { hint, hideTip } from "./tip.js";
 
@@ -148,11 +148,13 @@ function jobLink(j) {
   return "#jobs/" + encodeURIComponent(j.key);
 }
 
-// Controls. Each goes through act, which keeps the button busy and says what failed.
+// Controls. Each goes through act, which keeps the button busy and says what failed. key is what
+// it acts on, or that and the control pressed, such as one mode of a host's switch.
 
 async function act(key, fn, done) {
-  if (busy.has(key)) return;
-  busy.add(key);
+  const keys = [].concat(key);
+  if (busy.has(keys[0])) return;
+  for (const k of keys) busy.add(k);
   changed();
   try {
     const out = await fn();
@@ -160,22 +162,37 @@ async function act(key, fn, done) {
   } catch (e) {
     toast(e.message || "That didn't work.", true);
   } finally {
-    busy.delete(key);
+    for (const k of keys) busy.delete(k);
     changed();
   }
 }
 
-// A control: its data-key lets the page put the focus back on it after a redraw. On Cloudflare the
-// controller can't carry controls to a host yet (docs/dashboard-cloud.md, phase B), so each is
-// drawn as it is, disabled, and says so. It stays focusable and hoverable (aria-disabled, not
-// disabled), so its tip can say why.
-const LATER = "Controls arrive with the next release.";
+// A control: its data-key lets the page put the focus back on it after a redraw, and host is the
+// machine it acts on, which post names to the controller. A control in flight is disabled.
+//
+// On Cloudflare (docs/dashboard-cloud.md, phase B) a control waits for its host up to a minute, so
+// the one in flight says it is working (aria-busy). One the controller doesn't carry (it has no
+// host: the queue, the update check) is drawn as it is, disabled, and says so; it stays focusable
+// and hoverable (aria-disabled, not disabled), so its tip can say why. A host not heard from for 3
+// minutes keeps its controls, and their tip says the click may expire.
+const PC_ONLY = "This control is on the PC's own dashboard: the controller doesn't carry it.";
+const ASLEEP = "The controller hasn't heard from this host for a few minutes. If it is asleep, the click expires after a minute and nothing is done.";
 function control(key, props, ...kids) {
-  if (S.cloud) {
-    const { onclick, disabled, ...rest } = props;
-    return h("button", hint(LATER, { ...rest, type: "button", "data-key": key, "aria-disabled": "true" }), ...kids);
+  const { host, ...rest } = props;
+  if (S.cloud && !host) {
+    const { onclick, disabled, title, ...r } = rest;
+    return h("button", hint(PC_ONLY, { ...r, type: "button", "data-key": key, "aria-disabled": "true" }), ...kids);
   }
-  return h("button", { ...props, "data-key": key, disabled: props.disabled || busy.has(key) }, ...kids);
+  const working = busy.has(key);
+  let p = { ...rest, "data-key": key, disabled: rest.disabled || working };
+  if (S.cloud) {
+    p["aria-busy"] = working ? "true" : null;
+    if (machineOf(host)?.stale) {
+      const { title, ...r } = p;
+      p = hint(r["data-tip"] ? r["data-tip"] + "\n" + ASLEEP : ASLEEP, r);
+    }
+  }
+  return h("button", p, ...kids);
 }
 
 // The open confirm, if any. valid says whether what it acts on is still the thing it was opened
@@ -226,8 +243,8 @@ function sameBox(b) {
 
 function setMode(m, mode) {
   act(
-    "mode-" + m.id,
-    () => post("/api/mode", { mode }),
+    ["mode-" + m.id, "mode-" + m.id + "-" + mode],
+    () => post("/api/mode", { mode }, m.id),
     (machine) => {
       if (machine?.id) S.machines.set(machine.id, machine);
     },
@@ -241,7 +258,7 @@ function cancelJob(j) {
     title: "Cancel this job?",
     body: "Its command on " + j.box + " is killed and the job ends with exit 130. The agent that started it sees it cancelled.",
     action: "Cancel job",
-    run: () => act("cancel-" + j.key, () => post("/api/jobs/" + encodeURIComponent(j.key) + "/cancel"), (job) => job?.key && S.jobs.set(job.key, job)),
+    run: () => act("cancel-" + j.key, () => post("/api/jobs/" + encodeURIComponent(j.key) + "/cancel", {}, j.machine), (job) => job?.key && S.jobs.set(job.key, job)),
   });
 }
 
@@ -270,7 +287,7 @@ function confirmDelete(b, risk) {
     title: "Delete " + b.name + "?",
     body: deleteBodyText(b.name, risk),
     action: "Delete box",
-    run: () => act("del-" + b.name, () => post("/api/boxes/" + encodeURIComponent(b.name) + "/delete", { createdAt: b.createdAt, confirmed: true }), () => S.boxes.delete(b.machine + "/" + b.name)),
+    run: () => act("del-" + b.name, () => post("/api/boxes/" + encodeURIComponent(b.name) + "/delete", { createdAt: b.createdAt, confirmed: true }, b.machine), () => S.boxes.delete(b.machine + "/" + b.name)),
   });
 }
 
@@ -288,7 +305,7 @@ async function deleteBox(b) {
   busy.add(key);
   changed();
   try {
-    await post("/api/boxes/" + encodeURIComponent(b.name) + "/delete", { createdAt: b.createdAt, confirmed: false });
+    await post("/api/boxes/" + encodeURIComponent(b.name) + "/delete", { createdAt: b.createdAt, confirmed: false }, b.machine);
     S.boxes.delete(b.machine + "/" + b.name);
   } catch (e) {
     if (e.code === "needs-confirmation" && (e.warning?.active?.length || e.warning?.recent?.length)) confirmDelete(b, { active: e.warning.active || [], recent: e.warning.recent || [] });
@@ -300,7 +317,7 @@ async function deleteBox(b) {
 }
 
 function extendBox(b, hours) {
-  act("ext-" + b.name, () => post("/api/boxes/" + encodeURIComponent(b.name) + "/extend", { hours, createdAt: b.createdAt }), (box) => box?.name && S.boxes.set(box.machine + "/" + box.name, box));
+  act(["ext-" + b.name, "ext-" + b.name + "-" + hours], () => post("/api/boxes/" + encodeURIComponent(b.name) + "/extend", { hours, createdAt: b.createdAt }, b.machine), (box) => box?.name && S.boxes.set(box.machine + "/" + box.name, box));
 }
 
 // The queue (docs/queue.md): runs that couldn't start yet wait in boxd's line and start when their
@@ -413,7 +430,7 @@ function machineCard(m, linked = false) {
     MODES.map(([id, label]) => {
       const pending = req?.mode === id;
       const tip = MODE_HINTS[id] + (pending ? " Asked from " + req.by + "; it applies once the " + enforcerName(m) + " picks it up." : "");
-      return control("mode-" + m.id + "-" + id, hint(tip, { "aria-pressed": !req && m.mode === id ? "true" : "false", class: pending ? "pending" : null, disabled: busy.has("mode-" + m.id), onclick: () => setMode(m, id) }), label, pending ? h("span", { class: "muted" }, "· pending") : null);
+      return control("mode-" + m.id + "-" + id, hint(tip, { host: m.id, "aria-pressed": !req && m.mode === id ? "true" : "false", class: pending ? "pending" : null, disabled: busy.has("mode-" + m.id), onclick: () => setMode(m, id) }), label, pending ? h("span", { class: "muted" }, "· pending") : null);
     }),
   );
   const state = h("span", { class: "badge " + modeBadge(m.mode) }, modeLabel(m.mode));
@@ -458,10 +475,27 @@ function machineCard(m, linked = false) {
       h(
         "span",
         { class: "section-aside room-aside" },
-        h("span", hint(alive ? "The " + enforcerName(m) + " on the PC applies the mode and checks in every 30 seconds." : "Nothing has checked in for 90 seconds, so the mode isn't being applied and mode requests wait.", { class: "conn" }, "enforcer-" + m.name), h("span", { class: "dot " + (alive ? "dot-on" : "dot-bad") }), alive ? untitled(timeEl("ago", m.trayLastSeen, enforcerName(m) + " seen ")) : m.trayLastSeen ? untitled(timeEl("ago", m.trayLastSeen, "nothing enforcing, " + enforcerName(m) + " last seen ")) : "nothing enforcing"),
+        enforcerLine(m, alive),
         h("span", hint("Memory the Linux that runs the boxes (WSL) holds on the PC now, boxes included.", {}, true), "WSL holds " + bytes(m.wslMemory)),
       ),
     ),
+  );
+}
+
+// Who applied the mode when boxd last said, beside the room. On Cloudflare a host not heard from
+// for 3 minutes says so: the tray's heartbeat is as it was at that report, so a green dot and "seen
+// 4m ago" would claim it is checking in now.
+function enforcerLine(m, alive) {
+  const who = enforcerName(m);
+  if (m.stale && m.seenAt) {
+    const tip = "The controller last heard from this host " + stamp(m.seenAt) + ". " + (alive ? "The " + who + " was applying the mode then" : "Nothing was applying the mode then") + "; what applies it now isn't known.";
+    return h("span", hint(tip, { class: "conn" }, "enforcer-" + m.name), h("span", { class: "dot dot-off" }), untitled(timeEl("ago", m.seenAt, (alive ? who + " running" : "nothing enforcing") + " at its last report, ")));
+  }
+  return h(
+    "span",
+    hint(alive ? "The " + who + " on the PC applies the mode and checks in every 30 seconds." : "Nothing has checked in for 90 seconds, so the mode isn't being applied and mode requests wait.", { class: "conn" }, "enforcer-" + m.name),
+    h("span", { class: "dot " + (alive ? "dot-on" : "dot-bad") }),
+    alive ? untitled(timeEl("ago", m.trayLastSeen, who + " seen ")) : m.trayLastSeen ? untitled(timeEl("ago", m.trayLastSeen, "nothing enforcing, " + who + " last seen ")) : "nothing enforcing",
   );
 }
 
@@ -585,10 +619,10 @@ function boxRow(b, full) {
             const tip = b.expiresAt
               ? "Pushes this box's expiry back " + plural(hours, "hour") + " and holds it until then: a job ending, or another run that needs the room, won't delete it sooner."
               : "This box has no expiry: this gives it one, " + plural(hours, "hour") + " from now, when it is deleted.";
-            return control("ext-" + b.name + "-" + hours, hint(tip, { class: "btn btn-xs btn-outline", disabled: busy.has("ext-" + b.name), onclick: () => extendBox(b, hours) }), "+" + hours + "h");
+            return control("ext-" + b.name + "-" + hours, hint(tip, { host: b.machine, class: "btn btn-xs btn-outline", disabled: busy.has("ext-" + b.name), onclick: () => extendBox(b, hours) }), "+" + hours + "h");
           }),
         ),
-        control("del-" + b.name, hint("Deletes the box now, after you confirm. A job running on it is lost (it stays listed in Jobs), and anything on the box that wasn't pushed is gone.", { class: "btn btn-xs btn-danger-ghost", onclick: () => deleteBox(b) }), "Delete"),
+        control("del-" + b.name, hint("Deletes the box now, after you confirm. A job running on it is lost (it stays listed in Jobs), and anything on the box that wasn't pushed is gone.", { host: b.machine, class: "btn btn-xs btn-danger-ghost", onclick: () => deleteBox(b) }), "Delete"),
       )
     : h("div", { class: "row-control" }, boxBadge(b));
   const row = h(
@@ -1172,7 +1206,7 @@ const jobDetail = {
     const live = j.state === "running" || j.state === "paused";
     // A paused job's box is frozen, so boxd refuses the kill (409): the button shows only while
     // it runs, and the paused badge says why it's gone.
-    const cancel = j.state === "running" ? control("cancel-" + j.key, hint("Kills the command, after you confirm. The job ends with exit 130, and its agent hears it was cancelled.", { class: "btn btn-sm btn-danger-ghost", onclick: () => cancelJob(j) }), "Cancel job") : null;
+    const cancel = j.state === "running" ? control("cancel-" + j.key, hint("Kills the command, after you confirm. The job ends with exit 130, and its agent hears it was cancelled.", { host: j.machine, class: "btn btn-sm btn-danger-ghost", onclick: () => cancelJob(j) }), "Cancel job") : null;
     const kv = (k, v, tip) => h("dl", { class: "kv" }, h("dt", tip ? hint(tip, {}, "kv-" + k) : null, k), h("dd", null, v || "—"));
     this.head.replaceChildren(h("div", { class: "group" }, h("div", { class: "row row-grid" }, h("div", null, reasonEl(j, "headline"), h("code", { class: "cmd" }, j.command), jobMeta(j)), h("div", { class: "row-control" }, jobBadge(j, "job-state"), cancel))));
     this.details.replaceChildren(

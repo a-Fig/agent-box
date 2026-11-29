@@ -1,0 +1,170 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"sync"
+	"time"
+
+	"github.com/a-Fig/agent-box/internal/dash"
+)
+
+// The fleet controller's queue of the page's controls, as phase B has it
+// (docs/dashboard-cloud.md): a control is queued for the host X-Agent-Box-Host
+// names and answered 202, and GET /api/commands/{id} says how it stands. A host
+// still reporting collects it after commandDelay and runs it through the
+// devserver's own handler, as boxd runs it through its own. A stale host never
+// collects it, so it expires: after a minute on the controller, after
+// commandExpiry here, so trying it doesn't take a minute.
+const (
+	commandDelay  = time.Second
+	commandExpiry = 3 * time.Second
+)
+
+// commandPaths are the controls the controller carries that the devserver has.
+var commandPaths = map[string]func(*server, *http.Request, []byte) (int, any, error){
+	"POST /api/mode":                 (*server).handleMode,
+	"POST /api/machine/name":         (*server).handleName,
+	"POST /api/machine/updates":      (*server).handleUpdates,
+	"POST /api/machine/updates/back": (*server).handleBack,
+	"POST /api/jobs/{key}/cancel":    (*server).handleCancel,
+	"POST /api/boxes/{name}/delete":  (*server).handleDelete,
+	"POST /api/boxes/{name}/extend":  (*server).handleExtend,
+}
+
+// pageCommand is GET /api/commands/{id}'s answer (page-command.json).
+type pageCommand struct {
+	ID        string         `json:"id"`
+	Host      string         `json:"host"`
+	Status    string         `json:"status"` // queued, done or expired
+	CreatedAt time.Time      `json:"createdAt"`
+	Result    *commandResult `json:"result,omitempty"`
+
+	path string
+	body []byte
+}
+
+type commandResult struct {
+	Status int             `json:"status"`
+	Body   json.RawMessage `json:"body,omitempty"`
+}
+
+type commandQueue struct {
+	mu   sync.Mutex
+	next int
+	byID map[string]*pageCommand
+	host http.Handler // the controls as the host's boxd answers them
+}
+
+// commandRoutes serves the queue on mux.
+func (s *server) commandRoutes(api func(string, http.HandlerFunc)) {
+	inner := http.NewServeMux()
+	for pattern, fn := range commandPaths {
+		inner.Handle(pattern, s.control(func(r *http.Request, b []byte) (int, any, error) { return fn(s, r, b) }))
+		api(pattern, s.queueCommand)
+	}
+	s.cmds = &commandQueue{byID: map[string]*pageCommand{}, host: inner}
+	api("GET /api/commands/{id}", s.handleCommand)
+}
+
+func (s *server) queueCommand(w http.ResponseWriter, r *http.Request) {
+	if r.Header.Get(dash.ControlHeader) != "1" {
+		writeJSON(w, http.StatusForbidden, controllerError{"forbidden", "A control needs the " + dash.ControlHeader + " header."})
+		return
+	}
+	host := r.Header.Get("X-Agent-Box-Host")
+	s.mu.Lock()
+	known := false
+	for _, m := range s.sc.State.Machines {
+		known = known || m.ID == host
+	}
+	now := s.now().UTC()
+	s.mu.Unlock()
+	if !known {
+		writeJSON(w, http.StatusBadRequest, controllerError{"bad_request", "X-Agent-Box-Host must name a host."})
+		return
+	}
+	var body bytes.Buffer
+	if _, err := body.ReadFrom(http.MaxBytesReader(w, r.Body, 16<<10)); err != nil {
+		writeJSON(w, http.StatusRequestEntityTooLarge, controllerError{"too_large", "A control's body is at most 16 KiB."})
+		return
+	}
+	q := s.cmds
+	q.mu.Lock()
+	q.next++
+	c := &pageCommand{ID: fmt.Sprintf("c-%012x", q.next), Host: host, Status: "queued", CreatedAt: now, path: r.URL.EscapedPath(), body: body.Bytes()}
+	q.byID[c.ID] = c
+	q.mu.Unlock()
+	// A host collects it whether or not the page asks after it.
+	if !s.hostStale(host) {
+		time.AfterFunc(commandDelay, func() {
+			q.mu.Lock()
+			defer q.mu.Unlock()
+			q.collect(c)
+		})
+	}
+	writeJSON(w, http.StatusAccepted, map[string]string{"id": c.ID, "status": c.Status})
+}
+
+func (s *server) handleCommand(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	now := s.now().UTC()
+	s.mu.Unlock()
+	q := s.cmds
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	c, ok := q.byID[r.PathValue("id")]
+	if !ok {
+		writeJSON(w, http.StatusNotFound, controllerError{"not_found", "No such command."})
+		return
+	}
+	if c.Status == "queued" {
+		age := now.Sub(c.CreatedAt)
+		stale := s.hostStale(c.Host)
+		switch {
+		case stale && age >= commandExpiry:
+			c.Status = "expired"
+		case !stale && age >= commandDelay:
+			q.collect(c)
+		}
+	}
+	writeJSON(w, http.StatusOK, c)
+}
+
+// hostStale says whether the controller has stopped hearing from host.
+func (s *server) hostStale(host string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, m := range s.sc.State.Machines {
+		if m.ID == host {
+			return m.Stale
+		}
+	}
+	return true
+}
+
+// collect runs c once, as its host does when it collects it. q.mu is held.
+func (q *commandQueue) collect(c *pageCommand) {
+	if c.Status != "queued" {
+		return
+	}
+	c.Result = q.run(c)
+	c.Status = "done"
+}
+
+// run sends c to the host's handler, as boxd runs a collected control.
+func (q *commandQueue) run(c *pageCommand) *commandResult {
+	req := httptest.NewRequest(http.MethodPost, c.path, bytes.NewReader(c.body))
+	req.Header.Set(dash.ControlHeader, "1")
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	q.host.ServeHTTP(rec, req)
+	out := &commandResult{Status: rec.Code}
+	if b := bytes.TrimSpace(rec.Body.Bytes()); len(b) > 0 {
+		out.Body = b
+	}
+	return out
+}
