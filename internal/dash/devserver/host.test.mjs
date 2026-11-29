@@ -203,6 +203,61 @@ test("Settings switches a host's mode, and says when nothing will apply it", asy
   assert.deepEqual(sent, { mode: "full" });
 });
 
+test("a redraw keeps the Settings name field's undo and a composition going", async (t) => {
+  const { page, state } = await hostPage(t);
+  const m = state.machines[0];
+  await page.goto(fixture + "/#settings");
+  const field = page.locator(`[data-key="set-name-${m.id}"]`);
+  await field.focus();
+  await page.keyboard.press("End");
+  await page.keyboard.type(" two");
+  await event(page, "machine", m);
+  await page.keyboard.press("ControlOrMeta+z");
+  assert.equal(await field.inputValue(), m.name);
+
+  await field.fill("A");
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send("Input.imeSetComposition", { text: "ni", selectionStart: 2, selectionEnd: 2 });
+  await event(page, "machine", m);
+  await cdp.send("Input.imeSetComposition", { text: "nih", selectionStart: 3, selectionEnd: 3 });
+  await cdp.send("Input.insertText", { text: "\u4f60" });
+  assert.equal(await field.inputValue(), "A\u4f60");
+});
+
+test("a rename whose reply is lost clears its error once the name arrives", async (t) => {
+  const { page, state } = await hostPage(t);
+  const m = state.machines[0];
+  await page.route("**/api/machine/name", (route) => route.abort());
+  await page.goto(fixture + "/#settings");
+  const field = page.locator(`[data-key="set-name-${m.id}"]`);
+  await field.fill("Tower");
+  await field.press("Enter");
+  await row(page, "Name").getByRole("alert").waitFor();
+  await event(page, "machine", { ...m, name: "Tower" });
+  await row(page, "Name").getByRole("alert").waitFor({ state: "detached" });
+});
+
+test("Settings says the mode in force while another is pending, and when a host doesn't answer", async (t) => {
+  const { page, state } = await hostPage(t);
+  const m = state.machines[0];
+  await page.goto(fixture + "/#settings");
+  await page.getByRole("heading", { name: "This browser", exact: true }).waitFor();
+  await event(page, "machine", { ...m, mode: "full", reachable: false, modeRequested: { mode: "shared", at: state.now, by: "phone" } });
+  await row(page, "Mode").getByText("now Full", { exact: true }).waitFor();
+  await page.locator(".section-head").getByText("Not answering", { exact: true }).waitFor();
+});
+
+test("two arrow keys before a redraw move a choice twice", async (t) => {
+  const { page } = await hostPage(t);
+  await page.goto(fixture + "/#settings");
+  await page.getByRole("radio", { name: "Dark" }).click();
+  await page.getByRole("radio", { name: "Dark", checked: true }).waitFor();
+  await page.evaluate(() => {
+    for (let i = 0; i < 2; i++) document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true, cancelable: true }));
+  });
+  await page.getByRole("radio", { name: "Light", checked: true }).waitFor();
+});
+
 test("Settings' browser choices take the arrow keys and last through a reload", async (t) => {
   const { page } = await hostPage(t);
   await page.goto(fixture + "/#settings");
@@ -217,7 +272,9 @@ test("Settings' browser choices take the arrow keys and last through a reload", 
 });
 
 test("Settings fits a phone's width", async (t) => {
-  const { page } = await hostPage(t);
+  const { page } = await hostPage(t, (state) => {
+    state.machines[0].name = "W".repeat(40);
+  });
   await page.setViewportSize({ width: 360, height: 740 });
   await page.goto(fixture + "/#settings");
   await page.getByRole("heading", { name: "This browser", exact: true }).waitFor();

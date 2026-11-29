@@ -6,7 +6,7 @@
 import { h, icon } from "./dom.js";
 import { S, post, changed, toast, trayAlive } from "./store.js";
 import { hint } from "./tip.js";
-import { section, modeSwitch, modeNote, tailsOpen, setTails } from "./views.js";
+import { section, modeLabel, modeSwitch, modeNote, tailsOpen, setTails } from "./views.js";
 
 export { settings, themeSwitch, row, group };
 
@@ -15,7 +15,7 @@ function choice(label, key, options, current, set) {
   return h(
     "div",
     { class: "segmented", role: "radiogroup", "aria-label": label },
-    options.map(([id, text, tip]) =>
+    options.map(([id, text, tip], i) =>
       h(
         "button",
         hint(tip, {
@@ -29,7 +29,6 @@ function choice(label, key, options, current, set) {
             const step = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[e.key];
             if (!step) return;
             e.preventDefault();
-            const i = options.findIndex(([v]) => v === current);
             const next = options[(i + step + options.length) % options.length][0];
             set(next);
             document.querySelector(`[data-key="${key}-${next}"]`)?.focus();
@@ -80,40 +79,64 @@ function row(title, description, control, feedback) {
 
 const group = (rows) => h("div", { class: "group" }, rows);
 
-// Each host's name field, by host ID: { input, draft, saving, err }. draft is what was typed and not
-// saved, or null, when the field follows the host's name. A redraw moves the same input into the
-// new page, so what is typed, the caret and the focus survive the stream's events. The host's
-// page has a rename of its own (host.js), through the same request.
+// Each host's group, by host ID: its elements, and draft (what was typed and not saved, or null when
+// the field follows the host's name), saving and err. A redraw changes what is around the name
+// field and never takes the field off the page: moving it, even the same element, would break off
+// an IME's composition and drop the undo history. The host's page has a rename of its own (host.js),
+// through the same request.
 const MAX_NAME = 40; // dash.MaxMachineName
-const names = new Map();
+const hosts = new Map();
 
-function nameField(m) {
-  let n = names.get(m.id);
-  if (!n) {
-    n = { draft: null, saving: false, err: "" };
-    n.input = h("input", {
-      type: "text",
-      maxlength: MAX_NAME,
-      placeholder: "Name from the host's setup",
-      "data-key": "set-name-" + m.id,
-      spellcheck: "false",
-      autocomplete: "off",
-      oninput: () => (n.draft = n.input.value),
-      onkeydown: (e) => {
-        if (e.key !== "Escape" || n.saving) return;
-        n.draft = null;
-        n.err = "";
-        changed();
-      },
-    });
-    names.set(m.id, n);
-  }
+function makeHost(id) {
+  const n = { draft: null, saving: false, err: "" };
+  n.input = h("input", {
+    type: "text",
+    maxlength: MAX_NAME,
+    placeholder: "Name from the host's setup",
+    "data-key": "set-name-" + id,
+    spellcheck: "false",
+    autocomplete: "off",
+    oninput: () => (n.draft = n.input.value),
+    onkeydown: (e) => {
+      if (e.key !== "Escape" || e.isComposing || n.saving) return;
+      n.draft = null;
+      n.err = "";
+      changed();
+    },
+  });
+  n.save = h("button", { class: "btn btn-sm btn-outline", type: "submit", "data-key": "set-name-save-" + id }, "Save");
+  n.feedback = h("div");
+  n.head = h("div");
+  n.mode = h("div");
+  const form = h("form", { class: "settings-name", onsubmit: (e) => (e.preventDefault(), saveName(id, n)) }, h("label", { class: "field" }, n.input), n.save);
+  const name = row("Name", "Only a label: agents keep using the host's ID, " + id + ". Leave it empty for the name from the host's setup.", form, n.feedback);
+  n.el = h("section", { class: "section" }, n.head, group([name, n.mode]));
+  return n;
+}
+
+function swap(n, key, el) {
+  n[key].replaceWith(el);
+  n[key] = el;
+}
+
+function updateHost(m, n) {
+  // The name asked for arrived, though its reply may have been lost.
+  if (n.err && n.draft?.trim() === m.name) n.err = "";
   if (n.draft === m.name) n.draft = null;
   if (n.draft == null && n.input.value !== m.name) n.input.value = m.name;
   // Read-only while saving, not disabled, which would take the focus away.
   n.input.readOnly = n.saving;
   n.input.setAttribute("aria-label", "Name of " + m.name);
-  return n;
+  n.save.textContent = n.saving ? "Saving…" : "Save";
+  n.save.setAttribute("aria-disabled", String(n.saving));
+  if (n.feedback.textContent !== n.err) n.feedback.replaceChildren(...(n.err ? [h("p", { class: "row-error settings-error", role: "alert" }, n.err)] : []));
+  const link = h("a", { class: "settings-link", href: "#fleet/" + encodeURIComponent(m.id), "data-key": "set-host-" + m.id }, "Builds and limits", icon("chevron"));
+  const off = m.reachable ? null : h("span", { class: "badge badge-warn" }, "Not answering");
+  swap(n, "head", section(m.name, h("span", { class: "settings-aside" }, off, link)).firstChild);
+  // The note says what the mode does now or, while a change is pending, which mode was asked for;
+  // the switch then marks only that one, so the badge says the mode in force.
+  const now = m.modeRequested ? h("span", { class: "badge" }, "now " + modeLabel(m.mode)) : null;
+  swap(n, "mode", row(["Mode", now], trayAlive(m) || m.modeRequested ? null : "Nothing is enforcing modes on this host, so a change waits.", modeSwitch(m), modeNote(m)));
 }
 
 async function saveName(id, n) {
@@ -128,9 +151,10 @@ async function saveName(id, n) {
     try {
       S.machines.set(id, await post("/api/machine/name", { name }));
     } catch (e) {
-      n.err = e.message || "Couldn't rename the host.";
+      // A reply can be lost after the host took the name, which the stream then brings.
+      if (S.machines.get(id)?.name !== name) n.err = e.message || "Couldn't rename the host.";
       // Settings was left while it saved, so the row can't say it.
-      if (names.get(id) !== n) toast(n.err, true);
+      if (n.err && hosts.get(id) !== n) toast(n.err, true);
     }
     n.saving = false;
   }
@@ -138,48 +162,39 @@ async function saveName(id, n) {
   changed();
 }
 
-function hostSection(m) {
-  const n = nameField(m);
-  const form = h(
-    "form",
-    { class: "settings-name", onsubmit: (e) => (e.preventDefault(), saveName(m.id, n)) },
-    h("label", { class: "field" }, n.input),
-    h("button", { class: "btn btn-sm btn-outline", type: "submit", "data-key": "set-name-save-" + m.id, "aria-disabled": n.saving ? "true" : null }, n.saving ? "Saving…" : "Save"),
-  );
+function browserSection() {
   return section(
-    m.name,
-    h("a", { class: "settings-link", href: "#fleet/" + encodeURIComponent(m.id), "data-key": "set-host-" + m.id }, "Builds and limits", icon("chevron")),
+    "This browser",
+    null,
     group([
-      row("Name", "Only a label: agents keep using the host's ID, " + m.id + ". Leave it empty for the name from the host's setup.", form, n.err ? h("p", { class: "row-error settings-error", role: "alert" }, n.err) : null),
-      // The note says what the mode does now, or that a change is pending.
-      row("Mode", trayAlive(m) || m.modeRequested ? null : "Nothing is enforcing modes on this host, so a change waits.", modeSwitch(m), modeNote(m)),
+      row("Theme", "Dim is the default.", themeSwitch()),
+      row("Running job logs", "How much of each running job's log Overview and a host's page show. More and Less on a log change this too.", choice("Running job logs", "tails", TAILS, tailsOpen ? "open" : "folded", (v) => setTails(v === "open"))),
     ]),
   );
 }
 
 const settings = {
   mount(el) {
-    this.update(el);
+    this.browser = browserSection();
+    el.replaceChildren(h("div", { class: "page" }, h("div", { class: "page-head" }, h("p", null, "A host's settings are the same on every device. The rest are saved in this browser only.")), this.browser));
+    this.update();
   },
   leave() {
-    names.clear();
+    hosts.clear();
   },
-  update(el) {
-    el.replaceChildren(
-      h(
-        "div",
-        { class: "page" },
-        h("div", { class: "page-head" }, h("p", null, "A host's settings are the same on every device. The rest are saved in this browser only.")),
-        [...S.machines.values()].map(hostSection),
-        section(
-          "This browser",
-          null,
-          group([
-            row("Theme", "Dim is the default.", themeSwitch()),
-            row("Running job logs", "How much of each running job's log Overview and a host's page show. More and Less on a log change this too.", choice("Running job logs", "tails", TAILS, tailsOpen ? "open" : "folded", (v) => setTails(v === "open"))),
-          ]),
-        ),
-      ),
-    );
+  update() {
+    for (const [id, n] of hosts) {
+      if (S.machines.has(id)) continue;
+      n.el.remove();
+      hosts.delete(id);
+    }
+    swap(this, "browser", browserSection());
+    for (const m of S.machines.values()) {
+      if (!hosts.has(m.id)) {
+        hosts.set(m.id, makeHost(m.id));
+        this.browser.before(hosts.get(m.id).el);
+      }
+      updateHost(m, hosts.get(m.id));
+    }
   },
 };

@@ -950,6 +950,8 @@ a.machine-name:hover {
   padding: 0 1rem;
 }
 .section-title {
+  min-width: 0;
+  overflow-wrap: anywhere;
   font-size: 0.875rem;
   font-weight: 600;
 }
@@ -1025,6 +1027,11 @@ a.machine-name:hover {
 .settings-name [aria-disabled="true"] {
   cursor: progress;
   opacity: 0.65;
+}
+.settings-aside {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
 }
 .settings-link {
   display: inline-flex;
