@@ -12,6 +12,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/a-Fig/agent-box/internal/mode"
 	"github.com/a-Fig/agent-box/internal/update"
 	"github.com/a-Fig/agent-box/internal/version"
 	"golang.org/x/sys/windows"
@@ -21,13 +22,23 @@ import (
 // the process it replaces for a moment, so it waits for them instead of exiting.
 const afterUpdate = "--after-update"
 
-// autoUpdater is the updater the mode loop runs, or nil when AGENT_BOX_NO_UPDATE is set.
-func autoUpdater(args []string, logf func(string, ...any), restart func(start func() bool)) *trayUpdater {
-	if os.Getenv("AGENT_BOX_NO_UPDATE") != "" {
+// autoUpdater is the updater the mode loop runs, or nil when AGENT_BOX_NO_UPDATE is set. It reads
+// the host's update channel from the project through inc at each hourly check.
+func autoUpdater(args []string, inc mode.Incus, logf func(string, ...any), restart func(start func() bool)) *trayUpdater {
+	if update.EnvOff(os.Getenv(update.NoUpdateEnv)) {
 		logf("update: off (AGENT_BOX_NO_UPDATE)")
 		return nil
 	}
-	return newTrayUpdater(args, logf, restart)
+	u := newTrayUpdater(args, logf, restart)
+	if u != nil {
+		u.Setting = func(ctx context.Context) (string, string) {
+			// Unreadable is stable with no hold, as before the channel was a choice.
+			channel, _ := inc.ProjectConfig(ctx, update.ChannelKey)
+			hold, _ := inc.ProjectConfig(ctx, update.HoldKey)
+			return channel, hold
+		}
+	}
+	return u
 }
 
 // newTrayUpdater is this process's updater. args are the process's own (without the program),

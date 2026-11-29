@@ -16,6 +16,7 @@ import (
 // trayReleases serves fake boxtray builds: files holding their --version line.
 type trayReleases struct {
 	latest string
+	newest string // the nightly channel's release; "" is latest
 	asks   int
 	body   string // the asset, if not the release's own --version line
 }
@@ -26,6 +27,14 @@ func (f *trayReleases) Latest(context.Context) (update.Release, error) {
 		return update.Release{}, errors.New("offline")
 	}
 	return update.Release{Tag: f.latest}, nil
+}
+
+func (f *trayReleases) Newest(ctx context.Context) (update.Release, error) {
+	if f.newest == "" {
+		return f.Latest(ctx)
+	}
+	f.asks++
+	return update.Release{Tag: f.newest}, nil
 }
 
 func (f *trayReleases) ByTag(_ context.Context, tag string) (update.Release, error) {
@@ -194,5 +203,47 @@ func TestTrayDevBuildOnDiskIsProbedHourly(t *testing.T) {
 	}
 	if probes != 1 || *restarts != 0 {
 		t.Fatalf("probes %d restarts %d", probes, *restarts)
+	}
+}
+
+// The host's channel, read at the hourly check: a nightly installs only on the nightly channel, and
+// Go back to stable on the page takes the tray back to the older stable release and keeps it there.
+func TestTrayFollowsTheHostsChannel(t *testing.T) {
+	const nightly = "v0.4.1-nightly.20261128.1"
+	gh := &trayReleases{latest: "v0.4.0", newest: nightly}
+	u, restarts, _ := newTestTrayUpdater(t, "v0.4.0", "v0.4.0", gh)
+	channel, hold := "stable", ""
+	u.Setting = func(context.Context) (string, string) { return channel, hold }
+	hour := func() {
+		u.next = time.Time{}
+		u.maintain(context.Background(), true)
+	}
+	disk := func() string { b, _ := os.ReadFile(u.Exe); return strings.Fields(string(b))[1] }
+
+	hour()
+	if disk() != "v0.4.0" || *restarts != 0 {
+		t.Fatalf("stable took %s", disk())
+	}
+	channel = "nightly"
+	hour()
+	if disk() != nightly || *restarts != 1 {
+		t.Fatalf("nightly: on disk %s, restarts %d", disk(), *restarts)
+	}
+	u.Tag = nightly // the restarted process
+	hold = nightly  // Go back to stable
+	hour()
+	if disk() != "v0.4.0" || *restarts != 2 {
+		t.Fatalf("going back: on disk %s, restarts %d", disk(), *restarts)
+	}
+	u.Tag = "v0.4.0"
+	hour()
+	if disk() != "v0.4.0" || *restarts != 2 {
+		t.Fatalf("the held nightly came back: on disk %s", disk())
+	}
+	channel = "off"
+	gh.latest = "v0.5.0"
+	hour()
+	if disk() != "v0.4.0" {
+		t.Fatalf("off took %s", disk())
 	}
 }

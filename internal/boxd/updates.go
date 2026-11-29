@@ -81,6 +81,14 @@ func (c *UpdateChecker) run(call *inflightCheck, notify func(dash.UpdateInfo)) {
 	case err == nil:
 		info.Latest = rel.Tag
 	}
+	// The nightly channel's release too, for a host on it (#329). Its failure leaves it unsaid.
+	if n, ok := c.Lookup.(interface {
+		Newest(context.Context) (update.Release, error)
+	}); ok && err == nil {
+		if rel, nerr := n.Newest(ctx); nerr == nil && update.After(rel.Tag, info.Latest) {
+			info.Nightly = rel.Tag
+		}
+	}
 
 	c.mu.Lock()
 	defer c.mu.Unlock()

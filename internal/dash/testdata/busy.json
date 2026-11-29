@@ -98,6 +98,9 @@
             "memUsed": 1887436800,
             "pct": 6
           }
+        },
+        "updates": {
+          "channel": "stable"
         }
       }
     ],
