@@ -224,6 +224,24 @@ test("a redraw keeps the Settings name field's undo and a composition going", as
   assert.equal(await field.inputValue(), "A\u4f60");
 });
 
+test("Save on an untouched name doesn't undo another device's rename", async (t) => {
+  const { page, state } = await hostPage(t);
+  const m = state.machines[0];
+  let posts = 0;
+  await page.route("**/api/machine/name", (route) => {
+    posts++;
+    return route.fulfill({ json: m });
+  });
+  await page.goto(fixture + "/#settings");
+  await row(page, "Name").getByRole("button", { name: "Save" }).hover();
+  // Redraws wait while the pointer is down, so the field still shows the old name at the click.
+  await page.mouse.down();
+  await event(page, "machine", { ...m, name: "Elsewhere" });
+  await page.mouse.up();
+  await page.getByRole("heading", { name: "Elsewhere", exact: true, level: 2 }).waitFor();
+  assert.equal(posts, 0);
+});
+
 test("a rename whose reply is lost clears its error once the name arrives", async (t) => {
   const { page, state } = await hostPage(t);
   const m = state.machines[0];

@@ -144,8 +144,9 @@ async function saveName(id, n) {
   if (n.saving || !m) return;
   const name = n.input.value.trim();
   n.err = "";
-  // Compared with the name as it is now: another device may have renamed the host meanwhile.
-  if (name !== m.name) {
+  // Another device may have renamed the host meanwhile: what was typed is compared with the name as
+  // it is now, and an untouched field, which may not show that name yet, sends nothing.
+  if (n.draft != null && name !== m.name) {
     n.saving = true;
     changed();
     try {
