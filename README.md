@@ -75,7 +75,8 @@ box rm scratch
 box ui                                # the PC's dashboard in the browser
 box app                               # the dashboard in a window of its own (Windows; pinnable)
 box --version                         # the release and commit this box was built from
-box update                            # update box now (box mcp checks hourly); --rollback swaps back
+box update                            # update box now (box mcp checks hourly); --rollback swaps back,
+                                      # --channel off|stable|nightly picks what installs
 ```
 
 `box run --reason` (required, 10 to 300 characters) says why the run needs a box; `box new --reason` stores one as `user.box.reason`. `box run` records it in `/work/.box/<job>.meta` with the command, repo, branch, commit, size, `--env` names (never values) and who asked, and reports to the dashboard, best effort, a run turned away with exit 75 and how each run ended. Both are self-reported, for display ([docs/ui.md](docs/ui.md#agent-identity)).
@@ -106,24 +107,32 @@ Job results and completion notices show the source HEAD, whether the synced tree
 
 `BOX_REMOTE`, `BOX_PROJECT` and `BOX_IMAGE` override `pc`, `agents` and `agent-base`.
 
-For multiple hosts, create `agent-box/hosts.json` in your user config directory (`%APPDATA%` on Windows, `$XDG_CONFIG_HOME` or `~/.config` on Linux, `~/Library/Application Support` on macOS). Each remote must already be configured in Incus.
+For multiple hosts, create `agent-box/hosts.json` in your user config directory (`%APPDATA%` on Windows, `$XDG_CONFIG_HOME` or `~/.config` on Linux, `~/Library/Application Support` on macOS). Incus remotes must already be configured in Incus.
 
 ```json
 {
   "hosts": [
-    {"name": "primary", "remote": "pc"},
-    {"name": "overflow", "remote": "spare", "project": "agents", "dashboard_url": "https://spare.example.com"}
+    {"name": "primary", "remote": "pc", "priority": 10},
+    {"name": "overflow", "remote": "spare", "project": "agents", "dashboard_url": "https://spare.example.com"},
+    {"name": "cloud", "kind": "modal", "endpoint": "https://runner.example.com", "token_file": "modal-token.json", "mode": "function"}
   ]
 }
 ```
 
-`project` defaults to `BOX_PROJECT`. Without `dashboard_url`, `box` looks for the dashboard at the remote's hostname. `box hosts`, `box status`, and `box_status` show each host's reachability, mode, room, GPU, and queued jobs. A host's queue shows as `unknown` if its dashboard is unavailable.
+`project` defaults to `BOX_PROJECT`. A host owns its scheduling `priority` (default `0`, higher wins) in `/etc/agent-box/boxd.json` and reports it via `/api/state`, so every client agrees on ranking; `boxd`-capable (`agents` project) hosts are always probed together in the initial tier so no client hint can hide a host-reported priority. For hosts without `boxd` (custom-project hosts, cloud hosts, or as a fallback when `boxd` is unavailable or omits `priority`), `hosts.json` `priority` sets the fallback priority and orders lower non-`boxd` probe tiers (negative priority alongside `boxd` hosts, or descending priority when no `boxd`-capable host is configured), stopping once a host can start so overflow still starts on a lower-priority host before queueing on a higher-priority one. Cloud hosts set `"kind": "modal"`, `endpoint` (`https://`, or `http://` on loopback for tests), `token_file` (JSON `{"headers": {...}}`, resolved relative to the `agent-box` config dir), and optional `mode` (`"function"` default, or `"sandbox"`), with `remote` and `project` omitted and `priority` defaulting to `-1` so owned hardware runs before metered cloud overflow. Without `dashboard_url`, `box` looks for the dashboard at the remote's hostname. `box hosts`, `box status`, and `box_status` show each host's reachability, mode, room, GPU, and queued jobs (and `priority` when any host has a non-zero effective priority). A host's queue shows as `unknown` if its dashboard is unavailable.
 
-With a host registry, `box run` and `box_run` prefer a host that can start without waiting on another checkout. Repo affinity and registry order break ties. If no host can start, runs that allow queuing wait on an eligible host. Results name the host and include a qualified job ID for follow-up commands. `box run --host <name>` pins a host for debugging. `--box` uses the default host unless pinned. `BOX_REMOTE` and `BOX_PROJECT` set the default host. An absent or empty registry keeps single-host behavior and bare job IDs.
+With a host registry, `box run` and `box_run` rank hosts by `priority` (higher wins), preferring a host that can start without waiting on another checkout within a tier; repo affinity and registry order break ties. If no host can start, runs that allow queuing wait on an eligible host (ranking by `priority` first). Results name the host and include a qualified job ID for follow-up commands. `box run --host <name>` pins a host for debugging. `--box` uses the default host unless pinned. `BOX_REMOTE` and `BOX_PROJECT` set the default host. An absent or empty registry keeps single-host behavior and bare job IDs.
 
 `box jobs` and `box_job` without an ID list jobs on the default and configured hosts, including waiting jobs and recent runs reported by configured queues. Fleet listings qualify IDs for configured hosts and honor existing bare records on the default host. `box jobs --box` looks up a box on the default host.
 
 When capacity blocks a run, the CLI and MCP report the limiting resource and whether it queued or was refused. A suggested smaller size is an estimate for the selected host. A queued run keeps the requested size and GPU requirement.
+
+### Optional fleet controller (offline status fallback)
+
+To show last-known host state when a host is unreachable, configure an optional `controller-v1` server:
+
+- **Host (`boxd.json`):** add `"controller": {"url": "https://...", "token_file": "/etc/agent-box/controller-host.token", "id": "pc"}` (`id` defaults to `machineId` sanitized to `^[a-z0-9-]{1,40}$`; single-host setups without `hosts.json` should set `"id": "pc"` matching `BOX_REMOTE` so offline fallback matches by default). Missing or unreadable `token_file` disables publishing with a warning without blocking `boxd`.
+- **Client (`agent-box/controller.json`):** add `{"url": "https://...", "token_file": "/path/to/client.token"}` (`https://`, or loopback `http://` for tests). In `hosts.json`, set `"controller_id"` on a host if its controller ID differs from `"name"`. When all hosts are reachable, `box status` makes zero controller requests.
 
 ## Website previews
 

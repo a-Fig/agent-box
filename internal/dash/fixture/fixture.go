@@ -30,6 +30,7 @@ type Scenario struct {
 	Jobs  dash.JobsPage `json:"jobs"` // GET /api/jobs with no filter: every finished job
 	Day   dash.History  `json:"day"`
 	Week  dash.History  `json:"week"`
+	Month dash.History  `json:"month"`
 	// Logs holds the log so far of each job whose box still exists, by key.
 	Logs map[string]string `json:"logs"`
 }
@@ -47,6 +48,7 @@ var scenarios = []struct {
 	{"headless", "Nobody is logged on to the PC: the headless enforcer holds Full, and a request for Shared from a phone waits for the tray.", buildHeadless},
 	{"lost", "boxd restarted and found a job's box gone: the job is lost.", buildLost},
 	{"week", "A week of history: jobs, box-hours, modes and refusals.", buildWeek},
+	{"nightly", "The host follows nightlies: boxd and the tray run last night's, and Go back to stable is offered.", buildNightly},
 }
 
 // Names lists the scenarios.
@@ -156,6 +158,7 @@ type world struct {
 	segments []dash.Segment
 	refusals []refusal
 	since    time.Time // how far back history goes
+	updates  *dash.UpdateInfo
 }
 
 type refusal struct {
@@ -179,7 +182,11 @@ func newWorld(name string, now time.Time) *world {
 			Caps:      dash.Resources{CPU: 24, Memory: 12 << 30, Instances: 6, Disk: 150 << 30},
 			WSLMemory: 3 << 30,
 			Boxd:      &v, Tray: &v,
-			Config: hostConfig(true),
+			Config:  hostConfig(true),
+			Updates: &dash.UpdateSetting{Channel: "stable"},
+			// The whole PC as the tray reads it (#294): a 32-thread desktop with 32GiB and a 10GiB GPU.
+			Host: &dash.HostUsage{At: seen, CPUs: 32, CPUPct: 38, MemTotal: 32 << 30, MemUsed: 17 << 30,
+				GPU: &dash.GPUUsage{Name: "NVIDIA GeForce RTX 3080", MemTotal: 10 << 30, MemUsed: 1800 << 20, Pct: 6}},
 		},
 		logs:  map[string]string{},
 		since: now.Add(-24 * time.Hour),
@@ -480,6 +487,15 @@ func (w *world) finish(name, about string) Scenario {
 		used += b.MemUsed
 	}
 	m.WSLMemory = max(m.WSLMemory, used+900<<20)
+	if m.Host != nil {
+		// Windows counts the WSL VM in its own use: the owner's apps take 11GiB beside it.
+		h := *m.Host
+		h.MemUsed = m.WSLMemory + 11<<30
+		if m.TrayLastSeen != nil {
+			h.At = *m.TrayLastSeen // the enforcer reads it with its heartbeat
+		}
+		m.Host = &h
+	}
 
 	var live, queue, done []dash.Job
 	for _, j := range w.jobs {
@@ -522,10 +538,11 @@ func (w *world) finish(name, about string) Scenario {
 	return Scenario{
 		Name:  name,
 		About: about,
-		State: dash.State{Machines: []dash.Machine{*m}, Boxes: boxes, Jobs: state, Now: w.now},
+		State: dash.State{Machines: []dash.Machine{*m}, Boxes: boxes, Jobs: state, Now: w.now, Updates: w.updates},
 		Jobs:  dash.JobsPage{Jobs: done},
 		Day:   w.historyFor(dash.RangeDay, done),
 		Week:  w.historyFor(dash.RangeWeek, done),
+		Month: w.historyFor(dash.RangeMonth, done),
 		Logs:  w.logs,
 	}
 }
@@ -534,15 +551,20 @@ func (w *world) hasBox(name string) bool {
 	return slices.ContainsFunc(w.boxes, func(b dash.Box) bool { return b.Name == name })
 }
 
-// historyFor buckets the finished jobs, box lives, refusals and samples.
+// historyFor is a range's history, with the totals of the span before it.
 func (w *world) historyFor(rng string, done []dash.Job) dash.History {
-	step, n := time.Hour, 24
-	start := w.now.Truncate(time.Hour).Add(-23 * time.Hour)
-	if rng == dash.RangeWeek {
-		step, n = 24*time.Hour, 7
-		start = w.now.Truncate(24 * time.Hour).Add(-6 * 24 * time.Hour)
-	}
-	h := dash.History{Range: rng, Buckets: make([]dash.Bucket, n), Segments: []dash.Segment{}}
+	start, step, n, _ := dash.Window(rng, w.now)
+	h := w.span(start, step, n, w.now, done)
+	h.Range = rng
+	back := time.Duration(n) * step
+	h.Previous = dash.Total(w.span(start.Add(-back), step, n, w.now.Add(-back), done).Buckets)
+	return h
+}
+
+// span buckets the finished jobs, box lives, refusals and samples up to upto. Memory samples
+// are kept boxd.SampleDays, as boxd keeps them; older buckets have none.
+func (w *world) span(start time.Time, step time.Duration, n int, upto time.Time, done []dash.Job) dash.History {
+	h := dash.History{Buckets: make([]dash.Bucket, n), Segments: []dash.Segment{}}
 	durs := make([]map[string][]float64, n)
 	for i := range h.Buckets {
 		h.Buckets[i] = dash.Bucket{
@@ -554,10 +576,13 @@ func (w *world) historyFor(rng string, done []dash.Job) dash.History {
 			MedianSeconds: dash.Medians{ByRepo: map[string]float64{}},
 			MemCap:        w.machine.Caps.Memory,
 		}
+		if b := &h.Buckets[i]; !b.Start.Before(w.now.Add(-boxd.SampleDays * 24 * time.Hour).Truncate(24 * time.Hour)) {
+			b.MemSamples = int(step.Minutes())
+		}
 		durs[i] = map[string][]float64{}
 	}
 	at := func(t time.Time) int {
-		if t.Before(start) {
+		if t.Before(start) || t.After(upto) {
 			return -1
 		}
 		i := int(t.Sub(start) / step)
@@ -604,13 +629,15 @@ func (w *world) historyFor(rng string, done []dash.Job) dash.History {
 		for i := range h.Buckets {
 			bs := h.Buckets[i].Start
 			be := bs.Add(step)
-			lo, hi := later(l.from, bs), earlier(l.to, be)
+			lo, hi := later(l.from, bs), earlier(earlier(l.to, be), upto)
 			if !hi.After(lo) {
 				continue
 			}
 			share := hi.Sub(lo).Hours()
 			h.Buckets[i].BoxHours.BySize[l.size] = round2(h.Buckets[i].BoxHours.BySize[l.size] + share)
-			h.Buckets[i].MemUsed += int64(mem * share / step.Hours())
+			if h.Buckets[i].MemSamples > 0 {
+				h.Buckets[i].MemUsed += int64(mem * share / step.Hours())
+			}
 		}
 	}
 	for _, j := range done {
@@ -780,6 +807,16 @@ func (w *world) versions(newer, older string, behind time.Duration) (*dash.Versi
 	b := &dash.Version{Commit: w.machine.Boxd.Commit, Time: w.machine.Boxd.Time, Tag: newer, Since: &since}
 	t := &dash.Version{Commit: "1378501c4d2e8f7a6b5c4d3e2f1a0b9c8d7e6f5a", Time: &built, Tag: older, Since: &since}
 	return b, t
+}
+
+func buildNightly(w *world) {
+	const nightly = "v0.3.2-nightly.20261128.1"
+	w.machine.Boxd, w.machine.Tray = w.versions(nightly, nightly, 9*time.Hour)
+	w.machine.Tray.Commit = w.machine.Boxd.Commit
+	w.machine.Boxd.Channels, w.machine.Tray.Channels = true, true
+	w.machine.Updates = &dash.UpdateSetting{Channel: "nightly"}
+	w.updates = &dash.UpdateInfo{Latest: "v0.3.1", Nightly: nightly, CheckedAt: w.now.Add(-6 * time.Minute)}
+	w.history(w.now.Add(-24*time.Hour), 6)
 }
 
 func buildTrayDown(w *world) {

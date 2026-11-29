@@ -77,6 +77,7 @@ func runHeadless() {
 
 	inc := mode.CLI{Run: wslIncus}
 	hb := newHeartbeat(inc, mode.EnforcerHeadless, lg.Printf)
+	hb.usage = (&usageReader{}).read
 	cfg := loopCfg{
 		Manager: func() *mode.Manager {
 			hb.last = time.Time{} // say so at once after standing aside
@@ -90,7 +91,7 @@ func runHeadless() {
 		Idle: trayRunning,
 		Beat: hb.beat,
 		Logf: lg.Printf,
-		Maintain: autoUpdater(os.Args[1:], lg.Printf, func(start func() bool) {
+		Maintain: autoUpdater(os.Args[1:], inc, lg.Printf, func(start func() bool) {
 			if start() {
 				os.Exit(0)
 			}

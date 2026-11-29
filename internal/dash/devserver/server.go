@@ -10,8 +10,10 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/a-Fig/agent-box/internal/boxd"
 	"github.com/a-Fig/agent-box/internal/dash"
 	"github.com/a-Fig/agent-box/internal/dash/fixture"
+	"github.com/a-Fig/agent-box/internal/update"
 )
 
 // server holds the scenario as it plays: the state boxd would hold, the finished jobs its
@@ -30,6 +32,7 @@ type server struct {
 	plan    map[string]time.Time // when each running job will end
 	tick    int
 	applyAt time.Time // when the tray picks up a mode request
+	name    string    // the fixture's own name for the machine, which a rename to "" goes back to
 }
 
 // newest orders finished jobs as /api/jobs pages them: by startedAt, then key, newest first.
@@ -41,7 +44,9 @@ func newest(a, b dash.Job) int {
 }
 
 func newServer(sc fixture.Scenario, now func() time.Time) *server {
-	sc.State.Updates = &dash.UpdateInfo{}
+	if sc.State.Updates == nil {
+		sc.State.Updates = &dash.UpdateInfo{} // not checked yet, as a boxd just started
+	}
 	done := slices.Clone(sc.Jobs.Jobs)
 	slices.SortStableFunc(done, newest)
 	s := &server{
@@ -178,6 +183,20 @@ func (s *server) handleJobs(w http.ResponseWriter, r *http.Request) {
 		}
 		before = &dash.Job{Key: v, StartedAt: t}
 	}
+	var since, until *time.Time
+	for _, p := range []struct {
+		name string
+		t    **time.Time
+	}{{"since", &since}, {"until", &until}} {
+		if v := q.Get(p.name); v != "" {
+			t, err := time.Parse(time.RFC3339, v)
+			if err != nil {
+				writeErr(w, http.StatusBadRequest, dash.CodeBadRequest, p.name+" must be an RFC 3339 time")
+				return
+			}
+			*p.t = &t
+		}
+	}
 	if v := q.Get("result"); v != "" && !slices.Contains(dash.Results, v) {
 		writeErr(w, http.StatusBadRequest, dash.CodeBadRequest, "result must be one of "+strings.Join(dash.Results, ", "))
 		return
@@ -209,6 +228,7 @@ func (s *server) handleJobs(w http.ResponseWriter, r *http.Request) {
 			q.Get("kind") != "" && q.Get("kind") != j.Kind,
 			q.Get("machine") != "" && q.Get("machine") != j.Machine,
 			q.Get("result") != "" && q.Get("result") != j.Result(),
+			since != nil && j.StartedAt.Before(*since), until != nil && !j.StartedAt.Before(*until),
 			box.UID != "" && !j.RanOn(box),
 			before != nil && newest(*before, j) >= 0,
 			text != "" && !matchesText(text, j.Reason, j.Command, j.Branch):
@@ -318,8 +338,10 @@ func (s *server) handleHistory(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, s.sc.Day)
 	case dash.RangeWeek:
 		writeJSON(w, http.StatusOK, s.sc.Week)
+	case dash.RangeMonth:
+		writeJSON(w, http.StatusOK, s.sc.Month)
 	default:
-		writeErr(w, http.StatusBadRequest, dash.CodeBadRequest, "range must be day or week")
+		writeErr(w, http.StatusBadRequest, dash.CodeBadRequest, "range must be day, week or month")
 	}
 }
 
@@ -353,6 +375,72 @@ func (s *server) handleMode(r *http.Request, body []byte) (int, any, error) {
 	}
 	s.publish(dash.EventMachine, *m)
 	return http.StatusAccepted, *m, nil
+}
+
+// handleUpdates sets the host's update channel, as boxd's POST /api/machine/updates (#329).
+func (s *server) handleUpdates(r *http.Request, body []byte) (int, any, error) {
+	var b dash.UpdatesBody
+	if err := decode(body, &b); err != nil {
+		return 0, nil, err
+	}
+	if !update.ValidChannel(b.Channel) {
+		return 0, nil, fail(http.StatusBadRequest, dash.CodeBadRequest, "updates are off, stable or nightly")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	m := s.machine()
+	u := dash.UpdateSetting{Channel: b.Channel}
+	if m.Updates != nil {
+		u.Hold = m.Updates.Hold
+	}
+	m.Updates = &u
+	s.publish(dash.EventMachine, *m)
+	return http.StatusOK, *m, nil
+}
+
+// handleBack is Go back to stable, as boxd's POST /api/machine/updates/back: it holds the nightly
+// boxd and the tray run. Nothing goes back here; on a real host each part does at its hourly check.
+func (s *server) handleBack(r *http.Request, body []byte) (int, any, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	m := s.machine()
+	hold := boxd.BackFrom(*m)
+	if hold == "" {
+		return 0, nil, fail(http.StatusConflict, dash.CodeBadRequest, "neither boxd nor the tray runs a nightly")
+	}
+	u := dash.UpdateSetting{Channel: update.ChannelStable}
+	if m.Updates != nil {
+		u = *m.Updates
+	}
+	u.Hold = hold
+	m.Updates = &u
+	s.publish(dash.EventMachine, *m)
+	return http.StatusOK, *m, nil
+}
+
+// handleName renames the machine, as boxd's POST /api/machine/name: a label on the page, checked
+// as boxd checks it, and "" goes back to the fixture's name.
+func (s *server) handleName(r *http.Request, body []byte) (int, any, error) {
+	var b dash.NameBody
+	if err := decode(body, &b); err != nil {
+		return 0, nil, err
+	}
+	name := strings.TrimSpace(b.Name)
+	if !dash.ValidMachineName(name) {
+		return 0, nil, fail(http.StatusBadRequest, dash.CodeBadRequest, "a name is at most %d characters, on one line", dash.MaxMachineName)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	m := s.machine()
+	if s.name == "" {
+		s.name = m.Name
+	}
+	m.Name = name
+	if name == "" {
+		m.Name = s.name
+	}
+	s.publish(dash.EventMachine, *m)
+	return http.StatusOK, *m, nil
 }
 
 func (s *server) handleCancel(r *http.Request, body []byte) (int, any, error) {
@@ -493,7 +581,7 @@ func (s *server) handleRefusal(r *http.Request, body []byte) (int, any, error) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for _, h := range []*dash.History{&s.sc.Day, &s.sc.Week} {
+	for _, h := range []*dash.History{&s.sc.Day, &s.sc.Week, &s.sc.Month} {
 		if n := len(h.Buckets); n > 0 {
 			h.Buckets[n-1].Refusals.ByWhy[b.Why]++
 		}
