@@ -127,7 +127,19 @@ func (a *App) probeFleetCandidates(ctx context.Context, targets []fleetHost, req
 			candidates[i] = a.probeFleetCandidate(ctx, host, req, sz, targetBox, repoKey)
 		})
 	}
+	// The controller's pause on cloud launches covers every cloud host.
+	var paused string
+	if slices.ContainsFunc(targets, func(h fleetHost) bool { return h.Kind != "" }) {
+		wg.Go(func() { paused = a.cloudPauseReason(ctx) })
+	}
 	wg.Wait()
+	if paused != "" {
+		for i := range candidates {
+			if candidates[i].Host.Kind != "" && candidates[i].Unavailable == "" {
+				candidates[i].Unavailable = paused
+			}
+		}
+	}
 	return candidates
 }
 

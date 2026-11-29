@@ -97,7 +97,8 @@ func main() {
 		MachineID: cfg.MachineID, MachineName: cfg.MachineName, WSLMemory: wslMemory, HasGPU: hasGPU, Logf: log.Printf,
 	}
 	go w.Run(ctx, cfg.CoolIdleThrowaways, cfg.ReuseThrowaways)
-	if pub := boxd.NewPublisherFromConfig(cfg, w, log.Printf); pub != nil {
+	pub := boxd.NewPublisherFromConfig(cfg, w, log.Printf)
+	if pub != nil {
 		go pub.Run(ctx)
 	}
 
@@ -109,9 +110,16 @@ func main() {
 	if *page != "" {
 		srv.Page = os.DirFS(*page)
 	}
+	api := boxd.Owners(cfg.Owners, srv.Handler())
+	if cp := boxd.NewCommandPoller(cfg, pub, api, log.Printf); cp != nil {
+		log.Printf("boxd: collecting dashboard controls from the controller")
+		go cp.Run(ctx)
+	} else if cfg.Controller != nil && cfg.Controller.Commands {
+		log.Printf("boxd: WARNING: controller.commands is on but the controller isn't configured; controls disabled")
+	}
 	hs := &http.Server{
 		Addr:              cfg.Listen,
-		Handler:           boxd.SecurityHeaders(boxd.Owners(cfg.Owners, srv.Handler())),
+		Handler:           boxd.SecurityHeaders(api),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	go func() {
