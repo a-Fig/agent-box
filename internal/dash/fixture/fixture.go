@@ -622,6 +622,7 @@ func (w *world) historyFor(rng string, done []dash.Job) dash.History {
 	h.BoxTime = boxTime(h, done, w.now)
 	back := time.Duration(n) * step
 	h.Previous = dash.Total(w.span(start.Add(-back), step, n, w.now.Add(-back), done).Buckets)
+	h.Queued = dash.QueueTotal(h.Buckets)
 	return h
 }
 
@@ -723,7 +724,7 @@ func (w *world) span(start time.Time, step time.Duration, n int, upto time.Time,
 	}
 	for i, byRepo := range durs {
 		for r, ds := range byRepo {
-			h.Buckets[i].MedianSeconds.ByRepo[r] = median(ds)
+			h.Buckets[i].MedianSeconds.ByRepo[r] = dash.Median(ds)
 		}
 	}
 	for _, r := range w.refusals {
@@ -746,7 +747,8 @@ func (w *world) span(start time.Time, step time.Duration, n int, upto time.Time,
 	}
 	for i, ws := range waits {
 		if len(ws) > 0 {
-			h.Buckets[i].Queued.Started, h.Buckets[i].Queued.MedianWaitSeconds = len(ws), median(ws)
+			h.Buckets[i].Queued.Started, h.Buckets[i].Queued.MedianWaitSeconds, h.Buckets[i].Queued.P90WaitSeconds = len(ws), dash.Median(ws), dash.P90(ws)
+			h.Buckets[i].Waits = ws
 		}
 	}
 	for _, s := range w.segments {
@@ -777,15 +779,6 @@ func earlier(a, b time.Time) time.Time {
 }
 
 func round2(f float64) float64 { return math.Round(f*100) / 100 }
-
-func median(ds []float64) float64 {
-	slices.Sort(ds)
-	n := len(ds)
-	if n%2 == 1 {
-		return math.Round(ds[n/2])
-	}
-	return math.Round((ds[n/2-1] + ds[n/2]) / 2)
-}
 
 // repoShort is a repo's last path element, as the page names it.
 func repoShort(url string) string {

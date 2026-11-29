@@ -1550,6 +1550,29 @@ a.hbar:hover .truncate {
   color: var(--muted-foreground);
   font-variant-numeric: tabular-nums;
 }
+/* The queued tile's waits: p50 and p90 over a bar, solid to p50 and faint on to p90. */
+.wait-strip {
+  display: block;
+  width: 100%;
+  max-width: 220px;
+  height: auto;
+  margin-top: 0.5rem;
+  overflow: visible;
+}
+.wait-strip .ws-v {
+  font-size: 15px;
+  font-weight: 600;
+  fill: var(--foreground);
+  font-variant-numeric: tabular-nums;
+}
+.wait-strip .ws-90 {
+  fill: var(--muted-foreground);
+}
+.wait-strip .ws-k {
+  font-size: 11px;
+  font-weight: 500;
+  fill: var(--muted-foreground);
+}
 /* History's tables (usage.js): a narrow page scrolls the table, not the page. */
 .chart > .segmented {
   margin-top: 0.75rem;

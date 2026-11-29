@@ -14,6 +14,7 @@ import (
 	"io"
 	"math"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -523,15 +524,19 @@ type Bucket struct {
 	MemSamples    int           `json:"memSamples"` // minute samples behind MemUsed: 0 is no data, not no use
 	MemCap        int64         `json:"memCap"`
 	Queued        QueueCounts   `json:"queued"`
+	// Waits are the waits behind Queued, so a range's p50 and p90 come from
+	// the waits themselves rather than from its buckets' figures.
+	Waits []float64 `json:"-"`
 }
 
 // QueueCounts is a bucket's jobs queued (by when they were queued, cancelled
 // and dropped ones too), and the queued jobs that started in it with their
-// median wait.
+// waits' median (p50) and 90th percentile (p90).
 type QueueCounts struct {
 	Jobs              int     `json:"jobs"`
 	Started           int     `json:"started"`
 	MedianWaitSeconds float64 `json:"medianWaitSeconds"`
+	P90WaitSeconds    float64 `json:"p90WaitSeconds"`
 }
 
 // Segment is a stretch of one mode, for the timeline.
@@ -583,6 +588,8 @@ type History struct {
 	// BoxTimeSince is the hour of the range's first box data, when that is over a bucket after the
 	// range starts: BoxTime then covers only part of it.
 	BoxTimeSince *time.Time `json:"boxTimeSince,omitempty"`
+	// Queued is the whole range's queue: QueueTotal of the buckets.
+	Queued QueueCounts `json:"queued"`
 }
 
 // Totals adds up a span of buckets: jobs by result (a running job has none
@@ -611,6 +618,40 @@ func Total(bs []Bucket) Totals {
 	}
 	t.BoxHours = math.Round(t.BoxHours*100) / 100
 	return t
+}
+
+// QueueTotal is the queue over bs: the jobs queued, and the waits of every
+// queued job that started, at p50 and p90.
+func QueueTotal(bs []Bucket) QueueCounts {
+	var q QueueCounts
+	var ws []float64
+	for _, b := range bs {
+		q.Jobs += b.Queued.Jobs
+		ws = append(ws, b.Waits...)
+	}
+	if len(ws) > 0 {
+		q.Started, q.MedianWaitSeconds, q.P90WaitSeconds = len(ws), Median(ws), P90(ws)
+	}
+	return q
+}
+
+// Median is the middle of ds in whole seconds, the mean of the middle two for
+// an even count. It sorts ds, which must not be empty.
+func Median(ds []float64) float64 {
+	slices.Sort(ds)
+	n := len(ds)
+	if n%2 == 1 {
+		return math.Round(ds[n/2])
+	}
+	return math.Round((ds[n/2-1] + ds[n/2]) / 2)
+}
+
+// P90 is the 90th percentile of ds by nearest rank, in whole seconds: the
+// smallest value at least 90% of ds are at or under. It sorts ds, which must
+// not be empty.
+func P90(ds []float64) float64 {
+	slices.Sort(ds)
+	return math.Round(percentile(ds, 90))
 }
 
 // Why a run was turned away with exit 75: RefusalBody.Why and the key of a

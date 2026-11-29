@@ -2226,7 +2226,8 @@
         "queued": {
           "jobs": 0,
           "started": 0,
-          "medianWaitSeconds": 0
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
         }
       },
       {
@@ -2252,7 +2253,8 @@
         "queued": {
           "jobs": 0,
           "started": 0,
-          "medianWaitSeconds": 0
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
         }
       },
       {
@@ -2290,7 +2292,8 @@
         "queued": {
           "jobs": 0,
           "started": 0,
-          "medianWaitSeconds": 0
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
         }
       },
       {
@@ -2316,7 +2319,8 @@
         "queued": {
           "jobs": 0,
           "started": 0,
-          "medianWaitSeconds": 0
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
         }
       },
       {
@@ -2360,7 +2364,8 @@
         "queued": {
           "jobs": 0,
           "started": 0,
-          "medianWaitSeconds": 0
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
         }
       },
       {
@@ -2388,7 +2393,8 @@
         "queued": {
           "jobs": 0,
           "started": 0,
-          "medianWaitSeconds": 0
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
         }
       },
       {
@@ -2430,7 +2436,8 @@
         "queued": {
           "jobs": 0,
           "started": 0,
-          "medianWaitSeconds": 0
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
         }
       },
       {
@@ -2475,7 +2482,8 @@
         "queued": {
           "jobs": 0,
           "started": 0,
-          "medianWaitSeconds": 0
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
         }
       },
       {
@@ -2505,7 +2513,8 @@
         "queued": {
           "jobs": 0,
           "started": 0,
-          "medianWaitSeconds": 0
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
         }
       },
       {
@@ -2551,7 +2560,8 @@
         "queued": {
           "jobs": 0,
           "started": 0,
-          "medianWaitSeconds": 0
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
         }
       },
       {
@@ -2597,7 +2607,8 @@
         "queued": {
           "jobs": 1,
           "started": 1,
-          "medianWaitSeconds": 1019
+          "medianWaitSeconds": 1019,
+          "p90WaitSeconds": 1019
         }
       },
       {
@@ -2637,7 +2648,8 @@
         "queued": {
           "jobs": 0,
           "started": 0,
-          "medianWaitSeconds": 0
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
         }
       },
       {
@@ -2681,7 +2693,8 @@
         "queued": {
           "jobs": 1,
           "started": 1,
-          "medianWaitSeconds": 1094
+          "medianWaitSeconds": 1094,
+          "p90WaitSeconds": 1094
         }
       },
       {
@@ -2720,7 +2733,8 @@
         "queued": {
           "jobs": 0,
           "started": 0,
-          "medianWaitSeconds": 0
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
         }
       },
       {
@@ -2758,7 +2772,8 @@
         "queued": {
           "jobs": 0,
           "started": 0,
-          "medianWaitSeconds": 0
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
         }
       },
       {
@@ -2797,7 +2812,8 @@
         "queued": {
           "jobs": 0,
           "started": 0,
-          "medianWaitSeconds": 0
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
         }
       },
       {
@@ -2825,7 +2841,8 @@
         "queued": {
           "jobs": 0,
           "started": 0,
-          "medianWaitSeconds": 0
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
         }
       },
       {
@@ -2851,7 +2868,8 @@
         "queued": {
           "jobs": 0,
           "started": 0,
-          "medianWaitSeconds": 0
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
         }
       },
       {
@@ -2879,7 +2897,8 @@
         "queued": {
           "jobs": 0,
           "started": 0,
-          "medianWaitSeconds": 0
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
         }
       },
       {
@@ -2907,7 +2926,8 @@
         "queued": {
           "jobs": 0,
           "started": 0,
-          "medianWaitSeconds": 0
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
         }
       },
       {
@@ -2936,7 +2956,8 @@
         "queued": {
           "jobs": 0,
           "started": 0,
-          "medianWaitSeconds": 0
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
         }
       },
       {
@@ -2975,7 +2996,8 @@
         "queued": {
           "jobs": 0,
           "started": 0,
-          "medianWaitSeconds": 0
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
         }
       },
       {
@@ -3014,7 +3036,8 @@
         "queued": {
           "jobs": 0,
           "started": 0,
-          "medianWaitSeconds": 0
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
         }
       },
       {
@@ -3043,7 +3066,8 @@
         "queued": {
           "jobs": 0,
           "started": 0,
-          "medianWaitSeconds": 0
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
         }
       }
     ],
@@ -3345,6 +3369,12 @@
         "stopped": 2212,
         "whileQueued": 885
       }
+    },
+    "queued": {
+      "jobs": 2,
+      "started": 2,
+      "medianWaitSeconds": 1057,
+      "p90WaitSeconds": 1094
     }
   },
   "week": {
@@ -3373,7 +3403,8 @@
         "queued": {
           "jobs": 0,
           "started": 0,
-          "medianWaitSeconds": 0
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
         }
       },
       {
@@ -3399,7 +3430,8 @@
         "queued": {
           "jobs": 0,
           "started": 0,
-          "medianWaitSeconds": 0
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
         }
       },
       {
@@ -3425,7 +3457,8 @@
         "queued": {
           "jobs": 0,
           "started": 0,
-          "medianWaitSeconds": 0
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
         }
       },
       {
@@ -3451,7 +3484,8 @@
         "queued": {
           "jobs": 0,
           "started": 0,
-          "medianWaitSeconds": 0
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
         }
       },
       {
@@ -3477,7 +3511,8 @@
         "queued": {
           "jobs": 0,
           "started": 0,
-          "medianWaitSeconds": 0
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
         }
       },
       {
@@ -3525,7 +3560,8 @@
         "queued": {
           "jobs": 0,
           "started": 0,
-          "medianWaitSeconds": 0
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
         }
       },
       {
@@ -3585,7 +3621,8 @@
         "queued": {
           "jobs": 2,
           "started": 2,
-          "medianWaitSeconds": 1057
+          "medianWaitSeconds": 1057,
+          "p90WaitSeconds": 1094
         }
       }
     ],
@@ -3887,6 +3924,12 @@
         "stopped": 2212,
         "whileQueued": 885
       }
+    },
+    "queued": {
+      "jobs": 2,
+      "started": 2,
+      "medianWaitSeconds": 1057,
+      "p90WaitSeconds": 1094
     }
   },
   "month": {
@@ -3915,7 +3958,8 @@
         "queued": {
           "jobs": 0,
           "started": 0,
-          "medianWaitSeconds": 0
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
         }
       },
       {
@@ -3941,7 +3985,8 @@
         "queued": {
           "jobs": 0,
           "started": 0,
-          "medianWaitSeconds": 0
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
         }
       },
       {
@@ -3967,7 +4012,8 @@
         "queued": {
           "jobs": 0,
           "started": 0,
-          "medianWaitSeconds": 0
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
         }
       },
       {
@@ -3993,7 +4039,8 @@
         "queued": {
           "jobs": 0,
           "started": 0,
-          "medianWaitSeconds": 0
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
         }
       },
       {
@@ -4019,7 +4066,8 @@
         "queued": {
           "jobs": 0,
           "started": 0,
-          "medianWaitSeconds": 0
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
         }
       },
       {
@@ -4045,7 +4093,8 @@
         "queued": {
           "jobs": 0,
           "started": 0,
-          "medianWaitSeconds": 0
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
         }
       },
       {
@@ -4071,7 +4120,8 @@
         "queued": {
           "jobs": 0,
           "started": 0,
-          "medianWaitSeconds": 0
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
         }
       },
       {
@@ -4097,7 +4147,8 @@
         "queued": {
           "jobs": 0,
           "started": 0,
-          "medianWaitSeconds": 0
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
         }
       },
       {
@@ -4123,7 +4174,8 @@
         "queued": {
           "jobs": 0,
           "started": 0,
-          "medianWaitSeconds": 0
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
         }
       },
       {
@@ -4149,7 +4201,8 @@
         "queued": {
           "jobs": 0,
           "started": 0,
-          "medianWaitSeconds": 0
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
         }
       },
       {
@@ -4175,7 +4228,8 @@
         "queued": {
           "jobs": 0,
           "started": 0,
-          "medianWaitSeconds": 0
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
         }
       },
       {
@@ -4201,7 +4255,8 @@
         "queued": {
           "jobs": 0,
           "started": 0,
-          "medianWaitSeconds": 0
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
         }
       },
       {
@@ -4227,7 +4282,8 @@
         "queued": {
           "jobs": 0,
           "started": 0,
-          "medianWaitSeconds": 0
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
         }
       },
       {
@@ -4253,7 +4309,8 @@
         "queued": {
           "jobs": 0,
           "started": 0,
-          "medianWaitSeconds": 0
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
         }
       },
       {
@@ -4279,7 +4336,8 @@
         "queued": {
           "jobs": 0,
           "started": 0,
-          "medianWaitSeconds": 0
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
         }
       },
       {
@@ -4305,7 +4363,8 @@
         "queued": {
           "jobs": 0,
           "started": 0,
-          "medianWaitSeconds": 0
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
         }
       },
       {
@@ -4331,7 +4390,8 @@
         "queued": {
           "jobs": 0,
           "started": 0,
-          "medianWaitSeconds": 0
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
         }
       },
       {
@@ -4357,7 +4417,8 @@
         "queued": {
           "jobs": 0,
           "started": 0,
-          "medianWaitSeconds": 0
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
         }
       },
       {
@@ -4383,7 +4444,8 @@
         "queued": {
           "jobs": 0,
           "started": 0,
-          "medianWaitSeconds": 0
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
         }
       },
       {
@@ -4409,7 +4471,8 @@
         "queued": {
           "jobs": 0,
           "started": 0,
-          "medianWaitSeconds": 0
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
         }
       },
       {
@@ -4435,7 +4498,8 @@
         "queued": {
           "jobs": 0,
           "started": 0,
-          "medianWaitSeconds": 0
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
         }
       },
       {
@@ -4461,7 +4525,8 @@
         "queued": {
           "jobs": 0,
           "started": 0,
-          "medianWaitSeconds": 0
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
         }
       },
       {
@@ -4487,7 +4552,8 @@
         "queued": {
           "jobs": 0,
           "started": 0,
-          "medianWaitSeconds": 0
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
         }
       },
       {
@@ -4513,7 +4579,8 @@
         "queued": {
           "jobs": 0,
           "started": 0,
-          "medianWaitSeconds": 0
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
         }
       },
       {
@@ -4539,7 +4606,8 @@
         "queued": {
           "jobs": 0,
           "started": 0,
-          "medianWaitSeconds": 0
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
         }
       },
       {
@@ -4565,7 +4633,8 @@
         "queued": {
           "jobs": 0,
           "started": 0,
-          "medianWaitSeconds": 0
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
         }
       },
       {
@@ -4591,7 +4660,8 @@
         "queued": {
           "jobs": 0,
           "started": 0,
-          "medianWaitSeconds": 0
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
         }
       },
       {
@@ -4617,7 +4687,8 @@
         "queued": {
           "jobs": 0,
           "started": 0,
-          "medianWaitSeconds": 0
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
         }
       },
       {
@@ -4665,7 +4736,8 @@
         "queued": {
           "jobs": 0,
           "started": 0,
-          "medianWaitSeconds": 0
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
         }
       },
       {
@@ -4725,7 +4797,8 @@
         "queued": {
           "jobs": 2,
           "started": 2,
-          "medianWaitSeconds": 1057
+          "medianWaitSeconds": 1057,
+          "p90WaitSeconds": 1094
         }
       }
     ],
@@ -5027,6 +5100,12 @@
         "stopped": 2212,
         "whileQueued": 885
       }
+    },
+    "queued": {
+      "jobs": 2,
+      "started": 2,
+      "medianWaitSeconds": 1057,
+      "p90WaitSeconds": 1094
     }
   },
   "logs": {
