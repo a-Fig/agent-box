@@ -130,139 +130,13 @@ test("matching release badges keep keyboard focus on the same component after a 
   assert.equal(await tray.evaluate((el) => el === document.activeElement), true);
 });
 
-test("Settings holds only what can be changed, and is reached from the sidebar's foot", async (t) => {
+test("Settings holds only this browser's choices, and is reached from the sidebar's foot", async (t) => {
   const { page } = await hostPage(t);
   await page.locator(".sidebar-foot").getByRole("link", { name: "Settings" }).click();
   await page.getByRole("heading", { name: "This browser", exact: true }).waitFor();
+  assert.deepEqual(await page.locator(".content .row-title").allTextContents(), ["Theme", "Running job logs"]);
   assert.equal(await page.getByRole("heading", { name: "Builds", exact: true }).count(), 0);
   assert.equal(await page.locator(".sidebar-menu").getByRole("link", { name: "Settings" }).count(), 0);
-});
-
-test("Settings renames a host, keeps what is typed through a redraw, and shows a failed save", async (t) => {
-  const { page, state } = await hostPage(t);
-  const m = state.machines[0];
-  let reply = { status: 502, json: { error: "Incus didn't answer", code: "incus" } };
-  const sent = [];
-  await page.route("**/api/machine/name", (route) => {
-    sent.push(route.request().postDataJSON());
-    return route.fulfill(reply);
-  });
-  await page.goto(fixture + "/#settings");
-  const field = page.locator(`[data-key="set-name-${m.id}"]`);
-  // Untouched, the field follows the host's name.
-  await event(page, "machine", { ...m, name: "Elsewhere" });
-  assert.equal(await field.inputValue(), "Elsewhere");
-  // Touched, it keeps what is typed, the caret and the focus.
-  await field.fill("Tower");
-  await field.press("ArrowLeft");
-  await event(page, "machine", m);
-  assert.equal(await field.inputValue(), "Tower");
-  assert.deepEqual(await field.evaluate((el) => [el === document.activeElement, el.selectionStart]), [true, 4]);
-  await field.press("Enter");
-  await row(page, "Name").getByRole("alert").filter({ hasText: "Incus didn't answer" }).waitFor();
-  assert.equal(await field.inputValue(), "Tower");
-
-  reply = { json: { ...m, name: "Tower" } };
-  await field.press("Enter");
-  await page.getByRole("heading", { name: "Tower", exact: true, level: 2 }).waitFor();
-  assert.equal(await row(page, "Name").getByRole("alert").count(), 0);
-  assert.deepEqual(sent, [{ name: "Tower" }, { name: "Tower" }]);
-
-  // Escape puts the name back, and an unchanged name sends nothing.
-  await field.fill("Other");
-  await field.press("Escape");
-  await page.waitForFunction((k) => document.querySelector(`[data-key="${k}"]`).value === "Tower", "set-name-" + m.id);
-  await field.press("Enter");
-  assert.equal(sent.length, 2);
-
-  // Empty asks for the name from the host's setup.
-  reply = { json: m };
-  await field.fill("");
-  await row(page, "Name").getByRole("button", { name: "Save" }).click();
-  await page.getByRole("heading", { name: m.name, exact: true, level: 2 }).waitFor();
-  assert.deepEqual(sent[2], { name: "" });
-});
-
-test("Settings switches a host's mode, and says when nothing will apply it", async (t) => {
-  const { page, state } = await hostPage(t, (state) => {
-    state.machines[0].trayLastSeen = null;
-    state.machines[0].modeRequested = null;
-    state.machines[0].mode = "shared";
-  });
-  const m = state.machines[0];
-  let sent;
-  await page.route("**/api/mode", (route) => {
-    sent = route.request().postDataJSON();
-    return route.fulfill({ status: 202, json: { ...m, modeRequested: { mode: "full", at: state.now, by: "phone" } } });
-  });
-  await page.goto(fixture + "/#settings");
-  const mode = row(page, "Mode");
-  await mode.getByText(/Nothing is enforcing modes/).waitFor();
-  await mode.getByRole("button", { name: "Full" }).click();
-  await mode.getByText(/Full is waiting: nothing is applying requests/).waitFor();
-  assert.deepEqual(sent, { mode: "full" });
-});
-
-test("a redraw keeps the Settings name field's undo and a composition going", async (t) => {
-  const { page, state } = await hostPage(t);
-  const m = state.machines[0];
-  await page.goto(fixture + "/#settings");
-  const field = page.locator(`[data-key="set-name-${m.id}"]`);
-  await field.focus();
-  await page.keyboard.press("End");
-  await page.keyboard.type(" two");
-  await event(page, "machine", m);
-  await page.keyboard.press("ControlOrMeta+z");
-  assert.equal(await field.inputValue(), m.name);
-
-  await field.fill("A");
-  const cdp = await page.context().newCDPSession(page);
-  await cdp.send("Input.imeSetComposition", { text: "ni", selectionStart: 2, selectionEnd: 2 });
-  await event(page, "machine", m);
-  await cdp.send("Input.imeSetComposition", { text: "nih", selectionStart: 3, selectionEnd: 3 });
-  await cdp.send("Input.insertText", { text: "\u4f60" });
-  assert.equal(await field.inputValue(), "A\u4f60");
-});
-
-test("Save on an untouched name doesn't undo another device's rename", async (t) => {
-  const { page, state } = await hostPage(t);
-  const m = state.machines[0];
-  let posts = 0;
-  await page.route("**/api/machine/name", (route) => {
-    posts++;
-    return route.fulfill({ json: m });
-  });
-  await page.goto(fixture + "/#settings");
-  await row(page, "Name").getByRole("button", { name: "Save" }).hover();
-  // Redraws wait while the pointer is down, so the field still shows the old name at the click.
-  await page.mouse.down();
-  await event(page, "machine", { ...m, name: "Elsewhere" });
-  await page.mouse.up();
-  await page.getByRole("heading", { name: "Elsewhere", exact: true, level: 2 }).waitFor();
-  assert.equal(posts, 0);
-});
-
-test("a rename whose reply is lost clears its error once the name arrives", async (t) => {
-  const { page, state } = await hostPage(t);
-  const m = state.machines[0];
-  await page.route("**/api/machine/name", (route) => route.abort());
-  await page.goto(fixture + "/#settings");
-  const field = page.locator(`[data-key="set-name-${m.id}"]`);
-  await field.fill("Tower");
-  await field.press("Enter");
-  await row(page, "Name").getByRole("alert").waitFor();
-  await event(page, "machine", { ...m, name: "Tower" });
-  await row(page, "Name").getByRole("alert").waitFor({ state: "detached" });
-});
-
-test("Settings says the mode in force while another is pending, and when a host doesn't answer", async (t) => {
-  const { page, state } = await hostPage(t);
-  const m = state.machines[0];
-  await page.goto(fixture + "/#settings");
-  await page.getByRole("heading", { name: "This browser", exact: true }).waitFor();
-  await event(page, "machine", { ...m, mode: "full", reachable: false, modeRequested: { mode: "shared", at: state.now, by: "phone" } });
-  await row(page, "Mode").getByText("now Full", { exact: true }).waitFor();
-  await page.locator(".section-head").getByText("Not answering", { exact: true }).waitFor();
 });
 
 test("two arrow keys before a redraw move a choice twice", async (t) => {
@@ -276,7 +150,7 @@ test("two arrow keys before a redraw move a choice twice", async (t) => {
   await page.getByRole("radio", { name: "Light", checked: true }).waitFor();
 });
 
-test("Settings' browser choices take the arrow keys and last through a reload", async (t) => {
+test("Settings' choices take the arrow keys and last through a reload", async (t) => {
   const { page } = await hostPage(t);
   await page.goto(fixture + "/#settings");
   await page.getByRole("radio", { name: "Folded" }).focus();
@@ -287,18 +161,6 @@ test("Settings' browser choices take the arrow keys and last through a reload", 
   await page.reload();
   await page.getByRole("radio", { name: "Open", checked: true }).waitFor();
   await page.getByRole("radio", { name: "Light", checked: true }).waitFor();
-});
-
-test("Settings fits a phone's width", async (t) => {
-  const { page } = await hostPage(t, (state) => {
-    state.machines[0].name = "W".repeat(40);
-  });
-  await page.setViewportSize({ width: 360, height: 740 });
-  await page.goto(fixture + "/#settings");
-  await page.getByRole("heading", { name: "This browser", exact: true }).waitFor();
-  assert.equal(await page.locator(".content").evaluate((el) => el.scrollWidth <= el.clientWidth), true);
-  const edge = await page.locator(".group").evaluateAll((gs) => gs.every((g) => g.scrollWidth <= g.clientWidth));
-  assert.equal(edge, true);
 });
 
 test("a host in the sidebar's Fleet opens its page", async (t) => {
