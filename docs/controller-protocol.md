@@ -12,7 +12,7 @@ _Status: frozen v1 contract (2026-11-27), tracking #276, #277, #278, and #280._
 - **Timestamps:** RFC 3339 UTC (`Z` suffix), matching [`internal/dash/types.go`](../internal/dash/types.go).
 - **Host IDs:** `id` must match `^[a-z0-9-]{1,40}$`.
 - **Body size limit:** `PUT /v1/hosts/{id}/state` rejects bodies over `256 KiB` (`262144` bytes) with `413`.
-- **Zero-parse storage:** The Durable Object stores the `state` JSON text raw in SQLite without parsing `dash.State` fields inside the Worker, keeping request handling under the 10 ms Cloudflare Worker CPU cap.
+- **Storage:** The Durable Object parses the body once to check the envelope, and stores `state` re-serialized in SQLite without reading its `dash.State` fields. A ~245 KB body takes 1.4–2.8 ms of CPU, under the 10 ms cap (Opus review, 2026-11-29).
 
 ## Authentication
 
@@ -93,7 +93,7 @@ Returns daily controller request usage against the free-tier budget.
 - **Auth:** `CLIENT_TOKEN`
 - **Response:** `200 OK`, [`usage.json`](protocol/controller-v1/usage.json):
   - `day` (`string`): UTC date `YYYY-MM-DD`
-  - `requests` (`int`): requests counted today
+  - `requests` (`int`): requests that reached the Durable Object today. Health checks and requests the Worker refuses itself (401, 403, 404, 405, 413) aren't counted, though Cloudflare counts them against the 100k/day too. Durable Object SQLite on Free also allows 100k rows written a day; each `PUT` writes about 2 rows and each read 1, so on a busy fleet that limit comes first.
   - `limit` (`int`): daily request ceiling (e.g. `100000`)
 
 ## Push & Read Cadence
