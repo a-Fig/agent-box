@@ -53,6 +53,35 @@ export function matchRoute(pathname) {
 }
 
 /**
+ * Whether a path is the dashboard's API, which Cloudflare Access guards.
+ * @param {string} pathname
+ */
+export function isApiPath(pathname) {
+  return pathname === "/api" || pathname.startsWith("/api/");
+}
+
+/**
+ * Matches the dashboard API paths the controller answers in phase A. Everything else under
+ * /api/ is a boxd path the controller doesn't serve.
+ * @param {string} method
+ * @param {string} pathname
+ * @returns {{ route: "state" } | { route: "job", key: string } | null}
+ */
+export function matchApiRoute(method, pathname) {
+  if (method !== "GET") return null;
+  if (pathname === "/api/state") return { route: "state" };
+  const m = /^\/api\/jobs\/([^/]+)$/.exec(pathname);
+  if (m) {
+    try {
+      return { route: "job", key: decodeURIComponent(m[1]) };
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+/**
  * Reads a request body up to maxBytes, rejecting oversized Content-Length or streamed bytes.
  * @param {Request} request
  * @param {number} [maxBytes]

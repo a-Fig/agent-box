@@ -1,0 +1,7 @@
+# The page's headers on Cloudflare (Workers Static Assets), the same ones static.Handler sets on
+# boxd. static_test.go checks they match.
+/*
+  Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'; object-src 'none'
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: no-referrer
+  Cache-Control: no-cache

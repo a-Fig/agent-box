@@ -1,0 +1,3 @@
+# Workers Static Assets (controller/wrangler.jsonc) uploads this folder as the page; the Go
+# that embeds it for boxd is not part of it.
+*.go

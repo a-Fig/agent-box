@@ -1,12 +1,27 @@
 # Fleet Controller (`controller/`)
 
-Cloudflare Worker + SQLite Durable Object implementing the [`controller-v1`](../docs/controller-protocol.md) fleet state cache.
+Cloudflare Worker + SQLite Durable Object implementing the [`controller-v1`](../docs/controller-protocol.md) fleet state cache. It also serves the dashboard, view-only, behind Cloudflare Access ([dashboard-cloud.md](../docs/dashboard-cloud.md)): the page from `internal/dash/static` and `GET /api/state` from the cached host states.
 
 ## Layout
 
-- `src/index.js`: Worker entrypoint (`GET /v1/health`, bearer auth, route/ID/body-size validation, forwarding the buffered body to the `FLEET` Durable Object).
-- `src/fleet.js`: `Fleet` SQLite Durable Object (`hosts` and `usage` tables, validates the 256 KiB-capped payload once via `JSON.parse`, stores serialized `state`, and embeds it directly on reads).
-- `wrangler.jsonc`: Worker and `FLEET` SQLite Durable Object migration config (no D1, KV, or R2).
+- `src/index.js`: Worker entrypoint (`GET /v1/health`, bearer auth, route/ID/body-size validation, forwarding the buffered body to the `FLEET` Durable Object; the Access check on `/api/*`).
+- `src/access.js`: verifies the `Cf-Access-Jwt-Assertion` token (RS256 with WebCrypto, the team's keys cached for an hour and fetched again on an unknown `kid`; `aud`, `iss`, `exp`, and `email` in `OWNERS`).
+- `src/fleet.js`: `Fleet` SQLite Durable Object (`hosts`, `usage` and `meta` tables, validates the 256 KiB-capped payload once via `JSON.parse`, stores serialized `state`, and embeds it directly on reads; marks `viewer_seen_at` on each owner `/api/*` request).
+- `src/dash.js`: joins the hosts' cached states into one `dash.State` for `GET /api/state`, and finds a job for `GET /api/jobs/{key}`.
+- `wrangler.jsonc`: Worker, `FLEET` SQLite Durable Object migration and Static Assets config (no D1, KV, or R2). The assets are `../internal/dash/static`, the files boxd embeds; its `.assetsignore` leaves out the Go and its `_headers` gives the page boxd's security headers.
+
+## Dashboard API
+
+Every `/api/*` request needs a Cloudflare Access token for an email in `OWNERS`:
+
+| Answer | When |
+| --- | --- |
+| `503 not_configured` | `ACCESS_TEAM`, `ACCESS_AUD` or `OWNERS` isn't set |
+| `401 unauthorized` | no `Cf-Access-Jwt-Assertion`, or its token doesn't verify |
+| `403 forbidden` | the token's email isn't in `OWNERS` |
+| `200` `GET /api/state` | every host's last state joined, with `source: "controller"` and each machine's `seenAt` and `stale` |
+| `200` `GET /api/jobs/{key}` | the job from a host's cached state |
+| `404 not_on_controller` | a job no host reported lately, any other `/api/*` path, and every control (`POST`) until phase B |
 
 ## Local Tests
 
@@ -24,8 +39,21 @@ From `controller/`:
 npm install   # wrangler is pinned in package.json; there is no lockfile
 npx wrangler secret put HOST_TOKEN
 npx wrangler secret put CLIENT_TOKEN
+npx wrangler secret put ACCESS_AUD
+npx wrangler secret put ACCESS_TEAM
+npx wrangler secret put OWNERS
 npx wrangler deploy
 ```
+
+The dashboard needs a Cloudflare Access application first (Zero Trust → Access → Applications → Self-hosted), covering the Worker's hostname (its `workers.dev` one, or a custom domain), with a policy that allows the owner's email only. Then add a second Access application for the same hostname with the path `v1`, and a **Bypass** policy for Everyone: hosts and `box` reach `/v1/*` with bearer tokens, not an Access login, and without the bypass Access sends their requests to its login page and every host's pushes stop. (Access picks the application with the most specific path, so `/v1/*` gets the bypass and everything else the login.)
+
+The first application's settings:
+
+- `ACCESS_AUD` is the application's Audience (AUD) tag, from its overview.
+- `ACCESS_TEAM` is the Zero Trust team name: `myteam` in `myteam.cloudflareaccess.com`.
+- `OWNERS` is the emails allowed in, comma-separated, like `owner@example.com`. They should match the Access policy.
+
+`ACCESS_TEAM` and `OWNERS` aren't secret, so they can be `vars` in a local, uncommitted `wrangler.jsonc` instead; this repo is public, so the committed one names no team or email. Until all three are set, `/api/*` answers `503 not_configured`, and the page loads but has no data.
 
 Check bundle validity without deploying:
 
