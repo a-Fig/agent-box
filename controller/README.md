@@ -21,7 +21,7 @@ node --test controller/test/*.test.mjs
 From `controller/`:
 
 ```sh
-npm ci
+npm install   # wrangler is pinned in package.json; there is no lockfile
 npx wrangler secret put HOST_TOKEN
 npx wrangler secret put CLIENT_TOKEN
 npx wrangler deploy
