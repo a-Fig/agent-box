@@ -2,6 +2,8 @@
 
 `controller-v1` is the HTTP+JSON contract for the lightweight cloud state cache (Cloudflare Worker + Durable Object SQLite) that lets `box` and `box app` see a host's last known dashboard state when the host itself is asleep or unreachable.
 
+The dashboard on Cloudflare (#340) adds `/api/*` for the owner's browser and `/v1/hosts/{id}/commands` and `/v1/cloud/pause`: see [dashboard-cloud.md](dashboard-cloud.md).
+
 Golden fixtures live under [`docs/protocol/controller-v1/`](protocol/controller-v1/).
 
 _Status: frozen v1 contract (2026-11-27), tracking #276, #277, #278, and #280._
