@@ -30,22 +30,23 @@ const (
 // stalled for a core or for memory, or -1 on a kernel without pressure figures.
 type counters struct {
 	mem              int64 // RAM without the file cache (but with tmpfs) or reclaimable kernel memory
-	swap             int64 // -1 when the kernel doesn't say
+	swap             int64 // without pages that are in RAM too, so mem+swap counts each once; -1 when unknown
 	cpuWait, memWait int64
 	oom              int64 // out-of-memory kills since the box started
 }
 
 // usageScript prints the line parseCounters reads, "U <current> <file> <shmem>
-// <slab_reclaimable> <swap> <cpu wait> <memory wait> <oom kills>", with bash's own reads, so a poll starts no extra processes in the box.
+// <slab_reclaimable> <swap> <swapcached> <cpu wait> <memory wait> <oom kills>", with bash's
+// own reads, so a poll starts no extra processes in the box.
 const usageScript = `( cd /sys/fs/cgroup 2>/dev/null || exit 0
-cur= file= shmem= slab= swap=-1 cw=-1 mw=-1 oom=
+cur= file= shmem= slab= swap=-1 sc=-1 cw=-1 mw=-1 oom=
 read -r cur < memory.current
 read -r swap < memory.swap.current
-while read -r k v; do case $k in file) file=$v;; shmem) shmem=$v;; slab_reclaimable) slab=$v;; esac; done < memory.stat
+while read -r k v; do case $k in file) file=$v;; shmem) shmem=$v;; slab_reclaimable) slab=$v;; swapcached) sc=$v;; esac; done < memory.stat
 while read -r k v; do [ "$k" = oom_kill ] && oom=$v; done < memory.events
 while read -r k a b c t; do [ "$k" = some ] && cw=${t#total=}; done < cpu.pressure
 while read -r k a b c t; do [ "$k" = some ] && mw=${t#total=}; done < memory.pressure
-echo "U $cur $file $shmem $slab $swap $cw $mw $oom" ) 2>/dev/null
+echo "U $cur $file $shmem $slab $swap $sc $cw $mw $oom" ) 2>/dev/null
 `
 
 // parseCounters finds usageScript's line in a scan's output. ok is false when it is missing or
@@ -53,10 +54,10 @@ echo "U $cur $file $shmem $slab $swap $cw $mw $oom" ) 2>/dev/null
 func parseCounters(out []byte) (c counters, ok bool) {
 	for l := range strings.Lines(string(out)) {
 		f := strings.Fields(l)
-		if len(f) != 9 || f[0] != "U" {
+		if len(f) != 10 || f[0] != "U" {
 			continue
 		}
-		var n [8]int64
+		var n [9]int64
 		for i := range n {
 			v, err := strconv.ParseInt(f[i+1], 10, 64)
 			if err != nil {
@@ -64,7 +65,11 @@ func parseCounters(out []byte) (c counters, ok bool) {
 			}
 			n[i] = v
 		}
-		return counters{mem: max(n[0]-n[1]+n[2]-n[3], 0), swap: n[4], cpuWait: n[5], memWait: n[6], oom: n[7]}, true
+		swap := int64(-1)
+		if n[4] >= 0 && n[5] >= 0 {
+			swap = max(n[4]-n[5], 0)
+		}
+		return counters{mem: max(n[0]-n[1]+n[2]-n[3], 0), swap: swap, cpuWait: n[6], memWait: n[7], oom: n[8]}, true
 	}
 	return counters{}, false
 }
@@ -109,7 +114,7 @@ type useAgg struct {
 	cpuWaitSecs, cpuWait             float64
 	memWaitSecs, memWait             float64
 	swapSecs, swapSum                float64
-	swapMax                          int64
+	swapMax, memSwapMax              int64
 	oom                              int64
 	oomSeen                          oomCount // a job's: where its kills are counted from
 	shared                           bool
@@ -129,8 +134,8 @@ func (a *useAgg) result() *dash.Usage {
 		u.MemAvg = int64(a.memSum / a.memSecs)
 	}
 	if a.swapSecs > 0 {
-		avg, most := int64(a.swapSum/a.swapSecs), a.swapMax
-		u.SwapAvg, u.SwapMax = &avg, &most
+		avg, most, both := int64(a.swapSum/a.swapSecs), a.swapMax, a.memSwapMax
+		u.SwapAvg, u.SwapMax, u.MemSwapMax = &avg, &most, &both
 	}
 	wait := func(stalled, secs float64) *float64 {
 		if secs == 0 {
@@ -214,6 +219,9 @@ func (w *Watcher) track(now time.Time, in Instance, c *counters) {
 		a.oom += a.oomSeen.since(c)
 		jobs = append(jobs, a)
 	}
+	for _, a := range jobs {
+		a.shared = a.shared || len(jobs) > 1
+	}
 	// Kills are a running count, so they are taken above. What follows needs a known stretch of time.
 	if prev.status != in.Status || now.Sub(prev.at) > maxUseGap {
 		return
@@ -268,6 +276,7 @@ func (w *Watcher) track(now time.Time, in Instance, c *counters) {
 			a.swapSecs += secs
 			a.swapSum += float64(c.swap) * secs
 			a.swapMax = max(a.swapMax, c.swap)
+			a.memSwapMax = max(a.memSwapMax, c.mem+c.swap)
 		}
 		if prev.c == nil {
 			return
@@ -284,7 +293,6 @@ func (w *Watcher) track(now time.Time, in Instance, c *counters) {
 	add(&b.agg)
 
 	for _, a := range jobs {
-		a.shared = a.shared || len(jobs) > 1
 		add(a)
 	}
 	switch {

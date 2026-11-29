@@ -271,8 +271,10 @@ otherwise), masks the tail as it masks every tail, records the end, and answers 
 A finished job's event also has its `dash.Usage` (#177). `internal/boxd/usage.go` adds both up from
 the polls, and as `box` reports a job's end, boxd takes one more reading. Memory is RAM without
 the file cache or reclaimable kernel memory, but with tmpfs, which can't be reclaimed. Swap is kept
-apart: a box swaps before it runs out of memory, so its RAM figure stops near the limit, and its swap
-shows how much more it needed. Out-of-memory kills are counted from the last good reading, so a
+apart, without pages that are in RAM too: a box swaps before it runs out of memory, so its RAM figure
+stops near the limit. What a job needed is `memSwapMax`, the most RAM and swap in one reading. The
+highest RAM and the highest swap can't be added, since My PC can move the same memory from one to the
+other. Out-of-memory kills are counted from the last good reading, so a
 failed scan or a freeze loses none. A boxd restart drops a running job's use so far. Incus's own memory figure includes the cache, as
 does the live page's. Time waiting for a core comes from `cpu.pressure`: `cpu.stat` shows no
 throttling, since `limits.cpu` pins a box to cores and sets no quota. Two readings more than a

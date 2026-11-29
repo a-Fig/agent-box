@@ -17,14 +17,19 @@ import (
 
 func TestParseCounters(t *testing.T) {
 	// The file cache and reclaimable kernel memory are left out, and tmpfs, which the kernel
-	// counts in the cache, is put back.
-	c, ok := parseCounters([]byte("U 1000 700 200 100 300 5 -1 2\nJ a b\n"))
-	if want := (counters{mem: 400, swap: 300, cpuWait: 5, memWait: -1, oom: 2}); !ok || c != want {
+	// counts in the cache, is put back. Swap leaves out pages that are in RAM too.
+	c, ok := parseCounters([]byte("U 1000 700 200 100 300 50 5 -1 2\nJ a b\n"))
+	if want := (counters{mem: 400, swap: 250, cpuWait: 5, memWait: -1, oom: 2}); !ok || c != want {
 		t.Fatalf("counters %+v, %v", c, ok)
 	}
-	for _, s := range []string{"", "U 1000 700 200 300 5 -1 2\n", "U x 700 200 100 300 5 5 2\n"} {
+	for _, s := range []string{"", "U 1000 700 200 300 5 -1 2\n", "U x 700 200 100 300 50 5 5 2\n"} {
 		if c, ok := parseCounters([]byte(s)); ok {
 			t.Errorf("%q gave %+v", s, c)
+		}
+	}
+	for _, s := range []string{"U 1000 0 0 0 -1 0 5 5 0\n", "U 1000 0 0 0 300 -1 5 5 0\n"} {
+		if c, ok := parseCounters([]byte(s)); !ok || c.swap != -1 {
+			t.Errorf("%q gave %+v, %v", s, c, ok)
 		}
 	}
 }
@@ -90,7 +95,7 @@ func (u *useBox) step(d time.Duration, pct float64, mem int64) {
 		state.CPU.Usage += int64(pct / 100 * 2 * float64(d))
 		u.in.State = &state
 		u.f.ins = []Instance{u.in}
-		u.f.counters = fmt.Sprintf("U %d 0 0 0 %d %d %d %d\n", mem, u.cur.swap, u.cur.cpuWait, u.cur.memWait, u.cur.oom)
+		u.f.counters = fmt.Sprintf("U %d 0 0 0 %d 0 %d %d %d\n", mem, u.cur.swap, u.cur.cpuWait, u.cur.memWait, u.cur.oom)
 	})
 }
 
@@ -178,6 +183,53 @@ func TestOOMKillsOutliveSkippedReadings(t *testing.T) {
 				t.Errorf("the box's lines have %d kills", box)
 			}
 		})
+	}
+}
+
+// My PC can move a job's memory to swap: its highest RAM and its highest swap are then the same
+// memory at different times.
+func TestMemSwapMaxIsFromOneReading(t *testing.T) {
+	u := newUseBox(t, fakeJob{name: "widget.20261124-175900-ab12", state: "running", meta: metaJSON})
+	ctx := context.Background()
+	u.step(0, 0, 1<<30)
+	u.w.Poll(ctx)
+	u.step(3*time.Second, 50, 3<<30)
+	u.w.Poll(ctx)
+	u.cur.swap = 5 << 29
+	u.step(3*time.Second, 50, 1<<29)
+	if !u.w.EndJob(ctx, dash.JobEndedBody{Box: "widget", ID: "20261124-175900-ab12", EndedAt: u.c.now()}) {
+		t.Fatal("the end wasn't taken")
+	}
+	got := u.w.Hist.Finished(Filter{Limit: 1}).Jobs[0].Usage
+	if got == nil || got.MemMax != 3<<30 || got.SwapMax == nil || *got.SwapMax != 5<<29 || got.MemSwapMax == nil || *got.MemSwapMax != 3<<30 {
+		t.Fatalf("usage: %+v", got)
+	}
+}
+
+// Two jobs given the same kill are shared, even if they only overlapped where no time is counted.
+func TestJobsAreSharedAcrossASkippedInterval(t *testing.T) {
+	u := newUseBox(t, fakeJob{name: "widget.20261124-175900-ab12", state: "running", meta: metaJSON},
+		fakeJob{name: "widget.20261124-175901-cd34", state: "running", meta: metaJSON})
+	ctx := context.Background()
+	u.step(0, 0, 1<<30)
+	u.w.Poll(ctx)
+	u.cur.oom = 1
+	u.step(2*time.Minute, 50, 1<<30)
+	u.f.set(func() {
+		for i := range u.f.jobs["widget"] {
+			j := &u.f.jobs["widget"][i]
+			j.state, j.exit, j.endedAt = "done", "137", u.c.now().Unix()
+		}
+	})
+	u.w.Poll(ctx)
+	jobs := u.w.Hist.Finished(Filter{Limit: 5}).Jobs
+	if len(jobs) != 2 {
+		t.Fatalf("%d jobs", len(jobs))
+	}
+	for _, j := range jobs {
+		if j.Usage == nil || j.Usage.OOMKills != 1 || !j.Usage.Shared {
+			t.Errorf("%s: %+v", j.ID, j.Usage)
+		}
 	}
 }
 
