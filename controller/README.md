@@ -4,7 +4,7 @@ Cloudflare Worker + SQLite Durable Object implementing the [`controller-v1`](../
 
 ## Layout
 
-- `src/index.js`: Worker entrypoint (`GET /v1/health`, bearer auth, route/ID/body-size validation, raw streaming to `FLEET` Durable Object; the Access check on `/api/*`).
+- `src/index.js`: Worker entrypoint (`GET /v1/health`, bearer auth, route/ID/body-size validation, forwarding the buffered body to the `FLEET` Durable Object; the Access check on `/api/*`).
 - `src/access.js`: verifies the `Cf-Access-Jwt-Assertion` token (RS256 with WebCrypto, the team's keys cached for an hour and fetched again on an unknown `kid`; `aud`, `iss`, `exp`, and `email` in `OWNERS`).
 - `src/fleet.js`: `Fleet` SQLite Durable Object (`hosts`, `usage` and `meta` tables, validates the 256 KiB-capped payload once via `JSON.parse`, stores serialized `state`, and embeds it directly on reads; marks `viewer_seen_at` on each owner `/api/*` request).
 - `src/dash.js`: joins the hosts' cached states into one `dash.State` for `GET /api/state`, and finds a job for `GET /api/jobs/{key}`.
@@ -36,7 +36,7 @@ node --test controller/test/*.test.mjs
 From `controller/`:
 
 ```sh
-npm ci
+npm install   # wrangler is pinned in package.json; there is no lockfile
 npx wrangler secret put HOST_TOKEN
 npx wrangler secret put CLIENT_TOKEN
 npx wrangler secret put ACCESS_AUD
