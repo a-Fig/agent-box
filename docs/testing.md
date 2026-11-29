@@ -356,8 +356,8 @@ mode full; now                                                        # 202, the
 curl -s "$U/api/history?range=day" | python -c "import json,sys; b=json.load(sys.stdin)['buckets'][-1]; print(sum(b['jobs']['byResult'].values()), b['queued'])"
 ```
 
-The last line prints this hour's job count and `{'jobs', 'started', 'medianWaitSeconds', 'p90WaitSeconds'}`. Both
-grow after the next two checks. The page shows the same numbers under History.
+The last line prints this hour's job count and
+`{'jobs', 'started', 'medianWaitSeconds', 'p90WaitSeconds'}`. Both grow after the next two checks. The page shows the same numbers under History.
 
 ### Pushed result
 
@@ -410,7 +410,8 @@ mode full; now   # 202, full
 ```
 
 The job starts within about 10s, and its end is pushed as above. History's `queued` for the hour
-counts it, with its wait (`started: 1`, `medianWaitSeconds` about 11 on 2026-11-25).
+counts it, with its wait (`started: 1`, `medianWaitSeconds` about 11 on 2026-11-25; with one wait,
+`p90WaitSeconds` is the same).
 
 ### Paused mid-run push
 

@@ -1542,7 +1542,8 @@ a.hbar:hover .truncate {
   font-size: 0.75rem;
   color: var(--muted-foreground);
 }
-/* The change against the span before (#292): small and quiet, as more jobs is neither good nor bad. */
+/* The change against the span before (#292): small and quiet, as more jobs is neither good nor bad.
+   The queued tile's waits (.wait) share the look. */
 .stat .delta {
   display: block;
   margin-top: 0.25rem;

@@ -229,7 +229,7 @@ function timeline(d, range) {
     const bx = left + step * i + step * 0.2;
     if (n) kids.push(s("rect", { x: bx, y: 100 - (n / qmax) * 26, width: Math.max(2, step * 0.6), height: (n / qmax) * 26, rx: 2, fill: "var(--s7)" }));
     const lines = [label(b, range) + ": " + (n ? n + " queued" : "none queued")];
-    if (q.started) lines.push(q.started + " started; waited " + dur(q.medianWaitSeconds) + " p50, " + dur(q.p90WaitSeconds) + " p90");
+    if (q.started) lines.push(q.started + " started; waited " + dur(q.medianWaitSeconds) + " p50, " + dur(q.p90WaitSeconds || 0) + " p90");
     queuedHits.push(s("rect", tip(lines.join("\n"), { class: "hit", x: left + step * i, y: 70, width: step, height: 30 })));
   });
   kids.push(s("g", { class: "row" }, queuedHits));
@@ -374,7 +374,7 @@ const history = {
           [hours.toFixed(hours < 10 ? 1 : 0), "box-hours", delta(hours, P.boxHours || 0, "", hours >= 10), "Hours boxes existed, added up over all boxes: two boxes for an hour are 2 box-hours."],
           [refused, "turned away", delta(refused, P.refused || 0), REFUSED_HINT],
           [queuedN, "queued", delta(queuedN, P.queued || 0), QUEUED_HINT + (startedN ? " The waits are of those that started: p50 is the median, p90 what 9 in 10 waited at most." : ""), startedN ? "wait " + dur(wait) + " p50 · " + dur(wait90) + " p90" : ""],
-        ].map(([v, l, dl, about, more]) => h("div", { class: "group stat" }, h("b", null, String(v)), h("span", hint(about, {}, true), l), more ? h("small", { class: "delta" }, more) : null, dl ? h("small", { class: "delta" }, dl) : null)),
+        ].map(([v, l, dl, about, more]) => h("div", { class: "group stat" }, h("b", null, String(v)), h("span", hint(about, {}, true), l), more ? h("small", { class: "delta wait" }, more) : null, dl ? h("small", { class: "delta" }, dl) : null)),
       ),
       h(
         "div",
