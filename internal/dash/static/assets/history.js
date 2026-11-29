@@ -60,7 +60,11 @@ function spanOf(b, range) {
   return { since: new Date(b.start).toISOString(), until: new Date(Date.parse(b.start) + STEP[range]).toISOString() };
 }
 // A mark that opens Jobs: a click or Enter goes to href. A tap shows the mark's numbers first
-// (tip.js), as every other mark's does; a second tap on it opens its jobs.
+// (tip.js), as every other mark's does; a second tap on it opens its jobs. A tap anywhere else
+// disarms it, so a later tap on it shows its numbers again.
+document.addEventListener("pointerdown", (e) => {
+  for (const o of document.querySelectorAll("[data-armed]")) if (o !== e.target) o.removeAttribute("data-armed");
+});
 const go = (href) => ({
   class: "hit go",
   role: "link",
