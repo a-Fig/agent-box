@@ -8,7 +8,8 @@
 // answer as boxd's will, with the same status codes and errors. -unreachable starts it with the
 // API down, for the "PC unreachable" screen; GET /dev/down and /dev/up switch that while it runs.
 // -scenario controller serves the page as the fleet controller does on Cloudflare: only the
-// state and single jobs (docs/dashboard-cloud.md).
+// state, single jobs and the controls it queues for a host (docs/dashboard-cloud.md). The PC
+// answers a control after a second; the stale second host never does, so its controls expire.
 package main
 
 import (
@@ -96,9 +97,10 @@ func (s *server) routes() http.Handler {
 	}
 	api("GET /api/state", s.handleState)
 	if s.sc.State.Source == dash.SourceController {
-		// As the fleet controller answers in phase A (docs/dashboard-cloud.md): the state and single
-		// jobs, and nothing else.
+		// As the fleet controller answers (docs/dashboard-cloud.md): the state, single jobs and the
+		// controls it carries to a host, and nothing else.
 		api("GET /api/jobs/{key}", s.handleJob)
+		s.commandRoutes(api)
 		api("/api/", func(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusNotFound, controllerError{"not_on_controller", "This is on the PC's own dashboard."})
 		})

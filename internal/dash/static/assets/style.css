@@ -393,6 +393,20 @@ code {
   opacity: 0.64;
   cursor: not-allowed;
 }
+/* On Cloudflare, a control waiting for its host (up to a minute) breathes until the host answers. */
+.btn[aria-busy="true"],
+.icon-btn[aria-busy="true"],
+.segmented button[aria-busy="true"] {
+  animation: working 1.2s var(--ease) infinite alternate;
+}
+@keyframes working {
+  from {
+    opacity: 0.64;
+  }
+  to {
+    opacity: 0.32;
+  }
+}
 .btn-sm {
   height: 1.75rem;
   padding: 0 calc(0.625rem - 1px);

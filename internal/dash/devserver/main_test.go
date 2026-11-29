@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -98,8 +99,86 @@ func TestControllerScenario(t *testing.T) {
 			t.Errorf("%s: %d %s", p, code, body)
 		}
 	}
-	if code, _, _ := call(t, ts, "POST", "/api/mode", `{"mode":"full"}`, true); code != 404 {
-		t.Errorf("mode: %d, want 404 until phase B", code)
+	if code, _, body := call(t, ts, "POST", "/api/queue/x.1/front", `{}`, true); code != 404 {
+		t.Errorf("queue front: %d %s, want 404: the controller doesn't carry it", code, body)
+	}
+}
+
+// The controller scenario queues the page's controls for the host X-Agent-Box-Host names
+// (docs/dashboard-cloud.md, phase B): the PC answers after a second, as boxd would; the stale host
+// never collects them, and they expire.
+func TestControllerCommands(t *testing.T) {
+	s, ts := start(t, "controller")
+	at := t0
+	s.mu.Lock()
+	s.now = func() time.Time { return at }
+	s.mu.Unlock()
+	wait := func(d time.Duration) {
+		s.mu.Lock()
+		at = at.Add(d)
+		s.mu.Unlock()
+	}
+	send := func(host, path, body string) (int, []byte) {
+		req, _ := http.NewRequest("POST", ts.URL+path, strings.NewReader(body))
+		req.Header.Set(dash.ControlHeader, "1")
+		req.Header.Set("Content-Type", "application/json")
+		if host != "" {
+			req.Header.Set("X-Agent-Box-Host", host)
+		}
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		var b bytes.Buffer
+		b.ReadFrom(res.Body)
+		return res.StatusCode, b.Bytes()
+	}
+	look := func(id string) pageCommand {
+		code, _, body := call(t, ts, "GET", "/api/commands/"+id, "", false)
+		var c pageCommand
+		if code != 200 || json.Unmarshal(body, &c) != nil {
+			t.Fatalf("command %s: %d %s", id, code, body)
+		}
+		return c
+	}
+	if code, body := send("", "/api/mode", `{"mode":"full"}`); code != 400 {
+		t.Errorf("no host: %d %s", code, body)
+	}
+	code, body := send("pc", "/api/mode", `{"mode":"full"}`)
+	var q struct{ ID, Status string }
+	if code != 202 || json.Unmarshal(body, &q) != nil || q.Status != "queued" || q.ID == "" {
+		t.Fatalf("queued: %d %s", code, body)
+	}
+	if c := look(q.ID); c.Status != "queued" || c.Result != nil {
+		t.Errorf("at once: %+v", c)
+	}
+	wait(commandDelay)
+	c := look(q.ID)
+	var m dash.Machine
+	if c.Status != "done" || c.Host != "pc" || c.Result == nil || c.Result.Status != 202 || json.Unmarshal(c.Result.Body, &m) != nil || m.ModeRequested == nil || m.ModeRequested.Mode != "full" {
+		t.Fatalf("done: %+v", c)
+	}
+	// A refusal comes back as the host's reply, not the controller's.
+	_, body = send("pc", "/api/mode", `{"mode":"turbo"}`)
+	json.Unmarshal(body, &q)
+	wait(commandDelay)
+	var e dash.ErrorBody
+	if c := look(q.ID); c.Status != "done" || c.Result.Status != 400 || json.Unmarshal(c.Result.Body, &e) != nil || e.Code != dash.CodeBadRequest {
+		t.Errorf("refused: %+v", c)
+	}
+	_, body = send("studio", "/api/mode", `{"mode":"full"}`)
+	json.Unmarshal(body, &q)
+	wait(commandDelay)
+	if c := look(q.ID); c.Status != "queued" {
+		t.Errorf("stale host, a second on: %+v", c)
+	}
+	wait(commandExpiry)
+	if c := look(q.ID); c.Status != "expired" || c.Result != nil {
+		t.Errorf("stale host: %+v", c)
+	}
+	if code, _, _ := call(t, ts, "GET", "/api/commands/c-nope", "", false); code != 404 {
+		t.Errorf("no such command: %d", code)
 	}
 }
 

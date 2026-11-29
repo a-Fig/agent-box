@@ -182,7 +182,7 @@ async function saveRename(id, input) {
   ed.err = "";
   changed();
   try {
-    S.machines.set(m.id, await post("/api/machine/name", { name }));
+    S.machines.set(m.id, await post("/api/machine/name", { name }, m.id));
     stopRename();
   } catch (e) {
     if (ed) {
@@ -197,7 +197,7 @@ async function saveRename(id, input) {
 
 function nameHead(m, el) {
   if (ed?.id !== m.id) {
-    return h("div", { class: "host-name" }, h("h2", null, m.name), control("rename-open", { class: "icon-btn", type: "button", title: S.cloud ? null : "Rename", "aria-label": "Rename " + m.name, onclick: () => startRename(m) }, icon("pencil")));
+    return h("div", { class: "host-name" }, h("h2", null, m.name), control("rename-open", { host: m.id, class: "icon-btn", type: "button", title: "Rename", "aria-label": "Rename " + m.name, onclick: () => startRename(m) }, icon("pencil")));
   }
   const key = "rename-" + m.id;
   let input = el.querySelector(`[data-key="${CSS.escape(key)}"]`);

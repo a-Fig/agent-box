@@ -75,7 +75,8 @@ The page, when `source` is `"controller"`:
   PC's dashboard, and link to it when the state names it.
   `GET /api/jobs/{key}` answers from the cached jobs; other `GET /api/*` paths answer
   `404 {"error":"not_on_controller"}`;
-- in phase A, shows its controls disabled with the tip "Controls arrive with the next release".
+- in phase A, showed its controls disabled with the tip "Controls arrive with the next release".
+  Phase B sends them (below); the page side is in [ui.md](ui.md#live-updates).
 
 `/api/state` is also how the controller counts viewers: an `/api/*` request by an owner marks
 "seen a viewer at T", which phase B's poll interval reads.

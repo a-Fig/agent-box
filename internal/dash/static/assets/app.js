@@ -78,13 +78,16 @@ function fleetRow(m, r) {
   // The same dots as Overview's card: hollow when the host doesn't answer, red when it answers but
   // nothing applies its mode.
   const dot = !m.reachable ? "dot-off" : !alive ? "dot-bad" : modeDot(m.mode);
-  // The hint says what the line says.
+  // The hint says what the line says, in the same order.
+  const quiet = "The controller hasn't heard from this host for a few minutes: it may be asleep or off.";
   const about = !m.reachable
     ? "The host isn't answering: it may be asleep or off."
-    : m.stale && m.seenAt
-      ? "The controller hasn't heard from this host for a few minutes: it may be asleep or off. Its mode, boxes and jobs are as it last reported them."
     : !alive
-      ? "Nothing applies the mode on this host, so mode changes wait."
+      ? m.stale && m.seenAt
+        ? "At its last report nothing applied the mode on this host, so mode changes wait. " + quiet
+        : "Nothing applies the mode on this host, so mode changes wait."
+      : m.stale && m.seenAt
+        ? quiet + " Its mode, boxes and jobs are as it last reported them."
       : req
         ? "Switching to " + modeLabel(req.mode) + ", asked from " + req.by + "."
         : (MODE_HINTS[m.mode] || "") + (m.enforcer === "headless" ? " Nobody is logged on, so the headless enforcer applies it." : "");
@@ -133,8 +136,17 @@ function setDrawer(open) {
   render();
 }
 
+// On Cloudflare, before the controller has given a state: why not, in its own words (S.refused).
+function refusedText(e) {
+  if (e?.code === "not_configured") return ["Sign-in isn't set up", "The controller answers this page once Cloudflare Access is set up for it (docs/dashboard-cloud.md)."];
+  if (e?.code === "signed-out") return ["Signed out", e.message];
+  if (e?.status === 401 || e?.status === 403) return ["Not let in", "The controller didn't accept this sign-in: " + e.message];
+  return ["Cloudflare unreachable", e?.message || "The controller didn't answer."];
+}
+
 function unreachable() {
   const wait = Math.max(0, Math.round((S.nextTry - Date.now()) / 1000));
+  const [title, line] = S.cloud ? refusedText(S.refused) : ["PC unreachable", "The dashboard runs on the PC, and it isn't answering. It is probably asleep or off, or its memory was released from the tray, which stops the agents' Linux."];
   return h(
     "div",
     { class: "full-screen" },
@@ -142,8 +154,8 @@ function unreachable() {
       "div",
       { class: "empty", role: "alert" },
       h("span", { class: "empty-ico" }, icon("offline")),
-      h("p", { class: "empty-title" }, "PC unreachable"),
-      h("p", { class: "empty-line" }, "The dashboard runs on the PC, and it isn't answering. It is probably asleep or off, or its memory was released from the tray, which stops the agents' Linux."),
+      h("p", { class: "empty-title" }, title),
+      h("p", { class: "empty-line" }, line),
       h("p", { class: "empty-line", "data-retry": true }, "Trying again " + (wait ? "in " + wait + "s" : "now") + " · every " + RETRY_MS / 1000 + "s"),
       h("button", { class: "btn btn-sm btn-outline", onclick: retryNow }, icon("retry"), "Try now"),
       h("div", { class: "sidebar-foot" }, themeSwitch()),
@@ -233,7 +245,7 @@ function draw() {
     const title = h("h1", null);
     const top = h("header", { class: "topbar" }, h("button", { class: "icon-btn menu-toggle", "aria-label": "Open navigation", onclick: () => setDrawer(true) }, icon("menu")), title);
     // On Cloudflare, a line under the header says what this copy is (docs/dashboard-cloud.md).
-    const source = h("p", { class: "source-line", hidden: true }, icon("clock"), h("span", null, "This page shows what each host last reported. Logs, history and controls are on each PC's own dashboard."));
+    const source = h("p", { class: "source-line", hidden: true }, icon("clock"), h("span", null, "This page shows what each host last reported, and its controls reach the host within a few seconds while it is awake. Logs and history are on each PC's own dashboard."));
     const el = h("div", { class: "app" }, h("span"), h("div", { class: "main" }, top, source, content));
     shell = { el, content, title, source };
     root.replaceChildren(el);
