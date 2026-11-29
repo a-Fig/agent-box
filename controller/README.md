@@ -45,7 +45,9 @@ npx wrangler secret put OWNERS
 npx wrangler deploy
 ```
 
-The dashboard needs a Cloudflare Access application first (Zero Trust → Access → Applications → Self-hosted), covering the Worker's hostname (its `workers.dev` one, or a custom domain), with a policy that allows the owner's email only:
+The dashboard needs a Cloudflare Access application first (Zero Trust → Access → Applications → Self-hosted), covering the Worker's hostname (its `workers.dev` one, or a custom domain), with a policy that allows the owner's email only. Then add a second Access application for the same hostname with the path `v1`, and a **Bypass** policy for Everyone: hosts and `box` reach `/v1/*` with bearer tokens, not an Access login, and without the bypass Access sends their requests to its login page and every host's pushes stop. (Access picks the application with the most specific path, so `/v1/*` gets the bypass and everything else the login.)
+
+The first application's settings:
 
 - `ACCESS_AUD` is the application's Audience (AUD) tag, from its overview.
 - `ACCESS_TEAM` is the Zero Trust team name: `myteam` in `myteam.cloudflareaccess.com`.
