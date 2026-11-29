@@ -96,10 +96,14 @@ Moving from nightly to stable doesn't go back to an older release, as in Murmur:
 until a stable release passes it. **Go back to stable** on the dashboard does go back:
 
 - it writes the newer nightly that boxd or the tray runs to `user.agent-box.update-hold`;
-- each part running that nightly, or an older one, then installs the latest stable release at its
-  next hourly check, older or not;
-- a rollback pin (`boxtray-update.json`) doesn't stop it, and a hold is never lowered (a second
-  press, or a stale page, gets 409);
+- each part running that nightly, or an older one, then leaves it at its next hourly check. On
+  the nightly channel it installs the newest release newer than the hold when one is out, and
+  goes back to stable only when none is; on the stable channel it installs the latest stable
+  release, older or not. Going forward came with #354 (2026-11-29): a host held at a nightly and
+  set to nightly once a newer nightly was out went back to v0.1.10, from before #329, which can't
+  follow nightly, and stayed there until a newer stable release;
+- a rollback pin (`boxtray-update.json`) doesn't stop it, back or forward, as boxd has no pin, and
+  a hold is never lowered (a second press, or a stale page, gets 409);
 - builds from before #329 know no hold (`Version.channels` is false), so they aren't offered it;
 - the nightly channel takes no nightly that isn't newer than the hold, so the same nightly doesn't
   come straight back. Murmur hit that loop (its #1197): releases from before its hold didn't know
@@ -107,7 +111,7 @@ until a stable release passes it. **Go back to stable** on the dashboard does go
   release from before #329 follows stable only, so one gone back to stays there.
 
 The hold stays in the project. Once both parts run something newer, it does nothing more. A
-nightly at or below it that is installed by hand goes back to stable at the next check, unless
+nightly at or below it that is installed by hand leaves it at the next check, as above, unless
 updates are Off. The laptop's box has no Go back to stable; `box update --version <tag>`
 installs one.
 
@@ -119,7 +123,8 @@ All of them follow the same steps:
 3. Run the new binary with `--version`, and refuse it unless it prints the tag.
 4. Swap it in, keeping the old one beside it as `.old`.
 
-A part never moves to an older version on its own, except to go back to stable from a held nightly,
+A part never moves to an older version on its own, except to go back to stable from a held nightly
+when its channel offers nothing newer than the hold,
 and `AGENT_BOX_NO_UPDATE=1` turns all of this off.
 
 - **box.exe** (`cmd/box/update.go`, `internal/update`). There's no daemon on the laptop. The

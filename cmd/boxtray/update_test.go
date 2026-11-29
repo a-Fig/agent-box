@@ -221,6 +221,20 @@ func TestTrayGoesBackPastItsPin(t *testing.T) {
 	}
 }
 
+// On the nightly channel, a held tray goes forward to a nightly newer than the hold, past its pin
+// (the held nightly reinstalled by hand pins the newer one), as boxd does (#354).
+func TestTrayHeldGoesForwardPastItsPin(t *testing.T) {
+	const nightly, later = "v0.4.1-nightly.20261128.1", "v0.4.1-nightly.20261129.1"
+	gh := &trayReleases{latest: "v0.4.0", newest: later}
+	u, _, _ := newTestTrayUpdater(t, nightly, nightly, gh)
+	os.WriteFile(u.Pin, []byte(`{"skip":"`+later+`"}`), 0o644)
+	u.Setting = func(context.Context) (string, string, error) { return "nightly", nightly, nil }
+	u.maintain(context.Background(), true)
+	if b, _ := os.ReadFile(u.Exe); !strings.HasPrefix(string(b), "boxtray "+later) {
+		t.Fatalf("boxtray.exe = %q", b)
+	}
+}
+
 // By hand on the nightly channel, an older release pins the nightly, so the hour doesn't undo it.
 func TestTrayByHandPinsTheChannelsRelease(t *testing.T) {
 	const nightly = "v0.4.1-nightly.20261128.1"

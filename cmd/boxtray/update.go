@@ -79,8 +79,8 @@ func (u *trayUpdater) maintain(ctx context.Context, active bool) {
 			u.Logf("update: can't read the host's update choice (%v): not checking this hour", err)
 		} else if rel, ok, err := update.Target(ctx, u.GitHub, channel, disk, hold); err != nil {
 			u.Logf("update: no %s release (%v)", update.Channel(channel), err)
-		} else if ok && (rel.Tag != u.skip() || update.GoingBack(disk, hold)) { // going back was asked for: the pin doesn't stop it
-			if update.GoingBack(disk, hold) {
+		} else if ok && !update.PinSkips(rel.Tag, u.skip(), disk, hold) {
+			if update.GoingBack(disk, rel.Tag, hold) {
 				u.Logf("update: going back to stable from %s, as asked on the page", disk)
 			}
 			if err := u.install(ctx, rel); err != nil {
