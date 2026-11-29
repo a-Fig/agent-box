@@ -130,8 +130,8 @@ When capacity blocks a run, the CLI and MCP report the limiting resource and whe
 
 To show last-known host state when a host is unreachable, configure an optional `controller-v1` server:
 
-- **Host (`boxd.json`):** add `"controller": {"url": "https://...", "token_file": "/etc/agent-box/controller-host.token", "id": "pc"}` (`id` defaults to `machineId` sanitized to `^[a-z0-9-]{1,40}$`; single-host setups without `hosts.json` should set `"id": "pc"` matching `BOX_REMOTE` so offline fallback matches by default). Missing or unreadable `token_file` disables publishing with a warning without blocking `boxd`.
-- **Client (`agent-box/controller.json`):** add `{"url": "https://...", "token_file": "/path/to/client.token"}` (`https://`, or loopback `http://` for tests). In `hosts.json`, set `"controller_id"` on a host if its controller ID differs from `"name"`. When all hosts are reachable, `box status` makes zero controller requests.
+- **Host (`boxd.json`):** add `"controller": {"url": "https://...", "token_file": "/etc/agent-box/controller-host.token", "id": "pc"}` (`id` defaults to `machineId` sanitized to `^[a-z0-9-]{1,40}$`; single-host setups without `hosts.json` should set `"id": "pc"` matching `BOX_REMOTE` so offline fallback matches by default). Missing or unreadable `token_file` disables publishing with a warning without blocking `boxd`. `"commands": true` (off by default) also runs the controls pressed on the Cloudflare dashboard, after boxd checks the control against its own list and the presser against its `owners` ([docs/dashboard-cloud.md](docs/dashboard-cloud.md)).
+- **Client (`agent-box/controller.json`):** add `{"url": "https://...", "token_file": "/path/to/client.token"}` (`https://`, or loopback `http://` for tests). In `hosts.json`, set `"controller_id"` on a host if its controller ID differs from `"name"`. When all hosts are reachable, `box status` makes zero controller requests. With a controller, `box run` reads its pause on cloud launches before it picks a cloud host: paused, or unreadable within 2 s, cloud hosts are unavailable.
 
 ## Website previews
 

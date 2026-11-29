@@ -3,6 +3,7 @@
 package controller
 
 import (
+	"encoding/json"
 	"fmt"
 	"net"
 	"net/url"
@@ -28,6 +29,12 @@ const (
 
 	// MaxHostIDLength is the maximum length of a controller host ID.
 	MaxHostIDLength = 40
+
+	// MaxResultBodyBytes caps a command result's encoded body (docs/dashboard-cloud.md).
+	MaxResultBodyBytes = 16 << 10
+
+	// CommandTTL is how long a queued, uncollected command waits before it expires.
+	CommandTTL = 60 * time.Second
 )
 
 // HealthResponse is returned by GET /v1/health.
@@ -65,6 +72,40 @@ type UsageResponse struct {
 	Day      string `json:"day"`
 	Requests int    `json:"requests"`
 	Limit    int    `json:"limit"`
+}
+
+// Command is one dashboard control queued for a host
+// (GET /v1/hosts/{id}/commands, docs/dashboard-cloud.md). Path is the boxd API
+// path as the page sent it, escaped; By is the owner's Access email.
+type Command struct {
+	ID        string          `json:"id"`
+	Method    string          `json:"method"`
+	Path      string          `json:"path"`
+	Body      json.RawMessage `json:"body,omitempty"`
+	By        string          `json:"by"`
+	CreatedAt time.Time       `json:"createdAt"`
+}
+
+// CommandsResponse is returned by GET /v1/hosts/{id}/commands. PollSec is when
+// the host should ask next.
+type CommandsResponse struct {
+	PollSec  int       `json:"pollSec"`
+	Commands []Command `json:"commands"`
+}
+
+// CommandResult is the body for POST /v1/hosts/{id}/commands/{cid}/result:
+// boxd's status and JSON reply, which the page handles as boxd's own.
+type CommandResult struct {
+	Status int             `json:"status"`
+	Body   json.RawMessage `json:"body,omitempty"`
+}
+
+// CloudPause is the controller's pause on cloud launches (GET and PUT /v1/cloud/pause).
+// A PUT sends Paused and By; the controller sets At.
+type CloudPause struct {
+	Paused bool       `json:"paused"`
+	By     string     `json:"by,omitempty"`
+	At     *time.Time `json:"at,omitempty"`
 }
 
 // ErrorResponse is the JSON error envelope returned by non-2xx controller responses.

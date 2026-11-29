@@ -72,15 +72,22 @@ func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) {
 }
 
 func (a *App) controllerClient() *controller.Client {
-	cfg, token, err := configuredController()
+	c, err := a.configuredControllerClient()
 	if err != nil {
 		if a.Warn != nil || a.Err != nil {
 			a.warn(fmt.Sprintf("box: controller config: %v", err))
 		}
 		return nil
 	}
-	if cfg == nil {
-		return nil
+	return c
+}
+
+// configuredControllerClient is the controller's client, nil without one, or
+// the error that makes controller.json unusable.
+func (a *App) configuredControllerClient() (*controller.Client, error) {
+	cfg, token, err := configuredController()
+	if err != nil || cfg == nil {
+		return nil, err
 	}
 	hc := &http.Client{Timeout: controllerTimeout}
 	if a.HTTP != nil {
@@ -90,7 +97,37 @@ func (a *App) controllerClient() *controller.Client {
 		URL:   cfg.URL,
 		Token: token,
 		HTTP:  hc,
+	}, nil
+}
+
+const (
+	cloudPauseTimeout = 2 * time.Second
+	cloudPausedWhy    = "cloud paused from the dashboard"
+	cloudPauseUnknown = "can't confirm cloud launches aren't paused"
+)
+
+// cloudPauseReason reads the controller's pause on cloud launches
+// (docs/dashboard-cloud.md): why cloud hosts can't start, or "" when they may.
+// Without a controller it is "". A pause that can't be read within 2 s counts
+// as set, since the pause is about money.
+func (a *App) cloudPauseReason(ctx context.Context) string {
+	client, err := a.configuredControllerClient()
+	if err != nil {
+		return cloudPauseUnknown
 	}
+	if client == nil {
+		return ""
+	}
+	ctx, cancel := context.WithTimeout(ctx, cloudPauseTimeout)
+	defer cancel()
+	p, err := client.CloudPause(ctx)
+	switch {
+	case err != nil:
+		return cloudPauseUnknown
+	case p.Paused:
+		return cloudPausedWhy
+	}
+	return ""
 }
 
 func (a *App) enrichControllerStatus(ctx context.Context, hosts []fleetHost, rows []fleetHostStatus, current *StatusReport, selected int, listOnly bool) {
