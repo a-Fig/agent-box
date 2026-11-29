@@ -34,7 +34,7 @@ The Cloudflare page is the one that works when the PC can't be reached.
 ## Login: Cloudflare Access
 
 An Access application covers the Worker's hostname, with a policy allowing the owner's email
-only. Access is free for up to 50 users, and its login is Cloudflare's, so we write no auth
+only, and a second application on the `v1` path with a Bypass policy, since hosts and box reach `/v1/*` with bearer tokens rather than an Access login. Access is free for up to 50 users, and its login is Cloudflare's, so we write no auth
 code beyond checking its token.
 
 Access sitting in front isn't relied on alone, since a hostname can be reached without it by
