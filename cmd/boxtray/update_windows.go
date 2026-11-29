@@ -31,14 +31,21 @@ func autoUpdater(args []string, inc mode.Incus, logf func(string, ...any), resta
 	}
 	u := newTrayUpdater(args, logf, restart)
 	if u != nil {
-		u.Setting = func(ctx context.Context) (string, string) {
-			// Unreadable is stable with no hold, as before the channel was a choice.
-			channel, _ := inc.ProjectConfig(ctx, update.ChannelKey)
-			hold, _ := inc.ProjectConfig(ctx, update.HoldKey)
-			return channel, hold
-		}
+		u.Setting = projectSetting(inc)
 	}
 	return u
+}
+
+// projectSetting reads the host's update choice from the project.
+func projectSetting(inc mode.Incus) func(context.Context) (string, string, error) {
+	return func(ctx context.Context) (string, string, error) {
+		channel, err := inc.ProjectConfig(ctx, update.ChannelKey)
+		if err != nil {
+			return "", "", err
+		}
+		hold, err := inc.ProjectConfig(ctx, update.HoldKey)
+		return channel, hold, err
+	}
 }
 
 // newTrayUpdater is this process's updater. args are the process's own (without the program),
@@ -85,6 +92,7 @@ func installByHand(tag string) int {
 	if u == nil {
 		return 1
 	}
+	u.Setting = projectSetting(mode.CLI{Run: wslIncus}) // to pin against the host's channel
 	if err := u.Install(context.Background(), tag); err != nil {
 		lg.Printf("--update %s: %v", tag, err)
 		return 1

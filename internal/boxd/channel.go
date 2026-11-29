@@ -82,9 +82,12 @@ func (w *Watcher) BackToStable(ctx context.Context, by string) (dash.Machine, er
 	hold := BackFrom(m)
 	switch {
 	case hold == "":
-		return m, &controlError{http.StatusConflict, dash.CodeBadRequest, "neither boxd nor the tray runs a nightly"}
+		return m, &controlError{http.StatusConflict, dash.CodeBadRequest, "neither boxd nor the tray runs a nightly it can go back from"}
 	case m.Updates != nil && m.Updates.Channel == update.ChannelOff:
 		return m, &controlError{http.StatusConflict, dash.CodeBadRequest, "updates are off on this host, so nothing would install"}
+	case m.Updates != nil && update.ValidTag(m.Updates.Hold) && !update.After(hold, m.Updates.Hold):
+		// A lower hold would let the held nightly back in (a second tab, or a stale page).
+		return m, &controlError{http.StatusConflict, dash.CodeBadRequest, "already going back from " + m.Updates.Hold}
 	}
 	if err := w.setProject(ctx, []string{"project", "set", mode.Project, update.HoldKey + "=" + hold}); err != nil {
 		return dash.Machine{}, err
@@ -102,12 +105,13 @@ func (w *Watcher) BackToStable(ctx context.Context, by string) (dash.Machine, er
 	return w.machine, nil
 }
 
-// BackFrom is the nightly Go back to stable would hold on m: the newer of the prereleases boxd and
-// the tray run, or "" when neither runs one.
+// BackFrom is the nightly Go back to stable would hold on m: the newer of the nightlies boxd and
+// the tray run, or "" when neither runs one. A build from before #329 (no Channels) knows no hold
+// and follows stable only, so it can't go back and isn't counted.
 func BackFrom(m dash.Machine) string {
 	hold := ""
 	for _, v := range []*dash.Version{m.Boxd, m.Tray} {
-		if v != nil && update.Prerelease(v.Tag) && update.After(v.Tag, hold) {
+		if v != nil && v.Channels && update.Nightly(v.Tag) && update.After(v.Tag, hold) {
 			hold = v.Tag
 		}
 	}

@@ -813,6 +813,7 @@ func buildNightly(w *world) {
 	const nightly = "v0.3.2-nightly.20261128.1"
 	w.machine.Boxd, w.machine.Tray = w.versions(nightly, nightly, 9*time.Hour)
 	w.machine.Tray.Commit = w.machine.Boxd.Commit
+	w.machine.Boxd.Channels, w.machine.Tray.Channels = true, true
 	w.machine.Updates = &dash.UpdateSetting{Channel: "nightly"}
 	w.updates = &dash.UpdateInfo{Latest: "v0.3.1", Nightly: nightly, CheckedAt: w.now.Add(-6 * time.Minute)}
 	w.history(w.now.Add(-24*time.Hour), 6)

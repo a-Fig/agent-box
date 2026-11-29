@@ -84,9 +84,12 @@ A PC host's choice covers its boxd and tray. It is set on the dashboard's Settin
 the `agents` project as `user.agent-box.updates` (`off`, `nightly`, unset for stable). The tray's
 updater and `update-boxd.sh` read it at their hourly checks. The laptop's box has its own,
 `box update --channel off|stable|nightly`, in `update.json`. `AGENT_BOX_NO_UPDATE=1` wins over
-either, and the page says when it does. One rule picks the release for every part,
+either, and the page says when it does. The tray and boxd pick their release with one rule,
 `update.Target` (`internal/update/channel.go`); `update-boxd.sh` asks the installed boxd for it
-(`boxd -update-target`).
+(`boxd -update-target`). box, which has no hold, takes its channel's release
+(`update.ChannelRelease`). If the choice can't be read, a check is skipped rather than taken for
+stable. Installing an older release by hand pins the channel's release, so the hourly check
+doesn't undo it, on nightly too.
 
 Moving from nightly to stable doesn't go back to an older release, as in Murmur: a nightly stays
 until a stable release passes it. **Go back to stable** on the dashboard does go back:
@@ -94,6 +97,9 @@ until a stable release passes it. **Go back to stable** on the dashboard does go
 - it writes the newer nightly that boxd or the tray runs to `user.agent-box.update-hold`;
 - each part running that nightly, or an older one, then installs the latest stable release at its
   next hourly check, older or not;
+- a rollback pin (`boxtray-update.json`) doesn't stop it, and a hold is never lowered (a second
+  press, or a stale page, gets 409);
+- builds from before #329 know no hold (`Version.channels` is false), so they aren't offered it;
 - the nightly channel takes no nightly that isn't newer than the hold, so the same nightly doesn't
   come straight back. Murmur hit that loop (its #1197): releases from before its hold didn't know
   the hold, so the stable release it went back to took the nightly again at once. Here, every

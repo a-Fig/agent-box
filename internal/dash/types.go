@@ -179,6 +179,9 @@ type Version struct {
 	// UpdatesOff says AGENT_BOX_NO_UPDATE turns this part's own updates off, whatever the host's
 	// choice (Machine.Updates): the tray's environment, or boxd's /etc/agent-box/update.env.
 	UpdatesOff bool `json:"updatesOff,omitempty"`
+	// Channels says the build follows the host's update channel and its hold (#329); false from one
+	// before, which follows stable releases only.
+	Channels bool `json:"channels,omitempty"`
 }
 
 // String is the short commit, with "+" for a modified build, or "unknown".

@@ -68,8 +68,9 @@ if [ -z "$TAG" ]; then
     say "boxd is a dev build ($cur), not a release: not updating (update-boxd.sh TAG installs one)"
     exit 0
   fi
-  channel=$(incus project get agents user.agent-box.updates </dev/null 2>/dev/null) || channel=
-  hold=$(incus project get agents user.agent-box.update-hold </dev/null 2>/dev/null) || hold=
+  # Unread, the choice isn't taken for stable: Off would install, and a held nightly come back.
+  channel=$(incus project get agents user.agent-box.updates </dev/null) || fail "can't read the host's update choice"
+  hold=$(incus project get agents user.agent-box.update-hold </dev/null) || fail "can't read the host's update choice"
   if [ "$channel" = off ]; then
     exit 0 # off on the dashboard: quiet, as an up-to-date hour is
   fi
@@ -85,8 +86,13 @@ if [ -z "$TAG" ]; then
         say "going back to stable: $cur to $TAG, as asked on the dashboard"
       fi
       ;;
-    2) TAG= ;; # a boxd from before -update-target: the latest stable release, below
-    *) fail "choosing a release: $why" ;;
+    *)
+      # A boxd from before -update-target fails on the flag: the latest stable release, below.
+      case $why in
+        *"flag provided but not defined"*) TAG= ;;
+        *) fail "choosing a release: $why" ;;
+      esac
+      ;;
   esac
 fi
 if [ -z "$TAG" ]; then

@@ -53,6 +53,19 @@ func Channel(c string) string {
 	return ChannelStable
 }
 
+// ChannelRelease is the channel's newest release, newer or not: the newest by tag on nightly, else
+// the latest stable release (Off's too, for a by-hand update and what is out). A by-hand install
+// that leaves it pins it, so the hourly check doesn't undo the install.
+func ChannelRelease(ctx context.Context, gh Lister, channel string) (Release, error) {
+	if Channel(channel) == ChannelNightly {
+		return gh.Newest(ctx)
+	}
+	return gh.Latest(ctx)
+}
+
+// Nightly says tag is a nightly's: what Go back to stable holds. A test prerelease isn't one.
+func Nightly(tag string) bool { return ValidTag(tag) && strings.Contains(tag, "-nightly.") }
+
 // Prerelease says tag is a release tag with a prerelease part: a nightly or a test prerelease.
 func Prerelease(tag string) bool { return ValidTag(tag) && strings.Contains(tag, "-") }
 

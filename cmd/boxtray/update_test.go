@@ -208,12 +208,40 @@ func TestTrayDevBuildOnDiskIsProbedHourly(t *testing.T) {
 
 // The host's channel, read at the hourly check: a nightly installs only on the nightly channel, and
 // Go back to stable on the page takes the tray back to the older stable release and keeps it there.
+// A rollback pin (from --update) doesn't stop Go back to stable.
+func TestTrayGoesBackPastItsPin(t *testing.T) {
+	const nightly = "v0.4.1-nightly.20261128.1"
+	gh := &trayReleases{latest: "v0.4.0", newest: nightly}
+	u, _, _ := newTestTrayUpdater(t, nightly, nightly, gh)
+	os.WriteFile(u.Pin, []byte(`{"skip":"v0.4.0"}`), 0o644)
+	u.Setting = func(context.Context) (string, string, error) { return "nightly", nightly, nil }
+	u.maintain(context.Background(), true)
+	if b, _ := os.ReadFile(u.Exe); !strings.HasPrefix(string(b), "boxtray v0.4.0") {
+		t.Fatalf("boxtray.exe = %q", b)
+	}
+}
+
+// By hand on the nightly channel, an older release pins the nightly, so the hour doesn't undo it.
+func TestTrayByHandPinsTheChannelsRelease(t *testing.T) {
+	const nightly = "v0.4.1-nightly.20261128.1"
+	gh := &trayReleases{latest: "v0.4.0", newest: nightly}
+	u, _, _ := newTestTrayUpdater(t, nightly, nightly, gh)
+	u.Setting = func(context.Context) (string, string, error) { return "nightly", "", nil }
+	if err := u.Install(context.Background(), "v0.4.0"); err != nil {
+		t.Fatal(err)
+	}
+	if u.skip() != nightly {
+		t.Fatalf("pinned %q", u.skip())
+	}
+}
+
 func TestTrayFollowsTheHostsChannel(t *testing.T) {
 	const nightly = "v0.4.1-nightly.20261128.1"
 	gh := &trayReleases{latest: "v0.4.0", newest: nightly}
 	u, restarts, _ := newTestTrayUpdater(t, "v0.4.0", "v0.4.0", gh)
 	channel, hold := "stable", ""
-	u.Setting = func(context.Context) (string, string) { return channel, hold }
+	var readErr error
+	u.Setting = func(context.Context) (string, string, error) { return channel, hold, readErr }
 	hour := func() {
 		u.next = time.Time{}
 		u.maintain(context.Background(), true)
@@ -240,6 +268,13 @@ func TestTrayFollowsTheHostsChannel(t *testing.T) {
 	if disk() != "v0.4.0" || *restarts != 2 {
 		t.Fatalf("the held nightly came back: on disk %s", disk())
 	}
+	// A failed read isn't stable with no hold: the held nightly doesn't come back.
+	readErr = errors.New("wsl isn't up")
+	hour()
+	if disk() != "v0.4.0" {
+		t.Fatalf("an unread hold let %s in", disk())
+	}
+	readErr = nil
 	channel = "off"
 	gh.latest = "v0.5.0"
 	hour()

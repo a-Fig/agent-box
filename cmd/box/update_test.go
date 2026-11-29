@@ -353,10 +353,20 @@ func TestUpdateChannel(t *testing.T) {
 	if got := read(t, u.Exe); !strings.HasPrefix(got, "box "+nightly) {
 		t.Fatalf("stable went back by itself: %q", got)
 	}
+	// By hand on nightly: the older release pins the nightly, so the hour doesn't undo it.
+	u.SetChannel("nightly")
+	if err := u.Update(context.Background(), "v0.3.1"); err != nil {
+		t.Fatal(err)
+	}
+	u.writeStamp(func() stamp { s := u.readStamp(); s.Checked = time.Time{}; return s }())
+	u.auto(context.Background())
+	if got := read(t, u.Exe); !strings.HasPrefix(got, "box v0.3.1") {
+		t.Fatalf("the hour undid a by-hand install: %q", got)
+	}
 	u.SetChannel("off")
 	gh.latest, gh.newest = "v0.4.0", ""
 	u.auto(context.Background())
-	if got := read(t, u.Exe); !strings.HasPrefix(got, "box "+nightly) {
+	if got := read(t, u.Exe); !strings.HasPrefix(got, "box v0.3.1") {
 		t.Fatalf("off installed: %q", got)
 	}
 	if s := u.readStamp(); s.Latest != "v0.4.0" || s.Channel != "off" {

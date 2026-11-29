@@ -212,7 +212,7 @@ func (u *updater) Update(ctx context.Context, tag string) error {
 	// latest stable release, so the hourly check doesn't undo it.
 	latest := rel.Tag
 	if tag != "" {
-		if l, err := u.GitHub.Latest(ctx); err == nil {
+		if l, err := u.release(ctx, u.readStamp().Channel); err == nil {
 			latest = l.Tag
 		}
 	}
@@ -229,10 +229,7 @@ func (u *updater) Update(ctx context.Context, tag string) error {
 // release is the channel's latest release: the newest nightly or stable release on the nightly
 // channel, else the latest stable one (Off's too, for box update and box status).
 func (u *updater) release(ctx context.Context, channel string) (update.Release, error) {
-	if update.Channel(channel) == update.ChannelNightly {
-		return u.GitHub.Newest(ctx)
-	}
-	return u.GitHub.Latest(ctx)
+	return update.ChannelRelease(ctx, u.GitHub, channel)
 }
 
 // SetChannel is `box update --channel off|stable|nightly`, saved in update.json for every session.
@@ -382,7 +379,7 @@ func skillSync(c joinConfig, was ...string) error {
 // autoUpdate runs box mcp's checks until ctx ends, unless AGENT_BOX_NO_UPDATE is set or this is
 // a dev build.
 func autoUpdate(ctx context.Context, a *App) {
-	if os.Getenv("AGENT_BOX_NO_UPDATE") != "" || version.Tag == "" {
+	if update.EnvOff(os.Getenv(update.NoUpdateEnv)) || version.Tag == "" {
 		return
 	}
 	u, err := newUpdater(a, os.Stderr) // stdout is the MCP stream
@@ -400,8 +397,8 @@ func autoUpdate(ctx context.Context, a *App) {
 	}
 }
 
-// behind is box status's line when a newer stable release is out than this box, as the last
-// check saw it.
+// behind is box status's line when a newer release is out on box's channel than this box, as the
+// last check saw it.
 func behind(stateDir, tag string) string {
 	b, err := os.ReadFile(filepath.Join(filepath.Dir(stateDir), "update.json"))
 	if err != nil || tag == "" {

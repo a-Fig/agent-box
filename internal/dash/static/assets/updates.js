@@ -36,13 +36,16 @@ async function send(m, path, body) {
 }
 
 const prerelease = (tag) => /^v\d+\.\d+\.\d+-/.test(tag || "");
+const nightly = (tag) => /^v\d+\.\d+\.\d+-nightly\./.test(tag || "");
+// A part that knows the host's channel and hold (#329): one from before follows stable only.
+const aware = (v) => !!v?.channels;
 const tagOf = (v) => (v?.commit ? v.tag || "a dev build" : null);
 
 // The nightly Go back to stable would hold: the newer of the nightlies boxd and the tray run, as
 // boxd's BackFrom decides it.
 function backFrom(m) {
   let hold = "";
-  for (const v of [m.boxd, m.tray]) if (prerelease(v?.tag) && (!hold || newer(v.tag, hold))) hold = v.tag;
+  for (const v of [m.boxd, m.tray]) if (aware(v) && nightly(v.tag) && (!hold || newer(v.tag, hold))) hold = v.tag;
   return hold;
 }
 
@@ -78,7 +81,8 @@ function notes(m, ch, hold, going) {
   const off = [m.boxd?.updatesOff && "boxd's (in /etc/agent-box/update.env)", m.tray?.updatesOff && "the tray's"].filter(Boolean);
   if (off.length) out.push("AGENT_BOX_NO_UPDATE turns " + off.join(" and ") + " updates off on this host, whatever this says.");
   if (hold && ch !== "off") {
-    if (going) out.push("Going back to the latest stable release from " + hold + ": each part installs it at its hourly check.");
+    if (going && !S.updates?.latest && S.updates?.checkedAt) out.push("Going back from " + hold + " once a stable release is out: there is none yet.");
+    else if (going) out.push("Going back to the latest stable release from " + hold + " at the hourly check.");
     else if (ch === "nightly" && ![m.boxd, m.tray].some((v) => prerelease(v?.tag) && newer(v.tag, hold))) out.push("On stable until a nightly newer than " + hold + " is out.");
   }
   return out;
@@ -94,8 +98,9 @@ function updatesRow(m, row, title) {
   const from = backFrom(m);
   const canGoBack = ch !== "off" && from && !(hold && !newer(from, hold));
   const sending = busy.has(m.id);
-  // A part on the held nightly or an older one goes back at its next check.
-  const going = !!hold && ch !== "off" && [m.boxd, m.tray].some((v) => prerelease(v?.tag) && !newer(v.tag, hold));
+  // A part on the held nightly or an older one goes back at its next check, if it knows the hold
+  // and nothing turns its updates off.
+  const going = !!hold && ch !== "off" && [m.boxd, m.tray].some((v) => aware(v) && !v.updatesOff && prerelease(v.tag) && !newer(v.tag, hold));
   const control = [
     canGoBack
       ? h(

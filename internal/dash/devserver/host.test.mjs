@@ -143,8 +143,8 @@ test("Settings' Updates row says what runs, switches the channel and goes back t
   const nightly = "v0.3.2-nightly.20261128.1";
   const { page, state } = await hostPage(t, (state) => {
     const m = state.machines[0];
-    m.boxd = { ...m.boxd, tag: nightly };
-    m.tray = { ...m.tray, commit: m.boxd.commit, tag: nightly, updatesOff: true };
+    m.boxd = { ...m.boxd, tag: nightly, channels: true };
+    m.tray = { ...m.tray, commit: m.boxd.commit, tag: nightly, updatesOff: true, channels: true };
     m.updates = { channel: "nightly" };
     state.updates = { latest: "v0.3.1", nightly, checkedAt: state.now };
   });
@@ -165,7 +165,7 @@ test("Settings' Updates row says what runs, switches the channel and goes back t
   assert.equal(await updates.getByRole("button", { name: "On, nightly" }).getAttribute("aria-pressed"), "true");
 
   await updates.getByRole("button", { name: "Go back to stable" }).click();
-  await updates.getByText("Going back to the latest stable release from " + nightly + ": each part installs it at its hourly check.").waitFor();
+  await updates.getByText("Going back to the latest stable release from " + nightly + " at the hourly check.").waitFor();
   // Held: nothing more to go back from, and the line no longer calls the nightly up to date.
   assert.equal(await updates.getByRole("button", { name: "Go back to stable" }).count(), 0);
   assert.equal(await updates.getByText("Up to date.").count(), 0);

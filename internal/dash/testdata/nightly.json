@@ -35,14 +35,16 @@
           "time": "2026-11-23T15:30:00Z",
           "modified": false,
           "tag": "v0.3.2-nightly.20261128.1",
-          "since": "2026-11-24T08:30:00Z"
+          "since": "2026-11-24T08:30:00Z",
+          "channels": true
         },
         "tray": {
           "commit": "e823842a1f0c9d6b7e5a4c3b2d1e0f9a8b7c6d5e",
           "time": "2026-11-23T12:30:00Z",
           "modified": false,
           "tag": "v0.3.2-nightly.20261128.1",
-          "since": "2026-11-24T08:30:00Z"
+          "since": "2026-11-24T08:30:00Z",
+          "channels": true
         },
         "config": {
           "sizes": [

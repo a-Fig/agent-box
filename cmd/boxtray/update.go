@@ -36,7 +36,7 @@ type trayUpdater struct {
 		Asset(context.Context, update.Release, string) ([]byte, error)
 	}
 	// Setting reads the host's channel and hold (update.ChannelKey, update.HoldKey); nil is stable.
-	Setting func(context.Context) (channel, hold string)
+	Setting func(context.Context) (channel, hold string, err error)
 	Run     update.Run
 	Now     func() time.Time
 	Restart func() // start the boxtray on disk in this process's place, and exit
@@ -70,12 +70,16 @@ func (u *trayUpdater) maintain(ctx context.Context, active bool) {
 	disk := u.onDisk(ctx)
 	if ask && disk != "" {
 		channel, hold := update.ChannelStable, ""
+		var err error
 		if u.Setting != nil {
-			channel, hold = u.Setting(ctx)
+			channel, hold, err = u.Setting(ctx)
 		}
-		if rel, ok, err := update.Target(ctx, u.GitHub, channel, disk, hold); err != nil {
+		// Unread, the choice isn't taken for stable: Off would install, and a held nightly come back.
+		if err != nil {
+			u.Logf("update: can't read the host's update choice (%v): not checking this hour", err)
+		} else if rel, ok, err := update.Target(ctx, u.GitHub, channel, disk, hold); err != nil {
 			u.Logf("update: no %s release (%v)", update.Channel(channel), err)
-		} else if ok && rel.Tag != u.skip() {
+		} else if ok && (rel.Tag != u.skip() || update.GoingBack(disk, hold)) { // going back was asked for: the pin doesn't stop it
 			if update.GoingBack(disk, hold) {
 				u.Logf("update: going back to stable from %s, as asked on the page", disk)
 			}
@@ -98,8 +102,8 @@ func (u *trayUpdater) maintain(ctx context.Context, active bool) {
 
 // Install is `boxtray.exe --update <tag>`: that release, a nightly, a test prerelease or an older
 // one, put in place by hand. The running tray and headless enforcer restart into it within a tick.
-// One older than the latest stable release pins: the hourly check
-// skips that stable release until a newer one comes out, as box update --rollback does.
+// One older than the channel's latest release pins: the hourly check
+// skips that release until a newer one comes out, as box update --rollback does.
 func (u *trayUpdater) Install(ctx context.Context, tag string) error {
 	rel, err := u.GitHub.ByTag(ctx, tag)
 	if err != nil {
@@ -109,7 +113,11 @@ func (u *trayUpdater) Install(ctx context.Context, tag string) error {
 		return err
 	}
 	skip := ""
-	if latest, err := u.GitHub.Latest(ctx); err == nil && update.After(latest.Tag, rel.Tag) {
+	channel := update.ChannelStable
+	if u.Setting != nil {
+		channel, _, _ = u.Setting(ctx)
+	}
+	if latest, err := update.ChannelRelease(ctx, u.GitHub, channel); err == nil && update.After(latest.Tag, rel.Tag) {
 		skip = latest.Tag
 		u.Logf("--update: the hourly check won't install %s; a newer release or --update %s will", skip, skip)
 	}
