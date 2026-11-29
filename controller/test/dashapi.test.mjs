@@ -123,7 +123,7 @@ test("GET /api/state joins every host's cached state, marks stale hosts and says
     assert.equal(res.status, 200);
     const state = await res.json();
 
-    assert.deepEqual(Object.keys(state), ["machines", "boxes", "jobs", "updates", "now", "source"]);
+    assert.deepEqual(Object.keys(state), ["machines", "boxes", "jobs", "updates", "now", "source", "cloudPaused"]);
     assert.equal(state.source, "controller");
     assert.equal(state.now, "2026-11-27T15:52:00Z");
     assert.deepEqual(state.updates, { from: "pc" }, "updates come from the host seen last");
@@ -157,6 +157,7 @@ test("GET /api/state with no hosts yet is an empty state", async () => {
       jobs: [],
       now: "2026-11-27T15:50:00Z",
       source: "controller",
+      cloudPaused: false,
     });
   } finally {
     s.close();
@@ -178,7 +179,7 @@ test("an owner's /api/* request marks when a viewer was last seen, whatever the 
   }
 });
 
-test("GET /api/jobs/{key} answers from the cached jobs; other /api/* paths and controls are not on the controller", async () => {
+test("GET /api/jobs/{key} answers from the cached jobs; other /api/* paths are not on the controller", async () => {
   const s = await setup();
   try {
     const pcState = readFixture("put-state.json").state;
@@ -196,8 +197,8 @@ test("GET /api/jobs/{key} answers from the cached jobs; other /api/* paths and c
       ["GET", "/api/history"],
       ["GET", "/api/events"],
       ["GET", "/api/jobs/%E0%A4%A"],
-      ["POST", "/api/mode"],
-      ["POST", "/api/jobs/" + encodeURIComponent(job.key) + "/cancel"],
+      ["POST", "/api/cloud"],
+      ["POST", "/api/boxes/lantern"],
     ]) {
       const r = await s.api(p, { method });
       assert.equal(r.status, 404, `${method} ${p}`);
