@@ -94,6 +94,23 @@ type Machine struct {
 	// it last heard from the host, and still shows its mode, boxes and jobs as last reported.
 	SeenAt *time.Time `json:"seenAt,omitempty"`
 	Stale  bool       `json:"stale,omitempty"`
+	// Updates is the host's update choice for its boxd and tray, set from the page (#329). Null
+	// from a boxd from before it.
+	Updates *UpdateSetting `json:"updates"`
+}
+
+// UpdateSetting is what a host's boxd and tray install on their own: Channel is "off", "stable"
+// or "nightly" (internal/update). Hold is the nightly Go back to stable went back from: a part
+// running it or an older prerelease goes back to the latest stable release, and the nightly
+// channel takes no nightly that isn't newer than it. "" when nothing is held.
+type UpdateSetting struct {
+	Channel string `json:"channel"`
+	Hold    string `json:"hold,omitempty"`
+}
+
+// UpdatesBody is POST /api/machine/updates.
+type UpdatesBody struct {
+	Channel string `json:"channel"`
 }
 
 // HostStaleAfter is how long after a host's last report the controller marks it Stale.
@@ -168,6 +185,12 @@ type Version struct {
 	// tray's, when the tray's key took this value (boxd's start, if it held it already). The page
 	// reads how long boxd and the tray have differed from it. Null in a build's own --version.
 	Since *time.Time `json:"since,omitempty"`
+	// UpdatesOff says AGENT_BOX_NO_UPDATE turns this part's own updates off, whatever the host's
+	// choice (Machine.Updates): the tray's environment, or boxd's /etc/agent-box/update.env.
+	UpdatesOff bool `json:"updatesOff,omitempty"`
+	// Channels says the build follows the host's update channel and its hold (#329); false from one
+	// before, which follows stable releases only.
+	Channels bool `json:"channels,omitempty"`
 }
 
 // String is the short commit, with "+" for a modified build, or "unknown".

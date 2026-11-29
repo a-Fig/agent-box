@@ -10,8 +10,10 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/a-Fig/agent-box/internal/boxd"
 	"github.com/a-Fig/agent-box/internal/dash"
 	"github.com/a-Fig/agent-box/internal/dash/fixture"
+	"github.com/a-Fig/agent-box/internal/update"
 )
 
 // server holds the scenario as it plays: the state boxd would hold, the finished jobs its
@@ -42,7 +44,9 @@ func newest(a, b dash.Job) int {
 }
 
 func newServer(sc fixture.Scenario, now func() time.Time) *server {
-	sc.State.Updates = &dash.UpdateInfo{}
+	if sc.State.Updates == nil {
+		sc.State.Updates = &dash.UpdateInfo{} // not checked yet, as a boxd just started
+	}
 	done := slices.Clone(sc.Jobs.Jobs)
 	slices.SortStableFunc(done, newest)
 	s := &server{
@@ -383,6 +387,47 @@ func (s *server) handleMode(r *http.Request, body []byte) (int, any, error) {
 	}
 	s.publish(dash.EventMachine, *m)
 	return http.StatusAccepted, *m, nil
+}
+
+// handleUpdates sets the host's update channel, as boxd's POST /api/machine/updates (#329).
+func (s *server) handleUpdates(r *http.Request, body []byte) (int, any, error) {
+	var b dash.UpdatesBody
+	if err := decode(body, &b); err != nil {
+		return 0, nil, err
+	}
+	if !update.ValidChannel(b.Channel) {
+		return 0, nil, fail(http.StatusBadRequest, dash.CodeBadRequest, "updates are off, stable or nightly")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	m := s.machine()
+	u := dash.UpdateSetting{Channel: b.Channel}
+	if m.Updates != nil {
+		u.Hold = m.Updates.Hold
+	}
+	m.Updates = &u
+	s.publish(dash.EventMachine, *m)
+	return http.StatusOK, *m, nil
+}
+
+// handleBack is Go back to stable, as boxd's POST /api/machine/updates/back: it holds the nightly
+// boxd and the tray run. Nothing goes back here; on a real host each part does at its hourly check.
+func (s *server) handleBack(r *http.Request, body []byte) (int, any, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	m := s.machine()
+	hold := boxd.BackFrom(*m)
+	if hold == "" {
+		return 0, nil, fail(http.StatusConflict, dash.CodeBadRequest, "neither boxd nor the tray runs a nightly")
+	}
+	u := dash.UpdateSetting{Channel: update.ChannelStable}
+	if m.Updates != nil {
+		u = *m.Updates
+	}
+	u.Hold = hold
+	m.Updates = &u
+	s.publish(dash.EventMachine, *m)
+	return http.StatusOK, *m, nil
 }
 
 // handleName renames the machine, as boxd's POST /api/machine/name: a label on the page, checked

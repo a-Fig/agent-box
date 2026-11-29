@@ -12,6 +12,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/a-Fig/agent-box/internal/mode"
 	"github.com/a-Fig/agent-box/internal/update"
 	"github.com/a-Fig/agent-box/internal/version"
 	"golang.org/x/sys/windows"
@@ -21,13 +22,30 @@ import (
 // the process it replaces for a moment, so it waits for them instead of exiting.
 const afterUpdate = "--after-update"
 
-// autoUpdater is the updater the mode loop runs, or nil when AGENT_BOX_NO_UPDATE is set.
-func autoUpdater(args []string, logf func(string, ...any), restart func(start func() bool)) *trayUpdater {
-	if os.Getenv("AGENT_BOX_NO_UPDATE") != "" {
+// autoUpdater is the updater the mode loop runs, or nil when AGENT_BOX_NO_UPDATE is set. It reads
+// the host's update channel from the project through inc at each hourly check.
+func autoUpdater(args []string, inc mode.Incus, logf func(string, ...any), restart func(start func() bool)) *trayUpdater {
+	if update.EnvOff(os.Getenv(update.NoUpdateEnv)) {
 		logf("update: off (AGENT_BOX_NO_UPDATE)")
 		return nil
 	}
-	return newTrayUpdater(args, logf, restart)
+	u := newTrayUpdater(args, logf, restart)
+	if u != nil {
+		u.Setting = projectSetting(inc)
+	}
+	return u
+}
+
+// projectSetting reads the host's update choice from the project.
+func projectSetting(inc mode.Incus) func(context.Context) (string, string, error) {
+	return func(ctx context.Context) (string, string, error) {
+		channel, err := inc.ProjectConfig(ctx, update.ChannelKey)
+		if err != nil {
+			return "", "", err
+		}
+		hold, err := inc.ProjectConfig(ctx, update.HoldKey)
+		return channel, hold, err
+	}
 }
 
 // newTrayUpdater is this process's updater. args are the process's own (without the program),
@@ -74,6 +92,7 @@ func installByHand(tag string) int {
 	if u == nil {
 		return 1
 	}
+	u.Setting = projectSetting(mode.CLI{Run: wslIncus}) // to pin against the host's channel
 	if err := u.Install(context.Background(), tag); err != nil {
 		lg.Printf("--update %s: %v", tag, err)
 		return 1

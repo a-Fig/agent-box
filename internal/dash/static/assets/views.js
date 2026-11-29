@@ -7,7 +7,7 @@ import { S, api, post, changed, toast, jobsOf, boxOf, trayAlive } from "./store.
 import { fleetLine } from "./use.js";
 import { hint, hideTip } from "./tip.js";
 
-export { overview, boxes, jobs, jobsHref, modeDot, jobDetail, confirmDialog, checkDialog, empty, section, modeLabel, jobBox, fold, machineCard, banners, runningRow, boxRow, queued, queueSection, control, MODE_HINTS, RESULT_HINTS };
+export { overview, boxes, jobs, jobsHref, modeDot, jobDetail, confirmDialog, checkDialog, empty, section, modeLabel, jobBox, fold, machineCard, banners, runningRow, boxRow, queued, queueSection, control, tailsOpen, setTails, MODE_HINTS, RESULT_HINTS };
 
 const MODES = [
   ["full", "Full"],

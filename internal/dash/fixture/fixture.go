@@ -49,6 +49,7 @@ var scenarios = []struct {
 	{"lost", "boxd restarted and found a job's box gone: the job is lost.", buildLost},
 	{"week", "A week of history: jobs, box-hours, modes and refusals.", buildWeek},
 	{"controller", "The page on Cloudflare: the fleet controller's copy of two hosts, the PC heard from 20s ago and a second PC last heard from 4 minutes ago.", buildController},
+	{"nightly", "The host follows nightlies: boxd and the tray run last night's, and Go back to stable is offered.", buildNightly},
 }
 
 // Names lists the scenarios.
@@ -160,6 +161,7 @@ type world struct {
 	since    time.Time      // how far back history goes
 	others   []dash.Machine // hosts besides the PC, in the controller's scenario
 	source   string         // State.Source
+	updates  *dash.UpdateInfo
 }
 
 type refusal struct {
@@ -183,7 +185,8 @@ func newWorld(name string, now time.Time) *world {
 			Caps:      dash.Resources{CPU: 24, Memory: 12 << 30, Instances: 6, Disk: 150 << 30},
 			WSLMemory: 3 << 30,
 			Boxd:      &v, Tray: &v,
-			Config: hostConfig(true),
+			Config:  hostConfig(true),
+			Updates: &dash.UpdateSetting{Channel: "stable"},
 			// The whole PC as the tray reads it (#294): a 32-thread desktop with 32GiB and a 10GiB GPU.
 			Host: &dash.HostUsage{At: seen, CPUs: 32, CPUPct: 38, MemTotal: 32 << 30, MemUsed: 17 << 30,
 				GPU: &dash.GPUUsage{Name: "NVIDIA GeForce RTX 3080", MemTotal: 10 << 30, MemUsed: 1800 << 20, Pct: 6}},
@@ -543,7 +546,7 @@ func (w *world) finish(name, about string) Scenario {
 	return Scenario{
 		Name:  name,
 		About: about,
-		State: dash.State{Machines: append([]dash.Machine{*m}, w.others...), Boxes: boxes, Jobs: state, Source: w.source, Now: w.now},
+		State: dash.State{Machines: append([]dash.Machine{*m}, w.others...), Boxes: boxes, Jobs: state, Source: w.source, Now: w.now, Updates: w.updates},
 		Jobs:  dash.JobsPage{Jobs: done},
 		Day:   w.historyFor(dash.RangeDay, done),
 		Week:  w.historyFor(dash.RangeWeek, done),
@@ -827,6 +830,16 @@ func (w *world) versions(newer, older string, behind time.Duration) (*dash.Versi
 	b := &dash.Version{Commit: w.machine.Boxd.Commit, Time: w.machine.Boxd.Time, Tag: newer, Since: &since}
 	t := &dash.Version{Commit: "1378501c4d2e8f7a6b5c4d3e2f1a0b9c8d7e6f5a", Time: &built, Tag: older, Since: &since}
 	return b, t
+}
+
+func buildNightly(w *world) {
+	const nightly = "v0.3.2-nightly.20261128.1"
+	w.machine.Boxd, w.machine.Tray = w.versions(nightly, nightly, 9*time.Hour)
+	w.machine.Tray.Commit = w.machine.Boxd.Commit
+	w.machine.Boxd.Channels, w.machine.Tray.Channels = true, true
+	w.machine.Updates = &dash.UpdateSetting{Channel: "nightly"}
+	w.updates = &dash.UpdateInfo{Latest: "v0.3.1", Nightly: nightly, CheckedAt: w.now.Add(-6 * time.Minute)}
+	w.history(w.now.Add(-24*time.Hour), 6)
 }
 
 func buildTrayDown(w *world) {

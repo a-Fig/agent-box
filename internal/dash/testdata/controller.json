@@ -99,7 +99,10 @@
             "pct": 6
           }
         },
-        "seenAt": "2026-11-24T17:29:40Z"
+        "seenAt": "2026-11-24T17:29:40Z",
+        "updates": {
+          "channel": "stable"
+        }
       },
       {
         "id": "studio",
@@ -193,7 +196,8 @@
           "memUsed": 11811160064
         },
         "seenAt": "2026-11-24T17:26:00Z",
-        "stale": true
+        "stale": true,
+        "updates": null
       }
     ],
     "boxes": [
