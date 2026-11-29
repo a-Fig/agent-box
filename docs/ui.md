@@ -130,8 +130,17 @@ check succeeds. Boxd keeps the last successful result in memory, so it starts fr
 restart. `Machine.Config` carries the sizes, times and GPU flag (boxd needs `/dev/dxg` and a project that doesn't block GPU devices, as `box` does (`block`, or the key unset on a `restricted=true` project, where Incus defaults it to block); a cap set to 0 reads 0, an unset one "no limit"); a host with no tray or no GPU says so.
 `internal/dash/devserver/host.test.mjs` checks it in a browser against the devserver.
 
-**Settings** (2026-11-26, #158; trimmed by #290) holds only what can be changed here: the theme,
-saved in this browser.
+**Settings** (2026-11-26, #158; trimmed by #290) holds only what can be changed here: the
+theme and whether running jobs' logs start folded (#325), both saved in this browser, and above
+them **Updates** (#329, `updates.js`), saved on each host. A host's name and mode stay on its own
+page (Tyler, 2026-11-28). Updates is Murmur's Settings → About and Updates in one row per host
+(titled with the host's name): a line with what boxd and the tray run,
+"Up to date" or what's out on the host's channel, and when boxd last checked; the switch Off /
+On / On, nightly, written only on a press; and **Go back to stable** while either part runs a
+nightly that isn't held. Notes under it say when `AGENT_BOX_NO_UPDATE` overrides the switch and
+what a hold does. The host's page keeps the builds and Check for updates. Only the tray writes
+the mode key; the update keys are boxd's, as the name is (docs/releasing.md, Channels). A boxd
+from before #329 sends no `updates`, and its row isn't shown.
 
 **History**: charts over a day or a week:
 - jobs per day by result;
