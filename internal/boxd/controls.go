@@ -512,7 +512,7 @@ func (w *Watcher) classifyScan(in Instance, jobs []scanned) dash.DeleteWarning {
 func (w *Watcher) probeDelete(ctx context.Context, in Instance) (dash.DeleteWarning, error) {
 	switch in.Status {
 	case "Running":
-		scans := w.scanAll(ctx, []Instance{in})
+		scans, _ := w.scanAll(ctx, []Instance{in})
 		jobs, ok := scans[in.Name]
 		if !ok {
 			return dash.DeleteWarning{}, errProbe
