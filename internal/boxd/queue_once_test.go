@@ -389,7 +389,8 @@ func TestQueueScriptWaitsForItsMark(t *testing.T) {
 }
 
 // Without a restart: My PC froze the box mid-start, so the job stayed queued,
-// and then stopped the box. The job isn't run again.
+// and then stopped the box. The look settles it while the mode is still My PC,
+// as #367's shutdown needs. The job isn't run again.
 func TestQueueStartPausedThenBoxStopped(t *testing.T) {
 	r := newQueueRig(t, map[string]string{"user.agent-box.mode": "full", "limits.memory": "24GiB", "limits.instances": "10"})
 	r.f.set(func() { r.f.ins = []Instance{inst("widget", "Running", "small", r.c.now())} })
@@ -416,7 +417,6 @@ func TestQueueStartPausedThenBoxStopped(t *testing.T) {
 	r.f.set(func() {
 		r.f.ins[0].Status = "Stopped"
 		r.f.jobs["widget"] = []fakeJob{{name: rep.Job, state: "died", log: "x"}}
-		r.f.cfg["user.agent-box.mode"] = "full"
 		r.f.cliErr = nil
 	})
 	r.polls(3)
