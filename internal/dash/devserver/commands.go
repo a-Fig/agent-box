@@ -30,7 +30,11 @@ var commandPaths = map[string]func(*server, *http.Request, []byte) (int, any, er
 	"POST /api/machine/name":         (*server).handleName,
 	"POST /api/machine/updates":      (*server).handleUpdates,
 	"POST /api/machine/updates/back": (*server).handleBack,
+	"POST /api/machine/history":      (*server).handleHistoryDays,
+	"POST /api/updates/check":        (*server).handleUpdatesCheck,
 	"POST /api/jobs/{key}/cancel":    (*server).handleCancel,
+	"POST /api/queue/{job}/cancel":   (*server).handleQueueCancel,
+	"POST /api/queue/{job}/front":    (*server).handleQueueFront,
 	"POST /api/boxes/{name}/delete":  (*server).handleDelete,
 	"POST /api/boxes/{name}/extend":  (*server).handleExtend,
 }

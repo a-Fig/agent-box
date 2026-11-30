@@ -99,8 +99,8 @@ func TestControllerScenario(t *testing.T) {
 			t.Errorf("%s: %d %s", p, code, body)
 		}
 	}
-	if code, _, body := call(t, ts, "POST", "/api/queue/x.1/front", `{}`, true); code != 404 {
-		t.Errorf("queue front: %d %s, want 404: the controller doesn't carry it", code, body)
+	if code, _, body := call(t, ts, "POST", "/api/refusals", `{}`, true); code != 404 {
+		t.Errorf("refusals: %d %s, want 404: the controller doesn't carry it", code, body)
 	}
 }
 

@@ -89,15 +89,19 @@ const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f-\u009f]/;
 
 /**
  * The controls the page may send (docs/dashboard-cloud.md, "Phase B"), the list boxd checks
- * too (internal/boxd/commands.go). {name} is a box name and {key} a job key, each one path
- * segment.
+ * too (internal/boxd/commands.go). {name} is a box name, {key} a job key and {job} a queued
+ * job's name (<box>.<id>), each one path segment.
  */
 export const CONTROL_ROUTES = [
   ["api", "mode"],
   ["api", "machine", "name"],
   ["api", "machine", "updates"],
   ["api", "machine", "updates", "back"],
+  ["api", "machine", "history"],
+  ["api", "updates", "check"],
   ["api", "jobs", "{key}", "cancel"],
+  ["api", "queue", "{job}", "cancel"],
+  ["api", "queue", "{job}", "front"],
   ["api", "boxes", "{name}", "delete"],
   ["api", "boxes", "{name}", "extend"],
   ["api", "boxes", "{name}", "claim"],
@@ -113,6 +117,9 @@ function decodeSegment(seg) {
     return null;
   }
 }
+
+// A queued job's name, <box>.<id>, as boxd's validJob has it.
+const QUEUED_JOB_RE = /^[a-z][a-z0-9-]*\.[0-9]{8}-[0-9]{6}-[0-9a-f]+$/;
 
 // A dash.JobKey: box/id/started, with no empty, dot or control-character parts.
 function validJobKey(key) {
@@ -141,6 +148,10 @@ export function matchControl(pathname) {
       if (want === "{name}") {
         const v = decodeSegment(segs[i]);
         ok = v !== null && BOX_NAME_RE.test(v);
+        out.push(v);
+      } else if (want === "{job}") {
+        const v = decodeSegment(segs[i]);
+        ok = v !== null && QUEUED_JOB_RE.test(v);
         out.push(v);
       } else if (want === "{key}") {
         const v = decodeSegment(segs[i]);

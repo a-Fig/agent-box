@@ -31,13 +31,18 @@ const (
 )
 
 // commandRoutes are the controls the controller may ask for: the page's own
-// (docs/dashboard-cloud.md), all POST. {name} is a box name and {key} a job key.
+// (docs/dashboard-cloud.md), all POST. {name} is a box name, {key} a job key
+// and {job} a queued job's name (<box>.<id>).
 var commandRoutes = [][]string{
 	{"api", "mode"},
 	{"api", "machine", "name"},
 	{"api", "machine", "updates"},
 	{"api", "machine", "updates", "back"},
+	{"api", "machine", "history"},
+	{"api", "updates", "check"},
 	{"api", "jobs", "{key}", "cancel"},
+	{"api", "queue", "{job}", "cancel"},
+	{"api", "queue", "{job}", "front"},
 	{"api", "boxes", "{name}", "delete"},
 	{"api", "boxes", "{name}", "extend"},
 	{"api", "boxes", "{name}", "claim"},
@@ -65,6 +70,10 @@ func allowedCommand(method, path string) (string, bool) {
 			case "{name}":
 				v, err := url.PathUnescape(segs[i])
 				ok = err == nil && validBoxName.MatchString(v)
+				out[i] = v
+			case "{job}":
+				v, err := url.PathUnescape(segs[i])
+				ok = err == nil && validJob.MatchString(v)
 				out[i] = v
 			case "{key}":
 				v, err := url.PathUnescape(segs[i])

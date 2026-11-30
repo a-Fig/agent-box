@@ -134,7 +134,8 @@ test("Settings holds the host's Updates and this browser's choices, and is reach
   const { page, state } = await hostPage(t);
   await page.locator(".sidebar-foot").getByRole("link", { name: "Settings" }).click();
   await page.getByRole("heading", { name: "This browser", exact: true }).waitFor();
-  assert.deepEqual(await page.locator(".content .row-title").allTextContents(), [state.machines[0].name, "Theme", "Running job logs"]);
+  // The host's Updates row, then its History row (#337).
+  assert.deepEqual(await page.locator(".content .row-title").allTextContents(), [state.machines[0].name, state.machines[0].name, "Theme", "Running job logs"]);
   assert.equal(await page.getByRole("heading", { name: "Builds", exact: true }).count(), 0);
   assert.equal(await page.locator(".sidebar-menu").getByRole("link", { name: "Settings" }).count(), 0);
 });

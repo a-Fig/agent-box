@@ -101,7 +101,10 @@ answers, the window goes to it (2026-11-24).
 - each machine (today the PC; later guest hosts, #8): its mode (Full, Shared or My PC), a mode
   request waiting to be applied, what fits now (`box status`'s room), the caps against what is allocated, and whether the tray is alive;
 - the fleet in one line: its CPUs and memory, what boxes use of them, and what is open to agents
-  (#294). A host's page splits each of its CPUs, memory and GPU into Windows and apps, WSL, boxes,
+  (#294). On Cloudflare it leaves out hosts not heard from for 3 minutes, whose readings are as old
+  as their last report. It counts the machines themselves, while the card's Box CPUs and Box memory
+  are what boxes hold of the project's caps, and the CPU cap can be more than the machine's CPUs:
+  a box's CPU limit sets no CPUs aside. A host's page splits each of its CPUs, memory and GPU into Windows and apps, WSL, boxes,
   promised to boxes, open to agents and kept for the owner;
 - each box: name, repo, size, state, memory and CPU use, and its expiry;
 - running jobs: command, agent, repo and branch, how long they have run, and a live log tail.
@@ -399,18 +402,26 @@ From boxd the page polls nothing. It opens one `GET /api/events` server-sent-eve
 
 On Cloudflare ([dashboard-cloud.md](dashboard-cloud.md)) there is no stream: the page asks
 `/api/state` every 10s while the tab is visible. A control there is queued for its host, so the
-page asks `GET /api/commands/{id}` every second for up to a minute:
+page asks `GET /api/commands/{id}` every second, for up to a minute and 5 seconds so that the
+controller, which counts the minute from when it queued the control, is the one to call it expired:
 
 - `post` names the host in `X-Agent-Box-Host`: the machine of the box, job or host page it was
   pressed on. Each control carries it (`control(key, {host, …})` in `views.js`).
 - The host's reply (`result.status`, `result.body`) goes through the same handling as boxd's, so
-  the toasts and errors are the same. `expired`, or a minute without a result, toasts that the host
-  didn't answer and nothing was done; once the host has taken the control, or an ask went
-  unanswered, the toast says only that the host hasn't said how it went.
-- While it waits the control is disabled and marked `aria-busy`, which breathes.
+  the toasts and errors are the same. `expired` toasts that the host didn't answer and nothing was
+  done; once the host has taken the control, or an ask went unanswered, the toast says only that
+  the host hasn't said how it went. A control sent after the Cloudflare sign-in ended says so.
+- A 2xx reply is newer than the controller's copy of the host, which boxd sends at most every 15s.
+  Until a copy comes that the controller got 5s after the reply or later (its `seenAt`; boxd sees
+  a deleted box gone at its next 3s scan), the page keeps what it shows of that host's mode, boxes
+  and jobs, so a deleted box doesn't come back and a mode switch doesn't flip back (#352). The
+  host's `seenAt`, `stale` and `controllerId` always come from the controller.
+- While it waits the control is disabled and marked `aria-busy`, which breathes. Controls that
+  keep their own busy state (Updates, History) pass `working`.
 - A host not heard from for 3 minutes keeps its controls; their tip says the click expires if it is
-  asleep. The queue's controls and Check for updates aren't on the controller's list: they stay
-  disabled, with a tip that they are on the PC's dashboard.
+  asleep. Every control that acts on a host names it (the queue's, Check for updates and History's
+  included). One with no host, such as retrying a box's earlier jobs, which come from history,
+  stays disabled with a tip that it is on the PC's dashboard.
 - When the first `/api/state` fails, the controller's error envelope (`{error, message}`: Access not
   set up, a sign-in it refuses) or Access's redirect to its login still says it is the controller,
   and the page says why in place of "PC unreachable".
