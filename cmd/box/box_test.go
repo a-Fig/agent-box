@@ -991,11 +991,15 @@ func TestRunCommandBashCannotParse(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if tc.timeout > 0 && runtime.GOOS == "windows" {
-				// Git Bash's own argument parsing garbles the start script when
-				// it holds the timeout payload's nested quotes (CI, 2026-11-30:
-				// the outer bash -c fails to parse). incus.exe isn't an MSYS
-				// program, so a real run doesn't pass through it.
-				t.Skip("the start script with a timeout payload doesn't survive Git Bash's argument parsing")
+				// Git Bash cuts a quoted argument off at about 8,184 characters
+				// (measured 2026-11-30). On Windows CI the start script is
+				// about 7,940, since the runner's long temp path is in it many
+				// times, and the timeout's 425 more put it over: the script was
+				// cut and bash -c didn't parse it. A native program gets the
+				// whole argument, and box hands the script to incus.exe, so a
+				// real run isn't cut. The other cases here are about 245
+				// characters under the same limit on CI.
+				t.Skip("Git Bash cuts the start script off at about 8K characters, and a timeout puts it over on CI")
 			}
 			out.Reset()
 			r, err := a.Run(context.Background(), RunOpts{Dir: dir, Cmd: []string{tc.cmd}, Env: tc.env, Timeout: tc.timeout})
