@@ -28,6 +28,9 @@ const controlTimeout = 20 * time.Second
 func (s *Server) controlRoutes(mux *http.ServeMux) {
 	mux.Handle("POST /api/mode", control(http.HandlerFunc(s.mode)))
 	mux.Handle("POST /api/machine/name", control(http.HandlerFunc(s.rename)))
+	mux.Handle("POST /api/machine/updates", control(http.HandlerFunc(s.setUpdates)))
+	mux.Handle("POST /api/machine/history", control(http.HandlerFunc(s.setHistoryDays)))
+	mux.Handle("POST /api/machine/updates/back", control(http.HandlerFunc(s.backToStable)))
 	mux.Handle("POST /api/jobs/{key}/cancel", control(http.HandlerFunc(s.cancelJob)))
 	mux.Handle("POST /api/boxes/{name}/delete", control(http.HandlerFunc(s.deleteBox)))
 	mux.Handle("POST /api/boxes/{name}/extend", control(http.HandlerFunc(s.extendBox)))
@@ -125,8 +128,12 @@ func poolReply(w http.ResponseWriter, changed bool, err error) {
 }
 
 // device names the asking device for the history and the mode request: its
-// tailnet name from `tailscale whois`, else the login.
+// tailnet name from `tailscale whois`, else the login. A control the Cloudflare
+// dashboard sent (CommandPoller) is from cloudflareDevice.
 func (s *Server) device(r *http.Request) string {
+	if fromController(r.Context()) {
+		return cloudflareDevice
+	}
 	if s.W.Whois != nil {
 		// The last address is the one the nearest proxy (tailscale serve) set.
 		hops := strings.Split(r.Header.Get("X-Forwarded-For"), ",")
@@ -510,7 +517,7 @@ func (w *Watcher) classifyScan(in Instance, jobs []scanned) dash.DeleteWarning {
 func (w *Watcher) probeDelete(ctx context.Context, in Instance) (dash.DeleteWarning, error) {
 	switch in.Status {
 	case "Running":
-		scans := w.scanAll(ctx, []Instance{in})
+		scans, _ := w.scanAll(ctx, []Instance{in})
 		jobs, ok := scans[in.Name]
 		if !ok {
 			return dash.DeleteWarning{}, errProbe

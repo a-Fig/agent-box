@@ -1839,7 +1839,7 @@ func TestCloudPausedFromDashboardSkipsCloud(t *testing.T) {
 	if starts != 0 || r.Host == "cloud" {
 		t.Fatalf("Run = %+v, err=%v: cloud started %d jobs while paused from the dashboard", r, err, starts)
 	}
-	if !strings.Contains(errOut.String(), dashboardCloudPaused) {
+	if !strings.Contains(errOut.String(), cloudPausedWhy) {
 		t.Fatalf("stderr %q doesn't say the cloud is paused from the dashboard", errOut.String())
 	}
 
@@ -1865,7 +1865,7 @@ func TestApplyDashboardCloudPause(t *testing.T) {
 	}
 	cands[0].CloudPaused = true
 	applyDashboardCloudPause(cands)
-	if cands[0].Unavailable != "" || cands[1].Unavailable != dashboardCloudPaused || cands[2].Unavailable != "" {
+	if cands[0].Unavailable != "" || cands[1].Unavailable != cloudPausedWhy || cands[2].Unavailable != "" {
 		t.Fatalf("after pause: %+v", cands)
 	}
 }

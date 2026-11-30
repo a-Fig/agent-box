@@ -30,6 +30,7 @@ type Scenario struct {
 	Jobs  dash.JobsPage `json:"jobs"` // GET /api/jobs with no filter: every finished job
 	Day   dash.History  `json:"day"`
 	Week  dash.History  `json:"week"`
+	Month dash.History  `json:"month"`
 	// Logs holds the log so far of each job whose box still exists, by key.
 	Logs map[string]string `json:"logs"`
 }
@@ -47,7 +48,9 @@ var scenarios = []struct {
 	{"headless", "Nobody is logged on to the PC: the headless enforcer holds Full, and a request for Shared from a phone waits for the tray.", buildHeadless},
 	{"lost", "boxd restarted and found a job's box gone: the job is lost.", buildLost},
 	{"week", "A week of history: jobs, box-hours, modes and refusals.", buildWeek},
-	{"cloud", "The PC in My PC, so runs spill over to three Modal hosts: one well under its cap, one past its warning, one at its cap, and one the runner itself has paused.", buildCloud},
+	{"cloud", "The PC in My PC, so runs spill over to four Modal hosts: one well under its cap, one past its warning, one at its cap, and one the runner itself has paused.", buildCloud},
+	{"controller", "The page on Cloudflare: the fleet controller's copy of two hosts, the PC heard from 20s ago and a second PC last heard from 4 minutes ago.", buildController},
+	{"nightly", "The host follows nightlies: boxd and the tray run last night's, and Go back to stable is offered.", buildNightly},
 }
 
 // Names lists the scenarios.
@@ -158,7 +161,10 @@ type world struct {
 	refusals []refusal
 	cloud    []dash.CloudHost
 	control  *dash.ControllerUsage
-	since    time.Time // how far back history goes
+	since    time.Time      // how far back history goes
+	others   []dash.Machine // hosts besides the PC, in the controller's scenario
+	source   string         // State.Source
+	updates  *dash.UpdateInfo
 }
 
 type refusal struct {
@@ -182,7 +188,11 @@ func newWorld(name string, now time.Time) *world {
 			Caps:      dash.Resources{CPU: 24, Memory: 12 << 30, Instances: 6, Disk: 150 << 30},
 			WSLMemory: 3 << 30,
 			Boxd:      &v, Tray: &v,
-			Config: hostConfig(true),
+			Config:  hostConfig(true),
+			Updates: &dash.UpdateSetting{Channel: "stable"}, HistoryDays: dash.DefaultHistoryDays,
+			// The whole PC as the tray reads it (#294): a 32-thread desktop with 32GiB and a 10GiB GPU.
+			Host: &dash.HostUsage{At: seen, CPUs: 32, CPUPct: 38, MemTotal: 32 << 30, MemUsed: 17 << 30,
+				GPU: &dash.GPUUsage{Name: "NVIDIA GeForce RTX 3080", MemTotal: 10 << 30, MemUsed: 1800 << 20, Pct: 6}},
 		},
 		logs:  map[string]string{},
 		since: now.Add(-24 * time.Hour),
@@ -273,7 +283,7 @@ func (w *world) running(b *dash.Box, r *repo, ri int, branch string, ago time.Du
 	started := w.now.Add(-ago)
 	id := started.Format("20060102-150405") + "-" + w.hex(4)
 	j := dash.Job{
-		Key: dash.JobKey(b.Name, id, started), ID: id, Box: b.Name, BoxUID: b.UID, Machine: machineID, State: state,
+		Key: dash.JobKey(b.Name, id, started), ID: id, Box: b.Name, BoxUID: b.UID, Machine: b.Machine, State: state,
 		StartedAt: started, Reason: rn.reason, Command: rn.command, Kind: dash.Classify(rn.command, b.GPU),
 		Repo: r.url, Branch: branch, Commit: w.hex(40), Agent: agentFor(r, w.rnd), Size: b.Size, GPU: b.GPU,
 	}
@@ -361,6 +371,7 @@ func (w *world) history(since time.Time, perDay int) {
 		default:
 			j.State, j.Exit = dash.JobLost, nil
 		}
+		j.Usage = usageFor(j)
 		// Some jobs from before box run asked why.
 		if w.rnd.IntN(25) == 0 {
 			j.Reason = ""
@@ -369,6 +380,66 @@ func (w *world) history(since time.Time, perDay int) {
 		out = append(out, j)
 	}
 	w.jobs = append(w.jobs, out...)
+}
+
+// usageFor makes up what a finished job used, from its ID, as its wait is. Most leave much of
+// their box unused. A few fill it, swap, run out of memory or share it, and a short one was never
+// read.
+func usageFor(j dash.Job) *dash.Usage {
+	took := j.EndedAt.Sub(j.StartedAt).Seconds()
+	if took < 10 {
+		return nil
+	}
+	hv := fnv.New64a()
+	hv.Write([]byte("usage " + j.ID))
+	rnd := rand.New(rand.NewPCG(hv.Sum64(), 0x337))
+	sz := sizeOf(j.Size)
+	limit := bytesOf(sz.Memory)
+	read := took - 3
+	top := math.Round(30 + 70*rnd.Float64())
+	u := &dash.Usage{CPUs: sz.FullCPUs, CPUSeconds: read, CPUMaxPct: top, CPUPct: math.Round(top * (0.3 + 0.5*rnd.Float64())),
+		MemLimit: limit, MemSeconds: read, MemMax: int64(float64(limit) * (0.15 + 0.7*rnd.Float64())),
+		CPUWaitPct: ptr(math.Round(top / 5)), MemWaitPct: ptr(0.0), Shared: rnd.IntN(20) == 0}
+	if top >= 90 {
+		u.CPUHighSeconds = math.Round(read * 0.4 * rnd.Float64())
+	}
+	var swap int64
+	if rnd.IntN(12) == 0 {
+		u.MemMax = limit * 97 / 100
+		u.MemHighSeconds = math.Round(read / 4)
+		swap = limit / 4
+		if j.Result() == dash.ResultFail {
+			u.OOMKills = 1
+			swap = limit
+		}
+	}
+	u.MemAvg = u.MemMax * 7 / 10
+	u.SwapMax, u.SwapAvg, u.MemSwapMax = ptr(swap), ptr(swap/3), ptr(u.MemMax+swap)
+	return u
+}
+
+// boxTime splits each size's box-hours in h: the time its jobs ran, then what is left. Some of
+// each passed while jobs were queued.
+func boxTime(h dash.History, done []dash.Job, upto time.Time) map[string]dash.BoxTime {
+	total, ran := map[string]float64{}, map[string]float64{}
+	for _, b := range h.Buckets {
+		for size, hours := range b.BoxHours.BySize {
+			total[size] += hours * 3600
+		}
+	}
+	for _, j := range done {
+		if j.EndedAt != nil && !j.StartedAt.Before(h.Buckets[0].Start) && !j.StartedAt.After(upto) {
+			ran[j.Size] += j.EndedAt.Sub(j.StartedAt).Seconds()
+		}
+	}
+	out := map[string]dash.BoxTime{}
+	for size, t := range total {
+		on := min(ran[size], t)
+		rest := t - on
+		out[size] = dash.BoxTime{Working: on * 0.88, Low: on * 0.12, Idle: rest * 0.7, Frozen: rest * 0.1, Stopped: rest * 0.2,
+			WhileQueued: rest * 0.08}.Round()
+	}
+	return out
 }
 
 // segment adds a stretch of a mode.
@@ -477,12 +548,26 @@ func Allot(m *dash.Machine, boxes []dash.Box) {
 // state's job list, the jobs page and the history.
 func (w *world) finish(name, about string) Scenario {
 	m := &w.machine
-	Allot(m, w.boxes)
+	w.allotOn(m)
+	for i := range w.others {
+		w.allotOn(&w.others[i])
+	}
 	var used int64
 	for _, b := range w.boxes {
-		used += b.MemUsed
+		if b.Machine == m.ID {
+			used += b.MemUsed
+		}
 	}
 	m.WSLMemory = max(m.WSLMemory, used+900<<20)
+	if m.Host != nil {
+		// Windows counts the WSL VM in its own use: the owner's apps take 11GiB beside it.
+		h := *m.Host
+		h.MemUsed = m.WSLMemory + 11<<30
+		if m.TrayLastSeen != nil {
+			h.At = *m.TrayLastSeen // the enforcer reads it with its heartbeat
+		}
+		m.Host = &h
+	}
 
 	var live, queue, done []dash.Job
 	for _, j := range w.jobs {
@@ -525,11 +610,27 @@ func (w *world) finish(name, about string) Scenario {
 	return Scenario{
 		Name:  name,
 		About: about,
-		State: dash.State{Machines: []dash.Machine{*m}, Boxes: boxes, Jobs: state, Cloud: w.cloud, Controller: w.control, Now: w.now},
+		State: dash.State{Machines: append([]dash.Machine{*m}, w.others...), Boxes: boxes, Jobs: state, Cloud: w.cloud, Controller: w.control, Source: w.source, Now: w.now, Updates: w.updates},
 		Jobs:  dash.JobsPage{Jobs: done},
 		Day:   w.historyFor(dash.RangeDay, done),
 		Week:  w.historyFor(dash.RangeWeek, done),
+		Month: w.historyFor(dash.RangeMonth, done),
 		Logs:  w.logs,
+	}
+}
+
+// allotOn runs Allot for m with the boxes on it.
+func (w *world) allotOn(m *dash.Machine) {
+	var on []dash.Box
+	var at []int
+	for i, b := range w.boxes {
+		if b.Machine == m.ID {
+			on, at = append(on, b), append(at, i)
+		}
+	}
+	Allot(m, on)
+	for k, i := range at {
+		w.boxes[i] = on[k]
 	}
 }
 
@@ -537,15 +638,27 @@ func (w *world) hasBox(name string) bool {
 	return slices.ContainsFunc(w.boxes, func(b dash.Box) bool { return b.Name == name })
 }
 
-// historyFor buckets the finished jobs, box lives, refusals and samples.
+// historyFor is a range's history, with the totals of the span before it.
 func (w *world) historyFor(rng string, done []dash.Job) dash.History {
-	step, n := time.Hour, 24
-	start := w.now.Truncate(time.Hour).Add(-23 * time.Hour)
-	if rng == dash.RangeWeek {
-		step, n = 24*time.Hour, 7
-		start = w.now.Truncate(24 * time.Hour).Add(-6 * 24 * time.Hour)
-	}
-	h := dash.History{Range: rng, Buckets: make([]dash.Bucket, n), Segments: []dash.Segment{}}
+	start, step, n, _ := dash.Window(rng, w.now)
+	h := w.span(start, step, n, w.now, done)
+	h.Range = rng
+	h.RunTimes = dash.RunTimesOf(done, start, w.now)
+	h.SizeUse = dash.SizeUseOf(done, w.machine.Config.Sizes, start, w.now)
+	h.BoxTime = boxTime(h, done, w.now)
+	back := time.Duration(n) * step
+	h.Previous = dash.Total(w.span(start.Add(-back), step, n, w.now.Add(-back), done).Buckets)
+	h.Queued = dash.QueueTotal(h.Buckets)
+	return h
+}
+
+// sampleDays is how far back the fixtures have minute samples, like a host that kept only 14 days
+// of them until #337: older buckets have none.
+const sampleDays = 14
+
+// span buckets the finished jobs, box lives, refusals and samples up to upto.
+func (w *world) span(start time.Time, step time.Duration, n int, upto time.Time, done []dash.Job) dash.History {
+	h := dash.History{Buckets: make([]dash.Bucket, n), Segments: []dash.Segment{}}
 	durs := make([]map[string][]float64, n)
 	for i := range h.Buckets {
 		h.Buckets[i] = dash.Bucket{
@@ -557,10 +670,13 @@ func (w *world) historyFor(rng string, done []dash.Job) dash.History {
 			MedianSeconds: dash.Medians{ByRepo: map[string]float64{}},
 			MemCap:        w.machine.Caps.Memory,
 		}
+		if b := &h.Buckets[i]; !b.Start.Before(w.now.Add(-sampleDays * 24 * time.Hour).Truncate(24 * time.Hour)) {
+			b.MemSamples = int(step.Minutes())
+		}
 		durs[i] = map[string][]float64{}
 	}
 	at := func(t time.Time) int {
-		if t.Before(start) {
+		if t.Before(start) || t.After(upto) {
 			return -1
 		}
 		i := int(t.Sub(start) / step)
@@ -607,13 +723,15 @@ func (w *world) historyFor(rng string, done []dash.Job) dash.History {
 		for i := range h.Buckets {
 			bs := h.Buckets[i].Start
 			be := bs.Add(step)
-			lo, hi := later(l.from, bs), earlier(l.to, be)
+			lo, hi := later(l.from, bs), earlier(earlier(l.to, be), upto)
 			if !hi.After(lo) {
 				continue
 			}
 			share := hi.Sub(lo).Hours()
 			h.Buckets[i].BoxHours.BySize[l.size] = round2(h.Buckets[i].BoxHours.BySize[l.size] + share)
-			h.Buckets[i].MemUsed += int64(mem * share / step.Hours())
+			if h.Buckets[i].MemSamples > 0 {
+				h.Buckets[i].MemUsed += int64(mem * share / step.Hours())
+			}
 		}
 	}
 	for _, j := range done {
@@ -632,7 +750,7 @@ func (w *world) historyFor(rng string, done []dash.Job) dash.History {
 	}
 	for i, byRepo := range durs {
 		for r, ds := range byRepo {
-			h.Buckets[i].MedianSeconds.ByRepo[r] = median(ds)
+			h.Buckets[i].MedianSeconds.ByRepo[r] = dash.Median(ds)
 		}
 	}
 	for _, r := range w.refusals {
@@ -655,7 +773,8 @@ func (w *world) historyFor(rng string, done []dash.Job) dash.History {
 	}
 	for i, ws := range waits {
 		if len(ws) > 0 {
-			h.Buckets[i].Queued.Started, h.Buckets[i].Queued.MedianWaitSeconds = len(ws), median(ws)
+			h.Buckets[i].Queued.Started, h.Buckets[i].Queued.MedianWaitSeconds, h.Buckets[i].Queued.P90WaitSeconds = len(ws), dash.Median(ws), dash.P90(ws)
+			h.Buckets[i].Waits = ws
 		}
 	}
 	for _, s := range w.segments {
@@ -686,15 +805,6 @@ func earlier(a, b time.Time) time.Time {
 }
 
 func round2(f float64) float64 { return math.Round(f*100) / 100 }
-
-func median(ds []float64) float64 {
-	slices.Sort(ds)
-	n := len(ds)
-	if n%2 == 1 {
-		return math.Round(ds[n/2])
-	}
-	return math.Round((ds[n/2-1] + ds[n/2]) / 2)
-}
 
 // repoShort is a repo's last path element, as the page names it.
 func repoShort(url string) string {
@@ -785,6 +895,16 @@ func (w *world) versions(newer, older string, behind time.Duration) (*dash.Versi
 	return b, t
 }
 
+func buildNightly(w *world) {
+	const nightly = "v0.3.2-nightly.20261128.1"
+	w.machine.Boxd, w.machine.Tray = w.versions(nightly, nightly, 9*time.Hour)
+	w.machine.Tray.Commit = w.machine.Boxd.Commit
+	w.machine.Boxd.Channels, w.machine.Tray.Channels = true, true
+	w.machine.Updates = &dash.UpdateSetting{Channel: "nightly"}
+	w.updates = &dash.UpdateInfo{Latest: "v0.3.1", Nightly: nightly, CheckedAt: w.now.Add(-6 * time.Minute)}
+	w.history(w.now.Add(-24*time.Hour), 6)
+}
+
 func buildTrayDown(w *world) {
 	seen := w.now.Add(-14 * time.Minute)
 	w.machine.TrayLastSeen = &seen
@@ -872,6 +992,37 @@ func buildWeek(w *world) {
 	w.refuse()
 	w.refuseRecent(dash.RefusedFull, 6, 5*24*time.Hour)
 	w.refuseRecent(dash.RefusedGPUBusy, 3, 6*24*time.Hour)
+}
+
+// buildController is the state the fleet controller serves the page on Cloudflare
+// (docs/dashboard-cloud.md): the busy PC, which reported 20s ago, beside a second PC whose last
+// report is 4 minutes old, so it is stale. The second PC's box and job are shown as it reported
+// them.
+func buildController(w *world) {
+	buildBusy(w)
+	w.source = dash.SourceController
+	seen := w.now.Add(-20 * time.Second)
+	w.machine.SeenAt = &seen
+
+	heard := w.now.Add(-4 * time.Minute)
+	tray := heard.Add(-14 * time.Second)
+	built := w.now.Add(-50 * time.Hour)
+	v := dash.Version{Commit: "1378501c4d2e8f7a6b5c4d3e2f1a0b9c8d7e6f5a", Time: &built}
+	studio := dash.Machine{
+		ID: "studio", Name: "Studio PC", Reachable: true, Mode: dash.ModeShared,
+		TrayLastSeen: &tray, Enforcer: dash.EnforcerTray,
+		Caps:      dash.Resources{CPU: 16, Memory: 8 << 30, Instances: 4, Disk: 100 << 30},
+		WSLMemory: 4 << 30,
+		Boxd:      &v, Tray: &v,
+		Config: hostConfig(false),
+		Host:   &dash.HostUsage{At: tray, CPUs: 16, CPUPct: 22, MemTotal: 16 << 30, MemUsed: 11 << 30},
+		SeenAt: &heard, Stale: true,
+	}
+	b := w.box("sparrow-ml", "medium", sparrow, dash.BoxRunning, false, 70*time.Minute, 22*time.Hour+50*time.Minute)
+	b.Machine = studio.ID
+	w.load(b, 0.52, 0.86)
+	w.running(b, sparrow, 0, "fix/tokenizer-pad", 9*time.Minute, dash.JobRunning)
+	w.others = append(w.others, studio)
 }
 
 // Logs.

@@ -49,9 +49,10 @@ const usage = `usage:
   box ui [--url U]                          open the PC's dashboard in the browser
   box app [--url U] [--wait]                open the dashboard in a window of its own
   box --version                             the release and commit this box was built from
-  box update [--version <tag>] [--rollback] update box to the latest stable release now, install
-                                            a release or nightly by tag, or swap box.old back
-                                            (box mcp checks hourly; AGENT_BOX_NO_UPDATE=1 stops it)
+  box update [--version <tag>] [--rollback] update box now, install a release or nightly by tag,
+             [--channel off|stable|nightly] or swap box.old back. --channel sets what box mcp's
+                                            hourly check installs: stable (the default), nightly
+                                            too, or off (AGENT_BOX_NO_UPDATE=1 also stops it)
 
 --reason (required for run): one or two sentences, 10 to 300 characters, on
 why this needs a box. The PC's owner sees it on the dashboard.
@@ -379,15 +380,22 @@ func run(ctx context.Context, a *App, args []string, stdin io.Reader) int {
 	case "update":
 		tag := fs.String("version", "", "install this release tag, a nightly included")
 		rollback := fs.Bool("rollback", false, "swap box.old back in")
-		if parseInterspersed(fs, args[1:]) != nil || fs.NArg() > 0 || *rollback && *tag != "" {
+		channel := fs.String("channel", "", "what the hourly check installs: off, stable or nightly")
+		if parseInterspersed(fs, args[1:]) != nil || fs.NArg() > 0 || *rollback && *tag != "" || *channel != "" && (*rollback || *tag != "") {
 			fmt.Fprint(a.Err, usageText())
 			return 2
 		}
 		u, err := newUpdater(a, a.Out)
 		if err == nil {
-			if *rollback {
+			switch {
+			case *channel != "":
+				// Then a check now, as Murmur's daemon checks within seconds of a change.
+				if err = u.SetChannel(*channel); err == nil && *channel != "off" && version.Tag != "" {
+					err = u.Update(ctx, "")
+				}
+			case *rollback:
 				err = u.Rollback(ctx)
-			} else {
+			default:
 				err = u.Update(ctx, *tag)
 			}
 		}

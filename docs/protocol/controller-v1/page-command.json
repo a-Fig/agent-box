@@ -1,0 +1,10 @@
+{
+  "id": "c-7f3a9e12d4b8",
+  "host": "pc",
+  "status": "done",
+  "createdAt": "2026-11-29T18:04:11Z",
+  "result": {
+    "status": 200,
+    "body": {"id": "pc", "name": "PC", "mode": "shared"}
+  }
+}

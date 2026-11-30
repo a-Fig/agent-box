@@ -1,0 +1,367 @@
+package controller
+
+import (
+	"crypto/subtle"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+)
+
+const (
+	defaultDailyLimit = 100000
+	defaultPollSec    = 30
+)
+
+// MemServer is an in-memory reference implementation of the controller-v1
+// protocol (docs/controller-protocol.md) suitable for Go unit tests.
+type MemServer struct {
+	HostToken   string
+	ClientToken string
+	Now         func() time.Time
+	DailyLimit  int
+	// PollSec is the pollSec GET /v1/hosts/{id}/commands answers (default 30).
+	PollSec int
+
+	mu        sync.Mutex
+	hosts     map[string]storedHost
+	usageDay  string
+	requests  int
+	waiting   map[string][]Command // host ID -> queued, uncollected commands
+	collected map[string]string    // command ID -> host ID that collected it
+	results   map[string]CommandResult
+	nextCmd   int
+	pause     CloudPause
+}
+
+type storedHost struct {
+	record HostRecord
+	seq    int64
+}
+
+func (s *MemServer) now() time.Time {
+	if s.Now != nil {
+		return s.Now().UTC()
+	}
+	return time.Now().UTC()
+}
+
+func (s *MemServer) dailyLimit() int {
+	if s.DailyLimit > 0 {
+		return s.DailyLimit
+	}
+	return defaultDailyLimit
+}
+
+func (s *MemServer) countRequest(now time.Time) (day string, count int) {
+	day = now.UTC().Format("2006-01-02")
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.usageDay != day {
+		s.usageDay = day
+		s.requests = 0
+	}
+	s.requests++
+	return day, s.requests
+}
+
+// ServeHTTP implements http.Handler for the controller-v1 endpoints.
+func (s *MemServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	now := s.now()
+	day, count := s.countRequest(now)
+
+	switch {
+	case r.Method == http.MethodGet && r.URL.Path == "/v1/health":
+		writeJSON(w, http.StatusOK, HealthResponse{OK: true, Protocol: ProtocolVersion})
+	case r.Method == http.MethodGet && r.URL.Path == "/v1/hosts":
+		if !s.authorize(w, r, s.ClientToken, s.HostToken) {
+			return
+		}
+		s.handleHosts(w, now)
+	case r.Method == http.MethodGet && r.URL.Path == "/v1/usage":
+		if !s.authorize(w, r, s.ClientToken, s.HostToken) {
+			return
+		}
+		writeJSON(w, http.StatusOK, UsageResponse{Day: day, Requests: count, Limit: s.dailyLimit()})
+	case r.URL.Path == "/v1/cloud/pause" && r.Method == http.MethodGet:
+		if !s.authorizeAny(w, r) {
+			return
+		}
+		s.mu.Lock()
+		p := s.pause
+		s.mu.Unlock()
+		writeJSON(w, http.StatusOK, p)
+	case r.URL.Path == "/v1/cloud/pause" && r.Method == http.MethodPut:
+		if !s.authorize(w, r, s.HostToken, s.ClientToken) {
+			return
+		}
+		s.handlePutPause(w, r, now)
+	case r.Method == http.MethodGet && hostRoute(r.URL.Path, "commands") != "":
+		if !s.authorize(w, r, s.HostToken, s.ClientToken) {
+			return
+		}
+		s.handleCommands(w, hostRoute(r.URL.Path, "commands"), now)
+	case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/v1/hosts/") && strings.HasSuffix(r.URL.Path, "/result"):
+		if !s.authorize(w, r, s.HostToken, s.ClientToken) {
+			return
+		}
+		parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/v1/hosts/"), "/")
+		if len(parts) != 4 || parts[1] != "commands" || parts[3] != "result" {
+			writeError(w, http.StatusNotFound, "not_found", "Unknown route.")
+			return
+		}
+		s.handleResult(w, r, parts[0], parts[2])
+	case r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/v1/hosts/") && strings.HasSuffix(r.URL.Path, "/state"):
+		if !s.authorize(w, r, s.HostToken, s.ClientToken) {
+			return
+		}
+		id := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/v1/hosts/"), "/state")
+		if strings.Contains(id, "/") {
+			writeError(w, http.StatusNotFound, "not_found", "Unknown route.")
+			return
+		}
+		s.handlePutState(w, r, id, now)
+	default:
+		writeError(w, http.StatusNotFound, "not_found", "Unknown route.")
+	}
+}
+
+// hostRoute returns {id} when path is /v1/hosts/{id}/<leaf>, else "".
+func hostRoute(path, leaf string) string {
+	id, ok := strings.CutSuffix(strings.TrimPrefix(path, "/v1/hosts/"), "/"+leaf)
+	if !ok || id == "" || strings.Contains(id, "/") || !strings.HasPrefix(path, "/v1/hosts/") {
+		return ""
+	}
+	return id
+}
+
+// QueueCommand queues cmd for host as the Worker does for a page's control,
+// filling in its ID and createdAt when unset, and returns its ID.
+func (s *MemServer) QueueCommand(host string, cmd Command) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if cmd.ID == "" {
+		s.nextCmd++
+		cmd.ID = fmt.Sprintf("c-%d", s.nextCmd)
+	}
+	if cmd.CreatedAt.IsZero() {
+		cmd.CreatedAt = s.now()
+	}
+	if s.waiting == nil {
+		s.waiting = make(map[string][]Command)
+	}
+	s.waiting[host] = append(s.waiting[host], cmd)
+	return cmd.ID
+}
+
+// Result returns the result a host posted for command id.
+func (s *MemServer) Result(id string) (CommandResult, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	r, ok := s.results[id]
+	return r, ok
+}
+
+func (s *MemServer) handleCommands(w http.ResponseWriter, id string, now time.Time) {
+	if !ValidHostID(id) {
+		writeError(w, http.StatusBadRequest, "bad_request", "Invalid host ID.")
+		return
+	}
+	s.mu.Lock()
+	out := []Command{}
+	for _, c := range s.waiting[id] {
+		if now.Sub(c.CreatedAt) > CommandTTL {
+			continue // expired uncollected
+		}
+		out = append(out, c)
+		if s.collected == nil {
+			s.collected = make(map[string]string)
+		}
+		s.collected[c.ID] = id
+	}
+	delete(s.waiting, id)
+	s.mu.Unlock()
+	poll := s.PollSec
+	if poll <= 0 {
+		poll = defaultPollSec
+	}
+	writeJSON(w, http.StatusOK, CommandsResponse{PollSec: poll, Commands: out})
+}
+
+func (s *MemServer) handleResult(w http.ResponseWriter, r *http.Request, id, cid string) {
+	s.mu.Lock()
+	owner, ok := s.collected[cid]
+	s.mu.Unlock()
+	if !ok || owner != id {
+		writeError(w, http.StatusNotFound, "not_found", "Unknown command.")
+		return
+	}
+	// The body is at most MaxResultBodyBytes; allow room for the envelope.
+	r.Body = http.MaxBytesReader(w, r.Body, MaxResultBodyBytes+1024)
+	var res CommandResult
+	if err := json.NewDecoder(r.Body).Decode(&res); err != nil {
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			writeError(w, http.StatusRequestEntityTooLarge, "too_large", "Result exceeds the size limit.")
+			return
+		}
+		writeError(w, http.StatusBadRequest, "bad_request", "Malformed JSON body.")
+		return
+	}
+	if len(res.Body) > MaxResultBodyBytes {
+		writeError(w, http.StatusRequestEntityTooLarge, "too_large", fmt.Sprintf("Result body exceeds the %d-byte limit.", MaxResultBodyBytes))
+		return
+	}
+	if res.Status < 100 || res.Status > 599 {
+		writeError(w, http.StatusBadRequest, "bad_request", "Invalid status.")
+		return
+	}
+	s.mu.Lock()
+	if s.results == nil {
+		s.results = make(map[string]CommandResult)
+	}
+	s.results[cid] = res
+	s.mu.Unlock()
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *MemServer) handlePutPause(w http.ResponseWriter, r *http.Request, now time.Time) {
+	r.Body = http.MaxBytesReader(w, r.Body, 4096)
+	var req struct {
+		Paused *bool  `json:"paused"`
+		By     string `json:"by"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Paused == nil {
+		writeError(w, http.StatusBadRequest, "bad_request", "Body needs a boolean paused.")
+		return
+	}
+	at := now
+	s.mu.Lock()
+	s.pause = CloudPause{Paused: *req.Paused, By: req.By, At: &at}
+	p := s.pause
+	s.mu.Unlock()
+	writeJSON(w, http.StatusOK, p)
+}
+
+// authorizeAny accepts either token, as GET /v1/cloud/pause does.
+func (s *MemServer) authorizeAny(w http.ResponseWriter, r *http.Request) bool {
+	tok, ok := parseBearer(r.Header.Get("Authorization"))
+	if ok && (constantEqual(tok, s.HostToken) || constantEqual(tok, s.ClientToken)) {
+		return true
+	}
+	writeError(w, http.StatusUnauthorized, "unauthorized", "Missing or invalid bearer token.")
+	return false
+}
+
+func (s *MemServer) authorize(w http.ResponseWriter, r *http.Request, required, otherRole string) bool {
+	tok, ok := parseBearer(r.Header.Get("Authorization"))
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "unauthorized", "Missing or invalid bearer token.")
+		return false
+	}
+	if constantEqual(tok, required) {
+		return true
+	}
+	if constantEqual(tok, otherRole) {
+		writeError(w, http.StatusForbidden, "forbidden", "Token lacks permission for this endpoint.")
+		return false
+	}
+	writeError(w, http.StatusUnauthorized, "unauthorized", "Missing or invalid bearer token.")
+	return false
+}
+
+func parseBearer(header string) (string, bool) {
+	const prefix = "Bearer "
+	if !strings.HasPrefix(header, prefix) {
+		return "", false
+	}
+	tok := strings.TrimSpace(header[len(prefix):])
+	return tok, tok != ""
+}
+
+func constantEqual(a, b string) bool {
+	if a == "" || b == "" {
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1
+}
+
+func (s *MemServer) handlePutState(w http.ResponseWriter, r *http.Request, id string, now time.Time) {
+	if !ValidHostID(id) {
+		writeError(w, http.StatusBadRequest, "bad_request", "Invalid host ID.")
+		return
+	}
+
+	r.Body = http.MaxBytesReader(w, r.Body, MaxBodyBytes)
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			writeError(w, http.StatusRequestEntityTooLarge, "too_large", fmt.Sprintf("Request body exceeds the %d-byte limit.", MaxBodyBytes))
+			return
+		}
+		writeError(w, http.StatusBadRequest, "bad_request", "Unable to read request body.")
+		return
+	}
+
+	var req PutStateRequest
+	if err := json.Unmarshal(body, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", "Malformed JSON body.")
+		return
+	}
+	if req.ID != id || req.Name == "" || req.SentAt.IsZero() {
+		writeError(w, http.StatusBadRequest, "bad_request", "Missing or mismatched host state envelope fields.")
+		return
+	}
+
+	s.mu.Lock()
+	if s.hosts == nil {
+		s.hosts = make(map[string]storedHost)
+	}
+	s.hosts[id] = storedHost{
+		record: HostRecord{
+			ID:     id,
+			Name:   req.Name,
+			SeenAt: now,
+			State:  req.State,
+		},
+		seq: req.Seq,
+	}
+	s.mu.Unlock()
+
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *MemServer) handleHosts(w http.ResponseWriter, now time.Time) {
+	s.mu.Lock()
+	ids := make([]string, 0, len(s.hosts))
+	for id := range s.hosts {
+		ids = append(ids, id)
+	}
+	slices.Sort(ids)
+
+	hosts := make([]HostRecord, 0, len(ids))
+	for _, id := range ids {
+		rec := s.hosts[id].record
+		rec.Stale = now.Sub(rec.SeenAt) > StaleAfter
+		hosts = append(hosts, rec)
+	}
+	s.mu.Unlock()
+
+	writeJSON(w, http.StatusOK, HostsResponse{Now: now, Hosts: hosts})
+}
+
+func writeError(w http.ResponseWriter, status int, code, msg string) {
+	writeJSON(w, status, ErrorResponse{Error: code, Message: msg})
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	json.NewEncoder(w).Encode(v)
+}

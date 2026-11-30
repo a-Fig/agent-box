@@ -3,7 +3,7 @@
 // untrusted text and reaches the page only as text nodes, under a Content-Security-Policy of
 // default-src 'self'. Widths and colors are set through the CSSOM, never a style attribute.
 
-import { h, icon, tickTimes } from "./dom.js";
+import { h, icon, tickTimes, timeEl } from "./dom.js";
 import { S, start, retryNow, setChanged, trayAlive, jobsOf, RETRY_MS } from "./store.js";
 import { overview, boxes, jobs, jobDetail, modeLabel, modeDot, checkDialog, MODE_HINTS } from "./views.js";
 import { history } from "./history.js";
@@ -61,8 +61,8 @@ function sidebar(r) {
           h("li", null, h("a", { class: "menu-button", href: "#" + id, "data-key": "nav-" + id, "aria-current": r.name === id ? "page" : null, onclick: () => setDrawer(false) }, icon(v.icon), h("span", { class: "label" }, v.title), counts[id] ? h("span", { class: "menu-count" }, String(counts[id])) : null)),
         ),
       ),
-      S.machines.size || S.cloud.size ? h("p", { class: "group-label" }, "Fleet") : null,
-      S.machines.size || S.cloud.size ? h("ul", { class: "sidebar-menu" }, [...S.machines.values()].map((m) => h("li", null, fleetRow(m, r))), [...S.cloud.values()].map((c) => h("li", null, cloudRow(c, r)))) : null,
+      S.machines.size || S.cloudHosts.size ? h("p", { class: "group-label" }, "Fleet") : null,
+      S.machines.size || S.cloudHosts.size ? h("ul", { class: "sidebar-menu" }, [...S.machines.values()].map((m) => h("li", null, fleetRow(m, r))), [...S.cloudHosts.values()].map((c) => h("li", null, cloudRow(c, r)))) : null,
     ),
     foot(r),
   );
@@ -73,15 +73,22 @@ function sidebar(r) {
 function fleetRow(m, r) {
   const alive = trayAlive(m);
   const req = m.modeRequested;
-  const state = !m.reachable ? "Not answering" : !alive ? "Nothing enforcing" : modeLabel(m.mode) + (req ? " → " + modeLabel(req.mode) : "") + (m.enforcer === "headless" ? " · headless" : "");
+  const mode = modeLabel(m.mode) + (req ? " → " + modeLabel(req.mode) : "") + (m.enforcer === "headless" ? " · headless" : "");
+  // On Cloudflare, a host not heard from for 3 minutes says since when, beside the mode it reported.
+  const state = !m.reachable ? "Not answering" : !alive ? "Nothing enforcing" : m.stale && m.seenAt ? [modeLabel(m.mode) + " · ", timeEl("ago", m.seenAt, "heard ")] : mode;
   // The same dots as Overview's card: hollow when the host doesn't answer, red when it answers but
   // nothing applies its mode.
   const dot = !m.reachable ? "dot-off" : !alive ? "dot-bad" : modeDot(m.mode);
-  // The hint says what the line says.
+  // The hint says what the line says, in the same order.
+  const quiet = "The controller hasn't heard from this host for a few minutes: it may be asleep or off.";
   const about = !m.reachable
     ? "The host isn't answering: it may be asleep or off."
     : !alive
-      ? "Nothing applies the mode on this host, so mode changes wait."
+      ? m.stale && m.seenAt
+        ? "At its last report nothing applied the mode on this host, so mode changes wait. " + quiet
+        : "Nothing applies the mode on this host, so mode changes wait."
+      : m.stale && m.seenAt
+        ? quiet + " Its mode, boxes and jobs are as it last reported them."
       : req
         ? "Switching to " + modeLabel(req.mode) + ", asked from " + req.by + "."
         : (MODE_HINTS[m.mode] || "") + (m.enforcer === "headless" ? " Nobody is logged on, so the headless enforcer applies it." : "");
@@ -117,6 +124,13 @@ function foot(r) {
     })
     .filter(Boolean);
   const live = S.conn === "live";
+  const about = S.cloud
+    ? live
+      ? "On Cloudflare: the page asks for each host's last report every 10 seconds while it is open."
+      : "The page couldn't reach Cloudflare and is trying again; what it shows may be out of date."
+    : live
+      ? "Connected: the page updates by itself as things change on the PC."
+      : "The page lost its connection to the PC and is trying again; what it shows may be out of date.";
   return h(
     "div",
     { class: "sidebar-foot" },
@@ -124,7 +138,7 @@ function foot(r) {
     h(
       "div",
       { class: "foot-row" },
-      h("span", hint(live ? "Connected: the page updates by itself as things change on the PC." : "The page lost its connection to the PC and is trying again; what it shows may be out of date.", { class: "conn" }, "conn"), h("span", { class: "dot " + (live ? "dot-on" : "dot-bad") }), live ? "Live" : "Reconnecting…"),
+      h("span", hint(about, { class: "conn" }, "conn"), h("span", { class: "dot " + (live ? "dot-on" : "dot-bad") }), live ? (S.cloud ? "Every 10s" : "Live") : "Reconnecting…"),
       h("a", { class: "icon-btn foot-settings", href: "#settings", title: "Settings", "aria-label": "Settings", "aria-current": r.name === "settings" ? "page" : null, "data-key": "nav-settings", onclick: () => setDrawer(false) }, icon("gear")),
     ),
   );
@@ -135,8 +149,17 @@ function setDrawer(open) {
   render();
 }
 
+// On Cloudflare, before the controller has given a state: why not, in its own words (S.refused).
+function refusedText(e) {
+  if (e?.code === "not_configured") return ["Sign-in isn't set up", "The controller answers this page once Cloudflare Access is set up for it (docs/dashboard-cloud.md)."];
+  if (e?.code === "signed-out") return ["Signed out", e.message];
+  if (e?.status === 401 || e?.status === 403) return ["Not let in", "The controller didn't accept this sign-in: " + e.message];
+  return ["Cloudflare unreachable", e?.message || "The controller didn't answer."];
+}
+
 function unreachable() {
   const wait = Math.max(0, Math.round((S.nextTry - Date.now()) / 1000));
+  const [title, line] = S.cloud ? refusedText(S.refused) : ["PC unreachable", "The dashboard runs on the PC, and it isn't answering. It is probably asleep or off, or its memory was released from the tray, which stops the agents' Linux."];
   return h(
     "div",
     { class: "full-screen" },
@@ -144,8 +167,8 @@ function unreachable() {
       "div",
       { class: "empty", role: "alert" },
       h("span", { class: "empty-ico" }, icon("offline")),
-      h("p", { class: "empty-title" }, "PC unreachable"),
-      h("p", { class: "empty-line" }, "The dashboard runs on the PC, and it isn't answering. It is probably asleep or off, or its memory was released from the tray, which stops the agents' Linux."),
+      h("p", { class: "empty-title" }, title),
+      h("p", { class: "empty-line" }, line),
       h("p", { class: "empty-line", "data-retry": true }, "Trying again " + (wait ? "in " + wait + "s" : "now") + " · every " + RETRY_MS / 1000 + "s"),
       h("button", { class: "btn btn-sm btn-outline", onclick: retryNow }, icon("retry"), "Try now"),
       h("div", { class: "sidebar-foot" }, themeSwitch()),
@@ -234,12 +257,15 @@ function draw() {
     const content = h("main", { class: "content", id: "content", tabindex: "-1" });
     const title = h("h1", null);
     const top = h("header", { class: "topbar" }, h("button", { class: "icon-btn menu-toggle", "aria-label": "Open navigation", onclick: () => setDrawer(true) }, icon("menu")), title);
-    const el = h("div", { class: "app" }, h("span"), h("div", { class: "main" }, top, content));
-    shell = { el, content, title };
+    // On Cloudflare, a line under the header says what this copy is (docs/dashboard-cloud.md).
+    const source = h("p", { class: "source-line", hidden: true }, icon("clock"), h("span", null, "This page shows what each host last reported, and its controls reach the host within a few seconds while it is awake. Logs and history are on each PC's own dashboard."));
+    const el = h("div", { class: "app" }, h("span"), h("div", { class: "main" }, top, source, content));
+    shell = { el, content, title, source };
     root.replaceChildren(el);
     current = null;
   }
   shell.el.classList.toggle("drawer-open", drawer);
+  shell.source.hidden = !S.cloud;
   shell.el.firstChild.replaceWith(sidebar(r));
   const scrim = shell.el.querySelector(".drawer-scrim");
   if (drawer && !scrim) shell.el.append(h("div", { class: "drawer-scrim", onclick: () => setDrawer(false) }));

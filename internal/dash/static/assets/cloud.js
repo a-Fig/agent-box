@@ -119,7 +119,7 @@ function controllerMeter(u) {
 
 function cloudPage(el, key) {
   const name = key.slice(CLOUD_KEY.length);
-  const c = S.cloud.get(name);
+  const c = S.cloudHosts.get(name);
   if (!c) {
     el.replaceChildren(h("div", { class: "page" }, empty("offline", "No such cloud host", "No box has reported a cloud host called " + name + " to this PC since boxd started. One shows up here once box probes it.", h("a", { class: "btn btn-sm btn-outline", href: "#overview" }, "Back to Overview"))));
     return;

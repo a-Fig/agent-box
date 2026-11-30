@@ -63,7 +63,7 @@ func integer(desc string) map[string]any {
 }
 
 var tools = []tool{
-	{"box_status", `Check room to offload work. With a host registry, report a fleet summary and each host's reachability, mode, room by size, GPU and queue length (or running count, monthly spend/cap and pause state for cloud hosts); box_run routes each run to the best host. The advice, available and repo box fields describe the default host.`, obj(map[string]any{
+	{"box_status", `Check room to offload work. With a host registry, report a fleet summary and each host's reachability, mode, room by size, GPU and queue length (or running count, monthly spend/cap and pause state for cloud hosts); box_run routes each run to the best host. When a controller is configured and any host is unreachable, it queries the controller for last seen cached state and daily usage (zero controller calls when all hosts are reachable). The advice, available and repo box fields describe the default host.`, obj(map[string]any{
 		"dir": str("Absolute path of your git worktree, to report its box and running jobs. Optional."),
 	}), nil},
 	{"box_run", "Sync a local git worktree (uncommitted and untracked files included, ignored files excluded) to a box and run a shell command there. With a host registry, box_run picks the best host that can start now (or queues on the best one), names the host in the result, and returns a qualified job ID. Cloud hosts stream logs, push results after 30 seconds, report a per-run cost line (and structuredContent.cost), and support box_pull only in sandbox mode. A run that ends within 30 seconds of the command starting returns its exit code and output tail. A longer one returns state running (exitCode null) with the job ID and push. push true: don't wait or poll; do other work or end your turn, and the result arrives as a turn starting \"box: job\": an exit 0 as the log's last 3 lines (a passing test run's counts first), a test failure as its failed tests and last 3 lines, any other failure as its last 10 lines; box_job gives the full result. push false (no T3 thread, or you passed push false, as a subagent should): call box_job with the job ID, which waits. If Incus returns EOF during the image lookup, box retries the launch once. With push, a run that can't start now (no room, GPU taken, My PC) is queued instead of refused: state queued, with its place in line and what it waits for; the code is snapshotted now, so keep editing, and the result is pushed when it has run. A result box_run or box_job returns starts with the job ID, box (and host when routed) and, once ended, the exit code; a go test or vitest run's digest follows (failed tests with file:line and first assertion, then counts; structuredContent's digest), then the output tail (structuredContent's tail). A one-string command runs in bash with pipefail, so 'go test ./... | tail' exits with go test's code; '| head' can exit 141, so pipe to tail. " + pausedHint, obj(map[string]any{
@@ -459,13 +459,6 @@ func callTool(ctx context.Context, base *App, params json.RawMessage, notify fun
 		}()
 	}
 
-	dur := func(s string, def time.Duration) (time.Duration, error) {
-		if s == "" {
-			return def, nil
-		}
-		return time.ParseDuration(s)
-	}
-
 	withWarnings := func(text string) string {
 		if len(warnings) > 0 {
 			text += "\n" + strings.Join(warnings, "\n")
@@ -532,7 +525,7 @@ func callTool(ctx context.Context, base *App, params json.RawMessage, notify fun
 		if err != nil {
 			return textResult(err.Error(), true)
 		}
-		timeout, err := dur(args.Timeout, 0)
+		timeout, err := mcpDuration("timeout", args.Timeout, 0)
 		if err != nil {
 			return textResult(err.Error(), true)
 		}
@@ -629,7 +622,7 @@ func callTool(ctx context.Context, base *App, params json.RawMessage, notify fun
 			}
 			return pageResult(pg)
 		}
-		wait, err := dur(args.Wait, 10*time.Minute)
+		wait, err := mcpDuration("wait", args.Wait, 10*time.Minute)
 		if err != nil {
 			return textResult(err.Error(), true)
 		}
@@ -672,6 +665,23 @@ func setStructured(res map[string]any, key string, v any) {
 		res["structuredContent"] = m
 	}
 	m[key] = v
+}
+
+// mcpDuration reads a tool's duration argument: a Go duration like "15m",
+// or a bare number of seconds, which agents send before they have read the
+// schema (#312).
+func mcpDuration(name, s string, def time.Duration) (time.Duration, error) {
+	if s == "" {
+		return def, nil
+	}
+	if secs, err := strconv.Atoi(s); err == nil {
+		return time.Duration(secs) * time.Second, nil
+	}
+	d, err := time.ParseDuration(s)
+	if err != nil {
+		return 0, fmt.Errorf(`%s takes a duration like "15m" or a number of seconds, not %q`, name, s)
+	}
+	return d, nil
 }
 
 // tailBuffer keeps the last max bytes written to it.

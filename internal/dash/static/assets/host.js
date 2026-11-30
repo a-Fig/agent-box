@@ -10,10 +10,11 @@
 import { h, icon, bytes, dur, plural, timeEl } from "./dom.js";
 import { S, post, applyUpdates, trayAlive, changed, jobsOf } from "./store.js";
 import { hint } from "./tip.js";
-import { section, empty, machineCard, banners, runningRow, boxRow, queued, queueSection } from "./views.js";
+import { section, empty, machineCard, banners, runningRow, boxRow, queued, queueSection, control } from "./views.js";
 import { row, group } from "./settings.js";
 import { drift, releaseStatus } from "./versions.js";
 import { cloudPage, cloudLeave } from "./cloud.js";
+import { useSection } from "./use.js";
 
 export { host, hostKind, hostLink };
 
@@ -75,12 +76,11 @@ function latestRow(machineId) {
     [u?.checkedAt ? timeEl("ago", u.checkedAt, "Last checked ") : "Not checked yet", ". Running builds stay as they are."],
     [
       value(u?.checkedAt ? u.latest || "none published" : "unknown"),
-      h(
-        "button",
+      control(
+        "check-updates-" + machineId,
         {
           class: "btn btn-sm btn-outline settings-check",
           type: "button",
-          "data-key": "check-updates-" + machineId,
           "aria-disabled": checking ? "true" : null,
           onclick: checkUpdates,
         },
@@ -186,7 +186,7 @@ async function saveRename(id, input) {
   ed.err = "";
   changed();
   try {
-    S.machines.set(m.id, await post("/api/machine/name", { name }));
+    S.machines.set(m.id, await post("/api/machine/name", { name }, m.id));
     stopRename();
   } catch (e) {
     if (ed) {
@@ -201,7 +201,7 @@ async function saveRename(id, input) {
 
 function nameHead(m, el) {
   if (ed?.id !== m.id) {
-    return h("div", { class: "host-name" }, h("h2", null, m.name), h("button", { class: "icon-btn", type: "button", title: "Rename", "aria-label": "Rename " + m.name, "data-key": "rename-open", onclick: () => startRename(m) }, icon("pencil")));
+    return h("div", { class: "host-name" }, h("h2", null, m.name), control("rename-open", { host: m.id, class: "icon-btn", type: "button", title: "Rename", "aria-label": "Rename " + m.name, onclick: () => startRename(m) }, icon("pencil")));
   }
   const key = "rename-" + m.id;
   let input = el.querySelector(`[data-key="${CSS.escape(key)}"]`);
@@ -252,6 +252,7 @@ const host = {
         h("div", { class: "page-head host-head" }, h("span", { class: "host-ico" }, icon(kind.icon)), h("div", { class: "host-title" }, nameHead(m, el), ed?.id === m.id ? null : h("p", null, kind.about + (m.reachable ? "" : " It isn't answering now.")))),
         banners(m),
         section("Now", null, machineCard(m)),
+        m.host ? section("Whole machine", null, useSection(m)) : null,
         section("Running jobs", running.length ? String(running.length) : null, h("div", { class: "group" }, running.length ? running.map((j) => runningRow(j)) : h("p", { class: "row-empty" }, "Nothing is running on " + m.name + "."))),
         q.length ? queueSection(q) : null,
         section("Boxes", bx.length ? plural(bx.length, "box", "boxes") : null, h("div", { class: "group" }, bx.length ? bx.map((b) => boxRow(b, false)) : h("p", { class: "row-empty" }, "No boxes on " + m.name + "."))),

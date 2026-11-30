@@ -39,19 +39,16 @@ func (a *App) probeFleetTiers(ctx context.Context, existing []fleetCandidate, ta
 	return cands, nil
 }
 
-// dashboardCloudPaused is why a cloud host is skipped while a boxd host's page has cloud
-// launches paused.
-const dashboardCloudPaused = "cloud paused from the dashboard"
-
 // applyDashboardCloudPause marks every cloud candidate unavailable when a probed boxd host reports
-// its page's cloud pause, which it read in the same /api/state as its queue.
+// its page's cloud pause, which it read in the same /api/state as its queue. With a controller,
+// probeFleetCandidates has already applied the controller's pause, which boxd's mirrors.
 func applyDashboardCloudPause(cands []fleetCandidate) {
 	if !slices.ContainsFunc(cands, func(c fleetCandidate) bool { return c.CloudPaused }) {
 		return
 	}
 	for i := range cands {
 		if cands[i].Host.Kind != "" && cands[i].Error == "" {
-			cands[i].Unavailable = dashboardCloudPaused
+			cands[i].Unavailable = cloudPausedWhy
 		}
 	}
 }
@@ -145,7 +142,19 @@ func (a *App) probeFleetCandidates(ctx context.Context, targets []fleetHost, req
 			candidates[i] = a.probeFleetCandidate(ctx, host, req, sz, targetBox, repoKey)
 		})
 	}
+	// The controller's pause on cloud launches covers every cloud host.
+	var paused string
+	if slices.ContainsFunc(targets, func(h fleetHost) bool { return h.Kind != "" }) {
+		wg.Go(func() { paused = a.cloudPauseReason(ctx) })
+	}
 	wg.Wait()
+	if paused != "" {
+		for i := range candidates {
+			if candidates[i].Host.Kind != "" && candidates[i].Unavailable == "" {
+				candidates[i].Unavailable = paused
+			}
+		}
+	}
 	return candidates
 }
 

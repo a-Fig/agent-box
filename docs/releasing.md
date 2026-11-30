@@ -1,7 +1,7 @@
 # Releasing and updating
 
-Cut a stable release by tagging `main`; every shipped part then checks for a newer stable
-release and updates itself.
+Cut a stable release by tagging `main`; every shipped part then checks for a newer release on its
+channel (stable by default) and updates itself.
 Use [Cutting a release](#cutting-a-release) for the steps, and [Safety](#safety) before changing
 the process.
 
@@ -38,7 +38,8 @@ The `agent-base` image changes rarely and takes minutes to rebuild. It stays man
 
 A release is a pushed tag `vX.Y.Z` on `main`, as in Murmur.
 
-1. Merge reviewed feature and fix PRs directly into `main`, with CI green.
+1. Merge reviewed PRs meant for this release into `main`, with CI green. Work held for a later
+   release sits on `next` (below) until then.
 2. Choose the commit on `main` that passed CI and was published as a nightly, then push a stable
    tag at that commit. `.github/workflows/release.yml` builds the parts below, runs `govulncheck`, and
    publishes a GitHub release with `SHA256SUMS`:
@@ -62,19 +63,72 @@ A release is a pushed tag `vX.Y.Z` on `main`, as in Murmur.
   Pruning keeps the newest seven, as in Murmur.
 - A stable `vX.Y.Z` is tagged by hand, on a commit a nightly already ran.
 
-**Channels.** Every part follows **stable** (Tyler, 2026-11-25): it takes GitHub's latest
-release, which is never a prerelease. A nightly installs only by hand, through
-`box update --version <tag>`. Stable installations update after the hand-tagged release is published.
+**`next` holds work for a later release** (Tyler, 2026-11-28). It was cut from `main` at
+`02d47de` so the cloud stack (#281 and the PRs on it) could merge before v0.1.9 without
+shipping in it. PRs merge into `next` with the same review and green CI as `main`; pushes to it
+run test.yml, but nightlies still come only from `main`. When that work is to ship, merge `main`
+into `next` if it has moved, then fast-forward `main` to `next` (Tyler merges a `next`→`main`
+PR); the push to `main` runs CI and cuts a nightly, and the stable tag goes on that commit. A
+fix that lands on `main` meanwhile is merged into `next` soon after, so the two don't drift.
+
+**Channels** (#329, from Tyler, 2026-11-28; until then every part followed stable only, his
+2026-11-25 rule). Each machine chooses, as Murmur's Settings → About does
+(a-Fig/murmur `internal/update/setting.go`):
+
+- **Off**: nothing installs on its own; the by-hand commands below still do.
+- **On** (stable, the default): GitHub's latest release, which is never a prerelease.
+- **On, nightly**: the newest release by tag, nightly or stable (`update.Client.Newest`); test
+  prereleases still install only by hand.
+
+A PC host's choice covers its boxd and tray. It is set on the dashboard's Settings, and boxd keeps it in
+the `agents` project as `user.agent-box.updates` (`off`, `nightly`, unset for stable). The tray's
+updater and `update-boxd.sh` read it at their hourly checks. The laptop's box has its own,
+`box update --channel off|stable|nightly`, in `update.json`. `AGENT_BOX_NO_UPDATE=1` wins over
+either, and the page says when it does. The tray and boxd pick their release with one rule,
+`update.Target` (`internal/update/channel.go`); `update-boxd.sh` asks the installed boxd for it
+(`boxd -update-target`). box, which has no hold, takes its channel's release
+(`update.ChannelRelease`). If the choice can't be read, a check is skipped rather than taken for
+stable. For the tray and box, installing an older release by hand pins the channel's release,
+so the hourly check doesn't undo it, on nightly too. `update-boxd.sh` has no pin: a boxd
+installed by hand that is older than its channel's release is replaced at the next hourly run.
+
+Moving from nightly to stable doesn't go back to an older release, as in Murmur: a nightly stays
+until a stable release passes it. **Go back to stable** on the dashboard does go back:
+
+- it writes the newer nightly that boxd or the tray runs to `user.agent-box.update-hold`;
+- each part running that nightly, or an older one, then leaves it at its next hourly check. On
+  the nightly channel it installs the newest release newer than the hold when one is out, and
+  goes back to stable only when none is; on the stable channel it installs the latest stable
+  release, older or not. Going forward came with #354 (2026-11-29): a host held at a nightly and
+  set to nightly once a newer nightly was out went back to v0.1.10, from before #329, which can't
+  follow nightly, and stayed there until a newer stable release;
+- a rollback pin (`boxtray-update.json`) doesn't stop it, back or forward, as boxd has no pin, and
+  a hold is never lowered (a second press, or a stale page, gets 409);
+- so the tray rolled back by hand onto a nightly at or below the hold doesn't stay there: at
+  its next check it leaves, forward on nightly and to stable on stable. To stay on such a
+  nightly, set updates Off first;
+- builds from before #329 know no hold (`Version.channels` is false), so they aren't offered it;
+- the nightly channel takes no nightly that isn't newer than the hold, so the same nightly doesn't
+  come straight back. Murmur hit that loop (its #1197): releases from before its hold didn't know
+  the hold, so the stable release it went back to took the nightly again at once. Here, every
+  release from before #329 follows stable only, so one gone back to stays there.
+
+The hold stays in the project. Once both parts run something newer, it does nothing more. A
+nightly at or below it that is installed by hand leaves it at the next check, as above, unless
+updates are Off. The laptop's box has no Go back to stable; `box update --version <tag>`
+installs one.
 
 ## How each part updates
 
 All of them follow the same steps:
-1. Check GitHub's latest release at most hourly.
+1. Check the channel's release (above) at most hourly.
 2. Download the part's asset and verify it against `SHA256SUMS`.
 3. Run the new binary with `--version`, and refuse it unless it prints the tag.
 4. Swap it in, keeping the old one beside it as `.old`.
 
-A part never moves to an older version, and `AGENT_BOX_NO_UPDATE=1` turns all of this off.
+A part never moves to an older version on its own, except to go back to stable from a held nightly
+when its channel offers nothing newer than the hold,
+and `AGENT_BOX_NO_UPDATE=1` turns all of this off.
 
 - **box.exe** (`cmd/box/update.go`, `internal/update`). There's no daemon on the laptop. The
   check runs in `box mcp`:
@@ -93,11 +147,13 @@ A part never moves to an older version, and `AGENT_BOX_NO_UPDATE=1` turns all of
     homes), and T3 and Codex sessions here use different ones, so every `box mcp` also runs that
     sync hourly;
   - by hand: `box update` checks now, `box update --version <tag>` installs a release, a
-    nightly or a test prerelease, and `box status` says when a newer stable release is out.
-    Installing one older than the latest stable release pins it like a rollback, until
+    nightly or a test prerelease, and `box status` says when a newer release on its channel is
+    out. Installing one older than the channel's latest release pins it like a rollback, until
     `box update` or a newer release.
-- **boxtray.exe** (`cmd/boxtray/update.go`). The active enforcer, tray or headless, checks hourly
-  and installs a newer release with the same steps, keeping `boxtray.old.exe`.
+- **boxtray.exe** (`cmd/boxtray/update.go`). The active enforcer, tray or headless, reads the
+  host's channel and hold from the project hourly and installs that channel's newer release (or
+  the stable release it goes back to) with the same steps, keeping `boxtray.old.exe`. It reports
+  `AGENT_BOX_NO_UPDATE` in its build (`updatesOff` in `user.agent-box.tray-version`).
   - Every boxtray process stats `boxtray.exe` each tick (5 s). When the file has changed and is
     another release than its own, older too (a rollback), the process starts the new one with
     `--after-update` and exits. Restarted processes run outside their scheduled tasks.
@@ -110,12 +166,16 @@ A part never moves to an older version, and `AGENT_BOX_NO_UPDATE=1` turns all of
   - `boxtray.exe --update <tag>` installs a release, nightly or test prerelease by hand, logging
     to `boxtray.log`. It is also the rollback: one older than the latest stable release pins, so
     the hourly check skips that release until a newer one (`boxtray-update.json`).
-- **boxd.** An `agent-box-update.timer` in the distro runs `update-boxd.sh` hourly. It fetches the
-  release's `boxd`, unit and `install-boxd.sh`, checks them and probes the new boxd, and runs that
+- **boxd.** An `agent-box-update.timer` in the distro runs `update-boxd.sh` hourly. It reads the
+  host's channel and hold, has the installed boxd pick the release (`boxd -update-target`; a boxd
+  from before #329 doesn't know it, and the script takes the latest stable release itself), fetches
+  the release's `boxd`, unit and `install-boxd.sh`, checks them and probes the new boxd, and runs that
   `install-boxd.sh`, which health-checks the new boxd and rolls back. A boxd that isn't a release
   (`deploy-boxd.sh`'s, or one from before `-version`) is left alone, so a boxd first goes onto
   releases by hand: `agent-box-update-boxd <tag>` as root in the distro. Tried on the PC on
-  2026-11-25 against a test prerelease (provision/README.md).
+  2026-11-25 against a test prerelease (provision/README.md). `update-boxd.sh` itself is installed
+  by `setup-host.sh`, not by a release, so a change to it reaches the PC with a setup re-run.
+  boxd reads `AGENT_BOX_NO_UPDATE` from `/etc/agent-box/update.env` when it starts, for the page.
 
 ## Safety
 
@@ -139,5 +199,6 @@ A part never moves to an older version, and `AGENT_BOX_NO_UPDATE=1` turns all of
 ## Decided (Tyler, 2026-11-25)
 
 1. Merges to main are tagged automatically as nightlies. Stable releases are tagged by hand.
-2. Installed parts follow stable only.
+2. Installed parts follow stable only. Changed on 2026-11-28 (#329): each machine chooses Off,
+   stable or nightly, as in Murmur.
 3. Image rebuilds stay manual.
