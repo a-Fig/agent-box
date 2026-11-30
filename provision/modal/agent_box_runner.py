@@ -275,9 +275,10 @@ def _execute_in_workspace(job_id: str, rec: dict[str, Any]) -> int:
                     fh.flush()
 
         reader = threading.Thread(target=_drain, daemon=True)
-        reader.start()
 
         def _stop_job() -> None:
+            # The whole process group (start_new_session), so a background child that still holds
+            # the pipe goes too and the drain thread reaches EOF and closes job.log.
             try:
                 os.killpg(proc.pid, signal.SIGKILL)
             except ProcessLookupError:
@@ -293,7 +294,14 @@ def _execute_in_workspace(job_id: str, rec: dict[str, Any]) -> int:
         timed_out = False
         cancelled = False
 
+        # Every way out of the job stops its processes and closes job.log: an open file on the
+        # Volume makes the next job's jobs_volume.reload() in this container fail ("there are
+        # open files preventing the operation"), and that job is lost (seen live, 2026-11-29).
+        # Cancelling the FunctionCall raises modal.exception.InputCancellation (a BaseException)
+        # into this input and Modal keeps the container; a job that exits normally can leave
+        # background children holding the pipe.
         try:
+            reader.start()
             while proc.poll() is None:
                 now_mono = time.monotonic()
                 if now_mono - start_mono >= timeout_sec:
@@ -312,23 +320,14 @@ def _execute_in_workspace(job_id: str, rec: dict[str, Any]) -> int:
                         _save_job_if_not_cancelled(job_id, cur)
                     last_commit = now_mono
                 time.sleep(0.5)
-        except BaseException:
-            # Cancelling the FunctionCall raises modal.exception.InputCancellation (a
-            # BaseException) here, and Modal keeps the container for the next job. Left running,
-            # the job's processes kept job.log open through the drain thread, so the next job's
-            # jobs_volume.reload() failed ("there are open files preventing the operation") and
-            # that job was lost (seen live, 2026-11-29).
+        finally:
             _stop_job()
-            reader.join(timeout=5)
-            raise
+            if reader.is_alive():
+                reader.join(timeout=5)
 
-        if timed_out or cancelled:
-            _stop_job()
-            if timed_out:
-                with log_file.open("ab") as fh:
-                    fh.write(f"\n[box] timed out after {timeout_sec}s\n".encode("utf-8"))
-
-        reader.join(timeout=5)
+        if timed_out:
+            with log_file.open("ab") as fh:
+                fh.write(f"\n[box] timed out after {timeout_sec}s\n".encode("utf-8"))
         jobs_volume.commit()
 
         if cancelled:
