@@ -50,9 +50,8 @@ Incus's own UI stays on port 8443, for raw admin.
 
 `boxd` lives in the distro, so it is gone whenever the PC is off or asleep, or WSL has stopped. The
 tray's **Release memory** stops the distro until the enforcer restarts it, usually within a minute.
-When the tray sees the distro running again, it drops the shared WSL VM's page cache once. That
-freed about 1GiB on 2026-11-25 and left about 2GiB in `vmmemWSL`. Other running distros may have to
-read their cached pages again. During the outage, the page shows "PC unreachable", names the
+When the tray sees the distro running again, it drops the shared WSL VM's cache once (DESIGN.md,
+Memory). During the outage, the page shows "PC unreachable", names the
 likely reason (asleep, or memory released from the tray), and retries every 10s. A
 browser that can't load the page at all shows its own error, so `box ui` only opens the address.
 `box app` starts on the page's copy built into `box`, served on loopback, where every `/api` call

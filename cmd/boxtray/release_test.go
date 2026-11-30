@@ -84,7 +84,7 @@ func TestCacheDropRunsOnceWhenDistroReturnsAfterRelease(t *testing.T) {
 }
 
 func TestCacheDropScriptDropsThenCompacts(t *testing.T) {
-	if !strings.Contains(dropCachesScript, "drop_caches && echo 1 > /proc/sys/vm/compact_memory") ||
+	if !strings.Contains(dropCachesScript, "echo 3 > /proc/sys/vm/drop_caches && echo 1 > /proc/sys/vm/compact_memory") ||
 		!strings.HasPrefix(dropCachesScript, "sync &&") {
 		t.Errorf("script = %q, want sync && drop_caches && compact_memory", dropCachesScript)
 	}
@@ -198,6 +198,71 @@ func TestReleaseMemoryDropsCacheAfterAutomaticRestart(t *testing.T) {
 			t.Fatal("cache drop logged more than once")
 		}
 	})
+}
+
+func TestCacheDropRunsOnceAfterASwitchToMyPC(t *testing.T) {
+	for _, from := range []mode.Mode{mode.Shared, mode.Full} {
+		h := newDropHarness(nil)
+		h.d.observe(mode.Status{Chosen: from, Running: 2})
+		// A tick that didn't reach Incus says nothing about the mode.
+		h.d.observe(mode.Status{Chosen: mode.MyPC, Down: true})
+		// A failed tick (its Running may be old), a box that isn't paused
+		// yet, then a reclaim in flight, hold it back.
+		h.d.observe(mode.Status{Chosen: mode.MyPC, Err: errors.New("incus list failed")})
+		h.d.observe(mode.Status{Chosen: mode.MyPC, Running: 1, Reclaiming: 1})
+		h.d.observe(mode.Status{Chosen: mode.MyPC, Reclaiming: 1})
+		h.wantNoRun(t)
+		h.d.observe(mode.Status{Chosen: mode.MyPC})
+		h.wantRun(t)
+		h.wantLine(t, "switch to My PC: dropped")
+		h.d.observe(mode.Status{Chosen: mode.MyPC})
+		h.wantNoRun(t)
+	}
+}
+
+func TestCacheDropNeedsASwitchToMyPC(t *testing.T) {
+	h := newDropHarness(nil)
+	h.d.observe(mode.Status{Chosen: mode.MyPC}) // started in My PC
+	h.wantNoRun(t)
+	h.d.observe(mode.Status{Chosen: mode.Full})
+	// Switched back before the boxes were paused: the drop is no longer owed.
+	h.d.observe(mode.Status{Chosen: mode.MyPC, Running: 1})
+	h.d.observe(mode.Status{Chosen: mode.Full})
+	h.wantNoRun(t) // before reset, which would clear it too
+	// The headless enforcer stood aside: the tray made the switch, and its drop.
+	h.d.reset()
+	h.d.observe(mode.Status{Chosen: mode.MyPC})
+	h.wantNoRun(t)
+}
+
+func TestMyPCCacheDropWaitsWhilePausedOrBusy(t *testing.T) {
+	h := newDropHarness(nil)
+	busy := false
+	h.d.busy = func() bool { return busy }
+	h.d.observe(mode.Status{Chosen: mode.Full})
+	h.d.setPaused(true)
+	h.d.observe(mode.Status{Chosen: mode.MyPC})
+	h.wantNoRun(t)
+	h.d.setPaused(false)
+	busy = true
+	h.d.observe(mode.Status{Chosen: mode.MyPC})
+	h.wantNoRun(t)
+	busy = false
+	h.d.observe(mode.Status{Chosen: mode.MyPC})
+	h.wantRun(t)
+	h.wantLine(t, "dropped")
+}
+
+func TestReleaseDuringASwitchToMyPCDropsOnce(t *testing.T) {
+	h := newDropHarness(nil)
+	h.d.observe(mode.Status{Chosen: mode.Full})
+	h.d.observe(mode.Status{Chosen: mode.MyPC, Reclaiming: 1})
+	h.d.arm()
+	h.d.observe(mode.Status{Chosen: mode.MyPC})
+	h.wantRun(t)
+	h.wantLine(t, "release memory: dropped")
+	h.d.observe(mode.Status{Chosen: mode.MyPC})
+	h.wantNoRun(t)
 }
 
 func TestCacheDropFailureIsLoggedAndNotRetried(t *testing.T) {

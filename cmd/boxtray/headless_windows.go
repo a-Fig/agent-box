@@ -78,9 +78,12 @@ func runHeadless() {
 	inc := mode.CLI{Run: wslIncus}
 	hb := newHeartbeat(inc, mode.EnforcerHeadless, lg.Printf)
 	hb.usage = (&usageReader{}).read
+	sensors := &winSensors{}
+	drop := newCacheDrop(sensors, trayRunning)
 	cfg := loopCfg{
 		Manager: func() *mode.Manager {
 			hb.last = time.Time{} // say so at once after standing aside
+			drop.reset()
 			// Full is only the default: the project's chosen mode (a tray
 			// pick or a dashboard request) replaces it on the first tick.
 			m := mode.New(inc, mode.Full)
@@ -88,18 +91,27 @@ func runHeadless() {
 			m.Reclaim = mode.CgroupReclaim{Run: wslRoot} // swap limits are part of the job
 			return m
 		},
-		Idle: trayRunning,
+		Idle: func() bool {
+			aside := trayRunning()
+			drop.setPaused(aside) // the tray's Release memory can't see this process's drop
+			return aside
+		},
 		Beat: hb.beat,
 		Logf: lg.Printf,
 		Maintain: autoUpdater(os.Args[1:], inc, lg.Printf, func(start func() bool) {
+			drop.setPaused(true)
 			if start() {
 				os.Exit(0)
 			}
+			drop.setPaused(false)
 		}).maintain,
 	}
 	sl := &statusLog{logf: lg.Printf}
 	ctx := context.Background()
 	supervise(ctx, func() {
-		run(ctx, cfg, &winSensors{}, 5*time.Second, nil, sl.observe)
+		run(ctx, cfg, sensors, 5*time.Second, nil, func(st mode.Status) {
+			sl.observe(st)
+			drop.observe(st)
+		})
 	})
 }
