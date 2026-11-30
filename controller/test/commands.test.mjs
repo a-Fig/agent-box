@@ -175,14 +175,14 @@ test("controls need an owner's Access login, and the host side the host token", 
   }
 });
 
-test("only the eleven control paths are queued, matched segment by segment", async () => {
+test("only the fifteen control paths are queued, matched segment by segment", async () => {
   const s = await setup();
   try {
     await s.put("pc");
     const accepted = CONTROL_ROUTES.map((route) => "/" + route.map((seg) =>
-      seg === "{name}" ? "lantern" : seg === "{key}" ? encodeURIComponent(JOB_KEY) : seg
+      seg === "{name}" ? "lantern" : seg === "{key}" ? encodeURIComponent(JOB_KEY) : seg === "{job}" ? "lantern.20261129-180000-ab12" : seg
     ).join("/"));
-    assert.equal(accepted.length, 11);
+    assert.equal(accepted.length, 15);
     for (const p of accepted) await s.queue(p, {});
     const { commands } = await s.collect("pc");
     assert.deepEqual(commands.map((c) => c.path), accepted, "queued as the page sent them");
@@ -210,6 +210,10 @@ test("only the eleven control paths are queued, matched segment by segment", asy
       "/api/jobs/" + encodeURIComponent("lantern/7") + "/cancel",
       "/api/jobs/" + encodeURIComponent("lantern/7/a\u0001b") + "/cancel",
       "/api/jobs/%E0%A4%A/cancel",
+      "/api/queue/lantern/cancel",
+      "/api/queue/Lantern.20261129-180000-ab12/front",
+      "/api/queue/" + encodeURIComponent("lantern.20261129-180000-ab12/x") + "/cancel",
+      "/api/queue/lantern.20261129-180000-ab12/start",
       "/api/cloud/pause/now",
     ]) {
       const res = await s.control(p);

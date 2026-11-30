@@ -4,3 +4,5 @@ dist/
 .scratch/
 site/node_modules/
 site/.wrangler/
+__pycache__/
+*.pyc

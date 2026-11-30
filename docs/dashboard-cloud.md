@@ -97,7 +97,11 @@ POST /api/mode
 POST /api/machine/name
 POST /api/machine/updates
 POST /api/machine/updates/back
+POST /api/machine/history
+POST /api/updates/check
 POST /api/jobs/{key}/cancel
+POST /api/queue/{job}/cancel
+POST /api/queue/{job}/front
 POST /api/boxes/{name}/delete
 POST /api/boxes/{name}/extend
 POST /api/boxes/{name}/claim
@@ -108,8 +112,9 @@ POST /api/boxes/{name}/pool-expiry
 
 It queues the control and answers `202` with
 [page-command-queued.json](protocol/controller-v1/page-command-queued.json). The page then
-asks `GET /api/commands/{id}` every second, for up to 60 s
-([page-command.json](protocol/controller-v1/page-command.json)). When `status` is `done`, it
+asks `GET /api/commands/{id}` every second, for up to 65 s
+([page-command.json](protocol/controller-v1/page-command.json)): 5 s past a control's minute, so
+that the controller is the one to call it expired. When `status` is `done`, it
 handles `result.status` and `result.body` exactly as it would boxd's reply, so the toasts and
 errors stay the same. `expired` means the host didn't collect the control in time: the toast
 says the host didn't answer and nothing was done.

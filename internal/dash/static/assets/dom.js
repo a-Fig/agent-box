@@ -81,6 +81,12 @@ function until(t) {
   return "in " + dur(sec);
 }
 
+// A box's expiry: "expires in 2h 05m", then "expired 3m ago" once it is due. A box can outlive it
+// for a while: the reaper is about to delete it, or on Cloudflare the host hasn't reported since.
+function expires(t) {
+  return Date.parse(t) > clock.now() ? "expires " + until(t) : "expired " + ago(t);
+}
+
 function dur(sec) {
   sec = Math.max(0, Math.round(sec));
   if (sec < 60) return sec + "s";
@@ -96,6 +102,7 @@ function dur(sec) {
 function fmtTime(kind, t) {
   if (kind === "ago") return ago(t);
   if (kind === "until") return until(t);
+  if (kind === "expires") return expires(t);
   return dur((clock.now() - Date.parse(t)) / 1000);
 }
 
