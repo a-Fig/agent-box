@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -328,7 +330,7 @@ func (w *Watcher) roomFor(it *queued, byName map[string]Instance, room dash.Room
 		return dash.RefusedMyPC
 	}
 	// A box of a job whose start was cut short is the job's own, even a
-	// throwaway: startQueued looks in it before starting again.
+	// throwaway: the next start reuses it.
 	if in, ok := byName[it.Box]; ok && (!it.New || w.Queue.startMark(it) != nil) {
 		if in.Name == w.idleStopping || jobrun.IdleStopReserved(in.Config) {
 			return dash.RefusedFull
@@ -372,7 +374,8 @@ func (w *Watcher) roomFor(it *queued, byName map[string]Instance, room dash.Room
 }
 
 // noRoomBackoff is how long a job waits after Incus refused its launch for
-// room that boxd's own count said was there.
+// room that boxd's own count said was there, or after a look in its box that
+// couldn't tell whether it had run. Other jobs start meanwhile.
 const noRoomBackoff = 30 * time.Second
 
 // schedule runs at the end of each poll, with w.mu held. now is when the
@@ -394,8 +397,12 @@ func (w *Watcher) schedule(now time.Time, ins []Instance) {
 	var pick *queued
 	pos := 0
 	for _, it := range w.Queue.list() {
-		if now.Sub(it.QueuedAt) > dash.QueueMaxAge && !w.Queue.isStarting(it) && !w.mayHaveStarted(it, byName, true) {
-			w.dropQueued(it, now, "waited over 24 hours")
+		run := w.Queue.scriptRun(it)
+		if run != nil && !stale && !w.Queue.isStarting(it) && w.settleRun(it, run, now, byName) {
+			continue
+		}
+		if now.Sub(it.QueuedAt) > dash.QueueMaxAge && !w.Queue.isStarting(it) && run == nil {
+			w.dropQueued(it, it.view, now, "waited over 24 hours")
 			continue
 		}
 		pos++
@@ -408,12 +415,22 @@ func (w *Watcher) schedule(now time.Time, ins []Instance) {
 			w.qview[it.Job] = j
 			w.emit(dash.Event{Name: dash.EventJob, Data: j})
 		}
-		if j.Why == "" && w.starting == "" && !stale && !now.Before(w.noRoom[it.Job]) &&
+		// A look needs no room and starts nothing, so it can run in My PC too.
+		// Not on a frozen box: a script sent to it may still be waiting to run.
+		st := byName[it.Box].Status
+		look := run != nil && (st == "Running" || st == "Stopped")
+		if (j.Why == "" || look) && w.starting == "" && !stale && !now.Before(w.noRoom[it.Job]) &&
 			(pick == nil || running[j.Agent.Session] < running[pick.view.Agent.Session]) {
 			pick = it
 		}
 	}
 	if pick == nil || w.machine.Mode == "" && !w.machine.Reachable {
+		return
+	}
+	w.starting = pick.Job
+	w.Queue.setStarting(pick, true)
+	if run := w.Queue.scriptRun(pick); run != nil {
+		go w.lookQueued(pick, run)
 		return
 	}
 	in, exists := byName[pick.Box]
@@ -422,24 +439,102 @@ func (w *Watcher) schedule(now time.Time, ins []Instance) {
 	if reuse {
 		sz = mode.SizeOf(in.Config)
 	}
-	w.starting = pick.Job
-	w.Queue.setStarting(pick, true)
 	go w.startQueued(pick, reuse, sz, slices.Clone(pick.evict))
 }
 
-// mayHaveStarted says whether a start that a restart cut short may have
-// started the job: it came back from disk marked, no start has looked in its
-// box since, and the box is there, or boxd hasn't listed the boxes yet (known
-// is false). Until a start looks, the job isn't cancelled or dropped as if it
-// were only waiting. A box that never runs again is reaped at its expiry,
-// which ends this. A start that fails within one boxd isn't one: it found the
-// job absent, as box run would.
-func (w *Watcher) mayHaveStarted(it *queued, byName map[string]Instance, known bool) bool {
-	if !w.Queue.wasRestored(it) {
+// settleRun takes a job whose script may have run off the queue when this poll
+// already says enough, and says whether it did: a scan saw the job's files, or
+// its box is gone or replaced, so nothing can say whether it ran and it is
+// lost. Otherwise lookQueued looks in its box. With w.mu held.
+func (w *Watcher) settleRun(it *queued, run *scriptRun, now time.Time, byName map[string]Instance) bool {
+	if j, ok := w.jobByID(it.Box, it.ID); ok {
+		w.leaveQueue(it, j)
+		return true
+	}
+	if in, ok := byName[it.Box]; ok && run.on(in) {
 		return false
 	}
-	_, ok := byName[it.Box]
-	return ok || !known
+	// Its start is the cut-short one's, not its queued time: box tells the
+	// agent of a lost job that never started that it didn't run, and the agent
+	// may then run it again.
+	j := it.startedView(run.at, it.sizeOf())
+	j.BoxUID, j.Machine = run.uid, w.MachineID
+	w.dropQueued(it, j, now, "its start was cut short and its box is gone, so it may have run")
+	return true
+}
+
+// lookQueued looks in its box for a job whose script may have run. One that
+// didn't run goes back to waiting, for a later poll to start.
+func (w *Watcher) lookQueued(it *queued, run *scriptRun) {
+	found, in, exit, err := w.startedInBox(context.Background(), it.Box, run)
+	if err == nil && !found {
+		err = w.Queue.markStarting(it, run.at)
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.starting = ""
+	w.Queue.setStarting(it, false)
+	if err != nil {
+		w.logf("boxd: queue: %s: can't tell yet whether it ran: %v", it.Job, err)
+		w.noRoom[it.Job] = w.Now().UTC().Add(noRoomBackoff)
+		return
+	}
+	if !found {
+		return
+	}
+	w.logf("boxd: queue: %s had started before its start was cut short", it.Job)
+	j := it.startedView(run.at, mode.SizeOf(in.Config))
+	j.BoxUID, j.Machine = boxUID(in), w.MachineID
+	w.leaveQueue(it, j)
+	if _, ok := w.jobByID(it.Box, it.ID); ok {
+		return // a scan saw it meanwhile
+	}
+	// From here it is like a job a scan saw: the next poll follows it, or
+	// records it lost if its box is stopped.
+	w.live[j.Key] = &j
+	w.record(record{Type: recJobStart, At: j.StartedAt, Job: &j})
+	w.emit(dash.Event{Name: dash.EventJob, Data: j})
+	if exit != nil && in.Status == "Stopped" {
+		// No scan reads a stopped box's exit code, so it is recorded here.
+		before, now := j, w.Now().UTC()
+		j.State, j.Exit, j.EndedAt = dash.JobDone, exit, &now
+		w.settle(j.Key, &j, before)
+	}
+}
+
+// startedInBox says whether the job's script ran: any of its files is in the
+// box. It reads them through Incus's file API, which mounts a stopped box's
+// disk (Exec needs a running box). An error means it can't tell. Otherwise in
+// is the box, and exit the job's exit code if it ended there.
+func (w *Watcher) startedInBox(ctx context.Context, box string, run *scriptRun) (found bool, in Instance, exit *int, err error) {
+	ctx, cancel := context.WithTimeout(ctx, execTimeout)
+	defer cancel()
+	for _, ext := range []string{".log", ".pid", ".exit"} {
+		b, _, err := w.Incus.FileRange(ctx, box, jobDir+"/"+run.job+ext, 0, 16)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return false, in, nil, fmt.Errorf("read its %s: %w", ext, err)
+		}
+		found = true
+		if code, err := strconv.Atoi(strings.TrimSpace(string(b))); ext == ".exit" && err == nil {
+			exit = &code
+		}
+	}
+	// Incus also says not found when the box is gone, and another box may have
+	// its name by now. schedule saw the script's box before these reads, so if
+	// it is there after them, they read that box.
+	ins, err := w.Incus.Instances(ctx)
+	if err != nil {
+		return false, in, nil, err
+	}
+	for _, in := range ins {
+		if in.Name == box && run.on(in) {
+			return found, in, exit, nil
+		}
+	}
+	return false, in, nil, errors.New("its box went during the look")
 }
 
 // QueuedView is a waiting job with its place and wait, if it is waiting.
@@ -508,19 +603,12 @@ func (w *Watcher) Enqueued(it *queued) dash.QueueReply {
 }
 
 // CancelQueued drops a waiting job; false when it isn't waiting (or is
-// being started right now, or may have started before a restart).
+// being started right now, or a start cut short may have run it).
 func (w *Watcher) CancelQueued(job, by string) bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	it, ok := w.Queue.get(job)
-	if !ok || w.Queue.isStarting(it) {
-		return false
-	}
-	byName := map[string]Instance{}
-	for _, in := range w.lastIns {
-		byName[in.Name] = in
-	}
-	if w.mayHaveStarted(it, byName, w.listed) {
+	if !ok || w.Queue.isStarting(it) || w.Queue.scriptRun(it) != nil {
 		return false
 	}
 	w.Queue.Remove(job)
@@ -548,11 +636,35 @@ func (w *Watcher) FrontQueued(job, by string) (dash.Job, bool) {
 	return dash.Job{}, false
 }
 
-// dropQueued removes a job that will never start, as lost. With w.mu held.
-func (w *Watcher) dropQueued(it *queued, now time.Time, why string) {
+// startedView is the job once a start that began at started has run it.
+func (it *queued) startedView(started time.Time, sz mode.Size) dash.Job {
+	j := it.view
+	j.State, j.StartedAt, j.Why = dash.JobRunning, started, ""
+	j.Size, j.GPU = sz.Name, sz.GPU
+	j.Kind = dash.Classify(j.Command, j.GPU)
+	j.Key = dash.JobKey(j.Box, j.ID, started)
+	return j
+}
+
+// leaveQueue takes a job that started, as j, off the queue. With w.mu held.
+func (w *Watcher) leaveQueue(it *queued, j dash.Job) {
 	w.Queue.Remove(it.Job)
 	delete(w.qview, it.Job)
-	j := it.view
+	delete(w.noRoom, it.Job)
+	w.record(record{Type: recQueueStart, At: j.StartedAt, Job: &j, Seconds: j.StartedAt.Sub(it.QueuedAt).Seconds()})
+	// The job's key changes from its queued time to its start.
+	w.emit(dash.Event{Name: dash.EventJobGone, Data: dash.JobGone{Key: it.view.Key}})
+}
+
+// dropQueued removes a job that boxd won't start, as j, lost: it.view for one
+// that never ran, its startedView for one that may have. With w.mu held.
+func (w *Watcher) dropQueued(it *queued, j dash.Job, now time.Time, why string) {
+	w.Queue.Remove(it.Job)
+	delete(w.qview, it.Job)
+	delete(w.noRoom, it.Job)
+	if j.Key != it.view.Key {
+		w.emit(dash.Event{Name: dash.EventJobGone, Data: dash.JobGone{Key: it.view.Key}})
+	}
 	j.State, j.EndedAt, j.Why = dash.JobLost, &now, ""
 	w.logf("boxd: queue: dropping %s: %s", it.Job, why)
 	w.record(record{Type: recQueueDrop, At: now, Job: &j})
@@ -626,22 +738,11 @@ func (w *Watcher) startQueued(it *queued, reuse bool, sz mode.Size, evict []Inst
 		w.record(record{Type: recControl, Control: &controlRec{Action: actionEvict, Target: box, By: it.Job}})
 	}
 	started := w.Now().UTC()
-	mark := w.Queue.startMark(it)
 	if err == nil {
-		// Whatever comes of it, this start looks in the box (or found none).
-		defer w.Queue.looked(it)
+		err = w.Queue.markStarting(it, started)
 	}
-	switch {
-	case err != nil:
-	case mark != nil && reuse && w.startedInBox(ctx, it):
-		// A boxd before this one started it and stopped before it could
-		// say so: the job runs, or ran, already.
-		started = *mark
-		w.logf("boxd: queue: %s had started before boxd restarted", it.Job)
-	default:
-		if err = w.Queue.markStarting(it, started); err == nil {
-			err = w.startJob(ctx, it, reuse, sz, started)
-		}
+	if err == nil {
+		err = w.startJob(ctx, it, reuse, sz, started)
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -656,33 +757,12 @@ func (w *Watcher) startQueued(it *queued, reuse bool, sz mode.Size, evict []Inst
 		// My PC froze the box mid-start: wait for it to end.
 		w.logf("boxd: queue: %s: paused mid-start: %v", it.Job, err)
 	case err != nil:
-		w.dropQueued(it, w.Now().UTC(), err.Error())
+		w.dropQueued(it, it.view, w.Now().UTC(), err.Error())
 	default:
-		w.Queue.Remove(it.Job)
-		delete(w.qview, it.Job)
-		delete(w.noRoom, it.Job)
-		j := it.view
-		j.State, j.StartedAt, j.Why = dash.JobRunning, started, ""
-		j.Size, j.GPU = sz.Name, sz.GPU
-		j.Kind = dash.Classify(j.Command, j.GPU)
-		j.Key = dash.JobKey(j.Box, j.ID, started)
+		j := it.startedView(started, sz)
 		w.started[it.Job] = j // GET /api/queue/{job} until a scan sees it
-		w.record(record{Type: recQueueStart, At: started, Job: &j, Seconds: started.Sub(it.QueuedAt).Seconds()})
-		// The job's key changes from its queued time to its start; the next
-		// scan announces it running.
-		w.emit(dash.Event{Name: dash.EventJobGone, Data: dash.JobGone{Key: it.view.Key}})
+		w.leaveQueue(it, j)   // the next scan announces it running
 	}
-}
-
-// startedInBox says whether the job's files are in its box: its start got
-// as far as the start script. Failing to look says no, as box run would
-// start it.
-func (w *Watcher) startedInBox(ctx context.Context, it *queued) bool {
-	look, cancel := context.WithTimeout(ctx, execTimeout)
-	defer cancel()
-	remote := workRoot + "/.box/" + it.Job
-	_, err := w.Incus.Exec(look, it.Box, "test -e "+remote+".log -o -e "+remote+".pid -o -e "+remote+".exit")
-	return err == nil
 }
 
 // startJob does what box run does once it has a box: launch one if needed,
@@ -710,9 +790,9 @@ func (w *Watcher) startJob(ctx context.Context, it *queued, reuse bool, sz mode.
 	}
 	// The repo's box may be stopped (idle cooling, or My PC's frozen-box
 	// stop). The setup reservation fences a new stop before it is started.
-	start := false
+	start, uid := false, ""
 	reserved, err := w.Incus.SetConfigIf(ctx, box, func(in Instance) map[string]string {
-		start = reuse && !it.New && in.Status == "Stopped" && !mode.IsGPU(in.Config)
+		start, uid = reuse && !it.New && in.Status == "Stopped" && !mode.IsGPU(in.Config), boxUID(in)
 		if (in.Status != "Running" && !start) || jobrun.ThrowawayClaimed(in.Config, w.Now()) {
 			return nil
 		}
@@ -757,6 +837,9 @@ func (w *Watcher) startJob(ctx context.Context, it *queued, reuse bool, sz mode.
 		return fmt.Errorf("push the .meta: %w", err)
 	}
 	payload := jobrun.Payload(it.Env, it.Command, time.Duration(it.Timeout)*time.Second)
+	if err := w.Queue.markScript(it, now, uid); err != nil {
+		return fmt.Errorf("record the start: %w", err)
+	}
 	dispatched = true
 	if _, err := w.Incus.CLI(ctx, "", "exec", box, "--", "bash", "-lc", jobrun.StartScript(workRoot, it.Job, it.Ref, it.Checkout, payload)); err != nil {
 		// The job may have started and only the wait for its PID or the

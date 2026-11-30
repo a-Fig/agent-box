@@ -36,8 +36,9 @@ type fakeIncus struct {
 	fileReads     int
 	cli           []string
 	cliErr        func(args []string) error
-	files         map[string]string
-	cancel        string // the last cancel script
+	files         map[string]string // <box><path> -> its content
+	fileErr       func() error      // runs, under the lock, as FileRange reads
+	cancel        string            // the last cancel script
 	// SetConfigIf: each expiry write made, as "<box> <expiry>", and a write that
 	// comes between a read and its PATCH (making it stale) when set.
 	expirySets []string
@@ -63,16 +64,25 @@ func (f *fakeIncus) FileRange(ctx context.Context, box, path string, offset, lim
 	if err := ctx.Err(); err != nil {
 		return nil, 0, err
 	}
-	for _, j := range f.jobs[box] {
-		if path == jobDir+"/"+j.name+".log" {
-			size := int64(len(j.log))
-			if offset >= size {
-				return nil, size, nil
-			}
-			return []byte(j.log[offset:min(offset+limit, size)]), size, nil
+	if f.fileErr != nil {
+		if err := f.fileErr(); err != nil {
+			return nil, 0, err
 		}
 	}
-	return nil, 0, fs.ErrNotExist
+	data, ok := f.files[box+path]
+	for _, j := range f.jobs[box] {
+		if path == jobDir+"/"+j.name+".log" {
+			data, ok = j.log, true
+		}
+	}
+	if !ok {
+		return nil, 0, fs.ErrNotExist
+	}
+	size := int64(len(data))
+	if offset >= size {
+		return nil, size, nil
+	}
+	return []byte(data[offset:min(offset+limit, size)]), size, nil
 }
 
 type fakeJob struct {

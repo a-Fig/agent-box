@@ -647,7 +647,9 @@ func TestQueueStartCutShortIsNotRepeated(t *testing.T) {
 		box, _, _ := strings.Cut(rep.Job, ".")
 		it, _ := r.w.Queue.get(rep.Job)
 		began := r.c.now().UTC()
-		if err := r.w.Queue.markStarting(it, began); err != nil {
+		in := inst(box, "Running", "small", r.c.now())
+		in.Config["user.box.throwaway"] = "true"
+		if err := r.w.Queue.markScript(it, began, boxUID(in)); err != nil {
 			t.Fatal(err)
 		}
 		// The restart: the store reloads it marked, and the box it launched is there.
@@ -659,16 +661,16 @@ func TestQueueStartCutShortIsNotRepeated(t *testing.T) {
 			t.Fatalf("reloaded: %+v", re)
 		}
 		r.f.set(func() {
-			in := inst(box, "Running", "small", r.c.now())
-			in.Config["user.box.throwaway"] = "true"
 			r.f.ins = append(r.f.ins, in)
 			if inBox {
 				r.f.jobs[box] = []fakeJob{{name: rep.Job, state: "running", log: "x"}}
 			}
 			r.f.cfg["user.agent-box.mode"] = "full"
 		})
-		r.c.add(3 * time.Second)
-		r.poll()
+		for range 2 { // one to look, one to start
+			r.c.add(3 * time.Second)
+			r.poll()
+		}
 		cli := strings.Join(r.f.cli, "\n")
 		if strings.Contains(cli, "launch ") || strings.Contains(cli, "exec "+box+" -- bash -lc ") == inBox {
 			t.Fatalf("in box %v: %s", inBox, cli)
@@ -694,7 +696,7 @@ func TestQueueStartMarkIsTheLatestAttempt(t *testing.T) {
 		t.Fatal(err)
 	}
 	re, ok := q.get(rep.Job)
-	if !ok || re.Starting == nil || !re.Starting.Equal(second) || !q.wasRestored(re) {
+	if !ok || re.Starting == nil || !re.Starting.Equal(second) || q.scriptRun(re) != nil {
 		t.Fatalf("reloaded: %+v", re)
 	}
 }
@@ -712,16 +714,16 @@ func (r *queueRig) restart() *Watcher {
 	return w
 }
 
-// A job whose start a restart cut short may be running in its box: until a
-// start looks there, it isn't cancelled or dropped as if it only waited, nor
-// before boxd has listed the boxes. Once its box is gone it is only waiting.
+// A job whose script may have run isn't cancelled or dropped as if it only
+// waited, nor before boxd has listed the boxes. Once its box is gone it is lost.
 func TestQueueRestoredJobWithBoxIsNotCancelled(t *testing.T) {
 	r := newQueueRig(t, map[string]string{"user.agent-box.mode": "mypc", "limits.memory": "24GiB", "limits.instances": "10"})
 	_, rep, _ := r.enqueue(small("widget", "quiet-otter"), "B")
 	box, _, _ := strings.Cut(rep.Job, ".")
 	it, _ := r.w.Queue.get(rep.Job)
-	r.w.Queue.markStarting(it, r.c.now().UTC())
-	r.f.set(func() { r.f.ins = append(r.f.ins, inst(box, "Frozen", "small", r.c.now())) })
+	in := inst(box, "Frozen", "small", r.c.now())
+	r.w.Queue.markScript(it, r.c.now().UTC(), boxUID(in))
+	r.f.set(func() { r.f.ins = append(r.f.ins, in) })
 	w := r.restart()
 	if w.CancelQueued(rep.Job, "tyler") {
 		t.Fatal("cancelled before boxd listed the boxes")
@@ -742,7 +744,8 @@ func TestQueueRestoredJobWithBoxIsNotCancelled(t *testing.T) {
 	}
 }
 
-// Restored without its box, a job is only waiting, and cancels.
+// A job whose start was cut short before its script is only waiting, and
+// cancels.
 func TestQueueRestoredJobWithoutBoxCancels(t *testing.T) {
 	r := newQueueRig(t, map[string]string{"user.agent-box.mode": "mypc", "limits.memory": "24GiB", "limits.instances": "10"})
 	_, rep, _ := r.enqueue(small("widget", "quiet-otter"), "B")
@@ -755,8 +758,8 @@ func TestQueueRestoredJobWithoutBoxCancels(t *testing.T) {
 	}
 }
 
-// A start that failed within one boxd (paused by My PC, its repo box still
-// there) leaves the mark, but the job is waiting and cancels, as before.
+// The same within one boxd: My PC paused the start before its script, and its
+// box is still there.
 func TestQueuePausedStartStillCancels(t *testing.T) {
 	r := newQueueRig(t, map[string]string{"user.agent-box.mode": "mypc", "limits.memory": "24GiB", "limits.instances": "10"})
 	_, rep, _ := r.enqueue(small("widget", "quiet-otter"), "B")
@@ -768,39 +771,6 @@ func TestQueuePausedStartStillCancels(t *testing.T) {
 	if !r.w.CancelQueued(rep.Job, "tyler") {
 		t.Fatal("a paused start's job didn't cancel")
 	}
-}
-
-// A start that looks in a restored job's box clears restored, however it
-// ends: a later pause leaves the job cancellable again.
-func TestQueueStartClearsRestored(t *testing.T) {
-	r := newQueueRig(t, map[string]string{"user.agent-box.mode": "mypc", "limits.memory": "24GiB", "limits.instances": "10"})
-	_, rep, _ := r.enqueue(small("widget", "quiet-otter"), "B")
-	box, _, _ := strings.Cut(rep.Job, ".")
-	it, _ := r.w.Queue.get(rep.Job)
-	r.w.Queue.markStarting(it, r.c.now().UTC())
-	r.f.set(func() {
-		r.f.ins = append(r.f.ins, inst(box, "Running", "small", r.c.now()))
-		r.f.cfg["user.agent-box.mode"] = "full"
-		r.f.cliErr = func(args []string) error {
-			if args[0] == "file" {
-				return errors.New("push failed")
-			}
-			return nil
-		}
-	})
-	w := r.restart()
-	re, _ := w.Queue.get(rep.Job)
-	w.Poll(context.Background())
-	for i := 0; i < 200; i++ {
-		w.mu.Lock()
-		busy := w.starting != ""
-		w.mu.Unlock()
-		if !busy && !w.Queue.wasRestored(re) {
-			return
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	t.Fatal("a start that looked left the job restored")
 }
 
 // A queued job for the repo's box starts it when boxd has stopped it for

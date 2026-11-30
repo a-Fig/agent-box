@@ -47,8 +47,7 @@ to sit and wait. So it can hand the run to a queue and keep working.
   start ahead of a waiting large one if the large one doesn't fit yet.
 - **The nudge.** A job that has waited 20 minutes gets one push: "still queued (why); run it locally
   and box_cancel <job> if you can't wait". The agent decides. Jobs queued over 24 hours are dropped,
-  with a push saying so, except one whose start a restart cut short while its box is there: it may
-  be running, so it stays until a start looks in the box or the box is reaped.
+  with a push saying so, except one whose cut-short start may have run it (below).
 - **Cancel:** `box_cancel` removes a queued job and deletes its snapshot.
 - **On the dashboard:**
   - Overview shows a Queue section: each job's reason, agent, size, how long it has waited and why
@@ -62,10 +61,31 @@ to sit and wait. So it can hand the run to a queue and keep working.
 laptop and agent reaches.
 - The queue is a JSON file per job in `/var/lib/agent-box/queue/`, plus its bundle. It is
   crash-safe: on start, `boxd` reloads it, and drops a job without its bundle or a bundle without its
-  job. A job's file records when a start began, before anything is launched or run. A start cut
-  short by a restart is then retried in the same box, unless the job's files are already in it, in
-  which case it has started and is not run twice. Until that retry looks, such a job with its box
-  there (or before `boxd` has listed the boxes) can't be cancelled from the queue.
+  job.
+- **A start cut short doesn't run the job twice** (#373). `boxd` stopping, or My PC freezing the box
+  mid-start, can leave a job queued. Each start leaves two marks in the job's file: `setup` before
+  anything is launched, and `script`, with the box's UID, just before the start script runs. If a
+  mark can't be written, the start fails there. A job left at `setup` never ran, so it is retried.
+  One left at `script` may have run:
+  - **It started** if a scan saw it, or if its `.log`, `.pid` or `.exit` is in the box. It isn't run
+    again. On a stopped box its `.exit` is its result, and without one it is `lost`.
+  - **It didn't start** if none of those files is in the same box. It goes back to `setup` and is
+    retried. If its throwaway has stopped, it waits until that box is reaped, then gets a new one.
+  - **If `boxd` can't tell** (a read failed, or the box is frozen), the job waits and other jobs go
+    ahead. After a failed look, it looks again 30 seconds later or more.
+  - **If the box is gone or replaced**, the job is `lost` and isn't run again. It keeps the
+    cut-short start's time, so the agent hears that it was lost, not that it never ran.
+
+  Until that's settled, the job can't be cancelled from the queue. `boxd` looks through Incus's file
+  API, which mounts a stopped box's disk, and can do so in My PC. In Incus 7.6's source
+  (read 2026-11-30), a failed mount is a 500, and a 404 can mean a missing box as well as a missing
+  file. So after the reads, `boxd` checks that the box still has the same UID.
+
+  An older `boxd` wrote only a start time, so its job may have run and is settled the same way,
+  without a UID. The box counts as the same one if this job was the last to reserve its setup, or
+  if the box was made before the start. An older `boxd` also left that time on a job whose launch
+  Incus refused for room. If that job has no box when `boxd` is upgraded, it is reported `lost`
+  though it never ran.
 - **Scheduling.** Each poll (3s), `boxd` works out what each job waits for: My PC, the GPU,
   or room for its size. A job on the repo's existing box needs no room, running or stopped (`boxd`
   starts a stopped one). `boxd` starts at most one job at a time; the caps are read again on the
@@ -75,8 +95,8 @@ laptop and agent reaches.
   bundle and the `.meta`, sets the 24h job expiry, and runs the same start script.
   - The start script, payload and launch flags live in `internal/jobrun`, which both `box` and
     `boxd` use, so a queued job looks like any other.
-  - A launch the caps refuse leaves the job waiting. Any other failure drops it as `lost`, and a
-    throwaway launched for it is deleted.
+  - A launch the caps refuse, or a failure in My PC, leaves the job waiting. Any other failure drops
+    it as `lost`. A throwaway launched for it is deleted if the start script hadn't been sent.
 - **The job's name and key.** The name, `<box>.<id>`, is fixed when the job is queued; a
   throwaway's name gets its random suffix then. Its key changes when it starts:
   - while it waits, the key's time is `queuedAt`;
@@ -115,8 +135,7 @@ The types are in `internal/dash` (`QueueRequest`, `QueueReply`). Every POST need
 - **`GET /api/queue/{job}`:** one job by its name, whether it is waiting, running or finished. This
   is so `box watch` can follow it through its start.
 - **`POST /api/queue/{job}/cancel`** (204) and **`/front`** (200, the `Job`): controls. Both get 409
-  `not-running` once the job has started, and cancel also while a job whose start a restart cut
-  short may be running in its box.
+  `not-running` once the job has started, and cancel also while a cut-short start may have run it.
 - Queued jobs appear in `/api/state` as `Job.state: queued` with `queuedAt`, `position` and `why`
   (one of the refusal causes).
 - `/api/history` buckets carry `queued: {jobs, started, medianWaitSeconds, p90WaitSeconds}`: the
