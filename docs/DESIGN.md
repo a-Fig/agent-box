@@ -124,7 +124,10 @@ client says it starts what it claims (`startStopped`). No throwaway is kept warm
 box from being deleted, not running, so a held box is stopped too. A box with a running or starting
 job, a GPU box, a frozen box and every box in My PC are left to the tray. Cooling is on unless
 `boxd.json` has `"coolIdleThrowaways": false`; the key is named for when only throwaways were
-cooled, and it was off by default until every client could page a stopped box (2026-11-26).
+cooled, and it was off by default until every client could page a stopped box (2026-11-26). A
+client from before repo boxes were cooled doesn't wait out a stop: a run it starts in the moment a
+stop lands fails its setup, and a rerun starts the box. A box with a job that died without an exit
+file is never cooled; it idles out its two hours as before.
 
 Boxd checks the original instance, finished history, guest exits, log readability and holds. Its
 conditional reservation excludes Box claims, pressure eviction, and dashboard deletes and extends

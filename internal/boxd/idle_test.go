@@ -349,10 +349,21 @@ func TestIdleStopAndUnpooledEvictionShareReservation(t *testing.T) {
 }
 
 func TestQueueEvictsCooledBoxWhenOnlyMemoryIsFull(t *testing.T) {
+	for _, repo := range []bool{false, true} {
+		t.Run(map[bool]string{false: "throwaway", true: "repo box"}[repo], func(t *testing.T) {
+			testQueueEvictsCooledBox(t, repo)
+		})
+	}
+}
+
+func testQueueEvictsCooledBox(t *testing.T, repo bool) {
 	r := newQueueRig(t, map[string]string{"user.agent-box.mode": "full", "limits.instances": "10", "limits.memory": "2GiB"})
 	in := idleFinished(t, r, "candidate", r.c.now().Add(-idleStopAfter-time.Second), false)
 	r.f.set(func() {
 		r.f.ins[0].Config["limits.memory"] = "2GiB"
+		if repo {
+			delete(r.f.ins[0].Config, jobrun.ThrowawayKey)
+		}
 	})
 	r.poll()
 	r.w.coolIdleBoxes(context.Background())

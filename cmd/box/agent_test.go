@@ -310,10 +310,17 @@ func TestPullFromStoppedBox(t *testing.T) {
 	if !pulledResult {
 		t.Errorf("pulled %v, want pc:my-repo-725d/work/my-repo/result.txt", f.pulls)
 	}
-	// A box name alone has no .repo to read: incus's error stands.
+	// A box name alone has no .repo to read: a box boxd stopped for idling
+	// is started to find its checkout, and any other stopped box's error stands.
+	f.script = "/work/my-repo\n"
+	if _, err := a.Pull(context.Background(), "my-repo-725d", "result.txt", t.TempDir()); err != nil || f.inst("my-repo-725d").Status != "Running" {
+		t.Errorf("box name on a cooled box: %v, %+v", err, f.inst("my-repo-725d"))
+	}
+	f.inst("my-repo-725d").Status = "Stopped"
 	if _, err := a.Pull(context.Background(), "my-repo-725d", "result.txt", t.TempDir()); err == nil || !strings.Contains(err.Error(), "not running") {
 		t.Errorf("box name on a stopped box: %v", err)
 	}
+	f.inst("my-repo-725d").Config[jobrun.ThrowawayStopKey] = jobrun.ThrowawayStopped
 	// A .repo that names no checkout is refused.
 	f.files["pc:my-repo-725d/work/.box/"+job+".repo"] = "../etc\n"
 	if _, err := a.Pull(context.Background(), job, "result.txt", t.TempDir()); err == nil || !strings.Contains(err.Error(), "names no checkout") {

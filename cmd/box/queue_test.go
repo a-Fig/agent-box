@@ -371,6 +371,20 @@ func TestIdleRepoBoxGivesWayToALaunch(t *testing.T) {
 	}
 }
 
+// A repo box boxd stopped for idling gives way like a running idle one: its
+// marker stands in for the job check a stopped box can't answer.
+func TestCooledRepoBoxGivesWayToALaunch(t *testing.T) {
+	f := &fakePC{t: t, refuse: memoryRefusal, refuseOnce: true, insts: []instance{{Name: "murmur", Status: "Stopped",
+		Config: map[string]string{expiresKey: "2026-11-23T13:30:00Z", jobrun.ThrowawayStopKey: jobrun.ThrowawayStopped}}}}
+	a, out := testApp(f)
+	if err := a.launch(context.Background(), "new-1", time.Hour, true, mustSize(t, "small")); err != nil {
+		t.Fatalf("launch: %v\n%s", err, out)
+	}
+	if strings.Contains(f.names(), "murmur") || !strings.Contains(out.String(), "box: deleted idle box murmur to make room") {
+		t.Errorf("boxes %s, output %q", f.names(), out)
+	}
+}
+
 // An idle repo box found busy or held when it is read again, just before the
 // delete, is left: box run started a job there, or a person extended it,
 // while the launch looked (#187).

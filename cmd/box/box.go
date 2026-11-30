@@ -1499,12 +1499,17 @@ func (a *App) ensureBox(ctx context.Context, box, job string, inst *instance, sz
 	return mode.Size{}, "", err
 }
 
+// idleStopWaits is how many seconds startIfStopped waits for boxd's idle
+// stop to settle: boxd settles one within a poll, and a stale reservation
+// within its minute's grace, but a boxd that is down settles nothing.
+const idleStopWaits = 90
+
 // startIfStopped starts box if it is stopped, after any idle stop boxd has
 // under way on it settles (boxd stops a box that has run no job for a few
 // minutes). The caller has reserved the box's setup, which keeps boxd from
 // starting a new stop, so a box running now stays running.
 func (a *App) startIfStopped(ctx context.Context, box string) error {
-	for {
+	for try := 0; ; try++ {
 		insts, err := a.list(ctx)
 		if err != nil {
 			return err
@@ -1513,7 +1518,7 @@ func (a *App) startIfStopped(ctx context.Context, box string) error {
 		if in == nil {
 			return fmt.Errorf("box %s is gone", box)
 		}
-		if jobrun.IdleStopReserved(in.Config) {
+		if jobrun.IdleStopReserved(in.Config) && try < idleStopWaits {
 			if !a.sleep(ctx, time.Second) {
 				return ctx.Err()
 			}
@@ -1523,13 +1528,15 @@ func (a *App) startIfStopped(ctx context.Context, box string) error {
 			return nil
 		}
 		fmt.Fprintf(a.Err, "box: starting %s\n", box)
-		if in.Config[jobrun.ThrowawayStopKey] == jobrun.ThrowawayStopped {
-			if _, err := a.incusOK(ctx, "config", "set", a.target(box), jobrun.ThrowawayStopKey+"="); err != nil {
-				return err
-			}
-		}
 		if _, err := a.incusOK(ctx, "start", a.target(box)); err != nil && !strings.Contains(strings.ToLower(err.Error()), "already running") {
 			return err
+		}
+		// Cleared once it runs: a box whose start failed keeps the marker
+		// that lets a launch short of room take it.
+		if in.Config[jobrun.ThrowawayStopKey] == jobrun.ThrowawayStopped {
+			if _, err := a.incusOK(ctx, "config", "set", a.target(box), jobrun.ThrowawayStopKey+"="); err != nil {
+				a.warn(fmt.Sprintf("box: warning: clearing %s's idle-stop mark: %v", box, err))
+			}
 		}
 		return nil
 	}

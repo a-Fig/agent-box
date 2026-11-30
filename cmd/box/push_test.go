@@ -942,3 +942,20 @@ func TestDigestLeadsTheResult(t *testing.T) {
 		t.Fatalf("pushed message:\n%s", msg)
 	}
 }
+
+// boxd stops a box a few minutes after its last job, so a stopped box whose
+// job left an exit file isn't proof the job was lost.
+func TestProbeOfAStoppedBoxReadsTheExitFile(t *testing.T) {
+	job := "my-repo.20261123-120000-0001"
+	f := &fakePC{t: t, insts: []instance{{Name: "my-repo", Status: "Stopped"}},
+		files: map[string]string{"pc:my-repo/work/.box/" + job + ".exit": "0\n"}}
+	a, _ := testApp(f)
+	id := jobID{ID: job, Bare: job, Box: "my-repo"}
+	if got := a.probe(context.Background(), id); got != probeUnknown {
+		t.Errorf("probe with an exit file = %v", got)
+	}
+	delete(f.files, "pc:my-repo/work/.box/"+job+".exit")
+	if got := a.probe(context.Background(), id); got != probeLost {
+		t.Errorf("probe without one = %v", got)
+	}
+}

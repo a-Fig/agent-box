@@ -439,6 +439,13 @@ func localPullName(name string) bool {
 	return strings.TrimRight(name, " .") == name && !windowsDeviceName.MatchString(strings.TrimRight(stem, " "))
 }
 
+// cooled says whether boxd stopped box for idling.
+func (a *App) cooled(ctx context.Context, box string) bool {
+	insts, err := a.list(ctx)
+	in := find(insts, box)
+	return err == nil && in != nil && in.Status == "Stopped" && in.Config[jobrun.ThrowawayStopKey] == jobrun.ThrowawayStopped
+}
+
 // Pull copies a file or directory from a box into the local directory
 // local, as local/<base name>. target is a qualified or bare job ID, or a box name. A relative
 // remote path starts at the job's checkout (or the box's only checkout).
@@ -484,6 +491,13 @@ func (a *App) pull(ctx context.Context, box, job, remote, local string) (string,
 	var checkedRepo string
 	if !path.IsAbs(remote) {
 		base, filesOnly, err := a.execCheckoutScript(ctx, box, checkoutScript(job))
+		if err != nil && job == "" && filesOnly && a.cooled(ctx, box) {
+			// Without a job there is no .repo to read: start the box boxd
+			// stopped for idling (it stops it again once idle) and look again.
+			if err = a.startIfStopped(ctx, box); err == nil {
+				base, filesOnly, err = a.execCheckoutScript(ctx, box, checkoutScript(job))
+			}
+		}
 		if err != nil && job != "" && filesOnly {
 			// Use the job files directly when a frozen or stopped box
 			// cannot execute the checkout script.
