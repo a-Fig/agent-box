@@ -953,7 +953,7 @@ func TestRunEndToEnd(t *testing.T) {
 }
 
 // A command bash can't parse ends with bash's own status and its error in the
-// log. Pasted into the wrapper as script text, the four cases marked #378 took
+// log. Pasted into the wrapper as script text, the five cases marked #378 took
 // the rest of the wrapper with them or changed what it ran, so the job had no
 // exit file and was reported as lost. The others pin what already worked: a
 // timeout, several lines, quotes at every level, no arguments. The real start
@@ -981,8 +981,8 @@ func TestRunCommandBashCannotParse(t *testing.T) {
 		{name: "#378: text that would close the wrapper's subshell", cmd: "exit 0 ) ; ( exit 5", code: 2, want: "syntax error"},
 		// Bash warns and runs it; pasted in, the document swallowed the wrapper's end.
 		{name: "#378: here-document with no end", cmd: "cat <<EOF\nstill here", code: 0, want: "still here"},
-		// Lines before the one that doesn't parse run first, as in any script.
-		{name: "a good line before one that doesn't parse", cmd: "echo one\necho 'oops", code: 2, want: "one\n"},
+		// Lines before the one that doesn't parse run first, as in any script. Pasted in, none ran.
+		{name: "#378: a good line before one that doesn't parse", cmd: "echo one\necho 'oops", code: 2, want: "one\n"},
 		{name: "unbalanced quote under a timeout", cmd: "echo 'oops", timeout: time.Minute, code: 2, want: "unexpected EOF"},
 		{name: "several lines", cmd: "echo one\nif true; then\n  echo two\nfi\nexit 4", code: 4, want: "one\ntwo\n"},
 		{name: "quotes in the command and its env", cmd: `echo 'a  b' "$Q" "args:$#"; exit 6`, env: quotes, code: 6, want: `a  b it's "here" args:0`},
