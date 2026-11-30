@@ -70,10 +70,13 @@ const (
 
 // Status is what one Tick found and did.
 type Status struct {
-	Chosen  Mode  // the mode picked and applied
-	Running int   // instances running after this tick
-	Down    bool  // the Incus host was not reachable (or Release memory runs), nothing was applied
-	Err     error // joined errors from this tick; the failed parts retry next tick
+	Chosen  Mode // the mode picked and applied
+	Running int  // instances running after this tick
+	Down    bool // the Incus host was not reachable (or Release memory runs), nothing was applied
+	// The mode loop sets these two for the tray, not Tick.
+	Off      bool  // the host is down and stays down: My PC, with the WSL shutdown on
+	Starting bool  // the host was started within the last minute and isn't ready yet
+	Err      error // joined errors from this tick; the failed parts retry next tick
 	// Reclaimed lists the reclaims that ended since the last tick, with
 	// what each box still holds, for the log. Nothing acts on it.
 	Reclaimed []Reclaimed
@@ -99,8 +102,13 @@ type Manager struct {
 	// headless enforcer leaves it off: its Full is a default, not a choice.
 	SeedChosen bool
 	// Persist, if set, is called with a mode adopted from the project or a
-	// request, so the tray can save it to boxtray.json like a menu click.
-	Persist func(Mode)
+	// request, or seeded, and its time, so the enforcer can save it on Windows
+	// like a menu click.
+	Persist func(Mode, time.Time)
+	// HostOff, if set, says the host is down and meant to stay down, with the
+	// pick saved on Windows. Storing a pick in Incus would start it, so
+	// BeginRelease and StorePending leave that to the first tick after a start.
+	HostOff func(context.Context) bool
 	// Logf, if set, records adopted and dropped requests.
 	Logf func(format string, args ...any)
 
@@ -446,8 +454,8 @@ func (m *Manager) thaw(ctx context.Context, eff Mode, in Instance, state string)
 	return state, nil
 }
 
-// BeginRelease is called before the tray's "Release memory" runs `wsl
-// --terminate`. It returns false, doing nothing, if a release is already
+// BeginRelease is called before the tray's "Release memory" stops the distro,
+// and before either enforcer shuts WSL down (#367). It returns false, doing nothing, if a release is already
 // running: one termination at a time. Otherwise it cancels the tick or
 // StartHost in progress and waits for it, drops queued and running reclaims
 // and waits for their wsl.exe calls to end, and keeps any new tick or start
@@ -469,7 +477,7 @@ func (m *Manager) BeginRelease(ctx context.Context) bool {
 	m.cancelMu.Unlock()
 	m.tickMu.Lock()
 	m.rc.forgetAll()
-	if m.Handshake {
+	if m.Handshake && !m.hostOff(ctx) {
 		if err := m.storeChosen(ctx); err != nil {
 			m.logf("release memory: %v", err)
 		}

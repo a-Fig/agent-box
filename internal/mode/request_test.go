@@ -3,6 +3,7 @@ package mode
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"testing"
 	"time"
 )
@@ -20,7 +21,7 @@ func handshakeMgr(f *fake, start Mode) (*Manager, *[]Mode) {
 	m := New(f, start)
 	m.Handshake = true
 	var saved []Mode
-	m.Persist = func(c Mode) { saved = append(saved, c) }
+	m.Persist = func(c Mode, _ time.Time) { saved = append(saved, c) }
 	return m, &saved
 }
 
@@ -206,6 +207,106 @@ func TestSeedingDoesNotOutdateARecentRequest(t *testing.T) {
 	}
 	if v := storedChoice(t, f); v.Mode != MyPC {
 		t.Fatalf("stored %+v", v)
+	}
+}
+
+// A pick saved on Windows while WSL was off and the project's: the newer wins.
+func TestSavedPickAndTheProjectsTheNewerWins(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		project string
+		want    Mode
+		wantAt  time.Time
+		writes  bool
+	}{
+		{"project newer", `{"mode":"shared","at":"` + t0.Add(time.Minute).Format(time.RFC3339) + `"}`, Shared, t0.Add(time.Minute), false},
+		{"saved newer", `{"mode":"shared","at":"` + t0.Add(-time.Minute).Format(time.RFC3339) + `"}`, MyPC, t0, true},
+		{"the same", `{"mode":"mypc","at":"` + t0.Format(time.RFC3339) + `"}`, MyPC, t0, false},
+		{"none in the project", "", MyPC, t0, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newFake()
+			f.project[ProjectChosenKey] = c.project
+			writes := 0
+			f.onSet = func(k, _ string) {
+				if k == ProjectChosenKey {
+					writes++
+				}
+			}
+			m, _ := handshakeMgr(f, Full)
+			m.SetSaved(MyPC, t0)
+			if st := tick(m, 2*time.Minute); st.Chosen != c.want || st.Err != nil {
+				t.Fatalf("status %+v, want %s", st, c.want)
+			}
+			if v := storedChoice(t, f); v.Mode != c.want || !v.At.Equal(c.wantAt) || (writes == 1) != c.writes || writes > 1 {
+				t.Fatalf("stored %+v with %d writes", v, writes)
+			}
+		})
+	}
+}
+
+func TestSeededPickIsPersistedWithItsTime(t *testing.T) {
+	f := newFake()
+	m := New(f, MyPC)
+	m.Handshake, m.SeedChosen = true, true
+	var at time.Time
+	m.Persist = func(c Mode, a time.Time) {
+		if c != MyPC {
+			t.Errorf("persisted %s", c)
+		}
+		at = a
+	}
+	tick(m, 0)
+	if v := storedChoice(t, f); at.IsZero() || !v.At.Equal(at) {
+		t.Fatalf("stored %+v, persisted at %s", v, at)
+	}
+}
+
+// With the host off on purpose, neither Release memory nor Quit calls Incus.
+func TestNothingIsStoredWhileTheHostIsOff(t *testing.T) {
+	f := newFake()
+	m, _ := handshakeMgr(f, Full)
+	off := true
+	m.HostOff = func(context.Context) bool { return off }
+	m.SetChosenAt(MyPC, t0)
+	if !m.BeginRelease(context.Background()) {
+		t.Fatal("BeginRelease")
+	}
+	m.EndRelease()
+	if stored, err := m.StorePending(context.Background()); stored || err != nil {
+		t.Fatalf("stored %v, %v", stored, err)
+	}
+	if f.project[ProjectChosenKey] != "" {
+		t.Fatalf("stored %q with the host off", f.project[ProjectChosenKey])
+	}
+	off = false
+	tick(m, 0)
+	if v := storedChoice(t, f); v.Mode != MyPC || !v.At.Equal(t0) {
+		t.Fatalf("stored %+v once the host is back", v)
+	}
+}
+
+func TestOpenOperationsCoverEveryProjectAndSkipEndedOnes(t *testing.T) {
+	var calls [][]string
+	c := CLI{Run: func(_ context.Context, args ...string) ([]byte, error) {
+		calls = append(calls, args)
+		if args[0] == "list" {
+			return []byte(`[{"name":"a","project":"other","status":"Running"}]`), nil
+		}
+		return []byte(`[{"description":"Executing command","status":"Running"},{"status":"Success"},{"status":"Failure"},{"status":"Cancelled"}]`), nil
+	}}
+	ops, err := c.OpenOperations(context.Background())
+	if err != nil || len(ops) != 1 || ops[0].Description != "Executing command" {
+		t.Fatalf("operations %v, %v", ops, err)
+	}
+	ins, err := c.ListAll(context.Background())
+	if err != nil || len(ins) != 1 || ins[0].Project != "other" {
+		t.Fatalf("instances %v, %v", ins, err)
+	}
+	for _, args := range calls {
+		if !slices.Contains(args, "--all-projects") {
+			t.Errorf("%v doesn't cover every project", args)
+		}
 	}
 }
 

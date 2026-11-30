@@ -10,8 +10,9 @@ import (
 
 // Instance is one Incus instance in the agents project.
 type Instance struct {
-	Name   string `json:"name"`
-	Status string `json:"status"` // Running, Frozen, Stopped, ...
+	Name    string `json:"name"`
+	Project string `json:"project"`
+	Status  string `json:"status"` // Running, Frozen, Stopped, ...
 	// LastUsedAt is when the instance was last started. Incus sets it to the
 	// Unix epoch (1970-01-01T00:00:00Z) when CreateInternal inserts the row,
 	// before the image is unpacked and before the first start.
@@ -65,7 +66,16 @@ func (c CLI) do(ctx context.Context, args ...string) error {
 }
 
 func (c CLI) List(ctx context.Context) ([]Instance, error) {
-	out, err := c.Run(ctx, "list", "--project", Project, "--format", "json")
+	return c.list(ctx, "--project", Project)
+}
+
+// ListAll lists the instances of every project.
+func (c CLI) ListAll(ctx context.Context) ([]Instance, error) {
+	return c.list(ctx, "--all-projects")
+}
+
+func (c CLI) list(ctx context.Context, scope ...string) ([]Instance, error) {
+	out, err := c.Run(ctx, append(append([]string{"list"}, scope...), "--format", "json")...)
 	if err != nil {
 		return nil, err
 	}
@@ -74,6 +84,32 @@ func (c CLI) List(ctx context.Context) ([]Instance, error) {
 		return nil, fmt.Errorf("parse incus list: %w", err)
 	}
 	return ins, nil
+}
+
+// Operation is one Incus background operation, such as a launch or an exec.
+type Operation struct {
+	Description string `json:"description"`
+	Status      string `json:"status"` // Running, Success, ...
+}
+
+// OpenOperations lists the operations of every project that haven't ended.
+func (c CLI) OpenOperations(ctx context.Context) ([]Operation, error) {
+	out, err := c.Run(ctx, "operation", "list", "--all-projects", "--format", "json")
+	if err != nil {
+		return nil, err
+	}
+	var all, open []Operation
+	if err := json.Unmarshal(out, &all); err != nil {
+		return nil, fmt.Errorf("parse incus operation list: %w", err)
+	}
+	for _, op := range all {
+		switch strings.ToLower(op.Status) {
+		case "success", "failure", "cancelled":
+		default:
+			open = append(open, op)
+		}
+	}
+	return open, nil
 }
 
 func (c CLI) Pause(ctx context.Context, name string) error {

@@ -88,13 +88,20 @@ func main() {
 		lg.Printf("no config path (%v): the chosen mode will not be saved", err)
 		cfg = ""
 	}
+	host := newHostFile()
 	mgr := mode.New(mode.CLI{Run: wslIncus}, loadMode(cfg))
+	if hs := host.load(); hs.Mode != "" {
+		mgr.SetSaved(hs.Mode, hs.At)
+	}
 	mgr.Reclaim = mode.CgroupReclaim{Run: wslRoot}
-	// The project's chosen mode is the truth (a headless enforcer or a
-	// dashboard request may have changed it since this tray last ran);
-	// boxtray.json is the local copy, and the start-up pick if the project has none.
+	// The newer of host.json's pick and the project's wins (a headless enforcer
+	// or a dashboard request may have changed it since this tray last ran).
+	// boxtray.json is the start-up pick if neither has one.
 	mgr.Handshake, mgr.SeedChosen, mgr.Logf = true, true, lg.Printf
-	mgr.Persist = func(m mode.Mode) {
+	mgr.Persist = func(m mode.Mode, at time.Time) {
+		if err := host.save(m, at); err != nil {
+			lg.Printf("could not save the mode in host.json: %v", err)
+		}
 		if cfg == "" {
 			return
 		}
@@ -112,6 +119,7 @@ func main() {
 	}
 
 	sensors := &winSensors{}
+	mgr.HostOff = func(ctx context.Context) bool { return keepOff(host.load(), mgr) && !sensors.HostUp(ctx) }
 	drop := newCacheDrop(sensors, mgr.Releasing)
 	dash := &dashOpener{res: &dashResolver{
 		explicit: func() string { return loadDashboardURL(cfg) },
@@ -122,12 +130,9 @@ func main() {
 	var releases sync.WaitGroup // Release memory runs in flight
 	t, err := newTray(mgr.Chosen, trayActions{
 		pick: func(m mode.Mode) {
-			mgr.SetChosen(m)
-			if cfg != "" {
-				if err := saveMode(cfg, m); err != nil {
-					lg.Printf("could not save the mode: %v", err)
-				}
-			}
+			at := time.Now()
+			mgr.SetChosenAt(m, at)
+			mgr.Persist(m, at)
 			poke()
 		},
 		release: func() {
@@ -136,6 +141,11 @@ func main() {
 			go func() {
 				defer releases.Done()
 				releaseMemory(mgr, drop, func() error {
+					// With the distro staying down, --terminate would leave
+					// the VM up, so shut it all down if no other distro runs.
+					if keepOff(host.load(), mgr) && onlyAgents(context.Background(), runningDistros) == nil {
+						return shutdownWSL(context.Background())
+					}
 					ctx, cancel := context.WithTimeout(context.Background(), wslTerminateTimeout)
 					defer cancel()
 					return hidden(exec.CommandContext(ctx, "wsl.exe", "--terminate", distro)).Run()
@@ -199,8 +209,14 @@ func main() {
 		case <-ctx.Done():
 		}
 	})
-	lc := loopCfg{Manager: func() *mode.Manager { return mgr }, Beat: hb.beat, Logf: lg.Printf, Maintain: up.maintain}
-	go supervise(ctx, func() { run(ctx, lc, sensors, 5*time.Second, wake, report) })
+	lc := loopCfg{Manager: func() *mode.Manager { return mgr }, Beat: hb.beat, Logf: lg.Printf, Maintain: up.maintain,
+		KeepOff:  func(m *mode.Manager) bool { return keepOff(host.load(), m) },
+		Shutdown: newShutdown(host, drop, nil).observe}
+	loopDone := make(chan struct{})
+	go func() {
+		defer close(loopDone)
+		supervise(ctx, func() { run(ctx, lc, sensors, 5*time.Second, wake, report) })
+	}()
 	lg.Printf("mode loop started")
 
 	if t == nil {
@@ -215,8 +231,14 @@ func main() {
 	lg.Printf("exit: message loop ended")
 	// Stop ticking, then let a release in flight finish and store the last
 	// pick, so the headless enforcer that takes over applies it (#204).
+	// A WSL shutdown in flight ends first: the mode loop runs it.
 	cancel()
 	drop.setPaused(true)
+	select {
+	case <-loopDone:
+	case <-time.After(quitTimeout):
+		lg.Printf("quit: gave up waiting for the mode loop after %s", quitTimeout)
+	}
 	beforeQuit(&releases, mgr, quitTimeout, lg.Printf)
 	lg.Printf("exit")
 }

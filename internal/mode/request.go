@@ -15,8 +15,8 @@ const (
 	// ProjectModeRequestKey holds a ModeRequest as JSON, written by boxd.
 	ProjectModeRequestKey = "user.agent-box.mode-request"
 	// ProjectChosenKey holds the last choice, a click or an adopted request, as
-	// JSON {"mode","at"}. It is the one source of truth for the chosen mode; the
-	// tray's boxtray.json is only its local copy for when the project is unreachable.
+	// JSON {"mode","at"}. Windows keeps the same pair in host.json, for when WSL
+	// is off; when the two differ, the newer "at" wins.
 	ProjectChosenKey = "user.agent-box.chosen"
 	// RequestMaxAge is how old a request may be and still apply, so one written
 	// while nobody enforced isn't applied days later.
@@ -44,6 +44,16 @@ func (m *Manager) SetChosenAt(c Mode, at time.Time) {
 	m.mu.Unlock()
 }
 
+// SetSaved starts the manager from a pick saved on Windows. Unlike a new
+// pick, it is stored in the project only if the project's is older.
+func (m *Manager) SetSaved(c Mode, at time.Time) {
+	m.mu.Lock()
+	m.chosen, m.choiceAt = c, at
+	m.mu.Unlock()
+}
+
+func (m *Manager) hostOff(ctx context.Context) bool { return m.HostOff != nil && m.HostOff(ctx) }
+
 func (m *Manager) logf(format string, args ...any) {
 	if m.Logf != nil {
 		m.Logf(format, args...)
@@ -61,7 +71,7 @@ func (m *Manager) adoptNewer(c Mode, at time.Time, orEqual bool) bool {
 	}
 	m.mu.Unlock()
 	if newer && m.Persist != nil {
-		m.Persist(c)
+		m.Persist(c, at)
 	}
 	return newer
 }
@@ -77,16 +87,26 @@ func (m *Manager) handshake(ctx context.Context, now time.Time) (errs []error) {
 			return []error{err}
 		}
 		var v chosenValue
-		if json.Unmarshal([]byte(cur), &v) == nil {
-			if _, ok := Parse(string(v.Mode)); ok && m.adoptNewer(v.Mode, v.At, false) {
-				m.logf("mode %s adopted from the project (chosen %s)", v.Mode, v.At.Format(time.RFC3339))
-			}
+		if json.Unmarshal([]byte(cur), &v) != nil {
+			v = chosenValue{}
+		} else if _, ok := Parse(string(v.Mode)); !ok {
+			v = chosenValue{}
+		}
+		if v.Mode != "" && m.adoptNewer(v.Mode, v.At, false) {
+			m.logf("mode %s adopted from the project (chosen %s)", v.Mode, v.At.Format(time.RFC3339))
+		}
+		m.mu.Lock()
+		seeded, c := false, m.chosen
+		if m.choiceAt.After(v.At) {
+			m.chosenDirty = true // the pick saved on Windows is newer
 		} else if cur == "" && m.SeedChosen {
 			// Stored with the time of seeding, but not stamped on the local
 			// pick: a request older than that is still newer than this old pick.
-			m.mu.Lock()
-			m.chosenDirty, m.seedAt = true, now
-			m.mu.Unlock()
+			m.chosenDirty, m.seedAt, seeded = true, now, true
+		}
+		m.mu.Unlock()
+		if seeded && m.Persist != nil {
+			m.Persist(c, now)
 		}
 		m.chosenSynced = true
 	}
@@ -180,9 +200,10 @@ func (m *Manager) storeChosen(ctx context.Context) error {
 // cancels a tick in flight, waits for it to end, then stores the latest pick
 // not yet in the project, so the enforcer that takes over applies it rather
 // than an older one (#204). A failed write is retried until ctx ends. It
-// reports whether a pick was waiting; with none, it returns at once.
+// reports whether a pick was waiting; with none, or with the host off
+// (HostOff), it returns at once.
 func (m *Manager) StorePending(ctx context.Context) (bool, error) {
-	if !m.Handshake {
+	if !m.Handshake || m.hostOff(ctx) {
 		return false, nil
 	}
 	m.cancelMu.Lock()

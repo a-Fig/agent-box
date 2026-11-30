@@ -27,7 +27,9 @@ func (s *statusLog) observe(st mode.Status) {
 	} else if st.Chosen != prev.Chosen {
 		s.logf("mode chosen: %s (was %s)", st.Chosen, prev.Chosen)
 	}
-	if st.Down && (first || !prev.Down) {
+	if st.Off && !prev.Off {
+		s.logf("WSL is off and stays off in My PC")
+	} else if st.Down && !st.Off && (first || !prev.Down) {
 		s.logf("WSL distro is not running: nothing applied")
 	} else if !st.Down && prev.Down {
 		s.logf("WSL distro is running again")
