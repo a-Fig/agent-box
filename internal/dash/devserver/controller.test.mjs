@@ -101,14 +101,93 @@ test("a stale host's controls say the click may expire, and an expired one says 
   assert.equal(await page.locator(".segmented button[aria-pressed=true]").innerText(), "Shared");
 });
 
-test("a control the controller doesn't carry is disabled, and says why", async (t) => {
+test("Check for updates goes to the host whose page it is on, and says it is working", async (t) => {
   const { page, posts } = await open(t, "#fleet/pc");
   const check = page.locator('[data-key="check-updates-pc"]');
-  assert.equal(await check.getAttribute("aria-disabled"), "true");
-  assert.match(await check.getAttribute("aria-description"), /on the PC's own dashboard/);
-  await check.click({ force: true });
-  await page.waitForTimeout(200);
-  assert.deepEqual(posts, []);
+  assert.equal(await check.getAttribute("aria-disabled"), null);
+  await check.click();
+  await page.locator('[data-key="check-updates-pc"][aria-busy="true"]').waitFor();
+  await page.locator('[data-key="check-updates-pc"]:not([aria-busy])').waitFor({ timeout: 4000 });
+  assert.deepEqual(posts, [{ path: "/api/updates/check", host: "pc" }]);
+});
+
+test("the queue's controls go to the job's host", async (t) => {
+  const page = await browser.newPage();
+  t.after(() => page.close());
+  const posts = [];
+  page.on("request", (r) => r.method() === "POST" && posts.push({ path: new URL(r.url()).pathname, host: r.headers()["x-agent-box-host"] }));
+  // The scenario has no queue: one of the PC's jobs waits second in line.
+  await page.route("**/api/state", async (route) => {
+    const st = await (await route.fetch()).json();
+    const j = st.jobs.find((j) => j.machine === "pc" && j.state === "running");
+    st.jobs.push({ ...j, key: j.box + "/" + "20261124-173000-ab12/" + st.now, id: "20261124-173000-ab12", state: "queued", position: 2, queuedAt: st.now, startedAt: st.now, endedAt: null });
+    await route.fulfill({ json: st });
+  });
+  await page.goto(fixture + "/#fleet/pc");
+  const front = page.locator('[data-key^="front-"]');
+  await front.waitFor();
+  assert.equal(await front.getAttribute("aria-disabled"), null);
+  await front.click();
+  // The fake host has no such job, so it answers as boxd would, with a toast.
+  await page.locator(".toast.bad").waitFor({ timeout: 4000 });
+  assert.equal(posts.length, 1);
+  assert.match(posts[0].path, /^\/api\/queue\/[a-z0-9-]+\.20261124-173000-ab12\/front$/);
+  assert.equal(posts[0].host, "pc");
+});
+
+test("a control's reply stays until the host reports after it", async (t) => {
+  const page = await browser.newPage();
+  t.after(() => page.close());
+  // The controller's copy of the PC before the control, as it stands until boxd's next push.
+  let frozen = null;
+  let seenAt = null;
+  await page.route("**/api/state", async (route) => {
+    const st = await (await route.fetch()).json();
+    frozen ??= st;
+    const out = structuredClone(frozen);
+    out.now = st.now;
+    if (seenAt) out.machines.find((m) => m.id === "pc").seenAt = seenAt;
+    await route.fulfill({ json: out });
+  });
+  const refresh = () =>
+    page.evaluate(async () => {
+      Object.defineProperty(document, "hidden", { configurable: true, get: () => false });
+      document.dispatchEvent(new Event("visibilitychange"));
+      await new Promise((ok) => setTimeout(ok, 300));
+    });
+  await page.goto(fixture + "/#fleet/pc");
+  await page.locator('[data-key="mode-pc-mypc"]').click();
+  await page.locator('[data-key="mode-pc-mypc"].pending').waitFor({ timeout: 4000 });
+  await refresh();
+  assert.equal(await page.locator('[data-key="mode-pc-mypc"].pending').count(), 1, "the old copy didn't undo the reply");
+  // A copy the controller got after the reply replaces it.
+  seenAt = new Date(Date.now() + 60000).toISOString();
+  await refresh();
+  assert.equal(await page.locator('[data-key="mode-pc-mypc"].pending').count(), 0);
+});
+
+test("the fleet line leaves out a host not heard from lately", async (t) => {
+  const { page } = await open(t, "#overview");
+  const st = await (await page.request.get(fixture + "/api/state")).json();
+  const pc = st.machines.find((m) => m.id === "pc").host;
+  const line = await page.locator(".fleet-line").innerText();
+  assert.ok(line.startsWith(pc.cpus + " CPUs and " + pc.memTotal / 2 ** 30 + ".0 GiB in all"), line);
+});
+
+test("a box past its expiry reads expired once, with when", async (t) => {
+  const page = await browser.newPage();
+  t.after(() => page.close());
+  await page.route("**/api/state", async (route) => {
+    const st = await (await route.fetch()).json();
+    const b = st.boxes.find((b) => b.machine === "studio");
+    b.expiresAt = new Date(Date.parse(st.now) - 3 * 3600000).toISOString();
+    await route.fulfill({ json: st });
+  });
+  await page.goto(fixture + "/#fleet/studio");
+  const expiry = page.locator('[data-key="hint:box-sparrow-ml-expiry"]');
+  await expiry.waitFor();
+  assert.equal(await expiry.innerText(), "expired 3h ago");
+  assert.match(await expiry.getAttribute("data-tip"), /^Due to be deleted /);
 });
 
 test("a stale host's card says its tray as at its last report", async (t) => {

@@ -8,7 +8,7 @@
 // and this page say what a host is without assuming it has a tray.
 
 import { h, icon, bytes, dur, plural, timeEl } from "./dom.js";
-import { S, post, applyUpdates, trayAlive, changed, jobsOf } from "./store.js";
+import { S, post, applyUpdates, setMachine, trayAlive, changed, jobsOf } from "./store.js";
 import { hint } from "./tip.js";
 import { section, empty, machineCard, banners, runningRow, boxRow, queued, queueSection, control } from "./views.js";
 import { row, group } from "./settings.js";
@@ -45,13 +45,15 @@ function buildCell(v, what) {
 let checking = false;
 let checkErr = "";
 
-async function checkUpdates() {
+// On Cloudflare the check runs on the host whose page it was pressed on, and its result comes back
+// in the reply, as it does from boxd.
+async function checkUpdates(machineId) {
   if (checking) return;
   checking = true;
   checkErr = "";
   changed();
   try {
-    applyUpdates(await post("/api/updates/check"));
+    applyUpdates(await post("/api/updates/check", {}, machineId));
   } catch (e) {
     checkErr = e.message || "Couldn't check for updates.";
   } finally {
@@ -77,8 +79,10 @@ function latestRow(machineId) {
         {
           class: "btn btn-sm btn-outline settings-check",
           type: "button",
+          host: machineId,
+          working: checking,
           "aria-disabled": checking ? "true" : null,
-          onclick: checkUpdates,
+          onclick: () => checkUpdates(machineId),
         },
         icon("retry", checking ? "spin" : ""),
         checking ? "Checking…" : "Check for updates",
@@ -182,7 +186,7 @@ async function saveRename(id, input) {
   ed.err = "";
   changed();
   try {
-    S.machines.set(m.id, await post("/api/machine/name", { name }, m.id));
+    setMachine(await post("/api/machine/name", { name }, m.id));
     stopRename();
   } catch (e) {
     if (ed) {

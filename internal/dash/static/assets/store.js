@@ -10,7 +10,7 @@
 
 import { clock } from "./dom.js";
 
-export { S, api, post, applyUpdates, start, retryNow, changed, setChanged, toast, jobsOf, machineOf, boxOf, trayAlive, heardAt, RETRY_MS };
+export { S, api, post, applyUpdates, start, retryNow, changed, setChanged, toast, jobsOf, machineOf, boxOf, setMachine, trayAlive, heardAt, RETRY_MS };
 
 const RETRY_MS = 10000;
 const POLL_MS = 10000; // the controller's /api/state, while the tab is visible
@@ -49,11 +49,13 @@ class ApiError extends Error {
   }
 }
 
-// One request: its status and JSON body. Only a request that got no answer throws.
+// One request: its status and JSON body. Only a request that got no answer throws. No redirect is
+// followed: boxd never sends one, and Cloudflare Access's to its login page would fail as a reply
+// from another site, which reads as no answer at all.
 async function request(path, opts = {}) {
   let res;
   try {
-    res = await fetch(path, { ...opts, signal: opts.signal || AbortSignal.timeout(15000), headers: { Accept: "application/json", ...(opts.headers || {}) } });
+    res = await fetch(path, { redirect: "manual", ...opts, signal: opts.signal || AbortSignal.timeout(15000), headers: { Accept: "application/json", ...(opts.headers || {}) } });
   } catch {
     throw new ApiError(0, "unreachable", S.cloud ? "Cloudflare didn't answer." : "The PC didn't answer.");
   }
@@ -97,19 +99,23 @@ async function post(path, body, host) {
   const r = await request(path, { method: "POST", body: JSON.stringify(body || {}), headers });
   if (S.cloud && r.status === 202 && r.body?.status === "queued" && typeof r.body.id === "string") {
     const got = await command(r.body.id);
+    if (host) held.set(host, clock.now());
     return answer(got.status, got.body);
   }
   return answer(r.status, r.body);
 }
 
 const COMMAND_WAIT_MS = 60000; // a control expires a minute after it is queued, uncollected
+// The page asks a little past that minute, so that the controller, which counts it from when it
+// queued the control, is the one to say it expired: until then the host may still collect it.
+const COMMAND_GRACE_MS = 5000;
 const COMMAND_POLL_MS = 1000;
 const NO_ANSWER = "The host didn't answer, so nothing was done. It may be asleep or off.";
 const UNSURE = "The host hasn't said how that went. Look again in a minute.";
 
 // The host's reply to a queued control: { status, body }, as boxd answered it.
 async function command(id) {
-  const until = Date.now() + COMMAND_WAIT_MS;
+  const until = Date.now() + COMMAND_WAIT_MS + COMMAND_GRACE_MS;
   // Once the host has taken the control, or an ask went unanswered, the page can't say nothing was done.
   let unsure = false;
   while (Date.now() < until) {
@@ -118,7 +124,7 @@ async function command(id) {
     try {
       c = await api("/api/commands/" + encodeURIComponent(id));
     } catch (e) {
-      if (e.status !== 0 && e.status < 500) throw e;
+      if (e.code === "signed-out" || (e.status !== 0 && e.status < 500)) throw e;
       unsure = true;
       continue;
     }
@@ -137,11 +143,35 @@ function applyUpdates(info) {
   if (at && (!last || at.slice(0, -1) > last.slice(0, -1))) S.updates = info;
 }
 
+// On Cloudflare a control's reply is newer than the controller's copy of its host, which the host
+// sends at most every 15s (#352). Until a copy comes that the controller got after the reply, the
+// page keeps what it shows of that host: else a deleted box would come back for a few seconds, and
+// a mode switch would show the old mode. held: machine ID → when the reply came, on the
+// controller's clock, which seenAt is on too.
+const held = new Map();
+
+function keepHeld(st) {
+  let { machines = [], boxes = [], jobs = [] } = st;
+  for (const [id, at] of held) {
+    const m = machines.find((x) => x.id === id);
+    if (!m || !(Date.parse(m.seenAt) <= at)) {
+      held.delete(id);
+      continue;
+    }
+    const mine = S.machines.get(id);
+    if (mine) machines = machines.map((x) => (x.id === id ? mine : x));
+    boxes = [...boxes.filter((b) => b.machine !== id), ...[...S.boxes.values()].filter((b) => b.machine === id)];
+    jobs = [...jobs.filter((j) => j.machine !== id), ...[...S.jobs.values()].filter((j) => j.machine === id)];
+  }
+  return { machines, boxes, jobs };
+}
+
 function applyState(st) {
   clock.skew = Date.parse(st.now) - Date.now();
-  S.machines = new Map((st.machines || []).map((m) => [m.id, m]));
-  S.boxes = new Map((st.boxes || []).map((b) => [b.machine + "/" + b.name, b]));
-  S.jobs = new Map((st.jobs || []).map((j) => [j.key, j]));
+  const { machines, boxes, jobs } = st.source === "controller" ? keepHeld(st) : { machines: st.machines || [], boxes: st.boxes || [], jobs: st.jobs || [] };
+  S.machines = new Map(machines.map((m) => [m.id, m]));
+  S.boxes = new Map(boxes.map((b) => [b.machine + "/" + b.name, b]));
+  S.jobs = new Map(jobs.map((j) => [j.key, j]));
   applyUpdates(st.updates);
   S.cloud = st.source === "controller";
   S.gen++;
@@ -251,6 +281,15 @@ function jobsOf(pred = () => true) {
 
 function machineOf(id) {
   return S.machines.get(id);
+}
+
+// A machine as a control's reply has it. boxd doesn't know what the controller adds (seenAt, stale,
+// controllerId), so on Cloudflare those stay as the controller last said them: without its
+// controllerId the next control would name the wrong host.
+function setMachine(m) {
+  if (!m?.id) return;
+  const old = S.machines.get(m.id);
+  S.machines.set(m.id, S.cloud && old ? { ...m, seenAt: old.seenAt, stale: old.stale, controllerId: old.controllerId } : m);
 }
 
 function boxOf(machine, name) {

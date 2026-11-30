@@ -111,9 +111,11 @@ function useSection(m) {
   );
 }
 
-// Overview's one line: the fleet's machines added up.
+// Overview's one line: the fleet's machines added up, as Windows sees them. On Cloudflare a host
+// not heard from for 3 minutes is left out: its reading is as old as its last report, and "boxes
+// use" and "open to agents" would read as now.
 function fleetLine(ms) {
-  const hs = ms.filter(fresh);
+  const hs = ms.filter((m) => !m.stale && fresh(m));
   if (!hs.length) return null;
   const sum = (f) => hs.reduce((a, m) => a + f(m), 0);
   const cpu = hs.map(cpuSplit), mem = hs.map(memSplit);

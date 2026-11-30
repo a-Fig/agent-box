@@ -3,7 +3,7 @@
 // redraws only around them, so typing and scrolling survive the stream's events.
 
 import { h, icon, clock, dur, bytes, pct, shortRepo, plural, stamp, hhmm, timeEl } from "./dom.js";
-import { S, api, post, changed, toast, jobsOf, boxOf, machineOf, trayAlive } from "./store.js";
+import { S, api, post, changed, toast, jobsOf, boxOf, machineOf, setMachine, trayAlive } from "./store.js";
 import { fleetLine } from "./use.js";
 import { hint, hideTip } from "./tip.js";
 import { jobUse } from "./usage.js";
@@ -175,16 +175,17 @@ async function act(key, fn, done) {
 // the one in flight says it is working (aria-busy). One the controller doesn't carry (it has no
 // host: the queue, the update check) is drawn as it is, disabled, and says so; it stays focusable
 // and hoverable (aria-disabled, not disabled), so its tip can say why. A host not heard from for 3
-// minutes keeps its controls, and their tip says the click may expire.
+// minutes keeps its controls, and their tip says the click may expire. working says it is in flight
+// for a control whose module keeps its own busy state (updates.js, keep.js).
 const PC_ONLY = "This control is on the PC's own dashboard: the controller doesn't carry it.";
 const ASLEEP = "The controller hasn't heard from this host for a few minutes. If it is asleep, the click expires after a minute and nothing is done.";
 function control(key, props, ...kids) {
-  const { host, ...rest } = props;
+  const { host, working: own, ...rest } = props;
   if (S.cloud && !host) {
     const { onclick, disabled, title, ...r } = rest;
     return h("button", hint(PC_ONLY, { ...r, type: "button", "data-key": key, "aria-disabled": "true" }), ...kids);
   }
-  const working = busy.has(key);
+  const working = own || busy.has(key);
   let p = { ...rest, "data-key": key, disabled: rest.disabled || working };
   if (S.cloud) {
     p["aria-busy"] = working ? "true" : null;
@@ -246,9 +247,7 @@ function setMode(m, mode) {
   act(
     ["mode-" + m.id, "mode-" + m.id + "-" + mode],
     () => post("/api/mode", { mode }, m.id),
-    (machine) => {
-      if (machine?.id) S.machines.set(machine.id, machine);
-    },
+    (machine) => setMachine(machine),
   );
 }
 
@@ -288,7 +287,7 @@ function confirmDelete(b, risk) {
     title: "Delete " + b.name + "?",
     body: deleteBodyText(b.name, risk),
     action: "Delete box",
-    run: () => act("del-" + b.name, () => post("/api/boxes/" + encodeURIComponent(b.name) + "/delete", { createdAt: b.createdAt, confirmed: true }, b.machine), () => S.boxes.delete(b.machine + "/" + b.name)),
+    run: () => act(boxKeyOf("del", b), () => post("/api/boxes/" + encodeURIComponent(b.name) + "/delete", { createdAt: b.createdAt, confirmed: true }, b.machine), () => S.boxes.delete(b.machine + "/" + b.name)),
   });
 }
 
@@ -301,7 +300,7 @@ async function deleteBox(b) {
   // No warning needed. The server rechecks: work that appeared after this
   // page's last update comes back as needs-confirmation, and only then does
   // the dialog open.
-  const key = "del-" + b.name;
+  const key = boxKeyOf("del", b);
   if (busy.has(key)) return;
   busy.add(key);
   changed();
@@ -317,8 +316,13 @@ async function deleteBox(b) {
   }
 }
 
+// A box control's key: two hosts' boxes can share a name.
+function boxKeyOf(what, b) {
+  return what + "-" + b.machine + "/" + b.name;
+}
+
 function extendBox(b, hours) {
-  act(["ext-" + b.name, "ext-" + b.name + "-" + hours], () => post("/api/boxes/" + encodeURIComponent(b.name) + "/extend", { hours, createdAt: b.createdAt }, b.machine), (box) => box?.name && S.boxes.set(box.machine + "/" + box.name, box));
+  act([boxKeyOf("ext", b), boxKeyOf("ext", b) + "-" + hours], () => post("/api/boxes/" + encodeURIComponent(b.name) + "/extend", { hours, createdAt: b.createdAt }, b.machine), (box) => box?.name && S.boxes.set(box.machine + "/" + box.name, box));
 }
 
 // The queue (docs/queue.md): runs that couldn't start yet wait in boxd's line and start when their
@@ -363,12 +367,12 @@ function dequeueJob(j) {
     title: "Take this job out of the queue?",
     body: "It won't run, and its snapshot of the worktree is deleted. The agent that queued it is told it was cancelled.",
     action: "Cancel job",
-    run: () => act("dequeue-" + j.key, () => post("/api/queue/" + encodeURIComponent(jobName(j)) + "/cancel"), () => S.jobs.delete(j.key)),
+    run: () => act("dequeue-" + j.key, () => post("/api/queue/" + encodeURIComponent(jobName(j)) + "/cancel", {}, j.machine), () => S.jobs.delete(j.key)),
   });
 }
 
 function frontJob(j) {
-  act("front-" + j.key, () => post("/api/queue/" + encodeURIComponent(jobName(j)) + "/front"), (job) => job?.key && S.jobs.set(job.key, job));
+  act("front-" + j.key, () => post("/api/queue/" + encodeURIComponent(jobName(j)) + "/front", {}, j.machine), (job) => job?.key && S.jobs.set(job.key, job));
 }
 
 function queueRow(j) {
@@ -399,8 +403,8 @@ function queueRow(j) {
       "div",
       { class: "row-control" },
       nudgedBadge(j),
-      j.position > 1 ? control("front-" + j.key, hint("Puts this job first in line. A free box goes to the session with the fewest jobs running, so a job of another session can still start before it.", { class: "btn btn-xs btn-outline", onclick: () => frontJob(j) }), icon("front"), "Move to front") : h("span", hint("First in line. When there is room it starts, unless a job of a session with fewer jobs running fits too: that one goes first.", { class: "badge" }, "q-" + j.key + "-next"), "next"),
-      control("dequeue-" + j.key, hint("Takes the job out of the queue, after you confirm. It never runs, and its agent is told.", { class: "btn btn-xs btn-danger-ghost", onclick: () => dequeueJob(j) }), "Cancel"),
+      j.position > 1 ? control("front-" + j.key, hint("Puts this job first in line. A free box goes to the session with the fewest jobs running, so a job of another session can still start before it.", { host: j.machine, class: "btn btn-xs btn-outline", onclick: () => frontJob(j) }), icon("front"), "Move to front") : h("span", hint("First in line. When there is room it starts, unless a job of a session with fewer jobs running fits too: that one goes first.", { class: "badge" }, "q-" + j.key + "-next"), "next"),
+      control("dequeue-" + j.key, hint("Takes the job out of the queue, after you confirm. It never runs, and its agent is told.", { host: j.machine, class: "btn btn-xs btn-danger-ghost", onclick: () => dequeueJob(j) }), "Cancel"),
     ),
   );
 }
@@ -466,7 +470,7 @@ function machineCard(m, linked = false) {
       h("div", { class: "machine-head" }, linked && h("a", { class: "machine-name", href: "#fleet/" + encodeURIComponent(m.id), "data-key": "card-" + m.id }, h("span", { class: "dot " + (m.reachable ? "dot-on" : "dot-off") }), m.name, icon("chevron", "machine-chev")), state, enforcerBadge, switcher),
       note,
     ),
-    h("div", { class: "row" }, h("div", { class: "meters" }, meter("CPUs", m.allocated.cpu, m.caps.cpu, n, "CPUs the boxes hold, each counted at its size's Full share, of the most all boxes together may have."), meter("Memory", m.allocated.memory, m.caps.memory, bytes, "Memory the boxes may use, by their sizes, of the most all boxes together may have. A new box starts only if its size fits."), meter("Boxes", m.allocated.instances, m.caps.instances, n, "Boxes that exist, of the most allowed at once."), meter("Disk", m.allocated.disk, m.caps.disk, bytes, "Disk the boxes and the image they start from use, of the most allowed for all of them."))),
+    h("div", { class: "row" }, h("div", { class: "meters" }, meter("Box CPUs", m.allocated.cpu, m.caps.cpu, n, "CPUs the boxes hold, each counted at its size's Full share, of the most all boxes together may have. That cap can be more than the machine's CPUs: a box's CPUs are a limit, not CPUs set aside for it."), meter("Box memory", m.allocated.memory, m.caps.memory, bytes, "Memory the boxes may use, by their sizes, of the most all boxes together may have. A new box starts only if its size fits."), meter("Boxes", m.allocated.instances, m.caps.instances, n, "Boxes that exist, of the most allowed at once."), meter("Disk", m.allocated.disk, m.caps.disk, bytes, "Disk the boxes and the image they start from use, of the most allowed for all of them."))),
     h(
       "div",
       { class: "row room" },
@@ -599,8 +603,9 @@ function untitled(el) {
 // extend's hold (user.box.hold-until, mode.Held).
 function expiry(b) {
   if (!b.expiresAt) return h("span", hint("Nothing deletes this box on a timer; delete it when it's no longer needed.", {}, "box-" + b.name + "-expiry"), "no expiry");
-  const tip = "Deleted " + stamp(b.expiresAt) + ", with anything on it. A job starting sets this a day ahead; when a job ends it is usually reset to 2 hours from then (30 minutes for a throwaway). An extend holds the box until the time it sets, whatever its jobs do.";
-  return h("span", hint(tip, {}, "box-" + b.name + "-expiry"), untitled(timeEl("until", b.expiresAt, "expires ")));
+  const due = Date.parse(b.expiresAt) <= clock.now();
+  const tip = (due ? "Due to be deleted " + stamp(b.expiresAt) + ", with anything on it. " : "Deleted " + stamp(b.expiresAt) + ", with anything on it. ") + "A job starting sets this a day ahead; when a job ends it is usually reset to 2 hours from then (30 minutes for a throwaway). An extend holds the box until the time it sets, whatever its jobs do.";
+  return h("span", hint(tip, {}, "box-" + b.name + "-expiry"), untitled(timeEl("expires", b.expiresAt)));
 }
 
 function boxRow(b, full) {
@@ -620,10 +625,10 @@ function boxRow(b, full) {
             const tip = b.expiresAt
               ? "Pushes this box's expiry back " + plural(hours, "hour") + " and holds it until then: a job ending, or another run that needs the room, won't delete it sooner."
               : "This box has no expiry: this gives it one, " + plural(hours, "hour") + " from now, when it is deleted.";
-            return control("ext-" + b.name + "-" + hours, hint(tip, { host: b.machine, class: "btn btn-xs btn-outline", disabled: busy.has("ext-" + b.name), onclick: () => extendBox(b, hours) }), "+" + hours + "h");
+            return control(boxKeyOf("ext", b) + "-" + hours, hint(tip, { host: b.machine, class: "btn btn-xs btn-outline", disabled: busy.has(boxKeyOf("ext", b)), onclick: () => extendBox(b, hours) }), "+" + hours + "h");
           }),
         ),
-        control("del-" + b.name, hint("Deletes the box now, after you confirm. A job running on it is lost (it stays listed in Jobs), and anything on the box that wasn't pushed is gone.", { host: b.machine, class: "btn btn-xs btn-danger-ghost", onclick: () => deleteBox(b) }), "Delete"),
+        control(boxKeyOf("del", b), hint("Deletes the box now, after you confirm. A job running on it is lost (it stays listed in Jobs), and anything on the box that wasn't pushed is gone.", { host: b.machine, class: "btn btn-xs btn-danger-ghost", onclick: () => deleteBox(b) }), "Delete"),
       )
     : h("div", { class: "row-control" }, boxBadge(b));
   const row = h(
@@ -1124,7 +1129,7 @@ function waitingPage(j) {
         kv("Branch", now.branch),
         kv("Box", now.box + " · " + sizeLabel(now.size, now.gpu)),
       ),
-      h("div", { class: "row-control queue-actions" }, now.position > 1 ? control("front-" + now.key, { class: "btn btn-sm btn-outline", onclick: () => frontJob(now) }, icon("front"), "Move to front") : null, control("dequeue-" + now.key, { class: "btn btn-sm btn-danger-ghost", onclick: () => dequeueJob(now) }, "Cancel")),
+      h("div", { class: "row-control queue-actions" }, now.position > 1 ? control("front-" + now.key, { host: now.machine, class: "btn btn-sm btn-outline", onclick: () => frontJob(now) }, icon("front"), "Move to front") : null, control("dequeue-" + now.key, { host: now.machine, class: "btn btn-sm btn-danger-ghost", onclick: () => dequeueJob(now) }, "Cancel")),
     ),
   );
 }

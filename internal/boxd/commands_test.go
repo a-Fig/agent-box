@@ -26,7 +26,12 @@ func TestAllowedCommand(t *testing.T) {
 		{"POST", "/api/machine/name", "/api/machine/name"},
 		{"POST", "/api/machine/updates", "/api/machine/updates"},
 		{"POST", "/api/machine/updates/back", "/api/machine/updates/back"},
+		{"POST", "/api/machine/history", "/api/machine/history"},
+		{"POST", "/api/updates/check", "/api/updates/check"},
 		{"POST", key, key},
+		{"POST", "/api/queue/w.20261124-175900-ab12/cancel", "/api/queue/w.20261124-175900-ab12/cancel"},
+		{"POST", "/api/queue/w-2.20261124-175900-ab12/front", "/api/queue/w-2.20261124-175900-ab12/front"},
+		{"POST", "/api/queue/%77.20261124-175900-ab12/front", "/api/queue/w.20261124-175900-ab12/front"},
 		{"POST", "/api/boxes/w/delete", "/api/boxes/w/delete"},
 		{"POST", "/api/boxes/w-2/extend", "/api/boxes/w-2/extend"},
 		{"POST", "/api/boxes/w/claim", "/api/boxes/w/claim"},
@@ -43,9 +48,7 @@ func TestAllowedCommand(t *testing.T) {
 		// Unknown or non-control paths.
 		{"POST", "/api/state", ""},
 		{"POST", "/api/queue", ""},
-		{"POST", "/api/queue/w.20261124-175900-ab12/cancel", ""},
 		{"POST", "/api/refusals", ""},
-		{"POST", "/api/updates/check", ""},
 		{"POST", "/api/cloud/pause", ""},
 		{"POST", "/", ""},
 		{"POST", "", ""},
@@ -72,6 +75,12 @@ func TestAllowedCommand(t *testing.T) {
 		{"POST", "/api/jobs/..%2Fx%2Fy/cancel", ""},
 		{"POST", "/api/jobs/w%2Fx%0A%2Fy/cancel", ""},
 		{"POST", "/api/jobs/w/x/y/cancel", ""},
+		// Names that aren't one queued job.
+		{"POST", "/api/queue/w/cancel", ""},
+		{"POST", "/api/queue/w.x/cancel", ""},
+		{"POST", "/api/queue/W.20261124-175900-ab12/cancel", ""},
+		{"POST", "/api/queue/w.20261124-175900-ab12%2F../cancel", ""},
+		{"POST", "/api/queue/w.20261124-175900-ab12/start", ""},
 	} {
 		got, ok := allowedCommand(tc.method, tc.path)
 		if ok != (tc.want != "") || got != tc.want {
