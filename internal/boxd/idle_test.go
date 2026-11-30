@@ -57,25 +57,33 @@ func idleFinished(t *testing.T, r *queueRig, name string, ended time.Time, poole
 	return in
 }
 
-func TestIdleThrowawayWarmBoundPreservesFilesAndExpiry(t *testing.T) {
+func TestIdleStopPreservesFilesAndExpiry(t *testing.T) {
 	for _, tc := range []struct {
-		name string
-		warm bool
+		name   string
+		pooled bool
 	}{{"pool disabled", false}, {"pool enabled", true}} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newQueueRig(t, map[string]string{"user.agent-box.mode": "full"})
 			now := r.c.now()
-			newest := idleFinished(t, r, "newest", now.Add(-time.Second), tc.warm)
-			second := idleFinished(t, r, "second", now.Add(-2*time.Second), tc.warm)
-			unpooled := idleFinished(t, r, "unpooled", now.Add(-3*time.Second), false)
-			protected := []string{"held", "frozen", "gpu", "unknown", "starting", "active"}
+			newest := idleFinished(t, r, "newest", now.Add(-idleStopAfter-time.Second), tc.pooled)
+			second := idleFinished(t, r, "second", now.Add(-idleStopAfter-2*time.Second), tc.pooled)
+			unpooled := idleFinished(t, r, "unpooled", now.Add(-idleStopAfter-3*time.Second), false)
+			repo := idleFinished(t, r, "repo", now.Add(-idleStopAfter-3*time.Second), false)
+			held := idleFinished(t, r, "held", now.Add(-idleStopAfter-3*time.Second), tc.pooled)
+			protected := []string{"recent", "frozen", "gpu", "unknown", "starting", "active"}
 			for _, name := range protected {
-				idleFinished(t, r, name, now.Add(-4*time.Second), tc.warm)
+				ended := now.Add(-idleStopAfter - 4*time.Second)
+				if name == "recent" {
+					ended = now.Add(-idleStopAfter + time.Second)
+				}
+				idleFinished(t, r, name, ended, tc.pooled)
 			}
 			r.f.set(func() {
 				for i := range r.f.ins {
 					in := &r.f.ins[i]
 					switch in.Name {
+					case "repo":
+						delete(in.Config, jobrun.ThrowawayKey)
 					case "held":
 						in.Config[mode.HoldKey] = now.Add(time.Hour).Format(time.RFC3339)
 					case "frozen":
@@ -95,24 +103,18 @@ func TestIdleThrowawayWarmBoundPreservesFilesAndExpiry(t *testing.T) {
 				}
 			})
 			ctx := context.Background()
-			for range 4 {
+			for range 8 {
 				r.poll()
-				r.w.coolIdleThrowaways(ctx, tc.warm)
+				r.w.coolIdleBoxes(ctx)
 			}
-			for _, initial := range []Instance{newest, second, unpooled} {
+			for _, initial := range []Instance{newest, second, unpooled, repo, held} {
 				in, ok := r.f.instance(initial.Name)
 				if !ok || in.Config[jobrun.ExpiresKey] != initial.Config[jobrun.ExpiresKey] ||
 					in.Config[jobrun.ThrowawayOwnerKey] != initial.Config[jobrun.ThrowawayOwnerKey] {
 					t.Fatalf("idle stop changed retention or ownership for %s: %+v", initial.Name, in)
 				}
-				if tc.warm && in.Name == newest.Name {
-					if in.Status != "Running" {
-						t.Fatalf("newest eligible warm box stopped: %+v", in)
-					}
-					continue
-				}
 				if in.Status != "Stopped" || in.Config[jobrun.ThrowawayStopKey] != jobrun.ThrowawayStopped {
-					t.Fatalf("surplus box was not marked stopped: %+v", in)
+					t.Fatalf("idle box was not marked stopped: %+v", in)
 				}
 				j, ok := r.w.Hist.LastEnded(in)
 				chunk, err := readStoppedLog(ctx, r.f, j, 0, 64, true)
@@ -130,9 +132,23 @@ func TestIdleThrowawayWarmBoundPreservesFilesAndExpiry(t *testing.T) {
 	}
 }
 
+func TestIdleStopSkipsARepoBoxWithAJobSettingUp(t *testing.T) {
+	r := newQueueRig(t, map[string]string{"user.agent-box.mode": "full"})
+	in := idleFinished(t, r, "repo", r.c.now().Add(-idleStopAfter-time.Second), false)
+	r.f.set(func() {
+		delete(r.f.ins[0].Config, jobrun.ThrowawayKey)
+		r.f.ins[0].Config[jobrun.SetupKey] = jobrun.SetupValue("repo.20261124-180000-cccc", r.c.now())
+	})
+	r.poll()
+	r.w.coolIdleBoxes(context.Background())
+	if got, _ := r.f.instance(in.Name); got.Status != "Running" || len(r.f.cli) != 0 {
+		t.Fatalf("a box with a job in setup was stopped: %+v, calls=%v", got, r.f.cli)
+	}
+}
+
 func TestIdleStopLosesToConcurrentPoolClaim(t *testing.T) {
 	r := newQueueRig(t, map[string]string{"user.agent-box.mode": "full"})
-	in := idleFinished(t, r, "reused", r.c.now().Add(-time.Second), true)
+	in := idleFinished(t, r, "reused", r.c.now().Add(-idleStopAfter-time.Second), true)
 	r.poll()
 	newOwner := in.Name + ".20261124-180000-bbbb"
 	r.f.set(func() {
@@ -141,7 +157,7 @@ func TestIdleStopLosesToConcurrentPoolClaim(t *testing.T) {
 			cfg[jobrun.ThrowawayClaimKey] = r.c.now().Add(jobrun.ThrowawayClaimTTL).Format(time.RFC3339)
 		}
 	})
-	r.w.coolIdleThrowaways(context.Background(), false)
+	r.w.coolIdleBoxes(context.Background())
 	current, _ := r.f.instance(in.Name)
 	if current.Status != "Running" || current.Config[jobrun.ThrowawayOwnerKey] != newOwner ||
 		current.Config[jobrun.ThrowawayStopKey] != "" || len(r.f.cli) != 0 {
@@ -150,10 +166,10 @@ func TestIdleStopLosesToConcurrentPoolClaim(t *testing.T) {
 }
 
 func TestIdleStopRechecksAfterFileProof(t *testing.T) {
-	for _, scenario := range []string{"new hold", "new job", "name replacement", "file read failed"} {
+	for _, scenario := range []string{"new setup", "new job", "name replacement", "file read failed"} {
 		t.Run(scenario, func(t *testing.T) {
 			r := newQueueRig(t, map[string]string{"user.agent-box.mode": "full"})
-			in := idleFinished(t, r, "candidate", r.c.now().Add(-time.Second), false)
+			in := idleFinished(t, r, "candidate", r.c.now().Add(-idleStopAfter-time.Second), false)
 			r.poll()
 			intercept := interceptFileRange{Incus: r.f}
 			if scenario == "file read failed" {
@@ -162,8 +178,9 @@ func TestIdleStopRechecksAfterFileProof(t *testing.T) {
 			intercept.afterRead = func() {
 				r.f.set(func() {
 					switch scenario {
-					case "new hold":
-						r.f.ins[0].Config[mode.HoldKey] = r.c.now().Add(time.Hour).Format(time.RFC3339)
+					case "new setup": // a run reserved the box for its job
+						r.f.ins[0].Config[jobrun.ExpiresKey] = jobrun.ProtectedExpiry
+						r.f.ins[0].Config[jobrun.SetupKey] = jobrun.SetupValue(in.Name+".20261124-180000-bbbb", r.c.now())
 					case "new job":
 						r.f.jobs[in.Name] = append(r.f.jobs[in.Name], fakeJob{name: in.Name + ".20261124-180000-bbbb", state: "starting"})
 					case "name replacement":
@@ -173,7 +190,7 @@ func TestIdleStopRechecksAfterFileProof(t *testing.T) {
 				})
 			}
 			r.w.Incus = intercept
-			r.w.coolIdleThrowaways(context.Background(), false)
+			r.w.coolIdleBoxes(context.Background())
 			current, _ := r.f.instance(in.Name)
 			want := ""
 			if scenario == "name replacement" {
@@ -188,7 +205,7 @@ func TestIdleStopRechecksAfterFileProof(t *testing.T) {
 
 func TestIdleStopKeepsReservationUntilAmbiguousStopIsVerified(t *testing.T) {
 	r := newQueueRig(t, map[string]string{"user.agent-box.mode": "full"})
-	in := idleFinished(t, r, "candidate", r.c.now().Add(-time.Second), true)
+	in := idleFinished(t, r, "candidate", r.c.now().Add(-idleStopAfter-time.Second), true)
 	r.poll()
 	r.f.set(func() {
 		r.f.cliErr = func(args []string) error {
@@ -197,13 +214,13 @@ func TestIdleStopKeepsReservationUntilAmbiguousStopIsVerified(t *testing.T) {
 		}
 	})
 	ctx := context.Background()
-	r.w.coolIdleThrowaways(ctx, false)
+	r.w.coolIdleBoxes(ctx)
 	current, _ := r.f.instance(in.Name)
 	token := current.Config[jobrun.ThrowawayStopKey]
 	if current.Status != "Running" || !jobrun.IdleStopReserved(current.Config) || current.Config[jobrun.ExpiresKey] != in.Config[jobrun.ExpiresKey] {
 		t.Fatalf("ambiguous stop released the reservation or changed expiry: %+v", current)
 	}
-	if claimed, err := r.w.claimThrowaway(ctx, in.Name, idleRepoKey, "small", in.Name+".20261124-180000-bbbb"); err != nil || claimed {
+	if claimed, err := r.w.claimThrowaway(ctx, in.Name, idleRepoKey, "small", in.Name+".20261124-180000-bbbb", true); err != nil || claimed {
 		t.Fatalf("claim during an ambiguous stop = %t, %v", claimed, err)
 	}
 	if _, err := r.w.ExtendBox(ctx, in.Name, in.CreatedAt, 1, "fixture"); err == nil {
@@ -213,7 +230,7 @@ func TestIdleStopKeepsReservationUntilAmbiguousStopIsVerified(t *testing.T) {
 	}
 	r.c.add(jobrun.ThrowawayClaimTTL + time.Second)
 	r.poll()
-	r.w.coolIdleThrowaways(ctx, false)
+	r.w.coolIdleBoxes(ctx)
 	current, _ = r.f.instance(in.Name)
 	if current.Config[jobrun.ThrowawayStopKey] != token || len(r.f.cli) != 1 {
 		t.Fatalf("ambiguous stop was retried or unfenced after a claim TTL: %+v, calls=%v", current, r.f.cli)
@@ -224,7 +241,7 @@ func TestIdleStopKeepsReservationUntilAmbiguousStopIsVerified(t *testing.T) {
 		r.f.ins[0].Status = "Stopped"
 	})
 	r.poll()
-	r.w.coolIdleThrowaways(ctx, false)
+	r.w.coolIdleBoxes(ctx)
 	current, _ = r.f.instance(in.Name)
 	if current.Config[jobrun.ThrowawayStopKey] != jobrun.ThrowawayStopped ||
 		current.Config[jobrun.ExpiresKey] != in.Config[jobrun.ExpiresKey] ||
@@ -235,7 +252,7 @@ func TestIdleStopKeepsReservationUntilAmbiguousStopIsVerified(t *testing.T) {
 
 func TestIdleStopReleasesStaleReservationWithNoOperation(t *testing.T) {
 	r := newQueueRig(t, map[string]string{"user.agent-box.mode": "full"})
-	in := idleFinished(t, r, "candidate", r.c.now().Add(-time.Second), false)
+	in := idleFinished(t, r, "candidate", r.c.now().Add(-idleStopAfter-time.Second), false)
 	r.f.set(func() {
 		r.f.ins[0].Config[jobrun.ThrowawayStopKey] = boxUID(in) + " " + r.c.now().UTC().Format(time.RFC3339Nano) + " nonce"
 	})
@@ -254,20 +271,26 @@ func TestIdleStopReleasesStaleReservationWithNoOperation(t *testing.T) {
 	}
 }
 
-func TestIdleStopKeepsAClaimableWarmBox(t *testing.T) {
+func TestClaimTakesAStoppedThrowawayOnlyForClientsThatStartIt(t *testing.T) {
 	r := newQueueRig(t, map[string]string{"user.agent-box.mode": "full"})
-	now := r.c.now()
-	newest := idleFinished(t, r, "near-expiry", now.Add(-time.Second), true)
-	older := idleFinished(t, r, "claimable", now.Add(-2*time.Second), true)
-	r.f.set(func() {
-		r.f.ins[0].Config[jobrun.ExpiresKey] = now.Add(10 * time.Second).Format(time.RFC3339)
-	})
+	in := idleFinished(t, r, "cooled", r.c.now().Add(-idleStopAfter-time.Second), true)
 	r.poll()
-	r.w.coolIdleThrowaways(context.Background(), true)
-	cold, _ := r.f.instance(newest.Name)
-	warm, _ := r.f.instance(older.Name)
-	if cold.Status != "Stopped" || warm.Status != "Running" {
-		t.Fatalf("warm slot went to the unclaimable box: %s=%s, %s=%s", cold.Name, cold.Status, warm.Name, warm.Status)
+	ctx := context.Background()
+	r.w.coolIdleBoxes(ctx)
+	if got, _ := r.f.instance(in.Name); got.Status != "Stopped" {
+		t.Fatalf("fixture did not stop: %+v", got)
+	}
+	r.poll()
+	job := in.Name + ".20261124-180000-bbbb"
+	if claimed, err := r.w.claimThrowaway(ctx, in.Name, idleRepoKey, "small", job, false); err != nil || claimed {
+		t.Fatalf("older client claimed a stopped box: %t, %v", claimed, err)
+	}
+	if claimed, err := r.w.claimThrowaway(ctx, in.Name, idleRepoKey, "small", job, true); err != nil || !claimed {
+		t.Fatalf("claim of a cooled box = %t, %v", claimed, err)
+	}
+	got, _ := r.f.instance(in.Name)
+	if got.Config[jobrun.ThrowawayOwnerKey] != job || got.Config[jobrun.ThrowawayStopKey] != "" {
+		t.Fatalf("claim left the box unowned or marked stopped: %+v", got)
 	}
 }
 
@@ -275,7 +298,7 @@ func TestIdleStopProtectsAnUnresolvedQueueStart(t *testing.T) {
 	r := newQueueRig(t, map[string]string{"user.agent-box.mode": "mypc"})
 	_, rep, _ := r.enqueue(small("protected", "fixture"), "B")
 	box, _, _ := strings.Cut(rep.Job, ".")
-	in := idleFinished(t, r, box, r.c.now().Add(-time.Second), false)
+	in := idleFinished(t, r, box, r.c.now().Add(-idleStopAfter-time.Second), false)
 	it, _ := r.w.Queue.get(rep.Job)
 	if err := r.w.Queue.markStarting(it, r.c.now()); err != nil {
 		t.Fatal(err)
@@ -289,7 +312,7 @@ func TestIdleStopProtectsAnUnresolvedQueueStart(t *testing.T) {
 	// The scheduler's one slot is occupied by a different queue item.
 	r.w.starting = "different.20261124-180000-a001"
 	r.w.Poll(context.Background())
-	r.w.coolIdleThrowaways(context.Background(), false)
+	r.w.coolIdleBoxes(context.Background())
 	got, _ := r.f.instance(in.Name)
 	if got.Status != "Running" || len(r.f.cli) != 0 {
 		t.Fatalf("unresolved queue start was cooled: %+v, CLI %v", got, r.f.cli)
@@ -300,7 +323,7 @@ func TestIdleStopAndUnpooledEvictionShareReservation(t *testing.T) {
 	for _, key := range []string{jobrun.ThrowawayClaimKey, jobrun.DirectEvictKey} {
 		t.Run(key, func(t *testing.T) {
 			r := newQueueRig(t, map[string]string{"user.agent-box.mode": "full"})
-			in := idleFinished(t, r, "candidate", r.c.now().Add(-time.Second), false)
+			in := idleFinished(t, r, "candidate", r.c.now().Add(-idleStopAfter-time.Second), false)
 			r.poll()
 			ctx := context.Background()
 			r.f.set(func() {
@@ -309,7 +332,7 @@ func TestIdleStopAndUnpooledEvictionShareReservation(t *testing.T) {
 					cfg[key] = r.c.now().Add(jobrun.EvictTTL).Format(time.RFC3339)
 				}
 			})
-			r.w.coolIdleThrowaways(ctx, false)
+			r.w.coolIdleBoxes(ctx)
 			got, _ := r.f.instance(in.Name)
 			if got.Status != "Running" || len(r.f.cli) != 0 {
 				t.Fatalf("stop raced an eviction: %+v", got)
@@ -327,12 +350,12 @@ func TestIdleStopAndUnpooledEvictionShareReservation(t *testing.T) {
 
 func TestQueueEvictsCooledBoxWhenOnlyMemoryIsFull(t *testing.T) {
 	r := newQueueRig(t, map[string]string{"user.agent-box.mode": "full", "limits.instances": "10", "limits.memory": "2GiB"})
-	in := idleFinished(t, r, "candidate", r.c.now().Add(-time.Second), false)
+	in := idleFinished(t, r, "candidate", r.c.now().Add(-idleStopAfter-time.Second), false)
 	r.f.set(func() {
 		r.f.ins[0].Config["limits.memory"] = "2GiB"
 	})
 	r.poll()
-	r.w.coolIdleThrowaways(context.Background(), false)
+	r.w.coolIdleBoxes(context.Background())
 	current, _ := r.f.instance(in.Name)
 	if current.Status != "Stopped" {
 		t.Fatalf("fixture did not stop: %+v", current)

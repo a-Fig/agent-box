@@ -67,7 +67,7 @@ func (s *Server) claimThrowaway(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), controlTimeout)
 	defer cancel()
-	claimed, err := s.W.claimThrowaway(ctx, box, req.RepoKey, sz.Name, req.Job)
+	claimed, err := s.W.claimThrowaway(ctx, box, req.RepoKey, sz.Name, req.Job, req.StartStopped)
 	poolReply(w, claimed, err)
 }
 

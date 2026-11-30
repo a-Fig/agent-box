@@ -428,13 +428,17 @@ func TestIdleRepoBoxes(t *testing.T) {
 			{Name: "setup", Status: "Running", Config: cfg("2026-11-23T14:00:00Z", jobrun.SetupKey, "setup.20261123-120000-0001 2026-11-23T12:10:00Z")},
 			{Name: "frozen", Status: "Frozen", Config: cfg("2026-11-23T13:00:00Z")},
 			{Name: "old-0001", Status: "Running", Config: cfg("2026-11-23T12:20:00Z", throwawayKey, "true")},
+			// boxd stopped it for idling and marked it so; an unmarked stopped box may be mid-launch.
+			{Name: "cooled", Status: "Stopped", Config: cfg("2026-11-23T13:10:00Z", jobrun.ThrowawayStopKey, jobrun.ThrowawayStopped)},
+			{Name: "stopped", Status: "Stopped", Config: cfg("2026-11-23T13:10:00Z")},
+			{Name: "stopping", Status: "Running", Config: cfg("2026-11-23T13:10:00Z", jobrun.ThrowawayStopKey, "uid 2026-11-23T12:00:00Z nonce")},
 		}}
 	a, _ := testApp(f)
 	var names []string
 	for _, in := range a.spareBoxes(context.Background(), f.insts) {
 		names = append(names, in.Name)
 	}
-	if got := strings.Join(names, " "); got != "old-0001 older newer" {
+	if got := strings.Join(names, " "); got != "old-0001 older cooled newer" {
 		t.Errorf("spare = %q", got)
 	}
 }

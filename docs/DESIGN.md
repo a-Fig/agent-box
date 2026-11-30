@@ -110,15 +110,21 @@ Pooling is off until the host advertises it. Upgrade the clients that can mutate
 and let their older commands finish before setting `"reuseThrowaways": true` in `boxd.json`.
 For a rollback, turn pooling off and wait for existing pooled boxes to expire before downgrading.
 
-Enable `"coolIdleThrowaways": true` in `boxd.json` after upgrading every client that can launch
-boxes on the host to a version with reserved eviction and stopped-log paging. Older clients skip
-stopped CPU throwaways when looking for capacity. Cooling defaults to off and can be enabled
-with or without pooling.
-
-Boxd stops eligible finished CPU throwaways to release RAM. When reuse is enabled it keeps the
-newest reusable throwaway warm, with a limit of one per host. Without reuse it stops all eligible
-finished throwaways. A stopped box keeps its existing expiry, logs and checkout. It still counts
-against project limits and can give way to a run that needs its room.
+**Idle cooling.** boxd stops a CPU box, the repo's box or a throwaway, once it has run no job for
+3 minutes (`idleStopAfter`, `internal/boxd/idle.go`). On 2026-11-30 the dashboard's box-time chart
+showed boxes almost always on with no job (29 CPU-hours and 29 GiB-hours over one range), because
+repo boxes stayed up 2 hours after their last job and throwaways 30 minutes. Starting a stopped box
+again costs the next run about a second (from the laptop on 2026-11-30, `incus start` and the
+first exec took 1.0-1.5s, against 0.3s for an exec on a running box), so waiting longer than a
+fix-and-rerun loop buys little. It keeps its expiry, checkout, caches and logs. Incus counts it against the caps, so starting it
+takes no new room, and a launch short of room deletes it as it would an idle running one. The next run starts it: `box run` and boxd's queue after reserving the job's setup (waiting
+out a stop under way), and a pooled claim, which boxd hands a stopped throwaway only when the
+client says it starts what it claims (`startStopped`). No throwaway is kept warm any more: the
+3 minutes are the warm window. Log paging and `box pull` read a stopped box's files. A hold keeps a
+box from being deleted, not running, so a held box is stopped too. A box with a running or starting
+job, a GPU box, a frozen box and every box in My PC are left to the tray. Cooling is on unless
+`boxd.json` has `"coolIdleThrowaways": false`; the key is named for when only throwaways were
+cooled, and it was off by default until every client could page a stopped box (2026-11-26).
 
 Boxd checks the original instance, finished history, guest exits, log readability and holds. Its
 conditional reservation excludes Box claims, pressure eviction, and dashboard deletes and extends
@@ -208,8 +214,8 @@ code-on-incus (local only; profile and egress ideas), pixels (remote Incus backe
 Boxes are throwaway compute. Push work to git before a box goes.
 
 - **Expiry.** In project `agents`, a job reserves setup for 10 minutes before uploading its snapshot. After that grace the host reconciles the launch with the guest's job files. A live wrapper is identified by its PID and command line, with terminal markers checked before and after the PID check. Running work has no box deadline. A detached client leaves the same evidence as an attached one. The job's own `--timeout` still limits the command when set. Custom projects keep the 24-hour job expiry and the client shortens it when it reads the result.
-- **Idle repo boxes give way.** A repo box counts its full size against the caps for its 2 idle hours (on 2026-11-25 two idle mediums held 8GiB of the 24GiB cap while using under 1GiB). A launch short of room, `box`'s or boxd's queue, deletes them after the kept throwaways, the longest idle first, and only when deleting every spare box would make the new one fit (#87's all-or-nothing). Idle is the kept throwaways' test: a job ended there, none runs or is starting, the expiry is still the idle one, and no hold. The cost is the repo's next run: a fresh checkout and a cold build cache, about 15s. The idea is Kubernetes' eviction of idle, low-priority pods under pressure and Bazel remote execution's warm runners, reused when free and recycled when room is short (#187).
-- **Retention and holds.** A reusable box gets two hours from the last job's end and a throwaway gets 30 minutes. If the host verifies that setup or a wrapper was abandoned, retention starts at that check. A stopped finished CPU throwaway keeps its log and artifacts for the same window. Capacity pressure can still use the checked eviction path. A dashboard extend or `box new --ttl` writes `user.box.hold-until` as a lower bound on the delete deadline and prevents pressure eviction.
+- **Idle repo boxes give way.** A repo box counts its full size against the caps for its 2 idle hours, stopped or not (on 2026-11-25 two idle mediums held 8GiB of the 24GiB cap while using under 1GiB). A launch short of room, `box`'s or boxd's queue, deletes them after the kept throwaways, the longest idle first, and only when deleting every spare box would make the new one fit (#87's all-or-nothing). Idle is the kept throwaways' test: a job ended there, none runs or is starting, the expiry is still the idle one, and no hold; a stopped one counts when boxd marked it as stopped for idling. The cost is the repo's next run: a fresh checkout and a cold build cache, about 15s. The idea is Kubernetes' eviction of idle, low-priority pods under pressure and Bazel remote execution's warm runners, reused when free and recycled when room is short (#187).
+- **Retention and holds.** A reusable box gets two hours from the last job's end and a throwaway gets 30 minutes. If the host verifies that setup or a wrapper was abandoned, retention starts at that check. A box stopped for idling keeps its log and artifacts for the same window. Capacity pressure can still use the checked eviction path. A dashboard extend or `box new --ttl` writes `user.box.hold-until` as a lower bound on the delete deadline and prevents pressure eviction.
 - **Reaper.** The Linux timer runs `boxd -reap` every minute, including when the HTTP service and Windows tray are down. A frozen box or a failed probe defers cleanup until the host can check the state. The reaper reserves deletion with an Incus ETag and rechecks the instance UID, job state, hold and reservation before dispatch. Setup, pooled claims, cooling and pressure eviction use the same instance config to avoid taking the box during cleanup. Incus still deletes by name (#217).
 - **Rollout.** New launches write a far-future RFC3339 `user.expires` during setup and active work. That value keeps timestamp-only tray and timer builds from deleting those boxes during migration or rollback. After an idle check the new timer writes the real retention deadline in the same field. boxd runs that same check on a box as soon as it sees its job end, trying again for about 20s while an Incus operation such as box's follow exec is still open on it, so a finished throwaway can be reused within seconds instead of after the timer's next pass (#346); the timer stays the fallback. Finite deadlines from older clients remain readable. The wrapper falls back to timestamp expiry while boxd is missing or older. Protected boxes wait for the host policy to return. Setup and boxd installs both update the wrapper. Before restoring either timestamp-only reaper, drain jobs started by older clients that still carry the old 24-hour deadline.
 - **Disk caps.** Root disk 18/30/40GiB per box by size, set at launch. Project `limits.disk=210GiB` over all boxes and volumes, including the 30GiB cache.
