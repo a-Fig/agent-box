@@ -953,10 +953,11 @@ func TestRunEndToEnd(t *testing.T) {
 }
 
 // A command bash can't parse ends with bash's own status and its error in the
-// log. Pasted into the wrapper as script text, each of the first four took the
-// rest of the wrapper with it or changed what it ran, so the job had no exit
-// file and was reported as lost (#378). The real start and follow scripts run
-// here in a local bash.
+// log. Pasted into the wrapper as script text, the first three and the
+// here-document took the rest of the wrapper with it or changed what it ran,
+// so the job had no exit file and was reported as lost (#378). The others pin
+// what already worked: a timeout, quotes at every level, several lines, no
+// arguments. The real start and follow scripts run here in a local bash.
 func TestRunCommandBashCannotParse(t *testing.T) {
 	bash := gitBash(t)
 	root := filepath.ToSlash(t.TempDir())
@@ -966,12 +967,16 @@ func TestRunCommandBashCannotParse(t *testing.T) {
 
 	dir := newRepo(t)
 	a, out := testApp(&fakePC{t: t, bash: bash})
+	quotes := map[string]string{"Q": `it's "here"`}
 	for _, tc := range []struct {
 		name, cmd string
+		env       map[string]string
 		timeout   time.Duration
 		code      int
 		want      string
 	}{
+		{name: "quotes in the command and its env", cmd: `echo 'a  b' "$Q" "args:$#"; exit 6`, env: quotes, code: 6, want: `a  b it's "here" args:0`},
+		{name: "quotes under a timeout", cmd: `echo 'a  b' "$Q" "args:$#"; exit 6`, env: quotes, timeout: time.Minute, code: 6, want: `a  b it's "here" args:0`},
 		{name: "unbalanced quote", cmd: "echo 'oops", code: 2, want: "unexpected EOF"},
 		{name: "unbalanced parenthesis", cmd: "echo oops )", code: 2, want: "syntax error"},
 		// Pasted in, this closed the wrapper's subshell and opened another: exit 5.
@@ -983,7 +988,7 @@ func TestRunCommandBashCannotParse(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			out.Reset()
-			r, err := a.Run(context.Background(), RunOpts{Dir: dir, Cmd: []string{tc.cmd}, Timeout: tc.timeout})
+			r, err := a.Run(context.Background(), RunOpts{Dir: dir, Cmd: []string{tc.cmd}, Env: tc.env, Timeout: tc.timeout})
 			got := strings.ReplaceAll(out.String(), "\r", "")
 			if err != nil || r.State != stateDone || r.Code != tc.code || !strings.Contains(got, tc.want) {
 				t.Fatalf("Run = %+v, %v; want done with exit %d and %q in the output\n%s", r, err, tc.code, tc.want, got)
