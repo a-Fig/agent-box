@@ -121,6 +121,7 @@ a box.
 | `box cancel <id>` | Stops a job, or takes it off the queue. |
 | `box pull <id> <path> <dir>` | Copies files out of a job's checkout. |
 | `box cloud pause\|resume\|stop` | Stops new cloud runs, starts them again, or also stops the running ones. |
+| `box setup modal`, `box setup cloudflare` | Deploys the Modal cloud runner, capped at $25 a month, or the free fleet controller, after saying what each costs. `--dry-run` shows the plan. |
 | `box new`, `box ls`, `box rm` | Makes, lists and deletes boxes by hand. |
 | `box ui`, `box app` | Opens the host's dashboard in the browser, or in a window of its own on Windows. |
 | `box join [--leave]` | Sets up the agents on this machine, or undoes it. |
@@ -184,6 +185,7 @@ checksum checked; the host's `boxd` and tray follow the channel set on the dashb
 The [documentation map](docs/README.md) finds the right page for the job in front of you:
 
 - [docs/box.md](docs/box.md): every `box` command, flag and setting
+- [docs/cloud.md](docs/cloud.md): Modal and Cloudflare, what they cost and how `box setup` deploys them
 - [docs/agents/join.md](docs/agents/join.md): setup, written for an agent to follow
 - [provision/README.md](provision/README.md): hosts, Linux and Windows
 - [docs/queue.md](docs/queue.md): what happens when a run waits
