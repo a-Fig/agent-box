@@ -25,6 +25,8 @@ import (
 // fakeIncus is a project whose boxes and job files a test sets.
 type fakeIncus struct {
 	busyOperation bool
+	busyFirst     int // the first n InstanceBusy calls also report busy
+	busyChecks    int // InstanceBusy calls
 	mu            sync.Mutex
 	ins           []Instance
 	cfg           map[string]string
@@ -44,12 +46,14 @@ type fakeIncus struct {
 	runChecks  int                 // running-jobs scripts run
 	afterRun   func(box string)    // runs after each running-jobs script, under f.mu
 	onScan     func(box string)    // runs, under the lock, as a scan of box starts
+	counters   string              // the counters line each scan starts with
 }
 
 func (f *fakeIncus) InstanceBusy(ctx context.Context, name string) (bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return f.busyOperation, ctx.Err()
+	f.busyChecks++
+	return f.busyOperation || f.busyChecks <= f.busyFirst, ctx.Err()
 }
 
 func (f *fakeIncus) FileRange(ctx context.Context, box, path string, offset, limit int64) ([]byte, int64, error) {
@@ -177,6 +181,7 @@ func (f *fakeIncus) Exec(_ context.Context, box, script string, args ...string) 
 			f.onScan(box)
 		}
 		var b strings.Builder
+		b.WriteString(f.counters)
 		for _, j := range f.jobs[box] {
 			meta, tail := "-", "-"
 			if !skip[j.name] {
@@ -649,18 +654,26 @@ func TestAPI(t *testing.T) {
 		return resp.StatusCode
 	}
 	var st dash.State
-	if get("/api/state", &st) != 200 || len(st.Jobs) != 1 || st.Queue {
-		t.Fatalf("state %+v (want Queue=false when W.Queue is nil)", st)
+	if get("/api/state", &st) != 200 || len(st.Jobs) != 1 || st.Queue || st.Priority != nil {
+		t.Fatalf("state %+v (want Queue=false and Priority=nil when unset)", st)
 	}
 	q, err := OpenQueue(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
 	w.Queue = q
-	if get("/api/state", &st) != 200 || !st.Queue {
-		t.Fatalf("state with queue = %+v, want Queue=true", st)
+	prio := 10
+	w.Priority = &prio
+	if get("/api/state", &st) != 200 || !st.Queue || st.Priority == nil || *st.Priority != 10 {
+		t.Fatalf("state with queue+priority = %+v, want Queue=true and Priority=10", st)
+	}
+	zero := 0
+	w.Priority = &zero
+	if get("/api/state", &st) != 200 || st.Priority == nil || *st.Priority != 0 {
+		t.Fatalf("state with explicit zero priority = %+v, want Priority=0", st)
 	}
 	w.Queue = nil
+	w.Priority = nil
 	key := url.PathEscape(st.Jobs[0].Key)
 	var chunk dash.LogChunk
 	if code := get("/api/jobs/"+key+"/log?offset=0", &chunk); code != 200 || chunk.EOF || len(chunk.Data) > dash.MaxLogChunk ||

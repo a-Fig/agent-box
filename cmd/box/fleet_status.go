@@ -16,17 +16,22 @@ import (
 const fleetProbeTimeout = 5 * time.Second
 
 type fleetHostStatus struct {
-	Name      string     `json:"name"`
-	Remote    string     `json:"remote"`
-	Project   string     `json:"project"`
-	Reachable bool       `json:"reachable"`
-	Available bool       `json:"available"`
-	Error     string     `json:"error,omitempty"`
-	Mode      string     `json:"mode"`
-	Room      string     `json:"room"`
-	Sizes     []SizeRoom `json:"sizes"`
-	GPU       string     `json:"gpu"`
-	Queued    *int       `json:"queued,omitempty"`
+	Name           string      `json:"name"`
+	Remote         string      `json:"remote"`
+	Project        string      `json:"project"`
+	Priority       int         `json:"priority,omitempty"`
+	Reachable      bool        `json:"reachable"`
+	Available      bool        `json:"available"`
+	Error          string      `json:"error,omitempty"`
+	Mode           string      `json:"mode"`
+	Room           string      `json:"room"`
+	Sizes          []SizeRoom  `json:"sizes"`
+	GPU            string      `json:"gpu"`
+	Queued         *int        `json:"queued,omitempty"`
+	LastSeen       *time.Time  `json:"lastSeen,omitempty"`
+	LastState      *dash.State `json:"lastState,omitempty"`
+	LastStateStale bool        `json:"lastStateStale,omitempty"`
+	now            time.Time
 }
 
 // fleetStatus reports fleet capacity while retaining the default host's
@@ -37,7 +42,9 @@ func (a *App) fleetStatus(ctx context.Context, dir string, listOnly bool) (Statu
 		return StatusReport{}, err
 	}
 	if len(hosts) == 0 && !listOnly {
-		return a.Status(ctx, dir), nil
+		s := a.Status(ctx, dir)
+		a.enrichControllerStatus(ctx, nil, nil, &s, -1, false)
+		return s, nil
 	}
 	visible := max(len(hosts), 1)
 	selected := -1
@@ -51,10 +58,14 @@ func (a *App) fleetStatus(ctx context.Context, dir string, listOnly bool) (Statu
 		selected = len(hosts)
 		hosts = append(hosts, fleetHost{Name: a.Remote, Remote: a.Remote, Project: a.Project})
 	}
-	return a.probeFleet(ctx, dir, hosts, selected, visible), nil
+	return a.probeFleetWithMode(ctx, dir, hosts, selected, visible, listOnly), nil
 }
 
 func (a *App) probeFleet(ctx context.Context, dir string, hosts []fleetHost, selected, visible int) StatusReport {
+	return a.probeFleetWithMode(ctx, dir, hosts, selected, visible, false)
+}
+
+func (a *App) probeFleetWithMode(ctx context.Context, dir string, hosts []fleetHost, selected, visible int, listOnly bool) StatusReport {
 	var wg sync.WaitGroup
 	var current StatusReport
 	var warnings []string
@@ -86,12 +97,16 @@ func (a *App) probeFleet(ctx context.Context, dir string, hosts []fleetHost, sel
 				return
 			}
 			row := fleetHostStatus{
-				Name: host.Name, Remote: host.Remote, Project: host.Project,
+				Name: host.Name, Remote: host.Remote, Project: host.Project, Priority: host.Priority,
 				Reachable: s.Reachable, Available: s.Available, Error: s.Error,
 				Mode: s.Mode, Room: s.Room, Sizes: s.Sizes, GPU: s.GPU,
 			}
 			if s.Reachable && s.Error == "" {
-				row.Queued = app.fleetQueueLength(hostCtx, host.DashboardURL)
+				queued, _, hostPrio := app.fleetBoxdState(hostCtx, host.DashboardURL)
+				row.Queued = queued
+				if hostPrio != nil {
+					row.Priority = *hostPrio
+				}
 			}
 			rows[i] = row
 		})
@@ -100,13 +115,15 @@ func (a *App) probeFleet(ctx context.Context, dir string, hosts []fleetHost, sel
 	for _, message := range warnings {
 		a.warn(message)
 	}
+	a.enrichControllerStatus(ctx, hosts, rows, &current, selected, listOnly)
 	current.Hosts = rows
 	return current
 }
 
 type fleetBoxdSnapshot struct {
-	Queue bool       `json:"queue"`
-	Jobs  []dash.Job `json:"jobs"`
+	Queue    bool       `json:"queue"`
+	Priority *int       `json:"priority,omitempty"`
+	Jobs     []dash.Job `json:"jobs"`
 }
 
 func (a *App) readFleetBoxdState(ctx context.Context, dashboardURL string) (fleetBoxdSnapshot, bool) {
@@ -125,10 +142,10 @@ func (a *App) readFleetBoxdState(ctx context.Context, dashboardURL string) (flee
 	return state, true
 }
 
-func (a *App) fleetBoxdState(ctx context.Context, dashboardURL string) (queued *int, queueCapable bool) {
+func (a *App) fleetBoxdState(ctx context.Context, dashboardURL string) (queued *int, queueCapable bool, priority *int) {
 	state, ok := a.readFleetBoxdState(ctx, dashboardURL)
 	if !ok {
-		return nil, false
+		return nil, false, nil
 	}
 	n := 0
 	for _, job := range state.Jobs {
@@ -136,16 +153,11 @@ func (a *App) fleetBoxdState(ctx context.Context, dashboardURL string) (queued *
 			n++
 		}
 	}
-	return &n, state.Queue
-}
-
-func (a *App) fleetQueueLength(ctx context.Context, dashboardURL string) *int {
-	queued, _ := a.fleetBoxdState(ctx, dashboardURL)
-	return queued
+	return &n, state.Queue, state.Priority
 }
 
 func writeFleet(w io.Writer, hosts []fleetHostStatus) {
-	ready, reachable := 0, 0
+	ready, reachable, showPriority := 0, 0, false
 	for _, host := range hosts {
 		if host.Available {
 			ready++
@@ -153,12 +165,23 @@ func writeFleet(w io.Writer, hosts []fleetHostStatus) {
 		if host.Reachable {
 			reachable++
 		}
+		if host.Priority != 0 {
+			showPriority = true
+		}
 	}
 	fmt.Fprintf(w, "hosts: %d available, %d of %d reachable\n", ready, reachable, len(hosts))
 	for _, host := range hosts {
 		fmt.Fprintf(w, "  %s (%s/%s)", host.Name, host.Remote, host.Project)
+		prio := ""
+		if showPriority {
+			prio = fmt.Sprintf("priority %d, ", host.Priority)
+		}
 		if !host.Reachable {
-			fmt.Fprintf(w, ": unavailable (%s)\n", host.Error)
+			if host.LastSeen != nil && host.LastState != nil {
+				fmt.Fprintf(w, ": %s%s\n", prio, formatControllerCachedSummary(*host.LastSeen, host.LastStateStale, *host.LastState, host.now))
+			} else {
+				fmt.Fprintf(w, ": %sunavailable (%s)\n", prio, host.Error)
+			}
 			continue
 		}
 		mode, queue := host.Mode, "unknown"
@@ -166,12 +189,12 @@ func writeFleet(w io.Writer, hosts []fleetHostStatus) {
 			mode = "unknown"
 		}
 		if host.Error != "" {
-			fmt.Fprintf(w, ": %s, capacity unknown (%s)\n", mode, host.Error)
+			fmt.Fprintf(w, ": %s%s, capacity unknown (%s)\n", prio, mode, host.Error)
 			continue
 		}
 		if host.Queued != nil {
 			queue = fmt.Sprint(*host.Queued)
 		}
-		fmt.Fprintf(w, ": %s, room %s, GPU %s, queue %s\n", mode, host.Room, host.GPU, queue)
+		fmt.Fprintf(w, ": %s%s, room %s, GPU %s, queue %s\n", prio, mode, host.Room, host.GPU, queue)
 	}
 }

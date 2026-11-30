@@ -5,7 +5,7 @@
 > `setup-host.sh` and completed plan items 2 and 3 below.
 > Its file and line references may point at code that has moved or no longer exists.
 > For a current install, start with the [documentation map](README.md) and the root
-> [README](../README.md#quick-start-a-linux-server).
+> [README](../README.md#get-started).
 
 What stands between a stranger and a working install, as of 2026-11-25 (dev at `c6224c3`). Today
 agent-box runs on one setup: Incus in a Windows PC's WSL2 distro, reached over Tailscale, used by

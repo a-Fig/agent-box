@@ -874,6 +874,27 @@ func (a *App) reserveSetup(ctx context.Context, box, job string, pooled bool) er
 	return check()
 }
 
+// restoreExpiry puts back the expiry a box had before reserveSetup, unless
+// another run has taken over its setup since.
+func (a *App) restoreExpiry(ctx context.Context, box, job, prior string) {
+	ctx, cancel := a.probeCtx(ctx)
+	defer cancel()
+	err := jobrun.RetryETag(ctx, func() error {
+		raw, err := a.incusOK(ctx, "config", "get", a.target(box), jobrun.SetupKey)
+		if err != nil {
+			return err
+		}
+		if owner, _ := jobrun.SetupOwner(map[string]string{jobrun.SetupKey: strings.TrimSpace(raw)}); owner != job {
+			return nil
+		}
+		_, err = a.incusOK(ctx, "config", "set", a.target(box), expiresKey+"="+prior)
+		return err
+	})
+	if err != nil {
+		a.warn(fmt.Sprintf("box: warning: restoring the expiry of %s: %v", box, err))
+	}
+}
+
 // A legacy client can shorten the deadline while the bundle is still being
 // uploaded. Once the wrapper is visible, check the write and repair it if
 // this job is still running.
@@ -1249,18 +1270,31 @@ func (a *App) runOnHost(ctx context.Context, o RunOpts, sz mode.Size, targetHost
 	}
 	hostName := a.jobHostName
 	r := JobResult{Job: pubID.ID, Box: box, Host: hostName, Code: 1, Source: snap.source, throwaway: o.New, fleetHost: targetHost}
+	// reserveSetup gives a custom-project box a 24-hour expiry; a failed
+	// upload puts the old one back.
+	prior := ""
+	if a.Project != mode.Project {
+		raw, _ := a.incusOK(setupCtx, "config", "get", a.target(box), expiresKey)
+		prior = strings.TrimSpace(raw)
+	}
 	if err := a.reserveSetup(setupCtx, box, job, reused); err != nil {
 		return setupFailed(r, fmt.Errorf("reserve job setup: %w", err))
 	}
+	uploadFailed := func(err error) (JobResult, *turnAwayInfo, error) {
+		if prior != "" {
+			a.restoreExpiry(ctx, box, job, prior)
+		}
+		return setupFailed(r, err)
+	}
 	remote := workRoot + "/.box/" + job
 	if _, err := a.incusOK(setupCtx, "file", "push", "--create-dirs", snap.bundle, a.target(box)+remote+".bundle"); err != nil {
-		return setupFailed(r, err)
+		return uploadFailed(err)
 	}
 	if err := a.pushMeta(setupCtx, box, remote, filepath.Dir(snap.bundle), info); err != nil {
 		a.warn(fmt.Sprintf("box: warning: recording %s.meta: %v", job, err))
 	}
 	if err := setupCtx.Err(); err != nil {
-		return setupFailed(r, err)
+		return uploadFailed(err)
 	}
 	// Say the job ID before starting it, so a dropped connection can't lose it.
 	fmt.Fprintf(a.Err, "box: job %s on %s%s\n", pubID.ID, box, onHost(hostName))

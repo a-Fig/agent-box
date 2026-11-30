@@ -2,7 +2,7 @@
 
 A run that cannot start now can wait on the host instead of falling back to the laptop.
 `box job <id>` follows it, and `box cancel <id>` takes it off.
-For the commands, start with [Using `box`](../README.md#using-box); this page covers queue
+For the commands, start with [Using `box`](box.md); this page covers queue
 behaviour, storage, scheduling and the API.
 
 _Origin: planned 2026-11-24 at Tyler's request; the design below is Claude's, built first and
@@ -118,9 +118,9 @@ The types are in `internal/dash` (`QueueRequest`, `QueueReply`). Every POST need
   short may be running in its box.
 - Queued jobs appear in `/api/state` as `Job.state: queued` with `queuedAt`, `position` and `why`
   (one of the refusal causes).
-- `/api/history` buckets carry `queued: {jobs, started, medianWaitSeconds}`: the jobs queued in the
-  bucket (cancelled and dropped ones too), and the queued jobs that started in it with their median
-  wait.
+- `/api/history` buckets carry `queued: {jobs, started, medianWaitSeconds, p90WaitSeconds}`: the
+  jobs queued in the bucket (cancelled and dropped ones too), and the queued jobs that started in it
+  with their waits' median (p50) and 90th percentile (p90).
 
 ## Order of work
 
@@ -133,4 +133,5 @@ It is built after the push design and `boxd`'s read side, both of which it depen
    each job's place, reason, agent, size, wait and why; a job past `QueueNudge` is marked "nudged".
    **Move to front** and **Cancel** (which asks first) are on each one, and a waiting job's own page
    says where it is in line. The `full` and `mypc` fixtures hold queued jobs, and the devserver
-   plays the queue. History counts queued jobs beside the runs turned away, with their median wait.
+   plays the queue. History counts queued jobs beside the runs turned away, with their waits at p50
+   and p90.
