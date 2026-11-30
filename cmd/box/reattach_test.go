@@ -50,6 +50,8 @@ func TestRunFollowsAgainFromTheMiddleOfTheLog(t *testing.T) {
 	f.log, f.exit = "one\ntwo\nthree\n", "0\n"
 	a, out := testApp(f)
 	a.WatchPoll = time.Millisecond
+	var log bytes.Buffer
+	a.Out = &log // the job's log alone, apart from box's own lines
 	dropped := false
 	a.R = lookupRunner(func(ctx context.Context, cmd Cmd) (Result, error) {
 		if isScript(cmd, "# follow") && !dropped {
@@ -64,10 +66,44 @@ func TestRunFollowsAgainFromTheMiddleOfTheLog(t *testing.T) {
 	if err != nil || r.State != stateDone || r.Code != 0 || !dropped {
 		t.Fatalf("Run = %+v, %v\n%s", r, err, out)
 	}
-	// Out and Err share the buffer, so the pieces sit either side of the notices.
-	got := out.String()
-	if i := strings.Index(got, "one\ntw"); i < 0 || !strings.Contains(got[i:], "o\nthree\n") || strings.Count(got, "three") != 1 || strings.Count(got, "one") != 1 {
-		t.Errorf("the log wasn't continued where it stopped:\n%s", got)
+	// Exactly the log: an offset a byte short or long would repeat or lose one.
+	if log.String() != "one\ntwo\nthree\n" {
+		t.Errorf("the log wasn't continued where it stopped: %q\n%s", log.String(), out)
+	}
+}
+
+// A throwaway whose start failed with no job in the box: the start's error,
+// and one line saying the box is kept.
+func TestRunKeepsAThrowawayWhoseStartFailedOnce(t *testing.T) {
+	f := &fakePC{t: t, startErr: true}
+	a, out := testApp(f)
+	a.WatchPoll = time.Millisecond
+	r, err := a.Run(context.Background(), RunOpts{Dir: newRepo(t), Cmd: []string{"make"}, New: true})
+	if err == nil || !strings.Contains(err.Error(), "connection reset") || r.Job == "" {
+		t.Fatalf("Run = %+v, %v\n%s", r, err, out)
+	}
+	if n := strings.Count(out.String(), "box: keeping "+r.Box); n != 1 {
+		t.Errorf("said it keeps the box %d times, want once:\n%s", n, out)
+	}
+}
+
+// Ctrl-C during a start that then fails ends with the start's error. A follow
+// there could only say the job "is still running", which nobody knows.
+func TestRunCancelledDuringAFailedStartDoesNotFollow(t *testing.T) {
+	f := runningRepoBox(t)
+	f.startErr, f.log, f.exit = true, "built\n", "0\n"
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	a, out := testApp(f)
+	a.R = lookupRunner(func(c context.Context, cmd Cmd) (Result, error) {
+		if len(cmd.Args) > 0 && strings.Contains(cmd.Args[len(cmd.Args)-1], "setsid nohup") {
+			cancel() // the person gives up while the start is under way
+		}
+		return f.Run(c, cmd)
+	})
+	r, err := a.Run(ctx, RunOpts{Dir: newRepo(t), Cmd: []string{"make"}})
+	if err == nil || r.Job == "" || strings.Contains(out.String(), "is still running") || strings.Contains(out.String(), "built") {
+		t.Fatalf("Run = %+v, %v\n%s", r, err, out)
 	}
 }
 

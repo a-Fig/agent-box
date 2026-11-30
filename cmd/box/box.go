@@ -1378,6 +1378,14 @@ func (a *App) runOnHost(ctx context.Context, o RunOpts, sz mode.Size, targetHost
 	// says whether there is a job to follow. With none, or one that died at
 	// once, the start's own error is the answer.
 	startErr := err
+	if startErr != nil && ctx.Err() != nil {
+		// Cancelled during the start (Ctrl-C): a follow would only say the
+		// job "is still running", which nobody knows.
+		if o.New {
+			fmt.Fprintf(a.Err, "box: keeping %s; box job %s hands it to the reaper once the job has ended\n", box, pubID.ID)
+		}
+		return r, nil, startErr
+	}
 	attached, err := a.attach(ctx, pubID, o.Wait, snap.source)
 	r.State, r.Code, r.Digest, r.Source = attached.State, attached.Code, attached.Digest, attached.Source
 	recoveredEnd := false
