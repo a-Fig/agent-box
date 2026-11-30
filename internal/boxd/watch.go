@@ -113,7 +113,7 @@ func (w *Watcher) logf(format string, args ...any) {
 }
 
 // Run polls until ctx ends.
-func (w *Watcher) Run(ctx context.Context, coolIdle, keepWarm bool) {
+func (w *Watcher) Run(ctx context.Context, coolIdle bool) {
 	t := time.NewTicker(PollEvery)
 	defer t.Stop()
 	prune := time.NewTicker(time.Hour)
@@ -127,7 +127,7 @@ func (w *Watcher) Run(ctx context.Context, coolIdle, keepWarm bool) {
 			}
 		}
 		if coolIdle {
-			w.coolIdleThrowaways(ctx, keepWarm)
+			w.coolIdleBoxes(ctx)
 		} else {
 			w.reconcileIdleStops(ctx)
 		}

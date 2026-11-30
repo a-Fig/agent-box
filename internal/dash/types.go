@@ -711,6 +711,9 @@ type ClaimThrowawayBody struct {
 	RepoKey string `json:"repoKey"`
 	Size    string `json:"size"`
 	Job     string `json:"job"`
+	// StartStopped says the client starts a stopped box it claims, so boxd
+	// may hand it one it stopped for idling.
+	StartStopped bool `json:"startStopped,omitempty"`
 }
 
 // PoolExpiryBody asks boxd to set the deadline for the current pool owner.

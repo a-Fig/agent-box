@@ -319,10 +319,11 @@ func (f *fakeIncus) CLI(_ context.Context, stdin string, args ...string) ([]byte
 				break
 			}
 		}
-	case "stop":
+	case "stop", "start":
+		status := map[string]string{"stop": "Stopped", "start": "Running"}[args[0]]
 		for i, in := range f.ins {
 			if in.Name == args[1] {
-				f.ins[i].Status = "Stopped"
+				f.ins[i].Status = status
 				break
 			}
 		}

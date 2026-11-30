@@ -96,7 +96,7 @@ func main() {
 		Incus: boxd.NewSocket(*socket, mode.Project), Hist: hist, Now: time.Now,
 		MachineID: cfg.MachineID, MachineName: cfg.MachineName, WSLMemory: wslMemory, HasGPU: hasGPU, Logf: log.Printf,
 	}
-	go w.Run(ctx, cfg.CoolIdleThrowaways, cfg.ReuseThrowaways)
+	go w.Run(ctx, cfg.CoolIdleThrowaways)
 	pub := boxd.NewPublisherFromConfig(cfg, w, log.Printf)
 	if pub != nil {
 		go pub.Run(ctx)

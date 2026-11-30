@@ -1291,7 +1291,15 @@ func (a *App) probe(ctx context.Context, id jobID) probeResult {
 	}
 	in := find(insts, id.Box)
 	switch {
-	case in == nil, in.Status == "Stopped":
+	case in == nil:
+		return probeLost
+	case in.Status == "Stopped":
+		// boxd stops boxes idle for a few minutes, so a stopped box's job
+		// may have ended: its exit file says so, and boxd's history gives
+		// the end once it answers.
+		if _, err := a.incusOK(look, "file", "pull", a.target(id.Box)+workRoot+"/.box/"+id.Bare+".exit", "-"); err == nil {
+			return probeUnknown
+		}
 		return probeLost
 	case in.Status != "Running":
 		return probeUnknown // frozen: the pause path owns it

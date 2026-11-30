@@ -803,6 +803,32 @@ func TestQueueStartClearsRestored(t *testing.T) {
 	t.Fatal("a start that looked left the job restored")
 }
 
+// A queued job for the repo's box starts it when boxd has stopped it for
+// idling: a stopped box already counts against the caps.
+func TestQueueStartsAStoppedRepoBox(t *testing.T) {
+	r := newQueueRig(t, map[string]string{"user.agent-box.mode": "mypc", "limits.memory": "24GiB", "limits.instances": "10"})
+	spec := small("widget", "quiet-otter")
+	spec.New = false
+	_, rep, _ := r.enqueue(spec, "B")
+	r.f.set(func() {
+		in := inst("widget", "Stopped", "small", r.c.now())
+		in.Config[jobrun.ThrowawayStopKey] = jobrun.ThrowawayStopped
+		r.f.ins = []Instance{in}
+		r.f.cfg["user.agent-box.mode"] = "full"
+	})
+	r.poll()
+	for i := 0; i < 200 && len(r.w.Queued()) != 0; i++ {
+		time.Sleep(10 * time.Millisecond)
+	}
+	got, _ := r.f.instance("widget")
+	if len(r.w.Queued()) != 0 || got.Status != "Running" || got.Config[jobrun.ThrowawayStopKey] != "" {
+		t.Fatalf("queued job %s didn't start the stopped box: %+v, calls=%v", rep.Job, got, r.f.cli)
+	}
+	if calls := strings.Join(r.f.cli, "\n"); !strings.HasPrefix(calls, "start widget\nfile push") {
+		t.Fatalf("expected the box started before the snapshot push: %s", calls)
+	}
+}
+
 // A queued job that ends up reusing an existing box of a different size writes
 // that box's actual size and GPU flag into .meta (#128).
 func TestQueueReuseWritesActualBoxSizeInMeta(t *testing.T) {

@@ -34,14 +34,15 @@ func (a *App) claimIdleThrowaway(ctx context.Context, insts []instance, repoKey,
 	now := a.Now()
 	for _, in := range insts {
 		if !validBox.MatchString(in.Name) || in.Config[jobrun.ThrowawayRepoKey] != repoKey ||
-			mode.SizeOf(in.Config).Name != sz.Name || !keptThrowawayConfig(in, now) {
+			mode.SizeOf(in.Config).Name != sz.Name || !(keptThrowawayConfig(in, now) || stoppedIdleThrowaway(in, now)) {
 			continue
 		}
 		expires, _ := time.Parse(time.RFC3339, in.Config[expiresKey])
 		if !expires.After(now) {
 			continue
 		}
-		req := dash.ClaimThrowawayBody{RepoKey: repoKey, Size: sz.Name, Job: in.Name + "." + ref}
+		// Run starts a stopped one after its setup reservation (startIfStopped).
+		req := dash.ClaimThrowawayBody{RepoKey: repoKey, Size: sz.Name, Job: in.Name + "." + ref, StartStopped: true}
 		status, err := a.poolPost(ctx, in.Name, "claim", req)
 		switch {
 		case err == nil && status == http.StatusNoContent:

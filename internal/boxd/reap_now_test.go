@@ -57,7 +57,7 @@ func TestEndedThrowawayReusableWithoutTimer(t *testing.T) {
 	if got.Config[jobrun.ExpiresKey] != want {
 		t.Fatalf("expiry %s, want %s", got.Config[jobrun.ExpiresKey], want)
 	}
-	if !keptThrowaway(got, r.c.now()) || !warmClaimable(got, r.c.now()) {
+	if !keptThrowaway(got, r.c.now()) || !claimable(got, r.c.now(), false) {
 		t.Fatalf("not reusable: %v", got.Config)
 	}
 }

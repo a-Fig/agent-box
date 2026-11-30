@@ -371,6 +371,20 @@ func TestIdleRepoBoxGivesWayToALaunch(t *testing.T) {
 	}
 }
 
+// A repo box boxd stopped for idling gives way like a running idle one: its
+// marker stands in for the job check a stopped box can't answer.
+func TestCooledRepoBoxGivesWayToALaunch(t *testing.T) {
+	f := &fakePC{t: t, refuse: memoryRefusal, refuseOnce: true, insts: []instance{{Name: "murmur", Status: "Stopped",
+		Config: map[string]string{expiresKey: "2026-11-23T13:30:00Z", jobrun.ThrowawayStopKey: jobrun.ThrowawayStopped}}}}
+	a, out := testApp(f)
+	if err := a.launch(context.Background(), "new-1", time.Hour, true, mustSize(t, "small")); err != nil {
+		t.Fatalf("launch: %v\n%s", err, out)
+	}
+	if strings.Contains(f.names(), "murmur") || !strings.Contains(out.String(), "box: deleted idle box murmur to make room") {
+		t.Errorf("boxes %s, output %q", f.names(), out)
+	}
+}
+
 // An idle repo box found busy or held when it is read again, just before the
 // delete, is left: box run started a job there, or a person extended it,
 // while the launch looked (#187).
@@ -428,13 +442,17 @@ func TestIdleRepoBoxes(t *testing.T) {
 			{Name: "setup", Status: "Running", Config: cfg("2026-11-23T14:00:00Z", jobrun.SetupKey, "setup.20261123-120000-0001 2026-11-23T12:10:00Z")},
 			{Name: "frozen", Status: "Frozen", Config: cfg("2026-11-23T13:00:00Z")},
 			{Name: "old-0001", Status: "Running", Config: cfg("2026-11-23T12:20:00Z", throwawayKey, "true")},
+			// boxd stopped it for idling and marked it so; an unmarked stopped box may be mid-launch.
+			{Name: "cooled", Status: "Stopped", Config: cfg("2026-11-23T13:10:00Z", jobrun.ThrowawayStopKey, jobrun.ThrowawayStopped)},
+			{Name: "stopped", Status: "Stopped", Config: cfg("2026-11-23T13:10:00Z")},
+			{Name: "stopping", Status: "Running", Config: cfg("2026-11-23T13:10:00Z", jobrun.ThrowawayStopKey, "uid 2026-11-23T12:00:00Z nonce")},
 		}}
 	a, _ := testApp(f)
 	var names []string
 	for _, in := range a.spareBoxes(context.Background(), f.insts) {
 		names = append(names, in.Name)
 	}
-	if got := strings.Join(names, " "); got != "old-0001 older newer" {
+	if got := strings.Join(names, " "); got != "old-0001 older cooled newer" {
 		t.Errorf("spare = %q", got)
 	}
 }

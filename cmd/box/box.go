@@ -605,12 +605,13 @@ func (a *App) hasEndedJob(ctx context.Context, box string) bool {
 // short of room takes idle ones after the kept throwaways. Idle is what
 // keptThrowaways checks (keptScript: no job running there, and one ended),
 // on a running box whose expiry is still the idle one set when its last job
-// ended (idleTTL), so not one whose next job has set its 24h. Never a held
-// one (mode.Held): a person's extend, or box new --ttl.
+// ended (idleTTL), so not one whose next job has set its 24h, or a stopped
+// one boxd marked when it stopped it for idling. Never a held one
+// (mode.Held): a person's extend, or box new --ttl.
 func (a *App) idleRepoBoxes(ctx context.Context, insts []instance) []instance {
 	var out []instance
 	for _, in := range insts {
-		if idleRepoConfig(in, a.Now()) && a.hasEndedJob(ctx, in.Name) {
+		if stoppedIdleRepo(in, a.Now()) || (idleRepoConfig(in, a.Now()) && a.hasEndedJob(ctx, in.Name)) {
 			out = append(out, in)
 		}
 	}
@@ -619,11 +620,22 @@ func (a *App) idleRepoBoxes(ctx context.Context, insts []instance) []instance {
 	return out
 }
 
-// idleRepoConfig checks whether the config allows pressure eviction.
+// idleRepoConfig checks whether a running repo box's config allows pressure
+// eviction.
 func idleRepoConfig(in instance, now time.Time) bool {
+	return in.Status == "Running" && idleRepoWindow(in, now)
+}
+
+// stoppedIdleRepo is a repo box boxd stopped for idling: its marker says boxd
+// checked that every job there had ended, which a stopped box can't be asked.
+func stoppedIdleRepo(in instance, now time.Time) bool {
+	return in.Status == "Stopped" && in.Config[jobrun.ThrowawayStopKey] == jobrun.ThrowawayStopped && idleRepoWindow(in, now)
+}
+
+func idleRepoWindow(in instance, now time.Time) bool {
 	exp, err := time.Parse(time.RFC3339, in.Config[expiresKey])
 	_, setup := jobrun.SetupOwner(in.Config)
-	return in.Config[throwawayKey] != "true" && in.Status == "Running" && err == nil &&
+	return in.Config[throwawayKey] != "true" && err == nil &&
 		!exp.After(now.Add(idleTTL+time.Minute)) && !mode.Held(in.Config, now).After(now) &&
 		!setup.After(now) && !jobrun.DeleteReserved(in.Config, now)
 }
@@ -656,6 +668,9 @@ func (a *App) stillIdle(ctx context.Context, selected instance, lease string) bo
 					return stoppedIdleThrowaway(in, a.Now())
 				}
 				return keptThrowawayConfig(in, a.Now())
+			}
+			if selected.Status == "Stopped" {
+				return stoppedIdleRepo(in, a.Now())
 			}
 			return idleRepoConfig(in, a.Now())
 		}
@@ -1284,6 +1299,13 @@ func (a *App) runOnHost(ctx context.Context, o RunOpts, sz mode.Size, targetHost
 	if err := a.reserveSetup(setupCtx, box, job, reused); err != nil {
 		return setupFailed(r, fmt.Errorf("reserve job setup: %w", err))
 	}
+	// boxd may have stopped the repo's box, or the claimed throwaway, for
+	// idling since it was listed.
+	if (!o.New || reused) && a.Project == mode.Project {
+		if err := a.startIfStopped(setupCtx, box); err != nil {
+			return setupFailed(r, fmt.Errorf("start %s: %w", box, err))
+		}
+	}
 	uploadFailed := func(err error) (JobResult, *turnAwayInfo, error) {
 		if prior != "" {
 			a.restoreExpiry(ctx, box, job, prior)
@@ -1436,7 +1458,7 @@ func (a *App) ensureBox(ctx context.Context, box, job string, inst *instance, sz
 		if err := a.reserveSetup(ctx, box, job, false); err != nil {
 			return mode.Size{}, "", err
 		}
-		_, err = a.incusOK(ctx, "start", a.target(box))
+		err = a.startIfStopped(ctx, box)
 	}
 	if err == nil {
 		if inst != nil {
@@ -1464,7 +1486,7 @@ func (a *App) ensureBox(ctx context.Context, box, job string, inst *instance, sz
 		if err := a.reserveSetup(ctx, box, job, false); err != nil {
 			return mode.Size{}, "", err
 		}
-		if _, err := a.incusOK(ctx, "start", a.target(box)); err != nil {
+		if err := a.startIfStopped(ctx, box); err != nil {
 			if now, paused := a.check(ctx, box); paused != "" {
 				return mode.Size{}, paused, nil
 			} else if now != nil && now.Status == "Running" {
@@ -1475,6 +1497,49 @@ func (a *App) ensureBox(ctx context.Context, box, job string, inst *instance, sz
 		return mode.SizeOf(now.Config), "", nil
 	}
 	return mode.Size{}, "", err
+}
+
+// idleStopWaits is how many seconds startIfStopped waits for boxd's idle
+// stop to settle: boxd settles one within a poll, and a stale reservation
+// within its minute's grace, but a boxd that is down settles nothing.
+const idleStopWaits = 90
+
+// startIfStopped starts box if it is stopped, after any idle stop boxd has
+// under way on it settles (boxd stops a box that has run no job for a few
+// minutes). The caller has reserved the box's setup, which keeps boxd from
+// starting a new stop, so a box running now stays running.
+func (a *App) startIfStopped(ctx context.Context, box string) error {
+	for try := 0; ; try++ {
+		insts, err := a.list(ctx)
+		if err != nil {
+			return err
+		}
+		in := find(insts, box)
+		if in == nil {
+			return fmt.Errorf("box %s is gone", box)
+		}
+		if jobrun.IdleStopReserved(in.Config) && try < idleStopWaits {
+			if !a.sleep(ctx, time.Second) {
+				return ctx.Err()
+			}
+			continue
+		}
+		if in.Status != "Stopped" {
+			return nil
+		}
+		fmt.Fprintf(a.Err, "box: starting %s\n", box)
+		if _, err := a.incusOK(ctx, "start", a.target(box)); err != nil && !strings.Contains(strings.ToLower(err.Error()), "already running") {
+			return err
+		}
+		// Cleared once it runs: a box whose start failed keeps the marker
+		// that lets a launch short of room take it.
+		if in.Config[jobrun.ThrowawayStopKey] == jobrun.ThrowawayStopped {
+			if _, err := a.incusOK(ctx, "config", "set", a.target(box), jobrun.ThrowawayStopKey+"="); err != nil {
+				a.warn(fmt.Sprintf("box: warning: clearing %s's idle-stop mark: %v", box, err))
+			}
+		}
+		return nil
+	}
 }
 
 func (a *App) removeQuietly(ctx context.Context, box string) {

@@ -67,8 +67,9 @@ laptop and agent reaches.
   which case it has started and is not run twice. Until that retry looks, such a job with its box
   there (or before `boxd` has listed the boxes) can't be cancelled from the queue.
 - **Scheduling.** Each poll (3s), `boxd` works out what each job waits for: My PC, the GPU,
-  or room for its size. A job on an existing running box needs no room. `boxd` starts at most one
-  job at a time; the caps are read again on the next poll.
+  or room for its size. A job on the repo's existing box needs no room, running or stopped (`boxd`
+  starts a stopped one). `boxd` starts at most one job at a time; the caps are read again on the
+  next poll.
 - **Starting.** `boxd` starts a queued job by doing what `box run` does. It launches the box if
   needed (a throwaway, or the repo's box with box new's 2h expiry) or reuses it, then pushes the
   bundle and the `.meta`, sets the 24h job expiry, and runs the same start script.

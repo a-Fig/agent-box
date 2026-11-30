@@ -45,7 +45,9 @@ type Config struct {
 	MachineName string `json:"machineName"`
 	// ReuseThrowaways enables pooling after all clients on this host are upgraded.
 	ReuseThrowaways bool `json:"reuseThrowaways"`
-	// CoolIdleThrowaways is enabled after clients learn reserved eviction.
+	// CoolIdleThrowaways stops boxes, repo boxes too, that have run no job
+	// for idleStopAfter. On unless set to false; the key keeps the name it had
+	// when only throwaways were cooled.
 	CoolIdleThrowaways bool `json:"coolIdleThrowaways"`
 	// Controller optionally publishes trimmed host state to a fleet controller.
 	Controller *ControllerConfig `json:"controller,omitempty"`
@@ -65,6 +67,7 @@ func LoadConfig(path string) (Config, error) {
 	if err != nil {
 		return c, err
 	}
+	c.CoolIdleThrowaways = true
 	if err := json.Unmarshal(b, &c); err != nil {
 		return c, fmt.Errorf("%s: %w", path, err)
 	}
