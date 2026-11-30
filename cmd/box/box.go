@@ -1379,15 +1379,6 @@ func (a *App) runOnHost(ctx context.Context, o RunOpts, sz mode.Size, targetHost
 	// once, the start's own error is the answer.
 	startErr := err
 	attached, err := a.attach(ctx, pubID, o.Wait, snap.source)
-	if startErr != nil && err != nil {
-		if o.New {
-			fmt.Fprintf(a.Err, "box: keeping %s; box job %s hands it to the reaper once the job has ended\n", box, pubID.ID)
-		}
-		return r, nil, startErr
-	}
-	if startErr != nil && attached.State == stateDone {
-		fmt.Fprintf(a.Err, "box: starting job %s reported an error (%s), but the job ran\n", pubID.ID, firstLine(startErr.Error()))
-	}
 	r.State, r.Code, r.Digest, r.Source = attached.State, attached.Code, attached.Digest, attached.Source
 	recoveredEnd := false
 	if err != nil && ctx.Err() == nil && !sz.GPU && a.Project == mode.Project {
@@ -1399,6 +1390,20 @@ func (a *App) runOnHost(ctx context.Context, o RunOpts, sz mode.Size, targetHost
 			r.State, r.Code, r.Digest, err = stateDone, end.Code, end.Digest, nil
 			recoveredEnd = true
 		}
+	}
+	switch {
+	case startErr == nil:
+	case err != nil:
+		// No job to follow and no end on record: the start's error stands.
+		if o.New {
+			fmt.Fprintf(a.Err, "box: keeping %s; box job %s hands it to the reaper once the job has ended\n", box, pubID.ID)
+		}
+		return r, nil, startErr
+	case r.State == stateDone:
+		fmt.Fprintf(a.Err, "box: starting job %s reported an error (%s), but the job ran\n", pubID.ID, firstLine(startErr.Error()))
+	default:
+		// Detached or paused before the box could say: the job may never have started.
+		fmt.Fprintf(a.Err, "box: starting job %s reported an error (%s), so it may not have started; box job %s says\n", pubID.ID, firstLine(startErr.Error()), pubID.ID)
 	}
 	switch {
 	case !o.New:
@@ -2026,7 +2031,8 @@ func (a *App) attach(ctx context.Context, id jobID, wait time.Duration, source *
 		if err != nil {
 			why = firstLine(err.Error())
 		}
-		fmt.Fprintf(a.Err, "box: lost the connection to job %s and couldn't get it back (%s). The job may still be running; follow it with: box job %s\n", job, why, job)
+		fmt.Fprintf(a.Err, "box: lost the connection to job %s and couldn't get it back (%s). The job may still be running.\n", job, why)
+		fmt.Fprintf(a.Err, "box: follow job %s with: box job %s\n", job, job)
 		r.State, r.Code = stateDetached, exitDetached
 		return r, nil
 	}

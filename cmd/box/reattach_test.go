@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -42,6 +43,50 @@ func TestRunFollowsAgainAfterADroppedConnection(t *testing.T) {
 	}
 }
 
+// Incus reports a dropped exec as its own exit 1 ("Error: unexpected EOF"),
+// with part of the log delivered. The next follow prints only the rest.
+func TestRunFollowsAgainFromTheMiddleOfTheLog(t *testing.T) {
+	f := runningRepoBox(t)
+	f.log, f.exit = "one\ntwo\nthree\n", "0\n"
+	a, out := testApp(f)
+	a.WatchPoll = time.Millisecond
+	dropped := false
+	a.R = lookupRunner(func(ctx context.Context, cmd Cmd) (Result, error) {
+		if isScript(cmd, "# follow") && !dropped {
+			dropped = true
+			io.WriteString(cmd.Stdout, "one\ntw")
+			io.WriteString(cmd.Stderr, "Error: unexpected EOF\n")
+			return Result{Code: 1}, nil
+		}
+		return f.Run(ctx, cmd)
+	})
+	r, err := a.Run(context.Background(), RunOpts{Dir: newRepo(t), Cmd: []string{"make"}})
+	if err != nil || r.State != stateDone || r.Code != 0 || !dropped {
+		t.Fatalf("Run = %+v, %v\n%s", r, err, out)
+	}
+	// Out and Err share the buffer, so the pieces sit either side of the notices.
+	got := out.String()
+	if i := strings.Index(got, "one\ntw"); i < 0 || !strings.Contains(got[i:], "o\nthree\n") || strings.Count(got, "three") != 1 || strings.Count(got, "one") != 1 {
+		t.Errorf("the log wasn't continued where it stopped:\n%s", got)
+	}
+}
+
+// A start that failed and a follow that can't say either way: the result
+// keeps the start's error in view, since the job may never have started.
+func TestRunKeepsTheStartErrorWhenItCannotFollow(t *testing.T) {
+	f := runningRepoBox(t)
+	f.startErr, f.exit, f.followErr = true, "0\n", 1000
+	a, out := testApp(f)
+	a.WatchPoll = time.Millisecond
+	r, err := a.Run(context.Background(), RunOpts{Dir: newRepo(t), Cmd: []string{"make"}})
+	if err != nil || r.State != stateDetached || r.Job == "" {
+		t.Fatalf("Run = %+v, %v\n%s", r, err, out)
+	}
+	if want := "box: starting job " + r.Job + " reported an error (connection reset), so it may not have started"; !strings.Contains(out.String(), want) {
+		t.Errorf("output lacks %q:\n%s", want, out)
+	}
+}
+
 // box job follows again too.
 func TestJobFollowsAgainAfterADroppedConnection(t *testing.T) {
 	f := runningRepoBox(t)
@@ -66,7 +111,7 @@ func TestRunThatCannotFollowSaysTheJobMayStillRun(t *testing.T) {
 	if err != nil || r.State != stateDetached || r.Code != exitDetached || r.Job == "" {
 		t.Fatalf("Run = %+v, %v\n%s", r, err, out)
 	}
-	for _, want := range []string{"The job may still be running", "follow it with: box job " + r.Job, "connection reset"} {
+	for _, want := range []string{"The job may still be running", "box: follow job " + r.Job + " with: box job " + r.Job, "connection reset"} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("output lacks %q:\n%s", want, out)
 		}
@@ -142,8 +187,9 @@ func TestBoxRunWatchesAJobItCannotFollow(t *testing.T) {
 	if len(*e.spawns) != 1 || (*e.spawns)[0] != job {
 		t.Errorf("watchers started = %v, want one for %s", *e.spawns, job)
 	}
-	if !strings.Contains(text, "The job may still be running") {
-		t.Errorf("the result doesn't say the job may still be running:\n%s", text)
+	// The watcher brings the result, so the result doesn't also say to follow it by hand.
+	if !strings.Contains(text, "The job may still be running") || strings.Contains(text, "with: box job ") {
+		t.Errorf("the result should say the job may still be running, and not to follow it by hand:\n%s", text)
 	}
 
 	// With push off nobody follows it, and the result says so.
@@ -152,7 +198,7 @@ func TestBoxRunWatchesAJobItCannotFollow(t *testing.T) {
 	e = newPushEnv(t, f, "thread-1")
 	e.a.InlineWait = time.Minute
 	text, st = e.call(t, "box_run", e.runArgs(map[string]any{"push": false}, "make test"))
-	if st["state"] != "running" || st["push"] != false || len(*e.spawns) != 0 || !strings.Contains(text, "follow it with: box job ") {
+	if st["state"] != "running" || st["push"] != false || len(*e.spawns) != 0 || !strings.Contains(text, " with: box job ") {
 		t.Fatalf("push off: structured = %v, watchers %v\n%s", st, *e.spawns, text)
 	}
 }
