@@ -494,8 +494,15 @@ func (a *App) pull(ctx context.Context, box, job, remote, local string) (string,
 		if err != nil && job == "" && filesOnly && a.cooled(ctx, box) {
 			// Without a job there is no .repo to read: start the box boxd
 			// stopped for idling (it stops it again once idle) and look again.
-			if err = a.startIfStopped(ctx, box); err == nil {
-				base, filesOnly, err = a.execCheckoutScript(ctx, box, checkoutScript(job))
+			// The pull holds no setup reservation, so boxd can stop the box
+			// again between the start and the lookup: try up to three times.
+			for try := 0; try < 3; try++ {
+				if err = a.startIfStopped(ctx, box); err != nil {
+					break
+				}
+				if base, filesOnly, err = a.execCheckoutScript(ctx, box, checkoutScript(job)); err == nil || !filesOnly {
+					break
+				}
 			}
 		}
 		if err != nil && job != "" && filesOnly {
