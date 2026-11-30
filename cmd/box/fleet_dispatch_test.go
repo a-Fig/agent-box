@@ -199,11 +199,11 @@ func (ff *fakeFleet) Run(ctx context.Context, c Cmd) (Result, error) {
 		}
 	case "file":
 		if strings.HasSuffix(args[len(args)-1], ".bundle") {
-			if h.preStartError == "bundle" {
-				return Result{Code: 1, Stderr: "connection reset"}, nil
-			}
 			if h.onBundle != nil {
 				h.onBundle()
+			}
+			if h.preStartError == "bundle" {
+				return Result{Code: 1, Stderr: "connection reset"}, nil
 			}
 		}
 		if strings.HasSuffix(args[len(args)-1], ".meta") {
@@ -891,6 +891,46 @@ func TestFleetRunQueuesTheLiveSizeFallback(t *testing.T) {
 	q := first.enqueued[0]
 	if !q.New || q.Box != "widget" || q.Size != "medium" {
 		t.Fatalf("queued stale target: %+v", q)
+	}
+}
+
+func TestFleetRunCustomProjectRestoresExpiryAfterFailedUpload(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		takeover bool
+	}{
+		{name: "still owns setup"},
+		{name: "another run took over", takeover: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			host := fleetHost{Name: "beta", Remote: "r2", Project: "work"}
+			beta := &fakeFleetHost{remote: host.Remote, project: host.Project, mode: "full", preStartError: "bundle"}
+			ff := newFakeFleet(t, beta)
+			a, out, dir := fleetDispatchTestApp(t, ff, []fleetHost{host})
+			now := a.Now()
+			deadline := now.Add(jobTTL).UTC().Format(time.RFC3339)
+			idleDeadline := now.Add(idleTTL).UTC().Format(time.RFC3339)
+			beta.insts = []instance{{Name: "widget", Status: "Running", Config: map[string]string{
+				mode.SizeKey: "medium", expiresKey: idleDeadline,
+			}}}
+			beta.onBundle = func() {
+				if tc.takeover {
+					beta.insts[0].Config[jobrun.SetupKey] = jobrun.SetupValue("widget.other", now)
+				}
+			}
+			r, err := a.Run(context.Background(), RunOpts{Dir: dir, Cmd: []string{"true"},
+				Reason: "Restore the expiry after a failed upload in a custom project."})
+			if err == nil || len(beta.startJobs) != 0 {
+				t.Fatalf("run = %+v, error = %v, starts = %v\n%s", r, err, beta.startJobs, out)
+			}
+			want := idleDeadline
+			if tc.takeover {
+				want = deadline
+			}
+			if got := beta.insts[0].Config[expiresKey]; got != want {
+				t.Fatalf("expiry after failed upload = %s, want %s", got, want)
+			}
+		})
 	}
 }
 

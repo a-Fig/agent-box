@@ -22,6 +22,10 @@ type ControllerConfig struct {
 	URL       string `json:"url"`
 	TokenFile string `json:"token_file"`
 	ID        string `json:"id"`
+	// Commands collects the Cloudflare dashboard's controls and runs them
+	// (docs/dashboard-cloud.md, phase B). Off by default: it lets a page outside
+	// the tailnet change this host.
+	Commands bool `json:"commands"`
 }
 
 // Config is /etc/agent-box/boxd.json, written by provision/setup-host.sh.
@@ -43,11 +47,11 @@ type Config struct {
 	ReuseThrowaways bool `json:"reuseThrowaways"`
 	// CoolIdleThrowaways is enabled after clients learn reserved eviction.
 	CoolIdleThrowaways bool `json:"coolIdleThrowaways"`
+	// Controller optionally publishes trimmed host state to a fleet controller.
+	Controller *ControllerConfig `json:"controller,omitempty"`
 	// Priority is this host's scheduling priority reported in /api/state
 	// (higher wins; nil when unset, meaning default 0).
 	Priority *int `json:"priority,omitempty"`
-	// Controller optionally publishes trimmed host state to a fleet controller.
-	Controller *ControllerConfig `json:"controller,omitempty"`
 }
 
 // DefaultListen is the port docs/ui.md picked, so nothing else on the
@@ -101,12 +105,7 @@ const LoginHeader = "Tailscale-User-Login"
 // `tailscale serve`) with a login on the owner list. Everything else gets 403
 // with code forbidden.
 func Owners(owners []string, next http.Handler) http.Handler {
-	allowed := map[string]bool{}
-	for _, o := range owners {
-		if o = strings.TrimSpace(o); o != "" {
-			allowed[strings.ToLower(o)] = true
-		}
-	}
+	allowed := ownerSet(owners)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !fromLoopback(r.RemoteAddr) {
 			writeError(w, http.StatusForbidden, dash.CodeForbidden, "boxd answers only through tailscale serve")
@@ -119,6 +118,17 @@ func Owners(owners []string, next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// ownerSet is the owner list as Owners matches it: trimmed, any case.
+func ownerSet(owners []string) map[string]bool {
+	allowed := map[string]bool{}
+	for _, o := range owners {
+		if o = strings.TrimSpace(o); o != "" {
+			allowed[strings.ToLower(o)] = true
+		}
+	}
+	return allowed
 }
 
 func fromLoopback(remote string) bool {

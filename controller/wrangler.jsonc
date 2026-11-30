@@ -1,10 +1,20 @@
 // Cloudflare Worker + SQLite Durable Object controller for agent-box (controller-v1).
-// Set HOST_TOKEN and CLIENT_TOKEN via `wrangler secret put` before deploying.
+// Set HOST_TOKEN and CLIENT_TOKEN via `wrangler secret put` before deploying, and ACCESS_TEAM,
+// ACCESS_AUD and OWNERS for the dashboard (README.md, "Deploy").
 {
   "name": "agent-box-controller",
   "main": "src/index.js",
   "compatibility_date": "2026-11-01",
   "workers_dev": true,
+  // No per-version preview URLs: each would be another public address for the controller.
+  "preview_urls": false,
+  // The dashboard's page, the same files boxd embeds; .assetsignore there leaves out the Go.
+  // Only /api/* runs the Worker first; the rest is served as assets, and /v1/* reaches the
+  // Worker because no asset has its path.
+  "assets": {
+    "directory": "../internal/dash/static",
+    "run_worker_first": ["/api/*"]
+  },
   "durable_objects": {
     "bindings": [
       {

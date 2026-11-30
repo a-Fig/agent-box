@@ -459,13 +459,6 @@ func callTool(ctx context.Context, base *App, params json.RawMessage, notify fun
 		}()
 	}
 
-	dur := func(s string, def time.Duration) (time.Duration, error) {
-		if s == "" {
-			return def, nil
-		}
-		return time.ParseDuration(s)
-	}
-
 	withWarnings := func(text string) string {
 		if len(warnings) > 0 {
 			text += "\n" + strings.Join(warnings, "\n")
@@ -532,7 +525,7 @@ func callTool(ctx context.Context, base *App, params json.RawMessage, notify fun
 		if err != nil {
 			return textResult(err.Error(), true)
 		}
-		timeout, err := dur(args.Timeout, 0)
+		timeout, err := mcpDuration("timeout", args.Timeout, 0)
 		if err != nil {
 			return textResult(err.Error(), true)
 		}
@@ -629,7 +622,7 @@ func callTool(ctx context.Context, base *App, params json.RawMessage, notify fun
 			}
 			return pageResult(pg)
 		}
-		wait, err := dur(args.Wait, 10*time.Minute)
+		wait, err := mcpDuration("wait", args.Wait, 10*time.Minute)
 		if err != nil {
 			return textResult(err.Error(), true)
 		}
@@ -672,6 +665,23 @@ func setStructured(res map[string]any, key string, v any) {
 		res["structuredContent"] = m
 	}
 	m[key] = v
+}
+
+// mcpDuration reads a tool's duration argument: a Go duration like "15m",
+// or a bare number of seconds, which agents send before they have read the
+// schema (#312).
+func mcpDuration(name, s string, def time.Duration) (time.Duration, error) {
+	if s == "" {
+		return def, nil
+	}
+	if secs, err := strconv.Atoi(s); err == nil {
+		return time.Duration(secs) * time.Second, nil
+	}
+	d, err := time.ParseDuration(s)
+	if err != nil {
+		return 0, fmt.Errorf(`%s takes a duration like "15m" or a number of seconds, not %q`, name, s)
+	}
+	return d, nil
 }
 
 // tailBuffer keeps the last max bytes written to it.

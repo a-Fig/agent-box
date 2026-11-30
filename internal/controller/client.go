@@ -67,6 +67,54 @@ func (c *Client) Usage(ctx context.Context) (UsageResponse, error) {
 	return out, nil
 }
 
+// Commands calls GET /v1/hosts/{id}/commands with the host bearer token. The
+// controller marks the returned commands collected.
+func (c *Client) Commands(ctx context.Context, id string) (CommandsResponse, error) {
+	if id == "" {
+		return CommandsResponse{}, errors.New("controller: host id is required")
+	}
+	var out CommandsResponse
+	if err := c.doJSON(ctx, http.MethodGet, "/v1/hosts/"+url.PathEscape(id)+"/commands", true, nil, &out); err != nil {
+		return CommandsResponse{}, err
+	}
+	return out, nil
+}
+
+// PostResult calls POST /v1/hosts/{id}/commands/{cid}/result with the host bearer token.
+func (c *Client) PostResult(ctx context.Context, id, cid string, res CommandResult) error {
+	if id == "" || cid == "" {
+		return errors.New("controller: host id and command id are required")
+	}
+	body, err := json.Marshal(res)
+	if err != nil {
+		return fmt.Errorf("controller: encode command result: %w", err)
+	}
+	return c.doJSON(ctx, http.MethodPost, "/v1/hosts/"+url.PathEscape(id)+"/commands/"+url.PathEscape(cid)+"/result", true, body, nil)
+}
+
+// CloudPause calls GET /v1/cloud/pause with either bearer token.
+func (c *Client) CloudPause(ctx context.Context) (CloudPause, error) {
+	var out CloudPause
+	if err := c.doJSON(ctx, http.MethodGet, "/v1/cloud/pause", true, nil, &out); err != nil {
+		return CloudPause{}, err
+	}
+	return out, nil
+}
+
+// SetCloudPause calls PUT /v1/cloud/pause with the host bearer token and
+// returns the pause as the controller now holds it.
+func (c *Client) SetCloudPause(ctx context.Context, paused bool, by string) (CloudPause, error) {
+	body, err := json.Marshal(CloudPause{Paused: paused, By: by})
+	if err != nil {
+		return CloudPause{}, fmt.Errorf("controller: encode cloud pause: %w", err)
+	}
+	var out CloudPause
+	if err := c.doJSON(ctx, http.MethodPut, "/v1/cloud/pause", true, body, &out); err != nil {
+		return CloudPause{}, err
+	}
+	return out, nil
+}
+
 func (c *Client) doJSON(ctx context.Context, method, path string, auth bool, reqBody []byte, dst any) error {
 	base := strings.TrimRight(strings.TrimSpace(c.URL), "/")
 	if base == "" {
@@ -97,7 +145,12 @@ func (c *Client) doJSON(ctx context.Context, method, path string, auth bool, req
 	if httpClient == nil {
 		httpClient = defaultHTTPClient
 	}
-	resp, err := httpClient.Do(req)
+	// Never follow a redirect: Go keeps Authorization on a same-host redirect even from https to
+	// http, which would send the token in cleartext. A 3xx comes back as an error below, as the
+	// cloud runner's client does (cmd/box/cloudhost.go).
+	noRedirect := *httpClient
+	noRedirect.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	resp, err := noRedirect.Do(req)
 	if err != nil {
 		return fmt.Errorf("controller: %s %s: %w", method, path, err)
 	}
@@ -113,7 +166,12 @@ func (c *Client) doJSON(ctx context.Context, method, path string, auth bool, req
 		if json.Unmarshal(respBytes, &er) == nil && (er.Error != "" || er.Message != "") {
 			return &APIError{Status: resp.StatusCode, Code: er.Error, Message: er.Message}
 		}
-		return &APIError{Status: resp.StatusCode, Message: strings.TrimSpace(string(respBytes))}
+		// A body that isn't the error envelope (a proxy's HTML page) is cut, since boxd logs it.
+		msg := strings.TrimSpace(string(respBytes))
+		if len(msg) > maxErrorMessage {
+			msg = msg[:maxErrorMessage] + "…"
+		}
+		return &APIError{Status: resp.StatusCode, Message: msg}
 	}
 
 	if dst != nil {
@@ -125,3 +183,6 @@ func (c *Client) doJSON(ctx context.Context, method, path string, auth bool, req
 }
 
 var defaultHTTPClient = &http.Client{Timeout: DefaultTimeout}
+
+// maxErrorMessage bounds a non-envelope error body kept in APIError.Message.
+const maxErrorMessage = 512
