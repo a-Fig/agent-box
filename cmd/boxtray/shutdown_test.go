@@ -22,18 +22,34 @@ type shutdownHarness struct {
 	ins     []mode.Instance
 	ops     []mode.Operation
 	distros []string
-	err     error  // what every Incus read returns
+	err     error // what every Incus read returns
+	reads   int   // Incus reads
+	onRead  func(context.Context)
 	onList  func() // runs on each distro listing, the last check
 	stops   int
 	now     time.Time
 }
 
-func (h *shutdownHarness) ProjectConfig(_ context.Context, k string) (string, error) {
-	return h.project[k], h.err
+// read is one Incus read. Like wsl.exe, it fails once its context has ended.
+func (h *shutdownHarness) read(ctx context.Context) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	h.reads++
+	if h.onRead != nil {
+		h.onRead(ctx)
+	}
+	return errors.Join(h.err, ctx.Err())
 }
-func (h *shutdownHarness) ListAll(context.Context) ([]mode.Instance, error) { return h.ins, h.err }
-func (h *shutdownHarness) OpenOperations(context.Context) ([]mode.Operation, error) {
-	return h.ops, h.err
+
+func (h *shutdownHarness) ProjectConfig(ctx context.Context, k string) (string, error) {
+	return h.project[k], h.read(ctx)
+}
+func (h *shutdownHarness) ListAll(ctx context.Context) ([]mode.Instance, error) {
+	return h.ins, h.read(ctx)
+}
+func (h *shutdownHarness) OpenOperations(ctx context.Context) ([]mode.Operation, error) {
+	return h.ops, h.read(ctx)
 }
 
 func newShutdownHarness(t *testing.T) *shutdownHarness {
@@ -178,9 +194,119 @@ func TestShutdownLeavesARunningReleaseAlone(t *testing.T) {
 	if !h.m.BeginRelease(context.Background()) {
 		t.Fatal("BeginRelease")
 	}
-	if h.tick(time.Minute) || h.stops != 0 || !h.m.Releasing() {
-		t.Fatal("the shutdown ran into a Release memory")
+	reads := h.reads
+	if h.tick(time.Minute) || h.stops != 0 || !h.m.Releasing() || h.reads != reads {
+		t.Fatalf("the shutdown ran into a Release memory, with %d reads", h.reads-reads)
 	}
+	// The minute starts again after it.
+	h.m.EndRelease()
+	if h.tick(time.Minute) || h.tick(59*time.Second) || !h.tick(time.Second) {
+		t.Fatal("the minute didn't start again after the release")
+	}
+}
+
+// A Release memory that begins during a tick's checks cancels the read in
+// flight and waits for it, and no other read starts the distro again.
+func TestReleaseCutsTheShutdownsChecksShort(t *testing.T) {
+	h := newShutdownHarness(t)
+	entered := make(chan struct{})
+	ended := false
+	h.onRead = func(ctx context.Context) {
+		close(entered) // a second read would panic
+		<-ctx.Done()
+		ended = true
+	}
+	ticked := make(chan bool, 1)
+	go func() { ticked <- h.tick(0) }()
+	<-entered
+	if !h.m.BeginRelease(context.Background()) {
+		t.Fatal("BeginRelease")
+	}
+	if !ended {
+		t.Fatal("BeginRelease returned while a read ran")
+	}
+	if <-ticked || h.reads != 1 || !h.w.since.IsZero() {
+		t.Fatalf("%d reads, since %s", h.reads, h.w.since)
+	}
+}
+
+// The same for the heartbeat, after a tick that came back not Down (#376).
+func TestReleaseCutsTheHeartbeatShort(t *testing.T) {
+	s := &fakeSensors{up: true}
+	m := mode.New(&noIncus{}, mode.MyPC)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	entered := make(chan struct{}, 1)
+	ended := false
+	beats := 0
+	wake := make(chan struct{})
+	results := make(chan mode.Status, 8)
+	go run(ctx, loopCfg{
+		Manager: func() *mode.Manager { return m },
+		Beat: func(ctx context.Context, _ time.Time) {
+			beats++
+			entered <- struct{}{}
+			<-ctx.Done()
+			ended = true
+		},
+	}, s, time.Hour, wake, func(st mode.Status) { results <- st })
+	<-entered
+	if !m.BeginRelease(context.Background()) {
+		t.Fatal("BeginRelease")
+	}
+	if !ended {
+		t.Fatal("BeginRelease returned while a heartbeat ran")
+	}
+	<-results
+	wake <- struct{}{} // a tick during the release
+	<-results
+	if beats != 1 {
+		t.Fatalf("%d heartbeats, want none during the release", beats-1)
+	}
+}
+
+// A request a little older than the seed wins, and still wins after a
+// restart: the seed must not look newer in host.json.
+func TestARequestAdoptedOverASeedSurvivesARestart(t *testing.T) {
+	inc := &keyIncus{keys: map[string]string{}}
+	host := &hostFile{path: filepath.Join(t.TempDir(), "host.json")}
+	start := func() *mode.Manager {
+		m := mode.New(inc, mode.Shared) // boxtray.json's pick
+		if hs := host.load(); hs.Mode != "" {
+			m.SetSaved(hs.Mode, hs.At)
+		}
+		m.Handshake, m.SeedChosen = true, true
+		m.Persist = func(c mode.Mode, at time.Time) {
+			if err := host.save(c, at); err != nil {
+				t.Error(err)
+			}
+		}
+		return m
+	}
+	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+	inc.keys[mode.ProjectModeRequestKey] = `{"mode":"mypc","at":"` + now.Add(-time.Minute).Format(time.RFC3339) + `","by":"phone"}`
+	for i := range 2 {
+		if st := start().Tick(context.Background(), now.Add(time.Duration(i)*time.Minute)); st.Chosen != mode.MyPC {
+			t.Fatalf("start %d: %+v", i+1, st)
+		}
+		if hs := host.load(); hs.Mode != mode.MyPC {
+			t.Fatalf("start %d: host.json has %+v", i+1, hs)
+		}
+	}
+}
+
+// keyIncus keeps the project keys written to it.
+type keyIncus struct {
+	noIncus
+	keys map[string]string
+}
+
+func (k *keyIncus) ProjectConfig(_ context.Context, key string) (string, error) {
+	return k.keys[key], nil
+}
+func (k *keyIncus) SetProjectConfig(_ context.Context, key, v string) error {
+	k.keys[key] = v
+	return nil
 }
 
 // With the shutdown on, a distro that is down in My PC stays down, whatever

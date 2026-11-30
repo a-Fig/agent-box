@@ -89,7 +89,9 @@ func run(ctx context.Context, cfg loopCfg, s Sensors, interval time.Duration, wa
 			now := time.Now()
 			st = m.Tick(ctx, now)
 			if cfg.Beat != nil && !st.Down {
-				cfg.Beat(ctx, now)
+				// Guarded: a tick cut short by Release memory can come back
+				// not Down, and the heartbeat would start the distro (#376).
+				m.Guard(ctx, func(ctx context.Context) error { cfg.Beat(ctx, now); return nil })
 			}
 		} else if cfg.KeepOff != nil && cfg.KeepOff(m) {
 			st = mode.Status{Chosen: m.Chosen(), Down: true, Off: true}
@@ -100,7 +102,7 @@ func run(ctx context.Context, cfg loopCfg, s Sensors, interval time.Duration, wa
 				// Under the manager's guard, so the start and this
 				// enforcer's release never overlap. Idle is asked again
 				// there: a tray that has just started owns the release.
-				tried, err := m.StartHost(ctx, func(ctx context.Context) error {
+				tried, err := m.Guard(ctx, func(ctx context.Context) error {
 					if cfg.Idle != nil && cfg.Idle() {
 						return errStandAside
 					}

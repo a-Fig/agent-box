@@ -476,7 +476,7 @@ func TestReclaimWaitsForSwapAndStoppedBoxesSkipTheBatch(t *testing.T) {
 	equal(t, r.take(), []string{"a/1000"})
 }
 
-func TestStartHostAndReleaseNeverOverlap(t *testing.T) {
+func TestGuardAndReleaseNeverOverlap(t *testing.T) {
 	m := New(newFake(), MyPC)
 	entered, ended := make(chan struct{}), make(chan struct{})
 	type result struct {
@@ -485,7 +485,7 @@ func TestStartHostAndReleaseNeverOverlap(t *testing.T) {
 	}
 	got := make(chan result, 1)
 	go func() {
-		tried, err := m.StartHost(context.Background(), func(ctx context.Context) error {
+		tried, err := m.Guard(context.Background(), func(ctx context.Context) error {
 			close(entered)
 			<-ctx.Done() // a schtasks call the release cuts short
 			close(ended)
@@ -504,11 +504,11 @@ func TestStartHostAndReleaseNeverOverlap(t *testing.T) {
 		t.Fatalf("cut-short start: tried %v, err %v", r.tried, r.err)
 	}
 	called := false
-	if tried, _ := m.StartHost(context.Background(), func(context.Context) error { called = true; return nil }); tried || called {
+	if tried, _ := m.Guard(context.Background(), func(context.Context) error { called = true; return nil }); tried || called {
 		t.Fatal("a start ran during the release")
 	}
 	m.EndRelease()
-	if tried, err := m.StartHost(context.Background(), func(context.Context) error { called = true; return nil }); !tried || err != nil || !called {
+	if tried, err := m.Guard(context.Background(), func(context.Context) error { called = true; return nil }); !tried || err != nil || !called {
 		t.Fatalf("after the release: tried %v, err %v, called %v", tried, err, called)
 	}
 }

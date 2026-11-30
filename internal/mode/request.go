@@ -106,7 +106,9 @@ func (m *Manager) handshake(ctx context.Context, now time.Time) (errs []error) {
 		}
 		m.mu.Unlock()
 		if seeded && m.Persist != nil {
-			m.Persist(c, now)
+			// Without a time, so an older request adopted below replaces it
+			// there too.
+			m.Persist(c, time.Time{})
 		}
 		m.chosenSynced = true
 	}

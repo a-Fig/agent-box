@@ -102,8 +102,8 @@ type Manager struct {
 	// headless enforcer leaves it off: its Full is a default, not a choice.
 	SeedChosen bool
 	// Persist, if set, is called with a mode adopted from the project or a
-	// request, or seeded, and its time, so the enforcer can save it on Windows
-	// like a menu click.
+	// request and its time, or a seeded one and no time, so the enforcer can
+	// save it on Windows like a menu click.
 	Persist func(Mode, time.Time)
 	// HostOff, if set, says the host is down and meant to stay down, with the
 	// pick saved on Windows. Storing a pick in Incus would start it, so
@@ -131,8 +131,8 @@ type Manager struct {
 	last        Status
 
 	// Release memory (BeginRelease) holds this while `wsl --terminate`
-	// runs; no tick, reclaim, swap call or StartHost starts then. cancelMu
-	// guards tickCancel, which cancels the tick or StartHost in progress.
+	// runs; no tick, reclaim, swap call or Guard call starts then. cancelMu
+	// guards tickCancel, which cancels the tick or Guard call in progress.
 	releasing  atomic.Bool
 	cancelMu   sync.Mutex
 	tickCancel context.CancelFunc
@@ -455,11 +455,11 @@ func (m *Manager) thaw(ctx context.Context, eff Mode, in Instance, state string)
 }
 
 // BeginRelease is called before the tray's "Release memory" stops the distro,
-// and before either enforcer shuts WSL down (#367). It returns false, doing nothing, if a release is already
-// running: one termination at a time. Otherwise it cancels the tick or
-// StartHost in progress and waits for it, drops queued and running reclaims
-// and waits for their wsl.exe calls to end, and keeps any new tick or start
-// from calling out until EndRelease.
+// and before either enforcer shuts WSL down (#367). It returns false, doing
+// nothing, if a release is already running: one termination at a time.
+// Otherwise it cancels the tick or Guard call in progress and waits for it,
+// drops queued and running reclaims and waits for their wsl.exe calls to end,
+// and keeps any new tick or Guard call from calling out until EndRelease.
 //
 // With Handshake set it then stores the latest pick that no tick has stored
 // yet (a click the cancelled tick never wrote, or one made during that
@@ -494,12 +494,13 @@ func (m *Manager) EndRelease() { m.releasing.Store(false) }
 // wsl.exe during Release memory.
 func (m *Manager) Releasing() bool { return m.releasing.Load() }
 
-// StartHost calls start, which brings the Incus host up, unless a release is
-// running. It holds the tick lock, so a release that begins meanwhile cancels
-// start's context and waits for it to return before it terminates anything.
-// It reports whether start ran to the end with no release in the way; one
-// that didn't hasn't tried, so the caller can try again soon.
-func (m *Manager) StartHost(ctx context.Context, start func(context.Context) error) (bool, error) {
+// Guard runs call, the mode loop's own calls to the host outside a tick (a
+// start, a heartbeat, the shutdown's checks), unless a release is running. It
+// holds the tick lock, so a release that begins meanwhile cancels call's
+// context and waits for it to return before it terminates anything. It
+// reports whether call ran to the end with no release in the way; one that
+// didn't doesn't count, so the caller can try again soon.
+func (m *Manager) Guard(ctx context.Context, call func(context.Context) error) (bool, error) {
 	m.tickMu.Lock()
 	defer m.tickMu.Unlock()
 	ctx, cancel := context.WithCancel(ctx)
@@ -511,7 +512,7 @@ func (m *Manager) StartHost(ctx context.Context, start func(context.Context) err
 	if m.releasing.Load() {
 		return false, nil
 	}
-	err := start(ctx)
+	err := call(ctx)
 	if m.releasing.Load() {
 		return false, err
 	}

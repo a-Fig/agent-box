@@ -34,7 +34,8 @@ type shutdownIncus interface {
 
 // wslShutdown shuts the WSL VM down in My PC once nothing has needed it for
 // shutdownAfter (#367). The mode loop calls observe after each tick, so an
-// attempt never overlaps a tick, a start or a self-update of this process.
+// attempt never overlaps a tick, a start, a heartbeat or a self-update of
+// this process.
 type wslShutdown struct {
 	inc     shutdownIncus
 	host    func() hostState
@@ -56,7 +57,14 @@ func (w *wslShutdown) observe(ctx context.Context, m *mode.Manager, st mode.Stat
 	}
 	why := "the last tick had an error"
 	if st.Err == nil {
-		why = w.needed(ctx, now)
+		// Guarded, because any of these calls would start the distro that a
+		// Release memory is stopping. attempt takes the same lock, so it
+		// comes after.
+		ran, _ := m.Guard(ctx, func(ctx context.Context) error { why = w.needed(ctx, now); return nil })
+		if !ran {
+			w.since = time.Time{}
+			return false
+		}
 	}
 	if why != "" {
 		w.hold(why)

@@ -245,20 +245,20 @@ func TestSavedPickAndTheProjectsTheNewerWins(t *testing.T) {
 	}
 }
 
-func TestSeededPickIsPersistedWithItsTime(t *testing.T) {
+func TestSeededPickIsPersistedWithoutATime(t *testing.T) {
 	f := newFake()
 	m := New(f, MyPC)
 	m.Handshake, m.SeedChosen = true, true
-	var at time.Time
-	m.Persist = func(c Mode, a time.Time) {
-		if c != MyPC {
-			t.Errorf("persisted %s", c)
+	var saved Mode
+	m.Persist = func(c Mode, at time.Time) {
+		if !at.IsZero() {
+			t.Errorf("persisted %s at %s", c, at)
 		}
-		at = a
+		saved = c
 	}
 	tick(m, 0)
-	if v := storedChoice(t, f); at.IsZero() || !v.At.Equal(at) {
-		t.Fatalf("stored %+v, persisted at %s", v, at)
+	if v := storedChoice(t, f); saved != MyPC || v.Mode != MyPC || v.At.IsZero() {
+		t.Fatalf("stored %+v, persisted %q", v, saved)
 	}
 }
 

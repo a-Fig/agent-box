@@ -12,8 +12,9 @@ import (
 
 // hostState is host.json: the chosen mode where both enforcers can read it
 // while WSL is off, and the owner's shutdown setting. Mode and At are the
-// same pair as mode.ProjectChosenKey, and the newer At wins. Only the active
-// enforcer writes them; only a person writes WSLShutdown.
+// same pair as mode.ProjectChosenKey, and the newer At wins. A seeded pick has
+// no time here, so any timed one replaces it. Only the active enforcer writes
+// them; only a person writes WSLShutdown.
 type hostState struct {
 	Mode        mode.Mode `json:"mode"` // "" when no pick is saved
 	At          time.Time `json:"at"`
