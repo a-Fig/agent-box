@@ -223,10 +223,12 @@ func TestCacheDropRunsOnceAfterASwitchToMyPC(t *testing.T) {
 func TestCacheDropNeedsASwitchToMyPC(t *testing.T) {
 	h := newDropHarness(nil)
 	h.d.observe(mode.Status{Chosen: mode.MyPC}) // started in My PC
+	h.wantNoRun(t)
 	h.d.observe(mode.Status{Chosen: mode.Full})
 	// Switched back before the boxes were paused: the drop is no longer owed.
 	h.d.observe(mode.Status{Chosen: mode.MyPC, Running: 1})
 	h.d.observe(mode.Status{Chosen: mode.Full})
+	h.wantNoRun(t) // before reset, which would clear it too
 	// The headless enforcer stood aside: the tray made the switch, and its drop.
 	h.d.reset()
 	h.d.observe(mode.Status{Chosen: mode.MyPC})

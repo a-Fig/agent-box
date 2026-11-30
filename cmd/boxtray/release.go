@@ -28,7 +28,7 @@ const (
 // cacheDrop drops the cache once after a Release memory, when a tick sees
 // the distro running again, and once after a switch to My PC (#366), when a
 // tick without errors finds no box running and no reclaim in flight. One
-// drop covers both.
+// drop covers both, when Release memory's is due: it doesn't wait for that.
 // It runs in the background so a slow `sync` cannot hold up the mode loop.
 // A failed drop is logged once and left to WSL reclaim.
 //
