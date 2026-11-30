@@ -628,7 +628,7 @@ function boxRow(b, full) {
             return control(boxKeyOf("ext", b) + "-" + hours, hint(tip, { host: b.machine, class: "btn btn-xs btn-outline", disabled: busy.has(boxKeyOf("ext", b)), onclick: () => extendBox(b, hours) }), "+" + hours + "h");
           }),
         ),
-        control(boxKeyOf("del", b), hint("Deletes the box now, after you confirm. A job running on it is lost (it stays listed in Jobs), and anything on the box that wasn't pushed is gone.", { host: b.machine, class: "btn btn-xs btn-danger-ghost", onclick: () => deleteBox(b) }), "Delete"),
+        control(boxKeyOf("del", b), hint("Deletes the box now. It asks first if a job is running or ran recently: that job is lost (it stays listed in Jobs), and anything on the box that wasn't pushed is gone.", { host: b.machine, class: "btn btn-xs btn-danger-ghost", onclick: () => deleteBox(b) }), "Delete"),
       )
     : h("div", { class: "row-control" }, boxBadge(b));
   const row = h(
