@@ -1390,7 +1390,7 @@ func (a *App) runOnHost(ctx context.Context, o RunOpts, sz mode.Size, targetHost
 	}
 	r.State, r.Code, r.Digest, r.Source = attached.State, attached.Code, attached.Digest, attached.Source
 	recoveredEnd := false
-	if err != nil && ctx.Err() == nil && o.New && !sz.GPU && a.Project == mode.Project {
+	if err != nil && ctx.Err() == nil && !sz.GPU && a.Project == mode.Project {
 		look, cancel := context.WithTimeout(ctx, refusalTimeout)
 		end, ok := a.endedElsewhere(look, pubID)
 		cancel()
@@ -1972,7 +1972,7 @@ func (a *App) attach(ctx context.Context, id jobID, wait time.Duration, source *
 			broke = false
 			break
 		}
-		if broke = a.followBroke(follow, box, res, err); !broke || try == len(reattachWaits) {
+		if broke = a.followBroke(follow, id, res, err, ef.notRunning); !broke || try == len(reattachWaits) {
 			break
 		}
 		fmt.Fprintf(a.Err, "box: lost the connection to job %s; following it again\n", job)
@@ -2081,9 +2081,13 @@ var reattachWaits = []time.Duration{time.Second, 2 * time.Second, 4 * time.Secon
 // followBroke says whether a follow that ended without the job's end lost its
 // connection, so that another follow may still read the end. A job that isn't
 // there (3) or died (4) answered, and a box that is gone, stopped or frozen
-// has its own answer further down in attach.
-func (a *App) followBroke(ctx context.Context, box string, res Result, err error) bool {
-	if a.NoReattach || (err == nil && (res.Code == 3 || res.Code == 4)) {
+// has its own answer further down in attach. So does a box incus still lists
+// as running while it stops: incus said it isn't running, the tray left its
+// stopped mark, or the job's end is already on record (boxd stops a box once
+// it has read the exit, which can cut the follow off before its last line).
+func (a *App) followBroke(ctx context.Context, id jobID, res Result, err error, notRunning bool) bool {
+	box := id.Box
+	if a.NoReattach || notRunning || (err == nil && (res.Code == 3 || res.Code == 4)) {
 		return false
 	}
 	limit := a.PollTimeout
@@ -2097,7 +2101,11 @@ func (a *App) followBroke(ctx context.Context, box string, res Result, err error
 		return true // the PC doesn't answer either: that is the connection
 	}
 	in := find(insts, box)
-	return in != nil && in.Status == "Running"
+	if in == nil || in.Status != "Running" || in.Config[mode.StoppedKey] != "" {
+		return false
+	}
+	_, ended := a.endedElsewhere(look, id)
+	return !ended
 }
 
 // countWriter counts what passed through it: how much of a job's log attach
