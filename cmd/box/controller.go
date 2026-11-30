@@ -137,8 +137,10 @@ func (a *App) enrichControllerStatus(ctx context.Context, hosts []fleetHost, row
 	}
 
 	anyUnreachable := !listOnly && current != nil && !current.Reachable
+	// The controller caches Incus hosts' states only, so a cloud host that doesn't answer is no
+	// reason to ask it.
 	for _, row := range rows {
-		if !row.Reachable {
+		if !row.Reachable && row.Kind == "" {
 			anyUnreachable = true
 			break
 		}
@@ -183,7 +185,7 @@ func (a *App) enrichControllerStatus(ctx context.Context, hosts []fleetHost, row
 		now = hostsResp.Now.UTC()
 	}
 	for i := range rows {
-		if rows[i].Reachable || i >= len(hosts) {
+		if rows[i].Reachable || rows[i].Kind != "" || i >= len(hosts) {
 			continue
 		}
 		if rec, ok := matchControllerHost(hostsResp.Hosts, hosts[i].Name, hosts[i].ControllerID); ok {
