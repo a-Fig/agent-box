@@ -266,7 +266,9 @@ def _execute_in_workspace(job_id: str, rec: dict[str, Any]) -> int:
             assert proc.stdout is not None
             with log_file.open("ab") as fh:
                 while True:
-                    chunk = proc.stdout.read(4096)
+                    # read1, not read: read(4096) waits for 4096 bytes or EOF, so a job printing
+                    # less than that showed no log until it ended (seen live, 2026-11-29).
+                    chunk = proc.stdout.read1(4096)
                     if not chunk:
                         break
                     fh.write(chunk)
@@ -998,7 +1000,10 @@ def app_factory(backend: Any = None, admission_lock: asyncio.Lock | None = None)
     return api
 
 
-# Single-container web endpoint serializes admission checks alongside _ADMISSION_LOCK.
+# One web container, so _ADMISSION_LOCK (an asyncio.Lock) serializes every admission check. It
+# must take requests concurrently: Modal gives a container one input at a time unless it is
+# @modal.concurrent, and then a client's 25 s long-poll (GET /v1/jobs/{id}?wait=25) held up every
+# other request, cancel, pause and stop included, for up to 25 s (seen live, 2026-11-29).
 @app.function(
     image=base_image,
     cpu=0.5,
@@ -1007,6 +1012,7 @@ def app_factory(backend: Any = None, admission_lock: asyncio.Lock | None = None)
     max_containers=1,
     volumes={JOBS_MOUNT: jobs_volume},
 )
+@modal.concurrent(max_inputs=32)
 @modal.asgi_app(requires_proxy_auth=True)
 def web_app():
     return app_factory()
