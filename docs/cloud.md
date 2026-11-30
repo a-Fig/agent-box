@@ -50,8 +50,8 @@ Several limits stack, so one mistake doesn't become a bill:
 - **Modal's workspace spend limit**, in Modal's dashboard under Settings. This is the backstop
   box can't bypass: set it whenever a card is on file.
 
-`box setup modal` sets `capUSD`, `maxConcurrent`, `maxTimeoutSec` and `mode` through the
-runner's `PUT /v1/config`; running it again with new flags changes them.
+`box setup modal` sets `capUSD`, `maxConcurrent`, `maxTimeoutSec`, `keepSec` and `mode` through
+the runner's `PUT /v1/config`; running it again with new flags changes them.
 
 ## `box setup modal`
 

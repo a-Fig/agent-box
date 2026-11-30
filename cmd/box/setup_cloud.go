@@ -137,8 +137,16 @@ func (a *App) setupModal(ctx context.Context, o modalSetup) error {
 	if o.MaxTimeout < time.Second || o.MaxTimeout%time.Second != 0 {
 		return errors.New("--max-timeout must be a whole number of seconds, at least 1s")
 	}
-	if o.Keep < 0 || o.Keep%time.Second != 0 || o.MaxTimeout+o.Keep > 24*time.Hour {
-		return errors.New("--keep must be a whole number of seconds, and --max-timeout plus --keep at most 24h (Modal's sandbox limit)")
+	// The runner's limits (provision/modal/core.py, validate_config_update), checked before the
+	// deploy rather than at the PUT after it.
+	if o.MaxTimeout > 24*time.Hour {
+		return errors.New("--max-timeout must be at most 24h")
+	}
+	if o.Keep < 0 || o.Keep%time.Second != 0 {
+		return errors.New("--keep must be a whole number of seconds")
+	}
+	if o.Mode == cloudModeSandbox && o.MaxTimeout+o.Keep > 24*time.Hour {
+		return errors.New("--max-timeout plus --keep must be at most 24h in sandbox mode (Modal's sandbox limit)")
 	}
 	if o.Endpoint != "" && !validCloudEndpoint(o.Endpoint) {
 		return errors.New("--endpoint must be an absolute https:// URL without credentials, query, or fragment")

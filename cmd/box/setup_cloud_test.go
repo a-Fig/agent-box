@@ -219,6 +219,29 @@ func TestSetupModalUpdatesExistingEntry(t *testing.T) {
 	}
 }
 
+// --max-timeout and --keep follow the runner's limits: the 24h sum is a sandbox limit only.
+func TestSetupModalTimeoutLimits(t *testing.T) {
+	for _, tc := range []struct {
+		args []string
+		ok   bool
+	}{
+		{[]string{"--max-timeout", "24h"}, true},
+		{[]string{"--max-timeout", "24h", "--mode", "sandbox"}, false},
+		{[]string{"--max-timeout", "23h55m", "--mode", "sandbox"}, true},
+		{[]string{"--max-timeout", "25h"}, false},
+		{[]string{"--keep", "-1s"}, false},
+		{[]string{"--keep", "1500ms"}, false},
+	} {
+		setupConfigDir(t)
+		var out, errb bytes.Buffer
+		a := &App{R: &setupRunner{}, Remote: "pc", Project: "agents", Out: &out, Err: &errb}
+		args := append([]string{"setup", "modal", "--dry-run", "--token-in", "-"}, tc.args...)
+		if code := run(context.Background(), a, args, strings.NewReader("")); (code == 0) != tc.ok {
+			t.Errorf("%v: exit %d: %s", tc.args, code, errb.String())
+		}
+	}
+}
+
 func TestSetupModalDryRun(t *testing.T) {
 	dir := setupConfigDir(t)
 	r := &setupRunner{}
