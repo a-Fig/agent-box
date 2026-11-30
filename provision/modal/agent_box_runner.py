@@ -277,37 +277,53 @@ def _execute_in_workspace(job_id: str, rec: dict[str, Any]) -> int:
         reader = threading.Thread(target=_drain, daemon=True)
         reader.start()
 
+        def _stop_job() -> None:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            try:
+                proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                pass
+
         start_mono = time.monotonic()
         last_commit = start_mono
         timeout_sec = int(rec.get("timeoutSec", 3600))
         timed_out = False
         cancelled = False
 
-        while proc.poll() is None:
-            now_mono = time.monotonic()
-            if now_mono - start_mono >= timeout_sec:
-                timed_out = True
-                break
-            if _is_cancelled(job_id):
-                cancelled = True
-                break
-            if now_mono - last_commit >= COMMIT_INTERVAL_SEC:
-                jobs_volume.commit()
-                log_bytes, tail = _read_tail_and_size(log_file)
-                cur = state_dict.get(core.job_entry_key(job_id))
-                if isinstance(cur, dict) and cur.get("state") == "running":
-                    cur["logBytes"] = log_bytes
-                    cur["tail"] = tail
-                    _save_job_if_not_cancelled(job_id, cur)
-                last_commit = now_mono
-            time.sleep(0.5)
+        try:
+            while proc.poll() is None:
+                now_mono = time.monotonic()
+                if now_mono - start_mono >= timeout_sec:
+                    timed_out = True
+                    break
+                if _is_cancelled(job_id):
+                    cancelled = True
+                    break
+                if now_mono - last_commit >= COMMIT_INTERVAL_SEC:
+                    jobs_volume.commit()
+                    log_bytes, tail = _read_tail_and_size(log_file)
+                    cur = state_dict.get(core.job_entry_key(job_id))
+                    if isinstance(cur, dict) and cur.get("state") == "running":
+                        cur["logBytes"] = log_bytes
+                        cur["tail"] = tail
+                        _save_job_if_not_cancelled(job_id, cur)
+                    last_commit = now_mono
+                time.sleep(0.5)
+        except BaseException:
+            # Cancelling the FunctionCall raises modal.exception.InputCancellation (a
+            # BaseException) here, and Modal keeps the container for the next job. Left running,
+            # the job's processes kept job.log open through the drain thread, so the next job's
+            # jobs_volume.reload() failed ("there are open files preventing the operation") and
+            # that job was lost (seen live, 2026-11-29).
+            _stop_job()
+            reader.join(timeout=5)
+            raise
 
         if timed_out or cancelled:
-            try:
-                os.killpg(proc.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-            proc.wait(timeout=10)
+            _stop_job()
             if timed_out:
                 with log_file.open("ab") as fh:
                     fh.write(f"\n[box] timed out after {timeout_sec}s\n".encode("utf-8"))
