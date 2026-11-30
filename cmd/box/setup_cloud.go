@@ -32,7 +32,7 @@ const wranglerPin = "wrangler@4.135.0"
 
 const setupUsage = `usage:
   box setup modal --token-in <file|-> [--name modal] [--cap 25] [--max-concurrent 4]
-          [--max-timeout 1h] [--mode function|sandbox] [--endpoint URL] [--dry-run]
+          [--max-timeout 1h] [--mode function|sandbox] [--keep 5m] [--endpoint URL] [--dry-run]
                                             deploy the Modal cloud runner, set its budget, add it to hosts.json
   box setup cloudflare [--dry-run]          deploy the free fleet controller, write controller.json
 --dry-run prints every step and the config changes without running modal or
@@ -61,6 +61,7 @@ func runSetup(ctx context.Context, a *App, args []string, stdin io.Reader) int {
 		fs.IntVar(&o.MaxConcurrent, "max-concurrent", 4, "most jobs at once")
 		fs.DurationVar(&o.MaxTimeout, "max-timeout", time.Hour, "longest allowed run")
 		fs.StringVar(&o.Mode, "mode", cloudModeFunction, "function (1x rates) or sandbox (3x, box pull works)")
+		fs.DurationVar(&o.Keep, "keep", 5*time.Minute, "how long a sandbox stays after its job, for box pull (billed)")
 		fs.StringVar(&o.Endpoint, "endpoint", "", "runner URL, when modal deploy's output doesn't show it")
 		fs.StringVar(&o.TokenIn, "token-in", "", "file holding the Modal proxy-auth token, or - for stdin")
 		fs.BoolVar(&o.DryRun, "dry-run", false, "print the plan only")
@@ -98,6 +99,7 @@ type modalSetup struct {
 	MaxConcurrent int
 	MaxTimeout    time.Duration
 	Mode          string
+	Keep          time.Duration
 	Endpoint      string
 	TokenIn       string
 	DryRun        bool
@@ -111,6 +113,8 @@ const modalCostText = `box setup modal: what this costs
   - The runner keeps no warm containers (min_containers=0), so idle time is $0.
   - --mode function (the default) bills Modal's 1x Functions rate; --mode
     sandbox bills about 3x for CPU and memory but lets box pull fetch files.
+    A sandbox stays %s after its job (--keep) so box pull can copy from it,
+    and that time is billed too.
   - Spending past the free credit needs a card on file with Modal. With a card,
     also set a workspace spend limit in Modal's dashboard: it holds even if
     box's own cap is ever bypassed.
@@ -133,6 +137,9 @@ func (a *App) setupModal(ctx context.Context, o modalSetup) error {
 	if o.MaxTimeout < time.Second || o.MaxTimeout%time.Second != 0 {
 		return errors.New("--max-timeout must be a whole number of seconds, at least 1s")
 	}
+	if o.Keep < 0 || o.Keep%time.Second != 0 || o.MaxTimeout+o.Keep > 24*time.Hour {
+		return errors.New("--keep must be a whole number of seconds, and --max-timeout plus --keep at most 24h (Modal's sandbox limit)")
+	}
 	if o.Endpoint != "" && !validCloudEndpoint(o.Endpoint) {
 		return errors.New("--endpoint must be an absolute https:// URL without credentials, query, or fragment")
 	}
@@ -149,11 +156,12 @@ func (a *App) setupModal(ctx context.Context, o modalSetup) error {
 		"capUSD":        o.CapUSD,
 		"maxConcurrent": o.MaxConcurrent,
 		"maxTimeoutSec": int(o.MaxTimeout / time.Second),
+		"keepSec":       int(o.Keep / time.Second),
 		"mode":          o.Mode,
 	}
 	configJSON, _ := plainJSON(config, "")
 	out := a.Out
-	fmt.Fprintf(out, modalCostText, o.CapUSD)
+	fmt.Fprintf(out, modalCostText, o.CapUSD, o.Keep)
 	fmt.Fprintln(out)
 
 	if o.DryRun {
@@ -230,6 +238,9 @@ func (a *App) setupModal(ctx context.Context, o modalSetup) error {
 		return fmt.Errorf("set the runner's budget (PUT /v1/config): %w", err)
 	}
 	fmt.Fprintf(out, "budget: $%.2f a month, %d at once, runs up to %s, %s mode\n", o.CapUSD, o.MaxConcurrent, o.MaxTimeout, o.Mode)
+	if o.Mode == cloudModeSandbox {
+		fmt.Fprintf(out, "sandboxes stay %s after each job, for box pull\n", o.Keep)
+	}
 	before, after, err := mergeModalHost(hostsPath, a.Remote, a.Project, o.Name, endpoint, tokenFile, o.Mode)
 	if err != nil {
 		return err

@@ -36,7 +36,7 @@ const usage = `usage:
   box cloud pause|resume|stop [--host name]
                                             pause or resume a cloud runner, or pause and stop all jobs
   box setup modal --token-in <file|-> [--cap 25] [--max-concurrent 4] [--max-timeout 1h]
-          [--mode function|sandbox] [--name modal] [--endpoint URL] [--dry-run]
+          [--mode function|sandbox] [--keep 5m] [--name modal] [--endpoint URL] [--dry-run]
                                             deploy the Modal cloud runner, cap its spend, add it to hosts.json
   box setup cloudflare [--dry-run]          deploy the free fleet controller, write controller.json
   box new [name] [--ttl 2h] [--size S | --gpu] [--reason "why"]

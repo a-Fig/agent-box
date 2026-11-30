@@ -152,7 +152,7 @@ func TestSetupModal(t *testing.T) {
 	if putHeaders.Get("Modal-Key") != key || putHeaders.Get("Modal-Secret") != secret {
 		t.Errorf("PUT headers %v", putHeaders)
 	}
-	if put["capUSD"] != 10.0 || put["maxConcurrent"] != 2.0 || put["maxTimeoutSec"] != 1800.0 || put["mode"] != "function" {
+	if put["capUSD"] != 10.0 || put["maxConcurrent"] != 2.0 || put["maxTimeoutSec"] != 1800.0 || put["keepSec"] != 300.0 || put["mode"] != "function" {
 		t.Errorf("PUT body %v", put)
 	}
 	if strings.Contains(out.String()+errb.String(), secret) || strings.Contains(out.String()+errb.String(), key) {
@@ -244,7 +244,7 @@ func TestSetupModalDryRun(t *testing.T) {
 		"1. run: modal --version", "2. read the proxy-auth token from stdin",
 		"agent_box_runner.py, core.py, rates.py", "4. run: modal deploy <tmp>/agent_box_runner.py",
 		filepath.Join(dir, "modal-token.json") + " (mode 0600)",
-		`PUT <URL from modal deploy>/v1/config {"capUSD":25,"maxConcurrent":4,"maxTimeoutSec":3600,"mode":"sandbox"}`,
+		`PUT <URL from modal deploy>/v1/config {"capUSD":25,"keepSec":300,"maxConcurrent":4,"maxTimeoutSec":3600,"mode":"sandbox"}`,
 		`+       "kind": "modal",`, `+       "priority": -1,`, `+       "mode": "sandbox",`,
 		`+       "remote": "pc"`, `+       "project": "agents",`,
 		"workspace spend limit",

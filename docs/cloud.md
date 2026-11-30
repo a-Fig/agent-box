@@ -70,7 +70,9 @@ box setup modal --token-in modal-token.txt             # or --token-in - to read
 ```
 
 Flags: `--name modal`, `--cap 25`, `--max-concurrent 4`, `--max-timeout 1h`,
-`--mode function|sandbox`, and `--endpoint URL` when `modal deploy` doesn't print the URL.
+`--mode function|sandbox`, `--keep 5m` (how long a sandbox stays after its job so `box pull`
+can copy from it, billed at the sandbox rate; the runner's `keepSec`), and `--endpoint URL` when
+`modal deploy` doesn't print the URL.
 
 What it does:
 
