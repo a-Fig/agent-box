@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -108,6 +109,9 @@ func TestSetupModal(t *testing.T) {
 	r := &setupRunner{reply: func(c Cmd) (Result, error) {
 		if len(c.Args) > 0 && c.Args[0] == "deploy" {
 			deployDir = c.Dir
+			if !slices.Contains(c.Env, "PYTHONUTF8=1") {
+				t.Errorf("modal deploy runs without PYTHONUTF8=1: %v", c.Env)
+			}
 			for _, f := range []string{"agent_box_runner.py", "core.py", "rates.py"} {
 				if _, err := os.Stat(filepath.Join(c.Dir, f)); err != nil {
 					t.Errorf("deploy dir lacks %s", f)

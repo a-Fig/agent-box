@@ -194,13 +194,16 @@ func (a *App) setupModal(ctx context.Context, o modalSetup) error {
 		return err
 	}
 	defer os.RemoveAll(tmp)
-	fmt.Fprintln(out, "deploying the runner: modal deploy agent_box_runner.py")
-	r, err := a.R.Run(ctx, Cmd{Name: "modal", Args: []string{"deploy", filepath.Join(tmp, "agent_box_runner.py")}, Dir: tmp})
+	fmt.Fprintln(out, "deploying the runner: modal deploy agent_box_runner.py (the first deploy builds its image, a few minutes)")
+	// modal is Python, and with its output in a pipe on Windows it writes the image build's log
+	// in the ANSI code page, so the first character outside it ends the deploy ("'charmap'
+	// codec can't encode character", seen 2026-11-29). UTF-8 mode avoids that.
+	r, err := a.R.Run(ctx, Cmd{Name: "modal", Args: []string{"deploy", filepath.Join(tmp, "agent_box_runner.py")}, Dir: tmp, Env: []string{"PYTHONUTF8=1"}})
 	if err != nil {
 		return fmt.Errorf("modal deploy: %w", err)
 	}
 	if r.Code != 0 {
-		return fmt.Errorf("modal deploy exited %d:\n%s", r.Code, strings.TrimSpace(r.Stdout+"\n"+r.Stderr))
+		return fmt.Errorf("modal deploy exited %d; the end of its output:\n%s", r.Code, lastLines(strings.TrimSpace(r.Stdout+"\n"+r.Stderr), 30))
 	}
 	endpoint := o.Endpoint
 	if endpoint == "" {
