@@ -264,7 +264,12 @@ func (f *fakeIncus) Exec(_ context.Context, box, script string, args ...string) 
 		}
 		return nil, nil
 	}
-	if strings.HasPrefix(script, "test -e ") { // startedInBox, and startJob's own check
+	if strings.HasPrefix(script, "test -e ") { // startJob's own check
+		for _, in := range f.ins {
+			if in.Name == box && in.Status != "Running" {
+				return nil, &ExitError{Code: 1, Stderr: "Instance is not running"}
+			}
+		}
 		for _, j := range f.jobs[box] {
 			if strings.Contains(script, "/"+j.name+".log") {
 				return nil, nil
