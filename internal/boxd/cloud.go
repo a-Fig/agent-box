@@ -91,7 +91,12 @@ func SyncCloudPause(ctx context.Context, w *Watcher, c CloudPauser, interval tim
 		if err == nil {
 			// A change found here was pressed elsewhere: on the Cloudflare page, or on another
 			// host's page. This page's own presses reach w at once and leave nothing to change.
-			w.PauseCloud(p.Paused, cloudflareDevice)
+			// The history names who pressed it, as the controller has it.
+			by := p.By
+			if by == "" {
+				by = "controller"
+			}
+			w.PauseCloud(p.Paused, by)
 		}
 		w.pauseMu.Unlock()
 		select {

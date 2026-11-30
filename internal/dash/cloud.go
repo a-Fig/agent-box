@@ -12,9 +12,10 @@ import (
 // runner said to the default host's boxd (POST /api/cloud/usage), as a best effort. boxd keeps the
 // last report of each host in memory and shows it on the host's page, with how long ago it came.
 //
-// The page's pause switch (POST /api/cloud/pause) is boxd's, not the runner's: box reads
-// State.CloudPaused when it probes the fleet and launches nothing on a cloud host while it is set.
-// With a fleet controller, boxd sets the controller's pause and mirrors it (boxd/cloud.go).
+// The page's pause switch (POST /api/cloud/pause) is boxd's, not the runner's: without a fleet
+// controller, box reads State.CloudPaused when it probes the fleet and launches nothing on a cloud
+// host while it is set. With a controller, boxd sets the controller's pause and mirrors it
+// (boxd/cloud.go), and box reads the controller's.
 // Jobs already running go on; `box cloud stop` stops them.
 
 // CloudBudget is a cloud runner's month of spend, in the runner protocol's names

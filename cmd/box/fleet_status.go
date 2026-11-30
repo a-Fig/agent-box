@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/a-Fig/agent-box/internal/dash"
@@ -82,6 +83,7 @@ func (a *App) probeFleetWithMode(ctx context.Context, dir string, hosts []fleetH
 	rows := make([]fleetHostStatus, visible)
 	// The controller's pause on cloud launches covers every cloud host, as when box picks one.
 	var cloudPaused string
+	var boxdPaused atomic.Bool // a boxd's page has cloud launches paused
 	if slices.ContainsFunc(hosts, func(h fleetHost) bool { return h.Kind != "" }) {
 		wg.Go(func() { cloudPaused = a.cloudPauseReason(ctx) })
 	}
@@ -124,7 +126,10 @@ func (a *App) probeFleetWithMode(ctx context.Context, dir string, hosts []fleetH
 				Mode: s.Mode, Room: s.Room, Sizes: s.Sizes, GPU: s.GPU,
 			}
 			if s.Reachable && s.Error == "" {
-				queued, _, hostPrio, _ := app.fleetBoxdState(hostCtx, host.DashboardURL)
+				queued, _, hostPrio, paused := app.fleetBoxdState(hostCtx, host.DashboardURL)
+				if paused {
+					boxdPaused.Store(true)
+				}
 				row.Queued = queued
 				if hostPrio != nil {
 					row.Priority = *hostPrio
@@ -136,6 +141,10 @@ func (a *App) probeFleetWithMode(ctx context.Context, dir string, hosts []fleetH
 	wg.Wait()
 	for _, message := range warnings {
 		a.warn(message)
+	}
+	// Without a controller, a boxd's own pause applies, as when box picks a host.
+	if ctl, err := a.configuredControllerClient(); cloudPaused == "" && ctl == nil && err == nil && boxdPaused.Load() {
+		cloudPaused = cloudPausedWhy
 	}
 	for i := range rows {
 		if cloudPaused != "" && rows[i].Kind != "" && rows[i].Reachable && rows[i].Error == "" {

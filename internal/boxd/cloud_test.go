@@ -185,7 +185,8 @@ func TestCloudPauseThroughController(t *testing.T) {
 		t.Fatal("controller resumed")
 	}
 
-	// A resume pressed on the Cloudflare page reaches boxd through the mirror.
+	// A resume pressed on the Cloudflare page reaches boxd through the mirror, recorded as by
+	// whoever the controller says pressed it.
 	if _, err := host.SetCloudPause(context.Background(), false, "owner@example.com"); err != nil {
 		t.Fatal(err)
 	}
@@ -207,7 +208,7 @@ func TestCloudPauseThroughController(t *testing.T) {
 			got = append(got, rec.Control.Action+" by "+rec.Control.By)
 		}
 	}
-	if len(got) != 2 || got[1] != "cloud resume by cloudflare" {
+	if len(got) != 2 || got[1] != "cloud resume by owner@example.com" {
 		t.Fatalf("controls recorded: %v", got)
 	}
 }

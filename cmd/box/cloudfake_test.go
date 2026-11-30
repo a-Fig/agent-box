@@ -1843,6 +1843,10 @@ func TestCloudPausedFromDashboardSkipsCloud(t *testing.T) {
 	if !strings.Contains(errOut.String(), cloudPausedWhy) {
 		t.Fatalf("stderr %q doesn't say the cloud is paused from the dashboard", errOut.String())
 	}
+	// box status agrees.
+	if rep, err := a.fleetStatus(ctx, "", true); err != nil || len(rep.Hosts) != 2 || rep.Hosts[1].Available || rep.Hosts[1].Unavailable != cloudPausedWhy {
+		t.Fatalf("status while paused from the page: %+v, %v", rep.Hosts, err)
+	}
 
 	// Resumed, the same fleet spills over to the cloud.
 	pc.mu.Lock()
