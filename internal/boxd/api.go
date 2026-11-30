@@ -25,6 +25,8 @@ type Server struct {
 	Updates         *UpdateChecker
 	Page            fs.FS // static.FS, or a folder while working on the page
 	ReuseThrowaways bool
+	// Controller, when boxd has a fleet controller, holds the pause on cloud launches (cloud.go).
+	Controller CloudPauser
 }
 
 // Handler routes the API and serves the page.
@@ -41,6 +43,7 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("POST /api/updates/check", control(http.HandlerFunc(s.checkUpdates)))
 	s.queueRoutes(mux)
 	s.controlRoutes(mux)
+	s.cloudRoutes(mux)
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, dash.CodeNotFound, "no such endpoint")
 	})

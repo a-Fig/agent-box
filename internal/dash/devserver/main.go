@@ -7,6 +7,9 @@
 // and jobs appear, and the tray applies mode requests, so the stream has something to show. Its controls
 // answer as boxd's will, with the same status codes and errors. -unreachable starts it with the
 // API down, for the "PC unreachable" screen; GET /dev/down and /dev/up switch that while it runs.
+// -scenario controller serves the page as the fleet controller does on Cloudflare: only the
+// state, single jobs and the controls it queues for a host (docs/dashboard-cloud.md). The PC
+// answers a control after a second; the stale second host never does, so its controls expire.
 package main
 
 import (
@@ -70,6 +73,8 @@ func (s *server) routes() http.Handler {
 	mux := http.NewServeMux()
 	page := static.Handler(pageFS)
 	mux.Handle("/", page)
+	mux.HandleFunc("GET /dev/down", func(w http.ResponseWriter, r *http.Request) { s.setDown(true); fmt.Fprintln(w, "API down") })
+	mux.HandleFunc("GET /dev/up", func(w http.ResponseWriter, r *http.Request) { s.setDown(false); fmt.Fprintln(w, "API up") })
 	api := func(pattern string, fn http.HandlerFunc) {
 		mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
 			s.mu.Lock()
@@ -91,6 +96,16 @@ func (s *server) routes() http.Handler {
 		})
 	}
 	api("GET /api/state", s.handleState)
+	if s.sc.State.Source == dash.SourceController {
+		// As the fleet controller answers (docs/dashboard-cloud.md): the state, single jobs and the
+		// controls it carries to a host, and nothing else.
+		api("GET /api/jobs/{key}", s.handleJob)
+		s.commandRoutes(api)
+		api("/api/", func(w http.ResponseWriter, r *http.Request) {
+			writeJSON(w, http.StatusNotFound, controllerError{"not_on_controller", "This is on the PC's own dashboard."})
+		})
+		return mux
+	}
 	api("GET /api/events", s.handleEvents)
 	api("GET /api/jobs", s.handleJobs)
 	api("GET /api/jobs/{key}", s.handleJob)
@@ -107,13 +122,13 @@ func (s *server) routes() http.Handler {
 	api("POST /api/refusals", s.control(s.handleRefusal))
 	api("POST /api/jobs/ended", s.control(s.handleJobEnded))
 	api("POST /api/updates/check", s.control(s.handleUpdatesCheck))
+	api("POST /api/cloud/usage", s.control(s.handleCloudUsage))
+	api("POST /api/cloud/pause", s.control(s.handleCloudPause))
 	api("POST /api/queue/{job}/cancel", s.control(s.handleQueueCancel))
 	api("POST /api/queue/{job}/front", s.control(s.handleQueueFront))
 	api("/api/", func(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, dash.CodeNotFound, "no such endpoint")
 	})
-	mux.HandleFunc("GET /dev/down", func(w http.ResponseWriter, r *http.Request) { s.setDown(true); fmt.Fprintln(w, "API down") })
-	mux.HandleFunc("GET /dev/up", func(w http.ResponseWriter, r *http.Request) { s.setDown(false); fmt.Fprintln(w, "API up") })
 	return mux
 }
 
@@ -125,6 +140,12 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 
 func writeErr(w http.ResponseWriter, status int, code, msg string) {
 	writeJSON(w, status, dash.ErrorBody{Error: msg, Code: code})
+}
+
+// controllerError is the fleet controller's error envelope (docs/controller-protocol.md).
+type controllerError struct {
+	Error   string `json:"error"`
+	Message string `json:"message"`
 }
 
 // apiError is a control's failure, as boxd would answer it.

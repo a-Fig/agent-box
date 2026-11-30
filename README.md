@@ -120,6 +120,8 @@ a box.
 | `box jobs`, `box job <id>` | Lists jobs, or follows one again after Ctrl-C. |
 | `box cancel <id>` | Stops a job, or takes it off the queue. |
 | `box pull <id> <path> <dir>` | Copies files out of a job's checkout. |
+| `box cloud pause\|resume\|stop` | Stops new cloud runs, starts them again, or also stops the running ones. |
+| `box setup modal`, `box setup cloudflare` | Deploys the Modal cloud runner, capped at $25 a month, or the free fleet controller, after saying what each costs. `--dry-run` shows the plan. |
 | `box new`, `box ls`, `box rm` | Makes, lists and deletes boxes by hand. |
 | `box ui`, `box app` | Opens the host's dashboard in the browser, or in a window of its own on Windows. |
 | `box join [--leave]` | Sets up the agents on this machine, or undoes it. |
@@ -147,8 +149,10 @@ runs in a WSL2 distro, on top of Windows. This repository is the glue:
 | gpu (the PC's RTX 3070, one at a time) | 4 / 6 | 8GiB | 40GiB |
 
 A repo keeps its box for two hours after its last job, so the next run is warm. A throwaway box is
-kept 30 minutes, for `box_pull`, and the next run on the same repo and size can reuse it. When room
-runs short, idle boxes give way first. Only package caches in `/cache` outlive a box.
+kept 30 minutes, for `box_pull`, and the next run on the same repo and size can reuse it. A box
+that has run no job for 3 minutes is stopped to free the PC, and the next run starts it again
+with its checkout and caches. When room runs short, idle boxes give way first. Only package caches
+in `/cache` outlive a box.
 
 [docs/DESIGN.md](docs/DESIGN.md) is how it works and why, and [docs/VISION.md](docs/VISION.md) is
 where it is going.
@@ -183,6 +187,7 @@ checksum checked; the host's `boxd` and tray follow the channel set on the dashb
 The [documentation map](docs/README.md) finds the right page for the job in front of you:
 
 - [docs/box.md](docs/box.md): every `box` command, flag and setting
+- [docs/cloud.md](docs/cloud.md): Modal and Cloudflare, what they cost and how `box setup` deploys them
 - [docs/agents/join.md](docs/agents/join.md): setup, written for an agent to follow
 - [provision/README.md](provision/README.md): hosts, Linux and Windows
 - [docs/queue.md](docs/queue.md): what happens when a run waits

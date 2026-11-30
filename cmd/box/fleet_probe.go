@@ -1,13 +1,124 @@
 package main
 
 import (
+	"cmp"
 	"context"
+	"slices"
 	"sync"
 	"time"
 
 	"github.com/a-Fig/agent-box/internal/jobrun"
 	"github.com/a-Fig/agent-box/internal/mode"
 )
+
+// probeFleetTiers probes hosts in tiers and stops right after the first tier
+// where pickFleetHost returns pickStart and no unprobed lower tier could
+// outrank or tie-break the selected candidate (nextTierPriority < winner.Priority).
+// Any unprobed lower-priority hosts are returned in rest.
+//
+// All boxd-capable hosts (Project == mode.Project) are always probed together in
+// the initial tier (alongside any non-boxd hosts with Priority >= 0) so a
+// client's hosts.json hint never hides a host-reported boxd priority. Only
+// non-boxd hosts are deferred into lower tiers ordered by Priority descending.
+func (a *App) probeFleetTiers(ctx context.Context, existing []fleetCandidate, targets []fleetHost, req pickRequest, repoOrigin string) (cands []fleetCandidate, rest []fleetHost) {
+	cands = slices.Clone(existing)
+	tiers := fleetPriorityTiers(targets)
+	// With a controller (or a broken controller config, which fails closed),
+	// probeFleetCandidates applies the controller's pause, and boxd's copy of it, which can lag
+	// by a minute, is left to boxd's page.
+	ctl, ctlErr := a.configuredControllerClient()
+	boxdPause := ctl == nil && ctlErr == nil
+	for i, tier := range tiers {
+		cands = append(cands, a.probeFleetCandidates(ctx, tier, req, repoOrigin)...)
+		if boxdPause {
+			applyDashboardCloudPause(cands)
+		}
+		if pick := pickFleetHost(cands, req); pick.Action == pickStart {
+			var remHosts []fleetHost
+			for _, rem := range tiers[i+1:] {
+				remHosts = append(remHosts, rem...)
+			}
+			if !needsLowerTierProbe(pick, cands, remHosts) {
+				return cands, remHosts
+			}
+		}
+	}
+	return cands, nil
+}
+
+// applyDashboardCloudPause marks every cloud candidate unavailable when a probed boxd host reports
+// its page's cloud pause, which it read in the same /api/state as its queue. It applies only
+// without a controller (docs/dashboard-cloud.md, "The cloud-launch pause").
+func applyDashboardCloudPause(cands []fleetCandidate) {
+	if !slices.ContainsFunc(cands, func(c fleetCandidate) bool { return c.CloudPaused }) {
+		return
+	}
+	for i := range cands {
+		if cands[i].Host.Kind != "" && cands[i].Error == "" {
+			cands[i].Unavailable = cloudPausedWhy
+		}
+	}
+}
+
+func needsLowerTierProbe(pick fleetPick, cands []fleetCandidate, rest []fleetHost) bool {
+	if len(rest) == 0 {
+		return false
+	}
+	if pick.Action != pickStart {
+		return true
+	}
+	return rest[0].Priority >= findCandidate(cands, pick.Host).Priority
+}
+
+func isBoxdHost(host fleetHost) bool {
+	return host.Kind == "" && host.Project == mode.Project
+}
+
+func fleetPriorityTiers(targets []fleetHost) [][]fleetHost {
+	if len(targets) == 0 {
+		return nil
+	}
+	hasBoxd := false
+	for _, host := range targets {
+		if isBoxdHost(host) {
+			hasBoxd = true
+			break
+		}
+	}
+
+	var tier0, deferred []fleetHost
+	if hasBoxd {
+		for _, host := range targets {
+			if isBoxdHost(host) || host.Priority >= 0 {
+				tier0 = append(tier0, host)
+			} else {
+				deferred = append(deferred, host)
+			}
+		}
+	} else {
+		deferred = targets
+	}
+
+	var tiers [][]fleetHost
+	if len(tier0) > 0 {
+		tiers = append(tiers, tier0)
+	}
+	if len(deferred) > 0 {
+		ordered := slices.Clone(deferred)
+		slices.SortStableFunc(ordered, func(a, b fleetHost) int {
+			return cmp.Compare(b.Priority, a.Priority)
+		})
+		start := 0
+		for i := 1; i < len(ordered); i++ {
+			if ordered[i].Priority != ordered[start].Priority {
+				tiers = append(tiers, ordered[start:i])
+				start = i
+			}
+		}
+		tiers = append(tiers, ordered[start:])
+	}
+	return tiers
+}
 
 // probeFleetCandidates inspects each resolved target host concurrently within
 // fleetProbeTimeout (5s) and returns typed fleetCandidate facts in targets order.
@@ -38,11 +149,34 @@ func (a *App) probeFleetCandidates(ctx context.Context, targets []fleetHost, req
 			candidates[i] = a.probeFleetCandidate(ctx, host, req, sz, targetBox, repoKey)
 		})
 	}
+	// The controller's pause on cloud launches covers every cloud host.
+	var paused string
+	if slices.ContainsFunc(targets, func(h fleetHost) bool { return h.Kind != "" }) {
+		wg.Go(func() { paused = a.cloudPauseReason(ctx) })
+	}
 	wg.Wait()
+	if paused != "" {
+		for i := range candidates {
+			if candidates[i].Host.Kind != "" && candidates[i].Unavailable == "" {
+				candidates[i].Unavailable = paused
+			}
+		}
+	}
 	return candidates
 }
 
 func (a *App) probeFleetCandidate(ctx context.Context, host fleetHost, req pickRequest, sz mode.Size, targetBox, repoKey string) fleetCandidate {
+	if host.Kind != "" {
+		c, err := a.newCloudHost(host)
+		if err != nil {
+			return fleetCandidate{Host: host, Priority: host.Priority, Error: err.Error()}
+		}
+		cand, p := c.probeStatus(ctx)
+		if cand.Reachable && cand.Error == "" {
+			a.reportCloudUsage(ctx, host, p)
+		}
+		return cand
+	}
 	hostCtx, cancel := context.WithTimeout(ctx, fleetProbeTimeout)
 	defer cancel()
 
@@ -60,6 +194,7 @@ func (a *App) probeFleetCandidate(ctx context.Context, host fleetHost, req pickR
 	if p.report.Reachable && hostCtx.Err() != nil {
 		return fleetCandidate{
 			Host:      host,
+			Priority:  host.Priority,
 			Reachable: true,
 			Error:     hostCtx.Err().Error(),
 			Mode:      p.report.Mode,
@@ -67,6 +202,7 @@ func (a *App) probeFleetCandidate(ctx context.Context, host fleetHost, req pickR
 	}
 	c := fleetCandidate{
 		Host:             host,
+		Priority:         host.Priority,
 		Reachable:        p.report.Reachable,
 		Error:            p.report.Error,
 		Mode:             p.report.Mode,
@@ -82,9 +218,14 @@ func (a *App) probeFleetCandidate(ctx context.Context, host fleetHost, req pickR
 
 	// Optional boxd probes (mode.Project "agents" only). A failure or timeout
 	// here leaves the already-verified Incus start capacity usable.
-	if queued, queueCapable := hostApp.fleetBoxdState(hostCtx, host.DashboardURL); queueCapable {
+	queued, queueCapable, hostPrio, cloudPaused := hostApp.fleetBoxdState(hostCtx, host.DashboardURL)
+	c.CloudPaused = cloudPaused
+	if queueCapable {
 		c.BoxdAvailable = true
 		c.Queued = queued
+	}
+	if hostPrio != nil {
+		c.Priority = *hostPrio
 	}
 	if wantsPooledThrowaway(req, sz, p.report.RepoBox, p.repoBoxThrowaway, targetBox) &&
 		repoKey != "" &&

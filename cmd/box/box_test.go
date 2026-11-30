@@ -482,6 +482,61 @@ func TestSnapshotWithoutCommits(t *testing.T) {
 	}
 }
 
+// The repo's box that boxd stopped for idling is started, its marker cleared,
+// and the job runs there.
+func TestRunStartsACooledRepoBox(t *testing.T) {
+	f := &fakePC{t: t, log: "ok\n", exit: "0\n", insts: []instance{{Name: "my-repo", Status: "Stopped",
+		Config: map[string]string{expiresKey: "2026-11-23T13:00:00Z", jobrun.ThrowawayStopKey: jobrun.ThrowawayStopped}}}}
+	a, out := testApp(f)
+	r, err := a.Run(context.Background(), RunOpts{Dir: newRepo(t), Cmd: []string{"go", "test"}})
+	if err != nil || r.Code != 0 || r.Box != "my-repo" {
+		t.Fatalf("Run = %+v, %v\n%s", r, err, out)
+	}
+	if in := f.inst("my-repo"); in.Status != "Running" || in.Config[jobrun.ThrowawayStopKey] != "" {
+		t.Errorf("box after the run = %+v", in)
+	}
+	if !strings.Contains(out.String(), "box: starting my-repo") {
+		t.Errorf("output = %q", out)
+	}
+}
+
+// A run that finds boxd mid-stop on the repo's box waits for the stop to
+// settle, then starts the box rather than failing its exec.
+func TestRunWaitsOutAnIdleStop(t *testing.T) {
+	f := &fakePC{t: t, log: "ok\n", exit: "0\n", insts: []instance{{Name: "my-repo", Status: "Running",
+		Config: map[string]string{expiresKey: "2026-11-23T13:00:00Z", jobrun.ThrowawayStopKey: "uid 2026-11-23T12:00:00Z nonce"}}}}
+	a, out := testApp(f)
+	a.WatchPoll = time.Millisecond
+	lists := 0
+	go func() {
+		for {
+			time.Sleep(time.Millisecond)
+			f.mu.Lock()
+			for _, c := range f.calls {
+				if c == "list" {
+					lists++
+				}
+			}
+			if lists > 3 { // boxd's stop lands and settles
+				in := f.inst("my-repo")
+				in.Status, in.Config[jobrun.ThrowawayStopKey] = "Stopped", jobrun.ThrowawayStopped
+				f.mu.Unlock()
+				return
+			}
+			lists = 0
+			f.mu.Unlock()
+		}
+	}()
+	r, err := a.Run(context.Background(), RunOpts{Dir: newRepo(t), Cmd: []string{"go", "test"}})
+	if err != nil || r.Code != 0 {
+		t.Fatalf("Run = %+v, %v\n%s", r, err, out)
+	}
+	if in := f.inst("my-repo"); in.Status != "Running" || in.Config[jobrun.ThrowawayStopKey] != "" ||
+		!strings.Contains(f.callList(), "start") {
+		t.Errorf("box after the run = %+v, calls %s", in, f.callList())
+	}
+}
+
 func TestRunReusesRepoBox(t *testing.T) {
 	f := &fakePC{t: t, insts: []instance{{Name: "my-repo", Status: "Stopped"}}, log: "ok\n", exit: "3\n"}
 	a, out := testApp(f)
@@ -489,7 +544,7 @@ func TestRunReusesRepoBox(t *testing.T) {
 	if err != nil || r.Code != 3 {
 		t.Fatalf("Run = %d, %v\n%s", r.Code, err, out)
 	}
-	if got := f.callList(); !strings.Contains(got, "start config config config file file exec") {
+	if got := f.callList(); !strings.Contains(got, "start config config config list file file exec") {
 		t.Errorf("incus calls = %s", got)
 	}
 	if got := f.inst("my-repo").Config[expiresKey]; got != jobrun.ProtectedExpiry {

@@ -4,8 +4,9 @@
 // user.agent-box.update-hold); the tray's updater and update-boxd.sh read it at their hourly checks.
 
 import { h, timeEl } from "./dom.js";
-import { S, post, changed } from "./store.js";
+import { S, post, changed, setMachine } from "./store.js";
 import { hint } from "./tip.js";
+import { control as button } from "./views.js";
 import { newer } from "./versions.js";
 
 export { updatesRow };
@@ -16,17 +17,17 @@ const CHOICES = [
   ["nightly", "On, nightly", "Nightlies install too, as each one is published after a merge to main."],
 ];
 
-const busy = new Set(); // host IDs with a change on its way
+const busy = new Map(); // host ID → the key of the control whose change is on its way
 const errs = new Map(); // host ID → what the last change said went wrong
 
-async function send(m, path, body) {
+async function send(m, key, path, body) {
   if (busy.has(m.id)) return;
-  busy.add(m.id);
+  busy.set(m.id, key);
   errs.delete(m.id);
   changed();
   try {
-    const got = await post(path, body);
-    if (got?.id) S.machines.set(got.id, got);
+    const got = await post(path, body, m.id);
+    setMachine(got);
   } catch (e) {
     errs.set(m.id, e.message || "That didn't work.");
   } finally {
@@ -103,14 +104,15 @@ function updatesRow(m, row, title) {
   const going = !!hold && ch !== "off" && [m.boxd, m.tray].some((v) => aware(v) && !v.updatesOff && prerelease(v.tag) && !newer(v.tag, hold));
   const control = [
     canGoBack
-      ? h(
-          "button",
+      ? button(
+          "updates-back-" + m.id,
           hint("Install the latest stable release over " + from + ", older or not. No nightly installs again until one is newer than it; stable releases still come.", {
+            host: m.id,
             class: "btn btn-outline btn-xs",
             type: "button",
-            "data-key": "updates-back-" + m.id,
             disabled: sending,
-            onclick: () => send(m, "/api/machine/updates/back", {}),
+            working: busy.get(m.id) === "updates-back-" + m.id,
+            onclick: () => send(m, "updates-back-" + m.id, "/api/machine/updates/back", {}),
           }),
           "Go back to stable",
         )
@@ -120,7 +122,7 @@ function updatesRow(m, row, title) {
       { class: "segmented", role: "group", "aria-label": "Updates on " + m.name },
       // Written on press, one at a time, as the mode switch is.
       CHOICES.map(([id, label, tip]) =>
-        h("button", hint(tip, { "aria-pressed": ch === id ? "true" : "false", "data-key": "updates-" + m.id + "-" + id, disabled: sending, onclick: () => ch !== id && send(m, "/api/machine/updates", { channel: id }) }), label),
+        button("updates-" + m.id + "-" + id, hint(tip, { host: m.id, "aria-pressed": ch === id ? "true" : "false", disabled: sending, working: busy.get(m.id) === "updates-" + m.id + "-" + id, onclick: () => ch !== id && send(m, "updates-" + m.id + "-" + id, "/api/machine/updates", { channel: id }) }), label),
       ),
     ),
   ];

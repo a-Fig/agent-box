@@ -37,6 +37,9 @@ type Watcher struct {
 	Logf        func(format string, args ...any)
 	// Queue is the waiting jobs (docs/queue.md); nil runs without one.
 	Queue *Queue
+	// Priority is this host's scheduling priority reported in /api/state
+	// (higher wins; nil when unset).
+	Priority *int
 	// Whois names the device at a tailnet address, for the history; nil uses
 	// the login.
 	Whois func(ctx context.Context, ip string) string
@@ -68,9 +71,13 @@ type Watcher struct {
 	lastMode     *modeRec
 	sampled      time.Time
 	subs         map[chan dash.Event]struct{}
-	idleStopping string          // box selected by the idle stop worker
-	reapRetry    time.Duration   // reapNow's wait between tries; 0 is 2s
-	deleting     map[string]bool // dashboard deletes in flight
+	idleStopping string                    // box selected by the idle stop worker
+	reapRetry    time.Duration             // reapNow's wait between tries; 0 is 2s
+	deleting     map[string]bool           // dashboard deletes in flight
+	cloud        map[string]dash.CloudHost // cloud host name -> its last report (cloud.go)
+	cloudPaused  bool                      // the page's cloud pause switch
+	pauseMu      sync.Mutex                // orders the controller's pause with cloudPaused (cloud.go)
+	controller   *dash.ControllerUsage     // the fleet controller's last reported usage
 }
 
 type cpuMark struct {
@@ -106,7 +113,7 @@ func (w *Watcher) logf(format string, args ...any) {
 }
 
 // Run polls until ctx ends.
-func (w *Watcher) Run(ctx context.Context, coolIdle, keepWarm bool) {
+func (w *Watcher) Run(ctx context.Context, coolIdle bool) {
 	t := time.NewTicker(PollEvery)
 	defer t.Stop()
 	prune := time.NewTicker(time.Hour)
@@ -120,7 +127,7 @@ func (w *Watcher) Run(ctx context.Context, coolIdle, keepWarm bool) {
 			}
 		}
 		if coolIdle {
-			w.coolIdleThrowaways(ctx, keepWarm)
+			w.coolIdleBoxes(ctx)
 		} else {
 			w.reconcileIdleStops(ctx)
 		}
@@ -780,7 +787,12 @@ func (w *Watcher) State() dash.State {
 
 func (w *Watcher) state() dash.State {
 	w.init()
-	s := dash.State{Machines: []dash.Machine{w.machine}, Boxes: []dash.Box{}, Jobs: []dash.Job{}, Queue: w.Queue != nil, Now: w.Now().UTC()}
+	var prio *int
+	if w.Priority != nil {
+		v := *w.Priority
+		prio = &v
+	}
+	s := dash.State{Machines: []dash.Machine{w.machine}, Boxes: []dash.Box{}, Jobs: []dash.Job{}, Queue: w.Queue != nil, Priority: prio, Now: w.Now().UTC()}
 	for _, b := range w.boxes {
 		s.Boxes = append(s.Boxes, b)
 	}
@@ -791,6 +803,8 @@ func (w *Watcher) state() dash.State {
 	slices.SortFunc(s.Jobs, func(a, b dash.Job) int { return b.StartedAt.Compare(a.StartedAt) })
 	s.Jobs = append(s.Jobs, w.queuedJobs()...)
 	s.Jobs = append(s.Jobs, w.Hist.Finished(Filter{Limit: dash.FinishedInState}).Jobs...)
+	c := w.cloudState()
+	s.Cloud, s.CloudPaused, s.Controller = c.Cloud, c.CloudPaused, c.Controller
 	return s
 }
 

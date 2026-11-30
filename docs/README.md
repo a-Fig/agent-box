@@ -48,6 +48,7 @@ For a change to `box`, provisioning or the tray, use the live smoke test in [tes
 | [DESIGN.md](DESIGN.md) | Contributors changing architecture | Current design and measured history |
 | [queue.md](queue.md) | Contributors and agents waiting on a run | Current behaviour and API |
 | [ui.md](ui.md) | Contributors working on the dashboard or tray controls | Current contract, plus build history |
+| [cloud.md](cloud.md) | Owners adding Modal or the Cloudflare controller | Current costs, guardrails and `box setup` walkthroughs |
 | [testing.md](testing.md) | Contributors checking a change | Current laptop, CI and live-PC paths |
 | [releasing.md](releasing.md) | Whoever cuts or ships a release | Current release and update process |
 | [pr-media.md](pr-media.md) | Pull-request authors | Current picture workflow |

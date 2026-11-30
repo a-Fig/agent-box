@@ -13,7 +13,7 @@ import (
 	"github.com/a-Fig/agent-box/internal/mode"
 )
 
-type idleThrowaway struct {
+type idleBox struct {
 	in  Instance
 	job dash.Job
 }
@@ -22,10 +22,16 @@ type idleThrowaway struct {
 // in the operation list before treating an unchanged Running state as failed.
 const idleStopSettleAfter = time.Minute
 
-// coolIdleThrowaways runs between polls, outside the watcher lock. It keeps
-// the newest reusable box warm when pooling is enabled, and issues at most
-// one new stop per pass. Existing expiry and artifact windows are unchanged.
-func (w *Watcher) coolIdleThrowaways(ctx context.Context, keepWarm bool) {
+// idleStopAfter is how long a box runs with no job before boxd stops it.
+// Starting it again costs the next run a few seconds; staying up costs the
+// PC the box's whole memory and CPUs for as long as it idles (2026-11-30: idle
+// boxes held 29 CPU-hours and 29 GiB-hours over one range).
+const idleStopAfter = 3 * time.Minute
+
+// coolIdleBoxes runs between polls, outside the watcher lock. It stops one
+// box per pass, the longest idle first. Expiry, checkout, caches and logs
+// stay as they were; the next run on the box starts it.
+func (w *Watcher) coolIdleBoxes(ctx context.Context) {
 	w.reconcileIdleStops(ctx)
 	w.mu.Lock()
 	if !w.machine.Reachable || (w.machine.Mode != string(mode.Shared) && w.machine.Mode != string(mode.Full)) {
@@ -33,11 +39,11 @@ func (w *Watcher) coolIdleThrowaways(ctx context.Context, keepWarm bool) {
 		return
 	}
 	now := w.Now()
-	var idle []idleThrowaway
+	var idle []idleBox
 	for _, in := range w.lastIns {
 		if !w.boxBusy(in.Name, "") && !jobrun.ThrowawayClaimed(in.Config, now) {
 			if j, ok := w.idleStopJob(in, now); ok {
-				idle = append(idle, idleThrowaway{in: in, job: j})
+				idle = append(idle, idleBox{in: in, job: j})
 			}
 		}
 	}
@@ -45,18 +51,14 @@ func (w *Watcher) coolIdleThrowaways(ctx context.Context, keepWarm bool) {
 
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	slices.SortFunc(idle, func(a, b idleThrowaway) int {
-		if n := b.job.EndedAt.Compare(*a.job.EndedAt); n != 0 {
+	slices.SortFunc(idle, func(a, b idleBox) int {
+		if n := a.job.EndedAt.Compare(*b.job.EndedAt); n != 0 {
 			return n
 		}
 		return strings.Compare(a.in.Name, b.in.Name)
 	})
 	for _, candidate := range idle {
-		if keepWarm && warmClaimable(candidate.in, w.Now()) {
-			keepWarm = false
-			continue
-		}
-		if ctx.Err() != nil || w.stopIdleThrowaway(ctx, candidate) {
+		if ctx.Err() != nil || w.stopIdleBox(ctx, candidate) {
 			return
 		}
 	}
@@ -80,12 +82,29 @@ func (w *Watcher) reconcileIdleStops(ctx context.Context) {
 
 func (w *Watcher) idleStopJob(in Instance, now time.Time) (dash.Job, bool) {
 	size, known := mode.LookupSize(in.Config[mode.SizeKey])
-	expires, _ := time.Parse(time.RFC3339, in.Config[jobrun.ExpiresKey])
-	if in.Status != "Running" || !validBoxName.MatchString(in.Name) || !known || size.GPU || !expires.After(now) ||
-		!keptThrowawayWindow(in, now) {
+	if in.Status != "Running" || !validBoxName.MatchString(in.Name) || !known || size.GPU || !idleExpiry(in, now) {
 		return dash.Job{}, false
 	}
-	return w.finishedIdleJob(in)
+	j, ok := w.finishedIdleJob(in)
+	if !ok || now.Before(j.EndedAt.Add(idleStopAfter)) {
+		return dash.Job{}, false
+	}
+	return j, true
+}
+
+// idleExpiry says whether in's expiry is still the one its last job's end
+// gave it (jobrun.EndedKeep for a throwaway, idleTTL for a repo box), so no
+// job runs or is being set up there. A hold may
+// stand in for that expiry: it keeps a box from being deleted, not running.
+func idleExpiry(in Instance, now time.Time) bool {
+	exp, err := time.Parse(time.RFC3339, in.Config[jobrun.ExpiresKey])
+	ttl := idleTTL
+	if in.Config[jobrun.ThrowawayKey] == "true" {
+		ttl = jobrun.EndedKeep
+	}
+	_, setup := jobrun.SetupOwner(in.Config)
+	return err == nil && exp.After(now) && !exp.After(mode.Held(in.Config, now.Add(ttl+time.Minute))) &&
+		!setup.After(now)
 }
 
 func (w *Watcher) finishedIdleJob(in Instance) (dash.Job, bool) {
@@ -97,10 +116,10 @@ func (w *Watcher) finishedIdleJob(in Instance) (dash.Job, bool) {
 		j.BoxUID != "" && ranOnInstance(j, in) && validJob.MatchString(j.Box+"."+j.ID)
 }
 
-// stopIdleThrowaway says whether it issued a stop, even if the outcome is
+// stopIdleBox says whether it issued a stop, even if the outcome is
 // ambiguous. The persistent reservation fences claims and pressure eviction
 // until boxd sees a definitive outcome on the original instance.
-func (w *Watcher) stopIdleThrowaway(ctx context.Context, c idleThrowaway) bool {
+func (w *Watcher) stopIdleBox(ctx context.Context, c idleBox) bool {
 	box := c.in.Name
 	w.mu.Lock()
 	if w.idleStopping != "" || w.deleting[box] || w.boxBusy(box, "") {
@@ -171,7 +190,7 @@ func (w *Watcher) stopIdleThrowaway(ctx context.Context, c idleThrowaway) bool {
 		// fence boxd controls and reserved evictions. Raw deletes can race (#217).
 		dispatch = true
 		if _, err := w.Incus.CLI(ctx, "", "stop", box, "--force"); err != nil {
-			w.logf("boxd: stopping idle throwaway %s: %v", box, err)
+			w.logf("boxd: stopping idle box %s: %v", box, err)
 		}
 		return true
 	}
@@ -206,7 +225,7 @@ func (w *Watcher) finishIdleStop(ctx context.Context, selected Instance, token s
 		if in.Status == "Running" && freeToRelease {
 			return map[string]string{jobrun.ThrowawayStopKey: ""}
 		}
-		if in.Status != "Stopped" || in.Config[jobrun.ThrowawayKey] != "true" || mode.IsGPU(in.Config) {
+		if in.Status != "Stopped" || mode.IsGPU(in.Config) {
 			return nil
 		}
 		if _, ok := w.finishedIdleJob(in); !ok {

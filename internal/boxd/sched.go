@@ -132,16 +132,19 @@ func keptThrowawayWindow(in Instance, now time.Time) bool {
 // claimThrowaway reserves an idle CPU throwaway for client-side job setup.
 // The same conditional write that takes it out of the pool protects its
 // expiry. A client that disappears leaves a claim that expires on its own.
-func (w *Watcher) claimThrowaway(ctx context.Context, box, repoKey, size, job string) (bool, error) {
+// A client that starts what it claims (startStopped) may also take a
+// throwaway boxd stopped for idling; older clients get running ones only.
+func (w *Watcher) claimThrowaway(ctx context.Context, box, repoKey, size, job string, startStopped bool) (bool, error) {
 	return w.reserveThrowaway(ctx, box, job, func(in Instance) bool {
-		return warmClaimable(in, w.Now()) && in.Config[jobrun.ThrowawayRepoKey] == repoKey &&
+		return claimable(in, w.Now(), startStopped) && in.Config[jobrun.ThrowawayRepoKey] == repoKey &&
 			mode.SizeOf(in.Config).Name == size
 	})
 }
 
-func warmClaimable(in Instance, now time.Time) bool {
+func claimable(in Instance, now time.Time, startStopped bool) bool {
 	expires, _ := time.Parse(time.RFC3339, in.Config[jobrun.ExpiresKey])
-	return in.Status == "Running" && in.Config[jobrun.ThrowawayRepoKey] != "" && expires.After(now.Add(controlTimeout))
+	cooled := startStopped && in.Status == "Stopped" && in.Config[jobrun.ThrowawayStopKey] == jobrun.ThrowawayStopped
+	return (in.Status == "Running" || cooled) && in.Config[jobrun.ThrowawayRepoKey] != "" && expires.After(now.Add(controlTimeout))
 }
 
 // A run and an eviction compete for the same Incus reservation. The empty
@@ -282,15 +285,15 @@ func (w *Watcher) poolExpiryConfig(ctx context.Context, in Instance, job string,
 // job, the longest idle first, for a queued job short of room (#187), as box's
 // launch takes them. A repo box is a cache: deleting it costs the repo's next
 // run a fresh checkout and a cold build cache. Idle is what spareThrowaways
-// checks: running, no job running or being started there (boxBusy), one
-// ended in boxd's history on this very box (its UID: EndedHere), and an
+// checks: running or stopped, no job running or being started there (boxBusy),
+// one ended in boxd's history on this very box (its UID: EndedHere), and an
 // expiry still the idle one set when its last job ended (idleTTL), not a
 // later job's 24h. Never a held one (mode.Held):
 // a person's extend, or box new --ttl. With w.mu held.
 func (w *Watcher) idleRepoBoxes(ins []Instance, now time.Time) []Instance {
 	var out []Instance
 	for _, in := range ins {
-		if !w.boxBusy(in.Name, "") && idleRepo(in, now) && w.Hist != nil && w.Hist.EndedHere(in) {
+		if in.Name != w.idleStopping && !w.boxBusy(in.Name, "") && idleRepo(in, now) && w.Hist != nil && w.Hist.EndedHere(in) {
 			out = append(out, in)
 		}
 	}
@@ -302,14 +305,15 @@ func (w *Watcher) idleRepoBoxes(ins []Instance, now time.Time) []Instance {
 	return out
 }
 
-// idleRepo says whether in's config is an idle repo box's: running, not a
-// throwaway, its expiry still the idle one and not held.
+// idleRepo says whether in's config is an idle repo box's: running or
+// stopped (boxd stops idle boxes), not a throwaway, its expiry still the idle
+// one, not held, and not being stopped right now.
 func idleRepo(in Instance, now time.Time) bool {
 	exp, err := time.Parse(time.RFC3339, in.Config[jobrun.ExpiresKey])
 	_, setup := jobrun.SetupOwner(in.Config)
-	return in.Config[jobrun.ThrowawayKey] != "true" && in.Status == "Running" && err == nil &&
+	return in.Config[jobrun.ThrowawayKey] != "true" && (in.Status == "Running" || in.Status == "Stopped") && err == nil &&
 		!exp.After(now.Add(idleTTL+time.Minute)) && !mode.Held(in.Config, now).After(now) &&
-		!setup.After(now) && !jobrun.DeleteReserved(in.Config, now)
+		!setup.After(now) && !jobrun.DeleteReserved(in.Config, now) && !jobrun.IdleStopReserved(in.Config)
 }
 
 // spareBoxes is what a queued job short of room may delete, in the order it
@@ -334,8 +338,14 @@ func (w *Watcher) roomFor(it *queued, byName map[string]Instance, room dash.Room
 			return ""
 		case "Frozen":
 			return dash.RefusedMyPC
+		case "Stopped":
+			// Incus already counts a stopped box against the caps, so starting
+			// the repo's box takes no new room. A throwaway or GPU box waits.
+			if !it.New && !mode.IsGPU(in.Config) {
+				return ""
+			}
 		}
-		return dash.RefusedFull // stopped: starting it takes room, which box run leaves alone too
+		return dash.RefusedFull
 	}
 	if _, ok := byName[it.Box]; ok {
 		return dash.RefusedFull // a throwaway's name is taken; it waits for a fresh one
@@ -698,14 +708,22 @@ func (w *Watcher) startJob(ctx context.Context, it *queued, reuse bool, sz mode.
 			}()
 		}
 	}
+	// The repo's box may be stopped (idle cooling, or My PC's frozen-box
+	// stop). The setup reservation fences a new stop before it is started.
+	start := false
 	reserved, err := w.Incus.SetConfigIf(ctx, box, func(in Instance) map[string]string {
-		if in.Status != "Running" || jobrun.ThrowawayClaimed(in.Config, w.Now()) {
+		start = reuse && !it.New && in.Status == "Stopped" && !mode.IsGPU(in.Config)
+		if (in.Status != "Running" && !start) || jobrun.ThrowawayClaimed(in.Config, w.Now()) {
 			return nil
 		}
-		return map[string]string{
+		changes := map[string]string{
 			jobrun.ExpiresKey: jobrun.ProtectedExpiry,
 			jobrun.SetupKey:   jobrun.SetupValue(it.Job, w.Now()),
 		}
+		if in.Config[jobrun.ThrowawayStopKey] == jobrun.ThrowawayStopped {
+			changes[jobrun.ThrowawayStopKey] = ""
+		}
+		return changes
 	})
 	if err != nil {
 		return fmt.Errorf("reserve job setup: %w", err)
@@ -713,6 +731,11 @@ func (w *Watcher) startJob(ctx context.Context, it *queued, reuse bool, sz mode.
 	if !reserved {
 		dispatched = true // any competing reservation owns the box now
 		return errNoRoom
+	}
+	if start {
+		if _, err := w.Incus.CLI(ctx, "", "start", box); err != nil && !strings.Contains(strings.ToLower(err.Error()), "already running") {
+			return fmt.Errorf("start %s: %w", box, err)
+		}
 	}
 	remote := workRoot + "/.box/" + it.Job
 	if _, err := w.Incus.CLI(ctx, "", "file", "push", "--create-dirs", w.Queue.BundlePath(it.Job), box+remote+".bundle"); err != nil {

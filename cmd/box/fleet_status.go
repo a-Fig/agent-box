@@ -6,8 +6,10 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/a-Fig/agent-box/internal/dash"
@@ -16,17 +18,31 @@ import (
 const fleetProbeTimeout = 5 * time.Second
 
 type fleetHostStatus struct {
-	Name      string     `json:"name"`
-	Remote    string     `json:"remote"`
-	Project   string     `json:"project"`
-	Reachable bool       `json:"reachable"`
-	Available bool       `json:"available"`
-	Error     string     `json:"error,omitempty"`
-	Mode      string     `json:"mode"`
-	Room      string     `json:"room"`
-	Sizes     []SizeRoom `json:"sizes"`
-	GPU       string     `json:"gpu"`
-	Queued    *int       `json:"queued,omitempty"`
+	Name          string       `json:"name"`
+	Remote        string       `json:"remote,omitempty"`
+	Project       string       `json:"project,omitempty"`
+	Kind          string       `json:"kind,omitempty"`
+	CloudMode     string       `json:"cloudMode,omitempty"`
+	Priority      int          `json:"priority,omitempty"`
+	Reachable     bool         `json:"reachable"`
+	Available     bool         `json:"available"`
+	Error         string       `json:"error,omitempty"`
+	Mode          string       `json:"mode"`
+	Room          string       `json:"room"`
+	Sizes         []SizeRoom   `json:"sizes"`
+	GPU           string       `json:"gpu"`
+	Queued        *int         `json:"queued,omitempty"`
+	Running       int          `json:"running,omitempty"`
+	MaxConcurrent int          `json:"maxConcurrent,omitempty"`
+	Paused        bool         `json:"paused,omitempty"`
+	Budget        *cloudBudget `json:"budget,omitempty"`
+	// Unavailable is why box won't start a job on a reachable cloud host, when the runner
+	// itself isn't the reason: the controller's pause on cloud launches, or its being unreadable.
+	Unavailable    string      `json:"unavailable,omitempty"`
+	LastSeen       *time.Time  `json:"lastSeen,omitempty"`
+	LastState      *dash.State `json:"lastState,omitempty"`
+	LastStateStale bool        `json:"lastStateStale,omitempty"`
+	now            time.Time
 }
 
 // fleetStatus reports fleet capacity while retaining the default host's
@@ -37,12 +53,14 @@ func (a *App) fleetStatus(ctx context.Context, dir string, listOnly bool) (Statu
 		return StatusReport{}, err
 	}
 	if len(hosts) == 0 && !listOnly {
-		return a.Status(ctx, dir), nil
+		s := a.Status(ctx, dir)
+		a.enrichControllerStatus(ctx, nil, nil, &s, -1, false)
+		return s, nil
 	}
 	visible := max(len(hosts), 1)
 	selected := -1
 	for i, host := range hosts {
-		if host.Remote == a.Remote && host.Project == a.Project {
+		if host.Kind == "" && host.Remote == a.Remote && host.Project == a.Project {
 			selected = i
 			break
 		}
@@ -51,19 +69,36 @@ func (a *App) fleetStatus(ctx context.Context, dir string, listOnly bool) (Statu
 		selected = len(hosts)
 		hosts = append(hosts, fleetHost{Name: a.Remote, Remote: a.Remote, Project: a.Project})
 	}
-	return a.probeFleet(ctx, dir, hosts, selected, visible), nil
+	return a.probeFleetWithMode(ctx, dir, hosts, selected, visible, listOnly), nil
 }
 
 func (a *App) probeFleet(ctx context.Context, dir string, hosts []fleetHost, selected, visible int) StatusReport {
+	return a.probeFleetWithMode(ctx, dir, hosts, selected, visible, false)
+}
+
+func (a *App) probeFleetWithMode(ctx context.Context, dir string, hosts []fleetHost, selected, visible int, listOnly bool) StatusReport {
 	var wg sync.WaitGroup
 	var current StatusReport
 	var warnings []string
 	rows := make([]fleetHostStatus, visible)
+	// The controller's pause on cloud launches covers every cloud host, as when box picks one.
+	var cloudPaused string
+	var boxdPaused atomic.Bool // a boxd's page has cloud launches paused
+	if slices.ContainsFunc(hosts, func(h fleetHost) bool { return h.Kind != "" }) {
+		wg.Go(func() { cloudPaused = a.cloudPauseReason(ctx) })
+	}
 	for i, host := range hosts {
 		wg.Go(func() {
 			hostCtx, cancel := context.WithTimeout(ctx, fleetProbeTimeout)
 			defer cancel()
 			app := *a
+			if host.Kind != "" {
+				if i >= visible {
+					return
+				}
+				rows[i] = app.probeCloudStatus(hostCtx, host)
+				return
+			}
 			app.Remote, app.Project = host.Remote, host.Project
 			app.Warn = func(string) {}
 			repoDir := ""
@@ -86,12 +121,19 @@ func (a *App) probeFleet(ctx context.Context, dir string, hosts []fleetHost, sel
 				return
 			}
 			row := fleetHostStatus{
-				Name: host.Name, Remote: host.Remote, Project: host.Project,
+				Name: host.Name, Remote: host.Remote, Project: host.Project, Priority: host.Priority,
 				Reachable: s.Reachable, Available: s.Available, Error: s.Error,
 				Mode: s.Mode, Room: s.Room, Sizes: s.Sizes, GPU: s.GPU,
 			}
 			if s.Reachable && s.Error == "" {
-				row.Queued = app.fleetQueueLength(hostCtx, host.DashboardURL)
+				queued, _, hostPrio, paused := app.fleetBoxdState(hostCtx, host.DashboardURL)
+				if paused {
+					boxdPaused.Store(true)
+				}
+				row.Queued = queued
+				if hostPrio != nil {
+					row.Priority = *hostPrio
+				}
 			}
 			rows[i] = row
 		})
@@ -100,13 +142,69 @@ func (a *App) probeFleet(ctx context.Context, dir string, hosts []fleetHost, sel
 	for _, message := range warnings {
 		a.warn(message)
 	}
+	// Without a controller, a boxd's own pause applies, as when box picks a host.
+	if ctl, err := a.configuredControllerClient(); cloudPaused == "" && ctl == nil && err == nil && boxdPaused.Load() {
+		cloudPaused = cloudPausedWhy
+	}
+	for i := range rows {
+		if cloudPaused != "" && rows[i].Kind != "" && rows[i].Reachable && rows[i].Error == "" {
+			rows[i].Available = false
+			rows[i].Unavailable = cloudPaused
+		}
+	}
+	a.enrichControllerStatus(ctx, hosts, rows, &current, selected, listOnly)
 	current.Hosts = rows
 	return current
 }
 
+func (a *App) probeCloudStatus(ctx context.Context, host fleetHost) fleetHostStatus {
+	row := fleetHostStatus{
+		Name:      host.Name,
+		Kind:      host.Kind,
+		CloudMode: host.Mode,
+		Priority:  host.Priority,
+		GPU:       gpuNone,
+	}
+	if row.CloudMode == "" {
+		row.CloudMode = cloudModeFunction
+	}
+	ch, err := a.newCloudHost(host)
+	if err != nil {
+		row.Error = firstLine(err.Error())
+		return row
+	}
+	cand, p := ch.probeStatus(ctx)
+	if cand.Reachable && cand.Error == "" {
+		a.reportCloudUsage(ctx, host, p)
+	}
+	row.Reachable = cand.Reachable
+	row.Error = cand.Error
+	row.Mode = cand.Mode
+	row.Sizes = cand.Sizes
+	if cand.HasGPU {
+		if cand.Unavailable != "" {
+			row.GPU = "unavailable: " + cand.Unavailable
+		} else {
+			row.GPU = "free"
+		}
+	}
+	if !cand.Reachable || cand.Error != "" {
+		return row
+	}
+	row.Available = cand.Unavailable == ""
+	row.Running = p.Running
+	row.MaxConcurrent = p.MaxConcurrent
+	row.Paused = p.Paused
+	row.Budget = p.Budget
+	row.Room = fmt.Sprintf("%d/%d running", p.Running, p.MaxConcurrent)
+	return row
+}
+
 type fleetBoxdSnapshot struct {
-	Queue bool       `json:"queue"`
-	Jobs  []dash.Job `json:"jobs"`
+	Queue       bool       `json:"queue"`
+	Priority    *int       `json:"priority,omitempty"`
+	Jobs        []dash.Job `json:"jobs"`
+	CloudPaused bool       `json:"cloudPaused"`
 }
 
 func (a *App) readFleetBoxdState(ctx context.Context, dashboardURL string) (fleetBoxdSnapshot, bool) {
@@ -125,10 +223,12 @@ func (a *App) readFleetBoxdState(ctx context.Context, dashboardURL string) (flee
 	return state, true
 }
 
-func (a *App) fleetBoxdState(ctx context.Context, dashboardURL string) (queued *int, queueCapable bool) {
+// fleetBoxdState reads a boxd host's queue depth, queue capability and priority, and whether its
+// page has cloud launches paused (dash.State.CloudPaused).
+func (a *App) fleetBoxdState(ctx context.Context, dashboardURL string) (queued *int, queueCapable bool, priority *int, cloudPaused bool) {
 	state, ok := a.readFleetBoxdState(ctx, dashboardURL)
 	if !ok {
-		return nil, false
+		return nil, false, nil, false
 	}
 	n := 0
 	for _, job := range state.Jobs {
@@ -136,16 +236,11 @@ func (a *App) fleetBoxdState(ctx context.Context, dashboardURL string) (queued *
 			n++
 		}
 	}
-	return &n, state.Queue
-}
-
-func (a *App) fleetQueueLength(ctx context.Context, dashboardURL string) *int {
-	queued, _ := a.fleetBoxdState(ctx, dashboardURL)
-	return queued
+	return &n, state.Queue, state.Priority, state.CloudPaused
 }
 
 func writeFleet(w io.Writer, hosts []fleetHostStatus) {
-	ready, reachable := 0, 0
+	ready, reachable, showPriority := 0, 0, false
 	for _, host := range hosts {
 		if host.Available {
 			ready++
@@ -153,12 +248,57 @@ func writeFleet(w io.Writer, hosts []fleetHostStatus) {
 		if host.Reachable {
 			reachable++
 		}
+		if host.Priority != 0 {
+			showPriority = true
+		}
 	}
 	fmt.Fprintf(w, "hosts: %d available, %d of %d reachable\n", ready, reachable, len(hosts))
 	for _, host := range hosts {
+		prio := ""
+		if showPriority {
+			prio = fmt.Sprintf("priority %d, ", host.Priority)
+		}
+		if host.Kind != "" {
+			cloudMode := host.CloudMode
+			if cloudMode == "" {
+				cloudMode = cloudModeFunction
+			}
+			fmt.Fprintf(w, "  %s (%s, %s)", host.Name, host.Kind, cloudMode)
+			if !host.Reachable || host.Error != "" {
+				fmt.Fprintf(w, ": %sunavailable (%s)\n", prio, host.Error)
+				continue
+			}
+			parts := []string{fmt.Sprintf("%d/%d running", host.Running, host.MaxConcurrent)}
+			if b := host.Budget; b != nil {
+				if b.CapUSD > 0 {
+					parts = append(parts, fmt.Sprintf("$%.2f of $%.2f this month", b.SpentUSD, b.CapUSD))
+				} else {
+					parts = append(parts, fmt.Sprintf("$%.2f this month", b.SpentUSD))
+				}
+			}
+			if host.Paused {
+				parts = append(parts, "paused")
+			}
+			if host.Unavailable != "" {
+				parts = append(parts, host.Unavailable)
+			}
+			if b := host.Budget; b != nil && b.CapUSD > 0 {
+				if b.SpentUSD+b.RunningUSD >= b.CapUSD {
+					parts = append(parts, "cap reached")
+				} else if b.WarnAt > 0 && b.SpentUSD/b.CapUSD >= b.WarnAt {
+					parts = append(parts, "warning")
+				}
+			}
+			fmt.Fprintf(w, ": %s%s\n", prio, strings.Join(parts, " · "))
+			continue
+		}
 		fmt.Fprintf(w, "  %s (%s/%s)", host.Name, host.Remote, host.Project)
 		if !host.Reachable {
-			fmt.Fprintf(w, ": unavailable (%s)\n", host.Error)
+			if host.LastSeen != nil && host.LastState != nil {
+				fmt.Fprintf(w, ": %s%s\n", prio, formatControllerCachedSummary(*host.LastSeen, host.LastStateStale, *host.LastState, host.now))
+			} else {
+				fmt.Fprintf(w, ": %sunavailable (%s)\n", prio, host.Error)
+			}
 			continue
 		}
 		mode, queue := host.Mode, "unknown"
@@ -166,12 +306,12 @@ func writeFleet(w io.Writer, hosts []fleetHostStatus) {
 			mode = "unknown"
 		}
 		if host.Error != "" {
-			fmt.Fprintf(w, ": %s, capacity unknown (%s)\n", mode, host.Error)
+			fmt.Fprintf(w, ": %s%s, capacity unknown (%s)\n", prio, mode, host.Error)
 			continue
 		}
 		if host.Queued != nil {
 			queue = fmt.Sprint(*host.Queued)
 		}
-		fmt.Fprintf(w, ": %s, room %s, GPU %s, queue %s\n", mode, host.Room, host.GPU, queue)
+		fmt.Fprintf(w, ": %s%s, room %s, GPU %s, queue %s\n", prio, mode, host.Room, host.GPU, queue)
 	}
 }

@@ -1,0 +1,4 @@
+{
+  "status": 200,
+  "body": {"id": "pc", "name": "PC", "mode": "shared"}
+}

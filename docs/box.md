@@ -22,6 +22,7 @@ box job <id> --offset 65536 --limit 32768  # read a piece of the log without wai
 box jobs [--box agent-box]            # jobs, newest first: running, done (exit code), died
 box cancel <id>                       # stop a job and everything it started (exit 130)
 box pull <id> coverage ./out          # copy /work/<repo>/coverage into ./out/coverage
+box cloud pause|resume|stop [--host cloud]  # pause/resume a cloud runner, or pause and stop all jobs
 box new scratch --ttl 2h --size small # launch a box (sets user.expires and its size)
 box ls                                # boxes, status, expiry
 box rm scratch
@@ -42,11 +43,11 @@ Commands run as root, unlike most CI. Root can change a test's result, for examp
 
 ## How long boxes live
 
-Boxes are disposable compute. Idle boxes expire after two hours by default. Only package caches in `/cache` survive deletion. `box new --ttl` sets the initial lifetime and holds the box that long. In project `agents`, the host protects a running job even when the client disconnects. Custom projects keep a 24-hour job expiry. Once the job ends, the box is kept for two hours (30 minutes for a `--new` throwaway). Set `--timeout` to limit the command's runtime. None of these cut short a hold: an extend from the dashboard, or `box new --ttl`, keeps the box until the time it set (`user.box.hold-until`).
+Boxes are disposable compute. Idle boxes expire after two hours by default. Only package caches in `/cache` survive deletion. `box new --ttl` sets the initial lifetime and holds the box that long. In project `agents`, the host protects a running job even when the client disconnects. Custom projects keep a 24-hour job expiry. Once the job ends, the box is kept for two hours (30 minutes for a `--new` throwaway); after 3 minutes with no job the host stops it, and the next run starts it again, checkout and caches intact. Set `--timeout` to limit the command's runtime. None of these cut short a hold: an extend from the dashboard, or `box new --ttl`, keeps the box until the time it set (`user.box.hold-until`).
 
 ## Sizes
 
-Sizes are small (1 CPU in Shared, 2 in Full, 2GiB RAM, 18GiB disk), medium (2/4, 4GiB, 30GiB, the default) and large (4/8, 8GiB, 40GiB). A box records its size in `user.box.size` and is never resized. `--size` picks the size of a box the run launches. If the repo's box exists in another size, the run uses a throwaway box of the requested size and says so. A launch Incus refuses for the project's limits first deletes throwaways kept after their job (30 minutes, for `box_pull`), the first to expire first, then repo boxes idle since their last job, the longest idle first, but only if deleting them would make the box fit, and never a held box (an extend or `box new --ttl`); the run's output names each one (`deleted idle box murmur to make room`). If it still doesn't fit, `box run` waits in the PC's queue (`--no-queue`: exit 75) and `box new` exits 75. `box status` counts kept throwaways and idle repo boxes as free room. [Box sizes](DESIGN.md#box-sizes)
+Sizes are small (1 CPU in Shared, 2 in Full, 2GiB RAM, 18GiB disk), medium (2/4, 4GiB, 30GiB, the default) and large (4/8, 8GiB, 40GiB). A box records its size in `user.box.size` and is never resized. `--size` picks the size of a box the run launches. If the repo's box exists in another size, the run uses a throwaway box of the requested size and says so. A launch Incus refuses for the project's limits first deletes throwaways kept after their job (30 minutes, for `box_pull`), the first to expire first, then repo boxes idle since their last job, the longest idle first, but only if deleting them would make the box fit, and never a held box (an extend or `box new --ttl`); the run's output names each one (`deleted idle box murmur to make room`). If it still doesn't fit, `box run` waits in the PC's queue (`--no-queue`: exit 75) and `box new` exits 75. `box status` counts kept throwaways and idle repo boxes, stopped ones included, as free room. [Box sizes](DESIGN.md#box-sizes)
 
 ## The GPU box
 
@@ -54,7 +55,7 @@ Sizes are small (1 CPU in Shared, 2 in Full, 2GiB RAM, 18GiB disk), medium (2/4,
 
 ## Throwaway boxes
 
-`--new` uses a box marked `user.box.throwaway=true`. CPU runs can claim an idle throwaway for the same HTTP(S) Git origin and size when boxd supports reuse. Use `--fresh` (`fresh: true` in MCP) for a clean box or to keep a separate checkout for artifacts. Once the job ends the box is kept for up to 30 minutes, then the reaper deletes it. If the host enables idle cooling, boxd can stop finished CPU throwaways during that window to release RAM. Log paging and `box pull` still work while their files are available. A queued job or another launch that needs the room deletes the box sooner, and `box pull` and `box job` then say so. `box rm` deletes it at once. Use `--box` with a reusable box. Box retries a launch once if the Incus image lookup ends with EOF. If the launch still fails after losing its connection, look for the printed box name in `box ls` and remove it with `box rm` if it was created.
+`--new` uses a box marked `user.box.throwaway=true`. CPU runs can claim an idle throwaway for the same HTTP(S) Git origin and size when boxd supports reuse. Use `--fresh` (`fresh: true` in MCP) for a clean box or to keep a separate checkout for artifacts. Once the job ends the box is kept for up to 30 minutes, then the reaper deletes it. boxd stops it after 3 minutes with no job, and a reuse starts it again. Log paging and `box pull` still work on a stopped box. A queued job or another launch that needs the room deletes the box sooner, and `box pull` and `box job` then say so. `box rm` deletes it at once. Use `--box` with a reusable box. Box retries a launch once if the Incus image lookup ends with EOF. If the launch still fails after losing its connection, look for the printed box name in `box ls` and remove it with `box rm` if it was created.
 
 ## Status and results
 
@@ -80,21 +81,29 @@ Job results and completion notices show the source HEAD, whether the synced tree
 
 `BOX_REMOTE`, `BOX_PROJECT` and `BOX_IMAGE` override `pc`, `agents` and `agent-base`.
 
-For multiple hosts, create `agent-box/hosts.json` in your user config directory (`%APPDATA%` on Windows, `$XDG_CONFIG_HOME` or `~/.config` on Linux, `~/Library/Application Support` on macOS). Each remote must already be configured in Incus.
+For multiple hosts, create `agent-box/hosts.json` in your user config directory (`%APPDATA%` on Windows, `$XDG_CONFIG_HOME` or `~/.config` on Linux, `~/Library/Application Support` on macOS). Incus remotes must already be configured in Incus.
 
 ```json
 {
   "hosts": [
-    {"name": "primary", "remote": "pc"},
-    {"name": "overflow", "remote": "spare", "project": "agents", "dashboard_url": "https://spare.example.com"}
+    {"name": "primary", "remote": "pc", "priority": 10},
+    {"name": "overflow", "remote": "spare", "project": "agents", "dashboard_url": "https://spare.example.com"},
+    {"name": "cloud", "kind": "modal", "endpoint": "https://runner.example.com", "token_file": "modal-token.json", "mode": "function"}
   ]
 }
 ```
 
-`project` defaults to `BOX_PROJECT`. Without `dashboard_url`, `box` looks for the dashboard at the remote's hostname. `box hosts`, `box status`, and `box_status` show each host's reachability, mode, room, GPU, and queued jobs. A host's queue shows as `unknown` if its dashboard is unavailable.
+`project` defaults to `BOX_PROJECT`. A host owns its scheduling `priority` (default `0`, higher wins) in `/etc/agent-box/boxd.json` and reports it via `/api/state`, so every client agrees on ranking; `boxd`-capable (`agents` project) hosts are always probed together in the initial tier so no client hint can hide a host-reported priority. For hosts without `boxd` (custom-project hosts, cloud hosts, or as a fallback when `boxd` is unavailable or omits `priority`), `hosts.json` `priority` sets the fallback priority and orders lower non-`boxd` probe tiers (negative priority alongside `boxd` hosts, or descending priority when no `boxd`-capable host is configured), stopping once a host can start so overflow still starts on a lower-priority host before queueing on a higher-priority one. Cloud hosts set `"kind": "modal"`, `endpoint` (`https://`, or `http://` on loopback for tests), `token_file` (JSON `{"headers": {...}}`, resolved relative to the `agent-box` config dir), and optional `mode` (`"function"` default, or `"sandbox"`), with `remote` and `project` omitted and `priority` defaulting to `-1` so owned hardware runs before metered cloud overflow. Without `dashboard_url`, `box` looks for the dashboard at the remote's hostname. `box hosts`, `box status`, and `box_status` show each host's reachability, mode, room, GPU, and queued jobs for Incus hosts, or running count, monthly spend/cap, and pause/cap state for cloud hosts (and `priority` when any host has a non-zero effective priority). A host's queue shows as `unknown` if its dashboard is unavailable.
 
-With a host registry, `box run` and `box_run` prefer a host that can start without waiting on another checkout. Repo affinity and registry order break ties. If no host can start, runs that allow queuing wait on an eligible host. Results name the host and include a qualified job ID for follow-up commands. `box run --host <name>` pins a host for debugging. `--box` uses the default host unless pinned. `BOX_REMOTE` and `BOX_PROJECT` set the default host. An absent or empty registry keeps single-host behavior and bare job IDs.
+With a host registry, `box run` and `box_run` rank hosts by `priority` (higher wins), preferring a host that can start without waiting on another checkout within a tier; repo affinity and registry order break ties. If no host can start, runs that allow queuing wait on an eligible host (ranking by `priority` first). Results name the host and include a qualified job ID for follow-up commands. Cloud runs push completion notices after 30 seconds just like Incus runs, include a per-run cost line (and `cost` in MCP `structuredContent`), support `box pull` only in `"sandbox"` mode, and can be halted immediately with `box cloud pause|resume|stop [--host <name>]`. The dashboard shows each cloud host's spend against its cap, as `box` last reported it, and its own **Pause cloud launches** stops `box run` from starting new cloud jobs on any of them ("cloud paused from the dashboard") until it is resumed; running jobs go on. `box run --host <name>` pins a host for debugging. `--box` uses the default host unless pinned. `BOX_REMOTE` and `BOX_PROJECT` set the default host. An absent or empty registry keeps single-host behavior and bare job IDs.
 
-`box jobs` and `box_job` without an ID list jobs on the default and configured hosts, including waiting jobs and recent runs reported by configured queues. Fleet listings qualify IDs for configured hosts and honor existing bare records on the default host. `box jobs --box` looks up a box on the default host.
+`box jobs` and `box_job` without an ID list jobs on the default and configured hosts, including cloud hosts and waiting jobs and recent runs reported by configured queues. Fleet listings qualify IDs for configured hosts and honor existing bare records on the default host. `box jobs --box` looks up a box on the default host.
 
 When capacity blocks a run, the CLI and MCP report the limiting resource and whether it queued or was refused. A suggested smaller size is an estimate for the selected host. A queued run keeps the requested size and GPU requirement.
+
+## Optional fleet controller (offline status fallback)
+
+To show last-known host state when a host is unreachable, configure an optional `controller-v1` server:
+
+- **Host (`boxd.json`):** add `"controller": {"url": "https://...", "token_file": "/etc/agent-box/controller-host.token", "id": "pc"}` (`id` defaults to `machineId` sanitized to `^[a-z0-9-]{1,40}$`; single-host setups without `hosts.json` should set `"id": "pc"` matching `BOX_REMOTE` so offline fallback matches by default). Missing or unreadable `token_file` disables publishing with a warning without blocking `boxd`. `"commands": true` (off by default) also runs the controls pressed on the Cloudflare dashboard, after boxd checks the control against its own list and the presser against its `owners` ([docs/dashboard-cloud.md](dashboard-cloud.md)).
+- **Client (`agent-box/controller.json`):** add `{"url": "https://...", "token_file": "/path/to/client.token"}` (`https://`, or loopback `http://` for tests). In `hosts.json`, set `"controller_id"` on a host if its controller ID differs from `"name"`. When all hosts are reachable, `box status` makes zero controller requests. With a controller, `box run` reads its pause on cloud launches before it picks a cloud host: paused, or unreadable within 2 s, cloud hosts are unavailable.

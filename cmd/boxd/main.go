@@ -92,11 +92,15 @@ func main() {
 		v.UpdatesOff = updatesOff()
 		ver = &v
 	}
-	w := &boxd.Watcher{Version: ver, Queue: queue, Whois: boxd.TailscaleWhois,
+	w := &boxd.Watcher{Version: ver, Queue: queue, Priority: cfg.Priority, Whois: boxd.TailscaleWhois,
 		Incus: boxd.NewSocket(*socket, mode.Project), Hist: hist, Now: time.Now,
 		MachineID: cfg.MachineID, MachineName: cfg.MachineName, WSLMemory: wslMemory, HasGPU: hasGPU, Logf: log.Printf,
 	}
-	go w.Run(ctx, cfg.CoolIdleThrowaways, cfg.ReuseThrowaways)
+	go w.Run(ctx, cfg.CoolIdleThrowaways)
+	pub := boxd.NewPublisherFromConfig(cfg, w, log.Printf)
+	if pub != nil {
+		go pub.Run(ctx)
+	}
 
 	srv := &boxd.Server{
 		W:               w,
@@ -106,9 +110,20 @@ func main() {
 	if *page != "" {
 		srv.Page = os.DirFS(*page)
 	}
+	if pub != nil {
+		srv.Controller = pub.Client
+		go boxd.SyncCloudPause(ctx, w, pub.Client, time.Minute)
+	}
+	api := boxd.Owners(cfg.Owners, srv.Handler())
+	if cp := boxd.NewCommandPoller(cfg, pub, api, log.Printf); cp != nil {
+		log.Printf("boxd: collecting dashboard controls from the controller")
+		go cp.Run(ctx)
+	} else if cfg.Controller != nil && cfg.Controller.Commands {
+		log.Printf("boxd: WARNING: controller.commands is on but the controller isn't configured; controls disabled")
+	}
 	hs := &http.Server{
 		Addr:              cfg.Listen,
-		Handler:           boxd.SecurityHeaders(boxd.Owners(cfg.Owners, srv.Handler())),
+		Handler:           boxd.SecurityHeaders(api),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	go func() {

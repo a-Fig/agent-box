@@ -31,8 +31,9 @@ type server struct {
 	player  *fixture.Player
 	plan    map[string]time.Time // when each running job will end
 	tick    int
-	applyAt time.Time // when the tray picks up a mode request
-	name    string    // the fixture's own name for the machine, which a rename to "" goes back to
+	applyAt time.Time     // when the tray picks up a mode request
+	cmds    *commandQueue // the controller's queue of the page's controls, in the controller scenario
+	name    string        // the fixture's own name for the machine, which a rename to "" goes back to
 }
 
 // newest orders finished jobs as /api/jobs pages them: by startedAt, then key, newest first.
@@ -105,6 +106,19 @@ func (s *server) snapshot() dash.State {
 	st.Machines = slices.Clone(st.Machines)
 	st.Boxes = slices.Clone(st.Boxes)
 	st.Jobs = slices.Clone(st.Jobs)
+	st.Cloud = slices.Clone(st.Cloud)
+	if st.Source == dash.SourceController {
+		// As the controller's cache: a host that is still reporting pushed within its last 15s, the
+		// others keep the time of their last report, and Stale follows from it.
+		for i := range st.Machines {
+			m := &st.Machines[i]
+			if !m.Stale {
+				seen := st.Now.Truncate(15 * time.Second)
+				m.SeenAt = &seen
+			}
+			m.Stale = m.SeenAt != nil && st.Now.Sub(*m.SeenAt) > dash.HostStaleAfter
+		}
+	}
 	return st
 }
 
@@ -673,4 +687,57 @@ func (s *server) reallot() {
 		s.publish(dash.EventBox, b)
 	}
 	s.publish(dash.EventMachine, *m)
+}
+
+// cloudState is the scenario's cloud fields; s.mu is held.
+func (s *server) cloudState() dash.CloudState {
+	st := dash.CloudState{Cloud: slices.Clone(s.sc.State.Cloud), CloudPaused: s.sc.State.CloudPaused, Controller: s.sc.State.Controller}
+	if st.Cloud == nil {
+		st.Cloud = []dash.CloudHost{}
+	}
+	return st
+}
+
+// handleCloudUsage keeps a cloud report as boxd's POST /api/cloud/usage does.
+func (s *server) handleCloudUsage(r *http.Request, body []byte) (int, any, error) {
+	var b dash.CloudUsageBody
+	if err := decode(body, &b); err != nil {
+		return 0, nil, err
+	}
+	if err := b.Validate(); err != nil {
+		return 0, nil, fail(http.StatusBadRequest, dash.CodeBadRequest, "%s", err.Error())
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if h := b.Host; h != nil {
+		c := *h
+		c.ReportedAt, c.ReportedBy = s.now().UTC().Truncate(time.Second), "devserver"
+		i := slices.IndexFunc(s.sc.State.Cloud, func(x dash.CloudHost) bool { return x.Name == c.Name })
+		if i < 0 {
+			s.sc.State.Cloud = append(s.sc.State.Cloud, c)
+		} else {
+			s.sc.State.Cloud[i] = c
+		}
+	}
+	if b.Controller != nil {
+		u := *b.Controller
+		s.sc.State.Controller = &u
+	}
+	s.publish(dash.EventCloud, s.cloudState())
+	return http.StatusNoContent, nil, nil
+}
+
+// handleCloudPause sets the page's cloud pause, as boxd's POST /api/cloud/pause.
+func (s *server) handleCloudPause(r *http.Request, body []byte) (int, any, error) {
+	var b dash.CloudPauseBody
+	if err := decode(body, &b); err != nil {
+		return 0, nil, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.sc.State.CloudPaused != b.Paused {
+		s.sc.State.CloudPaused = b.Paused
+		s.publish(dash.EventCloud, s.cloudState())
+	}
+	return http.StatusOK, s.cloudState(), nil
 }

@@ -67,7 +67,7 @@ func (s *Server) claimThrowaway(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), controlTimeout)
 	defer cancel()
-	claimed, err := s.W.claimThrowaway(ctx, box, req.RepoKey, sz.Name, req.Job)
+	claimed, err := s.W.claimThrowaway(ctx, box, req.RepoKey, sz.Name, req.Job, req.StartStopped)
 	poolReply(w, claimed, err)
 }
 
@@ -128,8 +128,12 @@ func poolReply(w http.ResponseWriter, changed bool, err error) {
 }
 
 // device names the asking device for the history and the mode request: its
-// tailnet name from `tailscale whois`, else the login.
+// tailnet name from `tailscale whois`, else the login. A control the Cloudflare
+// dashboard sent (CommandPoller) is from cloudflareDevice.
 func (s *Server) device(r *http.Request) string {
+	if fromController(r.Context()) {
+		return cloudflareDevice
+	}
 	if s.W.Whois != nil {
 		// The last address is the one the nearest proxy (tailscale serve) set.
 		hops := strings.Split(r.Header.Get("X-Forwarded-For"), ",")

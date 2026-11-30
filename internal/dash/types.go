@@ -89,6 +89,16 @@ type Machine struct {
 	// Host is the whole machine as Windows sees it, which boxd can't from inside WSL: the active
 	// enforcer reports it with its heartbeat (#294). Null when it doesn't (a tray from before #294).
 	Host *HostUsage `json:"host"`
+	// SeenAt and Stale are set only by the fleet controller, which serves the page on Cloudflare
+	// (docs/dashboard-cloud.md); boxd never sets them. SeenAt is when the host last reported its
+	// state, and Stale is true once that is more than HostStaleAfter ago: the page then says when
+	// it last heard from the host, and still shows its mode, boxes and jobs as last reported.
+	SeenAt *time.Time `json:"seenAt,omitempty"`
+	Stale  bool       `json:"stale,omitempty"`
+	// ControllerID is the host id the controller files this machine under (boxd's controller.id,
+	// by default a cleaned-up machine ID). Controls on Cloudflare name it in X-Agent-Box-Host,
+	// since the two IDs can differ. Set only by the controller.
+	ControllerID string `json:"controllerId,omitempty"`
 	// Updates is the host's update choice for its boxd and tray, set from the page (#329). Null
 	// from a boxd from before it.
 	Updates *UpdateSetting `json:"updates"`
@@ -121,6 +131,9 @@ type UpdateSetting struct {
 type UpdatesBody struct {
 	Channel string `json:"channel"`
 }
+
+// HostStaleAfter is how long after a host's last report the controller marks it Stale.
+const HostStaleAfter = 180 * time.Second
 
 // HostUsage is the whole machine now: its logical CPUs and how busy they are (all of them, 0 to
 // 100), its physical memory and how much is in use, and its GPU when it has an NVIDIA one.
@@ -439,10 +452,27 @@ type State struct {
 	Jobs     []Job     `json:"jobs"`
 	// Queue reports whether this boxd accepts queued jobs (POST /api/queue).
 	// Absent or false means no fleet queue capability.
-	Queue   bool        `json:"queue,omitempty"`
-	Updates *UpdateInfo `json:"updates,omitempty"`
-	Now     time.Time   `json:"now"`
+	Queue bool `json:"queue,omitempty"`
+	// Priority is this host's scheduling priority reported by boxd (higher
+	// wins; nil when unset, meaning default 0).
+	Priority *int        `json:"priority,omitempty"`
+	Updates  *UpdateInfo `json:"updates,omitempty"`
+	// Cloud is the cloud hosts as box last reported them (POST /api/cloud/usage), by name;
+	// CloudPaused is the page's pause switch, and Controller the fleet controller's daily
+	// requests. All three live in boxd's memory only (cloud.go).
+	Cloud       []CloudHost      `json:"cloud,omitempty"`
+	CloudPaused bool             `json:"cloudPaused,omitempty"`
+	Controller  *ControllerUsage `json:"controller,omitempty"`
+	// Source is SourceController when the fleet controller built this state from the hosts' last
+	// reports, for the page on Cloudflare: the page then polls GET /api/state instead of opening
+	// the event stream, and leaves logs, history and controls to the PC's own dashboard. boxd
+	// never sets it.
+	Source string    `json:"source,omitempty"`
+	Now    time.Time `json:"now"`
 }
+
+// SourceController is State.Source on the page the fleet controller serves.
+const SourceController = "controller"
 
 // FinishedInState is how many finished jobs State.Jobs keeps.
 const FinishedInState = 50
@@ -681,6 +711,9 @@ type ClaimThrowawayBody struct {
 	RepoKey string `json:"repoKey"`
 	Size    string `json:"size"`
 	Job     string `json:"job"`
+	// StartStopped says the client starts a stopped box it claims, so boxd
+	// may hand it one it stopped for idling.
+	StartStopped bool `json:"startStopped,omitempty"`
 }
 
 // PoolExpiryBody asks boxd to set the deadline for the current pool owner.
@@ -851,6 +884,7 @@ const (
 	CodeStopping     = "stopping"           // 409: an idle stop has reserved the box
 	CodeNeedsConfirm = "needs-confirmation" // 409: deleting needs the warning first (#247)
 	CodeIncus        = "incus"              // 502: Incus failed
+	CodeController   = "controller"         // 502: the fleet controller didn't answer
 	CodeQueueFull    = "queue-full"         // 507: the queue's snapshots would pass QueueBytes
 )
 
@@ -870,6 +904,7 @@ const (
 	EventJob     = "job"      // Job
 	EventBoxGone = "box-gone" // BoxGone
 	EventJobGone = "job-gone" // JobGone
+	EventCloud   = "cloud"    // CloudState
 )
 
 // BoxGone and JobGone name what went.

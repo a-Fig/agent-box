@@ -379,12 +379,33 @@ code {
     color 0.15s var(--ease),
     scale 0.15s var(--ease);
 }
-.btn:active:not(:disabled) {
+.btn:active:not(:disabled, [aria-disabled="true"]) {
   scale: 0.97;
 }
 .btn:disabled {
   opacity: 0.64;
   pointer-events: none;
+}
+/* A control the page can't send yet (on Cloudflare): it keeps its pointer events for its tip. */
+.btn[aria-disabled="true"],
+.icon-btn[aria-disabled="true"],
+.segmented button[aria-disabled="true"] {
+  opacity: 0.64;
+  cursor: not-allowed;
+}
+/* On Cloudflare, a control waiting for its host (up to a minute) breathes until the host answers. */
+.btn[aria-busy="true"],
+.icon-btn[aria-busy="true"],
+.segmented button[aria-busy="true"] {
+  animation: working 1.2s var(--ease) infinite alternate;
+}
+@keyframes working {
+  from {
+    opacity: 0.64;
+  }
+  to {
+    opacity: 0.32;
+  }
 }
 .btn-sm {
   height: 1.75rem;
@@ -519,6 +540,9 @@ code {
 }
 .dot-mypc {
   background: var(--mode-mypc);
+}
+.dot-warn {
+  background: var(--warning);
 }
 .dot-off {
   border: 1.5px solid var(--dot-off);
@@ -836,6 +860,20 @@ code {
 .topbar .menu-toggle {
   display: none;
   margin-left: -0.375rem;
+}
+/* On Cloudflare: what this copy of the page is, under the header. */
+.source-line {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.375rem var(--gutter);
+  border-bottom: 1px solid var(--border);
+  font-size: 0.75rem;
+  color: var(--muted-foreground);
+}
+.source-line .icon {
+  width: 0.875rem;
+  height: 0.875rem;
 }
 .content {
   flex: 1;
@@ -1215,6 +1253,14 @@ a.machine-name:hover {
 }
 .banner-bad .icon {
   color: var(--destructive-foreground);
+}
+/* A notice that isn't a fault, such as a host last heard from a while ago. */
+.banner-quiet {
+  border-color: var(--border);
+  background: color-mix(in oklab, var(--input) 20%, transparent);
+}
+.banner-quiet .icon {
+  color: var(--muted-foreground);
 }
 .banner strong {
   font-weight: 600;
@@ -1934,4 +1980,28 @@ a.hbar:hover .truncate {
 }
 .stat > * + * {
   border-top: 0;
+}
+
+/* A cloud host's page (cloud.js): its spend takes the width two meters would. */
+.cloud-meters {
+  grid-template-columns: minmax(0, 2fr) repeat(2, minmax(0, 1fr));
+}
+.meter-under {
+  margin-top: 0.375rem;
+  font-size: 0.75rem;
+  color: var(--muted-foreground);
+}
+.cloud-pause {
+  margin-left: auto;
+}
+@media (max-width: 767px) {
+  .cloud-meters {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .cloud-spend {
+    grid-column: 1 / -1;
+  }
+  .cloud-pause {
+    margin-left: 0;
+  }
 }

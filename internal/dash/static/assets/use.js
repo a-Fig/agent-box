@@ -4,8 +4,8 @@
 // the machine as Windows sees it (Machine.host); boxd adds what it knows from inside WSL. A tray from
 // before #294 reports no host, and the page then shows nothing of this.
 
-import { h, bytes, clock, timeEl } from "./dom.js";
-import { S } from "./store.js";
+import { h, bytes, timeEl } from "./dom.js";
+import { S, heardAt } from "./store.js";
 import { hint } from "./tip.js";
 
 export { useSection, fleetLine };
@@ -26,7 +26,8 @@ const boxesOn = (m, frozen = false) => [...S.boxes.values()].filter((b) => b.mac
 
 // A reading is current while the enforcer that writes it beats (dash.TrayStaleAfter, 90s). An old
 // one would be set against boxd's live numbers, which is worse than none.
-const fresh = (m) => !!m.host && m.reachable && clock.now() - Date.parse(m.host.at) < 90000;
+// On the controller, it is judged when the host last reported (heardAt).
+const fresh = (m) => !!m.host && m.reachable && heardAt(m) - Date.parse(m.host.at) < 90000;
 
 // Splits a resource of size total. used is what the machine uses in all; inBoxes what boxes use of
 // it; wsl, for memory, what the distro holds (boxes included). held and cap are what boxes count
@@ -110,9 +111,11 @@ function useSection(m) {
   );
 }
 
-// Overview's one line: the fleet's machines added up.
+// Overview's one line: the fleet's machines added up, as Windows sees them. On Cloudflare a host
+// not heard from for 3 minutes is left out: its reading is as old as its last report, and "boxes
+// use" and "open to agents" would read as now.
 function fleetLine(ms) {
-  const hs = ms.filter(fresh);
+  const hs = ms.filter((m) => !m.stale && fresh(m));
   if (!hs.length) return null;
   const sum = (f) => hs.reduce((a, m) => a + f(m), 0);
   const cpu = hs.map(cpuSplit), mem = hs.map(memSplit);

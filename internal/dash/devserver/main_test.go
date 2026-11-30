@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -70,6 +71,114 @@ func TestPageAndState(t *testing.T) {
 	var st dash.State
 	if code != 200 || json.Unmarshal(body, &st) != nil || len(st.Boxes) != 3 {
 		t.Errorf("state: %d, %d boxes", code, len(st.Boxes))
+	}
+}
+
+// The controller scenario answers as the fleet controller does in phase A: the state, with when
+// each host last reported, and single jobs; everything else is on the PC's dashboard.
+func TestControllerScenario(t *testing.T) {
+	_, ts := start(t, "controller")
+	code, _, body := call(t, ts, "GET", "/api/state", "", false)
+	var st dash.State
+	if code != 200 || json.Unmarshal(body, &st) != nil {
+		t.Fatalf("state: %d %s", code, body)
+	}
+	if st.Source != dash.SourceController || len(st.Machines) != 2 {
+		t.Fatalf("state: source %q, %d machines", st.Source, len(st.Machines))
+	}
+	if pc, other := st.Machines[0], st.Machines[1]; pc.Stale || pc.SeenAt == nil || t0.Sub(*pc.SeenAt) >= 15*time.Second || !other.Stale {
+		t.Errorf("hosts: pc seen %v stale %v, %s stale %v", pc.SeenAt, pc.Stale, other.ID, other.Stale)
+	}
+	if code, _, _ := call(t, ts, "GET", "/api/jobs/"+key(st.Jobs[0]), "", false); code != 200 {
+		t.Errorf("job: %d", code)
+	}
+	for _, p := range []string{"/api/events", "/api/jobs?limit=5", "/api/jobs/" + key(st.Jobs[0]) + "/log?offset=0", "/api/history?range=day"} {
+		code, _, body := call(t, ts, "GET", p, "", false)
+		var e controllerError
+		if json.Unmarshal(body, &e); code != 404 || e.Error != "not_on_controller" || e.Message == "" {
+			t.Errorf("%s: %d %s", p, code, body)
+		}
+	}
+	if code, _, body := call(t, ts, "POST", "/api/refusals", `{}`, true); code != 404 {
+		t.Errorf("refusals: %d %s, want 404: the controller doesn't carry it", code, body)
+	}
+}
+
+// The controller scenario queues the page's controls for the host X-Agent-Box-Host names
+// (docs/dashboard-cloud.md, phase B): the PC answers after a second, as boxd would; the stale host
+// never collects them, and they expire.
+func TestControllerCommands(t *testing.T) {
+	s, ts := start(t, "controller")
+	at := t0
+	s.mu.Lock()
+	s.now = func() time.Time { return at }
+	s.mu.Unlock()
+	wait := func(d time.Duration) {
+		s.mu.Lock()
+		at = at.Add(d)
+		s.mu.Unlock()
+	}
+	send := func(host, path, body string) (int, []byte) {
+		req, _ := http.NewRequest("POST", ts.URL+path, strings.NewReader(body))
+		req.Header.Set(dash.ControlHeader, "1")
+		req.Header.Set("Content-Type", "application/json")
+		if host != "" {
+			req.Header.Set("X-Agent-Box-Host", host)
+		}
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		var b bytes.Buffer
+		b.ReadFrom(res.Body)
+		return res.StatusCode, b.Bytes()
+	}
+	look := func(id string) pageCommand {
+		code, _, body := call(t, ts, "GET", "/api/commands/"+id, "", false)
+		var c pageCommand
+		if code != 200 || json.Unmarshal(body, &c) != nil {
+			t.Fatalf("command %s: %d %s", id, code, body)
+		}
+		return c
+	}
+	if code, body := send("", "/api/mode", `{"mode":"full"}`); code != 400 {
+		t.Errorf("no host: %d %s", code, body)
+	}
+	code, body := send("pc", "/api/mode", `{"mode":"full"}`)
+	var q struct{ ID, Status string }
+	if code != 202 || json.Unmarshal(body, &q) != nil || q.Status != "queued" || q.ID == "" {
+		t.Fatalf("queued: %d %s", code, body)
+	}
+	if c := look(q.ID); c.Status != "queued" || c.Result != nil {
+		t.Errorf("at once: %+v", c)
+	}
+	wait(commandDelay)
+	c := look(q.ID)
+	var m dash.Machine
+	if c.Status != "done" || c.Host != "pc" || c.Result == nil || c.Result.Status != 202 || json.Unmarshal(c.Result.Body, &m) != nil || m.ModeRequested == nil || m.ModeRequested.Mode != "full" {
+		t.Fatalf("done: %+v", c)
+	}
+	// A refusal comes back as the host's reply, not the controller's.
+	_, body = send("pc", "/api/mode", `{"mode":"turbo"}`)
+	json.Unmarshal(body, &q)
+	wait(commandDelay)
+	var e dash.ErrorBody
+	if c := look(q.ID); c.Status != "done" || c.Result.Status != 400 || json.Unmarshal(c.Result.Body, &e) != nil || e.Code != dash.CodeBadRequest {
+		t.Errorf("refused: %+v", c)
+	}
+	_, body = send("studio", "/api/mode", `{"mode":"full"}`)
+	json.Unmarshal(body, &q)
+	wait(commandDelay)
+	if c := look(q.ID); c.Status != "queued" {
+		t.Errorf("stale host, a second on: %+v", c)
+	}
+	wait(commandExpiry)
+	if c := look(q.ID); c.Status != "expired" || c.Result != nil {
+		t.Errorf("stale host: %+v", c)
+	}
+	if code, _, _ := call(t, ts, "GET", "/api/commands/c-nope", "", false); code != 404 {
+		t.Errorf("no such command: %d", code)
 	}
 }
 
@@ -495,5 +604,33 @@ func TestUpdatesCheck(t *testing.T) {
 	s.mu.Unlock()
 	if status, e, _ := call(t, ts, "POST", "/api/updates/check", `{}`, true); status != 502 || e.Code != dash.CodeUpdateCheck {
 		t.Fatalf("fail mode: %d %q", status, e.Code)
+	}
+}
+
+// The cloud controls answer as boxd's do (internal/boxd/cloud.go).
+func TestCloud(t *testing.T) {
+	_, ts := start(t, "cloud")
+	if code, e, _ := call(t, ts, "POST", "/api/cloud/pause", `{"paused":true}`, false); code != 403 || e.Code != dash.CodeForbidden {
+		t.Errorf("pause without the header: %d %q", code, e.Code)
+	}
+	code, _, body := call(t, ts, "POST", "/api/cloud/pause", `{"paused":true}`, true)
+	var c dash.CloudState
+	if code != 200 || json.Unmarshal(body, &c) != nil || !c.CloudPaused || len(c.Cloud) != 4 {
+		t.Errorf("pause: %d %s", code, body)
+	}
+	if code, e, _ := call(t, ts, "POST", "/api/cloud/usage", `{"host":{"name":"modal","kind":"modal","mode":"vm"}}`, true); code != 400 || e.Code != dash.CodeBadRequest {
+		t.Errorf("bad usage: %d %q", code, e.Code)
+	}
+	if code, _, body := call(t, ts, "POST", "/api/cloud/usage", `{"host":{"name":"modal","kind":"modal","running":4,"maxConcurrent":4}}`, true); code != 204 {
+		t.Errorf("usage: %d %s", code, body)
+	}
+	code, _, body = call(t, ts, "GET", "/api/state", "", false)
+	var st dash.State
+	if code != 200 || json.Unmarshal(body, &st) != nil || !st.CloudPaused || st.Controller == nil {
+		t.Fatalf("state: %d %s", code, body)
+	}
+	i := slices.IndexFunc(st.Cloud, func(c dash.CloudHost) bool { return c.Name == "modal" })
+	if i < 0 || st.Cloud[i].Running != 4 || st.Cloud[i].ReportedBy != "devserver" || len(st.Cloud) != 4 {
+		t.Errorf("after the report: %+v", st.Cloud)
 	}
 }

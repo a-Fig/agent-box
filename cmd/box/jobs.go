@@ -439,6 +439,13 @@ func localPullName(name string) bool {
 	return strings.TrimRight(name, " .") == name && !windowsDeviceName.MatchString(strings.TrimRight(stem, " "))
 }
 
+// cooled says whether boxd stopped box for idling.
+func (a *App) cooled(ctx context.Context, box string) bool {
+	insts, err := a.list(ctx)
+	in := find(insts, box)
+	return err == nil && in != nil && in.Status == "Stopped" && in.Config[jobrun.ThrowawayStopKey] == jobrun.ThrowawayStopped
+}
+
 // Pull copies a file or directory from a box into the local directory
 // local, as local/<base name>. target is a qualified or bare job ID, or a box name. A relative
 // remote path starts at the job's checkout (or the box's only checkout).
@@ -455,6 +462,9 @@ func (a *App) Pull(ctx context.Context, target, remote, local string) (string, e
 	lookup, err := a.lookupJob(target)
 	if err != nil {
 		return "", err
+	}
+	if lookup.cloud != nil {
+		return lookup.cloud.pullToDir(ctx, lookup.id.Bare, remote, local)
 	}
 	return lookup.app.pull(ctx, lookup.id.Box, lookup.id.Bare, remote, local)
 }
@@ -481,6 +491,20 @@ func (a *App) pull(ctx context.Context, box, job, remote, local string) (string,
 	var checkedRepo string
 	if !path.IsAbs(remote) {
 		base, filesOnly, err := a.execCheckoutScript(ctx, box, checkoutScript(job))
+		if err != nil && job == "" && filesOnly && a.cooled(ctx, box) {
+			// Without a job there is no .repo to read: start the box boxd
+			// stopped for idling (it stops it again once idle) and look again.
+			// The pull holds no setup reservation, so boxd can stop the box
+			// again between the start and the lookup: try up to three times.
+			for try := 0; try < 3; try++ {
+				if err = a.startIfStopped(ctx, box); err != nil {
+					break
+				}
+				if base, filesOnly, err = a.execCheckoutScript(ctx, box, checkoutScript(job)); err == nil || !filesOnly {
+					break
+				}
+			}
+		}
 		if err != nil && job != "" && filesOnly {
 			// Use the job files directly when a frozen or stopped box
 			// cannot execute the checkout script.

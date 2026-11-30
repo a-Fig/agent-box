@@ -8,21 +8,25 @@
 // and this page say what a host is without assuming it has a tray.
 
 import { h, icon, bytes, dur, plural, timeEl } from "./dom.js";
-import { S, post, applyUpdates, trayAlive, changed, jobsOf } from "./store.js";
+import { S, post, applyUpdates, setMachine, trayAlive, changed, jobsOf } from "./store.js";
 import { hint } from "./tip.js";
-import { section, empty, machineCard, banners, runningRow, boxRow, queued, queueSection } from "./views.js";
+import { section, empty, machineCard, banners, runningRow, boxRow, queued, queueSection, control } from "./views.js";
 import { row, group } from "./settings.js";
 import { drift, releaseStatus } from "./versions.js";
+import { cloudPage, cloudLeave } from "./cloud.js";
 import { useSection } from "./use.js";
 
 export { host, hostKind, hostLink };
 
 const KINDS = {
   pc: { icon: "monitor", label: "PC", about: "A Windows PC that runs boxes in WSL." },
+  modal: { icon: "cloud", label: "Modal", about: "A Modal account that runs jobs in the cloud when the PCs have no room. Each job costs money, against a monthly cap." },
+  cloud: { icon: "cloud", label: "Cloud", about: "A cloud runner that takes jobs when the PCs have no room. Each job costs money, against a monthly cap." },
 };
 
+// A PC has no kind; a cloud host (dash.CloudHost) always has one.
 function hostKind(m) {
-  return KINDS[m.kind] || KINDS.pc;
+  return KINDS[m.kind] || (m.kind ? KINDS.cloud : KINDS.pc);
 }
 
 function hostLink(m) {
@@ -42,20 +46,22 @@ function buildCell(v, what) {
   return h("div", { class: "settings-stack" }, build(v), v?.since ? h("span", { class: "muted" }, timeEl("ago", v.since, what + " ")) : null);
 }
 
-let checking = false;
-let checkErr = "";
+let checking = null; // the host a check is on its way to
+let checkErr = null; // { id, text }: what the last check said went wrong, and on which host
 
-async function checkUpdates() {
+// On Cloudflare the check runs on the host whose page it was pressed on, and its result comes back
+// in the reply, as it does from boxd.
+async function checkUpdates(machineId) {
   if (checking) return;
-  checking = true;
-  checkErr = "";
+  checking = machineId;
+  checkErr = null;
   changed();
   try {
-    applyUpdates(await post("/api/updates/check"));
+    applyUpdates(await post("/api/updates/check", {}, machineId));
   } catch (e) {
-    checkErr = e.message || "Couldn't check for updates.";
+    checkErr = { id: machineId, text: e.message || "Couldn't check for updates." };
   } finally {
-    checking = false;
+    checking = null;
     changed();
   }
 }
@@ -67,25 +73,28 @@ function statusBadge(st, key) {
 
 function latestRow(machineId) {
   const u = S.updates;
+  const mine = checking === machineId;
+  const err = checkErr?.id === machineId ? checkErr.text : "";
   return row(
     "Latest stable release",
     [u?.checkedAt ? timeEl("ago", u.checkedAt, "Last checked ") : "Not checked yet", ". Running builds stay as they are."],
     [
       value(u?.checkedAt ? u.latest || "none published" : "unknown"),
-      h(
-        "button",
+      control(
+        "check-updates-" + machineId,
         {
           class: "btn btn-sm btn-outline settings-check",
           type: "button",
-          "data-key": "check-updates-" + machineId,
+          host: machineId,
+          working: mine,
           "aria-disabled": checking ? "true" : null,
-          onclick: checkUpdates,
+          onclick: () => checkUpdates(machineId),
         },
-        icon("retry", checking ? "spin" : ""),
-        checking ? "Checking…" : "Check for updates",
+        icon("retry", mine ? "spin" : ""),
+        mine ? "Checking…" : "Check for updates",
       ),
     ],
-    checkErr ? h("p", { class: "row-error settings-error", role: "alert" }, checkErr) : null,
+    err ? h("p", { class: "row-error settings-error", role: "alert" }, err) : null,
   );
 }
 
@@ -183,7 +192,7 @@ async function saveRename(id, input) {
   ed.err = "";
   changed();
   try {
-    S.machines.set(m.id, await post("/api/machine/name", { name }));
+    setMachine(await post("/api/machine/name", { name }, m.id));
     stopRename();
   } catch (e) {
     if (ed) {
@@ -198,7 +207,7 @@ async function saveRename(id, input) {
 
 function nameHead(m, el) {
   if (ed?.id !== m.id) {
-    return h("div", { class: "host-name" }, h("h2", null, m.name), h("button", { class: "icon-btn", type: "button", title: "Rename", "aria-label": "Rename " + m.name, "data-key": "rename-open", onclick: () => startRename(m) }, icon("pencil")));
+    return h("div", { class: "host-name" }, h("h2", null, m.name), control("rename-open", { host: m.id, class: "icon-btn", type: "button", title: "Rename", "aria-label": "Rename " + m.name, onclick: () => startRename(m) }, icon("pencil")));
   }
   const key = "rename-" + m.id;
   let input = el.querySelector(`[data-key="${CSS.escape(key)}"]`);
@@ -227,10 +236,12 @@ const host = {
     this.update(el, id);
   },
   leave() {
-    if (!checking) checkErr = "";
+    if (!checking) checkErr = null;
     ed = null;
+    cloudLeave();
   },
   update(el, id) {
+    if (id.startsWith("cloud/")) return cloudPage(el, id);
     const m = S.machines.get(id);
     if (!m) {
       el.replaceChildren(h("div", { class: "page" }, empty("offline", "No such host", "The fleet has no host called " + id + ". It may have been removed.", h("a", { class: "btn btn-sm btn-outline", href: "#overview" }, "Back to Overview"))));

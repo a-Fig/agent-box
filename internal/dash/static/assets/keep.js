@@ -3,25 +3,24 @@
 // it asks first.
 
 import { h } from "./dom.js";
-import { S, post, changed } from "./store.js";
+import { S, post, changed, setMachine } from "./store.js";
 import { hint } from "./tip.js";
-import { confirmDialog } from "./views.js";
+import { confirmDialog, control } from "./views.js";
 
 export { keepRow };
 
 const DAYS = [30, 90, 180, 365]; // dash.HistoryDays
 
-const busy = new Set(); // host IDs with a change on its way
+const busy = new Map(); // host ID → the days whose change is on its way
 const errs = new Map(); // host ID → what the last change said went wrong
 
 async function send(m, days) {
   if (busy.has(m.id)) return;
-  busy.add(m.id);
+  busy.set(m.id, days);
   errs.delete(m.id);
   changed();
   try {
-    const got = await post("/api/machine/history", { days });
-    if (got?.id) S.machines.set(got.id, got);
+    setMachine(await post("/api/machine/history", { days }, m.id));
   } catch (e) {
     errs.set(m.id, e.message || "That didn't work.");
   } finally {
@@ -56,9 +55,9 @@ function keepRow(m, row, title) {
       "div",
       { class: "segmented", role: "group", "aria-label": "Days of history kept on " + m.name },
       DAYS.map((d) =>
-        h(
-          "button",
-          hint(d < m.historyDays ? "Deletes everything older than " + d + " days, after you confirm." : "Keeps " + d + " days of history.", { "aria-pressed": d === m.historyDays ? "true" : "false", "data-key": "keep-" + m.id + "-" + d, disabled: busy.has(m.id), onclick: () => pick(m, d) }),
+        control(
+          "keep-" + m.id + "-" + d,
+          hint(d < m.historyDays ? "Deletes everything older than " + d + " days, after you confirm." : "Keeps " + d + " days of history.", { host: m.id, "aria-pressed": d === m.historyDays ? "true" : "false", disabled: busy.has(m.id), working: busy.get(m.id) === d, onclick: () => pick(m, d) }),
           d + " days",
         ),
       ),
