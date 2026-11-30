@@ -952,6 +952,54 @@ func TestRunEndToEnd(t *testing.T) {
 	}
 }
 
+// A command bash can't parse ends with bash's own status and its error in the
+// log. Pasted into the wrapper as script text, each of the first four took the
+// rest of the wrapper with it or changed what it ran, so the job had no exit
+// file and was reported as lost (#378). The real start and follow scripts run
+// here in a local bash.
+func TestRunCommandBashCannotParse(t *testing.T) {
+	bash := gitBash(t)
+	root := filepath.ToSlash(t.TempDir())
+	old := workRoot
+	workRoot = root
+	defer func() { workRoot = old }()
+
+	dir := newRepo(t)
+	a, out := testApp(&fakePC{t: t, bash: bash})
+	for _, tc := range []struct {
+		name, cmd string
+		timeout   time.Duration
+		code      int
+		want      string
+	}{
+		{name: "unbalanced quote", cmd: "echo 'oops", code: 2, want: "unexpected EOF"},
+		{name: "unbalanced parenthesis", cmd: "echo oops )", code: 2, want: "syntax error"},
+		// Pasted in, this closed the wrapper's subshell and opened another: exit 5.
+		{name: "text that would close the wrapper's subshell", cmd: "exit 0 ) ; ( exit 5", code: 2, want: "syntax error"},
+		{name: "unbalanced quote under a timeout", cmd: "echo 'oops", timeout: time.Minute, code: 2, want: "unexpected EOF"},
+		// Bash warns and runs it; pasted in, the document swallowed the wrapper's end.
+		{name: "here-document with no end", cmd: "cat <<EOF\nstill here", code: 0, want: "still here"},
+		{name: "several lines", cmd: "echo one\nif true; then\n  echo two\nfi\nexit 4", code: 4, want: "one\ntwo\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out.Reset()
+			r, err := a.Run(context.Background(), RunOpts{Dir: dir, Cmd: []string{tc.cmd}, Timeout: tc.timeout})
+			got := strings.ReplaceAll(out.String(), "\r", "")
+			if err != nil || r.State != stateDone || r.Code != tc.code || !strings.Contains(got, tc.want) {
+				t.Fatalf("Run = %+v, %v; want done with exit %d and %q in the output\n%s", r, err, tc.code, tc.want, got)
+			}
+			// The wrapper ran to its end: it recorded the exit and removed the bundle.
+			exit, err := os.ReadFile(filepath.Join(root, ".box", r.Job+".exit"))
+			if err != nil || strings.TrimSpace(string(exit)) != fmt.Sprint(tc.code) {
+				t.Errorf("exit file = %q, %v; want %d", exit, err, tc.code)
+			}
+			if left, _ := filepath.Glob(filepath.Join(root, ".box", "*.bundle")); len(left) != 0 {
+				t.Errorf("bundles left behind: %v", left)
+			}
+		})
+	}
+}
+
 func TestRunKeepsJobExpiryWhileAnotherJobRuns(t *testing.T) {
 	f := &fakePC{t: t, insts: []instance{{Name: "my-repo", Status: "Running"}}, log: "ok\n", exit: "0\n", running: "my-repo.20261123-110000-beef\n"}
 	a, out := testApp(f)

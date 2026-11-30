@@ -79,6 +79,13 @@ exit "$status"`, secs, Shq("exec 2>&4 3>&- 4>&-\n"+cmd))
 // same repo in the same box take turns (flock), since they share the
 // checkout. The payload runs without the lock's FD, so a background child it
 // leaves behind can't keep holding the lock.
+//
+// The payload reaches the wrapper as one quoted word for eval, never as
+// script text. Pasted in, a command bash couldn't parse (an unbalanced quote
+// or parenthesis, a here-document with no end) took the rest of the wrapper
+// with it: the wrapper died before writing <job>.exit, and the job was
+// reported as lost (#378). Now such a command ends with bash's own status, 2,
+// and its error in the log, and no command text can change the wrapper.
 func StartScript(root, job, ref, repo, payload string) string {
 	w := root
 	f := w + "/.box/" + job
@@ -91,7 +98,7 @@ if git init -q %[1]s/%[3]s && cd %[1]s/%[3]s &&
    git fetch -q %[2]s.bundle refs/agent-box/%[4]s &&
    git checkout -q --force --detach FETCH_HEAD && git clean -fdq; then
   (
-%[5]s
+    eval %[5]s
   ) 9>&-
   code=$?
 else
@@ -101,7 +108,7 @@ fi
 rm -f %[2]s.bundle
 echo $code > %[2]s.exit.tmp && ln %[2]s.exit.tmp %[2]s.exit 2>/dev/null
 rm -f %[2]s.exit.tmp
-`, w, f, repo, ref, payload, Shq(job))
+`, w, f, repo, ref, Shq(payload), Shq(job))
 	// The log is created before the job starts, so a follow that begins at
 	// once never sees "no job".
 	return JobPIDFn + fmt.Sprintf("mkdir -p %[1]s/.box && : > %[3]s.log && echo %[4]s > %[3]s.repo && { setsid nohup bash -lc %[2]s >> %[3]s.log 2>&1 < /dev/null & } && [ -n \"$(jobpid %[3]s)\" ]",
