@@ -17,14 +17,11 @@ import (
 )
 
 // The history is JSON lines in Dir (docs/ui.md, "History"): events-DATE.jsonl,
-// kept EventDays, and samples-DATE.jsonl, kept SampleDays. Every line has
+// and samples-DATE.jsonl, both kept as long as the host's setting says
+// (retention.go). Every line has
 // "v": 1; a reader skips a line it can't parse, so a crash mid-write loses
 // that line only.
-const (
-	EventDays  = 180
-	SampleDays = 14
-	TailDays   = 30 // a job's kept tail is dropped from its events after this
-)
+const TailDays = 30 // a job's kept tail is dropped from its events after this
 
 // Event types in the events files.
 const (
@@ -75,17 +72,19 @@ type controlRec struct {
 	By     string `json:"by"`
 }
 
-// sample is one line of a samples file, each minute, for the machine. Files
-// written before 2026-11-25 also hold a line per box ("kind":"box"), which
-// nothing reads.
+// sample is one line of a samples file: each minute, one for the machine and
+// one per box with what it used (kind "use", in Use). Files written before
+// 2026-11-25 also hold a line per box of kind "box", which nothing reads.
 type sample struct {
 	V        int       `json:"v"`
 	At       time.Time `json:"at"`
-	Kind     string    `json:"kind"` // machine
-	MemUsed  int64     `json:"memUsed"`
+	Kind     string    `json:"kind"` // machine or use
+	MemUsed  int64     `json:"memUsed,omitempty"`
 	MemCap   int64     `json:"memCap,omitempty"`
 	MemAlloc int64     `json:"memAlloc,omitempty"` // what boxes hold of the cap
 	WSL      int64     `json:"wslMemory,omitempty"`
+	Queued   int       `json:"queued,omitempty"` // jobs waiting in the queue
+	Use      *boxUse   `json:"use,omitempty"`
 }
 
 type boxSpan struct {
@@ -134,8 +133,17 @@ type History struct {
 	refusals []refusalAt
 	queueAdd []time.Time
 	waits    []waitAt
-	evicted  map[string]evictAt  // kept throwaways the queue deleted for room, by box name
-	memDays  map[string][]memAgg // done days' minute samples, by UTC hour
+	evicted  map[string]evictAt   // kept throwaways the queue deleted for room, by box name
+	days     int                  // how many days to keep; 0 until a poll has read it
+	pruneDue bool                 // days changed since the last prune
+	hourly   map[string][]hourAgg // done days' minute samples, by UTC hour
+}
+
+// hourAgg is an hour's minute samples: the machine's memory, and each size's
+// box time.
+type hourAgg struct {
+	mem   memAgg
+	boxes map[string]dash.BoxTime
 }
 
 type memAgg struct {
@@ -148,7 +156,7 @@ func OpenHistory(dir string, now func() time.Time) (*History, error) {
 	if err := os.MkdirAll(dir, 0o750); err != nil {
 		return nil, err
 	}
-	h := &History{dir: dir, now: now, jobs: map[string]*dash.Job{}, boxes: map[string]*boxSpan{}, evicted: map[string]evictAt{}, memDays: map[string][]memAgg{}}
+	h := &History{dir: dir, now: now, jobs: map[string]*dash.Job{}, boxes: map[string]*boxSpan{}, evicted: map[string]evictAt{}, hourly: map[string][]hourAgg{}}
 	files, _ := filepath.Glob(filepath.Join(dir, "events-*.jsonl"))
 	slices.Sort(files)
 	for _, f := range files {
@@ -289,8 +297,8 @@ func appendLine(path string, b []byte) error {
 	return err
 }
 
-// Prune deletes files past their keep and drops kept tails older than
-// TailDays from the events files.
+// Prune deletes files and jobs past their keep, and drops kept tails older
+// than TailDays from the events files. Until SetDays it does nothing.
 func (h *History) Prune() error {
 	now := h.now().UTC()
 	day := func(name, prefix string) (time.Time, bool) {
@@ -299,28 +307,36 @@ func (h *History) Prune() error {
 	}
 	h.mu.Lock() // Record appends to these files
 	defer h.mu.Unlock()
+	if h.days == 0 {
+		return nil
+	}
 	var errs []error
-	for _, k := range []struct {
-		prefix string
-		keep   int
-	}{{"events-", EventDays}, {"samples-", SampleDays}} {
-		files, _ := filepath.Glob(filepath.Join(h.dir, k.prefix+"*.jsonl"))
+	for _, prefix := range []string{"events-", "samples-"} {
+		files, _ := filepath.Glob(filepath.Join(h.dir, prefix+"*.jsonl"))
 		for _, f := range files {
-			t, ok := day(filepath.Base(f), k.prefix)
+			t, ok := day(filepath.Base(f), prefix)
 			if !ok {
 				continue
 			}
 			age := now.Sub(t)
 			switch {
-			case age > time.Duration(k.keep+1)*24*time.Hour:
+			case h.expired(t):
 				if err := os.Remove(f); err != nil {
 					errs = append(errs, err)
 				}
-			case k.prefix == "events-" && age > time.Duration(TailDays+1)*24*time.Hour:
+				if prefix == "samples-" {
+					delete(h.hourly, t.Format("2006-01-02"))
+				}
+			case prefix == "events-" && age > time.Duration(TailDays+1)*24*time.Hour:
 				if err := stripTails(f); err != nil {
 					errs = append(errs, err)
 				}
 			}
+		}
+	}
+	for key, j := range h.jobs {
+		if h.expired(j.StartedAt) && (j.State == dash.JobDone || j.State == dash.JobLost) {
+			delete(h.jobs, key)
 		}
 	}
 	h.dropOldTails()
@@ -564,11 +580,7 @@ func endOf(j dash.Job) time.Time {
 	return j.StartedAt
 }
 
-// repoShort is a repo's last path element without .git, as the page names it.
-func repoShort(url string) string {
-	url = strings.TrimSuffix(strings.TrimSuffix(url, "/"), ".git")
-	return url[strings.LastIndex(url, "/")+1:]
-}
+func repoShort(url string) string { return dash.RepoShort(url) }
 
 // Live is what the watcher knows now, for the history's last bucket.
 type Live struct {
@@ -590,15 +602,28 @@ func (h *History) Range(rng string, live Live) dash.History {
 	back := time.Duration(n) * step
 	out := dash.History{Range: rng, Buckets: h.buckets(start, step, n, now),
 		Previous: dash.Total(h.buckets(start.Add(-back), step, n, now.Add(-back)))}
+	out.Queued = dash.QueueTotal(out.Buckets)
 	h.mu.Lock()
 	out.Segments = segments(h.modes, start, now, live.Mode)
+	var jobs []dash.Job
+	for _, j := range h.jobs {
+		if !j.StartedAt.Before(start) {
+			jobs = append(jobs, *j)
+		}
+	}
 	h.mu.Unlock()
-	h.fillMemory(out.Buckets, step, live.MemCap)
+	out.RunTimes = dash.RunTimesOf(jobs, start, now)
+	out.SizeUse = dash.SizeUseOf(jobs, HostConfig(false).Sizes, start, now)
+	var first time.Time
+	out.BoxTime, first = h.fillSamples(out.Buckets, step, live.MemCap)
+	if first.Sub(start) > step {
+		out.BoxTimeSince = &first
+	}
 	return out
 }
 
 // buckets counts jobs, box-hours, refusals and the queue into n buckets of
-// step from start, up to upto; memory is filled in by fillMemory.
+// step from start, up to upto; memory is filled in by fillSamples.
 func (h *History) buckets(start time.Time, step time.Duration, n int, upto time.Time) []dash.Bucket {
 	out := make([]dash.Bucket, n)
 	durs := make([]map[string][]float64, n)
@@ -675,14 +700,15 @@ func (h *History) buckets(start time.Time, step time.Duration, n int, upto time.
 	}
 	for i, ws := range waits {
 		if len(ws) > 0 {
-			out[i].Queued.Started, out[i].Queued.MedianWaitSeconds = len(ws), median(ws)
+			out[i].Queued.Started, out[i].Queued.MedianWaitSeconds, out[i].Queued.P90WaitSeconds = len(ws), dash.Median(ws), dash.P90(ws)
+			out[i].Waits = ws
 		}
 	}
 	h.mu.Unlock()
 
 	for i, byRepo := range durs {
 		for r, ds := range byRepo {
-			out[i].MedianSeconds.ByRepo[r] = median(ds)
+			out[i].MedianSeconds.ByRepo[r] = dash.Median(ds)
 		}
 	}
 	return out
@@ -722,19 +748,21 @@ func segments(modes []modeAt, start, now time.Time, cur modeRec) []dash.Segment 
 	return segs
 }
 
-// fillMemory sets each bucket's MemUsed (the mean of the machine's minute
-// samples) and MemCap (the largest cap sampled, else the cap now).
-func (h *History) fillMemory(bs []dash.Bucket, step time.Duration, capNow int64) {
+// fillSamples sets each bucket's MemUsed (the mean of the machine's minute
+// samples) and MemCap (the largest cap sampled, else the cap now), and
+// returns the range's box time by size and the first hour that has any.
+func (h *History) fillSamples(bs []dash.Bucket, step time.Duration, capNow int64) (boxTime map[string]dash.BoxTime, first time.Time) {
+	boxes := map[string]dash.BoxTime{}
 	if len(bs) == 0 {
-		return
+		return boxes, first
 	}
 	today := h.now().UTC().Format("2006-01-02")
 	from, to := bs[0].Start, bs[len(bs)-1].Start.Add(step)
 	sums := make([]memAgg, len(bs))
 	for d := from.Truncate(24 * time.Hour); d.Before(to); d = d.Add(24 * time.Hour) {
 		date := d.Format("2006-01-02")
-		hours := h.memDay(date, date != today)
-		for hr, a := range hours {
+		for hr, ha := range h.sampleDay(date, date != today) {
+			a := ha.mem
 			t := d.Add(time.Duration(hr) * time.Hour)
 			if t.Before(from) || !t.Before(to) {
 				continue
@@ -743,6 +771,14 @@ func (h *History) fillMemory(bs []dash.Bucket, step time.Duration, capNow int64)
 			sums[i].sum += a.sum
 			sums[i].n += a.n
 			sums[i].cap = max(sums[i].cap, a.cap)
+			if len(ha.boxes) > 0 && first.IsZero() {
+				first = t
+			}
+			for size, bt := range ha.boxes {
+				sum := boxes[size]
+				sum.Add(bt)
+				boxes[size] = sum
+			}
 		}
 	}
 	for i := range bs {
@@ -755,33 +791,55 @@ func (h *History) fillMemory(bs []dash.Bucket, step time.Duration, capNow int64)
 			bs[i].MemCap = capNow
 		}
 	}
+	for size, bt := range boxes {
+		boxes[size] = bt.Round()
+	}
+	return boxes, first
 }
 
-// memDay reads a day's machine samples into 24 hourly sums; a finished day
-// is cached.
-func (h *History) memDay(date string, done bool) []memAgg {
+// sampleDay reads a day's samples into 24 hourly sums; a finished day is
+// cached. A minute's box lines follow its machine line and share its time,
+// which says whether jobs were queued.
+func (h *History) sampleDay(date string, done bool) []hourAgg {
 	h.mu.Lock()
-	if a, ok := h.memDays[date]; ok {
+	if a, ok := h.hourly[date]; ok {
 		h.mu.Unlock()
 		return a
 	}
 	h.mu.Unlock()
-	a := make([]memAgg, 24)
+	a := make([]hourAgg, 24)
+	var queuedAt time.Time // the last machine line with jobs queued
 	eachLine(filepath.Join(h.dir, "samples-"+date+".jsonl"), func(b []byte) {
-		if !bytes.Contains(b, []byte(`"machine"`)) {
+		var s sample
+		if json.Unmarshal(b, &s) != nil || s.V != 1 {
 			return
 		}
-		var s sample
-		if json.Unmarshal(b, &s) == nil && s.V == 1 && s.Kind == "machine" {
-			hr := s.At.UTC().Hour()
-			a[hr].sum += s.MemUsed
-			a[hr].n++
-			a[hr].cap = max(a[hr].cap, s.MemCap)
+		hr := &a[s.At.UTC().Hour()]
+		switch {
+		case s.Kind == "machine":
+			hr.mem.sum += s.MemUsed
+			hr.mem.n++
+			hr.mem.cap = max(hr.mem.cap, s.MemCap)
+			if s.Queued > 0 {
+				queuedAt = s.At
+			}
+		case s.Kind == "use" && s.Use != nil:
+			u := s.Use
+			bt := dash.BoxTime{Working: u.Working, Low: u.Low, Idle: u.Idle, Frozen: u.Frozen, Stopped: u.Stopped}
+			if s.At.Equal(queuedAt) {
+				bt.WhileQueued = u.Idle + u.Stopped
+			}
+			if hr.boxes == nil {
+				hr.boxes = map[string]dash.BoxTime{}
+			}
+			sum := hr.boxes[u.Size]
+			sum.Add(bt)
+			hr.boxes[u.Size] = sum
 		}
 	})
 	if done {
 		h.mu.Lock()
-		h.memDays[date] = a
+		h.hourly[date] = a
 		h.mu.Unlock()
 	}
 	return a
@@ -802,15 +860,6 @@ func earlier(a, b time.Time) time.Time {
 }
 
 func round2(f float64) float64 { return math.Round(f*100) / 100 }
-
-func median(ds []float64) float64 {
-	slices.Sort(ds)
-	n := len(ds)
-	if n%2 == 1 {
-		return math.Round(ds[n/2])
-	}
-	return math.Round((ds[n/2-1] + ds[n/2]) / 2)
-}
 
 // JobByID finds the newest recorded job of a box name and ID.
 func (h *History) JobByID(box, id string) (dash.Job, bool) {

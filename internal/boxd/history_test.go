@@ -115,6 +115,7 @@ func TestHistoryRangeAndPrune(t *testing.T) {
 
 	// Pruning drops the 40-day-old tail from its file, and a reopened
 	// history skips a truncated last line.
+	h.SetDays(dash.DefaultHistoryDays)
 	if err := h.Prune(); err != nil {
 		t.Fatal(err)
 	}
@@ -133,6 +134,11 @@ func TestHistoryRangeAndPrune(t *testing.T) {
 		t.Fatal("read a truncated line")
 	}
 	now = t0.Add(200 * 24 * time.Hour)
+	h2.Prune()
+	if _, err := os.Stat(old); err != nil {
+		t.Fatal("pruned before it knew how long to keep")
+	}
+	h2.SetDays(dash.DefaultHistoryDays)
 	h2.Prune()
 	if _, err := os.Stat(old); !os.IsNotExist(err) {
 		t.Fatal("180-day file kept")
@@ -160,14 +166,18 @@ func TestHistoryCountsQueuedJobsAndWaits(t *testing.T) {
 	check := func(h *History) {
 		t.Helper()
 		r := h.Range(dash.RangeDay, Live{})
-		want := map[int]dash.QueueCounts{21: {Jobs: 2, Started: 1, MedianWaitSeconds: 1800}, 22: {Jobs: 1, Started: 3, MedianWaitSeconds: 1200}}
+		want := map[int]dash.QueueCounts{21: {Jobs: 2, Started: 1, MedianWaitSeconds: 1800, P90WaitSeconds: 1800}, 22: {Jobs: 1, Started: 3, MedianWaitSeconds: 1200, P90WaitSeconds: 3000}}
 		for i, b := range r.Buckets {
 			if b.Queued != want[i] {
 				t.Fatalf("bucket %d (%s): %+v, want %+v", i, b.Start.Format("15:04"), b.Queued, want[i])
 			}
 		}
-		if w := h.Range(dash.RangeWeek, Live{}).Buckets[6].Queued; w.Jobs != 3 || w.Started != 4 || w.MedianWaitSeconds != 1500 {
+		if w := h.Range(dash.RangeWeek, Live{}).Buckets[6].Queued; w.Jobs != 3 || w.Started != 4 || w.MedianWaitSeconds != 1500 || w.P90WaitSeconds != 3000 {
 			t.Fatalf("week: %+v", w)
+		}
+		// The day's p90 comes from its four waits, not from its buckets' figures.
+		if q, want := r.Queued, (dash.QueueCounts{Jobs: 3, Started: 4, MedianWaitSeconds: 1500, P90WaitSeconds: 3000}); q != want {
+			t.Fatalf("day total: %+v, want %+v", q, want)
 		}
 	}
 	check(h)

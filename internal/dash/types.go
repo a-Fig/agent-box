@@ -14,6 +14,7 @@ import (
 	"io"
 	"math"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -101,6 +102,20 @@ type Machine struct {
 	// Updates is the host's update choice for its boxd and tray, set from the page (#329). Null
 	// from a boxd from before it.
 	Updates *UpdateSetting `json:"updates"`
+	// HistoryDays is how many days of history the host keeps, one of HistoryDays, set from the page
+	// (#337). 0 from a boxd from before it.
+	HistoryDays int `json:"historyDays"`
+}
+
+// HistoryDays are the choices for Machine.HistoryDays, shortest first.
+var HistoryDays = []int{30, 90, 180, 365}
+
+// DefaultHistoryDays is how many days of history a host keeps until that is set.
+const DefaultHistoryDays = 180
+
+// HistoryDaysBody is POST /api/machine/history. Fewer days than before deletes what is older.
+type HistoryDaysBody struct {
+	Days int `json:"days"`
 }
 
 // UpdateSetting is what a host's boxd and tray install on their own: Channel is "off", "stable"
@@ -337,6 +352,41 @@ type Job struct {
 	// Evicted is the queued job whose room took this job's kept throwaway
 	// box after it ended, or "" (#143).
 	Evicted string `json:"evicted,omitempty"`
+	// Usage is what its box used while it ran, set when it ends. Null when it ran too briefly to
+	// be read, or ended before boxd kept this (#177).
+	Usage *Usage `json:"usage,omitempty"`
+}
+
+// Usage is what a box used over some time, from boxd's readings about every 3 seconds: a maximum
+// is the highest reading, so a spike between two can be missed. CPU is a share of the box's
+// limits.cpu, from 0 to 100. Memory is RAM without the file cache or reclaimable kernel memory, so
+// it stops near the limit while a box swaps. Swap leaves out pages that are in RAM too. What it
+// needed is MemSwapMax, not MemMax + SwapMax: those can be from different moments, as when My PC
+// moves a box to swap. "High" is at or above 90% of the limit, for memory RAM alone. Compare
+// CPUSeconds and MemSeconds with a job's length: a boxd restart drops what came before it (OOM
+// kills too), and time frozen isn't read.
+type Usage struct {
+	CPUs           int     `json:"cpus"`       // limits.cpu, the most it was: the mode changes it
+	CPUSeconds     float64 `json:"cpuSeconds"` // how long CPU was read for (not CPU time): 0 is no data
+	CPUPct         float64 `json:"cpuPct"`     // the mean
+	CPUMaxPct      float64 `json:"cpuMaxPct"`
+	CPUHighSeconds float64 `json:"cpuHighSeconds"`
+	MemLimit       int64   `json:"memLimit"`
+	MemSeconds     float64 `json:"memSeconds"` // how long memory was read for: 0 is no data
+	MemAvg         int64   `json:"memAvg"`
+	MemMax         int64   `json:"memMax"`
+	MemHighSeconds float64 `json:"memHighSeconds"`
+	SwapAvg        *int64  `json:"swapAvg"` // null when there's no data
+	SwapMax        *int64  `json:"swapMax"`
+	MemSwapMax     *int64  `json:"memSwapMax"` // the most RAM and swap in one reading; null when swap can't be read, even if RAM was
+	// How much of the time some task stalled for a core or for memory, from 0 to 100. Null when
+	// there's no data. Other boxes on the same cores raise CPUWaitPct too.
+	CPUWaitPct *float64 `json:"cpuWaitPct"`
+	MemWaitPct *float64 `json:"memWaitPct"`
+	OOMKills   int64    `json:"oomKills"`
+	// Shared is whether another job ran on the box at the same time: the figures are the box's,
+	// so they include it.
+	Shared bool `json:"shared,omitempty"`
 }
 
 // TailBytes is how much of a job's log its Tail keeps.
@@ -498,15 +548,19 @@ type Bucket struct {
 	MemSamples    int           `json:"memSamples"` // minute samples behind MemUsed: 0 is no data, not no use
 	MemCap        int64         `json:"memCap"`
 	Queued        QueueCounts   `json:"queued"`
+	// Waits are the waits behind Queued, so a range's p50 and p90 come from
+	// the waits themselves rather than from its buckets' figures.
+	Waits []float64 `json:"-"`
 }
 
 // QueueCounts is a bucket's jobs queued (by when they were queued, cancelled
 // and dropped ones too), and the queued jobs that started in it with their
-// median wait.
+// waits' median (p50) and 90th percentile (p90).
 type QueueCounts struct {
 	Jobs              int     `json:"jobs"`
 	Started           int     `json:"started"`
 	MedianWaitSeconds float64 `json:"medianWaitSeconds"`
+	P90WaitSeconds    float64 `json:"p90WaitSeconds"`
 }
 
 // Segment is a stretch of one mode, for the timeline.
@@ -551,6 +605,15 @@ type History struct {
 	Buckets  []Bucket  `json:"buckets"`
 	Segments []Segment `json:"segments"`
 	Previous Totals    `json:"previous"`
+	// The whole range's, worked out from its jobs and minute samples (summary.go).
+	RunTimes RunTimeSet         `json:"runTimes"`
+	SizeUse  []SizeUse          `json:"sizeUse"`
+	BoxTime  map[string]BoxTime `json:"boxTime"` // by size
+	// BoxTimeSince is the hour of the range's first box data, when that is over a bucket after the
+	// range starts: BoxTime then covers only part of it.
+	BoxTimeSince *time.Time `json:"boxTimeSince,omitempty"`
+	// Queued is the whole range's queue: QueueTotal of the buckets.
+	Queued QueueCounts `json:"queued"`
 }
 
 // Totals adds up a span of buckets: jobs by result (a running job has none
@@ -579,6 +642,40 @@ func Total(bs []Bucket) Totals {
 	}
 	t.BoxHours = math.Round(t.BoxHours*100) / 100
 	return t
+}
+
+// QueueTotal is the queue over bs: the jobs queued, and the waits of every
+// queued job that started, at p50 and p90.
+func QueueTotal(bs []Bucket) QueueCounts {
+	var q QueueCounts
+	var ws []float64
+	for _, b := range bs {
+		q.Jobs += b.Queued.Jobs
+		ws = append(ws, b.Waits...)
+	}
+	if len(ws) > 0 {
+		q.Started, q.MedianWaitSeconds, q.P90WaitSeconds = len(ws), Median(ws), P90(ws)
+	}
+	return q
+}
+
+// Median is the middle of ds in whole seconds, the mean of the middle two for
+// an even count. It sorts ds, which must not be empty.
+func Median(ds []float64) float64 {
+	slices.Sort(ds)
+	n := len(ds)
+	if n%2 == 1 {
+		return math.Round(ds[n/2])
+	}
+	return math.Round((ds[n/2-1] + ds[n/2]) / 2)
+}
+
+// P90 is the 90th percentile of ds by nearest rank, in whole seconds: the
+// smallest value at least 90% of ds are at or under. It sorts ds, which must
+// not be empty.
+func P90(ds []float64) float64 {
+	slices.Sort(ds)
+	return math.Round(percentile(ds, 90))
 }
 
 // Why a run was turned away with exit 75: RefusalBody.Why and the key of a

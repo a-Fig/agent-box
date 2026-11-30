@@ -1,16 +1,16 @@
 # Documentation
 
 Start with the job in front of you.
-The root [README](../README.md) carries the commands.
+The root [README](../README.md) is the overview and quick start; [box.md](box.md) carries the commands.
 These pages explain the choices behind them and what to check when they do not work.
 
 ## Reader paths
 
 | You need to | Read first | Then |
 |---|---|---|
-| Set up a host | [Root README: Quick start](../README.md#quick-start-a-linux-server) | [provision/README.md](../provision/README.md), then [DESIGN.md](DESIGN.md) for why the host is shaped that way |
-| Give an agent the box tools | [agents/join.md](agents/join.md) | [Root README: Using `box`](../README.md#using-box) for the command surface |
-| Run work and follow it | [Root README: Using `box`](../README.md#using-box) | [queue.md](queue.md) when a run waits, [DESIGN.md](DESIGN.md) for push, digest and box lifetime |
+| Set up a host | [Root README: Get started](../README.md#get-started) | [provision/README.md](../provision/README.md), then [DESIGN.md](DESIGN.md) for why the host is shaped that way |
+| Give an agent the box tools | [agents/join.md](agents/join.md) | [box.md](box.md) for the command surface |
+| Run work and follow it | [box.md](box.md) | [queue.md](queue.md) when a run waits, [DESIGN.md](DESIGN.md) for push, digest and box lifetime |
 | Use the dashboard or modes | [ui.md](ui.md) | [DESIGN.md](DESIGN.md) for tray enforcement and memory |
 | Work out why a run did not start | [Start with `box status`](#when-something-does-not-work) below | [queue.md](queue.md) for a waiting run, [ui.md](ui.md) when the PC cannot be reached, [testing.md](testing.md) for the live checks |
 | Change or test agent-box | [testing.md](testing.md) | [releasing.md](releasing.md) before shipping, [pr-media.md](pr-media.md) for pictures in a pull request |
@@ -35,7 +35,7 @@ Its first line is the short answer: whether offloading is worth trying, what roo
 - **A test result looks wrong.** Boxes run commands as root.
   A reused repo box keeps its checkout and caches between runs; across boxes, only `/cache`
   is persistence shared between them.
-  The root [README](../README.md#using-box) covers the root-user case and box lifetime.
+  [box.md](box.md) covers the root-user case and box lifetime.
 
 For a change to `box`, provisioning or the tray, use the live smoke test in [testing.md](testing.md#live-smoke-test-on-the-real-pc) before it merges.
 
@@ -43,6 +43,7 @@ For a change to `box`, provisioning or the tray, use the live smoke test in [tes
 
 | Page | Reader | Status |
 |---|---|---|
+| [box.md](box.md) | Agents and people running work on a box | Current `box` CLI and MCP reference |
 | [VISION.md](VISION.md) | Anyone deciding what agent-box should become | Current direction, dated 2026-11-26 |
 | [DESIGN.md](DESIGN.md) | Contributors changing architecture | Current design and measured history |
 | [queue.md](queue.md) | Contributors and agents waiting on a run | Current behaviour and API |

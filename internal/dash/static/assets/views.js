@@ -6,6 +6,7 @@ import { h, icon, clock, dur, bytes, pct, shortRepo, plural, stamp, hhmm, timeEl
 import { S, api, post, changed, toast, jobsOf, boxOf, machineOf, trayAlive } from "./store.js";
 import { fleetLine } from "./use.js";
 import { hint, hideTip } from "./tip.js";
+import { jobUse } from "./usage.js";
 
 export { overview, boxes, jobs, jobsHref, modeDot, jobDetail, confirmDialog, checkDialog, empty, section, modeLabel, jobBox, fold, machineCard, banners, runningRow, boxRow, queued, queueSection, control, tailsOpen, setTails, MODE_HINTS, RESULT_HINTS };
 
@@ -1170,7 +1171,7 @@ const jobDetail = {
       }
       const now = lookups.get(key);
       let body = empty("retry", "Loading the job…", null);
-      const gone = S.cloud ? "The controller has no job with this key: it keeps each host's running jobs and its last 50 finished. Older jobs are on the PC's dashboard." : "boxd has no job with this key. Its history keeps jobs for 180 days.";
+      const gone = S.cloud ? "The controller has no job with this key: it keeps each host's running jobs and its last 50 finished. Older jobs are on the PC's dashboard." : "boxd has no job with this key. Its history may no longer keep it: Settings says how long it does.";
       if (now?.state === "missing") body = empty("search", "Job not found", gone, h("a", { class: "btn btn-sm btn-outline", href: "#jobs" }, "Back to Jobs"));
       if (now?.state === "error")
         body = empty("alert", "Couldn't load the job", now.error, h("button", { class: "btn btn-sm btn-outline", onclick: () => ((now.state = "retry"), changed()) }, "Try again"));
@@ -1225,6 +1226,7 @@ const jobDetail = {
           kv("Started", stamp(j.startedAt)),
           kv(live ? "Running for" : "Took", elapsed(j)),
           kv("Exit", j.exit == null ? (j.state === "lost" ? "never read" : "—") : String(j.exit), j.exit == null ? (j.state === "lost" ? RESULT_HINTS.lost : null) : exitHint(j.exit)),
+          jobUse(j.usage).map((r) => kv(...r)),
           kv("Host", j.agent?.host),
           kv("Worktree", j.agent?.worktree),
         ),

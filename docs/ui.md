@@ -132,7 +132,9 @@ restart. `Machine.Config` carries the sizes, times and GPU flag (boxd needs `/de
 
 **Settings** (2026-11-26, #158; trimmed by #290) holds only what can be changed here: the
 theme and whether running jobs' logs start folded (#325), both saved in this browser, and above
-them **Updates** (#329, `updates.js`), saved on each host. A host's name and mode stay on its own
+them **Updates** (#329, `updates.js`) and **History** (#337, `keep.js`), saved on each host.
+History is how long the host keeps its jobs and usage; a shorter time asks first, since it deletes
+what is older, and a boxd from before #337 has no row. A host's name and mode stay on its own
 page (Tyler, 2026-11-28). Updates is Murmur's Settings → About and Updates in one row per host
 (titled with the host's name): a line with what boxd and the tray run,
 "Up to date" or what's out on the host's channel, and when boxd last checked; the switch Off /
@@ -142,14 +144,21 @@ what a hold does. The host's page keeps the builds and Check for updates. Only t
 the mode key; the update keys are boxd's, as the name is (docs/releasing.md, Channels). A boxd
 from before #329 sends no `updates`, and its row isn't shown.
 
-**History**: charts over a day or a week:
+**History**: charts over a day, a week or 30 days:
 - jobs per day by result;
 - box-hours by size;
 - what agents use boxes for: jobs by kind (see Use cases below);
 - the busiest repos and agents;
-- the median run time per repo;
-- a mode timeline, with the runs it turned away (refusals), so it is plain what My PC costs
-  agents;
+- how long passed and failed jobs take (average, p10, p50, p90 and p99, or the longest job when
+  there are under 100), by result, size, repo or kind, and the median per repo;
+- how full each size gets: its jobs' CPU and RAM at p50 and p90, how many filled them, and how many
+  would fit the next size down, without jobs that shared a box or that boxd read too little of;
+- how each size's boxes spend their time, the room they hold with no job, and how much of that
+  passed while jobs were queued (`usage.js`, #337);
+- a mode timeline, with the runs it turned away (refusals) and the runs it queued, so it is
+  plain what My PC costs agents;
+- how long queued runs waited, per hour or day: a column to the median (p50) with a faint cap to
+  p90, and the range's two on the queued tile;
 - memory in use against the cap.
 
 ## Controls
@@ -255,14 +264,40 @@ otherwise), masks the tail as it masks every tail, records the end, and answers 
 ### History
 
 `boxd` writes JSON lines to `/var/lib/agent-box/history/`, in two kinds of files:
-- **`events-YYYY-MM-DD.jsonl`**, kept 180 days:
+- **`events-YYYY-MM-DD.jsonl`**:
   - job started and job ended, with the `.meta`, exit code and duration;
   - box created and box deleted;
   - mode changes and controls (with the device; a mode request is a control);
   - refusals.
-- **`samples-YYYY-MM-DD.jsonl`**, kept 14 days: a line for the machine each minute (memory used,
-  the cap, what boxes hold of it, WSL's memory). Files from before 2026-11-25 also have a line per
-  box, which nothing reads.
+- **`samples-YYYY-MM-DD.jsonl`**. Each minute they get:
+  - a line for the machine: memory used, the cap, what boxes hold of it, WSL's memory, and how many
+    jobs are queued;
+  - a line per box (kind `use`, #337): its size, what it used (`dash.Usage`), and how many seconds
+    it spent working, running a job under 5% CPU, on with no job, frozen, or stopped.
+
+  Files from before 2026-11-25 also have a line per box of kind `box`, which nothing reads.
+
+A finished job's event also has its `dash.Usage` (#177). `internal/boxd/usage.go` adds both up from
+the polls, and as `box` reports a job's end, boxd takes one more reading. Memory is RAM without
+the file cache or reclaimable kernel memory, but with tmpfs, which can't be reclaimed. Swap is kept
+apart, without pages that are in RAM too: a box swaps before it runs out of memory, so its RAM figure
+stops near the limit. What a job needed is `memSwapMax`, the most RAM and swap in one reading. The
+highest RAM and the highest swap can't be added, since My PC can move the same memory from one to the
+other. Out-of-memory kills are counted from the last good reading, so a
+failed scan or a freeze loses none. A boxd restart drops a running job's use so far. Incus's own memory figure includes the cache, as
+does the live page's. Time waiting for a core comes from `cpu.pressure`: `cpu.stat` shows no
+throttling, since `limits.cpu` pins a box to cores and sets no quota. Two readings more than a
+minute apart, or across a change of state, aren't counted.
+
+The box lines are about 0.68 MB a day per running box (a review's estimate, 2026-11-29, not measured
+on the PC), so about 1 GB over 180 days with eight boxes. Both kinds of file are kept 30, 90, 180
+(the default) or 365 days, set per host in Settings (#337) and kept in the project key `user.agent-box.history-days`, which is unset for 180. A value boxd doesn't know keeps
+365, so a typo deletes nothing. Samples were kept 14 days until then, so older ones are missing.
+`boxd` prunes only once a poll has read the key (the default would delete what a longer setting
+keeps), then whenever the days change, and hourly. Pruned jobs also leave its memory, and a scan
+skips finished jobs past the limit, as a long-lived box still has its old jobs' files. A boxd from
+before #337 doesn't know the setting: going back to one prunes samples to 14 days and events to 180
+as it starts.
 
 How the files are written and read:
 - Every line has `"v": 1`. A reader skips a truncated last line, so a crash mid-write loses one
@@ -272,7 +307,7 @@ How the files are written and read:
 - JSON lines keep to the standard library. SQLite would need cgo or a large pure-Go port.
 - `boxd` reads every events file into memory at start and keeps them there. A busy day is a few
   hundred lines, so 180 days is a few MB. Samples are read per request; a finished day's hourly
-  means are cached (built 2026-11-24).
+  sums are cached (built 2026-11-24).
 
 **Secrets in the history.** Commands and log tails can hold secrets, and the history keeps them
 longer than the boxes do. Before writing, `boxd` masks anything that looks like a token in both:
@@ -389,7 +424,8 @@ page asks `GET /api/commands/{id}` every second for up to a minute:
 | `GET /api/jobs?repo=&agent=&kind=&machine=&result=&since=&until=&box=&uid=&created=&q=&before=&limit=` | `{jobs, more, last}`: finished jobs from history, newest first. `repo` is the URL or its last element, `agent` the session, `box` with `machine`, `uid` and `created` (its `createdAt`) one box: its jobs as above, and `last`, the one of them that ended last (400 without all four), `q` a substring of the reason, the command or the branch (each field on its own), with both sides lower-cased by Go's `strings.ToLower` (Unicode's simple mapping, code point by code point; the page folds the same way), `since` and `until` (RFC 3339) the jobs that started in `[since, until)`, which History's charts open, `limit` 1 to 200 (50). Jobs are ordered by `startedAt` and then key, newest first, and `before` is the last job's key: the page after it. Start times have one-second resolution, so a time alone would skip jobs that started together. `more` says there are more. |
 | `GET /api/jobs/{key}` | one `Job`, running or from history, for a job the page has let go |
 | `GET /api/jobs/{key}/log?offset=` | `{offset, data, eof, paused}`, at most 64KiB per call, cut at a UTF-8 character's start. `offset` is where to ask next. `eof` means nothing more for now. For a finished job whose original box is stopped, boxd reads the file in place and returns `stopped: true` and `logBytes`. `stopped=1` requests only stopped files, with an optional byte `limit` and `dataBase64` when the exact bytes aren't valid UTF-8. Once the box is gone, the page shows the kept `tail`. |
-| `GET /api/history?range=day\|week\|month` | `{range, buckets, segments, previous}`, where each bucket is `{start, jobs: {byResult, byKind, byRepo, byAgent}, boxHours: {bySize}, refusals: {byWhy}, medianSeconds: {byRepo}, memUsed, memSamples, memCap}`, oldest first. A day has 24 hourly buckets, a week 7 daily ones and a month 30, each a UTC day. `previous` is `{byResult, boxHours, refused, queued}` added up over the span just before, cut where now falls in this one (at 18:00, a day's `previous` runs to 18:00 the day before), for the page's change against it. `jobs` counts by start; `memUsed` is the mean of the minute samples and `memSamples` how many there were. Samples are kept 14 days, so a month's older days have `memSamples` 0: no data, not no use. The mode timeline is `segments: [{start, end, mode}]`. |
+| `GET /api/history?range=day\|week\|month` | `{range, buckets, segments, queued, previous, runTimes, sizeUse, boxTime}`, where each bucket is `{start, jobs: {byResult, byKind, byRepo, byAgent}, boxHours: {bySize}, refusals: {byWhy}, medianSeconds: {byRepo}, memUsed, memSamples, memCap, queued}`, oldest first. A day has 24 hourly buckets, a week 7 daily ones and a month 30, each a UTC day. `queued` is the range's `{jobs, started, medianWaitSeconds, p90WaitSeconds}`, from the waits themselves rather than the buckets' figures. `previous` is `{byResult, boxHours, refused, queued}` added up over the span just before, cut where now falls in this one (at 18:00, a day's `previous` runs to 18:00 the day before), for the page's change against it. `jobs` counts by start; `memUsed` is the mean of the minute samples and `memSamples` how many there were. A bucket without samples has `memSamples` 0: no data, not no use. `runTimes` (mean, p10, p50, p90, p99 and max, in all and by result, size, repo and kind) and `sizeUse` (how much of each size its jobs used) come from the range's passed and failed jobs, not from its buckets, since a percentile can't be rebuilt from theirs. `boxTime` is each size's seconds working, at low CPU, idle, frozen and stopped, from the minute samples, and how much of its idle and stopped time passed while jobs were queued (`internal/dash/summary.go`); `boxTimeSince` is set when that covers only part of the range. The mode timeline is `segments: [{start, end, mode}]`. |
+| `POST /api/machine/history` | `{days}`, one of 30, 90, 180 or 365. 200 with the `Machine`. Fewer days than before deletes what is older after the next poll, so the page asks first. |
 | `POST /api/mode` | `{mode}`. 202 with the `Machine`, its `modeRequested` set until the tray applies it. |
 | `POST /api/jobs/{key}/cancel` | 200 with the `Job`, ended with exit 130 |
 | `POST /api/boxes/{name}/delete` | `{createdAt, confirmed?}`. 204. Its running jobs become `lost`. Without `confirmed`, boxd scans a Running or Frozen box fresh and classifies the scan for that request (read-only; a job can start or freeze after the last poll), rechecks identity after the scan, and answers 409 `needs-confirmation` with `{error, code, warning:{active, recent}}` when that box instance has a starting, running or paused job, or one that ended within 2 minutes. When the scan cannot establish the box's state — a probe failure, or a status besides Running, Frozen or Stopped — and no work is known, it answers 502 `incus` and deletes nothing, so the page retries rather than confirming past an unknown; with `confirmed` it deletes as before. Incus deletes by name: a job or a replacement can arrive after the final recheck and before or during the delete call, and that arrival is not covered (#217) |

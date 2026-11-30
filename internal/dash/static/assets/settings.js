@@ -1,6 +1,6 @@
 // The Settings page, laid out as Murmur's: a row per setting with a line under it saying what it
 // does, saved at once. It holds only what can be changed here (#290): each host's Updates, saved on
-// the host (#329, updates.js), and what this browser remembers (#325). A host's name, mode and what
+// the host (#329, updates.js), how long it keeps its history (#337, keep.js), and what this browser remembers (#325). A host's name, mode and what
 // it reports are on its page (host.js).
 
 import { h } from "./dom.js";
@@ -8,6 +8,7 @@ import { S, changed } from "./store.js";
 import { hint } from "./tip.js";
 import { section, tailsOpen, setTails } from "./views.js";
 import { updatesRow } from "./updates.js";
+import { keepRow } from "./keep.js";
 
 export { settings, themeSwitch, row, group };
 
@@ -87,12 +88,14 @@ const settings = {
   update(el) {
     // One row per host, under its name.
     const updates = [...S.machines.values()].map((m) => updatesRow(m, row, m.name)).filter(Boolean);
+    const keeps = [...S.machines.values()].map((m) => keepRow(m, row, m.name)).filter(Boolean);
     el.replaceChildren(
       h(
         "div",
         { class: "page" },
-        h("div", { class: "page-head" }, h("p", null, "Changes save as you make them. Updates are saved on the host, for every device; the rest in this browser only. A host's name and mode are on its page under Fleet.")),
+        h("div", { class: "page-head" }, h("p", null, "Changes save as you make them. Updates and History are saved on the host, for every device; the rest in this browser only. A host's name and mode are on its page under Fleet.")),
         updates.length ? section("Updates", null, group(updates)) : null,
+        keeps.length ? section("History", null, group(keeps)) : null,
         section(
           "This browser",
           null,

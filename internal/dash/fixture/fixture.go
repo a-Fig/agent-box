@@ -186,7 +186,7 @@ func newWorld(name string, now time.Time) *world {
 			WSLMemory: 3 << 30,
 			Boxd:      &v, Tray: &v,
 			Config:  hostConfig(true),
-			Updates: &dash.UpdateSetting{Channel: "stable"},
+			Updates: &dash.UpdateSetting{Channel: "stable"}, HistoryDays: dash.DefaultHistoryDays,
 			// The whole PC as the tray reads it (#294): a 32-thread desktop with 32GiB and a 10GiB GPU.
 			Host: &dash.HostUsage{At: seen, CPUs: 32, CPUPct: 38, MemTotal: 32 << 30, MemUsed: 17 << 30,
 				GPU: &dash.GPUUsage{Name: "NVIDIA GeForce RTX 3080", MemTotal: 10 << 30, MemUsed: 1800 << 20, Pct: 6}},
@@ -368,6 +368,7 @@ func (w *world) history(since time.Time, perDay int) {
 		default:
 			j.State, j.Exit = dash.JobLost, nil
 		}
+		j.Usage = usageFor(j)
 		// Some jobs from before box run asked why.
 		if w.rnd.IntN(25) == 0 {
 			j.Reason = ""
@@ -376,6 +377,66 @@ func (w *world) history(since time.Time, perDay int) {
 		out = append(out, j)
 	}
 	w.jobs = append(w.jobs, out...)
+}
+
+// usageFor makes up what a finished job used, from its ID, as its wait is. Most leave much of
+// their box unused. A few fill it, swap, run out of memory or share it, and a short one was never
+// read.
+func usageFor(j dash.Job) *dash.Usage {
+	took := j.EndedAt.Sub(j.StartedAt).Seconds()
+	if took < 10 {
+		return nil
+	}
+	hv := fnv.New64a()
+	hv.Write([]byte("usage " + j.ID))
+	rnd := rand.New(rand.NewPCG(hv.Sum64(), 0x337))
+	sz := sizeOf(j.Size)
+	limit := bytesOf(sz.Memory)
+	read := took - 3
+	top := math.Round(30 + 70*rnd.Float64())
+	u := &dash.Usage{CPUs: sz.FullCPUs, CPUSeconds: read, CPUMaxPct: top, CPUPct: math.Round(top * (0.3 + 0.5*rnd.Float64())),
+		MemLimit: limit, MemSeconds: read, MemMax: int64(float64(limit) * (0.15 + 0.7*rnd.Float64())),
+		CPUWaitPct: ptr(math.Round(top / 5)), MemWaitPct: ptr(0.0), Shared: rnd.IntN(20) == 0}
+	if top >= 90 {
+		u.CPUHighSeconds = math.Round(read * 0.4 * rnd.Float64())
+	}
+	var swap int64
+	if rnd.IntN(12) == 0 {
+		u.MemMax = limit * 97 / 100
+		u.MemHighSeconds = math.Round(read / 4)
+		swap = limit / 4
+		if j.Result() == dash.ResultFail {
+			u.OOMKills = 1
+			swap = limit
+		}
+	}
+	u.MemAvg = u.MemMax * 7 / 10
+	u.SwapMax, u.SwapAvg, u.MemSwapMax = ptr(swap), ptr(swap/3), ptr(u.MemMax+swap)
+	return u
+}
+
+// boxTime splits each size's box-hours in h: the time its jobs ran, then what is left. Some of
+// each passed while jobs were queued.
+func boxTime(h dash.History, done []dash.Job, upto time.Time) map[string]dash.BoxTime {
+	total, ran := map[string]float64{}, map[string]float64{}
+	for _, b := range h.Buckets {
+		for size, hours := range b.BoxHours.BySize {
+			total[size] += hours * 3600
+		}
+	}
+	for _, j := range done {
+		if j.EndedAt != nil && !j.StartedAt.Before(h.Buckets[0].Start) && !j.StartedAt.After(upto) {
+			ran[j.Size] += j.EndedAt.Sub(j.StartedAt).Seconds()
+		}
+	}
+	out := map[string]dash.BoxTime{}
+	for size, t := range total {
+		on := min(ran[size], t)
+		rest := t - on
+		out[size] = dash.BoxTime{Working: on * 0.88, Low: on * 0.12, Idle: rest * 0.7, Frozen: rest * 0.1, Stopped: rest * 0.2,
+			WhileQueued: rest * 0.08}.Round()
+	}
+	return out
 }
 
 // segment adds a stretch of a mode.
@@ -579,13 +640,20 @@ func (w *world) historyFor(rng string, done []dash.Job) dash.History {
 	start, step, n, _ := dash.Window(rng, w.now)
 	h := w.span(start, step, n, w.now, done)
 	h.Range = rng
+	h.RunTimes = dash.RunTimesOf(done, start, w.now)
+	h.SizeUse = dash.SizeUseOf(done, w.machine.Config.Sizes, start, w.now)
+	h.BoxTime = boxTime(h, done, w.now)
 	back := time.Duration(n) * step
 	h.Previous = dash.Total(w.span(start.Add(-back), step, n, w.now.Add(-back), done).Buckets)
+	h.Queued = dash.QueueTotal(h.Buckets)
 	return h
 }
 
-// span buckets the finished jobs, box lives, refusals and samples up to upto. Memory samples
-// are kept boxd.SampleDays, as boxd keeps them; older buckets have none.
+// sampleDays is how far back the fixtures have minute samples, like a host that kept only 14 days
+// of them until #337: older buckets have none.
+const sampleDays = 14
+
+// span buckets the finished jobs, box lives, refusals and samples up to upto.
 func (w *world) span(start time.Time, step time.Duration, n int, upto time.Time, done []dash.Job) dash.History {
 	h := dash.History{Buckets: make([]dash.Bucket, n), Segments: []dash.Segment{}}
 	durs := make([]map[string][]float64, n)
@@ -599,7 +667,7 @@ func (w *world) span(start time.Time, step time.Duration, n int, upto time.Time,
 			MedianSeconds: dash.Medians{ByRepo: map[string]float64{}},
 			MemCap:        w.machine.Caps.Memory,
 		}
-		if b := &h.Buckets[i]; !b.Start.Before(w.now.Add(-boxd.SampleDays * 24 * time.Hour).Truncate(24 * time.Hour)) {
+		if b := &h.Buckets[i]; !b.Start.Before(w.now.Add(-sampleDays * 24 * time.Hour).Truncate(24 * time.Hour)) {
 			b.MemSamples = int(step.Minutes())
 		}
 		durs[i] = map[string][]float64{}
@@ -679,7 +747,7 @@ func (w *world) span(start time.Time, step time.Duration, n int, upto time.Time,
 	}
 	for i, byRepo := range durs {
 		for r, ds := range byRepo {
-			h.Buckets[i].MedianSeconds.ByRepo[r] = median(ds)
+			h.Buckets[i].MedianSeconds.ByRepo[r] = dash.Median(ds)
 		}
 	}
 	for _, r := range w.refusals {
@@ -702,7 +770,8 @@ func (w *world) span(start time.Time, step time.Duration, n int, upto time.Time,
 	}
 	for i, ws := range waits {
 		if len(ws) > 0 {
-			h.Buckets[i].Queued.Started, h.Buckets[i].Queued.MedianWaitSeconds = len(ws), median(ws)
+			h.Buckets[i].Queued.Started, h.Buckets[i].Queued.MedianWaitSeconds, h.Buckets[i].Queued.P90WaitSeconds = len(ws), dash.Median(ws), dash.P90(ws)
+			h.Buckets[i].Waits = ws
 		}
 	}
 	for _, s := range w.segments {
@@ -733,15 +802,6 @@ func earlier(a, b time.Time) time.Time {
 }
 
 func round2(f float64) float64 { return math.Round(f*100) / 100 }
-
-func median(ds []float64) float64 {
-	slices.Sort(ds)
-	n := len(ds)
-	if n%2 == 1 {
-		return math.Round(ds[n/2])
-	}
-	return math.Round((ds[n/2-1] + ds[n/2]) / 2)
-}
 
 // repoShort is a repo's last path element, as the page names it.
 func repoShort(url string) string {

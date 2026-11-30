@@ -109,7 +109,8 @@
         },
         "updates": {
           "channel": "stable"
-        }
+        },
+        "historyDays": 180
       }
     ],
     "boxes": [
@@ -187,7 +188,25 @@
         "tail": "$ ./gradlew lint assembleRelease\n\u003e Task :app:compileDebugKotlin\n\u003e Task :app:processDebugResources\n\u003e Task :core:testDebugUnitTest\n\u003e Task :app:testDebugUnitTest\n\u003e Task :sync:testDebugUnitTest\n\u003e Task :app:compileDebugKotlin\n\u003e Task :app:processDebugResources\n\u003e Task :core:testDebugUnitTest\n\u003e Task :app:testDebugUnitTest\n\u003e Task :sync:testDebugUnitTest\n\u003e Task :app:compileDebugKotlin\n\u003e Task :app:processDebugResources\n\u003e Task :core:testDebugUnitTest\n\u003e Task :app:testDebugUnitTest\nBUILD SUCCESSFUL in 7m 12s\n",
         "queuedAt": "2026-11-24T16:57:30Z",
         "position": 0,
-        "why": ""
+        "why": "",
+        "usage": {
+          "cpus": 4,
+          "cpuSeconds": 284,
+          "cpuPct": 34,
+          "cpuMaxPct": 99,
+          "cpuHighSeconds": 51,
+          "memLimit": 4294967296,
+          "memSeconds": 284,
+          "memAvg": 1617759439,
+          "memMax": 2311084913,
+          "memHighSeconds": 0,
+          "swapAvg": 0,
+          "swapMax": 0,
+          "memSwapMax": 2311084913,
+          "cpuWaitPct": 20,
+          "memWaitPct": 0,
+          "oomKills": 0
+        }
       },
       {
         "key": "orbit-android-9eb0/20261124-132249-f743/2026-11-24T13:22:49Z",
@@ -216,7 +235,25 @@
         "tail": "$ ./gradlew :app:testDebugUnitTest\n\u003e Task :app:compileDebugKotlin\n\u003e Task :app:processDebugResources\n\u003e Task :core:testDebugUnitTest\n\u003e Task :app:testDebugUnitTest\n\u003e Task :sync:testDebugUnitTest\n\u003e Task :app:compileDebugKotlin\n\u003e Task :app:processDebugResources\n\u003e Task :core:testDebugUnitTest\n\u003e Task :app:testDebugUnitTest\n\u003e Task :sync:testDebugUnitTest\n\u003e Task :app:compileDebugKotlin\n\u003e Task :app:processDebugResources\n\u003e Task :core:testDebugUnitTest\n\u003e Task :app:testDebugUnitTest\n\u003e Task :sync:testDebugUnitTest\n\u003e Task :app:compileDebugKotlin\n\u003e Task :app:processDebugResources\nerror: process exited with status 1\n",
         "queuedAt": "2026-11-24T13:00:12Z",
         "position": 0,
-        "why": ""
+        "why": "",
+        "usage": {
+          "cpus": 8,
+          "cpuSeconds": 549,
+          "cpuPct": 60,
+          "cpuMaxPct": 83,
+          "cpuHighSeconds": 0,
+          "memLimit": 8589934592,
+          "memSeconds": 549,
+          "memAvg": 2710943259,
+          "memMax": 3872776085,
+          "memHighSeconds": 0,
+          "swapAvg": 0,
+          "swapMax": 0,
+          "memSwapMax": 3872776085,
+          "cpuWaitPct": 17,
+          "memWaitPct": 0,
+          "oomKills": 0
+        }
       },
       {
         "key": "orbit-android-5c92/20261124-112647-c98f/2026-11-24T11:26:47Z",
@@ -245,7 +282,25 @@
         "tail": "$ ./gradlew :app:testDebugUnitTest\n\u003e Task :app:compileDebugKotlin\n\u003e Task :app:processDebugResources\n\u003e Task :core:testDebugUnitTest\n\u003e Task :app:testDebugUnitTest\n\u003e Task :sync:testDebugUnitTest\n\u003e Task :app:compileDebugKotlin\n\u003e Task :app:processDebugResources\n\u003e Task :core:testDebugUnitTest\n\u003e Task :app:testDebugUnitTest\n\u003e Task :sync:testDebugUnitTest\nBUILD SUCCESSFUL in 7m 12s\n",
         "queuedAt": "2026-11-24T11:25:22Z",
         "position": 0,
-        "why": ""
+        "why": "",
+        "usage": {
+          "cpus": 8,
+          "cpuSeconds": 359,
+          "cpuPct": 64,
+          "cpuMaxPct": 98,
+          "cpuHighSeconds": 76,
+          "memLimit": 8589934592,
+          "memSeconds": 359,
+          "memAvg": 5832565587,
+          "memMax": 8332236554,
+          "memHighSeconds": 90,
+          "swapAvg": 715827882,
+          "swapMax": 2147483648,
+          "memSwapMax": 10479720202,
+          "cpuWaitPct": 20,
+          "memWaitPct": 0,
+          "oomKills": 0
+        }
       },
       {
         "key": "lantern/20261124-074927-f1c2/2026-11-24T07:49:27Z",
@@ -274,7 +329,25 @@
         "tail": "$ go build ./cmd/... \u0026\u0026 GOOS=windows go build ./cmd/...\ngithub.com/acme/lantern/internal/store\ngithub.com/acme/lantern/internal/sync\ngithub.com/acme/lantern/internal/api\ngithub.com/acme/lantern/internal/config\ngithub.com/acme/lantern/internal/metrics\ngithub.com/acme/lantern/cmd/lantern\ngithub.com/acme/lantern/internal/wire\ngithub.com/acme/lantern/internal/cache\ngithub.com/acme/lantern/internal/store\ngithub.com/acme/lantern/internal/sync\ngithub.com/acme/lantern/internal/api\ngithub.com/acme/lantern/internal/config\ngithub.com/acme/lantern/internal/metrics\n",
         "queuedAt": null,
         "position": 0,
-        "why": ""
+        "why": "",
+        "usage": {
+          "cpus": 4,
+          "cpuSeconds": 62,
+          "cpuPct": 33,
+          "cpuMaxPct": 45,
+          "cpuHighSeconds": 0,
+          "memLimit": 4294967296,
+          "memSeconds": 62,
+          "memAvg": 1092282802,
+          "memMax": 1560404003,
+          "memHighSeconds": 0,
+          "swapAvg": 0,
+          "swapMax": 0,
+          "memSwapMax": 1560404003,
+          "cpuWaitPct": 9,
+          "memWaitPct": 0,
+          "oomKills": 0
+        }
       },
       {
         "key": "sparrow-ml-c5de/20261124-073710-adbe/2026-11-24T07:37:10Z",
@@ -303,7 +376,25 @@
         "tail": "$ uv run python train.py --smoke --steps 200\nstep    4/200  loss 2.8210  lr 2.0e-4  3.9 it/s  gpu mem 6.1 GiB\nstep    8/200  loss 2.7786  lr 2.0e-4  3.9 it/s  gpu mem 6.3 GiB\nstep   13/200  loss 2.7372  lr 2.0e-4  3.4 it/s  gpu mem 6.6 GiB\nstep   17/200  loss 2.7032  lr 2.0e-4  3.7 it/s  gpu mem 6.5 GiB\nstep   22/200  loss 2.6619  lr 2.0e-4  3.6 it/s  gpu mem 6.4 GiB\nstep   26/200  loss 2.6101  lr 2.0e-4  3.0 it/s  gpu mem 6.6 GiB\nstep   31/200  loss 2.5866  lr 2.0e-4  3.9 it/s  gpu mem 6.4 GiB\nstep   35/200  loss 2.5473  lr 2.0e-4  3.9 it/s  gpu mem 6.0 GiB\nstep   40/200  loss 2.5132  lr 2.0e-4  3.1 it/s  gpu mem 6.4 GiB\nstep   44/200  loss 2.4700  lr 2.0e-4  3.2 it/s  gpu mem 6.0 GiB\nstep   48/200  loss 2.4139  lr 2.0e-4  3.8 it/s  gpu mem 6.6 GiB\nstep   53/200  loss 2.3725  lr 2.0e-4  3.9 it/s  gpu mem 6.0 GiB\nstep   57/200  loss 2.3532  lr 2.0e-4  3.7 it/s  gpu mem 6.8 GiB\nstep   62/200  loss 2.3175  lr 2.0e-4  3.5 it/s  gpu mem 6.1 GiB\nstep   66/200  loss 2.2421  lr 2.0e-4  3.4 it/s  gpu mem 6.3 GiB\n",
         "queuedAt": null,
         "position": 0,
-        "why": ""
+        "why": "",
+        "usage": {
+          "cpus": 6,
+          "cpuSeconds": 1911,
+          "cpuPct": 25,
+          "cpuMaxPct": 37,
+          "cpuHighSeconds": 0,
+          "memLimit": 8589934592,
+          "memSeconds": 1911,
+          "memAvg": 2812768474,
+          "memMax": 4018240678,
+          "memHighSeconds": 0,
+          "swapAvg": 0,
+          "swapMax": 0,
+          "memSwapMax": 4018240678,
+          "cpuWaitPct": 7,
+          "memWaitPct": 0,
+          "oomKills": 0
+        }
       },
       {
         "key": "sparrow-ml-48ef/20261124-072755-8246/2026-11-24T07:27:55Z",
@@ -332,7 +423,25 @@
         "tail": "$ uv run python train.py --smoke --steps 200\nstep    6/200  loss 2.8277  lr 2.0e-4  3.1 it/s  gpu mem 6.1 GiB\nstep   12/200  loss 2.7998  lr 2.0e-4  3.4 it/s  gpu mem 6.6 GiB\nstep   18/200  loss 2.7675  lr 2.0e-4  3.4 it/s  gpu mem 6.7 GiB\nstep   24/200  loss 2.6978  lr 2.0e-4  3.3 it/s  gpu mem 6.4 GiB\nstep   30/200  loss 2.6424  lr 2.0e-4  3.2 it/s  gpu mem 6.2 GiB\nstep   36/200  loss 2.6497  lr 2.0e-4  3.8 it/s  gpu mem 6.8 GiB\nstep   42/200  loss 2.5622  lr 2.0e-4  3.3 it/s  gpu mem 6.0 GiB\nstep   48/200  loss 2.5470  lr 2.0e-4  3.5 it/s  gpu mem 6.8 GiB\nstep   54/200  loss 2.4831  lr 2.0e-4  3.6 it/s  gpu mem 6.6 GiB\nstep   60/200  loss 2.4873  lr 2.0e-4  3.9 it/s  gpu mem 6.1 GiB\nstep   66/200  loss 2.4116  lr 2.0e-4  3.4 it/s  gpu mem 6.4 GiB\n",
         "queuedAt": null,
         "position": 0,
-        "why": ""
+        "why": "",
+        "usage": {
+          "cpus": 6,
+          "cpuSeconds": 1715,
+          "cpuPct": 31,
+          "cpuMaxPct": 67,
+          "cpuHighSeconds": 0,
+          "memLimit": 8589934592,
+          "memSeconds": 1715,
+          "memAvg": 3284740414,
+          "memMax": 4692486306,
+          "memHighSeconds": 0,
+          "swapAvg": 0,
+          "swapMax": 0,
+          "memSwapMax": 4692486306,
+          "cpuWaitPct": 13,
+          "memWaitPct": 0,
+          "oomKills": 0
+        }
       },
       {
         "key": "lantern-851f/20261124-050225-554e/2026-11-24T05:02:25Z",
@@ -361,7 +470,25 @@
         "tail": "$ go build ./cmd/... \u0026\u0026 GOOS=windows go build ./cmd/...\ngithub.com/acme/lantern/internal/store\ngithub.com/acme/lantern/internal/sync\ngithub.com/acme/lantern/internal/api\ngithub.com/acme/lantern/internal/config\ngithub.com/acme/lantern/internal/metrics\ngithub.com/acme/lantern/cmd/lantern\ngithub.com/acme/lantern/internal/wire\ngithub.com/acme/lantern/internal/cache\ngithub.com/acme/lantern/internal/store\ngithub.com/acme/lantern/internal/sync\ngithub.com/acme/lantern/internal/api\ngithub.com/acme/lantern/internal/config\nerror: process exited with status 1\n",
         "queuedAt": null,
         "position": 0,
-        "why": ""
+        "why": "",
+        "usage": {
+          "cpus": 4,
+          "cpuSeconds": 120,
+          "cpuPct": 16,
+          "cpuMaxPct": 31,
+          "cpuHighSeconds": 0,
+          "memLimit": 4294967296,
+          "memSeconds": 120,
+          "memAvg": 2516657427,
+          "memMax": 3595224896,
+          "memHighSeconds": 0,
+          "swapAvg": 0,
+          "swapMax": 0,
+          "memSwapMax": 3595224896,
+          "cpuWaitPct": 6,
+          "memWaitPct": 0,
+          "oomKills": 0
+        }
       },
       {
         "key": "lantern-57b9/20261124-033210-f823/2026-11-24T03:32:10Z",
@@ -390,7 +517,25 @@
         "tail": "$ make release\n  CC   build/lantern/obj00.o\n  CC   build/lantern/obj01.o\n  CC   build/lantern/obj02.o\n  CC   build/lantern/obj03.o\n  CC   build/lantern/obj04.o\n  CC   build/lantern/obj05.o\n  CC   build/lantern/obj06.o\n  CC   build/lantern/obj07.o\n  CC   build/lantern/obj08.o\n  CC   build/lantern/obj09.o\n  CC   build/lantern/obj10.o\n  CC   build/lantern/obj11.o\n  CC   build/lantern/obj12.o\n  CC   build/lantern/obj13.o\n  CC   build/lantern/obj14.o\n",
         "queuedAt": null,
         "position": 0,
-        "why": ""
+        "why": "",
+        "usage": {
+          "cpus": 8,
+          "cpuSeconds": 540,
+          "cpuPct": 26,
+          "cpuMaxPct": 84,
+          "cpuHighSeconds": 0,
+          "memLimit": 8589934592,
+          "memSeconds": 540,
+          "memAvg": 1178736381,
+          "memMax": 1683909117,
+          "memHighSeconds": 0,
+          "swapAvg": 0,
+          "swapMax": 0,
+          "memSwapMax": 1683909117,
+          "cpuWaitPct": 17,
+          "memWaitPct": 0,
+          "oomKills": 0
+        }
       },
       {
         "key": "sparrow-ml-a8d9/20261124-023424-66b2/2026-11-24T02:34:24Z",
@@ -419,7 +564,25 @@
         "tail": "$ uv run pytest -x tests/\ntests/test_tokenizer.py ...................... [ 12%]\ntests/test_data.py ..................................... [ 25%]\ntests/test_model.py ............................. [ 37%]\ntests/test_schedule.py ............................. [ 50%]\ntests/test_tokenizer.py ................... [ 62%]\ntests/test_data.py ......................... [ 75%]\ntests/test_model.py ........................... [ 87%]\ntests/test_schedule.py ................................. [100%]\n======== 318 passed in 412.80s ========\n",
         "queuedAt": null,
         "position": 0,
-        "why": ""
+        "why": "",
+        "usage": {
+          "cpus": 4,
+          "cpuSeconds": 351,
+          "cpuPct": 58,
+          "cpuMaxPct": 100,
+          "cpuHighSeconds": 92,
+          "memLimit": 4294967296,
+          "memSeconds": 351,
+          "memAvg": 1292261608,
+          "memMax": 1846088012,
+          "memHighSeconds": 0,
+          "swapAvg": 0,
+          "swapMax": 0,
+          "memSwapMax": 1846088012,
+          "cpuWaitPct": 20,
+          "memWaitPct": 0,
+          "oomKills": 0
+        }
       },
       {
         "key": "orbit-android-500f/20261124-011749-529b/2026-11-24T01:17:49Z",
@@ -448,7 +611,25 @@
         "tail": "$ ./gradlew :app:testDebugUnitTest\n\u003e Task :app:compileDebugKotlin\n\u003e Task :app:processDebugResources\n\u003e Task :core:testDebugUnitTest\n\u003e Task :app:testDebugUnitTest\n\u003e Task :sync:testDebugUnitTest\n\u003e Task :app:compileDebugKotlin\n\u003e Task :app:processDebugResources\n\u003e Task :core:testDebugUnitTest\n\u003e Task :app:testDebugUnitTest\n\u003e Task :sync:testDebugUnitTest\n\u003e Task :app:compileDebugKotlin\n\u003e Task :app:processDebugResources\n\u003e Task :core:testDebugUnitTest\n",
         "queuedAt": null,
         "position": 0,
-        "why": ""
+        "why": "",
+        "usage": {
+          "cpus": 8,
+          "cpuSeconds": 727,
+          "cpuPct": 39,
+          "cpuMaxPct": 79,
+          "cpuHighSeconds": 0,
+          "memLimit": 8589934592,
+          "memSeconds": 727,
+          "memAvg": 3587185664,
+          "memMax": 5124550949,
+          "memHighSeconds": 0,
+          "swapAvg": 0,
+          "swapMax": 0,
+          "memSwapMax": 5124550949,
+          "cpuWaitPct": 16,
+          "memWaitPct": 0,
+          "oomKills": 0
+        }
       },
       {
         "key": "sparrow-ml-f148/20261124-000242-839c/2026-11-24T00:02:42Z",
@@ -477,7 +658,25 @@
         "tail": "$ uv run pytest -x tests/\ntests/test_tokenizer.py ............ [ 12%]\ntests/test_data.py ............... [ 25%]\ntests/test_model.py ................................... [ 37%]\ntests/test_schedule.py ................................. [ 50%]\ntests/test_tokenizer.py .................................... [ 62%]\ntests/test_data.py ..................... [ 75%]\ntests/test_model.py .............................. [ 87%]\ntests/test_schedule.py ................... [100%]\nerror: process exited with status 1\n",
         "queuedAt": null,
         "position": 0,
-        "why": ""
+        "why": "",
+        "usage": {
+          "cpus": 4,
+          "cpuSeconds": 247,
+          "cpuPct": 30,
+          "cpuMaxPct": 87,
+          "cpuHighSeconds": 0,
+          "memLimit": 4294967296,
+          "memSeconds": 247,
+          "memAvg": 851692032,
+          "memMax": 1216702904,
+          "memHighSeconds": 0,
+          "swapAvg": 0,
+          "swapMax": 0,
+          "memSwapMax": 1216702904,
+          "cpuWaitPct": 17,
+          "memWaitPct": 0,
+          "oomKills": 0
+        }
       },
       {
         "key": "lantern/20261123-233854-a56f/2026-11-23T23:38:54Z",
@@ -506,7 +705,26 @@
         "tail": "$ go build ./cmd/... \u0026\u0026 GOOS=windows go build ./cmd/...\ngithub.com/acme/lantern/internal/store\ngithub.com/acme/lantern/internal/sync\ngithub.com/acme/lantern/internal/api\ngithub.com/acme/lantern/internal/config\ngithub.com/acme/lantern/internal/metrics\ngithub.com/acme/lantern/cmd/lantern\ngithub.com/acme/lantern/internal/wire\ngithub.com/acme/lantern/internal/cache\ngithub.com/acme/lantern/internal/store\ngithub.com/acme/lantern/internal/sync\ngithub.com/acme/lantern/internal/api\ngithub.com/acme/lantern/internal/config\ngithub.com/acme/lantern/internal/metrics\n",
         "queuedAt": null,
         "position": 0,
-        "why": ""
+        "why": "",
+        "usage": {
+          "cpus": 4,
+          "cpuSeconds": 102,
+          "cpuPct": 64,
+          "cpuMaxPct": 97,
+          "cpuHighSeconds": 18,
+          "memLimit": 4294967296,
+          "memSeconds": 102,
+          "memAvg": 2052378320,
+          "memMax": 2931969029,
+          "memHighSeconds": 0,
+          "swapAvg": 0,
+          "swapMax": 0,
+          "memSwapMax": 2931969029,
+          "cpuWaitPct": 19,
+          "memWaitPct": 0,
+          "oomKills": 0,
+          "shared": true
+        }
       },
       {
         "key": "orbit-android/20261123-224411-86d5/2026-11-23T22:44:11Z",
@@ -535,7 +753,25 @@
         "tail": "$ ./gradlew lint assembleRelease\n\u003e Task :app:compileDebugKotlin\n\u003e Task :app:processDebugResources\n\u003e Task :core:testDebugUnitTest\n\u003e Task :app:testDebugUnitTest\n\u003e Task :sync:testDebugUnitTest\n\u003e Task :app:compileDebugKotlin\n\u003e Task :app:processDebugResources\n\u003e Task :core:testDebugUnitTest\n\u003e Task :app:testDebugUnitTest\n\u003e Task :sync:testDebugUnitTest\nBUILD SUCCESSFUL in 7m 12s\n",
         "queuedAt": null,
         "position": 0,
-        "why": ""
+        "why": "",
+        "usage": {
+          "cpus": 4,
+          "cpuSeconds": 335,
+          "cpuPct": 65,
+          "cpuMaxPct": 84,
+          "cpuHighSeconds": 0,
+          "memLimit": 4294967296,
+          "memSeconds": 335,
+          "memAvg": 2460932092,
+          "memMax": 3515617275,
+          "memHighSeconds": 0,
+          "swapAvg": 0,
+          "swapMax": 0,
+          "memSwapMax": 3515617275,
+          "cpuWaitPct": 17,
+          "memWaitPct": 0,
+          "oomKills": 0
+        }
       },
       {
         "key": "tidepool/20261123-223032-264c/2026-11-23T22:30:32Z",
@@ -564,7 +800,25 @@
         "tail": "$ npx vitest run\n ✓ src/router/cache.test.ts (25 tests) 727ms\n ✓ src/store/session.test.ts (22 tests) 324ms\n ✓ src/ui/Button.test.tsx (21 tests) 463ms\n ✓ src/api/client.test.ts (3 tests) 700ms\n ✓ src/hydrate.test.ts (3 tests) 312ms\n ✓ src/router/cache.test.ts (17 tests) 805ms\n ✓ src/store/session.test.ts (12 tests) 869ms\n ✓ src/ui/Button.test.tsx (7 tests) 89ms\n ✓ src/api/client.test.ts (10 tests) 642ms\n ✓ src/hydrate.test.ts (5 tests) 216ms\n ✓ src/router/cache.test.ts (26 tests) 856ms\n ✓ src/store/session.test.ts (13 tests) 636ms\n ✓ src/ui/Button.test.tsx (25 tests) 182ms\n ✓ src/api/client.test.ts (27 tests) 657ms\n ✓ src/hydrate.test.ts (5 tests) 682ms\n ✓ src/router/cache.test.ts (24 tests) 576ms\n ✓ src/store/session.test.ts (29 tests) 241ms\n ✓ src/ui/Button.test.tsx (30 tests) 737ms\n ✓ src/api/client.test.ts (31 tests) 756ms\n ✓ src/hydrate.test.ts (20 tests) 535ms\n ✓ src/router/cache.test.ts (11 tests) 837ms\n ✓ src/store/session.test.ts (23 tests) 615ms\n ✓ src/ui/Button.test.tsx (13 tests) 157ms\n ✓ src/api/client.test.ts (9 tests) 246ms\n ✓ src/hydrate.test.ts (19 tests) 505ms\n ✓ src/router/cache.test.ts (15 tests) 45ms\n ✓ src/store/session.test.ts (11 tests) 44ms\n ✓ src/ui/Button.test.tsx (20 tests) 605ms\n ✓ src/api/client.test.ts (19 tests) 803ms\n ✓ src/hydrate.test.ts (3 tests) 333ms\n Test Files  42 passed (42)\n      Tests  611 passed (611)\n",
         "queuedAt": null,
         "position": 0,
-        "why": ""
+        "why": "",
+        "usage": {
+          "cpus": 4,
+          "cpuSeconds": 271,
+          "cpuPct": 31,
+          "cpuMaxPct": 81,
+          "cpuHighSeconds": 0,
+          "memLimit": 4294967296,
+          "memSeconds": 271,
+          "memAvg": 2134109747,
+          "memMax": 3048728211,
+          "memHighSeconds": 0,
+          "swapAvg": 0,
+          "swapMax": 0,
+          "memSwapMax": 3048728211,
+          "cpuWaitPct": 16,
+          "memWaitPct": 0,
+          "oomKills": 0
+        }
       },
       {
         "key": "lantern-f58d/20261123-200509-2e83/2026-11-23T20:05:09Z",
@@ -593,7 +847,25 @@
         "tail": "$ go test -race ./...\nok  \tgithub.com/acme/lantern/internal/store\t8.004s\nok  \tgithub.com/acme/lantern/internal/sync\t1.733s\nok  \tgithub.com/acme/lantern/internal/api\t9.214s\n?   \tgithub.com/acme/lantern/internal/config\t[no test files]\nok  \tgithub.com/acme/lantern/internal/metrics\t7.814s\nok  \tgithub.com/acme/lantern/cmd/lantern\t1.186s\nok  \tgithub.com/acme/lantern/internal/wire\t4.916s\nok  \tgithub.com/acme/lantern/internal/cache\t1.061s\nok  \tgithub.com/acme/lantern/internal/store\t5.974s\n",
         "queuedAt": null,
         "position": 0,
-        "why": ""
+        "why": "",
+        "usage": {
+          "cpus": 4,
+          "cpuSeconds": 463,
+          "cpuPct": 24,
+          "cpuMaxPct": 55,
+          "cpuHighSeconds": 0,
+          "memLimit": 4294967296,
+          "memSeconds": 463,
+          "memAvg": 540396535,
+          "memMax": 771995050,
+          "memHighSeconds": 0,
+          "swapAvg": 0,
+          "swapMax": 0,
+          "memSwapMax": 771995050,
+          "cpuWaitPct": 11,
+          "memWaitPct": 0,
+          "oomKills": 0
+        }
       },
       {
         "key": "orbit-android-a3fc/20261123-195341-6218/2026-11-23T19:53:41Z",
@@ -622,7 +894,25 @@
         "tail": "$ ./gradlew :app:testDebugUnitTest\n\u003e Task :app:compileDebugKotlin\n\u003e Task :app:processDebugResources\n\u003e Task :core:testDebugUnitTest\n\u003e Task :app:testDebugUnitTest\n\u003e Task :sync:testDebugUnitTest\n\u003e Task :app:compileDebugKotlin\n\u003e Task :app:processDebugResources\n\u003e Task :core:testDebugUnitTest\n\u003e Task :app:testDebugUnitTest\n\u003e Task :sync:testDebugUnitTest\n\u003e Task :app:compileDebugKotlin\n\u003e Task :app:processDebugResources\nBUILD SUCCESSFUL in 7m 12s\n",
         "queuedAt": null,
         "position": 0,
-        "why": ""
+        "why": "",
+        "usage": {
+          "cpus": 8,
+          "cpuSeconds": 371,
+          "cpuPct": 44,
+          "cpuMaxPct": 92,
+          "cpuHighSeconds": 93,
+          "memLimit": 8589934592,
+          "memSeconds": 371,
+          "memAvg": 4285346132,
+          "memMax": 6121923046,
+          "memHighSeconds": 0,
+          "swapAvg": 0,
+          "swapMax": 0,
+          "memSwapMax": 6121923046,
+          "cpuWaitPct": 18,
+          "memWaitPct": 0,
+          "oomKills": 0
+        }
       },
       {
         "key": "lantern-b34b/20261123-193449-3c7b/2026-11-23T19:34:49Z",
@@ -651,7 +941,25 @@
         "tail": "$ make release\n  CC   build/lantern/obj00.o\n  CC   build/lantern/obj01.o\n  CC   build/lantern/obj02.o\n  CC   build/lantern/obj03.o\n  CC   build/lantern/obj04.o\n  CC   build/lantern/obj05.o\n  CC   build/lantern/obj06.o\n  CC   build/lantern/obj07.o\n  CC   build/lantern/obj08.o\n  CC   build/lantern/obj09.o\n  CC   build/lantern/obj10.o\n  CC   build/lantern/obj11.o\n  CC   build/lantern/obj12.o\n",
         "queuedAt": null,
         "position": 0,
-        "why": ""
+        "why": "",
+        "usage": {
+          "cpus": 8,
+          "cpuSeconds": 823,
+          "cpuPct": 57,
+          "cpuMaxPct": 72,
+          "cpuHighSeconds": 0,
+          "memLimit": 8589934592,
+          "memSeconds": 823,
+          "memAvg": 2401794354,
+          "memMax": 3431134792,
+          "memHighSeconds": 0,
+          "swapAvg": 0,
+          "swapMax": 0,
+          "memSwapMax": 3431134792,
+          "cpuWaitPct": 14,
+          "memWaitPct": 0,
+          "oomKills": 0
+        }
       },
       {
         "key": "sparrow-ml/20261123-191336-eb54/2026-11-23T19:13:36Z",
@@ -680,7 +988,25 @@
         "tail": "$ uv run pytest -x tests/\ntests/test_tokenizer.py ................................... [  9%]\ntests/test_data.py ................................ [ 18%]\ntests/test_model.py ........................ [ 27%]\ntests/test_schedule.py .............. [ 36%]\ntests/test_tokenizer.py ......................... [ 45%]\ntests/test_data.py .......................... [ 54%]\ntests/test_model.py ................................... [ 63%]\ntests/test_schedule.py .............................. [ 72%]\ntests/test_tokenizer.py ......................... [ 81%]\ntests/test_data.py ................................ [ 90%]\ntests/test_model.py ...................... [100%]\n======== 318 passed in 412.80s ========\n",
         "queuedAt": null,
         "position": 0,
-        "why": ""
+        "why": "",
+        "usage": {
+          "cpus": 4,
+          "cpuSeconds": 602,
+          "cpuPct": 44,
+          "cpuMaxPct": 84,
+          "cpuHighSeconds": 0,
+          "memLimit": 4294967296,
+          "memSeconds": 602,
+          "memAvg": 1256496992,
+          "memMax": 1794995703,
+          "memHighSeconds": 0,
+          "swapAvg": 0,
+          "swapMax": 0,
+          "memSwapMax": 1794995703,
+          "cpuWaitPct": 17,
+          "memWaitPct": 0,
+          "oomKills": 0
+        }
       },
       {
         "key": "lantern-94af/20261123-185225-9f3e/2026-11-23T18:52:25Z",
@@ -709,7 +1035,25 @@
         "tail": "$ go test -race ./...\nok  \tgithub.com/acme/lantern/internal/store\t6.382s\nok  \tgithub.com/acme/lantern/internal/sync\t1.534s\nok  \tgithub.com/acme/lantern/internal/api\t6.211s\n?   \tgithub.com/acme/lantern/internal/config\t[no test files]\nok  \tgithub.com/acme/lantern/internal/metrics\t4.648s\nok  \tgithub.com/acme/lantern/cmd/lantern\t3.894s\nok  \tgithub.com/acme/lantern/internal/wire\t2.928s\nok  \tgithub.com/acme/lantern/internal/cache\t7.559s\nok  \tgithub.com/acme/lantern/internal/store\t1.120s\nok  \tgithub.com/acme/lantern/internal/sync\t1.303s\n?   \tgithub.com/acme/lantern/internal/api\t[no test files]\nok  \tgithub.com/acme/lantern/internal/config\t8.600s\nok  \tgithub.com/acme/lantern/internal/metrics\t3.944s\nok  \tgithub.com/acme/lantern/cmd/lantern\t4.937s\n",
         "queuedAt": null,
         "position": 0,
-        "why": ""
+        "why": "",
+        "usage": {
+          "cpus": 4,
+          "cpuSeconds": 425,
+          "cpuPct": 58,
+          "cpuMaxPct": 81,
+          "cpuHighSeconds": 0,
+          "memLimit": 4294967296,
+          "memSeconds": 425,
+          "memAvg": 717430780,
+          "memMax": 1024901115,
+          "memHighSeconds": 0,
+          "swapAvg": 0,
+          "swapMax": 0,
+          "memSwapMax": 1024901115,
+          "cpuWaitPct": 16,
+          "memWaitPct": 0,
+          "oomKills": 0
+        }
       },
       {
         "key": "tidepool-9085/20261123-173444-a44f/2026-11-23T17:34:44Z",
@@ -738,7 +1082,25 @@
         "tail": "$ npx vitest run\n ✓ src/router/cache.test.ts (26 tests) 677ms\n ✓ src/store/session.test.ts (29 tests) 526ms\n ✓ src/ui/Button.test.tsx (23 tests) 544ms\n ✓ src/api/client.test.ts (25 tests) 286ms\n ✓ src/hydrate.test.ts (3 tests) 78ms\n ✓ src/router/cache.test.ts (29 tests) 537ms\n ✓ src/store/session.test.ts (13 tests) 793ms\n ✓ src/ui/Button.test.tsx (25 tests) 546ms\n ✓ src/api/client.test.ts (30 tests) 360ms\n^C\nbox: cancelled\n",
         "queuedAt": null,
         "position": 0,
-        "why": ""
+        "why": "",
+        "usage": {
+          "cpus": 4,
+          "cpuSeconds": 186,
+          "cpuPct": 26,
+          "cpuMaxPct": 48,
+          "cpuHighSeconds": 0,
+          "memLimit": 4294967296,
+          "memSeconds": 186,
+          "memAvg": 1665740339,
+          "memMax": 2379629057,
+          "memHighSeconds": 0,
+          "swapAvg": 0,
+          "swapMax": 0,
+          "memSwapMax": 2379629057,
+          "cpuWaitPct": 10,
+          "memWaitPct": 0,
+          "oomKills": 0
+        }
       }
     ],
     "now": "2026-11-24T17:30:00Z"
@@ -772,7 +1134,25 @@
         "tail": "$ ./gradlew lint assembleRelease\n\u003e Task :app:compileDebugKotlin\n\u003e Task :app:processDebugResources\n\u003e Task :core:testDebugUnitTest\n\u003e Task :app:testDebugUnitTest\n\u003e Task :sync:testDebugUnitTest\n\u003e Task :app:compileDebugKotlin\n\u003e Task :app:processDebugResources\n\u003e Task :core:testDebugUnitTest\n\u003e Task :app:testDebugUnitTest\n\u003e Task :sync:testDebugUnitTest\n\u003e Task :app:compileDebugKotlin\n\u003e Task :app:processDebugResources\n\u003e Task :core:testDebugUnitTest\n\u003e Task :app:testDebugUnitTest\nBUILD SUCCESSFUL in 7m 12s\n",
         "queuedAt": "2026-11-24T16:57:30Z",
         "position": 0,
-        "why": ""
+        "why": "",
+        "usage": {
+          "cpus": 4,
+          "cpuSeconds": 284,
+          "cpuPct": 34,
+          "cpuMaxPct": 99,
+          "cpuHighSeconds": 51,
+          "memLimit": 4294967296,
+          "memSeconds": 284,
+          "memAvg": 1617759439,
+          "memMax": 2311084913,
+          "memHighSeconds": 0,
+          "swapAvg": 0,
+          "swapMax": 0,
+          "memSwapMax": 2311084913,
+          "cpuWaitPct": 20,
+          "memWaitPct": 0,
+          "oomKills": 0
+        }
       },
       {
         "key": "orbit-android-9eb0/20261124-132249-f743/2026-11-24T13:22:49Z",
@@ -801,7 +1181,25 @@
         "tail": "$ ./gradlew :app:testDebugUnitTest\n\u003e Task :app:compileDebugKotlin\n\u003e Task :app:processDebugResources\n\u003e Task :core:testDebugUnitTest\n\u003e Task :app:testDebugUnitTest\n\u003e Task :sync:testDebugUnitTest\n\u003e Task :app:compileDebugKotlin\n\u003e Task :app:processDebugResources\n\u003e Task :core:testDebugUnitTest\n\u003e Task :app:testDebugUnitTest\n\u003e Task :sync:testDebugUnitTest\n\u003e Task :app:compileDebugKotlin\n\u003e Task :app:processDebugResources\n\u003e Task :core:testDebugUnitTest\n\u003e Task :app:testDebugUnitTest\n\u003e Task :sync:testDebugUnitTest\n\u003e Task :app:compileDebugKotlin\n\u003e Task :app:processDebugResources\nerror: process exited with status 1\n",
         "queuedAt": "2026-11-24T13:00:12Z",
         "position": 0,
-        "why": ""
+        "why": "",
+        "usage": {
+          "cpus": 8,
+          "cpuSeconds": 549,
+          "cpuPct": 60,
+          "cpuMaxPct": 83,
+          "cpuHighSeconds": 0,
+          "memLimit": 8589934592,
+          "memSeconds": 549,
+          "memAvg": 2710943259,
+          "memMax": 3872776085,
+          "memHighSeconds": 0,
+          "swapAvg": 0,
+          "swapMax": 0,
+          "memSwapMax": 3872776085,
+          "cpuWaitPct": 17,
+          "memWaitPct": 0,
+          "oomKills": 0
+        }
       },
       {
         "key": "orbit-android-5c92/20261124-112647-c98f/2026-11-24T11:26:47Z",
@@ -830,7 +1228,25 @@
         "tail": "$ ./gradlew :app:testDebugUnitTest\n\u003e Task :app:compileDebugKotlin\n\u003e Task :app:processDebugResources\n\u003e Task :core:testDebugUnitTest\n\u003e Task :app:testDebugUnitTest\n\u003e Task :sync:testDebugUnitTest\n\u003e Task :app:compileDebugKotlin\n\u003e Task :app:processDebugResources\n\u003e Task :core:testDebugUnitTest\n\u003e Task :app:testDebugUnitTest\n\u003e Task :sync:testDebugUnitTest\nBUILD SUCCESSFUL in 7m 12s\n",
         "queuedAt": "2026-11-24T11:25:22Z",
         "position": 0,
-        "why": ""
+        "why": "",
+        "usage": {
+          "cpus": 8,
+          "cpuSeconds": 359,
+          "cpuPct": 64,
+          "cpuMaxPct": 98,
+          "cpuHighSeconds": 76,
+          "memLimit": 8589934592,
+          "memSeconds": 359,
+          "memAvg": 5832565587,
+          "memMax": 8332236554,
+          "memHighSeconds": 90,
+          "swapAvg": 715827882,
+          "swapMax": 2147483648,
+          "memSwapMax": 10479720202,
+          "cpuWaitPct": 20,
+          "memWaitPct": 0,
+          "oomKills": 0
+        }
       },
       {
         "key": "lantern/20261124-074927-f1c2/2026-11-24T07:49:27Z",
@@ -859,7 +1275,25 @@
         "tail": "$ go build ./cmd/... \u0026\u0026 GOOS=windows go build ./cmd/...\ngithub.com/acme/lantern/internal/store\ngithub.com/acme/lantern/internal/sync\ngithub.com/acme/lantern/internal/api\ngithub.com/acme/lantern/internal/config\ngithub.com/acme/lantern/internal/metrics\ngithub.com/acme/lantern/cmd/lantern\ngithub.com/acme/lantern/internal/wire\ngithub.com/acme/lantern/internal/cache\ngithub.com/acme/lantern/internal/store\ngithub.com/acme/lantern/internal/sync\ngithub.com/acme/lantern/internal/api\ngithub.com/acme/lantern/internal/config\ngithub.com/acme/lantern/internal/metrics\n",
         "queuedAt": null,
         "position": 0,
-        "why": ""
+        "why": "",
+        "usage": {
+          "cpus": 4,
+          "cpuSeconds": 62,
+          "cpuPct": 33,
+          "cpuMaxPct": 45,
+          "cpuHighSeconds": 0,
+          "memLimit": 4294967296,
+          "memSeconds": 62,
+          "memAvg": 1092282802,
+          "memMax": 1560404003,
+          "memHighSeconds": 0,
+          "swapAvg": 0,
+          "swapMax": 0,
+          "memSwapMax": 1560404003,
+          "cpuWaitPct": 9,
+          "memWaitPct": 0,
+          "oomKills": 0
+        }
       },
       {
         "key": "sparrow-ml-c5de/20261124-073710-adbe/2026-11-24T07:37:10Z",
@@ -888,7 +1322,25 @@
         "tail": "$ uv run python train.py --smoke --steps 200\nstep    4/200  loss 2.8210  lr 2.0e-4  3.9 it/s  gpu mem 6.1 GiB\nstep    8/200  loss 2.7786  lr 2.0e-4  3.9 it/s  gpu mem 6.3 GiB\nstep   13/200  loss 2.7372  lr 2.0e-4  3.4 it/s  gpu mem 6.6 GiB\nstep   17/200  loss 2.7032  lr 2.0e-4  3.7 it/s  gpu mem 6.5 GiB\nstep   22/200  loss 2.6619  lr 2.0e-4  3.6 it/s  gpu mem 6.4 GiB\nstep   26/200  loss 2.6101  lr 2.0e-4  3.0 it/s  gpu mem 6.6 GiB\nstep   31/200  loss 2.5866  lr 2.0e-4  3.9 it/s  gpu mem 6.4 GiB\nstep   35/200  loss 2.5473  lr 2.0e-4  3.9 it/s  gpu mem 6.0 GiB\nstep   40/200  loss 2.5132  lr 2.0e-4  3.1 it/s  gpu mem 6.4 GiB\nstep   44/200  loss 2.4700  lr 2.0e-4  3.2 it/s  gpu mem 6.0 GiB\nstep   48/200  loss 2.4139  lr 2.0e-4  3.8 it/s  gpu mem 6.6 GiB\nstep   53/200  loss 2.3725  lr 2.0e-4  3.9 it/s  gpu mem 6.0 GiB\nstep   57/200  loss 2.3532  lr 2.0e-4  3.7 it/s  gpu mem 6.8 GiB\nstep   62/200  loss 2.3175  lr 2.0e-4  3.5 it/s  gpu mem 6.1 GiB\nstep   66/200  loss 2.2421  lr 2.0e-4  3.4 it/s  gpu mem 6.3 GiB\n",
         "queuedAt": null,
         "position": 0,
-        "why": ""
+        "why": "",
+        "usage": {
+          "cpus": 6,
+          "cpuSeconds": 1911,
+          "cpuPct": 25,
+          "cpuMaxPct": 37,
+          "cpuHighSeconds": 0,
+          "memLimit": 8589934592,
+          "memSeconds": 1911,
+          "memAvg": 2812768474,
+          "memMax": 4018240678,
+          "memHighSeconds": 0,
+          "swapAvg": 0,
+          "swapMax": 0,
+          "memSwapMax": 4018240678,
+          "cpuWaitPct": 7,
+          "memWaitPct": 0,
+          "oomKills": 0
+        }
       },
       {
         "key": "sparrow-ml-48ef/20261124-072755-8246/2026-11-24T07:27:55Z",
@@ -917,7 +1369,25 @@
         "tail": "$ uv run python train.py --smoke --steps 200\nstep    6/200  loss 2.8277  lr 2.0e-4  3.1 it/s  gpu mem 6.1 GiB\nstep   12/200  loss 2.7998  lr 2.0e-4  3.4 it/s  gpu mem 6.6 GiB\nstep   18/200  loss 2.7675  lr 2.0e-4  3.4 it/s  gpu mem 6.7 GiB\nstep   24/200  loss 2.6978  lr 2.0e-4  3.3 it/s  gpu mem 6.4 GiB\nstep   30/200  loss 2.6424  lr 2.0e-4  3.2 it/s  gpu mem 6.2 GiB\nstep   36/200  loss 2.6497  lr 2.0e-4  3.8 it/s  gpu mem 6.8 GiB\nstep   42/200  loss 2.5622  lr 2.0e-4  3.3 it/s  gpu mem 6.0 GiB\nstep   48/200  loss 2.5470  lr 2.0e-4  3.5 it/s  gpu mem 6.8 GiB\nstep   54/200  loss 2.4831  lr 2.0e-4  3.6 it/s  gpu mem 6.6 GiB\nstep   60/200  loss 2.4873  lr 2.0e-4  3.9 it/s  gpu mem 6.1 GiB\nstep   66/200  loss 2.4116  lr 2.0e-4  3.4 it/s  gpu mem 6.4 GiB\n",
         "queuedAt": null,
         "position": 0,
-        "why": ""
+        "why": "",
+        "usage": {
+          "cpus": 6,
+          "cpuSeconds": 1715,
+          "cpuPct": 31,
+          "cpuMaxPct": 67,
+          "cpuHighSeconds": 0,
+          "memLimit": 8589934592,
+          "memSeconds": 1715,
+          "memAvg": 3284740414,
+          "memMax": 4692486306,
+          "memHighSeconds": 0,
+          "swapAvg": 0,
+          "swapMax": 0,
+          "memSwapMax": 4692486306,
+          "cpuWaitPct": 13,
+          "memWaitPct": 0,
+          "oomKills": 0
+        }
       },
       {
         "key": "lantern-851f/20261124-050225-554e/2026-11-24T05:02:25Z",
@@ -946,7 +1416,25 @@
         "tail": "$ go build ./cmd/... \u0026\u0026 GOOS=windows go build ./cmd/...\ngithub.com/acme/lantern/internal/store\ngithub.com/acme/lantern/internal/sync\ngithub.com/acme/lantern/internal/api\ngithub.com/acme/lantern/internal/config\ngithub.com/acme/lantern/internal/metrics\ngithub.com/acme/lantern/cmd/lantern\ngithub.com/acme/lantern/internal/wire\ngithub.com/acme/lantern/internal/cache\ngithub.com/acme/lantern/internal/store\ngithub.com/acme/lantern/internal/sync\ngithub.com/acme/lantern/internal/api\ngithub.com/acme/lantern/internal/config\nerror: process exited with status 1\n",
         "queuedAt": null,
         "position": 0,
-        "why": ""
+        "why": "",
+        "usage": {
+          "cpus": 4,
+          "cpuSeconds": 120,
+          "cpuPct": 16,
+          "cpuMaxPct": 31,
+          "cpuHighSeconds": 0,
+          "memLimit": 4294967296,
+          "memSeconds": 120,
+          "memAvg": 2516657427,
+          "memMax": 3595224896,
+          "memHighSeconds": 0,
+          "swapAvg": 0,
+          "swapMax": 0,
+          "memSwapMax": 3595224896,
+          "cpuWaitPct": 6,
+          "memWaitPct": 0,
+          "oomKills": 0
+        }
       },
       {
         "key": "lantern-57b9/20261124-033210-f823/2026-11-24T03:32:10Z",
@@ -975,7 +1463,25 @@
         "tail": "$ make release\n  CC   build/lantern/obj00.o\n  CC   build/lantern/obj01.o\n  CC   build/lantern/obj02.o\n  CC   build/lantern/obj03.o\n  CC   build/lantern/obj04.o\n  CC   build/lantern/obj05.o\n  CC   build/lantern/obj06.o\n  CC   build/lantern/obj07.o\n  CC   build/lantern/obj08.o\n  CC   build/lantern/obj09.o\n  CC   build/lantern/obj10.o\n  CC   build/lantern/obj11.o\n  CC   build/lantern/obj12.o\n  CC   build/lantern/obj13.o\n  CC   build/lantern/obj14.o\n",
         "queuedAt": null,
         "position": 0,
-        "why": ""
+        "why": "",
+        "usage": {
+          "cpus": 8,
+          "cpuSeconds": 540,
+          "cpuPct": 26,
+          "cpuMaxPct": 84,
+          "cpuHighSeconds": 0,
+          "memLimit": 8589934592,
+          "memSeconds": 540,
+          "memAvg": 1178736381,
+          "memMax": 1683909117,
+          "memHighSeconds": 0,
+          "swapAvg": 0,
+          "swapMax": 0,
+          "memSwapMax": 1683909117,
+          "cpuWaitPct": 17,
+          "memWaitPct": 0,
+          "oomKills": 0
+        }
       },
       {
         "key": "sparrow-ml-a8d9/20261124-023424-66b2/2026-11-24T02:34:24Z",
@@ -1004,7 +1510,25 @@
         "tail": "$ uv run pytest -x tests/\ntests/test_tokenizer.py ...................... [ 12%]\ntests/test_data.py ..................................... [ 25%]\ntests/test_model.py ............................. [ 37%]\ntests/test_schedule.py ............................. [ 50%]\ntests/test_tokenizer.py ................... [ 62%]\ntests/test_data.py ......................... [ 75%]\ntests/test_model.py ........................... [ 87%]\ntests/test_schedule.py ................................. [100%]\n======== 318 passed in 412.80s ========\n",
         "queuedAt": null,
         "position": 0,
-        "why": ""
+        "why": "",
+        "usage": {
+          "cpus": 4,
+          "cpuSeconds": 351,
+          "cpuPct": 58,
+          "cpuMaxPct": 100,
+          "cpuHighSeconds": 92,
+          "memLimit": 4294967296,
+          "memSeconds": 351,
+          "memAvg": 1292261608,
+          "memMax": 1846088012,
+          "memHighSeconds": 0,
+          "swapAvg": 0,
+          "swapMax": 0,
+          "memSwapMax": 1846088012,
+          "cpuWaitPct": 20,
+          "memWaitPct": 0,
+          "oomKills": 0
+        }
       },
       {
         "key": "orbit-android-500f/20261124-011749-529b/2026-11-24T01:17:49Z",
@@ -1033,7 +1557,25 @@
         "tail": "$ ./gradlew :app:testDebugUnitTest\n\u003e Task :app:compileDebugKotlin\n\u003e Task :app:processDebugResources\n\u003e Task :core:testDebugUnitTest\n\u003e Task :app:testDebugUnitTest\n\u003e Task :sync:testDebugUnitTest\n\u003e Task :app:compileDebugKotlin\n\u003e Task :app:processDebugResources\n\u003e Task :core:testDebugUnitTest\n\u003e Task :app:testDebugUnitTest\n\u003e Task :sync:testDebugUnitTest\n\u003e Task :app:compileDebugKotlin\n\u003e Task :app:processDebugResources\n\u003e Task :core:testDebugUnitTest\n",
         "queuedAt": null,
         "position": 0,
-        "why": ""
+        "why": "",
+        "usage": {
+          "cpus": 8,
+          "cpuSeconds": 727,
+          "cpuPct": 39,
+          "cpuMaxPct": 79,
+          "cpuHighSeconds": 0,
+          "memLimit": 8589934592,
+          "memSeconds": 727,
+          "memAvg": 3587185664,
+          "memMax": 5124550949,
+          "memHighSeconds": 0,
+          "swapAvg": 0,
+          "swapMax": 0,
+          "memSwapMax": 5124550949,
+          "cpuWaitPct": 16,
+          "memWaitPct": 0,
+          "oomKills": 0
+        }
       },
       {
         "key": "sparrow-ml-f148/20261124-000242-839c/2026-11-24T00:02:42Z",
@@ -1062,7 +1604,25 @@
         "tail": "$ uv run pytest -x tests/\ntests/test_tokenizer.py ............ [ 12%]\ntests/test_data.py ............... [ 25%]\ntests/test_model.py ................................... [ 37%]\ntests/test_schedule.py ................................. [ 50%]\ntests/test_tokenizer.py .................................... [ 62%]\ntests/test_data.py ..................... [ 75%]\ntests/test_model.py .............................. [ 87%]\ntests/test_schedule.py ................... [100%]\nerror: process exited with status 1\n",
         "queuedAt": null,
         "position": 0,
-        "why": ""
+        "why": "",
+        "usage": {
+          "cpus": 4,
+          "cpuSeconds": 247,
+          "cpuPct": 30,
+          "cpuMaxPct": 87,
+          "cpuHighSeconds": 0,
+          "memLimit": 4294967296,
+          "memSeconds": 247,
+          "memAvg": 851692032,
+          "memMax": 1216702904,
+          "memHighSeconds": 0,
+          "swapAvg": 0,
+          "swapMax": 0,
+          "memSwapMax": 1216702904,
+          "cpuWaitPct": 17,
+          "memWaitPct": 0,
+          "oomKills": 0
+        }
       },
       {
         "key": "lantern/20261123-233854-a56f/2026-11-23T23:38:54Z",
@@ -1091,7 +1651,26 @@
         "tail": "$ go build ./cmd/... \u0026\u0026 GOOS=windows go build ./cmd/...\ngithub.com/acme/lantern/internal/store\ngithub.com/acme/lantern/internal/sync\ngithub.com/acme/lantern/internal/api\ngithub.com/acme/lantern/internal/config\ngithub.com/acme/lantern/internal/metrics\ngithub.com/acme/lantern/cmd/lantern\ngithub.com/acme/lantern/internal/wire\ngithub.com/acme/lantern/internal/cache\ngithub.com/acme/lantern/internal/store\ngithub.com/acme/lantern/internal/sync\ngithub.com/acme/lantern/internal/api\ngithub.com/acme/lantern/internal/config\ngithub.com/acme/lantern/internal/metrics\n",
         "queuedAt": null,
         "position": 0,
-        "why": ""
+        "why": "",
+        "usage": {
+          "cpus": 4,
+          "cpuSeconds": 102,
+          "cpuPct": 64,
+          "cpuMaxPct": 97,
+          "cpuHighSeconds": 18,
+          "memLimit": 4294967296,
+          "memSeconds": 102,
+          "memAvg": 2052378320,
+          "memMax": 2931969029,
+          "memHighSeconds": 0,
+          "swapAvg": 0,
+          "swapMax": 0,
+          "memSwapMax": 2931969029,
+          "cpuWaitPct": 19,
+          "memWaitPct": 0,
+          "oomKills": 0,
+          "shared": true
+        }
       },
       {
         "key": "orbit-android/20261123-224411-86d5/2026-11-23T22:44:11Z",
@@ -1120,7 +1699,25 @@
         "tail": "$ ./gradlew lint assembleRelease\n\u003e Task :app:compileDebugKotlin\n\u003e Task :app:processDebugResources\n\u003e Task :core:testDebugUnitTest\n\u003e Task :app:testDebugUnitTest\n\u003e Task :sync:testDebugUnitTest\n\u003e Task :app:compileDebugKotlin\n\u003e Task :app:processDebugResources\n\u003e Task :core:testDebugUnitTest\n\u003e Task :app:testDebugUnitTest\n\u003e Task :sync:testDebugUnitTest\nBUILD SUCCESSFUL in 7m 12s\n",
         "queuedAt": null,
         "position": 0,
-        "why": ""
+        "why": "",
+        "usage": {
+          "cpus": 4,
+          "cpuSeconds": 335,
+          "cpuPct": 65,
+          "cpuMaxPct": 84,
+          "cpuHighSeconds": 0,
+          "memLimit": 4294967296,
+          "memSeconds": 335,
+          "memAvg": 2460932092,
+          "memMax": 3515617275,
+          "memHighSeconds": 0,
+          "swapAvg": 0,
+          "swapMax": 0,
+          "memSwapMax": 3515617275,
+          "cpuWaitPct": 17,
+          "memWaitPct": 0,
+          "oomKills": 0
+        }
       },
       {
         "key": "tidepool/20261123-223032-264c/2026-11-23T22:30:32Z",
@@ -1149,7 +1746,25 @@
         "tail": "$ npx vitest run\n ✓ src/router/cache.test.ts (25 tests) 727ms\n ✓ src/store/session.test.ts (22 tests) 324ms\n ✓ src/ui/Button.test.tsx (21 tests) 463ms\n ✓ src/api/client.test.ts (3 tests) 700ms\n ✓ src/hydrate.test.ts (3 tests) 312ms\n ✓ src/router/cache.test.ts (17 tests) 805ms\n ✓ src/store/session.test.ts (12 tests) 869ms\n ✓ src/ui/Button.test.tsx (7 tests) 89ms\n ✓ src/api/client.test.ts (10 tests) 642ms\n ✓ src/hydrate.test.ts (5 tests) 216ms\n ✓ src/router/cache.test.ts (26 tests) 856ms\n ✓ src/store/session.test.ts (13 tests) 636ms\n ✓ src/ui/Button.test.tsx (25 tests) 182ms\n ✓ src/api/client.test.ts (27 tests) 657ms\n ✓ src/hydrate.test.ts (5 tests) 682ms\n ✓ src/router/cache.test.ts (24 tests) 576ms\n ✓ src/store/session.test.ts (29 tests) 241ms\n ✓ src/ui/Button.test.tsx (30 tests) 737ms\n ✓ src/api/client.test.ts (31 tests) 756ms\n ✓ src/hydrate.test.ts (20 tests) 535ms\n ✓ src/router/cache.test.ts (11 tests) 837ms\n ✓ src/store/session.test.ts (23 tests) 615ms\n ✓ src/ui/Button.test.tsx (13 tests) 157ms\n ✓ src/api/client.test.ts (9 tests) 246ms\n ✓ src/hydrate.test.ts (19 tests) 505ms\n ✓ src/router/cache.test.ts (15 tests) 45ms\n ✓ src/store/session.test.ts (11 tests) 44ms\n ✓ src/ui/Button.test.tsx (20 tests) 605ms\n ✓ src/api/client.test.ts (19 tests) 803ms\n ✓ src/hydrate.test.ts (3 tests) 333ms\n Test Files  42 passed (42)\n      Tests  611 passed (611)\n",
         "queuedAt": null,
         "position": 0,
-        "why": ""
+        "why": "",
+        "usage": {
+          "cpus": 4,
+          "cpuSeconds": 271,
+          "cpuPct": 31,
+          "cpuMaxPct": 81,
+          "cpuHighSeconds": 0,
+          "memLimit": 4294967296,
+          "memSeconds": 271,
+          "memAvg": 2134109747,
+          "memMax": 3048728211,
+          "memHighSeconds": 0,
+          "swapAvg": 0,
+          "swapMax": 0,
+          "memSwapMax": 3048728211,
+          "cpuWaitPct": 16,
+          "memWaitPct": 0,
+          "oomKills": 0
+        }
       },
       {
         "key": "lantern-f58d/20261123-200509-2e83/2026-11-23T20:05:09Z",
@@ -1178,7 +1793,25 @@
         "tail": "$ go test -race ./...\nok  \tgithub.com/acme/lantern/internal/store\t8.004s\nok  \tgithub.com/acme/lantern/internal/sync\t1.733s\nok  \tgithub.com/acme/lantern/internal/api\t9.214s\n?   \tgithub.com/acme/lantern/internal/config\t[no test files]\nok  \tgithub.com/acme/lantern/internal/metrics\t7.814s\nok  \tgithub.com/acme/lantern/cmd/lantern\t1.186s\nok  \tgithub.com/acme/lantern/internal/wire\t4.916s\nok  \tgithub.com/acme/lantern/internal/cache\t1.061s\nok  \tgithub.com/acme/lantern/internal/store\t5.974s\n",
         "queuedAt": null,
         "position": 0,
-        "why": ""
+        "why": "",
+        "usage": {
+          "cpus": 4,
+          "cpuSeconds": 463,
+          "cpuPct": 24,
+          "cpuMaxPct": 55,
+          "cpuHighSeconds": 0,
+          "memLimit": 4294967296,
+          "memSeconds": 463,
+          "memAvg": 540396535,
+          "memMax": 771995050,
+          "memHighSeconds": 0,
+          "swapAvg": 0,
+          "swapMax": 0,
+          "memSwapMax": 771995050,
+          "cpuWaitPct": 11,
+          "memWaitPct": 0,
+          "oomKills": 0
+        }
       },
       {
         "key": "orbit-android-a3fc/20261123-195341-6218/2026-11-23T19:53:41Z",
@@ -1207,7 +1840,25 @@
         "tail": "$ ./gradlew :app:testDebugUnitTest\n\u003e Task :app:compileDebugKotlin\n\u003e Task :app:processDebugResources\n\u003e Task :core:testDebugUnitTest\n\u003e Task :app:testDebugUnitTest\n\u003e Task :sync:testDebugUnitTest\n\u003e Task :app:compileDebugKotlin\n\u003e Task :app:processDebugResources\n\u003e Task :core:testDebugUnitTest\n\u003e Task :app:testDebugUnitTest\n\u003e Task :sync:testDebugUnitTest\n\u003e Task :app:compileDebugKotlin\n\u003e Task :app:processDebugResources\nBUILD SUCCESSFUL in 7m 12s\n",
         "queuedAt": null,
         "position": 0,
-        "why": ""
+        "why": "",
+        "usage": {
+          "cpus": 8,
+          "cpuSeconds": 371,
+          "cpuPct": 44,
+          "cpuMaxPct": 92,
+          "cpuHighSeconds": 93,
+          "memLimit": 8589934592,
+          "memSeconds": 371,
+          "memAvg": 4285346132,
+          "memMax": 6121923046,
+          "memHighSeconds": 0,
+          "swapAvg": 0,
+          "swapMax": 0,
+          "memSwapMax": 6121923046,
+          "cpuWaitPct": 18,
+          "memWaitPct": 0,
+          "oomKills": 0
+        }
       },
       {
         "key": "lantern-b34b/20261123-193449-3c7b/2026-11-23T19:34:49Z",
@@ -1236,7 +1887,25 @@
         "tail": "$ make release\n  CC   build/lantern/obj00.o\n  CC   build/lantern/obj01.o\n  CC   build/lantern/obj02.o\n  CC   build/lantern/obj03.o\n  CC   build/lantern/obj04.o\n  CC   build/lantern/obj05.o\n  CC   build/lantern/obj06.o\n  CC   build/lantern/obj07.o\n  CC   build/lantern/obj08.o\n  CC   build/lantern/obj09.o\n  CC   build/lantern/obj10.o\n  CC   build/lantern/obj11.o\n  CC   build/lantern/obj12.o\n",
         "queuedAt": null,
         "position": 0,
-        "why": ""
+        "why": "",
+        "usage": {
+          "cpus": 8,
+          "cpuSeconds": 823,
+          "cpuPct": 57,
+          "cpuMaxPct": 72,
+          "cpuHighSeconds": 0,
+          "memLimit": 8589934592,
+          "memSeconds": 823,
+          "memAvg": 2401794354,
+          "memMax": 3431134792,
+          "memHighSeconds": 0,
+          "swapAvg": 0,
+          "swapMax": 0,
+          "memSwapMax": 3431134792,
+          "cpuWaitPct": 14,
+          "memWaitPct": 0,
+          "oomKills": 0
+        }
       },
       {
         "key": "sparrow-ml/20261123-191336-eb54/2026-11-23T19:13:36Z",
@@ -1265,7 +1934,25 @@
         "tail": "$ uv run pytest -x tests/\ntests/test_tokenizer.py ................................... [  9%]\ntests/test_data.py ................................ [ 18%]\ntests/test_model.py ........................ [ 27%]\ntests/test_schedule.py .............. [ 36%]\ntests/test_tokenizer.py ......................... [ 45%]\ntests/test_data.py .......................... [ 54%]\ntests/test_model.py ................................... [ 63%]\ntests/test_schedule.py .............................. [ 72%]\ntests/test_tokenizer.py ......................... [ 81%]\ntests/test_data.py ................................ [ 90%]\ntests/test_model.py ...................... [100%]\n======== 318 passed in 412.80s ========\n",
         "queuedAt": null,
         "position": 0,
-        "why": ""
+        "why": "",
+        "usage": {
+          "cpus": 4,
+          "cpuSeconds": 602,
+          "cpuPct": 44,
+          "cpuMaxPct": 84,
+          "cpuHighSeconds": 0,
+          "memLimit": 4294967296,
+          "memSeconds": 602,
+          "memAvg": 1256496992,
+          "memMax": 1794995703,
+          "memHighSeconds": 0,
+          "swapAvg": 0,
+          "swapMax": 0,
+          "memSwapMax": 1794995703,
+          "cpuWaitPct": 17,
+          "memWaitPct": 0,
+          "oomKills": 0
+        }
       },
       {
         "key": "lantern-94af/20261123-185225-9f3e/2026-11-23T18:52:25Z",
@@ -1294,7 +1981,25 @@
         "tail": "$ go test -race ./...\nok  \tgithub.com/acme/lantern/internal/store\t6.382s\nok  \tgithub.com/acme/lantern/internal/sync\t1.534s\nok  \tgithub.com/acme/lantern/internal/api\t6.211s\n?   \tgithub.com/acme/lantern/internal/config\t[no test files]\nok  \tgithub.com/acme/lantern/internal/metrics\t4.648s\nok  \tgithub.com/acme/lantern/cmd/lantern\t3.894s\nok  \tgithub.com/acme/lantern/internal/wire\t2.928s\nok  \tgithub.com/acme/lantern/internal/cache\t7.559s\nok  \tgithub.com/acme/lantern/internal/store\t1.120s\nok  \tgithub.com/acme/lantern/internal/sync\t1.303s\n?   \tgithub.com/acme/lantern/internal/api\t[no test files]\nok  \tgithub.com/acme/lantern/internal/config\t8.600s\nok  \tgithub.com/acme/lantern/internal/metrics\t3.944s\nok  \tgithub.com/acme/lantern/cmd/lantern\t4.937s\n",
         "queuedAt": null,
         "position": 0,
-        "why": ""
+        "why": "",
+        "usage": {
+          "cpus": 4,
+          "cpuSeconds": 425,
+          "cpuPct": 58,
+          "cpuMaxPct": 81,
+          "cpuHighSeconds": 0,
+          "memLimit": 4294967296,
+          "memSeconds": 425,
+          "memAvg": 717430780,
+          "memMax": 1024901115,
+          "memHighSeconds": 0,
+          "swapAvg": 0,
+          "swapMax": 0,
+          "memSwapMax": 1024901115,
+          "cpuWaitPct": 16,
+          "memWaitPct": 0,
+          "oomKills": 0
+        }
       },
       {
         "key": "tidepool-9085/20261123-173444-a44f/2026-11-23T17:34:44Z",
@@ -1323,7 +2028,25 @@
         "tail": "$ npx vitest run\n ✓ src/router/cache.test.ts (26 tests) 677ms\n ✓ src/store/session.test.ts (29 tests) 526ms\n ✓ src/ui/Button.test.tsx (23 tests) 544ms\n ✓ src/api/client.test.ts (25 tests) 286ms\n ✓ src/hydrate.test.ts (3 tests) 78ms\n ✓ src/router/cache.test.ts (29 tests) 537ms\n ✓ src/store/session.test.ts (13 tests) 793ms\n ✓ src/ui/Button.test.tsx (25 tests) 546ms\n ✓ src/api/client.test.ts (30 tests) 360ms\n^C\nbox: cancelled\n",
         "queuedAt": null,
         "position": 0,
-        "why": ""
+        "why": "",
+        "usage": {
+          "cpus": 4,
+          "cpuSeconds": 186,
+          "cpuPct": 26,
+          "cpuMaxPct": 48,
+          "cpuHighSeconds": 0,
+          "memLimit": 4294967296,
+          "memSeconds": 186,
+          "memAvg": 1665740339,
+          "memMax": 2379629057,
+          "memHighSeconds": 0,
+          "swapAvg": 0,
+          "swapMax": 0,
+          "memSwapMax": 2379629057,
+          "cpuWaitPct": 10,
+          "memWaitPct": 0,
+          "oomKills": 0
+        }
       }
     ],
     "more": false
@@ -1366,7 +2089,8 @@
         "queued": {
           "jobs": 0,
           "started": 0,
-          "medianWaitSeconds": 0
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
         }
       },
       {
@@ -1413,7 +2137,8 @@
         "queued": {
           "jobs": 0,
           "started": 0,
-          "medianWaitSeconds": 0
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
         }
       },
       {
@@ -1451,7 +2176,8 @@
         "queued": {
           "jobs": 0,
           "started": 0,
-          "medianWaitSeconds": 0
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
         }
       },
       {
@@ -1479,7 +2205,8 @@
         "queued": {
           "jobs": 0,
           "started": 0,
-          "medianWaitSeconds": 0
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
         }
       },
       {
@@ -1521,7 +2248,8 @@
         "queued": {
           "jobs": 0,
           "started": 0,
-          "medianWaitSeconds": 0
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
         }
       },
       {
@@ -1559,7 +2287,8 @@
         "queued": {
           "jobs": 0,
           "started": 0,
-          "medianWaitSeconds": 0
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
         }
       },
       {
@@ -1597,7 +2326,8 @@
         "queued": {
           "jobs": 0,
           "started": 0,
-          "medianWaitSeconds": 0
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
         }
       },
       {
@@ -1634,7 +2364,8 @@
         "queued": {
           "jobs": 0,
           "started": 0,
-          "medianWaitSeconds": 0
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
         }
       },
       {
@@ -1672,7 +2403,8 @@
         "queued": {
           "jobs": 0,
           "started": 0,
-          "medianWaitSeconds": 0
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
         }
       },
       {
@@ -1710,7 +2442,8 @@
         "queued": {
           "jobs": 0,
           "started": 0,
-          "medianWaitSeconds": 0
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
         }
       },
       {
@@ -1736,7 +2469,8 @@
         "queued": {
           "jobs": 0,
           "started": 0,
-          "medianWaitSeconds": 0
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
         }
       },
       {
@@ -1774,7 +2508,8 @@
         "queued": {
           "jobs": 0,
           "started": 0,
-          "medianWaitSeconds": 0
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
         }
       },
       {
@@ -1800,7 +2535,8 @@
         "queued": {
           "jobs": 0,
           "started": 0,
-          "medianWaitSeconds": 0
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
         }
       },
       {
@@ -1843,7 +2579,8 @@
         "queued": {
           "jobs": 0,
           "started": 0,
-          "medianWaitSeconds": 0
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
         }
       },
       {
@@ -1872,7 +2609,8 @@
         "queued": {
           "jobs": 0,
           "started": 0,
-          "medianWaitSeconds": 0
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
         }
       },
       {
@@ -1900,7 +2638,8 @@
         "queued": {
           "jobs": 0,
           "started": 0,
-          "medianWaitSeconds": 0
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
         }
       },
       {
@@ -1926,7 +2665,8 @@
         "queued": {
           "jobs": 0,
           "started": 0,
-          "medianWaitSeconds": 0
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
         }
       },
       {
@@ -1964,7 +2704,8 @@
         "queued": {
           "jobs": 1,
           "started": 1,
-          "medianWaitSeconds": 85
+          "medianWaitSeconds": 85,
+          "p90WaitSeconds": 85
         }
       },
       {
@@ -1990,7 +2731,8 @@
         "queued": {
           "jobs": 0,
           "started": 0,
-          "medianWaitSeconds": 0
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
         }
       },
       {
@@ -2028,7 +2770,8 @@
         "queued": {
           "jobs": 1,
           "started": 1,
-          "medianWaitSeconds": 1357
+          "medianWaitSeconds": 1357,
+          "p90WaitSeconds": 1357
         }
       },
       {
@@ -2054,7 +2797,8 @@
         "queued": {
           "jobs": 0,
           "started": 0,
-          "medianWaitSeconds": 0
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
         }
       },
       {
@@ -2080,7 +2824,8 @@
         "queued": {
           "jobs": 0,
           "started": 0,
-          "medianWaitSeconds": 0
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
         }
       },
       {
@@ -2108,7 +2853,8 @@
         "queued": {
           "jobs": 1,
           "started": 0,
-          "medianWaitSeconds": 0
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
         }
       },
       {
@@ -2146,7 +2892,8 @@
         "queued": {
           "jobs": 0,
           "started": 1,
-          "medianWaitSeconds": 610
+          "medianWaitSeconds": 610,
+          "p90WaitSeconds": 610
         }
       }
     ],
@@ -2162,6 +2909,254 @@
       "boxHours": 0,
       "refused": 0,
       "queued": 0
+    },
+    "runTimes": {
+      "all": {
+        "jobs": 18,
+        "mean": 532,
+        "p10": 105,
+        "p50": 362,
+        "p90": 1718,
+        "p99": 1914,
+        "max": 1914
+      },
+      "byResult": {
+        "fail": {
+          "jobs": 3,
+          "mean": 308,
+          "p10": 123,
+          "p50": 250,
+          "p90": 552,
+          "p99": 552,
+          "max": 552
+        },
+        "pass": {
+          "jobs": 15,
+          "mean": 577,
+          "p10": 105,
+          "p50": 374,
+          "p90": 1718,
+          "p99": 1914,
+          "max": 1914
+        }
+      },
+      "bySize": {
+        "gpu": {
+          "jobs": 2,
+          "mean": 1816,
+          "p10": 1718,
+          "p50": 1718,
+          "p90": 1914,
+          "p99": 1914,
+          "max": 1914
+        },
+        "large": {
+          "jobs": 5,
+          "mean": 531,
+          "p10": 362,
+          "p50": 543,
+          "p90": 826,
+          "p99": 826,
+          "max": 826
+        },
+        "medium": {
+          "jobs": 11,
+          "mean": 300,
+          "p10": 105,
+          "p50": 287,
+          "p90": 466,
+          "p99": 605,
+          "max": 605
+        }
+      },
+      "byRepo": {
+        "lantern": {
+          "jobs": 7,
+          "mean": 365,
+          "p10": 65,
+          "p50": 428,
+          "p90": 826,
+          "p99": 826,
+          "max": 826
+        },
+        "orbit-android": {
+          "jobs": 5,
+          "mean": 383,
+          "p10": 287,
+          "p50": 362,
+          "p90": 552,
+          "p99": 552,
+          "max": 552
+        },
+        "sparrow-ml": {
+          "jobs": 5,
+          "mean": 968,
+          "p10": 250,
+          "p50": 605,
+          "p90": 1914,
+          "p99": 1914,
+          "max": 1914
+        },
+        "tidepool": {
+          "jobs": 1,
+          "mean": 274,
+          "p10": 274,
+          "p50": 274,
+          "p90": 274,
+          "p99": 274,
+          "max": 274
+        }
+      },
+      "byKind": {
+        "build": {
+          "jobs": 2,
+          "mean": 685,
+          "p10": 543,
+          "p50": 543,
+          "p90": 826,
+          "p99": 826,
+          "max": 826
+        },
+        "go-build": {
+          "jobs": 3,
+          "mean": 98,
+          "p10": 65,
+          "p50": 105,
+          "p90": 123,
+          "p99": 123,
+          "max": 123
+        },
+        "go-test": {
+          "jobs": 2,
+          "mean": 447,
+          "p10": 428,
+          "p50": 428,
+          "p90": 466,
+          "p99": 466,
+          "max": 466
+        },
+        "gpu": {
+          "jobs": 2,
+          "mean": 1816,
+          "p10": 1718,
+          "p50": 1718,
+          "p90": 1914,
+          "p99": 1914,
+          "max": 1914
+        },
+        "gradle": {
+          "jobs": 5,
+          "mean": 383,
+          "p10": 287,
+          "p50": 362,
+          "p90": 552,
+          "p99": 552,
+          "max": 552
+        },
+        "js-test": {
+          "jobs": 1,
+          "mean": 274,
+          "p10": 274,
+          "p50": 274,
+          "p90": 274,
+          "p99": 274,
+          "max": 274
+        },
+        "py-test": {
+          "jobs": 3,
+          "mean": 403,
+          "p10": 250,
+          "p50": 354,
+          "p90": 605,
+          "p99": 605,
+          "max": 605
+        }
+      }
+    },
+    "sizeUse": [
+      {
+        "size": "medium",
+        "jobs": 10,
+        "shared": 1,
+        "unread": 0,
+        "cpuP50": 33,
+        "cpuP90": 58,
+        "cpuFull": 2,
+        "memP50": 42,
+        "memP90": 82,
+        "memFull": 0,
+        "oom": 0,
+        "smaller": "small",
+        "cpuFits": 1,
+        "memFits": 6,
+        "memKnown": 10
+      },
+      {
+        "size": "large",
+        "jobs": 5,
+        "shared": 0,
+        "unread": 0,
+        "cpuP50": 57,
+        "cpuP90": 64,
+        "cpuFull": 2,
+        "memP50": 45,
+        "memP90": 97,
+        "memFull": 1,
+        "oom": 0,
+        "smaller": "medium",
+        "cpuFits": 0,
+        "memFits": 2,
+        "memKnown": 5
+      },
+      {
+        "size": "gpu",
+        "jobs": 2,
+        "shared": 0,
+        "unread": 0,
+        "cpuP50": 25,
+        "cpuP90": 31,
+        "cpuFull": 0,
+        "memP50": 47,
+        "memP90": 55,
+        "memFull": 0,
+        "oom": 0,
+        "smaller": "",
+        "cpuFits": 0,
+        "memFits": 0,
+        "memKnown": 0
+      }
+    ],
+    "boxTime": {
+      "gpu": {
+        "working": 3196,
+        "low": 436,
+        "idle": 78,
+        "frozen": 11,
+        "stopped": 22,
+        "whileQueued": 9
+      },
+      "large": {
+        "working": 2981,
+        "low": 406,
+        "idle": 275,
+        "frozen": 39,
+        "stopped": 79,
+        "whileQueued": 31
+      },
+      "medium": {
+        "working": 2900,
+        "low": 395,
+        "idle": 30227,
+        "frozen": 4318,
+        "stopped": 8636,
+        "whileQueued": 3454
+      }
+    },
+    "queued": {
+      "jobs": 3,
+      "started": 3,
+      "medianWaitSeconds": 610,
+      "p90WaitSeconds": 1357
     }
   },
   "week": {
@@ -2190,7 +3185,8 @@
         "queued": {
           "jobs": 0,
           "started": 0,
-          "medianWaitSeconds": 0
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
         }
       },
       {
@@ -2216,7 +3212,8 @@
         "queued": {
           "jobs": 0,
           "started": 0,
-          "medianWaitSeconds": 0
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
         }
       },
       {
@@ -2242,7 +3239,8 @@
         "queued": {
           "jobs": 0,
           "started": 0,
-          "medianWaitSeconds": 0
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
         }
       },
       {
@@ -2268,7 +3266,8 @@
         "queued": {
           "jobs": 0,
           "started": 0,
-          "medianWaitSeconds": 0
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
         }
       },
       {
@@ -2294,7 +3293,8 @@
         "queued": {
           "jobs": 0,
           "started": 0,
-          "medianWaitSeconds": 0
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
         }
       },
       {
@@ -2348,7 +3348,8 @@
         "queued": {
           "jobs": 0,
           "started": 0,
-          "medianWaitSeconds": 0
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
         }
       },
       {
@@ -2401,7 +3402,8 @@
         "queued": {
           "jobs": 3,
           "started": 3,
-          "medianWaitSeconds": 610
+          "medianWaitSeconds": 610,
+          "p90WaitSeconds": 1357
         }
       }
     ],
@@ -2417,6 +3419,254 @@
       "boxHours": 0,
       "refused": 0,
       "queued": 0
+    },
+    "runTimes": {
+      "all": {
+        "jobs": 18,
+        "mean": 532,
+        "p10": 105,
+        "p50": 362,
+        "p90": 1718,
+        "p99": 1914,
+        "max": 1914
+      },
+      "byResult": {
+        "fail": {
+          "jobs": 3,
+          "mean": 308,
+          "p10": 123,
+          "p50": 250,
+          "p90": 552,
+          "p99": 552,
+          "max": 552
+        },
+        "pass": {
+          "jobs": 15,
+          "mean": 577,
+          "p10": 105,
+          "p50": 374,
+          "p90": 1718,
+          "p99": 1914,
+          "max": 1914
+        }
+      },
+      "bySize": {
+        "gpu": {
+          "jobs": 2,
+          "mean": 1816,
+          "p10": 1718,
+          "p50": 1718,
+          "p90": 1914,
+          "p99": 1914,
+          "max": 1914
+        },
+        "large": {
+          "jobs": 5,
+          "mean": 531,
+          "p10": 362,
+          "p50": 543,
+          "p90": 826,
+          "p99": 826,
+          "max": 826
+        },
+        "medium": {
+          "jobs": 11,
+          "mean": 300,
+          "p10": 105,
+          "p50": 287,
+          "p90": 466,
+          "p99": 605,
+          "max": 605
+        }
+      },
+      "byRepo": {
+        "lantern": {
+          "jobs": 7,
+          "mean": 365,
+          "p10": 65,
+          "p50": 428,
+          "p90": 826,
+          "p99": 826,
+          "max": 826
+        },
+        "orbit-android": {
+          "jobs": 5,
+          "mean": 383,
+          "p10": 287,
+          "p50": 362,
+          "p90": 552,
+          "p99": 552,
+          "max": 552
+        },
+        "sparrow-ml": {
+          "jobs": 5,
+          "mean": 968,
+          "p10": 250,
+          "p50": 605,
+          "p90": 1914,
+          "p99": 1914,
+          "max": 1914
+        },
+        "tidepool": {
+          "jobs": 1,
+          "mean": 274,
+          "p10": 274,
+          "p50": 274,
+          "p90": 274,
+          "p99": 274,
+          "max": 274
+        }
+      },
+      "byKind": {
+        "build": {
+          "jobs": 2,
+          "mean": 685,
+          "p10": 543,
+          "p50": 543,
+          "p90": 826,
+          "p99": 826,
+          "max": 826
+        },
+        "go-build": {
+          "jobs": 3,
+          "mean": 98,
+          "p10": 65,
+          "p50": 105,
+          "p90": 123,
+          "p99": 123,
+          "max": 123
+        },
+        "go-test": {
+          "jobs": 2,
+          "mean": 447,
+          "p10": 428,
+          "p50": 428,
+          "p90": 466,
+          "p99": 466,
+          "max": 466
+        },
+        "gpu": {
+          "jobs": 2,
+          "mean": 1816,
+          "p10": 1718,
+          "p50": 1718,
+          "p90": 1914,
+          "p99": 1914,
+          "max": 1914
+        },
+        "gradle": {
+          "jobs": 5,
+          "mean": 383,
+          "p10": 287,
+          "p50": 362,
+          "p90": 552,
+          "p99": 552,
+          "max": 552
+        },
+        "js-test": {
+          "jobs": 1,
+          "mean": 274,
+          "p10": 274,
+          "p50": 274,
+          "p90": 274,
+          "p99": 274,
+          "max": 274
+        },
+        "py-test": {
+          "jobs": 3,
+          "mean": 403,
+          "p10": 250,
+          "p50": 354,
+          "p90": 605,
+          "p99": 605,
+          "max": 605
+        }
+      }
+    },
+    "sizeUse": [
+      {
+        "size": "medium",
+        "jobs": 10,
+        "shared": 1,
+        "unread": 0,
+        "cpuP50": 33,
+        "cpuP90": 58,
+        "cpuFull": 2,
+        "memP50": 42,
+        "memP90": 82,
+        "memFull": 0,
+        "oom": 0,
+        "smaller": "small",
+        "cpuFits": 1,
+        "memFits": 6,
+        "memKnown": 10
+      },
+      {
+        "size": "large",
+        "jobs": 5,
+        "shared": 0,
+        "unread": 0,
+        "cpuP50": 57,
+        "cpuP90": 64,
+        "cpuFull": 2,
+        "memP50": 45,
+        "memP90": 97,
+        "memFull": 1,
+        "oom": 0,
+        "smaller": "medium",
+        "cpuFits": 0,
+        "memFits": 2,
+        "memKnown": 5
+      },
+      {
+        "size": "gpu",
+        "jobs": 2,
+        "shared": 0,
+        "unread": 0,
+        "cpuP50": 25,
+        "cpuP90": 31,
+        "cpuFull": 0,
+        "memP50": 47,
+        "memP90": 55,
+        "memFull": 0,
+        "oom": 0,
+        "smaller": "",
+        "cpuFits": 0,
+        "memFits": 0,
+        "memKnown": 0
+      }
+    ],
+    "boxTime": {
+      "gpu": {
+        "working": 3196,
+        "low": 436,
+        "idle": 78,
+        "frozen": 11,
+        "stopped": 22,
+        "whileQueued": 9
+      },
+      "large": {
+        "working": 2981,
+        "low": 406,
+        "idle": 275,
+        "frozen": 39,
+        "stopped": 79,
+        "whileQueued": 31
+      },
+      "medium": {
+        "working": 3066,
+        "low": 418,
+        "idle": 30271,
+        "frozen": 4324,
+        "stopped": 8649,
+        "whileQueued": 3460
+      }
+    },
+    "queued": {
+      "jobs": 3,
+      "started": 3,
+      "medianWaitSeconds": 610,
+      "p90WaitSeconds": 1357
     }
   },
   "month": {
@@ -2445,7 +3695,8 @@
         "queued": {
           "jobs": 0,
           "started": 0,
-          "medianWaitSeconds": 0
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
         }
       },
       {
@@ -2471,7 +3722,8 @@
         "queued": {
           "jobs": 0,
           "started": 0,
-          "medianWaitSeconds": 0
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
         }
       },
       {
@@ -2497,7 +3749,8 @@
         "queued": {
           "jobs": 0,
           "started": 0,
-          "medianWaitSeconds": 0
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
         }
       },
       {
@@ -2523,7 +3776,8 @@
         "queued": {
           "jobs": 0,
           "started": 0,
-          "medianWaitSeconds": 0
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
         }
       },
       {
@@ -2549,7 +3803,8 @@
         "queued": {
           "jobs": 0,
           "started": 0,
-          "medianWaitSeconds": 0
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
         }
       },
       {
@@ -2575,7 +3830,8 @@
         "queued": {
           "jobs": 0,
           "started": 0,
-          "medianWaitSeconds": 0
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
         }
       },
       {
@@ -2601,7 +3857,8 @@
         "queued": {
           "jobs": 0,
           "started": 0,
-          "medianWaitSeconds": 0
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
         }
       },
       {
@@ -2627,7 +3884,8 @@
         "queued": {
           "jobs": 0,
           "started": 0,
-          "medianWaitSeconds": 0
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
         }
       },
       {
@@ -2653,7 +3911,8 @@
         "queued": {
           "jobs": 0,
           "started": 0,
-          "medianWaitSeconds": 0
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
         }
       },
       {
@@ -2679,7 +3938,8 @@
         "queued": {
           "jobs": 0,
           "started": 0,
-          "medianWaitSeconds": 0
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
         }
       },
       {
@@ -2705,7 +3965,8 @@
         "queued": {
           "jobs": 0,
           "started": 0,
-          "medianWaitSeconds": 0
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
         }
       },
       {
@@ -2731,7 +3992,8 @@
         "queued": {
           "jobs": 0,
           "started": 0,
-          "medianWaitSeconds": 0
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
         }
       },
       {
@@ -2757,7 +4019,8 @@
         "queued": {
           "jobs": 0,
           "started": 0,
-          "medianWaitSeconds": 0
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
         }
       },
       {
@@ -2783,7 +4046,8 @@
         "queued": {
           "jobs": 0,
           "started": 0,
-          "medianWaitSeconds": 0
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
         }
       },
       {
@@ -2809,7 +4073,8 @@
         "queued": {
           "jobs": 0,
           "started": 0,
-          "medianWaitSeconds": 0
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
         }
       },
       {
@@ -2835,7 +4100,8 @@
         "queued": {
           "jobs": 0,
           "started": 0,
-          "medianWaitSeconds": 0
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
         }
       },
       {
@@ -2861,7 +4127,8 @@
         "queued": {
           "jobs": 0,
           "started": 0,
-          "medianWaitSeconds": 0
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
         }
       },
       {
@@ -2887,7 +4154,8 @@
         "queued": {
           "jobs": 0,
           "started": 0,
-          "medianWaitSeconds": 0
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
         }
       },
       {
@@ -2913,7 +4181,8 @@
         "queued": {
           "jobs": 0,
           "started": 0,
-          "medianWaitSeconds": 0
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
         }
       },
       {
@@ -2939,7 +4208,8 @@
         "queued": {
           "jobs": 0,
           "started": 0,
-          "medianWaitSeconds": 0
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
         }
       },
       {
@@ -2965,7 +4235,8 @@
         "queued": {
           "jobs": 0,
           "started": 0,
-          "medianWaitSeconds": 0
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
         }
       },
       {
@@ -2991,7 +4262,8 @@
         "queued": {
           "jobs": 0,
           "started": 0,
-          "medianWaitSeconds": 0
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
         }
       },
       {
@@ -3017,7 +4289,8 @@
         "queued": {
           "jobs": 0,
           "started": 0,
-          "medianWaitSeconds": 0
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
         }
       },
       {
@@ -3043,7 +4316,8 @@
         "queued": {
           "jobs": 0,
           "started": 0,
-          "medianWaitSeconds": 0
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
         }
       },
       {
@@ -3069,7 +4343,8 @@
         "queued": {
           "jobs": 0,
           "started": 0,
-          "medianWaitSeconds": 0
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
         }
       },
       {
@@ -3095,7 +4370,8 @@
         "queued": {
           "jobs": 0,
           "started": 0,
-          "medianWaitSeconds": 0
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
         }
       },
       {
@@ -3121,7 +4397,8 @@
         "queued": {
           "jobs": 0,
           "started": 0,
-          "medianWaitSeconds": 0
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
         }
       },
       {
@@ -3147,7 +4424,8 @@
         "queued": {
           "jobs": 0,
           "started": 0,
-          "medianWaitSeconds": 0
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
         }
       },
       {
@@ -3201,7 +4479,8 @@
         "queued": {
           "jobs": 0,
           "started": 0,
-          "medianWaitSeconds": 0
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
         }
       },
       {
@@ -3254,7 +4533,8 @@
         "queued": {
           "jobs": 3,
           "started": 3,
-          "medianWaitSeconds": 610
+          "medianWaitSeconds": 610,
+          "p90WaitSeconds": 1357
         }
       }
     ],
@@ -3270,6 +4550,254 @@
       "boxHours": 0,
       "refused": 0,
       "queued": 0
+    },
+    "runTimes": {
+      "all": {
+        "jobs": 18,
+        "mean": 532,
+        "p10": 105,
+        "p50": 362,
+        "p90": 1718,
+        "p99": 1914,
+        "max": 1914
+      },
+      "byResult": {
+        "fail": {
+          "jobs": 3,
+          "mean": 308,
+          "p10": 123,
+          "p50": 250,
+          "p90": 552,
+          "p99": 552,
+          "max": 552
+        },
+        "pass": {
+          "jobs": 15,
+          "mean": 577,
+          "p10": 105,
+          "p50": 374,
+          "p90": 1718,
+          "p99": 1914,
+          "max": 1914
+        }
+      },
+      "bySize": {
+        "gpu": {
+          "jobs": 2,
+          "mean": 1816,
+          "p10": 1718,
+          "p50": 1718,
+          "p90": 1914,
+          "p99": 1914,
+          "max": 1914
+        },
+        "large": {
+          "jobs": 5,
+          "mean": 531,
+          "p10": 362,
+          "p50": 543,
+          "p90": 826,
+          "p99": 826,
+          "max": 826
+        },
+        "medium": {
+          "jobs": 11,
+          "mean": 300,
+          "p10": 105,
+          "p50": 287,
+          "p90": 466,
+          "p99": 605,
+          "max": 605
+        }
+      },
+      "byRepo": {
+        "lantern": {
+          "jobs": 7,
+          "mean": 365,
+          "p10": 65,
+          "p50": 428,
+          "p90": 826,
+          "p99": 826,
+          "max": 826
+        },
+        "orbit-android": {
+          "jobs": 5,
+          "mean": 383,
+          "p10": 287,
+          "p50": 362,
+          "p90": 552,
+          "p99": 552,
+          "max": 552
+        },
+        "sparrow-ml": {
+          "jobs": 5,
+          "mean": 968,
+          "p10": 250,
+          "p50": 605,
+          "p90": 1914,
+          "p99": 1914,
+          "max": 1914
+        },
+        "tidepool": {
+          "jobs": 1,
+          "mean": 274,
+          "p10": 274,
+          "p50": 274,
+          "p90": 274,
+          "p99": 274,
+          "max": 274
+        }
+      },
+      "byKind": {
+        "build": {
+          "jobs": 2,
+          "mean": 685,
+          "p10": 543,
+          "p50": 543,
+          "p90": 826,
+          "p99": 826,
+          "max": 826
+        },
+        "go-build": {
+          "jobs": 3,
+          "mean": 98,
+          "p10": 65,
+          "p50": 105,
+          "p90": 123,
+          "p99": 123,
+          "max": 123
+        },
+        "go-test": {
+          "jobs": 2,
+          "mean": 447,
+          "p10": 428,
+          "p50": 428,
+          "p90": 466,
+          "p99": 466,
+          "max": 466
+        },
+        "gpu": {
+          "jobs": 2,
+          "mean": 1816,
+          "p10": 1718,
+          "p50": 1718,
+          "p90": 1914,
+          "p99": 1914,
+          "max": 1914
+        },
+        "gradle": {
+          "jobs": 5,
+          "mean": 383,
+          "p10": 287,
+          "p50": 362,
+          "p90": 552,
+          "p99": 552,
+          "max": 552
+        },
+        "js-test": {
+          "jobs": 1,
+          "mean": 274,
+          "p10": 274,
+          "p50": 274,
+          "p90": 274,
+          "p99": 274,
+          "max": 274
+        },
+        "py-test": {
+          "jobs": 3,
+          "mean": 403,
+          "p10": 250,
+          "p50": 354,
+          "p90": 605,
+          "p99": 605,
+          "max": 605
+        }
+      }
+    },
+    "sizeUse": [
+      {
+        "size": "medium",
+        "jobs": 10,
+        "shared": 1,
+        "unread": 0,
+        "cpuP50": 33,
+        "cpuP90": 58,
+        "cpuFull": 2,
+        "memP50": 42,
+        "memP90": 82,
+        "memFull": 0,
+        "oom": 0,
+        "smaller": "small",
+        "cpuFits": 1,
+        "memFits": 6,
+        "memKnown": 10
+      },
+      {
+        "size": "large",
+        "jobs": 5,
+        "shared": 0,
+        "unread": 0,
+        "cpuP50": 57,
+        "cpuP90": 64,
+        "cpuFull": 2,
+        "memP50": 45,
+        "memP90": 97,
+        "memFull": 1,
+        "oom": 0,
+        "smaller": "medium",
+        "cpuFits": 0,
+        "memFits": 2,
+        "memKnown": 5
+      },
+      {
+        "size": "gpu",
+        "jobs": 2,
+        "shared": 0,
+        "unread": 0,
+        "cpuP50": 25,
+        "cpuP90": 31,
+        "cpuFull": 0,
+        "memP50": 47,
+        "memP90": 55,
+        "memFull": 0,
+        "oom": 0,
+        "smaller": "",
+        "cpuFits": 0,
+        "memFits": 0,
+        "memKnown": 0
+      }
+    ],
+    "boxTime": {
+      "gpu": {
+        "working": 3196,
+        "low": 436,
+        "idle": 78,
+        "frozen": 11,
+        "stopped": 22,
+        "whileQueued": 9
+      },
+      "large": {
+        "working": 2981,
+        "low": 406,
+        "idle": 275,
+        "frozen": 39,
+        "stopped": 79,
+        "whileQueued": 31
+      },
+      "medium": {
+        "working": 3066,
+        "low": 418,
+        "idle": 30271,
+        "frozen": 4324,
+        "stopped": 8649,
+        "whileQueued": 3460
+      }
+    },
+    "queued": {
+      "jobs": 3,
+      "started": 3,
+      "medianWaitSeconds": 610,
+      "p90WaitSeconds": 1357
     }
   },
   "logs": {
