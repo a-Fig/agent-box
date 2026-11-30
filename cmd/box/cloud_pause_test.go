@@ -96,6 +96,44 @@ func TestCloudPauseFromController(t *testing.T) {
 	})
 }
 
+// box status shows the controller's pause on the cloud rows, as routing applies it, and a cloud
+// host that doesn't answer makes no controller request.
+func TestCloudPauseFromControllerInStatus(t *testing.T) {
+	runner := newFakeRunnerV1(t)
+	cloud := fleetHost{Name: "cloud", Kind: "modal", Endpoint: runner.endpoint(), TokenFile: runner.writeTokenFile(t, t.TempDir(), "modal.json"), Mode: "function", Priority: -1}
+	ms := &controller.MemServer{HostToken: "host-secret", ClientToken: "client-secret"}
+	srv := httptest.NewServer(ms)
+	t.Cleanup(srv.Close)
+	writeControllerConfig(t, srv.URL, "client-secret")
+	host := &controller.Client{URL: srv.URL, Token: "host-secret"}
+	if _, err := host.SetCloudPause(context.Background(), true, "owner@example.com"); err != nil {
+		t.Fatal(err)
+	}
+	a := newApp()
+	a.HTTP = runner.doHTTP
+	rep := a.probeFleet(context.Background(), "", []fleetHost{cloud}, -1, 1)
+	if len(rep.Hosts) != 1 || rep.Hosts[0].Available || rep.Hosts[0].Unavailable != cloudPausedWhy {
+		t.Fatalf("hosts = %+v", rep.Hosts)
+	}
+	var out strings.Builder
+	writeFleet(&out, rep.Hosts)
+	if !strings.Contains(out.String(), "this month · cloud paused from the dashboard") || !strings.HasPrefix(out.String(), "hosts: 0 available") {
+		t.Fatalf("writeFleet:\n%s", out.String())
+	}
+
+	// A cloud host that doesn't answer: nothing to look up in the controller.
+	down := fleetHost{Name: "down", Kind: "modal", Endpoint: "http://127.0.0.1:1", TokenFile: cloud.TokenFile}
+	counted := &countedController{handler: ms}
+	cs := httptest.NewServer(counted)
+	t.Cleanup(cs.Close)
+	writeControllerConfig(t, cs.URL, "client-secret")
+	rows := []fleetHostStatus{{Name: "down", Kind: "modal"}}
+	newApp().enrichControllerStatus(context.Background(), []fleetHost{down}, rows, nil, -1, true)
+	if h, u := counted.counts(); h != 0 || u != 0 {
+		t.Fatalf("controller requests: hosts %d, usage %d", h, u)
+	}
+}
+
 func TestCloudPauseTimesOutClosed(t *testing.T) {
 	writeControllerConfig(t, "https://ctrl.test", "client-secret")
 	synctest.Test(t, func(t *testing.T) {

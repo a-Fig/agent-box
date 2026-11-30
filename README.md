@@ -120,6 +120,7 @@ a box.
 | `box jobs`, `box job <id>` | Lists jobs, or follows one again after Ctrl-C. |
 | `box cancel <id>` | Stops a job, or takes it off the queue. |
 | `box pull <id> <path> <dir>` | Copies files out of a job's checkout. |
+| `box cloud pause\|resume\|stop` | Stops new cloud runs, starts them again, or also stops the running ones. |
 | `box new`, `box ls`, `box rm` | Makes, lists and deletes boxes by hand. |
 | `box ui`, `box app` | Opens the host's dashboard in the browser, or in a window of its own on Windows. |
 | `box join [--leave]` | Sets up the agents on this machine, or undoes it. |
