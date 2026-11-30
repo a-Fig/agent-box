@@ -266,7 +266,9 @@ def _execute_in_workspace(job_id: str, rec: dict[str, Any]) -> int:
             assert proc.stdout is not None
             with log_file.open("ab") as fh:
                 while True:
-                    chunk = proc.stdout.read(4096)
+                    # read1, not read: read(4096) waits for 4096 bytes or EOF, so a job printing
+                    # less than that showed no log until it ended (seen live, 2026-11-29).
+                    chunk = proc.stdout.read1(4096)
                     if not chunk:
                         break
                     fh.write(chunk)
@@ -275,37 +277,53 @@ def _execute_in_workspace(job_id: str, rec: dict[str, Any]) -> int:
         reader = threading.Thread(target=_drain, daemon=True)
         reader.start()
 
+        def _stop_job() -> None:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            try:
+                proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                pass
+
         start_mono = time.monotonic()
         last_commit = start_mono
         timeout_sec = int(rec.get("timeoutSec", 3600))
         timed_out = False
         cancelled = False
 
-        while proc.poll() is None:
-            now_mono = time.monotonic()
-            if now_mono - start_mono >= timeout_sec:
-                timed_out = True
-                break
-            if _is_cancelled(job_id):
-                cancelled = True
-                break
-            if now_mono - last_commit >= COMMIT_INTERVAL_SEC:
-                jobs_volume.commit()
-                log_bytes, tail = _read_tail_and_size(log_file)
-                cur = state_dict.get(core.job_entry_key(job_id))
-                if isinstance(cur, dict) and cur.get("state") == "running":
-                    cur["logBytes"] = log_bytes
-                    cur["tail"] = tail
-                    _save_job_if_not_cancelled(job_id, cur)
-                last_commit = now_mono
-            time.sleep(0.5)
+        try:
+            while proc.poll() is None:
+                now_mono = time.monotonic()
+                if now_mono - start_mono >= timeout_sec:
+                    timed_out = True
+                    break
+                if _is_cancelled(job_id):
+                    cancelled = True
+                    break
+                if now_mono - last_commit >= COMMIT_INTERVAL_SEC:
+                    jobs_volume.commit()
+                    log_bytes, tail = _read_tail_and_size(log_file)
+                    cur = state_dict.get(core.job_entry_key(job_id))
+                    if isinstance(cur, dict) and cur.get("state") == "running":
+                        cur["logBytes"] = log_bytes
+                        cur["tail"] = tail
+                        _save_job_if_not_cancelled(job_id, cur)
+                    last_commit = now_mono
+                time.sleep(0.5)
+        except BaseException:
+            # Cancelling the FunctionCall raises modal.exception.InputCancellation (a
+            # BaseException) here, and Modal keeps the container for the next job. Left running,
+            # the job's processes kept job.log open through the drain thread, so the next job's
+            # jobs_volume.reload() failed ("there are open files preventing the operation") and
+            # that job was lost (seen live, 2026-11-29).
+            _stop_job()
+            reader.join(timeout=5)
+            raise
 
         if timed_out or cancelled:
-            try:
-                os.killpg(proc.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-            proc.wait(timeout=10)
+            _stop_job()
             if timed_out:
                 with log_file.open("ab") as fh:
                     fh.write(f"\n[box] timed out after {timeout_sec}s\n".encode("utf-8"))
@@ -998,7 +1016,10 @@ def app_factory(backend: Any = None, admission_lock: asyncio.Lock | None = None)
     return api
 
 
-# Single-container web endpoint serializes admission checks alongside _ADMISSION_LOCK.
+# One web container, so _ADMISSION_LOCK (an asyncio.Lock) serializes every admission check. It
+# must take requests concurrently: Modal gives a container one input at a time unless it is
+# @modal.concurrent, and then a client's 25 s long-poll (GET /v1/jobs/{id}?wait=25) held up every
+# other request, cancel, pause and stop included, for up to 25 s (seen live, 2026-11-29).
 @app.function(
     image=base_image,
     cpu=0.5,
@@ -1007,6 +1028,7 @@ def app_factory(backend: Any = None, admission_lock: asyncio.Lock | None = None)
     max_containers=1,
     volumes={JOBS_MOUNT: jobs_volume},
 )
+@modal.concurrent(max_inputs=32)
 @modal.asgi_app(requires_proxy_auth=True)
 def web_app():
     return app_factory()

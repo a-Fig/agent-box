@@ -62,6 +62,13 @@ class StdlibAndStaticSafetyTest(unittest.TestCase):
         ]
         self.assertGreaterEqual(len(route_handlers), 10)
 
+        # The one web container takes requests concurrently, so a long-poll can't hold up a cancel,
+        # pause or stop.
+        web = fn_map["web_app"]
+        decorators = [ast.get_source_segment(src, d) or "" for d in web.decorator_list]
+        self.assertTrue(any(d.startswith("modal.concurrent(") for d in decorators), decorators)
+        self.assertTrue(any("max_containers=1" in d for d in decorators), decorators)
+
         # Ensure sandbox creation never mounts the shared writable /jobs volume and never uses Sandbox.open.
         self.assertNotIn("sb.open(", src)
         self.assertNotIn(".open(\"/tmp/", src)
@@ -102,6 +109,7 @@ class StdlibAndStaticSafetyTest(unittest.TestCase):
         fake_modal.Image = type("Image", (), {"debian_slim": staticmethod(lambda *a, **kw: _Dummy())})
         fake_modal.Retries = _Dummy
         fake_modal.asgi_app = lambda *a, **kw: (lambda fn: fn)
+        fake_modal.concurrent = lambda *a, **kw: (lambda fn: fn)
 
         prev = sys.modules.get("modal")
         sys.modules["modal"] = fake_modal
