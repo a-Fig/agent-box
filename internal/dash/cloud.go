@@ -14,6 +14,7 @@ import (
 //
 // The page's pause switch (POST /api/cloud/pause) is boxd's, not the runner's: box reads
 // State.CloudPaused when it probes the fleet and launches nothing on a cloud host while it is set.
+// With a fleet controller, boxd sets the controller's pause and mirrors it (boxd/cloud.go).
 // Jobs already running go on; `box cloud stop` stops them.
 
 // CloudBudget is a cloud runner's month of spend, in the runner protocol's names

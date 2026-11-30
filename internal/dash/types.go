@@ -881,6 +881,7 @@ const (
 	CodeStopping     = "stopping"           // 409: an idle stop has reserved the box
 	CodeNeedsConfirm = "needs-confirmation" // 409: deleting needs the warning first (#247)
 	CodeIncus        = "incus"              // 502: Incus failed
+	CodeController   = "controller"         // 502: the fleet controller didn't answer
 	CodeQueueFull    = "queue-full"         // 507: the queue's snapshots would pass QueueBytes
 )
 

@@ -25,6 +25,8 @@ type Server struct {
 	Updates         *UpdateChecker
 	Page            fs.FS // static.FS, or a folder while working on the page
 	ReuseThrowaways bool
+	// Controller, when boxd has a fleet controller, holds the pause on cloud launches (cloud.go).
+	Controller CloudPauser
 }
 
 // Handler routes the API and serves the page.

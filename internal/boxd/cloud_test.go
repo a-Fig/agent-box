@@ -1,13 +1,17 @@
 package boxd
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
+	"github.com/a-Fig/agent-box/internal/controller"
 	"github.com/a-Fig/agent-box/internal/dash"
 )
 
@@ -144,5 +148,66 @@ func TestCloudConcurrent(t *testing.T) {
 		if c.Budget.SpentUSD < 0 {
 			t.Fatal("state shares the kept budget")
 		}
+	}
+}
+
+// With a fleet controller, the page's switch sets the controller's pause, and boxd mirrors the
+// controller's (docs/dashboard-cloud.md).
+func TestCloudPauseThroughController(t *testing.T) {
+	r := newQueueRig(t, map[string]string{"user.agent-box.mode": "full"})
+	ms := &controller.MemServer{HostToken: "host-secret", ClientToken: "client-secret"}
+	cs := httptest.NewServer(ms)
+	defer cs.Close()
+	host := &controller.Client{URL: cs.URL, Token: "host-secret"}
+	r.srv.Close()
+	r.srv = httptest.NewServer((&Server{W: r.w, Controller: host}).Handler())
+	t.Cleanup(r.srv.Close)
+
+	code, b := r.post("/api/cloud/pause", `{"paused":true}`)
+	if code != 200 || !r.w.State().CloudPaused {
+		t.Fatalf("pause: %d %s", code, b)
+	}
+	if p, err := host.CloudPause(context.Background()); err != nil || !p.Paused || p.By != "owner@example.com" {
+		t.Fatalf("controller pause = %+v, %v", p, err)
+	}
+
+	// A controller that refuses leaves both pauses as they were.
+	r.srv.Close()
+	r.srv = httptest.NewServer((&Server{W: r.w, Controller: &controller.Client{URL: cs.URL, Token: "wrong"}}).Handler())
+	t.Cleanup(r.srv.Close)
+	code, b = r.post("/api/cloud/pause", `{"paused":false}`)
+	var e dash.ErrorBody
+	json.Unmarshal(b, &e)
+	if code != http.StatusBadGateway || e.Code != dash.CodeController || !r.w.State().CloudPaused {
+		t.Fatalf("refused resume: %d %s", code, b)
+	}
+	if p, _ := host.CloudPause(context.Background()); !p.Paused {
+		t.Fatal("controller resumed")
+	}
+
+	// A resume pressed on the Cloudflare page reaches boxd through the mirror.
+	if _, err := host.SetCloudPause(context.Background(), false, "owner@example.com"); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { SyncCloudPause(ctx, r.w, host, time.Hour); close(done) }()
+	deadline := time.Now().Add(5 * time.Second)
+	for r.w.State().CloudPaused && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	cancel()
+	<-done
+	if r.w.State().CloudPaused {
+		t.Fatal("the mirror didn't resume")
+	}
+	var got []string
+	for _, rec := range readEvents(t, r.dir+"/history") {
+		if rec.Type == recControl {
+			got = append(got, rec.Control.Action+" by "+rec.Control.By)
+		}
+	}
+	if len(got) != 2 || got[1] != "cloud resume by cloudflare" {
+		t.Fatalf("controls recorded: %v", got)
 	}
 }

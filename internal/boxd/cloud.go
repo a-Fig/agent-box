@@ -1,16 +1,32 @@
 package boxd
 
 import (
+	"context"
 	"net/http"
 	"slices"
 	"strings"
+	"time"
 
+	"github.com/a-Fig/agent-box/internal/controller"
 	"github.com/a-Fig/agent-box/internal/dash"
 )
 
 // Cloud hosts on the page (#280; dash/cloud.go says how the reports flow). boxd only keeps what box
-// reported, in memory: a restart forgets the reports and turns the pause off, and the next probe
-// reports again.
+// reported, in memory: a restart forgets the reports, and the next probe reports again.
+//
+// The pause lives in boxd's memory too, unless boxd has a fleet controller: then the controller
+// holds it (docs/dashboard-cloud.md, "The cloud-launch pause"), this page's switch sets it there,
+// and boxd mirrors it, so the tailnet page and the Cloudflare page show one switch.
+
+// CloudPauser reads and sets the fleet controller's pause on cloud launches; *controller.Client
+// is one.
+type CloudPauser interface {
+	CloudPause(ctx context.Context) (controller.CloudPause, error)
+	SetCloudPause(ctx context.Context, paused bool, by string) (controller.CloudPause, error)
+}
+
+// cloudPauseTimeout bounds a call to the controller from the page's switch.
+const cloudPauseTimeout = 5 * time.Second
 
 func (s *Server) cloudRoutes(mux *http.ServeMux) {
 	mux.Handle("POST /api/cloud/usage", control(http.HandlerFunc(s.cloudUsage)))
@@ -38,7 +54,45 @@ func (s *Server) cloudPause(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &b) {
 		return
 	}
-	writeJSON(w, http.StatusOK, s.W.PauseCloud(b.Paused, s.device(r)))
+	paused := b.Paused
+	if s.Controller != nil {
+		// The controller's pause is the one box reads, so it must take the change first: if it
+		// can't, nothing changes here either and the page shows the error.
+		ctx, cancel := context.WithTimeout(r.Context(), cloudPauseTimeout)
+		defer cancel()
+		p, err := s.Controller.SetCloudPause(ctx, b.Paused, by(r))
+		if err != nil {
+			s.W.logf("boxd: setting the controller's cloud pause: %v", err)
+			writeError(w, http.StatusBadGateway, dash.CodeController, "The fleet controller didn't take the change, so nothing changed. Try again.")
+			return
+		}
+		paused = p.Paused
+	}
+	writeJSON(w, http.StatusOK, s.W.PauseCloud(paused, s.device(r)))
+}
+
+// SyncCloudPause mirrors the controller's pause on cloud launches into w, now and then every
+// interval until ctx ends, so a pause set on the Cloudflare page shows here, and survives a boxd
+// restart. A failed read keeps what boxd last knew. It costs one controller request a minute. box reads the controller itself, so the
+// mirror only feeds the page.
+func SyncCloudPause(ctx context.Context, w *Watcher, c CloudPauser, interval time.Duration) {
+	t := time.NewTicker(interval)
+	defer t.Stop()
+	for {
+		rctx, cancel := context.WithTimeout(ctx, cloudPauseTimeout)
+		p, err := c.CloudPause(rctx)
+		cancel()
+		if err == nil {
+			// A change found here was pressed on the Cloudflare page: this page's own presses
+			// reach w at once and leave nothing to change.
+			w.PauseCloud(p.Paused, cloudflareDevice)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+	}
 }
 
 // ReportCloud keeps a cloud usage report and announces it. It is false when the report names a

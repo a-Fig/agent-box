@@ -64,7 +64,10 @@ async function togglePause() {
   pauseErr = "";
   changed();
   try {
-    applyCloud(await post("/api/cloud/pause", { paused: !S.cloudPaused }));
+    const r = await post("/api/cloud/pause", { paused: !S.cloudPaused });
+    // boxd answers with its cloud fields; the controller on Cloudflare with its pause alone.
+    if ("cloudPaused" in r) applyCloud(r);
+    else S.cloudPaused = !!r.paused;
   } catch (e) {
     pauseErr = e.message || "Couldn't change the pause.";
   } finally {
