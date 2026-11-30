@@ -126,8 +126,11 @@ job, a GPU box, a frozen box and every box in My PC are left to the tray. Coolin
 `boxd.json` has `"coolIdleThrowaways": false`; the key is named for when only throwaways were
 cooled, and it was off by default until every client could page a stopped box (2026-11-26). A
 client from before repo boxes were cooled doesn't wait out a stop: a run it starts in the moment a
-stop lands fails its setup, and a rerun starts the box. A box with a job that died without an exit
-file is never cooled; it idles out its two hours as before.
+stop lands fails its setup, and a rerun starts the box. A job that died without an exit
+file doesn't keep its box up, even as the last one, once no process in the box names it in its
+command line or environment. One that still runs, is starting or can't be checked does (#384: a
+died job used to keep its box up for the full 2 hours). boxd logs why it left an idle box running,
+once per reason.
 
 Boxd checks the original instance, finished history, guest exits, log readability and holds. Its
 conditional reservation excludes Box claims, pressure eviction, and dashboard deletes and extends

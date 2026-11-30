@@ -254,8 +254,8 @@ func (f *fakeIncus) Exec(_ context.Context, box, script string, args ...string) 
 	if strings.HasPrefix(script, "# idle stop") {
 		found := false
 		for _, j := range f.jobs[box] {
-			if j.state != "done" {
-				return nil, &ExitError{Code: 4}
+			if j.state != "done" && j.state != "died" {
+				return nil, &ExitError{Code: 4, Stderr: j.name + " is " + j.state}
 			}
 			found = found || strings.Contains(script, j.name+".log")
 		}

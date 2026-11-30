@@ -3,7 +3,7 @@ package boxd
 import (
 	"context"
 	"crypto/rand"
-	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -48,6 +48,9 @@ func (w *Watcher) coolIdleBoxes(ctx context.Context) {
 		}
 	}
 	w.mu.Unlock()
+	maps.DeleteFunc(w.idleSkips, func(box, _ string) bool {
+		return !slices.ContainsFunc(idle, func(c idleBox) bool { return c.in.Name == box })
+	})
 
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
@@ -107,12 +110,14 @@ func idleExpiry(in Instance, now time.Time) bool {
 		!setup.After(now)
 }
 
+// finishedIdleJob is the last job on in, once it has ended. A lost one counts
+// too: idleStopScript checks in the box that nothing of it still runs.
 func (w *Watcher) finishedIdleJob(in Instance) (dash.Job, bool) {
 	if w.Hist == nil || (in.Config["volatile.uuid"] == "" && unsetTime(in.CreatedAt)) {
 		return dash.Job{}, false
 	}
 	j, found := w.Hist.LastEnded(in)
-	return j, found && j.State == dash.JobDone && j.Exit != nil && j.EndedAt != nil &&
+	return j, found && (j.State == dash.JobLost || j.Exit != nil) && j.EndedAt != nil &&
 		j.BoxUID != "" && ranOnInstance(j, in) && validJob.MatchString(j.Box+"."+j.ID)
 }
 
@@ -145,13 +150,14 @@ func (w *Watcher) stopIdleBox(ctx context.Context, c idleBox) bool {
 		}
 		return map[string]string{jobrun.ThrowawayStopKey: token}
 	})
-	if err != nil || !reserved {
-		if err != nil {
-			look, cancel := context.WithTimeout(context.WithoutCancel(ctx), execTimeout)
-			defer cancel()
-			w.finishIdleStop(look, c.in, token, true) // the reservation write may have landed
-		}
-		return false
+	if err != nil {
+		look, cancel := context.WithTimeout(context.WithoutCancel(ctx), execTimeout)
+		defer cancel()
+		w.finishIdleStop(look, c.in, token, true) // the reservation write may have landed
+		return w.skipIdleStop(box, "reserving it: "+err.Error())
+	}
+	if !reserved {
+		return w.skipIdleStop(box, "it changed or is reserved")
 	}
 
 	dispatch := false
@@ -163,17 +169,22 @@ func (w *Watcher) stopIdleBox(ctx context.Context, c idleBox) bool {
 
 	job := c.job.Box + "." + c.job.ID
 	if _, _, err := w.Incus.FileRange(ctx, box, jobDir+"/"+job+".log", 0, 1); err != nil {
-		return false
+		return w.skipIdleStop(box, "reading "+job+".log: "+err.Error())
 	}
 	if _, err := w.Incus.Exec(ctx, box, idleStopScript(job)); err != nil {
-		return false
+		return w.skipIdleStop(box, "checking its jobs: "+err.Error())
 	}
-	if busy, err := w.Incus.InstanceBusy(ctx, box); err != nil || busy {
-		return false
+	if busy, err := w.Incus.InstanceBusy(ctx, box); err != nil {
+		return w.skipIdleStop(box, "reading its operations: "+err.Error())
+	} else if busy {
+		return w.skipIdleStop(box, "an Incus operation is open on it")
 	}
 	ins, err := w.Incus.Instances(ctx)
-	if err != nil || ctx.Err() != nil {
-		return false
+	if err == nil {
+		err = ctx.Err()
+	}
+	if err != nil {
+		return w.skipIdleStop(box, "reading it again: "+err.Error())
 	}
 	for _, in := range ins {
 		if in.Name != box || boxUID(in) != boxUID(c.in) || in.Config[jobrun.ThrowawayStopKey] != token {
@@ -184,7 +195,7 @@ func (w *Watcher) stopIdleBox(ctx context.Context, c idleBox) bool {
 		busy := w.boxBusy(box, "")
 		w.mu.Unlock()
 		if !ok || j.Key != c.job.Key || busy {
-			return false
+			return w.skipIdleStop(box, "it changed during the checks")
 		}
 		// Incus state changes are name-bound. The fresh read and reservation
 		// fence boxd controls and reserved evictions. Raw deletes can race (#217).
@@ -193,6 +204,20 @@ func (w *Watcher) stopIdleBox(ctx context.Context, c idleBox) bool {
 			w.logf("boxd: stopping idle box %s: %v", box, err)
 		}
 		return true
+	}
+	return w.skipIdleStop(box, "it changed during the checks")
+}
+
+// skipIdleStop logs why an idle stop didn't go ahead, and returns false for
+// stopIdleBox. Each poll tries again, so it logs a box's reason only when it
+// changes.
+func (w *Watcher) skipIdleStop(box, why string) bool {
+	if w.idleSkips[box] != why {
+		if w.idleSkips == nil {
+			w.idleSkips = map[string]string{}
+		}
+		w.idleSkips[box] = why
+		w.logf("boxd: not stopping idle box %s: %s", box, why)
 	}
 	return false
 }
@@ -238,15 +263,39 @@ func (w *Watcher) finishIdleStop(ctx context.Context, selected Instance, token s
 	}
 }
 
-// Every visible job must have an exit file. A log whose wrapper has not
-// published a PID yet also keeps the box running.
+// idleStopScript exits 0 only if every job with a log has ended, and otherwise
+// says why not. A job with no exit file has ended only if jobstate says it died
+// and no process names it. A killed wrapper can leave its command running, and
+// jobstate also calls a start that takes over a minute to publish its PID died.
+// A forked subshell names the job only in its command line, and what it runs
+// may name it only in its environment (BOX_JOB_FILES), so both are read. The
+// script's own command line names job, so it skips itself.
 func idleStopScript(job string) string {
-	return fmt.Sprintf(`# idle stop
-cd %s || exit 3
-test -f "%s.log" || exit 3
+	return "# idle stop\n" + jobrun.AliveFn + jobStateFn + `keep() { echo "$1" >&2; exit 4; }
+gone() {
+  local d code
+  for d in /proc/[0-9]*; do
+    [ "$d" = "/proc/$$" ] && continue
+    grep -qaF -- "$1" "$d/cmdline" "$d/environ" 2>/dev/null
+    code=$?
+    [ "$code" != 0 ] || keep "$1 has no exit file, and process ${d##*/} is still part of it"
+    [ "$code" = 1 ] || [ ! -d "$d" ] || keep "$1 has no exit file, and process ${d##*/} can't be read"
+  done
+}
+cd ` + jobDir + ` || exit 3
+test -f "` + job + `.log" || exit 3
 for log in *.log; do
-  [ -e "$log" ] || continue
-  [ -f "$log" ] && [ -f "${log%%.log}.exit" ] || exit 4
+  [ -e "$log" ] || [ -L "$log" ] || continue
+  j=${log%.log}
+  for f in "$log" "$j.pid" "$j.exit"; do
+    if { [ -e "$f" ] || [ -L "$f" ]; } && [ ! -f "$f" ]; then keep "$f is not a regular file"; fi
+  done
+  read -r state _ <<< "$(jobstate "$j")"
+  case "$state" in
+    done) ;;
+    died) gone "$j";;
+    *) keep "$j is ${state:-unknown}";;
+  esac
 done
-`, jobDir, job)
+`
 }
