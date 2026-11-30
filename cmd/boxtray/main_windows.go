@@ -112,15 +112,7 @@ func main() {
 	}
 
 	sensors := &winSensors{}
-	drop := &cacheDrop{
-		hostUp: sensors.HostUp,
-		run: func(ctx context.Context) error {
-			_, err := wslRoot(ctx, "sh", "-c", dropCachesScript)
-			return err
-		},
-		logf: lg.Printf,
-		busy: mgr.Releasing,
-	}
+	drop := newCacheDrop(sensors, mgr.Releasing)
 	dash := &dashOpener{res: &dashResolver{
 		explicit: func() string { return loadDashboardURL(cfg) },
 		up:       sensors.HostUp,

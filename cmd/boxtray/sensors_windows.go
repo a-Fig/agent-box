@@ -68,6 +68,19 @@ func wslRoot(ctx context.Context, args ...string) ([]byte, error) {
 	return hidden(exec.CommandContext(ctx, "wsl.exe", full...)).Output()
 }
 
+// newCacheDrop is the cacheDrop both enforcers use on the PC.
+func newCacheDrop(s *winSensors, busy func() bool) *cacheDrop {
+	return &cacheDrop{
+		hostUp: s.HostUp,
+		run: func(ctx context.Context) error {
+			_, err := wslRoot(ctx, "sh", "-c", dropCachesScript)
+			return err
+		},
+		logf: lg.Printf,
+		busy: busy,
+	}
+}
+
 // winSensors implements Sensors with Windows APIs.
 type winSensors struct {
 	mu      sync.Mutex

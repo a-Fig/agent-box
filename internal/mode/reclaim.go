@@ -113,6 +113,16 @@ func (r *reclaims) forgetAll() {
 // wait blocks until every attempt has reported.
 func (r *reclaims) wait() { r.wg.Wait() }
 
+// inFlight counts the attempts whose result no tick has harvested yet.
+func (r *reclaims) inFlight() (n int) {
+	for _, j := range r.jobs {
+		if j.cancel != nil {
+			n++
+		}
+	}
+	return n
+}
+
 // harvest applies the attempts that ended since the last tick.
 func (r *reclaims) harvest(now time.Time) (done []Reclaimed, errs []error) {
 	r.mu.Lock()

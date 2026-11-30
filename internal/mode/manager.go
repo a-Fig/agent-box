@@ -77,6 +77,9 @@ type Status struct {
 	// Reclaimed lists the reclaims that ended since the last tick, with
 	// what each box still holds, for the log. Nothing acts on it.
 	Reclaimed []Reclaimed
+	// Reclaiming is how many reclaims were still in flight after this tick.
+	// The tray's My PC cache drop waits for them.
+	Reclaiming int
 }
 
 // Manager drives instances toward the chosen mode. Call Tick regularly;
@@ -214,6 +217,7 @@ func (m *Manager) Tick(ctx context.Context, now time.Time) Status {
 			errs = append(errs, m.ensureSwap(ctx, ins, m.ended)...)
 		}
 	}
+	st.Reclaiming = m.rc.inFlight()
 	st.Err = errors.Join(errs...)
 	m.last = st
 	return st
@@ -478,7 +482,7 @@ func (m *Manager) BeginRelease(ctx context.Context) bool {
 // EndRelease lets ticks and reclaims call out again.
 func (m *Manager) EndRelease() { m.releasing.Store(false) }
 
-// Releasing lets the tray's background page-cache drop avoid calling
+// Releasing lets the tray's background cache drop avoid calling
 // wsl.exe during Release memory.
 func (m *Manager) Releasing() bool { return m.releasing.Load() }
 

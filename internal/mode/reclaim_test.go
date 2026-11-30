@@ -176,14 +176,16 @@ func TestMyPCReclaimsFrozenBoxesInParallelNotGPUOnes(t *testing.T) {
 	f.take()
 
 	m.SetChosen(MyPC)
-	rtick(m, time.Second)
+	if st := rtick(m, time.Second); st.Reclaiming != 2 {
+		t.Errorf("%d reclaims in flight after the tick, want 2", st.Reclaiming)
+	}
 	equal(t, r.take(), []string{"a/1000", "b/1001"})
 	if r.maxFlight != 2 {
 		t.Errorf("%d reclaims at once, want 2", r.maxFlight)
 	}
 	equal(t, only(f.take(), "pause "), []string{"pause a", "pause b"})
-	if st := rtick(m, 2*time.Second); len(st.Reclaimed) != 2 {
-		t.Fatalf("reclaimed %v", st.Reclaimed)
+	if st := rtick(m, 2*time.Second); len(st.Reclaimed) != 2 || st.Reclaiming != 0 {
+		t.Fatalf("reclaimed %v, %d in flight", st.Reclaimed, st.Reclaiming)
 	}
 	equal(t, r.take(), nil)
 

@@ -7,21 +7,29 @@ import (
 	"github.com/a-Fig/agent-box/internal/mode"
 )
 
-// dropCachesScript frees the page cache and compacts memory once the
-// distro runs again after a Release memory (#214): `wsl --terminate` stops
-// the distro, not the WSL VM, and the restarted distro's startup cache
-// (about 1GiB of the ~3GiB vmmemWSL then held) would otherwise sit until
-// autoMemoryReclaim=gradual handed it back. The cache is the WSL VM
-// kernel's, shared by every distro in the VM, so the drop is VM-wide.
+// dropCachesScript frees the page cache and reclaimable slab and compacts
+// memory. autoMemoryReclaim=gradual alone left about 10GB of cache in
+// vmmemWSL on 2026-11-30 (#365), some 2.2GB of it slab (dentries, inodes),
+// which is why it writes 3: 1 frees only the page cache. After a Release
+// memory, `wsl --terminate` stops the distro, not the WSL VM, so the
+// restarted distro's startup cache would stay too (#214). The cache is the
+// WSL VM kernel's, shared by every distro in the VM, so the drop is VM-wide.
 // The commands chain with &&, so a failed drop cannot log success just
 // because compaction ran. It has no double quotes or backslashes, so it
 // passes through wsl.exe's command line intact.
-const dropCachesScript = `sync && echo 1 > /proc/sys/vm/drop_caches && echo 1 > /proc/sys/vm/compact_memory`
+const dropCachesScript = `sync && echo 3 > /proc/sys/vm/drop_caches && echo 1 > /proc/sys/vm/compact_memory`
 
-// cacheDrop drops the page cache exactly once after a Release memory,
-// when a tick sees the distro running again. A successful termination
-// arms it. The drop runs in the background so a slow `sync` cannot hold
-// up the mode loop. A failed drop is logged once and left to WSL reclaim.
+// Why a drop is owed; the log lines start with it.
+const (
+	dropRelease = "release memory"
+	dropMyPC    = "switch to My PC"
+)
+
+// cacheDrop drops the cache once after a Release memory, when a tick sees
+// the distro running again, and once after a switch to My PC (#366), when
+// the boxes are paused and no reclaim is in flight. One drop covers both.
+// It runs in the background so a slow `sync` cannot hold up the mode loop.
+// A failed drop is logged once and left to WSL reclaim.
 //
 // The drop calls wsl.exe, so it coordinates with Release memory like the
 // background reclaim work does: observe starts nothing while a release
@@ -31,10 +39,11 @@ type cacheDrop struct {
 	hostUp func(context.Context) bool
 	run    func(context.Context) error
 	logf   func(format string, args ...any)
-	busy   func() bool // a Release memory is in progress; nil is never
+	busy   func() bool // a Release memory is in progress, or a tray took over from headless; nil is never
 
 	mu     sync.Mutex
-	armed  bool
+	owed   string    // dropRelease or dropMyPC; empty when no drop is owed
+	last   mode.Mode // mode of the last tick that reached Incus; empty before the first
 	paused bool
 	cancel context.CancelFunc
 	done   chan struct{}
@@ -44,14 +53,37 @@ type cacheDrop struct {
 // running tick owes one drop.
 func (d *cacheDrop) arm() {
 	d.mu.Lock()
-	d.armed = true
+	d.owed = dropRelease
 	d.mu.Unlock()
 }
 
-// observe schedules the drop from a tick that reports an up distro.
-func (d *cacheDrop) observe(st mode.Status) {
+// reset forgets the last mode and any owed drop. The headless enforcer calls
+// it when it resumes: a switch made while it stood aside was the tray's.
+func (d *cacheDrop) reset() {
 	d.mu.Lock()
-	if !d.armed || d.paused || d.done != nil || st.Down || (d.busy != nil && d.busy()) {
+	d.owed, d.last = "", ""
+	d.mu.Unlock()
+}
+
+// observe notes a switch to or from My PC, and schedules an owed drop, from
+// a tick that reports an up distro. The first mode seen is not a switch, so
+// restarting the tray in My PC drops nothing.
+func (d *cacheDrop) observe(st mode.Status) {
+	if st.Down {
+		return
+	}
+	d.mu.Lock()
+	switch {
+	case st.Chosen != mode.MyPC:
+		if d.owed == dropMyPC {
+			d.owed = ""
+		}
+	case d.last != "" && d.last != mode.MyPC && d.owed == "":
+		d.owed = dropMyPC
+	}
+	d.last = st.Chosen
+	settling := d.owed == dropMyPC && (st.Running > 0 || st.Reclaiming > 0)
+	if d.owed == "" || settling || d.paused || d.done != nil || (d.busy != nil && d.busy()) {
 		d.mu.Unlock()
 		return
 	}
@@ -68,27 +100,28 @@ func (d *cacheDrop) observe(st mode.Status) {
 			d.mu.Unlock()
 		}()
 		// The report can come from a tick that finished before termination.
-		// Check again without starting WSL or spending the arm on a down distro.
+		// Check again without starting WSL or spending the drop on a down distro.
 		if !d.hostUp(ctx) {
 			return
 		}
 		d.mu.Lock()
-		if ctx.Err() != nil || d.paused || (d.busy != nil && d.busy()) {
+		why := d.owed
+		if why == "" || ctx.Err() != nil || d.paused || (d.busy != nil && d.busy()) {
 			d.mu.Unlock()
 			return
 		}
-		d.armed = false
+		d.owed = ""
 		d.mu.Unlock()
 		if err := d.run(ctx); err != nil {
-			d.logf("release memory: dropping the page cache: %v", err)
+			d.logf("%s: dropping WSL's cache: %v", why, err)
 			return
 		}
-		d.logf("release memory: dropped the distro page cache")
+		d.logf("%s: dropped WSL's cache", why)
 	}()
 }
 
 // stop cancels an in-flight drop and waits for its wsl.exe call to end.
-// The caller blocks new drops during Release memory or a tray handoff.
+// The caller blocks new drops during Release memory or a handoff.
 func (d *cacheDrop) stop() {
 	d.mu.Lock()
 	cancel, done := d.cancel, d.done
@@ -99,8 +132,9 @@ func (d *cacheDrop) stop() {
 	}
 }
 
-// setPaused keeps the drop out of Quit and self-update. A failed update
-// clears the pause so the current tray can resume.
+// setPaused keeps the drop out of Quit, self-update and, for the headless
+// enforcer, the time it stands aside for a tray. A failed update clears the
+// pause so the current process can resume.
 func (d *cacheDrop) setPaused(paused bool) {
 	d.mu.Lock()
 	d.paused = paused
