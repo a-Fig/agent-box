@@ -2,6 +2,7 @@ package boxd
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"strconv"
@@ -56,6 +57,10 @@ func (w *Watcher) ReapExpired(ctx context.Context, dryRun bool) error {
 	return ctx.Err()
 }
 
+// errIncusBusy is reapInstance deferring a box because an Incus operation is
+// open on it (an exec, a file transfer), which reapNow tries again.
+var errIncusBusy = errors.New("Incus operation in progress")
+
 func (w *Watcher) reapInstance(ctx context.Context, selected Instance, dryRun bool) error {
 	box := selected.Name
 	if !validBoxName.MatchString(box) || (selected.Config["volatile.uuid"] == "" && unsetTime(selected.CreatedAt)) {
@@ -90,7 +95,7 @@ func (w *Watcher) reapInstance(ctx context.Context, selected Instance, dryRun bo
 		if err != nil {
 			return err
 		}
-		return fmt.Errorf("Incus operation in progress")
+		return errIncusBusy
 	}
 	busy, end, ownerEnded, err := w.expiryJobs(ctx, selected, owner)
 	if err != nil || busy || (setup.After(now) && !ownerEnded) {

@@ -1,8 +1,10 @@
 package main
 
-// boxtray updates itself to the latest stable release (docs/releasing.md, step 4). Once an hour
-// the active enforcer, tray or headless, asks GitHub for the latest release and, when it is newer,
-// installs boxtray-windows-amd64.exe with internal/update: checked against SHA256SUMS, probed with
+// boxtray updates itself on the host's update channel (docs/releasing.md): Off, stable (the
+// default) or nightly, which boxd writes from the page (internal/update/channel.go). Once an hour
+// the active enforcer, tray or headless, reads the channel, asks GitHub for that channel's release
+// and, when it is newer (or the stable release a return to stable goes back to), installs
+// boxtray-windows-amd64.exe with internal/update: checked against SHA256SUMS, probed with
 // --version, swapped in with the old one kept as boxtray.old.exe. Every boxtray process, active
 // or standing aside, stats boxtray.exe on each tick; when the file has changed and is a newer
 // release than the process, it starts the new one in its place and exits, so the tray and the
@@ -29,10 +31,12 @@ type trayUpdater struct {
 	Pin    string // boxtray-update.json: a release the hourly check doesn't install
 	Tag    string // this process's release tag; "" (a dev build) never updates
 	GitHub interface {
-		Latest(context.Context) (update.Release, error)
+		update.Lister
 		ByTag(context.Context, string) (update.Release, error)
 		Asset(context.Context, update.Release, string) ([]byte, error)
 	}
+	// Setting reads the host's channel and hold (update.ChannelKey, update.HoldKey); nil is stable.
+	Setting func(context.Context) (channel, hold string, err error)
 	Run     update.Run
 	Now     func() time.Time
 	Restart func() // start the boxtray on disk in this process's place, and exit
@@ -65,9 +69,20 @@ func (u *trayUpdater) maintain(ctx context.Context, active bool) {
 	defer cancel()
 	disk := u.onDisk(ctx)
 	if ask && disk != "" {
-		if rel, err := u.GitHub.Latest(ctx); err != nil {
-			u.Logf("update: no latest release (%v)", err)
-		} else if update.After(rel.Tag, disk) && rel.Tag != u.skip() {
+		channel, hold := update.ChannelStable, ""
+		var err error
+		if u.Setting != nil {
+			channel, hold, err = u.Setting(ctx)
+		}
+		// Unread, the choice isn't taken for stable: Off would install, and a held nightly come back.
+		if err != nil {
+			u.Logf("update: can't read the host's update choice (%v): not checking this hour", err)
+		} else if rel, ok, err := update.Target(ctx, u.GitHub, channel, disk, hold); err != nil {
+			u.Logf("update: no %s release (%v)", update.Channel(channel), err)
+		} else if ok && !update.PinSkips(rel.Tag, u.skip(), disk, hold) {
+			if update.GoingBack(disk, rel.Tag, hold) {
+				u.Logf("update: going back to stable from %s, as asked on the page", disk)
+			}
 			if err := u.install(ctx, rel); err != nil {
 				u.Logf("update to %s: %v", rel.Tag, err)
 			} else {
@@ -87,8 +102,8 @@ func (u *trayUpdater) maintain(ctx context.Context, active bool) {
 
 // Install is `boxtray.exe --update <tag>`: that release, a nightly, a test prerelease or an older
 // one, put in place by hand. The running tray and headless enforcer restart into it within a tick.
-// One older than the latest stable release pins: the hourly check
-// skips that stable release until a newer one comes out, as box update --rollback does.
+// One older than the channel's latest release pins: the hourly check
+// skips that release until a newer one comes out, as box update --rollback does.
 func (u *trayUpdater) Install(ctx context.Context, tag string) error {
 	rel, err := u.GitHub.ByTag(ctx, tag)
 	if err != nil {
@@ -98,7 +113,11 @@ func (u *trayUpdater) Install(ctx context.Context, tag string) error {
 		return err
 	}
 	skip := ""
-	if latest, err := u.GitHub.Latest(ctx); err == nil && update.After(latest.Tag, rel.Tag) {
+	channel := update.ChannelStable
+	if u.Setting != nil {
+		channel, _, _ = u.Setting(ctx)
+	}
+	if latest, err := update.ChannelRelease(ctx, u.GitHub, channel); err == nil && update.After(latest.Tag, rel.Tag) {
 		skip = latest.Tag
 		u.Logf("--update: the hourly check won't install %s; a newer release or --update %s will", skip, skip)
 	}

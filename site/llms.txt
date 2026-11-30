@@ -6,7 +6,8 @@ Project Fano is in early development and built for one setup first. Nothing is s
 
 ## Links
 
-- [Repository and README](https://github.com/a-Fig/agent-box): overview, quick start, and `box` CLI / MCP reference
+- [Repository and README](https://github.com/a-Fig/agent-box): overview and quick start
+- [box reference](https://github.com/a-Fig/agent-box/blob/main/docs/box.md): `box` CLI / MCP reference
 - [Join a host (for coding agents)](https://raw.githubusercontent.com/a-Fig/agent-box/main/docs/agents/join.md): connect a client machine to an existing host
 - [install.sh](https://raw.githubusercontent.com/a-Fig/agent-box/main/install.sh): Linux and macOS installer
 - [install.ps1](https://raw.githubusercontent.com/a-Fig/agent-box/main/install.ps1): Windows PowerShell installer

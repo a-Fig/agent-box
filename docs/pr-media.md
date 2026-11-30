@@ -57,3 +57,14 @@ ffmpeg -i recording.webm -vf "fps=12,scale=800:-1:flags=lanczos,split[a][b];[a]p
 
 **The tray or terminal output.** A screenshot of the tray's menu, or the text in a `<pre>` on a dark
 page captured with the code above, so before and after match.
+
+## Previewing the site
+
+Run the preview command from a trusted checkout of `main`, with `gh` and Wrangler signed in. Pass the PR number while staying on `main`. The command prints a public preview link and a link pinned to this deployment.
+
+```sh
+npm ci --prefix site
+npm --prefix site run preview -- 202
+```
+
+The preview serves committed static files from the selected PR through the `fano-site-preview` Worker. Run the same command after a new push to refresh its link.

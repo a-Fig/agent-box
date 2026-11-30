@@ -12,9 +12,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 )
 
 // Modes a machine can be in, as the tray writes user.agent-box.mode.
@@ -81,10 +85,76 @@ type Machine struct {
 	WSLMemory     int64        `json:"wslMemory"` // bytes the distro's VM holds now
 	Boxd          *Version     `json:"boxd"`      // the boxd serving this; null if its build has no commit
 	Tray          *Version     `json:"tray"`      // the enforcer's build, user.agent-box.tray-version; null: unknown
-	Config        Config       `json:"config"`    // how this host is set up, for the Settings page
+	Config        Config       `json:"config"`    // how this host is set up, for its host page
+	// Host is the whole machine as Windows sees it, which boxd can't from inside WSL: the active
+	// enforcer reports it with its heartbeat (#294). Null when it doesn't (a tray from before #294).
+	Host *HostUsage `json:"host"`
+	// SeenAt and Stale are set only by the fleet controller, which serves the page on Cloudflare
+	// (docs/dashboard-cloud.md); boxd never sets them. SeenAt is when the host last reported its
+	// state, and Stale is true once that is more than HostStaleAfter ago: the page then says when
+	// it last heard from the host, and still shows its mode, boxes and jobs as last reported.
+	SeenAt *time.Time `json:"seenAt,omitempty"`
+	Stale  bool       `json:"stale,omitempty"`
+	// ControllerID is the host id the controller files this machine under (boxd's controller.id,
+	// by default a cleaned-up machine ID). Controls on Cloudflare name it in X-Agent-Box-Host,
+	// since the two IDs can differ. Set only by the controller.
+	ControllerID string `json:"controllerId,omitempty"`
+	// Updates is the host's update choice for its boxd and tray, set from the page (#329). Null
+	// from a boxd from before it.
+	Updates *UpdateSetting `json:"updates"`
+	// HistoryDays is how many days of history the host keeps, one of HistoryDays, set from the page
+	// (#337). 0 from a boxd from before it.
+	HistoryDays int `json:"historyDays"`
 }
 
-// Config is how a host is set up, read-only: what the Settings page shows of it. The sizes and
+// HistoryDays are the choices for Machine.HistoryDays, shortest first.
+var HistoryDays = []int{30, 90, 180, 365}
+
+// DefaultHistoryDays is how many days of history a host keeps until that is set.
+const DefaultHistoryDays = 180
+
+// HistoryDaysBody is POST /api/machine/history. Fewer days than before deletes what is older.
+type HistoryDaysBody struct {
+	Days int `json:"days"`
+}
+
+// UpdateSetting is what a host's boxd and tray install on their own: Channel is "off", "stable"
+// or "nightly" (internal/update). Hold is the nightly Go back to stable went back from: a part
+// running it or an older prerelease goes back to the latest stable release, and the nightly
+// channel takes no nightly that isn't newer than it. "" when nothing is held.
+type UpdateSetting struct {
+	Channel string `json:"channel"`
+	Hold    string `json:"hold,omitempty"`
+}
+
+// UpdatesBody is POST /api/machine/updates.
+type UpdatesBody struct {
+	Channel string `json:"channel"`
+}
+
+// HostStaleAfter is how long after a host's last report the controller marks it Stale.
+const HostStaleAfter = 180 * time.Second
+
+// HostUsage is the whole machine now: its logical CPUs and how busy they are (all of them, 0 to
+// 100), its physical memory and how much is in use, and its GPU when it has an NVIDIA one.
+type HostUsage struct {
+	At       time.Time `json:"at"`
+	CPUs     int       `json:"cpus"`
+	CPUPct   float64   `json:"cpuPct"`
+	MemTotal int64     `json:"memTotal"`
+	MemUsed  int64     `json:"memUsed"`
+	GPU      *GPUUsage `json:"gpu,omitempty"`
+}
+
+// GPUUsage is a GPU's memory and how busy it is (0 to 100), as nvidia-smi reports them.
+type GPUUsage struct {
+	Name     string  `json:"name"`
+	MemTotal int64   `json:"memTotal"`
+	MemUsed  int64   `json:"memUsed"`
+	Pct      float64 `json:"pct"`
+}
+
+// Config is how a host is set up, read-only: what its host page shows of it. The sizes and
 // durations are boxd's own constants, the caps are Machine.Caps. Nothing here is written from the
 // page: the tray owns the mode and its CPUs, the project holds the caps.
 type Config struct {
@@ -134,6 +204,12 @@ type Version struct {
 	// tray's, when the tray's key took this value (boxd's start, if it held it already). The page
 	// reads how long boxd and the tray have differed from it. Null in a build's own --version.
 	Since *time.Time `json:"since,omitempty"`
+	// UpdatesOff says AGENT_BOX_NO_UPDATE turns this part's own updates off, whatever the host's
+	// choice (Machine.Updates): the tray's environment, or boxd's /etc/agent-box/update.env.
+	UpdatesOff bool `json:"updatesOff,omitempty"`
+	// Channels says the build follows the host's update channel and its hold (#329); false from one
+	// before, which follows stable releases only.
+	Channels bool `json:"channels,omitempty"`
 }
 
 // String is the short commit, with "+" for a modified build, or "unknown".
@@ -276,6 +352,41 @@ type Job struct {
 	// Evicted is the queued job whose room took this job's kept throwaway
 	// box after it ended, or "" (#143).
 	Evicted string `json:"evicted,omitempty"`
+	// Usage is what its box used while it ran, set when it ends. Null when it ran too briefly to
+	// be read, or ended before boxd kept this (#177).
+	Usage *Usage `json:"usage,omitempty"`
+}
+
+// Usage is what a box used over some time, from boxd's readings about every 3 seconds: a maximum
+// is the highest reading, so a spike between two can be missed. CPU is a share of the box's
+// limits.cpu, from 0 to 100. Memory is RAM without the file cache or reclaimable kernel memory, so
+// it stops near the limit while a box swaps. Swap leaves out pages that are in RAM too. What it
+// needed is MemSwapMax, not MemMax + SwapMax: those can be from different moments, as when My PC
+// moves a box to swap. "High" is at or above 90% of the limit, for memory RAM alone. Compare
+// CPUSeconds and MemSeconds with a job's length: a boxd restart drops what came before it (OOM
+// kills too), and time frozen isn't read.
+type Usage struct {
+	CPUs           int     `json:"cpus"`       // limits.cpu, the most it was: the mode changes it
+	CPUSeconds     float64 `json:"cpuSeconds"` // how long CPU was read for (not CPU time): 0 is no data
+	CPUPct         float64 `json:"cpuPct"`     // the mean
+	CPUMaxPct      float64 `json:"cpuMaxPct"`
+	CPUHighSeconds float64 `json:"cpuHighSeconds"`
+	MemLimit       int64   `json:"memLimit"`
+	MemSeconds     float64 `json:"memSeconds"` // how long memory was read for: 0 is no data
+	MemAvg         int64   `json:"memAvg"`
+	MemMax         int64   `json:"memMax"`
+	MemHighSeconds float64 `json:"memHighSeconds"`
+	SwapAvg        *int64  `json:"swapAvg"` // null when there's no data
+	SwapMax        *int64  `json:"swapMax"`
+	MemSwapMax     *int64  `json:"memSwapMax"` // the most RAM and swap in one reading; null when swap can't be read, even if RAM was
+	// How much of the time some task stalled for a core or for memory, from 0 to 100. Null when
+	// there's no data. Other boxes on the same cores raise CPUWaitPct too.
+	CPUWaitPct *float64 `json:"cpuWaitPct"`
+	MemWaitPct *float64 `json:"memWaitPct"`
+	OOMKills   int64    `json:"oomKills"`
+	// Shared is whether another job ran on the box at the same time: the figures are the box's,
+	// so they include it.
+	Shared bool `json:"shared,omitempty"`
 }
 
 // TailBytes is how much of a job's log its Tail keeps.
@@ -346,8 +457,16 @@ type State struct {
 	// wins; nil when unset, meaning default 0).
 	Priority *int        `json:"priority,omitempty"`
 	Updates  *UpdateInfo `json:"updates,omitempty"`
-	Now      time.Time   `json:"now"`
+	// Source is SourceController when the fleet controller built this state from the hosts' last
+	// reports, for the page on Cloudflare: the page then polls GET /api/state instead of opening
+	// the event stream, and leaves logs, history and controls to the PC's own dashboard. boxd
+	// never sets it.
+	Source string    `json:"source,omitempty"`
+	Now    time.Time `json:"now"`
 }
+
+// SourceController is State.Source on the page the fleet controller serves.
+const SourceController = "controller"
 
 // FinishedInState is how many finished jobs State.Jobs keeps.
 const FinishedInState = 50
@@ -426,17 +545,22 @@ type Bucket struct {
 	Refusals      RefusalCounts `json:"refusals"`
 	MedianSeconds Medians       `json:"medianSeconds"`
 	MemUsed       int64         `json:"memUsed"`
+	MemSamples    int           `json:"memSamples"` // minute samples behind MemUsed: 0 is no data, not no use
 	MemCap        int64         `json:"memCap"`
 	Queued        QueueCounts   `json:"queued"`
+	// Waits are the waits behind Queued, so a range's p50 and p90 come from
+	// the waits themselves rather than from its buckets' figures.
+	Waits []float64 `json:"-"`
 }
 
 // QueueCounts is a bucket's jobs queued (by when they were queued, cancelled
 // and dropped ones too), and the queued jobs that started in it with their
-// median wait.
+// waits' median (p50) and 90th percentile (p90).
 type QueueCounts struct {
 	Jobs              int     `json:"jobs"`
 	Started           int     `json:"started"`
 	MedianWaitSeconds float64 `json:"medianWaitSeconds"`
+	P90WaitSeconds    float64 `json:"p90WaitSeconds"`
 }
 
 // Segment is a stretch of one mode, for the timeline.
@@ -448,16 +572,110 @@ type Segment struct {
 
 // Ranges of GET /api/history.
 const (
-	RangeDay  = "day"
-	RangeWeek = "week"
+	RangeDay   = "day"
+	RangeWeek  = "week"
+	RangeMonth = "month"
 )
 
-// History is GET /api/history?range=day|week: 24 hourly buckets or 7 daily
-// ones, oldest first, the last one holding now.
+// Ranges lists them in display order.
+var Ranges = []string{RangeDay, RangeWeek, RangeMonth}
+
+// Window is a range's buckets ending with the one holding now: 24 hours,
+// or 7 or 30 UTC days. ok is false for a range that isn't one of Ranges.
+func Window(rng string, now time.Time) (start time.Time, step time.Duration, n int, ok bool) {
+	now = now.UTC()
+	switch rng {
+	case RangeDay:
+		step, n = time.Hour, 24
+	case RangeWeek:
+		step, n = 24*time.Hour, 7
+	case RangeMonth:
+		step, n = 24*time.Hour, 30
+	default:
+		return time.Time{}, 0, 0, false
+	}
+	return now.Truncate(step).Add(-time.Duration(n-1) * step), step, n, true
+}
+
+// History is GET /api/history?range=day|week|month: 24 hourly buckets, or 7
+// or 30 daily ones, oldest first, the last one holding now. Previous adds up
+// the same span just before it, for the page's "vs yesterday" (#292).
 type History struct {
 	Range    string    `json:"range"`
 	Buckets  []Bucket  `json:"buckets"`
 	Segments []Segment `json:"segments"`
+	Previous Totals    `json:"previous"`
+	// The whole range's, worked out from its jobs and minute samples (summary.go).
+	RunTimes RunTimeSet         `json:"runTimes"`
+	SizeUse  []SizeUse          `json:"sizeUse"`
+	BoxTime  map[string]BoxTime `json:"boxTime"` // by size
+	// BoxTimeSince is the hour of the range's first box data, when that is over a bucket after the
+	// range starts: BoxTime then covers only part of it.
+	BoxTimeSince *time.Time `json:"boxTimeSince,omitempty"`
+	// Queued is the whole range's queue: QueueTotal of the buckets.
+	Queued QueueCounts `json:"queued"`
+}
+
+// Totals adds up a span of buckets: jobs by result (a running job has none
+// yet, so it isn't counted), box-hours, runs refused and runs queued.
+type Totals struct {
+	ByResult map[string]int `json:"byResult"`
+	BoxHours float64        `json:"boxHours"`
+	Refused  int            `json:"refused"`
+	Queued   int            `json:"queued"`
+}
+
+// Total adds up bs.
+func Total(bs []Bucket) Totals {
+	t := Totals{ByResult: map[string]int{}}
+	for _, b := range bs {
+		for r, n := range b.Jobs.ByResult {
+			t.ByResult[r] += n
+		}
+		for _, h := range b.BoxHours.BySize {
+			t.BoxHours += h
+		}
+		for _, n := range b.Refusals.ByWhy {
+			t.Refused += n
+		}
+		t.Queued += b.Queued.Jobs
+	}
+	t.BoxHours = math.Round(t.BoxHours*100) / 100
+	return t
+}
+
+// QueueTotal is the queue over bs: the jobs queued, and the waits of every
+// queued job that started, at p50 and p90.
+func QueueTotal(bs []Bucket) QueueCounts {
+	var q QueueCounts
+	var ws []float64
+	for _, b := range bs {
+		q.Jobs += b.Queued.Jobs
+		ws = append(ws, b.Waits...)
+	}
+	if len(ws) > 0 {
+		q.Started, q.MedianWaitSeconds, q.P90WaitSeconds = len(ws), Median(ws), P90(ws)
+	}
+	return q
+}
+
+// Median is the middle of ds in whole seconds, the mean of the middle two for
+// an even count. It sorts ds, which must not be empty.
+func Median(ds []float64) float64 {
+	slices.Sort(ds)
+	n := len(ds)
+	if n%2 == 1 {
+		return math.Round(ds[n/2])
+	}
+	return math.Round((ds[n/2-1] + ds[n/2]) / 2)
+}
+
+// P90 is the 90th percentile of ds by nearest rank, in whole seconds: the
+// smallest value at least 90% of ds are at or under. It sorts ds, which must
+// not be empty.
+func P90(ds []float64) float64 {
+	slices.Sort(ds)
+	return math.Round(percentile(ds, 90))
 }
 
 // Why a run was turned away with exit 75: RefusalBody.Why and the key of a
@@ -511,6 +729,24 @@ type JobEndedBody struct {
 // set until the tray applies it.
 type ModeBody struct {
 	Mode string `json:"mode"`
+}
+
+// NameBody is POST /api/machine/name: the host's new name on the page (#291). Empty goes back
+// to the name boxd's config gives it. The reply is the Machine.
+type NameBody struct {
+	Name string `json:"name"`
+}
+
+// MaxMachineName is the most characters a host's name may have.
+const MaxMachineName = 40
+
+// ValidMachineName says whether a trimmed name may be a host's: at most MaxMachineName characters,
+// with no control characters (one line) and no format characters, such as a bidi override that
+// would turn the text around it backwards wherever the name is shown.
+func ValidMachineName(name string) bool {
+	return utf8.RuneCountInString(name) <= MaxMachineName && !strings.ContainsFunc(name, func(r rune) bool {
+		return unicode.IsControl(r) || unicode.Is(unicode.Cf, r)
+	})
 }
 
 // BoxBody names which box a control is for: the box of the path's name made at CreatedAt.

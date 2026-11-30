@@ -20,6 +20,7 @@ import (
 // line, which fakeRun prints.
 type fakeReleases struct {
 	latest string
+	newest string // the nightly channel's; "" is latest
 	asks   int
 	body   map[string]string // tag -> the asset's content, if not the usual
 }
@@ -30,6 +31,14 @@ func (f *fakeReleases) Latest(ctx context.Context) (update.Release, error) {
 		return update.Release{}, errors.New("offline")
 	}
 	return update.Release{Tag: f.latest}, nil
+}
+
+func (f *fakeReleases) Newest(ctx context.Context) (update.Release, error) {
+	if f.newest == "" {
+		return f.Latest(ctx)
+	}
+	f.asks++
+	return update.Release{Tag: f.newest}, nil
 }
 
 func (f *fakeReleases) ByTag(ctx context.Context, tag string) (update.Release, error) {
@@ -311,5 +320,56 @@ func TestSkillSyncPassesEveryReplacedSkill(t *testing.T) {
 	u.syncSkill(context.Background())
 	if len(fb.calls) != 1 || fb.calls[0] != "box.exe skill-sync "+strings.Join(s.Skills, " ") {
 		t.Fatalf("calls %v", fb.calls)
+	}
+}
+
+// --channel is saved for every session: nightly takes nightlies, Off installs nothing on its own
+// but still looks (for box status), and leaving nightly keeps the nightly until stable passes it.
+func TestUpdateChannel(t *testing.T) {
+	const nightly = "v0.3.2-nightly.20261128.1"
+	gh := &fakeReleases{latest: "v0.3.1", newest: nightly}
+	u, _, out := newTestUpdater(t, "box v0.3.1 (e823842)\n", gh)
+	if err := u.SetChannel("weekly"); err == nil {
+		t.Fatal("weekly accepted")
+	}
+	u.auto(context.Background())
+	if got := read(t, u.Exe); !strings.HasPrefix(got, "box v0.3.1") {
+		t.Fatalf("stable took %q", got)
+	}
+	if err := u.SetChannel("nightly"); err != nil {
+		t.Fatal(err)
+	}
+	u.auto(context.Background()) // SetChannel let the next check run at once
+	if got := read(t, u.Exe); !strings.HasPrefix(got, "box "+nightly) {
+		t.Fatalf("nightly: box.exe = %q", got)
+	}
+	if err := u.SetChannel("stable"); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	if err := u.Update(context.Background(), ""); err != nil || !strings.Contains(out.String(), "is newer than v0.3.1") {
+		t.Fatalf("%v %q", err, out)
+	}
+	if got := read(t, u.Exe); !strings.HasPrefix(got, "box "+nightly) {
+		t.Fatalf("stable went back by itself: %q", got)
+	}
+	// By hand on nightly: the older release pins the nightly, so the hour doesn't undo it.
+	u.SetChannel("nightly")
+	if err := u.Update(context.Background(), "v0.3.1"); err != nil {
+		t.Fatal(err)
+	}
+	u.writeStamp(func() stamp { s := u.readStamp(); s.Checked = time.Time{}; return s }())
+	u.auto(context.Background())
+	if got := read(t, u.Exe); !strings.HasPrefix(got, "box v0.3.1") {
+		t.Fatalf("the hour undid a by-hand install: %q", got)
+	}
+	u.SetChannel("off")
+	gh.latest, gh.newest = "v0.4.0", ""
+	u.auto(context.Background())
+	if got := read(t, u.Exe); !strings.HasPrefix(got, "box v0.3.1") {
+		t.Fatalf("off installed: %q", got)
+	}
+	if s := u.readStamp(); s.Latest != "v0.4.0" || s.Channel != "off" {
+		t.Fatalf("stamp %+v", s)
 	}
 }

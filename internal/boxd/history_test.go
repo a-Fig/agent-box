@@ -80,6 +80,21 @@ func TestHistoryRangeAndPrune(t *testing.T) {
 	if p := h.Finished(Filter{Q: "", Result: "fail"}); len(p.Jobs) != 1 {
 		t.Fatalf("fail filter: %+v", p)
 	}
+	// Since and Until keep the jobs that started in [Since, Until): a span History opens.
+	if p := h.Finished(Filter{Since: t0.Add(-2 * time.Hour), Until: t0.Add(-90 * time.Minute)}); len(p.Jobs) != 1 || p.Jobs[0].ID != "1" {
+		t.Fatalf("since/until: %+v", p)
+	}
+	if p := h.Finished(Filter{Since: t0.Add(-90 * time.Minute)}); len(p.Jobs) != 1 || p.Jobs[0].ID != "2" {
+		t.Fatalf("since: %+v", p)
+	}
+	// A month is 30 daily buckets; job 3, 40 days back, counts in the month before it.
+	if m := h.Range(dash.RangeMonth, Live{MemCap: 12 << 30}); m.Range != dash.RangeMonth || len(m.Buckets) != 30 ||
+		m.Previous.ByResult["pass"] != 1 || m.Buckets[29].Jobs.ByResult["pass"] != 1 {
+		t.Fatalf("month: %d buckets, previous %+v", len(m.Buckets), m.Previous)
+	}
+	if r.Previous.ByResult["pass"] != 0 || r.Previous.BoxHours != 0 || dash.Total(r.Buckets).ByResult["fail"] != 1 {
+		t.Fatalf("day's previous: %+v", r.Previous)
+	}
 	// Jobs 1 and 2 were recorded before jobs carried their box's UID: a box asks for them by the
 	// time rule, from dash.BoxJobSkew before it was made.
 	boxA := dash.Box{Name: "a", UID: "u-a", CreatedAt: t0.Add(-90*time.Minute + time.Minute)}
@@ -100,6 +115,7 @@ func TestHistoryRangeAndPrune(t *testing.T) {
 
 	// Pruning drops the 40-day-old tail from its file, and a reopened
 	// history skips a truncated last line.
+	h.SetDays(dash.DefaultHistoryDays)
 	if err := h.Prune(); err != nil {
 		t.Fatal(err)
 	}
@@ -118,6 +134,11 @@ func TestHistoryRangeAndPrune(t *testing.T) {
 		t.Fatal("read a truncated line")
 	}
 	now = t0.Add(200 * 24 * time.Hour)
+	h2.Prune()
+	if _, err := os.Stat(old); err != nil {
+		t.Fatal("pruned before it knew how long to keep")
+	}
+	h2.SetDays(dash.DefaultHistoryDays)
 	h2.Prune()
 	if _, err := os.Stat(old); !os.IsNotExist(err) {
 		t.Fatal("180-day file kept")
@@ -145,14 +166,18 @@ func TestHistoryCountsQueuedJobsAndWaits(t *testing.T) {
 	check := func(h *History) {
 		t.Helper()
 		r := h.Range(dash.RangeDay, Live{})
-		want := map[int]dash.QueueCounts{21: {Jobs: 2, Started: 1, MedianWaitSeconds: 1800}, 22: {Jobs: 1, Started: 3, MedianWaitSeconds: 1200}}
+		want := map[int]dash.QueueCounts{21: {Jobs: 2, Started: 1, MedianWaitSeconds: 1800, P90WaitSeconds: 1800}, 22: {Jobs: 1, Started: 3, MedianWaitSeconds: 1200, P90WaitSeconds: 3000}}
 		for i, b := range r.Buckets {
 			if b.Queued != want[i] {
 				t.Fatalf("bucket %d (%s): %+v, want %+v", i, b.Start.Format("15:04"), b.Queued, want[i])
 			}
 		}
-		if w := h.Range(dash.RangeWeek, Live{}).Buckets[6].Queued; w.Jobs != 3 || w.Started != 4 || w.MedianWaitSeconds != 1500 {
+		if w := h.Range(dash.RangeWeek, Live{}).Buckets[6].Queued; w.Jobs != 3 || w.Started != 4 || w.MedianWaitSeconds != 1500 || w.P90WaitSeconds != 3000 {
 			t.Fatalf("week: %+v", w)
+		}
+		// The day's p90 comes from its four waits, not from its buckets' figures.
+		if q, want := r.Queued, (dash.QueueCounts{Jobs: 3, Started: 4, MedianWaitSeconds: 1500, P90WaitSeconds: 3000}); q != want {
+			t.Fatalf("day total: %+v, want %+v", q, want)
 		}
 	}
 	check(h)
@@ -258,5 +283,24 @@ func TestHistoryEvictedJob(t *testing.T) {
 	}
 	if j, _ := h.JobByID("b", "2"); j.Evicted != "" {
 		t.Errorf("a later job on the name was marked evicted: %q", j.Evicted)
+	}
+}
+
+// The span before is cut where now falls in this one (#292): at 18:00 a day's previous span ends at
+// 18:00 the day before, so a job at 18:30 then isn't counted against today's 23 hours.
+func TestHistoryPreviousIsCutAtNow(t *testing.T) {
+	h, err := OpenHistory(t.TempDir(), func() time.Time { return t0 })
+	if err != nil {
+		t.Fatal(err)
+	}
+	exit0 := 0
+	for i, at := range []time.Time{t0.Add(-24*time.Hour - 30*time.Minute), t0.Add(-24*time.Hour + 30*time.Minute)} {
+		end := at.Add(time.Minute)
+		j := dash.Job{Key: "a/" + string(rune('1'+i)) + "/x", ID: string(rune('1' + i)), Box: "a", State: dash.JobDone, Exit: &exit0, StartedAt: at, EndedAt: &end}
+		h.Record(record{Type: recJobEnd, At: end, Job: &j})
+	}
+	// The day before runs from 19:00 two days back to 18:00 yesterday: only the first job.
+	if p := h.Range(dash.RangeDay, Live{MemCap: 12 << 30}).Previous; p.ByResult["pass"] != 1 {
+		t.Fatalf("previous: %+v", p)
 	}
 }

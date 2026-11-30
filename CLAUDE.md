@@ -59,9 +59,10 @@ Tyler's rules:
 - Go: standard library first; a dependency needs a written reason. `gofmt`, `go vet ./...` and
   `go test ./...` pass. Code that needs Incus, WSL or Windows sits behind an interface, so the
   rest is tested with fakes.
-- Branch from `main` and open PRs against `main`. Tyler merges them. Use `Closes #N` in the PR
-  that completes an issue so GitHub closes it on merge. Stable releases are tagged separately
-  ([docs/releasing.md](docs/releasing.md)).
+- Fixes and work meant for the next stable branch from `main` and target `main`; work held for
+  a later release (the cloud stack, 2026-11-28) targets `next`, which joins `main` at release
+  time. Tyler merges PRs into `main`. `Closes #N` closes an issue only when its PR reaches
+  `main`. Stable releases are tagged separately ([docs/releasing.md](docs/releasing.md)).
 - Commit messages and PR bodies explain *why*. PR bodies follow
   `.github/pull_request_template.md`; `gh` doesn't pre-fill it, so write its sections. A visible
   change shows before and after pictures (`docs/pr-media.md`).
@@ -80,6 +81,11 @@ An issue's labels say where it stands without opening it.
 
 - **One kind**: `bug`, `Feature`, `Task` (ops, docs, housekeeping) or `question`, which is an
   open design question rather than a missing answer.
+- **One or two areas** (`area: <name>`): `area: cli` (`box` CLI, digest, git sync), `area: mcp`
+  (MCP tools, notifications, harness integration), `area: boxd` (daemon, queue, reaper, sizing,
+  lifecycle), `area: dashboard` (web UI), `area: tray` (Windows tray, modes, gaming yield, WSL
+  memory), `area: fleet` (multi-host, guest hosts, cloud backends), `area: provision` (setup,
+  WSL2/Incus, base image, installers), `area: docs` (docs, site, guides, benchmarks).
 - **One priority**, from whichever of two scales says more about it: when (`priority: now`,
   `soon`, `future`, `maybe never`) or how much it matters (`priority: low`, `med`, `high`,
   `xhigh`). A closed issue keeps the priority it had.
