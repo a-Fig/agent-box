@@ -6,8 +6,9 @@ agent-box runs on machines you own first. Two optional cloud pieces sit beside t
   owned host is busy, asleep or in My PC. It runs `box run` jobs on [Modal](https://modal.com),
   speaking [`runner-v1`](runner-protocol.md).
 - **A fleet controller** on Cloudflare Workers: a tiny cache of each host's last dashboard state,
-  so `box status` can say what a host was doing when it stopped answering. It speaks
-  [`controller-v1`](controller-protocol.md).
+  so `box status` can say what a host was doing when it stopped answering, and the dashboard's
+  page from anywhere, behind Cloudflare Access ([dashboard-cloud.md](dashboard-cloud.md)). It
+  speaks [`controller-v1`](controller-protocol.md).
 
 Neither is needed, and each is set up by one command: `box setup modal` and
 `box setup cloudflare`. Both take `--dry-run`, which prints every step and the exact config
@@ -55,8 +56,9 @@ runner's `PUT /v1/config`; running it again with new flags changes them.
 ## `box setup modal`
 
 You need the `modal` CLI signed in (`pip install modal`, then `modal setup`) and a proxy-auth
-token for the runner's endpoint (Modal dashboard: Settings, Proxy Auth Tokens). The token's ID
-and secret become the `Modal-Key` and `Modal-Secret` headers on every request.
+token for the runner's endpoint (`modal workspace proxy-tokens create`, or the Modal dashboard:
+Settings, Proxy Auth Tokens). The token's ID and secret become the `Modal-Key` and `Modal-Secret`
+headers on every request.
 
 Save the token to a file, one value per line (ID, then secret), or as
 `{"headers":{"Modal-Key":"…","Modal-Secret":"…"}}`, and pass the file. box never takes a secret
@@ -101,14 +103,18 @@ box setup cloudflare
 What it does:
 
 1. Explains the costs above and checks `wrangler whoami`.
-2. Writes the worker's source (embedded in `box`) to a temporary directory and runs
-   `wrangler deploy` there.
+2. Writes the worker's source and the dashboard's page (both embedded in `box`) to a temporary
+   directory, laid out as in this repository, and runs `wrangler deploy` there.
 3. Makes two tokens of 32 random bytes each, `HOST_TOKEN` (hosts write state) and
    `CLIENT_TOKEN` (clients read it), and stores each with `wrangler secret put`, passing the
    token on stdin, never as an argument.
 4. Writes `controller-client-token` and `controller-host-token` (0600) and `controller.json`
    (`url` and `token_file`, other keys kept) in `<config>/agent-box/`. Tokens are never printed.
 5. Prints the `boxd.json` snippet for each host.
+
+The dashboard at the controller's URL answers only once Cloudflare Access is in front of it and
+`ACCESS_TEAM`, `ACCESS_AUD` and `OWNERS` are set ([controller/README.md](../controller/README.md#deploy));
+until then `/api/*` answers `503 not_configured`, and `/v1/*` works as before.
 
 On each host (for the PC, inside its `agents` distro):
 

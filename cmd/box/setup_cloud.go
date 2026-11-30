@@ -22,6 +22,7 @@ import (
 	"time"
 
 	cfworker "github.com/a-Fig/agent-box/controller"
+	"github.com/a-Fig/agent-box/internal/dash/static"
 	modalrunner "github.com/a-Fig/agent-box/provision/modal"
 )
 
@@ -272,7 +273,7 @@ func (a *App) setupCloudflare(ctx context.Context, o cloudflareSetup) error {
 		fmt.Fprintln(out, "dry run: nothing below runs.")
 		fmt.Fprintln(out, "1. run: wrangler --version (or npx --yes "+wranglerPin+" when wrangler isn't installed)")
 		fmt.Fprintln(out, "2. run: wrangler whoami (wrangler login first if it says you're not signed in)")
-		fmt.Fprintf(out, "3. write the worker (%s) to a temporary directory\n", strings.Join(embeddedNames(cfworker.FS), ", "))
+		fmt.Fprintf(out, "3. write the worker (%s) and the dashboard's page to a temporary directory\n", strings.Join(embeddedNames(cfworker.FS), ", "))
 		fmt.Fprintln(out, "4. run: wrangler deploy")
 		fmt.Fprintln(out, "5. make HOST_TOKEN and CLIENT_TOKEN (32 random bytes each)")
 		fmt.Fprintln(out, "6. run: wrangler secret put HOST_TOKEN, then CLIENT_TOKEN (each token on stdin)")
@@ -297,13 +298,13 @@ func (a *App) setupCloudflare(ctx context.Context, o cloudflareSetup) error {
 	if r, err := wr("", nil, "whoami"); err != nil || r.Code != 0 || strings.Contains(strings.ToLower(r.Stdout+r.Stderr), "not authenticated") {
 		return errors.New("wrangler isn't signed in to Cloudflare: run wrangler login (or npx --yes " + wranglerPin + " login), then try again")
 	}
-	tmp, err := writeEmbedded(cfworker.FS, "agent-box-controller-")
+	tmp, worker, err := writeControllerTree()
 	if err != nil {
 		return err
 	}
 	defer os.RemoveAll(tmp)
 	fmt.Fprintln(out, "deploying the controller: wrangler deploy")
-	r, err := wr(tmp, nil, "deploy")
+	r, err := wr(worker, nil, "deploy")
 	if err != nil {
 		return fmt.Errorf("wrangler deploy: %w", err)
 	}
@@ -322,7 +323,7 @@ func (a *App) setupCloudflare(ctx context.Context, o cloudflareSetup) error {
 			return err
 		}
 		tokens[name] = tok
-		r, err := wr(tmp, strings.NewReader(tok+"\n"), "secret", "put", name)
+		r, err := wr(worker, strings.NewReader(tok+"\n"), "secret", "put", name)
 		if err != nil {
 			return fmt.Errorf("wrangler secret put %s: %w", name, err)
 		}
@@ -361,6 +362,8 @@ On each host (the PC's agents distro):
      up to 40 characters. If they differ, set "controller_id" on that host.
 %s
 Running box setup cloudflare again makes new tokens; copy the host token again.
+The dashboard at the controller's URL answers only after you put Cloudflare
+Access in front of it: controller/README.md, "Deploy".
 `, hostTokenFile, indent(strings.TrimSpace(string(snippet)), "     "))
 	return nil
 }
@@ -613,25 +616,56 @@ func writeEmbedded(src fs.FS, prefix string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	err = fs.WalkDir(src, ".", func(p string, d fs.DirEntry, err error) error {
+	if err := copyFS(src, tmp); err != nil {
+		os.RemoveAll(tmp)
+		return "", err
+	}
+	return tmp, nil
+}
+
+// writeControllerTree lays the controller out in a new temporary directory as it sits in this
+// repository: the worker in controller/, and the dashboard's page in internal/dash/static, which
+// wrangler.jsonc serves as the Worker's assets. It returns that directory and the worker's.
+func writeControllerTree() (tmp, worker string, err error) {
+	tmp, err = os.MkdirTemp("", "agent-box-controller-")
+	if err != nil {
+		return "", "", err
+	}
+	worker = filepath.Join(tmp, "controller")
+	page := filepath.Join(tmp, "internal", "dash", "static")
+	err = copyFS(cfworker.FS, worker)
+	if err == nil {
+		err = copyFS(static.FS, page)
+	}
+	if err == nil {
+		err = os.WriteFile(filepath.Join(page, "_headers"), static.Headers, 0o600)
+	}
+	if err != nil {
+		os.RemoveAll(tmp)
+		return "", "", err
+	}
+	return tmp, worker, nil
+}
+
+// copyFS copies an embedded tree into dst, making it if needed.
+func copyFS(src fs.FS, dst string) error {
+	if err := os.MkdirAll(dst, 0o700); err != nil {
+		return err
+	}
+	return fs.WalkDir(src, ".", func(p string, d fs.DirEntry, err error) error {
 		if err != nil || p == "." {
 			return err
 		}
-		dst := filepath.Join(tmp, filepath.FromSlash(p))
+		to := filepath.Join(dst, filepath.FromSlash(p))
 		if d.IsDir() {
-			return os.MkdirAll(dst, 0o700)
+			return os.MkdirAll(to, 0o700)
 		}
 		data, err := fs.ReadFile(src, p)
 		if err != nil {
 			return err
 		}
-		return os.WriteFile(dst, data, 0o600)
+		return os.WriteFile(to, data, 0o600)
 	})
-	if err != nil {
-		os.RemoveAll(tmp)
-		return "", err
-	}
-	return tmp, nil
 }
 
 func embeddedNames(src fs.FS) []string {

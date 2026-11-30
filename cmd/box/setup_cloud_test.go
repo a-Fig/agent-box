@@ -305,7 +305,9 @@ func TestSetupCloudflare(t *testing.T) {
 					return Result{Stdout: "You are logged in with an OAuth Token."}, nil
 				case strings.HasSuffix(args, "deploy"):
 					deployDir = c.Dir
-					for _, f := range []string{"wrangler.jsonc", "package.json", "src/index.js", "src/fleet.js", "src/http.js"} {
+					for _, f := range []string{"wrangler.jsonc", "package.json", "src/index.js", "src/fleet.js", "src/http.js", "src/access.js", "src/dash.js",
+						// wrangler.jsonc's assets: the dashboard's page, as boxd serves it.
+						"../internal/dash/static/index.html", "../internal/dash/static/assets/app.js", "../internal/dash/static/_headers"} {
 						if _, err := os.Stat(filepath.Join(c.Dir, filepath.FromSlash(f))); err != nil {
 							t.Errorf("deploy dir lacks %s", f)
 						}
@@ -412,7 +414,7 @@ func TestSetupCloudflareDryRun(t *testing.T) {
 	for _, want := range []string{
 		"Workers Free plan: $0 a month", "no D1", "100,000 requests a day", "2,000 to\n    3,000 a day",
 		"dry run: nothing below runs.", "npx --yes " + wranglerPin, "wrangler whoami",
-		"package.json, src/fleet.js, src/http.js, src/index.js, wrangler.jsonc", "4. run: wrangler deploy",
+		"package.json, src/access.js, src/dash.js, src/fleet.js, src/http.js, src/index.js, wrangler.jsonc) and the dashboard's page", "4. run: wrangler deploy",
 		"each token on stdin", filepath.Join(dir, "controller-host-token") + " (mode 0600)",
 		`+   "url": "<URL from wrangler deploy>"`, "boxd.json",
 	} {
@@ -429,7 +431,7 @@ func TestEmbeddedSources(t *testing.T) {
 		want string
 	}{
 		{"modal", modalrunner.FS, "agent_box_runner.py core.py rates.py"},
-		{"cloudflare", cfworker.FS, "package.json src/fleet.js src/http.js src/index.js wrangler.jsonc"},
+		{"cloudflare", cfworker.FS, "package.json src/access.js src/dash.js src/fleet.js src/http.js src/index.js wrangler.jsonc"},
 	} {
 		if got := strings.Join(embeddedNames(tc.fsys), " "); got != tc.want {
 			t.Errorf("%s embeds %q, want %q", tc.name, got, tc.want)
@@ -440,6 +442,10 @@ func TestEmbeddedSources(t *testing.T) {
 		t.Error("embedded runner lacks proxy auth or min_containers=0")
 	}
 	wcfg, _ := fs.ReadFile(cfworker.FS, "wrangler.jsonc")
+	// writeControllerTree puts the page where the assets directory points.
+	if !bytes.Contains(wcfg, []byte(`"directory": "../internal/dash/static"`)) {
+		t.Errorf("wrangler.jsonc's assets moved; writeControllerTree must follow:\n%s", wcfg)
+	}
 	if !bytes.Contains(wcfg, []byte(`"new_sqlite_classes"`)) || bytes.Contains(wcfg, []byte("d1_databases")) || bytes.Contains(wcfg, []byte("kv_namespaces")) || bytes.Contains(wcfg, []byte("r2_buckets")) {
 		t.Errorf("wrangler.jsonc isn't the free-plan SQLite-only config:\n%s", wcfg)
 	}

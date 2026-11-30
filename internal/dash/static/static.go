@@ -11,6 +11,12 @@ import (
 //go:embed index.html assets
 var FS embed.FS
 
+// Headers is _headers, the page's headers on Cloudflare (Workers Static Assets), for box setup
+// cloudflare, which deploys the page with the fleet controller. boxd sets them in Handler.
+//
+//go:embed _headers
+var Headers []byte
+
 // CSP is the page's Content-Security-Policy. Everything comes from the page's own origin; data:
 // images are Murmur's surface grain, an SVG in the stylesheet. Nothing is inline.
 const CSP = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; " +
