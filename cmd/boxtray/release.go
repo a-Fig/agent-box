@@ -26,8 +26,9 @@ const (
 )
 
 // cacheDrop drops the cache once after a Release memory, when a tick sees
-// the distro running again, and once after a switch to My PC (#366), when
-// the boxes are paused and no reclaim is in flight. One drop covers both.
+// the distro running again, and once after a switch to My PC (#366), when a
+// tick without errors finds no box running and no reclaim in flight. One
+// drop covers both.
 // It runs in the background so a slow `sync` cannot hold up the mode loop.
 // A failed drop is logged once and left to WSL reclaim.
 //
@@ -82,7 +83,9 @@ func (d *cacheDrop) observe(st mode.Status) {
 		d.owed = dropMyPC
 	}
 	d.last = st.Chosen
-	settling := d.owed == dropMyPC && (st.Running > 0 || st.Reclaiming > 0)
+	// A tick that couldn't list the boxes repeats the last Running count, so
+	// one with an error doesn't show that they are paused.
+	settling := d.owed == dropMyPC && (st.Err != nil || st.Running > 0 || st.Reclaiming > 0)
 	if d.owed == "" || settling || d.paused || d.done != nil || (d.busy != nil && d.busy()) {
 		d.mu.Unlock()
 		return

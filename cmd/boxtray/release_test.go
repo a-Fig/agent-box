@@ -206,7 +206,9 @@ func TestCacheDropRunsOnceAfterASwitchToMyPC(t *testing.T) {
 		h.d.observe(mode.Status{Chosen: from, Running: 2})
 		// A tick that didn't reach Incus says nothing about the mode.
 		h.d.observe(mode.Status{Chosen: mode.MyPC, Down: true})
-		// A box that isn't paused yet, then a reclaim in flight, hold it back.
+		// A failed tick (its Running may be old), a box that isn't paused
+		// yet, then a reclaim in flight, hold it back.
+		h.d.observe(mode.Status{Chosen: mode.MyPC, Err: errors.New("incus list failed")})
 		h.d.observe(mode.Status{Chosen: mode.MyPC, Running: 1, Reclaiming: 1})
 		h.d.observe(mode.Status{Chosen: mode.MyPC, Reclaiming: 1})
 		h.wantNoRun(t)
