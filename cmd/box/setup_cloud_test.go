@@ -231,6 +231,7 @@ func TestSetupModalTimeoutLimits(t *testing.T) {
 		{[]string{"--max-timeout", "25h"}, false},
 		{[]string{"--keep", "-1s"}, false},
 		{[]string{"--keep", "1500ms"}, false},
+		{[]string{"--keep", "25h"}, false},
 	} {
 		setupConfigDir(t)
 		var out, errb bytes.Buffer

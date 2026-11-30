@@ -142,8 +142,8 @@ func (a *App) setupModal(ctx context.Context, o modalSetup) error {
 	if o.MaxTimeout > 24*time.Hour {
 		return errors.New("--max-timeout must be at most 24h")
 	}
-	if o.Keep < 0 || o.Keep%time.Second != 0 {
-		return errors.New("--keep must be a whole number of seconds")
+	if o.Keep < 0 || o.Keep%time.Second != 0 || o.Keep > 24*time.Hour {
+		return errors.New("--keep must be a whole number of seconds, at most 24h")
 	}
 	if o.Mode == cloudModeSandbox && o.MaxTimeout+o.Keep > 24*time.Hour {
 		return errors.New("--max-timeout plus --keep must be at most 24h in sandbox mode (Modal's sandbox limit)")
