@@ -42,22 +42,22 @@ function buildCell(v, what) {
   return h("div", { class: "settings-stack" }, build(v), v?.since ? h("span", { class: "muted" }, timeEl("ago", v.since, what + " ")) : null);
 }
 
-let checking = false;
-let checkErr = "";
+let checking = null; // the host a check is on its way to
+let checkErr = null; // { id, text }: what the last check said went wrong, and on which host
 
 // On Cloudflare the check runs on the host whose page it was pressed on, and its result comes back
 // in the reply, as it does from boxd.
 async function checkUpdates(machineId) {
   if (checking) return;
-  checking = true;
-  checkErr = "";
+  checking = machineId;
+  checkErr = null;
   changed();
   try {
     applyUpdates(await post("/api/updates/check", {}, machineId));
   } catch (e) {
-    checkErr = e.message || "Couldn't check for updates.";
+    checkErr = { id: machineId, text: e.message || "Couldn't check for updates." };
   } finally {
-    checking = false;
+    checking = null;
     changed();
   }
 }
@@ -69,6 +69,8 @@ function statusBadge(st, key) {
 
 function latestRow(machineId) {
   const u = S.updates;
+  const mine = checking === machineId;
+  const err = checkErr?.id === machineId ? checkErr.text : "";
   return row(
     "Latest stable release",
     [u?.checkedAt ? timeEl("ago", u.checkedAt, "Last checked ") : "Not checked yet", ". Running builds stay as they are."],
@@ -80,15 +82,15 @@ function latestRow(machineId) {
           class: "btn btn-sm btn-outline settings-check",
           type: "button",
           host: machineId,
-          working: checking,
+          working: mine,
           "aria-disabled": checking ? "true" : null,
           onclick: () => checkUpdates(machineId),
         },
-        icon("retry", checking ? "spin" : ""),
-        checking ? "Checking…" : "Check for updates",
+        icon("retry", mine ? "spin" : ""),
+        mine ? "Checking…" : "Check for updates",
       ),
     ],
-    checkErr ? h("p", { class: "row-error settings-error", role: "alert" }, checkErr) : null,
+    err ? h("p", { class: "row-error settings-error", role: "alert" }, err) : null,
   );
 }
 
@@ -230,7 +232,7 @@ const host = {
     this.update(el, id);
   },
   leave() {
-    if (!checking) checkErr = "";
+    if (!checking) checkErr = null;
     ed = null;
   },
   update(el, id) {

@@ -99,7 +99,7 @@ async function post(path, body, host) {
   const r = await request(path, { method: "POST", body: JSON.stringify(body || {}), headers });
   if (S.cloud && r.status === 202 && r.body?.status === "queued" && typeof r.body.id === "string") {
     const got = await command(r.body.id);
-    if (host) held.set(host, clock.now());
+    if (host && got.status >= 200 && got.status <= 299) held.set(host, clock.now());
     return answer(got.status, got.body);
   }
   return answer(r.status, r.body);
@@ -146,20 +146,24 @@ function applyUpdates(info) {
 // On Cloudflare a control's reply is newer than the controller's copy of its host, which the host
 // sends at most every 15s (#352). Until a copy comes that the controller got after the reply, the
 // page keeps what it shows of that host: else a deleted box would come back for a few seconds, and
-// a mode switch would show the old mode. held: machine ID → when the reply came, on the
-// controller's clock, which seenAt is on too.
+// a mode switch would show the old mode. held: machine ID → when a reply that did something came,
+// on the controller's clock, which seenAt is on too. A copy counts once it is HOLD_MS past that:
+// boxd sees a deleted box gone only at its next scan (PollEvery, 3s), so a push just after the
+// reply can still list it. What the controller says of the host itself (seenAt, stale) is always
+// taken, so a host that stops reporting after a control still turns stale.
 const held = new Map();
+const HOLD_MS = 5000;
 
 function keepHeld(st) {
   let { machines = [], boxes = [], jobs = [] } = st;
   for (const [id, at] of held) {
     const m = machines.find((x) => x.id === id);
-    if (!m || !(Date.parse(m.seenAt) <= at)) {
+    if (!m || !(Date.parse(m.seenAt) <= at + HOLD_MS)) {
       held.delete(id);
       continue;
     }
     const mine = S.machines.get(id);
-    if (mine) machines = machines.map((x) => (x.id === id ? mine : x));
+    if (mine) machines = machines.map((x) => (x.id === id ? { ...mine, seenAt: x.seenAt, stale: x.stale, controllerId: x.controllerId } : x));
     boxes = [...boxes.filter((b) => b.machine !== id), ...[...S.boxes.values()].filter((b) => b.machine === id)];
     jobs = [...jobs.filter((j) => j.machine !== id), ...[...S.jobs.values()].filter((j) => j.machine === id)];
   }

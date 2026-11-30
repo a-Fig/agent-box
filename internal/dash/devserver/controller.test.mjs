@@ -141,12 +141,15 @@ test("a control's reply stays until the host reports after it", async (t) => {
   // The controller's copy of the PC before the control, as it stands until boxd's next push.
   let frozen = null;
   let seenAt = null;
+  let stale = false;
   await page.route("**/api/state", async (route) => {
     const st = await (await route.fetch()).json();
     frozen ??= st;
     const out = structuredClone(frozen);
     out.now = st.now;
-    if (seenAt) out.machines.find((m) => m.id === "pc").seenAt = seenAt;
+    const pc = out.machines.find((m) => m.id === "pc");
+    if (seenAt) pc.seenAt = seenAt;
+    if (stale) pc.stale = true;
     await route.fulfill({ json: out });
   });
   const refresh = () =>
@@ -160,6 +163,11 @@ test("a control's reply stays until the host reports after it", async (t) => {
   await page.locator('[data-key="mode-pc-mypc"].pending').waitFor({ timeout: 4000 });
   await refresh();
   assert.equal(await page.locator('[data-key="mode-pc-mypc"].pending').count(), 1, "the old copy didn't undo the reply");
+  // What the controller says of the host itself still comes through: here, that it went quiet.
+  stale = true;
+  await refresh();
+  assert.equal(await page.locator('[data-key="mode-pc-mypc"].pending').count(), 1);
+  assert.match(await page.locator('[data-key="hint:enforcer-Gaming PC"]').innerText(), /at its last report/);
   // A copy the controller got after the reply replaces it.
   seenAt = new Date(Date.now() + 60000).toISOString();
   await refresh();

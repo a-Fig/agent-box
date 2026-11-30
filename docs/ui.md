@@ -411,15 +411,17 @@ controller, which counts the minute from when it queued the control, is the one 
   the toasts and errors are the same. `expired` toasts that the host didn't answer and nothing was
   done; once the host has taken the control, or an ask went unanswered, the toast says only that
   the host hasn't said how it went. A control sent after the Cloudflare sign-in ended says so.
-- The reply is newer than the controller's copy of the host, which boxd sends at most every 15s.
-  Until a copy comes that the controller got after the reply (its `seenAt`), the page keeps what it
-  shows of that host, so a deleted box doesn't come back and a mode switch doesn't flip back (#352).
-  A machine in a reply keeps the controller's `seenAt`, `stale` and `controllerId`.
+- A 2xx reply is newer than the controller's copy of the host, which boxd sends at most every 15s.
+  Until a copy comes that the controller got 5s after the reply or later (its `seenAt`; boxd sees
+  a deleted box gone at its next 3s scan), the page keeps what it shows of that host's mode, boxes
+  and jobs, so a deleted box doesn't come back and a mode switch doesn't flip back (#352). The
+  host's `seenAt`, `stale` and `controllerId` always come from the controller.
 - While it waits the control is disabled and marked `aria-busy`, which breathes. Controls that
   keep their own busy state (Updates, History) pass `working`.
 - A host not heard from for 3 minutes keeps its controls; their tip says the click expires if it is
-  asleep. A control with no host would stay disabled, with a tip that it is on the PC's dashboard;
-  every control has one today (the queue's, Check for updates and History's included).
+  asleep. Every control that acts on a host names it (the queue's, Check for updates and History's
+  included). One with no host, such as retrying a box's earlier jobs, which come from history,
+  stays disabled with a tip that it is on the PC's dashboard.
 - When the first `/api/state` fails, the controller's error envelope (`{error, message}`: Access not
   set up, a sign-in it refuses) or Access's redirect to its login still says it is the controller,
   and the page says why in place of "PC unreachable".
