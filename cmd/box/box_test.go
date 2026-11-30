@@ -63,6 +63,7 @@ type fakePC struct {
 	fileReadErr  map[string]string // incus errors when reading individual files
 	cancelled    bool              // the .cancelled probe finds the mark
 	followErr    int               // this many follows fail with a transport error
+	followEarly  int               // this many follows end cleanly without the job's end
 	kept         map[string]bool   // boxes the kept-jobs check finds kept
 	afterKept    func(box string)  // runs after each kept-jobs check, under f.mu
 	refuseOnce   bool              // refuse applies to the first launch only
@@ -254,10 +255,25 @@ func (f *fakePC) Run(ctx context.Context, c Cmd) (Result, error) {
 				f.inst(args[1]).Status = "Frozen"
 				return Result{}, errors.New("connection reset")
 			case isScript(c, "# follow"):
+				if f.startErr && f.exit == "" { // the start never reached the box, so it has no such job
+					return Result{Code: 3}, nil
+				}
+				// A follow prints the log from its offset, as the real script does.
+				log, script := f.log, c.Args[len(c.Args)-1]
+				if i := strings.Index(script, "\noff="); i >= 0 {
+					var off int
+					fmt.Sscanf(script[i+len("\noff="):], "%d", &off)
+					log = log[min(off, len(log)):]
+				}
 				if f.followErr > 0 {
 					f.followErr--
-					io.WriteString(c.Stdout, f.log) // what it printed before the connection went
+					io.WriteString(c.Stdout, log) // what it printed before the connection went
 					return Result{}, errors.New("connection reset")
+				}
+				if f.followEarly > 0 { // the stream closes cleanly with the job's end unread
+					f.followEarly--
+					io.WriteString(c.Stdout, log)
+					return Result{}, nil
 				}
 				if f.stopFor != "" {
 					in := f.inst(args[1])
@@ -275,7 +291,7 @@ func (f *fakePC) Run(ctx context.Context, c Cmd) (Result, error) {
 					f.inst(args[1]).Status = "Frozen"
 					return Result{Code: 1}, nil
 				}
-				io.WriteString(c.Stdout, f.log)
+				io.WriteString(c.Stdout, log)
 				if f.exit != "" {
 					io.WriteString(c.Stderr, exitMarker+strings.TrimSpace(f.exit)+"\n")
 				}

@@ -1205,6 +1205,7 @@ func (a *App) follow(ctx context.Context, rec jobRecord, id jobID) (end jobEnd, 
 	w.Notify = nil
 	w.Thread = rec.Thread
 	w.KeepEnded = endedKeep
+	w.NoReattach = true // the loop below retries, and probes before it says lost
 	start := jobStart(id.Bare)
 	source := rec.Source
 	took := func() int64 { return int64(a.Now().Sub(start) / time.Second) }

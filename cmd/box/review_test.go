@@ -309,7 +309,7 @@ func TestFollowWaitsForLauncherPID(t *testing.T) {
 	write(t, file+".log", "started\n")
 	// Publish the files when the follower first waits to model the launch race.
 	publish := "sleep() { echo $$ > " + shq(file+".pid") + "; echo 0 > " + shq(file+".exit") + "; }\n"
-	res, err := (execRunner{}).Run(context.Background(), Cmd{Name: bash, Args: []string{"-c", publish + followScript(job)}})
+	res, err := (execRunner{}).Run(context.Background(), Cmd{Name: bash, Args: []string{"-c", publish + followScript(job, 0)}})
 	if err != nil || res.Code != 0 || strings.TrimSpace(res.Stdout) != "started" {
 		t.Fatalf("follow = %+v, %v", res, err)
 	}
@@ -559,7 +559,7 @@ func TestFollowScriptPrintsTheTerminalMarker(t *testing.T) {
 	write(t, file+".meta", `{"source":{"commit":"`+head+`","dirty":false,"snapshotCommit":"`+snapshot+`"}}`)
 	var stderr, out bytes.Buffer
 	ef := &exitFilter{w: &stderr}
-	res, err := (execRunner{}).Run(context.Background(), Cmd{Name: bash, Args: []string{"-c", followScript(pauseTestJob)}, Stdout: &out, Stderr: ef})
+	res, err := (execRunner{}).Run(context.Background(), Cmd{Name: bash, Args: []string{"-c", followScript(pauseTestJob, 0)}, Stdout: &out, Stderr: ef})
 	if err != nil || res.Code != 0 || out.String() != "hi\n" {
 		t.Fatalf("follow = %+v, %v, %q", res, err, out.String())
 	}
@@ -586,7 +586,7 @@ func TestFollowScriptPrintsTheTerminalMarker(t *testing.T) {
 		}
 		out.Reset()
 		ef := &exitFilter{w: &stderr}
-		res, err := runner.Run(ctx, Cmd{Name: bash, Args: []string{"-c", followScript(pauseTestJob)}, Stdout: &out, Stderr: ef})
+		res, err := runner.Run(ctx, Cmd{Name: bash, Args: []string{"-c", followScript(pauseTestJob, 0)}, Stdout: &out, Stderr: ef})
 		if marker, ok := ef.exit(); err != nil || res.Code != 0 || out.String() != "hi\n" || !ok || marker != "42 "+completionExited || ef.source() != nil {
 			t.Fatalf("follow with FIFO metadata = %+v, %v, log %q, exit marker %q, source %+v", res, err, out.String(), marker, ef.source())
 		}

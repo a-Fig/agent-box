@@ -97,6 +97,9 @@ type App struct {
 	// WatchPoll replaces the watcher's waits, for tests.
 	InlineWait time.Duration
 	WatchPoll  time.Duration
+	// NoReattach makes attach return a broken follow as it is. The watcher
+	// sets it: it has its own retries, and looks before it calls a job lost.
+	NoReattach bool
 	// KeepEnded, when set, keeps a throwaway box for this long after its
 	// job ended (its user.expires moves to now plus this, and the reaper
 	// deletes it) instead of deleting it, so box_pull and the full log still
@@ -1367,14 +1370,24 @@ func (a *App) runOnHost(ctx context.Context, o RunOpts, sz mode.Size, targetHost
 				return r, nil, nil
 			}
 		}
-		if o.New {
-			fmt.Fprintf(a.Err, "box: keeping %s; box job %s hands it to the reaper once the job has ended\n", box, pubID.ID)
-		}
-		return r, nil, err
 	}
 	cancelSetup()
 
+	// The start can fail after its script started the job: on 2026-11-30 the
+	// connection dropped there and the job ran to exit 0 (#360). So the box
+	// says whether there is a job to follow. With none, or one that died at
+	// once, the start's own error is the answer.
+	startErr := err
 	attached, err := a.attach(ctx, pubID, o.Wait, snap.source)
+	if startErr != nil && err != nil {
+		if o.New {
+			fmt.Fprintf(a.Err, "box: keeping %s; box job %s hands it to the reaper once the job has ended\n", box, pubID.ID)
+		}
+		return r, nil, startErr
+	}
+	if startErr != nil && attached.State == stateDone {
+		fmt.Fprintf(a.Err, "box: starting job %s reported an error (%s), but the job ran\n", pubID.ID, firstLine(startErr.Error()))
+	}
 	r.State, r.Code, r.Digest, r.Source = attached.State, attached.Code, attached.Digest, attached.Source
 	recoveredEnd := false
 	if err != nil && ctx.Err() == nil && o.New && !sz.GPU && a.Project == mode.Project {
@@ -1705,10 +1718,11 @@ const (
 // runningScript prints the jobs still running in a box.
 func runningScript() string { return jobrun.RunningScript(workRoot) }
 
-// followScript prints a job's log, as it grows, until the job's .exit file
-// appears. It exits 3 for an unknown job and 4 for a job that died without
-// writing its exit code.
-func followScript(job string) string {
+// followScript prints a job's log from byte off, as it grows, until the
+// job's .exit file appears. It exits 3 for an unknown job and 4 for a job
+// that died without writing its exit code. off is what an earlier follow of
+// the same job already printed, so a follow after a broken one repeats nothing.
+func followScript(job string, off int64) string {
 	f := workRoot + "/.box/" + job
 	return "# follow\n" + aliveFn + jobPIDFn + fmt.Sprintf(`test -f %[1]s.log || { echo "box: no job %[2]s" >&2; exit 3; }
 if [ -f %[1]s.meta ]; then
@@ -1716,7 +1730,7 @@ if [ -f %[1]s.meta ]; then
   [ -n "$m" ] && printf '%%s%%s\n' %[8]s "$m" >&2
 fi
 pid=$(jobpid %[1]s)
-off=0
+off=%[10]d
 while :; do
   fin=0; [ -f %[1]s.exit ] && fin=1
   size=$(( $(wc -c < %[1]s.log) ))
@@ -1739,7 +1753,7 @@ while :; do
   fi
   sleep 0.5
 done
-`, f, job, shq(exitMarker), shq(digest.Script(f)), shq(digestMarker), completionExited, completionCancelled, shq(metaMarker), dash.MaxJobMetaBytes)
+`, f, job, shq(exitMarker), shq(digest.Script(f)), shq(digestMarker), completionExited, completionCancelled, shq(metaMarker), dash.MaxJobMetaBytes, off)
 }
 
 // pausePoll is how often attach looks for a box frozen mid-run, pollTimeout
@@ -1928,27 +1942,44 @@ func (a *App) attach(ctx context.Context, id jobID, wait time.Duration, source *
 		follow, cancel = context.WithTimeout(ctx, wait)
 		defer cancel()
 	}
-	run, stop := context.WithCancel(follow)
-	defer stop()
-	var hit, gpu atomic.Bool
-	watched := make(chan struct{})
-	go func() {
-		defer close(watched)
-		a.watchPause(run, box, stop, &hit, &gpu)
-	}()
 	// Out and Err may be one buffer, and exec now copies each from its own
 	// pipe, so serialize the writes.
 	var wmu sync.Mutex
 	ef := &exitFilter{w: &lockedWriter{&wmu, a.Err}}
 	kept := &lineTail{}
 	tail := &tailWriter{w: &lockedWriter{&wmu, io.MultiWriter(a.Out, kept)}}
-	res, err := a.incus(run, Cmd{
-		Args:   []string{"exec", a.target(box), "--", "bash", "-c", followScript(id.Bare)},
-		Stdout: tail, Stderr: ef,
-	})
-	stop()
-	<-watched
-	ef.flush()
+	printed := &countWriter{w: tail}
+	var hit, gpu atomic.Bool
+	var res Result
+	var err error
+	// broke: the last follow lost its connection and the job's end is unread.
+	broke := false
+	for try := 0; ; try++ {
+		run, stop := context.WithCancel(follow)
+		watched := make(chan struct{})
+		go func() {
+			defer close(watched)
+			a.watchPause(run, box, stop, &hit, &gpu)
+		}()
+		res, err = a.incus(run, Cmd{
+			Args:   []string{"exec", a.target(box), "--", "bash", "-c", followScript(id.Bare, printed.n)},
+			Stdout: printed, Stderr: ef,
+		})
+		stop()
+		<-watched
+		ef.flush()
+		if _, ended := ef.exit(); ended || hit.Load() || follow.Err() != nil {
+			broke = false
+			break
+		}
+		if broke = a.followBroke(follow, box, res, err); !broke || try == len(reattachWaits) {
+			break
+		}
+		fmt.Fprintf(a.Err, "box: lost the connection to job %s; following it again\n", job)
+		if !a.sleep(follow, reattachWaits[try]) {
+			break
+		}
+	}
 	if r.Source == nil {
 		r.Source = ef.source()
 	}
@@ -1983,6 +2014,22 @@ func (a *App) attach(ctx context.Context, id jobID, wait time.Duration, source *
 		r.State, r.Code = stateDetached, exitDetached
 		return r, nil
 	}
+	if broke {
+		// Every follow broke, and the box runs or the PC can't be reached, so
+		// nothing here says how the job ended, or that it has.
+		if _, paused := a.check(ctx, box); paused != "" {
+			a.stoppedFollowing(job, paused)
+			r.State, r.Code = statePaused, exitPaused
+			return r, nil
+		}
+		why := fmt.Sprintf("incus exec ended with %d", res.Code)
+		if err != nil {
+			why = firstLine(err.Error())
+		}
+		fmt.Fprintf(a.Err, "box: lost the connection to job %s and couldn't get it back (%s). The job may still be running; follow it with: box job %s\n", job, why, job)
+		r.State, r.Code = stateDetached, exitDetached
+		return r, nil
+	}
 	if err != nil {
 		return r, err
 	}
@@ -2007,16 +2054,63 @@ func (a *App) attach(ctx context.Context, id jobID, wait time.Duration, source *
 		return r, fmt.Errorf("job %s died without an exit code", job)
 	default:
 		if _, paused := a.check(ctx, box); paused != "" {
-			if strings.HasSuffix(paused, " is paused") {
-				fmt.Fprintln(a.Err, pausedMidRun(job))
-			} else {
-				fmt.Fprintf(a.Err, "box: %s; stopped following job %s, reattach with: box job %s\n", paused, job, job)
-			}
+			a.stoppedFollowing(job, paused)
 			r.State, r.Code = statePaused, exitPaused
 			return r, nil
 		}
 		return r, fmt.Errorf("lost job %s (reattach with: box job %s)", job, job)
 	}
+}
+
+// stoppedFollowing says why box stopped following a job it can't reach: its
+// box is paused, or the PC is.
+func (a *App) stoppedFollowing(job, paused string) {
+	if strings.HasSuffix(paused, " is paused") {
+		fmt.Fprintln(a.Err, pausedMidRun(job))
+		return
+	}
+	fmt.Fprintf(a.Err, "box: %s; stopped following job %s, reattach with: box job %s\n", paused, job, job)
+}
+
+// reattachWaits is how long attach waits before each new follow of a job
+// whose follow broke: about 30 seconds in all. On 2026-11-30 the laptop's
+// link to the PC dropped execs for seconds at a time while the jobs ran on
+// (#360), and each drop failed a run that only had to be followed again.
+var reattachWaits = []time.Duration{time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second, 15 * time.Second}
+
+// followBroke says whether a follow that ended without the job's end lost its
+// connection, so that another follow may still read the end. A job that isn't
+// there (3) or died (4) answered, and a box that is gone, stopped or frozen
+// has its own answer further down in attach.
+func (a *App) followBroke(ctx context.Context, box string, res Result, err error) bool {
+	if a.NoReattach || (err == nil && (res.Code == 3 || res.Code == 4)) {
+		return false
+	}
+	limit := a.PollTimeout
+	if limit <= 0 {
+		limit = pollTimeout
+	}
+	look, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
+	insts, lerr := a.list(look)
+	if lerr != nil {
+		return true // the PC doesn't answer either: that is the connection
+	}
+	in := find(insts, box)
+	return in != nil && in.Status == "Running"
+}
+
+// countWriter counts what passed through it: how much of a job's log attach
+// has printed, which is where the next follow starts.
+type countWriter struct {
+	w io.Writer
+	n int64
+}
+
+func (c *countWriter) Write(p []byte) (int, error) {
+	n, err := c.w.Write(p)
+	c.n += int64(n)
+	return n, err
 }
 
 // probeCtx bounds the probes that follow a known result: a freeze there
