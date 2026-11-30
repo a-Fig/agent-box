@@ -230,7 +230,8 @@ func TestReleaseCutsTheShutdownsChecksShort(t *testing.T) {
 	}
 }
 
-// The same for the heartbeat, after a tick that came back not Down (#376).
+// A Release memory that begins during a heartbeat cancels it and waits for
+// it (#376). TestGuardAndReleaseNeverOverlap covers one that comes later.
 func TestReleaseCutsTheHeartbeatShort(t *testing.T) {
 	s := &fakeSensors{up: true}
 	m := mode.New(&noIncus{}, mode.MyPC)
