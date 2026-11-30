@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/a-Fig/agent-box/internal/controller"
 	"github.com/a-Fig/agent-box/internal/dash"
 	"github.com/a-Fig/agent-box/internal/mode"
 )
@@ -1850,6 +1851,30 @@ func TestCloudPausedFromDashboardSkipsCloud(t *testing.T) {
 	r, err = a.Run(ctx, RunOpts{Dir: dir, Cmd: []string{"go", "test"}, Reason: "Cloud resumed from the page launches again."})
 	if err != nil || r.Host != "cloud" || r.Code != 0 {
 		t.Fatalf("resumed Run = %+v, err=%v", r, err)
+	}
+
+	// With a controller, box reads the pause there: boxd's copy, which can lag the controller
+	// by a minute, is only for its page.
+	pc.mu.Lock()
+	pc.cloudPaused = true
+	pc.mu.Unlock()
+	ctl := httptest.NewServer(&controller.MemServer{HostToken: "host-secret", ClientToken: "client-secret"})
+	t.Cleanup(ctl.Close)
+	cfg, err := os.UserConfigDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeControllerConfigInDir(t, filepath.Join(cfg, "agent-box"), ctl.URL, "client-secret")
+	viaFleet := a.HTTP
+	a.HTTP = func(req *http.Request) (*http.Response, error) {
+		if strings.HasPrefix(req.URL.String(), ctl.URL) {
+			return http.DefaultTransport.RoundTrip(req)
+		}
+		return viaFleet(req)
+	}
+	r, err = a.Run(ctx, RunOpts{Dir: dir, Cmd: []string{"go", "test"}, Reason: "The controller isn't paused, whatever boxd's copy says."})
+	if err != nil || r.Host != "cloud" || r.Code != 0 {
+		t.Fatalf("Run with a controller = %+v, err=%v", r, err)
 	}
 }
 

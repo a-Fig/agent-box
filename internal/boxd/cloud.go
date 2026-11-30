@@ -57,7 +57,10 @@ func (s *Server) cloudPause(w http.ResponseWriter, r *http.Request) {
 	paused := b.Paused
 	if s.Controller != nil {
 		// The controller's pause is the one box reads, so it must take the change first: if it
-		// can't, nothing changes here either and the page shows the error.
+		// can't, nothing changes here either and the page shows the error. pauseMu keeps
+		// SyncCloudPause's read from landing in between with the old value.
+		s.W.pauseMu.Lock()
+		defer s.W.pauseMu.Unlock()
 		ctx, cancel := context.WithTimeout(r.Context(), cloudPauseTimeout)
 		defer cancel()
 		p, err := s.Controller.SetCloudPause(ctx, b.Paused, by(r))
@@ -79,14 +82,18 @@ func SyncCloudPause(ctx context.Context, w *Watcher, c CloudPauser, interval tim
 	t := time.NewTicker(interval)
 	defer t.Stop()
 	for {
+		// Under pauseMu, as a press on this page sets the controller's pause and then w's, so
+		// the read and its apply never straddle a press.
+		w.pauseMu.Lock()
 		rctx, cancel := context.WithTimeout(ctx, cloudPauseTimeout)
 		p, err := c.CloudPause(rctx)
 		cancel()
 		if err == nil {
-			// A change found here was pressed on the Cloudflare page: this page's own presses
-			// reach w at once and leave nothing to change.
+			// A change found here was pressed elsewhere: on the Cloudflare page, or on another
+			// host's page. This page's own presses reach w at once and leave nothing to change.
 			w.PauseCloud(p.Paused, cloudflareDevice)
 		}
+		w.pauseMu.Unlock()
 		select {
 		case <-ctx.Done():
 			return

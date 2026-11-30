@@ -146,6 +146,24 @@ test("GET /api/state joins every host's cached state, marks stale hosts and says
   }
 });
 
+test("GET /api/state carries the cloud hosts boxes reported, the newest report per name", async () => {
+  const s = await setup();
+  try {
+    const pcState = readFixture("put-state.json").state;
+    const modal = (spentUSD, reportedAt) => ({ name: "modal", kind: "modal", mode: "function", running: 0, maxConcurrent: 2, budget: { month: "2026-11", spentUSD, capUSD: 5 }, reportedAt, reportedBy: "laptop" });
+    s.setNow("2026-11-27T15:45:00Z");
+    await s.put("lab", "Lab", { ...pcState, cloud: [modal(1, "2026-11-27T15:44:00Z")], controller: { day: "2026-11-27", requests: 10, limit: 100000 } });
+    s.setNow("2026-11-27T15:49:00Z");
+    await s.put("pc", "Gaming PC", { ...pcState, cloud: [modal(2, "2026-11-27T15:48:00Z"), { ...modal(0, "2026-11-27T15:40:00Z"), name: "beta" }], controller: { day: "2026-11-27", requests: 20, limit: 100000 } });
+    const state = await (await s.api("/api/state")).json();
+    assert.deepEqual(state.cloud.map((c) => [c.name, c.budget.spentUSD]), [["beta", 0], ["modal", 2]]);
+    assert.equal(state.controller.requests, 20, "usage comes from the host seen last");
+    assert.equal(state.cloudPaused, false);
+  } finally {
+    s.close();
+  }
+});
+
 test("GET /api/state with no hosts yet is an empty state", async () => {
   const s = await setup();
   try {

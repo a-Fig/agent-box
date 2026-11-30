@@ -23,9 +23,16 @@ import (
 func (a *App) probeFleetTiers(ctx context.Context, existing []fleetCandidate, targets []fleetHost, req pickRequest, repoOrigin string) (cands []fleetCandidate, rest []fleetHost) {
 	cands = slices.Clone(existing)
 	tiers := fleetPriorityTiers(targets)
+	// With a controller (or a broken controller config, which fails closed),
+	// probeFleetCandidates applies the controller's pause, and boxd's copy of it, which can lag
+	// by a minute, is left to boxd's page.
+	ctl, ctlErr := a.configuredControllerClient()
+	boxdPause := ctl == nil && ctlErr == nil
 	for i, tier := range tiers {
 		cands = append(cands, a.probeFleetCandidates(ctx, tier, req, repoOrigin)...)
-		applyDashboardCloudPause(cands)
+		if boxdPause {
+			applyDashboardCloudPause(cands)
+		}
 		if pick := pickFleetHost(cands, req); pick.Action == pickStart {
 			var remHosts []fleetHost
 			for _, rem := range tiers[i+1:] {
@@ -40,8 +47,8 @@ func (a *App) probeFleetTiers(ctx context.Context, existing []fleetCandidate, ta
 }
 
 // applyDashboardCloudPause marks every cloud candidate unavailable when a probed boxd host reports
-// its page's cloud pause, which it read in the same /api/state as its queue. With a controller,
-// probeFleetCandidates has already applied the controller's pause, which boxd's mirrors.
+// its page's cloud pause, which it read in the same /api/state as its queue. It applies only
+// without a controller (docs/dashboard-cloud.md, "The cloud-launch pause").
 func applyDashboardCloudPause(cands []fleetCandidate) {
 	if !slices.ContainsFunc(cands, func(c fleetCandidate) bool { return c.CloudPaused }) {
 		return

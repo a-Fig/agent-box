@@ -76,6 +76,7 @@ type Watcher struct {
 	deleting     map[string]bool           // dashboard deletes in flight
 	cloud        map[string]dash.CloudHost // cloud host name -> its last report (cloud.go)
 	cloudPaused  bool                      // the page's cloud pause switch
+	pauseMu      sync.Mutex                // orders the controller's pause with cloudPaused (cloud.go)
 	controller   *dash.ControllerUsage     // the fleet controller's last reported usage
 }
 
