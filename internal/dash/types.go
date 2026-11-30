@@ -457,6 +457,12 @@ type State struct {
 	// wins; nil when unset, meaning default 0).
 	Priority *int        `json:"priority,omitempty"`
 	Updates  *UpdateInfo `json:"updates,omitempty"`
+	// Cloud is the cloud hosts as box last reported them (POST /api/cloud/usage), by name;
+	// CloudPaused is the page's pause switch, and Controller the fleet controller's daily
+	// requests. All three live in boxd's memory only (cloud.go).
+	Cloud       []CloudHost      `json:"cloud,omitempty"`
+	CloudPaused bool             `json:"cloudPaused,omitempty"`
+	Controller  *ControllerUsage `json:"controller,omitempty"`
 	// Source is SourceController when the fleet controller built this state from the hosts' last
 	// reports, for the page on Cloudflare: the page then polls GET /api/state instead of opening
 	// the event stream, and leaves logs, history and controls to the PC's own dashboard. boxd
@@ -875,6 +881,7 @@ const (
 	CodeStopping     = "stopping"           // 409: an idle stop has reserved the box
 	CodeNeedsConfirm = "needs-confirmation" // 409: deleting needs the warning first (#247)
 	CodeIncus        = "incus"              // 502: Incus failed
+	CodeController   = "controller"         // 502: the fleet controller didn't answer
 	CodeQueueFull    = "queue-full"         // 507: the queue's snapshots would pass QueueBytes
 )
 
@@ -894,6 +901,7 @@ const (
 	EventJob     = "job"      // Job
 	EventBoxGone = "box-gone" // BoxGone
 	EventJobGone = "job-gone" // JobGone
+	EventCloud   = "cloud"    // CloudState
 )
 
 // BoxGone and JobGone name what went.

@@ -165,7 +165,10 @@ doesn't need the PC, and the PC can be off while the cloud spends.
   closed because the pause is about money. Without a controller, #308's pause in boxd applies
   as before.
 - When boxd has a controller, its own `POST /api/cloud/pause` (the tailnet page's button)
-  sets the controller's pause with `PUT /v1/cloud/pause`, so both pages show one switch.
+  sets the controller's pause with `PUT /v1/cloud/pause`, so both pages show one switch. If the
+  controller doesn't take it, boxd answers 502 and changes nothing. boxd also reads the pause
+  with `GET /v1/cloud/pause` when it starts and every minute after, so a pause pressed on the
+  Cloudflare page shows on the tailnet page within a minute.
 - `box cloud pause` (#303) is still the runner's own kill switch, and is unchanged.
 
 ## Request budget
@@ -176,10 +179,11 @@ Workers Free allows 100,000 requests a day. Per host:
 |---|---|
 | State pushes (15 s on change, 60 s heartbeat) | 2,000 to 3,000 |
 | Control polls at 30 s | 2,900 |
+| Cloud pause reads, every minute | 1,440 |
 | Control polls at 3 s, for each hour a page is open | 1,200 |
 | A page open, `/api/state` every 10 s, each hour | 360 |
 
-With three hosts and a page open for four hours a day, that comes to about 25,000. `/v1/usage`
+With three hosts and a page open for four hours a day, that comes to about 29,000. `/v1/usage`
 already counts them, and #308 shows that on the dashboard.
 
 A hibernated WebSocket would push controls without polling, and needs a WebSocket client in

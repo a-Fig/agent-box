@@ -110,6 +110,10 @@ func main() {
 	if *page != "" {
 		srv.Page = os.DirFS(*page)
 	}
+	if pub != nil {
+		srv.Controller = pub.Client
+		go boxd.SyncCloudPause(ctx, w, pub.Client, time.Minute)
+	}
 	api := boxd.Owners(cfg.Owners, srv.Handler())
 	if cp := boxd.NewCommandPoller(cfg, pub, api, log.Printf); cp != nil {
 		log.Printf("boxd: collecting dashboard controls from the controller")

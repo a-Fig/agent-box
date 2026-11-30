@@ -23,8 +23,16 @@ import (
 func (a *App) probeFleetTiers(ctx context.Context, existing []fleetCandidate, targets []fleetHost, req pickRequest, repoOrigin string) (cands []fleetCandidate, rest []fleetHost) {
 	cands = slices.Clone(existing)
 	tiers := fleetPriorityTiers(targets)
+	// With a controller (or a broken controller config, which fails closed),
+	// probeFleetCandidates applies the controller's pause, and boxd's copy of it, which can lag
+	// by a minute, is left to boxd's page.
+	ctl, ctlErr := a.configuredControllerClient()
+	boxdPause := ctl == nil && ctlErr == nil
 	for i, tier := range tiers {
 		cands = append(cands, a.probeFleetCandidates(ctx, tier, req, repoOrigin)...)
+		if boxdPause {
+			applyDashboardCloudPause(cands)
+		}
 		if pick := pickFleetHost(cands, req); pick.Action == pickStart {
 			var remHosts []fleetHost
 			for _, rem := range tiers[i+1:] {
@@ -36,6 +44,20 @@ func (a *App) probeFleetTiers(ctx context.Context, existing []fleetCandidate, ta
 		}
 	}
 	return cands, nil
+}
+
+// applyDashboardCloudPause marks every cloud candidate unavailable when a probed boxd host reports
+// its page's cloud pause, which it read in the same /api/state as its queue. It applies only
+// without a controller (docs/dashboard-cloud.md, "The cloud-launch pause").
+func applyDashboardCloudPause(cands []fleetCandidate) {
+	if !slices.ContainsFunc(cands, func(c fleetCandidate) bool { return c.CloudPaused }) {
+		return
+	}
+	for i := range cands {
+		if cands[i].Host.Kind != "" && cands[i].Error == "" {
+			cands[i].Unavailable = cloudPausedWhy
+		}
+	}
 }
 
 func needsLowerTierProbe(pick fleetPick, cands []fleetCandidate, rest []fleetHost) bool {
@@ -149,7 +171,11 @@ func (a *App) probeFleetCandidate(ctx context.Context, host fleetHost, req pickR
 		if err != nil {
 			return fleetCandidate{Host: host, Priority: host.Priority, Error: err.Error()}
 		}
-		return c.probe(ctx)
+		cand, p := c.probeStatus(ctx)
+		if cand.Reachable && cand.Error == "" {
+			a.reportCloudUsage(ctx, host, p)
+		}
+		return cand
 	}
 	hostCtx, cancel := context.WithTimeout(ctx, fleetProbeTimeout)
 	defer cancel()
@@ -192,7 +218,8 @@ func (a *App) probeFleetCandidate(ctx context.Context, host fleetHost, req pickR
 
 	// Optional boxd probes (mode.Project "agents" only). A failure or timeout
 	// here leaves the already-verified Incus start capacity usable.
-	queued, queueCapable, hostPrio := hostApp.fleetBoxdState(hostCtx, host.DashboardURL)
+	queued, queueCapable, hostPrio, cloudPaused := hostApp.fleetBoxdState(hostCtx, host.DashboardURL)
+	c.CloudPaused = cloudPaused
 	if queueCapable {
 		c.BoxdAvailable = true
 		c.Queued = queued

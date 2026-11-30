@@ -10,7 +10,7 @@
 
 import { clock } from "./dom.js";
 
-export { S, api, post, applyUpdates, start, retryNow, changed, setChanged, toast, jobsOf, machineOf, boxOf, setMachine, trayAlive, heardAt, RETRY_MS };
+export { S, api, post, applyUpdates, applyCloud, start, retryNow, changed, setChanged, toast, jobsOf, machineOf, boxOf, setMachine, trayAlive, heardAt, RETRY_MS };
 
 const RETRY_MS = 10000;
 const POLL_MS = 10000; // the controller's /api/state, while the tab is visible
@@ -27,6 +27,9 @@ const S = {
   gen: 0, // counts snapshots (a reconnect replaces the jobs, so what was fetched before may be stale)
   jobs: new Map(), // by key: running, paused and the last finished, from the state and events
   updates: null, // { latest, checkedAt } from boxd's last stable release check, or null
+  cloudHosts: new Map(), // cloud hosts by name, as box last reported them (dash.CloudHost)
+  cloudPaused: false, // the page's pause on cloud launches
+  controller: null, // the fleet controller's requests today (dash.ControllerUsage), or null
   toast: null,
 };
 
@@ -178,8 +181,16 @@ function applyState(st) {
   S.jobs = new Map(jobs.map((j) => [j.key, j]));
   applyUpdates(st.updates);
   S.cloud = st.source === "controller";
+  applyCloud(st);
   S.gen++;
   S.conn = "live";
+}
+
+// The cloud fields of a state, an EventCloud or POST /api/cloud/pause's reply (dash.CloudState).
+function applyCloud(c) {
+  S.cloudHosts = new Map((c.cloud || []).map((x) => [x.name, x]));
+  S.cloudPaused = !!c.cloudPaused;
+  S.controller = c.controller || null;
 }
 
 let es = null;
@@ -258,6 +269,7 @@ function openStream() {
   on("job", (j) => S.jobs.set(j.key, j));
   on("job-gone", (j) => S.jobs.delete(j.key));
   on("updates", applyUpdates);
+  on("cloud", applyCloud);
   // On a drop the page starts over from the state, after a breath, so a stream that keeps
   // failing doesn't spin.
   es.onerror = () => {

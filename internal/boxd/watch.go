@@ -71,9 +71,13 @@ type Watcher struct {
 	lastMode     *modeRec
 	sampled      time.Time
 	subs         map[chan dash.Event]struct{}
-	idleStopping string          // box selected by the idle stop worker
-	reapRetry    time.Duration   // reapNow's wait between tries; 0 is 2s
-	deleting     map[string]bool // dashboard deletes in flight
+	idleStopping string                    // box selected by the idle stop worker
+	reapRetry    time.Duration             // reapNow's wait between tries; 0 is 2s
+	deleting     map[string]bool           // dashboard deletes in flight
+	cloud        map[string]dash.CloudHost // cloud host name -> its last report (cloud.go)
+	cloudPaused  bool                      // the page's cloud pause switch
+	pauseMu      sync.Mutex                // orders the controller's pause with cloudPaused (cloud.go)
+	controller   *dash.ControllerUsage     // the fleet controller's last reported usage
 }
 
 type cpuMark struct {
@@ -799,6 +803,8 @@ func (w *Watcher) state() dash.State {
 	slices.SortFunc(s.Jobs, func(a, b dash.Job) int { return b.StartedAt.Compare(a.StartedAt) })
 	s.Jobs = append(s.Jobs, w.queuedJobs()...)
 	s.Jobs = append(s.Jobs, w.Hist.Finished(Filter{Limit: dash.FinishedInState}).Jobs...)
+	c := w.cloudState()
+	s.Cloud, s.CloudPaused, s.Controller = c.Cloud, c.CloudPaused, c.Controller
 	return s
 }
 

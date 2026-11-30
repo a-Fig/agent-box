@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/a-Fig/agent-box/internal/dash"
@@ -82,6 +83,7 @@ func (a *App) probeFleetWithMode(ctx context.Context, dir string, hosts []fleetH
 	rows := make([]fleetHostStatus, visible)
 	// The controller's pause on cloud launches covers every cloud host, as when box picks one.
 	var cloudPaused string
+	var boxdPaused atomic.Bool // a boxd's page has cloud launches paused
 	if slices.ContainsFunc(hosts, func(h fleetHost) bool { return h.Kind != "" }) {
 		wg.Go(func() { cloudPaused = a.cloudPauseReason(ctx) })
 	}
@@ -124,7 +126,10 @@ func (a *App) probeFleetWithMode(ctx context.Context, dir string, hosts []fleetH
 				Mode: s.Mode, Room: s.Room, Sizes: s.Sizes, GPU: s.GPU,
 			}
 			if s.Reachable && s.Error == "" {
-				queued, _, hostPrio := app.fleetBoxdState(hostCtx, host.DashboardURL)
+				queued, _, hostPrio, paused := app.fleetBoxdState(hostCtx, host.DashboardURL)
+				if paused {
+					boxdPaused.Store(true)
+				}
 				row.Queued = queued
 				if hostPrio != nil {
 					row.Priority = *hostPrio
@@ -136,6 +141,10 @@ func (a *App) probeFleetWithMode(ctx context.Context, dir string, hosts []fleetH
 	wg.Wait()
 	for _, message := range warnings {
 		a.warn(message)
+	}
+	// Without a controller, a boxd's own pause applies, as when box picks a host.
+	if ctl, err := a.configuredControllerClient(); cloudPaused == "" && ctl == nil && err == nil && boxdPaused.Load() {
+		cloudPaused = cloudPausedWhy
 	}
 	for i := range rows {
 		if cloudPaused != "" && rows[i].Kind != "" && rows[i].Reachable && rows[i].Error == "" {
@@ -165,6 +174,9 @@ func (a *App) probeCloudStatus(ctx context.Context, host fleetHost) fleetHostSta
 		return row
 	}
 	cand, p := ch.probeStatus(ctx)
+	if cand.Reachable && cand.Error == "" {
+		a.reportCloudUsage(ctx, host, p)
+	}
 	row.Reachable = cand.Reachable
 	row.Error = cand.Error
 	row.Mode = cand.Mode
@@ -189,9 +201,10 @@ func (a *App) probeCloudStatus(ctx context.Context, host fleetHost) fleetHostSta
 }
 
 type fleetBoxdSnapshot struct {
-	Queue    bool       `json:"queue"`
-	Priority *int       `json:"priority,omitempty"`
-	Jobs     []dash.Job `json:"jobs"`
+	Queue       bool       `json:"queue"`
+	Priority    *int       `json:"priority,omitempty"`
+	Jobs        []dash.Job `json:"jobs"`
+	CloudPaused bool       `json:"cloudPaused"`
 }
 
 func (a *App) readFleetBoxdState(ctx context.Context, dashboardURL string) (fleetBoxdSnapshot, bool) {
@@ -210,10 +223,12 @@ func (a *App) readFleetBoxdState(ctx context.Context, dashboardURL string) (flee
 	return state, true
 }
 
-func (a *App) fleetBoxdState(ctx context.Context, dashboardURL string) (queued *int, queueCapable bool, priority *int) {
+// fleetBoxdState reads a boxd host's queue depth, queue capability and priority, and whether its
+// page has cloud launches paused (dash.State.CloudPaused).
+func (a *App) fleetBoxdState(ctx context.Context, dashboardURL string) (queued *int, queueCapable bool, priority *int, cloudPaused bool) {
 	state, ok := a.readFleetBoxdState(ctx, dashboardURL)
 	if !ok {
-		return nil, false, nil
+		return nil, false, nil, false
 	}
 	n := 0
 	for _, job := range state.Jobs {
@@ -221,7 +236,7 @@ func (a *App) fleetBoxdState(ctx context.Context, dashboardURL string) (queued *
 			n++
 		}
 	}
-	return &n, state.Queue, state.Priority
+	return &n, state.Queue, state.Priority, state.CloudPaused
 }
 
 func writeFleet(w io.Writer, hosts []fleetHostStatus) {
