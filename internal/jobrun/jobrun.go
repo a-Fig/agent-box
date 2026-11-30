@@ -87,10 +87,10 @@ exit "$status"`, secs, Shq("exec 2>&4 3>&- 4>&-\n"+cmd))
 // job was reported as lost (#378). Now bash's error is in the log and the job
 // ends with bash's status, 2 for a syntax error; lines before the one that
 // doesn't parse have run, as in any script. No command text can change the
-// wrapper. An argument is quoted once, as the pasted text was, so the start
-// command is no longer than before: Windows caps a command line at 32,767
-// characters, and a second level of quoting would have turned each single
-// quote in the command into 13 characters.
+// wrapper. An argument is quoted once, as the pasted text was, so the payload
+// takes the room in the start command that it did before: Windows caps a
+// command line at 32,767 characters, and a second level of quoting would have
+// turned each single quote in the command into 13 characters.
 func StartScript(root, job, ref, repo, payload string) string {
 	w := root
 	f := w + "/.box/" + job

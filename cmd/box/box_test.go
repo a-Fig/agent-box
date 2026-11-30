@@ -953,11 +953,11 @@ func TestRunEndToEnd(t *testing.T) {
 }
 
 // A command bash can't parse ends with bash's own status and its error in the
-// log. Pasted into the wrapper as script text, the first three and the
-// here-document took the rest of the wrapper with it or changed what it ran,
-// so the job had no exit file and was reported as lost (#378). The others pin
-// what already worked: a timeout, quotes at every level, several lines, no
-// arguments. The real start and follow scripts run here in a local bash.
+// log. Pasted into the wrapper as script text, the four cases marked #378 took
+// the rest of the wrapper with them or changed what it ran, so the job had no
+// exit file and was reported as lost. The others pin what already worked: a
+// timeout, several lines, quotes at every level, no arguments. The real start
+// and follow scripts run here in a local bash.
 func TestRunCommandBashCannotParse(t *testing.T) {
 	bash := gitBash(t)
 	root := filepath.ToSlash(t.TempDir())
@@ -975,16 +975,18 @@ func TestRunCommandBashCannotParse(t *testing.T) {
 		code      int
 		want      string
 	}{
+		{name: "#378: unbalanced quote", cmd: "echo 'oops", code: 2, want: "unexpected EOF"},
+		{name: "#378: unbalanced parenthesis", cmd: "echo oops )", code: 2, want: "syntax error"},
+		// Pasted in, this closed the wrapper's subshell and opened another: exit 5.
+		{name: "#378: text that would close the wrapper's subshell", cmd: "exit 0 ) ; ( exit 5", code: 2, want: "syntax error"},
+		// Bash warns and runs it; pasted in, the document swallowed the wrapper's end.
+		{name: "#378: here-document with no end", cmd: "cat <<EOF\nstill here", code: 0, want: "still here"},
+		// Lines before the one that doesn't parse run first, as in any script.
+		{name: "a good line before one that doesn't parse", cmd: "echo one\necho 'oops", code: 2, want: "one\n"},
+		{name: "unbalanced quote under a timeout", cmd: "echo 'oops", timeout: time.Minute, code: 2, want: "unexpected EOF"},
+		{name: "several lines", cmd: "echo one\nif true; then\n  echo two\nfi\nexit 4", code: 4, want: "one\ntwo\n"},
 		{name: "quotes in the command and its env", cmd: `echo 'a  b' "$Q" "args:$#"; exit 6`, env: quotes, code: 6, want: `a  b it's "here" args:0`},
 		{name: "quotes under a timeout", cmd: `echo 'a  b' "$Q" "args:$#"; exit 6`, env: quotes, timeout: time.Minute, code: 6, want: `a  b it's "here" args:0`},
-		{name: "unbalanced quote", cmd: "echo 'oops", code: 2, want: "unexpected EOF"},
-		{name: "unbalanced parenthesis", cmd: "echo oops )", code: 2, want: "syntax error"},
-		// Pasted in, this closed the wrapper's subshell and opened another: exit 5.
-		{name: "text that would close the wrapper's subshell", cmd: "exit 0 ) ; ( exit 5", code: 2, want: "syntax error"},
-		{name: "unbalanced quote under a timeout", cmd: "echo 'oops", timeout: time.Minute, code: 2, want: "unexpected EOF"},
-		// Bash warns and runs it; pasted in, the document swallowed the wrapper's end.
-		{name: "here-document with no end", cmd: "cat <<EOF\nstill here", code: 0, want: "still here"},
-		{name: "several lines", cmd: "echo one\nif true; then\n  echo two\nfi\nexit 4", code: 4, want: "one\ntwo\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			out.Reset()
