@@ -318,6 +318,15 @@ func TestStoppedJobLogPageOfAJobThatDied(t *testing.T) {
 	if err != nil || end != nil || p.State != jobDied || p.Code != nil || p.Text != "why\n" {
 		t.Fatalf("page of a job that died = %+v, end %+v, %v", p, end, err)
 	}
+
+	// boxd can have a job as lost that ended, and whose exit was read here.
+	if err := writeJSON(a.statePath(id.ID, ".result"), jobEnd{Code: 0, Tail: "passed"}); err != nil {
+		t.Fatal(err)
+	}
+	p, end, err = lookup.page(context.Background(), 0, 0)
+	if err == nil || p.Text != "" || end == nil || end.Code != 0 || end.Tail != "passed" {
+		t.Fatalf("page of a lost job with a saved exit = %+v, end %+v, %v", p, end, err)
+	}
 }
 
 func TestStoppedJobLogPageKeepsRawBytes(t *testing.T) {

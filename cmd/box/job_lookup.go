@@ -136,7 +136,9 @@ func (l jobLookup) page(ctx context.Context, offset, limit int64) (Page, *jobEnd
 	j, found, lookupErr := l.app.queuedJob(look, l.id.Bare)
 	ended := lookupErr == nil && found && j.State == dash.JobDone && j.Exit != nil
 	// boxd also stops a box whose job died, and that job's log is still there.
-	if ended || (lookupErr == nil && found && j.State == dash.JobLost) {
+	// An exit saved here outranks lost, which boxd also records when a box
+	// stopped before it read its job's exit.
+	if ended || (!kept && lookupErr == nil && found && j.State == dash.JobLost) {
 		if p, ok := l.stoppedPage(look, j, offset, limit); ok {
 			return p, nil, nil
 		}
