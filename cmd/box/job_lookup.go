@@ -135,7 +135,8 @@ func (l jobLookup) page(ctx context.Context, offset, limit int64) (Page, *jobEnd
 	defer cancel()
 	j, found, lookupErr := l.app.queuedJob(look, l.id.Bare)
 	ended := lookupErr == nil && found && j.State == dash.JobDone && j.Exit != nil
-	if ended {
+	// boxd also stops a box whose job died, and that job's log is still there.
+	if ended || (lookupErr == nil && found && j.State == dash.JobLost) {
 		if p, ok := l.stoppedPage(look, j, offset, limit); ok {
 			return p, nil, nil
 		}
@@ -180,6 +181,9 @@ func (l jobLookup) stoppedPage(ctx context.Context, j dash.Job, offset, limit in
 		return Page{}, false
 	}
 	info := JobInfo{Job: l.id.ID, Box: j.Box, Host: l.host, State: jobDone, Code: j.Exit, Started: j.StartedAt, LogBytes: chunk.LogBytes}
+	if j.State == dash.JobLost {
+		info.State, info.Code = jobDied, nil
+	}
 	source := j.Source
 	if source == nil {
 		source = l.app.savedJobSource(l.id)

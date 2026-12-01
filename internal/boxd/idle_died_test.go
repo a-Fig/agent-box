@@ -86,18 +86,18 @@ func TestIdleStopScriptStopsOnlyWhenEveryJobHasEnded(t *testing.T) {
 		{name: "died before its PID", oldLog: true},
 		{name: "starting", code: 4, says: idleDied + " is starting"},
 		{name: "slow start", oldLog: true, proc: map[string]string{"71/cmdline": "bash\x00-lc\x00: > /work/.box/" + idleDied + ".log", "71/environ": ""},
-			code: 4, says: "process 71 is still part of it"},
+			code: 4, says: "and a process is still part of it"},
 		{name: "running", files: map[string]string{idleDied + ".pid": self}, code: 4, says: idleDied + " is running"},
 		{name: "PID unreadable", files: map[string]string{idleDied + ".pid": "not a pid"}, code: 4, says: idleDied + " is unknown"},
 		{name: "wrapper killed, subshell left", files: map[string]string{idleDied + ".pid": dead},
 			proc: map[string]string{"72/cmdline": "bash\x00-lc\x00export BOX_JOB_FILES=/work/.box/" + idleDied, "72/environ": "A=1\x00"},
-			code: 4, says: "process 72 is still part of it"},
+			code: 4, says: "and a process is still part of it"},
 		{name: "wrapper killed, command left", files: map[string]string{idleDied + ".pid": dead},
 			proc: map[string]string{"73/cmdline": "sleep\x0099", "73/environ": "A=1\x00BOX_JOB_FILES=/work/.box/" + idleDied + "\x00"},
-			code: 4, says: "process 73 is still part of it"},
+			code: 4, says: "and a process is still part of it"},
 		{name: "process that can't be read", files: map[string]string{idleDied + ".pid": dead},
 			proc: map[string]string{"74/cmdline": "x"}, // no environ
-			code: 4, says: "process 74 can't be read"},
+			code: 4, says: "and a process can't be read"},
 		{name: "exit file is a link to nothing", files: map[string]string{idleDied + ".pid": dead},
 			setup: func(t *testing.T, dir, _ string) {
 				if err := os.Symlink(filepath.Join(dir, "gone"), filepath.Join(dir, idleDied+".exit")); err != nil {
@@ -204,7 +204,7 @@ func TestIdleStopGoesAheadAfterAJobDied(t *testing.T) {
 				t.Fatal(err)
 			}
 			r.f.set(func() {
-				r.f.jobs[in.Name] = append(r.f.jobs[in.Name], fakeJob{name: in.Name + "." + id, state: "died"})
+				r.f.jobs[in.Name] = append(r.f.jobs[in.Name], fakeJob{name: in.Name + "." + id, state: "died", log: "why it died\n"})
 			})
 			for range 3 {
 				r.poll()
@@ -212,6 +212,10 @@ func TestIdleStopGoesAheadAfterAJobDied(t *testing.T) {
 			}
 			if got, _ := r.f.instance(in.Name); got.Status != "Stopped" || got.Config[jobrun.ThrowawayStopKey] != jobrun.ThrowawayStopped {
 				t.Fatalf("a job that died kept its box up: %+v", got)
+			}
+			chunk, err := readStoppedLog(context.Background(), r.f, j, 0, 64, true)
+			if err != nil || chunk.Data != "why it died\n" || !chunk.EOF {
+				t.Fatalf("the dead job's log on the stopped box = %+v, %v", chunk, err)
 			}
 		})
 	}

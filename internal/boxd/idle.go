@@ -269,7 +269,8 @@ func (w *Watcher) finishIdleStop(ctx context.Context, selected Instance, token s
 // jobstate also calls a start that takes over a minute to publish its PID died.
 // A forked subshell names the job only in its command line, and what it runs
 // may name it only in its environment (BOX_JOB_FILES), so both are read. The
-// script's own command line names job, so it skips itself.
+// script's own command line names job, so it skips itself. What it says has no
+// PID, so it's the same each time for skipIdleStop.
 func idleStopScript(job string) string {
 	return "# idle stop\n" + jobrun.AliveFn + jobStateFn + `keep() { echo "$1" >&2; exit 4; }
 gone() {
@@ -278,8 +279,8 @@ gone() {
     [ "$d" = "/proc/$$" ] && continue
     grep -qaF -- "$1" "$d/cmdline" "$d/environ" 2>/dev/null
     code=$?
-    [ "$code" != 0 ] || keep "$1 has no exit file, and process ${d##*/} is still part of it"
-    [ "$code" = 1 ] || [ ! -d "$d" ] || keep "$1 has no exit file, and process ${d##*/} can't be read"
+    [ "$code" != 0 ] || keep "$1 has no exit file, and a process is still part of it"
+    [ "$code" = 1 ] || [ ! -d "$d" ] || keep "$1 has no exit file, and a process can't be read"
   done
 }
 cd ` + jobDir + ` || exit 3

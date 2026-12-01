@@ -130,7 +130,8 @@ stop lands fails its setup, and a rerun starts the box. A job that died without 
 file doesn't keep its box up, even as the last one, once no process in the box names it in its
 command line or environment. One that still runs, is starting or can't be checked does (#384: a
 died job used to keep its box up for the full 2 hours). boxd logs why it left an idle box running,
-once per reason.
+once per reason. Once the box stops, the dashboard and log paging still read a died job's log, but
+the plain `box job` can't (#389).
 
 Boxd checks the original instance, finished history, guest exits, log readability and holds. Its
 conditional reservation excludes Box claims, pressure eviction, and dashboard deletes and extends
