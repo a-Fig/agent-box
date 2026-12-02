@@ -66,7 +66,9 @@ laptop and agent reaches.
   mid-start, can leave a job queued. Each start leaves two marks in the job's file: `setup` before
   anything is launched, and `script`, with the box's UID, just before the start script runs. If a
   mark can't be written, the start fails there. A job left at `setup` never ran, so it is retried.
-  One left at `script` may have run:
+  One left at `script` may have run. That includes a start whose script was sent but failed, with no
+  `.pid` or `.exit` found right after (#377): the job stays queued instead of being reported as never
+  run, since an agent told that may run it again.
   - **It started** if a scan saw it, or if its `.log`, `.pid` or `.exit` is in the box. It isn't run
     again. On a stopped box its `.exit` is its result, and without one it is `lost`.
   - **It didn't start** if none of those files is in the same box. It goes back to `setup` and is

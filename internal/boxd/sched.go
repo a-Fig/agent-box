@@ -34,6 +34,11 @@ const (
 
 var errNoRoom = errors.New("no room")
 
+// errMayHaveRun is a start that failed after its script was sent (#377). The
+// script may have run, so the job stays queued at its script mark and a look
+// in its box settles it (lookQueued), instead of being reported as never run.
+var errMayHaveRun = errors.New("its start script may have run")
+
 // HostConfig is Machine.Config: the size table and the expiry constants, and whether this host
 // has a GPU for a GPU box.
 func HostConfig(gpu bool) dash.Config {
@@ -750,6 +755,9 @@ func (w *Watcher) startQueued(it *queued, reuse bool, sz mode.Size, evict []Inst
 	w.startDone = w.Now().UTC()
 	w.Queue.setStarting(it, false)
 	switch {
+	case errors.Is(err, errMayHaveRun):
+		w.logf("boxd: queue: %s: %v; it waits for a look in its box", it.Job, err)
+		w.noRoom[it.Job] = w.startDone.Add(noRoomBackoff)
 	case errors.Is(err, errNoRoom):
 		w.logf("boxd: queue: %s: no room yet: %v", it.Job, err) // it waits on
 		w.noRoom[it.Job] = w.startDone.Add(noRoomBackoff)
@@ -847,7 +855,7 @@ func (w *Watcher) startJob(ctx context.Context, it *queued, reuse bool, sz mode.
 		check, cancel := context.WithTimeout(context.WithoutCancel(ctx), execTimeout)
 		defer cancel()
 		if _, perr := w.Incus.Exec(check, box, "test -e "+remote+".pid -o -e "+remote+".exit"); perr != nil {
-			return fmt.Errorf("start: %w", err)
+			return fmt.Errorf("%w: start: %w", errMayHaveRun, err)
 		}
 	}
 	check, cancel := context.WithTimeout(context.WithoutCancel(ctx), execTimeout)
