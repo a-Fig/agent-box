@@ -333,14 +333,13 @@ func (f *fakePC) Run(ctx context.Context, c Cmd) (Result, error) {
 		} else {
 			argv = []string{"-c", jobrun.ShellCommand(argv)}
 		}
-		// Git Bash cuts a quoted argument off at about 8,184 characters
-		// (#386), and the start script can be longer, so bash sources the
-		// script from a file instead. incus.exe gets the whole argument.
-		if len(argv) > 1 && strings.HasPrefix(argv[0], "-") && strings.HasSuffix(argv[0], "c") {
-			script := filepath.Join(f.t.TempDir(), "script.sh")
-			write(f.t, script, argv[1])
-			argv = append([]string{argv[0], ". '" + filepath.ToSlash(script) + "'"}, argv[2:]...)
-		}
+		// argv is now -c or -lc and a script. Git Bash cuts a quoted argument
+		// off at about 8,184 characters (measured 2026-11-30, #386), and the
+		// start script can be longer, so bash sources the script from a file.
+		// incus.exe is a native program and gets the whole argument.
+		script := filepath.Join(f.t.TempDir(), "script.sh")
+		write(f.t, script, argv[1])
+		argv = append([]string{argv[0], ". '" + filepath.ToSlash(script) + "'"}, argv[2:]...)
 		cmd := Cmd{Name: f.bash, Args: argv, Stdout: c.Stdout, Stderr: c.Stderr, Env: c.Env}
 		f.mu.Unlock()
 		defer f.mu.Lock()
