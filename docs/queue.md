@@ -66,7 +66,9 @@ laptop and agent reaches.
   mid-start, can leave a job queued. Each start leaves two marks in the job's file: `setup` before
   anything is launched, and `script`, with the box's UID, just before the start script runs. If a
   mark can't be written, the start fails there. A job left at `setup` never ran, so it is retried.
-  One left at `script` may have run:
+  One left at `script` may have run. That includes a start whose script was sent but failed, with no
+  `.pid` or `.exit` found right after (#377): the job stays queued instead of being reported as never
+  run, since an agent told that may run it again.
   - **It started** if a scan saw it, or if its `.log`, `.pid` or `.exit` is in the box. It isn't run
     again. On a stopped box its `.exit` is its result, and without one it is `lost`.
   - **It didn't start** if none of those files is in the same box. It goes back to `setup` and is
@@ -95,8 +97,9 @@ laptop and agent reaches.
   bundle and the `.meta`, sets the 24h job expiry, and runs the same start script.
   - The start script, payload and launch flags live in `internal/jobrun`, which both `box` and
     `boxd` use, so a queued job looks like any other.
-  - A launch the caps refuse, or a failure in My PC, leaves the job waiting. Any other failure drops
-    it as `lost`. A throwaway launched for it is deleted if the start script hadn't been sent.
+  - A launch the caps refuse, or a failure in My PC, leaves the job waiting. Any other failure before
+    the start script is sent drops it as `lost`; one after leaves it queued for a look in its box
+    (#377). A throwaway launched for it is deleted if the start script hadn't been sent.
 - **The job's name and key.** The name, `<box>.<id>`, is fixed when the job is queued; a
   throwaway's name gets its random suffix then. Its key changes when it starts:
   - while it waits, the key's time is `queuedAt`;

@@ -286,8 +286,8 @@ func TestQueueRefusalsAndLimits(t *testing.T) {
 		t.Fatal("stray bundle kept")
 	}
 
-	// A failed reply after dispatch drops the queue entry. The timer checks
-	// the protected box before deciding whether the start was abandoned.
+	// A failed reply after dispatch may have run the job (#377), so it stays
+	// queued for a look in its box. Here the box is gone, so the job is lost.
 	r.f.set(func() {
 		r.f.cfg["user.agent-box.mode"] = "full"
 		r.f.cliErr = func(args []string) error {
@@ -299,18 +299,24 @@ func TestQueueRefusalsAndLimits(t *testing.T) {
 	})
 	r.poll()
 	time.Sleep(20 * time.Millisecond)
+	if len(r.w.Queued()) != 1 {
+		t.Fatal("a start that may have run left the queue")
+	}
+	r.f.set(func() { r.f.cliErr = nil; r.f.ins = nil })
+	r.c.add(noRoomBackoff + time.Second)
+	r.poll()
+	time.Sleep(20 * time.Millisecond)
 	if len(r.w.Queued()) != 0 {
-		t.Fatal("a failed start stayed queued")
+		t.Fatal("a start whose box went stayed queued")
 	}
 	var jobs []dash.Job
 	for _, j := range r.w.State().Jobs {
 		jobs = append(jobs, j)
 	}
+	// TestQueueStartFailedAfterScriptIsSettledByALook checks that its start
+	// time says it was lost, not that it never ran; this clock doesn't move.
 	if len(jobs) != 1 || jobs[0].State != dash.JobLost {
 		t.Fatalf("after a failed start: %+v", jobs)
-	}
-	if last := r.f.cli[len(r.f.cli)-1]; !strings.HasPrefix(last, "exec ") {
-		t.Fatalf("commands after dispatch: %v", r.f.cli)
 	}
 
 	// Over 24 hours waiting: dropped.
