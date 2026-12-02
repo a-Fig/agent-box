@@ -105,4 +105,6 @@ func TestQueueStartOnAReplacedBoxRunsNothing(t *testing.T) {
 		t.Fatalf("no upload: %v", r.f.cli)
 	}
 	r.wantRuns(box, 0, 1)
+	r.polls(2) // set up again on the new box, and run once
+	r.wantRuns(box, 1, 0)
 }

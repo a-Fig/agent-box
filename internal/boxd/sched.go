@@ -944,7 +944,7 @@ func (w *Watcher) renewLease(ctx context.Context, box, uid, job string) (time.Ti
 		return map[string]string{jobrun.SetupKey: v}
 	})
 	if err == nil && !ok {
-		err = fmt.Errorf("%w: %s was replaced", jobrun.ErrLeaseLost, box)
+		err = fmt.Errorf("%w: %s was deleted or replaced", jobrun.ErrLeaseLost, box)
 	}
 	return renewed, err
 }
