@@ -8,6 +8,8 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/a-Fig/agent-box/internal/dash"
@@ -184,7 +186,14 @@ func (l jobLookup) stoppedPage(ctx context.Context, j dash.Job, offset, limit in
 	}
 	info := JobInfo{Job: l.id.ID, Box: j.Box, Host: l.host, State: jobDone, Code: j.Exit, Started: j.StartedAt, LogBytes: chunk.LogBytes}
 	if j.State == dash.JobLost {
+		// boxd also records a job as lost when its box stopped before it
+		// read the exit: the .exit on the stopped box's disk is its end.
 		info.State, info.Code = jobDied, nil
+		if exit, ok := l.app.onDisk(ctx, l.id, ".exit"); ok {
+			if code, err := strconv.Atoi(strings.TrimSpace(exit)); err == nil {
+				info.State, info.Code = jobDone, &code
+			}
+		}
 	}
 	source := j.Source
 	if source == nil {

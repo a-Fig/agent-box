@@ -1,0 +1,51 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"strconv"
+	"strings"
+)
+
+// stoppedEnd is box job's answer for a job whose box is stopped, where
+// attach can't follow it: boxd stops a box 3 minutes after its last job, a
+// job that died without an exit file included (#384). Nothing runs in a
+// stopped box, so the job has ended, and the box's disk, which Incus reads
+// on a stopped box, holds its log and its .exit if it wrote one (#389).
+// ok is false unless incus lists the box as stopped and its log is there:
+// a running, frozen or gone box, or a PC out of reach, keeps attach's
+// answer. A GPU box the tray stopped never gets here: attach reports it.
+func (a *App) stoppedEnd(ctx context.Context, id jobID, r JobResult) (JobResult, error, bool) {
+	look, cancel := context.WithTimeout(ctx, probeTimeout)
+	insts, err := a.list(look)
+	cancel()
+	if err != nil {
+		return r, nil, false
+	}
+	if in := find(insts, id.Box); in == nil || in.Status != "Stopped" {
+		return r, nil, false
+	}
+	exit, exited := a.onDisk(ctx, id, ".exit")
+	code, cerr := strconv.Atoi(strings.TrimSpace(exit))
+	exited = exited && cerr == nil
+	log, err := a.incusOK(ctx, "file", "pull", a.target(id.Box)+workRoot+"/.box/"+id.Bare+".log", "-")
+	if err != nil {
+		return r, nil, false
+	}
+	io.WriteString(a.Out, log)
+	if !exited {
+		fmt.Fprintf(a.Err, "box: %s is stopped, and job %s left no exit code; this is its log\n", id.Box, id.ID)
+		r.State, r.Code = jobDied, 1
+		return r, fmt.Errorf("job %s died without an exit code", id.ID), true
+	}
+	completion := completionExited
+	if _, cancelled := a.onDisk(ctx, id, ".cancelled"); cancelled {
+		completion = completionCancelled
+	}
+	fmt.Fprintf(a.Err, "box: %s is stopped; job %s ended before it stopped, and this is its log\n", id.Box, id.ID)
+	a.recordEnd(id.ID, jobEnd{Host: a.jobHostName, Code: code, Tail: keepTail(log), Completion: completion, Source: r.Source,
+		Locator: &jobLocator{Remote: a.Remote, Project: a.Project}})
+	r.State, r.Code = stateDone, code
+	return r, nil, true
+}
