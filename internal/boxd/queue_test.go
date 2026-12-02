@@ -313,6 +313,8 @@ func TestQueueRefusalsAndLimits(t *testing.T) {
 	for _, j := range r.w.State().Jobs {
 		jobs = append(jobs, j)
 	}
+	// TestQueueStartFailedAfterScriptIsSettledByALook checks that its start
+	// time says it was lost, not that it never ran; this clock doesn't move.
 	if len(jobs) != 1 || jobs[0].State != dash.JobLost {
 		t.Fatalf("after a failed start: %+v", jobs)
 	}

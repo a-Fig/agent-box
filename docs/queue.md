@@ -97,8 +97,9 @@ laptop and agent reaches.
   bundle and the `.meta`, sets the 24h job expiry, and runs the same start script.
   - The start script, payload and launch flags live in `internal/jobrun`, which both `box` and
     `boxd` use, so a queued job looks like any other.
-  - A launch the caps refuse, or a failure in My PC, leaves the job waiting. Any other failure drops
-    it as `lost`. A throwaway launched for it is deleted if the start script hadn't been sent.
+  - A launch the caps refuse, or a failure in My PC, leaves the job waiting. Any other failure before
+    the start script is sent drops it as `lost`; one after leaves it queued for a look in its box
+    (#377). A throwaway launched for it is deleted if the start script hadn't been sent.
 - **The job's name and key.** The name, `<box>.<id>`, is fixed when the job is queued; a
   throwaway's name gets its random suffix then. Its key changes when it starts:
   - while it waits, the key's time is `queuedAt`;

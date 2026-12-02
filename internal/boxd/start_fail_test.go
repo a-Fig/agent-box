@@ -19,6 +19,9 @@ func TestQueueStartFailedAfterScriptIsSettledByALook(t *testing.T) {
 		scripts, queued int
 		state           string // how the job ended, or "" while it waits
 	}{
+		// The fake's .pid check never finds a job (it matches .log), so each
+		// case reaches the poll after the failure. Here a scan sees the job
+		// first; #375's tests cover a look that finds its files.
 		{"found", func(r *queueRig, job, box string) {
 			r.f.jobs[box] = []fakeJob{{name: job, state: "running", log: "x"}}
 		}, 1, 0, dash.JobRunning},
@@ -60,7 +63,9 @@ func TestQueueStartFailedAfterScriptIsSettledByALook(t *testing.T) {
 			}
 			r.polls(3)
 			r.wantRuns(box, tc.scripts, tc.queued)
-			if tc.state != "" {
+			if tc.state == dash.JobLost {
+				r.wantState(job, tc.state) // lost, not never run
+			} else if tc.state != "" {
 				// A scan may see a job that started before the look does.
 				if j, ok := r.w.JobByID(box, strings.TrimPrefix(job, box+".")); !ok || j.State != tc.state {
 					t.Fatalf("job %+v, known %v; want it %s", j, ok, tc.state)
