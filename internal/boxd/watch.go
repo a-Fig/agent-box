@@ -58,12 +58,11 @@ type Watcher struct {
 	qview        map[string]dash.Job  // queued job -> as last announced
 	starting     string               // the queued job being started, one at a time
 	startDone    time.Time            // when the last start finished
-	noRoom       map[string]time.Time // queued job -> not before, after Incus refused its launch
+	noRoom       map[string]time.Time // queued job -> not before (noRoomBackoff)
 	promoting    map[string]bool      // box -> a claimed job's expiry write is in flight
 	started      map[string]dash.Job  // queued jobs started, until a scan sees them
 	lastIns      []Instance
 	lastProj     Project
-	listed       bool // lastIns is from a poll that listed the boxes
 	cpu          map[string]cpuMark
 	useMarks     map[string]useMark // box -> its last reading (usage.go)
 	boxAggs      map[string]*boxAgg // box UID -> its use since its last line
@@ -194,7 +193,7 @@ func (w *Watcher) Poll(ctx context.Context) {
 		w.sampled = now
 		w.sample(now, ins, boxes)
 	}
-	w.lastIns, w.lastProj, w.listed = ins, proj, true
+	w.lastIns, w.lastProj = ins, proj
 	w.schedule(now, ins)
 }
 
@@ -875,12 +874,16 @@ func (w *Watcher) Machine() dash.Machine {
 // JobByID finds the newest job of a box name and ID, live or recorded.
 func (w *Watcher) JobByID(box, id string) (dash.Job, bool) {
 	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.jobByID(box, id)
+}
+
+// jobByID is JobByID with w.mu held.
+func (w *Watcher) jobByID(box, id string) (dash.Job, bool) {
 	for _, j := range w.live {
 		if j.Box == box && j.ID == id {
-			w.mu.Unlock()
 			return *j, true
 		}
 	}
-	w.mu.Unlock()
 	return w.Hist.JobByID(box, id)
 }

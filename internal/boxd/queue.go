@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/a-Fig/agent-box/internal/dash"
+	"github.com/a-Fig/agent-box/internal/jobrun"
 	"github.com/a-Fig/agent-box/internal/mode"
 )
 
@@ -42,16 +43,24 @@ type queued struct {
 	Order    int64             `json:"order"` // lower starts first; front moves a job below the rest
 	Bytes    int64             `json:"bytes"` // the bundle's size
 	// Starting is when a start began, written before it launches a box or
-	// runs anything, and kept until the job leaves the queue. A boxd that
-	// restarts finds it and looks in the box before starting the job again,
-	// so a start cut short never runs the job twice.
+	// runs anything, and kept until the job leaves the queue.
 	Starting *time.Time `json:"starting,omitempty"`
+	// Phase is how far that start got: phaseSetup, then phaseScript, written
+	// before the start script runs. Only phaseSetup says the script never ran:
+	// a boxd from before #373 wrote Starting alone, then ran the script.
+	Phase string `json:"phase,omitempty"`
+	// BoxUID is the box (boxUID) phaseScript's script was sent to.
+	BoxUID string `json:"boxUID,omitempty"`
 
 	view     dash.Job // the job as the page sees it, from Meta
 	starting bool
-	restored bool       // loaded with Starting set, and no start has looked in its box since
 	evict    []Instance // kept throwaways and idle repo boxes to delete for its room (spareBoxes)
 }
+
+const (
+	phaseSetup  = "setup"
+	phaseScript = "script"
+)
 
 // Queue is the store. Its methods are safe to call at once.
 type Queue struct {
@@ -82,7 +91,6 @@ func OpenQueue(dir string) (*Queue, error) {
 			continue
 		}
 		it.view = viewOf(&it)
-		it.restored = it.Starting != nil
 		q.items[it.Job] = &it
 	}
 	bundles, _ := filepath.Glob(filepath.Join(dir, "*.bundle"))
@@ -297,29 +305,59 @@ func (q *Queue) get(job string) (*queued, bool) {
 	return it, ok
 }
 
-// markStarting records on disk that a start of it began at t. A later
-// attempt moves the mark to its own time: that attempt found nothing in the
-// box, and t is the start time the job's .meta will hold.
+// markStarting records on disk that a start of it began at t and its script
+// hasn't run. A later attempt moves the mark to its own time: the script of
+// the one before never ran, and t is the start time the job's .meta will hold.
 func (q *Queue) markStarting(it *queued, t time.Time) error {
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	it.Starting = &t
-	return q.save(it)
+	return q.mark(it, t, phaseSetup, "")
 }
 
-// looked clears restored: a start has looked in the box, or found none.
-func (q *Queue) looked(it *queued) {
-	q.mu.Lock()
-	it.restored = false
-	q.mu.Unlock()
+// markScript records on disk that the script of the start that began at t is
+// about to run in the box uid. From here the job may have run.
+func (q *Queue) markScript(it *queued, t time.Time, uid string) error {
+	return q.mark(it, t, phaseScript, uid)
 }
 
-// wasRestored says whether it came back from disk mid-start and no start has
-// looked in its box since.
-func (q *Queue) wasRestored(it *queued) bool {
+// mark keeps the old mark when it can't write the new one, as the disk does.
+func (q *Queue) mark(it *queued, t time.Time, phase, uid string) error {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	return it.restored
+	oldT, oldPhase, oldUID := it.Starting, it.Phase, it.BoxUID
+	it.Starting, it.Phase, it.BoxUID = &t, phase, uid
+	err := q.save(it)
+	if err != nil {
+		it.Starting, it.Phase, it.BoxUID = oldT, oldPhase, oldUID
+	}
+	return err
+}
+
+// scriptRun is a start whose script may have run.
+type scriptRun struct {
+	job string
+	at  time.Time // when the start began
+	uid string    // the box's boxUID; "" from a boxd before #373
+}
+
+// scriptRun is the start of it whose script may have run, or nil when none
+// did: only then can it be started, cancelled, or dropped for its age.
+func (q *Queue) scriptRun(it *queued) *scriptRun {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if it.Starting == nil || it.Phase == phaseSetup {
+		return nil
+	}
+	return &scriptRun{job: it.Job, at: *it.Starting, uid: it.BoxUID}
+}
+
+// on says whether in is the box the script was for, and not one made since
+// under its name. Without a UID, it is when that start was the last to reserve
+// its setup, or when it was there before the start began.
+func (r *scriptRun) on(in Instance) bool {
+	if r.uid != "" {
+		return boxUID(in) == r.uid
+	}
+	owner, _ := jobrun.SetupOwner(in.Config)
+	return owner == r.job || !unsetTime(in.CreatedAt) && !in.CreatedAt.After(r.at)
 }
 
 // startMark is when a start of it last began, or nil. The starter writes it
