@@ -1717,8 +1717,9 @@ func (a *App) job(ctx context.Context, id jobID, wait time.Duration, source *das
 			return r, nil
 		}
 		// boxd stopped the box after the job ended or died: its disk says how.
-		if errors.As(err, new(errNotRunning)) {
-			if sr, serr, ok := a.stoppedEnd(ctx, id, r); ok {
+		var nr errNotRunning
+		if errors.As(err, &nr) {
+			if sr, serr, ok := a.stoppedEnd(ctx, id, r, nr.printed); ok {
 				return sr, serr
 			}
 		}
@@ -2080,7 +2081,7 @@ func (a *App) attach(ctx context.Context, id jobID, wait time.Duration, source *
 			return r, nil
 		}
 		if ef.notRunning {
-			return r, errNotRunning{job}
+			return r, errNotRunning{job: job, printed: printed.n}
 		}
 		return r, fmt.Errorf("lost job %s (reattach with: box job %s)", job, job)
 	}
@@ -2088,7 +2089,11 @@ func (a *App) attach(ctx context.Context, id jobID, wait time.Duration, source *
 
 // errNotRunning is attach's error when incus said the job's box isn't
 // running, so job can read its end from the box's disk (stoppedEnd).
-type errNotRunning struct{ job string }
+// printed is how much of the log an earlier, broken follow printed.
+type errNotRunning struct {
+	job     string
+	printed int64
+}
 
 func (e errNotRunning) Error() string {
 	return fmt.Sprintf("lost job %s (reattach with: box job %s)", e.job, e.job)

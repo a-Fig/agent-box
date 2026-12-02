@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"strings"
@@ -50,6 +51,30 @@ func TestJobOnAStoppedBox(t *testing.T) {
 		}
 		if strings.Contains(f.callList(), "start") || strings.Contains(f.callList(), "delete") {
 			t.Errorf("touched the box: %s", f.callList())
+		}
+	})
+	t.Run("after a broken follow", func(t *testing.T) {
+		f := &fakePC{t: t, insts: []instance{{Name: "my-repo", Status: "Running"}},
+			files: map[string]string{stoppedJobFile(".log"): "building\nkilled\n"}}
+		a, out := testApp(f)
+		a.WatchPoll = time.Millisecond
+		follows := 0
+		a.R = lookupRunner(func(ctx context.Context, c Cmd) (Result, error) {
+			if isScript(c, "# follow") {
+				follows++
+				if follows == 1 { // the connection drops, then boxd stops the box
+					io.WriteString(c.Stdout, "building\n")
+					return Result{}, errors.New("connection reset")
+				}
+				f.mu.Lock()
+				f.insts[0].Status = "Stopped"
+				f.mu.Unlock()
+			}
+			return f.Run(ctx, c)
+		})
+		r, err := a.Job(context.Background(), stoppedJob, 0)
+		if err == nil || r.State != jobDied || strings.Count(out.String(), "building") != 1 || !strings.Contains(out.String(), "killed\n") {
+			t.Fatalf("Job = %+v, %v\n%s", r, err, out)
 		}
 	})
 	t.Run("box_job", func(t *testing.T) {
