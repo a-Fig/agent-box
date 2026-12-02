@@ -319,12 +319,13 @@ func TestStoppedJobLogPageOfAJobThatDied(t *testing.T) {
 		t.Fatalf("page of a job that died = %+v, end %+v, %v", p, end, err)
 	}
 
-	// boxd can have a job as lost that ended, and whose exit was read here.
+	// boxd can have a job as lost that ended, and whose exit was read here:
+	// the saved exit is its end, and the stopped box still has its full log.
 	if err := writeJSON(a.statePath(id.ID, ".result"), jobEnd{Code: 0, Tail: "passed"}); err != nil {
 		t.Fatal(err)
 	}
 	p, end, err = lookup.page(context.Background(), 0, 0)
-	if err == nil || p.Text != "" || end == nil || end.Code != 0 || end.Tail != "passed" {
+	if err != nil || end != nil || p.State != jobDone || p.Code == nil || *p.Code != 0 || p.Text != "why\n" {
 		t.Fatalf("page of a lost job with a saved exit = %+v, end %+v, %v", p, end, err)
 	}
 }

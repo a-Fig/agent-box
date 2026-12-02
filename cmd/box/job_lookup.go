@@ -8,6 +8,8 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/a-Fig/agent-box/internal/dash"
@@ -138,8 +140,11 @@ func (l jobLookup) page(ctx context.Context, offset, limit int64) (Page, *jobEnd
 	// boxd also stops a box whose job died, and that job's log is still there.
 	// An exit saved here outranks lost, which boxd also records when a box
 	// stopped before it read its job's exit.
-	if ended || (!kept && lookupErr == nil && found && j.State == dash.JobLost) {
+	if ended || (lookupErr == nil && found && j.State == dash.JobLost) {
 		if p, ok := l.stoppedPage(look, j, offset, limit); ok {
+			if kept && p.State == jobDied {
+				p.State, p.Code = jobDone, &end.Code
+			}
 			return p, nil, nil
 		}
 	}
@@ -184,7 +189,14 @@ func (l jobLookup) stoppedPage(ctx context.Context, j dash.Job, offset, limit in
 	}
 	info := JobInfo{Job: l.id.ID, Box: j.Box, Host: l.host, State: jobDone, Code: j.Exit, Started: j.StartedAt, LogBytes: chunk.LogBytes}
 	if j.State == dash.JobLost {
+		// boxd also records a job as lost when its box stopped before it
+		// read the exit: the .exit on the stopped box's disk is its end.
 		info.State, info.Code = jobDied, nil
+		if exit, ok := l.app.onDisk(ctx, l.id, ".exit"); ok {
+			if code, err := strconv.Atoi(strings.TrimSpace(exit)); err == nil {
+				info.State, info.Code = jobDone, &code
+			}
+		}
 	}
 	source := j.Source
 	if source == nil {

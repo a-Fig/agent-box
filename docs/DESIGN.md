@@ -130,8 +130,12 @@ stop lands fails its setup, and a rerun starts the box. A job that died without 
 file doesn't keep its box up, even as the last one, once no process in the box names it in its
 command line or environment. One that still runs, is starting or can't be checked does (#384: a
 died job used to keep its box up for the full 2 hours). boxd logs why it left an idle box running,
-once per reason. Once the box stops, the dashboard and log paging still read a died job's log, but
-the plain `box job` can't (#389).
+once per reason. Once the box stops, the dashboard, log paging and `box job` still read a died job's log.
+`box job` and `box_job` read it, with any `.exit`, from the stopped box's disk through Incus's
+file API, only after incus says the box isn't running and lists it stopped: nothing runs in a
+stopped box, so the job has ended (#389). A running, frozen or gone box, or a PC out of reach,
+keeps the follow's own answer. boxd also records a job as lost when its box stopped before it
+read the exit, so the log page takes the `.exit` on disk over boxd's lost too.
 
 Boxd checks the original instance, finished history, guest exits, log readability and holds. Its
 conditional reservation excludes Box claims, pressure eviction, and dashboard deletes and extends
