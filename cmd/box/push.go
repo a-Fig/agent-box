@@ -1246,7 +1246,17 @@ func (a *App) follow(ctx context.Context, rec jobRecord, id jobID) (end jobEnd, 
 			}
 			return jobEnd{Code: res.Code, Took: took(), Tail: tail.lastLines(tailLines), Digest: res.Digest, Source: source}, true
 		case err == nil && res.State == statePaused && rec.GPU:
-			return lost() // a GPU box is stopped in My PC, not frozen
+			// A GPU box is stopped in My PC, not frozen, so its job doesn't
+			// come back. But paused is also what a PC out of reach looks
+			// like, and that job may be running: look before saying lost
+			// (#387). Anything short of a box that is stopped or gone is
+			// followed again, like a broken follow below.
+			if w.probe(ctx, id) == probeLost {
+				return lost()
+			}
+			a.sleep(ctx, backoff)
+			backoff = min(backoff*2, 2*time.Minute)
+			continue
 		case err == nil && res.State == statePaused:
 			if won, _ := a.claimBy(job, ".paused", "watcher"); won {
 				a.send(ctx, rec.Thread, pausedMessage(rec))
