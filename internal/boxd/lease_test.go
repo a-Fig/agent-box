@@ -1,6 +1,7 @@
 package boxd
 
 import (
+	"context"
 	"strings"
 	"testing"
 	"time"
@@ -46,4 +47,32 @@ func TestQueueStartWhoseLeaseRanOutRunsOnceLater(t *testing.T) {
 	r.wantRuns(box, 0, 1)
 	r.polls(2)
 	r.wantRuns(box, 1, 0)
+}
+
+// A start's renewal keeps the later end and takes the key back after another
+// run took it, but never renews a box made since under the same name.
+func TestStartRenewsItsLeaseOnlyOnItsBox(t *testing.T) {
+	r := newQueueRig(t, map[string]string{"user.agent-box.mode": "full"})
+	in := inst("widget", "Running", "small", t0)
+	in.Config[jobrun.SetupKey] = jobrun.SetupUntil("widget.other", r.c.now().Add(time.Minute))
+	r.f.set(func() { r.f.ins = []Instance{in} })
+	uid := boxUID(in)
+	key := func() (v string) {
+		r.f.set(func() { v = r.f.ins[0].Config[jobrun.SetupKey] })
+		return v
+	}
+
+	until, err := r.w.renewLease(context.Background(), "widget", uid, "widget.a")
+	if want := r.c.now().Add(jobrun.RepoLease); err != nil || !until.Equal(want) || key() != jobrun.SetupUntil("widget.a", want) {
+		t.Fatalf("renewLease = %v, %v; key %q", until, err, key())
+	}
+	r.f.set(func() { r.f.ins[0].Config[jobrun.SetupKey] = jobrun.SetupValue("widget.old", r.c.now()) })
+	if until, err := r.w.renewLease(context.Background(), "widget", uid, "widget.a"); err != nil || !until.Equal(r.c.now().Add(jobrun.SetupTTL)) {
+		t.Fatalf("over an older client's 10 minutes: %v, %v", until, err)
+	}
+
+	r.f.set(func() { r.f.ins = []Instance{inst("widget", "Running", "small", t0.Add(time.Hour))} })
+	if _, err := r.w.renewLease(context.Background(), "widget", uid, "widget.a"); err == nil || key() != "" {
+		t.Fatalf("renewed a box made since: %v; key %q", err, key())
+	}
 }

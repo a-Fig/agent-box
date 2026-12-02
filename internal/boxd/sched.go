@@ -767,6 +767,7 @@ func (w *Watcher) startQueued(it *queued, reuse bool, sz mode.Size, evict []Inst
 		w.noRoom[it.Job] = w.startDone.Add(noRoomBackoff)
 	case errors.Is(err, errLeaseRanOut):
 		w.logf("boxd: queue: %s: %v; it waits to be set up again", it.Job, err) // it waits on
+		w.noRoom[it.Job] = w.startDone.Add(noRoomBackoff)
 	case errors.Is(err, errNoRoom):
 		w.logf("boxd: queue: %s: no room yet: %v", it.Job, err) // it waits on
 		w.noRoom[it.Job] = w.startDone.Add(noRoomBackoff)
@@ -845,13 +846,7 @@ func (w *Watcher) startJob(ctx context.Context, it *queued, reuse bool, sz mode.
 	if !it.New {
 		held = jobrun.NewHeld(until)
 		stopLease = jobrun.StartLease(ctx, held, leaseEvery, w.Now, func(ctx context.Context) (time.Time, error) {
-			var renewed time.Time
-			_, err := w.Incus.SetConfigIf(ctx, box, func(in Instance) map[string]string {
-				var v string
-				v, renewed = jobrun.Lease(in.Config, it.Job, w.Now())
-				return map[string]string{jobrun.SetupKey: v}
-			})
-			return renewed, err
+			return w.renewLease(ctx, box, uid, it.Job)
 		})
 		defer stopLease()
 	}
@@ -915,6 +910,25 @@ func (w *Watcher) startJob(ctx context.Context, it *queued, reuse bool, sz mode.
 		w.logf("boxd: check protection for %s: %v", it.Job, err)
 	}
 	return nil
+}
+
+// renewLease renews job's setup lease on box, if it is still the box with
+// uid. Under the same name, a box made since doesn't hold the upload, so its
+// lease isn't renewed and runs out: the start then runs nothing.
+func (w *Watcher) renewLease(ctx context.Context, box, uid, job string) (time.Time, error) {
+	var renewed time.Time
+	ok, err := w.Incus.SetConfigIf(ctx, box, func(in Instance) map[string]string {
+		if boxUID(in) != uid {
+			return nil
+		}
+		var v string
+		v, renewed = jobrun.Lease(in.Config, job, w.Now())
+		return map[string]string{jobrun.SetupKey: v}
+	})
+	if err == nil && !ok {
+		err = fmt.Errorf("%s was replaced", box)
+	}
+	return renewed, err
 }
 
 // reapEnded gives a box whose job has ended, with nothing else running

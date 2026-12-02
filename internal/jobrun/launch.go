@@ -56,9 +56,14 @@ const (
 // (#371). The run renews it about every LeaseRenew while it sets up and never
 // starts its job once it has run out, so an idle repo box can stop soon after
 // its last job instead of waiting out SetupTTL.
+//
+// LeaseMargin is how much of the lease box run wants left before it starts
+// the job: it judges the lease by the laptop's clock, the PC's reaper by its
+// own, so this allows for some skew between them.
 const (
-	RepoLease  = 3 * time.Minute
-	LeaseRenew = time.Minute
+	RepoLease   = 3 * time.Minute
+	LeaseRenew  = time.Minute
+	LeaseMargin = 30 * time.Second
 )
 
 func SetupValue(job string, now time.Time) string {
