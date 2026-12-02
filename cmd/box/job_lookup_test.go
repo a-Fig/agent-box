@@ -293,6 +293,42 @@ func TestStoppedJobLogBoundsOptionalReadWithLocalTail(t *testing.T) {
 	}
 }
 
+func TestStoppedJobLogPageOfAJobThatDied(t *testing.T) {
+	a, _, west, _ := lookupTestApp(t, "agents")
+	id := requireQualifiedJobID(t, west, testBareJobID)
+	_, suffix, _ := strings.Cut(id.Bare, ".")
+	j := dash.Job{Box: id.Box, ID: suffix, BoxUID: "west-original", State: dash.JobLost, StartedAt: jobStart(id.Bare)}
+	j.Key = dash.JobKey(j.Box, j.ID, j.StartedAt)
+	a.R = lookupRunner(func(context.Context, Cmd) (Result, error) {
+		return Result{Code: 1, Stderr: notRunning}, nil
+	})
+	a.HTTP = func(req *http.Request) (*http.Response, error) {
+		var body any = j
+		if strings.HasSuffix(req.URL.Path, "/log") {
+			body = dash.LogChunk{Stopped: true, Data: "why\n", Offset: 4, LogBytes: 4, EOF: true}
+		}
+		raw, _ := json.Marshal(body)
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(raw))}, nil
+	}
+	lookup, err := a.lookupJob(id.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, end, err := lookup.page(context.Background(), 0, 0)
+	if err != nil || end != nil || p.State != jobDied || p.Code != nil || p.Text != "why\n" {
+		t.Fatalf("page of a job that died = %+v, end %+v, %v", p, end, err)
+	}
+
+	// boxd can have a job as lost that ended, and whose exit was read here.
+	if err := writeJSON(a.statePath(id.ID, ".result"), jobEnd{Code: 0, Tail: "passed"}); err != nil {
+		t.Fatal(err)
+	}
+	p, end, err = lookup.page(context.Background(), 0, 0)
+	if err == nil || p.Text != "" || end == nil || end.Code != 0 || end.Tail != "passed" {
+		t.Fatalf("page of a lost job with a saved exit = %+v, end %+v, %v", p, end, err)
+	}
+}
+
 func TestStoppedJobLogPageKeepsRawBytes(t *testing.T) {
 	a, _, west, _ := lookupTestApp(t, "agents")
 	id := requireQualifiedJobID(t, west, testBareJobID)

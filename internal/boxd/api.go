@@ -241,7 +241,7 @@ func (s *Server) stoppedLog(w http.ResponseWriter, r *http.Request, j dash.Job, 
 
 func readStoppedLog(ctx context.Context, inc Incus, j dash.Job, offset, limit int64, raw bool) (dash.LogChunk, error) {
 	job := j.Box + "." + j.ID
-	if j.State != dash.JobDone || j.BoxUID == "" || !validJob.MatchString(job) {
+	if (j.State != dash.JobDone && j.State != dash.JobLost) || j.BoxUID == "" || !validJob.MatchString(job) {
 		return dash.LogChunk{}, fs.ErrNotExist
 	}
 	ctx, cancel := context.WithTimeout(ctx, execTimeout)

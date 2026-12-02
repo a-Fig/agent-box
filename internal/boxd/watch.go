@@ -71,6 +71,7 @@ type Watcher struct {
 	sampled      time.Time
 	subs         map[chan dash.Event]struct{}
 	idleStopping string                    // box selected by the idle stop worker
+	idleSkips    map[string]string         // box -> why its last idle stop didn't go ahead; only that worker uses it
 	reapRetry    time.Duration             // reapNow's wait between tries; 0 is 2s
 	deleting     map[string]bool           // dashboard deletes in flight
 	cloud        map[string]dash.CloudHost // cloud host name -> its last report (cloud.go)
