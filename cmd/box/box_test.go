@@ -11,7 +11,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -334,6 +333,13 @@ func (f *fakePC) Run(ctx context.Context, c Cmd) (Result, error) {
 		} else {
 			argv = []string{"-c", jobrun.ShellCommand(argv)}
 		}
+		// argv is now -c or -lc and a script. Git Bash cuts a quoted argument
+		// off at about 8,184 characters (measured 2026-11-30, #386), and the
+		// start script can be longer, so bash sources the script from a file.
+		// incus.exe is a native program and gets the whole argument.
+		script := filepath.Join(f.t.TempDir(), "script.sh")
+		write(f.t, script, argv[1])
+		argv = append([]string{argv[0], ". '" + filepath.ToSlash(script) + "'"}, argv[2:]...)
 		cmd := Cmd{Name: f.bash, Args: argv, Stdout: c.Stdout, Stderr: c.Stderr, Env: c.Env}
 		f.mu.Unlock()
 		defer f.mu.Lock()
@@ -1003,20 +1009,11 @@ func TestRunCommandBashCannotParse(t *testing.T) {
 		{name: "unbalanced quote under a timeout", cmd: "echo 'oops", timeout: time.Minute, code: 2, want: "unexpected EOF"},
 		{name: "several lines", cmd: "echo one\nif true; then\n  echo two\nfi\nexit 4", code: 4, want: "one\ntwo\n"},
 		{name: "quotes in the command and its env", cmd: `echo 'a  b' "$Q" "args:$#"; exit 6`, env: quotes, code: 6, want: `a  b it's "here" args:0`},
+		// Far over the 8,184 characters Git Bash takes in one quoted argument (#386).
+		{name: "a start script over 8K", cmd: ": " + strings.Repeat("ab ", 4000) + "\necho long-done", timeout: time.Minute, code: 0, want: "long-done"},
 		{name: "quotes under a timeout", cmd: `echo 'a  b' "$Q" "args:$#"; exit 6`, env: quotes, timeout: time.Minute, code: 6, want: `a  b it's "here" args:0`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if tc.timeout > 0 && runtime.GOOS == "windows" {
-				// Git Bash cuts a quoted argument off at about 8,184 characters
-				// (measured 2026-11-30). On Windows CI the start script is
-				// about 7,940, since the runner's long temp path is in it many
-				// times, and the timeout's 425 more put it over: the script was
-				// cut and bash -c didn't parse it. A native program gets the
-				// whole argument, and box hands the script to incus.exe, so a
-				// real run isn't cut. The other cases here are about 245
-				// characters under the same limit on CI.
-				t.Skip("Git Bash cuts the start script off at about 8K characters, and a timeout puts it over on CI")
-			}
 			out.Reset()
 			r, err := a.Run(context.Background(), RunOpts{Dir: dir, Cmd: []string{tc.cmd}, Env: tc.env, Timeout: tc.timeout})
 			got := strings.ReplaceAll(out.String(), "\r", "")
