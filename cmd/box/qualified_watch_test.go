@@ -110,7 +110,7 @@ func TestQualifiedWatchRestartsOnSavedHosts(t *testing.T) {
 			t.Fatalf("unexpected Incus call: %q", cmd.Args)
 		}
 		switch {
-		case cmd.Args[7] == followScript(testBareJobID):
+		case cmd.Args[7] == followScript(testBareJobID, 0):
 			follows = append(follows, target)
 			fmt.Fprintln(cmd.Stdout, target+" tail")
 			fmt.Fprintf(cmd.Stderr, "%s%d\n", exitMarker, code)

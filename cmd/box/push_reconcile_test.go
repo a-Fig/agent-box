@@ -319,7 +319,7 @@ func TestProfiledBareWatchUsesSavedIncusTarget(t *testing.T) {
 		if len(cmd.Args) != 8 || cmd.Args[2] != "exec" || cmd.Args[3] != "original:repo" {
 			t.Fatalf("recovery used the current remote: %q", cmd.Args)
 		}
-		if cmd.Args[7] == followScript(testBareJobID) {
+		if cmd.Args[7] == followScript(testBareJobID, 0) {
 			fmt.Fprintln(cmd.Stderr, exitMarker+"7")
 			return Result{}, nil
 		}
@@ -528,7 +528,7 @@ func TestOfflineWatchUsesSavedTerminalDisposition(t *testing.T) {
 				if cmd.Args[2] == "config" {
 					return Result{Code: 1}, nil
 				}
-				if len(cmd.Args) != 8 || cmd.Args[7] != followScript(job) {
+				if len(cmd.Args) != 8 || cmd.Args[7] != followScript(job, 0) {
 					return Result{}, fmt.Errorf("unexpected Incus call: %q", cmd.Args)
 				}
 				return runner.Run(ctx, Cmd{Name: bash, Args: []string{"-c", cmd.Args[7]}, Stdout: cmd.Stdout, Stderr: cmd.Stderr})
