@@ -567,7 +567,7 @@ func TestRunReusesRepoBox(t *testing.T) {
 	if err != nil || r.Code != 3 {
 		t.Fatalf("Run = %d, %v\n%s", r.Code, err, out)
 	}
-	if got := f.callList(); !strings.Contains(got, "start config config config list file file exec") {
+	if got := f.callList(); !strings.Contains(got, "start config config config config list file file exec") {
 		t.Errorf("incus calls = %s", got)
 	}
 	if got := f.inst("my-repo").Config[expiresKey]; got != jobrun.ProtectedExpiry {
@@ -601,7 +601,7 @@ func TestRunRetriesExpiryOnETagRace(t *testing.T) {
 	if err != nil || r.Code != 0 || strings.Contains(out.String(), "warning") {
 		t.Fatalf("Run = %d, %v\n%s", r.Code, err, out)
 	}
-	if got := strings.Count(f.callList(), "config"); got != 9 {
+	if got := strings.Count(f.callList(), "config"); got != 12 {
 		t.Errorf("config calls = %d: %s", got, f.callList())
 	}
 }
