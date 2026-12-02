@@ -1249,10 +1249,19 @@ func (a *App) follow(ctx context.Context, rec jobRecord, id jobID) (end jobEnd, 
 			// A GPU box is stopped in My PC, not frozen, so its job doesn't
 			// come back. But paused is also what a PC out of reach looks
 			// like, and that job may be running: look before saying lost
-			// (#387). Anything short of a box that is stopped or gone is
-			// followed again, like a broken follow below.
-			if w.probe(ctx, id) == probeLost {
+			// (#387). A box that is gone, or stopped with no exit file, is
+			// lost. A job that ended before its box was stopped left its
+			// exit file on the box's disk, and that is its end. Anything
+			// else is followed again, like a broken follow below.
+			found := w.probe(ctx, id)
+			if found == probeLost {
 				return lost()
+			}
+			if code, ok := w.exitOnDisk(ctx, id); ok {
+				return jobEnd{Code: code, Took: took(), Tail: tail.lastLines(tailLines), Source: source}, true
+			}
+			if found == probeRunning || found == probeDone {
+				backoff = 5 * time.Second
 			}
 			a.sleep(ctx, backoff)
 			backoff = min(backoff*2, 2*time.Minute)
@@ -1281,6 +1290,20 @@ func (a *App) follow(ctx context.Context, rec jobRecord, id jobID) (end jobEnd, 
 		backoff = min(backoff*2, 2*time.Minute)
 	}
 	return jobEnd{}, false
+}
+
+// exitOnDisk reads a job's exit code from its box's disk, which works on a
+// stopped box too. ok is false when the file isn't there, can't be read, or
+// doesn't hold a number.
+func (a *App) exitOnDisk(ctx context.Context, id jobID) (code int, ok bool) {
+	look, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	out, err := a.incusOK(look, "file", "pull", a.target(id.Box)+workRoot+"/.box/"+id.Bare+".exit", "-")
+	if err != nil {
+		return 0, false
+	}
+	code, err = strconv.Atoi(strings.TrimSpace(out))
+	return code, err == nil
 }
 
 // What probe found out about a job whose follow broke.

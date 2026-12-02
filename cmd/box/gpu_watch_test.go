@@ -57,7 +57,10 @@ func TestWatcherDoesNotCallAGPUJobLostWhileThePCIsOutOfReach(t *testing.T) {
 func TestWatcherCallsAGPUJobLostWhenItsBoxStoppedOrIsGone(t *testing.T) {
 	for name, set := range map[string]func(*fakePC){
 		"stopped for My PC": func(f *fakePC) { f.mode, f.stopFor = "mypc", "mypc" },
-		"deleted":           func(f *fakePC) { f.followErr, f.insts = 1, nil },
+		// In My PC a follow of a box that is gone comes back paused, as the stopped one does.
+		"deleted": func(f *fakePC) {
+			f.mode, f.insts, f.gone = "mypc", nil, map[string]bool{"my-repo-1234": true}
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := &fakePC{t: t}
@@ -71,5 +74,23 @@ func TestWatcherCallsAGPUJobLostWhenItsBoxStoppedOrIsGone(t *testing.T) {
 				t.Errorf("Watch = %v, pushed %+v", err, e.push.sent)
 			}
 		})
+	}
+}
+
+// A GPU job that ended before the tray stopped its box isn't lost: its exit
+// file is on the stopped box's disk. Followed again until the reaper took the
+// box, it would have ended as lost.
+func TestWatcherReportsAGPUJobThatEndedBeforeItsBoxStopped(t *testing.T) {
+	f := &fakePC{t: t}
+	e := gpuWatchEnv(t, f)
+	f.mu.Lock()
+	f.mode, f.stopFor = "mypc", "mypc"
+	f.files = map[string]string{"pc:my-repo-1234" + workRoot + "/.box/" + gpuWatchJob + ".exit": "3\n"}
+	f.mu.Unlock()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := e.a.Watch(ctx, gpuWatchJob); err != nil || e.push.count() != 1 ||
+		!strings.Contains(e.push.sent[0].msg, "ended, exit 3") || strings.Contains(e.push.sent[0].msg, "lost") {
+		t.Errorf("Watch = %v, pushed %+v", err, e.push.sent)
 	}
 }
