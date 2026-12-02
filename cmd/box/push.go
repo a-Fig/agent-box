@@ -1246,7 +1246,37 @@ func (a *App) follow(ctx context.Context, rec jobRecord, id jobID) (end jobEnd, 
 			}
 			return jobEnd{Code: res.Code, Took: took(), Tail: tail.lastLines(tailLines), Digest: res.Digest, Source: source}, true
 		case err == nil && res.State == statePaused && rec.GPU:
-			return lost() // a GPU box is stopped in My PC, not frozen
+			// A GPU box is stopped in My PC, not frozen, so its job doesn't
+			// come back. But paused is also what a PC out of reach looks
+			// like, and that job may be running: look before saying lost
+			// (#387). A box that is gone, or stopped with no exit file, is
+			// lost. A job that ended before its box was stopped left its
+			// exit file on the box's disk, and that is its end: the code
+			// alone, since a stopped box can't be followed for its log. A
+			// box that runs is followed again, like a broken follow below,
+			// and gives the whole result.
+			found := w.probe(ctx, id)
+			if found == probeLost {
+				return lost()
+			}
+			if found == probeUnknown {
+				if code, ok := w.onDisk(ctx, id, ".exit"); ok {
+					if _, cancelled := w.onDisk(ctx, id, ".cancelled"); cancelled {
+						a.markNotified(job, "cancel") // the agent's own cancel stays quiet
+						return jobEnd{}, false
+					}
+					n, err := strconv.Atoi(strings.TrimSpace(code))
+					if err == nil {
+						return jobEnd{Code: n, Took: took(), Source: source}, true
+					}
+				}
+			}
+			if found == probeRunning || found == probeDone {
+				backoff = 5 * time.Second
+			}
+			a.sleep(ctx, backoff)
+			backoff = min(backoff*2, 2*time.Minute)
+			continue
 		case err == nil && res.State == statePaused:
 			if won, _ := a.claimBy(job, ".paused", "watcher"); won {
 				a.send(ctx, rec.Thread, pausedMessage(rec))
@@ -1271,6 +1301,16 @@ func (a *App) follow(ctx context.Context, rec jobRecord, id jobID) (end jobEnd, 
 		backoff = min(backoff*2, 2*time.Minute)
 	}
 	return jobEnd{}, false
+}
+
+// onDisk reads one of a job's files (ext is ".exit" or ".cancelled") from its
+// box's disk, which works on a stopped box too. ok is false when the file
+// isn't there or can't be read.
+func (a *App) onDisk(ctx context.Context, id jobID, ext string) (content string, ok bool) {
+	look, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	out, err := a.incusOK(look, "file", "pull", a.target(id.Box)+workRoot+"/.box/"+id.Bare+ext, "-")
+	return out, err == nil
 }
 
 // What probe found out about a job whose follow broke.
