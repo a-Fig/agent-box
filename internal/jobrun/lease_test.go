@@ -32,7 +32,7 @@ func TestLeaseKeepsTheLaterEnd(t *testing.T) {
 }
 
 func TestHeldNeverComesBack(t *testing.T) {
-	h := NewHeld(leaseT0.Add(RepoLease))
+	h := NewHeld(leaseT0.Add(RepoLease), 0)
 	h.Renewed(leaseT0.Add(time.Minute+RepoLease), leaseT0.Add(time.Minute))
 	if !h.Valid(leaseT0.Add(RepoLease + 30*time.Second)) {
 		t.Fatal("a renewal that finished in time didn't extend the lease")
@@ -47,7 +47,7 @@ func TestHeldNeverComesBack(t *testing.T) {
 		t.Fatal("a lease that ran out came back")
 	}
 
-	h = NewHeld(leaseT0.Add(RepoLease))
+	h = NewHeld(leaseT0.Add(RepoLease), 0)
 	if h.Valid(leaseT0.Add(RepoLease)) {
 		t.Fatal("valid at its end")
 	}
@@ -62,7 +62,7 @@ func TestStartLeaseRenewsAndStops(t *testing.T) {
 	now := leaseT0
 	clock := func() time.Time { mu.Lock(); defer mu.Unlock(); return now }
 	advance := func(d time.Duration) { mu.Lock(); now = now.Add(d); mu.Unlock() }
-	h := NewHeld(leaseT0.Add(RepoLease))
+	h := NewHeld(leaseT0.Add(RepoLease), 0)
 	var calls atomic.Int32
 	renewed := make(chan struct{}, 100)
 	stop := StartLease(context.Background(), h, time.Millisecond, clock, func(context.Context) (time.Time, error) {
@@ -86,7 +86,7 @@ func TestStartLeaseRenewsAndStops(t *testing.T) {
 	}
 
 	// A renewal that keeps failing lets it run out, and then the loop ends.
-	h = NewHeld(clock().Add(RepoLease))
+	h = NewHeld(clock().Add(RepoLease), 0)
 	done := make(chan struct{})
 	go func() {
 		KeepLease(context.Background(), h, time.Millisecond, clock, func(context.Context) (time.Time, error) {
@@ -102,5 +102,35 @@ func TestStartLeaseRenewsAndStops(t *testing.T) {
 	}
 	if h.Valid(clock()) {
 		t.Fatal("failed renewals extended the lease")
+	}
+}
+
+// box's margin applies to late renewals too, and a lost lease ends the loop.
+func TestHeldMarginAndLoss(t *testing.T) {
+	h := NewHeld(leaseT0.Add(RepoLease), LeaseMargin)
+	if h.Valid(leaseT0.Add(RepoLease - LeaseMargin)) {
+		t.Fatal("valid with less than the margin left")
+	}
+	h = NewHeld(leaseT0.Add(RepoLease), LeaseMargin)
+	h.Renewed(leaseT0.Add(time.Hour), leaseT0.Add(RepoLease-LeaseMargin+time.Second))
+	if h.Valid(leaseT0) {
+		t.Fatal("a renewal finishing inside the margin extended the lease")
+	}
+
+	h = NewHeld(leaseT0.Add(RepoLease), 0)
+	done := make(chan struct{})
+	go func() {
+		KeepLease(context.Background(), h, time.Millisecond, func() time.Time { return leaseT0 }, func(context.Context) (time.Time, error) {
+			return time.Time{}, ErrLeaseLost
+		})
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the loop went on after the lease was lost")
+	}
+	if h.Valid(leaseT0) {
+		t.Fatal("a lost lease is still valid")
 	}
 }

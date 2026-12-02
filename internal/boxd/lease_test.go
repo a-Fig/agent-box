@@ -76,3 +76,33 @@ func TestStartRenewsItsLeaseOnlyOnItsBox(t *testing.T) {
 		t.Fatalf("renewed a box made since: %v; key %q", err, key())
 	}
 }
+
+// A box replaced under its name during the upload runs nothing, even when the
+// upload is too short for a timed renewal: the last renewal checks the UID.
+func TestQueueStartOnAReplacedBoxRunsNothing(t *testing.T) {
+	r := newQueueRig(t, map[string]string{"user.agent-box.mode": "full", "limits.memory": "24GiB", "limits.instances": "10"})
+	r.f.set(func() { r.f.ins = []Instance{inst("widget", "Running", "small", r.c.now())} })
+	spec := small("widget", "quiet-otter")
+	spec.New = false
+	code, rep, eb := r.enqueue(spec, "B")
+	if code != 201 {
+		t.Fatalf("enqueue: %d %+v", code, eb)
+	}
+	box, _, _ := strings.Cut(rep.Job, ".")
+	replaced := false
+	r.f.set(func() {
+		r.f.cliErr = func(args []string) error {
+			if !replaced && strings.HasPrefix(strings.Join(args, " "), "file push") {
+				replaced = true
+				r.f.ins = []Instance{inst(box, "Running", "small", r.c.now().Add(time.Hour))}
+			}
+			return nil
+		}
+	})
+	r.c.add(PollEvery)
+	r.poll()
+	if !replaced {
+		t.Fatalf("no upload: %v", r.f.cli)
+	}
+	r.wantRuns(box, 0, 1)
+}

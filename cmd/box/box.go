@@ -1353,7 +1353,7 @@ func (a *App) runOnHost(ctx context.Context, o RunOpts, sz mode.Size, targetHost
 	var held *jobrun.Held
 	stopLease := func() {}
 	if leased {
-		held = jobrun.NewHeld(until)
+		held = jobrun.NewHeld(until, jobrun.LeaseMargin)
 		every := a.LeaseEvery
 		if every == 0 {
 			every = jobrun.LeaseRenew
@@ -1387,7 +1387,7 @@ func (a *App) runOnHost(ctx context.Context, o RunOpts, sz mode.Size, targetHost
 		return uploadFailed(err)
 	}
 	stopLease()
-	if held != nil && !held.Valid(a.Now().Add(jobrun.LeaseMargin)) {
+	if held != nil && !held.Valid(a.Now()) {
 		// The reaper may have stopped the box, or it may have been made
 		// again under its name: the upload may be gone. Starting anyway
 		// would record a checkout failure that looks like a failed run.

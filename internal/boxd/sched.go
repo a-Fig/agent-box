@@ -844,9 +844,13 @@ func (w *Watcher) startJob(ctx context.Context, it *queued, reuse bool, sz mode.
 	var held *jobrun.Held
 	stopLease := func() {}
 	if !it.New {
-		held = jobrun.NewHeld(until)
+		held = jobrun.NewHeld(until, 0)
 		stopLease = jobrun.StartLease(ctx, held, leaseEvery, w.Now, func(ctx context.Context) (time.Time, error) {
-			return w.renewLease(ctx, box, uid, it.Job)
+			until, err := w.renewLease(ctx, box, uid, it.Job)
+			if err != nil {
+				w.logf("boxd: queue: %s: renewing its setup lease: %v", it.Job, err)
+			}
+			return until, err
 		})
 		defer stopLease()
 	}
@@ -876,10 +880,24 @@ func (w *Watcher) startJob(ctx context.Context, it *queued, reuse bool, sz mode.
 	}
 	payload := jobrun.Payload(it.Env, it.Command, time.Duration(it.Timeout)*time.Second)
 	stopLease()
-	if held != nil && !held.Valid(w.Now()) {
-		// The reaper may have stopped the box, or it may have been made
-		// again under its name, so the upload may be gone. Nothing has run.
-		return fmt.Errorf("%w: setting up %s took longer than its %s lease", errLeaseRanOut, box, jobrun.RepoLease)
+	if held != nil {
+		// One last renewal also checks that the box is the one reserved,
+		// for an upload too short for the renewals to have checked it.
+		until, err := w.renewLease(ctx, box, uid, it.Job)
+		switch {
+		case errors.Is(err, jobrun.ErrLeaseLost):
+			held.Lose()
+		case err == nil:
+			held.Renewed(until, w.Now())
+		}
+		if !held.Valid(w.Now()) {
+			// The reaper may have stopped the box, or it may have been made
+			// again under its name, so the upload may be gone. Nothing has run.
+			if err == nil {
+				err = fmt.Errorf("setting up %s took longer than its %s lease", box, jobrun.RepoLease)
+			}
+			return fmt.Errorf("%w: %v", errLeaseRanOut, err)
+		}
 	}
 	if err := w.Queue.markScript(it, now, uid); err != nil {
 		return fmt.Errorf("record the start: %w", err)
@@ -926,7 +944,7 @@ func (w *Watcher) renewLease(ctx context.Context, box, uid, job string) (time.Ti
 		return map[string]string{jobrun.SetupKey: v}
 	})
 	if err == nil && !ok {
-		err = fmt.Errorf("%s was replaced", box)
+		err = fmt.Errorf("%w: %s was replaced", jobrun.ErrLeaseLost, box)
 	}
 	return renewed, err
 }
