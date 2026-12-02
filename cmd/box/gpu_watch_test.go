@@ -40,7 +40,7 @@ func TestWatcherDoesNotCallAGPUJobLostWhileThePCIsOutOfReach(t *testing.T) {
 		}
 		return f.Run(ctx, cmd)
 	})
-	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	e.a.Watch(ctx, gpuWatchJob)
 	if e.push.count() != 0 || e.a.exists(gpuWatchJob, ".ended") {
@@ -91,6 +91,23 @@ func TestWatcherReportsAGPUJobThatEndedBeforeItsBoxStopped(t *testing.T) {
 	defer cancel()
 	if err := e.a.Watch(ctx, gpuWatchJob); err != nil || e.push.count() != 1 ||
 		!strings.Contains(e.push.sent[0].msg, "ended, exit 3") || strings.Contains(e.push.sent[0].msg, "lost") {
+		t.Errorf("Watch = %v, pushed %+v", err, e.push.sent)
+	}
+}
+
+// The agent's own cancel leaves a mark beside the exit file, and the watcher
+// stays quiet about it on a stopped box too.
+func TestWatcherStaysQuietAboutACancelledGPUJobOnAStoppedBox(t *testing.T) {
+	f := &fakePC{t: t}
+	e := gpuWatchEnv(t, f)
+	f.mu.Lock()
+	f.mode, f.stopFor = "mypc", "mypc"
+	base := "pc:my-repo-1234" + workRoot + "/.box/" + gpuWatchJob
+	f.files = map[string]string{base + ".exit": "130\n", base + ".cancelled": ""}
+	f.mu.Unlock()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := e.a.Watch(ctx, gpuWatchJob); err != nil || e.push.count() != 0 || !e.a.exists(gpuWatchJob, ".notified") {
 		t.Errorf("Watch = %v, pushed %+v", err, e.push.sent)
 	}
 }

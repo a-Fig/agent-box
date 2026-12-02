@@ -1251,14 +1251,25 @@ func (a *App) follow(ctx context.Context, rec jobRecord, id jobID) (end jobEnd, 
 			// like, and that job may be running: look before saying lost
 			// (#387). A box that is gone, or stopped with no exit file, is
 			// lost. A job that ended before its box was stopped left its
-			// exit file on the box's disk, and that is its end. Anything
-			// else is followed again, like a broken follow below.
+			// exit file on the box's disk, and that is its end: the code
+			// alone, since a stopped box can't be followed for its log. A
+			// box that runs is followed again, like a broken follow below,
+			// and gives the whole result.
 			found := w.probe(ctx, id)
 			if found == probeLost {
 				return lost()
 			}
-			if code, ok := w.exitOnDisk(ctx, id); ok {
-				return jobEnd{Code: code, Took: took(), Tail: tail.lastLines(tailLines), Source: source}, true
+			if found == probeUnknown {
+				if code, ok := w.onDisk(ctx, id, ".exit"); ok {
+					if _, cancelled := w.onDisk(ctx, id, ".cancelled"); cancelled {
+						a.markNotified(job, "cancel") // the agent's own cancel stays quiet
+						return jobEnd{}, false
+					}
+					n, err := strconv.Atoi(strings.TrimSpace(code))
+					if err == nil {
+						return jobEnd{Code: n, Took: took(), Source: source}, true
+					}
+				}
 			}
 			if found == probeRunning || found == probeDone {
 				backoff = 5 * time.Second
@@ -1292,18 +1303,14 @@ func (a *App) follow(ctx context.Context, rec jobRecord, id jobID) (end jobEnd, 
 	return jobEnd{}, false
 }
 
-// exitOnDisk reads a job's exit code from its box's disk, which works on a
-// stopped box too. ok is false when the file isn't there, can't be read, or
-// doesn't hold a number.
-func (a *App) exitOnDisk(ctx context.Context, id jobID) (code int, ok bool) {
+// onDisk reads one of a job's files (ext is ".exit" or ".cancelled") from its
+// box's disk, which works on a stopped box too. ok is false when the file
+// isn't there or can't be read.
+func (a *App) onDisk(ctx context.Context, id jobID, ext string) (content string, ok bool) {
 	look, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	out, err := a.incusOK(look, "file", "pull", a.target(id.Box)+workRoot+"/.box/"+id.Bare+".exit", "-")
-	if err != nil {
-		return 0, false
-	}
-	code, err = strconv.Atoi(strings.TrimSpace(out))
-	return code, err == nil
+	out, err := a.incusOK(look, "file", "pull", a.target(id.Box)+workRoot+"/.box/"+id.Bare+ext, "-")
+	return out, err == nil
 }
 
 // What probe found out about a job whose follow broke.
