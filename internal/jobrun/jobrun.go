@@ -79,19 +79,33 @@ exit "$status"`, secs, Shq("exec 2>&4 3>&- 4>&-\n"+cmd))
 // same repo in the same box take turns (flock), since they share the
 // checkout. The payload runs without the lock's FD, so a background child it
 // leaves behind can't keep holding the lock.
+//
+// The payload reaches the wrapper as its first argument and is run with eval,
+// never pasted in as script text. Pasted in, a command bash couldn't parse (an
+// unbalanced quote or parenthesis, a here-document with no end) took the rest
+// of the wrapper with it: the wrapper died before writing <job>.exit, and the
+// job was reported as lost (#378). Now bash's error is in the log and the job
+// ends with bash's status, 2 for a syntax error; lines before the one that
+// doesn't parse have run, as in any script. No command text can change the
+// wrapper. An argument is quoted once, as the pasted text was, so the payload
+// takes the room in the start command that it did before: Windows caps a
+// command line at 32,767 characters, and a second level of quoting would have
+// turned each single quote in the command into 13 characters.
 func StartScript(root, job, ref, repo, payload string) string {
 	w := root
 	f := w + "/.box/" + job
-	inner := fmt.Sprintf(`export `+digest.JobVar+`=%[2]s
+	// set -- clears the arguments, so the payload sees none, as it always has.
+	inner := fmt.Sprintf(`__box_payload=$1; set --
+export `+digest.JobVar+`=%[2]s
 echo "$$" > %[2]s.pid.tmp && mv %[2]s.pid.tmp %[2]s.pid || exit 1
 exec 9>%[1]s/.box/%[3]s.lock
 flock 9 || exit 1
-echo %[6]s > %[1]s/.box/%[3]s.checkout.tmp && mv %[1]s/.box/%[3]s.checkout.tmp %[1]s/.box/%[3]s.checkout || exit 1
+echo %[5]s > %[1]s/.box/%[3]s.checkout.tmp && mv %[1]s/.box/%[3]s.checkout.tmp %[1]s/.box/%[3]s.checkout || exit 1
 if git init -q %[1]s/%[3]s && cd %[1]s/%[3]s &&
    git fetch -q %[2]s.bundle refs/agent-box/%[4]s &&
    git checkout -q --force --detach FETCH_HEAD && git clean -fdq; then
   (
-%[5]s
+    eval -- "$__box_payload"
   ) 9>&-
   code=$?
 else
@@ -101,11 +115,11 @@ fi
 rm -f %[2]s.bundle
 echo $code > %[2]s.exit.tmp && ln %[2]s.exit.tmp %[2]s.exit 2>/dev/null
 rm -f %[2]s.exit.tmp
-`, w, f, repo, ref, payload, Shq(job))
+`, w, f, repo, ref, Shq(job))
 	// The log is created before the job starts, so a follow that begins at
-	// once never sees "no job".
-	return JobPIDFn + fmt.Sprintf("mkdir -p %[1]s/.box && : > %[3]s.log && echo %[4]s > %[3]s.repo && { setsid nohup bash -lc %[2]s >> %[3]s.log 2>&1 < /dev/null & } && [ -n \"$(jobpid %[3]s)\" ]",
-		w, Shq(inner), f, Shq(repo))
+	// once never sees "no job". The word after the script is its $0.
+	return JobPIDFn + fmt.Sprintf("mkdir -p %[1]s/.box && : > %[3]s.log && echo %[4]s > %[3]s.repo && { setsid nohup bash -lc %[2]s bash %[5]s >> %[3]s.log 2>&1 < /dev/null & } && [ -n \"$(jobpid %[3]s)\" ]",
+		w, Shq(inner), f, Shq(repo), Shq(payload))
 }
 
 // ShellCommand runs a single argument as a shell string ("go test ./... && x")

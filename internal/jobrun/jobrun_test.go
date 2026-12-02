@@ -53,6 +53,23 @@ func TestPayloadIncludesDigestWrappers(t *testing.T) {
 	}
 }
 
+// The payload is one argument of the wrapper, quoted once. A second level of
+// quoting would turn each of its single quotes into 13 characters and push a
+// quote-heavy command past Windows' 32,767-character command line (#378).
+func TestStartScriptPassesThePayloadAsOneArgument(t *testing.T) {
+	start := func(payload string) string {
+		return StartScript("/work", "my-repo.20261125-120000-abcd", "20261125-120000-abcd", "my-repo", payload)
+	}
+	payload := `python3 -c 'print("it'\''s")'`
+	got := start(payload)
+	if n := strings.Count(got, " bash "+Shq(payload)+" >> "); n != 1 {
+		t.Fatalf("the payload should follow the wrapper as its one argument (found %d times):\n%s", n, got)
+	}
+	if want := len(start("")) + len(Shq(payload)) - len(Shq("")); len(got) != want {
+		t.Errorf("start script is %d bytes, want %d: the payload is quoted more than once", len(got), want)
+	}
+}
+
 func TestStartScriptRecordsCheckoutOwnerUnderLock(t *testing.T) {
 	got := StartScript("/work", "my-repo.20261125-120000-abcd", "20261125-120000-abcd", "my-repo", "true")
 	lockAt := strings.Index(got, "flock 9 || exit 1")

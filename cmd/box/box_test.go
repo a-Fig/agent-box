@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -949,6 +950,72 @@ func TestRunEndToEnd(t *testing.T) {
 	r, err = a.Job(ctx, "my-repo.20261123-120000-00ff", 5*time.Second)
 	if err == nil || !strings.Contains(err.Error(), "died") {
 		t.Fatalf("lost job = %+v, %v\n%s", r, err, out)
+	}
+}
+
+// A command bash can't parse ends with bash's own status and its error in the
+// log. Pasted into the wrapper as script text, the five cases marked #378 took
+// the rest of the wrapper with them or changed what it ran, so the job had no
+// exit file and was reported as lost. The others pin what already worked: a
+// timeout, several lines, quotes at every level, no arguments. The real start
+// and follow scripts run here in a local bash.
+func TestRunCommandBashCannotParse(t *testing.T) {
+	bash := gitBash(t)
+	root := filepath.ToSlash(t.TempDir())
+	old := workRoot
+	workRoot = root
+	defer func() { workRoot = old }()
+
+	dir := newRepo(t)
+	a, out := testApp(&fakePC{t: t, bash: bash})
+	quotes := map[string]string{"Q": `it's "here"`}
+	for _, tc := range []struct {
+		name, cmd string
+		env       map[string]string
+		timeout   time.Duration
+		code      int
+		want      string
+	}{
+		{name: "#378: unbalanced quote", cmd: "echo 'oops", code: 2, want: "unexpected EOF"},
+		{name: "#378: unbalanced parenthesis", cmd: "echo oops )", code: 2, want: "syntax error"},
+		// Pasted in, this closed the wrapper's subshell and opened another: exit 5.
+		{name: "#378: text that would close the wrapper's subshell", cmd: "exit 0 ) ; ( exit 5", code: 2, want: "syntax error"},
+		// Bash warns and runs it; pasted in, the document swallowed the wrapper's end.
+		{name: "#378: here-document with no end", cmd: "cat <<EOF\nstill here", code: 0, want: "still here"},
+		// Lines before the one that doesn't parse run first, as in any script. Pasted in, none ran.
+		{name: "#378: a good line before one that doesn't parse", cmd: "echo one\necho 'oops", code: 2, want: "one\n"},
+		{name: "unbalanced quote under a timeout", cmd: "echo 'oops", timeout: time.Minute, code: 2, want: "unexpected EOF"},
+		{name: "several lines", cmd: "echo one\nif true; then\n  echo two\nfi\nexit 4", code: 4, want: "one\ntwo\n"},
+		{name: "quotes in the command and its env", cmd: `echo 'a  b' "$Q" "args:$#"; exit 6`, env: quotes, code: 6, want: `a  b it's "here" args:0`},
+		{name: "quotes under a timeout", cmd: `echo 'a  b' "$Q" "args:$#"; exit 6`, env: quotes, timeout: time.Minute, code: 6, want: `a  b it's "here" args:0`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.timeout > 0 && runtime.GOOS == "windows" {
+				// Git Bash cuts a quoted argument off at about 8,184 characters
+				// (measured 2026-11-30). On Windows CI the start script is
+				// about 7,940, since the runner's long temp path is in it many
+				// times, and the timeout's 425 more put it over: the script was
+				// cut and bash -c didn't parse it. A native program gets the
+				// whole argument, and box hands the script to incus.exe, so a
+				// real run isn't cut. The other cases here are about 245
+				// characters under the same limit on CI.
+				t.Skip("Git Bash cuts the start script off at about 8K characters, and a timeout puts it over on CI")
+			}
+			out.Reset()
+			r, err := a.Run(context.Background(), RunOpts{Dir: dir, Cmd: []string{tc.cmd}, Env: tc.env, Timeout: tc.timeout})
+			got := strings.ReplaceAll(out.String(), "\r", "")
+			if err != nil || r.State != stateDone || r.Code != tc.code || !strings.Contains(got, tc.want) {
+				t.Fatalf("Run = %+v, %v; want done with exit %d and %q in the output\n%s", r, err, tc.code, tc.want, got)
+			}
+			// The wrapper ran to its end: it recorded the exit and removed the bundle.
+			exit, err := os.ReadFile(filepath.Join(root, ".box", r.Job+".exit"))
+			if err != nil || strings.TrimSpace(string(exit)) != fmt.Sprint(tc.code) {
+				t.Errorf("exit file = %q, %v; want %d", exit, err, tc.code)
+			}
+			if left, _ := filepath.Glob(filepath.Join(root, ".box", "*.bundle")); len(left) != 0 {
+				t.Errorf("bundles left behind: %v", left)
+			}
+		})
 	}
 }
 
