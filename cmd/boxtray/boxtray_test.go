@@ -59,6 +59,8 @@ func TestStatusText(t *testing.T) {
 	}{
 		{mode.Status{Chosen: mode.Full, Running: 2}, "Full, 2 running"},
 		{mode.Status{Chosen: mode.Shared, Down: true}, "Shared chosen, WSL not running"},
+		{mode.Status{Chosen: mode.MyPC, Down: true, Off: true}, "My PC, WSL off"},
+		{mode.Status{Chosen: mode.Full, Down: true, Starting: true}, "Full, starting WSL"},
 	}
 	for _, c := range cases {
 		if got := statusText(c.st); got != c.want {

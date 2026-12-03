@@ -16,8 +16,6 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-const distro = "agents"
-
 // keepAliveTask is the scheduled task provision/install-pc.ps1 registers: its
 // `wsl.exe -d agents --exec sleep infinity` keeps the distro running. When the
 // distro is terminated that wsl.exe exits 1 and the task doesn't rerun it.
@@ -79,6 +77,30 @@ func newCacheDrop(s *winSensors, busy func() bool) *cacheDrop {
 		logf: lg.Printf,
 		busy: busy,
 	}
+}
+
+// runningDistros asks wsl.exe which distros run. It never starts one.
+func runningDistros(ctx context.Context) ([]string, error) {
+	ctx, cancel := context.WithTimeout(ctx, wslListTimeout)
+	defer cancel()
+	out, err := hidden(exec.CommandContext(ctx, "wsl.exe", "-l", "--running", "-q")).Output()
+	return distroNames(out), err
+}
+
+// shutdownWSL stops every distro and the WSL VM.
+func shutdownWSL(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, wslTerminateTimeout)
+	defer cancel()
+	if err := hidden(exec.CommandContext(ctx, "wsl.exe", "--shutdown")).Run(); err != nil {
+		return fmt.Errorf("wsl --shutdown: %w", err)
+	}
+	return nil
+}
+
+// newShutdown is the wslShutdown both enforcers use on the PC.
+func newShutdown(host *hostFile, drop *cacheDrop, aside func() bool) *wslShutdown {
+	return &wslShutdown{inc: mode.CLI{Run: wslIncus}, host: host.load, distros: runningDistros,
+		stop: shutdownWSL, aside: aside, drop: drop, logf: lg.Printf}
 }
 
 // winSensors implements Sensors with Windows APIs.

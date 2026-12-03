@@ -59,7 +59,7 @@ func headlessLogPath() string { return filepath.Join(filepath.Dir(logPath()), "b
 // runHeadless is `boxtray.exe --headless`, run by the agent-box-enforcer
 // scheduled task from startup, with or without anyone logged on. It runs the
 // same mode loop as the tray, with Full as the default until a pick is
-// stored in the project (a tray click or a dashboard request), and it stands aside, writing nothing, while the interactive tray
+// stored in the project or host.json (a tray click or a dashboard request), and it stands aside, writing nothing, while the interactive tray
 // runs. It returns only if another headless enforcer already runs.
 func runHeadless() {
 	lg = openLog(headlessLogPath(), maxLogBytes)
@@ -80,6 +80,7 @@ func runHeadless() {
 	hb.usage = (&usageReader{}).read
 	sensors := &winSensors{}
 	drop := newCacheDrop(sensors, trayRunning)
+	host := newHostFile()
 	cfg := loopCfg{
 		Manager: func() *mode.Manager {
 			hb.last = time.Time{} // say so at once after standing aside
@@ -87,6 +88,14 @@ func runHeadless() {
 			// Full is only the default: the project's chosen mode (a tray
 			// pick or a dashboard request) replaces it on the first tick.
 			m := mode.New(inc, mode.Full)
+			if hs := host.load(); hs.Mode != "" {
+				m.SetSaved(hs.Mode, hs.At)
+			}
+			m.Persist = func(c mode.Mode, at time.Time) {
+				if err := host.save(c, at); err != nil {
+					lg.Printf("could not save the mode in host.json: %v", err)
+				}
+			}
 			m.Handshake, m.Logf = true, lg.Printf
 			m.Reclaim = mode.CgroupReclaim{Run: wslRoot} // swap limits are part of the job
 			return m
@@ -96,8 +105,10 @@ func runHeadless() {
 			drop.setPaused(aside) // the tray's Release memory can't see this process's drop
 			return aside
 		},
-		Beat: hb.beat,
-		Logf: lg.Printf,
+		Beat:     hb.beat,
+		Logf:     lg.Printf,
+		KeepOff:  func(m *mode.Manager) bool { return keepOff(host.load(), m) },
+		Shutdown: newShutdown(host, drop, trayRunning).observe,
 		Maintain: autoUpdater(os.Args[1:], inc, lg.Printf, func(start func() bool) {
 			drop.setPaused(true)
 			if start() {

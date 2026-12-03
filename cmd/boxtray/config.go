@@ -57,21 +57,30 @@ func loadDashboardURL(path string) string {
 
 var saveMu sync.Mutex // a click and an adopted request may save at once
 
-// saveMode writes the mode atomically, keeping every other key the file has.
+// saveMode writes the mode to boxtray.json. host.json has the pick the
+// enforcers act on; this copy is for a release from before it.
 func saveMode(path string, m mode.Mode) error {
 	saveMu.Lock()
 	defer saveMu.Unlock()
+	return saveKeys(path, map[string]any{"mode": m})
+}
+
+// saveKeys writes keys to a JSON file atomically, keeping every other key it
+// has. The caller holds the file's lock.
+func saveKeys(path string, set map[string]any) error {
 	keys := map[string]json.RawMessage{}
 	if b, err := os.ReadFile(path); err == nil {
 		if json.Unmarshal(b, &keys) != nil {
 			keys = map[string]json.RawMessage{} // a corrupt file is replaced, as before
 		}
 	}
-	mb, err := json.Marshal(m)
-	if err != nil {
-		return err
+	for k, v := range set {
+		b, err := json.Marshal(v)
+		if err != nil {
+			return err
+		}
+		keys[k] = b
 	}
-	keys["mode"] = mb
 	b, err := json.Marshal(keys)
 	if err != nil {
 		return err

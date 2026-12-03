@@ -42,15 +42,21 @@ type loopCfg struct {
 	// Logf, if set, records handovers.
 	Logf func(format string, args ...any)
 	// Maintain, if set, is called after every tick, with whether this process is the enforcer
-	// (false while it stands aside); the self-update (update.go) throttles itself.
+	// (false while it stands aside, and while WSL is off on purpose: the update check reads its
+	// channel from Incus, which would start it); the self-update (update.go) throttles itself.
 	Maintain func(ctx context.Context, active bool)
+	// KeepOff, if set and true, means a distro that is down stays down (shutdown.go).
+	KeepOff func(*mode.Manager) bool
+	// Shutdown, if set, is called after every tick's report, and reports whether it ran `wsl --shutdown`.
+	Shutdown func(ctx context.Context, m *mode.Manager, st mode.Status, now time.Time) bool
 }
 
 // run polls until ctx ends. It ticks every interval and immediately on wake
 // (a menu click). report is called with every result (not while idle).
 //
-// While the distro is down it does nothing to Incus. It starts the distro
-// again (StartHost, at most every hostStartEvery), but never while "Release
+// While the distro is down it does nothing to Incus. Unless KeepOff says to
+// leave it down (#367), it starts the distro again (StartHost, at most every
+// hostStartEvery; at once when KeepOff turns false), but never while "Release
 // memory" runs: once that has finished, the distro comes back without the
 // boxes' memory, so agent-box stays reachable (#204).
 func run(ctx context.Context, cfg loopCfg, s Sensors, interval time.Duration, wake <-chan struct{}, report func(mode.Status)) {
@@ -61,6 +67,7 @@ func run(ctx context.Context, cfg loopCfg, s Sensors, interval time.Duration, wa
 	}
 	var m *mode.Manager
 	var lastStart time.Time
+	var startFailed bool
 	tick := func() {
 		if cfg.Idle != nil && cfg.Idle() {
 			if m != nil {
@@ -82,15 +89,20 @@ func run(ctx context.Context, cfg loopCfg, s Sensors, interval time.Duration, wa
 			now := time.Now()
 			st = m.Tick(ctx, now)
 			if cfg.Beat != nil && !st.Down {
-				cfg.Beat(ctx, now)
+				// Guarded: a tick cut short by Release memory can come back
+				// not Down, and the heartbeat would start the distro (#376).
+				m.Guard(ctx, func(ctx context.Context) error { cfg.Beat(ctx, now); return nil })
 			}
+		} else if cfg.KeepOff != nil && cfg.KeepOff(m) {
+			st = mode.Status{Chosen: m.Chosen(), Down: true, Off: true}
+			lastStart = time.Time{}
 		} else {
 			st = mode.Status{Chosen: m.Chosen(), Down: true}
 			if now := time.Now(); now.Sub(lastStart) >= hostStartEvery {
 				// Under the manager's guard, so the start and this
 				// enforcer's release never overlap. Idle is asked again
 				// there: a tray that has just started owns the release.
-				tried, err := m.StartHost(ctx, func(ctx context.Context) error {
+				tried, err := m.Guard(ctx, func(ctx context.Context) error {
 					if cfg.Idle != nil && cfg.Idle() {
 						return errStandAside
 					}
@@ -100,7 +112,7 @@ func run(ctx context.Context, cfg loopCfg, s Sensors, interval time.Duration, wa
 				switch {
 				case errors.Is(err, errStandAside):
 				case tried:
-					lastStart = now
+					lastStart, startFailed = now, err != nil
 					if err != nil {
 						logf("starting the WSL distro: %v", err)
 					}
@@ -109,10 +121,16 @@ func run(ctx context.Context, cfg loopCfg, s Sensors, interval time.Duration, wa
 				}
 			}
 		}
+		st.Starting = (st.Down || st.Err != nil) && !st.Off && !startFailed && !m.Releasing() &&
+			!lastStart.IsZero() && time.Since(lastStart) < hostStartEvery
 		s.HoldAwake(st.Running > 0)
 		report(st)
+		off := st.Off
+		if cfg.Shutdown != nil && cfg.Shutdown(ctx, m, st, time.Now()) {
+			off = true
+		}
 		if cfg.Maintain != nil {
-			cfg.Maintain(ctx, true)
+			cfg.Maintain(ctx, !off)
 		}
 	}
 	t := time.NewTicker(interval)

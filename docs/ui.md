@@ -48,7 +48,8 @@ Incus's own UI stays on port 8443, for raw admin.
 
 ### When the PC can't be reached
 
-`boxd` lives in the distro, so it is gone whenever the PC is off or asleep, or WSL has stopped. The
+`boxd` lives in the distro, so it is gone whenever the PC is off or asleep, or WSL has stopped. With
+the WSL shutdown on, it stays gone in My PC until the mode changes (DESIGN.md, Memory). Otherwise the
 tray's **Release memory** stops the distro until the enforcer restarts it, usually within a minute.
 When the tray sees the distro running again, it drops the shared WSL VM's cache once (DESIGN.md,
 Memory). During the outage, the page shows "PC unreachable", names the
