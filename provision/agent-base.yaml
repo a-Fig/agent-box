@@ -294,6 +294,10 @@ config:
           fi
           systemctl disable docker.service containerd.service
           systemctl enable docker.socket
+          # The install started dockerd in the builder; stop it and drop its state (engine ID
+          # included) so every box starts its own.
+          systemctl stop docker.service docker.socket containerd.service
+          rm -rf /var/lib/docker /var/lib/containerd
           if id ubuntu >/dev/null 2>&1; then usermod -aG docker ubuntu; fi
     runcmd:
       - [bash, -c, "/usr/local/sbin/agent-box-provision.sh >> /var/log/agent-box-provision.log 2>&1"]

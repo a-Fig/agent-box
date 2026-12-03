@@ -510,7 +510,7 @@ if [ "$BUILD_BASE" -eq 1 ]; then
     # create it on a fresh host), keeping the previous fingerprint in the store and leaving the
     # deferred default-profile update untouched if the alias switch fails.
     pub_out=$(LC_ALL=C incus publish "$builder" --project "$PROJECT" \
-      description="agent-box base: git, build-essential, Go, Node LTS, uv, JDK 17, Android SDK (lazy), gh, Chromium libraries" \
+      description="agent-box base: git, build-essential, Go, Node LTS, uv, JDK 17, Android SDK (lazy), gh, Chromium libraries, Docker" \
       agent_box.cloud_init=disabled) || die "failed to publish image from '$builder'"
     new_fp=$(printf '%s\n' "$pub_out" | awk '{ for (i=1; i<=NF; i++) if (length($i) == 64 && $i ~ /^[0-9a-f]+$/) fp=$i } END { print fp }')
     [[ "$new_fp" =~ ^[0-9a-f]{64}$ ]] || die "could not parse published image fingerprint from: $pub_out"
