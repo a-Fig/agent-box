@@ -26,4 +26,4 @@ EOF on Incus image lookup gets one retry.
 
 **Sizes** (`size`): small, medium (default), large (Gradle). **GPU**: `gpu: true` (one at a time; My PC stops it).
 
-Toolchain: Ubuntu 24.04, Go 1.27.3, Node LTS, uv, JDK 17, Android SDK 34/35 (lazy, ~1 GB first run), gh, git, build-essential, Chromium libraries (Puppeteer: `--no-sandbox`).
+Toolchain: Ubuntu 24.04, Go 1.27.3, Node LTS, uv, JDK 17, Android SDK 34/35 (lazy, ~1 GB first run), gh, git, build-essential, Chromium libraries (Puppeteer: `--no-sandbox`), Docker Engine with compose (Testcontainers works; each box pulls its own images).

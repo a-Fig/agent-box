@@ -277,5 +277,23 @@ config:
             apt-get update -qq
             apt-get install -y -qq gh
           fi
+
+          # Docker Engine for compose and Testcontainers suites (#397). Runs nested in the unprivileged
+          # box (security.nesting) with no extra profile keys; on the btrfs pool it picks the
+          # containerd overlayfs snapshotter. Tried in a box on 2026-12-03. Only docker.socket starts
+          # at boot, so dockerd and containerd cost nothing until the first docker call.
+          if ! command -v docker >/dev/null 2>&1; then
+            install -d -m 0755 /etc/apt/keyrings
+            curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
+            chmod a+r /etc/apt/keyrings/docker.asc
+            . /etc/os-release
+            echo "deb [arch=${arch} signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu ${VERSION_CODENAME} stable" \
+              > /etc/apt/sources.list.d/docker.list
+            apt-get update -qq
+            apt-get install -y -qq docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+          fi
+          systemctl disable docker.service containerd.service
+          systemctl enable docker.socket
+          if id ubuntu >/dev/null 2>&1; then usermod -aG docker ubuntu; fi
     runcmd:
       - [bash, -c, "/usr/local/sbin/agent-box-provision.sh >> /var/log/agent-box-provision.log 2>&1"]
