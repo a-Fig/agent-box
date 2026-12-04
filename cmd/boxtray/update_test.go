@@ -361,3 +361,45 @@ func TestReleaseCutsShortTrayUpdateRead(t *testing.T) {
 		t.Fatalf("after interrupted read: GitHub checks %d, restarts %d", gh.asks, *restarts)
 	}
 }
+
+func TestTraySkipsUpdateWhenReleaseFinishesDuringVersionProbe(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	inc := &noIncus{}
+	s := &fakeSensors{up: true}
+	m := mode.New(inc, mode.MyPC)
+	host := hostState{Mode: mode.MyPC, WSLShutdown: true}
+	m.HostOff = func(ctx context.Context) bool { return keepOff(host, m) && !s.HostUp(ctx) }
+	gh := &trayReleases{latest: "v0.4.0"}
+	u, restarts, _ := newTestTrayUpdater(t, "v0.3.0", "v0.3.0", gh)
+	u.Setting = guardedProjectSetting(m)
+	callsAtRelease := 0
+	u.Run = func(ctx context.Context, exe string, args ...string) (string, error) {
+		if s.up {
+			if !m.BeginRelease(ctx) {
+				t.Fatal("could not begin Release memory")
+			}
+			s.up = false
+			m.EndRelease()
+			callsAtRelease = inc.calls
+		}
+		return readVersion(ctx, exe, args...)
+	}
+	run(ctx, loopCfg{
+		Manager: func() *mode.Manager { return m },
+		KeepOff: func(m *mode.Manager) bool { return keepOff(host, m) },
+		Maintain: func(ctx context.Context, active bool) {
+			if !active {
+				t.Fatal("expected a due update check after a tick with WSL up")
+			}
+			u.maintain(ctx, active)
+			cancel()
+		},
+	}, s, time.Hour, nil, func(mode.Status) {})
+	if s.up || m.Releasing() {
+		t.Fatal("Release memory did not finish during the version probe")
+	}
+	if inc.calls != callsAtRelease || gh.asks != 0 || *restarts != 0 {
+		t.Fatalf("after release: Incus calls %d, GitHub checks %d, restarts %d", inc.calls-callsAtRelease, gh.asks, *restarts)
+	}
+}

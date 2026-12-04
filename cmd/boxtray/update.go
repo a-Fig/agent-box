@@ -68,6 +68,10 @@ func guardedProjectSetting(m *mode.Manager) func(context.Context) (string, strin
 	return func(ctx context.Context) (string, string, error) {
 		var channel, hold string
 		ran, err := m.Guard(ctx, func(ctx context.Context) error {
+			// Release memory may have finished since the mode loop saw WSL up.
+			if m.HostOff != nil && m.HostOff(ctx) {
+				return errors.New("WSL is off on purpose")
+			}
 			var err error
 			channel, hold, err = read(ctx)
 			return err
