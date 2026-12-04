@@ -177,7 +177,7 @@ func main() {
 	hb := newHeartbeat(mgr.Incus, mode.EnforcerTray, lg.Printf)
 	hb.usage = (&usageReader{}).read
 	restarts := make(chan func() bool, 1)
-	up := autoUpdater(os.Args[1:], mgr.Incus, lg.Printf, func(start func() bool) {
+	up := autoUpdater(os.Args[1:], guardedProjectSetting(mgr), lg.Printf, func(start func() bool) {
 		finish := func() bool {
 			drop.setPaused(true)
 			if finishUpdate(&releases, mgr, quitTimeout, lg.Printf, start) {

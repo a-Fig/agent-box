@@ -109,7 +109,7 @@ func runHeadless() {
 		Logf:     lg.Printf,
 		KeepOff:  func(m *mode.Manager) bool { return keepOff(host.load(), m) },
 		Shutdown: newShutdown(host, drop, trayRunning).observe,
-		Maintain: autoUpdater(os.Args[1:], inc, lg.Printf, func(start func() bool) {
+		Maintain: autoUpdater(os.Args[1:], projectSetting(inc), lg.Printf, func(start func() bool) {
 			drop.setPaused(true)
 			if start() {
 				os.Exit(0)

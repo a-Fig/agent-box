@@ -17,9 +17,11 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"time"
 
+	"github.com/a-Fig/agent-box/internal/mode"
 	"github.com/a-Fig/agent-box/internal/update"
 )
 
@@ -46,6 +48,36 @@ type trayUpdater struct {
 }
 
 const trayAsset = "boxtray-windows-amd64.exe"
+
+// projectSetting reads the host's update choice from the project.
+func projectSetting(inc mode.Incus) func(context.Context) (string, string, error) {
+	return func(ctx context.Context) (string, string, error) {
+		channel, err := inc.ProjectConfig(ctx, update.ChannelKey)
+		if err != nil {
+			return "", "", err
+		}
+		hold, err := inc.ProjectConfig(ctx, update.HoldKey)
+		return channel, hold, err
+	}
+}
+
+// Only the project reads need the guard. The restart stores the pending mode
+// using the same manager lock.
+func guardedProjectSetting(m *mode.Manager) func(context.Context) (string, string, error) {
+	read := projectSetting(m.Incus)
+	return func(ctx context.Context) (string, string, error) {
+		var channel, hold string
+		ran, err := m.Guard(ctx, func(ctx context.Context) error {
+			var err error
+			channel, hold, err = read(ctx)
+			return err
+		})
+		if !ran && err == nil {
+			return "", "", errors.New("Release memory blocked the read")
+		}
+		return channel, hold, err
+	}
+}
 
 // maintain runs on every tick of the mode loop. The active enforcer asks GitHub at most hourly;
 // every process probes boxtray.exe only when the file has changed. active says whether this
