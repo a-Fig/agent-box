@@ -23,29 +23,17 @@ import (
 const afterUpdate = "--after-update"
 
 // autoUpdater is the updater the mode loop runs, or nil when AGENT_BOX_NO_UPDATE is set. It reads
-// the host's update channel from the project through inc at each hourly check.
-func autoUpdater(args []string, inc mode.Incus, logf func(string, ...any), restart func(start func() bool)) *trayUpdater {
+// the host's update choice through setting at each hourly check.
+func autoUpdater(args []string, setting func(context.Context) (string, string, error), logf func(string, ...any), restart func(start func() bool)) *trayUpdater {
 	if update.EnvOff(os.Getenv(update.NoUpdateEnv)) {
 		logf("update: off (AGENT_BOX_NO_UPDATE)")
 		return nil
 	}
 	u := newTrayUpdater(args, logf, restart)
 	if u != nil {
-		u.Setting = projectSetting(inc)
+		u.Setting = setting
 	}
 	return u
-}
-
-// projectSetting reads the host's update choice from the project.
-func projectSetting(inc mode.Incus) func(context.Context) (string, string, error) {
-	return func(ctx context.Context) (string, string, error) {
-		channel, err := inc.ProjectConfig(ctx, update.ChannelKey)
-		if err != nil {
-			return "", "", err
-		}
-		hold, err := inc.ProjectConfig(ctx, update.HoldKey)
-		return channel, hold, err
-	}
 }
 
 // newTrayUpdater is this process's updater. args are the process's own (without the program),
