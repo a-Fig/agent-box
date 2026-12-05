@@ -176,6 +176,43 @@ func (s *Socket) Project(ctx context.Context) (Project, error) {
 	return p, nil
 }
 
+// CacheUsage reads the project's shared cache volume usage and quota from Incus.
+// ok is false when the volume does not exist or reports no quota.
+func (s *Socket) CacheUsage(ctx context.Context) (used, total int64, ok bool, err error) {
+	path := "/1.0/storage-pools/default/volumes/custom/cache/state?project=" + url.QueryEscape(s.Proj)
+	req, err := http.NewRequestWithContext(ctx, "GET", "http://incus"+path, nil)
+	if err != nil {
+		return 0, 0, false, err
+	}
+	resp, err := s.client.Do(req)
+	if err != nil {
+		return 0, 0, false, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		return 0, 0, false, nil
+	}
+	var env struct {
+		Error    string `json:"error"`
+		Metadata struct {
+			Usage struct {
+				Used  int64 `json:"used"`
+				Total int64 `json:"total"`
+			} `json:"usage"`
+		} `json:"metadata"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&env); err != nil {
+		return 0, 0, false, fmt.Errorf("incus %s: %w", path, err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		return 0, 0, false, fmt.Errorf("incus %s: %s: %s", path, resp.Status, env.Error)
+	}
+	if env.Metadata.Usage.Total <= 0 {
+		return 0, 0, false, nil
+	}
+	return env.Metadata.Usage.Used, env.Metadata.Usage.Total, true, nil
+}
+
 func (s *Socket) Exec(ctx context.Context, name, script string, args ...string) ([]byte, error) {
 	argv := append([]string{"exec", "--project", s.Proj, name, "--", "bash", "-c", script, "boxd"}, args...)
 	cmd := exec.CommandContext(ctx, "incus", argv...)
