@@ -384,6 +384,60 @@ func TestHostCacheStoreSymlinkConfinement(t *testing.T) {
 	})
 }
 
+func TestSameOpenedDir(t *testing.T) {
+	base := t.TempDir()
+	dirA := filepath.Join(base, "a")
+	dirB := filepath.Join(base, "b")
+	fileA := filepath.Join(base, "f")
+	if err := os.Mkdir(dirA, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(dirB, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(fileA, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	root, err := os.OpenRoot(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	infoA, err := root.Lstat("a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	infoB, err := root.Lstat("b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	infoF, err := root.Lstat("f")
+	if err != nil {
+		t.Fatal(err)
+	}
+	subA, err := root.OpenRoot("a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer subA.Close()
+	openedA, err := subA.Stat(".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !sameOpenedDir(infoA, openedA) {
+		t.Error("sameOpenedDir(a, opened a) = false, want true")
+	}
+	if sameOpenedDir(infoB, openedA) {
+		t.Error("sameOpenedDir(b, opened a) = true, want false")
+	}
+	if sameOpenedDir(infoF, infoF) {
+		t.Error("sameOpenedDir(file, file) = true, want false")
+	}
+	if sameOpenedDir(nil, openedA) || sameOpenedDir(infoA, nil) {
+		t.Error("sameOpenedDir with nil = true, want false")
+	}
+}
+
 func TestHostCacheStoreMissingDir(t *testing.T) {
 	if got := filepath.ToSlash(HostCacheVolumeDir("agents")); got != "/var/lib/incus/storage-pools/default/custom/agents_cache" {
 		t.Errorf("HostCacheVolumeDir(agents) = %q", got)

@@ -20,11 +20,11 @@ const (
 	// cacheTrimTargetPct is the target /cache share trimming aims to reach.
 	cacheTrimTargetPct = 55
 	// cacheTrimMinAge is a best-effort guard for running Go builds: Go's
-	// DiskCache.markUsed updates mtime on use at least once per hour
-	// (cmd/go/internal/cache/cache.go), so skipping entries untouched for less
-	// than 4 hours makes a race rare. A concurrent build can still mark an old
-	// entry used between our final stat and unlink, causing a cache miss or,
-	// very rarely, a failed build that needs a rerun.
+	// DiskCache.markUsed refreshes an entry's mtime on access only when it is
+	// at least an hour old (cmd/go/internal/cache/cache.go), so skipping
+	// entries untouched for less than 4 hours makes a race rare. A concurrent
+	// build can still mark an old entry used between our final stat and unlink,
+	// causing a cache miss or, very rarely, a failed build that needs a rerun.
 	cacheTrimMinAge = 4 * time.Hour
 )
 
@@ -173,8 +173,8 @@ func (s *HostCacheStore) Usage(ctx context.Context) (int64, int64, bool, error) 
 
 // goBuildRoot opens and caches an os.Root confined to <volumeDir>/go-build,
 // verifying via the volume Root that go-build is a real directory (not a
-// symlink). Returns (nil, nil) when volumeDir or go-build does not exist or
-// go-build is not a real directory.
+// symlink) and matches the opened handle. Returns (nil, nil) when volumeDir or
+// go-build does not exist or is not a real directory.
 func (s *HostCacheStore) goBuildRoot() (*os.Root, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -189,31 +189,20 @@ func (s *HostCacheStore) goBuildRoot() (*os.Root, error) {
 		return nil, err
 	}
 	defer vol.Close()
-	info, err := vol.Lstat("go-build")
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
-		return nil, nil
-	}
-	gb, err := vol.OpenRoot("go-build")
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
-	}
-	if err != nil {
+	gb, err := openRealSubroot(vol, "go-build")
+	if err != nil || gb == nil {
 		return nil, err
 	}
 	s.goRoot = gb
 	return gb, nil
 }
 
-// openShard opens a 2-hex-digit subdirectory under gb as a confined os.Root,
-// returning (nil, nil) if it does not exist or is not a real directory.
-func openShard(gb *os.Root, sub string) (*os.Root, error) {
-	info, err := gb.Lstat(sub)
+// openRealSubroot opens name inside parent as a confined os.Root only when
+// name is a real directory (not a symlink) and the opened handle matches the
+// Lstat'd directory. Returns (nil, nil) if name does not exist, is not a real
+// directory, or changed before open.
+func openRealSubroot(parent *os.Root, name string) (*os.Root, error) {
+	info, err := parent.Lstat(name)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}
@@ -223,11 +212,34 @@ func openShard(gb *os.Root, sub string) (*os.Root, error) {
 	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
 		return nil, nil
 	}
-	sr, err := gb.OpenRoot(sub)
+	sub, err := parent.OpenRoot(name)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}
-	return sr, err
+	if err != nil {
+		return nil, err
+	}
+	opened, err := sub.Stat(".")
+	if err != nil {
+		sub.Close()
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	if !sameOpenedDir(info, opened) {
+		sub.Close()
+		return nil, nil
+	}
+	return sub, nil
+}
+
+func sameOpenedDir(lstatInfo, openedInfo os.FileInfo) bool {
+	return lstatInfo != nil && openedInfo != nil && openedInfo.IsDir() && os.SameFile(lstatInfo, openedInfo)
+}
+
+func openShard(gb *os.Root, sub string) (*os.Root, error) {
+	return openRealSubroot(gb, sub)
 }
 
 func (s *HostCacheStore) Entries() ([]CacheEntry, error) {
