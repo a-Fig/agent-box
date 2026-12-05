@@ -19,7 +19,7 @@ description: Run heavy test suites and builds from your worktree on a disposable
 7. `box_pull` fetches artifacts (refuses if a later run replaced the checkout; cloud requires `sandbox` mode). Parallel: `new: true`.
 
 CPU throwaways can be reused. `fresh: true` launches clean.
-Results/notices show HEAD, dirty state, snapshot, cloud cost, and /cache ≥80% warnings.
+Results/notices show HEAD, dirty, snapshot, cloud cost; `box_run` warns when /cache ≥80%.
 EOF on Incus image lookup gets one retry.
 
 **Never put secrets in `env`** (`*TOKEN*`, `*SECRET*`, `*KEY*`, `*PASSWORD*` are refused).

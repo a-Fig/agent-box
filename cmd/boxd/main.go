@@ -64,7 +64,9 @@ func main() {
 		sock := boxd.NewSocket(*socket, *project)
 		w := &boxd.Watcher{Incus: sock, Now: time.Now, Logf: log.Printf}
 		reapErr := w.ReapExpired(ctx, *dryRun)
-		cacheErr := boxd.TrimGoCache(ctx, boxd.NewHostCacheStore(sock, boxd.HostCacheDir(*project)), time.Now, *dryRun, log.Printf)
+		cacheStore := boxd.NewHostCacheStore(sock, boxd.HostCacheVolumeDir(*project))
+		_, cacheErr := boxd.TrimGoCache(ctx, cacheStore, time.Now, *dryRun, log.Printf)
+		_ = cacheStore.Close()
 		if reapErr != nil {
 			log.Fatalf("reaper: %v", reapErr)
 		}

@@ -9,7 +9,7 @@ import (
 	"time"
 )
 
-func TestCacheDiskWarning(t *testing.T) {
+func TestCacheDiskSample(t *testing.T) {
 	const gib = int64(1 << 30)
 	withCache := func(name string, used, total int64) instance {
 		return instance{
@@ -19,20 +19,22 @@ func TestCacheDiskWarning(t *testing.T) {
 		}
 	}
 	for name, tc := range map[string]struct {
-		insts []instance
-		want  string
+		insts     []instance
+		want      string
+		wantKnown bool
 	}{
-		"no instances":  {nil, ""},
-		"nil state":     {[]instance{{Name: "a", Status: "Stopped"}}, ""},
-		"zero total":    {[]instance{withCache("a", 10*gib, 0)}, ""},
-		"below 80%":     {[]instance{withCache("a", 39*gib, 50*gib)}, ""},
-		"exact 80%":     {[]instance{withCache("a", 40*gib, 50*gib)}, "box: warning: shared /cache is 80% full (40GiB of 50GiB)"},
-		"84% of 50GiB":  {[]instance{withCache("a", 42*gib+300*(1<<20), 50*gib)}, "box: warning: shared /cache is 84% full (42.3GiB of 50GiB)"},
-		"skips stopped": {[]instance{{Name: "s", Status: "Stopped"}, withCache("r", 45*gib, 50*gib)}, "box: warning: shared /cache is 90% full (45GiB of 50GiB)"},
+		"no instances":  {nil, "", false},
+		"nil state":     {[]instance{{Name: "a", Status: "Stopped"}}, "", false},
+		"zero total":    {[]instance{withCache("a", 10*gib, 0)}, "", false},
+		"below 80%":     {[]instance{withCache("a", 39*gib, 50*gib)}, "", true},
+		"exact 80%":     {[]instance{withCache("a", 40*gib, 50*gib)}, "box: warning: shared /cache is 80% full (40GiB of 50GiB)", true},
+		"84% of 50GiB":  {[]instance{withCache("a", 42*gib+300*(1<<20), 50*gib)}, "box: warning: shared /cache is 84% full (42.3GiB of 50GiB)", true},
+		"skips stopped": {[]instance{{Name: "s", Status: "Stopped"}, withCache("r", 45*gib, 50*gib)}, "box: warning: shared /cache is 90% full (45GiB of 50GiB)", true},
 	} {
 		t.Run(name, func(t *testing.T) {
-			if got := cacheDiskWarning(tc.insts); got != tc.want {
-				t.Errorf("cacheDiskWarning = %q, want %q", got, tc.want)
+			got, known := cacheDiskSample(tc.insts)
+			if got != tc.want || known != tc.wantKnown {
+				t.Errorf("cacheDiskSample = (%q, %v), want (%q, %v)", got, known, tc.want, tc.wantKnown)
 			}
 		})
 	}
@@ -46,6 +48,7 @@ func TestMCPBoxRunCacheWarning(t *testing.T) {
 		t.Helper()
 		a, _ := testApp(f)
 		a.InlineWait = 5 * time.Second
+		a.PausePoll = time.Hour // ensure quick runs finish before watchPause ticks
 		req, _ := json.Marshal(map[string]any{
 			"jsonrpc": "2.0",
 			"id":      1,
@@ -142,6 +145,30 @@ func TestMCPBoxRunCacheWarning(t *testing.T) {
 		}
 		if strings.Contains(text, "shared /cache") {
 			t.Fatalf("unexpected cache warning in text:\n%s", text)
+		}
+	})
+
+	t.Run("warns on cold-start quick run before watchPause ticks", func(t *testing.T) {
+		f := &fakePC{
+			t:    t,
+			mode: "full",
+			launched: func(f *fakePC) {
+				for i := range f.insts {
+					f.insts[i].State = &instanceState{
+						Disk: map[string]diskUsage{"cache": {Usage: 43 * gib, Total: 50 * gib}},
+					}
+				}
+			},
+			log:  "hi\n",
+			exit: "0\n",
+		}
+		text, warnings := runCall(t, f)
+		want := "box: warning: shared /cache is 86% full (43GiB of 50GiB)"
+		if len(warnings) != 1 || warnings[0] != want {
+			t.Fatalf("warnings = %v, want [%q]", warnings, want)
+		}
+		if !strings.Contains(text, want) {
+			t.Fatalf("text missing warning %q:\n%s", want, text)
 		}
 	})
 

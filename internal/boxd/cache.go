@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -18,19 +19,20 @@ const (
 	cacheTrimHighPct = 75
 	// cacheTrimTargetPct is the target /cache share trimming aims to reach.
 	cacheTrimTargetPct = 55
-	// cacheTrimMinAge protects entries recently read or written by running Go
-	// builds: Go's DiskCache.markUsed updates mtime on use at least once per
-	// hour (cmd/go/internal/cache/cache.go), so entries untouched for 4 hours
-	// are safe to remove concurrently with builds.
+	// cacheTrimMinAge is a best-effort guard for running Go builds: Go's
+	// DiskCache.markUsed updates mtime on use at least once per hour
+	// (cmd/go/internal/cache/cache.go), so skipping entries untouched for less
+	// than 4 hours makes a race rare. A concurrent build can still mark an old
+	// entry used between our final stat and unlink, causing a cache miss or,
+	// very rarely, a failed build that needs a rerun.
 	cacheTrimMinAge = 4 * time.Hour
 )
 
-// CacheEntry is one entry under go-build/<00..ff>/*-{a,d}.
+// CacheEntry is one regular file under go-build/<00..ff>/*-{a,d}.
 type CacheEntry struct {
 	Rel     string // "<hh>/<name>-a" or "<hh>/<name>-d"
 	Size    int64
 	ModTime time.Time
-	IsDir   bool
 }
 
 // CacheStore reads the shared /cache volume's quota usage and trims entries
@@ -39,32 +41,33 @@ type CacheStore interface {
 	Usage(ctx context.Context) (used, total int64, ok bool, err error)
 	Entries() ([]CacheEntry, error)
 	ModTime(rel string) (time.Time, error)
-	Remove(rel string, isDir bool) error
+	Remove(rel string) error
 }
 
 // TrimGoCache trims stale /cache/go-build entries (oldest mtime first, never
 // newer than cacheTrimMinAge) when the shared /cache volume is at or above
 // cacheTrimHighPct of its quota, stopping once enough bytes have been freed to
-// bring usage down to about cacheTrimTargetPct.
-func TrimGoCache(ctx context.Context, store CacheStore, now func() time.Time, dryRun bool, logf func(string, ...any)) error {
+// bring usage down to about cacheTrimTargetPct. It returns the number of
+// entries removed and the first non-ErrNotExist error encountered, if any.
+func TrimGoCache(ctx context.Context, store CacheStore, now func() time.Time, dryRun bool, logf func(string, ...any)) (int, error) {
 	if now == nil {
 		now = time.Now
 	}
 	used, total, ok, err := store.Usage(ctx)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	if !ok || total <= 0 || used*100 < total*cacheTrimHighPct {
-		return nil
+		return 0, nil
 	}
 	target := total * cacheTrimTargetPct / 100
 	toFree := used - target
 	if toFree <= 0 {
-		return nil
+		return 0, nil
 	}
 	entries, err := store.Entries()
 	if err != nil {
-		return err
+		return 0, err
 	}
 	cutoff := now().Add(-cacheTrimMinAge)
 	candidates := make([]CacheEntry, 0, len(entries))
@@ -88,7 +91,7 @@ func TrimGoCache(ctx context.Context, store CacheStore, now func() time.Time, dr
 			break
 		}
 		if err := ctx.Err(); err != nil {
-			return err
+			return removed, err
 		}
 		if dryRun {
 			removed++
@@ -107,7 +110,7 @@ func TrimGoCache(ctx context.Context, store CacheStore, now func() time.Time, dr
 		if !mt.Before(now().Add(-cacheTrimMinAge)) {
 			continue
 		}
-		if err := store.Remove(e.Rel, e.IsDir); err != nil {
+		if err := store.Remove(e.Rel); err != nil {
 			if !errors.Is(err, os.ErrNotExist) && firstErr == nil {
 				firstErr = err
 			}
@@ -123,43 +126,121 @@ func TrimGoCache(ctx context.Context, store CacheStore, now func() time.Time, dr
 			logf("reaper: trimmed %d /cache/go-build entries (~%s; /cache was %s of %s)", removed, formatGiB(freed), formatGiB(used), formatGiB(total))
 		}
 	}
-	if removed == 0 && firstErr != nil {
-		return firstErr
-	}
-	return nil
+	return removed, firstErr
 }
 
-// HostCacheDir returns the host path of a project's shared cache volume
-// go-build directory on the default btrfs storage pool.
-func HostCacheDir(project string) string {
+// HostCacheVolumeDir returns the host path of a project's shared cache volume
+// on the default btrfs storage pool.
+func HostCacheVolumeDir(project string) string {
 	vol := "cache"
 	if project != "" && project != "default" {
 		vol = project + "_cache"
 	}
-	return filepath.Join("/var/lib/incus/storage-pools/default/custom", vol, "go-build")
+	return filepath.Join("/var/lib/incus/storage-pools/default/custom", vol)
 }
 
-// HostCacheStore reads /cache usage from Incus and trims go-build entries on
-// the host's btrfs storage pool.
+// HostCacheStore reads /cache usage from Incus and trims go-build entries
+// confined within the cache volume via os.Root.
 type HostCacheStore struct {
-	usage func(ctx context.Context) (used, total int64, ok bool, err error)
-	dir   string
+	usage     func(ctx context.Context) (used, total int64, ok bool, err error)
+	volumeDir string
+
+	mu     sync.Mutex
+	goRoot *os.Root
 }
 
-// NewHostCacheStore makes a CacheStore backed by sock and dir.
-func NewHostCacheStore(sock *Socket, dir string) *HostCacheStore {
-	return &HostCacheStore{usage: sock.CacheUsage, dir: dir}
+// NewHostCacheStore makes a CacheStore backed by sock and the trusted cache
+// volume root directory volumeDir. Call Close when done.
+func NewHostCacheStore(sock *Socket, volumeDir string) *HostCacheStore {
+	return &HostCacheStore{usage: sock.CacheUsage, volumeDir: volumeDir}
+}
+
+// Close releases any open os.Root handle held by the store.
+func (s *HostCacheStore) Close() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.goRoot == nil {
+		return nil
+	}
+	err := s.goRoot.Close()
+	s.goRoot = nil
+	return err
 }
 
 func (s *HostCacheStore) Usage(ctx context.Context) (int64, int64, bool, error) {
 	return s.usage(ctx)
 }
 
-func (s *HostCacheStore) Entries() ([]CacheEntry, error) {
-	top, err := os.ReadDir(s.dir)
+// goBuildRoot opens and caches an os.Root confined to <volumeDir>/go-build,
+// verifying via the volume Root that go-build is a real directory (not a
+// symlink). Returns (nil, nil) when volumeDir or go-build does not exist or
+// go-build is not a real directory.
+func (s *HostCacheStore) goBuildRoot() (*os.Root, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.goRoot != nil {
+		return s.goRoot, nil
+	}
+	vol, err := os.OpenRoot(s.volumeDir)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}
+	if err != nil {
+		return nil, err
+	}
+	defer vol.Close()
+	info, err := vol.Lstat("go-build")
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		return nil, nil
+	}
+	gb, err := vol.OpenRoot("go-build")
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	s.goRoot = gb
+	return gb, nil
+}
+
+// openShard opens a 2-hex-digit subdirectory under gb as a confined os.Root,
+// returning (nil, nil) if it does not exist or is not a real directory.
+func openShard(gb *os.Root, sub string) (*os.Root, error) {
+	info, err := gb.Lstat(sub)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		return nil, nil
+	}
+	sr, err := gb.OpenRoot(sub)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	return sr, err
+}
+
+func (s *HostCacheStore) Entries() ([]CacheEntry, error) {
+	gb, err := s.goBuildRoot()
+	if err != nil || gb == nil {
+		return nil, err
+	}
+	topFile, err := gb.Open(".")
+	if err != nil {
+		return nil, err
+	}
+	top, err := topFile.ReadDir(-1)
+	topFile.Close()
 	if err != nil {
 		return nil, err
 	}
@@ -169,9 +250,16 @@ func (s *HostCacheStore) Entries() ([]CacheEntry, error) {
 		if !isHexByte(name) || !sub.IsDir() || sub.Type()&os.ModeSymlink != 0 {
 			continue
 		}
-		subPath := filepath.Join(s.dir, name)
-		items, err := os.ReadDir(subPath)
+		sr, err := openShard(gb, name)
 		if err != nil {
+			return nil, err
+		}
+		if sr == nil {
+			continue
+		}
+		items, err := readRootDir(sr)
+		if err != nil {
+			sr.Close()
 			if errors.Is(err, os.ErrNotExist) {
 				continue
 			}
@@ -182,62 +270,99 @@ func (s *HostCacheStore) Entries() ([]CacheEntry, error) {
 			if !isGoCacheEntryName(in) || item.Type()&os.ModeSymlink != 0 {
 				continue
 			}
-			full := filepath.Join(subPath, in)
-			info, err := os.Lstat(full)
+			info, err := sr.Lstat(in)
 			if err != nil {
 				if errors.Is(err, os.ErrNotExist) {
 					continue
 				}
+				sr.Close()
 				return nil, err
 			}
-			if info.Mode()&os.ModeSymlink != 0 {
+			if !info.Mode().IsRegular() {
 				continue
 			}
-			rel := name + "/" + in
-			switch {
-			case info.Mode().IsRegular():
-				out = append(out, CacheEntry{Rel: rel, Size: info.Size(), ModTime: info.ModTime()})
-			case info.IsDir():
-				// Go 1.24+ stores cached tool binaries inside a directory ending in -d.
-				out = append(out, CacheEntry{Rel: rel, Size: dirFileBytes(full), ModTime: info.ModTime(), IsDir: true})
-			}
+			out = append(out, CacheEntry{Rel: name + "/" + in, Size: info.Size(), ModTime: info.ModTime()})
 		}
+		sr.Close()
 	}
 	return out, nil
 }
 
 func (s *HostCacheStore) ModTime(rel string) (time.Time, error) {
-	full, err := s.entryPath(rel)
+	sub, name, err := splitCacheRel(rel)
 	if err != nil {
 		return time.Time{}, err
 	}
-	info, err := os.Lstat(full)
+	gb, err := s.goBuildRoot()
 	if err != nil {
 		return time.Time{}, err
 	}
-	if info.Mode()&os.ModeSymlink != 0 {
+	if gb == nil {
+		return time.Time{}, os.ErrNotExist
+	}
+	sr, err := openShard(gb, sub)
+	if err != nil {
+		return time.Time{}, err
+	}
+	if sr == nil {
+		return time.Time{}, os.ErrNotExist
+	}
+	defer sr.Close()
+	info, err := sr.Lstat(name)
+	if err != nil {
+		return time.Time{}, err
+	}
+	if !info.Mode().IsRegular() {
 		return time.Time{}, os.ErrNotExist
 	}
 	return info.ModTime(), nil
 }
 
-func (s *HostCacheStore) Remove(rel string, isDir bool) error {
-	full, err := s.entryPath(rel)
+func (s *HostCacheStore) Remove(rel string) error {
+	sub, name, err := splitCacheRel(rel)
 	if err != nil {
 		return err
 	}
-	if isDir {
-		return os.RemoveAll(full)
+	gb, err := s.goBuildRoot()
+	if err != nil {
+		return err
 	}
-	return os.Remove(full)
+	if gb == nil {
+		return os.ErrNotExist
+	}
+	sr, err := openShard(gb, sub)
+	if err != nil {
+		return err
+	}
+	if sr == nil {
+		return os.ErrNotExist
+	}
+	defer sr.Close()
+	info, err := sr.Lstat(name)
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return os.ErrNotExist
+	}
+	return sr.Remove(name)
 }
 
-func (s *HostCacheStore) entryPath(rel string) (string, error) {
+func readRootDir(r *os.Root) ([]os.DirEntry, error) {
+	f, err := r.Open(".")
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return f.ReadDir(-1)
+}
+
+func splitCacheRel(rel string) (sub, name string, err error) {
 	sub, name, ok := strings.Cut(rel, "/")
 	if !ok || !isHexByte(sub) || !isGoCacheEntryName(name) || strings.Contains(name, "/") || strings.Contains(name, "\\") {
-		return "", fmt.Errorf("invalid cache entry path %q", rel)
+		return "", "", fmt.Errorf("invalid cache entry path %q", rel)
 	}
-	return filepath.Join(s.dir, sub, name), nil
+	return sub, name, nil
 }
 
 func isHexByte(s string) bool {
@@ -255,23 +380,6 @@ func isHexByte(s string) bool {
 
 func isGoCacheEntryName(name string) bool {
 	return len(name) > 2 && (strings.HasSuffix(name, "-a") || strings.HasSuffix(name, "-d"))
-}
-
-func dirFileBytes(dir string) int64 {
-	items, err := os.ReadDir(dir)
-	if err != nil {
-		return 0
-	}
-	var sum int64
-	for _, it := range items {
-		if it.Type()&os.ModeSymlink != 0 || it.IsDir() {
-			continue
-		}
-		if info, err := it.Info(); err == nil && info.Mode().IsRegular() {
-			sum += info.Size()
-		}
-	}
-	return sum
 }
 
 func formatGiB(n int64) string {
