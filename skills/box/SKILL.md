@@ -19,11 +19,10 @@ description: Run heavy test suites and builds from your worktree on a disposable
 7. `box_pull` fetches artifacts (refuses if a later run replaced the checkout; cloud requires `sandbox` mode). Parallel: `new: true`.
 
 CPU throwaways can be reused. `fresh: true` launches clean.
-Results/notices show HEAD, dirty, snapshot, cloud cost; `box_run` warns when /cache ≥80%.
-EOF on Incus image lookup gets one retry.
+Results/notices show HEAD, dirty, snapshot, cost; `box_run` warns when /cache ≥80%.
 
 **Never put secrets in `env`** (`*TOKEN*`, `*SECRET*`, `*KEY*`, `*PASSWORD*` are refused).
 
 **Sizes** (`size`): small, medium (default), large (Gradle). **GPU**: `gpu: true` (one at a time; My PC stops it).
 
-Toolchain: Ubuntu 24.04, Go 1.27.3, Node LTS, uv, JDK 17, Android SDK 34/35 (lazy, ~1 GB first run), gh, git, build-essential, Chromium libraries (Puppeteer: `--no-sandbox`), Docker with compose (Docker Hub rate-limits pulls).
+Toolchain: Ubuntu 24.04, Go 1.27.3, Node LTS, uv, JDK 17, Android SDK 34/35 (lazy, ~1 GB first run), gh, git, build-essential, Chromium libraries (Puppeteer: `--no-sandbox`), Docker with compose (Docker Hub rate-limits pulls): run compose, Testcontainers and `docker build` here, not locally.
