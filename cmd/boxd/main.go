@@ -61,9 +61,17 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	if *reap {
-		w := &boxd.Watcher{Incus: boxd.NewSocket(*socket, *project), Now: time.Now, Logf: log.Printf}
-		if err := w.ReapExpired(ctx, *dryRun); err != nil {
-			log.Fatalf("reaper: %v", err)
+		sock := boxd.NewSocket(*socket, *project)
+		w := &boxd.Watcher{Incus: sock, Now: time.Now, Logf: log.Printf}
+		reapErr := w.ReapExpired(ctx, *dryRun)
+		cacheStore := boxd.NewHostCacheStore(sock, boxd.HostCacheVolumeDir(*project))
+		_, cacheErr := boxd.TrimGoCache(ctx, cacheStore, time.Now, *dryRun, log.Printf)
+		_ = cacheStore.Close()
+		if reapErr != nil {
+			log.Fatalf("reaper: %v", reapErr)
+		}
+		if cacheErr != nil {
+			log.Fatalf("reaper: cache trim: %v", cacheErr)
 		}
 		return
 	}

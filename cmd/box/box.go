@@ -199,6 +199,39 @@ type instance struct {
 	Config         map[string]string `json:"config"`
 	ExpandedConfig map[string]string `json:"expanded_config"`
 	CreatedAt      time.Time         `json:"created_at"`
+	State          *instanceState    `json:"state,omitempty"`
+}
+
+type instanceState struct {
+	Disk map[string]diskUsage `json:"disk,omitempty"`
+}
+
+type diskUsage struct {
+	Usage int64 `json:"usage"`
+	Total int64 `json:"total"`
+}
+
+const cacheWarnPct = 80
+
+// cacheDiskSample reads shared /cache usage from the first running instance
+// that reports it. known is true when any instance reported a positive /cache
+// quota; warning is non-empty when usage is at or above cacheWarnPct.
+func cacheDiskSample(insts []instance) (warning string, known bool) {
+	for _, in := range insts {
+		if in.State == nil {
+			continue
+		}
+		d, ok := in.State.Disk["cache"]
+		if !ok || d.Total <= 0 {
+			continue
+		}
+		if d.Usage*100 >= d.Total*cacheWarnPct {
+			pct := d.Usage * 100 / d.Total
+			return fmt.Sprintf("box: warning: shared /cache is %d%% full (%s of %s)", pct, gib(d.Usage), gib(d.Total)), true
+		}
+		return "", true
+	}
+	return "", false
 }
 
 func (a *App) list(ctx context.Context) ([]instance, error) {
@@ -1127,8 +1160,10 @@ type JobResult struct {
 	Digest string     `json:"digest,omitempty"`
 	Cost   *cloudCost `json:"cost,omitempty"`
 
-	throwaway bool       // a queued job's box is a throwaway, kept after the job
-	fleetHost *fleetHost // exact fleet destination when dispatched via fleet routing
+	throwaway  bool       // a queued job's box is a throwaway, kept after the job
+	fleetHost  *fleetHost // exact fleet destination when dispatched via fleet routing
+	cacheKnown bool       // whether watchPause observed /cache disk state
+	cacheWarn  string     // one-line /cache warning observed while following
 }
 
 // Run syncs the worktree to a box, runs the command there and follows its
@@ -1454,7 +1489,30 @@ func (a *App) runOnHost(ctx context.Context, o RunOpts, sz mode.Size, targetHost
 		}
 		return r, nil, startErr
 	}
+	cacheWarn, cacheKnown := cacheDiskSample(insts)
+	if cacheWarn != "" {
+		a.warn(cacheWarn)
+	}
 	attached, err := a.attach(ctx, pubID, o.Wait, snap.source)
+	switch {
+	case cacheWarn != "":
+	case attached.cacheWarn != "":
+		a.warn(attached.cacheWarn)
+	case !cacheKnown && !attached.cacheKnown && err == nil && (attached.State == stateDone || attached.State == stateDetached):
+		// Cold start where no box was running before launch and the job ended
+		// before watchPause polled: take one bounded sample while the box is up.
+		limit := a.PollTimeout
+		if limit <= 0 {
+			limit = pollTimeout
+		}
+		look, cancel := context.WithTimeout(ctx, limit)
+		if after, lerr := a.list(look); lerr == nil {
+			if w, _ := cacheDiskSample(after); w != "" {
+				a.warn(w)
+			}
+		}
+		cancel()
+	}
 	r.State, r.Code, r.Digest, r.Source = attached.State, attached.Code, attached.Digest, attached.Source
 	recoveredEnd := false
 	if err != nil && ctx.Err() == nil && !sz.GPU && a.Project == mode.Project {
@@ -1980,7 +2038,7 @@ func pausedGPU(job string) string {
 // alone proves nothing: the tray writes it before it freezes, and a freeze
 // can fail. A look that errors or stalls past PollTimeout waits for the next
 // tick.
-func (a *App) watchPause(ctx context.Context, box string, stop context.CancelFunc, hit, gpu *atomic.Bool) {
+func (a *App) watchPause(ctx context.Context, box string, stop context.CancelFunc, hit, gpu, cacheKnown *atomic.Bool, cacheWarn *atomic.Pointer[string]) {
 	every := a.PausePoll
 	if every <= 0 {
 		every = pausePoll
@@ -2002,6 +2060,14 @@ func (a *App) watchPause(ctx context.Context, box string, stop context.CancelFun
 		cancel()
 		if err != nil {
 			continue
+		}
+		if w, known := cacheDiskSample(insts); known {
+			if cacheKnown != nil {
+				cacheKnown.Store(true)
+			}
+			if w != "" && cacheWarn != nil {
+				cacheWarn.Store(&w)
+			}
 		}
 		in := find(insts, box)
 		if in == nil {
@@ -2037,7 +2103,8 @@ func (a *App) attach(ctx context.Context, id jobID, wait time.Duration, source *
 	kept := &lineTail{}
 	tail := &tailWriter{w: &lockedWriter{&wmu, io.MultiWriter(a.Out, kept)}}
 	printed := &countWriter{w: tail}
-	var hit, gpu atomic.Bool
+	var hit, gpu, cacheKnown atomic.Bool
+	var cacheWarn atomic.Pointer[string]
 	var res Result
 	var err error
 	// broke: the last follow lost its connection and the job's end is unread.
@@ -2047,7 +2114,7 @@ func (a *App) attach(ctx context.Context, id jobID, wait time.Duration, source *
 		watched := make(chan struct{})
 		go func() {
 			defer close(watched)
-			a.watchPause(run, box, stop, &hit, &gpu)
+			a.watchPause(run, box, stop, &hit, &gpu, &cacheKnown, &cacheWarn)
 		}()
 		res, err = a.incus(run, Cmd{
 			Args:   []string{"exec", a.target(box), "--", "bash", "-c", followScript(id.Bare, printed.n)},
@@ -2067,6 +2134,10 @@ func (a *App) attach(ctx context.Context, id jobID, wait time.Duration, source *
 		if !a.sleep(follow, reattachWaits[try]) {
 			break
 		}
+	}
+	r.cacheKnown = cacheKnown.Load()
+	if w := cacheWarn.Load(); w != nil {
+		r.cacheWarn = *w
 	}
 	if r.Source == nil {
 		r.Source = ef.source()
