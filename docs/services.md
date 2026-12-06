@@ -58,3 +58,13 @@ box rm search              # the only way to stop it for good
 - **Nothing updates the image.** `--pull=always` in the command pulls on each start.
 - The dashboard has no Services section yet: a service box is in the box list, where its expiry
   reads "Nothing deletes this box on a timer".
+
+## Tried on the PC, 2026-12-06
+
+With `boxd` and `box` built from the branch: `box service add svc402 --port 8080 -- python3 -m
+http.server 8080` printed its address, which answered the laptop with 200, and `box ls` showed
+`never (service)`. Killing the command (`systemctl kill -s KILL box-service`) had it back within
+8 s (`NRestarts=1`). `incus stop --force` on the box answered 502, `boxd` started the box within
+4 s, and the service answered at the same address. Not tried: My PC and back (it would switch
+the owner's PC), and a Docker command under the unit. `sharp-search` was run by hand with
+`docker run` in a box and answered MCP through a published port ([ports.md](ports.md)).
