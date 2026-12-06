@@ -130,7 +130,7 @@ func (w *Watcher) Run(ctx context.Context, coolIdle bool) {
 				w.logf("boxd: %v", err)
 			}
 		}
-		w.startServices(ctx)
+		w.keepServices(ctx)
 		if coolIdle {
 			w.coolIdleBoxes(ctx)
 		} else {

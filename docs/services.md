@@ -14,14 +14,16 @@ box rm search              # the only way to stop it for good
 ## What makes a box a service box
 
 - **No expiry.** The reaper, idle cooling and a launch that is short of room all go by
-  `user.expires`, and a box without that key is left alone by each of them. So `box service add`
-  launches an ordinary box and removes the key once the service runs; none of those needed a
-  change. While it sets up, the box has a 10-minute expiry, so a setup that fails leaves a box
-  the reaper deletes.
-- **`user.box.service=true`.** `boxd` starts a service box it finds stopped, while the mode is
-  Shared or Full: one per pass, and a start that fails is tried again a minute later
-  (`internal/boxd/service.go`). `box ls` shows `never (service)`, and `/api/state` has `service`
-  on the box.
+  `user.expires`, and a box without that key is left alone by each of them; none needed a change.
+  `box service add` launches an ordinary box with a 10-minute expiry, starts the command, checks
+  after 3 s that it stayed up, and only then, in one write, marks the box a service, removes the
+  expiry and asks for the port. A setup that fails anywhere leaves a box the reaper deletes.
+- **`user.box.service=true`.** `boxd` does two things for a box with it, every poll
+  (`internal/boxd/service.go`). It removes an expiry: a job run on the box (`box run --box`), or
+  Extend on the dashboard, writes one, and the box would then be cooled or deleted like any
+  other. And while the mode is Shared or Full it starts one it finds stopped: one per pass, and
+  a start that fails is tried again a minute later. `box ls` shows `never (service)`, and
+  `/api/state` has `service` on the box.
 - **The command runs under systemd in the box**, as `box-service.service` with `Restart=always`,
   from `/etc/box-service.sh` in a login shell (the PATH a job has). systemd restarts it when it
   exits and starts it when the box starts. It isn't a job: it holds no job slot and isn't in the

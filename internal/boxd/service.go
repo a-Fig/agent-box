@@ -16,18 +16,41 @@ const serviceStartEvery = time.Minute
 // runs a long-lived command and is meant to be up whenever boxes may run.
 func IsService(config map[string]string) bool { return config[jobrun.ServiceKey] == "true" }
 
-// startServices starts service boxes that are stopped, one per pass, while
-// boxes may run (Shared or Full). That is what brings a service back after My
-// PC, where the tray stops a box left frozen, and after anything else stopped
-// it; Incus itself restarts the ones that were running when the host went
-// down. The reaper, idle cooling and launches short of room all go by
-// user.expires, which a service box doesn't have, so nothing else here needs
-// to know about services.
-func (w *Watcher) startServices(ctx context.Context) {
+// keepServices is all boxd does for service boxes, once per poll.
+//
+// It removes an expiry from a service box. The reaper, idle cooling and
+// launches short of room all go by user.expires, so a box without one is left
+// alone by each, and nothing else here needs to know about services. But a job
+// run on the box, or Extend on the dashboard, writes one, and the box would
+// then be cooled, taken for room or deleted like any other.
+//
+// And it starts service boxes that are stopped, one per pass, while boxes may
+// run (Shared or Full). That is what brings a service back after My PC, where
+// the tray stops a box left frozen, and after anything else stopped it; Incus
+// itself restarts the ones that were running when the host went down.
+func (w *Watcher) keepServices(ctx context.Context) {
 	w.mu.Lock()
 	ok := w.machine.Reachable && (w.machine.Mode == string(mode.Shared) || w.machine.Mode == string(mode.Full))
-	ins := w.lastIns
+	ins, reachable := w.lastIns, w.machine.Reachable
 	now := w.Now()
+	w.mu.Unlock()
+	for _, in := range ins {
+		if !reachable || !IsService(in.Config) || in.Config[jobrun.ExpiresKey] == "" {
+			continue
+		}
+		wrote, err := w.Incus.SetConfigIf(ctx, in.Name, func(in Instance) map[string]string {
+			if !IsService(in.Config) || in.Config[jobrun.ExpiresKey] == "" {
+				return nil
+			}
+			return map[string]string{jobrun.ExpiresKey: ""}
+		})
+		if err != nil {
+			w.logf("boxd: service %s: removing its expiry: %v", in.Name, err)
+		} else if wrote {
+			w.logf("boxd: service box %s had an expiry (%s); removed it", in.Name, in.Config[jobrun.ExpiresKey])
+		}
+	}
+	w.mu.Lock()
 	var box string
 	for _, in := range ins {
 		if ok && IsService(in.Config) && in.Status == "Stopped" && validBoxName.MatchString(in.Name) &&

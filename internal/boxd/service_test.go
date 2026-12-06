@@ -37,7 +37,7 @@ func TestStoppedServiceBoxIsStartedWhileBoxesMayRun(t *testing.T) {
 
 	// My PC: the tray stopped it there, and it stays stopped.
 	w.Poll(context.Background())
-	w.startServices(context.Background())
+	w.keepServices(context.Background())
 	if got := starts(); got != "" {
 		t.Fatalf("started in My PC: %s", got)
 	}
@@ -52,17 +52,32 @@ func TestStoppedServiceBoxIsStartedWhileBoxesMayRun(t *testing.T) {
 	}
 	f.mu.Unlock()
 	w.Poll(context.Background())
-	w.startServices(context.Background())
-	w.startServices(context.Background()) // the failed start isn't tried again at once
+	w.keepServices(context.Background())
+	w.keepServices(context.Background()) // the failed start isn't tried again at once
 	if got := starts(); got != "start search" {
 		t.Fatalf("starts: %q, want one of search", got)
 	}
 
 	c.t = c.t.Add(serviceStartEvery)
-	w.startServices(context.Background())
+	w.keepServices(context.Background())
 	if got := starts(); got != "start search, start search" {
 		t.Fatalf("starts a minute later: %q", got)
 	}
+
+	// A job run on the service box, or Extend, gave it an expiry: it goes
+	// within a poll, in any mode, and the other box keeps its own.
+	f.mu.Lock()
+	f.cfg["user.agent-box.mode"] = "mypc"
+	f.ins[1].Config = map[string]string{jobrun.ServiceKey: "true", "user.box.size": "small", jobrun.ExpiresKey: "2026-11-24T20:00:00Z"}
+	f.mu.Unlock()
+	w.Poll(context.Background())
+	w.keepServices(context.Background())
+	f.mu.Lock()
+	if f.ins[1].Config[jobrun.ExpiresKey] != "" || f.ins[2].Config[jobrun.ExpiresKey] == "" {
+		t.Fatalf("expiries: service %q, repo box %q", f.ins[1].Config[jobrun.ExpiresKey], f.ins[2].Config[jobrun.ExpiresKey])
+	}
+	f.mu.Unlock()
+	w.Poll(context.Background())
 
 	// The state says which boxes are services, and they have no expiry.
 	for _, b := range w.State().Boxes {

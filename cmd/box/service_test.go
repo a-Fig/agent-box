@@ -67,8 +67,8 @@ func TestServiceAddLeavesAnExpiryWhenTheServiceDoesNotStart(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "deleted in 10 minutes") {
 		t.Fatalf("err %v", err)
 	}
-	if cfg := f.inst("pc:search").Config; cfg[expiresKey] == "" || cfg["user.box.size"] != "medium" {
-		t.Fatalf("a box whose service never started keeps no expiry: %v", cfg)
+	if cfg := f.inst("pc:search").Config; cfg[expiresKey] == "" || cfg[jobrun.ServiceKey] != "" || cfg["user.box.size"] != "medium" {
+		t.Fatalf("a box whose service never started must expire and not be a service: %v", cfg)
 	}
 
 	a, _, _, _ = serviceApp(t, nil)
