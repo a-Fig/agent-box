@@ -28,6 +28,7 @@ box expose web off
   stopped or paused (My PC), and closes when the key is removed or the box is deleted; requests
   still open then, WebSockets included, are cut. `/api/state` carries `port` (what the box asks)
   and `publicPort` (where it answers, once it does) on the box, and `box expose` waits for that.
+  Taking a port off and publishing it again gives a new address.
 - **`tailscale serve` entries outlive `boxd`.** When it starts, `boxd` reads them and turns off
   those in its range that nothing publishes now: an entry left behind would hand whatever later
   listened on that loopback port to the tailnet with no owner check.
@@ -75,14 +76,23 @@ box expose web off
 
 ## Tried on the PC, 2026-12-06
 
-With a `boxd` built from the branch: a box's test server answered the laptop at its published
-address with 200, and showed `Host: localhost:<port>` and no `Tailscale-*` header. The loopback
-listener with no login answered 403. From inside a box, the node's tailnet address and the bridge
-gateway on the published port didn't connect. A stopped box answered 502, and removing the key
-closed the port and cleared `user.box.public-port`. The MCP server from #402 (`sharp-search` in
-Docker, `-p 8080:8080`) answered `initialize`, `tools/list` and a search through its published
-address. The PC lost power mid-test, as it does (Kernel-Power 41); after the reboot both
-published ports were back within 20 s of `boxd` starting, once `tailscaled` was up.
+With a `boxd` built from the branch (3467917):
+
+- A box's test server answered the laptop at its published address with 200, and showed
+  `Host: localhost:<port>` and no `Tailscale-*` header, though the laptop sent a forged
+  `Tailscale-User-Login`. The loopback listener with no login answered 403. From inside a box, the
+  node's tailnet address and the bridge gateway on the published port didn't connect.
+- A stopped box answered 502. `box expose <box> off` returned once the port was closed, and a
+  request right after it didn't connect; `box expose` again gave the next port, not the old one.
+- A second box that wrote `user.box.public-port` with the first box's port, and sorted before it,
+  got a port of its own; the first kept its address. That box then replaced its interface address
+  with one off the bridge: its port answered 502 and `boxd` logged why.
+- After `systemctl restart agent-box-boxd` the same box answered at the same port, and a
+  `tailscale serve` entry left in the range by hand was turned off.
+- The MCP server from #402 (`sharp-search` in Docker, `-p 8080:8080`) answered `initialize`,
+  `tools/list` and a search through its published address.
+- The PC lost power twice during the tests, as it does (Kernel-Power 41). Each time the published
+  port was back at the same number within 20 s of `boxd` starting, once `tailscaled` was up.
 
 ## Not built
 
