@@ -47,8 +47,8 @@ type Ports struct {
 	File string
 	// Serve turns `tailscale serve` for a loopback port on or off; nil is TailscaleServe.
 	Serve func(ctx context.Context, port int, kind serveKind, on bool) error
-	// Served lists the configured serve ports and their protocols; nil is TailscaleServed.
-	Served func(ctx context.Context) (map[int]serveKind, error)
+	// Served reads the configured serve ports and TCP destinations; nil is TailscaleServed.
+	Served func(ctx context.Context) (serveStatus, error)
 	// Listen opens a loopback port; nil is net.Listen.
 	Listen func(addr string) (net.Listener, error)
 	// BridgeAddrs lists the host's addresses on the boxes' bridge; nil reads incusbr0.
@@ -268,7 +268,7 @@ func (p *Ports) Sync(ctx context.Context, ins []Instance) {
 		// Every one in the range is turned off below, and those in use are
 		// then written new: an old entry may forward somewhere else, or have
 		// more handlers than the one boxd writes.
-		for pub, kind := range have {
+		for pub, kind := range have.ports {
 			if pub >= PublicPortMin && pub <= PublicPortMax {
 				p.served[pub], p.old[pub] = kind, true
 			}
@@ -283,7 +283,7 @@ func (p *Ports) Sync(ctx context.Context, ins []Instance) {
 		// command can also have applied, so check what remains in either case.
 		if p.old[pub] || err != nil {
 			have, statusErr := p.listServed(ctx)
-			switch remaining, present := have[pub]; {
+			switch remaining, present := have.ports[pub]; {
 			case statusErr != nil:
 				err = fmt.Errorf("checking serve status: %w", statusErr)
 			case present:
@@ -323,6 +323,21 @@ func (p *Ports) Sync(ctx context.Context, ins []Instance) {
 			continue
 		}
 		if p.open[pub] == nil {
+			// The public port of a TCP forward can differ from its destination.
+			have, err := p.listServed(ctx)
+			if err != nil {
+				p.say(strconv.Itoa(pub), "boxd: ports: checking serve status for %d: %v", pub, err)
+				continue
+			}
+			if kind, present := have.ports[pub]; present {
+				p.served[pub], p.old[pub] = kind, true
+				p.say(strconv.Itoa(pub), "boxd: ports: waiting for serve entry on %d to close", pub)
+				continue
+			}
+			if have.tcpTargets[pub] {
+				p.say(strconv.Itoa(pub), "boxd: ports: waiting for TCP forwarding to loopback port %d to close", pub)
+				continue
+			}
 			ln, err := p.listen("127.0.0.1:" + strconv.Itoa(pub))
 			if err != nil {
 				p.say(strconv.Itoa(pub), "boxd: ports: %v", err)
@@ -510,7 +525,7 @@ func (p *Ports) serve(ctx context.Context, port int, kind serveKind, on bool) er
 	return TailscaleServe(ctx, port, kind, on)
 }
 
-func (p *Ports) listServed(ctx context.Context) (map[int]serveKind, error) {
+func (p *Ports) listServed(ctx context.Context) (serveStatus, error) {
 	if p.Served != nil {
 		return p.Served(ctx)
 	}
@@ -551,14 +566,13 @@ func TailscaleServe(ctx context.Context, port int, kind serveKind, on bool) erro
 	return nil
 }
 
-// TailscaleServed is Ports.Served outside tests: the ports in `tailscale
-// serve status --json`.
-func TailscaleServed(ctx context.Context) (map[int]serveKind, error) {
+// TailscaleServed reads `tailscale serve status --json`.
+func TailscaleServed(ctx context.Context) (serveStatus, error) {
 	ctx, cancel := context.WithTimeout(ctx, serveTimeout)
 	defer cancel()
 	out, err := exec.CommandContext(ctx, "tailscale", "serve", "status", "--json").Output()
 	if err != nil {
-		return nil, err
+		return serveStatus{}, err
 	}
 	return parseServeStatus(out)
 }
@@ -572,19 +586,28 @@ const (
 	serveTLS   serveKind = "tls-terminated-tcp"
 )
 
-func parseServeStatus(out []byte) (map[int]serveKind, error) {
-	type serveConfig struct {
+type serveStatus struct {
+	ports      map[int]serveKind
+	tcpTargets map[int]bool // loopback destination ports, independent of the public port
+}
+
+func parseServeStatus(out []byte) (serveStatus, error) {
+	type tcpConfig struct {
 		TCP map[int]struct {
 			HTTPS, HTTP              bool
 			TCPForward, TerminateTLS string
 		}
+	}
+	type serveConfig struct {
+		tcpConfig
+		Services map[string]tcpConfig
 	}
 	var status struct {
 		serveConfig
 		Foreground map[string]serveConfig
 	}
 	if err := json.Unmarshal(out, &status); err != nil {
-		return nil, err
+		return serveStatus{}, err
 	}
 	ports := make(map[int]serveKind, len(status.TCP))
 	for port, h := range status.TCP {
@@ -606,5 +629,31 @@ func parseServeStatus(out []byte) (map[int]serveKind, error) {
 			ports[port] = "" // a background off command cannot remove a foreground entry
 		}
 	}
-	return ports, nil
+	targets := map[int]bool{}
+	addTargets := func(cfg tcpConfig) {
+		for _, h := range cfg.TCP {
+			host, port, err := net.SplitHostPort(h.TCPForward)
+			if err != nil {
+				continue // web handlers and Unix socket forwards have no TCP destination
+			}
+			// A hostname may resolve to loopback. Only exclude IPs we know cannot.
+			if ip := net.ParseIP(host); ip != nil && !ip.IsLoopback() && !ip.IsUnspecified() {
+				continue
+			}
+			if n, err := strconv.Atoi(port); err == nil {
+				targets[n] = true
+			}
+		}
+	}
+	addConfigTargets := func(cfg serveConfig) {
+		addTargets(cfg.tcpConfig)
+		for _, svc := range cfg.Services {
+			addTargets(svc)
+		}
+	}
+	addConfigTargets(status.serveConfig)
+	for _, fg := range status.Foreground {
+		addConfigTargets(fg)
+	}
+	return serveStatus{ports: ports, tcpTargets: targets}, nil
 }
