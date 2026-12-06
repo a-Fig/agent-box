@@ -51,12 +51,24 @@ box expose web off
   one box can connect to another's ports (tried 2026-12-06). They are all the owner's agents'
   boxes; a service that must not be open to them needs its own check.
 - **`Host` is `localhost:<port>`**, which dev servers that check the host accept; GitHub
-  Codespaces forwards the same way. The name the caller used is in `X-Forwarded-Host`.
+  Codespaces forwards the same way. The name the caller used is in `X-Forwarded-Host`, and
+  `X-Forwarded-Proto` is `https`.
 - **No login step.** The owner check uses the tailnet identity of the connection, so `curl` and
   an HTTP MCP client on the owner's devices work as a browser does.
 - **Other sites.** A page on another site can send the owner's browser to a published address
   (a form post or an image). A service that changes things on such requests should check
   `Origin`, as it would anywhere.
+
+## Tried on the PC, 2026-12-06
+
+With a `boxd` built from the branch: a box's test server answered the laptop at its published
+address with 200, and showed `Host: localhost:<port>` and no `Tailscale-*` header. The loopback
+listener with no login answered 403. From inside a box, the node's tailnet address and the bridge
+gateway on the published port didn't connect. A stopped box answered 502, and removing the key
+closed the port and cleared `user.box.public-port`. The MCP server from #402 (`sharp-search` in
+Docker, `-p 8080:8080`) answered `initialize`, `tools/list` and a search through its published
+address. The PC lost power mid-test, as it does (Kernel-Power 41); after the reboot both
+published ports were back within 20 s of `boxd` starting, once `tailscaled` was up.
 
 ## Not built
 

@@ -226,6 +226,7 @@ func (p *Ports) proxy(pub int) http.Handler {
 			target := r.Out.Context().Value(targetKey{}).(string)
 			r.SetURL(&url.URL{Scheme: "http", Host: target})
 			r.SetXForwarded()
+			r.Out.Header.Set("X-Forwarded-Proto", "https") // the caller's side is always tailscale serve's HTTPS
 			_, port, _ := net.SplitHostPort(target)
 			r.Out.Host = "localhost:" + port
 			for name := range r.Out.Header {

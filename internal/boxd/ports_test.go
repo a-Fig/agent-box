@@ -161,7 +161,8 @@ func TestPortsProxyForwardsOwnersOnlyAndHidesWhoAsked(t *testing.T) {
 	if seen.URL.RequestURI() != "/mcp?x=1" || seen.Host != "localhost:"+backendPort {
 		t.Errorf("box saw %s on host %s", seen.URL.RequestURI(), seen.Host)
 	}
-	if seen.Header.Get("X-Forwarded-Host") != "pc.example.ts.net:7800" || seen.Header.Get("Authorization") == "" {
+	if seen.Header.Get("X-Forwarded-Host") != "pc.example.ts.net:7800" || seen.Header.Get("X-Forwarded-Proto") != "https" ||
+		seen.Header.Get("Authorization") == "" {
 		t.Errorf("box saw headers %v", seen.Header)
 	}
 	for name := range seen.Header {
