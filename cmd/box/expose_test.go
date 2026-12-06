@@ -36,7 +36,16 @@ func TestExposeSetsThePortAndPrintsTheAddressBoxdGives(t *testing.T) {
 	}
 
 	out.Reset()
-	if err := a.Expose(context.Background(), "web", 0); err != nil || cfg[jobrun.PortKey] != "" {
+	asked = 0
+	a.HTTP = func(r *http.Request) (*http.Response, error) {
+		asked++
+		body := `{"boxes":[{"name":"web","publicPort":7801}]}` // the key is gone, the port still open
+		if asked > 1 {
+			body = `{"boxes":[{"name":"web"}]}`
+		}
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
+	}
+	if err := a.Expose(context.Background(), "web", 0); err != nil || cfg[jobrun.PortKey] != "" || asked != 2 {
 		t.Fatalf("off: %v, key %q", err, cfg[jobrun.PortKey])
 	}
 	if out.String() != "web publishes no port now\n" {
@@ -55,7 +64,7 @@ func TestExposeSaysWhenTheHostNeverOpensThePort(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
 	err := a.Expose(ctx, "web", 5173)
-	if err == nil || !strings.Contains(err.Error(), "hasn't opened it yet") || cfg[jobrun.PortKey] != "5173" {
+	if err == nil || !strings.Contains(err.Error(), "hasn't done it yet") || cfg[jobrun.PortKey] != "5173" {
 		t.Fatalf("err %v, key %q", err, cfg[jobrun.PortKey])
 	}
 }

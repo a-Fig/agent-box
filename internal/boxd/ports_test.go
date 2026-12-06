@@ -3,40 +3,26 @@ package boxd
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/a-Fig/agent-box/internal/jobrun"
 )
 
-// portBoxes is the Incus side of Ports: the boxes and their config.
-type portBoxes struct{ ins []Instance }
-
-func (b *portBoxes) SetConfigIf(_ context.Context, name string, decide func(Instance) map[string]string) (bool, error) {
-	for i := range b.ins {
-		if b.ins[i].Name != name {
-			continue
-		}
-		set := decide(b.ins[i])
-		for k, v := range set {
-			if v == "" {
-				delete(b.ins[i].Config, k)
-			} else {
-				b.ins[i].Config[k] = v
-			}
-		}
-		return len(set) > 0, nil
+func portBox(name, status, addr, port string) Instance {
+	in := Instance{Name: name, Status: status, CreatedAt: t0, Config: map[string]string{}}
+	if port != "" {
+		in.Config[jobrun.PortKey] = port
 	}
-	return false, nil
-}
-
-func portBox(name, status, addr string, config map[string]string) Instance {
-	in := Instance{Name: name, Status: status, Config: config}
 	if addr != "" {
 		json.Unmarshal([]byte(`{"network":{"eth0":{"addresses":[`+
 			`{"family":"inet6","address":"fe80::1","scope":"link"},`+
@@ -45,116 +31,187 @@ func portBox(name, status, addr string, config map[string]string) Instance {
 	return in
 }
 
-func testPorts(boxes *portBoxes) (*Ports, *[]string) {
-	var calls []string
-	return &Ports{
+// portRig is a Ports whose tailscale is a set of served ports.
+type portRig struct {
+	*Ports
+	served   map[int]bool
+	calls    []string
+	serveErr error
+}
+
+func testPorts(t *testing.T, file string) *portRig {
+	r := &portRig{served: map[int]bool{}}
+	r.Ports = &Ports{
 		Owners: []string{"owner@example.com"},
-		Config: boxes,
+		File:   file,
+		Logf:   t.Logf,
 		Serve: func(_ context.Context, port int, on bool) error {
-			calls = append(calls, fmt.Sprintf("%d %v", port, on))
+			if r.serveErr != nil {
+				return r.serveErr
+			}
+			r.calls = append(r.calls, fmt.Sprintf("%d %v", port, on))
+			if r.served[port] = on; !on {
+				delete(r.served, port)
+			}
 			return nil
 		},
+		Served: func(context.Context) ([]int, error) {
+			var ports []int
+			for p := range r.served {
+				ports = append(ports, p)
+			}
+			return ports, r.serveErr
+		},
 		Listen: func(string) (net.Listener, error) { return net.Listen("tcp", "127.0.0.1:0") },
-		HostAddrs: func() ([]net.Addr, error) {
+		BridgeAddrs: func() ([]net.Addr, error) {
 			return []net.Addr{&net.IPNet{IP: net.ParseIP("10.22.127.1"), Mask: net.CIDRMask(24, 32)}}, nil
 		},
-	}, &calls
+	}
+	t.Cleanup(func() {
+		for _, srv := range r.open {
+			srv.Close()
+		}
+	})
+	return r
+}
+
+func (r *portRig) took() string {
+	slices.Sort(r.calls)
+	s := strings.Join(r.calls, ", ")
+	r.calls = nil
+	return s
+}
+
+func (r *portRig) targets() string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var s []string
+	for pub, rt := range r.routes {
+		s = append(s, fmt.Sprintf("%d>%s", pub, rt.target))
+	}
+	slices.Sort(s)
+	return strings.Join(s, " ")
 }
 
 func TestPortsSyncGivesEachPublishedBoxAPortOfItsOwn(t *testing.T) {
-	boxes := &portBoxes{ins: []Instance{
-		portBox("a", "Running", "10.22.127.5", map[string]string{jobrun.PortKey: "8080", jobrun.PublicPortKey: "7800"}),
-		portBox("b", "Stopped", "", map[string]string{jobrun.PortKey: "3000"}),
-		portBox("c", "Running", "10.22.127.7", map[string]string{jobrun.PublicPortKey: "7850"}),
-		// d wrote a's public port onto itself: a keeps it.
-		portBox("d", "Running", "10.22.127.8", map[string]string{jobrun.PortKey: "9000", jobrun.PublicPortKey: "7800"}),
-		// e added the host's address to its interface.
-		portBox("e", "Running", "10.22.127.1", map[string]string{jobrun.PortKey: "7766"}),
-		portBox("f", "Running", "10.22.127.9", map[string]string{jobrun.PortKey: "port"}),
-		// g asks for the dashboard's port on the tailnet: outside the range, so it gets a new one.
-		portBox("g", "Frozen", "10.22.127.10", map[string]string{jobrun.PortKey: "80", jobrun.PublicPortKey: "443"}),
-	}}
-	p, calls := testPorts(boxes)
-	p.Sync(context.Background(), boxes.ins)
+	file := filepath.Join(t.TempDir(), "ports.json")
+	r := testPorts(t, file)
+	r.served[443], r.served[7850] = true, true // the dashboard, and an entry an earlier boxd left
+	ctx := context.Background()
+	boxes := []Instance{
+		portBox("a", "Running", "10.22.127.5", "8080"),
+		portBox("b", "Stopped", "", "3000"),
+		portBox("c", "Running", "10.22.127.7", ""),
+		portBox("d", "Frozen", "10.22.127.8", "9000"),
+		portBox("e", "Running", "10.22.127.1", "7766"), // added the bridge gateway's address to its interface
+		portBox("f", "Running", "192.168.1.1", "80"),   // and one that isn't on the bridge at all
+		portBox("g", "Running", "10.22.127.9", "port"),
+	}
+	// A box can't choose its public port: this key means nothing.
+	boxes[0].Config["user.box.public-port"] = "443"
+	r.Sync(ctx, boxes)
 
-	got := map[string]string{}
-	for _, in := range boxes.ins {
-		got[in.Name] = in.Config[jobrun.PublicPortKey]
+	if got := r.targets(); got != "7800>10.22.127.5:8080 7801> 7802> 7803> 7804>" {
+		t.Fatalf("routes: %s", got)
 	}
-	want := map[string]string{"a": "7800", "b": "7801", "c": "", "d": "7802", "e": "7803", "f": "", "g": "7804"}
-	if fmt.Sprint(got) != fmt.Sprint(want) {
-		t.Fatalf("public ports %v, want %v", got, want)
+	if got := r.took(); got != "7800 true, 7801 true, 7802 true, 7803 true, 7804 true, 7850 false" {
+		t.Fatalf("tailscale serve calls: %s", got)
 	}
-	wantTargets := map[int]string{7800: "10.22.127.5:8080", 7801: "", 7802: "10.22.127.8:9000", 7803: "", 7804: ""}
-	if fmt.Sprint(p.targets) != fmt.Sprint(wantTargets) {
-		t.Fatalf("targets %v, want %v", p.targets, wantTargets)
-	}
-	slices.Sort(*calls)
-	if s := strings.Join(*calls, ", "); s != "7800 true, 7801 true, 7802 true, 7803 true, 7804 true" {
-		t.Fatalf("tailscale serve calls: %s", s)
+	if r.PublicPort("a") != 7800 || r.PublicPort("d") != 7802 || r.PublicPort("c") != 0 || r.PublicPort("g") != 0 {
+		t.Fatalf("public ports: a %d, d %d, c %d, g %d", r.PublicPort("a"), r.PublicPort("d"), r.PublicPort("c"), r.PublicPort("g"))
 	}
 
-	// Nothing changed: a second pass serves nothing again.
-	*calls = nil
-	p.Sync(context.Background(), boxes.ins)
-	if len(*calls) != 0 {
-		t.Fatalf("second pass called tailscale serve: %v", *calls)
+	// Nothing changed: a second pass calls tailscale for nothing.
+	r.Sync(ctx, boxes)
+	if got := r.took(); got != "" {
+		t.Fatalf("second pass called tailscale serve: %s", got)
 	}
 
-	// a stops publishing and d is deleted: both ports close, and a's key goes.
-	delete(boxes.ins[0].Config, jobrun.PortKey)
-	boxes.ins = slices.Delete(boxes.ins, 3, 4)
-	p.Sync(context.Background(), boxes.ins)
-	slices.Sort(*calls)
-	if s := strings.Join(*calls, ", "); s != "7800 false, 7802 false" {
-		t.Fatalf("tailscale serve calls after unpublishing: %s", s)
+	// An earlier-sorting box starts publishing: the others keep their ports.
+	// a stops publishing, and b is deleted and made again under its name.
+	delete(boxes[0].Config, jobrun.PortKey)
+	boxes[1].CreatedAt = t0.Add(time.Hour)
+	boxes = append(boxes, portBox("0early", "Running", "10.22.127.20", "5000"))
+	r.Sync(ctx, boxes)
+	if got := r.targets(); got != "7802> 7803> 7804> 7805>10.22.127.20:5000 7806>" {
+		t.Fatalf("routes after the changes: %s", got)
 	}
-	if v, ok := boxes.ins[0].Config[jobrun.PublicPortKey]; ok {
-		t.Fatalf("a kept public port %q", v)
+	if got := r.took(); got != "7800 false, 7801 false, 7805 true, 7806 true" {
+		t.Fatalf("tailscale serve calls after the changes: %s", got)
 	}
-	if len(p.open) != 3 {
-		t.Fatalf("%d listeners left, want 3", len(p.open))
+	if r.PublicPort("a") != 0 || r.PublicPort("b") != 7806 || len(r.open) != 5 {
+		t.Fatalf("a %d, b %d, %d listeners", r.PublicPort("a"), r.PublicPort("b"), len(r.open))
 	}
-	for _, srv := range p.open {
-		srv.Close()
+
+	// A new boxd reads the file: the same boxes answer at the same ports, and
+	// the entry of a box that went meanwhile is turned off.
+	again := testPorts(t, file)
+	again.served = map[int]bool{443: true, 7802: true, 7803: true, 7804: true, 7805: true, 7806: true}
+	again.serveErr = errors.New("tailscaled isn't up")
+	again.Sync(ctx, boxes[:7]) // 0early is gone
+	if again.PublicPort("d") != 0 || len(again.open) != 0 {
+		t.Fatalf("before tailscaled is up: d %d, %d listeners", again.PublicPort("d"), len(again.open))
+	}
+	again.serveErr = nil
+	again.Sync(ctx, boxes[:7])
+	if got := again.took(); got != "7805 false" {
+		t.Fatalf("a new boxd's tailscale serve calls: %s", got)
+	}
+	if again.PublicPort("d") != 7802 || again.PublicPort("b") != 7806 || again.targets() != "7802> 7803> 7804> 7806>" {
+		t.Fatalf("a new boxd: d %d, b %d, routes %s", again.PublicPort("d"), again.PublicPort("b"), again.targets())
+	}
+	// The next box gets the port after the last one given, not the freed 7800.
+	again.Sync(ctx, append(boxes[:7:7], portBox("new", "Running", "10.22.127.30", "1")))
+	if again.PublicPort("new") != 7807 {
+		t.Fatalf("new box got %d", again.PublicPort("new"))
 	}
 }
 
 func TestPortsProxyForwardsOwnersOnlyAndHidesWhoAsked(t *testing.T) {
 	var seen *http.Request
+	streaming, gone := make(chan struct{}), make(chan struct{})
 	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/stream" {
+			w.(http.Flusher).Flush()
+			close(streaming)
+			<-r.Context().Done()
+			close(gone)
+			return
+		}
 		seen = r
 		w.Write([]byte("from the box"))
 	}))
 	defer backend.Close()
 	_, backendPort, _ := net.SplitHostPort(backend.Listener.Addr().String())
 
-	p, _ := testPorts(&portBoxes{})
-	p.targets = map[int]string{7800: backend.Listener.Addr().String(), 7801: ""}
-	do := func(pub int, remote, login string) *httptest.ResponseRecorder {
-		r := httptest.NewRequest("GET", "https://pc.example.ts.net:7800/mcp?x=1", nil)
-		r.RemoteAddr = remote
+	r := testPorts(t, filepath.Join(t.TempDir(), "ports.json"))
+	live := &route{target: backend.Listener.Addr().String()}
+	live.ctx, live.cancel = context.WithCancel(context.Background())
+	r.routes = map[int]*route{7800: live, 7801: {}}
+	do := func(pub int, remote, login, path string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest("GET", "https://pc.example.ts.net:7800"+path, nil)
+		req.RemoteAddr = remote
 		if login != "" {
-			r.Header.Set(LoginHeader, login)
+			req.Header.Set(LoginHeader, login)
 		}
-		r.Header.Set("Tailscale-User-Name", "Owner")
-		r.Header.Set("Authorization", "Bearer the-service's-own")
+		req.Header.Set("Tailscale-User-Name", "Owner")
+		req.Header.Set("Authorization", "Bearer the-service's-own")
 		w := httptest.NewRecorder()
-		Owners(p.Owners, p.proxy(pub)).ServeHTTP(w, r)
+		Owners(r.Owners, r.proxy(pub)).ServeHTTP(w, req)
 		return w
 	}
 
 	for name, w := range map[string]*httptest.ResponseRecorder{
-		"another login":            do(7800, "127.0.0.1:5000", "someone@else.com"),
-		"no login (tagged device)": do(7800, "127.0.0.1:5000", ""),
-		"not through serve":        do(7800, "10.22.127.8:5000", "owner@example.com"),
+		"another login":            do(7800, "127.0.0.1:5000", "someone@else.com", "/"),
+		"no login (tagged device)": do(7800, "127.0.0.1:5000", "", "/"),
+		"not through serve":        do(7800, "10.22.127.8:5000", "owner@example.com", "/"),
 	} {
 		if w.Code != http.StatusForbidden || seen != nil {
 			t.Fatalf("%s: %d, reached the box: %v", name, w.Code, seen != nil)
 		}
 	}
 
-	w := do(7800, "127.0.0.1:5000", "owner@example.com")
+	w := do(7800, "127.0.0.1:5000", "owner@example.com", "/mcp?x=1")
 	if w.Code != 200 || w.Body.String() != "from the box" {
 		t.Fatalf("owner: %d %q", w.Code, w.Body)
 	}
@@ -174,25 +231,68 @@ func TestPortsProxyForwardsOwnersOnlyAndHidesWhoAsked(t *testing.T) {
 		t.Errorf("the dashboard's CSP was put on the box's page")
 	}
 
-	if w := do(7801, "127.0.0.1:5000", "owner@example.com"); w.Code != http.StatusBadGateway {
+	if w := do(7801, "127.0.0.1:5000", "owner@example.com", "/"); w.Code != http.StatusBadGateway {
 		t.Fatalf("a box that isn't running: %d", w.Code)
 	}
-	p.targets[7800] = "127.0.0.1:1" // nothing listens
-	if w := do(7800, "127.0.0.1:5000", "owner@example.com"); w.Code != http.StatusBadGateway {
+	if w := do(7802, "127.0.0.1:5000", "owner@example.com", "/"); w.Code != http.StatusBadGateway {
+		t.Fatalf("a port nothing publishes: %d", w.Code)
+	}
+
+	// A request still open when its route goes (box expose off) is cut.
+	done := make(chan struct{})
+	go func() {
+		do(7800, "127.0.0.1:5000", "owner@example.com", "/stream")
+		close(done)
+	}()
+	<-streaming
+	live.cancel()
+	for _, c := range []chan struct{}{done, gone} {
+		select {
+		case <-c:
+		case <-time.After(5 * time.Second):
+			t.Fatal("the open request outlived its route")
+		}
+	}
+
+	r.routes[7800] = &route{target: "127.0.0.1:1", ctx: context.Background()} // nothing listens
+	if w := do(7800, "127.0.0.1:5000", "owner@example.com", "/"); w.Code != http.StatusBadGateway {
 		t.Fatalf("a box that doesn't answer: %d", w.Code)
 	}
 }
 
-func TestBoxPublishedPortsReachTheState(t *testing.T) {
+func TestPortsServeAPublishedPortEndToEnd(t *testing.T) {
+	// Through a real loopback listener: Sync opens it, and it forwards.
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "hi") }))
+	defer backend.Close()
+	host, port, _ := net.SplitHostPort(backend.Listener.Addr().String())
+	r := testPorts(t, filepath.Join(t.TempDir(), "ports.json"))
+	r.BridgeAddrs = func() ([]net.Addr, error) { // the test's "bridge" is loopback, with another address as the host's
+		return []net.Addr{&net.IPNet{IP: net.ParseIP("127.0.0.2"), Mask: net.CIDRMask(8, 32)}}, nil
+	}
+	var ln net.Listener
+	r.Listen = func(string) (net.Listener, error) {
+		var err error
+		ln, err = net.Listen("tcp", "127.0.0.1:0")
+		return ln, err
+	}
+	r.Sync(context.Background(), []Instance{portBox("web", "Running", host, port)})
+	req, _ := http.NewRequest("GET", "http://"+ln.Addr().String()+"/", nil)
+	req.Header.Set(LoginHeader, "owner@example.com")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != 200 || string(body) != "hi" || r.PublicPort("web") != 7800 {
+		t.Fatalf("%d %q, public port %d", resp.StatusCode, body, r.PublicPort("web"))
+	}
+}
+
+func TestBoxPortTakesOnlyAPlainPortNumber(t *testing.T) {
 	for raw, want := range map[string]int{"8080": 8080, "0": 0, "65536": 0, "08080": 0, " 80": 0, "": 0} {
 		if got := BoxPort(map[string]string{jobrun.PortKey: raw}); got != want {
 			t.Errorf("BoxPort(%q) = %d, want %d", raw, got, want)
 		}
-	}
-	// A public port without a port asked for, or outside the range, is none.
-	if PublicPort(map[string]string{jobrun.PublicPortKey: "7800"}) != 0 ||
-		PublicPort(map[string]string{jobrun.PortKey: "80", jobrun.PublicPortKey: "443"}) != 0 ||
-		PublicPort(map[string]string{jobrun.PortKey: "80", jobrun.PublicPortKey: "7899"}) != 7899 {
-		t.Error("PublicPort accepts a port it shouldn't, or refuses one in range")
 	}
 }

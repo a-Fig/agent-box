@@ -12,18 +12,25 @@ box expose web off
 
 - **The box asks with a key.** `box expose` sets `user.box.port=<port>` on the box. An agent's
   restricted cert may set it too: only a port that was asked for is ever published.
-- **`boxd` gives it a tailnet port** from 7800-7899 and writes it to `user.box.public-port`. It
-  lives on the box, so it stays the same across `boxd` and host restarts and goes with the box. A
-  box can write that key itself, so `boxd` accepts it only inside the range, and when two boxes
-  hold one port the first by name keeps it. 100 ports is more than `limits.instances` allows boxes.
+- **`boxd` gives it a tailnet port** from 7800-7899 and keeps the choice in its own file,
+  `/var/lib/agent-box/ports.json`, by box name and creation time. So an address stays the same
+  across `boxd` and host restarts, and a box made again under an old name gets a new port. The
+  choice is not a key on the box: a box could then write itself another box's port and answer at
+  its address. A new box gets the next free port after the last one given out, so a freed port
+  isn't reused until the range comes round. 100 ports is more than `limits.instances` allows boxes.
 - **`boxd` listens on that port on loopback** and `tailscale serve --bg --https=<port>` puts it on
   the tailnet, as it does the dashboard on 443. Every request passes the dashboard's owner check
   (`Tailscale-User-Login` in `"owners"`, [ui.md](ui.md#who-may-look-and-act)) and is then forwarded
   to that port at the box's address on `incusbr0` (`internal/boxd/ports.go`, the standard
   library's `httputil.ReverseProxy`, so WebSocket and event streams pass).
-- **It follows the box.** `boxd` reads the boxes every few seconds: a published port opens within
-  one read, answers 502 while its box is stopped or paused (My PC), and closes when the key is
-  removed or the box is deleted. `/api/state` carries `port` and `publicPort` on the box.
+- **It follows the box**, in a loop of its own beside the watcher's (a `tailscale serve` call can
+  take seconds). A published port opens within a few seconds, answers 502 while its box is
+  stopped or paused (My PC), and closes when the key is removed or the box is deleted; requests
+  still open then, WebSockets included, are cut. `/api/state` carries `port` (what the box asks)
+  and `publicPort` (where it answers, once it does) on the box, and `box expose` waits for that.
+- **`tailscale serve` entries outlive `boxd`.** When it starts, `boxd` reads them and turns off
+  those in its range that nothing publishes now: an entry left behind would hand whatever later
+  listened on that loopback port to the tailnet with no owner check.
 
 ## What it must not do
 
@@ -36,10 +43,12 @@ box expose web off
   Content-Security-Policy is not put on the box's page.
 - **The box learns nothing about the caller.** Every `Tailscale-*` header is dropped before
   forwarding, and `X-Forwarded-For` is `boxd`'s loopback address.
-- **One port of one box.** The address `boxd` forwards to is the one Incus reports for the box. A
-  box is root in its own network namespace and can add any address to its interface, the bridge
-  gateway's included (tried on the PC, 2026-12-06), so `boxd` refuses an address the host holds:
-  forwarding there would reach the host's own ports.
+- **One port of one box.** `boxd` forwards to the address the box reports on its interface, and a
+  box is root in its own network namespace: it can add any address there, the bridge gateway's
+  included (tried on the PC, 2026-12-06). So `boxd` forwards only to an address inside the
+  bridge's subnet that isn't the host's. Anywhere else would reach what the host can and a box
+  can't (the host's own ports, the tailnet). Inside the subnet are only boxes, and a box that
+  claims another box's address gains nothing: boxes reach each other's ports already (below).
 
 ## What to know when using it
 
@@ -50,6 +59,11 @@ box expose web off
 - **Other boxes can reach that port too, without the owner check.** Boxes share `incusbr0` and
   one box can connect to another's ports (tried 2026-12-06). They are all the owner's agents'
   boxes; a service that must not be open to them needs its own check.
+- **Published ports aren't isolated from each other in the browser.** They share one host name,
+  and cookies go by host name, not port: a cookie one published page sets is sent to the others
+  (the dashboard ignores cookies). A service worker stays with its port, which is why a freed
+  port isn't given out again soon. A name of its own for each port would fix both; that needs a
+  tailnet node or a Tailscale Service for each, and isn't built.
 - **`Host` is `localhost:<port>`**, which dev servers that check the host accept; GitHub
   Codespaces forwards the same way. The name the caller used is in `X-Forwarded-Host`, and
   `X-Forwarded-Proto` is `https`.

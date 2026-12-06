@@ -2,11 +2,15 @@ package boxd
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"net"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"os"
 	"os/exec"
 	"slices"
 	"strconv"
@@ -25,108 +29,235 @@ const (
 	PublicPortMax = 7899
 )
 
+// bridge is the Incus network boxes are on (provision/default-profile.yaml).
+const bridge = "incusbr0"
+
 // Ports publishes one port of a box to the tailnet (docs/ports.md). For each
 // box with jobrun.PortKey it listens on a loopback port, checks the owner as
 // the dashboard does, and forwards to that port in that box; `tailscale serve`
 // puts the loopback port on the tailnet with HTTPS.
+//
+// A box only says which of its ports it wants published. Which public port it
+// gets is boxd's record, in File: were it a key on the box, a box could write
+// itself another box's port and answer at its address.
 type Ports struct {
 	Owners []string
-	// Config writes the port boxd gave a box onto it; Incus outside tests.
-	Config interface {
-		SetConfigIf(ctx context.Context, name string, decide func(Instance) map[string]string) (bool, error)
-	}
+	// File keeps which box has which public port, so an address survives a
+	// restart of boxd or the host.
+	File string
 	// Serve turns `tailscale serve` for a loopback port on or off; nil is TailscaleServe.
 	Serve func(ctx context.Context, port int, on bool) error
+	// Served lists the ports `tailscale serve` has now; nil is TailscaleServed.
+	Served func(ctx context.Context) ([]int, error)
 	// Listen opens a loopback port; nil is net.Listen.
 	Listen func(addr string) (net.Listener, error)
-	// HostAddrs lists the host's own addresses; nil is net.InterfaceAddrs.
-	HostAddrs func() ([]net.Addr, error)
-	Logf      func(format string, args ...any)
+	// BridgeAddrs lists the host's addresses on the boxes' bridge; nil reads incusbr0.
+	BridgeAddrs func() ([]net.Addr, error)
+	Logf        func(format string, args ...any)
 
-	mu      sync.Mutex
-	targets map[int]string       // public port -> the box's address and port, while it runs
+	mu     sync.Mutex
+	routes map[int]*route // public port -> where it forwards now
+	live   map[string]int // box -> its public port, once that port answers on the tailnet
+
+	// Only Sync's goroutine uses the rest.
+	loaded  bool
+	state   portState
 	open    map[int]*http.Server // public port -> its loopback listener
 	served  map[int]bool         // public ports `tailscale serve` has
+	cleaned bool                 // the serve entries an earlier boxd left were read
 	said    map[string]string    // what was last logged per box or port, so a failure is logged once
+}
+
+// portState is File.
+type portState struct {
+	// Last is the port given out last. The next one is the next free after
+	// it, so a port a deleted box had isn't given to another box until the
+	// range comes round: the owner's browser may still hold a service worker
+	// from the page that was there.
+	Last  int                  `json:"last"`
+	Boxes map[string]portOwner `json:"boxes"`
+}
+
+type portOwner struct {
+	Port int `json:"port"`
+	// Created tells a box from a later one of its name, which gets a port of its own.
+	Created time.Time `json:"created"`
+}
+
+// route is where a public port forwards. Its context ends when the route
+// changes or goes, which closes the WebSockets through it.
+type route struct {
+	target string // the box's address and port; "" while the box is down
+	ctx    context.Context
+	cancel context.CancelFunc
 }
 
 // BoxPort is the port a box asks to publish, or 0.
 func BoxPort(config map[string]string) int {
-	return portIn(config[jobrun.PortKey], 1, 65535)
-}
-
-// PublicPort is the tailnet port boxd gave a box that publishes one, or 0.
-func PublicPort(config map[string]string) int {
-	if BoxPort(config) == 0 {
-		return 0
-	}
-	return portIn(config[jobrun.PublicPortKey], PublicPortMin, PublicPortMax)
-}
-
-func portIn(raw string, lo, hi int) int {
+	raw := config[jobrun.PortKey]
 	n, err := strconv.Atoi(raw)
-	if err != nil || n < lo || n > hi || strconv.Itoa(n) != raw {
+	if err != nil || n < 1 || n > 65535 || strconv.Itoa(n) != raw {
 		return 0
 	}
 	return n
 }
 
-// Sync brings the listeners in line with the boxes just read: it gives a
-// public port to each box that asks for one, takes it from a box that stopped
-// asking, and opens and closes the listeners. What fails is tried again on
-// the next call.
-func (p *Ports) Sync(ctx context.Context, ins []Instance) {
-	ins = slices.Clone(ins)
-	slices.SortFunc(ins, func(a, b Instance) int { return strings.Compare(a.Name, b.Name) })
-	// The public port is the box's own to write, so two boxes can claim one:
-	// the first by name keeps it and the other gets a new one.
-	owner := map[int]string{}
-	for _, in := range ins {
-		if pub := PublicPort(in.Config); pub != 0 && owner[pub] == "" {
-			owner[pub] = in.Name
+// PublicPort is the tailnet port where a box's published port answers now, or 0.
+func (p *Ports) PublicPort(box string) int {
+	if p == nil {
+		return 0
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.live[box]
+}
+
+// Run syncs every PollEvery with the boxes the watcher last read, until ctx
+// ends. It has its own loop because a `tailscale serve` call can take
+// seconds, which the watcher's polling shouldn't wait for.
+func (p *Ports) Run(ctx context.Context, boxes func() (ins []Instance, ok bool)) {
+	t := time.NewTicker(PollEvery)
+	defer t.Stop()
+	for {
+		if ins, ok := boxes(); ok { // else the list is stale: leave the ports as they are
+			p.Sync(ctx, ins)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
 		}
 	}
-	targets := map[int]string{}
+}
+
+// Sync brings the published ports in line with the boxes just read: it gives
+// a public port to each box that asks for one, frees the port of a box that
+// stopped asking or is gone, and opens and closes the listeners. What fails
+// is tried again on the next call.
+func (p *Ports) Sync(ctx context.Context, ins []Instance) {
+	if !p.loaded {
+		p.load()
+	}
+	ins = slices.Clone(ins)
+	slices.SortFunc(ins, func(a, b Instance) int { return strings.Compare(a.Name, b.Name) })
+
+	// Who has which port.
+	changed := false
+	asking := map[string]Instance{}
 	for _, in := range ins {
-		want, pub := BoxPort(in.Config), PublicPort(in.Config)
-		if want == 0 {
-			if in.Config[jobrun.PublicPortKey] != "" {
-				p.setPublic(ctx, in.Name, 0)
-			}
+		if BoxPort(in.Config) != 0 {
+			asking[in.Name] = in
+		}
+	}
+	taken := map[int]bool{}
+	for name, o := range p.state.Boxes {
+		if in, ok := asking[name]; !ok || !in.CreatedAt.Equal(o.Created) {
+			delete(p.state.Boxes, name)
+			changed = true
 			continue
 		}
-		if pub == 0 || owner[pub] != in.Name {
-			pub = 0
-			for n := PublicPortMin; n <= PublicPortMax; n++ {
-				if owner[n] == "" {
-					pub = n
-					break
-				}
-			}
-			if pub == 0 {
-				p.say(in.Name, "boxd: ports: no public port left for %s (%d-%d are taken)", in.Name, PublicPortMin, PublicPortMax)
-				continue
-			}
-			if !p.setPublic(ctx, in.Name, pub) {
-				continue
-			}
-			owner[pub] = in.Name
+		taken[o.Port] = true
+	}
+	for _, in := range ins {
+		if _, has := p.state.Boxes[in.Name]; has || BoxPort(in.Config) == 0 {
+			continue
 		}
-		targets[pub] = "" // published, though nothing answers while the box is down
-		if in.Status == "Running" {
-			if addr := p.boxAddr(in); addr != "" {
-				targets[pub] = net.JoinHostPort(addr, strconv.Itoa(want))
+		pub := 0
+		for i, n := 0, p.state.Last; i <= PublicPortMax-PublicPortMin; i++ {
+			if n++; n > PublicPortMax || n < PublicPortMin {
+				n = PublicPortMin
 			}
+			if !taken[n] {
+				pub = n
+				break
+			}
+		}
+		if pub == 0 {
+			p.say(in.Name, "boxd: ports: no public port left for %s (%d-%d are taken)", in.Name, PublicPortMin, PublicPortMax)
+			continue
+		}
+		p.state.Boxes[in.Name] = portOwner{Port: pub, Created: in.CreatedAt}
+		p.state.Last, taken[pub], changed = pub, true, true
+	}
+	if changed {
+		if err := p.save(); err != nil {
+			p.say("file", "boxd: ports: %v", err)
 		}
 	}
 
+	// Where each port forwards now. A route that changed or went is cut first,
+	// before anything slower.
+	boxOf, targets := map[int]string{}, map[int]string{}
+	for name, o := range p.state.Boxes {
+		in := asking[name]
+		boxOf[o.Port], targets[o.Port] = name, ""
+		if in.Status == "Running" {
+			if addr := p.boxAddr(in); addr != "" {
+				targets[o.Port] = net.JoinHostPort(addr, strconv.Itoa(BoxPort(in.Config)))
+			}
+		}
+	}
 	p.mu.Lock()
-	defer p.mu.Unlock()
+	if p.routes == nil {
+		p.routes, p.live = map[int]*route{}, map[string]int{}
+	}
+	for pub, r := range p.routes {
+		if target, ok := targets[pub]; !ok || target != r.target {
+			r.cancel()
+			delete(p.routes, pub)
+		}
+	}
+	for pub, target := range targets {
+		if p.routes[pub] == nil {
+			r := &route{target: target}
+			r.ctx, r.cancel = context.WithCancel(context.Background())
+			p.routes[pub] = r
+		}
+	}
+	for name, pub := range p.live {
+		if boxOf[pub] != name {
+			delete(p.live, name)
+		}
+	}
+	p.mu.Unlock()
+
+	// The listeners and `tailscale serve`, outside the lock: requests go on meanwhile.
 	if p.open == nil {
 		p.open, p.served = map[int]*http.Server{}, map[int]bool{}
 	}
-	p.targets = targets
-	for pub := range targets {
+	if !p.cleaned {
+		// An entry outlives boxd. One for a port nothing publishes now would
+		// hand whatever later listens there to the tailnet with no owner check.
+		have, err := p.listServed(ctx)
+		if err != nil {
+			p.say("serve", "boxd: ports: tailscale serve status: %v", err)
+			return // tailscaled isn't up yet: the next pass looks again
+		}
+		p.cleaned = true
+		for _, pub := range have {
+			if pub >= PublicPortMin && pub <= PublicPortMax {
+				p.served[pub] = true
+			}
+		}
+	}
+	for pub := range p.served {
+		if _, ok := targets[pub]; ok {
+			continue
+		}
+		if err := p.serve(ctx, pub, false); err != nil {
+			p.say(strconv.Itoa(pub), "boxd: ports: tailscale serve off on %d: %v", pub, err)
+			continue
+		}
+		delete(p.served, pub)
+		p.say(strconv.Itoa(pub), "boxd: ports: closed %d", pub)
+	}
+	for pub, srv := range p.open {
+		if _, ok := targets[pub]; !ok && !p.served[pub] {
+			srv.Close()
+			delete(p.open, pub)
+		}
+	}
+	for pub, name := range boxOf {
 		if p.open[pub] == nil {
 			ln, err := p.listen("127.0.0.1:" + strconv.Itoa(pub))
 			if err != nil {
@@ -143,74 +274,89 @@ func (p *Ports) Sync(ctx context.Context, ins []Instance) {
 				continue
 			}
 			p.served[pub] = true
-			p.say(strconv.Itoa(pub), "boxd: ports: %d is on the tailnet for %s", pub, owner[pub])
 		}
-	}
-	for pub, srv := range p.open {
-		if _, ok := targets[pub]; ok {
-			continue
-		}
-		if p.served[pub] {
-			if err := p.serve(ctx, pub, false); err != nil {
-				p.say(strconv.Itoa(pub), "boxd: ports: tailscale serve off on %d: %v", pub, err)
-				continue
-			}
-			delete(p.served, pub)
-		}
-		srv.Close()
-		delete(p.open, pub)
-		p.say(strconv.Itoa(pub), "boxd: ports: closed %d", pub)
+		p.say(strconv.Itoa(pub), "boxd: ports: %d is on the tailnet for %s", pub, name)
+		p.mu.Lock()
+		p.live[name] = pub
+		p.mu.Unlock()
 	}
 }
 
-// setPublic writes the box's public port, or clears it for 0, unless the box
-// changed what it asks for meanwhile.
-func (p *Ports) setPublic(ctx context.Context, name string, pub int) bool {
-	val := ""
-	if pub != 0 {
-		val = strconv.Itoa(pub)
+func (p *Ports) load() {
+	p.loaded = true
+	p.state = portState{Boxes: map[string]portOwner{}}
+	b, err := os.ReadFile(p.File)
+	if errors.Is(err, fs.ErrNotExist) {
+		return
 	}
-	_, err := p.Config.SetConfigIf(ctx, name, func(in Instance) map[string]string {
-		if (BoxPort(in.Config) != 0) != (pub != 0) || in.Config[jobrun.PublicPortKey] == val {
-			return nil
-		}
-		return map[string]string{jobrun.PublicPortKey: val}
-	})
+	var s portState
+	if err == nil {
+		err = json.Unmarshal(b, &s)
+	}
 	if err != nil {
-		p.say(name, "boxd: ports: %s: %v", name, err)
+		// Starting empty gives boxes new ports, which changes their addresses; nothing unsafe.
+		p.say("file", "boxd: ports: %s unreadable, starting empty: %v", p.File, err)
+		return
 	}
-	return err == nil
+	p.state.Last = s.Last
+	used := map[int]bool{}
+	for name, o := range s.Boxes {
+		if o.Port >= PublicPortMin && o.Port <= PublicPortMax && !used[o.Port] {
+			p.state.Boxes[name], used[o.Port] = o, true
+		}
+	}
 }
 
-// boxAddr is the box's IPv4 address on the bridge. A box is root in its own
-// network namespace and can add any address to its interface, the host's
-// included (tried on the PC, 2026-12-06), so an address the host itself holds
-// is refused: forwarding there would reach the host's own ports.
+func (p *Ports) save() error {
+	b, err := json.Marshal(p.state)
+	if err != nil {
+		return err
+	}
+	tmp := p.File + ".tmp"
+	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, p.File)
+}
+
+// boxAddr is the box's IPv4 address on the bridge. The addresses are the
+// box's own report, and a box is root in its network namespace: it can add
+// any address to its interface, the bridge gateway's included (tried on the
+// PC, 2026-12-06). So only an address inside the bridge's subnet that isn't
+// the host's is used. Forwarding anywhere else would reach what the host can
+// and a box can't; inside the subnet are only boxes, which reach each other
+// already.
 func (p *Ports) boxAddr(in Instance) string {
 	if in.State == nil {
 		return ""
 	}
-	hostAddrs := p.HostAddrs
-	if hostAddrs == nil {
-		hostAddrs = net.InterfaceAddrs
+	bridgeAddrs := p.BridgeAddrs
+	if bridgeAddrs == nil {
+		bridgeAddrs = func() ([]net.Addr, error) {
+			ifc, err := net.InterfaceByName(bridge)
+			if err != nil {
+				return nil, err
+			}
+			return ifc.Addrs()
+		}
 	}
-	host, err := hostAddrs()
+	nets, err := bridgeAddrs()
 	if err != nil {
+		p.say("bridge", "boxd: ports: %s: %v", bridge, err)
 		return ""
 	}
 	for _, a := range in.State.Network["eth0"].Addresses {
 		ip := net.ParseIP(a.Address)
-		if a.Family != "inet" || a.Scope != "global" || ip == nil || ip.IsLoopback() {
+		if a.Family != "inet" || ip == nil {
 			continue
 		}
-		if slices.ContainsFunc(host, func(h net.Addr) bool {
+		if slices.ContainsFunc(nets, func(h net.Addr) bool {
 			n, ok := h.(*net.IPNet)
-			return ok && n.IP.Equal(ip)
+			return ok && n.Contains(ip) && !n.IP.Equal(ip)
 		}) {
-			p.say(in.Name, "boxd: ports: %s claims the host's address %s; not forwarding", in.Name, ip)
-			continue
+			return ip.String()
 		}
-		return ip.String()
+		p.say(in.Name, "boxd: ports: %s has address %s, which isn't a box's on %s; not forwarding there", in.Name, ip, bridge)
 	}
 	return ""
 }
@@ -246,13 +392,17 @@ func (p *Ports) proxy(pub int) http.Handler {
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p.mu.Lock()
-		target := p.targets[pub]
+		rt := p.routes[pub]
 		p.mu.Unlock()
-		if target == "" {
+		if rt == nil || rt.target == "" {
 			http.Error(w, "the box that publishes this port isn't running", http.StatusBadGateway)
 			return
 		}
-		rp.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), targetKey{}, target)))
+		// The request ends with the route, a WebSocket through it included.
+		ctx, cancel := context.WithCancel(context.WithValue(r.Context(), targetKey{}, rt.target))
+		defer cancel()
+		defer context.AfterFunc(rt.ctx, cancel)()
+		rp.ServeHTTP(w, r.WithContext(ctx))
 	})
 }
 
@@ -272,6 +422,13 @@ func (p *Ports) serve(ctx context.Context, port int, on bool) error {
 	return TailscaleServe(ctx, port, on)
 }
 
+func (p *Ports) listServed(ctx context.Context) ([]int, error) {
+	if p.Served != nil {
+		return p.Served(ctx)
+	}
+	return TailscaleServed(ctx)
+}
+
 // say logs a line once per key until the line changes.
 func (p *Ports) say(key, format string, args ...any) {
 	line := fmt.Sprintf(format, args...)
@@ -285,11 +442,14 @@ func (p *Ports) say(key, format string, args ...any) {
 	p.Logf("%s", line)
 }
 
+// serveTimeout bounds one tailscale command.
+const serveTimeout = 10 * time.Second
+
 // TailscaleServe is Ports.Serve outside tests: HTTPS on the node's tailnet
 // name at port, forwarded to the same port on loopback. Tailnet only: never
 // Funnel.
 func TailscaleServe(ctx context.Context, port int, on bool) error {
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, serveTimeout)
 	defer cancel()
 	n := strconv.Itoa(port)
 	args := []string{"serve", "--bg", "--https=" + n, "http://127.0.0.1:" + n}
@@ -301,4 +461,28 @@ func TailscaleServe(ctx context.Context, port int, on bool) error {
 		return fmt.Errorf("%v: %s", err, strings.TrimSpace(string(out)))
 	}
 	return nil
+}
+
+// TailscaleServed is Ports.Served outside tests: the ports in `tailscale
+// serve status --json`.
+func TailscaleServed(ctx context.Context) ([]int, error) {
+	ctx, cancel := context.WithTimeout(ctx, serveTimeout)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "tailscale", "serve", "status", "--json").Output()
+	if err != nil {
+		return nil, err
+	}
+	var status struct {
+		TCP map[string]json.RawMessage
+	}
+	if err := json.Unmarshal(out, &status); err != nil {
+		return nil, err
+	}
+	var ports []int
+	for raw := range status.TCP {
+		if n, err := strconv.Atoi(raw); err == nil {
+			ports = append(ports, n)
+		}
+	}
+	return ports, nil
 }
