@@ -18,6 +18,7 @@ box expose web off
   choice is not a key on the box: a box could then write itself another box's port and answer at
   its address. A new box gets the next free port after the last one given out, so a freed port
   isn't reused until the range comes round. 100 ports is more than `limits.instances` allows boxes.
+  A port is published only once the file has it, and a write that failed is tried again.
 - **`boxd` listens on that port on loopback** and `tailscale serve --bg --https=<port>` puts it on
   the tailnet, as it does the dashboard on 443. Every request passes the dashboard's owner check
   (`Tailscale-User-Login` in `"owners"`, [ui.md](ui.md#who-may-look-and-act)) and is then forwarded
@@ -31,7 +32,11 @@ box expose web off
   Taking a port off and publishing it again gives a new address.
 - **`tailscale serve` entries outlive `boxd`.** When it starts, `boxd` reads them and turns off
   those in its range that nothing publishes now: an entry left behind would hand whatever later
-  listened on that loopback port to the tailnet with no owner check.
+  listened on that loopback port to the tailnet with no owner check. It writes the ones in use
+  again, since an old entry might forward somewhere else.
+- **`boxd` reports what took effect.** `publicPort` is set once the listener and the serve entry
+  are up for the port the box asks for now, and stays until the serve entry is off, though
+  forwarding stops at once.
 
 ## What it must not do
 
@@ -48,8 +53,13 @@ box expose web off
   box is root in its own network namespace: it can add any address there, the bridge gateway's
   included (tried on the PC, 2026-12-06). So `boxd` forwards only to an address inside the
   bridge's subnet that isn't the host's. Anywhere else would reach what the host can and a box
-  can't (the host's own ports, the tailnet). Inside the subnet are only boxes, and a box that
-  claims another box's address gains nothing: boxes reach each other's ports already (below).
+  can't (the host's own ports, the tailnet).
+- **Not held yet: which box answers.** Inside the bridge's subnet nothing stops a box from taking
+  another box's address, in its own report or on the wire (ARP), so code in one box could answer
+  at another box's published address, to the owner's session there. The owner check says who is
+  asking, not which box answers. It takes code already running in one of the owner's boxes.
+  Closing it means Incus's MAC and IP filtering on the boxes' network device, a change to the
+  profile every box uses (#404).
 
 ## What to know when using it
 

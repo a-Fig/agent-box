@@ -9,8 +9,10 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -117,8 +119,8 @@ func TestPortsSyncGivesEachPublishedBoxAPortOfItsOwn(t *testing.T) {
 	if got := r.took(); got != "7800 true, 7801 true, 7802 true, 7803 true, 7804 true, 7850 false" {
 		t.Fatalf("tailscale serve calls: %s", got)
 	}
-	if r.PublicPort("a") != 7800 || r.PublicPort("d") != 7802 || r.PublicPort("c") != 0 || r.PublicPort("g") != 0 {
-		t.Fatalf("public ports: a %d, d %d, c %d, g %d", r.PublicPort("a"), r.PublicPort("d"), r.PublicPort("c"), r.PublicPort("g"))
+	if r.PublicPort("a", 8080) != 7800 || r.PublicPort("d", 9000) != 7802 || r.PublicPort("c", 0) != 0 || r.PublicPort("g", 0) != 0 || r.PublicPort("a", 80) != 0 {
+		t.Fatalf("public ports: a %d, d %d, c %d, g %d", r.PublicPort("a", 8080), r.PublicPort("d", 9000), r.PublicPort("c", 0), r.PublicPort("g", 0))
 	}
 
 	// Nothing changed: a second pass calls tailscale for nothing.
@@ -139,8 +141,8 @@ func TestPortsSyncGivesEachPublishedBoxAPortOfItsOwn(t *testing.T) {
 	if got := r.took(); got != "7800 false, 7801 false, 7805 true, 7806 true" {
 		t.Fatalf("tailscale serve calls after the changes: %s", got)
 	}
-	if r.PublicPort("a") != 0 || r.PublicPort("b") != 7806 || len(r.open) != 5 {
-		t.Fatalf("a %d, b %d, %d listeners", r.PublicPort("a"), r.PublicPort("b"), len(r.open))
+	if r.PublicPort("a", 0) != 0 || r.PublicPort("b", 3000) != 7806 || len(r.open) != 5 {
+		t.Fatalf("a %d, b %d, %d listeners", r.PublicPort("a", 0), r.PublicPort("b", 3000), len(r.open))
 	}
 
 	// A new boxd reads the file: the same boxes answer at the same ports, and
@@ -149,21 +151,22 @@ func TestPortsSyncGivesEachPublishedBoxAPortOfItsOwn(t *testing.T) {
 	again.served = map[int]bool{443: true, 7802: true, 7803: true, 7804: true, 7805: true, 7806: true}
 	again.serveErr = errors.New("tailscaled isn't up")
 	again.Sync(ctx, boxes[:7]) // 0early is gone
-	if again.PublicPort("d") != 0 || len(again.open) != 0 {
-		t.Fatalf("before tailscaled is up: d %d, %d listeners", again.PublicPort("d"), len(again.open))
+	if again.PublicPort("d", 9000) != 0 || len(again.open) != 0 {
+		t.Fatalf("before tailscaled is up: d %d, %d listeners", again.PublicPort("d", 9000), len(again.open))
 	}
 	again.serveErr = nil
 	again.Sync(ctx, boxes[:7])
-	if got := again.took(); got != "7805 false" {
+	// An entry already on a port in use is written again: it may point elsewhere.
+	if got := again.took(); got != "7802 true, 7803 true, 7804 true, 7805 false, 7806 true" {
 		t.Fatalf("a new boxd's tailscale serve calls: %s", got)
 	}
-	if again.PublicPort("d") != 7802 || again.PublicPort("b") != 7806 || again.targets() != "7802> 7803> 7804> 7806>" {
-		t.Fatalf("a new boxd: d %d, b %d, routes %s", again.PublicPort("d"), again.PublicPort("b"), again.targets())
+	if again.PublicPort("d", 9000) != 7802 || again.PublicPort("b", 3000) != 7806 || again.targets() != "7802> 7803> 7804> 7806>" {
+		t.Fatalf("a new boxd: d %d, b %d, routes %s", again.PublicPort("d", 9000), again.PublicPort("b", 3000), again.targets())
 	}
 	// The next box gets the port after the last one given, not the freed 7800.
 	again.Sync(ctx, append(boxes[:7:7], portBox("new", "Running", "10.22.127.30", "1")))
-	if again.PublicPort("new") != 7807 {
-		t.Fatalf("new box got %d", again.PublicPort("new"))
+	if again.PublicPort("new", 1) != 7807 {
+		t.Fatalf("new box got %d", again.PublicPort("new", 1))
 	}
 }
 
@@ -284,8 +287,57 @@ func TestPortsServeAPublishedPortEndToEnd(t *testing.T) {
 	}
 	body, _ := io.ReadAll(resp.Body)
 	resp.Body.Close()
-	if resp.StatusCode != 200 || string(body) != "hi" || r.PublicPort("web") != 7800 {
-		t.Fatalf("%d %q, public port %d", resp.StatusCode, body, r.PublicPort("web"))
+	if resp.StatusCode != 200 || string(body) != "hi" || r.PublicPort("web", backendPort(port)) != 7800 {
+		t.Fatalf("%d %q, public port %d", resp.StatusCode, body, r.PublicPort("web", backendPort(port)))
+	}
+}
+
+func backendPort(s string) int {
+	n, _ := strconv.Atoi(s)
+	return n
+}
+
+// What boxd reports is what took effect: box expose prints an address, or
+// says a port is closed, on its word.
+func TestPortsReportAChangeOnlyOnceItTookEffect(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	r := testPorts(t, filepath.Join(dir, "state", "ports.json")) // a folder that isn't there yet
+	web := portBox("web", "Running", "10.22.127.5", "5173")
+	r.Sync(ctx, []Instance{web})
+	if r.PublicPort("web", 5173) != 0 || r.targets() != "" || r.took() != "" {
+		t.Fatalf("published a port that isn't written down: %d, routes %q", r.PublicPort("web", 5173), r.targets())
+	}
+	if err := os.Mkdir(filepath.Join(dir, "state"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	r.Sync(ctx, []Instance{web})
+	if r.PublicPort("web", 5173) != 7800 {
+		t.Fatalf("once the file can be written: %d", r.PublicPort("web", 5173))
+	}
+
+	// The box asks for another port: the old answer isn't given for the new one.
+	web.Config = map[string]string{jobrun.PortKey: "8080"}
+	if r.PublicPort("web", 8080) != 0 {
+		t.Fatal("8080 reported before a sync")
+	}
+	r.Sync(ctx, []Instance{web})
+	if r.PublicPort("web", 8080) != 7800 || r.targets() != "7800>10.22.127.5:8080" {
+		t.Fatalf("after the change: %d, routes %s", r.PublicPort("web", 8080), r.targets())
+	}
+
+	// The box asks for none while tailscale can't be reached: forwarding
+	// stops at once, and the port counts as open until its entry is off.
+	web.Config = map[string]string{}
+	r.serveErr = errors.New("tailscaled is down")
+	r.Sync(ctx, []Instance{web})
+	if r.targets() != "" || r.PublicPort("web", 0) != 7800 {
+		t.Fatalf("off with tailscale down: routes %q, still open %d", r.targets(), r.PublicPort("web", 0))
+	}
+	r.serveErr = nil
+	r.Sync(ctx, []Instance{web})
+	if r.PublicPort("web", 0) != 0 || len(r.open) != 0 || r.took() != "7800 false, 7800 true" {
+		t.Fatalf("off: still open %d, %d listeners", r.PublicPort("web", 0), len(r.open))
 	}
 }
 

@@ -574,7 +574,8 @@ func (w *Watcher) box(now time.Time, in Instance) dash.Box {
 		t = mode.Held(in.Config, t).UTC() // when the reaper deletes it
 		b.ExpiresAt = &t
 	}
-	b.Port, b.PublicPort = BoxPort(in.Config), w.Ports.PublicPort(in.Name)
+	b.Port = BoxPort(in.Config)
+	b.PublicPort = w.Ports.PublicPort(in.Name, b.Port)
 	b.MemLimit, _ = mode.ParseBytes(cfg["limits.memory"])
 	b.CPUs, _ = strconv.Atoi(cfg["limits.cpu"])
 	if in.State != nil {

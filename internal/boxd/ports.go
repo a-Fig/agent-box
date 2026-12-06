@@ -56,8 +56,8 @@ type Ports struct {
 	Logf        func(format string, args ...any)
 
 	mu     sync.Mutex
-	routes map[int]*route // public port -> where it forwards now
-	live   map[string]int // box -> its public port, once that port answers on the tailnet
+	routes map[int]*route     // public port -> where it forwards now
+	live   map[string]applied // box -> what answers on the tailnet for it now
 
 	// Only Sync's goroutine uses the rest.
 	loaded  bool
@@ -65,6 +65,7 @@ type Ports struct {
 	open    map[int]*http.Server // public port -> its loopback listener
 	served  map[int]bool         // public ports `tailscale serve` has
 	cleaned bool                 // the serve entries an earlier boxd left were read
+	unsaved bool                 // the last write of File failed
 	said    map[string]string    // what was last logged per box or port, so a failure is logged once
 }
 
@@ -84,6 +85,10 @@ type portOwner struct {
 	Created time.Time `json:"created"`
 }
 
+// applied is a publication that took effect: pub answers on the tailnet and
+// forwards to port in the box.
+type applied struct{ pub, port int }
+
 // route is where a public port forwards. Its context ends when the route
 // changes or goes, which closes the WebSockets through it.
 type route struct {
@@ -102,14 +107,19 @@ func BoxPort(config map[string]string) int {
 	return n
 }
 
-// PublicPort is the tailnet port where a box's published port answers now, or 0.
-func (p *Ports) PublicPort(box string) int {
+// PublicPort is the tailnet port where port want of a box answers now, or 0
+// until it does. For a box that asks for none (want 0) it is the port still
+// open on the tailnet for it, until that is closed.
+func (p *Ports) PublicPort(box string, want int) int {
 	if p == nil {
 		return 0
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return p.live[box]
+	if a := p.live[box]; want == 0 || a.port == want {
+		return a.pub
+	}
+	return 0
 }
 
 // Run syncs every PollEvery with the boxes the watcher last read, until ctx
@@ -142,7 +152,9 @@ func (p *Ports) Sync(ctx context.Context, ins []Instance) {
 	slices.SortFunc(ins, func(a, b Instance) int { return strings.Compare(a.Name, b.Name) })
 
 	// Who has which port.
-	changed := false
+	changed := p.unsaved
+	var added []string
+	last := p.state.Last
 	asking := map[string]Instance{}
 	for _, in := range ins {
 		if BoxPort(in.Config) != 0 {
@@ -178,19 +190,30 @@ func (p *Ports) Sync(ctx context.Context, ins []Instance) {
 		}
 		p.state.Boxes[in.Name] = portOwner{Port: pub, Created: in.CreatedAt}
 		p.state.Last, taken[pub], changed = pub, true, true
+		added = append(added, in.Name)
 	}
 	if changed {
+		// A port is published only once the file has it: one given out but
+		// not written could go to another box after a restart. A port taken
+		// away stays taken away either way.
 		if err := p.save(); err != nil {
 			p.say("file", "boxd: ports: %v", err)
+			for _, name := range added {
+				delete(p.state.Boxes, name)
+			}
+			p.state.Last, p.unsaved = last, true
+		} else {
+			p.unsaved = false
+			delete(p.said, "file")
 		}
 	}
 
 	// Where each port forwards now. A route that changed or went is cut first,
 	// before anything slower.
-	boxOf, targets := map[int]string{}, map[int]string{}
+	boxOf, targets, want := map[int]string{}, map[int]string{}, map[int]int{}
 	for name, o := range p.state.Boxes {
 		in := asking[name]
-		boxOf[o.Port], targets[o.Port] = name, ""
+		boxOf[o.Port], targets[o.Port], want[o.Port] = name, "", BoxPort(in.Config)
 		if in.Status == "Running" {
 			if addr := p.boxAddr(in); addr != "" {
 				targets[o.Port] = net.JoinHostPort(addr, strconv.Itoa(BoxPort(in.Config)))
@@ -199,7 +222,7 @@ func (p *Ports) Sync(ctx context.Context, ins []Instance) {
 	}
 	p.mu.Lock()
 	if p.routes == nil {
-		p.routes, p.live = map[int]*route{}, map[string]int{}
+		p.routes, p.live = map[int]*route{}, map[string]applied{}
 	}
 	for pub, r := range p.routes {
 		if target, ok := targets[pub]; !ok || target != r.target {
@@ -212,11 +235,6 @@ func (p *Ports) Sync(ctx context.Context, ins []Instance) {
 			r := &route{target: target}
 			r.ctx, r.cancel = context.WithCancel(context.Background())
 			p.routes[pub] = r
-		}
-	}
-	for name, pub := range p.live {
-		if boxOf[pub] != name {
-			delete(p.live, name)
 		}
 	}
 	p.mu.Unlock()
@@ -234,8 +252,10 @@ func (p *Ports) Sync(ctx context.Context, ins []Instance) {
 			return // tailscaled isn't up yet: the next pass looks again
 		}
 		p.cleaned = true
+		// Only the ones nothing publishes are noted, to be turned off below. One
+		// on a port in use is written again: it may forward somewhere else.
 		for _, pub := range have {
-			if pub >= PublicPortMin && pub <= PublicPortMax {
+			if _, ok := targets[pub]; !ok && pub >= PublicPortMin && pub <= PublicPortMax {
 				p.served[pub] = true
 			}
 		}
@@ -257,6 +277,14 @@ func (p *Ports) Sync(ctx context.Context, ins []Instance) {
 			delete(p.open, pub)
 		}
 	}
+	// A box's port counts as closed once its serve entry is off, not before.
+	p.mu.Lock()
+	for name, a := range p.live {
+		if boxOf[a.pub] != name && !p.served[a.pub] {
+			delete(p.live, name)
+		}
+	}
+	p.mu.Unlock()
 	for pub, name := range boxOf {
 		if p.open[pub] == nil {
 			ln, err := p.listen("127.0.0.1:" + strconv.Itoa(pub))
@@ -277,7 +305,7 @@ func (p *Ports) Sync(ctx context.Context, ins []Instance) {
 		}
 		p.say(strconv.Itoa(pub), "boxd: ports: %d is on the tailnet for %s", pub, name)
 		p.mu.Lock()
-		p.live[name] = pub
+		p.live[name] = applied{pub, want[pub]}
 		p.mu.Unlock()
 	}
 }
