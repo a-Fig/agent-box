@@ -32,10 +32,10 @@ box expose web off
   still open then, WebSockets included, are cut. `/api/state` carries `port` (what the box asks)
   and `publicPort` (where it answers, once it does) on the box, and `box expose` waits for that.
   Taking a port off and publishing it again gives a new address.
-- **`tailscale serve` entries outlive `boxd`.** When it starts, `boxd` reads them and turns off
-  those in its range that nothing publishes now: an entry left behind would hand whatever later
-  listened on that loopback port to the tailnet with no owner check. It writes the ones in use
-  again, since an old entry might forward somewhere else.
+- **`tailscale serve` entries outlive `boxd`.** When it starts, `boxd` turns off every one in its
+  range and writes those in use new, so a published port drops for a moment when `boxd`
+  restarts. An entry left behind would hand whatever later listened on that loopback port to the
+  tailnet with no owner check, and an old one might forward somewhere else.
 - **`boxd` reports what took effect.** `publicPort` is set once the listener and the serve entry
   are up for the port the box asks for now, and stays until the serve entry is off, though
   forwarding stops at once.

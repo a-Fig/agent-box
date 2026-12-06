@@ -575,7 +575,7 @@ func (w *Watcher) box(now time.Time, in Instance) dash.Box {
 		b.ExpiresAt = &t
 	}
 	b.Port = BoxPort(in.Config)
-	b.PublicPort = w.Ports.PublicPort(in.Name, b.Port)
+	b.PublicPort = w.Ports.PublicPort(in, b.Port)
 	b.MemLimit, _ = mode.ParseBytes(cfg["limits.memory"])
 	b.CPUs, _ = strconv.Atoi(cfg["limits.cpu"])
 	if in.State != nil {

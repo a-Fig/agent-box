@@ -65,6 +65,7 @@ type Ports struct {
 	open    map[int]*http.Server // public port -> its loopback listener
 	served  map[int]bool         // public ports `tailscale serve` has
 	cleaned bool                 // the serve entries an earlier boxd left were read
+	old     map[int]bool         // those entries, until each is turned off
 	unsaved bool                 // the last write of File failed
 	said    map[string]string    // what was last logged per box or port, so a failure is logged once
 }
@@ -86,8 +87,11 @@ type portOwner struct {
 }
 
 // applied is a publication that took effect: pub answers on the tailnet and
-// forwards to port in the box.
-type applied struct{ pub, port int }
+// forwards to port in the box made at created.
+type applied struct {
+	pub, port int
+	created   time.Time
+}
 
 // route is where a public port forwards. Its context ends when the route
 // changes or goes, which closes the WebSockets through it.
@@ -109,14 +113,15 @@ func BoxPort(config map[string]string) int {
 
 // PublicPort is the tailnet port where port want of a box answers now, or 0
 // until it does. For a box that asks for none (want 0) it is the port still
-// open on the tailnet for it, until that is closed.
-func (p *Ports) PublicPort(box string, want int) int {
+// open on the tailnet for it, until that is closed. A box made again under
+// the name of one that published has none until it gets its own.
+func (p *Ports) PublicPort(in Instance, want int) int {
 	if p == nil {
 		return 0
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if a := p.live[box]; want == 0 || a.port == want {
+	if a := p.live[in.Name]; a.created.Equal(in.CreatedAt) && (want == 0 || a.port == want) {
 		return a.pub
 	}
 	return 0
@@ -216,10 +221,10 @@ func (p *Ports) Sync(ctx context.Context, ins []Instance) {
 
 	// Where each port forwards now. A route that changed or went is cut first,
 	// before anything slower.
-	boxOf, targets, want := map[int]string{}, map[int]string{}, map[int]int{}
+	boxOf, targets, want := map[int]string{}, map[int]string{}, map[int]applied{}
 	for name, o := range p.state.Boxes {
 		in := asking[name]
-		boxOf[o.Port], targets[o.Port], want[o.Port] = name, "", BoxPort(in.Config)
+		boxOf[o.Port], targets[o.Port], want[o.Port] = name, "", applied{o.Port, BoxPort(in.Config), o.Created}
 		if in.Status == "Running" {
 			if addr := p.boxAddr(in); addr != "" {
 				targets[o.Port] = net.JoinHostPort(addr, strconv.Itoa(BoxPort(in.Config)))
@@ -257,17 +262,18 @@ func (p *Ports) Sync(ctx context.Context, ins []Instance) {
 			p.say("serve", "boxd: ports: tailscale serve status: %v", err)
 			return // tailscaled isn't up yet: the next pass looks again
 		}
-		p.cleaned = true
-		// Only the ones nothing publishes are noted, to be turned off below. One
-		// on a port in use is written again: it may forward somewhere else.
+		p.cleaned, p.old = true, map[int]bool{}
+		// Every one in the range is turned off below, and those in use are
+		// then written new: an old entry may forward somewhere else, or have
+		// more handlers than the one boxd writes.
 		for _, pub := range have {
-			if _, ok := targets[pub]; !ok && pub >= PublicPortMin && pub <= PublicPortMax {
-				p.served[pub] = true
+			if pub >= PublicPortMin && pub <= PublicPortMax {
+				p.served[pub], p.old[pub] = true, true
 			}
 		}
 	}
 	for pub := range p.served {
-		if _, ok := targets[pub]; ok {
+		if _, ok := targets[pub]; ok && !p.old[pub] {
 			continue
 		}
 		if err := p.serve(ctx, pub, false); err != nil {
@@ -275,6 +281,7 @@ func (p *Ports) Sync(ctx context.Context, ins []Instance) {
 			continue
 		}
 		delete(p.served, pub)
+		delete(p.old, pub)
 		p.say(strconv.Itoa(pub), "boxd: ports: closed %d", pub)
 	}
 	for pub, srv := range p.open {
@@ -302,6 +309,9 @@ func (p *Ports) Sync(ctx context.Context, ins []Instance) {
 			p.open[pub] = srv
 			go srv.Serve(ln)
 		}
+		if p.old[pub] {
+			continue // its old entry is still there: the next pass tries again to turn it off
+		}
 		if !p.served[pub] {
 			if err := p.serve(ctx, pub, true); err != nil {
 				p.say(strconv.Itoa(pub), "boxd: ports: tailscale serve on %d: %v", pub, err)
@@ -312,7 +322,7 @@ func (p *Ports) Sync(ctx context.Context, ins []Instance) {
 		p.say(strconv.Itoa(pub), "boxd: ports: %d is on the tailnet for %s", pub, name)
 		if !unread[name] {
 			p.mu.Lock()
-			p.live[name] = applied{pub, want[pub]}
+			p.live[name] = want[pub]
 			p.mu.Unlock()
 		}
 	}
