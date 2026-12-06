@@ -268,7 +268,7 @@ func TestPortsWaitForTCPForwardToTheirListenerToClose(t *testing.T) {
 			}
 			r.Served = func(ctx context.Context) (serveStatus, error) {
 				s, err := served(ctx)
-				if _, present := s.ports[tc.port]; present {
+				if s.ports[tc.port] == tc.kind {
 					s.tcpTargets = map[int]bool{7801: true}
 				}
 				return s, err
