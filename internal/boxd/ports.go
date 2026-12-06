@@ -156,14 +156,20 @@ func (p *Ports) Sync(ctx context.Context, ins []Instance) {
 	var added []string
 	last := p.state.Last
 	asking := map[string]Instance{}
+	// Incus lists a box without its config for a moment while it stops (seen
+	// on the PC, 2026-12-06). That says nothing about what the box asks for:
+	// its port stays its own, and answers 502 meanwhile.
+	unread := map[string]bool{}
 	for _, in := range ins {
-		if BoxPort(in.Config) != 0 {
+		if in.Config == nil {
+			unread[in.Name] = true
+		} else if BoxPort(in.Config) != 0 {
 			asking[in.Name] = in
 		}
 	}
 	taken := map[int]bool{}
 	for name, o := range p.state.Boxes {
-		if in, ok := asking[name]; !ok || !in.CreatedAt.Equal(o.Created) {
+		if in, ok := asking[name]; !unread[name] && (!ok || !in.CreatedAt.Equal(o.Created)) {
 			delete(p.state.Boxes, name)
 			changed = true
 			continue
@@ -304,9 +310,11 @@ func (p *Ports) Sync(ctx context.Context, ins []Instance) {
 			p.served[pub] = true
 		}
 		p.say(strconv.Itoa(pub), "boxd: ports: %d is on the tailnet for %s", pub, name)
-		p.mu.Lock()
-		p.live[name] = applied{pub, want[pub]}
-		p.mu.Unlock()
+		if !unread[name] {
+			p.mu.Lock()
+			p.live[name] = applied{pub, want[pub]}
+			p.mu.Unlock()
+		}
 	}
 }
 

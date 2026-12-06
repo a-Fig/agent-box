@@ -326,6 +326,17 @@ func TestPortsReportAChangeOnlyOnceItTookEffect(t *testing.T) {
 		t.Fatalf("after the change: %d, routes %s", r.PublicPort("web", 8080), r.targets())
 	}
 
+	// Incus lists the box with no config while it stops: it keeps its port,
+	// which answers nothing meanwhile.
+	r.Sync(ctx, []Instance{{Name: "web", Status: "Stopped", CreatedAt: t0}})
+	if r.PublicPort("web", 8080) != 7800 || r.targets() != "7800>" {
+		t.Fatalf("a box listed without config: %d, routes %s", r.PublicPort("web", 8080), r.targets())
+	}
+	r.Sync(ctx, []Instance{web})
+	if r.PublicPort("web", 8080) != 7800 || r.targets() != "7800>10.22.127.5:8080" {
+		t.Fatalf("once its config is back: %d, routes %s", r.PublicPort("web", 8080), r.targets())
+	}
+
 	// The box asks for none while tailscale can't be reached: forwarding
 	// stops at once, and the port counts as open until its entry is off.
 	web.Config = map[string]string{}

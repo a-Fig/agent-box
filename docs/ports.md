@@ -18,7 +18,9 @@ box expose web off
   choice is not a key on the box: a box could then write itself another box's port and answer at
   its address. A new box gets the next free port after the last one given out, so a freed port
   isn't reused until the range comes round. 100 ports is more than `limits.instances` allows boxes.
-  A port is published only once the file has it, and a write that failed is tried again.
+  A port is published only once the file has it, and a write that failed is tried again. Incus
+  lists a box without its config for a moment while it stops (seen 2026-12-06); `boxd` reads
+  that as nothing new, or the box would lose its address on every restart.
 - **`boxd` listens on that port on loopback** and `tailscale serve --bg --https=<port>` puts it on
   the tailnet, as it does the dashboard on 443. Every request passes the dashboard's owner check
   (`Tailscale-User-Login` in `"owners"`, [ui.md](ui.md#who-may-look-and-act)) and is then forwarded
