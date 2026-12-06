@@ -43,6 +43,8 @@ type Watcher struct {
 	// Whois names the device at a tailnet address, for the history; nil uses
 	// the login.
 	Whois func(ctx context.Context, ip string) string
+	// Ports publishes boxes' ports to the tailnet (ports.go); nil publishes none.
+	Ports *Ports
 
 	mu           sync.Mutex
 	polled       bool
@@ -124,6 +126,14 @@ func (w *Watcher) Run(ctx context.Context, coolIdle bool) {
 		if w.Hist.takePruneDue() {
 			if err := w.Hist.Prune(); err != nil {
 				w.logf("boxd: %v", err)
+			}
+		}
+		if w.Ports != nil {
+			w.mu.Lock()
+			ins, reachable := w.lastIns, w.machine.Reachable
+			w.mu.Unlock()
+			if reachable { // else the list is stale: leave the ports as they are
+				w.Ports.Sync(ctx, ins)
 			}
 		}
 		if coolIdle {
@@ -564,6 +574,7 @@ func (w *Watcher) box(now time.Time, in Instance) dash.Box {
 		t = mode.Held(in.Config, t).UTC() // when the reaper deletes it
 		b.ExpiresAt = &t
 	}
+	b.Port, b.PublicPort = BoxPort(in.Config), PublicPort(in.Config)
 	b.MemLimit, _ = mode.ParseBytes(cfg["limits.memory"])
 	b.CPUs, _ = strconv.Atoi(cfg["limits.cpu"])
 	if in.State != nil {

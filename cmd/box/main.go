@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 
 	"github.com/a-Fig/agent-box/internal/mode"
@@ -43,6 +44,8 @@ const usage = `usage:
                                             launch a box with a positive TTL
   box rm <name>                             delete a box
   box ls                                    list boxes
+  box expose <box> <port>|off               publish one port of a box at an https address on the
+                                            tailnet, for the owner's login only; off closes it
   box mcp                                   serve MCP on stdio: box_status, box_run, box_job, box_cancel, box_pull
   box watch [--state dir] <id>              follow a job and push its result into this session's T3 thread
                                             (box_run starts it detached; not for people)
@@ -366,6 +369,21 @@ func run(ctx context.Context, a *App, args []string, stdin io.Reader) int {
 			return 2
 		}
 		if err := a.Rm(ctx, fs.Arg(0)); err != nil {
+			return fail(err)
+		}
+		return 0
+	case "expose":
+		if fs.Parse(args[1:]) != nil || fs.NArg() != 2 {
+			fmt.Fprint(a.Err, usageText())
+			return 2
+		}
+		port, err := strconv.Atoi(fs.Arg(1))
+		if fs.Arg(1) == "off" {
+			port, err = 0, nil
+		} else if err != nil || port < 1 || port > 65535 {
+			return fail(fmt.Errorf("%q is not a port (1-65535) or off", fs.Arg(1)))
+		}
+		if err := a.Expose(ctx, fs.Arg(0), port); err != nil {
 			return fail(err)
 		}
 		return 0

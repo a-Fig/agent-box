@@ -123,6 +123,7 @@ a box.
 | `box cloud pause\|resume\|stop` | Stops new cloud runs, starts them again, or also stops the running ones. |
 | `box setup modal`, `box setup cloudflare` | Deploys the Modal cloud runner, capped at $25 a month, or the free fleet controller, after saying what each costs. `--dry-run` shows the plan. |
 | `box new`, `box ls`, `box rm` | Makes, lists and deletes boxes by hand. |
+| `box expose <box> <port>` | Publishes one port of a box at an HTTPS address on your tailnet, for your login only ([docs/ports.md](docs/ports.md)). |
 | `box ui`, `box app` | Opens the host's dashboard in the browser, or in a window of its own on Windows. |
 | `box join [--leave]` | Sets up the agents on this machine, or undoes it. |
 | `box update` | Updates `box` now. `--channel off\|stable\|nightly` picks what installs, `--rollback` swaps back. |

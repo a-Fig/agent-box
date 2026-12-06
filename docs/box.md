@@ -26,6 +26,8 @@ box cloud pause|resume|stop [--host cloud]  # pause/resume a cloud runner, or pa
 box new scratch --ttl 2h --size small # launch a box (sets user.expires and its size)
 box ls                                # boxes, status, expiry
 box rm scratch
+box expose scratch 5173               # port 5173 of the box at https://<host>:78xx/ on the tailnet, for
+                                      # your login only (docs/ports.md); box expose scratch off closes it
 box ui                                # the PC's dashboard in the browser
 box app                               # the dashboard in a window of its own (Windows; pinnable)
 box --version                         # the release and commit this box was built from
