@@ -54,9 +54,12 @@ const (
 	// (docs/ports.md); an agent or `box expose` sets it.
 	PortKey = "user.box.port"
 	// ServiceKey marks a service box ("true"): boxd starts it when it is
-	// stopped while boxes may run (docs/services.md). It has no ExpiresKey.
+	// stopped while boxes may run and is exempt from expiry (docs/services.md).
 	ServiceKey = "user.box.service"
 )
+
+// IsService reports whether the box is marked to run a long-lived service.
+func IsService(config map[string]string) bool { return config[ServiceKey] == "true" }
 
 // RepoLease is how long a run on a repo box reserves its setup at a time
 // (#371). The run renews it about every LeaseRenew while it sets up and never

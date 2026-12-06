@@ -5,8 +5,10 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/a-Fig/agent-box/internal/jobrun"
 )
@@ -32,6 +34,14 @@ func serviceApp(t *testing.T, installErr error) (*App, *fakePC, *[]string, func(
 
 func TestServiceAddLaunchesABoxWithNoExpiryThatRunsTheCommand(t *testing.T) {
 	a, f, install, out := serviceApp(t, nil)
+	runner := a.R
+	portWrites := 0
+	a.R = lookupRunner(func(ctx context.Context, cmd Cmd) (Result, error) {
+		if slices.Contains(cmd.Args, jobrun.PortKey+"=8080") {
+			portWrites++
+		}
+		return runner.Run(ctx, cmd)
+	})
 	a.dashboardURL = "https://pc.example.ts.net"
 	a.HTTP = func(r *http.Request) (*http.Response, error) {
 		body := `{"boxes":[{"name":"search","port":8080,"publicPort":7800,"service":true}]}`
@@ -44,6 +54,9 @@ func TestServiceAddLaunchesABoxWithNoExpiryThatRunsTheCommand(t *testing.T) {
 	cfg := f.inst("pc:search").Config
 	if cfg[jobrun.ServiceKey] != "true" || cfg[expiresKey] != "" || cfg["user.box.size"] != "small" || cfg[jobrun.PortKey] != "8080" {
 		t.Fatalf("config %v", cfg)
+	}
+	if portWrites != 1 {
+		t.Fatalf("wrote the port request %d times", portWrites)
 	}
 	n := len(*install)
 	if n == 0 || (*install)[n-2] != `'docker' 'run' '--rm' '-p' '8080:8080' 'some/image' '--flag=a b'` ||
@@ -58,6 +71,52 @@ func TestServiceAddLaunchesABoxWithNoExpiryThatRunsTheCommand(t *testing.T) {
 	// box ls says it never expires.
 	if err := a.Ls(context.Background()); err != nil || !strings.Contains(out(), "never (service)") {
 		t.Fatalf("ls: %v, %q", err, out())
+	}
+}
+
+func TestServiceAddReportsPendingPublicationAfterCreation(t *testing.T) {
+	a, f, _, out := serviceApp(t, nil)
+	a.dashboardURL = "https://pc.example.ts.net"
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	a.HTTP = func(*http.Request) (*http.Response, error) {
+		cancel()
+		return nil, context.Canceled
+	}
+	if err := a.ServiceAdd(ctx, "search", "", "", 8080, []string{"sleep", "infinity"}); err != nil {
+		t.Fatal(err)
+	}
+	cfg := f.inst("pc:search").Config
+	if !jobrun.IsService(cfg) || cfg[expiresKey] != "" || cfg[jobrun.PortKey] != "8080" {
+		t.Fatalf("service config %v", cfg)
+	}
+	if !strings.Contains(out(), "service created, port publication pending") {
+		t.Fatalf("said %q", out())
+	}
+}
+
+func TestServiceWithExpiryIsNotIdleLaunchCapacity(t *testing.T) {
+	f := &fakePC{t: t}
+	a, _ := testApp(f)
+	in := instance{Name: "search", Status: "Stopped", CreatedAt: a.Now().Add(-time.Hour), Config: map[string]string{
+		expiresKey:              a.Now().Add(time.Minute).Format(time.RFC3339),
+		jobrun.ThrowawayStopKey: jobrun.ThrowawayStopped,
+	}}
+	if !stoppedIdleRepo(in, a.Now()) {
+		t.Fatal("unmarked fixture should be eligible for eviction")
+	}
+	f.insts = []instance{in}
+	f.insts[0].Config = map[string]string{
+		expiresKey:              in.Config[expiresKey],
+		jobrun.ThrowawayStopKey: jobrun.ThrowawayStopped,
+		jobrun.ServiceKey:       "true",
+	}
+	ctx := context.Background()
+	if got := a.spareBoxes(ctx, f.insts); len(got) != 0 {
+		t.Fatalf("service selected for eviction: %v", got)
+	}
+	if a.stillIdle(ctx, in, "") {
+		t.Fatal("live eviction check accepted a box newly marked as a service")
 	}
 }
 

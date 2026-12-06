@@ -106,7 +106,7 @@ func idleExpiry(in Instance, now time.Time) bool {
 		ttl = jobrun.EndedKeep
 	}
 	_, setup := jobrun.SetupOwner(in.Config)
-	return err == nil && exp.After(now) && !exp.After(mode.Held(in.Config, now.Add(ttl+time.Minute))) &&
+	return !jobrun.IsService(in.Config) && err == nil && exp.After(now) && !exp.After(mode.Held(in.Config, now.Add(ttl+time.Minute))) &&
 		!setup.After(now)
 }
 

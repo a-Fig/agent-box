@@ -93,5 +93,8 @@ func (a *App) ServiceAdd(ctx context.Context, name, size, reason string, port in
 	if port == 0 {
 		return nil
 	}
-	return a.Expose(ctx, name, port)
+	if err := a.waitForPublication(ctx, name, port); err != nil {
+		fmt.Fprintf(a.Err, "box: service created, port publication pending: %v\n", err)
+	}
+	return nil
 }

@@ -2,6 +2,7 @@ package boxd
 
 import (
 	"context"
+	"maps"
 	"strings"
 	"testing"
 	"time"
@@ -87,23 +88,28 @@ func TestStoppedServiceBoxIsStartedWhileBoxesMayRun(t *testing.T) {
 	}
 }
 
-// A service box has no user.expires, and that alone keeps the reaper and idle
-// cooling off it.
-func TestServiceBoxIsNeitherReapedNorCooled(t *testing.T) {
-	c := &clock{t: t0.Add(30 * 24 * time.Hour)}
-	in := inst("search", "Running", "small", t0)
-	in.Config[jobrun.ServiceKey] = "true"
-	delete(in.Config, jobrun.ExpiresKey)
-	f := &fakeIncus{cfg: map[string]string{"user.agent-box.mode": "shared"}, ins: []Instance{in}}
-	w := newWatcher(t, t.TempDir(), f, c)
-	w.Poll(context.Background())
-	if err := w.ReapExpired(context.Background(), false); err != nil {
-		t.Fatal(err)
+func TestServiceMarkerProtectsBoxWithAnExpiry(t *testing.T) {
+	ctx := context.Background()
+	r := newQueueRig(t, map[string]string{"user.agent-box.mode": "full"})
+	in := idleFinished(t, r, "search", r.c.now().Add(-idleStopAfter-time.Second), false)
+	r.f.set(func() { delete(in.Config, jobrun.ThrowawayKey) })
+	r.poll()
+	if _, ok := r.w.idleStopJob(in, r.c.now()); !ok || !r.w.stillIdle(ctx, in) {
+		t.Fatal("unmarked fixture should be eligible for cooling and eviction")
 	}
-	w.coolIdleBoxes(context.Background())
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if len(f.ins) != 1 || f.ins[0].Status != "Running" || len(f.cli) != 0 {
-		t.Fatalf("a month on: %d boxes, status %s, incus calls %v", len(f.ins), f.ins[0].Status, f.cli)
+	r.f.set(func() {
+		r.f.ins[0].Config = maps.Clone(in.Config)
+		r.f.ins[0].Config[jobrun.ServiceKey] = "true"
+	})
+	if r.w.stillIdle(ctx, in) {
+		t.Fatal("live eviction check accepted a box newly marked as a service")
+	}
+	r.poll()
+	if got := r.w.idleRepoBoxes(r.w.lastIns, r.c.now()); len(got) != 0 {
+		t.Fatalf("service eligible for queued eviction: %v", got)
+	}
+	r.w.coolIdleBoxes(ctx)
+	if got, ok := r.f.instance(in.Name); !ok || got.Status != "Running" || len(r.f.cli) != 0 {
+		t.Fatalf("service with an idle expiry was cooled: %+v, calls %v", got, r.f.cli)
 	}
 }

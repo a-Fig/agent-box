@@ -139,7 +139,7 @@ func keptThrowaway(in Instance, now time.Time) bool {
 
 func keptThrowawayWindow(in Instance, now time.Time) bool {
 	exp, err := time.Parse(time.RFC3339, in.Config[jobrun.ExpiresKey])
-	return in.Config[jobrun.ThrowawayKey] == "true" && in.Status != "Frozen" && err == nil &&
+	return !jobrun.IsService(in.Config) && in.Config[jobrun.ThrowawayKey] == "true" && in.Status != "Frozen" && err == nil &&
 		!exp.After(now.Add(jobrun.EndedKeep+time.Minute)) && !mode.Held(in.Config, now).After(now)
 }
 
@@ -230,7 +230,7 @@ func (w *Watcher) evictThrowaway(ctx context.Context, box, uid string, pooled bo
 			if in.Name == box {
 				now := w.Now()
 				until, _ := time.Parse(time.RFC3339, in.Config[jobrun.ThrowawayClaimKey])
-				if boxUID(in) != uid || in.Status == "Frozen" || mode.Held(in.Config, now).After(now) ||
+				if jobrun.IsService(in.Config) || boxUID(in) != uid || in.Status == "Frozen" || mode.Held(in.Config, now).After(now) ||
 					in.Config[jobrun.ThrowawayOwnerKey] != "" || jobrun.IdleStopReserved(in.Config) || !until.After(now) {
 					return errNotIdle
 				}
@@ -325,7 +325,8 @@ func (w *Watcher) idleRepoBoxes(ins []Instance, now time.Time) []Instance {
 func idleRepo(in Instance, now time.Time) bool {
 	exp, err := time.Parse(time.RFC3339, in.Config[jobrun.ExpiresKey])
 	_, setup := jobrun.SetupOwner(in.Config)
-	return in.Config[jobrun.ThrowawayKey] != "true" && (in.Status == "Running" || in.Status == "Stopped") && err == nil &&
+	return !jobrun.IsService(in.Config) && in.Config[jobrun.ThrowawayKey] != "true" &&
+		(in.Status == "Running" || in.Status == "Stopped") && err == nil &&
 		!exp.After(now.Add(idleTTL+time.Minute)) && !mode.Held(in.Config, now).After(now) &&
 		!setup.After(now) && !jobrun.DeleteReserved(in.Config, now) && !jobrun.IdleStopReserved(in.Config)
 }

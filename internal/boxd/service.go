@@ -12,17 +12,10 @@ import (
 // didn't start.
 const serviceStartEvery = time.Minute
 
-// IsService says whether a box is a service box (docs/services.md): one that
-// runs a long-lived command and is meant to be up whenever boxes may run.
-func IsService(config map[string]string) bool { return config[jobrun.ServiceKey] == "true" }
-
 // keepServices is all boxd does for service boxes, once per poll.
 //
-// It removes an expiry from a service box. The reaper, idle cooling and
-// launches short of room all go by user.expires, so a box without one is left
-// alone by each, and nothing else here needs to know about services. But a job
-// run on the box, or Extend on the dashboard, writes one, and the box would
-// then be cooled, taken for room or deleted like any other.
+// It clears any expiry written by a job or by Extend on the dashboard.
+// The service marker protects the box even between polls.
 //
 // And it starts service boxes that are stopped, one per pass, while boxes may
 // run (Shared or Full). That is what brings a service back after My PC, where
@@ -35,11 +28,11 @@ func (w *Watcher) keepServices(ctx context.Context) {
 	now := w.Now()
 	w.mu.Unlock()
 	for _, in := range ins {
-		if !reachable || !IsService(in.Config) || in.Config[jobrun.ExpiresKey] == "" {
+		if !reachable || !jobrun.IsService(in.Config) || in.Config[jobrun.ExpiresKey] == "" {
 			continue
 		}
 		wrote, err := w.Incus.SetConfigIf(ctx, in.Name, func(in Instance) map[string]string {
-			if !IsService(in.Config) || in.Config[jobrun.ExpiresKey] == "" {
+			if !jobrun.IsService(in.Config) || in.Config[jobrun.ExpiresKey] == "" {
 				return nil
 			}
 			return map[string]string{jobrun.ExpiresKey: ""}
@@ -53,7 +46,7 @@ func (w *Watcher) keepServices(ctx context.Context) {
 	w.mu.Lock()
 	var box string
 	for _, in := range ins {
-		if ok && IsService(in.Config) && in.Status == "Stopped" && validBoxName.MatchString(in.Name) &&
+		if ok && jobrun.IsService(in.Config) && in.Status == "Stopped" && validBoxName.MatchString(in.Name) &&
 			!w.deleting[in.Name] && !now.Before(w.serviceTried[in.Name].Add(serviceStartEvery)) {
 			box = in.Name
 			break

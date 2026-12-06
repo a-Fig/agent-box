@@ -13,15 +13,14 @@ box rm search              # the only way to stop it for good
 
 ## What makes a box a service box
 
-- **No expiry.** The reaper, idle cooling and a launch that is short of room all go by
-  `user.expires`, and a box without that key is left alone by each of them; none needed a change.
+- **No expiry.** The service marker protects the box from the reaper, idle cooling and
+  eviction to make room for a launch, even when a job writes an expiry.
   `box service add` launches an ordinary box with a 10-minute expiry, starts the command, checks
   after 3 s that it stayed up, and only then, in one write, marks the box a service, removes the
   expiry and asks for the port. A setup that fails anywhere leaves a box the reaper deletes.
 - **`user.box.service=true`.** `boxd` does two things for a box with it, every poll
-  (`internal/boxd/service.go`). It removes an expiry: a job run on the box (`box run --box`), or
-  Extend on the dashboard, writes one, and the box would then be cooled or deleted like any
-  other. And while the mode is Shared or Full it starts one it finds stopped: one per pass, and
+  (`internal/boxd/service.go`). It clears any expiry written by a job (`box run --box`) or
+  Extend on the dashboard. In Shared or Full, it starts one stopped service box per pass, and
   a start that fails is tried again a minute later. `box ls` shows `never (service)`, and
   `/api/state` has `service` on the box.
 - **The command runs under systemd in the box**, as `box-service.service` with `Restart=always`,
@@ -30,7 +29,8 @@ box rm search              # the only way to stop it for good
   queue or the job history. `journalctl -u box-service` in the box has its output.
 - **`--port` publishes it** as `box expose` does ([ports.md](ports.md)): the service listens on
   the box's network address, the owner's tailnet login is checked on every request, and the
-  address stays the same for the life of the box.
+  address stays the same for the life of the box. If publication is still pending when the CLI
+  finishes waiting, it reports that the service was created and `boxd` keeps trying.
 
 ## What happens to it
 
