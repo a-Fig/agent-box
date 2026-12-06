@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -36,38 +37,40 @@ func portBox(name, status, addr, port string) Instance {
 // portRig is a Ports whose tailscale is a set of served ports.
 type portRig struct {
 	*Ports
-	served   map[int]bool
+	served   map[int]serveKind
 	calls    []string
 	serveErr error
 }
 
 func testPorts(t *testing.T, file string) *portRig {
-	r := &portRig{served: map[int]bool{}}
+	r := &portRig{served: map[int]serveKind{}}
 	r.Ports = &Ports{
 		Owners: []string{"owner@example.com"},
 		File:   file,
 		Logf:   t.Logf,
-		Serve: func(_ context.Context, port int, on bool) error {
+		Serve: func(_ context.Context, port int, kind serveKind, on bool) error {
 			if r.serveErr != nil {
 				return r.serveErr
 			}
 			r.calls = append(r.calls, fmt.Sprintf("%d %v", port, on))
-			if r.served[port] = on; !on {
-				delete(r.served, port)
+			if on {
+				r.served[port] = kind
+				return nil
 			}
+			if r.served[port] != kind {
+				return errors.New("no matching handler")
+			}
+			delete(r.served, port)
 			return nil
 		},
-		Served: func(context.Context) ([]int, error) {
-			var ports []int
-			for p := range r.served {
-				ports = append(ports, p)
-			}
-			return ports, r.serveErr
+		Served: func(context.Context) (map[int]serveKind, error) {
+			return maps.Clone(r.served), r.serveErr
 		},
 		Listen: func(string) (net.Listener, error) { return net.Listen("tcp", "127.0.0.1:0") },
 		BridgeAddrs: func() ([]net.Addr, error) {
 			return []net.Addr{&net.IPNet{IP: net.ParseIP("10.22.127.1"), Mask: net.CIDRMask(24, 32)}}, nil
 		},
+		HostAddrs: func() ([]net.Addr, error) { return nil, nil },
 	}
 	t.Cleanup(func() {
 		for _, srv := range r.open {
@@ -98,7 +101,7 @@ func (r *portRig) targets() string {
 func TestPortsSyncGivesEachPublishedBoxAPortOfItsOwn(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "ports.json")
 	r := testPorts(t, file)
-	r.served[443], r.served[7850] = true, true // the dashboard, and an entry an earlier boxd left
+	r.served[443], r.served[7850] = serveHTTPS, serveHTTPS // the dashboard, and an entry an earlier boxd left
 	ctx := context.Background()
 	boxes := []Instance{
 		portBox("a", "Running", "10.22.127.5", "8080"),
@@ -151,7 +154,7 @@ func TestPortsSyncGivesEachPublishedBoxAPortOfItsOwn(t *testing.T) {
 	// A new boxd reads the file: the same boxes answer at the same ports, and
 	// the entry of a box that went meanwhile is turned off.
 	again := testPorts(t, file)
-	again.served = map[int]bool{443: true, 7802: true, 7803: true, 7804: true, 7805: true, 7806: true}
+	again.served = map[int]serveKind{443: serveHTTPS, 7802: serveHTTPS, 7803: serveHTTPS, 7804: serveHTTPS, 7805: serveHTTPS, 7806: serveHTTPS}
 	again.serveErr = errors.New("tailscaled isn't up")
 	again.Sync(ctx, boxes[:7]) // 0early is gone
 	if again.PublicPort(Instance{Name: "d", CreatedAt: t0}, 9000) != 0 || len(again.open) != 0 {
@@ -170,6 +173,114 @@ func TestPortsSyncGivesEachPublishedBoxAPortOfItsOwn(t *testing.T) {
 	again.Sync(ctx, append(boxes[:7:7], portBox("new", "Running", "10.22.127.30", "1")))
 	if again.PublicPort(Instance{Name: "new", CreatedAt: t0}, 1) != 7807 {
 		t.Fatalf("new box got %d", again.PublicPort(Instance{Name: "new", CreatedAt: t0}, 1))
+	}
+}
+
+func TestPortsWaitForOldServeEntryToCloseBeforeListening(t *testing.T) {
+	r := testPorts(t, filepath.Join(t.TempDir(), "ports.json"))
+	r.served[7800] = serveTCP
+	serve := r.Serve
+	off := 0
+	r.Serve = func(ctx context.Context, port int, kind serveKind, on bool) error {
+		if port == 7800 && !on {
+			off++
+			if kind != serveTCP {
+				t.Fatalf("off used %q, want %q", kind, serveTCP)
+			}
+			if off == 1 {
+				return errors.New("off failed")
+			}
+			if off == 2 {
+				return nil // status still reports an entry
+			}
+		}
+		return serve(ctx, port, kind, on)
+	}
+	listen := r.Listen
+	listens := 0
+	r.Listen = func(addr string) (net.Listener, error) {
+		if addr == "127.0.0.1:7800" {
+			listens++
+		}
+		return listen(addr)
+	}
+	web := portBox("a", "Running", "10.22.127.5", "8080")
+	other := portBox("b", "Running", "10.22.127.6", "8080")
+	ctx := context.Background()
+	for range 2 {
+		r.Sync(ctx, []Instance{web, other})
+		if listens != 0 || r.PublicPort(web, 8080) != 0 || r.PublicPort(other, 8080) != 7801 {
+			t.Fatalf("old entry remains: %d binds, ports %d and %d", listens, r.PublicPort(web, 8080), r.PublicPort(other, 8080))
+		}
+	}
+	r.Sync(ctx, []Instance{web, other})
+	if listens != 1 || r.PublicPort(web, 8080) != 7800 || r.served[7800] != serveHTTPS {
+		t.Fatalf("after cleanup: %d binds, port %d, kind %q", listens, r.PublicPort(web, 8080), r.served[7800])
+	}
+}
+
+func TestPortsOffErrorChecksWhetherEntryIsGone(t *testing.T) {
+	for _, goneBeforeOff := range []bool{false, true} {
+		t.Run(fmt.Sprint(goneBeforeOff), func(t *testing.T) {
+			r := testPorts(t, filepath.Join(t.TempDir(), "ports.json"))
+			web := portBox("web", "Running", "10.22.127.5", "8080")
+			ctx := context.Background()
+			r.Sync(ctx, []Instance{web})
+			if goneBeforeOff {
+				delete(r.served, 7800)
+			}
+			serve := r.Serve
+			r.Serve = func(ctx context.Context, port int, kind serveKind, on bool) error {
+				if !on {
+					if err := serve(ctx, port, kind, on); err != nil {
+						return err
+					}
+					return context.DeadlineExceeded
+				}
+				return serve(ctx, port, kind, on)
+			}
+			delete(web.Config, jobrun.PortKey)
+			r.Sync(ctx, []Instance{web})
+			if _, served := r.Ports.served[7800]; served || r.PublicPort(web, 0) != 0 || r.open[7800] != nil {
+				t.Fatal("confirmed absence did not clear the old publication")
+			}
+		})
+	}
+}
+
+func TestParseServeStatusReadsProtocols(t *testing.T) {
+	ports, err := parseServeStatus([]byte(`{
+		"TCP": {"7800":{"HTTPS":true},"7801":{"HTTP":true},
+			"7802":{"TCPForward":"127.0.0.1:7802"},
+			"7803":{"TCPForward":"127.0.0.1:7803","TerminateTLS":"node.example.ts.net"},
+			"7804":{}},
+		"Foreground":{"session":{"TCP":{"7805":{"HTTPS":true}}}}
+	}`))
+	want := map[int]serveKind{7800: serveHTTPS, 7801: serveHTTP, 7802: serveTCP, 7803: serveTLS, 7804: "", 7805: ""}
+	if err != nil || !maps.Equal(ports, want) {
+		t.Fatalf("got %v, %v; want %v", ports, err, want)
+	}
+}
+
+func TestBoxAddrRejectsHostAddressesOnOverlappingSubnets(t *testing.T) {
+	r := testPorts(t, filepath.Join(t.TempDir(), "ports.json"))
+	r.BridgeAddrs = func() ([]net.Addr, error) {
+		mask := net.CIDRMask(24, 32)
+		return []net.Addr{
+			&net.IPNet{IP: net.ParseIP("10.22.127.1"), Mask: mask},
+			&net.IPNet{IP: net.ParseIP("10.22.127.2"), Mask: mask},
+		}, nil
+	}
+	r.HostAddrs = func() ([]net.Addr, error) {
+		return []net.Addr{&net.IPAddr{IP: net.ParseIP("10.22.127.3")}}, nil
+	}
+	for _, ip := range []string{"10.22.127.1", "10.22.127.2", "10.22.127.3"} {
+		if addr := r.boxAddr(portBox("web", "Running", ip, "8080")); addr != "" {
+			t.Errorf("accepted host address %s", addr)
+		}
+	}
+	if addr := r.boxAddr(portBox("web", "Running", "10.22.127.5", "8080")); addr != "10.22.127.5" {
+		t.Errorf("valid box address: got %q", addr)
 	}
 }
 
