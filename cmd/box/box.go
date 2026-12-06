@@ -1065,6 +1065,8 @@ func (a *App) Ls(ctx context.Context) error {
 		exp := in.Config[expiresKey]
 		if mode.ProtectedDeadline(exp) {
 			exp = "job protected"
+		} else if in.Config[jobrun.ServiceKey] == "true" {
+			exp = "never (service)"
 		} else if exp == "" {
 			exp = "-"
 		}

@@ -262,6 +262,8 @@ type Box struct {
 	// on this host's tailnet name where it answers now (docs/ports.md); 0 when none.
 	Port       int `json:"port,omitempty"`
 	PublicPort int `json:"publicPort,omitempty"`
+	// Service marks a service box: no expiry, and boxd keeps it running (docs/services.md).
+	Service bool `json:"service,omitempty"`
 }
 
 // Job states.

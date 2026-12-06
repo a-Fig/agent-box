@@ -53,6 +53,9 @@ const (
 	// PortKey is the one port in the box that boxd publishes to the tailnet
 	// (docs/ports.md); an agent or `box expose` sets it.
 	PortKey = "user.box.port"
+	// ServiceKey marks a service box ("true"): boxd starts it when it is
+	// stopped while boxes may run (docs/services.md). It has no ExpiresKey.
+	ServiceKey = "user.box.service"
 )
 
 // RepoLease is how long a run on a repo box reserves its setup at a time

@@ -1,0 +1,60 @@
+# Service boxes: a small server that stays up
+
+A service box runs one long-lived command, such as an MCP server several devices share, and
+publishes its port to the owner's tailnet (#402). Other boxes are throwaway compute; this one is
+meant to be up whenever boxes may run.
+
+```
+box service add search --port 8080 -- docker run --rm -p 8080:8080 ghcr.io/belluxx/sharp-search-mcp --http
+# service box search runs: docker run --rm -p 8080:8080 ghcr.io/belluxx/sharp-search-mcp --http
+# https://<host>.<tailnet>.ts.net:7800/ -> port 8080 of search (your tailnet login only; ...)
+box rm search              # the only way to stop it for good
+```
+
+## What makes a box a service box
+
+- **No expiry.** The reaper, idle cooling and a launch that is short of room all go by
+  `user.expires`, and a box without that key is left alone by each of them. So `box service add`
+  launches an ordinary box and removes the key once the service runs; none of those needed a
+  change. While it sets up, the box has a 10-minute expiry, so a setup that fails leaves a box
+  the reaper deletes.
+- **`user.box.service=true`.** `boxd` starts a service box it finds stopped, while the mode is
+  Shared or Full: one per pass, and a start that fails is tried again a minute later
+  (`internal/boxd/service.go`). `box ls` shows `never (service)`, and `/api/state` has `service`
+  on the box.
+- **The command runs under systemd in the box**, as `box-service.service` with `Restart=always`,
+  from `/etc/box-service.sh` in a login shell (the PATH a job has). systemd restarts it when it
+  exits and starts it when the box starts. It isn't a job: it holds no job slot and isn't in the
+  queue or the job history. `journalctl -u box-service` in the box has its output.
+- **`--port` publishes it** as `box expose` does ([ports.md](ports.md)): the service listens on
+  the box's network address, the owner's tailnet login is checked on every request, and the
+  address stays the same for the life of the box.
+
+## What happens to it
+
+| When | The service |
+|---|---|
+| Its command exits | systemd starts it again after 5 s. |
+| The host or the distro restarts (a reboot, Release memory) | Incus starts the boxes that were running, and systemd the command. |
+| My PC | Paused with every other box: its address answers 502. The tray stops a box left frozen (15 minutes, or 4 hours once in swap), as before. |
+| Back to Shared or Full | The tray resumes a paused box; `boxd` starts a stopped one. |
+| Someone stops it by hand | `boxd` starts it again. `box rm` is how to stop it. |
+
+## What it costs, and what isn't built
+
+- **It counts against the project's caps like any box**: one of `limits.instances`, and its
+  size's memory (small, the default: 2 GiB) of the mode's budget, though `sharp-search` used
+  125 MiB (2026-12-06). There is no smaller size and no separate budget yet.
+- **It goes down in My PC.** Keeping a service up there would keep the WSL VM up too, which is
+  the 1-2 GB the distro takes plus its cache, not just the service's memory, and it would hold
+  off the WSL shutdown (#367). Not built until a service going down while the owner games is a
+  real problem.
+- **The command must stay in the foreground.** `docker run -d` returns at once, and systemd
+  would start it again every 5 s. With `docker run --rm` the container goes when the unit stops.
+- **Docker in a box starts on demand** (socket activation), so a container with Docker's own
+  `--restart=always` does not come back after the box restarts until something calls `docker`
+  (seen on the PC, 2026-12-06). The systemd unit calls it, which is one more reason the command
+  is `docker run` in the foreground.
+- **Nothing updates the image.** `--pull=always` in the command pulls on each start.
+- The dashboard has no Services section yet: a service box is in the box list, where its expiry
+  reads "Nothing deletes this box on a timer".

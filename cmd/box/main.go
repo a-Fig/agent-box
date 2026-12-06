@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -44,6 +45,10 @@ const usage = `usage:
                                             launch a box with a positive TTL
   box rm <name>                             delete a box
   box ls                                    list boxes
+  box service add <name> [--size small] [--port N] [--reason "why"] -- <cmd...>
+                                            a box that never expires and runs cmd as a service: restarted
+                                            when it exits, started again after a reboot or My PC; --port
+                                            publishes it as box expose does; box rm deletes it
   box expose <box> <port>|off               publish one port of a box at an https address on the
                                             tailnet, for the owner's login only; off closes it
   box mcp                                   serve MCP on stdio: box_status, box_run, box_job, box_cancel, box_pull
@@ -369,6 +374,30 @@ func run(ctx context.Context, a *App, args []string, stdin io.Reader) int {
 			return 2
 		}
 		if err := a.Rm(ctx, fs.Arg(0)); err != nil {
+			return fail(err)
+		}
+		return 0
+	case "service":
+		size := fs.String("size", "", "small (default), medium or large")
+		port := fs.Int("port", 0, "port of the service to publish on the tailnet (box expose)")
+		reason := fs.String("reason", "", "what this service is for (optional; 10 to 300 characters)")
+		// The command follows "--": its own flags aren't box's.
+		sep := slices.Index(args, "--")
+		if sep < 0 || len(args) < 2 || args[1] != "add" || parseInterspersed(fs, args[2:sep]) != nil ||
+			fs.NArg() != 1 || sep == len(args)-1 || *port < 0 || *port > 65535 {
+			fmt.Fprintln(a.Err, `usage: box service add <name> [--size small] [--port N] [--reason "why"] -- <cmd...>`)
+			return 2
+		}
+		why, err := checkReason(*reason, false, "--reason")
+		if err != nil {
+			fmt.Fprintln(a.Err, "box:", err)
+			return 2
+		}
+		if err := a.ServiceAdd(ctx, fs.Arg(0), *size, why, *port, args[sep+1:]); err != nil {
+			if isTempFail(err) {
+				fmt.Fprintf(a.Err, "box: refused: %v; nothing started\n", err)
+				return exitPaused
+			}
 			return fail(err)
 		}
 		return 0
