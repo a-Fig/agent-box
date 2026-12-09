@@ -6,6 +6,7 @@ import (
 	"context"
 	_ "embed"
 	"encoding/json"
+	"errors"
 	"log"
 	"strings"
 	"sync"
@@ -77,6 +78,19 @@ func Run(ctx context.Context, opts Options) error {
 		}
 	}); err != nil {
 		return err
+	}
+	if opts.Connections != nil {
+		if err := w.Bind("boxConnections", func(op, arg string) (any, error) {
+			mu.Lock()
+			where := at
+			mu.Unlock()
+			if where != "" && where != ours[0] && where != ours[1] {
+				return nil, errors.New("not from the dashboard")
+			}
+			return opts.Connections(op, arg)
+		}); err != nil {
+			return err
+		}
 	}
 	if err := w.Bind("boxTheme", func(dark bool) {
 		w.Dispatch(func() { n.frame(dark) })

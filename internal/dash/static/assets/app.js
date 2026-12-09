@@ -8,6 +8,7 @@ import { S, start, retryNow, setChanged, trayAlive, jobsOf, RETRY_MS } from "./s
 import { overview, boxes, jobs, jobDetail, modeLabel, modeDot, checkDialog, MODE_HINTS } from "./views.js";
 import { history } from "./history.js";
 import { settings, themeSwitch } from "./settings.js";
+import { connections } from "./connections.js";
 import { drift } from "./versions.js";
 import { host, hostKind, hostLink } from "./host.js";
 import { cloudStatus, cloudLink, cloudLine } from "./cloud.js";
@@ -22,11 +23,12 @@ const VIEWS = {
   jobs: { title: "Jobs", icon: "list", view: jobs },
   history: { title: "History", icon: "chart", view: history },
 };
-// Reached from the sidebar's foot (#287) and from a host in Fleet (#288), not from the nav list.
-const PAGES = { ...VIEWS, settings: { title: "Settings", view: settings } };
+// Reached from the sidebar's foot (#287), from a host in Fleet (#288) and from Fleet's
+// Connections (#410), not from the nav list.
+const PAGES = { ...VIEWS, settings: { title: "Settings", view: settings }, connections: { title: "Connections", view: connections } };
 
 // Routes: #overview, #boxes, #jobs, #jobs?<filters> (read once by Jobs), #jobs/<key>, #history,
-// #settings, #fleet/<host id>.
+// #settings, #connections, #fleet/<host id>.
 function route() {
   const [name, ...rest] = location.hash.slice(1).split("?")[0].split("/");
   // A hand-typed hash can hold a bad escape, which decodeURIComponent throws on: it opens Overview.
@@ -61,8 +63,15 @@ function sidebar(r) {
           h("li", null, h("a", { class: "menu-button", href: "#" + id, "data-key": "nav-" + id, "aria-current": r.name === id ? "page" : null, onclick: () => setDrawer(false) }, icon(v.icon), h("span", { class: "label" }, v.title), counts[id] ? h("span", { class: "menu-count" }, String(counts[id])) : null)),
         ),
       ),
-      S.machines.size || S.cloudHosts.size ? h("p", { class: "group-label" }, "Fleet") : null,
-      S.machines.size || S.cloudHosts.size ? h("ul", { class: "sidebar-menu" }, [...S.machines.values()].map((m) => h("li", null, fleetRow(m, r))), [...S.cloudHosts.values()].map((c) => h("li", null, cloudRow(c, r)))) : null,
+      h("p", { class: "group-label" }, "Fleet"),
+      h(
+        "ul",
+        { class: "sidebar-menu" },
+        [...S.machines.values()].map((m) => h("li", null, fleetRow(m, r))),
+        [...S.cloudHosts.values()].map((c) => h("li", null, cloudRow(c, r))),
+        // Adding, changing and removing what box runs on (#410).
+        h("li", null, h("a", { class: "menu-button", href: "#connections", "data-key": "nav-connections", "aria-current": r.name === "connections" ? "page" : null, onclick: () => setDrawer(false) }, icon("plus"), h("span", { class: "label" }, "Connections"))),
+      ),
     ),
     foot(r),
   );

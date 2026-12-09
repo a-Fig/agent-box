@@ -36,6 +36,9 @@ type Options struct {
 	Open func(url string) error
 	// Debug turns on the web view's developer tools.
 	Debug bool
+	// Connections answers the page's Connections calls (#410) as window.boxConnections(op, arg):
+	// the laptop's hosts.json and box setup, which the PC's page can't reach. arg is JSON.
+	Connections func(op, arg string) (any, error)
 }
 
 // probeTimeout bounds one check of whether the PC answers. The page's own fetch gives up after
