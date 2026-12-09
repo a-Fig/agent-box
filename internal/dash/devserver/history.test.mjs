@@ -73,18 +73,28 @@ test("renders a log-scale box plot with numeric labels and switches between spli
   assert.equal(linTicks[0], "0");
   assert.equal(await svg.locator(".bp-med-lbl").count(), 5);
 
-  // Switch to Table view: shows the original columns and hides the scale toggle.
+  // Switch to Table view: shows the original columns, hides the scale toggle, and preserves scroll-region focus on resize.
   await card.getByRole("button", { name: "Table" }).click();
   await card.locator('[data-key="run-view-table"][aria-pressed="true"]').waitFor();
   assert.equal(await card.locator(".figures table").count(), 1);
   assert.equal(await card.locator('[data-key="run-scale-log"]').count(), 0);
   assert.deepEqual(await card.locator(".figures tbody th").allTextContents(), ["All jobs", "small", "medium", "large", "gpu"]);
+  await card.locator('[data-key="figures-Run times"]').focus();
+  await page.setViewportSize({ width: 900, height: 800 });
+  await page.waitForTimeout(100);
+  assert.equal(await page.evaluate(() => document.activeElement?.dataset?.key), "figures-Run times");
 
-  // Switch back to Box plot: restores the SVG and scale toggle.
+  // Switch back to Box plot: restores the SVG and scale toggle, with a visible gap between median bar and mean pointer.
   await card.getByRole("button", { name: "Box plot" }).click();
   await card.locator('[data-key="run-view-plot"][aria-pressed="true"]').waitFor();
   await svg.waitFor();
   assert.equal(await card.locator('[data-key="run-scale-linear"][aria-pressed="true"]').count(), 1);
+  const meanClear = await svg.evaluate((el) => {
+    const med = el.querySelector("line.bp-med");
+    const mean = el.querySelector("polygon.bp-mean");
+    return mean.getBoundingClientRect().top > med.getBoundingClientRect().bottom;
+  });
+  assert.equal(meanClear, true, "expected visible vertical gap between median bar and average pointer");
   assert.deepEqual(errors, []);
 });
 

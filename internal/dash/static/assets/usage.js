@@ -20,7 +20,7 @@ const none = (text) => h("p", { class: "row-empty" }, text);
 function figures(name, cols, rows) {
   return h(
     "div",
-    { class: "figures", tabindex: 0, role: "region", "aria-label": name },
+    { class: "figures", tabindex: 0, role: "region", "aria-label": name, "data-key": "figures-" + name },
     h(
       "table",
       null,
@@ -343,7 +343,7 @@ function runTimesPlot(rt, by, scale = "log", width = 640) {
   }
 
   const top = narrow ? 4 : 20;
-  const rowH = narrow ? 68 : 54;
+  const rowH = narrow ? 70 : 56;
   const sepGap = rows.length > 1 ? 10 : 0;
   const bottom = 24;
   const axisY = top + rows.length * rowH + sepGap;
@@ -416,8 +416,9 @@ function runTimesPlot(rt, by, scale = "log", width = 640) {
     const xBoxL = rowIQR ? xOf(r.p25) : x10;
     const xBoxR = rowIQR ? xOf(r.p75) : x90;
     const strokeOp = all ? 0.72 : 1;
-    // Average pointer tucked cleanly beneath the box baseline so it never collides with the median bar.
-    const meanPts = `${xMean},${cy + 8.5} ${xMean + 4},${cy + 14} ${xMean - 4},${cy + 14}`;
+    // Average pointer tucked cleanly beneath the box baseline, with a clear gap below the
+    // rounded p50 median bar cap (cy + 8.5 + 1.25 = cy + 9.75).
+    const meanPts = `${xMean},${cy + 12} ${xMean + 4},${cy + 17} ${xMean - 4},${cy + 17}`;
 
     if (r.p10 === tail) {
       // All percentiles coincide: draw one crisp marker at p50, and still draw the mean pointer when
