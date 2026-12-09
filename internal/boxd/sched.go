@@ -831,10 +831,10 @@ func (w *Watcher) startQueued(it *queued, reuse bool, sz mode.Size, evict []Inst
 		w.dropQueued(it, it.view, w.Now().UTC(), err.Error())
 	default:
 		j := it.startedView(started, sz)
-		if it.runJob() != it.Job {
-			w.movedBox[it.Job] = it.Box
-		}
 		if _, alreadySeen := w.jobByID(it.Box, it.ID); !alreadySeen {
+			if it.runJob() != it.Job {
+				w.movedBox[it.Job] = it.Box
+			}
 			w.started[it.Job] = j // GET /api/queue/{job} until a scan sees it
 		}
 		w.leaveQueue(it, j) // the next scan announces it running

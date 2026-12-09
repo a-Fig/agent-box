@@ -960,9 +960,10 @@ func (a *App) reserveSetup(ctx context.Context, box, job string, pooled, lease, 
 }
 
 // releaseMisplacedSetup cleans up a setup reservation (and restores prior
-// expiry on custom projects) when reserveSetup's postcheck detects that the
-// box was replaced by another repo's box between precheck and config set.
-func (a *App) releaseMisplacedSetup(ctx context.Context, box, job, prior string) {
+// expiry on custom projects only if volatile.uuid still matches the instance
+// prior was read from, so a replacement box's expiry is never shortened) when
+// reserveSetup's postcheck detects an origin conflict.
+func (a *App) releaseMisplacedSetup(ctx context.Context, box, job, prior, priorUID string) {
 	ctx, cancel := a.probeCtx(ctx)
 	defer cancel()
 	_ = jobrun.RetryETag(ctx, func() error {
@@ -974,8 +975,15 @@ func (a *App) releaseMisplacedSetup(ctx context.Context, box, job, prior string)
 			return nil
 		}
 		args := []string{"config", "set", a.target(box), jobrun.SetupKey + "="}
-		if prior != "" {
-			args = append(args, expiresKey+"="+prior)
+		if prior != "" && priorUID != "" {
+			if curUID, uerr := a.incusOK(ctx, "config", "get", a.target(box), "volatile.uuid"); uerr == nil && strings.TrimSpace(curUID) == priorUID {
+				args = append(args, expiresKey+"="+prior)
+			} else if hold, herr := a.incusOK(ctx, "config", "get", a.target(box), mode.HoldKey); herr == nil && strings.TrimSpace(hold) != "" {
+				// A replacement box may carry its own hold longer than our accidental expiry write.
+				if ht, terr := time.Parse(time.RFC3339, strings.TrimSpace(hold)); terr == nil {
+					args = append(args, expiresKey+"="+ht.UTC().Format(time.RFC3339))
+				}
+			}
 		}
 		_, err = a.incusOK(ctx, args...)
 		return err
@@ -1392,13 +1400,16 @@ func (a *App) runOnHost(ctx context.Context, o RunOpts, sz mode.Size, targetHost
 		if !o.New {
 			// Validate ownership again while reserving setup in case the box
 			// was deleted and recreated by another repo during snapshot().
+			priorUID := ""
 			if a.Project != mode.Project {
 				raw, _ := a.incusOK(setupCtx, "config", "get", a.target(box), expiresKey)
 				prior = strings.TrimSpace(raw)
+				rawUID, _ := a.incusOK(setupCtx, "config", "get", a.target(box), "volatile.uuid")
+				priorUID = strings.TrimSpace(rawUID)
 			}
 			until, err = a.reserveSetup(setupCtx, box, box+"."+id, false, a.Project == mode.Project, checkOrigin, originKey)
 			if errors.As(err, &otherRepo) {
-				a.releaseMisplacedSetup(setupCtx, box, box+"."+id, prior)
+				a.releaseMisplacedSetup(setupCtx, box, box+"."+id, prior, priorUID)
 				sz = origSz
 				info.Size, info.GPU = sz.Name, sz.GPU
 				prior = ""

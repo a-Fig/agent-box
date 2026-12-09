@@ -324,9 +324,14 @@ func TestRunDirectReplacementDuringSnapshotFallsBackToThrowaway(t *testing.T) {
 		}
 	}
 
-	// Also verify rollback when replacement happens *between* reserveSetup's precheck
-	// and config set on a custom project: both expiry and setup owner must be restored.
-	const priorExpiry = "2026-11-23T14:00:00Z"
+	// Also verify rollback when a brand-new replacement instance (distinct volatile.uuid
+	// and longer expiry) replaces utils *between* reserveSetup's precheck and config set
+	// on a custom project: setup owner is cleared, and the old box's shorter prior expiry
+	// is NOT written over the replacement box's longer lifetime.
+	const (
+		bobPriorExpiry = "2026-11-23T14:00:00Z"
+		aliceHold      = "2026-11-25T12:00:00Z"
+	)
 	f2 := &fakePC{
 		t:    t,
 		exit: "0",
@@ -335,7 +340,8 @@ func TestRunDirectReplacementDuringSnapshotFallsBackToThrowaway(t *testing.T) {
 			Status: "Running",
 			Config: map[string]string{
 				"user.box.size":      "medium",
-				expiresKey:           priorExpiry,
+				"volatile.uuid":      "uid-bob",
+				expiresKey:           bobPriorExpiry,
 				jobrun.RepoOriginKey: bobKey,
 			},
 		}},
@@ -344,12 +350,18 @@ func TestRunDirectReplacementDuringSnapshotFallsBackToThrowaway(t *testing.T) {
 	a2.Project = "custom"
 	midReplaced := false
 	a2.R = lookupRunner(func(ctx context.Context, c Cmd) (Result, error) {
-		// Replace utils right before reserveSetup's config set writes expires+setup.
+		// Replace utils with Alice's new instance right before reserveSetup's config set.
 		if c.Name == "incus" && len(c.Args) >= 5 && c.Args[2] == "config" && c.Args[3] == "set" &&
 			strings.HasSuffix(c.Args[4], ":utils") && !midReplaced {
 			midReplaced = true
 			f2.mu.Lock()
-			f2.inst("utils").Config[jobrun.RepoOriginKey] = aliceKey
+			f2.inst("utils").Config = map[string]string{
+				"user.box.size":      "medium",
+				"volatile.uuid":      "uid-alice",
+				mode.HoldKey:         aliceHold,
+				expiresKey:           aliceHold,
+				jobrun.RepoOriginKey: aliceKey,
+			}
 			f2.mu.Unlock()
 		}
 		// fakePC expects --project agents; rewrite custom -> agents for the mock.
@@ -365,9 +377,9 @@ func TestRunDirectReplacementDuringSnapshotFallsBackToThrowaway(t *testing.T) {
 		t.Fatalf("mid-reserve replaced run = %+v, %v\n%s", r2, err, out2)
 	}
 	alice2 := f2.inst("utils")
-	if alice2.Config[expiresKey] != priorExpiry || alice2.Config[jobrun.SetupKey] != "" {
-		t.Fatalf("replacement box not rolled back: expires=%q (want %q), setup=%q (want empty)",
-			alice2.Config[expiresKey], priorExpiry, alice2.Config[jobrun.SetupKey])
+	if alice2.Config[expiresKey] != aliceHold || alice2.Config[jobrun.SetupKey] != "" {
+		t.Fatalf("replacement box not protected on rollback: expires=%q (want %q, not Bob's %q), setup=%q (want empty)",
+			alice2.Config[expiresKey], aliceHold, bobPriorExpiry, alice2.Config[jobrun.SetupKey])
 	}
 }
 
