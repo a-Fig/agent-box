@@ -46,26 +46,63 @@ func newRepoWithOrigin(t *testing.T, folder, origin string) string {
 }
 
 func TestRepoOriginKey(t *testing.T) {
-	if got := repoOriginKey(""); got != "" {
+	if got := repoOriginKey("", ""); got != "" {
 		t.Fatalf("empty origin = %q, want empty", got)
 	}
-	a1 := repoOriginKey("https://github.com/alice/utils.git")
-	a2 := repoOriginKey("https://GITHUB.COM/alice/utils/")
-	a3 := repoOriginKey("https://github.com/alice/utils")
+	a1 := repoOriginKey("", "https://github.com/alice/utils.git")
+	a2 := repoOriginKey("", "https://GITHUB.COM/alice/utils/")
+	a3 := repoOriginKey("", "https://x-access-token:secret@github.com/alice/utils?token=abc#frag")
 	if a1 == "" || a1 != a2 || a1 != a3 {
 		t.Fatalf("normalized HTTPS keys differ: %q %q %q", a1, a2, a3)
 	}
-	if b := repoOriginKey("https://github.com/bob/utils.git"); b == a1 {
+	if b := repoOriginKey("", "https://github.com/bob/utils.git"); b == a1 {
 		t.Fatalf("alice and bob hashed identically: %q", a1)
 	}
-	s1 := repoOriginKey("git@github.com:alice/utils.git")
-	s2 := repoOriginKey("git@GITHUB.COM:alice/utils/")
-	s3 := repoOriginKey("git@github.com:bob/utils.git")
+	s1 := repoOriginKey("", "git@github.com:alice/utils.git")
+	s2 := repoOriginKey("", "git@GITHUB.COM:alice/utils/")
+	s3 := repoOriginKey("", "git@github.com:bob/utils.git")
 	if s1 != s2 || s1 == s3 {
 		t.Fatalf("scp keys: %q %q %q", s1, s2, s3)
 	}
-	if repoOriginKey("/tmp/a/utils") == repoOriginKey("/tmp/b/utils") {
-		t.Fatal("distinct local paths hashed identically")
+	// Distinct SSH accounts can resolve to different home-relative repos.
+	if repoOriginKey("", "alice@host:utils.git") == repoOriginKey("", "bob@host:utils.git") {
+		t.Fatal("distinct SCP SSH accounts hashed identically")
+	}
+	if repoOriginKey("", "ssh://alice@host/utils.git") == repoOriginKey("", "ssh://bob@host/utils.git") {
+		t.Fatal("distinct ssh:// accounts hashed identically")
+	}
+	if repoOriginKey("", "ssh://alice:pass1@host/utils.git") != repoOriginKey("", "ssh://alice@HOST/utils/") {
+		t.Fatal("same ssh:// account with password/case variation hashed differently")
+	}
+	// Local paths resolve relative to repoTop and preserve .git suffix.
+	if repoOriginKey("/tmp/a/wt", "../utils.git") == repoOriginKey("/tmp/b/wt", "../utils.git") {
+		t.Fatal("relative local paths from different worktrees hashed identically")
+	}
+	if repoOriginKey("/tmp/a/wt", "../utils.git") != repoOriginKey("", "/tmp/a/utils.git") {
+		t.Fatal("relative local path did not resolve against repoTop")
+	}
+	if repoOriginKey("", "/tmp/utils") == repoOriginKey("", "/tmp/utils.git") {
+		t.Fatal("distinct local dirs utils and utils.git hashed identically")
+	}
+	if repoOriginKey("", "file:///tmp/utils") == repoOriginKey("", "file:///tmp/utils.git") {
+		t.Fatal("distinct file:// dirs utils and utils.git hashed identically")
+	}
+}
+
+func TestOpenRepoBoxNameDropsQueryToken(t *testing.T) {
+	dir := newRepoWithOrigin(t, "wt-token", "https://user:secret@github.com/alice/utils.git?token=demo123#frag")
+	rp, err := openRepo(context.Background(), execRunner{}, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rp.Name != "utils" {
+		t.Fatalf("rp.Name = %q, want utils (must not include query token)", rp.Name)
+	}
+	if rp.Origin != "https://github.com/alice/utils.git" {
+		t.Fatalf("rp.Origin = %q, want credential-free URL", rp.Origin)
+	}
+	if want := repoOriginKey("", "https://github.com/alice/utils"); rp.OriginKey != want {
+		t.Fatalf("rp.OriginKey = %q, want %q", rp.OriginKey, want)
 	}
 }
 
@@ -75,7 +112,7 @@ func TestRunRecordsAndEnforcesRepoOrigin(t *testing.T) {
 	bobDir := newRepoWithOrigin(t, "wt-bob", "https://github.com/bob/utils.git")
 	localDir := newRepoWithOrigin(t, "utils", "")
 
-	aliceKey := repoOriginKey("https://github.com/alice/utils.git")
+	aliceKey := repoOriginKey("", "https://github.com/alice/utils.git")
 	f := &fakePC{t: t, exit: "0"}
 	a, out := testApp(f)
 
@@ -195,7 +232,7 @@ func (r *originRaceRunner) Run(ctx context.Context, c Cmd) (Result, error) {
 
 func TestRunOriginRaceFallsBackToThrowaway(t *testing.T) {
 	bobDir := newRepoWithOrigin(t, "wt-bob", "https://github.com/bob/utils.git")
-	aliceKey := repoOriginKey("https://github.com/alice/utils.git")
+	aliceKey := repoOriginKey("", "https://github.com/alice/utils.git")
 	f := &fakePC{t: t, exit: "0"}
 	rr := &originRaceRunner{fakePC: f, winnerBox: "utils", winnerKey: aliceKey}
 	a, out := testApp(f)
@@ -209,10 +246,74 @@ func TestRunOriginRaceFallsBackToThrowaway(t *testing.T) {
 	}
 }
 
+type originReplaceRunner struct {
+	*fakePC
+	replaced  bool
+	box       string
+	winnerKey string
+}
+
+func (r *originReplaceRunner) Run(ctx context.Context, c Cmd) (Result, error) {
+	// Right before reserveSetup reads user.box.origin (after reach + snapshot),
+	// replace the running repo box with another origin's instance.
+	if c.Name == "incus" && len(c.Args) >= 6 && c.Args[2] == "config" && c.Args[3] == "get" &&
+		strings.HasSuffix(c.Args[4], ":"+r.box) && c.Args[5] == jobrun.RepoOriginKey && !r.replaced {
+		r.replaced = true
+		r.mu.Lock()
+		for i := range r.insts {
+			if r.insts[i].Name == r.box {
+				r.insts[i].Config = map[string]string{
+					"user.box.size":      "medium",
+					jobrun.RepoOriginKey: r.winnerKey,
+				}
+			}
+		}
+		r.mu.Unlock()
+	}
+	return r.fakePC.Run(ctx, c)
+}
+
+func TestRunDirectReplacementDuringSnapshotFallsBackToThrowaway(t *testing.T) {
+	bobDir := newRepoWithOrigin(t, "wt-bob", "https://github.com/bob/utils.git")
+	aliceKey := repoOriginKey("", "https://github.com/alice/utils.git")
+	bobKey := repoOriginKey("", "https://github.com/bob/utils.git")
+
+	f := &fakePC{
+		t:    t,
+		exit: "0",
+		insts: []instance{{
+			Name:   "utils",
+			Status: "Running",
+			Config: map[string]string{"user.box.size": "medium", jobrun.RepoOriginKey: bobKey},
+		}},
+	}
+	rr := &originReplaceRunner{fakePC: f, box: "utils", winnerKey: aliceKey}
+	a, out := testApp(f)
+	a.R = rr
+
+	r, err := a.Run(context.Background(), RunOpts{Dir: bobDir, Cmd: []string{"true"}})
+	if err != nil || r.Code != 0 || r.Box == "utils" || !strings.HasPrefix(r.Box, "utils-") {
+		t.Fatalf("replaced run = %+v, %v\n%s", r, err, out)
+	}
+	if !strings.Contains(out.String(), "box: utils belongs to another repo, so this run uses a throwaway medium box") {
+		t.Fatalf("output = %s", out)
+	}
+	// Verify Alice's replacement box was never given Bob's setup lease or bundle.
+	aliceBox := f.inst("utils")
+	if aliceBox.Config[jobrun.SetupKey] != "" {
+		t.Fatalf("wrote setup lease onto Alice's replacement box: %+v", aliceBox.Config)
+	}
+	for target := range f.files {
+		if strings.HasPrefix(target, "pc:utils/") {
+			t.Fatalf("pushed file %q into Alice's replacement box", target)
+		}
+	}
+}
+
 func TestStatusAndFleetPickIgnoreOtherReposBox(t *testing.T) {
 	aliceDir := newRepoWithOrigin(t, "wt-alice", "https://github.com/alice/utils.git")
 	bobDir := newRepoWithOrigin(t, "wt-bob", "https://github.com/bob/utils.git")
-	aliceKey := repoOriginKey("https://github.com/alice/utils.git")
+	aliceKey := repoOriginKey("", "https://github.com/alice/utils.git")
 
 	f := &fakePC{
 		t: t,

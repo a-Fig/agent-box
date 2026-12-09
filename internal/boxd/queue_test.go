@@ -887,25 +887,45 @@ func TestQueueRecordsAndEnforcesRepoOrigin(t *testing.T) {
 	aliceKey := strings.Repeat("a", 64)
 	bobKey := strings.Repeat("b", 64)
 
-	// Start with no room so Alice's and Bob's repo-box jobs queue while utils doesn't exist yet.
+	// Start with no room so Alice's, Bob's, and an originless repo-box job queue while utils doesn't exist yet.
 	r := newQueueRig(t, map[string]string{"user.agent-box.mode": "full", "limits.memory": "1GiB", "limits.instances": "10"})
 
 	aliceReq := small("utils", "alice")
 	aliceReq.New = false
+	aliceReq.CheckOrigin = true
 	aliceReq.OriginKey = aliceKey
 	code, aliceRep, eb := r.enqueue(aliceReq, "ALICE")
 	if code != 201 || !strings.HasPrefix(aliceRep.Job, "utils.") {
 		t.Fatalf("alice enqueue: %d %+v %+v", code, aliceRep, eb)
 	}
 
-	// Bob queues for the same box name with a different origin: boxd must switch Bob to a throwaway.
+	// Bob queues for the same box name with a different origin: boxd atomically switches Bob to a throwaway.
 	bobReq := small("utils", "bob")
 	bobReq.New = false
+	bobReq.CheckOrigin = true
 	bobReq.OriginKey = bobKey
 	code, bobRep, eb := r.enqueue(bobReq, "BOB")
 	if code != 201 || !strings.HasPrefix(bobRep.Job, "utils-") {
 		t.Fatalf("bob enqueue = %d %+v %+v, want throwaway utils-*", code, bobRep, eb)
 	}
+
+	// An implicit originless repo run (CheckOrigin=true, OriginKey="") also gets a throwaway while Alice owns utils.
+	noOriginReq := small("utils", "local")
+	noOriginReq.New = false
+	noOriginReq.CheckOrigin = true
+	code, noOriginRep, eb := r.enqueue(noOriginReq, "LOCAL")
+	if code != 201 || !strings.HasPrefix(noOriginRep.Job, "utils-") {
+		t.Fatalf("originless enqueue = %d %+v %+v, want throwaway utils-*", code, noOriginRep, eb)
+	}
+
+	// Explicit --box (CheckOrigin=false, OriginKey="") bypasses origin checks.
+	explicitReq := small("utils", "explicit")
+	explicitReq.New = false
+	code, explicitRep, eb := r.enqueue(explicitReq, "EXPLICIT")
+	if code != 201 || !strings.HasPrefix(explicitRep.Job, "utils.") {
+		t.Fatalf("explicit --box enqueue = %d %+v %+v, want utils.*", code, explicitRep, eb)
+	}
+	r.w.CancelQueued(explicitRep.Job, "test")
 
 	// Invalid originKey is rejected.
 	badReq := small("utils", "bad")
@@ -916,7 +936,7 @@ func TestQueueRecordsAndEnforcesRepoOrigin(t *testing.T) {
 	}
 
 	// Give the host room so Alice's queued job launches utils and stamps user.box.origin.
-	r.f.set(func() { r.f.cfg["limits.memory"] = "8GiB" })
+	r.f.set(func() { r.f.cfg["limits.memory"] = "16GiB" })
 	r.c.add(3 * time.Second)
 	r.poll()
 	var launchCmd string
@@ -930,28 +950,136 @@ func TestQueueRecordsAndEnforcesRepoOrigin(t *testing.T) {
 		t.Fatalf("launch utils cmd = %q (all cli: %v), want %s=%s", launchCmd, r.f.cli, jobrun.RepoOriginKey, aliceKey)
 	}
 
-	// Once utils exists with Alice's origin, a later enqueue from Bob also switches to a throwaway.
+	// Refresh lastIns with utils, then verify a later enqueue from Bob or originless also switches to a throwaway.
 	r.c.add(3 * time.Second)
-	r.poll() // refresh lastIns with utils
+	r.poll()
+	r.c.add(3 * time.Second)
+	r.poll()
 	code, bobRep2, eb := r.enqueue(bobReq, "BOB2")
 	if code != 201 || !strings.HasPrefix(bobRep2.Job, "utils-") {
 		t.Fatalf("second bob enqueue = %d %+v %+v, want throwaway utils-*", code, bobRep2, eb)
 	}
-
-	// Even if a conflicting repo-box job bypassed enqueue checks (race), startJob refuses to reuse Alice's box.
-	raced, err := r.w.Queue.Add(bobReq, strings.NewReader("RACED"), r.c.now())
-	if err != nil {
-		t.Fatal(err)
+	code, noOriginRep2, eb := r.enqueue(noOriginReq, "LOCAL2")
+	if code != 201 || !strings.HasPrefix(noOriginRep2.Job, "utils-") {
+		t.Fatalf("second originless enqueue = %d %+v %+v, want throwaway utils-*", code, noOriginRep2, eb)
 	}
-	r.w.Enqueued(raced)
+}
+
+func TestQueuePostEnqueueOriginConflictSwitchesToThrowaway(t *testing.T) {
+	aliceKey := strings.Repeat("a", 64)
+	bobKey := strings.Repeat("b", 64)
+
+	// Start with no room and no utils box, so Bob's job is accepted as utils.<id>.
+	r := newQueueRig(t, map[string]string{"user.agent-box.mode": "full", "limits.memory": "1GiB", "limits.instances": "10"})
+	bobReq := small("utils", "bob")
+	bobReq.New = false
+	bobReq.CheckOrigin = true
+	bobReq.OriginKey = bobKey
+	code, bobRep, eb := r.enqueue(bobReq, "BOB")
+	if code != 201 || !strings.HasPrefix(bobRep.Job, "utils.") {
+		t.Fatalf("bob enqueue = %d %+v %+v, want utils.*", code, bobRep, eb)
+	}
+
+	// Also test an implicit originless repo job queued before Alice claims utils.
+	r2 := newQueueRig(t, map[string]string{"user.agent-box.mode": "full", "limits.memory": "1GiB", "limits.instances": "10"})
+	localReq := small("utils", "local")
+	localReq.New = false
+	localReq.CheckOrigin = true
+	code, localRep, eb := r2.enqueue(localReq, "LOCAL")
+	if code != 201 || !strings.HasPrefix(localRep.Job, "utils.") {
+		t.Fatalf("local enqueue = %d %+v %+v, want utils.*", code, localRep, eb)
+	}
+
+	// While both jobs wait, Alice directly launches utils with user.box.origin=aliceKey, and room opens up.
+	aliceBox := inst("utils", "Running", "small", t0)
+	aliceBox.Config[jobrun.RepoOriginKey] = aliceKey
+	for _, tc := range []struct {
+		name string
+		rig  *queueRig
+		job  string
+	}{
+		{"different-origin", r, bobRep.Job},
+		{"originless", r2, localRep.Job},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.rig.f.set(func() {
+				tc.rig.f.cfg["limits.memory"] = "16GiB"
+				boxCopy := aliceBox
+				boxCopy.Config = maps.Clone(aliceBox.Config)
+				tc.rig.f.ins = []Instance{boxCopy}
+			})
+			tc.rig.c.add(3 * time.Second)
+			tc.rig.poll()
+
+			// The accepted job ID must resolve via GET /api/queue/{job} to a running job on a utils-* throwaway,
+			// never dropped and never executed inside Alice's utils box.
+			resp, err := http.Get(tc.rig.srv.URL + "/api/queue/" + tc.job)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer resp.Body.Close()
+			if resp.StatusCode != 200 {
+				t.Fatalf("GET /api/queue/%s status = %d, want 200", tc.job, resp.StatusCode)
+			}
+			var got dash.Job
+			if err := json.NewDecoder(resp.Body).Decode(&got); err != nil {
+				t.Fatal(err)
+			}
+			if got.State != dash.JobRunning || !strings.HasPrefix(got.Box, "utils-") {
+				t.Fatalf("GET /api/queue/%s = %+v, want running on throwaway utils-*", tc.job, got)
+			}
+			for _, cmd := range tc.rig.f.cli {
+				if strings.Contains(cmd, " utils/work/.box/") || strings.HasPrefix(cmd, "exec utils ") {
+					t.Fatalf("touched Alice's utils box: %q", cmd)
+				}
+			}
+		})
+	}
+}
+
+func TestQueueLaunchRaceOriginConflictSwitchesToThrowaway(t *testing.T) {
+	aliceKey := strings.Repeat("a", 64)
+	bobKey := strings.Repeat("b", 64)
+
+	r := newQueueRig(t, map[string]string{"user.agent-box.mode": "full", "limits.memory": "1GiB", "limits.instances": "10"})
+	bobReq := small("utils", "bob")
+	bobReq.New = false
+	bobReq.CheckOrigin = true
+	bobReq.OriginKey = bobKey
+	code, bobRep, eb := r.enqueue(bobReq, "BOB")
+	if code != 201 || !strings.HasPrefix(bobRep.Job, "utils.") {
+		t.Fatalf("bob enqueue = %d %+v %+v, want utils.*", code, bobRep, eb)
+	}
+
+	// Open room, but when boxd tries to launch utils, simulate Alice winning the launch race.
+	raced := false
+	r.f.set(func() {
+		r.f.cfg["limits.memory"] = "16GiB"
+		r.f.cliErr = func(args []string) error {
+			if args[0] == "launch" && len(args) >= 3 && args[2] == "utils" && !raced {
+				raced = true
+				aliceBox := inst("utils", "Running", "small", t0)
+				aliceBox.Config[jobrun.RepoOriginKey] = aliceKey
+				r.f.ins = append(r.f.ins, aliceBox)
+				return errors.New(`Error: Failed creating instance record: Instance "utils" already exists`)
+			}
+			return nil
+		}
+	})
 	r.c.add(3 * time.Second)
 	r.poll()
-	if j, ok := r.w.QueuedView(raced.Job); ok {
-		t.Fatalf("raced job still queued/started: %+v", j)
+	if !raced {
+		t.Fatal("expected launch race to trigger")
 	}
-	for _, j := range r.w.State().Jobs {
-		if j.Box == "utils" && j.ID == raced.ID && j.State != dash.JobLost {
-			t.Fatalf("raced job ran in Alice's box: %+v", j)
-		}
+	// Job must still be queued (switched to throwaway), NOT dropped as lost.
+	if q := r.w.Queued(); len(q) != 1 || !strings.HasPrefix(q[0].Box, "utils-") {
+		t.Fatalf("queued after launch race = %+v, want 1 job switched to utils-*", q)
+	}
+	// Next poll starts it cleanly on the throwaway box while preserving the accepted job ID.
+	r.c.add(3 * time.Second)
+	r.poll()
+	j, ok := r.w.QueuedView(bobRep.Job)
+	if !ok || j.State != dash.JobRunning || !strings.HasPrefix(j.Box, "utils-") {
+		t.Fatalf("QueuedView(%s) = %+v, ok=%v; want running on utils-*", bobRep.Job, j, ok)
 	}
 }

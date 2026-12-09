@@ -954,11 +954,14 @@ type QueueRequest struct {
 	// Meta is the .meta box would write (cmd/box). boxd sets its queuedAt
 	// and startedAt and writes it next to the job's log.
 	Meta json.RawMessage `json:"meta"`
-	// OriginKey is the SHA-256 hex of the repo's credential-free origin URL
-	// when the run targets its repo box (not --box / --new). boxd stamps it
-	// into user.box.origin when launching the repo box and switches to a
-	// throwaway if another origin already owns that box name (#380).
-	OriginKey string `json:"originKey,omitempty"`
+	// CheckOrigin asks boxd to enforce repo-box origin ownership (true for
+	// implicit repo-box runs, false for explicit --box overrides and older
+	// clients). OriginKey is the SHA-256 hex of the repo's origin identity, or
+	// "" for an originless repo. boxd stamps OriginKey into user.box.origin
+	// when launching the repo box and switches to a throwaway if another origin
+	// already owns that box name (#380).
+	CheckOrigin bool   `json:"checkOrigin,omitempty"`
+	OriginKey   string `json:"originKey,omitempty"`
 }
 
 // QueueReply answers POST /api/queue (201). Job is "<box>.<id>", as box

@@ -54,18 +54,12 @@ func (s *Server) enqueue(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, dash.CodeFrozen, "a GPU run isn't queued while the PC is in My PC")
 		return
 	}
-	if !req.New && req.OriginKey != "" && s.W.originConflict(req.Box, req.OriginKey) {
-		req.New = true
-		if len(req.Box) > 50 {
-			req.Box = strings.TrimRight(req.Box[:50], "-")
-		}
-	}
 	part, err = mr.NextPart()
 	if err != nil || part.FormName() != "bundle" {
 		writeError(w, http.StatusBadRequest, dash.CodeBadRequest, `the second part must be "bundle"`)
 		return
 	}
-	it, err := s.W.Queue.Add(req, part, s.W.Now())
+	it, err := s.W.AddQueued(req, part, s.W.Now())
 	switch {
 	case errors.Is(err, errQueueFull):
 		writeError(w, http.StatusInsufficientStorage, dash.CodeQueueFull, err.Error())
@@ -87,6 +81,10 @@ func (s *Server) queuedJob(w http.ResponseWriter, r *http.Request) {
 	}
 	box, id, _ := strings.Cut(job, ".")
 	if j, ok := s.W.JobByID(box, id); ok {
+		writeJSON(w, 200, j)
+		return
+	}
+	if j, ok := s.W.JobByQueueID(job); ok {
 		writeJSON(w, 200, j)
 		return
 	}

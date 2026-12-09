@@ -27,22 +27,23 @@ import (
 
 // queued is one waiting job, as its JSON file holds it.
 type queued struct {
-	Job       string            `json:"job"` // <box>.<id>
-	Box       string            `json:"box"`
-	ID        string            `json:"id"`
-	New       bool              `json:"new"`
-	Size      string            `json:"size"`
-	GPU       bool              `json:"gpu"`
-	Checkout  string            `json:"checkout"`
-	Ref       string            `json:"ref"`
-	Command   []string          `json:"command"`
-	Env       map[string]string `json:"env"`
-	Timeout   int               `json:"timeout"`
-	Meta      json.RawMessage   `json:"meta"`
-	OriginKey string            `json:"originKey,omitempty"`
-	QueuedAt  time.Time         `json:"queuedAt"`
-	Order     int64             `json:"order"` // lower starts first; front moves a job below the rest
-	Bytes     int64             `json:"bytes"` // the bundle's size
+	Job         string            `json:"job"` // <box>.<id>
+	Box         string            `json:"box"`
+	ID          string            `json:"id"`
+	New         bool              `json:"new"`
+	Size        string            `json:"size"`
+	GPU         bool              `json:"gpu"`
+	Checkout    string            `json:"checkout"`
+	Ref         string            `json:"ref"`
+	Command     []string          `json:"command"`
+	Env         map[string]string `json:"env"`
+	Timeout     int               `json:"timeout"`
+	Meta        json.RawMessage   `json:"meta"`
+	CheckOrigin bool              `json:"checkOrigin,omitempty"`
+	OriginKey   string            `json:"originKey,omitempty"`
+	QueuedAt    time.Time         `json:"queuedAt"`
+	Order       int64             `json:"order"` // lower starts first; front moves a job below the rest
+	Bytes       int64             `json:"bytes"` // the bundle's size
 	// Starting is when a start began, written before it launches a box or
 	// runs anything, and kept until the job leaves the queue.
 	Starting *time.Time `json:"starting,omitempty"`
@@ -177,6 +178,35 @@ func validOriginKey(s string) bool {
 	return err == nil
 }
 
+func trimBoxBase(box string) string {
+	if len(box) > 50 {
+		return strings.TrimRight(box[:50], "-")
+	}
+	return box
+}
+
+// checksOrigin reports whether this queued job targets a repo box with origin
+// enforcement enabled (not a throwaway, explicit --box, or pre-#380 client).
+func (it *queued) checksOrigin() bool {
+	return !it.New && (it.CheckOrigin || it.OriginKey != "")
+}
+
+// runJob is the "<box>.<id>" job filename inside the box it actually runs on
+// (equal to it.Job unless an origin conflict switched it to a throwaway box).
+func (it *queued) runJob() string {
+	return it.Box + "." + it.ID
+}
+
+// originConflictsWith reports whether an existing instance owns it.Box for a
+// different repo origin.
+func (it *queued) originConflictsWith(in Instance) bool {
+	if !it.checksOrigin() || in.Config[jobrun.ThrowawayKey] == "true" {
+		return false
+	}
+	have := in.Config[jobrun.RepoOriginKey]
+	return have != "" && have != it.OriginKey
+}
+
 func randHex(n int) string {
 	b := make([]byte, n)
 	rand.Read(b)
@@ -185,26 +215,31 @@ func randHex(n int) string {
 
 // Add stores a checked request and its bundle, read from body.
 func (q *Queue) Add(r dash.QueueRequest, body io.Reader, now time.Time) (*queued, error) {
+	tmp, it, err := q.stageBundle(r, body, now)
+	if err != nil {
+		return nil, err
+	}
+	return q.commitStaged(it, tmp, nil)
+}
+
+// stageBundle streams body to a temporary file without holding locks.
+func (q *Queue) stageBundle(r dash.QueueRequest, body io.Reader, now time.Time) (string, *queued, error) {
 	now = now.UTC()
 	it := &queued{Box: r.Box, New: r.New, Size: r.Size, GPU: r.GPU, Checkout: r.Checkout, Ref: r.Ref,
-		Command: r.Command, Env: r.Env, Timeout: r.Timeout, Meta: r.Meta, OriginKey: r.OriginKey, QueuedAt: now}
-	if it.New {
-		it.Box = r.Box + "-" + randHex(2)
-	}
+		Command: r.Command, Env: r.Env, Timeout: r.Timeout, Meta: r.Meta,
+		CheckOrigin: r.CheckOrigin, OriginKey: r.OriginKey, QueuedAt: now}
 	it.ID = now.Format("20060102-150405") + "-" + randHex(2)
-	it.Job = it.Box + "." + it.ID
 
 	q.mu.Lock()
 	var used int64
 	for _, o := range q.items {
 		used += o.Bytes
-		it.Order = max(it.Order, o.Order+1)
 	}
 	q.mu.Unlock()
-	tmp := q.bundle(it.Job) + ".tmp"
+	tmp := filepath.Join(q.dir, "upload-"+it.ID+"-"+randHex(2)+".tmp")
 	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
-		return nil, err
+		return "", nil, err
 	}
 	n, err := io.Copy(f, io.LimitReader(body, q.max-used+1))
 	if cerr := f.Close(); err == nil {
@@ -218,25 +253,56 @@ func (q *Queue) Add(r dash.QueueRequest, body io.Reader, now time.Time) (*queued
 	}
 	if err != nil {
 		os.Remove(tmp)
-		return nil, err
+		return "", nil, err
 	}
 	it.Bytes = n
+	return tmp, it, nil
+}
+
+// commitStaged atomically checks queue capacity and repo-box origin conflicts
+// against both existing instances (ins) and queued jobs, finalizes it.Box and
+// it.Job, and persists the bundle and metadata. Callers holding Watcher.mu
+// preserve the Watcher.mu -> Queue.mu lock order.
+func (q *Queue) commitStaged(it *queued, tmp string, ins []Instance) (*queued, error) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	var used int64
+	for _, o := range q.items {
+		used += o.Bytes
+		it.Order = max(it.Order, o.Order+1)
+	}
+	if used+it.Bytes > q.max {
+		os.Remove(tmp)
+		return nil, errQueueFull
+	}
+	if it.checksOrigin() {
+		conflict := false
+		for _, in := range ins {
+			if in.Name == it.Box && it.originConflictsWith(in) {
+				conflict = true
+				break
+			}
+		}
+		if !conflict {
+			for _, o := range q.items {
+				if o.checksOrigin() && o.Box == it.Box && o.OriginKey != it.OriginKey {
+					conflict = true
+					break
+				}
+			}
+		}
+		if conflict {
+			it.New = true
+		}
+	}
+	if it.New {
+		it.Box = trimBoxBase(it.Box) + "-" + randHex(2)
+	}
+	it.Job = it.Box + "." + it.ID
+	it.view = viewOf(it)
 	if err := os.Rename(tmp, q.bundle(it.Job)); err != nil {
 		os.Remove(tmp)
 		return nil, err
-	}
-	it.view = viewOf(it)
-
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	// Another Add may have filled the queue meanwhile.
-	used = 0
-	for _, o := range q.items {
-		used += o.Bytes
-	}
-	if used+n > q.max {
-		os.Remove(q.bundle(it.Job))
-		return nil, errQueueFull
 	}
 	if err := q.save(it); err != nil {
 		os.Remove(q.bundle(it.Job))
@@ -244,6 +310,27 @@ func (q *Queue) Add(r dash.QueueRequest, body io.Reader, now time.Time) (*queued
 	}
 	q.items[it.Job] = it
 	return it, nil
+}
+
+// switchToThrowaway reassigns an accepted repo-box queued job to a fresh
+// throwaway box when an origin conflict appears after enqueue, preserving its
+// accepted it.Job ID and bundle file (#380).
+func (q *Queue) switchToThrowaway(it *queued) (oldBox, newBox string, err error) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	oldBox, oldNew, oldView := it.Box, it.New, it.view
+	oldStarting, oldPhase, oldUID := it.Starting, it.Phase, it.BoxUID
+	newBox = trimBoxBase(it.Box) + "-" + randHex(2)
+	it.New = true
+	it.Box = newBox
+	it.Starting, it.Phase, it.BoxUID = nil, "", ""
+	it.view = viewOf(it)
+	if err := q.save(it); err != nil {
+		it.Box, it.New, it.view = oldBox, oldNew, oldView
+		it.Starting, it.Phase, it.BoxUID = oldStarting, oldPhase, oldUID
+		return "", "", err
+	}
+	return oldBox, newBox, nil
 }
 
 // save writes a job's JSON file, whole or not at all. Called with mu held.
@@ -357,7 +444,7 @@ func (q *Queue) scriptRun(it *queued) *scriptRun {
 	if it.Starting == nil || it.Phase == phaseSetup {
 		return nil
 	}
-	return &scriptRun{job: it.Job, at: *it.Starting, uid: it.BoxUID}
+	return &scriptRun{job: it.runJob(), at: *it.Starting, uid: it.BoxUID}
 }
 
 // on says whether in is the box the script was for, and not one made since
@@ -394,9 +481,11 @@ func (q *Queue) isStarting(it *queued) bool {
 // StartingFor returns the queued jobs for box that a start has begun for:
 // the ones deleting the box would interrupt (#247).
 func (q *Queue) StartingFor(box string) []dash.Job {
+	q.mu.Lock()
+	defer q.mu.Unlock()
 	var out []dash.Job
-	for _, it := range q.list() {
-		if it.Box == box && (q.startMark(it) != nil || q.isStarting(it)) {
+	for _, it := range q.items {
+		if it.Box == box && (it.Starting != nil || it.starting) {
 			out = append(out, viewOf(it))
 		}
 	}

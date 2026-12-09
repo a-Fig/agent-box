@@ -1215,6 +1215,12 @@ func (a *App) follow(ctx context.Context, rec jobRecord, id jobID) (end jobEnd, 
 	if rec.Queued {
 		out, ok := w.waitQueuedJob(ctx, rec, id, false, true)
 		source = out.source
+		if out.box != "" && out.box != id.Box {
+			if _, suffix, hasDot := strings.Cut(id.Bare, "."); hasDot {
+				id.Box = out.box
+				id.Bare = out.box + "." + suffix
+			}
+		}
 		switch {
 		case !ok:
 			return jobEnd{}, false

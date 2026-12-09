@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -17,33 +18,72 @@ import (
 	"github.com/a-Fig/agent-box/internal/mode"
 )
 
-// repoOriginKey hashes a credential-free origin URL (trimmed of trailing
-// slashes and ".git", with scheme and host lowercased) so a repo box only
-// serves runs from the same origin, without storing the URL itself in shared
-// Incus config. Returns "" when the repo has no origin.
-func repoOriginKey(origin string) string {
-	origin = strings.TrimSpace(origin)
-	if origin == "" {
+// repoOriginKey hashes a repo's origin identity so a repo box only serves runs
+// from the same origin, without storing any URL or credentials in shared Incus
+// config. HTTP(S) drops credentials/query/fragment so two clones of the same
+// repo share a box; SSH keeps the account username (different accounts can
+// resolve relative paths to different repos); local paths resolve relative to
+// repoTop and preserve ".git" so sibling dirs like "utils" and "utils.git"
+// stay distinct. Returns "" when the repo has no origin.
+func repoOriginKey(repoTop, rawOrigin string) string {
+	raw := strings.TrimSpace(rawOrigin)
+	if raw == "" {
 		return ""
 	}
-	if u, err := url.Parse(origin); err == nil && u.Scheme != "" && u.Host != "" {
-		u.Scheme = strings.ToLower(u.Scheme)
-		u.Host = strings.ToLower(u.Host)
-		u.Path = strings.TrimSuffix(strings.TrimRight(u.Path, "/"), ".git")
-		origin = u.String()
-	} else {
-		if host, path, ok := strings.Cut(origin, ":"); ok && !strings.Contains(host, "/") {
-			if user, h, hasAt := strings.Cut(host, "@"); hasAt {
-				host = user + "@" + strings.ToLower(h)
-			} else {
-				host = strings.ToLower(host)
-			}
-			origin = host + ":" + strings.TrimSuffix(strings.TrimRight(path, "/"), ".git")
-		} else {
-			origin = strings.TrimSuffix(strings.TrimRight(origin, "/"), ".git")
+	var canonical string
+	switch {
+	case strings.Contains(raw, "://"):
+		u, err := url.Parse(raw)
+		if err != nil || u.Scheme == "" {
+			canonical = raw
+			break
 		}
+		scheme := strings.ToLower(u.Scheme)
+		u.Scheme = scheme
+		u.Host = strings.ToLower(u.Host)
+		u.RawQuery, u.Fragment = "", ""
+		switch scheme {
+		case "file":
+			u.User = nil
+			u.Path = filepath.ToSlash(filepath.Clean(u.Path))
+		case "ssh":
+			if u.User != nil {
+				u.User = url.User(u.User.Username())
+			}
+			u.Path = strings.TrimSuffix(strings.TrimRight(u.Path, "/"), ".git")
+		default:
+			u.User = nil
+			u.Path = strings.TrimSuffix(strings.TrimRight(u.Path, "/"), ".git")
+		}
+		canonical = u.String()
+	case isSCPOrigin(raw):
+		host, p, _ := strings.Cut(raw, ":")
+		if user, h, hasAt := strings.Cut(host, "@"); hasAt {
+			host = user + "@" + strings.ToLower(h)
+		} else {
+			host = strings.ToLower(host)
+		}
+		canonical = host + ":" + strings.TrimSuffix(strings.TrimRight(p, "/"), ".git")
+	default:
+		p := raw
+		if repoTop != "" && !filepath.IsAbs(p) {
+			p = filepath.Join(repoTop, p)
+		}
+		canonical = "local:" + filepath.ToSlash(filepath.Clean(p))
 	}
-	return fmt.Sprintf("%x", sha256.Sum256([]byte(origin)))
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(canonical)))
+}
+
+func isSCPOrigin(s string) bool {
+	colon := strings.IndexByte(s, ':')
+	if colon <= 0 {
+		return false
+	}
+	// Windows drive letter paths like C:\repo or C:/repo are local paths, not SCP remotes.
+	if colon == 1 && ((s[0] >= 'a' && s[0] <= 'z') || (s[0] >= 'A' && s[0] <= 'Z')) {
+		return false
+	}
+	return !strings.ContainsAny(s[:colon], `/\`)
 }
 
 // throwawayRepoKey scopes reuse to a credential-free origin and keeps the

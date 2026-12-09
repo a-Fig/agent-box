@@ -144,7 +144,10 @@ func (a *App) probeFleetCandidates(ctx context.Context, targets []fleetHost, req
 
 	originKey := ""
 	if req.Box == "" && req.Repo != "" {
-		originKey = repoOriginKey(repoOrigin)
+		originKey = req.RepoOriginKey
+		if originKey == "" && repoOrigin != "" {
+			originKey = repoOriginKey("", repoOrigin)
+		}
 	}
 
 	candidates := make([]fleetCandidate, len(targets))

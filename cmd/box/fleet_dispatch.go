@@ -68,13 +68,14 @@ func (a *App) runFleet(ctx context.Context, o RunOpts, sz mode.Size, targets []f
 	info := a.runInfo(ctx, rp, o, sz)
 
 	pickReq := pickRequest{
-		Size:         sz,
-		ExplicitSize: o.Size != "",
-		New:          o.New,
-		Fresh:        o.Fresh,
-		Box:          o.Box,
-		Repo:         rp.Name,
-		Queue:        o.Queue,
+		Size:          sz,
+		ExplicitSize:  o.Size != "",
+		New:           o.New,
+		Fresh:         o.Fresh,
+		Box:           o.Box,
+		Repo:          rp.Name,
+		RepoOriginKey: rp.OriginKey,
+		Queue:         o.Queue,
 	}
 	candidates, rest := a.probeFleetTiers(ctx, nil, targets, pickReq, info.Repo)
 

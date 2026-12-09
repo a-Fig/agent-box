@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"net/url"
 	"os"
 	"path"
 	"path/filepath"
@@ -14,9 +15,10 @@ import (
 
 // repo is the local git worktree a run starts from.
 type repo struct {
-	Top    string // worktree root
-	Name   string // box-safe name: the origin repo's name, else the folder's
-	Origin string // credential-free origin URL, or "" when the repo has no origin
+	Top       string // worktree root
+	Name      string // box-safe name: the origin repo's name, else the folder's
+	Origin    string // credential-free origin URL for display/metadata, or "" when none
+	OriginKey string // SHA-256 identity hash derived from raw origin + Top, or "" when none
 }
 
 func git(ctx context.Context, r Runner, dir string, env []string, args ...string) (string, error) {
@@ -42,13 +44,40 @@ func openRepo(ctx context.Context, r Runner, dir string) (repo, error) {
 		return repo{}, err
 	}
 	base := filepath.Base(top)
-	var origin string
-	// Worktrees often have meaningless folder names; the origin URL names the repo.
+	var origin, originKey string
+	// Worktrees often have meaningless folder names; the credential-free origin URL names the repo.
 	if raw, err := git(ctx, r, top, nil, "remote", "get-url", "origin"); err == nil && raw != "" {
 		origin = stripCredentials(raw)
-		base = path.Base(strings.ReplaceAll(strings.TrimSuffix(raw, "/"), ":", "/"))
+		originKey = repoOriginKey(top, raw)
+		if name := originBaseName(origin); name != "" {
+			base = name
+		}
 	}
-	return repo{Top: top, Name: boxName(strings.TrimSuffix(base, ".git")), Origin: origin}, nil
+	return repo{Top: top, Name: boxName(strings.TrimSuffix(base, ".git")), Origin: origin, OriginKey: originKey}, nil
+}
+
+// originBaseName extracts the repo folder segment from a credential-free origin
+// URL or path so query/fragment tokens can never leak into the box name.
+func originBaseName(origin string) string {
+	origin = strings.TrimSpace(origin)
+	if origin == "" {
+		return ""
+	}
+	var base string
+	if strings.Contains(origin, "://") {
+		u, err := url.Parse(origin)
+		if err != nil {
+			return ""
+		}
+		base = path.Base(strings.TrimRight(u.Path, "/"))
+	} else {
+		cleaned := strings.ReplaceAll(strings.TrimRight(strings.ReplaceAll(origin, `\`, "/"), "/"), ":", "/")
+		base = path.Base(cleaned)
+	}
+	if base == "" || base == "." || base == "/" {
+		return ""
+	}
+	return base
 }
 
 var nonName = regexp.MustCompile(`[^a-z0-9]+`)

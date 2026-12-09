@@ -76,6 +76,9 @@ type pickRequest struct {
 	Box string
 	// Repo is the repo's box name (openRepo().Name), used for repo affinity.
 	Repo string
+	// RepoOriginKey is the repo's origin hash (openRepo().OriginKey), used to
+	// exclude same-name repo boxes owned by another origin (#380).
+	RepoOriginKey string
 	// Queue allows choosing a queue destination when no host can start now.
 	Queue bool
 }

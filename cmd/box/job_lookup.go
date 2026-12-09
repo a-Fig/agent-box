@@ -81,6 +81,22 @@ func (l jobLookup) queued(ctx context.Context) (dash.Job, bool, error) {
 	return j, found && j.State == dash.JobQueued, err
 }
 
+// movedJobID returns id redirected to j.Box when boxd switched a queued
+// repo-box job to a throwaway box while preserving its accepted job ID (#380).
+func movedJobID(id jobID, j dash.Job) (jobID, bool) {
+	if j.Box == "" || j.Box == id.Box || !strings.HasPrefix(j.Box, id.Box+"-") {
+		return id, false
+	}
+	_, suffix, ok := strings.Cut(id.Bare, ".")
+	if !ok || j.ID != suffix {
+		return id, false
+	}
+	moved := id
+	moved.Box = j.Box
+	moved.Bare = j.Box + "." + j.ID
+	return moved, true
+}
+
 func (l jobLookup) job(ctx context.Context, wait time.Duration) (JobResult, error) {
 	if l.cloud != nil {
 		r, err := l.cloud.follow(ctx, l.id, wait, l.app.savedJobSource(l.id))
@@ -88,6 +104,13 @@ func (l jobLookup) job(ctx context.Context, wait time.Duration) (JobResult, erro
 		return r, err
 	}
 	r, err := l.app.job(ctx, l.id, wait, nil)
+	if err != nil && l.app.Project == mode.Project && !l.app.boxdDisabled {
+		if j, found, qerr := l.app.queuedJob(ctx, l.id.Bare); qerr == nil && found {
+			if moved, ok := movedJobID(l.id, j); ok {
+				r, err = l.app.job(ctx, moved, wait, nil)
+			}
+		}
+	}
 	r.Host = l.host
 	return r, err
 }
@@ -136,6 +159,18 @@ func (l jobLookup) page(ctx context.Context, offset, limit int64) (Page, *jobEnd
 	look, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
 	j, found, lookupErr := l.app.queuedJob(look, l.id.Bare)
+	if lookupErr == nil && found {
+		if moved, ok := movedJobID(l.id, j); ok {
+			l.id = moved
+			if p, err := l.app.LogPage(ctx, l.id.Bare, offset, limit); err == nil {
+				p.Job, p.Host = l.id.ID, l.host
+				if p.Source == nil {
+					p.Source = l.app.savedJobSource(l.id)
+				}
+				return p, nil, nil
+			}
+		}
+	}
 	ended := lookupErr == nil && found && j.State == dash.JobDone && j.Exit != nil
 	// boxd also stops a box whose job died, and that job's log is still there.
 	// An exit saved here outranks lost, which boxd also records when a box

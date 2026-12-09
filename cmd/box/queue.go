@@ -132,7 +132,11 @@ func (a *App) enqueue(ctx context.Context, q queueRun) (r JobResult, msg string,
 	req := dash.QueueRequest{Box: q.box, New: q.new, Size: q.o.Size, GPU: q.sz.GPU, Checkout: q.rp.Name, Ref: ref,
 		Command: q.o.Cmd, Env: q.o.Env, Timeout: timeout, Meta: meta}
 	if !q.new && q.o.Box == "" {
-		req.OriginKey = repoOriginKey(q.info.Repo)
+		req.CheckOrigin = true
+		req.OriginKey = q.rp.OriginKey
+		if req.OriginKey == "" && q.info.Repo != "" {
+			req.OriginKey = repoOriginKey(q.rp.Top, q.info.Repo)
+		}
 	}
 	if q.new && req.Size == "" {
 		req.Size = q.sz.Name
@@ -330,6 +334,7 @@ func droppedMessage(r jobRecord) string {
 // running in its box (zero when only the box can say), or end is how it ended
 // when boxd already knows: its exit code, or that it never ran.
 type queueOutcome struct {
+	box       string
 	started   time.Time
 	end       *jobEnd
 	source    *dash.SourceRevision
@@ -362,8 +367,13 @@ func (a *App) waitQueuedJob(ctx context.Context, rec jobRecord, id jobID, seen, 
 			return out, false
 		}
 		j, found, err := a.queuedJob(ctx, bare)
-		if err == nil && found && out.source == nil {
-			out.source = j.Source
+		if err == nil && found {
+			if j.Box != "" {
+				out.box = j.Box
+			}
+			if out.source == nil {
+				out.source = j.Source
+			}
 		}
 		switch {
 		case err != nil:
@@ -466,6 +476,13 @@ func (a *App) followQueuedJob(ctx context.Context, id jobID, seen bool) (JobResu
 	rec.Thread = ""  // whoever follows here sees the job; no nudge is pushed
 	rec.Source = nil // a manual follow takes its source from the host first
 	out, ok := a.waitQueuedJob(ctx, rec, id, seen, false)
+	if out.box != "" && out.box != id.Box {
+		if _, suffix, hasDot := strings.Cut(id.Bare, "."); hasDot {
+			box = out.box
+			id.Box = out.box
+			id.Bare = out.box + "." + suffix
+		}
+	}
 	r := JobResult{Job: job, Box: box, Host: a.jobHostName, State: stateDone, Source: out.source}
 	if r.Source == nil {
 		r.Source = a.savedJobSource(id)

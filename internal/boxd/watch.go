@@ -61,6 +61,7 @@ type Watcher struct {
 	noRoom       map[string]time.Time // queued job -> not before (noRoomBackoff)
 	promoting    map[string]bool      // box -> a claimed job's expiry write is in flight
 	started      map[string]dash.Job  // queued jobs started, until a scan sees them
+	movedBox     map[string]string    // accepted queue job ID -> throwaway box name after origin fallback (#380)
 	lastIns      []Instance
 	lastProj     Project
 	cpu          map[string]cpuMark
@@ -94,6 +95,7 @@ func (w *Watcher) init() {
 	w.useMarks, w.boxAggs, w.jobAggs = map[string]useMark{}, map[string]*boxAgg{}, map[string]*useAgg{}
 	w.died, w.qview = map[string]time.Time{}, map[string]dash.Job{}
 	w.noRoom, w.started = map[string]time.Time{}, map[string]dash.Job{}
+	w.movedBox = map[string]string{}
 	w.promoting = map[string]bool{}
 	w.machine = dash.Machine{ID: w.MachineID, Name: w.MachineName, Boxd: w.Version, Config: HostConfig(false)}
 	jobs, boxes := w.Hist.Open()
@@ -887,4 +889,26 @@ func (w *Watcher) jobByID(box, id string) (dash.Job, bool) {
 		}
 	}
 	return w.Hist.JobByID(box, id)
+}
+
+// JobByQueueID resolves an accepted queue job ID whose box was switched to a
+// throwaway after enqueue due to a repo-origin conflict (#380).
+func (w *Watcher) JobByQueueID(job string) (dash.Job, bool) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	origBox, id, ok := strings.Cut(job, ".")
+	if !ok || origBox == "" || id == "" {
+		return dash.Job{}, false
+	}
+	if actualBox, ok := w.movedBox[job]; ok {
+		if j, ok := w.jobByID(actualBox, id); ok {
+			return j, true
+		}
+	}
+	for _, j := range w.live {
+		if j.ID == id && strings.HasPrefix(j.Box, origBox+"-") {
+			return *j, true
+		}
+	}
+	return w.Hist.JobByMovedID(origBox, id)
 }

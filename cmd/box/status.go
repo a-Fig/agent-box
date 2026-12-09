@@ -100,7 +100,7 @@ func (a *App) Status(ctx context.Context, dir string) (s StatusReport) {
 	if dir != "" {
 		if rp, err := openRepo(ctx, a.R, dir); err == nil {
 			repoName = rp.Name
-			originKey = repoOriginKey(rp.Origin)
+			originKey = rp.OriginKey
 		}
 	}
 	p := a.probeHostStatus(ctx, hostProbeOpts{repoName: repoName, checkOrigin: repoName != "", repoOriginKey: originKey})
