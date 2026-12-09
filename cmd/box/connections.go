@@ -375,8 +375,11 @@ func (a *App) removeHost(name string) error {
 	if err != nil {
 		return err
 	}
-	if len(hosts) == 0 && name == a.Remote {
-		return fmt.Errorf("%s is the only host: without hosts.json box uses the %s remote alone", name, a.Remote)
+	if len(hosts) == 0 {
+		if name == a.Remote {
+			return fmt.Errorf("%s is the only host: without hosts.json box uses the %s remote alone", name, a.Remote)
+		}
+		hosts = []fleetHost{{Name: a.Remote}}
 	}
 	i := slices.IndexFunc(hosts, func(h fleetHost) bool { return h.Name == name })
 	if i < 0 {
