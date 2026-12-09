@@ -327,8 +327,23 @@ function chart(title, sub, body, wide) {
 const history = {
   mount(el) {
     this.sig = "";
+    this.ro?.disconnect();
+    this.w = el.clientWidth;
+    if (typeof ResizeObserver !== "undefined") {
+      this.ro = new ResizeObserver(() => {
+        if (el.clientWidth && el.clientWidth !== this.w) {
+          this.w = el.clientWidth;
+          changed();
+        }
+      });
+      this.ro.observe(el);
+    }
     this.update(el);
     if (!S.cloud) load(H.range);
+  },
+  leave() {
+    this.ro?.disconnect();
+    this.ro = null;
   },
   update(el) {
     // On Cloudflare the controller keeps each host's last report, not its history

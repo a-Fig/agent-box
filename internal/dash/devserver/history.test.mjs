@@ -14,22 +14,23 @@ before(async () => {
 });
 after(() => browser?.close());
 
-async function historyPage(t, { viewport = { width: 1100, height: 800 }, arrange = null } = {}) {
+async function historyPage(t, { viewport = { width: 1100, height: 800 }, theme = "dim", arrange = null } = {}) {
   const page = await browser.newPage({ viewport });
   page.setDefaultTimeout(5000);
   t.after(() => page.close());
   const errors = [];
   page.on("pageerror", (e) => errors.push(e.message));
+  await page.addInitScript((th) => {
+    localStorage.setItem("agent-box:theme", th);
+    window.EventSource = class extends EventTarget {
+      close() {}
+    };
+  }, theme);
   if (arrange) {
     const hist = await (await page.request.get(fixture + "/api/history?range=day")).json();
     arrange(hist);
     await page.route("**/api/history*", (route) => route.fulfill({ json: hist }));
   }
-  await page.addInitScript(() => {
-    window.EventSource = class extends EventTarget {
-      close() {}
-    };
-  });
   await page.goto(fixture + "/#history");
   await page.getByRole("heading", { name: "How long jobs take", exact: true }).waitFor();
   return { page, errors };
@@ -46,44 +47,42 @@ test("renders a log-scale box plot with numeric labels and switches between spli
   const svg = card.locator("svg.bp-plot");
   await svg.waitFor();
 
-  assert.equal(await card.getByRole("button", { name: "Log" }).getAttribute("aria-pressed"), "true");
+  await card.locator('[data-key="run-scale-log"][aria-pressed="true"]').waitFor();
   assert.equal(await card.getByRole("button", { name: "Linear" }).getAttribute("aria-pressed"), "false");
 
   // Switch to Size: All jobs + small, medium, large, gpu.
   await card.getByRole("button", { name: "Size" }).click();
+  await card.locator('[data-key="run-by-bySize"][aria-pressed="true"]').waitFor();
   assert.deepEqual(await svg.locator(".bp-name").allTextContents(), ["All jobs", "small", "medium", "large", "gpu"]);
-  // Every row has a bold p50 median label.
   assert.equal(await svg.locator(".bp-med-lbl").count(), 5);
-  // Log scale starts above 0.
   const logTicks = await svg.locator(".bp-tick").allTextContents();
   assert.ok(logTicks.length >= 3 && logTicks[0] !== "0", "expected positive log ticks, got " + JSON.stringify(logTicks));
 
   // Hovering a row shows all exact percentiles in the tooltip.
-  const mediumHit = svg.locator("rect.hit").nth(2);
-  await mediumHit.hover();
+  await svg.locator('[data-key="run-row-medium"]').hover();
   const tipText = await page.locator(".tip").textContent();
   assert.match(tipText, /medium · \d+ jobs/);
   assert.match(tipText, /p50 \(median\):/);
   assert.match(tipText, /p25–p75:/);
   assert.match(tipText, /p10–p90:/);
 
-  // Switch to Linear: axis starts at 0 and keeps every row.
+  // Switch to Linear and wait for the animation-frame redraw.
   await card.getByRole("button", { name: "Linear" }).click();
-  assert.equal(await card.getByRole("button", { name: "Linear" }).getAttribute("aria-pressed"), "true");
+  await card.locator('[data-key="run-scale-linear"][aria-pressed="true"]').waitFor();
   const linTicks = await svg.locator(".bp-tick").allTextContents();
   assert.equal(linTicks[0], "0");
   assert.equal(await svg.locator(".bp-med-lbl").count(), 5);
   assert.deepEqual(errors, []);
 });
 
-test("handles single-job groups, zero-second jobs on log scale, and missing quartiles gracefully", async (t) => {
+test("places 0s on its own tick on log scale, omits box without quartiles, and keeps tied-percentile means and p99 dots visible", async (t) => {
   const { page, errors } = await historyPage(t, {
     arrange: (hist) => {
       hist.runTimes = {
-        all: { jobs: 120, mean: 154, p10: 0, p50: 65, p90: 546, p99: 1092, max: 1529 },
+        all: { jobs: 201, mean: 110, p10: 0, p50: 65, p90: 546, p99: 546, max: 1529 },
         byResult: {
-          pass: { jobs: 119, mean: 155, p10: 25, p50: 65, p90: 546, p99: 1092, max: 1529 },
-          fail: { jobs: 1, mean: 42, p10: 42, p50: 42, p90: 42, p99: 42, max: 42 },
+          pass: { jobs: 100, mean: 110, p10: 10, p25: 10, p50: 10, p75: 10, p90: 10, p99: 10, max: 10000 },
+          fail: { jobs: 100, mean: 300, p10: 20, p25: 50, p50: 100, p75: 400, p90: 546, p99: 546, max: 546 },
         },
         bySize: {},
         byRepo: {},
@@ -94,25 +93,144 @@ test("handles single-job groups, zero-second jobs on log scale, and missing quar
   const card = runCard(page);
   const svg = card.locator("svg.bp-plot");
   await svg.waitFor();
-  assert.deepEqual(await svg.locator(".bp-name").allTextContents(), ["All jobs", "Passed", "Failed"]);
-  // No NaN coordinates anywhere in the SVG even with p10 = 0 on log scale.
-  const html = await svg.evaluate((el) => el.outerHTML);
-  assert.equal(html.includes("NaN"), false);
-  // Single-job Failed row shows only its single duration in its tooltip.
-  await svg.locator("rect.hit").nth(2).hover();
-  assert.equal(await page.locator(".tip").textContent(), "Failed · 1 job\n42s");
-  // Without p25/p75, the IQR legend entry is omitted.
-  assert.equal(await card.locator(".bp-legend").getByText("p25–p75").count(), 0);
+
+  // No NaN coordinates anywhere in the SVG.
+  assert.equal(await svg.evaluate((el) => el.outerHTML.includes("NaN")), false);
+
+  // Zero gets its own leftmost "0" tick, strictly left of the first positive tick, and the 0s whisker lands on it.
+  const tickInfo = await svg.locator(".bp-tick").evaluateAll((els) => els.map((e) => ({ text: e.textContent, x: Number(e.getAttribute("x")) })));
+  assert.equal(tickInfo[0].text, "0");
+  assert.ok(tickInfo[1].x > tickInfo[0].x + 20, "first positive tick should sit strictly right of 0");
+  const zeroCapX = await svg.evaluate(() => {
+    // First row (All jobs) has no quartiles, so its first non-axis line is the p10..p90 whisker starting at x(0).
+    const lines = [...document.querySelectorAll("svg.bp-plot line:not(.axis):not(.bp-sep):not(.bp-med)")];
+    return Number(lines[0].getAttribute("x1"));
+  });
+  assert.ok(Math.abs(zeroCapX - tickInfo[0].x) < 0.5, `expected 0s whisker at ${tickInfo[0].x}, got ${zeroCapX}`);
+
+  // All jobs lacks p25/p75 so it renders no IQR box; only fail (which has p25 < p75) renders one.
+  assert.equal(await svg.locator("rect.bp-box").count(), 1);
+
+  // Tied percentiles (pass: p10..p99 == 10s) with mean == 110s still show the average diamond strictly right of p50.
+  const passMean = await svg.evaluate(() => {
+    const diamonds = [...document.querySelectorAll("svg.bp-plot polygon.bp-mean")];
+    // 3 rows: All jobs, Passed (tied with mean 110), Failed -> all 3 should render a mean diamond.
+    const passPts = diamonds[1].getAttribute("points").split(" ")[0].split(",");
+    return { count: diamonds.length, x: Number(passPts[0]) };
+  });
+  assert.equal(passMean.count, 3);
+  assert.ok(passMean.x > tickInfo[1].x, "mean diamond at 110s should sit right of 10s");
+
+  // p99 == p90 on Failed (100 jobs) still renders its filled p99 dot.
+  assert.equal(await svg.locator("circle.bp-p99").count(), 2);
   assert.deepEqual(errors, []);
 });
 
-test("stacks row labels cleanly on phone viewports without horizontal overflow", async (t) => {
-  const { page, errors } = await historyPage(t, { viewport: { width: 390, height: 844 } });
+test("redraws on narrow resize while keeping keyboard focus, prevents label overlap, and preserves tooltip seconds", async (t) => {
+  const wideName = "W".repeat(24);
+  const { page, errors } = await historyPage(t, {
+    viewport: { width: 550, height: 844 },
+    arrange: (hist) => {
+      hist.runTimes = {
+        all: { jobs: 25, mean: 43200, p10: 60, p25: 600, p50: 3600, p75: 28800, p90: 86429, p99: 86459, max: 86459 },
+        byResult: {},
+        bySize: {},
+        byRepo: {
+          [wideName]: { jobs: 25, mean: 43200, p10: 60, p25: 600, p50: 3600, p75: 28800, p90: 86429, p99: 86459, max: 86459 },
+        },
+        byKind: {},
+      };
+    },
+  });
   const card = runCard(page);
+  await card.getByRole("button", { name: "Repo" }).click();
+  await card.locator('[data-key="run-by-byRepo"][aria-pressed="true"]').waitFor();
   const svg = card.locator("svg.bp-plot");
-  await svg.waitFor();
-  const box = await svg.boundingBox();
-  assert.ok(box.width <= 390, "expected plot width <= 390, got " + box.width);
-  assert.equal(await svg.locator(".bp-head").count(), 0);
+  const initialW = await svg.evaluate((el) => Number(el.getAttribute("viewBox").split(" ")[2]));
+
+  // Focus the repo row via keyboard, then resize from 550px to 320px (same media-query breakpoint).
+  const targetKey = "run-row-" + wideName;
+  await svg.locator(`[data-key="${targetKey}"]`).focus();
+  await page.setViewportSize({ width: 320, height: 844 });
+  await page.waitForFunction(
+    (prevW) => {
+      const vb = document.querySelector("svg.bp-plot")?.getAttribute("viewBox");
+      return vb && Number(vb.split(" ")[2]) < prevW;
+    },
+    initialW,
+  );
+  // Keyboard focus stays on the same row after the resize redraw.
+  assert.equal(await page.evaluate(() => document.activeElement?.dataset?.key), targetKey);
+
+  // Every text element in the SVG stays inside the SVG's horizontal bounds, and row names don't overlap job counts.
+  const bounds = await svg.evaluate((el) => {
+    const sr = el.getBoundingClientRect();
+    const out = [];
+    for (const txt of el.querySelectorAll("text")) {
+      const r = txt.getBoundingClientRect();
+      if (r.left < sr.left - 1 || r.right > sr.right + 1) out.push({ text: txt.textContent, left: r.left - sr.left, right: r.right - sr.right });
+    }
+    const overlaps = [];
+    const names = [...el.querySelectorAll("text.bp-name")];
+    const jobs = [...el.querySelectorAll("text.bp-jobs")];
+    for (let i = 0; i < names.length; i++) {
+      const nr = names[i].getBoundingClientRect();
+      const jr = jobs[i].getBoundingClientRect();
+      if (nr.right > jr.left - 2) overlaps.push({ name: names[i].textContent, gap: jr.left - nr.right });
+    }
+    return { out, overlaps };
+  });
+  assert.deepEqual(bounds.out, [], "labels overflowed SVG bounds: " + JSON.stringify(bounds.out));
+  assert.deepEqual(bounds.overlaps, [], "row names overlapped job counts: " + JSON.stringify(bounds.overlaps));
+
+  // Tooltip wraps long unbroken repo names and preserves seconds for >= 1h durations.
+  await svg.locator(`[data-key="${targetKey}"]`).hover();
+  const tipCheck = await page.locator(".tip").evaluate((el) => ({
+    text: el.textContent,
+    overflows: el.scrollWidth > el.clientWidth + 1,
+  }));
+  assert.equal(tipCheck.overflows, false);
+  assert.match(tipCheck.text, /24h 00m 29s/);
+  assert.match(tipCheck.text, /24h 00m 59s/);
   assert.deepEqual(errors, []);
+});
+
+test("box plot strokes meet 3:1 non-text contrast in Light, Dim and Dark themes", async (t) => {
+  const srgb = (c) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
+  const lum = ([r, g, b]) => 0.2126 * srgb(r / 255) + 0.7152 * srgb(g / 255) + 0.0722 * srgb(b / 255);
+  const contrast = (a, b) => {
+    const la = lum(a), lb = lum(b);
+    return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
+  };
+  for (const theme of ["light", "dim", "dark"]) {
+    const { page } = await historyPage(t, { theme });
+    await page.getByRole("radio", { name: "Week" }).click();
+    const card = runCard(page);
+    await card.getByRole("button", { name: "Size" }).click();
+    await card.locator('[data-key="run-by-bySize"][aria-pressed="true"]').waitFor();
+    const pairs = await card.evaluate((el) => {
+      const ctx = document.createElement("canvas").getContext("2d");
+      const toRGB = (col) => {
+        ctx.clearRect(0, 0, 1, 1);
+        ctx.fillStyle = col;
+        ctx.fillRect(0, 0, 1, 1);
+        return [...ctx.getImageData(0, 0, 1, 1).data.slice(0, 3)];
+      };
+      const bg = toRGB(getComputedStyle(el).backgroundColor);
+      const out = [];
+      for (const node of el.querySelectorAll("svg.bp-plot rect.bp-box")) {
+        const cs = getComputedStyle(node);
+        const fg = toRGB(cs.stroke);
+        const op = Number(cs.strokeOpacity || 1);
+        const comp = fg.map((v, i) => Math.round(v * op + bg[i] * (1 - op)));
+        out.push({ bg, comp, stroke: cs.stroke, op });
+      }
+      return out;
+    });
+    assert.ok(pairs.length >= 4);
+    for (const p of pairs) {
+      const ratio = contrast(p.bg, p.comp);
+      assert.ok(ratio >= 3.0, `theme ${theme} stroke ${p.stroke} @ ${p.op} has contrast ${ratio.toFixed(2)} < 3.0`);
+    }
+  }
 });

@@ -233,6 +233,14 @@
   --s7: #9085e9;
   --s8: #e66767;
   --grid: rgb(255 255 255 / 7%);
+  /* Box plot strokes: >= 3:1 contrast on Dim (#2f3238) and Dark cards (WCAG 1.4.11). */
+  --bp-s1: #4b95eb;
+  --bp-s2: #eb7342;
+  --bp-s3: #22b07d;
+  --bp-s4: #e09a12;
+  --bp-s7: #9a90ee;
+  --bp-pass: var(--success-foreground);
+  --bp-fail: var(--destructive-foreground);
 }
 :root[data-theme="light"] {
   --s1: #2a78d6;
@@ -244,6 +252,13 @@
   --s7: #6250d6;
   --s8: #e34948;
   --grid: rgb(0 0 0 / 7%);
+  --bp-s1: #1f6bc4;
+  --bp-s2: #c94c1a;
+  --bp-s3: #10855b;
+  --bp-s4: #a66c00;
+  --bp-s7: #5542c8;
+  --bp-pass: var(--success-foreground);
+  --bp-fail: var(--destructive-foreground);
 }
 /* A mode wears one color on every page (#292): Full green, Shared blue, My PC grey. They follow
  * the theme through the status colors they name. */
@@ -1520,6 +1535,7 @@ a.hbar:hover .truncate {
   line-height: 1.125rem;
   font-variant-numeric: tabular-nums;
   white-space: pre-line;
+  overflow-wrap: anywhere;
   pointer-events: none;
 }
 .tip[hidden] {
