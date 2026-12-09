@@ -92,6 +92,23 @@ What it does:
 Then `box status` lists the runner, and `box run` sends work there when owned hosts can't take
 it.
 
+The Connections page in `box app` runs the same command from a form, with the token pasted into two
+password fields that go to `box setup` on stdin (docs/ui.md, Connections).
+
+### Changing or removing it
+
+```sh
+box hosts set modal --cap 40 --mode sandbox --keep 10m   # PUT /v1/config, then hosts.json's mode
+box hosts set modal --priority 1 --paused=true            # hosts.json, and the runner's pause
+box hosts remove modal                                    # out of hosts.json, its token file deleted
+```
+
+`box hosts set` changes only the flags given. The runner takes its limits first, so a value it
+refuses leaves `hosts.json` as it was. `--priority` works on any host. `box hosts remove` leaves
+the runner deployed in your Modal workspace, where it costs nothing idle, and prints
+`modal app stop agent-box-runner`, which deletes it. Both show the `hosts.json` diff they wrote,
+and a change that would make `hosts.json` fail to parse is refused before it is written.
+
 ## `box setup cloudflare`
 
 You need `wrangler` signed in to Cloudflare (`wrangler login`). Without `wrangler` installed, box

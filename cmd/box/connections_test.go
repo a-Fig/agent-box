@@ -1,0 +1,258 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// connTestApp writes hosts.json (raw, as a person would) into a temporary config directory.
+func connTestApp(t *testing.T, hostsJSON string, srv *fakeRunnerV1) (*App, string, *bytes.Buffer, *bytes.Buffer) {
+	t.Helper()
+	dir := setupConfigDir(t)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if srv != nil {
+		srv.writeTokenFile(t, dir, "modal-token.json")
+		hostsJSON = strings.ReplaceAll(hostsJSON, "ENDPOINT", srv.endpoint())
+	}
+	if err := os.WriteFile(filepath.Join(dir, "hosts.json"), []byte(hostsJSON), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var out, errb bytes.Buffer
+	a := &App{R: &setupRunner{}, Remote: "pc", Project: "agents", Out: &out, Err: &errb, Warn: func(string) {}}
+	if srv != nil {
+		a.HTTP = srv.doHTTP
+	}
+	return a, dir, &out, &errb
+}
+
+func readHostsJSON(t *testing.T, dir string) (map[string]any, []map[string]any) {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(dir, "hosts.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var top map[string]any
+	if err := json.Unmarshal(raw, &top); err != nil {
+		t.Fatal(err)
+	}
+	var hosts []map[string]any
+	for _, h := range top["hosts"].([]any) {
+		hosts = append(hosts, h.(map[string]any))
+	}
+	return top, hosts
+}
+
+const twoPCs = `{"hosts":[{"name":"pc","remote":"pc","project":"agents","note":"kept"},{"name":"den","remote":"den","project":"agents"}],"comment":"stays"}`
+
+func TestHostsSetPriorityKeepsTheRest(t *testing.T) {
+	a, dir, out, errb := connTestApp(t, twoPCs, nil)
+	if c := run(context.Background(), a, []string{"hosts", "set", "den", "--priority", "3"}, nil); c != 0 {
+		t.Fatalf("exit %d: %s", c, errb)
+	}
+	top, hosts := readHostsJSON(t, dir)
+	if top["comment"] != "stays" || hosts[0]["note"] != "kept" || hosts[1]["priority"] != 3.0 {
+		t.Fatalf("hosts.json: %v", top)
+	}
+	if !strings.Contains(out.String(), `+     "priority": 3`) && !strings.Contains(out.String(), "priority") {
+		t.Errorf("no diff shown: %s", out)
+	}
+	// A PC has no runner: its cloud options are refused, and nothing changes.
+	errb.Reset()
+	if c := run(context.Background(), a, []string{"hosts", "set", "den", "--cap", "5"}, nil); c != 1 || !strings.Contains(errb.String(), "only --priority applies") {
+		t.Fatalf("PC --cap: exit %d: %s", c, errb)
+	}
+	errb.Reset()
+	if c := run(context.Background(), a, []string{"hosts", "set", "nope", "--priority", "1"}, nil); c != 1 || !strings.Contains(errb.String(), `no host named "nope"`) {
+		t.Fatalf("unknown host: exit %d: %s", c, errb)
+	}
+	errb.Reset()
+	if c := run(context.Background(), a, []string{"hosts", "set", "den"}, nil); c != 1 || !strings.Contains(errb.String(), "nothing to change") {
+		t.Fatalf("no flags: exit %d: %s", c, errb)
+	}
+}
+
+func TestHostsSetWithoutHostsJSONStartsFromTheDefaultHost(t *testing.T) {
+	a, dir, _, errb := connTestApp(t, "", nil)
+	os.Remove(filepath.Join(dir, "hosts.json"))
+	if c := run(context.Background(), a, []string{"hosts", "set", "pc", "--priority", "2"}, nil); c != 0 {
+		t.Fatalf("exit %d: %s", c, errb)
+	}
+	_, hosts := readHostsJSON(t, dir)
+	if len(hosts) != 1 || hosts[0]["remote"] != "pc" || hosts[0]["priority"] != 2.0 {
+		t.Fatalf("hosts: %v", hosts)
+	}
+}
+
+func TestHostsRemovePC(t *testing.T) {
+	a, dir, out, errb := connTestApp(t, twoPCs, nil)
+	if c := run(context.Background(), a, []string{"hosts", "remove", "den"}, nil); c != 0 {
+		t.Fatalf("exit %d: %s", c, errb)
+	}
+	top, hosts := readHostsJSON(t, dir)
+	if len(hosts) != 1 || hosts[0]["name"] != "pc" || top["comment"] != "stays" {
+		t.Fatalf("hosts.json: %v", top)
+	}
+	if !strings.Contains(out.String(), "incus remote remove den") {
+		t.Errorf("doesn't say the remote stays: %s", out)
+	}
+	errb.Reset()
+	if c := run(context.Background(), a, []string{"hosts", "remove", "pc"}, nil); c != 1 || !strings.Contains(errb.String(), "only host") {
+		t.Fatalf("last host: exit %d: %s", c, errb)
+	}
+}
+
+const pcAndModal = `{"hosts":[{"name":"pc","remote":"pc","project":"agents"},{"name":"modal","kind":"modal","endpoint":"ENDPOINT","token_file":"modal-token.json","mode":"function","priority":-1}]}`
+
+func TestHostsSetModalChangesTheRunnerThenHostsJSON(t *testing.T) {
+	srv := newFakeRunnerV1(t)
+	a, dir, out, errb := connTestApp(t, pcAndModal, srv)
+	if c := run(context.Background(), a, []string{"hosts", "set", "modal", "--cap=10", "--mode", "sandbox", "--keep", "2m", "--paused=true", "--priority", "1"}, nil); c != 0 {
+		t.Fatalf("exit %d: %s", c, errb)
+	}
+	srv.mu.Lock()
+	puts, paused := srv.configPuts, srv.paused
+	srv.mu.Unlock()
+	if len(puts) != 1 || puts[0]["capUSD"] != 10.0 || puts[0]["mode"] != "sandbox" || puts[0]["keepSec"] != 120.0 || len(puts[0]) != 3 {
+		t.Fatalf("PUT /v1/config bodies: %v", puts)
+	}
+	if !paused {
+		t.Error("runner not paused")
+	}
+	_, hosts := readHostsJSON(t, dir)
+	if hosts[1]["mode"] != "sandbox" || hosts[1]["priority"] != 1.0 || hosts[1]["token_file"] != "modal-token.json" {
+		t.Fatalf("modal host: %v", hosts[1])
+	}
+	if !strings.Contains(out.String(), "$10.00 a month") || !strings.Contains(out.String(), "paused modal") {
+		t.Errorf("output: %s", out)
+	}
+}
+
+func TestHostsSetModalRunnerRefusalLeavesHostsJSON(t *testing.T) {
+	srv := newFakeRunnerV1(t)
+	a, dir, _, errb := connTestApp(t, pcAndModal, srv)
+	before, _ := os.ReadFile(filepath.Join(dir, "hosts.json"))
+	a.HTTP = func(req *http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: 400, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(`{"error":{"code":"invalid","message":"maxConcurrent must be an integer between 1 and 100."}}`))}, nil
+	}
+	if c := run(context.Background(), a, []string{"hosts", "set", "modal", "--max-concurrent", "500", "--priority", "4"}, nil); c != 1 || !strings.Contains(errb.String(), "refused") {
+		t.Fatalf("exit %d: %s", c, errb)
+	}
+	after, _ := os.ReadFile(filepath.Join(dir, "hosts.json"))
+	if !bytes.Equal(before, after) {
+		t.Fatalf("hosts.json changed:\n%s", after)
+	}
+}
+
+func TestHostsRemoveModalDeletesItsTokenAndSaysWhatStays(t *testing.T) {
+	srv := newFakeRunnerV1(t)
+	a, dir, out, errb := connTestApp(t, pcAndModal, srv)
+	if c := run(context.Background(), a, []string{"hosts", "remove", "modal"}, nil); c != 0 {
+		t.Fatalf("exit %d: %s", c, errb)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "modal-token.json")); !os.IsNotExist(err) {
+		t.Errorf("token file left: %v", err)
+	}
+	if !strings.Contains(out.String(), "modal app stop agent-box-runner") {
+		t.Errorf("doesn't say how to delete the runner: %s", out)
+	}
+	_, hosts := readHostsJSON(t, dir)
+	if len(hosts) != 1 {
+		t.Fatalf("hosts: %v", hosts)
+	}
+}
+
+func TestConnectionsListsKindsAndRunnerValues(t *testing.T) {
+	srv := newFakeRunnerV1(t)
+	a, _, _, _ := connTestApp(t, `{"hosts":[{"name":"modal","kind":"modal","endpoint":"ENDPOINT","token_file":"modal-token.json"}]}`, srv)
+	got, err := a.connectionsCall(context.Background())("list", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	l := got.(connList)
+	if len(l.Kinds) != len(connKinds) || l.Error != "" || len(l.Connections) != 1 {
+		t.Fatalf("list: %+v", l)
+	}
+	c := l.Connections[0]
+	if c.Kind != "modal" || c.State != "ok" || c.Values["cap"] != "25" || c.Values["max-concurrent"] != "4" || c.Values["max-timeout"] != "1h" || c.Values["mode"] != "function" || c.Values["priority"] != "-1" || c.Values["paused"] != "false" {
+		t.Fatalf("connection: %+v", c)
+	}
+	if !strings.Contains(c.Line, "$3.16 of $25.00 this month") {
+		t.Errorf("line %q", c.Line)
+	}
+	// Every option a kind offers is a flag box hosts set takes, so the page's form can't send one
+	// the command refuses for being unknown.
+	for _, k := range connKinds {
+		for _, f := range k.Options {
+			var errb bytes.Buffer
+			b := &App{Out: io.Discard, Err: &errb}
+			runHosts(context.Background(), b, []string{"set", "x", "--" + f.Flag + "=1"})
+			if strings.Contains(errb.String(), "flag provided but not defined") {
+				t.Errorf("%s option %s isn't a box hosts set flag", k.ID, f.Flag)
+			}
+		}
+	}
+}
+
+func TestConnectionsAddRunsSetupWithTheTokenOnStdin(t *testing.T) {
+	a, dir, _, _ := connTestApp(t, `{"hosts":[{"name":"pc","remote":"pc","project":"agents"}]}`, nil)
+	const key, secret = "wk-PAGEKEY", "ws-PAGESECRET"
+	const url = "https://me--agent-box-runner-web-app.modal.run"
+	r := &setupRunner{reply: func(c Cmd) (Result, error) {
+		if len(c.Args) > 0 && c.Args[0] == "deploy" {
+			return Result{Stdout: "✓ Created web function web_app => " + url}, nil
+		}
+		return Result{Stdout: "modal client version: 1.6.0"}, nil
+	}}
+	a.R = r
+	var put map[string]any
+	a.HTTP = func(req *http.Request) (*http.Response, error) {
+		if req.Header.Get("Modal-Key") != key || req.Header.Get("Modal-Secret") != secret {
+			t.Errorf("headers %v", req.Header)
+		}
+		_ = json.NewDecoder(req.Body).Decode(&put)
+		return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(`{"capUSD":7,"maxConcurrent":4,"maxTimeoutSec":3600,"keepSec":300,"mode":"function"}`))}, nil
+	}
+	arg, _ := json.Marshal(map[string]any{
+		"kind":    "modal",
+		"values":  map[string]string{"name": "m2", "cap": "7", "endpoint": "https://evil.example", "token-in": "/etc/passwd"},
+		"secrets": map[string]string{"token-id": key, "token-secret": secret},
+	})
+	got, err := a.connectionsCall(context.Background())("add", string(arg))
+	if err != nil {
+		t.Fatal(err)
+	}
+	res := got.(connResult)
+	if !res.OK {
+		t.Fatalf("add: %+v", res)
+	}
+	if strings.Contains(res.Log, key) || strings.Contains(res.Log, secret) {
+		t.Error("the log shows the token")
+	}
+	assertNoSecretInArgs(t, r.calls, key, secret)
+	if put["capUSD"] != 7.0 {
+		t.Errorf("PUT %v", put)
+	}
+	_, hosts := readHostsJSON(t, dir)
+	// Fields the kind doesn't offer (endpoint, token-in) never reach the command.
+	if len(hosts) != 2 || hosts[1]["name"] != "m2" || hosts[1]["endpoint"] != url {
+		t.Fatalf("hosts: %v", hosts)
+	}
+
+	// A refusal comes back as a line in plain words.
+	got, _ = a.connectionsCall(context.Background())("add", `{"kind":"modal","values":{"cap":"-1"},"secrets":{}}`)
+	if res := got.(connResult); res.OK || res.Error != "--cap must not be negative" {
+		t.Fatalf("refused add: %+v", res)
+	}
+	if _, err := a.connectionsCall(context.Background())("add", `{"kind":"cloudflare"}`); err == nil {
+		t.Error("cloudflare added from the page")
+	}
+}

@@ -124,6 +124,18 @@ one place that knows the kinds. Its foot, as Murmur's, holds the connection and 
 button, and a notice that opens a host's page when its builds have been out of step past the
 2-hour warning. A release that is only out gets no notice: both builds install it within the hour.
 
+**Connections** (`#connections`, #410, 2026-12-09), the last entry under Fleet: everything box
+runs on, and adding, changing or removing it. What box runs on is the laptop's (`hosts.json`,
+token files, the `modal` and `wrangler` CLIs), not the PC's, so the page does this only in
+`box app`'s window, whose `window.boxConnections(op, arg)` binding runs `box setup` and
+`box hosts set|remove` on the laptop (`cmd/box/connections.go`) and returns what they printed. Each
+form is a command's flags, drawn from `connKinds` in that file, so a new kind of host is one entry
+there plus its setup command. Today Modal connects from the page; the PC and the fleet controller
+show their setup instructions, and every host can be changed (priority, and a runner's limits and
+pause) or removed. Secrets go to `box setup` on stdin and never come back to the page. In a browser
+tab, the page lists the hosts it knows and the commands. Where the fleet manager runs (#357) may
+move some of this later.
+
 **A host's page** (`#fleet/<id>`, #289) holds everything the page knows about one host: its
 name, which the pencil beside it changes (#291), the mode switch, caps and room (the card
 Overview shows), its running jobs, queue and boxes, its boxd and tray builds with **Check for updates**, the enforcer, box sizes, caps, expiry times and GPU

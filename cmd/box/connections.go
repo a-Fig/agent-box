@@ -1,0 +1,594 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+// Connections (#410): everything box can run on, in one list, and how each is added, changed and
+// removed. The CLI (box setup, box hosts set, box hosts remove) and the Connections page in box app
+// run the same code: the page's forms are those commands' flags, and connectionsCall runs the
+// commands with what the form holds. A new kind of host is one more entry in connKinds, plus its
+// setup command; the page draws its forms from the entry.
+
+// connKind is one kind of thing box can run on.
+type connKind struct {
+	ID    string `json:"id"`
+	Label string `json:"label"`
+	About string `json:"about"`
+	// Setup is how to add one from a terminal; Cost, what it costs, shown before connecting.
+	Setup string `json:"setup"`
+	Cost  string `json:"cost,omitempty"`
+	// Connect is box setup's form, when the page can add one; Options is box hosts set's.
+	Connect []connField `json:"connect,omitempty"`
+	Options []connField `json:"options,omitempty"`
+	// Removable says whether box hosts remove takes one off.
+	Removable bool `json:"removable"`
+}
+
+// connField is one flag of a command, as a field of the page's form.
+type connField struct {
+	Flag  string `json:"flag"`
+	Label string `json:"label"`
+	About string `json:"about"`
+	// Type is number, duration, choice, switch, text or secret. A secret is no flag: what the
+	// secret fields hold goes to the command on stdin, one line each, in order.
+	Type    string      `json:"type"`
+	Choices [][2]string `json:"choices,omitempty"` // value, label
+	Default string      `json:"default,omitempty"`
+}
+
+var (
+	priorityField = connField{Flag: "priority", Label: "Priority", Type: "number", About: "Higher goes first. box picks among the hosts with the highest priority that have room, and only then looks lower."}
+	modalFields   = []connField{
+		{Flag: "cap", Label: "Monthly cap (USD)", Type: "number", Default: "25", About: "At the cap the runner turns new runs away to your other hosts. Modal's Starter plan includes $30 of credit a month."},
+		{Flag: "mode", Label: "Mode", Type: "choice", Default: cloudModeFunction, Choices: [][2]string{{cloudModeFunction, "Function"}, {cloudModeSandbox, "Sandbox"}}, About: "Function bills Modal's 1x rate. Sandbox bills about 3x for CPU and memory, and keeps a job's files so box pull works."},
+		{Flag: "max-concurrent", Label: "Jobs at once", Type: "number", Default: "4", About: "The most jobs the runner runs at the same time, 1 to 100."},
+		{Flag: "max-timeout", Label: "Longest run", Type: "duration", Default: "1h", About: "A run asking for longer is turned away. Up to 24h, such as 30m or 2h."},
+		{Flag: "keep", Label: "Kept after a job", Type: "duration", Default: "5m", About: "In Sandbox mode, how long a job's sandbox stays for box pull. That time is billed too."},
+	}
+)
+
+var connKinds = []connKind{
+	{
+		ID: "pc", Label: "PC", Removable: true,
+		About:   "A Windows PC that runs boxes in WSL, through Incus.",
+		Setup:   "Set the PC up with provision/ (docs/DESIGN.md), add it as an Incus remote, then add it to hosts.json.",
+		Options: []connField{withAbout(priorityField, " A priority in the host's own boxd.json wins over this one.")},
+	},
+	{
+		ID: hostKindModal, Label: "Modal", Removable: true,
+		About: "Metered overflow: jobs run on Modal when every owned host is busy, asleep or in My PC.",
+		Setup: "box setup modal --token-in -",
+		Cost:  fmt.Sprintf(modalCostText, 25.0, 5*time.Minute),
+		Connect: append([]connField{
+			{Flag: "name", Label: "Name", Type: "text", Default: "modal", About: "Its name in hosts.json and on the page."},
+			{Flag: "token-id", Label: "Token ID", Type: "secret", About: "A proxy-auth token from Modal's dashboard (Settings, Proxy Auth Tokens). It is written to a file only you can read, and never shown."},
+			{Flag: "token-secret", Label: "Token secret", Type: "secret"},
+		}, modalFields...),
+		Options: append(append([]connField{}, modalFields...),
+			withAbout(priorityField, " Cloud hosts start at -1, so the PCs go first."),
+			connField{Flag: "paused", Label: "Paused", Type: "switch", About: "A paused runner takes no new jobs; jobs already running go on."},
+		),
+	},
+	{
+		ID: "cloudflare", Label: "Fleet controller",
+		About: "A free Cloudflare Worker that keeps each host's last state, and serves this page from anywhere behind Cloudflare Access.",
+		Setup: "box setup cloudflare",
+		Cost:  cloudflareCostText,
+	},
+}
+
+func withAbout(f connField, more string) connField {
+	f.About += more
+	return f
+}
+
+func connKindOf(id string) (connKind, bool) {
+	i := slices.IndexFunc(connKinds, func(k connKind) bool { return k.ID == id })
+	if i < 0 {
+		return connKind{}, false
+	}
+	return connKinds[i], true
+}
+
+// hostKindID is a hosts.json kind as a connKind's ID: an Incus host has none.
+func hostKindID(kind string) string {
+	if kind == "" {
+		return "pc"
+	}
+	return kind
+}
+
+// connection is one thing box runs on, as the page lists it.
+type connection struct {
+	Name string `json:"name"`
+	Kind string `json:"kind"`
+	// State is ok, warn or down, and Line says it in words.
+	State string `json:"state"`
+	Line  string `json:"line"`
+	Where string `json:"where,omitempty"`
+	// Values are the options' current values, by flag; a missing one is unknown.
+	Values map[string]string `json:"values,omitempty"`
+}
+
+type connList struct {
+	Kinds       []connKind   `json:"kinds"`
+	Connections []connection `json:"connections"`
+	// Config is the folder hosts.json and controller.json are in, and Error what's wrong with them.
+	Config string `json:"config"`
+	Error  string `json:"error,omitempty"`
+}
+
+// connections lists the hosts in hosts.json (or the default host without it) and the fleet
+// controller, each as it answers now.
+func (a *App) connections(ctx context.Context) connList {
+	out := connList{Kinds: connKinds, Connections: []connection{}}
+	out.Config, _ = agentBoxConfigDir()
+	s, err := a.fleetStatus(ctx, "", true)
+	if err != nil {
+		out.Error = err.Error()
+		return out
+	}
+	hosts, _ := a.configuredHosts()
+	for _, row := range s.Hosts {
+		c := connection{Name: row.Name, Kind: hostKindID(row.Kind), Values: map[string]string{"priority": strconv.Itoa(row.Priority)}}
+		switch {
+		case !row.Reachable || row.Error != "":
+			c.State, c.Line = "down", "Not answering"
+			if row.Error != "" {
+				c.Line += ": " + row.Error
+			}
+		case row.Kind == "":
+			c.State, c.Line = "ok", strings.TrimSpace(row.Mode+" · "+row.Room)
+		default:
+			c.State, c.Line = "ok", fmt.Sprintf("%d of %d running", row.Running, row.MaxConcurrent)
+			if b := row.Budget; b != nil && b.CapUSD > 0 {
+				c.Line += fmt.Sprintf(" · $%.2f of $%.2f this month", b.SpentUSD+b.RunningUSD, b.CapUSD)
+				if b.SpentUSD+b.RunningUSD >= b.CapUSD {
+					c.State, c.Line = "warn", c.Line+", cap reached"
+				}
+			}
+			if row.Paused {
+				c.State, c.Line = "warn", "Paused · "+c.Line
+			}
+			c.Values["cap"] = ""
+			if b := row.Budget; b != nil {
+				c.Values["cap"] = strconv.FormatFloat(b.CapUSD, 'f', -1, 64)
+			}
+			c.Values["max-concurrent"] = strconv.Itoa(row.MaxConcurrent)
+			if row.maxTimeout > 0 {
+				c.Values["max-timeout"] = shortDuration(row.maxTimeout)
+			}
+			c.Values["paused"] = strconv.FormatBool(row.Paused)
+		}
+		if row.Kind != "" {
+			c.Values["mode"] = row.CloudMode
+		}
+		if i := slices.IndexFunc(hosts, func(h fleetHost) bool { return h.Name == row.Name }); i >= 0 {
+			if hosts[i].Kind != "" {
+				c.Where = hosts[i].Endpoint
+			} else {
+				c.Where = hosts[i].Remote + "/" + hosts[i].Project
+			}
+		} else {
+			c.Where = row.Remote + "/" + row.Project
+		}
+		out.Connections = append(out.Connections, c)
+	}
+	cfg, _, cfgErr := configuredController()
+	switch {
+	case cfgErr != nil:
+		out.Connections = append(out.Connections, connection{Name: "controller", Kind: "cloudflare", State: "down", Line: cfgErr.Error()})
+	case cfg != nil:
+		c := connection{Name: "controller", Kind: "cloudflare", Where: cfg.URL, State: "ok"}
+		if cl, err := a.configuredControllerClient(); err != nil || cl == nil {
+			c.State, c.Line = "down", fmt.Sprint(err)
+		} else if u, err := cl.Usage(ctx); err != nil {
+			c.State, c.Line = "down", "Not answering: "+firstLine(err.Error())
+		} else {
+			c.Line = formatControllerUsage(u)
+		}
+		out.Connections = append(out.Connections, c)
+	}
+	return out
+}
+
+// runHosts is box hosts set and box hosts remove.
+func runHosts(ctx context.Context, a *App, args []string) int {
+	fs := flag.NewFlagSet("box hosts "+args[0], flag.ContinueOnError)
+	fs.SetOutput(a.Err)
+	fs.Usage = func() { fmt.Fprint(a.Err, usageText()) }
+	var c hostChange
+	var err error
+	switch args[0] {
+	case "set":
+		priority := fs.Int("priority", 0, "")
+		capUSD := fs.Float64("cap", 0, "")
+		maxConcurrent := fs.Int("max-concurrent", 0, "")
+		maxTimeout := fs.Duration("max-timeout", 0, "")
+		keep := fs.Duration("keep", 0, "")
+		mode := fs.String("mode", "", "")
+		paused := fs.Bool("paused", false, "")
+		if parseInterspersed(fs, args[1:]) != nil || fs.NArg() != 1 {
+			fmt.Fprint(a.Err, usageText())
+			return 2
+		}
+		fs.Visit(func(f *flag.Flag) {
+			switch f.Name {
+			case "priority":
+				c.Priority = priority
+			case "cap":
+				c.Cap = capUSD
+			case "max-concurrent":
+				c.MaxConcurrent = maxConcurrent
+			case "max-timeout":
+				c.MaxTimeout = maxTimeout
+			case "keep":
+				c.Keep = keep
+			case "mode":
+				c.Mode = mode
+			case "paused":
+				c.Paused = paused
+			}
+		})
+		err = a.changeHost(ctx, fs.Arg(0), c)
+	case "remove":
+		if parseInterspersed(fs, args[1:]) != nil || fs.NArg() != 1 {
+			fmt.Fprint(a.Err, usageText())
+			return 2
+		}
+		err = a.removeHost(fs.Arg(0))
+	}
+	if err != nil {
+		fmt.Fprintln(a.Err, "box:", err)
+		return 1
+	}
+	return 0
+}
+
+// hostChange is box hosts set: each field set is a flag given.
+type hostChange struct {
+	Priority      *int
+	Cap           *float64
+	MaxConcurrent *int
+	MaxTimeout    *time.Duration
+	Keep          *time.Duration
+	Mode          *string
+	Paused        *bool
+}
+
+// changeHost changes a host's options. A cloud runner's limits change on the runner first, so a
+// change it refuses leaves hosts.json as it was.
+func (a *App) changeHost(ctx context.Context, name string, c hostChange) error {
+	hosts, err := a.configuredHosts()
+	if err != nil {
+		return err
+	}
+	if len(hosts) == 0 {
+		hosts = []fleetHost{{Name: a.Remote, Remote: a.Remote, Project: a.Project}}
+	}
+	i := slices.IndexFunc(hosts, func(h fleetHost) bool { return h.Name == name })
+	if i < 0 {
+		return unknownHost(name, hosts)
+	}
+	host := hosts[i]
+	runner := map[string]any{}
+	if c.Cap != nil {
+		runner["capUSD"] = *c.Cap
+	}
+	if c.MaxConcurrent != nil {
+		runner["maxConcurrent"] = *c.MaxConcurrent
+	}
+	if c.MaxTimeout != nil {
+		if *c.MaxTimeout%time.Second != 0 {
+			return errors.New("--max-timeout must be a whole number of seconds")
+		}
+		runner["maxTimeoutSec"] = int(*c.MaxTimeout / time.Second)
+	}
+	if c.Keep != nil {
+		if *c.Keep%time.Second != 0 {
+			return errors.New("--keep must be a whole number of seconds")
+		}
+		runner["keepSec"] = int(*c.Keep / time.Second)
+	}
+	if c.Mode != nil {
+		if *c.Mode != cloudModeFunction && *c.Mode != cloudModeSandbox {
+			return fmt.Errorf("--mode must be %s or %s", cloudModeFunction, cloudModeSandbox)
+		}
+		runner["mode"] = *c.Mode
+	}
+	if host.Kind == "" && (len(runner) > 0 || c.Paused != nil) {
+		return fmt.Errorf("%s is a PC: only --priority applies to it", name)
+	}
+	if len(runner) == 0 && c.Paused == nil && c.Priority == nil {
+		return errors.New("nothing to change: give --priority, or a cloud host's --cap, --mode, --max-concurrent, --max-timeout, --keep or --paused")
+	}
+	if host.Kind != "" && (len(runner) > 0 || c.Paused != nil) {
+		ch, err := a.newCloudHost(host)
+		if err != nil {
+			return err
+		}
+		if len(runner) > 0 {
+			var applied struct {
+				CapUSD        float64 `json:"capUSD"`
+				MaxConcurrent int     `json:"maxConcurrent"`
+				MaxTimeoutSec int     `json:"maxTimeoutSec"`
+				KeepSec       int     `json:"keepSec"`
+				Mode          string  `json:"mode"`
+			}
+			if err := ch.doJSON(ctx, http.MethodPut, "/v1/config", runner, &applied); err != nil {
+				return fmt.Errorf("the runner refused the change: %w", err)
+			}
+			fmt.Fprintf(a.Out, "%s: $%.2f a month, %d at once, runs up to %s, %s mode", name, applied.CapUSD, applied.MaxConcurrent, shortDuration(time.Duration(applied.MaxTimeoutSec)*time.Second), applied.Mode)
+			if applied.Mode == cloudModeSandbox {
+				fmt.Fprintf(a.Out, ", sandboxes kept %s", shortDuration(time.Duration(applied.KeepSec)*time.Second))
+			}
+			fmt.Fprintln(a.Out)
+		}
+		if c.Paused != nil {
+			if _, err := ch.pause(ctx, *c.Paused); err != nil {
+				return err
+			}
+			if *c.Paused {
+				fmt.Fprintf(a.Out, "paused %s: it takes no new jobs\n", name)
+			} else {
+				fmt.Fprintf(a.Out, "resumed %s\n", name)
+			}
+		}
+	}
+	if c.Priority == nil && c.Mode == nil {
+		return nil
+	}
+	return a.editHosts(func(hosts []map[string]json.RawMessage) ([]map[string]json.RawMessage, error) {
+		h := hosts[slices.IndexFunc(hosts, func(h map[string]json.RawMessage) bool { return rawName(h) == name })]
+		if c.Priority != nil {
+			h["priority"], _ = plainJSON(*c.Priority, "")
+		}
+		if c.Mode != nil {
+			h["mode"], _ = plainJSON(*c.Mode, "")
+		}
+		return hosts, nil
+	})
+}
+
+// removeHost takes a host out of hosts.json, and says what is left of it elsewhere.
+func (a *App) removeHost(name string) error {
+	hosts, err := a.configuredHosts()
+	if err != nil {
+		return err
+	}
+	i := slices.IndexFunc(hosts, func(h fleetHost) bool { return h.Name == name })
+	if i < 0 {
+		return unknownHost(name, hosts)
+	}
+	if len(hosts) == 1 {
+		return fmt.Errorf("%s is the only host in hosts.json; without it box uses the %s remote", name, a.Remote)
+	}
+	host := hosts[i]
+	if err := a.editHosts(func(raw []map[string]json.RawMessage) ([]map[string]json.RawMessage, error) {
+		return slices.DeleteFunc(raw, func(h map[string]json.RawMessage) bool { return rawName(h) == name }), nil
+	}); err != nil {
+		return err
+	}
+	fmt.Fprintf(a.Out, "removed %s: box sends it no more jobs\n", name)
+	if host.Kind == "" {
+		fmt.Fprintf(a.Out, "Its boxes and boxd are untouched, and so is the Incus remote %s (incus remote remove %s removes it).\n", host.Remote, host.Remote)
+		return nil
+	}
+	// The token file goes with the host when box setup made it and no other host uses it.
+	dir, _ := agentBoxConfigDir()
+	shared := slices.ContainsFunc(hosts, func(h fleetHost) bool { return h.Name != name && h.TokenFile == host.TokenFile })
+	if filepath.Dir(host.TokenFile) == dir && !shared {
+		if err := os.Remove(host.TokenFile); err == nil {
+			fmt.Fprintln(a.Out, "deleted its token file", host.TokenFile)
+		}
+	}
+	fmt.Fprintf(a.Out, "The runner is still deployed in your Modal workspace, as %s. Idle it costs nothing (it keeps no warm containers); jobs already running on it go on. To delete it: modal app stop %s\n", modalAppName, modalAppName)
+	return nil
+}
+
+// modalAppName is the runner's app on Modal (APP_NAME in provision/modal/agent_box_runner.py).
+const modalAppName = "agent-box-runner"
+
+func unknownHost(name string, hosts []fleetHost) error {
+	names := make([]string, len(hosts))
+	for i, h := range hosts {
+		names[i] = h.Name
+	}
+	return fmt.Errorf("no host named %q (hosts: %s)", name, strings.Join(names, ", "))
+}
+
+func rawName(h map[string]json.RawMessage) string {
+	var n string
+	_ = json.Unmarshal(h["name"], &n)
+	return strings.TrimSpace(n)
+}
+
+// editHosts rewrites hosts.json with edit, keeping every other field and key as it was. Without
+// hosts.json, box used the default remote alone, so edit starts from that host. The result must
+// still parse, or nothing is written.
+func (a *App) editHosts(edit func([]map[string]json.RawMessage) ([]map[string]json.RawMessage, error)) error {
+	dir, err := agentBoxConfigDir()
+	if err != nil {
+		return err
+	}
+	p := filepath.Join(dir, "hosts.json")
+	before, top, hosts, err := readHostsFile(p, a.Remote, a.Project)
+	if err != nil {
+		return err
+	}
+	if hosts, err = edit(hosts); err != nil {
+		return err
+	}
+	after, err := hostsFileBytes(top, hosts)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	// Written to a copy first: a change that breaks hosts.json is refused before it lands.
+	if err := writeFileAtomic(p+".new", after, 0o644); err != nil {
+		return err
+	}
+	defer os.Remove(p + ".new")
+	if _, err := a.readHosts(p+".new", dir); err != nil {
+		return err
+	}
+	if err := writeFileAtomic(p, after, 0o644); err != nil {
+		return err
+	}
+	fmt.Fprintf(a.Out, "%s:\n%s", p, lineDiff(before, after))
+	return nil
+}
+
+// readHostsFile reads hosts.json as raw fields, so a rewrite keeps the ones box doesn't know.
+// Without hosts, box used the default remote alone, so that host comes first.
+func readHostsFile(p, remote, project string) (before []byte, top map[string]json.RawMessage, hosts []map[string]json.RawMessage, err error) {
+	before, err = os.ReadFile(p)
+	if err != nil && !os.IsNotExist(err) {
+		return nil, nil, nil, err
+	}
+	top = map[string]json.RawMessage{}
+	if len(bytes.TrimSpace(before)) > 0 {
+		if err := json.Unmarshal(before, &top); err != nil {
+			return nil, nil, nil, fmt.Errorf("parse %s: %w", p, err)
+		}
+	}
+	if raw, ok := top["hosts"]; ok && string(raw) != "null" {
+		if err := json.Unmarshal(raw, &hosts); err != nil {
+			return nil, nil, nil, fmt.Errorf("parse %s hosts: %w", p, err)
+		}
+	}
+	if len(hosts) == 0 && remote != "" {
+		h := map[string]json.RawMessage{}
+		h["name"], _ = plainJSON(remote, "")
+		h["remote"], _ = plainJSON(remote, "")
+		h["project"], _ = plainJSON(project, "")
+		hosts = append(hosts, h)
+	}
+	return before, top, hosts, nil
+}
+
+func hostsFileBytes(top map[string]json.RawMessage, hosts []map[string]json.RawMessage) ([]byte, error) {
+	var err error
+	if top["hosts"], err = plainJSON(hosts, ""); err != nil {
+		return nil, err
+	}
+	return plainJSON(top, "  ")
+}
+
+// connResult is what the page is told after it ran a command: whether it worked, what went wrong
+// in a line, and everything the command said.
+type connResult struct {
+	OK    bool   `json:"ok"`
+	Error string `json:"error,omitempty"`
+	Log   string `json:"log"`
+}
+
+// connectionsCall is what the Connections page calls in box app's window (internal/desktop binds
+// it as window.boxConnections): op is list, add, set or remove, arg its JSON. add, set and remove
+// run box setup and box hosts with the form's values as flags, one at a time.
+func (a *App) connectionsCall(ctx context.Context) func(op, arg string) (any, error) {
+	var mu sync.Mutex
+	return func(op, arg string) (any, error) {
+		var req struct {
+			Kind    string            `json:"kind"`
+			Name    string            `json:"name"`
+			Values  map[string]string `json:"values"`
+			Secrets map[string]string `json:"secrets"`
+		}
+		if arg != "" {
+			if err := json.Unmarshal([]byte(arg), &req); err != nil {
+				return nil, fmt.Errorf("bad request: %w", err)
+			}
+		}
+		if op == "list" {
+			return a.connections(ctx), nil
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		var log, errs bytes.Buffer
+		app := *a
+		app.Out, app.Err, app.Warn = &log, io.MultiWriter(&log, &errs), func(string) {}
+		var code int
+		switch op {
+		case "add":
+			k, ok := connKindOf(req.Kind)
+			if !ok || len(k.Connect) == 0 {
+				return nil, fmt.Errorf("%q can't be connected from the page", req.Kind)
+			}
+			args, stdin := []string{k.ID}, ""
+			for _, f := range k.Connect {
+				if f.Type == "secret" {
+					stdin += strings.TrimSpace(req.Secrets[f.Flag]) + "\n"
+				} else if v := strings.TrimSpace(req.Values[f.Flag]); v != "" {
+					args = append(args, "--"+f.Flag+"="+v)
+				}
+			}
+			args = append(args, "--token-in", "-")
+			code = runSetup(ctx, &app, args, strings.NewReader(stdin))
+		case "set":
+			k, ok := connKindOf(req.Kind)
+			if !ok {
+				return nil, fmt.Errorf("unknown kind %q", req.Kind)
+			}
+			args := []string{"set", req.Name}
+			for _, f := range k.Options {
+				if v, ok := req.Values[f.Flag]; ok && strings.TrimSpace(v) != "" {
+					args = append(args, "--"+f.Flag+"="+strings.TrimSpace(v))
+				}
+			}
+			code = runHosts(ctx, &app, args)
+		case "remove":
+			code = runHosts(ctx, &app, []string{"remove", req.Name})
+		default:
+			return nil, fmt.Errorf("unknown op %q", op)
+		}
+		res := connResult{OK: code == 0, Log: strings.TrimSpace(log.String())}
+		if !res.OK {
+			res.Error = lastBoxError(errs.String())
+		}
+		return res, nil
+	}
+}
+
+// shortDuration is d as a person types it: 1h rather than 1h0m0s.
+func shortDuration(d time.Duration) string {
+	s := d.String()
+	if strings.HasSuffix(s, "m0s") {
+		s = strings.TrimSuffix(s, "0s")
+	}
+	if strings.HasSuffix(s, "h0m") {
+		s = strings.TrimSuffix(s, "0m")
+	}
+	return s
+}
+
+// lastBoxError is the last "box: " line a command wrote, without the prefix.
+func lastBoxError(s string) string {
+	lines := strings.Split(strings.TrimSpace(s), "\n")
+	for i := len(lines) - 1; i >= 0; i-- {
+		if rest, ok := strings.CutPrefix(lines[i], "box: "); ok {
+			return rest
+		}
+	}
+	if s = strings.TrimSpace(s); s != "" {
+		return lines[len(lines)-1]
+	}
+	return "That didn't work."
+}

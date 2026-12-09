@@ -2005,3 +2005,56 @@ a.hbar:hover .truncate {
     margin-left: 0;
   }
 }
+
+/* Connections (#410): its forms are box setup's and box hosts set's flags. */
+.conn-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 1rem;
+}
+.conn-name {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+.conn-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+.conn-form {
+  display: grid;
+  gap: 0.875rem;
+  margin-top: 0.875rem;
+  max-width: 34rem;
+}
+.conn-field .field {
+  margin-top: 0.375rem;
+}
+.conn-switch {
+  margin-top: 0.375rem;
+}
+.conn-field .row-description {
+  margin-top: 0.25rem;
+}
+.conn-result {
+  margin-top: 0.75rem;
+}
+.conn-log {
+  margin-top: 0.5rem;
+  max-height: 16rem;
+  overflow: auto;
+  padding: 0.625rem 0.75rem;
+  border-radius: var(--radius-lg);
+  background: color-mix(in oklab, var(--muted) 50%, transparent);
+  font-size: 0.8125rem;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 767px) {
+  .conn-head {
+    flex-direction: column;
+  }
+}
