@@ -96,14 +96,15 @@ function textW(str, size = 10, weight = 400) {
 function fitText(text, maxPx, size = 12, weight = 500) {
   text = String(text);
   if (textW(text, size, weight) <= maxPx) return text;
+  const chars = [...text];
   const ell = textW("…", size, weight);
-  let lo = 0, hi = text.length;
+  let lo = 0, hi = chars.length;
   while (lo < hi) {
     const mid = Math.ceil((lo + hi) / 2);
-    if (textW(text.slice(0, mid), size, weight) + ell <= maxPx) lo = mid;
+    if (textW(chars.slice(0, mid).join(""), size, weight) + ell <= maxPx) lo = mid;
     else hi = mid - 1;
   }
-  return (lo > 0 ? text.slice(0, lo) : "") + "…";
+  return (lo > 0 ? chars.slice(0, lo).join("") : "") + "…";
 }
 
 // Seconds-preserving duration for tooltips so distinct >= 1h durations stay distinguishable.

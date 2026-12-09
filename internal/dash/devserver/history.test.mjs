@@ -129,16 +129,18 @@ test("places 0s on its own tick on log scale, omits box without quartiles, and k
 test("redraws on narrow resize while keeping keyboard focus, prevents label overlap, and preserves tooltip seconds", async (t) => {
   const wideName = "W".repeat(24);
   const onesName = "1".repeat(48);
+  const emojiName = "W" + "😀".repeat(30);
   const { page, errors } = await historyPage(t, {
     viewport: { width: 550, height: 844 },
     arrange: (hist) => {
       hist.runTimes = {
-        all: { jobs: 247, mean: 43200, p10: 60, p25: 600, p50: 3600, p75: 28800, p90: 86429, p99: 86459, max: 86459 },
+        all: { jobs: 255, mean: 43200, p10: 60, p25: 600, p50: 3600, p75: 28800, p90: 86429, p99: 86459, max: 86459 },
         byResult: {},
         bySize: {},
         byRepo: {
           [wideName]: { jobs: 111, mean: 43200, p10: 60, p25: 600, p50: 3600, p75: 28800, p90: 86429, p99: 86459, max: 86459 },
           [onesName]: { jobs: 111, mean: 300, p10: 60, p25: 120, p50: 240, p75: 400, p90: 600, p99: 900, max: 900 },
+          [emojiName]: { jobs: 12, mean: 150, p10: 30, p25: 60, p50: 120, p75: 200, p90: 260, p99: 320, max: 320 },
           constructor: { jobs: 15, mean: 120, p10: 30, p25: 60, p50: 100, p75: 180, p90: 240, p99: 300, max: 300 },
           all: { jobs: 10, mean: 90, p10: 20, p25: 40, p50: 80, p75: 120, p90: 180, p99: 210, max: 210 },
         },
@@ -187,6 +189,9 @@ test("redraws on narrow resize while keeping keyboard focus, prevents label over
   });
   assert.deepEqual(bounds.out, [], "labels overflowed SVG bounds: " + JSON.stringify(bounds.out));
   assert.deepEqual(bounds.overlaps, [], "row names overlapped job counts: " + JSON.stringify(bounds.overlaps));
+  for (const label of await svg.locator("text.bp-name").allTextContents()) {
+    assert.equal(label.isWellFormed(), true, "truncated label split a surrogate pair: " + JSON.stringify(label));
+  }
 
   // Tooltip wraps long unbroken repo names and preserves seconds for >= 1h durations.
   await svg.locator(`[data-key="run-row-byRepo-${wideName}"]`).hover();
