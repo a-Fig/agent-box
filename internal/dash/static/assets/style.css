@@ -1647,12 +1647,26 @@ a.hbar:hover .truncate {
   gap: 0.5rem;
   margin-top: 0.75rem;
 }
+.chart-bar-end {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
 .bp-plot {
   margin-top: 0.75rem;
+}
+.bp-plot .bp-all-bg {
+  fill: var(--accent);
+}
+.bp-plot .bp-rail {
+  stroke: var(--grid);
+  stroke-width: 1;
 }
 .bp-plot .bp-head,
 .bp-plot .bp-tick,
 .bp-plot .bp-jobs,
+.bp-plot .bp-avg,
 .bp-plot .bp-lbl {
   font-variant-numeric: tabular-nums;
 }
@@ -1664,7 +1678,8 @@ a.hbar:hover .truncate {
 .bp-plot .bp-name-all {
   font-weight: 600;
 }
-.bp-plot .bp-jobs {
+.bp-plot .bp-jobs,
+.bp-plot .bp-avg {
   fill: var(--muted-foreground);
   font-size: 11px;
 }

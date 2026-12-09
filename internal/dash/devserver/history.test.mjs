@@ -72,6 +72,19 @@ test("renders a log-scale box plot with numeric labels and switches between spli
   const linTicks = await svg.locator(".bp-tick").allTextContents();
   assert.equal(linTicks[0], "0");
   assert.equal(await svg.locator(".bp-med-lbl").count(), 5);
+
+  // Switch to Table view: shows the original columns and hides the scale toggle.
+  await card.getByRole("button", { name: "Table" }).click();
+  await card.locator('[data-key="run-view-table"][aria-pressed="true"]').waitFor();
+  assert.equal(await card.locator(".figures table").count(), 1);
+  assert.equal(await card.locator('[data-key="run-scale-log"]').count(), 0);
+  assert.deepEqual(await card.locator(".figures tbody th").allTextContents(), ["All jobs", "small", "medium", "large", "gpu"]);
+
+  // Switch back to Box plot: restores the SVG and scale toggle.
+  await card.getByRole("button", { name: "Box plot" }).click();
+  await card.locator('[data-key="run-view-plot"][aria-pressed="true"]').waitFor();
+  await svg.waitFor();
+  assert.equal(await card.locator('[data-key="run-scale-linear"][aria-pressed="true"]').count(), 1);
   assert.deepEqual(errors, []);
 });
 
@@ -102,8 +115,8 @@ test("places 0s on its own tick on log scale, omits box without quartiles, and k
   assert.equal(tickInfo[0].text, "0");
   assert.ok(tickInfo[1].x > tickInfo[0].x + 20, "first positive tick should sit strictly right of 0");
   const zeroCapX = await svg.evaluate(() => {
-    // First row (All jobs) has no quartiles, so its first non-axis line is the p10..p90 whisker starting at x(0).
-    const lines = [...document.querySelectorAll("svg.bp-plot line:not(.axis):not(.bp-sep):not(.bp-med)")];
+    // First row (All jobs) has no quartiles, so its first non-axis/non-rail line is the p10..p90 whisker starting at x(0).
+    const lines = [...document.querySelectorAll("svg.bp-plot line:not(.axis):not(.bp-sep):not(.bp-rail):not(.bp-med)")];
     return Number(lines[0].getAttribute("x1"));
   });
   assert.ok(Math.abs(zeroCapX - tickInfo[0].x) < 0.5, `expected 0s whisker at ${tickInfo[0].x}, got ${zeroCapX}`);

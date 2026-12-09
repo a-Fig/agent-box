@@ -5,7 +5,7 @@
 import { h, s, dur, bytes, plural, stamp } from "./dom.js";
 import { rove, hint } from "./tip.js";
 
-export { runTimesPlot, sizeUseTable, boxTimeBars, jobUse, RUN_BY, RUN_SCALES };
+export { runTimesTable, runTimesPlot, sizeUseTable, boxTimeBars, jobUse, RUN_BY, RUN_VIEWS, RUN_SCALES };
 
 const SIZES = ["small", "medium", "large", "gpu"];
 const sizeRank = (k) => {
@@ -38,11 +38,46 @@ const RUN_BY = [
   ["byRepo", "Repo", "The repos with the most jobs, at most eight."],
   ["byKind", "Kind", "What sort of run it was, read from the command."],
 ];
+const RUN_VIEWS = [
+  ["plot", "Box plot", "Compare spread, median, average and tail on one time axis."],
+  ["table", "Table", "Show every group's exact figures in columns."],
+];
 const RUN_SCALES = [
   ["log", "Log", "Logarithmic scale: short and long runs stay readable side by side."],
   ["linear", "Linear", "Linear scale: horizontal distance is proportional to elapsed time."],
 ];
 const RESULT = Object.assign(Object.create(null), { pass: "Passed", fail: "Failed" });
+
+function runTimeKeys(rt, by) {
+  const names = Object.keys(rt[by] || {});
+  if (by === "bySize") names.sort(bySize);
+  else if (by === "byResult") names.sort().reverse(); // passed first
+  else names.sort((a, b) => rt[by][b].jobs - rt[by][a].jobs);
+  return names;
+}
+
+function runTimeLabel(by, key) {
+  return (by === "byResult" ? RESULT[key] : null) || key || "(none)";
+}
+
+function runTimesTable(rt, by) {
+  if (!rt?.all?.jobs) return none("No job passed or failed in this range.");
+  const names = runTimeKeys(rt, by);
+  const line = (name, r) => [name, String(r.jobs), dur(r.mean), dur(r.p10), dur(r.p50), dur(r.p90), r.jobs >= P99_JOBS ? dur(r.p99) : h("span", { class: "muted" }, "max " + dur(r.max))];
+  return figures(
+    "Run times",
+    [
+      ["", null],
+      ["Jobs", null],
+      ["Average", "The mean. A few long jobs pull it up."],
+      ["p10", "One job in ten was this quick or quicker."],
+      ["p50", "The median: half the jobs took this long or less."],
+      ["p90", "Nine jobs in ten took this long or less."],
+      ["p99", "99 jobs in 100 took this long or less. With under " + P99_JOBS + " jobs, the longest one is shown instead."],
+    ],
+    [line("All jobs", rt.all), ...names.slice(0, 8).map((k) => line(runTimeLabel(by, k), rt[by][k]))],
+  );
+}
 
 // Human-friendly duration ticks for the log and linear axes.
 const LOG_TICKS = [1, 2, 5, 10, 30, 60, 120, 300, 600, 1800, 3600, 7200, 14400, 43200, 86400];
@@ -171,8 +206,8 @@ function bpLegend(hasIQR, hasP99, hasMax) {
     [
       "avg",
       "Average",
-      "The mean. A few long jobs pull it right of the median.",
-      bpKey([s("polygon", { class: "bp-mean", points: "9,2 13,6 9,10 5,6" })]),
+      "The mean, shown beneath the box. A few long jobs pull it right of the median.",
+      bpKey([s("polygon", { class: "bp-mean", points: "9,2.5 13,9.5 5,9.5" })]),
     ],
   );
   if (hasP99) {
@@ -204,30 +239,28 @@ function bpLegend(hasIQR, hasP99, hasMax) {
 // directly with p10, p50, p90 and p99/max (with collision checks so labels stay readable).
 function runTimesPlot(rt, by, scale = "log", width = 640) {
   if (!rt?.all?.jobs) return none("No job passed or failed in this range.");
-  const names = Object.keys(rt[by] || {});
-  if (by === "bySize") names.sort(bySize);
-  else if (by === "byResult") names.sort().reverse(); // passed first
-  else names.sort((a, b) => rt[by][b].jobs - rt[by][a].jobs);
+  const names = runTimeKeys(rt, by);
 
   const rows = [
     { key: "all", name: "All jobs", r: rt.all, all: true, color: "var(--foreground)" },
-    ...names.slice(0, 8).map((k) => ({ key: by + "-" + k, name: (by === "byResult" ? RESULT[k] : null) || k || "(none)", r: rt[by][k], all: false, color: rowColor(by, k) })),
+    ...names.slice(0, 8).map((k) => ({ key: by + "-" + k, name: runTimeLabel(by, k), r: rt[by][k], all: false, color: rowColor(by, k) })),
   ];
   const hasRowIQR = (r) => r.p25 != null && r.p75 != null;
   const anyIQR = rows.some(({ r }) => hasRowIQR(r));
   const tailOf = (r) => (r.jobs >= P99_JOBS ? r.p99 : r.max);
+  const tailLabel = (r) => (r.jobs >= P99_JOBS ? "p99 " + dur(r.p99) : "max " + dur(r.max));
 
   const W = Math.max(260, Math.floor(width));
-  const narrow = W < 520;
-  const jobsX = 126;
+  const narrow = W < 580;
+  const jobsX = 122;
+  const avgX = 186;
   const maxJobsW = Math.max(textW("Jobs", 10), ...rows.map(({ r }) => textW(String(r.jobs), 11)));
   const maxTailW = Math.max(
     0,
     ...rows.map(({ r }) => {
       const tail = tailOf(r);
       if (tail <= r.p50) return 0;
-      const lbl = r.jobs >= P99_JOBS ? dur(r.p99) : "max " + dur(r.max);
-      return textW(lbl, 10) + 12;
+      return textW(tailLabel(r), 10) + 12;
     }),
   );
 
@@ -242,7 +275,7 @@ function runTimesPlot(rt, by, scale = "log", width = 640) {
   const minPos = posVals.length ? Math.min(...posVals) : 1;
   const hasZero = vals.some((v) => v <= 0);
 
-  const plotLeft = narrow ? 40 : jobsX + 48;
+  const plotLeft = narrow ? 40 : avgX + 48;
   const rightPad = Math.max(narrow ? 16 : 20, Math.ceil(maxTailW));
   const plotRight = Math.max(plotLeft + 80, W - rightPad);
   const plotW = plotRight - plotLeft;
@@ -309,17 +342,23 @@ function runTimesPlot(rt, by, scale = "log", width = 640) {
     shownTicks.push(last);
   }
 
-  const top = narrow ? 4 : 18;
-  const rowH = narrow ? 64 : 48;
+  const top = narrow ? 4 : 20;
+  const rowH = narrow ? 68 : 54;
   const sepGap = rows.length > 1 ? 10 : 0;
-  const bottom = 22;
+  const bottom = 24;
   const axisY = top + rows.length * rowH + sepGap;
   const height = axisY + bottom;
   const gridTop = narrow ? top : top + 2;
 
   const kids = [];
+  // Subtle surface tint behind the aggregate "All jobs" reference row.
+  kids.push(s("rect", { class: "bp-all-bg", x: 0, y: top, width: W, height: rowH, rx: 6 }));
+
   if (!narrow) {
-    kids.push(s("text", { class: "bp-head", x: jobsX, y: 11, "text-anchor": "end" }, "Jobs"));
+    kids.push(
+      s("text", { class: "bp-head", x: jobsX, y: 12, "text-anchor": "end" }, "Jobs"),
+      s("text", { class: "bp-head", x: avgX, y: 12, "text-anchor": "end" }, "Avg"),
+    );
   }
   for (const t of shownTicks) {
     const tx = xOf(t);
@@ -328,7 +367,7 @@ function runTimesPlot(rt, by, scale = "log", width = 640) {
     const anchor = tx + halfW > W - 1 ? "end" : tx - halfW < 1 ? "start" : "middle";
     kids.push(
       s("line", { class: "axis", x1: tx, x2: tx, y1: gridTop, y2: axisY }),
-      s("text", { class: "bp-tick", x: tx, y: axisY + 14, "text-anchor": anchor }, lbl),
+      s("text", { class: "bp-tick", x: tx, y: axisY + 15, "text-anchor": anchor }, lbl),
     );
   }
   kids.push(s("line", { class: "axis", x1: plotLeft, x2: plotRight, y1: axisY, y2: axisY }));
@@ -338,29 +377,34 @@ function runTimesPlot(rt, by, scale = "log", width = 640) {
     kids.push(s("line", { class: "bp-sep", x1: 0, x2: W, y1: sepY, y2: sepY }));
   }
 
-  const p10MinX = narrow ? 2 : jobsX + 8;
+  const p10MinX = narrow ? 2 : avgX + 8;
 
   rows.forEach(({ key, name, r, all, color }, idx) => {
     const rowTop = top + idx * rowH + (idx > 0 ? sepGap : 0);
-    const cy = narrow ? rowTop + 44 : rowTop + 29;
+    const cy = narrow ? rowTop + 43 : rowTop + 28;
     const isP99 = r.jobs >= P99_JOBS;
     const tail = tailOf(r);
     const rowIQR = hasRowIQR(r);
 
-    // Row label and job count, budgeted by measured font width so wide glyphs never collide.
+    // Subtle horizontal track guide connecting each row's label to its box plot.
+    kids.push(s("line", { class: "bp-rail", x1: plotLeft, x2: plotRight, y1: cy, y2: cy }));
+
+    // Row label, job count, and average, budgeted by measured font width so wide glyphs never collide.
     const nameWeight = all ? 600 : 500;
+    const padX = 8;
     if (narrow) {
-      const jobsText = plural(r.jobs, "job");
-      const nameMax = Math.max(40, W - textW(jobsText, 11, 400) - 12);
+      const meta = W >= 300 ? plural(r.jobs, "job") + " · avg " + dur(r.mean) : plural(r.jobs, "job");
+      const nameMax = Math.max(40, W - padX * 2 - textW(meta, 11, 400) - 12);
       kids.push(
-        s("text", { class: all ? "bp-name bp-name-all" : "bp-name", x: 0, y: rowTop + 13 }, fitText(name, nameMax, 12, nameWeight)),
-        s("text", { class: "bp-jobs", x: W, y: rowTop + 13, "text-anchor": "end" }, jobsText),
+        s("text", { class: all ? "bp-name bp-name-all" : "bp-name", x: padX, y: rowTop + 14 }, fitText(name, nameMax, 12, nameWeight)),
+        s("text", { class: "bp-jobs", x: W - padX, y: rowTop + 14, "text-anchor": "end" }, meta),
       );
     } else {
-      const nameMax = Math.max(40, jobsX - maxJobsW - 10);
+      const nameMax = Math.max(40, jobsX - padX - maxJobsW - 10);
       kids.push(
-        s("text", { class: all ? "bp-name bp-name-all" : "bp-name", x: 0, y: cy + 3.5 }, fitText(name, nameMax, 12, nameWeight)),
+        s("text", { class: all ? "bp-name bp-name-all" : "bp-name", x: padX, y: cy + 3.5 }, fitText(name, nameMax, 12, nameWeight)),
         s("text", { class: "bp-jobs", x: jobsX, y: cy + 3.5, "text-anchor": "end" }, String(r.jobs)),
+        s("text", { class: "bp-avg", x: avgX, y: cy + 3.5, "text-anchor": "end" }, dur(r.mean)),
       );
     }
 
@@ -372,16 +416,18 @@ function runTimesPlot(rt, by, scale = "log", width = 640) {
     const xBoxL = rowIQR ? xOf(r.p25) : x10;
     const xBoxR = rowIQR ? xOf(r.p75) : x90;
     const strokeOp = all ? 0.72 : 1;
+    // Average pointer tucked cleanly beneath the box baseline so it never collides with the median bar.
+    const meanPts = `${xMean},${cy + 8.5} ${xMean + 4},${cy + 14} ${xMean - 4},${cy + 14}`;
 
     if (r.p10 === tail) {
-      // All percentiles coincide: draw one crisp marker at p50, and still draw the mean diamond when
+      // All percentiles coincide: draw one crisp marker at p50, and still draw the mean pointer when
       // a few outliers pull the average away from the tied percentiles.
       kids.push(
-        s("line", { x1: x50, x2: x50, y1: cy - 8, y2: cy + 8, stroke: "var(--foreground)", "stroke-width": 2.5, "stroke-linecap": "round" }),
+        s("line", { class: "bp-med", x1: x50, x2: x50, y1: cy - 8, y2: cy + 8, stroke: "var(--foreground)", "stroke-width": 2.5, "stroke-linecap": "round" }),
         s("circle", { cx: x50, cy, r: 3.5, fill: color }),
       );
       if (r.jobs > 1 && r.mean !== r.p50) {
-        kids.push(s("polygon", { class: "bp-mean", points: `${xMean},${cy - 4} ${xMean + 4},${cy} ${xMean},${cy + 4} ${xMean - 4},${cy}` }));
+        kids.push(s("polygon", { class: "bp-mean", points: meanPts }));
       }
     } else {
       // Dashed tail extension from p90 to p99/max.
@@ -395,13 +441,13 @@ function runTimesPlot(rt, by, scale = "log", width = 640) {
         if (xBoxL - x10 > 1) {
           kids.push(
             s("line", { x1: x10, x2: xBoxL, y1: cy, y2: cy, stroke: color, "stroke-width": 1.5, "stroke-opacity": strokeOp }),
-            s("line", { x1: x10, x2: x10, y1: cy - 5, y2: cy + 5, stroke: color, "stroke-width": 1.5, "stroke-opacity": strokeOp, "stroke-linecap": "round" }),
+            s("line", { x1: x10, x2: x10, y1: cy - 4.5, y2: cy + 4.5, stroke: color, "stroke-width": 1.5, "stroke-opacity": strokeOp, "stroke-linecap": "round" }),
           );
         }
         if (x90 - xBoxR > 1) {
           kids.push(
             s("line", { x1: xBoxR, x2: x90, y1: cy, y2: cy, stroke: color, "stroke-width": 1.5, "stroke-opacity": strokeOp }),
-            s("line", { x1: x90, x2: x90, y1: cy - 5, y2: cy + 5, stroke: color, "stroke-width": 1.5, "stroke-opacity": strokeOp, "stroke-linecap": "round" }),
+            s("line", { x1: x90, x2: x90, y1: cy - 4.5, y2: cy + 4.5, stroke: color, "stroke-width": 1.5, "stroke-opacity": strokeOp, "stroke-linecap": "round" }),
           );
         }
         if (xBoxR - xBoxL >= 1.5) {
@@ -409,9 +455,9 @@ function runTimesPlot(rt, by, scale = "log", width = 640) {
             s("rect", {
               class: "bp-box",
               x: xBoxL,
-              y: cy - 7,
+              y: cy - 6.5,
               width: xBoxR - xBoxL,
-              height: 14,
+              height: 13,
               rx: 3,
               fill: color,
               "fill-opacity": all ? 0.14 : 0.24,
@@ -424,25 +470,25 @@ function runTimesPlot(rt, by, scale = "log", width = 640) {
       } else if (x90 - x10 > 1) {
         kids.push(
           s("line", { x1: x10, x2: x90, y1: cy, y2: cy, stroke: color, "stroke-width": 1.5, "stroke-opacity": strokeOp }),
-          s("line", { x1: x10, x2: x10, y1: cy - 5, y2: cy + 5, stroke: color, "stroke-width": 1.5, "stroke-opacity": strokeOp, "stroke-linecap": "round" }),
-          s("line", { x1: x90, x2: x90, y1: cy - 5, y2: cy + 5, stroke: color, "stroke-width": 1.5, "stroke-opacity": strokeOp, "stroke-linecap": "round" }),
+          s("line", { x1: x10, x2: x10, y1: cy - 4.5, y2: cy + 4.5, stroke: color, "stroke-width": 1.5, "stroke-opacity": strokeOp, "stroke-linecap": "round" }),
+          s("line", { x1: x90, x2: x90, y1: cy - 4.5, y2: cy + 4.5, stroke: color, "stroke-width": 1.5, "stroke-opacity": strokeOp, "stroke-linecap": "round" }),
         );
       }
-      // Median bar (p50).
-      kids.push(s("line", { class: "bp-med", x1: x50, x2: x50, y1: cy - 9, y2: cy + 9, stroke: "var(--foreground)", "stroke-width": 2.5, "stroke-linecap": "round" }));
-      // Average (mean) hollow diamond.
+      // Median bar (p50), completely unobstructed inside the box.
+      kids.push(s("line", { class: "bp-med", x1: x50, x2: x50, y1: cy - 8.5, y2: cy + 8.5, stroke: "var(--foreground)", "stroke-width": 2.5, "stroke-linecap": "round" }));
+      // Average (mean) upward pointer beneath the box.
       if (r.jobs > 1) {
-        kids.push(s("polygon", { class: "bp-mean", points: `${xMean},${cy - 4} ${xMean + 4},${cy} ${xMean},${cy + 4} ${xMean - 4},${cy}` }));
+        kids.push(s("polygon", { class: "bp-mean", points: meanPts }));
       }
       // Tail dot: always shown for multi-job rows with spread (even when p99 ties p90).
       if (r.jobs > 1) {
-        kids.push(isP99 ? s("circle", { class: "bp-p99", cx: xTail, cy, r: 3, fill: color }) : s("circle", { class: "bp-max", cx: xTail, cy, r: 3, stroke: color }));
+        kids.push(isP99 ? s("circle", { class: "bp-p99", cx: xTail, cy, r: 2.75, fill: color }) : s("circle", { class: "bp-max", cx: xTail, cy, r: 2.75, stroke: color }));
       }
     }
 
-    // Direct numeric labels: p50 above median (always), p90 above when clear, p10 left, tail right.
+    // Direct numeric labels: p50 above median (always), p90 above when clear, p10 left, p99/max right.
     const l50 = dur(r.p50);
-    const w50 = textW(l50, 11);
+    const w50 = textW(l50, 11, 600);
     const cx50 = Math.min(W - w50 / 2 - 1, Math.max(plotLeft + w50 / 2, x50));
     kids.push(s("text", { class: "bp-med-lbl", x: cx50, y: cy - 13, "text-anchor": "middle" }, l50));
 
@@ -450,7 +496,7 @@ function runTimesPlot(rt, by, scale = "log", width = 640) {
       const l90 = dur(r.p90);
       const w90 = textW(l90, 10);
       const cx90 = Math.min(W - w90 / 2 - 1, Math.max(plotLeft + w90 / 2, x90));
-      if (cx90 - w90 / 2 >= cx50 + w50 / 2 + 6) {
+      if (cx90 - w90 / 2 >= cx50 + w50 / 2 + 8) {
         kids.push(s("text", { class: "bp-lbl", x: cx90, y: cy - 13, "text-anchor": "middle" }, l90));
       }
     }
@@ -461,7 +507,7 @@ function runTimesPlot(rt, by, scale = "log", width = 640) {
       }
     }
     if (tail > r.p50) {
-      const lTail = isP99 ? dur(r.p99) : "max " + dur(r.max);
+      const lTail = tailLabel(r);
       const xLbl = Math.min(xTail + 7, W - textW(lTail, 10) - 1);
       if (xLbl >= xTail + 5) {
         kids.push(s("text", { class: "bp-lbl bp-tail-lbl", x: xLbl, y: cy + 3.5, "text-anchor": "start" }, lTail));
@@ -477,7 +523,7 @@ function runTimesPlot(rt, by, scale = "log", width = 640) {
         y: rowTop,
         width: W,
         height: rowH,
-        rx: 4,
+        rx: 6,
         tabindex: -1,
         "data-key": "run-row-" + key,
         "data-tip": tipText,
