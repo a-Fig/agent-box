@@ -5,13 +5,20 @@ agent-box runs on machines you own first. Two optional cloud pieces sit beside t
 - **A Modal runner** (`kind: "modal"` in `hosts.json`): metered overflow compute for when every
   owned host is busy, asleep or in My PC. It runs `box run` jobs on [Modal](https://modal.com),
   speaking [`runner-v1`](runner-protocol.md).
-- **A fleet controller** on Cloudflare Workers: a tiny cache of each host's last dashboard state,
-  so `box status` can say what a host was doing when it stopped answering, and the dashboard's
-  page from anywhere, behind Cloudflare Access ([dashboard-cloud.md](dashboard-cloud.md)). It
-  speaks [`controller-v1`](controller-protocol.md).
+- **A fleet controller**, also called the fleet manager: a tiny cache of each host's last
+  dashboard state, so `box status` can say what a host was doing when it stopped answering. It
+  also holds the pause on cloud launches. It speaks [`controller-v1`](controller-protocol.md) and
+  runs in one of two places:
+  - **Cloudflare Workers**, which also serves the dashboard's page from anywhere, behind
+    Cloudflare Access ([dashboard-cloud.md](dashboard-cloud.md)). It never sleeps and costs $0,
+    so it's usually the best choice.
+  - **A host you own**, such as the PC (#357, 2026-12-09). Its boxd serves the controller on the
+    tailnet. Nothing goes through Cloudflare, but the controller is down whenever that host is
+    off or asleep, only devices on the tailnet can reach it, and it doesn't serve the dashboard
+    from anywhere ([below](#a-host-as-the-fleet-manager)).
 
-Neither is needed, and each is set up by one command: `box setup modal` and
-`box setup cloudflare`. Both take `--dry-run`, which prints every step and the exact config
+Neither piece is needed. The Modal runner and the Cloudflare controller are each set up by one
+command, `box setup modal` and `box setup cloudflare`. Both take `--dry-run`, which prints every step and the exact config
 changes without running `modal` or `wrangler`, touching the network or writing files.
 
 ## What it costs
@@ -129,3 +136,48 @@ On each host (for the PC, inside its `agents` distro):
 From then on, when a host doesn't answer, `box status` shows its last state from the controller,
 and makes no controller requests while every host answers. Running `box setup cloudflare` again
 makes new tokens, so the host token has to be copied again.
+
+## A host as the fleet manager
+
+A host's boxd can serve the controller in place of the Worker (#357). Hosts and box use it
+exactly as they use the Worker: only the URL differs. Choose a host that's always on. While the
+manager is off or asleep, `box status` can't show other hosts' last state, and box stops cloud
+launches because it can't read the pause (they fail closed, #308).
+
+There's no setup command yet. On the PC, inside its `agents` distro, as root:
+
+1. Make the two tokens, readable only by root:
+
+   ```sh
+   umask 077
+   openssl rand -hex 32 > /etc/agent-box/controller-host-token
+   openssl rand -hex 32 > /etc/agent-box/controller-client-token
+   ```
+
+2. Add both blocks to `/etc/agent-box/boxd.json`, then `systemctl restart agent-box-boxd`. The
+   `controller` block makes this boxd publish to itself over loopback:
+
+   ```json
+   "manager": {
+     "host_token_file": "/etc/agent-box/controller-host-token",
+     "client_token_file": "/etc/agent-box/controller-client-token"
+   },
+   "controller": {
+     "url": "http://127.0.0.1:7766",
+     "token_file": "/etc/agent-box/controller-host-token",
+     "id": "pc"
+   }
+   ```
+
+   `curl -s https://<pc>.<tailnet>.ts.net/v1/health` from the laptop then answers
+   `{"ok":true,"protocol":1}`.
+
+3. Each other host gets the same `controller` block, but with the manager's tailnet URL
+   (`https://<pc>.<tailnet>.ts.net`) and its own `id`, plus a copy of `controller-host-token`.
+4. On the laptop, put the client token in `<config>/agent-box/controller-client-token` (0600)
+   and write `<config>/agent-box/controller.json` as
+   `{"url": "https://<pc>.<tailnet>.ts.net", "token_file": "<that file>"}`.
+
+The cloud pause is kept in `/var/lib/agent-box/cloud-pause.json` (`"pause_file"` in the
+`manager` block changes it). A host-run manager doesn't serve the dashboard's `/api/*` across
+hosts yet. The PC's own dashboard works as before.
