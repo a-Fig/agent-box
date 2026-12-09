@@ -6,7 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -18,8 +21,9 @@ const (
 	defaultPollSec    = 30
 )
 
-// MemServer is an in-memory reference implementation of the controller-v1
-// protocol (docs/controller-protocol.md) suitable for Go unit tests.
+// MemServer is an in-memory implementation of the controller-v1 protocol
+// (docs/controller-protocol.md). Go tests use it, and boxd serves it when its
+// host is the fleet manager (#357).
 type MemServer struct {
 	HostToken   string
 	ClientToken string
@@ -27,6 +31,11 @@ type MemServer struct {
 	DailyLimit  int
 	// PollSec is the pollSec GET /v1/hosts/{id}/commands answers (default 30).
 	PollSec int
+	// PauseFile, when set, keeps the cloud pause across restarts: it is read
+	// on first use and written on each PUT. Hosts push their state again within
+	// a minute, so only the pause needs keeping. A file that can't be read
+	// answers 500, which box takes as paused (#308 fails closed).
+	PauseFile string
 
 	mu        sync.Mutex
 	hosts     map[string]storedHost
@@ -37,6 +46,8 @@ type MemServer struct {
 	results   map[string]CommandResult
 	nextCmd   int
 	pause     CloudPause
+
+	pauseLoaded bool // PauseFile has been read
 }
 
 type storedHost struct {
@@ -93,8 +104,13 @@ func (s *MemServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.mu.Lock()
+		err := s.loadPauseLocked()
 		p := s.pause
 		s.mu.Unlock()
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "internal", "Can't read the saved cloud pause.")
+			return
+		}
 		writeJSON(w, http.StatusOK, p)
 	case r.URL.Path == "/v1/cloud/pause" && r.Method == http.MethodPut:
 		if !s.authorize(w, r, s.HostToken, s.ClientToken) {
@@ -241,11 +257,60 @@ func (s *MemServer) handlePutPause(w http.ResponseWriter, r *http.Request, now t
 		return
 	}
 	at := now
+	p := CloudPause{Paused: *req.Paused, By: req.By, At: &at}
 	s.mu.Lock()
-	s.pause = CloudPause{Paused: *req.Paused, By: req.By, At: &at}
-	p := s.pause
-	s.mu.Unlock()
+	defer s.mu.Unlock()
+	if s.PauseFile != "" {
+		if err := writeFileAtomic(s.PauseFile, p); err != nil {
+			writeError(w, http.StatusInternalServerError, "internal", "Can't save the cloud pause, so it didn't change.")
+			return
+		}
+	}
+	s.pause, s.pauseLoaded = p, true
 	writeJSON(w, http.StatusOK, p)
+}
+
+// loadPauseLocked reads PauseFile once. A missing file is the zero pause.
+func (s *MemServer) loadPauseLocked() error {
+	if s.pauseLoaded || s.PauseFile == "" {
+		return nil
+	}
+	b, err := os.ReadFile(s.PauseFile)
+	if errors.Is(err, fs.ErrNotExist) {
+		s.pauseLoaded = true
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var p CloudPause
+	if err := json.Unmarshal(b, &p); err != nil {
+		return fmt.Errorf("%s: %w", s.PauseFile, err)
+	}
+	s.pause, s.pauseLoaded = p, true
+	return nil
+}
+
+// writeFileAtomic writes v as JSON to path through a temporary file and a
+// rename, so a crash leaves the old file or the new one.
+func writeFileAtomic(path string, v any) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".*.tmp")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	if _, err := tmp.Write(append(b, '\n')); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), path)
 }
 
 // authorizeAny accepts either token, as GET /v1/cloud/pause does.
