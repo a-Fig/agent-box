@@ -335,6 +335,7 @@ func droppedMessage(r jobRecord) string {
 // when boxd already knows: its exit code, or that it never ran.
 type queueOutcome struct {
 	box       string
+	moved     bool
 	started   time.Time
 	end       *jobEnd
 	source    *dash.SourceRevision
@@ -368,8 +369,9 @@ func (a *App) waitQueuedJob(ctx context.Context, rec jobRecord, id jobID, seen, 
 		}
 		j, found, err := a.queuedJob(ctx, bare)
 		if err == nil && found {
-			if j.Box != "" {
+			if j.QueueJob == bare && j.Box != "" && j.Box != id.Box {
 				out.box = j.Box
+				out.moved = true
 			}
 			if out.source == nil {
 				out.source = j.Source
@@ -476,7 +478,8 @@ func (a *App) followQueuedJob(ctx context.Context, id jobID, seen bool) (JobResu
 	rec.Thread = ""  // whoever follows here sees the job; no nudge is pushed
 	rec.Source = nil // a manual follow takes its source from the host first
 	out, ok := a.waitQueuedJob(ctx, rec, id, seen, false)
-	if out.box != "" && out.box != id.Box {
+	if out.moved {
+		a.warn(fmt.Sprintf("box: %s belongs to another repo, so this run uses a throwaway box (%s)", id.Box, out.box))
 		if _, suffix, hasDot := strings.Cut(id.Bare, "."); hasDot {
 			box = out.box
 			id.Box = out.box
@@ -578,16 +581,25 @@ func (a *App) CancelAny(ctx context.Context, job string) (removed, cancelled boo
 		return false, res.Cancelled, res.Exit, nil
 	}
 	target, id := lookup.app, lookup.id
+	var queuedView dash.Job
 	if id.hostTag != "" || target.wasQueued(id.ID) {
-		removed, err = target.cancelQueuedOrStarted(ctx, id.Bare)
+		removed, queuedView, err = target.cancelQueuedOrStarted(ctx, id.Bare)
 		if err != nil {
 			return false, false, 0, fmt.Errorf("cancel %s: %w", id.ID, err)
+		}
+		if moved, ok := movedJobID(id, queuedView); ok {
+			id = moved
 		}
 	}
 	if !removed {
 		cancelled, code, err = target.cancelJob(ctx, id)
-		if err != nil && target.cancelQueued(ctx, id.Bare) == nil {
-			removed, err = true, nil
+		if err != nil {
+			if target.cancelQueued(ctx, id.Bare) == nil {
+				removed, err = true, nil
+			} else if moved := lookup.resolveMoved(ctx); moved.id.Box != id.Box {
+				id = moved.id
+				cancelled, code, err = target.cancelJob(ctx, id)
+			}
 		}
 	}
 	if removed {
@@ -600,24 +612,24 @@ func (a *App) CancelAny(ctx context.Context, job string) (removed, cancelled boo
 // starting right now can't be taken off the queue, nor stopped in its box
 // yet, so it waits for the start, up to a minute, then stops it there.
 // removed is false when the job wasn't boxd's to cancel; the caller then
-// stops it in its box.
+// stops it in its box (using view if boxd moved it to a throwaway box).
 
-func (a *App) cancelQueuedOrStarted(ctx context.Context, job string) (removed bool, err error) {
+func (a *App) cancelQueuedOrStarted(ctx context.Context, job string) (removed bool, view dash.Job, err error) {
 	deadline := a.Now().Add(time.Minute)
 	for {
 		err := a.cancelQueued(ctx, job)
 		switch {
 		case err == nil:
-			return true, nil
+			return true, dash.Job{}, nil
 		case !errors.Is(err, errNotQueued):
-			return false, nil // boxd out of reach: try the box
+			return false, dash.Job{}, nil // boxd out of reach: try the box
 		}
 		j, found, qerr := a.queuedJob(ctx, job)
 		if qerr != nil || !found || j.State != dash.JobQueued || a.Now().After(deadline) {
-			return false, nil // started, or gone: the box has it
+			return false, j, nil // started, or gone: the box has it
 		}
 		if !a.sleep(ctx, 2*time.Second) { // still starting
-			return false, ctx.Err()
+			return false, dash.Job{}, ctx.Err()
 		}
 	}
 }

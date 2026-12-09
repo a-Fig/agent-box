@@ -81,14 +81,10 @@ func (l jobLookup) queued(ctx context.Context) (dash.Job, bool, error) {
 	return j, found && j.State == dash.JobQueued, err
 }
 
-// movedJobID returns id redirected to j.Box when boxd switched a queued
-// repo-box job to a throwaway box while preserving its accepted job ID (#380).
+// movedJobID returns id redirected to j.Box when boxd explicitly recorded
+// j.QueueJob == id.Bare after switching a queued repo-box job to a throwaway (#380).
 func movedJobID(id jobID, j dash.Job) (jobID, bool) {
-	if j.Box == "" || j.Box == id.Box || !strings.HasPrefix(j.Box, id.Box+"-") {
-		return id, false
-	}
-	_, suffix, ok := strings.Cut(id.Bare, ".")
-	if !ok || j.ID != suffix {
+	if j.QueueJob != id.Bare || j.Box == "" || j.Box == id.Box || j.ID == "" {
 		return id, false
 	}
 	moved := id
@@ -97,20 +93,33 @@ func movedJobID(id jobID, j dash.Job) (jobID, bool) {
 	return moved, true
 }
 
+// resolveMoved checks boxd for a post-enqueue origin-conflict move before
+// targeting the original guest box, so follow/cancel/pull never touch another
+// repo's box (even if that box is paused or holds unrelated files).
+func (l jobLookup) resolveMoved(ctx context.Context) jobLookup {
+	if l.cloud != nil || l.app.Project != mode.Project || l.app.boxdDisabled {
+		return l
+	}
+	j, found, err := l.app.queuedJob(ctx, l.id.Bare)
+	if err != nil || !found {
+		return l
+	}
+	if moved, ok := movedJobID(l.id, j); ok {
+		l.id = moved
+	}
+	return l
+}
+
 func (l jobLookup) job(ctx context.Context, wait time.Duration) (JobResult, error) {
 	if l.cloud != nil {
 		r, err := l.cloud.follow(ctx, l.id, wait, l.app.savedJobSource(l.id))
 		r.Host = l.host
 		return r, err
 	}
-	r, err := l.app.job(ctx, l.id, wait, nil)
-	if err != nil && l.app.Project == mode.Project && !l.app.boxdDisabled {
-		if j, found, qerr := l.app.queuedJob(ctx, l.id.Bare); qerr == nil && found {
-			if moved, ok := movedJobID(l.id, j); ok {
-				r, err = l.app.job(ctx, moved, wait, nil)
-			}
-		}
+	if l.app.wasQueued(l.id.ID) || (l.app.dashboardURL != "" && !l.app.jobInBox(ctx, l.id.Bare)) {
+		l = l.resolveMoved(ctx)
 	}
+	r, err := l.app.job(ctx, l.id, wait, nil)
 	r.Host = l.host
 	return r, err
 }

@@ -881,14 +881,14 @@ func (h *History) JobByID(box, id string) (dash.Job, bool) {
 	return j, true
 }
 
-// JobByMovedID finds the newest recorded job for an accepted queue job ID
-// whose box was switched to a throwaway prefixed with origBox+"-" (#380).
-func (h *History) JobByMovedID(origBox, id string) (dash.Job, bool) {
+// JobByQueueID finds the newest recorded job whose explicitly persisted
+// QueueJob equals job (#380).
+func (h *History) JobByQueueID(job string) (dash.Job, bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	var best *dash.Job
 	for _, j := range h.jobs {
-		if j.ID == id && strings.HasPrefix(j.Box, origBox+"-") && (best == nil || j.StartedAt.After(best.StartedAt)) {
+		if j.QueueJob == job && (best == nil || j.StartedAt.After(best.StartedAt)) {
 			best = j
 		}
 	}

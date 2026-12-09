@@ -387,6 +387,10 @@ func (w *Watcher) applyJobs(now time.Time, ins []Instance, scans map[string][]sc
 				j = w.newJob(key, id, box, started, in, s.Meta)
 				w.live[key] = j
 				delete(w.started, s.Job)
+				if j.QueueJob != "" {
+					delete(w.started, j.QueueJob)
+					w.movedBox[j.QueueJob] = box
+				}
 				w.record(record{Type: recJobStart, At: started, Job: j})
 			} else if s.Meta != nil && j.Command == "" && j.Reason == "" {
 				fillMeta(j, s.Meta)
@@ -503,6 +507,9 @@ func (w *Watcher) newJob(key, id, box string, started time.Time, in Instance, m 
 		if t, err := time.Parse(time.RFC3339, m.QueuedAt); err == nil {
 			t = t.UTC()
 			j.QueuedAt = &t
+		}
+		if m.QueueJob != "" {
+			j.QueueJob = m.QueueJob
 		}
 	}
 	j.Kind = dash.Classify(j.Command, j.GPU)
@@ -892,23 +899,24 @@ func (w *Watcher) jobByID(box, id string) (dash.Job, bool) {
 }
 
 // JobByQueueID resolves an accepted queue job ID whose box was switched to a
-// throwaway after enqueue due to a repo-origin conflict (#380).
+// throwaway after enqueue due to a repo-origin conflict (#380), using only the
+// explicitly persisted QueueJob mapping.
 func (w *Watcher) JobByQueueID(job string) (dash.Job, bool) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	origBox, id, ok := strings.Cut(job, ".")
-	if !ok || origBox == "" || id == "" {
+	if job == "" {
 		return dash.Job{}, false
 	}
 	if actualBox, ok := w.movedBox[job]; ok {
-		if j, ok := w.jobByID(actualBox, id); ok {
+		_, id, _ := strings.Cut(job, ".")
+		if j, ok := w.jobByID(actualBox, id); ok && j.QueueJob == job {
 			return j, true
 		}
 	}
 	for _, j := range w.live {
-		if j.ID == id && strings.HasPrefix(j.Box, origBox+"-") {
+		if j.QueueJob == job {
 			return *j, true
 		}
 	}
-	return w.Hist.JobByMovedID(origBox, id)
+	return w.Hist.JobByQueueID(job)
 }

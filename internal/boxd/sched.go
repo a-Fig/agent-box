@@ -563,20 +563,20 @@ func (w *Watcher) startedInBox(ctx context.Context, box string, run *scriptRun) 
 func (w *Watcher) QueuedView(job string) (dash.Job, bool) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if _, ok := w.Queue.get(job); !ok {
-		if box, ok := w.movedBox[job]; ok {
+	it, ok := w.Queue.get(job)
+	if !ok {
+		if box, moved := w.movedBox[job]; moved {
 			_, id, _ := strings.Cut(job, ".")
-			if j, ok := w.jobByID(box, id); ok {
+			if j, found := w.jobByID(box, id); found && j.QueueJob == job {
 				delete(w.started, job)
 				return j, true
 			}
 		}
-		j, ok := w.started[job]
-		return j, ok
+		j, found := w.started[job]
+		return j, found
 	}
-	j, ok := w.qview[job]
-	if !ok {
-		it, _ := w.Queue.get(job)
+	j, hasView := w.qview[it.Job]
+	if !hasView {
 		j = it.view
 	}
 	return j, true
@@ -654,9 +654,9 @@ func (w *Watcher) CancelQueued(job, by string) bool {
 	if !ok || w.Queue.isStarting(it) || w.Queue.scriptRun(it) != nil {
 		return false
 	}
-	w.Queue.Remove(job)
-	delete(w.qview, job)
-	w.record(record{Type: recQueueCancel, Job: &it.view, Control: &controlRec{Action: "cancel", Target: job, By: by}})
+	w.Queue.Remove(it.Job)
+	delete(w.qview, it.Job)
+	w.record(record{Type: recQueueCancel, Job: &it.view, Control: &controlRec{Action: "cancel", Target: it.Job, By: by}})
 	w.emit(dash.Event{Name: dash.EventJobGone, Data: dash.JobGone{Key: it.view.Key}})
 	return true
 }
@@ -668,9 +668,9 @@ func (w *Watcher) FrontQueued(job, by string) (dash.Job, bool) {
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	w.record(record{Type: recControl, Control: &controlRec{Action: "front", Target: job, By: by}})
 	if it, ok := w.Queue.get(job); ok {
-		j, hasView := w.qview[job]
+		w.record(record{Type: recControl, Control: &controlRec{Action: "front", Target: it.Job, By: by}})
+		j, hasView := w.qview[it.Job]
 		if !hasView {
 			j = it.view
 		}
@@ -889,7 +889,7 @@ func (w *Watcher) startJob(ctx context.Context, it *queued, reuse bool, sz mode.
 	var until time.Time
 	reserved, err := w.Incus.SetConfigIf(ctx, box, func(in Instance) map[string]string {
 		originMismatch = false
-		if reuse && it.originConflictsWith(in) {
+		if it.originConflictsWith(in) {
 			originMismatch = true
 			return nil
 		}
@@ -945,6 +945,9 @@ func (w *Watcher) startJob(ctx context.Context, it *queued, reuse bool, sz mode.
 		m = map[string]any{} // check accepts objects only; a file from before may hold null
 	}
 	m["v"], m["queuedAt"], m["startedAt"] = 1, it.QueuedAt.Format(time.RFC3339), now.Format(time.RFC3339)
+	if runJob != it.Job {
+		m["queueJob"] = it.Job
+	}
 	m["size"], m["gpu"] = sz.Name, sz.GPU
 	b, _ := json.Marshal(m)
 	tmp := filepath.Join(w.Queue.dir, it.Job+".meta.tmp")

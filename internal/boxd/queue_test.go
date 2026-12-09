@@ -1072,14 +1072,74 @@ func TestQueueLaunchRaceOriginConflictSwitchesToThrowaway(t *testing.T) {
 		t.Fatal("expected launch race to trigger")
 	}
 	// Job must still be queued (switched to throwaway), NOT dropped as lost.
-	if q := r.w.Queued(); len(q) != 1 || !strings.HasPrefix(q[0].Box, "utils-") {
-		t.Fatalf("queued after launch race = %+v, want 1 job switched to utils-*", q)
+	q := r.w.Queued()
+	if len(q) != 1 || !strings.HasPrefix(q[0].Box, "utils-") || q[0].QueueJob != bobRep.Job {
+		t.Fatalf("queued after launch race = %+v, want 1 job switched to utils-* with QueueJob=%s", q, bobRep.Job)
 	}
+	// Dashboard controls use the published throwaway box name while the job waits:
+	// Front and Cancel must both work under <throwaway>.<id>.
+	movedJob := q[0].Box + "." + q[0].ID
+	frontReq, _ := http.NewRequest("POST", r.srv.URL+"/api/queue/"+movedJob+"/front", strings.NewReader("{}"))
+	frontReq.Header.Set("Content-Type", "application/json")
+	frontReq.Header.Set(dash.ControlHeader, "1")
+	frontResp, err := http.DefaultClient.Do(frontReq)
+	if err != nil || frontResp.StatusCode != 200 {
+		t.Fatalf("POST /api/queue/%s/front = %v, %v", movedJob, frontResp, err)
+	}
+	frontResp.Body.Close()
+
 	// Next poll starts it cleanly on the throwaway box while preserving the accepted job ID.
 	r.c.add(3 * time.Second)
 	r.poll()
 	j, ok := r.w.QueuedView(bobRep.Job)
-	if !ok || j.State != dash.JobRunning || !strings.HasPrefix(j.Box, "utils-") {
-		t.Fatalf("QueuedView(%s) = %+v, ok=%v; want running on utils-*", bobRep.Job, j, ok)
+	if !ok || j.State != dash.JobRunning || !strings.HasPrefix(j.Box, "utils-") || j.QueueJob != bobRep.Job {
+		t.Fatalf("QueuedView(%s) = %+v, ok=%v; want running on utils-* with QueueJob", bobRep.Job, j, ok)
+	}
+
+	// Verify an unrelated job on utils-fork with the same timestamp suffix is NOT returned for utils.<id>.
+	unrelatedID := "20261124-180005-9999"
+	r.f.set(func() {
+		fork := inst("utils-fork", "Running", "small", t0)
+		r.f.ins = append(r.f.ins, fork)
+		r.f.jobs["utils-fork"] = []fakeJob{{name: "utils-fork." + unrelatedID, state: "running"}}
+	})
+	r.c.add(3 * time.Second)
+	r.poll()
+	resp, err := http.Get(r.srv.URL + "/api/queue/utils." + unrelatedID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != 404 {
+		t.Fatalf("GET /api/queue/utils.%s = %d, want 404 (must not match unrelated utils-fork job)", unrelatedID, resp.StatusCode)
+	}
+
+	// Verify dashboard Cancel also works on a moved job while still queued.
+	r2 := newQueueRig(t, map[string]string{"user.agent-box.mode": "full", "limits.memory": "1GiB", "limits.instances": "10"})
+	code, rep2, _ := r2.enqueue(bobReq, "BOB-CANCEL")
+	if code != 201 || !strings.HasPrefix(rep2.Job, "utils.") {
+		t.Fatalf("enqueue: %d %+v", code, rep2)
+	}
+	r2.f.set(func() {
+		aliceBox := inst("utils", "Running", "small", t0)
+		aliceBox.Config[jobrun.RepoOriginKey] = aliceKey
+		r2.f.ins = []Instance{aliceBox}
+	})
+	r2.c.add(3 * time.Second)
+	r2.poll() // switches rep2 to utils-* while still waiting for memory
+	q2 := r2.w.Queued()
+	if len(q2) != 1 || !strings.HasPrefix(q2[0].Box, "utils-") {
+		t.Fatalf("r2 queued = %+v, want moved throwaway", q2)
+	}
+	cancelReq, _ := http.NewRequest("POST", r2.srv.URL+"/api/queue/"+q2[0].Box+"."+q2[0].ID+"/cancel", strings.NewReader("{}"))
+	cancelReq.Header.Set("Content-Type", "application/json")
+	cancelReq.Header.Set(dash.ControlHeader, "1")
+	cancelResp, err := http.DefaultClient.Do(cancelReq)
+	if err != nil || cancelResp.StatusCode != 204 {
+		t.Fatalf("POST cancel on moved job = %v, %v", cancelResp, err)
+	}
+	cancelResp.Body.Close()
+	if left := r2.w.Queued(); len(left) != 0 {
+		t.Fatalf("queued after cancel = %+v, want empty", left)
 	}
 }

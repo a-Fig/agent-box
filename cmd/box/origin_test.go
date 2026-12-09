@@ -2,11 +2,15 @@ package main
 
 import (
 	"context"
+	"encoding/json"
+	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/a-Fig/agent-box/internal/dash"
 	"github.com/a-Fig/agent-box/internal/jobrun"
 	"github.com/a-Fig/agent-box/internal/mode"
 )
@@ -59,10 +63,17 @@ func TestRepoOriginKey(t *testing.T) {
 		t.Fatalf("alice and bob hashed identically: %q", a1)
 	}
 	s1 := repoOriginKey("", "git@github.com:alice/utils.git")
-	s2 := repoOriginKey("", "git@GITHUB.COM:alice/utils/")
+	s2 := repoOriginKey("", "git@GITHUB.COM:alice/utils.git/")
 	s3 := repoOriginKey("", "git@github.com:bob/utils.git")
 	if s1 != s2 || s1 == s3 {
 		t.Fatalf("scp keys: %q %q %q", s1, s2, s3)
+	}
+	// Self-hosted SSH paths preserve .git so /srv/utils and /srv/utils.git stay distinct.
+	if repoOriginKey("", "git@host:/srv/utils") == repoOriginKey("", "git@host:/srv/utils.git") {
+		t.Fatal("distinct SCP paths /srv/utils and /srv/utils.git hashed identically")
+	}
+	if repoOriginKey("", "ssh://git@host/srv/utils") == repoOriginKey("", "ssh://git@host/srv/utils.git") {
+		t.Fatal("distinct ssh:// paths /srv/utils and /srv/utils.git hashed identically")
 	}
 	// Distinct SSH accounts can resolve to different home-relative repos.
 	if repoOriginKey("", "alice@host:utils.git") == repoOriginKey("", "bob@host:utils.git") {
@@ -71,7 +82,7 @@ func TestRepoOriginKey(t *testing.T) {
 	if repoOriginKey("", "ssh://alice@host/utils.git") == repoOriginKey("", "ssh://bob@host/utils.git") {
 		t.Fatal("distinct ssh:// accounts hashed identically")
 	}
-	if repoOriginKey("", "ssh://alice:pass1@host/utils.git") != repoOriginKey("", "ssh://alice@HOST/utils/") {
+	if repoOriginKey("", "ssh://alice:pass1@host/utils.git") != repoOriginKey("", "ssh://alice@HOST/utils.git/") {
 		t.Fatal("same ssh:// account with password/case variation hashed differently")
 	}
 	// Local paths resolve relative to repoTop and preserve .git suffix.
@@ -384,5 +395,101 @@ func TestStatusAndFleetPickIgnoreOtherReposBox(t *testing.T) {
 	}, refusedFull)
 	if !q.new || q.box != "utils" {
 		t.Fatalf("fleetQueueRun = %+v, want new throwaway", q)
+	}
+}
+
+func TestMovedQueuedJobFollowPullCancel(t *testing.T) {
+	const (
+		origJob   = "utils.20261123-120000-0001"
+		movedBox  = "utils-ab12"
+		jobSuffix = "20261123-120000-0001"
+	)
+	f := &fakePC{
+		t:    t,
+		log:  "moved ok\n",
+		exit: "0\n",
+		insts: []instance{
+			{Name: "utils", Status: "Frozen"},
+			{Name: movedBox, Status: "Running"},
+		},
+		pull: func(src, dst string) {
+			if err := os.WriteFile(filepath.Join(dst, "target"), []byte(src), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		},
+	}
+	a, out := testApp(f)
+	a.dashboardURL = "https://pc.example.com"
+	a.HTTP = func(req *http.Request) (*http.Response, error) {
+		switch {
+		case req.Method == http.MethodGet && req.URL.Path == "/api/queue/"+origJob:
+			b, _ := json.Marshal(dash.Job{Box: movedBox, ID: jobSuffix, QueueJob: origJob, State: dash.JobRunning})
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(string(b)))}, nil
+		case req.Method == http.MethodPost && strings.HasSuffix(req.URL.Path, "/cancel"):
+			return &http.Response{StatusCode: 409, Body: io.NopCloser(strings.NewReader(`{"error":"not queued"}`))}, nil
+		default:
+			return &http.Response{StatusCode: 404, Body: io.NopCloser(strings.NewReader(`{"error":"not found"}`))}, nil
+		}
+	}
+
+	// Full follow resolves the moved box before checking frozen "utils".
+	lookup, err := a.lookupJob(origJob)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := lookup.job(context.Background(), 0)
+	if err != nil || r.State != stateDone || r.Box != movedBox || r.Code != 0 {
+		t.Fatalf("lookup.job = %+v, %v\n%s", r, err, out)
+	}
+
+	// Pull with an absolute path outside /work must pull from utils-ab12, never Alice's utils.
+	dst := t.TempDir()
+	gotPath, err := a.Pull(context.Background(), origJob, "/etc/target", dst)
+	if err != nil {
+		t.Fatalf("Pull: %v", err)
+	}
+	data, err := os.ReadFile(gotPath)
+	if err != nil || !strings.HasPrefix(string(data), "pc:"+movedBox+"/") {
+		t.Fatalf("pulled content = %q (%v), want pc:%s/...", string(data), err, movedBox)
+	}
+
+	// CancelAny with a local queued record resolves utils-ab12 before touching utils.
+	var cancelTargets []string
+	a.StateDir = t.TempDir()
+	a.recordQueued(jobMeta{}, origJob, false, false)
+	a.R = lookupRunner(func(ctx context.Context, c Cmd) (Result, error) {
+		if c.Name == "incus" && len(c.Args) >= 4 && c.Args[2] == "exec" && isScript(c, "# cancel") {
+			cancelTargets = append(cancelTargets, c.Args[3])
+			if strings.HasSuffix(c.Args[3], ":utils") {
+				return Result{Code: 3}, nil
+			}
+			return Result{Stdout: "cancelled 130\n"}, nil
+		}
+		return f.Run(ctx, c)
+	})
+	out.Reset()
+	_, cancelled, _, err := a.CancelAny(context.Background(), origJob)
+	if err != nil || !cancelled || len(cancelTargets) != 1 || cancelTargets[0] != "pc:"+movedBox {
+		t.Fatalf("queued CancelAny = cancelled=%v err=%v targets=%v, want [pc:%s]", cancelled, err, cancelTargets, movedBox)
+	}
+
+	// CancelAny from another client (no local queued record) also redirects to utils-ab12.
+	cancelTargets = nil
+	a.StateDir = t.TempDir()
+	_, cancelled, _, err = a.CancelAny(context.Background(), origJob)
+	if err != nil || !cancelled || len(cancelTargets) == 0 || cancelTargets[len(cancelTargets)-1] != "pc:"+movedBox {
+		t.Fatalf("remote CancelAny = cancelled=%v err=%v targets=%v, want final pc:%s", cancelled, err, cancelTargets, movedBox)
+	}
+	a.R = f
+
+	// followQueuedJob warns clearly about the origin conflict when switching boxes.
+	out.Reset()
+	f.insts = append(f.insts, instance{Name: movedBox, Status: "Running"})
+	r, err = a.followQueued(context.Background(), origJob)
+	if err != nil || r.Box != movedBox {
+		t.Fatalf("followQueued = %+v, %v\n%s", r, err, out)
+	}
+	if !strings.Contains(out.String(), "box: utils belongs to another repo, so this run uses a throwaway box (utils-ab12)") {
+		t.Fatalf("followQueued output missing origin-conflict warning:\n%s", out)
 	}
 }

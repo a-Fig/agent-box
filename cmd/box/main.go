@@ -257,10 +257,15 @@ func run(ctx context.Context, a *App, args []string, stdin io.Reader) int {
 		if !paged {
 			var r JobResult
 			var err error
-			if _, queued, queueErr := lookup.queued(ctx); queued {
+			if j, queued, queueErr := lookup.queued(ctx); queued {
 				seen := queueErr == nil
 				r, err = lookup.app.followQueuedJob(ctx, lookup.id, seen)
 			} else {
+				if queueErr == nil {
+					if moved, ok := movedJobID(lookup.id, j); ok {
+						lookup.id = moved
+					}
+				}
 				r, err = lookup.job(ctx, 0)
 			}
 			a.markRead(lookup.id.ID, r, err, "box job")

@@ -20,11 +20,11 @@ import (
 
 // repoOriginKey hashes a repo's origin identity so a repo box only serves runs
 // from the same origin, without storing any URL or credentials in shared Incus
-// config. HTTP(S) drops credentials/query/fragment so two clones of the same
-// repo share a box; SSH keeps the account username (different accounts can
-// resolve relative paths to different repos); local paths resolve relative to
-// repoTop and preserve ".git" so sibling dirs like "utils" and "utils.git"
-// stay distinct. Returns "" when the repo has no origin.
+// config. HTTP(S) drops credentials/query/fragment and ".git" so clones of the
+// same repo share a box; SSH and SCP keep the account username and preserve
+// the path suffix (self-hosted SSH paths like /srv/utils and /srv/utils.git
+// can be distinct repos); local paths resolve relative to repoTop and preserve
+// ".git". Returns "" when the repo has no origin.
 func repoOriginKey(repoTop, rawOrigin string) string {
 	raw := strings.TrimSpace(rawOrigin)
 	if raw == "" {
@@ -50,7 +50,7 @@ func repoOriginKey(repoTop, rawOrigin string) string {
 			if u.User != nil {
 				u.User = url.User(u.User.Username())
 			}
-			u.Path = strings.TrimSuffix(strings.TrimRight(u.Path, "/"), ".git")
+			u.Path = strings.TrimRight(u.Path, "/")
 		default:
 			u.User = nil
 			u.Path = strings.TrimSuffix(strings.TrimRight(u.Path, "/"), ".git")
@@ -63,7 +63,7 @@ func repoOriginKey(repoTop, rawOrigin string) string {
 		} else {
 			host = strings.ToLower(host)
 		}
-		canonical = host + ":" + strings.TrimSuffix(strings.TrimRight(p, "/"), ".git")
+		canonical = host + ":" + strings.TrimRight(p, "/")
 	default:
 		p := raw
 		if repoTop != "" && !filepath.IsAbs(p) {

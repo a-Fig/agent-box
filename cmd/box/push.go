@@ -295,6 +295,8 @@ type jobEnd struct {
 	Host       string               `json:"host,omitempty"`
 	Locator    *jobLocator          `json:"hostLocator,omitempty"` // identifies the target for bare job IDs
 	Cost       *cloudCost           `json:"cost,omitempty"`
+	MovedFrom  string               `json:"movedFrom,omitempty"` // original repo box when switched to a throwaway (#380)
+	MovedTo    string               `json:"movedTo,omitempty"`
 }
 
 // Early provenance builds stored the locator in the host field.
@@ -844,7 +846,7 @@ func endedMessage(r jobRecord, e jobEnd) string {
 		if r.Host.Mode == cloudModeSandbox {
 			where = fmt.Sprintf("Full result: box_job id %s. Artifacts: box_pull while the sandbox is kept.", r.Job)
 		}
-	} else if r.New {
+	} else if r.New || e.MovedTo != "" {
 		where = fmt.Sprintf("Full result: box_job id %s. Artifacts: box_pull; box and log kept up to %d minutes (a queued job or another launch that needs the room takes them sooner).", r.Job, int(endedKeep.Minutes()))
 	}
 	digest := strings.TrimRight(mask.Mask(e.Digest), "\n")
@@ -872,6 +874,9 @@ func endedMessage(r jobRecord, e jobEnd) string {
 	}
 	if e.Code == exitPaused {
 		msg += "(The command itself exited 75: this is its result, not a refusal.)\n"
+	}
+	if e.MovedFrom != "" && e.MovedTo != "" {
+		msg += fmt.Sprintf("box: %s belongs to another repo, so this run used throwaway box %s\n", e.MovedFrom, e.MovedTo)
 	}
 	return msg + where
 }
@@ -1212,10 +1217,13 @@ func (a *App) follow(ctx context.Context, rec jobRecord, id jobID) (end jobEnd, 
 	lost := func() (jobEnd, bool) {
 		return jobEnd{Code: exitPaused, Lost: true, Took: took(), Tail: tail.lastLines(tailLines), Source: source}, true
 	}
+	var movedFrom, movedTo string
 	if rec.Queued {
 		out, ok := w.waitQueuedJob(ctx, rec, id, false, true)
 		source = out.source
-		if out.box != "" && out.box != id.Box {
+		if out.moved {
+			movedFrom, movedTo = id.Box, out.box
+			rec.New = true
 			if _, suffix, hasDot := strings.Cut(id.Bare, "."); hasDot {
 				id.Box = out.box
 				id.Bare = out.box + "." + suffix
@@ -1225,7 +1233,9 @@ func (a *App) follow(ctx context.Context, rec jobRecord, id jobID) (end jobEnd, 
 		case !ok:
 			return jobEnd{}, false
 		case out.end != nil:
-			return *out.end, true
+			e := *out.end
+			e.MovedFrom, e.MovedTo = movedFrom, movedTo
+			return e, true
 		case !out.started.IsZero():
 			start = out.started // took counts the run, not the wait
 		}
@@ -1250,7 +1260,7 @@ func (a *App) follow(ctx context.Context, rec jobRecord, id jobID) (end jobEnd, 
 				a.markNotified(job, "cancel")
 				return jobEnd{}, false
 			}
-			return jobEnd{Code: res.Code, Took: took(), Tail: tail.lastLines(tailLines), Digest: res.Digest, Source: source}, true
+			return jobEnd{Code: res.Code, Took: took(), Tail: tail.lastLines(tailLines), Digest: res.Digest, Source: source, MovedFrom: movedFrom, MovedTo: movedTo}, true
 		case err == nil && res.State == statePaused && rec.GPU:
 			// A GPU box is stopped in My PC, not frozen, so its job doesn't
 			// come back. But paused is also what a PC out of reach looks

@@ -346,17 +346,31 @@ func (q *Queue) save(it *queued) error {
 	return os.Rename(p+".tmp", p)
 }
 
+// find looks up a queued job by its accepted it.Job ID or by its current
+// it.runJob() (which differs after switchToThrowaway). Called with mu held.
+func (q *Queue) find(job string) (*queued, bool) {
+	if it, ok := q.items[job]; ok {
+		return it, true
+	}
+	for _, it := range q.items {
+		if it.runJob() == job {
+			return it, true
+		}
+	}
+	return nil, false
+}
+
 // Remove drops a job and its snapshot, and says whether it was there.
 func (q *Queue) Remove(job string) (*queued, bool) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	it, ok := q.items[job]
+	it, ok := q.find(job)
 	if !ok {
 		return nil, false
 	}
-	delete(q.items, job)
-	os.Remove(filepath.Join(q.dir, job+".json"))
-	os.Remove(q.bundle(job))
+	delete(q.items, it.Job)
+	os.Remove(filepath.Join(q.dir, it.Job+".json"))
+	os.Remove(q.bundle(it.Job))
 	return it, true
 }
 
@@ -364,7 +378,7 @@ func (q *Queue) Remove(job string) (*queued, bool) {
 func (q *Queue) Front(job string) bool {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	it, ok := q.items[job]
+	it, ok := q.find(job)
 	if !ok {
 		return false
 	}
@@ -399,8 +413,7 @@ func (q *Queue) list() []*queued {
 func (q *Queue) get(job string) (*queued, bool) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	it, ok := q.items[job]
-	return it, ok
+	return q.find(job)
 }
 
 // markStarting records on disk that a start of it began at t and its script
@@ -497,6 +510,9 @@ func viewOf(it *queued) dash.Job {
 	at := it.QueuedAt
 	j := dash.Job{Key: dash.JobKey(it.Box, it.ID, at), ID: it.ID, Box: it.Box, State: dash.JobQueued,
 		StartedAt: at, QueuedAt: &at, Size: it.Size, GPU: it.GPU, Command: strings.Join(it.Command, " ")}
+	if it.runJob() != it.Job {
+		j.QueueJob = it.Job
+	}
 	if j.Size == "" {
 		j.Size = mode.DefaultSize
 	}

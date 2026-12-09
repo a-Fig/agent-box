@@ -466,18 +466,39 @@ func (a *App) Pull(ctx context.Context, target, remote, local string) (string, e
 	if lookup.cloud != nil {
 		return lookup.cloud.pullToDir(ctx, lookup.id.Bare, remote, local)
 	}
-	return lookup.app.pull(ctx, lookup.id.Box, lookup.id.Bare, remote, local)
+	if err := validatePullArgs(remote, local); err != nil {
+		return "", err
+	}
+	// Resolve a moved queued job before touching the guest when this client
+	// queued it, or before pulling an absolute path whose job isn't in id.Box.
+	if lookup.app.wasQueued(lookup.id.ID) || (path.IsAbs(remote) && !lookup.app.jobInBox(ctx, lookup.id.Bare)) {
+		lookup = lookup.resolveMoved(ctx)
+	}
+	got, err := lookup.app.pull(ctx, lookup.id.Box, lookup.id.Bare, remote, local)
+	if err != nil && !path.IsAbs(remote) && !lookup.app.wasQueued(lookup.id.ID) {
+		if moved := lookup.resolveMoved(ctx); moved.id.Box != lookup.id.Box {
+			return moved.app.pull(ctx, moved.id.Box, moved.id.Bare, remote, local)
+		}
+	}
+	return got, err
+}
+
+func validatePullArgs(remote, local string) error {
+	if remote == "" || strings.ContainsAny(remote, "\x00\n") {
+		return errors.New("give a remote path")
+	}
+	if isWindowsPath(remote) {
+		return fmt.Errorf("remote path %q is a Windows path, not a path in the Linux box (in Git Bash, pass a relative path or set MSYS_NO_PATHCONV=1 for /... paths)", remote)
+	}
+	if local == "" {
+		return errors.New("give a local directory")
+	}
+	return nil
 }
 
 func (a *App) pull(ctx context.Context, box, job, remote, local string) (string, error) {
-	if remote == "" || strings.ContainsAny(remote, "\x00\n") {
-		return "", errors.New("give a remote path")
-	}
-	if isWindowsPath(remote) {
-		return "", fmt.Errorf("remote path %q is a Windows path, not a path in the Linux box (in Git Bash, pass a relative path or set MSYS_NO_PATHCONV=1 for /... paths)", remote)
-	}
-	if local == "" {
-		return "", errors.New("give a local directory")
+	if err := validatePullArgs(remote, local); err != nil {
+		return "", err
 	}
 	// A job's box the queue took for room says so, not Incus's "Instance not found" (#143).
 	gone := func(err error) error {

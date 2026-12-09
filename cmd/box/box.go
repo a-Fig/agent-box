@@ -956,7 +956,20 @@ func (a *App) reserveSetup(ctx context.Context, box, job string, pooled, lease, 
 	if err != nil {
 		return time.Time{}, err
 	}
-	return until, check()
+	if err := check(); err != nil {
+		var otherRepo existingBoxOrigin
+		if errors.As(err, &otherRepo) {
+			// Best-effort cleanup if the box was replaced between precheck and
+			// config set: clear user.box.setup only when we are still its owner.
+			if raw, gerr := a.incusOK(ctx, "config", "get", a.target(box), jobrun.SetupKey); gerr == nil {
+				if owner, _ := jobrun.SetupOwner(map[string]string{jobrun.SetupKey: strings.TrimSpace(raw)}); owner == job {
+					_, _ = a.incusOK(ctx, "config", "set", a.target(box), jobrun.SetupKey+"=")
+				}
+			}
+		}
+		return time.Time{}, err
+	}
+	return until, nil
 }
 
 // leaseValue reads the box's setup reservation and returns job's lease over
@@ -1375,6 +1388,9 @@ func (a *App) runOnHost(ctx context.Context, o RunOpts, sz mode.Size, targetHost
 			}
 			until, err = a.reserveSetup(setupCtx, box, box+"."+id, false, a.Project == mode.Project, checkOrigin, originKey)
 			if errors.As(err, &otherRepo) {
+				if prior != "" {
+					a.restoreExpiry(setupCtx, box, box+"."+id, prior)
+				}
 				sz = origSz
 				info.Size, info.GPU = sz.Name, sz.GPU
 				prior = ""
