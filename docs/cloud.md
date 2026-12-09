@@ -178,6 +178,7 @@ There's no setup command yet. On the PC, inside its `agents` distro, as root:
    and write `<config>/agent-box/controller.json` as
    `{"url": "https://<pc>.<tailnet>.ts.net", "token_file": "<that file>"}`.
 
-The cloud pause is kept in `/var/lib/agent-box/cloud-pause.json` (`"pause_file"` in the
-`manager` block changes it). A host-run manager doesn't serve the dashboard's `/api/*` across
+The cloud pause is kept in `/var/lib/agent-box/cloud-pause.json`. `"pause_file"` in the
+`manager` block moves it, but only to somewhere under `/var/lib/agent-box`, the one place boxd
+can write. Moving it drops a pause that was set. A host-run manager doesn't serve the dashboard's `/api/*` across
 hosts yet. The PC's own dashboard works as before.

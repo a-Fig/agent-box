@@ -9,15 +9,15 @@ import (
 	"github.com/a-Fig/agent-box/internal/controller"
 )
 
-// The fleet manager on a host (#357). A fleet's hosts push their state to one controller, box
-// reads the cloud pause from it, and the dashboard's controls go through it
-// (docs/controller-protocol.md). The Cloudflare Worker is one; boxd can be another, serving the
-// same /v1/* from internal/controller's MemServer. Hosts and box then set their controller URL
-// to this host's tailnet address and change nothing else.
+// The fleet manager on a host (#357). A fleet's hosts push their state to one controller and box
+// reads the cloud pause from it (docs/controller-protocol.md). The Cloudflare Worker is one;
+// boxd can be another, serving the same /v1/* from internal/controller's MemServer. Hosts and
+// box then set their controller URL to this host's tailnet address and change nothing else.
+// Unlike the Worker, it doesn't serve the dashboard's /api/* or queue its controls yet.
 //
 // /v1/* takes the controller's bearer tokens, not the owner check: hosts push with HOST_TOKEN
 // and have no tailnet login of their own when they are tagged devices. Only the cloud pause is
-// kept on disk; hosts push their state again within a minute of a restart.
+// kept on disk; hosts push their state again within about five minutes of a restart.
 
 // NewManager is the controller's /v1/* for cfg.Manager, or an error naming the token file that
 // can't be used. Nil config is nil, nil.

@@ -31,11 +31,14 @@ On a host, boxd serves `/v1/*` from `internal/controller`'s `MemServer` when `bo
   only the tailnet can use it. Modal and guest hosts outside the tailnet can't.
 - The manager's own boxd publishes to it over loopback (`"url": "http://127.0.0.1:7766"`).
 - Only the cloud pause is written to disk (`pause_file`, which defaults to the path above).
-  Host states are kept in memory, and hosts push again within a minute of a restart. If the
-  pause file can't be read, `GET /v1/cloud/pause` answers `500`, which box treats as paused.
-  If it can't be written, a `PUT` answers `500` and the pause doesn't change.
-- Not yet on a host: the dashboard's `/api/*` across hosts and its controls, and usage
-  against a budget (`/v1/usage` counts requests, but a host has no daily limit).
+  Host states are kept in memory. After the manager restarts, hosts push again within about five
+  minutes, which is the publisher's longest backoff. If the pause file can't be read,
+  `GET /v1/cloud/pause` answers `500`, which box treats as paused. If it can't be written, a
+  `PUT` answers `500` and the pause doesn't change. A missing file means not paused, so moving
+  `pause_file` drops a pause that was set. boxd can write only under `/var/lib/agent-box`
+  (`ProtectSystem=strict`), so the file has to live there.
+- Not yet on a host: the dashboard's `/api/*` across hosts and its controls. `/v1/usage` counts
+  requests and reports a limit of 100000, which a host doesn't enforce.
 
 A good manager is always on and always online. If the manager is a PC that's off or a laptop
 that's asleep, it takes the cloud pause down with it, and box then stops cloud launches. The

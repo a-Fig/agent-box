@@ -33,7 +33,8 @@ type MemServer struct {
 	PollSec int
 	// PauseFile, when set, keeps the cloud pause across restarts: it is read
 	// on first use and written on each PUT. Hosts push their state again within
-	// a minute, so only the pause needs keeping. A file that can't be read
+	// about five minutes (the publisher's longest backoff), so only the pause
+	// needs keeping. A file that can't be read
 	// answers 500, which box takes as paused (#308 fails closed).
 	PauseFile string
 
@@ -291,8 +292,8 @@ func (s *MemServer) loadPauseLocked() error {
 	return nil
 }
 
-// writeFileAtomic writes v as JSON to path through a temporary file and a
-// rename, so a crash leaves the old file or the new one.
+// writeFileAtomic writes v as JSON to path through a synced temporary file and
+// a rename, so a crash leaves the old file or the new one.
 func writeFileAtomic(path string, v any) error {
 	b, err := json.Marshal(v)
 	if err != nil {
@@ -304,6 +305,11 @@ func writeFileAtomic(path string, v any) error {
 	}
 	defer os.Remove(tmp.Name())
 	if _, err := tmp.Write(append(b, '\n')); err != nil {
+		tmp.Close()
+		return err
+	}
+	// Sync before the rename, so a WSL shutdown right after a pause can't leave an empty file.
+	if err := tmp.Sync(); err != nil {
 		tmp.Close()
 		return err
 	}
