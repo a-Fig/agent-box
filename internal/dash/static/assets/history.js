@@ -8,11 +8,11 @@ import { h, s, icon, dur, bytes, stamp, clock } from "./dom.js";
 import { S, api, changed } from "./store.js";
 import { empty, section, modeLabel, jobsHref, MODE_HINTS, RESULT_HINTS } from "./views.js";
 import { rove, hint } from "./tip.js";
-import { runTimesTable, sizeUseTable, boxTimeBars, RUN_BY } from "./usage.js";
+import { runTimesPlot, sizeUseTable, boxTimeBars, RUN_BY, RUN_SCALES } from "./usage.js";
 
 export { history };
 
-const H = { range: "day", by: "byResult", data: {}, loading: {}, error: {}, at: {} };
+const H = { range: "day", by: "byResult", scale: "log", data: {}, loading: {}, error: {}, at: {} };
 
 const RESULT_COLORS = { pass: "var(--success)", fail: "var(--destructive)", cancelled: "var(--muted-foreground)", lost: "var(--warning)" };
 const SIZES = ["small", "medium", "large", "gpu"];
@@ -340,7 +340,7 @@ const history = {
     }
     // Only its own changes redraw it: the stream's events would otherwise redraw the charts every
     // few seconds and close a tooltip being read.
-    const sig = [H.range, H.by, [...S.machines.values()][0]?.historyDays, H.at[H.range], H.loading[H.range], H.error[H.range], el.clientWidth].join("|");
+    const sig = [H.range, H.by, H.scale, [...S.machines.values()][0]?.historyDays, H.at[H.range], H.loading[H.range], H.error[H.range], el.clientWidth].join("|");
     if (sig === this.sig && el.firstChild) return;
     this.sig = sig;
     const seg = h(
@@ -418,6 +418,12 @@ const history = {
       { class: "segmented", role: "group", "aria-label": "Split run times by" },
       RUN_BY.map(([id, l, about]) => h("button", hint(about, { "aria-pressed": H.by === id ? "true" : "false", "data-key": "run-by-" + id, onclick: () => ((H.by = id), changed()) }), l)),
     );
+    const scale = h(
+      "div",
+      { class: "segmented", role: "group", "aria-label": "Run time scale" },
+      RUN_SCALES.map(([id, l, about]) => h("button", hint(about, { "aria-pressed": H.scale === id ? "true" : "false", "data-key": "run-scale-" + id, onclick: () => ((H.scale = id), changed()) }), l)),
+    );
+    const runBar = h("div", { class: "chart-bar" }, by, scale);
     const sizeSpecs = [...S.machines.values()][0]?.config?.sizes;
     const sizesSeen = SIZES.filter((k) => B.some((b) => b.boxHours.bySize[k]));
     const modeKeys = ["full", "shared", "mypc"];
@@ -443,7 +449,7 @@ const history = {
         chart("Jobs by result", "Jobs started in " + per + ". Click a bar, or tap it twice, for its jobs.", [sized(wide, () => columns(B, range, (b) => b.jobs.byResult, ["pass", "fail", "cancelled", "lost"], (k) => RESULT_COLORS[k], String, 150, (b) => spanOf(b, range))), legend(["pass", "fail", "cancelled", "lost"], (k) => RESULT_COLORS[k], undefined, (k) => RESULT_HINTS[k])], true),
         chart("Box-hours by size", "How long boxes existed.", [sized(half, () => columns(B, range, (b) => b.boxHours.bySize, SIZES, (k) => slot(SIZES.indexOf(k)), (v) => String(Math.round(v * 10) / 10))), legend(sizesSeen.length ? sizesSeen : SIZES, (k) => slot(SIZES.indexOf(k)), undefined, (k) => SIZE_HINTS[k])]),
         chart("Memory in use", "Mean of the minute samples; the cap is " + bytes(Math.max(...B.map((b) => b.memCap))) + ".", sized(half, () => memory(B, range))),
-        chart("How long jobs take", "Jobs that passed or failed, from start to end. Time paused in My PC counts; time in the queue doesn't.", [by, runTimesTable(d.runTimes, H.by)], true),
+        chart("How long jobs take", "Jobs that passed or failed, from start to end. Time paused in My PC counts; time in the queue doesn't.", [runBar, runTimesPlot(d.runTimes, H.by, H.scale, wide)], true),
         chart("How full each size gets", "What jobs used of their boxes. CPU and memory are apart, as a job can need a size for only one of them.", sizeUseTable(d.sizeUse, d.runTimes?.all?.jobs), true),
         chart("How boxes spend their time", "Each size's box time, from the minute samples.", boxTimeBars(d.boxTime, sizeSpecs, d.boxTimeSince), true),
         // The ranked bars share one color that is neither a mode's nor a result's.

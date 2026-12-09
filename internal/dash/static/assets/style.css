@@ -1619,9 +1619,62 @@ a.hbar:hover .truncate {
   font-weight: 500;
   fill: var(--muted-foreground);
 }
-/* History's tables (usage.js): a narrow page scrolls the table, not the page. */
+/* History's tables and box plot (usage.js): a narrow page scrolls the table, not the page. */
 .chart > .segmented {
   margin-top: 0.75rem;
+}
+.chart-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  margin-top: 0.75rem;
+}
+.bp-plot {
+  margin-top: 0.75rem;
+}
+.bp-plot .bp-head,
+.bp-plot .bp-tick,
+.bp-plot .bp-jobs,
+.bp-plot .bp-lbl {
+  font-variant-numeric: tabular-nums;
+}
+.bp-plot .bp-name {
+  fill: var(--foreground);
+  font-size: 12px;
+  font-weight: 500;
+}
+.bp-plot .bp-name-all {
+  font-weight: 600;
+}
+.bp-plot .bp-jobs {
+  fill: var(--muted-foreground);
+  font-size: 11px;
+}
+.bp-plot .bp-med-lbl {
+  fill: var(--foreground);
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.bp-plot .bp-sep {
+  stroke: var(--border);
+}
+.bp-mean,
+.bp-max {
+  fill: var(--card);
+  stroke-width: 1.5;
+}
+.bp-mean {
+  stroke: var(--foreground);
+}
+.bp-legend svg.bp-key {
+  display: inline-block;
+  width: 18px;
+  height: 12px;
+  margin-top: 0;
+  flex-shrink: 0;
 }
 .figures {
   margin-top: 0.75rem;
