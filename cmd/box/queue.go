@@ -131,6 +131,9 @@ func (a *App) enqueue(ctx context.Context, q queueRun) (r JobResult, msg string,
 	}
 	req := dash.QueueRequest{Box: q.box, New: q.new, Size: q.o.Size, GPU: q.sz.GPU, Checkout: q.rp.Name, Ref: ref,
 		Command: q.o.Cmd, Env: q.o.Env, Timeout: timeout, Meta: meta}
+	if !q.new && q.o.Box == "" {
+		req.OriginKey = repoOriginKey(q.info.Repo)
+	}
 	if q.new && req.Size == "" {
 		req.Size = q.sz.Name
 	}
@@ -176,6 +179,10 @@ func (a *App) enqueue(ctx context.Context, q queueRun) (r JobResult, msg string,
 		return r, "boxd's answer to the queue: " + string(b), queueUnconfirmed
 	}
 	box, _, _ := strings.Cut(rep.Job, ".")
+	if !q.new && box != q.box {
+		a.warn(fmt.Sprintf("box: %s belongs to another repo, so this run uses a throwaway %s box", q.box, q.sz.Name))
+		q.new = true
+	}
 	pubID, err := runJobID(q.host, rep.Job, box)
 	if err != nil {
 		return r, err.Error(), queueUnconfirmed

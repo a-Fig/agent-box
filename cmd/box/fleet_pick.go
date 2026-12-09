@@ -83,21 +83,22 @@ type pickRequest struct {
 // fleetCandidate holds typed probe facts for one host. Callers populate these
 // directly from Incus/boxd probes rather than parsing human status text.
 type fleetCandidate struct {
-	Host             fleetHost
-	Priority         int // effective priority: boxd-reported when present, else Host.Priority
-	Reachable        bool
-	Error            string // non-empty when the probe failed or timed out mid-probe
-	Mode             string // "full", "shared", "mypc", or "" (no tray)
-	Sizes            []SizeRoom
-	HasGPU           bool     // typed host GPU capability from project config
-	GPUHolders       []string // names of GPU boxes currently holding the GPU (running, frozen, or starting)
-	RepoBox          *RepoBox // this repo's (or explicit --box's) box on this host, if present
-	RepoBoxThrowaway bool     // true when RepoBox is a throwaway (not reusable)
-	WarmThrowaway    bool     // positive probe evidence of an idle claimable throwaway + enabled pool for this repo and size
-	BoxdAvailable    bool     // positively established boxd queue capability on this host
-	Queued           *int     // optional boxd queue depth when BoxdAvailable is true; nil if depth unknown
-	Unavailable      string   // non-empty when a reachable host refuses new starts (e.g. cloud paused/budget/busy)
-	CloudPaused      bool     // a boxd host's page has cloud launches paused (applyDashboardCloudPause)
+	Host               fleetHost
+	Priority           int // effective priority: boxd-reported when present, else Host.Priority
+	Reachable          bool
+	Error              string // non-empty when the probe failed or timed out mid-probe
+	Mode               string // "full", "shared", "mypc", or "" (no tray)
+	Sizes              []SizeRoom
+	HasGPU             bool     // typed host GPU capability from project config
+	GPUHolders         []string // names of GPU boxes currently holding the GPU (running, frozen, or starting)
+	RepoBox            *RepoBox // this repo's (or explicit --box's) box on this host, if present
+	RepoBoxThrowaway   bool     // true when RepoBox is a throwaway (not reusable)
+	RepoBoxOtherOrigin bool     // true when the host's same-name repo box belongs to another Git origin (#380)
+	WarmThrowaway      bool     // positive probe evidence of an idle claimable throwaway + enabled pool for this repo and size
+	BoxdAvailable      bool     // positively established boxd queue capability on this host
+	Queued             *int     // optional boxd queue depth when BoxdAvailable is true; nil if depth unknown
+	Unavailable        string   // non-empty when a reachable host refuses new starts (e.g. cloud paused/budget/busy)
+	CloudPaused        bool     // a boxd host's page has cloud launches paused (applyDashboardCloudPause)
 
 	startRefusal *turnAwayInfo // pre-start refusal from a live attempt
 	queueError   string        // queue rejection after probing
@@ -423,7 +424,7 @@ func evaluateCPUCandidate(ev hostEval, req pickRequest, sz mode.Size) hostEval {
 		targetBox = req.Repo
 	}
 	hasMatchingBox := targetBox != "" && c.RepoBox != nil && boxMatches(c.RepoBox, targetBox)
-	usesThrowaway := isNew
+	usesThrowaway := isNew || c.RepoBoxOtherOrigin
 
 	if !isNew && hasMatchingBox {
 		if c.RepoBoxThrowaway {

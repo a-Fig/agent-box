@@ -54,6 +54,12 @@ func (s *Server) enqueue(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, dash.CodeFrozen, "a GPU run isn't queued while the PC is in My PC")
 		return
 	}
+	if !req.New && req.OriginKey != "" && s.W.originConflict(req.Box, req.OriginKey) {
+		req.New = true
+		if len(req.Box) > 50 {
+			req.Box = strings.TrimRight(req.Box[:50], "-")
+		}
+	}
 	part, err = mr.NextPart()
 	if err != nil || part.FormName() != "bundle" {
 		writeError(w, http.StatusBadRequest, dash.CodeBadRequest, `the second part must be "bundle"`)

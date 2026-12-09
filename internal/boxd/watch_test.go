@@ -319,12 +319,19 @@ func (f *fakeIncus) CLI(_ context.Context, stdin string, args ...string) ([]byte
 		}
 	case "launch":
 		size := "medium"
+		origin := ""
 		for i, a := range args {
 			if strings.HasPrefix(a, "user.box.size=") && i > 0 {
 				size = strings.TrimPrefix(a, "user.box.size=")
 			}
+			if strings.HasPrefix(a, jobrun.RepoOriginKey+"=") && i > 0 {
+				origin = strings.TrimPrefix(a, jobrun.RepoOriginKey+"=")
+			}
 		}
 		in := inst(args[2], "Running", size, t0)
+		if origin != "" {
+			in.Config[jobrun.RepoOriginKey] = origin
+		}
 		in.CreatedAt = time.Now().UTC()
 		f.ins = append(f.ins, in)
 	case "delete":

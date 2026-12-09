@@ -27,21 +27,22 @@ import (
 
 // queued is one waiting job, as its JSON file holds it.
 type queued struct {
-	Job      string            `json:"job"` // <box>.<id>
-	Box      string            `json:"box"`
-	ID       string            `json:"id"`
-	New      bool              `json:"new"`
-	Size     string            `json:"size"`
-	GPU      bool              `json:"gpu"`
-	Checkout string            `json:"checkout"`
-	Ref      string            `json:"ref"`
-	Command  []string          `json:"command"`
-	Env      map[string]string `json:"env"`
-	Timeout  int               `json:"timeout"`
-	Meta     json.RawMessage   `json:"meta"`
-	QueuedAt time.Time         `json:"queuedAt"`
-	Order    int64             `json:"order"` // lower starts first; front moves a job below the rest
-	Bytes    int64             `json:"bytes"` // the bundle's size
+	Job       string            `json:"job"` // <box>.<id>
+	Box       string            `json:"box"`
+	ID        string            `json:"id"`
+	New       bool              `json:"new"`
+	Size      string            `json:"size"`
+	GPU       bool              `json:"gpu"`
+	Checkout  string            `json:"checkout"`
+	Ref       string            `json:"ref"`
+	Command   []string          `json:"command"`
+	Env       map[string]string `json:"env"`
+	Timeout   int               `json:"timeout"`
+	Meta      json.RawMessage   `json:"meta"`
+	OriginKey string            `json:"originKey,omitempty"`
+	QueuedAt  time.Time         `json:"queuedAt"`
+	Order     int64             `json:"order"` // lower starts first; front moves a job below the rest
+	Bytes     int64             `json:"bytes"` // the bundle's size
 	// Starting is when a start began, written before it launches a box or
 	// runs anything, and kept until the job leaves the queue.
 	Starting *time.Time `json:"starting,omitempty"`
@@ -157,6 +158,8 @@ func check(r *dash.QueueRequest) error {
 		return errors.New("meta is over 15KiB")
 	case json.Unmarshal(r.Meta, &obj) != nil || obj == nil:
 		return errors.New("meta must be a JSON object")
+	case r.OriginKey != "" && !validOriginKey(r.OriginKey):
+		return errors.New("bad originKey")
 	}
 	for k, v := range r.Env {
 		if !validEnvName.MatchString(k) || secretEnvName.MatchString(strings.ToUpper(k)) || strings.ContainsRune(v, 0) {
@@ -164,6 +167,14 @@ func check(r *dash.QueueRequest) error {
 		}
 	}
 	return nil
+}
+
+func validOriginKey(s string) bool {
+	if len(s) != 64 || s != strings.ToLower(s) {
+		return false
+	}
+	_, err := hex.DecodeString(s)
+	return err == nil
 }
 
 func randHex(n int) string {
@@ -176,7 +187,7 @@ func randHex(n int) string {
 func (q *Queue) Add(r dash.QueueRequest, body io.Reader, now time.Time) (*queued, error) {
 	now = now.UTC()
 	it := &queued{Box: r.Box, New: r.New, Size: r.Size, GPU: r.GPU, Checkout: r.Checkout, Ref: r.Ref,
-		Command: r.Command, Env: r.Env, Timeout: r.Timeout, Meta: r.Meta, QueuedAt: now}
+		Command: r.Command, Env: r.Env, Timeout: r.Timeout, Meta: r.Meta, OriginKey: r.OriginKey, QueuedAt: now}
 	if it.New {
 		it.Box = r.Box + "-" + randHex(2)
 	}

@@ -588,6 +588,31 @@ func (w *Watcher) queuedJobs() []dash.Job {
 	return out
 }
 
+// originConflict says whether box is already owned by another repo origin —
+// either as an existing instance or as an earlier waiting repo-box job (#380).
+func (w *Watcher) originConflict(box, originKey string) bool {
+	if originKey == "" {
+		return false
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	for _, in := range w.lastIns {
+		if in.Name == box && in.Config[jobrun.ThrowawayKey] != "true" {
+			if have := in.Config[jobrun.RepoOriginKey]; have != "" && have != originKey {
+				return true
+			}
+		}
+	}
+	if w.Queue != nil {
+		for _, o := range w.Queue.list() {
+			if !o.New && o.Box == box && o.OriginKey != "" && o.OriginKey != originKey {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // Enqueued records a job just added and works out its place and wait.
 func (w *Watcher) Enqueued(it *queued) dash.QueueReply {
 	w.mu.Lock()
@@ -798,7 +823,11 @@ func (w *Watcher) startJob(ctx context.Context, it *queued, reuse bool, sz mode.
 	}
 	if !reuse {
 		v, _ := setup(nil)
-		flags, devices := jobrun.LaunchFlags(sz, now.Add(idleTTL), it.New, "-c", jobrun.SetupKey+"="+v)
+		extra := []string{"-c", jobrun.SetupKey + "=" + v}
+		if !it.New && it.OriginKey != "" {
+			extra = append(extra, "-c", jobrun.RepoOriginKey+"="+it.OriginKey)
+		}
+		flags, devices := jobrun.LaunchFlags(sz, now.Add(idleTTL), it.New, extra...)
 		args := append([]string{"launch", "agent-base", box}, flags...)
 		if _, err := w.Incus.CLI(ctx, devices, args...); err != nil {
 			if jobrun.LimitRefusal.MatchString(err.Error()) {
@@ -817,8 +846,16 @@ func (w *Watcher) startJob(ctx context.Context, it *queued, reuse bool, sz mode.
 	// The repo's box may be stopped (idle cooling, or My PC's frozen-box
 	// stop). The setup reservation fences a new stop before it is started.
 	start, uid := false, ""
+	originMismatch := false
 	var until time.Time
 	reserved, err := w.Incus.SetConfigIf(ctx, box, func(in Instance) map[string]string {
+		originMismatch = false
+		if reuse && !it.New && it.OriginKey != "" {
+			if have := in.Config[jobrun.RepoOriginKey]; have != "" && have != it.OriginKey {
+				originMismatch = true
+				return nil
+			}
+		}
 		start, uid = reuse && !it.New && in.Status == "Stopped" && !mode.IsGPU(in.Config), boxUID(in)
 		if (in.Status != "Running" && !start) || jobrun.ThrowawayClaimed(in.Config, w.Now()) {
 			return nil
@@ -836,6 +873,9 @@ func (w *Watcher) startJob(ctx context.Context, it *queued, reuse bool, sz mode.
 	})
 	if err != nil {
 		return fmt.Errorf("reserve job setup: %w", err)
+	}
+	if originMismatch {
+		return fmt.Errorf("box %s belongs to another repo", box)
 	}
 	if !reserved {
 		dispatched = true // any competing reservation owns the box now

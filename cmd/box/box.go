@@ -551,9 +551,18 @@ type existingBoxSize string
 
 func (s existingBoxSize) Error() string { return "existing box has size " + string(s) }
 
-func reusableBox(in *instance, requestedSize string) error {
+type existingBoxOrigin struct{}
+
+func (existingBoxOrigin) Error() string { return "existing box belongs to another repo" }
+
+func reusableBox(in *instance, requestedSize string, checkOrigin bool, originKey string) error {
 	if in.Config[throwawayKey] == "true" {
 		return fmt.Errorf("box %s is a throwaway and cannot be reused", in.Name)
+	}
+	if checkOrigin {
+		if have := in.Config[jobrun.RepoOriginKey]; have != "" && have != originKey {
+			return existingBoxOrigin{}
+		}
 	}
 	if have := mode.SizeOf(in.Config).Name; requestedSize != "" && have != requestedSize {
 		return existingBoxSize(have)
@@ -1272,9 +1281,17 @@ func (a *App) runOnHost(ctx context.Context, o RunOpts, sz mode.Size, targetHost
 			return handleTurnAway(false, err)
 		}
 	}
+	checkOrigin := o.Box == ""
+	originKey := ""
+	if checkOrigin {
+		originKey = repoOriginKey(info.Repo)
+	}
 	if paused == "" && !o.New {
 		if inst = find(insts, box); inst != nil {
-			switch err := reusableBox(inst, o.Size); have := err.(type) {
+			switch err := reusableBox(inst, o.Size, checkOrigin, originKey); have := err.(type) {
+			case existingBoxOrigin:
+				a.warn(fmt.Sprintf("box: %s belongs to another repo, so this run uses a throwaway %s box", box, sz.Name))
+				o.New = true
 			case existingBoxSize:
 				fmt.Fprintf(a.Err, "box: %s is %s, so this run uses a throwaway %s box\n", box, string(have), sz.Name)
 				o.New = true
@@ -1314,9 +1331,13 @@ func (a *App) runOnHost(ctx context.Context, o RunOpts, sz mode.Size, targetHost
 	reused := false
 	repoKey := ""
 	if !o.New {
-		actual, paused, err := a.ensureBox(setupCtx, box, box+"."+id, inst, sz, o.Size)
+		actual, paused, err := a.ensureBox(setupCtx, box, box+"."+id, inst, sz, o.Size, checkOrigin, originKey)
 		var have existingBoxSize
+		var otherRepo existingBoxOrigin
 		switch {
+		case errors.As(err, &otherRepo):
+			a.warn(fmt.Sprintf("box: %s belongs to another repo, so this run uses a throwaway %s box", box, sz.Name))
+			o.New = true
 		case errors.As(err, &have):
 			fmt.Fprintf(a.Err, "box: %s is %s, so this run uses a throwaway %s box\n", box, string(have), sz.Name)
 			o.New = true
@@ -1599,13 +1620,17 @@ func (a *App) launchThrowaway(ctx context.Context, base string, insts []instance
 // ensureBox launches or starts a reused box and returns the size of the box it
 // actually used. When a concurrent run launches or starts it first, it carries
 // on with that one.
-func (a *App) ensureBox(ctx context.Context, box, job string, inst *instance, sz mode.Size, requestedSize string) (actual mode.Size, paused string, err error) {
+func (a *App) ensureBox(ctx context.Context, box, job string, inst *instance, sz mode.Size, requestedSize string, checkOrigin bool, originKey string) (actual mode.Size, paused string, err error) {
 	if inst != nil && inst.Status == "Running" {
 		return mode.SizeOf(inst.Config), "", nil
 	}
 	if inst == nil {
 		fmt.Fprintf(a.Err, "box: launching %s\n", box)
-		err = a.launch(ctx, box, idleTTL, false, sz, a.launchSetup(job, true)...)
+		config := a.launchSetup(job, true)
+		if checkOrigin && originKey != "" {
+			config = append(config, "-c", jobrun.RepoOriginKey+"="+originKey)
+		}
+		err = a.launch(ctx, box, idleTTL, false, sz, config...)
 	} else {
 		if _, err := a.reserveSetup(ctx, box, job, false, a.Project == mode.Project); err != nil {
 			return mode.Size{}, "", err
@@ -1628,7 +1653,7 @@ func (a *App) ensureBox(ctx context.Context, box, job string, inst *instance, sz
 		}
 		return mode.Size{}, "", err
 	}
-	if err := reusableBox(now, requestedSize); err != nil {
+	if err := reusableBox(now, requestedSize, checkOrigin, originKey); err != nil {
 		return mode.Size{}, "", err
 	}
 	switch {
@@ -1642,7 +1667,7 @@ func (a *App) ensureBox(ctx context.Context, box, job string, inst *instance, sz
 			if now, paused := a.check(ctx, box); paused != "" {
 				return mode.Size{}, paused, nil
 			} else if now != nil && now.Status == "Running" {
-				return mode.SizeOf(now.Config), "", reusableBox(now, requestedSize)
+				return mode.SizeOf(now.Config), "", reusableBox(now, requestedSize, checkOrigin, originKey)
 			}
 			return mode.Size{}, "", err
 		}

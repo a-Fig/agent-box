@@ -142,11 +142,16 @@ func (a *App) probeFleetCandidates(ctx context.Context, targets []fleetHost, req
 		repoKey = throwawayRepoKey(repoOrigin, sz)
 	}
 
+	originKey := ""
+	if req.Box == "" && req.Repo != "" {
+		originKey = repoOriginKey(repoOrigin)
+	}
+
 	candidates := make([]fleetCandidate, len(targets))
 	var wg sync.WaitGroup
 	for i, host := range targets {
 		wg.Go(func() {
-			candidates[i] = a.probeFleetCandidate(ctx, host, req, sz, targetBox, repoKey)
+			candidates[i] = a.probeFleetCandidate(ctx, host, req, sz, targetBox, repoKey, originKey)
 		})
 	}
 	// The controller's pause on cloud launches covers every cloud host.
@@ -165,7 +170,7 @@ func (a *App) probeFleetCandidates(ctx context.Context, targets []fleetHost, req
 	return candidates
 }
 
-func (a *App) probeFleetCandidate(ctx context.Context, host fleetHost, req pickRequest, sz mode.Size, targetBox, repoKey string) fleetCandidate {
+func (a *App) probeFleetCandidate(ctx context.Context, host fleetHost, req pickRequest, sz mode.Size, targetBox, repoKey, originKey string) fleetCandidate {
 	if host.Kind != "" {
 		c, err := a.newCloudHost(host)
 		if err != nil {
@@ -184,10 +189,12 @@ func (a *App) probeFleetCandidate(ctx context.Context, host fleetHost, req pickR
 	hostApp.Warn = func(string) {}
 
 	p := hostApp.probeHostStatus(hostCtx, hostProbeOpts{
-		repoName:   targetBox,
-		gpuRequest: sz.GPU,
-		exceptGPU:  req.Box,
-		strictCaps: true,
+		repoName:      targetBox,
+		checkOrigin:   req.Box == "" && req.Repo != "",
+		repoOriginKey: originKey,
+		gpuRequest:    sz.GPU,
+		exceptGPU:     req.Box,
+		strictCaps:    true,
 	})
 	// If the Incus probe timed out after connecting, capacity is incomplete:
 	// fail closed rather than treating partial caps as unlimited.
@@ -201,16 +208,17 @@ func (a *App) probeFleetCandidate(ctx context.Context, host fleetHost, req pickR
 		}
 	}
 	c := fleetCandidate{
-		Host:             host,
-		Priority:         host.Priority,
-		Reachable:        p.report.Reachable,
-		Error:            p.report.Error,
-		Mode:             p.report.Mode,
-		Sizes:            p.report.Sizes,
-		HasGPU:           p.hasGPU,
-		GPUHolders:       p.gpuHolders,
-		RepoBox:          p.report.RepoBox,
-		RepoBoxThrowaway: p.repoBoxThrowaway,
+		Host:               host,
+		Priority:           host.Priority,
+		Reachable:          p.report.Reachable,
+		Error:              p.report.Error,
+		Mode:               p.report.Mode,
+		Sizes:              p.report.Sizes,
+		HasGPU:             p.hasGPU,
+		GPUHolders:         p.gpuHolders,
+		RepoBox:            p.report.RepoBox,
+		RepoBoxThrowaway:   p.repoBoxThrowaway,
+		RepoBoxOtherOrigin: p.repoBoxOtherOrigin,
 	}
 	if !c.Reachable || c.Error != "" || hostApp.boxdDisabled {
 		return c
@@ -227,7 +235,7 @@ func (a *App) probeFleetCandidate(ctx context.Context, host fleetHost, req pickR
 	if hostPrio != nil {
 		c.Priority = *hostPrio
 	}
-	if wantsPooledThrowaway(req, sz, p.report.RepoBox, p.repoBoxThrowaway, targetBox) &&
+	if wantsPooledThrowaway(req, sz, p.report.RepoBox, p.repoBoxThrowaway, p.repoBoxOtherOrigin, targetBox) &&
 		repoKey != "" &&
 		hasClaimableThrowaway(p.keptThrowaways, repoKey, sz.Name, hostApp.Now()) &&
 		hostApp.poolEnabled(hostCtx) {
@@ -236,11 +244,11 @@ func (a *App) probeFleetCandidate(ctx context.Context, host fleetHost, req pickR
 	return c
 }
 
-func wantsPooledThrowaway(req pickRequest, sz mode.Size, repoBox *RepoBox, repoBoxThrowaway bool, targetBox string) bool {
+func wantsPooledThrowaway(req pickRequest, sz mode.Size, repoBox *RepoBox, repoBoxThrowaway, repoBoxOtherOrigin bool, targetBox string) bool {
 	if req.Fresh || sz.GPU {
 		return false
 	}
-	if req.New {
+	if req.New || repoBoxOtherOrigin {
 		return true
 	}
 	return req.ExplicitSize && repoBox != nil && !repoBoxThrowaway && boxMatches(repoBox, targetBox) && repoBox.Size != sz.Name

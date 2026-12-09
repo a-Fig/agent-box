@@ -882,3 +882,76 @@ func TestQueueRechecksIdleRepoBoxBeforeARetriedDelete(t *testing.T) {
 		t.Fatalf("queued: %+v", q)
 	}
 }
+
+func TestQueueRecordsAndEnforcesRepoOrigin(t *testing.T) {
+	aliceKey := strings.Repeat("a", 64)
+	bobKey := strings.Repeat("b", 64)
+
+	// Start with no room so Alice's and Bob's repo-box jobs queue while utils doesn't exist yet.
+	r := newQueueRig(t, map[string]string{"user.agent-box.mode": "full", "limits.memory": "1GiB", "limits.instances": "10"})
+
+	aliceReq := small("utils", "alice")
+	aliceReq.New = false
+	aliceReq.OriginKey = aliceKey
+	code, aliceRep, eb := r.enqueue(aliceReq, "ALICE")
+	if code != 201 || !strings.HasPrefix(aliceRep.Job, "utils.") {
+		t.Fatalf("alice enqueue: %d %+v %+v", code, aliceRep, eb)
+	}
+
+	// Bob queues for the same box name with a different origin: boxd must switch Bob to a throwaway.
+	bobReq := small("utils", "bob")
+	bobReq.New = false
+	bobReq.OriginKey = bobKey
+	code, bobRep, eb := r.enqueue(bobReq, "BOB")
+	if code != 201 || !strings.HasPrefix(bobRep.Job, "utils-") {
+		t.Fatalf("bob enqueue = %d %+v %+v, want throwaway utils-*", code, bobRep, eb)
+	}
+
+	// Invalid originKey is rejected.
+	badReq := small("utils", "bad")
+	badReq.New = false
+	badReq.OriginKey = "not-a-sha256"
+	if code, _, _ := r.enqueue(badReq, "BAD"); code != 400 {
+		t.Fatalf("invalid originKey status = %d, want 400", code)
+	}
+
+	// Give the host room so Alice's queued job launches utils and stamps user.box.origin.
+	r.f.set(func() { r.f.cfg["limits.memory"] = "8GiB" })
+	r.c.add(3 * time.Second)
+	r.poll()
+	var launchCmd string
+	for _, cmd := range r.f.cli {
+		if strings.HasPrefix(cmd, "launch agent-base utils ") {
+			launchCmd = cmd
+			break
+		}
+	}
+	if launchCmd == "" || !strings.Contains(launchCmd, jobrun.RepoOriginKey+"="+aliceKey) {
+		t.Fatalf("launch utils cmd = %q (all cli: %v), want %s=%s", launchCmd, r.f.cli, jobrun.RepoOriginKey, aliceKey)
+	}
+
+	// Once utils exists with Alice's origin, a later enqueue from Bob also switches to a throwaway.
+	r.c.add(3 * time.Second)
+	r.poll() // refresh lastIns with utils
+	code, bobRep2, eb := r.enqueue(bobReq, "BOB2")
+	if code != 201 || !strings.HasPrefix(bobRep2.Job, "utils-") {
+		t.Fatalf("second bob enqueue = %d %+v %+v, want throwaway utils-*", code, bobRep2, eb)
+	}
+
+	// Even if a conflicting repo-box job bypassed enqueue checks (race), startJob refuses to reuse Alice's box.
+	raced, err := r.w.Queue.Add(bobReq, strings.NewReader("RACED"), r.c.now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.w.Enqueued(raced)
+	r.c.add(3 * time.Second)
+	r.poll()
+	if j, ok := r.w.QueuedView(raced.Job); ok {
+		t.Fatalf("raced job still queued/started: %+v", j)
+	}
+	for _, j := range r.w.State().Jobs {
+		if j.Box == "utils" && j.ID == raced.ID && j.State != dash.JobLost {
+			t.Fatalf("raced job ran in Alice's box: %+v", j)
+		}
+	}
+}

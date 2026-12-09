@@ -14,8 +14,9 @@ import (
 
 // repo is the local git worktree a run starts from.
 type repo struct {
-	Top  string // worktree root
-	Name string // box-safe name: the origin repo's name, else the folder's
+	Top    string // worktree root
+	Name   string // box-safe name: the origin repo's name, else the folder's
+	Origin string // credential-free origin URL, or "" when the repo has no origin
 }
 
 func git(ctx context.Context, r Runner, dir string, env []string, args ...string) (string, error) {
@@ -41,11 +42,13 @@ func openRepo(ctx context.Context, r Runner, dir string) (repo, error) {
 		return repo{}, err
 	}
 	base := filepath.Base(top)
+	var origin string
 	// Worktrees often have meaningless folder names; the origin URL names the repo.
-	if url, err := git(ctx, r, top, nil, "remote", "get-url", "origin"); err == nil && url != "" {
-		base = path.Base(strings.ReplaceAll(strings.TrimSuffix(url, "/"), ":", "/"))
+	if raw, err := git(ctx, r, top, nil, "remote", "get-url", "origin"); err == nil && raw != "" {
+		origin = stripCredentials(raw)
+		base = path.Base(strings.ReplaceAll(strings.TrimSuffix(raw, "/"), ":", "/"))
 	}
-	return repo{Top: top, Name: boxName(strings.TrimSuffix(base, ".git"))}, nil
+	return repo{Top: top, Name: boxName(strings.TrimSuffix(base, ".git")), Origin: origin}, nil
 }
 
 var nonName = regexp.MustCompile(`[^a-z0-9]+`)
