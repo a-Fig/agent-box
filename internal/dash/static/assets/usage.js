@@ -42,7 +42,7 @@ const RUN_SCALES = [
   ["log", "Log", "Logarithmic scale: short and long runs stay readable side by side."],
   ["linear", "Linear", "Linear scale: horizontal distance is proportional to elapsed time."],
 ];
-const RESULT = { pass: "Passed", fail: "Failed" };
+const RESULT = Object.assign(Object.create(null), { pass: "Passed", fail: "Failed" });
 
 // Human-friendly duration ticks for the log and linear axes.
 const LOG_TICKS = [1, 2, 5, 10, 30, 60, 120, 300, 600, 1800, 3600, 7200, 14400, 43200, 86400];
@@ -66,33 +66,44 @@ function rowColor(by, key) {
   return "var(--bp-s7)";
 }
 
-// Width estimate in SVG px that accounts for wide glyphs (W, M, uppercase, non-ASCII), so long
-// unbroken names stay clear of the job count column and labels stay inside the viewBox.
-function textW(str, size = 10) {
+// Measure text width in CSS pixels via an offscreen canvas using the page's active sans font,
+// falling back to a conservative glyph-width estimate when canvas measurement isn't available.
+let measureCtx = null;
+function textW(str, size = 10, weight = 400) {
+  str = String(str);
+  if (typeof document !== "undefined") {
+    try {
+      if (!measureCtx) measureCtx = document.createElement("canvas").getContext("2d");
+      if (measureCtx) {
+        const fam = getComputedStyle(document.body).fontFamily || "sans-serif";
+        measureCtx.font = `${weight} ${size}px ${fam}`;
+        return measureCtx.measureText(str).width * 1.04;
+      }
+    } catch {}
+  }
   let em = 0;
   for (const ch of str) {
-    if (ch === " ") em += 0.3;
-    else if ("ilI1.:,;'|!".includes(ch)) em += 0.36;
-    else if ("MWmw@%".includes(ch)) em += 0.92;
-    else if (ch >= "A" && ch <= "Z") em += 0.72;
-    else if (ch.charCodeAt(0) > 127) em += 0.96;
-    else em += 0.58;
+    if (ch === " ") em += 0.32;
+    else if ("ilI.:,;'|!".includes(ch)) em += 0.38;
+    else if ("MWmw@%".includes(ch)) em += 1.05;
+    else if (ch >= "A" && ch <= "Z") em += 0.78;
+    else if (ch.charCodeAt(0) > 127) em += 1.0;
+    else em += 0.64;
   }
   return em * size;
 }
 
-function fitText(text, maxPx, size = 12) {
-  if (textW(text, size) <= maxPx) return text;
-  const ell = textW("…", size);
-  let out = "";
-  let w = ell;
-  for (const ch of text) {
-    const cw = textW(ch, size);
-    if (w + cw > maxPx) break;
-    out += ch;
-    w += cw;
+function fitText(text, maxPx, size = 12, weight = 500) {
+  text = String(text);
+  if (textW(text, size, weight) <= maxPx) return text;
+  const ell = textW("…", size, weight);
+  let lo = 0, hi = text.length;
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2);
+    if (textW(text.slice(0, mid), size, weight) + ell <= maxPx) lo = mid;
+    else hi = mid - 1;
   }
-  return (out || text[0] || "") + "…";
+  return (lo > 0 ? text.slice(0, lo) : "") + "…";
 }
 
 // Seconds-preserving duration for tooltips so distinct >= 1h durations stay distinguishable.
@@ -199,7 +210,7 @@ function runTimesPlot(rt, by, scale = "log", width = 640) {
 
   const rows = [
     { key: "all", name: "All jobs", r: rt.all, all: true, color: "var(--foreground)" },
-    ...names.slice(0, 8).map((k) => ({ key: k, name: RESULT[k] || k || "(none)", r: rt[by][k], all: false, color: rowColor(by, k) })),
+    ...names.slice(0, 8).map((k) => ({ key: by + "-" + k, name: (by === "byResult" ? RESULT[k] : null) || k || "(none)", r: rt[by][k], all: false, color: rowColor(by, k) })),
   ];
   const hasRowIQR = (r) => r.p25 != null && r.p75 != null;
   const anyIQR = rows.some(({ r }) => hasRowIQR(r));
@@ -335,18 +346,19 @@ function runTimesPlot(rt, by, scale = "log", width = 640) {
     const tail = tailOf(r);
     const rowIQR = hasRowIQR(r);
 
-    // Row label and job count, budgeted by rendered width so wide glyphs never collide.
+    // Row label and job count, budgeted by measured font width so wide glyphs never collide.
+    const nameWeight = all ? 600 : 500;
     if (narrow) {
       const jobsText = plural(r.jobs, "job");
-      const nameMax = Math.max(40, W - textW(jobsText, 11) - 12);
+      const nameMax = Math.max(40, W - textW(jobsText, 11, 400) - 12);
       kids.push(
-        s("text", { class: all ? "bp-name bp-name-all" : "bp-name", x: 0, y: rowTop + 13 }, fitText(name, nameMax, 12)),
+        s("text", { class: all ? "bp-name bp-name-all" : "bp-name", x: 0, y: rowTop + 13 }, fitText(name, nameMax, 12, nameWeight)),
         s("text", { class: "bp-jobs", x: W, y: rowTop + 13, "text-anchor": "end" }, jobsText),
       );
     } else {
       const nameMax = Math.max(40, jobsX - maxJobsW - 10);
       kids.push(
-        s("text", { class: all ? "bp-name bp-name-all" : "bp-name", x: 0, y: cy + 3.5 }, fitText(name, nameMax, 12)),
+        s("text", { class: all ? "bp-name bp-name-all" : "bp-name", x: 0, y: cy + 3.5 }, fitText(name, nameMax, 12, nameWeight)),
         s("text", { class: "bp-jobs", x: jobsX, y: cy + 3.5, "text-anchor": "end" }, String(r.jobs)),
       );
     }

@@ -59,7 +59,7 @@ test("renders a log-scale box plot with numeric labels and switches between spli
   assert.ok(logTicks.length >= 3 && logTicks[0] !== "0", "expected positive log ticks, got " + JSON.stringify(logTicks));
 
   // Hovering a row shows all exact percentiles in the tooltip.
-  await svg.locator('[data-key="run-row-medium"]').hover();
+  await svg.locator('[data-key="run-row-bySize-medium"]').hover();
   const tipText = await page.locator(".tip").textContent();
   assert.match(tipText, /medium · \d+ jobs/);
   assert.match(tipText, /p50 \(median\):/);
@@ -128,15 +128,19 @@ test("places 0s on its own tick on log scale, omits box without quartiles, and k
 
 test("redraws on narrow resize while keeping keyboard focus, prevents label overlap, and preserves tooltip seconds", async (t) => {
   const wideName = "W".repeat(24);
+  const onesName = "1".repeat(48);
   const { page, errors } = await historyPage(t, {
     viewport: { width: 550, height: 844 },
     arrange: (hist) => {
       hist.runTimes = {
-        all: { jobs: 25, mean: 43200, p10: 60, p25: 600, p50: 3600, p75: 28800, p90: 86429, p99: 86459, max: 86459 },
+        all: { jobs: 247, mean: 43200, p10: 60, p25: 600, p50: 3600, p75: 28800, p90: 86429, p99: 86459, max: 86459 },
         byResult: {},
         bySize: {},
         byRepo: {
-          [wideName]: { jobs: 25, mean: 43200, p10: 60, p25: 600, p50: 3600, p75: 28800, p90: 86429, p99: 86459, max: 86459 },
+          [wideName]: { jobs: 111, mean: 43200, p10: 60, p25: 600, p50: 3600, p75: 28800, p90: 86429, p99: 86459, max: 86459 },
+          [onesName]: { jobs: 111, mean: 300, p10: 60, p25: 120, p50: 240, p75: 400, p90: 600, p99: 900, max: 900 },
+          constructor: { jobs: 15, mean: 120, p10: 30, p25: 60, p50: 100, p75: 180, p90: 240, p99: 300, max: 300 },
+          all: { jobs: 10, mean: 90, p10: 20, p25: 40, p50: 80, p75: 120, p90: 180, p99: 210, max: 210 },
         },
         byKind: {},
       };
@@ -147,9 +151,10 @@ test("redraws on narrow resize while keeping keyboard focus, prevents label over
   await card.locator('[data-key="run-by-byRepo"][aria-pressed="true"]').waitFor();
   const svg = card.locator("svg.bp-plot");
   const initialW = await svg.evaluate((el) => Number(el.getAttribute("viewBox").split(" ")[2]));
+  assert.ok((await svg.locator(".bp-name").allTextContents()).includes("constructor"));
 
-  // Focus the repo row via keyboard, then resize from 550px to 320px (same media-query breakpoint).
-  const targetKey = "run-row-" + wideName;
+  // Focus the repo named "all" (not the aggregate "All jobs" row), then resize from 550px to 320px.
+  const targetKey = "run-row-byRepo-all";
   await svg.locator(`[data-key="${targetKey}"]`).focus();
   await page.setViewportSize({ width: 320, height: 844 });
   await page.waitForFunction(
@@ -159,7 +164,7 @@ test("redraws on narrow resize while keeping keyboard focus, prevents label over
     },
     initialW,
   );
-  // Keyboard focus stays on the same row after the resize redraw.
+  // Keyboard focus stays on the repo row "all", not the aggregate "All jobs" row.
   assert.equal(await page.evaluate(() => document.activeElement?.dataset?.key), targetKey);
 
   // Every text element in the SVG stays inside the SVG's horizontal bounds, and row names don't overlap job counts.
@@ -184,7 +189,7 @@ test("redraws on narrow resize while keeping keyboard focus, prevents label over
   assert.deepEqual(bounds.overlaps, [], "row names overlapped job counts: " + JSON.stringify(bounds.overlaps));
 
   // Tooltip wraps long unbroken repo names and preserves seconds for >= 1h durations.
-  await svg.locator(`[data-key="${targetKey}"]`).hover();
+  await svg.locator(`[data-key="run-row-byRepo-${wideName}"]`).hover();
   const tipCheck = await page.locator(".tip").evaluate((el) => ({
     text: el.textContent,
     overflows: el.scrollWidth > el.clientWidth + 1,
