@@ -491,6 +491,9 @@ func (w *Watcher) settle(key string, j *dash.Job, before dash.Job) {
 		}
 		w.record(r)
 		delete(w.live, key)
+		if j.QueueJob != "" {
+			delete(w.movedBox, j.QueueJob) // History now owns the persisted QueueJob lookup
+		}
 		w.reapEnded(j)
 	}
 	if ended || !reflect.DeepEqual(before, *j) {

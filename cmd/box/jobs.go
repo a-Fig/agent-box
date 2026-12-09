@@ -469,9 +469,22 @@ func (a *App) Pull(ctx context.Context, target, remote, local string) (string, e
 	if err := validatePullArgs(remote, local); err != nil {
 		return "", err
 	}
-	// Resolve a moved queued job before touching the guest when this client
-	// queued it, or before pulling an absolute path whose job isn't in id.Box.
-	if lookup.app.wasQueued(lookup.id.ID) || (path.IsAbs(remote) && !lookup.app.jobInBox(ctx, lookup.id.Bare)) {
+	if path.IsAbs(remote) {
+		origBox := lookup.id.Box
+		if lookup.app.wasQueued(lookup.id.ID) {
+			lookup = lookup.resolveMoved(ctx)
+		}
+		// An absolute path outside /work bypasses checkout ownership checks, so
+		// require either a resolved moved destination or positive evidence that
+		// the job actually ran in the original box before transferring (#380).
+		if lookup.id.Box == origBox && !lookup.app.jobExistsInBox(ctx, lookup.id) {
+			if moved := lookup.resolveMoved(ctx); moved.id.Box != lookup.id.Box {
+				lookup = moved
+			} else {
+				return "", fmt.Errorf("job %s was not found on %s", lookup.id.ID, lookup.id.Box)
+			}
+		}
+	} else if lookup.app.wasQueued(lookup.id.ID) {
 		lookup = lookup.resolveMoved(ctx)
 	}
 	got, err := lookup.app.pull(ctx, lookup.id.Box, lookup.id.Bare, remote, local)
@@ -481,6 +494,24 @@ func (a *App) Pull(ctx context.Context, target, remote, local string) (string, e
 		}
 	}
 	return got, err
+}
+
+// jobExistsInBox reports whether any job marker (.log, .repo, or .exit) for id
+// exists inside id.Box (running, frozen, or stopped).
+func (a *App) jobExistsInBox(ctx context.Context, id jobID) bool {
+	look, cancel := context.WithTimeout(ctx, pollTimeout)
+	defer cancel()
+	p := workRoot + "/.box/" + id.Bare
+	res, err := a.incus(look, Cmd{Args: []string{"exec", a.target(id.Box), "--", "test", "-e", p + ".log", "-o", "-e", p + ".repo", "-o", "-e", p + ".exit"}})
+	if err == nil && res.Code == 0 {
+		return true
+	}
+	for _, ext := range []string{".repo", ".exit", ".log"} {
+		if _, ok := a.onDisk(look, id, ext); ok {
+			return true
+		}
+	}
+	return false
 }
 
 func validatePullArgs(remote, local string) error {

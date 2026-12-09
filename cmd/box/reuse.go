@@ -20,11 +20,11 @@ import (
 
 // repoOriginKey hashes a repo's origin identity so a repo box only serves runs
 // from the same origin, without storing any URL or credentials in shared Incus
-// config. HTTP(S) drops credentials/query/fragment and ".git" so clones of the
-// same repo share a box; SSH and SCP keep the account username and preserve
-// the path suffix (self-hosted SSH paths like /srv/utils and /srv/utils.git
-// can be distinct repos); local paths resolve relative to repoTop and preserve
-// ".git". Returns "" when the repo has no origin.
+// config. HTTP(S) drops credentials/query/fragment; SSH and SCP keep the
+// account username (never password); local paths resolve relative to repoTop.
+// All schemes preserve any ".git" path suffix so self-hosted servers or local
+// directories with both "utils" and "utils.git" stay distinct. Returns "" when
+// the repo has no origin.
 func repoOriginKey(repoTop, rawOrigin string) string {
 	raw := strings.TrimSpace(rawOrigin)
 	if raw == "" {
@@ -53,7 +53,7 @@ func repoOriginKey(repoTop, rawOrigin string) string {
 			u.Path = strings.TrimRight(u.Path, "/")
 		default:
 			u.User = nil
-			u.Path = strings.TrimSuffix(strings.TrimRight(u.Path, "/"), ".git")
+			u.Path = strings.TrimRight(u.Path, "/")
 		}
 		canonical = u.String()
 	case isSCPOrigin(raw):

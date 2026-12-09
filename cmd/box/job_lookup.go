@@ -117,7 +117,11 @@ func (l jobLookup) job(ctx context.Context, wait time.Duration) (JobResult, erro
 		return r, err
 	}
 	if l.app.wasQueued(l.id.ID) || (l.app.dashboardURL != "" && !l.app.jobInBox(ctx, l.id.Bare)) {
+		origBox := l.id.Box
 		l = l.resolveMoved(ctx)
+		if l.id.Box != origBox {
+			l.app.warn(fmt.Sprintf("box: %s belongs to another repo, so this run uses a throwaway box (%s)", origBox, l.id.Box))
+		}
 	}
 	r, err := l.app.job(ctx, l.id, wait, nil)
 	r.Host = l.host

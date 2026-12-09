@@ -956,20 +956,30 @@ func (a *App) reserveSetup(ctx context.Context, box, job string, pooled, lease, 
 	if err != nil {
 		return time.Time{}, err
 	}
-	if err := check(); err != nil {
-		var otherRepo existingBoxOrigin
-		if errors.As(err, &otherRepo) {
-			// Best-effort cleanup if the box was replaced between precheck and
-			// config set: clear user.box.setup only when we are still its owner.
-			if raw, gerr := a.incusOK(ctx, "config", "get", a.target(box), jobrun.SetupKey); gerr == nil {
-				if owner, _ := jobrun.SetupOwner(map[string]string{jobrun.SetupKey: strings.TrimSpace(raw)}); owner == job {
-					_, _ = a.incusOK(ctx, "config", "set", a.target(box), jobrun.SetupKey+"=")
-				}
-			}
+	return until, check()
+}
+
+// releaseMisplacedSetup cleans up a setup reservation (and restores prior
+// expiry on custom projects) when reserveSetup's postcheck detects that the
+// box was replaced by another repo's box between precheck and config set.
+func (a *App) releaseMisplacedSetup(ctx context.Context, box, job, prior string) {
+	ctx, cancel := a.probeCtx(ctx)
+	defer cancel()
+	_ = jobrun.RetryETag(ctx, func() error {
+		raw, err := a.incusOK(ctx, "config", "get", a.target(box), jobrun.SetupKey)
+		if err != nil {
+			return err
 		}
-		return time.Time{}, err
-	}
-	return until, nil
+		if owner, _ := jobrun.SetupOwner(map[string]string{jobrun.SetupKey: strings.TrimSpace(raw)}); owner != job {
+			return nil
+		}
+		args := []string{"config", "set", a.target(box), jobrun.SetupKey + "="}
+		if prior != "" {
+			args = append(args, expiresKey+"="+prior)
+		}
+		_, err = a.incusOK(ctx, args...)
+		return err
+	})
 }
 
 // leaseValue reads the box's setup reservation and returns job's lease over
@@ -1388,9 +1398,7 @@ func (a *App) runOnHost(ctx context.Context, o RunOpts, sz mode.Size, targetHost
 			}
 			until, err = a.reserveSetup(setupCtx, box, box+"."+id, false, a.Project == mode.Project, checkOrigin, originKey)
 			if errors.As(err, &otherRepo) {
-				if prior != "" {
-					a.restoreExpiry(setupCtx, box, box+"."+id, prior)
-				}
+				a.releaseMisplacedSetup(setupCtx, box, box+"."+id, prior)
 				sz = origSz
 				info.Size, info.GPU = sz.Name, sz.GPU
 				prior = ""

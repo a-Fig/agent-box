@@ -54,10 +54,14 @@ func TestRepoOriginKey(t *testing.T) {
 		t.Fatalf("empty origin = %q, want empty", got)
 	}
 	a1 := repoOriginKey("", "https://github.com/alice/utils.git")
-	a2 := repoOriginKey("", "https://GITHUB.COM/alice/utils/")
-	a3 := repoOriginKey("", "https://x-access-token:secret@github.com/alice/utils?token=abc#frag")
+	a2 := repoOriginKey("", "https://GITHUB.COM/alice/utils.git/")
+	a3 := repoOriginKey("", "https://x-access-token:secret@github.com/alice/utils.git?token=abc#frag")
 	if a1 == "" || a1 != a2 || a1 != a3 {
 		t.Fatalf("normalized HTTPS keys differ: %q %q %q", a1, a2, a3)
+	}
+	// Self-hosted HTTP(S) paths preserve .git so /srv/utils and /srv/utils.git stay distinct.
+	if repoOriginKey("", "https://git.example.com/srv/utils") == repoOriginKey("", "https://git.example.com/srv/utils.git") {
+		t.Fatal("distinct HTTPS paths /srv/utils and /srv/utils.git hashed identically")
 	}
 	if b := repoOriginKey("", "https://github.com/bob/utils.git"); b == a1 {
 		t.Fatalf("alice and bob hashed identically: %q", a1)
@@ -112,14 +116,14 @@ func TestOpenRepoBoxNameDropsQueryToken(t *testing.T) {
 	if rp.Origin != "https://github.com/alice/utils.git" {
 		t.Fatalf("rp.Origin = %q, want credential-free URL", rp.Origin)
 	}
-	if want := repoOriginKey("", "https://github.com/alice/utils"); rp.OriginKey != want {
+	if want := repoOriginKey("", "https://github.com/alice/utils.git"); rp.OriginKey != want {
 		t.Fatalf("rp.OriginKey = %q, want %q", rp.OriginKey, want)
 	}
 }
 
 func TestRunRecordsAndEnforcesRepoOrigin(t *testing.T) {
 	aliceDir := newRepoWithOrigin(t, "wt-alice", "https://github.com/alice/utils.git")
-	aliceSameDir := newRepoWithOrigin(t, "wt-alice-2", "https://token:secret@github.com/alice/utils")
+	aliceSameDir := newRepoWithOrigin(t, "wt-alice-2", "https://token:secret@GITHUB.COM/alice/utils.git/")
 	bobDir := newRepoWithOrigin(t, "wt-bob", "https://github.com/bob/utils.git")
 	localDir := newRepoWithOrigin(t, "utils", "")
 
@@ -319,6 +323,52 @@ func TestRunDirectReplacementDuringSnapshotFallsBackToThrowaway(t *testing.T) {
 			t.Fatalf("pushed file %q into Alice's replacement box", target)
 		}
 	}
+
+	// Also verify rollback when replacement happens *between* reserveSetup's precheck
+	// and config set on a custom project: both expiry and setup owner must be restored.
+	const priorExpiry = "2026-11-23T14:00:00Z"
+	f2 := &fakePC{
+		t:    t,
+		exit: "0",
+		insts: []instance{{
+			Name:   "utils",
+			Status: "Running",
+			Config: map[string]string{
+				"user.box.size":      "medium",
+				expiresKey:           priorExpiry,
+				jobrun.RepoOriginKey: bobKey,
+			},
+		}},
+	}
+	a2, out2 := testApp(f2)
+	a2.Project = "custom"
+	midReplaced := false
+	a2.R = lookupRunner(func(ctx context.Context, c Cmd) (Result, error) {
+		// Replace utils right before reserveSetup's config set writes expires+setup.
+		if c.Name == "incus" && len(c.Args) >= 5 && c.Args[2] == "config" && c.Args[3] == "set" &&
+			strings.HasSuffix(c.Args[4], ":utils") && !midReplaced {
+			midReplaced = true
+			f2.mu.Lock()
+			f2.inst("utils").Config[jobrun.RepoOriginKey] = aliceKey
+			f2.mu.Unlock()
+		}
+		// fakePC expects --project agents; rewrite custom -> agents for the mock.
+		if c.Name == "incus" && len(c.Args) >= 2 && c.Args[1] == "custom" {
+			args := append([]string(nil), c.Args...)
+			args[1] = "agents"
+			c.Args = args
+		}
+		return f2.Run(ctx, c)
+	})
+	r2, err := a2.Run(context.Background(), RunOpts{Dir: bobDir, Cmd: []string{"true"}})
+	if err != nil || r2.Code != 0 || !strings.HasPrefix(r2.Box, "utils-") {
+		t.Fatalf("mid-reserve replaced run = %+v, %v\n%s", r2, err, out2)
+	}
+	alice2 := f2.inst("utils")
+	if alice2.Config[expiresKey] != priorExpiry || alice2.Config[jobrun.SetupKey] != "" {
+		t.Fatalf("replacement box not rolled back: expires=%q (want %q), setup=%q (want empty)",
+			alice2.Config[expiresKey], priorExpiry, alice2.Config[jobrun.SetupKey])
+	}
 }
 
 func TestStatusAndFleetPickIgnoreOtherReposBox(t *testing.T) {
@@ -441,8 +491,18 @@ func TestMovedQueuedJobFollowPullCancel(t *testing.T) {
 	if err != nil || r.State != stateDone || r.Box != movedBox || r.Code != 0 {
 		t.Fatalf("lookup.job = %+v, %v\n%s", r, err, out)
 	}
+	if !strings.Contains(out.String(), "box: utils belongs to another repo, so this run uses a throwaway box (utils-ab12)") {
+		t.Fatalf("lookup.job missing origin-conflict warning:\n%s", out)
+	}
 
 	// Pull with an absolute path outside /work must pull from utils-ab12, never Alice's utils.
+	// Simulate origJob markers not existing in Alice's utils box.
+	a.R = lookupRunner(func(ctx context.Context, c Cmd) (Result, error) {
+		if c.Name == "incus" && len(c.Args) >= 6 && c.Args[2] == "exec" && strings.HasSuffix(c.Args[3], ":utils") && c.Args[5] == "test" {
+			return Result{Code: 1}, nil
+		}
+		return f.Run(ctx, c)
+	})
 	dst := t.TempDir()
 	gotPath, err := a.Pull(context.Background(), origJob, "/etc/target", dst)
 	if err != nil {
@@ -452,6 +512,17 @@ func TestMovedQueuedJobFollowPullCancel(t *testing.T) {
 	if err != nil || !strings.HasPrefix(string(data), "pc:"+movedBox+"/") {
 		t.Fatalf("pulled content = %q (%v), want pc:%s/...", string(data), err, movedBox)
 	}
+
+	// During a boxd outage (500), an absolute-path Pull must refuse rather than reading Alice's utils box.
+	origHTTP := a.HTTP
+	a.HTTP = func(*http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: 500, Body: io.NopCloser(strings.NewReader(`{"error":"down"}`))}, nil
+	}
+	if _, err := a.Pull(context.Background(), origJob, "/etc/target", t.TempDir()); err == nil || !strings.Contains(err.Error(), "was not found on utils") {
+		t.Fatalf("Pull during boxd outage = %v, want refused not-found error", err)
+	}
+	a.HTTP = origHTTP
+	a.R = f
 
 	// CancelAny with a local queued record resolves utils-ab12 before touching utils.
 	var cancelTargets []string

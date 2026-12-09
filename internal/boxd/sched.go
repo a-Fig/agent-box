@@ -656,6 +656,7 @@ func (w *Watcher) CancelQueued(job, by string) bool {
 	}
 	w.Queue.Remove(it.Job)
 	delete(w.qview, it.Job)
+	delete(w.movedBox, it.Job)
 	w.record(record{Type: recQueueCancel, Job: &it.view, Control: &controlRec{Action: "cancel", Target: it.Job, By: by}})
 	w.emit(dash.Event{Name: dash.EventJobGone, Data: dash.JobGone{Key: it.view.Key}})
 	return true
@@ -706,6 +707,7 @@ func (w *Watcher) dropQueued(it *queued, j dash.Job, now time.Time, why string) 
 	w.Queue.Remove(it.Job)
 	delete(w.qview, it.Job)
 	delete(w.noRoom, it.Job)
+	delete(w.movedBox, it.Job)
 	if j.Key != it.view.Key {
 		w.emit(dash.Event{Name: dash.EventJobGone, Data: dash.JobGone{Key: it.view.Key}})
 	}
@@ -832,8 +834,10 @@ func (w *Watcher) startQueued(it *queued, reuse bool, sz mode.Size, evict []Inst
 		if it.runJob() != it.Job {
 			w.movedBox[it.Job] = it.Box
 		}
-		w.started[it.Job] = j // GET /api/queue/{job} until a scan sees it
-		w.leaveQueue(it, j)   // the next scan announces it running
+		if _, alreadySeen := w.jobByID(it.Box, it.ID); !alreadySeen {
+			w.started[it.Job] = j // GET /api/queue/{job} until a scan sees it
+		}
+		w.leaveQueue(it, j) // the next scan announces it running
 	}
 }
 

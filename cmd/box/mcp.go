@@ -637,6 +637,7 @@ func callTool(ctx context.Context, base *App, params json.RawMessage, notify fun
 				return jobResult(JobResult{Job: lookup.id.ID, Box: j.Box, Host: lookup.host, State: stateQueued, Position: j.Position, Why: j.Why, Source: j.Source}, nil, "", warnings)
 			}
 			if moved, ok := movedJobID(lookup.id, j); ok {
+				a.warn(fmt.Sprintf("box: %s belongs to another repo, so this run uses a throwaway box (%s)", lookup.id.Box, moved.Box))
 				lookup.id = moved
 			}
 		}

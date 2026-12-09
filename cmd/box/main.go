@@ -263,6 +263,7 @@ func run(ctx context.Context, a *App, args []string, stdin io.Reader) int {
 			} else {
 				if queueErr == nil {
 					if moved, ok := movedJobID(lookup.id, j); ok {
+						a.warn(fmt.Sprintf("box: %s belongs to another repo, so this run uses a throwaway box (%s)", lookup.id.Box, moved.Box))
 						lookup.id = moved
 					}
 				}
