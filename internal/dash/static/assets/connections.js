@@ -21,6 +21,14 @@ let loadErr = "";
 let open = null; // { what: "add" | "set", key }: the form that is open, by kind ID or host name
 let busy = null; // the key a command is running for
 const results = new Map(); // key → { ok, error, log } of the last command run for it
+// key → { flag: value }: what is typed in an open form, so a redraw (a command starting or ending,
+// Check again) puts it back. Kept only in this page, and dropped when the form closes.
+const drafts = new Map();
+
+function close(key) {
+  open = null;
+  drafts.delete(key);
+}
 let ver = 0; // the page redraws in the window only when this moves, so typing survives events
 
 function bump() {
@@ -55,7 +63,7 @@ async function run(key, op, arg) {
   try {
     const res = await call(op, arg);
     results.set(key, res);
-    if (res.ok) open = null;
+    if (res.ok) close(key);
   } catch (e) {
     results.set(key, { ok: false, error: String(e?.message || e), log: "" });
   } finally {
@@ -70,6 +78,8 @@ const DOTS = { ok: "dot-on", warn: "dot-warn", down: "dot-off" };
 
 function field(f, value, key) {
   const id = "conn-" + key + "-" + f.flag;
+  const typed = drafts.get(key)?.[f.flag];
+  if (typed != null) value = typed;
   let input;
   if (f.type === "choice") input = h("select", { name: f.flag, id }, f.choices.map(([v, label]) => h("option", { value: v, selected: v === value }, label)));
   else if (f.type === "switch") input = h("input", { type: "checkbox", name: f.flag, id, checked: value === "true" });
@@ -79,7 +89,7 @@ function field(f, value, key) {
       id,
       type: f.type === "secret" ? "password" : "text",
       inputmode: f.type === "number" ? "decimal" : null,
-      value: f.type === "secret" ? "" : value ?? "",
+      value: value ?? "",
       placeholder: value == null && f.type !== "secret" ? (open?.what === "set" ? "unchanged" : f.default || "") : null,
       autocomplete: "off",
       spellcheck: "false",
@@ -87,15 +97,18 @@ function field(f, value, key) {
   return h("div", { class: "conn-field" }, h("label", { for: id, class: "row-title" }, f.label), h("div", { class: f.type === "switch" ? "conn-switch" : "field" }, input), f.about ? h("p", { class: "row-description" }, f.about) : null);
 }
 
-// A form's fields as the command's flags. A change sends only what differs from now.
+const valueOf = (f, el) => (f.type === "switch" ? String(el.checked) : el.value.trim());
+
+// A form's fields as the command's flags. A change sends only what differs from now, and nothing
+// for an option whose value box couldn't read (a runner that isn't answering) unless it was set.
 function read(form, fields, now) {
   const values = {};
   const secrets = {};
   for (const f of fields) {
-    const el = form.elements[f.flag];
-    const v = f.type === "switch" ? String(el.checked) : el.value.trim();
+    const v = valueOf(f, form.elements[f.flag]);
     if (f.type === "secret") secrets[f.flag] = v;
-    else if (v !== "" && (!now || v !== (now[f.flag] ?? ""))) values[f.flag] = v;
+    else if (!now) v !== "" && (values[f.flag] = v);
+    else if (now[f.flag] == null ? v !== "" && v !== "false" : v !== now[f.flag]) values[f.flag] = v;
   }
   return { values, secrets };
 }
@@ -112,6 +125,11 @@ function form(key, fields, now, submit, action, working) {
     "form",
     {
       class: "conn-form",
+      oninput: (e) => {
+        const f = fields.find((x) => x.flag === e.target.name);
+        if (f) drafts.set(key, { ...drafts.get(key), [f.flag]: valueOf(f, e.target) });
+      },
+      onchange: (e) => e.target.type === "checkbox" && drafts.set(key, { ...drafts.get(key), [e.target.name]: String(e.target.checked) }),
       onsubmit: (e) => {
         e.preventDefault();
         submit(read(e.currentTarget, fields, now));
@@ -122,7 +140,7 @@ function form(key, fields, now, submit, action, working) {
       "div",
       { class: "conn-actions" },
       h("button", { class: "btn btn-sm btn-primary", type: "submit", disabled: !!busy, "data-key": "conn-submit-" + key }, mine ? [icon("retry", "spin"), working] : action),
-      h("button", { class: "btn btn-sm btn-outline", type: "button", disabled: mine, onclick: () => ((open = null), results.delete(key), bump()) }, "Cancel"),
+      h("button", { class: "btn btn-sm btn-outline", type: "button", disabled: mine, onclick: () => (close(key), results.delete(key), bump()) }, "Cancel"),
     ),
   );
 }
@@ -135,9 +153,9 @@ function connectionRow(c) {
   const removeBody =
     c.kind === "pc"
       ? "box stops sending jobs to " + c.name + ". The PC, its boxes and its boxd stay as they are, and you can add it back to hosts.json."
-      : "box stops sending jobs to " + c.name + " and deletes its token file. The runner stays deployed in your Modal workspace, where it costs nothing idle; the result says how to delete it.";
+      : "box stops sending jobs to " + c.name + " and deletes the token file box setup made for it. The runner stays deployed in your Modal workspace, where it costs nothing idle; the result says how to delete it.";
   const controls = [
-    canChange && !editing ? h("button", { class: "btn btn-sm btn-outline", type: "button", disabled: !!busy, "data-key": "conn-change-" + c.name, onclick: () => ((open = { what: "set", key: c.name }), results.delete(key), bump()) }, "Change") : null,
+    canChange && !editing ? h("button", { class: "btn btn-sm btn-outline", type: "button", disabled: !!busy, "data-key": "conn-change-" + c.name, onclick: () => (drafts.clear(), (open = { what: "set", key: c.name }), results.delete(key), bump()) }, "Change") : null,
     k?.removable
       ? h(
           "button",
@@ -182,7 +200,7 @@ function kindRow(k) {
       "div",
       { class: "row-grid" },
       h("div", null, h("div", { class: "row-title conn-name" }, icon(hostKind({ kind: k.id === "pc" ? "" : k.id }).icon), k.label), h("p", { class: "row-description" }, k.about), canAdd ? null : h("p", { class: "row-description" }, "From a terminal on this laptop: ", h("code", null, k.setup))),
-      canAdd && !adding ? h("div", { class: "row-control" }, h("button", { class: "btn btn-sm btn-outline", type: "button", disabled: !!busy, "data-key": "conn-add-" + k.id, onclick: () => ((open = { what: "add", key: k.id }), results.delete(key), bump()) }, icon("plus"), "Connect")) : null,
+      canAdd && !adding ? h("div", { class: "row-control" }, h("button", { class: "btn btn-sm btn-outline", type: "button", disabled: !!busy, "data-key": "conn-add-" + k.id, onclick: () => (drafts.clear(), (open = { what: "add", key: k.id }), results.delete(key), bump()) }, icon("plus"), "Connect")) : null,
     ),
     adding && k.cost ? h("pre", { class: "conn-log conn-cost" }, k.cost.trim()) : null,
     adding ? form(key, k.connect, null, ({ values, secrets }) => run(key, "add", { kind: k.id, values, secrets }), "Connect", "Connecting… the first deploy builds the runner's image, a few minutes") : null,
@@ -248,6 +266,7 @@ const connections = {
   },
   leave() {
     open = null;
+    drafts.clear();
     results.clear();
   },
   update(el) {

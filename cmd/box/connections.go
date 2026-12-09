@@ -271,8 +271,9 @@ type hostChange struct {
 	Paused        *bool
 }
 
-// changeHost changes a host's options. A cloud runner's limits change on the runner first, so a
-// change it refuses leaves hosts.json as it was.
+// changeHost changes a host's options. hosts.json's part is checked first, then a cloud runner
+// takes its limits and pause, and only then is hosts.json written, so a change either refuses
+// leaves hosts.json as it was. (A pause that fails after the limits were taken leaves those.)
 func (a *App) changeHost(ctx context.Context, name string, c hostChange) error {
 	hosts, err := a.configuredHosts()
 	if err != nil {
@@ -317,6 +318,21 @@ func (a *App) changeHost(ctx context.Context, name string, c hostChange) error {
 	if len(runner) == 0 && c.Paused == nil && c.Priority == nil {
 		return errors.New("nothing to change: give --priority, or a cloud host's --cap, --mode, --max-concurrent, --max-timeout, --keep or --paused")
 	}
+	write := func() error { return nil }
+	if c.Priority != nil || c.Mode != nil {
+		if write, err = a.planHosts(func(hosts []map[string]json.RawMessage) ([]map[string]json.RawMessage, error) {
+			h := hosts[slices.IndexFunc(hosts, func(h map[string]json.RawMessage) bool { return rawName(h) == name })]
+			if c.Priority != nil {
+				h["priority"], _ = plainJSON(*c.Priority, "")
+			}
+			if c.Mode != nil {
+				h["mode"], _ = plainJSON(*c.Mode, "")
+			}
+			return hosts, nil
+		}); err != nil {
+			return err
+		}
+	}
 	if host.Kind != "" && (len(runner) > 0 || c.Paused != nil) {
 		ch, err := a.newCloudHost(host)
 		if err != nil {
@@ -350,19 +366,7 @@ func (a *App) changeHost(ctx context.Context, name string, c hostChange) error {
 			}
 		}
 	}
-	if c.Priority == nil && c.Mode == nil {
-		return nil
-	}
-	return a.editHosts(func(hosts []map[string]json.RawMessage) ([]map[string]json.RawMessage, error) {
-		h := hosts[slices.IndexFunc(hosts, func(h map[string]json.RawMessage) bool { return rawName(h) == name })]
-		if c.Priority != nil {
-			h["priority"], _ = plainJSON(*c.Priority, "")
-		}
-		if c.Mode != nil {
-			h["mode"], _ = plainJSON(*c.Mode, "")
-		}
-		return hosts, nil
-	})
+	return write()
 }
 
 // removeHost takes a host out of hosts.json, and says what is left of it elsewhere.
@@ -370,6 +374,9 @@ func (a *App) removeHost(name string) error {
 	hosts, err := a.configuredHosts()
 	if err != nil {
 		return err
+	}
+	if len(hosts) == 0 && name == a.Remote {
+		return fmt.Errorf("%s is the only host: without hosts.json box uses the %s remote alone", name, a.Remote)
 	}
 	i := slices.IndexFunc(hosts, func(h fleetHost) bool { return h.Name == name })
 	if i < 0 {
@@ -418,42 +425,53 @@ func rawName(h map[string]json.RawMessage) string {
 	return strings.TrimSpace(n)
 }
 
-// editHosts rewrites hosts.json with edit, keeping every other field and key as it was. Without
-// hosts.json, box used the default remote alone, so edit starts from that host. The result must
-// still parse, or nothing is written.
+// editHosts rewrites hosts.json with edit (planHosts, then its write).
 func (a *App) editHosts(edit func([]map[string]json.RawMessage) ([]map[string]json.RawMessage, error)) error {
-	dir, err := agentBoxConfigDir()
+	write, err := a.planHosts(edit)
 	if err != nil {
 		return err
+	}
+	return write()
+}
+
+// planHosts makes hosts.json's new text with edit, keeping every other field and key as it was,
+// and checks that it parses; write puts it in place. Without hosts.json, box used the default
+// remote alone, so edit starts from that host.
+func (a *App) planHosts(edit func([]map[string]json.RawMessage) ([]map[string]json.RawMessage, error)) (write func() error, err error) {
+	dir, err := agentBoxConfigDir()
+	if err != nil {
+		return nil, err
 	}
 	p := filepath.Join(dir, "hosts.json")
 	before, top, hosts, err := readHostsFile(p, a.Remote, a.Project)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if hosts, err = edit(hosts); err != nil {
-		return err
+		return nil, err
 	}
 	after, err := hostsFileBytes(top, hosts)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
+		return nil, err
 	}
-	// Written to a copy first: a change that breaks hosts.json is refused before it lands.
+	// Checked as a copy: a change that breaks hosts.json is refused before it lands.
 	if err := writeFileAtomic(p+".new", after, 0o644); err != nil {
-		return err
+		return nil, err
 	}
 	defer os.Remove(p + ".new")
 	if _, err := a.readHosts(p+".new", dir); err != nil {
-		return err
+		return nil, err
 	}
-	if err := writeFileAtomic(p, after, 0o644); err != nil {
-		return err
-	}
-	fmt.Fprintf(a.Out, "%s:\n%s", p, lineDiff(before, after))
-	return nil
+	return func() error {
+		if err := writeFileAtomic(p, after, 0o644); err != nil {
+			return err
+		}
+		fmt.Fprintf(a.Out, "%s:\n%s", p, lineDiff(before, after))
+		return nil
+	}, nil
 }
 
 // readHostsFile reads hosts.json as raw fields, so a rewrite keeps the ones box doesn't know.
@@ -579,9 +597,17 @@ func shortDuration(d time.Duration) string {
 	return s
 }
 
-// lastBoxError is the last "box: " line a command wrote, without the prefix.
+// lastBoxError is a flag's error when the command refused its flags (and then printed its usage),
+// or else the last "box: " line it wrote, without the prefix.
 func lastBoxError(s string) string {
 	lines := strings.Split(strings.TrimSpace(s), "\n")
+	for _, l := range lines {
+		for _, p := range []string{"invalid value", "invalid boolean", "flag provided but not defined", "flag needs an argument"} {
+			if strings.HasPrefix(l, p) {
+				return l
+			}
+		}
+	}
 	for i := len(lines) - 1; i >= 0; i-- {
 		if rest, ok := strings.CutPrefix(lines[i], "box: "); ok {
 			return rest

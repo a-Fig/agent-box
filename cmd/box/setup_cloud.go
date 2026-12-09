@@ -22,6 +22,7 @@ import (
 	"time"
 
 	cfworker "github.com/a-Fig/agent-box/controller"
+	"github.com/a-Fig/agent-box/internal/controller"
 	"github.com/a-Fig/agent-box/internal/dash/static"
 	modalrunner "github.com/a-Fig/agent-box/provision/modal"
 )
@@ -122,8 +123,9 @@ const modalCostText = `box setup modal: what this costs
 
 func (a *App) setupModal(ctx context.Context, o modalSetup) error {
 	o.Name = strings.TrimSpace(o.Name)
-	if o.Name == "" {
-		return errors.New("--name is empty")
+	if !controller.ValidHostID(o.Name) {
+		// It names the token file too, so it can't hold a path.
+		return errors.New("--name must be a-z, 0-9 and -, up to 40 characters")
 	}
 	if o.Mode != cloudModeFunction && o.Mode != cloudModeSandbox {
 		return fmt.Errorf("--mode must be %s or %s", cloudModeFunction, cloudModeSandbox)

@@ -256,3 +256,37 @@ func TestConnectionsAddRunsSetupWithTheTokenOnStdin(t *testing.T) {
 		t.Error("cloudflare added from the page")
 	}
 }
+
+func TestHostsRemoveDefaultHostWithoutHostsJSON(t *testing.T) {
+	a, dir, _, errb := connTestApp(t, "", nil)
+	os.Remove(filepath.Join(dir, "hosts.json"))
+	if c := run(context.Background(), a, []string{"hosts", "remove", "pc"}, nil); c != 1 || !strings.Contains(errb.String(), "only host") {
+		t.Fatalf("exit %d: %s", c, errb)
+	}
+}
+
+func TestHostsSetRefusedByHostsJSONLeavesTheRunnerAlone(t *testing.T) {
+	srv := newFakeRunnerV1(t)
+	// Two hosts on one endpoint must share a priority, so giving one another is refused.
+	a, _, _, errb := connTestApp(t, `{"hosts":[{"name":"pc","remote":"pc","project":"agents"},{"name":"modal","kind":"modal","endpoint":"ENDPOINT","token_file":"modal-token.json"},{"name":"modal2","kind":"modal","endpoint":"ENDPOINT","token_file":"modal-token.json"}]}`, srv)
+	if c := run(context.Background(), a, []string{"hosts", "set", "modal", "--priority", "5", "--cap", "99"}, nil); c != 1 || !strings.Contains(errb.String(), "conflicting priorities") {
+		t.Fatalf("exit %d: %s", c, errb)
+	}
+	srv.mu.Lock()
+	defer srv.mu.Unlock()
+	if len(srv.configPuts) != 0 {
+		t.Fatalf("runner changed: %v", srv.configPuts)
+	}
+}
+
+func TestSetupModalRefusesANameThatIsAPath(t *testing.T) {
+	a, _, _, _ := connTestApp(t, `{"hosts":[{"name":"pc","remote":"pc","project":"agents"}]}`, nil)
+	got, _ := a.connectionsCall(context.Background())("add", `{"kind":"modal","values":{"name":"../../x"},"secrets":{"token-id":"a","token-secret":"b"}}`)
+	if res := got.(connResult); res.OK || !strings.Contains(res.Error, "--name must be") {
+		t.Fatalf("%+v", res)
+	}
+	got, _ = a.connectionsCall(context.Background())("set", `{"kind":"pc","name":"pc","values":{"priority":"high"}}`)
+	if res := got.(connResult); res.OK || !strings.HasPrefix(res.Error, "invalid value") {
+		t.Fatalf("bad flag value: %+v", res)
+	}
+}
