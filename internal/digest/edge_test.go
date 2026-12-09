@@ -44,7 +44,8 @@ func TestGoLogBeforeFail(t *testing.T) {
 	}
 }
 
-// goReduce keeps a chatty test's t.Error line past its first 40 lines.
+// goReduce keeps a chatty test's t.Error line, and the line that continues
+// it, past its first 40 lines.
 func TestReduceKeepsLateError(t *testing.T) {
 	needs(t, "jq")
 	var b strings.Builder
@@ -52,14 +53,17 @@ func TestReduceKeepsLateError(t *testing.T) {
 		fmt.Fprintf(&b, `{"Action":"output","Package":"p","Test":"TestA","Output":"    a_test.go:3: noise %d\n"}`+"\n", i)
 	}
 	b.WriteString(`{"Action":"output","Package":"p","Test":"TestA","Output":"    a_test.go:4: the end\n","OutputType":"error"}` + "\n")
+	b.WriteString(`{"Action":"output","Package":"p","Test":"TestA","Output":"        why it ended\n","OutputType":"error-continue"}` + "\n")
 	b.WriteString(`{"Action":"fail","Package":"p","Test":"TestA"}` + "\n" + `{"Action":"fail","Package":"p"}` + "\n")
 	f := filepath.Join(t.TempDir(), "r.json")
-	os.WriteFile(f, []byte(b.String()), 0o644)
+	if err := os.WriteFile(f, []byte(b.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	out, err := exec.Command("jq", "-nRc", goReduce, f).Output()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := Go(string(out)); !strings.Contains(got, "TestA  a_test.go:4: the end") {
+	if got := Go(string(out)); !strings.Contains(got, "TestA  a_test.go:4: the end\n      why it ended") {
 		t.Fatalf("got:\n%s", got)
 	}
 }
