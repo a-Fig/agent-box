@@ -151,5 +151,5 @@ Behind the Access check, for an owner (fixtures [`page-command-queued.json`](pro
 - **Self-hosted `cmd/boxctl` deferred:** No standalone Go+SQLite controller binary in v1; S6 ships an in-memory reference `http.Handler` for Go tests.
 - **Open design decisions for Tyler:**
   1. **Cloud `pull` in v1:** `box pull` is refused in `function` mode and available only during `keepSec` in `sandbox` mode until R2-backed retention (#258) lands.
-  2. **Cloud host `priority` default:** Cloud hosts default to `priority: -1` when omitted in `hosts.json` so free local PC hosts are preferred before metered cloud spend.
+  2. **Cloud host `priority` default:** Cloud hosts default to `priority: -2` when omitted in `hosts.json` (after an overflow host's `-1`) so free local PC hosts are preferred before metered cloud spend.
   3. **Split pause controls:** Pausing the PC lives on the dashboard (`boxd`), while `box cloud pause` talks directly to the runner (`POST /v1/pause`), keeping Modal tokens off the PC.
