@@ -30,6 +30,9 @@ type fakeBoxd struct {
 	views  []dash.Job // GET /api/queue/{job} answers in turn; the last repeats
 	gone   bool       // GET answers 404
 	cancel int        // POST .../cancel's status; 0 is 204
+	// goneAfter, when set, makes the job gone once that many GETs have answered:
+	// a test waits on what the watcher saw, not on time (#350).
+	goneAfter int
 }
 
 func (b *fakeBoxd) do(req *http.Request) (*http.Response, error) {
@@ -72,6 +75,11 @@ func (b *fakeBoxd) do(req *http.Request) (*http.Response, error) {
 			b.views = b.views[1:]
 		}
 		json.NewEncoder(rec).Encode(v)
+		if b.goneAfter > 0 {
+			if b.goneAfter--; b.goneAfter == 0 {
+				b.gone = true
+			}
+		}
 	case req.Method == "POST" && strings.HasSuffix(req.URL.Path, "/cancel"):
 		// boxd's control() middleware takes only JSON bodies (#132).
 		if !strings.HasPrefix(req.Header.Get("Content-Type"), "application/json") || req.Header.Get(dash.ControlHeader) != "1" {
@@ -187,12 +195,10 @@ func TestWatchReportsAJobTakenOffTheQueue(t *testing.T) {
 	queued := time.Date(2026, 11, 23, 11, 55, 0, 0, time.UTC)
 	b.views = []dash.Job{{State: dash.JobQueued, QueuedAt: &queued, StartedAt: queued, Position: 1, Why: dash.RefusedFull}}
 	writeJSON(e.a.statePath(queuedJobName, ".json"), jobRecord{Job: queuedJobName, Thread: "thread-1", Queued: true})
-	go func() {
-		time.Sleep(50 * time.Millisecond)
-		b.mu.Lock()
-		b.gone = true
-		b.mu.Unlock()
-	}()
+	// The watcher sees the job queued once, then gone. It used to go after
+	// 50ms, which a slow Windows runner could pass before the watcher's first
+	// look, so the job read as lost (#350).
+	b.goneAfter = 1
 	if err := e.a.Watch(context.Background(), queuedJobName); err != nil {
 		t.Fatal(err)
 	}
