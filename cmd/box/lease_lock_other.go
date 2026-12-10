@@ -15,3 +15,6 @@ func tryLeaseLockFile(f *os.File) (bool, error) {
 	}
 	return err == nil, err
 }
+
+// fileInUse is always false here: removing or replacing an open file works.
+func fileInUse(error) bool { return false }

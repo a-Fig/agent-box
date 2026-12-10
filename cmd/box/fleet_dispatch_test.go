@@ -1277,3 +1277,22 @@ func TestFleetRunThreeTierProbeAndLaunchOrder(t *testing.T) {
 		}
 	})
 }
+
+// --box without --host goes straight to the default host; when hosts.json
+// makes that an overflow host, a run that can't start is refused, not
+// queued there (#439).
+func TestBoxBypassTakesNoQueuedRunOnAnOverflowDefaultHost(t *testing.T) {
+	for _, role := range []string{"", roleOverflow} {
+		host := fleetHost{Name: "pc", Remote: "pc", Project: mode.Project, DashboardURL: "https://pc.example.com", Role: role}
+		pc := &fakeFleetHost{remote: "pc", project: mode.Project, mode: "full", queueCapable: true, refuseLaunch: memoryRefusal}
+		ff := newFakeFleet(t, pc)
+		ff.dashHosts[host.DashboardURL] = pc
+		a, out, dir := fleetDispatchTestApp(t, ff, []fleetHost{host})
+		a.dashboardURL = host.DashboardURL // the bypass reaches boxd through the default host's own address
+		r, _ := a.Run(context.Background(), RunOpts{Dir: dir, Box: "named", Queue: true, Cmd: []string{"true"}, Reason: "A --box run that can't start on the default host."})
+		queued := len(pc.enqueued) == 1 && r.State == stateQueued
+		if queued != (role == "") {
+			t.Errorf("role %q: queued %v, run %+v, out %q", role, queued, r, out)
+		}
+	}
+}

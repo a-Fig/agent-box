@@ -157,6 +157,15 @@ func (f *fakeIncus) Instances(context.Context) ([]Instance, error) {
 	return ins, f.err
 }
 
+func (f *fakeIncus) InstanceUIDs(ctx context.Context) (map[string]string, error) {
+	ins, err := f.Instances(ctx)
+	uids := map[string]string{}
+	for _, in := range ins {
+		uids[in.Name] = boxUID(in)
+	}
+	return uids, err
+}
+
 func (f *fakeIncus) Project(context.Context) (Project, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

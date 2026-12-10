@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/a-Fig/agent-box/internal/dash"
+	"github.com/a-Fig/agent-box/internal/wake"
 )
 
 const fleetProbeTimeout = 5 * time.Second
@@ -24,6 +25,7 @@ type fleetHostStatus struct {
 	Kind          string       `json:"kind,omitempty"`
 	CloudMode     string       `json:"cloudMode,omitempty"`
 	Priority      int          `json:"priority,omitempty"`
+	Role          string       `json:"role,omitempty"` // "overflow", or "" for always-on (#439)
 	Reachable     bool         `json:"reachable"`
 	Available     bool         `json:"available"`
 	Error         string       `json:"error,omitempty"`
@@ -38,10 +40,18 @@ type fleetHostStatus struct {
 	Budget        *cloudBudget `json:"budget,omitempty"`
 	// Unavailable is why box won't start a job on a reachable cloud host, when the runner
 	// itself isn't the reason: the controller's pause on cloud launches, or its being unreadable.
-	Unavailable    string      `json:"unavailable,omitempty"`
-	LastSeen       *time.Time  `json:"lastSeen,omitempty"`
-	LastState      *dash.State `json:"lastState,omitempty"`
-	LastStateStale bool        `json:"lastStateStale,omitempty"`
+	Unavailable string `json:"unavailable,omitempty"`
+	// Asleep is an overflow host whose waker answers and whose runtime isn't up (#439). Runtime
+	// is the waker's state (off, starting, stopping or failed), and Machine its reading of the
+	// whole machine.
+	Asleep         bool          `json:"asleep,omitempty"`
+	Runtime        string        `json:"runtime,omitempty"`
+	RuntimeSince   *time.Time    `json:"runtimeSince,omitempty"`
+	RuntimeReason  string        `json:"runtimeReason,omitempty"`
+	Machine        *wake.Machine `json:"machine,omitempty"`
+	LastSeen       *time.Time    `json:"lastSeen,omitempty"`
+	LastState      *dash.State   `json:"lastState,omitempty"`
+	LastStateStale bool          `json:"lastStateStale,omitempty"`
 	now            time.Time
 	maxTimeout     time.Duration // a cloud runner's longest run, for the Connections page
 }
@@ -102,6 +112,16 @@ func (a *App) probeFleetWithMode(ctx context.Context, dir string, hosts []fleetH
 			}
 			app.Remote, app.Project = host.Remote, host.Project
 			app.Warn = func(string) {}
+			// An asleep overflow host's row is what its waker said: its runtime is asked nothing.
+			if st, ok := app.wakeState(hostCtx, host); ok && st.Asleep() {
+				if i == selected {
+					current = app.asleepReport(host, st)
+				}
+				if i < visible {
+					rows[i] = asleepRow(host, st, app.clock())
+				}
+				return
+			}
 			repoDir := ""
 			if i == selected {
 				repoDir = dir
@@ -122,7 +142,7 @@ func (a *App) probeFleetWithMode(ctx context.Context, dir string, hosts []fleetH
 				return
 			}
 			row := fleetHostStatus{
-				Name: host.Name, Remote: host.Remote, Project: host.Project, Priority: host.Priority,
+				Name: host.Name, Remote: host.Remote, Project: host.Project, Priority: host.Priority, Role: host.Role,
 				Reachable: s.Reachable, Available: s.Available, Error: s.Error,
 				Mode: s.Mode, Room: s.Room, Sizes: s.Sizes, GPU: s.GPU,
 			}
@@ -164,6 +184,7 @@ func (a *App) probeCloudStatus(ctx context.Context, host fleetHost) fleetHostSta
 		Kind:      host.Kind,
 		CloudMode: host.Mode,
 		Priority:  host.Priority,
+		Role:      host.Role,
 		GPU:       gpuNone,
 	}
 	if row.CloudMode == "" {
@@ -265,7 +286,7 @@ func writeFleet(w io.Writer, hosts []fleetHostStatus) {
 			if cloudMode == "" {
 				cloudMode = cloudModeFunction
 			}
-			fmt.Fprintf(w, "  %s (%s, %s)", host.Name, host.Kind, cloudMode)
+			fmt.Fprintf(w, "  %s (%s, %s%s)", host.Name, host.Kind, cloudMode, roleTag(host.Role))
 			if !host.Reachable || host.Error != "" {
 				fmt.Fprintf(w, ": %sunavailable (%s)\n", prio, host.Error)
 				continue
@@ -294,7 +315,11 @@ func writeFleet(w io.Writer, hosts []fleetHostStatus) {
 			fmt.Fprintf(w, ": %s%s\n", prio, strings.Join(parts, " · "))
 			continue
 		}
-		fmt.Fprintf(w, "  %s (%s/%s)", host.Name, host.Remote, host.Project)
+		fmt.Fprintf(w, "  %s (%s/%s%s)", host.Name, host.Remote, host.Project, roleTag(host.Role))
+		if host.Asleep {
+			fmt.Fprintf(w, ": %s%s\n", prio, asleepLine(host))
+			continue
+		}
 		if !host.Reachable {
 			if host.LastSeen != nil && host.LastState != nil {
 				fmt.Fprintf(w, ": %s%s\n", prio, formatControllerCachedSummary(*host.LastSeen, host.LastStateStale, *host.LastState, host.now))
@@ -316,4 +341,12 @@ func writeFleet(w io.Writer, hosts []fleetHostStatus) {
 		}
 		fmt.Fprintf(w, ": %s%s, room %s, GPU %s, queue %s\n", prio, mode, host.Room, host.GPU, queue)
 	}
+}
+
+// roleTag names an overflow host's role beside its name; always-on hosts get nothing (#439).
+func roleTag(role string) string {
+	if role == roleOverflow {
+		return ", overflow"
+	}
+	return ""
 }

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -769,4 +770,107 @@ func TestPickFleetHostPriority(t *testing.T) {
 			t.Fatalf("overflow pick = %+v, want start on low-open", pick)
 		}
 	})
+}
+
+// Priority alone orders hosts, overflow or not (Tyler, 2026-12-10: the list is
+// absolute); an overflow host never takes a queued run (#439).
+func TestPickOverflowHost(t *testing.T) {
+	medium := pickTestSize(t, "medium")
+	pc := readyHost("pc", "pc", mode.Project)
+	laptop := readyHost("laptop", "laptop", mode.Project)
+	laptop.Host.Role, laptop.Priority = roleOverflow, overflowPriority
+	full := pc
+	full.Sizes = testSizes(0, 0, 0, 0)
+	mypc := pc
+	mypc.Mode = string(mode.MyPC)
+	req := pickRequest{Size: medium, ExplicitSize: true, Queue: true}
+
+	if p := pickFleetHost([]fleetCandidate{laptop, pc}, req); p.Action != pickStart || p.Host.Name != "pc" {
+		t.Errorf("room on the PC, laptop at the default priority: %+v", p)
+	}
+	first := laptop
+	first.Priority = 1
+	if p := pickFleetHost([]fleetCandidate{pc, first}, req); p.Action != pickStart || p.Host.Name != "laptop" {
+		t.Errorf("laptop raised above the PC: %+v", p)
+	}
+	for name, always := range map[string]fleetCandidate{"full": full, "My PC": mypc} {
+		if p := pickFleetHost([]fleetCandidate{always, laptop}, req); p.Action != pickStart || p.Host.Name != "laptop" {
+			t.Errorf("PC %s: %+v", name, p)
+		}
+	}
+	busyLaptop := first // even when it is first in the list
+	busyLaptop.Sizes = testSizes(0, 0, 0, 0)
+	if p := pickFleetHost([]fleetCandidate{full, busyLaptop}, req); p.Action != pickQueue || p.Host.Name != "pc" {
+		t.Errorf("both full: queues on the PC, not the overflow host: %+v", p)
+	}
+	if p := pickFleetHost([]fleetCandidate{busyLaptop}, req); p.Action != pickRefuse || !strings.Contains(p.Reason, "takes no queued runs") {
+		t.Errorf("only a full overflow host: %+v", p)
+	}
+}
+
+// An overflow host with no priority of its own comes after always-on hosts and
+// before cloud ones (Tyler: free before metered); an explicit priority wins (#439).
+func TestOverflowDefaultPriority(t *testing.T) {
+	a, _ := testApp(&fakePC{t: t})
+	dir := t.TempDir()
+	path := dir + "/hosts.json"
+	write := func(s string) {
+		if err := os.WriteFile(path, []byte(s), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(`{"hosts":[{"name":"pc","remote":"pc"},{"name":"laptop","remote":"laptop","role":"overflow"},{"name":"set","remote":"set","role":"overflow","priority":3}]}`)
+	hosts, err := a.readHosts(path, dir)
+	if err != nil || len(hosts) != 3 || hosts[0].Priority != 0 || hosts[1].Priority != overflowPriority || hosts[2].Priority != 3 {
+		t.Fatalf("hosts = %+v, %v", hosts, err)
+	}
+	if !(0 > overflowPriority && overflowPriority > cloudPriority) {
+		t.Errorf("defaults: overflow %d, cloud %d; want always-on (0), then overflow, then cloud", overflowPriority, cloudPriority)
+	}
+	write(`{"hosts":[{"name":"m","kind":"modal","endpoint":"https://r.example.com","token_file":"t.json","role":"overflow"}]}`)
+	if _, err := a.readHosts(path, dir); err == nil || !strings.Contains(err.Error(), "on a PC") {
+		t.Errorf("role on a cloud host: %v", err)
+	}
+}
+
+// The role reaches the router: resolveFleetTargets keeps it, unpinned and pinned.
+func TestResolveFleetTargetsKeepsRole(t *testing.T) {
+	def := fleetHost{Name: "pc", Remote: "pc", Project: mode.Project}
+	configured := []fleetHost{
+		{Name: "pc", Remote: "pc", Project: mode.Project},
+		{Name: "laptop", Remote: "laptop", Project: mode.Project, Role: roleOverflow},
+	}
+	targets, bypass, err := resolveFleetTargets(def, configured, "", "")
+	if err != nil || bypass || len(targets) != 2 || targets[0].overflow() || !targets[1].overflow() {
+		t.Fatalf("targets = %+v, %v, %v", targets, bypass, err)
+	}
+	pinned, _, err := resolveFleetTargets(def, configured, "laptop", "")
+	if err != nil || len(pinned) != 1 || !pinned[0].overflow() {
+		t.Fatalf("pinned = %+v, %v", pinned, err)
+	}
+}
+
+// By default the list is always-on, overflow, then cloud; a Modal entry an
+// older box setup wrote at -1 ties with an overflow host, which wins (#439).
+func TestOverflowBeforeCloudByDefault(t *testing.T) {
+	medium := pickTestSize(t, "medium")
+	pc := readyHost("pc", "pc", mode.Project)
+	pc.Sizes = testSizes(0, 0, 0, 0) // full
+	laptop := readyHost("laptop", "laptop", mode.Project)
+	laptop.Host.Role, laptop.Priority = roleOverflow, overflowPriority
+	modal := fleetCandidate{Host: fleetHost{Name: "modal", Kind: hostKindModal}, Priority: cloudPriority, Reachable: true, Mode: string(mode.Full), Sizes: testSizes(4, 4, 4, 0)}
+	req := pickRequest{Size: medium, ExplicitSize: true, Queue: true}
+	if p := pickFleetHost([]fleetCandidate{pc, modal, laptop}, req); p.Action != pickStart || p.Host.Name != "laptop" {
+		t.Errorf("defaults: %+v", p)
+	}
+	old := modal
+	old.Priority = -1 // written by box setup modal before this change
+	if p := pickFleetHost([]fleetCandidate{pc, old, laptop}, req); p.Action != pickStart || p.Host.Name != "laptop" {
+		t.Errorf("an older Modal entry at -1: %+v", p)
+	}
+	busy := laptop
+	busy.Sizes = testSizes(0, 0, 0, 0)
+	if p := pickFleetHost([]fleetCandidate{pc, old, busy}, req); p.Action != pickStart || p.Host.Name != "modal" {
+		t.Errorf("overflow host full: %+v", p)
+	}
 }

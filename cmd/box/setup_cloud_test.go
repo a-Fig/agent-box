@@ -185,11 +185,11 @@ func TestSetupModal(t *testing.T) {
 		t.Errorf("existing host changed: %v", pc)
 	}
 	m := got.Hosts[1]
-	if m["name"] != "modal" || m["kind"] != "modal" || m["endpoint"] != url || m["token_file"] != tokenFile || m["mode"] != "function" || m["priority"] != -1.0 {
+	if m["name"] != "modal" || m["kind"] != "modal" || m["endpoint"] != url || m["token_file"] != tokenFile || m["mode"] != "function" || m["priority"] != -2.0 {
 		t.Errorf("modal host: %v", m)
 	}
 	hosts, err := a.configuredHosts()
-	if err != nil || len(hosts) != 2 || hosts[1].Priority != -1 {
+	if err != nil || len(hosts) != 2 || hosts[1].Priority != cloudPriority {
 		t.Fatalf("configuredHosts %+v, %v", hosts, err)
 	}
 }
@@ -269,7 +269,7 @@ func TestSetupModalDryRun(t *testing.T) {
 		"agent_box_runner.py, core.py, rates.py", "4. run: modal deploy <tmp>/agent_box_runner.py",
 		filepath.Join(dir, "modal-token.json") + " (mode 0600)",
 		`PUT <URL from modal deploy>/v1/config {"capUSD":25,"keepSec":300,"maxConcurrent":4,"maxTimeoutSec":3600,"mode":"sandbox"}`,
-		`+       "kind": "modal",`, `+       "priority": -1,`, `+       "mode": "sandbox",`,
+		`+       "kind": "modal",`, `+       "priority": -2,`, `+       "mode": "sandbox",`,
 		`+       "remote": "pc"`, `+       "project": "agents",`,
 		"workspace spend limit",
 	} {

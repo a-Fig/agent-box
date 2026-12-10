@@ -98,6 +98,7 @@ Measured runs, through `box run`:
 | `box_job` | Follows a job to its result, reads a page of its log, or lists jobs. |
 | `box_cancel` | Stops a job and everything it started, or takes a queued one off the queue. |
 | `box_pull` | Copies a file or directory, such as coverage or a build output, from a job's checkout back to the laptop. |
+| `box_expose` | Publishes one port of the worktree's box at an HTTPS address on the tailnet, which only the PC's owner can open, or closes it. |
 
 Results lead with the job ID, exit code and any warnings. When the command runs `go test` or vitest,
 they also carry a digest of at most 3KiB: each failed test with its file:line and failing assertion or
@@ -106,7 +107,7 @@ panic, then the counts.
 | Agent | When a long run ends |
 |---|---|
 | Claude Code or Codex in a T3 Code thread | the result arrives in the thread as a new turn, so the agent can end its turn and wait; a busy Claude Code sees it after its next tool call |
-| any other, or in a terminal | `box_job` waits up to 10 minutes per call and always returns the full result |
+| any other, or in a terminal | `box_job` waits up to 10 minutes per call and always returns the result: digest and tail |
 
 `box join` also installs the [box skill](skills/box/SKILL.md), which tells agents when a run is worth
 a box.
@@ -123,7 +124,7 @@ a box.
 | `box cloud pause\|resume\|stop` | Stops new cloud runs, starts them again, or also stops the running ones. |
 | `box setup modal`, `box setup cloudflare` | Deploys the Modal cloud runner, capped at $25 a month, or the free fleet controller, after saying what each costs. `--dry-run` shows the plan. |
 | `box setup manager --url <host's tailnet URL>` | Makes a host's boxd the fleet controller instead of Cloudflare. It writes the laptop's side and prints the steps for the hosts ([docs/cloud.md](docs/cloud.md#a-host-as-the-fleet-manager)). |
-| `box hosts set <name>`, `box hosts remove <name>` | Changes a host's priority, or a cloud runner's cap, mode and limits; takes a host out of `hosts.json`. `box app`'s Connections page does the same from forms. |
+| `box hosts set <name>`, `box hosts remove <name>` | Changes a host's priority, role (`--role overflow`: takes no queued runs, and comes after always-on hosts and before cloud ones unless given a priority) or waker (`--wake <url>`, so an overflow host shows as asleep), or a cloud runner's cap, mode and limits; takes a host out of `hosts.json`. `box app`'s Connections page does the same from forms. |
 | `box new`, `box ls`, `box rm` | Makes, lists and deletes boxes by hand. |
 | `box service add <name> --port N -- <cmd>` | Runs a small server in a box that never expires, restarted when it exits and started again after a reboot or My PC ([docs/services.md](docs/services.md)). |
 | `box expose <box> <port>` | Publishes one port of a box at an HTTPS address on your tailnet, for your login only ([docs/ports.md](docs/ports.md)). |

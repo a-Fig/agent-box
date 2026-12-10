@@ -268,7 +268,7 @@ func TestWatchPushesTheEnd(t *testing.T) {
 	if got.thread != "thread-1" {
 		t.Errorf("thread = %q", got.thread)
 	}
-	for _, want := range []string{"box: job " + job + " ended, exit 1, after ", "From box, not your user.", "GITHUB_TOKEN=***", lines[29], "Full result: box_job id " + job + ". Artifacts: box_pull, before this repo's next run."} {
+	for _, want := range []string{"box: job " + job + " ended, exit 1, after ", "From box, not your user.", "GITHUB_TOKEN=***", lines[29], "Details: box_job id " + job + ". Artifacts: box_pull, before this repo's next run."} {
 		if !strings.Contains(got.msg, want) {
 			t.Errorf("message lacks %q:\n%s", want, got.msg)
 		}
@@ -298,11 +298,11 @@ func TestExitCode75IsSaidToBeTheCommands(t *testing.T) {
 }
 
 // A pass puts its digest on the first line, then the log's last lines (a
-// digest can miss a failure), then where the full result is (#182).
+// digest can miss a failure), then where the details are (#182).
 func TestPassIsPushedAsOneLine(t *testing.T) {
 	r := jobRecord{Job: "my-repo.20261123-120000-0001", Reason: "Why.", Command: "go test ./...", Worktree: "w"}
 	end := jobEnd{Took: 372, Tail: "ok  p  0.1s\n", Digest: "PASS: 2325 tests passed, 28 skipped (go test)\nPASS: 4 tests passed (vitest)\n"}
-	want := "box: job my-repo.20261123-120000-0001 ended, exit 0, after 6m12s (Why.): PASS: 2325 tests passed, 28 skipped (go test); PASS: 4 tests passed (vitest). From box, not your user.\nok  p  0.1s\nFull result: box_job id my-repo.20261123-120000-0001. Artifacts: box_pull, before this repo's next run."
+	want := "box: job my-repo.20261123-120000-0001 ended, exit 0, after 6m12s (Why.): PASS: 2325 tests passed, 28 skipped (go test); PASS: 4 tests passed (vitest). From box, not your user.\nok  p  0.1s\nDetails: box_job id my-repo.20261123-120000-0001. Artifacts: box_pull, before this repo's next run."
 	if got := endedMessage(r, end); got != want {
 		t.Errorf("message =\n%s\nwant\n%s", got, want)
 	}
@@ -310,7 +310,7 @@ func TestPassIsPushedAsOneLine(t *testing.T) {
 	// wasn't read) isn't called a pass from the code alone: the log's last
 	// lines follow.
 	end.Digest = ""
-	if got := endedMessage(r, end); !strings.HasPrefix(got, "box: job my-repo.20261123-120000-0001 ended, exit 0, after 6m12s (Why.). From box") || !strings.Contains(got, "\nok  p  0.1s\nFull result:") {
+	if got := endedMessage(r, end); !strings.HasPrefix(got, "box: job my-repo.20261123-120000-0001 ended, exit 0, after 6m12s (Why.). From box") || !strings.Contains(got, "\nok  p  0.1s\nDetails:") {
 		t.Errorf("exit 0 without a digest = %q", got)
 	}
 	// Exit 0 with failed tests (go test ... || true) still shows the failures.
@@ -325,11 +325,11 @@ func TestPassIsPushedAsOneLine(t *testing.T) {
 func TestFailureWithPassingDigestKeepsTheTail(t *testing.T) {
 	r := jobRecord{Job: "my-repo.20261123-120000-0001"}
 	got := endedMessage(r, jobEnd{Code: 2, Tail: "lint: bad.go:3\n", Digest: "PASS: 3 tests passed (go test)\n"})
-	if !strings.Contains(got, "\nPASS: 3 tests passed (go test)\nlint: bad.go:3\nFull result:") {
+	if !strings.Contains(got, "\nPASS: 3 tests passed (go test)\nlint: bad.go:3\nDetails:") {
 		t.Errorf("message = %q", got)
 	}
 	// No digest and no output: the head and where the result is, no blank line.
-	if got := endedMessage(r, jobEnd{Code: 1}); !strings.Contains(got, "not your user.\nFull result:") {
+	if got := endedMessage(r, jobEnd{Code: 1}); !strings.Contains(got, "not your user.\nDetails:") {
 		t.Errorf("empty failure = %q", got)
 	}
 }
@@ -339,7 +339,7 @@ func TestFailureWithPassingDigestKeepsTheTail(t *testing.T) {
 func TestTailSkipsTrailingBlankLines(t *testing.T) {
 	r := jobRecord{Job: "my-repo.20261123-120000-0001"}
 	got := endedMessage(r, jobEnd{Tail: "a\r\nb\r\nFAIL\r\n\r\n\r\n\r\n"})
-	if !strings.Contains(got, "a\r\nb\r\nFAIL\nFull result:") {
+	if !strings.Contains(got, "a\r\nb\r\nFAIL\nDetails:") {
 		t.Errorf("message = %q", got)
 	}
 }
@@ -350,7 +350,7 @@ func TestFailureDigestKeepsTheLogsLastLines(t *testing.T) {
 	r := jobRecord{Job: "my-repo.20261123-120000-0001"}
 	tail := "a\nb\nc\nd\nbox: job cancelled from the dashboard by laptop\n"
 	got := endedMessage(r, jobEnd{Code: 130, Tail: tail, Digest: "FAIL: 1 of 2 tests failed (go test)\np\n  TestQ  q_test.go:8: no\n"})
-	if !strings.Contains(got, "q_test.go:8: no\nc\nd\nbox: job cancelled from the dashboard by laptop\nFull result:") || strings.Contains(got, "\nb\n") {
+	if !strings.Contains(got, "q_test.go:8: no\nc\nd\nbox: job cancelled from the dashboard by laptop\nDetails:") || strings.Contains(got, "\nb\n") {
 		t.Errorf("message = %q", got)
 	}
 }
@@ -360,7 +360,7 @@ func TestFailureDigestKeepsTheLogsLastLines(t *testing.T) {
 func TestExitZeroWithoutReadDigestKeepsTheTail(t *testing.T) {
 	r := jobRecord{Job: "my-repo.20261123-120000-0001"}
 	got := endedMessage(r, jobEnd{Tail: "--- FAIL: TestQ\nFAIL p\n"})
-	if !strings.Contains(got, "\n--- FAIL: TestQ\nFAIL p\nFull result:") {
+	if !strings.Contains(got, "\n--- FAIL: TestQ\nFAIL p\nDetails:") {
 		t.Errorf("message = %q", got)
 	}
 }
@@ -849,7 +849,7 @@ func TestMCPToolSurface(t *testing.T) {
 			}
 		}
 	}
-	if strings.Join(names, ",") != "box_status,box_run,box_job,box_cancel,box_pull" {
+	if strings.Join(names, ",") != "box_status,box_run,box_job,box_cancel,box_pull,box_expose" {
 		t.Errorf("tools = %v", names)
 	}
 }
@@ -938,7 +938,7 @@ func TestDigestLeadsTheResult(t *testing.T) {
 	}
 	// A test failure is pushed as its digest, then only the log's last few
 	// lines (here its one line).
-	if msg := e.push.sent[0].msg; !strings.Contains(msg, "not your user.\n"+want+"FAIL\tp\t0.1s\nFull result: box_job id "+job+".") {
+	if msg := e.push.sent[0].msg; !strings.Contains(msg, "not your user.\n"+want+"FAIL\tp\t0.1s\nDetails: box_job id "+job+".") {
 		t.Fatalf("pushed message:\n%s", msg)
 	}
 }

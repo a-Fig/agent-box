@@ -265,14 +265,10 @@ func (w *Watcher) scanAll(ctx context.Context, ins []Instance) (map[string][]sca
 	if len(out) == 0 {
 		return out, use
 	}
-	now, err := w.Incus.Instances(ctx)
+	uid, err := w.Incus.InstanceUIDs(ctx)
 	if err != nil {
 		w.logf("boxd: verifying scans: %v", err)
 		return nil, nil
-	}
-	uid := map[string]string{}
-	for _, in := range now {
-		uid[in.Name] = boxUID(in)
 	}
 	for _, in := range ins {
 		if u, ok := uid[in.Name]; ok && u != boxUID(in) {

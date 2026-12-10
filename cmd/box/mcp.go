@@ -67,10 +67,10 @@ func integer(desc string) map[string]any {
 }
 
 var tools = []tool{
-	{"box_status", `Check room to offload work. With a host registry, report a fleet summary and each host's reachability, mode, room by size, GPU and queue length (or running count, monthly spend/cap and pause state for cloud hosts); box_run routes each run to the best host. When a controller is configured and any host is unreachable, it queries the controller for last seen cached state and daily usage (zero controller calls when all hosts are reachable). The advice, available and repo box fields describe the default host.`, obj(map[string]any{
+	{"box_status", `Check room to offload work. With a host registry, report a fleet summary and each host's reachability, mode, room by size, GPU and queue length (or running count, monthly spend/cap and pause state for cloud hosts; an overflow host whose runtime is off shows as asleep and takes no run); box_run routes each run to the best host. When a controller is configured and any host is unreachable, it queries the controller for last seen cached state and daily usage (zero controller calls when all hosts are reachable). The advice, available and repo box fields describe the default host.`, obj(map[string]any{
 		"dir": str("Absolute path of your git worktree, to report its box and running jobs. Optional."),
 	}), nil},
-	{"box_run", "Sync a local git worktree (uncommitted and untracked files included, ignored files excluded) to a box and run a shell command there. With a host registry, box_run picks the best host that can start now (or queues on the best one), names the host in the result, and returns a qualified job ID. Cloud hosts stream logs, push results after 30 seconds, report a per-run cost line (and structuredContent.cost), and support box_pull only in sandbox mode. A run that ends within 30 seconds of the command starting returns its exit code and output tail. A longer one returns state running (exitCode null) with the job ID and push. push true: don't wait or poll; do other work or end your turn, and the result arrives as a turn starting \"box: job\": an exit 0 as the log's last 3 lines (a passing test run's counts first), a test failure as its failed tests and last 3 lines, any other failure as its last 10 lines; box_job gives the full result. push false (no T3 thread, or you passed push false, as a subagent should): call box_job with the job ID, which waits. If Incus returns EOF during the image lookup, box retries the launch once. With push, a run that can't start now (no room, GPU taken, My PC) is queued instead of refused: state queued, with its place in line and what it waits for; the code is snapshotted now, so keep editing, and the result is pushed when it has run. A result box_run or box_job returns starts with the job ID, box (and host when routed) and, once ended, the exit code; a go test or vitest run's digest follows (failed tests with file:line and failing assertion, then counts; structuredContent's digest), then the output tail (structuredContent's tail). Warns when shared /cache is at or above 80% full. A one-string command runs in bash with pipefail. Don't pipe it through tail or head: that hides progress, and the result already trims. Runs on one repo box take turns: a run that finds another job there stays running and its log's first line names the job it waits for; new: true runs alongside on a throwaway. " + pausedHint, obj(map[string]any{
+	{"box_run", "Sync a local git worktree (uncommitted and untracked files included, ignored files excluded) to a box and run a shell command there. With a host registry, box_run picks the best host that can start now (or queues on the best one), names the host in the result, and returns a qualified job ID. Cloud hosts stream logs, push results after 30 seconds, report a per-run cost line (and structuredContent.cost), and support box_pull only in sandbox mode. A run that ends within 30 seconds of the command starting returns its exit code and output tail. A longer one returns state running (exitCode null) with the job ID and push. push true: don't wait or poll; do other work or end your turn, and the result arrives as a turn starting \"box: job\": an exit 0 as the log's last 3 lines (a passing test run's counts first), a test failure as its failed tests and last 3 lines, any other failure as its last 10 lines; box_job gives the details. push false (no T3 thread, or you passed push false, as a subagent should): call box_job with the job ID, which waits. If Incus returns EOF during the image lookup, box retries the launch once. With push, a run that can't start now (no room, GPU taken, My PC) is queued instead of refused: state queued, with its place in line and what it waits for; the code is snapshotted now, so keep editing, and the result is pushed when it has run. A result box_run or box_job returns starts with the job ID, box (and host when routed) and, once ended, the exit code; a go test or vitest run's digest follows (failed tests with file:line and failing assertion, then counts; structuredContent's digest), then the output tail (structuredContent's tail, repeated lines folded to the first and a count): its last 4 KiB when the digest lists failures, else up to 32 KiB. Warns when shared /cache is at or above 80% full. A one-string command runs in bash with pipefail. Don't pipe it through tail or head: that hides progress, and the result already trims. Runs on one repo box take turns: a run that finds another job there stays running and its log's first line names the job it waits for; new: true runs alongside on a throwaway. " + pausedHint, obj(map[string]any{
 		"dir":     str("Absolute path of the local git worktree."),
 		"command": str(`Shell command to run in the repo's root, like "go test ./...".`),
 		"reason":  str(`One or two sentences (10-300 characters) on why this run needs a box, like "Full go test -race suite for the scheduler change; it takes about 10 minutes on every core." The PC's owner sees it.`),
@@ -98,6 +98,12 @@ var tools = []tool{
 		"remotePath": str("Linux path in the box. A relative path starts at the job's checkout (/work/<repo>); an absolute path starts with /."),
 		"localDir":   str("Absolute path of the local directory to copy into; created if missing."),
 	}, "from", "remotePath", "localDir"), nil},
+	{"box_expose", "Publish one port of this worktree's box at an https address on the tailnet, as box expose does, or close it with off: true. The server must listen on the box's address (0.0.0.0), not localhost. Only the PC's owner can open the address; nothing is published until you ask. Turn it off when you're done.", obj(map[string]any{
+		"dir":  str("Absolute path of your git worktree: the box is this repo's."),
+		"port": integer("Port in the box to publish, 1-65535."),
+		"off":  map[string]any{"type": "boolean", "description": "Close the box's published port instead."},
+		"box":  str("This repo's box (the default) or one of its throwaways, by name."),
+	}, "dir"), nil},
 }
 
 // sizeArg is the size property of box_new and box_run.
@@ -314,6 +320,8 @@ type toolArgs struct {
 	Reason  string            `json:"reason"`
 	Push    *bool             `json:"push"`
 	Queue   *bool             `json:"queue"`
+	Port    *int              `json:"port"`
+	Off     bool              `json:"off"`
 }
 
 // pageResult reports a box_job log page: the summary line, then the bytes.
@@ -355,6 +363,10 @@ func textResult(text string, isErr bool) map[string]any {
 func jobResult(r JobResult, err error, log string, warnings []string) map[string]any {
 	if r.State == stateDetached {
 		r.State = stateRunning
+	}
+	log = fold(log)
+	if !r.recorded && testsFailed(r.Digest) {
+		log = shortTail(log)
 	}
 	head := "exit code: " + strconv.Itoa(r.Code)
 	if r.State == stateRunning {
@@ -472,6 +484,28 @@ func callTool(ctx context.Context, base *App, params json.RawMessage, notify fun
 	}
 
 	switch p.Name {
+	case "box_expose":
+		port := 0
+		switch {
+		case args.Off && args.Port != nil:
+			return textResult("give port or off: true, not both", true)
+		case !args.Off && (args.Port == nil || *args.Port < 1 || *args.Port > 65535):
+			return textResult("port must be 1-65535, or pass off: true to close it", true)
+		case !args.Off:
+			port = *args.Port
+		}
+		box, err := a.exposeTarget(ctx, args.Dir, args.Box)
+		if err != nil {
+			return textResult(err.Error(), true)
+		}
+		if err := a.Expose(ctx, box, port); err != nil {
+			return textResult(withWarnings(strings.TrimRight(out.String()+err.Error(), "\n")), true)
+		}
+		text := withWarnings(strings.TrimRight(out.String(), "\n"))
+		res := textResult(text, false)
+		// Claude Code shows structuredContent instead of the text (#33): the address goes here too.
+		res["structuredContent"] = map[string]any{"box": box, "port": port, "result": text}
+		return res
 	case "box_status":
 		st, err := a.fleetStatus(ctx, args.Dir, false)
 		if err != nil {
@@ -621,7 +655,7 @@ func callTool(ctx context.Context, base *App, params json.RawMessage, notify fun
 				if end != nil {
 					box := lookup.id.Box
 					a.warn("box: can't read the log from " + box + " (" + firstLine(err.Error()) + "); this is the tail recorded when the job ended")
-					return jobResult(JobResult{Job: lookup.id.ID, Box: box, Host: lookup.host, State: stateDone, Code: end.Code, Digest: end.Digest, Source: end.Source, Cost: end.Cost}, nil, end.Tail, warnings)
+					return jobResult(JobResult{Job: lookup.id.ID, Box: box, Host: lookup.host, State: stateDone, Code: end.Code, Digest: end.Digest, Source: end.Source, Cost: end.Cost, recorded: true}, nil, end.Tail, warnings)
 				}
 				return textResult(err.Error(), true)
 			}
@@ -687,6 +721,40 @@ func mcpDuration(name, s string, def time.Duration) (time.Duration, error) {
 		return 0, fmt.Errorf(`%s takes a duration like "15m" or a number of seconds, not %q`, name, s)
 	}
 	return d, nil
+}
+
+// digestTail is how much output a result keeps when its digest reports a failure: a 32 KiB
+// tail after it mostly repeated it, at 8-10k tokens a result (#331). Only while the box holds
+// the log, which box_job with offset or limit pages; the end recorded on the laptop once the
+// box is gone is all there is, so it is kept whole (only folded, #330). A passing run keeps its
+// tail too: a large one is usually output the agent asked for (coverage, benchmarks, -v).
+const digestTail = 4 << 10
+
+// shortTail is the last digestTail bytes of log, from a line start, with a line saying so.
+func shortTail(log string) string {
+	if len(log) <= digestTail {
+		return log
+	}
+	cut := len(log) - digestTail
+	if i := strings.IndexByte(log[cut:], '\n'); i >= 0 && cut+i+1 < len(log) {
+		cut += i + 1
+		// A fold's count line keeps the line it counts above it: that line comes too when it is
+		// short or nothing follows the count, or the count line goes, so "the line above" is
+		// never box's own note.
+		if strings.HasPrefix(log[cut:], foldNote) {
+			prev := strings.LastIndexByte(log[:cut-1], '\n') + 1
+			if i := strings.IndexByte(log[cut:], '\n'); cut-prev > 1<<10 && i >= 0 && cut+i+1 < len(log) {
+				cut += i + 1
+			} else {
+				cut = prev
+			}
+		}
+	} else {
+		for cut < len(log) && !utf8.RuneStart(log[cut]) {
+			cut++
+		}
+	}
+	return fmt.Sprintf("box: output cut to its last %d KiB after a failing digest; box_job with offset or limit pages the whole log while the box keeps it\n", digestTail>>10) + log[cut:]
 }
 
 // tailBuffer keeps the last max bytes written to it.

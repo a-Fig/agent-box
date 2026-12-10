@@ -648,6 +648,7 @@ function boxRow(b, full) {
         h("span", hint("Memory the box uses now, of the most its size allows.", { class: "num" }, "box-" + b.name + "-mem"), "mem " + bytes(b.memUsed) + " / " + bytes(b.memLimit)),
         h("span", hint(b.state === "running" ? "How busy the box's CPUs are: 100% is all " + plural(b.cpus, "CPU") + " it may use now. The mode sets how many that is." : "The CPUs the box may use; the mode sets how many.", { class: "num" }, "box-" + b.name + "-cpu"), b.state === "running" ? "CPU " + Math.round(b.cpuPct) + "% of " + plural(b.cpus, "CPU") : plural(b.cpus, "CPU")),
         expiry(b),
+        published(b),
         full ? timeEl("ago", b.createdAt, "made ") : null,
       ),
       job && !open ? h("a", { class: "meta", href: jobLink(job) }, h("span", null, "running: ", job.reason || job.command)) : null,
@@ -656,6 +657,17 @@ function boxRow(b, full) {
     controls,
   );
   return open ? [row, boxDetail(b, job)] : row;
+}
+
+// A box's published port (#190, docs/ports.md), read-only: the address on this host's tailnet
+// name, which only the PC's owner can open. box expose <box> off closes it. On Cloudflare the page
+// isn't on the box's host, so it says the port is published without a link.
+function published(b) {
+  if (!b.publicPort) return null;
+  const tip = "Port " + b.port + " of this box, published to the tailnet. Only the PC's owner can open it; box expose " + b.name + " off closes it.";
+  const key = "box-" + b.name + "-port";
+  if (S.cloud) return h("span", hint(tip, { class: "num" }, key), "port " + b.port + " published");
+  return h("a", hint(tip, { class: "num", href: "https://" + location.hostname + ":" + b.publicPort + "/", target: "_blank", rel: "noopener noreferrer" }, key), "port " + b.port + " published");
 }
 
 // Boxes: a row opens in place (#184) to show what its box is doing, from the jobs the page already

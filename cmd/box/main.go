@@ -28,8 +28,8 @@ func cancelText(job string, cancelled bool, code int) string {
 const usage = `usage:
   box status                                is offloading worth it now? (hosts, room, this repo's box)
   box hosts                                 list hosts and their current capacity
-  box hosts set <name> [--priority N] [--cap USD] [--mode function|sandbox] [--max-concurrent N]
-          [--max-timeout 1h] [--keep 5m] [--paused=true|false]
+  box hosts set <name> [--priority N] [--role overflow|always-on] [--wake URL] [--cap USD] [--mode function|sandbox]
+          [--max-concurrent N] [--max-timeout 1h] [--keep 5m] [--paused=true|false]
                                             change a host's options (the rest are a cloud runner's)
   box hosts remove <name>                   take a host out of hosts.json
   box run --reason "why" [--box name | --new] [--size S | --gpu] [--host name]
@@ -58,7 +58,7 @@ const usage = `usage:
                                             publishes it as box expose does; box rm deletes it
   box expose <box> <port>|off               publish one port of a box at an https address on the
                                             tailnet, for the owner's login only; off closes it
-  box mcp                                   serve MCP on stdio: box_status, box_run, box_job, box_cancel, box_pull
+  box mcp                                   serve MCP on stdio: box_status, box_run, box_job, box_cancel, box_pull, box_expose
   box watch [--state dir] <id>              follow a job and push its result into this session's T3 thread
                                             (box_run starts it detached; not for people)
   box hook                                  Claude Code's PostToolUse hook: this session's ended jobs,

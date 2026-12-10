@@ -15,7 +15,7 @@ what it changes:
 - **It updates itself.** While an agent runs `box mcp`, it checks GitHub hourly and installs a newer
   stable release, checksum checked; `box update --rollback` swaps the previous one back.
   `AGENT_BOX_NO_UPDATE=1` in the environment turns this off.
-- **The agents get five tools.** `box join` registers `box mcp` as a user-scope MCP server, for every
+- **The agents get six tools.** `box join` registers `box mcp` as a user-scope MCP server, for every
   project, with each agent installed here (its CLI on PATH, or its config folder present): Claude
   Code and Codex through their CLIs, and Antigravity in its `mcp_config.json`. Agents that aren't
   installed are skipped. It copies the box skill into their skills folders, and adds `box hook` to

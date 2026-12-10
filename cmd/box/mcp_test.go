@@ -69,7 +69,7 @@ func TestMCP(t *testing.T) {
 	for _, tl := range got[2].Result.Tools {
 		names = append(names, tl.Name)
 	}
-	if strings.Join(names, ",") != "box_status,box_run,box_job,box_cancel,box_pull" {
+	if strings.Join(names, ",") != "box_status,box_run,box_job,box_cancel,box_pull,box_expose" {
 		t.Errorf("tools = %v", names)
 	}
 	for _, id := range []int{3, 4} { // CLI only now
@@ -344,5 +344,60 @@ func TestTailBuffer(t *testing.T) {
 	b.Write([]byte("def"))
 	if s := b.String(); s != "[earlier output cut]\ncdef" {
 		t.Errorf("tail = %q", s)
+	}
+}
+
+// A result whose digest reports a failure keeps only the last 4 KiB of output, from a line
+// start, and says where the rest is, while the box holds the log; a passing run, a run with no
+// digest and the end recorded on the laptop once the box is gone keep it all (#331).
+func TestDigestShortensTail(t *testing.T) {
+	var b strings.Builder
+	for i := 0; b.Len() < 20<<10; i++ {
+		fmt.Fprintf(&b, "daemon log line %d \u2713\n", i)
+	}
+	b.WriteString("--- FAIL: TestX\nFAIL\n")
+	lines := b.String()
+	// 9 KiB of 3-byte runes and one newline, at the very end, shifted a byte so the cut lands
+	// inside a rune.
+	oneLine := strings.Repeat("\u2713", 3<<10) + "!\n"
+	fail := "FAIL: 1 of 9 tests failed (go test)\n"
+	result := func(r JobResult, log string) (text, tail string) {
+		res := jobResult(r, nil, log, nil)
+		b, _ := json.Marshal(res["structuredContent"])
+		var out struct{ Tail string }
+		if err := json.Unmarshal(b, &out); err != nil {
+			t.Fatal(err)
+		}
+		return res["content"].([]map[string]any)[0]["text"].(string), out.Tail
+	}
+	for _, tc := range []struct {
+		name  string
+		r     JobResult
+		log   string
+		short bool
+	}{
+		{"failed tests", JobResult{Job: "j", State: stateDone, Code: 1, Digest: fail}, lines, true},
+		{"failed tests, one long line", JobResult{Job: "j", State: stateDone, Code: 1, Digest: fail}, oneLine, true},
+		{"failed tests, short log", JobResult{Job: "j", State: stateDone, Code: 1, Digest: fail}, "FAIL\n", false},
+		{"failed tests, box gone", JobResult{Job: "j", State: stateDone, Code: 1, Digest: fail, recorded: true}, lines, false},
+		{"passed", JobResult{Job: "j", State: stateDone, Code: 0, Digest: "PASS: 9 tests passed (go test)\n"}, lines, false},
+		{"a later report failed", JobResult{Job: "j", State: stateDone, Code: 1, Digest: "PASS: 9 tests passed (go test)\nFAIL: 1 of 3 tests failed (vitest)\n"}, lines, true},
+		{"no digest", JobResult{Job: "j", State: stateDone, Code: 1}, lines, false},
+	} {
+		text, got := result(tc.r, tc.log)
+		if !strings.HasSuffix(text, got) {
+			t.Errorf("%s: the text doesn't end with the tail", tc.name)
+		}
+		if !tc.short {
+			if got != tc.log {
+				t.Errorf("%s: tail cut to %d bytes, want all %d", tc.name, len(got), len(tc.log))
+			}
+			continue
+		}
+		note, rest, _ := strings.Cut(got, "\n")
+		if !strings.Contains(note, "box_job with offset or limit") || len(rest) > digestTail || len(rest) < digestTail-64 ||
+			!strings.HasSuffix(tc.log, rest) || !utf8.ValidString(rest) {
+			t.Errorf("%s: tail = %q..., %d bytes", tc.name, got[:min(len(got), 160)], len(rest))
+		}
 	}
 }

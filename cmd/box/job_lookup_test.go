@@ -262,7 +262,7 @@ func TestJobLookupDoesNotCrossProjectsForSameBareID(t *testing.T) {
 		t.Fatalf("custom project paged fallback = %+v, %v", end, err)
 	}
 	if r, err := lookup.job(ctx, 0); err != nil || r.State != stateDone || r.Code != kept.Code ||
-		out.String() != kept.Tail || !reflect.DeepEqual(r.Source, source) {
+		out.String() != kept.Tail || !reflect.DeepEqual(r.Source, source) || !r.recorded {
 		t.Fatalf("custom project full fallback = %+v, log %q, %v", r, out, err)
 	}
 }

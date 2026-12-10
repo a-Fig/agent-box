@@ -3,14 +3,18 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/a-Fig/agent-box/internal/dash"
 	"github.com/a-Fig/agent-box/internal/jobrun"
+	"github.com/a-Fig/agent-box/internal/mode"
 )
 
 // exposeWait is how long box expose waits for boxd to open or close the
@@ -79,3 +83,66 @@ func (a *App) publicPort(ctx context.Context, state, name string, port int) (pub
 	}
 	return 0, false
 }
+
+// exposeTarget is the box box_expose may publish for the worktree at dir: the
+// repo's box, or one of its throwaways (<repo box>-<4 hex>, marked throwaway),
+// by what the box records (#190):
+//   - a box that records an origin (user.box.origin, a repo box's) must record
+//     this worktree's, as box run's own reuse check requires;
+//   - a pooled throwaway records its repo (user.box.repo-key), which must be this one.
+//
+// A throwaway launched without a repo key records nothing to check but its name.
+// This guards an agent's mistake, not a hostile agent: its cert can set
+// user.box.port itself, and whatever is published still answers only to the
+// owner (docs/ports.md).
+func (a *App) exposeTarget(ctx context.Context, dir, box string) (string, error) {
+	if dir == "" {
+		return "", errors.New("dir is required: box_expose publishes this worktree's box")
+	}
+	rp, err := openRepo(ctx, a.R, dir)
+	if err != nil {
+		return "", err
+	}
+	if box == "" {
+		box = rp.Name
+	}
+	suffix, prefixed := strings.CutPrefix(box, rp.Name+"-")
+	throwaway := prefixed && throwawaySuffix.MatchString(suffix)
+	if box != rp.Name && !throwaway {
+		return "", fmt.Errorf("%s isn't this repo's box: box_expose publishes %s or one of its throwaways (%s-xxxx)", box, rp.Name, rp.Name)
+	}
+	get := func(key string) (string, error) {
+		v, err := a.incusOK(ctx, "config", "get", a.target(box), key)
+		if err != nil {
+			return "", fmt.Errorf("%s: %w", box, err)
+		}
+		return strings.TrimSpace(v), nil
+	}
+	origin, err := get(jobrun.RepoOriginKey)
+	if err != nil {
+		return "", err
+	}
+	if origin != "" && origin != rp.OriginKey {
+		return "", fmt.Errorf("%s belongs to another repo with the same name", box)
+	}
+	if box != rp.Name {
+		mark, err := get(throwawayKey)
+		if err != nil {
+			return "", err
+		}
+		if mark != "true" {
+			return "", fmt.Errorf("%s isn't a throwaway of %s: box_expose publishes this repo's box or its throwaways", box, rp.Name)
+		}
+		key, err := get(jobrun.ThrowawayRepoKey)
+		if err != nil {
+			return "", err
+		}
+		if key != "" && key != throwawayRepoKey(rp.Origin, mode.Sizes[0]) {
+			return "", fmt.Errorf("%s is another repo's throwaway", box)
+		}
+	}
+	return box, nil
+}
+
+// throwawaySuffix is what box adds to a repo box's name for a throwaway.
+var throwawaySuffix = regexp.MustCompile(`^[0-9a-f]{4}$`)

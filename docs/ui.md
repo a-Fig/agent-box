@@ -134,7 +134,7 @@ token files, the `modal` and `wrangler` CLIs), not the PC's, so the page does th
 `box hosts set|remove` on the laptop (`cmd/box/connections.go`) and returns what they printed. Each
 form is a command's flags, drawn from `connKinds` in that file, so a new kind of host is one entry
 there plus its setup command. Today Modal connects from the page; the PC and the fleet controller
-show their setup instructions, and every host can be changed (priority, and a runner's limits and
+show their setup instructions, and every host can be changed (priority, a PC's role and waker, and a runner's limits and
 pause) or removed. Secrets go to `box setup` on stdin and never come back to the page. In a browser
 tab, the page lists the hosts it knows and the commands. Where the fleet manager runs (#357) may
 move some of this later.
@@ -345,7 +345,13 @@ storage.
 - **It polls rather than following events.** `/1.0/events` is WebSocket-only, and the standard
   library has no WebSocket client. `boxd` polls `GET /1.0/instances?project=agents&recursion=2`
   every 3s, which is a single call for ten boxes at most, and diffs the result to make its own
-  events.
+  events. After the scans below, a `recursion=1` list (no state) checks that no box was replaced
+  by one of the same name meanwhile.
+- **What a poll costs** (measured on the PC, 2026-12-09, four boxes, #243). `recursion=2` reads
+  every box's state, stopped ones too, at about 20 ms of incusd CPU each: about 90 ms a list,
+  against about 15 ms for `recursion=1`. The project and its state take about 34 ms. Each scan
+  `exec` takes about 90 ms of incusd CPU, mostly the `incus` command's own requests. So a poll
+  with no running box costs incusd about 4% of one core, and each running box adds about 3%.
 - **Job files are read with `exec`, bounded.** Exec over REST needs a WebSocket too, so `boxd`
   runs the `incus` command for it, with a 3s timeout. Each poll runs one scan in each running box:
   every job's state, exit code and log size, plus the `.meta` and the last 2KiB of the log for
