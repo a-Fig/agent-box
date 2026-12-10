@@ -62,6 +62,7 @@ func goDigest(report string, max int) string {
 		failed     []test
 		seen       = map[test]bool{}
 		out        = map[test][]string{}
+		errAt      = map[test]int{} // out[t]'s first t.Error or t.Fatal line, plus one
 		pkgFailed  []string
 		pkgSeen    = map[string]bool{}
 		pkgOut     = map[string][]string{}
@@ -128,6 +129,9 @@ func goDigest(report string, max int) string {
 			failed = append(failed, t)
 		case e.Action == "output" && e.OutputType != "frame":
 			out[t] = append(out[t], e.Output)
+			if e.OutputType == "error" && errAt[t] == 0 {
+				errAt[t] = len(out[t])
+			}
 		}
 	}
 	if !any {
@@ -197,7 +201,7 @@ func goDigest(report string, max int) string {
 			pkg = t.pkg
 			d.line(pkg)
 		}
-		loc, msg, more := goProblem(out[t], t.pkg, module)
+		loc, msg, more := goProblem(out[t], errAt[t]-1, t.pkg, module)
 		s := "  " + t.name
 		if loc != "" {
 			s += "  " + loc + ":"
@@ -212,7 +216,7 @@ func goDigest(report string, max int) string {
 			continue
 		}
 		// A panic outside any test (in TestMain, say) is named by its frame.
-		if loc, msg, _ := goProblem(pkgOut[p], p, module); loc != "" && strings.HasPrefix(msg, "panic: ") {
+		if loc, msg, _ := goProblem(pkgOut[p], -1, p, module); loc != "" && strings.HasPrefix(msg, "panic: ") {
 			d.item("FAIL " + p + "  " + loc + ": " + msg)
 			continue
 		}
@@ -266,12 +270,15 @@ var (
 	raceFrame = regexp.MustCompile(`^\s+(/\S+\.go):(\d+)(?: \+0x[0-9a-f]+)?$`)
 )
 
-// goProblem finds a failed test's first problem in its output: a panic and
-// the frame it came from, else a data race, else its first file:line message
-// (t.Error, t.Fatal and the like; its package-relative file is made
-// checkout-relative with pkg and module), else its first line. more is up to
+// goProblem finds a failed test's problem in its output: a panic and the
+// frame it came from, else a data race, else its file:line message (its
+// package-relative file is made checkout-relative with pkg and module), else
+// its first line. The message is lines[errAt], the first t.Error or t.Fatal
+// line, which go test -json marks since Go 1.25; without that mark
+// (errAt < 0) it is the last file:line line, since t.Log lines look the same
+// and a test usually ends with why it failed (#332). more is up to
 // two lines that continue the message.
-func goProblem(lines []string, pkg, module string) (loc, msg string, more []string) {
+func goProblem(lines []string, errAt int, pkg, module string) (loc, msg string, more []string) {
 	for i, l := range lines {
 		l = strings.TrimRight(l, "\n")
 		if !strings.HasPrefix(l, "panic: ") {
@@ -307,11 +314,16 @@ func goProblem(lines []string, pkg, module string) (loc, msg string, more []stri
 		}
 		return "", "data race", nil
 	}
-	for i, l := range lines {
-		m := goAssert.FindStringSubmatch(strings.TrimRight(l, "\n"))
-		if m == nil {
-			continue
+	assert := func(i int) []string { return goAssert.FindStringSubmatch(strings.TrimRight(lines[i], "\n")) }
+	i := -1
+	if errAt >= 0 && errAt < len(lines) && assert(errAt) != nil {
+		i = errAt
+	} else {
+		for i = len(lines) - 1; i >= 0 && assert(i) == nil; i-- {
 		}
+	}
+	if i >= 0 {
+		l, m := lines[i], assert(i)
 		indent := len(l) - len(strings.TrimLeft(l, " \t"))
 		for _, c := range lines[i+1:] {
 			ci := len(c) - len(strings.TrimLeft(c, " \t"))

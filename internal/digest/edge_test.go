@@ -26,6 +26,48 @@ func TestGoParentWithOwnFailure(t *testing.T) {
 	}
 }
 
+// A test that logs before and after it fails is shown by its t.Error line,
+// which go test -json marks since Go 1.25; without the mark, by its last
+// file:line line (#332).
+func TestGoLogBeforeFail(t *testing.T) {
+	line := func(out, typ string) string {
+		return `{"Action":"output","Package":"p","Test":"TestA","Output":"    a_test.go:` + out + `\n","OutputType":"` + typ + `"}` + "\n"
+	}
+	end := `{"Action":"fail","Package":"p","Test":"TestA"}` + "\n"
+	for _, c := range []struct{ name, report, want string }{
+		{"marked", line("3: before", "") + line("4: broke", "error") + line("5: after", "") + end, "TestA  a_test.go:4: broke"},
+		{"unmarked", line("3: before", "") + line("4: broke", "") + end, "TestA  a_test.go:4: broke"},
+	} {
+		if got := Go(c.report); !strings.Contains(got, c.want) {
+			t.Errorf("%s: got:\n%s", c.name, got)
+		}
+	}
+}
+
+// goReduce keeps a chatty test's t.Error line, and the line that continues
+// it, past its first 40 lines.
+func TestReduceKeepsLateError(t *testing.T) {
+	needs(t, "jq")
+	var b strings.Builder
+	for i := 0; i < 100; i++ {
+		fmt.Fprintf(&b, `{"Action":"output","Package":"p","Test":"TestA","Output":"    a_test.go:3: noise %d\n"}`+"\n", i)
+	}
+	b.WriteString(`{"Action":"output","Package":"p","Test":"TestA","Output":"    a_test.go:4: the end\n","OutputType":"error"}` + "\n")
+	b.WriteString(`{"Action":"output","Package":"p","Test":"TestA","Output":"        why it ended\n","OutputType":"error-continue"}` + "\n")
+	b.WriteString(`{"Action":"fail","Package":"p","Test":"TestA"}` + "\n" + `{"Action":"fail","Package":"p"}` + "\n")
+	f := filepath.Join(t.TempDir(), "r.json")
+	if err := os.WriteFile(f, []byte(b.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out, err := exec.Command("jq", "-nRc", goReduce, f).Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := Go(string(out)); !strings.Contains(got, "TestA  a_test.go:4: the end\n      why it ended") {
+		t.Fatalf("got:\n%s", got)
+	}
+}
+
 // Two reports share one MaxBytes, and failures that don't fit are counted,
 // build failures included.
 func TestParseCap(t *testing.T) {

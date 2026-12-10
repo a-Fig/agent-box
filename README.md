@@ -100,7 +100,7 @@ Measured runs, through `box run`:
 | `box_pull` | Copies a file or directory, such as coverage or a build output, from a job's checkout back to the laptop. |
 
 Results lead with the job ID, exit code and any warnings. When the command runs `go test` or vitest,
-they also carry a digest of at most 3KiB: each failed test with its file:line and first assertion or
+they also carry a digest of at most 3KiB: each failed test with its file:line and failing assertion or
 panic, then the counts.
 
 | Agent | When a long run ends |
