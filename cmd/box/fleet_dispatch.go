@@ -68,10 +68,21 @@ func (a *App) runDispatch(ctx context.Context, o RunOpts, sz mode.Size) (JobResu
 		}
 		return r, err
 	}
-	return a.runFleet(ctx, o, sz, targets)
+	// A pinned run goes to its host whatever the order, so only a routed one reads the list. It
+	// is read while the repo is opened and snapshotted, and waited for just before the probe.
+	var order func() (fleetOrder, bool)
+	if o.Host == "" {
+		order = a.startFleetOrder(ctx)
+	}
+	return a.runFleet(ctx, o, sz, targets, order)
 }
 
-func (a *App) runFleet(ctx context.Context, o RunOpts, sz mode.Size, targets []fleetHost) (JobResult, error) {
+func (a *App) runFleet(ctx context.Context, o RunOpts, sz mode.Size, targets []fleetHost, order func() (fleetOrder, bool)) (JobResult, error) {
+	if order != nil {
+		// An early return waits for the read too, so it never writes its cache after the run (at
+		// most 2 s, and only on the error paths before the list is applied).
+		defer order()
+	}
 	if o.Box != "" && len(targets) == 1 && targets[0].Kind != "" {
 		return JobResult{Code: 2}, errors.New("--box needs an Incus host")
 	}
@@ -100,6 +111,11 @@ func (a *App) runFleet(ctx context.Context, o RunOpts, sz mode.Size, targets []f
 		Queue:         o.Queue,
 		Wake:          o.Wake,
 		User:          o.User,
+	}
+	if order != nil {
+		if list, ok := order(); ok {
+			targets = list.apply(targets)
+		}
 	}
 	candidates, rest := a.probeFleetTiers(ctx, nil, targets, pickReq, info.Repo)
 

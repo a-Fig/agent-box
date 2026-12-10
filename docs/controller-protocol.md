@@ -195,8 +195,9 @@ manager in `priorities_file`.
   hold the client token, and the list decides where paid runs go. The client token gets `403`.
 - **`GET /v1/fleet` response:** `200 OK`, [`fleet.json`](protocol/controller-v1/fleet.json):
   `cloudPause` as `GET /v1/cloud/pause` answers it, and `priorities`. If either can't be read it
-  answers `500`, which box treats as paused, as it does the pause's own route. `/v1/cloud/pause`
-  stays for older clients.
+  answers `500`. box reads the order from here (#538), and when the manager doesn't answer it
+  uses the last list it fetched; it still reads the pause from `/v1/cloud/pause`, whose `500`
+  it treats as paused. `/v1/cloud/pause` stays for older clients.
 - **`PUT /v1/fleet/priorities` request:** `{"hosts": {"<id>": n}, "by": "<who>"}` replaces the
   whole list; an empty `hosts` clears it. Each key is a host ID, each value an integer from
   `-1000` to `1000`, higher first, at most `64` hosts. `by` is optional, trimmed, at most `100`

@@ -330,6 +330,7 @@ func run(ctx context.Context, a *App, args []string, stdin io.Reader) int {
 		}
 		if listOnly {
 			writeFleet(a.Out, s.Hosts)
+			writeOrder(a.Out, s.Order)
 			return 0
 		}
 		writeStatus(a.Out, s)
