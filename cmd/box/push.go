@@ -850,7 +850,7 @@ func endedMessage(r jobRecord, e jobEnd) string {
 			where = fmt.Sprintf("Full result: box_job id %s. Artifacts: box_pull while the sandbox is kept.", r.Job)
 		}
 	} else if r.New {
-		where = fmt.Sprintf("Full result: box_job id %s. Artifacts: box_pull; box and log kept up to %d minutes (a queued job or another launch that needs the room takes them sooner).", r.Job, int(endedKeep.Minutes()))
+		where = fmt.Sprintf("Full result: box_job id %s. Artifacts: box_pull; box and log kept up to %d minutes (after %d, a queued job or another launch that needs the room can take them).", r.Job, int(endedKeep.Minutes()), int(jobrun.PullGrace.Minutes()))
 	}
 	digest := strings.TrimRight(mask.Mask(e.Digest), "\n")
 	failed := testsFailed(digest)

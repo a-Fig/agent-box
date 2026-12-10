@@ -492,7 +492,10 @@ controller, which counts the minute from when it queued the control, is the one 
   `trayLastSeen` is the active enforcer's heartbeat, and `enforcer` says which one wrote it; `""` is a
   key never written, or one holding a value boxtray doesn't write.
 - **`Box`:** `{name, machine, size, gpu, state, throwaway, repo, createdAt, uid, expiresAt, memUsed,
-  memLimit, cpus, cpuPct}`. `uid` tells it from other boxes of its name.
+  memLimit, cpus, cpuPct, port, publicPort, service}`. `uid` tells it from other boxes of its name. `port` is
+  the box's published port and `publicPort` where it answers on this host's tailnet name
+  ([ports.md](ports.md)); both are left out when it publishes none. `service` is true on a service
+  box ([services.md](services.md)), which has no `expiresAt`.
 - **`Job`:** `{key, id, box, boxUid, machine, state: running|done|paused|lost|queued, exit, startedAt, endedAt,
   reason, command, kind, repo, branch, commit, agent: {client, session, host, worktree}, size, gpu, tail,
   queuedAt, position, why}`. `queuedAt` is set on a job that went through the queue. While it waits,

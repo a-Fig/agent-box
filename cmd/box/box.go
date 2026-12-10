@@ -453,10 +453,12 @@ const (
 
 // inspectGPUBox classifies one GPU instance using the same read-only rules
 // claimGPU applies: unheld throwaways that are stopped past startup (or
-// tray-stopped) or running idle past startup are reclaimable; held, starting,
-// paused, busy, non-throwaway, or unverified boxes still hold the GPU.
+// tray-stopped) or running idle past startup are reclaimable, unless the job
+// of a running one ended under jobrun.PullGrace ago (kept for box pull, #309);
+// held, starting, paused, busy, non-throwaway, or unverified boxes still hold
+// the GPU.
 func (a *App) inspectGPUBox(ctx context.Context, in instance) (gpuBoxState, string) {
-	throwaway := in.Config[throwawayKey] == "true" && !mode.Held(in.Config, a.Now()).After(a.Now())
+	throwaway := !jobrun.IsService(in.Config) && in.Config[throwawayKey] == "true" && !mode.Held(in.Config, a.Now()).After(a.Now())
 	if in.Status == "Stopped" {
 		switch {
 		case a.beingCreated(in):
@@ -469,6 +471,9 @@ func (a *App) inspectGPUBox(ctx context.Context, in instance) (gpuBoxState, stri
 	}
 	holder, idle := a.gpuHolder(ctx, in)
 	if idle && throwaway && !a.starting(in) {
+		if jobrun.JustEnded(in.Config, a.Now()) {
+			return gpuBoxBusy, fmt.Sprintf("box %s, kept for box pull for up to %d minutes; box rm %s frees it now", in.Name, int(jobrun.PullGrace.Minutes()), in.Name)
+		}
 		return gpuBoxReclaimable, ""
 	}
 	return gpuBoxBusy, holder
@@ -478,7 +483,8 @@ func (a *App) inspectGPUBox(ctx context.Context, in instance) (gpuBoxState, stri
 // runs at a time. Throwaway GPU boxes that are done are deleted on the way,
 // since they hold 8GiB of the project's memory and would block the next one:
 // stopped ones the tray marked (reclaimable) or that are past startup, and
-// running ones past startup that run no job. Otherwise a running, paused or
+// running ones past startup that run no job and whose job didn't end under
+// jobrun.PullGrace ago. Otherwise a running, paused or
 // starting GPU box makes it return errGPUBusy. A throwaway a person extended
 // (mode.Held) isn't deleted.
 func (a *App) claimGPU(ctx context.Context, insts []instance, except string) error {
@@ -583,7 +589,7 @@ var projectLimitRefusal = jobrun.LimitRefusal
 // Only the tray's mark counts: Incus creates a box stopped before starting
 // it, so an unmarked stopped box may be one a run is launching.
 func reclaimable(in instance, now time.Time) bool {
-	return !mode.Held(in.Config, now).After(now) && in.Status == "Stopped" && mode.IsGPU(in.Config) && in.Config[throwawayKey] == "true" && in.Config[mode.StoppedKey] != ""
+	return !jobrun.IsService(in.Config) && !mode.Held(in.Config, now).After(now) && in.Status == "Stopped" && mode.IsGPU(in.Config) && in.Config[throwawayKey] == "true" && in.Config[mode.StoppedKey] != ""
 }
 
 // reclaim deletes every reclaimable box and says whether there was one.
@@ -634,7 +640,7 @@ func stoppedIdleThrowaway(in instance, now time.Time) bool {
 
 func keptThrowawayWindow(in instance, now time.Time) bool {
 	exp, err := time.Parse(time.RFC3339, in.Config[expiresKey])
-	return in.Config[throwawayKey] == "true" && err == nil &&
+	return !jobrun.IsService(in.Config) && in.Config[throwawayKey] == "true" && err == nil &&
 		!exp.After(now.Add(endedKeep+time.Minute)) && !mode.Held(in.Config, now).After(now) &&
 		!jobrun.ThrowawayClaimed(in.Config, now)
 }
@@ -682,7 +688,7 @@ func stoppedIdleRepo(in instance, now time.Time) bool {
 func idleRepoWindow(in instance, now time.Time) bool {
 	exp, err := time.Parse(time.RFC3339, in.Config[expiresKey])
 	_, setup := jobrun.SetupOwner(in.Config)
-	return in.Config[throwawayKey] != "true" && err == nil &&
+	return !jobrun.IsService(in.Config) && in.Config[throwawayKey] != "true" && err == nil &&
 		!exp.After(now.Add(idleTTL+time.Minute)) && !mode.Held(in.Config, now).After(now) &&
 		!setup.After(now) && !jobrun.DeleteReserved(in.Config, now)
 }
@@ -726,9 +732,14 @@ func (a *App) stillIdle(ctx context.Context, selected instance, lease string) bo
 }
 
 // spareBoxes is what a launch short of room may delete, in the order it
-// deletes them: kept throwaways, then idle repo boxes.
+// deletes them: kept throwaways, then idle repo boxes. A kept throwaway whose
+// job ended under jobrun.PullGrace ago is left for its agent's box pull
+// (#309), so an idle repo box can go before it. Host status still counts it
+// as room.
 func (a *App) spareBoxes(ctx context.Context, insts []instance) []instance {
-	return append(a.keptThrowaways(ctx, insts), a.idleRepoBoxes(ctx, insts)...)
+	now := a.Now()
+	kept := slices.DeleteFunc(a.keptThrowaways(ctx, insts), func(in instance) bool { return jobrun.JustEnded(in.Config, now) })
+	return append(kept, a.idleRepoBoxes(ctx, insts)...)
 }
 
 // launch creates box name. Refused for the project's caps, it deletes
@@ -1089,7 +1100,9 @@ func (a *App) Ls(ctx context.Context) error {
 	fmt.Fprintln(w, "NAME\tSTATUS\tEXPIRES")
 	for _, in := range insts {
 		exp := in.Config[expiresKey]
-		if mode.ProtectedDeadline(exp) {
+		if jobrun.IsService(in.Config) {
+			exp = "never (service)"
+		} else if mode.ProtectedDeadline(exp) {
 			exp = "job protected"
 		} else if exp == "" {
 			exp = "-"
@@ -1824,7 +1837,7 @@ func (a *App) cleanup(ctx context.Context, box string, ours, pooled bool) {
 				return
 			}
 		}
-		fmt.Fprintf(a.Err, "box: kept %s for box pull for up to %d minutes, unless a queued job or another launch needs the room; box rm %s deletes it now\n", box, int(a.KeepEnded.Minutes()), box)
+		fmt.Fprintf(a.Err, "box: kept %s for box pull for up to %d minutes; after the first %d, a queued job or another launch that needs the room can take it; box rm %s deletes it now\n", box, int(a.KeepEnded.Minutes()), int(jobrun.PullGrace.Minutes()), box)
 		return
 	}
 	a.removeQuietly(ctx, box)

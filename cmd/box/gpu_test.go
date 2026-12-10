@@ -187,6 +187,22 @@ func TestGPUClaimRemovesDeadThrowaways(t *testing.T) {
 	if err := a0.claimGPU(context.Background(), f0.insts, ""); err != nil || f0.names() != "held-1234" {
 		t.Errorf("claimGPU = %v, boxes %q", err, f0.names())
 	}
+	// An idle GPU throwaway whose job ended under jobrun.PullGrace ago holds the GPU, kept for
+	// its agent's box pull; past the grace it is deleted as before (#309).
+	for _, tc := range []struct {
+		expires string
+		kept    bool
+	}{{"2026-11-23T12:29:00Z", true}, {"2026-11-23T12:20:00Z", false}} {
+		f := &fakePC{t: t, mode: "shared", insts: []instance{{Name: "pulled-1234", Status: "Running", Config: gpuConfig(throwawayKey, "true", expiresKey, tc.expires)}}}
+		a, _ := testApp(f)
+		err := a.claimGPU(context.Background(), f.insts, "")
+		if tc.kept && (err == nil || !strings.Contains(err.Error(), "kept for box pull") || f.names() != "pulled-1234") {
+			t.Errorf("in the grace: claimGPU = %v, boxes %q", err, f.names())
+		}
+		if !tc.kept && (err != nil || f.names() != "") {
+			t.Errorf("past the grace: claimGPU = %v, boxes %q", err, f.names())
+		}
+	}
 	// A stopped GPU box someone made with box new is left alone, and doesn't hold the GPU.
 	f := &fakePC{t: t, mode: "shared", insts: []instance{{Name: "mine", Status: "Stopped", Config: gpuConfig()}}, exit: "0"}
 	a, out := testApp(f)

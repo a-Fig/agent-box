@@ -47,15 +47,25 @@ type Instance struct {
 	Config         map[string]string `json:"config"`
 	ExpandedConfig map[string]string `json:"expanded_config"`
 	CreatedAt      time.Time         `json:"created_at"`
-	State          *struct {
-		Pid    int64 `json:"pid"`
-		Memory struct {
-			Usage int64 `json:"usage"`
-		} `json:"memory"`
-		CPU struct {
-			Usage int64 `json:"usage"` // nanoseconds of CPU time
-		} `json:"cpu"`
-	} `json:"state"`
+	State          *InstanceState    `json:"state"`
+}
+
+// InstanceState is the instance's state in that listing; Incus gives none for one it can't read.
+type InstanceState struct {
+	Pid    int64 `json:"pid"`
+	Memory struct {
+		Usage int64 `json:"usage"`
+	} `json:"memory"`
+	CPU struct {
+		Usage int64 `json:"usage"` // nanoseconds of CPU time
+	} `json:"cpu"`
+	Network map[string]struct {
+		Addresses []struct {
+			Family  string `json:"family"` // inet, inet6
+			Address string `json:"address"`
+			Scope   string `json:"scope"` // global, link, local
+		} `json:"addresses"`
+	} `json:"network"`
 }
 
 // Project is the project's config and GET /1.0/projects/agents/state.

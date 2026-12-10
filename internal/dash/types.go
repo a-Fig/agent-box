@@ -262,6 +262,12 @@ type Box struct {
 	MemLimit  int64      `json:"memLimit"`
 	CPUs      int        `json:"cpus"` // the box's limits.cpu now
 	CPUPct    float64    `json:"cpuPct"`
+	// Port is the port in the box that it asks to publish to the tailnet, and PublicPort the port
+	// on this host's tailnet name where it answers now (docs/ports.md); 0 when none.
+	Port       int `json:"port,omitempty"`
+	PublicPort int `json:"publicPort,omitempty"`
+	// Service marks a service box: no expiry, and boxd keeps it running (docs/services.md).
+	Service bool `json:"service,omitempty"`
 }
 
 // Job states.

@@ -166,7 +166,7 @@ func TestIdleStopLosesToConcurrentPoolClaim(t *testing.T) {
 }
 
 func TestIdleStopRechecksAfterFileProof(t *testing.T) {
-	for _, scenario := range []string{"new setup", "new job", "name replacement", "file read failed"} {
+	for _, scenario := range []string{"new setup", "new job", "marked service", "name replacement", "file read failed"} {
 		t.Run(scenario, func(t *testing.T) {
 			r := newQueueRig(t, map[string]string{"user.agent-box.mode": "full"})
 			in := idleFinished(t, r, "candidate", r.c.now().Add(-idleStopAfter-time.Second), false)
@@ -183,6 +183,8 @@ func TestIdleStopRechecksAfterFileProof(t *testing.T) {
 						r.f.ins[0].Config[jobrun.SetupKey] = jobrun.SetupValue(in.Name+".20261124-180000-bbbb", r.c.now())
 					case "new job":
 						r.f.jobs[in.Name] = append(r.f.jobs[in.Name], fakeJob{name: in.Name + ".20261124-180000-bbbb", state: "starting"})
+					case "marked service":
+						r.f.ins[0].Config[jobrun.ServiceKey] = "true"
 					case "name replacement":
 						r.f.ins[0].Config["volatile.uuid"] = "replacement"
 						r.f.ins[0].Config[jobrun.ThrowawayStopKey] = "another reservation"
