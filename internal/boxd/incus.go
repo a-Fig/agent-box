@@ -44,7 +44,7 @@ type Incus interface {
 	SetConfigIf(ctx context.Context, name string, decide func(Instance) map[string]string) (bool, error)
 }
 
-// Instance is the part of GET /1.0/instances?recursion=2 boxd reads.
+// Instance is the part of GET /1.0/instances?recursion=1 or 2 boxd reads (State only with 2).
 type Instance struct {
 	Name           string            `json:"name"`
 	Status         string            `json:"status"` // Running, Frozen, Stopped, ...
