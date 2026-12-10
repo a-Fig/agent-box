@@ -50,8 +50,9 @@ Several limits stack, so one mistake doesn't become a bill:
 - **`warnAt`** (default 0.75): the fraction of the cap at which `box status` shows "warning".
 - **`maxConcurrent`** (default 4): most runs at once; more get `409 busy` and go elsewhere.
 - **`maxTimeoutSec`** (default 3600): the longest run allowed; asking for more is refused.
-- **`priority: -1`**: `box setup modal` adds the runner below owned hosts (priority 0), so cloud
-  runs happen only as overflow.
+- **`priority: -2`**: `box setup modal` adds the runner below owned hosts (priority 0) and an
+  overflow host's default (-1), so cloud runs happen only when no owned host can start them. An
+  entry an older `box setup modal` wrote at `-1` ties with an overflow host, which wins the tie.
 - **`box cloud pause | resume | stop [--host modal]`**: pause turns new runs away at once,
   resume undoes it, stop pauses and cancels every running job.
 - **Modal's workspace spend limit**, in Modal's dashboard under Settings. This is the backstop

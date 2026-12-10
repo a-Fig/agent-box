@@ -28,7 +28,30 @@ type fleetHost struct {
 	TokenFile    string `json:"token_file,omitempty"`
 	Mode         string `json:"mode,omitempty"`
 	ControllerID string `json:"controller_id,omitempty"`
+	// Role is "" (always-on, like the PC) or roleOverflow: a host its owner lent for
+	// overflow, which never takes a queued run and, with no priority set, comes after
+	// always-on hosts and before cloud ones (overflowPriority). Priority orders hosts (#439).
+	Role string `json:"role,omitempty"`
 }
+
+// roleOverflow is the role of a host its owner set aside for overflow (#439).
+const roleOverflow = "overflow"
+
+// roleAlwaysOn is the default role spelled out, as --role and the page name it.
+const roleAlwaysOn = "always-on"
+
+// overflowPriority and cloudPriority are an overflow host's and a cloud host's priority when
+// hosts.json sets none. The list is absolute (Tyler, 2026-12-10), and by default a free
+// overflow host comes before metered cloud: always-on hosts (0), then overflow (-1), then cloud
+// (-2). An explicit priority always wins. box setup modal wrote -1 before this, so an older
+// Modal entry ties with an overflow host, and betterStart gives the tie to the overflow host.
+const (
+	overflowPriority = -1
+	cloudPriority    = -2
+)
+
+// overflow says whether the host's owner lent it for overflow: it takes no queued runs.
+func (h fleetHost) overflow() bool { return h.Role == roleOverflow }
 
 type rawFleetHost struct {
 	Name         string `json:"name"`
@@ -41,6 +64,7 @@ type rawFleetHost struct {
 	TokenFile    string `json:"token_file,omitempty"`
 	Mode         string `json:"mode,omitempty"`
 	ControllerID string `json:"controller_id,omitempty"`
+	Role         string `json:"role,omitempty"`
 }
 
 // configuredHosts reads agent-box/hosts.json in the user's config directory.
@@ -85,6 +109,13 @@ func (a *App) readHosts(path, configDir string) ([]fleetHost, error) {
 			TokenFile:    strings.TrimSpace(raw.TokenFile),
 			Mode:         strings.TrimSpace(raw.Mode),
 			ControllerID: strings.TrimSpace(raw.ControllerID),
+			Role:         strings.TrimSpace(raw.Role),
+		}
+		if host.Role == roleAlwaysOn {
+			host.Role = "" // the default, as --role always-on writes it
+		}
+		if host.Role != "" && (host.Role != roleOverflow || host.Kind != "") {
+			return nil, fmt.Errorf("%s: host %d role must be %q, on a PC, or left out (always-on)", path, i+1, roleOverflow)
 		}
 		if host.Kind == "" {
 			if host.Name == "" || host.Remote == "" {
@@ -95,6 +126,8 @@ func (a *App) readHosts(path, configDir string) ([]fleetHost, error) {
 			}
 			if raw.Priority != nil {
 				host.Priority = *raw.Priority
+			} else if host.Role == roleOverflow {
+				host.Priority = overflowPriority
 			}
 		} else {
 			if host.Name == "" {
@@ -123,8 +156,9 @@ func (a *App) readHosts(path, configDir string) ([]fleetHost, error) {
 			if raw.Priority != nil {
 				host.Priority = *raw.Priority
 			} else {
-				// Cost-safety default: overflow cloud hosts never beat owned priority-0 hardware unless configured.
-				host.Priority = -1
+				// Cost-safety default: metered cloud never beats owned hardware, an overflow host
+				// included, unless configured.
+				host.Priority = cloudPriority
 			}
 		}
 		if host.ControllerID != "" && !controller.ValidHostID(host.ControllerID) {

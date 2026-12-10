@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 
 	"github.com/a-Fig/agent-box/internal/mode"
 )
@@ -43,6 +44,13 @@ func (a *App) runDispatch(ctx context.Context, o RunOpts, sz mode.Size) (JobResu
 		return JobResult{Code: 2}, errors.New("--box needs an Incus host")
 	}
 	if bypassFleet {
+		// --box goes straight to the default host; if hosts.json makes that an overflow host,
+		// it still takes no queued run (#439).
+		if slices.ContainsFunc(configured, func(h fleetHost) bool {
+			return h.overflow() && h.Kind == "" && h.Remote == a.Remote && h.Project == a.Project
+		}) {
+			o.Queue = false
+		}
 		r, _, err := a.runOnHost(ctx, o, sz, nil, nil)
 		return r, err
 	}

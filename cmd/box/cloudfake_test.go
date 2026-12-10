@@ -546,7 +546,7 @@ func TestCloudConfiguredHostsValidationAndDefaults(t *testing.T) {
 		check   func(t *testing.T, hosts []fleetHost, configDir string)
 	}{
 		{
-			name: "cloud defaults priority -1, mode function, resolves relative token_file",
+			name: "cloud defaults priority -2 (after an overflow host's -1), mode function, resolves relative token_file",
 			data: `{"hosts":[{"name":"cloud","kind":"modal","endpoint":"https://runner.example.com","token_file":"tokens/modal.json"}]}`,
 			check: func(t *testing.T, hosts []fleetHost, configDir string) {
 				want := fleetHost{
@@ -555,7 +555,7 @@ func TestCloudConfiguredHostsValidationAndDefaults(t *testing.T) {
 					Endpoint:  "https://runner.example.com",
 					TokenFile: filepath.Join(configDir, "tokens", "modal.json"),
 					Mode:      "function",
-					Priority:  -1,
+					Priority:  cloudPriority,
 				}
 				if len(hosts) != 1 || hosts[0] != want {
 					t.Fatalf("hosts = %+v, want [%+v]", hosts, want)

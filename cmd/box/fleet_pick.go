@@ -180,6 +180,7 @@ func resolveFleetTargets(defaultHost fleetHost, configured []fleetHost, pinnedHo
 				Endpoint:     host.Endpoint,
 				TokenFile:    resolved.TokenFile,
 				Mode:         resolved.Mode,
+				Role:         host.Role,
 			})
 		}
 		return out, false, nil
@@ -202,6 +203,7 @@ func resolveFleetTargets(defaultHost fleetHost, configured []fleetHost, pinnedHo
 				Endpoint:     host.Endpoint,
 				TokenFile:    resolved.TokenFile,
 				Mode:         resolved.Mode,
+				Role:         host.Role,
 			}}, false, nil
 		}
 	}
@@ -310,6 +312,11 @@ func (ev *hostEval) markUnavailable(why, reason string, req pickRequest, sz mode
 	}
 	if why == "" {
 		ev.refuseReason = reason
+		return
+	}
+	if ev.candidate.Host.overflow() {
+		// Its owner lent it for runs that can start now; a queued run waits on an always-on host (#439).
+		ev.refuseReason = reason + " (an overflow host takes no queued runs)"
 		return
 	}
 	if ok, block := canQueueOnHost(ev.candidate, why, sz); ok {
@@ -512,6 +519,13 @@ func canQueueOnHost(c fleetCandidate, why string, sz mode.Size) (bool, string) {
 func betterStart(a, b hostEval) bool {
 	if a.candidate.Priority != b.candidate.Priority {
 		return a.candidate.Priority > b.candidate.Priority
+	}
+	// At equal priority a free overflow host comes before metered cloud: an older Modal entry
+	// keeps the -1 box setup wrote, which an overflow host's default now equals (#439).
+	if ao, bo := a.candidate.Host.overflow(), b.candidate.Host.overflow(); ao != bo {
+		if ac, bc := a.candidate.Host.Kind != "", b.candidate.Host.Kind != ""; ac != bc {
+			return ao
+		}
 	}
 	// A running job holds the checkout lock on an otherwise reusable box.
 	aBusy, bBusy := a.startAff == affinityRepoBusy, b.startAff == affinityRepoBusy

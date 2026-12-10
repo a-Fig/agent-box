@@ -53,6 +53,7 @@ type connField struct {
 
 var (
 	priorityField = connField{Flag: "priority", Label: "Priority", Type: "number", About: "Higher goes first. box picks among the hosts with the highest priority that have room, and only then looks lower."}
+	roleField     = connField{Flag: "role", Label: "Role", Type: "choice", Default: "always-on", Choices: [][2]string{{"always-on", "Always on"}, {roleOverflow, "Overflow"}}, About: "An overflow host never takes a queued run. With no priority of its own it comes after always-on hosts and before cloud ones (priority -1, cloud -2); its priority decides its place like any host's."}
 	modalFields   = []connField{
 		{Flag: "cap", Label: "Monthly cap (USD)", Type: "number", Default: "25", About: "At the cap the runner turns new runs away to your other hosts. Modal's Starter plan includes $30 of credit a month."},
 		{Flag: "mode", Label: "Mode", Type: "choice", Default: cloudModeFunction, Choices: [][2]string{{cloudModeFunction, "Function"}, {cloudModeSandbox, "Sandbox"}}, About: "Function bills Modal's 1x rate. Sandbox bills about 3x for CPU and memory, and keeps a job's files so box pull works."},
@@ -67,7 +68,7 @@ var connKinds = []connKind{
 		ID: "pc", Label: "PC", Removable: true,
 		About:   "A Windows PC that runs boxes in WSL, through Incus.",
 		Setup:   "Set the PC up with provision/ (docs/DESIGN.md), add it as an Incus remote, then add it to hosts.json.",
-		Options: []connField{withAbout(priorityField, " A priority in the host's own boxd.json wins over this one.")},
+		Options: []connField{withAbout(priorityField, " A priority in the host's own boxd.json wins over this one."), roleField},
 	},
 	{
 		ID: hostKindModal, Label: "Modal", Removable: true,
@@ -177,6 +178,11 @@ func (a *App) connections(ctx context.Context) connList {
 		}
 		if row.Kind != "" {
 			c.Values["mode"] = row.CloudMode
+		} else {
+			c.Values["role"] = "always-on"
+			if row.Role == roleOverflow {
+				c.Values["role"] = roleOverflow
+			}
 		}
 		if i := slices.IndexFunc(hosts, func(h fleetHost) bool { return h.Name == row.Name }); i >= 0 {
 			if hosts[i].Kind != "" {
@@ -223,6 +229,7 @@ func runHosts(ctx context.Context, a *App, args []string) int {
 		keep := fs.Duration("keep", 0, "")
 		mode := fs.String("mode", "", "")
 		paused := fs.Bool("paused", false, "")
+		role := fs.String("role", "", "")
 		if parseInterspersed(fs, args[1:]) != nil || fs.NArg() != 1 {
 			fmt.Fprint(a.Err, usageText())
 			return 2
@@ -243,6 +250,8 @@ func runHosts(ctx context.Context, a *App, args []string) int {
 				c.Mode = mode
 			case "paused":
 				c.Paused = paused
+			case "role":
+				c.Role = role
 			}
 		})
 		err = a.changeHost(ctx, fs.Arg(0), c)
@@ -269,6 +278,7 @@ type hostChange struct {
 	Keep          *time.Duration
 	Mode          *string
 	Paused        *bool
+	Role          *string
 }
 
 // changeHost changes a host's options. hosts.json's part is checked first, then a cloud runner
@@ -313,13 +323,19 @@ func (a *App) changeHost(ctx context.Context, name string, c hostChange) error {
 		runner["mode"] = *c.Mode
 	}
 	if host.Kind == "" && (len(runner) > 0 || c.Paused != nil) {
-		return fmt.Errorf("%s is a PC: only --priority applies to it", name)
+		return fmt.Errorf("%s is a PC: only --priority and --role apply to it", name)
 	}
-	if len(runner) == 0 && c.Paused == nil && c.Priority == nil {
-		return errors.New("nothing to change: give --priority, or a cloud host's --cap, --mode, --max-concurrent, --max-timeout, --keep or --paused")
+	if c.Role != nil && *c.Role != roleOverflow && *c.Role != "always-on" {
+		return fmt.Errorf("--role must be %s or always-on", roleOverflow)
+	}
+	if c.Role != nil && host.Kind != "" {
+		return fmt.Errorf("%s is a cloud runner: --role applies to a PC", name)
+	}
+	if len(runner) == 0 && c.Paused == nil && c.Priority == nil && c.Role == nil {
+		return errors.New("nothing to change: give --priority or --role, or a cloud host's --cap, --mode, --max-concurrent, --max-timeout, --keep or --paused")
 	}
 	write := func() error { return nil }
-	if c.Priority != nil || c.Mode != nil {
+	if c.Priority != nil || c.Mode != nil || c.Role != nil {
 		if write, err = a.planHosts(func(hosts []map[string]json.RawMessage) ([]map[string]json.RawMessage, error) {
 			h := hosts[slices.IndexFunc(hosts, func(h map[string]json.RawMessage) bool { return rawName(h) == name })]
 			if c.Priority != nil {
@@ -327,6 +343,13 @@ func (a *App) changeHost(ctx context.Context, name string, c hostChange) error {
 			}
 			if c.Mode != nil {
 				h["mode"], _ = plainJSON(*c.Mode, "")
+			}
+			if c.Role != nil {
+				if *c.Role == roleOverflow {
+					h["role"], _ = plainJSON(roleOverflow, "")
+				} else {
+					delete(h, "role") // always-on is the default
+				}
 			}
 			return hosts, nil
 		}); err != nil {

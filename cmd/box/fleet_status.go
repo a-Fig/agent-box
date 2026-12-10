@@ -24,6 +24,7 @@ type fleetHostStatus struct {
 	Kind          string       `json:"kind,omitempty"`
 	CloudMode     string       `json:"cloudMode,omitempty"`
 	Priority      int          `json:"priority,omitempty"`
+	Role          string       `json:"role,omitempty"` // "overflow", or "" for always-on (#439)
 	Reachable     bool         `json:"reachable"`
 	Available     bool         `json:"available"`
 	Error         string       `json:"error,omitempty"`
@@ -122,7 +123,7 @@ func (a *App) probeFleetWithMode(ctx context.Context, dir string, hosts []fleetH
 				return
 			}
 			row := fleetHostStatus{
-				Name: host.Name, Remote: host.Remote, Project: host.Project, Priority: host.Priority,
+				Name: host.Name, Remote: host.Remote, Project: host.Project, Priority: host.Priority, Role: host.Role,
 				Reachable: s.Reachable, Available: s.Available, Error: s.Error,
 				Mode: s.Mode, Room: s.Room, Sizes: s.Sizes, GPU: s.GPU,
 			}
@@ -164,6 +165,7 @@ func (a *App) probeCloudStatus(ctx context.Context, host fleetHost) fleetHostSta
 		Kind:      host.Kind,
 		CloudMode: host.Mode,
 		Priority:  host.Priority,
+		Role:      host.Role,
 		GPU:       gpuNone,
 	}
 	if row.CloudMode == "" {
@@ -265,7 +267,7 @@ func writeFleet(w io.Writer, hosts []fleetHostStatus) {
 			if cloudMode == "" {
 				cloudMode = cloudModeFunction
 			}
-			fmt.Fprintf(w, "  %s (%s, %s)", host.Name, host.Kind, cloudMode)
+			fmt.Fprintf(w, "  %s (%s, %s%s)", host.Name, host.Kind, cloudMode, roleTag(host.Role))
 			if !host.Reachable || host.Error != "" {
 				fmt.Fprintf(w, ": %sunavailable (%s)\n", prio, host.Error)
 				continue
@@ -294,7 +296,7 @@ func writeFleet(w io.Writer, hosts []fleetHostStatus) {
 			fmt.Fprintf(w, ": %s%s\n", prio, strings.Join(parts, " · "))
 			continue
 		}
-		fmt.Fprintf(w, "  %s (%s/%s)", host.Name, host.Remote, host.Project)
+		fmt.Fprintf(w, "  %s (%s/%s%s)", host.Name, host.Remote, host.Project, roleTag(host.Role))
 		if !host.Reachable {
 			if host.LastSeen != nil && host.LastState != nil {
 				fmt.Fprintf(w, ": %s%s\n", prio, formatControllerCachedSummary(*host.LastSeen, host.LastStateStale, *host.LastState, host.now))
@@ -316,4 +318,12 @@ func writeFleet(w io.Writer, hosts []fleetHostStatus) {
 		}
 		fmt.Fprintf(w, ": %s%s, room %s, GPU %s, queue %s\n", prio, mode, host.Room, host.GPU, queue)
 	}
+}
+
+// roleTag names an overflow host's role beside its name; always-on hosts get nothing (#439).
+func roleTag(role string) string {
+	if role == roleOverflow {
+		return ", overflow"
+	}
+	return ""
 }
