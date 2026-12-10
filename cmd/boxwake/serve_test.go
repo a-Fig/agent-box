@@ -7,6 +7,8 @@ func TestFromTailscale(t *testing.T) {
 	procs := map[uint32]process{
 		svc:    {parent: 900, created: 1000, name: "tailscaled.exe", session: 0},
 		worker: {parent: svc, created: 1010, name: "Tailscaled.exe", session: 0},
+		// A worker started in the same tick of the clock as its service.
+		8209: {parent: svc, created: 1000, name: "tailscaled.exe", session: 0},
 		// A program that named itself tailscaled.exe. Its parent died long ago, and the
 		// service, restarted since, now has that parent's number.
 		4000: {parent: svc, created: 990, name: "tailscaled.exe", session: 1},
@@ -21,7 +23,7 @@ func TestFromTailscale(t *testing.T) {
 		4005: {parent: svc, created: 999, name: "tailscaled.exe", session: 0},
 	}
 	for owner, want := range map[uint32]bool{
-		svc: true, worker: true,
+		svc: true, worker: true, 8209: true,
 		4000: false, 4001: false, 4002: false, 4003: false, 4004: false, 4005: false,
 		7777: false, // not running any more
 		0:    false,

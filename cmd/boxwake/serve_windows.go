@@ -32,8 +32,12 @@ const tailscaleService = "Tailscale"
 // (`tailscale serve --https=<port> http://127.0.0.1:<port>`) writes the login header
 // itself, but a TCP forward to this port would pass a caller's bytes through untouched.
 //
-// A request costs one table read, one service query and one list of the machine's
-// processes, a few milliseconds together, and nothing runs between requests.
+// It doesn't keep the machine's own programs out altogether. One that asks through serve's
+// address is, to Tailscale, the machine's own login, and gets in if that login is an owner.
+//
+// A request costs one table read, one service query and, unless the service's own process
+// made the connection, one list of the machine's processes: a few milliseconds together.
+// Nothing runs between requests.
 func viaServe(peer, local netip.AddrPort) (bool, error) {
 	pid, err := connOwner(peer, local)
 	if err != nil {

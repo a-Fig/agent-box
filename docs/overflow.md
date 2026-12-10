@@ -23,24 +23,31 @@ teardown, the idle shutdown and the installer are later steps of #439, and aren'
 HTTPS and adds the caller's tailnet login, and `boxwake` answers only logins on its owner list,
 as boxd does.
 
-`tailscale serve` is the only way in. Every program on the machine reaches a loopback port and
-can send the login header itself, so `boxwake` believes the header only on a connection
-Tailscale made. It looks the connection up in Windows's TCP table and checks the process at the
-other end: the Tailscale service's own, or the `tailscaled.exe` that service started, in its
-session and after it (2026-12-09: the proxy's connections belong to that second process).
-Anything else gets 403, whatever it sends: a program on the machine, a page in a browser on the
-machine, another account without administrator rights, and any request while Tailscale isn't
-running or the owner can't be told. An administrator on the machine can get past this, as past
-anything on it.
+`tailscale serve` is the only way in, so the login `boxwake` sees is always one Tailscale
+checked. Every program on the machine reaches a loopback port and can send the login header
+itself, so `boxwake` believes the header only on a connection Tailscale made. It looks the
+connection up in Windows's TCP table and checks the process at the other end: the Tailscale
+service's own, or the `tailscaled.exe` that service started, after it and in its session
+(2026-12-09: the proxy's connections belong to that second process). A connection anything else
+made gets 403 whatever it sends, and so does every request while Tailscale isn't running or the
+connection's owner can't be told.
 
+- What this stops is claiming someone else's login. It doesn't keep the machine's own programs
+  out: one that asks through serve's address (`https://<host>.<tailnet>.ts.net:7790`) is, to
+  Tailscale, the machine's own login, whichever Windows account runs it. It gets in if that
+  login is in `owners`, and gets 403 if not, as on a machine lent by someone else. An
+  administrator on the machine can get past all of it.
+- A page in a browser on any of an owner's devices can send a plain request through serve too.
+  It can't read the answer. Before the waker can start anything, a request that changes
+  something needs a header a page can't send (#439 step 4).
 - The serve entry must be the HTTP proxy, which writes the login header itself:
   `tailscale serve --bg --https=7790 http://127.0.0.1:7790`. A TCP forward to that port
   (`--tcp`, `--tls-terminated-tcp`) passes the caller's bytes through, login header included,
   on a connection Tailscale made, so it would undo the check.
-- A request costs one read of the TCP table, one service query and one list of the machine's
-  processes, a few milliseconds together. The TCP table read is IPv4's, which is why `listen`
-  must be IPv4.
-- A request whose owner can't be told is logged, once a minute at most.
+- A request costs one read of the TCP table, one service query and usually one list of the
+  machine's processes, a few milliseconds together. The TCP table read is IPv4's, which is why
+  `listen` must be IPv4.
+- A request whose connection can't be traced to its owner is logged, once a minute at most.
 
 Its config is `boxwake.json`, beside the tray's `boxtray.json` (`%APPDATA%\agent-box` on Windows):
 

@@ -20,8 +20,9 @@ const tailscaledExe = "tailscaled.exe"
 // A process's parent is only a number written down when it started, and Windows hands a
 // dead process's number to a new one. So a worker must also have started after the service
 // process did: a program whose parent died, and whose parent's number the service later
-// got on a restart, started before it. It must run in the service's session as well, which
-// is not one a signed-in account's programs run in, and carry tailscaled's name.
+// got on a restart, started before it. That is the check that carries the weight. The
+// worker must also carry tailscaled's name and run in the service's session, which a
+// program started at the desktop doesn't (one started over SSH or by a background task can).
 func fromTailscale(owner, svc uint32, procs map[uint32]process) bool {
 	if owner == 0 || svc == 0 {
 		return false
