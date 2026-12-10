@@ -181,8 +181,15 @@ const UserCache = "/cache/ubuntu"
 // gives ubuntu every file in it that it doesn't own: the checkout's own files,
 // and anything a root run or a container left behind. It also opens
 // /work/.box to ubuntu, sticky, so the digest wrappers can write their reports
-// beside the log, and makes ubuntu's caches. run starts the command with
-// ubuntu's groups and home, and with those caches.
+// beside the log, and makes ubuntu's caches. Robolectric's jars are the
+// exception: the Gradle init script fixes their folder at
+// /cache/robolectric-m2, so after opens its folders to everyone instead. run
+// starts the command with ubuntu's groups and home, and with those caches.
+//
+// boxd's Go cache trimmer (#356) covers /cache/go-build only, not
+// /cache/ubuntu/go-build. While running as ubuntu is opt-in that is left to
+// Go's own trim (entries unused for 5 days); making it the default means
+// handing /cache to ubuntu instead, and one shared cache again.
 func asUbuntu(w, repo string) (before, guard, after, run string) {
 	before = fmt.Sprintf(`if id -u ubuntu >/dev/null 2>&1; then
   : > %[1]s/.box/%[2]s.user
@@ -197,16 +204,19 @@ fi
 	after = fmt.Sprintf(`  unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0
   find %[1]s/%[2]s ! -user ubuntu -exec chown -h ubuntu:ubuntu {} +
   chmod 1777 %[1]s/.box
+  __box_env=()
   if [ -d /cache ]; then
     mkdir -p %[3]s/go-build %[3]s/go-mod %[3]s/npm %[3]s/gradle/init.d %[3]s/uv %[3]s/puppeteer %[3]s/ms-playwright /home/ubuntu/.cache
     cp -n /cache/gradle/init.d/agent-box-android.gradle %[3]s/gradle/init.d/ 2>/dev/null
-    chown ubuntu:ubuntu %[3]s %[3]s/* /home/ubuntu/.cache
+    chown -h ubuntu:ubuntu %[3]s %[3]s/* /home/ubuntu/.cache
     for d in puppeteer ms-playwright; do
-      [ -e /home/ubuntu/.cache/$d ] || ln -s %[3]s/$d /home/ubuntu/.cache/$d
+      [ -e /home/ubuntu/.cache/$d ] || ln -s %[3]s/$d /home/ubuntu/.cache/$d 2>/dev/null
     done
+    [ -d /cache/robolectric-m2 ] && find /cache/robolectric-m2 -type d ! -perm -0777 -exec chmod a+rwx {} +
+    __box_env=(GOCACHE=%[3]s/go-build GOMODCACHE=%[3]s/go-mod npm_config_cache=%[3]s/npm GRADLE_USER_HOME=%[3]s/gradle UV_CACHE_DIR=%[3]s/uv PUPPETEER_CACHE_DIR=%[3]s/puppeteer PLAYWRIGHT_BROWSERS_PATH=%[3]s/ms-playwright)
   fi
 `, w, repo, c)
-	run = fmt.Sprintf(`exec setpriv --reuid=ubuntu --regid=ubuntu --init-groups env HOME=/home/ubuntu USER=ubuntu LOGNAME=ubuntu GOCACHE=%[1]s/go-build GOMODCACHE=%[1]s/go-mod npm_config_cache=%[1]s/npm GRADLE_USER_HOME=%[1]s/gradle UV_CACHE_DIR=%[1]s/uv PUPPETEER_CACHE_DIR=%[1]s/puppeteer PLAYWRIGHT_BROWSERS_PATH=%[1]s/ms-playwright bash -c "$__box_payload" bash`, c)
+	run = `exec setpriv --reuid=ubuntu --regid=ubuntu --init-groups env HOME=/home/ubuntu USER=ubuntu LOGNAME=ubuntu "${__box_env[@]}" bash -c "$__box_payload" bash`
 	return before, guard, after, run
 }
 

@@ -370,7 +370,20 @@ fi`, true)
 		t.Errorf("exit = %s, want 0; log:\n%s", got, log)
 	}
 
-	again := "my-repo.20261210-120000-0002"
+	// A second user run finds the checkout ubuntu's already: root's git
+	// still checks it out, and the command's exit code is the job's.
+	second := "my-repo.20261210-120000-0002"
+	b.write("f.txt", "second\n")
+	b.start(second, `echo "who=$(id -un) f=$(cat f.txt)"; exit 3`, true)
+	log = b.read(".box/" + second + ".log")
+	if !strings.Contains(log, "who=ubuntu f=second") {
+		t.Errorf("a second run as ubuntu should check its own snapshot out; it logged:\n%s", log)
+	}
+	if got := b.read(".box/" + second + ".exit"); got != "3" {
+		t.Errorf("exit = %s, want the command's 3; log:\n%s", got, log)
+	}
+
+	again := "my-repo.20261210-120000-0003"
 	b.run(again, `echo "who=$(id -un) owner=$(stat -c %U f.txt)"; git status --porcelain >/dev/null && echo git-ok`)
 	log = b.read(".box/" + again + ".log")
 	if !strings.Contains(log, "who=root owner=root") || !strings.Contains(log, "git-ok") {
