@@ -308,6 +308,8 @@ export class Fleet {
       state.cloudPaused = pause.paused;
       if (pause.by) state.cloudPausedBy = pause.by;
       if (pause.at) state.cloudPausedAt = pause.at;
+      const priorities = this.priorities();
+      if (priorities) state.priorities = priorities; // left out when it can't be read
       return jsonResponse(200, state);
     }
     if (matched.route === "job") {

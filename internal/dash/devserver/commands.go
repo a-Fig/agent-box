@@ -72,6 +72,22 @@ func (s *server) commandRoutes(api func(string, http.HandlerFunc)) {
 	}
 	s.cmds = &commandQueue{byID: map[string]*pageCommand{}, host: inner}
 	api("GET /api/commands/{id}", s.handleCommand)
+	api("POST /api/fleet/priorities", s.handlePriorities)
+}
+
+// handlePriorities replaces the fleet's tier list, as the Worker does, without its checks.
+func (s *server) handlePriorities(w http.ResponseWriter, r *http.Request) {
+	var b dash.Priorities
+	if r.Header.Get(dash.ControlHeader) != "1" || json.NewDecoder(r.Body).Decode(&b) != nil || b.Hosts == nil {
+		writeJSON(w, http.StatusBadRequest, controllerError{"bad_request", "The body needs hosts, an object of host IDs to priorities, and optionally a string by."})
+		return
+	}
+	now := s.now().UTC()
+	b.By, b.At = "owner@example.com", &now
+	s.mu.Lock()
+	s.sc.State.Priorities = &b
+	s.mu.Unlock()
+	writeJSON(w, http.StatusOK, b)
 }
 
 func (s *server) queueCommand(w http.ResponseWriter, r *http.Request) {

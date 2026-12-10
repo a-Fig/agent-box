@@ -61,6 +61,13 @@ type CloudUsageBody struct {
 	Controller *ControllerUsage `json:"controller,omitempty"`
 }
 
+// Priorities is the fleet's tier list as the controller answers it (controller.Priorities).
+type Priorities struct {
+	Hosts map[string]int `json:"hosts"`
+	By    string         `json:"by,omitempty"`
+	At    *time.Time     `json:"at,omitempty"`
+}
+
 // CloudPauseBody is POST /api/cloud/pause. The reply is the CloudState.
 type CloudPauseBody struct {
 	Paused bool `json:"paused"`

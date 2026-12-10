@@ -1,0 +1,230 @@
+// The fleet's tier list on Connections (#539): in box app, with the test's own answers standing in
+// for box, and on the fleet controller's page, against the devserver. Run as controller.test.mjs
+// says: the devserver afresh with -scenario controller -still. SHOTS=<dir> also writes pictures.
+import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+import path from "node:path";
+import { after, before, test } from "node:test";
+import { numbers, place, step, tiersOf } from "../static/assets/order.js";
+
+const { chromium } = createRequire(import.meta.url)("playwright-core");
+const fixture = process.env.DASH_FIXTURE_URL || "http://127.0.0.1:7767";
+const shots = process.env.SHOTS;
+let browser;
+
+before(async () => {
+  browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
+});
+after(() => browser?.close());
+
+test("the list's steps: tiers, places and the numbers kept", () => {
+  const tiers = tiersOf([{ id: "a", priority: 5 }, { id: "b", priority: -2 }, { id: "c", priority: 5 }, { id: "d", priority: 0 }]);
+  assert.deepEqual(tiers, [["a", "c"], ["d"], ["b"]]);
+  assert.deepEqual(numbers(tiers), { a: 3, c: 3, d: 2, b: 1 });
+  assert.deepEqual(place(tiers, "b", { tier: 0 }), [["a", "c", "b"], ["d"]]);
+  assert.deepEqual(place(tiers, "c", { gap: 3 }), [["a"], ["d"], ["b"], ["c"]]);
+  assert.deepEqual(place(tiers, "b", { gap: 0 }), [["b"], ["a", "c"], ["d"]]);
+  assert.deepEqual(place(tiers, "d", { gap: 1 }), tiers, "a gap beside a tier of one changes nothing");
+  assert.deepEqual(step(tiers, "a", 1), { gap: 1 });
+  assert.deepEqual(step(tiers, "a", -1), { gap: 0 });
+  assert.deepEqual(step(tiers, "d", -1), { tier: 0 });
+  assert.equal(step(tiers, "b", 1), null);
+  assert.deepEqual(step(tiers, "new", -1), { gap: 3 });
+});
+
+const kinds = [
+  { id: "pc", label: "PC", about: "A Windows PC that runs boxes in WSL, through Incus.", setup: "Set the PC up with provision/ (docs/DESIGN.md).", removable: true, options: [{ flag: "priority", label: "Priority", type: "number", about: "Higher goes first." }, { flag: "role", label: "Role", type: "choice", about: "When it runs.", choices: [["always-on", "Always on"], ["overflow", "Overflow"]] }] },
+  { id: "modal", label: "Modal", about: "Cloud runs on Modal, paid per second.", setup: "box setup modal", removable: true },
+  { id: "cloudflare", label: "Fleet controller", about: "A free Cloudflare Worker that keeps each host's last state.", setup: "box setup cloudflare", once: true, slot: "manager" },
+];
+const host = (id, name, kind, line, priority) => ({ id, name, kind, state: "ok", line, where: kind === "modal" ? "https://runner.example.modal.run" : name + "/agents", values: { priority: String(priority), role: "always-on" } });
+const connections = [
+  host("main-pc", "pc", "pc", "Shared · room for 2 medium", 0),
+  host("lab", "lab", "pc", "Full · room for 4 medium", 0),
+  host("modal", "modal", "modal", "Ready · $3.16 of $25.00 this month", -2),
+  { name: "controller", kind: "cloudflare", state: "ok", line: "On Cloudflare · 2,412 of 100,000 requests today", where: "https://controller.example.workers.dev" },
+];
+const saved = { hosts: { "main-pc": 2, lab: 2, modal: 1 }, by: "owner", at: "2026-12-10T09:00:00Z" };
+
+async function open(t, answer, viewport = { width: 1100, height: 1000 }) {
+  const page = await browser.newPage({ viewport, deviceScaleFactor: 2 });
+  page.setDefaultTimeout(5000);
+  const errors = [];
+  page.on("pageerror", (e) => errors.push(String(e)));
+  t.after(async () => {
+    await page.close();
+    assert.deepEqual(errors, []);
+  });
+  if (answer) {
+    await page.exposeFunction("fixtureAnswer", (op, arg) => answer(op, JSON.parse(arg)));
+    await page.addInitScript(() => {
+      window.boxConnections = (op, arg) => window.fixtureAnswer(op, arg);
+    });
+  }
+  await page.goto(fixture + "/#connections");
+  await page.getByRole("heading", { name: "Connected" }).waitFor();
+  return page;
+}
+
+// app answers as box does: the list with order, and what the page saves, which save(hosts) can refuse.
+function app(order, save = () => {}) {
+  const puts = [];
+  const answer = async (op, arg) => {
+    if (op === "agents") return { agents: [], manual: "" };
+    if (op === "list") return { kinds, connections, config: "C:\\Users\\you\\AppData\\Roaming\\agent-box", order };
+    if (op !== "order") throw new Error("unexpected op " + op);
+    puts.push(arg.hosts);
+    await save(arg.hosts);
+    return (order = { hosts: arg.hosts, by: "owner", at: "2026-12-10T10:00:00Z" });
+  };
+  return { answer, puts };
+}
+
+// What the page shows: each tier's names, top first.
+const shown = (page) => page.locator(".tier[data-tier]").evaluateAll((tiers) => tiers.map((t) => [...t.querySelectorAll(".row-title")].map((n) => [...n.childNodes].find((c) => c.nodeType === 3).data)));
+const until = async (page, want) => {
+  for (let i = 0; i < 50; i++) {
+    if (JSON.stringify(await shown(page)) === JSON.stringify(want)) return;
+    await page.waitForTimeout(50);
+  }
+  assert.deepEqual(await shown(page), want);
+};
+const grip = (page, name) => page.locator(".tier .row", { hasText: name }).first().locator(".tier-grip");
+const shot = async (page, name) => shots && (await page.screenshot({ path: path.join(shots, name + ".png"), fullPage: true }));
+
+// drag holds a host over a place, and lets go unless told to hold.
+async function drag(page, name, target, { hold = false } = {}) {
+  await grip(page, name).hover();
+  await page.mouse.down();
+  const from = await grip(page, name).boundingBox();
+  await page.mouse.move(from.x + 20, from.y + 20, { steps: 3 });
+  await page.locator(".tiers.dragging").waitFor();
+  const to = await page.locator(target).boundingBox();
+  await page.mouse.move(to.x + to.width / 2, to.y + to.height / 2, { steps: 6 });
+  await page.waitForTimeout(50);
+  await page.mouse.move(to.x + to.width / 2 + 1, to.y + to.height / 2); // Chromium drops some moves in a drag
+  await page.locator(target + ".drop-here").waitFor();
+  if (!hold) await page.mouse.up();
+}
+
+test("box app: a host is dragged into a tier, and between two for one of its own", async (t) => {
+  const { answer, puts } = app(saved);
+  const page = await open(t, answer);
+  await until(page, [["pc", "lab"], ["modal"]]);
+  await shot(page, "app");
+  await drag(page, "lab", '.tier-gap[data-gap="1"]', { hold: true });
+  await shot(page, "dragging");
+  await page.mouse.up();
+  await until(page, [["pc"], ["lab"], ["modal"]]);
+  await drag(page, "pc", '.tier[data-tier="2"]');
+  await until(page, [["pc", "lab"], ["modal"]]);
+  assert.deepEqual(puts, [{ "main-pc": 3, lab: 2, modal: 1 }, { lab: 2, "main-pc": 2, modal: 1 }]);
+  // The controller isn't a host: it stays under the tiers.
+  await page.locator(".row", { hasText: "2,412 of 100,000" }).waitFor();
+  assert.equal(await page.locator(".tiers").getByText("2,412 of 100,000").count(), 0);
+});
+
+test("box app: dropping a host where it was saves nothing", async (t) => {
+  const { answer, puts } = app(saved);
+  const page = await open(t, answer);
+  await drag(page, "modal", '.tier-gap[data-gap="1"]');
+  await page.waitForTimeout(200);
+  assert.deepEqual(puts, []);
+  assert.equal(await page.locator(".tiers.dragging, .drop-here").count(), 0);
+});
+
+test("box app: the arrows do it from a keyboard, without waiting for each save", async (t) => {
+  let release;
+  const first = new Promise((r) => (release = r));
+  let n = 0;
+  const { answer, puts } = app(saved, () => (n++ ? null : first));
+  const page = await open(t, answer);
+  const up = page.locator('[data-key="tier-up-modal"]');
+  await up.focus();
+  await page.keyboard.press("Enter"); // joins tier 1
+  await until(page, [["pc", "lab", "modal"]]);
+  await page.keyboard.press("Enter"); // then gets its own, before it, while the first is being saved
+  await until(page, [["modal"], ["pc", "lab"]]);
+  release();
+  await page.waitForTimeout(200);
+  await until(page, [["modal"], ["pc", "lab"]]);
+  assert.deepEqual(puts, [{ "main-pc": 1, lab: 1, modal: 1 }, { modal: 2, "main-pc": 1, lab: 1 }]);
+  assert.equal(await up.isDisabled(), true);
+  assert.equal(await page.locator('[data-key="tier-down-modal"]').getAttribute("aria-label"), "modal: Join tier 2");
+});
+
+test("box app: an order that isn't saved goes back, and says why", async (t) => {
+  const { answer } = app(saved, () => {
+    throw new Error("the controller didn't answer");
+  });
+  const page = await open(t, answer);
+  await page.locator('[data-key="tier-up-modal"]').click();
+  await page.getByRole("alert").filter({ hasText: "The order wasn't saved: " }).waitFor();
+  await until(page, [["pc", "lab"], ["modal"]]);
+});
+
+test("box app: with no order saved, hosts show by their own priority, and clearing goes back to that", async (t) => {
+  const { answer, puts } = app({ hosts: {} });
+  const page = await open(t, answer);
+  await page.getByText("No order is saved yet").waitFor();
+  await until(page, [["pc", "lab"], ["modal"]]);
+  assert.equal(await page.locator('[data-key="order-clear"]').count(), 0);
+  await page.locator('[data-key="tier-down-main-pc"]').click();
+  await until(page, [["lab"], ["pc"], ["modal"]]);
+  await page.locator('[data-key="order-clear"]').click();
+  await page.getByRole("button", { name: "Clear", exact: true }).click();
+  await until(page, [["pc", "lab"], ["modal"]]);
+  assert.deepEqual(puts.at(-1), {});
+});
+
+test("box app: an order that can't be changed here says why and has no handles; a Change form has no priority where it can", async (t) => {
+  const { answer } = app({ ...saved, why: "The order can't be changed here: this laptop has no host token." });
+  const page = await open(t, answer);
+  await page.getByText("this laptop has no host token").waitFor();
+  await until(page, [["pc", "lab"], ["modal"]]);
+  assert.equal(await page.locator(".tier-grip, .tier-move, .tier-gap").count(), 0);
+  const change = (p) => p.locator(".tier .row", { hasText: "Shared" }).getByRole("button", { name: "Change" });
+  await change(page).click();
+  await page.getByText("Priority", { exact: true }).waitFor();
+  const other = await open(t, app(saved).answer);
+  await change(other).click();
+  await other.getByText("Role", { exact: true }).waitFor();
+  assert.equal(await other.getByText("Priority", { exact: true }).count(), 0);
+});
+
+test("box app: a listed host this laptop doesn't have can be taken out", async (t) => {
+  const { answer, puts } = app({ hosts: { ...saved.hosts, attic: 9 } });
+  const page = await open(t, answer);
+  await until(page, [["attic"], ["pc", "lab"], ["modal"]]);
+  await page.locator('[data-key="order-out-attic"]').click();
+  await until(page, [["pc", "lab"], ["modal"]]);
+  assert.deepEqual(puts, [saved.hosts]);
+});
+
+test("box app: without a list from the controller, Connected is the flat list", async (t) => {
+  const page = await open(t, app(undefined).answer);
+  await page.locator(".row", { hasText: "2,412 of 100,000" }).waitFor();
+  assert.equal(await page.locator(".tiers").count(), 0);
+});
+
+test("the controller's page: an unplaced host is put in the order, dragged, and fits a phone", async (t) => {
+  const page = await open(t, null);
+  const loose = page.locator(".tier-loose");
+  await loose.getByText("Studio PC").waitFor();
+  await shot(page, "worker");
+  await page.locator('[data-key="tier-up-studio"]').click();
+  await loose.waitFor({ state: "detached" });
+  assert.equal((await shown(page)).length, 3);
+  await drag(page, "Studio PC", '.tier[data-tier="1"]');
+  await page.waitForTimeout(300);
+  await page.reload();
+  await page.getByRole("heading", { name: "Connected" }).waitFor();
+  await page.waitForTimeout(300);
+  const tiers = await shown(page);
+  assert.equal(tiers.length, 2, JSON.stringify(tiers));
+  assert.ok(tiers[0].includes("Studio PC"), JSON.stringify(tiers));
+  await page.setViewportSize({ width: 375, height: 800 });
+  await page.waitForTimeout(100);
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "the page scrolls sideways");
+  await shot(page, "phone");
+});

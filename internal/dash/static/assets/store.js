@@ -30,6 +30,7 @@ const S = {
   cloudHosts: new Map(), // cloud hosts by name, as box last reported them (dash.CloudHost)
   cloudPaused: false, // the page's pause on cloud launches
   controller: null, // the fleet controller's requests today (dash.ControllerUsage), or null
+  priorities: null, // the fleet's tier list, which only the controller's state has (dash.Priorities)
   toast: null,
 };
 
@@ -182,6 +183,7 @@ function applyState(st) {
   applyUpdates(st.updates);
   S.cloud = st.source === "controller";
   applyCloud(st);
+  S.priorities = st.priorities || null;
   S.gen++;
   S.conn = "live";
 }
