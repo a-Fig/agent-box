@@ -40,6 +40,7 @@ box rm search              # the only way to stop it for good
 |---|---|
 | Its command exits | systemd starts it again after 5 s. |
 | The host or the distro restarts (a reboot, Release memory) | Incus starts the boxes that were running, and systemd the command. |
+| It is added in My PC | Refused, exit 75 (#463): the tray would freeze the box mid-setup. |
 | My PC | Paused with every other box: its address answers 502. The tray stops a box left frozen (15 minutes, or 4 hours once in swap), as before. |
 | Back to Shared or Full | The tray resumes a paused box; `boxd` starts a stopped one. |
 | Someone stops it by hand | `boxd` starts it again. `box rm` is how to stop it. |

@@ -781,21 +781,35 @@ func (a *App) launchRefusal(ctx context.Context, err error, size string) string 
 	var my errMyPC
 	switch {
 	case errors.As(err, &room):
-		s := "No room on the PC for a " + room.size + " box now (" + room.resource + " limit)"
-		if sz, ok := mode.LookupSize(size); ok {
+		s := "No room on the PC for a " + room.size + " box now"
+		switch room.resource {
+		case "instances":
+			s = "No room on the PC for another box now (it has as many as it allows)"
+		case "", "unknown":
+		default:
+			s += " (" + room.resource + " limit)"
+		}
+		sz, ok := mode.LookupSize(size)
+		if ok {
 			if d := a.capacityHint(ctx, sz, "", launchLimits(err)); d != nil && d.SmallerSize != "" {
 				return s + "; a " + d.SmallerSize + " one fits."
 			}
 		}
-		return s + ". Try again when a box ends, or pick a smaller size."
+		if ok && !sz.GPU && sz.Name != mode.Sizes[0].Name && room.resource != "instances" {
+			return s + ". Try again when a box ends, or pick a smaller size."
+		}
+		return s + ". Try again when a box ends."
 	case errors.As(err, &busy):
 		return "The GPU is in use (" + busy.holder + "). One GPU box runs at a time."
 	case errors.Is(err, errNoGPU{}):
 		return "This PC has no GPU for boxes."
 	case errors.As(err, &my):
 		return "The PC is in My PC mode, so no box starts until its owner switches to Shared or Full."
+	case isConflict(err):
+		return "A box with that name already exists: pick another, or delete it on Boxes first."
 	}
-	return err.Error()
+	// box service add's way back out is a CLI command; the page's is Delete.
+	return strings.ReplaceAll(err.Error(), "unless you box rm it first", "unless you delete it on Boxes first")
 }
 
 // cloudControlTimeout bounds a stop or resume from the page, its probe after included.

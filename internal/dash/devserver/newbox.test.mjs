@@ -86,7 +86,7 @@ test("Service starts box service add with a command and port, without a time or 
   const page = await boxesPage(t, () => ({ ok: true, log: "", name: "search" }), true);
   await page.locator('[data-key="box-new"]').click();
   const d = dialog(page);
-  await d.getByRole("button", { name: "Service" }).click();
+  await d.getByRole("button", { name: "Service", exact: true }).click();
   assert.ok(await d.getByLabel("Keep it for").isHidden());
   assert.ok(await d.getByRole("button", { name: "GPU" }).isHidden());
   await d.getByRole("button", { name: "Start service" }).click();
@@ -101,17 +101,28 @@ test("Service starts box service add with a command and port, without a time or 
   assert.deepEqual(arg, { name: "search", values: { size: "small", command: "docker run --rm -p 8080:8080 my/image", port: "8080", reason: "" } });
 });
 
-test("while box works, Escape and Cancel leave the dialog open", async (t) => {
+test("Cancel while box works closes the dialog, and box's answer comes as a toast", async (t) => {
   let finish;
   const page = await boxesPage(t, () => new Promise((r) => (finish = r)));
   await page.locator('[data-key="box-new"]').click();
   const d = dialog(page);
   await d.getByRole("button", { name: "Make box" }).click();
   await d.getByText("Making…").waitFor();
-  await page.keyboard.press("Escape");
-  assert.ok(await d.getByRole("button", { name: "Cancel" }).isDisabled());
-  assert.equal(await d.count(), 1);
+  await d.getByRole("button", { name: "Cancel" }).click();
+  assert.equal(await d.count(), 0);
   finish({ ok: false, error: "The PC is in My PC mode, so no box starts until its owner switches to Shared or Full." });
-  await d.getByRole("alert").getByText("My PC mode").waitFor();
-  assert.ok(await d.getByRole("button", { name: "Cancel" }).isEnabled());
+  await page.getByText("The PC is in My PC mode").waitFor();
+});
+
+test("Box, Service, Box keeps the size Box had, and Service's fields go", async (t) => {
+  const page = await boxesPage(t, () => ({ ok: true, name: "x" }));
+  await page.locator('[data-key="box-new"]').click();
+  const d = dialog(page);
+  await d.getByRole("button", { name: "Large" }).click();
+  await d.getByRole("button", { name: "Service", exact: true }).click();
+  await d.getByRole("button", { name: "Service", exact: true }).click();
+  await d.getByRole("button", { name: "Box", exact: true }).click();
+  assert.equal(await d.getByRole("button", { name: "Large" }).getAttribute("aria-pressed"), "true");
+  assert.ok(await d.getByLabel("Command").isHidden());
+  assert.match(await d.locator(".new-field .row-description").first().textContent(), /^4 CPUs in Shared/);
 });

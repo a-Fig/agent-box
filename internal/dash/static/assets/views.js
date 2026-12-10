@@ -223,18 +223,19 @@ function confirmDialog({ title, body, action, danger = true, run, valid = () => 
 
 // Shows scrim as the open dialog, closed by Escape, and returns its close. On close the focus goes
 // back to what opened it, found again by its data-key, since a redraw may have replaced it.
-// locked says the dialog is mid-action, when Escape leaves it open.
-function openDialog(scrim, valid, goneText, locked = () => false) {
+function openDialog(scrim, valid, goneText) {
   const opener = document.activeElement?.closest?.("[data-key]")?.dataset.key;
   const close = () => {
+    if (!scrim.isConnected) return;
     scrim.remove();
     document.removeEventListener("keydown", onKey);
-    dialog = null;
+    // A late close of a dialog another has replaced leaves that one's entry alone.
+    if (dialog?.close === close) dialog = null;
     const back = opener && document.querySelector(`[data-key="${CSS.escape(opener)}"]`);
     (back || document.querySelector(".content"))?.focus?.({ preventScroll: true });
   };
   const onKey = (e) => {
-    if (e.key === "Escape" && !locked()) close();
+    if (e.key === "Escape") close();
   };
   dialog?.close();
   hideTip(); // a tap on the button that opened it showed its hint, which would sit on the dialog
@@ -393,6 +394,7 @@ function newBoxDialog() {
   const specs = pcs[0]?.config.sizes || [];
   let kind = "box";
   let size = "medium";
+  let boxSize = size; // what Box had, back when Service is left
   let running = false;
   const seg = (label, items, pick) => {
     const btns = items.map(([id, text]) => h("button", { type: "button", "data-id": id, onclick: () => pick(id) }, text));
@@ -429,6 +431,7 @@ function newBoxDialog() {
   const nameField = h("label", { class: "new-field" }, h("span", { class: "row-title" }, "Name"), h("span", { class: "field" }, name), nameAbout);
   const serviceFields = [field("Command", command, "Stays in the foreground; it is started again whenever it exits or the box starts."), field("Port", port, "Optional: published to your tailnet, as box expose does.")];
   const pickKind = (id) => {
+    const was = kind;
     kind = id;
     kinds.set(id);
     const svc = id === "service";
@@ -439,20 +442,22 @@ function newBoxDialog() {
     );
     ttlField.hidden = svc;
     for (const f of serviceFields) f.hidden = !svc;
-    name.placeholder = svc ? "search" : "made up if empty";
+    name.placeholder = svc ? "like search" : "made up if empty";
     nameAbout.textContent = svc ? "Its address and box rm use it." : "";
     nameAbout.hidden = !svc;
     // A service can't hold the GPU, and is small unless asked.
     for (const b of sizes.btns) b.hidden = svc && b.dataset.id === "gpu";
-    pickSize(svc ? (size === "gpu" || size === "medium" ? "small" : size) : size);
+    if (svc && was !== "service") boxSize = size;
+    pickSize(svc ? (size === "gpu" || size === "medium" ? "small" : size) : boxSize);
     if (!running) go.replaceChildren(svc ? "Start service" : "Make box");
   };
   const err = h("p", { class: "row-error", role: "alert", tabindex: -1, hidden: true });
   const go = h("button", { class: "btn btn-sm btn-primary", type: "submit" });
+  // Cancel and Escape work mid-run too: box goes on, and its answer comes as a toast.
   const cancel = h("button", { class: "btn btn-sm btn-ghost", type: "button", onclick: () => close() }, "Cancel");
   const idle = () => {
     running = false;
-    go.disabled = cancel.disabled = false;
+    go.disabled = false;
     go.replaceChildren(kind === "service" ? "Start service" : "Make box");
   };
   const fail = (text) => {
@@ -474,22 +479,26 @@ function newBoxDialog() {
     if (why && why.length < 10) return fail("A reason is 10 to 300 characters, or none.");
     err.hidden = true;
     running = true;
-    go.disabled = cancel.disabled = true;
+    go.disabled = true;
     go.replaceChildren(icon("retry", "spin"), svc ? "Starting…" : "Making…");
     const values = svc ? { size, command: command.value.trim(), port: p, reason: why } : { size, ttl: ttl.value, reason: why };
     try {
       const r = await window.boxConnections(svc ? "service" : "new", JSON.stringify({ name: n, values }));
       if (!r?.ok) throw new Error(r?.error || "box didn't make it.");
       close();
-      toast((svc ? "Service " : "Box ") + (r.name || n) + (svc ? " is running." : " is up."));
+      // A service says where it answers, or that its address is still coming.
+      const at = svc ? (r.log || "").split("\n").find((l) => /^https:\/\/|publish/i.test(l)) : "";
+      toast((svc ? "Service " : "Box ") + (r.name || n) + (svc ? " is running." : " is up.") + (at ? " " + at : ""));
     } catch (e2) {
+      const text = String(e2?.message || e2);
+      if (!scrim.isConnected) return toast(text, true);
       idle();
-      fail(String(e2?.message || e2));
+      fail(text);
     }
   };
   const scrim = h(
     "div",
-    { class: "scrim", onclick: (e) => e.target === scrim && !running && close() },
+    { class: "scrim", onclick: (e) => e.target === scrim && close() },
     h(
       "form",
       { class: "dialog", role: "dialog", "aria-modal": "true", "aria-labelledby": "dlg-t", novalidate: true, onsubmit: submit },
@@ -507,7 +516,7 @@ function newBoxDialog() {
   );
   pickKind("box");
   idle();
-  const close = openDialog(scrim, () => true, "", () => running);
+  const close = openDialog(scrim, () => true, "");
   kinds.btns[0].focus();
 }
 

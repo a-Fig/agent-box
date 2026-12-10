@@ -189,4 +189,11 @@ func TestConnectionsServiceRunsBoxServiceAdd(t *testing.T) {
 			t.Errorf("%s = %+v", arg, got)
 		}
 	}
+	// In My PC a service is refused before anything launches, as box new is.
+	launches := len(f.launches)
+	f.mode = "mypc"
+	got, _ = call("service", `{"name":"other","values":{"command":"true"}}`)
+	if res := got.(connResult); res.OK || !strings.Contains(res.Error, "My PC mode") || len(f.launches) != launches {
+		t.Fatalf("service in My PC = %+v, %d launches", res, len(f.launches)-launches)
+	}
 }
