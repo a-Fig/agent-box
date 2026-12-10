@@ -55,8 +55,8 @@ is down, and `box setup manager` warns when the host it is given sleeps (#528).
 Moving the manager needs no route of its own (#529). box reads `GET /v1/cloud/pause` and
 `GET /v1/notes` on the old one and writes the new one with the ordinary routes: `PUT
 /v1/cloud/pause` when a pause was set, and for each host with no notes there, `PUT
-/v1/hosts/{id}/notes` at revision 0 and then `POST /v1/hosts/{id}/notes/log` per spec author and
-per log entry. Host states, the request count, queued commands and the notes' history stay
+/v1/hosts/{id}/notes` at revision 0 when it has prose, then `POST /v1/hosts/{id}/notes/log` per
+spec author and per log entry. Host states, the request count, queued commands and the notes' history stay
 behind. [cloud.md](cloud.md#moving-the-manager) has the steps.
 
 ## Conventions

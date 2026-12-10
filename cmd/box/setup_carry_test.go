@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -111,6 +112,15 @@ func TestSetupManagerThenCarry(t *testing.T) {
 	if err := a.managerClient(newManager, "host-secret").PutState(ctx, "pc", controller.PutStateRequest{ID: "pc", Name: "pc", Seq: 1, SentAt: time.Now()}); err != nil {
 		t.Fatal(err)
 	}
+	// Notes at the size cap: the date in front of each entry needs room the cap doesn't
+	// have, so the oldest entries stay behind and the carry says how many.
+	oc := a.managerClient(oldManager, "client-secret")
+	for i := 0; i < 40; i++ {
+		if _, err := oc.AppendNote(ctx, "full", controller.AppendNoteRequest{By: "tyler", Text: strings.Repeat("x", 480)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	full, _ := oc.HostNotes(ctx, "full")
 
 	out.Reset()
 	if code := run(ctx, a, []string{"setup", "carry", "--dry-run"}, nil); code != 0 {
@@ -142,6 +152,10 @@ func TestSetupManagerThenCarry(t *testing.T) {
 	}
 	if len(pc.Log) != 2 || !strings.HasSuffix(pc.Log[0].Text, ": Slow on Tuesday.") || pc.Log[0].By != "an agent" || !strings.HasSuffix(pc.Log[1].Text, ": New fan.") {
 		t.Errorf("pc log: %+v", pc.Log)
+	}
+	got, _ := nc.HostNotes(ctx, "full")
+	if lost := len(full.Log) - len(got.Log); lost < 1 || !strings.Contains(out.String(), fmt.Sprintf("its oldest %d of %d entries didn't fit", lost, len(full.Log))) {
+		t.Errorf("the full log: %d entries on the old manager, %d on the new:\n%s", len(full.Log), len(got.Log), out.String())
 	}
 	if srv, _ := nc.HostNotes(ctx, "srv"); len(srv.Log) != 1 || srv.Log[0].Text != "Written on the new one." {
 		t.Errorf("srv's notes on the new manager were touched: %+v", srv)

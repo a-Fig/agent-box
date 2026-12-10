@@ -154,15 +154,23 @@ func (a *App) carryManager(ctx context.Context, out io.Writer, from, to managerE
 			fmt.Fprintf(out, "  notes for %s: the new manager has its own, which stay (%s not carried).\n", n.ID, what)
 			continue
 		}
+		kept := len(n.Log)
 		if !dryRun {
-			err = carryNotes(ctx, client, n)
+			kept, err = carryNotes(ctx, client, n)
 		}
 		if err != nil {
-			fmt.Fprintf(out, "  notes for %s: NOT all carried (%v).\n", n.ID, err)
+			// What arrived makes the host one with notes of its own, so a second carry
+			// leaves it alone: the rest is the owner's to copy while the old manager is up.
+			fmt.Fprintf(out, "  notes for %s: NOT all carried (%v). Another carry won't add the rest: copy what matters by hand.\n", n.ID, err)
 			done = false
 			continue
 		}
 		fmt.Fprintf(out, "  notes for %s: %s %s.\n", n.ID, what, verb)
+		if lost := len(n.Log) - kept; lost > 0 {
+			// The date in front of each entry is 12 bytes more, and a host's notes have a
+			// size cap: the manager makes room by dropping the oldest entries.
+			fmt.Fprintf(out, "    The log was at its size cap: its oldest %d of %d entries didn't fit and stayed behind.\n", lost, len(n.Log))
+		}
 	}
 	if carried == 0 {
 		fmt.Fprintln(out, "  host notes: none, so there is nothing to carry.")
@@ -196,8 +204,9 @@ func noteCount(n controller.HostNotes) string {
 
 // carryNotes writes n to a manager that has no notes for the host. The protocol stamps every
 // write with the time it arrives, so who wrote each part is kept and when is not: a log
-// entry carries its own date in front of its text when that fits.
-func carryNotes(ctx context.Context, client *controller.Client, n controller.HostNotes) error {
+// entry carries its own date in front of its text when that fits. kept is how many log
+// entries the new manager holds afterwards.
+func carryNotes(ctx context.Context, client *controller.Client, n controller.HostNotes) (kept int, err error) {
 	who := func(by string) string {
 		if by == "" {
 			return carryBy
@@ -207,7 +216,7 @@ func carryNotes(ctx context.Context, client *controller.Client, n controller.Hos
 	if n.Prose != nil && n.Prose.Text != "" {
 		// Rev 0: if someone wrote notes there since the read, this conflicts and theirs stay.
 		if _, err := client.PutNotes(ctx, n.ID, controller.PutNotesRequest{By: who(n.Prose.By), Prose: n.Prose.Text}); err != nil {
-			return err
+			return 0, err
 		}
 	}
 	byWho := map[string]map[string]string{}
@@ -224,7 +233,7 @@ func carryNotes(ctx context.Context, client *controller.Client, n controller.Hos
 	sort.Strings(names)
 	for _, by := range names {
 		if _, err := client.AppendNote(ctx, n.ID, controller.AppendNoteRequest{By: by, Specs: byWho[by]}); err != nil {
-			return err
+			return 0, err
 		}
 	}
 	for _, e := range n.Log {
@@ -232,16 +241,19 @@ func carryNotes(ctx context.Context, client *controller.Client, n controller.Hos
 		if dated := e.At.UTC().Format("2006-01-02") + ": " + text; !e.At.IsZero() && utf8.RuneCountInString(dated) <= controller.MaxNoteEntry {
 			text = dated
 		}
-		if _, err := client.AppendNote(ctx, n.ID, controller.AppendNoteRequest{By: who(e.By), Text: text}); err != nil {
-			return err
+		now, err := client.AppendNote(ctx, n.ID, controller.AppendNoteRequest{By: who(e.By), Text: text})
+		if err != nil {
+			return 0, err
 		}
+		kept = len(now.Log)
 	}
-	return nil
+	return kept, nil
 }
 
-// listUnpushedHosts names the hosts in hosts.json that the manager has never heard from: the
-// ones whose boxd.json still names the old manager. box can't write a host's /etc/agent-box,
-// so each is changed by hand.
+// listUnpushedHosts names the hosts in hosts.json that the manager doesn't hear from: the
+// ones whose boxd.json still names the old manager. A stale record counts as silence, since a
+// manager that served before keeps the rows from then. box can't write a host's
+// /etc/agent-box, so each is changed by hand.
 func (a *App) listUnpushedHosts(ctx context.Context, out io.Writer, client *controller.Client, url string) {
 	resp, err := client.Hosts(ctx)
 	if err != nil {
@@ -258,17 +270,19 @@ func (a *App) listUnpushedHosts(ctx context.Context, out io.Writer, client *cont
 		if h.Kind != "" || h.Name == "" {
 			continue
 		}
-		if _, ok := matchControllerHost(resp.Hosts, h.Name, h.ControllerID); !ok {
+		if rec, ok := matchControllerHost(resp.Hosts, h.Name, h.ControllerID); !ok || rec.Stale {
 			waiting = append(waiting, h.Name)
 		}
 	}
 	if len(waiting) == 0 {
-		fmt.Fprintf(out, "Every host box knows has pushed its state to %s.\n", url)
+		fmt.Fprintf(out, "Every host box knows pushes its state to %s.\n", url)
 		return
 	}
 	fmt.Fprintf(out, `Not pushing to %s yet: %s.
   Each needs the "controller" block that setup printed in its
-  /etc/agent-box/boxd.json, with the new url, then a boxd restart.
+  /etc/agent-box/boxd.json, with the new url, then a boxd restart. Until
+  then a pause pressed on its dashboard goes to the old manager, where box
+  no longer looks.
 `, url, strings.Join(waiting, ", "))
 }
 
