@@ -610,13 +610,12 @@ func (a *App) reclaim(ctx context.Context) bool {
 // claimGPU deletes an idle GPU throwaway and boxd's queue does the same. A
 // kept box is a throwaway whose expiry is within the keep window and whose
 // last job ended. Running boxes must pass a guest check, and stopped CPU
-// boxes must carry boxd's finished-stop marker. Holds and claims exclude it, and so does
-// jobrun.PullGrace: a box whose job ended just now is left for the agent's box pull.
+// boxes must carry boxd's finished-stop marker. Holds and claims exclude it.
 func (a *App) keptThrowaways(ctx context.Context, insts []instance) []instance {
 	var out []instance
 	for _, in := range insts {
 		now := a.Now()
-		if stoppedIdleThrowaway(in, now) || (keptThrowawayConfig(in, now) && !jobrun.JustEnded(in.Config, now) && a.hasEndedJob(ctx, in.Name)) {
+		if stoppedIdleThrowaway(in, now) || (keptThrowawayConfig(in, now) && a.hasEndedJob(ctx, in.Name)) {
 			out = append(out, in)
 		}
 	}
@@ -727,9 +726,19 @@ func (a *App) stillIdle(ctx context.Context, selected instance, lease string) bo
 }
 
 // spareBoxes is what a launch short of room may delete, in the order it
-// deletes them: kept throwaways, then idle repo boxes.
+// deletes them: kept throwaways, then idle repo boxes. A kept throwaway whose
+// job ended under jobrun.PullGrace ago is left for its agent's box pull
+// (#309). While one is, the idle repo boxes are left too, since they go after
+// the kept throwaways: the launch waits those minutes rather than cost a repo
+// its warm checkout. Host status still counts them all as room.
 func (a *App) spareBoxes(ctx context.Context, insts []instance) []instance {
-	return append(a.keptThrowaways(ctx, insts), a.idleRepoBoxes(ctx, insts)...)
+	now := a.Now()
+	kept := a.keptThrowaways(ctx, insts)
+	spare := slices.DeleteFunc(slices.Clone(kept), func(in instance) bool { return jobrun.JustEnded(in.Config, now) })
+	if len(spare) < len(kept) {
+		return spare
+	}
+	return append(spare, a.idleRepoBoxes(ctx, insts)...)
 }
 
 // launch creates box name. Refused for the project's caps, it deletes

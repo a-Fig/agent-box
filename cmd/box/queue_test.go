@@ -432,12 +432,10 @@ func TestIdleRepoBoxes(t *testing.T) {
 		}
 		return c
 	}
-	f := &fakePC{t: t, kept: map[string]bool{"newer": true, "older": true, "held": true, "job-24h": true, "old-0001": true, "setup": true, "just-ended": true},
+	f := &fakePC{t: t, kept: map[string]bool{"newer": true, "older": true, "held": true, "job-24h": true, "old-0001": true, "setup": true},
 		insts: []instance{
 			{Name: "newer", Status: "Running", Config: cfg("2026-11-23T13:50:00Z")},
 			{Name: "older", Status: "Running", Config: cfg("2026-11-23T12:30:00Z")},
-			// Its job ended a minute ago: left for the agent's box pull (pullGrace, #309).
-			{Name: "just-ended", Status: "Running", Config: cfg("2026-11-23T12:29:00Z", throwawayKey, "true")},
 			{Name: "held", Status: "Running", Config: cfg("2026-11-23T13:00:00Z", mode.HoldKey, "2026-11-23T13:00:00Z")},
 			{Name: "busy", Status: "Running", Config: cfg("2026-11-23T13:00:00Z")}, // a job runs: not kept
 			{Name: "job-24h", Status: "Running", Config: cfg("2026-11-24T12:00:00Z")},
@@ -456,6 +454,32 @@ func TestIdleRepoBoxes(t *testing.T) {
 	}
 	if got := strings.Join(names, " "); got != "old-0001 older cooled newer" {
 		t.Errorf("spare = %q", got)
+	}
+}
+
+// A kept throwaway whose job ended under jobrun.PullGrace ago is left for its agent's box
+// pull, and the idle repo boxes with it, since they go after it; once the grace passes, all
+// three are spare again (#309).
+func TestJustEndedThrowawayWaitsOutPullGrace(t *testing.T) {
+	f := &fakePC{t: t, kept: map[string]bool{"done-0001": true, "just-0002": true, "murmur": true}, insts: []instance{
+		{Name: "done-0001", Status: "Running", Config: map[string]string{throwawayKey: "true", expiresKey: "2026-11-23T12:20:00Z"}},
+		{Name: "just-0002", Status: "Running", Config: map[string]string{throwawayKey: "true", expiresKey: "2026-11-23T12:29:00Z"}},
+		{Name: "murmur", Status: "Running", Config: map[string]string{expiresKey: "2026-11-23T13:30:00Z"}},
+	}}
+	a, _ := testApp(f)
+	spare := func() string {
+		var names []string
+		for _, in := range a.spareBoxes(context.Background(), f.insts) {
+			names = append(names, in.Name)
+		}
+		return strings.Join(names, " ")
+	}
+	if got := spare(); got != "done-0001" {
+		t.Errorf("in the grace: spare = %q, want only done-0001", got)
+	}
+	a.Now = func() time.Time { return time.Date(2026, 11, 23, 12, 3, 0, 0, time.UTC) }
+	if got := spare(); got != "done-0001 just-0002 murmur" {
+		t.Errorf("after the grace: spare = %q", got)
 	}
 }
 

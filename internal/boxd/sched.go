@@ -118,12 +118,11 @@ func withoutDisk(proj Project, gone []Instance) Project {
 // that needs its room comes first, as box's own claimGPU deletes an idle GPU
 // throwaway. A box launched for a job that hasn't started yet isn't one of
 // these: no job has ended there, and its launch expiry is 2h unless box run
-// was given a shorter --ttl. Nor is one a person extended (mode.Held), or one whose job ended
-// less than jobrun.PullGrace ago, left for the agent's box pull (#309).
+// was given a shorter --ttl. Nor is one a person extended (mode.Held).
 func (w *Watcher) spareThrowaways(ins []Instance, now time.Time) []Instance {
 	var out []Instance
 	for _, in := range ins {
-		if in.Name != w.idleStopping && !w.boxBusy(in.Name, "") && keptThrowaway(in, now) && !jobrun.JustEnded(in.Config, now) && w.Hist != nil && w.Hist.EndedHere(in) {
+		if in.Name != w.idleStopping && !w.boxBusy(in.Name, "") && keptThrowaway(in, now) && w.Hist != nil && w.Hist.EndedHere(in) {
 			out = append(out, in)
 		}
 	}
@@ -334,8 +333,17 @@ func idleRepo(in Instance, now time.Time) bool {
 
 // spareBoxes is what a queued job short of room may delete, in the order it
 // takes them: kept throwaways, then idle repo boxes. With w.mu held.
+// A kept throwaway whose job ended under jobrun.PullGrace ago is left for its
+// agent's box pull (#309), and while one is, so are the idle repo boxes, which
+// go after the kept throwaways: the job waits those minutes rather than cost a
+// repo its warm checkout. box's launch does the same.
 func (w *Watcher) spareBoxes(ins []Instance, now time.Time) []Instance {
-	return append(w.spareThrowaways(ins, now), w.idleRepoBoxes(ins, now)...)
+	kept := w.spareThrowaways(ins, now)
+	spare := slices.DeleteFunc(slices.Clone(kept), func(in Instance) bool { return jobrun.JustEnded(in.Config, now) })
+	if len(spare) < len(kept) {
+		return spare
+	}
+	return append(spare, w.idleRepoBoxes(ins, now)...)
 }
 
 // roomFor says what a job waits for with the given room, or "" when it can start.

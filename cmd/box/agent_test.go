@@ -618,7 +618,7 @@ func TestPullRetriesDroppedTransfer(t *testing.T) {
 	f.pulls = nil
 	f.pullDrops = []string{"Error: connection lost", "Error: connection lost", "Error: connection lost", "unused"}
 	_, err = a.Pull(context.Background(), "my-repo", "/tmp/boxtray.exe", t.TempDir())
-	if err == nil || !strings.Contains(err.Error(), "connection lost") || !strings.Contains(err.Error(), "gzip") || len(f.pulls) != pullTries {
+	if err == nil || !strings.Contains(err.Error(), "connection lost") || !strings.Contains(err.Error(), "gzip -9") || len(f.pulls) != pullTries {
 		t.Errorf("Pull after %d drops = %v (%d pulls), want the drop and a hint after %d", pullTries, err, len(f.pulls), pullTries)
 	}
 

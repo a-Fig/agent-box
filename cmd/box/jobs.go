@@ -446,29 +446,34 @@ func (a *App) cooled(ctx context.Context, box string) bool {
 	return err == nil && in != nil && in.Status == "Stopped" && in.Config[jobrun.ThrowawayStopKey] == jobrun.ThrowawayStopped
 }
 
-// pullTries is how many times a pull runs incus file pull. It copies over an SFTP session
-// to the box, and that session sometimes drops partway through a file of 10 MB or more, with
-// "connection lost" (#309); a new session usually gets through.
+// pullTries is how many times a pull runs incus file pull. It copies over an SFTP session to
+// the box, which ends with "connection lost" when it drops partway: when the link drops, or
+// when the box is stopped or deleted under it (boxd stops a finished throwaway after a few
+// minutes, and the queue may delete it). On 2026-11-28 that hit pulls of 11-15 MB files three
+// times (#309); a new session usually gets through, and a stopped box can still be read.
 const pullTries = 3
 
-// dropped says whether err is incus file pull's SFTP session dropping.
-func dropped(err error) bool { return err != nil && strings.Contains(err.Error(), "connection lost") }
+// lostSession says whether err is incus file pull's SFTP session dropping.
+func lostSession(err error) bool { return err != nil && strings.Contains(err.Error(), "connection lost") }
 
-// transfer copies remote on box into the empty directory staging, trying again with staging
-// emptied when the session drops.
-func (a *App) transfer(ctx context.Context, box, remote, staging string) error {
+// transfer copies remote on box into a new staging directory in local and returns it. When the
+// session drops it tries again into another, new directory: removing the first may fail on
+// Windows while something still holds a file in it, so that removal is only best effort.
+func (a *App) transfer(ctx context.Context, box, remote, local string) (string, error) {
 	for try := 1; ; try++ {
-		_, err := a.incusOK(ctx, "file", "pull", "-r", a.target(box)+remote, staging)
-		if err == nil || !dropped(err) || try == pullTries || ctx.Err() != nil {
-			return err
+		staging, err := os.MkdirTemp(local, ".box-pull-")
+		if err != nil {
+			return "", err
+		}
+		_, err = a.incusOK(ctx, "file", "pull", "-r", a.target(box)+remote, staging)
+		if err == nil {
+			return staging, nil
+		}
+		os.RemoveAll(staging)
+		if !lostSession(err) || try == pullTries || ctx.Err() != nil {
+			return "", err
 		}
 		a.warn(fmt.Sprintf("box: the copy of %s from %s dropped (%v); trying again (%d of %d)", remote, box, err, try+1, pullTries))
-		if err := os.RemoveAll(staging); err != nil {
-			return err
-		}
-		if err := os.Mkdir(staging, 0o700); err != nil {
-			return err
-		}
 	}
 }
 
@@ -590,22 +595,19 @@ func (a *App) pull(ctx context.Context, box, job, remote, local string) (string,
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return "", err
 	}
-	staging, err := os.MkdirTemp(local, ".box-pull-")
+	staging, err := a.transfer(ctx, box, remote, local)
 	if err != nil {
-		return "", err
-	}
-	defer os.RemoveAll(staging)
-	if err := a.transfer(ctx, box, remote, staging); err != nil {
 		if job != "" && isGone(err) {
 			if by := a.evictedFor(ctx, job); by != "" {
 				return "", errors.New(evictedText(box, by))
 			}
 		}
-		if dropped(err) {
-			return "", fmt.Errorf("pull %s from %s: %w; the box is kept for %d minutes after its job, so box pull can be tried again, or compress it in the box first (gzip) and pull that", remote, box, err, int(endedKeep.Minutes()))
+		if lostSession(err) {
+			return "", fmt.Errorf("pull %s from %s: %w (tried %d times); run box pull again, or rerun the job with gzip -9 on the file in its command and pull the .gz", remote, box, err, pullTries)
 		}
 		return "", fmt.Errorf("pull %s from %s: %w", remote, box, err)
 	}
+	defer os.RemoveAll(staging)
 	// Recheck checkout ownership after transferring into staging and before
 	// publishing to dest: another job could have replaced /work/<repo> while
 	// incus file pull was reading it (#197).
