@@ -265,3 +265,38 @@ printf '%s\n' "$$" > "$2/done.pid"
 		t.Fatalf("scan: %v\n%s", err, out)
 	}
 }
+
+// A malformed .exit, such as the empty one that kept a repo box from ever
+// expiring (#411), no longer fails the scan: the job counts as ended with no
+// time, as a died job does, unless its wrapper still runs.
+func TestExpiryScanSkipsAMalformedExit(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("guest script runs on Linux")
+	}
+	dir := t.TempDir()
+	const empty, garbled = "empty", "garbled"
+	for name, body := range map[string]string{empty: "", garbled: "oops
+", expiryJob: ""} {
+		if err := os.WriteFile(filepath.Join(dir, name+".exit"), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// expiryJob's wrapper is this shell, alive, with its name in the command
+	// line; empty's PID is one that has exited.
+	script := `printf '%s
+' "$$" > "$2/$1.pid"
+sh -c 'exit 0' & dead=$!; wait $dead
+printf '%s
+' "$dead" > "$2/empty.pid"
+` + strings.ReplaceAll(expiryScan, "/work/.box", jobrun.Shq(dir))
+	cmd := exec.Command("bash", "-s", "--", expiryJob, dir)
+	cmd.Stdin = strings.NewReader(script)
+	out, err := cmd.CombinedOutput()
+	if err != nil || !strings.HasSuffix(string(out), "checked
+") || !strings.Contains(string(out), "busy "+expiryJob+"
+") ||
+		strings.Contains(string(out), empty) || strings.Contains(string(out), garbled) {
+		t.Fatalf("scan: %v
+%s", err, out)
+	}
+}
