@@ -154,7 +154,8 @@ npm() {
 // box-start, each failed test and each test still running when its package
 // failed (a timeout: its run event), go test's timeout line wherever it is (a
 // hung test can log past the first 40 lines, #318), package and build ends, pass and skip counts
-// per package, then the first lines of output of what failed (and the first
+// per package, the skipped tests when there are at most skipNames (by package and name) with their first line of output (the reason
+// t.Skip gave, #317), then the first lines of output of what failed (and the first
 // t.Error lines after those, with their continuation lines), then box-end,
 // which says nothing was cut.
 const goReduce = `[inputs | fromjson? | objects] as $e
@@ -164,6 +165,7 @@ const goReduce = `[inputs | fromjson? | objects] as $e
 | ([$e[] | select(.Test != null and .Action == "run" and $fp[.Package // ""] != null and $ended[(.Package // "") + " " + .Test] == null)
     | (.Package // "") + " " + .Test] | INDEX(.)) as $hung
 | ($f + $hung) as $f
+| ([$e[] | select(.Test != null and .Action == "skip") | (.Package // "") + " " + .Test] | unique | if length > 5 then [] else . end | INDEX(.)) as $sk
 | {Action: "box-start"},
   ($e[] | select(.Test != null and .Action == "fail") | {Action, Package, Test}),
   ($e[] | select(.Test != null and .Action == "run" and $hung[(.Package // "") + " " + .Test] != null) | {Action, Package, Test}),
@@ -171,6 +173,9 @@ const goReduce = `[inputs | fromjson? | objects] as $e
   ($e[] | select(.Test == null and (.Action == "pass" or .Action == "skip" or .Action == "fail" or .Action == "build-fail")) | {Action, Package, ImportPath, FailedBuild}),
   ([$e[] | select(.Test != null and (.Action == "pass" or .Action == "skip"))] | group_by(.Package // "") | .[]
     | {Action: "box-count", Package: .[0].Package, Pass: (map(select(.Action == "pass")) | length), Skip: (map(select(.Action == "skip")) | length)}),
+  ([$e[] | select(.Test != null and $sk[(.Package // "") + " " + .Test] != null and (.Action == "skip" or (.Action == "output" and ((.Output // "") | test("^\\s*(===|---) |^\\s*$") | not))))]
+    | group_by((.Package // "") + " " + .Test) | .[]
+    | {Action: "box-skip", Package: .[0].Package, Test: .[0].Test, Output: ([.[] | select(.Action == "output") | .Output] | ((map(select(test("^\\s*[^\\s:]+\\.go:[0-9]+: "))) | last) // .[0] // "")[:300])}),
   ([$e[] | select(.Action == "output" and .Test != null and .OutputType != "frame" and $f[(.Package // "") + " " + .Test] != null)]
     | group_by((.Package // "") + " " + .Test) | .[] | (.[:40] + ([.[40:][] | select(.OutputType == "error" or .OutputType == "error-continue")][:3]))[] | {Action, Package, Test, Output: (.Output // "")[:300], OutputType}),
   ([$e[] | select(.Action == "output" and .Test == null and $fp[.Package // ""] != null)]
@@ -188,6 +193,7 @@ const vitestReduce = `map(select(type == "object" and .numTotalTests != null))
    numFailedTests: (map(.numFailedTests // 0) | add),
    numPendingTests: (map(.numPendingTests // 0) | add),
    numTodoTests: (map(.numTodoTests // 0) | add),
+   skipped: ([.[].testResults[]?.assertionResults[]? | select(.status == "pending" or .status == "skipped" or .status == "todo") | (.fullName // "")[:300]] | if length > 5 then [] else . end),
    testResults: ([.[].testResults[]? | select(.status != "passed" or any(.assertionResults[]?; .status == "failed"))
      | {name, status, message: (.message // "")[:1000],
         assertionResults: [.assertionResults[]? | select(.status == "failed")
