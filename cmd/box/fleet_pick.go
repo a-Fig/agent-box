@@ -181,6 +181,7 @@ func resolveFleetTargets(defaultHost fleetHost, configured []fleetHost, pinnedHo
 				TokenFile:    resolved.TokenFile,
 				Mode:         resolved.Mode,
 				Role:         host.Role,
+				Wake:         host.Wake,
 			})
 		}
 		return out, false, nil
@@ -204,6 +205,7 @@ func resolveFleetTargets(defaultHost fleetHost, configured []fleetHost, pinnedHo
 				TokenFile:    resolved.TokenFile,
 				Mode:         resolved.Mode,
 				Role:         host.Role,
+				Wake:         host.Wake,
 			}}, false, nil
 		}
 	}
