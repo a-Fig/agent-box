@@ -89,6 +89,10 @@ type Machine struct {
 	// Host is the whole machine as Windows sees it, which boxd can't from inside WSL: the active
 	// enforcer reports it with its heartbeat (#294). Null when it doesn't (a tray from before #294).
 	Host *HostUsage `json:"host"`
+	// NoTray is true on a host where no tray can run because boxd isn't in WSL, as on a Linux server
+	// from provision/setup-host.sh. Its mode stays as set, so the page offers no mode switch and
+	// doesn't warn that nothing enforces it (#379). False from a boxd from before it.
+	NoTray bool `json:"noTray,omitempty"`
 	// SeenAt and Stale are set only by the fleet controller, which serves the page on Cloudflare
 	// (docs/dashboard-cloud.md); boxd never sets them. SeenAt is when the host last reported its
 	// state, and Stale is true once that is more than HostStaleAfter ago: the page then says when
