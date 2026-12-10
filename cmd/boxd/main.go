@@ -131,7 +131,7 @@ func main() {
 	}
 	w := &boxd.Watcher{Version: ver, Queue: queue, Priority: cfg.Priority, Overflow: cfg.Role == boxd.RoleOverflow, Whois: boxd.TailscaleWhois,
 		Incus: boxd.NewSocket(*socket, mode.Project), Hist: hist, Now: time.Now,
-		MachineID: cfg.MachineID, MachineName: cfg.MachineName, WSLMemory: wslMemory, HasGPU: hasGPU, NoTray: !inWSL() || cfg.Role == boxd.RoleOverflow, Logf: log.Printf,
+		MachineID: cfg.MachineID, MachineName: cfg.MachineName, ControllerID: boxd.ControllerHostID(cfg), WSLMemory: wslMemory, HasGPU: hasGPU, NoTray: !inWSL() || cfg.Role == boxd.RoleOverflow, Logf: log.Printf,
 	}
 	w.Ports = &boxd.Ports{Owners: cfg.Owners, File: filepath.Join(filepath.Dir(cfg.HistoryDir), "ports.json"), Logf: log.Printf}
 	go w.Ports.Run(ctx, w.Instances)
@@ -153,19 +153,20 @@ func main() {
 		srv.Controller = pub.Client
 		go boxd.SyncCloudPause(ctx, w, pub.Client, time.Minute)
 	}
-	api := boxd.Owners(cfg.Owners, srv.Handler())
-	if cp := boxd.NewCommandPoller(cfg, pub, api, log.Printf); cp != nil {
-		log.Printf("boxd: collecting dashboard controls from the controller")
-		go cp.Run(ctx)
-	} else if cfg.Controller != nil && cfg.Controller.Commands {
-		log.Printf("boxd: WARNING: controller.commands is on but the controller isn't configured; controls disabled")
-	}
 	manager, err := boxd.NewManager(cfg.Manager)
 	if err != nil {
 		log.Fatalf("boxd: %v", err)
 	}
 	if manager != nil {
 		log.Printf("boxd: serving the fleet manager's /v1/* (controller-v1)")
+	}
+	srv.Notes = boxd.NewHostNotesStore(cfg, manager, pub)
+	api := boxd.Owners(cfg.Owners, srv.Handler())
+	if cp := boxd.NewCommandPoller(cfg, pub, api, log.Printf); cp != nil {
+		log.Printf("boxd: collecting dashboard controls from the controller")
+		go cp.Run(ctx)
+	} else if cfg.Controller != nil && cfg.Controller.Commands {
+		log.Printf("boxd: WARNING: controller.commands is on but the controller isn't configured; controls disabled")
 	}
 	hs := &http.Server{
 		Addr:              cfg.Listen,

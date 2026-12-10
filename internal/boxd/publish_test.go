@@ -19,18 +19,6 @@ import (
 	"github.com/a-Fig/agent-box/internal/dash"
 )
 
-type handlerTransport struct {
-	h http.Handler
-}
-
-func (t handlerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
-	rec := httptest.NewRecorder()
-	t.h.ServeHTTP(rec, r)
-	res := rec.Result()
-	res.Request = r
-	return res, nil
-}
-
 type recordedPush struct {
 	req controller.PutStateRequest
 }

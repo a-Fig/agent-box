@@ -73,7 +73,9 @@ The page, when `source` is `"controller"`:
 - names the copy: a line under the header says the page shows what each host last reported;
 - has no logs or history yet (no R2 until #258). The job page and History say they are on the
   PC's dashboard, and link to it when the state names it.
-  `GET /api/jobs/{key}` answers from the cached jobs; other `GET /api/*` paths answer
+  `GET /api/jobs/{key}` answers from the cached jobs, and `GET /api/notes` and `POST /api/notes`
+  read and save the notes of the host named in `X-Agent-Box-Host` themselves, never queued for it,
+  saving them as by the owner's Access email (#499); other `GET /api/*` paths answer
   `404 {"error":"not_on_controller"}`;
 - in phase A, showed its controls disabled with the tip "Controls arrive with the next release".
   Phase B sends them (below); the page side is in [ui.md](ui.md#live-updates).

@@ -106,9 +106,17 @@ exit "$status"`, secs, Shq("exec 2>&4 3>&- 4>&-\n"+cmd))
 // Before the exit code it writes <job>.times: the milliseconds the job waited
 // for the checkout, took to check it out, and ran the command, each measured
 // in the box around that step (#255).
-func StartScript(root, job, ref, repo, payload string) string {
+//
+// With user, the command runs as the box's ubuntu user rather than root, so a
+// test that expects a permission error gets one instead of skipping itself
+// (#317). See asUbuntu for how.
+func StartScript(root, job, ref, repo, payload string, user bool) string {
 	w := root
 	f := w + "/.box/" + job
+	before, guard, after, run, failed := "", "", "", `eval -- "$__box_payload"`, `echo "box: checkout failed" >&2`
+	if user {
+		before, guard, after, run, failed = asUbuntu(w, repo)
+	}
 	// set -- clears the arguments, so the payload sees none, as it always has.
 	inner := fmt.Sprintf(`__box_payload=$1; set --
 export `+digest.JobVar+`=%[2]s
@@ -127,28 +135,91 @@ done
 [ -n "$__box_ahead" ] && echo "box: the checkout is free; starting."
 __box_t1=${EPOCHREALTIME//[!0-9]/}
 echo %[5]s > %[1]s/.box/%[3]s.checkout.tmp && mv %[1]s/.box/%[3]s.checkout.tmp %[1]s/.box/%[3]s.checkout || exit 1
-if git init -q %[1]s/%[3]s && cd %[1]s/%[3]s &&
+%[6]sif %[7]sgit init -q %[1]s/%[3]s && cd %[1]s/%[3]s &&
    git fetch -q %[2]s.bundle refs/agent-box/%[4]s &&
    git checkout -q --force --detach FETCH_HEAD && git clean -fdq &&
    { ! git rev-parse -q --verify FETCH_HEAD^ >/dev/null || git reset -q --soft FETCH_HEAD^; }; then
-  __box_t2=${EPOCHREALTIME//[!0-9]/}
+%[8]s  __box_t2=${EPOCHREALTIME//[!0-9]/}
   (
-    eval -- "$__box_payload"
+    %[9]s
   ) 9>&-
   code=$?
   [ -n "$__box_t0" ] && echo "$(( (__box_t1 - __box_t0) / 1000 )) $(( (__box_t2 - __box_t1) / 1000 )) $(( (${EPOCHREALTIME//[!0-9]/} - __box_t2) / 1000 ))" > %[2]s.times
 else
-  echo "box: checkout failed" >&2
+  %[10]s
   code=1
 fi
 rm -f %[2]s.bundle
 echo $code > %[2]s.exit.tmp && ln %[2]s.exit.tmp %[2]s.exit 2>/dev/null
 rm -f %[2]s.exit.tmp
-`, w, f, repo, ref, Shq(job))
+`, w, f, repo, ref, Shq(job), before, guard, after, run, failed)
 	// The log is created before the job starts, so a follow that begins at
 	// once never sees "no job". The word after the script is its $0.
 	return JobPIDFn + fmt.Sprintf("mkdir -p %[1]s/.box && : > %[3]s.log && echo %[4]s > %[3]s.repo && { setsid nohup bash -lc %[2]s bash %[5]s >> %[3]s.log 2>&1 < /dev/null & } && [ -n \"$(jobpid %[3]s)\" ]",
 		w, Shq(inner), f, Shq(repo), Shq(payload))
+}
+
+// UserCache is where runs as ubuntu keep their caches. Root made the shared
+// ones in /cache (go-build/00 is root's, mode 755), so ubuntu can read them
+// but not add to them, and a Go build would fail at once.
+const UserCache = "/cache/ubuntu"
+
+// asUbuntu is the part of StartScript that runs the command as the box's
+// ubuntu user (#317), which the cloud image makes: uid 1000, in the docker
+// group, with sudo that needs no password. Root still holds the lock, writes
+// the pid, exit and times files, and checks the snapshot out, so cancel,
+// follow and the reaper work as they do for a root run. Only the command
+// drops to ubuntu.
+//
+// before lets every git in the box use a checkout another user owns:
+// safe.directory in /etc/gitconfig, so root's git can check a snapshot out
+// into ubuntu's checkout, and so can a root run after this one, from any
+// version of box or boxd, and the root command's own git. Without it git
+// refuses the repo as "dubious ownership". The setting stays in the box, so
+// a root run's script is the one it always was, though the box isn't: from
+// then on no git there checks who owns a repo, and root's git runs hooks
+// ubuntu wrote. Neither matters while ubuntu has sudo with no password. guard ends the run when the
+// box has no ubuntu user, and failed says so instead of "checkout failed".
+// after, once the checkout is made, gives ubuntu every file in it that it
+// doesn't own: the checkout's own files, and anything a root run or a
+// container left behind. It also opens
+// /work/.box to ubuntu, sticky, so the digest wrappers can write their reports
+// beside the log, and makes ubuntu's caches. Robolectric's jars are the
+// exception: the Gradle init script fixes their folder at
+// /cache/robolectric-m2, so after opens its folders to everyone instead. run
+// starts the command with ubuntu's groups and home, and with those caches.
+//
+// boxd's Go cache trimmer (#356) covers /cache/go-build only, not
+// /cache/ubuntu/go-build. While running as ubuntu is opt-in that is left to
+// Go's own trim (entries unused for 5 days); making it the default means
+// handing /cache to ubuntu instead, and one shared cache again.
+func asUbuntu(w, repo string) (before, guard, after, run, failed string) {
+	before = `if id -u ubuntu >/dev/null 2>&1; then
+  git config --system --get-all safe.directory 2>/dev/null | grep -qxF '*' || git config --system --add safe.directory '*'
+else
+  echo "box: this box has no ubuntu user to run the command as" >&2
+  __box_nouser=1
+fi
+`
+	guard = `[ -z "$__box_nouser" ] && `
+	failed = `[ -n "$__box_nouser" ] || echo "box: checkout failed" >&2`
+	c := UserCache
+	after = fmt.Sprintf(`  find %[1]s/%[2]s ! -user ubuntu -exec chown -h ubuntu:ubuntu {} +
+  chmod 1777 %[1]s/.box
+  __box_env=()
+  if [ -d /cache ]; then
+    mkdir -p %[3]s/go-build %[3]s/go-mod %[3]s/npm %[3]s/gradle/init.d %[3]s/uv %[3]s/puppeteer %[3]s/ms-playwright /home/ubuntu/.cache
+    cp -n /cache/gradle/init.d/agent-box-android.gradle %[3]s/gradle/init.d/ 2>/dev/null
+    chown -h ubuntu:ubuntu %[3]s %[3]s/* /home/ubuntu/.cache
+    for d in puppeteer ms-playwright; do
+      [ -e /home/ubuntu/.cache/$d ] || ln -s %[3]s/$d /home/ubuntu/.cache/$d 2>/dev/null
+    done
+    [ -d /cache/robolectric-m2 ] && find /cache/robolectric-m2 -type d ! -perm -0777 -exec chmod a+rwx {} +
+    __box_env=(GOCACHE=%[3]s/go-build GOMODCACHE=%[3]s/go-mod npm_config_cache=%[3]s/npm GRADLE_USER_HOME=%[3]s/gradle UV_CACHE_DIR=%[3]s/uv PUPPETEER_CACHE_DIR=%[3]s/puppeteer PLAYWRIGHT_BROWSERS_PATH=%[3]s/ms-playwright)
+  fi
+`, w, repo, c)
+	run = `exec setpriv --reuid=ubuntu --regid=ubuntu --init-groups env HOME=/home/ubuntu USER=ubuntu LOGNAME=ubuntu "${__box_env[@]}" bash -c "$__box_payload" bash`
+	return before, guard, after, run, failed
 }
 
 // ShellCommand runs a single argument as a shell string ("go test ./... && x")

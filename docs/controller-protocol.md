@@ -40,12 +40,24 @@ On a host, boxd serves `/v1/*` from `internal/controller`'s `MemServer` when `bo
   `PUT` answers `500` and the pause doesn't change. A missing file means not paused, so moving
   `pause_file` drops a pause that was set. boxd can write only under `/var/lib/agent-box`
   (`ProtectSystem=strict`), so the file has to live there.
-- Not yet on a host: the dashboard's `/api/*` across hosts and its controls. `/v1/usage` counts
-  requests and reports a limit of 100000, which a host doesn't enforce.
+- Not on a host: the dashboard's queued controls, which the tailnet makes unnecessary (the
+  Worker queues them because it can't reach a host, and on the tailnet each host's own page and
+  controls answer directly), and one page for every host (`/api/*` across hosts), which only
+  the Worker serves. `/v1/usage` counts requests and reports a limit of 100000, which a
+  host doesn't enforce.
 
 A good manager is always on and always online. If the manager is a PC that's off or a laptop
 that's asleep, it takes the cloud pause down with it, and box then stops cloud launches. The
 Worker never sleeps and the free tier costs $0, so it's usually the best choice.
+[cloud.md](cloud.md#choosing-a-manager) has the order to prefer and what stops while the manager
+is down, and `box setup manager` warns when the host it is given sleeps (#528).
+
+Moving the manager needs no route of its own (#529). box reads `GET /v1/cloud/pause` and
+`GET /v1/notes` on the old one and writes the new one with the ordinary routes: `PUT
+/v1/cloud/pause` when a pause was set, and for each host with no notes there, `PUT
+/v1/hosts/{id}/notes` at revision 0 when it has prose, then `POST /v1/hosts/{id}/notes/log` per
+spec author and per log entry. Host states, the request count, queued commands and the notes' history stay
+behind. [cloud.md](cloud.md#moving-the-manager) has the steps.
 
 ## Conventions
 

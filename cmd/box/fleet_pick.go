@@ -84,6 +84,8 @@ type pickRequest struct {
 	Queue bool
 	// Wake allows starting on an asleep overflow host, by waking it and waiting.
 	Wake bool
+	// User is a run as the box's ubuntu user: it queues only on a boxd that carries that (#521).
+	User bool
 }
 
 // fleetCandidate holds typed probe facts for one host. Callers populate these
@@ -156,7 +158,7 @@ func resolveFleetTargets(defaultHost fleetHost, configured []fleetHost, pinnedHo
 		if pin == name {
 			return []fleetHost{defaultHost}, true, nil
 		}
-		return nil, false, fmt.Errorf("host %q is not configured", pin)
+		return nil, false, fmt.Errorf("host %q is not configured (available: %s)", pin, name)
 	}
 	if pin == "" {
 		if explicitBox != "" {

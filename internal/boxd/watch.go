@@ -31,11 +31,13 @@ type Watcher struct {
 	Now         func() time.Time
 	MachineID   string
 	MachineName string
-	WSLMemory   func() int64  // bytes the distro's VM holds; nil reads 0
-	HasGPU      func() bool   // whether this host can give a box a GPU; nil reads false
-	NoTray      bool          // no tray can run here (not WSL), so the mode stays as set: Machine.NoTray
-	Version     *dash.Version // this boxd's build, shown as Machine.Boxd; nil if unknown
-	Logf        func(format string, args ...any)
+	// ControllerID is this host's ID on the fleet manager, which files its notes under it (#499).
+	ControllerID string
+	WSLMemory    func() int64  // bytes the distro's VM holds; nil reads 0
+	HasGPU       func() bool   // whether this host can give a box a GPU; nil reads false
+	NoTray       bool          // no tray can run here (not WSL), so the mode stays as set: Machine.NoTray
+	Version      *dash.Version // this boxd's build, shown as Machine.Boxd; nil if unknown
+	Logf         func(format string, args ...any)
 	// Queue is the waiting jobs (docs/queue.md); nil runs without one.
 	Queue *Queue
 	// Priority is this host's scheduling priority reported in /api/state
@@ -113,7 +115,7 @@ func (w *Watcher) init() {
 	w.noRoom, w.started = map[string]time.Time{}, map[string]dash.Job{}
 	w.recentOrigin = map[string]string{}
 	w.promoting = map[string]bool{}
-	w.machine = dash.Machine{ID: w.MachineID, Name: w.MachineName, Boxd: w.Version, Config: w.hostConfig(false)}
+	w.machine = dash.Machine{ID: w.MachineID, Name: w.MachineName, ControllerID: w.ControllerID, Boxd: w.Version, Config: w.hostConfig(false), NoTray: w.NoTray}
 	jobs, boxes := w.Hist.Open()
 	for _, j := range jobs {
 		w.live[j.Key] = &j
@@ -673,7 +675,7 @@ func incusTrue(v string) bool {
 // poll that read the project before a control wrote it (#298).
 func (w *Watcher) applyMachine(now time.Time, ins []Instance, proj Project, boxes map[string]dash.Box, keepControls bool) {
 	cfg := proj.Config
-	m := dash.Machine{ID: w.MachineID, Name: w.MachineName, Reachable: true, Mode: cfg[mode.ProjectModeKey],
+	m := dash.Machine{ID: w.MachineID, Name: w.MachineName, ControllerID: w.ControllerID, Reachable: true, Mode: cfg[mode.ProjectModeKey],
 		Boxd: w.Version, Config: w.hostConfig(w.HasGPU != nil && w.HasGPU()), NoTray: w.NoTray}
 	// A GPU box needs the device and the project's say-so, as box's own check reads it: "block"
 	// refuses, and so does an unset key on a restricted project, where Incus defaults it to block.
@@ -836,7 +838,7 @@ func (w *Watcher) state() dash.State {
 		v := *w.Priority
 		prio = &v
 	}
-	s := dash.State{Machines: []dash.Machine{w.machine}, Boxes: []dash.Box{}, Jobs: []dash.Job{}, Queue: w.Queue != nil, Priority: prio, Now: w.Now().UTC()}
+	s := dash.State{Machines: []dash.Machine{w.machine}, Boxes: []dash.Box{}, Jobs: []dash.Job{}, Queue: w.Queue != nil, QueueUser: w.Queue != nil, Priority: prio, Now: w.Now().UTC()}
 	for _, b := range w.boxes {
 		s.Boxes = append(s.Boxes, b)
 	}

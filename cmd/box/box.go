@@ -644,10 +644,16 @@ func (a *App) reclaim(ctx context.Context) bool {
 // last job ended. Running boxes must pass a guest check, and stopped CPU
 // boxes must carry boxd's finished-stop marker. Holds and claims exclude it.
 func (a *App) keptThrowaways(ctx context.Context, insts []instance) []instance {
+	now := a.Now()
+	return a.keptThrowawaysOf(insts, a.endedJobs(ctx, insts, func(in instance) bool { return keptThrowawayConfig(in, now) }))
+}
+
+// keptThrowawaysOf is keptThrowaways with the guest checks already made (endedJobs).
+func (a *App) keptThrowawaysOf(insts []instance, ended map[string]bool) []instance {
 	var out []instance
 	for _, in := range insts {
 		now := a.Now()
-		if stoppedIdleThrowaway(in, now) || (keptThrowawayConfig(in, now) && a.hasEndedJob(ctx, in.Name)) {
+		if stoppedIdleThrowaway(in, now) || (keptThrowawayConfig(in, now) && ended[in.Name]) {
 			out = append(out, in)
 		}
 	}
@@ -671,6 +677,28 @@ func keptThrowawayWindow(in instance, now time.Time) bool {
 		!jobrun.ThrowawayClaimed(in.Config, now)
 }
 
+// endedJobs runs hasEndedJob on each box that want picks, all at once: each is a round trip
+// to the host (#535). It returns the boxes whose last job ended.
+func (a *App) endedJobs(ctx context.Context, insts []instance, want func(instance) bool) map[string]bool {
+	ended := make(map[string]bool)
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	for _, in := range insts {
+		if !want(in) {
+			continue
+		}
+		wg.Go(func() {
+			if a.hasEndedJob(ctx, in.Name) {
+				mu.Lock()
+				ended[in.Name] = true
+				mu.Unlock()
+			}
+		})
+	}
+	wg.Wait()
+	return ended
+}
+
 func (a *App) hasEndedJob(ctx context.Context, box string) bool {
 	look, cancel := a.probeCtx(ctx)
 	defer cancel()
@@ -688,9 +716,15 @@ func (a *App) hasEndedJob(ctx context.Context, box string) bool {
 // one boxd marked when it stopped it for idling. Never a held one
 // (mode.Held): a person's extend, or box new --ttl.
 func (a *App) idleRepoBoxes(ctx context.Context, insts []instance) []instance {
+	now := a.Now()
+	return a.idleRepoBoxesOf(insts, a.endedJobs(ctx, insts, func(in instance) bool { return idleRepoConfig(in, now) }))
+}
+
+// idleRepoBoxesOf is idleRepoBoxes with the guest checks already made (endedJobs).
+func (a *App) idleRepoBoxesOf(insts []instance, ended map[string]bool) []instance {
 	var out []instance
 	for _, in := range insts {
-		if stoppedIdleRepo(in, a.Now()) || (idleRepoConfig(in, a.Now()) && a.hasEndedJob(ctx, in.Name)) {
+		if stoppedIdleRepo(in, a.Now()) || (idleRepoConfig(in, a.Now()) && ended[in.Name]) {
 			out = append(out, in)
 		}
 	}
@@ -1144,7 +1178,7 @@ type RunOpts struct {
 	Dir      string   // local git worktree
 	Cmd      []string // one shell string, or argv to quote
 	Box      string   // box to use; "" is the repo's own box
-	Host     string   // CLI --host pin (debugging override); empty lets fleet pick
+	Host     string   // a pinned host (--host, box_run's host): the run goes only there; empty lets fleet pick
 	New      bool     // use a throwaway box, kept KeepEnded after the job, else deleted
 	Fresh    bool     // launch a new throwaway even when a pooled box is idle
 	// Size of a box launched for this run: "" is medium for a new box and
@@ -1165,6 +1199,11 @@ type RunOpts struct {
 	// from Queue: box_run without push can't queue, since nothing would hear the result,
 	// but it waits out a wake inside the call like any start.
 	Wake bool
+	// User runs the command as the box's ubuntu user, not root, so a test
+	// that expects a permission error gets one (#317). It goes to Incus hosts
+	// only, and queues only on a boxd that says it carries it (QueueUser):
+	// a cloud host or an older boxd would run it as root without a word.
+	User bool
 }
 
 // exitTimeout is the exit code of a command the box killed at its timeout,
@@ -1587,10 +1626,14 @@ func (a *App) runOnHost(ctx context.Context, o RunOpts, sz mode.Size, targetHost
 		return JobResult{State: statePaused, Code: exitPaused}, &turnAwayInfo{msg: msg, draining: true}, nil
 	}
 	// Say the job ID before starting it, so a dropped connection can't lose it.
-	fmt.Fprintf(a.Err, "box: job %s on %s%s\n", pubID.ID, box, onHost(hostName))
+	as := ""
+	if o.User {
+		as = " as ubuntu"
+	}
+	fmt.Fprintf(a.Err, "box: job %s on %s%s%s\n", pubID.ID, box, onHost(hostName), as)
 	a.notify(jobNotice{Event: "starting_job", Box: box, Job: pubID.ID, Host: hostName})
 	started = true
-	_, err = a.incusOK(setupCtx, "exec", a.target(box), "--", "bash", "-lc", startScript(job, id, rp.Name, payload(o)))
+	_, err = a.incusOK(setupCtx, "exec", a.target(box), "--", "bash", "-lc", startScript(job, id, rp.Name, payload(o), o.User))
 	if err == nil || a.Project == mode.Project {
 		if protectErr := a.confirmProtection(ctx, box, job); protectErr != nil && err == nil {
 			a.warn(fmt.Sprintf("box: warning: checking job protection on %s: %v", box, protectErr))
@@ -2635,8 +2678,8 @@ func (a *App) markIdle(ctx context.Context, box, job string) {
 func payload(o RunOpts) string { return jobrun.Payload(o.Env, o.Cmd, o.Timeout) }
 
 // startScript checks the bundle out and starts the job (jobrun.StartScript).
-func startScript(job, ref, repo, payload string) string {
-	return jobrun.StartScript(workRoot, job, ref, repo, payload)
+func startScript(job, ref, repo, payload string, user bool) string {
+	return jobrun.StartScript(workRoot, job, ref, repo, payload, user)
 }
 
 func shq(s string) string { return jobrun.Shq(s) }

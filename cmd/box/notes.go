@@ -511,6 +511,90 @@ func (a *App) defaultNotesHost() (name, id string, err error) {
 	return a.Remote, notesID(a.Remote, ""), nil
 }
 
+// notesCall is box app's notes on a host's page (#499): op notes reads a host's notes by its ID on
+// the manager, notes-save saves its prose and specs from the revision read, recorded as by owner.
+func (a *App) notesCall(ctx context.Context, op, arg string) (any, error) {
+	var req struct {
+		ID    string            `json:"id"`
+		Rev   int64             `json:"rev"`
+		Prose string            `json:"prose"`
+		Specs map[string]string `json:"specs"`
+	}
+	if err := json.Unmarshal([]byte(arg), &req); err != nil {
+		return nil, fmt.Errorf("bad request: %w", err)
+	}
+	if !controller.ValidHostID(req.ID) {
+		return nil, fmt.Errorf("%q isn't a host ID on the fleet manager", req.ID)
+	}
+	client, err := a.notesClient()
+	if err != nil {
+		return notesResult{Error: err.Error(), NoManager: errors.Is(err, errNoManager)}, nil
+	}
+	var n controller.HostNotes
+	if op == "notes" {
+		n, err = client.HostNotes(ctx, req.ID)
+	} else {
+		n, err = client.PutNotes(ctx, req.ID, controller.PutNotesRequest{Rev: req.Rev, By: notesBy, Prose: req.Prose, Specs: req.Specs})
+	}
+	if err != nil {
+		var api *controller.APIError
+		r := notesResult{Error: notesWriteError(err).Error()}
+		if errors.As(err, &api) {
+			r.Conflict, r.NoManager = api.Status == http.StatusConflict, api.Status == http.StatusNotFound
+		}
+		return r, nil
+	}
+	a.cacheHostNotes(n)
+	return notesResult{OK: true, Notes: &n, Editable: true}, nil
+}
+
+// notesResult is what box app's notes calls answer the page.
+type notesResult struct {
+	OK       bool   `json:"ok"`
+	Error    string `json:"error,omitempty"`
+	Conflict bool   `json:"conflict,omitempty"`
+	// NoManager: none is set up, or it was deployed before notes; Error says which.
+	NoManager bool                  `json:"noManager,omitempty"`
+	Notes     *controller.HostNotes `json:"notes,omitempty"`
+	Editable  bool                  `json:"editable,omitempty"`
+}
+
+// A Modal host's first notes (#500): what setting it up says about it that box doesn't show
+// elsewhere. Its cap, mode and GPU are in hosts.json and box status, so they aren't copied here,
+// where they would go stale.
+const modalNotes = "Modal cloud runner, metered: each run costs money, against the monthly cap box status shows. box sends runs here only when no owned host can start them, or when --host names it."
+
+var modalSpecs = map[string]string{"availability": "on demand; a run may wait seconds for a container"}
+
+// firstNotes writes host name's first notes as by box setup, only if it has none: the save from
+// revision 0 is refused once it has some. It returns the line setup prints, or "" without a
+// manager. A failure only says so: the host is set up either way.
+func (a *App) firstNotes(ctx context.Context, name, prose string, specs map[string]string) string {
+	client, err := a.configuredControllerClient()
+	if err != nil {
+		return fmt.Sprintf("notes: not written (%v)", err)
+	}
+	if client == nil {
+		return ""
+	}
+	id, err := a.hostNotesID(name)
+	if err != nil {
+		return fmt.Sprintf("notes: not written (%v)", err)
+	}
+	n, err := client.PutNotes(ctx, id, controller.PutNotesRequest{By: "box setup", Prose: prose, Specs: specs})
+	var api *controller.APIError
+	switch {
+	case errors.As(err, &api) && api.Status == http.StatusConflict:
+		return fmt.Sprintf("notes: %s has some already, kept as they are (box hosts notes %s)", name, name)
+	case errors.As(err, &api) && api.Status == http.StatusNotFound:
+		return "notes: not written: " + errNotesNotDeployed.Error()
+	case err != nil:
+		return fmt.Sprintf("notes: not written (%v); box hosts notes edit %s adds them later", err, name)
+	}
+	a.cacheHostNotes(n)
+	return fmt.Sprintf("notes: wrote %s's first notes; box hosts notes edit %s changes them", name, name)
+}
+
 // agentBy records which agent wrote a note: its harness and, when known, its session.
 func (a *App) agentBy() string {
 	by := "agent: " + cmp.Or(a.Client.Name, "cli")

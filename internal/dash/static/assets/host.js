@@ -15,6 +15,7 @@ import { row, group } from "./settings.js";
 import { drift, releaseStatus } from "./versions.js";
 import { cloudPage, cloudLeave } from "./cloud.js";
 import { useSection } from "./use.js";
+import { notesSection, notesLeave } from "./notes.js";
 
 export { host, hostKind, hostLink };
 
@@ -240,13 +241,27 @@ function nameHead(m) {
   return ed.box;
 }
 
+// place makes page's children nodes, in order, without moving a node it already holds: the kept
+// ones (the rename field's head, the open notes editor) are always in the same order.
+function place(page, nodes) {
+  const want = new Set(nodes);
+  for (const c of [...page.children]) if (!want.has(c)) c.remove();
+  let at = page.firstElementChild;
+  for (const n of nodes) {
+    if (n === at) at = at.nextElementSibling;
+    else page.insertBefore(n, at);
+  }
+}
+
 const host = {
   mount(el, id) {
+    el.replaceChildren(); // place() below reuses only this page's own children
     this.update(el, id);
   },
   leave() {
     if (!checking) checkErr = null;
     ed = null;
+    notesLeave();
     cloudLeave();
   },
   update(el, id) {
@@ -267,20 +282,22 @@ const host = {
         section("Running jobs", running.length ? String(running.length) : null, h("div", { class: "group" }, running.length ? running.map((j) => runningRow(j)) : h("p", { class: "row-empty" }, "Nothing is running on " + m.name + "."))),
         q.length ? queueSection(q) : null,
         section("Boxes", bx.length ? plural(bx.length, "box", "boxes") : null, h("div", { class: "group" }, bx.length ? bx.map((b) => boxRow(b, false)) : h("p", { class: "row-empty" }, "No boxes on " + m.name + "."))),
+        notesSection(m),
         section("Builds", null, group(buildRows(m).filter(Boolean))),
         section("Box sizes", null, group(setupRows(m))),
         section("Limits and expiry", null, group(limitRows(m))),
     ];
     // While the rename field is open, keep the head that holds it and redraw the rest (#328). The
-    // head isn't built again: putting the field into a new one would move it.
+    // head isn't built again: putting the field into a new one would move it. The notes editor is
+    // kept the same way: notesSection returns the same section while it is open.
     const page = el.firstElementChild;
-    if (ed?.id === m.id && ed.box?.isConnected && page?.contains(ed.box)) {
-      nameHead(m); // brings the field's saving state and error up to date, in place
-      for (const c of [...page.children]) if (!c.contains(ed.box)) c.remove();
-      page.append(...rest.flat(Infinity).filter(Boolean));
-      return;
-    }
-    const head = h("div", { class: "page-head host-head" }, h("span", { class: "host-ico" }, icon(kind.icon)), h("div", { class: "host-title" }, nameHead(m), ed?.id === m.id ? null : h("p", null, kind.about + (m.reachable ? "" : " It isn't answering now."))));
-    el.replaceChildren(h("div", { class: "page" }, head, rest));
+    const renaming = ed?.id === m.id && ed.box?.isConnected && page?.contains(ed.box);
+    if (renaming) nameHead(m); // brings the field's saving state and error up to date, in place
+    const head = renaming
+      ? page.firstElementChild
+      : h("div", { class: "page-head host-head" }, h("span", { class: "host-ico" }, icon(kind.icon)), h("div", { class: "host-title" }, nameHead(m), ed?.id === m.id ? null : h("p", null, kind.about + (m.reachable ? "" : " It isn't answering now."))));
+    const all = [head, ...rest.flat(Infinity).filter(Boolean)];
+    if (page?.classList.contains("page")) place(page, all);
+    else el.replaceChildren(h("div", { class: "page" }, all));
   },
 };

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -33,6 +34,7 @@ type fakeFleetHost struct {
 	execStdout     string
 	detachFollow   bool
 	queueCapable   bool
+	queueUser      bool // its state says it runs a queued user run as ubuntu (#521)
 	queueHTTPCode  int
 	loseQueueReply bool
 	queueError     string
@@ -260,7 +262,7 @@ func (ff *fakeFleet) httpDo(req *http.Request) (*http.Response, error) {
 	h.boxdHits++
 	switch {
 	case req.Method == http.MethodGet && req.URL.Path == "/api/state":
-		body, _ := json.Marshal(fleetBoxdSnapshot{Queue: h.queueCapable, Priority: h.priority, Jobs: append([]dash.Job{}, h.queuedJobs...), CloudPaused: h.cloudPaused})
+		body, _ := json.Marshal(fleetBoxdSnapshot{Queue: h.queueCapable, QueueUser: h.queueUser, Priority: h.priority, Jobs: append([]dash.Job{}, h.queuedJobs...), CloudPaused: h.cloudPaused})
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(bytes.NewReader(body))}, nil
 	case req.Method == http.MethodPost && req.URL.Path == "/api/queue":
 		mr, err := req.MultipartReader()
@@ -789,13 +791,14 @@ func TestFleetRunCLIPinningAndBoxGuard(t *testing.T) {
 	}
 }
 
-func TestMCPBoxRunFleetWatcherAndSchemaUnchanged(t *testing.T) {
-	// Agent tool input schema must NOT expose host on box_run (#163).
+func TestMCPBoxRunFleetWatcherAndSchema(t *testing.T) {
+	// box_run exposes host: Tyler asked for agents to pin a run (#445, #536),
+	// which #163 had kept to the CLI.
 	for _, tl := range tools {
 		if tl.Name == "box_run" {
 			props := tl.InputSchema["properties"].(map[string]any)
-			if _, hasHost := props["host"]; hasHost {
-				t.Fatal("box_run MCP schema must not expose host")
+			if _, hasHost := props["host"]; !hasHost {
+				t.Fatal("box_run MCP schema must expose host")
 			}
 		}
 	}
@@ -1295,4 +1298,108 @@ func TestBoxBypassTakesNoQueuedRunOnAnOverflowDefaultHost(t *testing.T) {
 			t.Errorf("role %q: queued %v, run %+v, out %q", role, queued, r, out)
 		}
 	}
+}
+
+// A user run never goes to a cloud host, which would run it as root
+// (#317): pinned to one, it is refused, and nothing reaches the runner.
+func TestUserRunRefusesCloudHosts(t *testing.T) {
+	pc := &fakeFleetHost{remote: "pc", project: mode.Project, mode: "full"}
+	ff := newFakeFleet(t, pc)
+	hosts := []fleetHost{{Name: "cloud", Kind: "modal", Endpoint: "http://127.0.0.1:1", TokenFile: "modal.json"}}
+	a, out, repoDir := fleetDispatchTestApp(t, ff, hosts)
+	t.Chdir(repoDir)
+	code := run(context.Background(), a, []string{"run", "--host", "cloud", "--user", "--reason", "Check a user run skips cloud hosts.", "--", "true"}, nil)
+	if code != 2 || !strings.Contains(out.String(), "user runs need an Incus host") {
+		t.Fatalf("code=%d out=%q", code, out.String())
+	}
+}
+
+// Unpinned, a user run the PC turns away isn't handed to the cloud host
+// next in line, which would run it as root: it is refused (#317). The same
+// run without user does ask the cloud host, so the test would see one asked.
+func TestUserRunTurnedAwayDoesNotFallBackToCloud(t *testing.T) {
+	for _, user := range []bool{true, false} {
+		pc := &fakeFleetHost{remote: "pc", project: mode.Project, mode: "full", refuseLaunch: memoryRefusal}
+		ff := newFakeFleet(t, pc)
+		runner := newFakeRunnerV1(t)
+		hosts := []fleetHost{
+			{Name: "pc", Remote: "pc", Project: mode.Project},
+			{Name: "cloud", Kind: "modal", Endpoint: runner.endpoint(), TokenFile: runner.writeTokenFile(t, t.TempDir(), "modal.json"), Mode: "function", Priority: -2},
+		}
+		a, out, repoDir := fleetDispatchTestApp(t, ff, hosts)
+		cloud, _ := url.Parse(runner.endpoint())
+		asked := false
+		do := a.HTTP
+		a.HTTP = func(req *http.Request) (*http.Response, error) {
+			if req.URL.Host == cloud.Host {
+				asked = true
+				return runner.doHTTP(req)
+			}
+			return do(req)
+		}
+		r, _ := a.Run(context.Background(), RunOpts{Dir: repoDir, Cmd: []string{"true"}, Queue: true, User: user,
+			Reason: "A user run turned away by the PC stays off the cloud."})
+		if asked == user {
+			t.Errorf("user %v: cloud host asked = %v\n%s", user, asked, out)
+		}
+		if user && (r.State != statePaused || r.Job != "") {
+			t.Errorf("user run = %+v\n%s", r, out)
+		}
+	}
+}
+
+// A user run that can't start anywhere queues on the host whose boxd carries
+// user, passing over a higher-priority one whose boxd doesn't: that one would
+// start it as root (#521).
+func TestUserRunQueuesOnlyWhereBoxdCarriesUser(t *testing.T) {
+	old := &fakeFleetHost{remote: "r1", project: mode.Project, mode: "full", queueCapable: true, refuseLaunch: memoryRefusal}
+	current := &fakeFleetHost{remote: "r2", project: mode.Project, mode: "full", queueCapable: true, queueUser: true, refuseLaunch: memoryRefusal}
+	ff := newFakeFleet(t, old, current)
+	ff.dashHosts["https://old.example.com"] = old
+	ff.dashHosts["https://current.example.com"] = current
+	hosts := []fleetHost{
+		{Name: "old", Remote: "r1", Project: mode.Project, DashboardURL: "https://old.example.com", Priority: 10},
+		{Name: "current", Remote: "r2", Project: mode.Project, DashboardURL: "https://current.example.com"},
+	}
+	a, out, repoDir := fleetDispatchTestApp(t, ff, hosts)
+	r, err := a.Run(context.Background(), RunOpts{Dir: repoDir, Cmd: []string{"true"}, New: true, Queue: true, User: true,
+		Reason: "A user run queues only where boxd carries user."})
+	if err != nil || r.State != stateQueued || r.Host != "current" || len(old.enqueued) != 0 || len(current.enqueued) != 1 || !current.enqueued[0].User {
+		t.Fatalf("user run = %+v, %v (old %d, current %d)\n%s", r, err, len(old.enqueued), len(current.enqueued), out)
+	}
+}
+
+// box_run's host pins a run as --host does (#536): it goes only to that host,
+// over another's warm repo box, and an unknown name lists the hosts.
+func TestMCPBoxRunHostPins(t *testing.T) {
+	alpha := &fakeFleetHost{
+		remote: "r1", project: mode.Project, mode: "full", queueCapable: true,
+		insts: []instance{{Name: "widget", Status: "Running", Config: map[string]string{mode.SizeKey: "medium"}}},
+	}
+	beta := &fakeFleetHost{remote: "r2", project: mode.Project, mode: "full", queueCapable: true, execStdout: "beta-pinned\n"}
+	ff := newFakeFleet(t, &fakeFleetHost{remote: "pc", project: mode.Project, mode: "full"}, alpha, beta)
+	ff.dashHosts["https://alpha.example.com"] = alpha
+	ff.dashHosts["https://beta.example.com"] = beta
+	hosts := []fleetHost{
+		{Name: "alpha", Remote: "r1", Project: mode.Project, DashboardURL: "https://alpha.example.com", Priority: 5},
+		{Name: "beta", Remote: "r2", Project: mode.Project, DashboardURL: "https://beta.example.com"},
+	}
+	a, _, repoDir := fleetDispatchTestApp(t, ff, hosts)
+	call := func(host string) (string, bool) {
+		b, _ := json.Marshal(map[string]any{"name": "box_run", "arguments": map[string]any{
+			"dir": repoDir, "command": "echo beta-pinned", "reason": "Pin this run to beta over alpha.", "host": host, "push": false}})
+		res := callTool(context.Background(), a, b, nil)
+		isErr, _ := res["isError"].(bool)
+		return res["content"].([]map[string]any)[0]["text"].(string), isErr
+	}
+	text, isErr := call("beta")
+	if isErr || len(alpha.startJobs) != 0 || len(beta.startJobs) != 1 || !strings.Contains(text, "beta-pinned") {
+		t.Fatalf("pinned box_run: alpha=%d beta=%d err=%v\n%s", len(alpha.startJobs), len(beta.startJobs), isErr, text)
+	}
+	t.Log("\n" + text)
+	text, _ = call("missing")
+	if !strings.Contains(text, `host "missing" is not configured (available: alpha, beta)`) || len(alpha.startJobs) != 0 {
+		t.Fatalf("unknown host: alpha=%d\n%s", len(alpha.startJobs), text)
+	}
+	t.Log("\n" + text)
 }

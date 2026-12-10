@@ -101,7 +101,8 @@ type Machine struct {
 	Stale  bool       `json:"stale,omitempty"`
 	// ControllerID is the host id the controller files this machine under (boxd's controller.id,
 	// by default a cleaned-up machine ID). Controls on Cloudflare name it in X-Agent-Box-Host,
-	// since the two IDs can differ. Set only by the controller.
+	// since the two IDs can differ, and the host's notes are kept under it (#499). Empty from a
+	// boxd from before #499.
 	ControllerID string `json:"controllerId,omitempty"`
 	// Updates is the host's update choice for its boxd and tray, set from the page (#329). Null
 	// from a boxd from before it.
@@ -177,6 +178,10 @@ type Config struct {
 	IdleExpiry   int `json:"idleExpiry"`
 	JobExpiry    int `json:"jobExpiry"`
 	KeptAfterJob int `json:"keptAfterJob"`
+	// Overflow is true on an overflow host (boxd.json's role, #439): a machine its owner also
+	// uses, whose runtime is off until a run wakes it. box setup manager warns against making
+	// one the fleet manager (#528).
+	Overflow bool `json:"overflow,omitempty"`
 }
 
 // Capped is which project caps are set, beside Machine.Caps' values.
@@ -474,6 +479,9 @@ type State struct {
 	// Queue reports whether this boxd accepts queued jobs (POST /api/queue).
 	// Absent or false means no fleet queue capability.
 	Queue bool `json:"queue,omitempty"`
+	// QueueUser reports that this boxd runs a queued job's User as ubuntu
+	// (#317). Absent means it would run it as root.
+	QueueUser bool `json:"queueUser,omitempty"`
 	// Priority is this host's scheduling priority reported by boxd (higher
 	// wins; nil when unset, meaning default 0).
 	Priority *int        `json:"priority,omitempty"`
@@ -936,6 +944,9 @@ const (
 	CodeInUse        = "in-use"             // 409: the checkout is still another job's, which hasn't ended (#461)
 	CodeIncus        = "incus"              // 502: Incus failed
 	CodeController   = "controller"         // 502: the fleet controller didn't answer
+	CodeNoManager    = "no-manager"         // 404: no fleet manager holds this host's notes (#499)
+	CodeReadOnly     = "read-only"          // 403: this page can't change the notes (#499)
+	CodeConflict     = "conflict"           // 409: the notes changed since they were read (#499)
 	CodeQueueFull    = "queue-full"         // 507: the queue's snapshots would pass QueueBytes
 )
 
@@ -1013,6 +1024,10 @@ type QueueRequest struct {
 	// already owns that box name (#380).
 	CheckOrigin bool   `json:"checkOrigin,omitempty"`
 	OriginKey   string `json:"originKey,omitempty"`
+	// User runs the command as the box's ubuntu user, not root (#317). A
+	// boxd from before it ignores the field and runs the job as root, so box
+	// sends it only to a boxd whose State says QueueUser.
+	User bool `json:"user,omitempty"`
 }
 
 // QueueReply answers POST /api/queue (201). Job is "<box>.<id>", as box

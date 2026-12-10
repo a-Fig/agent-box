@@ -65,6 +65,7 @@ type fakePC struct {
 	files        map[string]string // content of each pushed file, by its target
 	fileReadErr  map[string]string // incus errors when reading individual files
 	cancelled    bool              // the .cancelled probe finds the mark
+	starts       []string          // each job's start script, as run in the box
 	followErr    int               // this many follows fail with a transport error
 	followEarly  int               // this many follows end cleanly without the job's end
 	kept         map[string]bool   // boxes the kept-jobs check finds kept
@@ -107,6 +108,19 @@ func (f *fakePC) Run(ctx context.Context, c Cmd) (Result, error) {
 		b, _ := json.Marshal(f.insts)
 		return Result{Stdout: string(b)}, nil
 	case "project":
+		if args[1] == "list" {
+			cfg := map[string]string{}
+			for k, v := range f.project {
+				if k != "info" && v != "" {
+					cfg[k] = v
+				}
+			}
+			if f.mode != "" {
+				cfg["user.agent-box.mode"] = f.mode
+			}
+			b, _ := json.Marshal([]map[string]any{{"name": "default"}, {"name": "agents", "config": cfg}})
+			return Result{Stdout: string(b)}, nil
+		}
 		if args[1] == "info" {
 			return Result{Stdout: f.project["info"]}, nil
 		}
@@ -256,6 +270,9 @@ func (f *fakePC) Run(ctx context.Context, c Cmd) (Result, error) {
 				}
 				return Result{Stderr: "Error: Instance is not running", Code: 1}, nil
 			}
+		}
+		if len(c.Args) > 0 && strings.Contains(c.Args[len(c.Args)-1], "setsid nohup") {
+			f.starts = append(f.starts, c.Args[len(c.Args)-1])
 		}
 		if f.bash == "" {
 			switch {
@@ -594,6 +611,29 @@ func TestRunReusesRepoBox(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "ok\n") || !strings.Contains(out.String(), "job my-repo.20261123-120000-0001") {
 		t.Errorf("output = %q", out)
+	}
+}
+
+// A user run starts its command as ubuntu, and its header and .meta say so
+// (#317); any other run is root's, as before.
+func TestRunAsUbuntu(t *testing.T) {
+	for _, user := range []bool{false, true} {
+		f := &fakePC{t: t, insts: []instance{{Name: "my-repo", Status: "Running"}}, log: "ok\n", exit: "0\n"}
+		a, out := testApp(f)
+		r, err := a.Run(context.Background(), RunOpts{Dir: newRepo(t), Cmd: []string{"true"}, User: user})
+		if err != nil || r.Code != 0 {
+			t.Fatalf("user %v: Run = %d, %v\n%s", user, r.Code, err, out)
+		}
+		if len(f.starts) != 1 || strings.Contains(f.starts[0], "setpriv") != user {
+			t.Errorf("user %v: start scripts = %q", user, f.starts)
+		}
+		if got := strings.Contains(out.String(), "box: job my-repo.20261123-120000-0001 on my-repo as ubuntu\n"); got != user {
+			t.Errorf("user %v: header says as ubuntu: %v\n%s", user, got, out)
+		}
+		var meta jobMeta
+		if json.Unmarshal([]byte(f.files["pc:my-repo/work/.box/my-repo.20261123-120000-0001.meta"]), &meta) != nil || meta.User != user {
+			t.Errorf("user %v: meta = %+v (files %v)", user, meta, f.files)
+		}
 	}
 }
 

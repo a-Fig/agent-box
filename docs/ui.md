@@ -139,10 +139,22 @@ The same binding runs `box cloud stop` and `box cloud resume` for a cloud host's
 **Stop jobs** and **Resume runner**, which a browser tab leaves out: the runner's token stays on
 the laptop. Each
 form is a command's flags, drawn from `connKinds` in that file, so a new kind of host is one entry
-there plus its setup command. Today Modal and the fleet controller connect from the page (the controller with `box setup cloudflare`, #464, and only while there is none: setting it up again makes new tokens every host must copy, so that stays a terminal command); the PC shows its setup instructions, and every host can be changed (priority, a PC's role and waker, and a runner's limits and
+there plus its setup command. Today Modal and the fleet controller connect from the page (the controller with `box setup cloudflare`, #464, or on a host as below, and only while there is none: setting it up again makes new tokens every host must copy, so that stays a terminal command); the PC shows its setup instructions, and every host can be changed (priority, a PC's role and waker, and a runner's limits and
 pause) or removed. Secrets go to `box setup` on stdin and never come back to the page. In a browser
-tab, the page lists the hosts it knows and the commands. Where the fleet manager runs (#357) may
-move some of this later.
+tab, the page lists the hosts it knows and the commands.
+
+The fleet controller has one home, Cloudflare or one of the owner's hosts (#357, #530), so its two
+kinds share a `slot` in `connKinds`. Its row under Connected says which: "On Cloudflare", or "On
+pc's boxd" with the host's name from `hosts.json`; a move not yet carried
+([cloud.md](cloud.md#moving-the-manager)) shows there as a warning. With none, **Fleet controller
+on a host** sits beside Cloudflare under Add. Its form is one choice among the hosts in
+`hosts.json` that have a tailnet `dashboard_url`, and above it the page shows what
+`box setup manager` says of each (a host that answered the list's probe is asked what it is; one
+that didn't is said to be unasked), so a host that sleeps is named, and marked "(sleeps)" in the choice, before anything is written. Connect runs
+`box setup manager --url`, which writes the laptop's side; the steps for each host stay on the
+page, since box can't write a host's `/etc/agent-box`. With a controller set, neither kind offers
+Connect: moving it has steps on every host and stays a terminal's job, and each row names the
+command.
 
 Below them, **Agents** (#466) lists the coding agents `box join` would set up on the laptop
 (Claude Code, Codex, Antigravity, one row per config folder, T3 Code's Claude homes included) and
@@ -160,6 +172,16 @@ GitHub. It downloads release metadata only. The latest release reads as unknown 
 check succeeds. Boxd keeps the last successful result in memory, so it starts fresh after a
 restart. `Machine.Config` carries the sizes, times and GPU flag (boxd needs `/dev/dxg` and a project that doesn't block GPU devices, as `box` does (`block`, or the key unset on a `restricted=true` project, where Incus defaults it to block); a cap set to 0 reads 0, an unset one "no limit"); a host with no tray or no GPU says so.
 `internal/dash/devserver/host.test.mjs` checks it in a browser against the devserver.
+Its **Notes** (#499) are what the owner and agents know about the host that box can't measure
+([box.md](box.md), "Host notes"): the owner's prose and specs, each with who set it and when, and
+agents' observations, newest first. **Edit notes** changes the prose and specs, from the revision
+read: a change made meanwhile is refused, the text stays in the form, and **Load their version**
+starts again from theirs. The observations stay as agents wrote them. Notes live on the fleet
+manager, and a host's token reads them but can't write them, so where they can be changed depends
+on who serves the page: on Cloudflare (by the owner's Access email), on a boxd that is the manager
+(by the device), and in `box app`, through its window binding with the laptop's client token (by
+`owner`, as `box hosts notes edit` records it). Any other boxd shows them read-only and says
+where to change them. `internal/dash/devserver/notes.test.mjs` checks the card.
 
 **Settings** (2026-11-26, #158; trimmed by #290) holds only what can be changed here: the
 theme and whether running jobs' logs start folded (#325), both saved in this browser, and above
@@ -486,6 +508,8 @@ controller, which counts the minute from when it queued the control, is the one 
 | `GET /api/jobs/{key}/files?path=` | A folder of the job's checkout, `path` inside it ("" for the checkout) (#461). A script in the box checks the job still owns `/work/<repo>`, as `box pull` does, resolves the path, links included, and refuses one that ends outside the checkout (a job could plant `ln -s /`), then lists the folder. 200 with `FileList` (`{path, entries: [{name, type: dir\|file\|link\|other, size}], more}`, at most 500 entries). 404 when the job, its box or the path is gone; 409 `frozen` or `box-down` while the box doesn't run, `replaced` when a later job replaced the checkout, `in-use` while another job that hasn't ended holds it (this one is queued behind it). |
 | `GET /api/jobs/{key}/file?path=` | One file of the checkout, after the same checks, streamed from Incus's files API as `application/octet-stream` with `Content-Disposition: attachment` and `nosniff`, so it never opens as a page of the dashboard's origin. 400 for a folder. |
 | `GET /api/history?range=day\|week\|month` | `{range, buckets, segments, queued, previous, runTimes, sizeUse, boxTime}`, where each bucket is `{start, jobs: {byResult, byKind, byRepo, byAgent}, boxHours: {bySize}, refusals: {byWhy}, medianSeconds: {byRepo}, memUsed, memSamples, memCap, queued}`, oldest first. A day has 24 hourly buckets, a week 7 daily ones and a month 30, each a UTC day. `queued` is the range's `{jobs, started, medianWaitSeconds, p90WaitSeconds}`, from the waits themselves rather than the buckets' figures. `previous` is `{byResult, boxHours, refused, queued}` added up over the span just before, cut where now falls in this one (at 18:00, a day's `previous` runs to 18:00 the day before), for the page's change against it. `jobs` counts by start; `memUsed` is the mean of the minute samples and `memSamples` how many there were. A bucket without samples has `memSamples` 0: no data, not no use. `runTimes` (mean, min, p1, p10, p25, p50, p75, p90, p99 and max, in all and by result, size, repo and kind) and `sizeUse` (how much of each size its jobs used) come from the range's passed and failed jobs, not from its buckets, since a percentile can't be rebuilt from theirs. `boxTime` is each size's seconds working, at low CPU, idle, frozen and stopped, from the minute samples, and how much of its idle and stopped time passed while jobs were queued (`internal/dash/summary.go`); `boxTimeSince` is set when that covers only part of the range. The mode timeline is `segments: [{start, end, mode}]`. |
+| `GET /api/notes` | `{notes, editable}`: this host's notes on the fleet manager (#499), as `GET /v1/hosts/{id}/notes` answers them ([controller-protocol.md](controller-protocol.md#host-notes)), under `Machine.controllerId`, and whether this page can change them. boxd reads them with its host token, or through its own manager when it is one; only then is `editable` true, since a host's token can't write notes. 404 `no-manager` without a manager, or with one deployed before notes; 502 `controller` when it doesn't answer. |
+| `POST /api/notes` | `{rev, prose, specs}`, the revision they were read at; an emptied spec is left out. 200 with `{notes, editable}`, recorded as by the device that asked. 403 `read-only` unless this boxd is the manager; 409 `conflict` when they changed since `rev`; 400 for what the manager refuses, with its message. |
 | `POST /api/machine/history` | `{days}`, one of 30, 90, 180 or 365. 200 with the `Machine`. Fewer days than before deletes what is older after the next poll, so the page asks first. |
 | `POST /api/mode` | `{mode}`. 202 with the `Machine`, its `modeRequested` set until the tray applies it. |
 | `POST /api/jobs/{key}/cancel` | 200 with the `Job`, ended with exit 130 |

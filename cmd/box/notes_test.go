@@ -397,3 +397,75 @@ func TestNoteWriteOnOldManager(t *testing.T) {
 		t.Fatalf("%v", err)
 	}
 }
+
+// box app's notes on a host's page (#499): read and saved with the laptop's client token, by owner.
+func TestNotesCall(t *testing.T) {
+	a, _, _, _ := notesApp(t)
+	ctx := context.Background()
+	call := func(op, arg string) notesResult {
+		t.Helper()
+		v, err := a.notesCall(ctx, op, arg)
+		if err != nil {
+			t.Fatalf("%s %s: %v", op, arg, err)
+		}
+		return v.(notesResult)
+	}
+	if r := call("notes", `{"id":"example-pc"}`); !r.OK || !r.Editable || r.Notes.Rev != 0 {
+		t.Fatalf("read: %+v", r)
+	}
+	r := call("notes-save", `{"id":"example-pc","rev":0,"prose":"Old gaming PC.","specs":{"gpu":"Example GPU"}}`)
+	if !r.OK || r.Notes.Rev != 1 || r.Notes.Prose.By != "owner" || r.Notes.Specs["gpu"].Value != "Example GPU" {
+		t.Fatalf("save: %+v", r)
+	}
+	if r := call("notes-save", `{"id":"example-pc","rev":0,"prose":"Mine."}`); r.OK || !r.Conflict || !strings.Contains(r.Error, "changed since they were read") {
+		t.Fatalf("stale save: %+v", r)
+	}
+	if _, err := a.notesCall(ctx, "notes", `{"id":"Not A Host"}`); err == nil {
+		t.Fatal("a bad ID was asked for")
+	}
+}
+
+// box setup writes a new host's first notes, and never over notes it already has (#500).
+func TestFirstNotes(t *testing.T) {
+	a, srv, _, _ := notesApp(t)
+	ctx := context.Background()
+	cfg, _ := os.UserConfigDir()
+	dir := filepath.Join(cfg, "agent-box")
+	// As setup has just written it.
+	if err := os.WriteFile(filepath.Join(dir, "hosts.json"), []byte(`{"hosts":[{"name":"pc","remote":"pc"},{"name":"modal","kind":"modal","endpoint":"https://example.modal.run","token_file":"t"}]}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := a.firstNotes(ctx, "modal", modalNotes, modalSpecs); got != "notes: wrote modal's first notes; box hosts notes edit modal changes them" {
+		t.Fatalf("first: %q", got)
+	}
+	ctl := &controller.Client{URL: srv.URL, Token: "client-secret"}
+	n, err := ctl.HostNotes(ctx, "modal")
+	if err != nil || n.Rev != 1 || n.Prose.Text != modalNotes || n.Prose.By != "box setup" || n.Specs["availability"].Value != modalSpecs["availability"] {
+		t.Fatalf("notes: %+v %v", n, err)
+	}
+	// Run again (a changed cap, say): the owner's notes since stay as they are.
+	if _, err := ctl.PutNotes(ctx, "modal", controller.PutNotesRequest{Rev: 1, By: "owner", Prose: "Mine."}); err != nil {
+		t.Fatal(err)
+	}
+	if got := a.firstNotes(ctx, "modal", modalNotes, modalSpecs); !strings.Contains(got, "has some already, kept") {
+		t.Fatalf("again: %q", got)
+	}
+	if n, _ := ctl.HostNotes(ctx, "modal"); n.Prose.Text != "Mine." {
+		t.Fatalf("overwritten: %+v", n)
+	}
+	srv.Close()
+	if got := a.firstNotes(ctx, "modal", modalNotes, modalSpecs); !strings.HasPrefix(got, "notes: not written (") {
+		t.Fatalf("manager down: %q", got)
+	}
+	// A manager from before notes answers 404.
+	old := httptest.NewServer(http.NotFoundHandler())
+	t.Cleanup(old.Close)
+	writeControllerConfigInDir(t, dir, old.URL, "client-secret")
+	if got := a.firstNotes(ctx, "modal", modalNotes, modalSpecs); !strings.Contains(got, "redeploy it") {
+		t.Fatalf("manager down: %q", got)
+	}
+	setTestConfigDir(t) // a config folder without controller.json
+	if got := a.firstNotes(ctx, "modal", modalNotes, modalSpecs); got != "" {
+		t.Fatalf("no manager: %q", got)
+	}
+}

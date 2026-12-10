@@ -572,4 +572,4 @@ if ($Overflow) {
 }
 
 Write-Host ''
-Write-Host 'Done. Next: add client certs (commands printed above) and build the image if you skipped it.' -ForegroundColor Green
+Write-Host 'Done. Next: add the agents'' client cert (the command printed above) and build the image if you skipped it.' -ForegroundColor Green

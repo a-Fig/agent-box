@@ -43,6 +43,8 @@ import (
 //	                 end, or by
 //	                 box_cancel. Until it exists the end is still owed.
 //	<job>.paused     the watcher already pushed the paused message
+//	<job>.superseded a later run of the same command whose push tells this
+//	                 job's end instead (push_supersede.go)
 //
 //	<job>.result     the exit code and output tail box read, pushed or not
 //	                 (recordEnd), so box_job can give them after the box has gone
@@ -204,6 +206,8 @@ type jobRecord struct {
 	// Queued is a job box_run handed to boxd's queue: the watcher follows it
 	// through the queue first (waitQueued).
 	Queued bool `json:"queued,omitempty"`
+	// Env is a hash of the run's env, so a run with other env isn't a rerun.
+	Env string `json:"env,omitempty"`
 }
 
 type jobLocator struct {
@@ -424,19 +428,34 @@ func (a *App) exists(job, ext string) bool {
 	return err == nil
 }
 
-// markRead marks a pushed job notified once box_job or box job has given
-// its end to the session the push was for: the agent has the details,
-// so the watcher needn't push it, and box job deletes a throwaway at once,
-// so a later push would say a box is kept that is gone (#76). Read from
-// anywhere else (a person's terminal, another session), the push still goes.
-// If the watcher pushed it in the same moment, the agent gets it twice.
+// markRead marks a pushed job notified once box_job or box job has given its
+// end to an agent session in the push's T3 profile: the session the push was
+// for, or another one, such as a subagent's thread or a later session (#515).
+// The agent has the details, so the watcher needn't push them again, and box
+// job deletes a throwaway at once, so a later push would say a box is kept
+// that is gone (#76). A duplicate turn costs more than a relayed result, but
+// nothing else tells the push's own session once another one has read it
+// (safetyNet skips a notified job), so a reader in another thread is told to
+// pass the result on. A read from a person's terminal, with no thread, leaves
+// the push to go. If the watcher pushed it in the same moment, the agent gets
+// it twice.
 func (a *App) markRead(job string, r JobResult, err error, who string) {
-	if err != nil || r.State != stateDone || a.StateDir == "" {
+	if err != nil || r.State != stateDone || a.StateDir == "" || a.thread() == "" {
 		return
 	}
 	rec, err := a.readWatchRecord(job)
-	if err == nil && rec.Thread == a.thread() && rec.inProfile(a.t3BaseDir()) {
+	if err != nil || !rec.inProfile(a.t3BaseDir()) {
+		return
+	}
+	if rec.Thread == "" || rec.Thread == a.thread() {
 		a.markNotified(job, who)
+		return
+	}
+	claimed, err := a.claimBy(job, ".notified", who+" in thread "+a.thread())
+	if err != nil {
+		a.warn("box: warning: recording that " + job + " was delivered: " + err.Error())
+	} else if claimed {
+		a.warn("box: " + job + " is thread " + rec.Thread + "'s run, and this read stops its push: pass the result on if that thread needs it.")
 	}
 }
 
@@ -552,7 +571,7 @@ func (a *App) startWatchRecord(info jobMeta, job string, host *jobLocator, gpu, 
 	if err == nil && id.hostTag == "" {
 		host = &jobLocator{Remote: a.Remote, Project: a.Project, DashboardURL: a.dashboardURL}
 	}
-	rec := jobRecord{Job: job, Host: host, Source: info.Source, Thread: a.thread(), T3BaseDir: baseDir, Session: a.getenv("CLAUDE_CODE_SESSION_ID"), Reason: info.Reason, Command: info.Command, Worktree: info.Agent.Worktree, GPU: gpu, New: throwaway, Queued: queued}
+	rec := jobRecord{Job: job, Host: host, Source: info.Source, Thread: a.thread(), T3BaseDir: baseDir, Session: a.getenv("CLAUDE_CODE_SESSION_ID"), Reason: info.Reason, Command: info.Command, Worktree: info.Agent.Worktree, GPU: gpu, New: throwaway, Queued: queued, Env: info.envKey}
 	if err == nil && (id.hostTag != "" || rec.Host != nil) {
 		_, err = rec.watchHost(id)
 	}
@@ -568,6 +587,7 @@ func (a *App) startWatchRecord(info jobMeta, job string, host *jobLocator, gpu, 
 		a.warn("box: warning: no push for " + job + ": " + err.Error())
 		return false
 	}
+	a.supersede(rec) // before the watcher starts, which could push this job before it's done
 	err = a.Spawn(a.StateDir, job)
 	if errors.Is(err, errWatcherInJob) {
 		recovery := "Call box_job " + job + " to recover the result after a restart."
@@ -644,6 +664,9 @@ func (a *App) safetyNet(skip string) string {
 			continue
 		}
 		if end, ok := target.readJobEnd(id, ".ended", rec.Host != nil); ok {
+			if a.heldBySupersede(job) {
+				continue // a newer run's push tells it
+			}
 			if end.Lost {
 				lines = append(lines, fmt.Sprintf("%s lost (exit 75)", job))
 			} else {
@@ -682,7 +705,7 @@ func (a *App) pruneWatchRecord(job string) {
 	if err := retryInUse(func() error { return os.Remove(a.statePath(job, ".json")) }); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return
 	}
-	for _, ext := range []string{".watch", ".ended", ".sending", ".notified", ".paused", ".pauses", ".pauseseen", ".nudged", ".wake", ".watchlog", ".result", ".log"} {
+	for _, ext := range []string{".watch", ".ended", ".sending", ".notified", ".paused", ".superseded", ".pauses", ".pauseseen", ".nudged", ".wake", ".watchlog", ".result", ".log"} {
 		os.Remove(a.statePath(job, ext))
 	}
 }
@@ -1151,6 +1174,9 @@ func (a *App) keepDelivering(ctx context.Context, rec jobRecord, end jobEnd) err
 	for {
 		err := a.deliver(ctx, rec, end)
 		if err == nil || ctx.Err() != nil || !a.Now().Before(until) {
+			if errors.Is(err, errSentElsewhere) {
+				return nil // that send has it; reconcile picks it up if it fails
+			}
 			return err
 		}
 		if !a.sleepUnlessWoken(ctx, rec.Job, wait) {
@@ -1483,25 +1509,115 @@ func (a *App) probe(ctx context.Context, id jobID) probeResult {
 // marker is made only after t3 accepted the push; a send under way holds the
 // .sending lease so a restarted watcher doesn't send alongside it.
 func (a *App) deliver(ctx context.Context, rec jobRecord, end jobEnd) error {
-	if a.exists(rec.Job, ".notified") {
+	if a.exists(rec.Job, ".notified") || a.heldBySupersede(rec.Job) {
 		return nil
+	}
+	// Wait before taking the sending lease, so another watcher of this thread
+	// that finishes its wait first can take this end into its turn (#517).
+	// The hook's grace is that wait when the hook runs; the .watch lease,
+	// still held, keeps reconcile from starting a second watcher meanwhile.
+	if a.waitForHook(ctx, rec) {
+		return nil // the agent has it, mid-turn from the hook
+	}
+	if !a.hookActive(rec.Thread) && !a.sleep(ctx, coalesceWait) {
+		return ctx.Err()
 	}
 	token, err := a.acquireLease(ctx, rec.Job, ".sending", sendLease)
 	if err != nil {
+		if errors.Is(err, errLeaseHeld) && !a.exists(rec.Job, ".notified") {
+			return errSentElsewhere // another watcher's turn is carrying it
+		}
 		if errors.Is(err, errLeaseHeld) {
 			return nil
 		}
 		return err
 	}
 	defer a.releaseLease(rec.Job, ".sending", token)
-	if a.exists(rec.Job, ".notified") || a.waitForHook(ctx, rec) {
-		return nil // the agent has it, from box_job or mid-turn from the hook
+	if a.exists(rec.Job, ".notified") || a.heldBySupersede(rec.Job) {
+		return nil // box_job, the hook, another watcher's turn, or a rerun has it
 	}
-	if err := a.send(ctx, rec.Thread, endMessage(rec, a.withPauses(rec.Job, end))); err != nil {
+	msg, folded := a.pushMessage(rec, end)
+	others := a.takeOwedEnds(ctx, rec)
+	defer func() {
+		for _, o := range others {
+			a.releaseLease(o.job, ".sending", o.token)
+		}
+	}()
+	for _, o := range others {
+		msg += "\n\n" + o.msg
+	}
+	if err := a.send(ctx, rec.Thread, msg); err != nil {
 		return err // .ended stays, so box_* results keep offering it
 	}
 	a.markNotified(rec.Job, "watcher")
+	a.markFolded(rec.Job, folded)
+	for _, o := range others {
+		a.markNotified(o.job, "watcher")
+		a.markFolded(o.job, o.folded)
+	}
 	return nil
+}
+
+// errSentElsewhere is deliver finding its end's sending lease held, most
+// likely by another watcher's turn (#517): keepDelivering looks again later,
+// so the end isn't left without a watcher if that send fails.
+var errSentElsewhere = errors.New("another send holds this result")
+
+// coalesceWait is how long a watcher waits before it sends, for other results
+// of its thread to go in the same turn.
+const coalesceWait = 5 * time.Second
+
+// owedEnd is another job's end that a send carries along.
+type owedEnd struct {
+	job, token, msg string
+	folded          []string
+}
+
+// takeOwedEnds takes the sending lease of each other ended job of rec's
+// thread and profile that is still owed and that nobody is sending, so one
+// turn tells them all (#517). A job whose lease it takes, and whose watcher
+// then finds the lease held, leaves the end to this send; if the send fails,
+// the end is still owed, and this watcher's next try, reconcile or the
+// safety net send it.
+func (a *App) takeOwedEnds(ctx context.Context, rec jobRecord) []owedEnd {
+	ents, err := os.ReadDir(a.StateDir)
+	if err != nil {
+		return nil
+	}
+	var out []owedEnd
+	for _, e := range ents {
+		job, ok := strings.CutSuffix(e.Name(), ".ended")
+		if !ok || job == rec.Job || a.exists(job, ".notified") || a.leaseHeld(job, ".sending") {
+			continue
+		}
+		id, err := parseJobID(job)
+		if err != nil {
+			continue
+		}
+		other, err := a.readWatchRecord(job)
+		if err != nil || other.Thread != rec.Thread || other.T3BaseDir != rec.T3BaseDir || a.heldBySupersede(job) {
+			continue
+		}
+		target, err := a.watchTarget(other, id)
+		if err != nil {
+			continue
+		}
+		end, ok := target.readJobEnd(id, ".ended", other.Host != nil)
+		if !ok {
+			continue
+		}
+		token, err := a.acquireLease(ctx, job, ".sending", sendLease)
+		if err != nil {
+			continue
+		}
+		if a.exists(job, ".notified") {
+			a.releaseLease(job, ".sending", token)
+			continue
+		}
+		msg, folded := a.pushMessage(other, end)
+		out = append(out, owedEnd{job, token, msg, folded})
+	}
+	return out
 }
 
 // pausedGap is how long after box last saw a job paused that seeing it paused
