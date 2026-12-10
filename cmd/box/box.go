@@ -1165,9 +1165,9 @@ type RunOpts struct {
 	// but it waits out a wake inside the call like any start.
 	Wake bool
 	// User runs the command as the box's ubuntu user, not root, so a test
-	// that expects a permission error gets one (#317). Such a run doesn't
-	// queue, and goes to Incus hosts only: until boxd carries it (#521) and
-	// cloud hosts honour it, either would run it as root without a word.
+	// that expects a permission error gets one (#317). It goes to Incus hosts
+	// only, and queues only on a boxd that says it carries it (QueueUser):
+	// a cloud host or an older boxd would run it as root without a word.
 	User bool
 }
 
@@ -1270,16 +1270,7 @@ func (a *App) Run(ctx context.Context, o RunOpts) (JobResult, error) {
 	if o.Timeout < 0 {
 		return JobResult{Code: 2}, errors.New("timeout must be positive")
 	}
-	queue := o.Queue
-	if o.User {
-		o.Queue = false
-	}
-	r, err := a.runDispatch(ctx, o, sz)
-	if o.User && queue && err == nil && r.State == statePaused && r.Job == "" {
-		// Refused, though the agent asked to queue: say why (#521).
-		fmt.Fprintln(a.Err, "box: --user runs don't queue yet (user: true in box_run), so this one wasn't queued")
-	}
-	return r, err
+	return a.runDispatch(ctx, o, sz)
 }
 
 func (a *App) runOnHost(ctx context.Context, o RunOpts, sz mode.Size, targetHost *fleetHost, prepared *fleetRun) (JobResult, *turnAwayInfo, error) {

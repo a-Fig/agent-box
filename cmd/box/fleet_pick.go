@@ -84,6 +84,8 @@ type pickRequest struct {
 	Queue bool
 	// Wake allows starting on an asleep overflow host, by waking it and waiting.
 	Wake bool
+	// User is a run as the box's ubuntu user: it queues only on a boxd that carries that (#521).
+	User bool
 }
 
 // fleetCandidate holds typed probe facts for one host. Callers populate these
