@@ -21,6 +21,10 @@ import (
 type Incus interface {
 	// Instances lists the project's instances with their state.
 	Instances(ctx context.Context) ([]Instance, error)
+	// InstanceUIDs maps each instance's name to its boxUID, without reading
+	// state: Incus reads every instance's state for Instances, stopped ones
+	// too, which made it about six times the cost on the PC (#243).
+	InstanceUIDs(ctx context.Context) (map[string]string, error)
 	// Project reads the project's config and its resource counters.
 	Project(ctx context.Context) (Project, error)
 	// Exec runs a bash script in a running instance and returns its stdout.
@@ -134,6 +138,18 @@ func (s *Socket) Instances(ctx context.Context) ([]Instance, error) {
 	var ins []Instance
 	err := s.get(ctx, "/1.0/instances?recursion=2&project="+url.QueryEscape(s.Proj), &ins)
 	return ins, err
+}
+
+func (s *Socket) InstanceUIDs(ctx context.Context) (map[string]string, error) {
+	var ins []Instance // recursion=1 has the config and created_at boxUID reads, but no state
+	if err := s.get(ctx, "/1.0/instances?recursion=1&project="+url.QueryEscape(s.Proj), &ins); err != nil {
+		return nil, err
+	}
+	uids := make(map[string]string, len(ins))
+	for _, in := range ins {
+		uids[in.Name] = boxUID(in)
+	}
+	return uids, nil
 }
 
 func (s *Socket) InstanceBusy(ctx context.Context, name string) (bool, error) {
