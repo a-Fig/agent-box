@@ -17,7 +17,8 @@ import (
 	"github.com/a-Fig/agent-box/internal/wake"
 )
 
-// fleetProbeTimeout bounds everything asked of one host. At 5 s a healthy PC whose calls took
+// fleetProbeTimeout bounds what is asked of one host, except its idle-box checks, which have
+// their own limit (probeCtx). At 5 s a healthy PC whose calls took
 // 2.5 s each read as "capacity unknown" and runs were refused (#535); the cost of more is a
 // longer wait for a host that is off.
 const fleetProbeTimeout = 10 * time.Second
