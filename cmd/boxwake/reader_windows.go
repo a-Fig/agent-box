@@ -221,9 +221,17 @@ func (r *winReader) askBoxd(ctx context.Context, flag string) (bool, string, err
 	return false, "", fmt.Errorf("boxd %s in the %s distro: %w: %s", flag, r.distro, err, said)
 }
 
-// Limit sets the caps of the project the boxes live in, with the distro's own incus. An
-// overflow host's project is always agents (cmd/box refuses a waker on any other).
+// Limit sets the caps of the project the boxes live in, with the distro's own incus, held
+// inside what the distro has (vmCaps). An overflow host's project is always agents (cmd/box
+// refuses a waker on any other).
 func (r *winReader) Limit(ctx context.Context, cpus int, memory int64) error {
+	vm, err := hidden(ctx, "-d", r.distro, "-u", "root", "--exec", "sh", "-c", vmRead).Output()
+	if err != nil {
+		return fmt.Errorf("reading the %s distro's CPUs and memory: %w", r.distro, err)
+	}
+	if cpus, memory = vmCaps(vm, cpus, memory); cpus < 1 || memory < 1<<30 {
+		return fmt.Errorf("the %s distro has too little for a box: caps of %d CPUs and %s", r.distro, cpus, mode.FormatBytes(memory))
+	}
 	out, err := hidden(ctx, "-d", r.distro, "-u", "root", "--exec", "incus", "project", "set", "agents",
 		"limits.cpu="+strconv.Itoa(cpus), "limits.memory="+mode.FormatBytes(memory)).CombinedOutput()
 	if err != nil {

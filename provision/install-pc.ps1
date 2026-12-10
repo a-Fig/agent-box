@@ -10,7 +10,7 @@
 .PARAMETER AcceptVmp
   Required only when the Virtual Machine Platform feature is not yet enabled (see the warning printed).
 .PARAMETER InstallDir
-  Where the distro's VHDX lives. Default: <drive with the most free space>\agent-box\wsl\agents.
+  Where the distro's VHDX lives. Default: <drive with the most free space>\agent-box\wsl\<distro>.
 .PARAMETER BoxtrayPath
   Path to boxtray.exe. If given, a per-user Scheduled Task starts it at logon.
 .PARAMETER BoxdPath
@@ -27,10 +27,18 @@
   `agents-overflow`, so it sits beside an `agents` distro without touching it. Differences from the PC:
   .wslconfig is left alone (it is shared with every other WSL distro on the machine), no keep-alive task
   and no tray are registered, boxd gets "role": "overflow", and the distro is shut down when setup ends.
+  -Overflow needs -BoxdPath and -BoxwakePath: without boxd the waker never sees the runtime ready
+  and never shuts it down, and without the waker nothing starts it.
 .PARAMETER BoxwakePath
-  With -Overflow: path to boxwake.exe (go build ./cmd/boxwake). If given, its config is written and a
-  Scheduled Task starts it at logon. It listens on loopback only; the `tailscale serve` command that
-  puts it on the tailnet is printed, not run.
+  With -Overflow: path to boxwake.exe (go build ./cmd/boxwake). It is copied to
+  %LOCALAPPDATA%\agent-box, its config is written and a Scheduled Task starts it at logon. It listens
+  on loopback only; the `tailscale serve` command that puts it on the tailnet is printed, not run.
+.PARAMETER PoolGB
+  With -Overflow: the most disk the boxes, their images and the cache may ever take, in GB (Incus's
+  pool, which grows only as it is used). Default: 80% of the free space on the distro's drive, at most
+  200. The drive must have 10 GB more than this free.
+.PARAMETER CacheGB
+  With -Overflow: the size of the cache volume the boxes share, in GB. Default 30, as on the PC.
 .PARAMETER Remote
   The name clients use for this host (setup-host.sh --remote). Default: pc, or laptop with -Overflow.
 .PARAMETER SwapGB
@@ -49,7 +57,9 @@ param(
     [int]$SwapGB = 24,
     [switch]$Overflow,
     [string]$BoxwakePath,
-    [string]$Remote
+    [string]$Remote,
+    [int]$PoolGB = 0,
+    [int]$CacheGB = 0
 )
 
 $ErrorActionPreference = 'Stop'
@@ -57,13 +67,15 @@ Set-StrictMode -Version 2
 $Distro = 'agents'
 if ($Overflow) { $Distro = 'agents-overflow' }
 if (-not $Remote) { $Remote = 'pc'; if ($Overflow) { $Remote = 'laptop' } }
-if ($Remote -notmatch '^[a-z][a-z0-9-]*$') { throw "Remote '$Remote' must be lowercase letters, digits and hyphens." }
+if ($Remote -cnotmatch '^[a-z][a-z0-9-]*$') { throw "Remote '$Remote' must be lowercase letters, digits and hyphens." }
+if ($Overflow -and $Remote -eq 'pc') { throw "-Remote pc is the always-on host's name: give the overflow host another." }
 $RootfsUrl = 'https://cloud-images.ubuntu.com/wsl/releases/24.04/current/ubuntu-noble-wsl-amd64-wsl.rootfs.tar.gz'
 $RootfsSums = 'https://cloud-images.ubuntu.com/wsl/releases/24.04/current/SHA256SUMS'
 $StageDir = '/opt/agent-box-provision'
 $KeepAliveTask = 'agent-box-wsl-keepalive'
 $TrayTask = 'agent-box-tray'
 $WakeTask = 'agent-box-boxwake'
+$WakeDisk = ''
 $EnforcerTask = 'agent-box-enforcer'
 
 function Step([string]$m) { Write-Host "==> $m" -ForegroundColor Cyan }
@@ -103,12 +115,20 @@ if ($BoxdPath -and -not (Test-Path -LiteralPath $BoxdPath)) { throw "BoxdPath no
 if ($BoxwakePath -and -not $Overflow) { throw '-BoxwakePath is for an overflow host: add -Overflow.' }
 if ($BoxwakePath -and -not (Test-Path -LiteralPath $BoxwakePath)) { throw "BoxwakePath not found: $BoxwakePath" }
 if ($Overflow -and $BoxtrayPath) { throw 'An overflow host has no tray: drop -BoxtrayPath.' }
+if ($Overflow -and -not ($BoxdPath -and $BoxwakePath)) { throw '-Overflow needs -BoxdPath and -BoxwakePath: the waker starts the distro and boxd tells it when to shut it down.' }
+if (($PoolGB -or $CacheGB) -and -not $Overflow) { throw '-PoolGB and -CacheGB are for an overflow host: add -Overflow.' }
+if ($PoolGB -lt 0 -or $CacheGB -lt 0) { throw '-PoolGB and -CacheGB are sizes in GB.' }
 if ($Overflow -and ($PSBoundParameters.ContainsKey('MemoryGB') -or $PSBoundParameters.ContainsKey('SwapGB'))) {
     throw '-Overflow leaves .wslconfig alone, so -MemoryGB and -SwapGB do nothing: drop them.'
 }
 # Not $env:USERDOMAIN: over SSH it reads WORKGROUP, which Task Scheduler can't resolve.
 $me = [Security.Principal.WindowsIdentity]::GetCurrent().Name
 if (-not $TailscaleAuthKey) { $TailscaleAuthKey = $env:TS_AUTHKEY }
+# A waker from an earlier install would start or stop the distro under this one.
+if ($Overflow) {
+    Stop-ScheduledTask -TaskName $WakeTask -ErrorAction SilentlyContinue
+    Get-Process -Name boxwake -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+}
 
 # --- 1. Windows features ---------------------------------------------------
 Step 'Checking Windows features (WSL, Virtual Machine Platform)'
@@ -150,11 +170,18 @@ if ($needWsl -or $needVmp) {
     }
 }
 if (-not (Get-Command wsl.exe -ErrorAction SilentlyContinue)) { throw 'wsl.exe not found.' }
+if ($Overflow) {
+    # Both are settings of the whole machine's WSL, which its owner's other distros (Docker
+    # Desktop's) run on: an update can restart them. The distro is imported as version 2 by name.
+    Step 'WSL itself'
+    Note 'left as it is: no wsl --update, no default version (setup-host.sh says so if the kernel is older than 6.12)'
+} else {
 Invoke-Wsl @('--set-default-version', '2') -AllowFail | Out-Null
 # Incus 7.x needs Linux 6.12+; current WSL ships 6.18. A VM that is already running keeps its old kernel until wsl --shutdown.
 Step 'Updating WSL (wsl --update)'
 Invoke-Wsl @('--update') -AllowFail | Out-Null
 Note 'done (setup-host.sh checks that the kernel is 6.12 or newer)'
+}
 
 # --- 2. .wslconfig (merge) -------------------------------------------------
 # Not on an overflow host: the file is shared with every WSL distro on the machine, and its owner
@@ -271,6 +298,19 @@ if ($installed -contains $Distro) {
     $drive = (Split-Path -Qualifier $InstallDir)
     $free = (Get-CimInstance Win32_LogicalDisk -Filter "DeviceID='$drive'").FreeSpace
     if ($free -lt 30GB) { throw "Less than 30 GB free on $drive; refusing." }
+    if ($Overflow) {
+        # Inside WSL the distro's disk shows its nominal size (1 TB), not what the drive has, so
+        # setup-host.sh can't size the pool there. It is sized here, from the drive.
+        $freeGB = [int][math]::Floor($free / 1GB)
+        if (-not $PoolGB) { $PoolGB = [math]::Min(200, [int][math]::Floor($freeGB * 0.8)) }
+        elseif ($freeGB -lt $PoolGB + 10) { throw "-PoolGB $PoolGB needs $($PoolGB + 10) GB free on $drive (the pool and 10 GB to spare), and it has $freeGB." }
+        $cache = 30; if ($CacheGB) { $cache = $CacheGB }
+        if ($PoolGB -lt $cache + 30) {
+            throw "The boxes' pool would be $PoolGB GB, and it must hold the $cache GB cache volume and one medium box (30 GB): $($cache + 30) GB. Free more of $drive ($freeGB GB free now), or pass -PoolGB and -CacheGB (docs/overflow.md)."
+        }
+        $WakeDisk = $drive + '\'
+        Note "boxes' pool: at most $PoolGB GB of ${drive} ($freeGB GB free), cache volume $cache GB"
+    }
     Write-Host "    Will create the distro's disk (a VHDX file) in: $InstallDir"
 
     $dl = Join-Path $env:TEMP 'agent-box-dl'
@@ -410,18 +450,35 @@ $shArgs = @('--tailscale', '--remote', $Remote)
 if ($Overflow) { $shArgs += '--overflow' }
 if ($BuildBase) { $shArgs += '--build-base' }
 $oldWslenv = $env:WSLENV
+$setEnv = @()
 try {
+    $pass = @()
+    if ($Overflow) {
+        # On a re-run the pool exists, and its size is Incus's to say.
+        if (-not $PoolGB) {
+            $have = (Invoke-InDistro @('sh', '-c', 'incus storage get default size 2>/dev/null') -AllowFail | Select-Object -Last 1)
+            if ("$have" -match '^(\d+)GiB$') { $PoolGB = [int]$Matches[1] }
+        }
+        if ($PoolGB -and -not $env:AGENTS_POOL_SIZE) { $env:AGENTS_POOL_SIZE = "${PoolGB}GiB"; $setEnv += 'AGENTS_POOL_SIZE' }
+        if ($CacheGB -and -not $env:AGENTS_CACHE_SIZE) { $env:AGENTS_CACHE_SIZE = "${CacheGB}GiB"; $setEnv += 'AGENTS_CACHE_SIZE' }
+    }
+    # setup-host.sh's own overrides reach it only when WSLENV names them.
+    foreach ($v in 'AGENTS_CPU_CAP', 'AGENTS_MEM_CAP', 'AGENTS_MAX_BOXES', 'AGENTS_DISK_CAP', 'AGENTS_POOL_SIZE', 'AGENTS_CACHE_SIZE') {
+        if (Test-Path "Env:\$v") { $pass += $v; Note "$v=$((Get-Item "Env:\$v").Value)" }
+    }
     if ($TailscaleAuthKey) {
         $env:TS_AUTHKEY = $TailscaleAuthKey
-        $env:WSLENV = if ($oldWslenv) { "$oldWslenv`:TS_AUTHKEY" } else { 'TS_AUTHKEY' }
+        $pass += 'TS_AUTHKEY'
         Note 'Tailscale auth key will be passed through the environment (not stored)'
     } else {
         Note 'no auth key: Tailscale will be installed but not joined'
     }
+    if ($pass.Count -gt 0) { $env:WSLENV = (@($oldWslenv) + $pass | Where-Object { $_ }) -join ':' }
     & wsl.exe -d $Distro -u root --exec bash "$StageDir/setup-host.sh" @shArgs
     if ($LASTEXITCODE -ne 0) { throw "setup-host.sh failed (exit $LASTEXITCODE). Fix the cause and re-run install-pc.ps1." }
 } finally {
     $env:WSLENV = $oldWslenv
+    foreach ($v in $setEnv) { Remove-Item "Env:\$v" -ErrorAction SilentlyContinue }
     if ($TailscaleAuthKey -and $env:TS_AUTHKEY -eq $TailscaleAuthKey) { Remove-Item Env:\TS_AUTHKEY -ErrorAction SilentlyContinue }
 }
 
@@ -432,6 +489,9 @@ if ($Overflow) {
     $wakeCfg = Join-Path $cfgDir 'boxwake.json'
     if (Test-Path -LiteralPath $wakeCfg) {
         Note "kept $wakeCfg as it is"
+        $kept = $null
+        try { $kept = (Get-Content -LiteralPath $wakeCfg -Raw | ConvertFrom-Json) } catch { }
+        if (-not $kept -or -not @($kept.owners | Where-Object { $_ }).Count) { Write-Warning "$wakeCfg names no owner, so the waker lets nobody in: add your tailnet login to `"owners`"." }
     } else {
         # The owners are boxd's: the tailnet login the distro joined as. Read there, never written
         # into the repo.
@@ -441,18 +501,21 @@ if ($Overflow) {
         New-Item -ItemType Directory -Force -Path $cfgDir | Out-Null
         $list = (@($owners | ForEach-Object { '"' + ($_ -replace '["\\]', '') + '"' }) -join ', ')
         # No BOM: boxwake reads it as JSON.
-        [IO.File]::WriteAllText($wakeCfg, "{`r`n  `"distro`": `"$Distro`",`r`n  `"owners`": [$list]`r`n}`r`n", (New-Object Text.UTF8Encoding($false)))
+        # The drive whose free space the waker reports and keeps 10 GB of: the distro's.
+        $diskLine = ''
+        if ($WakeDisk) { $diskLine = ",`r`n  `"disk`": `"$($WakeDisk -replace '\\', '\\')`"" }
+        [IO.File]::WriteAllText($wakeCfg, "{`r`n  `"distro`": `"$Distro`",`r`n  `"owners`": [$list]$diskLine`r`n}`r`n", (New-Object Text.UTF8Encoding($false)))
         Note "wrote $wakeCfg"
         if ($owners.Count -eq 0) { Write-Warning "No owner was found (is the distro on the tailnet?). Add your tailnet login to `"owners`" in $wakeCfg, or the waker lets nobody in." }
     }
     if ($BoxwakePath) {
-        $wake = (Resolve-Path -LiteralPath $BoxwakePath).Path
         $logDir = Join-Path $env:LOCALAPPDATA 'agent-box'
         New-Item -ItemType Directory -Force -Path $logDir | Out-Null
-        # A running one would keep the old binary and the old config.
-        Stop-ScheduledTask -TaskName $WakeTask -ErrorAction SilentlyContinue
+        # Its own copy (the old waker was stopped at the top), so the task doesn't hang on a build folder.
+        $wake = Join-Path $logDir 'boxwake.exe'
+        Copy-Item -LiteralPath (Resolve-Path -LiteralPath $BoxwakePath).Path -Destination $wake -Force
         # S4U, as the keep-alive on the PC: no window, no stored password, and WSL needs only the
-        # user's token. At logon only: the machine is lent while its owner is signed in.
+        # user's token. It starts at logon and runs until the machine restarts, signed in or not.
         $wAction = New-ScheduledTaskAction -Execute $wake -Argument "-config `"$wakeCfg`" -log `"$(Join-Path $logDir 'boxwake.log')`"" -WorkingDirectory (Split-Path $wake)
         $wPrinc = New-ScheduledTaskPrincipal -UserId $me -LogonType S4U -RunLevel Limited
         $wSett = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable `
@@ -470,12 +533,15 @@ if ($Overflow) {
     if ($BoxwakePath) { Start-ScheduledTask -TaskName $WakeTask -ErrorAction SilentlyContinue }
 
     Write-Host ''
-    Write-Host 'Done. Two things are left, both yours to run:' -ForegroundColor Green
+    Write-Host 'Done. Three things are left, all yours to run:' -ForegroundColor Green
     Write-Host '  1. Put the waker on your tailnet, for your own login only (this opens nothing to the internet):'
     Write-Host '       tailscale serve --bg --https=7790 http://127.0.0.1:7790'
-    Write-Host '  2. On the machine that runs box, add the client cert (command printed above), then:'
-    Write-Host "       box hosts set $Remote --remote $Remote --role overflow --wake https://<this machine>.<tailnet>.ts.net:7790"
-    Write-Host "  To undo all of it: Unregister-ScheduledTask $WakeTask; tailscale serve --https=7790 off; wsl --unregister $Distro"
+    Write-Host '  2. Add the client cert on the machine that runs box. The distro is off now, and the add needs it up,'
+    Write-Host '     so hold it up for ten minutes in another window (it goes off again by itself):'
+    Write-Host "       wsl -d $Distro --exec sleep 600"
+    Write-Host '     then run the "incus remote add" line printed above, on the client.'
+    Write-Host '  3. List the host in the client''s agent-box\hosts.json: the entry is printed above.'
+    Write-Host "  To undo all of it: docs/overflow.md, 'Taking it off again'."
     return
 }
 

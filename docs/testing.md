@@ -332,16 +332,21 @@ For a change to `install-pc.ps1 -Overflow`, `boxwake` or boxd's drain. It runs o
 with its owner's OK, because it starts WSL there and leaves a Scheduled Task. It never runs
 `wsl --shutdown`, never edits `.wslconfig`, and doesn't touch other distros.
 
-Before: note `wsl -l -v`, free disk, and `tailscale serve status`, so the end state can be
-compared. Build `boxd` (Linux) and `boxwake.exe` on a box and pull them.
+Before: note `wsl -l -v`, `wsl --version`, free disk, free memory, and `tailscale serve status`,
+so the end state can be compared. Build `boxd` (Linux) and `boxwake.exe` on a box and pull them.
+The drive needs 50 GB free for the smallest setup (`-PoolGB 40 -CacheGB 10`), 75 for the defaults.
 
 1. **Install.** `install-pc.ps1 -Overflow -BoxdPath ... -BoxwakePath ... -BuildBase` in an
    Administrator PowerShell. Expect: the `agents-overflow` distro, no change to `.wslconfig`
-   (compare its hash), the `agent-box-boxwake` task, and the distro off at the end
-   (`wsl -l --running`).
-2. **Connect.** Run the two printed steps (serve on 7790, the client's `incus remote add` and
-   `box hosts set`). `box hosts` shows the host `asleep`, and `wsl -l --running` still doesn't
-   list the distro: looking didn't wake it.
+   (compare its hash), other distros still running (Docker Desktop's, if it was up), the
+   `agent-box-boxwake` task, and the distro off at the end (`wsl -l --running`). Note the size
+   of the VHDX: that and the pool's use after the runs below are the disk number for
+   `docs/overflow.md`.
+2. **Connect.** Run the three printed steps (serve on 7790; the distro held up with
+   `wsl -d agents-overflow --exec sleep 600` for the client's `incus remote add`; the
+   `hosts.json` entry). `box hosts` shows the host `asleep` with the machine's load and
+   `room for a <size> box`, and once the `sleep` has ended `wsl -l --running` doesn't list the
+   distro: looking didn't wake it.
 3. **Idle cost.** With the distro off, read `boxwake`'s working set and CPU time over five
    minutes (`Get-Process boxwake`). #234's aim: 10 to 20 MB, under 0.1% of a core.
 4. **Cold start.** With the PC in My PC or full, `box run` a short command. Expect
@@ -360,6 +365,22 @@ compared. Build `boxd` (Linux) and `boxwake.exe` on a box and pull them.
    Stop it by hand.
 10. **The PC is unchanged.** A `box run` that fits on the PC goes there, and the laptop's distro
     stays off.
+11. **A busy machine takes nothing.** With less than 7 GiB of memory free (open what it takes),
+    a medium `box run` that would overflow says `asleep, and its machine is in use: ...`, and
+    the distro stays off. `curl -X POST -H "X-Agent-Box-Wake: 1" <wake>/v1/start?size=large`
+    from an owner's device answers 409 with the reason.
+12. **Caps from what was free.** After a wake, `boxwake.log` has
+    `boxes capped at N CPUs (limits.cpu) and MGiB for this start`, and
+    `incus project get laptop:agents limits.memory` agrees: free memory at the start less 3 GiB,
+    and no more than 3/4 of the distro's `MemTotal`.
+13. **What the runtime takes, and gives back.** Read Windows's free memory with the distro off,
+    with it up and no box, with a box running a build, and two minutes after the idle shutdown;
+    once with Docker Desktop running and once without. The second reading less the first is
+    `RuntimeMemory` in `internal/wake/room.go` (an estimated 1 GiB until this is measured); the
+    last says what comes back without `autoMemoryReclaim`.
+14. **Ports on Windows's loopback.** With the distro up, `curl http://127.0.0.1:7766/api/state`
+    and `curl -k https://127.0.0.1:8443` from Windows: note whether WSL forwards them
+    (`docs/overflow.md`, Setting one up).
 
 After: the same three readings as before. What stays is the distro (off), the task, the serve
 entry and `boxwake.json`; `docs/overflow.md` has the commands that remove them.

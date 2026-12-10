@@ -15,6 +15,7 @@
 #   AGENTS_MAX_BOXES  project limits.instances                   (WSL 10; else RAM cap / 2GiB, at most 10)
 #   AGENTS_DISK_CAP   project limits.disk, all boxes + volumes   (WSL 210GiB; else 18GiB a box + 30GiB)
 #   AGENTS_POOL_SIZE  btrfs pool size, on a fresh Incus only     (WSL 200GiB; else 80% of free disk, at most 200GiB)
+#   AGENTS_CACHE_SIZE the /cache volume all boxes share          (30GiB)
 # Flags:
 #   --tailscale       install Tailscale and join it with $TS_AUTHKEY, then the tailnet certificate
 #                     and boxd. A host already on a tailnet gets these steps without the flag.
@@ -34,7 +35,7 @@ exec </dev/null
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 ZABBLY_FPR="4EFC590696CB15B87C73A3AD82CC8797C838DCFD"
 PROJECT=agents
-CACHE_SIZE=30GiB
+CACHE_SIZE=${AGENTS_CACHE_SIZE:-30GiB}
 BUILD_BASE=0
 REBUILD=0
 TAILSCALE=0
@@ -120,7 +121,7 @@ fi
 for v in AGENTS_CPU_CAP AGENTS_MAX_BOXES; do
   case "${!v:-0}" in *[!0-9]*) die "$v must be a whole number, not '${!v}'" ;; esac
 done
-for v in AGENTS_MEM_CAP AGENTS_DISK_CAP AGENTS_POOL_SIZE; do
+for v in AGENTS_MEM_CAP AGENTS_DISK_CAP AGENTS_POOL_SIZE AGENTS_CACHE_SIZE; do
   [ -z "${!v:-}" ] || [[ ${!v} =~ ^[0-9]+GiB$ ]] || die "$v must be a size in GiB, like 12GiB, not '${!v}'"
 done
 
@@ -130,7 +131,10 @@ done
 # but runs on half that in Shared, so 2 x nproc lets boxes fill the CPUs. 3/4 of RAM leaves the
 # rest to the host. A small box is 2GiB and 18GiB of disk, and the cache volume 30GiB.
 # An overflow host's WSL distro is on someone's own machine, with no tray: it is sized like a
-# server, from what WSL gives the distro.
+# server, from what WSL gives the distro. These caps are its ceiling: the waker lowers the CPU
+# and memory caps at each start to what the machine has free then (internal/wake/room.go). Inside
+# WSL, df shows the distro disk's nominal size, not the Windows drive's free space, so
+# install-pc.ps1 -Overflow measures the drive and passes AGENTS_POOL_SIZE.
 if [ "$WSL" -eq 1 ] && [ "$OVERFLOW" -eq 0 ]; then
   d_cpu=24; d_mem=12GiB; d_boxes=10; d_disk=210GiB; d_pool=200GiB
 else
@@ -144,8 +148,9 @@ else
   d_pool=${pool_gib}GiB
   # The disk cap never exceeds the pool, so a full pool is a clear quota refusal, not ENOSPC.
   pool_cap=${AGENTS_POOL_SIZE:-$d_pool}; pool_cap=${pool_cap%GiB}
-  # At least 60, the cache and one medium box (see the pool floor below), even with one box.
-  disk_gib=$(( ${AGENTS_MAX_BOXES:-$d_boxes} * 18 + 30 )); [ "$disk_gib" -ge 60 ] || disk_gib=60
+  # At least the cache and one medium box (see the pool floor below), even with one box.
+  cache_gib=${CACHE_SIZE%GiB}
+  disk_gib=$(( ${AGENTS_MAX_BOXES:-$d_boxes} * 18 + cache_gib )); [ "$disk_gib" -ge $(( cache_gib + 30 )) ] || disk_gib=$(( cache_gib + 30 ))
   [ "$disk_gib" -le "$pool_cap" ] || disk_gib=$pool_cap
   d_disk=${disk_gib}GiB
 fi
@@ -154,6 +159,17 @@ MEM_CAP=${AGENTS_MEM_CAP:-$d_mem}
 MAX_BOXES=${AGENTS_MAX_BOXES:-$d_boxes}
 DISK_CAP=${AGENTS_DISK_CAP:-$d_disk}
 POOL_SIZE=${AGENTS_POOL_SIZE:-$d_pool}
+
+# An overflow host's distro is up for minutes at a time, so a timer that waits 10 or 15 minutes
+# after boot would never fire there: the certificate would run out after 90 days, and boxd would
+# never update. On such a host the timer fires soon after each start instead. Both jobs do
+# nothing when nothing is due.
+overflow_timer() {
+  [ "$OVERFLOW" -eq 1 ] || return 0
+  install -d -m 0755 "/etc/systemd/system/$1.timer.d"
+  printf '[Timer]\nOnBootSec=\nOnBootSec=%s\nRandomizedDelaySec=0\n' "$2" > "/etc/systemd/system/$1.timer.d/overflow.conf"
+  systemctl daemon-reload
+}
 
 # Tailscale is opt-in, but a host already on a tailnet keeps its steps. On WSL (the PC, rerun by
 # hand) an installed Tailscale is enough: just after a WSL boot tailscaled may not say Running yet.
@@ -230,9 +246,11 @@ else
   [ -z "$(incus storage list -f csv)" ] || die "Incus here already has storage pools, none named 'default'. Setup would change its default profile and HTTPS address, so it stops. Use a host without Incus, or one whose 'default' pool is btrfs."
   pool_n=${POOL_SIZE%GiB}
   case "$pool_n" in ''|*[!0-9]*) pool_n=0 ;; esac
-  # 60: the 30GiB cache and one medium box (30GiB root), the default size and the size
-  # --build-base's builder launches at. With 50 (2026-11-25, a 60GB VM) both hit limits.disk.
-  [ "$pool_n" -ge 60 ] || die "pool size '$POOL_SIZE' isn't 60GiB or more, in GiB (the 30GiB cache volume and one medium box, 30GiB). It is 80% of the free disk under /var/lib: free about 75GiB there, or set AGENTS_POOL_SIZE=<n>GiB (no more than is free)."
+  # The cache volume and one medium box (30GiB root), the default size and the size
+  # --build-base's builder launches at: 60 with the 30GiB cache. With 50 (2026-11-25, a 60GB VM)
+  # both hit limits.disk.
+  pool_min=$(( ${CACHE_SIZE%GiB} + 30 ))
+  [ "$pool_n" -ge "$pool_min" ] || die "pool size '$POOL_SIZE' isn't ${pool_min}GiB or more, in GiB (the $CACHE_SIZE cache volume and one medium box, 30GiB). It is 80% of the free disk under /var/lib: free about $(( pool_min * 5 / 4 ))GiB there, or set AGENTS_POOL_SIZE=<n>GiB (no more than is free)."
   sed "s/^\( *size:\) 200GiB$/\1 $POOL_SIZE/" "$HERE/incus-preseed.yaml" | incus admin init --preseed
   note "applied incus-preseed.yaml (btrfs pool of $POOL_SIZE, incusbr0 NAT bridge, HTTPS on :8443)"
 fi
@@ -332,7 +350,8 @@ incus project set "$PROJECT" restricted=true \
   restricted.containers.privilege=unprivileged \
   restricted.containers.nesting=allow \
   restricted.devices.nic=managed
-if [ "$WSL" -eq 1 ]; then
+# The GPU folders and /dev/dxg are the PC's: an overflow host lends no GPU.
+if [ "$WSL" -eq 1 ] && [ "$OVERFLOW" -eq 0 ]; then
   incus project set "$PROJECT" \
     restricted.devices.disk=allow \
     restricted.devices.disk.paths=/usr/lib/wsl/lib,/usr/lib/wsl/drivers \
@@ -421,12 +440,17 @@ else
   if [ "$(ts_state)" = Running ]; then
     note "already joined the tailnet; leaving it alone"
   elif [ -n "${TS_AUTHKEY:-}" ]; then
-    note "joining the tailnet as 'agent-box' (auth key read from \$TS_AUTHKEY, not stored)"
+    # An overflow host joins under its own name, so it never takes the PC's on a shared tailnet.
+    ts_name=agent-box
+    [ "$OVERFLOW" -eq 0 ] || ts_name="agent-box-$REMOTE"
+    note "joining the tailnet as '$ts_name' (auth key read from \$TS_AUTHKEY, not stored)"
     # --accept-dns=false: keep the host's resolv.conf; boxes use the incusbr0 resolver.
-    tailscale up --hostname agent-box --accept-dns=false --authkey "$TS_AUTHKEY"
+    tailscale up --hostname "$ts_name" --accept-dns=false --authkey "$TS_AUTHKEY"
     unset TS_AUTHKEY
   else
-    note "TS_AUTHKEY not set: NOT joined. Later: sudo tailscale up --hostname agent-box --accept-dns=false"
+    ts_name=agent-box
+    [ "$OVERFLOW" -eq 0 ] || ts_name="agent-box-$REMOTE"
+    note "TS_AUTHKEY not set: NOT joined. Later: sudo tailscale up --hostname $ts_name --accept-dns=false"
     note "(or re-run this script with TS_AUTHKEY set)"
   fi
 fi
@@ -570,6 +594,7 @@ else
   install -m 0755 "$HERE/https-cert.sh" /usr/local/sbin/agent-box-https-cert
   install -m 0644 "$HERE/systemd/agent-box-https-cert.service" "$HERE/systemd/agent-box-https-cert.timer" /etc/systemd/system/
   systemctl daemon-reload
+  overflow_timer agent-box-https-cert 1min
   systemctl enable --now agent-box-https-cert.timer >/dev/null 2>&1
   if /usr/local/sbin/agent-box-https-cert; then
     note "Incus serves a trusted certificate; renewed weekly"
@@ -616,13 +641,17 @@ d = json.load(sys.stdin); u = d.get("User", {}).get(str(d["Self"].get("UserID", 
 print(u.get("LoginName", "") if not d["Self"].get("Tags") else "")' 2>/dev/null || true)
       if [ -n "$owner" ]; then owners="[\"$owner\"]"; else owners="[]"; fi
       role=""
-      [ "$OVERFLOW" -eq 0 ] || role=', "role": "overflow"'
+      # Its own id and name on the page and in the fleet: boxd's default is the PC's.
+      [ "$OVERFLOW" -eq 0 ] || role=", \"role\": \"overflow\", \"machineId\": \"$REMOTE\", \"machineName\": \"$REMOTE\""
       printf '{"owners": %s, "listen": "127.0.0.1:7766"%s}\n' "$owners" "$role" > /etc/agent-box/boxd.json
       chmod 0644 /etc/agent-box/boxd.json
       [ -n "$owner" ] || note "WARNING: no tailnet login found; add owners to /etc/agent-box/boxd.json by hand"
     elif [ "$OVERFLOW" -eq 1 ] && ! grep -q '"role" *: *"overflow"' /etc/agent-box/boxd.json; then
       # An existing config is its owner's: it is never rewritten.
       note 'WARNING: /etc/agent-box/boxd.json has no "role": "overflow": add it by hand, or the short teardown and the idle shutdown stay off'
+    fi
+    if grep -q '"owners" *: *\[ *\]' /etc/agent-box/boxd.json; then
+      note 'WARNING: /etc/agent-box/boxd.json has no owners, so boxd lets nobody in: add your tailnet login to "owners"'
     fi
     systemctl daemon-reload
     systemctl enable agent-box-boxd.service >/dev/null 2>&1
@@ -652,6 +681,7 @@ print(u.get("LoginName", "") if not d["Self"].get("Tags") else "")' 2>/dev/null 
   install -m 0755 "$HERE/update-boxd.sh" /usr/local/sbin/agent-box-update-boxd
   install -m 0644 "$HERE/systemd/agent-box-update.service" "$HERE/systemd/agent-box-update.timer" /etc/systemd/system/
   systemctl daemon-reload
+  overflow_timer agent-box-update 2min
   systemctl enable --now agent-box-update.timer >/dev/null 2>&1
   note "agent-box-update.timer enabled; a boxd that isn't a release is left alone (AGENT_BOX_NO_UPDATE=1 in /etc/agent-box/update.env turns it off)"
 fi
@@ -716,9 +746,14 @@ fi
 if [ "$OVERFLOW" -eq 1 ]; then
   cat <<EOF
 
-  Then name it as an overflow host in the client's hosts.json. install-pc.ps1 -Overflow prints
-  the waker's address:
-    box hosts set $REMOTE --remote $REMOTE --role overflow --wake https://<this machine>.<tailnet>.ts.net:7790
+  Then list it in the client's agent-box/hosts.json (docs/box.md says where that is), beside the
+  hosts already there. A hosts.json that doesn't exist yet needs the default host too, the first
+  line here. The wake address is the Windows machine's own tailnet name, not this distro's:
+
+    {"hosts": [
+      {"name": "pc", "remote": "pc"},
+      {"name": "$REMOTE", "remote": "$REMOTE", "role": "overflow", "wake": "https://<this machine>.<tailnet>.ts.net:7790"}
+    ]}
 EOF
 elif [ "$REMOTE" != pc ]; then
   printf '  box uses the remote named pc unless BOX_REMOTE=%s is set for it.\n' "$REMOTE"
