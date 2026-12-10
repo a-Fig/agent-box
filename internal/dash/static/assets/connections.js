@@ -192,18 +192,24 @@ function connectionRow(c) {
 function kindRow(k) {
   const key = "kind:" + k.id;
   const adding = open?.what === "add" && open.key === k.id;
-  const canAdd = k.connect?.length;
+  // A box from before connectable (#464) sends Connect fields only for kinds it can connect.
+  const connectable = k.connectable ?? !!k.connect?.length;
+  // A kind there is one of (the fleet controller) is set up again only from a terminal: that makes
+  // new tokens, which every host would have to copy.
+  const there = k.once && list.connections.some((c) => c.kind === k.id);
+  const canAdd = connectable && !there;
+  const how = there ? "Connected. To set it up again, with new tokens for every host: " : "From a terminal on this laptop: ";
   return h(
     "div",
     { class: "row" },
     h(
       "div",
       { class: "row-grid" },
-      h("div", null, h("div", { class: "row-title conn-name" }, icon(hostKind({ kind: k.id === "pc" ? "" : k.id }).icon), k.label), h("p", { class: "row-description" }, k.about), canAdd ? null : h("p", { class: "row-description" }, "From a terminal on this laptop: ", h("code", null, k.setup))),
+      h("div", null, h("div", { class: "row-title conn-name" }, icon(hostKind({ kind: k.id === "pc" ? "" : k.id }).icon), k.label), h("p", { class: "row-description" }, k.about), canAdd ? null : h("p", { class: "row-description" }, how, h("code", null, k.setup))),
       canAdd && !adding ? h("div", { class: "row-control" }, h("button", { class: "btn btn-sm btn-outline", type: "button", disabled: !!busy, "data-key": "conn-add-" + k.id, onclick: () => (drafts.clear(), (open = { what: "add", key: k.id }), results.delete(key), bump()) }, icon("plus"), "Connect")) : null,
     ),
     adding && k.cost ? h("pre", { class: "conn-log conn-cost" }, k.cost.trim()) : null,
-    adding ? form(key, k.connect, null, ({ values, secrets }) => run(key, "add", { kind: k.id, values, secrets }), "Connect", "Connecting… the first deploy builds the runner's image, a few minutes") : null,
+    adding ? form(key, k.connect || [], null, ({ values, secrets }) => run(key, "add", { kind: k.id, values, secrets }), "Connect", k.working || "Connecting…") : null,
     outcome(key),
   );
 }

@@ -252,8 +252,39 @@ func TestConnectionsAddRunsSetupWithTheTokenOnStdin(t *testing.T) {
 	if res := got.(connResult); res.OK || res.Error != "--cap must not be negative" {
 		t.Fatalf("refused add: %+v", res)
 	}
-	if _, err := a.connectionsCall(context.Background())("add", `{"kind":"cloudflare"}`); err == nil {
-		t.Error("cloudflare added from the page")
+	if _, err := a.connectionsCall(context.Background())("add", `{"kind":"pc"}`); err == nil {
+		t.Error("a PC added from the page")
+	}
+}
+
+// The fleet controller connects from the page with box setup cloudflare, which takes no token on
+// stdin (#464), and only while there is none: again would make new tokens for every host.
+func TestConnectionsAddCloudflare(t *testing.T) {
+	dir := setupConfigDir(t)
+	r := &setupRunner{reply: func(c Cmd) (Result, error) {
+		if strings.HasSuffix(strings.Join(c.Args, " "), "whoami") {
+			return Result{Stdout: "You are not authenticated. Please run `wrangler login`."}, nil
+		}
+		return Result{}, nil
+	}}
+	a := &App{R: r, Out: io.Discard, Err: io.Discard, Warn: func(string) {}}
+	got, err := a.connectionsCall(context.Background())("add", `{"kind":"cloudflare"}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res := got.(connResult); res.OK || !strings.Contains(res.Error, "wrangler login") || !strings.Contains(res.Log, "Workers Free plan") {
+		t.Fatalf("not signed in: %+v", res)
+	}
+	os.MkdirAll(dir, 0o700)
+	if err := os.WriteFile(filepath.Join(dir, "controller.json"), []byte(`{"url":"https://c.example.workers.dev","token_file":"t"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	calls := len(r.calls)
+	if _, err := a.connectionsCall(context.Background())("add", `{"kind":"cloudflare"}`); err == nil || !strings.Contains(err.Error(), "connected already") {
+		t.Fatalf("second connect: %v", err)
+	}
+	if len(r.calls) != calls {
+		t.Errorf("ran wrangler for a second connect: %v", r.calls[calls:])
 	}
 }
 

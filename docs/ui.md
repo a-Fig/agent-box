@@ -136,8 +136,7 @@ The same binding runs `box cloud stop` and `box cloud resume` for a cloud host's
 **Stop jobs** and **Resume runner**, which a browser tab leaves out: the runner's token stays on
 the laptop. Each
 form is a command's flags, drawn from `connKinds` in that file, so a new kind of host is one entry
-there plus its setup command. Today Modal connects from the page; the PC and the fleet controller
-show their setup instructions, and every host can be changed (priority, a PC's role and waker, and a runner's limits and
+there plus its setup command. Today Modal and the fleet controller connect from the page (the controller with `box setup cloudflare`, #464, and only while there is none: setting it up again makes new tokens every host must copy, so that stays a terminal command); the PC shows its setup instructions, and every host can be changed (priority, a PC's role and waker, and a runner's limits and
 pause) or removed. Secrets go to `box setup` on stdin and never come back to the page. In a browser
 tab, the page lists the hosts it knows and the commands. Where the fleet manager runs (#357) may
 move some of this later.
