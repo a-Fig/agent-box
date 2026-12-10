@@ -30,7 +30,8 @@ function figures(name, cols, rows) {
   );
 }
 
-// Under this many jobs the p99 is the longest one, so it is shown as that (dash.P99Jobs).
+// Under this many jobs the p99 is the longest one and the p1 the shortest, so they are shown as
+// that (dash.P99Jobs).
 const P99_JOBS = 100;
 const RUN_BY = [
   ["byResult", "Result", "Passed and failed jobs apart: a job that fails early makes the times look shorter."],
@@ -165,6 +166,10 @@ function rowTip(name, r, hasIQR) {
   const lines = [head, "p50 (median): " + exactDur(r.p50) + " · avg: " + exactDur(r.mean)];
   if (hasIQR) lines.push("p25–p75: " + exactDur(r.p25) + " – " + exactDur(r.p75));
   lines.push("p10–p90: " + exactDur(r.p10) + " – " + exactDur(r.p90));
+  if (r.min != null) {
+    if (r.jobs >= P99_JOBS) lines.push("p1: " + exactDur(r.p1) + (r.min < r.p1 ? " · min: " + exactDur(r.min) : ""));
+    else lines.push("min: " + exactDur(r.min) + " (under " + P99_JOBS + " jobs for p1)");
+  }
   if (r.jobs >= P99_JOBS) lines.push("p99: " + exactDur(r.p99) + (r.max > r.p99 ? " · max: " + exactDur(r.max) : ""));
   else lines.push("max: " + exactDur(r.max) + " (under " + P99_JOBS + " jobs for p99)");
   return lines.join("\n");
@@ -175,7 +180,7 @@ function bpKey(kids) {
   return s("svg", { class: "bp-key", viewBox: "0 0 18 12", "aria-hidden": "true" }, kids);
 }
 
-function bpLegend(hasIQR, hasP99, hasMax) {
+function bpLegend(hasIQR, hasP1, hasMin, hasP99, hasMax) {
   const items = [
     [
       "whisker",
@@ -210,6 +215,28 @@ function bpLegend(hasIQR, hasP99, hasMax) {
       bpKey([s("polygon", { class: "bp-mean", points: "9,2.5 13,9.5 5,9.5" })]),
     ],
   );
+  if (hasP1) {
+    items.push([
+      "p1",
+      "p1",
+      "99 jobs in 100 took this long or more.",
+      bpKey([
+        s("circle", { cx: 5, cy: 6, r: 3, fill: "currentColor" }),
+        s("line", { x1: 8, x2: 17, y1: 6, y2: 6, stroke: "currentColor", "stroke-width": 1.25, "stroke-dasharray": "2 2" }),
+      ]),
+    ]);
+  }
+  if (hasMin) {
+    items.push([
+      "min",
+      "min (<" + P99_JOBS + ")",
+      "With under " + P99_JOBS + " jobs, the shortest one is shown instead of p1.",
+      bpKey([
+        s("circle", { class: "bp-min", cx: 5, cy: 6, r: 3, stroke: "currentColor" }),
+        s("line", { x1: 8, x2: 17, y1: 6, y2: 6, stroke: "currentColor", "stroke-width": 1.25, "stroke-dasharray": "2 2" }),
+      ]),
+    ]);
+  }
   if (hasP99) {
     items.push([
       "p99",
@@ -236,7 +263,7 @@ function bpLegend(hasIQR, hasP99, hasMax) {
 }
 
 // Horizontal box plot of job run times on a log (default) or linear duration scale, labelled
-// directly with p10, p50, p90 and p99/max (with collision checks so labels stay readable).
+// directly with p1/min, p10, p50, p90 and p99/max (with collision checks so labels stay readable).
 function runTimesPlot(rt, by, scale = "log", width = 640) {
   if (!rt?.all?.jobs) return none("No job passed or failed in this range.");
   const names = runTimeKeys(rt, by);
@@ -249,6 +276,10 @@ function runTimesPlot(rt, by, scale = "log", width = 640) {
   const anyIQR = rows.some(({ r }) => hasRowIQR(r));
   const tailOf = (r) => (r.jobs >= P99_JOBS ? r.p99 : r.max);
   const tailLabel = (r) => (r.jobs >= P99_JOBS ? "p99 " + dur(r.p99) : "max " + dur(r.max));
+  // The low end mirrors the tail: p1, or the shortest job under P99_JOBS. A boxd from before it
+  // sends neither, and the plot starts at p10.
+  const headOf = (r) => (r.min == null ? null : r.jobs >= P99_JOBS ? r.p1 : r.min);
+  const headLabel = (r) => (r.jobs >= P99_JOBS ? "p1 " + dur(r.p1) : "min " + dur(r.min));
 
   const W = Math.max(260, Math.floor(width));
   const narrow = W < 580;
@@ -268,6 +299,7 @@ function runTimesPlot(rt, by, scale = "log", width = 640) {
   const vals = [];
   for (const { r } of rows) {
     vals.push(r.p10, r.p50, r.p90, r.mean, tailOf(r));
+    if (headOf(r) != null) vals.push(headOf(r));
     if (hasRowIQR(r)) vals.push(r.p25, r.p75);
   }
   const maxVal = Math.max(1, ...vals);
@@ -384,6 +416,8 @@ function runTimesPlot(rt, by, scale = "log", width = 640) {
     const cy = narrow ? rowTop + 43 : rowTop + 28;
     const isP99 = r.jobs >= P99_JOBS;
     const tail = tailOf(r);
+    const head = headOf(r);
+    const low = head ?? r.p10;
     const rowIQR = hasRowIQR(r);
 
     // Subtle horizontal track guide connecting each row's label to its box plot.
@@ -413,6 +447,7 @@ function runTimesPlot(rt, by, scale = "log", width = 640) {
     const x90 = xOf(r.p90);
     const xMean = xOf(r.mean);
     const xTail = xOf(tail);
+    const xHead = xOf(low);
     const xBoxL = rowIQR ? xOf(r.p25) : x10;
     const xBoxR = rowIQR ? xOf(r.p75) : x90;
     const strokeOp = all ? 0.72 : 1;
@@ -420,7 +455,7 @@ function runTimesPlot(rt, by, scale = "log", width = 640) {
     // rounded p50 median bar cap (cy + 8.5 + 1.25 = cy + 9.75).
     const meanPts = `${xMean},${cy + 12} ${xMean + 4},${cy + 17} ${xMean - 4},${cy + 17}`;
 
-    if (r.p10 === tail) {
+    if (low === tail) {
       // All percentiles coincide: draw one crisp marker at p50, and still draw the mean pointer when
       // a few outliers pull the average away from the tied percentiles.
       kids.push(
@@ -431,6 +466,10 @@ function runTimesPlot(rt, by, scale = "log", width = 640) {
         kids.push(s("polygon", { class: "bp-mean", points: meanPts }));
       }
     } else {
+      // Dashed extension from p1/min to p10, mirroring the tail.
+      if (head != null && x10 - xHead > 2) {
+        kids.push(s("line", { x1: xHead, x2: x10, y1: cy, y2: cy, stroke: color, "stroke-width": 1.25, "stroke-dasharray": "2 3", "stroke-opacity": all ? 0.65 : 0.85 }));
+      }
       // Dashed tail extension from p90 to p99/max.
       if (xTail - x90 > 2) {
         kids.push(s("line", { x1: x90, x2: xTail, y1: cy, y2: cy, stroke: color, "stroke-width": 1.25, "stroke-dasharray": "2 3", "stroke-opacity": all ? 0.65 : 0.85 }));
@@ -483,11 +522,13 @@ function runTimesPlot(rt, by, scale = "log", width = 640) {
       }
       // Tail dot: always shown for multi-job rows with spread (even when p99 ties p90).
       if (r.jobs > 1) {
+        if (head != null) kids.push(isP99 ? s("circle", { class: "bp-p1", cx: xHead, cy, r: 2.75, fill: color }) : s("circle", { class: "bp-min", cx: xHead, cy, r: 2.75, stroke: color }));
         kids.push(isP99 ? s("circle", { class: "bp-p99", cx: xTail, cy, r: 2.75, fill: color }) : s("circle", { class: "bp-max", cx: xTail, cy, r: 2.75, stroke: color }));
       }
     }
 
-    // Direct numeric labels: p50 above median (always), p90 above when clear, p10 left, p99/max right.
+    // Direct numeric labels: p50 above median (always), p90 above when clear, p99/max right, and
+    // p1/min left with p10 above it when clear (p10 left when there is no p1/min).
     const l50 = dur(r.p50);
     const w50 = textW(l50, 11, 600);
     const cx50 = Math.min(W - w50 / 2 - 1, Math.max(plotLeft + w50 / 2, x50));
@@ -501,7 +542,20 @@ function runTimesPlot(rt, by, scale = "log", width = 640) {
         kids.push(s("text", { class: "bp-lbl", x: cx90, y: cy - 13, "text-anchor": "middle" }, l90));
       }
     }
-    if (r.p10 < r.p50) {
+    if (head != null && head < r.p50) {
+      const lHead = headLabel(r);
+      if (xHead - 7 - textW(lHead, 10) >= p10MinX) {
+        kids.push(s("text", { class: "bp-lbl bp-head-lbl", x: xHead - 7, y: cy + 3.5, "text-anchor": "end" }, lHead));
+      }
+    }
+    if (r.p10 < r.p50 && head != null && r.p10 > head) {
+      const l10 = dur(r.p10);
+      const w10 = textW(l10, 10);
+      const cx10 = Math.max(plotLeft + w10 / 2, x10);
+      if (cx10 + w10 / 2 <= cx50 - w50 / 2 - 8) {
+        kids.push(s("text", { class: "bp-lbl", x: cx10, y: cy - 13, "text-anchor": "middle" }, l10));
+      }
+    } else if (r.p10 < r.p50 && head == null) {
       const l10 = dur(r.p10);
       if (x10 - 6 - textW(l10, 10) >= p10MinX) {
         kids.push(s("text", { class: "bp-lbl", x: x10 - 6, y: cy + 3.5, "text-anchor": "end" }, l10));
@@ -533,11 +587,13 @@ function runTimesPlot(rt, by, scale = "log", width = 640) {
     );
   });
 
+  const hasP1 = rows.some(({ r }) => r.jobs >= P99_JOBS && r.min != null);
+  const hasMin = rows.some(({ r }) => r.jobs < P99_JOBS && r.jobs > 1 && r.min != null);
   const hasP99 = rows.some(({ r }) => r.jobs >= P99_JOBS);
   const hasMax = rows.some(({ r }) => r.jobs < P99_JOBS && r.jobs > 1);
   return [
     rove(s("svg", { class: "bp-plot", viewBox: `0 0 ${W} ${height}`, role: "group", "aria-label": "Job run times (" + (scale === "linear" ? "linear" : "log") + " scale)" }, kids)),
-    bpLegend(anyIQR, hasP99, hasMax),
+    bpLegend(anyIQR, hasP1, hasMin, hasP99, hasMax),
   ];
 }
 

@@ -146,6 +146,54 @@ test("places 0s on its own tick on log scale, omits box without quartiles, and k
 
   // p99 == p90 on Failed (100 jobs) still renders its filled p99 dot.
   assert.equal(await svg.locator("circle.bp-p99").count(), 2);
+  // A boxd from before p1/min sends neither, so the plot starts at p10 with no low-end dot.
+  assert.equal(await svg.locator("circle.bp-p1, circle.bp-min").count(), 0);
+  assert.deepEqual(errors, []);
+});
+
+test("marks the low end with p1, or min under 100 jobs, and explains both in the key", async (t) => {
+  const { page, errors } = await historyPage(t, {
+    arrange: (hist) => {
+      hist.runTimes = {
+        all: { jobs: 150, mean: 480, min: 20, p1: 30, p10: 140, p25: 250, p50: 390, p75: 660, p90: 840, p99: 1840, max: 2100 },
+        byResult: {
+          pass: { jobs: 130, mean: 420, min: 20, p1: 30, p10: 150, p25: 260, p50: 380, p75: 600, p90: 800, p99: 1700, max: 2100 },
+          fail: { jobs: 20, mean: 600, min: 60, p1: 60, p10: 90, p25: 200, p50: 500, p75: 800, p90: 1000, p99: 1200, max: 1200 },
+        },
+        bySize: {},
+        byRepo: {},
+        byKind: {},
+      };
+    },
+  });
+  const card = runCard(page);
+  const svg = card.locator("svg.bp-plot");
+  await svg.waitFor();
+
+  assert.equal(await svg.locator("circle.bp-p1").count(), 2);
+  assert.equal(await svg.locator("circle.bp-min").count(), 1);
+  assert.deepEqual(await svg.locator(".bp-head-lbl").allTextContents(), ["p1 30s", "p1 30s", "min 1m 00s"]);
+  // The low-end dot sits left of the p10 whisker cap.
+  const order = await svg.evaluate((el) => {
+    const dot = el.querySelector("circle.bp-p1");
+    const lbl = el.querySelector(".bp-head-lbl");
+    return { dot: Number(dot.getAttribute("cx")), lbl: lbl.getBBox().x + lbl.getBBox().width };
+  });
+  assert.ok(order.lbl < order.dot, "the p1 label should sit left of its dot");
+  // p10 moves above the row when p1/min takes the left, and never overlaps the median label.
+  const overlap = await svg.evaluate((el) => {
+    const boxes = [...el.querySelectorAll(".bp-lbl, .bp-med-lbl")].map((t) => t.getBBox());
+    return boxes.some((a, i) => boxes.some((b, j) => i < j && a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height));
+  });
+  assert.equal(overlap, false);
+  const key = await card.locator(".bp-legend > span").allTextContents();
+  assert.ok(key.includes("p1") && key.includes("min (<100)"), "key: " + JSON.stringify(key));
+  assert.ok(key.indexOf("p1") < key.indexOf("p99"), "p1 should come before p99 in the key");
+
+  await svg.locator('[data-key="run-row-byResult-pass"]').hover();
+  assert.match(await page.locator(".tip").textContent(), /p1: 30s · min: 20s/);
+  await svg.locator('[data-key="run-row-byResult-fail"]').hover();
+  assert.match(await page.locator(".tip").textContent(), /min: 1m 00s \(under 100 jobs for p1\)/);
   assert.deepEqual(errors, []);
 });
 
