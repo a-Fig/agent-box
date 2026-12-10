@@ -660,7 +660,7 @@ func (a *App) pruneWatchRecord(job string) {
 	if a.leaseHeld(job, ".watch") || a.leaseHeld(job, ".sending") {
 		return
 	}
-	for _, ext := range []string{".json", ".watch", ".ended", ".sending", ".notified", ".paused", ".pauses", ".nudged", ".watchlog", ".result"} {
+	for _, ext := range []string{".json", ".watch", ".ended", ".sending", ".notified", ".paused", ".pauses", ".pauseseen", ".nudged", ".watchlog", ".result"} {
 		os.Remove(a.statePath(job, ext))
 	}
 }
@@ -701,6 +701,8 @@ func (a *App) recordEnd(job string, end jobEnd) {
 				continue
 			}
 			os.Remove(filepath.Join(a.StateDir, e.Name()))
+			os.Remove(a.statePath(job, ".pauses")) // a run with no watch record has nothing else to prune them (#319)
+			os.Remove(a.statePath(job, ".pauseseen"))
 		}
 	}
 }
@@ -1383,28 +1385,31 @@ func (a *App) deliver(ctx context.Context, rec jobRecord, end jobEnd) error {
 	if a.exists(rec.Job, ".notified") || a.waitForHook(ctx, rec) {
 		return nil // the agent has it, from box_job or mid-turn from the hook
 	}
-	if err := a.send(ctx, rec.Thread, endMessage(rec, end)); err != nil {
+	if err := a.send(ctx, rec.Thread, endMessage(rec, a.withPauses(rec.Job, end))); err != nil {
 		return err // .ended stays, so box_* results keep offering it
 	}
 	a.markNotified(rec.Job, "watcher")
 	return nil
 }
 
-// pausedGap is how long after a pause box saw that a new one counts as
-// another: box_job and the watcher see one pause many times.
+// pausedGap is how long after box last saw a job paused that seeing it paused
+// again counts as another pause: box_job and the watcher see one pause many
+// times, the watcher every 30 seconds while it lasts.
 const pausedGap = 20 * time.Minute
 
 // notePaused records, on this laptop, that box saw job paused now (#319),
 // so its final result can say so even when it is read after the job ended.
+// <job>.pauses has when each pause was first seen; <job>.pauseseen when the
+// latest was last seen, so one long pause stays one.
 func (a *App) notePaused(job string) {
 	if a.StateDir == "" || os.MkdirAll(a.StateDir, 0o755) != nil {
 		return
 	}
 	now := a.Now().UTC()
-	if ps := a.pausesOf(job); len(ps) > 0 {
-		if last, err := time.Parse(time.RFC3339, ps[len(ps)-1]); err == nil && now.Sub(last) < pausedGap {
-			return
-		}
+	b, _ := os.ReadFile(a.statePath(job, ".pauseseen"))
+	writeFile(a.statePath(job, ".pauseseen"), []byte(now.Format(time.RFC3339)))
+	if last, err := time.Parse(time.RFC3339, strings.TrimSpace(string(b))); err == nil && now.Sub(last) < pausedGap {
+		return
 	}
 	f, err := os.OpenFile(a.statePath(job, ".pauses"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
 	if err != nil {
@@ -1441,4 +1446,14 @@ func pausedNote(paused []string) string {
 		}
 	}
 	return "box: this job was paused during its run (seen " + strings.Join(at, ", ") + ": the PC's owner took it back, or the PC was out of reach) and resumed. A command that needed the network then may have failed, even with exit 0: check its downloads and setup."
+}
+
+// withPauses fills in when box saw a job paused, for an end read without
+// following it (a saved result, boxd's record of a queued job), so every push
+// of a finished job says so (#319).
+func (a *App) withPauses(job string, end jobEnd) jobEnd {
+	if len(end.Paused) == 0 && !end.Lost && !end.Dropped {
+		end.Paused = a.pausesOf(job)
+	}
+	return end
 }

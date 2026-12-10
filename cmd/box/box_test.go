@@ -1146,3 +1146,18 @@ func TestNotePausedKeepsSeparatePauses(t *testing.T) {
 		t.Fatalf("pauses = %v", got)
 	}
 }
+
+// One long pause, seen every 30 seconds by the watcher, is one pause.
+func TestNotePausedLongPauseIsOne(t *testing.T) {
+	a, _ := testApp(&fakePC{t: t})
+	a.StateDir = t.TempDir()
+	now := time.Date(2026, 11, 23, 12, 0, 0, 0, time.UTC)
+	a.Now = func() time.Time { return now }
+	for i := 0; i < 120; i++ { // an hour
+		a.notePaused("j")
+		now = now.Add(30 * time.Second)
+	}
+	if got := a.pausesOf("j"); len(got) != 1 {
+		t.Fatalf("pauses = %v", got)
+	}
+}
