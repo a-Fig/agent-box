@@ -151,7 +151,8 @@ func TestReconcileRetriesForSavedProfileAfterLeasesExpire(t *testing.T) {
 	}
 }
 
-func TestReconcileKeepsLegacyAndAcknowledgementsThreadScoped(t *testing.T) {
+// A read acknowledges a result from any thread in its T3 profile (#515), never from another profile.
+func TestReconcileKeepsLegacyAndAcknowledgementsProfileScoped(t *testing.T) {
 	profile := t.TempDir()
 	a := reconciliationApp(t, profile)
 	a.Thread = "owner"
@@ -159,12 +160,6 @@ func TestReconcileKeepsLegacyAndAcknowledgementsThreadScoped(t *testing.T) {
 	const legacy = "repo.20261126-223849-0002"
 	read := JobResult{State: stateDone}
 	other := *a
-	other.Thread = "other-thread"
-	other.markRead(testBareJobID, read, nil, "box_job")
-	if a.exists(testBareJobID, ".notified") {
-		t.Fatal("a different thread consumed the pending result")
-	}
-	other = *a
 	otherProfile := t.TempDir()
 	other.Getenv = func(key string) string {
 		if key == "T3CODE_HOME" {
@@ -178,9 +173,11 @@ func TestReconcileKeepsLegacyAndAcknowledgementsThreadScoped(t *testing.T) {
 	if a.exists(testBareJobID, ".notified") || strings.Contains(hook.String(), testBareJobID) || strings.Contains(other.safetyNet(""), testBareJobID) {
 		t.Fatal("a different profile consumed or displayed the pending result")
 	}
-	a.markRead(testBareJobID, read, nil, "box_job")
-	if a.notifiedBy(testBareJobID) != "box_job" {
-		t.Fatal("the originating thread could not acknowledge its result")
+	other = *a
+	other.Thread = "other-thread"
+	other.markRead(testBareJobID, read, nil, "box_job")
+	if a.notifiedBy(testBareJobID) != "box_job in thread other-thread" {
+		t.Fatalf("another thread in the profile didn't acknowledge the result: %q", a.notifiedBy(testBareJobID))
 	}
 	saveEndedPush(t, a, legacy, a.Thread, "")
 	var spawns []string

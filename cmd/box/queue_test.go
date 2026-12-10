@@ -698,9 +698,8 @@ func TestCLIBoxJobOnAQueuedJob(t *testing.T) {
 	}
 }
 
-// Outside T3, box run's markRead writes .notified for the job it followed.
-// Reading that job again later gives its log, not "taken off the queue";
-// only a cancel's .notified means that.
+// Reading a job box run followed through the queue gives its log later, not
+// "taken off the queue": only a cancel's .notified means that.
 func TestCLIBoxJobOnAFinishedQueuedJob(t *testing.T) {
 	f := &fakePC{t: t, remotes: testRemotes, insts: []instance{{Name: "my-repo-ab12", Status: "Running", Config: map[string]string{throwawayKey: "true"}}}}
 	e := newPushEnv(t, f, "") // no T3 thread
