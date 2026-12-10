@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/a-Fig/agent-box/internal/dash"
+	"github.com/a-Fig/agent-box/internal/wake"
 )
 
 const fleetProbeTimeout = 5 * time.Second
@@ -39,10 +40,18 @@ type fleetHostStatus struct {
 	Budget        *cloudBudget `json:"budget,omitempty"`
 	// Unavailable is why box won't start a job on a reachable cloud host, when the runner
 	// itself isn't the reason: the controller's pause on cloud launches, or its being unreadable.
-	Unavailable    string      `json:"unavailable,omitempty"`
-	LastSeen       *time.Time  `json:"lastSeen,omitempty"`
-	LastState      *dash.State `json:"lastState,omitempty"`
-	LastStateStale bool        `json:"lastStateStale,omitempty"`
+	Unavailable string `json:"unavailable,omitempty"`
+	// Asleep is an overflow host whose waker answers and whose runtime isn't up (#439). Runtime
+	// is the waker's state (off, starting, stopping or failed), and Machine its reading of the
+	// whole machine.
+	Asleep         bool          `json:"asleep,omitempty"`
+	Runtime        string        `json:"runtime,omitempty"`
+	RuntimeSince   *time.Time    `json:"runtimeSince,omitempty"`
+	RuntimeReason  string        `json:"runtimeReason,omitempty"`
+	Machine        *wake.Machine `json:"machine,omitempty"`
+	LastSeen       *time.Time    `json:"lastSeen,omitempty"`
+	LastState      *dash.State   `json:"lastState,omitempty"`
+	LastStateStale bool          `json:"lastStateStale,omitempty"`
 	now            time.Time
 	maxTimeout     time.Duration // a cloud runner's longest run, for the Connections page
 }
@@ -103,6 +112,16 @@ func (a *App) probeFleetWithMode(ctx context.Context, dir string, hosts []fleetH
 			}
 			app.Remote, app.Project = host.Remote, host.Project
 			app.Warn = func(string) {}
+			// An asleep overflow host's row is what its waker said. Only the selected host's
+			// runtime is still asked, for the report's own advice.
+			st, hasWaker := app.wakeState(hostCtx, host)
+			asleep := hasWaker && st.Asleep()
+			if asleep && i != selected {
+				if i < visible {
+					rows[i] = asleepRow(host, st, app.clock())
+				}
+				return
+			}
 			repoDir := ""
 			if i == selected {
 				repoDir = dir
@@ -120,6 +139,10 @@ func (a *App) probeFleetWithMode(ctx context.Context, dir string, hosts []fleetH
 				current = s
 			}
 			if i >= visible {
+				return
+			}
+			if asleep {
+				rows[i] = asleepRow(host, st, app.clock())
 				return
 			}
 			row := fleetHostStatus{
@@ -297,6 +320,10 @@ func writeFleet(w io.Writer, hosts []fleetHostStatus) {
 			continue
 		}
 		fmt.Fprintf(w, "  %s (%s/%s%s)", host.Name, host.Remote, host.Project, roleTag(host.Role))
+		if host.Asleep {
+			fmt.Fprintf(w, ": %s%s\n", prio, asleepLine(host))
+			continue
+		}
 		if !host.Reachable {
 			if host.LastSeen != nil && host.LastState != nil {
 				fmt.Fprintf(w, ": %s%s\n", prio, formatControllerCachedSummary(*host.LastSeen, host.LastStateStale, *host.LastState, host.now))

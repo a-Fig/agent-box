@@ -67,7 +67,7 @@ func TestHostsSetPriorityKeepsTheRest(t *testing.T) {
 	}
 	// A PC has no runner: its cloud options are refused, and nothing changes.
 	errb.Reset()
-	if c := run(context.Background(), a, []string{"hosts", "set", "den", "--cap", "5"}, nil); c != 1 || !strings.Contains(errb.String(), "only --priority and --role apply") {
+	if c := run(context.Background(), a, []string{"hosts", "set", "den", "--cap", "5"}, nil); c != 1 || !strings.Contains(errb.String(), "only --priority, --role and --wake apply") {
 		t.Fatalf("PC --cap: exit %d: %s", c, errb)
 	}
 	errb.Reset()

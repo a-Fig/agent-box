@@ -188,6 +188,12 @@ func (a *App) probeFleetCandidate(ctx context.Context, host fleetHost, req pickR
 	hostCtx, cancel := context.WithTimeout(ctx, fleetProbeTimeout)
 	defer cancel()
 
+	// An overflow host's waker answers for it while its runtime is off, and nothing is asked
+	// of the runtime (#439).
+	if st, ok := a.wakeState(hostCtx, host); ok && st.Asleep() {
+		return fleetCandidate{Host: host, Priority: host.Priority, Reachable: true, Unavailable: asleepWhy(st)}
+	}
+
 	hostApp := a.jobHostApp(host)
 	hostApp.Warn = func(string) {}
 

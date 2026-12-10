@@ -32,6 +32,9 @@ type fleetHost struct {
 	// overflow, which never takes a queued run and, with no priority set, comes after
 	// always-on hosts and before cloud ones (overflowPriority). Priority orders hosts (#439).
 	Role string `json:"role,omitempty"`
+	// Wake is the base URL of an overflow host's waker (internal/wake): the small daemon that
+	// answers for the host while its runtime is off. Empty means the host has none.
+	Wake string `json:"wake,omitempty"`
 }
 
 // roleOverflow is the role of a host its owner set aside for overflow (#439).
@@ -65,6 +68,7 @@ type rawFleetHost struct {
 	Mode         string `json:"mode,omitempty"`
 	ControllerID string `json:"controller_id,omitempty"`
 	Role         string `json:"role,omitempty"`
+	Wake         string `json:"wake,omitempty"`
 }
 
 // configuredHosts reads agent-box/hosts.json in the user's config directory.
@@ -110,12 +114,16 @@ func (a *App) readHosts(path, configDir string) ([]fleetHost, error) {
 			Mode:         strings.TrimSpace(raw.Mode),
 			ControllerID: strings.TrimSpace(raw.ControllerID),
 			Role:         strings.TrimSpace(raw.Role),
+			Wake:         strings.TrimSpace(raw.Wake),
 		}
 		if host.Role == roleAlwaysOn {
 			host.Role = "" // the default, as --role always-on writes it
 		}
 		if host.Role != "" && (host.Role != roleOverflow || host.Kind != "") {
 			return nil, fmt.Errorf("%s: host %d role must be %q, on a PC, or left out (always-on)", path, i+1, roleOverflow)
+		}
+		if host.Wake != "" && (!host.overflow() || !validCloudEndpoint(host.Wake)) {
+			return nil, fmt.Errorf("%s: host %d wake must be an absolute https:// URL (or http:// on loopback) without credentials, query, or fragment, on an overflow host", path, i+1)
 		}
 		if host.Kind == "" {
 			if host.Name == "" || host.Remote == "" {
