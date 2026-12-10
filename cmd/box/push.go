@@ -47,6 +47,16 @@ import (
 //	<job>.result     the exit code and output tail box read, pushed or not
 //	                 (recordEnd), so box_job can give them after the box has gone
 
+// deliverWait is the first wait between a detached watcher's tries to deliver a result T3
+// didn't take (closed or restarting), doubling up to deliverWaitMax; it tries for
+// watchDeliverFor, then leaves the result to the next box mcp's reconcile (#254).
+const (
+	deliverWait     = 30 * time.Second
+	deliverWaitMax  = 5 * time.Minute
+	watchDeliverFor = 24 * time.Hour
+	deliverWakePoll = 5 * time.Second
+)
+
 // inlineWait is how long box_run follows a job, counted from the command's
 // start, before it returns "running".
 const inlineWait = 30 * time.Second
@@ -671,7 +681,7 @@ func (a *App) pruneWatchRecord(job string) {
 	if err := retryInUse(func() error { return os.Remove(a.statePath(job, ".json")) }); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return
 	}
-	for _, ext := range []string{".watch", ".ended", ".sending", ".notified", ".paused", ".pauses", ".pauseseen", ".nudged", ".watchlog", ".result", ".log"} {
+	for _, ext := range []string{".watch", ".ended", ".sending", ".notified", ".paused", ".pauses", ".pauseseen", ".nudged", ".wake", ".watchlog", ".result", ".log"} {
 		os.Remove(a.statePath(job, ext))
 	}
 }
@@ -1117,7 +1127,44 @@ func (a *App) Watch(ctx context.Context, job string) error {
 			return fmt.Errorf("recording the end of %s: %w", job, err)
 		}
 	}
-	return a.deliver(ctx, rec, end)
+	return a.keepDelivering(ctx, rec, end)
+}
+
+// keepDelivering delivers end, and when the send fails (usually T3 closed or restarting),
+// tries again with a growing wait for DeliverFor, still holding the watch lease, so the
+// result reaches its thread when T3 is back even if no box mcp starts to reconcile it
+// (#254). A box mcp that starts meanwhile can't take the job over while the lease is
+// held, so its first reconcile leaves a .wake file that cuts the wait short.
+func (a *App) keepDelivering(ctx context.Context, rec jobRecord, end jobEnd) error {
+	wait, until := deliverWait, a.Now().Add(a.DeliverFor)
+	for {
+		err := a.deliver(ctx, rec, end)
+		if err == nil || ctx.Err() != nil || !a.Now().Before(until) {
+			return err
+		}
+		if !a.sleepUnlessWoken(ctx, rec.Job, wait) {
+			return ctx.Err()
+		}
+		wait = min(2*wait, deliverWaitMax)
+	}
+}
+
+// sleepUnlessWoken waits d, looking every deliverWakePoll for the .wake file a starting
+// box mcp leaves, and returns early, removing it, when it finds one.
+func (a *App) sleepUnlessWoken(ctx context.Context, job string, d time.Duration) bool {
+	deadline := time.Now().Add(a.watchWait(d))
+	for {
+		if a.exists(job, ".wake") {
+			_ = os.Remove(a.statePath(job, ".wake"))
+			return true
+		}
+		if !time.Now().Before(deadline) {
+			return true
+		}
+		if !a.sleep(ctx, deliverWakePoll) {
+			return false
+		}
+	}
 }
 
 func (a *App) followCloud(ctx context.Context, rec jobRecord, id jobID) (end jobEnd, ended bool) {

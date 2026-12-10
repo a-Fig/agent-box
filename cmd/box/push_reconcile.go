@@ -40,8 +40,8 @@ func (a *App) reconcilePushes(ctx context.Context, interval time.Duration) {
 	}
 	tick := time.NewTicker(interval)
 	defer tick.Stop()
-	for {
-		a.reconcileProfile(ctx, baseDir)
+	for wake := true; ; wake = false {
+		a.reconcileProfile(ctx, baseDir, wake)
 		select {
 		case <-ctx.Done():
 			return
@@ -50,7 +50,9 @@ func (a *App) reconcilePushes(ctx context.Context, interval time.Duration) {
 	}
 }
 
-func (a *App) reconcileProfile(ctx context.Context, baseDir string) {
+// With wake, as on box mcp's first pass, a detached watcher still holding an ended job
+// while it waits to retry its send gets a .wake file, so it tries again now (#254).
+func (a *App) reconcileProfile(ctx context.Context, baseDir string, wake bool) {
 	entries, err := os.ReadDir(a.StateDir)
 	if err != nil {
 		return
@@ -67,8 +69,13 @@ func (a *App) reconcileProfile(ctx context.Context, baseDir string) {
 			continue
 		}
 		rec, err := a.readWatchRecord(job)
-		if err != nil || rec.Thread == "" || rec.T3BaseDir != baseDir || a.exists(job, ".notified") ||
-			a.leaseHeld(job, ".watch") || a.leaseHeld(job, ".sending") {
+		if err != nil || rec.Thread == "" || rec.T3BaseDir != baseDir || a.exists(job, ".notified") {
+			continue
+		}
+		if a.leaseHeld(job, ".watch") || a.leaseHeld(job, ".sending") {
+			if wake && a.exists(job, ".ended") && a.leaseHeld(job, ".watch") {
+				_ = writeFile(a.statePath(job, ".wake"), nil)
+			}
 			continue
 		}
 		// Watch claims the lease again so a detached watcher or a second MCP

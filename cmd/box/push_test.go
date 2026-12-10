@@ -19,16 +19,23 @@ type sentMsg struct{ thread, msg string }
 
 // fakePusher stands in for the t3 CLI.
 type fakePusher struct {
-	mu   sync.Mutex
-	sent []sentMsg
-	err  error
+	mu    sync.Mutex
+	sent  []sentMsg
+	err   error
+	fails int // sends refused before they are taken, as while T3 is closed
+	tries int
 }
 
 func (p *fakePusher) Send(ctx context.Context, thread, msg string) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	p.tries++
 	if p.err != nil {
 		return p.err
+	}
+	if p.fails > 0 {
+		p.fails--
+		return errors.New("t3 thread send: T3 isn't running")
 	}
 	p.sent = append(p.sent, sentMsg{thread, msg})
 	return nil
@@ -1009,5 +1016,52 @@ func TestExitZeroWithAFailingDigestIsFlagged(t *testing.T) {
 	passing := jobResult(JobResult{Job: "j", Box: "b", State: stateDone, Digest: "PASS: 2 tests passed (go test)\n"}, nil, "ok\n", nil)
 	if text := passing["content"].([]map[string]any)[0]["text"].(string); strings.Contains(text, exitHidesFailure) {
 		t.Errorf("a passing run is flagged: %s", text)
+	}
+}
+
+// A job that ends while T3 is closed reaches its thread once T3 is back: the detached watcher
+// keeps trying, holding its lease, with no box mcp needed to reconcile it (#254).
+func TestDetachedWatcherDeliversOnceT3IsBack(t *testing.T) {
+	f := &fakePC{t: t, block: true}
+	e := newPushEnv(t, f, "thread-1")
+	_, st := e.run(t, "go test ./...")
+	job := st["job"].(string)
+	f.finish("0", "ok\n")
+	e.a.DeliverFor = watchDeliverFor
+	e.push.fails = 9 // more than one deliver's four tries: T3 is down for a while
+	if err := e.a.Watch(context.Background(), job); err != nil {
+		t.Fatal(err)
+	}
+	if e.push.count() != 1 || e.push.sent[0].thread != "thread-1" || !e.a.exists(job, ".notified") {
+		t.Fatalf("pushed %d after %d tries, notified %v", e.push.count(), e.push.tries, e.a.exists(job, ".notified"))
+	}
+	if e.a.leaseHeld(job, ".watch") {
+		t.Error("the watch lease outlived the watcher")
+	}
+}
+
+// It gives up after DeliverFor, leaving the result owed for box mcp's reconcile.
+func TestDetachedWatcherGivesUpAfterDeliverFor(t *testing.T) {
+	f := &fakePC{t: t, block: true}
+	e := newPushEnv(t, f, "thread-1")
+	_, st := e.run(t, "go test ./...")
+	job := st["job"].(string)
+	f.finish("1", "FAIL\n")
+	start := e.a.Now()
+	var mu sync.Mutex
+	steps := 0
+	e.a.Now = func() time.Time { // each look at the clock is ten minutes on
+		mu.Lock()
+		defer mu.Unlock()
+		steps++
+		return start.Add(time.Duration(steps) * 10 * time.Minute)
+	}
+	e.a.DeliverFor = time.Hour
+	e.push.setErr(errors.New("t3 thread send: T3 isn't running"))
+	if err := e.a.Watch(context.Background(), job); err == nil {
+		t.Fatal("Watch hid a send that never went")
+	}
+	if e.a.exists(job, ".notified") || !e.a.exists(job, ".ended") {
+		t.Error("the owed result wasn't kept for the reconcile")
 	}
 }
