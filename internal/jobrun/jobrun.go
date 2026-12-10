@@ -176,7 +176,9 @@ const UserCache = "/cache/ubuntu"
 // into ubuntu's checkout, and so can a root run after this one, from any
 // version of box or boxd, and the root command's own git. Without it git
 // refuses the repo as "dubious ownership". The setting stays in the box, so
-// a root run's script is the one it always was. guard ends the run when the
+// a root run's script is the one it always was, though the box isn't: from
+// then on no git there checks who owns a repo, and root's git runs hooks
+// ubuntu wrote. Neither matters while ubuntu has sudo with no password. guard ends the run when the
 // box has no ubuntu user, and failed says so instead of "checkout failed".
 // after, once the checkout is made, gives ubuntu every file in it that it
 // doesn't own: the checkout's own files, and anything a root run or a
