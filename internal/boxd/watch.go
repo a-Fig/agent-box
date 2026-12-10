@@ -65,6 +65,10 @@ type Watcher struct {
 	recentOrigin map[string]string    // repo box -> originKey launched since last fresh poll (#380)
 	lastIns      []Instance
 	lastProj     Project
+	// projWrites counts controls that wrote the project and updated
+	// machine (wroteProject), so a poll that read the project before one
+	// skips its machine update rather than undo it for a cycle (#298).
+	projWrites   int
 	cpu          map[string]cpuMark
 	useMarks     map[string]useMark // box -> its last reading (usage.go)
 	boxAggs      map[string]*boxAgg // box UID -> its use since its last line
@@ -150,6 +154,7 @@ func (w *Watcher) Run(ctx context.Context, coolIdle bool) {
 func (w *Watcher) Poll(ctx context.Context) {
 	w.mu.Lock()
 	w.init()
+	writes := w.projWrites
 	w.mu.Unlock()
 	now := w.Now().UTC()
 	ins, err := w.Incus.Instances(ctx)
@@ -173,7 +178,12 @@ func (w *Watcher) Poll(ctx context.Context) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.polled = true
-	w.Hist.SetDays(historyDays(proj.Config)) // before the jobs: applyJobs asks which are too old
+	// A control wrote the project since this poll read it: proj is older than
+	// machine, so the machine waits for the next poll (#298).
+	fresh := w.projWrites == writes
+	if fresh {
+		w.Hist.SetDays(historyDays(proj.Config)) // before the jobs: applyJobs asks which are too old
+	}
 	boxes := map[string]dash.Box{}
 	present := map[string]Instance{}
 	for _, in := range ins {
@@ -192,7 +202,9 @@ func (w *Watcher) Poll(ctx context.Context) {
 		boxes[in.Name] = w.box(now, in)
 	}
 	w.applyBoxes(now, ins, boxes)
-	w.applyMachine(now, ins, proj, boxes)
+	if fresh {
+		w.applyMachine(now, ins, proj, boxes)
+	}
 	if now.Sub(w.sampled) >= SampleEvery {
 		w.sampled = now
 		w.sample(now, ins, boxes)

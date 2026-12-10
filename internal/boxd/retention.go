@@ -61,6 +61,7 @@ func (w *Watcher) SetHistoryDays(ctx context.Context, days int, by string) (dash
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	w.projWrites++ // a poll that read the project before this write skips its machine update (#298)
 	w.record(record{Type: recControl, At: w.Now().UTC(), Control: &controlRec{Action: fmt.Sprintf("keep history %d days", days), Target: w.MachineID, By: by}})
 	w.machine.HistoryDays = days
 	w.emit(dash.Event{Name: dash.EventMachine, Data: w.machine})

@@ -62,6 +62,7 @@ func (w *Watcher) SetUpdates(ctx context.Context, channel, by string) (dash.Mach
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	w.projWrites++ // a poll that read the project before this write skips its machine update (#298)
 	w.record(record{Type: recControl, At: w.Now().UTC(), Control: &controlRec{Action: "updates " + channel, Target: w.MachineID, By: by}})
 	hold := ""
 	if w.machine.Updates != nil {
@@ -94,6 +95,7 @@ func (w *Watcher) BackToStable(ctx context.Context, by string) (dash.Machine, er
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	w.projWrites++ // a poll that read the project before this write skips its machine update (#298)
 	w.record(record{Type: recControl, At: w.Now().UTC(), Control: &controlRec{Action: "back to stable from " + hold, Target: w.MachineID, By: by}})
 	u := dash.UpdateSetting{Channel: update.ChannelStable}
 	if w.machine.Updates != nil {
