@@ -85,6 +85,27 @@ func TestStartScriptRecordsCheckoutOwnerUnderLock(t *testing.T) {
 	}
 }
 
+func TestJustEnded(t *testing.T) {
+	now := time.Date(2026, 11, 23, 12, 0, 0, 0, time.UTC)
+	at := func(d time.Duration) map[string]string {
+		return map[string]string{ExpiresKey: now.Add(d).Format(time.RFC3339)}
+	}
+	for _, tc := range []struct {
+		name string
+		cfg  map[string]string
+		want bool
+	}{
+		{"ended a minute ago", at(EndedKeep - time.Minute), true},
+		{"ended past the grace", at(EndedKeep - PullGrace - time.Minute), false},
+		{"a running job's expiry", at(24 * time.Hour), false},
+		{"no expiry", map[string]string{}, false},
+	} {
+		if got := JustEnded(tc.cfg, now); got != tc.want {
+			t.Errorf("%s: JustEnded = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
 // A job that finds the checkout taken says so in its log, naming the job that
 // holds it, instead of an empty log that reads as a hung command (#408).
 func TestStartScriptSaysWhatItWaitsFor(t *testing.T) {

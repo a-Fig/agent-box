@@ -453,8 +453,10 @@ const (
 
 // inspectGPUBox classifies one GPU instance using the same read-only rules
 // claimGPU applies: unheld throwaways that are stopped past startup (or
-// tray-stopped) or running idle past startup are reclaimable; held, starting,
-// paused, busy, non-throwaway, or unverified boxes still hold the GPU.
+// tray-stopped) or running idle past startup are reclaimable, unless the job
+// of a running one ended under jobrun.PullGrace ago (kept for box pull, #309);
+// held, starting, paused, busy, non-throwaway, or unverified boxes still hold
+// the GPU.
 func (a *App) inspectGPUBox(ctx context.Context, in instance) (gpuBoxState, string) {
 	throwaway := !jobrun.IsService(in.Config) && in.Config[throwawayKey] == "true" && !mode.Held(in.Config, a.Now()).After(a.Now())
 	if in.Status == "Stopped" {
@@ -469,6 +471,9 @@ func (a *App) inspectGPUBox(ctx context.Context, in instance) (gpuBoxState, stri
 	}
 	holder, idle := a.gpuHolder(ctx, in)
 	if idle && throwaway && !a.starting(in) {
+		if jobrun.JustEnded(in.Config, a.Now()) {
+			return gpuBoxBusy, fmt.Sprintf("box %s, kept for box pull for up to %d minutes; box rm %s frees it now", in.Name, int(jobrun.PullGrace.Minutes()), in.Name)
+		}
 		return gpuBoxReclaimable, ""
 	}
 	return gpuBoxBusy, holder
@@ -478,7 +483,8 @@ func (a *App) inspectGPUBox(ctx context.Context, in instance) (gpuBoxState, stri
 // runs at a time. Throwaway GPU boxes that are done are deleted on the way,
 // since they hold 8GiB of the project's memory and would block the next one:
 // stopped ones the tray marked (reclaimable) or that are past startup, and
-// running ones past startup that run no job. Otherwise a running, paused or
+// running ones past startup that run no job and whose job didn't end under
+// jobrun.PullGrace ago. Otherwise a running, paused or
 // starting GPU box makes it return errGPUBusy. A throwaway a person extended
 // (mode.Held) isn't deleted.
 func (a *App) claimGPU(ctx context.Context, insts []instance, except string) error {
@@ -726,9 +732,14 @@ func (a *App) stillIdle(ctx context.Context, selected instance, lease string) bo
 }
 
 // spareBoxes is what a launch short of room may delete, in the order it
-// deletes them: kept throwaways, then idle repo boxes.
+// deletes them: kept throwaways, then idle repo boxes. A kept throwaway whose
+// job ended under jobrun.PullGrace ago is left for its agent's box pull
+// (#309), so an idle repo box can go before it. Host status still counts it
+// as room.
 func (a *App) spareBoxes(ctx context.Context, insts []instance) []instance {
-	return append(a.keptThrowaways(ctx, insts), a.idleRepoBoxes(ctx, insts)...)
+	now := a.Now()
+	kept := slices.DeleteFunc(a.keptThrowaways(ctx, insts), func(in instance) bool { return jobrun.JustEnded(in.Config, now) })
+	return append(kept, a.idleRepoBoxes(ctx, insts)...)
 }
 
 // launch creates box name. Refused for the project's caps, it deletes
@@ -1193,6 +1204,9 @@ type JobResult struct {
 	cacheKnown bool       // whether watchPause observed /cache disk state
 	cacheWarn  string     // one-line /cache warning observed while following
 	ended      time.Time  // when a done job ended, from its .exit; zero if unknown
+	// paused is when box saw the job paused during its run (#319), RFC3339 times
+	// space-separated, for a done job's result. A string keeps JobResult comparable.
+	paused string
 }
 
 // Run syncs the worktree to a box, runs the command there and follows its
@@ -1542,6 +1556,9 @@ func (a *App) runOnHost(ctx context.Context, o RunOpts, sz mode.Size, targetHost
 					fmt.Fprintln(a.Err, pausedMidRun(pubID.ID))
 				}
 				r.State, r.Code = statePaused, exitPaused
+				if !sz.GPU { // a GPU box is stopped, not frozen: its job doesn't resume
+					a.notePaused(pubID.ID)
+				}
 				return r, nil, nil
 			} else if sz.GPU && (in == nil || in.Status == "Stopped") {
 				fmt.Fprintf(a.Err, "box: the GPU box was stopped (the PC's owner needed it); rerun later or on CPU\n")
@@ -1820,7 +1837,7 @@ func (a *App) cleanup(ctx context.Context, box string, ours, pooled bool) {
 				return
 			}
 		}
-		fmt.Fprintf(a.Err, "box: kept %s for box pull for up to %d minutes, unless a queued job or another launch needs the room; box rm %s deletes it now\n", box, int(a.KeepEnded.Minutes()), box)
+		fmt.Fprintf(a.Err, "box: kept %s for box pull for up to %d minutes; after the first %d, a queued job or another launch that needs the room can take it; box rm %s deletes it now\n", box, int(a.KeepEnded.Minutes()), int(jobrun.PullGrace.Minutes()), box)
 		return
 	}
 	a.removeQuietly(ctx, box)
@@ -1914,7 +1931,7 @@ func (a *App) Job(ctx context.Context, job string, wait time.Duration) (JobResul
 	return a.job(ctx, jobID{ID: job, Bare: job, Box: box}, wait, nil)
 }
 
-func (a *App) job(ctx context.Context, id jobID, wait time.Duration, source *dash.SourceRevision) (JobResult, error) {
+func (a *App) jobOnce(ctx context.Context, id jobID, wait time.Duration, source *dash.SourceRevision) (JobResult, error) {
 	if wait < 0 {
 		return JobResult{Code: 2}, errors.New("wait can't be negative")
 	}
@@ -1948,6 +1965,20 @@ func (a *App) job(ctx context.Context, id jobID, wait time.Duration, source *das
 	}
 	if err == nil && r.State == stateDone {
 		a.cleanup(ctx, box, false, false)
+	}
+	return r, err
+}
+
+// job follows a job (jobOnce) and, once it is done however the end was read
+// (followed, recorded, or from a stopped box), says if box saw it paused
+// during its run (#319).
+func (a *App) job(ctx context.Context, id jobID, wait time.Duration, source *dash.SourceRevision) (JobResult, error) {
+	r, err := a.jobOnce(ctx, id, wait, source)
+	if r.State == stateDone {
+		r.paused = strings.Join(a.pausesOf(id.ID), " ")
+		if note := pausedNote(strings.Fields(r.paused)); note != "" {
+			fmt.Fprintln(a.Err, note)
+		}
 	}
 	return r, err
 }
@@ -2302,6 +2333,9 @@ func (a *App) attach(ctx context.Context, id jobID, wait time.Duration, source *
 			fmt.Fprintln(a.Err, pausedMidRun(job))
 		}
 		r.State, r.Code = statePaused, exitPaused
+		if !gpu.Load() { // a GPU box is stopped, not frozen: its job doesn't resume
+			a.notePaused(job)
+		}
 		return r, nil
 	}
 	if follow.Err() != nil {
@@ -2315,6 +2349,9 @@ func (a *App) attach(ctx context.Context, id jobID, wait time.Duration, source *
 		if _, paused := a.check(ctx, box); paused != "" {
 			a.stoppedFollowing(job, paused)
 			r.State, r.Code = statePaused, exitPaused
+			if strings.HasSuffix(paused, " is paused") { // frozen, not the PC out of this laptop's reach
+				a.notePaused(job)
+			}
 			return r, nil
 		}
 		why := fmt.Sprintf("incus exec ended with %d", res.Code)
@@ -2353,6 +2390,9 @@ func (a *App) attach(ctx context.Context, id jobID, wait time.Duration, source *
 		if _, paused := a.check(ctx, box); paused != "" {
 			a.stoppedFollowing(job, paused)
 			r.State, r.Code = statePaused, exitPaused
+			if strings.HasSuffix(paused, " is paused") { // frozen, not the PC out of this laptop's reach
+				a.notePaused(job)
+			}
 			return r, nil
 		}
 		if ef.notRunning {

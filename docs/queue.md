@@ -112,7 +112,7 @@ laptop and agent reaches.
   `box pull` and the full log still work; the reaper deletes it then. A `box run` throwaway whose
   end nobody read (#53) gets the same 30 minutes, and its room can be taken like any kept one: its
   exit code and tail are in boxd's history, which `box job` gives once the box is gone (#90). A queued job that needs the room of kept throwaways (its own, or `box run`'s) gets
-  it: boxd deletes them first, soonest to expire first, as `box`'s claimGPU deletes an idle GPU
+  it once their job ended 3 minutes ago or more (`jobrun.PullGrace`, so its agent can pull, #309): boxd deletes them first, soonest to expire first, as `box`'s claimGPU deletes an idle GPU
   throwaway. Otherwise back-to-back queued jobs would wait 30 minutes each. After them come repo
   boxes idle since their last job (one ended in boxd's history, none running or being started, the
   idle expiry, no hold), the longest idle first, as `box`'s launch takes them (#187): a repo box is
