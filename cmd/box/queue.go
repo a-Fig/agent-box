@@ -110,6 +110,16 @@ const (
 
 // enqueue sends the run to boxd. Only a confirmed host rejection can be retried.
 func (a *App) enqueue(ctx context.Context, q queueRun) (r JobResult, msg string, failure queueFailure) {
+	if q.o.User {
+		// A boxd from before #317 would take the run and start it as root.
+		dashboardURL := ""
+		if q.host != nil {
+			dashboardURL = q.host.DashboardURL
+		}
+		if st, ok := a.readFleetBoxdState(ctx, dashboardURL); !ok || !st.QueueUser {
+			return r, "this host's boxd can't queue a run as ubuntu (an older boxd would run it as root); update boxd, or run again when there's room", queueRejected
+		}
+	}
 	snap, ref := q.snap, q.ref
 	if snap.bundle == "" {
 		ref = a.Now().UTC().Format("20060102-150405") + "-" + a.Rand()
@@ -130,7 +140,7 @@ func (a *App) enqueue(ctx context.Context, q queueRun) (r JobResult, msg string,
 		timeout = 1
 	}
 	req := dash.QueueRequest{Box: q.box, New: q.new, Size: q.o.Size, GPU: q.sz.GPU, Checkout: q.rp.Name, Ref: ref,
-		Command: q.o.Cmd, Env: q.o.Env, Timeout: timeout, Meta: meta}
+		Command: q.o.Cmd, Env: q.o.Env, Timeout: timeout, Meta: meta, User: q.o.User}
 	if !q.new && q.o.Box == "" {
 		req.CheckOrigin = true
 		req.OriginKey = q.rp.OriginKey

@@ -1003,3 +1003,30 @@ func TestQueueRecordsAndEnforcesRepoOrigin(t *testing.T) {
 		}
 	}
 }
+
+// boxd says it carries a queued job's user, and starts that job's command
+// as ubuntu; a job without it starts as root, as before (#317).
+func TestQueueCarriesUser(t *testing.T) {
+	r := newQueueRig(t, map[string]string{"user.agent-box.mode": "full", "limits.memory": "24GiB", "limits.instances": "10"})
+	if !r.w.State().QueueUser {
+		t.Fatal("state doesn't say this boxd carries user")
+	}
+	for _, user := range []bool{true, false} {
+		r.f.set(func() { r.f.cli = nil })
+		req := small("widget", "quiet-otter")
+		req.User = user
+		if code, rep, eb := r.enqueue(req, "BUNDLE"); code != 201 {
+			t.Fatalf("enqueue: %d %+v %+v", code, rep, eb)
+		}
+		r.poll()
+		var start string
+		for _, c := range r.f.cli {
+			if strings.Contains(c, "-- bash -lc ") {
+				start = c
+			}
+		}
+		if start == "" || strings.Contains(start, "setpriv --reuid=ubuntu") != user {
+			t.Errorf("user %v: start = %.300q", user, start)
+		}
+	}
+}

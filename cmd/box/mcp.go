@@ -83,7 +83,7 @@ var tools = []tool{
 		"timeout": str(`Kill the command after this long, like "30m" (exit 124), counted from the command's start. Default: no limit.`),
 		"push":    map[string]any{"type": "boolean", "description": "Default true: a job still running after 30 seconds is pushed into your thread when it ends. Subagents pass false (the push would wake the parent) and call box_job."},
 		"queue":   map[string]any{"type": "boolean", "description": "Default true: with push, a run that can't start now waits in the PC's queue. Pass false to get exit 75 at once instead of waiting."},
-		"user":    map[string]any{"type": "boolean", "description": "Run the command as the box's ubuntu user, not root, for tests that check permissions (as root they skip or pass). sudo works without a password. Doesn't queue: exit 75 when there's no room."},
+		"user":    map[string]any{"type": "boolean", "description": "Run the command as the box's ubuntu user, not root, for tests that check permissions (as root they skip or pass). sudo works without a password."},
 		"env": map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "string"},
 			"description": "Environment variables for the command. Boxes are shared: never pass secrets; names containing TOKEN, SECRET, KEY or PASSWORD are refused."},
 	}, "dir", "command", "reason"), jobOutput},

@@ -1313,8 +1313,7 @@ func TestUserRunRefusesCloudHosts(t *testing.T) {
 }
 
 // Unpinned, a user run the PC turns away isn't handed to the cloud host
-// next in line, which would run it as root: it is refused, and says why it
-// didn't queue (#317). The same run without user does ask the cloud host,
+// next in line, which would run it as root: it is refused (#317). The same run without user does ask the cloud host,
 // so the test would see one being asked.
 func TestUserRunTurnedAwayDoesNotFallBackToCloud(t *testing.T) {
 	for _, user := range []bool{true, false} {
@@ -1341,7 +1340,7 @@ func TestUserRunTurnedAwayDoesNotFallBackToCloud(t *testing.T) {
 		if asked == user {
 			t.Errorf("user %v: cloud host asked = %v\n%s", user, asked, out)
 		}
-		if user && (r.State != statePaused || r.Job != "" || !strings.Contains(out.String(), "--user runs don't queue yet")) {
+		if user && (r.State != statePaused || r.Job != "") {
 			t.Errorf("user run = %+v\n%s", r, out)
 		}
 	}

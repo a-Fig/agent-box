@@ -98,7 +98,7 @@ wait out My PC. --no-queue exits 75 at once instead.
 
 Commands run as root. --user runs one as the box's ubuntu user, so tests
 that check permissions get the errors they expect; sudo works without a
-password. A --user run doesn't queue, and goes only to Incus hosts.
+password. A --user run goes only to Incus hosts.
 
 box run exits with the command's exit code, 124 when --timeout fired, or 75
 when the box was paused or stopped, the run wasn't queued, or it left the
