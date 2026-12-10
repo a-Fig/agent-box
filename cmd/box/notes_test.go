@@ -3,9 +3,12 @@ package main
 import (
 	"bytes"
 	"context"
+	"io"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -32,9 +35,10 @@ func TestNotesLine(t *testing.T) {
 		want string
 	}{
 		// Cut at 80 characters, then the pointer.
-		{"specs then prose", full, "notes: gpu Example GPU, 8 GB · reliability crashes ~2x a week · Old gaming PC. Its own… (box hosts notes pc)"},
-		{"only a log", controller.HostNotes{ID: "x", Rev: 1, Log: full.Log}, "notes: 1 observations (box hosts notes pc)"},
-		{"only other specs", controller.HostNotes{ID: "x", Rev: 1, Specs: map[string]controller.NoteSpec{"os": full.Specs["os"]}}, "notes: 1 specs (box hosts notes pc)"},
+		{"specs then prose", full, "gpu Example GPU, 8 GB · reliability crashes ~2x a week · Old gaming PC. Its own… (box hosts notes pc)"},
+		{"only a log", controller.HostNotes{ID: "x", Rev: 1, Log: full.Log}, "1 observation (box hosts notes pc)"},
+		{"only other specs", controller.HostNotes{ID: "x", Rev: 1, Specs: map[string]controller.NoteSpec{"os": full.Specs["os"], "cpu": full.Specs["os"]}}, "2 specs (box hosts notes pc)"},
+		{"a multi-line spec", controller.HostNotes{ID: "x", Rev: 1, Specs: map[string]controller.NoteSpec{"gpu": {Value: "Example\nGPU"}}}, "gpu Example GPU (box hosts notes pc)"},
 		{"none", controller.HostNotes{ID: "x"}, ""},
 	} {
 		if got := notesLine(tc.n, "pc"); got != tc.want {
@@ -43,9 +47,13 @@ func TestNotesLine(t *testing.T) {
 	}
 	long := controller.HostNotes{ID: "x", Rev: 1, Prose: &controller.NoteText{Text: strings.Repeat("é", 300)}}
 	got := notesLine(long, "pc")
-	body := strings.TrimSuffix(strings.TrimPrefix(got, "notes: "), " (box hosts notes pc)")
+	body := strings.TrimSuffix(got, " (box hosts notes pc)")
 	if n := len([]rune(body)); n != notesLineMax || !strings.HasSuffix(body, "…") {
 		t.Fatalf("long line %d runes: %q", n, got)
+	}
+	// A name the shell would split is quoted, so the pointer runs as written.
+	if got := notesLine(controller.HostNotes{ID: "x", Rev: 1, Log: full.Log}, "Lent Box"); got != `1 observation (box hosts notes "Lent Box")` {
+		t.Fatalf("quoted: %q", got)
 	}
 }
 
@@ -59,9 +67,10 @@ func TestNotesForm(t *testing.T) {
 	if err != nil || prose != "Old gaming PC." || len(specs) != 2 || specs["gpu"] != "Example GPU" || specs["cpu"] != "8 cores" {
 		t.Fatalf("round trip: %q %v %v\n%s", prose, specs, err, form)
 	}
-	// Windows line endings, an emptied spec and a comment in the prose.
-	prose, specs, err = parseNotesForm("# head\r\ngpu: Example GPU\r\ncpu:\r\n---\r\n# a note to self\r\nNew prose.\r\n\r\nSecond line.\r\n")
-	if err != nil || prose != "New prose.\n\nSecond line." || len(specs) != 1 || specs["gpu"] != "Example GPU" {
+	// A byte-order mark, Windows line endings, an emptied spec, and a line
+	// starting with # in the prose, which is prose, not a comment.
+	prose, specs, err = parseNotesForm("\uFEFF# head\r\ngpu: Example GPU\r\ncpu:\r\n---\r\n#406 power losses\r\nNew prose.\r\n\r\nSecond line.\r\n")
+	if err != nil || prose != "#406 power losses\nNew prose.\n\nSecond line." || len(specs) != 1 || specs["gpu"] != "Example GPU" {
 		t.Fatalf("edited: %q %v %v", prose, specs, err)
 	}
 	if prose, specs, err = parseNotesForm("---\nOnly prose.\n"); err != nil || prose != "Only prose." || len(specs) != 0 {
@@ -117,10 +126,18 @@ func TestHostNotesCommands(t *testing.T) {
 		t.Fatalf("the editor saw %q", seen)
 	}
 
-	// An edit that changes nothing sends nothing.
-	a.EditFile = func(string) error { return nil }
+	// An edit that changes nothing sends nothing, even rewritten with CRLF.
+	a.EditFile = func(path string) error {
+		b, _ := os.ReadFile(path)
+		return os.WriteFile(path, []byte(strings.ReplaceAll(string(b), "\n", "\r\n")), 0o600)
+	}
 	if c := runNotes("edit", "pc"); c != 0 || out.String() != "pc notes unchanged\n" {
 		t.Fatalf("unchanged: %d %q %q", c, out, errb)
+	}
+	// An editor that returns at once without a change (Notepad already open) is said.
+	a.EditFile = func(string) error { return nil }
+	if c := runNotes("edit", "pc"); c != 1 || !strings.Contains(errb.String(), "the editor returned at once") {
+		t.Fatalf("quick return: %d %q %q", c, out, errb)
 	}
 
 	// Someone else's change while the editor is open: nothing is saved.
@@ -138,7 +155,7 @@ func TestHostNotesCommands(t *testing.T) {
 	if c := runNotes("pc"); c != 0 {
 		t.Fatalf("show: %d %q", c, errb)
 	}
-	want := `pc notes, rev 3 (from the fleet manager)
+	want := `pc notes, rev 3 (from the fleet manager; times UTC)
 
 Old gaming PC. Its owner takes it back for games.
   (owner, 2026-12-10 05:00)
@@ -184,7 +201,7 @@ log, oldest first:
 	// The manager goes away two hours later: reads come from the cache, and edits are refused.
 	srv.Close()
 	a.Now = func() time.Time { return notesNow.Add(4 * time.Hour) }
-	if c := runNotes("pc"); c != 0 || !strings.HasPrefix(out.String(), "pc notes, rev 4 (cached 1h55m00s ago; the fleet manager didn't answer)\n") {
+	if c := runNotes("pc"); c != 0 || !strings.HasPrefix(out.String(), "pc notes, rev 4 (cached 1h55m00s ago; the fleet manager didn't answer; times UTC)\n") {
 		t.Fatalf("cached: %d %q %q", c, out, errb)
 	}
 	if c := runNotes("set", "pc", "--spec", "gpu=x"); c != 1 {
@@ -229,7 +246,7 @@ func TestFleetRowsCarryNotes(t *testing.T) {
 	writeFleet(&b, rows)
 	for _, want := range []string{
 		"  pc (pc/agents): shared, room 2 medium, GPU none, queue unknown\n    notes: gpu Example GPU (box hosts notes pc)\n",
-		"    notes: Lent by a friend; weekends only. (box hosts notes Lent Box)\n",
+		"    notes: Lent by a friend; weekends only. (box hosts notes \"Lent Box\")\n",
 	} {
 		if !strings.Contains(b.String(), want) {
 			t.Errorf("no %q in\n%s", want, b.String())
@@ -237,5 +254,47 @@ func TestFleetRowsCarryNotes(t *testing.T) {
 	}
 	if rows[2].Notes != "" {
 		t.Errorf("modal got %q", rows[2].Notes)
+	}
+}
+
+// A manager without the notes routes (a Worker not yet redeployed) is asked
+// once per five minutes for the short lines, not on every status.
+func TestNotesFailureIsRemembered(t *testing.T) {
+	var hits int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		http.Error(w, `{"error":"not_found","message":"no such route"}`, http.StatusNotFound)
+	}))
+	t.Cleanup(srv.Close)
+	writeControllerConfig(t, srv.URL, "client-secret")
+	now := notesNow
+	a := &App{Remote: "pc", Out: io.Discard, Err: io.Discard, Warn: func(string) {}, StateDir: t.TempDir(), Now: func() time.Time { return now }}
+	ctx := context.Background()
+	if _, _, err := a.allHostNotes(ctx, notesLineAge); err == nil || hits != 1 {
+		t.Fatalf("first: %v, %d requests", err, hits)
+	}
+	if _, _, err := a.allHostNotes(ctx, notesLineAge); err == nil || hits != 1 {
+		t.Fatalf("again within five minutes: %v, %d requests", err, hits)
+	}
+	now = now.Add(notesLineAge)
+	_, _, err := a.allHostNotes(ctx, notesLineAge)
+	if hits != 2 {
+		t.Fatalf("after five minutes: %d requests", hits)
+	}
+	// The full view always asks, and says what to do about a manager without notes.
+	if _, _, err = a.allHostNotes(ctx, 0); hits != 3 || err == nil || !strings.Contains(err.Error(), "redeploy it") {
+		t.Fatalf("full view: %v, %d requests", err, hits)
+	}
+}
+
+func TestEditorArgs(t *testing.T) {
+	for in, want := range map[string][]string{
+		"vi":          {"vi"},
+		"code --wait": {"code", "--wait"},
+		`"C:\Program Files\VS Code\code.cmd" --wait`: {`C:\Program Files\VS Code\code.cmd`, "--wait"},
+	} {
+		if got := editorArgs(in); !slices.Equal(got, want) {
+			t.Errorf("%q: %q, want %q", in, got, want)
+		}
 	}
 }

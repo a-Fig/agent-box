@@ -292,7 +292,7 @@ func writeFleet(w io.Writer, hosts []fleetHostStatus) {
 	for _, host := range hosts {
 		writeFleetHost(w, host, showPriority)
 		if host.Notes != "" {
-			fmt.Fprintf(w, "    %s\n", host.Notes)
+			fmt.Fprintf(w, "    notes: %s\n", host.Notes)
 		}
 	}
 }

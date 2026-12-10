@@ -613,7 +613,7 @@ func writeStatus(w io.Writer, s StatusReport) {
 		fmt.Fprintf(w, "%s: %s\n", s.Remote, formatControllerCachedSummary(*s.LastSeen, s.LastStateStale, *s.LastState, s.now))
 	}
 	if s.Notes != "" && len(s.Hosts) == 0 {
-		fmt.Fprintln(w, s.Notes)
+		fmt.Fprintln(w, "notes: "+s.Notes)
 	}
 	if s.Update != "" {
 		fmt.Fprintln(w, s.Update)

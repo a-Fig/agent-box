@@ -40,7 +40,8 @@ var notesLineSpecs = []string{"gpu", "reliability", "availability"}
 var errNoManager = errors.New("host notes live on the fleet manager, and none is set up (box setup cloudflare, docs/cloud.md)")
 
 type notesCache struct {
-	FetchedAt time.Time              `json:"fetchedAt"`
+	FetchedAt time.Time              `json:"fetchedAt,omitzero"` // when Notes came from the manager
+	TriedAt   time.Time              `json:"triedAt,omitzero"`   // the last read that failed
 	Notes     []controller.HostNotes `json:"notes"`
 }
 
@@ -56,8 +57,21 @@ func (a *App) allHostNotes(ctx context.Context, maxAge time.Duration) (notes []c
 	if client == nil {
 		return nil, time.Time{}, errNoManager
 	}
-	if c, ok := a.readNotesCache(); ok && maxAge > 0 && a.clock().Sub(c.FetchedAt) < maxAge {
-		return c.Notes, time.Time{}, nil
+	now := a.clock()
+	recent := func(t time.Time) bool { age := now.Sub(t); return !t.IsZero() && age >= 0 && age < maxAge }
+	c, ok := a.readNotesCache()
+	// The short lines don't ask again within maxAge of the last read, whether
+	// it worked or not: a manager that fails would otherwise be asked on every
+	// box_status, each a request against the Worker's daily limit.
+	if ok && maxAge > 0 && (recent(c.FetchedAt) || recent(c.TriedAt)) {
+		if c.FetchedAt.IsZero() {
+			return nil, time.Time{}, errors.New("the fleet manager didn't answer for host notes")
+		}
+		cached := c.FetchedAt
+		if recent(c.FetchedAt) {
+			cached = time.Time{}
+		}
+		return c.Notes, cached, nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, controllerTimeout)
 	defer cancel()
@@ -66,8 +80,14 @@ func (a *App) allHostNotes(ctx context.Context, maxAge time.Duration) (notes []c
 		a.saveNotesCache(resp.Notes)
 		return resp.Notes, time.Time{}, nil
 	}
-	if c, ok := a.readNotesCache(); ok {
+	c.TriedAt = now.UTC()
+	a.writeNotesCache(c)
+	if !c.FetchedAt.IsZero() {
 		return c.Notes, c.FetchedAt, nil
+	}
+	var api *controller.APIError
+	if errors.As(err, &api) && api.Status == http.StatusNotFound {
+		return nil, time.Time{}, errors.New("the fleet manager has no host notes yet: redeploy it (box setup cloudflare, or update the managing host's boxd)")
 	}
 	return nil, time.Time{}, fmt.Errorf("the fleet manager didn't answer for host notes: %w", err)
 }
@@ -80,11 +100,15 @@ func (a *App) notesCachePath() string {
 }
 
 func (a *App) saveNotesCache(notes []controller.HostNotes) {
+	a.writeNotesCache(notesCache{FetchedAt: a.clock().UTC(), Notes: notes})
+}
+
+func (a *App) writeNotesCache(c notesCache) {
 	path := a.notesCachePath()
 	if path == "" {
 		return
 	}
-	b, err := json.Marshal(notesCache{FetchedAt: a.clock().UTC(), Notes: notes})
+	b, err := json.Marshal(c)
 	if err != nil {
 		return
 	}
@@ -97,7 +121,7 @@ func (a *App) saveNotesCache(notes []controller.HostNotes) {
 // so the short lines show the change at once.
 func (a *App) cacheHostNotes(n controller.HostNotes) {
 	c, ok := a.readNotesCache()
-	if !ok {
+	if !ok || c.FetchedAt.IsZero() {
 		return
 	}
 	if i := slices.IndexFunc(c.Notes, func(o controller.HostNotes) bool { return o.ID == n.ID }); i >= 0 {
@@ -105,10 +129,7 @@ func (a *App) cacheHostNotes(n controller.HostNotes) {
 	} else {
 		c.Notes = append(c.Notes, n)
 	}
-	b, err := json.Marshal(c)
-	if err == nil {
-		writeFile(a.notesCachePath(), b)
-	}
+	a.writeNotesCache(c)
 }
 
 func (a *App) readNotesCache() (notesCache, bool) {
@@ -121,7 +142,7 @@ func (a *App) readNotesCache() (notesCache, bool) {
 		return notesCache{}, false
 	}
 	var c notesCache
-	if json.Unmarshal(b, &c) != nil || c.FetchedAt.IsZero() {
+	if json.Unmarshal(b, &c) != nil || (c.FetchedAt.IsZero() && c.TriedAt.IsZero()) {
 		return notesCache{}, false
 	}
 	return c, true
@@ -145,23 +166,24 @@ func findNotes(notes []controller.HostNotes, id string) (controller.HostNotes, b
 }
 
 // notesLine is a host's notes in one short line for box hosts, box status and
-// box_status: the main specs and the start of the prose, then where the rest is.
+// box_status: the main specs and the start of the prose, then where the rest
+// is. The text forms put "notes: " before it.
 func notesLine(n controller.HostNotes, name string) string {
 	var parts []string
 	for _, k := range notesLineSpecs {
 		if s, ok := n.Specs[k]; ok {
-			parts = append(parts, k+" "+s.Value)
+			parts = append(parts, k+" "+oneLine(s.Value))
 		}
 	}
 	if n.Prose != nil {
-		parts = append(parts, strings.Join(strings.Fields(n.Prose.Text), " "))
+		parts = append(parts, oneLine(n.Prose.Text))
 	}
 	if len(parts) == 0 {
 		switch {
 		case len(n.Log) > 0:
-			parts = append(parts, fmt.Sprintf("%d observations", len(n.Log)))
+			parts = append(parts, plural(len(n.Log), "observation"))
 		case len(n.Specs) > 0:
-			parts = append(parts, fmt.Sprintf("%d specs", len(n.Specs)))
+			parts = append(parts, plural(len(n.Specs), "spec"))
 		default:
 			return ""
 		}
@@ -170,7 +192,19 @@ func notesLine(n controller.HostNotes, name string) string {
 	if utf8.RuneCountInString(s) > notesLineMax {
 		s = string([]rune(s)[:notesLineMax-1]) + "…"
 	}
-	return "notes: " + s + " (box hosts notes " + name + ")"
+	if strings.ContainsAny(name, " \t\"'") {
+		name = fmt.Sprintf("%q", name)
+	}
+	return s + " (box hosts notes " + name + ")"
+}
+
+func oneLine(s string) string { return strings.Join(strings.Fields(s), " ") }
+
+func plural(n int, word string) string {
+	if n == 1 {
+		return "1 " + word
+	}
+	return fmt.Sprintf("%d %ss", n, word)
 }
 
 // attachNotes puts each host's short line on its row.
@@ -260,7 +294,7 @@ func writeHostNotes(w io.Writer, n controller.HostNotes, name string, cached, no
 		fmt.Fprintf(w, "%s has no notes (%s). box hosts notes edit %s adds them.\n", name, from, name)
 		return
 	}
-	fmt.Fprintf(w, "%s notes, rev %d (%s)\n", name, n.Rev, from)
+	fmt.Fprintf(w, "%s notes, rev %d (%s; times UTC)\n", name, n.Rev, from)
 	if n.Prose != nil {
 		fmt.Fprintf(w, "\n%s\n  (%s, %s)\n", strings.TrimRight(n.Prose.Text, "\n"), n.Prose.By, noteDate(n.Prose.At))
 	}
@@ -348,6 +382,7 @@ func (a *App) editHostNotes(ctx context.Context, id, name string) error {
 	defer os.Remove(path)
 	before := notesForm(cur, name)
 	_, werr := f.WriteString(before)
+	opened := time.Now()
 	if cerr := f.Close(); werr != nil || cerr != nil {
 		return errors.Join(werr, cerr)
 	}
@@ -362,13 +397,16 @@ func (a *App) editHostNotes(ctx context.Context, id, name string) error {
 	if err != nil {
 		return err
 	}
-	if string(b) == before {
-		fmt.Fprintf(a.Out, "%s notes unchanged\n", name)
-		return nil
-	}
 	prose, specs, err := parseNotesForm(string(b))
 	if err != nil {
 		return err
+	}
+	if notesSame(cur, prose, specs) {
+		if string(b) == before && time.Since(opened) < 2*time.Second {
+			return errors.New("the editor returned at once, so nothing was saved; Notepad on Windows 11 does this when it is already open. Set EDITOR to one that waits, such as \"code --wait\"")
+		}
+		fmt.Fprintf(a.Out, "%s notes unchanged\n", name)
+		return nil
 	}
 	n, err := client.PutNotes(ctx, id, controller.PutNotesRequest{Rev: cur.Rev, By: notesBy, Prose: prose, Specs: specs})
 	if err != nil {
@@ -377,6 +415,23 @@ func (a *App) editHostNotes(ctx context.Context, id, name string) error {
 	a.cacheHostNotes(n)
 	fmt.Fprintf(a.Out, "%s notes are at rev %d\n", name, n.Rev)
 	return nil
+}
+
+// notesSame reports whether prose and specs are what n already holds.
+func notesSame(n controller.HostNotes, prose string, specs map[string]string) bool {
+	old := ""
+	if n.Prose != nil {
+		old = strings.TrimSpace(n.Prose.Text)
+	}
+	if prose != old || len(specs) != len(n.Specs) {
+		return false
+	}
+	for k, v := range specs {
+		if s, ok := n.Specs[k]; !ok || oneLine(s.Value) != v {
+			return false
+		}
+	}
+	return true
 }
 
 func notesWriteError(err error) error {
@@ -399,7 +454,7 @@ func notesForm(n controller.HostNotes, name string) string {
 	}
 	slices.Sort(keys)
 	for _, k := range keys {
-		fmt.Fprintf(&b, "%s: %s\n", k, n.Specs[k].Value)
+		fmt.Fprintf(&b, "%s: %s\n", k, oneLine(n.Specs[k].Value))
 	}
 	b.WriteString("---\n")
 	if n.Prose != nil {
@@ -409,7 +464,7 @@ func notesForm(n controller.HostNotes, name string) string {
 }
 
 func parseNotesForm(s string) (prose string, specs map[string]string, err error) {
-	s = strings.ReplaceAll(s, "\r\n", "\n")
+	s = strings.TrimPrefix(strings.ReplaceAll(s, "\r\n", "\n"), "\uFEFF")
 	head, body, ok := strings.Cut(s, "\n---\n")
 	if !ok {
 		if rest, found := strings.CutPrefix(s, "---\n"); found {
@@ -433,21 +488,16 @@ func parseNotesForm(s string) (prose string, specs map[string]string, err error)
 			specs[strings.TrimSpace(k)] = v
 		}
 	}
-	var lines []string
-	for _, line := range strings.Split(body, "\n") {
-		if !strings.HasPrefix(line, "#") {
-			lines = append(lines, line)
-		}
-	}
-	return strings.TrimSpace(strings.Join(lines, "\n")), specs, nil
+	// Below the --- line everything is prose, a line starting with # too.
+	return strings.TrimSpace(body), specs, nil
 }
 
 // runEditor opens path in $VISUAL or $EDITOR, else notepad on Windows and vi
 // elsewhere, and waits for it.
 func runEditor(path string) error {
-	editor := os.Getenv("VISUAL")
+	editor := strings.TrimSpace(os.Getenv("VISUAL"))
 	if editor == "" {
-		editor = os.Getenv("EDITOR")
+		editor = strings.TrimSpace(os.Getenv("EDITOR"))
 	}
 	if editor == "" {
 		editor = "vi"
@@ -455,8 +505,19 @@ func runEditor(path string) error {
 			editor = "notepad"
 		}
 	}
-	f := strings.Fields(editor)
+	f := editorArgs(editor)
 	cmd := exec.Command(f[0], append(f[1:], path)...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 	return cmd.Run()
+}
+
+// editorArgs splits an editor setting into words, keeping a double-quoted
+// first word whole, as in "C:\Program Files\...\code.cmd" --wait.
+func editorArgs(editor string) []string {
+	if rest, ok := strings.CutPrefix(editor, `"`); ok {
+		if prog, args, found := strings.Cut(rest, `"`); found {
+			return append([]string{prog}, strings.Fields(args)...)
+		}
+	}
+	return strings.Fields(editor)
 }
