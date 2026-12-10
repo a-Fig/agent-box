@@ -562,19 +562,26 @@ type notesResult struct {
 // A Modal host's first notes (#500): what setting it up says about it that box doesn't show
 // elsewhere. Its cap, mode and GPU are in hosts.json and box status, so they aren't copied here,
 // where they would go stale.
-const modalNotes = "Modal cloud runner: metered overflow. Jobs run here when every owned host is busy, asleep or in My PC, and each one costs money, against the monthly cap box status shows. A run's first seconds can go to starting a container."
+const modalNotes = "Modal cloud runner, metered: each run costs money, against the monthly cap box status shows. box sends runs here only when no owned host can start them, or when --host names it."
 
-var modalSpecs = map[string]string{"availability": "on demand, billed per run"}
+var modalSpecs = map[string]string{"availability": "on demand; a run may wait seconds for a container"}
 
 // firstNotes writes host name's first notes as by box setup, only if it has none: the save from
 // revision 0 is refused once it has some. It returns the line setup prints, or "" without a
 // manager. A failure only says so: the host is set up either way.
 func (a *App) firstNotes(ctx context.Context, name, prose string, specs map[string]string) string {
 	client, err := a.configuredControllerClient()
-	if err != nil || client == nil {
+	if err != nil {
+		return fmt.Sprintf("notes: not written (%v)", err)
+	}
+	if client == nil {
 		return ""
 	}
-	n, err := client.PutNotes(ctx, notesID(name, ""), controller.PutNotesRequest{By: "box setup", Prose: prose, Specs: specs})
+	id, err := a.hostNotesID(name)
+	if err != nil {
+		return fmt.Sprintf("notes: not written (%v)", err)
+	}
+	n, err := client.PutNotes(ctx, id, controller.PutNotesRequest{By: "box setup", Prose: prose, Specs: specs})
 	var api *controller.APIError
 	switch {
 	case errors.As(err, &api) && api.Status == http.StatusConflict:

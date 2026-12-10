@@ -98,10 +98,10 @@ What it does:
    `hosts.json`, box used only the default host (`BOX_REMOTE`, `pc`), so that host goes in first.
    Re-running updates the entry's endpoint, token file and mode and keeps its priority.
 6. With a fleet manager, writes the host's first notes (#500), as by `box setup`, if it has
-   none: that it is metered overflow that costs money per run against its cap, and an
+   none: that each run costs money against its cap and when box sends runs there, and an
    `availability` spec. Its cap, mode and GPU aren't copied there, since `box status` shows them
    and a copy would go stale. Notes it already has are kept, so a re-run never overwrites the
-   owner's. Without a manager, or if writing fails, setup goes on and says so.
+   owner's. Without a manager it writes none; if writing fails, setup says so and goes on.
 7. Reminds you to set Modal's workspace spend limit.
 
 Then `box status` lists the runner, and `box run` sends work there when owned hosts can't take
