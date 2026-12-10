@@ -33,6 +33,7 @@ type fakeBoxd struct {
 	// goneAfter, when set, makes the job gone once that many GETs have answered:
 	// a test waits on what the watcher saw, not on time (#350).
 	goneAfter int
+	state     *dash.State // GET /api/state's answer; nil is 404
 }
 
 func (b *fakeBoxd) do(req *http.Request) (*http.Response, error) {
@@ -65,6 +66,8 @@ func (b *fakeBoxd) do(req *http.Request) (*http.Response, error) {
 		}
 		rec.WriteHeader(201)
 		json.NewEncoder(rec).Encode(b.reply)
+	case req.Method == "GET" && req.URL.Path == "/api/state" && b.state != nil:
+		json.NewEncoder(rec).Encode(b.state)
 	case req.Method == "GET" && strings.HasPrefix(req.URL.Path, "/api/queue/"):
 		if b.gone || len(b.views) == 0 {
 			rec.WriteHeader(404)
@@ -153,6 +156,7 @@ func TestRunsThatAreNotQueued(t *testing.T) {
 		code  int
 	}{
 		"queue false":  {&fakePC{refuse: memoryRefusal}, map[string]any{"queue": false}, 0},
+		"user":         {&fakePC{refuse: memoryRefusal}, map[string]any{"user": true}, 0},
 		"push false":   {&fakePC{refuse: memoryRefusal}, map[string]any{"push": false}, 0},
 		"gpu in mypc":  {&fakePC{mode: "mypc"}, map[string]any{"gpu": true}, 0},
 		"unreachable":  {&fakePC{listErr: true}, nil, 0},
@@ -170,10 +174,38 @@ func TestRunsThatAreNotQueued(t *testing.T) {
 			if posted != (c.code != 0 && name != "boxd refuses") {
 				t.Errorf("queue posts: %s", b.callList())
 			}
+			if name == "user" && !strings.Contains(text, "can't queue a run as ubuntu") {
+				t.Errorf("a user run doesn't say why it wasn't queued: %q", text)
+			}
 			if c.code == 507 && !strings.Contains(text, "not queued: boxd didn't queue the run: the queue is full") {
 				t.Errorf("text = %q", text)
 			}
 		})
+	}
+}
+
+// A user run queues on a boxd that says it carries the flag, and the request
+// asks for ubuntu; a boxd that doesn't say so (an older one, which would run
+// it as root) isn't sent it, and the run is refused (#317).
+func TestUserRunQueuesOnlyOnABoxdThatCarriesIt(t *testing.T) {
+	for _, carries := range []bool{true, false} {
+		e, b := newQueueEnv(t, &fakePC{refuse: memoryRefusal})
+		b.state = &dash.State{Jobs: []dash.Job{}, Queue: true, QueueUser: carries}
+		text, st := e.call(t, "box_run", e.runArgs(map[string]any{"user": true}, "go test ./..."))
+		posted := strings.Contains(b.callList(), "POST agent-box.example.ts.net/api/queue")
+		if !carries {
+			if st["state"] != "refused" || posted || !strings.Contains(text, "can't queue a run as ubuntu") {
+				t.Errorf("older boxd: structured = %v, calls %s\n%s", st, b.callList(), text)
+			}
+			continue
+		}
+		if st["state"] != "queued" || !posted || !b.req.User {
+			t.Errorf("structured = %v, request %+v\n%s", st, b.req, text)
+		}
+		var meta jobMeta
+		if json.Unmarshal(b.req.Meta, &meta) != nil || !meta.User {
+			t.Errorf("meta = %s", b.req.Meta)
+		}
 	}
 }
 
@@ -343,7 +375,7 @@ func TestKeptThrowawaysGiveWayToALaunch(t *testing.T) {
 	if names := f.names(); strings.Contains(names, "old-0001") || !strings.Contains(names, "fresh-0002") || !strings.Contains(names, "far-0003") {
 		t.Errorf("boxes left: %s (calls %s)", names, f.callList())
 	}
-	if calls := f.callList(); calls != "launch list list exec exec project project project project project exec list config exec list delete launch" {
+	if calls := f.callList(); calls != "launch list list exec exec project project project project exec list config exec list delete launch" {
 		t.Errorf("calls: %s", calls)
 	}
 	if !strings.Contains(out.String(), "box: deleted old-0001, kept after its job, to make room") {

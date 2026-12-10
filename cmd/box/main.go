@@ -35,7 +35,7 @@ const usage = `usage:
   box hosts notes [edit] <name>             a host's notes, or edit its prose and specs in $EDITOR
   box hosts notes set <name> --spec k=v...  set specs (an empty value removes one)
   box run --reason "why" [--box name | --new] [--size S | --gpu] [--host name]
-          [--env K=V]... [--timeout 30m] [--no-queue] -- <cmd...>
+          [--env K=V]... [--timeout 30m] [--no-queue] [--user] -- <cmd...>
                                             sync this worktree to a box and run cmd
   box job <id> [--offset N] [--limit N]     reattach to a job, or read a piece of its log
   box jobs [--box name]                     list fleet jobs, newest first (--box uses the default host)
@@ -96,6 +96,10 @@ queue, and box run follows it there and then in its box; Ctrl-C leaves it
 queued, box job follows it again, box cancel takes it off. A GPU run doesn't
 wait out My PC. --no-queue exits 75 at once instead.
 
+Commands run as root. --user runs one as the box's ubuntu user, so tests
+that check permissions get the errors they expect; sudo works without a
+password. A --user run goes only to Incus hosts.
+
 box run exits with the command's exit code, 124 when --timeout fired, or 75
 when the box was paused or stopped, the run wasn't queued, or it left the
 queue without running. A job paused mid-run resumes if the PC's owner switches back within
@@ -106,7 +110,8 @@ job ID refuses if a later job replaced the checkout.
 The dashboard is https://<host>/ of the remote; --url points them elsewhere.
 With hosts.json, box run picks a host, names it in the result, and returns a
 qualified job ID. If no host can start now, it looks for a queue.
---host pins a host for debugging. --box uses the default host unless pinned.
+--host runs only on that host: it starts, queues or is refused there, never
+moved. --box uses the default host unless --host is given.
 Cloud runs print a cost line and support box pull only in sandbox mode;
 box cloud pause|resume|stop controls a cloud runner immediately. Its monthly cap
 is box's estimate; Modal's own spend limit is the hard stop.
@@ -215,7 +220,7 @@ func run(ctx context.Context, a *App, args []string, stdin io.Reader) int {
 		return 0
 	case "run":
 		box := fs.String("box", "", "box to use (default: the repo's own box)")
-		host := fs.String("host", "", "pin a configured host by name for debugging")
+		host := fs.String("host", "", "run only on this configured host, never moved")
 		isNew := fs.Bool("new", false, fmt.Sprintf("use a throwaway box, kept up to %d minutes after the job for box pull; after the first %d, another run that needs the room can take it", int(endedKeep.Minutes()), int(jobrun.PullGrace.Minutes())))
 		fresh := fs.Bool("fresh", false, "launch a new throwaway without reusing an idle box")
 		ttl := fs.Duration("ttl", idleTTL, "initial lifetime of a --new box before the job starts")
@@ -226,6 +231,7 @@ func run(ctx context.Context, a *App, args []string, stdin io.Reader) int {
 		fs.Var(envs, "env", "K=V passed to the command (repeatable; no secrets)")
 		reason := fs.String("reason", "", "required: one or two sentences (10 to 300 characters) on why this run needs a box")
 		noQueue := fs.Bool("no-queue", false, "exit 75 at once when the run can't start now, instead of waiting in the PC's queue")
+		user := fs.Bool("user", false, "run the command as the box's ubuntu user, not root, so permission checks apply (sudo works)")
 		if fs.Parse(args[1:]) != nil {
 			return 2
 		}
@@ -245,7 +251,7 @@ func run(ctx context.Context, a *App, args []string, stdin io.Reader) int {
 		if err != nil {
 			return fail(err)
 		}
-		r, err := a.Run(ctx, RunOpts{Dir: dir, Cmd: fs.Args(), Box: *box, Host: *host, New: *isNew, Fresh: *fresh, TTL: *ttl, Env: envs, Timeout: *timeout, Size: *size, Reason: why, Queue: !*noQueue, Wake: !*noQueue})
+		r, err := a.Run(ctx, RunOpts{Dir: dir, Cmd: fs.Args(), Box: *box, Host: *host, New: *isNew, Fresh: *fresh, TTL: *ttl, Env: envs, Timeout: *timeout, Size: *size, Reason: why, Queue: !*noQueue, Wake: !*noQueue, User: *user})
 		if err == nil && r.State == stateQueued {
 			// This process follows the job through the queue and into its box (#93).
 			info := jobMeta{Reason: why, Command: displayCommand(fs.Args()), Agent: agentInfo{Worktree: dir}, Source: r.Source}

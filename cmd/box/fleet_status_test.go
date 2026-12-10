@@ -53,10 +53,8 @@ func TestFleetProbesIndependently(t *testing.T) {
 			case <-ctx.Done():
 				return Result{}, ctx.Err()
 			}
-		case "--project work project get fast:work user.agent-box.mode":
-			return Result{Stdout: "full"}, nil
-		case "--project work project get fast:work limits.instances":
-			return Result{Stdout: "3"}, nil
+		case "--project work project list fast: --format json":
+			return Result{Stdout: `[{"name":"work","config":{"user.agent-box.mode":"full","limits.instances":"3"}}]`}, nil
 		}
 		return Result{Code: 1}, nil
 	})
@@ -94,14 +92,12 @@ func TestFleetStatusTimeoutAfterConnecting(t *testing.T) {
 	defer cancel()
 	a := newApp()
 	a.R = fleetTestRunner(func(ctx context.Context, cmd Cmd) (Result, error) {
-		switch cmd.Args[len(cmd.Args)-1] {
-		case "json":
-			if cmd.Args[2] == "list" {
-				return Result{Stdout: "[]"}, nil
-			}
-		case "user.agent-box.mode":
-			return Result{Stdout: "full"}, nil
-		case "limits.instances":
+		switch strings.Join(cmd.Args[2:4], " ") {
+		case "list pc:":
+			return Result{Stdout: "[]"}, nil
+		case "project list":
+			return Result{Stdout: `[{"name":"agents","config":{"user.agent-box.mode":"full","limits.instances":"3"}}]`}, nil
+		case "project info": // connected, then the host stops answering
 			<-ctx.Done()
 			return Result{}, ctx.Err()
 		}
