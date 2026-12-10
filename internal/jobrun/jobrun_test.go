@@ -383,27 +383,28 @@ fi`, true)
 		t.Errorf("exit = %s, want the command's 3; log:\n%s", got, log)
 	}
 
+	// A root run afterwards, with the script every box and boxd version
+	// sends, still checks its snapshot out into ubuntu's checkout, and its
+	// command's git works there.
 	again := "my-repo.20261210-120000-0003"
-	b.run(again, `echo "who=$(id -un) owner=$(stat -c %U f.txt)"; git status --porcelain >/dev/null && echo git-ok`)
+	b.run(again, `echo "who=$(id -un)"; git status --porcelain >/dev/null && echo git-ok`)
 	log = b.read(".box/" + again + ".log")
-	if !strings.Contains(log, "who=root owner=root") || !strings.Contains(log, "git-ok") {
-		t.Errorf("the next root run should own the checkout again and use git there; it logged:\n%s", log)
-	}
-	if _, err := os.Stat(filepath.Join(root, ".box", "my-repo.user")); err == nil {
-		t.Error("the root run left the checkout marked as ubuntu's")
+	if !strings.Contains(log, "who=root") || !strings.Contains(log, "git-ok") || b.read(".box/"+again+".exit") != "0" {
+		t.Errorf("a root run after a user run should check out and use git there; it logged:\n%s", log)
 	}
 }
 
-// A root run is the run it was before user mode, plus handing back a
-// checkout a user run left (#317): no setpriv, and the command runs in the
-// wrapper's own shell.
+// A root run is the run it was before user mode (#317): nothing about
+// ubuntu, and the command runs in the wrapper's own shell.
 func TestStartScriptRunsAsRootUnlessAsked(t *testing.T) {
 	root := StartScript("/work", "my-repo.20261210-120000-0001", "20261210-120000-0001", "my-repo", "true", false)
-	if strings.Contains(root, "setpriv") || strings.Contains(root, "GIT_CONFIG") || !strings.Contains(root, `eval -- "$__box_payload"`) {
-		t.Errorf("a root run should run the command in its own shell:\n%s", root)
+	for _, s := range []string{"setpriv", "ubuntu", "safe.directory", "__box_nouser"} {
+		if strings.Contains(root, s) {
+			t.Errorf("a root run's script has %q:\n%s", s, root)
+		}
 	}
-	if !strings.Contains(root, "[ -e /work/.box/my-repo.user ] && chown -R root:root /work/my-repo") {
-		t.Errorf("a root run should take back a checkout a user run left:\n%s", root)
+	if !strings.Contains(root, `eval -- "$__box_payload"`) || !strings.Contains(root, `echo "box: checkout failed" >&2`) {
+		t.Errorf("a root run should run the command in its own shell:\n%s", root)
 	}
 	user := StartScript("/work", "my-repo.20261210-120000-0001", "20261210-120000-0001", "my-repo", "true", true)
 	if !strings.Contains(user, "setpriv --reuid=ubuntu") || strings.Contains(user, `eval -- "$__box_payload"`) {

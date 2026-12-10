@@ -113,13 +113,9 @@ exit "$status"`, secs, Shq("exec 2>&4 3>&- 4>&-\n"+cmd))
 func StartScript(root, job, ref, repo, payload string, user bool) string {
 	w := root
 	f := w + "/.box/" + job
-	// Root runs hand back a checkout a user run left behind (repo.user marks
-	// it). Root's git and a root command's own git would otherwise meet a
-	// repo that root doesn't own and refuse it as "dubious ownership".
-	before := fmt.Sprintf("[ -e %[1]s/.box/%[2]s.user ] && chown -R root:root %[1]s/%[2]s && rm -f %[1]s/.box/%[2]s.user\n", w, repo)
-	guard, after, run := "", "", `eval -- "$__box_payload"`
+	before, guard, after, run, failed := "", "", "", `eval -- "$__box_payload"`, `echo "box: checkout failed" >&2`
 	if user {
-		before, guard, after, run = asUbuntu(w, repo)
+		before, guard, after, run, failed = asUbuntu(w, repo)
 	}
 	// set -- clears the arguments, so the payload sees none, as it always has.
 	inner := fmt.Sprintf(`__box_payload=$1; set --
@@ -150,13 +146,13 @@ echo %[5]s > %[1]s/.box/%[3]s.checkout.tmp && mv %[1]s/.box/%[3]s.checkout.tmp %
   code=$?
   [ -n "$__box_t0" ] && echo "$(( (__box_t1 - __box_t0) / 1000 )) $(( (__box_t2 - __box_t1) / 1000 )) $(( (${EPOCHREALTIME//[!0-9]/} - __box_t2) / 1000 ))" > %[2]s.times
 else
-  [ -n "$__box_nouser" ] || echo "box: checkout failed" >&2
+  %[10]s
   code=1
 fi
 rm -f %[2]s.bundle
 echo $code > %[2]s.exit.tmp && ln %[2]s.exit.tmp %[2]s.exit 2>/dev/null
 rm -f %[2]s.exit.tmp
-`, w, f, repo, ref, Shq(job), before, guard, after, run)
+`, w, f, repo, ref, Shq(job), before, guard, after, run, failed)
 	// The log is created before the job starts, so a follow that begins at
 	// once never sees "no job". The word after the script is its $0.
 	return JobPIDFn + fmt.Sprintf("mkdir -p %[1]s/.box && : > %[3]s.log && echo %[4]s > %[3]s.repo && { setsid nohup bash -lc %[2]s bash %[5]s >> %[3]s.log 2>&1 < /dev/null & } && [ -n \"$(jobpid %[3]s)\" ]",
@@ -175,11 +171,16 @@ const UserCache = "/cache/ubuntu"
 // follow and the reaper work as they do for a root run. Only the command
 // drops to ubuntu.
 //
-// before marks the checkout as ubuntu's (repo.user), so the next root run
-// hands it back, and lets root's git use a checkout ubuntu owns. guard ends
-// the run when the box has no ubuntu user. after, once the checkout is made,
-// gives ubuntu every file in it that it doesn't own: the checkout's own files,
-// and anything a root run or a container left behind. It also opens
+// before lets every git in the box use a checkout another user owns:
+// safe.directory in /etc/gitconfig, so root's git can check a snapshot out
+// into ubuntu's checkout, and so can a root run after this one, from any
+// version of box or boxd, and the root command's own git. Without it git
+// refuses the repo as "dubious ownership". The setting stays in the box, so
+// a root run's script is the one it always was. guard ends the run when the
+// box has no ubuntu user, and failed says so instead of "checkout failed".
+// after, once the checkout is made, gives ubuntu every file in it that it
+// doesn't own: the checkout's own files, and anything a root run or a
+// container left behind. It also opens
 // /work/.box to ubuntu, sticky, so the digest wrappers can write their reports
 // beside the log, and makes ubuntu's caches. Robolectric's jars are the
 // exception: the Gradle init script fixes their folder at
@@ -190,19 +191,18 @@ const UserCache = "/cache/ubuntu"
 // /cache/ubuntu/go-build. While running as ubuntu is opt-in that is left to
 // Go's own trim (entries unused for 5 days); making it the default means
 // handing /cache to ubuntu instead, and one shared cache again.
-func asUbuntu(w, repo string) (before, guard, after, run string) {
-	before = fmt.Sprintf(`if id -u ubuntu >/dev/null 2>&1; then
-  : > %[1]s/.box/%[2]s.user
-  export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0='*'
+func asUbuntu(w, repo string) (before, guard, after, run, failed string) {
+	before = `if id -u ubuntu >/dev/null 2>&1; then
+  git config --system --get-all safe.directory 2>/dev/null | grep -qxF '*' || git config --system --add safe.directory '*'
 else
   echo "box: this box has no ubuntu user to run the command as" >&2
   __box_nouser=1
 fi
-`, w, repo)
+`
 	guard = `[ -z "$__box_nouser" ] && `
+	failed = `[ -n "$__box_nouser" ] || echo "box: checkout failed" >&2`
 	c := UserCache
-	after = fmt.Sprintf(`  unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0
-  find %[1]s/%[2]s ! -user ubuntu -exec chown -h ubuntu:ubuntu {} +
+	after = fmt.Sprintf(`  find %[1]s/%[2]s ! -user ubuntu -exec chown -h ubuntu:ubuntu {} +
   chmod 1777 %[1]s/.box
   __box_env=()
   if [ -d /cache ]; then
@@ -217,7 +217,7 @@ fi
   fi
 `, w, repo, c)
 	run = `exec setpriv --reuid=ubuntu --regid=ubuntu --init-groups env HOME=/home/ubuntu USER=ubuntu LOGNAME=ubuntu "${__box_env[@]}" bash -c "$__box_payload" bash`
-	return before, guard, after, run
+	return before, guard, after, run, failed
 }
 
 // ShellCommand runs a single argument as a shell string ("go test ./... && x")
