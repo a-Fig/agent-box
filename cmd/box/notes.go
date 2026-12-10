@@ -80,8 +80,15 @@ func (a *App) allHostNotes(ctx context.Context, maxAge time.Duration) (notes []c
 		a.saveNotesCache(resp.Notes)
 		return resp.Notes, time.Time{}, nil
 	}
-	c.TriedAt = now.UTC()
-	a.writeNotesCache(c)
+	// Record the failure on the cache as it is now, which another box may
+	// have refreshed meanwhile; a call that was cancelled is no failure.
+	if ctx.Err() == nil || errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		if latest, ok := a.readNotesCache(); ok {
+			c = latest
+		}
+		c.TriedAt = now.UTC()
+		a.writeNotesCache(c)
+	}
 	if !c.FetchedAt.IsZero() {
 		return c.Notes, c.FetchedAt, nil
 	}
@@ -397,14 +404,18 @@ func (a *App) editHostNotes(ctx context.Context, id, name string) error {
 	if err != nil {
 		return err
 	}
+	if string(b) == before {
+		if time.Since(opened) < 2*time.Second {
+			return errors.New("the editor returned at once without a change, so nothing was saved. If it is still open (Notepad on Windows 11 does this), set EDITOR to one that waits, such as \"code --wait\"")
+		}
+		fmt.Fprintf(a.Out, "%s notes unchanged\n", name)
+		return nil
+	}
 	prose, specs, err := parseNotesForm(string(b))
 	if err != nil {
 		return err
 	}
 	if notesSame(cur, prose, specs) {
-		if string(b) == before && time.Since(opened) < 2*time.Second {
-			return errors.New("the editor returned at once, so nothing was saved; Notepad on Windows 11 does this when it is already open. Set EDITOR to one that waits, such as \"code --wait\"")
-		}
 		fmt.Fprintf(a.Out, "%s notes unchanged\n", name)
 		return nil
 	}
@@ -445,7 +456,7 @@ func notesWriteError(err error) error {
 // notesForm is the text the editor shows: spec lines, a --- line, the prose.
 func notesForm(n controller.HostNotes, name string) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "# %s notes, rev %d. Lines starting with # are ignored.\n", name, n.Rev)
+	fmt.Fprintf(&b, "# %s notes, rev %d. Above the --- line, lines starting with # are ignored.\n", name, n.Rev)
 	b.WriteString("# Specs, one \"name: value\" a line, such as gpu, reliability or availability.\n")
 	b.WriteString("# Then the --- line, then the prose. The log is kept as it is.\n")
 	keys := make([]string, 0, len(n.Specs))

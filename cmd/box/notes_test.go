@@ -136,7 +136,7 @@ func TestHostNotesCommands(t *testing.T) {
 	}
 	// An editor that returns at once without a change (Notepad already open) is said.
 	a.EditFile = func(string) error { return nil }
-	if c := runNotes("edit", "pc"); c != 1 || !strings.Contains(errb.String(), "the editor returned at once") {
+	if c := runNotes("edit", "pc"); c != 1 || !strings.Contains(errb.String(), "the editor returned at once without a change") {
 		t.Fatalf("quick return: %d %q %q", c, out, errb)
 	}
 
