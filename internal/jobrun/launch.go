@@ -55,6 +55,9 @@ const (
 	// A client can fence cooling through Incus while boxd is unavailable.
 	DirectEvictKey = "user.box.direct-evict-until"
 	EvictTTL       = 30 * time.Second
+	// PortKey is the one port in the box that boxd publishes to the tailnet
+	// (docs/ports.md); an agent or `box expose` sets it.
+	PortKey = "user.box.port"
 )
 
 // RepoLease is how long a run on a repo box reserves its setup at a time
