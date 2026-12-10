@@ -72,7 +72,7 @@ const (
 type Status struct {
 	Chosen  Mode // the mode picked and applied
 	Running int  // instances running after this tick
-	Down    bool // the Incus host was not reachable (or Release memory runs), nothing was applied
+	Down    bool // the Incus host was not reachable and nothing was applied, or Release memory kept the tick out or cut it short
 	// The mode loop sets these two for the tray, not Tick.
 	Off      bool  // the host is down and stays down: My PC, with the WSL shutdown on
 	Starting bool  // the host was started within the last minute and isn't ready yet
