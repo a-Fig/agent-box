@@ -173,6 +173,16 @@ doesn't need the PC, and the PC can be off while the cloud spends.
   Cloudflare page shows on the tailnet page within a minute.
 - `box cloud pause` (#303) is still the runner's own kill switch, and is unchanged.
 
+### The tier list
+
+The fleet's tier list (#537), host ID to priority, also lives in the controller, so it holds
+while any host is off.
+
+- `POST /api/fleet/priorities` `{"hosts": {"<id>": n}}`, with `X-Agent-Box: 1`, is answered by
+  the Worker itself, never queued. It replaces the whole list, with `by` the Access email, and
+  answers as `PUT /v1/fleet/priorities` does ([priorities.json](protocol/controller-v1/priorities.json)).
+  The rules and limits are in [controller-protocol.md](controller-protocol.md#get-v1fleet-put-v1fleetpriorities).
+
 ## Request budget
 
 Workers Free allows 100,000 requests a day. Per host:

@@ -40,6 +40,10 @@ type MemServer struct {
 	// NotesFile, when set, keeps host notes (#478) across restarts, written
 	// on each change. Unset, they live in memory.
 	NotesFile string
+	// PrioritiesFile, when set, keeps the fleet's tier list (#537) as
+	// PauseFile keeps the pause: read on first use, written on each PUT. A
+	// file that can't be read answers 500 rather than an empty list.
+	PrioritiesFile string
 
 	mu        sync.Mutex
 	hosts     map[string]storedHost
@@ -54,6 +58,9 @@ type MemServer struct {
 	pauseLoaded bool // PauseFile has been read
 	notes       map[string]storedNotes
 	notesLoaded bool // NotesFile has been read
+
+	priorities       Priorities
+	prioritiesLoaded bool // PrioritiesFile has been read
 }
 
 type storedHost struct {
@@ -123,6 +130,18 @@ func (s *MemServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.handlePutPause(w, r, now)
+	// The tier list takes either token: the client's is the owner's box on
+	// the laptop, the host's is boxd's own page.
+	case r.URL.Path == "/v1/fleet" && r.Method == http.MethodGet:
+		if !s.authorizeAny(w, r) {
+			return
+		}
+		s.handleFleet(w)
+	case r.URL.Path == "/v1/fleet/priorities" && r.Method == http.MethodPut:
+		if !s.authorizeAny(w, r) {
+			return
+		}
+		s.handlePutPriorities(w, r, now)
 	case r.URL.Path == "/v1/notes" && r.Method == http.MethodGet:
 		if !s.authorizeAny(w, r) {
 			return

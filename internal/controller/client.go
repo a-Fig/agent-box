@@ -115,6 +115,35 @@ func (c *Client) SetCloudPause(ctx context.Context, paused bool, by string) (Clo
 	return out, nil
 }
 
+// Fleet calls GET /v1/fleet with either bearer token: the cloud pause and the
+// tier list (#537). An error means neither can be trusted, so callers treat
+// it as paused, as they do CloudPause's.
+func (c *Client) Fleet(ctx context.Context) (Fleet, error) {
+	var out Fleet
+	if err := c.doJSON(ctx, http.MethodGet, "/v1/fleet", true, nil, &out); err != nil {
+		return Fleet{}, err
+	}
+	return out, nil
+}
+
+// PutPriorities calls PUT /v1/fleet/priorities with either bearer token. hosts
+// replaces the whole list (nil clears it, as an empty map does), and the
+// answer is the list as the manager now holds it.
+func (c *Client) PutPriorities(ctx context.Context, hosts map[string]int, by string) (Priorities, error) {
+	if hosts == nil {
+		hosts = map[string]int{}
+	}
+	body, err := json.Marshal(Priorities{Hosts: hosts, By: by})
+	if err != nil {
+		return Priorities{}, fmt.Errorf("controller: encode priorities: %w", err)
+	}
+	var out Priorities
+	if err := c.doJSON(ctx, http.MethodPut, "/v1/fleet/priorities", true, body, &out); err != nil {
+		return Priorities{}, err
+	}
+	return out, nil
+}
+
 // Notes calls GET /v1/notes: every host's notes (#478).
 func (c *Client) Notes(ctx context.Context) (NotesResponse, error) {
 	var out NotesResponse

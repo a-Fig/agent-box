@@ -13,6 +13,7 @@ import {
   requiredRole,
   toRFC3339,
 } from "./http.js";
+import { checkPriorities, prioritiesJSON } from "./priorities.js";
 import { NOTES_HISTORY, NoteError, applyAppend, applyPut, notesJSON } from "./notes.js";
 
 export const DAILY_LIMIT = 100000;
@@ -103,7 +104,8 @@ export class Fleet {
       )`
     );
     // Small settings and marks: "viewer_seen_at" is when an owner last made an /api/* request,
-    // "cloud_pause" the pause on cloud launches as cloud-pause.json.
+    // "cloud_pause" the pause on cloud launches as cloud-pause.json, "priorities" the tier list
+    // as priorities.json (#537).
     this.#sql.exec(
       `CREATE TABLE IF NOT EXISTS meta (
         key TEXT PRIMARY KEY,
@@ -241,6 +243,33 @@ export class Fleet {
     return p;
   }
 
+  /**
+   * The tier list as priorities.json, {hosts: {}} if nobody has set it; null if its row can't be
+   * read, which is an error rather than "no priorities".
+   * @returns {{ hosts: Record<string, number>, by?: string, at?: string } | null}
+   */
+  priorities() {
+    this.#ensureSchema();
+    const rows = this.#sql.exec("SELECT value FROM meta WHERE key = 'priorities'").toArray();
+    if (rows.length === 0) return { hosts: {} };
+    try {
+      const p = JSON.parse(rows[0].value);
+      if (isPlainObject(p) && isPlainObject(p.hosts)) return prioritiesJSON(p);
+    } catch {
+      // falls through to null
+    }
+    return null;
+  }
+
+  // Replaces the whole list with body's; by is who set it.
+  #setPriorities(body, nowIso) {
+    const checked = checkPriorities(body);
+    if (checked.error) return jsonError(400, "bad_request", checked.error);
+    const p = prioritiesJSON({ hosts: checked.hosts, by: checked.by, at: nowIso });
+    this.#setMeta("priorities", JSON.stringify(p));
+    return jsonResponse(200, p);
+  }
+
   #pollSec(nowMs) {
     const seen = Date.parse(this.viewerSeenAt() ?? "");
     return Number.isFinite(seen) && nowMs - seen <= VIEWER_WINDOW_MS ? FAST_POLL_SEC : SLOW_POLL_SEC;
@@ -315,6 +344,10 @@ export class Fleet {
         return jsonError(400, "bad_request", "The body needs a boolean paused.");
       }
       return jsonResponse(200, this.#setCloudPause(body.paused, by, nowIso));
+    }
+    if (matched.route === "priorities") {
+      // by is the Access email, whatever the body says.
+      return this.#setPriorities(isPlainObject(body) ? { ...body, by } : body, nowIso);
     }
     return this.#queueControl(request.headers.get("x-agent-box-host") ?? "", matched.path, body, by, now.getTime());
   }
@@ -492,6 +525,15 @@ export class Fleet {
     if (matched.route === "cloud_pause") {
       if (request.method === "GET") return jsonResponse(200, this.cloudPause());
       return this.#putCloudPause(request, nowIso);
+    }
+
+    if (matched.route === "fleet") {
+      const priorities = this.priorities();
+      if (priorities === null) return jsonError(500, "internal", "Can't read the saved priorities.");
+      return jsonResponse(200, { cloudPause: this.cloudPause(), priorities });
+    }
+    if (matched.route === "priorities") {
+      return this.#setPriorities(await readJSON(request), nowIso);
     }
 
     if (matched.route === "notes") {

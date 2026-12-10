@@ -6,6 +6,7 @@ import {
   MAX_BODY_BYTES,
   MAX_CONTROL_BYTES,
   MAX_PAUSE_BYTES,
+  MAX_PRIORITIES_BYTES,
   MAX_RESULT_REQUEST_BYTES,
   isApiPath,
   jsonError,
@@ -98,15 +99,16 @@ async function handleApi(request, env, verify) {
     const value = request.headers.get(name);
     if (value !== null) headers.set(name, value);
   }
+  const url = new URL(request.url);
   let body;
   if (request.method === "POST") {
-    const limited = await readLimitedBody(request, MAX_CONTROL_BYTES);
+    const limit = url.pathname === "/api/fleet/priorities" ? MAX_PRIORITIES_BYTES : MAX_CONTROL_BYTES;
+    const limited = await readLimitedBody(request, limit);
     if (limited.tooLarge) {
-      return jsonError(413, "too_large", `Request body exceeds the ${MAX_CONTROL_BYTES}-byte limit.`);
+      return jsonError(413, "too_large", `Request body exceeds the ${limit}-byte limit.`);
     }
     body = limited.bytes;
   }
-  const url = new URL(request.url);
   return fleetStub(env).fetch(new Request(url.toString(), { method: request.method, headers, body }));
 }
 
@@ -140,6 +142,7 @@ const BODY_LIMITS = {
   host_state: MAX_BODY_BYTES,
   command_result: MAX_RESULT_REQUEST_BYTES,
   cloud_pause: MAX_PAUSE_BYTES,
+  priorities: MAX_PRIORITIES_BYTES,
   host_notes: MAX_NOTES_REQUEST_BYTES,
   note_log: MAX_NOTES_REQUEST_BYTES,
 };
