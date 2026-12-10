@@ -2229,7 +2229,13 @@ func (a *App) attach(ctx context.Context, id jobID, wait time.Duration, source *
 		return r, nil
 	}
 	if follow.Err() != nil {
-		fmt.Fprintf(a.Err, "box: job %s is still running; reattach with: box job %s\n", job, job)
+		// Say how long it waited, so a wait that ran out reads as one (#316):
+		// a job that seems to outlast its wait has often not started yet.
+		after := ""
+		if wait > 0 && ctx.Err() == nil {
+			after = "after " + wait.String() + ", "
+		}
+		fmt.Fprintf(a.Err, "box: %sjob %s is still running; reattach with: box job %s\n", after, job, job)
 		r.State, r.Code = stateDetached, exitDetached
 		return r, nil
 	}
