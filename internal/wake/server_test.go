@@ -11,6 +11,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/a-Fig/agent-box/internal/mode"
 )
 
 type fakeReader struct {
@@ -21,6 +23,9 @@ type fakeReader struct {
 	machErr  error
 	upCalls  int
 	machines int
+	machine  *Machine // what Machine reads; nil is a machine with room
+	limits   []string // the caps Limit was asked to set
+	limitErr error
 
 	notReady bool   // up, and its services don't answer
 	startErr error  // what Start fails with
@@ -124,7 +129,29 @@ func (f *fakeReader) Machine(context.Context) (Machine, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.machines++
-	return Machine{CPUPct: 4, MemTotal: 16 << 30, MemFree: 8 << 30, DiskFree: 50 << 30}, f.machErr
+	if f.machine != nil {
+		return *f.machine, f.machErr
+	}
+	return Machine{CPUPct: 4, CPUs: 8, MemTotal: 16 << 30, MemFree: 8 << 30, DiskFree: 50 << 30}, f.machErr
+}
+
+func (f *fakeReader) Limit(_ context.Context, cpus int, memory int64) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.limits = append(f.limits, fmt.Sprintf("%d CPUs, %s", cpus, mode.FormatBytes(memory)))
+	return f.limitErr
+}
+
+func (f *fakeReader) limited() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.limits...)
+}
+
+func (f *fakeReader) setMachine(m Machine) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.machine = &m
 }
 
 func (f *fakeReader) set(up bool) {
@@ -565,7 +592,7 @@ func TestStartForACallerWhoHasGoneStartsNothing(t *testing.T) {
 	srv := &Server{Owners: []string{"owner@example.com"}, ViaServe: fromServe, Read: read}
 	ctx, cancel := context.WithCancel(context.Background())
 	read.duringUp = cancel // the caller goes while the machine is being read
-	if st, err := srv.start(ctx); err == nil {
+	if st, err := srv.start(ctx, mode.Size{Name: "small", SharedCPUs: 1, Memory: "2GiB"}); err == nil {
 		t.Fatalf("start for a caller who had gone = %+v", st)
 	}
 	if starts, _ := read.counts(); starts != 0 || srv.starting {

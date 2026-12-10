@@ -194,6 +194,9 @@ func (a *App) probeFleetCandidate(ctx context.Context, host fleetHost, req pickR
 		c := fleetCandidate{Host: host, Priority: host.Priority, Reachable: true}
 		if why := noWake(st, a.clock()); why != "" {
 			c.Unavailable, c.asleep = why, true
+		} else if why := busyWhy(st, sz); why != "" {
+			// The machine is someone's own, and in use: the host is full for this run.
+			c.Unavailable, c.asleep = why, true
 		} else {
 			c.Asleep = &st
 		}

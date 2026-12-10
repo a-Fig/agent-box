@@ -3,7 +3,8 @@
 // runtime is up, so box can show the host as asleep without waking it.
 //
 // The waker serves GET /v1/state and POST /v1/start on the tailnet, to the owner only.
-// Looking never starts the runtime. The waker shuts the runtime down once it has idled,
+// Looking never starts the runtime, and a start is refused while the machine is too busy
+// for the run (room.go). The waker shuts the runtime down once it has idled,
 // after the runtime itself agrees that it holds nothing.
 package wake
 
@@ -14,6 +15,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 )
@@ -37,9 +39,10 @@ const StartHeader = "X-Agent-Box-Wake"
 type Machine struct {
 	At       time.Time `json:"at"`
 	CPUPct   float64   `json:"cpuPct"`
-	MemTotal int64     `json:"memTotal"` // bytes
-	MemFree  int64     `json:"memFree"`  // bytes
-	DiskFree int64     `json:"diskFree"` // bytes free where the runtime keeps its disk
+	CPUs     int       `json:"cpus,omitempty"` // logical CPUs
+	MemTotal int64     `json:"memTotal"`       // bytes
+	MemFree  int64     `json:"memFree"`        // bytes
+	DiskFree int64     `json:"diskFree"`       // bytes free where the runtime keeps its disk
 }
 
 // State is GET /v1/state's answer.
@@ -70,7 +73,15 @@ func (s State) Asleep() bool { return s.Runtime != Ready }
 type Client struct {
 	URL  string       // the waker's base URL, like https://laptop.tailnet.ts.net:7790
 	HTTP *http.Client // nil uses a client with a 5s timeout
+	// Size is the box size the run that wakes the host asks for: the waker starts the
+	// runtime only when a box of it fits in what the machine has free. "" is medium.
+	Size string
 }
+
+// BusyError is the waker's refusal to start a runtime on a machine too busy for the run.
+type BusyError struct{ Why string }
+
+func (e *BusyError) Error() string { return "its machine is in use: " + e.Why }
 
 // startCallTimeout is how long Start waits for the waker's answer. The waker reads the
 // machine afresh before it starts anything, which a busy machine can take seconds over.
@@ -98,6 +109,9 @@ func (c Client) do(ctx context.Context, method, path string) (State, error) {
 			hc.Timeout = startCallTimeout
 		}
 	}
+	if method == http.MethodPost && c.Size != "" {
+		path += "?size=" + url.QueryEscape(c.Size)
+	}
 	req, err := http.NewRequestWithContext(ctx, method, strings.TrimRight(c.URL, "/")+path, nil)
 	if err != nil {
 		return State{}, err
@@ -113,6 +127,9 @@ func (c Client) do(ctx context.Context, method, path string) (State, error) {
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxState))
 	if err != nil {
 		return State{}, err
+	}
+	if resp.StatusCode == http.StatusConflict {
+		return State{}, &BusyError{Why: strings.TrimSpace(string(body))}
 	}
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusAccepted {
 		return State{}, fmt.Errorf("waker answered %s: %s", resp.Status, strings.TrimSpace(string(body)))

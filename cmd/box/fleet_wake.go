@@ -2,11 +2,13 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
 	"time"
 
+	"github.com/a-Fig/agent-box/internal/mode"
 	"github.com/a-Fig/agent-box/internal/version"
 	"github.com/a-Fig/agent-box/internal/wake"
 )
@@ -72,6 +74,23 @@ func noWake(st wake.State, now time.Time) string {
 	return ""
 }
 
+// busyWhy is why a run of size sz won't wake a host whose waker says st: its machine hasn't
+// room for the box now, after what is kept for the person using it (wake.Machine.Fits).
+// The waker checks the same on a fresh reading before it starts anything. A state with no
+// machine reading is let through to the waker, which refuses it there.
+func busyWhy(st wake.State, sz mode.Size) string {
+	if st.Machine == nil || sz.GPU {
+		return ""
+	}
+	if sz.Name == "" {
+		sz, _ = mode.LookupSize(mode.DefaultSize)
+	}
+	if why := st.Machine.Fits(sz); why != "" {
+		return "asleep, and its machine is in use: " + why
+	}
+	return ""
+}
+
 func sleepCtx(ctx context.Context, d time.Duration) error {
 	t := time.NewTimer(d)
 	defer t.Stop()
@@ -95,8 +114,14 @@ func (a *App) wakeCandidate(ctx context.Context, c fleetCandidate, req pickReque
 	}
 	fmt.Fprintf(a.Err, "box: waking %s, about 20-30 s\n", host.Name)
 	wctx, cancel := context.WithTimeout(ctx, wakeTimeout)
-	_, err := a.wakeClient(host).Wake(wctx, wakePoll, sleepCtx)
+	waker := a.wakeClient(host)
+	waker.Size = req.Size.Name
+	_, err := waker.Wake(wctx, wakePoll, sleepCtx)
 	cancel()
+	var busy *wake.BusyError
+	if errors.As(err, &busy) {
+		return gone(busy.Error())
+	}
 	if err != nil {
 		return gone(fmt.Sprintf("couldn't wake it: %v", err))
 	}
@@ -158,7 +183,7 @@ func (a *App) asleepReport(host fleetHost, st wake.State) StatusReport {
 }
 
 // asleepLine is the text after an asleep host's name, like
-// "asleep, runtime off for 2h10m; machine 12% CPU, 9.1GiB of 15.8GiB RAM free, 80GiB disk free".
+// "asleep, runtime off for 2h10m; machine 12% CPU, 9.1GiB of 15.8GiB RAM free, 80GiB disk free; room for a medium box".
 func asleepLine(host fleetHostStatus) string {
 	var b strings.Builder
 	b.WriteString("asleep, runtime " + host.Runtime)
@@ -178,6 +203,11 @@ func asleepLine(host fleetHostStatus) string {
 		fmt.Fprintf(&b, "; machine %.0f%% CPU, %s of %s RAM free, %s disk free", m.CPUPct, gib(m.MemFree), gib(m.MemTotal), gib(m.DiskFree))
 		if age := host.now.Sub(m.At); !m.At.IsZero() && age >= 5*time.Minute {
 			b.WriteString(" (read " + shortDuration(age.Round(time.Minute)) + " ago)")
+		}
+		if size := m.Largest(); size != "" {
+			b.WriteString("; room for a " + size + " box")
+		} else {
+			b.WriteString("; no room for a box now")
 		}
 	}
 	return b.String()

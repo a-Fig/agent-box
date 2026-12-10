@@ -3,6 +3,7 @@ package wake
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -10,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/a-Fig/agent-box/internal/mode"
 )
 
 // Reader is the waker's hold on its own machine: what it reads of it, and the runtime it
@@ -34,6 +37,8 @@ type Reader interface {
 	// Drain is Idle, and when the runtime holds nothing it refuses new runs from then on,
 	// so none lands while it is shut down.
 	Drain(ctx context.Context) (drained bool, holds string, err error)
+	// Limit caps what all boxes together may be launched with, on a runtime that is up.
+	Limit(ctx context.Context, cpus int, memory int64) error
 }
 
 // LoginHeader is the header `tailscale serve` sets to the caller's tailnet login, as for
@@ -112,6 +117,8 @@ type Server struct {
 	stopping  bool      // an idle shutdown is under way
 	stopSince time.Time // when it began
 	wantStart bool      // a start was asked for during it, and follows it
+	wantSize  mode.Size // the size that start's run asked for
+	budget    Budget    // what the machine had for boxes when the start under way began
 
 	refusedMu sync.Mutex
 	refusedAt time.Time // when a request ViaServe couldn't judge was last logged
@@ -158,7 +165,18 @@ func (s *Server) Handler() http.Handler {
 			http.Error(w, "a start needs the header "+StartHeader+": 1", http.StatusForbidden)
 			return
 		}
-		st, err := s.start(r.Context())
+		// The run's size: a client from before sizes asks for none, and is taken as the
+		// default, which is what it would launch.
+		size, ok := mode.LookupSize(r.URL.Query().Get("size"))
+		if !ok {
+			size, _ = mode.LookupSize(mode.DefaultSize)
+		}
+		st, err := s.start(r.Context(), size)
+		var busy *BusyError
+		if errors.As(err, &busy) {
+			http.Error(w, busy.Why, http.StatusConflict)
+			return
+		}
 		if err != nil {
 			http.Error(w, "can't start the runtime: "+err.Error(), http.StatusServiceUnavailable)
 			return
@@ -288,8 +306,9 @@ func (s *Server) readLocked(ctx context.Context) (State, error) {
 // It doesn't wait: a caller reads /v1/state until that says ready or failed. A start that
 // is under way is every caller's, so two callers cause one start. Only a runtime that is
 // off is started, so the one a failed start shuts down is one that start brought up, never
-// one its owner already had running.
-func (s *Server) start(ctx context.Context) (State, error) {
+// one its owner already had running. And only on a machine with room for a box of size now,
+// by a reading taken for this start: box's own reading may be old by the time it asks.
+func (s *Server) start(ctx context.Context, size mode.Size) (State, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.starting {
@@ -297,8 +316,18 @@ func (s *Server) start(ctx context.Context) (State, error) {
 	}
 	if s.stopping {
 		// The shutdown isn't called off: the runtime already refuses runs. The start
-		// follows it, and the caller reads the state until that says ready.
-		s.wantStart = true
+		// follows it, and the caller reads the state until that says ready. The machine
+		// is read for it now, and again once the runtime is down.
+		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), readTimeout)
+		m, err := s.Read.Machine(rctx)
+		cancel()
+		if err != nil {
+			return State{}, &BusyError{Why: "the machine's free memory and CPU can't be read"}
+		}
+		if why := m.Fits(size); why != "" {
+			return State{}, &BusyError{Why: why}
+		}
+		s.wantStart, s.wantSize = true, size
 		return s.stoppingState(), nil
 	}
 	// A fresh look, whatever the last reading said: the caller is about to act on it.
@@ -313,7 +342,16 @@ func (s *Server) start(ctx context.Context) (State, error) {
 	if err := ctx.Err(); err != nil {
 		return State{}, err
 	}
+	// A machine that can't be read is one whose room nobody knows: it starts nothing.
+	if st.Machine == nil {
+		return State{}, &BusyError{Why: "the machine's free memory and CPU can't be read"}
+	}
+	if why := st.Machine.Fits(size); why != "" {
+		s.logf("boxwake: no start: %s", why)
+		return State{}, &BusyError{Why: why}
+	}
 	s.starting, s.startSince, s.failed = true, s.now().UTC(), ""
+	s.budget = st.Machine.Budget()
 	go s.runStart()
 	return s.startingState(), nil
 }
@@ -366,6 +404,20 @@ func (s *Server) runStart() {
 		}
 		if s.sleep(ctx, startPoll) != nil {
 			err = fmt.Errorf("not ready after %s: %s", timeout, waiting)
+		}
+	}
+	// The boxes' caps follow what the machine had free when this start began, so runs that
+	// arrive while it is up fill that and no more. Incus refuses a cap below what the host's
+	// stopped repo boxes already hold; the caps then stay as the last start left them, and
+	// the run that asked still fits, since the start checked its size.
+	s.mu.Lock()
+	budget := s.budget
+	s.mu.Unlock()
+	if cpus, memory := budget.Caps(); err == nil && cpus > 0 {
+		if lerr := s.Read.Limit(ctx, cpus, memory); lerr != nil {
+			s.logf("boxwake: the boxes' caps couldn't be set to %d CPUs (limits.cpu) and %s, and stay as they were: %v", cpus, mode.FormatBytes(memory), lerr)
+		} else {
+			s.logf("boxwake: boxes capped at %d CPUs (limits.cpu) and %s for this start", cpus, mode.FormatBytes(memory))
 		}
 	}
 	if err != nil {
@@ -497,6 +549,17 @@ func (s *Server) shutDown() {
 		s.ours = false // whoever starts it next, it isn't this start's any more
 	}
 	if want && down {
+		// The start that waited was let in by a reading from before the shutdown, with the
+		// runtime's memory still taken. The machine is read again: for the caps, and
+		// because the run must still fit. If it doesn't, the caller finds the runtime off.
+		rctx, cancel := context.WithTimeout(context.Background(), readTimeout)
+		m, err := s.Read.Machine(rctx)
+		cancel()
+		if err != nil || m.Fits(s.wantSize) != "" {
+			s.logf("boxwake: no start after the shutdown: the machine has no room for the run now")
+			return
+		}
+		s.budget = m.Budget()
 		s.starting, s.startSince, s.failed = true, s.now().UTC(), ""
 		go s.runStart()
 	}
