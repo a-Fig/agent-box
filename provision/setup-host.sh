@@ -167,10 +167,9 @@ MAX_BOXES=${AGENTS_MAX_BOXES:-$d_boxes}
 DISK_CAP=${AGENTS_DISK_CAP:-$d_disk}
 POOL_SIZE=${AGENTS_POOL_SIZE:-$d_pool}
 
-# An overflow host's distro is up for minutes at a time, so a timer that waits 10 or 15 minutes
-# after boot would never fire there: the certificate would run out after 90 days, and boxd would
-# never update. On such a host the timer fires soon after each start instead. Both jobs do
-# nothing when nothing is due.
+# An overflow host's distro is up for minutes at a time, so a timer that waits 10 minutes after
+# boot would never fire there, and the certificate would run out after 90 days. On such a host the
+# timer fires soon after each start instead. Its job does nothing when nothing is due.
 overflow_timer() {
   [ "$OVERFLOW" -eq 1 ] || return 0
   install -d -m 0755 "/etc/systemd/system/$1.timer.d"
@@ -796,7 +795,6 @@ PY
   install -m 0755 "$HERE/update-boxd.sh" /usr/local/sbin/agent-box-update-boxd
   install -m 0644 "$HERE/systemd/agent-box-update.service" "$HERE/systemd/agent-box-update.timer" /etc/systemd/system/
   systemctl daemon-reload
-  overflow_timer agent-box-update 2min
   systemctl enable --now agent-box-update.timer >/dev/null 2>&1
   note "agent-box-update.timer enabled; a boxd that isn't a release is left alone (AGENT_BOX_NO_UPDATE=1 in /etc/agent-box/update.env turns it off)"
 fi
