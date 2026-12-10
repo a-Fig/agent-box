@@ -36,16 +36,16 @@ func TestRunTimesOf(t *testing.T) {
 	old.StartedAt = goldenNow.Add(-48 * time.Hour)
 	jobs = append(jobs, lost, old, ran(103, 130, time.Hour, nil)) // none of these count
 	rt := dash.RunTimesOf(jobs, goldenNow.Add(-24*time.Hour), goldenNow)
-	if want := (dash.RunTimes{Jobs: 100, Mean: 51, P10: 10, P50: 50, P90: 90, P99: 99, Max: 100}); rt.All != want {
+	if want := (dash.RunTimes{Jobs: 100, Mean: 51, P10: 10, P25: 25, P50: 50, P75: 75, P90: 90, P99: 99, Max: 100}); rt.All != want {
 		t.Errorf("all: %+v, want %+v", rt.All, want)
 	}
-	if f := rt.ByResult["fail"]; f.Jobs != 10 || f.P50 != 5 || f.P99 != 10 {
+	if f := rt.ByResult["fail"]; f.Jobs != 10 || f.P25 != 3 || f.P50 != 5 || f.P75 != 8 || f.P99 != 10 {
 		t.Errorf("failed: %+v", f)
 	}
 	if rt.ByRepo["widget"].Jobs != 100 || rt.BySize["medium"].Jobs != 100 || rt.ByKind["go-test"].Jobs != 100 {
 		t.Errorf("splits: %+v", rt)
 	}
-	if one := dash.RunTimesOf(jobs[:1], goldenNow.Add(-24*time.Hour), goldenNow).All; one.P10 != 100 || one.P99 != 100 {
+	if one := dash.RunTimesOf(jobs[:1], goldenNow.Add(-24*time.Hour), goldenNow).All; one.P10 != 100 || one.P25 != 100 || one.P75 != 100 || one.P99 != 100 {
 		t.Errorf("one job: %+v", one)
 	}
 	if none := dash.RunTimesOf(nil, goldenNow, goldenNow); none.All != (dash.RunTimes{}) || none.ByRepo == nil {
