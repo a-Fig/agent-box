@@ -357,7 +357,9 @@ func TestDigestShortensTail(t *testing.T) {
 	}
 	b.WriteString("--- FAIL: TestX\nFAIL\n")
 	lines := b.String()
-	oneLine := strings.Repeat("\u2713", 3<<10) + "\n" // 9 KiB, one newline at the very end
+	// 9 KiB of 3-byte runes and one newline, at the very end, shifted a byte so the cut lands
+	// inside a rune.
+	oneLine := strings.Repeat("\u2713", 3<<10) + "!\n"
 	fail := "FAIL: 1 of 9 tests failed (go test)\n"
 	result := func(r JobResult, log string) (text, tail string) {
 		res := jobResult(r, nil, log, nil)

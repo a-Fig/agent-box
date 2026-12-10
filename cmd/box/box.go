@@ -1616,7 +1616,7 @@ func (a *App) runOnHost(ctx context.Context, o RunOpts, sz mode.Size, targetHost
 		if ok {
 			fmt.Fprintln(a.Err, "box: using the recorded result after the log stream ended")
 			r.State, r.Code, r.Digest, err = stateDone, end.Code, end.Digest, nil
-			recoveredEnd = true
+			r.recorded, recoveredEnd = true, true
 		}
 	}
 	switch {

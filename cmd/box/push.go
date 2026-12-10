@@ -410,7 +410,7 @@ func (a *App) exists(job, ext string) bool {
 }
 
 // markRead marks a pushed job notified once box_job or box job has given
-// its end to the session the push was for: the agent has the full result,
+// its end to the session the push was for: the agent has the details,
 // so the watcher needn't push it, and box job deletes a throwaway at once,
 // so a later push would say a box is kept that is gone (#76). Read from
 // anywhere else (a person's terminal, another session), the push still goes.
@@ -837,20 +837,20 @@ func (r jobRecord) context() string {
 // because the agent may read the result with box_job too (#182): a clean
 // pass is one line; a test failure is its digest (#57), which names what the
 // agent reads next; any other failure is its last endedLines lines. box_job
-// always has the full result, and the message says so.
+// always has the details, and the message says so.
 func endedMessage(r jobRecord, e jobEnd) string {
 	head := fmt.Sprintf("box: job %s ended, exit %d, after %s", r.noticeJob(), e.Code, elapsed(time.Duration(e.Took)*time.Second))
 	if why := shortReason(r.Reason); why != "" {
 		head += " (" + why + ")" // which run this is, after compaction or among parallel runs
 	}
-	where := fmt.Sprintf("Full result: box_job id %s. Artifacts: box_pull, before this repo's next run.", r.Job)
+	where := fmt.Sprintf("Details: box_job id %s. Artifacts: box_pull, before this repo's next run.", r.Job)
 	if r.Host != nil && r.Host.Kind != "" {
-		where = fmt.Sprintf("Full result: box_job id %s.", r.Job)
+		where = fmt.Sprintf("Details: box_job id %s.", r.Job)
 		if r.Host.Mode == cloudModeSandbox {
-			where = fmt.Sprintf("Full result: box_job id %s. Artifacts: box_pull while the sandbox is kept.", r.Job)
+			where = fmt.Sprintf("Details: box_job id %s. Artifacts: box_pull while the sandbox is kept.", r.Job)
 		}
 	} else if r.New {
-		where = fmt.Sprintf("Full result: box_job id %s. Artifacts: box_pull; box and log kept up to %d minutes (after %d, a queued job or another launch that needs the room can take them).", r.Job, int(endedKeep.Minutes()), int(jobrun.PullGrace.Minutes()))
+		where = fmt.Sprintf("Details: box_job id %s. Artifacts: box_pull; box and log kept up to %d minutes (after %d, a queued job or another launch that needs the room can take them).", r.Job, int(endedKeep.Minutes()), int(jobrun.PullGrace.Minutes()))
 	}
 	digest := strings.TrimRight(mask.Mask(e.Digest), "\n")
 	failed := testsFailed(digest)
