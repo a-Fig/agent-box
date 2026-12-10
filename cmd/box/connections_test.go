@@ -276,7 +276,11 @@ func TestConnectionsAddCloudflare(t *testing.T) {
 		t.Fatalf("not signed in: %+v", res)
 	}
 	os.MkdirAll(dir, 0o700)
-	if err := os.WriteFile(filepath.Join(dir, "controller.json"), []byte(`{"url":"https://c.example.workers.dev","token_file":"t"}`), 0o644); err != nil {
+	tok := filepath.Join(dir, "controller-token")
+	if err := os.WriteFile(tok, []byte("tok\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "controller.json"), []byte(`{"url":"https://c.example.workers.dev","token_file":"`+filepath.ToSlash(tok)+`"}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	calls := len(r.calls)
@@ -285,6 +289,13 @@ func TestConnectionsAddCloudflare(t *testing.T) {
 	}
 	if len(r.calls) != calls {
 		t.Errorf("ran wrangler for a second connect: %v", r.calls[calls:])
+	}
+	// A controller.json that can't be read is mended from a terminal too, and the refusal says so.
+	if err := os.WriteFile(filepath.Join(dir, "controller.json"), []byte(`{`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.connectionsCall(context.Background())("add", `{"kind":"cloudflare"}`); err == nil || !strings.Contains(err.Error(), "can't be used") {
+		t.Fatalf("broken controller.json: %v", err)
 	}
 }
 

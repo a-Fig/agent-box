@@ -273,7 +273,8 @@ const connections = {
   leave() {
     open = null;
     drafts.clear();
-    results.clear();
+    // A controller's Connect result holds what is left to do on each host: keep it.
+    for (const key of results.keys()) if (key !== "kind:cloudflare") results.delete(key);
   },
   update(el) {
     if (!inApp()) return el.replaceChildren(tabPage());

@@ -619,9 +619,13 @@ func (a *App) connectionsCall(ctx context.Context) func(op, arg string) (any, er
 			if !ok || !k.Connectable {
 				return nil, fmt.Errorf("%q can't be connected from the page", req.Kind)
 			}
-			if k.Once && controllerConfigured() {
+			if k.Once {
 				// box setup cloudflare again makes new tokens, which every host would have to copy.
-				return nil, fmt.Errorf("the %s is connected already; box setup %s in a terminal sets it up again, with new tokens", strings.ToLower(k.Label), k.ID)
+				if cfg, _, err := configuredController(); err != nil {
+					return nil, fmt.Errorf("controller.json can't be used (%v); box setup %s in a terminal sets the %s up again, with new tokens", err, k.ID, strings.ToLower(k.Label))
+				} else if cfg != nil {
+					return nil, fmt.Errorf("the %s is connected already; box setup %s in a terminal sets it up again, with new tokens", strings.ToLower(k.Label), k.ID)
+				}
 			}
 			args, stdin, secrets := []string{k.ID}, "", false
 			for _, f := range k.Connect {
@@ -635,7 +639,11 @@ func (a *App) connectionsCall(ctx context.Context) func(op, arg string) (any, er
 			if secrets {
 				args = append(args, "--token-in", "-")
 			}
-			code = runSetup(ctx, &app, args, strings.NewReader(stdin))
+			// A stalled download or deploy would otherwise hold the spinner, and every other change,
+			// until the window closes; ten minutes covers Modal's first image build.
+			actx, cancel := context.WithTimeout(ctx, connectTimeout)
+			code = runSetup(actx, &app, args, strings.NewReader(stdin))
+			cancel()
 		case "set":
 			k, ok := connKindOf(req.Kind)
 			if !ok {
@@ -700,12 +708,8 @@ func (a *App) reprobeCloud(ctx context.Context, name string) {
 	}
 }
 
-// controllerConfigured says whether controller.json names a controller, or can't be read (and so
-// may): either way the page doesn't set one up over it.
-func controllerConfigured() bool {
-	cfg, _, err := configuredController()
-	return err != nil || cfg != nil
-}
+// connectTimeout bounds Connect on the Connections page (box setup run for it).
+const connectTimeout = 10 * time.Minute
 
 // shortDuration is d as a person types it: 1h rather than 1h0m0s.
 func shortDuration(d time.Duration) string {
