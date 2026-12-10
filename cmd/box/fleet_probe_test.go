@@ -208,6 +208,44 @@ func TestProbeFleetCandidateTimeoutIsolation(t *testing.T) {
 		gpuKey:              "allow",
 	}
 
+	// One box that doesn't answer its idle check costs its own room, not the host's (#535).
+	t.Run("a box that doesn't answer keeps the host's capacity", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), 120*time.Millisecond)
+		defer cancel()
+		now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+		insts, _ := json.Marshal([]instance{
+			{Name: "repo", Status: "Running", Config: map[string]string{mode.SizeKey: "medium", expiresKey: now.Add(24 * time.Hour).Format(time.RFC3339)}},
+			{Name: "kept", Status: "Running", Config: map[string]string{mode.SizeKey: "medium", throwawayKey: "true", expiresKey: now.Add(20 * time.Minute).Format(time.RFC3339)}},
+		})
+		a := newApp()
+		a.Now = func() time.Time { return now }
+		a.R = fleetTestRunner(func(ctx context.Context, cmd Cmd) (Result, error) {
+			switch cmd.Args[2] {
+			case "list":
+				return Result{Stdout: string(insts)}, nil
+			case "exec":
+				<-ctx.Done()
+				return Result{}, ctx.Err()
+			}
+			res, _ := respondHealthyProject(cmd, keys, "")
+			return res, nil
+		})
+		req := pickRequest{Repo: "repo"}
+		start := time.Now()
+		cands := a.probeFleetCandidates(ctx, []fleetHost{{Name: "pc", Remote: "pc", Project: mode.Project}}, req, "")
+		if took := time.Since(start); took > 5*time.Second { // the idle check ends with the probe
+			t.Errorf("the probe outlived its limit by %s", took)
+		}
+		c := cands[0]
+		// 3 instances allowed and 2 taken: the silent box isn't counted as room.
+		if c.Error != "" || len(c.Sizes) == 0 || c.Sizes[0].Fits != 1 || c.RepoBox == nil {
+			t.Fatalf("candidate = %+v", c)
+		}
+		if pick := pickFleetHost(cands, req); pick.Action != pickStart {
+			t.Fatalf("pick = %+v, want start", pick)
+		}
+	})
+
 	t.Run("timeout during Incus probe fails closed", func(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), 120*time.Millisecond)
 		defer cancel()

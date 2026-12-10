@@ -137,22 +137,46 @@ func (a *App) probeHostStatus(ctx context.Context, opts hostProbeOpts) hostStatu
 			MaxBoxes: -1, SlotsFree: -1, Error: firstLine(err.Error()),
 		}}
 	}
-	// Each incus call is a round trip to the host, about a second from the laptop, and a fleet
-	// probe has fleetProbeTimeout for all of them (#535). So the project's config is one read,
-	// and the reads that don't depend on each other run together.
+	var repoBox *instance
+	repoBoxThrowaway := false
+	repoBoxOtherOrigin := false
+	if opts.repoName != "" {
+		repoBox = find(insts, opts.repoName)
+	}
+	if repoBox != nil {
+		repoBoxThrowaway = repoBox.Config[throwawayKey] == "true"
+		if !repoBoxThrowaway && opts.checkOrigin {
+			if have := repoBox.Config[jobrun.RepoOriginKey]; have != "" && have != opts.repoOriginKey {
+				repoBoxOtherOrigin = true
+				repoBox = nil
+			}
+		}
+	}
+	// Each incus call is a round trip to the host, 0.4-3 s from the laptop and now and then 6 s
+	// or more (2026-12-10), and a fleet probe has fleetProbeTimeout for all of them (#535). So
+	// the project's config is one read, and everything that needs only the instance list runs
+	// together. The idle checks and the job list, inside boxes, get less time, and a late
+	// one costs only what it would have said: that box isn't counted as room, or its jobs aren't listed.
+	guestCtx, cancel := context.WithTimeout(ctx, guestReadTimeout)
+	defer cancel()
 	var (
 		cfg            map[string]string
 		cfgErr, resErr error
 		resources      map[string]projectResource
 		ended          map[string]bool
+		repoJobs       []JobInfo
+		repoJobsErr    error
 		wg             sync.WaitGroup
 	)
 	wg.Go(func() { cfg, cfgErr = a.projectConfigStrict(ctx) })
 	wg.Go(func() { resources, resErr = a.projectResourcesStrict(ctx) })
 	wg.Go(func() {
 		now := a.Now()
-		ended = a.endedJobs(ctx, insts, func(in instance) bool { return keptThrowawayConfig(in, now) || idleRepoConfig(in, now) })
+		ended = a.endedJobs(guestCtx, insts, func(in instance) bool { return keptThrowawayConfig(in, now) || idleRepoConfig(in, now) })
 	})
+	if repoBox != nil && repoBox.Status == "Running" {
+		wg.Go(func() { repoJobs, repoJobsErr = a.boxJobs(guestCtx, repoBox.Name) })
+	}
 	wg.Wait()
 	if cfgErr != nil && opts.strictCaps {
 		return failCap(cfgErr)
@@ -256,32 +280,14 @@ func (a *App) probeHostStatus(ctx context.Context, opts hostProbeOpts) hostStatu
 		s.Sizes = slices.DeleteFunc(s.Sizes, func(sz SizeRoom) bool { return sz.GPU })
 	}
 
-	var repoBox *instance
-	repoBoxThrowaway := false
-	repoBoxOtherOrigin := false
-	if opts.repoName != "" {
-		repoBox = find(insts, opts.repoName)
-	}
-	if repoBox != nil {
-		repoBoxThrowaway = repoBox.Config[throwawayKey] == "true"
-		if !repoBoxThrowaway && opts.checkOrigin {
-			if have := repoBox.Config[jobrun.RepoOriginKey]; have != "" && have != opts.repoOriginKey {
-				repoBoxOtherOrigin = true
-				repoBox = nil
-			}
-		}
-	}
 	if repoBox != nil {
 		s.RepoBox = &RepoBox{Name: repoBox.Name, Size: mode.SizeOf(repoBox.Config).Name, Status: repoBox.Status, Expires: repoBox.Config[expiresKey], Running: []JobInfo{}}
-		if repoBox.Status == "Running" {
-			jobs, err := a.boxJobs(ctx, repoBox.Name)
-			if err != nil {
-				a.warn(fmt.Sprintf("box: listing jobs in %s: %v", repoBox.Name, err))
-			}
-			for _, j := range jobs {
-				if j.State == jobRunning || j.State == jobStarting {
-					s.RepoBox.Running = append(s.RepoBox.Running, j)
-				}
+		if repoJobsErr != nil {
+			a.warn(fmt.Sprintf("box: listing jobs in %s: %v", repoBox.Name, repoJobsErr))
+		}
+		for _, j := range repoJobs {
+			if j.State == jobRunning || j.State == jobStarting {
+				s.RepoBox.Running = append(s.RepoBox.Running, j)
 			}
 		}
 	}

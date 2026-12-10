@@ -160,10 +160,10 @@ func fleetPriorityTiers(targets []fleetHost) [][]fleetHost {
 }
 
 // probeFleetCandidates inspects each resolved target host concurrently within
-// fleetProbeTimeout (5s) and returns typed fleetCandidate facts in targets order.
+// fleetProbeTimeout and returns typed fleetCandidate facts in targets order.
 //
 // Each host runs independently: an unreachable or slow host never blocks or
-// invalidates other hosts. A timeout during the Incus probe marks capacity
+// invalidates other hosts. A timeout on the instance list or the caps marks capacity
 // unknown so pickFleetHost fails closed on that host. Once Incus capacity
 // succeeds, a failure or timeout in the optional boxd probes leaves the Incus
 // start capacity usable and only omits boxd queue or throwaway-pool capability.
@@ -250,17 +250,8 @@ func (a *App) probeFleetCandidate(ctx context.Context, host fleetHost, req pickR
 		exceptGPU:     req.Box,
 		strictCaps:    true,
 	})
-	// If the Incus probe timed out after connecting, capacity is incomplete:
-	// fail closed rather than treating partial caps as unlimited.
-	if p.report.Reachable && hostCtx.Err() != nil {
-		return fleetCandidate{
-			Host:      host,
-			Priority:  host.Priority,
-			Reachable: true,
-			Error:     hostCtx.Err().Error(),
-			Mode:      p.report.Mode,
-		}
-	}
+	// strictCaps fails closed: a cap that couldn't be read in time is report.Error, not "no
+	// limit". With the caps read, a timeout elsewhere doesn't lose them (#535).
 	c := fleetCandidate{
 		Host:               host,
 		Priority:           host.Priority,
