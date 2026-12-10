@@ -78,6 +78,11 @@ func (a *App) runDispatch(ctx context.Context, o RunOpts, sz mode.Size) (JobResu
 }
 
 func (a *App) runFleet(ctx context.Context, o RunOpts, sz mode.Size, targets []fleetHost, order func() (fleetOrder, bool)) (JobResult, error) {
+	if order != nil {
+		// An early return waits for the read too, so it never writes its cache after the run (at
+		// most 2 s, and only on the error paths before the list is applied).
+		defer order()
+	}
 	if o.Box != "" && len(targets) == 1 && targets[0].Kind != "" {
 		return JobResult{Code: 2}, errors.New("--box needs an Incus host")
 	}
