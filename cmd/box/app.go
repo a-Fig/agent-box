@@ -142,7 +142,7 @@ func runApp(ctx context.Context, a *App, fs *flag.FlagSet, args []string) int {
 		return fail(err)
 	}
 	if *wait {
-		if err := desktop.Run(ctx, desktop.Options{URL: page, Open: a.Browse, Debug: *devtools}); err != nil {
+		if err := desktop.Run(ctx, desktop.Options{URL: page, Open: a.Browse, Debug: *devtools, Connections: a.connectionsCall(ctx)}); err != nil {
 			return fail(err)
 		}
 		return 0

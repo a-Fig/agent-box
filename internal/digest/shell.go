@@ -1,6 +1,6 @@
 // Package digest turns a test run's machine-readable report into a few
 // lines an agent can act on: the failed tests, each with its file:line and
-// first assertion or panic line, then the counts.
+// failing assertion or panic line, then the counts.
 //
 // It has two halves. In the box, Wrappers makes `go test` emit test2json
 // events (go test -json) and vitest add its JSON reporter, keeps that report
@@ -152,8 +152,10 @@ npm() {
 // goReduce is jq that cuts a go test -json report down to what Parse uses,
 // smallest and most important first, so a cut loses only output lines:
 // box-start, each failed test and each test still running when its package
-// failed (a timeout: its run event), package and build ends, pass and skip counts
-// per package, then the first lines of output of what failed, then box-end,
+// failed (a timeout: its run event), go test's timeout line wherever it is (a
+// hung test can log past the first 40 lines, #318), package and build ends, pass and skip counts
+// per package, then the first lines of output of what failed (and the first
+// t.Error lines after those, with their continuation lines), then box-end,
 // which says nothing was cut.
 const goReduce = `[inputs | fromjson? | objects] as $e
 | ([$e[] | select(.Test != null and .Action == "fail") | (.Package // "") + " " + .Test] | INDEX(.)) as $f
@@ -165,11 +167,12 @@ const goReduce = `[inputs | fromjson? | objects] as $e
 | {Action: "box-start"},
   ($e[] | select(.Test != null and .Action == "fail") | {Action, Package, Test}),
   ($e[] | select(.Test != null and .Action == "run" and $hung[(.Package // "") + " " + .Test] != null) | {Action, Package, Test}),
+  ($e[] | select(.Action == "output" and ((.Output // "") | startswith("panic: test timed out after"))) | {Action, Package, Test, Output: (.Output // "")[:300]}),
   ($e[] | select(.Test == null and (.Action == "pass" or .Action == "skip" or .Action == "fail" or .Action == "build-fail")) | {Action, Package, ImportPath, FailedBuild}),
   ([$e[] | select(.Test != null and (.Action == "pass" or .Action == "skip"))] | group_by(.Package // "") | .[]
     | {Action: "box-count", Package: .[0].Package, Pass: (map(select(.Action == "pass")) | length), Skip: (map(select(.Action == "skip")) | length)}),
   ([$e[] | select(.Action == "output" and .Test != null and .OutputType != "frame" and $f[(.Package // "") + " " + .Test] != null)]
-    | group_by((.Package // "") + " " + .Test) | .[] | .[:40][] | {Action, Package, Test, Output: (.Output // "")[:300], OutputType}),
+    | group_by((.Package // "") + " " + .Test) | .[] | (.[:40] + ([.[40:][] | select(.OutputType == "error" or .OutputType == "error-continue")][:3]))[] | {Action, Package, Test, Output: (.Output // "")[:300], OutputType}),
   ([$e[] | select(.Action == "output" and .Test == null and $fp[.Package // ""] != null)]
     | group_by(.Package // "") | .[] | .[:20][] | {Action, Package, Output: (.Output // "")[:300]}),
   ([$e[] | select(.Action == "build-output")] | group_by(.ImportPath) | .[] | .[:20][] | {Action, ImportPath, Output: (.Output // "")[:300]}),

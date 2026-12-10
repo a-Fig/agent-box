@@ -3,7 +3,7 @@
 // redraws only around them, so typing and scrolling survive the stream's events.
 
 import { h, icon, clock, dur, bytes, pct, shortRepo, plural, stamp, hhmm, timeEl } from "./dom.js";
-import { S, api, post, changed, toast, jobsOf, boxOf, machineOf, setMachine, trayAlive } from "./store.js";
+import { S, api, post, changed, toast, jobsOf, boxOf, machineOf, setMachine, trayAlive, noTray } from "./store.js";
 import { fleetLine } from "./use.js";
 import { hint, hideTip } from "./tip.js";
 import { jobUse } from "./usage.js";
@@ -428,8 +428,9 @@ function machineCard(m, linked = false) {
   const now = clock.now();
   const alive = trayAlive(m);
   const headless = alive && m.enforcer === "headless";
-  const req = m.modeRequested;
-  const switcher = h(
+  const fixed = noTray(m);
+  const req = fixed ? null : m.modeRequested;
+  const switcher = fixed ? null : h(
     "div",
     { class: "segmented segmented-lg", role: "group", "aria-label": "Mode" },
     MODES.map(([id, label]) => {
@@ -441,7 +442,8 @@ function machineCard(m, linked = false) {
   const state = h("span", { class: "badge " + modeBadge(m.mode) }, modeLabel(m.mode));
   const enforcerBadge = headless ? h("span", hint("Nobody is logged on to the PC, so the headless enforcer, a background task, applies the mode. The tray takes over at logon.", { class: "badge badge-outline" }, true), "headless") : null;
   let note = null;
-  if (req) {
+  if (fixed) note = h("p", { class: "mode-note" }, "No tray runs on this host, so its mode stays " + modeLabel(m.mode) + ".");
+  else if (req) {
     const what = modeLabel(req.mode);
     if (!alive) note = h("p", { class: "mode-note pending" }, what + " is waiting: nothing is applying requests. The " + enforcerName(m) + " was last seen ", m.trayLastSeen ? timeEl("ago", m.trayLastSeen) : "never", ".");
     else note = h("p", { class: "mode-note pending" }, "Switching to " + what + ": the " + enforcerName(m) + " applies it within a few seconds.");
@@ -492,10 +494,11 @@ function machineCard(m, linked = false) {
 // 4m ago" would claim it is checking in now.
 function enforcerLine(m, alive) {
   const who = enforcerName(m);
-  if (m.stale && m.seenAt) {
+  if (m.stale && m.seenAt && !noTray(m)) {
     const tip = "The controller last heard from this host " + stamp(m.seenAt) + ". " + (alive ? "The " + who + " was applying the mode then" : "Nothing was applying the mode then") + "; what applies it now isn't known.";
     return h("span", hint(tip, { class: "conn" }, "enforcer-" + m.name), h("span", { class: "dot dot-off" }), untitled(timeEl("ago", m.seenAt, (alive ? who + " running" : "nothing enforcing") + " at its last report, ")));
   }
+  if (noTray(m)) return h("span", hint("No tray runs on this host, as on a Linux server, so its mode stays as it was set.", { class: "conn" }, "enforcer-" + m.name), h("span", { class: "dot " + (m.stale ? "dot-off" : modeDot(m.mode)) }), "no tray, mode fixed");
   return h(
     "span",
     hint(alive ? "The " + who + " on the PC applies the mode and checks in every 30 seconds." : "Nothing has checked in for 90 seconds, so the mode isn't being applied and mode requests wait.", { class: "conn" }, "enforcer-" + m.name),
@@ -517,7 +520,7 @@ function banners(m) {
         h("div", null, h("strong", null, timeEl("ago", m.seenAt, "Last heard from " + m.name + " ", ". ")), "It may be asleep or off. Its mode, boxes and jobs are as it last reported them."),
       ),
     );
-  if (!trayAlive(m))
+  if (!trayAlive(m) && !noTray(m))
     out.push(
       h(
         "div",

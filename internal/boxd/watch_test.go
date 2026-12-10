@@ -319,12 +319,19 @@ func (f *fakeIncus) CLI(_ context.Context, stdin string, args ...string) ([]byte
 		}
 	case "launch":
 		size := "medium"
+		origin := ""
 		for i, a := range args {
 			if strings.HasPrefix(a, "user.box.size=") && i > 0 {
 				size = strings.TrimPrefix(a, "user.box.size=")
 			}
+			if strings.HasPrefix(a, jobrun.RepoOriginKey+"=") && i > 0 {
+				origin = strings.TrimPrefix(a, jobrun.RepoOriginKey+"=")
+			}
 		}
 		in := inst(args[2], "Running", size, t0)
+		if origin != "" {
+			in.Config[jobrun.RepoOriginKey] = origin
+		}
 		in.CreatedAt = time.Now().UTC()
 		f.ins = append(f.ins, in)
 	case "delete":
@@ -357,15 +364,7 @@ var t0 = time.Date(2026, 11, 24, 18, 0, 0, 0, time.UTC)
 func inst(name, status, size string, created time.Time) Instance {
 	in := Instance{Name: name, Status: status, CreatedAt: created,
 		Config: map[string]string{"user.box.size": size, "limits.cpu": "2", "limits.memory": "4GiB", "user.expires": "2026-11-25T00:00:00Z"}}
-	in.State = &struct {
-		Pid    int64 `json:"pid"`
-		Memory struct {
-			Usage int64 `json:"usage"`
-		} `json:"memory"`
-		CPU struct {
-			Usage int64 `json:"usage"`
-		} `json:"cpu"`
-	}{Pid: 1}
+	in.State = &InstanceState{Pid: 1}
 	in.State.Memory.Usage = 1 << 30
 	return in
 }

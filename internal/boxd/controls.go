@@ -307,6 +307,7 @@ func (w *Watcher) RequestMode(ctx context.Context, req dash.ModeRequest) (dash.M
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	w.projWrites++ // a poll that read the project before this write skips its machine update (#298)
 	w.record(record{Type: recControl, At: req.At, Control: &controlRec{Action: "mode " + req.Mode, Target: w.MachineID, By: req.By}})
 	w.machine.ModeRequested = &req
 	w.emit(dash.Event{Name: dash.EventMachine, Data: w.machine})
@@ -334,6 +335,7 @@ func (w *Watcher) RenameMachine(ctx context.Context, name, by string) (dash.Mach
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	w.projWrites++ // a poll that read the project before this write skips its machine update (#298)
 	w.record(record{Type: recControl, At: w.Now().UTC(), Control: &controlRec{Action: "rename " + strconv.Quote(name), Target: w.MachineID, By: by}})
 	w.machine.Name = name
 	if name == "" {

@@ -453,10 +453,12 @@ const (
 
 // inspectGPUBox classifies one GPU instance using the same read-only rules
 // claimGPU applies: unheld throwaways that are stopped past startup (or
-// tray-stopped) or running idle past startup are reclaimable; held, starting,
-// paused, busy, non-throwaway, or unverified boxes still hold the GPU.
+// tray-stopped) or running idle past startup are reclaimable, unless the job
+// of a running one ended under jobrun.PullGrace ago (kept for box pull, #309);
+// held, starting, paused, busy, non-throwaway, or unverified boxes still hold
+// the GPU.
 func (a *App) inspectGPUBox(ctx context.Context, in instance) (gpuBoxState, string) {
-	throwaway := in.Config[throwawayKey] == "true" && !mode.Held(in.Config, a.Now()).After(a.Now())
+	throwaway := !jobrun.IsService(in.Config) && in.Config[throwawayKey] == "true" && !mode.Held(in.Config, a.Now()).After(a.Now())
 	if in.Status == "Stopped" {
 		switch {
 		case a.beingCreated(in):
@@ -469,6 +471,9 @@ func (a *App) inspectGPUBox(ctx context.Context, in instance) (gpuBoxState, stri
 	}
 	holder, idle := a.gpuHolder(ctx, in)
 	if idle && throwaway && !a.starting(in) {
+		if jobrun.JustEnded(in.Config, a.Now()) {
+			return gpuBoxBusy, fmt.Sprintf("box %s, kept for box pull for up to %d minutes; box rm %s frees it now", in.Name, int(jobrun.PullGrace.Minutes()), in.Name)
+		}
 		return gpuBoxReclaimable, ""
 	}
 	return gpuBoxBusy, holder
@@ -478,7 +483,8 @@ func (a *App) inspectGPUBox(ctx context.Context, in instance) (gpuBoxState, stri
 // runs at a time. Throwaway GPU boxes that are done are deleted on the way,
 // since they hold 8GiB of the project's memory and would block the next one:
 // stopped ones the tray marked (reclaimable) or that are past startup, and
-// running ones past startup that run no job. Otherwise a running, paused or
+// running ones past startup that run no job and whose job didn't end under
+// jobrun.PullGrace ago. Otherwise a running, paused or
 // starting GPU box makes it return errGPUBusy. A throwaway a person extended
 // (mode.Held) isn't deleted.
 func (a *App) claimGPU(ctx context.Context, insts []instance, except string) error {
@@ -551,9 +557,18 @@ type existingBoxSize string
 
 func (s existingBoxSize) Error() string { return "existing box has size " + string(s) }
 
-func reusableBox(in *instance, requestedSize string) error {
+type existingBoxOrigin struct{}
+
+func (existingBoxOrigin) Error() string { return "existing box belongs to another repo" }
+
+func reusableBox(in *instance, requestedSize string, checkOrigin bool, originKey string) error {
 	if in.Config[throwawayKey] == "true" {
 		return fmt.Errorf("box %s is a throwaway and cannot be reused", in.Name)
+	}
+	if checkOrigin {
+		if have := in.Config[jobrun.RepoOriginKey]; have != "" && have != originKey {
+			return existingBoxOrigin{}
+		}
 	}
 	if have := mode.SizeOf(in.Config).Name; requestedSize != "" && have != requestedSize {
 		return existingBoxSize(have)
@@ -574,7 +589,7 @@ var projectLimitRefusal = jobrun.LimitRefusal
 // Only the tray's mark counts: Incus creates a box stopped before starting
 // it, so an unmarked stopped box may be one a run is launching.
 func reclaimable(in instance, now time.Time) bool {
-	return !mode.Held(in.Config, now).After(now) && in.Status == "Stopped" && mode.IsGPU(in.Config) && in.Config[throwawayKey] == "true" && in.Config[mode.StoppedKey] != ""
+	return !jobrun.IsService(in.Config) && !mode.Held(in.Config, now).After(now) && in.Status == "Stopped" && mode.IsGPU(in.Config) && in.Config[throwawayKey] == "true" && in.Config[mode.StoppedKey] != ""
 }
 
 // reclaim deletes every reclaimable box and says whether there was one.
@@ -625,7 +640,7 @@ func stoppedIdleThrowaway(in instance, now time.Time) bool {
 
 func keptThrowawayWindow(in instance, now time.Time) bool {
 	exp, err := time.Parse(time.RFC3339, in.Config[expiresKey])
-	return in.Config[throwawayKey] == "true" && err == nil &&
+	return !jobrun.IsService(in.Config) && in.Config[throwawayKey] == "true" && err == nil &&
 		!exp.After(now.Add(endedKeep+time.Minute)) && !mode.Held(in.Config, now).After(now) &&
 		!jobrun.ThrowawayClaimed(in.Config, now)
 }
@@ -673,7 +688,7 @@ func stoppedIdleRepo(in instance, now time.Time) bool {
 func idleRepoWindow(in instance, now time.Time) bool {
 	exp, err := time.Parse(time.RFC3339, in.Config[expiresKey])
 	_, setup := jobrun.SetupOwner(in.Config)
-	return in.Config[throwawayKey] != "true" && err == nil &&
+	return !jobrun.IsService(in.Config) && in.Config[throwawayKey] != "true" && err == nil &&
 		!exp.After(now.Add(idleTTL+time.Minute)) && !mode.Held(in.Config, now).After(now) &&
 		!setup.After(now) && !jobrun.DeleteReserved(in.Config, now)
 }
@@ -717,9 +732,14 @@ func (a *App) stillIdle(ctx context.Context, selected instance, lease string) bo
 }
 
 // spareBoxes is what a launch short of room may delete, in the order it
-// deletes them: kept throwaways, then idle repo boxes.
+// deletes them: kept throwaways, then idle repo boxes. A kept throwaway whose
+// job ended under jobrun.PullGrace ago is left for its agent's box pull
+// (#309), so an idle repo box can go before it. Host status still counts it
+// as room.
 func (a *App) spareBoxes(ctx context.Context, insts []instance) []instance {
-	return append(a.keptThrowaways(ctx, insts), a.idleRepoBoxes(ctx, insts)...)
+	now := a.Now()
+	kept := slices.DeleteFunc(a.keptThrowaways(ctx, insts), func(in instance) bool { return jobrun.JustEnded(in.Config, now) })
+	return append(kept, a.idleRepoBoxes(ctx, insts)...)
 }
 
 // launch creates box name. Refused for the project's caps, it deletes
@@ -896,10 +916,19 @@ func (a *App) heldExpiry(ctx context.Context, box string, until time.Time) strin
 // With lease, a run on a repo box reserves it for jobrun.RepoLease and keeps
 // any later reservation there (#371); otherwise for jobrun.SetupTTL. It
 // returns when the reservation it wrote ends.
-func (a *App) reserveSetup(ctx context.Context, box, job string, pooled, lease bool) (time.Time, error) {
+func (a *App) reserveSetup(ctx context.Context, box, job string, pooled, lease, checkOrigin bool, originKey string) (time.Time, error) {
 	check := func() error {
 		if err := ctx.Err(); err != nil {
 			return err
+		}
+		if checkOrigin {
+			rawOrigin, err := a.incusOK(ctx, "config", "get", a.target(box), jobrun.RepoOriginKey)
+			if err != nil {
+				return err
+			}
+			if have := strings.TrimSpace(rawOrigin); have != "" && have != originKey {
+				return existingBoxOrigin{}
+			}
 		}
 		raw, err := a.incusOK(ctx, "config", "get", a.target(box), jobrun.DirectEvictKey)
 		if err != nil {
@@ -967,7 +996,15 @@ func (a *App) renewSetup(ctx context.Context, box, job string) (until time.Time,
 }
 
 // restoreExpiry puts back the expiry a box had before reserveSetup, unless
-// another run has taken over its setup since.
+// another run has taken over its setup since. The check and the write are two
+// commands, so a run can take the setup over between them and have its
+// expiry set back. That can't get its box evicted: what protects a box during
+// setup is the setup key's deadline, which this write leaves alone. In a
+// custom project the guards that read it are box's own eviction when a launch
+// is short of room (idleRepoWindow, stillIdle) and the reaper
+// (internal/boxd/expiry.go), which both skip a box whose setup deadline is
+// ahead. Once that run's job starts, confirmProtection gives the box the job
+// expiry, and a box with a running job has no ended job to be evicted for.
 func (a *App) restoreExpiry(ctx context.Context, box, job, prior string) {
 	ctx, cancel := a.probeCtx(ctx)
 	defer cancel()
@@ -1063,7 +1100,9 @@ func (a *App) Ls(ctx context.Context) error {
 	fmt.Fprintln(w, "NAME\tSTATUS\tEXPIRES")
 	for _, in := range insts {
 		exp := in.Config[expiresKey]
-		if mode.ProtectedDeadline(exp) {
+		if jobrun.IsService(in.Config) {
+			exp = "never (service)"
+		} else if mode.ProtectedDeadline(exp) {
 			exp = "job protected"
 		} else if exp == "" {
 			exp = "-"
@@ -1164,6 +1203,10 @@ type JobResult struct {
 	fleetHost  *fleetHost // exact fleet destination when dispatched via fleet routing
 	cacheKnown bool       // whether watchPause observed /cache disk state
 	cacheWarn  string     // one-line /cache warning observed while following
+	ended      time.Time  // when a done job ended, from its .exit; zero if unknown
+	// paused is when box saw the job paused during its run (#319), RFC3339 times
+	// space-separated, for a done job's result. A string keeps JobResult comparable.
+	paused string
 }
 
 // Run syncs the worktree to a box, runs the command there and follows its
@@ -1272,9 +1315,20 @@ func (a *App) runOnHost(ctx context.Context, o RunOpts, sz mode.Size, targetHost
 			return handleTurnAway(false, err)
 		}
 	}
+	checkOrigin := o.Box == ""
+	originKey := ""
+	if checkOrigin {
+		originKey = rp.OriginKey
+		if originKey == "" && info.Repo != "" {
+			originKey = repoOriginKey(rp.Top, info.Repo)
+		}
+	}
 	if paused == "" && !o.New {
 		if inst = find(insts, box); inst != nil {
-			switch err := reusableBox(inst, o.Size); have := err.(type) {
+			switch err := reusableBox(inst, o.Size, checkOrigin, originKey); have := err.(type) {
+			case existingBoxOrigin:
+				a.warn(fmt.Sprintf("box: %s belongs to another repo, so this run uses a throwaway %s box", box, sz.Name))
+				o.New = true
 			case existingBoxSize:
 				fmt.Fprintf(a.Err, "box: %s is %s, so this run uses a throwaway %s box\n", box, string(have), sz.Name)
 				o.New = true
@@ -1313,10 +1367,26 @@ func (a *App) runOnHost(ctx context.Context, o RunOpts, sz mode.Size, targetHost
 	defer cancelSetup()
 	reused := false
 	repoKey := ""
+	prior := ""
+	var until time.Time
+	origSz := sz
 	if !o.New {
-		actual, paused, err := a.ensureBox(setupCtx, box, box+"."+id, inst, sz, o.Size)
+		// ensureBox reserves a stopped box's setup before it starts it, which
+		// gives a custom-project box the 24-hour expiry, so the expiry a failed
+		// upload puts back is read now, from the box as it is (#323). The
+		// listing can be stale, or predate another run's launch of the box.
+		if a.Project != mode.Project {
+			if raw, err := a.incusOK(setupCtx, "config", "get", a.target(box), expiresKey); err == nil {
+				prior = strings.TrimSpace(raw)
+			}
+		}
+		actual, paused, err := a.ensureBox(setupCtx, box, box+"."+id, inst, sz, o.Size, checkOrigin, originKey)
 		var have existingBoxSize
+		var otherRepo existingBoxOrigin
 		switch {
+		case errors.As(err, &otherRepo):
+			a.warn(fmt.Sprintf("box: %s belongs to another repo, so this run uses a throwaway %s box", box, sz.Name))
+			o.New = true
 		case errors.As(err, &have):
 			fmt.Fprintf(a.Err, "box: %s is %s, so this run uses a throwaway %s box\n", box, string(have), sz.Name)
 			o.New = true
@@ -1329,6 +1399,25 @@ func (a *App) runOnHost(ctx context.Context, o RunOpts, sz mode.Size, targetHost
 		default:
 			sz = actual
 			info.Size, info.GPU = sz.Name, sz.GPU
+		}
+		if !o.New {
+			// Validate ownership again while reserving setup in case the box
+			// was deleted and recreated by another repo during snapshot().
+			if a.Project != mode.Project && prior == "" {
+				raw, _ := a.incusOK(setupCtx, "config", "get", a.target(box), expiresKey)
+				prior = strings.TrimSpace(raw)
+			}
+			until, err = a.reserveSetup(setupCtx, box, box+"."+id, false, a.Project == mode.Project, checkOrigin, originKey)
+			if errors.As(err, &otherRepo) {
+				sz = origSz
+				info.Size, info.GPU = sz.Name, sz.GPU
+				prior = ""
+				a.warn(fmt.Sprintf("box: %s belongs to another repo, so this run uses a throwaway %s box", box, sz.Name))
+				o.New = true
+			} else if err != nil {
+				pubID, _ := runJobID(targetHost, box+"."+id, box)
+				return setupFailed(JobResult{Job: pubID.ID, Box: box, Host: a.jobHostName, Code: 1, Source: snap.source, fleetHost: targetHost}, fmt.Errorf("reserve job setup: %w", err))
+			}
 		}
 	}
 	if o.New {
@@ -1371,19 +1460,20 @@ func (a *App) runOnHost(ctx context.Context, o RunOpts, sz mode.Size, targetHost
 	}
 	hostName := a.jobHostName
 	r := JobResult{Job: pubID.ID, Box: box, Host: hostName, Code: 1, Source: snap.source, throwaway: o.New, fleetHost: targetHost}
-	// reserveSetup gives a custom-project box a 24-hour expiry; a failed
-	// upload puts the old one back.
-	prior := ""
-	if a.Project != mode.Project {
-		raw, _ := a.incusOK(setupCtx, "config", "get", a.target(box), expiresKey)
-		prior = strings.TrimSpace(raw)
-	}
 	// A repo box's reservation is a short lease, renewed while this run
 	// sets up (#371), so the box can stop soon after its last job.
 	leased := !o.New && a.Project == mode.Project
-	until, err := a.reserveSetup(setupCtx, box, job, reused, leased)
-	if err != nil {
-		return setupFailed(r, fmt.Errorf("reserve job setup: %w", err))
+	if o.New {
+		// reserveSetup gives a custom-project box a 24-hour expiry; a failed
+		// upload puts the old one back.
+		if a.Project != mode.Project {
+			raw, _ := a.incusOK(setupCtx, "config", "get", a.target(box), expiresKey)
+			prior = strings.TrimSpace(raw)
+		}
+		until, err = a.reserveSetup(setupCtx, box, job, reused, false, false, "")
+		if err != nil {
+			return setupFailed(r, fmt.Errorf("reserve job setup: %w", err))
+		}
 	}
 	var held *jobrun.Held
 	stopLease := func() {}
@@ -1466,6 +1556,9 @@ func (a *App) runOnHost(ctx context.Context, o RunOpts, sz mode.Size, targetHost
 					fmt.Fprintln(a.Err, pausedMidRun(pubID.ID))
 				}
 				r.State, r.Code = statePaused, exitPaused
+				if !sz.GPU { // a GPU box is stopped, not frozen: its job doesn't resume
+					a.notePaused(pubID.ID)
+				}
 				return r, nil, nil
 			} else if sz.GPU && (in == nil || in.Status == "Stopped") {
 				fmt.Fprintf(a.Err, "box: the GPU box was stopped (the PC's owner needed it); rerun later or on CPU\n")
@@ -1599,15 +1692,19 @@ func (a *App) launchThrowaway(ctx context.Context, base string, insts []instance
 // ensureBox launches or starts a reused box and returns the size of the box it
 // actually used. When a concurrent run launches or starts it first, it carries
 // on with that one.
-func (a *App) ensureBox(ctx context.Context, box, job string, inst *instance, sz mode.Size, requestedSize string) (actual mode.Size, paused string, err error) {
+func (a *App) ensureBox(ctx context.Context, box, job string, inst *instance, sz mode.Size, requestedSize string, checkOrigin bool, originKey string) (actual mode.Size, paused string, err error) {
 	if inst != nil && inst.Status == "Running" {
 		return mode.SizeOf(inst.Config), "", nil
 	}
 	if inst == nil {
 		fmt.Fprintf(a.Err, "box: launching %s\n", box)
-		err = a.launch(ctx, box, idleTTL, false, sz, a.launchSetup(job, true)...)
+		config := a.launchSetup(job, true)
+		if checkOrigin && originKey != "" {
+			config = append(config, "-c", jobrun.RepoOriginKey+"="+originKey)
+		}
+		err = a.launch(ctx, box, idleTTL, false, sz, config...)
 	} else {
-		if _, err := a.reserveSetup(ctx, box, job, false, a.Project == mode.Project); err != nil {
+		if _, err := a.reserveSetup(ctx, box, job, false, a.Project == mode.Project, checkOrigin, originKey); err != nil {
 			return mode.Size{}, "", err
 		}
 		err = a.startIfStopped(ctx, box)
@@ -1628,21 +1725,21 @@ func (a *App) ensureBox(ctx context.Context, box, job string, inst *instance, sz
 		}
 		return mode.Size{}, "", err
 	}
-	if err := reusableBox(now, requestedSize); err != nil {
+	if err := reusableBox(now, requestedSize, checkOrigin, originKey); err != nil {
 		return mode.Size{}, "", err
 	}
 	switch {
 	case now.Status == "Running":
 		return mode.SizeOf(now.Config), "", nil
 	case inst == nil: // someone else launched it but it isn't running yet
-		if _, err := a.reserveSetup(ctx, box, job, false, a.Project == mode.Project); err != nil {
+		if _, err := a.reserveSetup(ctx, box, job, false, a.Project == mode.Project, checkOrigin, originKey); err != nil {
 			return mode.Size{}, "", err
 		}
 		if err := a.startIfStopped(ctx, box); err != nil {
 			if now, paused := a.check(ctx, box); paused != "" {
 				return mode.Size{}, paused, nil
 			} else if now != nil && now.Status == "Running" {
-				return mode.SizeOf(now.Config), "", reusableBox(now, requestedSize)
+				return mode.SizeOf(now.Config), "", reusableBox(now, requestedSize, checkOrigin, originKey)
 			}
 			return mode.Size{}, "", err
 		}
@@ -1740,7 +1837,7 @@ func (a *App) cleanup(ctx context.Context, box string, ours, pooled bool) {
 				return
 			}
 		}
-		fmt.Fprintf(a.Err, "box: kept %s for box pull for up to %d minutes, unless a queued job or another launch needs the room; box rm %s deletes it now\n", box, int(a.KeepEnded.Minutes()), box)
+		fmt.Fprintf(a.Err, "box: kept %s for box pull for up to %d minutes; after the first %d, a queued job or another launch that needs the room can take it; box rm %s deletes it now\n", box, int(a.KeepEnded.Minutes()), int(jobrun.PullGrace.Minutes()), box)
 		return
 	}
 	a.removeQuietly(ctx, box)
@@ -1781,6 +1878,9 @@ func (a *App) endedElsewhere(ctx context.Context, id jobID) (jobEnd, bool) {
 		if end.Source == nil {
 			end.Source = a.savedJobSource(id)
 		}
+		if end.Took > 0 {
+			end.endedAt = jobStart(id.Bare).Add(time.Duration(end.Took) * time.Second)
+		}
 		return end, true
 	}
 	j, found, err := a.queuedJob(ctx, id.Bare)
@@ -1791,7 +1891,19 @@ func (a *App) endedElsewhere(ctx context.Context, id jobID) (jobEnd, bool) {
 	if source == nil {
 		source = a.savedJobSource(id)
 	}
-	return jobEnd{Code: *j.Exit, Tail: j.Tail, Source: source}, true
+	end := jobEnd{Code: *j.Exit, Tail: j.Tail, Source: source}
+	end.endedAt, end.Took = boxdEnd(j, id.Bare, a.Now())
+	return end, true
+}
+
+// boxdEnd is when a job ended, by boxd's record (its .exit's time, #315), and
+// how long it took from its start; zero when boxd doesn't say. boxd's clock is
+// the PC's, so an end after now is a clock out of step, not an end: unknown.
+func boxdEnd(j dash.Job, bare string, now time.Time) (time.Time, int64) {
+	if j.EndedAt == nil || j.EndedAt.IsZero() || j.EndedAt.After(now) {
+		return time.Time{}, 0
+	}
+	return *j.EndedAt, max(0, int64(j.EndedAt.Sub(jobStart(bare))/time.Second))
 }
 
 // evictedFor names the queued job whose room took job's kept throwaway box,
@@ -1819,7 +1931,7 @@ func (a *App) Job(ctx context.Context, job string, wait time.Duration) (JobResul
 	return a.job(ctx, jobID{ID: job, Bare: job, Box: box}, wait, nil)
 }
 
-func (a *App) job(ctx context.Context, id jobID, wait time.Duration, source *dash.SourceRevision) (JobResult, error) {
+func (a *App) jobOnce(ctx context.Context, id jobID, wait time.Duration, source *dash.SourceRevision) (JobResult, error) {
 	if wait < 0 {
 		return JobResult{Code: 2}, errors.New("wait can't be negative")
 	}
@@ -1837,6 +1949,7 @@ func (a *App) job(ctx context.Context, id jobID, wait time.Duration, source *das
 			}
 			fmt.Fprint(a.Out, end.Tail)
 			r.State, r.Code, r.Digest, r.Cost = stateDone, end.Code, end.Digest, end.Cost
+			r.ended = end.endedAt
 			if r.Source == nil {
 				r.Source = end.Source
 			}
@@ -1852,6 +1965,20 @@ func (a *App) job(ctx context.Context, id jobID, wait time.Duration, source *das
 	}
 	if err == nil && r.State == stateDone {
 		a.cleanup(ctx, box, false, false)
+	}
+	return r, err
+}
+
+// job follows a job (jobOnce) and, once it is done however the end was read
+// (followed, recorded, or from a stopped box), says if box saw it paused
+// during its run (#319).
+func (a *App) job(ctx context.Context, id jobID, wait time.Duration, source *dash.SourceRevision) (JobResult, error) {
+	r, err := a.jobOnce(ctx, id, wait, source)
+	if r.State == stateDone {
+		r.paused = strings.Join(a.pausesOf(id.ID), " ")
+		if note := pausedNote(strings.Fields(r.paused)); note != "" {
+			fmt.Fprintln(a.Err, note)
+		}
 	}
 	return r, err
 }
@@ -1887,7 +2014,7 @@ while :; do
   if [ $fin = 1 ]; then
     completion=%[6]s
     [ -f %[1]s.cancelled ] && completion=%[7]s
-    printf '%%s%%s %%s\n' %[3]s "$(cat %[1]s.exit)" "$completion" >&2
+    printf '%%s%%s %%s %%s\n' %[3]s "$(cat %[1]s.exit)" "$completion" "$(( $(date +%%s) - $(stat -c %%Y %[1]s.exit 2>/dev/null || date +%%s) ))" >&2
     d=$(timeout -k 2 10 bash -c %[4]s 2>/dev/null | base64 -w0)
     [ -n "$d" ] && printf '%%s%%s\n' %[5]s "$d" >&2
     exit 0
@@ -1900,6 +2027,31 @@ while :; do
   sleep 0.5
 done
 `, f, job, shq(exitMarker), shq(digest.Script(f)), shq(digestMarker), completionExited, completionCancelled, shq(metaMarker), dash.MaxJobMetaBytes, off)
+}
+
+// stillRunning is the line for a job still running when box stops following
+// it. After a wait that ran out it says how long box waited, so the result
+// doesn't read as an early return (#316): a job that seems to outlast its wait
+// has often not started yet, waiting for its repo box (#408).
+func stillRunning(job string, wait time.Duration, waitRanOut bool) string {
+	after := ""
+	if wait > 0 && waitRanOut {
+		s := wait.String() // 10m0s reads 10m, 1h0m0s 1h
+		if strings.HasSuffix(s, "m0s") {
+			s = strings.TrimSuffix(s, "0s")
+		}
+		if strings.HasSuffix(s, "h0m") {
+			s = strings.TrimSuffix(s, "0m")
+		}
+		after = "after " + s + ", "
+	}
+	if wait > 0 && !waitRanOut {
+		// The call was cancelled before its wait ran out: the client gave up,
+		// or box mcp was interrupted. Say so, rather than leave it to read as
+		// a wait that ended early.
+		after = "the call was cancelled before its wait ran out; "
+	}
+	return "box: " + after + "job " + job + " is still running; reattach with: box job " + job
 }
 
 // pausePoll is how often attach looks for a box frozen mid-run, pollTimeout
@@ -2146,16 +2298,31 @@ func (a *App) attach(ctx context.Context, id jobID, wait time.Duration, source *
 		r.Source = a.savedJobSource(id)
 	}
 	if text, ok := ef.exit(); ok {
-		codeText, completion, hasCompletion := strings.Cut(text, " ")
-		code, cerr := strconv.Atoi(codeText)
-		if cerr != nil || (hasCompletion && completion != completionExited && completion != completionCancelled) {
+		// "<code> [<completion> [<seconds since .exit was written>]]"
+		f := strings.Fields(text)
+		code, cerr := strconv.Atoi(append(f, "")[0])
+		completion := ""
+		if len(f) > 1 {
+			completion = f[1]
+		}
+		if cerr != nil || len(f) > 3 || (completion != "" && completion != completionExited && completion != completionCancelled) {
 			return r, fmt.Errorf("job %s: bad exit code %q", job, text)
 		}
+		// When the job ended: when its .exit was written, not when this follow
+		// saw it, so a watcher that reads the end late still says how long the
+		// job took (#315). The box sends the file's age, not its time, so the
+		// box's clock and this one are never compared. Now when it can't say.
 		ended := a.Now()
+		if len(f) == 3 {
+			if age, err := strconv.ParseInt(f[2], 10, 64); err == nil && age > 0 {
+				ended = ended.Add(-time.Duration(age) * time.Second)
+			}
+		}
+		r.ended = ended
 		a.markIdle(ctx, box, id.Bare)
 		a.reportEnded(ctx, id.Bare, code, ended, tail.String())
 		r.State, r.Code, r.Digest = stateDone, code, ef.digest()
-		a.recordEnd(job, jobEnd{Host: a.jobHostName, Code: code, Took: int64(ended.Sub(jobStart(id.Bare)) / time.Second), Tail: keepTail(kept.lastLines(1 << 20)), Digest: r.Digest, Completion: completion, Source: r.Source,
+		a.recordEnd(job, jobEnd{Host: a.jobHostName, Code: code, Took: max(0, int64(ended.Sub(jobStart(id.Bare))/time.Second)), Tail: keepTail(kept.lastLines(1 << 20)), Digest: r.Digest, Completion: completion, Source: r.Source,
 			Locator: &jobLocator{Remote: a.Remote, Project: a.Project}})
 		return r, nil
 	}
@@ -2166,10 +2333,13 @@ func (a *App) attach(ctx context.Context, id jobID, wait time.Duration, source *
 			fmt.Fprintln(a.Err, pausedMidRun(job))
 		}
 		r.State, r.Code = statePaused, exitPaused
+		if !gpu.Load() { // a GPU box is stopped, not frozen: its job doesn't resume
+			a.notePaused(job)
+		}
 		return r, nil
 	}
 	if follow.Err() != nil {
-		fmt.Fprintf(a.Err, "box: job %s is still running; reattach with: box job %s\n", job, job)
+		fmt.Fprintln(a.Err, stillRunning(job, wait, ctx.Err() == nil))
 		r.State, r.Code = stateDetached, exitDetached
 		return r, nil
 	}
@@ -2179,6 +2349,9 @@ func (a *App) attach(ctx context.Context, id jobID, wait time.Duration, source *
 		if _, paused := a.check(ctx, box); paused != "" {
 			a.stoppedFollowing(job, paused)
 			r.State, r.Code = statePaused, exitPaused
+			if strings.HasSuffix(paused, " is paused") { // frozen, not the PC out of this laptop's reach
+				a.notePaused(job)
+			}
 			return r, nil
 		}
 		why := fmt.Sprintf("incus exec ended with %d", res.Code)
@@ -2217,6 +2390,9 @@ func (a *App) attach(ctx context.Context, id jobID, wait time.Duration, source *
 		if _, paused := a.check(ctx, box); paused != "" {
 			a.stoppedFollowing(job, paused)
 			r.State, r.Code = statePaused, exitPaused
+			if strings.HasSuffix(paused, " is paused") { // frozen, not the PC out of this laptop's reach
+				a.notePaused(job)
+			}
 			return r, nil
 		}
 		if ef.notRunning {

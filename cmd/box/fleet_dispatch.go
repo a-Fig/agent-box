@@ -68,13 +68,14 @@ func (a *App) runFleet(ctx context.Context, o RunOpts, sz mode.Size, targets []f
 	info := a.runInfo(ctx, rp, o, sz)
 
 	pickReq := pickRequest{
-		Size:         sz,
-		ExplicitSize: o.Size != "",
-		New:          o.New,
-		Fresh:        o.Fresh,
-		Box:          o.Box,
-		Repo:         rp.Name,
-		Queue:        o.Queue,
+		Size:          sz,
+		ExplicitSize:  o.Size != "",
+		New:           o.New,
+		Fresh:         o.Fresh,
+		Box:           o.Box,
+		Repo:          rp.Name,
+		RepoOriginKey: rp.OriginKey,
+		Queue:         o.Queue,
 	}
 	candidates, rest := a.probeFleetTiers(ctx, nil, targets, pickReq, info.Repo)
 
@@ -177,6 +178,9 @@ func (a *App) runFleet(ctx context.Context, o RunOpts, sz mode.Size, targets []f
 		if candidate.startRefusal != nil {
 			q = candidate.startRefusal.queue
 		} else {
+			if !o.New && !sz.GPU && candidate.RepoBoxOtherOrigin {
+				hostApp.warn(fmt.Sprintf("box: %s belongs to another repo, so this run uses a throwaway %s box", box, sz.Name))
+			}
 			q = fleetQueueRun(o, prepared, box, sz, &selected, *candidate, pick.Why)
 		}
 		q.limits = pick.Limits
@@ -205,7 +209,7 @@ func fleetQueueRun(o RunOpts, prepared fleetRun, box string, sz mode.Size, host 
 	rp := prepared.repo
 	sizeMismatch := o.Size != "" && cand.RepoBox != nil && !cand.RepoBoxThrowaway && boxMatches(cand.RepoBox, box) && cand.RepoBox.Size != sz.Name
 	q := queueRun{o: o, rp: rp, box: box, new: o.New, sz: sz, info: prepared.info, snap: prepared.snap, ref: prepared.ref, host: host}
-	if o.New || sz.GPU || why == refusedMyPC || sizeMismatch {
+	if o.New || sz.GPU || why == refusedMyPC || sizeMismatch || cand.RepoBoxOtherOrigin {
 		q.box, q.new = rp.Name, true
 	}
 	return q

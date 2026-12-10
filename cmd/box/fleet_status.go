@@ -43,6 +43,7 @@ type fleetHostStatus struct {
 	LastState      *dash.State `json:"lastState,omitempty"`
 	LastStateStale bool        `json:"lastStateStale,omitempty"`
 	now            time.Time
+	maxTimeout     time.Duration // a cloud runner's longest run, for the Connections page
 }
 
 // fleetStatus reports fleet capacity while retaining the default host's
@@ -194,6 +195,7 @@ func (a *App) probeCloudStatus(ctx context.Context, host fleetHost) fleetHostSta
 	row.Available = cand.Unavailable == ""
 	row.Running = p.Running
 	row.MaxConcurrent = p.MaxConcurrent
+	row.maxTimeout = time.Duration(p.MaxTimeoutSec) * time.Second
 	row.Paused = p.Paused
 	row.Budget = p.Budget
 	row.Room = fmt.Sprintf("%d/%d running", p.Running, p.MaxConcurrent)

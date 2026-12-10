@@ -33,6 +33,7 @@ type Watcher struct {
 	MachineName string
 	WSLMemory   func() int64  // bytes the distro's VM holds; nil reads 0
 	HasGPU      func() bool   // whether this host can give a box a GPU; nil reads false
+	NoTray      bool          // no tray can run here (not WSL), so the mode stays as set: Machine.NoTray
 	Version     *dash.Version // this boxd's build, shown as Machine.Boxd; nil if unknown
 	Logf        func(format string, args ...any)
 	// Queue is the waiting jobs (docs/queue.md); nil runs without one.
@@ -43,6 +44,9 @@ type Watcher struct {
 	// Whois names the device at a tailnet address, for the history; nil uses
 	// the login.
 	Whois func(ctx context.Context, ip string) string
+	// Ports publishes boxes' ports to the tailnet (ports.go) in a loop of its
+	// own; the watcher only reads where each answers. nil publishes none.
+	Ports *Ports
 
 	mu           sync.Mutex
 	polled       bool
@@ -61,8 +65,13 @@ type Watcher struct {
 	noRoom       map[string]time.Time // queued job -> not before (noRoomBackoff)
 	promoting    map[string]bool      // box -> a claimed job's expiry write is in flight
 	started      map[string]dash.Job  // queued jobs started, until a scan sees them
+	recentOrigin map[string]string    // repo box -> originKey launched since last fresh poll (#380)
 	lastIns      []Instance
 	lastProj     Project
+	// projWrites counts controls that wrote the project and updated
+	// machine (wroteProject), so a poll that read the project before one
+	// skips its machine update rather than undo it for a cycle (#298).
+	projWrites   int
 	cpu          map[string]cpuMark
 	useMarks     map[string]useMark // box -> its last reading (usage.go)
 	boxAggs      map[string]*boxAgg // box UID -> its use since its last line
@@ -70,6 +79,7 @@ type Watcher struct {
 	lastMode     *modeRec
 	sampled      time.Time
 	subs         map[chan dash.Event]struct{}
+	serviceTried map[string]time.Time      // service box -> when boxd last tried to start it
 	idleStopping string                    // box selected by the idle stop worker
 	idleSkips    map[string]string         // box -> why its last idle stop didn't go ahead; only that worker uses it
 	reapRetry    time.Duration             // reapNow's wait between tries; 0 is 2s
@@ -94,6 +104,7 @@ func (w *Watcher) init() {
 	w.useMarks, w.boxAggs, w.jobAggs = map[string]useMark{}, map[string]*boxAgg{}, map[string]*useAgg{}
 	w.died, w.qview = map[string]time.Time{}, map[string]dash.Job{}
 	w.noRoom, w.started = map[string]time.Time{}, map[string]dash.Job{}
+	w.recentOrigin = map[string]string{}
 	w.promoting = map[string]bool{}
 	w.machine = dash.Machine{ID: w.MachineID, Name: w.MachineName, Boxd: w.Version, Config: HostConfig(false)}
 	jobs, boxes := w.Hist.Open()
@@ -126,6 +137,7 @@ func (w *Watcher) Run(ctx context.Context, coolIdle bool) {
 				w.logf("boxd: %v", err)
 			}
 		}
+		w.keepServices(ctx)
 		if coolIdle {
 			w.coolIdleBoxes(ctx)
 		} else {
@@ -143,10 +155,18 @@ func (w *Watcher) Run(ctx context.Context, coolIdle bool) {
 	}
 }
 
+// Instances is the boxes as last read, and whether that read worked.
+func (w *Watcher) Instances() ([]Instance, bool) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.lastIns, w.polled && w.machine.Reachable
+}
+
 // Poll reads Incus once and applies what changed.
 func (w *Watcher) Poll(ctx context.Context) {
 	w.mu.Lock()
 	w.init()
+	writes := w.projWrites
 	w.mu.Unlock()
 	now := w.Now().UTC()
 	ins, err := w.Incus.Instances(ctx)
@@ -170,7 +190,13 @@ func (w *Watcher) Poll(ctx context.Context) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.polled = true
-	w.Hist.SetDays(historyDays(proj.Config)) // before the jobs: applyJobs asks which are too old
+	// A control wrote the project since this poll read it: proj is older than
+	// what the control put in machine, so those fields stay as they are until
+	// the next poll (#298). The rest, room above all, is still this poll's.
+	fresh := w.projWrites == writes
+	if fresh {
+		w.Hist.SetDays(historyDays(proj.Config)) // before the jobs: applyJobs asks which are too old
+	}
 	boxes := map[string]dash.Box{}
 	present := map[string]Instance{}
 	for _, in := range ins {
@@ -189,12 +215,15 @@ func (w *Watcher) Poll(ctx context.Context) {
 		boxes[in.Name] = w.box(now, in)
 	}
 	w.applyBoxes(now, ins, boxes)
-	w.applyMachine(now, ins, proj, boxes)
+	w.applyMachine(now, ins, proj, boxes, !fresh)
 	if now.Sub(w.sampled) >= SampleEvery {
 		w.sampled = now
 		w.sample(now, ins, boxes)
 	}
 	w.lastIns, w.lastProj = ins, proj
+	if !w.startDone.After(now) {
+		clear(w.recentOrigin)
+	}
 	w.schedule(now, ins)
 }
 
@@ -556,14 +585,18 @@ func (w *Watcher) box(now time.Time, in Instance) dash.Box {
 	}
 	b := dash.Box{Name: in.Name, Machine: w.MachineID, Size: sz.Name, GPU: sz.GPU, State: strings.ToLower(in.Status),
 		Throwaway: in.Config[jobrun.ThrowawayKey] == "true", Repo: repo, CreatedAt: in.CreatedAt.UTC(), UID: boxUID(in)}
-	if raw := in.Config[jobrun.ExpiresKey]; mode.ProtectedDeadline(raw) {
-		if hold := mode.Held(in.Config, now); hold.After(now) {
-			b.ExpiresAt = &hold
+	b.Port, b.Service = BoxPort(in.Config), jobrun.IsService(in.Config)
+	if !b.Service {
+		if raw := in.Config[jobrun.ExpiresKey]; mode.ProtectedDeadline(raw) {
+			if hold := mode.Held(in.Config, now); hold.After(now) {
+				b.ExpiresAt = &hold
+			}
+		} else if t, err := time.Parse(time.RFC3339, raw); err == nil {
+			t = mode.Held(in.Config, t).UTC() // when the reaper deletes it
+			b.ExpiresAt = &t
 		}
-	} else if t, err := time.Parse(time.RFC3339, raw); err == nil {
-		t = mode.Held(in.Config, t).UTC() // when the reaper deletes it
-		b.ExpiresAt = &t
 	}
+	b.PublicPort = w.Ports.PublicPort(in, b.Port)
 	b.MemLimit, _ = mode.ParseBytes(cfg["limits.memory"])
 	b.CPUs, _ = strconv.Atoi(cfg["limits.cpu"])
 	if in.State != nil {
@@ -630,10 +663,13 @@ func incusTrue(v string) bool {
 	return false
 }
 
-func (w *Watcher) applyMachine(now time.Time, ins []Instance, proj Project, boxes map[string]dash.Box) {
+// keepControls keeps the fields controls write to the project (the name, the
+// update setting, a mode request, history days) as machine has them, for a
+// poll that read the project before a control wrote it (#298).
+func (w *Watcher) applyMachine(now time.Time, ins []Instance, proj Project, boxes map[string]dash.Box, keepControls bool) {
 	cfg := proj.Config
 	m := dash.Machine{ID: w.MachineID, Name: w.MachineName, Reachable: true, Mode: cfg[mode.ProjectModeKey],
-		Boxd: w.Version, Config: HostConfig(w.HasGPU != nil && w.HasGPU())}
+		Boxd: w.Version, Config: HostConfig(w.HasGPU != nil && w.HasGPU()), NoTray: w.NoTray}
 	// A GPU box needs the device and the project's say-so, as box's own check reads it: "block"
 	// refuses, and so does an unset key on a restricted project, where Incus defaults it to block.
 	blocked := cfg[gpuProjectKey] == "block" || (cfg[gpuProjectKey] == "" && incusTrue(cfg["restricted"]))
@@ -693,6 +729,9 @@ func (w *Watcher) applyMachine(now time.Time, ins []Instance, proj Project, boxe
 		m.Enforcer = e
 	}
 	m.HistoryDays = historyDays(cfg)
+	if keepControls {
+		m.Name, m.Updates, m.ModeRequested, m.HistoryDays = w.machine.Name, w.machine.Updates, w.machine.ModeRequested, w.machine.HistoryDays
+	}
 	m.Caps, m.Allocated, m.Room = allot(cfg, proj, ins)
 	if w.WSLMemory != nil {
 		m.WSLMemory = w.WSLMemory()

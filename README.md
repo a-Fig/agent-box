@@ -100,7 +100,7 @@ Measured runs, through `box run`:
 | `box_pull` | Copies a file or directory, such as coverage or a build output, from a job's checkout back to the laptop. |
 
 Results lead with the job ID, exit code and any warnings. When the command runs `go test` or vitest,
-they also carry a digest of at most 3KiB: each failed test with its file:line and first assertion or
+they also carry a digest of at most 3KiB: each failed test with its file:line and failing assertion or
 panic, then the counts.
 
 | Agent | When a long run ends |
@@ -122,7 +122,10 @@ a box.
 | `box pull <id> <path> <dir>` | Copies files out of a job's checkout. |
 | `box cloud pause\|resume\|stop` | Stops new cloud runs, starts them again, or also stops the running ones. |
 | `box setup modal`, `box setup cloudflare` | Deploys the Modal cloud runner, capped at $25 a month, or the free fleet controller, after saying what each costs. `--dry-run` shows the plan. |
+| `box hosts set <name>`, `box hosts remove <name>` | Changes a host's priority, or a cloud runner's cap, mode and limits; takes a host out of `hosts.json`. `box app`'s Connections page does the same from forms. |
 | `box new`, `box ls`, `box rm` | Makes, lists and deletes boxes by hand. |
+| `box service add <name> --port N -- <cmd>` | Runs a small server in a box that never expires, restarted when it exits and started again after a reboot or My PC ([docs/services.md](docs/services.md)). |
+| `box expose <box> <port>` | Publishes one port of a box at an HTTPS address on your tailnet, for your login only ([docs/ports.md](docs/ports.md)). |
 | `box ui`, `box app` | Opens the host's dashboard in the browser, or in a window of its own on Windows. |
 | `box join [--leave]` | Sets up the agents on this machine, or undoes it. |
 | `box update` | Updates `box` now. `--channel off\|stable\|nightly` picks what installs, `--rollback` swaps back. |

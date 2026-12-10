@@ -105,7 +105,7 @@ func TestReconcileRetriesForSavedProfileAfterLeasesExpire(t *testing.T) {
 		accepts.Add(1)
 		return nil
 	})
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), reconcileTestDeadline)
 	defer cancel()
 	a.reconcileProfile(ctx, profile)
 	advanced.Store(int64(watchLease + time.Second))
@@ -206,7 +206,7 @@ func TestMCPStartupRecoveryDoesNotBlockAndStopsAtEOF(t *testing.T) {
 	out, output := io.Pipe()
 	defer out.Close()
 	a.Out = output
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), reconcileTestDeadline)
 	defer cancel()
 	done := make(chan int, 1)
 	go func() {
@@ -328,7 +328,7 @@ func TestProfiledBareWatchUsesSavedIncusTarget(t *testing.T) {
 		}
 		return Result{}, nil
 	})
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), reconcileTestDeadline)
 	defer cancel()
 	if err := a.Watch(ctx, testBareJobID); err != nil || a.notifiedBy(testBareJobID) != "watcher" {
 		t.Fatalf("watching the saved target: %v", err)
@@ -372,7 +372,7 @@ func TestBareCompletionNoticeUsesSavedWatchTarget(t *testing.T) {
 			if out.Len() != 0 || a.exists(job, ".notified") || a.safetyNet("") != "" {
 				t.Fatalf("stale completion was offered: %q", out.String())
 			}
-			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			ctx, cancel := context.WithTimeout(context.Background(), reconcileTestDeadline)
 			defer cancel()
 			if err := a.Watch(ctx, job); err != nil || pusher.count() != 1 {
 				t.Fatalf("Watch = %v, notices = %d", err, pusher.count())
@@ -421,7 +421,7 @@ func TestLeaseTakeoverProtectsTheNewOwner(t *testing.T) {
 			case <-atExpiryCheck:
 			case result := <-winner:
 				t.Fatalf("first contender did not inspect the expired lease: %+v", result)
-			case <-time.After(3 * time.Second):
+			case <-time.After(reconcileTestDeadline):
 				close(continueTakeover)
 				t.Fatal("first contender did not reach the expiry check")
 			}
@@ -484,7 +484,7 @@ func TestLeaseAcquisitionCancelsUnderContention(t *testing.T) {
 		if !errors.Is(err, context.Canceled) {
 			t.Fatalf("acquisition returned %v, want cancellation", err)
 		}
-	case <-time.After(3 * time.Second):
+	case <-time.After(reconcileTestDeadline):
 		t.Fatal("cancelling the waiter did not interrupt the contended acquisition")
 	}
 	if a.exists(testBareJobID, ".watch") {
@@ -561,3 +561,9 @@ func TestOfflineWatchUsesSavedTerminalDisposition(t *testing.T) {
 		})
 	}
 }
+
+// reconcileTestDeadline bounds a reconcile test's waits. It was 3s, which a
+// loaded Windows runner (cmd/box taking 300s there against 40s on Linux)
+// overran (#350); each wait ends as soon as its condition holds, so a passing
+// run is no slower.
+const reconcileTestDeadline = 30 * time.Second
