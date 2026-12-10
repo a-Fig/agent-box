@@ -66,6 +66,13 @@ func TestIdleRuntimeIsShutDownAfterTheSpell(t *testing.T) {
 	if st, err := c.State(ctx); err != nil || st.Runtime != Off {
 		t.Fatalf("after the shutdown: %+v, %v", st, err)
 	}
+	// What comes up next isn't the waker's: its owner may start it by hand at once.
+	srv.mu.Lock()
+	ours := srv.ours
+	srv.mu.Unlock()
+	if ours {
+		t.Fatal("the waker still takes the runtime for its own after shutting it down")
+	}
 	// Off: fakeReader.Idle panics if it is asked now.
 	now = now.Add(time.Hour)
 	srv.idleTick(ctx, IdleAfter)

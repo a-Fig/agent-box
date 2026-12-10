@@ -157,8 +157,10 @@ asks boxd, and boxd has the last word.
   is the owner's too. What that costs: if `boxwake` itself is restarted while its distro is up,
   it no longer knows the distro as its own, and the distro stays up until its owner stops it
   (`wsl --terminate <distro>`) or the machine restarts.
-- One case isn't told apart: the waker's distro stops and its owner starts it by hand inside
-  the 30 seconds between two looks. The waker still takes it for its own.
+- One case isn't told apart: the waker's distro stops by itself and its owner starts it by hand
+  inside the 30 seconds between two looks. The waker still takes it for its own.
+- It errs toward leaving a distro up: a `wsl.exe` that fails to list the distros reads as "off",
+  and the waker then stops counting the distro as its own.
 - While its distro runs, `boxwake` asks every 30 seconds whether the runtime holds anything, by
   running `boxd -idle` inside the distro. It asks nothing while the distro is off, since running
   a command in a distro starts it.

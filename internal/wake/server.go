@@ -385,6 +385,7 @@ func (s *Server) runStart() {
 	s.starting, s.at, s.unstopped = false, time.Time{}, unstopped // the next question reads the machine afresh
 	s.idleSince = time.Time{}                                     // a run is on its way: the idle count starts over
 	if err != nil {
+		s.ours = unstopped // a runtime this start brought up and couldn't shut down is still the waker's
 		s.failed, s.failedAt = err.Error(), s.now().UTC()
 		s.logf("boxwake: start failed: %v", err)
 		return
@@ -456,7 +457,7 @@ func (s *Server) shutDown() {
 	ctx, cancel := context.WithTimeout(context.Background(), idleAskTimeout)
 	// The drain is asked inside the runtime too, so not of one that went off meanwhile.
 	up, err := s.Read.Up(ctx)
-	drained, holds := false, ""
+	drained, holds, stopped := false, "", false
 	if err == nil && up {
 		drained, holds, err = s.Read.Drain(ctx)
 	}
@@ -472,6 +473,7 @@ func (s *Server) shutDown() {
 		stopCtx, stop := context.WithTimeout(context.Background(), stopTimeout)
 		err = s.Read.Stop(stopCtx)
 		stop()
+		stopped = err == nil
 		if err != nil {
 			// It refuses runs for a while yet, and takes them again by itself (boxd's
 			// drainHold). The next idle spell tries again.
@@ -490,7 +492,11 @@ func (s *Server) shutDown() {
 	defer s.mu.Unlock()
 	want := s.wantStart
 	s.stopping, s.wantStart, s.idleSince, s.at = false, false, time.Time{}, time.Time{}
-	if want && upErr == nil && !upNow {
+	down := stopped || upErr == nil && !upNow
+	if down {
+		s.ours = false // whoever starts it next, it isn't this start's any more
+	}
+	if want && down {
 		s.starting, s.startSince, s.failed = true, s.now().UTC(), ""
 		go s.runStart()
 	}
