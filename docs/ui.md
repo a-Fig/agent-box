@@ -166,7 +166,8 @@ from before #329 sends no `updates`, and its row isn't shown.
 - the busiest repos and agents;
 - how long passed and failed jobs take: a box plot (p10–p90 whiskers, p25–p75 box, p50 median,
   average, and p1 and p99, or the shortest and longest job when there are under 100) on a log or
-  linear scale with a toggle back to the figures table, by result, size, repo or kind, and the median per repo;
+  linear scale with a toggle back to the figures table, by result, size, repo or kind, and the
+  median per repo;
 - how full each size gets: its jobs' CPU and RAM at p50 and p90, how many filled them, and how many
   would fit the next size down, without jobs that shared a box or that boxd read too little of;
 - how each size's boxes spend their time, the room they hold with no job, and how much of that

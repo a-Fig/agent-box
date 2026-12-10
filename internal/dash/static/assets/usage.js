@@ -165,11 +165,11 @@ function rowTip(name, r, hasIQR) {
   if (r.jobs <= 1) return head + "\n" + exactDur(r.p50);
   const lines = [head, "p50 (median): " + exactDur(r.p50) + " · avg: " + exactDur(r.mean)];
   if (hasIQR) lines.push("p25–p75: " + exactDur(r.p25) + " – " + exactDur(r.p75));
-  lines.push("p10–p90: " + exactDur(r.p10) + " – " + exactDur(r.p90));
   if (r.min != null) {
     if (r.jobs >= P99_JOBS) lines.push("p1: " + exactDur(r.p1) + (r.min < r.p1 ? " · min: " + exactDur(r.min) : ""));
     else lines.push("min: " + exactDur(r.min) + " (under " + P99_JOBS + " jobs for p1)");
   }
+  lines.push("p10–p90: " + exactDur(r.p10) + " – " + exactDur(r.p90));
   if (r.jobs >= P99_JOBS) lines.push("p99: " + exactDur(r.p99) + (r.max > r.p99 ? " · max: " + exactDur(r.max) : ""));
   else lines.push("max: " + exactDur(r.max) + " (under " + P99_JOBS + " jobs for p99)");
   return lines.join("\n");
