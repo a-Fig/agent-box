@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -88,6 +89,49 @@ func carryFixture(t *testing.T) (dir string, old *controller.MemServer, a *App, 
 	must(c.AppendNote(ctx, "pc", controller.AppendNoteRequest{By: "tyler", Text: "New fan."}))
 	must(c.AppendNote(ctx, "srv", controller.AppendNoteRequest{By: "tyler", Text: "Old note about srv."}))
 	return dir, old, a, out
+}
+
+// Tokens kept away from controller.json are the ones setup keeps and the carry opens both
+// managers with: new ones would lock every host out, and the carry out of the old manager.
+func TestSetupManagerThenCarryWithTokensElsewhere(t *testing.T) {
+	dir, _, a, out := carryFixture(t)
+	elsewhere := t.TempDir()
+	for _, f := range []string{"controller-client-token", "controller-host-token"} {
+		if err := os.Rename(filepath.Join(dir, f), filepath.Join(elsewhere, f)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	controllerPath := filepath.Join(dir, "controller.json")
+	cfg, _ := json.Marshal(controllerConfig{URL: oldManager, TokenFile: filepath.Join(elsewhere, "controller-client-token")})
+	if err := os.WriteFile(controllerPath, cfg, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if code := run(ctx, a, []string{"setup", "manager", "--url", newManager}, nil); code != 0 {
+		t.Fatalf("setup manager: exit %d: %s", code, out)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "controller-client-token")); !os.IsNotExist(err) {
+		t.Fatalf("setup made a second client token (%v)", err)
+	}
+	got, token, err := configuredController()
+	if err != nil || token != "client-secret" || got.URL != newManager {
+		t.Fatalf("controller.json: %+v, %v", got, err)
+	}
+	fresh := &controller.MemServer{HostToken: "host-secret", ClientToken: "client-secret"}
+	old := a.HTTP
+	a.HTTP = func(req *http.Request) (*http.Response, error) {
+		if "https://"+req.URL.Host == newManager {
+			return managers(map[string]http.Handler{newManager: fresh})(req)
+		}
+		return old(req)
+	}
+	out.Reset()
+	if code := run(ctx, a, []string{"setup", "carry"}, nil); code != 0 {
+		t.Fatalf("carry: exit %d: %s", code, out)
+	}
+	if f, err := a.managerClient(newManager, "client-secret").Fleet(ctx); err != nil || !f.CloudPause.Paused || len(f.Priorities.Hosts) != len(oldTiers) {
+		t.Fatalf("carried %+v, %v", f, err)
+	}
 }
 
 // Moving to a host-run manager: setup records the old one, cloud launches stop until the

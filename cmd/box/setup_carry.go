@@ -405,9 +405,9 @@ func (a *App) setupCarry(ctx context.Context, o carrySetup) error {
 	if cfg == nil {
 		return fmt.Errorf("%s names no manager", controllerPath)
 	}
-	// Both setups keep the host token beside the client token; box setup manager keeps the
-	// same pair when it moves the manager, so they open the old one too.
-	rawHost, err := os.ReadFile(filepath.Join(dir, "controller-host-token"))
+	// box setup manager keeps the same two tokens when it moves the manager, so they open the
+	// old one too.
+	rawHost, err := os.ReadFile(hostTokenPath(cfg.TokenFile))
 	if err != nil {
 		return fmt.Errorf("read the host token, which sets the cloud pause and the tier list: %w", err)
 	}

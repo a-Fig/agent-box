@@ -110,8 +110,12 @@ func (a *App) setupManager(ctx context.Context, o managerSetup) error {
 		return err
 	}
 	controllerPath := filepath.Join(dir, "controller.json")
+	// The tokens controller.json names are the ones the hosts and the old manager have.
 	clientTokenFile := filepath.Join(dir, "controller-client-token")
-	hostTokenFile := filepath.Join(dir, "controller-host-token")
+	if cfg, _, err := configuredController(); err == nil && cfg != nil {
+		clientTokenFile = cfg.TokenFile
+	}
+	hostTokenFile := hostTokenPath(clientTokenFile)
 	out := a.Out
 	fmt.Fprint(out, managerCostText)
 	fmt.Fprintln(out)
@@ -148,7 +152,7 @@ func (a *App) setupManager(ctx context.Context, o managerSetup) error {
 		if len(missing) > 0 {
 			fmt.Fprintf(out, "1. make %s (32 random bytes each, mode 0600)\n", strings.Join(missing, " and "))
 		} else {
-			fmt.Fprintln(out, "1. keep the tokens already in", dir)
+			fmt.Fprintln(out, "1. keep the tokens already in", filepath.Dir(clientTokenFile))
 		}
 		fmt.Fprintf(out, "2. update %s:\n", controllerPath)
 		fmt.Fprint(out, lineDiff(before, after))
