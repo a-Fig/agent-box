@@ -36,11 +36,12 @@ func managers(m map[string]http.Handler) func(*http.Request) (*http.Response, er
 	}
 }
 
-// beforeTiers is a manager from before the tier list (#537): it has no /v1/fleet.
-func beforeTiers(h http.Handler) http.Handler {
+// answering is h, but every route that starts with prefix answers status: 404 is a manager
+// from before the route, 500 one that can't read what it keeps.
+func answering(h http.Handler, prefix string, status int) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasPrefix(r.URL.Path, "/v1/fleet") {
-			http.NotFound(w, r)
+		if strings.HasPrefix(r.URL.Path, prefix) {
+			http.Error(w, `{"error":"refused","message":"Can't answer that."}`, status)
 			return
 		}
 		h.ServeHTTP(w, r)
@@ -185,7 +186,7 @@ func TestSetupManagerThenCarry(t *testing.T) {
 	}
 	for _, want := range []string{
 		"cloud pause: carried", "tier list: 2 hosts carried", "notes for pc: prose, 2 specs, 2 log entries carried",
-		"notes for srv: the new manager has its own, which stay (1 log entry not carried)",
+		"notes for srv: the new manager already has some, which stay as they are.",
 		"Not carried, and not needed", "Not pushing to " + newManager + " now: srv.",
 	} {
 		if !strings.Contains(out.String(), want) {
@@ -208,52 +209,44 @@ func TestSetupManagerThenCarry(t *testing.T) {
 	}
 }
 
-// The tier list is never overwritten, and a manager from before it has none to give or keep (#544).
+// The tier list is never overwritten, and whatever happens to it, the pause is carried (#544).
 func TestCarryTierList(t *testing.T) {
 	own := map[string]int{"srv": 1}
 	for name, tc := range map[string]struct {
-		have           map[string]int // on the new manager
-		oldOld, oldNew bool           // from before the tier list
-		refuse         bool           // the new manager refuses the host token
-		unreadable     bool           // the old manager can't read its list
-		done           bool
-		want           map[string]int
-		line           string
+		have         map[string]int // on the new manager
+		oldIs, newIs int            // what /v1/fleet answers, when not the list
+		refuse       bool           // the new manager refuses the host token
+		done         bool
+		want         map[string]int
+		line         string
 	}{
 		"the new one is empty":       {done: true, want: oldTiers, line: "tier list: 2 hosts carried."},
 		"the new one has its own":    {have: own, done: true, want: own, line: "tier list: the new manager has its own, which stays (2 hosts not carried)."},
 		"a second carry":             {have: oldTiers, done: true, want: oldTiers, line: "tier list: already on the new manager."},
-		"the old one is too old":     {oldOld: true, done: true, line: "tier list: not set, so there is nothing to carry."},
-		"the new one is too old":     {oldNew: true, line: "tier list: NOT carried (2 hosts). The new manager's version is too old"},
+		"the old one is too old":     {oldIs: 404, done: true, line: "tier list: not set, so there is nothing to carry."},
+		"the new one is too old":     {newIs: 404, line: "tier list: NOT carried (2 hosts). The new manager's version is too old"},
+		"the old one can't read its": {oldIs: 500, line: "tier list: NOT carried: the old manager couldn't give it (controller HTTP 500"},
+		"the new one can't read its": {have: own, newIs: 500, want: own, line: "tier list: NOT carried (2 hosts): the new manager couldn't say whether it has one"},
 		"the write is refused":       {refuse: true, line: "tier list: NOT carried (controller HTTP 401"},
-		"the old list is unreadable": {unreadable: true, line: "the old manager didn't answer"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, old, a, out := carryFixture(t)
 			ctx := context.Background()
 			next := &controller.MemServer{HostToken: "host-secret", ClientToken: "client-secret"}
-			var from, to http.Handler = old, next
-			if tc.oldOld {
-				from = beforeTiers(old)
-			}
-			if tc.unreadable {
-				from = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-					if r.URL.Path == "/v1/fleet" {
-						http.Error(w, `{"error":"internal","message":"Can't read the saved priorities."}`, http.StatusInternalServerError)
-						return
-					}
-					old.ServeHTTP(w, r)
-				})
-			}
-			if tc.oldNew {
-				to = beforeTiers(next)
-			}
-			a.HTTP = managers(map[string]http.Handler{oldManager: from, newManager: to})
+			a.HTTP = managers(map[string]http.Handler{newManager: next})
 			if tc.have != nil {
 				if _, err := a.managerClient(newManager, "host-secret").PutPriorities(ctx, tc.have, "someone"); err != nil {
 					t.Fatal(err)
 				}
 			}
+			var from, to http.Handler = old, next
+			if tc.oldIs != 0 {
+				from = answering(old, "/v1/fleet", tc.oldIs)
+			}
+			if tc.newIs != 0 {
+				to = answering(next, "/v1/fleet", tc.newIs)
+			}
+			a.HTTP = managers(map[string]http.Handler{oldManager: from, newManager: to})
 			end := managerEnd{URL: newManager, ClientToken: "client-secret", HostToken: "host-secret"}
 			if tc.refuse {
 				end.HostToken = "wrong"
@@ -267,11 +260,26 @@ func TestCarryTierList(t *testing.T) {
 			if err != nil || !maps.Equal(f.Priorities.Hosts, tc.want) {
 				t.Errorf("tier list on the new manager: %v (%v), want %v", f.Priorities.Hosts, err, tc.want)
 			}
-			// Whatever the list does, the pause is carried wherever it could be read.
-			if !tc.refuse && !tc.unreadable && !f.CloudPause.Paused {
+			if !tc.refuse && !f.CloudPause.Paused { // a refused token can't set the pause either
 				t.Error("the pause wasn't carried")
 			}
 		})
+	}
+}
+
+// A manager on v0.2.0 has the pause but neither the tier list nor notes: its pause is carried.
+func TestCarryFromBeforeNotes(t *testing.T) {
+	_, old, a, out := carryFixture(t)
+	ctx := context.Background()
+	next := &controller.MemServer{HostToken: "host-secret", ClientToken: "client-secret"}
+	v020 := answering(answering(old, "/v1/fleet", http.StatusNotFound), "/v1/notes", http.StatusNotFound)
+	a.HTTP = managers(map[string]http.Handler{oldManager: v020, newManager: next})
+	if !a.carryManager(ctx, out, managerEnd{URL: oldManager, ClientToken: "client-secret"},
+		managerEnd{URL: newManager, ClientToken: "client-secret", HostToken: "host-secret"}, false) {
+		t.Errorf("not done:\n%s", out.String())
+	}
+	if p, _ := a.managerClient(newManager, "client-secret").CloudPause(ctx); !p.Paused {
+		t.Errorf("the pause wasn't carried:\n%s", out.String())
 	}
 }
 

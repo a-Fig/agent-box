@@ -55,9 +55,10 @@ Worker never sleeps and the free tier costs $0, so it's usually the best choice.
 [cloud.md](cloud.md#choosing-a-manager) has the order to prefer and what stops while the manager
 is down, and `box setup manager` warns when the host it is given sleeps (#528).
 
-Moving the manager needs no route of its own (#529). box reads `GET /v1/cloud/pause` and
-`GET /v1/notes` on the old one and writes the new one with the ordinary routes: `PUT
-/v1/cloud/pause` when a pause was set, and for each host with no notes there, `PUT
+Moving the manager needs no route of its own (#529). box reads `GET /v1/fleet` and
+`GET /v1/notes` on the old one, or `GET /v1/cloud/pause` for the pause when `/v1/fleet` answers an
+error, and writes the new one with the ordinary routes: `PUT /v1/cloud/pause` when a pause was set,
+`PUT /v1/fleet/priorities` when the new one has no tier list, and for each host with no notes there, `PUT
 /v1/hosts/{id}/notes` at revision 0 when it has prose, then `POST /v1/hosts/{id}/notes/log` per
 spec author and per log entry. Host states, the request count, queued commands and the notes' history stay
 behind. [cloud.md](cloud.md#moving-the-manager) has the steps.

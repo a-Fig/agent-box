@@ -22,8 +22,9 @@ import (
 // and the host notes. box setup cloudflare copies them as its last step, since its Worker
 // answers by then. A host-run manager doesn't answer until its host is set up by hand, so
 // box setup manager records the old manager as "previous_url" in controller.json and box
-// setup carry copies later. While that record stands cloud launches stop (cloudPauseReason): the pause is about
-// money, and the new manager can't say whether one was set.
+// setup carry copies later. While that record stands cloud launches stop
+// (cloudPauseReason): the pause is about money, and the new manager can't say whether one
+// was set.
 
 const carryBy = "box setup carry"
 
@@ -84,16 +85,34 @@ func readControllerMove(path string) (url, previous string, err error) {
 	return strings.TrimSpace(c.URL), strings.TrimSpace(c.PreviousURL), nil
 }
 
-// managerFleet reads a manager's cloud pause and tier list. One from before the list (#537)
-// has no /v1/fleet, so its pause comes from the older route and tiers is false.
-func managerFleet(ctx context.Context, c *controller.Client) (f controller.Fleet, tiers bool, err error) {
+// errNoTierList is a manager from before the tier list (#537), which has no /v1/fleet.
+var errNoTierList = errors.New("its version is too old to keep one")
+
+// managerFleet reads a manager's cloud pause and tier list. When it answers but not with
+// both, the pause comes from its own route and tiersErr says why the list is missing:
+// errNoTierList, or what the manager couldn't read.
+func managerFleet(ctx context.Context, c *controller.Client) (f controller.Fleet, tiersErr, err error) {
 	f, err = c.Fleet(ctx)
 	var api *controller.APIError
-	if errors.As(err, &api) && (api.Status == http.StatusNotFound || api.Status == http.StatusMethodNotAllowed) {
-		f.CloudPause, err = c.CloudPause(ctx)
-		return f, false, err
+	if !errors.As(err, &api) {
+		return f, nil, err
 	}
-	return f, true, err
+	tiersErr = err
+	if api.Status == http.StatusNotFound || api.Status == http.StatusMethodNotAllowed {
+		tiersErr = errNoTierList
+	}
+	f.CloudPause, err = c.CloudPause(ctx)
+	return f, tiersErr, err
+}
+
+// managerNotes reads a manager's host notes; one from before them (#478), as v0.2.0 is, has none.
+func managerNotes(ctx context.Context, c *controller.Client) (controller.NotesResponse, error) {
+	notes, err := c.Notes(ctx)
+	var api *controller.APIError
+	if errors.As(err, &api) && api.Status == http.StatusNotFound {
+		return controller.NotesResponse{}, nil
+	}
+	return notes, err
 }
 
 // carryManager copies the cloud pause, the tier list and the host notes from one manager to
@@ -108,22 +127,22 @@ func (a *App) carryManager(ctx context.Context, out io.Writer, from, to managerE
 	}
 	fmt.Fprintf(out, "Carrying over from %s to %s:\n", from.URL, to.URL)
 	old := a.managerClient(from.URL, from.ClientToken)
-	fleet, _, err := managerFleet(ctx, old)
+	fleet, oldTiersErr, err := managerFleet(ctx, old)
 	pause := fleet.CloudPause
 	var notes controller.NotesResponse
 	if err == nil {
-		notes, err = old.Notes(ctx)
+		notes, err = managerNotes(ctx, old)
 	}
 	if err != nil {
 		fmt.Fprintf(out, "  the old manager didn't answer (%v). Nothing was carried.\n", err)
 		return false
 	}
 	client := a.managerClient(to.URL, to.ClientToken)
-	have, err := client.Notes(ctx)
+	have, err := managerNotes(ctx, client)
 	var newFleet controller.Fleet
-	var newTiers bool
+	var newTiersErr error
 	if err == nil {
-		newFleet, newTiers, err = managerFleet(ctx, client)
+		newFleet, newTiersErr, err = managerFleet(ctx, client)
 	}
 	if err != nil {
 		fmt.Fprintf(out, "  the new manager didn't answer (%v). Nothing was carried.\n", err)
@@ -157,14 +176,20 @@ func (a *App) carryManager(ctx context.Context, out io.Writer, from, to managerE
 	tiers := fleet.Priorities
 	count := plural(len(tiers.Hosts), "host")
 	switch {
+	case oldTiersErr != nil && oldTiersErr != errNoTierList:
+		fmt.Fprintf(out, "  tier list: NOT carried: the old manager couldn't give it (%v).\n", oldTiersErr)
+		done = false
 	case len(tiers.Hosts) == 0:
 		fmt.Fprintln(out, "  tier list: not set, so there is nothing to carry.")
 	case maps.Equal(tiers.Hosts, newFleet.Priorities.Hosts):
 		fmt.Fprintln(out, "  tier list: already on the new manager.")
 	case len(newFleet.Priorities.Hosts) > 0:
 		fmt.Fprintf(out, "  tier list: the new manager has its own, which stays (%s not carried).\n", count)
-	case !newTiers:
+	case newTiersErr == errNoTierList:
 		fmt.Fprintf(out, "  tier list: NOT carried (%s). The new manager's version is too old to keep one: update it, then carry again.\n", count)
+		done = false
+	case newTiersErr != nil: // it may hold one, which a write would replace
+		fmt.Fprintf(out, "  tier list: NOT carried (%s): the new manager couldn't say whether it has one (%v).\n", count, newTiersErr)
 		done = false
 	default:
 		by := tiers.By
@@ -195,7 +220,8 @@ func (a *App) carryManager(ctx context.Context, out io.Writer, from, to managerE
 		carried++
 		what := noteCount(n)
 		if existing[n.ID] {
-			fmt.Fprintf(out, "  notes for %s: the new manager has its own, which stay (%s not carried).\n", n.ID, what)
+			// Its own, or what an earlier carry brought.
+			fmt.Fprintf(out, "  notes for %s: the new manager already has some, which stay as they are.\n", n.ID)
 			continue
 		}
 		kept := len(n.Log)

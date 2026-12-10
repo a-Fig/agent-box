@@ -298,7 +298,8 @@ were paused, and set the tier list again.
 The carry never overwrites. A pause is only ever set, never cleared; a tier list with any host in
 it on the new manager stays as it is, and so do the notes of a host that has some there. A new
 manager from before the tier list (#537) can't take one: the carry says so and keeps the record,
-so update that manager and carry again. The protocol stamps each write with the time it
+so update that manager and carry again. An old manager that can't read its own list still has its
+pause and notes carried, and the record stays. The protocol stamps each write with the time it
 arrives, so carried notes keep who wrote each part and show the day of the carry; a log entry
 has its own date put in front of its text when that fits in an entry's 500 characters. A host's
 notes have a size cap, and those dates need room: a log already at the cap leaves its oldest
