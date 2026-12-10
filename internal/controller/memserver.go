@@ -37,6 +37,9 @@ type MemServer struct {
 	// needs keeping. A file that can't be read
 	// answers 500, which box takes as paused (#308 fails closed).
 	PauseFile string
+	// NotesFile, when set, keeps host notes (#478) across restarts, written
+	// on each change. Unset, they live in memory.
+	NotesFile string
 
 	mu        sync.Mutex
 	hosts     map[string]storedHost
@@ -49,6 +52,8 @@ type MemServer struct {
 	pause     CloudPause
 
 	pauseLoaded bool // PauseFile has been read
+	notes       map[string]storedNotes
+	notesLoaded bool // NotesFile has been read
 }
 
 type storedHost struct {
@@ -118,6 +123,28 @@ func (s *MemServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.handlePutPause(w, r, now)
+	case r.URL.Path == "/v1/notes" && r.Method == http.MethodGet:
+		if !s.authorizeAny(w, r) {
+			return
+		}
+		s.handleAllNotes(w)
+	case r.Method == http.MethodGet && hostRoute(r.URL.Path, "notes") != "":
+		if !s.authorizeAny(w, r) {
+			return
+		}
+		s.handleGetNotes(w, r, hostRoute(r.URL.Path, "notes"))
+	// Notes are the client token's only write (#478): box on the laptop
+	// writes them for the owner and for agents. A host's token can't.
+	case r.Method == http.MethodPut && hostRoute(r.URL.Path, "notes") != "":
+		if !s.authorize(w, r, s.ClientToken, s.HostToken) {
+			return
+		}
+		s.handleWriteNotes(w, r, hostRoute(r.URL.Path, "notes"), false, now)
+	case r.Method == http.MethodPost && hostRoute(r.URL.Path, "notes/log") != "":
+		if !s.authorize(w, r, s.ClientToken, s.HostToken) {
+			return
+		}
+		s.handleWriteNotes(w, r, hostRoute(r.URL.Path, "notes/log"), true, now)
 	case r.Method == http.MethodGet && hostRoute(r.URL.Path, "commands") != "":
 		if !s.authorize(w, r, s.HostToken, s.ClientToken) {
 			return

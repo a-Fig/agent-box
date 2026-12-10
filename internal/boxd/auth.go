@@ -35,6 +35,8 @@ type ManagerConfig struct {
 	ClientTokenFile string `json:"client_token_file"`
 	// PauseFile keeps the cloud pause across restarts.
 	PauseFile string `json:"pause_file"`
+	// NotesFile keeps host notes (#478).
+	NotesFile string `json:"notes_file"`
 }
 
 // Config is /etc/agent-box/boxd.json, written by provision/setup-host.sh.
@@ -100,6 +102,9 @@ func LoadConfig(path string) (Config, error) {
 	}
 	if c.Manager != nil && c.Manager.PauseFile == "" {
 		c.Manager.PauseFile = "/var/lib/agent-box/cloud-pause.json"
+	}
+	if c.Manager != nil && c.Manager.NotesFile == "" {
+		c.Manager.NotesFile = "/var/lib/agent-box/notes.json"
 	}
 	if c.Controller != nil {
 		c.Controller.URL = strings.TrimSpace(c.Controller.URL)
