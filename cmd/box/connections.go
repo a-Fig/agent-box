@@ -1054,6 +1054,9 @@ func selfUpdate(ctx context.Context, updaterFor func(io.Writer) (*updater, error
 		}
 		// Then a check now, as box update --channel does. The channel is set either way, so a
 		// failed check is said, not returned as a failed change.
+		if u.installed(ctx) == "" {
+			return nil
+		}
 		if err := u.checkNow(ctx); err != nil {
 			fmt.Fprintf(out, "box: the channel is set; checking for a release failed: %v\n", err)
 		}

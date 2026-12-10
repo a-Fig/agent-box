@@ -582,3 +582,42 @@ func TestUpdateByHandFollowsTheHost(t *testing.T) {
 		}
 	})
 }
+
+// A host's hold counts for the pin box update --version leaves, and an unread host makes
+// --channel host check nothing; only host.json makes a host.
+func TestHostHoldPinAndUnread(t *testing.T) {
+	const nightly = "v0.3.2-nightly.20261210.1"
+	ctx := context.Background()
+	t.Run("--version under a hold", func(t *testing.T) {
+		u, _, out := newTestUpdater(t, "box v0.3.1 (e823842)\n", &fakeReleases{latest: "v0.3.1", newest: nightly})
+		u.Host = func(context.Context) (string, string, error) { return "nightly", nightly, nil }
+		if err := u.Update(ctx, "v0.3.0"); err != nil {
+			t.Fatal(err)
+		}
+		// Nothing is newer than the hold, so the hourly check would take v0.3.1, not the nightly.
+		if s := u.readStamp(); s.Skip != "v0.3.1" {
+			t.Fatalf("skip = %q, said %q", s.Skip, out.String())
+		}
+	})
+	t.Run("--channel host, the host unread", func(t *testing.T) {
+		u, _, out := newTestUpdater(t, "box v0.3.0 (e823842)\n", &fakeReleases{latest: "v0.3.1"})
+		u.Host = func(context.Context) (string, string, error) { return "", "", errors.New("WSL is off") }
+		u.SetChannel("host")
+		if err := u.checkNow(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if got := read(t, u.Exe); !strings.HasPrefix(got, "box v0.3.0") || !strings.Contains(out.String(), "can't read the host's channel") {
+			t.Fatalf("box.exe = %q, said %q", got, out.String())
+		}
+	})
+	t.Run("host.json", func(t *testing.T) {
+		dir := t.TempDir()
+		if onHostMachine(dir) {
+			t.Fatal("a host without host.json")
+		}
+		os.WriteFile(filepath.Join(dir, "host.json"), []byte("{}"), 0o644)
+		if !onHostMachine(dir) {
+			t.Fatal("not a host with host.json")
+		}
+	})
+}

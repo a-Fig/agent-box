@@ -237,13 +237,9 @@ func (u *updater) Update(ctx context.Context, tag string) error {
 		if cur == "" {
 			return fmt.Errorf("%s is a dev build, which doesn't update itself; pass --version <tag> to install a release", u.Exe)
 		}
-		channel, h := u.handChannel(ctx)
-		hold = h
-		if update.Channel(channel) == update.ChannelOff {
-			rel, err = u.release(ctx, channel) // by hand, Off installs the latest stable release
-		} else if rel, _, err = update.Target(ctx, u.GitHub, channel, cur, hold); err == nil && rel.Tag == "" {
-			err = update.ErrNoStable
-		}
+		var channel string
+		channel, hold = u.handChannel(ctx)
+		rel, err = u.target(ctx, channel, cur, hold)
 	} else {
 		rel, err = u.GitHub.ByTag(ctx, tag)
 	}
@@ -275,8 +271,9 @@ func (u *updater) Update(ctx context.Context, tag string) error {
 	// latest stable release, so the hourly check doesn't undo it.
 	latest := rel.Tag
 	if tag != "" {
-		ch, _ := u.handChannel(ctx)
-		if l, err := u.release(ctx, ch); err == nil {
+		// What the hourly check would take after this install, hold and all.
+		ch, h := u.handChannel(ctx)
+		if l, err := u.target(ctx, ch, rel.Tag, h); err == nil {
 			latest = l.Tag
 		}
 	}
@@ -301,13 +298,28 @@ func (u *updater) handChannel(ctx context.Context) (channel, hold string) {
 	return channel, hold
 }
 
-// checkNow is the check box update --channel runs once the channel is set: none on a dev build,
-// or where the channel box now reads is Off (its own, or the host's it follows).
+// target is the release box takes by hand on channel with hold, running running: the hourly
+// check's (update.Target), except that Off, by hand, takes the latest stable release.
+func (u *updater) target(ctx context.Context, channel, running, hold string) (update.Release, error) {
+	if update.Channel(channel) == update.ChannelOff {
+		return u.release(ctx, channel)
+	}
+	rel, _, err := update.Target(ctx, u.GitHub, channel, running, hold)
+	if err == nil && rel.Tag == "" {
+		err = update.ErrNoStable
+	}
+	return rel, err
+}
+
+// checkNow is the check box update --channel runs once the channel is set: none where the channel
+// box now reads is Off (its own, or the host's it follows), or the host's can't be read.
 func (u *updater) checkNow(ctx context.Context) error {
-	if u.installed(ctx) == "" {
+	channel, _, err := u.channel(ctx, u.readStamp())
+	if err != nil {
+		fmt.Fprintf(u.Out, "box: can't read the host's channel (%v); the hourly check tries again\n", err)
 		return nil
 	}
-	if channel, _ := u.handChannel(ctx); update.Channel(channel) == update.ChannelOff {
+	if update.Channel(channel) == update.ChannelOff {
 		return nil
 	}
 	return u.Update(ctx, "")
