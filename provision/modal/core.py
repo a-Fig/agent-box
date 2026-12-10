@@ -107,6 +107,19 @@ SIZES: dict[str, SizeSpec] = {
 }
 SIZE_ORDER = ("small", "medium", "large", "gpu")
 
+# The runner's own containers, which Modal bills like any Function (#362): the web endpoint, and
+# the supervisor each sandbox job runs in. agent_box_runner.py reserves them at these sizes.
+WEB_CPU_CORES = 0.5
+WEB_MEMORY_MIB = 512
+SUPERVISOR_CPU_CORES = 0.25
+SUPERVISOR_MEMORY_MIB = 256
+# A sandbox's supervisor starts before its job does (spawn, image, Sandbox.create); this much of
+# that is counted on top of the job's own run time, erring high.
+SUPERVISOR_START_SEC = 60.0
+# How often the web container bills its uptime; each write counts one interval ahead, so the
+# minute it may run after its last write is counted too.
+OVERHEAD_TICK_SEC = 60.0
+
 
 def utc_now(now: datetime | None = None) -> datetime:
     """Return an aware UTC datetime."""
@@ -637,8 +650,14 @@ def estimate_job_cost(
     cpu_cost = spec.cpu_cores * sec * CPU_CORE_SEC_USD * mult
     mem_cost = spec.mem_gib * sec * MEM_GIB_SEC_USD * mult
     gpu_cost = GPU_RATES_USD_PER_SEC[gpu_type] * sec if spec.gpu else 0.0
+    # A sandbox job also bills its supervisor Function for as long as it runs (#362).
+    supervisor_cost = (
+        function_cost_usd(SUPERVISOR_CPU_CORES, SUPERVISOR_MEMORY_MIB, sec + SUPERVISOR_START_SEC)
+        if mode == "sandbox"
+        else 0.0
+    )
 
-    total_usd = round(cpu_cost + mem_cost + gpu_cost, 6)
+    total_usd = round(cpu_cost + mem_cost + gpu_cost + supervisor_cost, 6)
     cpu_sec = round(spec.cpu_cores * sec, 3)
     gpu_sec: float | int = round(sec, 3) if spec.gpu else 0
     return {
@@ -646,6 +665,42 @@ def estimate_job_cost(
         "cpuSec": cpu_sec,
         "gpuSec": gpu_sec,
     }
+
+
+def function_cost_usd(cpu_cores: float, memory_mib: float, duration_sec: float) -> float:
+    """Modal's 1x Function rate for a container reserving `cpu_cores` and `memory_mib`."""
+    sec = max(0.0, float(duration_sec))
+    return cpu_cores * sec * CPU_CORE_SEC_USD + (memory_mib / 1024.0) * sec * MEM_GIB_SEC_USD
+
+
+def runner_cost_id(container: str, task_id: str) -> str:
+    """The ledger ID under which one of the runner's own containers records its spend."""
+    safe = re.sub(r"[^a-z0-9-]", "-", task_id.lower())[:64] or "unknown"
+    return f"_runner-{container}-{safe}"
+
+
+def container_cost_by_month(
+    started: datetime,
+    now: datetime,
+    cpu_cores: float,
+    memory_mib: float,
+    ahead_sec: float = OVERHEAD_TICK_SEC,
+) -> dict[str, float]:
+    """A container's spend from `started` to `now + ahead_sec`, split by UTC month."""
+    start = utc_now(started)
+    end = utc_now(now).timestamp() + max(0.0, ahead_sec)
+    out: dict[str, float] = {}
+    cur = start.timestamp()
+    while cur < end:
+        at = datetime.fromtimestamp(cur, tz=timezone.utc)
+        if at.month == 12:
+            nxt = datetime(at.year + 1, 1, 1, tzinfo=timezone.utc).timestamp()
+        else:
+            nxt = datetime(at.year, at.month + 1, 1, tzinfo=timezone.utc).timestamp()
+        seg_end = min(end, nxt)
+        out[month_key(at)] = round(function_cost_usd(cpu_cores, memory_mib, seg_end - cur), 6)
+        cur = seg_end
+    return out
 
 
 def write_cost_record(

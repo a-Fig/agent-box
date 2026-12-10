@@ -23,6 +23,7 @@ import tempfile
 import threading
 import time
 from typing import Any
+import uuid
 
 import modal
 
@@ -53,6 +54,9 @@ app = modal.App(APP_NAME)
 jobs_volume = modal.Volume.from_name(JOBS_VOLUME_NAME, create_if_missing=True)
 state_dict = modal.Dict.from_name(STATE_DICT_NAME, create_if_missing=True)
 _ADMISSION_LOCK = asyncio.Lock()
+# Serializes Volume reloads and commits within one container: the web container's billing thread
+# commits while request handlers reload (#362).
+_VOLUME_LOCK = threading.Lock()
 
 # Executed via `sb.exec("python3", "-c", ...)` to read raw binary log bytes across Modal's text stdout.
 _SANDBOX_LOG_READ_SCRIPT = (
@@ -130,14 +134,15 @@ def _record_monthly_cost_best_effort(job_id: str, job: dict[str, Any]) -> None:
     ts = core.parse_rfc3339(job.get("endedAt")) or core.utc_now()
     month = core.month_key(ts)
     try:
-        core.write_cost_record(
-            COSTS_DIR,
-            month,
-            job_id,
-            cost_usd,
-            settled_at=core.format_rfc3339(ts),
-        )
-        jobs_volume.commit()
+        with _VOLUME_LOCK:
+            core.write_cost_record(
+                COSTS_DIR,
+                month,
+                job_id,
+                cost_usd,
+                settled_at=core.format_rfc3339(ts),
+            )
+            jobs_volume.commit()
     except Exception as exc:
         print(f"[box] warning: failed to commit cost ledger for {job_id}: {exc}", file=sys.stderr)
     try:
@@ -494,8 +499,8 @@ def _drain_sandbox_log(sb: Any, remote_log: str, local_log: Path, offset: int) -
 
 @app.function(
     image=base_image,
-    cpu=0.25,
-    memory=256,
+    cpu=core.SUPERVISOR_CPU_CORES,
+    memory=core.SUPERVISOR_MEMORY_MIB,
     timeout=MAX_FUNCTION_TIMEOUT_SEC,
     volumes={JOBS_MOUNT: jobs_volume},
     retries=0,
@@ -698,7 +703,8 @@ class ModalBackend:
 
     def load_state(self) -> dict[str, Any]:
         try:
-            jobs_volume.reload()
+            with _VOLUME_LOCK:
+                jobs_volume.reload()
             costs_root: str | None = COSTS_DIR
         except Exception as exc:
             print(f"[box] warning: Volume reload failed during load_state: {exc}", file=sys.stderr)
@@ -728,8 +734,9 @@ class ModalBackend:
         job_id = norm["id"]
         bundle_file = _bundle_path(job_id)
         bundle_file.parent.mkdir(parents=True, exist_ok=True)
-        bundle_file.write_bytes(bundle_bytes)
-        jobs_volume.commit()
+        with _VOLUME_LOCK:
+            bundle_file.write_bytes(bundle_bytes)
+            jobs_volume.commit()
 
         rec = core.new_job_record(norm)
         state_dict[core.job_entry_key(job_id)] = rec
@@ -744,7 +751,8 @@ class ModalBackend:
             raise
 
     def read_log(self, job_id: str) -> bytes:
-        jobs_volume.reload()
+        with _VOLUME_LOCK:
+            jobs_volume.reload()
         log_file = _log_path(job_id)
         return log_file.read_bytes() if log_file.exists() else b""
 
@@ -1021,8 +1029,8 @@ def app_factory(backend: Any = None, admission_lock: asyncio.Lock | None = None)
 # other request, cancel, pause and stop included, for up to 25 s (seen live, 2026-11-29).
 @app.function(
     image=base_image,
-    cpu=0.5,
-    memory=512,
+    cpu=core.WEB_CPU_CORES,
+    memory=core.WEB_MEMORY_MIB,
     min_containers=0,
     max_containers=1,
     volumes={JOBS_MOUNT: jobs_volume},
@@ -1030,4 +1038,37 @@ def app_factory(backend: Any = None, admission_lock: asyncio.Lock | None = None)
 @modal.concurrent(max_inputs=32)
 @modal.asgi_app(requires_proxy_auth=True)
 def web_app():
+    _bill_web_container()
     return app_factory()
+
+
+def _bill_web_container() -> None:
+    """Count this web container's own uptime toward the monthly cap, as Modal bills it (#362).
+
+    Job costs leave out the endpoint, so the cap let real spend run about twice the set amount
+    in the 2026-11-30 live test. A thread writes the container's spend so far, plus one tick
+    ahead, to the Dict and the Volume ledger every tick, under an ID of its own that the
+    budget sums with the jobs'.
+    """
+    cost_id = core.runner_cost_id("web", os.environ.get("MODAL_TASK_ID") or uuid.uuid4().hex)
+    started = core.utc_now()
+
+    def loop() -> None:
+        while True:
+            now = core.utc_now()
+            by_month = core.container_cost_by_month(started, now, core.WEB_CPU_CORES, core.WEB_MEMORY_MIB)
+            for month, usd in by_month.items():
+                try:
+                    state_dict[core.cost_entry_key(month, cost_id)] = usd
+                except Exception as exc:
+                    print(f"[box] warning: failed to record endpoint spend: {exc}", file=sys.stderr)
+            try:
+                with _VOLUME_LOCK:
+                    for month, usd in by_month.items():
+                        core.write_cost_record(COSTS_DIR, month, cost_id, usd, settled_at=core.format_rfc3339(now))
+                    jobs_volume.commit()
+            except Exception as exc:
+                print(f"[box] warning: failed to commit endpoint spend: {exc}", file=sys.stderr)
+            time.sleep(core.OVERHEAD_TICK_SEC)
+
+    threading.Thread(target=loop, name="bill-web-container", daemon=True).start()

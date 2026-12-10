@@ -30,7 +30,7 @@ pages before relying on them.
 
 | | Free part | What needs a card |
 | --- | --- | --- |
-| Modal runner | Modal's Starter plan includes $30 of compute credit a month. box caps the runner at $25 a month by default, and it keeps no warm containers (`min_containers=0`), so an idle runner costs nothing. | Spending past the monthly credit. With a card on file, also set Modal's workspace spend limit (below). |
+| Modal runner | Modal's Starter plan includes $30 of compute credit a month. box caps the runner at $25 a month by default, and it keeps no warm containers (`min_containers=0`), so an idle runner costs nothing; its endpoint bills while it answers and for about a minute after. | Spending past the monthly credit. Set a hard limit in Modal too (below). |
 | Fleet controller | Workers Free: 100,000 requests a day and SQLite Durable Objects, with no D1, KV or R2. A host sends about 2,000 to 3,000 requests a day, so a handful of hosts fit. | Nothing. Past the daily limit Cloudflare refuses requests until the next day; it doesn't bill. |
 
 Modal bills two ways, chosen by the host's `mode`:
@@ -48,7 +48,15 @@ Several limits stack, so one mistake doesn't become a bill:
 
 - **`capUSD`** (default 25): the runner's monthly cap. Once spent plus running cost reaches it,
   the runner answers `402 budget` and `box run` moves on to your other hosts (exit 75 if none can
-  take the run). `box status` shows "cap reached".
+  take the run). `box status` shows "cap reached". Spent is the runner's own estimate at Modal's
+  list rates (`provision/modal/rates.py`), made to err high. It counts:
+  - each job's container;
+  - for a sandbox job, its supervisor Function, from a minute before the job;
+  - the runner's web endpoint, for as long as its container is up, plus a minute (#362).
+
+  Modal's own bill can still differ: it rounds, and it adds things box doesn't see. Modal's
+  billing report can't replace the estimate, because it is for Team and Enterprise plans only
+  and counts only whole days or hours.
 - **`warnAt`** (default 0.75): the fraction of the cap at which `box status` shows "warning".
 - **`maxConcurrent`** (default 4): most runs at once; more get `409 busy` and go elsewhere.
 - **`maxTimeoutSec`** (default 3600): the longest run allowed; asking for more is refused.
@@ -57,8 +65,12 @@ Several limits stack, so one mistake doesn't become a bill:
   entry an older `box setup modal` wrote at `-1` ties with an overflow host, which wins the tie.
 - **`box cloud pause | resume | stop [--host modal]`**: pause turns new runs away at once,
   resume undoes it, stop pauses and cancels every running job.
-- **Modal's workspace spend limit**, in Modal's dashboard under Settings. This is the backstop
-  box can't bypass: set it whenever a card is on file.
+- **A hard limit in Modal itself.** It's the backstop box can't bypass, and it holds even if
+  box's estimate is short. A workspace Owner or Manager sets it on Modal's Usage & Billing page
+  ([Modal's budgets guide](https://modal.com/docs/guide/budgets)):
+  - a **workspace budget** caps all usage in the billing cycle, counted before credits;
+  - a **workspace spend limit** caps what you pay after credits. At that limit, Modal stops work
+    that would cost more. Without a custom one, it is the budget minus credits.
 
 `box setup modal` sets `capUSD`, `maxConcurrent`, `maxTimeoutSec`, `keepSec` and `mode` through
 the runner's `PUT /v1/config`; running it again with new flags changes them.
@@ -97,7 +109,8 @@ What it does:
 5. Adds the host to `hosts.json`, keeping every existing host and field. Without a
    `hosts.json`, box used only the default host (`BOX_REMOTE`, `pc`), so that host goes in first.
    Re-running updates the entry's endpoint, token file and mode and keeps its priority.
-6. Reminds you to set Modal's workspace spend limit.
+6. Reminds you to set a hard limit in Modal too: a workspace budget and a workspace spend limit
+   (Budget guardrails, above).
 
 Then `box status` lists the runner, and `box run` sends work there when owned hosts can't take
 it.

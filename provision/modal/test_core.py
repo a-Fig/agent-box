@@ -300,7 +300,10 @@ class SizingAndCostTest(unittest.TestCase):
         self.assertEqual(fn_cost["gpuSec"], 0)
 
         sb_cost = core.estimate_job_cost("medium", 100.0, mode="sandbox")
-        self.assertAlmostEqual(sb_cost["usd"], round(expected_fn * 3.0, 6), places=6)
+        # A sandbox job also bills its supervisor Function, from a minute before the job (#362).
+        supervisor = core.function_cost_usd(core.SUPERVISOR_CPU_CORES, core.SUPERVISOR_MEMORY_MIB, 160.0)
+        self.assertGreater(supervisor, 0)
+        self.assertAlmostEqual(sb_cost["usd"], round(expected_fn * 3.0 + supervisor, 6), places=6)
         self.assertEqual(sb_cost["cpuSec"], 200.0)
         self.assertEqual(sb_cost["gpuSec"], 0)
 
@@ -310,9 +313,42 @@ class SizingAndCostTest(unittest.TestCase):
             sb = core.estimate_job_cost("gpu", 60.0, mode="sandbox", gpu_type=gpu_type)
             cpu_mem_fn = (3.0 * rates.CPU_CORE_SEC_USD + 8 * rates.MEM_GIB_SEC_USD) * 60.0
             self.assertEqual(fn["usd"], round(cpu_mem_fn + gpu_rate * 60.0, 6))
-            self.assertEqual(sb["usd"], round(cpu_mem_fn * 3.0 + gpu_rate * 60.0, 6))
+            supervisor = core.function_cost_usd(core.SUPERVISOR_CPU_CORES, core.SUPERVISOR_MEMORY_MIB, 120.0)
+            self.assertEqual(sb["usd"], round(cpu_mem_fn * 3.0 + gpu_rate * 60.0 + supervisor, 6))
             self.assertEqual(fn["gpuSec"], 60.0)
             self.assertEqual(sb["gpuSec"], 60.0)
+
+    def test_runner_container_cost_by_month(self) -> None:
+        rate = core.WEB_CPU_CORES * rates.CPU_CORE_SEC_USD + (core.WEB_MEMORY_MIB / 1024) * rates.MEM_GIB_SEC_USD
+        start = datetime(2026, 11, 27, 16, 0, 0, tzinfo=timezone.utc)
+        # Ten minutes up, counted one tick ahead.
+        got = core.container_cost_by_month(start, start + timedelta(minutes=10), core.WEB_CPU_CORES, core.WEB_MEMORY_MIB)
+        self.assertEqual(list(got), ["2026-11"])
+        self.assertAlmostEqual(got["2026-11"], rate * (600 + core.OVERHEAD_TICK_SEC), places=6)
+        # Across a month (and a year) boundary, each month gets its own part.
+        start = datetime(2026, 12, 31, 23, 59, 0, tzinfo=timezone.utc)
+        got = core.container_cost_by_month(start, start + timedelta(minutes=2), core.WEB_CPU_CORES, core.WEB_MEMORY_MIB, ahead_sec=0)
+        self.assertEqual(sorted(got), ["2026-12", "2027-01"])
+        self.assertAlmostEqual(got["2026-12"], rate * 60, places=6)
+        self.assertAlmostEqual(got["2027-01"], rate * 60, places=6)
+        self.assertEqual(core.container_cost_by_month(start, start, 0.5, 512, ahead_sec=0), {})
+
+    def test_runner_overhead_counts_toward_the_cap(self) -> None:
+        now = datetime(2026, 11, 27, 16, 10, 0, tzinfo=timezone.utc)
+        web_id = core.runner_cost_id("web", "ta-01ABC/xyz")
+        self.assertEqual(web_id, "_runner-web-ta-01abc-xyz")
+        with tempfile.TemporaryDirectory() as tmp:
+            costs_dir = Path(tmp) / "_costs"
+            core.write_cost_record(costs_dir, "2026-11", "a.20261127-150000-0001", 3.0)
+            core.write_cost_record(costs_dir, "2026-11", web_id, 1.5)
+            core.write_cost_record(costs_dir, "2026-10", core.runner_cost_id("web", "old"), 9.0)
+            # The Dict may be ahead of the Volume; the higher of the two counts.
+            store = {"config": {**core.DEFAULT_CONFIG, "capUSD": 5.0}, core.cost_entry_key("2026-11", web_id): 2.0}
+            snap = core.snapshot_dict_state(store, costs_root=costs_dir, now=now)
+            budget = core.compute_budget(snap, now=now)
+            self.assertEqual(budget["spentUSD"], 5.0)
+            ok, status, code, _ = core.check_admission(snap, {}, now=now)
+            self.assertEqual((ok, status, code), (False, 402, "budget"))
 
     def test_volume_monthly_cost_ledger_and_kept_sandbox_spend(self) -> None:
         now = datetime(2026, 11, 27, 16, 10, 0, tzinfo=timezone.utc)
