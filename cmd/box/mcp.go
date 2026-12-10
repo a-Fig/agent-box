@@ -68,7 +68,9 @@ func integer(desc string) map[string]any {
 
 var tools = []tool{
 	{"box_status", `Check room to offload work: mode, room by size, GPU, queue and notes, per host when there are several (cloud hosts: running jobs, spend and cap; an asleep overflow host wakes in 20-30 s when a run may wait for it). Top-level fields are the default host's.`, obj(map[string]any{
-		"dir": str("Absolute path of your git worktree, to report its box and running jobs. Optional."),
+		"dir":  str("Absolute path of your git worktree, to report its box and running jobs. Optional."),
+		"note": str("Optional: log an observation about a host that box can't measure, such as a crash; dated and signed with your session."),
+		"host": str("The note's host; default the default host."),
 	}), nil},
 	{"box_run", "Sync a local git worktree (uncommitted and untracked files, not ignored ones) to a box and run a shell command there; on a PC box, git diff HEAD (not git diff) shows your uncommitted edits. With several hosts it picks the best one and names it. A run that ends within 30 seconds of the command starting returns its result. Otherwise state is running, and the result's push says what follows: true, don't wait or poll; do other work or end your turn, and the result arrives as a turn starting \"box: job\" (box_job has the details). False (no T3 thread, or you passed false): call box_job, which waits. With push, a run that can't start now (no room, GPU taken, My PC) is queued (state queued, its place in line and what it waits for); the code is snapshotted now, so keep editing. Runs on one repo box take turns: one that finds another job there stays running and its log's first line names that job; new: true runs alongside on a throwaway. The command runs in bash with pipefail. Don't pipe it through tail or head: the result already trims. A result starts with the job ID, exit code and where the time went (queue, box, sync, command), then for go test or vitest a digest (failed tests with file:line, then counts), then the output tail with repeated lines folded: up to 32 KiB, or 4 KiB after a failing digest. " + pausedHint + " More: https://github.com/a-Fig/agent-box/blob/main/docs/box.md", obj(map[string]any{
 		"dir":     str("Absolute path of the local git worktree."),
@@ -323,6 +325,8 @@ type toolArgs struct {
 	Queue   *bool             `json:"queue"`
 	Port    *int              `json:"port"`
 	Off     bool              `json:"off"`
+	Note    string            `json:"note"`
+	Host    string            `json:"host"`
 }
 
 // pageResult reports a box_job log page: the summary line, then the bytes.
@@ -515,14 +519,30 @@ func callTool(ctx context.Context, base *App, params json.RawMessage, notify fun
 		res["structuredContent"] = map[string]any{"box": box, "port": port, "result": text}
 		return res
 	case "box_status":
+		if args.Host != "" && args.Note == "" {
+			return textResult("host names the host a note is about; give note too", true)
+		}
+		noted := ""
+		if args.Note != "" {
+			var err error
+			if noted, err = a.addObservation(ctx, args.Host, args.Note); err != nil {
+				return textResult("note not saved: "+err.Error(), true)
+			}
+		}
 		st, err := a.fleetStatus(ctx, args.Dir, false)
 		if err != nil {
 			return textResult(err.Error(), true)
 		}
 		var b strings.Builder
+		if noted != "" {
+			b.WriteString(noted + "\n")
+		}
 		writeStatus(&b, st)
 		res := textResult(withWarnings(strings.TrimRight(b.String(), "\n")), false)
 		res["structuredContent"] = st
+		if noted != "" {
+			setStructured(res, "noted", noted)
+		}
 		if len(warnings) > 0 {
 			setStructured(res, "warnings", warnings)
 		}
