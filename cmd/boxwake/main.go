@@ -35,8 +35,8 @@ type config struct {
 	Owners []string `json:"owners"`
 	// Listen is the loopback address to serve on.
 	Listen string `json:"listen"`
-	// Disk is a path on the drive that holds the distro's disk, for the free-space reading.
-	// Empty is the system drive.
+	// Disk is a folder on the drive that holds the distro's disk, for the free-space reading.
+	// Empty is the system drive. One that can't be read stops boxwake at start.
 	Disk string `json:"disk"`
 }
 

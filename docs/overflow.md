@@ -36,8 +36,8 @@ Its config is `boxwake.json`, beside the tray's `boxtray.json` (`%APPDATA%\agent
   and no other.
 - `owners` are the tailnet logins allowed to ask. Empty lets nobody in.
 - `listen` (default `127.0.0.1:7790`) must be a loopback address.
-- `disk` is a path on the drive that holds the distro's disk, for the free-space reading. The
-  default is the system drive.
+- `disk` is a folder (not a file) on the drive that holds the distro's disk, for the free-space
+  reading. The default is the system drive. One that can't be read stops `boxwake` at start.
 
 `boxwake -config <file> -log <file>` runs it; `-version` prints its build.
 
@@ -58,7 +58,8 @@ Its config is `boxwake.json`, beside the tray's `boxtray.json` (`%APPDATA%\agent
   waker restarts.
 - `machine` is the whole machine's load, read when someone asks: CPU over 200 ms, physical
   memory, and free disk. It is left out when it can't be read.
-- One reading answers every caller for 5 seconds.
+- One reading, good or failed, answers every caller for 5 seconds after it ends. A failed one
+  is written to the log.
 - The answer is 503 when the state can't be told: `wsl.exe` didn't run, or this Windows account
   has no distro of that name (a mistyped `distro`, or `boxwake` started under another account;
   WSL's distros are per account). `box` treats anything but 200 as a waker that didn't answer and

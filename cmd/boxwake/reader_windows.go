@@ -169,7 +169,8 @@ func cpuTimes() (idle, busy uint64, err error) {
 	ticks := func(f windows.Filetime) uint64 { return uint64(f.HighDateTime)<<32 | uint64(f.LowDateTime) }
 	total := ticks(k) + ticks(u)
 	if total < ticks(i) {
-		return ticks(i), 0, nil // an unlocked reading: cpuPct reads it as no load
+		// Windows adds the counters up without a lock; a sample like this can't be used.
+		return 0, 0, errors.New("GetSystemTimes: idle time above the total")
 	}
 	return ticks(i), total - ticks(i), nil
 }

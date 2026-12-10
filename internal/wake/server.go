@@ -36,12 +36,19 @@ type Server struct {
 	Owners []string
 	Read   Reader
 	Now    func() time.Time // nil is time.Now
-	// Logf, when set, is told why a machine reading was left out of an answer.
+	// Logf, when set, is told why a reading failed.
 	Logf func(format string, args ...any)
 
-	mu   sync.Mutex
-	last State
-	at   time.Time // when last was read; zero before the first reading
+	mu      sync.Mutex
+	last    State     // the last good reading, kept for its Since
+	lastErr error     // why the latest reading failed, or nil
+	at      time.Time // when the latest reading ended; zero before the first
+}
+
+func (s *Server) logf(format string, args ...any) {
+	if s.Logf != nil {
+		s.Logf(format, args...)
+	}
 }
 
 func (s *Server) now() time.Time {
@@ -85,21 +92,29 @@ func (s *Server) Handler() http.Handler {
 	})
 }
 
-// state is the runtime's state, read at most once every stateFor. Since is when this waker
-// first saw the runtime in its present state, so it starts over when the waker restarts.
+// state is the runtime's state. One reading, good or failed, answers every caller for
+// stateFor after it ends. Since is when this waker first saw the runtime in its present
+// state, so it starts over when the waker restarts.
 func (s *Server) state(ctx context.Context) (State, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := s.now()
 	if !s.at.IsZero() && now.Sub(s.at) < stateFor {
-		return s.last, nil
+		return s.last, s.lastErr
 	}
-	// The reading is every caller's for stateFor, so the one who started it giving up (box
+	// A caller who gave up while waiting its turn starts no reading: with a slow wsl.exe,
+	// abandoned requests would otherwise each run one, back to back.
+	if err := ctx.Err(); err != nil {
+		return State{}, err
+	}
+	// Once started, the reading is every caller's, so the one who started it giving up (box
 	// waits 2 seconds) doesn't stop it.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), readTimeout)
 	defer cancel()
 	up, err := s.Read.Up(ctx)
 	if err != nil {
+		s.logf("boxwake: can't read the runtime's state: %v", err)
+		s.lastErr, s.at = err, s.now()
 		return State{}, err
 	}
 	st := State{Runtime: Off, Since: now.UTC()}
@@ -112,9 +127,9 @@ func (s *Server) state(ctx context.Context) (State, error) {
 	// The load is extra: a machine that can't be read still says whether its runtime is up.
 	if m, err := s.Read.Machine(ctx); err == nil {
 		st.Machine = &m
-	} else if s.Logf != nil {
-		s.Logf("boxwake: no machine reading: %v", err)
+	} else {
+		s.logf("boxwake: no machine reading: %v", err)
 	}
-	s.last, s.at = st, now
+	s.last, s.lastErr, s.at = st, nil, s.now()
 	return st, nil
 }

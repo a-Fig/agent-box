@@ -3,6 +3,7 @@ package wake
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -12,6 +13,7 @@ import (
 )
 
 type fakeReader struct {
+	duringUp func() // runs inside Up, as the reading is under way
 	mu       sync.Mutex
 	up       bool
 	upErr    error
@@ -24,6 +26,9 @@ func (f *fakeReader) Up(ctx context.Context) (bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.upCalls++
+	if f.duringUp != nil {
+		f.duringUp()
+	}
 	if err := ctx.Err(); err != nil {
 		return false, err
 	}
@@ -114,31 +119,61 @@ func TestServerWhenTheMachineCannotBeRead(t *testing.T) {
 	if st, err := c.State(context.Background()); err != nil || st.Runtime != Off || st.Machine != nil {
 		t.Fatalf("no machine reading: %+v, %v", st, err)
 	}
-	// A runtime that can't be read is no answer at all, and isn't kept for the next caller.
+	// A runtime that can't be read is no answer at all. The failure answers a burst like any
+	// reading, is logged, and is read again after stateFor.
 	read := &fakeReader{upErr: errors.New("wsl.exe: not found")}
-	c = testWaker(t, read, &now)
+	var logged []string
+	srv := &Server{Owners: []string{"owner@example.com"}, Read: read, Now: func() time.Time { return now },
+		Logf: func(format string, args ...any) { logged = append(logged, fmt.Sprintf(format, args...)) }}
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+	c = Client{URL: ts.URL, HTTP: &http.Client{Transport: ownerClient{"owner@example.com"}}}
 	for range 2 {
 		if _, err := c.State(context.Background()); err == nil || !strings.Contains(err.Error(), "503") || !strings.Contains(err.Error(), "wsl.exe: not found") {
 			t.Fatalf("err = %v", err)
 		}
 	}
-	if read.upCalls != 2 {
-		t.Fatalf("%d readings, want one per failed call", read.upCalls)
+	if read.upCalls != 1 || len(logged) != 1 || !strings.Contains(logged[0], "wsl.exe: not found") {
+		t.Fatalf("%d readings, log %q: want one reading, logged once", read.upCalls, logged)
+	}
+	now = now.Add(stateFor)
+	if _, err := c.State(context.Background()); err == nil || read.upCalls != 2 {
+		t.Fatalf("after %s: %d readings, %v", stateFor, read.upCalls, err)
 	}
 }
 
 // A caller that gives up doesn't stop the reading it started: the next caller gets it.
 func TestServerReadingOutlivesItsCaller(t *testing.T) {
 	now := time.Date(2026, 12, 10, 5, 0, 0, 0, time.UTC)
-	read := &fakeReader{}
-	srv := &Server{Read: read, Now: func() time.Time { return now }}
 	gone, cancel := context.WithCancel(context.Background())
-	cancel()
+	read := &fakeReader{duringUp: cancel}
+	srv := &Server{Read: read, Now: func() time.Time { return now }}
 	if st, err := srv.state(gone); err != nil || st.Runtime != Off {
-		t.Fatalf("a caller that gave up: %+v, %v", st, err)
+		t.Fatalf("a caller that gave up during the reading: %+v, %v", st, err)
 	}
 	if _, err := srv.state(context.Background()); err != nil || read.upCalls != 1 {
 		t.Fatalf("the next caller: %d readings, %v", read.upCalls, err)
+	}
+	// One who had already gone when its turn came starts no reading.
+	now = now.Add(stateFor)
+	if _, err := srv.state(gone); err == nil || read.upCalls != 1 {
+		t.Fatalf("a caller already gone: %d readings, %v", read.upCalls, err)
+	}
+}
+
+// A slow reading answers for stateFor from when it ended, not from when it began.
+func TestServerCountsFromTheEndOfAReading(t *testing.T) {
+	now := time.Date(2026, 12, 10, 5, 0, 0, 0, time.UTC)
+	read := &fakeReader{}
+	read.duringUp = func() { now = now.Add(8 * time.Second) }
+	srv := &Server{Read: read, Now: func() time.Time { return now }}
+	if _, err := srv.state(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	read.duringUp = nil
+	now = now.Add(stateFor - time.Second)
+	if _, err := srv.state(context.Background()); err != nil || read.upCalls != 1 {
+		t.Fatalf("%d readings %s after a slow one ended, want 1", read.upCalls, stateFor-time.Second)
 	}
 }
 
