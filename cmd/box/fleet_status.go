@@ -115,7 +115,7 @@ func (a *App) probeFleetWithMode(ctx context.Context, dir string, hosts []fleetH
 			// An asleep overflow host's row is what its waker said: its runtime is asked nothing.
 			if st, ok := app.wakeState(hostCtx, host); ok && st.Asleep() {
 				if i == selected {
-					current = asleepReport(host, st)
+					current = app.asleepReport(host, st)
 				}
 				if i < visible {
 					rows[i] = asleepRow(host, st, app.clock())

@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/a-Fig/agent-box/internal/version"
 	"github.com/a-Fig/agent-box/internal/wake"
 )
 
@@ -63,11 +64,13 @@ func asleepRow(host fleetHost, st wake.State, now time.Time) fleetHostStatus {
 }
 
 // asleepReport stands in for the default host's own report when it is asleep: its runtime is
-// asked nothing, like any asleep host's.
-func asleepReport(host fleetHost, st wake.State) StatusReport {
+// asked nothing, like any asleep host's. Error keeps the capacity lines, which nobody read,
+// out of the report.
+func (a *App) asleepReport(host fleetHost, st wake.State) StatusReport {
 	return StatusReport{
-		Remote: host.Remote, Reachable: true, MaxBoxes: -1, SlotsFree: -1,
+		Remote: host.Remote, Reachable: true, MaxBoxes: -1, SlotsFree: -1, Error: asleepWhy(st),
 		Advice: fmt.Sprintf("unavailable: %s is %s", host.Name, asleepWhy(st)),
+		Update: behind(a.StateDir, version.Tag),
 	}
 }
 

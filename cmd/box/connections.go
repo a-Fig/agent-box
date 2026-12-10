@@ -119,7 +119,7 @@ func hostKindID(kind string) string {
 type connection struct {
 	Name string `json:"name"`
 	Kind string `json:"kind"`
-	// State is ok, warn or down, and Line says it in words.
+	// State is ok, warn, down or asleep, and Line says it in words.
 	State string `json:"state"`
 	Line  string `json:"line"`
 	Where string `json:"where,omitempty"`

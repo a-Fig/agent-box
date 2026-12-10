@@ -22,6 +22,7 @@ var wakeTestNow = time.Date(2026, 12, 10, 4, 0, 0, 0, time.UTC)
 // asks of Incus: an asleep host's runtime must be asked nothing.
 func wakeTestApp(t *testing.T, st wake.State, err error) (a *App, incus *int) {
 	t.Helper()
+	setupConfigDir(t) // no controller.json of the machine's own
 	incus = new(int)
 	a = newApp()
 	a.Now = func() time.Time { return wakeTestNow }
@@ -81,9 +82,11 @@ func TestAwakeOrSilentWakerProbesTheHost(t *testing.T) {
 		"silent": {err: errors.New("dial tcp: no route to host")},
 	} {
 		a, incus := wakeTestApp(t, c.st, c.err)
+		asked, do := 0, a.HTTP
+		a.HTTP = func(req *http.Request) (*http.Response, error) { asked++; return do(req) }
 		cands := a.probeFleetCandidates(context.Background(), []fleetHost{overflowLaptop()}, req, "")
-		if got := cands[0]; got.Reachable || got.Unavailable != "" || *incus == 0 {
-			t.Errorf("%s: candidate %+v after %d Incus calls, want an ordinary unreachable host", name, got, *incus)
+		if got := cands[0]; got.Reachable || got.Unavailable != "" || *incus == 0 || asked != 1 {
+			t.Errorf("%s: candidate %+v after %d waker and %d Incus calls, want the waker asked once and an ordinary unreachable host", name, got, asked, *incus)
 		}
 	}
 }
@@ -112,6 +115,11 @@ func TestStatusShowsAnAsleepHost(t *testing.T) {
 	s = a.probeFleet(context.Background(), "", []fleetHost{overflowLaptop()}, 0, 1)
 	if !s.Hosts[0].Asleep || s.Available || s.Advice != "unavailable: laptop is asleep (runtime off)" || *incus != 0 {
 		t.Fatalf("selected: row %+v, report %+v, %d Incus calls", s.Hosts[0], s, *incus)
+	}
+	out.Reset()
+	writeStatus(&out, s)
+	if got := out.String(); !strings.HasSuffix(got, "selected host laptop: unavailable: laptop is asleep (runtime off)\n") {
+		t.Fatalf("writeStatus prints capacity nobody read:\n%s", got)
 	}
 }
 
