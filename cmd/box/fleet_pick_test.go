@@ -823,3 +823,23 @@ func TestOverflowHostsProbedLast(t *testing.T) {
 		t.Fatalf("tiers without overflow = %v", got)
 	}
 }
+
+// The role reaches the router: resolveFleetTargets keeps it, unpinned and pinned.
+func TestResolveFleetTargetsKeepsRole(t *testing.T) {
+	def := fleetHost{Name: "pc", Remote: "pc", Project: mode.Project}
+	configured := []fleetHost{
+		{Name: "pc", Remote: "pc", Project: mode.Project},
+		{Name: "laptop", Remote: "laptop", Project: mode.Project, Role: roleOverflow},
+	}
+	targets, bypass, err := resolveFleetTargets(def, configured, "", "")
+	if err != nil || bypass || len(targets) != 2 || targets[0].overflow() || !targets[1].overflow() {
+		t.Fatalf("targets = %+v, %v, %v", targets, bypass, err)
+	}
+	if tiers := fleetPriorityTiers(targets); len(tiers) != 2 || tiers[1][0].Name != "laptop" {
+		t.Fatalf("tiers from resolved targets = %v", tiers)
+	}
+	pinned, _, err := resolveFleetTargets(def, configured, "laptop", "")
+	if err != nil || len(pinned) != 1 || !pinned[0].overflow() {
+		t.Fatalf("pinned = %+v, %v", pinned, err)
+	}
+}

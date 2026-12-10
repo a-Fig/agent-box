@@ -97,8 +97,8 @@ func (a *App) readHosts(path, configDir string) ([]fleetHost, error) {
 			ControllerID: strings.TrimSpace(raw.ControllerID),
 			Role:         strings.TrimSpace(raw.Role),
 		}
-		if host.Role != "" && host.Role != roleOverflow {
-			return nil, fmt.Errorf("%s: host %d role must be %q or left out (always-on)", path, i+1, roleOverflow)
+		if host.Role != "" && (host.Role != roleOverflow || host.Kind != "") {
+			return nil, fmt.Errorf("%s: host %d role must be %q, on a PC, or left out (always-on)", path, i+1, roleOverflow)
 		}
 		if host.Kind == "" {
 			if host.Name == "" || host.Remote == "" {

@@ -180,6 +180,7 @@ func resolveFleetTargets(defaultHost fleetHost, configured []fleetHost, pinnedHo
 				Endpoint:     host.Endpoint,
 				TokenFile:    resolved.TokenFile,
 				Mode:         resolved.Mode,
+				Role:         host.Role,
 			})
 		}
 		return out, false, nil
@@ -202,6 +203,7 @@ func resolveFleetTargets(defaultHost fleetHost, configured []fleetHost, pinnedHo
 				Endpoint:     host.Endpoint,
 				TokenFile:    resolved.TokenFile,
 				Mode:         resolved.Mode,
+				Role:         host.Role,
 			}}, false, nil
 		}
 	}
