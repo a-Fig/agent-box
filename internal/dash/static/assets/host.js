@@ -255,6 +255,7 @@ function place(page, nodes) {
 
 const host = {
   mount(el, id) {
+    el.replaceChildren(); // place() below reuses only this page's own children
     this.update(el, id);
   },
   leave() {

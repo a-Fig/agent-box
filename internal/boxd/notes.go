@@ -61,7 +61,7 @@ func (s *Server) notesRoutes(mux *http.ServeMux) {
 func (s *Server) getNotes(w http.ResponseWriter, r *http.Request) {
 	st := s.Notes
 	if st.Client == nil {
-		writeError(w, http.StatusNotFound, dash.CodeNoManager, "this host has no fleet manager, where notes are kept")
+		writeError(w, http.StatusNotFound, dash.CodeNoManager, "Notes are kept on the fleet manager, and this host has none: box setup cloudflare sets one up.")
 		return
 	}
 	n, err := st.Client.HostNotes(r.Context(), st.ID)
@@ -102,7 +102,7 @@ func writeNotesError(w http.ResponseWriter, err error) {
 		case http.StatusConflict:
 			code = dash.CodeConflict
 		case http.StatusNotFound:
-			code, api.Message = dash.CodeNoManager, "the fleet manager has no host notes yet: it needs a redeploy (box setup cloudflare --redeploy)"
+			code, api.Message = dash.CodeNoManager, "The fleet manager has no host notes yet: redeploy it (box setup cloudflare --redeploy, or update the managing host's boxd)."
 		}
 		writeError(w, api.Status, code, api.Message)
 		return

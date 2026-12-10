@@ -528,7 +528,7 @@ func (a *App) notesCall(ctx context.Context, op, arg string) (any, error) {
 	}
 	client, err := a.notesClient()
 	if err != nil {
-		return notesResult{Error: err.Error()}, nil
+		return notesResult{Error: err.Error(), NoManager: errors.Is(err, errNoManager)}, nil
 	}
 	var n controller.HostNotes
 	if op == "notes" {
@@ -539,8 +539,8 @@ func (a *App) notesCall(ctx context.Context, op, arg string) (any, error) {
 	if err != nil {
 		var api *controller.APIError
 		r := notesResult{Error: notesWriteError(err).Error()}
-		if errors.As(err, &api) && api.Status == http.StatusConflict {
-			r.Conflict = true
+		if errors.As(err, &api) {
+			r.Conflict, r.NoManager = api.Status == http.StatusConflict, api.Status == http.StatusNotFound
 		}
 		return r, nil
 	}
@@ -550,11 +550,13 @@ func (a *App) notesCall(ctx context.Context, op, arg string) (any, error) {
 
 // notesResult is what box app's notes calls answer the page.
 type notesResult struct {
-	OK       bool                  `json:"ok"`
-	Error    string                `json:"error,omitempty"`
-	Conflict bool                  `json:"conflict,omitempty"`
-	Notes    *controller.HostNotes `json:"notes,omitempty"`
-	Editable bool                  `json:"editable,omitempty"`
+	OK       bool   `json:"ok"`
+	Error    string `json:"error,omitempty"`
+	Conflict bool   `json:"conflict,omitempty"`
+	// NoManager: none is set up, or it was deployed before notes; Error says which.
+	NoManager bool                  `json:"noManager,omitempty"`
+	Notes     *controller.HostNotes `json:"notes,omitempty"`
+	Editable  bool                  `json:"editable,omitempty"`
 }
 
 // agentBy records which agent wrote a note: its harness and, when known, its session.

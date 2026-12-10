@@ -24,7 +24,7 @@ let ed = null; // the open editor: { id, rev, saving, err, conflict, el, prose, 
 async function read(id) {
   if (inApp()) {
     const r = await window.boxConnections("notes", JSON.stringify({ id }));
-    if (!r?.ok) throw Object.assign(new Error(r?.error || "Couldn't read the notes."), { code: "laptop" });
+    if (!r?.ok) throw Object.assign(new Error(r?.error || "Couldn't read the notes."), { code: r?.noManager ? "no-manager" : "laptop" });
     return { notes: r.notes, editable: true };
   }
   return api("/api/notes", { headers: S.cloud ? { "X-Agent-Box-Host": id } : {} });
@@ -109,7 +109,7 @@ function openEditor(m, n) {
   const specs = h("div", { class: "notes-specs-edit" }, Object.entries(n.specs || {}).sort(([a], [b]) => a.localeCompare(b)).map(([k, s]) => specRow(k, s.value)));
   const add = h("button", { class: "btn btn-sm btn-outline", type: "button", onclick: () => specs.childElementCount < MAX_SPECS && specs.append(specRow()) }, icon("plus"), "Add spec");
   const save = h("button", { class: "btn btn-sm btn-primary", type: "submit" }, "Save");
-  const err = h("div", { "aria-live": "polite" });
+  const err = h("div");
   const form = h(
     "form",
     { class: "notes-form", onsubmit: (e) => (e.preventDefault(), submit()) },
@@ -119,7 +119,9 @@ function openEditor(m, n) {
     err,
     h("div", { class: "notes-actions" }, save, h("button", { class: "btn btn-sm btn-outline", type: "button", onclick: closeEditor }, "Cancel")),
   );
-  ed = { id: notesID(m), rev: n.rev, saving: false, err: "", conflict: false, el: h("div", { class: "group notes notes-editing" }, form), prose, specs, save, errEl: err };
+  // base is what the form started from: a save refused only because an agent logged an observation
+  // since (which moves rev too) goes again from the new revision.
+  ed = { id: notesID(m), rev: n.rev, base: sameAs(n), saving: false, err: "", shown: "", conflict: false, el: h("div", { class: "group notes notes-editing" }, form), prose, specs, save, errEl: err };
   changed();
   requestAnimationFrame(() => prose.focus());
 }
@@ -130,11 +132,18 @@ function closeEditor() {
   requestAnimationFrame(() => document.querySelector('[data-key="notes-edit"]')?.focus());
 }
 
+// The prose and specs of notes n, to compare: the log and who wrote what don't count.
+const sameAs = (n) => JSON.stringify([n.prose?.text || "", Object.entries(n.specs || {}).map(([k, s]) => [k, s.value]).sort()]);
+
 async function submit() {
   if (!ed || ed.saving) return;
   const specs = {};
   for (const row of ed.specs.children) {
     const [k, v] = [...row.querySelectorAll("input")].map((i) => i.value.trim());
+    if (v && !k) {
+      ed.err = "Give the spec with the value " + JSON.stringify(v) + " a name, or empty its value to leave it out.";
+      return changed();
+    }
     // Names are a-z, 0-9 and -; an emptied value takes the spec out.
     if (k && v) specs[k.toLowerCase()] = v;
   }
@@ -142,8 +151,18 @@ async function submit() {
   ed.err = "";
   changed();
   const e0 = ed;
+  const body = { rev: e0.rev, prose: e0.prose.value.trim(), specs };
   try {
-    const v = await write(e0.id, { rev: e0.rev, prose: e0.prose.value.trim(), specs });
+    let v;
+    try {
+      v = await write(e0.id, body);
+    } catch (e) {
+      if (e.code !== "conflict") throw e;
+      // Only an observation since? Then nothing the form started from changed: save again.
+      const now = await read(e0.id);
+      if (sameAs(now.notes) !== e0.base) throw e;
+      v = await write(e0.id, { ...body, rev: now.notes.rev });
+    }
     seen.set(e0.id, v);
     if (ed === e0) closeEditor();
   } catch (e) {
@@ -168,10 +187,14 @@ function editor(m) {
   ed.save.disabled = ed.saving;
   ed.save.textContent = ed.saving ? "Saving…" : "Save";
   ed.prose.readOnly = ed.saving;
-  const kids = ed.err
-    ? [h("p", { class: "row-error", role: "alert" }, ed.err), ed.conflict ? h("button", { class: "btn btn-sm btn-outline", type: "button", onclick: () => reopen(m) }, icon("retry"), "Load their version") : null]
-    : [];
-  ed.errEl.replaceChildren(...kids.filter(Boolean));
+  // Only when it changes: a new alert would be read out again, and a new button would lose the focus.
+  if (ed.shown !== ed.err) {
+    ed.shown = ed.err;
+    const kids = ed.err
+      ? [h("p", { class: "row-error", role: "alert" }, ed.err), ed.conflict ? h("button", { class: "btn btn-sm btn-outline", type: "button", onclick: () => reopen(m) }, icon("retry"), "Load their version") : null]
+      : [];
+    ed.errEl.replaceChildren(...kids.filter(Boolean));
+  }
   return ed.el;
 }
 
@@ -193,7 +216,7 @@ function notesSection(m) {
       "div",
       { class: "group" },
       v.err.code === "no-manager"
-        ? h("p", { class: "row-empty" }, "Notes are kept on the fleet manager, and this host doesn't have one. box setup cloudflare sets one up.")
+        ? h("p", { class: "row-empty" }, v.err.text)
         : h("div", { class: "row notes-error" }, h("p", { class: "row-error", role: "alert" }, v.err.text), h("button", { class: "btn btn-sm btn-outline", type: "button", onclick: () => (seen.delete(id), changed()) }, icon("retry"), "Try again")),
     );
   else body = view(m, v);
