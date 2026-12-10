@@ -4,9 +4,9 @@ An overflow host is a machine someone also uses, lent for runs the always-on hos
 (#439). The PC is an always-on host: WSL, Incus and boxd run all the time and hold RAM even with
 no boxes (#365). An overflow host runs none of that while it is idle. Only its waker runs.
 
-This page covers what exists as of 2026-12-09. Nothing here has run against a real overflow
-runtime yet, the installer included: `docs/testing.md` has the live test that does that, and the
-measurements below it are filled in from that test.
+This page covers what exists as of 2026-12-10. The installer and the runtime ran that day on a
+16 GB Windows 11 laptop (WSL 3.0.5), by the live test in `docs/testing.md`; the measurements
+below that carry that date are from it.
 
 ## What is built
 
@@ -66,8 +66,10 @@ What this doesn't do, as of 2026-12-09:
   still holds its memory, and again right after the distro stops. Both readings can show less
   free than there will be, so on a tight machine such a run goes elsewhere. The caller is told
   why.
-- The 3 GiB and the 2 CPUs are constants in `room.go`. The runtime's own 1 GiB is an estimate
-  until the live test measures it.
+- The 3 GiB and the 2 CPUs are constants in `room.go`. The runtime's own 1 GiB held up in the
+  live test (2026-12-10): with the runtime up and no box, Windows had 0.7 and 1.5 GiB less
+  free than with it off (two readings, on a machine in use). With one small box that had just
+  built this repo it had 3.0 GiB less (6.2 to 3.2), which is the box's 2 GiB and that 1.
 
 ### Giving memory back
 
@@ -75,7 +77,9 @@ What this doesn't do, as of 2026-12-09:
   says otherwise), as boxes use memory. Nothing here sets that ceiling.
 - **The idle shutdown gives everything back.** About seven minutes after the last job the distro
   is terminated. If no other distro runs, WSL's VM goes with it; if one does (Docker Desktop's),
-  the VM stays, and what it hands back depends on the next point. The live test measures both.
+  the VM stays, and what it hands back depends on the next point. With no other distro up, the
+  live test had the memory back two minutes after the shutdown: 6.2 GiB free before the wake,
+  3.2 with a box up, 6.0 after (2026-12-10). With Docker Desktop up it wasn't tried.
 - **`autoMemoryReclaim` can't be scoped to this distro.** It is a `[experimental]` key in
   `%USERPROFILE%\.wslconfig`, which is global: every WSL 2 distro on the machine runs in one VM
   ([Microsoft's wsl-config page](https://learn.microsoft.com/en-us/windows/wsl/wsl-config));
@@ -98,8 +102,9 @@ the cache volume inside it.
   free.
 - The smallest setup inside today's floors is `-PoolGB 40 -CacheGB 10`: 50 GB free on the drive
   (the pool and 10 GB to spare). What it would really use is less: on the PC, after two weeks of
-  daily use, the pool held 29 GiB, 14 GiB of that cache (2026-12-09). The live test records what
-  an overflow host uses after its first runs.
+  daily use, the pool held 29 GiB, 14 GiB of that cache (2026-12-09). On the laptop the VHDX
+  was 9.7 GB after the install with the base image, and 10.4 GB after the live test's dozen
+  short runs, one of them a build of this repo (2026-12-10).
 - The waker keeps 10 GB of the drive free: with less, no run wakes the host.
 - The VHDX is made sparse where `wsl --manage <distro> --set-sparse true` is supported (a
   per-distro setting WSL still calls experimental), so space the boxes free goes back to
@@ -172,11 +177,10 @@ Three steps are left to the owner, and the installer prints them:
 
    The `wake` address is the Windows machine's own tailnet name, not the distro's.
 
-Things on the machine that aren't the installer's doing, as of 2026-12-09 and for the live test
-to confirm:
+Things on the machine that aren't the installer's doing, seen in the live test (2026-12-10):
 
 - WSL forwards a distro's loopback ports to Windows's loopback by default, so boxd (7766) and
-  Incus (8443) may answer on `127.0.0.1` on Windows while the distro is up, as they do on the
+  Incus (8443) answer on `127.0.0.1` on Windows while the distro is up, as they do on the
   PC. Incus asks for a client certificate. boxd believes the login header from loopback, so a
   program on the machine can use boxd's page as its owner. The machine's programs are its
   owner's own; on a machine lent by someone else that is their programs.
@@ -430,8 +434,9 @@ after its last job ended, a throwaway and a repo box alike.
 Measured on the laptop on 2026-12-09 (Windows 11, a build of this branch, run by hand on
 loopback): about 11 MB of RAM (working set) and no CPU time at all over five idle minutes. That
 build did nothing between questions. Since the idle shutdown it wakes on a timer every 30
-seconds, and while the distro isn't one it started that is all it does: no `wsl.exe` runs. The
-live test measures it again. Its commit charge is about 47 MB, which
+seconds, and while the distro isn't one it started that is all it does: no `wsl.exe` runs.
+Installed as the task, over five minutes with the distro off (2026-12-10): 9.8 MB working
+set, 0.016% of a core on average. Its commit charge is about 47 MB, which
 is address space Go reserves and Windows counts, not memory in use. One question costs about
 0.3 s, most of it `wsl.exe` and the CPU sample. #234's aim was 10 to 20 MB and under 0.1% of a
 core.

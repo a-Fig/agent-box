@@ -344,11 +344,13 @@ The drive needs 50 GB free for the smallest setup (`-PoolGB 40 -CacheGB 10`), 75
    `docs/overflow.md`.
 2. **Connect.** Run the three printed steps (serve on 7790; the distro held up with
    `wsl -d agents-overflow --exec sleep 600` while `--client-only` makes the token and the
-   client runs its `incus remote add`; the `hosts.json` entry). `box hosts` shows the host `asleep` with the machine's load and
-   `room for a <size> box`, and once the `sleep` has ended `wsl -l --running` doesn't list the
-   distro: looking didn't wake it.
-3. **Idle cost.** With the distro off, read `boxwake`'s working set and CPU time over five
-   minutes (`Get-Process boxwake`). #234's aim: 10 to 20 MB, under 0.1% of a core.
+   client runs its `incus remote add`; the `hosts.json` entry). `box hosts` shows the host
+   `asleep` with the machine's load and `room for a <size> box`, and once the `sleep` has ended
+   `wsl -l --running` doesn't list the distro: looking didn't wake it.
+3. **Idle cost.** With the distro off, read `boxwake`'s working set and CPU over five minutes
+   with `Get-Counter '\Process(boxwake)\% Processor Time','\Process(boxwake)\Working Set'`
+   (the task's process belongs to another logon session, so `Get-Process` shows no CPU time
+   without elevation). #234's aim: 10 to 20 MB, under 0.1% of a core.
 4. **Cold start.** With the PC in My PC or full, `box run` a short command. Expect
    `waking laptop`, then the job's output. Time from the command to the first output line.
 5. **Two runs, one start.** From off, start two `box run`s at once. `boxwake.log` shows one

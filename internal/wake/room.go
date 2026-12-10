@@ -16,7 +16,8 @@ const (
 	OwnerCPUs   = 2
 	OwnerDisk   = 10 << 30
 	// RuntimeMemory is what the runtime takes before any box: WSL's VM, Incus, Tailscale
-	// and boxd. An estimate until the live test measures it (docs/testing.md).
+	// and boxd. The live test saw 0.7 and 1.5 GiB less free with it up and no box
+	// (2026-12-10, docs/overflow.md).
 	RuntimeMemory = 1 << 30
 )
 
