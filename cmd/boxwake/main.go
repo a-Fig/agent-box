@@ -108,6 +108,7 @@ func main() {
 		Addr:              cfg.Listen,
 		Handler:           (&wake.Server{Owners: cfg.Owners, ViaServe: viaServe, Read: read, Logf: log.Printf}).Handler(),
 		ReadHeaderTimeout: 5 * time.Second,
+		IdleTimeout:       2 * time.Minute, // serve keeps its connections open between questions
 	}
 	// It holds nothing to finish or save, so it has no shutdown of its own: ending the
 	// process ends it.

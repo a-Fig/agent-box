@@ -6,6 +6,8 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -37,17 +39,30 @@ func TestConnOwnerNamesTheProcessThatDialled(t *testing.T) {
 	if err != nil || pid != uint32(os.Getpid()) {
 		t.Fatalf("owner of %s -> %s = %d, %v; want this process, %d", peer, local, pid, err, os.Getpid())
 	}
-	// The accepting end belongs to the listener, so asked the wrong way round it is no
-	// caller's connection; and an address nobody holds has no owner.
+	// A port nobody dialled from has no owner, and IPv6 isn't in the table that is read.
 	if pid, err := connOwner(netip.AddrPortFrom(peer.Addr(), 1), local); err == nil {
 		t.Fatalf("a port nobody dialled from has owner %d", pid)
 	}
 	if _, err := connOwner(netip.MustParseAddrPort("[::1]:5000"), local); err == nil {
 		t.Fatal("an IPv6 peer was read from the IPv4 table")
 	}
-	parent, exe, err := processParent(uint32(os.Getpid()))
-	if err != nil || parent != uint32(os.Getppid()) || exe == "" {
-		t.Fatalf("this process's parent = %d (%q), %v; want %d", parent, exe, err, os.Getppid())
+}
+
+func TestProcessesListsThisOne(t *testing.T) {
+	procs, err := processes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	me, ok := procs[uint32(os.Getpid())]
+	exe, _ := os.Executable()
+	if !ok || me.parent != uint32(os.Getppid()) || me.created <= 0 || !strings.EqualFold(me.name, filepath.Base(exe)) {
+		t.Fatalf("this process = %+v (found %v); want parent %d, name %s", me, ok, os.Getppid(), filepath.Base(exe))
+	}
+	if parent, ok := procs[me.parent]; ok && parent.created > me.created {
+		t.Fatalf("parent %+v started after its child %+v", parent, me)
+	}
+	if len(procs) < 5 {
+		t.Fatalf("only %d processes listed", len(procs))
 	}
 }
 

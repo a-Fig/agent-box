@@ -22,12 +22,18 @@ var (
 // second one, its child).
 const tailscaleService = "Tailscale"
 
-// viaServe says whether the connection from peer to local was made by `tailscale serve`.
-// Every local program reaches the waker's loopback port, and any of them can send the login
-// header serve sets, so the header counts only on a connection Tailscale itself made. The
-// connection's owner is read from Windows's own table, which a caller can't write.
+// viaServe says whether the connection from peer to local was made by Tailscale, which is
+// where `tailscale serve`'s proxy runs. Every local program reaches the waker's loopback
+// port, and any of them can send the login header serve sets, so the header counts only on
+// a connection Tailscale itself made. The connection's owner is read from Windows's own
+// table, which a caller can't write.
 //
-// It costs one table read and one service query a request, and nothing between requests.
+// It vouches for the connection, not for what is sent on it: serve's HTTP proxy
+// (`tailscale serve --https=<port> http://127.0.0.1:<port>`) writes the login header
+// itself, but a TCP forward to this port would pass a caller's bytes through untouched.
+//
+// A request costs one table read, one service query and one list of the machine's
+// processes, a few milliseconds together, and nothing runs between requests.
 func viaServe(peer, local netip.AddrPort) (bool, error) {
 	pid, err := connOwner(peer, local)
 	if err != nil {
@@ -40,11 +46,11 @@ func viaServe(peer, local netip.AddrPort) (bool, error) {
 	if pid == svc {
 		return true, nil
 	}
-	parent, exe, err := processParent(pid)
+	procs, err := processes()
 	if err != nil {
 		return false, err
 	}
-	return parent == svc && exe == "tailscaled.exe", nil
+	return fromTailscale(pid, svc, procs), nil
 }
 
 // tcpRow is MIB_TCPROW_OWNER_PID. The addresses and ports are in network byte order.
@@ -99,7 +105,8 @@ func connOwner(peer, local netip.AddrPort) (uint32, error) {
 		return 0, fmt.Errorf("no connection from %s to %s in the TCP table", peer, local)
 	}
 	for _, row := range unsafe.Slice((*tcpRow)(unsafe.Pointer(&buf[4])), n) {
-		if row.local() == peer && row.remote() == local {
+		// A closed connection's row lingers a while with no owner.
+		if row.PID != 0 && row.local() == peer && row.remote() == local {
 			return row.PID, nil
 		}
 	}
@@ -135,19 +142,35 @@ func servicePID(name string) (uint32, error) {
 	return st.ProcessId, nil
 }
 
-// processParent is the process that started pid, and pid's program name.
-func processParent(pid uint32) (parent uint32, exe string, err error) {
-	snap, err := windows.CreateToolhelp32Snapshot(windows.TH32CS_SNAPPROCESS, 0)
-	if err != nil {
-		return 0, "", fmt.Errorf("listing processes: %w", err)
-	}
-	defer windows.CloseHandle(snap)
-	var e windows.ProcessEntry32
-	e.Size = uint32(unsafe.Sizeof(e))
-	for err = windows.Process32First(snap, &e); err == nil; err = windows.Process32Next(snap, &e) {
-		if e.ProcessID == pid {
-			return e.ParentProcessID, windows.UTF16ToString(e.ExeFile[:]), nil
+// processes lists every process on the machine. Unlike a process's own handle, the list
+// is open to an ordinary account for the system's processes too.
+func processes() (map[uint32]process, error) {
+	size := uint32(1 << 20)
+	var buf []byte
+	for try := 0; ; try++ {
+		buf = make([]byte, size)
+		var need uint32
+		err := windows.NtQuerySystemInformation(windows.SystemProcessInformation, unsafe.Pointer(&buf[0]), size, &need)
+		if err == nil {
+			break
 		}
+		if err != windows.STATUS_INFO_LENGTH_MISMATCH || try == 4 {
+			return nil, fmt.Errorf("listing processes: %w", err)
+		}
+		size = max(need, size) + 64<<10 // processes start between the two calls
 	}
-	return 0, "", fmt.Errorf("process %d isn't running any more", pid)
+	out := map[uint32]process{}
+	entry := unsafe.Sizeof(windows.SYSTEM_PROCESS_INFORMATION{})
+	for off := uintptr(0); ; {
+		if off+entry > uintptr(len(buf)) {
+			return nil, errors.New("listing processes: the list runs past its buffer")
+		}
+		p := (*windows.SYSTEM_PROCESS_INFORMATION)(unsafe.Pointer(&buf[off]))
+		out[uint32(p.UniqueProcessID)] = process{parent: uint32(p.InheritedFromUniqueProcessID), created: p.CreateTime,
+			name: p.ImageName.String(), session: p.SessionID}
+		if p.NextEntryOffset == 0 {
+			return out, nil
+		}
+		off += uintptr(p.NextEntryOffset)
+	}
 }

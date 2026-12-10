@@ -274,3 +274,35 @@ func TestServerBelievesTheLoginOnlyFromServe(t *testing.T) {
 		t.Errorf("asked about %s -> %s, want a loopback caller -> %s", peer, local, want)
 	}
 }
+
+// A program on the machine can make ViaServe fail as often as it likes, so the log hears
+// of it once a minute at most.
+func TestServerLogsUnjudgedRequestsOnceAMinute(t *testing.T) {
+	now := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+	logged := 0
+	h := (&Server{Owners: []string{"owner@example.com"}, Read: &fakeReader{}, Now: func() time.Time { return now },
+		ViaServe: func(netip.AddrPort, netip.AddrPort) (bool, error) { return false, errors.New("no table") },
+		Logf:     func(string, ...any) { logged++ }}).Handler()
+	ask := func() {
+		r := httptest.NewRequest("GET", "/v1/state", nil)
+		r.RemoteAddr = "127.0.0.1:5000"
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != 403 {
+			t.Fatalf("%d, want 403", w.Code)
+		}
+	}
+	for range 50 {
+		ask()
+	}
+	now = now.Add(refusedLogEvery - time.Second)
+	ask()
+	if logged != 1 {
+		t.Fatalf("%d log lines for 51 refusals inside a minute, want 1", logged)
+	}
+	now = now.Add(time.Second)
+	ask()
+	if logged != 2 {
+		t.Fatalf("%d log lines once the minute had passed, want 2", logged)
+	}
+}

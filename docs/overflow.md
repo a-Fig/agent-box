@@ -25,12 +25,22 @@ as boxd does.
 
 `tailscale serve` is the only way in. Every program on the machine reaches a loopback port and
 can send the login header itself, so `boxwake` believes the header only on a connection
-Tailscale made: it looks the connection up in Windows's TCP table and checks that the process
-at the other end is the Tailscale service or the worker that service starts (2026-12-09: the
-proxy's connections belong to the worker). Anything else gets 403: a program on the machine
-whatever it sends, a browser page, another account, and any request when Tailscale isn't
-running or the owner can't be told. That check is one table read and one service query a
-request, and it is why `listen` must be IPv4.
+Tailscale made. It looks the connection up in Windows's TCP table and checks the process at the
+other end: the Tailscale service's own, or the `tailscaled.exe` that service started, in its
+session and after it (2026-12-09: the proxy's connections belong to that second process).
+Anything else gets 403, whatever it sends: a program on the machine, a page in a browser on the
+machine, another account without administrator rights, and any request while Tailscale isn't
+running or the owner can't be told. An administrator on the machine can get past this, as past
+anything on it.
+
+- The serve entry must be the HTTP proxy, which writes the login header itself:
+  `tailscale serve --bg --https=7790 http://127.0.0.1:7790`. A TCP forward to that port
+  (`--tcp`, `--tls-terminated-tcp`) passes the caller's bytes through, login header included,
+  on a connection Tailscale made, so it would undo the check.
+- A request costs one read of the TCP table, one service query and one list of the machine's
+  processes, a few milliseconds together. The TCP table read is IPv4's, which is why `listen`
+  must be IPv4.
+- A request whose owner can't be told is logged, once a minute at most.
 
 Its config is `boxwake.json`, beside the tray's `boxtray.json` (`%APPDATA%\agent-box` on Windows):
 

@@ -28,6 +28,9 @@ const LoginHeader = "Tailscale-User-Login"
 // machine one reading.
 const stateFor = 5 * time.Second
 
+// refusedLogEvery is how often the log is told of a request ViaServe couldn't judge.
+const refusedLogEvery = time.Minute
+
 // readTimeout bounds one reading of the machine.
 const readTimeout = 10 * time.Second
 
@@ -50,6 +53,9 @@ type Server struct {
 	last    State     // the last good reading, kept for its Since
 	lastErr error     // why the latest reading failed, or nil
 	at      time.Time // when the latest reading ended; zero before the first
+
+	refusedMu sync.Mutex
+	refusedAt time.Time // when a request ViaServe couldn't judge was last logged
 }
 
 func (s *Server) logf(format string, args ...any) {
@@ -110,7 +116,18 @@ func (s *Server) viaServe(peer netip.AddrPort, r *http.Request) bool {
 	}
 	ok, err := s.ViaServe(peer, local)
 	if err != nil {
-		s.logf("boxwake: refused a request: can't tell whether tailscale serve made it: %v", err)
+		// A program on the machine can bring this about as often as it likes, and the
+		// log has no end, so it is told once a minute at most.
+		s.refusedMu.Lock()
+		now := s.now()
+		tell := s.refusedAt.IsZero() || now.Sub(s.refusedAt) >= refusedLogEvery
+		if tell {
+			s.refusedAt = now
+		}
+		s.refusedMu.Unlock()
+		if tell {
+			s.logf("boxwake: refused a request: can't tell whether tailscale serve made it: %v", err)
+		}
 	}
 	return ok && err == nil
 }
