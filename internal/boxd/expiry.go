@@ -28,7 +28,15 @@ if [ -e /work/.box ]; then
     case "$state" in
       running|starting) echo "busy $job";;
       done)
-        [[ $code =~ ^[0-9]+$ ]] || exit 4
+        if [[ ! $code =~ ^[0-9]+$ ]]; then
+          # A malformed .exit, such as an empty one (#411), says the job ended
+          # without saying how. Failing the scan on it deferred the whole box
+          # forever, so it never expired. Busy while its wrapper still runs,
+          # else ended with no time, as a died job is.
+          pid=$(head -c 16 -- "$job.pid" 2>/dev/null) || pid=
+          if [[ $pid =~ ^[1-9][0-9]*$ ]] && alive "$pid" "$job"; then echo "busy $job"; fi
+          continue
+        fi
         stamp=$(stat -c %Y -- "$job.exit")
         echo "done $job $stamp";;
       died) ;;
@@ -68,7 +76,7 @@ func (w *Watcher) reapInstance(ctx context.Context, selected Instance, dryRun bo
 	}
 	now := w.Now().UTC()
 	raw := selected.Config[jobrun.ExpiresKey]
-	if raw == "" {
+	if raw == "" || jobrun.IsService(selected.Config) {
 		return nil
 	}
 	expires, err := time.Parse(time.RFC3339, raw)
@@ -170,7 +178,7 @@ func (w *Watcher) reapInstance(ctx context.Context, selected Instance, dryRun bo
 }
 
 func sameExpiryInstance(a, b Instance) bool {
-	if boxUID(a) != boxUID(b) || a.Status != b.Status {
+	if jobrun.IsService(b.Config) || boxUID(a) != boxUID(b) || a.Status != b.Status {
 		return false
 	}
 	for _, key := range []string{jobrun.ExpiresKey, jobrun.SetupKey, mode.HoldKey, jobrun.ThrowawayKey,

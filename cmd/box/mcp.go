@@ -17,6 +17,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/a-Fig/agent-box/internal/dash"
+	"github.com/a-Fig/agent-box/internal/jobrun"
 	"github.com/a-Fig/agent-box/internal/mask"
 	"github.com/a-Fig/agent-box/internal/mode"
 	"github.com/a-Fig/agent-box/internal/version"
@@ -56,7 +57,10 @@ func obj(props map[string]any, required ...string) map[string]any {
 
 func str(desc string) map[string]any { return map[string]any{"type": "string", "description": desc} }
 
-var pausedHint = "state refused (exit 75) means nothing started or queued. A capacity result names the limit and may estimate a smaller size that fits. A running job that was paused resumes if the PC's owner switches back within " + frozenWindow + ", else it is lost; a paused or lost push says so. Exit 75 from a state done result is the command's own exit code, not a refusal."
+// How long a throwaway is kept after its job, and its first minutes safe from eviction.
+var keptMinutes, graceMinutes = strconv.Itoa(int(endedKeep.Minutes())), strconv.Itoa(int(jobrun.PullGrace.Minutes()))
+
+var pausedHint = "state refused (exit 75) means nothing started or queued. A capacity result names the limit and may estimate a smaller size that fits. A running job that was paused resumes if the PC's owner switches back within " + frozenWindow + ", else it is lost; a paused or lost push says so, and a resumed job's result says when it was paused (structuredContent's paused): check what needed the network then, even on exit 0. Exit 75 from a state done result is the command's own exit code, not a refusal."
 
 func integer(desc string) map[string]any {
 	return map[string]any{"type": "integer", "description": desc}
@@ -66,7 +70,7 @@ var tools = []tool{
 	{"box_status", `Check room to offload work. With a host registry, report a fleet summary and each host's reachability, mode, room by size, GPU and queue length (or running count, monthly spend/cap and pause state for cloud hosts); box_run routes each run to the best host. When a controller is configured and any host is unreachable, it queries the controller for last seen cached state and daily usage (zero controller calls when all hosts are reachable). The advice, available and repo box fields describe the default host.`, obj(map[string]any{
 		"dir": str("Absolute path of your git worktree, to report its box and running jobs. Optional."),
 	}), nil},
-	{"box_run", "Sync a local git worktree (uncommitted and untracked files included, ignored files excluded) to a box and run a shell command there. With a host registry, box_run picks the best host that can start now (or queues on the best one), names the host in the result, and returns a qualified job ID. Cloud hosts stream logs, push results after 30 seconds, report a per-run cost line (and structuredContent.cost), and support box_pull only in sandbox mode. A run that ends within 30 seconds of the command starting returns its exit code and output tail. A longer one returns state running (exitCode null) with the job ID and push. push true: don't wait or poll; do other work or end your turn, and the result arrives as a turn starting \"box: job\": an exit 0 as the log's last 3 lines (a passing test run's counts first), a test failure as its failed tests and last 3 lines, any other failure as its last 10 lines; box_job gives the full result. push false (no T3 thread, or you passed push false, as a subagent should): call box_job with the job ID, which waits. If Incus returns EOF during the image lookup, box retries the launch once. With push, a run that can't start now (no room, GPU taken, My PC) is queued instead of refused: state queued, with its place in line and what it waits for; the code is snapshotted now, so keep editing, and the result is pushed when it has run. A result box_run or box_job returns starts with the job ID, box (and host when routed) and, once ended, the exit code; a go test or vitest run's digest follows (failed tests with file:line and first assertion, then counts; structuredContent's digest), then the output tail (structuredContent's tail). Warns when shared /cache is at or above 80% full. A one-string command runs in bash with pipefail, so 'go test ./... | tail' exits with go test's code; '| head' can exit 141, so pipe to tail. " + pausedHint, obj(map[string]any{
+	{"box_run", "Sync a local git worktree (uncommitted and untracked files included, ignored files excluded) to a box and run a shell command there. With a host registry, box_run picks the best host that can start now (or queues on the best one), names the host in the result, and returns a qualified job ID. Cloud hosts stream logs, push results after 30 seconds, report a per-run cost line (and structuredContent.cost), and support box_pull only in sandbox mode. A run that ends within 30 seconds of the command starting returns its exit code and output tail. A longer one returns state running (exitCode null) with the job ID and push. push true: don't wait or poll; do other work or end your turn, and the result arrives as a turn starting \"box: job\": an exit 0 as the log's last 3 lines (a passing test run's counts first), a test failure as its failed tests and last 3 lines, any other failure as its last 10 lines; box_job gives the full result. push false (no T3 thread, or you passed push false, as a subagent should): call box_job with the job ID, which waits. If Incus returns EOF during the image lookup, box retries the launch once. With push, a run that can't start now (no room, GPU taken, My PC) is queued instead of refused: state queued, with its place in line and what it waits for; the code is snapshotted now, so keep editing, and the result is pushed when it has run. A result box_run or box_job returns starts with the job ID, box (and host when routed) and, once ended, the exit code; a go test or vitest run's digest follows (failed tests with file:line and failing assertion, then counts; structuredContent's digest), then the output tail (structuredContent's tail). Warns when shared /cache is at or above 80% full. A one-string command runs in bash with pipefail. Don't pipe it through tail or head: that hides progress, and the result already trims. Runs on one repo box take turns: a run that finds another job there stays running and its log's first line names the job it waits for; new: true runs alongside on a throwaway. " + pausedHint, obj(map[string]any{
 		"dir":     str("Absolute path of the local git worktree."),
 		"command": str(`Shell command to run in the repo's root, like "go test ./...".`),
 		"reason":  str(`One or two sentences (10-300 characters) on why this run needs a box, like "Full go test -race suite for the scheduler change; it takes about 10 minutes on every core." The PC's owner sees it.`),
@@ -74,13 +78,13 @@ var tools = []tool{
 		"fresh":   map[string]any{"type": "boolean", "description": "Always launch a fresh throwaway. Use for clean-build checks or to keep a separate box for artifacts."},
 		"size":    sizeArg,
 		"gpu":     gpuArg,
-		"timeout": str(`Kill the command in the box after this long, like "30m"; it then exits 124. Default: no limit.`),
+		"timeout": str(`Kill the command in the box after this long, like "30m"; it then exits 124. It counts from the command's start, not a wait for the repo box. Default: no limit.`),
 		"push":    map[string]any{"type": "boolean", "description": "Default true: a job still running after 30 seconds is pushed into your thread when it ends. Pass false if you are a subagent (the push would wake your parent) and call box_job instead."},
 		"queue":   map[string]any{"type": "boolean", "description": "Default true: with push, a run that can't start now waits in the PC's queue. Pass false to get exit 75 at once instead of waiting."},
 		"env": map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "string"},
 			"description": "Environment variables for the command. Boxes are shared: never pass secrets; names containing TOKEN, SECRET, KEY or PASSWORD are refused."},
 	}, "dir", "command", "reason"), jobOutput},
-	{"box_job", "Get the result of a job started by box_run. With id it waits up to wait (default 10m) and returns the exit code (first line) and output tail; state running means it still runs, so call again; state died means it ended without an exit code. A throwaway box from box_run new is kept up to 30 minutes after its job ends (for box_pull), unless another run needs the room. With offset or limit it doesn't wait: it returns that piece of the log (structuredContent's log), the job's state and nextOffset, so a long log can be read in pieces. Without id it lists jobs newest first on the default and configured hosts. Fleet listings name each host and qualify job IDs outside the default. " + pausedHint, obj(map[string]any{
+	{"box_job", "Get the result of a job started by box_run. With id it waits up to wait (default 10m) and returns the exit code (first line) and output tail; state running means it still runs, so call again; state died means it ended without an exit code. A throwaway box from box_run new is kept up to " + keptMinutes + " minutes after its job ends (for box_pull); after the first " + graceMinutes + ", another run that needs the room can take it. With offset or limit it doesn't wait: it returns that piece of the log (structuredContent's log), the job's state and nextOffset, so a long log can be read in pieces. Without id it lists jobs newest first on the default and configured hosts. Fleet listings name each host and qualify job IDs outside the default. " + pausedHint, obj(map[string]any{
 		"id":     str("Job ID from box_run. Omit to list jobs."),
 		"wait":   str(`Stop waiting after this long. Default 10m.`),
 		"offset": integer("Read the log from this byte offset, without waiting. Default 0."),
@@ -128,7 +132,7 @@ var jobOutput = obj(map[string]any{
 	"exitCode": map[string]any{"type": []string{"integer", "null"},
 		"description": "The command's exit code when state is done; 75 when paused or refused; null while the job is still running (state running), since a running job has no exit code."},
 	"warnings": map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
-	"digest":   str("A Go test or vitest run that ended: its failed tests, each with file:line and first assertion or panic line, then the counts (at most 3KiB). In the text result it comes before the tail. Absent for other commands."),
+	"digest":   str("A Go test or vitest run that ended: its failed tests, each with file:line and failing assertion or panic line, then the counts (at most 3KiB). In the text result it comes before the tail. Absent for other commands."),
 	"tail":     str("The end of the job's output (up to 32KiB), as in the text result."),
 	"error":    str("Why the call failed, when it did."),
 	"finished": str("Your jobs that ended since you last looked."),
@@ -405,7 +409,8 @@ func jobResult(r JobResult, err error, log string, warnings []string) map[string
 		Capacity *capacityDetail      `json:"capacity,omitempty"`
 		Source   *dash.SourceRevision `json:"source"`
 		Cost     *cloudCost           `json:"cost,omitempty"`
-	}{r.Job, r.Box, r.Host, r.State, &r.Code, r.Push, r.Position, r.Why, warnings, r.Digest, log, "", r.Capacity, r.Source, r.Cost}
+		Paused   []string             `json:"paused,omitempty"` // when box saw it paused during its run (#319)
+	}{r.Job, r.Box, r.Host, r.State, &r.Code, r.Push, r.Position, r.Why, warnings, r.Digest, log, "", r.Capacity, r.Source, r.Cost, strings.Fields(r.paused)}
 	if err != nil {
 		out.Error = err.Error()
 	}
@@ -720,7 +725,7 @@ func dropReattachLines(log string) string {
 	lines := strings.SplitAfter(log, "\n")
 	kept := lines[:0]
 	for _, l := range lines {
-		if strings.HasPrefix(l, "box: job ") && strings.Contains(l, "is still running; reattach with: box job ") ||
+		if strings.HasPrefix(l, "box: ") && strings.Contains(l, "is still running; reattach with: box job ") ||
 			strings.HasPrefix(l, "box: follow job ") && strings.Contains(l, " with: box job ") ||
 			strings.HasPrefix(l, "box: keeping ") && strings.Contains(l, "hands it to the reaper once the job has ended") {
 			continue

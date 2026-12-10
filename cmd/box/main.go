@@ -9,8 +9,11 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"slices"
+	"strconv"
 	"strings"
 
+	"github.com/a-Fig/agent-box/internal/jobrun"
 	"github.com/a-Fig/agent-box/internal/mode"
 	"github.com/a-Fig/agent-box/internal/version"
 )
@@ -25,6 +28,10 @@ func cancelText(job string, cancelled bool, code int) string {
 const usage = `usage:
   box status                                is offloading worth it now? (hosts, room, this repo's box)
   box hosts                                 list hosts and their current capacity
+  box hosts set <name> [--priority N] [--cap USD] [--mode function|sandbox] [--max-concurrent N]
+          [--max-timeout 1h] [--keep 5m] [--paused=true|false]
+                                            change a host's options (the rest are a cloud runner's)
+  box hosts remove <name>                   take a host out of hosts.json
   box run --reason "why" [--box name | --new] [--size S | --gpu] [--host name]
           [--env K=V]... [--timeout 30m] [--no-queue] -- <cmd...>
                                             sync this worktree to a box and run cmd
@@ -45,6 +52,12 @@ const usage = `usage:
                                             launch a box with a positive TTL
   box rm <name>                             delete a box
   box ls                                    list boxes
+  box service add <name> [--size small] [--port N] [--reason "why"] -- <cmd...>
+                                            a box that never expires and runs cmd as a service: restarted
+                                            when it exits, started again after a reboot or My PC; --port
+                                            publishes it as box expose does; box rm deletes it
+  box expose <box> <port>|off               publish one port of a box at an https address on the
+                                            tailnet, for the owner's login only; off closes it
   box mcp                                   serve MCP on stdio: box_status, box_run, box_job, box_cancel, box_pull
   box watch [--state dir] <id>              follow a job and push its result into this session's T3 thread
                                             (box_run starts it detached; not for people)
@@ -195,7 +208,7 @@ func run(ctx context.Context, a *App, args []string, stdin io.Reader) int {
 	case "run":
 		box := fs.String("box", "", "box to use (default: the repo's own box)")
 		host := fs.String("host", "", "pin a configured host by name for debugging")
-		isNew := fs.Bool("new", false, "use a throwaway box, kept up to 30 minutes after the job for box pull, unless another run needs the room")
+		isNew := fs.Bool("new", false, fmt.Sprintf("use a throwaway box, kept up to %d minutes after the job for box pull; after the first %d, another run that needs the room can take it", int(endedKeep.Minutes()), int(jobrun.PullGrace.Minutes())))
 		fresh := fs.Bool("fresh", false, "launch a new throwaway without reusing an idle box")
 		ttl := fs.Duration("ttl", idleTTL, "initial lifetime of a --new box before the job starts")
 		timeout := fs.Duration("timeout", 0, "kill the command after this long (exit 124)")
@@ -282,6 +295,9 @@ func run(ctx context.Context, a *App, args []string, stdin io.Reader) int {
 		io.WriteString(a.Out, p.Text)
 		return 0
 	case "status", "hosts":
+		if args[0] == "hosts" && len(args) > 1 && (args[1] == "set" || args[1] == "remove") {
+			return runHosts(ctx, a, args[1:])
+		}
 		if fs.Parse(args[1:]) != nil || fs.NArg() != 0 {
 			fmt.Fprint(a.Err, usageText())
 			return 2
@@ -368,6 +384,45 @@ func run(ctx context.Context, a *App, args []string, stdin io.Reader) int {
 			return 2
 		}
 		if err := a.Rm(ctx, fs.Arg(0)); err != nil {
+			return fail(err)
+		}
+		return 0
+	case "service":
+		size := fs.String("size", "", "small (default), medium or large")
+		port := fs.Int("port", 0, "port of the service to publish on the tailnet (box expose)")
+		reason := fs.String("reason", "", "what this service is for (optional; 10 to 300 characters)")
+		// The command follows "--": its own flags aren't box's.
+		sep := slices.Index(args, "--")
+		if sep < 0 || len(args) < 2 || args[1] != "add" || parseInterspersed(fs, args[2:sep]) != nil ||
+			fs.NArg() != 1 || sep == len(args)-1 || *port < 0 || *port > 65535 {
+			fmt.Fprintln(a.Err, `usage: box service add <name> [--size small] [--port N] [--reason "why"] -- <cmd...>`)
+			return 2
+		}
+		why, err := checkReason(*reason, false, "--reason")
+		if err != nil {
+			fmt.Fprintln(a.Err, "box:", err)
+			return 2
+		}
+		if err := a.ServiceAdd(ctx, fs.Arg(0), *size, why, *port, args[sep+1:]); err != nil {
+			if isTempFail(err) {
+				fmt.Fprintf(a.Err, "box: refused: %v; nothing started\n", err)
+				return exitPaused
+			}
+			return fail(err)
+		}
+		return 0
+	case "expose":
+		if fs.Parse(args[1:]) != nil || fs.NArg() != 2 {
+			fmt.Fprint(a.Err, usageText())
+			return 2
+		}
+		port, err := strconv.Atoi(fs.Arg(1))
+		if fs.Arg(1) == "off" {
+			port, err = 0, nil
+		} else if err != nil || port < 1 || port > 65535 {
+			return fail(fmt.Errorf("%q is not a port (1-65535) or off", fs.Arg(1)))
+		}
+		if err := a.Expose(ctx, fs.Arg(0), port); err != nil {
 			return fail(err)
 		}
 		return 0

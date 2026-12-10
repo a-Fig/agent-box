@@ -276,6 +276,33 @@ test("a host is renamed from its page, and an empty name goes back to the host's
   await field.waitFor({ state: "detached" });
 });
 
+// A redraw while the rename field is open leaves the field on the page, so an input method's
+// composition and the undo history survive it (#328).
+test("a redraw keeps the rename field's undo and a composition going", async (t) => {
+  const { page, state } = await hostPage(t);
+  const m = state.machines[0];
+  await page.getByRole("button", { name: "Rename " + m.name }).click();
+  const field = page.getByRole("textbox", { name: "Host name" });
+  await field.focus();
+  await page.keyboard.press("End");
+  await page.keyboard.type(" two");
+  await event(page, "machine", m);
+  await page.keyboard.press("ControlOrMeta+z");
+  assert.equal(await field.inputValue(), m.name);
+
+  await field.fill("A");
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send("Input.imeSetComposition", { text: "ni", selectionStart: 2, selectionEnd: 2 });
+  await event(page, "machine", m);
+  await cdp.send("Input.imeSetComposition", { text: "nih", selectionStart: 3, selectionEnd: 3 });
+  await cdp.send("Input.insertText", { text: "你" });
+  assert.equal(await field.inputValue(), "A你");
+  // The rest of the page still follows the stream.
+  await event(page, "machine", { ...m, mode: "mypc" });
+  await page.locator(".machine-head .badge").filter({ hasText: "My PC" }).waitFor();
+  assert.equal(await field.inputValue(), "A你");
+});
+
 test("Enter saves once, against the name as it is now, and a failed save keeps the field", async (t) => {
   const { page, state } = await hostPage(t);
   const m = state.machines[0];

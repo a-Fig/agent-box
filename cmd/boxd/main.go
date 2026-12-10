@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
@@ -102,8 +103,10 @@ func main() {
 	}
 	w := &boxd.Watcher{Version: ver, Queue: queue, Priority: cfg.Priority, Whois: boxd.TailscaleWhois,
 		Incus: boxd.NewSocket(*socket, mode.Project), Hist: hist, Now: time.Now,
-		MachineID: cfg.MachineID, MachineName: cfg.MachineName, WSLMemory: wslMemory, HasGPU: hasGPU, Logf: log.Printf,
+		MachineID: cfg.MachineID, MachineName: cfg.MachineName, WSLMemory: wslMemory, HasGPU: hasGPU, NoTray: !inWSL(), Logf: log.Printf,
 	}
+	w.Ports = &boxd.Ports{Owners: cfg.Owners, File: filepath.Join(filepath.Dir(cfg.HistoryDir), "ports.json"), Logf: log.Printf}
+	go w.Ports.Run(ctx, w.Instances)
 	go w.Run(ctx, cfg.CoolIdleThrowaways)
 	pub := boxd.NewPublisherFromConfig(cfg, w, log.Printf)
 	if pub != nil {
@@ -175,6 +178,13 @@ func wslMemory() int64 {
 		}
 	}
 	return total - free
+}
+
+// inWSL reports whether boxd runs in WSL, on a Windows PC, where the tray applies modes. Elsewhere,
+// as on a Linux server from provision/setup-host.sh, nothing does and the mode stays as set (#379).
+func inWSL() bool {
+	b, err := os.ReadFile("/proc/sys/kernel/osrelease")
+	return err == nil && strings.Contains(strings.ToLower(string(b)), "microsoft")
 }
 
 // hasGPU is whether this distro can give a box a GPU: WSL's /dev/dxg, which a GPU box gets as a

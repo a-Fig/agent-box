@@ -30,6 +30,9 @@ type fakeBoxd struct {
 	views  []dash.Job // GET /api/queue/{job} answers in turn; the last repeats
 	gone   bool       // GET answers 404
 	cancel int        // POST .../cancel's status; 0 is 204
+	// goneAfter, when set, makes the job gone once that many GETs have answered:
+	// a test waits on what the watcher saw, not on time (#350).
+	goneAfter int
 }
 
 func (b *fakeBoxd) do(req *http.Request) (*http.Response, error) {
@@ -72,6 +75,11 @@ func (b *fakeBoxd) do(req *http.Request) (*http.Response, error) {
 			b.views = b.views[1:]
 		}
 		json.NewEncoder(rec).Encode(v)
+		if b.goneAfter > 0 {
+			if b.goneAfter--; b.goneAfter == 0 {
+				b.gone = true
+			}
+		}
 	case req.Method == "POST" && strings.HasSuffix(req.URL.Path, "/cancel"):
 		// boxd's control() middleware takes only JSON bodies (#132).
 		if !strings.HasPrefix(req.Header.Get("Content-Type"), "application/json") || req.Header.Get(dash.ControlHeader) != "1" {
@@ -187,12 +195,10 @@ func TestWatchReportsAJobTakenOffTheQueue(t *testing.T) {
 	queued := time.Date(2026, 11, 23, 11, 55, 0, 0, time.UTC)
 	b.views = []dash.Job{{State: dash.JobQueued, QueuedAt: &queued, StartedAt: queued, Position: 1, Why: dash.RefusedFull}}
 	writeJSON(e.a.statePath(queuedJobName, ".json"), jobRecord{Job: queuedJobName, Thread: "thread-1", Queued: true})
-	go func() {
-		time.Sleep(50 * time.Millisecond)
-		b.mu.Lock()
-		b.gone = true
-		b.mu.Unlock()
-	}()
+	// The watcher sees the job queued once, then gone. It used to go after
+	// 50ms, which a slow Windows runner could pass before the watcher's first
+	// look, so the job read as lost (#350).
+	b.goneAfter = 1
 	if err := e.a.Watch(context.Background(), queuedJobName); err != nil {
 		t.Fatal(err)
 	}
@@ -454,6 +460,31 @@ func TestIdleRepoBoxes(t *testing.T) {
 	}
 	if got := strings.Join(names, " "); got != "old-0001 older cooled newer" {
 		t.Errorf("spare = %q", got)
+	}
+}
+
+// A kept throwaway whose job ended under jobrun.PullGrace ago is left for its agent's box
+// pull, while the idle repo box can still go; once the grace passes, it is spare too (#309).
+func TestJustEndedThrowawayWaitsOutPullGrace(t *testing.T) {
+	f := &fakePC{t: t, kept: map[string]bool{"done-0001": true, "just-0002": true, "murmur": true}, insts: []instance{
+		{Name: "done-0001", Status: "Running", Config: map[string]string{throwawayKey: "true", expiresKey: "2026-11-23T12:20:00Z"}},
+		{Name: "just-0002", Status: "Running", Config: map[string]string{throwawayKey: "true", expiresKey: "2026-11-23T12:29:00Z"}},
+		{Name: "murmur", Status: "Running", Config: map[string]string{expiresKey: "2026-11-23T13:30:00Z"}},
+	}}
+	a, _ := testApp(f)
+	spare := func() string {
+		var names []string
+		for _, in := range a.spareBoxes(context.Background(), f.insts) {
+			names = append(names, in.Name)
+		}
+		return strings.Join(names, " ")
+	}
+	if got := spare(); got != "done-0001 murmur" {
+		t.Errorf("in the grace: spare = %q, want done-0001 murmur", got)
+	}
+	a.Now = func() time.Time { return time.Date(2026, 11, 23, 12, 3, 0, 0, time.UTC) }
+	if got := spare(); got != "done-0001 just-0002 murmur" {
+		t.Errorf("after the grace: spare = %q", got)
 	}
 }
 

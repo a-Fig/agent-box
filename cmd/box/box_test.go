@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/a-Fig/agent-box/internal/dash"
 	"github.com/a-Fig/agent-box/internal/jobrun"
 	"github.com/a-Fig/agent-box/internal/mode"
 )
@@ -53,6 +54,7 @@ type fakePC struct {
 	scriptRC     int
 	pull         func(src, dst string) // file pull -r src dst
 	pullErr      string                // canned stderr when file pull -r fails
+	pullDrops    []string              // stderr for the next file pull -r calls, after pull has written
 	pulls        []string
 	stdins       []string          // stdin of each launch ("" when none)
 	launched     func(f *fakePC)   // runs after each successful launch, under f.mu
@@ -203,6 +205,14 @@ func (f *fakePC) Run(ctx context.Context, c Cmd) (Result, error) {
 			f.pulls = append(f.pulls, args[3])
 			if f.pullErr != "" {
 				return Result{Code: 1, Stderr: f.pullErr}, nil
+			}
+			if len(f.pullDrops) > 0 {
+				msg := f.pullDrops[0]
+				f.pullDrops = f.pullDrops[1:]
+				if f.pull != nil {
+					f.pull(args[3], args[4]) // a part landed before the drop
+				}
+				return Result{Code: 1, Stderr: msg}, nil
 			}
 			if f.pull != nil {
 				f.pull(args[3], args[4])
@@ -567,7 +577,7 @@ func TestRunReusesRepoBox(t *testing.T) {
 	if err != nil || r.Code != 3 {
 		t.Fatalf("Run = %d, %v\n%s", r.Code, err, out)
 	}
-	if got := f.callList(); !strings.Contains(got, "start config config config config list file file exec") {
+	if got := f.callList(); !strings.Contains(got, "start config config config config config config list file file exec") {
 		t.Errorf("incus calls = %s", got)
 	}
 	if got := f.inst("my-repo").Config[expiresKey]; got != jobrun.ProtectedExpiry {
@@ -601,7 +611,7 @@ func TestRunRetriesExpiryOnETagRace(t *testing.T) {
 	if err != nil || r.Code != 0 || strings.Contains(out.String(), "warning") {
 		t.Fatalf("Run = %d, %v\n%s", r.Code, err, out)
 	}
-	if got := strings.Count(f.callList(), "config"); got != 12 {
+	if got := strings.Count(f.callList(), "config"); got != 16 {
 		t.Errorf("config calls = %d: %s", got, f.callList())
 	}
 }
@@ -944,17 +954,20 @@ func TestRunEndToEnd(t *testing.T) {
 	job := "my-repo.20261123-120000-0001"
 	pidFile := filepath.Join(root, ".box", job+".pid")
 	prevPID, _ := os.ReadFile(pidFile)
-	other := exec.Command(bash, "-c", `echo $$ > "$1.tmp" && mv "$1.tmp" "$1"; sleep 20`, "-", filepath.ToSlash(pidFile))
+	other := exec.Command(bash, "-c", `echo $$ > "$1.tmp" && mv "$1.tmp" "$1"; sleep 90`, "-", filepath.ToSlash(pidFile))
 	if err := other.Start(); err != nil {
 		t.Fatal(err)
 	}
 	defer other.Process.Kill()
-	for i := 0; ; i++ {
+	// Starting Git Bash on a loaded Windows runner can take more than the
+	// 5 seconds this once allowed (#393); the loop ends as soon as the file is
+	// replaced, so a fast run isn't slowed.
+	for deadline := time.Now().Add(30 * time.Second); ; {
 		if b, _ := os.ReadFile(pidFile); len(b) > 0 && string(b) != string(prevPID) {
 			break
 		}
-		if i > 100 {
-			t.Fatal("pid file not replaced")
+		if time.Now().After(deadline) {
+			t.Fatal("pid file not replaced within 30s")
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
@@ -1078,4 +1091,134 @@ func copyFile(src, dst string) error {
 		return err
 	}
 	return out.Close()
+}
+
+// A job's end is when its .exit was written, as the follow reports it, not
+// when box read it: a watcher that reads the end late would count the delay
+// in the notice's "after" (#315).
+func TestJobEndIsTheExitFilesTime(t *testing.T) {
+	job := "repo.20261123-115000-aaaa" // started 11:50:00; testApp's now is 12:00
+	for exit, took := range map[string]int64{
+		"0 exited 593": 7,   // the .exit was written 593s ago, at 11:50:07
+		"0 exited":     600, // a follow from before the age: now
+		"0 exited 0":   600,
+		"0 exited -5":  600, // nonsense: now
+	} {
+		f := &fakePC{t: t, insts: []instance{{Name: "repo", Status: "Running"}}, exit: exit}
+		a, out := testApp(f)
+		a.StateDir = t.TempDir()
+		lookup, err := a.lookupJob(job)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r, err := lookup.job(context.Background(), time.Minute)
+		if err != nil || r.State != stateDone || r.Code != 0 {
+			t.Fatalf("%q: job = %+v, %v\n%s", exit, r, err, out)
+		}
+		if end, ok := a.recordedEnd(job); !ok || end.Took != took {
+			t.Errorf("%q: recorded end took %d, want %d", exit, end.Took, took)
+		}
+	}
+}
+
+// boxd's record says when a job ended, for a watcher that reads the end
+// after its box was stopped (#315); an end after now is a clock out of step.
+func TestBoxdEnd(t *testing.T) {
+	now := time.Date(2026, 11, 23, 12, 0, 0, 0, time.UTC)
+	at := func(d time.Duration) *time.Time { x := now.Add(d); return &x }
+	for _, c := range []struct {
+		ended *time.Time
+		took  int64
+	}{
+		{at(-9*time.Minute - 53*time.Second), 7},
+		{nil, 0},
+		{at(time.Minute), 0},
+	} {
+		end, took := boxdEnd(dash.Job{EndedAt: c.ended}, "repo.20261123-115000-aaaa", now)
+		if took != c.took || (c.took > 0) != !end.IsZero() {
+			t.Errorf("boxdEnd(%v) = %v, %d; want took %d", c.ended, end, took, c.took)
+		}
+	}
+}
+
+// A job still running after its wait says how long box waited (#316).
+func TestStillRunningSaysHowLongItWaited(t *testing.T) {
+	for _, c := range []struct {
+		wait time.Duration
+		ran  bool
+		want string
+	}{
+		{10 * time.Minute, true, "box: after 10m, job j is still running; reattach with: box job j"},
+		{30 * time.Second, true, "box: after 30s, job j is still running; reattach with: box job j"},
+		{time.Hour, true, "box: after 1h, job j is still running; reattach with: box job j"},
+		{90 * time.Second, true, "box: after 1m30s, job j is still running; reattach with: box job j"},
+		{10 * time.Minute, false, "box: the call was cancelled before its wait ran out; job j is still running; reattach with: box job j"},
+		{0, true, "box: job j is still running; reattach with: box job j"},
+	} {
+		if got := stillRunning("j", c.wait, c.ran); got != c.want {
+			t.Errorf("stillRunning(%v, %v) = %q, want %q", c.wait, c.ran, got, c.want)
+		}
+	}
+}
+
+// A job box saw paused says so when it ends, in box_job's result and the
+// push, even when the end is read later; one never paused says nothing (#319).
+func TestFinishedJobSaysItWasPaused(t *testing.T) {
+	job := "repo.20261123-115000-aaaa"
+	for _, paused := range []bool{true, false} {
+		f := &fakePC{t: t, insts: []instance{{Name: "repo", Status: "Running"}}, exit: "0"}
+		a, out := testApp(f)
+		a.StateDir = t.TempDir()
+		if paused {
+			a.notePaused(job)
+			a.notePaused(job) // box_job and the watcher see one pause many times
+		}
+		lookup, err := a.lookupJob(job)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r, err := lookup.job(context.Background(), time.Minute)
+		if err != nil || r.State != stateDone {
+			t.Fatalf("job = %+v, %v\n%s", r, err, out)
+		}
+		note := "box: this job was paused during its run (seen Nov 23 12:00 UTC:"
+		if paused != strings.Contains(out.String(), note) || (len(strings.Fields(r.paused)) == 1) != paused {
+			t.Errorf("paused %v: paused %q, output:\n%s", paused, r.paused, out)
+		}
+		msg := endedMessage(jobRecord{Job: job}, jobEnd{Code: 0, Paused: strings.Fields(r.paused)})
+		if paused != strings.Contains(msg, note) {
+			t.Errorf("paused %v: push:\n%s", paused, msg)
+		}
+	}
+}
+
+// A pause seen again after pausedGap is another pause.
+func TestNotePausedKeepsSeparatePauses(t *testing.T) {
+	a, _ := testApp(&fakePC{t: t})
+	a.StateDir = t.TempDir()
+	now := time.Date(2026, 11, 23, 12, 0, 0, 0, time.UTC)
+	a.Now = func() time.Time { return now }
+	a.notePaused("j")
+	now = now.Add(5 * time.Minute)
+	a.notePaused("j")
+	now = now.Add(pausedGap)
+	a.notePaused("j")
+	if got := a.pausesOf("j"); len(got) != 2 || got[0] != "2026-11-23T12:00:00Z" || got[1] != "2026-11-23T12:25:00Z" {
+		t.Fatalf("pauses = %v", got)
+	}
+}
+
+// One long pause, seen every 30 seconds by the watcher, is one pause.
+func TestNotePausedLongPauseIsOne(t *testing.T) {
+	a, _ := testApp(&fakePC{t: t})
+	a.StateDir = t.TempDir()
+	now := time.Date(2026, 11, 23, 12, 0, 0, 0, time.UTC)
+	a.Now = func() time.Time { return now }
+	for i := 0; i < 120; i++ { // an hour
+		a.notePaused("j")
+		now = now.Add(30 * time.Second)
+	}
+	if got := a.pausesOf("j"); len(got) != 1 {
+		t.Fatalf("pauses = %v", got)
+	}
 }

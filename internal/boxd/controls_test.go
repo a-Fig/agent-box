@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
 	"net/url"
 	"strings"
@@ -417,5 +418,64 @@ func TestRenameMachine(t *testing.T) {
 	}
 	if strings.Join(acts, ",") != `rename "Tower",rename ""` {
 		t.Fatalf("controls recorded: %v", acts)
+	}
+}
+
+// projectRace runs during after the poll has read the project, as a control
+// can between that read and the poll taking the lock.
+type projectRace struct {
+	*fakeIncus
+	during func()
+}
+
+func (p projectRace) Project(ctx context.Context) (Project, error) {
+	proj, err := p.fakeIncus.Project(ctx)
+	proj.Config = maps.Clone(proj.Config) // what was read, not the fake's live map
+	if p.during != nil {
+		p.during()
+	}
+	return proj, err
+}
+
+// A poll that read the project before a control wrote it doesn't put the old
+// machine back for a cycle (#298).
+func TestPollKeepsAControlWrittenDuringIt(t *testing.T) {
+	r := newQueueRig(t, map[string]string{"user.agent-box.mode": "full"})
+	var events []dash.Machine
+	_, ch, cancel := r.w.Subscribe()
+	defer cancel()
+	once := false
+	r.w.Incus = projectRace{r.f, func() {
+		if once {
+			return
+		}
+		once = true
+		if _, err := r.w.RenameMachine(context.Background(), "Tower", "phone"); err != nil {
+			t.Error(err)
+		}
+		r.f.set(func() { r.f.cfg[ProjectNameKey] = "Tower" }) // what the write did
+	}}
+	r.poll()
+	for drained := false; !drained; {
+		select {
+		case e := <-ch:
+			if m, ok := e.Data.(dash.Machine); ok && e.Name == dash.EventMachine {
+				events = append(events, m)
+			}
+		default:
+			drained = true
+		}
+	}
+	for _, m := range events {
+		if m.Name != "Tower" {
+			t.Fatalf("the poll announced the machine as %q after the rename: %+v", m.Name, events)
+		}
+	}
+	if got := r.w.State().Machines[0].Name; got != "Tower" {
+		t.Fatalf("name after the poll %q", got)
+	}
+	r.poll() // the next poll reads the new project
+	if got := r.w.State().Machines[0].Name; got != "Tower" {
+		t.Fatalf("name after the next poll %q", got)
 	}
 }

@@ -32,6 +32,20 @@ func IsDisallowedMetadata(err error) bool {
 // The host sets the expiry from the recorded job end.
 const EndedKeep = 30 * time.Minute
 
+// PullGrace is how long after its job ends a kept throwaway is safe from a launch or a queued
+// job that needs its room. An agent pulls its artifacts as soon as the result arrives, and the
+// queue took boxes within the minute, before the pull or its retry (#309). An idle repo box can
+// be taken first; a job that needs this box's room waits this much longer at most.
+const PullGrace = 3 * time.Minute
+
+// JustEnded says whether a kept throwaway's job ended less than PullGrace ago: its expiry, set
+// EndedKeep after the end, is further off than EndedKeep-PullGrace. A later expiry (a job's
+// 24 hours, a launch's 2) isn't a kept box's, so it doesn't count.
+func JustEnded(config map[string]string, now time.Time) bool {
+	exp, err := time.Parse(time.RFC3339, config[ExpiresKey])
+	return err == nil && exp.After(now.Add(EndedKeep-PullGrace)) && !exp.After(now.Add(EndedKeep+time.Minute))
+}
+
 // Instance keys a box is launched with (cmd/box reads them too).
 const (
 	ExpiresKey        = "user.expires"
@@ -43,6 +57,11 @@ const (
 	ThrowawayOwnerKey = "user.box.pool-job"
 	ThrowawayClaimKey = "user.box.claim-until"
 	ThrowawayClaimTTL = SetupTTL
+	// RepoOriginKey hashes a repo box's credential-free origin URL so two repos
+	// that share a short name (e.g. alice/utils and bob/utils) never share a
+	// repo box or checkout (#380). Kept separate from ThrowawayRepoKey, which
+	// marks pooled throwaways.
+	RepoOriginKey = "user.box.origin"
 	// ThrowawayStopKey holds an instance-bound stop reservation until the
 	// stop is confirmed, then ThrowawayStopped identifies the kept disk.
 	ThrowawayStopKey = "user.box.idle-stop"
@@ -50,7 +69,16 @@ const (
 	// A client can fence cooling through Incus while boxd is unavailable.
 	DirectEvictKey = "user.box.direct-evict-until"
 	EvictTTL       = 30 * time.Second
+	// PortKey is the one port in the box that boxd publishes to the tailnet
+	// (docs/ports.md); an agent or `box expose` sets it.
+	PortKey = "user.box.port"
+	// ServiceKey marks a service box ("true"): boxd starts it when it is
+	// stopped while boxes may run and is exempt from expiry (docs/services.md).
+	ServiceKey = "user.box.service"
 )
+
+// IsService reports whether the box is marked to run a long-lived service.
+func IsService(config map[string]string) bool { return config[ServiceKey] == "true" }
 
 // RepoLease is how long a run on a repo box reserves its setup at a time
 // (#371). The run renews it about every LeaseRenew while it sets up and never

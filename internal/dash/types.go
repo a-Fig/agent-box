@@ -89,6 +89,10 @@ type Machine struct {
 	// Host is the whole machine as Windows sees it, which boxd can't from inside WSL: the active
 	// enforcer reports it with its heartbeat (#294). Null when it doesn't (a tray from before #294).
 	Host *HostUsage `json:"host"`
+	// NoTray is true on a host where no tray can run because boxd isn't in WSL, as on a Linux server
+	// from provision/setup-host.sh. Its mode stays as set, so the page offers no mode switch and
+	// doesn't warn that nothing enforces it (#379). False from a boxd from before it.
+	NoTray bool `json:"noTray,omitempty"`
 	// SeenAt and Stale are set only by the fleet controller, which serves the page on Cloudflare
 	// (docs/dashboard-cloud.md); boxd never sets them. SeenAt is when the host last reported its
 	// state, and Stale is true once that is more than HostStaleAfter ago: the page then says when
@@ -258,6 +262,12 @@ type Box struct {
 	MemLimit  int64      `json:"memLimit"`
 	CPUs      int        `json:"cpus"` // the box's limits.cpu now
 	CPUPct    float64    `json:"cpuPct"`
+	// Port is the port in the box that it asks to publish to the tailnet, and PublicPort the port
+	// on this host's tailnet name where it answers now (docs/ports.md); 0 when none.
+	Port       int `json:"port,omitempty"`
+	PublicPort int `json:"publicPort,omitempty"`
+	// Service marks a service box: no expiry, and boxd keeps it running (docs/services.md).
+	Service bool `json:"service,omitempty"`
 }
 
 // Job states.
@@ -954,6 +964,14 @@ type QueueRequest struct {
 	// Meta is the .meta box would write (cmd/box). boxd sets its queuedAt
 	// and startedAt and writes it next to the job's log.
 	Meta json.RawMessage `json:"meta"`
+	// CheckOrigin asks boxd to enforce repo-box origin ownership (true for
+	// implicit repo-box runs, false for explicit --box overrides and older
+	// clients). OriginKey is the SHA-256 hex of the repo's origin identity, or
+	// "" for an originless repo. boxd stamps OriginKey into user.box.origin
+	// when launching the repo box and switches to a throwaway if another origin
+	// already owns that box name (#380).
+	CheckOrigin bool   `json:"checkOrigin,omitempty"`
+	OriginKey   string `json:"originKey,omitempty"`
 }
 
 // QueueReply answers POST /api/queue (201). Job is "<box>.<id>", as box

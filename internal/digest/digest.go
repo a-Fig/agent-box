@@ -62,6 +62,7 @@ func goDigest(report string, max int) string {
 		failed     []test
 		seen       = map[test]bool{}
 		out        = map[test][]string{}
+		errAt      = map[test]int{} // out[t]'s first t.Error or t.Fatal line, plus one
 		pkgFailed  []string
 		pkgSeen    = map[string]bool{}
 		pkgOut     = map[string][]string{}
@@ -75,6 +76,12 @@ func goDigest(report string, max int) string {
 		any        bool
 		reduced    bool // the report is goReduce's (box-start)
 		whole      bool // and it ends with box-end: nothing was cut off
+	)
+	var (
+		marked      bool                  // the report marks t.Error lines (Go 1.25 on)
+		timedOut    = map[string]string{} // package: the limit it hit, "10m0s"
+		timeoutPkgs []string
+		unfinished  = map[string][]test{} // by package: still running when it timed out
 	)
 	sc := bufio.NewScanner(strings.NewReader(report))
 	sc.Buffer(make([]byte, 64<<10), 4<<20)
@@ -128,21 +135,37 @@ func goDigest(report string, max int) string {
 			failed = append(failed, t)
 		case e.Action == "output" && e.OutputType != "frame":
 			out[t] = append(out[t], e.Output)
+			if e.OutputType == "error" && errAt[t] == 0 {
+				errAt[t] = len(out[t])
+				marked = true
+			}
+		}
+		if e.Action == "output" && strings.HasPrefix(e.Output, timeoutPanic) && timedOut[e.Package] == "" {
+			timedOut[e.Package] = strings.TrimSpace(strings.TrimPrefix(e.Output, timeoutPanic))
+			timeoutPkgs = append(timeoutPkgs, e.Package)
 		}
 	}
 	if !any {
 		return ""
 	}
-	// A test still running when its package failed (a timeout, a crash) gets
-	// no end of its own; its output says what happened (#110).
+	// A test still running when its package failed (a crash) gets no end of
+	// its own; its output says what happened (#110). When the package hit go
+	// test's time limit, it was still running, not failing: it may pass on its
+	// own, so it is listed apart and not counted as failed (#318).
 	for _, t := range ran {
 		if !ended[t] && pkgSeen[t.pkg] && !seen[t] {
 			seen[t] = true
-			failed = append(failed, t)
+			if timedOut[t.pkg] != "" {
+				unfinished[t.pkg] = append(unfinished[t.pkg], t)
+			} else {
+				failed = append(failed, t)
+			}
 		}
 	}
 	// A test that failed only because a subtest did isn't a failure of its
-	// own: list and count the subtest. One with a message of its own is.
+	// own: list and count the subtest. One with a message of its own is: in a
+	// report that marks t.Error lines, an error line, a panic or a race, since
+	// a t.Log line before the subtest failed is not a message (#415).
 	var leaves []test
 	for _, t := range failed {
 		parent := false
@@ -152,7 +175,13 @@ func goDigest(report string, max int) string {
 				break
 			}
 		}
-		if !parent || hasOwn(out[t]) {
+		own := hasOwn(out[t])
+		if parent && marked {
+			// A parent that never ended died with the binary: what it printed
+			// may be the crash, so it keeps the old rule.
+			own = errAt[t] > 0 || hasCrash(out[t]) || (!ended[t] && own)
+		}
+		if !parent || own {
 			leaves = append(leaves, t)
 		}
 	}
@@ -169,9 +198,15 @@ func goDigest(report string, max int) string {
 	if reduced && !whole {
 		cut = ", report cut short"
 	}
+	timeout := ""
+	if len(timeoutPkgs) > 0 {
+		timeout = ", and go test timed out"
+	}
 	switch {
 	case len(leaves) > 0:
-		d.head(fmt.Sprintf("FAIL: %d of %d tests failed%s%s (go test)", len(leaves), total, skipped(skip), cut))
+		d.head(fmt.Sprintf("FAIL: %d of %d tests failed%s%s%s (go test)", len(leaves), total, skipped(skip), timeout, cut))
+	case len(timeoutPkgs) > 0:
+		d.head(fmt.Sprintf("FAIL: go test timed out; %d tests passed%s%s (go test)", pass, skipped(skip), cut))
 	case len(buildFail) > 0 || len(pkgFailed) > 0:
 		d.head(fmt.Sprintf("FAIL: %d tests passed%s%s, but packages failed (go test)", pass, skipped(skip), cut))
 	default:
@@ -191,13 +226,45 @@ func goDigest(report string, max int) string {
 		name, _, _ := strings.Cut(p, " [") // "pkg [pkg.test]"
 		d.item("build failed: "+name, lines...)
 	}
+	// Each package that hit go test's time limit and the tests it was still
+	// running, first, so failures can't crowd it out, and as lines, not
+	// failures: a slow test shouldn't be hunted as a bug (#318). The place
+	// is the first frame of the test's own in its goroutine dump, which for
+	// a subtest can be its parent's t.Run.
+	for _, p := range timeoutPkgs {
+		if d.full { // the head says go test timed out
+			break
+		}
+		names := "."
+		if len(unfinished[p]) > 0 {
+			names = "; still running, not failed:"
+		}
+		d.line("TIMEOUT " + p + ": go test timed out after " + timedOut[p] + names)
+		for i, t := range unfinished[p] {
+			loc, _, _ := goProblem(out[t], -1, t.pkg, module)
+			s := "  " + t.name
+			if loc != "" {
+				s += "  " + loc
+			}
+			if !d.line(s) {
+				// The digest is full: say how many more, in the room reserve keeps.
+				d.b.WriteString(fmt.Sprintf("  ...and %d more still running\n", len(unfinished[p])-i))
+				break
+			}
+		}
+		note := "  go test's -timeout (default 10m) sets this limit, not box's timeout."
+		if len(unfinished[p]) > 0 {
+			note = "  Tests after these didn't run." + note[1:]
+		}
+		d.line(note)
+	}
 	pkg := ""
 	for _, t := range leaves {
 		if t.pkg != pkg {
 			pkg = t.pkg
 			d.line(pkg)
 		}
-		loc, msg, more := goProblem(out[t], t.pkg, module)
+		loc, msg, more := goProblem(out[t], errAt[t]-1, t.pkg, module)
 		s := "  " + t.name
 		if loc != "" {
 			s += "  " + loc + ":"
@@ -208,11 +275,11 @@ func goDigest(report string, max int) string {
 		d.item(s, more...)
 	}
 	for _, p := range pkgFailed {
-		if failedIn[p] {
+		if failedIn[p] || timedOut[p] != "" {
 			continue
 		}
 		// A panic outside any test (in TestMain, say) is named by its frame.
-		if loc, msg, _ := goProblem(pkgOut[p], p, module); loc != "" && strings.HasPrefix(msg, "panic: ") {
+		if loc, msg, _ := goProblem(pkgOut[p], -1, p, module); loc != "" && strings.HasPrefix(msg, "panic: ") {
 			d.item("FAIL " + p + "  " + loc + ": " + msg)
 			continue
 		}
@@ -248,6 +315,21 @@ func inPackage(loc, pkg, module string) string {
 	return dir + "/" + loc
 }
 
+// timeoutPanic starts the line go test prints when a package hits -timeout.
+const timeoutPanic = "panic: test timed out after "
+
+// hasCrash says whether a test's output has a panic, a fatal runtime error
+// (a stack overflow, concurrent map writes) or a data race, which fail a test
+// with no t.Error line.
+func hasCrash(lines []string) bool {
+	for _, l := range lines {
+		if strings.HasPrefix(l, "panic: ") || strings.HasPrefix(l, "fatal error: ") || strings.Contains(l, "WARNING: DATA RACE") || strings.Contains(l, "race detected during execution of test") {
+			return true
+		}
+	}
+	return false
+}
+
 // hasOwn says whether a test's output has a line of its own, not just the
 // "--- FAIL" frames of its subtests.
 func hasOwn(lines []string) bool {
@@ -266,12 +348,15 @@ var (
 	raceFrame = regexp.MustCompile(`^\s+(/\S+\.go):(\d+)(?: \+0x[0-9a-f]+)?$`)
 )
 
-// goProblem finds a failed test's first problem in its output: a panic and
-// the frame it came from, else a data race, else its first file:line message
-// (t.Error, t.Fatal and the like; its package-relative file is made
-// checkout-relative with pkg and module), else its first line. more is up to
+// goProblem finds a failed test's problem in its output: a panic and the
+// frame it came from, else a data race, else its file:line message (its
+// package-relative file is made checkout-relative with pkg and module), else
+// its first line. The message is lines[errAt], the first t.Error or t.Fatal
+// line, which go test -json marks since Go 1.25; without that mark
+// (errAt < 0) it is the last file:line line, since t.Log lines look the same
+// and a test usually ends with why it failed (#332). more is up to
 // two lines that continue the message.
-func goProblem(lines []string, pkg, module string) (loc, msg string, more []string) {
+func goProblem(lines []string, errAt int, pkg, module string) (loc, msg string, more []string) {
 	for i, l := range lines {
 		l = strings.TrimRight(l, "\n")
 		if !strings.HasPrefix(l, "panic: ") {
@@ -307,11 +392,16 @@ func goProblem(lines []string, pkg, module string) (loc, msg string, more []stri
 		}
 		return "", "data race", nil
 	}
-	for i, l := range lines {
-		m := goAssert.FindStringSubmatch(strings.TrimRight(l, "\n"))
-		if m == nil {
-			continue
+	assert := func(i int) []string { return goAssert.FindStringSubmatch(strings.TrimRight(lines[i], "\n")) }
+	i := -1
+	if errAt >= 0 && errAt < len(lines) && assert(errAt) != nil {
+		i = errAt
+	} else {
+		for i = len(lines) - 1; i >= 0 && assert(i) == nil; i-- {
 		}
+	}
+	if i >= 0 {
+		l, m := lines[i], assert(i)
 		indent := len(l) - len(strings.TrimLeft(l, " \t"))
 		for _, c := range lines[i+1:] {
 			ci := len(c) - len(strings.TrimLeft(c, " \t"))

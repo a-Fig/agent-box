@@ -118,7 +118,7 @@ func (a *App) Hook(stdin io.Reader, out io.Writer) {
 		if !ok {
 			continue
 		}
-		msgs, jobs = append(msgs, endMessage(rec, end)), append(jobs, job)
+		msgs, jobs = append(msgs, endMessage(rec, a.withPauses(rec.Job, end))), append(jobs, job)
 	}
 	// Claude Code drops a hook's output at its timeout (5s, set by join). A
 	// hook this slow says nothing, so it can't mark an end it may not deliver.

@@ -22,6 +22,7 @@ import (
 	"time"
 
 	cfworker "github.com/a-Fig/agent-box/controller"
+	"github.com/a-Fig/agent-box/internal/controller"
 	"github.com/a-Fig/agent-box/internal/dash/static"
 	modalrunner "github.com/a-Fig/agent-box/provision/modal"
 )
@@ -133,8 +134,9 @@ const modalCostText = `box setup modal: what this costs
 
 func (a *App) setupModal(ctx context.Context, o modalSetup) error {
 	o.Name = strings.TrimSpace(o.Name)
-	if o.Name == "" {
-		return errors.New("--name is empty")
+	if !controller.ValidHostID(o.Name) {
+		// It names the token file too, so it can't hold a path.
+		return errors.New("--name must be a-z, 0-9 and -, up to 40 characters")
 	}
 	if o.Mode != cloudModeFunction && o.Mode != cloudModeSandbox {
 		return fmt.Errorf("--mode must be %s or %s", cloudModeFunction, cloudModeSandbox)
@@ -501,34 +503,15 @@ func pickModalURL(output string) string {
 // gets the new endpoint, token file and mode. With no hosts yet, box used
 // the default remote alone, so that host goes in first and keeps working.
 func mergeModalHost(hostsPath, remote, project, name, endpoint, tokenFile, mode string) (before, after []byte, err error) {
-	before, err = os.ReadFile(hostsPath)
-	if err != nil && !os.IsNotExist(err) {
+	before, top, hosts, err := readHostsFile(hostsPath, remote, project)
+	if err != nil {
 		return nil, nil, err
 	}
-	top := map[string]json.RawMessage{}
-	if len(bytes.TrimSpace(before)) > 0 {
-		if err := json.Unmarshal(before, &top); err != nil {
-			return nil, nil, fmt.Errorf("parse %s: %w", hostsPath, err)
-		}
-	}
-	var hosts []map[string]json.RawMessage
-	if raw, ok := top["hosts"]; ok && string(raw) != "null" {
-		if err := json.Unmarshal(raw, &hosts); err != nil {
-			return nil, nil, fmt.Errorf("parse %s hosts: %w", hostsPath, err)
-		}
+	if remote != "" && remote == name && len(hosts) == 1 && rawName(hosts[0]) == name && hosts[0]["kind"] == nil {
+		return nil, nil, fmt.Errorf("--name %q is the default host's name; pick another", name)
 	}
 	set := func(h map[string]json.RawMessage, k string, v any) {
 		h[k], _ = plainJSON(v, "")
-	}
-	if len(hosts) == 0 && remote != "" {
-		if remote == name {
-			return nil, nil, fmt.Errorf("--name %q is the default host's name; pick another", name)
-		}
-		h := map[string]json.RawMessage{}
-		set(h, "name", remote)
-		set(h, "remote", remote)
-		set(h, "project", project)
-		hosts = append(hosts, h)
 	}
 	found := false
 	for _, h := range hosts {
@@ -559,10 +542,7 @@ func mergeModalHost(hostsPath, remote, project, name, endpoint, tokenFile, mode 
 		set(h, "priority", -1)
 		hosts = append(hosts, h)
 	}
-	if top["hosts"], err = plainJSON(hosts, ""); err != nil {
-		return nil, nil, err
-	}
-	after, err = plainJSON(top, "  ")
+	after, err = hostsFileBytes(top, hosts)
 	return before, after, err
 }
 
