@@ -30,6 +30,9 @@ type fakeBoxd struct {
 	views  []dash.Job // GET /api/queue/{job} answers in turn; the last repeats
 	gone   bool       // GET answers 404
 	cancel int        // POST .../cancel's status; 0 is 204
+	// thenGone makes GET answer 404 once each view has been answered, as boxd
+	// does for a job taken off the queue after the watcher saw it queued.
+	thenGone bool
 }
 
 func (b *fakeBoxd) do(req *http.Request) (*http.Response, error) {
@@ -70,6 +73,8 @@ func (b *fakeBoxd) do(req *http.Request) (*http.Response, error) {
 		v := b.views[0]
 		if len(b.views) > 1 {
 			b.views = b.views[1:]
+		} else if b.thenGone {
+			b.gone = true
 		}
 		json.NewEncoder(rec).Encode(v)
 	case req.Method == "POST" && strings.HasSuffix(req.URL.Path, "/cancel"):
@@ -186,13 +191,11 @@ func TestWatchReportsAJobTakenOffTheQueue(t *testing.T) {
 	e, b := newQueueEnv(t, &fakePC{scriptRC: 3})
 	queued := time.Date(2026, 11, 23, 11, 55, 0, 0, time.UTC)
 	b.views = []dash.Job{{State: dash.JobQueued, QueuedAt: &queued, StartedAt: queued, Position: 1, Why: dash.RefusedFull}}
+	// Gone only once the watcher has seen it queued: on a slow Windows runner a
+	// timer could fire before the first poll, and a job never seen queued may
+	// have started, so the watcher looks in its box instead (#350).
+	b.thenGone = true
 	writeJSON(e.a.statePath(queuedJobName, ".json"), jobRecord{Job: queuedJobName, Thread: "thread-1", Queued: true})
-	go func() {
-		time.Sleep(50 * time.Millisecond)
-		b.mu.Lock()
-		b.gone = true
-		b.mu.Unlock()
-	}()
 	if err := e.a.Watch(context.Background(), queuedJobName); err != nil {
 		t.Fatal(err)
 	}

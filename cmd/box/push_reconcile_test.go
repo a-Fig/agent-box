@@ -105,7 +105,9 @@ func TestReconcileRetriesForSavedProfileAfterLeasesExpire(t *testing.T) {
 		accepts.Add(1)
 		return nil
 	})
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	// The deadline only bounds a failure: two reconciles, four failed retries and
+	// a delivery took over 3 s on a loaded Windows runner (#350).
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	a.reconcileProfile(ctx, profile)
 	advanced.Store(int64(watchLease + time.Second))
