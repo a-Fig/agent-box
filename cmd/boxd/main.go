@@ -132,9 +132,16 @@ func main() {
 	} else if cfg.Controller != nil && cfg.Controller.Commands {
 		log.Printf("boxd: WARNING: controller.commands is on but the controller isn't configured; controls disabled")
 	}
+	manager, err := boxd.NewManager(cfg.Manager)
+	if err != nil {
+		log.Fatalf("boxd: %v", err)
+	}
+	if manager != nil {
+		log.Printf("boxd: serving the fleet manager's /v1/* (controller-v1)")
+	}
 	hs := &http.Server{
 		Addr:              cfg.Listen,
-		Handler:           boxd.SecurityHeaders(api),
+		Handler:           boxd.SecurityHeaders(boxd.WithManager(manager, api)),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	go func() {
