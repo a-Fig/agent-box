@@ -192,8 +192,8 @@ Things on the machine that aren't the installer's doing, seen in the live test (
 On the host, in PowerShell:
 
 ```powershell
+Stop-ScheduledTask agent-box-boxwake   # ends the waker: its process is in another logon session, so Stop-Process is refused without elevation
 Unregister-ScheduledTask agent-box-boxwake -Confirm:$false
-Get-Process boxwake -ErrorAction SilentlyContinue | Stop-Process
 tailscale serve --https=7790 off
 wsl --unregister agents-overflow      # deletes the distro and its disk
 Remove-Item $env:APPDATA\agent-box\boxwake.json, $env:LOCALAPPDATA\agent-box\boxwake.exe, $env:LOCALAPPDATA\agent-box\boxwake.log
