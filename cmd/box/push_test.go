@@ -849,7 +849,7 @@ func TestMCPToolSurface(t *testing.T) {
 			}
 		}
 	}
-	if strings.Join(names, ",") != "box_status,box_run,box_job,box_cancel,box_pull" {
+	if strings.Join(names, ",") != "box_status,box_run,box_job,box_cancel,box_pull,box_expose" {
 		t.Errorf("tools = %v", names)
 	}
 }

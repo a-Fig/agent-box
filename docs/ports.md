@@ -12,6 +12,10 @@ box expose web off
 
 - **The box asks with a key.** `box expose` sets `user.box.port=<port>` on the box. An agent's
   restricted cert may set it too: only a port that was asked for is ever published.
+- **Agents ask with `box_expose`** (MCP, #190): the same path as `box expose`, given the agent's
+  worktree (`dir`). It publishes only that repo's box, or a throwaway of it (`<box>-xxxx`, marked
+  throwaway, with this repo's key when it has one), and its result carries the address. The
+  dashboard lists a published port in the box's row as a link (on Cloudflare, without one).
 - **`boxd` gives it a tailnet port** from 7800-7899 and keeps the choice in its own file,
   `/var/lib/agent-box/ports.json`, by box name and creation time. So an address stays the same
   across `boxd` and host restarts, and a box made again under an old name gets a new port. The

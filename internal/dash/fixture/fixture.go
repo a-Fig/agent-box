@@ -836,6 +836,7 @@ func buildBusy(w *world) {
 	w.machine.Mode = dash.ModeFull
 	lb := w.box("lantern", "medium", lantern, dash.BoxRunning, false, 5*time.Hour, 23*time.Hour+40*time.Minute)
 	w.load(lb, 0.71, 0.93)
+	lb.Port, lb.PublicPort = 5173, 7801 // a dev server published to the tailnet (#190); before the next box moves the slice
 	tb := w.box("tidepool-3c1a", "medium", tidepool, dash.BoxRunning, true, 4*time.Minute, 23*time.Hour+56*time.Minute)
 	w.load(tb, 0.58, 0.81)
 	ob := w.box("orbit-android", "small", orbit, dash.BoxRunning, false, 3*time.Hour, 74*time.Minute)

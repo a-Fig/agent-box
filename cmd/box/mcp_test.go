@@ -69,7 +69,7 @@ func TestMCP(t *testing.T) {
 	for _, tl := range got[2].Result.Tools {
 		names = append(names, tl.Name)
 	}
-	if strings.Join(names, ",") != "box_status,box_run,box_job,box_cancel,box_pull" {
+	if strings.Join(names, ",") != "box_status,box_run,box_job,box_cancel,box_pull,box_expose" {
 		t.Errorf("tools = %v", names)
 	}
 	for _, id := range []int{3, 4} { // CLI only now
