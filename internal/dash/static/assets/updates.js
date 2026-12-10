@@ -6,10 +6,10 @@
 import { h, timeEl } from "./dom.js";
 import { S, post, changed, setMachine } from "./store.js";
 import { hint } from "./tip.js";
-import { control as button } from "./views.js";
+import { control as button, confirmDialog } from "./views.js";
 import { newer } from "./versions.js";
 
-export { updatesRow };
+export { updatesRow, laptopRow, laptopReset };
 
 const CHOICES = [
   ["off", "Off", "Nothing installs on its own: boxtray.exe --update and agent-box-update-boxd install a release by hand."],
@@ -129,4 +129,122 @@ function updatesRow(m, row, title) {
   const err = errs.get(m.id);
   const feedback = [...notes(m, ch, hold, going).map((n) => h("p", { class: "mode-note" }, n)), err ? h("p", { class: "row-error settings-error", role: "alert" }, err) : null];
   return row(title, about(m, ch, hold, going), control, feedback);
+}
+
+// This laptop's box (#465): the build agents here run, its update channel, Update now and Roll back,
+// as box update does. Only in box app's window, whose window.boxConnections runs them on the laptop
+// (cmd/box/connections.go); a browser tab has no laptop to ask, so the row is left out there.
+const inApp = () => typeof window.boxConnections === "function";
+const LAPTOP_CHOICES = [
+  ["off", "Off", "Nothing installs on its own; a press here or box update installs the latest stable release."],
+  ["stable", "On", "Stable releases install on their own: box mcp checks hourly while an agent session runs."],
+  ["nightly", "On, nightly", "Nightlies install too, at the same hourly check."],
+];
+// info is what box said (selfState); asked, whether this visit to Settings has asked yet; seq
+// numbers the asks, so a slow answer doesn't overwrite a newer one.
+const self = { info: null, asked: false, err: "", busy: "", note: "", seq: 0 };
+
+async function call(op, arg) {
+  return window.boxConnections(op, JSON.stringify(arg || {}));
+}
+
+async function loadSelf() {
+  const n = ++self.seq;
+  try {
+    // An error is left alone: it is the last op's, which selfOp clears when the next one starts.
+    const info = await call("self");
+    if (n === self.seq) self.info = info;
+  } catch (e) {
+    if (n === self.seq) self.err = String(e?.message || e);
+  }
+  changed();
+}
+
+// What is out, as the hourly check will treat it.
+function outLine(i) {
+  if (!i.latest || !i.version) return null;
+  if (newer(i.version, i.latest)) return "Newer than " + i.latest + ", the latest on this channel.";
+  if (!newer(i.latest, i.version)) return "Up to date.";
+  let how = "box mcp installs it within the hour while an agent session runs.";
+  if (i.latest === i.skip) how = "you rolled back from it, so only Update now installs it.";
+  else if (i.channel === "off") how = "it installs only by hand.";
+  else if (i.noUpdate) how = "AGENT_BOX_NO_UPDATE is set, so only Update now installs it.";
+  return i.latest + " is out; " + how;
+}
+
+// Settings opened again asks again: another session may have updated box since.
+function laptopReset() {
+  self.asked = false;
+  if (!self.busy) self.note = self.err = "";
+}
+
+async function selfOp(op, channel) {
+  if (self.busy) return;
+  self.busy = op === "channel" ? "channel-" + channel : op;
+  self.err = "";
+  self.note = "";
+  changed();
+  try {
+    const r = await call(op, channel ? { values: { channel } } : {});
+    if (r?.ok) self.note = (r.log || "").split("\n").filter(Boolean).pop() || "";
+    else self.err = r?.error || "That didn't work.";
+  } catch (e) {
+    self.err = String(e?.message || e);
+  }
+  self.busy = "";
+  await loadSelf();
+}
+
+function laptopRow(row) {
+  if (!inApp()) return null;
+  if (!self.asked) {
+    self.asked = true;
+    // An op under way asks when it ends.
+    if (!self.busy) loadSelf();
+  }
+  const i = self.info;
+  const busyNow = !!self.busy;
+  let about = "Reading what this laptop runs…";
+  if (i) {
+    const parts = [i.version ? "Runs " + i.version + "." : "Runs a dev build, which updates leave alone: box update --version <tag> installs a release."];
+    const out = outLine(i);
+    if (out) parts.push(out);
+    if (i.checked && i.version) parts.push(timeEl("ago", i.checked, "Checked ", "."));
+    about = parts.flatMap((p, n) => (n ? [" ", p] : [p]));
+  }
+  const ch = i?.channel || "stable";
+  const control = i
+    ? [
+        i.rollback
+          ? h(
+              "button",
+              hint("Swap back the build this one replaced (box update --rollback). The release rolled back from isn't installed again until a newer one is out.", {
+                class: "btn btn-ghost btn-xs",
+                type: "button",
+                "data-key": "laptop-rollback",
+                disabled: busyNow,
+                onclick: () => confirmDialog({ title: "Roll back this laptop's box?", body: "The build it ran before this one comes back. Agents' box tools use it from their next call; box app keeps this build until it is opened again.", action: "Roll back", danger: false, run: () => selfOp("rollback") }),
+              }),
+              self.busy === "rollback" ? "Rolling back…" : "Roll back",
+            )
+          : null,
+        i.version
+          ? h(
+              "button",
+              hint("Check for a release on this channel and install it now (box update).", { class: "btn btn-outline btn-xs", type: "button", "data-key": "laptop-update", disabled: busyNow, onclick: () => selfOp("update") }),
+              self.busy === "update" ? "Checking…" : i.latest && newer(i.latest, i.version) ? "Update now" : "Check for updates",
+            )
+          : null,
+        // A dev build is never updated on its own, so it has no channel to pick.
+        !i.version ? null : h(
+          "div",
+          { class: "segmented", role: "group", "aria-label": "Updates on this laptop" },
+          LAPTOP_CHOICES.map(([id, label, tip]) =>
+            h("button", hint(tip, { type: "button", "data-key": "laptop-channel-" + id, "aria-pressed": ch === id ? "true" : "false", disabled: busyNow, onclick: () => ch !== id && selfOp("channel", id) }), self.busy === "channel-" + id ? label + "…" : label),
+          ),
+        ),
+      ]
+    : null;
+  const feedback = [self.note ? h("p", { class: "mode-note" }, self.note) : null, self.err ? h("p", { class: "row-error settings-error", role: "alert" }, self.err) : null];
+  return row("This laptop", about, control, feedback);
 }

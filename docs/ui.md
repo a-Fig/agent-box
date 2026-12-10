@@ -165,7 +165,15 @@ On / On, nightly, written only on a press; and **Go back to stable** while eithe
 nightly that isn't held. Notes under it say when `AGENT_BOX_NO_UPDATE` overrides the switch and
 what a hold does. The host's page keeps the builds and Check for updates. Only the tray writes
 the mode key; the update keys are boxd's, as the name is (docs/releasing.md, Channels). A boxd
-from before #329 sends no `updates`, and its row isn't shown.
+from before #329 sends no `updates`, and its row isn't shown. In box app's window only, a last
+row, **This laptop** (#465), does the same for the laptop's own box through
+`window.boxConnections` (ops `self`, `update`, `channel`, `rollback` in `cmd/box/connections.go`):
+what it runs and what `update.json` last saw (and when a rollback or `AGENT_BOX_NO_UPDATE` keeps
+a release out), the same switch (`box update --channel`; not on a dev build), Update now (Check for
+updates when up to date) and Roll back (with a confirm) when there is a build to go back to. The
+laptop has no always-on updater: box mcp checks hourly while an agent session runs, and the row
+says so. It asks GitHub nothing until a button is pressed, and asks box again each time Settings
+opens. These ops skip the Connections binding's lock; `update.lock` keeps updates apart.
 
 **History**: charts over a day, a week or 30 days:
 - jobs per day by result;
