@@ -535,7 +535,7 @@ func TestOfflineWatchUsesSavedTerminalDisposition(t *testing.T) {
 					fmt.Fprintf(&errOut, "test: unexpected Incus call %.200q\n", cmd.Args)
 					return Result{}, fmt.Errorf("unexpected Incus call: %q", cmd.Args)
 				}
-				res, err := runner.Run(ctx, Cmd{Name: bash, Args: []string{"-c", cmd.Args[7]}, Stdout: cmd.Stdout, Stderr: cmd.Stderr})
+				res, err := runner.Run(ctx, Cmd{Name: bash, Args: []string{scriptFile(t, cmd.Args[7])}, Stdout: cmd.Stdout, Stderr: cmd.Stderr})
 				if err != nil || res.Code != 0 {
 					fmt.Fprintf(&errOut, "test: follow ended %d, %v, stderr %.500q\n", res.Code, err, res.Stderr)
 				}
@@ -627,4 +627,17 @@ func (s *syncBuffer) String() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.b.String()
+}
+
+// scriptFile writes a long script to a file for bash to run. Passed with -c, a
+// follow script runs into Git for Windows' bash.exe, which on CI's long temp
+// paths cut it at about 8K characters and bash read it with a syntax error
+// (#495). In a box it goes through incus exec, whose limit is 32K.
+func scriptFile(t *testing.T, script string) string {
+	t.Helper()
+	p := filepath.ToSlash(filepath.Join(t.TempDir(), "script.sh"))
+	if err := os.WriteFile(p, []byte(script), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return p
 }
