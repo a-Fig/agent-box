@@ -88,7 +88,7 @@ func TestTwoWatchersShareOneTurn(t *testing.T) {
 	b := saveRun(t, e.a, runB, "go vet ./...")
 	endB := endRun(t, e.a, runB, 1)
 	slow := *e.a
-	slow.WatchPoll = 300 * time.Millisecond // B's watcher is still in its wait when A's sends
+	slow.WatchPoll = 2 * time.Second // B's watcher is still in its wait when A's sends
 	done := make(chan error, 1)
 	go func() { done <- slow.deliver(context.Background(), b, endB) }()
 	if err := e.a.deliver(context.Background(), a, endA); err != nil {
