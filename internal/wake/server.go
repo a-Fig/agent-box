@@ -19,8 +19,8 @@ type Reader interface {
 	Up(ctx context.Context) (bool, error)
 	// Machine reads the whole machine's load.
 	Machine(ctx context.Context) (Machine, error)
-	// Ready says whether a runtime that is up takes runs: Incus and boxd answer. It is
-	// asked only after Up said yes, since asking a runtime that is off could start it.
+	// Ready says whether the runtime takes runs: Incus and boxd answer. Asking can start
+	// a runtime that is off, so only a start asks, of the runtime it is starting.
 	Ready(ctx context.Context) (bool, error)
 	// Start starts this host's runtime, and nothing else on the machine. It returns once
 	// the runtime is on its way, not once it is ready. Starting one that is up does nothing.
@@ -81,7 +81,8 @@ type Server struct {
 
 	starting   bool      // a start is under way: every caller waits on that one
 	startSince time.Time // when it began
-	failed     string    // why the last start failed; cleared by the next start or a ready runtime
+	failed     string    // why the last start failed; cleared by the next start or a runtime that is up
+	failedAt   time.Time // when it failed
 
 	refusedMu sync.Mutex
 	refusedAt time.Time // when a request ViaServe couldn't judge was last logged
@@ -218,22 +219,20 @@ func (s *Server) readLocked(ctx context.Context) (State, error) {
 		s.lastErr, s.at = err, s.now()
 		return State{}, err
 	}
+	// A runtime that is up is taken as ready. Whether its services answer could only be
+	// asked inside it, and asking a runtime that has just stopped would start it: looking
+	// must never do that. A start asks, once, before it calls the runtime ready; after
+	// that box's own probe of the host is what finds a broken one.
 	st := State{Runtime: Off, Since: now.UTC()}
-	if up {
-		ready, err := s.Read.Ready(ctx)
-		switch {
-		case ready && err == nil:
-			st.Runtime, s.failed = Ready, ""
-		case s.failed == "":
-			// Up, and nobody's start: something else started it, and it is on its way.
-			st.Runtime, st.Reason = Starting, "the runtime is up, and Incus and boxd don't answer yet"
-		}
+	switch {
+	case up:
+		st.Runtime, s.failed = Ready, ""
+	case s.failed != "":
+		// A failed start stays the answer until the next start, or until the runtime is up.
+		// Since is that failure's time, so box's pause after it counts from the latest one.
+		st.Runtime, st.Reason, st.Since = Failed, s.failed, s.failedAt
 	}
-	// A failed start stays the answer until the next start, or until the runtime is ready.
-	if st.Runtime != Ready && s.failed != "" {
-		st.Runtime, st.Reason = Failed, s.failed
-	}
-	if s.last.Runtime == st.Runtime {
+	if s.last.Runtime == st.Runtime && st.Runtime != Failed {
 		st.Since = s.last.Since
 	}
 	// The load is extra: a machine that can't be read still says whether its runtime is up.
@@ -248,7 +247,9 @@ func (s *Server) readLocked(ctx context.Context) (State, error) {
 
 // start begins starting the runtime and says where it stands: ready already, or starting.
 // It doesn't wait: a caller reads /v1/state until that says ready or failed. A start that
-// is under way is every caller's, so two callers cause one start.
+// is under way is every caller's, so two callers cause one start. Only a runtime that is
+// off is started, so the one a failed start shuts down is one that start brought up, never
+// one its owner already had running.
 func (s *Server) start(ctx context.Context) (State, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -259,6 +260,11 @@ func (s *Server) start(ctx context.Context) (State, error) {
 	st, err := s.readLocked(ctx)
 	if err != nil || st.Runtime == Ready {
 		return st, err
+	}
+	// The reading can outlast the caller's patience. A caller who has gone gets no start:
+	// it went elsewhere, and nobody would use the runtime.
+	if err := ctx.Err(); err != nil {
+		return State{}, err
 	}
 	s.starting, s.startSince, s.failed = true, s.now().UTC(), ""
 	go s.runStart()
@@ -303,7 +309,7 @@ func (s *Server) runStart() {
 			ready, rerr := s.Read.Ready(ctx)
 			if ready && rerr == nil {
 				waiting = ""
-			} else if waiting = "the runtime is up, and Incus and boxd don't answer"; rerr != nil {
+			} else if waiting = "the runtime is up, and its services aren't all active"; rerr != nil {
 				waiting += ": " + rerr.Error()
 			}
 		}
@@ -325,7 +331,7 @@ func (s *Server) runStart() {
 	defer s.mu.Unlock()
 	s.starting, s.at = false, time.Time{} // the next question reads the machine afresh
 	if err != nil {
-		s.failed = err.Error()
+		s.failed, s.failedAt = err.Error(), s.now().UTC()
 		s.logf("boxwake: start failed: %v", err)
 		return
 	}

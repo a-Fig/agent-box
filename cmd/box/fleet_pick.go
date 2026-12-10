@@ -82,6 +82,8 @@ type pickRequest struct {
 	RepoOriginKey string
 	// Queue allows choosing a queue destination when no host can start now.
 	Queue bool
+	// Wake allows starting on an asleep overflow host, by waking it and waiting.
+	Wake bool
 }
 
 // fleetCandidate holds typed probe facts for one host. Callers populate these
@@ -106,6 +108,7 @@ type fleetCandidate struct {
 	// Asleep is what an overflow host's waker said when its runtime isn't up and a run may
 	// wake it (#439). Nothing else is known of the host until it is woken and probed.
 	Asleep *wake.State
+	asleep bool // asleep, and no run may wake it: Unavailable says why
 
 	startRefusal *turnAwayInfo // pre-start refusal from a live attempt
 	queueError   string        // queue rejection after probing
@@ -364,7 +367,7 @@ func evaluateCandidate(index int, c fleetCandidate, req pickRequest, sz mode.Siz
 		// What it has room for is known only once it is up: the run is routed again then.
 		why := asleepWhy(*c.Asleep)
 		switch {
-		case !req.Queue:
+		case !req.Wake:
 			ev.markUnavailable("", why+": a run that may not wait doesn't wake a host", req, sz)
 		case sz.GPU:
 			ev.markUnavailable("", why+": a GPU run doesn't wake a host", req, sz)

@@ -120,16 +120,17 @@ func hidden(ctx context.Context, args ...string) *exec.Cmd {
 // for the queue and the page, and Tailscale, which is how box reaches both.
 var readyUnits = []string{"incus", "agent-box-boxd", "tailscaled"}
 
-// Ready asks the distro's systemd whether readyUnits are active. Running a command in a
-// distro starts it, so the waker asks only once Up has said the distro runs.
+// Ready asks the distro's systemd whether every one of readyUnits is active. Running a
+// command in a distro starts it, so only a start asks, of the distro it is starting.
 func (r *winReader) Ready(ctx context.Context) (bool, error) {
-	args := append([]string{"-d", r.distro, "-u", "root", "--exec", "systemctl", "is-active", "--quiet"}, readyUnits...)
-	err := hidden(ctx, args...).Run()
+	// No --quiet: with several units systemctl's exit code says only that one is active.
+	args := append([]string{"-d", r.distro, "-u", "root", "--exec", "systemctl", "is-active"}, readyUnits...)
+	out, err := hidden(ctx, args...).Output()
 	var exit *exec.ExitError
-	if errors.As(err, &exit) && ctx.Err() == nil {
-		return false, nil // systemd isn't up yet, or a unit isn't
+	if err != nil && (!errors.As(err, &exit) || ctx.Err() != nil) {
+		return false, err
 	}
-	return err == nil, err
+	return allActive(out, len(readyUnits)), nil
 }
 
 // Start holds the distro up the way the PC's keep-alive task does (provision/install-pc.ps1):
@@ -168,6 +169,7 @@ func (r *winReader) Start(context.Context) error {
 func (r *winReader) Stop(ctx context.Context) error {
 	r.mu.Lock()
 	keep := r.keep
+	r.keep = nil // so a start right after this one launches its own
 	r.mu.Unlock()
 	if keep != nil {
 		keep.Process.Kill()

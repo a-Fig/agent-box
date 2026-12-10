@@ -84,12 +84,13 @@ Its config is `boxwake.json`, beside the tray's `boxtray.json` (`%APPDATA%\agent
 
 - `runtime` is one of five states.
   - `off`: `wsl.exe -l --running` doesn't list the distro. Listing never starts a distro.
-  - `ready`: the distro runs and its systemd has `incus`, `agent-box-boxd` and `tailscaled`
-    active. That question is put to the distro only once it is known to run, since asking a
-    stopped distro anything starts it.
-  - `starting`: a start is under way, or the distro runs and those services aren't up yet.
+  - `ready`: the distro runs. Whether its services answer could only be asked inside it, and
+    asking a distro that has just stopped starts it, so a look doesn't ask. A start does, once,
+    before it calls the runtime ready; after that `box`'s own probe of the host is what finds a
+    broken one, and the host then reads as unreachable.
+  - `starting`: a start is under way.
   - `failed`, with a `reason`: the last start failed. It stays until the next start, or until
-    the runtime is ready.
+    the distro runs. `since` is when that start failed.
   - `stopping` is in the contract (`internal/wake`) for the idle shutdown, which isn't built.
 - `since` is when this waker first saw the runtime in that state, so it starts over when the
   waker restarts.
@@ -104,8 +105,10 @@ Its config is `boxwake.json`, beside the tray's `boxtray.json` (`%APPDATA%\agent
 
 ### `POST /v1/start`
 
-Starts the runtime and answers at once with its state: `ready` (200) if it already is, else
-`starting` (202). The caller then reads `/v1/state` until it says `ready` or `failed`.
+Starts the runtime and answers with its state, without waiting for the start: `ready` (200) if
+the distro already runs, else `starting` (202). The caller then reads `/v1/state` until it says
+`ready` or `failed`. The waker reads the machine afresh first, so the answer can take a few
+seconds on a busy machine.
 
 - It needs the header `X-Agent-Box-Wake: 1`, and gets 403 without it. A page in a browser on
   one of the owner's devices reaches the waker through serve with the owner's login, and can't
@@ -113,13 +116,22 @@ Starts the runtime and answers at once with its state: `ready` (200) if it alrea
 - It starts this host's distro and nothing else: one `wsl.exe -d <distro> --exec sleep infinity`
   that `boxwake` holds, which is how the PC keeps its distro up too. It never runs
   `wsl --shutdown`.
+- Only a distro that is off is started. One that already runs is answered `ready` and left
+  exactly as it is, whoever started it.
 - A start under way is every caller's. Two runs waking the host cause one start.
+- The runtime is called ready once the distro's systemd has `incus`, `agent-box-boxd` and
+  `tailscaled` all active.
 - A start has 3 minutes (a cold WSL start took 20 s on the PC, #370). One that fails or runs
-  out of time ends as `failed` with the reason, and the distro is terminated
-  (`wsl.exe --terminate <distro>`), so a failed start leaves nothing running on the machine.
+  out of time ends as `failed` with the reason, and the distro it brought up is terminated
+  (`wsl.exe --terminate <distro>`), so a failed start doesn't leave a half-started runtime on
+  the machine.
+- A caller who has gone by the time the waker has read the machine gets no start.
 - While a start is under way `/v1/state` answers `starting` without reading the machine.
+- Nothing shuts a started runtime down yet when its work is done: that is the idle shutdown.
+  The `wsl.exe` that holds the distro also outlives `boxwake`, so a waker that is restarted
+  finds the distro running and reads it as `ready`.
 
-`box` does the asking (`docs/box.md`): it gives a wake the waker's 3 minutes and 30 seconds
+`box` does the asking (`docs/box.md`): it gives a wake the waker's 3 minutes and a minute
 more, and after a failed start it leaves the host alone for 10 minutes, so that not every run
 waits out the same failure.
 

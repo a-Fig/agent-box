@@ -36,9 +36,10 @@ func (a *App) clock() time.Time {
 	return time.Now()
 }
 
-// wakeTimeout bounds one wake as box waits on it: the waker's own limit and a little more,
-// so the waker's reason for a failed start arrives before box gives up.
-const wakeTimeout = wake.StartTimeout + 30*time.Second
+// wakeTimeout bounds one wake as box waits on it: the waker's own limit and a minute more
+// for its reading before the start and its shutdown after a failed one, so the waker's
+// reason for a failed start arrives before box gives up.
+const wakeTimeout = wake.StartTimeout + time.Minute
 
 // wakeRetryAfter is how long box leaves a host alone after its start failed. Without it
 // every run would wait out the same failing start before going elsewhere.
@@ -102,7 +103,7 @@ func (a *App) wakeCandidate(ctx context.Context, c fleetCandidate, req pickReque
 	for try := 1; ; try++ {
 		next := a.probeFleetCandidates(ctx, []fleetHost{host}, req, repoOrigin)[0]
 		switch {
-		case next.Asleep != nil || strings.HasPrefix(next.Unavailable, "asleep"):
+		case next.Asleep != nil || next.asleep:
 			return gone("its waker called it ready, and it is asleep again")
 		case next.Reachable && next.Error == "":
 			return next

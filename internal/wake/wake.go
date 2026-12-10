@@ -22,7 +22,7 @@ import (
 const (
 	Off      = "off"      // only the waker runs
 	Starting = "starting" // a start is under way
-	Ready    = "ready"    // Incus and boxd answer: the host takes runs as any host does
+	Ready    = "ready"    // the runtime is up: the host is asked as any host is
 	Stopping = "stopping" // an idle shutdown is under way; a run waits for off, then wakes it
 	Failed   = "failed"   // the last start or stop failed; Reason says why
 )
@@ -72,6 +72,10 @@ type Client struct {
 	HTTP *http.Client // nil uses a client with a 5s timeout
 }
 
+// startCallTimeout is how long Start waits for the waker's answer. The waker reads the
+// machine afresh before it starts anything, which a busy machine can take seconds over.
+const startCallTimeout = 25 * time.Second
+
 // maxState is the most of an answer a client reads.
 const maxState = 64 << 10
 
@@ -90,6 +94,9 @@ func (c Client) do(ctx context.Context, method, path string) (State, error) {
 	hc := c.HTTP
 	if hc == nil {
 		hc = &http.Client{Timeout: 5 * time.Second}
+		if method == http.MethodPost {
+			hc.Timeout = startCallTimeout
+		}
 	}
 	req, err := http.NewRequestWithContext(ctx, method, strings.TrimRight(c.URL, "/")+path, nil)
 	if err != nil {

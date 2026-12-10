@@ -193,7 +193,7 @@ func (a *App) probeFleetCandidate(ctx context.Context, host fleetHost, req pickR
 	if st, ok := a.wakeState(hostCtx, host); ok && st.Asleep() {
 		c := fleetCandidate{Host: host, Priority: host.Priority, Reachable: true}
 		if why := noWake(st, a.clock()); why != "" {
-			c.Unavailable = why
+			c.Unavailable, c.asleep = why, true
 		} else {
 			c.Asleep = &st
 		}

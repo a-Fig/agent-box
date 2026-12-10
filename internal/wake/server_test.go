@@ -27,11 +27,13 @@ type fakeReader struct {
 	onStart  func() // runs inside Start, with the lock held
 	starts   int
 	stops    int
+	readies  int // times Ready was asked: each could start a runtime that is off
 }
 
 func (f *fakeReader) Ready(context.Context) (bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.readies++
 	return !f.notReady, nil
 }
 
@@ -348,7 +350,8 @@ func TestServerLogsUnjudgedRequestsOnceAMinute(t *testing.T) {
 func startWaker(t *testing.T, read *fakeReader) (c Client, release chan struct{}) {
 	t.Helper()
 	release = make(chan struct{})
-	srv := &Server{Owners: []string{"owner@example.com"}, ViaServe: fromServe, Read: read, Logf: t.Logf,
+	// No Logf: a start a test leaves under way ends, within StartTimeout, after the test has.
+	srv := &Server{Owners: []string{"owner@example.com"}, ViaServe: fromServe, Read: read, StartTimeout: 2 * time.Second,
 		Sleep: func(ctx context.Context, _ time.Duration) error {
 			select {
 			case <-release:
@@ -383,11 +386,18 @@ func TestStartIsOneStartForEveryCaller(t *testing.T) {
 	read := &fakeReader{}
 	c, release := startWaker(t, read)
 	ctx := context.Background()
-	for i := range 3 {
-		st, err := c.Start(ctx)
-		if err != nil || st.Runtime != Starting || st.Since.IsZero() {
-			t.Fatalf("start %d = %+v, %v; want starting", i, st, err)
-		}
+	// Six callers at once, then one more after them.
+	var wg sync.WaitGroup
+	for range 6 {
+		wg.Go(func() {
+			if st, err := c.Start(ctx); err != nil || st.Runtime != Starting || st.Since.IsZero() {
+				t.Errorf("start = %+v, %v; want starting", st, err)
+			}
+		})
+	}
+	wg.Wait()
+	if st, err := c.Start(ctx); err != nil || st.Runtime != Starting {
+		t.Fatalf("a later start = %+v, %v; want the same start", st, err)
 	}
 	// While it is under way the state is the start itself.
 	if st, err := c.State(ctx); err != nil || st.Runtime != Starting {
@@ -399,7 +409,7 @@ func TestStartIsOneStartForEveryCaller(t *testing.T) {
 		t.Fatalf("after the start: %+v, want ready", st)
 	}
 	if starts, stops := read.counts(); starts != 1 || stops != 0 {
-		t.Fatalf("%d starts and %d stops for three callers, want 1 and 0", starts, stops)
+		t.Fatalf("%d starts and %d stops for seven callers, want 1 and 0", starts, stops)
 	}
 	// Ready already: a start does nothing more.
 	if st, err := c.Start(ctx); err != nil || st.Runtime != Ready {
@@ -424,15 +434,28 @@ func TestStartThatFailsSaysWhyAndLeavesNothingRunning(t *testing.T) {
 	if starts, stops := read.counts(); starts != 1 || stops != 1 {
 		t.Fatalf("%d starts and %d stops, want the failed runtime shut down once", starts, stops)
 	}
+	// A second failure is a new one: its time is its own, which is what box counts its
+	// pause from.
+	time.Sleep(5 * time.Millisecond)
+	if st, err := c.Start(ctx); err != nil || st.Runtime != Starting {
+		t.Fatalf("second start = %+v, %v", st, err)
+	}
+	again := settled(t, c)
+	if again.Runtime != Failed || !again.Since.After(st.Since) {
+		t.Fatalf("second failure %+v, want one later than the first's %s", again, st.Since)
+	}
+	if starts, stops := read.counts(); starts != 2 || stops != 2 {
+		t.Fatalf("%d starts and %d stops after two failures", starts, stops)
+	}
 	// Failed is not the end: the next start tries again, and a good one clears it.
 	read.mu.Lock()
 	read.startErr, read.onStart = nil, func() { read.up = true }
 	read.mu.Unlock()
 	if st, err := c.Start(ctx); err != nil || st.Runtime != Starting {
-		t.Fatalf("second start = %+v, %v", st, err)
+		t.Fatalf("third start = %+v, %v", st, err)
 	}
 	if st := settled(t, c); st.Runtime != Ready || st.Reason != "" {
-		t.Fatalf("after the second start: %+v", st)
+		t.Fatalf("after the third start: %+v", st)
 	}
 }
 
@@ -449,7 +472,7 @@ func TestStartThatTimesOutFailsAndStopsTheRuntime(t *testing.T) {
 		t.Fatalf("start = %+v, %v", st, err)
 	}
 	st := settled(t, c)
-	if st.Runtime != Failed || !strings.Contains(st.Reason, "not ready after 40ms") || !strings.Contains(st.Reason, "Incus and boxd don't answer") {
+	if st.Runtime != Failed || !strings.Contains(st.Reason, "not ready after 40ms") || !strings.Contains(st.Reason, "its services aren't all active") {
 		t.Fatalf("after a start that timed out: %+v", st)
 	}
 	if _, stops := read.counts(); stops != 1 {
@@ -457,13 +480,50 @@ func TestStartThatTimesOutFailsAndStopsTheRuntime(t *testing.T) {
 	}
 }
 
-// A runtime something else started is on its way, not ready, until its services answer.
-func TestStateOfARuntimeThatIsUpButNotReady(t *testing.T) {
-	read := &fakeReader{up: true, notReady: true}
-	now := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
-	c := testWaker(t, read, &now)
-	if st, err := c.State(context.Background()); err != nil || st.Runtime != Starting || !st.Asleep() {
-		t.Fatalf("state = %+v, %v; want starting", st, err)
+// Whether a runtime's services answer can only be asked inside it, and asking a runtime
+// that has just stopped starts it. So no look asks, and neither does a start of a runtime
+// that is already up: that one is left exactly as it was found, even if the start is the
+// owner's own distro with boxd down.
+func TestLookingNeverAsksInsideTheRuntime(t *testing.T) {
+	for _, up := range []bool{false, true} {
+		read := &fakeReader{up: up, notReady: true}
+		now := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+		c := testWaker(t, read, &now)
+		want := Off
+		if up {
+			want = Ready
+		}
+		for range 3 {
+			if st, err := c.State(context.Background()); err != nil || st.Runtime != want {
+				t.Fatalf("up %v: state = %+v, %v; want %s", up, st, err, want)
+			}
+			now = now.Add(stateFor)
+		}
+		if up {
+			if st, err := c.Start(context.Background()); err != nil || st.Runtime != Ready {
+				t.Fatalf("start of a runtime that is up = %+v, %v", st, err)
+			}
+		}
+		read.mu.Lock()
+		readies, starts, stops := read.readies, read.starts, read.stops
+		read.mu.Unlock()
+		if readies != 0 || starts != 0 || stops != 0 {
+			t.Fatalf("up %v: %d questions inside the runtime, %d starts, %d stops; want none", up, readies, starts, stops)
+		}
+	}
+}
+
+// A caller who gave up before the waker had read the machine gets no start.
+func TestStartForACallerWhoHasGoneStartsNothing(t *testing.T) {
+	read := &fakeReader{}
+	srv := &Server{Owners: []string{"owner@example.com"}, ViaServe: fromServe, Read: read}
+	ctx, cancel := context.WithCancel(context.Background())
+	read.duringUp = cancel // the caller goes while the machine is being read
+	if st, err := srv.start(ctx); err == nil {
+		t.Fatalf("start for a caller who had gone = %+v", st)
+	}
+	if starts, _ := read.counts(); starts != 0 || srv.starting {
+		t.Fatalf("%d starts (starting %v) for a caller who had gone", starts, srv.starting)
 	}
 }
 

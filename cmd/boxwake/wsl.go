@@ -32,3 +32,18 @@ func distroListed(out []byte, distro string) bool {
 	}
 	return false
 }
+
+// allActive reports whether `systemctl is-active <n units>` printed "active" for every one.
+// It prints one line a unit, and nothing useful when systemd itself isn't up yet.
+func allActive(out []byte, n int) bool {
+	lines := strings.Fields(string(bytes.ReplaceAll(out, []byte{0}, nil)))
+	if n == 0 || len(lines) != n {
+		return false
+	}
+	for _, line := range lines {
+		if line != "active" {
+			return false
+		}
+	}
+	return true
+}

@@ -51,7 +51,7 @@ func overflowLaptop() fleetHost {
 // nothing. A run that may wait can start on it, by waking it; one that may not, or a GPU
 // run, passes it over. A host that is shutting down, or whose start just failed, takes none.
 func TestAsleepHostIsAskedNothingAndCanBeWoken(t *testing.T) {
-	queue := pickRequest{Size: pickTestSize(t, "medium"), Queue: true}
+	queue := pickRequest{Size: pickTestSize(t, "medium"), Queue: true, Wake: true}
 	for name, c := range map[string]struct {
 		st          wake.State
 		unavailable string // why no run may wake it, or "" when one may
@@ -82,9 +82,15 @@ func TestAsleepHostIsAskedNothingAndCanBeWoken(t *testing.T) {
 			t.Errorf("%s: pick = %+v, want a start by waking the laptop", name, p)
 		}
 		noWait := queue
-		noWait.Queue = false
+		noWait.Queue, noWait.Wake = false, false
 		if p := pickFleetHost(cands, noWait); p.Action != pickRefuse || !strings.Contains(p.Reason, "a run that may not wait doesn't wake a host") {
 			t.Errorf("%s: pick for a run that may not wait = %+v", name, p)
+		}
+		// box_run without push can't queue, and still waits out a wake inside the call.
+		noPush := queue
+		noPush.Queue = false
+		if p := pickFleetHost(cands, noPush); p.Action != pickStart || p.Host.Name != "laptop" {
+			t.Errorf("%s: pick for a run that may wake and not queue = %+v", name, p)
 		}
 		gpu := queue
 		gpu.Size = pickTestSize(t, "gpu")
@@ -97,7 +103,7 @@ func TestAsleepHostIsAskedNothingAndCanBeWoken(t *testing.T) {
 // Priority orders hosts whether they are up or not. At the same priority a host that is up
 // comes before one that would have to be woken, wherever each is in the list.
 func TestAwakeHostComesBeforeAnAsleepOneAtItsPriority(t *testing.T) {
-	req := pickRequest{Size: pickTestSize(t, "medium"), Queue: true}
+	req := pickRequest{Size: pickTestSize(t, "medium"), Queue: true, Wake: true}
 	off := wake.State{Runtime: wake.Off, Since: wakeTestNow}
 	asleep := fleetCandidate{Host: overflowLaptop(), Priority: 0, Reachable: true, Asleep: &off}
 	awake := fleetCandidate{Host: fleetHost{Name: "pc", Remote: "pc", Project: mode.Project}, Reachable: true,
@@ -159,7 +165,7 @@ func shortWakes(t *testing.T) {
 
 func TestWakeCandidateStartsOnceWaitsAndProbesTheHost(t *testing.T) {
 	shortWakes(t)
-	req := pickRequest{Size: pickTestSize(t, "medium"), Queue: true}
+	req := pickRequest{Size: pickTestSize(t, "medium"), Queue: true, Wake: true}
 	off := wake.State{Runtime: wake.Off, Since: wakeTestNow}
 	starting := wake.State{Runtime: wake.Starting, Since: wakeTestNow}
 	ready := wake.State{Runtime: wake.Ready, Since: wakeTestNow}
@@ -183,7 +189,7 @@ func TestWakeCandidateStartsOnceWaitsAndProbesTheHost(t *testing.T) {
 
 func TestWakeCandidateThatFailsLeavesTheHostOut(t *testing.T) {
 	shortWakes(t)
-	req := pickRequest{Size: pickTestSize(t, "medium"), Queue: true}
+	req := pickRequest{Size: pickTestSize(t, "medium"), Queue: true, Wake: true}
 	off := wake.State{Runtime: wake.Off, Since: wakeTestNow}
 	asleep := fleetCandidate{Host: overflowLaptop(), Priority: overflowPriority, Reachable: true, Asleep: &off}
 	for name, c := range map[string]struct {
