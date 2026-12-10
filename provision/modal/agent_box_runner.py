@@ -57,6 +57,7 @@ _ADMISSION_LOCK = asyncio.Lock()
 # Serializes Volume reloads and commits within one container: the web container's billing thread
 # commits while request handlers reload (#362).
 _VOLUME_LOCK = threading.Lock()
+VOLUME_LOCK_WAIT_SEC = 10.0
 
 # Executed via `sb.exec("python3", "-c", ...)` to read raw binary log bytes across Modal's text stdout.
 _SANDBOX_LOG_READ_SCRIPT = (
@@ -417,8 +418,8 @@ def _run_function_job(job_id: str) -> None:
 
 @app.function(
     image=base_image,
-    cpu=core.SIZES["small"].cpu_cores,
-    memory=core.SIZES["small"].memory_mib,
+    cpu=core.pinned(core.SIZES["small"].cpu_cores),
+    memory=core.pinned(core.SIZES["small"].memory_mib),
     timeout=MAX_FUNCTION_TIMEOUT_SEC,
     volumes={JOBS_MOUNT: jobs_volume},
     retries=modal.Retries(max_retries=2),
@@ -429,8 +430,8 @@ def run_small(job_id: str) -> None:
 
 @app.function(
     image=base_image,
-    cpu=core.SIZES["medium"].cpu_cores,
-    memory=core.SIZES["medium"].memory_mib,
+    cpu=core.pinned(core.SIZES["medium"].cpu_cores),
+    memory=core.pinned(core.SIZES["medium"].memory_mib),
     timeout=MAX_FUNCTION_TIMEOUT_SEC,
     volumes={JOBS_MOUNT: jobs_volume},
     retries=modal.Retries(max_retries=2),
@@ -441,8 +442,8 @@ def run_medium(job_id: str) -> None:
 
 @app.function(
     image=base_image,
-    cpu=core.SIZES["large"].cpu_cores,
-    memory=core.SIZES["large"].memory_mib,
+    cpu=core.pinned(core.SIZES["large"].cpu_cores),
+    memory=core.pinned(core.SIZES["large"].memory_mib),
     timeout=MAX_FUNCTION_TIMEOUT_SEC,
     volumes={JOBS_MOUNT: jobs_volume},
     retries=modal.Retries(max_retries=2),
@@ -453,8 +454,8 @@ def run_large(job_id: str) -> None:
 
 @app.function(
     image=base_image,
-    cpu=core.SIZES["gpu"].cpu_cores,
-    memory=core.SIZES["gpu"].memory_mib,
+    cpu=core.pinned(core.SIZES["gpu"].cpu_cores),
+    memory=core.pinned(core.SIZES["gpu"].memory_mib),
     gpu=DEPLOYED_GPU_TYPE,
     timeout=MAX_FUNCTION_TIMEOUT_SEC,
     volumes={JOBS_MOUNT: jobs_volume},
@@ -499,8 +500,8 @@ def _drain_sandbox_log(sb: Any, remote_log: str, local_log: Path, offset: int) -
 
 @app.function(
     image=base_image,
-    cpu=core.SUPERVISOR_CPU_CORES,
-    memory=core.SUPERVISOR_MEMORY_MIB,
+    cpu=core.pinned(core.SUPERVISOR_CPU_CORES),
+    memory=core.pinned(core.SUPERVISOR_MEMORY_MIB),
     timeout=MAX_FUNCTION_TIMEOUT_SEC,
     volumes={JOBS_MOUNT: jobs_volume},
     retries=0,
@@ -533,8 +534,8 @@ def run_sandbox_job(job_id: str) -> None:
 
         sb_kwargs: dict[str, Any] = {
             "image": base_image,
-            "cpu": size_spec.cpu_cores,
-            "memory": size_spec.memory_mib,
+            "cpu": core.pinned(size_spec.cpu_cores),
+            "memory": core.pinned(size_spec.memory_mib),
             "timeout": total_timeout,
             "app": app,
         }
@@ -703,8 +704,12 @@ class ModalBackend:
 
     def load_state(self) -> dict[str, Any]:
         try:
-            with _VOLUME_LOCK:
+            if not _VOLUME_LOCK.acquire(timeout=VOLUME_LOCK_WAIT_SEC):
+                raise TimeoutError("the Volume is busy with a commit")
+            try:
                 jobs_volume.reload()
+            finally:
+                _VOLUME_LOCK.release()
             costs_root: str | None = COSTS_DIR
         except Exception as exc:
             print(f"[box] warning: Volume reload failed during load_state: {exc}", file=sys.stderr)
@@ -751,8 +756,12 @@ class ModalBackend:
             raise
 
     def read_log(self, job_id: str) -> bytes:
-        with _VOLUME_LOCK:
-            jobs_volume.reload()
+        # A commit that hangs mustn't wedge the endpoint: past the wait, read what is here.
+        if _VOLUME_LOCK.acquire(timeout=VOLUME_LOCK_WAIT_SEC):
+            try:
+                jobs_volume.reload()
+            finally:
+                _VOLUME_LOCK.release()
         log_file = _log_path(job_id)
         return log_file.read_bytes() if log_file.exists() else b""
 
@@ -1029,8 +1038,8 @@ def app_factory(backend: Any = None, admission_lock: asyncio.Lock | None = None)
 # other request, cancel, pause and stop included, for up to 25 s (seen live, 2026-11-29).
 @app.function(
     image=base_image,
-    cpu=core.WEB_CPU_CORES,
-    memory=core.WEB_MEMORY_MIB,
+    cpu=core.pinned(core.WEB_CPU_CORES),
+    memory=core.pinned(core.WEB_MEMORY_MIB),
     min_containers=0,
     max_containers=1,
     volumes={JOBS_MOUNT: jobs_volume},
@@ -1046,28 +1055,31 @@ def _bill_web_container() -> None:
     """Count this web container's own uptime toward the monthly cap, as Modal bills it (#362).
 
     Job costs leave out the endpoint, so the cap let real spend run about twice the set amount
-    in the 2026-11-30 live test. A thread writes the container's spend so far, plus one tick
-    ahead, to the Dict and the Volume ledger every tick, under an ID of its own that the
+    in the 2026-11-30 live test. A thread writes the container's spend so far, counted from
+    its boot and ahead to cover the next write, to the Dict and the Volume ledger every tick, under an ID of its own that the
     budget sums with the jobs'.
     """
     cost_id = core.runner_cost_id("web", os.environ.get("MODAL_TASK_ID") or uuid.uuid4().hex)
     started = core.utc_now()
 
+    def bill() -> None:
+        now = core.utc_now()
+        by_month = core.container_cost_by_month(started, now, core.WEB_CPU_CORES, core.WEB_MEMORY_MIB)
+        for month, usd in by_month.items():
+            try:
+                state_dict[core.cost_entry_key(month, cost_id)] = usd
+            except Exception as exc:
+                print(f"[box] warning: failed to record endpoint spend: {exc}", file=sys.stderr)
+        with _VOLUME_LOCK:
+            for month, usd in by_month.items():
+                core.write_cost_record(COSTS_DIR, month, cost_id, usd, settled_at=core.format_rfc3339(now))
+            jobs_volume.commit()
+
     def loop() -> None:
         while True:
-            now = core.utc_now()
-            by_month = core.container_cost_by_month(started, now, core.WEB_CPU_CORES, core.WEB_MEMORY_MIB)
-            for month, usd in by_month.items():
-                try:
-                    state_dict[core.cost_entry_key(month, cost_id)] = usd
-                except Exception as exc:
-                    print(f"[box] warning: failed to record endpoint spend: {exc}", file=sys.stderr)
             try:
-                with _VOLUME_LOCK:
-                    for month, usd in by_month.items():
-                        core.write_cost_record(COSTS_DIR, month, cost_id, usd, settled_at=core.format_rfc3339(now))
-                    jobs_volume.commit()
-            except Exception as exc:
+                bill()
+            except Exception as exc:  # keep counting: a dead thread would drop the endpoint from the cap
                 print(f"[box] warning: failed to commit endpoint spend: {exc}", file=sys.stderr)
             time.sleep(core.OVERHEAD_TICK_SEC)
 

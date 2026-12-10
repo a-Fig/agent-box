@@ -116,9 +116,25 @@ SUPERVISOR_MEMORY_MIB = 256
 # A sandbox's supervisor starts before its job does (spawn, image, Sandbox.create); this much of
 # that is counted on top of the job's own run time, erring high.
 SUPERVISOR_START_SEC = 60.0
-# How often the web container bills its uptime; each write counts one interval ahead, so the
-# minute it may run after its last write is counted too.
+# Modal bills a container from its boot, which comes before a job's startedAt, and a Function's
+# container for its scaledown window after its last input (60 s by default). Every container's
+# estimate counts both (#362).
+CONTAINER_BOOT_SEC = 30.0
+SCALEDOWN_SEC = 60.0
+# How often the web container bills its uptime. Each write counts its boot and two intervals
+# ahead, so the time after its last write, and a slow write, are counted too.
 OVERHEAD_TICK_SEC = 60.0
+OVERHEAD_AHEAD_SEC = CONTAINER_BOOT_SEC + 2 * OVERHEAD_TICK_SEC
+
+
+def pinned(amount: float) -> tuple[float, float]:
+    """A Modal (request, limit) pair holding a container to what it reserves.
+
+    Modal bills CPU and memory at the higher of the request and the use, and a container may
+    otherwise burst 16 cores past its request, so without the limit the cap's estimate, which
+    counts the reservation, could run low (#362).
+    """
+    return (amount, amount)
 
 
 def utc_now(now: datetime | None = None) -> datetime:
@@ -647,12 +663,17 @@ def estimate_job_cost(
     spec = SIZES[size]
     mult = SANDBOX_CPU_MEM_MULTIPLIER if mode == "sandbox" else 1.0
 
-    cpu_cost = spec.cpu_cores * sec * CPU_CORE_SEC_USD * mult
-    mem_cost = spec.mem_gib * sec * MEM_GIB_SEC_USD * mult
-    gpu_cost = GPU_RATES_USD_PER_SEC[gpu_type] * sec if spec.gpu else 0.0
-    # A sandbox job also bills its supervisor Function for as long as it runs (#362).
+    # The job's container is billed from its boot, and a Function's for its scaledown window
+    # after; a Sandbox is terminated when it ends. A sandbox job also bills its supervisor
+    # Function, which starts first and scales down after (#362).
+    billed = sec + CONTAINER_BOOT_SEC + (SCALEDOWN_SEC if mode == "function" else 0.0)
+    cpu_cost = spec.cpu_cores * billed * CPU_CORE_SEC_USD * mult
+    mem_cost = spec.mem_gib * billed * MEM_GIB_SEC_USD * mult
+    gpu_cost = GPU_RATES_USD_PER_SEC[gpu_type] * billed if spec.gpu else 0.0
     supervisor_cost = (
-        function_cost_usd(SUPERVISOR_CPU_CORES, SUPERVISOR_MEMORY_MIB, sec + SUPERVISOR_START_SEC)
+        function_cost_usd(
+            SUPERVISOR_CPU_CORES, SUPERVISOR_MEMORY_MIB, sec + SUPERVISOR_START_SEC + SCALEDOWN_SEC
+        )
         if mode == "sandbox"
         else 0.0
     )
@@ -684,7 +705,7 @@ def container_cost_by_month(
     now: datetime,
     cpu_cores: float,
     memory_mib: float,
-    ahead_sec: float = OVERHEAD_TICK_SEC,
+    ahead_sec: float = OVERHEAD_AHEAD_SEC,
 ) -> dict[str, float]:
     """A container's spend from `started` to `now + ahead_sec`, split by UTC month."""
     start = utc_now(started)

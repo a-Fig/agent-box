@@ -122,8 +122,9 @@ const modalCostText = `box setup modal: what this costs
   - Modal's Starter plan includes $30 of free compute credit each month.
   - box caps the runner at $%.2f a month (--cap); at the cap it turns new runs
     away to your other hosts and box status says "cap reached". The cap is
-    box's own estimate, made to err high: the jobs plus the runner's web
-    endpoint and sandbox supervisors, at Modal's list rates. It isn't Modal's bill.
+    box's own estimate, meant to err high: the jobs plus the runner's web
+    endpoint and sandbox supervisors, each held to what it reserves, at
+    Modal's list rates. It isn't Modal's bill.
   - The runner keeps no warm containers (min_containers=0). Its endpoint bills
     only while it answers and for about a minute after.
   - --mode function (the default) bills Modal's 1x Functions rate; --mode
@@ -131,10 +132,11 @@ const modalCostText = `box setup modal: what this costs
     A sandbox stays %s after its job (--keep) so box pull can copy from it,
     and that time is billed too.
   - Spending past the free credit needs a card on file with Modal.
-  - Set a hard limit in Modal too (Usage & Billing; an Owner or Manager can):
-    a workspace budget caps all usage, before credits; a workspace spend limit
-    caps what you pay after credits, and Modal stops work that would cost
-    more. They hold even if box's estimate is ever short.
+  - Set a hard limit in Modal too (Usage & Billing; an Owner or Manager can).
+    A workspace spend limit caps what you pay after credits: Modal stops work
+    that would cost more. Without one, it is your workspace budget (all usage,
+    before credits) minus credits, so a budget at or below your credit stops
+    work before you pay anything. It holds even if box's estimate is short.
 `
 
 func (a *App) setupModal(ctx context.Context, o modalSetup) error {
@@ -212,7 +214,7 @@ func (a *App) setupModal(ctx context.Context, o modalSetup) error {
 			return err
 		}
 		fmt.Fprint(out, lineDiff(before, after))
-		fmt.Fprintln(out, "8. remind you to set a workspace budget and workspace spend limit in Modal")
+		fmt.Fprintln(out, "8. remind you to set a workspace spend limit (or budget) in Modal")
 		return nil
 	}
 
@@ -280,8 +282,8 @@ func (a *App) setupModal(ctx context.Context, o modalSetup) error {
 	}
 	fmt.Fprintln(out)
 	fmt.Fprintln(out, "Next: set a hard limit in Modal too, on its Usage & Billing page: a workspace")
-	fmt.Fprintln(out, "budget and a workspace spend limit. box's cap is an estimate that errs high;")
-	fmt.Fprintln(out, "Modal's limits are the hard stop. box status shows the runner.")
+	fmt.Fprintln(out, "spend limit, or a workspace budget at or below your credit. box's cap is an")
+	fmt.Fprintln(out, "estimate; Modal's spend limit is the hard stop. box status shows the runner.")
 	return nil
 }
 

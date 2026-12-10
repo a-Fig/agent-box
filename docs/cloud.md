@@ -49,14 +49,19 @@ Several limits stack, so one mistake doesn't become a bill:
 - **`capUSD`** (default 25): the runner's monthly cap. Once spent plus running cost reaches it,
   the runner answers `402 budget` and `box run` moves on to your other hosts (exit 75 if none can
   take the run). `box status` shows "cap reached". Spent is the runner's own estimate at Modal's
-  list rates (`provision/modal/rates.py`), made to err high. It counts:
-  - each job's container;
-  - for a sandbox job, its supervisor Function, from a minute before the job;
-  - the runner's web endpoint, for as long as its container is up, plus a minute (#362).
+  list rates (`provision/modal/rates.py`), meant to err high (#362). It counts:
+  - each job's container, from its boot (30 s allowed) and, for a Function, through its 60 s
+    scaledown after the job;
+  - for a sandbox job, its supervisor Function, from a minute before the job through its
+    scaledown;
+  - the runner's web endpoint, for as long as its container is up, plus its boot and two
+    minutes ahead.
 
-  Modal's own bill can still differ: it rounds, and it adds things box doesn't see. Modal's
-  billing report can't replace the estimate, because it is for Team and Enterprise plans only
-  and counts only whole days or hours.
+  Modal bills CPU and memory at the higher of what a container reserves and what it uses. The
+  runner holds every container to its reservation (a `(request, limit)` pair), so use can't
+  pass what the estimate counts. Modal's own bill can still differ, since it adds things box
+  doesn't see. Modal's billing report can't replace the estimate: it is for Team and
+  Enterprise plans only, and reports only whole days or hours.
 - **`warnAt`** (default 0.75): the fraction of the cap at which `box status` shows "warning".
 - **`maxConcurrent`** (default 4): most runs at once; more get `409 busy` and go elsewhere.
 - **`maxTimeoutSec`** (default 3600): the longest run allowed; asking for more is refused.
@@ -68,9 +73,11 @@ Several limits stack, so one mistake doesn't become a bill:
 - **A hard limit in Modal itself.** It's the backstop box can't bypass, and it holds even if
   box's estimate is short. A workspace Owner or Manager sets it on Modal's Usage & Billing page
   ([Modal's budgets guide](https://modal.com/docs/guide/budgets)):
-  - a **workspace budget** caps all usage in the billing cycle, counted before credits;
   - a **workspace spend limit** caps what you pay after credits. At that limit, Modal stops work
-    that would cost more. Without a custom one, it is the budget minus credits.
+    that would cost more.
+  - a **workspace budget** caps all usage in the billing cycle, counted before credits. Without
+    a custom spend limit, the spend limit is the budget minus credits. So a budget at or below
+    your monthly credit means Modal stops work before you pay anything.
 
 `box setup modal` sets `capUSD`, `maxConcurrent`, `maxTimeoutSec`, `keepSec` and `mode` through
 the runner's `PUT /v1/config`; running it again with new flags changes them.

@@ -8,6 +8,7 @@ from datetime import datetime, timedelta, timezone
 import io
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -294,16 +295,21 @@ class SizingAndCostTest(unittest.TestCase):
 
     def test_function_and_sandbox_cost_math(self) -> None:
         fn_cost = core.estimate_job_cost("medium", 100.0, mode="function")
-        expected_fn = round(2.0 * 100.0 * rates.CPU_CORE_SEC_USD + 4 * 100.0 * rates.MEM_GIB_SEC_USD, 6)
+        # A Function's container is billed from its boot to the end of its scaledown window (#362).
+        fn_sec = 100.0 + core.CONTAINER_BOOT_SEC + core.SCALEDOWN_SEC
+        expected_fn = round(2.0 * fn_sec * rates.CPU_CORE_SEC_USD + 4 * fn_sec * rates.MEM_GIB_SEC_USD, 6)
         self.assertEqual(fn_cost["usd"], expected_fn)
         self.assertEqual(fn_cost["cpuSec"], 200.0)
         self.assertEqual(fn_cost["gpuSec"], 0)
 
         sb_cost = core.estimate_job_cost("medium", 100.0, mode="sandbox")
-        # A sandbox job also bills its supervisor Function, from a minute before the job (#362).
-        supervisor = core.function_cost_usd(core.SUPERVISOR_CPU_CORES, core.SUPERVISOR_MEMORY_MIB, 160.0)
+        # A sandbox is billed from its boot and terminated at the end, and the job also bills its
+        # supervisor Function, from a minute before the job to its scaledown (#362).
+        sb_sec = 100.0 + core.CONTAINER_BOOT_SEC
+        supervisor = core.function_cost_usd(core.SUPERVISOR_CPU_CORES, core.SUPERVISOR_MEMORY_MIB, 220.0)
         self.assertGreater(supervisor, 0)
-        self.assertAlmostEqual(sb_cost["usd"], round(expected_fn * 3.0 + supervisor, 6), places=6)
+        expected_sb = (2.0 * rates.CPU_CORE_SEC_USD + 4 * rates.MEM_GIB_SEC_USD) * sb_sec * 3.0 + supervisor
+        self.assertAlmostEqual(sb_cost["usd"], round(expected_sb, 6), places=6)
         self.assertEqual(sb_cost["cpuSec"], 200.0)
         self.assertEqual(sb_cost["gpuSec"], 0)
 
@@ -311,20 +317,22 @@ class SizingAndCostTest(unittest.TestCase):
         for gpu_type, gpu_rate in rates.GPU_RATES_USD_PER_SEC.items():
             fn = core.estimate_job_cost("gpu", 60.0, mode="function", gpu_type=gpu_type)
             sb = core.estimate_job_cost("gpu", 60.0, mode="sandbox", gpu_type=gpu_type)
-            cpu_mem_fn = (3.0 * rates.CPU_CORE_SEC_USD + 8 * rates.MEM_GIB_SEC_USD) * 60.0
-            self.assertEqual(fn["usd"], round(cpu_mem_fn + gpu_rate * 60.0, 6))
-            supervisor = core.function_cost_usd(core.SUPERVISOR_CPU_CORES, core.SUPERVISOR_MEMORY_MIB, 120.0)
-            self.assertEqual(sb["usd"], round(cpu_mem_fn * 3.0 + gpu_rate * 60.0 + supervisor, 6))
+            per_sec = 3.0 * rates.CPU_CORE_SEC_USD + 8 * rates.MEM_GIB_SEC_USD
+            fn_sec = 60.0 + core.CONTAINER_BOOT_SEC + core.SCALEDOWN_SEC
+            sb_sec = 60.0 + core.CONTAINER_BOOT_SEC
+            self.assertEqual(fn["usd"], round(per_sec * fn_sec + gpu_rate * fn_sec, 6))
+            supervisor = core.function_cost_usd(core.SUPERVISOR_CPU_CORES, core.SUPERVISOR_MEMORY_MIB, 180.0)
+            self.assertEqual(sb["usd"], round(per_sec * sb_sec * 3.0 + gpu_rate * sb_sec + supervisor, 6))
             self.assertEqual(fn["gpuSec"], 60.0)
             self.assertEqual(sb["gpuSec"], 60.0)
 
     def test_runner_container_cost_by_month(self) -> None:
         rate = core.WEB_CPU_CORES * rates.CPU_CORE_SEC_USD + (core.WEB_MEMORY_MIB / 1024) * rates.MEM_GIB_SEC_USD
         start = datetime(2026, 11, 27, 16, 0, 0, tzinfo=timezone.utc)
-        # Ten minutes up, counted one tick ahead.
+        # Ten minutes up, counted with its boot and two ticks ahead.
         got = core.container_cost_by_month(start, start + timedelta(minutes=10), core.WEB_CPU_CORES, core.WEB_MEMORY_MIB)
         self.assertEqual(list(got), ["2026-11"])
-        self.assertAlmostEqual(got["2026-11"], rate * (600 + core.OVERHEAD_TICK_SEC), places=6)
+        self.assertAlmostEqual(got["2026-11"], rate * (600 + 30 + 120), places=6)
         # Across a month (and a year) boundary, each month gets its own part.
         start = datetime(2026, 12, 31, 23, 59, 0, tzinfo=timezone.utc)
         got = core.container_cost_by_month(start, start + timedelta(minutes=2), core.WEB_CPU_CORES, core.WEB_MEMORY_MIB, ahead_sec=0)
@@ -332,6 +340,16 @@ class SizingAndCostTest(unittest.TestCase):
         self.assertAlmostEqual(got["2026-12"], rate * 60, places=6)
         self.assertAlmostEqual(got["2027-01"], rate * 60, places=6)
         self.assertEqual(core.container_cost_by_month(start, start, 0.5, 512, ahead_sec=0), {})
+
+    def test_every_container_is_held_to_its_reservation(self) -> None:
+        # Modal bills max(request, use); a limit equal to the request keeps use from passing the
+        # reservation the estimate counts (#362).
+        self.assertEqual(core.pinned(2.0), (2.0, 2.0))
+        src = (MODAL_DIR / "agent_box_runner.py").read_text(encoding="utf-8")
+        sizes = re.findall(r"(?:\bcpu=|\bmemory=|\"cpu\": |\"memory\": )([^,\n]+)", src)
+        self.assertGreaterEqual(len(sizes), 14, sizes)
+        for size in sizes:
+            self.assertTrue(size.startswith("core.pinned("), size)
 
     def test_runner_overhead_counts_toward_the_cap(self) -> None:
         now = datetime(2026, 11, 27, 16, 10, 0, tzinfo=timezone.utc)
