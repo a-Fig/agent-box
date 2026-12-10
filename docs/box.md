@@ -8,6 +8,8 @@ Install it with the [quick start](../README.md#get-started), or build it with `g
 ```sh
 box status                            # worth offloading now? PC, mode, room per size, this repo's box
 box hosts                             # list configured hosts and their current capacity
+box hosts set modal --cap 40          # change a host's priority, or a cloud runner's limits
+box hosts remove modal                # take a host out of hosts.json
 box run --reason "Full test suite for the parser change." -- go test ./...
                                       # sync this worktree to the repo's box and run there
                                       # (--reason is required; left out below)

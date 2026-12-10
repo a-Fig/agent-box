@@ -51,7 +51,11 @@ func (a *App) configuredHosts() ([]fleetHost, error) {
 		return nil, nil
 	}
 	configDir := filepath.Join(dir, "agent-box")
-	path := filepath.Join(configDir, "hosts.json")
+	return a.readHosts(filepath.Join(configDir, "hosts.json"), configDir)
+}
+
+// readHosts reads and checks the hosts.json at path; a relative token_file is in configDir.
+func (a *App) readHosts(path, configDir string) ([]fleetHost, error) {
 	data, err := os.ReadFile(path)
 	if os.IsNotExist(err) {
 		return nil, nil

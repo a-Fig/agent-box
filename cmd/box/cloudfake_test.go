@@ -48,6 +48,8 @@ type fakeRunnerV1 struct {
 	maxTimeoutSec int
 	budget        cloudBudget
 	mode          string
+	keepSec       int
+	configPuts    []map[string]any
 	jobs          map[string]*fakeCloudJob
 	jobOrder      []string
 
@@ -314,6 +316,33 @@ func (f *fakeRunnerV1) serve(w http.ResponseWriter, r *http.Request) {
 		f.paused = req.Paused
 		f.mu.Unlock()
 		f.writeJSON(w, http.StatusOK, cloudPauseState{Paused: req.Paused})
+
+	case r.Method == http.MethodPut && r.URL.Path == "/v1/config":
+		var req map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			f.writeError(w, http.StatusBadRequest, "invalid", err.Error())
+			return
+		}
+		f.mu.Lock()
+		f.configPuts = append(f.configPuts, req)
+		if v, ok := req["capUSD"].(float64); ok {
+			f.budget.CapUSD = v
+		}
+		if v, ok := req["maxConcurrent"].(float64); ok {
+			f.maxConcurrent = int(v)
+		}
+		if v, ok := req["maxTimeoutSec"].(float64); ok {
+			f.maxTimeoutSec = int(v)
+		}
+		if v, ok := req["keepSec"].(float64); ok {
+			f.keepSec = int(v)
+		}
+		if v, ok := req["mode"].(string); ok {
+			f.mode = v
+		}
+		resp := map[string]any{"capUSD": f.budget.CapUSD, "maxConcurrent": f.maxConcurrent, "maxTimeoutSec": f.maxTimeoutSec, "keepSec": f.keepSec, "mode": f.mode}
+		f.mu.Unlock()
+		f.writeJSON(w, http.StatusOK, resp)
 
 	case r.Method == http.MethodPost && r.URL.Path == "/v1/stop":
 		f.mu.Lock()

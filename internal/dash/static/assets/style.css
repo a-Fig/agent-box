@@ -233,6 +233,14 @@
   --s7: #9085e9;
   --s8: #e66767;
   --grid: rgb(255 255 255 / 7%);
+  /* Box plot strokes: >= 3:1 contrast on Dim (#2f3238) and Dark cards (WCAG 1.4.11). */
+  --bp-s1: #4b95eb;
+  --bp-s2: #eb7342;
+  --bp-s3: #22b07d;
+  --bp-s4: #e09a12;
+  --bp-s7: #9a90ee;
+  --bp-pass: var(--success-foreground);
+  --bp-fail: var(--destructive-foreground);
 }
 :root[data-theme="light"] {
   --s1: #2a78d6;
@@ -244,6 +252,13 @@
   --s7: #6250d6;
   --s8: #e34948;
   --grid: rgb(0 0 0 / 7%);
+  --bp-s1: #1f6bc4;
+  --bp-s2: #c94c1a;
+  --bp-s3: #10855b;
+  --bp-s4: #a66c00;
+  --bp-s7: #5542c8;
+  --bp-pass: var(--success-foreground);
+  --bp-fail: var(--destructive-foreground);
 }
 /* A mode wears one color on every page (#292): Full green, Shared blue, My PC grey. They follow
  * the theme through the status colors they name. */
@@ -1520,6 +1535,7 @@ a.hbar:hover .truncate {
   line-height: 1.125rem;
   font-variant-numeric: tabular-nums;
   white-space: pre-line;
+  overflow-wrap: anywhere;
   pointer-events: none;
 }
 .tip[hidden] {
@@ -1619,9 +1635,77 @@ a.hbar:hover .truncate {
   font-weight: 500;
   fill: var(--muted-foreground);
 }
-/* History's tables (usage.js): a narrow page scrolls the table, not the page. */
+/* History's tables and box plot (usage.js): a narrow page scrolls the table, not the page. */
 .chart > .segmented {
   margin-top: 0.75rem;
+}
+.chart-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  margin-top: 0.75rem;
+}
+.chart-bar-end {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+.bp-plot {
+  margin-top: 0.75rem;
+}
+.bp-plot .bp-all-bg {
+  fill: var(--accent);
+}
+.bp-plot .bp-rail {
+  stroke: var(--grid);
+  stroke-width: 1;
+}
+.bp-plot .bp-head,
+.bp-plot .bp-tick,
+.bp-plot .bp-jobs,
+.bp-plot .bp-avg,
+.bp-plot .bp-lbl {
+  font-variant-numeric: tabular-nums;
+}
+.bp-plot .bp-name {
+  fill: var(--foreground);
+  font-size: 12px;
+  font-weight: 500;
+}
+.bp-plot .bp-name-all {
+  font-weight: 600;
+}
+.bp-plot .bp-jobs,
+.bp-plot .bp-avg {
+  fill: var(--muted-foreground);
+  font-size: 11px;
+}
+.bp-plot .bp-med-lbl {
+  fill: var(--foreground);
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.bp-plot .bp-sep {
+  stroke: var(--border);
+}
+.bp-mean,
+.bp-max {
+  fill: var(--card);
+  stroke-width: 1.5;
+}
+.bp-mean {
+  stroke: var(--foreground);
+}
+.bp-legend svg.bp-key {
+  display: inline-block;
+  width: 18px;
+  height: 12px;
+  margin-top: 0;
+  flex-shrink: 0;
 }
 .figures {
   margin-top: 0.75rem;
@@ -2003,5 +2087,58 @@ a.hbar:hover .truncate {
   }
   .cloud-pause {
     margin-left: 0;
+  }
+}
+
+/* Connections (#410): its forms are box setup's and box hosts set's flags. */
+.conn-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 1rem;
+}
+.conn-name {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+.conn-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+.conn-form {
+  display: grid;
+  gap: 0.875rem;
+  margin-top: 0.875rem;
+  max-width: 34rem;
+}
+.conn-field .field {
+  margin-top: 0.375rem;
+}
+.conn-switch {
+  margin-top: 0.375rem;
+}
+.conn-field .row-description {
+  margin-top: 0.25rem;
+}
+.conn-result {
+  margin-top: 0.75rem;
+}
+.conn-log {
+  margin-top: 0.5rem;
+  max-height: 16rem;
+  overflow: auto;
+  padding: 0.625rem 0.75rem;
+  border-radius: var(--radius-lg);
+  background: color-mix(in oklab, var(--muted) 50%, transparent);
+  font-size: 0.8125rem;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 767px) {
+  .conn-head {
+    flex-direction: column;
   }
 }
