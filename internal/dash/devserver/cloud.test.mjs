@@ -16,7 +16,7 @@ after(() => browser?.close());
 const budget = (spentUSD, capUSD, more = {}) => ({ month: "2026-11", spentUSD, runningUSD: 0, capUSD, creditUSD: 0, warnAt: 0.75, ...more });
 const host = (name, more = {}) => ({ name, kind: "modal", mode: "function", paused: false, running: 1, maxConcurrent: 4, budget: budget(3, 25), reportedAt: "2026-11-24T17:29:00Z", reportedBy: "laptop", ...more });
 
-async function cloudPage(t, cloud, hash, arrange = () => {}) {
+async function cloudPage(t, cloud, hash, arrange = () => {}, app = null) {
   const page = await browser.newPage();
   page.setDefaultTimeout(5000);
   t.after(() => page.close());
@@ -34,6 +34,13 @@ async function cloudPage(t, cloud, hash, arrange = () => {}) {
       close() {}
     };
   });
+  // box app's window binds window.boxConnections; app answers its calls here, as box would.
+  if (app) {
+    await page.exposeFunction("fixtureConnections", app);
+    await page.addInitScript(() => {
+      window.boxConnections = (op, arg) => window.fixtureConnections(op, arg);
+    });
+  }
   await page.goto(fixture + "/" + hash);
   return { page, state };
 }
@@ -119,4 +126,68 @@ test("a cloud host nobody reported has a page that says so", async (t) => {
   const { page } = await cloudPage(t, [], "#fleet/cloud/ghost");
   await page.getByText("No such cloud host", { exact: true }).waitFor();
   assert.equal(await page.locator('[data-key^="host-cloud-"]').count(), 0);
+});
+
+test("in a browser tab the runner's buttons are left out and the page says where they are", async (t) => {
+  const { page } = await cloudPage(t, [host("modal", { running: 2, paused: true })], "#fleet/cloud/modal");
+  await page.getByRole("heading", { name: "modal", exact: true }).waitFor();
+  await page.getByText("ends them, as does Stop jobs in box app on the laptop.", { exact: false }).waitFor();
+  assert.equal(await page.getByRole("button", { name: "Stop jobs" }).count(), 0);
+  assert.equal(await page.getByRole("button", { name: "Resume runner" }).count(), 0);
+});
+
+test("in box app, Stop jobs asks first, then runs box cloud stop on the laptop", async (t) => {
+  const calls = [];
+  let answer = { ok: true, log: "paused modal and stopped 2 jobs" };
+  const { page } = await cloudPage(t, [host("modal", { running: 2 })], "#fleet/cloud/modal", () => {}, (op, arg) => {
+    calls.push([op, JSON.parse(arg)]);
+    return answer;
+  });
+  await page.getByText("Stop jobs ends them.", { exact: false }).waitFor();
+  await page.getByRole("button", { name: "Stop jobs" }).click();
+  const dialog = page.getByRole("alertdialog");
+  await dialog.getByText("Stop jobs on modal?").waitFor();
+  await dialog.getByRole("button", { name: "Keep it" }).click();
+  assert.deepEqual(calls, []);
+
+  await page.getByRole("button", { name: "Stop jobs" }).click();
+  await dialog.getByRole("button", { name: "Stop jobs" }).click();
+  await page.getByText("paused modal and stopped 2 jobs").waitFor();
+  assert.deepEqual(calls, [["stop", { name: "modal" }]]);
+
+  answer = { ok: false, error: "multiple cloud hosts configured", log: "" };
+  await page.getByRole("button", { name: "Stop jobs" }).click();
+  await dialog.getByRole("button", { name: "Stop jobs" }).click();
+  await page.getByRole("alert").getByText("multiple cloud hosts configured").waitFor();
+});
+
+test("in box app, a runner paused on itself offers Resume runner, and no Stop with nothing running", async (t) => {
+  const calls = [];
+  const { page } = await cloudPage(t, [host("modal", { running: 0, paused: true })], "#fleet/cloud/modal", () => {}, (op, arg) => {
+    calls.push([op, JSON.parse(arg)]);
+    return { ok: true, log: "resumed modal" };
+  });
+  await page.getByRole("button", { name: "Resume runner" }).click();
+  await page.getByText("resumed modal").waitFor();
+  assert.deepEqual(calls, [["resume", { name: "modal" }]]);
+  assert.equal(await page.getByRole("button", { name: "Stop jobs" }).count(), 0);
+});
+
+test("in box app, a stop says it is stopping until box answers, and a failed resume says why", async (t) => {
+  let release;
+  const pending = new Promise((ok) => (release = ok));
+  const { page } = await cloudPage(t, [host("modal", { running: 1, paused: true })], "#fleet/cloud/modal", () => {}, async (op) => {
+    if (op === "stop") {
+      await pending;
+      return { ok: true, log: "paused modal and stopped 1 job" };
+    }
+    return { ok: false, error: "the runner didn't answer", log: "" };
+  });
+  await page.getByRole("button", { name: "Stop jobs" }).click();
+  await page.getByRole("alertdialog").getByRole("button", { name: "Stop jobs" }).click();
+  await page.getByRole("button", { name: "Stopping…" }).waitFor();
+  release();
+  await page.getByText("paused modal and stopped 1 job").waitFor();
+  await page.getByRole("button", { name: "Resume runner" }).click();
+  await page.getByRole("alert").getByText("the runner didn't answer").waitFor();
 });

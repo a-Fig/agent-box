@@ -579,8 +579,9 @@ type connResult struct {
 }
 
 // connectionsCall is what the Connections page calls in box app's window (internal/desktop binds
-// it as window.boxConnections): op is list, add, set or remove, arg its JSON. add, set and remove
-// run box setup and box hosts with the form's values as flags, one at a time.
+// it as window.boxConnections): op is list, add, set, remove, stop or resume, arg its JSON. add,
+// set and remove run box setup and box hosts with the form's values as flags, and stop and resume
+// run box cloud on a cloud host, one at a time.
 func (a *App) connectionsCall(ctx context.Context) func(op, arg string) (any, error) {
 	var mu sync.Mutex
 	return func(op, arg string) (any, error) {
@@ -635,6 +636,21 @@ func (a *App) connectionsCall(ctx context.Context) func(op, arg string) (any, er
 			code = runHosts(ctx, &app, args)
 		case "remove":
 			code = runHosts(ctx, &app, []string{"remove", req.Name})
+		case "stop", "resume":
+			// A cloud host's page (#459): box cloud stop or resume, then a fresh probe, so the page
+			// shows the runner paused and its jobs gone without waiting for an agent's next run.
+			// box cloud takes no host as the only cloud host; the page always names one.
+			if req.Name == "" {
+				return nil, errors.New("name the cloud host")
+			}
+			// The runner's client has no timeout of its own, and a window has no Ctrl-C.
+			cctx, cancel := context.WithTimeout(ctx, cloudControlTimeout)
+			defer cancel()
+			fs := flag.NewFlagSet("box cloud", flag.ContinueOnError)
+			fs.SetOutput(app.Err)
+			if code = runCloud(cctx, &app, fs, []string{op, "--host", req.Name}); code == 0 {
+				a.reprobeCloud(cctx, req.Name)
+			}
 		default:
 			return nil, fmt.Errorf("unknown op %q", op)
 		}
@@ -643,6 +659,29 @@ func (a *App) connectionsCall(ctx context.Context) func(op, arg string) (any, er
 			res.Error = lastBoxError(errs.String())
 		}
 		return res, nil
+	}
+}
+
+// cloudControlTimeout bounds a stop or resume from the page, its probe after included.
+const cloudControlTimeout = 45 * time.Second
+
+// reprobeCloud probes the cloud host called name and reports what it said to boxd, as box does
+// each time it probes one. A best effort: a host that can't be read is left as last reported.
+func (a *App) reprobeCloud(ctx context.Context, name string) {
+	hosts, err := a.configuredHosts()
+	if err != nil {
+		return
+	}
+	host, err := resolveCloudHost(hosts, name)
+	if err != nil {
+		return
+	}
+	ch, err := a.newCloudHost(host)
+	if err != nil {
+		return
+	}
+	if cand, p := ch.probeStatus(ctx); cand.Reachable && cand.Error == "" {
+		a.reportCloudUsage(ctx, host, p)
 	}
 }
 

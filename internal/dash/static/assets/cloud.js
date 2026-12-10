@@ -2,11 +2,15 @@
 // reported it to this boxd (dash/cloud.go): what it has spent this month against its cap, what
 // runs on it, and the page's pause on cloud launches. Cloud hosts have no boxd, mode or boxes, so
 // they get a page of their own rather than the PC's.
+//
+// Stopping a runner's jobs, and resuming a runner, take its token, which stays on the laptop
+// (docs/runner-protocol.md). So those two buttons show only in box app's window, whose
+// window.boxConnections runs box cloud stop and resume there (cmd/box/connections.go, #459).
 
 import { h, icon, timeEl } from "./dom.js";
-import { S, post, applyCloud, changed } from "./store.js";
+import { S, post, applyCloud, changed, toast } from "./store.js";
 import { hint } from "./tip.js";
-import { section, empty } from "./views.js";
+import { section, empty, confirmDialog } from "./views.js";
 import { hostKind } from "./host.js";
 
 export { cloudPage, cloudStatus, cloudLink, cloudLine, cloudLeave };
@@ -35,8 +39,8 @@ function cloudStatus(c) {
   const b = c.budget;
   const cap = b?.capUSD || 0;
   const spent = spend(c);
-  if (S.cloudPaused) return { key: "paused", label: "Paused", dot: "dot-off", badge: "badge-outline", why: "Cloud launches are paused from this page, so box sends no new job to a cloud host." };
-  if (c.paused) return { key: "paused", label: "Paused on the runner", dot: "dot-off", badge: "badge-outline", why: "The runner itself is paused (box cloud pause); box cloud resume starts it again." };
+  if (S.cloudPaused) return { key: "paused", label: "Paused", dot: "dot-off", badge: "badge-outline", why: "Cloud launches are paused from this page, so box sends no new job to a cloud host." + (c.paused ? " The runner itself is paused too." : "") };
+  if (c.paused) return { key: "paused", label: "Paused on the runner", dot: "dot-off", badge: "badge-outline", why: "The runner itself is paused, so it takes no job from any agent. " + (inApp() ? "Resume runner starts it again." : "box cloud resume, or Resume runner in box app, starts it again.") };
   if (cap > 0 && spent >= cap) return { key: "capped", label: "Cap reached", dot: "dot-bad", badge: "badge-bad", why: "This month's spend reached the runner's cap, so it takes no new job until next month or a higher cap." };
   if (cap > 0 && b.warnAt > 0 && spent / cap >= b.warnAt) return { key: "warn", label: "Near its cap", dot: "dot-warn", badge: "badge-warn", why: "This month's spend passed " + Math.round(b.warnAt * 100) + "% of the runner's cap." };
   if (c.maxConcurrent > 0 && c.running >= c.maxConcurrent) return { key: "busy", label: "Busy", dot: "dot-shared", badge: "badge-shared", why: "Every job slot on the runner is taken; the next cloud run waits for one." };
@@ -78,6 +82,61 @@ async function togglePause() {
 
 function cloudLeave() {
   if (!pausing) pauseErr = "";
+  if (!runnerBusy) runnerErr = null;
+}
+
+const inApp = () => typeof window.boxConnections === "function";
+
+// While box cloud runs: { name, op } of the cloud host and stop or resume. runnerErr is what went
+// wrong last, for the host named.
+let runnerBusy = null;
+let runnerErr = null;
+
+// box cloud stop or resume on the laptop, through box app (cmd/box/connections.go).
+async function runner(op, name) {
+  if (runnerBusy) return;
+  runnerBusy = { name, op };
+  runnerErr = null;
+  changed();
+  try {
+    const r = await window.boxConnections(op, JSON.stringify({ name }));
+    if (r?.ok) toast(r.log || (op === "stop" ? "Stopped." : "Resumed."));
+    else runnerErr = { name, text: r?.error || "That didn't work." };
+  } catch (e) {
+    runnerErr = { name, text: String(e?.message || e) };
+  } finally {
+    runnerBusy = null;
+    changed();
+  }
+}
+
+function confirmStop(c) {
+  confirmDialog({
+    title: "Stop jobs on " + c.name + "?",
+    body: "The runner is paused, then every job running or queued on it is cancelled. Their work is lost, and the agents that started them see them cancelled. The runner takes no new job until you resume it here.",
+    action: "Stop jobs",
+    run: () => runner("stop", c.name),
+  });
+}
+
+// The runner's own buttons, in box app only: Stop jobs while any run, Resume runner while paused.
+function runnerButtons(c) {
+  if (!inApp()) return [];
+  const out = [];
+  const doing = runnerBusy?.name === c.name ? runnerBusy.op : "";
+  if (c.paused) {
+    const tip = "Let the runner take jobs again (box cloud resume)." + (S.cloudPaused ? " Launches from this page stay paused until you resume them too." : "");
+    out.push(h("button", hint(tip, { class: "btn btn-sm btn-outline", type: "button", "data-key": "cloud-resume", "aria-disabled": runnerBusy ? "true" : null, onclick: () => runner("resume", c.name) }), doing === "resume" ? "Resuming…" : "Resume runner"));
+  }
+  if (c.running > 0) {
+    out.push(h("button", hint("Pause the runner and cancel every job running or queued on it (box cloud stop). Asks first.", { class: "btn btn-sm btn-danger-ghost", type: "button", "data-key": "cloud-stop", "aria-disabled": runnerBusy ? "true" : null, onclick: () => runnerBusy || confirmStop(c) }), doing === "stop" ? "Stopping…" : "Stop jobs"));
+  }
+  return out;
+}
+
+// What ends jobs already running, said where the pause is explained.
+function stopHow() {
+  return inApp() ? ["Stop jobs ends them."] : [h("code", null, "box cloud stop"), " ends them, as does Stop jobs in box app on the laptop."];
 }
 
 // A meter as the PC's card draws them, with a line under it. cls is "", "hot" or "full".
@@ -141,7 +200,7 @@ function cloudPage(el, key) {
       "div",
       { class: "page" },
       h("div", { class: "page-head host-head" }, h("span", { class: "host-ico" }, icon(kind.icon)), h("div", { class: "host-title" }, h("div", { class: "host-name" }, h("h2", null, c.name)), h("p", null, kind.about))),
-      paused ? h("div", { class: "banner", role: "status" }, icon("pause"), h("div", null, h("strong", null, "Cloud launches are paused from this page. "), "box sends no new job to a cloud host until you resume. Jobs already running go on; ", h("code", null, "box cloud stop"), " stops them.")) : null,
+      paused ? h("div", { class: "banner", role: "status" }, icon("pause"), h("div", null, h("strong", null, "Cloud launches are paused from this page. "), "box sends no new job to a cloud host until you resume. Jobs already running go on.")) : null,
       section(
         "Now",
         null,
@@ -151,9 +210,10 @@ function cloudPage(el, key) {
           h(
             "div",
             { class: "row" },
-            h("div", { class: "machine-head" }, h("span", hint(st.why, { class: "badge " + st.badge }, "cloud-state"), h("span", { class: "dot " + st.dot }), st.label), h("span", hint(MODES[c.mode] || "", { class: "badge badge-outline" }, "cloud-mode"), c.mode || "function"), pauseBtn),
-            h("p", { class: "mode-note" }, "Pausing stops new cloud launches from this page, for every agent. Jobs already running keep going: ", h("code", null, "box cloud stop"), " stops them."),
+            h("div", { class: "machine-head" }, h("span", hint(st.why, { class: "badge " + st.badge }, "cloud-state"), h("span", { class: "dot " + st.dot }), st.label), h("span", hint(MODES[c.mode] || "", { class: "badge badge-outline" }, "cloud-mode"), c.mode || "function"), pauseBtn, ...runnerButtons(c)),
+            h("p", { class: "mode-note" }, "Pausing stops new cloud launches from this page, for every agent. Jobs already running keep going. ", ...stopHow()),
             pauseErr ? h("p", { class: "row-error", role: "alert" }, pauseErr) : null,
+            runnerErr?.name === c.name ? h("p", { class: "row-error", role: "alert" }, runnerErr.text) : null,
           ),
           h("div", { class: "row" }, h("div", { class: "meters cloud-meters" }, spendMeter(c), runningMeter(c), S.controller ? controllerMeter(S.controller) : null)),
           h("div", { class: "row room" }, h("span", { class: "muted" }, timeEl("ago", c.reportedAt, "Reported " + (c.reportedBy ? "from " + c.reportedBy + " " : "")), ". box reports a cloud host each time it probes one or a job on it ends.")),
