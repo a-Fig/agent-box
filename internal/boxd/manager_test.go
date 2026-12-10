@@ -58,7 +58,7 @@ func TestManagerServesControllerBesideTheDashboard(t *testing.T) {
 		t.Fatalf("pause = %+v, %v", p, err)
 	}
 	// The tier list goes to priorities_file.
-	if _, err := client.PutPriorities(context.Background(), map[string]int{"pc": 10}, "owner@example.com"); err != nil {
+	if _, err := host.PutPriorities(context.Background(), map[string]int{"pc": 10}, "owner@example.com"); err != nil {
 		t.Fatalf("put priorities: %v", err)
 	}
 	if b, err := os.ReadFile(cfg.PrioritiesFile); err != nil || !strings.Contains(string(b), `"pc":10`) {

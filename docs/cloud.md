@@ -237,7 +237,8 @@ Running `box setup manager` again keeps the token files that exist, including on
 to make new ones.
 
 The cloud pause is kept in `/var/lib/agent-box/cloud-pause.json`, host notes (#478) in
-`/var/lib/agent-box/notes.json` and the tier list (#537) in `/var/lib/agent-box/priorities.json`.
-`"pause_file"`, `"notes_file"` and `"priorities_file"` in the `manager` block move them, but only to somewhere under `/var/lib/agent-box`, the one place boxd can write. Moving
-either drops what it held. A host-run manager doesn't serve the
+`/var/lib/agent-box/notes.json` and the tier list (#537) in
+`/var/lib/agent-box/priorities.json`. `"pause_file"`, `"notes_file"` and `"priorities_file"` in
+the `manager` block move them, but only to somewhere under `/var/lib/agent-box`, the one place
+boxd can write. Moving any of them drops what that file held. A host-run manager doesn't serve the
 dashboard's `/api/*` across hosts yet. The PC's own dashboard works as before.

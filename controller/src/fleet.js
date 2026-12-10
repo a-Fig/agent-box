@@ -226,15 +226,21 @@ export class Fleet {
    * @returns {{ paused: boolean, by?: string, at?: string }}
    */
   cloudPause() {
+    return this.#readCloudPause() ?? { paused: false }; // a bad row reads as never set
+  }
+
+  /** The saved pause, unpaused if never set, or null if its row can't be read. */
+  #readCloudPause() {
     this.#ensureSchema();
     const rows = this.#sql.exec("SELECT value FROM meta WHERE key = 'cloud_pause'").toArray();
+    if (rows.length === 0) return { paused: false };
     try {
-      const p = rows.length ? JSON.parse(rows[0].value) : null;
+      const p = JSON.parse(rows[0].value);
       if (isPlainObject(p) && typeof p.paused === "boolean") return pauseJSON(p);
     } catch {
-      // a bad row reads as never set
+      // falls through to null
     }
-    return { paused: false };
+    return null;
   }
 
   #setCloudPause(paused, by, nowIso) {
@@ -528,9 +534,12 @@ export class Fleet {
     }
 
     if (matched.route === "fleet") {
+      // Either one unreadable is a 500, as boxd's manager answers: box takes it as paused.
       const priorities = this.priorities();
       if (priorities === null) return jsonError(500, "internal", "Can't read the saved priorities.");
-      return jsonResponse(200, { cloudPause: this.cloudPause(), priorities });
+      const cloudPause = this.#readCloudPause();
+      if (cloudPause === null) return jsonError(500, "internal", "Can't read the saved cloud pause.");
+      return jsonResponse(200, { cloudPause, priorities });
     }
     if (matched.route === "priorities") {
       return this.#setPriorities(await readJSON(request), nowIso);

@@ -46,7 +46,7 @@ async function setup() {
       const headers = token ? { authorization: `Bearer ${token}` } : {};
       return send(pathname, { method, headers, body });
     },
-    put(body, token = CLIENT_TOKEN) {
+    put(body, token = HOST_TOKEN) {
       return send("/v1/fleet/priorities", {
         method: "PUT",
         headers: token ? { authorization: `Bearer ${token}` } : {},
@@ -82,8 +82,8 @@ test("GET /v1/fleet and PUT /v1/fleet/priorities answer as fleet.json and priori
     assert.equal(pause.status, 200);
 
     s.setNow(wantPut.at);
-    // Both tokens write it.
-    assert.equal((await s.put({ hosts: { laptop: 5 }, by: "boxd" }, HOST_TOKEN)).status, 200);
+    // Only the host token sets it, as the pause: agents hold the client token.
+    assert.equal((await s.put({ hosts: { laptop: 5 }, by: "agent" }, CLIENT_TOKEN)).status, 403);
     const put = await s.put({ hosts: { pc: 10, modal: -2 }, by: `  ${wantPut.by} ` });
     assert.equal(put.status, 200);
     assert.deepEqual(await put.json(), wantPut);
@@ -180,6 +180,23 @@ test("the page's POST /api/fleet/priorities needs X-Agent-Box: 1, and by is the 
     assert.deepEqual((await (await s.v1("/v1/fleet")).json()).priorities, want);
     // Answered by the Worker, never queued for a host.
     assert.equal(s.storage.sql.exec("SELECT count(*) AS n FROM commands").one().n, 0);
+  } finally {
+    s.close();
+  }
+});
+
+test("a saved pause that can't be read is a 500 on /v1/fleet; /v1/cloud/pause keeps reading it as unpaused", async () => {
+  const s = await setup();
+  try {
+    const set = await s.v1("/v1/cloud/pause", { method: "PUT", token: HOST_TOKEN, body: '{"paused":true}' });
+    assert.equal(set.status, 200);
+    s.storage.sql.exec("UPDATE meta SET value = '{not json' WHERE key = 'cloud_pause'");
+    const res = await s.v1("/v1/fleet");
+    assert.equal(res.status, 500);
+    assert.equal((await res.json()).error, "internal");
+    const old = await s.v1("/v1/cloud/pause");
+    assert.equal(old.status, 200);
+    assert.deepEqual(await old.json(), { paused: false });
   } finally {
     s.close();
   }

@@ -69,7 +69,7 @@ func TestPrioritiesValidation(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			status, er := putPrioritiesRaw(t, srv.URL, "c", tt.body)
+			status, er := putPrioritiesRaw(t, srv.URL, "h", tt.body)
 			if status != tt.status {
 				t.Fatalf("status = %d (%+v), want %d", status, er, tt.status)
 			}
@@ -87,7 +87,7 @@ func TestPrioritiesValidation(t *testing.T) {
 func TestPrioritiesByTrimmed(t *testing.T) {
 	srv := httptest.NewServer(&MemServer{HostToken: "h", ClientToken: "c"})
 	defer srv.Close()
-	c := &Client{URL: srv.URL, Token: "c"}
+	c := &Client{URL: srv.URL, Token: "h"}
 	p, err := c.PutPriorities(context.Background(), map[string]int{"pc": 1}, "  "+strings.Repeat("é", MaxPrioritiesBy)+"\n")
 	if err != nil || p.By != strings.Repeat("é", MaxPrioritiesBy) {
 		t.Fatalf("PutPriorities = %+v, %v", p, err)
@@ -124,11 +124,12 @@ func TestFleetAndPrioritiesFixtures(t *testing.T) {
 		t.Fatal(err)
 	}
 	now = *wantPut.At
-	// Both tokens write it: the client's is box on the laptop, the host's boxd's own page.
-	if _, err := host.PutPriorities(context.Background(), map[string]int{"laptop": 5}, "boxd"); err != nil {
-		t.Fatalf("host PutPriorities: %v", err)
+	// Only the host token sets it, as the pause: agents hold the client token.
+	var ae *APIError
+	if _, err := client.PutPriorities(context.Background(), map[string]int{"laptop": 5}, "agent"); !errors.As(err, &ae) || ae.Status != 403 {
+		t.Fatalf("client PutPriorities = %v, want 403", err)
 	}
-	got, err := client.PutPriorities(context.Background(), wantPut.Hosts, wantPut.By)
+	got, err := host.PutPriorities(context.Background(), wantPut.Hosts, wantPut.By)
 	if err != nil || !reflect.DeepEqual(got, wantPut) {
 		t.Fatalf("PutPriorities = %+v, %v; want %+v", got, err, wantPut)
 	}
@@ -140,7 +141,6 @@ func TestFleetAndPrioritiesFixtures(t *testing.T) {
 	}
 
 	// Neither route answers without a token, or with a wrong one.
-	var ae *APIError
 	for _, tok := range []string{"", "nope"} {
 		anon := &Client{URL: srv.URL, Token: tok}
 		if _, err := anon.Fleet(context.Background()); !errors.As(err, &ae) || ae.Status != 401 {
@@ -152,7 +152,7 @@ func TestFleetAndPrioritiesFixtures(t *testing.T) {
 	}
 
 	// A nil list clears it.
-	cleared, err := client.PutPriorities(context.Background(), nil, "")
+	cleared, err := host.PutPriorities(context.Background(), nil, "")
 	if err != nil || cleared.Hosts == nil || len(cleared.Hosts) != 0 || cleared.By != "" {
 		t.Fatalf("clearing PutPriorities = %+v, %v", cleared, err)
 	}
@@ -162,7 +162,7 @@ func TestFleetAndPrioritiesFixtures(t *testing.T) {
 func TestPrioritiesFileSurvivesRestart(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "priorities.json")
 	first := httptest.NewServer(&MemServer{HostToken: "h", ClientToken: "c", PrioritiesFile: path})
-	if _, err := (&Client{URL: first.URL, Token: "c"}).PutPriorities(context.Background(), map[string]int{"pc": 10, "modal": -2}, "owner@example.com"); err != nil {
+	if _, err := (&Client{URL: first.URL, Token: "h"}).PutPriorities(context.Background(), map[string]int{"pc": 10, "modal": -2}, "owner@example.com"); err != nil {
 		t.Fatal(err)
 	}
 	first.Close()
@@ -218,7 +218,7 @@ func TestPrioritiesFileUnwritableKeepsOldList(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "priorities.json")
 	srv := httptest.NewServer(&MemServer{HostToken: "h", ClientToken: "c", PrioritiesFile: path})
 	defer srv.Close()
-	c := &Client{URL: srv.URL, Token: "c"}
+	c := &Client{URL: srv.URL, Token: "h"}
 	if _, err := c.PutPriorities(context.Background(), map[string]int{"pc": 1}, ""); err != nil {
 		t.Fatal(err)
 	}

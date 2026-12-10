@@ -57,10 +57,11 @@ export function matchRoute(pathname) {
   if (pathname === "/v1/hosts") return { route: "hosts", methods: ["GET"], role: "client" };
   if (pathname === "/v1/usage") return { route: "usage", methods: ["GET"], role: "client" };
   if (pathname === "/v1/cloud/pause") return { route: "cloud_pause", methods: ["GET", "PUT"] };
-  // The tier list (#537): either token reads and writes it. The client's is the owner's box on
-  // the laptop, the host's is boxd's own page.
+  // The pause and the tier list (#537): either token reads them.
   if (pathname === "/v1/fleet") return { route: "fleet", methods: ["GET"], role: "any" };
-  if (pathname === "/v1/fleet/priorities") return { route: "priorities", methods: ["PUT"], role: "any" };
+  // Like the pause, only a host's token sets the list (boxd's owner page): agents hold the
+  // client token, and the list decides where paid runs go.
+  if (pathname === "/v1/fleet/priorities") return { route: "priorities", methods: ["PUT"], role: "host" };
   if (pathname === "/v1/notes") return { route: "notes", methods: ["GET"], role: "any" };
   let m = /^\/v1\/hosts\/([^/]*)\/state$/.exec(pathname);
   if (m) return { route: "host_state", methods: ["PUT"], role: "host", rawId: m[1] };

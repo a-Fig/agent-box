@@ -130,15 +130,17 @@ func (s *MemServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.handlePutPause(w, r, now)
-	// The tier list takes either token: the client's is the owner's box on
-	// the laptop, the host's is boxd's own page.
+	// Either token reads the pause and the tier list together (#537).
 	case r.URL.Path == "/v1/fleet" && r.Method == http.MethodGet:
 		if !s.authorizeAny(w, r) {
 			return
 		}
 		s.handleFleet(w)
+	// Like the pause, only a host's token sets the list: boxd's owner-checked
+	// page. Agents hold the client token, and the list decides where paid
+	// runs go (#537 review).
 	case r.URL.Path == "/v1/fleet/priorities" && r.Method == http.MethodPut:
-		if !s.authorizeAny(w, r) {
+		if !s.authorize(w, r, s.HostToken, s.ClientToken) {
 			return
 		}
 		s.handlePutPriorities(w, r, now)

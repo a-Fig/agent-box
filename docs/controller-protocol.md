@@ -68,9 +68,9 @@ Authorization: Bearer <token>
 
 Tokens are validated with constant-time comparison:
 
-- **`HOST_TOKEN`**: authorizes host state writes (`PUT /v1/hosts/{id}/state`), collecting and answering controls (`/v1/hosts/{id}/commands`), and setting the cloud pause (`PUT /v1/cloud/pause`).
+- **`HOST_TOKEN`**: authorizes host state writes (`PUT /v1/hosts/{id}/state`), collecting and answering controls (`/v1/hosts/{id}/commands`), setting the cloud pause (`PUT /v1/cloud/pause`) and the tier list (`PUT /v1/fleet/priorities`): agents hold the client token, and both decide where paid runs go.
 - **`CLIENT_TOKEN`**: authorizes client reads (`GET /v1/hosts`, `GET /v1/usage`) and its only write, host notes (`PUT /v1/hosts/{id}/notes`, `POST /v1/hosts/{id}/notes/log`).
-- **Either token** reads the cloud pause (`GET /v1/cloud/pause`), the fleet (`GET /v1/fleet`) and host notes (`GET /v1/notes`, `GET /v1/hosts/{id}/notes`), and sets the tier list (`PUT /v1/fleet/priorities`).
+- **Either token** reads the cloud pause (`GET /v1/cloud/pause`), the fleet (`GET /v1/fleet`) and host notes (`GET /v1/notes`, `GET /v1/hosts/{id}/notes`).
 
 A missing or invalid token receives `401` (`unauthorized`); presenting a token without the required role (e.g. `CLIENT_TOKEN` on `PUT`) receives `403` (`forbidden`).
 
@@ -179,8 +179,8 @@ What the manager holds for the whole fleet (#537): the cloud pause and the tier 
 which host box tries first. The Worker keeps the list in `meta` key `priorities`, a host-run
 manager in `priorities_file`.
 
-- **Auth:** either token for both. The client token is the owner's `box hosts set` on the
-  laptop; the host token is boxd's own page.
+- **Auth:** `GET` takes either token; `PUT` takes `HOST_TOKEN`, as the pause's does: agents
+  hold the client token, and the list decides where paid runs go. The client token gets `403`.
 - **`GET /v1/fleet` response:** `200 OK`, [`fleet.json`](protocol/controller-v1/fleet.json):
   `cloudPause` as `GET /v1/cloud/pause` answers it, and `priorities`. If either can't be read it
   answers `500`, which box treats as paused, as it does the pause's own route. `/v1/cloud/pause`
