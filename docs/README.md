@@ -11,6 +11,7 @@ These pages explain the choices behind them and what to check when they do not w
 | Set up a host | [Root README: Get started](../README.md#get-started) | [provision/README.md](../provision/README.md), then [DESIGN.md](DESIGN.md) for why the host is shaped that way |
 | Give an agent the box tools | [agents/join.md](agents/join.md) | [box.md](box.md) for the command surface |
 | Run work and follow it | [box.md](box.md) | [queue.md](queue.md) when a run waits, [DESIGN.md](DESIGN.md) for push, digest and box lifetime |
+| Keep a small server running on the host | [services.md](services.md) | [ports.md](ports.md) for how its port reaches your devices |
 | Open a server running in a box | [ports.md](ports.md) | [ui.md](ui.md#who-may-look-and-act) for the owner check it shares |
 | Use the dashboard or modes | [ui.md](ui.md) | [DESIGN.md](DESIGN.md) for tray enforcement and memory |
 | Work out why a run did not start | [Start with `box status`](#when-something-does-not-work) below | [queue.md](queue.md) for a waiting run, [ui.md](ui.md) when the PC cannot be reached, [testing.md](testing.md) for the live checks |

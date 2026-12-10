@@ -456,7 +456,7 @@ const (
 // tray-stopped) or running idle past startup are reclaimable; held, starting,
 // paused, busy, non-throwaway, or unverified boxes still hold the GPU.
 func (a *App) inspectGPUBox(ctx context.Context, in instance) (gpuBoxState, string) {
-	throwaway := in.Config[throwawayKey] == "true" && !mode.Held(in.Config, a.Now()).After(a.Now())
+	throwaway := !jobrun.IsService(in.Config) && in.Config[throwawayKey] == "true" && !mode.Held(in.Config, a.Now()).After(a.Now())
 	if in.Status == "Stopped" {
 		switch {
 		case a.beingCreated(in):
@@ -583,7 +583,7 @@ var projectLimitRefusal = jobrun.LimitRefusal
 // Only the tray's mark counts: Incus creates a box stopped before starting
 // it, so an unmarked stopped box may be one a run is launching.
 func reclaimable(in instance, now time.Time) bool {
-	return !mode.Held(in.Config, now).After(now) && in.Status == "Stopped" && mode.IsGPU(in.Config) && in.Config[throwawayKey] == "true" && in.Config[mode.StoppedKey] != ""
+	return !jobrun.IsService(in.Config) && !mode.Held(in.Config, now).After(now) && in.Status == "Stopped" && mode.IsGPU(in.Config) && in.Config[throwawayKey] == "true" && in.Config[mode.StoppedKey] != ""
 }
 
 // reclaim deletes every reclaimable box and says whether there was one.
@@ -634,7 +634,7 @@ func stoppedIdleThrowaway(in instance, now time.Time) bool {
 
 func keptThrowawayWindow(in instance, now time.Time) bool {
 	exp, err := time.Parse(time.RFC3339, in.Config[expiresKey])
-	return in.Config[throwawayKey] == "true" && err == nil &&
+	return !jobrun.IsService(in.Config) && in.Config[throwawayKey] == "true" && err == nil &&
 		!exp.After(now.Add(endedKeep+time.Minute)) && !mode.Held(in.Config, now).After(now) &&
 		!jobrun.ThrowawayClaimed(in.Config, now)
 }
@@ -682,7 +682,7 @@ func stoppedIdleRepo(in instance, now time.Time) bool {
 func idleRepoWindow(in instance, now time.Time) bool {
 	exp, err := time.Parse(time.RFC3339, in.Config[expiresKey])
 	_, setup := jobrun.SetupOwner(in.Config)
-	return in.Config[throwawayKey] != "true" && err == nil &&
+	return !jobrun.IsService(in.Config) && in.Config[throwawayKey] != "true" && err == nil &&
 		!exp.After(now.Add(idleTTL+time.Minute)) && !mode.Held(in.Config, now).After(now) &&
 		!setup.After(now) && !jobrun.DeleteReserved(in.Config, now)
 }
@@ -1089,7 +1089,9 @@ func (a *App) Ls(ctx context.Context) error {
 	fmt.Fprintln(w, "NAME\tSTATUS\tEXPIRES")
 	for _, in := range insts {
 		exp := in.Config[expiresKey]
-		if mode.ProtectedDeadline(exp) {
+		if jobrun.IsService(in.Config) {
+			exp = "never (service)"
+		} else if mode.ProtectedDeadline(exp) {
 			exp = "job protected"
 		} else if exp == "" {
 			exp = "-"

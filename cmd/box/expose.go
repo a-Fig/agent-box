@@ -28,6 +28,10 @@ func (a *App) Expose(ctx context.Context, name string, port int) error {
 	if _, err := a.incusOK(ctx, "config", "set", a.target(name), jobrun.PortKey+"="+val); err != nil {
 		return err
 	}
+	return a.waitForPublication(ctx, name, port)
+}
+
+func (a *App) waitForPublication(ctx context.Context, name string, port int) error {
 	asked := fmt.Sprintf("port %d of %s is marked to publish", port, name)
 	if port == 0 {
 		asked = name + " asks for no port now"

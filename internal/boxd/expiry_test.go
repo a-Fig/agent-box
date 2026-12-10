@@ -97,7 +97,7 @@ func (expiryProbeFailure) Exec(context.Context, string, string, ...string) ([]by
 
 func TestExpiryDefersWhenStateChangesOrIsUnavailable(t *testing.T) {
 	now := t0.Add(time.Hour)
-	for _, name := range []string{"paused", "held", "concurrent claim", "replaced", "failed guest probe", "failed list", "cooling"} {
+	for _, name := range []string{"paused", "held", "service", "marked service", "concurrent claim", "replaced", "failed guest probe", "failed list", "cooling"} {
 		t.Run(name, func(t *testing.T) {
 			in := expiryBox("Running", t0.Format(time.RFC3339))
 			f := &fakeIncus{ins: []Instance{in}}
@@ -107,6 +107,10 @@ func TestExpiryDefersWhenStateChangesOrIsUnavailable(t *testing.T) {
 				f.ins[0].Status = "Frozen"
 			case "held":
 				in.Config[mode.HoldKey] = now.Add(time.Hour).Format(time.RFC3339)
+			case "service":
+				in.Config[jobrun.ServiceKey] = "true"
+			case "marked service":
+				f.between = func(c map[string]string) { c[jobrun.ServiceKey] = "true" }
 			case "concurrent claim":
 				f.between = func(c map[string]string) {
 					c[jobrun.SetupKey] = jobrun.SetupValue(expiryJob, now)

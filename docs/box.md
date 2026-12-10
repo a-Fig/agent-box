@@ -28,6 +28,9 @@ box cloud pause|resume|stop [--host cloud]  # pause/resume a cloud runner, or pa
 box new scratch --ttl 2h --size small # launch a box (sets user.expires and its size)
 box ls                                # boxes, status, expiry
 box rm scratch
+box service add search --port 8080 -- docker run --rm -p 8080:8080 some/image
+                                      # a box that never expires and runs the command as a service,
+                                      # published on the tailnet (docs/services.md); box rm stops it
 box expose scratch 5173               # port 5173 of the box at https://<host>:78xx/ on the tailnet, for
                                       # your login only (docs/ports.md); box expose scratch off closes it
 box ui                                # the PC's dashboard in the browser

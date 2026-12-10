@@ -79,6 +79,7 @@ type Watcher struct {
 	lastMode     *modeRec
 	sampled      time.Time
 	subs         map[chan dash.Event]struct{}
+	serviceTried map[string]time.Time      // service box -> when boxd last tried to start it
 	idleStopping string                    // box selected by the idle stop worker
 	idleSkips    map[string]string         // box -> why its last idle stop didn't go ahead; only that worker uses it
 	reapRetry    time.Duration             // reapNow's wait between tries; 0 is 2s
@@ -136,6 +137,7 @@ func (w *Watcher) Run(ctx context.Context, coolIdle bool) {
 				w.logf("boxd: %v", err)
 			}
 		}
+		w.keepServices(ctx)
 		if coolIdle {
 			w.coolIdleBoxes(ctx)
 		} else {
@@ -583,15 +585,17 @@ func (w *Watcher) box(now time.Time, in Instance) dash.Box {
 	}
 	b := dash.Box{Name: in.Name, Machine: w.MachineID, Size: sz.Name, GPU: sz.GPU, State: strings.ToLower(in.Status),
 		Throwaway: in.Config[jobrun.ThrowawayKey] == "true", Repo: repo, CreatedAt: in.CreatedAt.UTC(), UID: boxUID(in)}
-	if raw := in.Config[jobrun.ExpiresKey]; mode.ProtectedDeadline(raw) {
-		if hold := mode.Held(in.Config, now); hold.After(now) {
-			b.ExpiresAt = &hold
+	b.Port, b.Service = BoxPort(in.Config), jobrun.IsService(in.Config)
+	if !b.Service {
+		if raw := in.Config[jobrun.ExpiresKey]; mode.ProtectedDeadline(raw) {
+			if hold := mode.Held(in.Config, now); hold.After(now) {
+				b.ExpiresAt = &hold
+			}
+		} else if t, err := time.Parse(time.RFC3339, raw); err == nil {
+			t = mode.Held(in.Config, t).UTC() // when the reaper deletes it
+			b.ExpiresAt = &t
 		}
-	} else if t, err := time.Parse(time.RFC3339, raw); err == nil {
-		t = mode.Held(in.Config, t).UTC() // when the reaper deletes it
-		b.ExpiresAt = &t
 	}
-	b.Port = BoxPort(in.Config)
 	b.PublicPort = w.Ports.PublicPort(in, b.Port)
 	b.MemLimit, _ = mode.ParseBytes(cfg["limits.memory"])
 	b.CPUs, _ = strconv.Atoi(cfg["limits.cpu"])
