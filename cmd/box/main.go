@@ -32,6 +32,8 @@ const usage = `usage:
           [--max-concurrent N] [--max-timeout 1h] [--keep 5m] [--paused=true|false]
                                             change a host's options (the rest are a cloud runner's)
   box hosts remove <name>                   take a host out of hosts.json
+  box hosts notes [edit] <name>             a host's notes, or edit its prose and specs in $EDITOR
+  box hosts notes set <name> --spec k=v...  set specs (an empty value removes one)
   box run --reason "why" [--box name | --new] [--size S | --gpu] [--host name]
           [--env K=V]... [--timeout 30m] [--no-queue] -- <cmd...>
                                             sync this worktree to a box and run cmd
@@ -45,7 +47,9 @@ const usage = `usage:
   box setup modal --token-in <file|-> [--cap 25] [--max-concurrent 4] [--max-timeout 1h]
           [--mode function|sandbox] [--keep 5m] [--name modal] [--endpoint URL] [--dry-run]
                                             deploy the Modal cloud runner, cap its spend, add it to hosts.json
-  box setup cloudflare [--dry-run]          deploy the free fleet controller, write controller.json
+  box setup cloudflare [--redeploy] [--dry-run]
+                                            deploy the free fleet controller, write controller.json;
+                                            --redeploy updates its code and keeps its tokens
   box setup manager --url https://<host>.<tailnet>.ts.net [--dry-run]
                                             make that host's boxd the fleet controller instead
   box new [name] [--ttl 2h] [--size S | --gpu] [--reason "why"]
@@ -301,6 +305,9 @@ func run(ctx context.Context, a *App, args []string, stdin io.Reader) int {
 	case "status", "hosts":
 		if args[0] == "hosts" && len(args) > 1 && (args[1] == "set" || args[1] == "remove") {
 			return runHosts(ctx, a, args[1:])
+		}
+		if args[0] == "hosts" && len(args) > 1 && args[1] == "notes" {
+			return runHostNotes(ctx, a, args[2:])
 		}
 		if fs.Parse(args[1:]) != nil || fs.NArg() != 0 {
 			fmt.Fprint(a.Err, usageText())

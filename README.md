@@ -122,9 +122,10 @@ a box.
 | `box cancel <id>` | Stops a job, or takes it off the queue. |
 | `box pull <id> <path> <dir>` | Copies files out of a job's checkout. |
 | `box cloud pause\|resume\|stop` | Stops new cloud runs, starts them again, or also stops the running ones. |
-| `box setup modal`, `box setup cloudflare` | Deploys the Modal cloud runner, capped at $25 a month, or the free fleet controller, after saying what each costs. `--dry-run` shows the plan. |
+| `box setup modal`, `box setup cloudflare` | Deploys the Modal cloud runner, capped at $25 a month, or the free fleet controller, after saying what each costs. `--dry-run` shows the plan; `box setup cloudflare --redeploy` updates the controller's code and keeps its tokens. |
 | `box setup manager --url <host's tailnet URL>` | Makes a host's boxd the fleet controller instead of Cloudflare. It writes the laptop's side and prints the steps for the hosts ([docs/cloud.md](docs/cloud.md#a-host-as-the-fleet-manager)). |
 | `box hosts set <name>`, `box hosts remove <name>` | Changes a host's priority, role (`--role overflow`: takes no queued runs, and comes after always-on hosts and before cloud ones unless given a priority) or waker (`--wake <url>`, so an overflow host shows as asleep), or a cloud runner's cap, mode and limits; takes a host out of `hosts.json`. `box app`'s Connections page does the same from forms. |
+| `box hosts notes <name>` | Shows what the owner and agents noted about a host. `edit` opens its prose and specs in your editor, and `set --spec k=v` sets specs. Needs a fleet manager. |
 | `box new`, `box ls`, `box rm` | Makes, lists and deletes boxes by hand. |
 | `box service add <name> --port N -- <cmd>` | Runs a small server in a box that never expires, restarted when it exits and started again after a reboot or My PC ([docs/services.md](docs/services.md)). |
 | `box expose <box> <port>` | Publishes one port of a box at an HTTPS address on your tailnet, for your login only ([docs/ports.md](docs/ports.md)). |

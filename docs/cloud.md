@@ -150,13 +150,15 @@ uses `npx --yes wrangler@4.135.0`, the version `controller/package.json` pins.
 ```sh
 box setup cloudflare --dry-run
 box setup cloudflare
+box setup cloudflare --redeploy   # later: new controller code, same tokens
 ```
 
 What it does:
 
 1. Explains the costs above and checks `wrangler whoami`.
 2. Writes the worker's source and the dashboard's page (both embedded in `box`) to a temporary
-   directory, laid out as in this repository, and runs `wrangler deploy` there.
+   directory, laid out as in this repository, and runs `wrangler deploy --keep-vars` there
+   (vars such as `ACCESS_TEAM` set in Cloudflare's dashboard stay).
 3. Makes two tokens of 32 random bytes each, `HOST_TOKEN` (hosts write state) and
    `CLIENT_TOKEN` (clients read it), and stores each with `wrangler secret put`, passing the
    token on stdin, never as an argument.
@@ -178,7 +180,11 @@ On each host (for the PC, inside its `agents` distro):
 
 From then on, when a host doesn't answer, `box status` shows its last state from the controller,
 and makes no controller requests while every host answers. Running `box setup cloudflare` again
-makes new tokens, so the host token has to be copied again.
+makes new tokens, so the host token has to be copied again. To update the Worker to the code in
+this `box` (new routes such as host notes, #478), run `box setup cloudflare --redeploy`: it runs
+only that deploy, which keeps the Worker's secrets and vars, so hosts, `controller.json` and the
+dashboard keep working. It refuses when `controller.json` names no `workers.dev` URL, and stops
+with an error when the deploy lands on a different URL, since that Worker has no tokens.
 
 ## A host as the fleet manager
 
