@@ -161,10 +161,11 @@ function limitRows(m) {
 }
 
 // Renaming (#291): the name is a label on the page, kept on the host so every device sees it.
-// While the field is open, a redraw moves the same input into the new page rather than making
-// another, so what is typed, the caret and the focus survive the stream's events.
+// While the field is open, a redraw never takes it off the page: it replaces what is around the
+// page's head (host.update). Moving the field, even the same element, would break off an input
+// method's composition and drop the undo history (#328), as it did on Settings (40f048b).
 const MAX_NAME = 40; // dash.MaxMachineName
-let ed = null; // { id, saving, err }
+let ed = null; // { id, saving, err, and once drawn: box, input, save, errEl }
 
 function startRename(m) {
   ed = { id: m.id, saving: false, err: "" };
@@ -201,35 +202,42 @@ async function saveRename(id, input) {
       ed.err = e.message || "Couldn't rename the host.";
     }
     changed();
-    // The field was disabled while saving, which took the focus away; give it back.
+    // A click on Save left the focus on the button, which was disabled while saving; give it back.
     requestAnimationFrame(() => input.focus());
   }
 }
 
-function nameHead(m, el) {
+function nameHead(m) {
   if (ed?.id !== m.id) {
     return h("div", { class: "host-name" }, h("h2", null, m.name), control("rename-open", { host: m.id, class: "icon-btn", type: "button", title: "Rename", "aria-label": "Rename " + m.name, onclick: () => startRename(m) }, icon("pencil")));
   }
-  const key = "rename-" + m.id;
-  let input = el.querySelector(`[data-key="${CSS.escape(key)}"]`);
-  if (!input) {
-    input = h("input", { type: "text", value: m.name, maxlength: MAX_NAME, placeholder: "Name from the host's setup", "aria-label": "Host name", "data-key": key, spellcheck: "false", autocomplete: "off" });
-    input.addEventListener("keydown", (e) => e.key === "Escape" && stopRename());
+  if (!ed.box) {
+    ed.input = h("input", { type: "text", value: m.name, maxlength: MAX_NAME, placeholder: "Name from the host's setup", "aria-label": "Host name", "data-key": "rename-" + m.id, spellcheck: "false", autocomplete: "off" });
+    // Not while an input method composes: Escape cancels the composition (Safari says so only by keyCode 229).
+    ed.input.addEventListener("keydown", (e) => e.key === "Escape" && !e.isComposing && e.keyCode !== 229 && stopRename());
+    ed.save = h("button", { class: "btn btn-sm btn-primary", type: "submit" }, "Save");
+    ed.errEl = h("div");
+    const input = ed.input;
+    ed.box = h(
+      "div",
+      null,
+      h(
+        "form",
+        { class: "host-rename", onsubmit: (e) => (e.preventDefault(), saveRename(m.id, input)) },
+        h("label", { class: "field" }, input),
+        ed.save,
+        h("button", { class: "btn btn-sm btn-outline", type: "button", onclick: stopRename }, "Cancel"),
+      ),
+      h("p", { class: "host-rename-note" }, "Only a label on this page, the same on every device. Agents keep using the host's ID, " + m.id + ". Leave it empty for the name from the host's setup."),
+      ed.errEl,
+    );
   }
-  input.disabled = ed.saving;
-  return h(
-    "div",
-    null,
-    h(
-      "form",
-      { class: "host-rename", onsubmit: (e) => (e.preventDefault(), saveRename(m.id, input)) },
-      h("label", { class: "field" }, input),
-      h("button", { class: "btn btn-sm btn-primary", type: "submit", disabled: ed.saving }, ed.saving ? "Saving…" : "Save"),
-      h("button", { class: "btn btn-sm btn-outline", type: "button", onclick: stopRename }, "Cancel"),
-    ),
-    h("p", { class: "host-rename-note" }, "Only a label on this page, the same on every device. Agents keep using the host's ID, " + m.id + ". Leave it empty for the name from the host's setup."),
-    ed.err ? h("p", { class: "row-error", role: "alert" }, ed.err) : null,
-  );
+  // Read-only while saving, not disabled, which would take the focus away.
+  ed.input.readOnly = ed.saving;
+  ed.save.disabled = ed.saving;
+  ed.save.textContent = ed.saving ? "Saving…" : "Save";
+  if (ed.errEl.textContent !== ed.err) ed.errEl.replaceChildren(...(ed.err ? [h("p", { class: "row-error", role: "alert" }, ed.err)] : []));
+  return ed.box;
 }
 
 const host = {
@@ -252,11 +260,7 @@ const host = {
     const running = jobsOf((j) => j.machine === m.id && (j.state === "running" || j.state === "paused"));
     const q = queued().filter((j) => j.machine === m.id);
     const bx = [...S.boxes.values()].filter((b) => b.machine === m.id).sort((a, b) => a.name.localeCompare(b.name));
-    el.replaceChildren(
-      h(
-        "div",
-        { class: "page" },
-        h("div", { class: "page-head host-head" }, h("span", { class: "host-ico" }, icon(kind.icon)), h("div", { class: "host-title" }, nameHead(m, el), ed?.id === m.id ? null : h("p", null, kind.about + (m.reachable ? "" : " It isn't answering now.")))),
+    const rest = [
         banners(m),
         section("Now", null, machineCard(m)),
         m.host ? section("Whole machine", null, useSection(m)) : null,
@@ -266,7 +270,17 @@ const host = {
         section("Builds", null, group(buildRows(m).filter(Boolean))),
         section("Box sizes", null, group(setupRows(m))),
         section("Limits and expiry", null, group(limitRows(m))),
-      ),
-    );
+    ];
+    // While the rename field is open, keep the head that holds it and redraw the rest (#328). The
+    // head isn't built again: putting the field into a new one would move it.
+    const page = el.firstElementChild;
+    if (ed?.id === m.id && ed.box?.isConnected && page?.contains(ed.box)) {
+      nameHead(m); // brings the field's saving state and error up to date, in place
+      for (const c of [...page.children]) if (!c.contains(ed.box)) c.remove();
+      page.append(...rest.flat(Infinity).filter(Boolean));
+      return;
+    }
+    const head = h("div", { class: "page-head host-head" }, h("span", { class: "host-ico" }, icon(kind.icon)), h("div", { class: "host-title" }, nameHead(m), ed?.id === m.id ? null : h("p", null, kind.about + (m.reachable ? "" : " It isn't answering now."))));
+    el.replaceChildren(h("div", { class: "page" }, head, rest));
   },
 };
