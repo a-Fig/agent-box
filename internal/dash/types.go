@@ -178,6 +178,10 @@ type Config struct {
 	IdleExpiry   int `json:"idleExpiry"`
 	JobExpiry    int `json:"jobExpiry"`
 	KeptAfterJob int `json:"keptAfterJob"`
+	// Overflow is true on an overflow host (boxd.json's role, #439): a machine its owner also
+	// uses, whose runtime is off until a run wakes it. box setup manager warns against making
+	// one the fleet manager (#528).
+	Overflow bool `json:"overflow,omitempty"`
 }
 
 // Capped is which project caps are set, beside Machine.Caps' values.

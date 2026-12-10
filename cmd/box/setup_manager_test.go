@@ -4,6 +4,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -17,7 +20,7 @@ func TestSetupManager(t *testing.T) {
 	_ = os.WriteFile(controllerPath, []byte(`{"url":"https://old.workers.dev","token_file":"old","note":"kept"}`), 0o644)
 	r := &setupRunner{}
 	var out, errb bytes.Buffer
-	a := &App{R: r, Out: &out, Err: &errb}
+	a := &App{R: r, Out: &out, Err: &errb, HTTP: managerState(t, `{"machines":[{"id":"srv","noTray":true}],"boxes":[],"jobs":[]}`)}
 	const url = "https://agent-box.example.ts.net"
 	if code := run(context.Background(), a, []string{"setup", "manager", "--url", url + "/"}, nil); code != 0 {
 		t.Fatalf("exit %d: %s", code, errb.String())
@@ -86,7 +89,7 @@ func TestSetupManagerKeepsExistingTokens(t *testing.T) {
 	hostFile := filepath.Join(dir, "controller-host-token")
 	_ = os.WriteFile(hostFile, []byte("existing-host-token\n"), 0o600)
 	var out, errb bytes.Buffer
-	a := &App{R: &setupRunner{}, Out: &out, Err: &errb}
+	a := &App{R: &setupRunner{}, Out: &out, Err: &errb, HTTP: managerState(t, "")}
 	if code := run(context.Background(), a, []string{"setup", "manager", "--url", "https://pc.example.ts.net"}, nil); code != 0 {
 		t.Fatalf("exit %d: %s", code, errb.String())
 	}
@@ -106,6 +109,68 @@ func TestSetupManagerRefusesBadURL(t *testing.T) {
 		a := &App{R: &setupRunner{}, Out: &out, Err: &errb}
 		if code := run(context.Background(), a, []string{"setup", "manager", "--url", url}, nil); code != 1 || !strings.Contains(errb.String(), "tailnet address") {
 			t.Errorf("--url %q: exit %d: %s", url, code, errb.String())
+		}
+	}
+}
+
+// managerState is the manager-to-be's boxd answering GET /api/state with body, or not answering
+// when body is empty. Setup asks it once, and asks nothing else.
+func managerState(t *testing.T, body string) func(*http.Request) (*http.Response, error) {
+	t.Helper()
+	asked := 0
+	return func(req *http.Request) (*http.Response, error) {
+		if asked++; asked > 1 || req.Method != http.MethodGet || req.URL.Path != "/api/state" {
+			t.Errorf("setup asked %s %s (question %d), want one GET /api/state", req.Method, req.URL, asked)
+		}
+		if body == "" {
+			return nil, errors.New("dial tcp: no route to host")
+		}
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
+	}
+}
+
+// Setup says what kind of machine the manager would be, and warns when it is one that sleeps
+// (#528). It goes on either way: the choice is the owner's.
+func TestSetupManagerWarnsWhenTheManagerSleeps(t *testing.T) {
+	here, _ := os.Hostname()
+	for name, c := range map[string]struct {
+		url, state string
+		dry        bool
+		want       string
+		warn       bool
+	}{
+		"an overflow host":       {"https://lent.example.ts.net", `{"machines":[{"config":{"overflow":true},"noTray":true}],"boxes":[],"jobs":[]}`, false, "WARNING: lent.example.ts.net is an overflow host", true},
+		"a PC with a tray":       {"https://pc.example.ts.net", `{"machines":[{"id":"pc"}],"boxes":[],"jobs":[]}`, false, "WARNING: pc.example.ts.net is a Windows PC its owner uses", true},
+		"a server":               {"https://nas.example.ts.net", `{"machines":[{"noTray":true}],"boxes":[],"jobs":[]}`, false, "nas.example.ts.net is a server with no tray: a good manager", false},
+		"no answer":              {"https://off.example.ts.net", "", false, "Couldn't ask off.example.ts.net what kind of machine it is", false},
+		"not a boxd":             {"https://web.example.ts.net", `<html>`, false, "Couldn't ask web.example.ts.net", false},
+		"a dry run asks nothing": {"https://pc.example.ts.net", "never asked", true, "dry run: pc.example.ts.net isn't asked", false},
+		"this machine":           {"https://" + strings.ToLower(here) + ".example.ts.net", "never asked", false, "is this machine, the one you work on", true},
+	} {
+		setupConfigDir(t)
+		var out, errb bytes.Buffer
+		a := &App{R: &setupRunner{}, Out: &out, Err: &errb, HTTP: managerState(t, c.state)}
+		if c.state == "never asked" {
+			a.HTTP = func(req *http.Request) (*http.Response, error) {
+				t.Errorf("%s: asked %s %s", name, req.Method, req.URL)
+				return nil, errors.New("not asked")
+			}
+		}
+		args := []string{"setup", "manager", "--url", c.url}
+		if c.dry {
+			args = append(args, "--dry-run")
+		}
+		if code := run(context.Background(), a, args, nil); code != 0 {
+			t.Errorf("%s: exit %d: %s", name, code, errb.String())
+			continue
+		}
+		s := out.String()
+		if !strings.Contains(s, c.want) || strings.Contains(s, "box setup cloudflare (never sleeps") != c.warn {
+			t.Errorf("%s: want %q (warning %v) in:\n%s", name, c.want, c.warn, s)
+		}
+		// The steps still follow the warning.
+		if !strings.Contains(s, `"manager"`) {
+			t.Errorf("%s: setup stopped after the warning:\n%s", name, s)
 		}
 	}
 }
