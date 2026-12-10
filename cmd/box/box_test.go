@@ -954,17 +954,20 @@ func TestRunEndToEnd(t *testing.T) {
 	job := "my-repo.20261123-120000-0001"
 	pidFile := filepath.Join(root, ".box", job+".pid")
 	prevPID, _ := os.ReadFile(pidFile)
-	other := exec.Command(bash, "-c", `echo $$ > "$1.tmp" && mv "$1.tmp" "$1"; sleep 20`, "-", filepath.ToSlash(pidFile))
+	other := exec.Command(bash, "-c", `echo $$ > "$1.tmp" && mv "$1.tmp" "$1"; sleep 90`, "-", filepath.ToSlash(pidFile))
 	if err := other.Start(); err != nil {
 		t.Fatal(err)
 	}
 	defer other.Process.Kill()
-	for i := 0; ; i++ {
+	// Starting Git Bash on a loaded Windows runner can take more than the
+	// 5 seconds this once allowed (#393); the loop ends as soon as the file is
+	// replaced, so a fast run isn't slowed.
+	for deadline := time.Now().Add(30 * time.Second); ; {
 		if b, _ := os.ReadFile(pidFile); len(b) > 0 && string(b) != string(prevPID) {
 			break
 		}
-		if i > 100 {
-			t.Fatal("pid file not replaced")
+		if time.Now().After(deadline) {
+			t.Fatal("pid file not replaced within 30s")
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
