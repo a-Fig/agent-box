@@ -98,7 +98,7 @@ func TestIdleStopScriptStopsOnlyWhenEveryJobHasEnded(t *testing.T) {
 		{name: "process that can't be read", files: map[string]string{idleDied + ".pid": dead},
 			proc: map[string]string{"74/cmdline": "x"}, // no environ
 			code: 4, says: "and a process can't be read"},
-		// A zombie's environ can't be read, even by root, but it has ended (#414).
+		// A zombie's environ can't be read, even by root in a box, but it has ended (#414).
 		{name: "zombie", files: map[string]string{idleDied + ".pid": dead},
 			proc: map[string]string{"75/cmdline": "", "75/status": "Name:\tsleep\nUmask:\t0022\nState:\tZ (zombie)\nThreads:\t1\n"}}, // no environ
 		// A leader that called pthread_exit is a zombie while its threads run on.

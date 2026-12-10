@@ -273,8 +273,8 @@ func (w *Watcher) finishIdleStop(ctx context.Context, selected Instance, token s
 // A process that can't be read keeps the box up, but only after the whole scan
 // found none that names the job, and only if it still can't be read then. Two
 // kinds were seen under a full test run on a box (#414). A multithreaded
-// process caught exiting is unreadable for a moment, and has gone by the second
-// look. A zombie stays unreadable until its parent reaps it: once its memory is
+// process caught exiting is unreadable for a moment, and has usually gone by the
+// second look. A zombie stays unreadable until its parent reaps it: once its memory is
 // gone its environ belongs to the host's root, which root in a box isn't. One
 // with a single thread has ended, so it is skipped. A zombie leader whose other
 // threads still run shows more than one thread, and still counts.
@@ -283,7 +283,7 @@ func (w *Watcher) finishIdleStop(ctx context.Context, selected Instance, token s
 // has no PID, so it's the same each time for skipIdleStop.
 func idleStopScript(job string) string {
 	return "# idle stop\n" + jobrun.AliveFn + jobStateFn + `keep() { echo "$1" >&2; exit 4; }
-names() { # names JOB DIR: 0 names it, 1 doesn't, 2 can't be read
+names() { # names JOB DIR: exits 4 if it names JOB; 1 it doesn't, 2 can't be read
   grep -qaF -- "$1" "$2/cmdline" "$2/environ" 2>/dev/null
   local code=$?
   [ "$code" != 0 ] || keep "$1 has no exit file, and a process is still part of it"
