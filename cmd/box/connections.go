@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -17,6 +18,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/a-Fig/agent-box/internal/controller"
 	"github.com/a-Fig/agent-box/internal/mode"
 	"github.com/a-Fig/agent-box/internal/update"
 )
@@ -46,6 +48,9 @@ type connKind struct {
 	Connectable bool   `json:"connectable,omitempty"`
 	Once        bool   `json:"once,omitempty"`
 	Working     string `json:"working,omitempty"`
+	// Slot names the one place several kinds can fill: the fleet has one manager, on Cloudflare
+	// or on a host (#530). With one of them connected, the page offers no Connect for the others.
+	Slot string `json:"slot,omitempty"`
 }
 
 // connField is one flag of a command, as a field of the page's form.
@@ -97,13 +102,28 @@ var connKinds = []connKind{
 		),
 	},
 	{
-		ID: "cloudflare", Label: "Fleet controller", Connectable: true, Once: true,
+		ID: "cloudflare", Label: "Fleet controller", Connectable: true, Once: true, Slot: managerSlot,
 		About:   "A free Cloudflare Worker that keeps each host's last state, and serves this page from anywhere behind Cloudflare Access.",
 		Setup:   "box setup cloudflare",
 		Cost:    cloudflareCostText,
 		Working: "Deploying the Worker with your wrangler login, about a minute",
 	},
+	{
+		ID: "manager", Label: "Fleet controller on a host", Connectable: true, Once: true, Slot: managerSlot,
+		About:   "One of your own hosts does the controller's job instead of Cloudflare: its boxd keeps each host's last state and the pause on cloud launches. Only your tailnet reaches it.",
+		Setup:   "box setup manager --url https://<host>.<tailnet>.ts.net",
+		Cost:    managerCostText,
+		Working: "Writing this laptop's side",
+		Connect: []connField{managerURLField},
+	},
 }
+
+// managerSlot is the Slot of the kinds that can be the fleet's manager.
+const managerSlot = "manager"
+
+// managerURLField is box setup manager's --url. With hosts in hosts.json that can be the manager,
+// the page gets it as a choice among them (managerKinds).
+var managerURLField = connField{Flag: "url", Label: "Host", Type: "text", About: "The host's tailnet address, https://<host>.<tailnet>.ts.net. Choose one that is always on. Connect writes this laptop's side and then lists what to copy to each host."}
 
 func withAbout(f connField, more string) connField {
 	f.About += more
@@ -216,19 +236,114 @@ func (a *App) connections(ctx context.Context) connList {
 	cfg, _, cfgErr := configuredController()
 	switch {
 	case cfgErr != nil:
-		out.Connections = append(out.Connections, connection{Name: "controller", Kind: "cloudflare", State: "down", Line: cfgErr.Error()})
+		c := connection{Name: "controller", Kind: "cloudflare", State: "down", Line: cfgErr.Error()}
+		// Which kind it is still shows from the URL, when that much can be read.
+		if dir, err := agentBoxConfigDir(); err == nil {
+			if u, _, _ := readControllerMove(filepath.Join(dir, "controller.json")); u != "" && workerURLRe.FindString(u) == "" {
+				c.Kind = "manager"
+			}
+		}
+		out.Connections = append(out.Connections, c)
 	case cfg != nil:
+		// Where the manager is now (#530): Cloudflare, or one of the owner's hosts by name.
 		c := connection{Name: "controller", Kind: "cloudflare", Where: cfg.URL, State: "ok"}
+		where := "On Cloudflare"
+		if workerURLRe.FindString(cfg.URL) == "" {
+			c.Kind, where = "manager", "On "+managerHostName(cfg.URL, hosts)+"'s boxd"
+		}
 		if cl, err := a.configuredControllerClient(); err != nil || cl == nil {
 			c.State, c.Line = "down", fmt.Sprint(err)
 		} else if u, err := cl.Usage(ctx); err != nil {
-			c.State, c.Line = "down", "Not answering: "+firstLine(err.Error())
+			c.State, c.Line = "down", where+" · not answering: "+firstLine(err.Error())
 		} else {
-			c.Line = formatControllerUsage(u)
+			c.Line = where + " · " + strings.TrimPrefix(formatControllerUsage(u), "controller: ")
+		}
+		if cfg.PreviousURL != "" && c.State == "ok" {
+			c.State, c.Line = "warn", where+" · moved from "+cfg.PreviousURL+": cloud launches are stopped until box setup carry has run"
 		}
 		out.Connections = append(out.Connections, c)
+	default:
+		// A host that didn't answer the probe above isn't asked again, and waited for again.
+		down := map[string]bool{}
+		for _, row := range s.Hosts {
+			down[row.Name] = !row.Reachable
+		}
+		out.Kinds = a.managerKinds(ctx, hosts, down)
 	}
 	return out
+}
+
+// managerHostName is the host in hosts.json whose boxd answers at base, or base's own name.
+func managerHostName(base string, hosts []fleetHost) string {
+	u, err := url.Parse(base)
+	if err != nil {
+		return base
+	}
+	for _, h := range hosts {
+		if hu, err := url.Parse(h.DashboardURL); err == nil && h.DashboardURL != "" && strings.EqualFold(hu.Hostname(), u.Hostname()) {
+			return h.Name
+		}
+	}
+	return u.Hostname()
+}
+
+// managerKinds is connKinds with the hosts the owner already has offered as the manager (#530):
+// the host kind's url field becomes a choice among them, and its cost text ends with what box
+// setup manager would say of each, so a host that sleeps is named before anything is written.
+// Each is asked once, as the command asks, unless it is in down: a host that just failed to
+// answer gets the command's "couldn't ask" line without a second wait. Without such a host the
+// field stays a URL to type.
+func (a *App) managerKinds(ctx context.Context, hosts []fleetHost, down map[string]bool) []connKind {
+	kinds := slices.Clone(connKinds)
+	i := slices.IndexFunc(kinds, func(k connKind) bool { return k.ID == "manager" })
+	type candidate struct {
+		name, url, line string
+		warn            bool
+	}
+	var cands []candidate
+	for _, h := range hosts {
+		// What box setup manager takes: the host's tailscale serve address, with no port or path.
+		u, err := url.Parse(strings.TrimRight(strings.TrimSpace(h.DashboardURL), "/"))
+		if h.Kind != "" || err != nil || u.Scheme != "https" || u.Port() != "" || u.Path != "" || !controller.ValidControllerURL(u.String()) {
+			continue
+		}
+		cands = append(cands, candidate{name: h.Name, url: u.String()})
+	}
+	if i < 0 || len(cands) == 0 {
+		return kinds
+	}
+	var wg sync.WaitGroup
+	for n := range cands {
+		wg.Go(func() {
+			ask := ctx
+			if down[cands[n].name] {
+				// Cancelled before it starts: what hosts.json says of the host still counts.
+				var cancel context.CancelFunc
+				ask, cancel = context.WithCancel(ctx)
+				cancel()
+			}
+			cands[n].line, cands[n].warn = a.managerKind(ask, cands[n].url, false)
+		})
+	}
+	wg.Wait()
+	f := managerURLField
+	f.Type, f.About = "choice", "The hosts in hosts.json that have a tailnet address. Connect writes this laptop's side and then lists what to copy to each host."
+	cost := strings.TrimRight(managerCostText, "\n") + "\nYour hosts:\n"
+	for _, c := range cands {
+		label := c.name
+		if c.warn {
+			label += " (sleeps)"
+		} else if f.Default == "" {
+			f.Default = c.url
+		}
+		f.Choices = append(f.Choices, [2]string{c.url, label})
+		cost += "  - " + c.name + ": " + c.line + "\n"
+	}
+	if f.Default == "" {
+		f.Default = cands[0].url
+	}
+	kinds[i].Connect, kinds[i].Cost = []connField{f}, cost
+	return kinds
 }
 
 // runHosts is box hosts set and box hosts remove.
@@ -667,10 +782,20 @@ func (a *App) connectionsCall(ctx context.Context) func(op, arg string) (any, er
 				return nil, fmt.Errorf("%q can't be connected from the page", req.Kind)
 			}
 			if k.Once {
-				// box setup cloudflare again makes new tokens, which every host would have to copy.
-				if cfg, _, err := configuredController(); err != nil {
+				// box setup cloudflare again makes new tokens, which every host would have to copy,
+				// and a move to another manager has steps on every host (docs/cloud.md, "Moving
+				// the manager"): both stay a terminal's job.
+				cfg, _, err := configuredController()
+				switch {
+				case err != nil && k.ID == "manager":
+					return nil, fmt.Errorf("controller.json can't be used (%v); mend it or remove it, then connect again", err)
+				case err != nil:
 					return nil, fmt.Errorf("controller.json can't be used (%v); box setup %s in a terminal sets the %s up again, with new tokens", err, k.ID, strings.ToLower(k.Label))
-				} else if cfg != nil {
+				case cfg != nil && k.ID == "manager":
+					return nil, fmt.Errorf("a fleet controller is connected already, at %s; box setup manager in a terminal moves it to a host, then box setup carry", cfg.URL)
+				case cfg != nil && workerURLRe.FindString(cfg.URL) == "":
+					return nil, fmt.Errorf("a fleet controller is connected already, at %s; box setup %s in a terminal moves it to Cloudflare", cfg.URL, k.ID)
+				case cfg != nil:
 					return nil, fmt.Errorf("the %s is connected already; box setup %s in a terminal sets it up again, with new tokens", strings.ToLower(k.Label), k.ID)
 				}
 			}

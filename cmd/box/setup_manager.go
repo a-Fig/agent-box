@@ -122,7 +122,14 @@ func (a *App) setupManager(ctx context.Context, o managerSetup) error {
 	}
 	fmt.Fprintln(out)
 
-	before, after, err := mergeControllerConfig(controllerPath, base, clientTokenFile)
+	// A manager this one replaces is recorded, so box setup carry can copy what it holds
+	// once this one answers (setup_carry.go).
+	oldURL, oldPrev, err := readControllerMove(controllerPath)
+	if err != nil {
+		return err
+	}
+	previous := previousManager(oldURL, oldPrev, base)
+	before, after, err := mergeControllerConfig(controllerPath, base, clientTokenFile, previous)
 	if err != nil {
 		return err
 	}
@@ -196,5 +203,13 @@ For each id, use the host's name in hosts.json (pc without hosts.json); a-z,
 0-9 and -, up to 40 characters. If they differ, set "controller_id" on that host.
 Running box setup manager again keeps these tokens; delete them first to make new ones.
 `, hostTokenFile, clientTokenFile, indent(strings.TrimSpace(string(manager)), "     "), base, indent(strings.TrimSpace(string(others)), "     "))
+	if previous != "" {
+		fmt.Fprintf(out, `
+The manager until now was %s. Leave it running, and once
+the new one answers (step 3) run: box setup carry
+It copies the cloud pause and host notes from the old manager and lists the
+hosts that don't push to the new one yet. Cloud launches stop until it has run.
+`, previous)
+	}
 	return nil
 }

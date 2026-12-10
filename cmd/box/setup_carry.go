@@ -1,0 +1,358 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/a-Fig/agent-box/internal/controller"
+)
+
+// Moving the fleet manager (#529). A new manager starts empty, and two things it holds are
+// the owner's own and exist nowhere else: the pause on cloud launches and the host notes.
+// box setup cloudflare copies them as its last step, since its Worker answers by then. A
+// host-run manager doesn't answer until its host is set up by hand, so box setup manager
+// records the old manager as "previous_url" in controller.json and box setup carry copies
+// later. While that record stands cloud launches stop (cloudPauseReason): the pause is about
+// money, and the new manager can't say whether one was set.
+
+const carryBy = "box setup carry"
+
+const carryNotCarriedText = `Not carried, and not needed:
+  - each host's last state: a host pushes it again once its boxd.json names the
+    new manager;
+  - the request count, which is the old manager's own and starts again;
+  - controls waiting in a Worker's queue: press them again if a host hadn't
+    taken them;
+  - the notes' earlier versions: each host's current notes are carried, with
+    today's date on them.
+`
+
+// managerEnd is one manager and the tokens box holds for it.
+type managerEnd struct {
+	URL         string
+	ClientToken string
+	HostToken   string
+}
+
+func (a *App) managerClient(url, token string) *controller.Client {
+	hc := &http.Client{Timeout: controller.DefaultTimeout}
+	if a.HTTP != nil {
+		hc.Transport = roundTripFunc(a.HTTP)
+	}
+	return &controller.Client{URL: url, Token: token, HTTP: hc}
+}
+
+// previousManager is the manager to carry from when controller.json, naming current and
+// perhaps an earlier one not yet carried from, is pointed at next. The earlier one wins: the
+// one between them never got what it held. "" means there is nothing to carry from.
+func previousManager(current, previous, next string) string {
+	if previous == "" {
+		previous = current
+	}
+	if previous == next {
+		return ""
+	}
+	return previous
+}
+
+// readControllerMove reads controller.json's url and previous_url; a missing file is neither.
+func readControllerMove(path string) (url, previous string, err error) {
+	var c struct {
+		URL         string `json:"url"`
+		PreviousURL string `json:"previous_url"`
+	}
+	data, err := os.ReadFile(path)
+	if os.IsNotExist(err) || (err == nil && strings.TrimSpace(string(data)) == "") {
+		return "", "", nil
+	}
+	if err == nil {
+		err = json.Unmarshal(data, &c)
+	}
+	if err != nil {
+		return "", "", fmt.Errorf("read %s: %w", path, err)
+	}
+	return strings.TrimSpace(c.URL), strings.TrimSpace(c.PreviousURL), nil
+}
+
+// carryManager copies the cloud pause and the host notes from one manager to another and
+// says what it did. It never overwrites: a pause is only ever set, and a host that already
+// has notes on the new manager keeps them. done is false when something couldn't be read or
+// written, so the caller keeps its record of the old manager. A dry run reads both managers
+// and writes nothing.
+func (a *App) carryManager(ctx context.Context, out io.Writer, from, to managerEnd, dryRun bool) (done bool) {
+	verb := "carried"
+	if dryRun {
+		verb = "would be carried"
+	}
+	fmt.Fprintf(out, "Carrying over from %s to %s:\n", from.URL, to.URL)
+	old := a.managerClient(from.URL, from.ClientToken)
+	pause, err := old.CloudPause(ctx)
+	var notes controller.NotesResponse
+	if err == nil {
+		notes, err = old.Notes(ctx)
+	}
+	if err != nil {
+		fmt.Fprintf(out, "  the old manager didn't answer (%v). Nothing was carried.\n", err)
+		return false
+	}
+	client := a.managerClient(to.URL, to.ClientToken)
+	have, err := client.Notes(ctx)
+	var newPause controller.CloudPause
+	if err == nil {
+		newPause, err = client.CloudPause(ctx)
+	}
+	if err != nil {
+		fmt.Fprintf(out, "  the new manager didn't answer (%v). Nothing was carried.\n", err)
+		return false
+	}
+	done = true
+
+	switch {
+	case !pause.Paused:
+		fmt.Fprintln(out, "  cloud pause: not set, so there is nothing to carry.")
+	case newPause.Paused:
+		fmt.Fprintln(out, "  cloud pause: already set on the new manager.")
+	default:
+		by := pause.By
+		if by == "" {
+			by = carryBy
+		}
+		if !dryRun {
+			// The pause is the host token's to write (docs/controller-protocol.md).
+			_, err = a.managerClient(to.URL, to.HostToken).SetCloudPause(ctx, true, by)
+		}
+		if err != nil {
+			fmt.Fprintf(out, "  cloud pause: NOT carried (%v). Cloud launches were paused: pause them again.\n", err)
+			done = false
+		} else {
+			fmt.Fprintf(out, "  cloud pause: %s. Cloud launches stay paused.\n", verb)
+		}
+	}
+
+	existing := map[string]bool{}
+	for _, n := range have.Notes {
+		existing[n.ID] = n.Rev > 0
+	}
+	sort.Slice(notes.Notes, func(i, j int) bool { return notes.Notes[i].ID < notes.Notes[j].ID })
+	carried := 0
+	for _, n := range notes.Notes {
+		if n.Rev == 0 {
+			continue
+		}
+		carried++
+		what := noteCount(n)
+		if existing[n.ID] {
+			fmt.Fprintf(out, "  notes for %s: the new manager has its own, which stay (%s not carried).\n", n.ID, what)
+			continue
+		}
+		kept := len(n.Log)
+		if !dryRun {
+			kept, err = carryNotes(ctx, client, n)
+		}
+		if err != nil {
+			// Anything that arrived makes the host one with notes of its own, so a second
+			// carry leaves it alone: the rest is the owner's to copy while the old manager is up.
+			fmt.Fprintf(out, "  notes for %s: NOT all carried (%v). If some arrived, another carry leaves this host alone: read its notes, and copy the rest by hand.\n", n.ID, err)
+			done = false
+			continue
+		}
+		fmt.Fprintf(out, "  notes for %s: %s %s.\n", n.ID, what, verb)
+		if lost := len(n.Log) - kept; lost > 0 {
+			// The date in front of each entry is 12 bytes more, and a host's notes have a
+			// size cap: the manager makes room by dropping the oldest entries.
+			fmt.Fprintf(out, "    The log was at its size cap: its oldest %d of %d entries didn't fit and stayed behind.\n", lost, len(n.Log))
+		}
+	}
+	if carried == 0 {
+		fmt.Fprintln(out, "  host notes: none, so there is nothing to carry.")
+	}
+	fmt.Fprint(out, carryNotCarriedText)
+	a.listUnpushedHosts(ctx, out, client, to.URL)
+	return done
+}
+
+// noteCount says what a host's notes hold, for the line about them.
+func noteCount(n controller.HostNotes) string {
+	var parts []string
+	if n.Prose != nil && n.Prose.Text != "" {
+		parts = append(parts, "prose")
+	}
+	if c := len(n.Specs); c > 0 {
+		parts = append(parts, plural(c, "spec"))
+	}
+	if c := len(n.Log); c > 0 {
+		if c == 1 {
+			parts = append(parts, "1 log entry")
+		} else {
+			parts = append(parts, fmt.Sprintf("%d log entries", c))
+		}
+	}
+	if len(parts) == 0 {
+		return "empty notes"
+	}
+	return strings.Join(parts, ", ")
+}
+
+// carryNotes writes n to a manager that has no notes for the host. The protocol stamps every
+// write with the time it arrives, so who wrote each part is kept and when is not: a log
+// entry carries its own date in front of its text when that fits. kept is how many log
+// entries the new manager holds afterwards.
+func carryNotes(ctx context.Context, client *controller.Client, n controller.HostNotes) (kept int, err error) {
+	who := func(by string) string {
+		if by == "" {
+			return carryBy
+		}
+		return by
+	}
+	if n.Prose != nil && n.Prose.Text != "" {
+		// Rev 0: if someone wrote notes there since the read, this conflicts and theirs stay.
+		if _, err := client.PutNotes(ctx, n.ID, controller.PutNotesRequest{By: who(n.Prose.By), Prose: n.Prose.Text}); err != nil {
+			return 0, err
+		}
+	}
+	byWho := map[string]map[string]string{}
+	for k, s := range n.Specs {
+		if byWho[who(s.By)] == nil {
+			byWho[who(s.By)] = map[string]string{}
+		}
+		byWho[who(s.By)][k] = s.Value
+	}
+	names := make([]string, 0, len(byWho))
+	for by := range byWho {
+		names = append(names, by)
+	}
+	sort.Strings(names)
+	for _, by := range names {
+		if _, err := client.AppendNote(ctx, n.ID, controller.AppendNoteRequest{By: by, Specs: byWho[by]}); err != nil {
+			return 0, err
+		}
+	}
+	for _, e := range n.Log {
+		text := e.Text
+		if dated := e.At.UTC().Format("2006-01-02") + ": " + text; !e.At.IsZero() && utf8.RuneCountInString(dated) <= controller.MaxNoteEntry {
+			text = dated
+		}
+		now, err := client.AppendNote(ctx, n.ID, controller.AppendNoteRequest{By: who(e.By), Text: text})
+		if err != nil {
+			return 0, err
+		}
+		kept = len(now.Log)
+	}
+	return kept, nil
+}
+
+// listUnpushedHosts names the hosts in hosts.json that the manager doesn't hear from: the
+// ones whose boxd.json still names the old manager. A stale record counts as silence, since a
+// manager that served before keeps the rows from then. box can't write a host's
+// /etc/agent-box, so each is changed by hand.
+func (a *App) listUnpushedHosts(ctx context.Context, out io.Writer, client *controller.Client, url string) {
+	resp, err := client.Hosts(ctx)
+	if err != nil {
+		fmt.Fprintf(out, "Couldn't list the hosts that push to %s (%v).\n", url, err)
+		return
+	}
+	hosts, _ := a.configuredHosts()
+	if len(hosts) == 0 {
+		hosts = []fleetHost{{Name: a.Remote}}
+	}
+	var waiting []string
+	for _, h := range hosts {
+		// Cloud hosts have no boxd and push nothing.
+		if h.Kind != "" || h.Name == "" {
+			continue
+		}
+		if rec, ok := matchControllerHost(resp.Hosts, h.Name, h.ControllerID); !ok || rec.Stale {
+			waiting = append(waiting, h.Name)
+		}
+	}
+	if len(waiting) == 0 {
+		fmt.Fprintf(out, "Every host box knows pushes its state to %s.\n", url)
+		return
+	}
+	fmt.Fprintf(out, `Not pushing to %s now: %s.
+  One already changed that is off or asleep pushes again when it wakes. Any
+  other needs the "controller" block that setup printed in its
+  /etc/agent-box/boxd.json, with the new url, then a boxd restart. Until then
+  a pause pressed on its dashboard goes to the old manager, where box no
+  longer looks.
+`, url, strings.Join(waiting, ", "))
+}
+
+type carrySetup struct {
+	DryRun bool
+	Forget bool
+}
+
+// setupCarry is box setup carry: the copy box setup manager couldn't make, because the
+// manager it set up didn't answer yet.
+func (a *App) setupCarry(ctx context.Context, o carrySetup) error {
+	dir, err := agentBoxConfigDir()
+	if err != nil {
+		return err
+	}
+	controllerPath := filepath.Join(dir, "controller.json")
+	url, previous, err := readControllerMove(controllerPath)
+	if err != nil {
+		return err
+	}
+	out := a.Out
+	if previous == "" || url == "" {
+		fmt.Fprintf(out, "Nothing to carry: %s names no earlier manager. box setup manager records one when it changes the manager.\n", controllerPath)
+		return nil
+	}
+	forget := func() error {
+		before, after, err := mergeControllerConfig(controllerPath, url, "", "")
+		if err != nil {
+			return err
+		}
+		if err := writeFileAtomic(controllerPath, after, 0o644); err != nil {
+			return err
+		}
+		fmt.Fprintf(out, "%s:\n%s", controllerPath, lineDiff(before, after))
+		return nil
+	}
+	if o.Forget {
+		if o.DryRun {
+			fmt.Fprintf(out, "dry run: would forget %s without copying anything from it.\n", previous)
+			return nil
+		}
+		fmt.Fprintf(out, "Forgetting %s without copying anything from it. If cloud launches were paused there, pause them again.\n", previous)
+		return forget()
+	}
+	cfg, clientToken, err := configuredController()
+	if err != nil {
+		return err
+	}
+	if cfg == nil {
+		return fmt.Errorf("%s names no manager", controllerPath)
+	}
+	// Both setups keep the host token beside the client token; box setup manager keeps the
+	// same pair when it moves the manager, so they open the old one too.
+	rawHost, err := os.ReadFile(filepath.Join(dir, "controller-host-token"))
+	if err != nil {
+		return fmt.Errorf("read the host token, which sets the cloud pause: %w", err)
+	}
+	hostToken := strings.TrimSpace(string(rawHost))
+	if o.DryRun {
+		fmt.Fprintln(out, "dry run: both managers are read, and nothing is written.")
+	}
+	done := a.carryManager(ctx, out,
+		managerEnd{URL: previous, ClientToken: clientToken, HostToken: hostToken},
+		managerEnd{URL: url, ClientToken: clientToken, HostToken: hostToken}, o.DryRun)
+	if o.DryRun {
+		return nil
+	}
+	if !done {
+		return errors.New("not everything was carried, so cloud launches stay stopped. Run box setup carry again, or box setup carry --forget to go on without the old manager")
+	}
+	return forget()
+}
