@@ -203,7 +203,8 @@ a release out), the same switch (`box update --channel`; not on a dev build), Up
 updates when up to date) and Roll back (with a confirm) when there is a build to go back to. box
 app checks before it opens the window and hourly while it is open, as box mcp does (#551). An
 update installed while the window is open is used by CLI calls and the next window, and the row
-says to reopen it. It asks GitHub nothing until a button is pressed, and asks box again each time Settings
+says to reopen it. A box app from before #551 sends no `running`, and the row then says box mcp
+installs. It asks GitHub nothing until a button is pressed, and asks box again each time Settings
 opens. These ops skip the Connections binding's lock; `update.lock` keeps updates apart.
 
 **History**: charts over a day, a week or 30 days:

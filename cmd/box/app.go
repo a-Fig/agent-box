@@ -151,7 +151,7 @@ func runApp(ctx context.Context, a *App, fs *flag.FlagSet, args []string) int {
 		return 0
 	}
 
-	// Found before the check: on Linux os.Executable follows the rename an update makes.
+	// Found before the check, so the window starts from the path, not wherever the old build went.
 	exe, err := os.Executable()
 	if err != nil {
 		return fail(err)

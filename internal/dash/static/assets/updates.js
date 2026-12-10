@@ -165,7 +165,8 @@ function outLine(i) {
   if (!i.latest || !i.version) return null;
   if (newer(i.version, i.latest)) return "Newer than " + i.latest + ", the latest on this channel.";
   if (!newer(i.latest, i.version)) return "Up to date.";
-  let how = "box app installs it within the hour.";
+  // Only a box app that checks (#551) says what it runs; an older one leaves it to box mcp.
+  let how = i.running ? "box app installs it at its next hourly check." : "box mcp installs it within the hour while an agent session runs.";
   if (i.latest === i.skip) how = "you rolled back from it, so only Update now installs it.";
   else if (i.channel === "off") how = "it installs only by hand.";
   else if (i.noUpdate) how = "AGENT_BOX_NO_UPDATE is set, so only Update now installs it.";

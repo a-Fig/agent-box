@@ -398,9 +398,8 @@ func autoUpdate(ctx context.Context, a *App) {
 }
 
 // appCheckWait bounds box app's check before it opens the window: a slow download shouldn't keep
-// the window shut. The stamp is written before the download, so the window's hourly check tries
-// again an hour later.
-const appCheckWait = 30 * time.Second
+// the window shut. A check it cuts off is left to the window's (see appCheck).
+var appCheckWait = 30 * time.Second
 
 // appCheck is box app's check before it starts the window (#551): auto, so it does nothing within
 // the hour of another box's check.
@@ -412,9 +411,23 @@ func appCheck(ctx context.Context, a *App) {
 	if err != nil {
 		return
 	}
-	ctx, cancel := context.WithTimeout(ctx, appCheckWait)
+	before := u.readStamp().Checked
+	cctx, cancel := context.WithTimeout(ctx, appCheckWait)
 	defer cancel()
-	u.auto(ctx)
+	u.auto(cctx)
+	if cctx.Err() == nil || ctx.Err() != nil {
+		return
+	}
+	// Cut off, most likely mid-download on a slow link. auto wrote the stamp before the download,
+	// so the window's first check would skip for an hour and the next launch would be cut off
+	// again: put the check time back, and the window's check, with auto's own longer limit,
+	// downloads it now.
+	if unlock, ok := u.lock(); ok {
+		s := u.readStamp()
+		s.Checked = before
+		u.writeStamp(s)
+		unlock()
+	}
 }
 
 // behind is box status's line when a newer release is out on box's channel than this box, as the

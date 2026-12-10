@@ -52,7 +52,7 @@ test("the row says what the laptop runs and what is out", async (t) => {
   const page = await settingsPage(t, () => self());
   const row = laptop(page);
   await row.getByText("Runs v0.4.2.").waitFor();
-  assert.match(await row.locator(".row-description").textContent(), /v0\.4\.3 is out; box app installs it within the hour\./);
+  assert.match(await row.locator(".row-description").textContent(), /v0\.4\.3 is out; box mcp installs it within the hour while an agent session runs\./);
   assert.equal((await row.locator('[data-key="laptop-update"]').textContent()).trim(), "Update now");
   assert.equal(await row.locator('[data-key="laptop-channel-stable"]').getAttribute("aria-pressed"), "true");
   await row.locator('[data-key="laptop-rollback"]').waitFor();
@@ -85,11 +85,13 @@ test("an update installed while the window is open says to reopen it", async (t)
   await laptop(page).getByText("This window still runs v0.4.2; reopen box app to use v0.4.3.").waitFor();
 });
 
-test("the window running what is installed says nothing of reopening", async (t) => {
+test("the window running what is installed says nothing of reopening, and box app installs", async (t) => {
   const page = await settingsPage(t, () => self({ running: "v0.4.2" }));
   const row = laptop(page);
   await row.getByText("Runs v0.4.2.").waitFor();
-  assert.doesNotMatch(await row.locator(".row-description").textContent(), /reopen/);
+  const text = await row.locator(".row-description").textContent();
+  assert.doesNotMatch(text, /reopen/);
+  assert.match(text, /v0\.4\.3 is out; box app installs it at its next hourly check\./);
 });
 
 test("Update now runs box update, shows its last line and asks again", async (t) => {

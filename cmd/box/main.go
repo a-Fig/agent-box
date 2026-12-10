@@ -73,8 +73,8 @@ const usage = `usage:
   box app [--url U] [--wait]                open the dashboard in a window of its own
   box --version                             the release and commit this box was built from
   box update [--version <tag>] [--rollback] update box now, install a release or nightly by tag,
-             [--channel off|stable|nightly] or swap box.old back. --channel sets what box mcp's
-                                            hourly check installs: stable (the default), nightly
+             [--channel off|stable|nightly] or swap box.old back. --channel sets what the
+                                            hourly check (box mcp, box app) installs: stable (the default), nightly
                                             too, or off (AGENT_BOX_NO_UPDATE=1 also stops it)
 
 --reason (required for run): one or two sentences, 10 to 300 characters, on
