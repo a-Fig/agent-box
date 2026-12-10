@@ -476,7 +476,7 @@ func (a *App) acquireLease(ctx context.Context, job, ext string, ttl time.Durati
 	if a.leaseHeld(job, ext) {
 		return "", errLeaseHeld
 	}
-	if err := os.Remove(a.statePath(job, ext)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+	if err := retryInUse(func() error { return os.Remove(a.statePath(job, ext)) }); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return "", err
 	}
 	token := strconv.Itoa(os.Getpid()) + "-" + strconv.FormatInt(time.Now().UnixNano(), 36)
@@ -500,7 +500,7 @@ func (a *App) renewLease(job, ext, token string, ttl time.Duration) bool {
 	if t, _, ok := a.readLease(job, ext); !ok || t != token {
 		return false
 	}
-	return writeFile(a.statePath(job, ext), []byte(a.leaseText(token, ttl))) == nil
+	return retryInUse(func() error { return writeFile(a.statePath(job, ext), []byte(a.leaseText(token, ttl))) }) == nil
 }
 
 func (a *App) releaseLease(job, ext, token string) {
@@ -510,7 +510,7 @@ func (a *App) releaseLease(job, ext, token string) {
 	}
 	defer lock.Close()
 	if t, _, ok := a.readLease(job, ext); ok && t == token {
-		os.Remove(a.statePath(job, ext))
+		retryInUse(func() error { return os.Remove(a.statePath(job, ext)) })
 	}
 }
 
