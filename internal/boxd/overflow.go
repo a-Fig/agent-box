@@ -23,6 +23,14 @@ const RoleOverflow = "overflow"
 // run's files and to start the next run of a batch on the same box.
 const overflowKeep = 5 * time.Minute
 
+// CoolIdle says whether this host stops boxes that have run no job for
+// idleStopAfter. An overflow host doesn't: a finished box there is deleted
+// two minutes later anyway, and a run inside those minutes would have to
+// start it again.
+func (c Config) CoolIdle() bool {
+	return c.CoolIdleThrowaways && c.Role != RoleOverflow
+}
+
 // endedKeep is how long a box with config cfg stays after its last job ended.
 func (w *Watcher) endedKeep(cfg map[string]string) time.Duration {
 	if w.Overflow {

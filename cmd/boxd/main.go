@@ -111,7 +111,7 @@ func main() {
 	}
 	w.Ports = &boxd.Ports{Owners: cfg.Owners, File: filepath.Join(filepath.Dir(cfg.HistoryDir), "ports.json"), Logf: log.Printf}
 	go w.Ports.Run(ctx, w.Instances)
-	go w.Run(ctx, cfg.CoolIdleThrowaways)
+	go w.Run(ctx, cfg.CoolIdle())
 	pub := boxd.NewPublisherFromConfig(cfg, w, log.Printf)
 	if pub != nil {
 		go pub.Run(ctx)

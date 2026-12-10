@@ -99,8 +99,8 @@ after its last job ended, a throwaway and a repo box alike.
   reports, and the writes it makes are unchanged, and tests hold that.
 - The host reports the 5 minutes in its `/api/state` config (`keptAfterJob`). A box launched
   with no job yet keeps the 2 hours it gets anywhere.
-- Idle cooling is unchanged: where it is on, it still stops a finished box after about 3
-  minutes, shortly before the box is deleted.
+- Idle cooling (the stop after 3 idle minutes) is off on an overflow host: the box is deleted
+  two minutes later anyway, and a run inside those minutes would have to start it again.
 
 ## What it costs while idle
 

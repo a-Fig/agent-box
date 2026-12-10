@@ -213,6 +213,15 @@ func TestReaperDeletesABoxTheOverflowHostShortened(t *testing.T) {
 
 func TestLoadConfigRole(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "boxd.json")
+	// Turned off by hand, cooling stays off whatever the role.
+	for _, c := range []Config{{Role: RoleOverflow}, {}, {CoolIdleThrowaways: true, Role: RoleOverflow}} {
+		if c.CoolIdle() {
+			t.Errorf("%+v cools idle boxes", c)
+		}
+	}
+	if !(Config{CoolIdleThrowaways: true}).CoolIdle() {
+		t.Error("an always-on host with cooling on doesn't cool")
+	}
 	for body, want := range map[string]string{
 		`{}`:                       "",
 		`{"role":"always-on"}`:     "",
@@ -228,6 +237,10 @@ func TestLoadConfigRole(t *testing.T) {
 		c, err := LoadConfig(p)
 		if (want == "error") != (err != nil) || (err == nil && c.Role != want) {
 			t.Errorf("%s: role %q, err %v", body, c.Role, err)
+		}
+		// Idle cooling is on by default, and off only on an overflow host.
+		if err == nil && c.CoolIdle() != (want != RoleOverflow) {
+			t.Errorf("%s: cools idle boxes: %v", body, c.CoolIdle())
 		}
 	}
 }
