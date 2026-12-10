@@ -105,3 +105,44 @@ func TestDistroListed(t *testing.T) {
 		t.Error("nothing runs")
 	}
 }
+
+// WSL's VM may have what .wslconfig's [wsl2] memory says, and half the machine without it.
+func TestWSLMemoryReadsTheOwnersCeiling(t *testing.T) {
+	const total = 16 << 30
+	for name, c := range map[string]struct {
+		cfg  string
+		want int64
+	}{
+		"no file":                 {"", 8 << 30},
+		"no memory key":           {"[wsl2]\r\nswap=4GB\r\n", 8 << 30},
+		"a ceiling in GB":         {"\ufeff[wsl2]\r\nmemory=6GB\r\n[experimental]\r\nsparseVhd=true\r\n", 6 << 30},
+		"in MB, spaced, any case": {"[WSL2]\n Memory = 4096mb \n", 4 << 30},
+		"more than the machine":   {"[wsl2]\nmemory=64GB\n", total},
+		"comments after both":     {"[wsl2] # mine\nmemory=6GB # for Docker\n", 6 << 30},
+		"another section's key":   {"[experimental]\nmemory=2GB\n", 8 << 30},
+		"a value nobody can read": {"[wsl2]\nmemory=lots\n", 8 << 30},
+	} {
+		if got := wslMemory(c.cfg, total); got != c.want {
+			t.Errorf("%s: wslMemory = %d, want %d", name, got, c.want)
+		}
+	}
+}
+
+// The caps asked of Incus stay inside what the distro has: 3/4 of its memory, twice its CPUs.
+func TestVMCapsHoldTheCapsInsideTheDistro(t *testing.T) {
+	for name, c := range map[string]struct {
+		out    string
+		cpus   int
+		memory int64
+	}{
+		"a VM with half of a 16GB machine": {"16\nMemTotal:        8040228 kB\n", 20, 5 << 30},
+		"a small VM":                       {"4\nMemTotal:        4015000 kB\n", 8, 2 << 30},
+		"a roomy VM changes nothing":       {"32\nMemTotal:       32000000 kB\n", 20, 9 << 30},
+		"output nobody can read":           {"wsl: something else\n", 20, 9 << 30},
+		"nothing":                          {"", 20, 9 << 30},
+	} {
+		if cpus, memory := vmCaps([]byte(c.out), 20, 9<<30); cpus != c.cpus || memory != c.memory {
+			t.Errorf("%s: caps = %d CPUs, %d bytes; want %d, %d", name, cpus, memory, c.cpus, c.memory)
+		}
+	}
+}

@@ -9,12 +9,15 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
 	"time"
 	"unsafe"
 
+	"github.com/a-Fig/agent-box/internal/mode"
 	"github.com/a-Fig/agent-box/internal/wake"
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
@@ -218,6 +221,25 @@ func (r *winReader) askBoxd(ctx context.Context, flag string) (bool, string, err
 	return false, "", fmt.Errorf("boxd %s in the %s distro: %w: %s", flag, r.distro, err, said)
 }
 
+// Limit sets the caps of the project the boxes live in, with the distro's own incus, held
+// inside what the distro has (vmCaps). An overflow host's project is always agents (cmd/box
+// refuses a waker on any other).
+func (r *winReader) Limit(ctx context.Context, cpus int, memory int64) error {
+	vm, err := hidden(ctx, "-d", r.distro, "-u", "root", "--exec", "sh", "-c", vmRead).Output()
+	if err != nil {
+		return fmt.Errorf("reading the %s distro's CPUs and memory: %w", r.distro, err)
+	}
+	if cpus, memory = vmCaps(vm, cpus, memory); cpus < 1 || memory < 1<<30 {
+		return fmt.Errorf("the %s distro has too little for a box: caps of %d CPUs and %s", r.distro, cpus, mode.FormatBytes(memory))
+	}
+	out, err := hidden(ctx, "-d", r.distro, "-u", "root", "--exec", "incus", "project", "set", "agents",
+		"limits.cpu="+strconv.Itoa(cpus), "limits.memory="+mode.FormatBytes(memory)).CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("incus project set agents: %w: %s", err, strings.Join(strings.Fields(strings.ReplaceAll(string(out), "\x00", "")), " "))
+	}
+	return nil
+}
+
 func (r *winReader) Machine(ctx context.Context) (wake.Machine, error) {
 	idle0, busy0, err := cpuTimes()
 	if err != nil {
@@ -232,7 +254,7 @@ func (r *winReader) Machine(ctx context.Context) (wake.Machine, error) {
 	if err != nil {
 		return wake.Machine{}, err
 	}
-	m := wake.Machine{At: time.Now().UTC(), CPUPct: cpuPct(idle0, busy0, idle1, busy1)}
+	m := wake.Machine{At: time.Now().UTC(), CPUPct: cpuPct(idle0, busy0, idle1, busy1), CPUs: runtime.NumCPU()}
 
 	// MEMORYSTATUSEX
 	var mem struct {
@@ -248,6 +270,9 @@ func (r *winReader) Machine(ctx context.Context) (wake.Machine, error) {
 		return wake.Machine{}, fmt.Errorf("GlobalMemoryStatusEx: %w", err)
 	}
 	m.MemTotal, m.MemFree = int64(mem.totalPhys), int64(mem.availPhys)
+	// Read, never written: the file is the owner's, and every distro's.
+	cfg, _ := os.ReadFile(filepath.Join(os.Getenv("USERPROFILE"), ".wslconfig"))
+	m.RuntimeMax = wslMemory(string(cfg), m.MemTotal)
 
 	free, err := r.diskFree()
 	if err != nil {

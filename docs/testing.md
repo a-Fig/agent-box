@@ -326,6 +326,67 @@ incus --project agents config get 'pc:<gpu box>' user.expires       # about 30 m
 Back in Shared, the box stays stopped, and the next
 `box run --gpu` deletes it and launches a fresh one.
 
+## Live test of an overflow host
+
+For a change to `install-pc.ps1 -Overflow`, `boxwake` or boxd's drain. It runs on the lent machine
+with its owner's OK, because it starts WSL there and leaves a Scheduled Task. It never runs
+`wsl --shutdown`, never edits `.wslconfig`, and doesn't touch other distros.
+
+Before: note `wsl -l -v`, `wsl --version`, free disk, free memory, and `tailscale serve status`,
+so the end state can be compared. Build `boxd` (Linux) and `boxwake.exe` on a box and pull them.
+The drive needs 50 GB free for the smallest setup (`-PoolGB 40 -CacheGB 10`), 75 for the defaults.
+
+1. **Install.** `install-pc.ps1 -Overflow -BoxdPath ... -BoxwakePath ... -BuildBase` in an
+   Administrator PowerShell. Expect: the `agents-overflow` distro, no change to `.wslconfig`
+   (compare its hash), other distros still running (Docker Desktop's, if it was up), the
+   `agent-box-boxwake` task, and the distro off at the end (`wsl -l --running`). Note the size
+   of the VHDX: that and the pool's use after the runs below are the disk number for
+   `docs/overflow.md`.
+2. **Connect.** Run the three printed steps (serve on 7790; the distro held up with
+   `wsl -d agents-overflow --exec sleep 600` while `--client-only` makes the token and the
+   client runs its `incus remote add`; the `hosts.json` entry). `box hosts` shows the host
+   `asleep` with the machine's load and `room for a <size> box`, and once the `sleep` has ended
+   `wsl -l --running` doesn't list the distro: looking didn't wake it.
+3. **Idle cost.** With the distro off, read `boxwake`'s working set and CPU over five minutes
+   with `Get-Counter '\Process(boxwake)\% Processor Time','\Process(boxwake)\Working Set'`
+   (the task's process belongs to another logon session, so `Get-Process` shows no CPU time
+   without elevation). #234's aim: 10 to 20 MB, under 0.1% of a core.
+4. **Cold start.** With the PC in My PC or full, `box run` a short command. Expect
+   `waking laptop`, then the job's output. Time from the command to the first output line.
+5. **Two runs, one start.** From off, start two `box run`s at once. `boxwake.log` shows one
+   `runtime ready` line.
+6. **Pull, then teardown.** `box pull` the first job's files. Five minutes after the last job
+   ends its box is gone (`incus list laptop:`).
+7. **Idle shutdown.** About two minutes after the last box is gone, `boxwake.log` says
+   `shut the runtime down after it idled` and `wsl -l --running` no longer lists the distro.
+   Time from the last job's end.
+8. **A run during the shutdown.** Start a `box run` as the log line of step 7 appears. It says
+   the host began shutting down, wakes it and runs.
+9. **The owner's distro is left alone.** Start the distro by hand (`wsl -d agents-overflow`),
+   leave it idle for ten minutes: it is still running, and `boxwake.log` has no shutdown line.
+   Stop it by hand.
+10. **The PC is unchanged.** A `box run` that fits on the PC goes there, and the laptop's distro
+    stays off.
+11. **A busy machine takes nothing.** With less than 7 GiB of memory free (open what it takes),
+    a medium `box run` that would overflow says `asleep, and its machine is in use: ...`, and
+    the distro stays off. `curl -X POST -H "X-Agent-Box-Wake: 1" <wake>/v1/start?size=large`
+    from an owner's device answers 409 with the reason.
+12. **Caps from what was free.** After a wake, `boxwake.log` has
+    `boxes capped at N CPUs (limits.cpu) and MGiB for this start`, and
+    `incus project get laptop:agents limits.memory` agrees: free memory at the start less 3 GiB,
+    and no more than 3/4 of the distro's `MemTotal`.
+13. **What the runtime takes, and gives back.** Read Windows's free memory with the distro off,
+    with it up and no box, with a box running a build, and two minutes after the idle shutdown;
+    once with Docker Desktop running and once without. The second reading less the first is
+    `RuntimeMemory` in `internal/wake/room.go` (an estimated 1 GiB until this is measured); the
+    last says what comes back without `autoMemoryReclaim`.
+14. **Ports on Windows's loopback.** With the distro up, `curl http://127.0.0.1:7766/api/state`
+    and `curl -k https://127.0.0.1:8443` from Windows: note whether WSL forwards them
+    (`docs/overflow.md`, Setting one up).
+
+After: the same three readings as before. What stays is the distro (off), the task, the serve
+entry and `boxwake.json`; `docs/overflow.md` has the commands that remove them.
+
 ## Live checks for pushes, the hook, the queue, the dashboard and deploys
 
 Added 2026-11-25. All passed that day against main `e823842`, except where a check says otherwise.
