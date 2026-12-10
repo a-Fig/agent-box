@@ -99,6 +99,10 @@ type App struct {
 	// WatchPoll replaces the watcher's waits, for tests.
 	InlineWait time.Duration
 	WatchPoll  time.Duration
+	// DeliverFor is how long a watcher keeps trying to deliver an ended job's result that T3
+	// won't take (#254). Only box watch, the detached watcher, sets it: in box mcp the
+	// reconcile retries every 30 seconds anyway.
+	DeliverFor time.Duration
 	// NoReattach makes attach return a broken follow as it is. The watcher
 	// sets it: it has its own retries, and looks before it calls a job lost.
 	NoReattach bool

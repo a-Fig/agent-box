@@ -500,6 +500,7 @@ func run(ctx context.Context, a *App, args []string, stdin io.Reader) int {
 			return 2
 		}
 		a.StateDir = *state
+		a.DeliverFor = watchDeliverFor
 		if err := a.Watch(ctx, fs.Arg(0)); err != nil {
 			return fail(err)
 		}
