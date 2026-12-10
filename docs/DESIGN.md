@@ -90,7 +90,7 @@ box pull <id|box> <path> <dir>   # box_pull: incus file pull -r into a staging d
 box new [name] [--ttl 8h] [--size S|--gpu]  # CLI only: incus launch agent-base pc:<name> --project agents, with user.expires and the size
 box rm <name>                    # CLI only
 box ls                           # CLI only
-box mcp                          # serve the tools on stdio: box_status, box_run, box_job (also lists jobs), box_cancel, box_pull
+box mcp                          # serve the tools on stdio: box_status, box_run, box_job (also lists jobs), box_cancel, box_pull, box_expose
 box watch [--state dir] <job>    # follow a job and push its end into the session's T3 thread (box_run starts it detached)
 box join [--leave]               # register box mcp with claude/codex/antigravity (user scope) and install skills/box/SKILL.md
 box ui [--url U]                 # the dashboard (docs/ui.md) in the browser: https://<host>/ of the pc remote

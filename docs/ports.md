@@ -113,6 +113,6 @@ With a `boxd` built from the branch (3467917):
 
 ## Not built
 
-The dashboard doesn't list published ports yet, and the history doesn't record them (#190 asks
-for both). #190 also asked for an unguessable part in the URL; with the owner check on every
+The dashboard shows a published port but can't close one, and the history doesn't record ports
+(#190 asks for both). #190 also asked for an unguessable part in the URL; with the owner check on every
 request, scanning the range finds nothing a stranger can open, so there is none.
