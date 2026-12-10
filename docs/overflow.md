@@ -81,10 +81,10 @@ shut down once its boxes are gone, so each of those minutes holds the owner's me
 nothing. With `"role": "overflow"` in `/etc/agent-box/boxd.json`, boxd keeps a box 5 minutes
 after its last job ended, a throwaway and a repo box alike.
 
-- boxd writes the 5 minutes when it sees a job end. Whatever else wrote a longer expiry for that
-  end (an older `box`, which doesn't know the host's role, or the throwaway pool), boxd pulls
-  down on its next poll, a few seconds later. The reaper deletes the box once the expiry passes,
-  as it does on any host.
+- When a job ends, the always-on expiry is written first, as on any host: by boxd, by the
+  throwaway pool, or by an older `box`, which doesn't know the host's role. On its next pass, a
+  few seconds later, boxd pulls that down to 5 minutes after the job's end. The reaper deletes
+  the box once the expiry passes, as it does on any host.
 - Only an expiry a job's end gave is shortened. A box with a job running or being set up, a
   service, and a claimed box keep theirs. A hold still stands: `box new`'s own time, or the
   dashboard's.
@@ -99,7 +99,8 @@ after its last job ended, a throwaway and a repo box alike.
   reports, and the writes it makes are unchanged, and tests hold that.
 - The host reports the 5 minutes in its `/api/state` config (`keptAfterJob`). A box launched
   with no job yet keeps the 2 hours it gets anywhere.
-- Idle cooling still stops a finished box after 3 minutes, 2 minutes before it is deleted.
+- Idle cooling is unchanged: where it is on, it still stops a finished box after about 3
+  minutes, shortly before the box is deleted.
 
 ## What it costs while idle
 

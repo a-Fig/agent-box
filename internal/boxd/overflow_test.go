@@ -288,5 +288,8 @@ func TestRunCapsOnlyOnAnOverflowHost(t *testing.T) {
 		if changed := in.Config[jobrun.ExpiresKey] != first.Config[jobrun.ExpiresKey]; changed != overflow {
 			t.Fatalf("overflow %v: expiry %s, was %s", overflow, in.Config[jobrun.ExpiresKey], first.Config[jobrun.ExpiresKey])
 		}
+		if !overflow && len(r.f.expirySets) != 0 {
+			t.Fatalf("a host with no role wrote expiries: %v", r.f.expirySets)
+		}
 	}
 }
