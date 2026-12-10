@@ -90,6 +90,8 @@ async function run(key, op, arg) {
 }
 
 const kindOf = (id) => list?.kinds.find((k) => k.id === id);
+// The fleet controller on a host (#530) is one of the owner's machines, not a cloud.
+const kindIcon = (id) => icon(hostKind({ kind: id === "pc" || id === "manager" ? "" : id }).icon);
 const DOTS = { ok: "dot-on", warn: "dot-warn", down: "dot-off" };
 
 function field(f, value, key) {
@@ -165,7 +167,7 @@ function connectionRow(c) {
   const k = kindOf(c.kind);
   const key = "host:" + c.name;
   const editing = open?.what === "set" && open.key === c.name;
-  const canChange = k?.options?.length && c.kind !== "cloudflare";
+  const canChange = k?.options?.length && !k.once;
   const removeBody =
     c.kind === "pc"
       ? "box stops sending jobs to " + c.name + ". The PC, its boxes and its boxd stay as they are, and you can add it back to hosts.json."
@@ -195,7 +197,7 @@ function connectionRow(c) {
       h(
         "div",
         null,
-        h("div", { class: "row-title conn-name" }, icon(hostKind({ kind: c.kind === "pc" ? "" : c.kind }).icon), c.name, h("span", { class: "badge badge-outline" }, k?.label || c.kind)),
+        h("div", { class: "row-title conn-name" }, kindIcon(c.kind), c.name, h("span", { class: "badge badge-outline" }, k?.label || c.kind)),
         h("p", { class: "row-description" }, h("span", { class: "dot " + (DOTS[c.state] || "dot-off") }), " ", c.line || "", c.where ? h("span", { class: "muted" }, " · " + c.where) : null),
       ),
       controls.length ? h("div", { class: "row-control conn-actions" }, controls) : null,
@@ -211,17 +213,27 @@ function kindRow(k) {
   // A box from before connectable (#464) sends Connect fields only for kinds it can connect.
   const connectable = k.connectable ?? !!k.connect?.length;
   // A kind there is one of (the fleet controller) is set up again only from a terminal: that makes
-  // new tokens, which every host would have to copy.
-  const there = k.once && list.connections.some((c) => c.kind === k.id);
+  // new tokens, which every host would have to copy. The controller is on Cloudflare or on a host,
+  // never both (the kinds share a slot, #530), and moving it has steps on every host, so that is a
+  // terminal's job too.
+  const taken = k.once ? list.connections.find((c) => c.kind === k.id || (k.slot && kindOf(c.kind)?.slot === k.slot)) : null;
+  const there = !!taken;
   const canAdd = connectable && !there;
-  const how = there ? "Connected. To set it up again, with new tokens for every host: " : "From a terminal on this laptop: ";
+  const how = !there
+    ? "From a terminal on this laptop: "
+    : taken.kind !== k.id
+      ? "The fleet controller is " + (taken.kind === "cloudflare" ? "on Cloudflare" : "on a host") + " now. To move it here, from a terminal (docs/cloud.md, Moving the manager): "
+      : k.id === "manager"
+        ? "Connected. To move it to another host, from a terminal: "
+        : "Connected. To set it up again, with new tokens for every host: ";
+  const then = there && k.id === "manager" ? ", then box setup carry once the new one answers." : null;
   return h(
     "div",
     { class: "row" },
     h(
       "div",
       { class: "row-grid" },
-      h("div", null, h("div", { class: "row-title conn-name" }, icon(hostKind({ kind: k.id === "pc" ? "" : k.id }).icon), k.label), h("p", { class: "row-description" }, k.about), canAdd ? null : h("p", { class: "row-description" }, how, h("code", null, k.setup))),
+      h("div", null, h("div", { class: "row-title conn-name" }, kindIcon(k.id), k.label), h("p", { class: "row-description" }, k.about), canAdd ? null : h("p", { class: "row-description" }, how, h("code", null, k.setup), then)),
       canAdd && !adding ? h("div", { class: "row-control" }, h("button", { class: "btn btn-sm btn-outline", type: "button", disabled: !!busy, "data-key": "conn-add-" + k.id, onclick: () => (drafts.clear(), (open = { what: "add", key: k.id }), results.delete(key), bump()) }, icon("plus"), "Connect")) : null,
     ),
     adding && k.cost ? h("pre", { class: "conn-log conn-cost" }, k.cost.trim()) : null,
@@ -375,6 +387,7 @@ function tabPage() {
       group([
         row("Modal", ["Metered overflow when every PC is busy. ", cmd("box setup modal --token-in -")]),
         row("Fleet controller", ["A free Cloudflare Worker that keeps each host's last state. ", cmd("box setup cloudflare")]),
+        row("Fleet controller on a host", ["One of your own hosts keeps it instead; only your tailnet reaches it. ", cmd("box setup manager --url https://<host>.<tailnet>.ts.net")]),
         row("PC", "Set the PC up with provision/ (docs/DESIGN.md), add it as an Incus remote, then add it to hosts.json."),
       ]),
     ),
@@ -391,7 +404,7 @@ const connections = {
     open = null;
     drafts.clear();
     // A controller's Connect result holds what is left to do on each host: keep it.
-    for (const key of results.keys()) if (key !== "kind:cloudflare") results.delete(key);
+    for (const key of results.keys()) if (key !== "kind:cloudflare" && key !== "kind:manager") results.delete(key);
   },
   update(el) {
     if (!inApp()) return el.replaceChildren(tabPage());
