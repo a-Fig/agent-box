@@ -153,10 +153,12 @@ function nextMark(m, key) {
     const row = rows[rows.indexOf(m.parentElement) + d];
     if (!row) return m;
     // The mark whose span holds this one's centre (gap 0), else the nearest edge: mode segments
-    // vary in width, so the nearest centre can be a segment that doesn't cover this time.
+    // vary in width, so the nearest centre can be a segment that doesn't cover this time. Of
+    // several that hold it, the narrowest: a box plot row's whole-row mark holds every centre.
     const x = centre(m);
     const gap = (b) => { const r = b.getBoundingClientRect(); return Math.max(r.left - x, 0, x - r.right); };
-    return along(row).reduce((a, b) => (gap(b) < gap(a) ? b : a));
+    const width = (b) => b.getBoundingClientRect().width;
+    return along(row).reduce((a, b) => (gap(b) < gap(a) || (gap(b) === gap(a) && width(b) < width(a)) ? b : a));
   }
   return marks[Math.min(marks.length - 1, Math.max(0, i + d))];
 }
