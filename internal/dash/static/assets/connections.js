@@ -16,10 +16,13 @@ export { connections };
 const inApp = () => typeof window.boxConnections === "function";
 
 let list = null; // connList from box
+let agents = null; // agentsInfo from box: the coding agents box join sets up (#466)
+let agentsErr = "";
 let loading = false;
 let loadErr = "";
 let open = null; // { what: "add" | "set", key }: the form that is open, by kind ID or host name
 let busy = null; // the key a command is running for
+let runningOp = null; // and its op
 const results = new Map(); // key → { ok, error, log } of the last command run for it
 // key → { flag: value }: what is typed in an open form, so a redraw (a command starting or ending,
 // Check again) puts it back. Kept only in this page, and dropped when the form closes.
@@ -46,7 +49,8 @@ async function load() {
   loadErr = "";
   bump();
   try {
-    list = await call("list");
+    // The agents are read from their config files, so this is quick beside list's probes.
+    [list] = await Promise.all([call("list"), loadAgents()]);
   } catch (e) {
     loadErr = String(e?.message || e);
   } finally {
@@ -55,9 +59,19 @@ async function load() {
   }
 }
 
+async function loadAgents() {
+  try {
+    agents = await call("agents");
+    agentsErr = "";
+  } catch (e) {
+    agentsErr = String(e?.message || e);
+  }
+}
+
 async function run(key, op, arg) {
   if (busy) return;
   busy = key;
+  runningOp = op;
   results.delete(key);
   bump();
   try {
@@ -67,10 +81,12 @@ async function run(key, op, arg) {
   } catch (e) {
     results.set(key, { ok: false, error: String(e?.message || e), log: "" });
   } finally {
-    busy = null;
+    busy = runningOp = null;
     bump();
   }
-  if (results.get(key)?.ok) load();
+  // Join and Leave change the agents' files even when one of them fails; only they need reading.
+  if (key === "agents") await loadAgents(), bump();
+  else if (results.get(key)?.ok) load();
 }
 
 const kindOf = (id) => list?.kinds.find((k) => k.id === id);
@@ -218,7 +234,7 @@ function appPage() {
   const head = h(
     "div",
     { class: "page-head conn-head" },
-    h("p", null, "Everything box can run on, as this laptop's hosts.json says, and how each answers now. Changes are written to ", h("code", null, list?.config || "hosts.json"), ", as box setup and box hosts write them."),
+    h("p", null, "Everything box can run on, as this laptop's hosts.json says, how each answers now, and which coding agents here have box's tools. Changes are written to ", h("code", null, list?.config || "hosts.json"), ", as box setup and box hosts write them."),
     h("button", { class: "btn btn-sm btn-outline", type: "button", disabled: loading, "data-key": "conn-refresh", onclick: load }, icon("retry", loading ? "spin" : ""), loading ? "Checking…" : "Check again"),
   );
   if (!list) return h("div", { class: "page" }, head, loadErr ? h("p", { class: "row-error", role: "alert" }, loadErr) : empty("retry", "Checking each connection…", "Every host is asked how it is, which takes a few seconds."));
@@ -230,6 +246,107 @@ function appPage() {
     loadErr ? h("p", { class: "row-error", role: "alert" }, loadErr) : null,
     section("Connected", String(list.connections.length), group(list.connections.length ? list.connections.map(connectionRow) : h("p", { class: "row-empty" }, "Nothing yet."))),
     section("Add", null, group(list.kinds.map(kindRow))),
+    agents || agentsErr ? agentsSection() : null,
+  );
+}
+
+// Agents (#466): the coding agents on this laptop and whether box join has given each box's MCP
+// server and skill, with Join and Leave for all of them at once, as box join and box join --leave
+// do.
+const setUp = (s) => s.mcp && s.skill && s.hook;
+
+// An agent whose CLI isn't on PATH (its note) can get only the skill from Join, and Leave can't
+// take a server registered with it out.
+function agentLine(s) {
+  if (setUp(s)) return "box's tools and skill are set up";
+  if (!s.mcp && !s.skill) return "Not set up" + (s.note ? ": " + s.note + ", so Join can install only the skill" : "");
+  const missing = [!s.mcp && "MCP server", !s.skill && "skill", !s.hook && "hook"].filter(Boolean).join(" and ");
+  if (!s.note) return "Missing the " + missing + ": Join adds it";
+  return "Missing the " + missing + "; " + s.note + (s.mcp ? ", so Leave can't remove its MCP server" : ", so Join can install only the skill");
+}
+
+function agentRow(s) {
+  const part = !setUp(s) && (s.mcp || s.skill);
+  return row(s.name, [h("span", { class: "dot " + (setUp(s) ? "dot-on" : part ? "dot-warn" : "dot-off") }), " ", agentLine(s), h("span", { class: "muted" }, " · " + s.where)]);
+}
+
+// Join writes into other programs' config, so it says where first: the rows' folders, as box join
+// will find them.
+function confirmJoin(all, go) {
+  confirmDialog({
+    title: "Set box up in these agents?",
+    body: h(
+      "div",
+      null,
+      h("p", null, "box join registers box's MCP server, installs the box skill and adds Claude Code's hook, in:"),
+      h("ul", { class: "join-list" }, all.map((s) => h("li", null, s.name + " · ", h("code", null, s.where)))),
+      h("p", null, "Leave takes all of it out again."),
+    ),
+    action: "Join",
+    cancel: "Cancel",
+    danger: false,
+    run: go,
+  });
+}
+
+function agentsSection() {
+  const key = "agents";
+  const mine = busy === key;
+  if (!agents) return section("Agents", null, h("p", { class: "row-error", role: "alert" }, agentsErr));
+  const all = agents.agents;
+  if (!all.length)
+    return section(
+      "Agents",
+      null,
+      group(row("No Claude Code, Codex or Antigravity here", ["For another agent that speaks MCP, add this to its MCP config:", h("pre", { class: "conn-log" }, agents.manual.trim())])),
+    );
+  const some = all.some((s) => s.mcp || s.skill);
+  // An agent whose CLI isn't on PATH can have only the skill; Join can't do more for it.
+  const missing = all.some((s) => !s.skill || !s.hook || (!s.mcp && !s.note));
+  const controls = [
+    missing ? h("button", { class: "btn btn-sm btn-outline", type: "button", disabled: !!busy, "data-key": "agents-join", onclick: () => confirmJoin(all, () => run(key, "join")) }, mine && runningOp === "join" ? [icon("retry", "spin"), "Joining…"] : "Join") : null,
+    some
+      ? h(
+          "button",
+          {
+            class: "btn btn-sm btn-ghost",
+            type: "button",
+            disabled: !!busy,
+            "data-key": "agents-leave",
+            onclick: () => confirmDialog({ title: "Take box out of every agent?", body: "box join --leave removes box's MCP server, skill and Claude Code hook from every agent here. Sessions already open keep box's tools until they restart.", action: "Leave", run: () => run(key, "leave") }),
+          },
+          mine && runningOp === "leave" ? [icon("retry", "spin"), "Leaving…"] : "Leave",
+        )
+      : null,
+  ].filter(Boolean);
+  return section(
+    "Agents",
+    null,
+    group([
+      ...all.map(agentRow),
+      h(
+        "div",
+        { class: "row" },
+        h(
+          "div",
+          { class: "row-grid" },
+          h(
+            "div",
+            null,
+            h(
+              "p",
+              { class: "row-description" },
+              missing
+                ? ["Join gives each agent above box's tools and skill, and Claude Code its hook, as ", h("code", null, "box join"), " does. Sessions already open get them when they restart."]
+                : ["Leave takes them out again, as ", h("code", null, "box join --leave"), " does."],
+            ),
+            agentsErr ? h("p", { class: "row-error", role: "alert" }, agentsErr) : null,
+          ),
+          controls.length ? h("div", { class: "row-control conn-actions" }, controls) : null,
+        ),
+        outcome(key),
+      ),
+    ]),
   );
 }
 

@@ -2257,3 +2257,15 @@ a.hbar:hover .truncate {
     flex-direction: column;
   }
 }
+
+/* Join's confirm (#466): the folders box join writes into. */
+.dialog .join-list {
+  margin: 0.5rem 0;
+  padding-left: 1.25rem;
+  list-style: disc;
+  font-size: 0.8125rem;
+  overflow-wrap: anywhere;
+}
+.dialog .join-list + p {
+  margin-top: 0.5rem;
+}

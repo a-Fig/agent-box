@@ -144,6 +144,14 @@ pause) or removed. Secrets go to `box setup` on stdin and never come back to the
 tab, the page lists the hosts it knows and the commands. Where the fleet manager runs (#357) may
 move some of this later.
 
+Below them, **Agents** (#466) lists the coding agents `box join` would set up on the laptop
+(Claude Code, Codex, Antigravity, one row per config folder, T3 Code's Claude homes included) and
+whether box's MCP server, skill and (for Claude Code) hook are in each, read from the agents' own
+config files (`cmd/box/agents.go`), so it runs no agent CLI. **Join** and **Leave** (with a confirm) run `box join` and `box join --leave` for all
+of them at once, as the command does; there is no per-agent switch. An agent whose CLI isn't on
+PATH can get only the skill, and its row says so. With none found, the section shows the server
+entry to add by hand. Like the rest of the page it is in box app only.
+
 **A host's page** (`#fleet/<id>`, #289) holds everything the page knows about one host: its
 name, which the pencil beside it changes (#291), the mode switch, caps and room (the card
 Overview shows), its running jobs, queue and boxes, its boxd and tray builds with **Check for updates**, the enforcer, box sizes, caps, expiry times and GPU
