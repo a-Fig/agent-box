@@ -559,6 +559,42 @@ type notesResult struct {
 	Editable  bool                  `json:"editable,omitempty"`
 }
 
+// A Modal host's first notes (#500): what setting it up says about it that box doesn't show
+// elsewhere. Its cap, mode and GPU are in hosts.json and box status, so they aren't copied here,
+// where they would go stale.
+const modalNotes = "Modal cloud runner, metered: each run costs money, against the monthly cap box status shows. box sends runs here only when no owned host can start them, or when --host names it."
+
+var modalSpecs = map[string]string{"availability": "on demand; a run may wait seconds for a container"}
+
+// firstNotes writes host name's first notes as by box setup, only if it has none: the save from
+// revision 0 is refused once it has some. It returns the line setup prints, or "" without a
+// manager. A failure only says so: the host is set up either way.
+func (a *App) firstNotes(ctx context.Context, name, prose string, specs map[string]string) string {
+	client, err := a.configuredControllerClient()
+	if err != nil {
+		return fmt.Sprintf("notes: not written (%v)", err)
+	}
+	if client == nil {
+		return ""
+	}
+	id, err := a.hostNotesID(name)
+	if err != nil {
+		return fmt.Sprintf("notes: not written (%v)", err)
+	}
+	n, err := client.PutNotes(ctx, id, controller.PutNotesRequest{By: "box setup", Prose: prose, Specs: specs})
+	var api *controller.APIError
+	switch {
+	case errors.As(err, &api) && api.Status == http.StatusConflict:
+		return fmt.Sprintf("notes: %s has some already, kept as they are (box hosts notes %s)", name, name)
+	case errors.As(err, &api) && api.Status == http.StatusNotFound:
+		return "notes: not written: " + errNotesNotDeployed.Error()
+	case err != nil:
+		return fmt.Sprintf("notes: not written (%v); box hosts notes edit %s adds them later", err, name)
+	}
+	a.cacheHostNotes(n)
+	return fmt.Sprintf("notes: wrote %s's first notes; box hosts notes edit %s changes them", name, name)
+}
+
 // agentBy records which agent wrote a note: its harness and, when known, its session.
 func (a *App) agentBy() string {
 	by := "agent: " + cmp.Or(a.Client.Name, "cli")
