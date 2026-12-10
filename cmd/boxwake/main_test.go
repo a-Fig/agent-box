@@ -24,7 +24,8 @@ func TestLoadConfig(t *testing.T) {
 	for name, c := range map[string]struct{ body, want string }{
 		"no distro":           {`{"owners":["owner@example.com"]}`, "must name this host's WSL distro"},
 		"a distro with flags": {`{"distro":"agents --shutdown"}`, "must name this host's WSL distro"},
-		"off loopback":        {`{"distro":"agents","listen":"0.0.0.0:7790"}`, "must be a loopback address"},
+		"off loopback":        {`{"distro":"agents","listen":"0.0.0.0:7790"}`, "must be an IPv4 loopback address"},
+		"IPv6 loopback":       {`{"distro":"agents","listen":"[::1]:7790"}`, "must be an IPv4 loopback address"},
 		"any port":            {`{"distro":"agents","listen":"127.0.0.1:0"}`, "needs a port"},
 		"not JSON":            {`distro: agents`, "invalid character"},
 	} {

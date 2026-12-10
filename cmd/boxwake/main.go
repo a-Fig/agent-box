@@ -58,8 +58,9 @@ func loadConfig(path string) (config, error) {
 		c.Listen = defaultListen
 	}
 	host, port, err := net.SplitHostPort(c.Listen)
-	if ip := net.ParseIP(host); err != nil || ip == nil || !ip.IsLoopback() {
-		return c, fmt.Errorf("%s: listen %q must be a loopback address: tailscale serve is what puts the waker on the tailnet", path, c.Listen)
+	// IPv4, because that is the table viaServe reads to see who made a connection.
+	if ip := net.ParseIP(host); err != nil || ip == nil || !ip.IsLoopback() || ip.To4() == nil {
+		return c, fmt.Errorf("%s: listen %q must be an IPv4 loopback address: tailscale serve is what puts the waker on the tailnet", path, c.Listen)
 	}
 	if n, err := strconv.Atoi(port); err != nil || n < 1 || n > 65535 {
 		return c, fmt.Errorf("%s: listen %q needs a port for tailscale serve to proxy to", path, c.Listen)
@@ -105,8 +106,9 @@ func main() {
 	}
 	srv := &http.Server{
 		Addr:              cfg.Listen,
-		Handler:           (&wake.Server{Owners: cfg.Owners, Read: read, Logf: log.Printf}).Handler(),
+		Handler:           (&wake.Server{Owners: cfg.Owners, ViaServe: viaServe, Read: read, Logf: log.Printf}).Handler(),
 		ReadHeaderTimeout: 5 * time.Second,
+		IdleTimeout:       2 * time.Minute, // serve keeps its connections open between questions
 	}
 	// It holds nothing to finish or save, so it has no shutdown of its own: ending the
 	// process ends it.

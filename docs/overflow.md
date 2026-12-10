@@ -23,7 +23,33 @@ shutdown and the installer are later steps of #439, and aren't built yet.
 
 `boxwake` listens on loopback (`127.0.0.1:7790`). `tailscale serve` puts it on the tailnet over
 HTTPS and adds the caller's tailnet login, and `boxwake` answers only logins on its owner list,
-as boxd does. A request that didn't come through loopback, or carries no listed login, gets 403.
+as boxd does.
+
+`tailscale serve` is the only way in, so the login `boxwake` sees is always one Tailscale
+checked. Every program on the machine reaches a loopback port and can send the login header
+itself, so `boxwake` believes the header only on a connection Tailscale made. It looks the
+connection up in Windows's TCP table and checks the process at the other end: the Tailscale
+service's own, or the `tailscaled.exe` that service started, after it and in its session
+(2026-12-09: the proxy's connections belong to that second process). A connection anything else
+made gets 403 whatever it sends, and so does every request while Tailscale isn't running or the
+connection's owner can't be told.
+
+- What this stops is claiming someone else's login. It doesn't keep the machine's own programs
+  out: one that asks through serve's address (`https://<host>.<tailnet>.ts.net:7790`) is, to
+  Tailscale, the machine's own login, whichever Windows account runs it. It gets in if that
+  login is in `owners`, and gets 403 if not, as on a machine lent by someone else. An
+  administrator on the machine can get past all of it.
+- A page in a browser on any of an owner's devices can send a plain request through serve too.
+  It can't read the answer. Before the waker can start anything, a request that changes
+  something needs a header a page can't send (#439 step 4).
+- The serve entry must be the HTTP proxy, which writes the login header itself:
+  `tailscale serve --bg --https=7790 http://127.0.0.1:7790`. A TCP forward to that port
+  (`--tcp`, `--tls-terminated-tcp`) passes the caller's bytes through, login header included,
+  on a connection Tailscale made, so it would undo the check.
+- A request costs one read of the TCP table, one service query and usually one list of the
+  machine's processes, a few milliseconds together. The TCP table read is IPv4's, which is why
+  `listen` must be IPv4.
+- A request whose connection can't be traced to its owner is logged, once a minute at most.
 
 Its config is `boxwake.json`, beside the tray's `boxtray.json` (`%APPDATA%\agent-box` on Windows):
 
@@ -37,7 +63,7 @@ Its config is `boxwake.json`, beside the tray's `boxtray.json` (`%APPDATA%\agent
 - `distro` is the WSL distro that holds this host's runtime. `boxwake` looks at that one distro
   and no other.
 - `owners` are the tailnet logins allowed to ask. Empty lets nobody in.
-- `listen` (default `127.0.0.1:7790`) must be a loopback address.
+- `listen` (default `127.0.0.1:7790`) must be an IPv4 loopback address.
 - `disk` is a folder (not a file) on the drive that holds the distro's disk, for the free-space
   reading. The default is the system drive. One that can't be read stops `boxwake` at start.
 
@@ -66,9 +92,6 @@ Its config is `boxwake.json`, beside the tray's `boxtray.json` (`%APPDATA%\agent
   has no distro of that name (a mistyped `distro`, or `boxwake` started under another account;
   WSL's distros are per account). `box` treats anything but 200 as a waker that didn't answer and
   probes the host as it would any other.
-- Anyone who can reach the machine's loopback can ask while claiming a login, as with boxd. That
-  shows only this state. It gets a check on the request's host name before the waker can start
-  anything.
 
 On the `box` side, the host's `hosts.json` entry names the waker:
 `box hosts set <name> --wake https://<host>.<tailnet>.ts.net:7790`.
