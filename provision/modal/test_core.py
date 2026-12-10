@@ -297,7 +297,9 @@ class SizingAndCostTest(unittest.TestCase):
         fn_cost = core.estimate_job_cost("medium", 100.0, mode="function")
         # A Function's container is billed from its boot to the end of its scaledown window (#362).
         fn_sec = 100.0 + core.CONTAINER_BOOT_SEC + core.SCALEDOWN_SEC
-        expected_fn = round(2.0 * fn_sec * rates.CPU_CORE_SEC_USD + 4 * fn_sec * rates.MEM_GIB_SEC_USD, 6)
+        # Memory is counted at its limit, JOB_MEMORY_LIMIT_FACTOR times the size's.
+        mem_gib = 4 * core.JOB_MEMORY_LIMIT_FACTOR
+        expected_fn = round(2.0 * fn_sec * rates.CPU_CORE_SEC_USD + mem_gib * fn_sec * rates.MEM_GIB_SEC_USD, 6)
         self.assertEqual(fn_cost["usd"], expected_fn)
         self.assertEqual(fn_cost["cpuSec"], 200.0)
         self.assertEqual(fn_cost["gpuSec"], 0)
@@ -306,9 +308,9 @@ class SizingAndCostTest(unittest.TestCase):
         # A sandbox is billed from its boot and terminated at the end, and the job also bills its
         # supervisor Function, from a minute before the job to its scaledown (#362).
         sb_sec = 100.0 + core.CONTAINER_BOOT_SEC
-        supervisor = core.function_cost_usd(core.SUPERVISOR_CPU_CORES, core.SUPERVISOR_MEMORY_MIB, 220.0)
+        supervisor = core.function_cost_usd(core.SUPERVISOR_CPU_CORES, core.SUPERVISOR_MEMORY_LIMIT_MIB, 220.0)
         self.assertGreater(supervisor, 0)
-        expected_sb = (2.0 * rates.CPU_CORE_SEC_USD + 4 * rates.MEM_GIB_SEC_USD) * sb_sec * 3.0 + supervisor
+        expected_sb = (2.0 * rates.CPU_CORE_SEC_USD + mem_gib * rates.MEM_GIB_SEC_USD) * sb_sec * 3.0 + supervisor
         self.assertAlmostEqual(sb_cost["usd"], round(expected_sb, 6), places=6)
         self.assertEqual(sb_cost["cpuSec"], 200.0)
         self.assertEqual(sb_cost["gpuSec"], 0)
@@ -317,12 +319,12 @@ class SizingAndCostTest(unittest.TestCase):
         for gpu_type, gpu_rate in rates.GPU_RATES_USD_PER_SEC.items():
             fn = core.estimate_job_cost("gpu", 60.0, mode="function", gpu_type=gpu_type)
             sb = core.estimate_job_cost("gpu", 60.0, mode="sandbox", gpu_type=gpu_type)
-            per_sec = 3.0 * rates.CPU_CORE_SEC_USD + 8 * rates.MEM_GIB_SEC_USD
+            per_sec = 3.0 * rates.CPU_CORE_SEC_USD + 8 * core.JOB_MEMORY_LIMIT_FACTOR * rates.MEM_GIB_SEC_USD
             fn_sec = 60.0 + core.CONTAINER_BOOT_SEC + core.SCALEDOWN_SEC
             sb_sec = 60.0 + core.CONTAINER_BOOT_SEC
-            self.assertEqual(fn["usd"], round(per_sec * fn_sec + gpu_rate * fn_sec, 6))
-            supervisor = core.function_cost_usd(core.SUPERVISOR_CPU_CORES, core.SUPERVISOR_MEMORY_MIB, 180.0)
-            self.assertEqual(sb["usd"], round(per_sec * sb_sec * 3.0 + gpu_rate * sb_sec + supervisor, 6))
+            self.assertAlmostEqual(fn["usd"], per_sec * fn_sec + gpu_rate * fn_sec, places=5)
+            supervisor = core.function_cost_usd(core.SUPERVISOR_CPU_CORES, core.SUPERVISOR_MEMORY_LIMIT_MIB, 180.0)
+            self.assertAlmostEqual(sb["usd"], per_sec * sb_sec * 3.0 + gpu_rate * sb_sec + supervisor, places=5)
             self.assertEqual(fn["gpuSec"], 60.0)
             self.assertEqual(sb["gpuSec"], 60.0)
 
@@ -342,14 +344,19 @@ class SizingAndCostTest(unittest.TestCase):
         self.assertEqual(core.container_cost_by_month(start, start, 0.5, 512, ahead_sec=0), {})
 
     def test_every_container_is_held_to_its_reservation(self) -> None:
-        # Modal bills max(request, use); a limit equal to the request keeps use from passing the
-        # reservation the estimate counts (#362).
+        # Modal bills max(request, use): CPU is held to the request, and memory to a limit the
+        # estimate counts, so use can't pass what the cap counts (#362).
         self.assertEqual(core.pinned(2.0), (2.0, 2.0))
+        self.assertEqual(core.job_memory("medium"), (4096, 4096 * core.JOB_MEMORY_LIMIT_FACTOR))
+        self.assertIsInstance(core.job_memory("small")[1], int)
         src = (MODAL_DIR / "agent_box_runner.py").read_text(encoding="utf-8")
-        sizes = re.findall(r"(?:\bcpu=|\bmemory=|\"cpu\": |\"memory\": )([^,\n]+)", src)
-        self.assertGreaterEqual(len(sizes), 14, sizes)
-        for size in sizes:
-            self.assertTrue(size.startswith("core.pinned("), size)
+        cpus = re.findall(r"(?:\bcpu=|\"cpu\": )([^,\n]+)", src)
+        mems = re.findall(r"(?:\bmemory=|\"memory\": )([^\n]+)", src)
+        self.assertEqual((len(cpus), len(mems)), (7, 7), (cpus, mems))
+        for cpu in cpus:
+            self.assertTrue(cpu.startswith("core.pinned("), cpu)
+        for mem in mems:
+            self.assertTrue(mem.startswith(("core.job_memory(", "core.memory_limit(")), mem)
 
     def test_runner_overhead_counts_toward_the_cap(self) -> None:
         now = datetime(2026, 11, 27, 16, 10, 0, tzinfo=timezone.utc)

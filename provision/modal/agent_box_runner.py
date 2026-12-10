@@ -135,7 +135,10 @@ def _record_monthly_cost_best_effort(job_id: str, job: dict[str, Any]) -> None:
     ts = core.parse_rfc3339(job.get("endedAt")) or core.utc_now()
     month = core.month_key(ts)
     try:
-        with _VOLUME_LOCK:
+        # Cancel and stop come here from the endpoint: a hung commit mustn't hold them.
+        if not _VOLUME_LOCK.acquire(timeout=VOLUME_LOCK_WAIT_SEC):
+            raise TimeoutError("the Volume is busy")
+        try:
             core.write_cost_record(
                 COSTS_DIR,
                 month,
@@ -144,6 +147,8 @@ def _record_monthly_cost_best_effort(job_id: str, job: dict[str, Any]) -> None:
                 settled_at=core.format_rfc3339(ts),
             )
             jobs_volume.commit()
+        finally:
+            _VOLUME_LOCK.release()
     except Exception as exc:
         print(f"[box] warning: failed to commit cost ledger for {job_id}: {exc}", file=sys.stderr)
     try:
@@ -419,7 +424,7 @@ def _run_function_job(job_id: str) -> None:
 @app.function(
     image=base_image,
     cpu=core.pinned(core.SIZES["small"].cpu_cores),
-    memory=core.pinned(core.SIZES["small"].memory_mib),
+    memory=core.job_memory("small"),
     timeout=MAX_FUNCTION_TIMEOUT_SEC,
     volumes={JOBS_MOUNT: jobs_volume},
     retries=modal.Retries(max_retries=2),
@@ -431,7 +436,7 @@ def run_small(job_id: str) -> None:
 @app.function(
     image=base_image,
     cpu=core.pinned(core.SIZES["medium"].cpu_cores),
-    memory=core.pinned(core.SIZES["medium"].memory_mib),
+    memory=core.job_memory("medium"),
     timeout=MAX_FUNCTION_TIMEOUT_SEC,
     volumes={JOBS_MOUNT: jobs_volume},
     retries=modal.Retries(max_retries=2),
@@ -443,7 +448,7 @@ def run_medium(job_id: str) -> None:
 @app.function(
     image=base_image,
     cpu=core.pinned(core.SIZES["large"].cpu_cores),
-    memory=core.pinned(core.SIZES["large"].memory_mib),
+    memory=core.job_memory("large"),
     timeout=MAX_FUNCTION_TIMEOUT_SEC,
     volumes={JOBS_MOUNT: jobs_volume},
     retries=modal.Retries(max_retries=2),
@@ -455,7 +460,7 @@ def run_large(job_id: str) -> None:
 @app.function(
     image=base_image,
     cpu=core.pinned(core.SIZES["gpu"].cpu_cores),
-    memory=core.pinned(core.SIZES["gpu"].memory_mib),
+    memory=core.job_memory("gpu"),
     gpu=DEPLOYED_GPU_TYPE,
     timeout=MAX_FUNCTION_TIMEOUT_SEC,
     volumes={JOBS_MOUNT: jobs_volume},
@@ -501,7 +506,7 @@ def _drain_sandbox_log(sb: Any, remote_log: str, local_log: Path, offset: int) -
 @app.function(
     image=base_image,
     cpu=core.pinned(core.SUPERVISOR_CPU_CORES),
-    memory=core.pinned(core.SUPERVISOR_MEMORY_MIB),
+    memory=core.memory_limit(core.SUPERVISOR_MEMORY_MIB, core.SUPERVISOR_MEMORY_LIMIT_MIB),
     timeout=MAX_FUNCTION_TIMEOUT_SEC,
     volumes={JOBS_MOUNT: jobs_volume},
     retries=0,
@@ -535,7 +540,7 @@ def run_sandbox_job(job_id: str) -> None:
         sb_kwargs: dict[str, Any] = {
             "image": base_image,
             "cpu": core.pinned(size_spec.cpu_cores),
-            "memory": core.pinned(size_spec.memory_mib),
+            "memory": core.job_memory(rec["size"]),
             "timeout": total_timeout,
             "app": app,
         }
@@ -633,8 +638,26 @@ def run_sandbox_job(job_id: str) -> None:
                     tail=tail,
                     keep_sec=effective_keep,
                 )
-                if _save_job_if_not_cancelled(job_id, latest) and effective_keep == 0:
-                    _record_monthly_cost_best_effort(job_id, latest)
+                if _save_job_if_not_cancelled(job_id, latest):
+                    if effective_keep == 0:
+                        _record_monthly_cost_best_effort(job_id, latest)
+                    else:
+                        # Record the cost through the keep now, so a supervisor that dies while
+                        # keeping can't leave it out of the budget; the settle below replaces it.
+                        started = core.parse_rfc3339(latest.get("startedAt"))
+                        ran = max(0.0, (core.utc_now() - started).total_seconds()) if started else 0.0
+                        _record_monthly_cost_best_effort(
+                            job_id,
+                            {
+                                **latest,
+                                "cost": core.estimate_job_cost(
+                                    latest.get("size", "medium"),
+                                    ran + effective_keep,
+                                    "sandbox",
+                                    latest.get("gpuType", DEPLOYED_GPU_TYPE),
+                                ),
+                            },
+                        )
 
         # Hold the sandbox for keepSec, then settle total sandbox lifetime cost before terminating.
         if effective_keep > 0 and not _is_cancelled(job_id):
@@ -1039,7 +1062,7 @@ def app_factory(backend: Any = None, admission_lock: asyncio.Lock | None = None)
 @app.function(
     image=base_image,
     cpu=core.pinned(core.WEB_CPU_CORES),
-    memory=core.pinned(core.WEB_MEMORY_MIB),
+    memory=core.memory_limit(core.WEB_MEMORY_MIB, core.WEB_MEMORY_LIMIT_MIB),
     min_containers=0,
     max_containers=1,
     volumes={JOBS_MOUNT: jobs_volume},
@@ -1054,9 +1077,9 @@ def web_app():
 def _bill_web_container() -> None:
     """Count this web container's own uptime toward the monthly cap, as Modal bills it (#362).
 
-    Job costs leave out the endpoint, so the cap let real spend run about twice the set amount
+    Job costs left out the endpoint, so the cap let real spend run about twice the set amount
     in the 2026-11-30 live test. A thread writes the container's spend so far, counted from
-    its boot and ahead to cover the next write, to the Dict and the Volume ledger every tick, under an ID of its own that the
+    its boot and ahead to cover the next write, to the Dict and the Volume ledger each tick, under an ID of its own that the
     budget sums with the jobs'.
     """
     cost_id = core.runner_cost_id("web", os.environ.get("MODAL_TASK_ID") or uuid.uuid4().hex)
@@ -1064,16 +1087,21 @@ def _bill_web_container() -> None:
 
     def bill() -> None:
         now = core.utc_now()
-        by_month = core.container_cost_by_month(started, now, core.WEB_CPU_CORES, core.WEB_MEMORY_MIB)
+        by_month = core.container_cost_by_month(started, now, core.WEB_CPU_CORES, core.WEB_MEMORY_LIMIT_MIB)
         for month, usd in by_month.items():
             try:
                 state_dict[core.cost_entry_key(month, cost_id)] = usd
             except Exception as exc:
                 print(f"[box] warning: failed to record endpoint spend: {exc}", file=sys.stderr)
-        with _VOLUME_LOCK:
+        # The Dict has it already; a request's reload that hangs mustn't stop the ticks.
+        if not _VOLUME_LOCK.acquire(timeout=VOLUME_LOCK_WAIT_SEC):
+            raise TimeoutError("the Volume is busy")
+        try:
             for month, usd in by_month.items():
                 core.write_cost_record(COSTS_DIR, month, cost_id, usd, settled_at=core.format_rfc3339(now))
             jobs_volume.commit()
+        finally:
+            _VOLUME_LOCK.release()
 
     def loop() -> None:
         while True:

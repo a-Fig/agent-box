@@ -57,9 +57,11 @@ Several limits stack, so one mistake doesn't become a bill:
   - the runner's web endpoint, for as long as its container is up, plus its boot and two
     minutes ahead.
 
-  Modal bills CPU and memory at the higher of what a container reserves and what it uses. The
-  runner holds every container to its reservation (a `(request, limit)` pair), so use can't
-  pass what the estimate counts. Modal's own bill can still differ, since it adds things box
+  Modal bills CPU and memory at the higher of what a container reserves and what it uses, so
+  the runner gives every container limits (`(request, limit)` pairs) and the estimate counts
+  them: CPU is held to the size's cores, and memory may reach twice the size's (the runner's own
+  containers get more room, since they hold whole bundles and logs). A job past its memory
+  limit is killed. Modal's own bill can still differ, since it adds things box
   doesn't see. Modal's billing report can't replace the estimate: it is for Team and
   Enterprise plans only, and reports only whole days or hours.
 - **`warnAt`** (default 0.75): the fraction of the cap at which `box status` shows "warning".
@@ -73,11 +75,11 @@ Several limits stack, so one mistake doesn't become a bill:
 - **A hard limit in Modal itself.** It's the backstop box can't bypass, and it holds even if
   box's estimate is short. A workspace Owner or Manager sets it on Modal's Usage & Billing page
   ([Modal's budgets guide](https://modal.com/docs/guide/budgets)):
-  - a **workspace spend limit** caps what you pay after credits. At that limit, Modal stops work
-    that would cost more.
-  - a **workspace budget** caps all usage in the billing cycle, counted before credits. Without
-    a custom spend limit, the spend limit is the budget minus credits. So a budget at or below
-    your monthly credit means Modal stops work before you pay anything.
+  - a **workspace spend limit** caps what you pay after credits: at that limit, Modal stops
+    workloads that would cost more out of pocket. Set one, such as $0 to stay within the free
+    credit. Without a custom one, Modal uses the cycle's usage limit minus credits.
+  - a **workspace budget**, shown as the usage limit, caps all usage in the billing cycle,
+    counted before credits. Modal calls it the workspace's hard outer cap.
 
 `box setup modal` sets `capUSD`, `maxConcurrent`, `maxTimeoutSec`, `keepSec` and `mode` through
 the runner's `PUT /v1/config`; running it again with new flags changes them.
@@ -116,8 +118,8 @@ What it does:
 5. Adds the host to `hosts.json`, keeping every existing host and field. Without a
    `hosts.json`, box used only the default host (`BOX_REMOTE`, `pc`), so that host goes in first.
    Re-running updates the entry's endpoint, token file and mode and keeps its priority.
-6. Reminds you to set a hard limit in Modal too: a workspace budget and a workspace spend limit
-   (Budget guardrails, above).
+6. Reminds you to set a hard limit in Modal too: a workspace spend limit (Budget guardrails,
+   above).
 
 Then `box status` lists the runner, and `box run` sends work there when owned hosts can't take
 it.

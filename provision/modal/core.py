@@ -109,10 +109,17 @@ SIZE_ORDER = ("small", "medium", "large", "gpu")
 
 # The runner's own containers, which Modal bills like any Function (#362): the web endpoint, and
 # the supervisor each sandbox job runs in. agent_box_runner.py reserves them at these sizes.
+# Each is (request, limit) for memory: Modal kills a container at its memory limit, and these
+# hold whole bundles and logs, so the limit leaves room, and the estimate counts the limit.
 WEB_CPU_CORES = 0.5
 WEB_MEMORY_MIB = 512
+WEB_MEMORY_LIMIT_MIB = 2048
 SUPERVISOR_CPU_CORES = 0.25
 SUPERVISOR_MEMORY_MIB = 256
+SUPERVISOR_MEMORY_LIMIT_MIB = 1024
+# A job may use up to this many times its size's memory before Modal kills it, and the estimate
+# counts that much; a size's memory is about a quarter of its cost.
+JOB_MEMORY_LIMIT_FACTOR = 2
 # A sandbox's supervisor starts before its job does (spawn, image, Sandbox.create); this much of
 # that is counted on top of the job's own run time, erring high.
 SUPERVISOR_START_SEC = 60.0
@@ -127,14 +134,25 @@ OVERHEAD_TICK_SEC = 60.0
 OVERHEAD_AHEAD_SEC = CONTAINER_BOOT_SEC + 2 * OVERHEAD_TICK_SEC
 
 
-def pinned(amount: float) -> tuple[float, float]:
-    """A Modal (request, limit) pair holding a container to what it reserves.
+def pinned(cores: float) -> tuple[float, float]:
+    """A Modal CPU (request, limit) pair holding a container to the cores it reserves.
 
     Modal bills CPU and memory at the higher of the request and the use, and a container may
-    otherwise burst 16 cores past its request, so without the limit the cap's estimate, which
-    counts the reservation, could run low (#362).
+    otherwise burst 16 cores past its request, so without the limit the cap's estimate could
+    run low (#362).
     """
-    return (amount, amount)
+    return (cores, cores)
+
+
+def memory_limit(request_mib: int, limit_mib: int) -> tuple[int, int]:
+    """A Modal memory (request, limit) pair; the estimate counts the limit (#362)."""
+    return (int(request_mib), int(limit_mib))
+
+
+def job_memory(size: str) -> tuple[int, int]:
+    """A job's memory request (its size) and limit (JOB_MEMORY_LIMIT_FACTOR times that)."""
+    mib = SIZES[size].memory_mib
+    return memory_limit(mib, mib * JOB_MEMORY_LIMIT_FACTOR)
 
 
 def utc_now(now: datetime | None = None) -> datetime:
@@ -668,11 +686,11 @@ def estimate_job_cost(
     # Function, which starts first and scales down after (#362).
     billed = sec + CONTAINER_BOOT_SEC + (SCALEDOWN_SEC if mode == "function" else 0.0)
     cpu_cost = spec.cpu_cores * billed * CPU_CORE_SEC_USD * mult
-    mem_cost = spec.mem_gib * billed * MEM_GIB_SEC_USD * mult
+    mem_cost = spec.mem_gib * JOB_MEMORY_LIMIT_FACTOR * billed * MEM_GIB_SEC_USD * mult
     gpu_cost = GPU_RATES_USD_PER_SEC[gpu_type] * billed if spec.gpu else 0.0
     supervisor_cost = (
         function_cost_usd(
-            SUPERVISOR_CPU_CORES, SUPERVISOR_MEMORY_MIB, sec + SUPERVISOR_START_SEC + SCALEDOWN_SEC
+            SUPERVISOR_CPU_CORES, SUPERVISOR_MEMORY_LIMIT_MIB, sec + SUPERVISOR_START_SEC + SCALEDOWN_SEC
         )
         if mode == "sandbox"
         else 0.0
