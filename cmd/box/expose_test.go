@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"net/http"
 	"strings"
@@ -68,3 +69,83 @@ func TestExposeSaysWhenTheHostNeverOpensThePort(t *testing.T) {
 		t.Fatalf("err %v, key %q", err, cfg[jobrun.PortKey])
 	}
 }
+
+func exposeTool(a *App, args string) map[string]any {
+	return callTool(context.Background(), a, json.RawMessage(`{"name":"box_expose","arguments":`+args+`}`), nil)
+}
+
+func toolText(res map[string]any) (string, bool) {
+	c := res["content"].([]map[string]any)
+	isErr, _ := res["isError"].(bool)
+	return c[0]["text"].(string), isErr
+}
+
+// box_expose publishes only this worktree's boxes: the repo's box or one of
+// its throwaways, never another repo's, which the owner's box expose can (#190).
+func TestBoxExposeTargetsOnlyThisReposBoxes(t *testing.T) {
+	dir := newRepoWithOrigin(t, "my-repo", "https://example.com/me/my-repo.git")
+	rp, err := openRepo(context.Background(), execRunner{}, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := &fakePC{t: t, insts: []instance{
+		{Name: "my-repo", Status: "Running", Config: map[string]string{jobrun.RepoOriginKey: rp.OriginKey}},
+		{Name: "my-repo-ab12", Status: "Running", Config: map[string]string{}},
+		{Name: "my-repo-next", Status: "Running", Config: map[string]string{}},
+		{Name: "other", Status: "Running", Config: map[string]string{}},
+	}}
+	a, _ := testApp(f)
+	for box, ok := range map[string]bool{"": true, "my-repo": true, "my-repo-ab12": true, "my-repo-next": false, "other": false, "my-repo-ab12x": false} {
+		got, err := a.exposeTarget(context.Background(), dir, box)
+		if (err == nil) != ok {
+			t.Errorf("box %q: %q, %v", box, got, err)
+		}
+	}
+	// A box of this name that records another repo's origin is that repo's.
+	f.insts[0].Config[jobrun.RepoOriginKey] = "another"
+	if _, err := a.exposeTarget(context.Background(), dir, ""); err == nil || !strings.Contains(err.Error(), "another repo") {
+		t.Errorf("another origin: %v", err)
+	}
+	if _, err := a.exposeTarget(context.Background(), "", ""); err == nil {
+		t.Error("no dir was accepted")
+	}
+}
+
+// The tool takes a port or off, and publishes through the CLI's own path.
+func TestBoxExposeTool(t *testing.T) {
+	dir := newRepoWithOrigin(t, "my-repo", "")
+	cfg := map[string]string{}
+	f := &fakePC{t: t, insts: []instance{{Name: "my-repo", Status: "Running", Config: cfg}}}
+	a, _ := testApp(f)
+	a.dashboardURL = "https://pc.example.ts.net"
+	a.HTTP = func(r *http.Request) (*http.Response, error) {
+		body := `{"boxes":[{"name":"my-repo","port":8000,"publicPort":7801}]}`
+		if cfg[jobrun.PortKey] == "" {
+			body = `{"boxes":[{"name":"my-repo"}]}`
+		}
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
+	}
+	for args, want := range map[string]string{
+		`{"dir":` + jsonQuote(dir) + `}`:                           "port must be 1-65535",
+		`{"dir":` + jsonQuote(dir) + `,"port":70000}`:              "port must be 1-65535",
+		`{"dir":` + jsonQuote(dir) + `,"port":8000,"off":true}`:    "not both",
+		`{"dir":` + jsonQuote(dir) + `,"port":8000,"box":"other"}`: "isn't this repo's box",
+	} {
+		if text, isErr := toolText(exposeTool(a, args)); !isErr || !strings.Contains(text, want) {
+			t.Errorf("%s: %q", args, text)
+		}
+	}
+	if cfg[jobrun.PortKey] != "" {
+		t.Fatalf("a refused call set the port: %q", cfg[jobrun.PortKey])
+	}
+	text, isErr := toolText(exposeTool(a, `{"dir":`+jsonQuote(dir)+`,"port":8000}`))
+	if isErr || cfg[jobrun.PortKey] != "8000" || !strings.Contains(text, "https://pc.example.ts.net:7801/ -> port 8000 of my-repo (your tailnet login only") {
+		t.Fatalf("publish: %q, key %q", text, cfg[jobrun.PortKey])
+	}
+	text, isErr = toolText(exposeTool(a, `{"dir":`+jsonQuote(dir)+`,"off":true}`))
+	if isErr || cfg[jobrun.PortKey] != "" || !strings.Contains(text, "publishes no port now") {
+		t.Fatalf("off: %q, key %q", text, cfg[jobrun.PortKey])
+	}
+}
+
+func jsonQuote(s string) string { b, _ := json.Marshal(s); return string(b) }

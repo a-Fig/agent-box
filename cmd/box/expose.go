@@ -3,10 +3,13 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/a-Fig/agent-box/internal/dash"
@@ -79,3 +82,35 @@ func (a *App) publicPort(ctx context.Context, state, name string, port int) (pub
 	}
 	return 0, false
 }
+
+// exposeTarget is the box box_expose may publish for the worktree at dir: the
+// repo's box, or one of its throwaways (<repo box>-<4 hex>). An agent's tool
+// never reaches another repo's box, which box expose, the owner's command,
+// can (#190). A box that records its repo's origin must record this one's.
+func (a *App) exposeTarget(ctx context.Context, dir, box string) (string, error) {
+	if dir == "" {
+		return "", errors.New("dir is required: box_expose publishes this worktree's box")
+	}
+	rp, err := openRepo(ctx, a.R, dir)
+	if err != nil {
+		return "", err
+	}
+	if box == "" {
+		box = rp.Name
+	}
+	suffix, throwaway := strings.CutPrefix(box, rp.Name+"-")
+	if box != rp.Name && !(throwaway && throwawaySuffix.MatchString(suffix)) {
+		return "", fmt.Errorf("%s isn't this repo's box: box_expose publishes %s or one of its throwaways (%s-xxxx)", box, rp.Name, rp.Name)
+	}
+	origin, err := a.incusOK(ctx, "config", "get", a.target(box), jobrun.RepoOriginKey)
+	if err != nil {
+		return "", fmt.Errorf("%s: %w", box, err)
+	}
+	if o := strings.TrimSpace(origin); o != "" && rp.OriginKey != "" && o != rp.OriginKey {
+		return "", fmt.Errorf("%s belongs to another repo with the same name", box)
+	}
+	return box, nil
+}
+
+// throwawaySuffix is what box adds to a repo box's name for a throwaway.
+var throwawaySuffix = regexp.MustCompile(`^[0-9a-f]{4}$`)

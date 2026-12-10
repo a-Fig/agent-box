@@ -98,6 +98,12 @@ var tools = []tool{
 		"remotePath": str("Linux path in the box. A relative path starts at the job's checkout (/work/<repo>); an absolute path starts with /."),
 		"localDir":   str("Absolute path of the local directory to copy into; created if missing."),
 	}, "from", "remotePath", "localDir"), nil},
+	{"box_expose", "Publish one port of this worktree's box at an https address on the tailnet, as box expose does, or close it with off: true. Only the PC's owner can open the address; nothing is published until you ask. Turn it off when you're done.", obj(map[string]any{
+		"dir":  str("Absolute path of your git worktree: the box is this repo's."),
+		"port": integer("Port in the box to publish, 1-65535."),
+		"off":  map[string]any{"type": "boolean", "description": "Close the box's published port instead."},
+		"box":  str("This repo's box (the default) or one of its throwaways, by name."),
+	}, "dir"), nil},
 }
 
 // sizeArg is the size property of box_new and box_run.
@@ -314,6 +320,8 @@ type toolArgs struct {
 	Reason  string            `json:"reason"`
 	Push    *bool             `json:"push"`
 	Queue   *bool             `json:"queue"`
+	Port    *int              `json:"port"`
+	Off     bool              `json:"off"`
 }
 
 // pageResult reports a box_job log page: the summary line, then the bytes.
@@ -472,6 +480,26 @@ func callTool(ctx context.Context, base *App, params json.RawMessage, notify fun
 	}
 
 	switch p.Name {
+	case "box_expose":
+		port := 0
+		switch {
+		case args.Off && args.Port != nil:
+			return textResult("give port or off: true, not both", true)
+		case !args.Off && (args.Port == nil || *args.Port < 1 || *args.Port > 65535):
+			return textResult("port must be 1-65535, or pass off: true to close it", true)
+		case !args.Off:
+			port = *args.Port
+		}
+		box, err := a.exposeTarget(ctx, args.Dir, args.Box)
+		if err != nil {
+			return textResult(err.Error(), true)
+		}
+		if err := a.Expose(ctx, box, port); err != nil {
+			return textResult(withWarnings(strings.TrimRight(out.String()+err.Error(), "\n")), true)
+		}
+		res := textResult(withWarnings(strings.TrimRight(out.String(), "\n")), false)
+		res["structuredContent"] = map[string]any{"box": box, "port": port}
+		return res
 	case "box_status":
 		st, err := a.fleetStatus(ctx, args.Dir, false)
 		if err != nil {
