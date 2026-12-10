@@ -1264,7 +1264,10 @@ a.file-row:focus-visible .file-get {
 .dialog .port-field {
   margin-top: 1rem;
 }
-/* New box's fields (#462): a label over its input, one under another. */
+/* New box's fields (#462): Box or Service under the title, then a label over each input. */
+.dialog > .segmented {
+  margin-top: 0.75rem;
+}
 .dialog .new-field {
   display: grid;
   justify-items: start;

@@ -408,7 +408,7 @@ function newBoxDialog() {
     size = id;
     sizes.set(id);
     const s = specs.find((x) => (id === "gpu" ? x.gpu : x.name === id && !x.gpu));
-    const what = s ? s.sharedCpus + " CPUs in Shared (" + s.fullCpus + " in Full), " + bytes(s.memory) + " of memory." : "";
+    const what = s ? plural(s.sharedCpus, "CPU") + " in Shared (" + s.fullCpus + " in Full), " + bytes(s.memory) + " of memory." : "";
     sizeAbout.textContent = id === "gpu" ? what + " Holds the PC's GPU until it goes; agents' GPU runs wait meanwhile." : what;
   };
   const kinds = seg(
@@ -441,6 +441,7 @@ function newBoxDialog() {
     for (const f of serviceFields) f.hidden = !svc;
     name.placeholder = svc ? "search" : "made up if empty";
     nameAbout.textContent = svc ? "Its address and box rm use it." : "";
+    nameAbout.hidden = !svc;
     // A service can't hold the GPU, and is small unless asked.
     for (const b of sizes.btns) b.hidden = svc && b.dataset.id === "gpu";
     pickSize(svc ? (size === "gpu" || size === "medium" ? "small" : size) : size);
