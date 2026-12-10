@@ -49,7 +49,7 @@ func TestNewWithoutRoomExits75(t *testing.T) {
 	if code := run(context.Background(), a, []string{"new", "--size", "large"}, nil); code != exitPaused {
 		t.Fatalf("box new = %d\n%s", code, out)
 	}
-	if !strings.Contains(out.String(), "refused: no room on the PC for a large box (Error: Failed checking") ||
+	if !strings.Contains(out.String(), "refused: no room for a large box (Error: Failed checking") ||
 		!strings.Contains(out.String(), "nothing started") || strings.Contains(out.String(), "appears to fit") {
 		t.Errorf("output = %s", out)
 	}
@@ -95,7 +95,7 @@ func TestRunWithoutRoomExits75(t *testing.T) {
 			if r.Capacity == nil || strings.Join(r.Capacity.Limits, ",") != "memory" {
 				t.Fatalf("single-host capacity = %+v", r.Capacity)
 			}
-			if !strings.Contains(out.String(), "box: refused: no room on the PC for a") || f.pushed != 0 {
+			if !strings.Contains(out.String(), "box: refused: no room for a") || f.pushed != 0 {
 				t.Errorf("output = %s", out)
 			}
 		})

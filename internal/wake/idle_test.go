@@ -195,6 +195,10 @@ func TestStartDuringAnIdleShutdownFollowsIt(t *testing.T) {
 	if starts, stops := read.counts(); starts != 1 || stops != 1 {
 		t.Fatalf("%d starts, %d stops: want the shutdown, then one start", starts, stops)
 	}
+	// That start set the boxes' caps, from a reading taken after the shutdown.
+	if got := read.limited(); len(got) != 1 || got[0] != "10 CPUs, 5GiB" {
+		t.Fatalf("caps set by the start that followed the shutdown: %v", got)
+	}
 }
 
 // A shutdown that fails leaves the runtime up and says so; the next spell tries again.

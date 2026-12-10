@@ -140,7 +140,7 @@ func wakingApp(t *testing.T, states ...wake.State) (a *App, incus, posts *int) {
 		st := states[min(next, len(states)-1)]
 		code := 200
 		switch {
-		case req.Method == http.MethodPost && req.URL.String() == testWakeURL+"/v1/start":
+		case req.Method == http.MethodPost && strings.HasPrefix(req.URL.String(), testWakeURL+"/v1/start"):
 			if req.Header.Get(wake.StartHeader) != "1" {
 				t.Errorf("a start without the %s header", wake.StartHeader)
 			}
@@ -247,7 +247,7 @@ func TestStatusShowsAnAsleepHost(t *testing.T) {
 	var out strings.Builder
 	writeFleet(&out, s.Hosts)
 	want := "hosts: 0 available, 1 of 1 reachable\n" +
-		"  laptop (laptop/agents, overflow): priority -1, asleep, runtime off for 2h10m; machine 12% CPU, 9.5GiB of 16GiB RAM free, 80GiB disk free\n"
+		"  laptop (laptop/agents, overflow): priority -1, asleep, runtime off for 2h10m; machine 12% CPU, 9.5GiB of 16GiB RAM free, 80GiB disk free; room for a medium box\n"
 	if out.String() != want {
 		t.Fatalf("writeFleet:\n%s\nwant:\n%s", out.String(), want)
 	}
@@ -270,7 +270,7 @@ func TestAsleepLine(t *testing.T) {
 	for want, row := range map[string]fleetHostStatus{
 		"asleep, runtime starting for 40s":                     {Runtime: wake.Starting, RuntimeSince: &since},
 		"asleep, runtime failed (incus didn't answer in 3m0s)": {Runtime: wake.Failed, RuntimeReason: "incus didn't answer in 3m0s"},
-		"asleep, runtime off; machine 3% CPU, 1GiB of 8GiB RAM free, 20GiB disk free (read 7m ago)": {
+		"asleep, runtime off; machine 3% CPU, 1GiB of 8GiB RAM free, 20GiB disk free (read 7m ago); no room for a box now": {
 			Runtime: wake.Off, Machine: &wake.Machine{At: wakeTestNow.Add(-7 * time.Minute), CPUPct: 3, MemTotal: 8 << 30, MemFree: 1 << 30, DiskFree: 20 << 30},
 		},
 	} {
@@ -501,5 +501,55 @@ func TestBoxBypassReadsTheDrainKeyOnAnOverflowDefaultHost(t *testing.T) {
 	if err != nil || r.Code != exitPaused || len(pc.startJobs) != 0 ||
 		!strings.Contains(out.String(), "box: refused: pc began shutting down after idling; nothing started. A run without --box, or with --host, wakes it") {
 		t.Fatalf("result %+v, %v after %d job starts\n%s", r, err, len(pc.startJobs), out.String())
+	}
+}
+
+// An asleep host whose machine hasn't room for the run now is full for it: nothing wakes it,
+// and a smaller run that fits still may. A reading with no machine is left to the waker.
+func TestAsleepHostOnABusyMachineIsFullForTheRun(t *testing.T) {
+	busy := wake.State{Runtime: wake.Off, Since: wakeTestNow,
+		Machine: &wake.Machine{At: wakeTestNow, CPUs: 16, CPUPct: 20, MemTotal: 16 << 30, MemFree: 5 << 30, DiskFree: 40 << 30}}
+	a, incus := wakeTestApp(t, busy, nil)
+	medium := pickRequest{Size: pickTestSize(t, "medium"), Queue: true, Wake: true}
+	cands := a.probeFleetCandidates(context.Background(), []fleetHost{overflowLaptop()}, medium, "")
+	want := "asleep, and its machine is in use: 5.0GiB RAM free, and a medium box needs 4GiB with 3.0GiB kept back"
+	if got := cands[0]; got.Asleep != nil || got.Unavailable != want || *incus != 0 {
+		t.Fatalf("candidate for a medium run = %+v after %d Incus calls", got, *incus)
+	}
+	if p := pickFleetHost(cands, medium); p.Action != pickRefuse || !strings.Contains(p.Reason, want) {
+		t.Fatalf("pick = %+v, want a refusal that says why", p)
+	}
+	small := medium
+	small.Size = pickTestSize(t, "small")
+	cands = a.probeFleetCandidates(context.Background(), []fleetHost{overflowLaptop()}, small, "")
+	if p := pickFleetHost(cands, small); cands[0].Asleep == nil || p.Action != pickStart || p.Reason != "waking laptop" {
+		t.Fatalf("a small run: candidate %+v, pick %+v; want it to wake the laptop", cands[0], p)
+	}
+}
+
+// The waker reads the machine afresh and may refuse a start box thought would fit. The run
+// then goes on without the host, and the agent is told why.
+func TestWakeRefusedByABusyMachineLeavesTheHostOut(t *testing.T) {
+	shortWakes(t)
+	a, incus := wakeTestApp(t, wake.State{}, nil)
+	var asked []string
+	a.HTTP = func(req *http.Request) (*http.Response, error) {
+		asked = append(asked, req.Method+" "+req.URL.RequestURI())
+		return &http.Response{StatusCode: http.StatusConflict, Body: io.NopCloser(strings.NewReader("2.0GiB RAM free, and a large box needs 8GiB with 3.0GiB kept back\n"))}, nil
+	}
+	var said strings.Builder
+	a.Err = &said
+	req := pickRequest{Size: pickTestSize(t, "large"), Queue: true, Wake: true}
+	off := wake.State{Runtime: wake.Off, Since: wakeTestNow}
+	got := a.wakeCandidate(context.Background(), fleetCandidate{Host: overflowLaptop(), Priority: overflowPriority, Reachable: true, Asleep: &off}, req, "")
+	want := "its machine is in use: 2.0GiB RAM free, and a large box needs 8GiB with 3.0GiB kept back"
+	if got.Asleep != nil || !got.Reachable || got.Unavailable != want || *incus != 0 {
+		t.Fatalf("after the refusal: %+v, %d Incus calls", got, *incus)
+	}
+	if !slices.Equal(asked, []string{"POST /v1/start?size=large"}) {
+		t.Fatalf("asked the waker %v, want one start that names the size", asked)
+	}
+	if !strings.Contains(said.String(), "box: laptop: "+want) {
+		t.Fatalf("the agent was told %q", said.String())
 	}
 }
