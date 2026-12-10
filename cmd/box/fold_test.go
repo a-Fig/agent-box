@@ -1,0 +1,45 @@
+package main
+
+import (
+	"strings"
+	"testing"
+)
+
+func TestFold(t *testing.T) {
+	for _, tc := range []struct{ name, in, want string }{
+		{"a run with timestamps",
+			"start\n07:39:04.554 peer: sync\n07:39:04.604 peer: sync\n07:39:12.604 peer: sync\nend\n",
+			"start\n07:39:04.554 peer: sync\n(the line above repeated 2 more times, the last at 07:39:12.604)\nend\n"},
+		{"identical lines",
+			"x\nx\nx\nx\n",
+			"x\n(the line above repeated 3 more times)\n"},
+		{"two aren't folded", "a\na\nb\n", "a\na\nb\n"},
+		{"blank lines aren't folded", "\n\n\n\n", "\n\n\n\n"},
+		{"RFC 3339 and Go log stamps",
+			"2026-11-29T07:39:04Z a\n2026-11-29T07:39:05.1+01:00 a\n2026/11/29 07:39:06 a\n",
+			"2026-11-29T07:39:04Z a\n(the line above repeated 2 more times, the last at 2026/11/29 07:39:06)\n"},
+		{"a number isn't a timestamp", "12 a\n13 a\n14 a\n", "12 a\n13 a\n14 a\n"},
+		{"a run at the end without a newline", "ok\nb\nb\nb", "ok\nb\n(the line above repeated 2 more times)"},
+		{"CRLF", "a\r\na\r\na\r\n", "a\r\n(the line above repeated 2 more times)\n"},
+		{"empty", "", ""},
+	} {
+		if got := fold(tc.in); got != tc.want {
+			t.Errorf("%s: fold(%q) = %q, want %q", tc.name, tc.in, got, tc.want)
+		}
+	}
+}
+
+// A result's tail is folded before the failing-digest cut, so the cut keeps more of the output;
+// the failing test's own lines stay (#330).
+func TestResultFoldsTail(t *testing.T) {
+	log := "--- FAIL: TestX (0.1s)\n    x_test.go:9: boom\n" + strings.Repeat("07:39:04.554 daemon: retry\n", 500) + "FAIL\n"
+	text := jobResult(JobResult{Job: "j", State: stateDone, Code: 1, Digest: "FAIL: 1 of 1 tests failed (go test)\n"}, nil, log, nil)["content"].([]map[string]any)[0]["text"].(string)
+	for _, want := range []string{"x_test.go:9: boom", "(the line above repeated 499 more times, the last at 07:39:04.554)", "\nFAIL\n"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("result lacks %q:\n%s", want, text)
+		}
+	}
+	if strings.Contains(text, "output cut") {
+		t.Errorf("the folded tail was cut as well:\n%s", text)
+	}
+}
