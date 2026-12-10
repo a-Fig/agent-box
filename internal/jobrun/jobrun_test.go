@@ -64,7 +64,7 @@ func TestPayloadIncludesDigestWrappers(t *testing.T) {
 // quote-heavy command past Windows' 32,767-character command line (#378).
 func TestStartScriptPassesThePayloadAsOneArgument(t *testing.T) {
 	start := func(payload string) string {
-		return StartScript("/work", "my-repo.20261125-120000-abcd", "20261125-120000-abcd", "my-repo", payload)
+		return StartScript("/work", "my-repo.20261125-120000-abcd", "20261125-120000-abcd", "my-repo", payload, false)
 	}
 	payload := `python3 -c 'print("it'\''s")'`
 	got := start(payload)
@@ -77,7 +77,7 @@ func TestStartScriptPassesThePayloadAsOneArgument(t *testing.T) {
 }
 
 func TestStartScriptRecordsCheckoutOwnerUnderLock(t *testing.T) {
-	got := StartScript("/work", "my-repo.20261125-120000-abcd", "20261125-120000-abcd", "my-repo", "true")
+	got := StartScript("/work", "my-repo.20261125-120000-abcd", "20261125-120000-abcd", "my-repo", "true", false)
 	lockAt := strings.Index(got, "until flock -n 9; do")
 	ownerAt := strings.Index(got, "/work/.box/my-repo.checkout.tmp && mv /work/.box/my-repo.checkout.tmp /work/.box/my-repo.checkout")
 	gitAt := strings.Index(got, "git init -q /work/my-repo")
@@ -141,7 +141,7 @@ func TestStartScriptSaysWhatItWaitsFor(t *testing.T) {
 	}
 
 	job := "my-repo.20261125-120000-abcd"
-	if out, err := exec.Command("bash", "-c", StartScript(root, job, "20261125-120000-abcd", "my-repo", "true")).CombinedOutput(); err != nil {
+	if out, err := exec.Command("bash", "-c", StartScript(root, job, "20261125-120000-abcd", "my-repo", "true", false)).CombinedOutput(); err != nil {
 		t.Fatalf("start: %v\n%s", err, out)
 	}
 	t.Cleanup(func() { exec.Command("bash", "-c", CancelScript(root, job, 130, "")).Run() })
@@ -175,72 +175,10 @@ func TestStartScriptSaysWhatItWaitsFor(t *testing.T) {
 // quietly keeping the edit (#313). A later job on the same checkout still
 // gets exactly its own snapshot.
 func TestStartScriptLeavesHEADAtTheWorktreesHEAD(t *testing.T) {
-	if runtime.GOOS != "linux" {
-		t.Skip("needs bash, flock and setsid")
-	}
-	for _, tool := range []string{"bash", "flock", "setsid", "git"} {
-		if _, err := exec.LookPath(tool); err != nil {
-			t.Skip(tool + " not found")
-		}
-	}
-	root, src := t.TempDir(), t.TempDir()
-	git := func(args ...string) string {
-		t.Helper()
-		cmd := exec.Command("git", args...)
-		cmd.Dir = src
-		cmd.Env = append(os.Environ(), "GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@t", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@t")
-		out, err := cmd.CombinedOutput()
-		if err != nil {
-			t.Fatalf("git %v: %v\n%s", args, err, out)
-		}
-		return strings.TrimSpace(string(out))
-	}
-	write := func(name, text string) {
-		t.Helper()
-		if err := os.WriteFile(filepath.Join(src, name), []byte(text), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	git("init", "-q")
-	write("f.txt", "committed\n")
-	git("add", "f.txt")
-	git("commit", "-qm", "source")
-	head := git("rev-parse", "HEAD")
-	box := filepath.Join(root, ".box")
-	if err := os.MkdirAll(box, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	// run snapshots src as box does (a commit of the worktree whose parent is
-	// HEAD), bundles it, and runs payload in the checkout.
-	run := func(job, payload string) {
-		t.Helper()
-		git("add", "-A")
-		snap := git("commit-tree", git("write-tree"), "-p", head, "-m", "snapshot")
-		ref := strings.TrimPrefix(job, "my-repo.")
-		git("update-ref", "refs/agent-box/"+ref, snap)
-		git("bundle", "create", "-q", filepath.Join(box, job+".bundle"), "refs/agent-box/"+ref)
-		git("reset", "-q")
-		if out, err := exec.Command("bash", "-c", StartScript(root, job, ref, "my-repo", payload)).CombinedOutput(); err != nil {
-			t.Fatalf("start: %v\n%s", err, out)
-		}
-		for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) {
-			if _, err := os.Stat(filepath.Join(box, job+".exit")); err == nil {
-				break
-			}
-			if time.Now().After(deadline) {
-				log, _ := os.ReadFile(filepath.Join(box, job+".log"))
-				t.Fatalf("%s never ended; log:\n%s", job, log)
-			}
-		}
-	}
-	read := func(name string) string {
-		t.Helper()
-		b, err := os.ReadFile(filepath.Join(root, name))
-		if err != nil {
-			t.Fatal(err)
-		}
-		return strings.TrimSpace(string(b))
-	}
+	needWrapperTools(t)
+	b := newBench(t, t.TempDir())
+	root, write, run, read := b.root, b.write, b.run, b.read
+	src, head := b.src, b.head
 
 	write("f.txt", "edited\n")
 	write("new.txt", "untracked\n")
@@ -282,5 +220,180 @@ func TestStartScriptLeavesHEADAtTheWorktreesHEAD(t *testing.T) {
 	}
 	if got := read("head2"); got != head {
 		t.Errorf("HEAD = %s, want %s", got, head)
+	}
+}
+
+// bench is a worktree and a box's /work, in which tests start jobs with
+// StartScript as box does.
+type bench struct {
+	t         *testing.T
+	root, src string
+	head      string
+}
+
+func needWrapperTools(t *testing.T) {
+	t.Helper()
+	if runtime.GOOS != "linux" {
+		t.Skip("needs bash, flock and setsid")
+	}
+	for _, tool := range []string{"bash", "flock", "setsid", "git"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			t.Skip(tool + " not found")
+		}
+	}
+}
+
+// newBench makes a worktree with one commit, holding f.txt, and root/.box.
+func newBench(t *testing.T, root string) *bench {
+	b := &bench{t: t, root: root, src: t.TempDir()}
+	b.git("init", "-q")
+	b.write("f.txt", "committed\n")
+	b.git("add", "f.txt")
+	b.git("commit", "-qm", "source")
+	b.head = b.git("rev-parse", "HEAD")
+	if err := os.MkdirAll(filepath.Join(root, ".box"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+func (b *bench) git(args ...string) string {
+	b.t.Helper()
+	cmd := exec.Command("git", args...)
+	cmd.Dir = b.src
+	cmd.Env = append(os.Environ(), "GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@t", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@t")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		b.t.Fatalf("git %v: %v\n%s", args, err, out)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+func (b *bench) write(name, text string) {
+	b.t.Helper()
+	if err := os.WriteFile(filepath.Join(b.src, name), []byte(text), 0o644); err != nil {
+		b.t.Fatal(err)
+	}
+}
+
+// run snapshots the worktree as box does (a commit of it whose parent is
+// HEAD), bundles it, runs payload in the checkout as root, and waits for the
+// job to end.
+func (b *bench) run(job, payload string) { b.start(job, payload, false) }
+
+func (b *bench) start(job, payload string, user bool) {
+	b.t.Helper()
+	box := filepath.Join(b.root, ".box")
+	b.git("add", "-A")
+	snap := b.git("commit-tree", b.git("write-tree"), "-p", b.head, "-m", "snapshot")
+	ref := strings.TrimPrefix(job, "my-repo.")
+	b.git("update-ref", "refs/agent-box/"+ref, snap)
+	b.git("bundle", "create", "-q", filepath.Join(box, job+".bundle"), "refs/agent-box/"+ref)
+	b.git("reset", "-q")
+	if out, err := exec.Command("bash", "-c", StartScript(b.root, job, ref, "my-repo", payload, user)).CombinedOutput(); err != nil {
+		b.t.Fatalf("start: %v\n%s", err, out)
+	}
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		if _, err := os.Stat(filepath.Join(box, job+".exit")); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			log, _ := os.ReadFile(filepath.Join(box, job+".log"))
+			b.t.Fatalf("%s never ended; log:\n%s", job, log)
+		}
+	}
+}
+
+// read returns a file under root, trimmed.
+func (b *bench) read(name string) string {
+	b.t.Helper()
+	data, err := os.ReadFile(filepath.Join(b.root, name))
+	if err != nil {
+		b.t.Fatal(err)
+	}
+	return strings.TrimSpace(string(data))
+}
+
+// With user, the command runs as ubuntu, so a test that expects a permission
+// error gets one rather than skipping itself as root (#317). The next root
+// run on the same checkout gets it back, and its git works there. It needs
+// a box: root, with the cloud image's ubuntu user.
+func TestStartScriptRunsTheCommandAsUbuntu(t *testing.T) {
+	needWrapperTools(t)
+	if os.Geteuid() != 0 {
+		t.Skip("needs root, as in a box")
+	}
+	if exec.Command("id", "-u", "ubuntu").Run() != nil {
+		t.Skip("needs the ubuntu user, as in a box")
+	}
+	// ubuntu has to reach the checkout, and t.TempDir's parent is root's alone.
+	root, err := os.MkdirTemp("", "jobrun-user-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(root) })
+	if err := os.Chmod(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	b := newBench(t, root)
+
+	user := "my-repo.20261210-120000-0001"
+	b.start(user, `echo "who=$(id -un) home=$HOME gocache=$GOCACHE owner=$(stat -c %U f.txt)"
+mkdir locked && chmod 0500 locked
+touch locked/f 2>&1 && echo wrote-anyway
+touch "$`+digest.JobVar+`.probe" && echo report-ok
+git status --porcelain >/dev/null && echo git-ok
+if command -v go >/dev/null; then
+  mkdir gobuild && cd gobuild && printf 'package main\nfunc main() {}\n' > m.go && go build -o m m.go && echo go-build-ok
+fi`, true)
+	log := b.read(".box/" + user + ".log")
+	wants := []string{
+		"who=ubuntu home=/home/ubuntu gocache=" + UserCache + "/go-build owner=ubuntu",
+		"Permission denied",
+		"report-ok",
+		"git-ok",
+	}
+	// A Go build works as ubuntu: root made the shared caches, so it builds
+	// into ubuntu's own.
+	if _, err := exec.LookPath("go"); err == nil {
+		wants = append(wants, "go-build-ok")
+	}
+	for _, want := range wants {
+		if !strings.Contains(log, want) {
+			t.Errorf("the run as ubuntu should log %q; it logged:\n%s", want, log)
+		}
+	}
+	if strings.Contains(log, "wrote-anyway") {
+		t.Errorf("ubuntu wrote into a 0500 folder, as only root can:\n%s", log)
+	}
+	if got := b.read(".box/" + user + ".exit"); got != "0" {
+		t.Errorf("exit = %s, want 0; log:\n%s", got, log)
+	}
+
+	again := "my-repo.20261210-120000-0002"
+	b.run(again, `echo "who=$(id -un) owner=$(stat -c %U f.txt)"; git status --porcelain >/dev/null && echo git-ok`)
+	log = b.read(".box/" + again + ".log")
+	if !strings.Contains(log, "who=root owner=root") || !strings.Contains(log, "git-ok") {
+		t.Errorf("the next root run should own the checkout again and use git there; it logged:\n%s", log)
+	}
+	if _, err := os.Stat(filepath.Join(root, ".box", "my-repo.user")); err == nil {
+		t.Error("the root run left the checkout marked as ubuntu's")
+	}
+}
+
+// A root run is the run it was before user mode, plus handing back a
+// checkout a user run left (#317): no setpriv, and the command runs in the
+// wrapper's own shell.
+func TestStartScriptRunsAsRootUnlessAsked(t *testing.T) {
+	root := StartScript("/work", "my-repo.20261210-120000-0001", "20261210-120000-0001", "my-repo", "true", false)
+	if strings.Contains(root, "setpriv") || strings.Contains(root, "GIT_CONFIG") || !strings.Contains(root, `eval -- "$__box_payload"`) {
+		t.Errorf("a root run should run the command in its own shell:\n%s", root)
+	}
+	if !strings.Contains(root, "[ -e /work/.box/my-repo.user ] && chown -R root:root /work/my-repo") {
+		t.Errorf("a root run should take back a checkout a user run left:\n%s", root)
+	}
+	user := StartScript("/work", "my-repo.20261210-120000-0001", "20261210-120000-0001", "my-repo", "true", true)
+	if !strings.Contains(user, "setpriv --reuid=ubuntu") || strings.Contains(user, `eval -- "$__box_payload"`) {
+		t.Errorf("a user run should start the command with setpriv:\n%s", user)
 	}
 }

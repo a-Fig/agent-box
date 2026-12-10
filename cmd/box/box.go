@@ -2635,7 +2635,7 @@ func payload(o RunOpts) string { return jobrun.Payload(o.Env, o.Cmd, o.Timeout) 
 
 // startScript checks the bundle out and starts the job (jobrun.StartScript).
 func startScript(job, ref, repo, payload string) string {
-	return jobrun.StartScript(workRoot, job, ref, repo, payload)
+	return jobrun.StartScript(workRoot, job, ref, repo, payload, false)
 }
 
 func shq(s string) string { return jobrun.Shq(s) }
