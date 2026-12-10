@@ -316,10 +316,10 @@ func (a *App) setupCloudflare(ctx context.Context, o cloudflareSetup) error {
 		if err != nil && !os.IsNotExist(err) {
 			return fmt.Errorf("read %s: %w", controllerPath, err)
 		}
-		if !workerURLRe.MatchString(c.URL) {
-			return fmt.Errorf("--redeploy updates a Worker that box setup cloudflare deployed, and %s names none; run box setup cloudflare without it", controllerPath)
+		current = workerURLRe.FindString(c.URL)
+		if current == "" {
+			return fmt.Errorf("--redeploy updates a Worker that box setup cloudflare deployed, and %s names none (a host's boxd as manager is updated with boxd)", controllerPath)
 		}
-		current = c.URL
 	} else {
 		fmt.Fprint(out, cloudflareCostText)
 		fmt.Fprintln(out)
@@ -330,7 +330,7 @@ func (a *App) setupCloudflare(ctx context.Context, o cloudflareSetup) error {
 		fmt.Fprintln(out, "1. run: wrangler --version (or npx --yes "+wranglerPin+" when wrangler isn't installed)")
 		fmt.Fprintln(out, "2. run: wrangler whoami (wrangler login first if it says you're not signed in)")
 		fmt.Fprintf(out, "3. write the worker (%s) and the dashboard's page to a temporary directory\n", strings.Join(embeddedNames(cfworker.FS), ", "))
-		fmt.Fprintf(out, "4. run: wrangler deploy, which updates %s and keeps its tokens\n", current)
+		fmt.Fprintf(out, "4. run: wrangler deploy --keep-vars, which updates %s and keeps its tokens and vars\n", current)
 		return nil
 	}
 	if o.DryRun {
@@ -338,7 +338,7 @@ func (a *App) setupCloudflare(ctx context.Context, o cloudflareSetup) error {
 		fmt.Fprintln(out, "1. run: wrangler --version (or npx --yes "+wranglerPin+" when wrangler isn't installed)")
 		fmt.Fprintln(out, "2. run: wrangler whoami (wrangler login first if it says you're not signed in)")
 		fmt.Fprintf(out, "3. write the worker (%s) and the dashboard's page to a temporary directory\n", strings.Join(embeddedNames(cfworker.FS), ", "))
-		fmt.Fprintln(out, "4. run: wrangler deploy")
+		fmt.Fprintln(out, "4. run: wrangler deploy --keep-vars")
 		fmt.Fprintln(out, "5. make HOST_TOKEN and CLIENT_TOKEN (32 random bytes each)")
 		fmt.Fprintln(out, "6. run: wrangler secret put HOST_TOKEN, then CLIENT_TOKEN (each token on stdin)")
 		fmt.Fprintf(out, "7. write %s and %s (mode 0600)\n", clientTokenFile, hostTokenFile)
@@ -371,8 +371,10 @@ func (a *App) setupCloudflare(ctx context.Context, o cloudflareSetup) error {
 		return err
 	}
 	defer os.RemoveAll(tmp)
-	fmt.Fprintln(out, "deploying the controller: wrangler deploy")
-	r, err = wr(worker, nil, "deploy")
+	// --keep-vars: wrangler otherwise deletes vars the embedded config lacks, such as the
+	// dashboard's ACCESS_TEAM and OWNERS when they were set in Cloudflare's dashboard.
+	fmt.Fprintln(out, "deploying the controller: wrangler deploy --keep-vars")
+	r, err = wr(worker, nil, "deploy", "--keep-vars")
 	if err != nil {
 		return fmt.Errorf("wrangler deploy: %w", err)
 	}

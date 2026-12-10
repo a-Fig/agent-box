@@ -331,7 +331,7 @@ func TestSetupCloudflare(t *testing.T) {
 				switch {
 				case strings.HasSuffix(args, "whoami"):
 					return Result{Stdout: "You are logged in with an OAuth Token."}, nil
-				case strings.HasSuffix(args, "deploy"):
+				case strings.HasSuffix(args, "deploy --keep-vars"):
 					deployDir = c.Dir
 					for _, f := range []string{"wrangler.jsonc", "package.json", "src/index.js", "src/fleet.js", "src/http.js", "src/access.js", "src/dash.js",
 						// wrangler.jsonc's assets: the dashboard's page, as boxd serves it.
@@ -357,7 +357,7 @@ func TestSetupCloudflare(t *testing.T) {
 				w = "npx --yes " + wranglerPin
 				want = []string{"wrangler --version"}
 			}
-			want = append(want, w+" whoami", w+" deploy", w+" secret put HOST_TOKEN", w+" secret put CLIENT_TOKEN")
+			want = append(want, w+" whoami", w+" deploy --keep-vars", w+" secret put HOST_TOKEN", w+" secret put CLIENT_TOKEN")
 			var lines []string
 			for _, c := range r.calls {
 				lines = append(lines, c.line)
@@ -442,7 +442,7 @@ func TestSetupCloudflareDryRun(t *testing.T) {
 	for _, want := range []string{
 		"Workers Free plan: $0 a month", "no D1", "100,000 requests a day", "2,000 to\n    3,000 a day",
 		"dry run: nothing below runs.", "npx --yes " + wranglerPin, "wrangler whoami",
-		"package.json, src/access.js, src/dash.js, src/fleet.js, src/http.js, src/index.js, src/notes.js, wrangler.jsonc) and the dashboard's page", "4. run: wrangler deploy",
+		"package.json, src/access.js, src/dash.js, src/fleet.js, src/http.js, src/index.js, src/notes.js, wrangler.jsonc) and the dashboard's page", "4. run: wrangler deploy --keep-vars",
 		"each token on stdin", filepath.Join(dir, "controller-host-token") + " (mode 0600)",
 		`+   "url": "<URL from wrangler deploy>"`, "boxd.json",
 	} {
@@ -504,7 +504,7 @@ func TestSetupCloudflareRedeploy(t *testing.T) {
 			switch {
 			case strings.HasSuffix(args, "whoami"):
 				return Result{Stdout: "You are logged in with an OAuth Token."}, nil
-			case strings.HasSuffix(args, "deploy"):
+			case strings.HasSuffix(args, "deploy --keep-vars"):
 				return Result{Stdout: "Deployed agent-box-controller triggers\n  " + deployed + "\n"}, nil
 			}
 			return Result{}, nil
@@ -523,7 +523,7 @@ func TestSetupCloudflareRedeploy(t *testing.T) {
 
 	_ = os.MkdirAll(dir, 0o700)
 	files := map[string]string{
-		"controller.json":         `{"url":"` + url + `","token_file":"t","note":"kept"}`,
+		"controller.json":         `{"url":"` + url + `/","token_file":"t","note":"kept"}`,
 		"controller-client-token": "client\n",
 		"controller-host-token":   "host\n",
 	}
@@ -546,7 +546,7 @@ func TestSetupCloudflareRedeploy(t *testing.T) {
 	if code := run(context.Background(), a, append(cmd, "--dry-run"), nil); code != 0 || len(r.calls) != 0 {
 		t.Fatalf("dry run: exit %d, calls %v: %s", code, r.calls, errb.String())
 	}
-	if s := out.String(); !strings.Contains(s, "wrangler deploy, which updates "+url+" and keeps its tokens") || strings.Contains(s, "secret") {
+	if s := out.String(); !strings.Contains(s, "wrangler deploy --keep-vars, which updates "+url+" and keeps its tokens and vars") || strings.Contains(s, "secret") {
 		t.Errorf("dry run plan:\n%s", s)
 	}
 
@@ -561,7 +561,7 @@ func TestSetupCloudflareRedeploy(t *testing.T) {
 			t.Errorf("redeploy ran %s", c.line)
 		}
 	}
-	if last := r.calls[len(r.calls)-1].line; !strings.HasSuffix(last, "deploy") {
+	if last := r.calls[len(r.calls)-1].line; !strings.HasSuffix(last, "deploy --keep-vars") {
 		t.Errorf("last call %q, want deploy", last)
 	}
 	if s := out.String(); strings.Contains(s, "what this costs") || !strings.Contains(s, "the tokens hosts have still work") {
