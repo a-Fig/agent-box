@@ -966,6 +966,114 @@ code {
   margin-top: 0.375rem;
   font-size: 0.8125rem;
 }
+/* A host's notes (#499). */
+.notes > * {
+  padding: 0.75rem 1rem;
+}
+.notes-prose p {
+  font-size: 0.875rem;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.notes-by {
+  display: block;
+  margin-top: 0.25rem;
+  font-size: 0.75rem;
+}
+.notes-specs {
+  display: grid;
+  gap: 0.625rem;
+  margin: 0;
+}
+.notes-spec {
+  display: grid;
+  grid-template-columns: minmax(6rem, 10rem) minmax(0, 1fr);
+  gap: 1rem;
+  font-size: 0.8125rem;
+}
+.notes-spec dt {
+  font-weight: 500;
+}
+.notes-spec dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.notes-log-head {
+  margin-bottom: 0.5rem;
+  font-size: 0.75rem;
+  font-weight: 500;
+  color: var(--muted-foreground);
+}
+.notes-log ul {
+  display: grid;
+  gap: 0.625rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 0.8125rem;
+  overflow-wrap: anywhere;
+}
+.notes-foot .muted {
+  font-size: 0.75rem;
+}
+.notes-form {
+  display: grid;
+  gap: 0.875rem;
+}
+.notes-label {
+  display: grid;
+  gap: 0.375rem;
+  font-size: 0.8125rem;
+  font-weight: 500;
+}
+.notes-label .muted {
+  font-weight: 400;
+}
+.notes-text {
+  width: 100%;
+  min-height: 7rem;
+  padding: 0.5rem 0.6875rem;
+  border: 1px solid var(--input);
+  border-radius: var(--radius-lg);
+  background: color-mix(in oklab, var(--input) 32%, transparent);
+  color: inherit;
+  font: inherit;
+  font-weight: 400;
+  line-height: 1.55;
+  resize: vertical;
+}
+.notes-text:focus-visible {
+  outline: none;
+  border-color: var(--ring);
+  box-shadow: inset 0 0 0 3px color-mix(in oklab, var(--ring) 24%, transparent);
+}
+.notes-specs-edit {
+  display: grid;
+  gap: 0.375rem;
+}
+.notes-spec-edit {
+  display: grid;
+  grid-template-columns: minmax(6rem, 10rem) minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0.375rem;
+}
+.notes-label > .btn {
+  justify-self: start;
+}
+.notes-hint {
+  font-size: 0.75rem;
+}
+.notes-actions {
+  display: flex;
+  gap: 0.5rem;
+}
+@media (max-width: 40rem) {
+  .notes-spec {
+    grid-template-columns: 1fr;
+    gap: 0.125rem;
+  }
+}
 a.machine-name {
   border-radius: var(--control-radius);
 }
