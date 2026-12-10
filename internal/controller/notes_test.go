@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -25,6 +26,8 @@ type notesStep struct {
 	Expect       any            `json:"expect"`
 	LogLength    *int           `json:"logLength"`
 	FirstLogText *string        `json:"firstLogText"`
+	FirstLogFrom *string        `json:"firstLogStart"`
+	LastLogFrom  *string        `json:"lastLogStart"`
 	SpecCount    *int           `json:"specCount"`
 }
 
@@ -69,7 +72,7 @@ func runNotesScenario(t *testing.T, s *MemServer) {
 	var rev float64
 	for _, step := range scenario.Steps {
 		var got map[string]any
-		for range max(step.Times, 1) {
+		for i := range max(step.Times, 1) {
 			var body []byte
 			if step.Body != nil {
 				b := map[string]any{}
@@ -77,6 +80,11 @@ func runNotesScenario(t *testing.T, s *MemServer) {
 				json.Unmarshal(raw, &b)
 				if b["rev"] == "$rev" {
 					b["rev"] = rev
+				}
+				for k, v := range b {
+					if s, ok := v.(string); ok {
+						b[k] = strings.ReplaceAll(s, "$i", strconv.Itoa(i))
+					}
 				}
 				for field, n := range step.Fill {
 					obj := b
@@ -89,7 +97,9 @@ func runNotesScenario(t *testing.T, s *MemServer) {
 						}
 						obj = next
 					}
-					obj[parts[len(parts)-1]] = strings.Repeat("x", n)
+					last := parts[len(parts)-1]
+					s, _ := obj[last].(string)
+					obj[last] = s + strings.Repeat("x", max(0, n-len(s)))
 				}
 				body, _ = json.Marshal(b)
 			}
@@ -119,6 +129,19 @@ func runNotesScenario(t *testing.T, s *MemServer) {
 		}
 		if step.FirstLogText != nil && (len(log) == 0 || log[0].(map[string]any)["text"] != *step.FirstLogText) {
 			t.Fatalf("%s: first entry %v, want %q", step.Name, log, *step.FirstLogText)
+		}
+		logText := func(at int) string {
+			if at < 0 || at >= len(log) {
+				return ""
+			}
+			s, _ := log[at].(map[string]any)["text"].(string)
+			return s
+		}
+		if step.FirstLogFrom != nil && !strings.HasPrefix(logText(0), *step.FirstLogFrom) {
+			t.Fatalf("%s: first entry %.20q, want it to start %q", step.Name, logText(0), *step.FirstLogFrom)
+		}
+		if step.LastLogFrom != nil && !strings.HasPrefix(logText(len(log)-1), *step.LastLogFrom) {
+			t.Fatalf("%s: last entry %.20q, want it to start %q", step.Name, logText(len(log)-1), *step.LastLogFrom)
 		}
 		if specs, _ := got["specs"].(map[string]any); step.SpecCount != nil && len(specs) != *step.SpecCount {
 			t.Fatalf("%s: %d specs, want %d", step.Name, len(specs), *step.SpecCount)

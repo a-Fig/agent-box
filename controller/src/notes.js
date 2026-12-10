@@ -46,11 +46,11 @@ function checkSpecs(specs, allowEmpty) {
   const out = {};
   for (let [k, v] of Object.entries(specs)) {
     if (v === null) v = ""; // as Go decodes it
-    out[k] = v;
     if (!SPEC_KEY_RE.test(k)) throw bad("A spec's name must match ^[a-z0-9-]{1,32}$.");
     if (!isText(v) || (v === "" && !allowEmpty) || chars(v) > MAX_NOTE_SPEC_VALUE) {
       throw bad(`A spec's value must be 1 to ${MAX_NOTE_SPEC_VALUE} characters.`);
     }
+    out[k] = v;
   }
   return out;
 }
@@ -76,7 +76,8 @@ export function notesJSON(n) {
   return out;
 }
 
-function finish(n) {
+/** keep is how many of the newest log entries must stay: an append's own entry gets 413, not a 200 that dropped it. */
+function finish(n, keep = 0) {
   const specs = n.specs ?? {};
   if (Object.keys(specs).length > MAX_NOTE_SPECS) throw bad(`A host has at most ${MAX_NOTE_SPECS} specs.`);
   let log = n.log ?? [];
@@ -84,7 +85,7 @@ function finish(n) {
   const next = { ...n, specs, log };
   // The log gives way to the cap, oldest first, so it can't fill the notes and lock out the
   // owner's prose and newer observations.
-  while (next.log.length > 0 && notesBytes(next) > MAX_NOTES_BYTES) next.log = next.log.slice(1);
+  while (next.log.length > keep && notesBytes(next) > MAX_NOTES_BYTES) next.log = next.log.slice(1);
   if (notesBytes(next) > MAX_NOTES_BYTES) {
     throw new NoteError(413, "too_large", `A host's notes are at most ${MAX_NOTES_BYTES} bytes.`);
   }
@@ -132,7 +133,7 @@ export function applyAppend(cur, body, nowIso) {
     else if (next.specs[k]?.value !== v) next.specs[k] = { value: v, by: body.by, at: nowIso };
   }
   if (text !== "") next.log.push({ text, by: body.by, at: nowIso });
-  return finish(next);
+  return finish(next, text !== "" ? 1 : 0);
 }
 
 export { NoteError };

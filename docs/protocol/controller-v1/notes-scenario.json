@@ -1,5 +1,5 @@
 {
-  "about": "Host notes (#478), run in order against a fresh manager whose clock reads now: boxd's MemServer (internal/controller/notes_test.go) and the Worker (controller/test/notes.test.mjs). token is host, client or none. fill sets a body field to that many x's. times repeats a step. $rev in a body is the last rev a step without ?rev returned. expect is matched as a subset; logLength is the log's length. The hosts are made up.",
+  "about": "Host notes (#478), run in order against a fresh manager whose clock reads now: boxd's MemServer (internal/controller/notes_test.go) and the Worker (controller/test/notes.test.mjs). token is host, client or none. fill pads a body field with x's to that many characters. times repeats a step, and $i in a body string is the repeat's number from 0. $rev in a body is the last rev a step without ?rev returned. expect is matched as a subset; logLength is the log's length, and firstLogText, firstLogStart and lastLogStart check the first and last entries' text. The hosts are made up.",
   "now": "2026-12-10T05:00:00Z",
   "steps": [
     {"name": "a host with no notes has rev 0", "token": "host", "method": "GET", "path": "/v1/hosts/example-pc/notes",
@@ -58,7 +58,13 @@
     {"name": "every host's notes, by ID", "token": "host", "method": "GET", "path": "/v1/notes",
      "status": 200, "expect": {"notes": [{"id": "example-pc", "rev": 54}, {"id": "example-server", "rev": 1}]}},
     {"name": "long observations give way to the 16 KiB cap, oldest first", "token": "client", "method": "POST", "path": "/v1/hosts/example-log/notes/log",
-     "body": {"by": "agent"}, "fill": {"text": 480}, "times": 40, "status": 200, "logLength": 33},
+     "body": {"by": "agent", "text": "$i-"}, "fill": {"text": 480}, "times": 40, "status": 200, "logLength": 33, "firstLogStart": "7-", "lastLogStart": "39-"},
+    {"name": "the owner's prose takes the log's room", "token": "client", "method": "PUT", "path": "/v1/hosts/example-log/notes",
+     "body": {"rev": "$rev", "by": "owner"}, "fill": {"prose": 16000}, "status": 200, "logLength": 0},
+    {"name": "an observation that can't fit beside the prose is refused, not dropped", "token": "client", "method": "POST", "path": "/v1/hosts/example-log/notes/log",
+     "body": {"by": "agent"}, "fill": {"text": 480}, "status": 413, "expect": {"error": "too_large"}},
+    {"name": "a PUT refuses a null spec value", "token": "client", "method": "PUT", "path": "/v1/hosts/example-server/notes",
+     "body": {"rev": "$rev", "by": "owner", "specs": {"os": null}}, "status": 400, "expect": {"error": "bad_request"}},
     {"name": "a null spec value removes the spec, as an empty one does", "token": "client", "method": "POST", "path": "/v1/hosts/example-server/notes/log",
      "body": {"by": "setup", "text": "Reinstalled.", "specs": {"os": null}}, "status": 200, "specCount": 0},
     {"name": "a bad host ID", "token": "client", "method": "GET", "path": "/v1/hosts/Bad_ID/notes",

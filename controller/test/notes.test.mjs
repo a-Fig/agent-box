@@ -27,15 +27,17 @@ function assertSubset(got, want, where) {
 }
 
 // The step's body with fill and $rev applied.
-function stepBody(step, rev) {
+function stepBody(step, rev, i) {
   if (!step.body) return undefined;
   const body = structuredClone(step.body);
   if (body.rev === "$rev") body.rev = rev;
+  for (const [k, v] of Object.entries(body)) if (typeof v === "string") body[k] = v.replaceAll("$i", String(i));
   for (const [field, n] of Object.entries(step.fill ?? {})) {
     const parts = field.split(".");
     let obj = body;
     for (const p of parts.slice(0, -1)) obj = obj[p] ??= {};
-    obj[parts.at(-1)] = "x".repeat(n);
+    const s = typeof obj[parts.at(-1)] === "string" ? obj[parts.at(-1)] : "";
+    obj[parts.at(-1)] = s + "x".repeat(Math.max(0, n - s.length));
   }
   return JSON.stringify(body);
 }
@@ -51,7 +53,7 @@ test("the Worker follows notes-scenario.json (#478)", async () => {
       for (let i = 0; i < (step.times ?? 1); i++) {
         const headers = {};
         if (step.token !== "none") headers.authorization = `Bearer ${TOKENS[step.token]}`;
-        const body = stepBody(step, rev);
+        const body = stepBody(step, rev, i);
         if (body !== undefined) headers["content-type"] = "application/json";
         const res = await worker.fetch(
           new Request(`https://ctl.example${step.path}`, { method: step.method, headers, body }),
@@ -64,6 +66,9 @@ test("the Worker follows notes-scenario.json (#478)", async () => {
       if (step.expect) assertSubset(got, step.expect, step.name);
       if (step.logLength !== undefined) assert.equal((got.log ?? []).length, step.logLength, `${step.name}: log length`);
       if (step.firstLogText !== undefined) assert.equal(got.log[0].text, step.firstLogText, `${step.name}: first entry`);
+      const log = got.log ?? [];
+      if (step.firstLogStart !== undefined) assert.ok((log[0]?.text ?? "").startsWith(step.firstLogStart), `${step.name}: first entry`);
+      if (step.lastLogStart !== undefined) assert.ok((log.at(-1)?.text ?? "").startsWith(step.lastLogStart), `${step.name}: last entry`);
       if (step.specCount !== undefined) assert.equal(Object.keys(got.specs ?? {}).length, step.specCount, `${step.name}: specs`);
     }
   } finally {

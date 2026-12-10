@@ -76,8 +76,9 @@ type NotesResponse struct {
 }
 
 // PutNotesRequest replaces a host's prose and specs (PUT /v1/hosts/{id}/notes).
-// Rev is the revision it was read at; a spec left out is removed. The log is
-// only appended to.
+// Rev is the revision it was read at; a spec left out is removed. It adds
+// nothing to the log, but the oldest entries go if the new prose and specs
+// need their room under the size cap.
 type PutNotesRequest struct {
 	Rev   int64             `json:"rev"`
 	By    string            `json:"by"`
@@ -151,7 +152,10 @@ func notesBytes(n HostNotes) int {
 	return total
 }
 
-func finishNotes(n HostNotes) (HostNotes, *noteError) {
+// finishNotes checks n and counts the revision. keep is how many of the
+// newest log entries must stay: an append's own entry is refused with 413
+// rather than trimmed away behind a 200.
+func finishNotes(n HostNotes, keep int) (HostNotes, *noteError) {
 	if len(n.Specs) > MaxNoteSpecs {
 		return HostNotes{}, badNote(fmt.Sprintf("A host has at most %d specs.", MaxNoteSpecs))
 	}
@@ -163,7 +167,7 @@ func finishNotes(n HostNotes) (HostNotes, *noteError) {
 	}
 	// The log gives way to the cap, oldest first, so it can't fill the notes
 	// and lock out the owner's prose and newer observations.
-	for len(n.Log) > 0 && notesBytes(n) > MaxNotesBytes {
+	for len(n.Log) > keep && notesBytes(n) > MaxNotesBytes {
 		n.Log = n.Log[1:]
 	}
 	if notesBytes(n) > MaxNotesBytes {
@@ -210,7 +214,7 @@ func applyPutNotes(cur HostNotes, req PutNotesRequest, now time.Time) (HostNotes
 			next.Specs[k] = NoteSpec{Value: v, By: req.By, At: at}
 		}
 	}
-	return finishNotes(next)
+	return finishNotes(next, 0)
 }
 
 // applyAppendNote is cur with req's entry added to the log and its specs set.
@@ -242,10 +246,12 @@ func applyAppendNote(cur HostNotes, req AppendNoteRequest, now time.Time) (HostN
 			next.Specs[k] = NoteSpec{Value: v, By: req.By, At: at}
 		}
 	}
+	keep := 0
 	if req.Text != "" {
 		next.Log = append(next.Log, NoteEntry{Text: req.Text, By: req.By, At: at})
+		keep = 1
 	}
-	return finishNotes(next)
+	return finishNotes(next, keep)
 }
 
 // storedNotes is a host's notes and its earlier versions, newest last.
