@@ -202,7 +202,7 @@ async function saveRename(id, input) {
       ed.err = e.message || "Couldn't rename the host.";
     }
     changed();
-    // The field was disabled while saving, which took the focus away; give it back.
+    // A click on Save left the focus on the button, which was disabled while saving; give it back.
     requestAnimationFrame(() => input.focus());
   }
 }
@@ -213,7 +213,8 @@ function nameHead(m) {
   }
   if (!ed.box) {
     ed.input = h("input", { type: "text", value: m.name, maxlength: MAX_NAME, placeholder: "Name from the host's setup", "aria-label": "Host name", "data-key": "rename-" + m.id, spellcheck: "false", autocomplete: "off" });
-    ed.input.addEventListener("keydown", (e) => e.key === "Escape" && !e.isComposing && stopRename());
+    // Not while an input method composes: Escape cancels the composition (Safari says so only by keyCode 229).
+    ed.input.addEventListener("keydown", (e) => e.key === "Escape" && !e.isComposing && e.keyCode !== 229 && stopRename());
     ed.save = h("button", { class: "btn btn-sm btn-primary", type: "submit" }, "Save");
     ed.errEl = h("div");
     const input = ed.input;
