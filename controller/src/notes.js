@@ -43,13 +43,16 @@ function checkBy(by) {
 function checkSpecs(specs, allowEmpty) {
   if (specs === undefined || specs === null) return {};
   if (!isPlainObject(specs)) throw bad("specs must be an object of names to values.");
-  for (const [k, v] of Object.entries(specs)) {
+  const out = {};
+  for (let [k, v] of Object.entries(specs)) {
+    if (v === null) v = ""; // as Go decodes it
+    out[k] = v;
     if (!SPEC_KEY_RE.test(k)) throw bad("A spec's name must match ^[a-z0-9-]{1,32}$.");
     if (!isText(v) || (v === "" && !allowEmpty) || chars(v) > MAX_NOTE_SPEC_VALUE) {
       throw bad(`A spec's value must be 1 to ${MAX_NOTE_SPEC_VALUE} characters.`);
     }
   }
-  return specs;
+  return out;
 }
 
 function notesBytes(n) {
@@ -79,6 +82,9 @@ function finish(n) {
   let log = n.log ?? [];
   if (log.length > MAX_NOTE_LOG) log = log.slice(log.length - MAX_NOTE_LOG);
   const next = { ...n, specs, log };
+  // The log gives way to the cap, oldest first, so it can't fill the notes and lock out the
+  // owner's prose and newer observations.
+  while (next.log.length > 0 && notesBytes(next) > MAX_NOTES_BYTES) next.log = next.log.slice(1);
   if (notesBytes(next) > MAX_NOTES_BYTES) {
     throw new NoteError(413, "too_large", `A host's notes are at most ${MAX_NOTES_BYTES} bytes.`);
   }

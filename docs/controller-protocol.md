@@ -31,7 +31,9 @@ On a host, boxd serves `/v1/*` from `internal/controller`'s `MemServer` when `bo
   only the tailnet can use it. Modal and guest hosts outside the tailnet can't.
 - The manager's own boxd publishes to it over loopback (`"url": "http://127.0.0.1:7766"`).
 - Only the cloud pause and host notes are written to disk (`pause_file`, which defaults to the
-  path above, and `notes_file`, which defaults to `/var/lib/agent-box/notes.json`). Host states are kept in memory. After the manager restarts, hosts push again within about five
+  path above, and `notes_file`, which defaults to `/var/lib/agent-box/notes.json`). Host states
+  are kept in memory. A notes file that can't be read answers `500` to every notes route, and
+  one that can't be written answers a write `500` and leaves the notes as they were. After the manager restarts, hosts push again within about five
   minutes, which is the publisher's longest backoff. If the pause file can't be read,
   `GET /v1/cloud/pause` answers `500`, which box treats as paused. If it can't be written, a
   `PUT` answers `500` and the pause doesn't change. A missing file means not paused, so moving
@@ -88,7 +90,7 @@ Non-2xx JSON responses use the same error envelope as `runner-v1`:
 | `405` | `method_not_allowed` | Known route, other method; `Allow` lists the ones it takes | — |
 | `409` | `conflict` | A notes `PUT` from a revision that's no longer current | — |
 | `413` | `too_large` | Request body over the route's limit (`262144` bytes for a state push) | [`error-too-large.json`](protocol/controller-v1/error-too-large.json) |
-| `500` | `internal` | A manager on a host can't read or save its cloud pause file | — |
+| `500` | `internal` | A manager on a host can't read or save its cloud pause or notes file | — |
 
 The dashboard's `/api/*` on the same Worker ([dashboard-cloud.md](dashboard-cloud.md)) is checked with Cloudflare Access instead of bearer tokens, and adds `503` `not_configured` (Access isn't set up) and `404` `not_on_controller` (a boxd path the controller doesn't answer). Its controls are in [The dashboard's controls](#the-dashboards-controls) below.
 
@@ -176,7 +178,7 @@ A host's notes, as every notes route answers them:
 - `id`, and `rev`, which goes up on every change. A host with no notes is `{"id": "...", "rev": 0}`.
 - `prose`: `{text, by, at}`, the owner's free text. Left out when there is none.
 - `specs`: names (`^[a-z0-9-]{1,32}$`) to `{value, by, at}`, such as `gpu` or `reliability`, at most `32` of them, each value at most `200` characters.
-- `log`: `{text, by, at}` entries, oldest first. Only the last `50` are kept, each at most `500` characters.
+- `log`: `{text, by, at}` entries, oldest first, each at most `500` characters. Only the last `50` are kept, and the oldest also go when the notes would pass the size cap below, so the log never locks out the prose or a new entry.
 - `by` is who made a change, at most `100` characters. The writer names itself: an owner as `owner` or their email, an agent by its harness and thread. `at` is the manager's time, to the second.
 - The prose, spec names and values, log entries and every `by` together are at most `16384` bytes (`413` `too_large`). A write's request is at most `32768` bytes.
 
@@ -184,7 +186,7 @@ Routes:
 
 - **`GET /v1/notes`** (either token): `{"notes": [...]}`, every host with notes, by ID.
 - **`GET /v1/hosts/{id}/notes`** (either token): one host's notes. With `?rev=N`, an earlier version: the manager keeps the last `20` each change replaced, and answers `404` for older ones.
-- **`PUT /v1/hosts/{id}/notes`** (client token): `{rev, by, prose, specs}` replaces the prose and specs. `rev` is the revision it was read at: if the notes changed since, `409` `conflict`, and nothing changes. A spec left out is removed. A field whose text didn't change keeps who set it and when. The log isn't touched.
+- **`PUT /v1/hosts/{id}/notes`** (client token): `{rev, by, prose, specs}` replaces the prose and specs: an empty or missing `prose` removes it. `rev` is the revision it was read at: if the notes changed since, `409` `conflict`, and nothing changes. A spec left out is removed. A field whose text didn't change keeps who set it and when. The log isn't touched.
 - **`POST /v1/hosts/{id}/notes/log`** (client token): `{by, text, specs}` appends `text` to the log, sets `specs` (an empty value removes one), or both. It needs no `rev` and never changes the prose. This is the write agents get.
 - A host's token reads notes but can't write them (`403`). The client token is the one box on the laptop holds, for the owner and for agents alike, so the manager can't tell them apart: what limits agents is that box gives them only the append, and every change records `by` and keeps the version it replaced.
 

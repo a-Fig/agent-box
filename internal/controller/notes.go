@@ -24,7 +24,8 @@ const (
 	MaxNotesBytes = 16 << 10
 	// MaxNotesRequestBytes caps a notes write's request body.
 	MaxNotesRequestBytes = 32 << 10
-	// MaxNoteLog is how many log entries a host keeps; the oldest go first.
+	// MaxNoteLog is how many log entries a host keeps; the oldest go first,
+	// and also go to keep the notes within MaxNotesBytes.
 	MaxNoteLog = 50
 	// MaxNoteEntry caps one log entry's text, in characters.
 	MaxNoteEntry = 500
@@ -159,6 +160,11 @@ func finishNotes(n HostNotes) (HostNotes, *noteError) {
 	}
 	if len(n.Log) > MaxNoteLog {
 		n.Log = slices.Clone(n.Log[len(n.Log)-MaxNoteLog:])
+	}
+	// The log gives way to the cap, oldest first, so it can't fill the notes
+	// and lock out the owner's prose and newer observations.
+	for len(n.Log) > 0 && notesBytes(n) > MaxNotesBytes {
+		n.Log = n.Log[1:]
 	}
 	if notesBytes(n) > MaxNotesBytes {
 		return HostNotes{}, &noteError{http.StatusRequestEntityTooLarge, "too_large", fmt.Sprintf("A host's notes are at most %d bytes.", MaxNotesBytes)}

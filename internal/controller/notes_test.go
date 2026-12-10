@@ -145,15 +145,17 @@ func TestNotesFileKeepsNotesAcrossRestarts(t *testing.T) {
 	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &n) != nil || n.Rev != 40 {
 		t.Fatalf("after a restart, rev 40 = %d %s", rec.Code, rec.Body)
 	}
-	client := &Client{URL: httptest.NewServer(again).URL, Token: "c"}
+	srv := httptest.NewServer(again)
+	defer srv.Close()
+	client := &Client{URL: srv.URL, Token: "c"}
 	all, err := client.Notes(t.Context())
-	if err != nil || len(all.Notes) != 2 || all.Notes[0].Rev != 53 || all.Notes[0].Specs["gpu"].By != "owner" {
+	if err != nil || len(all.Notes) != 3 || all.Notes[1].ID != "example-pc" || all.Notes[1].Rev != 54 || all.Notes[1].Specs["gpu"].By != "owner" {
 		t.Fatalf("after a restart, notes = %+v, %v", all, err)
 	}
 	if _, err := client.AppendNote(t.Context(), "example-pc", AppendNoteRequest{By: "agent", Text: "back"}); err != nil {
 		t.Fatal(err)
 	}
-	_, err = client.PutNotes(t.Context(), "example-pc", PutNotesRequest{Rev: 53, By: "owner"})
+	_, err = client.PutNotes(t.Context(), "example-pc", PutNotesRequest{Rev: 54, By: "owner"})
 	if apiErr, ok := err.(*APIError); !ok || apiErr.Status != http.StatusConflict {
 		t.Fatalf("a put from an old revision = %v", err)
 	}
