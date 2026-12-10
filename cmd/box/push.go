@@ -662,7 +662,12 @@ func (a *App) pruneWatchRecord(job string) {
 	if a.leaseHeld(job, ".watch") || a.leaseHeld(job, ".sending") {
 		return
 	}
-	for _, ext := range []string{".json", ".watch", ".ended", ".sending", ".notified", ".paused", ".pauses", ".pauseseen", ".nudged", ".watchlog", ".result"} {
+	// The record goes first, and if a reader keeps it, nothing else does: a
+	// record left without its .notified would look owed and be watched again.
+	if err := retryInUse(func() error { return os.Remove(a.statePath(job, ".json")) }); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return
+	}
+	for _, ext := range []string{".watch", ".ended", ".sending", ".notified", ".paused", ".pauses", ".pauseseen", ".nudged", ".watchlog", ".result"} {
 		os.Remove(a.statePath(job, ext))
 	}
 }
