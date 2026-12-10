@@ -200,9 +200,10 @@ row, **This laptop** (#465), does the same for the laptop's own box through
 `window.boxConnections` (ops `self`, `update`, `channel`, `rollback` in `cmd/box/connections.go`):
 what it runs and what `update.json` last saw (and when a rollback or `AGENT_BOX_NO_UPDATE` keeps
 a release out), the same switch (`box update --channel`; not on a dev build), Update now (Check for
-updates when up to date) and Roll back (with a confirm) when there is a build to go back to. The
-laptop has no always-on updater: box mcp checks hourly while an agent session runs, and the row
-says so. It asks GitHub nothing until a button is pressed, and asks box again each time Settings
+updates when up to date) and Roll back (with a confirm) when there is a build to go back to. box
+app checks before it opens the window and hourly while it is open, as box mcp does (#551). An
+update installed while the window is open is used by CLI calls and the next window, and the row
+says to reopen it. It asks GitHub nothing until a button is pressed, and asks box again each time Settings
 opens. These ops skip the Connections binding's lock; `update.lock` keeps updates apart.
 
 **History**: charts over a day, a week or 30 days:

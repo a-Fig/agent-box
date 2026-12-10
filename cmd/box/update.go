@@ -1,8 +1,8 @@
 package main
 
 // box updates itself on its channel (docs/releasing.md): stable releases by default, nightlies too
-// with `box update --channel nightly`, or nothing on its own with `--channel off`. box mcp checks at start
-// and then hourly; one check an hour runs for all sessions, under a lock file and a stamp beside
+// with `box update --channel nightly`, or nothing on its own with `--channel off`. box mcp and box app
+// check at start and then hourly; one check an hour runs for all of them, under a lock file and a stamp beside
 // the jobs folder. An update downloads the release's box, checks it against SHA256SUMS, runs it
 // with --version, and swaps it in: box.exe becomes box.old.exe and the new file takes its name.
 // Windows allows that rename while box.exe runs, and box mcp runs each call through the file on
@@ -134,7 +134,7 @@ func (u *updater) installed(ctx context.Context) string {
 	return update.VersionTag(out)
 }
 
-// auto is box mcp's check: at most hourly across sessions, the channel's releases only (Off still
+// auto is box mcp's and box app's check: at most hourly across sessions, the channel's releases only (Off still
 // looks, for box status, and installs nothing), never older, never a release rolled back from, and
 // never a dev build.
 func (u *updater) auto(ctx context.Context) {
@@ -252,9 +252,9 @@ func (u *updater) SetChannel(channel string) error {
 	case update.ChannelOff:
 		fmt.Fprintln(u.Out, "box: updates are off; box update installs the latest stable release when you ask")
 	case update.ChannelStable:
-		fmt.Fprintln(u.Out, "box: on stable releases; box mcp checks hourly")
+		fmt.Fprintln(u.Out, "box: on stable releases; box mcp and box app check hourly")
 	default:
-		fmt.Fprintln(u.Out, "box: on nightlies and stable releases; box mcp checks hourly")
+		fmt.Fprintln(u.Out, "box: on nightlies and stable releases; box mcp and box app check hourly")
 	}
 	return nil
 }
@@ -376,7 +376,7 @@ func skillSync(c joinConfig, was ...string) error {
 	return errors.Join(errs...)
 }
 
-// autoUpdate runs box mcp's checks until ctx ends, unless AGENT_BOX_NO_UPDATE is set or this is
+// autoUpdate runs box mcp's and box app's hourly checks until ctx ends, unless AGENT_BOX_NO_UPDATE is set or this is
 // a dev build.
 func autoUpdate(ctx context.Context, a *App) {
 	if update.EnvOff(os.Getenv(update.NoUpdateEnv)) || version.Tag == "" {
@@ -395,6 +395,26 @@ func autoUpdate(ctx context.Context, a *App) {
 		case <-time.After(checkEvery):
 		}
 	}
+}
+
+// appCheckWait bounds box app's check before it opens the window: a slow download shouldn't keep
+// the window shut. The stamp is written before the download, so the window's hourly check tries
+// again an hour later.
+const appCheckWait = 30 * time.Second
+
+// appCheck is box app's check before it starts the window (#551): auto, so it does nothing within
+// the hour of another box's check.
+func appCheck(ctx context.Context, a *App) {
+	if update.EnvOff(os.Getenv(update.NoUpdateEnv)) {
+		return
+	}
+	u, err := makeUpdater(a, a.Err)
+	if err != nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, appCheckWait)
+	defer cancel()
+	u.auto(ctx)
 }
 
 // behind is box status's line when a newer release is out on box's channel than this box, as the
