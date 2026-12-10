@@ -5,6 +5,7 @@ import (
 	"context"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/a-Fig/agent-box/internal/jobrun"
@@ -32,6 +33,7 @@ func (a *App) probeFleetTiers(ctx context.Context, existing []fleetCandidate, ta
 		cands = append(cands, a.probeFleetCandidates(ctx, tier, req, repoOrigin)...)
 		if boxdPause {
 			applyDashboardCloudPause(cands)
+			a.applyPinnedCloudPause(ctx, cands)
 		}
 		if pick := pickFleetHost(cands, req); pick.Action == pickStart {
 			var remHosts []fleetHost
@@ -56,6 +58,43 @@ func applyDashboardCloudPause(cands []fleetCandidate) {
 	for i := range cands {
 		if cands[i].Host.Kind != "" && cands[i].Error == "" {
 			cands[i].Unavailable = cloudPausedWhy
+		}
+	}
+}
+
+// applyPinnedCloudPause covers a run pinned to a cloud host (#536): no boxd
+// host was probed alongside it to report the page's pause, so it asks the
+// configured boxd hosts. One that reports the pause pauses the run; one that
+// can't be reached says nothing, as in an unpinned run.
+func (a *App) applyPinnedCloudPause(ctx context.Context, cands []fleetCandidate) {
+	if !slices.ContainsFunc(cands, func(c fleetCandidate) bool { return c.Host.Kind != "" }) ||
+		slices.ContainsFunc(cands, func(c fleetCandidate) bool { return isBoxdHost(c.Host) }) {
+		return
+	}
+	configured, err := a.configuredHosts()
+	if err != nil {
+		return
+	}
+	hostCtx, cancel := context.WithTimeout(ctx, 5*time.Second) // all at once, as a probe is
+	defer cancel()
+	var paused atomic.Bool
+	var wg sync.WaitGroup
+	for _, h := range configured {
+		if !isBoxdHost(h) || h.DashboardURL == "" {
+			continue
+		}
+		wg.Go(func() {
+			if _, _, _, _, p := a.jobHostApp(h).fleetBoxdState(hostCtx, h.DashboardURL); p {
+				paused.Store(true)
+			}
+		})
+	}
+	wg.Wait()
+	if paused.Load() {
+		for i := range cands {
+			if cands[i].Host.Kind != "" && cands[i].Error == "" {
+				cands[i].Unavailable = cloudPausedWhy
+			}
 		}
 	}
 }

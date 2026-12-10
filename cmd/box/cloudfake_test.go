@@ -1872,6 +1872,15 @@ func TestCloudPausedFromDashboardSkipsCloud(t *testing.T) {
 	if !strings.Contains(errOut.String(), cloudPausedWhy) {
 		t.Fatalf("stderr %q doesn't say the cloud is paused from the dashboard", errOut.String())
 	}
+	// A run pinned to the cloud host probes no boxd host, and is paused all the same (#536).
+	errOut.Reset()
+	r, err = a.Run(ctx, RunOpts{Dir: dir, Host: "cloud", Cmd: []string{"go", "test"}, Reason: "A pinned cloud run must not launch while paused."})
+	srv.mu.Lock()
+	starts = srv.startHits
+	srv.mu.Unlock()
+	if starts != 0 || !strings.Contains(errOut.String(), cloudPausedWhy) {
+		t.Fatalf("pinned Run = %+v, err=%v: cloud started %d jobs while paused; stderr %q", r, err, starts, errOut.String())
+	}
 	// box status agrees.
 	if rep, err := a.fleetStatus(ctx, "", true); err != nil || len(rep.Hosts) != 2 || rep.Hosts[1].Available || rep.Hosts[1].Unavailable != cloudPausedWhy {
 		t.Fatalf("status while paused from the page: %+v, %v", rep.Hosts, err)

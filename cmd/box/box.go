@@ -1177,7 +1177,7 @@ type RunOpts struct {
 	Dir      string   // local git worktree
 	Cmd      []string // one shell string, or argv to quote
 	Box      string   // box to use; "" is the repo's own box
-	Host     string   // CLI --host pin (debugging override); empty lets fleet pick
+	Host     string   // a pinned host (--host, box_run's host): the run goes only there; empty lets fleet pick
 	New      bool     // use a throwaway box, kept KeepEnded after the job, else deleted
 	Fresh    bool     // launch a new throwaway even when a pooled box is idle
 	// Size of a box launched for this run: "" is medium for a new box and

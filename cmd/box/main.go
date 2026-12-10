@@ -110,7 +110,8 @@ job ID refuses if a later job replaced the checkout.
 The dashboard is https://<host>/ of the remote; --url points them elsewhere.
 With hosts.json, box run picks a host, names it in the result, and returns a
 qualified job ID. If no host can start now, it looks for a queue.
---host pins a host for debugging. --box uses the default host unless pinned.
+--host runs only on that host: it starts, queues or is refused there, never
+moved. --box uses the default host unless --host is given.
 Cloud runs print a cost line and support box pull only in sandbox mode;
 box cloud pause|resume|stop controls a cloud runner immediately. Its monthly cap
 is box's estimate; Modal's own spend limit is the hard stop.
@@ -219,7 +220,7 @@ func run(ctx context.Context, a *App, args []string, stdin io.Reader) int {
 		return 0
 	case "run":
 		box := fs.String("box", "", "box to use (default: the repo's own box)")
-		host := fs.String("host", "", "pin a configured host by name for debugging")
+		host := fs.String("host", "", "run only on this configured host, never moved")
 		isNew := fs.Bool("new", false, fmt.Sprintf("use a throwaway box, kept up to %d minutes after the job for box pull; after the first %d, another run that needs the room can take it", int(endedKeep.Minutes()), int(jobrun.PullGrace.Minutes())))
 		fresh := fs.Bool("fresh", false, "launch a new throwaway without reusing an idle box")
 		ttl := fs.Duration("ttl", idleTTL, "initial lifetime of a --new box before the job starts")
