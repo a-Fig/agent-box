@@ -511,6 +511,52 @@ func (a *App) defaultNotesHost() (name, id string, err error) {
 	return a.Remote, notesID(a.Remote, ""), nil
 }
 
+// notesCall is box app's notes on a host's page (#499): op notes reads a host's notes by its ID on
+// the manager, notes-save saves its prose and specs from the revision read, recorded as by owner.
+func (a *App) notesCall(ctx context.Context, op, arg string) (any, error) {
+	var req struct {
+		ID    string            `json:"id"`
+		Rev   int64             `json:"rev"`
+		Prose string            `json:"prose"`
+		Specs map[string]string `json:"specs"`
+	}
+	if err := json.Unmarshal([]byte(arg), &req); err != nil {
+		return nil, fmt.Errorf("bad request: %w", err)
+	}
+	if !controller.ValidHostID(req.ID) {
+		return nil, fmt.Errorf("%q isn't a host ID on the fleet manager", req.ID)
+	}
+	client, err := a.notesClient()
+	if err != nil {
+		return notesResult{Error: err.Error()}, nil
+	}
+	var n controller.HostNotes
+	if op == "notes" {
+		n, err = client.HostNotes(ctx, req.ID)
+	} else {
+		n, err = client.PutNotes(ctx, req.ID, controller.PutNotesRequest{Rev: req.Rev, By: notesBy, Prose: req.Prose, Specs: req.Specs})
+	}
+	if err != nil {
+		var api *controller.APIError
+		r := notesResult{Error: notesWriteError(err).Error()}
+		if errors.As(err, &api) && api.Status == http.StatusConflict {
+			r.Conflict = true
+		}
+		return r, nil
+	}
+	a.cacheHostNotes(n)
+	return notesResult{OK: true, Notes: &n, Editable: true}, nil
+}
+
+// notesResult is what box app's notes calls answer the page.
+type notesResult struct {
+	OK       bool                  `json:"ok"`
+	Error    string                `json:"error,omitempty"`
+	Conflict bool                  `json:"conflict,omitempty"`
+	Notes    *controller.HostNotes `json:"notes,omitempty"`
+	Editable bool                  `json:"editable,omitempty"`
+}
+
 // agentBy records which agent wrote a note: its harness and, when known, its session.
 func (a *App) agentBy() string {
 	by := "agent: " + cmp.Or(a.Client.Name, "cli")

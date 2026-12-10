@@ -397,3 +397,30 @@ func TestNoteWriteOnOldManager(t *testing.T) {
 		t.Fatalf("%v", err)
 	}
 }
+
+// box app's notes on a host's page (#499): read and saved with the laptop's client token, by owner.
+func TestNotesCall(t *testing.T) {
+	a, _, _, _ := notesApp(t)
+	ctx := context.Background()
+	call := func(op, arg string) notesResult {
+		t.Helper()
+		v, err := a.notesCall(ctx, op, arg)
+		if err != nil {
+			t.Fatalf("%s %s: %v", op, arg, err)
+		}
+		return v.(notesResult)
+	}
+	if r := call("notes", `{"id":"example-pc"}`); !r.OK || !r.Editable || r.Notes.Rev != 0 {
+		t.Fatalf("read: %+v", r)
+	}
+	r := call("notes-save", `{"id":"example-pc","rev":0,"prose":"Old gaming PC.","specs":{"gpu":"Example GPU"}}`)
+	if !r.OK || r.Notes.Rev != 1 || r.Notes.Prose.By != "owner" || r.Notes.Specs["gpu"].Value != "Example GPU" {
+		t.Fatalf("save: %+v", r)
+	}
+	if r := call("notes-save", `{"id":"example-pc","rev":0,"prose":"Mine."}`); r.OK || !r.Conflict || !strings.Contains(r.Error, "changed since they were read") {
+		t.Fatalf("stale save: %+v", r)
+	}
+	if _, err := a.notesCall(ctx, "notes", `{"id":"Not A Host"}`); err == nil {
+		t.Fatal("a bad ID was asked for")
+	}
+}

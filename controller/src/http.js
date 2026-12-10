@@ -181,11 +181,12 @@ export const COMMAND_ID_RE = /^c-[0-9a-f]{12}$/;
  * Matches the dashboard API paths the controller answers. Everything else under /api/ is a
  * boxd path the controller doesn't serve.
  * @param {string} pathname
- * @returns {{ route: "state" | "cloud_pause" | "command" | "job" | "control", methods: string[], id?: string, key?: string, path?: string } | null}
+ * @returns {{ route: "state" | "cloud_pause" | "notes" | "command" | "job" | "control", methods: string[], id?: string, key?: string, path?: string } | null}
  */
 export function matchApiRoute(pathname) {
   if (pathname === "/api/state") return { route: "state", methods: ["GET"] };
   if (pathname === "/api/cloud/pause") return { route: "cloud_pause", methods: ["POST"] };
+  if (pathname === "/api/notes") return { route: "notes", methods: ["GET", "POST"] };
   let m = /^\/api\/commands\/([^/]+)$/.exec(pathname);
   if (m) return { route: "command", methods: ["GET"], id: m[1] };
   const control = matchControl(pathname);
