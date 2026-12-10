@@ -107,6 +107,7 @@ type Server struct {
 	failedAt   time.Time // when it failed
 	unstopped  bool      // that start's runtime couldn't be shut down, and may still be up
 
+	ours      bool      // this waker started the runtime that is up: the only one it shuts down
 	idleSince time.Time // since when the runtime has held nothing; zero while it holds something
 	stopping  bool      // an idle shutdown is under way
 	stopSince time.Time // when it began
@@ -260,7 +261,7 @@ func (s *Server) readLocked(ctx context.Context) (State, error) {
 	// that box's own probe of the host is what finds a broken one.
 	st := State{Runtime: Off, Since: now.UTC()}
 	if !up {
-		s.unstopped = false
+		s.unstopped, s.ours = false, false
 	}
 	switch {
 	case up && !s.unstopped:
@@ -388,11 +389,12 @@ func (s *Server) runStart() {
 		s.logf("boxwake: start failed: %v", err)
 		return
 	}
+	s.ours = true
 	s.logf("boxwake: runtime ready %s after the start began", s.now().Sub(began).Round(time.Second))
 }
 
-// WatchIdle shuts the runtime down once it has held nothing for after, until ctx ends. It
-// asks every idlePoll while the runtime is up, and nothing at all while it is off.
+// WatchIdle shuts a runtime this waker started down once it has held nothing for after,
+// until ctx ends. It asks every idlePoll while that runtime is up, and nothing otherwise.
 func (s *Server) WatchIdle(ctx context.Context, after time.Duration) {
 	for s.sleep(ctx, idlePoll) == nil {
 		s.idleTick(ctx, after)
@@ -401,8 +403,10 @@ func (s *Server) WatchIdle(ctx context.Context, after time.Duration) {
 
 // idleTick asks once, and shuts the runtime down when it has been idle long enough.
 func (s *Server) idleTick(ctx context.Context, after time.Duration) {
+	// Only a runtime this waker started is shut down, and so only that one is asked. One
+	// its owner started by hand, or one that was up when the waker started, is theirs.
 	s.mu.Lock()
-	busy := s.starting || s.stopping
+	busy := s.starting || s.stopping || !s.ours
 	s.mu.Unlock()
 	if busy {
 		return
@@ -410,7 +414,13 @@ func (s *Server) idleTick(ctx context.Context, after time.Duration) {
 	idle := false
 	actx, cancel := context.WithTimeout(ctx, idleAskTimeout)
 	// Idle is asked inside the runtime, which would start one that is off: Up is asked first.
-	if up, err := s.Read.Up(actx); err == nil && up {
+	up, err := s.Read.Up(actx)
+	if err == nil && !up {
+		s.mu.Lock()
+		s.ours = false // it went off by itself; whoever starts it next, it isn't this one
+		s.mu.Unlock()
+	}
+	if err == nil && up {
 		var err error
 		if idle, _, err = s.Read.Idle(actx); err != nil {
 			idle = false // a runtime that can't be asked isn't shut down
@@ -421,7 +431,7 @@ func (s *Server) idleTick(ctx context.Context, after time.Duration) {
 	s.mu.Lock()
 	now := s.now()
 	switch {
-	case s.starting || s.stopping:
+	case s.starting || s.stopping || !s.ours:
 		s.mu.Unlock()
 		return
 	case !idle:
@@ -470,14 +480,17 @@ func (s *Server) shutDown() {
 			s.logf("boxwake: shut the runtime down after it idled")
 		}
 	}
+	// A run may have asked for the runtime meanwhile. One that went down, however that
+	// came about, is started again. One that stayed up is ready as it is, and gets no
+	// start: a start that failed would shut down a runtime that holds a run.
+	upCtx, cancelUp := context.WithTimeout(context.Background(), readTimeout)
+	upNow, upErr := s.Read.Up(upCtx)
+	cancelUp()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	want := s.wantStart
 	s.stopping, s.wantStart, s.idleSince, s.at = false, false, time.Time{}, time.Time{}
-	if want {
-		// A run asked for the runtime meanwhile. Whatever became of the shutdown, the
-		// start it was promised runs: it brings a runtime that went down straight back
-		// up, and finds one that stayed up ready.
+	if want && upErr == nil && !upNow {
 		s.starting, s.startSince, s.failed = true, s.now().UTC(), ""
 		go s.runStart()
 	}

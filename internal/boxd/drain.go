@@ -83,18 +83,13 @@ func (w *Watcher) Drain(ctx context.Context) (left string, err error) {
 	}
 	w.drainMu.Lock()
 	defer w.drainMu.Unlock()
+	// A drain asked for again is a new one: it counts again, and its hold starts over, so
+	// the earlier one's timer doesn't end it.
 	w.mu.Lock()
-	already := w.draining
 	w.draining = true
-	if !already {
-		w.drains++
-	}
+	w.drains++
 	gen := w.drains
 	w.mu.Unlock()
-	if already {
-		// It agreed once and the shutdown is on its way: it doesn't go back on that.
-		return "", nil
-	}
 	if err = w.setProject(ctx, []string{"project", "set", mode.Project, mode.DrainingKey + "=true"}); err == nil {
 		left, err = w.Left(ctx)
 	}

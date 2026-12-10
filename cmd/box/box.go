@@ -1455,6 +1455,11 @@ func (a *App) runOnHost(ctx context.Context, o RunOpts, sz mode.Size, targetHost
 				if isTempFail(err) {
 					return handleTurnAway(false, err)
 				}
+				if targetHost != nil && targetHost.overflow() {
+					// The host's idle shutdown may be what failed the launch (#439):
+					// the router asks its waker, and wakes it again if so.
+					return setupFailed(JobResult{Box: box, Code: 1}, err)
+				}
 				return JobResult{Box: box, Code: 1}, nil, err
 			}
 			// A failed setup takes only the box it launched.
@@ -1539,7 +1544,11 @@ func (a *App) runOnHost(ctx context.Context, o RunOpts, sz mode.Size, targetHost
 		if prior != "" {
 			a.restoreExpiry(ctx, box, job, prior)
 		}
-		msg := hostName + " began shutting down after idling; nothing started"
+		name := hostName
+		if name == "" {
+			name = a.Remote
+		}
+		msg := name + " began shutting down after idling; nothing started"
 		return JobResult{State: statePaused, Code: exitPaused}, &turnAwayInfo{msg: msg, draining: true}, nil
 	}
 	// Say the job ID before starting it, so a dropped connection can't lose it.

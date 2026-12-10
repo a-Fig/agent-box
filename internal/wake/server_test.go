@@ -25,6 +25,7 @@ type fakeReader struct {
 	notReady bool   // up, and its services don't answer
 	startErr error  // what Start fails with
 	stopErr  error  // what Stop fails with
+	stopDown bool   // a Stop that fails takes the runtime down all the same
 	onStart  func() // runs inside Start, with the lock held
 	starts   int
 	stops    int
@@ -91,7 +92,10 @@ func (f *fakeReader) Stop(context.Context) error {
 	defer f.mu.Unlock()
 	f.stops++
 	if f.stopErr != nil {
-		return f.stopErr // and the runtime stays as it was
+		if f.stopDown {
+			f.up = false
+		}
+		return f.stopErr // and, without stopDown, the runtime stays as it was
 	}
 	f.up = false
 	return nil

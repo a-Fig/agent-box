@@ -56,7 +56,8 @@ func (a *App) runDispatch(ctx context.Context, o RunOpts, sz mode.Size) (JobResu
 		}
 		r, away, err := a.runOnHost(ctx, o, sz, nil, nil)
 		if away != nil && away.draining {
-			fmt.Fprintf(a.Err, "box: refused: %s; run it again to wake the host\n", away.msg)
+			// This path goes straight to the host and never wakes one; the router does.
+			fmt.Fprintf(a.Err, "box: refused: %s. A run without --box, or with --host, wakes it\n", away.msg)
 		}
 		return r, err
 	}

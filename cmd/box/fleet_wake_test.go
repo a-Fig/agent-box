@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -446,5 +447,59 @@ func TestHostsJSONRefusesAWakerOutsideTheAgentsProject(t *testing.T) {
 	a, _, _, _ := connTestApp(t, `{"hosts":[{"name":"laptop","remote":"laptop","project":"work","role":"overflow","wake":"`+testWakeURL+`"}]}`, nil)
 	if _, err := a.configuredHosts(); err == nil || !strings.Contains(err.Error(), `its project must be "agents"`) {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+// keyReads counts how often a run asks a host's project for the drain key.
+type keyReads struct {
+	Runner
+	n int
+}
+
+func (k *keyReads) Run(ctx context.Context, c Cmd) (Result, error) {
+	if slices.Contains(c.Args, mode.DrainingKey) {
+		k.n++
+	}
+	return k.Runner.Run(ctx, c)
+}
+
+// The idle shutdown changes nothing on an always-on host like the PC: a run there never
+// reads the drain key, and one that is set there by mistake stops nothing. The same run on
+// an overflow host reads it once.
+func TestAlwaysOnHostNeverReadsTheDrainKey(t *testing.T) {
+	for role, want := range map[string]int{"": 0, roleOverflow: 1} {
+		pc := &fakeFleetHost{
+			remote: "pc", project: mode.Project, mode: "full", execStdout: "ok\n", queueCapable: true, keys: map[string]string{},
+			insts: []instance{{Name: "widget", Status: "Running", Config: map[string]string{mode.SizeKey: "medium", expiresKey: "2026-11-26T14:00:00Z"}}},
+		}
+		if role == "" {
+			pc.keys[mode.DrainingKey] = "true"
+		}
+		ff := newFakeFleet(t, pc)
+		ff.dashHosts["https://pc.example.com"] = pc
+		a, out, repoDir := fleetDispatchTestApp(t, ff, []fleetHost{{Name: "pc", Remote: "pc", Project: mode.Project, Role: role, DashboardURL: "https://pc.example.com"}})
+		reads := &keyReads{Runner: ff}
+		a.R = reads
+		r, err := a.Run(context.Background(), RunOpts{Dir: repoDir, Cmd: []string{"echo ok"}, Queue: true, Wake: true, Reason: "The drain key is read on overflow hosts only."})
+		if err != nil || r.State != stateDone || r.Code != 0 || reads.n != want || len(pc.startJobs) != 1 {
+			t.Errorf("role %q: result %+v, %v, %d key reads (want %d), %d job starts\n%s", role, r, err, reads.n, want, len(pc.startJobs), out.String())
+		}
+	}
+}
+
+// --box goes straight to the default host. On one hosts.json calls overflow it reads the
+// drain key too, and a run that meets a shutdown starts nothing and says how to wake it.
+func TestBoxBypassReadsTheDrainKeyOnAnOverflowDefaultHost(t *testing.T) {
+	pc := &fakeFleetHost{
+		remote: "pc", project: mode.Project, mode: "full", execStdout: "ok\n", queueCapable: true, keys: map[string]string{mode.DrainingKey: "true"},
+		insts: []instance{{Name: "widget", Status: "Running", Config: map[string]string{mode.SizeKey: "medium", expiresKey: "2026-11-26T14:00:00Z"}}},
+	}
+	ff := newFakeFleet(t, pc)
+	ff.dashHosts["https://pc.example.com"] = pc
+	a, out, repoDir := fleetDispatchTestApp(t, ff, []fleetHost{{Name: "pc", Remote: "pc", Project: mode.Project, Role: roleOverflow, DashboardURL: "https://pc.example.com"}})
+	r, err := a.Run(context.Background(), RunOpts{Dir: repoDir, Box: "widget", Cmd: []string{"echo ok"}, Queue: true, Wake: true, Reason: "A --box run reads the drain key on an overflow default host."})
+	if err != nil || r.Code != exitPaused || len(pc.startJobs) != 0 ||
+		!strings.Contains(out.String(), "box: refused: pc began shutting down after idling; nothing started. A run without --box, or with --host, wakes it") {
+		t.Fatalf("result %+v, %v after %d job starts\n%s", r, err, len(pc.startJobs), out.String())
 	}
 }

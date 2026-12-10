@@ -22,6 +22,7 @@ func idleWaker(t *testing.T, read *fakeReader, now *time.Time) (*Server, Client,
 			defer mu.Unlock()
 			logged = append(logged, format)
 		}}
+	srv.ours = read.up // as if this waker had started the runtime that is up
 	ts := httptest.NewServer(srv.Handler())
 	t.Cleanup(ts.Close)
 	return srv, Client{URL: ts.URL, HTTP: &http.Client{Transport: ownerClient{"owner@example.com"}}}, func() string {
@@ -253,6 +254,7 @@ func TestWatchIdleStopsWithItsContext(t *testing.T) {
 			return ctx.Err()
 		}
 	}}
+	srv.ours = true
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { srv.WatchIdle(ctx, IdleAfter); close(done) }()
@@ -265,9 +267,9 @@ func TestWatchIdleStopsWithItsContext(t *testing.T) {
 	}
 }
 
-// A start asked for during a shutdown that then doesn't happen still runs: the caller was
-// promised one, and it finds the runtime that stayed up ready.
-func TestStartDuringAShutdownThatIsCalledOffStillRuns(t *testing.T) {
+// A start asked for during a shutdown that is then called off finds the runtime ready, and
+// starts nothing: a start that failed would shut down the runtime that just took a run.
+func TestStartDuringAShutdownThatIsCalledOffFindsItReady(t *testing.T) {
 	now := time.Date(2026, 12, 10, 6, 0, 0, 0, time.UTC)
 	gate := make(chan struct{})
 	read := &fakeReader{up: true}
@@ -295,8 +297,11 @@ func TestStartDuringAShutdownThatIsCalledOffStillRuns(t *testing.T) {
 	if st := settled(t, c); st.Runtime != Ready {
 		t.Fatalf("after a shutdown that was called off: %+v", st)
 	}
-	if starts, stops := read.counts(); starts != 1 || stops != 0 {
-		t.Fatalf("%d starts, %d stops: want the promised start and no shutdown", starts, stops)
+	if starts, stops := read.counts(); starts != 0 || stops != 0 {
+		t.Fatalf("%d starts, %d stops: want neither for a runtime that stayed up", starts, stops)
+	}
+	if _, err := c.Wake(ctx, time.Millisecond, func(ctx context.Context, d time.Duration) error { time.Sleep(d); return ctx.Err() }); err != nil {
+		t.Fatalf("a wake after the shutdown was called off: %v", err)
 	}
 }
 
@@ -311,5 +316,76 @@ func TestShutdownOfARuntimeThatWentOffAsksNothing(t *testing.T) {
 	srv.shutDown()
 	if _, drains, stops := read.idleCounts(); drains != 0 || stops != 0 || !strings.Contains(logged(), "went off by itself") {
 		t.Fatalf("%d drains, %d stops, log %q", drains, stops, logged())
+	}
+}
+
+// A shutdown that fails but takes the runtime down all the same (Stop gave up waiting)
+// still owes the start that was asked for during it.
+func TestStartDuringAShutdownThatFailsButWentDownStillRuns(t *testing.T) {
+	now := time.Date(2026, 12, 10, 6, 0, 0, 0, time.UTC)
+	read := &fakeReader{up: true, stopErr: errors.New("wsl.exe --terminate: timed out"), stopDown: true}
+	read.onStart = func() { read.up = true }
+	srv, c, _ := idleWaker(t, read, &now)
+	gate := make(chan struct{})
+	read.onDrain = func() { <-gate }
+	ctx := context.Background()
+	srv.idleTick(ctx, IdleAfter)
+	now = now.Add(IdleAfter)
+	done := make(chan struct{})
+	go func() { srv.idleTick(ctx, IdleAfter); close(done) }()
+	for i := 0; ; i++ {
+		if st, err := c.Start(ctx); err == nil && st.Runtime == Stopping {
+			break
+		}
+		if i == 400 {
+			t.Fatal("the shutdown never showed as stopping")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	close(gate) // Stop fails, and the runtime is down anyway
+	<-done
+	if st := settled(t, c); st.Runtime != Ready {
+		t.Fatalf("after a shutdown that failed and went down: %+v", st)
+	}
+	if starts, _ := read.counts(); starts != 1 {
+		t.Fatalf("%d starts, want the one that was asked for", starts)
+	}
+}
+
+// A runtime the waker didn't start is its owner's: it is never asked whether it is idle and
+// never shut down, however long it holds nothing. One the waker started that then went off
+// and was started by hand is the owner's too.
+func TestRuntimeTheOwnerStartedIsNeverShutDown(t *testing.T) {
+	now := time.Date(2026, 12, 10, 6, 0, 0, 0, time.UTC)
+	read := &fakeReader{up: true}
+	srv, c, _ := idleWaker(t, read, &now)
+	srv.ours = false
+	ctx := context.Background()
+	for range 5 {
+		srv.idleTick(ctx, IdleAfter)
+		now = now.Add(IdleAfter)
+	}
+	if idles, drains, stops := read.idleCounts(); idles != 0 || drains != 0 || stops != 0 {
+		t.Fatalf("the owner's runtime: %d questions, %d drains, %d stops", idles, drains, stops)
+	}
+
+	// The waker starts one, it goes off by itself, and the owner starts it by hand.
+	read.set(false)
+	read.onStart = func() { read.up = true }
+	if _, err := c.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if st := settled(t, c); st.Runtime != Ready || !srv.ours {
+		t.Fatalf("after the waker's own start: %+v, ours %v", st, srv.ours)
+	}
+	read.set(false)
+	srv.idleTick(ctx, IdleAfter) // sees it off
+	read.set(true)               // the owner's hand
+	for range 5 {
+		now = now.Add(IdleAfter)
+		srv.idleTick(ctx, IdleAfter)
+	}
+	if idles, drains, stops := read.idleCounts(); idles != 0 || drains != 0 || stops != 0 {
+		t.Fatalf("a runtime the owner restarted: %d questions, %d drains, %d stops", idles, drains, stops)
 	}
 }

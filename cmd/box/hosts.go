@@ -133,6 +133,9 @@ func (a *App) readHosts(path, configDir string) ([]fleetHost, error) {
 			}
 			if host.Project == "" {
 				host.Project = a.Project
+				if host.Wake != "" {
+					host.Project = mode.Project // the one a waker's host can have, whatever BOX_PROJECT says
+				}
 			}
 			// A waker shuts its runtime down when boxd says it holds nothing, and boxd
 			// counts the boxes of its own project only (#439).

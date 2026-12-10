@@ -110,20 +110,22 @@ func TestDrainWithSomethingLeftIsTakenBack(t *testing.T) {
 	})
 }
 
-// A later drain's hold isn't cut short by an earlier one's timer, a drain asked for twice
-// stays agreed, and an always-on host doesn't drain at all.
+// A drain asked for again is a new one with its own hold: the earlier one's timer doesn't
+// end it. An always-on host doesn't drain at all.
 func TestAnOlderDrainsEndLeavesTheLatest(t *testing.T) {
 	r := overflowRig(t, map[string]string{mode.ProjectModeKey: dash.ModeShared})
 	r.drain()
 	first := r.w.drains
-	if reply := r.drain(); !reply.Draining || r.w.drains != first || r.cliCount(drainSet) != 1 {
-		t.Fatalf("a second drain while draining = %+v, drain %d of %d", reply, r.w.drains, first)
+	if reply := r.drain(); !reply.Draining || r.w.drains == first {
+		t.Fatalf("a second drain while draining = %+v, drain %d after %d", reply, r.w.drains, first)
 	}
-	r.w.endDrain(context.Background(), first) // the runtime wasn't shut down
-	r.drain()
-	r.w.endDrain(context.Background(), first) // the first one's timer, late
-	if !r.w.Draining() || r.cliCount(drainUnset) != 1 {
+	r.w.endDrain(context.Background(), first) // the first one's timer
+	if !r.w.Draining() || r.cliCount(drainUnset) != 0 {
 		t.Fatalf("the first drain's end took the second one back (draining %v, writes %v)", r.w.Draining(), r.f.cli)
+	}
+	r.w.endDrain(context.Background(), r.w.drains) // its own
+	if r.w.Draining() || r.cliCount(drainUnset) != 1 {
+		t.Fatalf("the latest drain's end: draining %v, writes %v", r.w.Draining(), r.f.cli)
 	}
 }
 

@@ -132,11 +132,12 @@ seconds on a busy machine.
 - A caller who has gone by the time the waker has read the machine gets no start.
 - While a start is under way `/v1/state` answers `starting` without reading the machine.
 - A start asked for while an idle shutdown is under way answers `stopping` (202). The shutdown
-  isn't called off, because boxd may already refuse runs; the waker runs the start as soon as
-  the shutdown has ended, whichever way it ended, and the caller reads `/v1/state` through
-  `stopping` and `starting` to `ready`.
+  isn't called off, because boxd may already refuse runs; once the shutdown has ended the
+  waker starts the distro again if it went down, and leaves one that stayed up as it is. The
+  caller reads `/v1/state` through `stopping` (and `starting`) to `ready`.
 - The `wsl.exe` that holds the distro outlives `boxwake`, so a waker that is restarted finds
-  the distro running and reads it as `ready`. The idle shutdown takes that one down too.
+  the distro running and reads it as `ready`. It doesn't shut that one down when it idles
+  (see [the idle shutdown](#the-idle-shutdown)).
 
 `box` does the asking (`docs/box.md`): it gives a wake the waker's 3 minutes and a minute
 more, and after a failed start it leaves the host alone for 10 minutes, so that not every run
@@ -150,7 +151,15 @@ On the `box` side, the host's `hosts.json` entry names the waker:
 The runtime is shut down when it holds nothing, and only boxd knows what it holds. So the waker
 asks boxd, and boxd has the last word.
 
-- While the distro runs, `boxwake` asks every 30 seconds whether the runtime holds anything, by
+- **Only a distro this waker started is shut down.** One its owner started by hand, or one that
+  was already running when `boxwake` started, is the owner's: the waker never asks it anything
+  and never stops it. A distro the waker started that went off and was started again by hand
+  is the owner's too. What that costs: if `boxwake` itself is restarted while its distro is up,
+  it no longer knows the distro as its own, and the distro stays up until its owner stops it
+  (`wsl --terminate <distro>`) or the machine restarts.
+- One case isn't told apart: the waker's distro stops and its owner starts it by hand inside
+  the 30 seconds between two looks. The waker still takes it for its own.
+- While its distro runs, `boxwake` asks every 30 seconds whether the runtime holds anything, by
   running `boxd -idle` inside the distro. It asks nothing while the distro is off, since running
   a command in a distro starts it.
 - "Nothing" is no queued job and no box. A box is where a running or paused job lives and where
@@ -179,7 +188,7 @@ so boxd can't refuse it at the door. They meet on the project instead:
   `<host> shut down after idling as the run was set up; nothing started`.
 - Either happens once a run. A host that turns the run away twice is left out like any other.
 - `box run --box`, which goes straight to the default host, reads the key too, but doesn't
-  wake the host: it is refused and says to run it again.
+  wake the host: it is refused, and says that a run without `--box`, or with `--host`, does.
 - boxd's queue refuses with code `draining` (409) during a drain. Overflow hosts take no queued
   runs anyway.
 - The key is in Incus's database, so it outlives the shutdown it was set for. The boxd that
