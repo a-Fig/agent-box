@@ -1,0 +1,3322 @@
+{
+  "name": "no-tray",
+  "about": "A Linux server with no tray: nothing has ever enforced modes, so it stays in Shared and the page offers no mode switch.",
+  "state": {
+    "machines": [
+      {
+        "id": "pc",
+        "name": "Gaming PC",
+        "reachable": true,
+        "mode": "shared",
+        "modeRequested": null,
+        "trayLastSeen": null,
+        "enforcer": "",
+        "caps": {
+          "cpu": 24,
+          "memory": 12884901888,
+          "instances": 6,
+          "disk": 161061273600
+        },
+        "allocated": {
+          "cpu": 4,
+          "memory": 4294967296,
+          "instances": 1,
+          "disk": 64424509440
+        },
+        "room": {
+          "small": 4,
+          "medium": 2,
+          "large": 1,
+          "gpu": 1
+        },
+        "wslMemory": 3606598123,
+        "boxd": {
+          "commit": "e823842a1f0c9d6b7e5a4c3b2d1e0f9a8b7c6d5e",
+          "time": "2026-11-23T15:30:00Z",
+          "modified": false
+        },
+        "tray": null,
+        "config": {
+          "sizes": [
+            {
+              "name": "small",
+              "sharedCpus": 1,
+              "fullCpus": 2,
+              "memory": 2147483648,
+              "disk": 19327352832,
+              "gpu": false
+            },
+            {
+              "name": "medium",
+              "sharedCpus": 2,
+              "fullCpus": 4,
+              "memory": 4294967296,
+              "disk": 32212254720,
+              "gpu": false
+            },
+            {
+              "name": "large",
+              "sharedCpus": 4,
+              "fullCpus": 8,
+              "memory": 8589934592,
+              "disk": 42949672960,
+              "gpu": false
+            },
+            {
+              "name": "gpu",
+              "sharedCpus": 4,
+              "fullCpus": 6,
+              "memory": 8589934592,
+              "disk": 42949672960,
+              "gpu": true
+            }
+          ],
+          "gpu": false,
+          "gpuWhy": "device",
+          "capped": {
+            "cpu": true,
+            "memory": true,
+            "instances": true,
+            "disk": true
+          },
+          "idleExpiry": 7200,
+          "jobExpiry": 86400,
+          "keptAfterJob": 1800
+        },
+        "host": null,
+        "updates": {
+          "channel": "stable"
+        },
+        "historyDays": 180
+      }
+    ],
+    "boxes": [
+      {
+        "name": "lantern",
+        "machine": "pc",
+        "size": "medium",
+        "gpu": false,
+        "state": "running",
+        "throwaway": false,
+        "repo": "https://github.com/acme/lantern",
+        "createdAt": "2026-11-24T16:50:00Z",
+        "uid": "263f2ded-3664-3561-db28-575f685ddcef",
+        "expiresAt": "2026-11-25T16:50:00Z",
+        "memUsed": 2662879723,
+        "memLimit": 4294967296,
+        "cpus": 2,
+        "cpuPct": 70
+      }
+    ],
+    "jobs": [
+      {
+        "key": "lantern/20261124-172400-b79a/2026-11-24T17:24:00Z",
+        "id": "20261124-172400-b79a",
+        "box": "lantern",
+        "boxUid": "263f2ded-3664-3561-db28-575f685ddcef",
+        "machine": "pc",
+        "state": "running",
+        "exit": null,
+        "startedAt": "2026-11-24T17:24:00Z",
+        "endedAt": null,
+        "reason": "Checking the whole module after rebasing on main, while I keep editing.",
+        "command": "go vet ./... \u0026\u0026 go test ./...",
+        "kind": "go-test",
+        "repo": "https://github.com/acme/lantern",
+        "branch": "main",
+        "commit": "ec609571c7e28ddfe1dcccac880d52195d146621",
+        "agent": {
+          "client": "claude-code",
+          "session": "quiet-otter",
+          "host": "dev-laptop",
+          "worktree": "C:\\Users\\dev\\src\\lantern\\.claude\\worktrees\\agent-3f1c"
+        },
+        "size": "medium",
+        "gpu": false,
+        "tail": "?   \tgithub.com/acme/lantern/internal/metrics\t[no test files]\nok  \tgithub.com/acme/lantern/cmd/lantern\t2.844s\nok  \tgithub.com/acme/lantern/internal/wire\t4.239s\nok  \tgithub.com/acme/lantern/internal/cache\t2.373s\nok  \tgithub.com/acme/lantern/internal/store\t4.154s\nok  \tgithub.com/acme/lantern/internal/sync\t0.770s\nok  \tgithub.com/acme/lantern/internal/api\t9.091s\n?   \tgithub.com/acme/lantern/internal/config\t[no test files]\nok  \tgithub.com/acme/lantern/internal/metrics\t7.840s\nok  \tgithub.com/acme/lantern/cmd/lantern\t9.247s\nok  \tgithub.com/acme/lantern/internal/wire\t5.860s\nok  \tgithub.com/acme/lantern/internal/cache\t2.262s\nok  \tgithub.com/acme/lantern/internal/store\t8.290s\nok  \tgithub.com/acme/lantern/internal/sync\t1.149s\n?   \tgithub.com/acme/lantern/internal/api\t[no test files]\nok  \tgithub.com/acme/lantern/internal/config\t4.735s\nok  \tgithub.com/acme/lantern/internal/metrics\t9.090s\nok  \tgithub.com/acme/lantern/cmd/lantern\t7.377s\nok  \tgithub.com/acme/lantern/internal/wire\t6.505s\nok  \tgithub.com/acme/lantern/internal/cache\t1.601s\nok  \tgithub.com/acme/lantern/internal/store\t3.938s\n?   \tgithub.com/acme/lantern/internal/sync\t[no test files]\nok  \tgithub.com/acme/lantern/internal/api\t6.078s\nok  \tgithub.com/acme/lantern/internal/config\t1.399s\nok  \tgithub.com/acme/lantern/internal/metrics\t3.496s\nok  \tgithub.com/acme/lantern/cmd/lantern\t2.222s\nok  \tgithub.com/acme/lantern/internal/wire\t6.617s\nok  \tgithub.com/acme/lantern/internal/cache\t0.993s\n?   \tgithub.com/acme/lantern/internal/store\t[no test files]\nok  \tgithub.com/acme/lantern/internal/sync\t5.687s\nok  \tgithub.com/acme/lantern/internal/api\t5.119s\nok  \tgithub.com/acme/lantern/internal/config\t6.152s\nok  \tgithub.com/acme/lantern/internal/metrics\t6.088s\nok  \tgithub.com/acme/lantern/cmd/lantern\t4.424s\nok  \tgithub.com/acme/lantern/internal/wire\t7.732s\n?   \tgithub.com/acme/lantern/internal/cache\t[no test files]\nok  \tgithub.com/acme/lantern/internal/store\t0.725s\nok  \tgithub.com/acme/lantern/internal/sync\t3.948s\nok  \tgithub.com/acme/lantern/internal/api\t1.960s\n",
+        "queuedAt": null,
+        "position": 0,
+        "why": ""
+      },
+      {
+        "key": "orbit-android/20261124-030649-f479/2026-11-24T03:06:49Z",
+        "id": "20261124-030649-f479",
+        "box": "orbit-android",
+        "boxUid": "0c8c4f0c-6ab0-7962-39fe-aeff124ea4ed",
+        "machine": "pc",
+        "state": "lost",
+        "exit": null,
+        "startedAt": "2026-11-24T03:06:49Z",
+        "endedAt": "2026-11-24T03:12:35Z",
+        "reason": "Lint and a release build, so the PR's CI isn't the first to see them.",
+        "command": "./gradlew lint assembleRelease",
+        "kind": "gradle",
+        "repo": "https://github.com/acme/orbit-android",
+        "branch": "main",
+        "commit": "c8924415db166b83602f35d8d8afa7ee602e509a",
+        "agent": {
+          "client": "claude-code",
+          "session": "amber-fox",
+          "host": "dev-laptop",
+          "worktree": "C:\\Users\\dev\\src\\orbit-android\\.claude\\worktrees\\agent-9b20"
+        },
+        "size": "medium",
+        "gpu": false,
+        "tail": "$ ./gradlew lint assembleRelease\n\u003e Task :app:compileDebugKotlin\n\u003e Task :app:processDebugResources\n\u003e Task :core:testDebugUnitTest\n\u003e Task :app:testDebugUnitTest\n\u003e Task :sync:testDebugUnitTest\n\u003e Task :app:compileDebugKotlin\n\u003e Task :app:processDebugResources\n\u003e Task :core:testDebugUnitTest\n\u003e Task :app:testDebugUnitTest\n\u003e Task :sync:testDebugUnitTest\n\u003e Task :app:compileDebugKotlin\n\u003e Task :app:processDebugResources\n\u003e Task :core:testDebugUnitTest\n\u003e Task :app:testDebugUnitTest\n\u003e Task :sync:testDebugUnitTest\n\u003e Task :app:compileDebugKotlin\n\u003e Task :app:processDebugResources\n",
+        "queuedAt": null,
+        "position": 0,
+        "why": "",
+        "usage": {
+          "cpus": 4,
+          "cpuSeconds": 343,
+          "cpuPct": 18,
+          "cpuMaxPct": 45,
+          "cpuHighSeconds": 0,
+          "memLimit": 4294967296,
+          "memSeconds": 343,
+          "memAvg": 2916282793,
+          "memMax": 4166118277,
+          "memHighSeconds": 86,
+          "swapAvg": 357913941,
+          "swapMax": 1073741824,
+          "memSwapMax": 5239860101,
+          "cpuWaitPct": 9,
+          "memWaitPct": 0,
+          "oomKills": 0
+        }
+      },
+      {
+        "key": "tidepool-6b42/20261124-024927-a420/2026-11-24T02:49:27Z",
+        "id": "20261124-024927-a420",
+        "box": "tidepool-6b42",
+        "boxUid": "8bc1bb32-451b-7371-cda5-4cf13e9e4b72",
+        "machine": "pc",
+        "state": "done",
+        "exit": 0,
+        "startedAt": "2026-11-24T02:49:27Z",
+        "endedAt": "2026-11-24T02:54:32Z",
+        "reason": "Whole vitest suite after the router refactor; it spawns a worker per core.",
+        "command": "npx vitest run",
+        "kind": "js-test",
+        "repo": "https://github.com/acme/tidepool",
+        "branch": "fix/hydration-flash",
+        "commit": "3617749bde28f4417dc27e6af60c8d5107b0613f",
+        "agent": {
+          "client": "codex",
+          "session": "brisk-heron",
+          "host": "dev-laptop",
+          "worktree": "C:\\Users\\dev\\src\\tidepool"
+        },
+        "size": "medium",
+        "gpu": false,
+        "tail": "$ npx vitest run\n ✓ src/router/cache.test.ts (23 tests) 490ms\n ✓ src/store/session.test.ts (18 tests) 651ms\n ✓ src/ui/Button.test.tsx (15 tests) 446ms\n ✓ src/api/client.test.ts (27 tests) 609ms\n ✓ src/hydrate.test.ts (7 tests) 390ms\n ✓ src/router/cache.test.ts (16 tests) 775ms\n ✓ src/store/session.test.ts (31 tests) 872ms\n ✓ src/ui/Button.test.tsx (29 tests) 536ms\n ✓ src/api/client.test.ts (19 tests) 720ms\n ✓ src/hydrate.test.ts (29 tests) 266ms\n ✓ src/router/cache.test.ts (16 tests) 68ms\n ✓ src/store/session.test.ts (6 tests) 494ms\n ✓ src/ui/Button.test.tsx (26 tests) 731ms\n ✓ src/api/client.test.ts (19 tests) 210ms\n ✓ src/hydrate.test.ts (23 tests) 140ms\n Test Files  42 passed (42)\n      Tests  611 passed (611)\n",
+        "queuedAt": "2026-11-24T02:46:21Z",
+        "position": 0,
+        "why": "",
+        "usage": {
+          "cpus": 4,
+          "cpuSeconds": 302,
+          "cpuPct": 23,
+          "cpuMaxPct": 50,
+          "cpuHighSeconds": 0,
+          "memLimit": 4294967296,
+          "memSeconds": 302,
+          "memAvg": 646159493,
+          "memMax": 923084990,
+          "memHighSeconds": 0,
+          "swapAvg": 0,
+          "swapMax": 0,
+          "memSwapMax": 923084990,
+          "cpuWaitPct": 10,
+          "memWaitPct": 0,
+          "oomKills": 0
+        }
+      },
+      {
+        "key": "orbit-android-5d3c/20261124-020505-571f/2026-11-24T02:05:05Z",
+        "id": "20261124-020505-571f",
+        "box": "orbit-android-5d3c",
+        "boxUid": "9ea62dad-b680-2fb4-2d1a-65531ff90cef",
+        "machine": "pc",
+        "state": "done",
+        "exit": 0,
+        "startedAt": "2026-11-24T02:05:05Z",
+        "endedAt": "2026-11-24T02:18:40Z",
+        "reason": "Robolectric unit tests for the sync change; the full run needs a lot of disk.",
+        "command": "./gradlew :app:testDebugUnitTest",
+        "kind": "gradle",
+        "repo": "https://github.com/acme/orbit-android",
+        "branch": "feat/offline-queue",
+        "commit": "850528fc83b0d0ce86fe234aa0a20c42877fa2f8",
+        "agent": {
+          "client": "claude-code",
+          "session": "amber-fox",
+          "host": "dev-laptop",
+          "worktree": "C:\\Users\\dev\\src\\orbit-android\\.claude\\worktrees\\agent-9b20"
+        },
+        "size": "large",
+        "gpu": false,
+        "tail": "$ ./gradlew :app:testDebugUnitTest\n\u003e Task :app:compileDebugKotlin\n\u003e Task :app:processDebugResources\n\u003e Task :core:testDebugUnitTest\n\u003e Task :app:testDebugUnitTest\n\u003e Task :sync:testDebugUnitTest\n\u003e Task :app:compileDebugKotlin\n\u003e Task :app:processDebugResources\n\u003e Task :core:testDebugUnitTest\n\u003e Task :app:testDebugUnitTest\n\u003e Task :sync:testDebugUnitTest\n\u003e Task :app:compileDebugKotlin\nBUILD SUCCESSFUL in 7m 12s\n",
+        "queuedAt": null,
+        "position": 0,
+        "why": "",
+        "usage": {
+          "cpus": 8,
+          "cpuSeconds": 812,
+          "cpuPct": 50,
+          "cpuMaxPct": 71,
+          "cpuHighSeconds": 0,
+          "memLimit": 8589934592,
+          "memSeconds": 812,
+          "memAvg": 3027503828,
+          "memMax": 4325005469,
+          "memHighSeconds": 0,
+          "swapAvg": 0,
+          "swapMax": 0,
+          "memSwapMax": 4325005469,
+          "cpuWaitPct": 14,
+          "memWaitPct": 0,
+          "oomKills": 0
+        }
+      },
+      {
+        "key": "sparrow-ml-e34b/20261124-003350-7cde/2026-11-24T00:33:50Z",
+        "id": "20261124-003350-7cde",
+        "box": "sparrow-ml-e34b",
+        "boxUid": "50bcb57b-e1dc-e233-ba6d-e184b947dc56",
+        "machine": "pc",
+        "state": "done",
+        "exit": 0,
+        "startedAt": "2026-11-24T00:33:50Z",
+        "endedAt": "2026-11-24T01:06:54Z",
+        "reason": "Fine-tuning smoke test; it needs CUDA.",
+        "command": "uv run python train.py --smoke --steps 200",
+        "kind": "gpu",
+        "repo": "https://github.com/acme/sparrow-ml",
+        "branch": "main",
+        "commit": "6f4acbab2b6d1db981b17f2e9195c3a27e5b43f1",
+        "agent": {
+          "client": "cli",
+          "session": "sparrow-wt-2",
+          "host": "dev-laptop",
+          "worktree": "C:\\Users\\dev\\src\\sparrow-wt-2"
+        },
+        "size": "gpu",
+        "gpu": true,
+        "tail": "$ uv run python train.py --smoke --steps 200\nstep    7/200  loss 2.8350  lr 2.0e-4  3.9 it/s  gpu mem 6.4 GiB\nstep   14/200  loss 2.7810  lr 2.0e-4  3.1 it/s  gpu mem 6.0 GiB\nstep   22/200  loss 2.7645  lr 2.0e-4  3.2 it/s  gpu mem 6.2 GiB\nstep   29/200  loss 2.6847  lr 2.0e-4  3.9 it/s  gpu mem 6.7 GiB\nstep   37/200  loss 2.6406  lr 2.0e-4  3.6 it/s  gpu mem 6.4 GiB\nstep   44/200  loss 2.6001  lr 2.0e-4  3.7 it/s  gpu mem 6.7 GiB\nstep   51/200  loss 2.5991  lr 2.0e-4  3.2 it/s  gpu mem 6.8 GiB\nstep   59/200  loss 2.5613  lr 2.0e-4  3.1 it/s  gpu mem 6.5 GiB\nstep   66/200  loss 2.4973  lr 2.0e-4  3.7 it/s  gpu mem 6.8 GiB\n",
+        "queuedAt": null,
+        "position": 0,
+        "why": "",
+        "usage": {
+          "cpus": 6,
+          "cpuSeconds": 1981,
+          "cpuPct": 31,
+          "cpuMaxPct": 63,
+          "cpuHighSeconds": 0,
+          "memLimit": 8589934592,
+          "memSeconds": 1981,
+          "memAvg": 1273040001,
+          "memMax": 1818628574,
+          "memHighSeconds": 0,
+          "swapAvg": 0,
+          "swapMax": 0,
+          "memSwapMax": 1818628574,
+          "cpuWaitPct": 13,
+          "memWaitPct": 0,
+          "oomKills": 0
+        }
+      },
+      {
+        "key": "orbit-android/20261123-224929-78a9/2026-11-23T22:49:29Z",
+        "id": "20261123-224929-78a9",
+        "box": "orbit-android",
+        "boxUid": "4d1c6b58-99a6-83e9-5e22-c41178f32774",
+        "machine": "pc",
+        "state": "done",
+        "exit": 2,
+        "startedAt": "2026-11-23T22:49:29Z",
+        "endedAt": "2026-11-23T22:53:43Z",
+        "reason": "Lint and a release build, so the PR's CI isn't the first to see them.",
+        "command": "./gradlew lint assembleRelease",
+        "kind": "gradle",
+        "repo": "https://github.com/acme/orbit-android",
+        "branch": "fix/sync-retry",
+        "commit": "fad5b45fa90710ed6574fcf556a5c7ce230ff180",
+        "agent": {
+          "client": "claude-code",
+          "session": "amber-fox",
+          "host": "dev-laptop",
+          "worktree": "C:\\Users\\dev\\src\\orbit-android\\.claude\\worktrees\\agent-9b20"
+        },
+        "size": "medium",
+        "gpu": false,
+        "tail": "$ ./gradlew lint assembleRelease\n\u003e Task :app:compileDebugKotlin\n\u003e Task :app:processDebugResources\n\u003e Task :core:testDebugUnitTest\n\u003e Task :app:testDebugUnitTest\n\u003e Task :sync:testDebugUnitTest\n\u003e Task :app:compileDebugKotlin\n\u003e Task :app:processDebugResources\n\u003e Task :core:testDebugUnitTest\n\u003e Task :app:testDebugUnitTest\n\u003e Task :sync:testDebugUnitTest\n\u003e Task :app:compileDebugKotlin\n\u003e Task :app:processDebugResources\n\u003e Task :core:testDebugUnitTest\n\u003e Task :app:testDebugUnitTest\n\u003e Task :sync:testDebugUnitTest\n\u003e Task :app:compileDebugKotlin\nerror: process exited with status 1\n",
+        "queuedAt": null,
+        "position": 0,
+        "why": "",
+        "usage": {
+          "cpus": 4,
+          "cpuSeconds": 251,
+          "cpuPct": 44,
+          "cpuMaxPct": 71,
+          "cpuHighSeconds": 0,
+          "memLimit": 4294967296,
+          "memSeconds": 251,
+          "memAvg": 1044279843,
+          "memMax": 1491828348,
+          "memHighSeconds": 0,
+          "swapAvg": 0,
+          "swapMax": 0,
+          "memSwapMax": 1491828348,
+          "cpuWaitPct": 14,
+          "memWaitPct": 0,
+          "oomKills": 0,
+          "shared": true
+        }
+      },
+      {
+        "key": "lantern-13db/20261123-204820-cf82/2026-11-23T20:48:20Z",
+        "id": "20261123-204820-cf82",
+        "box": "lantern-13db",
+        "boxUid": "82ca54ae-3322-6188-725c-62cbcec760b3",
+        "machine": "pc",
+        "state": "done",
+        "exit": 2,
+        "startedAt": "2026-11-23T20:48:20Z",
+        "endedAt": "2026-11-23T20:53:44Z",
+        "reason": "Full -race suite before opening the PR; it pins every core.",
+        "command": "go test -race ./...",
+        "kind": "go-test",
+        "repo": "https://github.com/acme/lantern",
+        "branch": "fix/store-lock-order",
+        "commit": "de01b4f532b436ef3d1d1664475adda6fe323b5b",
+        "agent": {
+          "client": "claude-code",
+          "session": "quiet-otter",
+          "host": "dev-laptop",
+          "worktree": "C:\\Users\\dev\\src\\lantern\\.claude\\worktrees\\agent-3f1c"
+        },
+        "size": "medium",
+        "gpu": false,
+        "tail": "$ go test -race ./...\nok  \tgithub.com/acme/lantern/internal/store\t9.217s\nok  \tgithub.com/acme/lantern/internal/sync\t2.265s\nok  \tgithub.com/acme/lantern/internal/api\t0.703s\n?   \tgithub.com/acme/lantern/internal/config\t[no test files]\nok  \tgithub.com/acme/lantern/internal/metrics\t8.752s\nok  \tgithub.com/acme/lantern/cmd/lantern\t5.491s\nok  \tgithub.com/acme/lantern/internal/wire\t3.794s\nok  \tgithub.com/acme/lantern/internal/cache\t2.217s\nok  \tgithub.com/acme/lantern/internal/store\t3.862s\nok  \tgithub.com/acme/lantern/internal/sync\t7.134s\n?   \tgithub.com/acme/lantern/internal/api\t[no test files]\nok  \tgithub.com/acme/lantern/internal/config\t1.698s\nok  \tgithub.com/acme/lantern/internal/metrics\t2.334s\n--- FAIL: TestResumeAfterPartialChunk (0.42s)\n    sync_test.go:88: got 3 chunks, want 4\nFAIL\nFAIL\tgithub.com/acme/lantern/internal/sync\t2.104s\nFAIL\n",
+        "queuedAt": null,
+        "position": 0,
+        "why": "",
+        "usage": {
+          "cpus": 4,
+          "cpuSeconds": 321,
+          "cpuPct": 48,
+          "cpuMaxPct": 66,
+          "cpuHighSeconds": 0,
+          "memLimit": 4294967296,
+          "memSeconds": 321,
+          "memAvg": 1400525274,
+          "memMax": 2000750392,
+          "memHighSeconds": 0,
+          "swapAvg": 0,
+          "swapMax": 0,
+          "memSwapMax": 2000750392,
+          "cpuWaitPct": 13,
+          "memWaitPct": 0,
+          "oomKills": 0,
+          "shared": true
+        }
+      }
+    ],
+    "now": "2026-11-24T17:30:00Z"
+  },
+  "jobs": {
+    "jobs": [
+      {
+        "key": "orbit-android/20261124-030649-f479/2026-11-24T03:06:49Z",
+        "id": "20261124-030649-f479",
+        "box": "orbit-android",
+        "boxUid": "0c8c4f0c-6ab0-7962-39fe-aeff124ea4ed",
+        "machine": "pc",
+        "state": "lost",
+        "exit": null,
+        "startedAt": "2026-11-24T03:06:49Z",
+        "endedAt": "2026-11-24T03:12:35Z",
+        "reason": "Lint and a release build, so the PR's CI isn't the first to see them.",
+        "command": "./gradlew lint assembleRelease",
+        "kind": "gradle",
+        "repo": "https://github.com/acme/orbit-android",
+        "branch": "main",
+        "commit": "c8924415db166b83602f35d8d8afa7ee602e509a",
+        "agent": {
+          "client": "claude-code",
+          "session": "amber-fox",
+          "host": "dev-laptop",
+          "worktree": "C:\\Users\\dev\\src\\orbit-android\\.claude\\worktrees\\agent-9b20"
+        },
+        "size": "medium",
+        "gpu": false,
+        "tail": "$ ./gradlew lint assembleRelease\n\u003e Task :app:compileDebugKotlin\n\u003e Task :app:processDebugResources\n\u003e Task :core:testDebugUnitTest\n\u003e Task :app:testDebugUnitTest\n\u003e Task :sync:testDebugUnitTest\n\u003e Task :app:compileDebugKotlin\n\u003e Task :app:processDebugResources\n\u003e Task :core:testDebugUnitTest\n\u003e Task :app:testDebugUnitTest\n\u003e Task :sync:testDebugUnitTest\n\u003e Task :app:compileDebugKotlin\n\u003e Task :app:processDebugResources\n\u003e Task :core:testDebugUnitTest\n\u003e Task :app:testDebugUnitTest\n\u003e Task :sync:testDebugUnitTest\n\u003e Task :app:compileDebugKotlin\n\u003e Task :app:processDebugResources\n",
+        "queuedAt": null,
+        "position": 0,
+        "why": "",
+        "usage": {
+          "cpus": 4,
+          "cpuSeconds": 343,
+          "cpuPct": 18,
+          "cpuMaxPct": 45,
+          "cpuHighSeconds": 0,
+          "memLimit": 4294967296,
+          "memSeconds": 343,
+          "memAvg": 2916282793,
+          "memMax": 4166118277,
+          "memHighSeconds": 86,
+          "swapAvg": 357913941,
+          "swapMax": 1073741824,
+          "memSwapMax": 5239860101,
+          "cpuWaitPct": 9,
+          "memWaitPct": 0,
+          "oomKills": 0
+        }
+      },
+      {
+        "key": "tidepool-6b42/20261124-024927-a420/2026-11-24T02:49:27Z",
+        "id": "20261124-024927-a420",
+        "box": "tidepool-6b42",
+        "boxUid": "8bc1bb32-451b-7371-cda5-4cf13e9e4b72",
+        "machine": "pc",
+        "state": "done",
+        "exit": 0,
+        "startedAt": "2026-11-24T02:49:27Z",
+        "endedAt": "2026-11-24T02:54:32Z",
+        "reason": "Whole vitest suite after the router refactor; it spawns a worker per core.",
+        "command": "npx vitest run",
+        "kind": "js-test",
+        "repo": "https://github.com/acme/tidepool",
+        "branch": "fix/hydration-flash",
+        "commit": "3617749bde28f4417dc27e6af60c8d5107b0613f",
+        "agent": {
+          "client": "codex",
+          "session": "brisk-heron",
+          "host": "dev-laptop",
+          "worktree": "C:\\Users\\dev\\src\\tidepool"
+        },
+        "size": "medium",
+        "gpu": false,
+        "tail": "$ npx vitest run\n ✓ src/router/cache.test.ts (23 tests) 490ms\n ✓ src/store/session.test.ts (18 tests) 651ms\n ✓ src/ui/Button.test.tsx (15 tests) 446ms\n ✓ src/api/client.test.ts (27 tests) 609ms\n ✓ src/hydrate.test.ts (7 tests) 390ms\n ✓ src/router/cache.test.ts (16 tests) 775ms\n ✓ src/store/session.test.ts (31 tests) 872ms\n ✓ src/ui/Button.test.tsx (29 tests) 536ms\n ✓ src/api/client.test.ts (19 tests) 720ms\n ✓ src/hydrate.test.ts (29 tests) 266ms\n ✓ src/router/cache.test.ts (16 tests) 68ms\n ✓ src/store/session.test.ts (6 tests) 494ms\n ✓ src/ui/Button.test.tsx (26 tests) 731ms\n ✓ src/api/client.test.ts (19 tests) 210ms\n ✓ src/hydrate.test.ts (23 tests) 140ms\n Test Files  42 passed (42)\n      Tests  611 passed (611)\n",
+        "queuedAt": "2026-11-24T02:46:21Z",
+        "position": 0,
+        "why": "",
+        "usage": {
+          "cpus": 4,
+          "cpuSeconds": 302,
+          "cpuPct": 23,
+          "cpuMaxPct": 50,
+          "cpuHighSeconds": 0,
+          "memLimit": 4294967296,
+          "memSeconds": 302,
+          "memAvg": 646159493,
+          "memMax": 923084990,
+          "memHighSeconds": 0,
+          "swapAvg": 0,
+          "swapMax": 0,
+          "memSwapMax": 923084990,
+          "cpuWaitPct": 10,
+          "memWaitPct": 0,
+          "oomKills": 0
+        }
+      },
+      {
+        "key": "orbit-android-5d3c/20261124-020505-571f/2026-11-24T02:05:05Z",
+        "id": "20261124-020505-571f",
+        "box": "orbit-android-5d3c",
+        "boxUid": "9ea62dad-b680-2fb4-2d1a-65531ff90cef",
+        "machine": "pc",
+        "state": "done",
+        "exit": 0,
+        "startedAt": "2026-11-24T02:05:05Z",
+        "endedAt": "2026-11-24T02:18:40Z",
+        "reason": "Robolectric unit tests for the sync change; the full run needs a lot of disk.",
+        "command": "./gradlew :app:testDebugUnitTest",
+        "kind": "gradle",
+        "repo": "https://github.com/acme/orbit-android",
+        "branch": "feat/offline-queue",
+        "commit": "850528fc83b0d0ce86fe234aa0a20c42877fa2f8",
+        "agent": {
+          "client": "claude-code",
+          "session": "amber-fox",
+          "host": "dev-laptop",
+          "worktree": "C:\\Users\\dev\\src\\orbit-android\\.claude\\worktrees\\agent-9b20"
+        },
+        "size": "large",
+        "gpu": false,
+        "tail": "$ ./gradlew :app:testDebugUnitTest\n\u003e Task :app:compileDebugKotlin\n\u003e Task :app:processDebugResources\n\u003e Task :core:testDebugUnitTest\n\u003e Task :app:testDebugUnitTest\n\u003e Task :sync:testDebugUnitTest\n\u003e Task :app:compileDebugKotlin\n\u003e Task :app:processDebugResources\n\u003e Task :core:testDebugUnitTest\n\u003e Task :app:testDebugUnitTest\n\u003e Task :sync:testDebugUnitTest\n\u003e Task :app:compileDebugKotlin\nBUILD SUCCESSFUL in 7m 12s\n",
+        "queuedAt": null,
+        "position": 0,
+        "why": "",
+        "usage": {
+          "cpus": 8,
+          "cpuSeconds": 812,
+          "cpuPct": 50,
+          "cpuMaxPct": 71,
+          "cpuHighSeconds": 0,
+          "memLimit": 8589934592,
+          "memSeconds": 812,
+          "memAvg": 3027503828,
+          "memMax": 4325005469,
+          "memHighSeconds": 0,
+          "swapAvg": 0,
+          "swapMax": 0,
+          "memSwapMax": 4325005469,
+          "cpuWaitPct": 14,
+          "memWaitPct": 0,
+          "oomKills": 0
+        }
+      },
+      {
+        "key": "sparrow-ml-e34b/20261124-003350-7cde/2026-11-24T00:33:50Z",
+        "id": "20261124-003350-7cde",
+        "box": "sparrow-ml-e34b",
+        "boxUid": "50bcb57b-e1dc-e233-ba6d-e184b947dc56",
+        "machine": "pc",
+        "state": "done",
+        "exit": 0,
+        "startedAt": "2026-11-24T00:33:50Z",
+        "endedAt": "2026-11-24T01:06:54Z",
+        "reason": "Fine-tuning smoke test; it needs CUDA.",
+        "command": "uv run python train.py --smoke --steps 200",
+        "kind": "gpu",
+        "repo": "https://github.com/acme/sparrow-ml",
+        "branch": "main",
+        "commit": "6f4acbab2b6d1db981b17f2e9195c3a27e5b43f1",
+        "agent": {
+          "client": "cli",
+          "session": "sparrow-wt-2",
+          "host": "dev-laptop",
+          "worktree": "C:\\Users\\dev\\src\\sparrow-wt-2"
+        },
+        "size": "gpu",
+        "gpu": true,
+        "tail": "$ uv run python train.py --smoke --steps 200\nstep    7/200  loss 2.8350  lr 2.0e-4  3.9 it/s  gpu mem 6.4 GiB\nstep   14/200  loss 2.7810  lr 2.0e-4  3.1 it/s  gpu mem 6.0 GiB\nstep   22/200  loss 2.7645  lr 2.0e-4  3.2 it/s  gpu mem 6.2 GiB\nstep   29/200  loss 2.6847  lr 2.0e-4  3.9 it/s  gpu mem 6.7 GiB\nstep   37/200  loss 2.6406  lr 2.0e-4  3.6 it/s  gpu mem 6.4 GiB\nstep   44/200  loss 2.6001  lr 2.0e-4  3.7 it/s  gpu mem 6.7 GiB\nstep   51/200  loss 2.5991  lr 2.0e-4  3.2 it/s  gpu mem 6.8 GiB\nstep   59/200  loss 2.5613  lr 2.0e-4  3.1 it/s  gpu mem 6.5 GiB\nstep   66/200  loss 2.4973  lr 2.0e-4  3.7 it/s  gpu mem 6.8 GiB\n",
+        "queuedAt": null,
+        "position": 0,
+        "why": "",
+        "usage": {
+          "cpus": 6,
+          "cpuSeconds": 1981,
+          "cpuPct": 31,
+          "cpuMaxPct": 63,
+          "cpuHighSeconds": 0,
+          "memLimit": 8589934592,
+          "memSeconds": 1981,
+          "memAvg": 1273040001,
+          "memMax": 1818628574,
+          "memHighSeconds": 0,
+          "swapAvg": 0,
+          "swapMax": 0,
+          "memSwapMax": 1818628574,
+          "cpuWaitPct": 13,
+          "memWaitPct": 0,
+          "oomKills": 0
+        }
+      },
+      {
+        "key": "orbit-android/20261123-224929-78a9/2026-11-23T22:49:29Z",
+        "id": "20261123-224929-78a9",
+        "box": "orbit-android",
+        "boxUid": "4d1c6b58-99a6-83e9-5e22-c41178f32774",
+        "machine": "pc",
+        "state": "done",
+        "exit": 2,
+        "startedAt": "2026-11-23T22:49:29Z",
+        "endedAt": "2026-11-23T22:53:43Z",
+        "reason": "Lint and a release build, so the PR's CI isn't the first to see them.",
+        "command": "./gradlew lint assembleRelease",
+        "kind": "gradle",
+        "repo": "https://github.com/acme/orbit-android",
+        "branch": "fix/sync-retry",
+        "commit": "fad5b45fa90710ed6574fcf556a5c7ce230ff180",
+        "agent": {
+          "client": "claude-code",
+          "session": "amber-fox",
+          "host": "dev-laptop",
+          "worktree": "C:\\Users\\dev\\src\\orbit-android\\.claude\\worktrees\\agent-9b20"
+        },
+        "size": "medium",
+        "gpu": false,
+        "tail": "$ ./gradlew lint assembleRelease\n\u003e Task :app:compileDebugKotlin\n\u003e Task :app:processDebugResources\n\u003e Task :core:testDebugUnitTest\n\u003e Task :app:testDebugUnitTest\n\u003e Task :sync:testDebugUnitTest\n\u003e Task :app:compileDebugKotlin\n\u003e Task :app:processDebugResources\n\u003e Task :core:testDebugUnitTest\n\u003e Task :app:testDebugUnitTest\n\u003e Task :sync:testDebugUnitTest\n\u003e Task :app:compileDebugKotlin\n\u003e Task :app:processDebugResources\n\u003e Task :core:testDebugUnitTest\n\u003e Task :app:testDebugUnitTest\n\u003e Task :sync:testDebugUnitTest\n\u003e Task :app:compileDebugKotlin\nerror: process exited with status 1\n",
+        "queuedAt": null,
+        "position": 0,
+        "why": "",
+        "usage": {
+          "cpus": 4,
+          "cpuSeconds": 251,
+          "cpuPct": 44,
+          "cpuMaxPct": 71,
+          "cpuHighSeconds": 0,
+          "memLimit": 4294967296,
+          "memSeconds": 251,
+          "memAvg": 1044279843,
+          "memMax": 1491828348,
+          "memHighSeconds": 0,
+          "swapAvg": 0,
+          "swapMax": 0,
+          "memSwapMax": 1491828348,
+          "cpuWaitPct": 14,
+          "memWaitPct": 0,
+          "oomKills": 0,
+          "shared": true
+        }
+      },
+      {
+        "key": "lantern-13db/20261123-204820-cf82/2026-11-23T20:48:20Z",
+        "id": "20261123-204820-cf82",
+        "box": "lantern-13db",
+        "boxUid": "82ca54ae-3322-6188-725c-62cbcec760b3",
+        "machine": "pc",
+        "state": "done",
+        "exit": 2,
+        "startedAt": "2026-11-23T20:48:20Z",
+        "endedAt": "2026-11-23T20:53:44Z",
+        "reason": "Full -race suite before opening the PR; it pins every core.",
+        "command": "go test -race ./...",
+        "kind": "go-test",
+        "repo": "https://github.com/acme/lantern",
+        "branch": "fix/store-lock-order",
+        "commit": "de01b4f532b436ef3d1d1664475adda6fe323b5b",
+        "agent": {
+          "client": "claude-code",
+          "session": "quiet-otter",
+          "host": "dev-laptop",
+          "worktree": "C:\\Users\\dev\\src\\lantern\\.claude\\worktrees\\agent-3f1c"
+        },
+        "size": "medium",
+        "gpu": false,
+        "tail": "$ go test -race ./...\nok  \tgithub.com/acme/lantern/internal/store\t9.217s\nok  \tgithub.com/acme/lantern/internal/sync\t2.265s\nok  \tgithub.com/acme/lantern/internal/api\t0.703s\n?   \tgithub.com/acme/lantern/internal/config\t[no test files]\nok  \tgithub.com/acme/lantern/internal/metrics\t8.752s\nok  \tgithub.com/acme/lantern/cmd/lantern\t5.491s\nok  \tgithub.com/acme/lantern/internal/wire\t3.794s\nok  \tgithub.com/acme/lantern/internal/cache\t2.217s\nok  \tgithub.com/acme/lantern/internal/store\t3.862s\nok  \tgithub.com/acme/lantern/internal/sync\t7.134s\n?   \tgithub.com/acme/lantern/internal/api\t[no test files]\nok  \tgithub.com/acme/lantern/internal/config\t1.698s\nok  \tgithub.com/acme/lantern/internal/metrics\t2.334s\n--- FAIL: TestResumeAfterPartialChunk (0.42s)\n    sync_test.go:88: got 3 chunks, want 4\nFAIL\nFAIL\tgithub.com/acme/lantern/internal/sync\t2.104s\nFAIL\n",
+        "queuedAt": null,
+        "position": 0,
+        "why": "",
+        "usage": {
+          "cpus": 4,
+          "cpuSeconds": 321,
+          "cpuPct": 48,
+          "cpuMaxPct": 66,
+          "cpuHighSeconds": 0,
+          "memLimit": 4294967296,
+          "memSeconds": 321,
+          "memAvg": 1400525274,
+          "memMax": 2000750392,
+          "memHighSeconds": 0,
+          "swapAvg": 0,
+          "swapMax": 0,
+          "memSwapMax": 2000750392,
+          "cpuWaitPct": 13,
+          "memWaitPct": 0,
+          "oomKills": 0,
+          "shared": true
+        }
+      }
+    ],
+    "more": false
+  },
+  "day": {
+    "range": "day",
+    "buckets": [
+      {
+        "start": "2026-11-23T18:00:00Z",
+        "jobs": {
+          "byResult": {},
+          "byKind": {},
+          "byRepo": {},
+          "byAgent": {}
+        },
+        "boxHours": {
+          "bySize": {}
+        },
+        "refusals": {
+          "byWhy": {}
+        },
+        "medianSeconds": {
+          "byRepo": {}
+        },
+        "memUsed": 0,
+        "memSamples": 60,
+        "memCap": 12884901888,
+        "queued": {
+          "jobs": 0,
+          "started": 0,
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
+        }
+      },
+      {
+        "start": "2026-11-23T19:00:00Z",
+        "jobs": {
+          "byResult": {},
+          "byKind": {},
+          "byRepo": {},
+          "byAgent": {}
+        },
+        "boxHours": {
+          "bySize": {}
+        },
+        "refusals": {
+          "byWhy": {}
+        },
+        "medianSeconds": {
+          "byRepo": {}
+        },
+        "memUsed": 0,
+        "memSamples": 60,
+        "memCap": 12884901888,
+        "queued": {
+          "jobs": 0,
+          "started": 0,
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
+        }
+      },
+      {
+        "start": "2026-11-23T20:00:00Z",
+        "jobs": {
+          "byResult": {
+            "fail": 1
+          },
+          "byKind": {
+            "go-test": 1
+          },
+          "byRepo": {
+            "lantern": 1
+          },
+          "byAgent": {
+            "quiet-otter": 1
+          }
+        },
+        "boxHours": {
+          "bySize": {
+            "medium": 0.11
+          }
+        },
+        "refusals": {
+          "byWhy": {}
+        },
+        "medianSeconds": {
+          "byRepo": {
+            "lantern": 324
+          }
+        },
+        "memUsed": 217288106,
+        "memSamples": 60,
+        "memCap": 12884901888,
+        "queued": {
+          "jobs": 0,
+          "started": 0,
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
+        }
+      },
+      {
+        "start": "2026-11-23T21:00:00Z",
+        "jobs": {
+          "byResult": {},
+          "byKind": {},
+          "byRepo": {},
+          "byAgent": {}
+        },
+        "boxHours": {
+          "bySize": {}
+        },
+        "refusals": {
+          "byWhy": {}
+        },
+        "medianSeconds": {
+          "byRepo": {}
+        },
+        "memUsed": 0,
+        "memSamples": 60,
+        "memCap": 12884901888,
+        "queued": {
+          "jobs": 0,
+          "started": 0,
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
+        }
+      },
+      {
+        "start": "2026-11-23T22:00:00Z",
+        "jobs": {
+          "byResult": {
+            "fail": 1
+          },
+          "byKind": {
+            "gradle": 1
+          },
+          "byRepo": {
+            "orbit-android": 1
+          },
+          "byAgent": {
+            "amber-fox": 1
+          }
+        },
+        "boxHours": {
+          "bySize": {
+            "medium": 0.19
+          }
+        },
+        "refusals": {
+          "byWhy": {}
+        },
+        "medianSeconds": {
+          "byRepo": {
+            "orbit-android": 254
+          }
+        },
+        "memUsed": 360380148,
+        "memSamples": 60,
+        "memCap": 12884901888,
+        "queued": {
+          "jobs": 0,
+          "started": 0,
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
+        }
+      },
+      {
+        "start": "2026-11-23T23:00:00Z",
+        "jobs": {
+          "byResult": {},
+          "byKind": {},
+          "byRepo": {},
+          "byAgent": {}
+        },
+        "boxHours": {
+          "bySize": {
+            "medium": 1
+          }
+        },
+        "refusals": {
+          "byWhy": {}
+        },
+        "medianSeconds": {
+          "byRepo": {}
+        },
+        "memUsed": 1877523205,
+        "memSamples": 60,
+        "memCap": 12884901888,
+        "queued": {
+          "jobs": 0,
+          "started": 0,
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
+        }
+      },
+      {
+        "start": "2026-11-24T00:00:00Z",
+        "jobs": {
+          "byResult": {
+            "pass": 1
+          },
+          "byKind": {
+            "gpu": 1
+          },
+          "byRepo": {
+            "sparrow-ml": 1
+          },
+          "byAgent": {
+            "sparrow-wt-2": 1
+          }
+        },
+        "boxHours": {
+          "bySize": {
+            "gpu": 0.45,
+            "medium": 0.9
+          }
+        },
+        "refusals": {
+          "byWhy": {}
+        },
+        "medianSeconds": {
+          "byRepo": {
+            "sparrow-ml": 1984
+          }
+        },
+        "memUsed": 3561848244,
+        "memSamples": 60,
+        "memCap": 12884901888,
+        "queued": {
+          "jobs": 0,
+          "started": 0,
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
+        }
+      },
+      {
+        "start": "2026-11-24T01:00:00Z",
+        "jobs": {
+          "byResult": {},
+          "byKind": {},
+          "byRepo": {},
+          "byAgent": {}
+        },
+        "boxHours": {
+          "bySize": {
+            "gpu": 0.12
+          }
+        },
+        "refusals": {
+          "byWhy": {}
+        },
+        "medianSeconds": {
+          "byRepo": {}
+        },
+        "memUsed": 477736555,
+        "memSamples": 60,
+        "memCap": 12884901888,
+        "queued": {
+          "jobs": 0,
+          "started": 0,
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
+        }
+      },
+      {
+        "start": "2026-11-24T02:00:00Z",
+        "jobs": {
+          "byResult": {
+            "pass": 2
+          },
+          "byKind": {
+            "gradle": 1,
+            "js-test": 1
+          },
+          "byRepo": {
+            "orbit-android": 1,
+            "tidepool": 1
+          },
+          "byAgent": {
+            "amber-fox": 1,
+            "brisk-heron": 1
+          }
+        },
+        "boxHours": {
+          "bySize": {
+            "large": 0.24,
+            "medium": 0.1
+          }
+        },
+        "refusals": {
+          "byWhy": {}
+        },
+        "medianSeconds": {
+          "byRepo": {
+            "orbit-android": 815,
+            "tidepool": 305
+          }
+        },
+        "memUsed": 1430301007,
+        "memSamples": 60,
+        "memCap": 12884901888,
+        "queued": {
+          "jobs": 1,
+          "started": 1,
+          "medianWaitSeconds": 186,
+          "p90WaitSeconds": 186
+        }
+      },
+      {
+        "start": "2026-11-24T03:00:00Z",
+        "jobs": {
+          "byResult": {
+            "lost": 1
+          },
+          "byKind": {
+            "gradle": 1
+          },
+          "byRepo": {
+            "orbit-android": 1
+          },
+          "byAgent": {
+            "amber-fox": 1
+          }
+        },
+        "boxHours": {
+          "bySize": {
+            "medium": 0.9
+          }
+        },
+        "refusals": {
+          "byWhy": {}
+        },
+        "medianSeconds": {
+          "byRepo": {}
+        },
+        "memUsed": 1676808664,
+        "memSamples": 60,
+        "memCap": 12884901888,
+        "queued": {
+          "jobs": 0,
+          "started": 0,
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
+        }
+      },
+      {
+        "start": "2026-11-24T04:00:00Z",
+        "jobs": {
+          "byResult": {},
+          "byKind": {},
+          "byRepo": {},
+          "byAgent": {}
+        },
+        "boxHours": {
+          "bySize": {
+            "medium": 1
+          }
+        },
+        "refusals": {
+          "byWhy": {}
+        },
+        "medianSeconds": {
+          "byRepo": {}
+        },
+        "memUsed": 1856816730,
+        "memSamples": 60,
+        "memCap": 12884901888,
+        "queued": {
+          "jobs": 0,
+          "started": 0,
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
+        }
+      },
+      {
+        "start": "2026-11-24T05:00:00Z",
+        "jobs": {
+          "byResult": {},
+          "byKind": {},
+          "byRepo": {},
+          "byAgent": {}
+        },
+        "boxHours": {
+          "bySize": {
+            "medium": 0.21
+          }
+        },
+        "refusals": {
+          "byWhy": {}
+        },
+        "medianSeconds": {
+          "byRepo": {}
+        },
+        "memUsed": 389415731,
+        "memSamples": 60,
+        "memCap": 12884901888,
+        "queued": {
+          "jobs": 0,
+          "started": 0,
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
+        }
+      },
+      {
+        "start": "2026-11-24T06:00:00Z",
+        "jobs": {
+          "byResult": {},
+          "byKind": {},
+          "byRepo": {},
+          "byAgent": {}
+        },
+        "boxHours": {
+          "bySize": {}
+        },
+        "refusals": {
+          "byWhy": {}
+        },
+        "medianSeconds": {
+          "byRepo": {}
+        },
+        "memUsed": 0,
+        "memSamples": 60,
+        "memCap": 12884901888,
+        "queued": {
+          "jobs": 0,
+          "started": 0,
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
+        }
+      },
+      {
+        "start": "2026-11-24T07:00:00Z",
+        "jobs": {
+          "byResult": {},
+          "byKind": {},
+          "byRepo": {},
+          "byAgent": {}
+        },
+        "boxHours": {
+          "bySize": {}
+        },
+        "refusals": {
+          "byWhy": {}
+        },
+        "medianSeconds": {
+          "byRepo": {}
+        },
+        "memUsed": 0,
+        "memSamples": 60,
+        "memCap": 12884901888,
+        "queued": {
+          "jobs": 0,
+          "started": 0,
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
+        }
+      },
+      {
+        "start": "2026-11-24T08:00:00Z",
+        "jobs": {
+          "byResult": {},
+          "byKind": {},
+          "byRepo": {},
+          "byAgent": {}
+        },
+        "boxHours": {
+          "bySize": {}
+        },
+        "refusals": {
+          "byWhy": {}
+        },
+        "medianSeconds": {
+          "byRepo": {}
+        },
+        "memUsed": 0,
+        "memSamples": 60,
+        "memCap": 12884901888,
+        "queued": {
+          "jobs": 0,
+          "started": 0,
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
+        }
+      },
+      {
+        "start": "2026-11-24T09:00:00Z",
+        "jobs": {
+          "byResult": {},
+          "byKind": {},
+          "byRepo": {},
+          "byAgent": {}
+        },
+        "boxHours": {
+          "bySize": {}
+        },
+        "refusals": {
+          "byWhy": {}
+        },
+        "medianSeconds": {
+          "byRepo": {}
+        },
+        "memUsed": 0,
+        "memSamples": 60,
+        "memCap": 12884901888,
+        "queued": {
+          "jobs": 0,
+          "started": 0,
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
+        }
+      },
+      {
+        "start": "2026-11-24T10:00:00Z",
+        "jobs": {
+          "byResult": {},
+          "byKind": {},
+          "byRepo": {},
+          "byAgent": {}
+        },
+        "boxHours": {
+          "bySize": {}
+        },
+        "refusals": {
+          "byWhy": {}
+        },
+        "medianSeconds": {
+          "byRepo": {}
+        },
+        "memUsed": 0,
+        "memSamples": 60,
+        "memCap": 12884901888,
+        "queued": {
+          "jobs": 0,
+          "started": 0,
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
+        }
+      },
+      {
+        "start": "2026-11-24T11:00:00Z",
+        "jobs": {
+          "byResult": {},
+          "byKind": {},
+          "byRepo": {},
+          "byAgent": {}
+        },
+        "boxHours": {
+          "bySize": {}
+        },
+        "refusals": {
+          "byWhy": {}
+        },
+        "medianSeconds": {
+          "byRepo": {}
+        },
+        "memUsed": 0,
+        "memSamples": 60,
+        "memCap": 12884901888,
+        "queued": {
+          "jobs": 0,
+          "started": 0,
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
+        }
+      },
+      {
+        "start": "2026-11-24T12:00:00Z",
+        "jobs": {
+          "byResult": {},
+          "byKind": {},
+          "byRepo": {},
+          "byAgent": {}
+        },
+        "boxHours": {
+          "bySize": {}
+        },
+        "refusals": {
+          "byWhy": {}
+        },
+        "medianSeconds": {
+          "byRepo": {}
+        },
+        "memUsed": 0,
+        "memSamples": 60,
+        "memCap": 12884901888,
+        "queued": {
+          "jobs": 0,
+          "started": 0,
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
+        }
+      },
+      {
+        "start": "2026-11-24T13:00:00Z",
+        "jobs": {
+          "byResult": {},
+          "byKind": {},
+          "byRepo": {},
+          "byAgent": {}
+        },
+        "boxHours": {
+          "bySize": {}
+        },
+        "refusals": {
+          "byWhy": {}
+        },
+        "medianSeconds": {
+          "byRepo": {}
+        },
+        "memUsed": 0,
+        "memSamples": 60,
+        "memCap": 12884901888,
+        "queued": {
+          "jobs": 0,
+          "started": 0,
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
+        }
+      },
+      {
+        "start": "2026-11-24T14:00:00Z",
+        "jobs": {
+          "byResult": {},
+          "byKind": {},
+          "byRepo": {},
+          "byAgent": {}
+        },
+        "boxHours": {
+          "bySize": {}
+        },
+        "refusals": {
+          "byWhy": {}
+        },
+        "medianSeconds": {
+          "byRepo": {}
+        },
+        "memUsed": 0,
+        "memSamples": 60,
+        "memCap": 12884901888,
+        "queued": {
+          "jobs": 0,
+          "started": 0,
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
+        }
+      },
+      {
+        "start": "2026-11-24T15:00:00Z",
+        "jobs": {
+          "byResult": {},
+          "byKind": {},
+          "byRepo": {},
+          "byAgent": {}
+        },
+        "boxHours": {
+          "bySize": {}
+        },
+        "refusals": {
+          "byWhy": {}
+        },
+        "medianSeconds": {
+          "byRepo": {}
+        },
+        "memUsed": 0,
+        "memSamples": 60,
+        "memCap": 12884901888,
+        "queued": {
+          "jobs": 0,
+          "started": 0,
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
+        }
+      },
+      {
+        "start": "2026-11-24T16:00:00Z",
+        "jobs": {
+          "byResult": {},
+          "byKind": {},
+          "byRepo": {},
+          "byAgent": {}
+        },
+        "boxHours": {
+          "bySize": {
+            "medium": 0.17
+          }
+        },
+        "refusals": {
+          "byWhy": {}
+        },
+        "medianSeconds": {
+          "byRepo": {}
+        },
+        "memUsed": 443813287,
+        "memSamples": 60,
+        "memCap": 12884901888,
+        "queued": {
+          "jobs": 0,
+          "started": 0,
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
+        }
+      },
+      {
+        "start": "2026-11-24T17:00:00Z",
+        "jobs": {
+          "byResult": {},
+          "byKind": {},
+          "byRepo": {},
+          "byAgent": {}
+        },
+        "boxHours": {
+          "bySize": {
+            "medium": 0.5
+          }
+        },
+        "refusals": {
+          "byWhy": {}
+        },
+        "medianSeconds": {
+          "byRepo": {}
+        },
+        "memUsed": 1331439861,
+        "memSamples": 60,
+        "memCap": 12884901888,
+        "queued": {
+          "jobs": 0,
+          "started": 0,
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
+        }
+      }
+    ],
+    "segments": [
+      {
+        "start": "2026-11-23T18:00:00Z",
+        "end": "2026-11-24T17:30:00Z",
+        "mode": "shared"
+      }
+    ],
+    "previous": {
+      "byResult": {},
+      "boxHours": 0,
+      "refused": 0,
+      "queued": 0
+    },
+    "runTimes": {
+      "all": {
+        "jobs": 5,
+        "mean": 736,
+        "p10": 254,
+        "p25": 305,
+        "p50": 324,
+        "p75": 815,
+        "p90": 1984,
+        "p99": 1984,
+        "max": 1984
+      },
+      "byResult": {
+        "fail": {
+          "jobs": 2,
+          "mean": 289,
+          "p10": 254,
+          "p25": 254,
+          "p50": 254,
+          "p75": 324,
+          "p90": 324,
+          "p99": 324,
+          "max": 324
+        },
+        "pass": {
+          "jobs": 3,
+          "mean": 1035,
+          "p10": 305,
+          "p25": 305,
+          "p50": 815,
+          "p75": 1984,
+          "p90": 1984,
+          "p99": 1984,
+          "max": 1984
+        }
+      },
+      "bySize": {
+        "gpu": {
+          "jobs": 1,
+          "mean": 1984,
+          "p10": 1984,
+          "p25": 1984,
+          "p50": 1984,
+          "p75": 1984,
+          "p90": 1984,
+          "p99": 1984,
+          "max": 1984
+        },
+        "large": {
+          "jobs": 1,
+          "mean": 815,
+          "p10": 815,
+          "p25": 815,
+          "p50": 815,
+          "p75": 815,
+          "p90": 815,
+          "p99": 815,
+          "max": 815
+        },
+        "medium": {
+          "jobs": 3,
+          "mean": 294,
+          "p10": 254,
+          "p25": 254,
+          "p50": 305,
+          "p75": 324,
+          "p90": 324,
+          "p99": 324,
+          "max": 324
+        }
+      },
+      "byRepo": {
+        "lantern": {
+          "jobs": 1,
+          "mean": 324,
+          "p10": 324,
+          "p25": 324,
+          "p50": 324,
+          "p75": 324,
+          "p90": 324,
+          "p99": 324,
+          "max": 324
+        },
+        "orbit-android": {
+          "jobs": 2,
+          "mean": 535,
+          "p10": 254,
+          "p25": 254,
+          "p50": 254,
+          "p75": 815,
+          "p90": 815,
+          "p99": 815,
+          "max": 815
+        },
+        "sparrow-ml": {
+          "jobs": 1,
+          "mean": 1984,
+          "p10": 1984,
+          "p25": 1984,
+          "p50": 1984,
+          "p75": 1984,
+          "p90": 1984,
+          "p99": 1984,
+          "max": 1984
+        },
+        "tidepool": {
+          "jobs": 1,
+          "mean": 305,
+          "p10": 305,
+          "p25": 305,
+          "p50": 305,
+          "p75": 305,
+          "p90": 305,
+          "p99": 305,
+          "max": 305
+        }
+      },
+      "byKind": {
+        "go-test": {
+          "jobs": 1,
+          "mean": 324,
+          "p10": 324,
+          "p25": 324,
+          "p50": 324,
+          "p75": 324,
+          "p90": 324,
+          "p99": 324,
+          "max": 324
+        },
+        "gpu": {
+          "jobs": 1,
+          "mean": 1984,
+          "p10": 1984,
+          "p25": 1984,
+          "p50": 1984,
+          "p75": 1984,
+          "p90": 1984,
+          "p99": 1984,
+          "max": 1984
+        },
+        "gradle": {
+          "jobs": 2,
+          "mean": 535,
+          "p10": 254,
+          "p25": 254,
+          "p50": 254,
+          "p75": 815,
+          "p90": 815,
+          "p99": 815,
+          "max": 815
+        },
+        "js-test": {
+          "jobs": 1,
+          "mean": 305,
+          "p10": 305,
+          "p25": 305,
+          "p50": 305,
+          "p75": 305,
+          "p90": 305,
+          "p99": 305,
+          "max": 305
+        }
+      }
+    },
+    "sizeUse": [
+      {
+        "size": "medium",
+        "jobs": 1,
+        "shared": 2,
+        "unread": 0,
+        "cpuP50": 23,
+        "cpuP90": 23,
+        "cpuFull": 0,
+        "memP50": 21,
+        "memP90": 21,
+        "memFull": 0,
+        "oom": 0,
+        "smaller": "small",
+        "cpuFits": 0,
+        "memFits": 1,
+        "memKnown": 1
+      },
+      {
+        "size": "large",
+        "jobs": 1,
+        "shared": 0,
+        "unread": 0,
+        "cpuP50": 50,
+        "cpuP90": 50,
+        "cpuFull": 0,
+        "memP50": 50,
+        "memP90": 50,
+        "memFull": 0,
+        "oom": 0,
+        "smaller": "medium",
+        "cpuFits": 0,
+        "memFits": 0,
+        "memKnown": 1
+      },
+      {
+        "size": "gpu",
+        "jobs": 1,
+        "shared": 0,
+        "unread": 0,
+        "cpuP50": 31,
+        "cpuP90": 31,
+        "cpuFull": 0,
+        "memP50": 21,
+        "memP90": 21,
+        "memFull": 0,
+        "oom": 0,
+        "smaller": "",
+        "cpuFits": 0,
+        "memFits": 0,
+        "memKnown": 0
+      }
+    ],
+    "boxTime": {
+      "gpu": {
+        "working": 1746,
+        "low": 238,
+        "idle": 48,
+        "frozen": 7,
+        "stopped": 14,
+        "whileQueued": 5
+      },
+      "large": {
+        "working": 717,
+        "low": 98,
+        "idle": 34,
+        "frozen": 5,
+        "stopped": 10,
+        "whileQueued": 4
+      },
+      "medium": {
+        "working": 1082,
+        "low": 147,
+        "idle": 11941,
+        "frozen": 1706,
+        "stopped": 3412,
+        "whileQueued": 1365
+      }
+    },
+    "queued": {
+      "jobs": 1,
+      "started": 1,
+      "medianWaitSeconds": 186,
+      "p90WaitSeconds": 186
+    }
+  },
+  "week": {
+    "range": "week",
+    "buckets": [
+      {
+        "start": "2026-11-18T00:00:00Z",
+        "jobs": {
+          "byResult": {},
+          "byKind": {},
+          "byRepo": {},
+          "byAgent": {}
+        },
+        "boxHours": {
+          "bySize": {}
+        },
+        "refusals": {
+          "byWhy": {}
+        },
+        "medianSeconds": {
+          "byRepo": {}
+        },
+        "memUsed": 0,
+        "memSamples": 1440,
+        "memCap": 12884901888,
+        "queued": {
+          "jobs": 0,
+          "started": 0,
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
+        }
+      },
+      {
+        "start": "2026-11-19T00:00:00Z",
+        "jobs": {
+          "byResult": {},
+          "byKind": {},
+          "byRepo": {},
+          "byAgent": {}
+        },
+        "boxHours": {
+          "bySize": {}
+        },
+        "refusals": {
+          "byWhy": {}
+        },
+        "medianSeconds": {
+          "byRepo": {}
+        },
+        "memUsed": 0,
+        "memSamples": 1440,
+        "memCap": 12884901888,
+        "queued": {
+          "jobs": 0,
+          "started": 0,
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
+        }
+      },
+      {
+        "start": "2026-11-20T00:00:00Z",
+        "jobs": {
+          "byResult": {},
+          "byKind": {},
+          "byRepo": {},
+          "byAgent": {}
+        },
+        "boxHours": {
+          "bySize": {}
+        },
+        "refusals": {
+          "byWhy": {}
+        },
+        "medianSeconds": {
+          "byRepo": {}
+        },
+        "memUsed": 0,
+        "memSamples": 1440,
+        "memCap": 12884901888,
+        "queued": {
+          "jobs": 0,
+          "started": 0,
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
+        }
+      },
+      {
+        "start": "2026-11-21T00:00:00Z",
+        "jobs": {
+          "byResult": {},
+          "byKind": {},
+          "byRepo": {},
+          "byAgent": {}
+        },
+        "boxHours": {
+          "bySize": {}
+        },
+        "refusals": {
+          "byWhy": {}
+        },
+        "medianSeconds": {
+          "byRepo": {}
+        },
+        "memUsed": 0,
+        "memSamples": 1440,
+        "memCap": 12884901888,
+        "queued": {
+          "jobs": 0,
+          "started": 0,
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
+        }
+      },
+      {
+        "start": "2026-11-22T00:00:00Z",
+        "jobs": {
+          "byResult": {},
+          "byKind": {},
+          "byRepo": {},
+          "byAgent": {}
+        },
+        "boxHours": {
+          "bySize": {}
+        },
+        "refusals": {
+          "byWhy": {}
+        },
+        "medianSeconds": {
+          "byRepo": {}
+        },
+        "memUsed": 0,
+        "memSamples": 1440,
+        "memCap": 12884901888,
+        "queued": {
+          "jobs": 0,
+          "started": 0,
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
+        }
+      },
+      {
+        "start": "2026-11-23T00:00:00Z",
+        "jobs": {
+          "byResult": {
+            "fail": 2
+          },
+          "byKind": {
+            "go-test": 1,
+            "gradle": 1
+          },
+          "byRepo": {
+            "lantern": 1,
+            "orbit-android": 1
+          },
+          "byAgent": {
+            "amber-fox": 1,
+            "quiet-otter": 1
+          }
+        },
+        "boxHours": {
+          "bySize": {
+            "medium": 1.3
+          }
+        },
+        "refusals": {
+          "byWhy": {}
+        },
+        "medianSeconds": {
+          "byRepo": {
+            "lantern": 324,
+            "orbit-android": 254
+          }
+        },
+        "memUsed": 120978600,
+        "memSamples": 1440,
+        "memCap": 12884901888,
+        "queued": {
+          "jobs": 0,
+          "started": 0,
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
+        }
+      },
+      {
+        "start": "2026-11-24T00:00:00Z",
+        "jobs": {
+          "byResult": {
+            "lost": 1,
+            "pass": 3
+          },
+          "byKind": {
+            "gpu": 1,
+            "gradle": 2,
+            "js-test": 1
+          },
+          "byRepo": {
+            "orbit-android": 2,
+            "sparrow-ml": 1,
+            "tidepool": 1
+          },
+          "byAgent": {
+            "amber-fox": 2,
+            "brisk-heron": 1,
+            "sparrow-wt-2": 1
+          }
+        },
+        "boxHours": {
+          "bySize": {
+            "gpu": 0.57,
+            "large": 0.24,
+            "medium": 3.78
+          }
+        },
+        "refusals": {
+          "byWhy": {}
+        },
+        "medianSeconds": {
+          "byRepo": {
+            "orbit-android": 815,
+            "sparrow-ml": 1984,
+            "tidepool": 305
+          }
+        },
+        "memUsed": 460666932,
+        "memSamples": 1440,
+        "memCap": 12884901888,
+        "queued": {
+          "jobs": 1,
+          "started": 1,
+          "medianWaitSeconds": 186,
+          "p90WaitSeconds": 186
+        }
+      }
+    ],
+    "segments": [
+      {
+        "start": "2026-11-23T17:30:00Z",
+        "end": "2026-11-24T17:30:00Z",
+        "mode": "shared"
+      }
+    ],
+    "previous": {
+      "byResult": {},
+      "boxHours": 0,
+      "refused": 0,
+      "queued": 0
+    },
+    "runTimes": {
+      "all": {
+        "jobs": 5,
+        "mean": 736,
+        "p10": 254,
+        "p25": 305,
+        "p50": 324,
+        "p75": 815,
+        "p90": 1984,
+        "p99": 1984,
+        "max": 1984
+      },
+      "byResult": {
+        "fail": {
+          "jobs": 2,
+          "mean": 289,
+          "p10": 254,
+          "p25": 254,
+          "p50": 254,
+          "p75": 324,
+          "p90": 324,
+          "p99": 324,
+          "max": 324
+        },
+        "pass": {
+          "jobs": 3,
+          "mean": 1035,
+          "p10": 305,
+          "p25": 305,
+          "p50": 815,
+          "p75": 1984,
+          "p90": 1984,
+          "p99": 1984,
+          "max": 1984
+        }
+      },
+      "bySize": {
+        "gpu": {
+          "jobs": 1,
+          "mean": 1984,
+          "p10": 1984,
+          "p25": 1984,
+          "p50": 1984,
+          "p75": 1984,
+          "p90": 1984,
+          "p99": 1984,
+          "max": 1984
+        },
+        "large": {
+          "jobs": 1,
+          "mean": 815,
+          "p10": 815,
+          "p25": 815,
+          "p50": 815,
+          "p75": 815,
+          "p90": 815,
+          "p99": 815,
+          "max": 815
+        },
+        "medium": {
+          "jobs": 3,
+          "mean": 294,
+          "p10": 254,
+          "p25": 254,
+          "p50": 305,
+          "p75": 324,
+          "p90": 324,
+          "p99": 324,
+          "max": 324
+        }
+      },
+      "byRepo": {
+        "lantern": {
+          "jobs": 1,
+          "mean": 324,
+          "p10": 324,
+          "p25": 324,
+          "p50": 324,
+          "p75": 324,
+          "p90": 324,
+          "p99": 324,
+          "max": 324
+        },
+        "orbit-android": {
+          "jobs": 2,
+          "mean": 535,
+          "p10": 254,
+          "p25": 254,
+          "p50": 254,
+          "p75": 815,
+          "p90": 815,
+          "p99": 815,
+          "max": 815
+        },
+        "sparrow-ml": {
+          "jobs": 1,
+          "mean": 1984,
+          "p10": 1984,
+          "p25": 1984,
+          "p50": 1984,
+          "p75": 1984,
+          "p90": 1984,
+          "p99": 1984,
+          "max": 1984
+        },
+        "tidepool": {
+          "jobs": 1,
+          "mean": 305,
+          "p10": 305,
+          "p25": 305,
+          "p50": 305,
+          "p75": 305,
+          "p90": 305,
+          "p99": 305,
+          "max": 305
+        }
+      },
+      "byKind": {
+        "go-test": {
+          "jobs": 1,
+          "mean": 324,
+          "p10": 324,
+          "p25": 324,
+          "p50": 324,
+          "p75": 324,
+          "p90": 324,
+          "p99": 324,
+          "max": 324
+        },
+        "gpu": {
+          "jobs": 1,
+          "mean": 1984,
+          "p10": 1984,
+          "p25": 1984,
+          "p50": 1984,
+          "p75": 1984,
+          "p90": 1984,
+          "p99": 1984,
+          "max": 1984
+        },
+        "gradle": {
+          "jobs": 2,
+          "mean": 535,
+          "p10": 254,
+          "p25": 254,
+          "p50": 254,
+          "p75": 815,
+          "p90": 815,
+          "p99": 815,
+          "max": 815
+        },
+        "js-test": {
+          "jobs": 1,
+          "mean": 305,
+          "p10": 305,
+          "p25": 305,
+          "p50": 305,
+          "p75": 305,
+          "p90": 305,
+          "p99": 305,
+          "max": 305
+        }
+      }
+    },
+    "sizeUse": [
+      {
+        "size": "medium",
+        "jobs": 1,
+        "shared": 2,
+        "unread": 0,
+        "cpuP50": 23,
+        "cpuP90": 23,
+        "cpuFull": 0,
+        "memP50": 21,
+        "memP90": 21,
+        "memFull": 0,
+        "oom": 0,
+        "smaller": "small",
+        "cpuFits": 0,
+        "memFits": 1,
+        "memKnown": 1
+      },
+      {
+        "size": "large",
+        "jobs": 1,
+        "shared": 0,
+        "unread": 0,
+        "cpuP50": 50,
+        "cpuP90": 50,
+        "cpuFull": 0,
+        "memP50": 50,
+        "memP90": 50,
+        "memFull": 0,
+        "oom": 0,
+        "smaller": "medium",
+        "cpuFits": 0,
+        "memFits": 0,
+        "memKnown": 1
+      },
+      {
+        "size": "gpu",
+        "jobs": 1,
+        "shared": 0,
+        "unread": 0,
+        "cpuP50": 31,
+        "cpuP90": 31,
+        "cpuFull": 0,
+        "memP50": 21,
+        "memP90": 21,
+        "memFull": 0,
+        "oom": 0,
+        "smaller": "",
+        "cpuFits": 0,
+        "memFits": 0,
+        "memKnown": 0
+      }
+    ],
+    "boxTime": {
+      "gpu": {
+        "working": 1746,
+        "low": 238,
+        "idle": 48,
+        "frozen": 7,
+        "stopped": 14,
+        "whileQueued": 5
+      },
+      "large": {
+        "working": 717,
+        "low": 98,
+        "idle": 34,
+        "frozen": 5,
+        "stopped": 10,
+        "whileQueued": 4
+      },
+      "medium": {
+        "working": 1082,
+        "low": 147,
+        "idle": 11941,
+        "frozen": 1706,
+        "stopped": 3412,
+        "whileQueued": 1365
+      }
+    },
+    "queued": {
+      "jobs": 1,
+      "started": 1,
+      "medianWaitSeconds": 186,
+      "p90WaitSeconds": 186
+    }
+  },
+  "month": {
+    "range": "month",
+    "buckets": [
+      {
+        "start": "2026-10-26T00:00:00Z",
+        "jobs": {
+          "byResult": {},
+          "byKind": {},
+          "byRepo": {},
+          "byAgent": {}
+        },
+        "boxHours": {
+          "bySize": {}
+        },
+        "refusals": {
+          "byWhy": {}
+        },
+        "medianSeconds": {
+          "byRepo": {}
+        },
+        "memUsed": 0,
+        "memSamples": 0,
+        "memCap": 12884901888,
+        "queued": {
+          "jobs": 0,
+          "started": 0,
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
+        }
+      },
+      {
+        "start": "2026-10-27T00:00:00Z",
+        "jobs": {
+          "byResult": {},
+          "byKind": {},
+          "byRepo": {},
+          "byAgent": {}
+        },
+        "boxHours": {
+          "bySize": {}
+        },
+        "refusals": {
+          "byWhy": {}
+        },
+        "medianSeconds": {
+          "byRepo": {}
+        },
+        "memUsed": 0,
+        "memSamples": 0,
+        "memCap": 12884901888,
+        "queued": {
+          "jobs": 0,
+          "started": 0,
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
+        }
+      },
+      {
+        "start": "2026-10-28T00:00:00Z",
+        "jobs": {
+          "byResult": {},
+          "byKind": {},
+          "byRepo": {},
+          "byAgent": {}
+        },
+        "boxHours": {
+          "bySize": {}
+        },
+        "refusals": {
+          "byWhy": {}
+        },
+        "medianSeconds": {
+          "byRepo": {}
+        },
+        "memUsed": 0,
+        "memSamples": 0,
+        "memCap": 12884901888,
+        "queued": {
+          "jobs": 0,
+          "started": 0,
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
+        }
+      },
+      {
+        "start": "2026-10-29T00:00:00Z",
+        "jobs": {
+          "byResult": {},
+          "byKind": {},
+          "byRepo": {},
+          "byAgent": {}
+        },
+        "boxHours": {
+          "bySize": {}
+        },
+        "refusals": {
+          "byWhy": {}
+        },
+        "medianSeconds": {
+          "byRepo": {}
+        },
+        "memUsed": 0,
+        "memSamples": 0,
+        "memCap": 12884901888,
+        "queued": {
+          "jobs": 0,
+          "started": 0,
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
+        }
+      },
+      {
+        "start": "2026-10-30T00:00:00Z",
+        "jobs": {
+          "byResult": {},
+          "byKind": {},
+          "byRepo": {},
+          "byAgent": {}
+        },
+        "boxHours": {
+          "bySize": {}
+        },
+        "refusals": {
+          "byWhy": {}
+        },
+        "medianSeconds": {
+          "byRepo": {}
+        },
+        "memUsed": 0,
+        "memSamples": 0,
+        "memCap": 12884901888,
+        "queued": {
+          "jobs": 0,
+          "started": 0,
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
+        }
+      },
+      {
+        "start": "2026-10-31T00:00:00Z",
+        "jobs": {
+          "byResult": {},
+          "byKind": {},
+          "byRepo": {},
+          "byAgent": {}
+        },
+        "boxHours": {
+          "bySize": {}
+        },
+        "refusals": {
+          "byWhy": {}
+        },
+        "medianSeconds": {
+          "byRepo": {}
+        },
+        "memUsed": 0,
+        "memSamples": 0,
+        "memCap": 12884901888,
+        "queued": {
+          "jobs": 0,
+          "started": 0,
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
+        }
+      },
+      {
+        "start": "2026-11-01T00:00:00Z",
+        "jobs": {
+          "byResult": {},
+          "byKind": {},
+          "byRepo": {},
+          "byAgent": {}
+        },
+        "boxHours": {
+          "bySize": {}
+        },
+        "refusals": {
+          "byWhy": {}
+        },
+        "medianSeconds": {
+          "byRepo": {}
+        },
+        "memUsed": 0,
+        "memSamples": 0,
+        "memCap": 12884901888,
+        "queued": {
+          "jobs": 0,
+          "started": 0,
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
+        }
+      },
+      {
+        "start": "2026-11-02T00:00:00Z",
+        "jobs": {
+          "byResult": {},
+          "byKind": {},
+          "byRepo": {},
+          "byAgent": {}
+        },
+        "boxHours": {
+          "bySize": {}
+        },
+        "refusals": {
+          "byWhy": {}
+        },
+        "medianSeconds": {
+          "byRepo": {}
+        },
+        "memUsed": 0,
+        "memSamples": 0,
+        "memCap": 12884901888,
+        "queued": {
+          "jobs": 0,
+          "started": 0,
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
+        }
+      },
+      {
+        "start": "2026-11-03T00:00:00Z",
+        "jobs": {
+          "byResult": {},
+          "byKind": {},
+          "byRepo": {},
+          "byAgent": {}
+        },
+        "boxHours": {
+          "bySize": {}
+        },
+        "refusals": {
+          "byWhy": {}
+        },
+        "medianSeconds": {
+          "byRepo": {}
+        },
+        "memUsed": 0,
+        "memSamples": 0,
+        "memCap": 12884901888,
+        "queued": {
+          "jobs": 0,
+          "started": 0,
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
+        }
+      },
+      {
+        "start": "2026-11-04T00:00:00Z",
+        "jobs": {
+          "byResult": {},
+          "byKind": {},
+          "byRepo": {},
+          "byAgent": {}
+        },
+        "boxHours": {
+          "bySize": {}
+        },
+        "refusals": {
+          "byWhy": {}
+        },
+        "medianSeconds": {
+          "byRepo": {}
+        },
+        "memUsed": 0,
+        "memSamples": 0,
+        "memCap": 12884901888,
+        "queued": {
+          "jobs": 0,
+          "started": 0,
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
+        }
+      },
+      {
+        "start": "2026-11-05T00:00:00Z",
+        "jobs": {
+          "byResult": {},
+          "byKind": {},
+          "byRepo": {},
+          "byAgent": {}
+        },
+        "boxHours": {
+          "bySize": {}
+        },
+        "refusals": {
+          "byWhy": {}
+        },
+        "medianSeconds": {
+          "byRepo": {}
+        },
+        "memUsed": 0,
+        "memSamples": 0,
+        "memCap": 12884901888,
+        "queued": {
+          "jobs": 0,
+          "started": 0,
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
+        }
+      },
+      {
+        "start": "2026-11-06T00:00:00Z",
+        "jobs": {
+          "byResult": {},
+          "byKind": {},
+          "byRepo": {},
+          "byAgent": {}
+        },
+        "boxHours": {
+          "bySize": {}
+        },
+        "refusals": {
+          "byWhy": {}
+        },
+        "medianSeconds": {
+          "byRepo": {}
+        },
+        "memUsed": 0,
+        "memSamples": 0,
+        "memCap": 12884901888,
+        "queued": {
+          "jobs": 0,
+          "started": 0,
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
+        }
+      },
+      {
+        "start": "2026-11-07T00:00:00Z",
+        "jobs": {
+          "byResult": {},
+          "byKind": {},
+          "byRepo": {},
+          "byAgent": {}
+        },
+        "boxHours": {
+          "bySize": {}
+        },
+        "refusals": {
+          "byWhy": {}
+        },
+        "medianSeconds": {
+          "byRepo": {}
+        },
+        "memUsed": 0,
+        "memSamples": 0,
+        "memCap": 12884901888,
+        "queued": {
+          "jobs": 0,
+          "started": 0,
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
+        }
+      },
+      {
+        "start": "2026-11-08T00:00:00Z",
+        "jobs": {
+          "byResult": {},
+          "byKind": {},
+          "byRepo": {},
+          "byAgent": {}
+        },
+        "boxHours": {
+          "bySize": {}
+        },
+        "refusals": {
+          "byWhy": {}
+        },
+        "medianSeconds": {
+          "byRepo": {}
+        },
+        "memUsed": 0,
+        "memSamples": 0,
+        "memCap": 12884901888,
+        "queued": {
+          "jobs": 0,
+          "started": 0,
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
+        }
+      },
+      {
+        "start": "2026-11-09T00:00:00Z",
+        "jobs": {
+          "byResult": {},
+          "byKind": {},
+          "byRepo": {},
+          "byAgent": {}
+        },
+        "boxHours": {
+          "bySize": {}
+        },
+        "refusals": {
+          "byWhy": {}
+        },
+        "medianSeconds": {
+          "byRepo": {}
+        },
+        "memUsed": 0,
+        "memSamples": 0,
+        "memCap": 12884901888,
+        "queued": {
+          "jobs": 0,
+          "started": 0,
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
+        }
+      },
+      {
+        "start": "2026-11-10T00:00:00Z",
+        "jobs": {
+          "byResult": {},
+          "byKind": {},
+          "byRepo": {},
+          "byAgent": {}
+        },
+        "boxHours": {
+          "bySize": {}
+        },
+        "refusals": {
+          "byWhy": {}
+        },
+        "medianSeconds": {
+          "byRepo": {}
+        },
+        "memUsed": 0,
+        "memSamples": 1440,
+        "memCap": 12884901888,
+        "queued": {
+          "jobs": 0,
+          "started": 0,
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
+        }
+      },
+      {
+        "start": "2026-11-11T00:00:00Z",
+        "jobs": {
+          "byResult": {},
+          "byKind": {},
+          "byRepo": {},
+          "byAgent": {}
+        },
+        "boxHours": {
+          "bySize": {}
+        },
+        "refusals": {
+          "byWhy": {}
+        },
+        "medianSeconds": {
+          "byRepo": {}
+        },
+        "memUsed": 0,
+        "memSamples": 1440,
+        "memCap": 12884901888,
+        "queued": {
+          "jobs": 0,
+          "started": 0,
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
+        }
+      },
+      {
+        "start": "2026-11-12T00:00:00Z",
+        "jobs": {
+          "byResult": {},
+          "byKind": {},
+          "byRepo": {},
+          "byAgent": {}
+        },
+        "boxHours": {
+          "bySize": {}
+        },
+        "refusals": {
+          "byWhy": {}
+        },
+        "medianSeconds": {
+          "byRepo": {}
+        },
+        "memUsed": 0,
+        "memSamples": 1440,
+        "memCap": 12884901888,
+        "queued": {
+          "jobs": 0,
+          "started": 0,
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
+        }
+      },
+      {
+        "start": "2026-11-13T00:00:00Z",
+        "jobs": {
+          "byResult": {},
+          "byKind": {},
+          "byRepo": {},
+          "byAgent": {}
+        },
+        "boxHours": {
+          "bySize": {}
+        },
+        "refusals": {
+          "byWhy": {}
+        },
+        "medianSeconds": {
+          "byRepo": {}
+        },
+        "memUsed": 0,
+        "memSamples": 1440,
+        "memCap": 12884901888,
+        "queued": {
+          "jobs": 0,
+          "started": 0,
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
+        }
+      },
+      {
+        "start": "2026-11-14T00:00:00Z",
+        "jobs": {
+          "byResult": {},
+          "byKind": {},
+          "byRepo": {},
+          "byAgent": {}
+        },
+        "boxHours": {
+          "bySize": {}
+        },
+        "refusals": {
+          "byWhy": {}
+        },
+        "medianSeconds": {
+          "byRepo": {}
+        },
+        "memUsed": 0,
+        "memSamples": 1440,
+        "memCap": 12884901888,
+        "queued": {
+          "jobs": 0,
+          "started": 0,
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
+        }
+      },
+      {
+        "start": "2026-11-15T00:00:00Z",
+        "jobs": {
+          "byResult": {},
+          "byKind": {},
+          "byRepo": {},
+          "byAgent": {}
+        },
+        "boxHours": {
+          "bySize": {}
+        },
+        "refusals": {
+          "byWhy": {}
+        },
+        "medianSeconds": {
+          "byRepo": {}
+        },
+        "memUsed": 0,
+        "memSamples": 1440,
+        "memCap": 12884901888,
+        "queued": {
+          "jobs": 0,
+          "started": 0,
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
+        }
+      },
+      {
+        "start": "2026-11-16T00:00:00Z",
+        "jobs": {
+          "byResult": {},
+          "byKind": {},
+          "byRepo": {},
+          "byAgent": {}
+        },
+        "boxHours": {
+          "bySize": {}
+        },
+        "refusals": {
+          "byWhy": {}
+        },
+        "medianSeconds": {
+          "byRepo": {}
+        },
+        "memUsed": 0,
+        "memSamples": 1440,
+        "memCap": 12884901888,
+        "queued": {
+          "jobs": 0,
+          "started": 0,
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
+        }
+      },
+      {
+        "start": "2026-11-17T00:00:00Z",
+        "jobs": {
+          "byResult": {},
+          "byKind": {},
+          "byRepo": {},
+          "byAgent": {}
+        },
+        "boxHours": {
+          "bySize": {}
+        },
+        "refusals": {
+          "byWhy": {}
+        },
+        "medianSeconds": {
+          "byRepo": {}
+        },
+        "memUsed": 0,
+        "memSamples": 1440,
+        "memCap": 12884901888,
+        "queued": {
+          "jobs": 0,
+          "started": 0,
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
+        }
+      },
+      {
+        "start": "2026-11-18T00:00:00Z",
+        "jobs": {
+          "byResult": {},
+          "byKind": {},
+          "byRepo": {},
+          "byAgent": {}
+        },
+        "boxHours": {
+          "bySize": {}
+        },
+        "refusals": {
+          "byWhy": {}
+        },
+        "medianSeconds": {
+          "byRepo": {}
+        },
+        "memUsed": 0,
+        "memSamples": 1440,
+        "memCap": 12884901888,
+        "queued": {
+          "jobs": 0,
+          "started": 0,
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
+        }
+      },
+      {
+        "start": "2026-11-19T00:00:00Z",
+        "jobs": {
+          "byResult": {},
+          "byKind": {},
+          "byRepo": {},
+          "byAgent": {}
+        },
+        "boxHours": {
+          "bySize": {}
+        },
+        "refusals": {
+          "byWhy": {}
+        },
+        "medianSeconds": {
+          "byRepo": {}
+        },
+        "memUsed": 0,
+        "memSamples": 1440,
+        "memCap": 12884901888,
+        "queued": {
+          "jobs": 0,
+          "started": 0,
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
+        }
+      },
+      {
+        "start": "2026-11-20T00:00:00Z",
+        "jobs": {
+          "byResult": {},
+          "byKind": {},
+          "byRepo": {},
+          "byAgent": {}
+        },
+        "boxHours": {
+          "bySize": {}
+        },
+        "refusals": {
+          "byWhy": {}
+        },
+        "medianSeconds": {
+          "byRepo": {}
+        },
+        "memUsed": 0,
+        "memSamples": 1440,
+        "memCap": 12884901888,
+        "queued": {
+          "jobs": 0,
+          "started": 0,
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
+        }
+      },
+      {
+        "start": "2026-11-21T00:00:00Z",
+        "jobs": {
+          "byResult": {},
+          "byKind": {},
+          "byRepo": {},
+          "byAgent": {}
+        },
+        "boxHours": {
+          "bySize": {}
+        },
+        "refusals": {
+          "byWhy": {}
+        },
+        "medianSeconds": {
+          "byRepo": {}
+        },
+        "memUsed": 0,
+        "memSamples": 1440,
+        "memCap": 12884901888,
+        "queued": {
+          "jobs": 0,
+          "started": 0,
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
+        }
+      },
+      {
+        "start": "2026-11-22T00:00:00Z",
+        "jobs": {
+          "byResult": {},
+          "byKind": {},
+          "byRepo": {},
+          "byAgent": {}
+        },
+        "boxHours": {
+          "bySize": {}
+        },
+        "refusals": {
+          "byWhy": {}
+        },
+        "medianSeconds": {
+          "byRepo": {}
+        },
+        "memUsed": 0,
+        "memSamples": 1440,
+        "memCap": 12884901888,
+        "queued": {
+          "jobs": 0,
+          "started": 0,
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
+        }
+      },
+      {
+        "start": "2026-11-23T00:00:00Z",
+        "jobs": {
+          "byResult": {
+            "fail": 2
+          },
+          "byKind": {
+            "go-test": 1,
+            "gradle": 1
+          },
+          "byRepo": {
+            "lantern": 1,
+            "orbit-android": 1
+          },
+          "byAgent": {
+            "amber-fox": 1,
+            "quiet-otter": 1
+          }
+        },
+        "boxHours": {
+          "bySize": {
+            "medium": 1.3
+          }
+        },
+        "refusals": {
+          "byWhy": {}
+        },
+        "medianSeconds": {
+          "byRepo": {
+            "lantern": 324,
+            "orbit-android": 254
+          }
+        },
+        "memUsed": 103255538,
+        "memSamples": 1440,
+        "memCap": 12884901888,
+        "queued": {
+          "jobs": 0,
+          "started": 0,
+          "medianWaitSeconds": 0,
+          "p90WaitSeconds": 0
+        }
+      },
+      {
+        "start": "2026-11-24T00:00:00Z",
+        "jobs": {
+          "byResult": {
+            "lost": 1,
+            "pass": 3
+          },
+          "byKind": {
+            "gpu": 1,
+            "gradle": 2,
+            "js-test": 1
+          },
+          "byRepo": {
+            "orbit-android": 2,
+            "sparrow-ml": 1,
+            "tidepool": 1
+          },
+          "byAgent": {
+            "amber-fox": 2,
+            "brisk-heron": 1,
+            "sparrow-wt-2": 1
+          }
+        },
+        "boxHours": {
+          "bySize": {
+            "gpu": 0.57,
+            "large": 0.24,
+            "medium": 3.78
+          }
+        },
+        "refusals": {
+          "byWhy": {}
+        },
+        "medianSeconds": {
+          "byRepo": {
+            "orbit-android": 815,
+            "sparrow-ml": 1984,
+            "tidepool": 305
+          }
+        },
+        "memUsed": 469321376,
+        "memSamples": 1440,
+        "memCap": 12884901888,
+        "queued": {
+          "jobs": 1,
+          "started": 1,
+          "medianWaitSeconds": 186,
+          "p90WaitSeconds": 186
+        }
+      }
+    ],
+    "segments": [
+      {
+        "start": "2026-11-23T17:30:00Z",
+        "end": "2026-11-24T17:30:00Z",
+        "mode": "shared"
+      }
+    ],
+    "previous": {
+      "byResult": {},
+      "boxHours": 0,
+      "refused": 0,
+      "queued": 0
+    },
+    "runTimes": {
+      "all": {
+        "jobs": 5,
+        "mean": 736,
+        "p10": 254,
+        "p25": 305,
+        "p50": 324,
+        "p75": 815,
+        "p90": 1984,
+        "p99": 1984,
+        "max": 1984
+      },
+      "byResult": {
+        "fail": {
+          "jobs": 2,
+          "mean": 289,
+          "p10": 254,
+          "p25": 254,
+          "p50": 254,
+          "p75": 324,
+          "p90": 324,
+          "p99": 324,
+          "max": 324
+        },
+        "pass": {
+          "jobs": 3,
+          "mean": 1035,
+          "p10": 305,
+          "p25": 305,
+          "p50": 815,
+          "p75": 1984,
+          "p90": 1984,
+          "p99": 1984,
+          "max": 1984
+        }
+      },
+      "bySize": {
+        "gpu": {
+          "jobs": 1,
+          "mean": 1984,
+          "p10": 1984,
+          "p25": 1984,
+          "p50": 1984,
+          "p75": 1984,
+          "p90": 1984,
+          "p99": 1984,
+          "max": 1984
+        },
+        "large": {
+          "jobs": 1,
+          "mean": 815,
+          "p10": 815,
+          "p25": 815,
+          "p50": 815,
+          "p75": 815,
+          "p90": 815,
+          "p99": 815,
+          "max": 815
+        },
+        "medium": {
+          "jobs": 3,
+          "mean": 294,
+          "p10": 254,
+          "p25": 254,
+          "p50": 305,
+          "p75": 324,
+          "p90": 324,
+          "p99": 324,
+          "max": 324
+        }
+      },
+      "byRepo": {
+        "lantern": {
+          "jobs": 1,
+          "mean": 324,
+          "p10": 324,
+          "p25": 324,
+          "p50": 324,
+          "p75": 324,
+          "p90": 324,
+          "p99": 324,
+          "max": 324
+        },
+        "orbit-android": {
+          "jobs": 2,
+          "mean": 535,
+          "p10": 254,
+          "p25": 254,
+          "p50": 254,
+          "p75": 815,
+          "p90": 815,
+          "p99": 815,
+          "max": 815
+        },
+        "sparrow-ml": {
+          "jobs": 1,
+          "mean": 1984,
+          "p10": 1984,
+          "p25": 1984,
+          "p50": 1984,
+          "p75": 1984,
+          "p90": 1984,
+          "p99": 1984,
+          "max": 1984
+        },
+        "tidepool": {
+          "jobs": 1,
+          "mean": 305,
+          "p10": 305,
+          "p25": 305,
+          "p50": 305,
+          "p75": 305,
+          "p90": 305,
+          "p99": 305,
+          "max": 305
+        }
+      },
+      "byKind": {
+        "go-test": {
+          "jobs": 1,
+          "mean": 324,
+          "p10": 324,
+          "p25": 324,
+          "p50": 324,
+          "p75": 324,
+          "p90": 324,
+          "p99": 324,
+          "max": 324
+        },
+        "gpu": {
+          "jobs": 1,
+          "mean": 1984,
+          "p10": 1984,
+          "p25": 1984,
+          "p50": 1984,
+          "p75": 1984,
+          "p90": 1984,
+          "p99": 1984,
+          "max": 1984
+        },
+        "gradle": {
+          "jobs": 2,
+          "mean": 535,
+          "p10": 254,
+          "p25": 254,
+          "p50": 254,
+          "p75": 815,
+          "p90": 815,
+          "p99": 815,
+          "max": 815
+        },
+        "js-test": {
+          "jobs": 1,
+          "mean": 305,
+          "p10": 305,
+          "p25": 305,
+          "p50": 305,
+          "p75": 305,
+          "p90": 305,
+          "p99": 305,
+          "max": 305
+        }
+      }
+    },
+    "sizeUse": [
+      {
+        "size": "medium",
+        "jobs": 1,
+        "shared": 2,
+        "unread": 0,
+        "cpuP50": 23,
+        "cpuP90": 23,
+        "cpuFull": 0,
+        "memP50": 21,
+        "memP90": 21,
+        "memFull": 0,
+        "oom": 0,
+        "smaller": "small",
+        "cpuFits": 0,
+        "memFits": 1,
+        "memKnown": 1
+      },
+      {
+        "size": "large",
+        "jobs": 1,
+        "shared": 0,
+        "unread": 0,
+        "cpuP50": 50,
+        "cpuP90": 50,
+        "cpuFull": 0,
+        "memP50": 50,
+        "memP90": 50,
+        "memFull": 0,
+        "oom": 0,
+        "smaller": "medium",
+        "cpuFits": 0,
+        "memFits": 0,
+        "memKnown": 1
+      },
+      {
+        "size": "gpu",
+        "jobs": 1,
+        "shared": 0,
+        "unread": 0,
+        "cpuP50": 31,
+        "cpuP90": 31,
+        "cpuFull": 0,
+        "memP50": 21,
+        "memP90": 21,
+        "memFull": 0,
+        "oom": 0,
+        "smaller": "",
+        "cpuFits": 0,
+        "memFits": 0,
+        "memKnown": 0
+      }
+    ],
+    "boxTime": {
+      "gpu": {
+        "working": 1746,
+        "low": 238,
+        "idle": 48,
+        "frozen": 7,
+        "stopped": 14,
+        "whileQueued": 5
+      },
+      "large": {
+        "working": 717,
+        "low": 98,
+        "idle": 34,
+        "frozen": 5,
+        "stopped": 10,
+        "whileQueued": 4
+      },
+      "medium": {
+        "working": 1082,
+        "low": 147,
+        "idle": 11941,
+        "frozen": 1706,
+        "stopped": 3412,
+        "whileQueued": 1365
+      }
+    },
+    "queued": {
+      "jobs": 1,
+      "started": 1,
+      "medianWaitSeconds": 186,
+      "p90WaitSeconds": 186
+    }
+  },
+  "logs": {
+    "lantern/20261124-172400-b79a/2026-11-24T17:24:00Z": "$ go vet ./... \u0026\u0026 go test ./...\nok  \tgithub.com/acme/lantern/internal/store\t3.677s\nok  \tgithub.com/acme/lantern/internal/sync\t3.759s\nok  \tgithub.com/acme/lantern/internal/api\t4.749s\n?   \tgithub.com/acme/lantern/internal/config\t[no test files]\nok  \tgithub.com/acme/lantern/internal/metrics\t1.399s\nok  \tgithub.com/acme/lantern/cmd/lantern\t1.265s\nok  \tgithub.com/acme/lantern/internal/wire\t5.589s\nok  \tgithub.com/acme/lantern/internal/cache\t2.659s\nok  \tgithub.com/acme/lantern/internal/store\t2.917s\nok  \tgithub.com/acme/lantern/internal/sync\t4.444s\n?   \tgithub.com/acme/lantern/internal/api\t[no test files]\nok  \tgithub.com/acme/lantern/internal/config\t6.039s\nok  \tgithub.com/acme/lantern/internal/metrics\t6.693s\nok  \tgithub.com/acme/lantern/cmd/lantern\t2.721s\nok  \tgithub.com/acme/lantern/internal/wire\t5.319s\nok  \tgithub.com/acme/lantern/internal/cache\t3.862s\nok  \tgithub.com/acme/lantern/internal/store\t2.168s\n?   \tgithub.com/acme/lantern/internal/sync\t[no test files]\nok  \tgithub.com/acme/lantern/internal/api\t2.546s\nok  \tgithub.com/acme/lantern/internal/config\t6.023s\nok  \tgithub.com/acme/lantern/internal/metrics\t5.575s\nok  \tgithub.com/acme/lantern/cmd/lantern\t8.818s\nok  \tgithub.com/acme/lantern/internal/wire\t7.226s\nok  \tgithub.com/acme/lantern/internal/cache\t6.858s\n?   \tgithub.com/acme/lantern/internal/store\t[no test files]\nok  \tgithub.com/acme/lantern/internal/sync\t9.235s\nok  \tgithub.com/acme/lantern/internal/api\t1.330s\nok  \tgithub.com/acme/lantern/internal/config\t2.479s\nok  \tgithub.com/acme/lantern/internal/metrics\t2.044s\nok  \tgithub.com/acme/lantern/cmd/lantern\t1.779s\nok  \tgithub.com/acme/lantern/internal/wire\t2.695s\n?   \tgithub.com/acme/lantern/internal/cache\t[no test files]\nok  \tgithub.com/acme/lantern/internal/store\t7.315s\nok  \tgithub.com/acme/lantern/internal/sync\t5.732s\nok  \tgithub.com/acme/lantern/internal/api\t6.733s\nok  \tgithub.com/acme/lantern/internal/config\t2.476s\nok  \tgithub.com/acme/lantern/internal/metrics\t6.535s\nok  \tgithub.com/acme/lantern/cmd/lantern\t7.025s\n?   \tgithub.com/acme/lantern/internal/wire\t[no test files]\nok  \tgithub.com/acme/lantern/internal/cache\t0.844s\nok  \tgithub.com/acme/lantern/internal/store\t3.832s\nok  \tgithub.com/acme/lantern/internal/sync\t9.239s\nok  \tgithub.com/acme/lantern/internal/api\t0.550s\nok  \tgithub.com/acme/lantern/internal/config\t6.309s\nok  \tgithub.com/acme/lantern/internal/metrics\t0.654s\n?   \tgithub.com/acme/lantern/cmd/lantern\t[no test files]\nok  \tgithub.com/acme/lantern/internal/wire\t8.094s\nok  \tgithub.com/acme/lantern/internal/cache\t7.172s\nok  \tgithub.com/acme/lantern/internal/store\t4.551s\nok  \tgithub.com/acme/lantern/internal/sync\t0.627s\nok  \tgithub.com/acme/lantern/internal/api\t0.954s\nok  \tgithub.com/acme/lantern/internal/config\t6.132s\n?   \tgithub.com/acme/lantern/internal/metrics\t[no test files]\nok  \tgithub.com/acme/lantern/cmd/lantern\t2.844s\nok  \tgithub.com/acme/lantern/internal/wire\t4.239s\nok  \tgithub.com/acme/lantern/internal/cache\t2.373s\nok  \tgithub.com/acme/lantern/internal/store\t4.154s\nok  \tgithub.com/acme/lantern/internal/sync\t0.770s\nok  \tgithub.com/acme/lantern/internal/api\t9.091s\n?   \tgithub.com/acme/lantern/internal/config\t[no test files]\nok  \tgithub.com/acme/lantern/internal/metrics\t7.840s\nok  \tgithub.com/acme/lantern/cmd/lantern\t9.247s\nok  \tgithub.com/acme/lantern/internal/wire\t5.860s\nok  \tgithub.com/acme/lantern/internal/cache\t2.262s\nok  \tgithub.com/acme/lantern/internal/store\t8.290s\nok  \tgithub.com/acme/lantern/internal/sync\t1.149s\n?   \tgithub.com/acme/lantern/internal/api\t[no test files]\nok  \tgithub.com/acme/lantern/internal/config\t4.735s\nok  \tgithub.com/acme/lantern/internal/metrics\t9.090s\nok  \tgithub.com/acme/lantern/cmd/lantern\t7.377s\nok  \tgithub.com/acme/lantern/internal/wire\t6.505s\nok  \tgithub.com/acme/lantern/internal/cache\t1.601s\nok  \tgithub.com/acme/lantern/internal/store\t3.938s\n?   \tgithub.com/acme/lantern/internal/sync\t[no test files]\nok  \tgithub.com/acme/lantern/internal/api\t6.078s\nok  \tgithub.com/acme/lantern/internal/config\t1.399s\nok  \tgithub.com/acme/lantern/internal/metrics\t3.496s\nok  \tgithub.com/acme/lantern/cmd/lantern\t2.222s\nok  \tgithub.com/acme/lantern/internal/wire\t6.617s\nok  \tgithub.com/acme/lantern/internal/cache\t0.993s\n?   \tgithub.com/acme/lantern/internal/store\t[no test files]\nok  \tgithub.com/acme/lantern/internal/sync\t5.687s\nok  \tgithub.com/acme/lantern/internal/api\t5.119s\nok  \tgithub.com/acme/lantern/internal/config\t6.152s\nok  \tgithub.com/acme/lantern/internal/metrics\t6.088s\nok  \tgithub.com/acme/lantern/cmd/lantern\t4.424s\nok  \tgithub.com/acme/lantern/internal/wire\t7.732s\n?   \tgithub.com/acme/lantern/internal/cache\t[no test files]\nok  \tgithub.com/acme/lantern/internal/store\t0.725s\nok  \tgithub.com/acme/lantern/internal/sync\t3.948s\nok  \tgithub.com/acme/lantern/internal/api\t1.960s\n"
+  }
+}
