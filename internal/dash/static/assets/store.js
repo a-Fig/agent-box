@@ -10,7 +10,7 @@
 
 import { clock } from "./dom.js";
 
-export { S, api, post, applyUpdates, applyCloud, start, retryNow, changed, setChanged, toast, jobsOf, machineOf, boxOf, setMachine, trayAlive, heardAt, RETRY_MS };
+export { S, api, post, applyUpdates, applyCloud, start, retryNow, changed, setChanged, toast, jobsOf, machineOf, boxOf, setMachine, trayAlive, noTray, heardAt, RETRY_MS };
 
 const RETRY_MS = 10000;
 const POLL_MS = 10000; // the controller's /api/state, while the tab is visible
@@ -321,4 +321,12 @@ function heardAt(m) {
 
 function trayAlive(m) {
   return !!m.trayLastSeen && heardAt(m) - Date.parse(m.trayLastSeen) < TRAY_STALE_MS;
+}
+
+// A host where no tray can run (dash.Machine.noTray: boxd isn't in WSL), as a Linux server set up
+// with provision/setup-host.sh, which stays in the mode it was given (#379). The page says the mode
+// is fixed there, rather than that nothing enforces it, and offers no mode switch. A PC whose tray
+// stopped or never started still warns.
+function noTray(m) {
+  return !!m.noTray;
 }

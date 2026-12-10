@@ -28,7 +28,15 @@ if [ -e /work/.box ]; then
     case "$state" in
       running|starting) echo "busy $job";;
       done)
-        [[ $code =~ ^[0-9]+$ ]] || exit 4
+        if [[ ! $code =~ ^[0-9]+$ ]]; then
+          # A malformed .exit, such as an empty one (#411), says the job ended
+          # without saying how. Failing the scan on it deferred the whole box
+          # forever, so it never expired. Busy while its wrapper still runs,
+          # else ended with no time, as a died job is.
+          pid=$(head -c 16 -- "$job.pid" 2>/dev/null) || pid=
+          if [[ $pid =~ ^[1-9][0-9]*$ ]] && alive "$pid" "$job"; then echo "busy $job"; fi
+          continue
+        fi
         stamp=$(stat -c %Y -- "$job.exit")
         echo "done $job $stamp";;
       died) ;;
