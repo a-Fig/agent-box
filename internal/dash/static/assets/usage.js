@@ -275,11 +275,11 @@ function runTimesPlot(rt, by, scale = "log", width = 640) {
   const hasRowIQR = (r) => r.p25 != null && r.p75 != null;
   const anyIQR = rows.some(({ r }) => hasRowIQR(r));
   const tailOf = (r) => (r.jobs >= P99_JOBS ? r.p99 : r.max);
-  const tailLabel = (r) => (r.jobs >= P99_JOBS ? "p99 " + dur(r.p99) : "max " + dur(r.max));
+  const tailLabel = (r) => dur(tailOf(r));
   // The low end mirrors the tail: p1, or the shortest job under P99_JOBS. A boxd from before it
   // sends neither, and the plot starts at p10.
   const headOf = (r) => (r.min == null ? null : r.jobs >= P99_JOBS ? r.p1 : r.min);
-  const headLabel = (r) => (r.jobs >= P99_JOBS ? "p1 " + dur(r.p1) : "min " + dur(r.min));
+  const headLabel = (r) => dur(headOf(r));
 
   const W = Math.max(260, Math.floor(width));
   const narrow = W < 580;
@@ -527,38 +527,16 @@ function runTimesPlot(rt, by, scale = "log", width = 640) {
       }
     }
 
-    // Direct numeric labels: p50 above median (always), p90 above when clear, p99/max right, and
-    // p1/min left with p10 above it when clear (p10 left when there is no p1/min).
+    // On the plot, only the median and the two ends carry a figure, unlabelled: the dots say which
+    // end is which and the key explains them. Every other figure is on hover over its part.
     const l50 = dur(r.p50);
     const w50 = textW(l50, 11, 600);
     const cx50 = Math.min(W - w50 / 2 - 1, Math.max(plotLeft + w50 / 2, x50));
     kids.push(s("text", { class: "bp-med-lbl", x: cx50, y: cy - 13, "text-anchor": "middle" }, l50));
-
-    if (r.p90 > r.p50 && r.p90 < tail) {
-      const l90 = dur(r.p90);
-      const w90 = textW(l90, 10);
-      const cx90 = Math.min(W - w90 / 2 - 1, Math.max(plotLeft + w90 / 2, x90));
-      if (cx90 - w90 / 2 >= cx50 + w50 / 2 + 8) {
-        kids.push(s("text", { class: "bp-lbl", x: cx90, y: cy - 13, "text-anchor": "middle" }, l90));
-      }
-    }
     if (head != null && head < r.p50) {
       const lHead = headLabel(r);
       if (xHead - 7 - textW(lHead, 10) >= p10MinX) {
         kids.push(s("text", { class: "bp-lbl bp-head-lbl", x: xHead - 7, y: cy + 3.5, "text-anchor": "end" }, lHead));
-      }
-    }
-    if (r.p10 < r.p50 && head != null && r.p10 > head) {
-      const l10 = dur(r.p10);
-      const w10 = textW(l10, 10);
-      const cx10 = Math.max(plotLeft + w10 / 2, x10);
-      if (cx10 + w10 / 2 <= cx50 - w50 / 2 - 8) {
-        kids.push(s("text", { class: "bp-lbl", x: cx10, y: cy - 13, "text-anchor": "middle" }, l10));
-      }
-    } else if (r.p10 < r.p50 && head == null) {
-      const l10 = dur(r.p10);
-      if (x10 - 6 - textW(l10, 10) >= p10MinX) {
-        kids.push(s("text", { class: "bp-lbl", x: x10 - 6, y: cy + 3.5, "text-anchor": "end" }, l10));
       }
     }
     if (tail > r.p50) {
@@ -569,22 +547,40 @@ function runTimesPlot(rt, by, scale = "log", width = 640) {
       }
     }
 
-    // Full-row interactive hit target for hover, focus and tap, keyed so redraws preserve focus.
+    // Hit targets, keyed so redraws keep focus, in a row of their own so the arrow keys move along
+    // a row's parts and up and down between rows. The whole row (its name too) shows every figure;
+    // each part of the plot shows its own.
     const tipText = rowTip(name, r, rowIQR);
-    kids.push(
-      s("rect", {
-        class: "hit",
-        x: 0,
-        y: rowTop,
-        width: W,
-        height: rowH,
-        rx: 6,
-        tabindex: -1,
-        "data-key": "run-row-" + key,
-        "data-tip": tipText,
-        "aria-label": tipText.replace(/\n/g, "; "),
-      }),
-    );
+    const hits = [
+      s("rect", { class: "hit", x: 0, y: rowTop, width: W, height: rowH, rx: 6, tabindex: -1, "data-key": "run-row-" + key, "data-tip": tipText, "aria-label": tipText.replace(/\n/g, "; ") }),
+    ];
+    if (r.jobs > 1 && low !== tail) {
+      const who = name + " · " + plural(r.jobs, "job") + "\n";
+      const parts = [];
+      if (head != null && x10 - xHead > 0.5) {
+        parts.push(["low", xHead - 6, x10, isP99 ? "p1: " + exactDur(r.p1) + (r.min < r.p1 ? " · min: " + exactDur(r.min) : "") : "min: " + exactDur(r.min)]);
+      }
+      if (rowIQR) {
+        parts.push(["p10", x10, xBoxL, "p10: " + exactDur(r.p10)]);
+        parts.push(["box", xBoxL, xBoxR, "p25: " + exactDur(r.p25) + " · p75: " + exactDur(r.p75) + "\np50 (median): " + exactDur(r.p50)]);
+        parts.push(["p90", xBoxR, x90, "p90: " + exactDur(r.p90)]);
+      } else {
+        parts.push(["p10-p90", x10, x90, "p10: " + exactDur(r.p10) + " · p90: " + exactDur(r.p90) + "\np50 (median): " + exactDur(r.p50)]);
+      }
+      if (xTail - x90 > 0.5) {
+        parts.push(["high", x90, xTail + 6, isP99 ? "p99: " + exactDur(r.p99) + (r.max > r.p99 ? " · max: " + exactDur(r.max) : "") : "max: " + exactDur(r.max)]);
+      }
+      // A part too thin to point at is widened about its middle; a later one wins where they meet.
+      for (const [k, a, b, text] of parts) {
+        const mid = (a + b) / 2;
+        const half = Math.max((b - a) / 2, 4);
+        const t = who + text;
+        hits.push(s("rect", { class: "hit bp-part", x: mid - half, y: cy - 9, width: half * 2, height: 18, rx: 3, tabindex: -1, "data-key": "run-row-" + key + "-" + k, "data-tip": t, "aria-label": t.replace(/\n/g, "; ") }));
+      }
+      const t = who + "Average: " + exactDur(r.mean);
+      hits.push(s("rect", { class: "hit bp-part", x: xMean - 6, y: cy + 10, width: 12, height: 9, rx: 2, tabindex: -1, "data-key": "run-row-" + key + "-avg", "data-tip": t, "aria-label": t.replace(/\n/g, "; ") }));
+    }
+    kids.push(s("g", { class: "row" }, hits));
   });
 
   const hasP1 = rows.some(({ r }) => r.jobs >= P99_JOBS && r.min != null);

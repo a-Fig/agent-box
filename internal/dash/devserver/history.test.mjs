@@ -59,7 +59,7 @@ test("renders a log-scale box plot with numeric labels and switches between spli
   assert.ok(logTicks.length >= 3 && logTicks[0] !== "0", "expected positive log ticks, got " + JSON.stringify(logTicks));
 
   // Hovering a row shows all exact percentiles in the tooltip.
-  await svg.locator('[data-key="run-row-bySize-medium"]').hover();
+  await svg.locator('[data-key="run-row-bySize-medium"]').hover({ position: { x: 20, y: 20 } });
   const tipText = await page.locator(".tip").textContent();
   assert.match(tipText, /medium · \d+ jobs/);
   assert.match(tipText, /p50 \(median\):/);
@@ -172,7 +172,10 @@ test("marks the low end with p1, or min under 100 jobs, and explains both in the
 
   assert.equal(await svg.locator("circle.bp-p1").count(), 2);
   assert.equal(await svg.locator("circle.bp-min").count(), 1);
-  assert.deepEqual(await svg.locator(".bp-head-lbl").allTextContents(), ["p1 30s", "p1 30s", "min 1m 00s"]);
+  // Only the ends and the median carry a figure on the plot, without a p1/min/p99/max prefix.
+  assert.deepEqual(await svg.locator(".bp-head-lbl").allTextContents(), ["30s", "30s", "1m 00s"]);
+  assert.deepEqual(await svg.locator(".bp-tail-lbl").allTextContents(), ["30m 40s", "28m 20s", "20m 00s"]);
+  assert.equal(await svg.locator(".bp-lbl:not(.bp-head-lbl):not(.bp-tail-lbl)").count(), 0);
   // The low-end dot sits left of the p10 whisker cap.
   const order = await svg.evaluate((el) => {
     const dot = el.querySelector("circle.bp-p1");
@@ -190,10 +193,26 @@ test("marks the low end with p1, or min under 100 jobs, and explains both in the
   assert.ok(key.includes("p1") && key.includes("min (<100)"), "key: " + JSON.stringify(key));
   assert.ok(key.indexOf("p1") < key.indexOf("p99"), "p1 should come before p99 in the key");
 
-  await svg.locator('[data-key="run-row-byResult-pass"]').hover();
+  await svg.locator('[data-key="run-row-byResult-pass"]').hover({ position: { x: 20, y: 20 } });
   assert.match(await page.locator(".tip").textContent(), /p1: 30s · min: 20s/);
-  await svg.locator('[data-key="run-row-byResult-fail"]').hover();
+  await svg.locator('[data-key="run-row-byResult-fail"]').hover({ position: { x: 20, y: 20 } });
   assert.match(await page.locator(".tip").textContent(), /min: 1m 00s \(under 100 jobs for p1\)/);
+
+  // Each part of the plot shows its own figures on hover.
+  const partTip = async (k) => {
+    await svg.locator(`[data-key="run-row-byResult-pass-${k}"]`).hover();
+    return page.locator(".tip").textContent();
+  };
+  assert.match(await partTip("box"), /Passed · 130 jobs\s*p25: 4m 20s · p75: 10m 00s\s*p50 \(median\): 6m 20s/);
+  assert.match(await partTip("p10"), /p10: 2m 30s$/);
+  assert.match(await partTip("p90"), /p90: 13m 20s$/);
+  assert.match(await partTip("low"), /p1: 30s · min: 20s$/);
+  assert.match(await partTip("high"), /p99: 28m 20s · max: 35m 00s$/);
+  assert.match(await partTip("avg"), /Average: 7m 00s$/);
+  // The arrow keys move along a row's parts.
+  await svg.locator('[data-key="run-row-byResult-pass-box"]').focus();
+  await page.keyboard.press("ArrowRight");
+  assert.equal(await page.evaluate(() => document.activeElement?.dataset?.key), "run-row-byResult-pass-p90");
   assert.deepEqual(errors, []);
 });
 
@@ -265,7 +284,7 @@ test("redraws on narrow resize while keeping keyboard focus, prevents label over
   }
 
   // Tooltip wraps long unbroken repo names and preserves seconds for >= 1h durations.
-  await svg.locator(`[data-key="run-row-byRepo-${wideName}"]`).hover();
+  await svg.locator(`[data-key="run-row-byRepo-${wideName}"]`).hover({ position: { x: 20, y: 20 } });
   const tipCheck = await page.locator(".tip").evaluate((el) => ({
     text: el.textContent,
     overflows: el.scrollWidth > el.clientWidth + 1,
