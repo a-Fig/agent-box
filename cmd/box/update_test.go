@@ -599,6 +599,16 @@ func TestHostHoldPinAndUnread(t *testing.T) {
 			t.Fatalf("skip = %q, said %q", s.Skip, out.String())
 		}
 	})
+	t.Run("--version of the held nightly says it won't stay", func(t *testing.T) {
+		u, _, out := newTestUpdater(t, "box v0.3.1 (e823842)\n", &fakeReleases{latest: "v0.3.1", newest: nightly})
+		u.Host = func(context.Context) (string, string, error) { return "stable", nightly, nil }
+		if err := u.Update(ctx, nightly); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(out.String(), "the hourly check will too") {
+			t.Fatalf("said %q", out.String())
+		}
+	})
 	t.Run("--channel host, the host unread", func(t *testing.T) {
 		u, _, out := newTestUpdater(t, "box v0.3.0 (e823842)\n", &fakeReleases{latest: "v0.3.1"})
 		u.Host = func(context.Context) (string, string, error) { return "", "", errors.New("WSL is off") }

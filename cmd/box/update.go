@@ -272,7 +272,14 @@ func (u *updater) Update(ctx context.Context, tag string) error {
 	latest := rel.Tag
 	if tag != "" {
 		// What the hourly check would take after this install, hold and all.
-		ch, h := u.handChannel(ctx)
+		s := u.readStamp()
+		ch, h, err := u.channel(ctx, s)
+		if err != nil {
+			ch, h = s.Channel, ""
+			fmt.Fprintf(u.Out, "box: can't read the host's channel (%v); the hourly check may replace %s\n", err, rel.Tag)
+		} else if update.Held(rel.Tag, h) {
+			fmt.Fprintf(u.Out, "box: the host's page went back to stable from %s; the hourly check will too\n", h)
+		}
 		if l, err := u.target(ctx, ch, rel.Tag, h); err == nil {
 			latest = l.Tag
 		}
