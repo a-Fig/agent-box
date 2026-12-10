@@ -1270,10 +1270,16 @@ func (a *App) Run(ctx context.Context, o RunOpts) (JobResult, error) {
 	if o.Timeout < 0 {
 		return JobResult{Code: 2}, errors.New("timeout must be positive")
 	}
+	queue := o.Queue
 	if o.User {
 		o.Queue = false
 	}
-	return a.runDispatch(ctx, o, sz)
+	r, err := a.runDispatch(ctx, o, sz)
+	if o.User && queue && err == nil && r.State == statePaused && r.Job == "" {
+		// Refused, though the agent asked to queue: say why (#521).
+		fmt.Fprintln(a.Err, "box: --user runs don't queue yet; run again when there's room")
+	}
+	return r, err
 }
 
 func (a *App) runOnHost(ctx context.Context, o RunOpts, sz mode.Size, targetHost *fleetHost, prepared *fleetRun) (JobResult, *turnAwayInfo, error) {

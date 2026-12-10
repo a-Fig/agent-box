@@ -171,6 +171,9 @@ func TestRunsThatAreNotQueued(t *testing.T) {
 			if posted != (c.code != 0 && name != "boxd refuses") {
 				t.Errorf("queue posts: %s", b.callList())
 			}
+			if name == "user" && !strings.Contains(text, "--user runs don't queue yet") {
+				t.Errorf("a user run doesn't say why it wasn't queued: %q", text)
+			}
 			if c.code == 507 && !strings.Contains(text, "not queued: boxd didn't queue the run: the queue is full") {
 				t.Errorf("text = %q", text)
 			}
