@@ -704,7 +704,7 @@ fi
 [ "$REMOTE" = pc ] || printf '  box uses the remote named pc unless BOX_REMOTE=%s is set for it.\n' "$REMOTE"
 if [ "$WSL" -eq 1 ]; then
   echo
-  note "The tray needs no client cert: it runs incus as root in this distro, over the local socket."
+  note "The tray needs no client cert: it runs incus as root in the agents distro (wsl.exe), over the local socket."
 else
   echo
   note "No tray here, so the mode stays Shared: boxes always get Shared's CPUs."

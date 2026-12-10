@@ -54,7 +54,8 @@ type Incus interface {
 const Project = "agents"
 
 // RunFunc runs `incus <args...>` and returns its stdout. On Windows it goes
-// through `wsl.exe -d agents -- incus ...`; tests pass a fake.
+// through `wsl.exe -d agents -u root --exec incus ...`, as root over the
+// local socket, with no client cert; tests pass a fake.
 type RunFunc func(ctx context.Context, args ...string) ([]byte, error)
 
 // CLI implements Incus by shelling out to the incus command.
