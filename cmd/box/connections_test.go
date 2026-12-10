@@ -4,11 +4,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -425,4 +428,107 @@ func TestConnectionsStopNeedsANameAndSaysWhenTheRunnerRefuses(t *testing.T) {
 	if probes != 0 {
 		t.Errorf("probed %d times after a failed stop", probes)
 	}
+}
+
+// With no fleet controller, the page offers the hosts the owner already has as its home beside
+// Cloudflare, says of each what box setup manager would, and runs that command (#530). With one
+// set, the list says where it is and the page can't set another.
+func TestConnectionsOffersAHostAsTheController(t *testing.T) {
+	const pcURL, lentURL = "https://pc.example.ts.net", "https://agent-box-lent.example.ts.net"
+	a, dir, _, _ := connTestApp(t, `{"hosts":[
+		{"name":"pc","remote":"pc","project":"agents","dashboard_url":"`+pcURL+`/"},
+		{"name":"lent","remote":"lent","project":"agents","role":"overflow","dashboard_url":"`+lentURL+`"},
+		{"name":"den","remote":"den","project":"agents"}]}`, nil)
+	// The list probes the three hosts at once, and setupRunner keeps its calls unguarded.
+	a.R = noIncus{}
+	var asked atomic.Int32
+	a.HTTP = func(req *http.Request) (*http.Response, error) {
+		if req.Context().Err() != nil {
+			return nil, req.Context().Err()
+		}
+		if req.URL.Host == "pc.example.ts.net" && req.URL.Path == "/api/state" {
+			asked.Add(1)
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"machines":[{"id":"pc","noTray":true}],"boxes":[],"jobs":[]}`))}, nil
+		}
+		return nil, errors.New("dial tcp: no route to host")
+	}
+	call := a.connectionsCall(context.Background())
+	managerKind := func() (connList, connKind) {
+		t.Helper()
+		got, err := call("list", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		l := got.(connList)
+		i := slices.IndexFunc(l.Kinds, func(k connKind) bool { return k.ID == "manager" })
+		if i < 0 {
+			t.Fatalf("no manager kind: %+v", l.Kinds)
+		}
+		return l, l.Kinds[i]
+	}
+	// The list's probe found no PC here (the test's incus answers nothing), so a host that
+	// didn't answer isn't asked again: it gets the command's "couldn't ask" line at once.
+	_, k := managerKind()
+	if asked.Load() != 0 || !strings.Contains(k.Cost, "- pc: Couldn't ask pc.example.ts.net") {
+		t.Fatalf("a host that is down was asked %d times:\n%s", asked.Load(), k.Cost)
+	}
+	// A host that answered the probe is asked what it is.
+	hosts, err := a.configuredHosts()
+	if err != nil {
+		t.Fatal(err)
+	}
+	kinds := a.managerKinds(context.Background(), hosts, nil)
+	k = kinds[slices.IndexFunc(kinds, func(k connKind) bool { return k.ID == "manager" })]
+	if asked.Load() != 1 || !k.Connectable || !k.Once || k.Slot != managerSlot || len(k.Connect) != 1 {
+		t.Fatalf("manager kind (asked %d): %+v", asked.Load(), k)
+	}
+	f := k.Connect[0]
+	if f.Flag != "url" || f.Type != "choice" || f.Default != pcURL || !slices.Equal(f.Choices, [][2]string{{pcURL, "pc"}, {lentURL, "lent (sleeps)"}}) {
+		t.Fatalf("the url field: %+v", f)
+	}
+	for _, want := range []string{"Choose a host that's always on", "- pc: pc.example.ts.net is a server with no tray", "- lent: WARNING: agent-box-lent.example.ts.net is an overflow host"} {
+		if !strings.Contains(k.Cost, want) {
+			t.Errorf("cost lacks %q:\n%s", want, k.Cost)
+		}
+	}
+	// The kinds box keeps aren't changed by one list's choices.
+	if ck, _ := connKindOf("manager"); ck.Connect[0].Type != "text" || ck.Cost != managerCostText {
+		t.Fatalf("connKinds changed: %+v", ck)
+	}
+
+	got, err := call("add", `{"kind":"manager","values":{"url":"`+pcURL+`"}}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res := got.(connResult); !res.OK || !strings.Contains(res.Log, "On the manager host") {
+		t.Fatalf("connect: %+v", res)
+	}
+	if url, _, _ := readControllerMove(filepath.Join(dir, "controller.json")); url != pcURL {
+		t.Fatalf("controller.json names %q", url)
+	}
+
+	l, k := managerKind()
+	c := l.Connections[len(l.Connections)-1]
+	if c.Name != "controller" || c.Kind != "manager" || c.Where != pcURL || !strings.HasPrefix(c.Line, "On pc's boxd · ") {
+		t.Fatalf("the controller's row: %+v", c)
+	}
+	if k.Connect[0].Type != "text" {
+		t.Errorf("hosts offered with a controller set: %+v", k.Connect[0])
+	}
+	for _, kind := range []string{"manager", "cloudflare"} {
+		if _, err := call("add", `{"kind":"`+kind+`","values":{"url":"`+lentURL+`"}}`); err == nil || !strings.Contains(err.Error(), "connected already") {
+			t.Errorf("a second %s: %v", kind, err)
+		}
+	}
+	if url, _, _ := readControllerMove(filepath.Join(dir, "controller.json")); url != pcURL {
+		t.Fatalf("a refused connect changed controller.json: %q", url)
+	}
+}
+
+// noIncus is a machine where no incus remote answers; unlike setupRunner it keeps nothing, so
+// hosts probed at the same time can share it.
+type noIncus struct{}
+
+func (noIncus) Run(context.Context, Cmd) (Result, error) {
+	return Result{}, errors.New("incus: remote unreachable")
 }

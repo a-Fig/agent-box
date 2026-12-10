@@ -215,6 +215,9 @@ on and always reachable. In order:
 4. **Not a laptop, and not an overflow host.** A laptop sleeps when its lid closes. An overflow
    host's runtime is off until a run wakes it, so as a manager it would be down most of the day.
 
+The Connections page in `box app` offers the same choice while there is no manager: Cloudflare, or
+one of the hosts in `hosts.json`, each with what the command would say of it ([ui.md](ui.md), #530).
+
 `box setup manager` says what the host it is pointed at is before it writes anything, and warns
 when that is a machine that sleeps:
 
