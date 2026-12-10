@@ -947,7 +947,7 @@ func TestRunEndToEnd(t *testing.T) {
 	prevPID, _ := os.ReadFile(pidFile)
 	// mv retries: on Windows it can't replace the file while the loop below has
 	// it open, and one lost race would leave it unreplaced (#393).
-	other := exec.Command(bash, "-c", `echo $$ > "$1.tmp" && until mv "$1.tmp" "$1" 2>/dev/null; do sleep 0.05; done; sleep 20`, "-", filepath.ToSlash(pidFile))
+	other := exec.Command(bash, "-c", `echo $$ > "$1.tmp" && for i in $(seq 200); do mv "$1.tmp" "$1" && break; sleep 0.05; done; sleep 20`, "-", filepath.ToSlash(pidFile))
 	if err := other.Start(); err != nil {
 		t.Fatal(err)
 	}
