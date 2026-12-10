@@ -30,6 +30,7 @@ example.com/gofail
   TestSub/bad  fail_test.go:18: subtest broke
   TestLogThenFail  fail_test.go:23: after: want 1 got 2
   TestPanic  internal/digest/testdata/gofail/fail_test.go:28: panic: assignment to entry in nil map
+  skipped TestSkip  fail_test.go:7: not here
 `
 
 func TestGo(t *testing.T) {
@@ -44,11 +45,48 @@ func TestGoPass(t *testing.T) {
 {"Action":"output","Package":"p","Output":"ok  \tp\t0.1s\n"}
 {"Action":"pass","Package":"p"}
 `
-	if got, want := Go(report), "PASS: 1 tests passed, 1 skipped (go test)\n"; got != want {
+	if got, want := Go(report), "PASS: 1 tests passed, 1 skipped (go test)\n  skipped TestB\n"; got != want {
 		t.Fatalf("got %q, want %q", got, want)
 	}
 	if got := Go("not json\n"); got != "" {
 		t.Fatalf("no events gave %q", got)
+	}
+}
+
+// A few skipped tests are named with the reason t.Skip gave, its file:line from the
+// checkout; more than skipNames are only counted (#317).
+func TestGoSkips(t *testing.T) {
+	report := `{"Action":"box-module","Package":"m"}
+{"Action":"output","Package":"m/sub","Test":"TestRoot","Output":"=== RUN   TestRoot\n","OutputType":"frame"}
+{"Action":"output","Package":"m/sub","Test":"TestRoot","Output":"    perm_test.go:11: \n"}
+{"Action":"output","Package":"m/sub","Test":"TestRoot","Output":"    perm_test.go:12: uid 0\n"}
+{"Action":"output","Package":"m/sub","Test":"TestRoot","Output":"    perm_test.go:14: running as root\n"}
+{"Action":"output","Package":"m/sub","Test":"TestRoot","Output":"--- SKIP: TestRoot (0.00s)\n","OutputType":"frame"}
+{"Action":"skip","Package":"m/sub","Test":"TestRoot"}
+{"Action":"pass","Package":"m/sub","Test":"TestA"}
+{"Action":"pass","Package":"m/sub"}
+`
+	want := "PASS: 1 tests passed, 1 skipped (go test)\n  skipped TestRoot  sub/perm_test.go:14: running as root\n"
+	if got := Go(report); got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+	if _, err := exec.LookPath("jq"); err == nil && runtime.GOOS != "windows" {
+		c := exec.Command("jq", "-nRc", goReduce)
+		c.Stdin = strings.NewReader(report)
+		out, err := c.Output()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := Go(`{"Action":"box-module","Package":"m"}` + "\n" + string(out)); got != want {
+			t.Fatalf("reduced: got %q, want %q", got, want)
+		}
+	}
+	var b strings.Builder
+	for i := range skipNames + 1 {
+		b.WriteString(`{"Action":"skip","Package":"p","Test":"TestS` + string(rune('a'+i)) + `"}` + "\n")
+	}
+	if got, want := Go(b.String()), "PASS: 0 tests passed, 6 skipped (go test)\n"; got != want {
+		t.Fatalf("many skips: got %q, want %q", got, want)
 	}
 }
 
@@ -86,6 +124,7 @@ const wantVitest = `FAIL: 1 of 3 tests failed, 1 skipped, 1 test files failed ou
 internal/digest/testdata/vitestfail/broken.test.js: Cannot find module './missing.js' imported from '/work/agent-box/internal/digest/testdata/vitestfail/broken.test.js'
 internal/digest/testdata/vitestfail/math.test.js
   math multiplies  internal/digest/testdata/vitestfail/math.test.js:8: AssertionError: expected 4 to be 5 // Object.is equality
+  skipped math divides
 `
 
 // vitest.json is testdata/vitestfail's report from a box (vitest 3.2.4).
