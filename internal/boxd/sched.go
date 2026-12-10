@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"maps"
 	"os"
@@ -588,6 +589,20 @@ func (w *Watcher) queuedJobs() []dash.Job {
 	return out
 }
 
+// AddQueued streams the bundle outside locks, then atomically checks queue
+// capacity and repo-box origin conflicts against both w.lastIns and w.Queue
+// before committing the job (#380).
+func (w *Watcher) AddQueued(r dash.QueueRequest, body io.Reader, now time.Time) (*queued, error) {
+	tmp, it, err := w.Queue.stageBundle(r, body, now)
+	if err != nil {
+		return nil, err
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.init()
+	return w.Queue.commitStaged(it, tmp, w.lastIns, w.recentOrigin)
+}
+
 // Enqueued records a job just added and works out its place and wait.
 func (w *Watcher) Enqueued(it *queued) dash.QueueReply {
 	w.mu.Lock()
@@ -778,6 +793,9 @@ func (w *Watcher) startQueued(it *queued, reuse bool, sz mode.Size, evict []Inst
 		w.dropQueued(it, it.view, w.Now().UTC(), err.Error())
 	default:
 		j := it.startedView(started, sz)
+		if !it.New && it.OriginKey != "" {
+			w.recentOrigin[it.Box] = it.OriginKey
+		}
 		w.started[it.Job] = j // GET /api/queue/{job} until a scan sees it
 		w.leaveQueue(it, j)   // the next scan announces it running
 	}
@@ -798,7 +816,11 @@ func (w *Watcher) startJob(ctx context.Context, it *queued, reuse bool, sz mode.
 	}
 	if !reuse {
 		v, _ := setup(nil)
-		flags, devices := jobrun.LaunchFlags(sz, now.Add(idleTTL), it.New, "-c", jobrun.SetupKey+"="+v)
+		extra := []string{"-c", jobrun.SetupKey + "=" + v}
+		if !it.New && it.OriginKey != "" {
+			extra = append(extra, "-c", jobrun.RepoOriginKey+"="+it.OriginKey)
+		}
+		flags, devices := jobrun.LaunchFlags(sz, now.Add(idleTTL), it.New, extra...)
 		args := append([]string{"launch", "agent-base", box}, flags...)
 		if _, err := w.Incus.CLI(ctx, devices, args...); err != nil {
 			if jobrun.LimitRefusal.MatchString(err.Error()) {
@@ -817,8 +839,14 @@ func (w *Watcher) startJob(ctx context.Context, it *queued, reuse bool, sz mode.
 	// The repo's box may be stopped (idle cooling, or My PC's frozen-box
 	// stop). The setup reservation fences a new stop before it is started.
 	start, uid := false, ""
+	originMismatch := false
 	var until time.Time
 	reserved, err := w.Incus.SetConfigIf(ctx, box, func(in Instance) map[string]string {
+		originMismatch = false
+		if it.originConflictsWith(in) {
+			originMismatch = true
+			return nil
+		}
 		start, uid = reuse && !it.New && in.Status == "Stopped" && !mode.IsGPU(in.Config), boxUID(in)
 		if (in.Status != "Running" && !start) || jobrun.ThrowawayClaimed(in.Config, w.Now()) {
 			return nil
@@ -836,6 +864,9 @@ func (w *Watcher) startJob(ctx context.Context, it *queued, reuse bool, sz mode.
 	})
 	if err != nil {
 		return fmt.Errorf("reserve job setup: %w", err)
+	}
+	if originMismatch {
+		return fmt.Errorf("box %s belongs to another repo", box)
 	}
 	if !reserved {
 		dispatched = true // any competing reservation owns the box now
