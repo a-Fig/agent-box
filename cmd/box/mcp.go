@@ -726,8 +726,8 @@ func mcpDuration(name, s string, def time.Duration) (time.Duration, error) {
 // digestTail is how much output a result keeps when its digest reports a failure: a 32 KiB
 // tail after it mostly repeated it, at 8-10k tokens a result (#331). Only while the box holds
 // the log, which box_job with offset or limit pages; the end recorded on the laptop once the
-// box is gone is all there is, so it is kept whole (only folded, #330). A passing run keeps its tail too: a large
-// one is usually output the agent asked for (coverage, benchmarks, -v).
+// box is gone is all there is, so it is kept whole (only folded, #330). A passing run keeps its
+// tail too: a large one is usually output the agent asked for (coverage, benchmarks, -v).
 const digestTail = 4 << 10
 
 // shortTail is the last digestTail bytes of log, from a line start, with a line saying so.
@@ -739,12 +739,14 @@ func shortTail(log string) string {
 	if i := strings.IndexByte(log[cut:], '\n'); i >= 0 && cut+i+1 < len(log) {
 		cut += i + 1
 		// A fold's count line keeps the line it counts above it: that line comes too when it is
-		// short, or the count line goes, so "the line above" is never box's own note.
+		// short or nothing follows the count, or the count line goes, so "the line above" is
+		// never box's own note.
 		if strings.HasPrefix(log[cut:], foldNote) {
-			if prev := strings.LastIndexByte(log[:cut-1], '\n') + 1; cut-prev <= 1<<10 {
-				cut = prev
-			} else if i := strings.IndexByte(log[cut:], '\n'); i >= 0 {
+			prev := strings.LastIndexByte(log[:cut-1], '\n') + 1
+			if i := strings.IndexByte(log[cut:], '\n'); cut-prev > 1<<10 && i >= 0 && cut+i+1 < len(log) {
 				cut += i + 1
+			} else {
+				cut = prev
 			}
 		}
 	} else {

@@ -50,11 +50,32 @@ func TestResultFoldsTail(t *testing.T) {
 // the line it counts comes too (#330).
 func TestShortTailKeepsTheFoldedLine(t *testing.T) {
 	head := strings.Repeat("filler line\n", 300)
-	// The cut lands about 10 bytes into the daemon line, so the next line start is the count line.
+	// The cut lands 10 bytes before the daemon line's end, so the next line start is the count line.
 	count := foldNote + "499 more times, the last at 07:39:09.000\n"
 	rest := strings.Repeat("y", digestTail-10-len(count)-len("\nFAIL\n")) + "\nFAIL\n"
 	got := shortTail(head + "07:39:04.554 daemon: retry\n" + count + rest)
 	if i := strings.Index(got, foldNote); i < 0 || !strings.HasSuffix(got[:i], "daemon: retry\n") {
 		t.Errorf("count line without its line above:\n%.300s", got)
+	}
+}
+
+// A counted line over 1 KiB isn't brought back for its count: the count line goes, unless nothing
+// follows it, when the counted line comes after all so the tail isn't left empty (#330).
+func TestShortTailLongFoldedLine(t *testing.T) {
+	long := strings.Repeat("z", 2<<10) + "\n"
+	count := foldNote + "9 more times\n"
+	// The cut lands inside the long line, just before its end.
+	rest := strings.Repeat("y", digestTail-10-len(count)-len("\nFAIL\n")) + "\nFAIL\n"
+	got := shortTail(strings.Repeat("f\n", 2000) + long + count + rest)
+	if strings.Contains(got, foldNote) || !strings.HasSuffix(got, "\nFAIL\n") {
+		t.Errorf("long counted line, more after: %.200s", got)
+	}
+	// With the count line last, the cut lands inside a counted line longer than the cut.
+	longer := strings.Repeat("z", 5<<10) + "\n"
+	for _, end := range []string{count, strings.TrimSuffix(count, "\n")} {
+		got := shortTail(strings.Repeat("f\n", 4000) + longer + end)
+		if i := strings.Index(got, foldNote); i < 0 || !strings.HasSuffix(got[:i], longer) {
+			t.Errorf("count line last (%q): %.200s", end[len(end)-3:], got)
+		}
 	}
 }

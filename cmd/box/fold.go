@@ -21,9 +21,9 @@ const foldNote = "box: the line above repeated "
 // fold shortens runs of foldRun or more consecutive lines that are the same apart from a leading
 // timestamp (all of them stamped, or none) to their first line and one line saying how many more
 // there were, and when the last was. A job's tail was once mostly one daemon line printed 80
-// times, which cost the agent 8-10k tokens for nothing (#330). Only the result the agent reads is folded; the log on the box, and
-// box_job's pages of it, are not. Blank lines are never folded. The first line of a run stays
-// whole, so no line a digest points at disappears.
+// times, which cost the agent 8-10k tokens for nothing (#330). Only the result the agent reads is
+// folded; the log on the box, and box_job's pages of it, are not. Blank lines are never folded.
+// The first line of a run stays whole, so no line a digest points at disappears.
 func fold(log string) string {
 	if log == "" {
 		return log
