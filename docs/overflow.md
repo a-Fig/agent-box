@@ -59,8 +59,13 @@ Its config is `boxwake.json`, beside the tray's `boxtray.json` (`%APPDATA%\agent
 - `machine` is the whole machine's load, read when someone asks: CPU over 200 ms, physical
   memory, and free disk. It is left out when it can't be read.
 - One reading answers every caller for 5 seconds.
-- If `wsl.exe` can't be run, the answer is 503. `box` treats anything but 200 as a waker that
-  didn't answer and probes the host as it would any other.
+- The answer is 503 when the state can't be told: `wsl.exe` didn't run, or this Windows account
+  has no distro of that name (a mistyped `distro`, or `boxwake` started under another account;
+  WSL's distros are per account). `box` treats anything but 200 as a waker that didn't answer and
+  probes the host as it would any other.
+- Anyone who can reach the machine's loopback can ask while claiming a login, as with boxd. That
+  shows only this state. It gets a check on the request's host name before the waker can start
+  anything.
 
 On the `box` side, the host's `hosts.json` entry names the waker:
 `box hosts set <name> --wake https://<host>.<tailnet>.ts.net:7790`.

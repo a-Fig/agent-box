@@ -8,12 +8,15 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 	"unsafe"
 
 	"github.com/a-Fig/agent-box/internal/wake"
 	"golang.org/x/sys/windows"
+	"golang.org/x/sys/windows/registry"
 )
 
 var (
@@ -33,16 +36,63 @@ type winReader struct {
 }
 
 func newReader(cfg config) (wake.Reader, error) {
-	disk := cfg.Disk
-	if disk == "" {
-		disk = os.Getenv("SystemDrive") + `\`
+	r := winReader{distro: cfg.Distro, disk: cfg.Disk}
+	if r.disk == "" {
+		r.disk = os.Getenv("SystemDrive") + `\`
 	}
-	return winReader{distro: cfg.Distro, disk: disk}, nil
+	if _, err := r.diskFree(); err != nil {
+		return nil, err
+	}
+	return r, nil
+}
+
+// wslExe is Windows's own wsl.exe, not whatever PATH finds first.
+func wslExe() string {
+	if root := os.Getenv("SystemRoot"); root != "" {
+		return filepath.Join(root, "System32", "wsl.exe")
+	}
+	return "wsl.exe"
+}
+
+// distroRegistered reports whether this Windows account has a WSL distro of that name. WSL
+// keeps its distros per account in the registry, and reading it touches nothing of WSL.
+func distroRegistered(name string) (bool, error) {
+	lxss, err := registry.OpenKey(registry.CURRENT_USER, `Software\Microsoft\Windows\CurrentVersion\Lxss`, registry.ENUMERATE_SUB_KEYS)
+	if errors.Is(err, registry.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	defer lxss.Close()
+	ids, err := lxss.ReadSubKeyNames(-1)
+	if err != nil {
+		return false, err
+	}
+	for _, id := range ids {
+		k, err := registry.OpenKey(lxss, id, registry.QUERY_VALUE)
+		if err != nil {
+			continue
+		}
+		got, _, err := k.GetStringValue("DistributionName")
+		k.Close()
+		if err == nil && strings.EqualFold(got, name) {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // Up asks wsl.exe which distros run. Listing never starts one.
 func (r winReader) Up(ctx context.Context) (bool, error) {
-	cmd := exec.CommandContext(ctx, "wsl.exe", "-l", "--running", "-q")
+	// wsl.exe lists nothing both when the distro is stopped and when it doesn't exist for
+	// this account (a mistyped name, or a task running as someone else). Only the first is "off".
+	if ok, err := distroRegistered(r.distro); err != nil {
+		return false, fmt.Errorf("reading WSL's distros: %w", err)
+	} else if !ok {
+		return false, fmt.Errorf("this Windows account has no WSL distro named %q", r.distro)
+	}
+	cmd := exec.CommandContext(ctx, wslExe(), "-l", "--running", "-q")
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: windows.CREATE_NO_WINDOW}
 	out, err := cmd.Output()
 	if ctx.Err() != nil {
@@ -71,10 +121,7 @@ func (r winReader) Machine(ctx context.Context) (wake.Machine, error) {
 	if err != nil {
 		return wake.Machine{}, err
 	}
-	m := wake.Machine{At: time.Now().UTC()}
-	if total := (idle1 - idle0) + (busy1 - busy0); total > 0 {
-		m.CPUPct = 100 * float64(busy1-busy0) / float64(total)
-	}
+	m := wake.Machine{At: time.Now().UTC(), CPUPct: cpuPct(idle0, busy0, idle1, busy1)}
 
 	// MEMORYSTATUSEX
 	var mem struct {
@@ -91,16 +138,25 @@ func (r winReader) Machine(ctx context.Context) (wake.Machine, error) {
 	}
 	m.MemTotal, m.MemFree = int64(mem.totalPhys), int64(mem.availPhys)
 
-	path, err := windows.UTF16PtrFromString(r.disk)
+	free, err := r.diskFree()
 	if err != nil {
 		return wake.Machine{}, err
 	}
+	m.DiskFree = free
+	return m, nil
+}
+
+// diskFree is the space this account can use on the drive that holds the distro's disk.
+func (r winReader) diskFree() (int64, error) {
+	path, err := windows.UTF16PtrFromString(r.disk)
+	if err != nil {
+		return 0, err
+	}
 	var free, total, totalFree uint64
 	if err := windows.GetDiskFreeSpaceEx(path, &free, &total, &totalFree); err != nil {
-		return wake.Machine{}, fmt.Errorf("free space on %s: %w", r.disk, err)
+		return 0, fmt.Errorf("free space on %s: %w", r.disk, err)
 	}
-	m.DiskFree = int64(free)
-	return m, nil
+	return int64(free), nil
 }
 
 // cpuTimes is the machine's idle and busy CPU time so far, in 100ns units. GetSystemTimes
@@ -111,5 +167,9 @@ func cpuTimes() (idle, busy uint64, err error) {
 		return 0, 0, fmt.Errorf("GetSystemTimes: %w", err)
 	}
 	ticks := func(f windows.Filetime) uint64 { return uint64(f.HighDateTime)<<32 | uint64(f.LowDateTime) }
-	return ticks(i), ticks(k) + ticks(u) - ticks(i), nil
+	total := ticks(k) + ticks(u)
+	if total < ticks(i) {
+		return ticks(i), 0, nil // an unlocked reading: cpuPct reads it as no load
+	}
+	return ticks(i), total - ticks(i), nil
 }

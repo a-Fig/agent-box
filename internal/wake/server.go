@@ -36,6 +36,8 @@ type Server struct {
 	Owners []string
 	Read   Reader
 	Now    func() time.Time // nil is time.Now
+	// Logf, when set, is told why a machine reading was left out of an answer.
+	Logf func(format string, args ...any)
 
 	mu   sync.Mutex
 	last State
@@ -92,7 +94,9 @@ func (s *Server) state(ctx context.Context) (State, error) {
 	if !s.at.IsZero() && now.Sub(s.at) < stateFor {
 		return s.last, nil
 	}
-	ctx, cancel := context.WithTimeout(ctx, readTimeout)
+	// The reading is every caller's for stateFor, so the one who started it giving up (box
+	// waits 2 seconds) doesn't stop it.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), readTimeout)
 	defer cancel()
 	up, err := s.Read.Up(ctx)
 	if err != nil {
@@ -108,6 +112,8 @@ func (s *Server) state(ctx context.Context) (State, error) {
 	// The load is extra: a machine that can't be read still says whether its runtime is up.
 	if m, err := s.Read.Machine(ctx); err == nil {
 		st.Machine = &m
+	} else if s.Logf != nil {
+		s.Logf("boxwake: no machine reading: %v", err)
 	}
 	s.last, s.at = st, now
 	return st, nil

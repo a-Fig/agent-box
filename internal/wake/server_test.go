@@ -20,10 +20,13 @@ type fakeReader struct {
 	machines int
 }
 
-func (f *fakeReader) Up(context.Context) (bool, error) {
+func (f *fakeReader) Up(ctx context.Context) (bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.upCalls++
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
 	return f.up, f.upErr
 }
 
@@ -121,6 +124,21 @@ func TestServerWhenTheMachineCannotBeRead(t *testing.T) {
 	}
 	if read.upCalls != 2 {
 		t.Fatalf("%d readings, want one per failed call", read.upCalls)
+	}
+}
+
+// A caller that gives up doesn't stop the reading it started: the next caller gets it.
+func TestServerReadingOutlivesItsCaller(t *testing.T) {
+	now := time.Date(2026, 12, 10, 5, 0, 0, 0, time.UTC)
+	read := &fakeReader{}
+	srv := &Server{Read: read, Now: func() time.Time { return now }}
+	gone, cancel := context.WithCancel(context.Background())
+	cancel()
+	if st, err := srv.state(gone); err != nil || st.Runtime != Off {
+		t.Fatalf("a caller that gave up: %+v, %v", st, err)
+	}
+	if _, err := srv.state(context.Background()); err != nil || read.upCalls != 1 {
+		t.Fatalf("the next caller: %d readings, %v", read.upCalls, err)
 	}
 }
 

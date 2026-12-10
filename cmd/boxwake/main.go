@@ -6,18 +6,16 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
-	"errors"
 	"flag"
 	"fmt"
 	"log"
 	"net"
 	"net/http"
 	"os"
-	"os/signal"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -59,9 +57,12 @@ func loadConfig(path string) (config, error) {
 	if c.Listen == "" {
 		c.Listen = defaultListen
 	}
-	host, _, err := net.SplitHostPort(c.Listen)
+	host, port, err := net.SplitHostPort(c.Listen)
 	if ip := net.ParseIP(host); err != nil || ip == nil || !ip.IsLoopback() {
 		return c, fmt.Errorf("%s: listen %q must be a loopback address: tailscale serve is what puts the waker on the tailnet", path, c.Listen)
+	}
+	if n, err := strconv.Atoi(port); err != nil || n < 1 || n > 65535 {
+		return c, fmt.Errorf("%s: listen %q needs a port for tailscale serve to proxy to", path, c.Listen)
 	}
 	return c, nil
 }
@@ -104,19 +105,11 @@ func main() {
 	}
 	srv := &http.Server{
 		Addr:              cfg.Listen,
-		Handler:           (&wake.Server{Owners: cfg.Owners, Read: read}).Handler(),
+		Handler:           (&wake.Server{Owners: cfg.Owners, Read: read, Logf: log.Printf}).Handler(),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
-	defer stop()
-	go func() {
-		<-ctx.Done()
-		down, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		srv.Shutdown(down)
-	}()
+	// It holds nothing to finish or save, so it has no shutdown of its own: ending the
+	// process ends it.
 	log.Printf("boxwake: %s, distro %s, on %s", version.Text("boxwake", version.Get()), cfg.Distro, cfg.Listen)
-	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-		log.Fatalf("boxwake: %v", err)
-	}
+	log.Fatalf("boxwake: %v", srv.ListenAndServe())
 }
