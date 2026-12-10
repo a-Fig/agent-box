@@ -8,6 +8,7 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -121,16 +122,26 @@ func (l jobLookup) page(ctx context.Context, offset, limit int64) (Page, *jobEnd
 	if offset < 0 || limit < 0 || offset > math.MaxInt64-maxPage {
 		return Page{}, nil, err
 	}
+	// Past the box and boxd, the log's end kept here when box read the job's
+	// end answers a page (#258), before the recorded tail alone.
+	kept := func() (Page, bool) {
+		p, ok := l.app.keptLogPage(l.id, offset, limit)
+		p.Host = l.host
+		return p, ok
+	}
 	if l.app.Project != mode.Project || l.app.boxdDisabled {
 		// Boxd reads the agents project. Use the locally retained tail.
+		if p, ok := kept(); ok {
+			return p, nil, nil
+		}
 		if end, ok := l.app.endedElsewhere(ctx, l.id); ok {
 			return Page{}, &end, err
 		}
 		return Page{}, nil, err
 	}
-	end, kept := l.app.recordedEnd(l.id.ID)
+	end, recorded := l.app.recordedEnd(l.id.ID)
 	budget := queueTimeout
-	if kept {
+	if recorded {
 		budget = stoppedPageWithTailBudget
 	}
 	look, cancel := context.WithTimeout(ctx, budget)
@@ -142,13 +153,16 @@ func (l jobLookup) page(ctx context.Context, offset, limit int64) (Page, *jobEnd
 	// stopped before it read its job's exit.
 	if ended || (lookupErr == nil && found && j.State == dash.JobLost) {
 		if p, ok := l.stoppedPage(look, j, offset, limit); ok {
-			if kept && p.State == jobDied {
+			if recorded && p.State == jobDied {
 				p.State, p.Code = jobDone, &end.Code
 			}
 			return p, nil, nil
 		}
 	}
-	if kept {
+	if recorded {
+		if p, ok := kept(); ok {
+			return p, nil, nil
+		}
 		end.Source = l.app.savedJobSource(l.id)
 		return Page{}, &end, err
 	}
@@ -203,4 +217,31 @@ func (l jobLookup) stoppedPage(ctx context.Context, j dash.Job, offset, limit in
 		source = l.app.savedJobSource(l.id)
 	}
 	return Page{JobInfo: info, Source: source, Offset: offset, NextOffset: chunk.Offset, More: !chunk.EOF, Text: data}, true
+}
+
+// keptLogPage is a page of the log's end that box kept on the laptop when it
+// read the job's end, for a job whose box can't be read any more (#258). A
+// page asked for before the kept part starts where it does.
+func (a *App) keptLogPage(id jobID, offset, limit int64) (Page, bool) {
+	if a.StateDir == "" {
+		return Page{}, false
+	}
+	end, ok := a.readJobEnd(id, ".result", false)
+	if !ok || end.LogBytes <= 0 || end.Lost || end.Dropped {
+		return Page{}, false
+	}
+	log, err := os.ReadFile(a.statePath(id.ID, ".log"))
+	if err != nil || int64(len(log)) > end.LogBytes {
+		return Page{}, false
+	}
+	if limit == 0 {
+		limit = defaultPage
+	}
+	limit = min(limit, maxPage)
+	start := end.LogBytes - int64(len(log))
+	from := min(max(offset, start), end.LogBytes)
+	to := min(from+limit, end.LogBytes)
+	code := end.Code
+	info := JobInfo{Job: id.ID, Box: id.Box, State: jobDone, Code: &code, Started: jobStart(id.Bare), LogBytes: end.LogBytes}
+	return Page{JobInfo: info, Source: a.savedJobSource(id), Offset: from, NextOffset: to, More: to < end.LogBytes, Kept: true, Text: string(log[from-start : to-start])}, true
 }

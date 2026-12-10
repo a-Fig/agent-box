@@ -328,6 +328,18 @@ func TestStoppedJobLogPageOfAJobThatDied(t *testing.T) {
 	if err != nil || end != nil || p.State != jobDone || p.Code == nil || *p.Code != 0 || p.Text != "why\n" {
 		t.Fatalf("page of a lost job with a saved exit = %+v, end %+v, %v", p, end, err)
 	}
+
+	// The stopped box's full log outranks the end of it kept here (#258).
+	if err := writeJSON(a.statePath(id.ID, ".result"), jobEnd{Code: 0, Tail: "passed", LogBytes: 4}); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeFile(a.statePath(id.ID, ".log"), []byte("kept")); err != nil {
+		t.Fatal(err)
+	}
+	p, _, err = lookup.page(context.Background(), 0, 0)
+	if err != nil || p.Kept || p.Text != "why\n" {
+		t.Fatalf("page of a stopped box with a kept log = %+v, %v", p, err)
+	}
 }
 
 func TestStoppedJobLogPageKeepsRawBytes(t *testing.T) {
@@ -442,7 +454,14 @@ func TestQualifiedJobRetainsResultsByFullID(t *testing.T) {
 		for _, paged := range []bool{true, false} {
 			res, data := lookupTool(t, a, tc.id, paged)
 			tail, _ := data["tail"].(string)
-			if res["isError"] != false || data["job"] != tc.id || data["exitCode"] != tc.code || !strings.HasSuffix(tail, tc.tail) || (paged && tail != tc.tail) {
+			code := data["exitCode"]
+			if paged { // a page comes from the log's end kept with the result (#258)
+				tail, _ = data["log"].(string)
+				if p, ok := code.(*int); ok {
+					code = float64(*p)
+				}
+			}
+			if res["isError"] != false || data["job"] != tc.id || code != tc.code || !strings.HasSuffix(tail, tc.tail) || (paged && tail != tc.tail) {
 				t.Fatalf("retained %s (paged %t) = %v", tc.id, paged, res)
 			}
 		}

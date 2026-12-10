@@ -195,6 +195,9 @@ type Page struct {
 	NextOffset int64                `json:"nextOffset"`
 	More       bool                 `json:"more"` // the log goes on past this page, or the job is still writing it
 	Text       string               `json:"-"`
+	// Kept: the page is from the copy of the log's end box kept on the laptop
+	// (#258), since neither the box nor boxd could give it.
+	Kept bool `json:"-"`
 }
 
 const (
@@ -252,6 +255,9 @@ func (p Page) pageHead() string {
 	s := fmt.Sprintf("job %s on box %s: %s, log bytes %d-%d of %d", p.Job, location, p.stateText(), p.Offset, p.NextOffset, p.LogBytes)
 	if p.More {
 		s += fmt.Sprintf("; next offset %d", p.NextOffset)
+	}
+	if p.Kept {
+		s += fmt.Sprintf("; the box can't be read, so this is from the log's last %dKiB, kept on this machine", keptLog>>10)
 	}
 	return s
 }

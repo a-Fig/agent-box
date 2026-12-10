@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -296,6 +297,9 @@ type jobEnd struct {
 	Locator    *jobLocator          `json:"hostLocator,omitempty"` // identifies the target for bare job IDs
 	Cost       *cloudCost           `json:"cost,omitempty"`
 	Paused     []string             `json:"paused,omitempty"` // when box saw it paused (#319)
+	// LogBytes is the log's whole length when box read the end, and <job>.log
+	// its last keptLog bytes, so box_job pages them once the box is gone (#258).
+	LogBytes int64 `json:"logBytes,omitempty"`
 
 	endedAt time.Time // when the job ended, when endedElsewhere knows; not saved
 }
@@ -667,7 +671,7 @@ func (a *App) pruneWatchRecord(job string) {
 	if err := retryInUse(func() error { return os.Remove(a.statePath(job, ".json")) }); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return
 	}
-	for _, ext := range []string{".watch", ".ended", ".sending", ".notified", ".paused", ".pauses", ".pauseseen", ".nudged", ".watchlog", ".result"} {
+	for _, ext := range []string{".watch", ".ended", ".sending", ".notified", ".paused", ".pauses", ".pauseseen", ".nudged", ".watchlog", ".result", ".log"} {
 		os.Remove(a.statePath(job, ext))
 	}
 }
@@ -697,6 +701,9 @@ func (a *App) recordEnd(job string, end jobEnd) {
 		return
 	}
 	writeJSON(a.statePath(job, ".result"), end)
+	if end.LogBytes == 0 {
+		os.Remove(a.statePath(job, ".log")) // a log kept by an earlier read of it is not this end's
+	}
 	ents, _ := os.ReadDir(a.StateDir)
 	for _, e := range ents {
 		job, ok := strings.CutSuffix(e.Name(), ".result")
@@ -708,6 +715,7 @@ func (a *App) recordEnd(job string, end jobEnd) {
 				continue
 			}
 			os.Remove(filepath.Join(a.StateDir, e.Name()))
+			os.Remove(a.statePath(job, ".log"))
 			os.Remove(a.statePath(job, ".pauses")) // a run with no watch record has nothing else to prune them (#319)
 			os.Remove(a.statePath(job, ".pauseseen"))
 		}
@@ -792,10 +800,20 @@ func (l *lineTail) Write(p []byte) (int, error) {
 		l.buf, l.stale = l.buf[:0], false
 	}
 	l.buf = append(l.buf, p...)
-	if len(l.buf) > 64<<10 {
-		l.buf = append(l.buf[:0], l.buf[len(l.buf)-64<<10:]...)
+	if len(l.buf) > keptLog {
+		l.buf = append(l.buf[:0], l.buf[len(l.buf)-keptLog:]...)
 	}
 	return len(p), nil
+}
+
+// keptLog is how much of a job's log box keeps on the laptop with its end.
+const keptLog = 256 << 10
+
+// bytes is a copy of what the tail holds.
+func (l *lineTail) bytes() []byte {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return slices.Clone(l.buf)
 }
 
 // lastLines is the last n lines, cut at a whole character.
