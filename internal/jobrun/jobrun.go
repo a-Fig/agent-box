@@ -75,7 +75,11 @@ exit "$status"`, secs, Shq("exec 2>&4 3>&- 4>&-\n"+cmd))
 // detached, logging to /work/.box/<job>.log and writing its exit code to
 // <job>.exit. <job>.repo names the checkout, and <repo>.checkout records which
 // job currently owns /work/<repo>, both for box pull.
-// ref names the snapshot in the bundle (refs/agent-box/<ref>). Jobs on the
+// ref names the snapshot in the bundle (refs/agent-box/<ref>). Its parent is
+// the worktree's HEAD, so the checkout resets to it, keeping the files: HEAD
+// in the box is the worktree's HEAD and the uncommitted edits show as such, so
+// git checkout HEAD -- <file> gives HEAD's version (#313). A snapshot with no
+// parent (an unborn or shallow worktree) stays HEAD. Jobs on the
 // same repo in the same box take turns (flock), since they share the
 // checkout. A job that has to wait says so in its log, naming the job that
 // holds the checkout and again whenever that changes, then says when it
@@ -117,7 +121,8 @@ done
 echo %[5]s > %[1]s/.box/%[3]s.checkout.tmp && mv %[1]s/.box/%[3]s.checkout.tmp %[1]s/.box/%[3]s.checkout || exit 1
 if git init -q %[1]s/%[3]s && cd %[1]s/%[3]s &&
    git fetch -q %[2]s.bundle refs/agent-box/%[4]s &&
-   git checkout -q --force --detach FETCH_HEAD && git clean -fdq; then
+   git checkout -q --force --detach FETCH_HEAD && git clean -fdq &&
+   { ! git rev-parse -q --verify FETCH_HEAD^ >/dev/null || git reset -q FETCH_HEAD^; }; then
   (
     eval -- "$__box_payload"
   ) 9>&-
