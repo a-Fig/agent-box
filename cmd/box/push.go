@@ -43,6 +43,8 @@ import (
 //	                 end, or by
 //	                 box_cancel. Until it exists the end is still owed.
 //	<job>.paused     the watcher already pushed the paused message
+//	<job>.superseded a later run of the same command whose push tells this
+//	                 job's end instead (push_supersede.go)
 //
 //	<job>.result     the exit code and output tail box read, pushed or not
 //	                 (recordEnd), so box_job can give them after the box has gone
@@ -204,6 +206,8 @@ type jobRecord struct {
 	// Queued is a job box_run handed to boxd's queue: the watcher follows it
 	// through the queue first (waitQueued).
 	Queued bool `json:"queued,omitempty"`
+	// Env is a hash of the run's env, so a run with other env isn't a rerun.
+	Env string `json:"env,omitempty"`
 }
 
 type jobLocator struct {
@@ -567,7 +571,7 @@ func (a *App) startWatchRecord(info jobMeta, job string, host *jobLocator, gpu, 
 	if err == nil && id.hostTag == "" {
 		host = &jobLocator{Remote: a.Remote, Project: a.Project, DashboardURL: a.dashboardURL}
 	}
-	rec := jobRecord{Job: job, Host: host, Source: info.Source, Thread: a.thread(), T3BaseDir: baseDir, Session: a.getenv("CLAUDE_CODE_SESSION_ID"), Reason: info.Reason, Command: info.Command, Worktree: info.Agent.Worktree, GPU: gpu, New: throwaway, Queued: queued}
+	rec := jobRecord{Job: job, Host: host, Source: info.Source, Thread: a.thread(), T3BaseDir: baseDir, Session: a.getenv("CLAUDE_CODE_SESSION_ID"), Reason: info.Reason, Command: info.Command, Worktree: info.Agent.Worktree, GPU: gpu, New: throwaway, Queued: queued, Env: info.envKey}
 	if err == nil && (id.hostTag != "" || rec.Host != nil) {
 		_, err = rec.watchHost(id)
 	}
@@ -583,6 +587,7 @@ func (a *App) startWatchRecord(info jobMeta, job string, host *jobLocator, gpu, 
 		a.warn("box: warning: no push for " + job + ": " + err.Error())
 		return false
 	}
+	a.supersede(rec) // before the watcher starts, which could push this job before it's done
 	err = a.Spawn(a.StateDir, job)
 	if errors.Is(err, errWatcherInJob) {
 		recovery := "Call box_job " + job + " to recover the result after a restart."
@@ -659,6 +664,9 @@ func (a *App) safetyNet(skip string) string {
 			continue
 		}
 		if end, ok := target.readJobEnd(id, ".ended", rec.Host != nil); ok {
+			if a.heldBySupersede(job) {
+				continue // a newer run's push tells it
+			}
 			if end.Lost {
 				lines = append(lines, fmt.Sprintf("%s lost (exit 75)", job))
 			} else {
@@ -697,7 +705,7 @@ func (a *App) pruneWatchRecord(job string) {
 	if err := retryInUse(func() error { return os.Remove(a.statePath(job, ".json")) }); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return
 	}
-	for _, ext := range []string{".watch", ".ended", ".sending", ".notified", ".paused", ".pauses", ".pauseseen", ".nudged", ".wake", ".watchlog", ".result", ".log"} {
+	for _, ext := range []string{".watch", ".ended", ".sending", ".notified", ".paused", ".superseded", ".pauses", ".pauseseen", ".nudged", ".wake", ".watchlog", ".result", ".log"} {
 		os.Remove(a.statePath(job, ext))
 	}
 }
@@ -1498,7 +1506,7 @@ func (a *App) probe(ctx context.Context, id jobID) probeResult {
 // marker is made only after t3 accepted the push; a send under way holds the
 // .sending lease so a restarted watcher doesn't send alongside it.
 func (a *App) deliver(ctx context.Context, rec jobRecord, end jobEnd) error {
-	if a.exists(rec.Job, ".notified") {
+	if a.exists(rec.Job, ".notified") || a.heldBySupersede(rec.Job) {
 		return nil
 	}
 	token, err := a.acquireLease(ctx, rec.Job, ".sending", sendLease)
@@ -1512,10 +1520,12 @@ func (a *App) deliver(ctx context.Context, rec jobRecord, end jobEnd) error {
 	if a.exists(rec.Job, ".notified") || a.waitForHook(ctx, rec) {
 		return nil // the agent has it, from box_job or mid-turn from the hook
 	}
-	if err := a.send(ctx, rec.Thread, endMessage(rec, a.withPauses(rec.Job, end))); err != nil {
+	msg, folded := a.pushMessage(rec, end)
+	if err := a.send(ctx, rec.Thread, msg); err != nil {
 		return err // .ended stays, so box_* results keep offering it
 	}
 	a.markNotified(rec.Job, "watcher")
+	a.markFolded(rec.Job, folded)
 	return nil
 }
 

@@ -89,6 +89,8 @@ type jobMeta struct {
 	Setup    *dash.RunSetup `json:"setup,omitempty"`
 	// User says the command ran as the box's ubuntu user, not root (#317).
 	User bool `json:"user,omitempty"`
+	// envKey tells runs with different env apart, for superseding (#516).
+	envKey string
 }
 
 // The bodies box posts to boxd are the dashboard's contract, internal/dash.

@@ -69,7 +69,7 @@ func (a *App) reconcileProfile(ctx context.Context, baseDir string, wake bool) {
 			continue
 		}
 		rec, err := a.readWatchRecord(job)
-		if err != nil || rec.Thread == "" || rec.T3BaseDir != baseDir || a.exists(job, ".notified") {
+		if err != nil || rec.Thread == "" || rec.T3BaseDir != baseDir || a.exists(job, ".notified") || a.heldBySupersede(job) && a.exists(job, ".ended") {
 			continue
 		}
 		if a.leaseHeld(job, ".watch") || a.leaseHeld(job, ".sending") {
