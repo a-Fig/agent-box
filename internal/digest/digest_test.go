@@ -59,7 +59,7 @@ func TestGoPackageFailure(t *testing.T) {
 {"Action":"output","Package":"p","Output":"FAIL\tp\t1.0s\n"}
 {"Action":"fail","Package":"p"}
 `
-	want := "FAIL: 1 tests passed, but packages failed (go test)\nFAIL p\n  panic: test timed out after 1s\n"
+	want := "FAIL: go test timed out; 1 tests passed (go test)\nTIMEOUT p: go test timed out after 1s.\n  go test's -timeout (default 10m) sets this limit, not box's timeout.\n"
 	if got := Go(report); got != want {
 		t.Fatalf("got %q, want %q", got, want)
 	}
