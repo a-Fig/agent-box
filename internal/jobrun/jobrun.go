@@ -77,7 +77,9 @@ exit "$status"`, secs, Shq("exec 2>&4 3>&- 4>&-\n"+cmd))
 // job currently owns /work/<repo>, both for box pull.
 // ref names the snapshot in the bundle (refs/agent-box/<ref>). Jobs on the
 // same repo in the same box take turns (flock), since they share the
-// checkout. The payload runs without the lock's FD, so a background child it
+// checkout. A job that has to wait says so first in its log, naming the job
+// that holds the checkout, so a wait doesn't read as a hung command with an
+// empty log (#408). The payload runs without the lock's FD, so a background child it
 // leaves behind can't keep holding the lock.
 //
 // The payload reaches the wrapper as its first argument and is run with eval,
@@ -99,7 +101,10 @@ func StartScript(root, job, ref, repo, payload string) string {
 export `+digest.JobVar+`=%[2]s
 echo "$$" > %[2]s.pid.tmp && mv %[2]s.pid.tmp %[2]s.pid || exit 1
 exec 9>%[1]s/.box/%[3]s.lock
-flock 9 || exit 1
+if ! flock -n 9; then
+  echo "box: waiting for $(cat %[1]s/.box/%[3]s.checkout 2>/dev/null || echo 'another job') to finish: runs on this repo's box take turns. Its timeout starts when the command does. new: true (box run --new) runs alongside on a throwaway box."
+  flock 9 || exit 1
+fi
 echo %[5]s > %[1]s/.box/%[3]s.checkout.tmp && mv %[1]s/.box/%[3]s.checkout.tmp %[1]s/.box/%[3]s.checkout || exit 1
 if git init -q %[1]s/%[3]s && cd %[1]s/%[3]s &&
    git fetch -q %[2]s.bundle refs/agent-box/%[4]s &&

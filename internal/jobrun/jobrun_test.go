@@ -2,8 +2,13 @@ package jobrun
 
 import (
 	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/a-Fig/agent-box/internal/digest"
 )
@@ -78,4 +83,47 @@ func TestStartScriptRecordsCheckoutOwnerUnderLock(t *testing.T) {
 	if lockAt < 0 || ownerAt < 0 || gitAt < 0 || !(lockAt < ownerAt && ownerAt < gitAt) {
 		t.Fatalf("checkout owner write must run after flock and before git checkout:\n%s", got)
 	}
+}
+
+// A job that finds the checkout taken says so in its log, naming the job that
+// holds it, instead of an empty log that reads as a hung command (#408).
+func TestStartScriptSaysWhatItWaitsFor(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("needs bash, flock and setsid")
+	}
+	for _, tool := range []string{"bash", "flock", "setsid", "git"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			t.Skip(tool + " not found")
+		}
+	}
+	root := t.TempDir()
+	box := filepath.Join(root, ".box")
+	if err := os.MkdirAll(box, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(box, "my-repo.checkout"), []byte("my-repo.20261125-110000-0001\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// Hold the checkout's lock, as a running job does.
+	holder := exec.Command("flock", filepath.Join(box, "my-repo.lock"), "sleep", "30")
+	if err := holder.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { holder.Process.Kill(); holder.Wait() })
+	time.Sleep(200 * time.Millisecond)
+
+	job := "my-repo.20261125-120000-abcd"
+	if out, err := exec.Command("bash", "-c", StartScript(root, job, "20261125-120000-abcd", "my-repo", "true")).CombinedOutput(); err != nil {
+		t.Fatalf("start: %v\n%s", err, out)
+	}
+	t.Cleanup(func() { exec.Command("bash", "-c", CancelScript(root, job, 130, "")).Run() })
+	want := "box: waiting for my-repo.20261125-110000-0001 to finish: runs on this repo's box take turns."
+	var log []byte
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
+		log, _ = os.ReadFile(filepath.Join(box, job+".log"))
+		if strings.Contains(string(log), want) {
+			return
+		}
+	}
+	t.Fatalf("the log should say what the job waits for; it has:\n%s", log)
 }

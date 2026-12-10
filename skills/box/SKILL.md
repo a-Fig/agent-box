@@ -8,7 +8,7 @@ description: Run heavy test suites and builds from your worktree on a disposable
 **Offload** Go `-race`, full suites, Gradle/Android tests, runs over ~2 min, and parallel builds.
 
 1. `box_status` with `dir` reports room per host.
-2. `box_run` takes `dir`, `command`, and `reason` (owner-visible). Syncs uncommitted/untracked files, excluding ignored. `timeout` limits runtime (124). **Don't pipe through `tail` or `head`**: it hides progress, and results already trim.
+2. `box_run` takes `dir`, `command`, and `reason` (owner-visible). Syncs uncommitted/untracked files, excluding ignored. `timeout` limits runtime (124). Runs on one repo box take turns: a waiting run's log names the job ahead; `new: true` runs alongside. **Don't pipe through `tail` or `head`**: it hides progress, and results already trim.
 3. A run ending within 30 s returns its result; else `running`:
    - `push: true`: **don't wait or poll.** Expect "box: job …" (Claude Code: mid-turn). Notices retry on MCP restart in the same T3 profile. Details in `box_job`.
    - `push: false`: call `box_job` with ID; it waits ≤10 min.
