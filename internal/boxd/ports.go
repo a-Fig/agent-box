@@ -55,7 +55,10 @@ type Ports struct {
 	BridgeAddrs func() ([]net.Addr, error)
 	// HostAddrs lists addresses on all host interfaces; nil is net.InterfaceAddrs.
 	HostAddrs func() ([]net.Addr, error)
-	Logf      func(format string, args ...any)
+	// LeasedAddr is the IPv4 address the bridge's DHCP server leased to a
+	// MAC, or "" for none; nil reads leasesFile.
+	LeasedAddr func(mac string) (string, error)
+	Logf       func(format string, args ...any)
 
 	mu     sync.Mutex
 	routes map[int]*route     // public port -> where it forwards now
@@ -400,15 +403,56 @@ func (p *Ports) save() error {
 	return os.Rename(tmp, p.File)
 }
 
-// boxAddr is the box's IPv4 address on the bridge. The addresses are the
-// box's own report, and a box is root in its network namespace: it can add
-// any address to its interface, the bridge gateway's included (tried on the
-// PC, 2026-12-06). So only an address inside the bridge's subnet that isn't
-// the host's is used. Forwarding anywhere else would reach what the host can
-// and a box can't; inside the subnet are only boxes, which reach each other
-// already.
+// leasesFile is where dnsmasq, which Incus runs for the bridge on the host,
+// keeps its DHCP leases: one per line, "<expiry> <mac> <ip> <name> <client-id>".
+var leasesFile = "/var/lib/incus/networks/" + bridge + "/dnsmasq.leases"
+
+// leasedAddr reads leasesFile for mac's address. The last line for a MAC
+// wins, as dnsmasq appends a renewal.
+func leasedAddr(mac string) (string, error) {
+	b, err := os.ReadFile(leasesFile)
+	if err != nil {
+		return "", err
+	}
+	addr := ""
+	for _, line := range strings.Split(string(b), "\n") {
+		f := strings.Fields(line)
+		if len(f) >= 3 && strings.EqualFold(f[1], mac) {
+			addr = f[2]
+		}
+	}
+	return addr, nil
+}
+
+// boxAddr is the box's IPv4 address on the bridge: the one the bridge's DHCP
+// server leased to the MAC Incus gave the box (volatile.eth0.hwaddr), both
+// kept on the host (#527). The addresses in the box's state are its own
+// report, and a box is root in its network namespace: it can add any address
+// to its interface, the bridge gateway's or another box's included (tried on
+// the PC, 2026-12-06), so a published port that followed the report could be
+// answered by the wrong box. A box with no lease gets no forward.
+//
+// The leased address must still be inside the bridge's subnet and not the
+// host's: forwarding anywhere else would reach what the host can and a box
+// can't. This doesn't stop a box answering ARP for another box's address on
+// the bridge; filtering that is #404's remaining part.
 func (p *Ports) boxAddr(in Instance) string {
-	if in.State == nil {
+	mac := in.Config["volatile.eth0.hwaddr"]
+	if mac == "" {
+		p.say(in.Name, "boxd: ports: %s has no MAC on eth0; not forwarding", in.Name)
+		return ""
+	}
+	lookup := p.LeasedAddr
+	if lookup == nil {
+		lookup = leasedAddr
+	}
+	leased, err := lookup(mac)
+	if err != nil {
+		p.say("leases", "boxd: ports: reading %s's DHCP leases: %v", bridge, err)
+		return ""
+	}
+	if leased == "" {
+		p.say(in.Name, "boxd: ports: %s has no DHCP lease on %s; not forwarding", in.Name, bridge)
 		return ""
 	}
 	bridgeAddrs := p.BridgeAddrs
@@ -436,28 +480,23 @@ func (p *Ports) boxAddr(in Instance) string {
 		return ""
 	}
 	locals = append(slices.Clone(nets), locals...)
-	for _, a := range in.State.Network["eth0"].Addresses {
-		ip := net.ParseIP(a.Address)
-		if a.Family != "inet" || ip.To4() == nil {
-			continue
+	ip := net.ParseIP(leased).To4()
+	local := ip != nil && slices.ContainsFunc(locals, func(h net.Addr) bool {
+		switch h := h.(type) {
+		case *net.IPNet:
+			return h.IP.Equal(ip)
+		case *net.IPAddr:
+			return h.IP.Equal(ip)
 		}
-		local := slices.ContainsFunc(locals, func(h net.Addr) bool {
-			switch h := h.(type) {
-			case *net.IPNet:
-				return h.IP.Equal(ip)
-			case *net.IPAddr:
-				return h.IP.Equal(ip)
-			}
-			return false
-		})
-		if !local && slices.ContainsFunc(nets, func(h net.Addr) bool {
-			n, ok := h.(*net.IPNet)
-			return ok && n.Contains(ip)
-		}) {
-			return ip.String()
-		}
-		p.say(in.Name, "boxd: ports: %s has address %s, which isn't a box's on %s; not forwarding there", in.Name, ip, bridge)
+		return false
+	})
+	if ip != nil && !local && slices.ContainsFunc(nets, func(h net.Addr) bool {
+		n, ok := h.(*net.IPNet)
+		return ok && n.Contains(ip)
+	}) {
+		return ip.String()
 	}
+	p.say(in.Name, "boxd: ports: %s's lease is %s, which isn't a box's address on %s; not forwarding there", in.Name, leased, bridge)
 	return ""
 }
 

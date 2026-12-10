@@ -61,17 +61,20 @@ box expose web off
   Content-Security-Policy is not put on the box's page.
 - **The box learns nothing about the caller.** Every `Tailscale-*` header is dropped before
   forwarding, and `X-Forwarded-For` is `boxd`'s loopback address.
-- **One port of one box.** `boxd` forwards to the address the box reports on its interface, and a
-  box is root in its own network namespace: it can add any address there, the bridge gateway's
-  included (tried on the PC, 2026-12-06). So `boxd` forwards only to an address inside the
-  bridge's subnet that isn't the host's. Anywhere else would reach what the host can and a box
-  can't (the host's own ports, the tailnet).
-- **Not held yet: which box answers.** Inside the bridge's subnet nothing stops a box from taking
-  another box's address, in its own report or on the wire (ARP), so code in one box could answer
-  at another box's published address, to the owner's session there. The owner check says who is
-  asking, not which box answers. It takes code already running in one of the owner's boxes.
-  Closing it means Incus's MAC and IP filtering on the boxes' network device, a change to the
-  profile every box uses (#404).
+- **One port of one box.** `boxd` forwards to the address the bridge's DHCP server leased to the
+  box's MAC: `volatile.eth0.hwaddr`, which Incus sets, looked up in
+  `/var/lib/incus/networks/incusbr0/dnsmasq.leases`, which dnsmasq on the host writes (#527). It
+  doesn't use the address the box reports on its interface. A box is root in its own network
+  namespace, so it can add any address there, the bridge gateway's or another box's included
+  (tried on the PC, 2026-12-06). A box with no lease gets no forward. The leased address must
+  also be inside the bridge's subnet and not the host's, as a second check: anywhere else would
+  reach what the host can and a box can't (the host's own ports, the tailnet).
+- **Not held yet: which box answers on the wire.** A box can still answer ARP for another box's
+  address on the bridge, so code in one box could still take traffic meant for another, a
+  published port's included. It takes code already running in one
+  of the owner's boxes. Incus's MAC and IP filtering would close it, but it needs nftables'
+  bridge family, which the PC's WSL kernel is built without (checked 2026-12-10). The other ways
+  (a filter on each box's veth in `boxd`, or a custom kernel) wait on Tyler (#404).
 
 ## What to know when using it
 

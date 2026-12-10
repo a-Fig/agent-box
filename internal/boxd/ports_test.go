@@ -21,12 +21,15 @@ import (
 	"github.com/a-Fig/agent-box/internal/jobrun"
 )
 
+// portBox is a box whose DHCP lease, and its own report, are addr. Its MAC
+// names the address, so testPorts' LeasedAddr can answer for it.
 func portBox(name, status, addr, port string) Instance {
 	in := Instance{Name: name, Status: status, CreatedAt: t0, Config: map[string]string{}}
 	if port != "" {
 		in.Config[jobrun.PortKey] = port
 	}
 	if addr != "" {
+		in.Config["volatile.eth0.hwaddr"] = "lease-" + addr
 		json.Unmarshal([]byte(`{"network":{"eth0":{"addresses":[`+
 			`{"family":"inet6","address":"fe80::1","scope":"link"},`+
 			`{"family":"inet","address":"`+addr+`","scope":"global"}]}}}`), &in.State)
@@ -71,6 +74,10 @@ func testPorts(t *testing.T, file string) *portRig {
 			return []net.Addr{&net.IPNet{IP: net.ParseIP("10.22.127.1"), Mask: net.CIDRMask(24, 32)}}, nil
 		},
 		HostAddrs: func() ([]net.Addr, error) { return nil, nil },
+		LeasedAddr: func(mac string) (string, error) {
+			addr, _ := strings.CutPrefix(mac, "lease-")
+			return addr, nil
+		},
 	}
 	t.Cleanup(func() {
 		for _, srv := range r.open {
@@ -340,6 +347,50 @@ func TestBoxAddrRejectsHostAddressesOnOverlappingSubnets(t *testing.T) {
 	}
 }
 
+// A published port goes to the address the bridge's DHCP server leased to the
+// box's MAC, not to one the box put on its interface, which may be another
+// box's (#527). With no lease, or no MAC, it goes nowhere.
+func TestBoxAddrIsTheLeaseNotTheBoxsReport(t *testing.T) {
+	r := testPorts(t, filepath.Join(t.TempDir(), "ports.json"))
+	in := portBox("web", "Running", "10.22.127.5", "8080")
+	json.Unmarshal([]byte(`{"network":{"eth0":{"addresses":[{"family":"inet","address":"10.22.127.9","scope":"global"}]}}}`), &in.State)
+	if addr := r.boxAddr(in); addr != "10.22.127.5" {
+		t.Errorf("a box reporting another box's address: got %q, want its lease 10.22.127.5", addr)
+	}
+	r.LeasedAddr = func(string) (string, error) { return "", nil }
+	if addr := r.boxAddr(in); addr != "" {
+		t.Errorf("no lease: got %q, want no forward", addr)
+	}
+	r.LeasedAddr = func(string) (string, error) { return "", errors.New("permission denied") }
+	if addr := r.boxAddr(in); addr != "" {
+		t.Errorf("unreadable leases: got %q, want no forward", addr)
+	}
+	delete(in.Config, "volatile.eth0.hwaddr")
+	if addr := r.boxAddr(in); addr != "" {
+		t.Errorf("no MAC: got %q, want no forward", addr)
+	}
+}
+
+// leasedAddr reads dnsmasq's file: the MAC matches in any case, and a later
+// line for the same MAC wins.
+func TestLeasedAddrReadsDnsmasqLeases(t *testing.T) {
+	old := leasesFile
+	t.Cleanup(func() { leasesFile = old })
+	leasesFile = filepath.Join(t.TempDir(), "dnsmasq.leases")
+	os.WriteFile(leasesFile, []byte("1796900085 10:66:6a:39:34:b2 10.22.127.49 agent-box-4dd0 ff:61:d4\n"+
+		"1796899564 10:66:6a:38:e8:02 10.22.127.140 agent-box-723e *\n"+
+		"1796900999 10:66:6a:39:34:b2 10.22.127.50 agent-box-4dd0 *\n"), 0o644)
+	for mac, want := range map[string]string{"10:66:6A:39:34:B2": "10.22.127.50", "10:66:6a:38:e8:02": "10.22.127.140", "10:66:6a:00:00:00": ""} {
+		if got, err := leasedAddr(mac); err != nil || got != want {
+			t.Errorf("leasedAddr(%s) = %q, %v; want %q", mac, got, err, want)
+		}
+	}
+	leasesFile = filepath.Join(t.TempDir(), "missing")
+	if _, err := leasedAddr("10:66:6a:39:34:b2"); err == nil {
+		t.Error("a missing leases file gave no error")
+	}
+}
+
 func TestPortsProxyForwardsOwnersOnlyAndHidesWhoAsked(t *testing.T) {
 	var seen *http.Request
 	streaming, gone := make(chan struct{}), make(chan struct{})
@@ -487,7 +538,7 @@ func TestPortsReportAChangeOnlyOnceItTookEffect(t *testing.T) {
 	}
 
 	// The box asks for another port: the old answer isn't given for the new one.
-	web.Config = map[string]string{jobrun.PortKey: "8080"}
+	web.Config = map[string]string{jobrun.PortKey: "8080", "volatile.eth0.hwaddr": web.Config["volatile.eth0.hwaddr"]}
 	if r.PublicPort(Instance{Name: "web", CreatedAt: t0}, 8080) != 0 {
 		t.Fatal("8080 reported before a sync")
 	}
