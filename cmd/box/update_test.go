@@ -535,3 +535,50 @@ func TestSetChannelHost(t *testing.T) {
 		t.Fatalf("said %q", out.String())
 	}
 }
+
+// By hand, box follows the host's hold as the hourly check does, so the two don't undo each other,
+// and --channel host checks only when the host's channel isn't Off.
+func TestUpdateByHandFollowsTheHost(t *testing.T) {
+	const nightly = "v0.3.2-nightly.20261210.1"
+	ctx := context.Background()
+	host := func(channel, hold string) func(context.Context) (string, string, error) {
+		return func(context.Context) (string, string, error) { return channel, hold, nil }
+	}
+	cases := []struct {
+		name, running, channel, hold, want, says string
+	}{
+		// The nightly gone back from is still the newest: by hand doesn't take it again.
+		{"nightly, held", "v0.3.1", "nightly", nightly, "v0.3.1", "up to date"},
+		{"back to stable", nightly, "stable", nightly, "v0.3.1", "going back to stable"},
+		{"nightly", "v0.3.1", "nightly", "", nightly, "from v0.3.1 to " + nightly},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			u, _, out := newTestUpdater(t, "box "+c.running+" (e823842)\n", &fakeReleases{latest: "v0.3.1", newest: nightly})
+			u.Host = host(c.channel, c.hold)
+			if err := u.Update(ctx, ""); err != nil {
+				t.Fatal(err)
+			}
+			if got := read(t, u.Exe); !strings.HasPrefix(got, "box "+c.want+" ") {
+				t.Errorf("box.exe = %q, want %s", got, c.want)
+			}
+			if !strings.Contains(out.String(), c.says) {
+				t.Errorf("said %q, want %q", out.String(), c.says)
+			}
+		})
+	}
+	t.Run("--channel host, the host Off", func(t *testing.T) {
+		u, _, _ := newTestUpdater(t, "box v0.3.0 (e823842)\n", &fakeReleases{latest: "v0.3.1"})
+		u.Host = host("off", "")
+		u.SetChannel("stable")
+		if err := u.SetChannel("host"); err != nil {
+			t.Fatal(err)
+		}
+		if err := u.checkNow(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if got := read(t, u.Exe); !strings.HasPrefix(got, "box v0.3.0") {
+			t.Errorf("box.exe = %q: the host said Off", got)
+		}
+	})
+}

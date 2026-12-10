@@ -64,8 +64,11 @@ func newUpdater(a *App, out io.Writer) (*updater, error) {
 	}
 	u := &updater{Exe: exe, Dir: filepath.Dir(a.StateDir), GitHub: update.Client{}, Asset: assetName(runtime.GOOS, runtime.GOARCH),
 		Now: time.Now, Run: runBox, Out: out}
-	if onHostMachine() {
+	if onHostMachine(u.Dir) {
 		u.Host = func(ctx context.Context) (string, string, error) {
+			// WSL off on purpose doesn't answer: don't hold update.lock or Settings on it.
+			ctx, cancel := context.WithTimeout(ctx, hostReadTimeout)
+			defer cancel()
 			channel, err := a.incusOK(ctx, "project", "get", a.target(a.Project), update.ChannelKey)
 			if err != nil {
 				return "", "", err
@@ -77,14 +80,14 @@ func newUpdater(a *App, out io.Writer) (*updater, error) {
 	return u, nil
 }
 
-// onHostMachine says this machine is a host: the tray's config is here. A laptop that only
-// reaches hosts has none, and keeps its own channel.
-func onHostMachine() bool {
-	dir, err := os.UserConfigDir()
-	if err != nil {
-		return false
-	}
-	_, err = os.Stat(filepath.Join(dir, "agent-box", "boxtray.json"))
+// hostReadTimeout bounds one read of the host's update choice.
+const hostReadTimeout = 10 * time.Second
+
+// onHostMachine says this machine is a host: the tray, or its headless enforcer, keeps host.json
+// beside update.json (both in %LOCALAPPDATA%\agent-box). A laptop that only reaches hosts has
+// none, and keeps its own channel.
+func onHostMachine(dir string) bool {
+	_, err := os.Stat(filepath.Join(dir, "host.json"))
 	return err == nil
 }
 
@@ -229,11 +232,18 @@ func (u *updater) Update(ctx context.Context, tag string) error {
 	cur := u.installed(ctx)
 	var rel update.Release
 	var err error
+	hold := "" // the host's, when box follows it (#553)
 	if tag == "" {
 		if cur == "" {
 			return fmt.Errorf("%s is a dev build, which doesn't update itself; pass --version <tag> to install a release", u.Exe)
 		}
-		rel, err = u.release(ctx, u.handChannel(ctx))
+		channel, h := u.handChannel(ctx)
+		hold = h
+		if update.Channel(channel) == update.ChannelOff {
+			rel, err = u.release(ctx, channel) // by hand, Off installs the latest stable release
+		} else if rel, _, err = update.Target(ctx, u.GitHub, channel, cur, hold); err == nil && rel.Tag == "" {
+			err = update.ErrNoStable
+		}
 	} else {
 		rel, err = u.GitHub.ByTag(ctx, tag)
 	}
@@ -244,11 +254,13 @@ func (u *updater) Update(ctx context.Context, tag string) error {
 	if tag == "" {
 		s.Checked, s.Latest = u.Now(), rel.Tag
 		u.writeStamp(s)
-		if update.After(cur, rel.Tag) {
+		if update.GoingBack(cur, rel.Tag, hold) {
+			fmt.Fprintf(u.Out, "box: going back to stable from %s, as asked on the host's page\n", cur)
+		} else if update.After(cur, rel.Tag) {
 			fmt.Fprintf(u.Out, "box %s is newer than %s, the latest release on its channel; it stays until a newer one (box update --version %s goes back now)\n", cur, rel.Tag, rel.Tag)
 			return nil
 		}
-		if !update.After(rel.Tag, cur) {
+		if !update.After(rel.Tag, cur) && !update.GoingBack(cur, rel.Tag, hold) {
 			fmt.Fprintf(u.Out, "box %s is up to date (latest release %s)\n", cur, rel.Tag)
 			return nil
 		}
@@ -263,7 +275,8 @@ func (u *updater) Update(ctx context.Context, tag string) error {
 	// latest stable release, so the hourly check doesn't undo it.
 	latest := rel.Tag
 	if tag != "" {
-		if l, err := u.release(ctx, u.handChannel(ctx)); err == nil {
+		ch, _ := u.handChannel(ctx)
+		if l, err := u.release(ctx, ch); err == nil {
 			latest = l.Tag
 		}
 	}
@@ -277,15 +290,27 @@ func (u *updater) Update(ctx context.Context, tag string) error {
 	return nil
 }
 
-// handChannel is the channel box update installs from by hand: as the hourly check's, but box's
-// own when the host's can't be read, since someone asked for this one.
-func (u *updater) handChannel(ctx context.Context) string {
+// handChannel is the channel and hold box update installs from by hand: as the hourly check's, but
+// box's own when the host's can't be read, since someone asked for this one.
+func (u *updater) handChannel(ctx context.Context) (channel, hold string) {
 	s := u.readStamp()
-	channel, _, err := u.channel(ctx, s)
+	channel, hold, err := u.channel(ctx, s)
 	if err != nil {
-		return s.Channel
+		return s.Channel, ""
 	}
-	return channel
+	return channel, hold
+}
+
+// checkNow is the check box update --channel runs once the channel is set: none on a dev build,
+// or where the channel box now reads is Off (its own, or the host's it follows).
+func (u *updater) checkNow(ctx context.Context) error {
+	if u.installed(ctx) == "" {
+		return nil
+	}
+	if channel, _ := u.handChannel(ctx); update.Channel(channel) == update.ChannelOff {
+		return nil
+	}
+	return u.Update(ctx, "")
 }
 
 // channelHost is box update --channel host: follow the host's channel again (#553).
@@ -325,7 +350,7 @@ func (u *updater) SetChannel(channel string) error {
 	unlock()
 	switch channel {
 	case "":
-		fmt.Fprintln(u.Out, "box: on the host's channel, as its page sets it; box mcp and box app check hourly")
+		fmt.Fprintln(u.Out, "box: on the host's channel, as its page sets it")
 	case update.ChannelOff:
 		fmt.Fprintln(u.Out, "box: updates are off; box update installs the latest stable release when you ask")
 	case update.ChannelStable:
