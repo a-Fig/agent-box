@@ -191,6 +191,7 @@ func resolveFleetTargets(defaultHost fleetHost, configured []fleetHost, pinnedHo
 				Mode:         resolved.Mode,
 				Role:         host.Role,
 				Wake:         host.Wake,
+				ControllerID: host.ControllerID, // the manager's tier list is keyed by it
 			})
 		}
 		return out, false, nil

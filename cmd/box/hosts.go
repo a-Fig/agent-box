@@ -37,6 +37,9 @@ type fleetHost struct {
 	// Wake is the base URL of an overflow host's waker (internal/wake): the small daemon that
 	// answers for the host while its runtime is off. Empty means the host has none.
 	Wake string `json:"wake,omitempty"`
+	// managerPriority says Priority came from the fleet manager's tier list (fleet_order.go),
+	// so the host's boxd doesn't replace it and it is tiered by its number.
+	managerPriority bool
 }
 
 // roleOverflow is the role of a host its owner set aside for overflow (#439).

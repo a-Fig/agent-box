@@ -30,6 +30,7 @@ func TestManagerServesControllerBesideTheDashboard(t *testing.T) {
 		HostTokenFile:   writeToken(t, dir, "host", "host-secret"),
 		ClientTokenFile: writeToken(t, dir, "client", "client-secret"),
 		PauseFile:       filepath.Join(dir, "cloud-pause.json"),
+		PrioritiesFile:  filepath.Join(dir, "priorities.json"),
 	}
 	manager, err := NewManager(cfg)
 	if err != nil {
@@ -55,6 +56,13 @@ func TestManagerServesControllerBesideTheDashboard(t *testing.T) {
 	}
 	if p, err := client.CloudPause(context.Background()); err != nil || !p.Paused {
 		t.Fatalf("pause = %+v, %v", p, err)
+	}
+	// The tier list goes to priorities_file.
+	if _, err := host.PutPriorities(context.Background(), map[string]int{"pc": 10}, "owner@example.com"); err != nil {
+		t.Fatalf("put priorities: %v", err)
+	}
+	if b, err := os.ReadFile(cfg.PrioritiesFile); err != nil || !strings.Contains(string(b), `"pc":10`) {
+		t.Fatalf("priorities_file = %q, %v", b, err)
 	}
 
 	// A request without a tailnet owner login still gets the owner check off /v1/*.
@@ -103,7 +111,7 @@ func TestLoadConfigManagerPauseFileDefault(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.Manager == nil || c.Manager.PauseFile != "/var/lib/agent-box/cloud-pause.json" || c.Manager.NotesFile != "/var/lib/agent-box/notes.json" {
+	if c.Manager == nil || c.Manager.PauseFile != "/var/lib/agent-box/cloud-pause.json" || c.Manager.NotesFile != "/var/lib/agent-box/notes.json" || c.Manager.PrioritiesFile != "/var/lib/agent-box/priorities.json" {
 		t.Fatalf("manager = %+v", c.Manager)
 	}
 }

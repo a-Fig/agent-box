@@ -307,6 +307,9 @@ second carry leaves the host alone, since it now has notes on the new manager.
 A second move before the carry still carries from the first manager. What was written to the
 one in between is not read.
 
+Not carried yet: the tier list (#537), which #544 adds; until then, set it again on the new
+manager.
+
 Not carried, and not needed: each host's last state (a host pushes again once its `boxd.json`
 names the new manager), the request count, the notes' earlier versions, and controls waiting in
 a Worker's queue (press them again if a host hadn't taken them).
@@ -317,10 +320,11 @@ manager hasn't heard from lately: the ones still to change, and any already chan
 or asleep. Until a host is changed, the pause button on its dashboard writes to the old manager,
 where box no longer looks.
 
-The cloud pause is kept in `/var/lib/agent-box/cloud-pause.json`, and host notes (#478) in
-`/var/lib/agent-box/notes.json`. `"pause_file"` and `"notes_file"` in the `manager` block move
-them, but only to somewhere under `/var/lib/agent-box`, the one place boxd can write. Moving
-either drops what it held.
+The cloud pause is kept in `/var/lib/agent-box/cloud-pause.json`, host notes (#478) in
+`/var/lib/agent-box/notes.json` and the tier list (#537) in
+`/var/lib/agent-box/priorities.json`. `"pause_file"`, `"notes_file"` and `"priorities_file"` in
+the `manager` block move them, but only to somewhere under `/var/lib/agent-box`, the one place
+boxd can write. Moving any of them drops what that file held.
 
 A host-run manager doesn't queue the dashboard's controls, and has no need to: the Worker queues
 them because it can't reach a host, and on the tailnet each host's own dashboard and controls

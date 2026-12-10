@@ -17,7 +17,14 @@ import (
 	"github.com/a-Fig/agent-box/internal/wake"
 )
 
-const fleetProbeTimeout = 5 * time.Second
+// fleetProbeTimeout bounds everything asked of one host. At 5 s a healthy PC whose calls took
+// 2.5 s each read as "capacity unknown" and runs were refused (#535); the cost of more is a
+// longer wait for a host that is off.
+const fleetProbeTimeout = 10 * time.Second
+
+// guestReadTimeout bounds a probe's idle checks and job list inside boxes, which a host's
+// capacity doesn't depend on. The check on who holds the GPU has the probe's whole limit.
+const guestReadTimeout = 5 * time.Second
 
 type fleetHostStatus struct {
 	Name          string       `json:"name"`
@@ -85,11 +92,29 @@ func (a *App) fleetStatus(ctx context.Context, dir string, listOnly bool) (Statu
 			break
 		}
 	}
+	// The manager's tier list, read while the hosts are probed, as box reads it when it routes a
+	// run; without hosts.json nothing is routed, so nothing is read.
+	var readOrder func() (fleetOrder, bool)
+	if len(hosts) > 0 {
+		readOrder = a.startFleetOrder(ctx)
+	}
 	if selected < 0 && (!listOnly || len(hosts) == 0) {
 		selected = len(hosts)
 		hosts = append(hosts, fleetHost{Name: a.Remote, Remote: a.Remote, Project: a.Project})
 	}
-	return a.probeFleetWithMode(ctx, dir, hosts, selected, visible, listOnly), nil
+	s := a.probeFleetWithMode(ctx, dir, hosts, selected, visible, listOnly)
+	if readOrder == nil {
+		return s, nil
+	}
+	if order, ok := readOrder(); ok {
+		for i := range min(len(s.Hosts), len(hosts)) {
+			if p, ok := order.priority(hosts[i]); ok {
+				s.Hosts[i].Priority = p
+			}
+		}
+		s.Order = order.source(hosts[:min(len(hosts), visible)])
+	}
+	return s, nil
 }
 
 func (a *App) probeFleet(ctx context.Context, dir string, hosts []fleetHost, selected, visible int) StatusReport {

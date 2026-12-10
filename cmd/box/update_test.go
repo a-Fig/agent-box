@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/a-Fig/agent-box/internal/update"
+	"github.com/a-Fig/agent-box/internal/version"
 	"github.com/a-Fig/agent-box/skills"
 )
 
@@ -24,6 +25,7 @@ type fakeReleases struct {
 	newest string // the nightly channel's; "" is latest
 	asks   int
 	body   map[string]string // tag -> the asset's content, if not the usual
+	stall  bool              // Asset waits until ctx ends, as a slow download does
 }
 
 func (f *fakeReleases) Latest(ctx context.Context) (update.Release, error) {
@@ -47,6 +49,10 @@ func (f *fakeReleases) ByTag(ctx context.Context, tag string) (update.Release, e
 }
 
 func (f *fakeReleases) Asset(ctx context.Context, rel update.Release, name string) ([]byte, error) {
+	if f.stall {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
 	if b, ok := f.body[rel.Tag]; ok {
 		return []byte(b), nil
 	}
@@ -387,6 +393,9 @@ func TestConnectionsSelfUpdate(t *testing.T) {
 		return &c, nil
 	}
 	t.Cleanup(func() { makeUpdater = prev })
+	prevTag := version.Tag
+	version.Tag = "v0.3.0" // the build box app runs
+	t.Cleanup(func() { version.Tag = prevTag })
 	call := (&App{}).connectionsCall(context.Background())
 	self := func() selfState {
 		t.Helper()
@@ -403,7 +412,8 @@ func TestConnectionsSelfUpdate(t *testing.T) {
 	if res := got.(connResult); !res.OK || !strings.Contains(res.Log, "from v0.3.0 to v0.3.1") {
 		t.Fatalf("update: %+v", res)
 	}
-	if s := self(); s.Version != "v0.3.1" || s.Latest != "v0.3.1" || s.Checked.IsZero() || !s.Rollback {
+	// The window keeps running the build it started with; the page says to reopen it.
+	if s := self(); s.Version != "v0.3.1" || s.Running != "v0.3.0" || s.Latest != "v0.3.1" || s.Checked.IsZero() || !s.Rollback {
 		t.Fatalf("after update: %+v", s)
 	}
 	got, _ = call("rollback", "")
@@ -428,5 +438,46 @@ func TestConnectionsSelfUpdate(t *testing.T) {
 	got, _ = call("channel", `{"values":{"channel":"weekly"}}`)
 	if res := got.(connResult); res.OK || !strings.Contains(res.Error, "off, stable or nightly") {
 		t.Fatalf("a bad channel: %+v", res)
+	}
+}
+
+// box app checks before it opens the window (#551), so the window starts from the new box.
+func TestAppCheckInstallsBeforeTheWindow(t *testing.T) {
+	gh := &fakeReleases{latest: "v0.3.1"}
+	u, _, _ := newTestUpdater(t, "box v0.3.0 (e823842)\n", gh)
+	prev := makeUpdater
+	makeUpdater = func(*App, io.Writer) (*updater, error) { return u, nil }
+	t.Cleanup(func() { makeUpdater = prev })
+
+	t.Setenv(update.NoUpdateEnv, "1")
+	appCheck(context.Background(), &App{})
+	if got := read(t, u.Exe); !strings.HasPrefix(got, "box v0.3.0") {
+		t.Fatalf("with %s set, box.exe = %q", update.NoUpdateEnv, got)
+	}
+	t.Setenv(update.NoUpdateEnv, "")
+	appCheck(context.Background(), &App{})
+	if got := read(t, u.Exe); !strings.HasPrefix(got, "box v0.3.1") {
+		t.Fatalf("box.exe = %q", got)
+	}
+}
+
+// A check cut off before the window opens leaves the check time as it was, so the window's
+// first check, with auto's longer limit, downloads the release.
+func TestAppCheckCutOffLeavesItToTheWindow(t *testing.T) {
+	gh := &fakeReleases{latest: "v0.3.1", stall: true}
+	u, _, _ := newTestUpdater(t, "box v0.3.0 (e823842)\n", gh)
+	prev, prevWait := makeUpdater, appCheckWait
+	makeUpdater = func(*App, io.Writer) (*updater, error) { return u, nil }
+	appCheckWait = 50 * time.Millisecond
+	t.Cleanup(func() { makeUpdater, appCheckWait = prev, prevWait })
+
+	appCheck(context.Background(), &App{})
+	if s := u.readStamp(); !s.Checked.IsZero() {
+		t.Fatalf("stamp after a cut-off check: %+v", s)
+	}
+	gh.stall = false
+	u.auto(context.Background()) // the window's first check
+	if got := read(t, u.Exe); !strings.HasPrefix(got, "box v0.3.1") {
+		t.Fatalf("box.exe = %q", got)
 	}
 }

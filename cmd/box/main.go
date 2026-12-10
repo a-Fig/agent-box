@@ -73,9 +73,10 @@ const usage = `usage:
   box app [--url U] [--wait]                open the dashboard in a window of its own
   box --version                             the release and commit this box was built from
   box update [--version <tag>] [--rollback] update box now, install a release or nightly by tag,
-             [--channel off|stable|nightly] or swap box.old back. --channel sets what box mcp's
-                                            hourly check installs: stable (the default), nightly
-                                            too, or off (AGENT_BOX_NO_UPDATE=1 also stops it)
+             [--channel off|stable|nightly] or swap box.old back. --channel sets what the
+                                            hourly check (box mcp, box app) installs: stable
+                                            (the default), nightly too, or off
+                                            (AGENT_BOX_NO_UPDATE=1 also stops it)
 
 --reason (required for run): one or two sentences, 10 to 300 characters, on
 why this needs a box. The PC's owner sees it on the dashboard.
@@ -330,6 +331,7 @@ func run(ctx context.Context, a *App, args []string, stdin io.Reader) int {
 		}
 		if listOnly {
 			writeFleet(a.Out, s.Hosts)
+			writeOrder(a.Out, s.Order)
 			return 0
 		}
 		writeStatus(a.Out, s)
