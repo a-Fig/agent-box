@@ -196,6 +196,13 @@ test("box app: a list that arrives while a form is typed in keeps the focus and 
   await page.getByRole("button", { name: "Check again" }).waitFor();
   await page.keyboard.type("5");
   assert.equal(await cap.inputValue(), "150");
+  // A value selected before the redraw is still replaced by what is typed after it.
+  await page.locator('[data-key="conn-refresh"]').click();
+  await cap.selectText();
+  release();
+  await page.getByRole("button", { name: "Check again" }).waitFor();
+  await page.keyboard.type("40");
+  assert.equal(await cap.inputValue(), "40");
 });
 
 test("box app: an order that isn't saved goes back, and says why", async (t) => {
