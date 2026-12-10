@@ -310,7 +310,7 @@ func TestFollowWaitsForLauncherPID(t *testing.T) {
 	write(t, file+".log", "started\n")
 	// Publish the files when the follower first waits to model the launch race.
 	publish := "sleep() { echo $$ > " + shq(file+".pid") + "; echo 0 > " + shq(file+".exit") + "; }\n"
-	res, err := (execRunner{}).Run(context.Background(), Cmd{Name: bash, Args: []string{"-c", publish + followScript(job, 0)}})
+	res, err := (execRunner{}).Run(context.Background(), Cmd{Name: bash, Args: []string{scriptFile(t, publish+followScript(job, 0))}})
 	if err != nil || res.Code != 0 || strings.TrimSpace(res.Stdout) != "started" {
 		t.Fatalf("follow = %+v, %v", res, err)
 	}

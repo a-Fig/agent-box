@@ -13,6 +13,7 @@ import {
   requiredRole,
   toRFC3339,
 } from "./http.js";
+import { NOTES_HISTORY, NoteError, applyAppend, applyPut, notesJSON } from "./notes.js";
 
 export const DAILY_LIMIT = 100000;
 export const STALE_MS = 180 * 1000;
@@ -127,7 +128,75 @@ export class Fleet {
         result_at INTEGER
       )`
     );
+    // Host notes (#478), one row a host, doc the notes as GET answers them; notes_history
+    // holds the last NOTES_HISTORY versions each change replaced.
+    this.#sql.exec(
+      `CREATE TABLE IF NOT EXISTS notes (
+        id TEXT PRIMARY KEY,
+        rev INTEGER NOT NULL,
+        doc TEXT NOT NULL
+      )`
+    );
+    this.#sql.exec(
+      `CREATE TABLE IF NOT EXISTS notes_history (
+        id TEXT NOT NULL,
+        rev INTEGER NOT NULL,
+        doc TEXT NOT NULL,
+        PRIMARY KEY (id, rev)
+      )`
+    );
     this.#initialized = true;
+  }
+
+  // A host's notes; rev 0 and nothing else when it has none.
+  #notes(id) {
+    const rows = this.#sql.exec("SELECT doc FROM notes WHERE id = ?", id).toArray();
+    return rows.length ? JSON.parse(rows[0].doc) : { id, rev: 0 };
+  }
+
+  // GET /v1/hosts/{id}/notes, or with ?rev=N an earlier version kept in notes_history.
+  #getNotes(id, url) {
+    const cur = this.#notes(id);
+    const raw = url.searchParams.get("rev");
+    if (raw === null || raw === "") return jsonResponse(200, cur);
+    const rev = /^[0-9]{1,15}$/.test(raw) ? Number(raw) : 0;
+    if (rev < 1) return jsonError(400, "bad_request", "rev must be a revision number.");
+    if (rev === cur.rev) return jsonResponse(200, cur);
+    const rows = this.#sql.exec("SELECT doc FROM notes_history WHERE id = ? AND rev = ?", id, rev).toArray();
+    if (rows.length) return jsonResponse(200, JSON.parse(rows[0].doc));
+    return jsonError(404, "not_found", `Revision ${rev} isn't kept; the last ${NOTES_HISTORY + 1} are.`);
+  }
+
+  // PUT /v1/hosts/{id}/notes or POST .../notes/log: the change applied, the version it
+  // replaces kept, and the notes as they now are.
+  async #writeNotes(request, id, appendOnly, nowIso) {
+    const body = await readJSON(request);
+    if (body === undefined) return jsonError(400, "bad_request", "Malformed JSON body.");
+    const cur = this.#notes(id);
+    let next;
+    try {
+      next = appendOnly ? applyAppend(cur, body, nowIso) : applyPut(cur, body, nowIso);
+    } catch (err) {
+      if (err instanceof NoteError) return jsonError(err.status, err.code, err.message);
+      throw err;
+    }
+    if (cur.rev > 0) {
+      this.#sql.exec("INSERT OR REPLACE INTO notes_history (id, rev, doc) VALUES (?, ?, ?)", id, cur.rev, JSON.stringify(cur));
+      this.#sql.exec(
+        "DELETE FROM notes_history WHERE id = ? AND rev <= (SELECT max(rev) FROM notes_history WHERE id = ?) - ?",
+        id,
+        id,
+        NOTES_HISTORY
+      );
+    }
+    this.#sql.exec(
+      `INSERT INTO notes (id, rev, doc) VALUES (?, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET rev = excluded.rev, doc = excluded.doc`,
+      id,
+      next.rev,
+      JSON.stringify(next)
+    );
+    return jsonResponse(200, next);
   }
 
   #setMeta(key, value) {
@@ -406,6 +475,17 @@ export class Fleet {
     if (matched.route === "cloud_pause") {
       if (request.method === "GET") return jsonResponse(200, this.cloudPause());
       return this.#putCloudPause(request, nowIso);
+    }
+
+    if (matched.route === "notes") {
+      const rows = this.#sql.exec("SELECT doc FROM notes ORDER BY id").toArray();
+      return jsonResponse(200, { notes: rows.map((row) => notesJSON(JSON.parse(row.doc))) });
+    }
+    if (matched.route === "host_notes" && request.method === "GET") {
+      return this.#getNotes(matched.rawId, url);
+    }
+    if (matched.route === "host_notes" || matched.route === "note_log") {
+      return this.#writeNotes(request, matched.rawId, matched.route === "note_log", nowIso);
     }
 
     if (matched.route === "usage") {

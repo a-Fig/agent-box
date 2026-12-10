@@ -81,6 +81,9 @@ type App struct {
 	// HTTP sends requests to boxd for the queue (queue.go); nil is
 	// http.DefaultClient. Tests replace it.
 	HTTP func(*http.Request) (*http.Response, error)
+	// EditFile opens a file in the user's editor and waits (box hosts notes
+	// edit); nil runs $VISUAL or $EDITOR.
+	EditFile func(path string) error
 	// dashboardURL overrides the derived boxd address for a configured job host.
 	dashboardURL string
 	// home is the App a host-scoped one (jobHostApp) came from: the default host's boxd, where

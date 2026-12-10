@@ -107,6 +107,53 @@ SIZES: dict[str, SizeSpec] = {
 }
 SIZE_ORDER = ("small", "medium", "large", "gpu")
 
+# The runner's own containers, which Modal bills like any Function (#362): the web endpoint, and
+# the supervisor each sandbox job runs in. agent_box_runner.py reserves them at these sizes.
+# Each is (request, limit) for memory: Modal kills a container at its memory limit, and these
+# hold whole bundles and logs, so the limit leaves room, and the estimate counts the limit.
+WEB_CPU_CORES = 0.5
+WEB_MEMORY_MIB = 512
+WEB_MEMORY_LIMIT_MIB = 2048
+SUPERVISOR_CPU_CORES = 0.25
+SUPERVISOR_MEMORY_MIB = 256
+SUPERVISOR_MEMORY_LIMIT_MIB = 1024
+# A job may use up to this many times its size's memory before Modal kills it, and the estimate
+# counts that much; a size's memory is about a quarter of its cost.
+JOB_MEMORY_LIMIT_FACTOR = 2
+# A sandbox's supervisor starts before its job does (spawn, image, Sandbox.create); this much of
+# that is counted on top of the job's own run time, erring high.
+SUPERVISOR_START_SEC = 60.0
+# Modal bills a container from its boot, which comes before a job's startedAt, and a Function's
+# container for its scaledown window after its last input (60 s by default). Every container's
+# estimate counts both (#362).
+CONTAINER_BOOT_SEC = 30.0
+SCALEDOWN_SEC = 60.0
+# How often the web container bills its uptime. Each write counts its boot and two intervals
+# ahead, so the time after its last write, and a slow write, are counted too.
+OVERHEAD_TICK_SEC = 60.0
+OVERHEAD_AHEAD_SEC = CONTAINER_BOOT_SEC + 2 * OVERHEAD_TICK_SEC
+
+
+def pinned(cores: float) -> tuple[float, float]:
+    """A Modal CPU (request, limit) pair holding a container to the cores it reserves.
+
+    Modal bills CPU and memory at the higher of the request and the use, and a container may
+    otherwise burst 16 cores past its request, so without the limit the cap's estimate could
+    run low (#362).
+    """
+    return (cores, cores)
+
+
+def memory_limit(request_mib: int, limit_mib: int) -> tuple[int, int]:
+    """A Modal memory (request, limit) pair; the estimate counts the limit (#362)."""
+    return (int(request_mib), int(limit_mib))
+
+
+def job_memory(size: str) -> tuple[int, int]:
+    """A job's memory request (its size) and limit (JOB_MEMORY_LIMIT_FACTOR times that)."""
+    mib = SIZES[size].memory_mib
+    return memory_limit(mib, mib * JOB_MEMORY_LIMIT_FACTOR)
+
 
 def utc_now(now: datetime | None = None) -> datetime:
     """Return an aware UTC datetime."""
@@ -634,11 +681,22 @@ def estimate_job_cost(
     spec = SIZES[size]
     mult = SANDBOX_CPU_MEM_MULTIPLIER if mode == "sandbox" else 1.0
 
-    cpu_cost = spec.cpu_cores * sec * CPU_CORE_SEC_USD * mult
-    mem_cost = spec.mem_gib * sec * MEM_GIB_SEC_USD * mult
-    gpu_cost = GPU_RATES_USD_PER_SEC[gpu_type] * sec if spec.gpu else 0.0
+    # The job's container is billed from its boot, and a Function's for its scaledown window
+    # after; a Sandbox is terminated when it ends. A sandbox job also bills its supervisor
+    # Function, which starts first and scales down after (#362).
+    billed = sec + CONTAINER_BOOT_SEC + (SCALEDOWN_SEC if mode == "function" else 0.0)
+    cpu_cost = spec.cpu_cores * billed * CPU_CORE_SEC_USD * mult
+    mem_cost = spec.mem_gib * JOB_MEMORY_LIMIT_FACTOR * billed * MEM_GIB_SEC_USD * mult
+    gpu_cost = GPU_RATES_USD_PER_SEC[gpu_type] * billed if spec.gpu else 0.0
+    supervisor_cost = (
+        function_cost_usd(
+            SUPERVISOR_CPU_CORES, SUPERVISOR_MEMORY_LIMIT_MIB, sec + SUPERVISOR_START_SEC + SCALEDOWN_SEC
+        )
+        if mode == "sandbox"
+        else 0.0
+    )
 
-    total_usd = round(cpu_cost + mem_cost + gpu_cost, 6)
+    total_usd = round(cpu_cost + mem_cost + gpu_cost + supervisor_cost, 6)
     cpu_sec = round(spec.cpu_cores * sec, 3)
     gpu_sec: float | int = round(sec, 3) if spec.gpu else 0
     return {
@@ -646,6 +704,42 @@ def estimate_job_cost(
         "cpuSec": cpu_sec,
         "gpuSec": gpu_sec,
     }
+
+
+def function_cost_usd(cpu_cores: float, memory_mib: float, duration_sec: float) -> float:
+    """Modal's 1x Function rate for a container reserving `cpu_cores` and `memory_mib`."""
+    sec = max(0.0, float(duration_sec))
+    return cpu_cores * sec * CPU_CORE_SEC_USD + (memory_mib / 1024.0) * sec * MEM_GIB_SEC_USD
+
+
+def runner_cost_id(container: str, task_id: str) -> str:
+    """The ledger ID under which one of the runner's own containers records its spend."""
+    safe = re.sub(r"[^a-z0-9-]", "-", task_id.lower())[:64] or "unknown"
+    return f"_runner-{container}-{safe}"
+
+
+def container_cost_by_month(
+    started: datetime,
+    now: datetime,
+    cpu_cores: float,
+    memory_mib: float,
+    ahead_sec: float = OVERHEAD_AHEAD_SEC,
+) -> dict[str, float]:
+    """A container's spend from `started` to `now + ahead_sec`, split by UTC month."""
+    start = utc_now(started)
+    end = utc_now(now).timestamp() + max(0.0, ahead_sec)
+    out: dict[str, float] = {}
+    cur = start.timestamp()
+    while cur < end:
+        at = datetime.fromtimestamp(cur, tz=timezone.utc)
+        if at.month == 12:
+            nxt = datetime(at.year + 1, 1, 1, tzinfo=timezone.utc).timestamp()
+        else:
+            nxt = datetime(at.year, at.month + 1, 1, tzinfo=timezone.utc).timestamp()
+        seg_end = min(end, nxt)
+        out[month_key(at)] = round(function_cost_usd(cpu_cores, memory_mib, seg_end - cur), 6)
+        cur = seg_end
+    return out
 
 
 def write_cost_record(

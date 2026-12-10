@@ -1,5 +1,6 @@
 import { createAccessVerifier, parseOwners } from "./access.js";
 import { Fleet } from "./fleet.js";
+import { MAX_NOTES_REQUEST_BYTES } from "./notes.js";
 import {
   HOST_ID_RE,
   MAX_BODY_BYTES,
@@ -139,6 +140,8 @@ const BODY_LIMITS = {
   host_state: MAX_BODY_BYTES,
   command_result: MAX_RESULT_REQUEST_BYTES,
   cloud_pause: MAX_PAUSE_BYTES,
+  host_notes: MAX_NOTES_REQUEST_BYTES,
+  note_log: MAX_NOTES_REQUEST_BYTES,
 };
 
 async function handleV1(request, env, url) {

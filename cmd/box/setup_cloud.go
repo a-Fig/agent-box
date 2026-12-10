@@ -35,7 +35,9 @@ const setupUsage = `usage:
   box setup modal --token-in <file|-> [--name modal] [--cap 25] [--max-concurrent 4]
           [--max-timeout 1h] [--mode function|sandbox] [--keep 5m] [--endpoint URL] [--dry-run]
                                             deploy the Modal cloud runner, set its budget, add it to hosts.json
-  box setup cloudflare [--dry-run]          deploy the free fleet controller, write controller.json
+  box setup cloudflare [--redeploy] [--dry-run]
+                                            deploy the free fleet controller, write controller.json;
+                                            --redeploy updates its code and keeps its tokens
   box setup manager --url https://<host>.<tailnet>.ts.net [--dry-run]
                                             make that host's boxd the fleet controller instead
 --dry-run prints every step and the config changes without running modal or
@@ -77,6 +79,7 @@ func runSetup(ctx context.Context, a *App, args []string, stdin io.Reader) int {
 	case "cloudflare":
 		o := cloudflareSetup{}
 		fs.BoolVar(&o.DryRun, "dry-run", false, "print the plan only")
+		fs.BoolVar(&o.Redeploy, "redeploy", false, "deploy the current code only; keep the tokens hosts have")
 		if fs.Parse(args[1:]) != nil || fs.NArg() != 0 {
 			fmt.Fprint(a.Err, setupUsage)
 			return 2
@@ -121,15 +124,21 @@ type modalSetup struct {
 const modalCostText = `box setup modal: what this costs
   - Modal's Starter plan includes $30 of free compute credit each month.
   - box caps the runner at $%.2f a month (--cap); at the cap it turns new runs
-    away to your other hosts and box status says "cap reached".
-  - The runner keeps no warm containers (min_containers=0), so idle time is $0.
+    away to your other hosts and box status says "cap reached". The cap is
+    box's own estimate, meant to err high: the jobs plus the runner's web
+    endpoint and sandbox supervisors, each counted at its CPU and memory
+    limits, at Modal's list rates. It isn't Modal's bill.
+  - The runner keeps no warm containers (min_containers=0). Its endpoint bills
+    only while it answers and for about a minute after.
   - --mode function (the default) bills Modal's 1x Functions rate; --mode
     sandbox bills about 3x for CPU and memory but lets box pull fetch files.
     A sandbox stays %s after its job (--keep) so box pull can copy from it,
     and that time is billed too.
-  - Spending past the free credit needs a card on file with Modal. With a card,
-    also set a workspace spend limit in Modal's dashboard: it holds even if
-    box's own cap is ever bypassed.
+  - Spending past the free credit needs a card on file with Modal.
+  - Set a hard limit in Modal too (Usage & Billing; an Owner or Manager can):
+    a workspace spend limit caps what you pay after credits, and Modal stops
+    workloads that would cost more. Set it at what you'd pay past the free
+    credit. It holds even if box's estimate is short.
 `
 
 func (a *App) setupModal(ctx context.Context, o modalSetup) error {
@@ -207,7 +216,7 @@ func (a *App) setupModal(ctx context.Context, o modalSetup) error {
 			return err
 		}
 		fmt.Fprint(out, lineDiff(before, after))
-		fmt.Fprintln(out, "8. remind you to set Modal's workspace spend limit")
+		fmt.Fprintln(out, "8. remind you to set a workspace spend limit in Modal")
 		return nil
 	}
 
@@ -274,13 +283,16 @@ func (a *App) setupModal(ctx context.Context, o modalSetup) error {
 		return fmt.Errorf("hosts.json no longer parses: %w", err)
 	}
 	fmt.Fprintln(out)
-	fmt.Fprintln(out, "Next: set a workspace spend limit in Modal's dashboard (Settings, Usage and")
-	fmt.Fprintln(out, "Billing) so Modal itself stops at your limit. box status shows the runner.")
+	fmt.Fprintln(out, "Next: set a workspace spend limit in Modal too, on its Usage & Billing page.")
+	fmt.Fprintln(out, "box's cap is an estimate; Modal's spend limit is the hard stop. box status")
+	fmt.Fprintln(out, "shows the runner.")
 	return nil
 }
 
 type cloudflareSetup struct {
 	DryRun bool
+	// Redeploy runs wrangler deploy alone. Secrets survive a deploy, so hosts keep their tokens.
+	Redeploy bool
 }
 
 const cloudflareCostText = `box setup cloudflare: what this costs
@@ -301,15 +313,39 @@ func (a *App) setupCloudflare(ctx context.Context, o cloudflareSetup) error {
 	clientTokenFile := filepath.Join(dir, "controller-client-token")
 	hostTokenFile := filepath.Join(dir, "controller-host-token")
 	out := a.Out
-	fmt.Fprint(out, cloudflareCostText)
-	fmt.Fprintln(out)
+	var current string
+	if o.Redeploy {
+		var c struct{ URL string }
+		data, err := os.ReadFile(controllerPath)
+		if err == nil {
+			err = json.Unmarshal(data, &c)
+		}
+		if err != nil && !os.IsNotExist(err) {
+			return fmt.Errorf("read %s: %w", controllerPath, err)
+		}
+		current = workerURLRe.FindString(c.URL)
+		if current == "" {
+			return fmt.Errorf("--redeploy updates a Worker that box setup cloudflare deployed, and %s names none (a host's boxd as manager is updated with boxd)", controllerPath)
+		}
+	} else {
+		fmt.Fprint(out, cloudflareCostText)
+		fmt.Fprintln(out)
+	}
 
+	if o.DryRun && o.Redeploy {
+		fmt.Fprintln(out, "dry run: nothing below runs.")
+		fmt.Fprintln(out, "1. run: wrangler --version (or npx --yes "+wranglerPin+" when wrangler isn't installed)")
+		fmt.Fprintln(out, "2. run: wrangler whoami (wrangler login first if it says you're not signed in)")
+		fmt.Fprintf(out, "3. write the worker (%s) and the dashboard's page to a temporary directory\n", strings.Join(embeddedNames(cfworker.FS), ", "))
+		fmt.Fprintf(out, "4. run: wrangler deploy --keep-vars, which updates %s and keeps its tokens and vars\n", current)
+		return nil
+	}
 	if o.DryRun {
 		fmt.Fprintln(out, "dry run: nothing below runs.")
 		fmt.Fprintln(out, "1. run: wrangler --version (or npx --yes "+wranglerPin+" when wrangler isn't installed)")
 		fmt.Fprintln(out, "2. run: wrangler whoami (wrangler login first if it says you're not signed in)")
 		fmt.Fprintf(out, "3. write the worker (%s) and the dashboard's page to a temporary directory\n", strings.Join(embeddedNames(cfworker.FS), ", "))
-		fmt.Fprintln(out, "4. run: wrangler deploy")
+		fmt.Fprintln(out, "4. run: wrangler deploy --keep-vars")
 		fmt.Fprintln(out, "5. make HOST_TOKEN and CLIENT_TOKEN (32 random bytes each)")
 		fmt.Fprintln(out, "6. run: wrangler secret put HOST_TOKEN, then CLIENT_TOKEN (each token on stdin)")
 		fmt.Fprintf(out, "7. write %s and %s (mode 0600)\n", clientTokenFile, hostTokenFile)
@@ -342,8 +378,10 @@ func (a *App) setupCloudflare(ctx context.Context, o cloudflareSetup) error {
 		return err
 	}
 	defer os.RemoveAll(tmp)
-	fmt.Fprintln(out, "deploying the controller: wrangler deploy")
-	r, err = wr(worker, nil, "deploy")
+	// --keep-vars: wrangler otherwise deletes vars the embedded config lacks, such as the
+	// dashboard's ACCESS_TEAM and OWNERS when they were set in Cloudflare's dashboard.
+	fmt.Fprintln(out, "deploying the controller: wrangler deploy --keep-vars")
+	r, err = wr(worker, nil, "deploy", "--keep-vars")
 	if err != nil {
 		return fmt.Errorf("wrangler deploy: %w", err)
 	}
@@ -355,6 +393,13 @@ func (a *App) setupCloudflare(ctx context.Context, o cloudflareSetup) error {
 		return errors.New("wrangler deploy didn't print a workers.dev URL; check the worker's route in Cloudflare's dashboard")
 	}
 	fmt.Fprintln(out, "controller:", url)
+	if o.Redeploy {
+		if url != current {
+			return fmt.Errorf("wrangler deployed %s, but %s names %s; that Worker has no tokens yet: check wrangler's account, or run box setup cloudflare without --redeploy", url, controllerPath, current)
+		}
+		fmt.Fprintln(out, "updated; the tokens hosts have still work.")
+		return nil
+	}
 	tokens := map[string]string{}
 	for _, name := range []string{"HOST_TOKEN", "CLIENT_TOKEN"} {
 		tok, err := randomToken()
@@ -401,6 +446,7 @@ On each host (the PC's agents distro):
      up to 40 characters. If they differ, set "controller_id" on that host.
 %s
 Running box setup cloudflare again makes new tokens; copy the host token again.
+To update the controller's code and keep its tokens: box setup cloudflare --redeploy.
 The dashboard at the controller's URL answers only after you put Cloudflare
 Access in front of it: controller/README.md, "Deploy".
 `, hostTokenFile, indent(strings.TrimSpace(string(snippet)), "     "))

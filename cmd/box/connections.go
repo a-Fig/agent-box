@@ -639,6 +639,12 @@ func (a *App) connectionsCall(ctx context.Context) func(op, arg string) (any, er
 				return connResult{Log: strings.TrimSpace(log.String()), Error: err.Error()}, nil
 			}
 			return connResult{OK: true, Log: strings.TrimSpace(log.String())}, nil
+		case "agents":
+			c, err := a.JoinConfig(io.Discard)
+			if err != nil {
+				return nil, err
+			}
+			return joinStatus(c), nil
 		case "new", "service":
 			// Boxes' New box (#462) and its Service (#463). Outside the mutex: a launch touches
 			// no hosts.json or setup state, and box already handles launches at the same time.
@@ -696,6 +702,18 @@ func (a *App) connectionsCall(ctx context.Context) func(op, arg string) (any, er
 			code = runHosts(ctx, &app, args)
 		case "remove":
 			code = runHosts(ctx, &app, []string{"remove", req.Name})
+		case "join", "leave":
+			// The Agents section (#466): box join, or box join --leave, for every agent it finds.
+			c, err := a.JoinConfig(app.Out)
+			if err == nil {
+				jctx, cancel := context.WithTimeout(ctx, joinTimeout)
+				err = join(jctx, c, op == "leave")
+				cancel()
+			}
+			if err != nil {
+				// join gathers one error per agent; each is part of the answer.
+				return connResult{Log: strings.TrimSpace(log.String()), Error: strings.ReplaceAll(err.Error(), "\n", "; ")}, nil
+			}
 		case "stop", "resume":
 			// A cloud host's page (#459): box cloud stop or resume, then a fresh probe, so the page
 			// shows the runner paused and its jobs gone without waiting for an agent's next run.
@@ -721,6 +739,9 @@ func (a *App) connectionsCall(ctx context.Context) func(op, arg string) (any, er
 		return res, nil
 	}
 }
+
+// joinTimeout bounds a join or leave from the page: a few claude and codex mcp calls.
+const joinTimeout = 2 * time.Minute
 
 // newBoxTimeout bounds box new or box service add from the page: a launch, its retries and any
 // room it makes, and a service's start.

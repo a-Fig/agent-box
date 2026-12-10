@@ -115,6 +115,38 @@ func (c *Client) SetCloudPause(ctx context.Context, paused bool, by string) (Clo
 	return out, nil
 }
 
+// Notes calls GET /v1/notes: every host's notes (#478).
+func (c *Client) Notes(ctx context.Context) (NotesResponse, error) {
+	var out NotesResponse
+	if err := c.doJSON(ctx, http.MethodGet, "/v1/notes", true, nil, &out); err != nil {
+		return NotesResponse{}, err
+	}
+	return out, nil
+}
+
+// PutNotes calls PUT /v1/hosts/{id}/notes with the client token. A notes
+// change since req.Rev is an *APIError with status 409.
+func (c *Client) PutNotes(ctx context.Context, id string, req PutNotesRequest) (HostNotes, error) {
+	return c.writeNotes(ctx, http.MethodPut, "/v1/hosts/"+id+"/notes", req)
+}
+
+// AppendNote calls POST /v1/hosts/{id}/notes/log with the client token.
+func (c *Client) AppendNote(ctx context.Context, id string, req AppendNoteRequest) (HostNotes, error) {
+	return c.writeNotes(ctx, http.MethodPost, "/v1/hosts/"+id+"/notes/log", req)
+}
+
+func (c *Client) writeNotes(ctx context.Context, method, path string, req any) (HostNotes, error) {
+	body, err := json.Marshal(req)
+	if err != nil {
+		return HostNotes{}, fmt.Errorf("controller: encode notes: %w", err)
+	}
+	var out HostNotes
+	if err := c.doJSON(ctx, method, path, true, body, &out); err != nil {
+		return HostNotes{}, err
+	}
+	return out, nil
+}
+
 func (c *Client) doJSON(ctx context.Context, method, path string, auth bool, reqBody []byte, dst any) error {
 	base := strings.TrimRight(strings.TrimSpace(c.URL), "/")
 	if base == "" {

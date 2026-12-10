@@ -30,7 +30,7 @@ pages before relying on them.
 
 | | Free part | What needs a card |
 | --- | --- | --- |
-| Modal runner | Modal's Starter plan includes $30 of compute credit a month. box caps the runner at $25 a month by default, and it keeps no warm containers (`min_containers=0`), so an idle runner costs nothing. | Spending past the monthly credit. With a card on file, also set Modal's workspace spend limit (below). |
+| Modal runner | Modal's Starter plan includes $30 of compute credit a month. box caps the runner at $25 a month by default, and it keeps no warm containers (`min_containers=0`), so an idle runner costs nothing; its endpoint bills while it answers and for about a minute after. | Spending past the monthly credit. Set a hard limit in Modal too (below). |
 | Fleet controller | Workers Free: 100,000 requests a day and SQLite Durable Objects, with no D1, KV or R2. A host sends about 2,000 to 3,000 requests a day, so a handful of hosts fit. | Nothing. Past the daily limit Cloudflare refuses requests until the next day; it doesn't bill. |
 
 Modal bills two ways, chosen by the host's `mode`:
@@ -48,7 +48,22 @@ Several limits stack, so one mistake doesn't become a bill:
 
 - **`capUSD`** (default 25): the runner's monthly cap. Once spent plus running cost reaches it,
   the runner answers `402 budget` and `box run` moves on to your other hosts (exit 75 if none can
-  take the run). `box status` shows "cap reached".
+  take the run). `box status` shows "cap reached". Spent is the runner's own estimate at Modal's
+  list rates (`provision/modal/rates.py`), meant to err high (#362). It counts:
+  - each job's container, from its boot (30 s allowed) and, for a Function, through its 60 s
+    scaledown after the job;
+  - for a sandbox job, its supervisor Function, from a minute before the job through its
+    scaledown;
+  - the runner's web endpoint, for as long as its container is up, plus its boot and two
+    minutes ahead.
+
+  Modal bills CPU and memory at the higher of what a container reserves and what it uses, so
+  the runner gives every container limits (`(request, limit)` pairs) and the estimate counts
+  them: CPU is held to what each container reserves, and a job's memory may reach twice its
+  size's (the runner's own containers get more room, since they hold whole bundles and logs). A job past its memory
+  limit is killed. Modal's own bill can still differ, since it adds things box
+  doesn't see. Modal's billing report can't replace the estimate: it is for Team and
+  Enterprise plans only, and reports only whole days or hours.
 - **`warnAt`** (default 0.75): the fraction of the cap at which `box status` shows "warning".
 - **`maxConcurrent`** (default 4): most runs at once; more get `409 busy` and go elsewhere.
 - **`maxTimeoutSec`** (default 3600): the longest run allowed; asking for more is refused.
@@ -57,8 +72,14 @@ Several limits stack, so one mistake doesn't become a bill:
   entry an older `box setup modal` wrote at `-1` ties with an overflow host, which wins the tie.
 - **`box cloud pause | resume | stop [--host modal]`**: pause turns new runs away at once,
   resume undoes it, stop pauses and cancels every running job.
-- **Modal's workspace spend limit**, in Modal's dashboard under Settings. This is the backstop
-  box can't bypass: set it whenever a card is on file.
+- **A hard limit in Modal itself.** It's the backstop box can't bypass, and it holds even if
+  box's estimate is short. A workspace Owner or Manager sets it on Modal's Usage & Billing page
+  ([Modal's budgets guide](https://modal.com/docs/guide/budgets)):
+  - a **workspace spend limit** caps what you pay after credits: at that limit, Modal stops
+    workloads that would cost more out of pocket. Set one at what you are willing to pay
+    past the free credit. Without a custom one, Modal uses the cycle's usage limit minus credits.
+  - a **workspace budget**, shown as the usage limit, caps all usage in the billing cycle,
+    counted before credits. Modal calls it the workspace's hard outer cap.
 
 `box setup modal` sets `capUSD`, `maxConcurrent`, `maxTimeoutSec`, `keepSec` and `mode` through
 the runner's `PUT /v1/config`; running it again with new flags changes them.
@@ -97,7 +118,8 @@ What it does:
 5. Adds the host to `hosts.json`, keeping every existing host and field. Without a
    `hosts.json`, box used only the default host (`BOX_REMOTE`, `pc`), so that host goes in first.
    Re-running updates the entry's endpoint, token file and mode and keeps its priority.
-6. Reminds you to set Modal's workspace spend limit.
+6. Reminds you to set a hard limit in Modal too: a workspace spend limit (Budget guardrails,
+   above).
 
 Then `box status` lists the runner, and `box run` sends work there when owned hosts can't take
 it.
@@ -128,13 +150,15 @@ uses `npx --yes wrangler@4.135.0`, the version `controller/package.json` pins.
 ```sh
 box setup cloudflare --dry-run
 box setup cloudflare
+box setup cloudflare --redeploy   # later: new controller code, same tokens
 ```
 
 What it does:
 
 1. Explains the costs above and checks `wrangler whoami`.
 2. Writes the worker's source and the dashboard's page (both embedded in `box`) to a temporary
-   directory, laid out as in this repository, and runs `wrangler deploy` there.
+   directory, laid out as in this repository, and runs `wrangler deploy --keep-vars` there
+   (vars such as `ACCESS_TEAM` set in Cloudflare's dashboard stay).
 3. Makes two tokens of 32 random bytes each, `HOST_TOKEN` (hosts write state) and
    `CLIENT_TOKEN` (clients read it), and stores each with `wrangler secret put`, passing the
    token on stdin, never as an argument.
@@ -156,7 +180,11 @@ On each host (for the PC, inside its `agents` distro):
 
 From then on, when a host doesn't answer, `box status` shows its last state from the controller,
 and makes no controller requests while every host answers. Running `box setup cloudflare` again
-makes new tokens, so the host token has to be copied again.
+makes new tokens, so the host token has to be copied again. To update the Worker to the code in
+this `box` (new routes such as host notes, #478), run `box setup cloudflare --redeploy`: it runs
+only that deploy, which keeps the Worker's secrets and vars, so hosts, `controller.json` and the
+dashboard keep working. It refuses when `controller.json` names no `workers.dev` URL, and stops
+with an error when the deploy lands on a different URL, since that Worker has no tokens.
 
 ## A host as the fleet manager
 
@@ -203,7 +231,8 @@ Running `box setup manager` again keeps the token files that exist, including on
 `box setup cloudflare`, so moving from the Worker only changes each host's `url`. Delete them first
 to make new ones.
 
-The cloud pause is kept in `/var/lib/agent-box/cloud-pause.json`. `"pause_file"` in the
-`manager` block moves it, but only to somewhere under `/var/lib/agent-box`, the one place boxd
-can write. Moving it drops a pause that was set. A host-run manager doesn't serve the
+The cloud pause is kept in `/var/lib/agent-box/cloud-pause.json`, and host notes (#478) in
+`/var/lib/agent-box/notes.json`. `"pause_file"` and `"notes_file"` in the `manager` block move
+them, but only to somewhere under `/var/lib/agent-box`, the one place boxd can write. Moving
+either drops what it held. A host-run manager doesn't serve the
 dashboard's `/api/*` across hosts yet. The PC's own dashboard works as before.
