@@ -895,7 +895,14 @@ func endedMessage(r jobRecord, e jobEnd) string {
 	msg := head + ". " + fromBox + "\n"
 	passed := e.Code == 0 && !failed && testsPassed(digest)
 	if passed {
-		msg = head + ": " + strings.Join(strings.Split(digest, "\n"), "; ") + ". " + fromBox + "\n"
+		// Only each report's head line: the skipped tests it names (#317) are box_job's.
+		var heads []string
+		for _, l := range strings.Split(digest, "\n") {
+			if !strings.HasPrefix(l, " ") {
+				heads = append(heads, l)
+			}
+		}
+		msg = head + ": " + strings.Join(heads, "; ") + ". " + fromBox + "\n"
 	}
 	if note := pausedNote(e.Paused); note != "" {
 		msg += note + "\n" // right after the first line: an exit 0 may not be clean (#319)

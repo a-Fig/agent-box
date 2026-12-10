@@ -16,7 +16,9 @@ type vitestReport struct {
 	NumFailedTests  int  `json:"numFailedTests"`
 	NumPendingTests int  `json:"numPendingTests"`
 	NumTodoTests    int  `json:"numTodoTests"`
-	TestResults     []struct {
+	// Skipped is vitestReduce's: the first skipped or todo tests' full names.
+	Skipped     []string `json:"skipped"`
+	TestResults []struct {
 		Name             string `json:"name"`
 		Status           string `json:"status"`
 		Message          string `json:"message"`
@@ -61,6 +63,7 @@ func vitestDigest(report string, max int) string {
 	d := writer{max: max}
 	if r.NumFailedTests == 0 && broken == 0 {
 		d.head(fmt.Sprintf("PASS: %d tests passed%s (vitest)", r.NumPassedTests, skipped(skip)))
+		vitestSkips(&d, skip, r)
 		return d.String()
 	}
 	h := fmt.Sprintf("FAIL: %d of %d tests failed%s", r.NumFailedTests, *r.NumTotalTests, skipped(skip))
@@ -100,7 +103,32 @@ func vitestDigest(report string, max int) string {
 	if n := r.NumFailedTests - listed; n > 0 {
 		d.dropped += n
 	}
+	vitestSkips(&d, skip, r)
 	return d.String()
+}
+
+// vitestSkips names the skipped and todo tests when there are few (#317), as goSkips
+// does. vitest gives no reason. A whole report has them in its results, and the box's
+// cut-down one in skipped.
+func vitestSkips(d *writer, n int, r vitestReport) {
+	if n == 0 || n > skipNames {
+		return
+	}
+	names := r.Skipped
+	if names == nil {
+		for _, f := range r.TestResults {
+			for _, a := range f.AssertionResults {
+				if a.Status == "pending" || a.Status == "skipped" || a.Status == "todo" {
+					names = append(names, a.FullName)
+				}
+			}
+		}
+	}
+	for _, name := range names {
+		if !d.line("  skipped " + name) {
+			return
+		}
+	}
 }
 
 func firstLine(s string) string {
