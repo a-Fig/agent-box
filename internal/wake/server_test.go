@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"strings"
 	"sync"
 	"testing"
@@ -59,9 +60,12 @@ func (o ownerClient) RoundTrip(r *http.Request) (*http.Response, error) {
 	return http.DefaultTransport.RoundTrip(r)
 }
 
+// fromServe vouches for every connection, as if tailscale serve had made them all.
+func fromServe(netip.AddrPort, netip.AddrPort) (bool, error) { return true, nil }
+
 func testWaker(t *testing.T, read *fakeReader, now *time.Time) Client {
 	t.Helper()
-	srv := &Server{Owners: []string{" Owner@Example.com "}, Read: read, Now: func() time.Time { return *now }}
+	srv := &Server{Owners: []string{" Owner@Example.com "}, ViaServe: fromServe, Read: read, Now: func() time.Time { return *now }}
 	ts := httptest.NewServer(srv.Handler())
 	t.Cleanup(ts.Close)
 	return Client{URL: ts.URL, HTTP: &http.Client{Transport: ownerClient{"owner@example.com"}}}
@@ -123,7 +127,7 @@ func TestServerWhenTheMachineCannotBeRead(t *testing.T) {
 	// reading, is logged, and is read again after stateFor.
 	read := &fakeReader{upErr: errors.New("wsl.exe: not found")}
 	var logged []string
-	srv := &Server{Owners: []string{"owner@example.com"}, Read: read, Now: func() time.Time { return now },
+	srv := &Server{Owners: []string{"owner@example.com"}, ViaServe: fromServe, Read: read, Now: func() time.Time { return now },
 		Logf: func(format string, args ...any) { logged = append(logged, fmt.Sprintf(format, args...)) }}
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
@@ -179,7 +183,7 @@ func TestServerCountsFromTheEndOfAReading(t *testing.T) {
 
 func TestServerLetsOnlyOwnersIn(t *testing.T) {
 	read := &fakeReader{}
-	h := (&Server{Owners: []string{"owner@example.com"}, Read: read}).Handler()
+	h := (&Server{Owners: []string{"owner@example.com"}, ViaServe: fromServe, Read: read}).Handler()
 	for name, c := range map[string]struct {
 		remote, login, method, path string
 		want                        int
@@ -210,8 +214,63 @@ func TestServerLetsOnlyOwnersIn(t *testing.T) {
 	r.RemoteAddr = "127.0.0.1:5000"
 	r.Header.Set(LoginHeader, "owner@example.com")
 	w := httptest.NewRecorder()
-	(&Server{Read: read}).Handler().ServeHTTP(w, r)
+	(&Server{ViaServe: fromServe, Read: read}).Handler().ServeHTTP(w, r)
 	if w.Code != 403 {
 		t.Errorf("no owners: %d, want 403", w.Code)
+	}
+}
+
+// The login header is believed only on a connection tailscale serve made. Any program on
+// the machine reaches the waker's loopback port and can send the header itself: with the
+// owner's login it used to get a 200.
+func TestServerBelievesTheLoginOnlyFromServe(t *testing.T) {
+	read := &fakeReader{}
+	var logged []string
+	for name, c := range map[string]struct {
+		via  func(peer, local netip.AddrPort) (bool, error)
+		want int
+		logs bool
+	}{
+		"serve made the connection": {fromServe, 200, false},
+		"a local program made it":   {func(netip.AddrPort, netip.AddrPort) (bool, error) { return false, nil }, 403, false},
+		"it can't be told":          {func(netip.AddrPort, netip.AddrPort) (bool, error) { return false, errors.New("no table") }, 403, true},
+		"yes, but with an error":    {func(netip.AddrPort, netip.AddrPort) (bool, error) { return true, errors.New("half read") }, 403, true},
+		"nothing to ask":            {nil, 403, false},
+	} {
+		logged = nil
+		srv := &Server{Owners: []string{"owner@example.com"}, ViaServe: c.via, Read: read,
+			Logf: func(f string, a ...any) { logged = append(logged, fmt.Sprintf(f, a...)) }}
+		ts := httptest.NewServer(srv.Handler())
+		// A real connection, with the owner's login forged the way a local program would.
+		req, _ := http.NewRequest("GET", ts.URL+"/v1/state", nil)
+		req.Header.Set(LoginHeader, "owner@example.com")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		ts.Close()
+		if resp.StatusCode != c.want || (len(logged) > 0) != c.logs {
+			t.Errorf("%s: %d, want %d; logged %q", name, resp.StatusCode, c.want, logged)
+		}
+	}
+	if read.upCalls != 1 {
+		t.Errorf("%d readings: only serve's request may read the machine", read.upCalls)
+	}
+	// ViaServe is asked about the caller's end and the waker's own.
+	var peer, local netip.AddrPort
+	srv := &Server{Owners: []string{"owner@example.com"}, Read: read, ViaServe: func(p, l netip.AddrPort) (bool, error) {
+		peer, local = p, l
+		return true, nil
+	}}
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+	resp, err := http.Get(ts.URL + "/v1/state")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if want := strings.TrimPrefix(ts.URL, "http://"); local.String() != want || !peer.Addr().IsLoopback() || peer.Port() == 0 || peer == local {
+		t.Errorf("asked about %s -> %s, want a loopback caller -> %s", peer, local, want)
 	}
 }

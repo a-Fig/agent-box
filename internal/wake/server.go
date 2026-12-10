@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net"
 	"net/http"
+	"net/netip"
 	"strings"
 	"sync"
 	"time"
@@ -19,7 +20,8 @@ type Reader interface {
 }
 
 // LoginHeader is the header `tailscale serve` sets to the caller's tailnet login, as for
-// boxd (internal/boxd): it strips any copy the client sent.
+// boxd (internal/boxd): it strips any copy the client sent. A program on the machine that
+// connects to the waker itself can send it too, which is what Server.ViaServe is for.
 const LoginHeader = "Tailscale-User-Login"
 
 // stateFor is how long one reading answers every caller: a burst of box commands costs the
@@ -34,8 +36,13 @@ const readTimeout = 10 * time.Second
 type Server struct {
 	// Owners are the tailnet logins allowed in. Empty lets nobody in.
 	Owners []string
-	Read   Reader
-	Now    func() time.Time // nil is time.Now
+	// ViaServe says whether `tailscale serve` made the connection from peer to local (the
+	// waker's own end). The login header is believed only then: every program on the
+	// machine reaches loopback and can send the header itself. An error means it couldn't
+	// tell, and the request is refused. Nil refuses every request.
+	ViaServe func(peer, local netip.AddrPort) (bool, error)
+	Read     Reader
+	Now      func() time.Time // nil is time.Now
 	// Logf, when set, is told why a reading failed.
 	Logf func(format string, args ...any)
 
@@ -79,8 +86,8 @@ func (s *Server) Handler() http.Handler {
 		json.NewEncoder(w).Encode(st)
 	})
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		host, _, err := net.SplitHostPort(r.RemoteAddr)
-		if ip := net.ParseIP(host); err != nil || ip == nil || !ip.IsLoopback() {
+		peer, err := netip.ParseAddrPort(r.RemoteAddr)
+		if err != nil || !peer.Addr().Unmap().IsLoopback() || !s.viaServe(peer, r) {
 			http.Error(w, "the waker answers only through tailscale serve", http.StatusForbidden)
 			return
 		}
@@ -90,6 +97,22 @@ func (s *Server) Handler() http.Handler {
 		}
 		mux.ServeHTTP(w, r)
 	})
+}
+
+// viaServe asks ViaServe about r's connection, and logs when it couldn't tell.
+func (s *Server) viaServe(peer netip.AddrPort, r *http.Request) bool {
+	if s.ViaServe == nil {
+		return false
+	}
+	var local netip.AddrPort
+	if a, ok := r.Context().Value(http.LocalAddrContextKey).(net.Addr); ok {
+		local, _ = netip.ParseAddrPort(a.String())
+	}
+	ok, err := s.ViaServe(peer, local)
+	if err != nil {
+		s.logf("boxwake: refused a request: can't tell whether tailscale serve made it: %v", err)
+	}
+	return ok && err == nil
 }
 
 // state is the runtime's state. One reading, good or failed, answers every caller for

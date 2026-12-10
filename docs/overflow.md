@@ -21,7 +21,16 @@ teardown, the idle shutdown and the installer are later steps of #439, and aren'
 
 `boxwake` listens on loopback (`127.0.0.1:7790`). `tailscale serve` puts it on the tailnet over
 HTTPS and adds the caller's tailnet login, and `boxwake` answers only logins on its owner list,
-as boxd does. A request that didn't come through loopback, or carries no listed login, gets 403.
+as boxd does.
+
+`tailscale serve` is the only way in. Every program on the machine reaches a loopback port and
+can send the login header itself, so `boxwake` believes the header only on a connection
+Tailscale made: it looks the connection up in Windows's TCP table and checks that the process
+at the other end is the Tailscale service or the worker that service starts (2026-12-09: the
+proxy's connections belong to the worker). Anything else gets 403: a program on the machine
+whatever it sends, a browser page, another account, and any request when Tailscale isn't
+running or the owner can't be told. That check is one table read and one service query a
+request, and it is why `listen` must be IPv4.
 
 Its config is `boxwake.json`, beside the tray's `boxtray.json` (`%APPDATA%\agent-box` on Windows):
 
@@ -35,7 +44,7 @@ Its config is `boxwake.json`, beside the tray's `boxtray.json` (`%APPDATA%\agent
 - `distro` is the WSL distro that holds this host's runtime. `boxwake` looks at that one distro
   and no other.
 - `owners` are the tailnet logins allowed to ask. Empty lets nobody in.
-- `listen` (default `127.0.0.1:7790`) must be a loopback address.
+- `listen` (default `127.0.0.1:7790`) must be an IPv4 loopback address.
 - `disk` is a folder (not a file) on the drive that holds the distro's disk, for the free-space
   reading. The default is the system drive. One that can't be read stops `boxwake` at start.
 
@@ -64,9 +73,6 @@ Its config is `boxwake.json`, beside the tray's `boxtray.json` (`%APPDATA%\agent
   has no distro of that name (a mistyped `distro`, or `boxwake` started under another account;
   WSL's distros are per account). `box` treats anything but 200 as a waker that didn't answer and
   probes the host as it would any other.
-- Anyone who can reach the machine's loopback can ask while claiming a login, as with boxd. That
-  shows only this state. It gets a check on the request's host name before the waker can start
-  anything.
 
 On the `box` side, the host's `hosts.json` entry names the waker:
 `box hosts set <name> --wake https://<host>.<tailnet>.ts.net:7790`.
