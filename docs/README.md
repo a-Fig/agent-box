@@ -13,6 +13,7 @@ These pages explain the choices behind them and what to check when they do not w
 | Run work and follow it | [box.md](box.md) | [queue.md](queue.md) when a run waits, [DESIGN.md](DESIGN.md) for push, digest and box lifetime |
 | Keep a small server running on the host | [services.md](services.md) | [ports.md](ports.md) for how its port reaches your devices |
 | Open a server running in a box | [ports.md](ports.md) | [ui.md](ui.md#who-may-look-and-act) for the owner check it shares |
+| Lend a machine you also use | [overflow.md](overflow.md) | [box.md](box.md) for the role, priority and waker settings in `hosts.json` |
 | Use the dashboard or modes | [ui.md](ui.md) | [DESIGN.md](DESIGN.md) for tray enforcement and memory |
 | Work out why a run did not start | [Start with `box status`](#when-something-does-not-work) below | [queue.md](queue.md) for a waiting run, [ui.md](ui.md) when the PC cannot be reached, [testing.md](testing.md) for the live checks |
 | Change or test agent-box | [testing.md](testing.md) | [releasing.md](releasing.md) before shipping, [pr-media.md](pr-media.md) for pictures in a pull request |

@@ -103,7 +103,7 @@ An issue's labels say where it stands without opening it.
 
 ## Layout
 
-`cmd/box` CLI + MCP · `cmd/boxtray` tray · `internal/mode` mode logic · `internal/boxd` dashboard server and reaper ·
+`cmd/box` CLI + MCP · `cmd/boxtray` tray · `cmd/boxwake` an overflow host's waker (`docs/overflow.md`) · `internal/mode` mode logic · `internal/boxd` dashboard server and reaper ·
 `internal/dash` the dashboard's contract, fixtures, devserver and page ·
 `provision/` PC setup · `docs/`.
 
