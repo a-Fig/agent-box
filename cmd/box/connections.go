@@ -21,6 +21,7 @@ import (
 	"github.com/a-Fig/agent-box/internal/controller"
 	"github.com/a-Fig/agent-box/internal/mode"
 	"github.com/a-Fig/agent-box/internal/update"
+	"github.com/a-Fig/agent-box/internal/version"
 )
 
 // Connections (#410): everything box can run on, in one list, and how each is added, changed and
@@ -998,9 +999,11 @@ var makeUpdater = newUpdater
 // channel, the latest release its last check found and when, and whether box.old is there to
 // roll back to. It reads update.json and asks GitHub nothing. Skip is the release a rollback left
 // behind, which the hourly check passes over; NoUpdate, that AGENT_BOX_NO_UPDATE is set where box
-// app runs, as it most likely is for box mcp too.
+// app runs, as it most likely is for box mcp too. Running is the build this process runs, which
+// is older than Version once an update installs while box app is open.
 type selfState struct {
 	Version  string    `json:"version"` // "" for a dev build
+	Running  string    `json:"running,omitempty"`
 	Channel  string    `json:"channel"`
 	Latest   string    `json:"latest,omitempty"`
 	Checked  time.Time `json:"checked,omitzero"`
@@ -1015,7 +1018,7 @@ func selfInfo(ctx context.Context, updaterFor func(io.Writer) (*updater, error))
 		return selfState{}, err
 	}
 	s := u.readStamp()
-	st := selfState{Version: u.installed(ctx), Channel: s.Channel, Checked: s.Checked, Skip: s.Skip,
+	st := selfState{Version: u.installed(ctx), Running: version.Tag, Channel: s.Channel, Checked: s.Checked, Skip: s.Skip,
 		NoUpdate: update.EnvOff(os.Getenv(update.NoUpdateEnv))}
 	// A channel change clears Checked and keeps the last channel's Latest, which this one may not
 	// install.

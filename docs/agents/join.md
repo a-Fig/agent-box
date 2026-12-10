@@ -12,8 +12,8 @@ what it changes:
 - **A program, `box`.** It is downloaded from GitHub's latest stable release of a-Fig/agent-box,
   checked against the release's SHA-256 checksums, and put in `~/.local/bin` (on Windows,
   `%USERPROFILE%\.local\bin`, which is also added to the user PATH). No sudo or admin rights.
-- **It updates itself.** While an agent runs `box mcp`, it checks GitHub hourly and installs a newer
-  stable release, checksum checked; `box update --rollback` swaps the previous one back.
+- **It updates itself.** While an agent runs `box mcp`, or `box app` is open, it checks GitHub hourly
+  and installs a newer stable release, checksum checked; `box update --rollback` swaps the previous one back.
   `AGENT_BOX_NO_UPDATE=1` in the environment turns this off.
 - **The agents get six tools.** `box join` registers `box mcp` as a user-scope MCP server, for every
   project, with each agent installed here (its CLI on PATH, or its config folder present): Claude

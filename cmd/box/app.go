@@ -142,16 +142,22 @@ func runApp(ctx context.Context, a *App, fs *flag.FlagSet, args []string) int {
 		return fail(err)
 	}
 	if *wait {
+		// The window is box app's long-running process, so it runs box mcp's hourly check too
+		// (#551). What it installs is used by CLI calls and the next launch; Settings says so.
+		go autoUpdate(ctx, a)
 		if err := desktop.Run(ctx, desktop.Options{URL: page, Open: a.Browse, Debug: *devtools, Connections: a.connectionsCall(ctx)}); err != nil {
 			return fail(err)
 		}
 		return 0
 	}
 
+	// Found before the check, so the window starts from the path, not wherever the old build went.
 	exe, err := os.Executable()
 	if err != nil {
 		return fail(err)
 	}
+	// The window starts from the box on disk, so a release installed here is what it runs.
+	appCheck(ctx, a)
 	if !*fromLauncher {
 		putLauncher(a, exe)
 	}

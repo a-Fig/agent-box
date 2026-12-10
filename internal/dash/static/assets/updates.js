@@ -137,7 +137,7 @@ function updatesRow(m, row, title) {
 const inApp = () => typeof window.boxConnections === "function";
 const LAPTOP_CHOICES = [
   ["off", "Off", "Nothing installs on its own; a press here or box update installs the latest stable release."],
-  ["stable", "On", "Stable releases install on their own: box mcp checks hourly while an agent session runs."],
+  ["stable", "On", "Stable releases install on their own: box app and box mcp check hourly while they run."],
   ["nightly", "On, nightly", "Nightlies install too, at the same hourly check."],
 ];
 // info is what box said (selfState); asked, whether this visit to Settings has asked yet; seq
@@ -165,7 +165,8 @@ function outLine(i) {
   if (!i.latest || !i.version) return null;
   if (newer(i.version, i.latest)) return "Newer than " + i.latest + ", the latest on this channel.";
   if (!newer(i.latest, i.version)) return "Up to date.";
-  let how = "box mcp installs it within the hour while an agent session runs.";
+  // Only a box app that checks (#551) says what it runs; an older one leaves it to box mcp.
+  let how = i.running ? "box app installs it at its next hourly check." : "box mcp installs it within the hour while an agent session runs.";
   if (i.latest === i.skip) how = "you rolled back from it, so only Update now installs it.";
   else if (i.channel === "off") how = "it installs only by hand.";
   else if (i.noUpdate) how = "AGENT_BOX_NO_UPDATE is set, so only Update now installs it.";
@@ -207,6 +208,8 @@ function laptopRow(row) {
   let about = "Reading what this laptop runs…";
   if (i) {
     const parts = [i.version ? "Runs " + i.version + "." : "Runs a dev build, which updates leave alone: box update --version <tag> installs a release."];
+    // An update installed while this window is open is used by the next one (#551).
+    if (i.running && i.version && i.running !== i.version) parts.push("This window still runs " + i.running + "; reopen box app to use " + i.version + ".");
     const out = outLine(i);
     if (out) parts.push(out);
     if (i.checked && i.version) parts.push(timeEl("ago", i.checked, "Checked ", "."));
