@@ -18,8 +18,10 @@ agent-box runs on machines you own first. Two optional cloud pieces sit beside t
     from anywhere ([below](#a-host-as-the-fleet-manager)).
 
 Neither piece is needed. The Modal runner and the Cloudflare controller are each set up by one
-command, `box setup modal` and `box setup cloudflare`. Both take `--dry-run`, which prints every step and the exact config
-changes without running `modal` or `wrangler`, touching the network or writing files.
+command, `box setup modal` and `box setup cloudflare`. A host-run controller starts from
+`box setup manager`, plus steps on the host. All three take `--dry-run`, which prints every step
+and the exact config changes without running `modal` or `wrangler`, touching the network or
+writing files.
 
 ## What it costs
 
@@ -163,16 +165,18 @@ exactly as they use the Worker: only the URL differs. Choose a host that's alway
 manager is off or asleep, `box status` can't show other hosts' last state, and box stops cloud
 launches because it can't read the pause (they fail closed, #308).
 
-There's no setup command yet. On the PC, inside its `agents` distro, as root:
+On the laptop:
 
-1. Make the two tokens, readable only by root:
+```sh
+box setup manager --dry-run --url https://<pc>.<tailnet>.ts.net   # see the plan first
+box setup manager --url https://<pc>.<tailnet>.ts.net
+```
 
-   ```sh
-   umask 077
-   openssl rand -hex 32 > /etc/agent-box/controller-host-token
-   openssl rand -hex 32 > /etc/agent-box/controller-client-token
-   ```
+It makes `controller-host-token` and `controller-client-token` (0600) in `<config>/agent-box/`,
+points `controller.json` at the URL (other keys kept), and prints the blocks below. box can't
+write the PC's files, so these steps are by hand, inside the PC's `agents` distro, as root:
 
+1. Copy both token files to `/etc/agent-box/`, readable only by root (`chmod 600`).
 2. Add both blocks to `/etc/agent-box/boxd.json`, then `systemctl restart agent-box-boxd`. The
    `controller` block makes this boxd publish to itself over loopback:
 
@@ -193,11 +197,13 @@ There's no setup command yet. On the PC, inside its `agents` distro, as root:
 
 3. Each other host gets the same `controller` block, but with the manager's tailnet URL
    (`https://<pc>.<tailnet>.ts.net`) and its own `id`, plus a copy of `controller-host-token`.
-4. On the laptop, put the client token in `<config>/agent-box/controller-client-token` (0600)
-   and write `<config>/agent-box/controller.json` as
-   `{"url": "https://<pc>.<tailnet>.ts.net", "token_file": "<that file>"}`.
+
+Until the manager host is set up, box can't read the cloud pause, so cloud launches stop.
+Running `box setup manager` again keeps the token files that exist, including ones from
+`box setup cloudflare`, so moving from the Worker only changes each host's `url`. Delete them first
+to make new ones.
 
 The cloud pause is kept in `/var/lib/agent-box/cloud-pause.json`. `"pause_file"` in the
 `manager` block moves it, but only to somewhere under `/var/lib/agent-box`, the one place boxd
-can write. Moving it drops a pause that was set. A host-run manager doesn't serve the dashboard's `/api/*` across
-hosts yet. The PC's own dashboard works as before.
+can write. Moving it drops a pause that was set. A host-run manager doesn't serve the
+dashboard's `/api/*` across hosts yet. The PC's own dashboard works as before.
