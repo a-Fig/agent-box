@@ -1157,3 +1157,65 @@ func TestStillRunningSaysHowLongItWaited(t *testing.T) {
 		}
 	}
 }
+
+// A job box saw paused says so when it ends, in box_job's result and the
+// push, even when the end is read later; one never paused says nothing (#319).
+func TestFinishedJobSaysItWasPaused(t *testing.T) {
+	job := "repo.20261123-115000-aaaa"
+	for _, paused := range []bool{true, false} {
+		f := &fakePC{t: t, insts: []instance{{Name: "repo", Status: "Running"}}, exit: "0"}
+		a, out := testApp(f)
+		a.StateDir = t.TempDir()
+		if paused {
+			a.notePaused(job)
+			a.notePaused(job) // box_job and the watcher see one pause many times
+		}
+		lookup, err := a.lookupJob(job)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r, err := lookup.job(context.Background(), time.Minute)
+		if err != nil || r.State != stateDone {
+			t.Fatalf("job = %+v, %v\n%s", r, err, out)
+		}
+		note := "box: this job was paused during its run (seen Nov 23 12:00 UTC:"
+		if paused != strings.Contains(out.String(), note) || (len(strings.Fields(r.paused)) == 1) != paused {
+			t.Errorf("paused %v: paused %q, output:\n%s", paused, r.paused, out)
+		}
+		msg := endedMessage(jobRecord{Job: job}, jobEnd{Code: 0, Paused: strings.Fields(r.paused)})
+		if paused != strings.Contains(msg, note) {
+			t.Errorf("paused %v: push:\n%s", paused, msg)
+		}
+	}
+}
+
+// A pause seen again after pausedGap is another pause.
+func TestNotePausedKeepsSeparatePauses(t *testing.T) {
+	a, _ := testApp(&fakePC{t: t})
+	a.StateDir = t.TempDir()
+	now := time.Date(2026, 11, 23, 12, 0, 0, 0, time.UTC)
+	a.Now = func() time.Time { return now }
+	a.notePaused("j")
+	now = now.Add(5 * time.Minute)
+	a.notePaused("j")
+	now = now.Add(pausedGap)
+	a.notePaused("j")
+	if got := a.pausesOf("j"); len(got) != 2 || got[0] != "2026-11-23T12:00:00Z" || got[1] != "2026-11-23T12:25:00Z" {
+		t.Fatalf("pauses = %v", got)
+	}
+}
+
+// One long pause, seen every 30 seconds by the watcher, is one pause.
+func TestNotePausedLongPauseIsOne(t *testing.T) {
+	a, _ := testApp(&fakePC{t: t})
+	a.StateDir = t.TempDir()
+	now := time.Date(2026, 11, 23, 12, 0, 0, 0, time.UTC)
+	a.Now = func() time.Time { return now }
+	for i := 0; i < 120; i++ { // an hour
+		a.notePaused("j")
+		now = now.Add(30 * time.Second)
+	}
+	if got := a.pausesOf("j"); len(got) != 1 {
+		t.Fatalf("pauses = %v", got)
+	}
+}
