@@ -87,7 +87,7 @@ type hostProbeOpts struct {
 type hostStatusProbe struct {
 	report             StatusReport
 	insts              []instance
-	resources          map[string]projectResource // Incus allocation counters from a strict probe
+	resources          map[string]projectResource // Incus allocation counters; nil when a non-strict probe cannot read them
 	keptThrowaways     []instance                 // already verified idle via keptThrowawayConfig + hasEndedJob
 	hasGPU             bool
 	gpuHolders         []string // names of GPU boxes currently holding the GPU
