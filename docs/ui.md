@@ -150,9 +150,9 @@ touch screen. Each move saves the whole list. Its numbers keep free before meter
 doesn't name, which have 0 (a PC), -1 (overflow) or -2 (cloud): the first tier with a cloud host
 is -1, and with no cloud host the last tier is 1. The list is the manager's, so it holds
 for every laptop; the Change form then has no priority. In `box app` the op `order` saves it with
-the manager's host token, which `box setup` leaves in `controller-host-token`, beside the client token, on the
-laptop it ran on: agents hold only the client token, and the order decides when paid runs start. A laptop without
-that file shows the order and says why it can't be changed there. The controller's own page on
+the manager's host token, which `box setup` leaves in `controller-host-token`, beside the client
+token, on the laptop it ran on: agents use only the client token, and the order decides when paid
+runs start. A laptop without that file shows the order and says why it can't be changed there. The controller's own page on
 Cloudflare saves it as the signed-in owner. It can't know a laptop's own priorities, so a host the
 list doesn't name is shown apart, below the tiers. A host's own dashboard in a browser tab keeps
 the plain list of hosts. `internal/dash/devserver/order.test.mjs` checks both pages.
