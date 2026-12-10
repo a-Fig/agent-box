@@ -27,6 +27,8 @@ type Server struct {
 	ReuseThrowaways bool
 	// Controller, when boxd has a fleet controller, holds the pause on cloud launches (cloud.go).
 	Controller CloudPauser
+	// Notes is where this host's notes are read and written (notes.go).
+	Notes HostNotesStore
 }
 
 // Handler routes the API and serves the page.
@@ -47,6 +49,7 @@ func (s *Server) Handler() http.Handler {
 	s.drainRoutes(mux)
 	s.controlRoutes(mux)
 	s.cloudRoutes(mux)
+	s.notesRoutes(mux)
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, dash.CodeNotFound, "no such endpoint")
 	})

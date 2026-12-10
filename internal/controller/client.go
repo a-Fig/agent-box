@@ -124,6 +124,15 @@ func (c *Client) Notes(ctx context.Context) (NotesResponse, error) {
 	return out, nil
 }
 
+// HostNotes calls GET /v1/hosts/{id}/notes: one host's notes, rev 0 when it has none. Either token reads them.
+func (c *Client) HostNotes(ctx context.Context, id string) (HostNotes, error) {
+	var out HostNotes
+	if err := c.doJSON(ctx, http.MethodGet, "/v1/hosts/"+id+"/notes", true, nil, &out); err != nil {
+		return HostNotes{}, err
+	}
+	return out, nil
+}
+
 // PutNotes calls PUT /v1/hosts/{id}/notes with the client token. A notes
 // change since req.Rev is an *APIError with status 409.
 func (c *Client) PutNotes(ctx context.Context, id string, req PutNotesRequest) (HostNotes, error) {

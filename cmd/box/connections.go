@@ -594,7 +594,7 @@ type connResult struct {
 // it as window.boxConnections): op is list, add, set, remove, stop or resume, arg its JSON. add,
 // set and remove run box setup and box hosts with the form's values as flags, and stop and resume
 // run box cloud on a cloud host, one at a time. self, update, channel and rollback are Settings'
-// row for this laptop's box (#465).
+// row for this laptop's box (#465). notes and notes-save are a host page's notes (#499).
 func (a *App) connectionsCall(ctx context.Context) func(op, arg string) (any, error) {
 	var mu sync.Mutex
 	// The running box is found once: on Linux os.Executable follows the rename an update makes, so
@@ -639,6 +639,10 @@ func (a *App) connectionsCall(ctx context.Context) func(op, arg string) (any, er
 				return connResult{Log: strings.TrimSpace(log.String()), Error: err.Error()}, nil
 			}
 			return connResult{OK: true, Log: strings.TrimSpace(log.String())}, nil
+		case "notes", "notes-save":
+			// A host's page (#499): its notes, read and saved with this laptop's client token,
+			// as box hosts notes does, so the page can edit them where its own server can't.
+			return a.notesCall(ctx, op, arg)
 		case "agents":
 			c, err := a.JoinConfig(io.Discard)
 			if err != nil {

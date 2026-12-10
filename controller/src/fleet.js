@@ -169,8 +169,8 @@ export class Fleet {
 
   // PUT /v1/hosts/{id}/notes or POST .../notes/log: the change applied, the version it
   // replaces kept, and the notes as they now are.
-  async #writeNotes(request, id, appendOnly, nowIso) {
-    const body = await readJSON(request);
+  // body is the request's JSON, undefined when it wasn't JSON.
+  #writeNotes(body, id, appendOnly, nowIso) {
     if (body === undefined) return jsonError(400, "bad_request", "Malformed JSON body.");
     const cur = this.#notes(id);
     let next;
@@ -283,6 +283,23 @@ export class Fleet {
     }
     if (matched.route === "command") {
       return this.#pageCommand(matched.id, now.getTime());
+    }
+    if (matched.route === "notes") {
+      // A host page's notes (#499), the host named as controls name it. The Worker changes them
+      // itself, by the owner's Access email; they are never queued for the host.
+      const host = request.headers.get("x-agent-box-host") ?? "";
+      if (!HOST_ID_RE.test(host)) {
+        return jsonError(400, "bad_request", "X-Agent-Box-Host must name the host whose notes these are.");
+      }
+      if (request.method === "GET") return jsonResponse(200, { notes: this.#notes(host), editable: true });
+      if (request.headers.get("x-agent-box") !== "1") {
+        return jsonError(403, "forbidden", "Changing notes needs the X-Agent-Box: 1 header.");
+      }
+      const body = await readJSON(request);
+      if (!isPlainObject(body)) return jsonError(400, "bad_request", "Malformed JSON body.");
+      const res = this.#writeNotes({ ...body, by }, host, false, nowIso);
+      if (res.status !== 200) return res;
+      return jsonResponse(200, { notes: await res.json(), editable: true });
     }
 
     // A control or the cloud pause: a POST the page sends as it does to boxd.
@@ -485,7 +502,7 @@ export class Fleet {
       return this.#getNotes(matched.rawId, url);
     }
     if (matched.route === "host_notes" || matched.route === "note_log") {
-      return this.#writeNotes(request, matched.rawId, matched.route === "note_log", nowIso);
+      return this.#writeNotes(await readJSON(request), matched.rawId, matched.route === "note_log", nowIso);
     }
 
     if (matched.route === "usage") {

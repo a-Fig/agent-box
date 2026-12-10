@@ -52,10 +52,8 @@ func NewPublisherFromConfig(cfg Config, w *Watcher, logf func(string, ...any)) *
 		log("boxd: WARNING: controller.url must be https:// or loopback http://; publisher disabled")
 		return nil
 	}
-	hostID := strings.TrimSpace(cfg.Controller.ID)
-	if hostID == "" {
-		hostID = controller.SanitizeHostID(cfg.MachineID)
-	} else if !controller.ValidHostID(hostID) {
+	hostID := ControllerHostID(cfg)
+	if !controller.ValidHostID(hostID) {
 		log("boxd: WARNING: controller.id %q must match ^[a-z0-9-]{1,40}$; publisher disabled", hostID)
 		return nil
 	}
