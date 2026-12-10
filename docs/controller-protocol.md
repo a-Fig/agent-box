@@ -8,6 +8,42 @@ Golden fixtures live under [`docs/protocol/controller-v1/`](protocol/controller-
 
 _Status: frozen v1 contract (2026-11-27), tracking #276, #277, #278, and #280._
 
+## Who serves it: the fleet manager
+
+The fleet manager is whichever server answers `controller-v1` for a fleet. It is either the
+Cloudflare Worker (`controller/`, set up with `box setup cloudflare`) or a host's own boxd (#357,
+2026-12-09). Hosts and box only need its URL and tokens, so they work the same with either one.
+
+On a host, boxd serves `/v1/*` from `internal/controller`'s `MemServer` when `boxd.json` has a
+`manager` key:
+
+```json
+"manager": {
+  "host_token_file": "/etc/agent-box/controller-host-token",
+  "client_token_file": "/etc/agent-box/controller-client-token",
+  "pause_file": "/var/lib/agent-box/cloud-pause.json"
+}
+```
+
+- `/v1/*` is checked against the bearer tokens, not boxd's tailnet owner list, because hosts
+  push with `HOST_TOKEN`. Everything else stays behind the owner list.
+- It's reached at the host's `tailscale serve` address (`https://<host>.<tailnet>.ts.net`), so
+  only the tailnet can use it. Modal and guest hosts outside the tailnet can't.
+- The manager's own boxd publishes to it over loopback (`"url": "http://127.0.0.1:7766"`).
+- Only the cloud pause is written to disk (`pause_file`, which defaults to the path above).
+  Host states are kept in memory. After the manager restarts, hosts push again within about five
+  minutes, which is the publisher's longest backoff. If the pause file can't be read,
+  `GET /v1/cloud/pause` answers `500`, which box treats as paused. If it can't be written, a
+  `PUT` answers `500` and the pause doesn't change. A missing file means not paused, so moving
+  `pause_file` drops a pause that was set. boxd can write only under `/var/lib/agent-box`
+  (`ProtectSystem=strict`), so the file has to live there.
+- Not yet on a host: the dashboard's `/api/*` across hosts and its controls. `/v1/usage` counts
+  requests and reports a limit of 100000, which a host doesn't enforce.
+
+A good manager is always on and always online. If the manager is a PC that's off or a laptop
+that's asleep, it takes the cloud pause down with it, and box then stops cloud launches. The
+Worker never sleeps and the free tier costs $0, so it's usually the best choice.
+
 ## Conventions
 
 - **Protocol version:** `1` (reported by `GET /v1/health`).
@@ -51,6 +87,7 @@ Non-2xx JSON responses use the same error envelope as `runner-v1`:
 | `404` | `not_found` | Unknown route, or a control this host didn't collect | — |
 | `405` | `method_not_allowed` | Known route, other method; `Allow` lists the ones it takes | — |
 | `413` | `too_large` | Request body over the route's limit (`262144` bytes for a state push) | [`error-too-large.json`](protocol/controller-v1/error-too-large.json) |
+| `500` | `internal` | A manager on a host can't read or save its cloud pause file | — |
 
 The dashboard's `/api/*` on the same Worker ([dashboard-cloud.md](dashboard-cloud.md)) is checked with Cloudflare Access instead of bearer tokens, and adds `503` `not_configured` (Access isn't set up) and `404` `not_on_controller` (a boxd path the controller doesn't answer). Its controls are in [The dashboard's controls](#the-dashboards-controls) below.
 
@@ -148,8 +185,8 @@ Behind the Access check, for an owner (fixtures [`page-command-queued.json`](pro
 
 - **No D1 and no R2 in v1:** The controller uses Durable Object SQLite only; R2 object storage and retention lifecycle rules arrive with retained logs (#258).
 - **Hibernated WebSocket deferred:** No server-to-host push transport in v1; deferred until a feature requires it (#169 / #279).
-- **Self-hosted `cmd/boxctl` deferred:** No standalone Go+SQLite controller binary in v1; S6 ships an in-memory reference `http.Handler` for Go tests.
+- **No standalone `cmd/boxctl`:** a self-hosted controller is boxd with a `manager` key (above), not a binary of its own.
 - **Open design decisions for Tyler:**
   1. **Cloud `pull` in v1:** `box pull` is refused in `function` mode and available only during `keepSec` in `sandbox` mode until R2-backed retention (#258) lands.
-  2. **Cloud host `priority` default:** Cloud hosts default to `priority: -1` when omitted in `hosts.json` so free local PC hosts are preferred before metered cloud spend.
+  2. **Cloud host `priority` default:** Cloud hosts default to `priority: -2` when omitted in `hosts.json` (after an overflow host's `-1`) so free local PC hosts are preferred before metered cloud spend.
   3. **Split pause controls:** Pausing the PC lives on the dashboard (`boxd`), while `box cloud pause` talks directly to the runner (`POST /v1/pause`), keeping Modal tokens off the PC.

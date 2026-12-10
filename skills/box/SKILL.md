@@ -10,13 +10,14 @@ description: Run heavy test suites and builds from your worktree on a disposable
 1. `box_status` with `dir` reports room per host.
 2. `box_run` takes `dir`, `command`, and `reason` (owner-visible). Syncs uncommitted/untracked files, excluding ignored. `timeout` limits runtime (124). **Don't pipe through `tail` or `head`**: it hides progress; results already trim.
 3. A run ending within 30 s returns its result; else `running`:
-   - `push: true`: **don't wait or poll.** Expect "box: job …" (Claude Code: mid-turn). Notices retry on MCP restart in the same T3 profile. Details in `box_job`.
+   - `push: true`: **don't wait or poll.** Expect "box: job …" (Claude Code: mid-turn). Notices retry on MCP restart in the same T3 profile.
    - `push: false`: call `box_job` with ID; it waits ≤10 min.
    - **Subagents pass `push: false`** (it would wake the parent).
 4. **`state: queued`**: no room, My PC (owner paused boxes), or the GPU taken; snapshot waits for the host; `box_cancel` drops it.
-5. **`state: refused` (exit 75)**: nothing started. Capacity results name the limit and may suggest smaller sizes. Paused jobs may resume. Lost jobs never finished. `done` with exit 75 is the command's own.
+5. **`state: refused` (exit 75)**: nothing started. Paused jobs may resume. Lost jobs never finished. `done` with exit 75 is the command's own.
 6. `go test`/vitest show failures first (file:line). `box_job` pages logs (`offset`/`limit`) or lists fleet jobs (no `id`).
 7. `box_pull` fetches artifacts (refuses if a later run replaced the checkout; cloud requires `sandbox` mode). Repo-box runs alternate; parallel: `new: true`.
+8. `box_expose`: owner-only HTTPS for a port (listen on 0.0.0.0); `off: true` after.
 
 CPU throwaways can be reused. `fresh: true` launches clean.
 Results/notices show HEAD, dirty, snapshot, cost; `box_run` warns when /cache ≥80%.

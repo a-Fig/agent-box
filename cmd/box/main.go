@@ -56,7 +56,7 @@ const usage = `usage:
                                             publishes it as box expose does; box rm deletes it
   box expose <box> <port>|off               publish one port of a box at an https address on the
                                             tailnet, for the owner's login only; off closes it
-  box mcp                                   serve MCP on stdio: box_status, box_run, box_job, box_cancel, box_pull
+  box mcp                                   serve MCP on stdio: box_status, box_run, box_job, box_cancel, box_pull, box_expose
   box watch [--state dir] <id>              follow a job and push its result into this session's T3 thread
                                             (box_run starts it detached; not for people)
   box hook                                  Claude Code's PostToolUse hook: this session's ended jobs,
