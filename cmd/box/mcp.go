@@ -394,6 +394,9 @@ func jobResult(r JobResult, err error, log string, warnings []string) map[string
 	if len(warnings) > 0 {
 		head += "\n" + strings.Join(warnings, "\n")
 	}
+	if r.Timing != "" {
+		head += "\n" + r.Timing
+	}
 	text := head + "\n" + r.Digest
 	if r.Job != "" {
 		text += sourceLine(r.Source) + "\n"
@@ -417,6 +420,7 @@ func jobResult(r JobResult, err error, log string, warnings []string) map[string
 		Why      string   `json:"why,omitempty"`
 		Warnings []string `json:"warnings,omitempty"`
 		Digest   string   `json:"digest,omitempty"`
+		Timing   string   `json:"timing,omitempty"`
 		// Claude Code shows structuredContent instead of the text when a
 		// result has both (#33), so what the agent reads is here too.
 		Tail     string               `json:"tail"`
@@ -425,7 +429,7 @@ func jobResult(r JobResult, err error, log string, warnings []string) map[string
 		Source   *dash.SourceRevision `json:"source"`
 		Cost     *cloudCost           `json:"cost,omitempty"`
 		Paused   []string             `json:"paused,omitempty"` // when box saw it paused during its run (#319)
-	}{r.Job, r.Box, r.Host, r.State, &r.Code, r.Push, r.Position, r.Why, warnings, r.Digest, log, "", r.Capacity, r.Source, r.Cost, strings.Fields(r.paused)}
+	}{r.Job, r.Box, r.Host, r.State, &r.Code, r.Push, r.Position, r.Why, warnings, r.Digest, r.Timing, log, "", r.Capacity, r.Source, r.Cost, strings.Fields(r.paused)}
 	if err != nil {
 		out.Error = err.Error()
 	}
@@ -658,7 +662,7 @@ func callTool(ctx context.Context, base *App, params json.RawMessage, notify fun
 				if end != nil {
 					box := lookup.id.Box
 					a.warn("box: can't read the log from " + box + " (" + firstLine(err.Error()) + "); this is the tail recorded when the job ended")
-					return jobResult(JobResult{Job: lookup.id.ID, Box: box, Host: lookup.host, State: stateDone, Code: end.Code, Digest: end.Digest, Source: end.Source, Cost: end.Cost, recorded: true}, nil, end.Tail, warnings)
+					return jobResult(JobResult{Job: lookup.id.ID, Box: box, Host: lookup.host, State: stateDone, Code: end.Code, Digest: end.Digest, Timing: end.Timing, Source: end.Source, Cost: end.Cost, recorded: true}, nil, end.Tail, warnings)
 				}
 				return textResult(err.Error(), true)
 			}

@@ -291,6 +291,7 @@ type jobEnd struct {
 	Took       int64                `json:"tookSeconds"`
 	Tail       string               `json:"tail,omitempty"`
 	Digest     string               `json:"digest,omitempty"`     // a test run's failure digest
+	Timing     string               `json:"timing,omitempty"`     // where the run's time went (#255)
 	Completion string               `json:"completion,omitempty"` // observed along with the exit file
 	Source     *dash.SourceRevision `json:"source,omitempty"`
 	Host       string               `json:"host,omitempty"`
@@ -889,6 +890,9 @@ func endedMessage(r jobRecord, e jobEnd) string {
 	if note := pausedNote(e.Paused); note != "" {
 		msg += note + "\n" // right after the first line: an exit 0 may not be clean (#319)
 	}
+	if e.Timing != "" {
+		msg += e.Timing + "\n"
+	}
 	if !passed && digest != "" {
 		if e.Code == 0 && failed {
 			msg += exitHidesFailure + "\n"
@@ -1291,7 +1295,7 @@ func (a *App) follow(ctx context.Context, rec jobRecord, id jobID) (end jobEnd, 
 			if !res.ended.IsZero() {
 				t = max(0, int64(res.ended.Sub(start)/time.Second))
 			}
-			return jobEnd{Code: res.Code, Took: t, Tail: tail.lastLines(tailLines), Digest: res.Digest, Source: source, Paused: strings.Fields(res.paused)}, true
+			return jobEnd{Code: res.Code, Took: t, Tail: tail.lastLines(tailLines), Digest: res.Digest, Timing: res.Timing, Source: source, Paused: strings.Fields(res.paused)}, true
 		case err == nil && res.State == statePaused && rec.GPU:
 			// A GPU box is stopped in My PC, not frozen, so its job doesn't
 			// come back. But paused is also what a PC out of reach looks

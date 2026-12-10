@@ -161,6 +161,9 @@ func run(ctx context.Context, a *App, args []string, stdin io.Reader) int {
 		if r.Job != "" {
 			fmt.Fprintln(a.Err, "box:", sourceLine(r.Source))
 		}
+		if r.Timing != "" {
+			fmt.Fprintln(a.Err, "box:", r.Timing)
+		}
 		if line := costLine(r.Cost); line != "" {
 			fmt.Fprintln(a.Err, "box:", line)
 		}

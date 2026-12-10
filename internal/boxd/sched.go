@@ -809,6 +809,7 @@ func (w *Watcher) startQueued(it *queued, reuse bool, sz mode.Size, evict []Inst
 // startJob does what box run does once it has a box: launch one if needed,
 // reserve setup, push the snapshot and metadata, and start it.
 func (w *Watcher) startJob(ctx context.Context, it *queued, reuse bool, sz mode.Size, now time.Time) (err error) {
+	began := time.Now() // the run's timing line (#255): box is from here to the upload
 	box := it.Box
 	dispatched := false
 	// A repo box's reservation is a short lease, renewed while this start
@@ -896,15 +897,26 @@ func (w *Watcher) startJob(ctx context.Context, it *queued, reuse bool, sz mode.
 		}
 	}
 	remote := workRoot + "/.box/" + it.Job
+	pushStart := time.Now()
 	if _, err := w.Incus.CLI(ctx, "", "file", "push", "--create-dirs", w.Queue.BundlePath(it.Job), box+remote+".bundle"); err != nil {
 		return fmt.Errorf("push the snapshot: %w", err)
 	}
+	how := "ready"
+	switch {
+	case !reuse:
+		how = "new"
+	case start:
+		how = "started"
+	case it.New:
+		how = "reused"
+	}
+	setupTiming := dash.RunSetup{BoxMs: pushStart.Sub(began).Milliseconds(), Box: how, SyncMs: time.Since(pushStart).Milliseconds()}
 	m := map[string]any{}
 	if json.Unmarshal(it.Meta, &m) != nil || m == nil {
 		m = map[string]any{} // check accepts objects only; a file from before may hold null
 	}
 	m["v"], m["queuedAt"], m["startedAt"] = 1, it.QueuedAt.Format(time.RFC3339), now.Format(time.RFC3339)
-	m["size"], m["gpu"] = sz.Name, sz.GPU
+	m["size"], m["gpu"], m["setup"] = sz.Name, sz.GPU, setupTiming
 	b, _ := json.Marshal(m)
 	tmp := filepath.Join(w.Queue.dir, it.Job+".meta.tmp")
 	if err := os.WriteFile(tmp, b, 0o600); err != nil {
