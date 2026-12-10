@@ -98,6 +98,7 @@ Measured runs, through `box run`:
 | `box_job` | Follows a job to its result, reads a page of its log, or lists jobs. |
 | `box_cancel` | Stops a job and everything it started, or takes a queued one off the queue. |
 | `box_pull` | Copies a file or directory, such as coverage or a build output, from a job's checkout back to the laptop. |
+| `box_expose` | Publishes one port of the worktree's box at an HTTPS address on the tailnet, which only the PC's owner can open, or closes it. |
 
 Results lead with the job ID, exit code and any warnings. When the command runs `go test` or vitest,
 they also carry a digest of at most 3KiB: each failed test with its file:line and failing assertion or
