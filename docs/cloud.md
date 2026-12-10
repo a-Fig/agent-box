@@ -19,8 +19,9 @@ agent-box runs on machines you own first. Two optional cloud pieces sit beside t
 
 Neither piece is needed. The Modal runner and the Cloudflare controller are each set up by one
 command, `box setup modal` and `box setup cloudflare`. A host-run controller starts from
-`box setup manager`, plus steps on the host. Both take `--dry-run`, which prints every step and the exact config
-changes without running `modal` or `wrangler`, touching the network or writing files.
+`box setup manager`, plus steps on the host. All three take `--dry-run`, which prints every step
+and the exact config changes without running `modal` or `wrangler`, touching the network or
+writing files.
 
 ## What it costs
 
@@ -178,7 +179,10 @@ write the PC's files, so these steps are by hand, inside the PC's `agents` distr
 3. Each other host gets the same `controller` block, but with the manager's tailnet URL
    (`https://<pc>.<tailnet>.ts.net`) and its own `id`, plus a copy of `controller-host-token`.
 
-Running `box setup manager` again makes new tokens, so they have to be copied again.
+Until the manager host is set up, box can't read the cloud pause, so cloud launches stop.
+Running `box setup manager` again keeps the token files that exist, including ones from
+`box setup cloudflare`, so moving from the Worker only changes each host's `url`. Delete them first
+to make new ones.
 
 The cloud pause is kept in `/var/lib/agent-box/cloud-pause.json`. `"pause_file"` in the
 `manager` block moves it, but only to somewhere under `/var/lib/agent-box`, the one place boxd
