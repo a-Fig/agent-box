@@ -424,3 +424,35 @@ func TestNotesCall(t *testing.T) {
 		t.Fatal("a bad ID was asked for")
 	}
 }
+
+// box setup writes a new host's first notes, and never over notes it already has (#500).
+func TestFirstNotes(t *testing.T) {
+	a, srv, _, _ := notesApp(t)
+	ctx := context.Background()
+	if got := a.firstNotes(ctx, "modal", modalNotes, modalSpecs); got != "notes: wrote modal's first notes; box hosts notes edit modal changes them" {
+		t.Fatalf("first: %q", got)
+	}
+	ctl := &controller.Client{URL: srv.URL, Token: "client-secret"}
+	n, err := ctl.HostNotes(ctx, "modal")
+	if err != nil || n.Rev != 1 || n.Prose.Text != modalNotes || n.Prose.By != "box setup" || n.Specs["availability"].Value != "on demand, billed per run" {
+		t.Fatalf("notes: %+v %v", n, err)
+	}
+	// Run again (a changed cap, say): the owner's notes since stay as they are.
+	if _, err := ctl.PutNotes(ctx, "modal", controller.PutNotesRequest{Rev: 1, By: "owner", Prose: "Mine."}); err != nil {
+		t.Fatal(err)
+	}
+	if got := a.firstNotes(ctx, "modal", modalNotes, modalSpecs); !strings.Contains(got, "has some already, kept") {
+		t.Fatalf("again: %q", got)
+	}
+	if n, _ := ctl.HostNotes(ctx, "modal"); n.Prose.Text != "Mine." {
+		t.Fatalf("overwritten: %+v", n)
+	}
+	srv.Close()
+	if got := a.firstNotes(ctx, "modal", modalNotes, modalSpecs); !strings.HasPrefix(got, "notes: not written (") {
+		t.Fatalf("manager down: %q", got)
+	}
+	setTestConfigDir(t) // a config folder without controller.json
+	if got := a.firstNotes(ctx, "modal", modalNotes, modalSpecs); got != "" {
+		t.Fatalf("no manager: %q", got)
+	}
+}

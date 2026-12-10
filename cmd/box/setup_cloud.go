@@ -210,7 +210,8 @@ func (a *App) setupModal(ctx context.Context, o modalSetup) error {
 			return err
 		}
 		fmt.Fprint(out, lineDiff(before, after))
-		fmt.Fprintln(out, "8. remind you to set Modal's workspace spend limit")
+		fmt.Fprintf(out, "8. with a fleet manager, write %s's first notes if it has none (box hosts notes %s)\n", o.Name, o.Name)
+		fmt.Fprintln(out, "9. remind you to set Modal's workspace spend limit")
 		return nil
 	}
 
@@ -275,6 +276,9 @@ func (a *App) setupModal(ctx context.Context, o modalSetup) error {
 	fmt.Fprintf(out, "%s:\n%s", hostsPath, lineDiff(before, after))
 	if _, err := a.configuredHosts(); err != nil {
 		return fmt.Errorf("hosts.json no longer parses: %w", err)
+	}
+	if line := a.firstNotes(ctx, o.Name, modalNotes, modalSpecs); line != "" {
+		fmt.Fprintln(out, line)
 	}
 	fmt.Fprintln(out)
 	fmt.Fprintln(out, "Next: set a workspace spend limit in Modal's dashboard (Settings, Usage and")
