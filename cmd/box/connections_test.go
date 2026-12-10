@@ -319,3 +319,68 @@ func TestHostsSetRole(t *testing.T) {
 		t.Fatalf("bad role: exit %d: %s", c, errb)
 	}
 }
+
+func TestConnectionsStopPausesTheRunnerStopsItsJobsAndProbesAgain(t *testing.T) {
+	srv := newFakeRunnerV1(t)
+	a, _, _, _ := connTestApp(t, pcAndModal, srv)
+	srv.mu.Lock()
+	srv.jobs["r.20261209-120000-abc"] = &fakeCloudJob{job: cloudJob{ID: "r.20261209-120000-abc", State: "running"}}
+	srv.mu.Unlock()
+	got, err := a.connectionsCall(context.Background())("stop", `{"name":"modal"}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res := got.(connResult)
+	if !res.OK || !strings.Contains(res.Log, "paused modal and stopped 1 job") {
+		t.Fatalf("result: %+v", res)
+	}
+	srv.mu.Lock()
+	paused, state, probes := srv.paused, srv.jobs["r.20261209-120000-abc"].job.State, srv.probeHits
+	srv.mu.Unlock()
+	if !paused || state != "cancelled" {
+		t.Errorf("paused %v, job %s", paused, state)
+	}
+	if probes != 1 {
+		t.Errorf("probes after the stop: %d, want 1", probes)
+	}
+
+	got, _ = a.connectionsCall(context.Background())("resume", `{"name":"modal"}`)
+	if res := got.(connResult); !res.OK || !strings.Contains(res.Log, "resumed modal") {
+		t.Fatalf("resume: %+v", res)
+	}
+	srv.mu.Lock()
+	paused = srv.paused
+	srv.mu.Unlock()
+	if paused {
+		t.Error("runner still paused after resume")
+	}
+
+	got, _ = a.connectionsCall(context.Background())("stop", `{"name":"pc"}`)
+	if res := got.(connResult); res.OK || !strings.Contains(res.Error, "not a cloud host") {
+		t.Fatalf("stop on a PC: %+v", res)
+	}
+}
+
+func TestConnectionsStopNeedsANameAndSaysWhenTheRunnerRefuses(t *testing.T) {
+	srv := newFakeRunnerV1(t)
+	a, _, _, _ := connTestApp(t, pcAndModal, srv)
+	if _, err := a.connectionsCall(context.Background())("stop", `{}`); err == nil {
+		t.Fatal("stop with no name: no error")
+	}
+	srv.mu.Lock()
+	srv.wantHeaders = map[string]string{"X-Runner-Key": "other"}
+	srv.mu.Unlock()
+	got, err := a.connectionsCall(context.Background())("stop", `{"name":"modal"}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res := got.(connResult); res.OK || res.Error == "" {
+		t.Fatalf("refused stop: %+v", res)
+	}
+	srv.mu.Lock()
+	probes := srv.probeHits
+	srv.mu.Unlock()
+	if probes != 0 {
+		t.Errorf("probed %d times after a failed stop", probes)
+	}
+}

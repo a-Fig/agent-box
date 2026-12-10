@@ -131,7 +131,10 @@ button, and a notice that opens a host's page when its builds have been out of s
 runs on, and adding, changing or removing it. What box runs on is the laptop's (`hosts.json`,
 token files, the `modal` and `wrangler` CLIs), not the PC's, so the page does this only in
 `box app`'s window, whose `window.boxConnections(op, arg)` binding runs `box setup` and
-`box hosts set|remove` on the laptop (`cmd/box/connections.go`) and returns what they printed. Each
+`box hosts set|remove` on the laptop (`cmd/box/connections.go`) and returns what they printed.
+The same binding runs `box cloud stop` and `box cloud resume` for a cloud host's page (#459), its
+**Stop jobs** and **Resume runner**, which a browser tab leaves out: the runner's token stays on
+the laptop. Each
 form is a command's flags, drawn from `connKinds` in that file, so a new kind of host is one entry
 there plus its setup command. Today Modal connects from the page; the PC and the fleet controller
 show their setup instructions, and every host can be changed (priority, a PC's role and waker, and a runner's limits and
