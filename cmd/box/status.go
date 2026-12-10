@@ -44,7 +44,9 @@ type StatusReport struct {
 	LastState       *dash.State               `json:"lastState,omitempty"`
 	LastStateStale  bool                      `json:"lastStateStale,omitempty"`
 	ControllerUsage *controller.UsageResponse `json:"controllerUsage,omitempty"`
-	now             time.Time
+	// Notes is the default host's notes in one line, without hosts.json (#478).
+	Notes string `json:"notes,omitempty"`
+	now   time.Time
 }
 
 // SizeRoom is one box size, what a box of it gets now, and how many more
@@ -609,6 +611,9 @@ func writeStatus(w io.Writer, s StatusReport) {
 	fmt.Fprintln(w, s.Advice)
 	if !s.Reachable && s.LastSeen != nil && s.LastState != nil && len(s.Hosts) == 0 {
 		fmt.Fprintf(w, "%s: %s\n", s.Remote, formatControllerCachedSummary(*s.LastSeen, s.LastStateStale, *s.LastState, s.now))
+	}
+	if s.Notes != "" && len(s.Hosts) == 0 {
+		fmt.Fprintln(w, s.Notes)
 	}
 	if s.Update != "" {
 		fmt.Fprintln(w, s.Update)

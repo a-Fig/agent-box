@@ -1,0 +1,462 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/a-Fig/agent-box/internal/controller"
+)
+
+// Host notes (#478, docs/box.md "Host notes") live on the fleet manager. box
+// keeps the last copy it read in its state directory, for when the manager
+// doesn't answer; edits need the manager.
+
+const (
+	notesCacheFile = "host-notes.json"
+	notesLineMax   = 80 // runes of a host's short line, before its pointer
+	notesBy        = "owner"
+	// notesLineAge is how old a cached copy the short lines use before asking
+	// the manager again: box_status is called often, and each call would
+	// otherwise be a request against the Worker's daily limit.
+	notesLineAge = 5 * time.Minute
+)
+
+// notesLineSpecs are the specs a host's short line shows, in this order.
+var notesLineSpecs = []string{"gpu", "reliability", "availability"}
+
+var errNoManager = errors.New("host notes live on the fleet manager, and none is set up (box setup cloudflare, docs/cloud.md)")
+
+type notesCache struct {
+	FetchedAt time.Time              `json:"fetchedAt"`
+	Notes     []controller.HostNotes `json:"notes"`
+}
+
+// allHostNotes reads every host's notes from the manager and keeps them in
+// the cache. A cached copy younger than maxAge is used without asking. If the
+// manager doesn't answer it gives the cached copy, with when it was read;
+// cached is zero for a copy the manager just gave.
+func (a *App) allHostNotes(ctx context.Context, maxAge time.Duration) (notes []controller.HostNotes, cached time.Time, err error) {
+	client, err := a.configuredControllerClient()
+	if err != nil {
+		return nil, time.Time{}, err
+	}
+	if client == nil {
+		return nil, time.Time{}, errNoManager
+	}
+	if c, ok := a.readNotesCache(); ok && maxAge > 0 && a.clock().Sub(c.FetchedAt) < maxAge {
+		return c.Notes, time.Time{}, nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, controllerTimeout)
+	defer cancel()
+	resp, err := client.Notes(ctx)
+	if err == nil {
+		a.saveNotesCache(resp.Notes)
+		return resp.Notes, time.Time{}, nil
+	}
+	if c, ok := a.readNotesCache(); ok {
+		return c.Notes, c.FetchedAt, nil
+	}
+	return nil, time.Time{}, fmt.Errorf("the fleet manager didn't answer for host notes: %w", err)
+}
+
+func (a *App) notesCachePath() string {
+	if a.StateDir == "" {
+		return ""
+	}
+	return filepath.Join(a.StateDir, notesCacheFile)
+}
+
+func (a *App) saveNotesCache(notes []controller.HostNotes) {
+	path := a.notesCachePath()
+	if path == "" {
+		return
+	}
+	b, err := json.Marshal(notesCache{FetchedAt: a.clock().UTC(), Notes: notes})
+	if err != nil {
+		return
+	}
+	if os.MkdirAll(filepath.Dir(path), 0o700) == nil {
+		writeFile(path, b) // a cache: a failed write only means no copy next time
+	}
+}
+
+// cacheHostNotes puts a host's notes, as a write returned them, in the cache,
+// so the short lines show the change at once.
+func (a *App) cacheHostNotes(n controller.HostNotes) {
+	c, ok := a.readNotesCache()
+	if !ok {
+		return
+	}
+	if i := slices.IndexFunc(c.Notes, func(o controller.HostNotes) bool { return o.ID == n.ID }); i >= 0 {
+		c.Notes[i] = n
+	} else {
+		c.Notes = append(c.Notes, n)
+	}
+	b, err := json.Marshal(c)
+	if err == nil {
+		writeFile(a.notesCachePath(), b)
+	}
+}
+
+func (a *App) readNotesCache() (notesCache, bool) {
+	path := a.notesCachePath()
+	if path == "" {
+		return notesCache{}, false
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return notesCache{}, false
+	}
+	var c notesCache
+	if json.Unmarshal(b, &c) != nil || c.FetchedAt.IsZero() {
+		return notesCache{}, false
+	}
+	return c, true
+}
+
+// notesID is the ID a host's notes are kept under: its controller_id, or its
+// name as the manager would sanitize it.
+func notesID(name, controllerID string) string {
+	if controllerID != "" {
+		return controllerID
+	}
+	return controller.SanitizeHostID(name)
+}
+
+func findNotes(notes []controller.HostNotes, id string) (controller.HostNotes, bool) {
+	i := slices.IndexFunc(notes, func(n controller.HostNotes) bool { return n.ID == id })
+	if i < 0 {
+		return controller.HostNotes{ID: id}, false
+	}
+	return notes[i], true
+}
+
+// notesLine is a host's notes in one short line for box hosts, box status and
+// box_status: the main specs and the start of the prose, then where the rest is.
+func notesLine(n controller.HostNotes, name string) string {
+	var parts []string
+	for _, k := range notesLineSpecs {
+		if s, ok := n.Specs[k]; ok {
+			parts = append(parts, k+" "+s.Value)
+		}
+	}
+	if n.Prose != nil {
+		parts = append(parts, strings.Join(strings.Fields(n.Prose.Text), " "))
+	}
+	if len(parts) == 0 {
+		switch {
+		case len(n.Log) > 0:
+			parts = append(parts, fmt.Sprintf("%d observations", len(n.Log)))
+		case len(n.Specs) > 0:
+			parts = append(parts, fmt.Sprintf("%d specs", len(n.Specs)))
+		default:
+			return ""
+		}
+	}
+	s := strings.Join(parts, " · ")
+	if utf8.RuneCountInString(s) > notesLineMax {
+		s = string([]rune(s)[:notesLineMax-1]) + "…"
+	}
+	return "notes: " + s + " (box hosts notes " + name + ")"
+}
+
+// attachNotes puts each host's short line on its row.
+func attachNotes(notes []controller.HostNotes, hosts []fleetHost, rows []fleetHostStatus) {
+	for i := range rows {
+		if i >= len(hosts) {
+			break
+		}
+		if n, ok := findNotes(notes, notesID(hosts[i].Name, hosts[i].ControllerID)); ok {
+			rows[i].Notes = notesLine(n, hosts[i].Name)
+		}
+	}
+}
+
+// runHostNotes is box hosts notes <name>, and its edit and set.
+func runHostNotes(ctx context.Context, a *App, args []string) int {
+	sub := "show"
+	if len(args) > 0 && (args[0] == "edit" || args[0] == "set") {
+		sub, args = args[0], args[1:]
+	}
+	fs := flag.NewFlagSet("box hosts notes", flag.ContinueOnError)
+	fs.SetOutput(a.Err)
+	fs.Usage = func() { fmt.Fprint(a.Err, usageText()) }
+	var specs specFlags
+	if sub == "set" {
+		fs.Var(&specs, "spec", "")
+	}
+	if parseInterspersed(fs, args) != nil || fs.NArg() != 1 || (sub == "set" && len(specs) == 0) {
+		fmt.Fprint(a.Err, usageText())
+		return 2
+	}
+	name := fs.Arg(0)
+	id, err := a.hostNotesID(name)
+	if err != nil {
+		fmt.Fprintln(a.Err, "box:", err)
+		return 1
+	}
+	switch sub {
+	case "set":
+		err = a.setHostSpecs(ctx, id, name, specs)
+	case "edit":
+		err = a.editHostNotes(ctx, id, name)
+	default:
+		err = a.showHostNotes(ctx, id, name)
+	}
+	if err != nil {
+		fmt.Fprintln(a.Err, "box:", err)
+		return 1
+	}
+	return 0
+}
+
+// hostNotesID is the notes ID of a host named in hosts.json, or of the
+// default host; any other name is refused, so a typo doesn't start new notes.
+func (a *App) hostNotesID(name string) (string, error) {
+	hosts, err := a.configuredHosts()
+	if err != nil {
+		return "", err
+	}
+	for _, h := range hosts {
+		if h.Name == name {
+			return notesID(h.Name, h.ControllerID), nil
+		}
+	}
+	if len(hosts) == 0 && name == a.Remote {
+		return notesID(name, ""), nil
+	}
+	return "", fmt.Errorf("no host named %q (box hosts lists them)", name)
+}
+
+func (a *App) showHostNotes(ctx context.Context, id, name string) error {
+	all, cached, err := a.allHostNotes(ctx, 0)
+	if err != nil {
+		return err
+	}
+	n, _ := findNotes(all, id)
+	writeHostNotes(a.Out, n, name, cached, a.clock())
+	return nil
+}
+
+func writeHostNotes(w io.Writer, n controller.HostNotes, name string, cached, now time.Time) {
+	from := "from the fleet manager"
+	if !cached.IsZero() {
+		from = "cached " + elapsed(now.Sub(cached)) + " ago; the fleet manager didn't answer"
+	}
+	if n.Rev == 0 {
+		fmt.Fprintf(w, "%s has no notes (%s). box hosts notes edit %s adds them.\n", name, from, name)
+		return
+	}
+	fmt.Fprintf(w, "%s notes, rev %d (%s)\n", name, n.Rev, from)
+	if n.Prose != nil {
+		fmt.Fprintf(w, "\n%s\n  (%s, %s)\n", strings.TrimRight(n.Prose.Text, "\n"), n.Prose.By, noteDate(n.Prose.At))
+	}
+	if len(n.Specs) > 0 {
+		fmt.Fprintln(w, "\nspecs:")
+		keys := make([]string, 0, len(n.Specs))
+		for k := range n.Specs {
+			keys = append(keys, k)
+		}
+		slices.Sort(keys)
+		for _, k := range keys {
+			s := n.Specs[k]
+			fmt.Fprintf(w, "  %s: %s (%s, %s)\n", k, s.Value, s.By, noteDate(s.At))
+		}
+	}
+	if len(n.Log) > 0 {
+		fmt.Fprintln(w, "\nlog, oldest first:")
+		for _, e := range n.Log {
+			fmt.Fprintf(w, "  %s %s: %s\n", noteDate(e.At), e.By, e.Text)
+		}
+	}
+}
+
+func noteDate(t time.Time) string { return t.UTC().Format("2006-01-02 15:04") }
+
+type specFlags map[string]string
+
+func (s *specFlags) String() string { return "" }
+
+func (s *specFlags) Set(v string) error {
+	k, val, ok := strings.Cut(v, "=")
+	if !ok || k == "" {
+		return errors.New("--spec takes name=value (an empty value removes the spec)")
+	}
+	if *s == nil {
+		*s = specFlags{}
+	}
+	(*s)[k] = val
+	return nil
+}
+
+func (a *App) notesClient() (*controller.Client, error) {
+	client, err := a.configuredControllerClient()
+	if err != nil {
+		return nil, err
+	}
+	if client == nil {
+		return nil, errNoManager
+	}
+	return client, nil
+}
+
+func (a *App) setHostSpecs(ctx context.Context, id, name string, specs specFlags) error {
+	client, err := a.notesClient()
+	if err != nil {
+		return err
+	}
+	n, err := client.AppendNote(ctx, id, controller.AppendNoteRequest{By: notesBy, Specs: specs})
+	if err != nil {
+		return notesWriteError(err)
+	}
+	a.cacheHostNotes(n)
+	fmt.Fprintf(a.Out, "%s notes are at rev %d\n", name, n.Rev)
+	return nil
+}
+
+// editHostNotes opens the prose and specs in the user's editor and saves
+// them with the revision they were read at.
+func (a *App) editHostNotes(ctx context.Context, id, name string) error {
+	client, err := a.notesClient()
+	if err != nil {
+		return err
+	}
+	resp, err := client.Notes(ctx)
+	if err != nil {
+		return fmt.Errorf("the fleet manager didn't answer, and edits need it: %w", err)
+	}
+	a.saveNotesCache(resp.Notes)
+	cur, _ := findNotes(resp.Notes, id)
+	f, err := os.CreateTemp("", "box-notes-*.txt")
+	if err != nil {
+		return err
+	}
+	path := f.Name()
+	defer os.Remove(path)
+	before := notesForm(cur, name)
+	_, werr := f.WriteString(before)
+	if cerr := f.Close(); werr != nil || cerr != nil {
+		return errors.Join(werr, cerr)
+	}
+	edit := a.EditFile
+	if edit == nil {
+		edit = runEditor
+	}
+	if err := edit(path); err != nil {
+		return fmt.Errorf("editor: %w", err)
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	if string(b) == before {
+		fmt.Fprintf(a.Out, "%s notes unchanged\n", name)
+		return nil
+	}
+	prose, specs, err := parseNotesForm(string(b))
+	if err != nil {
+		return err
+	}
+	n, err := client.PutNotes(ctx, id, controller.PutNotesRequest{Rev: cur.Rev, By: notesBy, Prose: prose, Specs: specs})
+	if err != nil {
+		return notesWriteError(err)
+	}
+	a.cacheHostNotes(n)
+	fmt.Fprintf(a.Out, "%s notes are at rev %d\n", name, n.Rev)
+	return nil
+}
+
+func notesWriteError(err error) error {
+	var api *controller.APIError
+	if errors.As(err, &api) && api.Status == http.StatusConflict {
+		return errors.New("the notes changed since they were read; run the command again")
+	}
+	return err
+}
+
+// notesForm is the text the editor shows: spec lines, a --- line, the prose.
+func notesForm(n controller.HostNotes, name string) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "# %s notes, rev %d. Lines starting with # are ignored.\n", name, n.Rev)
+	b.WriteString("# Specs, one \"name: value\" a line, such as gpu, reliability or availability.\n")
+	b.WriteString("# Then the --- line, then the prose. The log is kept as it is.\n")
+	keys := make([]string, 0, len(n.Specs))
+	for k := range n.Specs {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	for _, k := range keys {
+		fmt.Fprintf(&b, "%s: %s\n", k, n.Specs[k].Value)
+	}
+	b.WriteString("---\n")
+	if n.Prose != nil {
+		b.WriteString(strings.TrimRight(n.Prose.Text, "\n") + "\n")
+	}
+	return b.String()
+}
+
+func parseNotesForm(s string) (prose string, specs map[string]string, err error) {
+	s = strings.ReplaceAll(s, "\r\n", "\n")
+	head, body, ok := strings.Cut(s, "\n---\n")
+	if !ok {
+		if rest, found := strings.CutPrefix(s, "---\n"); found {
+			head, body, ok = "", rest, true
+		}
+	}
+	if !ok {
+		return "", nil, errors.New("the --- line between the specs and the prose is missing; nothing was saved")
+	}
+	specs = map[string]string{}
+	for _, line := range strings.Split(head, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		k, v, found := strings.Cut(line, ":")
+		if !found {
+			return "", nil, fmt.Errorf("spec line %q needs name: value; nothing was saved", line)
+		}
+		if v = strings.TrimSpace(v); v != "" {
+			specs[strings.TrimSpace(k)] = v
+		}
+	}
+	var lines []string
+	for _, line := range strings.Split(body, "\n") {
+		if !strings.HasPrefix(line, "#") {
+			lines = append(lines, line)
+		}
+	}
+	return strings.TrimSpace(strings.Join(lines, "\n")), specs, nil
+}
+
+// runEditor opens path in $VISUAL or $EDITOR, else notepad on Windows and vi
+// elsewhere, and waits for it.
+func runEditor(path string) error {
+	editor := os.Getenv("VISUAL")
+	if editor == "" {
+		editor = os.Getenv("EDITOR")
+	}
+	if editor == "" {
+		editor = "vi"
+		if runtime.GOOS == "windows" {
+			editor = "notepad"
+		}
+	}
+	f := strings.Fields(editor)
+	cmd := exec.Command(f[0], append(f[1:], path)...)
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+	return cmd.Run()
+}

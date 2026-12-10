@@ -12,6 +12,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/a-Fig/agent-box/internal/controller"
 	"github.com/a-Fig/agent-box/internal/dash"
 	"github.com/a-Fig/agent-box/internal/wake"
 )
@@ -52,6 +53,7 @@ type fleetHostStatus struct {
 	LastSeen       *time.Time    `json:"lastSeen,omitempty"`
 	LastState      *dash.State   `json:"lastState,omitempty"`
 	LastStateStale bool          `json:"lastStateStale,omitempty"`
+	Notes          string        `json:"notes,omitempty"` // the host's notes in one line (#478)
 	now            time.Time
 	maxTimeout     time.Duration // a cloud runner's longest run, for the Connections page
 }
@@ -64,8 +66,15 @@ func (a *App) fleetStatus(ctx context.Context, dir string, listOnly bool) (Statu
 		return StatusReport{}, err
 	}
 	if len(hosts) == 0 && !listOnly {
+		var notes []controller.HostNotes
+		done := make(chan struct{})
+		go func() { notes, _, _ = a.allHostNotes(ctx, notesLineAge); close(done) }()
 		s := a.Status(ctx, dir)
 		a.enrichControllerStatus(ctx, nil, nil, &s, -1, false)
+		<-done
+		if n, ok := findNotes(notes, notesID(a.Remote, "")); ok {
+			s.Notes = notesLine(n, a.Remote)
+		}
 		return s, nil
 	}
 	visible := max(len(hosts), 1)
@@ -98,6 +107,9 @@ func (a *App) probeFleetWithMode(ctx context.Context, dir string, hosts []fleetH
 	if slices.ContainsFunc(hosts, func(h fleetHost) bool { return h.Kind != "" }) {
 		wg.Go(func() { cloudPaused = a.cloudPauseReason(ctx) })
 	}
+	// Host notes, or the cached copy when the manager doesn't answer; none without a manager.
+	var notes []controller.HostNotes
+	wg.Go(func() { notes, _, _ = a.allHostNotes(ctx, notesLineAge) })
 	for i, host := range hosts {
 		wg.Go(func() {
 			hostCtx, cancel := context.WithTimeout(ctx, fleetProbeTimeout)
@@ -174,6 +186,7 @@ func (a *App) probeFleetWithMode(ctx context.Context, dir string, hosts []fleetH
 		}
 	}
 	a.enrichControllerStatus(ctx, hosts, rows, &current, selected, listOnly)
+	attachNotes(notes, hosts, rows)
 	current.Hosts = rows
 	return current
 }
@@ -277,70 +290,77 @@ func writeFleet(w io.Writer, hosts []fleetHostStatus) {
 	}
 	fmt.Fprintf(w, "hosts: %d available, %d of %d reachable\n", ready, reachable, len(hosts))
 	for _, host := range hosts {
-		prio := ""
-		if showPriority {
-			prio = fmt.Sprintf("priority %d, ", host.Priority)
+		writeFleetHost(w, host, showPriority)
+		if host.Notes != "" {
+			fmt.Fprintf(w, "    %s\n", host.Notes)
 		}
-		if host.Kind != "" {
-			cloudMode := host.CloudMode
-			if cloudMode == "" {
-				cloudMode = cloudModeFunction
-			}
-			fmt.Fprintf(w, "  %s (%s, %s%s)", host.Name, host.Kind, cloudMode, roleTag(host.Role))
-			if !host.Reachable || host.Error != "" {
-				fmt.Fprintf(w, ": %sunavailable (%s)\n", prio, host.Error)
-				continue
-			}
-			parts := []string{fmt.Sprintf("%d/%d running", host.Running, host.MaxConcurrent)}
-			if b := host.Budget; b != nil {
-				if b.CapUSD > 0 {
-					parts = append(parts, fmt.Sprintf("$%.2f of $%.2f this month", b.SpentUSD, b.CapUSD))
-				} else {
-					parts = append(parts, fmt.Sprintf("$%.2f this month", b.SpentUSD))
-				}
-			}
-			if host.Paused {
-				parts = append(parts, "paused")
-			}
-			if host.Unavailable != "" {
-				parts = append(parts, host.Unavailable)
-			}
-			if b := host.Budget; b != nil && b.CapUSD > 0 {
-				if b.SpentUSD+b.RunningUSD >= b.CapUSD {
-					parts = append(parts, "cap reached")
-				} else if b.WarnAt > 0 && b.SpentUSD/b.CapUSD >= b.WarnAt {
-					parts = append(parts, "warning")
-				}
-			}
-			fmt.Fprintf(w, ": %s%s\n", prio, strings.Join(parts, " · "))
-			continue
-		}
-		fmt.Fprintf(w, "  %s (%s/%s%s)", host.Name, host.Remote, host.Project, roleTag(host.Role))
-		if host.Asleep {
-			fmt.Fprintf(w, ": %s%s\n", prio, asleepLine(host))
-			continue
-		}
-		if !host.Reachable {
-			if host.LastSeen != nil && host.LastState != nil {
-				fmt.Fprintf(w, ": %s%s\n", prio, formatControllerCachedSummary(*host.LastSeen, host.LastStateStale, *host.LastState, host.now))
-			} else {
-				fmt.Fprintf(w, ": %sunavailable (%s)\n", prio, host.Error)
-			}
-			continue
-		}
-		mode, queue := host.Mode, "unknown"
-		if mode == "" {
-			mode = "unknown"
-		}
-		if host.Error != "" {
-			fmt.Fprintf(w, ": %s%s, capacity unknown (%s)\n", prio, mode, host.Error)
-			continue
-		}
-		if host.Queued != nil {
-			queue = fmt.Sprint(*host.Queued)
-		}
-		fmt.Fprintf(w, ": %s%s, room %s, GPU %s, queue %s\n", prio, mode, host.Room, host.GPU, queue)
 	}
+}
+
+func writeFleetHost(w io.Writer, host fleetHostStatus, showPriority bool) {
+	prio := ""
+	if showPriority {
+		prio = fmt.Sprintf("priority %d, ", host.Priority)
+	}
+	if host.Kind != "" {
+		cloudMode := host.CloudMode
+		if cloudMode == "" {
+			cloudMode = cloudModeFunction
+		}
+		fmt.Fprintf(w, "  %s (%s, %s%s)", host.Name, host.Kind, cloudMode, roleTag(host.Role))
+		if !host.Reachable || host.Error != "" {
+			fmt.Fprintf(w, ": %sunavailable (%s)\n", prio, host.Error)
+			return
+		}
+		parts := []string{fmt.Sprintf("%d/%d running", host.Running, host.MaxConcurrent)}
+		if b := host.Budget; b != nil {
+			if b.CapUSD > 0 {
+				parts = append(parts, fmt.Sprintf("$%.2f of $%.2f this month", b.SpentUSD, b.CapUSD))
+			} else {
+				parts = append(parts, fmt.Sprintf("$%.2f this month", b.SpentUSD))
+			}
+		}
+		if host.Paused {
+			parts = append(parts, "paused")
+		}
+		if host.Unavailable != "" {
+			parts = append(parts, host.Unavailable)
+		}
+		if b := host.Budget; b != nil && b.CapUSD > 0 {
+			if b.SpentUSD+b.RunningUSD >= b.CapUSD {
+				parts = append(parts, "cap reached")
+			} else if b.WarnAt > 0 && b.SpentUSD/b.CapUSD >= b.WarnAt {
+				parts = append(parts, "warning")
+			}
+		}
+		fmt.Fprintf(w, ": %s%s\n", prio, strings.Join(parts, " · "))
+		return
+	}
+	fmt.Fprintf(w, "  %s (%s/%s%s)", host.Name, host.Remote, host.Project, roleTag(host.Role))
+	if host.Asleep {
+		fmt.Fprintf(w, ": %s%s\n", prio, asleepLine(host))
+		return
+	}
+	if !host.Reachable {
+		if host.LastSeen != nil && host.LastState != nil {
+			fmt.Fprintf(w, ": %s%s\n", prio, formatControllerCachedSummary(*host.LastSeen, host.LastStateStale, *host.LastState, host.now))
+		} else {
+			fmt.Fprintf(w, ": %sunavailable (%s)\n", prio, host.Error)
+		}
+		return
+	}
+	mode, queue := host.Mode, "unknown"
+	if mode == "" {
+		mode = "unknown"
+	}
+	if host.Error != "" {
+		fmt.Fprintf(w, ": %s%s, capacity unknown (%s)\n", prio, mode, host.Error)
+		return
+	}
+	if host.Queued != nil {
+		queue = fmt.Sprint(*host.Queued)
+	}
+	fmt.Fprintf(w, ": %s%s, room %s, GPU %s, queue %s\n", prio, mode, host.Room, host.GPU, queue)
 }
 
 // roleTag names an overflow host's role beside its name; always-on hosts get nothing (#439).
