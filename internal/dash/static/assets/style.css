@@ -2477,7 +2477,7 @@ a.hbar:hover .truncate {
 .tier-moves {
   display: inline-flex;
 }
-.tier-move:disabled {
+.tier-move[aria-disabled="true"] {
   opacity: 0.35;
 }
 .tier-foot {

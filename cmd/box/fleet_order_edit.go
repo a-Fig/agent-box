@@ -72,8 +72,8 @@ func (a *App) tierList(ctx context.Context) (p controller.Priorities, has bool, 
 	return f.Priorities, err == nil, err
 }
 
-// pageOrder is the list for the Connections page, nil when there is none to show: the manager's own
-// row there says when it doesn't answer.
+// pageOrder is the list for the Connections page, nil when there is none to show. When the
+// manager doesn't answer, its own row there says so.
 func (a *App) pageOrder(ctx context.Context) *orderInfo {
 	p, has, err := a.tierList(ctx)
 	if err != nil || !has {

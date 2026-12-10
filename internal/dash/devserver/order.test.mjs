@@ -38,7 +38,7 @@ test("the list's steps: tiers, places and the numbers kept", () => {
 
 const kinds = [
   { id: "pc", label: "PC", about: "A Windows PC that runs boxes in WSL, through Incus.", setup: "Set the PC up with provision/ (docs/DESIGN.md).", removable: true, options: [{ flag: "priority", label: "Priority", type: "number", about: "Higher goes first." }, { flag: "role", label: "Role", type: "choice", about: "When it runs.", choices: [["always-on", "Always on"], ["overflow", "Overflow"]] }] },
-  { id: "modal", label: "Modal", about: "Cloud runs on Modal, paid per second.", setup: "box setup modal", removable: true },
+  { id: "modal", label: "Modal", about: "Cloud runs on Modal, paid per second.", setup: "box setup modal", removable: true, options: [{ flag: "cap", label: "Monthly cap, USD", type: "number", about: "Runs stop here." }] },
   { id: "cloudflare", label: "Fleet controller", about: "A free Cloudflare Worker that keeps each host's last state.", setup: "box setup cloudflare", once: true, slot: "manager" },
 ];
 const host = (id, name, kind, line, priority) => ({ id, name, kind, state: "ok", line, where: kind === "modal" ? "https://runner.example.modal.run" : name + "/agents", values: { priority: String(priority), role: "always-on" } });
@@ -175,6 +175,27 @@ test("box app: an order saved while the list is being read stays", async (t) => 
   await page.getByRole("button", { name: "Check again" }).waitFor();
   await until(page, [["pc"], ["lab"], ["modal"]]);
   assert.equal(puts.length, 1);
+});
+
+test("box app: a list that arrives while a form is typed in keeps the focus and the caret", async (t) => {
+  const { answer } = app(saved);
+  let release;
+  let lists = 0;
+  const page = await open(t, async (op, arg) => {
+    if (op === "list" && lists++) await new Promise((r) => (release = r));
+    return answer(op, arg);
+  });
+  await until(page, [["pc", "lab"], ["modal"]]);
+  await page.locator('[data-key="conn-refresh"]').click();
+  await page.locator(".tier .row", { hasText: "$3.16" }).getByRole("button", { name: "Change" }).click();
+  const cap = page.getByLabel("Monthly cap, USD");
+  await cap.focus();
+  await page.keyboard.type("10");
+  await page.keyboard.press("ArrowLeft");
+  release();
+  await page.getByRole("button", { name: "Check again" }).waitFor();
+  await page.keyboard.type("5");
+  assert.equal(await cap.inputValue(), "150");
 });
 
 test("box app: an order that isn't saved goes back, and says why", async (t) => {

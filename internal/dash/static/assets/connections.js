@@ -104,12 +104,13 @@ function field(f, value, key) {
   const typed = drafts.get(key)?.[f.flag];
   if (typed != null) value = typed;
   let input;
-  if (f.type === "choice") input = h("select", { name: f.flag, id }, f.choices.map(([v, label]) => h("option", { value: v, selected: v === value }, label)));
-  else if (f.type === "switch") input = h("input", { type: "checkbox", name: f.flag, id, checked: value === "true" });
+  if (f.type === "choice") input = h("select", { name: f.flag, id, "data-key": id }, f.choices.map(([v, label]) => h("option", { value: v, selected: v === value }, label)));
+  else if (f.type === "switch") input = h("input", { type: "checkbox", name: f.flag, id, "data-key": id, checked: value === "true" });
   else
     input = h("input", {
       name: f.flag,
       id,
+      "data-key": id,
       type: f.type === "secret" ? "password" : "text",
       inputmode: f.type === "number" ? "decimal" : null,
       value: value ?? "",
