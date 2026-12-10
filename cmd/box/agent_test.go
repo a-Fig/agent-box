@@ -617,9 +617,13 @@ func TestPullRetriesDroppedTransfer(t *testing.T) {
 
 	f.pulls = nil
 	f.pullDrops = []string{"Error: connection lost", "Error: connection lost", "Error: connection lost", "unused"}
-	_, err = a.Pull(context.Background(), "my-repo", "/tmp/boxtray.exe", t.TempDir())
-	if err == nil || !strings.Contains(err.Error(), "connection lost") || !strings.Contains(err.Error(), "gzip -9") || len(f.pulls) != pullTries {
+	local = t.TempDir()
+	_, err = a.Pull(context.Background(), "my-repo", "/tmp/boxtray.exe", local)
+	if err == nil || !strings.Contains(err.Error(), "connection lost (tried 3 times)") || !strings.Contains(err.Error(), "gzip -9") || len(f.pulls) != pullTries {
 		t.Errorf("Pull after %d drops = %v (%d pulls), want the drop and a hint after %d", pullTries, err, len(f.pulls), pullTries)
+	}
+	if entries, _ := os.ReadDir(local); len(entries) != 0 {
+		t.Errorf("failed tries left %d staging directories behind", len(entries))
 	}
 
 	// Any other failure isn't tried again.

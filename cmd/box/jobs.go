@@ -454,7 +454,9 @@ func (a *App) cooled(ctx context.Context, box string) bool {
 const pullTries = 3
 
 // lostSession says whether err is incus file pull's SFTP session dropping.
-func lostSession(err error) bool { return err != nil && strings.Contains(err.Error(), "connection lost") }
+func lostSession(err error) bool {
+	return err != nil && strings.Contains(err.Error(), "connection lost")
+}
 
 // transfer copies remote on box into a new staging directory in local and returns it. When the
 // session drops it tries again into another, new directory: removing the first may fail on
@@ -469,8 +471,13 @@ func (a *App) transfer(ctx context.Context, box, remote, local string) (string, 
 		if err == nil {
 			return staging, nil
 		}
-		os.RemoveAll(staging)
+		if rerr := os.RemoveAll(staging); rerr != nil {
+			a.warn(fmt.Sprintf("box: warning: couldn't remove %s: %v", staging, rerr))
+		}
 		if !lostSession(err) || try == pullTries || ctx.Err() != nil {
+			if lostSession(err) {
+				return "", fmt.Errorf("%w (tried %d times)", err, try)
+			}
 			return "", err
 		}
 		a.warn(fmt.Sprintf("box: the copy of %s from %s dropped (%v); trying again (%d of %d)", remote, box, err, try+1, pullTries))
@@ -603,7 +610,7 @@ func (a *App) pull(ctx context.Context, box, job, remote, local string) (string,
 			}
 		}
 		if lostSession(err) {
-			return "", fmt.Errorf("pull %s from %s: %w (tried %d times); run box pull again, or rerun the job with gzip -9 on the file in its command and pull the .gz", remote, box, err, pullTries)
+			return "", fmt.Errorf("pull %s from %s: %w; run box pull again, or rerun the job with gzip -9 on the file in its command and pull the .gz", remote, box, err)
 		}
 		return "", fmt.Errorf("pull %s from %s: %w", remote, box, err)
 	}

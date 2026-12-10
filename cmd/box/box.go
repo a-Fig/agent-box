@@ -469,6 +469,9 @@ func (a *App) inspectGPUBox(ctx context.Context, in instance) (gpuBoxState, stri
 	}
 	holder, idle := a.gpuHolder(ctx, in)
 	if idle && throwaway && !a.starting(in) {
+		if jobrun.JustEnded(in.Config, a.Now()) {
+			return gpuBoxBusy, "box " + in.Name + ", kept for box pull"
+		}
 		return gpuBoxReclaimable, ""
 	}
 	return gpuBoxBusy, holder
@@ -728,17 +731,12 @@ func (a *App) stillIdle(ctx context.Context, selected instance, lease string) bo
 // spareBoxes is what a launch short of room may delete, in the order it
 // deletes them: kept throwaways, then idle repo boxes. A kept throwaway whose
 // job ended under jobrun.PullGrace ago is left for its agent's box pull
-// (#309). While one is, the idle repo boxes are left too, since they go after
-// the kept throwaways: the launch waits those minutes rather than cost a repo
-// its warm checkout. Host status still counts them all as room.
+// (#309), so an idle repo box can go before it. Host status still counts it
+// as room.
 func (a *App) spareBoxes(ctx context.Context, insts []instance) []instance {
 	now := a.Now()
-	kept := a.keptThrowaways(ctx, insts)
-	spare := slices.DeleteFunc(slices.Clone(kept), func(in instance) bool { return jobrun.JustEnded(in.Config, now) })
-	if len(spare) < len(kept) {
-		return spare
-	}
-	return append(spare, a.idleRepoBoxes(ctx, insts)...)
+	kept := slices.DeleteFunc(a.keptThrowaways(ctx, insts), func(in instance) bool { return jobrun.JustEnded(in.Config, now) })
+	return append(kept, a.idleRepoBoxes(ctx, insts)...)
 }
 
 // launch creates box name. Refused for the project's caps, it deletes

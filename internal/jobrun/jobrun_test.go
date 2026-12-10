@@ -4,6 +4,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/a-Fig/agent-box/internal/digest"
 )
@@ -77,5 +78,26 @@ func TestStartScriptRecordsCheckoutOwnerUnderLock(t *testing.T) {
 	gitAt := strings.Index(got, "git init -q /work/my-repo")
 	if lockAt < 0 || ownerAt < 0 || gitAt < 0 || !(lockAt < ownerAt && ownerAt < gitAt) {
 		t.Fatalf("checkout owner write must run after flock and before git checkout:\n%s", got)
+	}
+}
+
+func TestJustEnded(t *testing.T) {
+	now := time.Date(2026, 11, 23, 12, 0, 0, 0, time.UTC)
+	at := func(d time.Duration) map[string]string {
+		return map[string]string{ExpiresKey: now.Add(d).Format(time.RFC3339)}
+	}
+	for _, tc := range []struct {
+		name string
+		cfg  map[string]string
+		want bool
+	}{
+		{"ended a minute ago", at(EndedKeep - time.Minute), true},
+		{"ended past the grace", at(EndedKeep - PullGrace - time.Minute), false},
+		{"a running job's expiry", at(24 * time.Hour), false},
+		{"no expiry", map[string]string{}, false},
+	} {
+		if got := JustEnded(tc.cfg, now); got != tc.want {
+			t.Errorf("%s: JustEnded = %v, want %v", tc.name, got, tc.want)
+		}
 	}
 }
