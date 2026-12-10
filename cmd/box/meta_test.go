@@ -204,6 +204,11 @@ func TestRunWritesMeta(t *testing.T) {
 	if strings.Contains(raw, "ghp_sekrit") || strings.Contains(raw, "x-access-token") || strings.Contains(raw, "hidden-value") {
 		t.Errorf("meta leaks a secret:\n%s", raw)
 	}
+	// The run's setup timing (#255) varies, so it is checked apart.
+	if m.Setup == nil || m.Setup.Box != "ready" || m.Setup.BoxMs < 0 || m.Setup.SyncMs < 0 {
+		t.Errorf("setup = %+v", m.Setup)
+	}
+	m.Setup = nil
 	host, _ := os.Hostname()
 	want := jobMeta{V: 1, Reason: testReason, Command: "go test ./...", Repo: "https://github.com/owner/repo.git",
 		Branch: "feat/x", Commit: head, Source: r.Source, Size: "medium", EnvNames: []string{"BAR", "FOO"}, StartedAt: "2026-11-23T12:00:00Z",

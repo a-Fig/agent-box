@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -255,6 +256,16 @@ func TestStartScriptLeavesHEADAtTheWorktreesHEAD(t *testing.T) {
 	}
 	if got := read("restored"); got != "committed" {
 		t.Errorf("after git checkout HEAD -- f.txt, f.txt = %q, want HEAD's version", got)
+	}
+	// The wrapper timed the job: waiting, checkout and command, in ms (#255).
+	if f := strings.Fields(read(".box/my-repo.20261125-120000-0001.times")); len(f) != 3 {
+		t.Errorf(".times = %q, want three numbers", f)
+	} else {
+		for _, n := range f {
+			if v, err := strconv.Atoi(n); err != nil || v < 0 {
+				t.Errorf(".times = %q, want milliseconds", f)
+			}
+		}
 	}
 
 	// The next job sees only its own snapshot: the edit undone, and new.txt

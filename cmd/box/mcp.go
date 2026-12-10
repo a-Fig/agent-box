@@ -70,7 +70,7 @@ var tools = []tool{
 	{"box_status", `Check room to offload work. With a host registry, report a fleet summary and each host's reachability, mode, room by size, GPU and queue length (or running count, monthly spend/cap and pause state for cloud hosts; an overflow host whose runtime is off shows as asleep, and a run that may wait wakes it in 20-30 s); box_run routes each run to the best host. When a controller is configured and any host is unreachable, it queries the controller for last seen cached state and daily usage (zero controller calls when all hosts are reachable). The advice, available and repo box fields describe the default host.`, obj(map[string]any{
 		"dir": str("Absolute path of your git worktree, to report its box and running jobs. Optional."),
 	}), nil},
-	{"box_run", "Sync a local git worktree (uncommitted and untracked files included, ignored files excluded) to a box and run a shell command there. In a box, HEAD is the worktree's HEAD with uncommitted edits staged, so git diff HEAD shows them. With a host registry, box_run picks the best host that can start now (or queues on the best one), names the host in the result, and returns a qualified job ID. Cloud hosts stream logs, push results after 30 seconds, report a per-run cost line (and structuredContent.cost), and support box_pull only in sandbox mode. A run that ends within 30 seconds of the command starting returns its exit code and output tail. A longer one returns state running (exitCode null) with the job ID and push. push true: don't wait or poll; do other work or end your turn, and the result arrives as a turn starting \"box: job\": an exit 0 as the log's last 3 lines (a passing test run's counts first), a test failure as its failed tests and last 3 lines, any other failure as its last 10 lines; box_job gives the details. push false (no T3 thread, or you passed push false, as a subagent should): call box_job with the job ID, which waits. If Incus returns EOF during the image lookup, box retries the launch once. With push, a run that can't start now (no room, GPU taken, My PC) is queued instead of refused: state queued, with its place in line and what it waits for; the code is snapshotted now, so keep editing, and the result is pushed when it has run. A result box_run or box_job returns starts with the job ID, box (and host when routed) and, once ended, the exit code; a go test or vitest run's digest follows (failed tests with file:line and failing assertion, then counts; structuredContent's digest), then the output tail (structuredContent's tail, repeated lines folded to the first and a count): its last 4 KiB when the digest lists failures, else up to 32 KiB. Warns when shared /cache is at or above 80% full. A one-string command runs in bash with pipefail. Don't pipe it through tail or head: that hides progress, and the result already trims. Runs on one repo box take turns: a run that finds another job there stays running and its log's first line names the job it waits for; new: true runs alongside on a throwaway. " + pausedHint, obj(map[string]any{
+	{"box_run", "Sync a local git worktree (uncommitted and untracked files included, ignored files excluded) to a box and run a shell command there. In a box, HEAD is the worktree's HEAD with uncommitted edits staged, so git diff HEAD shows them. With a host registry, box_run picks the best host that can start now (or queues on the best one), names the host in the result, and returns a qualified job ID. Cloud hosts stream logs, push results after 30 seconds, report a per-run cost line (and structuredContent.cost), and support box_pull only in sandbox mode. A run that ends within 30 seconds of the command starting returns its exit code and output tail. A longer one returns state running (exitCode null) with the job ID and push. push true: don't wait or poll; do other work or end your turn, and the result arrives as a turn starting \"box: job\": an exit 0 as the log's last 3 lines (a passing test run's counts first), a test failure as its failed tests and last 3 lines, any other failure as its last 10 lines; box_job gives the details. push false (no T3 thread, or you passed push false, as a subagent should): call box_job with the job ID, which waits. If Incus returns EOF during the image lookup, box retries the launch once. With push, a run that can't start now (no room, GPU taken, My PC) is queued instead of refused: state queued, with its place in line and what it waits for; the code is snapshotted now, so keep editing, and the result is pushed when it has run. A result box_run or box_job returns starts with the job ID, box (and host when routed) and, once ended, the exit code and where the time went (took ...: queue · box · sync · command); a go test or vitest run's digest follows (failed tests with file:line and failing assertion, then counts; structuredContent's digest), then the output tail (structuredContent's tail, repeated lines folded to the first and a count): its last 4 KiB when the digest lists failures, else up to 32 KiB. Warns when shared /cache is at or above 80% full. A one-string command runs in bash with pipefail. Don't pipe it through tail or head: that hides progress, and the result already trims. Runs on one repo box take turns: a run that finds another job there stays running and its log's first line names the job it waits for; new: true runs alongside on a throwaway. " + pausedHint, obj(map[string]any{
 		"dir":     str("Absolute path of the local git worktree."),
 		"command": str(`Shell command to run in the repo's root, like "go test ./...".`),
 		"reason":  str(`One or two sentences (10-300 characters) on why this run needs a box, like "Full go test -race suite for the scheduler change; it takes about 10 minutes on every core." The PC's owner sees it.`),
@@ -394,6 +394,9 @@ func jobResult(r JobResult, err error, log string, warnings []string) map[string
 	if len(warnings) > 0 {
 		head += "\n" + strings.Join(warnings, "\n")
 	}
+	if r.Timing != "" {
+		head += "\n" + r.Timing
+	}
 	text := head + "\n" + r.Digest
 	if r.Job != "" {
 		text += sourceLine(r.Source) + "\n"
@@ -417,6 +420,7 @@ func jobResult(r JobResult, err error, log string, warnings []string) map[string
 		Why      string   `json:"why,omitempty"`
 		Warnings []string `json:"warnings,omitempty"`
 		Digest   string   `json:"digest,omitempty"`
+		Timing   string   `json:"timing,omitempty"`
 		// Claude Code shows structuredContent instead of the text when a
 		// result has both (#33), so what the agent reads is here too.
 		Tail     string               `json:"tail"`
@@ -425,7 +429,7 @@ func jobResult(r JobResult, err error, log string, warnings []string) map[string
 		Source   *dash.SourceRevision `json:"source"`
 		Cost     *cloudCost           `json:"cost,omitempty"`
 		Paused   []string             `json:"paused,omitempty"` // when box saw it paused during its run (#319)
-	}{r.Job, r.Box, r.Host, r.State, &r.Code, r.Push, r.Position, r.Why, warnings, r.Digest, log, "", r.Capacity, r.Source, r.Cost, strings.Fields(r.paused)}
+	}{r.Job, r.Box, r.Host, r.State, &r.Code, r.Push, r.Position, r.Why, warnings, r.Digest, r.Timing, log, "", r.Capacity, r.Source, r.Cost, strings.Fields(r.paused)}
 	if err != nil {
 		out.Error = err.Error()
 	}
@@ -658,7 +662,7 @@ func callTool(ctx context.Context, base *App, params json.RawMessage, notify fun
 				if end != nil {
 					box := lookup.id.Box
 					a.warn("box: can't read the log from " + box + " (" + firstLine(err.Error()) + "); this is the tail recorded when the job ended")
-					return jobResult(JobResult{Job: lookup.id.ID, Box: box, Host: lookup.host, State: stateDone, Code: end.Code, Digest: end.Digest, Source: end.Source, Cost: end.Cost, recorded: true}, nil, end.Tail, warnings)
+					return jobResult(JobResult{Job: lookup.id.ID, Box: box, Host: lookup.host, State: stateDone, Code: end.Code, Digest: end.Digest, Timing: end.Timing, Source: end.Source, Cost: end.Cost, recorded: true}, nil, end.Tail, warnings)
 				}
 				return textResult(err.Error(), true)
 			}

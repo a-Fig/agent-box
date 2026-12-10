@@ -402,6 +402,17 @@ type Usage struct {
 // TailBytes is how much of a job's log its Tail keeps.
 const TailBytes = 2 << 10
 
+// RunSetup is how long a run took to get its box and send its snapshot,
+// measured by whoever set it up (box for a direct run, boxd for a queued one)
+// and kept in the job's .meta as "setup" (#255). Box is how the box was got:
+// "new" (launched), "reused" (an idle throwaway), "started" (a stopped box
+// started) or "ready" (already running).
+type RunSetup struct {
+	BoxMs  int64  `json:"boxMs"`
+	Box    string `json:"box"`
+	SyncMs int64  `json:"syncMs"`
+}
+
 // MaxJobMetaBytes is the metadata read budget for job logs and dashboard scans.
 const MaxJobMetaBytes = 16 << 10
 
