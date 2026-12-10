@@ -364,3 +364,36 @@ func TestAgentBy(t *testing.T) {
 		t.Errorf("long thread: %q", got)
 	}
 }
+
+// With hosts.json, a note without host goes to the default host under its hosts.json name.
+func TestBoxStatusNoteDefaultHost(t *testing.T) {
+	srv := httptest.NewServer(&controller.MemServer{HostToken: "h", ClientToken: "c", Now: func() time.Time { return notesNow }})
+	t.Cleanup(srv.Close)
+	dir := writeControllerConfig(t, srv.URL, "c")
+	if err := os.WriteFile(filepath.Join(dir, "hosts.json"), []byte(`{"hosts":[{"name":"primary","remote":"pc","project":"agents","controller_id":"main-pc"}]}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	a := &App{Remote: "pc", Project: "agents", Out: io.Discard, Err: io.Discard, Warn: func(string) {}, StateDir: t.TempDir(), Getenv: func(string) string { return "" }}
+	got, err := a.addObservation(context.Background(), "", "Line one.\n  Line two.")
+	if err != nil || got != "noted in primary's notes (rev 1; box hosts notes primary shows them)" {
+		t.Fatalf("%q %v", got, err)
+	}
+	resp, err := (&controller.Client{URL: srv.URL, Token: "c"}).Notes(context.Background())
+	n, _ := findNotes(resp.Notes, "main-pc")
+	if err != nil || len(n.Log) != 1 || n.Log[0].Text != "Line one. Line two." || n.Log[0].By != "agent: cli" {
+		t.Fatalf("%+v %v", n, err)
+	}
+}
+
+// An old manager without the notes routes says to redeploy, for a write too.
+func TestNoteWriteOnOldManager(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, `{"error":"not_found","message":"no such route"}`, http.StatusNotFound)
+	}))
+	t.Cleanup(srv.Close)
+	writeControllerConfig(t, srv.URL, "c")
+	a := &App{Remote: "pc", Out: io.Discard, Err: io.Discard, Warn: func(string) {}, StateDir: t.TempDir(), Getenv: func(string) string { return "" }}
+	if _, err := a.addObservation(context.Background(), "", "x"); !errors.Is(err, errNotesNotDeployed) {
+		t.Fatalf("%v", err)
+	}
+}

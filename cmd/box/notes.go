@@ -467,17 +467,20 @@ func notesWriteError(err error) error {
 // addObservation appends an agent's observation to a host's notes log (box_status's note).
 // Agents get only this append: the owner's prose and specs are box hosts notes edit and set.
 func (a *App) addObservation(ctx context.Context, host, text string) (string, error) {
-	text = strings.TrimSpace(text)
+	text = oneLine(text) // the log is shown a line an entry
 	if text == "" {
 		return "", errors.New("note is empty")
 	}
 	if n := utf8.RuneCountInString(text); n > controller.MaxNoteEntry {
 		return "", fmt.Errorf("a note is at most %d characters; this one is %d", controller.MaxNoteEntry, n)
 	}
+	var id string
+	var err error
 	if host == "" {
-		host = a.Remote
+		host, id, err = a.defaultNotesHost()
+	} else {
+		id, err = a.hostNotesID(host)
 	}
-	id, err := a.hostNotesID(host)
 	if err != nil {
 		return "", err
 	}
@@ -491,6 +494,21 @@ func (a *App) addObservation(ctx context.Context, host, text string) (string, er
 	}
 	a.cacheHostNotes(n)
 	return fmt.Sprintf("noted in %s's notes (rev %d; box hosts notes %s shows them)", host, n.Rev, quoteName(host)), nil
+}
+
+// defaultNotesHost is the default host as box status names it: the hosts.json
+// entry for BOX_REMOTE and BOX_PROJECT, else the remote's own name.
+func (a *App) defaultNotesHost() (name, id string, err error) {
+	hosts, err := a.configuredHosts()
+	if err != nil {
+		return "", "", err
+	}
+	for _, h := range hosts {
+		if h.Kind == "" && h.Remote == a.Remote && h.Project == a.Project {
+			return h.Name, notesID(h.Name, h.ControllerID), nil
+		}
+	}
+	return a.Remote, notesID(a.Remote, ""), nil
 }
 
 // agentBy records which agent wrote a note: its harness and, when known, its session.
