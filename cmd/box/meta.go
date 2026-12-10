@@ -87,6 +87,8 @@ type jobMeta struct {
 	// QueuedAt is set by boxd on a job that waited in its queue.
 	QueuedAt string         `json:"queuedAt,omitempty"`
 	Setup    *dash.RunSetup `json:"setup,omitempty"`
+	// User says the command ran as the box's ubuntu user, not root (#317).
+	User bool `json:"user,omitempty"`
 }
 
 // The bodies box posts to boxd are the dashboard's contract, internal/dash.
@@ -153,7 +155,7 @@ func (a *App) runInfo(ctx context.Context, rp repo, o RunOpts, sz mode.Size) job
 	}
 	sort.Strings(names)
 	return jobMeta{V: 1, Reason: o.Reason, Command: displayCommand(o.Cmd), Repo: stripCredentials(origin),
-		Branch: branch, Agent: a.agent(rp.Top), Size: sz.Name, GPU: sz.GPU, EnvNames: names}
+		Branch: branch, Agent: a.agent(rp.Top), Size: sz.Name, GPU: sz.GPU, EnvNames: names, User: o.User}
 }
 
 func (m *jobMeta) setSource(source *dash.SourceRevision) {

@@ -1296,3 +1296,17 @@ func TestBoxBypassTakesNoQueuedRunOnAnOverflowDefaultHost(t *testing.T) {
 		}
 	}
 }
+
+// A user run never goes to a cloud host, which would run it as root
+// (#317): pinned to one, it is refused, and nothing reaches the runner.
+func TestUserRunRefusesCloudHosts(t *testing.T) {
+	pc := &fakeFleetHost{remote: "pc", project: mode.Project, mode: "full"}
+	ff := newFakeFleet(t, pc)
+	hosts := []fleetHost{{Name: "cloud", Kind: "modal", Endpoint: "http://127.0.0.1:1", TokenFile: "modal.json"}}
+	a, out, repoDir := fleetDispatchTestApp(t, ff, hosts)
+	t.Chdir(repoDir)
+	code := run(context.Background(), a, []string{"run", "--host", "cloud", "--user", "--reason", "Check a user run skips cloud hosts.", "--", "true"}, nil)
+	if code != 2 || !strings.Contains(out.String(), "user runs need an Incus host") {
+		t.Fatalf("code=%d out=%q", code, out.String())
+	}
+}

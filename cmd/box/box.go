@@ -1164,6 +1164,11 @@ type RunOpts struct {
 	// from Queue: box_run without push can't queue, since nothing would hear the result,
 	// but it waits out a wake inside the call like any start.
 	Wake bool
+	// User runs the command as the box's ubuntu user, not root, so a test
+	// that expects a permission error gets one (#317). Such a run doesn't
+	// queue, and goes to Incus hosts only: until boxd carries it (#521) and
+	// cloud hosts honour it, either would run it as root without a word.
+	User bool
 }
 
 // exitTimeout is the exit code of a command the box killed at its timeout,
@@ -1264,6 +1269,9 @@ func (a *App) Run(ctx context.Context, o RunOpts) (JobResult, error) {
 	}
 	if o.Timeout < 0 {
 		return JobResult{Code: 2}, errors.New("timeout must be positive")
+	}
+	if o.User {
+		o.Queue = false
 	}
 	return a.runDispatch(ctx, o, sz)
 }
@@ -1586,10 +1594,14 @@ func (a *App) runOnHost(ctx context.Context, o RunOpts, sz mode.Size, targetHost
 		return JobResult{State: statePaused, Code: exitPaused}, &turnAwayInfo{msg: msg, draining: true}, nil
 	}
 	// Say the job ID before starting it, so a dropped connection can't lose it.
-	fmt.Fprintf(a.Err, "box: job %s on %s%s\n", pubID.ID, box, onHost(hostName))
+	as := ""
+	if o.User {
+		as = " as ubuntu"
+	}
+	fmt.Fprintf(a.Err, "box: job %s on %s%s%s\n", pubID.ID, box, onHost(hostName), as)
 	a.notify(jobNotice{Event: "starting_job", Box: box, Job: pubID.ID, Host: hostName})
 	started = true
-	_, err = a.incusOK(setupCtx, "exec", a.target(box), "--", "bash", "-lc", startScript(job, id, rp.Name, payload(o)))
+	_, err = a.incusOK(setupCtx, "exec", a.target(box), "--", "bash", "-lc", startScript(job, id, rp.Name, payload(o), o.User))
 	if err == nil || a.Project == mode.Project {
 		if protectErr := a.confirmProtection(ctx, box, job); protectErr != nil && err == nil {
 			a.warn(fmt.Sprintf("box: warning: checking job protection on %s: %v", box, protectErr))
@@ -2634,8 +2646,8 @@ func (a *App) markIdle(ctx context.Context, box, job string) {
 func payload(o RunOpts) string { return jobrun.Payload(o.Env, o.Cmd, o.Timeout) }
 
 // startScript checks the bundle out and starts the job (jobrun.StartScript).
-func startScript(job, ref, repo, payload string) string {
-	return jobrun.StartScript(workRoot, job, ref, repo, payload, false)
+func startScript(job, ref, repo, payload string, user bool) string {
+	return jobrun.StartScript(workRoot, job, ref, repo, payload, user)
 }
 
 func shq(s string) string { return jobrun.Shq(s) }

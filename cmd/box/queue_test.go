@@ -153,6 +153,7 @@ func TestRunsThatAreNotQueued(t *testing.T) {
 		code  int
 	}{
 		"queue false":  {&fakePC{refuse: memoryRefusal}, map[string]any{"queue": false}, 0},
+		"user":         {&fakePC{refuse: memoryRefusal}, map[string]any{"user": true}, 0},
 		"push false":   {&fakePC{refuse: memoryRefusal}, map[string]any{"push": false}, 0},
 		"gpu in mypc":  {&fakePC{mode: "mypc"}, map[string]any{"gpu": true}, 0},
 		"unreachable":  {&fakePC{listErr: true}, nil, 0},
