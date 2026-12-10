@@ -91,7 +91,7 @@ jobs:
   # gofmt runs on Linux only: a Windows checkout of LF files can confuse it.
   test-windows:
     runs-on: windows-latest
-    timeout-minutes: 20
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v5
         with:
@@ -101,6 +101,20 @@ jobs:
           go-version-file: go.mod
       - run: go vet ./...
       - run: go test -count=1 ./...
+      - name: TEMPORARY flake proof (#350, #393), removed before merge
+        shell: bash
+        run: |
+          tests='^(TestWatchReportsAJobTakenOffTheQueue|TestReconcileRetriesForSavedProfileAfterLeasesExpire|TestRunEndToEnd)$'
+          git fetch -q --depth=1 origin main && git worktree add -q ../old FETCH_HEAD
+          for side in old new; do
+            dir=.; [ $side = old ] && dir=../old
+            (cd $dir && go test -count=1 ./... >/dev/null 2>&1) & load=$!
+            (cd $dir && go test -count=20 -run "$tests" -v ./cmd/box/ 2>&1) > $side.log || true
+            wait $load || true
+            echo "$side: $(grep -c -- '^--- PASS' $side.log) passed, $(grep -c -- '^--- FAIL' $side.log) failed"
+            grep -E -A3 -- '^--- FAIL' $side.log | head -20 || true
+          done
+          ! grep -q -- '^--- FAIL' new.log
       - run: go build -ldflags -H=windowsgui -o boxtray.exe ./cmd/boxtray
       - name: parse PowerShell
         shell: pwsh
