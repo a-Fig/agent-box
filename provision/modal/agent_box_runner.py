@@ -642,8 +642,9 @@ def run_sandbox_job(job_id: str) -> None:
                     if effective_keep == 0:
                         _record_monthly_cost_best_effort(job_id, latest)
                     else:
-                        # Record the cost through the keep now, so a supervisor that dies while
-                        # keeping can't leave it out of the budget; the settle below replaces it.
+                        # Record the sandbox's longest life now: a supervisor that dies while
+                        # keeping never terminates it, so it runs to its own timeout. The settle
+                        # below replaces this with what it really ran.
                         started = core.parse_rfc3339(latest.get("startedAt"))
                         ran = max(0.0, (core.utc_now() - started).total_seconds()) if started else 0.0
                         _record_monthly_cost_best_effort(
@@ -652,7 +653,7 @@ def run_sandbox_job(job_id: str) -> None:
                                 **latest,
                                 "cost": core.estimate_job_cost(
                                     latest.get("size", "medium"),
-                                    ran + effective_keep,
+                                    max(ran + effective_keep, float(total_timeout)),
                                     "sandbox",
                                     latest.get("gpuType", DEPLOYED_GPU_TYPE),
                                 ),
@@ -762,9 +763,13 @@ class ModalBackend:
         job_id = norm["id"]
         bundle_file = _bundle_path(job_id)
         bundle_file.parent.mkdir(parents=True, exist_ok=True)
-        with _VOLUME_LOCK:
+        if not _VOLUME_LOCK.acquire(timeout=VOLUME_LOCK_WAIT_SEC):
+            raise TimeoutError("the Volume is busy; try again")
+        try:
             bundle_file.write_bytes(bundle_bytes)
             jobs_volume.commit()
+        finally:
+            _VOLUME_LOCK.release()
 
         rec = core.new_job_record(norm)
         state_dict[core.job_entry_key(job_id)] = rec
@@ -1084,6 +1089,7 @@ def _bill_web_container() -> None:
     """
     cost_id = core.runner_cost_id("web", os.environ.get("MODAL_TASK_ID") or uuid.uuid4().hex)
     started = core.utc_now()
+    writing = threading.Lock()  # held while a Volume write is under way
 
     def bill() -> None:
         now = core.utc_now()
@@ -1093,15 +1099,25 @@ def _bill_web_container() -> None:
                 state_dict[core.cost_entry_key(month, cost_id)] = usd
             except Exception as exc:
                 print(f"[box] warning: failed to record endpoint spend: {exc}", file=sys.stderr)
-        # The Dict has it already; a request's reload that hangs mustn't stop the ticks.
-        if not _VOLUME_LOCK.acquire(timeout=VOLUME_LOCK_WAIT_SEC):
-            raise TimeoutError("the Volume is busy")
+        # The Volume copy is written on a thread of its own, one at a time, so a commit that
+        # hangs can't stop the ticks that keep the Dict copy growing.
+        if writing.acquire(blocking=False):
+            threading.Thread(target=write_volume, args=(by_month, now), daemon=True).start()
+
+    def write_volume(by_month: dict[str, float], now: Any) -> None:
         try:
-            for month, usd in by_month.items():
-                core.write_cost_record(COSTS_DIR, month, cost_id, usd, settled_at=core.format_rfc3339(now))
-            jobs_volume.commit()
+            if not _VOLUME_LOCK.acquire(timeout=VOLUME_LOCK_WAIT_SEC):
+                raise TimeoutError("the Volume is busy")
+            try:
+                for month, usd in by_month.items():
+                    core.write_cost_record(COSTS_DIR, month, cost_id, usd, settled_at=core.format_rfc3339(now))
+                jobs_volume.commit()
+            finally:
+                _VOLUME_LOCK.release()
+        except Exception as exc:
+            print(f"[box] warning: failed to commit endpoint spend: {exc}", file=sys.stderr)
         finally:
-            _VOLUME_LOCK.release()
+            writing.release()
 
     def loop() -> None:
         while True:

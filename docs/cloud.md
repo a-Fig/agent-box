@@ -59,8 +59,8 @@ Several limits stack, so one mistake doesn't become a bill:
 
   Modal bills CPU and memory at the higher of what a container reserves and what it uses, so
   the runner gives every container limits (`(request, limit)` pairs) and the estimate counts
-  them: CPU is held to the size's cores, and memory may reach twice the size's (the runner's own
-  containers get more room, since they hold whole bundles and logs). A job past its memory
+  them: CPU is held to what each container reserves, and a job's memory may reach twice its
+  size's (the runner's own containers get more room, since they hold whole bundles and logs). A job past its memory
   limit is killed. Modal's own bill can still differ, since it adds things box
   doesn't see. Modal's billing report can't replace the estimate: it is for Team and
   Enterprise plans only, and reports only whole days or hours.
@@ -76,8 +76,8 @@ Several limits stack, so one mistake doesn't become a bill:
   box's estimate is short. A workspace Owner or Manager sets it on Modal's Usage & Billing page
   ([Modal's budgets guide](https://modal.com/docs/guide/budgets)):
   - a **workspace spend limit** caps what you pay after credits: at that limit, Modal stops
-    workloads that would cost more out of pocket. Set one, such as $0 to stay within the free
-    credit. Without a custom one, Modal uses the cycle's usage limit minus credits.
+    workloads that would cost more out of pocket. Set one at what you are willing to pay
+    past the free credit. Without a custom one, Modal uses the cycle's usage limit minus credits.
   - a **workspace budget**, shown as the usage limit, caps all usage in the billing cycle,
     counted before credits. Modal calls it the workspace's hard outer cap.
 

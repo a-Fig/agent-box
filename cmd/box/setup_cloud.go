@@ -134,8 +134,8 @@ const modalCostText = `box setup modal: what this costs
   - Spending past the free credit needs a card on file with Modal.
   - Set a hard limit in Modal too (Usage & Billing; an Owner or Manager can):
     a workspace spend limit caps what you pay after credits, and Modal stops
-    workloads that would cost more ($0 stays within the free credit). It
-    holds even if box's estimate is short.
+    workloads that would cost more. Set it at what you'd pay past the free
+    credit. It holds even if box's estimate is short.
 `
 
 func (a *App) setupModal(ctx context.Context, o modalSetup) error {
@@ -280,9 +280,9 @@ func (a *App) setupModal(ctx context.Context, o modalSetup) error {
 		return fmt.Errorf("hosts.json no longer parses: %w", err)
 	}
 	fmt.Fprintln(out)
-	fmt.Fprintln(out, "Next: set a workspace spend limit in Modal too, on its Usage & Billing page")
-	fmt.Fprintln(out, "($0 stays within the free credit). box's cap is an estimate; Modal's spend")
-	fmt.Fprintln(out, "limit is the hard stop. box status shows the runner.")
+	fmt.Fprintln(out, "Next: set a workspace spend limit in Modal too, on its Usage & Billing page.")
+	fmt.Fprintln(out, "box's cap is an estimate; Modal's spend limit is the hard stop. box status")
+	fmt.Fprintln(out, "shows the runner.")
 	return nil
 }
 

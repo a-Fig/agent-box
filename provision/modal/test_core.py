@@ -343,7 +343,7 @@ class SizingAndCostTest(unittest.TestCase):
         self.assertAlmostEqual(got["2027-01"], rate * 60, places=6)
         self.assertEqual(core.container_cost_by_month(start, start, 0.5, 512, ahead_sec=0), {})
 
-    def test_every_container_is_held_to_its_reservation(self) -> None:
+    def test_every_container_has_limits_the_estimate_counts(self) -> None:
         # Modal bills max(request, use): CPU is held to the request, and memory to a limit the
         # estimate counts, so use can't pass what the cap counts (#362).
         self.assertEqual(core.pinned(2.0), (2.0, 2.0))
@@ -357,6 +357,11 @@ class SizingAndCostTest(unittest.TestCase):
             self.assertTrue(cpu.startswith("core.pinned("), cpu)
         for mem in mems:
             self.assertTrue(mem.startswith(("core.job_memory(", "core.memory_limit(")), mem)
+        # The runner's own containers are deployed at the limits their estimates count.
+        self.assertIn("memory=core.memory_limit(core.WEB_MEMORY_MIB, core.WEB_MEMORY_LIMIT_MIB),", src)
+        self.assertIn("memory=core.memory_limit(core.SUPERVISOR_MEMORY_MIB, core.SUPERVISOR_MEMORY_LIMIT_MIB),", src)
+        self.assertIn("core.container_cost_by_month(started, now, core.WEB_CPU_CORES, core.WEB_MEMORY_LIMIT_MIB)", src)
+        self.assertIn("SUPERVISOR_CPU_CORES, SUPERVISOR_MEMORY_LIMIT_MIB,", (MODAL_DIR / "core.py").read_text(encoding="utf-8"))
 
     def test_runner_overhead_counts_toward_the_cap(self) -> None:
         now = datetime(2026, 11, 27, 16, 10, 0, tzinfo=timezone.utc)
