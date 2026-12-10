@@ -83,6 +83,7 @@ var tools = []tool{
 		"timeout": str(`Kill the command after this long, like "30m" (exit 124), counted from the command's start. Default: no limit.`),
 		"push":    map[string]any{"type": "boolean", "description": "Default true: a job still running after 30 seconds is pushed into your thread when it ends. Subagents pass false (the push would wake the parent) and call box_job."},
 		"queue":   map[string]any{"type": "boolean", "description": "Default true: with push, a run that can't start now waits in the PC's queue. Pass false to get exit 75 at once instead of waiting."},
+		"host":    str("Run only on this host, as box_status names it: the run starts, queues or is refused there, never moved. Default: box picks."),
 		"user":    map[string]any{"type": "boolean", "description": "Run the command as the box's ubuntu user, not root, for tests that check permissions (as root they skip or pass). sudo works without a password."},
 		"env": map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "string"},
 			"description": "Environment variables for the command. Boxes are shared: never pass secrets; names containing TOKEN, SECRET, KEY or PASSWORD are refused."},
@@ -606,7 +607,7 @@ func callTool(ctx context.Context, base *App, params json.RawMessage, notify fun
 		// Only a run whose result can be pushed is queued: nothing else
 		// would hear when it starts (docs/queue.md).
 		queue := push && (args.Queue == nil || *args.Queue) && a.canPush()
-		r, err := a.Run(ctx, RunOpts{Dir: args.Dir, Cmd: []string{args.Command}, New: args.New, Fresh: args.Fresh, Size: args.Size, Wait: wait, Env: args.Env, Timeout: timeout, Reason: reason, Queue: queue, Wake: args.Queue == nil || *args.Queue, User: args.User})
+		r, err := a.Run(ctx, RunOpts{Dir: args.Dir, Cmd: []string{args.Command}, New: args.New, Fresh: args.Fresh, Size: args.Size, Wait: wait, Env: args.Env, Timeout: timeout, Reason: reason, Queue: queue, Wake: args.Queue == nil || *args.Queue, User: args.User, Host: args.Host})
 		info := jobMeta{Reason: reason, Command: displayCommand([]string{args.Command}), Agent: agentInfo{Worktree: filepath.FromSlash(args.Dir)}, Source: r.Source}
 		startWatch := func(throwaway, queued bool) bool {
 			if r.fleetHost != nil {
