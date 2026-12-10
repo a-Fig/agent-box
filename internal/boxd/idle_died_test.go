@@ -98,6 +98,9 @@ func TestIdleStopScriptStopsOnlyWhenEveryJobHasEnded(t *testing.T) {
 		{name: "process that can't be read", files: map[string]string{idleDied + ".pid": dead},
 			proc: map[string]string{"74/cmdline": "x"}, // no environ
 			code: 4, says: "and a process can't be read"},
+		// A zombie's environ can't be read, even by root, but it has ended (#414).
+		{name: "zombie", files: map[string]string{idleDied + ".pid": dead},
+			proc: map[string]string{"75/cmdline": "", "75/status": "Name:\tsleep\nUmask:\t0022\nState:\tZ (zombie)\n"}}, // no environ
 		{name: "exit file is a link to nothing", files: map[string]string{idleDied + ".pid": dead},
 			setup: func(t *testing.T, dir, _ string) {
 				if err := os.Symlink(filepath.Join(dir, "gone"), filepath.Join(dir, idleDied+".exit")); err != nil {
@@ -164,6 +167,14 @@ func TestIdleStopScriptFindsWhatAKilledWrapperLeft(t *testing.T) {
 		t.Fatal("the wrapper didn't write its PID")
 	}
 	defer exec.Command("pkill", "-KILL", "-s", pid).Run()
+	// The wrapper writes its PID before it forks the subshell: wait for that,
+	// or killing it may leave nothing behind (#414).
+	for i := 0; exec.Command("pgrep", "-P", pid).Run() != nil; i++ {
+		if i == 100 {
+			t.Fatal("the wrapper didn't start its subshell")
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
 	if code, out := runIdleStop(t, dir, "", idleDied); code != 4 || !strings.Contains(out, "is running") {
 		t.Fatalf("with the wrapper up: exit %d\n%s", code, out)
 	}
