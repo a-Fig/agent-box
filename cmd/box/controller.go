@@ -21,7 +21,7 @@ type controllerConfig struct {
 	URL       string `json:"url"`
 	TokenFile string `json:"token_file"`
 	// PreviousURL is the manager this one replaced, until box setup carry has copied the
-	// cloud pause and host notes from it (setup_carry.go).
+	// cloud pause, tier list and host notes from it (setup_carry.go).
 	PreviousURL string `json:"previous_url,omitempty"`
 }
 
