@@ -5,7 +5,7 @@
     "machines": [
       {
         "id": "pc",
-        "name": "Gaming PC",
+        "name": "build-server",
         "reachable": true,
         "mode": "shared",
         "modeRequested": null,
@@ -84,6 +84,7 @@
           "keptAfterJob": 1800
         },
         "host": null,
+        "noTray": true,
         "updates": {
           "channel": "stable"
         },
