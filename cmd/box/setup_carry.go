@@ -159,9 +159,9 @@ func (a *App) carryManager(ctx context.Context, out io.Writer, from, to managerE
 			kept, err = carryNotes(ctx, client, n)
 		}
 		if err != nil {
-			// What arrived makes the host one with notes of its own, so a second carry
-			// leaves it alone: the rest is the owner's to copy while the old manager is up.
-			fmt.Fprintf(out, "  notes for %s: NOT all carried (%v). Another carry won't add the rest: copy what matters by hand.\n", n.ID, err)
+			// Anything that arrived makes the host one with notes of its own, so a second
+			// carry leaves it alone: the rest is the owner's to copy while the old manager is up.
+			fmt.Fprintf(out, "  notes for %s: NOT all carried (%v). If some arrived, another carry leaves this host alone: see box hosts notes %s, and copy the rest by hand.\n", n.ID, err, n.ID)
 			done = false
 			continue
 		}
@@ -278,11 +278,11 @@ func (a *App) listUnpushedHosts(ctx context.Context, out io.Writer, client *cont
 		fmt.Fprintf(out, "Every host box knows pushes its state to %s.\n", url)
 		return
 	}
-	fmt.Fprintf(out, `Not pushing to %s yet: %s.
-  Each needs the "controller" block that setup printed in its
-  /etc/agent-box/boxd.json, with the new url, then a boxd restart. Until
-  then a pause pressed on its dashboard goes to the old manager, where box
-  no longer looks.
+	fmt.Fprintf(out, `Not pushing to %s now: %s.
+  One that is off or asleep pushes again when it wakes. Any other needs the
+  "controller" block that setup printed in its /etc/agent-box/boxd.json, with
+  the new url, then a boxd restart. Until then a pause pressed on its
+  dashboard goes to the old manager, where box no longer looks.
 `, url, strings.Join(waiting, ", "))
 }
 

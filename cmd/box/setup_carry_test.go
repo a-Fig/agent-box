@@ -163,7 +163,7 @@ func TestSetupManagerThenCarry(t *testing.T) {
 	for _, want := range []string{
 		"cloud pause: carried", "notes for pc: prose, 2 specs, 2 log entries carried",
 		"notes for srv: the new manager has its own, which stay (1 log entry not carried)",
-		"Not carried, and not needed", "Not pushing to " + newManager + " yet: srv.",
+		"Not carried, and not needed", "Not pushing to " + newManager + " now: srv.",
 	} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("carry output lacks %q:\n%s", want, out.String())
@@ -267,7 +267,7 @@ func TestSetupCloudflareCarries(t *testing.T) {
 	if pc, _ := nc.HostNotes(ctx, "pc"); pc.Prose == nil || len(pc.Log) != 2 {
 		t.Errorf("pc's notes on the Worker: %+v", pc)
 	}
-	if !strings.Contains(out.String(), "Not pushing to "+worker+" yet: pc, srv.") {
+	if !strings.Contains(out.String(), "Not pushing to "+worker+" now: pc, srv.") {
 		t.Errorf("output:\n%s", out.String())
 	}
 	if strings.Contains(out.String(), next.HostToken) || strings.Contains(out.String(), next.ClientToken) {

@@ -297,9 +297,9 @@ has notes on the new manager keeps them. The protocol stamps each write with the
 arrives, so carried notes keep who wrote each part and show the day of the carry; a log entry
 has its own date put in front of its text when that fits in an entry's 500 characters. A host's
 notes have a size cap, and those dates need room: a log already at the cap leaves its oldest
-entries behind, and the carry says how many. If a host's notes arrive only in part, the carry
-says so and stops short of removing the record; a second carry leaves that host alone, since
-it now has notes on the new manager.
+entries behind, and the carry says how many. If a write for a host fails, the carry says so
+and stops short of removing the record. When some of that host's notes had already arrived, a
+second carry leaves the host alone, since it now has notes on the new manager.
 
 A second move before the carry still carries from the first manager. What was written to the
 one in between is not read.
@@ -309,8 +309,8 @@ names the new manager), the request count, the notes' earlier versions, and cont
 a Worker's queue (press them again if a host hadn't taken them).
 
 Each host still learns the new URL by hand, one `controller` block per host, because box can't
-write a host's `/etc/agent-box`. The carry ends with the hosts in `hosts.json` that don't push
-to the new manager, which are the ones still to change. Until a host is changed, the pause
+write a host's `/etc/agent-box`. The carry ends with the hosts in `hosts.json` that the new
+manager hasn't heard from lately: the ones still to change, and any that are off or asleep. Until a host is changed, the pause
 button on its dashboard writes to the old manager, where box no longer looks.
 
 The cloud pause is kept in `/var/lib/agent-box/cloud-pause.json`, and host notes (#478) in
