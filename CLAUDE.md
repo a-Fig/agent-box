@@ -60,8 +60,8 @@ Tyler's rules:
   `go test ./...` pass. Code that needs Incus, WSL or Windows sits behind an interface, so the
   rest is tested with fakes.
 - All work branches from `main` and targets `main` (Tyler retired `next`, 2026-12-09). Tyler
-  merges PRs into `main`. `Closes #N` closes an issue only when its PR reaches
-  `main`. Stable releases are tagged separately ([docs/releasing.md](docs/releasing.md)).
+  merges PRs into `main`. Every PR closes an issue with `Closes #N` (Tyler, 2026-12-10); one that
+  does only part of an issue closes a sub-issue made for that part. Stable releases are tagged separately ([docs/releasing.md](docs/releasing.md)).
 - Commit messages and PR bodies explain *why*. PR bodies follow
   `.github/pull_request_template.md`; `gh` doesn't pre-fill it, so write its sections. A visible
   change shows before and after pictures (`docs/pr-media.md`).
