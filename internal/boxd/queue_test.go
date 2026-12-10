@@ -882,3 +882,111 @@ func TestQueueRechecksIdleRepoBoxBeforeARetriedDelete(t *testing.T) {
 		t.Fatalf("queued: %+v", q)
 	}
 }
+
+func TestQueueRecordsAndEnforcesRepoOrigin(t *testing.T) {
+	aliceKey := strings.Repeat("a", 64)
+	bobKey := strings.Repeat("b", 64)
+
+	// Start with no room so Alice's, Bob's, and an originless repo-box job queue while utils doesn't exist yet.
+	r := newQueueRig(t, map[string]string{"user.agent-box.mode": "full", "limits.memory": "1GiB", "limits.instances": "10"})
+
+	aliceReq := small("utils", "alice")
+	aliceReq.New = false
+	aliceReq.CheckOrigin = true
+	aliceReq.OriginKey = aliceKey
+	code, aliceRep, eb := r.enqueue(aliceReq, "ALICE")
+	if code != 201 || !strings.HasPrefix(aliceRep.Job, "utils.") {
+		t.Fatalf("alice enqueue: %d %+v %+v", code, aliceRep, eb)
+	}
+
+	// Bob queues for the same box name with a different origin: boxd atomically switches Bob to a throwaway.
+	bobReq := small("utils", "bob")
+	bobReq.New = false
+	bobReq.CheckOrigin = true
+	bobReq.OriginKey = bobKey
+	code, bobRep, eb := r.enqueue(bobReq, "BOB")
+	if code != 201 || !strings.HasPrefix(bobRep.Job, "utils-") {
+		t.Fatalf("bob enqueue = %d %+v %+v, want throwaway utils-*", code, bobRep, eb)
+	}
+
+	// An implicit originless repo run (CheckOrigin=true, OriginKey="") also gets a throwaway while Alice owns utils.
+	noOriginReq := small("utils", "local")
+	noOriginReq.New = false
+	noOriginReq.CheckOrigin = true
+	code, noOriginRep, eb := r.enqueue(noOriginReq, "LOCAL")
+	if code != 201 || !strings.HasPrefix(noOriginRep.Job, "utils-") {
+		t.Fatalf("originless enqueue = %d %+v %+v, want throwaway utils-*", code, noOriginRep, eb)
+	}
+
+	// Explicit --box (CheckOrigin=false, OriginKey="") bypasses origin checks.
+	explicitReq := small("utils", "explicit")
+	explicitReq.New = false
+	code, explicitRep, eb := r.enqueue(explicitReq, "EXPLICIT")
+	if code != 201 || !strings.HasPrefix(explicitRep.Job, "utils.") {
+		t.Fatalf("explicit --box enqueue = %d %+v %+v, want utils.*", code, explicitRep, eb)
+	}
+	r.w.CancelQueued(explicitRep.Job, "test")
+
+	// Invalid originKey is rejected.
+	badReq := small("utils", "bad")
+	badReq.New = false
+	badReq.OriginKey = "not-a-sha256"
+	if code, _, _ := r.enqueue(badReq, "BAD"); code != 400 {
+		t.Fatalf("invalid originKey status = %d, want 400", code)
+	}
+
+	// Give the host room so Alice's queued job launches utils and stamps user.box.origin.
+	r.f.set(func() { r.f.cfg["limits.memory"] = "16GiB" })
+	r.c.add(3 * time.Second)
+	r.poll()
+	var launchCmd string
+	for _, cmd := range r.f.cli {
+		if strings.HasPrefix(cmd, "launch agent-base utils ") {
+			launchCmd = cmd
+			break
+		}
+	}
+	if launchCmd == "" || !strings.Contains(launchCmd, jobrun.RepoOriginKey+"="+aliceKey) {
+		t.Fatalf("launch utils cmd = %q (all cli: %v), want %s=%s", launchCmd, r.f.cli, jobrun.RepoOriginKey, aliceKey)
+	}
+
+	// Immediately after Alice starts — with NO intervening poll to refresh lastIns —
+	// Bob and an originless repo must still see Alice's ownership and get throwaways.
+	code, bobRepImmediate, eb := r.enqueue(bobReq, "BOB-IMMEDIATE")
+	if code != 201 || !strings.HasPrefix(bobRepImmediate.Job, "utils-") {
+		t.Fatalf("immediate bob enqueue = %d %+v %+v, want throwaway utils-*", code, bobRepImmediate, eb)
+	}
+	code, noOriginImmediate, eb := r.enqueue(noOriginReq, "LOCAL-IMMEDIATE")
+	if code != 201 || !strings.HasPrefix(noOriginImmediate.Job, "utils-") {
+		t.Fatalf("immediate originless enqueue = %d %+v %+v, want throwaway utils-*", code, noOriginImmediate, eb)
+	}
+
+	// Refresh lastIns with utils, then verify a later enqueue from Bob or originless also switches to a throwaway.
+	r.c.add(3 * time.Second)
+	r.poll()
+	r.c.add(3 * time.Second)
+	r.poll()
+	code, bobRep2, eb := r.enqueue(bobReq, "BOB2")
+	if code != 201 || !strings.HasPrefix(bobRep2.Job, "utils-") {
+		t.Fatalf("second bob enqueue = %d %+v %+v, want throwaway utils-*", code, bobRep2, eb)
+	}
+	code, noOriginRep2, eb := r.enqueue(noOriginReq, "LOCAL2")
+	if code != 201 || !strings.HasPrefix(noOriginRep2.Job, "utils-") {
+		t.Fatalf("second originless enqueue = %d %+v %+v, want throwaway utils-*", code, noOriginRep2, eb)
+	}
+
+	// Even if a conflicting repo-box job bypassed enqueue checks (direct-run race),
+	// startJob refuses to reuse Alice's box rather than overwriting her checkout.
+	raced, err := r.w.Queue.Add(bobReq, strings.NewReader("RACED"), r.c.now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.w.Enqueued(raced)
+	r.c.add(3 * time.Second)
+	r.poll()
+	for _, cmd := range r.f.cli {
+		if strings.Contains(cmd, raced.Job) && strings.Contains(cmd, "utils/work/.box/") {
+			t.Fatalf("raced job pushed into Alice's box: %q", cmd)
+		}
+	}
+}

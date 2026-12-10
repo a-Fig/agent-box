@@ -4,10 +4,11 @@
 // default-src 'self'. Widths and colors are set through the CSSOM, never a style attribute.
 
 import { h, icon, tickTimes, timeEl } from "./dom.js";
-import { S, start, retryNow, setChanged, trayAlive, jobsOf, RETRY_MS } from "./store.js";
+import { S, start, retryNow, setChanged, trayAlive, noTray, jobsOf, RETRY_MS } from "./store.js";
 import { overview, boxes, jobs, jobDetail, modeLabel, modeDot, checkDialog, MODE_HINTS } from "./views.js";
 import { history } from "./history.js";
 import { settings, themeSwitch } from "./settings.js";
+import { connections } from "./connections.js";
 import { drift } from "./versions.js";
 import { host, hostKind, hostLink } from "./host.js";
 import { cloudStatus, cloudLink, cloudLine } from "./cloud.js";
@@ -22,11 +23,12 @@ const VIEWS = {
   jobs: { title: "Jobs", icon: "list", view: jobs },
   history: { title: "History", icon: "chart", view: history },
 };
-// Reached from the sidebar's foot (#287) and from a host in Fleet (#288), not from the nav list.
-const PAGES = { ...VIEWS, settings: { title: "Settings", view: settings } };
+// Reached from the sidebar's foot (#287), from a host in Fleet (#288) and from Fleet's
+// Connections (#410), not from the nav list.
+const PAGES = { ...VIEWS, settings: { title: "Settings", view: settings }, connections: { title: "Connections", view: connections } };
 
 // Routes: #overview, #boxes, #jobs, #jobs?<filters> (read once by Jobs), #jobs/<key>, #history,
-// #settings, #fleet/<host id>.
+// #settings, #connections, #fleet/<host id>.
 function route() {
   const [name, ...rest] = location.hash.slice(1).split("?")[0].split("/");
   // A hand-typed hash can hold a bad escape, which decodeURIComponent throws on: it opens Overview.
@@ -61,8 +63,15 @@ function sidebar(r) {
           h("li", null, h("a", { class: "menu-button", href: "#" + id, "data-key": "nav-" + id, "aria-current": r.name === id ? "page" : null, onclick: () => setDrawer(false) }, icon(v.icon), h("span", { class: "label" }, v.title), counts[id] ? h("span", { class: "menu-count" }, String(counts[id])) : null)),
         ),
       ),
-      S.machines.size || S.cloudHosts.size ? h("p", { class: "group-label" }, "Fleet") : null,
-      S.machines.size || S.cloudHosts.size ? h("ul", { class: "sidebar-menu" }, [...S.machines.values()].map((m) => h("li", null, fleetRow(m, r))), [...S.cloudHosts.values()].map((c) => h("li", null, cloudRow(c, r)))) : null,
+      h("p", { class: "group-label" }, "Fleet"),
+      h(
+        "ul",
+        { class: "sidebar-menu" },
+        [...S.machines.values()].map((m) => h("li", null, fleetRow(m, r))),
+        [...S.cloudHosts.values()].map((c) => h("li", null, cloudRow(c, r))),
+        // Adding, changing and removing what box runs on (#410).
+        h("li", null, h("a", { class: "menu-button", href: "#connections", "data-key": "nav-connections", "aria-current": r.name === "connections" ? "page" : null, onclick: () => setDrawer(false) }, icon("plus"), h("span", { class: "label" }, "Connections"))),
+      ),
     ),
     foot(r),
   );
@@ -71,9 +80,11 @@ function sidebar(r) {
 // A host in the sidebar's Fleet (#288): what it is, its name, and one line of state; a link to
 // its page. A row says what kind of host it is, so cloud hosts can sit beside the PCs later.
 function fleetRow(m, r) {
-  const alive = trayAlive(m);
-  const req = m.modeRequested;
-  const mode = modeLabel(m.mode) + (req ? " → " + modeLabel(req.mode) : "") + (m.enforcer === "headless" ? " · headless" : "");
+  // A host with no tray (#379) keeps its mode, so it reads as fine, with "fixed" for the switch.
+  const fixed = noTray(m);
+  const alive = fixed || trayAlive(m);
+  const req = fixed ? null : m.modeRequested;
+  const mode = modeLabel(m.mode) + (fixed ? " · fixed" : req ? " → " + modeLabel(req.mode) : "") + (m.enforcer === "headless" ? " · headless" : "");
   // On Cloudflare, a host not heard from for 3 minutes says since when, beside the mode it reported.
   const state = !m.reachable ? "Not answering" : !alive ? "Nothing enforcing" : m.stale && m.seenAt ? [modeLabel(m.mode) + " · ", timeEl("ago", m.seenAt, "heard ")] : mode;
   // The same dots as Overview's card: hollow when the host doesn't answer, red when it answers but
@@ -89,6 +100,8 @@ function fleetRow(m, r) {
         : "Nothing applies the mode on this host, so mode changes wait."
       : m.stale && m.seenAt
         ? quiet + " Its mode, boxes and jobs are as it last reported them."
+      : fixed
+        ? (MODE_HINTS[m.mode] || "") + " No tray runs on this host, so its mode stays as it is."
       : req
         ? "Switching to " + modeLabel(req.mode) + ", asked from " + req.by + "."
         : (MODE_HINTS[m.mode] || "") + (m.enforcer === "headless" ? " Nobody is logged on, so the headless enforcer applies it." : "");

@@ -15,14 +15,19 @@ import (
 type RunTimes struct {
 	Jobs int     `json:"jobs"`
 	Mean float64 `json:"mean"`
+	Min  float64 `json:"min"`
+	P1   float64 `json:"p1"` // the same as Min under P99Jobs jobs
 	P10  float64 `json:"p10"`
+	P25  float64 `json:"p25"`
 	P50  float64 `json:"p50"`
+	P75  float64 `json:"p75"`
 	P90  float64 `json:"p90"`
 	P99  float64 `json:"p99"` // the same as Max under P99Jobs jobs
 	Max  float64 `json:"max"`
 }
 
-// P99Jobs is how many jobs a p99 needs: with fewer it is the longest one, which the page shows as Max.
+// P99Jobs is how many jobs a p99 (or p1) needs: with fewer it is the longest (or shortest) one,
+// which the page shows as Max (or Min).
 const P99Jobs = 100
 
 // RunTimeSet splits the range's passed and failed jobs. Cancelled and lost ones didn't run to
@@ -108,7 +113,8 @@ func runTimes(ds []float64) RunTimes {
 		total += d
 	}
 	r := math.Round
-	return RunTimes{Jobs: len(ds), Mean: r(total / float64(len(ds))), P10: r(percentile(ds, 10)), P50: r(percentile(ds, 50)),
+	return RunTimes{Jobs: len(ds), Mean: r(total / float64(len(ds))), Min: r(ds[0]), P1: r(percentile(ds, 1)), P10: r(percentile(ds, 10)),
+		P25: r(percentile(ds, 25)), P50: r(percentile(ds, 50)), P75: r(percentile(ds, 75)),
 		P90: r(percentile(ds, 90)), P99: r(percentile(ds, 99)), Max: r(ds[len(ds)-1])}
 }
 

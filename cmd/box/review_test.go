@@ -5,6 +5,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"sync/atomic"
@@ -563,7 +564,8 @@ func TestFollowScriptPrintsTheTerminalMarker(t *testing.T) {
 	if err != nil || res.Code != 0 || out.String() != "hi\n" {
 		t.Fatalf("follow = %+v, %v, %q", res, err, out.String())
 	}
-	if marker, ok := ef.exit(); !ok || marker != "42 "+completionExited {
+	// "<code> <completion> <seconds since .exit was written>" (#315).
+	if marker, ok := ef.exit(); !ok || !regexp.MustCompile(`^42 `+completionExited+` [0-9]+$`).MatchString(marker) {
 		t.Errorf("exit marker = %q, %v", marker, ok)
 	}
 	requireSourceRevision(t, ef.source(), head, false, snapshot)
@@ -587,7 +589,7 @@ func TestFollowScriptPrintsTheTerminalMarker(t *testing.T) {
 		out.Reset()
 		ef := &exitFilter{w: &stderr}
 		res, err := runner.Run(ctx, Cmd{Name: bash, Args: []string{"-c", followScript(pauseTestJob, 0)}, Stdout: &out, Stderr: ef})
-		if marker, ok := ef.exit(); err != nil || res.Code != 0 || out.String() != "hi\n" || !ok || marker != "42 "+completionExited || ef.source() != nil {
+		if marker, ok := ef.exit(); err != nil || res.Code != 0 || out.String() != "hi\n" || !ok || !strings.HasPrefix(marker, "42 "+completionExited+" ") || ef.source() != nil {
 			t.Fatalf("follow with FIFO metadata = %+v, %v, log %q, exit marker %q, source %+v", res, err, out.String(), marker, ef.source())
 		}
 	})

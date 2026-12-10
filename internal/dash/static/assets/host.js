@@ -8,7 +8,7 @@
 // and this page say what a host is without assuming it has a tray.
 
 import { h, icon, bytes, dur, plural, timeEl } from "./dom.js";
-import { S, post, applyUpdates, setMachine, trayAlive, changed, jobsOf } from "./store.js";
+import { S, post, applyUpdates, setMachine, trayAlive, noTray, changed, jobsOf } from "./store.js";
 import { hint } from "./tip.js";
 import { section, empty, machineCard, banners, runningRow, boxRow, queued, queueSection, control } from "./views.js";
 import { row, group } from "./settings.js";
@@ -102,6 +102,7 @@ function buildRows(m) {
   const alive = trayAlive(m);
   const note = drift(m.boxd, m.tray, alive);
   const who = m.enforcer === "headless" ? "Headless enforcer" : "Tray";
+  const fixed = noTray(m);
   return [
     latestRow(m.id),
     row(
@@ -111,14 +112,14 @@ function buildRows(m) {
     ),
     row(
       ["Tray", statusBadge(releaseStatus(m.tray, S.updates), m.id + "/tray/release-status")],
-      m.tray?.commit ? "Applies the mode on the PC." : "This host hasn't reported a tray build.",
-      m.tray?.commit ? buildCell(m.tray, "this build since") : h("span", { class: "badge badge-outline" }, "not reporting"),
+      m.tray?.commit ? "Applies the mode on the PC." : fixed ? "This host has no tray, as on a Linux server." : "This host hasn't reported a tray build.",
+      m.tray?.commit ? buildCell(m.tray, "this build since") : h("span", { class: "badge badge-outline" }, fixed ? "none on this host" : "not reporting"),
     ),
     note ? row(note.warn ? "Out of step" : "Different builds", note.why, h("span", { class: "badge " + (note.warn ? "badge-warn" : "") }, note.text)) : null,
     row(
       "Enforcer",
       "What applies the mode to the boxes: the tray while someone is logged on, a headless task while nobody is. With none reporting, a mode change waits and boxes keep the CPUs they have.",
-      h("div", { class: "settings-stack" }, h("span", { class: "badge " + (alive ? "badge-on" : "badge-outline") }, alive ? who : "none reporting"), m.trayLastSeen ? h("span", { class: "muted" }, timeEl("ago", m.trayLastSeen, "seen ")) : null),
+      h("div", { class: "settings-stack" }, h("span", { class: "badge " + (alive ? "badge-on" : "badge-outline") }, alive ? who : fixed ? "none, mode fixed" : "none reporting"), m.trayLastSeen ? h("span", { class: "muted" }, timeEl("ago", m.trayLastSeen, "seen ")) : null),
     ),
   ];
 }

@@ -43,6 +43,11 @@ const (
 	ThrowawayOwnerKey = "user.box.pool-job"
 	ThrowawayClaimKey = "user.box.claim-until"
 	ThrowawayClaimTTL = SetupTTL
+	// RepoOriginKey hashes a repo box's credential-free origin URL so two repos
+	// that share a short name (e.g. alice/utils and bob/utils) never share a
+	// repo box or checkout (#380). Kept separate from ThrowawayRepoKey, which
+	// marks pooled throwaways.
+	RepoOriginKey = "user.box.origin"
 	// ThrowawayStopKey holds an instance-bound stop reservation until the
 	// stop is confirmed, then ThrowawayStopped identifies the kept disk.
 	ThrowawayStopKey = "user.box.idle-stop"
