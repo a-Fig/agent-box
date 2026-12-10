@@ -294,3 +294,29 @@ printf '%s\n' "$dead" > "$2/empty.pid"
 		t.Fatalf("scan: %v\n%s", err, out)
 	}
 }
+
+// The box from #411: a repo box held at the protected expiry, whose only job
+// left an empty .exit. The real scan runs against it, and the box now gets the
+// idle expiry instead of staying protected for good.
+func TestExpiryReleasesABoxWhoseJobLeftAnEmptyExit(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("guest script runs on Linux")
+	}
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, expiryJob+".exit"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	in := expiryBox("Running", jobrun.ProtectedExpiry)
+	in.Config[jobrun.SetupKey] = jobrun.SetupValue(expiryJob, t0)
+	f := &fakeIncus{ins: []Instance{in}}
+	now := t0.Add(6 * 24 * time.Hour)
+	reapAt(t, expiryScriptIncus{f, func(ctx context.Context, script string) ([]byte, error) {
+		cmd := exec.CommandContext(ctx, "bash", "-s")
+		cmd.Stdin = strings.NewReader(strings.ReplaceAll(script, "/work/.box", jobrun.Shq(dir)))
+		return cmd.CombinedOutput()
+	}}, now)
+	got, ok := f.instance(in.Name)
+	if !ok || got.Config[jobrun.ExpiresKey] != now.Add(idleTTL).Format(time.RFC3339) {
+		t.Fatalf("box with an empty .exit: %v", got.Config)
+	}
+}
