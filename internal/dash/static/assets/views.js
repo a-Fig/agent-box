@@ -494,11 +494,11 @@ function machineCard(m, linked = false) {
 // 4m ago" would claim it is checking in now.
 function enforcerLine(m, alive) {
   const who = enforcerName(m);
-  if (noTray(m)) return h("span", hint("No tray or headless enforcer runs on this host, as on a Linux server, so its mode stays as it was set.", { class: "conn" }, "enforcer-" + m.name), h("span", { class: "dot " + modeDot(m.mode) }), "no tray, mode fixed");
-  if (m.stale && m.seenAt) {
+  if (m.stale && m.seenAt && !noTray(m)) {
     const tip = "The controller last heard from this host " + stamp(m.seenAt) + ". " + (alive ? "The " + who + " was applying the mode then" : "Nothing was applying the mode then") + "; what applies it now isn't known.";
     return h("span", hint(tip, { class: "conn" }, "enforcer-" + m.name), h("span", { class: "dot dot-off" }), untitled(timeEl("ago", m.seenAt, (alive ? who + " running" : "nothing enforcing") + " at its last report, ")));
   }
+  if (noTray(m)) return h("span", hint("No tray runs on this host, as on a Linux server, so its mode stays as it was set.", { class: "conn" }, "enforcer-" + m.name), h("span", { class: "dot " + (m.stale ? "dot-off" : modeDot(m.mode)) }), "no tray, mode fixed");
   return h(
     "span",
     hint(alive ? "The " + who + " on the PC applies the mode and checks in every 30 seconds." : "Nothing has checked in for 90 seconds, so the mode isn't being applied and mode requests wait.", { class: "conn" }, "enforcer-" + m.name),

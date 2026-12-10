@@ -919,9 +919,10 @@ func buildTrayDown(w *world) {
 	w.segment(w.now.Add(-24*time.Hour), w.now, dash.ModeShared)
 }
 
-// buildNoTray is a host set up with provision/setup-host.sh: no tray, so no heartbeat, enforcer,
-// tray build or whole-machine reading, ever (#379).
+// buildNoTray is a Linux server set up with provision/setup-host.sh: boxd isn't in WSL, so there is
+// no tray, and no heartbeat, enforcer, tray build or whole-machine reading, ever (#379).
 func buildNoTray(w *world) {
+	w.machine.NoTray, w.machine.Name = true, "build-server"
 	w.machine.TrayLastSeen, w.machine.Enforcer, w.machine.Tray, w.machine.Host = nil, "", nil, nil
 	w.machine.Config = hostConfig(false)
 	lb := w.box("lantern", "medium", lantern, dash.BoxRunning, false, 40*time.Minute, 23*time.Hour+20*time.Minute)

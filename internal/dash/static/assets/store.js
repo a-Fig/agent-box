@@ -323,10 +323,10 @@ function trayAlive(m) {
   return !!m.trayLastSeen && heardAt(m) - Date.parse(m.trayLastSeen) < TRAY_STALE_MS;
 }
 
-// A host nothing has ever enforced modes on: no heartbeat at all, as on a Linux server set up with
-// provision/setup-host.sh, which has no tray and stays in the mode it was given (#379). The page
-// says the mode is fixed there, rather than that the tray is down, and offers no mode switch. A PC
-// whose tray stopped still has its last heartbeat, so it still warns.
+// A host where no tray can run (dash.Machine.noTray: boxd isn't in WSL), as a Linux server set up
+// with provision/setup-host.sh, which stays in the mode it was given (#379). The page says the mode
+// is fixed there, rather than that nothing enforces it, and offers no mode switch. A PC whose tray
+// stopped or never started still warns.
 function noTray(m) {
-  return !m.trayLastSeen;
+  return !!m.noTray;
 }
