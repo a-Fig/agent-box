@@ -52,6 +52,10 @@ type Watcher struct {
 	Ports *Ports
 
 	mu           sync.Mutex
+	drainMu      sync.Mutex // one drain, or one drain's end, at a time; taken before mu
+	draining     bool       // new runs are refused for an idle shutdown (drain.go)
+	drains       int        // how many drains have begun; the latest one's number
+	clearing     bool       // a stale drain key is being cleared
 	polled       bool
 	swept        map[string]bool // boxes (name@created) sweepEnded has looked at
 	machine      dash.Machine
@@ -225,6 +229,7 @@ func (w *Watcher) Poll(ctx context.Context) {
 		w.sample(now, ins, boxes)
 	}
 	w.lastIns, w.lastProj = ins, proj
+	w.clearStaleDrain(proj)
 	if !w.startDone.After(now) {
 		clear(w.recentOrigin)
 	}

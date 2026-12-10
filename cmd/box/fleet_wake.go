@@ -36,10 +36,11 @@ func (a *App) clock() time.Time {
 	return time.Now()
 }
 
-// wakeTimeout bounds one wake as box waits on it: the waker's own limit and a minute more
-// for its reading before the start and its shutdown after a failed one, so the waker's
-// reason for a failed start arrives before box gives up.
-const wakeTimeout = wake.StartTimeout + time.Minute
+// wakeTimeout bounds one wake as box waits on it, so that the waker's own reason for a
+// failed start arrives before box gives up: an idle shutdown the start may have to follow
+// (up to 90 s), the waker's reading (10 s), its limit for the start, and its shutdown after
+// a failed one (30 s).
+const wakeTimeout = wake.StartTimeout + 3*time.Minute
 
 // wakeRetryAfter is how long box leaves a host alone after its start failed. Without it
 // every run would wait out the same failing start before going elsewhere.
@@ -63,10 +64,9 @@ func (a *App) wakeClient(host fleetHost) wake.Client {
 
 // noWake is why box won't wake a host whose waker says st, or "" when a run may wake it.
 func noWake(st wake.State, now time.Time) string {
-	switch {
-	case st.Runtime == wake.Stopping:
-		return asleepWhy(st) + ": it is shutting down"
-	case st.Runtime == wake.Failed && now.Sub(st.Since) < wakeRetryAfter:
+	// A runtime that is shutting down after idling is woken like one that is off: the
+	// waker finishes the shutdown and starts it again.
+	if st.Runtime == wake.Failed && now.Sub(st.Since) < wakeRetryAfter {
 		return asleepWhy(st) + ": box tries it again " + shortDuration(wakeRetryAfter) + " after a failed start"
 	}
 	return ""
@@ -111,6 +111,13 @@ func (a *App) wakeCandidate(ctx context.Context, c fleetCandidate, req pickReque
 			return next
 		}
 	}
+}
+
+// wentDown says whether a host that just turned a run away, or failed to set it up, did so
+// because its runtime is shutting down or off: its waker says.
+func (a *App) wentDown(ctx context.Context, host fleetHost) bool {
+	st, ok := a.wakeState(ctx, host)
+	return ok && st.Asleep()
 }
 
 // asleepWhy says what an asleep host's runtime is doing, for the lines that name it.

@@ -492,6 +492,7 @@ controller, which counts the minute from when it queued the control, is the one 
 | `POST /api/queue/{job}/cancel` | `{}`, `job` being `<box>.<id>`. 204. 409 `not-running` unless the job is waiting. |
 | `POST /api/queue/{job}/front` | `{}`. 200 with the `Job` at place 1; the others' new places follow as `job` events. 409 `not-running` unless the job is waiting. |
 | `GET /api/queue/{job}`, `POST /api/queue` | the queue itself, for `box` (docs/queue.md) |
+| `GET /api/drain`, `POST /api/drain` | an overflow host's idle shutdown, for its waker (docs/overflow.md). `{"left": "...", "draining": bool}`: what the host still holds, and with `POST` whether boxd now refuses new runs. 409 on a host that isn't overflow. |
 
 ### Shapes
 

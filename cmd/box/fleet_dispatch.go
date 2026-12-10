@@ -18,6 +18,9 @@ type turnAwayInfo struct {
 	why   string
 	msg   string
 	queue queueRun
+	// draining: the host began an idle shutdown under the run (#439). It is probed again,
+	// which finds it asleep, and woken.
+	draining bool
 }
 
 type fleetRun struct {
@@ -49,9 +52,13 @@ func (a *App) runDispatch(ctx context.Context, o RunOpts, sz mode.Size) (JobResu
 		if slices.ContainsFunc(configured, func(h fleetHost) bool {
 			return h.overflow() && h.Kind == "" && h.Remote == a.Remote && h.Project == a.Project
 		}) {
-			o.Queue = false
+			o.Queue, o.overflow = false, true
 		}
-		r, _, err := a.runOnHost(ctx, o, sz, nil, nil)
+		r, away, err := a.runOnHost(ctx, o, sz, nil, nil)
+		if away != nil && away.draining {
+			// This path goes straight to the host and never wakes one; the router does.
+			fmt.Fprintf(a.Err, "box: refused: %s. A run without --box, or with --host, wakes it\n", away.msg)
+		}
 		return r, err
 	}
 	return a.runFleet(ctx, o, sz, targets)
@@ -99,6 +106,7 @@ func (a *App) runFleet(ctx context.Context, o RunOpts, sz mode.Size, targets []f
 	var setupErr error
 	var lastCapacityHost *App
 	var lastLimits []string
+	redrained := map[string]bool{} // hosts that began an idle shutdown under this run
 	for {
 		pick := pickFleetHost(candidates, pickReq)
 		if needsLowerTierProbe(pick, candidates, rest) && ctx.Err() == nil {
@@ -178,6 +186,18 @@ func (a *App) runFleet(ctx context.Context, o RunOpts, sz mode.Size, targets []f
 			}
 			if away == nil || ctx.Err() != nil {
 				return r, err
+			}
+			if selected.overflow() && !redrained[selected.Name] && (away.draining || a.wentDown(ctx, selected)) {
+				// The host began its idle shutdown under the run: nothing started, so it
+				// is probed again, found asleep and woken. Once a host: one that turns
+				// the run away twice is left out like any other.
+				redrained[selected.Name] = true
+				if !away.draining {
+					away.msg = selected.Name + " shut down after idling as the run was set up; nothing started"
+				}
+				fmt.Fprintf(a.Err, "box: %s\n", away.msg)
+				*candidate = a.probeFleetCandidates(ctx, []fleetHost{selected}, pickReq, info.Repo)[0]
+				continue
 			}
 			if err != nil {
 				failedSetup, setupErr = r, fmt.Errorf("%s: %w", selected.Name, err)

@@ -25,10 +25,46 @@ type fakeReader struct {
 	notReady bool   // up, and its services don't answer
 	startErr error  // what Start fails with
 	stopErr  error  // what Stop fails with
+	stopDown bool   // a Stop that fails takes the runtime down all the same
 	onStart  func() // runs inside Start, with the lock held
 	starts   int
 	stops    int
 	readies  int // times Ready was asked: each could start a runtime that is off
+
+	holds    string // what the runtime holds; "" is nothing
+	idleErr  error  // what Idle and Drain fail with
+	idles    int    // times Idle was asked
+	drains   int    // times Drain was asked
+	drained  bool   // a drain succeeded: the runtime refuses runs
+	onDrain  func() // runs inside Drain, before it answers, without the lock
+	stopWait chan struct{}
+}
+
+func (f *fakeReader) Idle(context.Context) (bool, string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.idles++
+	if !f.up {
+		panic("Idle asked of a runtime that is off: on a real host that starts it")
+	}
+	return f.holds == "", f.holds, f.idleErr
+}
+
+func (f *fakeReader) Drain(context.Context) (bool, string, error) {
+	if f.onDrain != nil {
+		f.onDrain()
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.drains++
+	if !f.up {
+		panic("Drain asked of a runtime that is off: on a real host that starts it")
+	}
+	if f.idleErr != nil {
+		return false, "", f.idleErr
+	}
+	f.drained = f.holds == ""
+	return f.drained, f.holds, nil
 }
 
 func (f *fakeReader) Ready(context.Context) (bool, error) {
@@ -49,11 +85,17 @@ func (f *fakeReader) Start(context.Context) error {
 }
 
 func (f *fakeReader) Stop(context.Context) error {
+	if f.stopWait != nil {
+		<-f.stopWait
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.stops++
 	if f.stopErr != nil {
-		return f.stopErr // and the runtime stays as it was
+		if f.stopDown {
+			f.up = false
+		}
+		return f.stopErr // and, without stopDown, the runtime stays as it was
 	}
 	f.up = false
 	return nil

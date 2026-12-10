@@ -259,6 +259,13 @@ func (a *App) mode(ctx context.Context) string {
 	return strings.TrimSpace(out)
 }
 
+// draining says whether the host's boxd has agreed to an idle shutdown (mode.DrainingKey).
+// A host that can't be asked counts: the shutdown may be what took it away.
+func (a *App) draining(ctx context.Context) bool {
+	out, err := a.incusOK(ctx, "project", "get", a.target(a.Project), mode.DrainingKey)
+	return err != nil || strings.TrimSpace(out) == "true"
+}
+
 // reach lists the boxes and says why nothing can run now, if it can't.
 func (a *App) reach(ctx context.Context) ([]instance, string) {
 	insts, err := a.list(ctx)
@@ -1129,12 +1136,13 @@ func (a *App) Ls(ctx context.Context) error {
 
 // RunOpts says what box run does.
 type RunOpts struct {
-	Dir   string   // local git worktree
-	Cmd   []string // one shell string, or argv to quote
-	Box   string   // box to use; "" is the repo's own box
-	Host  string   // CLI --host pin (debugging override); empty lets fleet pick
-	New   bool     // use a throwaway box, kept KeepEnded after the job, else deleted
-	Fresh bool     // launch a new throwaway even when a pooled box is idle
+	overflow bool     // --box went straight to a default host that hosts.json calls overflow (#439)
+	Dir      string   // local git worktree
+	Cmd      []string // one shell string, or argv to quote
+	Box      string   // box to use; "" is the repo's own box
+	Host     string   // CLI --host pin (debugging override); empty lets fleet pick
+	New      bool     // use a throwaway box, kept KeepEnded after the job, else deleted
+	Fresh    bool     // launch a new throwaway even when a pooled box is idle
 	// Size of a box launched for this run: "" is medium for a new box and
 	// any size for an existing one.
 	Size string
@@ -1467,6 +1475,11 @@ func (a *App) runOnHost(ctx context.Context, o RunOpts, sz mode.Size, targetHost
 				if isTempFail(err) {
 					return handleTurnAway(false, err)
 				}
+				if targetHost != nil && targetHost.overflow() {
+					// The host's idle shutdown may be what failed the launch (#439):
+					// the router asks its waker, and wakes it again if so.
+					return setupFailed(JobResult{Box: box, Code: 1}, err)
+				}
 				return JobResult{Box: box, Code: 1}, nil, err
 			}
 			// A failed setup takes only the box it launched.
@@ -1553,6 +1566,21 @@ func (a *App) runOnHost(ctx context.Context, o RunOpts, sz mode.Size, targetHost
 		// again under its name: the upload may be gone. Starting anyway
 		// would record a checkout failure that looks like a failed run.
 		return r, nil, fmt.Errorf("setting up %s took longer than its %s reservation, so nothing ran; run it again", box, jobrun.RepoLease)
+	}
+	// An overflow host shuts its runtime down when it idles, and its boxd may have agreed
+	// to that since this host was probed (#439). This run's box exists by now, so either
+	// boxd counted it and refused, or the project says a shutdown is on: then nothing
+	// starts here, and the router wakes the host again.
+	if (o.overflow || targetHost != nil && targetHost.overflow()) && a.draining(setupCtx) {
+		if prior != "" {
+			a.restoreExpiry(ctx, box, job, prior)
+		}
+		name := hostName
+		if name == "" {
+			name = a.Remote
+		}
+		msg := name + " began shutting down after idling; nothing started"
+		return JobResult{State: statePaused, Code: exitPaused}, &turnAwayInfo{msg: msg, draining: true}, nil
 	}
 	// Say the job ID before starting it, so a dropped connection can't lose it.
 	fmt.Fprintf(a.Err, "box: job %s on %s%s\n", pubID.ID, box, onHost(hostName))

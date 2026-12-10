@@ -605,6 +605,10 @@ func (w *Watcher) AddQueued(r dash.QueueRequest, body io.Reader, now time.Time) 
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.init()
+	if w.draining {
+		os.Remove(tmp)
+		return nil, errDraining
+	}
 	return w.Queue.commitStaged(it, tmp, w.lastIns, w.recentOrigin)
 }
 
