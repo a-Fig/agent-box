@@ -890,6 +890,9 @@ func endedMessage(r jobRecord, e jobEnd) string {
 		msg += note + "\n" // right after the first line: an exit 0 may not be clean (#319)
 	}
 	if !passed && digest != "" {
+		if e.Code == 0 && failed {
+			msg += exitHidesFailure + "\n"
+		}
 		msg += digest + "\n"
 	}
 	// An exit 0 and a failure digest get only the log's last few lines: they
@@ -931,6 +934,11 @@ func testsPassed(digest string) bool {
 	}
 	return false
 }
+
+// exitHidesFailure is said of an exit 0 whose digest reports failures: most
+// likely a command after the tests set the exit code, as in "go test ./...;
+// git checkout x" (#314). A TestMain that exits 0 can do it too.
+const exitHidesFailure = "box: exit 0, but the digest reports failures: a later command in the line probably set the exit code"
 
 // testsFailed says whether a digest reports failed tests or packages, or a timeout.
 func testsFailed(digest string) bool {

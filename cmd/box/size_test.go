@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -105,12 +106,15 @@ func TestRunSizeMismatchUsesThrowaway(t *testing.T) {
 	large := map[string]string{"user.box.size": "large"}
 	f := &fakePC{t: t, insts: []instance{{Name: "my-repo", Status: "Running", Config: large}}, exit: "0"}
 	a, out := testApp(f)
+	// A warning, so box_run puts it ahead of the tail and in its warnings (#314).
+	var warned []string
+	a.Warn = func(m string) { warned = append(warned, m) }
 	r, err := a.Run(context.Background(), RunOpts{Dir: newRepo(t), Cmd: []string{"true"}, Size: "small"})
 	if err != nil || r.Code != 0 || r.Box == "my-repo" {
 		t.Fatalf("Run = %+v, %v\n%s", r, err, out)
 	}
-	if !strings.Contains(out.String(), "box: my-repo is large, so this run uses a throwaway small box\n") {
-		t.Errorf("output = %s", out)
+	if !slices.Contains(warned, "box: my-repo is large, so this run uses a throwaway small box") {
+		t.Errorf("warnings = %q\noutput = %s", warned, out)
 	}
 	if len(f.launches) != 1 || !strings.Contains(strings.Join(f.launches[0], " "), "user.box.size=small") || !strings.Contains(strings.Join(f.launches[0], " "), throwawayKey+"=true") {
 		t.Errorf("launches = %q", f.launches)
@@ -161,6 +165,8 @@ func TestRunReusesBoxOfAnySizeWithoutSize(t *testing.T) {
 func TestRunKeepsRequestedSizeAfterLosingLaunchRace(t *testing.T) {
 	f := &fakePC{t: t, race: map[string]bool{"my-repo": true}, exit: "0"}
 	a, out := testApp(f)
+	var warned []string
+	a.Warn = func(m string) { warned = append(warned, m) }
 	r, err := a.Run(context.Background(), RunOpts{Dir: newRepo(t), Cmd: []string{"true"}, Size: "large"})
 	if err != nil || r.Code != 0 || r.Box == "my-repo" {
 		t.Fatalf("Run = %+v, %v", r, err)
@@ -174,8 +180,8 @@ func TestRunKeepsRequestedSizeAfterLosingLaunchRace(t *testing.T) {
 	if f.names() != "my-repo" {
 		t.Errorf("boxes after run = %s", f.names())
 	}
-	if !strings.Contains(out.String(), "my-repo is medium, so this run uses a throwaway large box") {
-		t.Errorf("output = %s", out)
+	if !slices.Contains(warned, "box: my-repo is medium, so this run uses a throwaway large box") {
+		t.Errorf("warnings = %q\noutput = %s", warned, out)
 	}
 }
 
