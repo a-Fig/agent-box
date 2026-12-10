@@ -690,6 +690,25 @@ func (a *App) connectionsCall(ctx context.Context) func(op, arg string) (any, er
 			code = runHosts(ctx, &app, args)
 		case "remove":
 			code = runHosts(ctx, &app, []string{"remove", req.Name})
+		case "new":
+			// Boxes' New box (#462): box new, with its checks and refusals. The flags are the
+			// form's; box new itself checks each.
+			args := []string{"new"}
+			for _, f := range []string{"size", "ttl", "reason"} {
+				if v := strings.TrimSpace(req.Values[f]); v != "" {
+					args = append(args, "--"+f+"="+v)
+				}
+			}
+			if req.Name != "" {
+				args = append(args, req.Name)
+			}
+			nctx, cancel := context.WithTimeout(ctx, newBoxTimeout)
+			code = run(nctx, &app, args, nil)
+			cancel()
+			if code != 0 {
+				// A refusal is a line and the capacity it ran into; both are the answer.
+				return connResult{Log: strings.TrimSpace(log.String()), Error: plainErrors(errs.String())}, nil
+			}
 		case "stop", "resume":
 			// A cloud host's page (#459): box cloud stop or resume, then a fresh probe, so the page
 			// shows the runner paused and its jobs gone without waiting for an agent's next run.
@@ -714,6 +733,20 @@ func (a *App) connectionsCall(ctx context.Context) func(op, arg string) (any, er
 		}
 		return res, nil
 	}
+}
+
+// newBoxTimeout bounds box new from the page: a launch, its retries and any room it makes.
+const newBoxTimeout = 5 * time.Minute
+
+// plainErrors is what box printed on stderr as one paragraph, without its "box: " prefixes.
+func plainErrors(s string) string {
+	var parts []string
+	for _, l := range strings.Split(strings.TrimSpace(s), "\n") {
+		if l = strings.TrimSpace(strings.TrimPrefix(l, "box: ")); l != "" {
+			parts = append(parts, l)
+		}
+	}
+	return strings.Join(parts, " ")
 }
 
 // cloudControlTimeout bounds a stop or resume from the page, its probe after included.

@@ -372,6 +372,85 @@ function extendBox(b, hours) {
   act([boxKeyOf("ext", b), boxKeyOf("ext", b) + "-" + hours], () => post("/api/boxes/" + encodeURIComponent(b.name) + "/extend", { hours, createdAt: b.createdAt }, b.machine), (box) => box?.name && S.boxes.set(box.machine + "/" + box.name, box));
 }
 
+// New box (#462): box new from the page, run on the laptop by box app's window.boxConnections
+// (cmd/box/connections.go), so the room, My PC and GPU checks and refusals are box new's own. A
+// browser tab has no laptop to run it on, so the button is only in box app; agents make boxes
+// with box run and box new either way.
+const inApp = () => typeof window.boxConnections === "function";
+const NEW_SIZES = [
+  ["small", "Small"],
+  ["medium", "Medium"],
+  ["large", "Large"],
+  ["gpu", "GPU"],
+];
+const NEW_TTLS = [
+  ["1h", "1 hour"],
+  ["2h", "2 hours"],
+  ["4h", "4 hours"],
+  ["8h", "8 hours"],
+  ["24h", "1 day"],
+];
+
+function newBoxDialog() {
+  const gpu = [...S.machines.values()].some((m) => m.config?.gpu);
+  let size = "medium";
+  const sizeBtns = NEW_SIZES.filter(([id]) => id !== "gpu" || gpu).map(([id, label]) =>
+    h("button", { type: "button", "data-size": id, "aria-pressed": id === size ? "true" : "false", onclick: () => pick(id) }, label),
+  );
+  const pick = (id) => {
+    size = id;
+    for (const b of sizeBtns) b.setAttribute("aria-pressed", b.dataset.size === id ? "true" : "false");
+  };
+  const name = h("input", { type: "text", name: "name", maxlength: 63, placeholder: "made up if empty", "aria-label": "Name", autocomplete: "off", spellcheck: "false" });
+  const ttl = h("select", { name: "ttl", "aria-label": "Keep it for" }, NEW_TTLS.map(([v, label]) => h("option", { value: v, selected: v === "2h" }, label)));
+  const reason = h("input", { type: "text", name: "reason", maxlength: 300, placeholder: "Room for tonight's release build", "aria-label": "Why", autocomplete: "off" });
+  const err = h("p", { class: "row-error", role: "alert", hidden: true });
+  const go = h("button", { class: "btn btn-sm btn-primary", type: "submit" }, "Make box");
+  const fail = (text) => {
+    err.textContent = text;
+    err.hidden = false;
+  };
+  const submit = async (e) => {
+    e.preventDefault();
+    const n = name.value.trim();
+    if (n && !/^[a-z][a-z0-9-]{0,62}$/.test(n)) return fail("A name is lowercase letters, digits and hyphens, starting with a letter.");
+    const why = reason.value.trim();
+    if (why && why.length < 10) return fail("A reason is 10 to 300 characters, or none.");
+    err.hidden = true;
+    go.disabled = true;
+    go.replaceChildren(icon("retry", "spin"), "Making…");
+    try {
+      const r = await window.boxConnections("new", JSON.stringify({ name: n, values: { size, ttl: ttl.value, reason: why } }));
+      if (!r?.ok) throw new Error(r?.error || "box new didn't make the box.");
+      close();
+      toast("Box " + (r.log || n).split("\n").pop() + " is up.");
+    } catch (e2) {
+      fail(String(e2?.message || e2));
+      go.disabled = false;
+      go.replaceChildren("Make box");
+    }
+  };
+  const field = (label, input, about) => h("label", { class: "new-field" }, h("span", { class: "row-title" }, label), h("span", { class: "field" }, input), about ? h("span", { class: "row-description" }, about) : null);
+  const scrim = h(
+    "div",
+    { class: "scrim", onclick: (e) => e.target === scrim && !go.disabled && close() },
+    h(
+      "form",
+      { class: "dialog", role: "dialog", "aria-modal": "true", "aria-labelledby": "dlg-t", novalidate: true, onsubmit: submit },
+      h("h2", { id: "dlg-t" }, "New box"),
+      h("p", null, "A box on the PC, held until it expires, as ", h("code", null, "box new"), " makes one. Agents can run in it with --box."),
+      h("div", { class: "new-field" }, h("span", { class: "row-title" }, "Size"), h("div", { class: "segmented", role: "group", "aria-label": "Size" }, sizeBtns)),
+      field("Keep it for", ttl),
+      field("Name", name),
+      field("Why", reason, "Optional. The PC's owner sees it."),
+      err,
+      h("div", { class: "dialog-actions" }, h("button", { class: "btn btn-sm btn-ghost", type: "button", onclick: () => close() }, "Cancel"), go),
+    ),
+  );
+  const close = openDialog(scrim, () => true, "");
+  sizeBtns.find((b) => b.dataset.size === size)?.focus();
+}
+
 // The queue (docs/queue.md): runs that couldn't start yet wait in boxd's line and start when their
 // size fits. A waiting job's key is box/id/queuedAt; when it starts, job-gone takes that key and the
 // running job comes under its own key with the same box and ID. Controls name the job as box does,
@@ -936,7 +1015,13 @@ const boxes = {
       h(
         "div",
         { class: "page" },
-        h("div", { class: "page-head" }, h("p", null, "Linux boxes on the PC that agents run their tests and builds in. A box is deleted when it expires; extend one an agent still needs. Open one to see its jobs.")),
+        h(
+          "div",
+          // conn-head: the intro beside a button, as on Connections.
+          { class: "page-head conn-head" },
+          h("p", null, "Linux boxes on the PC that agents run their tests and builds in. A box is deleted when it expires; extend one an agent still needs. Open one to see its jobs."),
+          inApp() ? h("button", hint("Make a box by hand, as box new does: to hold room for an agent ahead of time, or to get the GPU.", { class: "btn btn-sm btn-outline", type: "button", "data-key": "box-new", onclick: newBoxDialog }), icon("plus"), "New box") : null,
+        ),
         bx.length ? h("div", { class: "group" }, bx.map((b) => boxRow(b, true))) : empty("box", "No boxes", "Agents make them with box run or box new. Nothing is using the PC now."),
       ),
     );

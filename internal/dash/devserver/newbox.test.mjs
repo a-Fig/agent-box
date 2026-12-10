@@ -1,0 +1,82 @@
+// Boxes' New box (#462): box new run by box app's window.boxConnections. Run as host.test.mjs
+// says: the devserver with -scenario headless -still. Each test stands in for box app.
+import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+import { after, before, test } from "node:test";
+
+const { chromium } = createRequire(import.meta.url)("playwright-core");
+const fixture = process.env.DASH_FIXTURE_URL || "http://127.0.0.1:7767";
+let browser;
+
+before(async () => {
+  browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
+});
+after(() => browser?.close());
+
+// answer(op, arg) is box app's binding, or null for a browser tab; calls land in window.fixtureCalls.
+async function boxesPage(t, answer, gpu = false) {
+  const page = await browser.newPage();
+  page.setDefaultTimeout(5000);
+  t.after(() => page.close());
+  const state = await (await page.request.get(fixture + "/api/state")).json();
+  for (const m of state.machines || []) m.config = { ...m.config, gpu };
+  await page.route("**/api/state", (route) => route.fulfill({ json: state }));
+  await page.addInitScript(() => {
+    window.EventSource = class extends EventTarget {
+      close() {}
+    };
+  });
+  if (answer) {
+    await page.exposeFunction("fixtureAnswer", (op, arg) => answer(op, JSON.parse(arg)));
+    await page.addInitScript(() => {
+      window.fixtureCalls = [];
+      window.boxConnections = (op, arg) => (window.fixtureCalls.push([op, JSON.parse(arg)]), window.fixtureAnswer(op, arg));
+    });
+  }
+  await page.goto(fixture + "/#boxes");
+  await page.locator(".page-head").waitFor();
+  return page;
+}
+
+const dialog = (page) => page.getByRole("dialog");
+
+test("a browser tab has no New box", async (t) => {
+  const page = await boxesPage(t, null);
+  assert.equal(await page.locator('[data-key="box-new"]').count(), 0);
+});
+
+test("New box sends box new's flags and closes when it is made", async (t) => {
+  const page = await boxesPage(t, () => ({ ok: true, log: "held" }), true);
+  await page.locator('[data-key="box-new"]').click();
+  const d = dialog(page);
+  await d.getByRole("button", { name: "GPU" }).click();
+  await d.getByLabel("Keep it for").selectOption("8h");
+  await d.getByLabel("Name").fill("held");
+  await d.getByLabel("Why").fill("Holding the GPU for tonight's training run.");
+  await d.getByRole("button", { name: "Make box" }).click();
+  await page.getByText("Box held is up.").waitFor();
+  assert.equal(await d.count(), 0);
+  const [[op, arg]] = await page.evaluate(() => window.fixtureCalls);
+  assert.equal(op, "new");
+  assert.deepEqual(arg, { name: "held", values: { size: "gpu", ttl: "8h", reason: "Holding the GPU for tonight's training run." } });
+});
+
+test("no GPU on the PC, no GPU size", async (t) => {
+  const page = await boxesPage(t, () => ({ ok: true, log: "x" }));
+  await page.locator('[data-key="box-new"]').click();
+  assert.equal(await dialog(page).getByRole("button", { name: "GPU" }).count(), 0);
+});
+
+test("a refusal stays in the dialog, and bad input is caught before box runs", async (t) => {
+  const page = await boxesPage(t, () => ({ ok: false, error: "refused: no room on the PC for a large box; nothing started" }));
+  await page.locator('[data-key="box-new"]').click();
+  const d = dialog(page);
+  await d.getByLabel("Name").fill("Bad Name");
+  await d.getByRole("button", { name: "Make box" }).click();
+  await d.getByRole("alert").getByText("lowercase letters").waitFor();
+  assert.equal((await page.evaluate(() => window.fixtureCalls)).length, 0);
+  await d.getByLabel("Name").fill("");
+  await d.getByRole("button", { name: "Make box" }).click();
+  await d.getByRole("alert").getByText("refused: no room on the PC for a large box").waitFor();
+  assert.ok(await d.getByRole("button", { name: "Make box" }).isEnabled());
+});
