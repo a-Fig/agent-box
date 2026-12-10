@@ -122,20 +122,26 @@ func (l jobLookup) page(ctx context.Context, offset, limit int64) (Page, *jobEnd
 	if offset < 0 || limit < 0 || offset > math.MaxInt64-maxPage {
 		return Page{}, nil, err
 	}
-	if p, ok := l.app.keptLogPage(l.id, offset, limit); ok {
+	// Past the box and boxd, the log's end kept here when box read the job's
+	// end answers a page (#258), before the recorded tail alone.
+	kept := func() (Page, bool) {
+		p, ok := l.app.keptLogPage(l.id, offset, limit)
 		p.Host = l.host
-		return p, nil, nil
+		return p, ok
 	}
 	if l.app.Project != mode.Project || l.app.boxdDisabled {
 		// Boxd reads the agents project. Use the locally retained tail.
+		if p, ok := kept(); ok {
+			return p, nil, nil
+		}
 		if end, ok := l.app.endedElsewhere(ctx, l.id); ok {
 			return Page{}, &end, err
 		}
 		return Page{}, nil, err
 	}
-	end, kept := l.app.recordedEnd(l.id.ID)
+	end, recorded := l.app.recordedEnd(l.id.ID)
 	budget := queueTimeout
-	if kept {
+	if recorded {
 		budget = stoppedPageWithTailBudget
 	}
 	look, cancel := context.WithTimeout(ctx, budget)
@@ -147,13 +153,16 @@ func (l jobLookup) page(ctx context.Context, offset, limit int64) (Page, *jobEnd
 	// stopped before it read its job's exit.
 	if ended || (lookupErr == nil && found && j.State == dash.JobLost) {
 		if p, ok := l.stoppedPage(look, j, offset, limit); ok {
-			if kept && p.State == jobDied {
+			if recorded && p.State == jobDied {
 				p.State, p.Code = jobDone, &end.Code
 			}
 			return p, nil, nil
 		}
 	}
-	if kept {
+	if recorded {
+		if p, ok := kept(); ok {
+			return p, nil, nil
+		}
 		end.Source = l.app.savedJobSource(l.id)
 		return Page{}, &end, err
 	}

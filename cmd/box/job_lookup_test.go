@@ -328,6 +328,18 @@ func TestStoppedJobLogPageOfAJobThatDied(t *testing.T) {
 	if err != nil || end != nil || p.State != jobDone || p.Code == nil || *p.Code != 0 || p.Text != "why\n" {
 		t.Fatalf("page of a lost job with a saved exit = %+v, end %+v, %v", p, end, err)
 	}
+
+	// The stopped box's full log outranks the end of it kept here (#258).
+	if err := writeJSON(a.statePath(id.ID, ".result"), jobEnd{Code: 0, Tail: "passed", LogBytes: 4}); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeFile(a.statePath(id.ID, ".log"), []byte("kept")); err != nil {
+		t.Fatal(err)
+	}
+	p, _, err = lookup.page(context.Background(), 0, 0)
+	if err != nil || p.Kept || p.Text != "why\n" {
+		t.Fatalf("page of a stopped box with a kept log = %+v, %v", p, err)
+	}
 }
 
 func TestStoppedJobLogPageKeepsRawBytes(t *testing.T) {

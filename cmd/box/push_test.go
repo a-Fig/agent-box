@@ -141,7 +141,7 @@ func TestJobAfterBoxGoneGivesRecordedEnd(t *testing.T) {
 		t.Errorf("box_job after the box went = %v\n%s", st, text)
 	}
 	// A page comes from the log's end kept on the laptop (#258).
-	if text, st := e.call(t, "box_job", map[string]any{"id": job, "offset": 0}); st["exitCode"] != 3.0 || st["log"] != "hello\n" || st["logBytes"] != 6.0 || st["more"] != false || !strings.Contains(text, "the box is gone") {
+	if text, st := e.call(t, "box_job", map[string]any{"id": job, "offset": 0}); st["exitCode"] != 3.0 || st["log"] != "hello\n" || st["logBytes"] != 6.0 || st["more"] != false || !strings.Contains(text, "the box can't be read") {
 		t.Errorf("box_job page after the box went = %v\n%s", st, text)
 	}
 	// Without the kept log, the recorded end still answers.

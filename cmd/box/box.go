@@ -2328,7 +2328,7 @@ func (a *App) attach(ctx context.Context, id jobID, wait time.Duration, source *
 		// The follow printed the log from its start, so printed.n is its length
 		// and kept its end: kept beside the result for box_job to page once the
 		// box is reclaimed (#258).
-		if a.StateDir != "" && printed.n > 0 && writeFile(a.statePath(job, ".log"), kept.bytes()) == nil {
+		if a.StateDir != "" && printed.n > 0 && os.MkdirAll(a.StateDir, 0o755) == nil && writeFile(a.statePath(job, ".log"), kept.bytes()) == nil {
 			end.LogBytes = printed.n
 		}
 		a.recordEnd(job, end)
