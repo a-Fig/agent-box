@@ -87,6 +87,8 @@ type jobMeta struct {
 	// QueuedAt is set by boxd on a job that waited in its queue.
 	QueuedAt string         `json:"queuedAt,omitempty"`
 	Setup    *dash.RunSetup `json:"setup,omitempty"`
+	// envKey tells runs with different env apart, for superseding (#516).
+	envKey string
 }
 
 // The bodies box posts to boxd are the dashboard's contract, internal/dash.

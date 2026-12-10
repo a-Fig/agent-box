@@ -206,6 +206,8 @@ type jobRecord struct {
 	// Queued is a job box_run handed to boxd's queue: the watcher follows it
 	// through the queue first (waitQueued).
 	Queued bool `json:"queued,omitempty"`
+	// Env is a hash of the run's env, so a run with other env isn't a rerun.
+	Env string `json:"env,omitempty"`
 }
 
 type jobLocator struct {
@@ -569,7 +571,7 @@ func (a *App) startWatchRecord(info jobMeta, job string, host *jobLocator, gpu, 
 	if err == nil && id.hostTag == "" {
 		host = &jobLocator{Remote: a.Remote, Project: a.Project, DashboardURL: a.dashboardURL}
 	}
-	rec := jobRecord{Job: job, Host: host, Source: info.Source, Thread: a.thread(), T3BaseDir: baseDir, Session: a.getenv("CLAUDE_CODE_SESSION_ID"), Reason: info.Reason, Command: info.Command, Worktree: info.Agent.Worktree, GPU: gpu, New: throwaway, Queued: queued}
+	rec := jobRecord{Job: job, Host: host, Source: info.Source, Thread: a.thread(), T3BaseDir: baseDir, Session: a.getenv("CLAUDE_CODE_SESSION_ID"), Reason: info.Reason, Command: info.Command, Worktree: info.Agent.Worktree, GPU: gpu, New: throwaway, Queued: queued, Env: info.envKey}
 	if err == nil && (id.hostTag != "" || rec.Host != nil) {
 		_, err = rec.watchHost(id)
 	}
@@ -585,6 +587,7 @@ func (a *App) startWatchRecord(info jobMeta, job string, host *jobLocator, gpu, 
 		a.warn("box: warning: no push for " + job + ": " + err.Error())
 		return false
 	}
+	a.supersede(rec) // before the watcher starts, which could push this job before it's done
 	err = a.Spawn(a.StateDir, job)
 	if errors.Is(err, errWatcherInJob) {
 		recovery := "Call box_job " + job + " to recover the result after a restart."
@@ -599,7 +602,6 @@ func (a *App) startWatchRecord(info jobMeta, job string, host *jobLocator, gpu, 
 		a.warn("box: warning: no push for " + job + ": " + err.Error())
 		return false
 	}
-	a.supersede(rec)
 	return true
 }
 

@@ -68,7 +68,7 @@ func TestRerunFoldsTheEarlierEndIntoTheNewerPush(t *testing.T) {
 	t.Log("\n" + msg)
 	for _, want := range []string{
 		"(also ended: " + runA + " exit 1, superseded by " + runC + ")",
-		"(also superseded by " + runC + ": " + runB + ", still running; its end won't be pushed)",
+		"(also: " + runB + ", an earlier run of this command, hasn't ended; its end won't be pushed)",
 	} {
 		if !strings.Contains(msg, want) {
 			t.Errorf("the push lacks %q:\n%s", want, msg)
@@ -90,18 +90,41 @@ func TestRerunFoldsTheEarlierEndIntoTheNewerPush(t *testing.T) {
 	}
 }
 
-// Cancelling the newer run tells the agent nothing, so the earlier end is
-// pushed as before.
-func TestCancelledRerunLeavesTheEarlierEndToPush(t *testing.T) {
-	e := newPushEnv(t, &fakePC{t: t}, "thread-1")
-	a := saveRun(t, e.a, runA, "./measure.sh")
-	e.a.supersede(saveRun(t, e.a, runB, "./measure.sh"))
-	e.a.markNotified(runB, "cancel")
-	if err := e.a.deliver(context.Background(), a, endRun(t, e.a, runA, 1)); err != nil || e.push.count() != 1 {
-		t.Fatalf("the end of a run whose rerun was cancelled wasn't pushed: %v, %d", err, e.push.count())
+// Only the newer run's own push or hook message tells the earlier end. When
+// anything else ends the newer push (a cancel, a box_job read, its record
+// gone), the earlier end is pushed as before.
+func TestEarlierEndPushesWhenTheRerunDoesntTellIt(t *testing.T) {
+	for _, who := range []string{"cancel", "box_job", "box_job in thread thread-2", "no record"} {
+		e := newPushEnv(t, &fakePC{t: t}, "thread-1")
+		a := saveRun(t, e.a, runA, "./measure.sh")
+		e.a.supersede(saveRun(t, e.a, runB, "./measure.sh"))
+		if who == "no record" {
+			os.Remove(e.a.statePath(runB, ".json"))
+		} else {
+			e.a.markNotified(runB, who)
+		}
+		if err := e.a.deliver(context.Background(), a, endRun(t, e.a, runA, 1)); err != nil || e.push.count() != 1 {
+			t.Fatalf("%s: the earlier end wasn't pushed: %v, %d", who, err, e.push.count())
+		}
+		if strings.Contains(e.push.sent[0].msg, "superseded") {
+			t.Errorf("%s: the push names the rerun:\n%s", who, e.push.sent[0].msg)
+		}
 	}
-	if strings.Contains(e.push.sent[0].msg, "superseded") {
-		t.Errorf("the push names a cancelled rerun:\n%s", e.push.sent[0].msg)
+}
+
+// A run with other env or on the GPU isn't a rerun.
+func TestOtherEnvIsNotARerun(t *testing.T) {
+	e := newPushEnv(t, &fakePC{t: t}, "thread-1")
+	saveRun(t, e.a, runA, "go test ./...")
+	b := jobRecord{Job: runB, Thread: "thread-1", Command: "go test ./...", Worktree: "/w/repo", Env: envKey(map[string]string{"GOARCH": "386"})}
+	e.a.supersede(b)
+	b.Env, b.GPU = "", true
+	e.a.supersede(b)
+	if e.a.exists(runA, ".superseded") {
+		t.Fatal("a run with other env or on the GPU superseded an earlier one")
+	}
+	if envKey(map[string]string{"A": "1", "B": "2"}) != envKey(map[string]string{"B": "2", "A": "1"}) || envKey(map[string]string{"A": "1"}) == envKey(map[string]string{"A": "2"}) {
+		t.Fatal("envKey isn't a function of the env")
 	}
 }
 
