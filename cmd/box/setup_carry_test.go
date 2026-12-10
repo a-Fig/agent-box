@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -35,8 +36,21 @@ func managers(m map[string]http.Handler) func(*http.Request) (*http.Response, er
 	}
 }
 
-// carryFixture is a laptop whose controller.json names oldManager, which holds a cloud pause
-// and notes for two hosts.
+// beforeTiers is a manager from before the tier list (#537): it has no /v1/fleet.
+func beforeTiers(h http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/v1/fleet") {
+			http.NotFound(w, r)
+			return
+		}
+		h.ServeHTTP(w, r)
+	})
+}
+
+var oldTiers = map[string]int{"pc": 10, "modal": 5}
+
+// carryFixture is a laptop whose controller.json names oldManager, which holds a cloud pause,
+// a tier list and notes for two hosts.
 func carryFixture(t *testing.T) (dir string, old *controller.MemServer, a *App, out *bytes.Buffer) {
 	t.Helper()
 	dir = setupConfigDir(t)
@@ -56,6 +70,9 @@ func carryFixture(t *testing.T) (dir string, old *controller.MemServer, a *App, 
 	a.HTTP = managers(map[string]http.Handler{oldManager: old})
 	ctx := context.Background()
 	if _, err := a.managerClient(oldManager, "host-secret").SetCloudPause(ctx, true, "tyler"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.managerClient(oldManager, "host-secret").PutPriorities(ctx, oldTiers, "tyler"); err != nil {
 		t.Fatal(err)
 	}
 	c := a.managerClient(oldManager, "client-secret")
@@ -129,6 +146,9 @@ func TestSetupManagerThenCarry(t *testing.T) {
 	if p, _ := nc.CloudPause(ctx); p.Paused {
 		t.Fatal("the dry run set the pause")
 	}
+	if f, _ := nc.Fleet(ctx); len(f.Priorities.Hosts) != 0 {
+		t.Fatalf("the dry run wrote the tier list: %+v", f.Priorities)
+	}
 	if n, _ := nc.HostNotes(ctx, "pc"); n.Rev != 0 {
 		t.Fatalf("the dry run wrote notes: %+v", n)
 	}
@@ -142,6 +162,9 @@ func TestSetupManagerThenCarry(t *testing.T) {
 	}
 	if p, _ := nc.CloudPause(ctx); !p.Paused || p.By != "tyler" {
 		t.Fatalf("pause on the new manager: %+v", p)
+	}
+	if f, _ := nc.Fleet(ctx); !maps.Equal(f.Priorities.Hosts, oldTiers) || f.Priorities.By != "tyler" {
+		t.Fatalf("tier list on the new manager: %+v", f.Priorities)
 	}
 	pc, _ := nc.HostNotes(ctx, "pc")
 	if pc.Prose == nil || pc.Prose.Text != "The gaming PC." || pc.Prose.By != "tyler" {
@@ -161,7 +184,7 @@ func TestSetupManagerThenCarry(t *testing.T) {
 		t.Errorf("srv's notes on the new manager were touched: %+v", srv)
 	}
 	for _, want := range []string{
-		"cloud pause: carried", "notes for pc: prose, 2 specs, 2 log entries carried",
+		"cloud pause: carried", "tier list: 2 hosts carried", "notes for pc: prose, 2 specs, 2 log entries carried",
 		"notes for srv: the new manager has its own, which stay (1 log entry not carried)",
 		"Not carried, and not needed", "Not pushing to " + newManager + " now: srv.",
 	} {
@@ -182,6 +205,73 @@ func TestSetupManagerThenCarry(t *testing.T) {
 	out.Reset()
 	if code := run(ctx, a, []string{"setup", "carry"}, nil); code != 0 || !strings.Contains(out.String(), "Nothing to carry") {
 		t.Fatalf("a second carry: exit %d: %s", code, out.String())
+	}
+}
+
+// The tier list is never overwritten, and a manager from before it has none to give or keep (#544).
+func TestCarryTierList(t *testing.T) {
+	own := map[string]int{"srv": 1}
+	for name, tc := range map[string]struct {
+		have           map[string]int // on the new manager
+		oldOld, oldNew bool           // from before the tier list
+		refuse         bool           // the new manager refuses the host token
+		unreadable     bool           // the old manager can't read its list
+		done           bool
+		want           map[string]int
+		line           string
+	}{
+		"the new one is empty":       {done: true, want: oldTiers, line: "tier list: 2 hosts carried."},
+		"the new one has its own":    {have: own, done: true, want: own, line: "tier list: the new manager has its own, which stays (2 hosts not carried)."},
+		"a second carry":             {have: oldTiers, done: true, want: oldTiers, line: "tier list: already on the new manager."},
+		"the old one is too old":     {oldOld: true, done: true, line: "tier list: not set, so there is nothing to carry."},
+		"the new one is too old":     {oldNew: true, line: "tier list: NOT carried (2 hosts). The new manager's version is too old"},
+		"the write is refused":       {refuse: true, line: "tier list: NOT carried (controller HTTP 401"},
+		"the old list is unreadable": {unreadable: true, line: "the old manager didn't answer"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, old, a, out := carryFixture(t)
+			ctx := context.Background()
+			next := &controller.MemServer{HostToken: "host-secret", ClientToken: "client-secret"}
+			var from, to http.Handler = old, next
+			if tc.oldOld {
+				from = beforeTiers(old)
+			}
+			if tc.unreadable {
+				from = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if r.URL.Path == "/v1/fleet" {
+						http.Error(w, `{"error":"internal","message":"Can't read the saved priorities."}`, http.StatusInternalServerError)
+						return
+					}
+					old.ServeHTTP(w, r)
+				})
+			}
+			if tc.oldNew {
+				to = beforeTiers(next)
+			}
+			a.HTTP = managers(map[string]http.Handler{oldManager: from, newManager: to})
+			if tc.have != nil {
+				if _, err := a.managerClient(newManager, "host-secret").PutPriorities(ctx, tc.have, "someone"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			end := managerEnd{URL: newManager, ClientToken: "client-secret", HostToken: "host-secret"}
+			if tc.refuse {
+				end.HostToken = "wrong"
+			}
+			done := a.carryManager(ctx, out, managerEnd{URL: oldManager, ClientToken: "client-secret"}, end, false)
+			if done != tc.done || !strings.Contains(out.String(), tc.line) {
+				t.Errorf("done %v, want %v with %q:\n%s", done, tc.done, tc.line, out.String())
+			}
+			a.HTTP = managers(map[string]http.Handler{newManager: next})
+			f, err := a.managerClient(newManager, "client-secret").Fleet(ctx)
+			if err != nil || !maps.Equal(f.Priorities.Hosts, tc.want) {
+				t.Errorf("tier list on the new manager: %v (%v), want %v", f.Priorities.Hosts, err, tc.want)
+			}
+			// Whatever the list does, the pause is carried wherever it could be read.
+			if !tc.refuse && !tc.unreadable && !f.CloudPause.Paused {
+				t.Error("the pause wasn't carried")
+			}
+		})
 	}
 }
 
@@ -263,6 +353,9 @@ func TestSetupCloudflareCarries(t *testing.T) {
 	nc := a.managerClient(worker, next.ClientToken)
 	if p, _ := nc.CloudPause(ctx); !p.Paused {
 		t.Errorf("the pause wasn't carried to the Worker:\n%s", out.String())
+	}
+	if f, _ := nc.Fleet(ctx); !maps.Equal(f.Priorities.Hosts, oldTiers) {
+		t.Errorf("tier list on the Worker: %+v", f.Priorities)
 	}
 	if pc, _ := nc.HostNotes(ctx, "pc"); pc.Prose == nil || len(pc.Log) != 2 {
 		t.Errorf("pc's notes on the Worker: %+v", pc)

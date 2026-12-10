@@ -275,17 +275,17 @@ to make new ones.
 
 ### Moving the manager
 
-A new manager starts empty. Two things the old one held exist nowhere else, so box copies them
-(#529): the pause on cloud launches, and the host notes.
+A new manager starts empty. Three things the old one held exist nowhere else, so box copies them
+(#529, #544): the pause on cloud launches, the tier list, and the host notes.
 
 - **To Cloudflare** (`box setup cloudflare` when `controller.json` names another manager): the
-  Worker answers as soon as it is deployed, so setup copies both as its last step and says what
+  Worker answers as soon as it is deployed, so setup copies them as its last step and says what
   it carried. It makes new tokens, so it can't try again later: if the old manager is down then,
   setup says nothing was carried.
 - **To a host** (`box setup manager` with a new `--url`): the new manager doesn't answer until
   its host is set up by hand, so setup writes the old one into `controller.json` as
   `previous_url` and names the next step. Once `/v1/health` answers, `box setup carry` copies
-  both and removes the record; `box setup carry --dry-run` reads both managers and writes
+  them and removes the record; `box setup carry --dry-run` reads both managers and writes
   nothing. Leave the old manager running until then. Setup keeps the token files, so the same
   pair opens both; if you deleted them to make new ones, the old manager refuses the new pair
   and only `--forget` goes on.
@@ -293,10 +293,12 @@ A new manager starts empty. Two things the old one held exist nowhere else, so b
 While `previous_url` stands, cloud launches stop: the pause is about money, and until the carry
 the new manager can't say whether one was set. If the old manager is gone for good,
 `box setup carry --forget` drops the record without copying; pause cloud launches again if they
-were paused.
+were paused, and set the tier list again.
 
-The carry never overwrites. A pause is only ever set, never cleared, and a host that already
-has notes on the new manager keeps them. The protocol stamps each write with the time it
+The carry never overwrites. A pause is only ever set, never cleared; a tier list with any host in
+it on the new manager stays as it is, and so do the notes of a host that has some there. A new
+manager from before the tier list (#537) can't take one: the carry says so and keeps the record,
+so update that manager and carry again. The protocol stamps each write with the time it
 arrives, so carried notes keep who wrote each part and show the day of the carry; a log entry
 has its own date put in front of its text when that fits in an entry's 500 characters. A host's
 notes have a size cap, and those dates need room: a log already at the cap leaves its oldest
@@ -306,9 +308,6 @@ second carry leaves the host alone, since it now has notes on the new manager.
 
 A second move before the carry still carries from the first manager. What was written to the
 one in between is not read.
-
-Not carried yet: the tier list (#537), which #544 adds; until then, set it again on the new
-manager.
 
 Not carried, and not needed: each host's last state (a host pushes again once its `boxd.json`
 names the new manager), the request count, the notes' earlier versions, and controls waiting in

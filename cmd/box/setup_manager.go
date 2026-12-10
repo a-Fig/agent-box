@@ -207,8 +207,9 @@ Running box setup manager again keeps these tokens; delete them first to make ne
 		fmt.Fprintf(out, `
 The manager until now was %s. Leave it running, and once
 the new one answers (step 3) run: box setup carry
-It copies the cloud pause and host notes from the old manager and lists the
-hosts that don't push to the new one yet. Cloud launches stop until it has run.
+It copies the cloud pause, tier list and host notes from the old manager and
+lists the hosts that don't push to the new one yet. Cloud launches stop until
+it has run.
 `, previous)
 	}
 	return nil
