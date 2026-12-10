@@ -183,7 +183,8 @@ function applyState(st) {
   applyUpdates(st.updates);
   S.cloud = st.source === "controller";
   applyCloud(st);
-  S.priorities = st.priorities || null;
+  // A poll answered before a save and read after it has the list from before: keep what was saved.
+  if (!(S.priorities?.at && st.priorities && !(Date.parse(st.priorities.at) > Date.parse(S.priorities.at)))) S.priorities = st.priorities || null;
   S.gen++;
   S.conn = "live";
 }

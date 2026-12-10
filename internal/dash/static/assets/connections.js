@@ -49,9 +49,13 @@ async function load() {
   loading = true;
   loadErr = "";
   bump();
+  const was = list?.order;
   try {
     // The agents are read from their config files, so this is quick beside list's probes.
-    [list] = await Promise.all([call("list"), loadAgents()]);
+    const [got] = await Promise.all([call("list"), loadAgents()]);
+    // The order is read before the probes end, so one saved meanwhile is newer.
+    if (list && list.order !== was) got.order = list.order;
+    list = got;
   } catch (e) {
     loadErr = String(e?.message || e);
   } finally {
@@ -165,8 +169,8 @@ function form(key, fields, now, submit, action, working) {
 }
 
 // The hosts as the fleet's tier list (#539), under Connected. items are { id, priority }, loose the
-// IDs with no number this page knows. set is whether the owner has saved an order yet.
-function orderSection({ count, order, items, loose, render, save, why, after }) {
+// IDs with no number this page knows, cloud the IDs of cloud hosts. set is whether the owner has saved an order yet.
+function orderSection({ count, order, items, loose, cloud, render, save, why, after }) {
   const set = Object.keys(order.hosts).length > 0;
   const tiers = tiersOf(items);
   const aside = set && order.at ? h("span", null, timeEl("ago", order.at, "Order saved "), order.by ? " by " + order.by : "") : count;
@@ -180,7 +184,7 @@ function orderSection({ count, order, items, loose, render, save, why, after }) 
       set ? "Every laptop follows this order." : "No order is saved yet, so each laptop uses its own priorities." + (save && tiers.length ? " Move a host to save one." : ""),
     ),
     why ? h("p", { class: "tier-about" }, why) : null,
-    orderList({ tiers, loose, render, save: save && ((next) => save(numbers(next))) }),
+    orderList({ tiers, loose, render, save: save && ((next) => save(numbers(next, cloud))) }),
     set && save
       ? h(
           "div",
@@ -214,6 +218,9 @@ function strangerRow(id, handle, arrows, takeOut) {
     ),
   );
 }
+
+// A listed host this page doesn't know that is below 0 was put there as a cloud host, or after one.
+const strangersPaid = (hosts, known) => Object.keys(hosts).filter((id) => !known.has(id) && hosts[id] < 0);
 
 const without = (hosts, id) => Object.fromEntries(Object.entries(hosts).filter(([k]) => k !== id));
 
@@ -254,6 +261,7 @@ function connectedSections() {
     count: String(hosts.length),
     order,
     items,
+    cloud: new Set([...hosts.filter((c) => c.kind !== "pc").map((c) => c.id), ...strangersPaid(order.hosts, known)]),
     render,
     save: order.why || busy ? null : saveOrder,
     why: order.why,
@@ -489,10 +497,11 @@ function fleetOrder() {
     order: S.priorities,
     items: [...new Set([...known.keys(), ...Object.keys(hosts)])].filter((id) => id in hosts).map((id) => ({ id, priority: hosts[id] })),
     loose: [...known.keys()].filter((id) => !(id in hosts)),
+    cloud: new Set([...[...S.cloudHosts.values()].map((c) => hostID(c.name)), ...strangersPaid(hosts, known)]),
     render: (id, handle, arrows) => {
       const m = known.get(id);
       if (!m) return strangerRow(id, handle, arrows, () => saveFleetOrder(without(hosts, id)));
-      const about = id in hosts ? hostKind(m).about : "Not in the order: each laptop uses its own priority for it.";
+      const about = id in hosts ? hostKind(m).about : "Not in the order: each laptop uses its own priority for it, so it can go before a tier above.";
       return row([handle, icon(hostKind(m).icon), m.name], about, arrows);
     },
     save: saveFleetOrder,
@@ -534,7 +543,7 @@ function tabPage() {
 const connections = {
   mount(el) {
     el.dataset.ver = "";
-    if (inApp() && !list) load();
+    if (inApp() && !busy) load(); // each time: the order may have been changed elsewhere since
     this.update(el);
   },
   leave() {

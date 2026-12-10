@@ -20,7 +20,11 @@ after(() => browser?.close());
 test("the list's steps: tiers, places and the numbers kept", () => {
   const tiers = tiersOf([{ id: "a", priority: 5 }, { id: "b", priority: -2 }, { id: "c", priority: 5 }, { id: "d", priority: 0 }]);
   assert.deepEqual(tiers, [["a", "c"], ["d"], ["b"]]);
-  assert.deepEqual(numbers(tiers), { a: 3, c: 3, d: 2, b: 1 });
+  assert.deepEqual(numbers(tiers, new Set()), { a: 3, c: 3, d: 2, b: 1 });
+  // A PC nobody has placed is 0, so it stays ahead of every cloud host.
+  assert.deepEqual(numbers(tiers, new Set(["b"])), { a: 1, c: 1, d: 0, b: -1 });
+  assert.deepEqual(numbers([["b"]], new Set(["b"])), { b: -1 });
+  assert.deepEqual(numbers([["b"], ["a"]], new Set(["b"])), { b: -1, a: -2 });
   assert.deepEqual(place(tiers, "b", { tier: 0 }), [["a", "c", "b"], ["d"]]);
   assert.deepEqual(place(tiers, "c", { gap: 3 }), [["a"], ["d"], ["b"], ["c"]]);
   assert.deepEqual(place(tiers, "b", { gap: 0 }), [["b"], ["a", "c"], ["d"]]);
@@ -118,7 +122,7 @@ test("box app: a host is dragged into a tier, and between two for one of its own
   await until(page, [["pc"], ["lab"], ["modal"]]);
   await drag(page, "pc", '.tier[data-tier="2"]');
   await until(page, [["pc", "lab"], ["modal"]]);
-  assert.deepEqual(puts, [{ "main-pc": 3, lab: 2, modal: 1 }, { lab: 2, "main-pc": 2, modal: 1 }]);
+  assert.deepEqual(puts, [{ "main-pc": 1, lab: 0, modal: -1 }, { lab: 0, "main-pc": 0, modal: -1 }]);
   // The controller isn't a host: it stays under the tiers.
   await page.locator(".row", { hasText: "2,412 of 100,000" }).waitFor();
   assert.equal(await page.locator(".tiers").getByText("2,412 of 100,000").count(), 0);
@@ -148,9 +152,29 @@ test("box app: the arrows do it from a keyboard, without waiting for each save",
   release();
   await page.waitForTimeout(200);
   await until(page, [["modal"], ["pc", "lab"]]);
-  assert.deepEqual(puts, [{ "main-pc": 1, lab: 1, modal: 1 }, { modal: 2, "main-pc": 1, lab: 1 }]);
-  assert.equal(await up.isDisabled(), true);
+  assert.deepEqual(puts, [{ "main-pc": -1, lab: -1, modal: -1 }, { modal: -1, "main-pc": -2, lab: -2 }]);
+  assert.equal(await up.getAttribute("aria-disabled"), "true");
+  assert.equal(await page.evaluate(() => document.activeElement.dataset.key), "tier-up-modal", "the focus stays at the end of the list");
   assert.equal(await page.locator('[data-key="tier-down-modal"]').getAttribute("aria-label"), "modal: Join tier 2");
+});
+
+test("box app: an order saved while the list is being read stays", async (t) => {
+  const { answer, puts } = app(saved);
+  let release;
+  let lists = 0;
+  const page = await open(t, async (op, arg) => {
+    const got = await answer(op, arg);
+    if (op === "list" && lists++) await new Promise((r) => (release = r));
+    return got;
+  });
+  await until(page, [["pc", "lab"], ["modal"]]);
+  await page.locator('[data-key="conn-refresh"]').click();
+  await page.locator('[data-key="tier-down-lab"]').click();
+  await until(page, [["pc"], ["lab"], ["modal"]]);
+  release();
+  await page.getByRole("button", { name: "Check again" }).waitFor();
+  await until(page, [["pc"], ["lab"], ["modal"]]);
+  assert.equal(puts.length, 1);
 });
 
 test("box app: an order that isn't saved goes back, and says why", async (t) => {
@@ -227,4 +251,18 @@ test("the controller's page: an unplaced host is put in the order, dragged, and 
   await page.waitForTimeout(100);
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "the page scrolls sideways");
   await shot(page, "phone");
+});
+
+test("the controller's page: a poll answered before a save doesn't undo it", async (t) => {
+  const page = await open(t, null);
+  const before = await shown(page);
+  const old = await (await page.request.get(fixture + "/api/state")).json();
+  await page.route("**/api/state", (r) => r.fulfill({ json: old }));
+  await page.locator('[data-key="tier-up-lab-server"]').click();
+  await page.waitForTimeout(300);
+  const after = await shown(page);
+  assert.notDeepEqual(after, before);
+  await page.waitForResponse("**/api/state", { timeout: 15000 });
+  await page.waitForTimeout(300);
+  assert.deepEqual(await shown(page), after);
 });

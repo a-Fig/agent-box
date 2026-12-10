@@ -162,7 +162,7 @@ func TestConnectionsOrderSaysWhyItCantChange(t *testing.T) {
 		t.Fatal("saved without the host token")
 	}
 	writeControllerConfigInDir(t, dir, "http://127.0.0.1:1", "client-secret")
-	if o := a.pageOrder(context.Background()); o == nil || !strings.Contains(o.Why, "didn't give its order") {
+	if o := a.pageOrder(context.Background()); o != nil {
 		t.Fatalf("down: %+v", o)
 	}
 	os.Remove(filepath.Join(dir, "controller.json"))

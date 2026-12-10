@@ -146,8 +146,9 @@ tab, the page lists the hosts it knows and the commands.
 With a fleet controller, Connected is its tier list (#539, `assets/order.js`): numbered tiers in the
 order box tries them, hosts that share a number in one tier. A host is dragged into a tier or
 between two for one of its own, and arrows do the same one step at a time, for a keyboard or a
-touch screen. Each move saves the whole list, numbered from 1 for the last tier, so a host added
-later, at 0 or below, comes after them until it is placed. The list is the manager's, so it holds
+touch screen. Each move saves the whole list. Its numbers keep free before metered for hosts it
+doesn't name, which have 0 (a PC), -1 (overflow) or -2 (cloud): the first tier with a cloud host
+is -1, and with no cloud host the last tier is 1. The list is the manager's, so it holds
 for every laptop; the Change form then has no priority. In `box app` the op `order` saves it with
 the manager's host token, which `box setup` leaves in `controller-host-token` on the laptop it ran
 on: agents hold only the client token, and the order decides when paid runs start. A laptop without

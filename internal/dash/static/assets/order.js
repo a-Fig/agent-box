@@ -19,9 +19,14 @@ function tiersOf(items) {
   return [...by].sort((a, b) => b[0] - a[0]).map(([, ids]) => [...ids]);
 }
 
-// The numbers the controller keeps: the last tier is 1. A host added later has 0 or less until it
-// is placed, so it comes after these.
-const numbers = (tiers) => Object.fromEntries(tiers.flatMap((ids, i) => ids.map((id) => [id, tiers.length - i])));
+// The numbers the controller keeps. A host the order doesn't name has its own: 0 for a PC, -1 for
+// an overflow host, -2 for a cloud one. So the first tier with a cloud host is -1, and no PC left
+// out waits behind a paid host; with none, the last tier is 1.
+function numbers(tiers, cloud) {
+  const paid = tiers.findIndex((ids) => ids.some((id) => cloud.has(id)));
+  const top = paid < 0 ? tiers.length : paid - 1;
+  return Object.fromEntries(tiers.flatMap((ids, i) => ids.map((id) => [id, top - i])));
+}
 
 // place puts id in a slot: { tier: i } joins tier i, { gap: i } makes a tier before tier i.
 function place(tiers, id, slot) {
@@ -49,7 +54,8 @@ function step(tiers, id, dir) {
 const same = (a, b) => JSON.stringify(a.map((t) => [...t].sort())) === JSON.stringify(b.map((t) => [...t].sort()));
 
 let dragged = null; // the host being dragged
-const orderBusy = () => dragged != null; // a redraw now would drop what is being dragged
+let grip = null; // what it is dragged by, whose dragend doesn't come if the page has gone
+const orderBusy = () => dragged != null && grip.isConnected; // a redraw now would drop it
 
 // orderSaver saves one list at a time and shows each at once, so a second arrow press needn't wait
 // for the first's answer: what is saved next is the newest list. A failure shows the last list the
@@ -120,6 +126,7 @@ function orderList({ tiers, render, save, loose = [] }) {
         "aria-hidden": "true",
         ondragstart: (e) => {
           dragged = id;
+          grip = e.currentTarget;
           e.dataTransfer.effectAllowed = "move";
           e.dataTransfer.setData("text/plain", name);
           e.dataTransfer.setDragImage(e.currentTarget.closest(".row"), 16, 16);
@@ -137,7 +144,7 @@ function orderList({ tiers, render, save, loose = [] }) {
     const arrow = (dir) => {
       const slot = step(tiers, id, dir);
       const what = !placed ? "Put in the order, last" : !slot ? (dir < 0 ? "Already first" : "Already last") : slot.gap != null ? "Give it a tier of its own, " + (dir < 0 ? "earlier" : "later") : "Join tier " + (slot.tier + 1);
-      return h("button", { class: "icon-btn tier-move", type: "button", disabled: !slot, title: what, "aria-label": name + ": " + what, "data-key": "tier-" + (dir < 0 ? "up-" : "down-") + id, onclick: () => go(id, slot) }, icon(dir < 0 ? "up" : "down"));
+      return h("button", { class: "icon-btn tier-move", type: "button", "aria-disabled": slot ? null : "true", title: what, "aria-label": name + ": " + what, "data-key": "tier-" + (dir < 0 ? "up-" : "down-") + id, onclick: () => go(id, slot) }, icon(dir < 0 ? "up" : "down"));
     };
     return render(id, handle, h("span", { class: "tier-moves" }, placed ? [arrow(-1), arrow(1)] : arrow(-1)));
   };
