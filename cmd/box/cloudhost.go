@@ -631,7 +631,7 @@ func (c *cloudHost) follow(ctx context.Context, pubID jobID, wait time.Duration,
 	if ctx.Err() != nil {
 		return r, ctx.Err()
 	}
-	fmt.Fprintf(c.errOut(), "box: job %s is still running; reattach with: box job %s\n", pubID.ID, pubID.ID)
+	fmt.Fprintln(c.errOut(), stillRunning(pubID.ID, wait, true))
 	r.State, r.Code = stateDetached, exitDetached
 	return r, nil
 }

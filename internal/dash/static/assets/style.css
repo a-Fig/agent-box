@@ -1492,6 +1492,15 @@ a.machine-name:hover {
   stroke: var(--ring);
   stroke-width: 1;
 }
+/* The box plot's parts keep their row lit while one is hovered, and tint nothing over the marks. */
+.bp-plot g.row:hover > rect.hit:first-child,
+.bp-plot g.row:focus-within > rect.hit:first-child {
+  fill: var(--row-hover);
+}
+.chart .bp-plot rect.bp-part:hover,
+.chart .bp-plot rect.bp-part:focus-visible {
+  fill: transparent;
+}
 .chart .mark:focus-visible {
   stroke: var(--foreground);
   stroke-width: 2;
@@ -1693,7 +1702,8 @@ a.hbar:hover .truncate {
   stroke: var(--border);
 }
 .bp-mean,
-.bp-max {
+.bp-max,
+.bp-min {
   fill: var(--card);
   stroke-width: 1.5;
 }

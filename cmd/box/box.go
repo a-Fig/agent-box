@@ -1193,6 +1193,7 @@ type JobResult struct {
 	fleetHost  *fleetHost // exact fleet destination when dispatched via fleet routing
 	cacheKnown bool       // whether watchPause observed /cache disk state
 	cacheWarn  string     // one-line /cache warning observed while following
+	ended      time.Time  // when a done job ended, from its .exit; zero if unknown
 }
 
 // Run syncs the worktree to a box, runs the command there and follows its
@@ -1852,6 +1853,9 @@ func (a *App) endedElsewhere(ctx context.Context, id jobID) (jobEnd, bool) {
 		if end.Source == nil {
 			end.Source = a.savedJobSource(id)
 		}
+		if end.Took > 0 {
+			end.endedAt = jobStart(id.Bare).Add(time.Duration(end.Took) * time.Second)
+		}
 		return end, true
 	}
 	j, found, err := a.queuedJob(ctx, id.Bare)
@@ -1862,7 +1866,19 @@ func (a *App) endedElsewhere(ctx context.Context, id jobID) (jobEnd, bool) {
 	if source == nil {
 		source = a.savedJobSource(id)
 	}
-	return jobEnd{Code: *j.Exit, Tail: j.Tail, Source: source}, true
+	end := jobEnd{Code: *j.Exit, Tail: j.Tail, Source: source}
+	end.endedAt, end.Took = boxdEnd(j, id.Bare, a.Now())
+	return end, true
+}
+
+// boxdEnd is when a job ended, by boxd's record (its .exit's time, #315), and
+// how long it took from its start; zero when boxd doesn't say. boxd's clock is
+// the PC's, so an end after now is a clock out of step, not an end: unknown.
+func boxdEnd(j dash.Job, bare string, now time.Time) (time.Time, int64) {
+	if j.EndedAt == nil || j.EndedAt.IsZero() || j.EndedAt.After(now) {
+		return time.Time{}, 0
+	}
+	return *j.EndedAt, max(0, int64(j.EndedAt.Sub(jobStart(bare))/time.Second))
 }
 
 // evictedFor names the queued job whose room took job's kept throwaway box,
@@ -1908,6 +1924,7 @@ func (a *App) job(ctx context.Context, id jobID, wait time.Duration, source *das
 			}
 			fmt.Fprint(a.Out, end.Tail)
 			r.State, r.Code, r.Digest, r.Cost = stateDone, end.Code, end.Digest, end.Cost
+			r.ended = end.endedAt
 			if r.Source == nil {
 				r.Source = end.Source
 			}
@@ -1958,7 +1975,7 @@ while :; do
   if [ $fin = 1 ]; then
     completion=%[6]s
     [ -f %[1]s.cancelled ] && completion=%[7]s
-    printf '%%s%%s %%s\n' %[3]s "$(cat %[1]s.exit)" "$completion" >&2
+    printf '%%s%%s %%s %%s\n' %[3]s "$(cat %[1]s.exit)" "$completion" "$(( $(date +%%s) - $(stat -c %%Y %[1]s.exit 2>/dev/null || date +%%s) ))" >&2
     d=$(timeout -k 2 10 bash -c %[4]s 2>/dev/null | base64 -w0)
     [ -n "$d" ] && printf '%%s%%s\n' %[5]s "$d" >&2
     exit 0
@@ -1971,6 +1988,31 @@ while :; do
   sleep 0.5
 done
 `, f, job, shq(exitMarker), shq(digest.Script(f)), shq(digestMarker), completionExited, completionCancelled, shq(metaMarker), dash.MaxJobMetaBytes, off)
+}
+
+// stillRunning is the line for a job still running when box stops following
+// it. After a wait that ran out it says how long box waited, so the result
+// doesn't read as an early return (#316): a job that seems to outlast its wait
+// has often not started yet, waiting for its repo box (#408).
+func stillRunning(job string, wait time.Duration, waitRanOut bool) string {
+	after := ""
+	if wait > 0 && waitRanOut {
+		s := wait.String() // 10m0s reads 10m, 1h0m0s 1h
+		if strings.HasSuffix(s, "m0s") {
+			s = strings.TrimSuffix(s, "0s")
+		}
+		if strings.HasSuffix(s, "h0m") {
+			s = strings.TrimSuffix(s, "0m")
+		}
+		after = "after " + s + ", "
+	}
+	if wait > 0 && !waitRanOut {
+		// The call was cancelled before its wait ran out: the client gave up,
+		// or box mcp was interrupted. Say so, rather than leave it to read as
+		// a wait that ended early.
+		after = "the call was cancelled before its wait ran out; "
+	}
+	return "box: " + after + "job " + job + " is still running; reattach with: box job " + job
 }
 
 // pausePoll is how often attach looks for a box frozen mid-run, pollTimeout
@@ -2217,16 +2259,31 @@ func (a *App) attach(ctx context.Context, id jobID, wait time.Duration, source *
 		r.Source = a.savedJobSource(id)
 	}
 	if text, ok := ef.exit(); ok {
-		codeText, completion, hasCompletion := strings.Cut(text, " ")
-		code, cerr := strconv.Atoi(codeText)
-		if cerr != nil || (hasCompletion && completion != completionExited && completion != completionCancelled) {
+		// "<code> [<completion> [<seconds since .exit was written>]]"
+		f := strings.Fields(text)
+		code, cerr := strconv.Atoi(append(f, "")[0])
+		completion := ""
+		if len(f) > 1 {
+			completion = f[1]
+		}
+		if cerr != nil || len(f) > 3 || (completion != "" && completion != completionExited && completion != completionCancelled) {
 			return r, fmt.Errorf("job %s: bad exit code %q", job, text)
 		}
+		// When the job ended: when its .exit was written, not when this follow
+		// saw it, so a watcher that reads the end late still says how long the
+		// job took (#315). The box sends the file's age, not its time, so the
+		// box's clock and this one are never compared. Now when it can't say.
 		ended := a.Now()
+		if len(f) == 3 {
+			if age, err := strconv.ParseInt(f[2], 10, 64); err == nil && age > 0 {
+				ended = ended.Add(-time.Duration(age) * time.Second)
+			}
+		}
+		r.ended = ended
 		a.markIdle(ctx, box, id.Bare)
 		a.reportEnded(ctx, id.Bare, code, ended, tail.String())
 		r.State, r.Code, r.Digest = stateDone, code, ef.digest()
-		a.recordEnd(job, jobEnd{Host: a.jobHostName, Code: code, Took: int64(ended.Sub(jobStart(id.Bare)) / time.Second), Tail: keepTail(kept.lastLines(1 << 20)), Digest: r.Digest, Completion: completion, Source: r.Source,
+		a.recordEnd(job, jobEnd{Host: a.jobHostName, Code: code, Took: max(0, int64(ended.Sub(jobStart(id.Bare))/time.Second)), Tail: keepTail(kept.lastLines(1 << 20)), Digest: r.Digest, Completion: completion, Source: r.Source,
 			Locator: &jobLocator{Remote: a.Remote, Project: a.Project}})
 		return r, nil
 	}
@@ -2240,7 +2297,7 @@ func (a *App) attach(ctx context.Context, id jobID, wait time.Duration, source *
 		return r, nil
 	}
 	if follow.Err() != nil {
-		fmt.Fprintf(a.Err, "box: job %s is still running; reattach with: box job %s\n", job, job)
+		fmt.Fprintln(a.Err, stillRunning(job, wait, ctx.Err() == nil))
 		r.State, r.Code = stateDetached, exitDetached
 		return r, nil
 	}
