@@ -476,7 +476,11 @@ func (a *App) transfer(ctx context.Context, box, remote, local string) (string, 
 		}
 		if !lostSession(err) || try == pullTries || ctx.Err() != nil {
 			if lostSession(err) {
-				return "", fmt.Errorf("%w (tried %d times)", err, try)
+				tries := fmt.Sprintf("%d tries", try)
+				if try == 1 {
+					tries = "1 try"
+				}
+				return "", fmt.Errorf("%w (after %s)", err, tries)
 			}
 			return "", err
 		}
