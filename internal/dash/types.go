@@ -870,6 +870,13 @@ type ExtendBody struct {
 	CreatedAt time.Time `json:"createdAt"`
 }
 
+// PortBody is POST /api/boxes/{name}/port (#460): the port in the box to publish to the tailnet,
+// as box expose does, or 0 to close it. The reply is the Box.
+type PortBody struct {
+	Port      int       `json:"port"`
+	CreatedAt time.Time `json:"createdAt"`
+}
+
 // ExtendHours are the extensions the page offers and boxd accepts.
 var ExtendHours = []int{1, 4, 24}
 

@@ -1162,6 +1162,27 @@ a.machine-name:hover {
   padding: 0.25rem 1rem 0.75rem;
   font-size: 0.8125rem;
 }
+.box-port {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.25rem 1rem 0.75rem;
+  font-size: 0.8125rem;
+}
+.box-port a {
+  text-decoration: underline;
+  overflow-wrap: anywhere;
+}
+.box-port .btn {
+  flex: none;
+}
+.dialog .port-field {
+  margin-top: 1rem;
+}
+.dialog .row-error {
+  color: var(--destructive-foreground);
+}
 .box-idle a {
   text-decoration: underline;
   text-underline-offset: 2px;

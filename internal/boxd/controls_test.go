@@ -479,3 +479,66 @@ func TestPollKeepsAControlWrittenDuringIt(t *testing.T) {
 		t.Fatalf("name after the next poll %q", got)
 	}
 }
+
+// The page publishes a box's port and closes it as box expose does: by the box's key, for the box
+// it saw, and in the history (#460).
+func TestBoxPortSetsAndClearsTheKey(t *testing.T) {
+	r := newQueueRig(t, map[string]string{"user.agent-box.mode": "full"})
+	created := t0.Add(-time.Hour)
+	r.f.set(func() { r.f.ins = []Instance{inst("w", "Running", "small", created)} })
+	r.poll()
+	at := created.Format(time.RFC3339)
+	for _, bad := range []string{`{"port":70000,"createdAt":"` + at + `"}`, `{"port":-1,"createdAt":"` + at + `"}`, `{"port":5173}`} {
+		if code, b := r.post("/api/boxes/w/port", bad); code != 400 {
+			t.Fatalf("%s: %d %s", bad, code, b)
+		}
+	}
+	if code, b := r.post("/api/boxes/w/port", `{"port":5173,"createdAt":"2026-11-24T10:00:00Z"}`); code != 409 || !strings.Contains(string(b), `"gone"`) {
+		t.Fatalf("another box of the name: %d %s", code, b)
+	}
+	if code, _ := r.post("/api/boxes/nope/port", `{"port":5173,"createdAt":"`+at+`"}`); code != 404 {
+		t.Fatalf("missing box: %d", code)
+	}
+	code, b := r.post("/api/boxes/w/port", `{"port":5173,"createdAt":"`+at+`"}`)
+	var box dash.Box
+	json.Unmarshal(b, &box)
+	if code != 200 || box.Port != 5173 || box.PublicPort != 0 {
+		t.Fatalf("publish: %d %s", code, b)
+	}
+	in, _ := r.f.instance("w")
+	if in.Config["user.box.port"] != "5173" {
+		t.Fatalf("key after publish: %q", in.Config["user.box.port"])
+	}
+	code, b = r.post("/api/boxes/w/port", `{"port":0,"createdAt":"`+at+`"}`)
+	box = dash.Box{}
+	json.Unmarshal(b, &box)
+	if code != 200 || box.Port != 0 {
+		t.Fatalf("close: %d %s", code, b)
+	}
+	if in, _ := r.f.instance("w"); in.Config["user.box.port"] != "" {
+		t.Fatalf("key after close: %q", in.Config["user.box.port"])
+	}
+	var acts []string
+	for _, rec := range readEvents(t, r.dir+"/history") {
+		if rec.Type == recControl {
+			acts = append(acts, rec.Control.Action+" "+rec.Control.Target+":"+rec.Control.By)
+		}
+	}
+	if strings.Join(acts, ",") != "publish port 5173 w:owner@example.com,close port w:owner@example.com" {
+		t.Fatalf("controls recorded: %v", acts)
+	}
+}
+
+// A box an idle stop or a delete has reserved takes no port (#460), as it takes no extend.
+func TestBoxPortRefusesABoxBeingStopped(t *testing.T) {
+	r := newQueueRig(t, map[string]string{"user.agent-box.mode": "full"})
+	created := t0.Add(-time.Hour)
+	in := inst("w", "Running", "small", created)
+	r.f.set(func() { r.f.ins = []Instance{in} })
+	r.poll()
+	r.f.set(func() { r.f.ins[0].Config["user.box.idle-stop"] = t0.Format(time.RFC3339) })
+	code, b := r.post("/api/boxes/w/port", `{"port":5173,"createdAt":"`+created.Format(time.RFC3339)+`"}`)
+	if code != 409 || !strings.Contains(string(b), `"stopping"`) {
+		t.Fatalf("port on a stopping box: %d %s", code, b)
+	}
+}

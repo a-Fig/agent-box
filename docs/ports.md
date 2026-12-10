@@ -16,6 +16,11 @@ box expose web off
   worktree (`dir`). It publishes only that repo's box, or a throwaway of it (`<box>-xxxx`, marked
   throwaway, with this repo's key when it has one), and its result carries the address. The
   dashboard lists a published port in the box's row as a link (on Cloudflare, without one).
+- **The owner can do it from the dashboard** (#460): a box's row, opened on Boxes, shows its
+  published port with **Close**, or **Publish a port**, which asks for the port. boxd sets or
+  clears the same key (`POST /api/boxes/{name}/port`, [ui.md](ui.md#controls)) and records the
+  control in the history with the device. The Cloudflare page shows the buttons disabled: the
+  controller doesn't carry this control.
 - **`boxd` gives it a tailnet port** from 7800-7899 and keeps the choice in its own file,
   `/var/lib/agent-box/ports.json`, by box name and creation time. So an address stays the same
   across `boxd` and host restarts, and a box made again under an old name gets a new port. The
@@ -113,6 +118,7 @@ With a `boxd` built from the branch (3467917):
 
 ## Not built
 
-The dashboard shows a published port but can't close one, and the history doesn't record ports
-(#190 asks for both). #190 also asked for an unguessable part in the URL; with the owner check on every
-request, scanning the range finds nothing a stranger can open, so there is none.
+The history records the page's publish and close (#460), but not a port set by `box expose`
+or `box_expose`, which never pass through boxd. #190 also asked for an unguessable part in the
+URL; with the owner check on every request, scanning the range finds nothing a stranger can open,
+so there is none.
