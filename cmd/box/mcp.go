@@ -74,7 +74,7 @@ var tools = []tool{
 		"fresh":   map[string]any{"type": "boolean", "description": "Always launch a fresh throwaway. Use for clean-build checks or to keep a separate box for artifacts."},
 		"size":    sizeArg,
 		"gpu":     gpuArg,
-		"timeout": str(`Kill the command in the box after this long, like "30m"; it then exits 124. Default: no limit.`),
+		"timeout": str(`Kill the command in the box after this long, like "30m"; it then exits 124. It counts from the command's start, not a wait for the repo box. Default: no limit.`),
 		"push":    map[string]any{"type": "boolean", "description": "Default true: a job still running after 30 seconds is pushed into your thread when it ends. Pass false if you are a subagent (the push would wake your parent) and call box_job instead."},
 		"queue":   map[string]any{"type": "boolean", "description": "Default true: with push, a run that can't start now waits in the PC's queue. Pass false to get exit 75 at once instead of waiting."},
 		"env": map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "string"},
