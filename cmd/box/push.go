@@ -1520,13 +1520,91 @@ func (a *App) deliver(ctx context.Context, rec jobRecord, end jobEnd) error {
 	if a.exists(rec.Job, ".notified") || a.waitForHook(ctx, rec) {
 		return nil // the agent has it, from box_job or mid-turn from the hook
 	}
+	// The hook's grace is a wait too; without it, give other results of this
+	// thread that end about now the chance to go in the same turn (#517).
+	if !a.hookActive(rec.Thread) && !a.sleep(ctx, coalesceWait) {
+		return ctx.Err()
+	}
+	if a.exists(rec.Job, ".notified") {
+		return nil
+	}
 	msg, folded := a.pushMessage(rec, end)
+	others := a.takeOwedEnds(ctx, rec)
+	defer func() {
+		for _, o := range others {
+			a.releaseLease(o.job, ".sending", o.token)
+		}
+	}()
+	for _, o := range others {
+		msg += "\n\n" + o.msg
+	}
 	if err := a.send(ctx, rec.Thread, msg); err != nil {
 		return err // .ended stays, so box_* results keep offering it
 	}
 	a.markNotified(rec.Job, "watcher")
 	a.markFolded(rec.Job, folded)
+	for _, o := range others {
+		a.markNotified(o.job, "watcher")
+		a.markFolded(o.job, o.folded)
+	}
 	return nil
+}
+
+// coalesceWait is how long a watcher waits before it sends, for other results
+// of its thread to go in the same turn.
+const coalesceWait = 5 * time.Second
+
+// owedEnd is another job's end that a send carries along.
+type owedEnd struct {
+	job, token, msg string
+	folded          []string
+}
+
+// takeOwedEnds takes the sending lease of each other ended job of rec's
+// thread and profile that is still owed and that nobody is sending, so one
+// turn tells them all (#517). A job whose lease it takes, and whose watcher
+// then finds the lease held, leaves the end to this send; if the send fails,
+// the end is still owed, and this watcher's next try, reconcile or the
+// safety net send it.
+func (a *App) takeOwedEnds(ctx context.Context, rec jobRecord) []owedEnd {
+	ents, err := os.ReadDir(a.StateDir)
+	if err != nil {
+		return nil
+	}
+	var out []owedEnd
+	for _, e := range ents {
+		job, ok := strings.CutSuffix(e.Name(), ".ended")
+		if !ok || job == rec.Job || a.exists(job, ".notified") || a.leaseHeld(job, ".sending") {
+			continue
+		}
+		id, err := parseJobID(job)
+		if err != nil {
+			continue
+		}
+		other, err := a.readWatchRecord(job)
+		if err != nil || other.Thread != rec.Thread || other.T3BaseDir != rec.T3BaseDir || a.heldBySupersede(job) {
+			continue
+		}
+		target, err := a.watchTarget(other, id)
+		if err != nil {
+			continue
+		}
+		end, ok := target.readJobEnd(id, ".ended", other.Host != nil)
+		if !ok {
+			continue
+		}
+		token, err := a.acquireLease(ctx, job, ".sending", sendLease)
+		if err != nil {
+			continue
+		}
+		if a.exists(job, ".notified") {
+			a.releaseLease(job, ".sending", token)
+			continue
+		}
+		msg, folded := a.pushMessage(other, end)
+		out = append(out, owedEnd{job, token, msg, folded})
+	}
+	return out
 }
 
 // pausedGap is how long after box last saw a job paused that seeing it paused

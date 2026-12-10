@@ -139,6 +139,7 @@ func TestQualifiedWatchRestartsOnSavedHosts(t *testing.T) {
 		return nil
 	}
 	restarted.Thread = ""
+	restarted.WatchPoll = time.Millisecond // the wait for other ends to share the turn (#517)
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	for _, id := range []string{westID, eastID} {
