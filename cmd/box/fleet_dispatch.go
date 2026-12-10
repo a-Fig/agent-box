@@ -188,6 +188,8 @@ func (a *App) runFleet(ctx context.Context, o RunOpts, sz mode.Size, targets []f
 		} else {
 			if !o.New && !sz.GPU && candidate.RepoBoxOtherOrigin {
 				hostApp.warn(fmt.Sprintf("box: %s belongs to another repo, so this run uses a throwaway %s box", box, sz.Name))
+			} else if !o.New && !sz.GPU && queueSizeMismatch(o, box, sz, *candidate) {
+				hostApp.warn(fmt.Sprintf("box: %s is %s, so this run uses a throwaway %s box", box, candidate.RepoBox.Size, sz.Name))
 			}
 			q = fleetQueueRun(o, prepared, box, sz, &selected, *candidate, pick.Why)
 		}
@@ -215,12 +217,18 @@ func (a *App) runFleet(ctx context.Context, o RunOpts, sz mode.Size, targets []f
 
 func fleetQueueRun(o RunOpts, prepared fleetRun, box string, sz mode.Size, host *fleetHost, cand fleetCandidate, why string) queueRun {
 	rp := prepared.repo
-	sizeMismatch := o.Size != "" && cand.RepoBox != nil && !cand.RepoBoxThrowaway && boxMatches(cand.RepoBox, box) && cand.RepoBox.Size != sz.Name
+	sizeMismatch := queueSizeMismatch(o, box, sz, cand)
 	q := queueRun{o: o, rp: rp, box: box, new: o.New, sz: sz, info: prepared.info, snap: prepared.snap, ref: prepared.ref, host: host}
 	if o.New || sz.GPU || why == refusedMyPC || sizeMismatch || cand.RepoBoxOtherOrigin {
 		q.box, q.new = rp.Name, true
 	}
 	return q
+}
+
+// queueSizeMismatch: the host's repo box is another size than the run asked
+// for, so a queued run takes a throwaway.
+func queueSizeMismatch(o RunOpts, box string, sz mode.Size, cand fleetCandidate) bool {
+	return o.Size != "" && cand.RepoBox != nil && !cand.RepoBoxThrowaway && boxMatches(cand.RepoBox, box) && cand.RepoBox.Size != sz.Name
 }
 
 // The picker returns a host from candidates for both start and queue.

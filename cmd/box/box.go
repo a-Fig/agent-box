@@ -1331,7 +1331,7 @@ func (a *App) runOnHost(ctx context.Context, o RunOpts, sz mode.Size, targetHost
 				a.warn(fmt.Sprintf("box: %s belongs to another repo, so this run uses a throwaway %s box", box, sz.Name))
 				o.New = true
 			case existingBoxSize:
-				a.warn(fmt.Sprintf("box: %s is %s, so this run uses a throwaway %s box", box, string(have), sz.Name)) // a warning, so a | tail can't drop it (#314)
+				a.warn(fmt.Sprintf("box: %s is %s, so this run uses a throwaway %s box", box, string(have), sz.Name)) // a warning, so box_run puts it ahead of the tail (#314)
 				o.New = true
 			case nil:
 				if inst.Status == "Frozen" {
@@ -1389,7 +1389,7 @@ func (a *App) runOnHost(ctx context.Context, o RunOpts, sz mode.Size, targetHost
 			a.warn(fmt.Sprintf("box: %s belongs to another repo, so this run uses a throwaway %s box", box, sz.Name))
 			o.New = true
 		case errors.As(err, &have):
-			a.warn(fmt.Sprintf("box: %s is %s, so this run uses a throwaway %s box", box, string(have), sz.Name)) // a warning, so a | tail can't drop it (#314)
+			a.warn(fmt.Sprintf("box: %s is %s, so this run uses a throwaway %s box", box, string(have), sz.Name)) // a warning, so box_run puts it ahead of the tail (#314)
 			o.New = true
 		case isTempFail(err):
 			return handleTurnAway(false, err)

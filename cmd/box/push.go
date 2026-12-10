@@ -935,12 +935,12 @@ func testsPassed(digest string) bool {
 	return false
 }
 
-// testsFailed says whether a digest reports failed tests or packages, or a timeout.
-// exitHidesFailure is said of an exit 0 whose digest lists failed tests: a
-// command after the tests set the exit code, as in "go test ./...; git
-// checkout x" (#314).
-const exitHidesFailure = "box: exit 0, but the digest lists failed tests: a later command in the line set the exit code"
+// exitHidesFailure is said of an exit 0 whose digest reports failures: most
+// likely a command after the tests set the exit code, as in "go test ./...;
+// git checkout x" (#314). A TestMain that exits 0 can do it too.
+const exitHidesFailure = "box: exit 0, but the digest reports failures: a later command in the line probably set the exit code"
 
+// testsFailed says whether a digest reports failed tests or packages, or a timeout.
 func testsFailed(digest string) bool {
 	for _, l := range strings.Split(digest, "\n") {
 		if strings.HasPrefix(l, "FAIL:") {
