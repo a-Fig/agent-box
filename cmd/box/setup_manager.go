@@ -1,14 +1,19 @@
 package main
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/a-Fig/agent-box/internal/controller"
+	"github.com/a-Fig/agent-box/internal/dash"
 )
 
 // box setup manager makes a host's boxd the fleet manager (#357,
@@ -33,7 +38,67 @@ const managerCostText = `box setup manager: what this means
     from anywhere.
 `
 
-func (a *App) setupManager(o managerSetup) error {
+// managerAskTimeout bounds the one question setup asks the host it is pointed at.
+const managerAskTimeout = 5 * time.Second
+
+// managerKind says what kind of machine the manager-to-be at base is, so the owner hears it
+// before anything is written when that machine sleeps (#528). A good manager is always on:
+// while it is down, cloud launches stop and box status loses the other hosts' last state.
+// warn is true when the machine is known to sleep. What box knows without asking comes first,
+// since it holds while the host is off and in a dry run: hosts.json's overflow hosts, and this
+// machine's own name. Then the host's own boxd is asked, once; a dry run asks nothing.
+func (a *App) managerKind(ctx context.Context, base string, dryRun bool) (line string, warn bool) {
+	u, _ := url.Parse(base)
+	overflowText := "WARNING: " + u.Hostname() + " is an overflow host: its runtime is off until a run wakes it, and shuts down minutes after its last job. As the manager it would be down most of the time."
+	// An overflow host is off most of the time, and then can't be asked. Its dashboard is at
+	// its runtime's address and its waker at the machine's own: either names a sleeper.
+	hosts, _ := a.configuredHosts()
+	for _, h := range hosts {
+		if !h.overflow() && h.Wake == "" {
+			continue
+		}
+		for _, addr := range []string{h.DashboardURL, h.Wake} {
+			if hu, err := url.Parse(addr); err == nil && addr != "" && strings.EqualFold(hu.Hostname(), u.Hostname()) {
+				return overflowText, true
+			}
+		}
+	}
+	// A machine's tailnet name is usually its hostname's first label: box running on the
+	// manager-to-be is, as a rule, box on a laptop or a desk PC, the machines that sleep.
+	here, _ := os.Hostname()
+	if here, _, _ = strings.Cut(here, "."); here != "" && strings.EqualFold(strings.SplitN(u.Hostname(), ".", 2)[0], here) {
+		return "WARNING: " + u.Hostname() + " is the machine this command runs on. If it is one you work on, it sleeps, restarts for updates or leaves the house, and takes the manager down with it.", true
+	}
+	if dryRun {
+		return "dry run: " + u.Hostname() + " isn't asked what kind of machine it is; without --dry-run, setup asks its boxd and warns if it sleeps.", false
+	}
+	ctx, cancel := context.WithTimeout(ctx, managerAskTimeout)
+	defer cancel()
+	code, body, err := a.boxdRequest(ctx, http.MethodGet, base+"/api/state", "", nil)
+	var st dash.State
+	if err != nil || code != http.StatusOK || json.Unmarshal(body, &st) != nil || len(st.Machines) == 0 {
+		return "Couldn't ask " + u.Hostname() + " what kind of machine it is (is its boxd up, and this device on its tailnet?). If it ever sleeps or is switched off, choose another.", false
+	}
+	switch m := st.Machines[0]; {
+	case m.Config.Overflow:
+		return overflowText, true
+	case m.Tray != nil || m.Enforcer != "" || m.TrayLastSeen != nil:
+		// A tray has reported in: only a Windows PC has one.
+		return "WARNING: " + u.Hostname() + " is a Windows PC its owner uses. It is down whenever that PC is off, asleep or restarting, whatever mode it is in.", true
+	case m.NoTray:
+		return u.Hostname() + " is a server with no tray: a good manager for as long as it stays on.", false
+	}
+	// A boxd from before it said whether a tray can run there (v0.2.0), or one whose tray has
+	// never reported: it could be either.
+	return u.Hostname() + " doesn't say whether it is a server or a PC someone uses. If it ever sleeps or is switched off, choose another.", false
+}
+
+const managerSleepsText = `  Cloud launches stop and box status loses the other hosts' last state while it
+  is down. Better: box setup cloudflare (never sleeps, $0), or an always-on
+  machine at home. Setup goes on; run it again with another --url to change it.
+`
+
+func (a *App) setupManager(ctx context.Context, o managerSetup) error {
 	u, err := url.Parse(strings.TrimRight(strings.TrimSpace(o.URL), "/"))
 	// tailscale serve listens on 443 only, so a port (say the Incus remote's 8443) is a mistake.
 	if o.URL == "" || err != nil || u.Scheme != "https" || u.Path != "" || u.Port() != "" || !controller.ValidControllerURL(u.String()) {
@@ -49,6 +114,12 @@ func (a *App) setupManager(o managerSetup) error {
 	hostTokenFile := filepath.Join(dir, "controller-host-token")
 	out := a.Out
 	fmt.Fprint(out, managerCostText)
+	fmt.Fprintln(out)
+	line, warn := a.managerKind(ctx, base, o.DryRun)
+	fmt.Fprintln(out, line)
+	if warn {
+		fmt.Fprint(out, managerSleepsText)
+	}
 	fmt.Fprintln(out)
 
 	before, after, err := mergeControllerConfig(controllerPath, base, clientTokenFile)

@@ -178,6 +178,10 @@ type Config struct {
 	IdleExpiry   int `json:"idleExpiry"`
 	JobExpiry    int `json:"jobExpiry"`
 	KeptAfterJob int `json:"keptAfterJob"`
+	// Overflow is true on an overflow host (boxd.json's role, #439): a machine its owner also
+	// uses, whose runtime is off until a run wakes it. box setup manager warns against making
+	// one the fleet manager (#528).
+	Overflow bool `json:"overflow,omitempty"`
 }
 
 // Capped is which project caps are set, beside Machine.Caps' values.
@@ -475,6 +479,9 @@ type State struct {
 	// Queue reports whether this boxd accepts queued jobs (POST /api/queue).
 	// Absent or false means no fleet queue capability.
 	Queue bool `json:"queue,omitempty"`
+	// QueueUser reports that this boxd runs a queued job's User as ubuntu
+	// (#317). Absent means it would run it as root.
+	QueueUser bool `json:"queueUser,omitempty"`
 	// Priority is this host's scheduling priority reported by boxd (higher
 	// wins; nil when unset, meaning default 0).
 	Priority *int        `json:"priority,omitempty"`
@@ -1017,6 +1024,10 @@ type QueueRequest struct {
 	// already owns that box name (#380).
 	CheckOrigin bool   `json:"checkOrigin,omitempty"`
 	OriginKey   string `json:"originKey,omitempty"`
+	// User runs the command as the box's ubuntu user, not root (#317). A
+	// boxd from before it ignores the field and runs the job as root, so box
+	// sends it only to a boxd whose State says QueueUser.
+	User bool `json:"user,omitempty"`
 }
 
 // QueueReply answers POST /api/queue (201). Job is "<box>.<id>", as box

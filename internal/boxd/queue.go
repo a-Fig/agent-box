@@ -41,6 +41,7 @@ type queued struct {
 	Meta        json.RawMessage   `json:"meta"`
 	CheckOrigin bool              `json:"checkOrigin,omitempty"`
 	OriginKey   string            `json:"originKey,omitempty"`
+	User        bool              `json:"user,omitempty"` // run the command as ubuntu (#317)
 	QueuedAt    time.Time         `json:"queuedAt"`
 	Order       int64             `json:"order"` // lower starts first; front moves a job below the rest
 	Bytes       int64             `json:"bytes"` // the bundle's size
@@ -221,7 +222,7 @@ func (q *Queue) stageBundle(r dash.QueueRequest, body io.Reader, now time.Time) 
 	now = now.UTC()
 	it := &queued{Box: r.Box, New: r.New, Size: r.Size, GPU: r.GPU, Checkout: r.Checkout, Ref: r.Ref,
 		Command: r.Command, Env: r.Env, Timeout: r.Timeout, Meta: r.Meta,
-		CheckOrigin: r.CheckOrigin, OriginKey: r.OriginKey, QueuedAt: now}
+		CheckOrigin: r.CheckOrigin, OriginKey: r.OriginKey, User: r.User, QueuedAt: now}
 	it.ID = now.Format("20060102-150405") + "-" + randHex(2)
 
 	q.mu.Lock()
