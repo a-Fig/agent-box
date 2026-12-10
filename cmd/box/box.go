@@ -1277,7 +1277,7 @@ func (a *App) Run(ctx context.Context, o RunOpts) (JobResult, error) {
 	r, err := a.runDispatch(ctx, o, sz)
 	if o.User && queue && err == nil && r.State == statePaused && r.Job == "" {
 		// Refused, though the agent asked to queue: say why (#521).
-		fmt.Fprintln(a.Err, "box: --user runs don't queue yet; run again when there's room")
+		fmt.Fprintln(a.Err, "box: --user runs don't queue yet (user: true in box_run), so this one wasn't queued")
 	}
 	return r, err
 }
