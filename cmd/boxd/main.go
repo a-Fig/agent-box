@@ -170,8 +170,6 @@ func wslMemory() int64 {
 	return total - free
 }
 
-// hasGPU is whether this distro can give a box a GPU: WSL's /dev/dxg, which a GPU box gets as a
-// device (mode.GPUDevices).
 // inWSL reports whether boxd runs in WSL, on a Windows PC, where the tray applies modes. Elsewhere,
 // as on a Linux server from provision/setup-host.sh, nothing does and the mode stays as set (#379).
 func inWSL() bool {
@@ -179,6 +177,8 @@ func inWSL() bool {
 	return err == nil && strings.Contains(strings.ToLower(string(b)), "microsoft")
 }
 
+// hasGPU is whether this distro can give a box a GPU: WSL's /dev/dxg, which a GPU box gets as a
+// device (mode.GPUDevices).
 func hasGPU() bool {
 	_, err := os.Stat("/dev/dxg")
 	return err == nil
