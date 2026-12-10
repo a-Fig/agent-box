@@ -106,7 +106,7 @@ panic, then the counts.
 | Agent | When a long run ends |
 |---|---|
 | Claude Code or Codex in a T3 Code thread | the result arrives in the thread as a new turn, so the agent can end its turn and wait; a busy Claude Code sees it after its next tool call |
-| any other, or in a terminal | `box_job` waits up to 10 minutes per call and always returns the full result |
+| any other, or in a terminal | `box_job` waits up to 10 minutes per call and always returns the result: digest and tail |
 
 `box join` also installs the [box skill](skills/box/SKILL.md), which tells agents when a run is worth
 a box.

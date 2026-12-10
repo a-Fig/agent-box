@@ -1204,6 +1204,7 @@ type JobResult struct {
 	cacheKnown bool       // whether watchPause observed /cache disk state
 	cacheWarn  string     // one-line /cache warning observed while following
 	ended      time.Time  // when a done job ended, from its .exit; zero if unknown
+	recorded   bool       // the output is the end recorded on the laptop, the box's log out of reach
 	// paused is when box saw the job paused during its run (#319), RFC3339 times
 	// space-separated, for a done job's result. A string keeps JobResult comparable.
 	paused string
@@ -1949,7 +1950,7 @@ func (a *App) jobOnce(ctx context.Context, id jobID, wait time.Duration, source 
 			}
 			fmt.Fprint(a.Out, end.Tail)
 			r.State, r.Code, r.Digest, r.Cost = stateDone, end.Code, end.Digest, end.Cost
-			r.ended = end.endedAt
+			r.ended, r.recorded = end.endedAt, true
 			if r.Source == nil {
 				r.Source = end.Source
 			}
