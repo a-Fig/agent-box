@@ -209,13 +209,14 @@ function checkDialog() {
   }
 }
 
-function confirmDialog({ title, body, action, danger = true, run, valid = () => true, goneText = "That changed while the dialog was open." }) {
+// body is text, or nodes for more than a line; cancel names the button that backs out.
+function confirmDialog({ title, body, action, danger = true, run, valid = () => true, goneText = "That changed while the dialog was open.", cancel = "Keep it" }) {
   let close = () => {};
   const go = h("button", { class: "btn btn-sm " + (danger ? "btn-danger" : "btn-primary"), onclick: () => (close(), run()) }, action);
   const scrim = h(
     "div",
     { class: "scrim", onclick: (e) => e.target === scrim && close() },
-    h("div", { class: "dialog", role: "alertdialog", "aria-modal": "true", "aria-labelledby": "dlg-t" }, h("h2", { id: "dlg-t" }, title), h("p", null, body), h("div", { class: "dialog-actions" }, h("button", { class: "btn btn-sm btn-ghost", onclick: () => close() }, "Keep it"), go)),
+    h("div", { class: "dialog", role: "alertdialog", "aria-modal": "true", "aria-labelledby": "dlg-t" }, h("h2", { id: "dlg-t" }, title), typeof body === "string" ? h("p", null, body) : body, h("div", { class: "dialog-actions" }, h("button", { class: "btn btn-sm btn-ghost", onclick: () => close() }, cancel), go)),
   );
   close = openDialog(scrim, valid, goneText);
   go.focus();

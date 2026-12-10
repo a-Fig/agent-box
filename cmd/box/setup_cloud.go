@@ -124,15 +124,21 @@ type modalSetup struct {
 const modalCostText = `box setup modal: what this costs
   - Modal's Starter plan includes $30 of free compute credit each month.
   - box caps the runner at $%.2f a month (--cap); at the cap it turns new runs
-    away to your other hosts and box status says "cap reached".
-  - The runner keeps no warm containers (min_containers=0), so idle time is $0.
+    away to your other hosts and box status says "cap reached". The cap is
+    box's own estimate, meant to err high: the jobs plus the runner's web
+    endpoint and sandbox supervisors, each counted at its CPU and memory
+    limits, at Modal's list rates. It isn't Modal's bill.
+  - The runner keeps no warm containers (min_containers=0). Its endpoint bills
+    only while it answers and for about a minute after.
   - --mode function (the default) bills Modal's 1x Functions rate; --mode
     sandbox bills about 3x for CPU and memory but lets box pull fetch files.
     A sandbox stays %s after its job (--keep) so box pull can copy from it,
     and that time is billed too.
-  - Spending past the free credit needs a card on file with Modal. With a card,
-    also set a workspace spend limit in Modal's dashboard: it holds even if
-    box's own cap is ever bypassed.
+  - Spending past the free credit needs a card on file with Modal.
+  - Set a hard limit in Modal too (Usage & Billing; an Owner or Manager can):
+    a workspace spend limit caps what you pay after credits, and Modal stops
+    workloads that would cost more. Set it at what you'd pay past the free
+    credit. It holds even if box's estimate is short.
 `
 
 func (a *App) setupModal(ctx context.Context, o modalSetup) error {
@@ -210,7 +216,7 @@ func (a *App) setupModal(ctx context.Context, o modalSetup) error {
 			return err
 		}
 		fmt.Fprint(out, lineDiff(before, after))
-		fmt.Fprintln(out, "8. remind you to set Modal's workspace spend limit")
+		fmt.Fprintln(out, "8. remind you to set a workspace spend limit in Modal")
 		return nil
 	}
 
@@ -277,8 +283,9 @@ func (a *App) setupModal(ctx context.Context, o modalSetup) error {
 		return fmt.Errorf("hosts.json no longer parses: %w", err)
 	}
 	fmt.Fprintln(out)
-	fmt.Fprintln(out, "Next: set a workspace spend limit in Modal's dashboard (Settings, Usage and")
-	fmt.Fprintln(out, "Billing) so Modal itself stops at your limit. box status shows the runner.")
+	fmt.Fprintln(out, "Next: set a workspace spend limit in Modal too, on its Usage & Billing page.")
+	fmt.Fprintln(out, "box's cap is an estimate; Modal's spend limit is the hard stop. box status")
+	fmt.Fprintln(out, "shows the runner.")
 	return nil
 }
 
