@@ -1182,6 +1182,9 @@ type JobResult struct {
 	fleetHost  *fleetHost // exact fleet destination when dispatched via fleet routing
 	cacheKnown bool       // whether watchPause observed /cache disk state
 	cacheWarn  string     // one-line /cache warning observed while following
+	// paused is when box saw the job paused during its run (#319), RFC3339 times
+	// space-separated, for a done job's result. A string keeps JobResult comparable.
+	paused string
 }
 
 // Run syncs the worktree to a box, runs the command there and follows its
@@ -1522,6 +1525,7 @@ func (a *App) runOnHost(ctx context.Context, o RunOpts, sz mode.Size, targetHost
 					fmt.Fprintln(a.Err, pausedMidRun(pubID.ID))
 				}
 				r.State, r.Code = statePaused, exitPaused
+				a.notePaused(pubID.ID)
 				return r, nil, nil
 			} else if sz.GPU && (in == nil || in.Status == "Stopped") {
 				fmt.Fprintf(a.Err, "box: the GPU box was stopped (the PC's owner needed it); rerun later or on CPU\n")
@@ -1913,6 +1917,12 @@ func (a *App) job(ctx context.Context, id jobID, wait time.Duration, source *das
 	if err == nil && r.State == stateDone {
 		a.cleanup(ctx, box, false, false)
 	}
+	if r.State == stateDone {
+		r.paused = strings.Join(a.pausesOf(job), " ")
+		if note := pausedNote(strings.Fields(r.paused)); note != "" {
+			fmt.Fprintln(a.Err, note)
+		}
+	}
 	return r, err
 }
 
@@ -2251,6 +2261,7 @@ func (a *App) attach(ctx context.Context, id jobID, wait time.Duration, source *
 			fmt.Fprintln(a.Err, pausedMidRun(job))
 		}
 		r.State, r.Code = statePaused, exitPaused
+		a.notePaused(job)
 		return r, nil
 	}
 	if follow.Err() != nil {
@@ -2264,6 +2275,7 @@ func (a *App) attach(ctx context.Context, id jobID, wait time.Duration, source *
 		if _, paused := a.check(ctx, box); paused != "" {
 			a.stoppedFollowing(job, paused)
 			r.State, r.Code = statePaused, exitPaused
+			a.notePaused(job)
 			return r, nil
 		}
 		why := fmt.Sprintf("incus exec ended with %d", res.Code)
@@ -2284,6 +2296,7 @@ func (a *App) attach(ctx context.Context, id jobID, wait time.Duration, source *
 		if msg := a.gpuStopped(ctx, box); msg != "" {
 			fmt.Fprintf(a.Err, "box: %s\n", msg)
 			r.State, r.Code = statePaused, exitPaused
+			a.notePaused(job)
 			return r, nil
 		}
 	}
@@ -2302,6 +2315,7 @@ func (a *App) attach(ctx context.Context, id jobID, wait time.Duration, source *
 		if _, paused := a.check(ctx, box); paused != "" {
 			a.stoppedFollowing(job, paused)
 			r.State, r.Code = statePaused, exitPaused
+			a.notePaused(job)
 			return r, nil
 		}
 		if ef.notRunning {

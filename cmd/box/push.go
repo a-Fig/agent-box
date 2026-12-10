@@ -295,6 +295,7 @@ type jobEnd struct {
 	Host       string               `json:"host,omitempty"`
 	Locator    *jobLocator          `json:"hostLocator,omitempty"` // identifies the target for bare job IDs
 	Cost       *cloudCost           `json:"cost,omitempty"`
+	Paused     []string             `json:"paused,omitempty"` // when box saw it paused (#319)
 }
 
 // Early provenance builds stored the locator in the host field.
@@ -659,7 +660,7 @@ func (a *App) pruneWatchRecord(job string) {
 	if a.leaseHeld(job, ".watch") || a.leaseHeld(job, ".sending") {
 		return
 	}
-	for _, ext := range []string{".json", ".watch", ".ended", ".sending", ".notified", ".paused", ".nudged", ".watchlog", ".result"} {
+	for _, ext := range []string{".json", ".watch", ".ended", ".sending", ".notified", ".paused", ".pauses", ".nudged", ".watchlog", ".result"} {
 		os.Remove(a.statePath(job, ext))
 	}
 }
@@ -854,9 +855,14 @@ func endedMessage(r jobRecord, e jobEnd) string {
 	// reporters, boxd's copy of the end with none), so the log's last lines
 	// always follow.
 	msg := head + ". " + fromBox + "\n"
-	if e.Code == 0 && !failed && testsPassed(digest) {
+	passed := e.Code == 0 && !failed && testsPassed(digest)
+	if passed {
 		msg = head + ": " + strings.Join(strings.Split(digest, "\n"), "; ") + ". " + fromBox + "\n"
-	} else if digest != "" {
+	}
+	if note := pausedNote(e.Paused); note != "" {
+		msg += note + "\n" // right after the first line: an exit 0 may not be clean (#319)
+	}
+	if !passed && digest != "" {
 		msg += digest + "\n"
 	}
 	// An exit 0 and a failure digest get only the log's last few lines: they
@@ -1244,7 +1250,7 @@ func (a *App) follow(ctx context.Context, rec jobRecord, id jobID) (end jobEnd, 
 				a.markNotified(job, "cancel")
 				return jobEnd{}, false
 			}
-			return jobEnd{Code: res.Code, Took: took(), Tail: tail.lastLines(tailLines), Digest: res.Digest, Source: source}, true
+			return jobEnd{Code: res.Code, Took: took(), Tail: tail.lastLines(tailLines), Digest: res.Digest, Source: source, Paused: strings.Fields(res.paused)}, true
 		case err == nil && res.State == statePaused && rec.GPU:
 			// A GPU box is stopped in My PC, not frozen, so its job doesn't
 			// come back. But paused is also what a PC out of reach looks
@@ -1382,4 +1388,57 @@ func (a *App) deliver(ctx context.Context, rec jobRecord, end jobEnd) error {
 	}
 	a.markNotified(rec.Job, "watcher")
 	return nil
+}
+
+// pausedGap is how long after a pause box saw that a new one counts as
+// another: box_job and the watcher see one pause many times.
+const pausedGap = 20 * time.Minute
+
+// notePaused records, on this laptop, that box saw job paused now (#319),
+// so its final result can say so even when it is read after the job ended.
+func (a *App) notePaused(job string) {
+	if a.StateDir == "" || os.MkdirAll(a.StateDir, 0o755) != nil {
+		return
+	}
+	now := a.Now().UTC()
+	if ps := a.pausesOf(job); len(ps) > 0 {
+		if last, err := time.Parse(time.RFC3339, ps[len(ps)-1]); err == nil && now.Sub(last) < pausedGap {
+			return
+		}
+	}
+	f, err := os.OpenFile(a.statePath(job, ".pauses"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	fmt.Fprintln(f, now.Format(time.RFC3339))
+}
+
+// pausesOf is when box saw job paused, oldest first.
+func (a *App) pausesOf(job string) []string {
+	if a.StateDir == "" {
+		return nil
+	}
+	b, err := os.ReadFile(a.statePath(job, ".pauses"))
+	if err != nil {
+		return nil
+	}
+	return strings.Fields(string(b))
+}
+
+// pausedNote is the line a finished job's result gets when it was paused
+// during its run (#319): a command that needed the network then may have
+// failed, and a script that carried on can still exit 0.
+func pausedNote(paused []string) string {
+	if len(paused) == 0 {
+		return ""
+	}
+	at := make([]string, len(paused))
+	for i, p := range paused {
+		at[i] = p
+		if t, err := time.Parse(time.RFC3339, p); err == nil {
+			at[i] = t.UTC().Format("Jan 2 15:04 UTC")
+		}
+	}
+	return "box: this job was paused during its run (seen " + strings.Join(at, ", ") + ": the PC's owner took it back, or the PC was out of reach) and resumed. A command that needed the network then may have failed, even with exit 0: check its downloads and setup."
 }
