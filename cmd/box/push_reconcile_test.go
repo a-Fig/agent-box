@@ -421,7 +421,7 @@ func TestLeaseTakeoverProtectsTheNewOwner(t *testing.T) {
 			case <-atExpiryCheck:
 			case result := <-winner:
 				t.Fatalf("first contender did not inspect the expired lease: %+v", result)
-			case <-time.After(3 * time.Second):
+			case <-time.After(reconcileTestDeadline):
 				close(continueTakeover)
 				t.Fatal("first contender did not reach the expiry check")
 			}
@@ -484,7 +484,7 @@ func TestLeaseAcquisitionCancelsUnderContention(t *testing.T) {
 		if !errors.Is(err, context.Canceled) {
 			t.Fatalf("acquisition returned %v, want cancellation", err)
 		}
-	case <-time.After(3 * time.Second):
+	case <-time.After(reconcileTestDeadline):
 		t.Fatal("cancelling the waiter did not interrupt the contended acquisition")
 	}
 	if a.exists(testBareJobID, ".watch") {
