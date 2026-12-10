@@ -45,6 +45,7 @@ var scenarios = []struct {
 	{"mypc", "My PC is chosen, so every box is frozen, a job paused and two runs queued.", buildMyPC},
 	{"full", "The caps are full (a GPU box and a medium box), and runs were turned away today.", buildFull},
 	{"tray-down", "The tray hasn't been seen for 14 minutes, so a mode request from a phone isn't being picked up.", buildTrayDown},
+	{"no-tray", "A Linux server with no tray: nothing has ever enforced modes, so it stays in Shared and the page offers no mode switch.", buildNoTray},
 	{"headless", "Nobody is logged on to the PC: the headless enforcer holds Full, and a request for Shared from a phone waits for the tray.", buildHeadless},
 	{"lost", "boxd restarted and found a job's box gone: the job is lost.", buildLost},
 	{"week", "A week of history: jobs, box-hours, modes and refusals.", buildWeek},
@@ -915,6 +916,18 @@ func buildTrayDown(w *world) {
 	w.load(tb, 0.49, 0.45)
 	w.running(tb, tidepool, 0, "fix/hydration-flash", 2*time.Minute+5*time.Second, dash.JobRunning)
 	w.history(w.now.Add(-24*time.Hour), 22)
+	w.segment(w.now.Add(-24*time.Hour), w.now, dash.ModeShared)
+}
+
+// buildNoTray is a host set up with provision/setup-host.sh: no tray, so no heartbeat, enforcer,
+// tray build or whole-machine reading, ever (#379).
+func buildNoTray(w *world) {
+	w.machine.TrayLastSeen, w.machine.Enforcer, w.machine.Tray, w.machine.Host = nil, "", nil, nil
+	w.machine.Config = hostConfig(false)
+	lb := w.box("lantern", "medium", lantern, dash.BoxRunning, false, 40*time.Minute, 23*time.Hour+20*time.Minute)
+	w.load(lb, 0.62, 0.70)
+	w.running(lb, lantern, 1, "main", 6*time.Minute, dash.JobRunning)
+	w.history(w.now.Add(-24*time.Hour), 9)
 	w.segment(w.now.Add(-24*time.Hour), w.now, dash.ModeShared)
 }
 

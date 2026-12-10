@@ -77,7 +77,7 @@ type Machine struct {
 	Reachable     bool         `json:"reachable"`
 	Mode          string       `json:"mode"`
 	ModeRequested *ModeRequest `json:"modeRequested"`
-	TrayLastSeen  *time.Time   `json:"trayLastSeen"` // the active enforcer's heartbeat; null: never seen
+	TrayLastSeen  *time.Time   `json:"trayLastSeen"` // the active enforcer's heartbeat; null: never seen, as on a host with no tray, whose mode stays as set
 	Enforcer      string       `json:"enforcer"`     // who wrote it: EnforcerTray, EnforcerHeadless, or "" if unknown
 	Caps          Resources    `json:"caps"`
 	Allocated     Resources    `json:"allocated"`

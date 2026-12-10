@@ -99,7 +99,10 @@ answers, the window goes to it (2026-11-24).
 
 **Overview**, the first screen, answering "what's happening on my PC right now":
 - each machine (today the PC; later guest hosts, #8): its mode (Full, Shared or My PC), a mode
-  request waiting to be applied, what fits now (`box status`'s room), the caps against what is allocated, and whether the tray is alive;
+  request waiting to be applied, what fits now (`box status`'s room), the caps against what is allocated, and whether the tray is alive. A host whose enforcer has
+  never checked in (`trayLastSeen` null), such as a Linux server from `provision/setup-host.sh`,
+  has no tray by design: the page says its mode is fixed, with no mode switch and no "nothing is
+  enforcing" warning. A PC whose tray stopped keeps its last heartbeat, so it still warns (#379);
 - the fleet in one line: its CPUs and memory, what boxes use of them, and what is open to agents
   (#294). On Cloudflare it leaves out hosts not heard from for 3 minutes, whose readings are as old
   as their last report. It counts the machines themselves, while the card's Box CPUs and Box memory
@@ -512,6 +515,7 @@ controller, which counts the minute from when it queued the control, is the one 
   - My PC, with a job paused and two jobs queued;
   - full, with refusals and three jobs queued;
   - tray down;
+  - no tray: a Linux server, whose mode stays Shared;
   - headless: nobody logged on, the headless enforcer holding Full, a mode request waiting for the
     tray;
   - a lost job;

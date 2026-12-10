@@ -10,7 +10,7 @@
 
 import { clock } from "./dom.js";
 
-export { S, api, post, applyUpdates, applyCloud, start, retryNow, changed, setChanged, toast, jobsOf, machineOf, boxOf, setMachine, trayAlive, heardAt, RETRY_MS };
+export { S, api, post, applyUpdates, applyCloud, start, retryNow, changed, setChanged, toast, jobsOf, machineOf, boxOf, setMachine, trayAlive, noTray, heardAt, RETRY_MS };
 
 const RETRY_MS = 10000;
 const POLL_MS = 10000; // the controller's /api/state, while the tab is visible
@@ -321,4 +321,12 @@ function heardAt(m) {
 
 function trayAlive(m) {
   return !!m.trayLastSeen && heardAt(m) - Date.parse(m.trayLastSeen) < TRAY_STALE_MS;
+}
+
+// A host nothing has ever enforced modes on: no heartbeat at all, as on a Linux server set up with
+// provision/setup-host.sh, which has no tray and stays in the mode it was given (#379). The page
+// says the mode is fixed there, rather than that the tray is down, and offers no mode switch. A PC
+// whose tray stopped still has its last heartbeat, so it still warns.
+function noTray(m) {
+  return !m.trayLastSeen;
 }
