@@ -1079,3 +1079,31 @@ func copyFile(src, dst string) error {
 	}
 	return out.Close()
 }
+
+// A job's end is when its .exit was written, as the follow reports it, not
+// when box read it: a watcher that reads the end late would count the delay
+// in the notice's "after" (#315).
+func TestJobEndIsTheExitFilesTime(t *testing.T) {
+	job := "repo.20261123-115000-aaaa" // started 11:50:00; testApp's now is 12:00
+	ended := time.Date(2026, 11, 23, 11, 50, 7, 0, time.UTC)
+	for exit, took := range map[string]int64{
+		fmt.Sprintf("0 exited %d", ended.Unix()): 7,
+		"0 exited":                               600, // a follow from before the time: now
+		"0 exited 0":                             600, // the box couldn't stat it
+	} {
+		f := &fakePC{t: t, insts: []instance{{Name: "repo", Status: "Running"}}, exit: exit}
+		a, out := testApp(f)
+		a.StateDir = t.TempDir()
+		lookup, err := a.lookupJob(job)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r, err := lookup.job(context.Background(), time.Minute)
+		if err != nil || r.State != stateDone || r.Code != 0 {
+			t.Fatalf("%q: job = %+v, %v\n%s", exit, r, err, out)
+		}
+		if end, ok := a.recordedEnd(job); !ok || end.Took != took {
+			t.Errorf("%q: recorded end took %d, want %d", exit, end.Took, took)
+		}
+	}
+}

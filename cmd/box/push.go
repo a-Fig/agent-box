@@ -1244,7 +1244,13 @@ func (a *App) follow(ctx context.Context, rec jobRecord, id jobID) (end jobEnd, 
 				a.markNotified(job, "cancel")
 				return jobEnd{}, false
 			}
-			return jobEnd{Code: res.Code, Took: took(), Tail: tail.lastLines(tailLines), Digest: res.Digest, Source: source}, true
+			// The job's own end, from its .exit: a watcher that read it late
+			// (a turn later, or after a broken follow) would count the delay (#315).
+			t := took()
+			if !res.ended.IsZero() {
+				t = max(0, int64(res.ended.Sub(start)/time.Second))
+			}
+			return jobEnd{Code: res.Code, Took: t, Tail: tail.lastLines(tailLines), Digest: res.Digest, Source: source}, true
 		case err == nil && res.State == statePaused && rec.GPU:
 			// A GPU box is stopped in My PC, not frozen, so its job doesn't
 			// come back. But paused is also what a PC out of reach looks

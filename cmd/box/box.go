@@ -1182,6 +1182,7 @@ type JobResult struct {
 	fleetHost  *fleetHost // exact fleet destination when dispatched via fleet routing
 	cacheKnown bool       // whether watchPause observed /cache disk state
 	cacheWarn  string     // one-line /cache warning observed while following
+	ended      time.Time  // when a done job ended, from its .exit; zero if unknown
 }
 
 // Run syncs the worktree to a box, runs the command there and follows its
@@ -1947,7 +1948,7 @@ while :; do
   if [ $fin = 1 ]; then
     completion=%[6]s
     [ -f %[1]s.cancelled ] && completion=%[7]s
-    printf '%%s%%s %%s\n' %[3]s "$(cat %[1]s.exit)" "$completion" >&2
+    printf '%%s%%s %%s %%s\n' %[3]s "$(cat %[1]s.exit)" "$completion" "$(stat -c %%Y %[1]s.exit 2>/dev/null || echo 0)" >&2
     d=$(timeout -k 2 10 bash -c %[4]s 2>/dev/null | base64 -w0)
     [ -n "$d" ] && printf '%%s%%s\n' %[5]s "$d" >&2
     exit 0
@@ -2206,12 +2207,26 @@ func (a *App) attach(ctx context.Context, id jobID, wait time.Duration, source *
 		r.Source = a.savedJobSource(id)
 	}
 	if text, ok := ef.exit(); ok {
-		codeText, completion, hasCompletion := strings.Cut(text, " ")
-		code, cerr := strconv.Atoi(codeText)
-		if cerr != nil || (hasCompletion && completion != completionExited && completion != completionCancelled) {
+		// "<code> [<completion> [<.exit's mtime>]]"
+		f := strings.Fields(text)
+		code, cerr := strconv.Atoi(append(f, "")[0])
+		completion := ""
+		if len(f) > 1 {
+			completion = f[1]
+		}
+		if cerr != nil || len(f) > 3 || (completion != "" && completion != completionExited && completion != completionCancelled) {
 			return r, fmt.Errorf("job %s: bad exit code %q", job, text)
 		}
+		// When the job ended: its .exit's time, not when this follow saw it, so
+		// a watcher that reads the end late still says how long the job took
+		// (#315). Now when the box can't say.
 		ended := a.Now()
+		if len(f) == 3 {
+			if s, err := strconv.ParseInt(f[2], 10, 64); err == nil && s > 0 && time.Unix(s, 0).Before(ended) {
+				ended = time.Unix(s, 0)
+			}
+		}
+		r.ended = ended
 		a.markIdle(ctx, box, id.Bare)
 		a.reportEnded(ctx, id.Bare, code, ended, tail.String())
 		r.State, r.Code, r.Digest = stateDone, code, ef.digest()
