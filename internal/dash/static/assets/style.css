@@ -1493,7 +1493,8 @@ a.machine-name:hover {
   stroke-width: 1;
 }
 /* The box plot's parts keep their row lit while one is hovered, and tint nothing over the marks. */
-.bp-plot g.row:hover > rect.hit:first-child {
+.bp-plot g.row:hover > rect.hit:first-child,
+.bp-plot g.row:focus-within > rect.hit:first-child {
   fill: var(--row-hover);
 }
 .chart .bp-plot rect.bp-part:hover,

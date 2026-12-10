@@ -146,8 +146,13 @@ test("places 0s on its own tick on log scale, omits box without quartiles, and k
 
   // p99 == p90 on Failed (100 jobs) still renders its filled p99 dot.
   assert.equal(await svg.locator("circle.bp-p99").count(), 2);
-  // A boxd from before p1/min sends neither, so the plot starts at p10 with no low-end dot.
+  // A boxd from before p1/min sends neither, so the plot starts at p10 with no low-end dot, and
+  // p10 is the low end's figure.
   assert.equal(await svg.locator("circle.bp-p1, circle.bp-min").count(), 0);
+  assert.ok((await svg.locator(".bp-head-lbl").allTextContents()).includes("20s"));
+  // A row whose percentiles all tie still gives its average on hover.
+  await svg.locator('[data-key="run-row-byResult-pass:avg"]').hover();
+  assert.match(await page.locator(".tip").textContent(), /Average: 1m 50s$/);
   assert.deepEqual(errors, []);
 });
 
@@ -200,7 +205,7 @@ test("marks the low end with p1, or min under 100 jobs, and explains both in the
 
   // Each part of the plot shows its own figures on hover.
   const partTip = async (k) => {
-    await svg.locator(`[data-key="run-row-byResult-pass-${k}"]`).hover();
+    await svg.locator(`[data-key="run-row-byResult-pass:${k}"]`).hover();
     return page.locator(".tip").textContent();
   };
   assert.match(await partTip("box"), /Passed · 130 jobs\s*p25: 4m 20s · p75: 10m 00s\s*p50 \(median\): 6m 20s/);
@@ -210,9 +215,18 @@ test("marks the low end with p1, or min under 100 jobs, and explains both in the
   assert.match(await partTip("high"), /p99: 28m 20s · max: 35m 00s$/);
   assert.match(await partTip("avg"), /Average: 7m 00s$/);
   // The arrow keys move along a row's parts.
-  await svg.locator('[data-key="run-row-byResult-pass-box"]').focus();
+  // The arrow keys move along a row's parts left to right (the average sits under the box), and
+  // up and down to the part below or above, not to the whole row.
+  await svg.locator('[data-key="run-row-byResult-pass:box"]').focus();
+  const focused = () => page.evaluate(() => document.activeElement?.dataset?.key);
   await page.keyboard.press("ArrowRight");
-  assert.equal(await page.evaluate(() => document.activeElement?.dataset?.key), "run-row-byResult-pass-p90");
+  assert.equal(await focused(), "run-row-byResult-pass:avg");
+  await page.keyboard.press("ArrowRight");
+  assert.equal(await focused(), "run-row-byResult-pass:p90");
+  await page.keyboard.press("ArrowLeft");
+  await page.keyboard.press("ArrowLeft");
+  await page.keyboard.press("ArrowUp");
+  assert.match(await focused(), /^run-row-all:/);
   assert.deepEqual(errors, []);
 });
 

@@ -262,8 +262,8 @@ function bpLegend(hasIQR, hasP1, hasMin, hasP99, hasMax) {
   return h("div", { class: "legend bp-legend" }, items.map(([k, label, about, glyph]) => h("span", hint(about, {}, "run-bp-" + k), glyph, label)));
 }
 
-// Horizontal box plot of job run times on a log (default) or linear duration scale, labelled
-// directly with p1/min, p10, p50, p90 and p99/max (with collision checks so labels stay readable).
+// Horizontal box plot of job run times on a log (default) or linear duration scale. Only the
+// median and the two ends carry a figure; each part shows its own on hover.
 function runTimesPlot(rt, by, scale = "log", width = 640) {
   if (!rt?.all?.jobs) return none("No job passed or failed in this range.");
   const names = runTimeKeys(rt, by);
@@ -279,7 +279,6 @@ function runTimesPlot(rt, by, scale = "log", width = 640) {
   // The low end mirrors the tail: p1, or the shortest job under P99_JOBS. A boxd from before it
   // sends neither, and the plot starts at p10.
   const headOf = (r) => (r.min == null ? null : r.jobs >= P99_JOBS ? r.p1 : r.min);
-  const headLabel = (r) => dur(headOf(r));
 
   const W = Math.max(260, Math.floor(width));
   const narrow = W < 580;
@@ -533,8 +532,9 @@ function runTimesPlot(rt, by, scale = "log", width = 640) {
     const w50 = textW(l50, 11, 600);
     const cx50 = Math.min(W - w50 / 2 - 1, Math.max(plotLeft + w50 / 2, x50));
     kids.push(s("text", { class: "bp-med-lbl", x: cx50, y: cy - 13, "text-anchor": "middle" }, l50));
-    if (head != null && head < r.p50) {
-      const lHead = headLabel(r);
+    // The low end is p1/min, or p10 from a boxd that sends neither.
+    if (low < r.p50) {
+      const lHead = dur(low);
       if (xHead - 7 - textW(lHead, 10) >= p10MinX) {
         kids.push(s("text", { class: "bp-lbl bp-head-lbl", x: xHead - 7, y: cy + 3.5, "text-anchor": "end" }, lHead));
       }
@@ -554,9 +554,9 @@ function runTimesPlot(rt, by, scale = "log", width = 640) {
     const hits = [
       s("rect", { class: "hit", x: 0, y: rowTop, width: W, height: rowH, rx: 6, tabindex: -1, "data-key": "run-row-" + key, "data-tip": tipText, "aria-label": tipText.replace(/\n/g, "; ") }),
     ];
+    const who = name + " · " + plural(r.jobs, "job") + "\n";
+    const parts = [];
     if (r.jobs > 1 && low !== tail) {
-      const who = name + " · " + plural(r.jobs, "job") + "\n";
-      const parts = [];
       if (head != null && x10 - xHead > 0.5) {
         parts.push(["low", xHead - 6, x10, isP99 ? "p1: " + exactDur(r.p1) + (r.min < r.p1 ? " · min: " + exactDur(r.min) : "") : "min: " + exactDur(r.min)]);
       }
@@ -570,15 +570,19 @@ function runTimesPlot(rt, by, scale = "log", width = 640) {
       if (xTail - x90 > 0.5) {
         parts.push(["high", x90, xTail + 6, isP99 ? "p99: " + exactDur(r.p99) + (r.max > r.p99 ? " · max: " + exactDur(r.max) : "") : "max: " + exactDur(r.max)]);
       }
-      // A part too thin to point at is widened about its middle; a later one wins where they meet.
-      for (const [k, a, b, text] of parts) {
-        const mid = (a + b) / 2;
-        const half = Math.max((b - a) / 2, 4);
-        const t = who + text;
-        hits.push(s("rect", { class: "hit bp-part", x: mid - half, y: cy - 9, width: half * 2, height: 18, rx: 3, tabindex: -1, "data-key": "run-row-" + key + "-" + k, "data-tip": t, "aria-label": t.replace(/\n/g, "; ") }));
-      }
-      const t = who + "Average: " + exactDur(r.mean);
-      hits.push(s("rect", { class: "hit bp-part", x: xMean - 6, y: cy + 10, width: 12, height: 9, rx: 2, tabindex: -1, "data-key": "run-row-" + key + "-avg", "data-tip": t, "aria-label": t.replace(/\n/g, "; ") }));
+    }
+    // A part of no length isn't drawn, so it has no target; one too thin to point at is widened
+    // about its middle, and a later one wins where they meet. The average's sits under the box.
+    // In x order, so the arrow keys move left to right. Keys use ":", which repo names don't hold.
+    const meanDrawn = r.jobs > 1 && (low !== tail || r.mean !== r.p50);
+    const marks = parts.filter(([, a, b]) => b - a > 0.5).map(([k, a, b, text]) => {
+      const mid = (a + b) / 2, half = Math.max((b - a) / 2, 4);
+      return [k, mid, { x: mid - half, y: cy - 9, width: half * 2, height: 18, rx: 3 }, text];
+    });
+    if (meanDrawn) marks.push(["avg", xMean, { x: xMean - 6, y: cy + 10, width: 12, height: 9, rx: 2 }, "Average: " + exactDur(r.mean)]);
+    for (const [k, , box, text] of marks.sort((a, b) => a[1] - b[1])) {
+      const t = who + text;
+      hits.push(s("rect", { class: "hit bp-part", ...box, tabindex: -1, "data-key": "run-row-" + key + ":" + k, "data-tip": t, "aria-label": t.replace(/\n/g, "; ") }));
     }
     kids.push(s("g", { class: "row" }, hits));
   });
