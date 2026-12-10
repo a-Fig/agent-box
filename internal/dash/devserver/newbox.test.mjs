@@ -69,7 +69,7 @@ test("no GPU on the PC, no GPU size", async (t) => {
 });
 
 test("a refusal stays in the dialog, and bad input is caught before box runs", async (t) => {
-  const page = await boxesPage(t, () => ({ ok: false, error: "refused: no room on the PC for a large box; nothing started" }));
+  const page = await boxesPage(t, () => ({ ok: false, error: "refused: no room for a large box; nothing started" }));
   await page.locator('[data-key="box-new"]').click();
   const d = dialog(page);
   await d.getByLabel("Name").fill("Bad Name");
@@ -78,7 +78,7 @@ test("a refusal stays in the dialog, and bad input is caught before box runs", a
   assert.equal((await page.evaluate(() => window.fixtureCalls)).length, 0);
   await d.getByLabel("Name").fill("");
   await d.getByRole("button", { name: "Make box" }).click();
-  await d.getByRole("alert").getByText("refused: no room on the PC for a large box").waitFor();
+  await d.getByRole("alert").getByText("refused: no room for a large box").waitFor();
   assert.ok(await d.getByRole("button", { name: "Make box" }).isEnabled());
 });
 

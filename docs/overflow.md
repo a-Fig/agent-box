@@ -152,9 +152,14 @@ Three steps are left to the owner, and the installer prints them:
 1. `tailscale serve --bg --https=7790 http://127.0.0.1:7790` on Windows puts the waker on the
    tailnet. Serve is tailnet-only (Funnel is what opens a port to the internet, and nothing here
    uses it), and the waker lets in only the logins in `owners`.
-2. On the machine that runs `box`: the `incus remote add` line setup prints. The distro is off
-   by then and the add needs it up, so first hold it up from a window on the host:
-   `wsl -d agents-overflow --exec sleep 600`. It goes off by itself when that ends.
+2. Add the client. The distro is off by then and the add needs it up, so first hold it up from
+   a window on the host: `wsl -d agents-overflow --exec sleep 600`. It goes off by itself when
+   that ends. Then make the client's token, with the line the installer prints
+   (`setup-host.sh --remote <name> --overflow --client-only` in the distro), and run the
+   `incus remote add` line that prints on the machine that runs `box`. The token is made here
+   and not at install because Incus keeps a pending token only while it runs, and the distro
+   is shut down when the install ends (the first live install's token was dead by this step,
+   2026-12-10).
 3. List the host in the client's `agent-box/hosts.json`, beside the hosts already there. Without
    a `hosts.json`, `box` uses only its default host, so a new file names that one too:
 
@@ -237,8 +242,13 @@ Its config is `boxwake.json`, beside the tray's `boxtray.json` (`%APPDATA%\agent
 
 - `distro` is the WSL distro that holds this host's runtime. `boxwake` looks at that one distro
   and no other.
-- `owners` are the tailnet logins allowed to ask. Empty lets nobody in.
-- `listen` (default `127.0.0.1:7790`) must be an IPv4 loopback address.
+- `owners` are the tailnet logins allowed to ask. Empty lets nobody in. An install with no
+  Tailscale key can't know the login, so it writes none here or in boxd's config; once the
+  distro has joined, running `setup-host.sh` and then the installer again fills both in.
+- `listen` (default `127.0.0.1:7790`) must be an IPv4 loopback address. When another program
+  holds the port, `boxwake` says so once in its log and asks again every 30 seconds until it is
+  free: nothing restarts the task, so one that gave up left the host asleep until the next
+  logon (seen on the first live install, 2026-12-10).
 - `idleShutdown` (default `"2m"`) is how long the runtime holds nothing before it is shut down;
   `"off"` never shuts it down. See [the idle shutdown](#the-idle-shutdown).
 - `disk` is a folder (not a file) on the drive that holds the distro's disk, for the free-space

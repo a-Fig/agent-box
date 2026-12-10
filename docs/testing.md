@@ -343,8 +343,8 @@ The drive needs 50 GB free for the smallest setup (`-PoolGB 40 -CacheGB 10`), 75
    of the VHDX: that and the pool's use after the runs below are the disk number for
    `docs/overflow.md`.
 2. **Connect.** Run the three printed steps (serve on 7790; the distro held up with
-   `wsl -d agents-overflow --exec sleep 600` for the client's `incus remote add`; the
-   `hosts.json` entry). `box hosts` shows the host `asleep` with the machine's load and
+   `wsl -d agents-overflow --exec sleep 600` while `--client-only` makes the token and the
+   client runs its `incus remote add`; the `hosts.json` entry). `box hosts` shows the host `asleep` with the machine's load and
    `room for a <size> box`, and once the `sleep` has ended `wsl -l --running` doesn't list the
    distro: looking didn't wake it.
 3. **Idle cost.** With the distro off, read `boxwake`'s working set and CPU time over five

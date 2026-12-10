@@ -503,6 +503,18 @@ if ($Overflow) {
         Note "kept $wakeCfg as it is"
         $kept = $null
         try { $kept = (Get-Content -LiteralPath $wakeCfg -Raw | ConvertFrom-Json) } catch { }
+        if ($kept -and -not @($kept.owners | Where-Object { $_ }).Count) {
+            # Written by an install that had no auth key, so no tailnet login to name. An empty
+            # list lets nobody in, so filling it from boxd's overwrites nothing of the owner's.
+            $owners = @()
+            $raw = Invoke-InDistro @('cat', '/etc/agent-box/boxd.json') -AllowFail
+            try { $owners = @((($raw -join "`n") | ConvertFrom-Json).owners | Where-Object { $_ }) } catch { }
+            if ($owners.Count) {
+                $kept.owners = @($owners)
+                [IO.File]::WriteAllText($wakeCfg, ($kept | ConvertTo-Json), (New-Object Text.UTF8Encoding($false)))
+                Note 'it named no owner: set to boxd''s (the tailnet login the distro joined as)'
+            }
+        }
         if (-not $kept -or -not @($kept.owners | Where-Object { $_ }).Count) { Write-Warning "$wakeCfg names no owner, so the waker lets nobody in: add your tailnet login to `"owners`"." }
     } else {
         # The owners are boxd's: the tailnet login the distro joined as. Read there, never written
@@ -551,7 +563,9 @@ if ($Overflow) {
     Write-Host '  2. Add the client cert on the machine that runs box. The distro is off now, and the add needs it up,'
     Write-Host '     so hold it up for ten minutes in another window (it goes off again by itself):'
     Write-Host "       wsl -d $Distro --exec sleep 600"
-    Write-Host '     then run the "incus remote add" line printed above, on the client.'
+    Write-Host '     Then make the client''s token. It lives only while the distro is up, so it is made now, not at install:'
+    Write-Host "       wsl -d $Distro -u root --exec bash $StageDir/setup-host.sh --remote $Remote --overflow --client-only"
+    Write-Host '     and run the "incus remote add" line it prints, on the client.'
     Write-Host '  3. List the host in the client''s agent-box\hosts.json: the entry is printed above.'
     Write-Host "  To undo all of it: docs/overflow.md, 'Taking it off again'."
     return

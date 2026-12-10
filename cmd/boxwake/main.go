@@ -141,5 +141,28 @@ func main() {
 		idle = "idle shutdown after " + cfg.idleAfter.String()
 	}
 	log.Printf("boxwake: %s, distro %s, on %s, %s", version.Text("boxwake", version.Get()), cfg.Distro, cfg.Listen, idle)
-	log.Fatalf("boxwake: %v", srv.ListenAndServe())
+	log.Fatalf("boxwake: %v", srv.Serve(listenWhenFree(cfg.Listen, listenRetry, log.Printf)))
+}
+
+// listenRetry is how often the waker asks again for a port another program holds.
+const listenRetry = 30 * time.Second
+
+// listenWhenFree listens on addr, waiting for it when something else has it. The waker starts
+// at logon and nothing restarts it, so one that gave up would leave the host asleep for good
+// with nothing saying why; the first live install found its port held by a leftover dev
+// server (2026-12-10). It says so once, then asks again every interval until the port is free.
+func listenWhenFree(addr string, every time.Duration, logf func(string, ...any)) net.Listener {
+	for said := false; ; time.Sleep(every) {
+		ln, err := net.Listen("tcp", addr)
+		if err == nil {
+			if said {
+				logf("boxwake: %s is free now: listening", addr)
+			}
+			return ln
+		}
+		if !said {
+			logf("boxwake: %v. Something else holds the port: the waker waits for it and answers nobody until then", err)
+			said = true
+		}
+	}
 }

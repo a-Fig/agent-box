@@ -25,6 +25,9 @@
 #                     runtime is off until a run wakes it. boxd gets "role": "overflow", there is
 #                     no tray, and on WSL the caps are sized from the machine, not the PC's.
 #   --new-client      make a client token even though a restricted client is already trusted
+#   --client-only     only make the client's token and print how to connect; nothing else is
+#                     set up. An overflow host's token is made this way, when the client is
+#                     added: a token made at install dies when the distro shuts down
 #   --build-base      build the `agent-base` image if it does not exist
 #   --rebuild-base    build it again even if it exists
 set -Eeuo pipefail
@@ -42,11 +45,13 @@ TAILSCALE=0
 REMOTE=pc
 HOST_ADDR=
 NEW_CLIENT=0
+CLIENT_ONLY=0
 OVERFLOW=0
 
 while [ $# -gt 0 ]; do
   case "$1" in
     --new-client) NEW_CLIENT=1 ;;
+    --client-only) CLIENT_ONLY=1 ;;
     --overflow) OVERFLOW=1 ;;
     --build-base) BUILD_BASE=1 ;;
     --rebuild-base) BUILD_BASE=1; REBUILD=1 ;;
@@ -178,6 +183,99 @@ overflow_timer() {
 ts_state() { tailscale status --json 2>/dev/null | sed -n 's/.*"BackendState": *"\([^"]*\)".*/\1/p' | head -n1 || true; }
 if [ "$TAILSCALE" -eq 0 ] && command -v tailscale >/dev/null 2>&1; then
   if [ "$WSL" -eq 1 ] || [ "$(ts_state)" = Running ]; then TAILSCALE=1; fi
+fi
+
+# ---------------------------------------------------------------- client
+# connect_client makes the client's token when one is due and prints how to connect. It is the
+# last step of a setup, and all of --client-only.
+connect_client() {
+  step "Done. Connect a client"
+  # A restricted client cert, limited to the agents project, as box expects. A token still waiting
+  # for its client is shown again rather than a new one made, so a rerun leaves one pending. Once a
+  # restricted client is trusted (on the PC, the laptop's), none is made without --new-client:
+  # tokens don't expire unless core.remote_token_expiry is set, and an unused one is a way in.
+  trust_name="box-$REMOTE"
+  token=$(incus config trust list-tokens --format csv | awk -F, -v n="$trust_name" '$1 == n { print $2; exit }')
+  clients=$(incus query '/1.0/certificates?recursion=1' | python3 -c 'import json, sys
+print(sum(1 for c in json.load(sys.stdin) if c.get("type") == "client" and c.get("restricted") and sys.argv[1] in (c.get("projects") or [])))' "$PROJECT")
+  # An overflow host's distro is shut down when setup ends, and a pending token doesn't outlive
+  # Incus (found on the first live install, 2026-12-10: "No matching certificate add operation
+  # found"). So there it is made only by --client-only, run while the distro is held up.
+  if [ "$OVERFLOW" -eq 1 ] && [ "$CLIENT_ONLY" -eq 0 ]; then
+    token=
+  elif [ -z "$token" ] && { [ "$clients" -eq 0 ] || [ "$NEW_CLIENT" -eq 1 ]; }; then
+    token=$(incus config trust add "$trust_name" --restricted --projects "$PROJECT" | tail -n1)
+  fi
+  if [ -z "$HOST_ADDR" ]; then
+    if [ "$TAILSCALE" -eq 1 ]; then
+      # The tailnet name: the certificate https-cert.sh installs is for it.
+      HOST_ADDR=$(tailscale status --json 2>/dev/null | python3 -c 'import json, sys; print(json.load(sys.stdin)["Self"]["DNSName"].rstrip("."))' 2>/dev/null || true)
+    fi
+    # The source address of the default route: the one other machines on the network reach.
+    [ -n "$HOST_ADDR" ] || HOST_ADDR=$(ip -o route get 1.1.1.1 2>/dev/null | sed -n 's/.* src \([^ ]*\).*/\1/p')
+    [ -n "$HOST_ADDR" ] || HOST_ADDR='<this host>'
+  fi
+  port=${addr##*:}
+  # `incus remote add <url> --token` asks to confirm a certificate the client doesn't trust (a
+  # self-signed one; not the tailnet's Let's Encrypt one) and takes the fingerprint itself as the
+  # answer, refusing any other (cmd/incus/remote.go, read 2026-11-25). So the fingerprint goes in on
+  # stdin: one line, no prompt, and still checked. The bare-token form checks it too, but uses the
+  # addresses in the token and gives up when the first one fails.
+  fpr=$(incus info | sed -n 's/^ *certificate_fingerprint: *//p' | head -n1)
+  [ -n "$fpr" ] || die "could not read this host's certificate fingerprint (incus info)"
+  if [ -z "$token" ] && [ "$OVERFLOW" -eq 1 ] && [ "$CLIENT_ONLY" -eq 0 ]; then
+    note "$clients restricted client(s) trusted for '$PROJECT'. A client's token is made when it is added,"
+    note "with the distro held up: bash $0 --remote $REMOTE --overflow --client-only"
+    note "(add --new-client when one is trusted already). It prints the line to run on the client."
+  elif [ -z "$token" ]; then
+    note "$clients restricted client(s) already trusted for '$PROJECT'; rerun with --new-client for another."
+  else
+    cat <<EOF
+
+  On the client, with the Incus client installed, run once:
+
+    echo $fpr | incus remote add $REMOTE https://$HOST_ADDR:$port --token $token --project $PROJECT
+
+  The echo answers the client's certificate check with this host's fingerprint. The token is
+  single-use and doesn't expire; revoke an unused one with: incus config trust revoke-token $trust_name
+  For another client, rerun with --new-client (--host if the address is wrong).
+EOF
+  fi
+  if [ "$OVERFLOW" -eq 1 ]; then
+    cat <<EOF
+
+  Then list it in the client's agent-box/hosts.json (docs/box.md says where that is), beside the
+  hosts already there. A hosts.json that doesn't exist yet needs the default host too, the first
+  line here. The wake address is the Windows machine's own tailnet name, not this distro's:
+
+    {"hosts": [
+      {"name": "pc", "remote": "pc"},
+      {"name": "$REMOTE", "remote": "$REMOTE", "role": "overflow", "wake": "https://<this machine>.<tailnet>.ts.net:7790"}
+    ]}
+EOF
+  elif [ "$REMOTE" != pc ]; then
+    printf '  box uses the remote named pc unless BOX_REMOTE=%s is set for it.\n' "$REMOTE"
+  fi
+  if [ "$WSL" -eq 1 ] && [ "$OVERFLOW" -eq 0 ]; then
+    cat <<'EOF'
+
+  Tray on the PC (admin). It must use a DIFFERENT client cert than agents:
+    incus config trust add boxtray
+    #   on the PC, with its own config dir (e.g. INCUS_CONF=%LOCALAPPDATA%\agent-box\incus):
+    #   incus remote add pc https://localhost:8443 --token <token>
+EOF
+  else
+    echo
+    note "No tray here, so the mode stays Shared: boxes always get Shared's CPUs."
+    note "Incus listens on $addr, every interface; only trusted client certificates get in."
+  fi
+}
+
+if [ "$CLIENT_ONLY" -eq 1 ]; then
+  command -v incus >/dev/null 2>&1 || die "--client-only needs the host set up first: run without it"
+  addr=$(incus config get core.https_address)
+  connect_client
+  exit 0
 fi
 
 export DEBIAN_FRONTEND=noninteractive
@@ -652,8 +750,27 @@ print(u.get("LoginName", "") if not d["Self"].get("Tags") else "")' 2>/dev/null 
       # An existing config is its owner's: it is never rewritten.
       note 'WARNING: /etc/agent-box/boxd.json has no "role": "overflow": add it by hand, or the short teardown and the idle shutdown stay off'
     fi
+    # A config written before this node joined the tailnet (an install with no auth key) has no
+    # owner. Once the tailnet names one, it is filled in: an empty list lets nobody in, so there
+    # is nothing of the owner's to overwrite.
     if grep -q '"owners" *: *\[ *\]' /etc/agent-box/boxd.json; then
-      note 'WARNING: /etc/agent-box/boxd.json has no owners, so boxd lets nobody in: add your tailnet login to "owners"'
+      if python3 - <<'PY' 2>/dev/null
+import json, subprocess, sys
+d = json.loads(subprocess.run(["tailscale", "status", "--json"], capture_output=True, text=True).stdout)
+login = "" if d["Self"].get("Tags") else d.get("User", {}).get(str(d["Self"].get("UserID", "")), {}).get("LoginName", "")
+if not login:
+    sys.exit(1)
+p = "/etc/agent-box/boxd.json"
+c = json.load(open(p))
+c["owners"] = [login]
+json.dump(c, open(p, "w"))
+PY
+      then
+        note 'boxd.json had no owners: set to the tailnet login this node now belongs to'
+        boxd_new=yes
+      else
+        note 'WARNING: /etc/agent-box/boxd.json has no owners, so boxd lets nobody in: add your tailnet login to "owners"'
+      fi
     fi
     systemctl daemon-reload
     systemctl enable agent-box-boxd.service >/dev/null 2>&1
@@ -701,78 +818,7 @@ else
   note "/dev/kvm missing: only containers (boxes are containers, so that is enough)."
 fi
 
-# ---------------------------------------------------------------- client
-step "Done. Connect a client"
-# A restricted client cert, limited to the agents project, as box expects. A token still waiting
-# for its client is shown again rather than a new one made, so a rerun leaves one pending. Once a
-# restricted client is trusted (on the PC, the laptop's), none is made without --new-client:
-# tokens don't expire unless core.remote_token_expiry is set, and an unused one is a way in.
-trust_name="box-$REMOTE"
-token=$(incus config trust list-tokens --format csv | awk -F, -v n="$trust_name" '$1 == n { print $2; exit }')
-clients=$(incus query '/1.0/certificates?recursion=1' | python3 -c 'import json, sys
-print(sum(1 for c in json.load(sys.stdin) if c.get("type") == "client" and c.get("restricted") and sys.argv[1] in (c.get("projects") or [])))' "$PROJECT")
-if [ -z "$token" ] && { [ "$clients" -eq 0 ] || [ "$NEW_CLIENT" -eq 1 ]; }; then
-  token=$(incus config trust add "$trust_name" --restricted --projects "$PROJECT" | tail -n1)
-fi
-if [ -z "$HOST_ADDR" ]; then
-  if [ "$TAILSCALE" -eq 1 ]; then
-    # The tailnet name: the certificate https-cert.sh installs is for it.
-    HOST_ADDR=$(tailscale status --json 2>/dev/null | python3 -c 'import json, sys; print(json.load(sys.stdin)["Self"]["DNSName"].rstrip("."))' 2>/dev/null || true)
-  fi
-  # The source address of the default route: the one other machines on the network reach.
-  [ -n "$HOST_ADDR" ] || HOST_ADDR=$(ip -o route get 1.1.1.1 2>/dev/null | sed -n 's/.* src \([^ ]*\).*/\1/p')
-  [ -n "$HOST_ADDR" ] || HOST_ADDR='<this host>'
-fi
-port=${addr##*:}
-# `incus remote add <url> --token` asks to confirm a certificate the client doesn't trust (a
-# self-signed one; not the tailnet's Let's Encrypt one) and takes the fingerprint itself as the
-# answer, refusing any other (cmd/incus/remote.go, read 2026-11-25). So the fingerprint goes in on
-# stdin: one line, no prompt, and still checked. The bare-token form checks it too, but uses the
-# addresses in the token and gives up when the first one fails.
-fpr=$(incus info | sed -n 's/^ *certificate_fingerprint: *//p' | head -n1)
-[ -n "$fpr" ] || die "could not read this host's certificate fingerprint (incus info)"
-if [ -z "$token" ]; then
-  note "$clients restricted client(s) already trusted for '$PROJECT'; rerun with --new-client for another."
-else
-  cat <<EOF
-
-  On the client, with the Incus client installed, run once:
-
-    echo $fpr | incus remote add $REMOTE https://$HOST_ADDR:$port --token $token --project $PROJECT
-
-  The echo answers the client's certificate check with this host's fingerprint. The token is
-  single-use and doesn't expire; revoke an unused one with: incus config trust revoke-token $trust_name
-  For another client, rerun with --new-client (--host if the address is wrong).
-EOF
-fi
-if [ "$OVERFLOW" -eq 1 ]; then
-  cat <<EOF
-
-  Then list it in the client's agent-box/hosts.json (docs/box.md says where that is), beside the
-  hosts already there. A hosts.json that doesn't exist yet needs the default host too, the first
-  line here. The wake address is the Windows machine's own tailnet name, not this distro's:
-
-    {"hosts": [
-      {"name": "pc", "remote": "pc"},
-      {"name": "$REMOTE", "remote": "$REMOTE", "role": "overflow", "wake": "https://<this machine>.<tailnet>.ts.net:7790"}
-    ]}
-EOF
-elif [ "$REMOTE" != pc ]; then
-  printf '  box uses the remote named pc unless BOX_REMOTE=%s is set for it.\n' "$REMOTE"
-fi
-if [ "$WSL" -eq 1 ] && [ "$OVERFLOW" -eq 0 ]; then
-  cat <<'EOF'
-
-  Tray on the PC (admin). It must use a DIFFERENT client cert than agents:
-    incus config trust add boxtray
-    #   on the PC, with its own config dir (e.g. INCUS_CONF=%LOCALAPPDATA%\agent-box\incus):
-    #   incus remote add pc https://localhost:8443 --token <token>
-EOF
-else
-  echo
-  note "No tray here, so the mode stays Shared: boxes always get Shared's CPUs."
-  note "Incus listens on $addr, every interface; only trusted client certificates get in."
-fi
+connect_client
 cat <<'EOF'
 
   Web UI: https://<host>:8443 (import a client cert into the browser; see the Incus UI docs)

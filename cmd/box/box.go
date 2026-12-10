@@ -360,13 +360,14 @@ func lookupSize(name string) (mode.Size, error) {
 }
 
 // errNoRoom is a launch that Incus refused for the project's limits. Callers
-// treat it like a paused PC: nothing starts (exit 75).
+// treat it like a paused PC: nothing starts (exit 75). It names no machine: the host may be
+// an overflow laptop, and callers put the host's name in front when there are several.
 type errNoRoom struct {
 	size, resource, reason string
 }
 
 func (e *errNoRoom) Error() string {
-	return fmt.Sprintf("no room on the PC for a %s box (%s)", e.size, e.reason)
+	return fmt.Sprintf("no room for a %s box (%s)", e.size, e.reason)
 }
 
 func isNoRoom(err error) bool {
