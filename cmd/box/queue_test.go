@@ -153,6 +153,7 @@ func TestRunsThatAreNotQueued(t *testing.T) {
 		code  int
 	}{
 		"queue false":  {&fakePC{refuse: memoryRefusal}, map[string]any{"queue": false}, 0},
+		"user":         {&fakePC{refuse: memoryRefusal}, map[string]any{"user": true}, 0},
 		"push false":   {&fakePC{refuse: memoryRefusal}, map[string]any{"push": false}, 0},
 		"gpu in mypc":  {&fakePC{mode: "mypc"}, map[string]any{"gpu": true}, 0},
 		"unreachable":  {&fakePC{listErr: true}, nil, 0},
@@ -169,6 +170,9 @@ func TestRunsThatAreNotQueued(t *testing.T) {
 			posted := strings.Contains(b.callList(), "/api/queue")
 			if posted != (c.code != 0 && name != "boxd refuses") {
 				t.Errorf("queue posts: %s", b.callList())
+			}
+			if name == "user" && !strings.Contains(text, "--user runs don't queue yet") {
+				t.Errorf("a user run doesn't say why it wasn't queued: %q", text)
 			}
 			if c.code == 507 && !strings.Contains(text, "not queued: boxd didn't queue the run: the queue is full") {
 				t.Errorf("text = %q", text)

@@ -35,7 +35,7 @@ const usage = `usage:
   box hosts notes [edit] <name>             a host's notes, or edit its prose and specs in $EDITOR
   box hosts notes set <name> --spec k=v...  set specs (an empty value removes one)
   box run --reason "why" [--box name | --new] [--size S | --gpu] [--host name]
-          [--env K=V]... [--timeout 30m] [--no-queue] -- <cmd...>
+          [--env K=V]... [--timeout 30m] [--no-queue] [--user] -- <cmd...>
                                             sync this worktree to a box and run cmd
   box job <id> [--offset N] [--limit N]     reattach to a job, or read a piece of its log
   box jobs [--box name]                     list fleet jobs, newest first (--box uses the default host)
@@ -95,6 +95,10 @@ A run that can't start now (no room, the GPU taken, My PC) waits in the PC's
 queue, and box run follows it there and then in its box; Ctrl-C leaves it
 queued, box job follows it again, box cancel takes it off. A GPU run doesn't
 wait out My PC. --no-queue exits 75 at once instead.
+
+Commands run as root. --user runs one as the box's ubuntu user, so tests
+that check permissions get the errors they expect; sudo works without a
+password. A --user run doesn't queue, and goes only to Incus hosts.
 
 box run exits with the command's exit code, 124 when --timeout fired, or 75
 when the box was paused or stopped, the run wasn't queued, or it left the
@@ -226,6 +230,7 @@ func run(ctx context.Context, a *App, args []string, stdin io.Reader) int {
 		fs.Var(envs, "env", "K=V passed to the command (repeatable; no secrets)")
 		reason := fs.String("reason", "", "required: one or two sentences (10 to 300 characters) on why this run needs a box")
 		noQueue := fs.Bool("no-queue", false, "exit 75 at once when the run can't start now, instead of waiting in the PC's queue")
+		user := fs.Bool("user", false, "run the command as the box's ubuntu user, not root, so permission checks apply (sudo works); doesn't queue")
 		if fs.Parse(args[1:]) != nil {
 			return 2
 		}
@@ -245,7 +250,7 @@ func run(ctx context.Context, a *App, args []string, stdin io.Reader) int {
 		if err != nil {
 			return fail(err)
 		}
-		r, err := a.Run(ctx, RunOpts{Dir: dir, Cmd: fs.Args(), Box: *box, Host: *host, New: *isNew, Fresh: *fresh, TTL: *ttl, Env: envs, Timeout: *timeout, Size: *size, Reason: why, Queue: !*noQueue, Wake: !*noQueue})
+		r, err := a.Run(ctx, RunOpts{Dir: dir, Cmd: fs.Args(), Box: *box, Host: *host, New: *isNew, Fresh: *fresh, TTL: *ttl, Env: envs, Timeout: *timeout, Size: *size, Reason: why, Queue: !*noQueue, Wake: !*noQueue, User: *user})
 		if err == nil && r.State == stateQueued {
 			// This process follows the job through the queue and into its box (#93).
 			info := jobMeta{Reason: why, Command: displayCommand(fs.Args()), Agent: agentInfo{Worktree: dir}, Source: r.Source}

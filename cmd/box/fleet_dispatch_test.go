@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -1293,6 +1294,55 @@ func TestBoxBypassTakesNoQueuedRunOnAnOverflowDefaultHost(t *testing.T) {
 		queued := len(pc.enqueued) == 1 && r.State == stateQueued
 		if queued != (role == "") {
 			t.Errorf("role %q: queued %v, run %+v, out %q", role, queued, r, out)
+		}
+	}
+}
+
+// A user run never goes to a cloud host, which would run it as root
+// (#317): pinned to one, it is refused, and nothing reaches the runner.
+func TestUserRunRefusesCloudHosts(t *testing.T) {
+	pc := &fakeFleetHost{remote: "pc", project: mode.Project, mode: "full"}
+	ff := newFakeFleet(t, pc)
+	hosts := []fleetHost{{Name: "cloud", Kind: "modal", Endpoint: "http://127.0.0.1:1", TokenFile: "modal.json"}}
+	a, out, repoDir := fleetDispatchTestApp(t, ff, hosts)
+	t.Chdir(repoDir)
+	code := run(context.Background(), a, []string{"run", "--host", "cloud", "--user", "--reason", "Check a user run skips cloud hosts.", "--", "true"}, nil)
+	if code != 2 || !strings.Contains(out.String(), "user runs need an Incus host") {
+		t.Fatalf("code=%d out=%q", code, out.String())
+	}
+}
+
+// Unpinned, a user run the PC turns away isn't handed to the cloud host
+// next in line, which would run it as root: it is refused, and says why it
+// didn't queue (#317). The same run without user does ask the cloud host,
+// so the test would see one being asked.
+func TestUserRunTurnedAwayDoesNotFallBackToCloud(t *testing.T) {
+	for _, user := range []bool{true, false} {
+		pc := &fakeFleetHost{remote: "pc", project: mode.Project, mode: "full", refuseLaunch: memoryRefusal}
+		ff := newFakeFleet(t, pc)
+		runner := newFakeRunnerV1(t)
+		hosts := []fleetHost{
+			{Name: "pc", Remote: "pc", Project: mode.Project},
+			{Name: "cloud", Kind: "modal", Endpoint: runner.endpoint(), TokenFile: runner.writeTokenFile(t, t.TempDir(), "modal.json"), Mode: "function", Priority: -2},
+		}
+		a, out, repoDir := fleetDispatchTestApp(t, ff, hosts)
+		cloud, _ := url.Parse(runner.endpoint())
+		asked := false
+		do := a.HTTP
+		a.HTTP = func(req *http.Request) (*http.Response, error) {
+			if req.URL.Host == cloud.Host {
+				asked = true
+				return runner.doHTTP(req)
+			}
+			return do(req)
+		}
+		r, _ := a.Run(context.Background(), RunOpts{Dir: repoDir, Cmd: []string{"true"}, Queue: true, User: user,
+			Reason: "A user run turned away by the PC stays off the cloud."})
+		if asked == user {
+			t.Errorf("user %v: cloud host asked = %v\n%s", user, asked, out)
+		}
+		if user && (r.State != statePaused || r.Job != "" || !strings.Contains(out.String(), "--user runs don't queue yet")) {
+			t.Errorf("user run = %+v\n%s", r, out)
 		}
 	}
 }
