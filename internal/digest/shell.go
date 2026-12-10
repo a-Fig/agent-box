@@ -173,9 +173,9 @@ const goReduce = `[inputs | fromjson? | objects] as $e
   ($e[] | select(.Test == null and (.Action == "pass" or .Action == "skip" or .Action == "fail" or .Action == "build-fail")) | {Action, Package, ImportPath, FailedBuild}),
   ([$e[] | select(.Test != null and (.Action == "pass" or .Action == "skip"))] | group_by(.Package // "") | .[]
     | {Action: "box-count", Package: .[0].Package, Pass: (map(select(.Action == "pass")) | length), Skip: (map(select(.Action == "skip")) | length)}),
-  ([$e[] | select(.Test != null and $sk[(.Package // "") + " " + .Test] != null and (.Action == "skip" or (.Action == "output" and ((.Output // "") | test("^\\s*(===|---) |^\\s*$") | not))))]
+  ([$e[] | select(.Test != null and $sk[(.Package // "") + " " + .Test] != null and (.Action == "skip" or (.Action == "output" and ((.Output // "") | test("^[[:space:]]*(===|---) |^[[:space:]]*$") | not))))]
     | group_by((.Package // "") + " " + .Test) | .[]
-    | {Action: "box-skip", Package: .[0].Package, Test: .[0].Test, Output: ([.[] | select(.Action == "output") | .Output] | ((map(select(test("^\\s*[^\\s:]+\\.go:[0-9]+: "))) | last) // .[0] // "")[:300])}),
+    | {Action: "box-skip", Package: .[0].Package, Test: .[0].Test, Output: ([.[] | select(.Action == "output") | .Output] | ((map(select(test("^[[:space:]]*[^[:space:]:]+[.]go:[0-9]+: "))) | last) // .[0] // "")[:300])}),
   ([$e[] | select(.Action == "output" and .Test != null and .OutputType != "frame" and $f[(.Package // "") + " " + .Test] != null)]
     | group_by((.Package // "") + " " + .Test) | .[] | (.[:40] + ([.[40:][] | select(.OutputType == "error" or .OutputType == "error-continue")][:3]))[] | {Action, Package, Test, Output: (.Output // "")[:300], OutputType}),
   ([$e[] | select(.Action == "output" and .Test == null and $fp[.Package // ""] != null)]
