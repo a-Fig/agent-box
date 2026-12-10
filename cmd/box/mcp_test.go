@@ -347,7 +347,7 @@ func TestTailBuffer(t *testing.T) {
 	}
 }
 
-// A result whose digest lists failed tests keeps only the last 4 KiB of output, from a line
+// A result whose digest reports a failure keeps only the last 4 KiB of output, from a line
 // start, and says where the rest is, while the box holds the log; a passing run, a run with no
 // digest and the end recorded on the laptop once the box is gone keep it all (#331).
 func TestDigestShortensTail(t *testing.T) {

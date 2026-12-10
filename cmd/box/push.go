@@ -909,7 +909,7 @@ func testsPassed(digest string) bool {
 	return false
 }
 
-// testsFailed says whether a digest reports failed tests or packages.
+// testsFailed says whether a digest reports failed tests or packages, or a timeout.
 func testsFailed(digest string) bool {
 	for _, l := range strings.Split(digest, "\n") {
 		if strings.HasPrefix(l, "FAIL:") {
