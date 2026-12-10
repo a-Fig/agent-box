@@ -21,8 +21,8 @@ import (
 // the initial tier (alongside any non-boxd hosts with Priority >= 0) so a
 // client's hosts.json hint never hides a host-reported boxd priority. Only
 // non-boxd hosts are deferred into lower tiers ordered by Priority descending,
-// and boxd hosts the fleet manager's tier list names: its number is the one
-// that counts, so it is known before the probe.
+// and every host the fleet manager's tier list names: its number is final, known
+// before the probe, so a listed host below the winner is never probed (or woken).
 func (a *App) probeFleetTiers(ctx context.Context, existing []fleetCandidate, targets []fleetHost, req pickRequest, repoOrigin string) (cands []fleetCandidate, rest []fleetHost) {
 	cands = slices.Clone(existing)
 	tiers := fleetPriorityTiers(targets)
@@ -130,7 +130,7 @@ func fleetPriorityTiers(targets []fleetHost) [][]fleetHost {
 	var tier0, deferred []fleetHost
 	if hasBoxd {
 		for _, host := range targets {
-			if (isBoxdHost(host) && !host.managerPriority) || host.Priority >= 0 {
+			if !host.managerPriority && (isBoxdHost(host) || host.Priority >= 0) {
 				tier0 = append(tier0, host)
 			} else {
 				deferred = append(deferred, host)

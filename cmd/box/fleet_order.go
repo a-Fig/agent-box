@@ -133,15 +133,21 @@ func (o fleetOrder) source(hosts []fleetHost) *orderSource {
 	return nil
 }
 
-// applyFleetOrder gives each target the list's number, when the list names
-// it, and marks it so that its boxd's own priority doesn't replace it.
-func (a *App) applyFleetOrder(ctx context.Context, targets []fleetHost) []fleetHost {
-	order, ok := a.managerFleetOrder(ctx)
-	if !ok {
-		return targets
-	}
+// startFleetOrder reads the list in the background; the function it returns
+// waits for it.
+func (a *App) startFleetOrder(ctx context.Context) func() (fleetOrder, bool) {
+	var order fleetOrder
+	var ok bool
+	done := make(chan struct{})
+	go func() { order, ok = a.managerFleetOrder(ctx); close(done) }()
+	return func() (fleetOrder, bool) { <-done; return order, ok }
+}
+
+// apply gives each target the list's number, when the list names it, and
+// marks it so that its boxd's own priority doesn't replace it.
+func (o fleetOrder) apply(targets []fleetHost) []fleetHost {
 	for i := range targets {
-		if p, ok := order.priority(targets[i]); ok {
+		if p, ok := o.priority(targets[i]); ok {
 			targets[i].Priority, targets[i].managerPriority = p, true
 		}
 	}
