@@ -194,7 +194,8 @@ The tokens are in %s and
 Until the manager host is set up, box can't read the cloud pause, so cloud
 launches stop.
 On the manager host (for the PC, inside its agents distro), as root:
-  1. Copy both files to /etc/agent-box/, readable only by root (chmod 600).
+  1. Copy them to /etc/agent-box/ as controller-host-token and
+     controller-client-token, readable only by root (chmod 600).
   2. Merge this into /etc/agent-box/boxd.json, replacing any "controller"
      block, then systemctl restart agent-box-boxd. Its controller block
      publishes to itself over loopback (7766, or boxd.json's "listen" port).

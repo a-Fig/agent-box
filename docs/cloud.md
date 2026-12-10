@@ -242,11 +242,13 @@ box setup manager --dry-run --url https://<pc>.<tailnet>.ts.net   # see the plan
 box setup manager --url https://<pc>.<tailnet>.ts.net
 ```
 
-It makes `controller-host-token` and `controller-client-token` (0600) in `<config>/agent-box/`,
-points `controller.json` at the URL (other keys kept), and prints the blocks below. box can't
+It makes `controller-host-token` and `controller-client-token` (0600) in `<config>/agent-box/`, or
+keeps the pair `controller.json`'s `token_file` already names, points `controller.json` at the URL
+(other keys kept), and prints the blocks below. box can't
 write the PC's files, so these steps are by hand, inside the PC's `agents` distro, as root:
 
-1. Copy both token files to `/etc/agent-box/`, readable only by root (`chmod 600`).
+1. Copy the token files to `/etc/agent-box/`, under those names, readable only by root
+   (`chmod 600`).
 2. Add both blocks to `/etc/agent-box/boxd.json`, then `systemctl restart agent-box-boxd`. The
    `controller` block makes this boxd publish to itself over loopback:
 
