@@ -21,7 +21,8 @@ On a host, boxd serves `/v1/*` from `internal/controller`'s `MemServer` when `bo
 "manager": {
   "host_token_file": "/etc/agent-box/controller-host-token",
   "client_token_file": "/etc/agent-box/controller-client-token",
-  "pause_file": "/var/lib/agent-box/cloud-pause.json"
+  "pause_file": "/var/lib/agent-box/cloud-pause.json",
+  "priorities_file": "/var/lib/agent-box/priorities.json"
 }
 ```
 
@@ -30,8 +31,10 @@ On a host, boxd serves `/v1/*` from `internal/controller`'s `MemServer` when `bo
 - It's reached at the host's `tailscale serve` address (`https://<host>.<tailnet>.ts.net`), so
   only the tailnet can use it. Modal and guest hosts outside the tailnet can't.
 - The manager's own boxd publishes to it over loopback (`"url": "http://127.0.0.1:7766"`).
-- Only the cloud pause and host notes are written to disk (`pause_file`, which defaults to the
-  path above, and `notes_file`, which defaults to `/var/lib/agent-box/notes.json`). Host states
+- Only the cloud pause, host notes and the tier list are written to disk (`pause_file` and
+  `priorities_file`, which default to the paths above, and `notes_file`, which defaults to
+  `/var/lib/agent-box/notes.json`). The tier list's file is read and written as the pause's is,
+  and one that can't be read makes `GET /v1/fleet` answer `500`, never an empty list. Host states
   are kept in memory. A notes file that can't be read answers `500` to every notes route, and
   one that can't be written answers a write `500` and leaves the notes as they were. After the
   manager restarts, hosts push again within about five minutes, which is the publisher's longest
@@ -77,9 +80,9 @@ Authorization: Bearer <token>
 
 Tokens are validated with constant-time comparison:
 
-- **`HOST_TOKEN`**: authorizes host state writes (`PUT /v1/hosts/{id}/state`), collecting and answering controls (`/v1/hosts/{id}/commands`), and setting the cloud pause (`PUT /v1/cloud/pause`).
+- **`HOST_TOKEN`**: authorizes host state writes (`PUT /v1/hosts/{id}/state`), collecting and answering controls (`/v1/hosts/{id}/commands`), setting the cloud pause (`PUT /v1/cloud/pause`) and the tier list (`PUT /v1/fleet/priorities`): agents hold the client token, and both decide where paid runs go.
 - **`CLIENT_TOKEN`**: authorizes client reads (`GET /v1/hosts`, `GET /v1/usage`) and its only write, host notes (`PUT /v1/hosts/{id}/notes`, `POST /v1/hosts/{id}/notes/log`).
-- **Either token** reads the cloud pause (`GET /v1/cloud/pause`) and host notes (`GET /v1/notes`, `GET /v1/hosts/{id}/notes`).
+- **Either token** reads the cloud pause (`GET /v1/cloud/pause`), the fleet (`GET /v1/fleet`) and host notes (`GET /v1/notes`, `GET /v1/hosts/{id}/notes`).
 
 A missing or invalid token receives `401` (`unauthorized`); presenting a token without the required role (e.g. `CLIENT_TOKEN` on `PUT`) receives `403` (`forbidden`).
 
@@ -103,7 +106,7 @@ Non-2xx JSON responses use the same error envelope as `runner-v1`:
 | `405` | `method_not_allowed` | Known route, other method; `Allow` lists the ones it takes | — |
 | `409` | `conflict` | A notes `PUT` from a revision that's no longer current | — |
 | `413` | `too_large` | Request body over the route's limit (`262144` bytes for a state push) | [`error-too-large.json`](protocol/controller-v1/error-too-large.json) |
-| `500` | `internal` | A manager on a host can't read or save its cloud pause or notes file | — |
+| `500` | `internal` | A manager on a host can't read or save its cloud pause, notes or priorities file | — |
 
 The dashboard's `/api/*` on the same Worker ([dashboard-cloud.md](dashboard-cloud.md)) is checked with Cloudflare Access instead of bearer tokens, and adds `503` `not_configured` (Access isn't set up) and `404` `not_on_controller` (a boxd path the controller doesn't answer). Its controls are in [The dashboard's controls](#the-dashboards-controls) below.
 
@@ -182,6 +185,26 @@ The pause on cloud launches, kept in the controller (`meta` key `cloud_pause`).
 - **`PUT` request:** `{"paused": bool, "by": "<email>"}` (`by` optional), at most `4096` bytes.
 - **Response:** `200 OK`, [`cloud-pause.json`](protocol/controller-v1/cloud-pause.json): `paused`, and `by` and `at` of the last change once someone has made one. Never set, it is `{"paused": false}`.
 
+### `GET /v1/fleet`, `PUT /v1/fleet/priorities`
+
+What the manager holds for the whole fleet (#537): the cloud pause and the tier list, which says
+which host box tries first. The Worker keeps the list in `meta` key `priorities`, a host-run
+manager in `priorities_file`.
+
+- **Auth:** `GET` takes either token; `PUT` takes `HOST_TOKEN`, as the pause's does: agents
+  hold the client token, and the list decides where paid runs go. The client token gets `403`.
+- **`GET /v1/fleet` response:** `200 OK`, [`fleet.json`](protocol/controller-v1/fleet.json):
+  `cloudPause` as `GET /v1/cloud/pause` answers it, and `priorities`. If either can't be read it
+  answers `500`, which box treats as paused, as it does the pause's own route. `/v1/cloud/pause`
+  stays for older clients.
+- **`PUT /v1/fleet/priorities` request:** `{"hosts": {"<id>": n}, "by": "<who>"}` replaces the
+  whole list; an empty `hosts` clears it. Each key is a host ID, each value an integer from
+  `-1000` to `1000`, higher first, at most `64` hosts. `by` is optional, trimmed, at most `100`
+  characters. The body is at most `8192` bytes (`413`); anything else wrong is `400`.
+- **Response:** `200 OK`, [`priorities.json`](protocol/controller-v1/priorities.json): `hosts`,
+  and `by` and `at` (the manager's time) once someone has set it. Never set, it is
+  `{"hosts": {}}`.
+
 ### Host notes
 
 What box's numbers don't say about a host (#478): prose the owner writes, short structured specs, and a log of dated observations. They live on the manager so they can be read while the host is down, and any host ID can have them, including hosts that never push state (Modal, the laptop). boxd's `MemServer` (`internal/controller/notes.go`) and the Worker (`controller/src/notes.js`) apply the same rules, and both are tested against [`notes-scenario.json`](protocol/controller-v1/notes-scenario.json).
@@ -210,6 +233,7 @@ Behind the Access check, for an owner (fixtures [`page-command-queued.json`](pro
 - `POST` on one of the 11 control paths in [dashboard-cloud.md](dashboard-cloud.md#from-the-page-to-the-controller), matched segment by segment: fixed segments exactly (an escaped `/` is not a separator), `{name}` decoding to a box name, `{key}` to a job key. It needs `X-Agent-Box: 1` (else `403`), `X-Agent-Box-Host` naming a host that has pushed state (else `400`), and a JSON body of at most `16384` bytes (`400`, `413`). It is answered `202` with `{"id": "c-…", "status": "queued"}`. Another method on those paths is `405`.
 - `GET /api/commands/{id}`: `id`, `host`, `createdAt`, and `status`: `queued`, `running` (collected), `done` (with `result` as the host sent it) or `expired` (uncollected 60 s after it was queued). `404` once it is gone.
 - `POST /api/cloud/pause` `{"paused": bool}`, with `X-Agent-Box: 1`, sets the pause with `by` the Access email, and answers as `GET /v1/cloud/pause`. `GET /api/state` carries `cloudPaused`, and `cloudPausedBy` and `cloudPausedAt` once it has been set.
+- `POST /api/fleet/priorities` `{"hosts": {...}}`, with `X-Agent-Box: 1`, replaces the tier list with `by` the Access email, under the same rules as `PUT /v1/fleet/priorities`, and answers as it does.
 - Controls are deleted 10 minutes after they were queued, or after their result came if that is later. The deletion runs when a control is queued, the only thing that adds rows.
 
 ## Push & Read Cadence

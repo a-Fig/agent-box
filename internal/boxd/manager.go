@@ -16,8 +16,9 @@ import (
 // Unlike the Worker, it doesn't serve the dashboard's /api/* or queue its controls yet.
 //
 // /v1/* takes the controller's bearer tokens, not the owner check: hosts push with HOST_TOKEN
-// and have no tailnet login of their own when they are tagged devices. Only the cloud pause is
-// kept on disk; hosts push their state again within about five minutes of a restart.
+// and have no tailnet login of their own when they are tagged devices. Only the cloud pause, host
+// notes and the tier list are kept on disk; hosts push their state again within about five
+// minutes of a restart.
 
 // NewManager is the controller's /v1/* for cfg.Manager, or an error naming the token file that
 // can't be used. Nil config is nil, nil.
@@ -36,7 +37,7 @@ func NewManager(cfg *ManagerConfig) (http.Handler, error) {
 	if host == client {
 		return nil, fmt.Errorf("manager: host_token_file and client_token_file hold the same token")
 	}
-	return &controller.MemServer{HostToken: host, ClientToken: client, PauseFile: cfg.PauseFile, NotesFile: cfg.NotesFile}, nil
+	return &controller.MemServer{HostToken: host, ClientToken: client, PauseFile: cfg.PauseFile, NotesFile: cfg.NotesFile, PrioritiesFile: cfg.PrioritiesFile}, nil
 }
 
 // WithManager sends /v1/* to manager and everything else to next. A nil manager is next.

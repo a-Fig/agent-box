@@ -108,6 +108,21 @@ type CloudPause struct {
 	At     *time.Time `json:"at,omitempty"`
 }
 
+// Priorities is the fleet's tier list (#537): host ID to priority, higher
+// first. A PUT /v1/fleet/priorities sends Hosts and By and replaces the whole
+// list; the manager sets At. Never set, it is {"hosts": {}}.
+type Priorities struct {
+	Hosts map[string]int `json:"hosts"`
+	By    string         `json:"by,omitempty"`
+	At    *time.Time     `json:"at,omitempty"`
+}
+
+// Fleet is returned by GET /v1/fleet: what the manager holds for the whole fleet.
+type Fleet struct {
+	CloudPause CloudPause `json:"cloudPause"`
+	Priorities Priorities `json:"priorities"`
+}
+
 // ErrorResponse is the JSON error envelope returned by non-2xx controller responses.
 type ErrorResponse struct {
 	Error   string `json:"error"`
