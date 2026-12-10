@@ -10,7 +10,7 @@ Implements the [`runner-v1`](../../docs/runner-protocol.md) HTTP+JSON backend on
 ## Files
 
 - [`rates.py`](rates.py): Dated (2026-11-27) Modal compute rates (1x Functions, 3x Sandboxes, GPU rates).
-- [`core.py`](core.py): Pure-stdlib protocol validation, sizing (`internal/mode/size.go`), admission guardrails, cost math, Volume cost ledger helpers, log chunking, and TOCTOU-free tar export script. Zero `modal` import so tests run anywhere.
+- [`core.py`](core.py): Pure-stdlib protocol validation, sizing (`internal/mode/size.go`), admission guardrails, cost math (jobs, sandbox supervisors and the web endpoint's own uptime, #362), Volume cost ledger helpers, log chunking, and TOCTOU-free tar export script. Zero `modal` import so tests run anywhere.
 - [`agent_box_runner.py`](agent_box_runner.py): Modal app (`agent-box-runner`), `app_factory`, ASGI endpoint (`requires_proxy_auth=True`, `max_containers=1`), `modal.Volume("agent-box-jobs")`, `modal.Dict("agent-box-state")`, privilege-dropped 1x size functions (`small`, `medium`, `large`, `gpu`), and isolated 3x Sandboxes (`mode: "sandbox"`, no `/jobs` mount).
 - [`test_core.py`](test_core.py): `unittest` suite verified against all golden fixtures in [`docs/protocol/runner-v1/`](../../docs/protocol/runner-v1/).
 - [`smoke.sh`](smoke.sh): End-to-end smoke check against a deployed Modal URL.

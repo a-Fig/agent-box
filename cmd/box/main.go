@@ -104,7 +104,8 @@ With hosts.json, box run picks a host, names it in the result, and returns a
 qualified job ID. If no host can start now, it looks for a queue.
 --host pins a host for debugging. --box uses the default host unless pinned.
 Cloud runs print a cost line and support box pull only in sandbox mode;
-box cloud pause|resume|stop controls a cloud runner immediately.
+box cloud pause|resume|stop controls a cloud runner immediately. Its monthly cap
+is box's estimate; Modal's own spend limit is the hard stop.
 box setup is for people, not agents: it explains what each service costs,
 deploys it with your modal or wrangler login, and reads secrets only from a
 file or stdin. --dry-run prints the plan and config changes. See docs/cloud.md.
