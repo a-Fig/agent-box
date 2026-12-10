@@ -257,16 +257,10 @@ func run(ctx context.Context, a *App, args []string, stdin io.Reader) int {
 		if !paged {
 			var r JobResult
 			var err error
-			if j, queued, queueErr := lookup.queued(ctx); queued {
+			if _, queued, queueErr := lookup.queued(ctx); queued {
 				seen := queueErr == nil
 				r, err = lookup.app.followQueuedJob(ctx, lookup.id, seen)
 			} else {
-				if queueErr == nil {
-					if moved, ok := movedJobID(lookup.id, j); ok {
-						a.warn(fmt.Sprintf("box: %s belongs to another repo, so this run uses a throwaway box (%s)", lookup.id.Box, moved.Box))
-						lookup.id = moved
-					}
-				}
 				r, err = lookup.job(ctx, 0)
 			}
 			a.markRead(lookup.id.ID, r, err, "box job")

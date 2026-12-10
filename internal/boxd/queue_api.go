@@ -84,10 +84,6 @@ func (s *Server) queuedJob(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, j)
 		return
 	}
-	if j, ok := s.W.JobByQueueID(job); ok {
-		writeJSON(w, 200, j)
-		return
-	}
 	writeError(w, http.StatusNotFound, dash.CodeNotFound, "no job "+job)
 }
 

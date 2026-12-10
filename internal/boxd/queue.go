@@ -191,12 +191,6 @@ func (it *queued) checksOrigin() bool {
 	return !it.New && (it.CheckOrigin || it.OriginKey != "")
 }
 
-// runJob is the "<box>.<id>" job filename inside the box it actually runs on
-// (equal to it.Job unless an origin conflict switched it to a throwaway box).
-func (it *queued) runJob() string {
-	return it.Box + "." + it.ID
-}
-
 // originConflictsWith reports whether an existing instance owns it.Box for a
 // different repo origin.
 func (it *queued) originConflictsWith(in Instance) bool {
@@ -312,27 +306,6 @@ func (q *Queue) commitStaged(it *queued, tmp string, ins []Instance) (*queued, e
 	return it, nil
 }
 
-// switchToThrowaway reassigns an accepted repo-box queued job to a fresh
-// throwaway box when an origin conflict appears after enqueue, preserving its
-// accepted it.Job ID and bundle file (#380).
-func (q *Queue) switchToThrowaway(it *queued) (oldBox, newBox string, err error) {
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	oldBox, oldNew, oldView := it.Box, it.New, it.view
-	oldStarting, oldPhase, oldUID := it.Starting, it.Phase, it.BoxUID
-	newBox = trimBoxBase(it.Box) + "-" + randHex(2)
-	it.New = true
-	it.Box = newBox
-	it.Starting, it.Phase, it.BoxUID = nil, "", ""
-	it.view = viewOf(it)
-	if err := q.save(it); err != nil {
-		it.Box, it.New, it.view = oldBox, oldNew, oldView
-		it.Starting, it.Phase, it.BoxUID = oldStarting, oldPhase, oldUID
-		return "", "", err
-	}
-	return oldBox, newBox, nil
-}
-
 // save writes a job's JSON file, whole or not at all. Called with mu held.
 func (q *Queue) save(it *queued) error {
 	b, err := json.Marshal(it)
@@ -346,31 +319,17 @@ func (q *Queue) save(it *queued) error {
 	return os.Rename(p+".tmp", p)
 }
 
-// find looks up a queued job by its accepted it.Job ID or by its current
-// it.runJob() (which differs after switchToThrowaway). Called with mu held.
-func (q *Queue) find(job string) (*queued, bool) {
-	if it, ok := q.items[job]; ok {
-		return it, true
-	}
-	for _, it := range q.items {
-		if it.runJob() == job {
-			return it, true
-		}
-	}
-	return nil, false
-}
-
 // Remove drops a job and its snapshot, and says whether it was there.
 func (q *Queue) Remove(job string) (*queued, bool) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	it, ok := q.find(job)
+	it, ok := q.items[job]
 	if !ok {
 		return nil, false
 	}
-	delete(q.items, it.Job)
-	os.Remove(filepath.Join(q.dir, it.Job+".json"))
-	os.Remove(q.bundle(it.Job))
+	delete(q.items, job)
+	os.Remove(filepath.Join(q.dir, job+".json"))
+	os.Remove(q.bundle(job))
 	return it, true
 }
 
@@ -378,7 +337,7 @@ func (q *Queue) Remove(job string) (*queued, bool) {
 func (q *Queue) Front(job string) bool {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	it, ok := q.find(job)
+	it, ok := q.items[job]
 	if !ok {
 		return false
 	}
@@ -413,7 +372,8 @@ func (q *Queue) list() []*queued {
 func (q *Queue) get(job string) (*queued, bool) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	return q.find(job)
+	it, ok := q.items[job]
+	return it, ok
 }
 
 // markStarting records on disk that a start of it began at t and its script
@@ -457,7 +417,7 @@ func (q *Queue) scriptRun(it *queued) *scriptRun {
 	if it.Starting == nil || it.Phase == phaseSetup {
 		return nil
 	}
-	return &scriptRun{job: it.runJob(), at: *it.Starting, uid: it.BoxUID}
+	return &scriptRun{job: it.Job, at: *it.Starting, uid: it.BoxUID}
 }
 
 // on says whether in is the box the script was for, and not one made since
@@ -494,11 +454,9 @@ func (q *Queue) isStarting(it *queued) bool {
 // StartingFor returns the queued jobs for box that a start has begun for:
 // the ones deleting the box would interrupt (#247).
 func (q *Queue) StartingFor(box string) []dash.Job {
-	q.mu.Lock()
-	defer q.mu.Unlock()
 	var out []dash.Job
-	for _, it := range q.items {
-		if it.Box == box && (it.Starting != nil || it.starting) {
+	for _, it := range q.list() {
+		if it.Box == box && (q.startMark(it) != nil || q.isStarting(it)) {
 			out = append(out, viewOf(it))
 		}
 	}
@@ -510,9 +468,6 @@ func viewOf(it *queued) dash.Job {
 	at := it.QueuedAt
 	j := dash.Job{Key: dash.JobKey(it.Box, it.ID, at), ID: it.ID, Box: it.Box, State: dash.JobQueued,
 		StartedAt: at, QueuedAt: &at, Size: it.Size, GPU: it.GPU, Command: strings.Join(it.Command, " ")}
-	if it.runJob() != it.Job {
-		j.QueueJob = it.Job
-	}
 	if j.Size == "" {
 		j.Size = mode.DefaultSize
 	}

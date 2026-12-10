@@ -418,22 +418,13 @@ func (w *Watcher) schedule(now time.Time, ins []Instance) {
 			w.dropQueued(it, it.view, now, "waited over 24 hours")
 			continue
 		}
-		if in, ok := byName[it.Box]; ok && it.originConflictsWith(in) && !w.Queue.isStarting(it) && w.Queue.startMark(it) == nil {
-			if oldBox, newBox, err := w.Queue.switchToThrowaway(it); err == nil {
-				w.movedBox[it.Job] = newBox
-				w.logf("boxd: queue: %s: %s belongs to another repo, switching to throwaway %s", it.Job, oldBox, newBox)
-			}
-		}
 		pos++
 		j := it.view
 		j.Position, j.Why = pos, w.waitsFor(it, byName)
 		if w.Queue.isStarting(it) {
 			j.Why = ""
 		}
-		if old, ok := w.qview[it.Job]; !ok || old.Position != j.Position || old.Why != j.Why || old.Box != j.Box {
-			if ok && old.Key != j.Key {
-				w.emit(dash.Event{Name: dash.EventJobGone, Data: dash.JobGone{Key: old.Key}})
-			}
+		if old, ok := w.qview[it.Job]; !ok || old.Position != j.Position || old.Why != j.Why {
 			w.qview[it.Job] = j
 			w.emit(dash.Event{Name: dash.EventJob, Data: j})
 		}
@@ -563,20 +554,13 @@ func (w *Watcher) startedInBox(ctx context.Context, box string, run *scriptRun) 
 func (w *Watcher) QueuedView(job string) (dash.Job, bool) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	it, ok := w.Queue.get(job)
-	if !ok {
-		if box, moved := w.movedBox[job]; moved {
-			_, id, _ := strings.Cut(job, ".")
-			if j, found := w.jobByID(box, id); found && j.QueueJob == job {
-				delete(w.started, job)
-				return j, true
-			}
-		}
-		j, found := w.started[job]
-		return j, found
+	if _, ok := w.Queue.get(job); !ok {
+		j, ok := w.started[job]
+		return j, ok
 	}
-	j, hasView := w.qview[it.Job]
-	if !hasView {
+	j, ok := w.qview[job]
+	if !ok {
+		it, _ := w.Queue.get(job)
 		j = it.view
 	}
 	return j, true
@@ -654,10 +638,9 @@ func (w *Watcher) CancelQueued(job, by string) bool {
 	if !ok || w.Queue.isStarting(it) || w.Queue.scriptRun(it) != nil {
 		return false
 	}
-	w.Queue.Remove(it.Job)
-	delete(w.qview, it.Job)
-	delete(w.movedBox, it.Job)
-	w.record(record{Type: recQueueCancel, Job: &it.view, Control: &controlRec{Action: "cancel", Target: it.Job, By: by}})
+	w.Queue.Remove(job)
+	delete(w.qview, job)
+	w.record(record{Type: recQueueCancel, Job: &it.view, Control: &controlRec{Action: "cancel", Target: job, By: by}})
 	w.emit(dash.Event{Name: dash.EventJobGone, Data: dash.JobGone{Key: it.view.Key}})
 	return true
 }
@@ -668,15 +651,14 @@ func (w *Watcher) FrontQueued(job, by string) (dash.Job, bool) {
 		return dash.Job{}, false
 	}
 	w.mu.Lock()
-	defer w.mu.Unlock()
-	if it, ok := w.Queue.get(job); ok {
-		w.record(record{Type: recControl, Control: &controlRec{Action: "front", Target: it.Job, By: by}})
-		j, hasView := w.qview[it.Job]
-		if !hasView {
-			j = it.view
+	w.record(record{Type: recControl, Control: &controlRec{Action: "front", Target: job, By: by}})
+	jobs := w.queuedJobs()
+	w.mu.Unlock()
+	for _, j := range jobs {
+		if j.Box+"."+j.ID == job {
+			j.Position = 1 // the next poll announces the new order
+			return j, true
 		}
-		j.Position = 1 // the next poll announces the new order
-		return j, true
 	}
 	return dash.Job{}, false
 }
@@ -707,7 +689,6 @@ func (w *Watcher) dropQueued(it *queued, j dash.Job, now time.Time, why string) 
 	w.Queue.Remove(it.Job)
 	delete(w.qview, it.Job)
 	delete(w.noRoom, it.Job)
-	delete(w.movedBox, it.Job)
 	if j.Key != it.view.Key {
 		w.emit(dash.Event{Name: dash.EventJobGone, Data: dash.JobGone{Key: it.view.Key}})
 	}
@@ -720,10 +701,6 @@ func (w *Watcher) dropQueued(it *queued, j dash.Job, now time.Time, why string) 
 
 // errNotIdle means the selected box is no longer safe to evict.
 var errNotIdle = errors.New("no longer idle")
-
-// errOriginConflict means a repo box belongs to another repo origin, so the
-// accepted queued job should switch to a throwaway box (#380).
-var errOriginConflict = errors.New("box belongs to another repo")
 
 // stillIdle checks for running jobs, then reads the box again to verify its
 // UID, status, expiry and hold before each delete attempt.
@@ -800,21 +777,6 @@ func (w *Watcher) startQueued(it *queued, reuse bool, sz mode.Size, evict []Inst
 	w.startDone = w.Now().UTC()
 	w.Queue.setStarting(it, false)
 	switch {
-	case errors.Is(err, errOriginConflict):
-		if oldBox, newBox, serr := w.Queue.switchToThrowaway(it); serr == nil {
-			w.movedBox[it.Job] = newBox
-			if old, ok := w.qview[it.Job]; ok && old.Key != it.view.Key {
-				w.emit(dash.Event{Name: dash.EventJobGone, Data: dash.JobGone{Key: old.Key}})
-			}
-			j := it.view
-			j.Position = w.qview[it.Job].Position
-			w.qview[it.Job] = j
-			w.emit(dash.Event{Name: dash.EventJob, Data: j})
-			w.logf("boxd: queue: %s: %s belongs to another repo, switching to throwaway %s", it.Job, oldBox, newBox)
-		} else {
-			w.logf("boxd: queue: %s: switching to throwaway: %v", it.Job, serr)
-			w.noRoom[it.Job] = w.startDone.Add(noRoomBackoff)
-		}
 	case errors.Is(err, errMayHaveRun):
 		w.logf("boxd: queue: %s: %v; it waits for a look in its box", it.Job, err)
 		w.noRoom[it.Job] = w.startDone.Add(noRoomBackoff)
@@ -831,13 +793,8 @@ func (w *Watcher) startQueued(it *queued, reuse bool, sz mode.Size, evict []Inst
 		w.dropQueued(it, it.view, w.Now().UTC(), err.Error())
 	default:
 		j := it.startedView(started, sz)
-		if _, alreadySeen := w.jobByID(it.Box, it.ID); !alreadySeen {
-			if it.runJob() != it.Job {
-				w.movedBox[it.Job] = it.Box
-			}
-			w.started[it.Job] = j // GET /api/queue/{job} until a scan sees it
-		}
-		w.leaveQueue(it, j) // the next scan announces it running
+		w.started[it.Job] = j // GET /api/queue/{job} until a scan sees it
+		w.leaveQueue(it, j)   // the next scan announces it running
 	}
 }
 
@@ -845,15 +802,14 @@ func (w *Watcher) startQueued(it *queued, reuse bool, sz mode.Size, evict []Inst
 // reserve setup, push the snapshot and metadata, and start it.
 func (w *Watcher) startJob(ctx context.Context, it *queued, reuse bool, sz mode.Size, now time.Time) (err error) {
 	box := it.Box
-	runJob := it.runJob()
 	dispatched := false
 	// A repo box's reservation is a short lease, renewed while this start
 	// sets up (#371), so the box can stop soon after its last job.
 	setup := func(cfg map[string]string) (string, time.Time) {
 		if it.New {
-			return jobrun.SetupValue(runJob, w.Now()), time.Time{}
+			return jobrun.SetupValue(it.Job, w.Now()), time.Time{}
 		}
-		return jobrun.Lease(cfg, runJob, w.Now())
+		return jobrun.Lease(cfg, it.Job, w.Now())
 	}
 	if !reuse {
 		v, _ := setup(nil)
@@ -866,15 +822,6 @@ func (w *Watcher) startJob(ctx context.Context, it *queued, reuse bool, sz mode.
 		if _, err := w.Incus.CLI(ctx, devices, args...); err != nil {
 			if jobrun.LimitRefusal.MatchString(err.Error()) {
 				return fmt.Errorf("%w: %v", errNoRoom, err)
-			}
-			if it.checksOrigin() && strings.Contains(strings.ToLower(err.Error()), "already exists") {
-				if ins, ierr := w.Incus.Instances(ctx); ierr == nil {
-					for _, in := range ins {
-						if in.Name == box && it.originConflictsWith(in) {
-							return errOriginConflict
-						}
-					}
-				}
 			}
 			return fmt.Errorf("launch %s: %w", box, err)
 		}
@@ -916,7 +863,7 @@ func (w *Watcher) startJob(ctx context.Context, it *queued, reuse bool, sz mode.
 		return fmt.Errorf("reserve job setup: %w", err)
 	}
 	if originMismatch {
-		return errOriginConflict
+		return fmt.Errorf("box %s belongs to another repo", box)
 	}
 	if !reserved {
 		dispatched = true // any competing reservation owns the box now
@@ -927,7 +874,7 @@ func (w *Watcher) startJob(ctx context.Context, it *queued, reuse bool, sz mode.
 	if !it.New {
 		held = jobrun.NewHeld(until, 0)
 		stopLease = jobrun.StartLease(ctx, held, leaseEvery, w.Now, func(ctx context.Context) (time.Time, error) {
-			until, err := w.renewLease(ctx, box, uid, runJob)
+			until, err := w.renewLease(ctx, box, uid, it.Job)
 			if err != nil {
 				w.logf("boxd: queue: %s: renewing its setup lease: %v", it.Job, err)
 			}
@@ -940,7 +887,7 @@ func (w *Watcher) startJob(ctx context.Context, it *queued, reuse bool, sz mode.
 			return fmt.Errorf("start %s: %w", box, err)
 		}
 	}
-	remote := workRoot + "/.box/" + runJob
+	remote := workRoot + "/.box/" + it.Job
 	if _, err := w.Incus.CLI(ctx, "", "file", "push", "--create-dirs", w.Queue.BundlePath(it.Job), box+remote+".bundle"); err != nil {
 		return fmt.Errorf("push the snapshot: %w", err)
 	}
@@ -949,9 +896,6 @@ func (w *Watcher) startJob(ctx context.Context, it *queued, reuse bool, sz mode.
 		m = map[string]any{} // check accepts objects only; a file from before may hold null
 	}
 	m["v"], m["queuedAt"], m["startedAt"] = 1, it.QueuedAt.Format(time.RFC3339), now.Format(time.RFC3339)
-	if runJob != it.Job {
-		m["queueJob"] = it.Job
-	}
 	m["size"], m["gpu"] = sz.Name, sz.GPU
 	b, _ := json.Marshal(m)
 	tmp := filepath.Join(w.Queue.dir, it.Job+".meta.tmp")
@@ -967,7 +911,7 @@ func (w *Watcher) startJob(ctx context.Context, it *queued, reuse bool, sz mode.
 	if held != nil {
 		// One last renewal also checks that the box is the one reserved,
 		// for an upload too short for the renewals to have checked it.
-		until, err := w.renewLease(ctx, box, uid, runJob)
+		until, err := w.renewLease(ctx, box, uid, it.Job)
 		switch {
 		case errors.Is(err, jobrun.ErrLeaseLost):
 			held.Lose()
@@ -987,7 +931,7 @@ func (w *Watcher) startJob(ctx context.Context, it *queued, reuse bool, sz mode.
 		return fmt.Errorf("record the start: %w", err)
 	}
 	dispatched = true
-	if _, err := w.Incus.CLI(ctx, "", "exec", box, "--", "bash", "-lc", jobrun.StartScript(workRoot, runJob, it.Ref, it.Checkout, payload)); err != nil {
+	if _, err := w.Incus.CLI(ctx, "", "exec", box, "--", "bash", "-lc", jobrun.StartScript(workRoot, it.Job, it.Ref, it.Checkout, payload)); err != nil {
 		// The job may have started and only the wait for its PID or the
 		// stream failed, as box run allows for: then it runs, and is ours.
 		check, cancel := context.WithTimeout(context.WithoutCancel(ctx), execTimeout)
@@ -1000,11 +944,11 @@ func (w *Watcher) startJob(ctx context.Context, it *queued, reuse bool, sz mode.
 	defer cancel()
 	if _, err := w.Incus.SetConfigIf(check, box, func(in Instance) map[string]string {
 		owner, _ := jobrun.SetupOwner(in.Config)
-		if owner != runJob || mode.ProtectedDeadline(in.Config[jobrun.ExpiresKey]) {
+		if owner != it.Job || mode.ProtectedDeadline(in.Config[jobrun.ExpiresKey]) {
 			return nil
 		}
 		out, err := w.Incus.Exec(check, box, jobrun.RunningScript(workRoot))
-		if err != nil || !slices.Contains(strings.Fields(string(out)), runJob) {
+		if err != nil || !slices.Contains(strings.Fields(string(out)), it.Job) {
 			return nil
 		}
 		return map[string]string{jobrun.ExpiresKey: jobrun.ProtectedExpiry}

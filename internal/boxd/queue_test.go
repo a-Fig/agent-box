@@ -963,183 +963,19 @@ func TestQueueRecordsAndEnforcesRepoOrigin(t *testing.T) {
 	if code != 201 || !strings.HasPrefix(noOriginRep2.Job, "utils-") {
 		t.Fatalf("second originless enqueue = %d %+v %+v, want throwaway utils-*", code, noOriginRep2, eb)
 	}
-}
 
-func TestQueuePostEnqueueOriginConflictSwitchesToThrowaway(t *testing.T) {
-	aliceKey := strings.Repeat("a", 64)
-	bobKey := strings.Repeat("b", 64)
-
-	// Start with no room and no utils box, so Bob's job is accepted as utils.<id>.
-	r := newQueueRig(t, map[string]string{"user.agent-box.mode": "full", "limits.memory": "1GiB", "limits.instances": "10"})
-	bobReq := small("utils", "bob")
-	bobReq.New = false
-	bobReq.CheckOrigin = true
-	bobReq.OriginKey = bobKey
-	code, bobRep, eb := r.enqueue(bobReq, "BOB")
-	if code != 201 || !strings.HasPrefix(bobRep.Job, "utils.") {
-		t.Fatalf("bob enqueue = %d %+v %+v, want utils.*", code, bobRep, eb)
-	}
-
-	// Also test an implicit originless repo job queued before Alice claims utils.
-	r2 := newQueueRig(t, map[string]string{"user.agent-box.mode": "full", "limits.memory": "1GiB", "limits.instances": "10"})
-	localReq := small("utils", "local")
-	localReq.New = false
-	localReq.CheckOrigin = true
-	code, localRep, eb := r2.enqueue(localReq, "LOCAL")
-	if code != 201 || !strings.HasPrefix(localRep.Job, "utils.") {
-		t.Fatalf("local enqueue = %d %+v %+v, want utils.*", code, localRep, eb)
-	}
-
-	// While both jobs wait, Alice directly launches utils with user.box.origin=aliceKey, and room opens up.
-	aliceBox := inst("utils", "Running", "small", t0)
-	aliceBox.Config[jobrun.RepoOriginKey] = aliceKey
-	for _, tc := range []struct {
-		name string
-		rig  *queueRig
-		job  string
-	}{
-		{"different-origin", r, bobRep.Job},
-		{"originless", r2, localRep.Job},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			tc.rig.f.set(func() {
-				tc.rig.f.cfg["limits.memory"] = "16GiB"
-				boxCopy := aliceBox
-				boxCopy.Config = maps.Clone(aliceBox.Config)
-				tc.rig.f.ins = []Instance{boxCopy}
-			})
-			tc.rig.c.add(3 * time.Second)
-			tc.rig.poll()
-
-			// The accepted job ID must resolve via GET /api/queue/{job} to a running job on a utils-* throwaway,
-			// never dropped and never executed inside Alice's utils box.
-			resp, err := http.Get(tc.rig.srv.URL + "/api/queue/" + tc.job)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer resp.Body.Close()
-			if resp.StatusCode != 200 {
-				t.Fatalf("GET /api/queue/%s status = %d, want 200", tc.job, resp.StatusCode)
-			}
-			var got dash.Job
-			if err := json.NewDecoder(resp.Body).Decode(&got); err != nil {
-				t.Fatal(err)
-			}
-			if got.State != dash.JobRunning || !strings.HasPrefix(got.Box, "utils-") {
-				t.Fatalf("GET /api/queue/%s = %+v, want running on throwaway utils-*", tc.job, got)
-			}
-			for _, cmd := range tc.rig.f.cli {
-				if strings.Contains(cmd, " utils/work/.box/") || strings.HasPrefix(cmd, "exec utils ") {
-					t.Fatalf("touched Alice's utils box: %q", cmd)
-				}
-			}
-		})
-	}
-}
-
-func TestQueueLaunchRaceOriginConflictSwitchesToThrowaway(t *testing.T) {
-	aliceKey := strings.Repeat("a", 64)
-	bobKey := strings.Repeat("b", 64)
-
-	r := newQueueRig(t, map[string]string{"user.agent-box.mode": "full", "limits.memory": "1GiB", "limits.instances": "10"})
-	bobReq := small("utils", "bob")
-	bobReq.New = false
-	bobReq.CheckOrigin = true
-	bobReq.OriginKey = bobKey
-	code, bobRep, eb := r.enqueue(bobReq, "BOB")
-	if code != 201 || !strings.HasPrefix(bobRep.Job, "utils.") {
-		t.Fatalf("bob enqueue = %d %+v %+v, want utils.*", code, bobRep, eb)
-	}
-
-	// Open room, but when boxd tries to launch utils, simulate Alice winning the launch race.
-	raced := false
-	r.f.set(func() {
-		r.f.cfg["limits.memory"] = "16GiB"
-		r.f.cliErr = func(args []string) error {
-			if args[0] == "launch" && len(args) >= 3 && args[2] == "utils" && !raced {
-				raced = true
-				aliceBox := inst("utils", "Running", "small", t0)
-				aliceBox.Config[jobrun.RepoOriginKey] = aliceKey
-				r.f.ins = append(r.f.ins, aliceBox)
-				return errors.New(`Error: Failed creating instance record: Instance "utils" already exists`)
-			}
-			return nil
-		}
-	})
-	r.c.add(3 * time.Second)
-	r.poll()
-	if !raced {
-		t.Fatal("expected launch race to trigger")
-	}
-	// Job must still be queued (switched to throwaway), NOT dropped as lost.
-	q := r.w.Queued()
-	if len(q) != 1 || !strings.HasPrefix(q[0].Box, "utils-") || q[0].QueueJob != bobRep.Job {
-		t.Fatalf("queued after launch race = %+v, want 1 job switched to utils-* with QueueJob=%s", q, bobRep.Job)
-	}
-	// Dashboard controls use the published throwaway box name while the job waits:
-	// Front and Cancel must both work under <throwaway>.<id>.
-	movedJob := q[0].Box + "." + q[0].ID
-	frontReq, _ := http.NewRequest("POST", r.srv.URL+"/api/queue/"+movedJob+"/front", strings.NewReader("{}"))
-	frontReq.Header.Set("Content-Type", "application/json")
-	frontReq.Header.Set(dash.ControlHeader, "1")
-	frontResp, err := http.DefaultClient.Do(frontReq)
-	if err != nil || frontResp.StatusCode != 200 {
-		t.Fatalf("POST /api/queue/%s/front = %v, %v", movedJob, frontResp, err)
-	}
-	frontResp.Body.Close()
-
-	// Next poll starts it cleanly on the throwaway box while preserving the accepted job ID.
-	r.c.add(3 * time.Second)
-	r.poll()
-	j, ok := r.w.QueuedView(bobRep.Job)
-	if !ok || j.State != dash.JobRunning || !strings.HasPrefix(j.Box, "utils-") || j.QueueJob != bobRep.Job {
-		t.Fatalf("QueuedView(%s) = %+v, ok=%v; want running on utils-* with QueueJob", bobRep.Job, j, ok)
-	}
-
-	// Verify an unrelated job on utils-fork with the same timestamp suffix is NOT returned for utils.<id>.
-	unrelatedID := "20261124-180005-9999"
-	r.f.set(func() {
-		fork := inst("utils-fork", "Running", "small", t0)
-		r.f.ins = append(r.f.ins, fork)
-		r.f.jobs["utils-fork"] = []fakeJob{{name: "utils-fork." + unrelatedID, state: "running"}}
-	})
-	r.c.add(3 * time.Second)
-	r.poll()
-	resp, err := http.Get(r.srv.URL + "/api/queue/utils." + unrelatedID)
+	// Even if a conflicting repo-box job bypassed enqueue checks (direct-run race),
+	// startJob refuses to reuse Alice's box rather than overwriting her checkout.
+	raced, err := r.w.Queue.Add(bobReq, strings.NewReader("RACED"), r.c.now())
 	if err != nil {
 		t.Fatal(err)
 	}
-	resp.Body.Close()
-	if resp.StatusCode != 404 {
-		t.Fatalf("GET /api/queue/utils.%s = %d, want 404 (must not match unrelated utils-fork job)", unrelatedID, resp.StatusCode)
-	}
-
-	// Verify dashboard Cancel also works on a moved job while still queued.
-	r2 := newQueueRig(t, map[string]string{"user.agent-box.mode": "full", "limits.memory": "1GiB", "limits.instances": "10"})
-	code, rep2, _ := r2.enqueue(bobReq, "BOB-CANCEL")
-	if code != 201 || !strings.HasPrefix(rep2.Job, "utils.") {
-		t.Fatalf("enqueue: %d %+v", code, rep2)
-	}
-	r2.f.set(func() {
-		aliceBox := inst("utils", "Running", "small", t0)
-		aliceBox.Config[jobrun.RepoOriginKey] = aliceKey
-		r2.f.ins = []Instance{aliceBox}
-	})
-	r2.c.add(3 * time.Second)
-	r2.poll() // switches rep2 to utils-* while still waiting for memory
-	q2 := r2.w.Queued()
-	if len(q2) != 1 || !strings.HasPrefix(q2[0].Box, "utils-") {
-		t.Fatalf("r2 queued = %+v, want moved throwaway", q2)
-	}
-	cancelReq, _ := http.NewRequest("POST", r2.srv.URL+"/api/queue/"+q2[0].Box+"."+q2[0].ID+"/cancel", strings.NewReader("{}"))
-	cancelReq.Header.Set("Content-Type", "application/json")
-	cancelReq.Header.Set(dash.ControlHeader, "1")
-	cancelResp, err := http.DefaultClient.Do(cancelReq)
-	if err != nil || cancelResp.StatusCode != 204 {
-		t.Fatalf("POST cancel on moved job = %v, %v", cancelResp, err)
-	}
-	cancelResp.Body.Close()
-	if left := r2.w.Queued(); len(left) != 0 {
-		t.Fatalf("queued after cancel = %+v, want empty", left)
+	r.w.Enqueued(raced)
+	r.c.add(3 * time.Second)
+	r.poll()
+	for _, cmd := range r.f.cli {
+		if strings.Contains(cmd, raced.Job) && strings.Contains(cmd, "utils/work/.box/") {
+			t.Fatalf("raced job pushed into Alice's box: %q", cmd)
+		}
 	}
 }

@@ -466,70 +466,18 @@ func (a *App) Pull(ctx context.Context, target, remote, local string) (string, e
 	if lookup.cloud != nil {
 		return lookup.cloud.pullToDir(ctx, lookup.id.Bare, remote, local)
 	}
-	if err := validatePullArgs(remote, local); err != nil {
-		return "", err
-	}
-	if path.IsAbs(remote) {
-		origBox := lookup.id.Box
-		if lookup.app.wasQueued(lookup.id.ID) {
-			lookup = lookup.resolveMoved(ctx)
-		}
-		// An absolute path outside /work bypasses checkout ownership checks, so
-		// require either a resolved moved destination or positive evidence that
-		// the job actually ran in the original box before transferring (#380).
-		if lookup.id.Box == origBox && !lookup.app.jobExistsInBox(ctx, lookup.id) {
-			if moved := lookup.resolveMoved(ctx); moved.id.Box != lookup.id.Box {
-				lookup = moved
-			} else {
-				return "", fmt.Errorf("job %s was not found on %s", lookup.id.ID, lookup.id.Box)
-			}
-		}
-	} else if lookup.app.wasQueued(lookup.id.ID) {
-		lookup = lookup.resolveMoved(ctx)
-	}
-	got, err := lookup.app.pull(ctx, lookup.id.Box, lookup.id.Bare, remote, local)
-	if err != nil && !path.IsAbs(remote) && !lookup.app.wasQueued(lookup.id.ID) {
-		if moved := lookup.resolveMoved(ctx); moved.id.Box != lookup.id.Box {
-			return moved.app.pull(ctx, moved.id.Box, moved.id.Bare, remote, local)
-		}
-	}
-	return got, err
-}
-
-// jobExistsInBox reports whether any job marker (.log, .repo, or .exit) for id
-// exists inside id.Box (running, frozen, or stopped).
-func (a *App) jobExistsInBox(ctx context.Context, id jobID) bool {
-	look, cancel := context.WithTimeout(ctx, pollTimeout)
-	defer cancel()
-	p := workRoot + "/.box/" + id.Bare
-	res, err := a.incus(look, Cmd{Args: []string{"exec", a.target(id.Box), "--", "test", "-e", p + ".log", "-o", "-e", p + ".repo", "-o", "-e", p + ".exit"}})
-	if err == nil && res.Code == 0 {
-		return true
-	}
-	for _, ext := range []string{".repo", ".exit", ".log"} {
-		if _, ok := a.onDisk(look, id, ext); ok {
-			return true
-		}
-	}
-	return false
-}
-
-func validatePullArgs(remote, local string) error {
-	if remote == "" || strings.ContainsAny(remote, "\x00\n") {
-		return errors.New("give a remote path")
-	}
-	if isWindowsPath(remote) {
-		return fmt.Errorf("remote path %q is a Windows path, not a path in the Linux box (in Git Bash, pass a relative path or set MSYS_NO_PATHCONV=1 for /... paths)", remote)
-	}
-	if local == "" {
-		return errors.New("give a local directory")
-	}
-	return nil
+	return lookup.app.pull(ctx, lookup.id.Box, lookup.id.Bare, remote, local)
 }
 
 func (a *App) pull(ctx context.Context, box, job, remote, local string) (string, error) {
-	if err := validatePullArgs(remote, local); err != nil {
-		return "", err
+	if remote == "" || strings.ContainsAny(remote, "\x00\n") {
+		return "", errors.New("give a remote path")
+	}
+	if isWindowsPath(remote) {
+		return "", fmt.Errorf("remote path %q is a Windows path, not a path in the Linux box (in Git Bash, pass a relative path or set MSYS_NO_PATHCONV=1 for /... paths)", remote)
+	}
+	if local == "" {
+		return "", errors.New("give a local directory")
 	}
 	// A job's box the queue took for room says so, not Incus's "Instance not found" (#143).
 	gone := func(err error) error {

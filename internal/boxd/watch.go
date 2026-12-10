@@ -61,7 +61,6 @@ type Watcher struct {
 	noRoom       map[string]time.Time // queued job -> not before (noRoomBackoff)
 	promoting    map[string]bool      // box -> a claimed job's expiry write is in flight
 	started      map[string]dash.Job  // queued jobs started, until a scan sees them
-	movedBox     map[string]string    // accepted queue job ID -> throwaway box name after origin fallback (#380)
 	lastIns      []Instance
 	lastProj     Project
 	cpu          map[string]cpuMark
@@ -95,7 +94,6 @@ func (w *Watcher) init() {
 	w.useMarks, w.boxAggs, w.jobAggs = map[string]useMark{}, map[string]*boxAgg{}, map[string]*useAgg{}
 	w.died, w.qview = map[string]time.Time{}, map[string]dash.Job{}
 	w.noRoom, w.started = map[string]time.Time{}, map[string]dash.Job{}
-	w.movedBox = map[string]string{}
 	w.promoting = map[string]bool{}
 	w.machine = dash.Machine{ID: w.MachineID, Name: w.MachineName, Boxd: w.Version, Config: HostConfig(false)}
 	jobs, boxes := w.Hist.Open()
@@ -387,10 +385,6 @@ func (w *Watcher) applyJobs(now time.Time, ins []Instance, scans map[string][]sc
 				j = w.newJob(key, id, box, started, in, s.Meta)
 				w.live[key] = j
 				delete(w.started, s.Job)
-				if j.QueueJob != "" {
-					delete(w.started, j.QueueJob)
-					w.movedBox[j.QueueJob] = box
-				}
 				w.record(record{Type: recJobStart, At: started, Job: j})
 			} else if s.Meta != nil && j.Command == "" && j.Reason == "" {
 				fillMeta(j, s.Meta)
@@ -491,9 +485,6 @@ func (w *Watcher) settle(key string, j *dash.Job, before dash.Job) {
 		}
 		w.record(r)
 		delete(w.live, key)
-		if j.QueueJob != "" {
-			delete(w.movedBox, j.QueueJob) // History now owns the persisted QueueJob lookup
-		}
 		w.reapEnded(j)
 	}
 	if ended || !reflect.DeepEqual(before, *j) {
@@ -510,9 +501,6 @@ func (w *Watcher) newJob(key, id, box string, started time.Time, in Instance, m 
 		if t, err := time.Parse(time.RFC3339, m.QueuedAt); err == nil {
 			t = t.UTC()
 			j.QueuedAt = &t
-		}
-		if m.QueueJob != "" {
-			j.QueueJob = m.QueueJob
 		}
 	}
 	j.Kind = dash.Classify(j.Command, j.GPU)
@@ -899,27 +887,4 @@ func (w *Watcher) jobByID(box, id string) (dash.Job, bool) {
 		}
 	}
 	return w.Hist.JobByID(box, id)
-}
-
-// JobByQueueID resolves an accepted queue job ID whose box was switched to a
-// throwaway after enqueue due to a repo-origin conflict (#380), using only the
-// explicitly persisted QueueJob mapping.
-func (w *Watcher) JobByQueueID(job string) (dash.Job, bool) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	if job == "" {
-		return dash.Job{}, false
-	}
-	if actualBox, ok := w.movedBox[job]; ok {
-		_, id, _ := strings.Cut(job, ".")
-		if j, ok := w.jobByID(actualBox, id); ok && j.QueueJob == job {
-			return j, true
-		}
-	}
-	for _, j := range w.live {
-		if j.QueueJob == job {
-			return *j, true
-		}
-	}
-	return w.Hist.JobByQueueID(job)
 }

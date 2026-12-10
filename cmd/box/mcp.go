@@ -626,20 +626,11 @@ func callTool(ctx context.Context, base *App, params json.RawMessage, notify fun
 		if err != nil {
 			return textResult(err.Error(), true)
 		}
-		if j, queued, err := lookup.queued(ctx); err == nil {
-			if queued {
-				if j.Source == nil {
-					j.Source = lookup.app.savedJobSource(lookup.id)
-				}
-				if j.QueueJob == lookup.id.Bare && j.Box != "" && j.Box != lookup.id.Box {
-					a.warn(fmt.Sprintf("box: %s belongs to another repo, so this run uses a throwaway box (%s)", lookup.id.Box, j.Box))
-				}
-				return jobResult(JobResult{Job: lookup.id.ID, Box: j.Box, Host: lookup.host, State: stateQueued, Position: j.Position, Why: j.Why, Source: j.Source}, nil, "", warnings)
+		if j, queued, err := lookup.queued(ctx); err == nil && queued {
+			if j.Source == nil {
+				j.Source = lookup.app.savedJobSource(lookup.id)
 			}
-			if moved, ok := movedJobID(lookup.id, j); ok {
-				a.warn(fmt.Sprintf("box: %s belongs to another repo, so this run uses a throwaway box (%s)", lookup.id.Box, moved.Box))
-				lookup.id = moved
-			}
+			return jobResult(JobResult{Job: lookup.id.ID, Box: j.Box, Host: lookup.host, State: stateQueued, Position: j.Position, Why: j.Why, Source: j.Source}, nil, "", warnings)
 		}
 		r, err := lookup.job(ctx, wait)
 		a.markRead(lookup.id.ID, r, err, "box_job")

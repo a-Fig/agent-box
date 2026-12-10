@@ -81,47 +81,11 @@ func (l jobLookup) queued(ctx context.Context) (dash.Job, bool, error) {
 	return j, found && j.State == dash.JobQueued, err
 }
 
-// movedJobID returns id redirected to j.Box when boxd explicitly recorded
-// j.QueueJob == id.Bare after switching a queued repo-box job to a throwaway (#380).
-func movedJobID(id jobID, j dash.Job) (jobID, bool) {
-	if j.QueueJob != id.Bare || j.Box == "" || j.Box == id.Box || j.ID == "" {
-		return id, false
-	}
-	moved := id
-	moved.Box = j.Box
-	moved.Bare = j.Box + "." + j.ID
-	return moved, true
-}
-
-// resolveMoved checks boxd for a post-enqueue origin-conflict move before
-// targeting the original guest box, so follow/cancel/pull never touch another
-// repo's box (even if that box is paused or holds unrelated files).
-func (l jobLookup) resolveMoved(ctx context.Context) jobLookup {
-	if l.cloud != nil || l.app.Project != mode.Project || l.app.boxdDisabled {
-		return l
-	}
-	j, found, err := l.app.queuedJob(ctx, l.id.Bare)
-	if err != nil || !found {
-		return l
-	}
-	if moved, ok := movedJobID(l.id, j); ok {
-		l.id = moved
-	}
-	return l
-}
-
 func (l jobLookup) job(ctx context.Context, wait time.Duration) (JobResult, error) {
 	if l.cloud != nil {
 		r, err := l.cloud.follow(ctx, l.id, wait, l.app.savedJobSource(l.id))
 		r.Host = l.host
 		return r, err
-	}
-	if l.app.wasQueued(l.id.ID) || (l.app.dashboardURL != "" && !l.app.jobInBox(ctx, l.id.Bare)) {
-		origBox := l.id.Box
-		l = l.resolveMoved(ctx)
-		if l.id.Box != origBox {
-			l.app.warn(fmt.Sprintf("box: %s belongs to another repo, so this run uses a throwaway box (%s)", origBox, l.id.Box))
-		}
 	}
 	r, err := l.app.job(ctx, l.id, wait, nil)
 	r.Host = l.host
@@ -172,18 +136,6 @@ func (l jobLookup) page(ctx context.Context, offset, limit int64) (Page, *jobEnd
 	look, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
 	j, found, lookupErr := l.app.queuedJob(look, l.id.Bare)
-	if lookupErr == nil && found {
-		if moved, ok := movedJobID(l.id, j); ok {
-			l.id = moved
-			if p, err := l.app.LogPage(ctx, l.id.Bare, offset, limit); err == nil {
-				p.Job, p.Host = l.id.ID, l.host
-				if p.Source == nil {
-					p.Source = l.app.savedJobSource(l.id)
-				}
-				return p, nil, nil
-			}
-		}
-	}
 	ended := lookupErr == nil && found && j.State == dash.JobDone && j.Exit != nil
 	// boxd also stops a box whose job died, and that job's log is still there.
 	// An exit saved here outranks lost, which boxd also records when a box

@@ -2,15 +2,11 @@ package main
 
 import (
 	"context"
-	"encoding/json"
-	"io"
-	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
-	"github.com/a-Fig/agent-box/internal/dash"
 	"github.com/a-Fig/agent-box/internal/jobrun"
 	"github.com/a-Fig/agent-box/internal/mode"
 )
@@ -323,64 +319,6 @@ func TestRunDirectReplacementDuringSnapshotFallsBackToThrowaway(t *testing.T) {
 			t.Fatalf("pushed file %q into Alice's replacement box", target)
 		}
 	}
-
-	// Also verify rollback when a brand-new replacement instance (distinct volatile.uuid
-	// and longer expiry) replaces utils *between* reserveSetup's precheck and config set
-	// on a custom project: setup owner is cleared, and the old box's shorter prior expiry
-	// is NOT written over the replacement box's longer lifetime.
-	const (
-		bobPriorExpiry = "2026-11-23T14:00:00Z"
-		aliceHold      = "2026-11-25T12:00:00Z"
-	)
-	f2 := &fakePC{
-		t:    t,
-		exit: "0",
-		insts: []instance{{
-			Name:   "utils",
-			Status: "Running",
-			Config: map[string]string{
-				"user.box.size":      "medium",
-				"volatile.uuid":      "uid-bob",
-				expiresKey:           bobPriorExpiry,
-				jobrun.RepoOriginKey: bobKey,
-			},
-		}},
-	}
-	a2, out2 := testApp(f2)
-	a2.Project = "custom"
-	midReplaced := false
-	a2.R = lookupRunner(func(ctx context.Context, c Cmd) (Result, error) {
-		// Replace utils with Alice's new instance right before reserveSetup's config set.
-		if c.Name == "incus" && len(c.Args) >= 5 && c.Args[2] == "config" && c.Args[3] == "set" &&
-			strings.HasSuffix(c.Args[4], ":utils") && !midReplaced {
-			midReplaced = true
-			f2.mu.Lock()
-			f2.inst("utils").Config = map[string]string{
-				"user.box.size":      "medium",
-				"volatile.uuid":      "uid-alice",
-				mode.HoldKey:         aliceHold,
-				expiresKey:           aliceHold,
-				jobrun.RepoOriginKey: aliceKey,
-			}
-			f2.mu.Unlock()
-		}
-		// fakePC expects --project agents; rewrite custom -> agents for the mock.
-		if c.Name == "incus" && len(c.Args) >= 2 && c.Args[1] == "custom" {
-			args := append([]string(nil), c.Args...)
-			args[1] = "agents"
-			c.Args = args
-		}
-		return f2.Run(ctx, c)
-	})
-	r2, err := a2.Run(context.Background(), RunOpts{Dir: bobDir, Cmd: []string{"true"}})
-	if err != nil || r2.Code != 0 || !strings.HasPrefix(r2.Box, "utils-") {
-		t.Fatalf("mid-reserve replaced run = %+v, %v\n%s", r2, err, out2)
-	}
-	alice2 := f2.inst("utils")
-	if alice2.Config[expiresKey] != aliceHold || alice2.Config[jobrun.SetupKey] != "" {
-		t.Fatalf("replacement box not protected on rollback: expires=%q (want %q, not Bob's %q), setup=%q (want empty)",
-			alice2.Config[expiresKey], aliceHold, bobPriorExpiry, alice2.Config[jobrun.SetupKey])
-	}
 }
 
 func TestStatusAndFleetPickIgnoreOtherReposBox(t *testing.T) {
@@ -457,122 +395,5 @@ func TestStatusAndFleetPickIgnoreOtherReposBox(t *testing.T) {
 	}, refusedFull)
 	if !q.new || q.box != "utils" {
 		t.Fatalf("fleetQueueRun = %+v, want new throwaway", q)
-	}
-}
-
-func TestMovedQueuedJobFollowPullCancel(t *testing.T) {
-	const (
-		origJob   = "utils.20261123-120000-0001"
-		movedBox  = "utils-ab12"
-		jobSuffix = "20261123-120000-0001"
-	)
-	f := &fakePC{
-		t:    t,
-		log:  "moved ok\n",
-		exit: "0\n",
-		insts: []instance{
-			{Name: "utils", Status: "Frozen"},
-			{Name: movedBox, Status: "Running"},
-		},
-		pull: func(src, dst string) {
-			if err := os.WriteFile(filepath.Join(dst, "target"), []byte(src), 0o644); err != nil {
-				t.Fatal(err)
-			}
-		},
-	}
-	a, out := testApp(f)
-	a.dashboardURL = "https://pc.example.com"
-	a.HTTP = func(req *http.Request) (*http.Response, error) {
-		switch {
-		case req.Method == http.MethodGet && req.URL.Path == "/api/queue/"+origJob:
-			b, _ := json.Marshal(dash.Job{Box: movedBox, ID: jobSuffix, QueueJob: origJob, State: dash.JobRunning})
-			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(string(b)))}, nil
-		case req.Method == http.MethodPost && strings.HasSuffix(req.URL.Path, "/cancel"):
-			return &http.Response{StatusCode: 409, Body: io.NopCloser(strings.NewReader(`{"error":"not queued"}`))}, nil
-		default:
-			return &http.Response{StatusCode: 404, Body: io.NopCloser(strings.NewReader(`{"error":"not found"}`))}, nil
-		}
-	}
-
-	// Full follow resolves the moved box before checking frozen "utils".
-	lookup, err := a.lookupJob(origJob)
-	if err != nil {
-		t.Fatal(err)
-	}
-	r, err := lookup.job(context.Background(), 0)
-	if err != nil || r.State != stateDone || r.Box != movedBox || r.Code != 0 {
-		t.Fatalf("lookup.job = %+v, %v\n%s", r, err, out)
-	}
-	if !strings.Contains(out.String(), "box: utils belongs to another repo, so this run uses a throwaway box (utils-ab12)") {
-		t.Fatalf("lookup.job missing origin-conflict warning:\n%s", out)
-	}
-
-	// Pull with an absolute path outside /work must pull from utils-ab12, never Alice's utils.
-	// Simulate origJob markers not existing in Alice's utils box.
-	a.R = lookupRunner(func(ctx context.Context, c Cmd) (Result, error) {
-		if c.Name == "incus" && len(c.Args) >= 6 && c.Args[2] == "exec" && strings.HasSuffix(c.Args[3], ":utils") && c.Args[5] == "test" {
-			return Result{Code: 1}, nil
-		}
-		return f.Run(ctx, c)
-	})
-	dst := t.TempDir()
-	gotPath, err := a.Pull(context.Background(), origJob, "/etc/target", dst)
-	if err != nil {
-		t.Fatalf("Pull: %v", err)
-	}
-	data, err := os.ReadFile(gotPath)
-	if err != nil || !strings.HasPrefix(string(data), "pc:"+movedBox+"/") {
-		t.Fatalf("pulled content = %q (%v), want pc:%s/...", string(data), err, movedBox)
-	}
-
-	// During a boxd outage (500), an absolute-path Pull must refuse rather than reading Alice's utils box.
-	origHTTP := a.HTTP
-	a.HTTP = func(*http.Request) (*http.Response, error) {
-		return &http.Response{StatusCode: 500, Body: io.NopCloser(strings.NewReader(`{"error":"down"}`))}, nil
-	}
-	if _, err := a.Pull(context.Background(), origJob, "/etc/target", t.TempDir()); err == nil || !strings.Contains(err.Error(), "was not found on utils") {
-		t.Fatalf("Pull during boxd outage = %v, want refused not-found error", err)
-	}
-	a.HTTP = origHTTP
-	a.R = f
-
-	// CancelAny with a local queued record resolves utils-ab12 before touching utils.
-	var cancelTargets []string
-	a.StateDir = t.TempDir()
-	a.recordQueued(jobMeta{}, origJob, false, false)
-	a.R = lookupRunner(func(ctx context.Context, c Cmd) (Result, error) {
-		if c.Name == "incus" && len(c.Args) >= 4 && c.Args[2] == "exec" && isScript(c, "# cancel") {
-			cancelTargets = append(cancelTargets, c.Args[3])
-			if strings.HasSuffix(c.Args[3], ":utils") {
-				return Result{Code: 3}, nil
-			}
-			return Result{Stdout: "cancelled 130\n"}, nil
-		}
-		return f.Run(ctx, c)
-	})
-	out.Reset()
-	_, cancelled, _, err := a.CancelAny(context.Background(), origJob)
-	if err != nil || !cancelled || len(cancelTargets) != 1 || cancelTargets[0] != "pc:"+movedBox {
-		t.Fatalf("queued CancelAny = cancelled=%v err=%v targets=%v, want [pc:%s]", cancelled, err, cancelTargets, movedBox)
-	}
-
-	// CancelAny from another client (no local queued record) also redirects to utils-ab12.
-	cancelTargets = nil
-	a.StateDir = t.TempDir()
-	_, cancelled, _, err = a.CancelAny(context.Background(), origJob)
-	if err != nil || !cancelled || len(cancelTargets) == 0 || cancelTargets[len(cancelTargets)-1] != "pc:"+movedBox {
-		t.Fatalf("remote CancelAny = cancelled=%v err=%v targets=%v, want final pc:%s", cancelled, err, cancelTargets, movedBox)
-	}
-	a.R = f
-
-	// followQueuedJob warns clearly about the origin conflict when switching boxes.
-	out.Reset()
-	f.insts = append(f.insts, instance{Name: movedBox, Status: "Running"})
-	r, err = a.followQueued(context.Background(), origJob)
-	if err != nil || r.Box != movedBox {
-		t.Fatalf("followQueued = %+v, %v\n%s", r, err, out)
-	}
-	if !strings.Contains(out.String(), "box: utils belongs to another repo, so this run uses a throwaway box (utils-ab12)") {
-		t.Fatalf("followQueued output missing origin-conflict warning:\n%s", out)
 	}
 }

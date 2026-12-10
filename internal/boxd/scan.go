@@ -112,7 +112,6 @@ type meta struct {
 	// Set by boxd for a job it started from the queue.
 	QueuedAt  string `json:"queuedAt"`
 	StartedAt string `json:"startedAt"`
-	QueueJob  string `json:"queueJob,omitempty"`
 }
 
 func parseScan(out []byte, skipped map[string]bool) []scanned {

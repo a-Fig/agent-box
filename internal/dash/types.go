@@ -347,11 +347,8 @@ type Job struct {
 	// too, Position is its place in line from 1, and Why is what it waits
 	// for, one of the Refused* causes.
 	QueuedAt *time.Time `json:"queuedAt"`
-	// QueueJob is the accepted queue job ID when boxd switched a queued
-	// repo-box job to a throwaway box after enqueue (#380).
-	QueueJob string `json:"queueJob,omitempty"`
-	Position int    `json:"position"`
-	Why      string `json:"why"`
+	Position int        `json:"position"`
+	Why      string     `json:"why"`
 	// Evicted is the queued job whose room took this job's kept throwaway
 	// box after it ended, or "" (#143).
 	Evicted string `json:"evicted,omitempty"`
