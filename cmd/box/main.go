@@ -39,6 +39,8 @@ const usage = `usage:
           [--mode function|sandbox] [--keep 5m] [--name modal] [--endpoint URL] [--dry-run]
                                             deploy the Modal cloud runner, cap its spend, add it to hosts.json
   box setup cloudflare [--dry-run]          deploy the free fleet controller, write controller.json
+  box setup manager --url https://<host>.<tailnet>.ts.net [--dry-run]
+                                            make that host's boxd the fleet controller instead
   box new [name] [--ttl 2h] [--size S | --gpu] [--reason "why"]
                                             launch a box with a positive TTL
   box rm <name>                             delete a box

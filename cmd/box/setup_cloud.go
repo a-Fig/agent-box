@@ -35,6 +35,8 @@ const setupUsage = `usage:
           [--max-timeout 1h] [--mode function|sandbox] [--keep 5m] [--endpoint URL] [--dry-run]
                                             deploy the Modal cloud runner, set its budget, add it to hosts.json
   box setup cloudflare [--dry-run]          deploy the free fleet controller, write controller.json
+  box setup manager --url https://<host>.<tailnet>.ts.net [--dry-run]
+                                            make that host's boxd the fleet controller instead
 --dry-run prints every step and the config changes without running modal or
 wrangler, touching the network or writing files. docs/cloud.md explains the costs.
 `
@@ -79,11 +81,20 @@ func runSetup(ctx context.Context, a *App, args []string, stdin io.Reader) int {
 			return 2
 		}
 		err = a.setupCloudflare(ctx, o)
+	case "manager":
+		o := managerSetup{}
+		fs.StringVar(&o.URL, "url", "", "the manager host's tailnet address")
+		fs.BoolVar(&o.DryRun, "dry-run", false, "print the plan only")
+		if fs.Parse(args[1:]) != nil || fs.NArg() != 0 {
+			fmt.Fprint(a.Err, setupUsage)
+			return 2
+		}
+		err = a.setupManager(o)
 	case "-h", "--help", "help":
 		fmt.Fprint(a.Out, setupUsage)
 		return 0
 	default:
-		fmt.Fprintf(a.Err, "box: unknown setup target %q (want modal or cloudflare)\n", args[0])
+		fmt.Fprintf(a.Err, "box: unknown setup target %q (want modal, cloudflare or manager)\n", args[0])
 		return 2
 	}
 	if err != nil {

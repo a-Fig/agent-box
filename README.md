@@ -122,6 +122,7 @@ a box.
 | `box pull <id> <path> <dir>` | Copies files out of a job's checkout. |
 | `box cloud pause\|resume\|stop` | Stops new cloud runs, starts them again, or also stops the running ones. |
 | `box setup modal`, `box setup cloudflare` | Deploys the Modal cloud runner, capped at $25 a month, or the free fleet controller, after saying what each costs. `--dry-run` shows the plan. |
+| `box setup manager --url <host's tailnet URL>` | Makes a host's boxd the fleet controller instead of Cloudflare. It writes the laptop's side and prints the steps for the hosts ([docs/cloud.md](docs/cloud.md#a-host-as-the-fleet-manager)). |
 | `box new`, `box ls`, `box rm` | Makes, lists and deletes boxes by hand. |
 | `box ui`, `box app` | Opens the host's dashboard in the browser, or in a window of its own on Windows. |
 | `box join [--leave]` | Sets up the agents on this machine, or undoes it. |
