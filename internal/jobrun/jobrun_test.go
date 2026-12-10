@@ -168,3 +168,108 @@ func TestStartScriptSaysWhatItWaitsFor(t *testing.T) {
 	holder.Process.Kill()
 	waitFor("box: the checkout is free; starting.")
 }
+
+// In the box, HEAD is the worktree's HEAD with its uncommitted edits staged
+// on it, so git checkout HEAD -- <file> gives HEAD's version rather than
+// quietly keeping the edit (#313). A later job on the same checkout still
+// gets exactly its own snapshot.
+func TestStartScriptLeavesHEADAtTheWorktreesHEAD(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("needs bash, flock and setsid")
+	}
+	for _, tool := range []string{"bash", "flock", "setsid", "git"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			t.Skip(tool + " not found")
+		}
+	}
+	root, src := t.TempDir(), t.TempDir()
+	git := func(args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = src
+		cmd.Env = append(os.Environ(), "GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@t", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@t")
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	write := func(name, text string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(src, name), []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	git("init", "-q")
+	write("f.txt", "committed\n")
+	git("add", "f.txt")
+	git("commit", "-qm", "source")
+	head := git("rev-parse", "HEAD")
+	box := filepath.Join(root, ".box")
+	if err := os.MkdirAll(box, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// run snapshots src as box does (a commit of the worktree whose parent is
+	// HEAD), bundles it, and runs payload in the checkout.
+	run := func(job, payload string) {
+		t.Helper()
+		git("add", "-A")
+		snap := git("commit-tree", git("write-tree"), "-p", head, "-m", "snapshot")
+		ref := strings.TrimPrefix(job, "my-repo.")
+		git("update-ref", "refs/agent-box/"+ref, snap)
+		git("bundle", "create", "-q", filepath.Join(box, job+".bundle"), "refs/agent-box/"+ref)
+		git("reset", "-q")
+		if out, err := exec.Command("bash", "-c", StartScript(root, job, ref, "my-repo", payload)).CombinedOutput(); err != nil {
+			t.Fatalf("start: %v\n%s", err, out)
+		}
+		for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+			if _, err := os.Stat(filepath.Join(box, job+".exit")); err == nil {
+				break
+			}
+			if time.Now().After(deadline) {
+				log, _ := os.ReadFile(filepath.Join(box, job+".log"))
+				t.Fatalf("%s never ended; log:\n%s", job, log)
+			}
+		}
+	}
+	read := func(name string) string {
+		t.Helper()
+		b, err := os.ReadFile(filepath.Join(root, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.TrimSpace(string(b))
+	}
+
+	write("f.txt", "edited\n")
+	write("new.txt", "untracked\n")
+	run("my-repo.20261125-120000-0001", `git rev-parse HEAD > ../head; git status --porcelain > ../status; cat f.txt > ../edited; git checkout HEAD -- f.txt; cat f.txt > ../restored`)
+	if got := read("head"); got != head {
+		t.Errorf("HEAD in the box = %s, want the worktree's HEAD %s", got, head)
+	}
+	if got := read("status"); got != "M  f.txt\nA  new.txt" {
+		t.Errorf("git status = %q, want the edit and the new file staged", got)
+	}
+	if got := read("edited"); got != "edited" {
+		t.Errorf("f.txt = %q, want the uncommitted edit", got)
+	}
+	if got := read("restored"); got != "committed" {
+		t.Errorf("after git checkout HEAD -- f.txt, f.txt = %q, want HEAD's version", got)
+	}
+
+	// The next job sees only its own snapshot: the edit undone, and new.txt
+	// gone though it is ignored by now, which clean alone would leave.
+	write("f.txt", "committed\n")
+	write(".gitignore", "new.txt\n")
+	os.Remove(filepath.Join(src, "new.txt"))
+	run("my-repo.20261125-120000-0002", `git status --porcelain > ../status2; git rev-parse HEAD > ../head2`)
+	if got := read("status2"); got != "A  .gitignore" {
+		t.Errorf("git status = %q, want only the new .gitignore", got)
+	}
+	if _, err := os.Stat(filepath.Join(root, "my-repo", "new.txt")); err == nil {
+		t.Error("the earlier job's new.txt outlived it, now that it is ignored")
+	}
+	if got := read("head2"); got != head {
+		t.Errorf("HEAD = %s, want %s", got, head)
+	}
+}
