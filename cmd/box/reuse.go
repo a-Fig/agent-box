@@ -9,12 +9,82 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/a-Fig/agent-box/internal/dash"
 	"github.com/a-Fig/agent-box/internal/jobrun"
 	"github.com/a-Fig/agent-box/internal/mode"
 )
+
+// repoOriginKey hashes a repo's origin identity so a repo box only serves runs
+// from the same origin, without storing any URL or credentials in shared Incus
+// config. HTTP(S) drops credentials/query/fragment; SSH and SCP keep the
+// account username (never password); local paths resolve relative to repoTop.
+// All schemes preserve any ".git" path suffix so self-hosted servers or local
+// directories with both "utils" and "utils.git" stay distinct. Returns "" when
+// the repo has no origin.
+func repoOriginKey(repoTop, rawOrigin string) string {
+	raw := strings.TrimSpace(rawOrigin)
+	if raw == "" {
+		return ""
+	}
+	var canonical string
+	switch {
+	case strings.Contains(raw, "://"):
+		u, err := url.Parse(raw)
+		if err != nil || u.Scheme == "" {
+			canonical = raw
+			break
+		}
+		scheme := strings.ToLower(u.Scheme)
+		u.Scheme = scheme
+		u.Host = strings.ToLower(u.Host)
+		u.RawQuery, u.Fragment = "", ""
+		switch scheme {
+		case "file":
+			u.User = nil
+			u.Path = filepath.ToSlash(filepath.Clean(u.Path))
+		case "ssh":
+			if u.User != nil {
+				u.User = url.User(u.User.Username())
+			}
+			u.Path = strings.TrimRight(u.Path, "/")
+		default:
+			u.User = nil
+			u.Path = strings.TrimRight(u.Path, "/")
+		}
+		canonical = u.String()
+	case isSCPOrigin(raw):
+		host, p, _ := strings.Cut(raw, ":")
+		if user, h, hasAt := strings.Cut(host, "@"); hasAt {
+			host = user + "@" + strings.ToLower(h)
+		} else {
+			host = strings.ToLower(host)
+		}
+		canonical = host + ":" + strings.TrimRight(p, "/")
+	default:
+		p := raw
+		if repoTop != "" && !filepath.IsAbs(p) {
+			p = filepath.Join(repoTop, p)
+		}
+		canonical = "local:" + filepath.ToSlash(filepath.Clean(p))
+	}
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(canonical)))
+}
+
+func isSCPOrigin(s string) bool {
+	colon := strings.IndexByte(s, ':')
+	if colon <= 0 {
+		return false
+	}
+	// Windows drive letter paths like C:\repo or C:/repo are local paths, not SCP remotes.
+	if colon == 1 && ((s[0] >= 'a' && s[0] <= 'z') || (s[0] >= 'A' && s[0] <= 'Z')) {
+		return false
+	}
+	return !strings.ContainsAny(s[:colon], `/\`)
+}
 
 // throwawayRepoKey scopes reuse to a credential-free origin and keeps the
 // URL out of shared Incus config. SSH and local paths can resolve differently

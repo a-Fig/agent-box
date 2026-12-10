@@ -202,7 +202,7 @@ Go. It waits until polling causes a real problem (Tyler's simple-first rule).
 
 ## Work split
 
-Each part is its own PR into `next`, and tests against the fixtures in
+Each part was its own PR, and tests against the fixtures in
 `docs/protocol/controller-v1/`:
 
 - **Controller (JS, `controller/`).** A: assets, the Access check, `/api/state`, the viewer
