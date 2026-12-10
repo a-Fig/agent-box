@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -371,5 +372,61 @@ func TestUpdateChannel(t *testing.T) {
 	}
 	if s := u.readStamp(); s.Latest != "v0.4.0" || s.Channel != "off" {
 		t.Fatalf("stamp %+v", s)
+	}
+}
+
+// Settings' row for this laptop's box (#465) asks box app's binding what is installed, then
+// updates, rolls back and changes the channel through it, as box update does.
+func TestConnectionsSelfUpdate(t *testing.T) {
+	gh := &fakeReleases{latest: "v0.3.1"}
+	u, _, _ := newTestUpdater(t, "box v0.3.0 (e823842)\n", gh)
+	prev := makeUpdater
+	makeUpdater = func(_ *App, out io.Writer) (*updater, error) {
+		c := *u
+		c.Out = out
+		return &c, nil
+	}
+	t.Cleanup(func() { makeUpdater = prev })
+	call := (&App{}).connectionsCall(context.Background())
+	self := func() selfState {
+		t.Helper()
+		got, err := call("self", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got.(selfState)
+	}
+	if s := self(); s.Version != "v0.3.0" || s.Channel != "stable" || s.Rollback {
+		t.Fatalf("before: %+v", s)
+	}
+	got, _ := call("update", "")
+	if res := got.(connResult); !res.OK || !strings.Contains(res.Log, "from v0.3.0 to v0.3.1") {
+		t.Fatalf("update: %+v", res)
+	}
+	if s := self(); s.Version != "v0.3.1" || s.Latest != "v0.3.1" || s.Checked.IsZero() || !s.Rollback {
+		t.Fatalf("after update: %+v", s)
+	}
+	got, _ = call("rollback", "")
+	if res := got.(connResult); !res.OK || !strings.Contains(res.Log, "rolled back to v0.3.0") {
+		t.Fatalf("rollback: %+v", res)
+	}
+	// The hourly check passes over the release rolled back from, and the row has to know.
+	if s := self(); s.Version != "v0.3.0" || s.Skip != "v0.3.1" {
+		t.Fatalf("after rollback: %+v", s)
+	}
+	got, _ = call("channel", `{"values":{"channel":"off"}}`)
+	// The last channel's latest goes with its check time: off may never install it.
+	if res, s := got.(connResult), self(); !res.OK || s.Channel != "off" || s.Latest != "" {
+		t.Fatalf("channel off: %+v %+v", res, s)
+	}
+	// A channel set while GitHub can't be reached is set; the failed check is only said.
+	gh.latest = ""
+	got, _ = call("channel", `{"values":{"channel":"stable"}}`)
+	if res := got.(connResult); !res.OK || !strings.Contains(res.Log, "checking for a release failed") || self().Channel != "stable" {
+		t.Fatalf("channel stable, offline: %+v", res)
+	}
+	got, _ = call("channel", `{"values":{"channel":"weekly"}}`)
+	if res := got.(connResult); res.OK || !strings.Contains(res.Error, "off, stable or nightly") {
+		t.Fatalf("a bad channel: %+v", res)
 	}
 }

@@ -16,6 +16,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/a-Fig/agent-box/internal/update"
 )
 
 // Connections (#410): everything box can run on, in one list, and how each is added, changed and
@@ -589,9 +591,23 @@ type connResult struct {
 // connectionsCall is what the Connections page calls in box app's window (internal/desktop binds
 // it as window.boxConnections): op is list, add, set, remove, stop or resume, arg its JSON. add,
 // set and remove run box setup and box hosts with the form's values as flags, and stop and resume
-// run box cloud on a cloud host, one at a time.
+// run box cloud on a cloud host, one at a time. self, update, channel and rollback are Settings'
+// row for this laptop's box (#465).
 func (a *App) connectionsCall(ctx context.Context) func(op, arg string) (any, error) {
 	var mu sync.Mutex
+	// The running box is found once: on Linux os.Executable follows the rename an update makes, so
+	// asking again after one would find box.old and update that.
+	var exe string
+	if u, err := makeUpdater(a, io.Discard); err == nil {
+		exe = u.Exe
+	}
+	updaterFor := func(out io.Writer) (*updater, error) {
+		u, err := makeUpdater(a, out)
+		if err == nil && exe != "" {
+			u.Exe = exe
+		}
+		return u, err
+	}
 	return func(op, arg string) (any, error) {
 		var req struct {
 			Kind    string            `json:"kind"`
@@ -606,6 +622,21 @@ func (a *App) connectionsCall(ctx context.Context) func(op, arg string) (any, er
 		}
 		if op == "list" {
 			return a.connections(ctx), nil
+		}
+		switch op {
+		case "self":
+			return selfInfo(ctx, updaterFor)
+		case "update", "channel", "rollback":
+			// Settings' row for this laptop's box (#465): box update, --channel and --rollback.
+			// Outside the mutex: update.lock keeps updates apart, and a download shouldn't hold
+			// Connections' changes.
+			var log bytes.Buffer
+			cctx, cancel := context.WithTimeout(ctx, selfUpdateTimeout)
+			defer cancel()
+			if err := selfUpdate(cctx, updaterFor, &log, op, req.Values["channel"]); err != nil {
+				return connResult{Log: strings.TrimSpace(log.String()), Error: err.Error()}, nil
+			}
+			return connResult{OK: true, Log: strings.TrimSpace(log.String())}, nil
 		}
 		mu.Lock()
 		defer mu.Unlock()
@@ -710,6 +741,76 @@ func (a *App) reprobeCloud(ctx context.Context, name string) {
 
 // connectTimeout bounds Connect on the Connections page (box setup run for it).
 const connectTimeout = 10 * time.Minute
+
+// selfUpdateTimeout bounds an update from the page: a download, its check, and the swap.
+const selfUpdateTimeout = 5 * time.Minute
+
+// makeUpdater is newUpdater; tests put a fake in its place.
+var makeUpdater = newUpdater
+
+// selfState is what Settings shows of this laptop's box (#465): the build on disk, its update
+// channel, the latest release its last check found and when, and whether box.old is there to
+// roll back to. It reads update.json and asks GitHub nothing. Skip is the release a rollback left
+// behind, which the hourly check passes over; NoUpdate, that AGENT_BOX_NO_UPDATE is set where box
+// app runs, as it most likely is for box mcp too.
+type selfState struct {
+	Version  string    `json:"version"` // "" for a dev build
+	Channel  string    `json:"channel"`
+	Latest   string    `json:"latest,omitempty"`
+	Checked  time.Time `json:"checked,omitzero"`
+	Skip     string    `json:"skip,omitempty"`
+	Rollback bool      `json:"rollback"`
+	NoUpdate bool      `json:"noUpdate,omitempty"`
+}
+
+func selfInfo(ctx context.Context, updaterFor func(io.Writer) (*updater, error)) (selfState, error) {
+	u, err := updaterFor(io.Discard)
+	if err != nil {
+		return selfState{}, err
+	}
+	s := u.readStamp()
+	st := selfState{Version: u.installed(ctx), Channel: s.Channel, Checked: s.Checked, Skip: s.Skip,
+		NoUpdate: update.EnvOff(os.Getenv(update.NoUpdateEnv))}
+	// A channel change clears Checked and keeps the last channel's Latest, which this one may not
+	// install.
+	if !s.Checked.IsZero() {
+		st.Latest = s.Latest
+	}
+	if st.Channel == "" {
+		st.Channel = "stable"
+	}
+	if _, err := os.Stat(u.oldPath()); err == nil {
+		st.Rollback = true
+	}
+	return st, nil
+}
+
+// selfUpdate is box update (op update), box update --channel (channel) or box update --rollback
+// (rollback), saying what it did on out.
+func selfUpdate(ctx context.Context, updaterFor func(io.Writer) (*updater, error), out io.Writer, op, channel string) error {
+	u, err := updaterFor(out)
+	if err != nil {
+		return err
+	}
+	switch op {
+	case "channel":
+		if err := u.SetChannel(channel); err != nil || channel == "off" {
+			return err
+		}
+		// Then a check now, as box update --channel does. The channel is set either way, so a
+		// failed check is said, not returned as a failed change.
+		if u.installed(ctx) == "" {
+			return nil
+		}
+		if err := u.Update(ctx, ""); err != nil {
+			fmt.Fprintf(out, "box: the channel is set; checking for a release failed: %v\n", err)
+		}
+		return nil
+	case "rollback":
+		return u.Rollback(ctx)
+	}
+	return u.Update(ctx, "")
+}
 
 // shortDuration is d as a person types it: 1h rather than 1h0m0s.
 func shortDuration(d time.Duration) string {

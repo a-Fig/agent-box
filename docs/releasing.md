@@ -78,7 +78,8 @@ all gone into `main`, keeping the two in step cost more than it saved, and `next
 A PC host's choice covers its boxd and tray. It is set on the dashboard's Settings, and boxd keeps it in
 the `agents` project as `user.agent-box.updates` (`off`, `nightly`, unset for stable). The tray's
 updater and `update-boxd.sh` read it at their hourly checks. The laptop's box has its own,
-`box update --channel off|stable|nightly`, in `update.json`. `AGENT_BOX_NO_UPDATE=1` wins over
+`box update --channel off|stable|nightly`, in `update.json`, also set from Settings' This laptop row
+in box app. `AGENT_BOX_NO_UPDATE=1` wins over
 either, and the page says when it does. The tray and boxd pick their release with one rule,
 `update.Target` (`internal/update/channel.go`); `update-boxd.sh` asks the installed boxd for it
 (`boxd -update-target`). box, which has no hold, takes its channel's release

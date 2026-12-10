@@ -7,7 +7,7 @@ import { h } from "./dom.js";
 import { S, changed } from "./store.js";
 import { hint } from "./tip.js";
 import { section, tailsOpen, setTails } from "./views.js";
-import { updatesRow } from "./updates.js";
+import { updatesRow, laptopRow, laptopReset } from "./updates.js";
 import { keepRow } from "./keep.js";
 
 export { settings, themeSwitch, row, group };
@@ -83,11 +83,12 @@ const group = (rows) => h("div", { class: "group" }, rows);
 
 const settings = {
   mount(el) {
+    laptopReset();
     this.update(el);
   },
   update(el) {
     // One row per host, under its name.
-    const updates = [...S.machines.values()].map((m) => updatesRow(m, row, m.name)).filter(Boolean);
+    const updates = [...S.machines.values()].map((m) => updatesRow(m, row, m.name)).concat(laptopRow(row)).filter(Boolean);
     const keeps = [...S.machines.values()].map((m) => keepRow(m, row, m.name)).filter(Boolean);
     el.replaceChildren(
       h(
