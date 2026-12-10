@@ -177,7 +177,9 @@ func goDigest(report string, max int) string {
 		}
 		own := hasOwn(out[t])
 		if parent && marked {
-			own = errAt[t] > 0 || hasCrash(out[t])
+			// A parent that never ended died with the binary: what it printed
+			// may be the crash, so it keeps the old rule.
+			own = errAt[t] > 0 || hasCrash(out[t]) || (!ended[t] && own)
 		}
 		if !parent || own {
 			leaves = append(leaves, t)
@@ -224,6 +226,38 @@ func goDigest(report string, max int) string {
 		name, _, _ := strings.Cut(p, " [") // "pkg [pkg.test]"
 		d.item("build failed: "+name, lines...)
 	}
+	// Each package that hit go test's time limit and the tests it was still
+	// running, first, so failures can't crowd it out, and as lines, not
+	// failures: a slow test shouldn't be hunted as a bug (#318). The place
+	// is the first frame of the test's own in its goroutine dump, which for
+	// a subtest can be its parent's t.Run.
+	for _, p := range timeoutPkgs {
+		if d.full { // the head says go test timed out
+			break
+		}
+		names := "."
+		if len(unfinished[p]) > 0 {
+			names = "; still running, not failed:"
+		}
+		d.line("TIMEOUT " + p + ": go test timed out after " + timedOut[p] + names)
+		for i, t := range unfinished[p] {
+			loc, _, _ := goProblem(out[t], -1, t.pkg, module)
+			s := "  " + t.name
+			if loc != "" {
+				s += "  " + loc
+			}
+			if !d.line(s) {
+				// The digest is full: say how many more, in the room reserve keeps.
+				d.b.WriteString(fmt.Sprintf("  ...and %d more still running\n", len(unfinished[p])-i))
+				break
+			}
+		}
+		note := "  go test's -timeout (default 10m) sets this limit, not box's timeout."
+		if len(unfinished[p]) > 0 {
+			note = "  Tests after these didn't run." + note[1:]
+		}
+		d.line(note)
+	}
 	pkg := ""
 	for _, t := range leaves {
 		if t.pkg != pkg {
@@ -239,28 +273,6 @@ func goDigest(report string, max int) string {
 			s += " " + msg
 		}
 		d.item(s, more...)
-	}
-	// Each package that hit go test's time limit, with the tests it was still
-	// running and where each was, so a slow test isn't hunted as a bug.
-	for _, p := range timeoutPkgs {
-		names := "."
-		if len(unfinished[p]) > 0 {
-			names = "; still running, not failed:"
-		}
-		d.item("TIMEOUT " + p + ": go test timed out after " + timedOut[p] + names)
-		for _, t := range unfinished[p] {
-			loc, _, _ := goProblem(out[t], -1, t.pkg, module)
-			s := "  " + t.name
-			if loc != "" {
-				s += "  " + loc
-			}
-			d.item(s)
-		}
-		note := "  go test's -timeout (default 10m) sets this limit, not box's timeout."
-		if len(unfinished[p]) > 0 {
-			note = "  Tests after these didn't run." + note[1:]
-		}
-		d.item(note)
 	}
 	for _, p := range pkgFailed {
 		if failedIn[p] || timedOut[p] != "" {
@@ -306,11 +318,12 @@ func inPackage(loc, pkg, module string) string {
 // timeoutPanic starts the line go test prints when a package hits -timeout.
 const timeoutPanic = "panic: test timed out after "
 
-// hasCrash says whether a test's output has a panic or a data race, which
-// fail a test with no t.Error line.
+// hasCrash says whether a test's output has a panic, a fatal runtime error
+// (a stack overflow, concurrent map writes) or a data race, which fail a test
+// with no t.Error line.
 func hasCrash(lines []string) bool {
 	for _, l := range lines {
-		if strings.HasPrefix(l, "panic: ") || strings.Contains(l, "WARNING: DATA RACE") || strings.Contains(l, "race detected during execution of test") {
+		if strings.HasPrefix(l, "panic: ") || strings.HasPrefix(l, "fatal error: ") || strings.Contains(l, "WARNING: DATA RACE") || strings.Contains(l, "race detected during execution of test") {
 			return true
 		}
 	}

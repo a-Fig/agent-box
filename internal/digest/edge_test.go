@@ -326,3 +326,55 @@ func TestGoTimeoutListsUnfinishedTests(t *testing.T) {
 		t.Errorf("timeout only:\n%s", got)
 	}
 }
+
+// A hung test that logged past the reducer's first 40 lines still shows as
+// timed out: the reducer keeps go test's timeout line wherever it is (#318).
+func TestReduceKeepsTheTimeoutLine(t *testing.T) {
+	needs(t, "jq")
+	var b strings.Builder
+	b.WriteString(`{"Action":"run","Package":"p","Test":"TestWaits"}` + "\n")
+	for i := 0; i < 60; i++ {
+		fmt.Fprintf(&b, `{"Action":"output","Package":"p","Test":"TestWaits","Output":"    w_test.go:9: waiting %d\n"}`+"\n", i)
+	}
+	b.WriteString(`{"Action":"output","Package":"p","Test":"TestWaits","Output":"panic: test timed out after 10m0s\n"}` + "\n")
+	b.WriteString(`{"Action":"fail","Package":"p"}` + "\n")
+	cmd := exec.Command("jq", "-nRc", goReduce)
+	cmd.Stdin = strings.NewReader(b.String())
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := Go(string(out)); !strings.Contains(got, "TIMEOUT p: go test timed out after 10m0s; still running, not failed:\n  TestWaits") {
+		t.Fatalf("reduced:\n%s", got)
+	}
+}
+
+// A parent that dies with a fatal runtime error after its subtest failed is
+// still listed, with the error (#415's rule keeps crashes).
+func TestGoParentFatalError(t *testing.T) {
+	report := `{"Action":"run","Package":"p","Test":"TestA"}
+{"Action":"run","Package":"p","Test":"TestA/one"}
+{"Action":"output","Package":"p","Test":"TestA/one","Output":"    a_test.go:4: one broke\n","OutputType":"error"}
+{"Action":"fail","Package":"p","Test":"TestA/one"}
+{"Action":"output","Package":"p","Test":"TestA","Output":"fatal error: stack overflow\n"}
+{"Action":"fail","Package":"p"}
+`
+	if got := Go(report); !strings.HasPrefix(got, "FAIL: 2 of 2 tests failed") || !strings.Contains(got, "  TestA ") {
+		t.Fatalf("got:\n%s", got)
+	}
+}
+
+// Many tests still running at the timeout don't overflow the digest, and the
+// ones left out are counted as still running, not as failures.
+func TestGoTimeoutCap(t *testing.T) {
+	var b strings.Builder
+	for i := 0; i < 300; i++ {
+		fmt.Fprintf(&b, `{"Action":"run","Package":"p","Test":"TestParallel%03d_%s"}`+"\n", i, strings.Repeat("x", 20))
+	}
+	b.WriteString(`{"Action":"output","Package":"p","Output":"panic: test timed out after 10m0s\n"}` + "\n")
+	b.WriteString(`{"Action":"fail","Package":"p"}` + "\n")
+	got := Go(b.String())
+	if len(got) > MaxBytes || !strings.Contains(got, "more still running") || strings.Contains(got, "more failures") {
+		t.Fatalf("%d bytes:\n%s", len(got), got)
+	}
+}
