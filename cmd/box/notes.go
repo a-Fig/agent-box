@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -36,6 +37,8 @@ const (
 
 // notesLineSpecs are the specs a host's short line shows, in this order.
 var notesLineSpecs = []string{"gpu", "reliability", "availability"}
+
+var errNotesNotDeployed = errors.New("the fleet manager has no host notes yet: redeploy it (box setup cloudflare --redeploy, or update the managing host's boxd)")
 
 var errNoManager = errors.New("host notes live on the fleet manager, and none is set up (box setup cloudflare, docs/cloud.md)")
 
@@ -94,7 +97,7 @@ func (a *App) allHostNotes(ctx context.Context, maxAge time.Duration) (notes []c
 	}
 	var api *controller.APIError
 	if errors.As(err, &api) && api.Status == http.StatusNotFound {
-		return nil, time.Time{}, errors.New("the fleet manager has no host notes yet: redeploy it (box setup cloudflare --redeploy, or update the managing host's boxd)")
+		return nil, time.Time{}, errNotesNotDeployed
 	}
 	return nil, time.Time{}, fmt.Errorf("the fleet manager didn't answer for host notes: %w", err)
 }
@@ -199,10 +202,15 @@ func notesLine(n controller.HostNotes, name string) string {
 	if utf8.RuneCountInString(s) > notesLineMax {
 		s = string([]rune(s)[:notesLineMax-1]) + "…"
 	}
+	return s + " (box hosts notes " + quoteName(name) + ")"
+}
+
+// quoteName quotes a host name a shell would split.
+func quoteName(name string) string {
 	if strings.ContainsAny(name, " \t\"'") {
-		name = fmt.Sprintf("%q", name)
+		return fmt.Sprintf("%q", name)
 	}
-	return s + " (box hosts notes " + name + ")"
+	return name
 }
 
 func oneLine(s string) string { return strings.Join(strings.Fields(s), " ") }
@@ -450,7 +458,69 @@ func notesWriteError(err error) error {
 	if errors.As(err, &api) && api.Status == http.StatusConflict {
 		return errors.New("the notes changed since they were read; run the command again")
 	}
+	if errors.As(err, &api) && api.Status == http.StatusNotFound {
+		return errNotesNotDeployed
+	}
 	return err
+}
+
+// addObservation appends an agent's observation to a host's notes log (box_status's note).
+// Agents get only this append: the owner's prose and specs are box hosts notes edit and set.
+func (a *App) addObservation(ctx context.Context, host, text string) (string, error) {
+	text = oneLine(text) // the log is shown a line an entry
+	if text == "" {
+		return "", errors.New("note is empty")
+	}
+	if n := utf8.RuneCountInString(text); n > controller.MaxNoteEntry {
+		return "", fmt.Errorf("a note is at most %d characters; this one is %d", controller.MaxNoteEntry, n)
+	}
+	var id string
+	var err error
+	if host == "" {
+		host, id, err = a.defaultNotesHost()
+	} else {
+		id, err = a.hostNotesID(host)
+	}
+	if err != nil {
+		return "", err
+	}
+	client, err := a.notesClient()
+	if err != nil {
+		return "", err
+	}
+	n, err := client.AppendNote(ctx, id, controller.AppendNoteRequest{By: a.agentBy(), Text: text})
+	if err != nil {
+		return "", notesWriteError(err)
+	}
+	a.cacheHostNotes(n)
+	return fmt.Sprintf("noted in %s's notes (rev %d; box hosts notes %s shows them)", host, n.Rev, quoteName(host)), nil
+}
+
+// defaultNotesHost is the default host as box status names it: the hosts.json
+// entry for BOX_REMOTE and BOX_PROJECT, else the remote's own name.
+func (a *App) defaultNotesHost() (name, id string, err error) {
+	hosts, err := a.configuredHosts()
+	if err != nil {
+		return "", "", err
+	}
+	for _, h := range hosts {
+		if h.Kind == "" && h.Remote == a.Remote && h.Project == a.Project {
+			return h.Name, notesID(h.Name, h.ControllerID), nil
+		}
+	}
+	return a.Remote, notesID(a.Remote, ""), nil
+}
+
+// agentBy records which agent wrote a note: its harness and, when known, its session.
+func (a *App) agentBy() string {
+	by := "agent: " + cmp.Or(a.Client.Name, "cli")
+	if id, source := a.session(); id != "" {
+		by += " " + source + " " + id
+	}
+	if r := []rune(by); len(r) > controller.MaxNoteBy {
+		by = string(r[:controller.MaxNoteBy])
+	}
+	return by
 }
 
 // notesForm is the text the editor shows: spec lines, a --- line, the prose.

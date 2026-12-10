@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +14,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/a-Fig/agent-box/internal/controller"
 )
@@ -296,5 +299,101 @@ func TestEditorArgs(t *testing.T) {
 		if got := editorArgs(in); !slices.Equal(got, want) {
 			t.Errorf("%q: %q, want %q", in, got, want)
 		}
+	}
+}
+
+// box_status's note appends an agent's observation, and only that (#498).
+func TestBoxStatusNote(t *testing.T) {
+	a, srv, _, _ := notesApp(t)
+	a.R = &setupRunner{reply: func(Cmd) (Result, error) { return Result{}, errors.New("no incus here") }}
+	a.Client = clientInfo{Name: "claude-code"}
+	a.Getenv = func(k string) string { return map[string]string{"T3CODE_THREAD_ID": "thread-1"}[k] }
+	ctx := context.Background()
+	ctl := &controller.Client{URL: srv.URL, Token: "client-secret"}
+	if _, err := ctl.AppendNote(ctx, "pc", controller.AppendNoteRequest{By: "owner", Specs: map[string]string{"gpu": "Example GPU"}}); err != nil {
+		t.Fatal(err)
+	}
+	status := func(args string) (string, bool) {
+		res := callTool(ctx, a, json.RawMessage(`{"name":"box_status","arguments":`+args+`}`), nil)
+		isErr, _ := res["isError"].(bool)
+		return res["content"].([]map[string]any)[0]["text"].(string), isErr
+	}
+
+	text, isErr := status(`{"note":"  Lost power during job pc.20261210-040000-abcd.  "}`)
+	if isErr || !strings.HasPrefix(text, "noted in pc's notes (rev 2; box hosts notes pc shows them)\n") {
+		t.Fatalf("note: %v %q", isErr, text)
+	}
+	// The status after it still shows the host's line.
+	if !strings.Contains(text, "notes: gpu Example GPU (box hosts notes pc)") {
+		t.Fatalf("status after the note:\n%s", text)
+	}
+	resp, err := ctl.Notes(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n, _ := findNotes(resp.Notes, "pc")
+	if len(n.Log) != 1 || n.Log[0].Text != "Lost power during job pc.20261210-040000-abcd." || n.Log[0].By != "agent: claude-code t3 thread-1" ||
+		n.Specs["gpu"].Value != "Example GPU" || n.Prose != nil {
+		t.Fatalf("notes: %+v", n)
+	}
+
+	for args, want := range map[string]string{
+		`{"host":"pc"}`:              "give note too",
+		`{"note":"x","host":"nope"}`: `no host named "nope"`,
+		`{"note":"   "}`:             "note is empty",
+		`{"note":"` + strings.Repeat("a", controller.MaxNoteEntry+1) + `"}`: "at most 500 characters",
+	} {
+		if text, isErr := status(args); !isErr || !strings.Contains(text, want) {
+			t.Errorf("%s: %v %q, want %q", args, isErr, text, want)
+		}
+	}
+	srv.Close()
+	if text, isErr := status(`{"note":"x"}`); !isErr || !strings.HasPrefix(text, "note not saved: ") {
+		t.Errorf("manager down: %v %q", isErr, text)
+	}
+}
+
+func TestAgentBy(t *testing.T) {
+	a := &App{Getenv: func(string) string { return "" }}
+	if got := a.agentBy(); got != "agent: cli" {
+		t.Errorf("no client: %q", got)
+	}
+	a.Client.Name = "codex"
+	a.Thread = strings.Repeat("t", 200)
+	if got := a.agentBy(); !strings.HasPrefix(got, "agent: codex t3 ttt") || utf8.RuneCountInString(got) != controller.MaxNoteBy {
+		t.Errorf("long thread: %q", got)
+	}
+}
+
+// With hosts.json, a note without host goes to the default host under its hosts.json name.
+func TestBoxStatusNoteDefaultHost(t *testing.T) {
+	srv := httptest.NewServer(&controller.MemServer{HostToken: "h", ClientToken: "c", Now: func() time.Time { return notesNow }})
+	t.Cleanup(srv.Close)
+	dir := writeControllerConfig(t, srv.URL, "c")
+	if err := os.WriteFile(filepath.Join(dir, "hosts.json"), []byte(`{"hosts":[{"name":"primary","remote":"pc","project":"agents","controller_id":"main-pc"}]}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	a := &App{Remote: "pc", Project: "agents", Out: io.Discard, Err: io.Discard, Warn: func(string) {}, StateDir: t.TempDir(), Getenv: func(string) string { return "" }}
+	got, err := a.addObservation(context.Background(), "", "Line one.\n  Line two.")
+	if err != nil || got != "noted in primary's notes (rev 1; box hosts notes primary shows them)" {
+		t.Fatalf("%q %v", got, err)
+	}
+	resp, err := (&controller.Client{URL: srv.URL, Token: "c"}).Notes(context.Background())
+	n, _ := findNotes(resp.Notes, "main-pc")
+	if err != nil || len(n.Log) != 1 || n.Log[0].Text != "Line one. Line two." || n.Log[0].By != "agent: cli" {
+		t.Fatalf("%+v %v", n, err)
+	}
+}
+
+// An old manager without the notes routes says to redeploy, for a write too.
+func TestNoteWriteOnOldManager(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, `{"error":"not_found","message":"no such route"}`, http.StatusNotFound)
+	}))
+	t.Cleanup(srv.Close)
+	writeControllerConfig(t, srv.URL, "c")
+	a := &App{Remote: "pc", Out: io.Discard, Err: io.Discard, Warn: func(string) {}, StateDir: t.TempDir(), Getenv: func(string) string { return "" }}
+	if _, err := a.addObservation(context.Background(), "", "x"); !errors.Is(err, errNotesNotDeployed) {
+		t.Fatalf("%v", err)
 	}
 }
