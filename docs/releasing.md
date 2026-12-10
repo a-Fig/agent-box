@@ -38,8 +38,7 @@ The `agent-base` image changes rarely and takes minutes to rebuild. It stays man
 
 A release is a pushed tag `vX.Y.Z` on `main`, as in Murmur.
 
-1. Merge reviewed PRs meant for this release into `main`, with CI green. Work held for a later
-   release sits on `next` (below) until then.
+1. Merge reviewed PRs into `main`, with CI green.
 2. Choose the commit on `main` that passed CI and was published as a nightly, then push a stable
    tag at that commit. `.github/workflows/release.yml` builds the parts below, runs `govulncheck`, and
    publishes a GitHub release with `SHA256SUMS`:
@@ -63,13 +62,9 @@ A release is a pushed tag `vX.Y.Z` on `main`, as in Murmur.
   Pruning keeps the newest seven, as in Murmur.
 - A stable `vX.Y.Z` is tagged by hand, on a commit a nightly already ran.
 
-**`next` holds work for a later release** (Tyler, 2026-11-28). It was cut from `main` at
-`02d47de` so the cloud stack (#281 and the PRs on it) could merge before v0.1.9 without
-shipping in it. PRs merge into `next` with the same review and green CI as `main`; pushes to it
-run test.yml, but nightlies still come only from `main`. When that work is to ship, merge `main`
-into `next` if it has moved, then fast-forward `main` to `next` (Tyler merges a `next`→`main`
-PR); the push to `main` runs CI and cuts a nightly, and the stable tag goes on that commit. A
-fix that lands on `main` meanwhile is merged into `next` soon after, so the two don't drift.
+**One branch, `main`** (Tyler, 2026-12-09). A `next` branch held the cloud stack (#281 and the
+PRs on it) from 2026-11-28 so it could merge before v0.1.9 without shipping in it. Once it had
+all gone into `main`, keeping the two in step cost more than it saved, and `next` was deleted.
 
 **Channels** (#329, from Tyler, 2026-11-28; until then every part followed stable only, his
 2026-11-25 rule). Each machine chooses, as Murmur's Settings → About does
