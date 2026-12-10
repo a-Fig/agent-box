@@ -481,3 +481,57 @@ func TestAppCheckCutOffLeavesItToTheWindow(t *testing.T) {
 		t.Fatalf("box.exe = %q", got)
 	}
 }
+
+// On a host, box follows the host's channel and hold while its own is unset (#553).
+func TestAutoFollowsTheHost(t *testing.T) {
+	const nightly = "v0.3.2-nightly.20261210.1"
+	host := func(channel, hold string, err error) func(context.Context) (string, string, error) {
+		return func(context.Context) (string, string, error) { return channel, hold, err }
+	}
+	cases := []struct {
+		name, own, running string
+		host               func(context.Context) (string, string, error)
+		want               string // box on disk afterwards
+		checked            bool   // the stamp says GitHub was asked
+	}{
+		{"the host's nightly", "", "v0.3.0", host("nightly", "", nil), nightly, true},
+		{"box's own channel wins", "stable", "v0.3.0", host("nightly", "", nil), "v0.3.1", true},
+		{"the host's off", "", "v0.3.0", host("off", "", nil), "v0.3.0", true},
+		{"unread: no check this hour", "", "v0.3.0", host("", "", errors.New("WSL is off")), "v0.3.0", false},
+		{"the host went back to stable", "", nightly, host("stable", nightly, nil), "v0.3.1", true},
+		{"not a host: stable", "", "v0.3.0", nil, "v0.3.1", true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			u, _, _ := newTestUpdater(t, "box "+c.running+" (e823842)\n", &fakeReleases{latest: "v0.3.1", newest: nightly})
+			u.Host = c.host
+			u.writeStamp(stamp{Channel: c.own})
+			u.auto(context.Background())
+			if got := read(t, u.Exe); !strings.HasPrefix(got, "box "+c.want+" ") {
+				t.Errorf("box.exe = %q, want %s", got, c.want)
+			}
+			if s := u.readStamp(); s.Checked.IsZero() == c.checked {
+				t.Errorf("stamp %+v, checked want %v", s, c.checked)
+			}
+		})
+	}
+}
+
+// box update --channel host clears box's own channel, and only on a host.
+func TestSetChannelHost(t *testing.T) {
+	u, _, out := newTestUpdater(t, "box v0.3.0 (e823842)\n", &fakeReleases{latest: "v0.3.1"})
+	if err := u.SetChannel("host"); err == nil || !strings.Contains(err.Error(), "where the tray runs") {
+		t.Fatalf("not a host: %v", err)
+	}
+	u.Host = func(context.Context) (string, string, error) { return "nightly", "", nil }
+	u.SetChannel("stable")
+	if err := u.SetChannel("host"); err != nil {
+		t.Fatal(err)
+	}
+	if s := u.readStamp(); s.Channel != "" {
+		t.Fatalf("channel = %q", s.Channel)
+	}
+	if !strings.Contains(out.String(), "on the host's channel") {
+		t.Fatalf("said %q", out.String())
+	}
+}
