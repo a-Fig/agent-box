@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/a-Fig/agent-box/internal/jobrun"
+	"github.com/a-Fig/agent-box/internal/mode"
 )
 
 func TestExposeSetsThePortAndPrintsTheAddressBoxdGives(t *testing.T) {
@@ -81,21 +82,29 @@ func toolText(res map[string]any) (string, bool) {
 }
 
 // box_expose publishes only this worktree's boxes: the repo's box or one of
-// its throwaways, never another repo's, which the owner's box expose can (#190).
+// its throwaways, by what each box records (#190).
 func TestBoxExposeTargetsOnlyThisReposBoxes(t *testing.T) {
-	dir := newRepoWithOrigin(t, "my-repo", "https://example.com/me/my-repo.git")
+	origin := "https://example.com/me/my-repo.git"
+	dir := newRepoWithOrigin(t, "my-repo", origin)
 	rp, err := openRepo(context.Background(), execRunner{}, dir)
 	if err != nil {
 		t.Fatal(err)
 	}
+	mine := throwawayRepoKey(rp.Origin, mode.Sizes[0])
 	f := &fakePC{t: t, insts: []instance{
 		{Name: "my-repo", Status: "Running", Config: map[string]string{jobrun.RepoOriginKey: rp.OriginKey}},
-		{Name: "my-repo-ab12", Status: "Running", Config: map[string]string{}},
+		{Name: "my-repo-ab12", Status: "Running", Config: map[string]string{throwawayKey: "true", jobrun.ThrowawayRepoKey: mine}},
+		{Name: "my-repo-cd34", Status: "Running", Config: map[string]string{throwawayKey: "true"}}, // unpooled: no repo key
+		{Name: "my-repo-ef56", Status: "Running", Config: map[string]string{throwawayKey: "true", jobrun.ThrowawayRepoKey: "another"}},
+		{Name: "my-repo-cafe", Status: "Running", Config: map[string]string{}}, // repo "my-repo-cafe"'s box, not a throwaway
 		{Name: "my-repo-next", Status: "Running", Config: map[string]string{}},
 		{Name: "other", Status: "Running", Config: map[string]string{}},
 	}}
 	a, _ := testApp(f)
-	for box, ok := range map[string]bool{"": true, "my-repo": true, "my-repo-ab12": true, "my-repo-next": false, "other": false, "my-repo-ab12x": false} {
+	for box, ok := range map[string]bool{
+		"": true, "my-repo": true, "my-repo-ab12": true, "my-repo-cd34": true,
+		"my-repo-ef56": false, "my-repo-cafe": false, "my-repo-next": false, "other": false, "my-repo-ab12x": false,
+	} {
 		got, err := a.exposeTarget(context.Background(), dir, box)
 		if (err == nil) != ok {
 			t.Errorf("box %q: %q, %v", box, got, err)
@@ -105,6 +114,11 @@ func TestBoxExposeTargetsOnlyThisReposBoxes(t *testing.T) {
 	f.insts[0].Config[jobrun.RepoOriginKey] = "another"
 	if _, err := a.exposeTarget(context.Background(), dir, ""); err == nil || !strings.Contains(err.Error(), "another repo") {
 		t.Errorf("another origin: %v", err)
+	}
+	// So is it from a worktree with no origin, as box run's reuse check has it.
+	local := newRepoWithOrigin(t, "my-repo", "")
+	if _, err := a.exposeTarget(context.Background(), local, ""); err == nil || !strings.Contains(err.Error(), "another repo") {
+		t.Errorf("no origin here, one on the box: %v", err)
 	}
 	if _, err := a.exposeTarget(context.Background(), "", ""); err == nil {
 		t.Error("no dir was accepted")
@@ -140,6 +154,10 @@ func TestBoxExposeTool(t *testing.T) {
 	}
 	text, isErr := toolText(exposeTool(a, `{"dir":`+jsonQuote(dir)+`,"port":8000}`))
 	if isErr || cfg[jobrun.PortKey] != "8000" || !strings.Contains(text, "https://pc.example.ts.net:7801/ -> port 8000 of my-repo (your tailnet login only") {
+		t.Fatalf("publish: %q, key %q", text, cfg[jobrun.PortKey])
+	}
+	// Claude Code shows structuredContent, not the text (#33): the address is there too.
+	if res := exposeTool(a, `{"dir":`+jsonQuote(dir)+`,"port":8000}`); !strings.Contains(res["structuredContent"].(map[string]any)["result"].(string), "https://pc.example.ts.net:7801/") {
 		t.Fatalf("publish: %q, key %q", text, cfg[jobrun.PortKey])
 	}
 	text, isErr = toolText(exposeTool(a, `{"dir":`+jsonQuote(dir)+`,"off":true}`))

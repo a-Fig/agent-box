@@ -98,7 +98,7 @@ var tools = []tool{
 		"remotePath": str("Linux path in the box. A relative path starts at the job's checkout (/work/<repo>); an absolute path starts with /."),
 		"localDir":   str("Absolute path of the local directory to copy into; created if missing."),
 	}, "from", "remotePath", "localDir"), nil},
-	{"box_expose", "Publish one port of this worktree's box at an https address on the tailnet, as box expose does, or close it with off: true. Only the PC's owner can open the address; nothing is published until you ask. Turn it off when you're done.", obj(map[string]any{
+	{"box_expose", "Publish one port of this worktree's box at an https address on the tailnet, as box expose does, or close it with off: true. The server must listen on the box's address (0.0.0.0), not localhost. Only the PC's owner can open the address; nothing is published until you ask. Turn it off when you're done.", obj(map[string]any{
 		"dir":  str("Absolute path of your git worktree: the box is this repo's."),
 		"port": integer("Port in the box to publish, 1-65535."),
 		"off":  map[string]any{"type": "boolean", "description": "Close the box's published port instead."},
@@ -497,8 +497,10 @@ func callTool(ctx context.Context, base *App, params json.RawMessage, notify fun
 		if err := a.Expose(ctx, box, port); err != nil {
 			return textResult(withWarnings(strings.TrimRight(out.String()+err.Error(), "\n")), true)
 		}
-		res := textResult(withWarnings(strings.TrimRight(out.String(), "\n")), false)
-		res["structuredContent"] = map[string]any{"box": box, "port": port}
+		text := withWarnings(strings.TrimRight(out.String(), "\n"))
+		res := textResult(text, false)
+		// Claude Code shows structuredContent instead of the text (#33): the address goes here too.
+		res["structuredContent"] = map[string]any{"box": box, "port": port, "result": text}
 		return res
 	case "box_status":
 		st, err := a.fleetStatus(ctx, args.Dir, false)

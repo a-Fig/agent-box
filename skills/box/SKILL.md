@@ -17,7 +17,7 @@ description: Run heavy test suites and builds from your worktree on a disposable
 5. **`state: refused` (exit 75)**: nothing started. Paused jobs may resume. Lost jobs never finished. `done` with exit 75 is the command's own.
 6. `go test`/vitest show failures first (file:line). `box_job` pages logs (`offset`/`limit`) or lists fleet jobs (no `id`).
 7. `box_pull` fetches artifacts (refuses if a later run replaced the checkout; cloud requires `sandbox` mode). Repo-box runs alternate; parallel: `new: true`.
-8. `box_expose`: owner-only HTTPS for a box port; `off: true` when done.
+8. `box_expose`: owner-only HTTPS for a port (listen on 0.0.0.0); `off: true` after.
 
 CPU throwaways can be reused. `fresh: true` launches clean.
 Results/notices show HEAD, dirty, snapshot, cost; `box_run` warns when /cache ≥80%.
