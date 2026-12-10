@@ -493,3 +493,89 @@ func TestLineDiff(t *testing.T) {
 		t.Errorf("from nothing: %q", got)
 	}
 }
+
+// --redeploy updates the Worker's code and nothing else: hosts hold tokens a new secret would lock out.
+func TestSetupCloudflareRedeploy(t *testing.T) {
+	const url = "https://agent-box-controller.me.workers.dev"
+	deployed := url
+	newRunner := func() *setupRunner {
+		return &setupRunner{reply: func(c Cmd) (Result, error) {
+			args := strings.Join(c.Args, " ")
+			switch {
+			case strings.HasSuffix(args, "whoami"):
+				return Result{Stdout: "You are logged in with an OAuth Token."}, nil
+			case strings.HasSuffix(args, "deploy"):
+				return Result{Stdout: "Deployed agent-box-controller triggers\n  " + deployed + "\n"}, nil
+			}
+			return Result{}, nil
+		}}
+	}
+	dir := setupConfigDir(t)
+	cmd := []string{"setup", "cloudflare", "--redeploy"}
+
+	// No Worker set up yet: refused before anything runs.
+	r := newRunner()
+	var out, errb bytes.Buffer
+	a := &App{R: r, Out: &out, Err: &errb}
+	if code := run(context.Background(), a, cmd, nil); code != 1 || !strings.Contains(errb.String(), "names none") || len(r.calls) != 0 {
+		t.Fatalf("no controller.json: exit %d, calls %v: %s", code, r.calls, errb.String())
+	}
+
+	_ = os.MkdirAll(dir, 0o700)
+	files := map[string]string{
+		"controller.json":         `{"url":"` + url + `","token_file":"t","note":"kept"}`,
+		"controller-client-token": "client\n",
+		"controller-host-token":   "host\n",
+	}
+	for name, body := range files {
+		_ = os.WriteFile(filepath.Join(dir, name), []byte(body), 0o600)
+	}
+	unchanged := func() {
+		t.Helper()
+		for name, body := range files {
+			if got, _ := os.ReadFile(filepath.Join(dir, name)); string(got) != body {
+				t.Errorf("%s changed: %q", name, got)
+			}
+		}
+	}
+
+	r = newRunner()
+	out.Reset()
+	errb.Reset()
+	a = &App{R: r, Out: &out, Err: &errb}
+	if code := run(context.Background(), a, append(cmd, "--dry-run"), nil); code != 0 || len(r.calls) != 0 {
+		t.Fatalf("dry run: exit %d, calls %v: %s", code, r.calls, errb.String())
+	}
+	if s := out.String(); !strings.Contains(s, "wrangler deploy, which updates "+url+" and keeps its tokens") || strings.Contains(s, "secret") {
+		t.Errorf("dry run plan:\n%s", s)
+	}
+
+	r = newRunner()
+	out.Reset()
+	a = &App{R: r, Out: &out, Err: &errb}
+	if code := run(context.Background(), a, cmd, nil); code != 0 {
+		t.Fatalf("exit %d: %s", code, errb.String())
+	}
+	for _, c := range r.calls {
+		if strings.Contains(c.line, "secret") {
+			t.Errorf("redeploy ran %s", c.line)
+		}
+	}
+	if last := r.calls[len(r.calls)-1].line; !strings.HasSuffix(last, "deploy") {
+		t.Errorf("last call %q, want deploy", last)
+	}
+	if s := out.String(); strings.Contains(s, "what this costs") || !strings.Contains(s, "the tokens hosts have still work") {
+		t.Errorf("output:\n%s", s)
+	}
+	unchanged()
+
+	// A deploy that lands elsewhere made a Worker without tokens: say so.
+	deployed = "https://agent-box-controller.other.workers.dev"
+	r = newRunner()
+	errb.Reset()
+	a = &App{R: r, Out: &out, Err: &errb}
+	if code := run(context.Background(), a, cmd, nil); code != 1 || !strings.Contains(errb.String(), "has no tokens yet") {
+		t.Fatalf("moved: exit %d: %s", code, errb.String())
+	}
+	unchanged()
+}

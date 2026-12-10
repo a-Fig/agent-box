@@ -94,7 +94,7 @@ func (a *App) allHostNotes(ctx context.Context, maxAge time.Duration) (notes []c
 	}
 	var api *controller.APIError
 	if errors.As(err, &api) && api.Status == http.StatusNotFound {
-		return nil, time.Time{}, errors.New("the fleet manager has no host notes yet: redeploy it (box setup cloudflare, or update the managing host's boxd)")
+		return nil, time.Time{}, errors.New("the fleet manager has no host notes yet: redeploy it (box setup cloudflare --redeploy, or update the managing host's boxd)")
 	}
 	return nil, time.Time{}, fmt.Errorf("the fleet manager didn't answer for host notes: %w", err)
 }

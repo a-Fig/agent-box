@@ -128,6 +128,7 @@ uses `npx --yes wrangler@4.135.0`, the version `controller/package.json` pins.
 ```sh
 box setup cloudflare --dry-run
 box setup cloudflare
+box setup cloudflare --redeploy   # later: new controller code, same tokens
 ```
 
 What it does:
@@ -156,7 +157,11 @@ On each host (for the PC, inside its `agents` distro):
 
 From then on, when a host doesn't answer, `box status` shows its last state from the controller,
 and makes no controller requests while every host answers. Running `box setup cloudflare` again
-makes new tokens, so the host token has to be copied again.
+makes new tokens, so the host token has to be copied again. To update the Worker to the code in
+this `box` (new routes such as host notes, #478), run `box setup cloudflare --redeploy`: it runs
+only `wrangler deploy`, which keeps the Worker's secrets, so hosts and `controller.json` keep
+working. It refuses when `controller.json` names no `workers.dev` URL, and stops with an error
+when the deploy lands on a different URL, since that Worker has no tokens.
 
 ## A host as the fleet manager
 

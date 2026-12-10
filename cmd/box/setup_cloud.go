@@ -35,7 +35,9 @@ const setupUsage = `usage:
   box setup modal --token-in <file|-> [--name modal] [--cap 25] [--max-concurrent 4]
           [--max-timeout 1h] [--mode function|sandbox] [--keep 5m] [--endpoint URL] [--dry-run]
                                             deploy the Modal cloud runner, set its budget, add it to hosts.json
-  box setup cloudflare [--dry-run]          deploy the free fleet controller, write controller.json
+  box setup cloudflare [--redeploy] [--dry-run]
+                                            deploy the free fleet controller, write controller.json;
+                                            --redeploy updates its code and keeps its tokens
   box setup manager --url https://<host>.<tailnet>.ts.net [--dry-run]
                                             make that host's boxd the fleet controller instead
 --dry-run prints every step and the config changes without running modal or
@@ -77,6 +79,7 @@ func runSetup(ctx context.Context, a *App, args []string, stdin io.Reader) int {
 	case "cloudflare":
 		o := cloudflareSetup{}
 		fs.BoolVar(&o.DryRun, "dry-run", false, "print the plan only")
+		fs.BoolVar(&o.Redeploy, "redeploy", false, "deploy the current code only; keep the tokens hosts have")
 		if fs.Parse(args[1:]) != nil || fs.NArg() != 0 {
 			fmt.Fprint(a.Err, setupUsage)
 			return 2
@@ -281,6 +284,8 @@ func (a *App) setupModal(ctx context.Context, o modalSetup) error {
 
 type cloudflareSetup struct {
 	DryRun bool
+	// Redeploy runs wrangler deploy alone. Secrets survive a deploy, so hosts keep their tokens.
+	Redeploy bool
 }
 
 const cloudflareCostText = `box setup cloudflare: what this costs
@@ -301,9 +306,33 @@ func (a *App) setupCloudflare(ctx context.Context, o cloudflareSetup) error {
 	clientTokenFile := filepath.Join(dir, "controller-client-token")
 	hostTokenFile := filepath.Join(dir, "controller-host-token")
 	out := a.Out
-	fmt.Fprint(out, cloudflareCostText)
-	fmt.Fprintln(out)
+	var current string
+	if o.Redeploy {
+		var c struct{ URL string }
+		data, err := os.ReadFile(controllerPath)
+		if err == nil {
+			err = json.Unmarshal(data, &c)
+		}
+		if err != nil && !os.IsNotExist(err) {
+			return fmt.Errorf("read %s: %w", controllerPath, err)
+		}
+		if !workerURLRe.MatchString(c.URL) {
+			return fmt.Errorf("--redeploy updates a Worker that box setup cloudflare deployed, and %s names none; run box setup cloudflare without it", controllerPath)
+		}
+		current = c.URL
+	} else {
+		fmt.Fprint(out, cloudflareCostText)
+		fmt.Fprintln(out)
+	}
 
+	if o.DryRun && o.Redeploy {
+		fmt.Fprintln(out, "dry run: nothing below runs.")
+		fmt.Fprintln(out, "1. run: wrangler --version (or npx --yes "+wranglerPin+" when wrangler isn't installed)")
+		fmt.Fprintln(out, "2. run: wrangler whoami (wrangler login first if it says you're not signed in)")
+		fmt.Fprintf(out, "3. write the worker (%s) and the dashboard's page to a temporary directory\n", strings.Join(embeddedNames(cfworker.FS), ", "))
+		fmt.Fprintf(out, "4. run: wrangler deploy, which updates %s and keeps its tokens\n", current)
+		return nil
+	}
 	if o.DryRun {
 		fmt.Fprintln(out, "dry run: nothing below runs.")
 		fmt.Fprintln(out, "1. run: wrangler --version (or npx --yes "+wranglerPin+" when wrangler isn't installed)")
@@ -355,6 +384,13 @@ func (a *App) setupCloudflare(ctx context.Context, o cloudflareSetup) error {
 		return errors.New("wrangler deploy didn't print a workers.dev URL; check the worker's route in Cloudflare's dashboard")
 	}
 	fmt.Fprintln(out, "controller:", url)
+	if o.Redeploy {
+		if url != current {
+			return fmt.Errorf("wrangler deployed %s, but %s names %s; that Worker has no tokens yet: check wrangler's account, or run box setup cloudflare without --redeploy", url, controllerPath, current)
+		}
+		fmt.Fprintln(out, "updated; the tokens hosts have still work.")
+		return nil
+	}
 	tokens := map[string]string{}
 	for _, name := range []string{"HOST_TOKEN", "CLIENT_TOKEN"} {
 		tok, err := randomToken()
@@ -401,6 +437,7 @@ On each host (the PC's agents distro):
      up to 40 characters. If they differ, set "controller_id" on that host.
 %s
 Running box setup cloudflare again makes new tokens; copy the host token again.
+To update the controller's code and keep its tokens: box setup cloudflare --redeploy.
 The dashboard at the controller's URL answers only after you put Cloudflare
 Access in front of it: controller/README.md, "Deploy".
 `, hostTokenFile, indent(strings.TrimSpace(string(snippet)), "     "))
