@@ -41,6 +41,9 @@ func TestFitsKeepsTheOwnersShare(t *testing.T) {
 		"CPUs busy, small fits":    {func(m *Machine) { m.CPUPct = 80 }, "small", "", "small"},
 		"no CPU count, no CPU bar": {func(m *Machine) { m.CPUs, m.CPUPct = 0, 99 }, "medium", "", "medium"},
 		"disk nearly full":         {func(m *Machine) { m.DiskFree = 10<<30 - 1 }, "small", "10.0GiB disk free, and 10.0GiB is kept back", ""},
+		// WSL's VM has half of a 16GiB machine by default, and boxes 3/4 of that: 6GiB.
+		"the VM is too small for it": {func(m *Machine) { m.MemFree, m.RuntimeMax = 14<<30, 8<<30 }, "large", "its runtime may have 8.0GiB of memory, 6.0GiB of it for boxes, and a large box needs 8GiB", "medium"},
+		"the VM holds a medium box":  {func(m *Machine) { m.MemFree, m.RuntimeMax = 14<<30, 8<<30 }, "medium", "", "medium"},
 	} {
 		m := roomy
 		c.change(&m)
@@ -54,6 +57,11 @@ func TestFitsKeepsTheOwnersShare(t *testing.T) {
 	// The caps are the budget: whole GiB, and limits.cpu at twice the CPUs boxes run on.
 	if cpus, memory := roomy.Budget().Caps(); cpus != 24 || memory != 6<<30 {
 		t.Errorf("caps = %d CPUs, %d bytes; want 24 and 6GiB", cpus, memory)
+	}
+	// And never more than the runtime can give its boxes.
+	roomy.MemFree, roomy.RuntimeMax = 14<<30, 8<<30
+	if _, memory := roomy.Budget().Caps(); memory != 6<<30 {
+		t.Errorf("memory cap inside an 8GiB VM = %d bytes, want 6GiB", memory)
 	}
 }
 
@@ -160,7 +168,8 @@ func TestStartDuringAShutdownIsRefusedOnABusyMachine(t *testing.T) {
 	}
 	close(read.stopWait)
 	<-done
-	if st, err := c.State(ctx); err != nil || st.Runtime != Off {
+	// The caller who waited through the shutdown is told why no start followed it.
+	if st, err := c.State(ctx); err != nil || st.Runtime != Off || !strings.Contains(st.Reason, "its machine is in use: 2.0GiB RAM free") {
 		t.Fatalf("after the shutdown: %+v, %v", st, err)
 	}
 	if starts, _ := read.counts(); starts != 0 {

@@ -86,6 +86,8 @@ kernel=$(uname -r)
 kmajor=${kernel%%.*}; krest=${kernel#*.}; kminor=${krest%%[^0-9]*}
 if [ "$kmajor" -lt 6 ] || { [ "$kmajor" -eq 6 ] && [ "${kminor:-0}" -lt 12 ]; }; then
   if [ "$WSL" -eq 1 ]; then
+    # Not said to an overflow host's owner as a step: both act on every distro on their machine.
+    [ "$OVERFLOW" -eq 0 ] || die "WSL kernel is $kernel; Incus 7.x needs Linux 6.12 or newer. That takes 'wsl --update' on Windows, and the new kernel loads only once every WSL distro on the machine has stopped (Docker Desktop's too). install-pc.ps1 -Overflow does neither: it is the machine's owner's to do, then run it again."
     die "WSL kernel is $kernel; Incus 7.x needs Linux 6.12 or newer. On Windows run 'wsl --update' (install-pc.ps1 does), then 'wsl --shutdown', then run this again."
   fi
   die "kernel is $kernel; Incus 7.x needs Linux 6.12 or newer. Ubuntu 24.04: apt install linux-generic-hwe-24.04, then reboot. Debian 12: a kernel from bookworm-backports. Debian 13 ships 6.12."
@@ -442,14 +444,14 @@ else
   elif [ -n "${TS_AUTHKEY:-}" ]; then
     # An overflow host joins under its own name, so it never takes the PC's on a shared tailnet.
     ts_name=agent-box
-    [ "$OVERFLOW" -eq 0 ] || ts_name="agent-box-$REMOTE"
+    [ "$OVERFLOW" -eq 0 ] || ts_name=$(printf 'agent-box-%s' "$REMOTE" | tr '_.' '--')
     note "joining the tailnet as '$ts_name' (auth key read from \$TS_AUTHKEY, not stored)"
     # --accept-dns=false: keep the host's resolv.conf; boxes use the incusbr0 resolver.
     tailscale up --hostname "$ts_name" --accept-dns=false --authkey "$TS_AUTHKEY"
     unset TS_AUTHKEY
   else
     ts_name=agent-box
-    [ "$OVERFLOW" -eq 0 ] || ts_name="agent-box-$REMOTE"
+    [ "$OVERFLOW" -eq 0 ] || ts_name=$(printf 'agent-box-%s' "$REMOTE" | tr '_.' '--')
     note "TS_AUTHKEY not set: NOT joined. Later: sudo tailscale up --hostname $ts_name --accept-dns=false"
     note "(or re-run this script with TS_AUTHKEY set)"
   fi

@@ -298,19 +298,6 @@ if ($installed -contains $Distro) {
     $drive = (Split-Path -Qualifier $InstallDir)
     $free = (Get-CimInstance Win32_LogicalDisk -Filter "DeviceID='$drive'").FreeSpace
     if ($free -lt 30GB) { throw "Less than 30 GB free on $drive; refusing." }
-    if ($Overflow) {
-        # Inside WSL the distro's disk shows its nominal size (1 TB), not what the drive has, so
-        # setup-host.sh can't size the pool there. It is sized here, from the drive.
-        $freeGB = [int][math]::Floor($free / 1GB)
-        if (-not $PoolGB) { $PoolGB = [math]::Min(200, [int][math]::Floor($freeGB * 0.8)) }
-        elseif ($freeGB -lt $PoolGB + 10) { throw "-PoolGB $PoolGB needs $($PoolGB + 10) GB free on $drive (the pool and 10 GB to spare), and it has $freeGB." }
-        $cache = 30; if ($CacheGB) { $cache = $CacheGB }
-        if ($PoolGB -lt $cache + 30) {
-            throw "The boxes' pool would be $PoolGB GB, and it must hold the $cache GB cache volume and one medium box (30 GB): $($cache + 30) GB. Free more of $drive ($freeGB GB free now), or pass -PoolGB and -CacheGB (docs/overflow.md)."
-        }
-        $WakeDisk = $drive + '\'
-        Note "boxes' pool: at most $PoolGB GB of ${drive} ($freeGB GB free), cache volume $cache GB"
-    }
     Write-Host "    Will create the distro's disk (a VHDX file) in: $InstallDir"
 
     $dl = Join-Path $env:TEMP 'agent-box-dl'
@@ -454,17 +441,36 @@ $setEnv = @()
 try {
     $pass = @()
     if ($Overflow) {
-        # On a re-run the pool exists, and its size is Incus's to say.
-        if (-not $PoolGB) {
-            $have = (Invoke-InDistro @('sh', '-c', 'incus storage get default size 2>/dev/null') -AllowFail | Select-Object -Last 1)
-            if ("$have" -match '^(\d+)GiB$') { $PoolGB = [int]$Matches[1] }
+        # The boxes' pool is sized here, from the Windows drive that holds the distro's disk: inside
+        # WSL that disk shows its nominal size (1 TB), not what the drive has. WSL's registry says
+        # where the disk is, on a first run and on any later one.
+        $base = Get-ChildItem 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Lxss' -ErrorAction SilentlyContinue |
+            ForEach-Object { Get-ItemProperty $_.PSPath } | Where-Object { $_.PSObject.Properties['DistributionName'] -and $_.DistributionName -eq $Distro } |
+            Select-Object -First 1 -ExpandProperty BasePath
+        if (-not $base) { throw "WSL's registry doesn't say where the '$Distro' distro's disk is." }
+        $drive = Split-Path -Qualifier ($base -replace '^\\\\\?\\', '')
+        $WakeDisk = $drive + '\'
+        $freeGB = [int][math]::Floor((Get-CimInstance Win32_LogicalDisk -Filter "DeviceID='$drive'").FreeSpace / 1GB)
+        $cache = 30; if ($CacheGB) { $cache = $CacheGB }
+        # A pool that exists keeps its size, which is Incus's to say.
+        $have = (Invoke-InDistro @('sh', '-c', 'incus storage get default size 2>/dev/null') -AllowFail | Select-Object -Last 1)
+        if ("$have" -match '^(\d+)GiB$') {
+            $PoolGB = [int]$Matches[1]
+            Note "boxes' pool: $PoolGB GB, as it was made ($freeGB GB free on $drive)"
+        } else {
+            if (-not $PoolGB) { $PoolGB = [math]::Min(200, [int][math]::Floor($freeGB * 0.8)) }
+            elseif ($freeGB -lt $PoolGB + 10) { throw "-PoolGB $PoolGB needs $($PoolGB + 10) GB free on $drive (the pool and 10 GB to spare), and it has $freeGB." }
+            if ($PoolGB -lt $cache + 30) {
+                throw "The boxes' pool would be $PoolGB GB, and it must hold the $cache GB cache volume and one medium box (30 GB): $($cache + 30) GB. Free more of $drive ($freeGB GB free now), or pass -PoolGB and -CacheGB (docs/overflow.md)."
+            }
+            Note "boxes' pool: at most $PoolGB GB of $drive ($freeGB GB free), cache volume $cache GB"
         }
-        if ($PoolGB -and -not $env:AGENTS_POOL_SIZE) { $env:AGENTS_POOL_SIZE = "${PoolGB}GiB"; $setEnv += 'AGENTS_POOL_SIZE' }
+        if (-not $env:AGENTS_POOL_SIZE) { $env:AGENTS_POOL_SIZE = "${PoolGB}GiB"; $setEnv += 'AGENTS_POOL_SIZE' }
         if ($CacheGB -and -not $env:AGENTS_CACHE_SIZE) { $env:AGENTS_CACHE_SIZE = "${CacheGB}GiB"; $setEnv += 'AGENTS_CACHE_SIZE' }
-    }
-    # setup-host.sh's own overrides reach it only when WSLENV names them.
-    foreach ($v in 'AGENTS_CPU_CAP', 'AGENTS_MEM_CAP', 'AGENTS_MAX_BOXES', 'AGENTS_DISK_CAP', 'AGENTS_POOL_SIZE', 'AGENTS_CACHE_SIZE') {
-        if (Test-Path "Env:\$v") { $pass += $v; Note "$v=$((Get-Item "Env:\$v").Value)" }
+        # setup-host.sh's own overrides reach it only when WSLENV names them.
+        foreach ($v in 'AGENTS_CPU_CAP', 'AGENTS_MEM_CAP', 'AGENTS_MAX_BOXES', 'AGENTS_DISK_CAP', 'AGENTS_POOL_SIZE', 'AGENTS_CACHE_SIZE') {
+            if (Test-Path "Env:\$v") { $pass += $v; Note "$v=$((Get-Item "Env:\$v").Value)" }
+        }
     }
     if ($TailscaleAuthKey) {
         $env:TS_AUTHKEY = $TailscaleAuthKey

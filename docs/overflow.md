@@ -43,6 +43,11 @@ The machine is its owner's, and in use. Three things keep a run inside what is f
   The waker reads the machine for that start and answers 409 with the reason when the box
   doesn't fit, so a reading `box` took earlier can't wake a machine that has filled up since.
   A machine it can't read starts nothing.
+- **WSL's own ceiling counts too.** WSL's VM may have half the machine's memory unless the
+  owner's `.wslconfig` says otherwise (`[wsl2] memory=`; the waker reads that file and never
+  writes it), and boxes get 3/4 of the VM. On a 16 GB machine that is 6 GiB for boxes, so a
+  large box (8 GiB) never fits there however much is free, and `box hosts` says
+  `room for a medium box`.
 - **The boxes' caps follow what was free.** When a start succeeds, the waker sets the Incus
   project's `limits.memory` and `limits.cpu` from that same reading: free memory less the 3 GiB,
   in whole GiB, and twice the idle CPUs less 2 (a box counts at its Full CPUs and runs on half).
@@ -57,8 +62,10 @@ What this doesn't do, as of 2026-12-09:
   keeps its memory until its job ends; nothing is taken from a running box.
 - Incus refuses a cap below what the host's stopped repo boxes already hold. The caps then stay
   as the last start left them, and the log says so.
-- A VM smaller than about 5.4 GiB can't hold a medium box whatever Windows has free. The host is
-  then woken, found to have no room, and goes back to sleep.
+- A run that arrives while the host is shutting down is fitted against a machine whose runtime
+  still holds its memory, and again right after the distro stops. Both readings can show less
+  free than there will be, so on a tight machine such a run goes elsewhere. The caller is told
+  why.
 - The 3 GiB and the 2 CPUs are constants in `room.go`. The runtime's own 1 GiB is an estimate
   until the live test measures it.
 
@@ -245,7 +252,7 @@ Its config is `boxwake.json`, beside the tray's `boxtray.json` (`%APPDATA%\agent
 {
   "runtime": "off",
   "since": "2026-12-10T03:00:41Z",
-  "machine": {"at": "2026-12-10T03:00:42Z", "cpuPct": 8.2, "memTotal": 16498810880, "cpus": 16, "memFree": 5127974912, "diskFree": 17921048576}
+  "machine": {"at": "2026-12-10T03:00:42Z", "cpuPct": 8.2, "memTotal": 16498810880, "cpus": 16, "memFree": 5127974912, "runtimeMax": 8249405440, "diskFree": 17921048576}
 }
 ```
 
@@ -262,7 +269,7 @@ Its config is `boxwake.json`, beside the tray's `boxtray.json` (`%APPDATA%\agent
 - `since` is when this waker first saw the runtime in that state, so it starts over when the
   waker restarts.
 - `machine` is the whole machine's load, read when someone asks: CPU over 200 ms, the CPU
-  count, physical memory, and free disk. It is left out when it can't be read. It is what a
+  count, physical memory, the most memory WSL's VM may have (`runtimeMax`), and free disk. It is left out when it can't be read. It is what a
   run is fitted against ([What a run may take](#what-a-run-may-take)).
 - One reading, good or failed, answers every caller for 5 seconds after it ends. A failed one
   is written to the log.

@@ -42,7 +42,10 @@ type Machine struct {
 	CPUs     int       `json:"cpus,omitempty"` // logical CPUs
 	MemTotal int64     `json:"memTotal"`       // bytes
 	MemFree  int64     `json:"memFree"`        // bytes
-	DiskFree int64     `json:"diskFree"`       // bytes free where the runtime keeps its disk
+	// RuntimeMax is the most memory the runtime may have when it is up: WSL's VM is capped
+	// well below the machine (half of it by default). 0 when the waker can't tell.
+	RuntimeMax int64 `json:"runtimeMax,omitempty"`
+	DiskFree   int64 `json:"diskFree"` // bytes free where the runtime keeps its disk
 }
 
 // State is GET /v1/state's answer.
@@ -164,6 +167,9 @@ func (c Client) Wake(ctx context.Context, every time.Duration, sleep func(contex
 			return st, fmt.Errorf("the start failed: %s", st.Reason)
 		case Off:
 			// The waker dropped the start: it restarted, or something shut the runtime down.
+			if st.Reason != "" {
+				return st, fmt.Errorf("the runtime is off, and no start is under way: %s", st.Reason)
+			}
 			return st, errors.New("the runtime is off again, and no start is under way")
 		}
 		// Starting, or Stopping: an idle shutdown was under way when the start was asked

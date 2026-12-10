@@ -70,5 +70,31 @@ func vmCaps(out []byte, cpus int, memory int64) (int, int64) {
 	return cpus, memory
 }
 
+// wslMemory is the most memory WSL's VM may have on a machine with total bytes of RAM, given
+// the text of %USERPROFILE%\.wslconfig (empty when there is none): its [wsl2] memory= key, and
+// otherwise WSL's default, half the machine. A value it can't read is taken as the default.
+func wslMemory(cfg string, total int64) int64 {
+	section := ""
+	for _, line := range strings.Split(cfg, "\n") {
+		line = strings.TrimSpace(strings.TrimPrefix(line, "\ufeff"))
+		if strings.HasPrefix(line, "[") {
+			section = strings.ToLower(line)
+			continue
+		}
+		key, val, ok := strings.Cut(line, "=")
+		if !ok || section != "[wsl2]" || !strings.EqualFold(strings.TrimSpace(key), "memory") {
+			continue
+		}
+		// WSL writes sizes as 8GB or 512MB, and means powers of two.
+		val = strings.ToUpper(strings.TrimSpace(val))
+		for suffix, mult := range map[string]int64{"GB": 1 << 30, "MB": 1 << 20} {
+			if n, err := strconv.ParseInt(strings.TrimSuffix(val, suffix), 10, 64); err == nil && strings.HasSuffix(val, suffix) && n > 0 {
+				return min(n*mult, total)
+			}
+		}
+	}
+	return total / 2
+}
+
 // vmRead is the shell line whose output vmCaps reads.
 const vmRead = "nproc; grep MemTotal: /proc/meminfo"

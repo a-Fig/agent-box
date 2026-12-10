@@ -106,6 +106,27 @@ func TestDistroListed(t *testing.T) {
 	}
 }
 
+// WSL's VM may have what .wslconfig's [wsl2] memory says, and half the machine without it.
+func TestWSLMemoryReadsTheOwnersCeiling(t *testing.T) {
+	const total = 16 << 30
+	for name, c := range map[string]struct {
+		cfg  string
+		want int64
+	}{
+		"no file":                 {"", 8 << 30},
+		"no memory key":           {"[wsl2]\r\nswap=4GB\r\n", 8 << 30},
+		"a ceiling in GB":         {"\ufeff[wsl2]\r\nmemory=6GB\r\n[experimental]\r\nsparseVhd=true\r\n", 6 << 30},
+		"in MB, spaced, any case": {"[WSL2]\n Memory = 4096mb \n", 4 << 30},
+		"more than the machine":   {"[wsl2]\nmemory=64GB\n", total},
+		"another section's key":   {"[experimental]\nmemory=2GB\n", 8 << 30},
+		"a value nobody can read": {"[wsl2]\nmemory=lots\n", 8 << 30},
+	} {
+		if got := wslMemory(c.cfg, total); got != c.want {
+			t.Errorf("%s: wslMemory = %d, want %d", name, got, c.want)
+		}
+	}
+}
+
 // The caps asked of Incus stay inside what the distro has: 3/4 of its memory, twice its CPUs.
 func TestVMCapsHoldTheCapsInsideTheDistro(t *testing.T) {
 	for name, c := range map[string]struct {

@@ -270,6 +270,9 @@ func (r *winReader) Machine(ctx context.Context) (wake.Machine, error) {
 		return wake.Machine{}, fmt.Errorf("GlobalMemoryStatusEx: %w", err)
 	}
 	m.MemTotal, m.MemFree = int64(mem.totalPhys), int64(mem.availPhys)
+	// Read, never written: the file is the owner's, and every distro's.
+	cfg, _ := os.ReadFile(filepath.Join(os.Getenv("USERPROFILE"), ".wslconfig"))
+	m.RuntimeMax = wslMemory(string(cfg), m.MemTotal)
 
 	free, err := r.diskFree()
 	if err != nil {

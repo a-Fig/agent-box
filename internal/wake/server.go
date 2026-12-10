@@ -75,6 +75,10 @@ const IdleAfter = 2 * time.Minute
 // something: how a waker's Reader tells that answer from a boxd that couldn't be asked.
 const ExitHolds = 3
 
+// droppedFor is how long the state says why a start that waited out a shutdown never came:
+// long enough for the caller that waited, and gone before it reads as the host's standing.
+const droppedFor = time.Minute
+
 // idlePoll is how often the waker asks a runtime that is up whether it holds anything.
 const idlePoll = 30 * time.Second
 
@@ -117,7 +121,9 @@ type Server struct {
 	stopping  bool      // an idle shutdown is under way
 	stopSince time.Time // when it began
 	wantStart bool      // a start was asked for during it, and follows it
-	wantSize  mode.Size // the size that start's run asked for
+	wantSize  mode.Size // the size that start's run asked for; the largest, when several asked
+	dropped   string    // why the start that was to follow the last shutdown didn't; cleared by the next start
+	droppedAt time.Time // when; the state says why for droppedFor
 	budget    Budget    // what the machine had for boxes when the start under way began
 
 	refusedMu sync.Mutex
@@ -288,6 +294,11 @@ func (s *Server) readLocked(ctx context.Context) (State, error) {
 		// A failed start stays the answer until the next start, or until the runtime is up.
 		// Since is that failure's time, so box's pause after it counts from the latest one.
 		st.Runtime, st.Reason, st.Since = Failed, s.failed, s.failedAt
+	case !up && now.Sub(s.droppedAt) < droppedFor:
+		st.Reason = s.dropped // for the caller who waited through the shutdown
+	}
+	if up {
+		s.dropped = ""
 	}
 	if s.last.Runtime == st.Runtime && st.Runtime != Failed {
 		st.Since = s.last.Since
@@ -327,7 +338,11 @@ func (s *Server) start(ctx context.Context, size mode.Size) (State, error) {
 		if why := m.Fits(size); why != "" {
 			return State{}, &BusyError{Why: why}
 		}
-		s.wantStart, s.wantSize = true, size
+		// Several runs may ask during one shutdown: the largest is the one checked after it.
+		if held, _ := mode.ParseBytes(s.wantSize.Memory); !s.wantStart || need(size) > held {
+			s.wantSize = size
+		}
+		s.wantStart = true
 		return s.stoppingState(), nil
 	}
 	// A fresh look, whatever the last reading said: the caller is about to act on it.
@@ -350,10 +365,16 @@ func (s *Server) start(ctx context.Context, size mode.Size) (State, error) {
 		s.logf("boxwake: no start: %s", why)
 		return State{}, &BusyError{Why: why}
 	}
-	s.starting, s.startSince, s.failed = true, s.now().UTC(), ""
+	s.starting, s.startSince, s.failed, s.dropped = true, s.now().UTC(), "", ""
 	s.budget = st.Machine.Budget()
 	go s.runStart()
 	return s.startingState(), nil
+}
+
+// need is a size's memory in bytes.
+func need(sz mode.Size) int64 {
+	n, _ := mode.ParseBytes(sz.Memory)
+	return n
 }
 
 func (s *Server) sleep(ctx context.Context, d time.Duration) error {
@@ -414,7 +435,11 @@ func (s *Server) runStart() {
 	budget := s.budget
 	s.mu.Unlock()
 	if cpus, memory := budget.Caps(); err == nil && cpus > 0 {
-		if lerr := s.Read.Limit(ctx, cpus, memory); lerr != nil {
+		// Its own time: a runtime that turned ready late has used up the start's.
+		lctx, lcancel := context.WithTimeout(context.Background(), readTimeout)
+		lerr := s.Read.Limit(lctx, cpus, memory)
+		lcancel()
+		if lerr != nil {
 			s.logf("boxwake: the boxes' caps couldn't be set to %d CPUs (limits.cpu) and %s, and stay as they were: %v", cpus, mode.FormatBytes(memory), lerr)
 		} else {
 			s.logf("boxwake: boxes capped at %d CPUs (limits.cpu) and %s for this start", cpus, mode.FormatBytes(memory))
@@ -542,7 +567,7 @@ func (s *Server) shutDown() {
 	cancelUp()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	want := s.wantStart
+	want, wantSize := s.wantStart, s.wantSize
 	s.stopping, s.wantStart, s.idleSince, s.at = false, false, time.Time{}, time.Time{}
 	down := stopped || upErr == nil && !upNow
 	if down {
@@ -555,8 +580,14 @@ func (s *Server) shutDown() {
 		rctx, cancel := context.WithTimeout(context.Background(), readTimeout)
 		m, err := s.Read.Machine(rctx)
 		cancel()
-		if err != nil || m.Fits(s.wantSize) != "" {
-			s.logf("boxwake: no start after the shutdown: the machine has no room for the run now")
+		if err != nil {
+			s.dropped = "the machine's free memory and CPU can't be read"
+		} else if why := m.Fits(wantSize); why != "" {
+			s.dropped = "its machine is in use: " + why
+		}
+		if s.dropped != "" {
+			s.droppedAt = s.now()
+			s.logf("boxwake: no start after the shutdown: %s", s.dropped)
 			return
 		}
 		s.budget = m.Budget()
