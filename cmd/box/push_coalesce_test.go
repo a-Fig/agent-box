@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 )
 
 // Three runs of thread-1 end together; one of thread-2 ends too.
@@ -75,5 +76,47 @@ func TestFailedTurnLeavesEveryEndOwed(t *testing.T) {
 		if e.a.exists(job, ".notified") || e.a.exists(job, ".sending") {
 			t.Errorf("%s: notified %v, sending lease %v", job, e.a.exists(job, ".notified"), e.a.exists(job, ".sending"))
 		}
+	}
+}
+
+// Two watchers deliver at once: the one whose wait ends first takes the
+// other's end into its turn, and the other sends nothing.
+func TestTwoWatchersShareOneTurn(t *testing.T) {
+	e := newPushEnv(t, &fakePC{t: t}, "thread-1")
+	a := saveRun(t, e.a, runA, "go test ./internal/...")
+	endA := endRun(t, e.a, runA, 0)
+	b := saveRun(t, e.a, runB, "go vet ./...")
+	endB := endRun(t, e.a, runB, 1)
+	slow := *e.a
+	slow.WatchPoll = 300 * time.Millisecond // B's watcher is still in its wait when A's sends
+	done := make(chan error, 1)
+	go func() { done <- slow.deliver(context.Background(), b, endB) }()
+	if err := e.a.deliver(context.Background(), a, endA); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatalf("B's watcher: %v", err)
+	}
+	if e.push.count() != 1 || !strings.Contains(e.push.sent[0].msg, runB) {
+		t.Fatalf("%d pushes, want one telling both", e.push.count())
+	}
+}
+
+// A watcher that finds its end's sending lease held by another watcher's turn
+// says so, so it looks again later instead of leaving the end unwatched.
+func TestWatcherWhoseEndIsBeingSentElsewhereLooksAgain(t *testing.T) {
+	e := newPushEnv(t, &fakePC{t: t}, "thread-1")
+	b := saveRun(t, e.a, runB, "go vet ./...")
+	endB := endRun(t, e.a, runB, 1)
+	token, err := e.a.acquireLease(context.Background(), runB, ".sending", sendLease)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.a.deliver(context.Background(), b, endB); !errors.Is(err, errSentElsewhere) || e.push.count() != 0 {
+		t.Fatalf("deliver = %v, %d pushes", err, e.push.count())
+	}
+	e.a.releaseLease(runB, ".sending", token)
+	if err := e.a.deliver(context.Background(), b, endB); err != nil || e.push.count() != 1 {
+		t.Fatalf("after the other send gave up: %v, %d pushes", err, e.push.count())
 	}
 }

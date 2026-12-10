@@ -1174,6 +1174,9 @@ func (a *App) keepDelivering(ctx context.Context, rec jobRecord, end jobEnd) err
 	for {
 		err := a.deliver(ctx, rec, end)
 		if err == nil || ctx.Err() != nil || !a.Now().Before(until) {
+			if errors.Is(err, errSentElsewhere) {
+				return nil // that send has it; reconcile picks it up if it fails
+			}
 			return err
 		}
 		if !a.sleepUnlessWoken(ctx, rec.Job, wait) {
@@ -1509,24 +1512,29 @@ func (a *App) deliver(ctx context.Context, rec jobRecord, end jobEnd) error {
 	if a.exists(rec.Job, ".notified") || a.heldBySupersede(rec.Job) {
 		return nil
 	}
+	// Wait before taking the sending lease, so another watcher of this thread
+	// that finishes its wait first can take this end into its turn (#517).
+	// The hook's grace is that wait when the hook runs; the .watch lease,
+	// still held, keeps reconcile from starting a second watcher meanwhile.
+	if a.waitForHook(ctx, rec) {
+		return nil // the agent has it, mid-turn from the hook
+	}
+	if !a.hookActive(rec.Thread) && !a.sleep(ctx, coalesceWait) {
+		return ctx.Err()
+	}
 	token, err := a.acquireLease(ctx, rec.Job, ".sending", sendLease)
 	if err != nil {
+		if errors.Is(err, errLeaseHeld) && !a.exists(rec.Job, ".notified") {
+			return errSentElsewhere // another watcher's turn is carrying it
+		}
 		if errors.Is(err, errLeaseHeld) {
 			return nil
 		}
 		return err
 	}
 	defer a.releaseLease(rec.Job, ".sending", token)
-	if a.exists(rec.Job, ".notified") || a.waitForHook(ctx, rec) {
-		return nil // the agent has it, from box_job or mid-turn from the hook
-	}
-	// The hook's grace is a wait too; without it, give other results of this
-	// thread that end about now the chance to go in the same turn (#517).
-	if !a.hookActive(rec.Thread) && !a.sleep(ctx, coalesceWait) {
-		return ctx.Err()
-	}
-	if a.exists(rec.Job, ".notified") {
-		return nil
+	if a.exists(rec.Job, ".notified") || a.heldBySupersede(rec.Job) {
+		return nil // box_job, the hook, another watcher's turn, or a rerun has it
 	}
 	msg, folded := a.pushMessage(rec, end)
 	others := a.takeOwedEnds(ctx, rec)
@@ -1549,6 +1557,11 @@ func (a *App) deliver(ctx context.Context, rec jobRecord, end jobEnd) error {
 	}
 	return nil
 }
+
+// errSentElsewhere is deliver finding its end's sending lease held, most
+// likely by another watcher's turn (#517): keepDelivering looks again later,
+// so the end isn't left without a watcher if that send fails.
+var errSentElsewhere = errors.New("another send holds this result")
 
 // coalesceWait is how long a watcher waits before it sends, for other results
 // of its thread to go in the same turn.
