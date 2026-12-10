@@ -68,6 +68,12 @@ func configuredController() (*controllerConfig, string, error) {
 	return &cfg, token, nil
 }
 
+// hostTokenPath is the controller's host token on this laptop: setup keeps it beside the client
+// token, which controller.json's token_file names and which needn't be beside controller.json.
+func hostTokenPath(clientTokenFile string) string {
+	return filepath.Join(filepath.Dir(clientTokenFile), "controller-host-token")
+}
+
 type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) {

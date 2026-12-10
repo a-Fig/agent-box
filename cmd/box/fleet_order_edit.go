@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net/http"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -21,17 +20,16 @@ import (
 const hostTokenMissing = "this laptop has no host token (controller-host-token, which box setup writes where the fleet controller was set up)"
 
 // hostTokenClient is the manager's client with the host token, or nil when this laptop has none.
-// box setup keeps the two tokens side by side, wherever controller.json's token_file is.
 func (a *App) hostTokenClient() (*controller.Client, error) {
 	client, err := a.configuredControllerClient()
 	if err != nil || client == nil {
 		return nil, err
 	}
 	cfg, _, err := configuredController()
-	if err != nil {
+	if err != nil || cfg == nil {
 		return nil, err
 	}
-	raw, err := os.ReadFile(filepath.Join(filepath.Dir(cfg.TokenFile), "controller-host-token"))
+	raw, err := os.ReadFile(hostTokenPath(cfg.TokenFile))
 	if os.IsNotExist(err) {
 		return nil, nil
 	}
