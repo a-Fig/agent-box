@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -150,6 +151,27 @@ func TestConnectionsOrder(t *testing.T) {
 	}
 	if _, err := call("order", `{}`); err == nil {
 		t.Fatal("an order with no hosts was taken: it would clear the list")
+	}
+}
+
+// The host token is looked for beside the client token, which needn't be where controller.json is.
+func TestHostTokenIsBesideTheClientToken(t *testing.T) {
+	a, dir, _, _, _, url := orderEditApp(t, nil, false)
+	tokens := t.TempDir()
+	for name, token := range map[string]string{"controller-client-token": "client-secret", "controller-host-token": "host-secret"} {
+		if err := os.WriteFile(filepath.Join(tokens, name), []byte(token), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	b, _ := json.Marshal(controllerConfig{URL: url, TokenFile: filepath.Join(tokens, "controller-client-token")})
+	if err := os.WriteFile(filepath.Join(dir, "controller.json"), b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if o := a.pageOrder(context.Background()); o == nil || o.Why != "" {
+		t.Fatalf("order %+v", o)
+	}
+	if _, err := a.saveOrder(context.Background(), map[string]int{"pc": 1}); err != nil {
+		t.Fatal(err)
 	}
 }
 
