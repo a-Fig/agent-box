@@ -85,11 +85,31 @@ func (a *App) fleetStatus(ctx context.Context, dir string, listOnly bool) (Statu
 			break
 		}
 	}
+	// The manager's tier list, read while the hosts are probed, as box reads it when it routes a
+	// run; without hosts.json nothing is routed, so nothing is read.
+	var order fleetOrder
+	var ordered bool
+	done := make(chan struct{})
+	if len(hosts) > 0 {
+		go func() { order, ordered = a.managerFleetOrder(ctx); close(done) }()
+	} else {
+		close(done)
+	}
 	if selected < 0 && (!listOnly || len(hosts) == 0) {
 		selected = len(hosts)
 		hosts = append(hosts, fleetHost{Name: a.Remote, Remote: a.Remote, Project: a.Project})
 	}
-	return a.probeFleetWithMode(ctx, dir, hosts, selected, visible, listOnly), nil
+	s := a.probeFleetWithMode(ctx, dir, hosts, selected, visible, listOnly)
+	<-done
+	if ordered {
+		for i := range min(len(s.Hosts), len(hosts)) {
+			if p, ok := order.priority(hosts[i]); ok {
+				s.Hosts[i].Priority = p
+			}
+		}
+		s.Order = order.source(hosts[:min(len(hosts), visible)])
+	}
+	return s, nil
 }
 
 func (a *App) probeFleet(ctx context.Context, dir string, hosts []fleetHost, selected, visible int) StatusReport {

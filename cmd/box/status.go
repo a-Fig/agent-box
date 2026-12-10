@@ -36,11 +36,13 @@ type StatusReport struct {
 	Room        string     `json:"room"` // like "1 large, or 2 medium, or 4 small"; "none (disk: 205GiB of 210GiB allocated)"; "no limit"
 	// GPU is "free", "free, but no room ...", "in use: job X",
 	// "unavailable: ..." (My PC) or gpuNone.
-	GPU             string                    `json:"gpu"`
-	Repo            string                    `json:"repo,omitempty"`    // when run in a git repo
-	RepoBox         *RepoBox                  `json:"repoBox,omitempty"` // the repo's own box, when it exists
-	Update          string                    `json:"update,omitempty"`  // a newer stable release is out than this box
-	Hosts           []fleetHostStatus         `json:"hosts,omitempty"`
+	GPU     string            `json:"gpu"`
+	Repo    string            `json:"repo,omitempty"`    // when run in a git repo
+	RepoBox *RepoBox          `json:"repoBox,omitempty"` // the repo's own box, when it exists
+	Update  string            `json:"update,omitempty"`  // a newer stable release is out than this box
+	Hosts   []fleetHostStatus `json:"hosts,omitempty"`
+	// Order is where the hosts' order came from, when the fleet manager's tier list set it.
+	Order           *orderSource              `json:"order,omitempty"`
 	LastSeen        *time.Time                `json:"lastSeen,omitempty"`
 	LastState       *dash.State               `json:"lastState,omitempty"`
 	LastStateStale  bool                      `json:"lastStateStale,omitempty"`
@@ -620,6 +622,7 @@ func firstLine(s string) string {
 func writeStatus(w io.Writer, s StatusReport) {
 	if len(s.Hosts) > 0 {
 		writeFleet(w, s.Hosts)
+		writeOrder(w, s.Order)
 		fmt.Fprintf(w, "selected host %s: ", s.Remote)
 	}
 	fmt.Fprintln(w, s.Advice)

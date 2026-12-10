@@ -68,6 +68,10 @@ func (a *App) runDispatch(ctx context.Context, o RunOpts, sz mode.Size) (JobResu
 		}
 		return r, err
 	}
+	if o.Host == "" {
+		// A pinned run goes to its host whatever the order, so only a routed one reads the list.
+		targets = a.applyFleetOrder(ctx, targets)
+	}
 	return a.runFleet(ctx, o, sz, targets)
 }
 
