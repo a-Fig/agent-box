@@ -1,6 +1,7 @@
 package main
 
 import (
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -771,13 +772,13 @@ func TestPickFleetHostPriority(t *testing.T) {
 	})
 }
 
-// An overflow host takes only runs no always-on host can start, whatever its
-// priority, and never takes a queued run (#439).
+// Priority alone orders hosts, overflow or not (Tyler, 2026-12-10: the list is
+// absolute); an overflow host never takes a queued run (#439).
 func TestPickOverflowHost(t *testing.T) {
 	medium := pickTestSize(t, "medium")
 	pc := readyHost("pc", "pc", mode.Project)
 	laptop := readyHost("laptop", "laptop", mode.Project)
-	laptop.Host.Role, laptop.Priority = roleOverflow, 10
+	laptop.Host.Role, laptop.Priority = roleOverflow, overflowPriority
 	full := pc
 	full.Sizes = testSizes(0, 0, 0, 0)
 	mypc := pc
@@ -785,14 +786,19 @@ func TestPickOverflowHost(t *testing.T) {
 	req := pickRequest{Size: medium, ExplicitSize: true, Queue: true}
 
 	if p := pickFleetHost([]fleetCandidate{laptop, pc}, req); p.Action != pickStart || p.Host.Name != "pc" {
-		t.Errorf("room on the PC: %+v", p)
+		t.Errorf("room on the PC, laptop at the default priority: %+v", p)
+	}
+	first := laptop
+	first.Priority = 1
+	if p := pickFleetHost([]fleetCandidate{pc, first}, req); p.Action != pickStart || p.Host.Name != "laptop" {
+		t.Errorf("laptop raised above the PC: %+v", p)
 	}
 	for name, always := range map[string]fleetCandidate{"full": full, "My PC": mypc} {
 		if p := pickFleetHost([]fleetCandidate{always, laptop}, req); p.Action != pickStart || p.Host.Name != "laptop" {
 			t.Errorf("PC %s: %+v", name, p)
 		}
 	}
-	busyLaptop := laptop
+	busyLaptop := first // even when it is first in the list
 	busyLaptop.Sizes = testSizes(0, 0, 0, 0)
 	if p := pickFleetHost([]fleetCandidate{full, busyLaptop}, req); p.Action != pickQueue || p.Host.Name != "pc" {
 		t.Errorf("both full: queues on the PC, not the overflow host: %+v", p)
@@ -802,25 +808,28 @@ func TestPickOverflowHost(t *testing.T) {
 	}
 }
 
-// Overflow hosts are probed last, and not at all when an always-on host can start the run.
-func TestOverflowHostsProbedLast(t *testing.T) {
-	pc := fleetHost{Name: "pc", Remote: "pc", Project: mode.Project}
-	laptop := fleetHost{Name: "laptop", Remote: "laptop", Project: mode.Project, Priority: 5, Role: roleOverflow}
-	modal := fleetHost{Name: "modal", Kind: hostKindModal, Priority: -1}
-	tiers := fleetPriorityTiers([]fleetHost{laptop, pc, modal})
-	if len(tiers) != 3 || tiers[0][0].Name != "pc" || tiers[1][0].Name != "modal" || tiers[2][0].Name != "laptop" {
-		t.Fatalf("tiers = %v", tiers)
+// An overflow host with no priority of its own comes after a cloud host's
+// default -1; an explicit priority wins (#439).
+func TestOverflowDefaultPriority(t *testing.T) {
+	a, _ := testApp(&fakePC{t: t})
+	dir := t.TempDir()
+	path := dir + "/hosts.json"
+	write := func(s string) {
+		if err := os.WriteFile(path, []byte(s), 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
-	cands := []fleetCandidate{{Host: pc, Reachable: true}}
-	if needsLowerTierProbe(fleetPick{Action: pickStart, Host: pc}, cands, []fleetHost{laptop}) {
-		t.Error("probed the overflow host though the PC can start the run")
+	write(`{"hosts":[{"name":"pc","remote":"pc"},{"name":"laptop","remote":"laptop","role":"overflow"},{"name":"set","remote":"set","role":"overflow","priority":3}]}`)
+	hosts, err := a.readHosts(path, dir)
+	if err != nil || len(hosts) != 3 || hosts[0].Priority != 0 || hosts[1].Priority != overflowPriority || hosts[2].Priority != 3 {
+		t.Fatalf("hosts = %+v, %v", hosts, err)
 	}
-	if !needsLowerTierProbe(fleetPick{Action: pickQueue, Host: pc}, cands, []fleetHost{laptop}) {
-		t.Error("didn't probe the overflow host when the PC could only queue")
+	if overflowPriority >= -1 {
+		t.Errorf("the default puts overflow at %d, not after cloud's -1", overflowPriority)
 	}
-	// Without an overflow host the tiers are as before.
-	if got := fleetPriorityTiers([]fleetHost{pc, modal}); len(got) != 2 || got[0][0].Name != "pc" {
-		t.Fatalf("tiers without overflow = %v", got)
+	write(`{"hosts":[{"name":"m","kind":"modal","endpoint":"https://r.example.com","token_file":"t.json","role":"overflow"}]}`)
+	if _, err := a.readHosts(path, dir); err == nil || !strings.Contains(err.Error(), "on a PC") {
+		t.Errorf("role on a cloud host: %v", err)
 	}
 }
 
@@ -834,9 +843,6 @@ func TestResolveFleetTargetsKeepsRole(t *testing.T) {
 	targets, bypass, err := resolveFleetTargets(def, configured, "", "")
 	if err != nil || bypass || len(targets) != 2 || targets[0].overflow() || !targets[1].overflow() {
 		t.Fatalf("targets = %+v, %v, %v", targets, bypass, err)
-	}
-	if tiers := fleetPriorityTiers(targets); len(tiers) != 2 || tiers[1][0].Name != "laptop" {
-		t.Fatalf("tiers from resolved targets = %v", tiers)
 	}
 	pinned, _, err := resolveFleetTargets(def, configured, "laptop", "")
 	if err != nil || len(pinned) != 1 || !pinned[0].overflow() {

@@ -53,7 +53,7 @@ type connField struct {
 
 var (
 	priorityField = connField{Flag: "priority", Label: "Priority", Type: "number", About: "Higher goes first. box picks among the hosts with the highest priority that have room, and only then looks lower."}
-	roleField     = connField{Flag: "role", Label: "Role", Type: "choice", Default: "always-on", Choices: [][2]string{{"always-on", "Always on"}, {roleOverflow, "Overflow"}}, About: "An overflow host takes only runs no always-on host can start now, whatever its priority, and never a queued run."}
+	roleField     = connField{Flag: "role", Label: "Role", Type: "choice", Default: "always-on", Choices: [][2]string{{"always-on", "Always on"}, {roleOverflow, "Overflow"}}, About: "An overflow host never takes a queued run, and with no priority of its own it comes after cloud hosts (priority -2). Its priority decides its place like any host's."}
 	modalFields   = []connField{
 		{Flag: "cap", Label: "Monthly cap (USD)", Type: "number", Default: "25", About: "At the cap the runner turns new runs away to your other hosts. Modal's Starter plan includes $30 of credit a month."},
 		{Flag: "mode", Label: "Mode", Type: "choice", Default: cloudModeFunction, Choices: [][2]string{{cloudModeFunction, "Function"}, {cloudModeSandbox, "Sandbox"}}, About: "Function bills Modal's 1x rate. Sandbox bills about 3x for CPU and memory, and keeps a job's files so box pull works."},

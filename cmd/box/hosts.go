@@ -28,15 +28,21 @@ type fleetHost struct {
 	TokenFile    string `json:"token_file,omitempty"`
 	Mode         string `json:"mode,omitempty"`
 	ControllerID string `json:"controller_id,omitempty"`
-	// Role is "" (always-on, like the PC) or roleOverflow: a host used only when no
-	// always-on host can start a run now, which never takes a queued run (#439).
+	// Role is "" (always-on, like the PC) or roleOverflow: a host its owner lent for
+	// overflow, which never takes a queued run and, with no priority set, sits below
+	// cloud hosts (overflowPriority). Priority alone orders hosts (#439).
 	Role string `json:"role,omitempty"`
 }
 
 // roleOverflow is the role of a host its owner set aside for overflow (#439).
 const roleOverflow = "overflow"
 
-// overflow says whether the host is used only when no always-on host can start a run.
+// overflowPriority is an overflow host's priority when hosts.json sets none: below a cloud
+// host's default -1, so the list goes PC, Modal, then the overflow host (#439, Tyler's
+// 2026-12-10 call that the priority list is absolute). An explicit priority always wins.
+const overflowPriority = -2
+
+// overflow says whether the host's owner lent it for overflow: it takes no queued runs.
 func (h fleetHost) overflow() bool { return h.Role == roleOverflow }
 
 type rawFleetHost struct {
@@ -109,6 +115,8 @@ func (a *App) readHosts(path, configDir string) ([]fleetHost, error) {
 			}
 			if raw.Priority != nil {
 				host.Priority = *raw.Priority
+			} else if host.Role == roleOverflow {
+				host.Priority = overflowPriority
 			}
 		} else {
 			if host.Name == "" {

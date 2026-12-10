@@ -517,10 +517,6 @@ func canQueueOnHost(c fleetCandidate, why string, sz mode.Size) (bool, string) {
 }
 
 func betterStart(a, b hostEval) bool {
-	// An overflow host takes only what no always-on host can start (#439).
-	if ao, bo := a.candidate.Host.overflow(), b.candidate.Host.overflow(); ao != bo {
-		return !ao
-	}
 	if a.candidate.Priority != b.candidate.Priority {
 		return a.candidate.Priority > b.candidate.Priority
 	}
