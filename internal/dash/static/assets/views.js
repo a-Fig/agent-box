@@ -226,9 +226,11 @@ function confirmDialog({ title, body, action, danger = true, run, valid = () => 
 function openDialog(scrim, valid, goneText) {
   const opener = document.activeElement?.closest?.("[data-key]")?.dataset.key;
   const close = () => {
+    if (!scrim.isConnected) return;
     scrim.remove();
     document.removeEventListener("keydown", onKey);
-    dialog = null;
+    // A late close of a dialog another has replaced leaves that one's entry alone.
+    if (dialog?.close === close) dialog = null;
     const back = opener && document.querySelector(`[data-key="${CSS.escape(opener)}"]`);
     (back || document.querySelector(".content"))?.focus?.({ preventScroll: true });
   };
@@ -370,6 +372,152 @@ function portDialog(b) {
 
 function extendBox(b, hours) {
   act([boxKeyOf("ext", b), boxKeyOf("ext", b) + "-" + hours], () => post("/api/boxes/" + encodeURIComponent(b.name) + "/extend", { hours, createdAt: b.createdAt }, b.machine), (box) => box?.name && S.boxes.set(box.machine + "/" + box.name, box));
+}
+
+// New box (#462): box new from the page, and a service box (#463), box service add. box app's
+// window.boxConnections runs them on the laptop (cmd/box/connections.go) with box's own checks,
+// reclaim and refusals; a browser tab has no laptop to run them on, so the button is only in box
+// app. They go to the laptop's default PC, as box new does.
+const inApp = () => typeof window.boxConnections === "function";
+const NEW_TTLS = [
+  ["1h", "1 hour"],
+  ["2h", "2 hours"],
+  ["4h", "4 hours"],
+  ["8h", "8 hours"],
+  ["24h", "1 day"],
+];
+
+function newBoxDialog() {
+  const pcs = [...S.machines.values()].filter((m) => m.config?.sizes?.length);
+  // The GPU only when every PC has one: the page can't tell which is the laptop's default.
+  const gpu = pcs.length > 0 && pcs.every((m) => m.config.gpu);
+  const specs = pcs[0]?.config.sizes || [];
+  let kind = "box";
+  let size = "medium";
+  let boxSize = size; // what Box had, back when Service is left
+  let running = false;
+  const seg = (label, items, pick) => {
+    const btns = items.map(([id, text]) => h("button", { type: "button", "data-id": id, onclick: () => pick(id) }, text));
+    return { el: h("div", { class: "segmented", role: "group", "aria-label": label }, btns), set: (id) => btns.forEach((b) => b.setAttribute("aria-pressed", b.dataset.id === id ? "true" : "false")), btns };
+  };
+  const sizeAbout = h("span", { class: "row-description" });
+  const sizes = seg(
+    "Size",
+    [["small", "Small"], ["medium", "Medium"], ["large", "Large"], ...(gpu ? [["gpu", "GPU"]] : [])],
+    (id) => pickSize(id),
+  );
+  const pickSize = (id) => {
+    size = id;
+    sizes.set(id);
+    const s = specs.find((x) => (id === "gpu" ? x.gpu : x.name === id && !x.gpu));
+    const what = s ? plural(s.sharedCpus, "CPU") + " in Shared (" + s.fullCpus + " in Full), " + bytes(s.memory) + " of memory." : "";
+    sizeAbout.textContent = id === "gpu" ? what + " Holds the PC's GPU until it goes; agents' GPU runs wait meanwhile." : what;
+  };
+  const kinds = seg(
+    "Kind",
+    [["box", "Box"], ["service", "Service"]],
+    (id) => pickKind(id),
+  );
+  const input = (name, label, props = {}) => h("input", { type: "text", name, "aria-label": label, autocomplete: "off", spellcheck: "false", ...props });
+  const name = input("name", "Name", { maxlength: 63 });
+  const ttl = h("select", { name: "ttl", "aria-label": "Keep it for" }, NEW_TTLS.map(([v, label]) => h("option", { value: v, selected: v === "2h" }, label)));
+  const command = input("command", "Command", { placeholder: "docker run --rm -p 8080:8080 my/image" });
+  const port = input("port", "Port", { inputmode: "numeric", maxlength: 5, placeholder: "8080" });
+  const reason = input("reason", "Why", { maxlength: 300, spellcheck: "true" });
+  const field = (label, el, about) => h("label", { class: "new-field" }, h("span", { class: "row-title" }, label), h("span", { class: "field" }, el), about ? h("span", { class: "row-description" }, about) : null);
+  const intro = h("p");
+  const ttlField = field("Keep it for", ttl);
+  const nameAbout = h("span", { class: "row-description" });
+  const nameField = h("label", { class: "new-field" }, h("span", { class: "row-title" }, "Name"), h("span", { class: "field" }, name), nameAbout);
+  const serviceFields = [field("Command", command, "Stays in the foreground; it is started again whenever it exits or the box starts."), field("Port", port, "Optional: published to your tailnet, as box expose does.")];
+  const pickKind = (id) => {
+    const was = kind;
+    kind = id;
+    kinds.set(id);
+    const svc = id === "service";
+    intro.replaceChildren(
+      ...(svc
+        ? ["A box that never expires and keeps one command running, as ", h("code", null, "box service add"), " makes one: a small server several devices share."]
+        : ["A box on the PC that stays until it expires, as ", h("code", null, "box new"), " makes one. Agents can use it by name."]),
+    );
+    ttlField.hidden = svc;
+    for (const f of serviceFields) f.hidden = !svc;
+    name.placeholder = svc ? "like search" : "made up if empty";
+    nameAbout.textContent = svc ? "Its address and box rm use it." : "";
+    nameAbout.hidden = !svc;
+    // A service can't hold the GPU, and is small unless asked.
+    for (const b of sizes.btns) b.hidden = svc && b.dataset.id === "gpu";
+    if (svc && was !== "service") boxSize = size;
+    pickSize(svc ? (size === "gpu" || size === "medium" ? "small" : size) : boxSize);
+    if (!running) go.replaceChildren(svc ? "Start service" : "Make box");
+  };
+  const err = h("p", { class: "row-error", role: "alert", tabindex: -1, hidden: true });
+  const go = h("button", { class: "btn btn-sm btn-primary", type: "submit" });
+  // Cancel and Escape work mid-run too: box goes on, and its answer comes as a toast.
+  const cancel = h("button", { class: "btn btn-sm btn-ghost", type: "button", onclick: () => close() }, "Cancel");
+  const idle = () => {
+    running = false;
+    go.disabled = false;
+    go.replaceChildren(kind === "service" ? "Start service" : "Make box");
+  };
+  const fail = (text) => {
+    err.textContent = text;
+    err.hidden = false;
+    err.focus();
+  };
+  const submit = async (e) => {
+    e.preventDefault();
+    if (running) return;
+    const svc = kind === "service";
+    const n = name.value.trim();
+    if (n && !/^[a-z][a-z0-9-]{0,62}$/.test(n)) return fail("A name is lowercase letters, digits and hyphens, starting with a letter.");
+    if (svc && !n) return fail("A service needs a name.");
+    if (svc && !command.value.trim()) return fail("A service needs a command to run.");
+    const p = port.value.trim();
+    if (svc && p && !(/^[0-9]+$/.test(p) && +p >= 1 && +p <= 65535)) return fail("A port is a number from 1 to 65535.");
+    const why = reason.value.trim();
+    if (why && why.length < 10) return fail("A reason is 10 to 300 characters, or none.");
+    err.hidden = true;
+    running = true;
+    go.disabled = true;
+    go.replaceChildren(icon("retry", "spin"), svc ? "Starting…" : "Making…");
+    const values = svc ? { size, command: command.value.trim(), port: p, reason: why } : { size, ttl: ttl.value, reason: why };
+    try {
+      const r = await window.boxConnections(svc ? "service" : "new", JSON.stringify({ name: n, values }));
+      if (!r?.ok) throw new Error(r?.error || "box didn't make it.");
+      close();
+      // A service says where it answers, or that its address is still coming.
+      const at = svc ? (r.log || "").split("\n").find((l) => /^https:\/\/|publish/i.test(l)) : "";
+      toast((svc ? "Service " : "Box ") + (r.name || n) + (svc ? " is running." : " is up.") + (at ? " " + at : ""));
+    } catch (e2) {
+      const text = String(e2?.message || e2);
+      if (!scrim.isConnected) return toast(text, true);
+      idle();
+      fail(text);
+    }
+  };
+  const scrim = h(
+    "div",
+    { class: "scrim", onclick: (e) => e.target === scrim && close() },
+    h(
+      "form",
+      { class: "dialog", role: "dialog", "aria-modal": "true", "aria-labelledby": "dlg-t", novalidate: true, onsubmit: submit },
+      h("h2", { id: "dlg-t" }, "New box"),
+      kinds.el,
+      intro,
+      h("div", { class: "new-field" }, h("span", { class: "row-title" }, "Size"), sizes.el, sizeAbout),
+      ttlField,
+      nameField,
+      serviceFields,
+      field("Why", reason, "Optional. The PC's owner sees it."),
+      err,
+      h("div", { class: "dialog-actions" }, cancel, go),
+    ),
+  );
+  pickKind("box");
+  idle();
+  const close = openDialog(scrim, () => true, "");
+  kinds.btns[0].focus();
 }
 
 // The queue (docs/queue.md): runs that couldn't start yet wait in boxd's line and start when their
@@ -936,7 +1084,13 @@ const boxes = {
       h(
         "div",
         { class: "page" },
-        h("div", { class: "page-head" }, h("p", null, "Linux boxes on the PC that agents run their tests and builds in. A box is deleted when it expires; extend one an agent still needs. Open one to see its jobs.")),
+        h(
+          "div",
+          // conn-head: the intro beside a button, as on Connections.
+          { class: "page-head conn-head" },
+          h("p", null, "Linux boxes on the PC that agents run their tests and builds in. A box is deleted when it expires; extend one an agent still needs. Open one to see its jobs."),
+          inApp() ? h("button", hint("Make a box by hand, as box new does, to hold room for an agent or to get the GPU; or a service box that keeps a small server running.", { class: "btn btn-sm btn-outline", type: "button", "data-key": "box-new", onclick: newBoxDialog }), icon("plus"), "New box") : null,
+        ),
         bx.length ? h("div", { class: "group" }, bx.map((b) => boxRow(b, true))) : empty("box", "No boxes", "Agents make them with box run or box new. Nothing is using the PC now."),
       ),
     );

@@ -206,11 +206,13 @@ The same set everywhere, since everywhere is the same page.
 | Delete a box | `incus delete --force`. The page confirms only when a job on that box is starting, running or paused, or ended within the last 2 minutes (#247); otherwise the first click deletes. boxd rechecks on an unconfirmed request and refuses with the warning when work appeared after the page's last update |
 | Publish or close a box's port | sets `user.box.port` on the box, or clears it for port 0, as `box expose` does (#460, [ports.md](ports.md)). From the box's opened row on Boxes; the page asks for the port first. Not on Cloudflare: the controller doesn't carry it |
 | Extend a box | adds 1h, 4h or 24h to `user.expires` and holds the box until then (`user.box.hold-until`): a job's end or a launch short of room won't take that time (#198) |
+| Make a box or a service box | **New box** on Boxes, in box app only (#462, #463). **Box**: size (GPU when every PC has one), time to keep it, an optional name and reason, as `box new`. **Service**: name, size (no GPU), command, optional port to publish, reason, as `box service add` ([services.md](services.md)). box app runs the same `box` code on the laptop through `window.boxConnections`, so the room, My PC and GPU checks, the spare-box reclaim and the refusals are box's own; the dialog stays open until box answers and says a refusal in plain words. A browser tab has no laptop to run it on and shows no button. It goes to the laptop's default PC, as `box new` does |
 | Move a queued job to the front | reorders boxd's queue (docs/queue.md) |
 | Cancel a queued job | takes it out of the queue and deletes its snapshot, after a confirm on the page |
 
-- **Not in the first version:** stop or start a box (a stopped box still holds the caps), creating
-  boxes or running commands. Agents run work; the page watches and steers.
+- **Not on the page:** stop or start a box (a stopped box still holds the caps) or run commands.
+  Agents run work; the page watches and steers. Making a box by hand is the exception (#462): to
+  hold room for an agent ahead of time, or to get the GPU.
 - **Release memory stays tray-only**, because it stops `boxd` itself, briefly.
 
 ### The mode handshake

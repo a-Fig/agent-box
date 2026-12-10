@@ -68,6 +68,10 @@ func (a *App) ServiceAdd(ctx context.Context, name, size, reason string, port in
 	if sz.GPU {
 		return errors.New("a service box can't have the GPU: one GPU box runs at a time, and My PC stops it")
 	}
+	// The tray would freeze it mid-setup, which then waits out its timeouts (#463).
+	if a.mode(ctx) == "mypc" {
+		return errMyPC{a.Remote}
+	}
 	var extra []string
 	if reason != "" {
 		extra = append(extra, "-c", reasonKey+"="+reason)

@@ -157,3 +157,43 @@ func TestServiceAddTakesTheCommandAfterTheDashes(t *testing.T) {
 		}
 	}
 }
+
+func TestConnectionsServiceRunsBoxServiceAdd(t *testing.T) {
+	a, f, install, _ := serviceApp(t, nil)
+	a.dashboardURL = "https://pc.example.ts.net"
+	a.HTTP = func(r *http.Request) (*http.Response, error) {
+		body := `{"boxes":[{"name":"search","port":8080,"publicPort":7800,"service":true}]}`
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
+	}
+	call := a.connectionsCall(context.Background())
+	got, err := call("service", `{"name":"search","values":{"command":"docker run --rm -p 8080:8080 some/image","port":"8080","reason":"Search MCP the laptop and phone share."}}`)
+	if res, ok := got.(connResult); err != nil || !ok || !res.OK {
+		t.Fatalf("service = %+v, %v", got, err)
+	}
+	cfg := f.inst("pc:search").Config
+	if cfg[jobrun.ServiceKey] != "true" || cfg[jobrun.PortKey] != "8080" || cfg[reasonKey] != "Search MCP the laptop and phone share." {
+		t.Fatalf("config %v", cfg)
+	}
+	// The page's command is one shell string, run as written.
+	if n := len(*install); n == 0 || (*install)[n-2] != "docker run --rm -p 8080:8080 some/image" {
+		t.Fatalf("install %q", *install)
+	}
+	// A name is never read as a flag, and a service needs a name and a command.
+	for arg, want := range map[string]string{
+		`{"name":"--size=large","values":{"command":"true"}}`:       "bad box name",
+		`{"values":{"command":"true"}}`:                             "needs a name",
+		`{"name":"web"}`:                                            "needs a command",
+		`{"name":"web","values":{"command":"true","port":"80000"}}`: "1 to 65535",
+	} {
+		if got, _ := call("service", arg); got.(connResult).OK || !strings.Contains(got.(connResult).Error, want) {
+			t.Errorf("%s = %+v", arg, got)
+		}
+	}
+	// In My PC a service is refused before anything launches, as box new is.
+	launches := len(f.launches)
+	f.mode = "mypc"
+	got, _ = call("service", `{"name":"other","values":{"command":"true"}}`)
+	if res := got.(connResult); res.OK || !strings.Contains(res.Error, "My PC mode") || len(f.launches) != launches {
+		t.Fatalf("service in My PC = %+v, %d launches", res, len(f.launches)-launches)
+	}
+}
