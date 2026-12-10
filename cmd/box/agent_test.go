@@ -686,16 +686,28 @@ type fakeAgents struct {
 func (f *fakeAgents) Run(_ context.Context, c Cmd) (Result, error) {
 	name := strings.TrimSuffix(filepath.Base(c.Name), ".exe")
 	f.calls = append(f.calls, name+" "+strings.Join(c.Args, " "))
+	// Claude Code's user scope is per config directory, which CLAUDE_CONFIG_DIR picks.
+	key := name + strings.Join(c.Env, " ")
 	switch c.Args[1] {
 	case "add":
-		f.registered[name] = true
+		f.registered[key] = true
 	case "remove":
-		if !f.registered[name] {
+		if !f.registered[key] {
 			return Result{Code: 1, Stderr: "No MCP server named box"}, nil
 		}
-		delete(f.registered, name)
+		delete(f.registered, key)
 	}
 	return Result{}, nil
+}
+
+// has says whether name's CLI has box registered in any config directory.
+func (f *fakeAgents) has(name string) bool {
+	for k := range f.registered {
+		if strings.HasPrefix(k, name) {
+			return true
+		}
+	}
+	return false
 }
 
 // isolateHome points every home and config variable at a temp folder, so
@@ -738,11 +750,10 @@ func TestJoinAndLeave(t *testing.T) {
 	if err := join(context.Background(), c, false); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{
-		"claude mcp remove --scope user box",
-		"claude mcp add --scope user box -- " + exe + " mcp",
-		"claude mcp remove --scope user box",
-		"claude mcp add --scope user box -- " + exe + " mcp",
+	// Once for each Claude folder, ~/.claude and CLAUDE_CONFIG_DIR's, each time.
+	var want []string
+	for range 4 {
+		want = append(want, "claude mcp remove --scope user box", "claude mcp add --scope user box -- "+exe+" mcp")
 	}
 	if fmt.Sprint(agents.calls) != fmt.Sprint(want) {
 		t.Errorf("calls =\n%q\nwant\n%q", agents.calls, want)
@@ -755,7 +766,8 @@ func TestJoinAndLeave(t *testing.T) {
 	}
 	if s := out.String(); !strings.Contains(s, "codex: not installed, skipped") ||
 		!strings.Contains(s, "antigravity: not installed, skipped") ||
-		!strings.Contains(s, "claude: registered MCP server box (user scope)") ||
+		!strings.Contains(s, "claude ("+configDir+"): registered MCP server box (user scope)") ||
+		!strings.Contains(s, "claude ("+filepath.Join(home, ".claude")+"): registered MCP server box (user scope)") ||
 		!strings.Contains(s, "set up: claude; skipped, not installed: codex, antigravity") {
 		t.Errorf("report =\n%s", s)
 	}
@@ -767,7 +779,7 @@ func TestJoinAndLeave(t *testing.T) {
 	if err := join(context.Background(), c, true); err != nil {
 		t.Fatal(err)
 	}
-	if agents.registered["claude"] {
+	if agents.has("claude") {
 		t.Error("still registered after leave")
 	}
 	for _, p := range skillsAt {
@@ -775,7 +787,7 @@ func TestJoinAndLeave(t *testing.T) {
 			t.Errorf("%s still there after leave", filepath.Dir(p))
 		}
 	}
-	if s := out.String(); !strings.Contains(s, "claude: removed MCP server box") {
+	if s := out.String(); !strings.Contains(s, "claude ("+configDir+"): removed MCP server box") {
 		t.Errorf("leave report =\n%s", s)
 	}
 }
@@ -1119,7 +1131,7 @@ func TestJoinSetsUpOnlyInstalledAgents(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(home, ".claude")); !os.IsNotExist(err) {
 		t.Errorf("join made ~/.claude beside CLAUDE_CONFIG_DIR: %v", err)
 	}
-	if !agents.registered["claude"] {
+	if !agents.has("claude") {
 		t.Error("claude mcp add didn't run")
 	}
 }

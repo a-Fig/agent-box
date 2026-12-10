@@ -7,6 +7,8 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"slices"
+	"strings"
 )
 
 // Cmd is one external command (incus or git).
@@ -14,6 +16,7 @@ type Cmd struct {
 	Name   string
 	Args   []string
 	Env    []string  // added to the inherited environment
+	Unset  []string  // names taken out of the inherited environment
 	Dir    string    // working directory; "" is the current one
 	Stdin  io.Reader // optional input for the command
 	Stdout io.Writer // when set, stdout streams here instead of into Result.Stdout
@@ -39,8 +42,12 @@ func (execRunner) Run(ctx context.Context, c Cmd) (Result, error) {
 	cmd.Dir = c.Dir
 	hideWindow(cmd)
 	cmd.Stdin = c.Stdin
-	if len(c.Env) > 0 {
-		cmd.Env = append(os.Environ(), c.Env...)
+	if len(c.Env) > 0 || len(c.Unset) > 0 {
+		env := os.Environ()
+		for _, k := range c.Unset {
+			env = slices.DeleteFunc(env, func(kv string) bool { return strings.EqualFold(strings.SplitN(kv, "=", 2)[0], k) })
+		}
+		cmd.Env = append(env, c.Env...)
 	}
 	var out, errb bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errb

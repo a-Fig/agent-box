@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/a-Fig/agent-box/skills"
@@ -66,14 +67,77 @@ func agentCLIs(exe string) []agentCLI {
 	}
 }
 
-// claudeDirs are Claude Code's config directories: ~/.claude and, when set,
-// $CLAUDE_CONFIG_DIR.
+// claudeDirs are Claude Code's config directories: ~/.claude, $CLAUDE_CONFIG_DIR when set, and
+// the home of each Claude provider T3 Code is set up with (#466), which its sessions use as
+// CLAUDE_CONFIG_DIR whatever the environment join runs in says.
 func (c joinConfig) claudeDirs() []string {
 	dirs := []string{filepath.Join(c.Home, ".claude")}
-	if c.ClaudeConfigDir != "" && !strings.EqualFold(filepath.Clean(c.ClaudeConfigDir), filepath.Clean(dirs[0])) {
-		dirs = append(dirs, filepath.Clean(c.ClaudeConfigDir))
+	add := func(d string) {
+		if d == "" {
+			return
+		}
+		d = filepath.Clean(d)
+		for _, have := range dirs {
+			if strings.EqualFold(have, d) {
+				return
+			}
+		}
+		dirs = append(dirs, d)
+	}
+	add(c.ClaudeConfigDir)
+	for _, d := range c.t3ClaudeHomes() {
+		add(d)
 	}
 	return dirs
+}
+
+// t3ClaudeHomes are the homePath of each claudeAgent provider in T3 Code's settings.json.
+func (c joinConfig) t3ClaudeHomes() []string {
+	t3Home := c.T3Home
+	if t3Home == "" && c.Home != "" {
+		t3Home = filepath.Join(c.Home, ".t3")
+	}
+	if t3Home == "" {
+		return nil
+	}
+	b, err := os.ReadFile(filepath.Join(t3Home, "userdata", "settings.json"))
+	if err != nil {
+		return nil
+	}
+	var s struct {
+		ProviderInstances map[string]struct {
+			Driver string `json:"driver"`
+			Config struct {
+				HomePath string `json:"homePath"`
+			} `json:"config"`
+		} `json:"providerInstances"`
+	}
+	if json.Unmarshal(bytes.TrimPrefix(b, utf8BOM), &s) != nil {
+		return nil
+	}
+	var homes []string
+	for _, p := range s.ProviderInstances {
+		if p.Driver == "claudeAgent" && p.Config.HomePath != "" {
+			homes = append(homes, p.Config.HomePath)
+		}
+	}
+	slices.Sort(homes)
+	return homes
+}
+
+// claudeDefault says how claude mcp is pointed at config directory d: ~/.claude is Claude Code's
+// default, used with CLAUDE_CONFIG_DIR unset, and keeps its user-scope servers in ~/.claude.json;
+// any other directory is CLAUDE_CONFIG_DIR, with them in its own .claude.json (claudeMCPFile).
+func (c joinConfig) claudeDefault(d string) bool {
+	def := filepath.Join(c.Home, ".claude")
+	return strings.EqualFold(d, def) && !strings.EqualFold(filepath.Clean(c.ClaudeConfigDir), def)
+}
+
+func (c joinConfig) claudeMCPFile(d string) string {
+	if c.claudeDefault(d) {
+		return filepath.Join(c.Home, ".claude.json")
+	}
+	return filepath.Join(d, ".claude.json")
 }
 
 // codexHome is Codex's home: $CODEX_HOME, else ~/.codex.
@@ -317,36 +381,60 @@ func join(ctx context.Context, c joinConfig, leave bool) error {
 		}
 		if !onPath {
 			setUp = append(setUp, a.name+" (skill only)")
-			if !leave {
+			if leave {
+				fmt.Fprintf(c.Out, "%s: %s isn't on PATH, so an MCP server box registered with it stays; %s %s removes it\n",
+					a.name, a.name, a.name, quoteArgs(a.remove))
+			} else {
 				fmt.Fprintf(c.Out, "%s: %s isn't on PATH, so the MCP server isn't registered; with it on PATH, run box join again or %s %s\n",
 					a.name, a.name, a.name, quoteArgs(a.add))
 			}
 			continue
 		}
 		setUp = append(setUp, a.name)
-		// Removing first makes join repeatable: add refuses an existing name.
-		rm, err := c.R.Run(ctx, Cmd{Name: bin, Args: a.remove})
-		if err != nil {
-			errs = append(errs, fmt.Errorf("%s: %w", a.name, err))
-			continue
-		}
-		if leave {
-			if rm.Code == 0 {
-				fmt.Fprintf(c.Out, "%s: removed MCP server box\n", a.name)
-			} else {
-				fmt.Fprintf(c.Out, "%s: MCP server box wasn't registered\n", a.name)
+		// Claude Code's user scope is per config directory, so claude mcp runs once for each,
+		// pointed at it; Codex has one.
+		targets := []Cmd{{Name: bin}}
+		if a.name == "claude" {
+			targets = nil
+			for _, d := range f.claudeDirs {
+				t := Cmd{Name: bin, Env: []string{"CLAUDE_CONFIG_DIR=" + d}}
+				if c.claudeDefault(d) {
+					t = Cmd{Name: bin, Unset: []string{"CLAUDE_CONFIG_DIR"}}
+				}
+				targets = append(targets, t)
 			}
-			continue
 		}
-		res, err := c.R.Run(ctx, Cmd{Name: bin, Args: a.add})
-		if err == nil && res.Code != 0 {
-			err = fmt.Errorf("%s %s: %s", a.name, strings.Join(a.add[:2], " "), firstLine(res.Stderr+res.Stdout))
+		for i, t := range targets {
+			label := a.name
+			if a.name == "claude" && len(targets) > 1 {
+				label = a.name + " (" + f.claudeDirs[i] + ")"
+			}
+			// Removing first makes join repeatable: add refuses an existing name.
+			t.Args = a.remove
+			rm, err := c.R.Run(ctx, t)
+			if err != nil {
+				errs = append(errs, fmt.Errorf("%s: %w", label, err))
+				continue
+			}
+			if leave {
+				if rm.Code == 0 {
+					fmt.Fprintf(c.Out, "%s: removed MCP server box\n", label)
+				} else {
+					fmt.Fprintf(c.Out, "%s: MCP server box wasn't registered\n", label)
+				}
+				continue
+			}
+			t.Args = a.add
+			res, err := c.R.Run(ctx, t)
+			if err == nil && res.Code != 0 {
+				err = fmt.Errorf("%s %s: %s", a.name, strings.Join(a.add[:2], " "), firstLine(res.Stderr+res.Stdout))
+			}
+			if err != nil {
+				errs = append(errs, fmt.Errorf("%s: %w", label, err))
+				continue
+			}
+			fmt.Fprintf(c.Out, "%s: registered MCP server box (user scope): %s mcp\n", label, c.Exe)
 		}
-		if err != nil {
-			errs = append(errs, fmt.Errorf("%s: %w", a.name, err))
-			continue
-		}
-		fmt.Fprintf(c.Out, "%s: registered MCP server box (user scope): %s mcp\n", a.name, c.Exe)
 	}
 	if len(f.agHomes) == 0 {
 		fmt.Fprintf(c.Out, "antigravity: not installed, skipped\n")
