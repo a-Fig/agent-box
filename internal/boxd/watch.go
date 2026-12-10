@@ -179,7 +179,8 @@ func (w *Watcher) Poll(ctx context.Context) {
 	defer w.mu.Unlock()
 	w.polled = true
 	// A control wrote the project since this poll read it: proj is older than
-	// machine, so the machine waits for the next poll (#298).
+	// what the control put in machine, so those fields stay as they are until
+	// the next poll (#298). The rest, room above all, is still this poll's.
 	fresh := w.projWrites == writes
 	if fresh {
 		w.Hist.SetDays(historyDays(proj.Config)) // before the jobs: applyJobs asks which are too old
@@ -202,9 +203,7 @@ func (w *Watcher) Poll(ctx context.Context) {
 		boxes[in.Name] = w.box(now, in)
 	}
 	w.applyBoxes(now, ins, boxes)
-	if fresh {
-		w.applyMachine(now, ins, proj, boxes)
-	}
+	w.applyMachine(now, ins, proj, boxes, !fresh)
 	if now.Sub(w.sampled) >= SampleEvery {
 		w.sampled = now
 		w.sample(now, ins, boxes)
@@ -648,7 +647,10 @@ func incusTrue(v string) bool {
 	return false
 }
 
-func (w *Watcher) applyMachine(now time.Time, ins []Instance, proj Project, boxes map[string]dash.Box) {
+// keepControls keeps the fields controls write to the project (the name, the
+// update setting, a mode request, history days) as machine has them, for a
+// poll that read the project before a control wrote it (#298).
+func (w *Watcher) applyMachine(now time.Time, ins []Instance, proj Project, boxes map[string]dash.Box, keepControls bool) {
 	cfg := proj.Config
 	m := dash.Machine{ID: w.MachineID, Name: w.MachineName, Reachable: true, Mode: cfg[mode.ProjectModeKey],
 		Boxd: w.Version, Config: HostConfig(w.HasGPU != nil && w.HasGPU()), NoTray: w.NoTray}
@@ -711,6 +713,9 @@ func (w *Watcher) applyMachine(now time.Time, ins []Instance, proj Project, boxe
 		m.Enforcer = e
 	}
 	m.HistoryDays = historyDays(cfg)
+	if keepControls {
+		m.Name, m.Updates, m.ModeRequested, m.HistoryDays = w.machine.Name, w.machine.Updates, w.machine.ModeRequested, w.machine.HistoryDays
+	}
 	m.Caps, m.Allocated, m.Room = allot(cfg, proj, ins)
 	if w.WSLMemory != nil {
 		m.WSLMemory = w.WSLMemory()
