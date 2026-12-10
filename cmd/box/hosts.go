@@ -29,8 +29,8 @@ type fleetHost struct {
 	Mode         string `json:"mode,omitempty"`
 	ControllerID string `json:"controller_id,omitempty"`
 	// Role is "" (always-on, like the PC) or roleOverflow: a host its owner lent for
-	// overflow, which never takes a queued run and, with no priority set, sits below
-	// cloud hosts (overflowPriority). Priority alone orders hosts (#439).
+	// overflow, which never takes a queued run and, with no priority set, comes after
+	// always-on hosts and before cloud ones (overflowPriority). Priority orders hosts (#439).
 	Role string `json:"role,omitempty"`
 }
 
@@ -40,10 +40,15 @@ const roleOverflow = "overflow"
 // roleAlwaysOn is the default role spelled out, as --role and the page name it.
 const roleAlwaysOn = "always-on"
 
-// overflowPriority is an overflow host's priority when hosts.json sets none: below a cloud
-// host's default -1, so the list goes PC, Modal, then the overflow host (#439, Tyler's
-// 2026-12-10 call that the priority list is absolute). An explicit priority always wins.
-const overflowPriority = -2
+// overflowPriority and cloudPriority are an overflow host's and a cloud host's priority when
+// hosts.json sets none. The list is absolute (Tyler, 2026-12-10), and by default a free
+// overflow host comes before metered cloud: always-on hosts (0), then overflow (-1), then cloud
+// (-2). An explicit priority always wins. box setup modal wrote -1 before this, so an older
+// Modal entry ties with an overflow host, and betterStart gives the tie to the overflow host.
+const (
+	overflowPriority = -1
+	cloudPriority    = -2
+)
 
 // overflow says whether the host's owner lent it for overflow: it takes no queued runs.
 func (h fleetHost) overflow() bool { return h.Role == roleOverflow }
@@ -151,8 +156,9 @@ func (a *App) readHosts(path, configDir string) ([]fleetHost, error) {
 			if raw.Priority != nil {
 				host.Priority = *raw.Priority
 			} else {
-				// Cost-safety default: overflow cloud hosts never beat owned priority-0 hardware unless configured.
-				host.Priority = -1
+				// Cost-safety default: metered cloud never beats owned hardware, an overflow host
+				// included, unless configured.
+				host.Priority = cloudPriority
 			}
 		}
 		if host.ControllerID != "" && !controller.ValidHostID(host.ControllerID) {

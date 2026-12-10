@@ -517,7 +517,7 @@ func mergeModalHost(hostsPath, remote, project, name, endpoint, tokenFile, mode 
 		set(h, "token_file", tokenFile)
 		set(h, "mode", mode)
 		if _, ok := h["priority"]; !ok {
-			set(h, "priority", -1)
+			set(h, "priority", cloudPriority)
 		}
 		found = true
 	}
@@ -528,7 +528,7 @@ func mergeModalHost(hostsPath, remote, project, name, endpoint, tokenFile, mode 
 		set(h, "endpoint", endpoint)
 		set(h, "token_file", tokenFile)
 		set(h, "mode", mode)
-		set(h, "priority", -1)
+		set(h, "priority", cloudPriority)
 		hosts = append(hosts, h)
 	}
 	after, err = hostsFileBytes(top, hosts)

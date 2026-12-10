@@ -808,8 +808,8 @@ func TestPickOverflowHost(t *testing.T) {
 	}
 }
 
-// An overflow host with no priority of its own comes after a cloud host's
-// default -1; an explicit priority wins (#439).
+// An overflow host with no priority of its own comes after always-on hosts and
+// before cloud ones (Tyler: free before metered); an explicit priority wins (#439).
 func TestOverflowDefaultPriority(t *testing.T) {
 	a, _ := testApp(&fakePC{t: t})
 	dir := t.TempDir()
@@ -824,8 +824,8 @@ func TestOverflowDefaultPriority(t *testing.T) {
 	if err != nil || len(hosts) != 3 || hosts[0].Priority != 0 || hosts[1].Priority != overflowPriority || hosts[2].Priority != 3 {
 		t.Fatalf("hosts = %+v, %v", hosts, err)
 	}
-	if overflowPriority >= -1 {
-		t.Errorf("the default puts overflow at %d, not after cloud's -1", overflowPriority)
+	if !(0 > overflowPriority && overflowPriority > cloudPriority) {
+		t.Errorf("defaults: overflow %d, cloud %d; want always-on (0), then overflow, then cloud", overflowPriority, cloudPriority)
 	}
 	write(`{"hosts":[{"name":"m","kind":"modal","endpoint":"https://r.example.com","token_file":"t.json","role":"overflow"}]}`)
 	if _, err := a.readHosts(path, dir); err == nil || !strings.Contains(err.Error(), "on a PC") {
@@ -847,5 +847,30 @@ func TestResolveFleetTargetsKeepsRole(t *testing.T) {
 	pinned, _, err := resolveFleetTargets(def, configured, "laptop", "")
 	if err != nil || len(pinned) != 1 || !pinned[0].overflow() {
 		t.Fatalf("pinned = %+v, %v", pinned, err)
+	}
+}
+
+// By default the list is always-on, overflow, then cloud; a Modal entry an
+// older box setup wrote at -1 ties with an overflow host, which wins (#439).
+func TestOverflowBeforeCloudByDefault(t *testing.T) {
+	medium := pickTestSize(t, "medium")
+	pc := readyHost("pc", "pc", mode.Project)
+	pc.Sizes = testSizes(0, 0, 0, 0) // full
+	laptop := readyHost("laptop", "laptop", mode.Project)
+	laptop.Host.Role, laptop.Priority = roleOverflow, overflowPriority
+	modal := fleetCandidate{Host: fleetHost{Name: "modal", Kind: hostKindModal}, Priority: cloudPriority, Reachable: true, Mode: string(mode.Full), Sizes: testSizes(4, 4, 4, 0)}
+	req := pickRequest{Size: medium, ExplicitSize: true, Queue: true}
+	if p := pickFleetHost([]fleetCandidate{pc, modal, laptop}, req); p.Action != pickStart || p.Host.Name != "laptop" {
+		t.Errorf("defaults: %+v", p)
+	}
+	old := modal
+	old.Priority = -1 // written by box setup modal before this change
+	if p := pickFleetHost([]fleetCandidate{pc, old, laptop}, req); p.Action != pickStart || p.Host.Name != "laptop" {
+		t.Errorf("an older Modal entry at -1: %+v", p)
+	}
+	busy := laptop
+	busy.Sizes = testSizes(0, 0, 0, 0)
+	if p := pickFleetHost([]fleetCandidate{pc, old, busy}, req); p.Action != pickStart || p.Host.Name != "modal" {
+		t.Errorf("overflow host full: %+v", p)
 	}
 }

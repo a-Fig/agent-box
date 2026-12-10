@@ -182,7 +182,7 @@ func TestConnectionsListsKindsAndRunnerValues(t *testing.T) {
 		t.Fatalf("list: %+v", l)
 	}
 	c := l.Connections[0]
-	if c.Kind != "modal" || c.State != "ok" || c.Values["cap"] != "25" || c.Values["max-concurrent"] != "4" || c.Values["max-timeout"] != "1h" || c.Values["mode"] != "function" || c.Values["priority"] != "-1" || c.Values["paused"] != "false" {
+	if c.Kind != "modal" || c.State != "ok" || c.Values["cap"] != "25" || c.Values["max-concurrent"] != "4" || c.Values["max-timeout"] != "1h" || c.Values["mode"] != "function" || c.Values["priority"] != "-2" || c.Values["paused"] != "false" {
 		t.Fatalf("connection: %+v", c)
 	}
 	if !strings.Contains(c.Line, "$3.16 of $25.00 this month") {

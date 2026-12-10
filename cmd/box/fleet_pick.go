@@ -520,6 +520,13 @@ func betterStart(a, b hostEval) bool {
 	if a.candidate.Priority != b.candidate.Priority {
 		return a.candidate.Priority > b.candidate.Priority
 	}
+	// At equal priority a free overflow host comes before metered cloud: an older Modal entry
+	// keeps the -1 box setup wrote, which an overflow host's default now equals (#439).
+	if ao, bo := a.candidate.Host.overflow(), b.candidate.Host.overflow(); ao != bo {
+		if ac, bc := a.candidate.Host.Kind != "", b.candidate.Host.Kind != ""; ac != bc {
+			return ao
+		}
+	}
 	// A running job holds the checkout lock on an otherwise reusable box.
 	aBusy, bBusy := a.startAff == affinityRepoBusy, b.startAff == affinityRepoBusy
 	if aBusy != bBusy {
