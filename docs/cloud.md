@@ -310,8 +310,9 @@ a Worker's queue (press them again if a host hadn't taken them).
 
 Each host still learns the new URL by hand, one `controller` block per host, because box can't
 write a host's `/etc/agent-box`. The carry ends with the hosts in `hosts.json` that the new
-manager hasn't heard from lately: the ones still to change, and any that are off or asleep. Until a host is changed, the pause
-button on its dashboard writes to the old manager, where box no longer looks.
+manager hasn't heard from lately: the ones still to change, and any already changed that are off
+or asleep. Until a host is changed, the pause button on its dashboard writes to the old manager,
+where box no longer looks.
 
 The cloud pause is kept in `/var/lib/agent-box/cloud-pause.json`, and host notes (#478) in
 `/var/lib/agent-box/notes.json`. `"pause_file"` and `"notes_file"` in the `manager` block move
