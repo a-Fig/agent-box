@@ -20,6 +20,9 @@
 #                     and boxd. A host already on a tailnet gets these steps without the flag.
 #   --remote NAME     the client's name for this host (default pc, which box uses without BOX_REMOTE)
 #   --host ADDR       the address clients reach this host at (default its tailnet name, else its main IP)
+#   --overflow        an overflow host (docs/overflow.md): a machine someone also uses, whose
+#                     runtime is off until a run wakes it. boxd gets "role": "overflow", there is
+#                     no tray, and on WSL the caps are sized from the machine, not the PC's.
 #   --new-client      make a client token even though a restricted client is already trusted
 #   --build-base      build the `agent-base` image if it does not exist
 #   --rebuild-base    build it again even if it exists
@@ -38,10 +41,12 @@ TAILSCALE=0
 REMOTE=pc
 HOST_ADDR=
 NEW_CLIENT=0
+OVERFLOW=0
 
 while [ $# -gt 0 ]; do
   case "$1" in
     --new-client) NEW_CLIENT=1 ;;
+    --overflow) OVERFLOW=1 ;;
     --build-base) BUILD_BASE=1 ;;
     --rebuild-base) BUILD_BASE=1; REBUILD=1 ;;
     --tailscale) TAILSCALE=1 ;;
@@ -124,7 +129,9 @@ done
 # and the caps follow the machine. A box counts against limits.cpu at its Full CPUs (medium: 4)
 # but runs on half that in Shared, so 2 x nproc lets boxes fill the CPUs. 3/4 of RAM leaves the
 # rest to the host. A small box is 2GiB and 18GiB of disk, and the cache volume 30GiB.
-if [ "$WSL" -eq 1 ]; then
+# An overflow host's WSL distro is on someone's own machine, with no tray: it is sized like a
+# server, from what WSL gives the distro.
+if [ "$WSL" -eq 1 ] && [ "$OVERFLOW" -eq 0 ]; then
   d_cpu=24; d_mem=12GiB; d_boxes=10; d_disk=210GiB; d_pool=200GiB
 else
   mem_gib=$(awk '/^MemTotal:/ { printf "%d", $2 * 3 / 4 / 1048576 }' /proc/meminfo)
@@ -608,9 +615,14 @@ else
 d = json.load(sys.stdin); u = d.get("User", {}).get(str(d["Self"].get("UserID", "")), {})
 print(u.get("LoginName", "") if not d["Self"].get("Tags") else "")' 2>/dev/null || true)
       if [ -n "$owner" ]; then owners="[\"$owner\"]"; else owners="[]"; fi
-      printf '{"owners": %s, "listen": "127.0.0.1:7766"}\n' "$owners" > /etc/agent-box/boxd.json
+      role=""
+      [ "$OVERFLOW" -eq 0 ] || role=', "role": "overflow"'
+      printf '{"owners": %s, "listen": "127.0.0.1:7766"%s}\n' "$owners" "$role" > /etc/agent-box/boxd.json
       chmod 0644 /etc/agent-box/boxd.json
       [ -n "$owner" ] || note "WARNING: no tailnet login found; add owners to /etc/agent-box/boxd.json by hand"
+    elif [ "$OVERFLOW" -eq 1 ] && ! grep -q '"role" *: *"overflow"' /etc/agent-box/boxd.json; then
+      # An existing config is its owner's: it is never rewritten.
+      note 'WARNING: /etc/agent-box/boxd.json has no "role": "overflow": add it by hand, or the short teardown and the idle shutdown stay off'
     fi
     systemctl daemon-reload
     systemctl enable agent-box-boxd.service >/dev/null 2>&1
@@ -701,8 +713,17 @@ else
   For another client, rerun with --new-client (--host if the address is wrong).
 EOF
 fi
-[ "$REMOTE" = pc ] || printf '  box uses the remote named pc unless BOX_REMOTE=%s is set for it.\n' "$REMOTE"
-if [ "$WSL" -eq 1 ]; then
+if [ "$OVERFLOW" -eq 1 ]; then
+  cat <<EOF
+
+  Then name it as an overflow host in the client's hosts.json. install-pc.ps1 -Overflow prints
+  the waker's address:
+    box hosts set $REMOTE --remote $REMOTE --role overflow --wake https://<this machine>.<tailnet>.ts.net:7790
+EOF
+elif [ "$REMOTE" != pc ]; then
+  printf '  box uses the remote named pc unless BOX_REMOTE=%s is set for it.\n' "$REMOTE"
+fi
+if [ "$WSL" -eq 1 ] && [ "$OVERFLOW" -eq 0 ]; then
   cat <<'EOF'
 
   Tray on the PC (admin). It must use a DIFFERENT client cert than agents:

@@ -131,7 +131,7 @@ func main() {
 	}
 	w := &boxd.Watcher{Version: ver, Queue: queue, Priority: cfg.Priority, Overflow: cfg.Role == boxd.RoleOverflow, Whois: boxd.TailscaleWhois,
 		Incus: boxd.NewSocket(*socket, mode.Project), Hist: hist, Now: time.Now,
-		MachineID: cfg.MachineID, MachineName: cfg.MachineName, WSLMemory: wslMemory, HasGPU: hasGPU, NoTray: !inWSL(), Logf: log.Printf,
+		MachineID: cfg.MachineID, MachineName: cfg.MachineName, WSLMemory: wslMemory, HasGPU: hasGPU, NoTray: !inWSL() || cfg.Role == boxd.RoleOverflow, Logf: log.Printf,
 	}
 	w.Ports = &boxd.Ports{Owners: cfg.Owners, File: filepath.Join(filepath.Dir(cfg.HistoryDir), "ports.json"), Logf: log.Printf}
 	go w.Ports.Run(ctx, w.Instances)

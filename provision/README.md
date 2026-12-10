@@ -16,6 +16,12 @@ It ends by printing the line a client runs, such as `echo <fingerprint> | incus 
 
 With no tray, the mode is Shared for good: each box runs on its size's Shared CPUs. Caps are sized from the machine unless set: `limits.cpu` 2 x `nproc` (a box counts at its Full CPUs but runs on half), `limits.memory` 3/4 of RAM (set once), `limits.instances` that divided by 2GiB (at most 10), `limits.disk` 18GiB a box plus the 30GiB cache, and a btrfs pool of 80% of the free disk under `/var/lib` (at most 200GiB). The pool must be at least 60GiB, the cache and one medium box, so a host needs 75GiB free; with 6GiB of RAM the memory cap is 4GiB, one medium box. `AGENTS_CPU_CAP`, `AGENTS_MEM_CAP`, `AGENTS_MAX_BOXES`, `AGENTS_DISK_CAP` and `AGENTS_POOL_SIZE` override them. GPU boxes need WSL, so they don't start here. Incus listens on `:8443` on every interface, guarded by client certificates.
 
+## A machine lent as an overflow host
+
+`install-pc.ps1 -Overflow` sets up a Windows machine its owner also uses: a distro that is off
+until a run wakes it, with `.wslconfig` left alone and no keep-alive task or tray.
+`../docs/overflow.md` has the steps and what it leaves on the machine.
+
 ## A Windows gaming PC: order
 
 1. **`bootstrap-ssh.ps1`** (Admin PowerShell on the PC, once). Gives the laptop SSH over the tailnet.

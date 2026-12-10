@@ -4,9 +4,9 @@ An overflow host is a machine someone also uses, lent for runs the always-on hos
 (#439). The PC is an always-on host: WSL, Incus and boxd run all the time and hold RAM even with
 no boxes (#365). An overflow host runs none of that while it is idle. Only its waker runs.
 
-This page covers what exists as of 2026-12-09. The installer is the last step of #439. Nothing
-here has run against a real overflow runtime yet: that needs the installer's distro, and is
-measured with it.
+This page covers what exists as of 2026-12-09. Nothing here has run against a real overflow
+runtime yet, the installer included: `docs/testing.md` has the live test that does that, and the
+measurements below it are filled in from that test.
 
 ## What is built
 
@@ -23,6 +23,46 @@ measured with it.
   finished box five minutes, not the always-on 30 minutes or 2 hours.
 - **The idle shutdown.** Once the runtime has held nothing for two minutes, the waker asks boxd
   to refuse new runs and shuts the distro down. A run that arrives meanwhile wakes it again.
+
+## Setting one up
+
+On Windows, from an Administrator PowerShell in a checkout's `provision` folder:
+
+```powershell
+$env:TS_AUTHKEY = 'tskey-auth-...'    # or -TailscaleAuthKey; joins the distro to your tailnet
+.\install-pc.ps1 -Overflow -BoxdPath C:\...\boxd -BoxwakePath C:\...\boxwake.exe -BuildBase
+```
+
+`-Overflow` is the same installer as the PC's with these differences, each because the machine
+is someone's own:
+
+- The distro is `agents-overflow`, beside any `agents` distro, which it doesn't touch.
+- `%USERPROFILE%\.wslconfig` is left alone. That file is shared with every WSL distro on the
+  machine (Docker Desktop's too), so the installer doesn't set memory or swap in it. The distro
+  gets WSL's default, half of the machine's RAM.
+- The boxes are sized from what the distro sees, as on a Linux server (`provision/README.md`):
+  3/4 of its RAM, a box per 2 GiB, twice its CPUs. `AGENTS_MEM_CAP`, `AGENTS_MAX_BOXES` and
+  `AGENTS_CPU_CAP` set them lower.
+- No keep-alive task and no tray. Nothing starts the distro but the waker, for a run.
+- boxd's config gets `"role": "overflow"`: the short teardown and the idle shutdown.
+- `boxwake.json` is written with the distro's name and the owner's tailnet login, read from the
+  distro, and a Scheduled Task starts `boxwake` at logon. It runs only while its owner is
+  signed in.
+- The distro is shut down when setup ends (`wsl --terminate agents-overflow`).
+
+It needs what the PC's install needs: 30 GB free on the drive that holds the distro (`-InstallDir`
+picks another drive), since Incus's pool holds a 30 GiB cache volume and the boxes.
+
+Two steps are left to the owner, and the installer prints both:
+
+1. `tailscale serve --bg --https=7790 http://127.0.0.1:7790` on Windows puts the waker on the
+   tailnet. Serve is tailnet-only (Funnel is what opens a port to the internet, and nothing here
+   uses it), and the waker lets in only the logins in `owners`.
+2. On the machine that runs `box`: the `incus remote add` line setup prints, then
+   `box hosts set laptop --remote laptop --role overflow --wake https://<machine>.<tailnet>.ts.net:7790`.
+
+To undo it: `Unregister-ScheduledTask agent-box-boxwake`, `tailscale serve --https=7790 off`,
+`wsl --unregister agents-overflow`, and delete `%APPDATA%\agent-box\boxwake.json`.
 
 ## The waker
 
@@ -241,8 +281,10 @@ after its last job ended, a throwaway and a repo box alike.
 ## What it costs while idle
 
 Measured on the laptop on 2026-12-09 (Windows 11, a build of this branch, run by hand on
-loopback): about 11 MB of RAM (working set) and no CPU time at all over five idle minutes. It
-does nothing between questions: no timers and no polling. Its commit charge is about 47 MB, which
+loopback): about 11 MB of RAM (working set) and no CPU time at all over five idle minutes. That
+build did nothing between questions. Since the idle shutdown it wakes on a timer every 30
+seconds, and while the distro isn't one it started that is all it does: no `wsl.exe` runs. The
+live test measures it again. Its commit charge is about 47 MB, which
 is address space Go reserves and Windows counts, not memory in use. One question costs about
 0.3 s, most of it `wsl.exe` and the CPU sample. #234's aim was 10 to 20 MB and under 0.1% of a
 core.
