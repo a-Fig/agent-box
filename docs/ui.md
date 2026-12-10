@@ -139,7 +139,7 @@ The same binding runs `box cloud stop` and `box cloud resume` for a cloud host's
 **Stop jobs** and **Resume runner**, which a browser tab leaves out: the runner's token stays on
 the laptop. Each
 form is a command's flags, drawn from `connKinds` in that file, so a new kind of host is one entry
-there plus its setup command. Today Modal and the fleet controller connect from the page (the controller with `box setup cloudflare`, #464, and only while there is none: setting it up again makes new tokens every host must copy, so that stays a terminal command); the PC shows its setup instructions, and every host can be changed (priority, a PC's role and waker, and a runner's limits and
+there plus its setup command. Today Modal and the fleet controller connect from the page (the controller with `box setup cloudflare`, #464, or on a host as below, and only while there is none: setting it up again makes new tokens every host must copy, so that stays a terminal command); the PC shows its setup instructions, and every host can be changed (priority, a PC's role and waker, and a runner's limits and
 pause) or removed. Secrets go to `box setup` on stdin and never come back to the page. In a browser
 tab, the page lists the hosts it knows and the commands.
 
@@ -149,8 +149,8 @@ pc's boxd" with the host's name from `hosts.json`; a move not yet carried
 ([cloud.md](cloud.md#moving-the-manager)) shows there as a warning. With none, **Fleet controller
 on a host** sits beside Cloudflare under Add. Its form is one choice among the hosts in
 `hosts.json` that have a tailnet `dashboard_url`, and above it the page shows what
-`box setup manager` says of each, asked of each host's boxd as the list is read, so a host that
-sleeps is named, and marked "(sleeps)" in the choice, before anything is written. Connect runs
+`box setup manager` says of each (a host that answered the list's probe is asked what it is; one
+that didn't is said to be unasked), so a host that sleeps is named, and marked "(sleeps)" in the choice, before anything is written. Connect runs
 `box setup manager --url`, which writes the laptop's side; the steps for each host stay on the
 page, since box can't write a host's `/etc/agent-box`. With a controller set, neither kind offers
 Connect: moving it has steps on every host and stays a terminal's job, and each row names the

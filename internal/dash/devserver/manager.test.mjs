@@ -36,7 +36,7 @@ const kinds = (offered) => [
     working: "Writing this laptop's side",
     connect: [
       offered
-        ? { flag: "url", label: "Host", type: "choice", about: "The hosts in hosts.json whose boxd this laptop reaches on your tailnet.", default: pcURL, choices: [[pcURL, "pc (sleeps)"], [lentURL, "lent (sleeps)"]] }
+        ? { flag: "url", label: "Host", type: "choice", about: "The hosts in hosts.json that have a tailnet address.", default: pcURL, choices: [[pcURL, "pc (sleeps)"], [lentURL, "lent (sleeps)"]] }
         : { flag: "url", label: "Host", type: "text", about: "The host's tailnet address." },
     ],
   },

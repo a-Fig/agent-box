@@ -438,8 +438,13 @@ func TestConnectionsOffersAHostAsTheController(t *testing.T) {
 		{"name":"pc","remote":"pc","project":"agents","dashboard_url":"`+pcURL+`/"},
 		{"name":"lent","remote":"lent","project":"agents","role":"overflow","dashboard_url":"`+lentURL+`"},
 		{"name":"den","remote":"den","project":"agents"}]}`, nil)
+	asked := 0
 	a.HTTP = func(req *http.Request) (*http.Response, error) {
+		if req.Context().Err() != nil {
+			return nil, req.Context().Err()
+		}
 		if req.URL.Host == "pc.example.ts.net" && req.URL.Path == "/api/state" {
+			asked++
 			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"machines":[{"id":"pc","noTray":true}],"boxes":[],"jobs":[]}`))}, nil
 		}
 		return nil, errors.New("dial tcp: no route to host")
@@ -458,9 +463,21 @@ func TestConnectionsOffersAHostAsTheController(t *testing.T) {
 		}
 		return l, l.Kinds[i]
 	}
+	// The list's probe found no PC here (the test's incus answers nothing), so a host that
+	// didn't answer isn't asked again: it gets the command's "couldn't ask" line at once.
 	_, k := managerKind()
-	if !k.Connectable || !k.Once || k.Slot != managerSlot || len(k.Connect) != 1 {
-		t.Fatalf("manager kind: %+v", k)
+	if asked != 0 || !strings.Contains(k.Cost, "- pc: Couldn't ask pc.example.ts.net") {
+		t.Fatalf("a host that is down was asked %d times:\n%s", asked, k.Cost)
+	}
+	// A host that answered the probe is asked what it is.
+	hosts, err := a.configuredHosts()
+	if err != nil {
+		t.Fatal(err)
+	}
+	kinds := a.managerKinds(context.Background(), hosts, nil)
+	k = kinds[slices.IndexFunc(kinds, func(k connKind) bool { return k.ID == "manager" })]
+	if asked != 1 || !k.Connectable || !k.Once || k.Slot != managerSlot || len(k.Connect) != 1 {
+		t.Fatalf("manager kind (asked %d): %+v", asked, k)
 	}
 	f := k.Connect[0]
 	if f.Flag != "url" || f.Type != "choice" || f.Default != pcURL || !slices.Equal(f.Choices, [][2]string{{pcURL, "pc"}, {lentURL, "lent (sleeps)"}}) {
