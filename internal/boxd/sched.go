@@ -334,8 +334,12 @@ func idleRepo(in Instance, now time.Time) bool {
 
 // spareBoxes is what a queued job short of room may delete, in the order it
 // takes them: kept throwaways, then idle repo boxes. With w.mu held.
+// A kept throwaway whose job ended under jobrun.PullGrace ago is left for its
+// agent's box pull (#309), so an idle repo box can go before it, as in box's
+// launch.
 func (w *Watcher) spareBoxes(ins []Instance, now time.Time) []Instance {
-	return append(w.spareThrowaways(ins, now), w.idleRepoBoxes(ins, now)...)
+	kept := slices.DeleteFunc(w.spareThrowaways(ins, now), func(in Instance) bool { return jobrun.JustEnded(in.Config, now) })
+	return append(kept, w.idleRepoBoxes(ins, now)...)
 }
 
 // roomFor says what a job waits for with the given room, or "" when it can start.

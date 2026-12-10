@@ -457,6 +457,31 @@ func TestIdleRepoBoxes(t *testing.T) {
 	}
 }
 
+// A kept throwaway whose job ended under jobrun.PullGrace ago is left for its agent's box
+// pull, while the idle repo box can still go; once the grace passes, it is spare too (#309).
+func TestJustEndedThrowawayWaitsOutPullGrace(t *testing.T) {
+	f := &fakePC{t: t, kept: map[string]bool{"done-0001": true, "just-0002": true, "murmur": true}, insts: []instance{
+		{Name: "done-0001", Status: "Running", Config: map[string]string{throwawayKey: "true", expiresKey: "2026-11-23T12:20:00Z"}},
+		{Name: "just-0002", Status: "Running", Config: map[string]string{throwawayKey: "true", expiresKey: "2026-11-23T12:29:00Z"}},
+		{Name: "murmur", Status: "Running", Config: map[string]string{expiresKey: "2026-11-23T13:30:00Z"}},
+	}}
+	a, _ := testApp(f)
+	spare := func() string {
+		var names []string
+		for _, in := range a.spareBoxes(context.Background(), f.insts) {
+			names = append(names, in.Name)
+		}
+		return strings.Join(names, " ")
+	}
+	if got := spare(); got != "done-0001 murmur" {
+		t.Errorf("in the grace: spare = %q, want done-0001 murmur", got)
+	}
+	a.Now = func() time.Time { return time.Date(2026, 11, 23, 12, 3, 0, 0, time.UTC) }
+	if got := spare(); got != "done-0001 just-0002 murmur" {
+		t.Errorf("after the grace: spare = %q", got)
+	}
+}
+
 // Idle repo boxes that together still couldn't make room are all left (#187).
 func TestIdleRepoBoxesStayWhenTheyCantMakeRoom(t *testing.T) {
 	idle := "2026-11-23T13:30:00Z"
