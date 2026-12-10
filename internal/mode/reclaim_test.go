@@ -317,7 +317,9 @@ func TestReleaseCancelsATickInFlightAndBlocksNewOnes(t *testing.T) {
 	default:
 		t.Fatal("BeginRelease returned before the tick ended")
 	}
-	<-done
+	if st := <-done; !st.Down || st.Err != nil {
+		t.Fatalf("the cancelled tick reads as an error: %+v", st)
+	}
 	if m.BeginRelease(context.Background()) {
 		t.Fatal("a second release ran while one is held")
 	}
