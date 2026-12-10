@@ -2,10 +2,14 @@ package main
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/a-Fig/agent-box/internal/mode"
 )
 
 // A probe's guest checks run together: each is a round trip to the host, and run one after
@@ -59,5 +63,43 @@ func TestProjectConfigStrict(t *testing.T) {
 	list = `[{"name":"agents"}]`
 	if cfg, err := a.projectConfigStrict(context.Background()); err != nil || cfg == nil || len(cfg) != 0 {
 		t.Fatalf("config = %v, %v; want an empty map", cfg, err)
+	}
+}
+
+// After the instance list, a probe's reads all run together, the repo box's jobs among them:
+// any left for afterwards adds a round trip to every routed run (#535).
+func TestProbeReadsRunTogether(t *testing.T) {
+	const reads = 4 // project config, allocation counters, the idle check, the repo box's jobs
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	insts, _ := json.Marshal([]instance{
+		{Name: "repo", Status: "Running", Config: map[string]string{expiresKey: now.Add(24 * time.Hour).Format(time.RFC3339)}},
+		{Name: "kept", Status: "Running", Config: map[string]string{throwawayKey: "true", expiresKey: now.Add(20 * time.Minute).Format(time.RFC3339)}},
+	})
+	var started atomic.Int32
+	all := make(chan struct{})
+	a := newApp()
+	a.Remote, a.Project = "pc", "agents"
+	a.Now = func() time.Time { return now }
+	a.R = fleetTestRunner(func(_ context.Context, cmd Cmd) (Result, error) {
+		if cmd.Args[2] == "list" {
+			return Result{Stdout: string(insts)}, nil
+		}
+		if started.Add(1) == reads {
+			close(all)
+		}
+		select {
+		case <-all: // every read is in flight at once
+		case <-time.After(5 * time.Second):
+			return Result{}, errors.New("the other reads never started")
+		}
+		if cmd.Args[2] == "exec" {
+			return Result{}, nil
+		}
+		res, _ := respondHealthyProject(cmd, map[string]string{mode.ProjectModeKey: "full", gpuKey: "block"}, "")
+		return res, nil
+	})
+	p := a.probeHostStatus(context.Background(), hostProbeOpts{repoName: "repo", strictCaps: true})
+	if p.report.Error != "" || p.report.Mode != "full" || p.report.RepoBox == nil || started.Load() != reads {
+		t.Fatalf("%d reads, report %+v", started.Load(), p.report)
 	}
 }

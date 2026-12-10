@@ -39,7 +39,7 @@ box expose scratch 5173               # port 5173 of the box at https://<host>:7
 box ui                                # the PC's dashboard in the browser
 box app                               # the dashboard in a window of its own (Windows; pinnable)
 box --version                         # the release and commit this box was built from
-box update                            # update box now (box mcp checks hourly); --rollback swaps back,
+box update                            # update box now (box mcp and box app check hourly); --rollback swaps back,
                                       # --channel off|stable|nightly picks what installs
 ```
 
