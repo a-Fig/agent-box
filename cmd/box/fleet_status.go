@@ -22,7 +22,8 @@ import (
 // longer wait for a host that is off.
 const fleetProbeTimeout = 10 * time.Second
 
-// guestReadTimeout bounds a probe's reads inside boxes, which capacity doesn't depend on.
+// guestReadTimeout bounds a probe's idle checks and job list inside boxes, which a host's
+// capacity doesn't depend on. The check on who holds the GPU has the probe's whole limit.
 const guestReadTimeout = 5 * time.Second
 
 type fleetHostStatus struct {

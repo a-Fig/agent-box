@@ -231,7 +231,11 @@ func TestProbeFleetCandidateTimeoutIsolation(t *testing.T) {
 			return res, nil
 		})
 		req := pickRequest{Repo: "repo"}
+		start := time.Now()
 		cands := a.probeFleetCandidates(ctx, []fleetHost{{Name: "pc", Remote: "pc", Project: mode.Project}}, req, "")
+		if took := time.Since(start); took > 5*time.Second { // the idle check ends with the probe
+			t.Errorf("the probe outlived its limit by %s", took)
+		}
 		c := cands[0]
 		// 3 instances allowed and 2 taken: the silent box isn't counted as room.
 		if c.Error != "" || len(c.Sizes) == 0 || c.Sizes[0].Fits != 1 || c.RepoBox == nil {
