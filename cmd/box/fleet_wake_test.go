@@ -43,7 +43,7 @@ func wakeTestApp(t *testing.T, st wake.State, err error) (a *App, incus *int) {
 }
 
 func overflowLaptop() fleetHost {
-	return fleetHost{Name: "laptop", Remote: "laptop", Project: mode.Project, Role: roleOverflow, Wake: testWakeURL, Priority: -2}
+	return fleetHost{Name: "laptop", Remote: "laptop", Project: mode.Project, Role: roleOverflow, Wake: testWakeURL, Priority: overflowPriority}
 }
 
 // An asleep overflow host is known from its waker alone, and takes no run until box can wake it.
@@ -61,7 +61,7 @@ func TestAsleepHostIsAskedNothingAndTakesNoRun(t *testing.T) {
 		}
 		a, incus := wakeTestApp(t, st, nil)
 		cands := a.probeFleetCandidates(context.Background(), []fleetHost{overflowLaptop()}, req, "")
-		if c := cands[0]; !c.Reachable || c.Error != "" || c.Unavailable != want || c.Priority != -2 || *incus != 0 {
+		if c := cands[0]; !c.Reachable || c.Error != "" || c.Unavailable != want || c.Priority != overflowPriority || *incus != 0 {
 			t.Errorf("%s: candidate %+v after %d Incus calls, want %q and none", runtime, c, *incus, want)
 		}
 		if p := pickFleetHost(cands, req); p.Action != pickRefuse || !strings.Contains(p.Reason, want) {
@@ -102,7 +102,7 @@ func TestStatusShowsAnAsleepHost(t *testing.T) {
 	var out strings.Builder
 	writeFleet(&out, s.Hosts)
 	want := "hosts: 0 available, 1 of 1 reachable\n" +
-		"  laptop (laptop/agents, overflow): priority -2, asleep, runtime off for 2h10m; machine 12% CPU, 9.5GiB of 16GiB RAM free, 80GiB disk free\n"
+		"  laptop (laptop/agents, overflow): priority -1, asleep, runtime off for 2h10m; machine 12% CPU, 9.5GiB of 16GiB RAM free, 80GiB disk free\n"
 	if out.String() != want {
 		t.Fatalf("writeFleet:\n%s\nwant:\n%s", out.String(), want)
 	}
