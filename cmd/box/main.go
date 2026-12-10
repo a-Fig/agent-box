@@ -161,6 +161,9 @@ func run(ctx context.Context, a *App, args []string, stdin io.Reader) int {
 		if r.Job != "" {
 			fmt.Fprintln(a.Err, "box:", sourceLine(r.Source))
 		}
+		if r.Timing != "" {
+			fmt.Fprintln(a.Err, "box:", r.Timing)
+		}
 		if line := costLine(r.Cost); line != "" {
 			fmt.Fprintln(a.Err, "box:", line)
 		}
@@ -237,7 +240,7 @@ func run(ctx context.Context, a *App, args []string, stdin io.Reader) int {
 		if err != nil {
 			return fail(err)
 		}
-		r, err := a.Run(ctx, RunOpts{Dir: dir, Cmd: fs.Args(), Box: *box, Host: *host, New: *isNew, Fresh: *fresh, TTL: *ttl, Env: envs, Timeout: *timeout, Size: *size, Reason: why, Queue: !*noQueue})
+		r, err := a.Run(ctx, RunOpts{Dir: dir, Cmd: fs.Args(), Box: *box, Host: *host, New: *isNew, Fresh: *fresh, TTL: *ttl, Env: envs, Timeout: *timeout, Size: *size, Reason: why, Queue: !*noQueue, Wake: !*noQueue})
 		if err == nil && r.State == stateQueued {
 			// This process follows the job through the queue and into its box (#93).
 			info := jobMeta{Reason: why, Command: displayCommand(fs.Args()), Agent: agentInfo{Worktree: dir}, Source: r.Source}
@@ -500,6 +503,7 @@ func run(ctx context.Context, a *App, args []string, stdin io.Reader) int {
 			return 2
 		}
 		a.StateDir = *state
+		a.DeliverFor = watchDeliverFor
 		if err := a.Watch(ctx, fs.Arg(0)); err != nil {
 			return fail(err)
 		}

@@ -40,7 +40,8 @@ to sit and wait. So it can hand the run to a queue and keep working.
   run does. A tar was the first plan. The bundle was picked when it was built (2026-11-24), because
   it reuses `box run`'s snapshot and checkout unchanged. The bundle is deleted when the job starts or
   is cancelled, and it outlives 24 hours only for the restart case below, so the PC stays compute, not storage. The cap is
-  2GiB in all; a run that would exceed it isn't queued (507 `queue-full`) and gets exit 75.
+  2GiB in all; a run that would exceed it isn't queued (507 `queue-full`) and gets exit 75. An
+  overflow host that is shutting down after idling refuses too (409 `draining`, docs/overflow.md).
 - **Order: first in, first out, with one rule for fairness.** When a job can start, the next one is
   the oldest job from the session with the fewest jobs running. One agent's burst of ten can't hold
   back everyone else. Size matters only in that a job starts when its size fits: a small job can

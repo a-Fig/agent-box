@@ -33,6 +33,7 @@ type fakePC struct {
 	bash         string
 	log          string          // canned follow output
 	exit         string          // canned exit file
+	times        string          // canned .times; also sends the pushed .meta with the follow
 	running      string          // canned output of the running-jobs check
 	race         map[string]bool // names another run launches just before ours
 	block        bool            // follow waits until its context ends
@@ -302,6 +303,14 @@ func (f *fakePC) Run(ctx context.Context, c Cmd) (Result, error) {
 					return Result{Code: 1}, nil
 				}
 				io.WriteString(c.Stdout, log)
+				if f.times != "" { // the .meta box pushed and the wrapper's .times (#255)
+					for target, meta := range f.files {
+						if strings.HasSuffix(target, ".meta") {
+							io.WriteString(c.Stderr, metaMarker+base64.StdEncoding.EncodeToString([]byte(meta))+"\n")
+						}
+					}
+					io.WriteString(c.Stderr, timesMarker+f.times+"\n")
+				}
 				if f.exit != "" {
 					io.WriteString(c.Stderr, exitMarker+strings.TrimSpace(f.exit)+"\n")
 				}

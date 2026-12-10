@@ -107,9 +107,9 @@ func TestReconcileRetriesForSavedProfileAfterLeasesExpire(t *testing.T) {
 	})
 	ctx, cancel := context.WithTimeout(context.Background(), reconcileTestDeadline)
 	defer cancel()
-	a.reconcileProfile(ctx, profile)
+	a.reconcileProfile(ctx, profile, false)
 	advanced.Store(int64(watchLease + time.Second))
-	a.reconcileProfile(ctx, profile)
+	a.reconcileProfile(ctx, profile, false)
 	if len(attempts) != 0 || !a.leaseHeld(job, ".sending") {
 		t.Fatal("live leases did not protect the pending notice")
 	}
@@ -567,3 +567,38 @@ func TestOfflineWatchUsesSavedTerminalDisposition(t *testing.T) {
 // overran (#350); each wait ends as soon as its condition holds, so a passing
 // run is no slower.
 const reconcileTestDeadline = 30 * time.Second
+
+// A box mcp that starts while a detached watcher holds an ended job, waiting to retry its
+// send, can't take the job over; its first pass wakes the watcher instead (#254).
+func TestReconcileWakesASleepingDeliveryOnStartup(t *testing.T) {
+	profile := t.TempDir()
+	a := reconciliationApp(t, profile)
+	job := testBareJobID
+	saveEndedPush(t, a, job, "original-thread", profile)
+	if _, err := a.acquireLease(context.Background(), job, ".watch", watchLease); err != nil {
+		t.Fatal(err)
+	}
+	a.Push = reconcilePusher(func(context.Context, string, string) error {
+		t.Error("reconcile sent while a watcher held the job")
+		return nil
+	})
+	a.reconcileProfile(context.Background(), profile, false)
+	if a.exists(job, ".wake") {
+		t.Fatal("a later reconcile tick woke the watcher; only box mcp's first pass should")
+	}
+	a.reconcileProfile(context.Background(), profile, true)
+	if !a.exists(job, ".wake") {
+		t.Fatal("box mcp's first pass didn't wake the watcher")
+	}
+	a.WatchPoll = 0 // a real wait: only the .wake file can end it early
+	done := make(chan bool, 1)
+	go func() { done <- a.sleepUnlessWoken(context.Background(), job, time.Hour) }()
+	select {
+	case ok := <-done:
+		if !ok || a.exists(job, ".wake") {
+			t.Fatalf("woken %v, .wake left %v", ok, a.exists(job, ".wake"))
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the watcher slept through the .wake file")
+	}
+}

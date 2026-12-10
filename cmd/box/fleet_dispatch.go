@@ -18,6 +18,9 @@ type turnAwayInfo struct {
 	why   string
 	msg   string
 	queue queueRun
+	// draining: the host began an idle shutdown under the run (#439). It is probed again,
+	// which finds it asleep, and woken.
+	draining bool
 }
 
 type fleetRun struct {
@@ -49,9 +52,13 @@ func (a *App) runDispatch(ctx context.Context, o RunOpts, sz mode.Size) (JobResu
 		if slices.ContainsFunc(configured, func(h fleetHost) bool {
 			return h.overflow() && h.Kind == "" && h.Remote == a.Remote && h.Project == a.Project
 		}) {
-			o.Queue = false
+			o.Queue, o.overflow = false, true
 		}
-		r, _, err := a.runOnHost(ctx, o, sz, nil, nil)
+		r, away, err := a.runOnHost(ctx, o, sz, nil, nil)
+		if away != nil && away.draining {
+			// This path goes straight to the host and never wakes one; the router does.
+			fmt.Fprintf(a.Err, "box: refused: %s. A run without --box, or with --host, wakes it\n", away.msg)
+		}
 		return r, err
 	}
 	return a.runFleet(ctx, o, sz, targets)
@@ -84,6 +91,7 @@ func (a *App) runFleet(ctx context.Context, o RunOpts, sz mode.Size, targets []f
 		Repo:          rp.Name,
 		RepoOriginKey: rp.OriginKey,
 		Queue:         o.Queue,
+		Wake:          o.Wake,
 	}
 	candidates, rest := a.probeFleetTiers(ctx, nil, targets, pickReq, info.Repo)
 
@@ -98,6 +106,7 @@ func (a *App) runFleet(ctx context.Context, o RunOpts, sz mode.Size, targets []f
 	var setupErr error
 	var lastCapacityHost *App
 	var lastLimits []string
+	redrained := map[string]bool{} // hosts that began an idle shutdown under this run
 	for {
 		pick := pickFleetHost(candidates, pickReq)
 		if needsLowerTierProbe(pick, candidates, rest) && ctx.Err() == nil {
@@ -142,6 +151,12 @@ func (a *App) runFleet(ctx context.Context, o RunOpts, sz mode.Size, targets []f
 			return r, nil
 		}
 
+		// An asleep overflow host is woken, then probed and routed like any host (#439).
+		if c := findCandidate(candidates, pick.Host); pick.Action == pickStart && c.Asleep != nil {
+			*c = a.wakeCandidate(ctx, *c, pickReq, info.Repo)
+			continue
+		}
+
 		if prepared.snap.bundle == "" {
 			prepared.ref = a.Now().UTC().Format("20060102-150405") + "-" + a.Rand()
 			prepared.snap, err = snapshot(ctx, a.R, rp.Top, prepared.ref)
@@ -172,6 +187,18 @@ func (a *App) runFleet(ctx context.Context, o RunOpts, sz mode.Size, targets []f
 			if away == nil || ctx.Err() != nil {
 				return r, err
 			}
+			if selected.overflow() && !redrained[selected.Name] && (away.draining || a.wentDown(ctx, selected)) {
+				// The host began its idle shutdown under the run: nothing started, so it
+				// is probed again, found asleep and woken. Once a host: one that turns
+				// the run away twice is left out like any other.
+				redrained[selected.Name] = true
+				if !away.draining {
+					away.msg = selected.Name + " shut down after idling as the run was set up; nothing started"
+				}
+				fmt.Fprintf(a.Err, "box: %s\n", away.msg)
+				*candidate = a.probeFleetCandidates(ctx, []fleetHost{selected}, pickReq, info.Repo)[0]
+				continue
+			}
 			if err != nil {
 				failedSetup, setupErr = r, fmt.Errorf("%s: %w", selected.Name, err)
 			}
@@ -188,6 +215,8 @@ func (a *App) runFleet(ctx context.Context, o RunOpts, sz mode.Size, targets []f
 		} else {
 			if !o.New && !sz.GPU && candidate.RepoBoxOtherOrigin {
 				hostApp.warn(fmt.Sprintf("box: %s belongs to another repo, so this run uses a throwaway %s box", box, sz.Name))
+			} else if !o.New && !sz.GPU && queueSizeMismatch(o, box, sz, *candidate) {
+				hostApp.warn(fmt.Sprintf("box: %s is %s, so this run uses a throwaway %s box", box, candidate.RepoBox.Size, sz.Name))
 			}
 			q = fleetQueueRun(o, prepared, box, sz, &selected, *candidate, pick.Why)
 		}
@@ -215,12 +244,18 @@ func (a *App) runFleet(ctx context.Context, o RunOpts, sz mode.Size, targets []f
 
 func fleetQueueRun(o RunOpts, prepared fleetRun, box string, sz mode.Size, host *fleetHost, cand fleetCandidate, why string) queueRun {
 	rp := prepared.repo
-	sizeMismatch := o.Size != "" && cand.RepoBox != nil && !cand.RepoBoxThrowaway && boxMatches(cand.RepoBox, box) && cand.RepoBox.Size != sz.Name
+	sizeMismatch := queueSizeMismatch(o, box, sz, cand)
 	q := queueRun{o: o, rp: rp, box: box, new: o.New, sz: sz, info: prepared.info, snap: prepared.snap, ref: prepared.ref, host: host}
 	if o.New || sz.GPU || why == refusedMyPC || sizeMismatch || cand.RepoBoxOtherOrigin {
 		q.box, q.new = rp.Name, true
 	}
 	return q
+}
+
+// queueSizeMismatch: the host's repo box is another size than the run asked
+// for, so a queued run takes a throwaway.
+func queueSizeMismatch(o RunOpts, box string, sz mode.Size, cand fleetCandidate) bool {
+	return o.Size != "" && cand.RepoBox != nil && !cand.RepoBoxThrowaway && boxMatches(cand.RepoBox, box) && cand.RepoBox.Size != sz.Name
 }
 
 // The picker returns a host from candidates for both start and queue.

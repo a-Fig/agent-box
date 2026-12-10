@@ -99,6 +99,10 @@ type App struct {
 	// WatchPoll replaces the watcher's waits, for tests.
 	InlineWait time.Duration
 	WatchPoll  time.Duration
+	// DeliverFor is how long a watcher keeps trying to deliver an ended job's result that T3
+	// won't take (#254). Only box watch, the detached watcher, sets it: in box mcp the
+	// reconcile retries every 30 seconds anyway.
+	DeliverFor time.Duration
 	// NoReattach makes attach return a broken follow as it is. The watcher
 	// sets it: it has its own retries, and looks before it calls a job lost.
 	NoReattach bool
@@ -255,6 +259,13 @@ func (a *App) mode(ctx context.Context) string {
 	return strings.TrimSpace(out)
 }
 
+// draining says whether the host's boxd has agreed to an idle shutdown (mode.DrainingKey).
+// A host that can't be asked counts: the shutdown may be what took it away.
+func (a *App) draining(ctx context.Context) bool {
+	out, err := a.incusOK(ctx, "project", "get", a.target(a.Project), mode.DrainingKey)
+	return err != nil || strings.TrimSpace(out) == "true"
+}
+
 // reach lists the boxes and says why nothing can run now, if it can't.
 func (a *App) reach(ctx context.Context) ([]instance, string) {
 	insts, err := a.list(ctx)
@@ -304,6 +315,11 @@ func (a *App) New(ctx context.Context, name string, ttl time.Duration, size, rea
 	}
 	if name == "" {
 		name = "box-" + a.Rand()
+	}
+	// The tray freezes every box in My PC and stops one left frozen, a GPU box at once, so a box
+	// made now would be lost with the hold asked for (#462).
+	if a.mode(ctx) == "mypc" {
+		return "", errMyPC{a.Remote}
 	}
 	if sz.GPU {
 		if !a.hasGPU(ctx) {
@@ -409,8 +425,14 @@ func incusTrue(v string) bool {
 func isTempFail(err error) bool {
 	var g *errGPUBusy
 	var n errNoGPU
-	return isNoRoom(err) || errors.As(err, &g) || errors.As(err, &n)
+	var m errMyPC
+	return isNoRoom(err) || errors.As(err, &g) || errors.As(err, &n) || errors.As(err, &m)
 }
+
+// errMyPC is box new refused because the host is in My PC. Callers exit 75.
+type errMyPC struct{ host string }
+
+func (e errMyPC) Error() string { return e.host + " is in My PC mode" }
 
 // gpuHolder says what holds the GPU through box in: "job X" for its running
 // jobs, or "box X" when none runs (a box new --gpu box, or a paused one).
@@ -1114,12 +1136,13 @@ func (a *App) Ls(ctx context.Context) error {
 
 // RunOpts says what box run does.
 type RunOpts struct {
-	Dir   string   // local git worktree
-	Cmd   []string // one shell string, or argv to quote
-	Box   string   // box to use; "" is the repo's own box
-	Host  string   // CLI --host pin (debugging override); empty lets fleet pick
-	New   bool     // use a throwaway box, kept KeepEnded after the job, else deleted
-	Fresh bool     // launch a new throwaway even when a pooled box is idle
+	overflow bool     // --box went straight to a default host that hosts.json calls overflow (#439)
+	Dir      string   // local git worktree
+	Cmd      []string // one shell string, or argv to quote
+	Box      string   // box to use; "" is the repo's own box
+	Host     string   // CLI --host pin (debugging override); empty lets fleet pick
+	New      bool     // use a throwaway box, kept KeepEnded after the job, else deleted
+	Fresh    bool     // launch a new throwaway even when a pooled box is idle
 	// Size of a box launched for this run: "" is medium for a new box and
 	// any size for an existing one.
 	Size string
@@ -1134,6 +1157,10 @@ type RunOpts struct {
 	// Queue hands a run that can't start now to boxd's queue instead of
 	// refusing it (queue.go). box_run sets it when the result can be pushed.
 	Queue bool
+	// Wake lets the run wake an asleep overflow host and wait for it (#439). It is apart
+	// from Queue: box_run without push can't queue, since nothing would hear the result,
+	// but it waits out a wake inside the call like any start.
+	Wake bool
 }
 
 // exitTimeout is the exit code of a command the box killed at its timeout,
@@ -1196,7 +1223,9 @@ type JobResult struct {
 	// Digest leads a finished Go test or vitest run's result: the failed
 	// tests with file:line and first message, then the counts
 	// (internal/digest). "" for other runs.
-	Digest string     `json:"digest,omitempty"`
+	Digest string `json:"digest,omitempty"`
+	// Timing is where a finished run's time went: queue, box, sync, command (#255).
+	Timing string     `json:"timing,omitempty"`
 	Cost   *cloudCost `json:"cost,omitempty"`
 
 	throwaway  bool       // a queued job's box is a throwaway, kept after the job
@@ -1237,6 +1266,8 @@ func (a *App) Run(ctx context.Context, o RunOpts) (JobResult, error) {
 }
 
 func (a *App) runOnHost(ctx context.Context, o RunOpts, sz mode.Size, targetHost *fleetHost, prepared *fleetRun) (JobResult, *turnAwayInfo, error) {
+	setupStart := time.Now() // the run's timing line (#255): box is from here to the upload, less the snapshot
+	var snapHere time.Duration
 	if sz.GPU && !a.hasGPU(ctx) { // refused, not queued: waiting won't bring a GPU
 		limits := []string{"gpu"}
 		if targetHost != nil {
@@ -1331,7 +1362,7 @@ func (a *App) runOnHost(ctx context.Context, o RunOpts, sz mode.Size, targetHost
 				a.warn(fmt.Sprintf("box: %s belongs to another repo, so this run uses a throwaway %s box", box, sz.Name))
 				o.New = true
 			case existingBoxSize:
-				fmt.Fprintf(a.Err, "box: %s is %s, so this run uses a throwaway %s box\n", box, string(have), sz.Name)
+				a.warn(fmt.Sprintf("box: %s is %s, so this run uses a throwaway %s box", box, string(have), sz.Name)) // a warning, so box_run puts it ahead of the tail (#314)
 				o.New = true
 			case nil:
 				if inst.Status == "Frozen" {
@@ -1353,6 +1384,7 @@ func (a *App) runOnHost(ctx context.Context, o RunOpts, sz mode.Size, targetHost
 		if err != nil {
 			return JobResult{Code: 1}, nil, err
 		}
+		snapHere = snap.took
 		defer os.RemoveAll(filepath.Dir(snap.bundle))
 	}
 	info.setSource(snap.source)
@@ -1389,7 +1421,7 @@ func (a *App) runOnHost(ctx context.Context, o RunOpts, sz mode.Size, targetHost
 			a.warn(fmt.Sprintf("box: %s belongs to another repo, so this run uses a throwaway %s box", box, sz.Name))
 			o.New = true
 		case errors.As(err, &have):
-			fmt.Fprintf(a.Err, "box: %s is %s, so this run uses a throwaway %s box\n", box, string(have), sz.Name)
+			a.warn(fmt.Sprintf("box: %s is %s, so this run uses a throwaway %s box", box, string(have), sz.Name)) // a warning, so box_run puts it ahead of the tail (#314)
 			o.New = true
 		case isTempFail(err):
 			return handleTurnAway(false, err)
@@ -1442,6 +1474,11 @@ func (a *App) runOnHost(ctx context.Context, o RunOpts, sz mode.Size, targetHost
 			if box, err = a.launchThrowaway(setupCtx, rp.Name, insts, ttl, sz, repoKey, id); err != nil {
 				if isTempFail(err) {
 					return handleTurnAway(false, err)
+				}
+				if targetHost != nil && targetHost.overflow() {
+					// The host's idle shutdown may be what failed the launch (#439):
+					// the router asks its waker, and wakes it again if so.
+					return setupFailed(JobResult{Box: box, Code: 1}, err)
 				}
 				return JobResult{Box: box, Code: 1}, nil, err
 			}
@@ -1503,9 +1540,20 @@ func (a *App) runOnHost(ctx context.Context, o RunOpts, sz mode.Size, targetHost
 		return setupFailed(r, err)
 	}
 	remote := workRoot + "/.box/" + job
+	pushStart := time.Now()
 	if _, err := a.incusOK(setupCtx, "file", "push", "--create-dirs", snap.bundle, a.target(box)+remote+".bundle"); err != nil {
 		return uploadFailed(err)
 	}
+	how := "ready"
+	switch {
+	case reused:
+		how = "reused"
+	case o.New || inst == nil:
+		how = "new"
+	case inst.Status == "Stopped":
+		how = "started"
+	}
+	info.Setup = &dash.RunSetup{BoxMs: (pushStart.Sub(setupStart) - snapHere).Milliseconds(), Box: how, SyncMs: (snap.took + time.Since(pushStart)).Milliseconds()}
 	if err := a.pushMeta(setupCtx, box, remote, filepath.Dir(snap.bundle), info); err != nil {
 		a.warn(fmt.Sprintf("box: warning: recording %s.meta: %v", job, err))
 	}
@@ -1518,6 +1566,21 @@ func (a *App) runOnHost(ctx context.Context, o RunOpts, sz mode.Size, targetHost
 		// again under its name: the upload may be gone. Starting anyway
 		// would record a checkout failure that looks like a failed run.
 		return r, nil, fmt.Errorf("setting up %s took longer than its %s reservation, so nothing ran; run it again", box, jobrun.RepoLease)
+	}
+	// An overflow host shuts its runtime down when it idles, and its boxd may have agreed
+	// to that since this host was probed (#439). This run's box exists by now, so either
+	// boxd counted it and refused, or the project says a shutdown is on: then nothing
+	// starts here, and the router wakes the host again.
+	if (o.overflow || targetHost != nil && targetHost.overflow()) && a.draining(setupCtx) {
+		if prior != "" {
+			a.restoreExpiry(ctx, box, job, prior)
+		}
+		name := hostName
+		if name == "" {
+			name = a.Remote
+		}
+		msg := name + " began shutting down after idling; nothing started"
+		return JobResult{State: statePaused, Code: exitPaused}, &turnAwayInfo{msg: msg, draining: true}, nil
 	}
 	// Say the job ID before starting it, so a dropped connection can't lose it.
 	fmt.Fprintf(a.Err, "box: job %s on %s%s\n", pubID.ID, box, onHost(hostName))
@@ -1607,7 +1670,7 @@ func (a *App) runOnHost(ctx context.Context, o RunOpts, sz mode.Size, targetHost
 		}
 		cancel()
 	}
-	r.State, r.Code, r.Digest, r.Source = attached.State, attached.Code, attached.Digest, attached.Source
+	r.State, r.Code, r.Digest, r.Timing, r.Source = attached.State, attached.Code, attached.Digest, attached.Timing, attached.Source
 	recoveredEnd := false
 	if err != nil && ctx.Err() == nil && !sz.GPU && a.Project == mode.Project {
 		look, cancel := context.WithTimeout(ctx, refusalTimeout)
@@ -1615,7 +1678,7 @@ func (a *App) runOnHost(ctx context.Context, o RunOpts, sz mode.Size, targetHost
 		cancel()
 		if ok {
 			fmt.Fprintln(a.Err, "box: using the recorded result after the log stream ended")
-			r.State, r.Code, r.Digest, err = stateDone, end.Code, end.Digest, nil
+			r.State, r.Code, r.Digest, r.Timing, err = stateDone, end.Code, end.Digest, end.Timing, nil
 			r.recorded, recoveredEnd = true, true
 		}
 	}
@@ -1949,7 +2012,7 @@ func (a *App) jobOnce(ctx context.Context, id jobID, wait time.Duration, source 
 				fmt.Fprintf(a.Err, "box: can't read %s from its box (%s); this is the result recorded when it ended. If the box is gone, so are its full log and files.\n", job, firstLine(err.Error()))
 			}
 			fmt.Fprint(a.Out, end.Tail)
-			r.State, r.Code, r.Digest, r.Cost = stateDone, end.Code, end.Digest, end.Cost
+			r.State, r.Code, r.Digest, r.Timing, r.Cost = stateDone, end.Code, end.Digest, end.Timing, end.Cost
 			r.ended, r.recorded = end.endedAt, true
 			if r.Source == nil {
 				r.Source = end.Source
@@ -2013,6 +2076,8 @@ while :; do
     off=$size
   fi
   if [ $fin = 1 ]; then
+    t=$(head -c 100 %[1]s.times 2>/dev/null)
+    [ -n "$t" ] && printf '%%s%%s\n' %[11]s "$t" >&2
     completion=%[6]s
     [ -f %[1]s.cancelled ] && completion=%[7]s
     printf '%%s%%s %%s %%s\n' %[3]s "$(cat %[1]s.exit)" "$completion" "$(( $(date +%%s) - $(stat -c %%Y %[1]s.exit 2>/dev/null || date +%%s) ))" >&2
@@ -2027,7 +2092,7 @@ while :; do
   fi
   sleep 0.5
 done
-`, f, job, shq(exitMarker), shq(digest.Script(f)), shq(digestMarker), completionExited, completionCancelled, shq(metaMarker), dash.MaxJobMetaBytes, off)
+`, f, job, shq(exitMarker), shq(digest.Script(f)), shq(digestMarker), completionExited, completionCancelled, shq(metaMarker), dash.MaxJobMetaBytes, off, shq(timesMarker))
 }
 
 // stillRunning is the line for a job still running when box stops following
@@ -2072,6 +2137,10 @@ const exitMarker = "\x01box-exit "
 // metaMarker carries the job's .meta on stderr, separate from its log.
 const metaMarker = "\x01box-meta "
 
+// timesMarker carries the job's .times, the wrapper's own timing (#255), on
+// stderr just before the exit line.
+const timesMarker = "\x01box-times "
+
 // digestMarker starts the line followScript prints on stderr after the exit
 // line when the job left a test report: the cut-down report (digest.Script),
 // base64. It rides on the follow, so the digest costs no exec of its own, and
@@ -2100,6 +2169,7 @@ type exitFilter struct {
 	seen   bool
 	report string // digestMarker's base64, when there was one
 	meta   string // metaMarker's base64, when there was one
+	times  string // timesMarker's "<wait> <checkout> <command>" milliseconds
 	// notRunning: incus said the box isn't running, a line held back
 	// because a stopped GPU box has a better explanation (#118).
 	notRunning bool
@@ -2124,6 +2194,8 @@ func (e *exitFilter) Write(p []byte) (int, error) {
 			e.report = strings.TrimSpace(string(rest))
 		} else if rest, ok := bytes.CutPrefix(line, []byte(metaMarker)); ok {
 			e.meta = strings.TrimSpace(string(rest))
+		} else if rest, ok := bytes.CutPrefix(line, []byte(timesMarker)); ok {
+			e.times = strings.TrimSpace(string(rest))
 		} else if string(line) == notRunning+"\n" {
 			e.notRunning = true // attach says why, or prints it
 		} else if _, err := e.w.Write(line); err != nil {
@@ -2137,13 +2209,20 @@ func (e *exitFilter) Write(p []byte) (int, error) {
 func (e *exitFilter) flush() {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if bytes.HasPrefix(e.buf, []byte(digestMarker)) || bytes.HasPrefix(e.buf, []byte(exitMarker)) || bytes.HasPrefix(e.buf, []byte(metaMarker)) {
+	if bytes.HasPrefix(e.buf, []byte(digestMarker)) || bytes.HasPrefix(e.buf, []byte(exitMarker)) || bytes.HasPrefix(e.buf, []byte(metaMarker)) || bytes.HasPrefix(e.buf, []byte(timesMarker)) {
 		e.buf = nil
 	}
 	if len(e.buf) > 0 {
 		e.w.Write(e.buf)
 		e.buf = nil
 	}
+}
+
+// timing is the run's timing line, from its .meta and .times (#255).
+func (e *exitFilter) timing() string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return timingLine(e.meta, e.times)
 }
 
 // source is the captured revision from the job's .meta, when present.
@@ -2322,8 +2401,8 @@ func (a *App) attach(ctx context.Context, id jobID, wait time.Duration, source *
 		r.ended = ended
 		a.markIdle(ctx, box, id.Bare)
 		a.reportEnded(ctx, id.Bare, code, ended, tail.String())
-		r.State, r.Code, r.Digest = stateDone, code, ef.digest()
-		end := jobEnd{Host: a.jobHostName, Code: code, Took: max(0, int64(ended.Sub(jobStart(id.Bare))/time.Second)), Tail: keepTail(kept.lastLines(1 << 20)), Digest: r.Digest, Completion: completion, Source: r.Source,
+		r.State, r.Code, r.Digest, r.Timing = stateDone, code, ef.digest(), ef.timing()
+		end := jobEnd{Host: a.jobHostName, Code: code, Took: max(0, int64(ended.Sub(jobStart(id.Bare))/time.Second)), Tail: keepTail(kept.lastLines(1 << 20)), Digest: r.Digest, Timing: r.Timing, Completion: completion, Source: r.Source,
 			Locator: &jobLocator{Remote: a.Remote, Project: a.Project}}
 		// The follow printed the log from its start, so printed.n is its length
 		// and kept its end: kept beside the result for box_job to page once the

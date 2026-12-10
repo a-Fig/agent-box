@@ -4,6 +4,8 @@ A service box runs one long-lived command, such as an MCP server several devices
 publishes its port to the owner's tailnet (#402). Other boxes are throwaway compute; this one is
 meant to be up whenever boxes may run.
 
+It can also be started from the dashboard in box app: Boxes → New box → Service (#463).
+
 ```
 box service add search --port 8080 -- docker run --rm -p 8080:8080 ghcr.io/belluxx/sharp-search-mcp --http
 # service box search runs: docker run --rm -p 8080:8080 ghcr.io/belluxx/sharp-search-mcp --http
@@ -38,6 +40,7 @@ box rm search              # the only way to stop it for good
 |---|---|
 | Its command exits | systemd starts it again after 5 s. |
 | The host or the distro restarts (a reboot, Release memory) | Incus starts the boxes that were running, and systemd the command. |
+| It is added in My PC | Refused, exit 75 (#463): the tray would freeze the box mid-setup. |
 | My PC | Paused with every other box: its address answers 502. The tray stops a box left frozen (15 minutes, or 4 hours once in swap), as before. |
 | Back to Shared or Full | The tray resumes a paused box; `boxd` starts a stopped one. |
 | Someone stops it by hand | `boxd` starts it again. `box rm` is how to stop it. |

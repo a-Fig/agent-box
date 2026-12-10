@@ -5,6 +5,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/a-Fig/agent-box/internal/wake"
 )
 
 func writeConfig(t *testing.T, body string) string {
@@ -16,10 +19,37 @@ func writeConfig(t *testing.T, body string) string {
 	return path
 }
 
+func TestAllActive(t *testing.T) {
+	for out, want := range map[string]bool{
+		"active\nactive\nactive\n":                           true,
+		"active\r\nactive\r\nactive\r\n":                     true,
+		"active\ninactive\nactive\n":                         false, // systemctl exits 0 for this with --quiet
+		"active\nactivating\nactive\n":                       false,
+		"active\nactive\n":                                   false,
+		"wsl: a notice of its own\nactive\nactive\nactive\n": true,
+		"wsl: a notice of its own\nactive\nfailed\nactive\n": false,
+		"": false, // systemd isn't up yet
+		"System has not been booted with systemd as init system (PID 1). Can't operate.\n": false,
+	} {
+		if got := allActive([]byte(out), 3); got != want {
+			t.Errorf("allActive(%q) = %v, want %v", out, got, want)
+		}
+	}
+	if allActive(nil, 0) {
+		t.Error("no units count as all active")
+	}
+}
+
 func TestLoadConfig(t *testing.T) {
 	c, err := loadConfig(writeConfig(t, `{"distro":" agents-overflow ","owners":["owner@example.com"]}`))
-	if err != nil || c.Distro != "agents-overflow" || c.Listen != defaultListen || len(c.Owners) != 1 {
+	if err != nil || c.Distro != "agents-overflow" || c.Listen != defaultListen || len(c.Owners) != 1 || c.idleAfter != wake.IdleAfter {
 		t.Fatalf("config = %+v, %v", c, err)
+	}
+	for v, want := range map[string]time.Duration{"off": 0, " 5m ": 5 * time.Minute, "30s": 30 * time.Second} {
+		c, err := loadConfig(writeConfig(t, `{"distro":"agents","idleShutdown":"`+v+`"}`))
+		if err != nil || c.idleAfter != want {
+			t.Errorf("idleShutdown %q = %s, %v, want %s", v, c.idleAfter, err, want)
+		}
 	}
 	for name, c := range map[string]struct{ body, want string }{
 		"no distro":           {`{"owners":["owner@example.com"]}`, "must name this host's WSL distro"},
@@ -28,6 +58,8 @@ func TestLoadConfig(t *testing.T) {
 		"IPv6 loopback":       {`{"distro":"agents","listen":"[::1]:7790"}`, "must be an IPv4 loopback address"},
 		"any port":            {`{"distro":"agents","listen":"127.0.0.1:0"}`, "needs a port"},
 		"not JSON":            {`distro: agents`, "invalid character"},
+		"a short idle spell":  {`{"distro":"agents","idleShutdown":"5s"}`, `must be "off" or a time of 30s or more`},
+		"no idle spell":       {`{"distro":"agents","idleShutdown":"never"}`, `must be "off" or a time of 30s or more`},
 	} {
 		if _, err := loadConfig(writeConfig(t, c.body)); err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s: err = %v, want %q", name, err, c.want)

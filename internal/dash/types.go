@@ -402,6 +402,17 @@ type Usage struct {
 // TailBytes is how much of a job's log its Tail keeps.
 const TailBytes = 2 << 10
 
+// RunSetup is how long a run took to get its box and send its snapshot,
+// measured by whoever set it up (box for a direct run, boxd for a queued one)
+// and kept in the job's .meta as "setup" (#255). Box is how the box was got:
+// "new" (launched), "reused" (an idle throwaway), "started" (a stopped box
+// started) or "ready" (already running).
+type RunSetup struct {
+	BoxMs  int64  `json:"boxMs"`
+	Box    string `json:"box"`
+	SyncMs int64  `json:"syncMs"`
+}
+
 // MaxJobMetaBytes is the metadata read budget for job logs and dashboard scans.
 const MaxJobMetaBytes = 16 << 10
 
@@ -918,6 +929,7 @@ const (
 	CodeNotRunning   = "not-running"        // 409: the job has already ended
 	CodeGone         = "gone"               // 409: the box of that name is another one now
 	CodeStopping     = "stopping"           // 409: an idle stop has reserved the box
+	CodeDraining     = "draining"           // 409: an overflow host is shutting down after idling (#439)
 	CodeNeedsConfirm = "needs-confirmation" // 409: deleting needs the warning first (#247)
 	CodeBoxDown      = "box-down"           // 409: the box is stopped, so its files can't be read (#461)
 	CodeReplaced     = "replaced"           // 409: a later job replaced the job's checkout (#461)

@@ -55,8 +55,13 @@ export function matchRoute(pathname) {
   if (pathname === "/v1/hosts") return { route: "hosts", methods: ["GET"], role: "client" };
   if (pathname === "/v1/usage") return { route: "usage", methods: ["GET"], role: "client" };
   if (pathname === "/v1/cloud/pause") return { route: "cloud_pause", methods: ["GET", "PUT"] };
+  if (pathname === "/v1/notes") return { route: "notes", methods: ["GET"], role: "any" };
   let m = /^\/v1\/hosts\/([^/]*)\/state$/.exec(pathname);
   if (m) return { route: "host_state", methods: ["PUT"], role: "host", rawId: m[1] };
+  m = /^\/v1\/hosts\/([^/]*)\/notes$/.exec(pathname);
+  if (m) return { route: "host_notes", methods: ["GET", "PUT"], rawId: m[1] };
+  m = /^\/v1\/hosts\/([^/]*)\/notes\/log$/.exec(pathname);
+  if (m) return { route: "note_log", methods: ["POST"], role: "client", rawId: m[1] };
   m = /^\/v1\/hosts\/([^/]*)\/commands$/.exec(pathname);
   if (m) return { route: "commands", methods: ["GET"], role: "host", rawId: m[1] };
   m = /^\/v1\/hosts\/([^/]*)\/commands\/([^/]*)\/result$/.exec(pathname);
@@ -72,6 +77,9 @@ export function matchRoute(pathname) {
  */
 export function requiredRole(matched, method) {
   if (matched.route === "cloud_pause") return method === "GET" ? "any" : "host";
+  // Notes are the client token's only write (#478): box on the laptop writes them for the
+  // owner and for agents. A host's token reads them but can't change them.
+  if (matched.route === "host_notes") return method === "GET" ? "any" : "client";
   return matched.role;
 }
 

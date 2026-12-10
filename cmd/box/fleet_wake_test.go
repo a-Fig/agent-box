@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -47,26 +48,167 @@ func overflowLaptop() fleetHost {
 	return fleetHost{Name: "laptop", Remote: "laptop", Project: mode.Project, Role: roleOverflow, Wake: testWakeURL, Priority: overflowPriority}
 }
 
-// An asleep overflow host is known from its waker alone, and takes no run until box can wake it.
-func TestAsleepHostIsAskedNothingAndTakesNoRun(t *testing.T) {
-	req := pickRequest{Size: pickTestSize(t, "medium"), Queue: true}
-	for runtime, want := range map[string]string{
-		wake.Off:      "asleep (runtime off)",
-		wake.Starting: "asleep (runtime starting)",
-		wake.Stopping: "asleep (runtime stopping)",
-		wake.Failed:   "asleep (runtime failed: wsl: no such distro)",
+// An asleep overflow host is known from its waker alone: probing it asks its runtime
+// nothing. A run that may wait can start on it, by waking it; one that may not, or a GPU
+// run, passes it over. A host whose start just failed takes none.
+func TestAsleepHostIsAskedNothingAndCanBeWoken(t *testing.T) {
+	queue := pickRequest{Size: pickTestSize(t, "medium"), Queue: true, Wake: true}
+	for name, c := range map[string]struct {
+		st          wake.State
+		unavailable string // why no run may wake it, or "" when one may
+	}{
+		"off":         {wake.State{Runtime: wake.Off, Since: wakeTestNow.Add(-time.Hour)}, ""},
+		"starting":    {wake.State{Runtime: wake.Starting, Since: wakeTestNow}, ""},
+		"failed long": {wake.State{Runtime: wake.Failed, Reason: "wsl: no such distro", Since: wakeTestNow.Add(-wakeRetryAfter)}, ""},
+		"failed just": {wake.State{Runtime: wake.Failed, Reason: "wsl: no such distro", Since: wakeTestNow.Add(-wakeRetryAfter + time.Second)},
+			"asleep (runtime failed: wsl: no such distro): box tries it again 10m after a failed start"},
+		"stopping": {wake.State{Runtime: wake.Stopping, Since: wakeTestNow}, ""}, // the waker starts it again after the shutdown
 	} {
-		st := wake.State{Runtime: runtime, Since: wakeTestNow}
-		if runtime == wake.Failed {
-			st.Reason = "wsl: no such distro"
+		a, incus := wakeTestApp(t, c.st, nil)
+		cands := a.probeFleetCandidates(context.Background(), []fleetHost{overflowLaptop()}, queue, "")
+		got := cands[0]
+		if !got.Reachable || got.Error != "" || got.Priority != overflowPriority || *incus != 0 ||
+			got.Unavailable != c.unavailable || (got.Asleep != nil) != (c.unavailable == "") {
+			t.Errorf("%s: candidate %+v after %d Incus calls", name, got, *incus)
+			continue
 		}
-		a, incus := wakeTestApp(t, st, nil)
-		cands := a.probeFleetCandidates(context.Background(), []fleetHost{overflowLaptop()}, req, "")
-		if c := cands[0]; !c.Reachable || c.Error != "" || c.Unavailable != want || c.Priority != overflowPriority || *incus != 0 {
-			t.Errorf("%s: candidate %+v after %d Incus calls, want %q and none", runtime, c, *incus, want)
+		p := pickFleetHost(cands, queue)
+		if c.unavailable != "" {
+			if p.Action != pickRefuse || !strings.Contains(p.Reason, c.unavailable) {
+				t.Errorf("%s: pick = %+v, want a refusal", name, p)
+			}
+			continue
 		}
-		if p := pickFleetHost(cands, req); p.Action != pickRefuse || !strings.Contains(p.Reason, want) {
-			t.Errorf("%s: pick = %+v", runtime, p)
+		if p.Action != pickStart || p.Host.Name != "laptop" || p.Reason != "waking laptop" {
+			t.Errorf("%s: pick = %+v, want a start by waking the laptop", name, p)
+		}
+		noWait := queue
+		noWait.Queue, noWait.Wake = false, false
+		if p := pickFleetHost(cands, noWait); p.Action != pickRefuse || !strings.Contains(p.Reason, "a run that may not wait doesn't wake a host") {
+			t.Errorf("%s: pick for a run that may not wait = %+v", name, p)
+		}
+		// box_run without push can't queue, and still waits out a wake inside the call.
+		noPush := queue
+		noPush.Queue = false
+		if p := pickFleetHost(cands, noPush); p.Action != pickStart || p.Host.Name != "laptop" {
+			t.Errorf("%s: pick for a run that may wake and not queue = %+v", name, p)
+		}
+		gpu := queue
+		gpu.Size = pickTestSize(t, "gpu")
+		if p := pickFleetHost(cands, gpu); p.Action != pickRefuse || !strings.Contains(p.Reason, "a GPU run doesn't wake a host") {
+			t.Errorf("%s: pick for a GPU run = %+v", name, p)
+		}
+	}
+}
+
+// Priority orders hosts whether they are up or not. At the same priority a host that is up
+// comes before one that would have to be woken, wherever each is in the list.
+func TestAwakeHostComesBeforeAnAsleepOneAtItsPriority(t *testing.T) {
+	req := pickRequest{Size: pickTestSize(t, "medium"), Queue: true, Wake: true}
+	off := wake.State{Runtime: wake.Off, Since: wakeTestNow}
+	asleep := fleetCandidate{Host: overflowLaptop(), Priority: 0, Reachable: true, Asleep: &off}
+	awake := fleetCandidate{Host: fleetHost{Name: "pc", Remote: "pc", Project: mode.Project}, Reachable: true,
+		Mode: string(mode.Full), Sizes: testSizes(4, 2, 1, 0)}
+	for _, cands := range [][]fleetCandidate{{asleep, awake}, {awake, asleep}} {
+		if p := pickFleetHost(cands, req); p.Action != pickStart || p.Host.Name != "pc" {
+			t.Errorf("pick = %+v, want the host that is up", p)
+		}
+	}
+	// A higher priority wins even asleep: the list is the owner's, and it is absolute.
+	asleep.Priority = 5
+	if p := pickFleetHost([]fleetCandidate{awake, asleep}, req); p.Action != pickStart || p.Host.Name != "laptop" {
+		t.Errorf("pick = %+v, want the higher-priority host, woken", p)
+	}
+	// With the always-on host full, the asleep overflow host takes the run, not the queue.
+	asleep.Priority = overflowPriority
+	awake.Sizes = testSizes(4, 0, 0, 0)
+	awake.BoxdAvailable = true
+	if p := pickFleetHost([]fleetCandidate{awake, asleep}, req); p.Action != pickStart || p.Host.Name != "laptop" {
+		t.Errorf("pick with the PC full = %+v, want the laptop woken", p)
+	}
+}
+
+// wakingApp is an App whose waker answers a start, then each state in turn (the last one
+// from then on), and whose Incus is unreachable. posts counts the starts it was asked for.
+func wakingApp(t *testing.T, states ...wake.State) (a *App, incus, posts *int) {
+	t.Helper()
+	a, incus = wakeTestApp(t, wake.State{}, nil)
+	posts = new(int)
+	next := 0
+	a.Err = io.Discard
+	a.HTTP = func(req *http.Request) (*http.Response, error) {
+		st := states[min(next, len(states)-1)]
+		code := 200
+		switch {
+		case req.Method == http.MethodPost && req.URL.String() == testWakeURL+"/v1/start":
+			if req.Header.Get(wake.StartHeader) != "1" {
+				t.Errorf("a start without the %s header", wake.StartHeader)
+			}
+			*posts++
+			st, code = wake.State{Runtime: wake.Starting, Since: wakeTestNow}, 202
+		case req.Method == http.MethodGet && req.URL.String() == testWakeURL+"/v1/state":
+			next++
+		default:
+			t.Errorf("asked %s %s", req.Method, req.URL)
+		}
+		body, _ := json.Marshal(st)
+		return &http.Response{StatusCode: code, Body: io.NopCloser(strings.NewReader(string(body)))}, nil
+	}
+	return a, incus, posts
+}
+
+func shortWakes(t *testing.T) {
+	t.Helper()
+	poll, settle := wakePoll, wakeSettle
+	wakePoll, wakeSettle = time.Millisecond, time.Millisecond
+	t.Cleanup(func() { wakePoll, wakeSettle = poll, settle })
+}
+
+func TestWakeCandidateStartsOnceWaitsAndProbesTheHost(t *testing.T) {
+	shortWakes(t)
+	req := pickRequest{Size: pickTestSize(t, "medium"), Queue: true, Wake: true}
+	off := wake.State{Runtime: wake.Off, Since: wakeTestNow}
+	starting := wake.State{Runtime: wake.Starting, Since: wakeTestNow}
+	ready := wake.State{Runtime: wake.Ready, Since: wakeTestNow}
+	a, incus, posts := wakingApp(t, starting, starting, ready)
+	var said strings.Builder
+	a.Err = &said
+	asleep := fleetCandidate{Host: overflowLaptop(), Priority: overflowPriority, Reachable: true, Asleep: &off}
+	got := a.wakeCandidate(context.Background(), asleep, req, "")
+	// Its waker said ready, so it is probed like any host. This one's Incus never answers,
+	// and box takes that as its answer after wakeProbes tries.
+	if got.Asleep != nil || got.Unavailable != "" || got.Reachable || *posts != 1 || *incus < wakeProbes {
+		t.Fatalf("after the wake: %+v, %d starts, %d Incus calls", got, *posts, *incus)
+	}
+	if !strings.Contains(said.String(), "box: waking laptop, about 20-30 s") {
+		t.Fatalf("the agent wasn't told of the wake: %q", said.String())
+	}
+	if p := pickFleetHost([]fleetCandidate{got}, req); p.Action != pickRefuse {
+		t.Fatalf("pick after a wake that left the host unreachable = %+v", p)
+	}
+}
+
+func TestWakeCandidateThatFailsLeavesTheHostOut(t *testing.T) {
+	shortWakes(t)
+	req := pickRequest{Size: pickTestSize(t, "medium"), Queue: true, Wake: true}
+	off := wake.State{Runtime: wake.Off, Since: wakeTestNow}
+	asleep := fleetCandidate{Host: overflowLaptop(), Priority: overflowPriority, Reachable: true, Asleep: &off}
+	for name, c := range map[string]struct {
+		states []wake.State
+		want   string
+	}{
+		"the start failed":    {[]wake.State{{Runtime: wake.Failed, Reason: "not ready after 3m0s: the runtime isn't running", Since: wakeTestNow}}, "couldn't wake it: the start failed: not ready after 3m0s"},
+		"the waker forgot it": {[]wake.State{{Runtime: wake.Off, Since: wakeTestNow}}, "couldn't wake it: the runtime is off again"},
+		"asleep again":        {[]wake.State{{Runtime: wake.Ready, Since: wakeTestNow}, {Runtime: wake.Off, Since: wakeTestNow}}, "its waker called it ready, and it is asleep again"},
+	} {
+		a, incus, posts := wakingApp(t, c.states...)
+		got := a.wakeCandidate(context.Background(), asleep, req, "")
+		if got.Asleep != nil || !got.Reachable || !strings.Contains(got.Unavailable, c.want) || *posts != 1 || *incus != 0 {
+			t.Errorf("%s: %+v after %d starts and %d Incus calls", name, got, *posts, *incus)
+		}
+		// The router goes on without it, and doesn't try to wake it again.
+		if p := pickFleetHost([]fleetCandidate{got}, req); p.Action != pickRefuse || !strings.Contains(p.Reason, c.want) {
+			t.Errorf("%s: pick = %+v", name, p)
 		}
 	}
 }
@@ -113,12 +255,12 @@ func TestStatusShowsAnAsleepHost(t *testing.T) {
 	// As the default host it is asked nothing either, and the report's advice says why.
 	a, incus = wakeTestApp(t, st, nil)
 	s = a.probeFleet(context.Background(), "", []fleetHost{overflowLaptop()}, 0, 1)
-	if !s.Hosts[0].Asleep || s.Available || s.Advice != "unavailable: laptop is asleep (runtime off)" || *incus != 0 {
+	if !s.Hosts[0].Asleep || s.Available || s.Advice != "laptop is asleep (runtime off): a run that may wait wakes it, about 20-30 s" || *incus != 0 {
 		t.Fatalf("selected: row %+v, report %+v, %d Incus calls", s.Hosts[0], s, *incus)
 	}
 	out.Reset()
 	writeStatus(&out, s)
-	if got := out.String(); !strings.HasSuffix(got, "selected host laptop: unavailable: laptop is asleep (runtime off)\n") {
+	if got := out.String(); !strings.HasSuffix(got, "selected host laptop: laptop is asleep (runtime off): a run that may wait wakes it, about 20-30 s\n") {
 		t.Fatalf("writeStatus prints capacity nobody read:\n%s", got)
 	}
 }
@@ -216,5 +358,148 @@ func TestConnectionsShowAnAsleepHost(t *testing.T) {
 	}
 	if c := list.Connections[0]; c.Name != "laptop" || c.State != "asleep" || c.Line != "Asleep · runtime off" || c.Values["wake"] != testWakeURL || c.Values["role"] != roleOverflow {
 		t.Fatalf("laptop = %+v", c)
+	}
+}
+
+// An overflow host can begin its idle shutdown after box probed it and before the run's job
+// starts (#439). The run isn't started there and isn't lost: box sees the shutdown on the
+// project, finds the host asleep, wakes it and runs.
+func TestRunOnAHostThatBeginsItsIdleShutdownWakesItAgain(t *testing.T) {
+	shortWakes(t)
+	laptop := &fakeFleetHost{
+		remote: "laptop", project: mode.Project, mode: "full", execStdout: "ok\n", keys: map[string]string{}, queueCapable: true,
+		insts: []instance{{Name: "widget", Status: "Running", Config: map[string]string{mode.SizeKey: "medium", expiresKey: "2026-11-26T14:00:00Z"}}},
+	}
+	// boxd agrees to the shutdown while the run uploads, once.
+	laptop.onBundle = func() {
+		if len(laptop.pushedFiles) == 0 {
+			laptop.keys[mode.DrainingKey] = "true"
+		}
+	}
+	ff := newFakeFleet(t, laptop)
+	ff.dashHosts["https://laptop.example.com"] = laptop
+	host := fleetHost{Name: "laptop", Remote: "laptop", Project: mode.Project, Role: roleOverflow, Wake: testWakeURL, DashboardURL: "https://laptop.example.com"}
+	a, out, repoDir := fleetDispatchTestApp(t, ff, []fleetHost{host})
+	a.Remote = "laptop"
+	starts, down := 0, false // down: the runtime is going down, with no key for box to read
+	a.HTTP = func(req *http.Request) (*http.Response, error) {
+		if !strings.HasPrefix(req.URL.String(), testWakeURL) {
+			return ff.httpDo(req)
+		}
+		laptop.mu.Lock()
+		defer laptop.mu.Unlock()
+		st, code := wake.State{Runtime: wake.Ready, Since: wakeTestNow}, 200
+		if req.Method == http.MethodPost {
+			// The waker finishes the shutdown and starts the runtime again: a new boxd,
+			// which isn't draining.
+			starts++
+			down, laptop.preStartError = false, ""
+			delete(laptop.keys, mode.DrainingKey)
+			st, code = wake.State{Runtime: wake.Stopping, Since: wakeTestNow, Reason: "an idle shutdown is under way"}, 202
+		} else if down || laptop.keys[mode.DrainingKey] == "true" {
+			st.Runtime = wake.Stopping
+		}
+		body, _ := json.Marshal(st)
+		return &http.Response{StatusCode: code, Body: io.NopCloser(strings.NewReader(string(body)))}, nil
+	}
+	r, err := a.Run(context.Background(), RunOpts{Dir: repoDir, Cmd: []string{"echo ok"}, Queue: true, Wake: true, Reason: "A run that meets an idle shutdown is woken for again."})
+	if err != nil {
+		t.Fatalf("Run: %v\n%s", err, out.String())
+	}
+	if r.State != stateDone || r.Code != 0 || r.Host != "laptop" || starts != 1 || len(laptop.startJobs) != 1 {
+		t.Fatalf("result %+v after %d wakes and %d job starts\n%s", r, starts, len(laptop.startJobs), out.String())
+	}
+	for _, want := range []string{"box: laptop began shutting down after idling; nothing started", "box: waking laptop"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("missing %q in:\n%s", want, out.String())
+		}
+	}
+
+	// The shutdown can also take the runtime away before box reads the key: the upload
+	// fails. The waker says why, and the run wakes the host again all the same.
+	laptop.mu.Lock()
+	laptop.pushedFiles, laptop.startJobs = nil, nil
+	laptop.preStartError = "bundle"
+	laptop.onBundle = func() { down = true }
+	laptop.mu.Unlock()
+	out.Reset()
+	r, err = a.Run(context.Background(), RunOpts{Dir: repoDir, Cmd: []string{"echo ok"}, Queue: true, Wake: true, Reason: "A run whose setup the shutdown broke is woken for again."})
+	if err != nil || r.State != stateDone || r.Code != 0 || starts != 2 || len(laptop.startJobs) != 1 ||
+		!strings.Contains(out.String(), "box: laptop shut down after idling as the run was set up; nothing started") {
+		t.Fatalf("result %+v, %v after %d wakes and %d job starts\n%s", r, err, starts, len(laptop.startJobs), out.String())
+	}
+
+	// A host that is still shutting down the second time is left out, not asked for ever.
+	laptop.mu.Lock()
+	laptop.pushedFiles, laptop.startJobs = nil, nil
+	laptop.onBundle = func() { laptop.keys[mode.DrainingKey] = "true" }
+	laptop.mu.Unlock()
+	out.Reset()
+	r, err = a.Run(context.Background(), RunOpts{Dir: repoDir, Cmd: []string{"echo ok"}, Queue: true, Wake: true, Reason: "A host that keeps shutting down is left out."})
+	if r.Code != exitPaused || len(laptop.startJobs) != 0 || !strings.Contains(out.String(), "began shutting down after idling") {
+		t.Fatalf("result %+v, %v after %d job starts\n%s", r, err, len(laptop.startJobs), out.String())
+	}
+}
+
+// A waker's idle shutdown counts the boxes of the agents project only, so a host with a
+// waker can't keep its boxes in another one.
+func TestHostsJSONRefusesAWakerOutsideTheAgentsProject(t *testing.T) {
+	a, _, _, _ := connTestApp(t, `{"hosts":[{"name":"laptop","remote":"laptop","project":"work","role":"overflow","wake":"`+testWakeURL+`"}]}`, nil)
+	if _, err := a.configuredHosts(); err == nil || !strings.Contains(err.Error(), `its project must be "agents"`) {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+// keyReads counts how often a run asks a host's project for the drain key.
+type keyReads struct {
+	Runner
+	n int
+}
+
+func (k *keyReads) Run(ctx context.Context, c Cmd) (Result, error) {
+	if slices.Contains(c.Args, mode.DrainingKey) {
+		k.n++
+	}
+	return k.Runner.Run(ctx, c)
+}
+
+// The idle shutdown changes nothing on an always-on host like the PC: a run there never
+// reads the drain key, and one that is set there by mistake stops nothing. The same run on
+// an overflow host reads it once.
+func TestAlwaysOnHostNeverReadsTheDrainKey(t *testing.T) {
+	for role, want := range map[string]int{"": 0, roleOverflow: 1} {
+		pc := &fakeFleetHost{
+			remote: "pc", project: mode.Project, mode: "full", execStdout: "ok\n", queueCapable: true, keys: map[string]string{},
+			insts: []instance{{Name: "widget", Status: "Running", Config: map[string]string{mode.SizeKey: "medium", expiresKey: "2026-11-26T14:00:00Z"}}},
+		}
+		if role == "" {
+			pc.keys[mode.DrainingKey] = "true"
+		}
+		ff := newFakeFleet(t, pc)
+		ff.dashHosts["https://pc.example.com"] = pc
+		a, out, repoDir := fleetDispatchTestApp(t, ff, []fleetHost{{Name: "pc", Remote: "pc", Project: mode.Project, Role: role, DashboardURL: "https://pc.example.com"}})
+		reads := &keyReads{Runner: ff}
+		a.R = reads
+		r, err := a.Run(context.Background(), RunOpts{Dir: repoDir, Cmd: []string{"echo ok"}, Queue: true, Wake: true, Reason: "The drain key is read on overflow hosts only."})
+		if err != nil || r.State != stateDone || r.Code != 0 || reads.n != want || len(pc.startJobs) != 1 {
+			t.Errorf("role %q: result %+v, %v, %d key reads (want %d), %d job starts\n%s", role, r, err, reads.n, want, len(pc.startJobs), out.String())
+		}
+	}
+}
+
+// --box goes straight to the default host. On one hosts.json calls overflow it reads the
+// drain key too, and a run that meets a shutdown starts nothing and says how to wake it.
+func TestBoxBypassReadsTheDrainKeyOnAnOverflowDefaultHost(t *testing.T) {
+	pc := &fakeFleetHost{
+		remote: "pc", project: mode.Project, mode: "full", execStdout: "ok\n", queueCapable: true, keys: map[string]string{mode.DrainingKey: "true"},
+		insts: []instance{{Name: "widget", Status: "Running", Config: map[string]string{mode.SizeKey: "medium", expiresKey: "2026-11-26T14:00:00Z"}}},
+	}
+	ff := newFakeFleet(t, pc)
+	ff.dashHosts["https://pc.example.com"] = pc
+	a, out, repoDir := fleetDispatchTestApp(t, ff, []fleetHost{{Name: "pc", Remote: "pc", Project: mode.Project, Role: roleOverflow, DashboardURL: "https://pc.example.com"}})
+	r, err := a.Run(context.Background(), RunOpts{Dir: repoDir, Box: "widget", Cmd: []string{"echo ok"}, Queue: true, Wake: true, Reason: "A --box run reads the drain key on an overflow default host."})
+	if err != nil || r.Code != exitPaused || len(pc.startJobs) != 0 ||
+		!strings.Contains(out.String(), "box: refused: pc began shutting down after idling; nothing started. A run without --box, or with --host, wakes it") {
+		t.Fatalf("result %+v, %v after %d job starts\n%s", r, err, len(pc.startJobs), out.String())
 	}
 }

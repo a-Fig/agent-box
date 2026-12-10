@@ -208,7 +208,8 @@ func TestWatchReportsAJobTakenOffTheQueue(t *testing.T) {
 }
 
 // A job that ran and ended while nobody watched gets boxd's result, though
-// its kept box is gone.
+// its kept box is gone: the watcher looks there for the timing line (#255),
+// finds nothing and keeps boxd's code and tail.
 func TestWatchTakesAQueuedJobsEndFromBoxd(t *testing.T) {
 	e, b := newQueueEnv(t, &fakePC{})
 	queued := time.Date(2026, 11, 23, 11, 0, 0, 0, time.UTC)
@@ -221,8 +222,27 @@ func TestWatchTakesAQueuedJobsEndFromBoxd(t *testing.T) {
 	if e.push.count() != 1 || !strings.Contains(e.push.sent[0].msg, "ended, exit 3, after 15m00s") || !strings.Contains(e.push.sent[0].msg, "FAIL b") {
 		t.Fatalf("pushed %+v", e.push.sent)
 	}
-	if strings.Contains(e.f.callList(), "exec") {
-		t.Errorf("looked in the box: %s", e.f.callList())
+}
+
+// A queued job that ended between two looks, its kept box still there: the
+// push takes the code from boxd and the timing line from the box (#255).
+func TestWatchTakesAQueuedJobsTimingFromItsKeptBox(t *testing.T) {
+	f := &fakePC{}
+	e, b := newQueueEnv(t, f)
+	queued := time.Date(2026, 11, 23, 11, 0, 0, 0, time.UTC)
+	started, ended, exit := queued.Add(10*time.Minute), queued.Add(25*time.Minute), 0
+	b.views = []dash.Job{{Box: "my-repo-ab12", State: dash.JobDone, QueuedAt: &queued, StartedAt: started, EndedAt: &ended, Exit: &exit, Tail: "ok\n"}}
+	writeJSON(e.a.statePath(queuedJobName, ".json"), jobRecord{Job: queuedJobName, Thread: "thread-1", Reason: "r", Command: "true", Queued: true, New: true})
+	f.insts = []instance{{Name: "my-repo-ab12", Status: "Running", Config: map[string]string{throwawayKey: "true"}}}
+	f.log, f.exit, f.times = "ok\n", "0\n", "0 1000 2000"
+	if err := e.a.Watch(context.Background(), queuedJobName); err != nil {
+		t.Fatal(err)
+	}
+	if e.push.count() != 1 {
+		t.Fatalf("pushed %+v", e.push.sent)
+	}
+	if msg := e.push.sent[0].msg; !strings.Contains(msg, "ended, exit 0, after 15m00s") || !strings.Contains(msg, "took at least 2s: box ? · sync ? · command 2s") {
+		t.Fatalf("push = %q", msg)
 	}
 }
 

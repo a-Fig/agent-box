@@ -848,6 +848,7 @@ func TestQueueReuseWritesActualBoxSizeInMeta(t *testing.T) {
 		Size   string               `json:"size"`
 		GPU    bool                 `json:"gpu"`
 		Source *dash.SourceRevision `json:"source"`
+		Setup  *dash.RunSetup       `json:"setup"`
 	}
 	if err := json.Unmarshal(pushedMeta, &got); err != nil {
 		t.Fatalf("pushed meta %q: %v", pushedMeta, err)
@@ -857,6 +858,10 @@ func TestQueueReuseWritesActualBoxSizeInMeta(t *testing.T) {
 	}
 	if got.Source == nil || got.Source.Commit != queueSourceCommit || got.Source.SnapshotCommit != queueSnapshotCommit || got.Source.Dirty == nil || *got.Source.Dirty {
 		t.Fatalf("scheduler changed the source metadata: %s", pushedMeta)
+	}
+	// The run's timing line reads boxd's setup phases from here (#255).
+	if got.Setup == nil || got.Setup.Box != "ready" || got.Setup.BoxMs < 0 || got.Setup.SyncMs < 0 {
+		t.Fatalf("pushed meta setup = %+v, want a ready box", got.Setup)
 	}
 	if j, ok := r.w.QueuedView(rep.Job); !ok || j.Size != "small" || j.GPU || j.Kind != dash.KindGoTest {
 		t.Fatalf("started view = %+v, ok=%v", j, ok)

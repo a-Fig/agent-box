@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/a-Fig/agent-box/internal/dash"
 )
@@ -98,6 +99,7 @@ func boxName(s string) string {
 type worktreeSnapshot struct {
 	bundle string
 	source *dash.SourceRevision
+	took   time.Duration // making the commit and its bundle, for the timing line (#255)
 }
 
 // snapshot commits the worktree as it is, untracked files included and
@@ -105,6 +107,7 @@ type worktreeSnapshot struct {
 // bundle of that commit to a temporary file. The commit is reachable in the
 // bundle as refs/agent-box/<id>. The caller removes the bundle.
 func snapshot(ctx context.Context, r Runner, top, id string) (_ worktreeSnapshot, err error) {
+	began := time.Now()
 	tmp, err := os.MkdirTemp("", "box-")
 	if err != nil {
 		return worktreeSnapshot{}, err
@@ -173,5 +176,5 @@ func snapshot(ctx context.Context, r Runner, top, id string) (_ worktreeSnapshot
 	if _, err := git(ctx, r, top, nil, "bundle", "create", "-q", bundle, ref); err != nil {
 		return worktreeSnapshot{}, err
 	}
-	return worktreeSnapshot{bundle: bundle, source: source}, nil
+	return worktreeSnapshot{bundle: bundle, source: source, took: time.Since(began)}, nil
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -105,12 +106,15 @@ func TestRunSizeMismatchUsesThrowaway(t *testing.T) {
 	large := map[string]string{"user.box.size": "large"}
 	f := &fakePC{t: t, insts: []instance{{Name: "my-repo", Status: "Running", Config: large}}, exit: "0"}
 	a, out := testApp(f)
+	// A warning, so box_run puts it ahead of the tail and in its warnings (#314).
+	var warned []string
+	a.Warn = func(m string) { warned = append(warned, m) }
 	r, err := a.Run(context.Background(), RunOpts{Dir: newRepo(t), Cmd: []string{"true"}, Size: "small"})
 	if err != nil || r.Code != 0 || r.Box == "my-repo" {
 		t.Fatalf("Run = %+v, %v\n%s", r, err, out)
 	}
-	if !strings.Contains(out.String(), "box: my-repo is large, so this run uses a throwaway small box\n") {
-		t.Errorf("output = %s", out)
+	if !slices.Contains(warned, "box: my-repo is large, so this run uses a throwaway small box") {
+		t.Errorf("warnings = %q\noutput = %s", warned, out)
 	}
 	if len(f.launches) != 1 || !strings.Contains(strings.Join(f.launches[0], " "), "user.box.size=small") || !strings.Contains(strings.Join(f.launches[0], " "), throwawayKey+"=true") {
 		t.Errorf("launches = %q", f.launches)
@@ -161,6 +165,8 @@ func TestRunReusesBoxOfAnySizeWithoutSize(t *testing.T) {
 func TestRunKeepsRequestedSizeAfterLosingLaunchRace(t *testing.T) {
 	f := &fakePC{t: t, race: map[string]bool{"my-repo": true}, exit: "0"}
 	a, out := testApp(f)
+	var warned []string
+	a.Warn = func(m string) { warned = append(warned, m) }
 	r, err := a.Run(context.Background(), RunOpts{Dir: newRepo(t), Cmd: []string{"true"}, Size: "large"})
 	if err != nil || r.Code != 0 || r.Box == "my-repo" {
 		t.Fatalf("Run = %+v, %v", r, err)
@@ -174,8 +180,8 @@ func TestRunKeepsRequestedSizeAfterLosingLaunchRace(t *testing.T) {
 	if f.names() != "my-repo" {
 		t.Errorf("boxes after run = %s", f.names())
 	}
-	if !strings.Contains(out.String(), "my-repo is medium, so this run uses a throwaway large box") {
-		t.Errorf("output = %s", out)
+	if !slices.Contains(warned, "box: my-repo is medium, so this run uses a throwaway large box") {
+		t.Errorf("warnings = %q\noutput = %s", warned, out)
 	}
 }
 
@@ -279,5 +285,50 @@ func TestMCPSize(t *testing.T) {
 	a, _ := testApp(f)
 	if code := run(context.Background(), a, []string{"new", "s", "--size", "small"}, nil); code != 0 || len(f.launches) != 1 || !strings.Contains(strings.Join(f.launches[0], " "), "limits.memory=2GiB") {
 		t.Errorf("box new = %d, launches %q", code, f.launches)
+	}
+}
+
+func TestConnectionsNewRunsBoxNew(t *testing.T) {
+	f := &fakePC{t: t}
+	a, _ := testApp(f)
+	call := a.connectionsCall(context.Background())
+	got, err := call("new", `{"name":"held","values":{"size":"small","ttl":"8h","reason":"Holding room for the release build tonight."}}`)
+	if res := got.(connResult); err != nil || !res.OK || res.Name != "held" {
+		t.Fatalf("new = %+v, %v", got, err)
+	}
+	in := f.inst("held")
+	if in.Config[expiresKey] != "2026-11-23T20:00:00Z" || in.Config[reasonKey] != "Holding room for the release build tonight." || in.Config[mode.SizeKey] != "small" {
+		t.Errorf("config = %v", in.Config)
+	}
+	// No name: box new makes one up, and the page is told it.
+	if got, _ := call("new", `{}`); got.(connResult).Name != "box-0001" {
+		t.Errorf("made-up name = %+v", got)
+	}
+	// A name is never read as a flag: it goes to box new's name check.
+	if got, _ := call("new", `{"name":"--ttl=8760h"}`); got.(connResult).OK || !strings.Contains(got.(connResult).Error, "bad box name") {
+		t.Errorf("flag as a name = %+v", got)
+	}
+	// A refusal comes back in plain words.
+	f.refuse = memoryRefusal
+	got, _ = call("new", `{"values":{"size":"large"}}`)
+	if res := got.(connResult); res.OK || !strings.HasPrefix(res.Error, "No room on the PC for a large box now (memory limit)") {
+		t.Fatalf("refused new = %+v", res)
+	}
+	got, _ = call("new", `{"values":{"reason":"short"}}`)
+	if res := got.(connResult); res.OK || !strings.Contains(res.Error, "10 to 300") {
+		t.Fatalf("short reason = %+v", res)
+	}
+}
+
+// box new in My PC is refused, as box run is: the tray would freeze the box and stop it.
+func TestNewInMyPCExits75(t *testing.T) {
+	f := &fakePC{t: t, mode: "mypc"}
+	a, out := testApp(f)
+	if code := run(context.Background(), a, []string{"new"}, nil); code != exitPaused || len(f.launches) != 0 {
+		t.Fatalf("box new = %d, %d launches\n%s", code, len(f.launches), out)
+	}
+	got, _ := a.connectionsCall(context.Background())("new", `{}`)
+	if res := got.(connResult); res.OK || !strings.Contains(res.Error, "My PC mode") {
+		t.Fatalf("page = %+v", res)
 	}
 }

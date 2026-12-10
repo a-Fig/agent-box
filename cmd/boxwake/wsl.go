@@ -32,3 +32,19 @@ func distroListed(out []byte, distro string) bool {
 	}
 	return false
 }
+
+// allActive reports whether `systemctl is-active <n units>` printed "active" for every one.
+// It prints one word a unit, last, and nothing when systemd itself isn't up yet. Only those
+// last n words are judged, so a notice wsl.exe prints first doesn't read as a unit.
+func allActive(out []byte, n int) bool {
+	lines := strings.Fields(string(bytes.ReplaceAll(out, []byte{0}, nil)))
+	if n == 0 || len(lines) < n {
+		return false
+	}
+	for _, line := range lines[len(lines)-n:] {
+		if line != "active" {
+			return false
+		}
+	}
+	return true
+}
