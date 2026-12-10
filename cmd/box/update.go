@@ -415,10 +415,11 @@ func appCheck(ctx context.Context, a *App) {
 	cctx, cancel := context.WithTimeout(ctx, appCheckWait)
 	defer cancel()
 	u.auto(cctx)
-	if cctx.Err() == nil || ctx.Err() != nil {
+	if cctx.Err() == nil {
 		return
 	}
-	// Cut off, most likely mid-download on a slow link. auto wrote the stamp before the download,
+	// Cut off, most likely mid-download on a slow link (or by Ctrl-C, after which the window
+	// still opens). auto wrote the stamp before the download,
 	// so the window's first check would skip for an hour and the next launch would be cut off
 	// again: put the check time back, and the window's check, with auto's own longer limit,
 	// downloads it now.
