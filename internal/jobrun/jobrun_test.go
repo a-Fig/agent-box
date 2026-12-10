@@ -169,8 +169,8 @@ func TestStartScriptSaysWhatItWaitsFor(t *testing.T) {
 	waitFor("box: the checkout is free; starting.")
 }
 
-// In the box, HEAD is the worktree's HEAD and its uncommitted edits are
-// edits, so git checkout HEAD -- <file> gives HEAD's version rather than
+// In the box, HEAD is the worktree's HEAD with its uncommitted edits staged
+// on it, so git checkout HEAD -- <file> gives HEAD's version rather than
 // quietly keeping the edit (#313). A later job on the same checkout still
 // gets exactly its own snapshot.
 func TestStartScriptLeavesHEADAtTheWorktreesHEAD(t *testing.T) {
@@ -247,8 +247,8 @@ func TestStartScriptLeavesHEADAtTheWorktreesHEAD(t *testing.T) {
 	if got := read("head"); got != head {
 		t.Errorf("HEAD in the box = %s, want the worktree's HEAD %s", got, head)
 	}
-	if got := read("status"); got != "M f.txt\n?? new.txt" {
-		t.Errorf("git status = %q, want the edit and the untracked file", got)
+	if got := read("status"); got != "M  f.txt\nA  new.txt" {
+		t.Errorf("git status = %q, want the edit and the new file staged", got)
 	}
 	if got := read("edited"); got != "edited" {
 		t.Errorf("f.txt = %q, want the uncommitted edit", got)
@@ -257,12 +257,17 @@ func TestStartScriptLeavesHEADAtTheWorktreesHEAD(t *testing.T) {
 		t.Errorf("after git checkout HEAD -- f.txt, f.txt = %q, want HEAD's version", got)
 	}
 
-	// The worktree is clean again: the next job on this checkout sees no edits.
+	// The next job sees only its own snapshot: the edit undone, and new.txt
+	// gone though it is ignored by now, which clean alone would leave.
 	write("f.txt", "committed\n")
+	write(".gitignore", "new.txt\n")
 	os.Remove(filepath.Join(src, "new.txt"))
 	run("my-repo.20261125-120000-0002", `git status --porcelain > ../status2; git rev-parse HEAD > ../head2`)
-	if got := read("status2"); got != "" {
-		t.Errorf("a clean snapshot's git status = %q, want nothing", got)
+	if got := read("status2"); got != "A  .gitignore" {
+		t.Errorf("git status = %q, want only the new .gitignore", got)
+	}
+	if _, err := os.Stat(filepath.Join(root, "my-repo", "new.txt")); err == nil {
+		t.Error("the earlier job's new.txt outlived it, now that it is ignored")
 	}
 	if got := read("head2"); got != head {
 		t.Errorf("HEAD = %s, want %s", got, head)
