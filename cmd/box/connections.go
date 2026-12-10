@@ -37,6 +37,12 @@ type connKind struct {
 	Options []connField `json:"options,omitempty"`
 	// Removable says whether box hosts remove takes one off.
 	Removable bool `json:"removable"`
+	// Connectable says the page can run its setup, with the Connect fields (none for some kinds);
+	// Once, that there is only ever one, so the page offers no Connect once it is there; Working,
+	// what the page says while it connects.
+	Connectable bool   `json:"connectable,omitempty"`
+	Once        bool   `json:"once,omitempty"`
+	Working     string `json:"working,omitempty"`
 }
 
 // connField is one flag of a command, as a field of the page's form.
@@ -72,10 +78,11 @@ var connKinds = []connKind{
 		Options: []connField{withAbout(priorityField, " A priority in the host's own boxd.json wins over this one."), roleField, wakeField},
 	},
 	{
-		ID: hostKindModal, Label: "Modal", Removable: true,
-		About: "Metered overflow: jobs run on Modal when every owned host is busy, asleep or in My PC.",
-		Setup: "box setup modal --token-in -",
-		Cost:  fmt.Sprintf(modalCostText, 25.0, 5*time.Minute),
+		ID: hostKindModal, Label: "Modal", Removable: true, Connectable: true,
+		Working: "Connecting… the first deploy builds the runner's image, a few minutes",
+		About:   "Metered overflow: jobs run on Modal when every owned host is busy, asleep or in My PC.",
+		Setup:   "box setup modal --token-in -",
+		Cost:    fmt.Sprintf(modalCostText, 25.0, 5*time.Minute),
 		Connect: append([]connField{
 			{Flag: "name", Label: "Name", Type: "text", Default: "modal", About: "Its name in hosts.json and on the page."},
 			{Flag: "token-id", Label: "Token ID", Type: "secret", About: "A proxy-auth token from Modal's dashboard (Settings, Proxy Auth Tokens). It is written to a file only you can read, and never shown."},
@@ -87,10 +94,11 @@ var connKinds = []connKind{
 		),
 	},
 	{
-		ID: "cloudflare", Label: "Fleet controller",
-		About: "A free Cloudflare Worker that keeps each host's last state, and serves this page from anywhere behind Cloudflare Access.",
-		Setup: "box setup cloudflare",
-		Cost:  cloudflareCostText,
+		ID: "cloudflare", Label: "Fleet controller", Connectable: true, Once: true,
+		About:   "A free Cloudflare Worker that keeps each host's last state, and serves this page from anywhere behind Cloudflare Access.",
+		Setup:   "box setup cloudflare",
+		Cost:    cloudflareCostText,
+		Working: "Deploying the Worker with your wrangler login, about a minute",
 	},
 }
 
@@ -608,19 +616,34 @@ func (a *App) connectionsCall(ctx context.Context) func(op, arg string) (any, er
 		switch op {
 		case "add":
 			k, ok := connKindOf(req.Kind)
-			if !ok || len(k.Connect) == 0 {
+			if !ok || !k.Connectable {
 				return nil, fmt.Errorf("%q can't be connected from the page", req.Kind)
 			}
-			args, stdin := []string{k.ID}, ""
+			if k.Once {
+				// box setup cloudflare again makes new tokens, which every host would have to copy.
+				if cfg, _, err := configuredController(); err != nil {
+					return nil, fmt.Errorf("controller.json can't be used (%v); box setup %s in a terminal sets the %s up again, with new tokens", err, k.ID, strings.ToLower(k.Label))
+				} else if cfg != nil {
+					return nil, fmt.Errorf("the %s is connected already; box setup %s in a terminal sets it up again, with new tokens", strings.ToLower(k.Label), k.ID)
+				}
+			}
+			args, stdin, secrets := []string{k.ID}, "", false
 			for _, f := range k.Connect {
 				if f.Type == "secret" {
 					stdin += strings.TrimSpace(req.Secrets[f.Flag]) + "\n"
+					secrets = true
 				} else if v := strings.TrimSpace(req.Values[f.Flag]); v != "" {
 					args = append(args, "--"+f.Flag+"="+v)
 				}
 			}
-			args = append(args, "--token-in", "-")
-			code = runSetup(ctx, &app, args, strings.NewReader(stdin))
+			if secrets {
+				args = append(args, "--token-in", "-")
+			}
+			// A stalled download or deploy would otherwise hold the spinner, and every other change,
+			// until the window closes; ten minutes covers Modal's first image build.
+			actx, cancel := context.WithTimeout(ctx, connectTimeout)
+			code = runSetup(actx, &app, args, strings.NewReader(stdin))
+			cancel()
 		case "set":
 			k, ok := connKindOf(req.Kind)
 			if !ok {
@@ -684,6 +707,9 @@ func (a *App) reprobeCloud(ctx context.Context, name string) {
 		a.reportCloudUsage(ctx, host, p)
 	}
 }
+
+// connectTimeout bounds Connect on the Connections page (box setup run for it).
+const connectTimeout = 10 * time.Minute
 
 // shortDuration is d as a person types it: 1h rather than 1h0m0s.
 func shortDuration(d time.Duration) string {

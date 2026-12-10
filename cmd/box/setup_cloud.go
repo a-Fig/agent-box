@@ -330,7 +330,11 @@ func (a *App) setupCloudflare(ctx context.Context, o cloudflareSetup) error {
 	wr := func(dir string, stdin io.Reader, args ...string) (Result, error) {
 		return a.R.Run(ctx, Cmd{Name: wrangler[0], Args: append(append([]string{}, wrangler[1:]...), args...), Dir: dir, Stdin: stdin})
 	}
-	if r, err := wr("", nil, "whoami"); err != nil || r.Code != 0 || strings.Contains(strings.ToLower(r.Stdout+r.Stderr), "not authenticated") {
+	r, err := wr("", nil, "whoami")
+	if err != nil {
+		return fmt.Errorf("couldn't run %s (%v): box setup cloudflare needs wrangler, or Node.js for npx, on PATH", wrangler[0], err)
+	}
+	if r.Code != 0 || strings.Contains(strings.ToLower(r.Stdout+r.Stderr), "not authenticated") {
 		return errors.New("wrangler isn't signed in to Cloudflare: run wrangler login (or npx --yes " + wranglerPin + " login), then try again")
 	}
 	tmp, worker, err := writeControllerTree()
@@ -339,7 +343,7 @@ func (a *App) setupCloudflare(ctx context.Context, o cloudflareSetup) error {
 	}
 	defer os.RemoveAll(tmp)
 	fmt.Fprintln(out, "deploying the controller: wrangler deploy")
-	r, err := wr(worker, nil, "deploy")
+	r, err = wr(worker, nil, "deploy")
 	if err != nil {
 		return fmt.Errorf("wrangler deploy: %w", err)
 	}
