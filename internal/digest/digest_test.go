@@ -19,16 +19,17 @@ func read(t *testing.T, name string) string {
 }
 
 // go.json is testdata/gofail's go test -json report from a box (Go 1.27):
-// an assertion with a second line, a failed subtest, a panic, a skip and a
-// package that doesn't build.
-const wantGo = `FAIL: 3 of 6 tests failed, 1 skipped (go test)
+// an assertion with a second line, a failed subtest, a test that logs before
+// it fails, a panic, a skip and a package that doesn't build.
+const wantGo = `FAIL: 4 of 7 tests failed, 1 skipped (go test)
 build failed: example.com/gofail/broken
   broken/broken_test.go:5:33: undefined: undefinedThing
 example.com/gofail
   TestAssert  fail_test.go:12: queue length: expected 2 got 3
       extra detail line
   TestSub/bad  fail_test.go:18: subtest broke
-  TestPanic  internal/digest/testdata/gofail/fail_test.go:23: panic: assignment to entry in nil map
+  TestLogThenFail  fail_test.go:23: after: want 1 got 2
+  TestPanic  internal/digest/testdata/gofail/fail_test.go:28: panic: assignment to entry in nil map
 `
 
 func TestGo(t *testing.T) {
@@ -188,14 +189,14 @@ func TestGoWrapper(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := Go(string(report)); !strings.HasPrefix(got, "FAIL: 3 of 6 tests failed") {
+	if got := Go(string(report)); !strings.HasPrefix(got, "FAIL: 4 of 7 tests failed") {
 		t.Fatalf("digest from the wrapper's report:\n%s", got)
 	}
 	out, err := exec.Command("bash", "-c", Script(prefix)).Output()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := Parse(string(out)); !strings.HasPrefix(got, "FAIL: 3 of 6 tests failed") {
+	if got := Parse(string(out)); !strings.HasPrefix(got, "FAIL: 4 of 7 tests failed") {
 		t.Fatalf("digest through Script:\n%s", got)
 	}
 
