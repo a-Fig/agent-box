@@ -191,12 +191,46 @@ only that deploy, which keeps the Worker's secrets and vars, so hosts, `controll
 dashboard keep working. It refuses when `controller.json` names no `workers.dev` URL, and stops
 with an error when the deploy lands on a different URL, since that Worker has no tokens.
 
+## Choosing a manager
+
+The manager holds three things: each host's last state, the pause on cloud launches, and the host
+notes. What stops while it is down:
+
+- **Cloud launches.** box can't read the pause, and an unread pause counts as paused (#308).
+- **`box status` for a host that is down** shows nothing of what it was doing.
+- **Host notes** can't be read fresh or changed. box shows its last copy, with its age.
+- On Cloudflare only: the dashboard from outside the tailnet.
+
+Runs on owned hosts go on without it. So the one thing to ask of a manager is that it is always
+on and always reachable. In order:
+
+1. **Cloudflare** (`box setup cloudflare`). It never sleeps, costs $0 on the free tier, and
+   serves the dashboard from anywhere. Fleet state then sits on Cloudflare's servers, behind
+   Cloudflare Access.
+2. **An always-on machine at home**: a home server, a NAS, a Mac mini, a Linux box set up with
+   `provision/setup-host.sh`. For a fleet that lives on one tailnet it is as good as Cloudflare,
+   and nothing leaves the tailnet. Modal and a guest's machine outside the tailnet can't reach it.
+3. **The PC.** It works while the PC is on. It is down when the PC is off, asleep or restarting,
+   in any mode.
+4. **Not a laptop, and not an overflow host.** A laptop sleeps when its lid closes. An overflow
+   host's runtime is off until a run wakes it, so as a manager it would be down most of the day.
+
+`box setup manager` says what the host it is pointed at is before it writes anything, and warns
+when that is a machine that sleeps:
+
+- an overflow host: one `hosts.json` lists as such (by its `dashboard_url` or its waker's
+  address), which holds while the host is off, or one whose boxd says so;
+- a Windows PC whose tray has reported in;
+- the machine the command itself runs on, by its hostname.
+
+It asks the host's boxd once (`GET /api/state`), and `--dry-run` asks nothing. A host that
+doesn't answer, or a boxd too old to say whether a tray can run there (v0.2.0), gets a plain
+reminder and no verdict. Setup goes on after a warning: the choice is the owner's.
+
 ## A host as the fleet manager
 
 A host's boxd can serve the controller in place of the Worker (#357). Hosts and box use it
-exactly as they use the Worker: only the URL differs. Choose a host that's always on. While the
-manager is off or asleep, `box status` can't show other hosts' last state, and box stops cloud
-launches because it can't read the pause (they fail closed, #308).
+exactly as they use the Worker: only the URL differs. [Choose a host that's always on](#choosing-a-manager).
 
 On the laptop:
 
@@ -239,5 +273,9 @@ to make new ones.
 The cloud pause is kept in `/var/lib/agent-box/cloud-pause.json`, and host notes (#478) in
 `/var/lib/agent-box/notes.json`. `"pause_file"` and `"notes_file"` in the `manager` block move
 them, but only to somewhere under `/var/lib/agent-box`, the one place boxd can write. Moving
-either drops what it held. A host-run manager doesn't serve the
-dashboard's `/api/*` across hosts yet. The PC's own dashboard works as before.
+either drops what it held.
+
+A host-run manager doesn't queue the dashboard's controls, and has no need to: the Worker queues
+them because it can't reach a host, and on the tailnet each host's own dashboard and controls
+answer directly. It also doesn't serve one page for every host (`/api/*` across hosts). Only
+the Worker does that.

@@ -48,6 +48,7 @@ func (w *Watcher) hostConfig(gpu bool) dash.Config {
 	c := HostConfig(gpu)
 	if w.Overflow {
 		c.KeptAfterJob = int(overflowKeep / time.Second)
+		c.Overflow = true
 	}
 	return c
 }

@@ -115,7 +115,7 @@ func (w *Watcher) init() {
 	w.noRoom, w.started = map[string]time.Time{}, map[string]dash.Job{}
 	w.recentOrigin = map[string]string{}
 	w.promoting = map[string]bool{}
-	w.machine = dash.Machine{ID: w.MachineID, Name: w.MachineName, ControllerID: w.ControllerID, Boxd: w.Version, Config: w.hostConfig(false)}
+	w.machine = dash.Machine{ID: w.MachineID, Name: w.MachineName, ControllerID: w.ControllerID, Boxd: w.Version, Config: w.hostConfig(false), NoTray: w.NoTray}
 	jobs, boxes := w.Hist.Open()
 	for _, j := range jobs {
 		w.live[j.Key] = &j
