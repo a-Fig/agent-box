@@ -788,7 +788,7 @@ func (a *App) connectionsCall(ctx context.Context) func(op, arg string) (any, er
 				cfg, _, err := configuredController()
 				switch {
 				case err != nil && k.ID == "manager":
-					return nil, fmt.Errorf("controller.json can't be used (%v); mend it, or run box setup manager in a terminal, which writes it again and keeps the tokens", err)
+					return nil, fmt.Errorf("controller.json can't be used (%v); mend it or remove it, then connect again", err)
 				case err != nil:
 					return nil, fmt.Errorf("controller.json can't be used (%v); box setup %s in a terminal sets the %s up again, with new tokens", err, k.ID, strings.ToLower(k.Label))
 				case cfg != nil && k.ID == "manager":
