@@ -295,6 +295,8 @@ type jobEnd struct {
 	Host       string               `json:"host,omitempty"`
 	Locator    *jobLocator          `json:"hostLocator,omitempty"` // identifies the target for bare job IDs
 	Cost       *cloudCost           `json:"cost,omitempty"`
+
+	endedAt time.Time // when the job ended, when endedElsewhere knows; not saved
 }
 
 // Early provenance builds stored the locator in the host field.

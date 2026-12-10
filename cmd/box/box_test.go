@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/a-Fig/agent-box/internal/dash"
 	"github.com/a-Fig/agent-box/internal/jobrun"
 	"github.com/a-Fig/agent-box/internal/mode"
 )
@@ -1085,11 +1086,11 @@ func copyFile(src, dst string) error {
 // in the notice's "after" (#315).
 func TestJobEndIsTheExitFilesTime(t *testing.T) {
 	job := "repo.20261123-115000-aaaa" // started 11:50:00; testApp's now is 12:00
-	ended := time.Date(2026, 11, 23, 11, 50, 7, 0, time.UTC)
 	for exit, took := range map[string]int64{
-		fmt.Sprintf("0 exited %d", ended.Unix()): 7,
-		"0 exited":                               600, // a follow from before the time: now
-		"0 exited 0":                             600, // the box couldn't stat it
+		"0 exited 593": 7,   // the .exit was written 593s ago, at 11:50:07
+		"0 exited":     600, // a follow from before the age: now
+		"0 exited 0":   600,
+		"0 exited -5":  600, // nonsense: now
 	} {
 		f := &fakePC{t: t, insts: []instance{{Name: "repo", Status: "Running"}}, exit: exit}
 		a, out := testApp(f)
@@ -1104,6 +1105,26 @@ func TestJobEndIsTheExitFilesTime(t *testing.T) {
 		}
 		if end, ok := a.recordedEnd(job); !ok || end.Took != took {
 			t.Errorf("%q: recorded end took %d, want %d", exit, end.Took, took)
+		}
+	}
+}
+
+// boxd's record says when a job ended, for a watcher that reads the end
+// after its box was stopped (#315); an end after now is a clock out of step.
+func TestBoxdEnd(t *testing.T) {
+	now := time.Date(2026, 11, 23, 12, 0, 0, 0, time.UTC)
+	at := func(d time.Duration) *time.Time { x := now.Add(d); return &x }
+	for _, c := range []struct {
+		ended *time.Time
+		took  int64
+	}{
+		{at(-9*time.Minute - 53*time.Second), 7},
+		{nil, 0},
+		{at(time.Minute), 0},
+	} {
+		end, took := boxdEnd(dash.Job{EndedAt: c.ended}, "repo.20261123-115000-aaaa", now)
+		if took != c.took || (c.took > 0) != !end.IsZero() {
+			t.Errorf("boxdEnd(%v) = %v, %d; want took %d", c.ended, end, took, c.took)
 		}
 	}
 }

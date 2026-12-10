@@ -5,6 +5,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"sync/atomic"
@@ -563,8 +564,8 @@ func TestFollowScriptPrintsTheTerminalMarker(t *testing.T) {
 	if err != nil || res.Code != 0 || out.String() != "hi\n" {
 		t.Fatalf("follow = %+v, %v, %q", res, err, out.String())
 	}
-	// "<code> <completion> <.exit's mtime>": the time is the job's end (#315).
-	if marker, ok := ef.exit(); !ok || !strings.HasPrefix(marker, "42 "+completionExited+" ") || strings.HasSuffix(marker, " 0") {
+	// "<code> <completion> <seconds since .exit was written>" (#315).
+	if marker, ok := ef.exit(); !ok || !regexp.MustCompile(`^42 `+completionExited+` [0-9]+$`).MatchString(marker) {
 		t.Errorf("exit marker = %q, %v", marker, ok)
 	}
 	requireSourceRevision(t, ef.source(), head, false, snapshot)

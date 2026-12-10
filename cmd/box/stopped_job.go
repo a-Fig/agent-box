@@ -47,7 +47,13 @@ func (a *App) stoppedEnd(ctx context.Context, id jobID, r JobResult, printed int
 	}
 	fmt.Fprintf(a.Err, "box: %s is stopped; job %s ended before it stopped, and this is its log\n", id.Box, id.ID)
 	io.WriteString(a.Out, log[min(printed, int64(len(log))):])
-	a.recordEnd(id.ID, jobEnd{Host: a.jobHostName, Code: code, Tail: keepTail(log), Completion: completion, Source: r.Source,
+	// boxd stops a box 3 minutes after its last job, so a watcher that reads
+	// the end later lands here: boxd's record says when it ended (#315).
+	var took int64
+	if j, found, err := a.queuedJob(ctx, id.Bare); err == nil && found {
+		r.ended, took = boxdEnd(j, id.Bare, a.Now())
+	}
+	a.recordEnd(id.ID, jobEnd{Host: a.jobHostName, Code: code, Took: took, Tail: keepTail(log), Completion: completion, Source: r.Source,
 		Locator: &jobLocator{Remote: a.Remote, Project: a.Project}})
 	r.State, r.Code = stateDone, code
 	return r, nil, true
