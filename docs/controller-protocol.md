@@ -40,9 +40,10 @@ On a host, boxd serves `/v1/*` from `internal/controller`'s `MemServer` when `bo
   `PUT` answers `500` and the pause doesn't change. A missing file means not paused, so moving
   `pause_file` drops a pause that was set. boxd can write only under `/var/lib/agent-box`
   (`ProtectSystem=strict`), so the file has to live there.
-- Not on a host, by design: the dashboard's `/api/*` across hosts and its queued controls. The
-  Worker queues controls because it can't reach a host; on the tailnet each host's own page and
-  controls answer directly. `/v1/usage` counts requests and reports a limit of 100000, which a
+- Not on a host: the dashboard's queued controls, which the tailnet makes unnecessary (the
+  Worker queues them because it can't reach a host, and on the tailnet each host's own page and
+  controls answer directly), and one page for every host (`/api/*` across hosts), which only
+  the Worker serves. `/v1/usage` counts requests and reports a limit of 100000, which a
   host doesn't enforce.
 
 A good manager is always on and always online. If the manager is a PC that's off or a laptop

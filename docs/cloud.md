@@ -215,10 +215,17 @@ on and always reachable. In order:
 4. **Not a laptop, and not an overflow host.** A laptop sleeps when its lid closes. An overflow
    host's runtime is off until a run wakes it, so as a manager it would be down most of the day.
 
-`box setup manager` asks the host it is pointed at what it is, once, and says so before it writes
-anything. It warns for an overflow host, for a Windows PC with a tray, and when the address is
-the machine box itself runs on. Setup goes on after a warning: the choice is the owner's.
-`--dry-run` asks nothing.
+`box setup manager` says what the host it is pointed at is before it writes anything, and warns
+when that is a machine that sleeps:
+
+- an overflow host: one `hosts.json` lists as such (by its `dashboard_url` or its waker's
+  address), which holds while the host is off, or one whose boxd says so;
+- a Windows PC whose tray has reported in;
+- the machine the command itself runs on, by its hostname.
+
+It asks the host's boxd once (`GET /api/state`), and `--dry-run` asks nothing. A host that
+doesn't answer, or a boxd too old to say whether a tray can run there (v0.2.0), gets a plain
+reminder and no verdict. Setup goes on after a warning: the choice is the owner's.
 
 ## A host as the fleet manager
 
@@ -268,6 +275,7 @@ The cloud pause is kept in `/var/lib/agent-box/cloud-pause.json`, and host notes
 them, but only to somewhere under `/var/lib/agent-box`, the one place boxd can write. Moving
 either drops what it held.
 
-A host-run manager doesn't serve the dashboard's `/api/*` across hosts or queue its controls, and
-doesn't need to. The Worker queues controls because it can't reach a host. A host-run manager is
-on the tailnet, where each host's own dashboard and controls answer directly.
+A host-run manager doesn't queue the dashboard's controls, and has no need to: the Worker queues
+them because it can't reach a host, and on the tailnet each host's own dashboard and controls
+answer directly. It also doesn't serve one page for every host (`/api/*` across hosts). Only
+the Worker does that.

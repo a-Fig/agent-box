@@ -133,21 +133,34 @@ func managerState(t *testing.T, body string) func(*http.Request) (*http.Response
 // (#528). It goes on either way: the choice is the owner's.
 func TestSetupManagerWarnsWhenTheManagerSleeps(t *testing.T) {
 	here, _ := os.Hostname()
+	here, _, _ = strings.Cut(here, ".")
 	for name, c := range map[string]struct {
 		url, state string
 		dry        bool
 		want       string
 		warn       bool
 	}{
-		"an overflow host":       {"https://lent.example.ts.net", `{"machines":[{"config":{"overflow":true},"noTray":true}],"boxes":[],"jobs":[]}`, false, "WARNING: lent.example.ts.net is an overflow host", true},
-		"a PC with a tray":       {"https://pc.example.ts.net", `{"machines":[{"id":"pc"}],"boxes":[],"jobs":[]}`, false, "WARNING: pc.example.ts.net is a Windows PC its owner uses", true},
+		"an overflow host":        {"https://lent.example.ts.net", `{"machines":[{"config":{"overflow":true},"noTray":true}],"boxes":[],"jobs":[]}`, false, "WARNING: lent.example.ts.net is an overflow host", true},
+		"a PC with a tray":        {"https://pc.example.ts.net", `{"machines":[{"id":"pc","enforcer":"tray"}],"boxes":[],"jobs":[]}`, false, "WARNING: pc.example.ts.net is a Windows PC its owner uses", true},
+		"a PC, headless enforcer": {"https://pc.example.ts.net", `{"machines":[{"id":"pc","trayLastSeen":"2026-12-10T05:00:00Z"}],"boxes":[],"jobs":[]}`, false, "WARNING: pc.example.ts.net is a Windows PC its owner uses", true},
+		// v0.2.0's boxd doesn't send noTray: a Linux server on it must not be called a PC.
+		"an older boxd": {"https://old.example.ts.net", `{"machines":[{"id":"pc"}],"boxes":[],"jobs":[]}`, false, "old.example.ts.net doesn't say whether it is a server or a PC", false},
+		// An overflow host is off most of the time: hosts.json names it, and nothing is asked.
+		"an overflow host, off":  {"https://agent-box-lent.example.ts.net", "never asked", false, "WARNING: agent-box-lent.example.ts.net is an overflow host", true},
+		"its waker's machine":    {"https://lent-machine.example.ts.net", "never asked", true, "WARNING: lent-machine.example.ts.net is an overflow host", true},
 		"a server":               {"https://nas.example.ts.net", `{"machines":[{"noTray":true}],"boxes":[],"jobs":[]}`, false, "nas.example.ts.net is a server with no tray: a good manager", false},
 		"no answer":              {"https://off.example.ts.net", "", false, "Couldn't ask off.example.ts.net what kind of machine it is", false},
 		"not a boxd":             {"https://web.example.ts.net", `<html>`, false, "Couldn't ask web.example.ts.net", false},
 		"a dry run asks nothing": {"https://pc.example.ts.net", "never asked", true, "dry run: pc.example.ts.net isn't asked", false},
-		"this machine":           {"https://" + strings.ToLower(here) + ".example.ts.net", "never asked", false, "is this machine, the one you work on", true},
+		"this machine":           {"https://" + strings.ToLower(here) + ".example.ts.net", "never asked", false, "is the machine this command runs on", true},
 	} {
-		setupConfigDir(t)
+		if name == "this machine" && here == "" {
+			continue
+		}
+		dir := setupConfigDir(t)
+		_ = os.MkdirAll(dir, 0o700)
+		_ = os.WriteFile(filepath.Join(dir, "hosts.json"), []byte(`{"hosts":[{"name":"pc","remote":"pc"},
+			{"name":"lent","remote":"lent","project":"agents","role":"overflow","dashboard_url":"https://agent-box-lent.example.ts.net","wake":"https://lent-machine.example.ts.net:7790"}]}`), 0o644)
 		var out, errb bytes.Buffer
 		a := &App{R: &setupRunner{}, Out: &out, Err: &errb, HTTP: managerState(t, c.state)}
 		if c.state == "never asked" {

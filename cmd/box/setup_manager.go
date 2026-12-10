@@ -44,14 +44,30 @@ const managerAskTimeout = 5 * time.Second
 // managerKind says what kind of machine the manager-to-be at base is, so the owner hears it
 // before anything is written when that machine sleeps (#528). A good manager is always on:
 // while it is down, cloud launches stop and box status loses the other hosts' last state.
-// warn is true when the machine is known to sleep. The host's own boxd is asked, once; a dry
-// run asks nothing, and says only what box knows without asking.
+// warn is true when the machine is known to sleep. What box knows without asking comes first,
+// since it holds while the host is off and in a dry run: hosts.json's overflow hosts, and this
+// machine's own name. Then the host's own boxd is asked, once; a dry run asks nothing.
 func (a *App) managerKind(ctx context.Context, base string, dryRun bool) (line string, warn bool) {
 	u, _ := url.Parse(base)
-	// A machine's tailnet name starts with its hostname: box running on the manager-to-be is
-	// box on a laptop or a desk PC, the machines that sleep.
-	if here, err := os.Hostname(); err == nil && here != "" && strings.EqualFold(strings.SplitN(u.Hostname(), ".", 2)[0], here) {
-		return "WARNING: " + u.Hostname() + " is this machine, the one you work on. A machine that sleeps, restarts for updates or leaves the house takes the manager down with it.", true
+	overflowText := "WARNING: " + u.Hostname() + " is an overflow host: its runtime is off until a run wakes it, and shuts down minutes after its last job. As the manager it would be down most of the time."
+	// An overflow host is off most of the time, and then can't be asked. Its dashboard is at
+	// its runtime's address and its waker at the machine's own: either names a sleeper.
+	hosts, _ := a.configuredHosts()
+	for _, h := range hosts {
+		if !h.overflow() && h.Wake == "" {
+			continue
+		}
+		for _, addr := range []string{h.DashboardURL, h.Wake} {
+			if hu, err := url.Parse(addr); err == nil && addr != "" && strings.EqualFold(hu.Hostname(), u.Hostname()) {
+				return overflowText, true
+			}
+		}
+	}
+	// A machine's tailnet name is usually its hostname's first label: box running on the
+	// manager-to-be is, as a rule, box on a laptop or a desk PC, the machines that sleep.
+	here, _ := os.Hostname()
+	if here, _, _ = strings.Cut(here, "."); here != "" && strings.EqualFold(strings.SplitN(u.Hostname(), ".", 2)[0], here) {
+		return "WARNING: " + u.Hostname() + " is the machine this command runs on. If it is one you work on, it sleeps, restarts for updates or leaves the house, and takes the manager down with it.", true
 	}
 	if dryRun {
 		return "dry run: " + u.Hostname() + " isn't asked what kind of machine it is; without --dry-run, setup asks its boxd and warns if it sleeps.", false
@@ -65,11 +81,16 @@ func (a *App) managerKind(ctx context.Context, base string, dryRun bool) (line s
 	}
 	switch m := st.Machines[0]; {
 	case m.Config.Overflow:
-		return "WARNING: " + u.Hostname() + " is an overflow host: its runtime is off until a run wakes it, and shuts down minutes after its last job. As the manager it would be down most of the time.", true
-	case !m.NoTray:
+		return overflowText, true
+	case m.Tray != nil || m.Enforcer != "" || m.TrayLastSeen != nil:
+		// A tray has reported in: only a Windows PC has one.
 		return "WARNING: " + u.Hostname() + " is a Windows PC its owner uses. It is down whenever that PC is off, asleep or restarting, whatever mode it is in.", true
+	case m.NoTray:
+		return u.Hostname() + " is a server with no tray: a good manager for as long as it stays on.", false
 	}
-	return u.Hostname() + " is a server with no tray: a good manager for as long as it stays on.", false
+	// A boxd from before it said whether a tray can run there (v0.2.0), or one whose tray has
+	// never reported: it could be either.
+	return u.Hostname() + " doesn't say whether it is a server or a PC someone uses. If it ever sleeps or is switched off, choose another.", false
 }
 
 const managerSleepsText = `  Cloud launches stop and box status loses the other hosts' last state while it
