@@ -240,6 +240,7 @@ print(sum(1 for c in json.load(sys.stdin) if c.get("type") == "client" and c.get
   single-use and doesn't expire; revoke an unused one with: incus config trust revoke-token $trust_name
   For another client, rerun with --new-client (--host if the address is wrong).
 EOF
+    [ "$OVERFLOW" -eq 0 ] || note "On this host the token lasts only until the distro shuts down: run the line now."
   fi
   if [ "$OVERFLOW" -eq 1 ]; then
     cat <<EOF
