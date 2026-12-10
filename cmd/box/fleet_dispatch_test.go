@@ -899,9 +899,13 @@ func TestFleetRunCustomProjectRestoresExpiryAfterFailedUpload(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
 		takeover bool
+		status   string
 	}{
 		{name: "still owns setup"},
 		{name: "another run took over", takeover: true},
+		// ensureBox reserves a stopped box's setup before starting it, so the
+		// expiry to put back is the one it was listed with (#323).
+		{name: "stopped box", status: "Stopped"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			host := fleetHost{Name: "beta", Remote: "r2", Project: "work"}
@@ -911,7 +915,11 @@ func TestFleetRunCustomProjectRestoresExpiryAfterFailedUpload(t *testing.T) {
 			now := a.Now()
 			deadline := now.Add(jobTTL).UTC().Format(time.RFC3339)
 			idleDeadline := now.Add(idleTTL).UTC().Format(time.RFC3339)
-			beta.insts = []instance{{Name: "widget", Status: "Running", Config: map[string]string{
+			status := tc.status
+			if status == "" {
+				status = "Running"
+			}
+			beta.insts = []instance{{Name: "widget", Status: status, Config: map[string]string{
 				mode.SizeKey: "medium", expiresKey: idleDeadline,
 			}}}
 			beta.onBundle = func() {
