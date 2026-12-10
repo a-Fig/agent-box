@@ -17,7 +17,10 @@ import (
 	"github.com/a-Fig/agent-box/internal/wake"
 )
 
-const fleetProbeTimeout = 5 * time.Second
+// fleetProbeTimeout bounds everything asked of one host. At 5 s a healthy PC whose calls took
+// 2.5 s each read as "capacity unknown" and runs were refused (#535); the cost of more is a
+// longer wait for a host that is off.
+const fleetProbeTimeout = 10 * time.Second
 
 type fleetHostStatus struct {
 	Name          string       `json:"name"`

@@ -160,7 +160,7 @@ func fleetPriorityTiers(targets []fleetHost) [][]fleetHost {
 }
 
 // probeFleetCandidates inspects each resolved target host concurrently within
-// fleetProbeTimeout (5s) and returns typed fleetCandidate facts in targets order.
+// fleetProbeTimeout and returns typed fleetCandidate facts in targets order.
 //
 // Each host runs independently: an unreachable or slow host never blocks or
 // invalidates other hosts. A timeout during the Incus probe marks capacity
