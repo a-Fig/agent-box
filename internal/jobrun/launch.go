@@ -32,6 +32,19 @@ func IsDisallowedMetadata(err error) bool {
 // The host sets the expiry from the recorded job end.
 const EndedKeep = 30 * time.Minute
 
+// PullGrace is how long after its job ends a kept throwaway is safe from a launch or a queued
+// job that needs its room. An agent pulls its artifacts as soon as the result arrives, and the
+// queue took boxes within the minute, before the pull or its retry (#309). A job that waits for
+// that room waits this much longer at most.
+const PullGrace = 3 * time.Minute
+
+// JustEnded says whether a kept throwaway's job ended less than PullGrace ago: its expiry, set
+// EndedKeep after the end, is further off than EndedKeep-PullGrace.
+func JustEnded(config map[string]string, now time.Time) bool {
+	exp, err := time.Parse(time.RFC3339, config[ExpiresKey])
+	return err == nil && exp.After(now.Add(EndedKeep-PullGrace))
+}
+
 // Instance keys a box is launched with (cmd/box reads them too).
 const (
 	ExpiresKey        = "user.expires"

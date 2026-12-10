@@ -594,6 +594,41 @@ func TestPull(t *testing.T) {
 	}
 }
 
+// A session that drops partway through is tried again from an empty staging directory, up to
+// pullTries times; then the error says what to do (#309).
+func TestPullRetriesDroppedTransfer(t *testing.T) {
+	f := &fakePC{t: t, pull: func(src, dst string) { write(t, filepath.Join(dst, filepath.Base(src)), "binary") }}
+	f.pullDrops = []string{"Error: connection lost"}
+	a, out := testApp(f)
+	local := t.TempDir()
+	dest, err := a.Pull(context.Background(), "my-repo", "/tmp/boxtray.exe", local)
+	if err != nil {
+		t.Fatalf("Pull after one drop: %v\n%s", err, out)
+	}
+	if b, _ := os.ReadFile(dest); string(b) != "binary" || len(f.pulls) != 2 {
+		t.Errorf("got %q after %d pulls, want the file after 2", b, len(f.pulls))
+	}
+	if !strings.Contains(out.String(), "dropped") || !strings.Contains(out.String(), "trying again (2 of 3)") {
+		t.Errorf("no retry note: %s", out)
+	}
+	if entries, _ := os.ReadDir(local); len(entries) != 1 {
+		t.Errorf("local holds %d entries, want only the file", len(entries))
+	}
+
+	f.pulls = nil
+	f.pullDrops = []string{"Error: connection lost", "Error: connection lost", "Error: connection lost", "unused"}
+	_, err = a.Pull(context.Background(), "my-repo", "/tmp/boxtray.exe", t.TempDir())
+	if err == nil || !strings.Contains(err.Error(), "connection lost") || !strings.Contains(err.Error(), "gzip") || len(f.pulls) != pullTries {
+		t.Errorf("Pull after %d drops = %v (%d pulls), want the drop and a hint after %d", pullTries, err, len(f.pulls), pullTries)
+	}
+
+	// Any other failure isn't tried again.
+	f.pulls, f.pullDrops = nil, []string{"Error: not found"}
+	if _, err := a.Pull(context.Background(), "my-repo", "/tmp/missing", t.TempDir()); err == nil || len(f.pulls) != 1 {
+		t.Errorf("Pull of a missing file = %v after %d pulls, want one", err, len(f.pulls))
+	}
+}
+
 func TestPullKeepsFileCreatedDuringTransfer(t *testing.T) {
 	local := t.TempDir()
 	f := &fakePC{t: t, pull: func(_, staging string) {

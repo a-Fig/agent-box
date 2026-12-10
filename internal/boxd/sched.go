@@ -118,11 +118,12 @@ func withoutDisk(proj Project, gone []Instance) Project {
 // that needs its room comes first, as box's own claimGPU deletes an idle GPU
 // throwaway. A box launched for a job that hasn't started yet isn't one of
 // these: no job has ended there, and its launch expiry is 2h unless box run
-// was given a shorter --ttl. Nor is one a person extended (mode.Held).
+// was given a shorter --ttl. Nor is one a person extended (mode.Held), or one whose job ended
+// less than jobrun.PullGrace ago, left for the agent's box pull (#309).
 func (w *Watcher) spareThrowaways(ins []Instance, now time.Time) []Instance {
 	var out []Instance
 	for _, in := range ins {
-		if in.Name != w.idleStopping && !w.boxBusy(in.Name, "") && keptThrowaway(in, now) && w.Hist != nil && w.Hist.EndedHere(in) {
+		if in.Name != w.idleStopping && !w.boxBusy(in.Name, "") && keptThrowaway(in, now) && !jobrun.JustEnded(in.Config, now) && w.Hist != nil && w.Hist.EndedHere(in) {
 			out = append(out, in)
 		}
 	}

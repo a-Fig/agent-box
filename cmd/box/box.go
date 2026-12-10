@@ -610,12 +610,13 @@ func (a *App) reclaim(ctx context.Context) bool {
 // claimGPU deletes an idle GPU throwaway and boxd's queue does the same. A
 // kept box is a throwaway whose expiry is within the keep window and whose
 // last job ended. Running boxes must pass a guest check, and stopped CPU
-// boxes must carry boxd's finished-stop marker. Holds and claims exclude it.
+// boxes must carry boxd's finished-stop marker. Holds and claims exclude it, and so does
+// jobrun.PullGrace: a box whose job ended just now is left for the agent's box pull.
 func (a *App) keptThrowaways(ctx context.Context, insts []instance) []instance {
 	var out []instance
 	for _, in := range insts {
 		now := a.Now()
-		if stoppedIdleThrowaway(in, now) || (keptThrowawayConfig(in, now) && a.hasEndedJob(ctx, in.Name)) {
+		if stoppedIdleThrowaway(in, now) || (keptThrowawayConfig(in, now) && !jobrun.JustEnded(in.Config, now) && a.hasEndedJob(ctx, in.Name)) {
 			out = append(out, in)
 		}
 	}
@@ -1800,7 +1801,7 @@ func (a *App) cleanup(ctx context.Context, box string, ours, pooled bool) {
 				return
 			}
 		}
-		fmt.Fprintf(a.Err, "box: kept %s for box pull for up to %d minutes, unless a queued job or another launch needs the room; box rm %s deletes it now\n", box, int(a.KeepEnded.Minutes()), box)
+		fmt.Fprintf(a.Err, "box: kept %s for box pull for up to %d minutes; after the first %d, a queued job or another launch that needs the room can take it; box rm %s deletes it now\n", box, int(a.KeepEnded.Minutes()), int(jobrun.PullGrace.Minutes()), box)
 		return
 	}
 	a.removeQuietly(ctx, box)

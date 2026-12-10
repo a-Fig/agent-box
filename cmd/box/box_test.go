@@ -53,6 +53,7 @@ type fakePC struct {
 	scriptRC     int
 	pull         func(src, dst string) // file pull -r src dst
 	pullErr      string                // canned stderr when file pull -r fails
+	pullDrops    []string              // stderr for the next file pull -r calls, after pull has written
 	pulls        []string
 	stdins       []string          // stdin of each launch ("" when none)
 	launched     func(f *fakePC)   // runs after each successful launch, under f.mu
@@ -203,6 +204,14 @@ func (f *fakePC) Run(ctx context.Context, c Cmd) (Result, error) {
 			f.pulls = append(f.pulls, args[3])
 			if f.pullErr != "" {
 				return Result{Code: 1, Stderr: f.pullErr}, nil
+			}
+			if len(f.pullDrops) > 0 {
+				msg := f.pullDrops[0]
+				f.pullDrops = f.pullDrops[1:]
+				if f.pull != nil {
+					f.pull(args[3], args[4]) // a part landed before the drop
+				}
+				return Result{Code: 1, Stderr: msg}, nil
 			}
 			if f.pull != nil {
 				f.pull(args[3], args[4])

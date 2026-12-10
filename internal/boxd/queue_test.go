@@ -431,6 +431,14 @@ func testQueueDeletesKeptThrowawayForRoom(t *testing.T, short, scenario string) 
 		time.Sleep(10 * time.Millisecond)
 	}
 
+	// Its job ended just now: it is left for the agent's box pull until jobrun.PullGrace has
+	// passed (#309).
+	r.c.add(3 * time.Second)
+	r.poll()
+	if len(r.f.cli) != 0 {
+		t.Fatalf("made room from a box whose job just ended: %v", r.f.cli)
+	}
+
 	// A person extended it (#198): it isn't spare until the hold passes.
 	r.f.set(func() { r.f.ins[1].Config[mode.HoldKey] = r.c.now().Add(10 * time.Minute).Format(time.RFC3339) })
 	r.c.add(3 * time.Second)

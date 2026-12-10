@@ -432,10 +432,12 @@ func TestIdleRepoBoxes(t *testing.T) {
 		}
 		return c
 	}
-	f := &fakePC{t: t, kept: map[string]bool{"newer": true, "older": true, "held": true, "job-24h": true, "old-0001": true, "setup": true},
+	f := &fakePC{t: t, kept: map[string]bool{"newer": true, "older": true, "held": true, "job-24h": true, "old-0001": true, "setup": true, "just-ended": true},
 		insts: []instance{
 			{Name: "newer", Status: "Running", Config: cfg("2026-11-23T13:50:00Z")},
 			{Name: "older", Status: "Running", Config: cfg("2026-11-23T12:30:00Z")},
+			// Its job ended a minute ago: left for the agent's box pull (pullGrace, #309).
+			{Name: "just-ended", Status: "Running", Config: cfg("2026-11-23T12:29:00Z", throwawayKey, "true")},
 			{Name: "held", Status: "Running", Config: cfg("2026-11-23T13:00:00Z", mode.HoldKey, "2026-11-23T13:00:00Z")},
 			{Name: "busy", Status: "Running", Config: cfg("2026-11-23T13:00:00Z")}, // a job runs: not kept
 			{Name: "job-24h", Status: "Running", Config: cfg("2026-11-24T12:00:00Z")},
