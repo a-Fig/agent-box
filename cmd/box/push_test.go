@@ -480,6 +480,34 @@ func TestCLIBoxJobMakesTheWatcherQuiet(t *testing.T) {
 	}
 }
 
+// A read from another agent session in the same T3 profile, such as a
+// subagent's thread, counts too: the push's own turn would only repeat it (#515).
+func TestBoxJobFromAnotherSessionMakesTheWatcherQuiet(t *testing.T) {
+	f := &fakePC{t: t, block: true}
+	e := newPushEnv(t, f, "thread-1")
+	_, st := e.run(t, "sleep 60")
+	job := st["job"].(string)
+	f.finish("0", "tail\n")
+	getenv := e.a.Getenv
+	e.a.Getenv = func(k string) string {
+		if k == "T3CODE_THREAD_ID" {
+			return "thread-2"
+		}
+		return getenv(k)
+	}
+	text, got := e.call(t, "box_job", map[string]any{"id": job})
+	if got["state"] != "done" || !strings.Contains(text, "tail") || !e.a.exists(job, ".notified") {
+		t.Fatalf("box_job from thread-2 = %v\n%s", got, text)
+	}
+	if b, _ := os.ReadFile(e.a.statePath(job, ".notified")); string(b) != "box_job in thread thread-2" {
+		t.Errorf(".notified = %q", b)
+	}
+	e.a.Getenv = getenv
+	if err := e.a.Watch(context.Background(), job); err != nil || e.push.count() != 0 {
+		t.Errorf("watch pushed after another session read the result: %v, %d", err, e.push.count())
+	}
+}
+
 // Whatever the interleaving, the end reaches the agent at least once.
 func TestBoxJobAndWatcherRaceNeverLoseTheEnd(t *testing.T) {
 	f := &fakePC{t: t, block: true}

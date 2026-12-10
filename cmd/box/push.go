@@ -424,18 +424,25 @@ func (a *App) exists(job, ext string) bool {
 	return err == nil
 }
 
-// markRead marks a pushed job notified once box_job or box job has given
-// its end to the session the push was for: the agent has the details,
-// so the watcher needn't push it, and box job deletes a throwaway at once,
-// so a later push would say a box is kept that is gone (#76). Read from
-// anywhere else (a person's terminal, another session), the push still goes.
-// If the watcher pushed it in the same moment, the agent gets it twice.
+// markRead marks a pushed job notified once box_job or box job has given its
+// end to an agent session in the push's T3 profile: the session the push was
+// for, or another one, such as a subagent's thread or a later session (#515).
+// The agent has the details, so the watcher needn't push them again, and box
+// job deletes a throwaway at once, so a later push would say a box is kept
+// that is gone (#76). A duplicate turn costs more than a result seen only in
+// another session: the push's own session still gets it in safetyNet's line
+// until then, and box_job gives it whole. A read from a person's terminal, with
+// no thread, leaves the push to go. If the watcher pushed it in the same
+// moment, the agent gets it twice.
 func (a *App) markRead(job string, r JobResult, err error, who string) {
-	if err != nil || r.State != stateDone || a.StateDir == "" {
+	if err != nil || r.State != stateDone || a.StateDir == "" || a.thread() == "" {
 		return
 	}
 	rec, err := a.readWatchRecord(job)
-	if err == nil && rec.Thread == a.thread() && rec.inProfile(a.t3BaseDir()) {
+	if err == nil && rec.inProfile(a.t3BaseDir()) {
+		if rec.Thread != a.thread() {
+			who += " in thread " + a.thread()
+		}
 		a.markNotified(job, who)
 	}
 }
