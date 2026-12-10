@@ -118,8 +118,8 @@ func TestRunInlineResultWithinWindow(t *testing.T) {
 	if len(*e.spawns) != 0 {
 		t.Errorf("spawned a watcher for a finished run: %v", *e.spawns)
 	}
-	// Only the recorded end, for a box_job after the box has gone.
-	if ents, _ := os.ReadDir(e.a.StateDir); len(ents) != 1 || !strings.HasSuffix(ents[0].Name(), ".result") {
+	// Only the recorded end and the log's end, for a box_job after the box has gone.
+	if ents, _ := os.ReadDir(e.a.StateDir); len(ents) != 2 || !strings.HasSuffix(ents[0].Name(), ".log") || !strings.HasSuffix(ents[1].Name(), ".result") {
 		t.Errorf("state files for an inline result: %v", ents)
 	}
 }
@@ -140,8 +140,14 @@ func TestJobAfterBoxGoneGivesRecordedEnd(t *testing.T) {
 	if st["state"] != "done" || st["exitCode"] != 3.0 || !strings.Contains(st["tail"].(string), "hello") || !strings.Contains(text, "recorded when it ended") {
 		t.Errorf("box_job after the box went = %v\n%s", st, text)
 	}
+	// A page comes from the log's end kept on the laptop (#258).
+	if text, st := e.call(t, "box_job", map[string]any{"id": job, "offset": 0}); st["exitCode"] != 3.0 || st["log"] != "hello\n" || st["logBytes"] != 6.0 || st["more"] != false || !strings.Contains(text, "the box is gone") {
+		t.Errorf("box_job page after the box went = %v\n%s", st, text)
+	}
+	// Without the kept log, the recorded end still answers.
+	os.Remove(e.a.statePath(job, ".log"))
 	if _, st := e.call(t, "box_job", map[string]any{"id": job, "offset": 0}); st["exitCode"] != 3.0 || !strings.Contains(st["tail"].(string), "hello") {
-		t.Errorf("box_job page after the box went = %v", st)
+		t.Errorf("box_job page after the box went, without the kept log = %v", st)
 	}
 	if text, _ := e.call(t, "box_job", map[string]any{"id": job, "offset": -1}); !strings.Contains(text, "can't be negative") {
 		t.Errorf("a bad offset after the box went = %q", text)
@@ -153,6 +159,27 @@ func TestJobAfterBoxGoneGivesRecordedEnd(t *testing.T) {
 	}
 	if _, ok := e.a.recordedEnd("../" + job); ok {
 		t.Error("recordedEnd read a path outside the state directory")
+	}
+}
+
+// A long log keeps its last keptLog bytes: a page before them starts where
+// they do, and pages go on to the end (#258).
+func TestKeptLogPagesTheLogsEnd(t *testing.T) {
+	log := strings.Repeat("0123456789abcde\n", (keptLog+4096)/16)
+	e := newPushEnv(t, &fakePC{t: t, log: log, exit: "1\n"}, "thread-1")
+	_, st := e.run(t, "go test ./...")
+	job := st["job"].(string)
+	e.f.mu.Lock()
+	e.f.insts, e.f.log, e.f.exit = nil, "", ""
+	e.f.mu.Unlock()
+	start := len(log) - keptLog
+	_, st = e.call(t, "box_job", map[string]any{"id": job, "offset": 0, "limit": 100})
+	if st["offset"] != float64(start) || st["nextOffset"] != float64(start+100) || st["log"] != log[start:start+100] || st["more"] != true || st["logBytes"] != float64(len(log)) {
+		t.Fatalf("first page = offset %v next %v more %v bytes %v", st["offset"], st["nextOffset"], st["more"], st["logBytes"])
+	}
+	_, st = e.call(t, "box_job", map[string]any{"id": job, "offset": len(log) - 10})
+	if st["log"] != log[len(log)-10:] || st["more"] != false || st["exitCode"] != 1.0 {
+		t.Errorf("last page = %v", st)
 	}
 }
 

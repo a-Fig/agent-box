@@ -2323,8 +2323,15 @@ func (a *App) attach(ctx context.Context, id jobID, wait time.Duration, source *
 		a.markIdle(ctx, box, id.Bare)
 		a.reportEnded(ctx, id.Bare, code, ended, tail.String())
 		r.State, r.Code, r.Digest = stateDone, code, ef.digest()
-		a.recordEnd(job, jobEnd{Host: a.jobHostName, Code: code, Took: max(0, int64(ended.Sub(jobStart(id.Bare))/time.Second)), Tail: keepTail(kept.lastLines(1 << 20)), Digest: r.Digest, Completion: completion, Source: r.Source,
-			Locator: &jobLocator{Remote: a.Remote, Project: a.Project}})
+		end := jobEnd{Host: a.jobHostName, Code: code, Took: max(0, int64(ended.Sub(jobStart(id.Bare))/time.Second)), Tail: keepTail(kept.lastLines(1 << 20)), Digest: r.Digest, Completion: completion, Source: r.Source,
+			Locator: &jobLocator{Remote: a.Remote, Project: a.Project}}
+		// The follow printed the log from its start, so printed.n is its length
+		// and kept its end: kept beside the result for box_job to page once the
+		// box is reclaimed (#258).
+		if a.StateDir != "" && printed.n > 0 && writeFile(a.statePath(job, ".log"), kept.bytes()) == nil {
+			end.LogBytes = printed.n
+		}
+		a.recordEnd(job, end)
 		return r, nil
 	}
 	if hit.Load() && ctx.Err() == nil {

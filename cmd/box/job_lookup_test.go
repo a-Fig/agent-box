@@ -442,7 +442,14 @@ func TestQualifiedJobRetainsResultsByFullID(t *testing.T) {
 		for _, paged := range []bool{true, false} {
 			res, data := lookupTool(t, a, tc.id, paged)
 			tail, _ := data["tail"].(string)
-			if res["isError"] != false || data["job"] != tc.id || data["exitCode"] != tc.code || !strings.HasSuffix(tail, tc.tail) || (paged && tail != tc.tail) {
+			code := data["exitCode"]
+			if paged { // a page comes from the log's end kept with the result (#258)
+				tail, _ = data["log"].(string)
+				if p, ok := code.(*int); ok {
+					code = float64(*p)
+				}
+			}
+			if res["isError"] != false || data["job"] != tc.id || code != tc.code || !strings.HasSuffix(tail, tc.tail) || (paged && tail != tc.tail) {
 				t.Fatalf("retained %s (paged %t) = %v", tc.id, paged, res)
 			}
 		}
