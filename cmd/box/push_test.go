@@ -986,3 +986,28 @@ func TestProbeOfAStoppedBoxReadsTheExitFile(t *testing.T) {
 		t.Errorf("probe without one = %v", got)
 	}
 }
+
+// An exit 0 whose digest lists failed tests says so, in the result and in the
+// push: a later command in the line set the exit code (#314).
+func TestExitZeroWithAFailingDigestIsFlagged(t *testing.T) {
+	digest := "FAIL: 1 of 2 tests failed (go test)\n  TestA  a_test.go:5: boom\n"
+	for _, tc := range []struct {
+		code int
+		want bool
+	}{{0, true}, {1, false}} {
+		res := jobResult(JobResult{Job: "j", Box: "b", State: stateDone, Code: tc.code, Digest: digest}, nil, "ok\n", nil)
+		text := res["content"].([]map[string]any)[0]["text"].(string)
+		structured, _ := json.Marshal(res["structuredContent"])
+		if strings.Contains(text, exitHidesFailure) != tc.want || strings.Contains(string(structured), exitHidesFailure) != tc.want {
+			t.Errorf("exit %d result = %s\n%s", tc.code, text, structured)
+		}
+		msg := endedMessage(jobRecord{Job: "j"}, jobEnd{Code: tc.code, Digest: digest, Tail: "ok"})
+		if strings.Contains(msg, exitHidesFailure) != tc.want {
+			t.Errorf("exit %d push = %s", tc.code, msg)
+		}
+	}
+	passing := jobResult(JobResult{Job: "j", Box: "b", State: stateDone, Digest: "PASS: 2 tests passed (go test)\n"}, nil, "ok\n", nil)
+	if text := passing["content"].([]map[string]any)[0]["text"].(string); strings.Contains(text, exitHidesFailure) {
+		t.Errorf("a passing run is flagged: %s", text)
+	}
+}

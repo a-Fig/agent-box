@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -279,5 +280,21 @@ func TestMCPSize(t *testing.T) {
 	a, _ := testApp(f)
 	if code := run(context.Background(), a, []string{"new", "s", "--size", "small"}, nil); code != 0 || len(f.launches) != 1 || !strings.Contains(strings.Join(f.launches[0], " "), "limits.memory=2GiB") {
 		t.Errorf("box new = %d, launches %q", code, f.launches)
+	}
+}
+
+// The size notice is a warning, so box_run puts it ahead of the tail and in
+// structuredContent's warnings, where a | tail can't drop it (#314).
+func TestRunSizeMismatchIsAWarning(t *testing.T) {
+	large := map[string]string{"user.box.size": "large"}
+	f := &fakePC{t: t, insts: []instance{{Name: "my-repo", Status: "Running", Config: large}}, exit: "0"}
+	a, out := testApp(f)
+	var warned []string
+	a.Warn = func(m string) { warned = append(warned, m) }
+	if _, err := a.Run(context.Background(), RunOpts{Dir: newRepo(t), Cmd: []string{"true"}, Size: "small"}); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(warned, "box: my-repo is large, so this run uses a throwaway small box") {
+		t.Errorf("warnings = %q\noutput = %s", warned, out)
 	}
 }
