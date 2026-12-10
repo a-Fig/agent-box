@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -507,6 +508,8 @@ func TestOfflineWatchUsesSavedTerminalDisposition(t *testing.T) {
 			a.Thread, a.Push, a.Post = "origin", pusher, nil
 			a.Spawn = func(_, _ string) error { return nil }
 			a.PausePoll = time.Hour
+			var errOut syncBuffer // what box said, for a failure's message
+			a.Err = &errOut
 			if !a.startWatch(jobMeta{}, job, false, false, false) {
 				t.Fatal("could not save the job record")
 			}
@@ -529,12 +532,17 @@ func TestOfflineWatchUsesSavedTerminalDisposition(t *testing.T) {
 					return Result{Code: 1}, nil
 				}
 				if len(cmd.Args) != 8 || cmd.Args[7] != followScript(job, 0) {
+					fmt.Fprintf(&errOut, "test: unexpected Incus call %.200q\n", cmd.Args)
 					return Result{}, fmt.Errorf("unexpected Incus call: %q", cmd.Args)
 				}
-				return runner.Run(ctx, Cmd{Name: bash, Args: []string{"-c", cmd.Args[7]}, Stdout: cmd.Stdout, Stderr: cmd.Stderr})
+				res, err := runner.Run(ctx, Cmd{Name: bash, Args: []string{"-c", cmd.Args[7]}, Stdout: cmd.Stdout, Stderr: cmd.Stderr})
+				if err != nil || res.Code != 0 {
+					fmt.Fprintf(&errOut, "test: follow ended %d, %v, stderr %.500q\n", res.Code, err, res.Stderr)
+				}
+				return res, err
 			})
 			if res, err := a.Job(ctx, job, 0); err != nil || res.State != stateDone || res.Code != 130 {
-				t.Fatalf("attach = %+v, %v", res, err)
+				t.Fatalf("attach = %+v, %v\nbox said:\n%s", res, err, errOut.String())
 			}
 			if saved, ok := a.recordedEnd(job); !ok || saved.Completion != completion || !strings.Contains(saved.Tail, "fixture output") {
 				t.Fatalf("terminal evidence = %+v, present %v", saved, ok)
@@ -601,4 +609,22 @@ func TestReconcileWakesASleepingDeliveryOnStartup(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("the watcher slept through the .wake file")
 	}
+}
+
+// syncBuffer is a bytes.Buffer that the follow's goroutines and the test can share.
+type syncBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (s *syncBuffer) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.Write(p)
+}
+
+func (s *syncBuffer) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.String()
 }
