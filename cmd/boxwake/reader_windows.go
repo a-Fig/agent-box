@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 	"unsafe"
@@ -33,10 +34,13 @@ const cpuSample = 200 * time.Millisecond
 type winReader struct {
 	distro string
 	disk   string
+
+	mu   sync.Mutex
+	keep *exec.Cmd // the wsl.exe that holds the distro up, while this waker started it
 }
 
 func newReader(cfg config) (wake.Reader, error) {
-	r := winReader{distro: cfg.Distro, disk: cfg.Disk}
+	r := &winReader{distro: cfg.Distro, disk: cfg.Disk}
 	if r.disk == "" {
 		r.disk = os.Getenv("SystemDrive") + `\`
 	}
@@ -84,7 +88,7 @@ func distroRegistered(name string) (bool, error) {
 }
 
 // Up asks wsl.exe which distros run. Listing never starts one.
-func (r winReader) Up(ctx context.Context) (bool, error) {
+func (r *winReader) Up(ctx context.Context) (bool, error) {
 	// wsl.exe lists nothing both when the distro is stopped and when it doesn't exist for
 	// this account (a mistyped name, or a task running as someone else). Only the first is "off".
 	if ok, err := distroRegistered(r.distro); err != nil {
@@ -92,9 +96,7 @@ func (r winReader) Up(ctx context.Context) (bool, error) {
 	} else if !ok {
 		return false, fmt.Errorf("this Windows account has no WSL distro named %q", r.distro)
 	}
-	cmd := exec.CommandContext(ctx, wslExe(), "-l", "--running", "-q")
-	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: windows.CREATE_NO_WINDOW}
-	out, err := cmd.Output()
+	out, err := hidden(ctx, "-l", "--running", "-q").Output()
 	if ctx.Err() != nil {
 		return false, fmt.Errorf("wsl.exe -l --running: %w", ctx.Err())
 	}
@@ -107,7 +109,89 @@ func (r winReader) Up(ctx context.Context) (bool, error) {
 	return distroListed(out, r.distro), nil
 }
 
-func (r winReader) Machine(ctx context.Context) (wake.Machine, error) {
+// hidden is a wsl.exe command with no console window.
+func hidden(ctx context.Context, args ...string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, wslExe(), args...)
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: windows.CREATE_NO_WINDOW}
+	return cmd
+}
+
+// readyUnits are the services a runtime that takes runs has up: Incus for the boxes, boxd
+// for the queue and the page, and Tailscale, which is how box reaches both.
+var readyUnits = []string{"incus", "agent-box-boxd", "tailscaled"}
+
+// Ready asks the distro's systemd whether every one of readyUnits is active. Running a
+// command in a distro starts it, so only a start asks, of the distro it is starting.
+func (r *winReader) Ready(ctx context.Context) (bool, error) {
+	// No --quiet: with several units systemctl's exit code says only that one is active.
+	args := append([]string{"-d", r.distro, "-u", "root", "--exec", "systemctl", "is-active"}, readyUnits...)
+	out, err := hidden(ctx, args...).Output()
+	var exit *exec.ExitError
+	if err != nil && (!errors.As(err, &exit) || ctx.Err() != nil) {
+		return false, err
+	}
+	if allActive(out, len(readyUnits)) {
+		return true, nil
+	}
+	// What systemctl, or wsl.exe in its place, said goes into the start's reason.
+	said := strings.Join(strings.Fields(strings.ReplaceAll(string(out), "\x00", "")), " ")
+	if said == "" && exit != nil {
+		said = strings.Join(strings.Fields(strings.ReplaceAll(string(exit.Stderr), "\x00", "")), " ")
+	}
+	if said == "" {
+		return false, nil
+	}
+	return false, fmt.Errorf("systemctl is-active %s: %s", strings.Join(readyUnits, " "), said)
+}
+
+// Start holds the distro up the way the PC's keep-alive task does (provision/install-pc.ps1):
+// one `wsl.exe -d <distro> --exec sleep infinity`, which starts the distro and stops WSL
+// from shutting it down as idle. It names the distro, so no other distro is touched.
+func (r *winReader) Start(context.Context) error {
+	if ok, err := distroRegistered(r.distro); err != nil {
+		return fmt.Errorf("reading WSL's distros: %w", err)
+	} else if !ok {
+		return fmt.Errorf("this Windows account has no WSL distro named %q", r.distro)
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.keep != nil {
+		return nil
+	}
+	// It outlives the request that asked for it, so it takes no request's context.
+	cmd := hidden(context.Background(), "-d", r.distro, "--exec", "sleep", "infinity")
+	if err := cmd.Start(); err != nil {
+		return fmt.Errorf("starting the %s distro: %w", r.distro, err)
+	}
+	r.keep = cmd
+	go func() {
+		cmd.Wait()
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		if r.keep == cmd {
+			r.keep = nil
+		}
+	}()
+	return nil
+}
+
+// Stop lets go of the distro and terminates it: `wsl.exe --terminate <distro>`, never
+// `--shutdown`, which would take the machine's other distros down too.
+func (r *winReader) Stop(ctx context.Context) error {
+	r.mu.Lock()
+	keep := r.keep
+	r.keep = nil // so a start right after this one launches its own
+	r.mu.Unlock()
+	if keep != nil {
+		keep.Process.Kill()
+	}
+	if out, err := hidden(ctx, "--terminate", r.distro).CombinedOutput(); err != nil {
+		return fmt.Errorf("wsl.exe --terminate %s: %w: %s", r.distro, err, strings.TrimSpace(strings.ReplaceAll(string(out), "\x00", "")))
+	}
+	return nil
+}
+
+func (r *winReader) Machine(ctx context.Context) (wake.Machine, error) {
 	idle0, busy0, err := cpuTimes()
 	if err != nil {
 		return wake.Machine{}, err
@@ -147,7 +231,7 @@ func (r winReader) Machine(ctx context.Context) (wake.Machine, error) {
 }
 
 // diskFree is the space this account can use on the drive that holds the distro's disk.
-func (r winReader) diskFree() (int64, error) {
+func (r *winReader) diskFree() (int64, error) {
 	path, err := windows.UTF16PtrFromString(r.disk)
 	if err != nil {
 		return 0, err

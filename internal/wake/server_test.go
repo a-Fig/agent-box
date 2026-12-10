@@ -21,6 +21,48 @@ type fakeReader struct {
 	machErr  error
 	upCalls  int
 	machines int
+
+	notReady bool   // up, and its services don't answer
+	startErr error  // what Start fails with
+	stopErr  error  // what Stop fails with
+	onStart  func() // runs inside Start, with the lock held
+	starts   int
+	stops    int
+	readies  int // times Ready was asked: each could start a runtime that is off
+}
+
+func (f *fakeReader) Ready(context.Context) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.readies++
+	return !f.notReady, nil
+}
+
+func (f *fakeReader) Start(context.Context) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.starts++
+	if f.onStart != nil {
+		f.onStart()
+	}
+	return f.startErr
+}
+
+func (f *fakeReader) Stop(context.Context) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.stops++
+	if f.stopErr != nil {
+		return f.stopErr // and the runtime stays as it was
+	}
+	f.up = false
+	return nil
+}
+
+func (f *fakeReader) counts() (starts, stops int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.starts, f.stops
 }
 
 func (f *fakeReader) Up(ctx context.Context) (bool, error) {
@@ -192,7 +234,7 @@ func TestServerLetsOnlyOwnersIn(t *testing.T) {
 		"another login":        {"127.0.0.1:5000", "guest@example.com", "GET", "/v1/state", 403},
 		"no login":             {"127.0.0.1:5000", "", "GET", "/v1/state", 403},
 		"not through loopback": {"100.64.0.9:5000", "owner@example.com", "GET", "/v1/state", 403},
-		"another path":         {"127.0.0.1:5000", "owner@example.com", "GET", "/v1/start", 404},
+		"another path":         {"127.0.0.1:5000", "owner@example.com", "GET", "/v1/stop", 404},
 		"another method":       {"127.0.0.1:5000", "owner@example.com", "POST", "/v1/state", 405},
 	} {
 		r := httptest.NewRequest(c.method, c.path, nil)
@@ -304,5 +346,280 @@ func TestServerLogsUnjudgedRequestsOnceAMinute(t *testing.T) {
 	ask()
 	if logged != 2 {
 		t.Fatalf("%d log lines once the minute had passed, want 2", logged)
+	}
+}
+
+// startWaker is a waker whose start waits on release between its looks at the runtime, so
+// a test decides when the runtime comes up.
+func startWaker(t *testing.T, read *fakeReader) (c Client, release chan struct{}) {
+	t.Helper()
+	release = make(chan struct{})
+	// No Logf: a start a test leaves under way ends, within StartTimeout, after the test has.
+	srv := &Server{Owners: []string{"owner@example.com"}, ViaServe: fromServe, Read: read, StartTimeout: 2 * time.Second,
+		Sleep: func(ctx context.Context, _ time.Duration) error {
+			select {
+			case <-release:
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}}
+	ts := httptest.NewServer(srv.Handler())
+	t.Cleanup(ts.Close)
+	return Client{URL: ts.URL, HTTP: &http.Client{Transport: ownerClient{"owner@example.com"}}}, release
+}
+
+// settled asks until the start under way has ended.
+func settled(t *testing.T, c Client) State {
+	t.Helper()
+	for range 400 {
+		st, err := c.State(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if st.Runtime != Starting {
+			return st
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatal("the start never ended")
+	return State{}
+}
+
+func TestStartIsOneStartForEveryCaller(t *testing.T) {
+	read := &fakeReader{}
+	c, release := startWaker(t, read)
+	ctx := context.Background()
+	// Six callers at once, then one more after them.
+	var wg sync.WaitGroup
+	for range 6 {
+		wg.Go(func() {
+			if st, err := c.Start(ctx); err != nil || st.Runtime != Starting || st.Since.IsZero() {
+				t.Errorf("start = %+v, %v; want starting", st, err)
+			}
+		})
+	}
+	wg.Wait()
+	if st, err := c.Start(ctx); err != nil || st.Runtime != Starting {
+		t.Fatalf("a later start = %+v, %v; want the same start", st, err)
+	}
+	// While it is under way the state is the start itself.
+	if st, err := c.State(ctx); err != nil || st.Runtime != Starting {
+		t.Fatalf("state during the start = %+v, %v", st, err)
+	}
+	read.set(true)
+	close(release)
+	if st := settled(t, c); st.Runtime != Ready || st.Reason != "" {
+		t.Fatalf("after the start: %+v, want ready", st)
+	}
+	if starts, stops := read.counts(); starts != 1 || stops != 0 {
+		t.Fatalf("%d starts and %d stops for seven callers, want 1 and 0", starts, stops)
+	}
+	// Ready already: a start does nothing more.
+	if st, err := c.Start(ctx); err != nil || st.Runtime != Ready {
+		t.Fatalf("start of a ready runtime = %+v, %v", st, err)
+	}
+	if starts, _ := read.counts(); starts != 1 {
+		t.Fatalf("a ready runtime was started again: %d starts", starts)
+	}
+}
+
+func TestStartThatFailsSaysWhyAndLeavesNothingRunning(t *testing.T) {
+	read := &fakeReader{startErr: errors.New("wsl.exe: no such distro")}
+	c, _ := startWaker(t, read)
+	ctx := context.Background()
+	if st, err := c.Start(ctx); err != nil || st.Runtime != Starting {
+		t.Fatalf("start = %+v, %v", st, err)
+	}
+	st := settled(t, c)
+	if st.Runtime != Failed || st.Reason != "wsl.exe: no such distro" {
+		t.Fatalf("after a failed start: %+v", st)
+	}
+	if starts, stops := read.counts(); starts != 1 || stops != 1 {
+		t.Fatalf("%d starts and %d stops, want the failed runtime shut down once", starts, stops)
+	}
+	// A second failure is a new one: its time is its own, which is what box counts its
+	// pause from.
+	time.Sleep(40 * time.Millisecond) // past a coarse clock's tick (Windows: 15.6 ms)
+	if st, err := c.Start(ctx); err != nil || st.Runtime != Starting {
+		t.Fatalf("second start = %+v, %v", st, err)
+	}
+	again := settled(t, c)
+	if again.Runtime != Failed || !again.Since.After(st.Since) {
+		t.Fatalf("second failure %+v, want one later than the first's %s", again, st.Since)
+	}
+	if starts, stops := read.counts(); starts != 2 || stops != 2 {
+		t.Fatalf("%d starts and %d stops after two failures", starts, stops)
+	}
+	// Failed is not the end: the next start tries again, and a good one clears it.
+	read.mu.Lock()
+	read.startErr, read.onStart = nil, func() { read.up = true }
+	read.mu.Unlock()
+	if st, err := c.Start(ctx); err != nil || st.Runtime != Starting {
+		t.Fatalf("third start = %+v, %v", st, err)
+	}
+	if st := settled(t, c); st.Runtime != Ready || st.Reason != "" {
+		t.Fatalf("after the third start: %+v", st)
+	}
+}
+
+func TestStartThatTimesOutFailsAndStopsTheRuntime(t *testing.T) {
+	// The distro comes up and its services never answer.
+	read := &fakeReader{notReady: true, onStart: nil}
+	read.onStart = func() { read.up = true }
+	srv := &Server{Owners: []string{"owner@example.com"}, ViaServe: fromServe, Read: read, Logf: t.Logf,
+		StartTimeout: 40 * time.Millisecond}
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+	c := Client{URL: ts.URL, HTTP: &http.Client{Transport: ownerClient{"owner@example.com"}}}
+	if st, err := c.Start(context.Background()); err != nil || st.Runtime != Starting {
+		t.Fatalf("start = %+v, %v", st, err)
+	}
+	st := settled(t, c)
+	if st.Runtime != Failed || !strings.Contains(st.Reason, "not ready after 40ms") || !strings.Contains(st.Reason, "its services aren't all active") {
+		t.Fatalf("after a start that timed out: %+v", st)
+	}
+	if _, stops := read.counts(); stops != 1 {
+		t.Fatalf("%d stops: a runtime that never got ready must be shut down", stops)
+	}
+}
+
+// Whether a runtime's services answer can only be asked inside it, and asking a runtime
+// that has just stopped starts it. So no look asks, and neither does a start of a runtime
+// that is already up: that one is left exactly as it was found, even if the start is the
+// owner's own distro with boxd down.
+func TestLookingNeverAsksInsideTheRuntime(t *testing.T) {
+	for _, up := range []bool{false, true} {
+		read := &fakeReader{up: up, notReady: true}
+		now := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+		c := testWaker(t, read, &now)
+		want := Off
+		if up {
+			want = Ready
+		}
+		for range 3 {
+			if st, err := c.State(context.Background()); err != nil || st.Runtime != want {
+				t.Fatalf("up %v: state = %+v, %v; want %s", up, st, err, want)
+			}
+			now = now.Add(stateFor)
+		}
+		if up {
+			if st, err := c.Start(context.Background()); err != nil || st.Runtime != Ready {
+				t.Fatalf("start of a runtime that is up = %+v, %v", st, err)
+			}
+		}
+		read.mu.Lock()
+		readies, starts, stops := read.readies, read.starts, read.stops
+		read.mu.Unlock()
+		if readies != 0 || starts != 0 || stops != 0 {
+			t.Fatalf("up %v: %d questions inside the runtime, %d starts, %d stops; want none", up, readies, starts, stops)
+		}
+	}
+}
+
+// A caller who gave up before the waker had read the machine gets no start.
+func TestStartForACallerWhoHasGoneStartsNothing(t *testing.T) {
+	read := &fakeReader{}
+	srv := &Server{Owners: []string{"owner@example.com"}, ViaServe: fromServe, Read: read}
+	ctx, cancel := context.WithCancel(context.Background())
+	read.duringUp = cancel // the caller goes while the machine is being read
+	if st, err := srv.start(ctx); err == nil {
+		t.Fatalf("start for a caller who had gone = %+v", st)
+	}
+	if starts, _ := read.counts(); starts != 0 || srv.starting {
+		t.Fatalf("%d starts (starting %v) for a caller who had gone", starts, srv.starting)
+	}
+}
+
+// A page in the owner's browser reaches the waker through serve with the owner's login. It
+// can't send the start header, so it starts nothing.
+func TestStartNeedsItsHeader(t *testing.T) {
+	read := &fakeReader{}
+	h := (&Server{Owners: []string{"owner@example.com"}, ViaServe: fromServe, Read: read, StartTimeout: 20 * time.Millisecond}).Handler()
+	for value, want := range map[string]int{"": 403, "0": 403, "true": 403, "1": 202} {
+		r := httptest.NewRequest("POST", "/v1/start", nil)
+		r.RemoteAddr = "127.0.0.1:5000"
+		r.Header.Set(LoginHeader, "owner@example.com")
+		if value != "" {
+			r.Header.Set(StartHeader, value)
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != want {
+			t.Errorf("%s: %q: %d, want %d", StartHeader, value, w.Code, want)
+		}
+	}
+	// And like every request, a start is the owners' only.
+	r := httptest.NewRequest("POST", "/v1/start", nil)
+	r.RemoteAddr = "127.0.0.1:5000"
+	r.Header.Set(LoginHeader, "guest@example.com")
+	r.Header.Set(StartHeader, "1")
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	// The owner's one start runs beside its request, so it is given a moment to show.
+	starts := 0
+	for range 200 {
+		if starts, _ = read.counts(); starts != 0 {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	time.Sleep(50 * time.Millisecond) // and its 20ms limit to pass, so any second start has shown too
+	if starts, _ = read.counts(); w.Code != 403 || starts != 1 {
+		t.Errorf("a guest's start: %d, and %d starts in all; want 403 and the owner's 1", w.Code, starts)
+	}
+}
+
+func TestClientWakeWaitsForReadyOrSaysWhyNot(t *testing.T) {
+	nap := func(ctx context.Context, _ time.Duration) error { time.Sleep(time.Millisecond); return ctx.Err() }
+	read := &fakeReader{}
+	read.onStart = func() { read.up = true }
+	c, release := startWaker(t, read)
+	close(release)
+	if st, err := c.Wake(context.Background(), time.Millisecond, nap); err != nil || st.Runtime != Ready {
+		t.Fatalf("wake = %+v, %v; want ready", st, err)
+	}
+
+	bad := &fakeReader{startErr: errors.New("the distro is gone")}
+	c, _ = startWaker(t, bad)
+	if st, err := c.Wake(context.Background(), time.Millisecond, nap); err == nil || !strings.Contains(err.Error(), "the distro is gone") || st.Runtime != Failed {
+		t.Fatalf("wake of a runtime that can't start = %+v, %v", st, err)
+	}
+
+	// A start that never ends is waited on only as long as the caller allows.
+	stuck := &fakeReader{}
+	c, _ = startWaker(t, stuck)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
+	defer cancel()
+	if st, err := c.Wake(ctx, time.Millisecond, nap); err == nil || st.Runtime != Starting {
+		t.Fatalf("wake past its deadline = %+v, %v", st, err)
+	}
+}
+
+// A failed start whose runtime can't be shut down either leaves that runtime up. It reads
+// as failed, not ready: nothing may be sent to a runtime that just failed to start.
+func TestFailedStartThatCannotBeShutDownStaysFailed(t *testing.T) {
+	read := &fakeReader{notReady: true, stopErr: errors.New("wsl.exe --terminate: access denied")}
+	read.onStart = func() { read.up = true }
+	srv := &Server{Owners: []string{"owner@example.com"}, ViaServe: fromServe, Read: read, StartTimeout: 30 * time.Millisecond}
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+	c := Client{URL: ts.URL, HTTP: &http.Client{Transport: ownerClient{"owner@example.com"}}}
+	if st, err := c.Start(context.Background()); err != nil || st.Runtime != Starting {
+		t.Fatalf("start = %+v, %v", st, err)
+	}
+	st := settled(t, c)
+	if st.Runtime != Failed || !strings.Contains(st.Reason, "couldn't be shut down") || !strings.Contains(st.Reason, "access denied") {
+		t.Fatalf("a failed start left up: %+v, want failed with both reasons", st)
+	}
+	// Once it is seen off, that is over: off with the failure's reason kept as failed.
+	read.mu.Lock()
+	read.up = false
+	read.mu.Unlock()
+	srv.mu.Lock()
+	srv.at = time.Time{}
+	srv.mu.Unlock()
+	if st, err := c.State(context.Background()); err != nil || st.Runtime != Failed || srv.unstopped {
+		t.Fatalf("after it went off: %+v, %v (unstopped %v)", st, err, srv.unstopped)
 	}
 }

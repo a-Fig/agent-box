@@ -2,9 +2,9 @@
 // daemon that runs outside the host's box runtime (WSL, Incus, boxd) and says whether the
 // runtime is up, so box can show the host as asleep without waking it.
 //
-// The waker serves GET /v1/state on the tailnet, to the owner only. Looking never starts
-// the runtime. Starting it on demand (POST /v1/start) and shutting it down when idle come in
-// later steps of #439.
+// The waker serves GET /v1/state and POST /v1/start on the tailnet, to the owner only.
+// Looking never starts the runtime. Shutting it down when idle comes in a later step of
+// #439.
 package wake
 
 import (
@@ -22,10 +22,15 @@ import (
 const (
 	Off      = "off"      // only the waker runs
 	Starting = "starting" // a start is under way
-	Ready    = "ready"    // Incus and boxd answer: the host takes runs as any host does
+	Ready    = "ready"    // the runtime is up: the host is asked as any host is
 	Stopping = "stopping" // an idle shutdown is under way; a run waits for off, then wakes it
 	Failed   = "failed"   // the last start or stop failed; Reason says why
 )
+
+// StartHeader must be on POST /v1/start, with the value "1". A page in a browser can't
+// send it to another site without that site's leave, so no page can start a runtime by
+// way of the owner's browser. boxd's controls have the same guard (dash.ControlHeader).
+const StartHeader = "X-Agent-Box-Wake"
 
 // Machine is what the waker reads of the whole machine, cheaply, while the runtime is off.
 // At says when, so a reader can tell a fresh reading from an old one.
@@ -61,24 +66,44 @@ func (s State) Valid() error {
 // Asleep says whether the host's runtime isn't up to take a run now.
 func (s State) Asleep() bool { return s.Runtime != Ready }
 
-// Client asks one waker for its state.
+// Client talks to one waker.
 type Client struct {
 	URL  string       // the waker's base URL, like https://laptop.tailnet.ts.net:7790
 	HTTP *http.Client // nil uses a client with a 5s timeout
 }
+
+// startCallTimeout is how long Start waits for the waker's answer. The waker reads the
+// machine afresh before it starts anything, which a busy machine can take seconds over.
+const startCallTimeout = 25 * time.Second
 
 // maxState is the most of an answer a client reads.
 const maxState = 64 << 10
 
 // State reads GET /v1/state. It never starts the runtime.
 func (c Client) State(ctx context.Context) (State, error) {
+	return c.do(ctx, http.MethodGet, "/v1/state")
+}
+
+// Start asks the waker to start the runtime, and returns where that stands: ready already,
+// or starting. It doesn't wait for the start; Wake does.
+func (c Client) Start(ctx context.Context) (State, error) {
+	return c.do(ctx, http.MethodPost, "/v1/start")
+}
+
+func (c Client) do(ctx context.Context, method, path string) (State, error) {
 	hc := c.HTTP
 	if hc == nil {
 		hc = &http.Client{Timeout: 5 * time.Second}
+		if method == http.MethodPost {
+			hc.Timeout = startCallTimeout
+		}
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(c.URL, "/")+"/v1/state", nil)
+	req, err := http.NewRequestWithContext(ctx, method, strings.TrimRight(c.URL, "/")+path, nil)
 	if err != nil {
 		return State{}, err
+	}
+	if method == http.MethodPost {
+		req.Header.Set(StartHeader, "1")
 	}
 	resp, err := hc.Do(req)
 	if err != nil {
@@ -89,7 +114,7 @@ func (c Client) State(ctx context.Context) (State, error) {
 	if err != nil {
 		return State{}, err
 	}
-	if resp.StatusCode != http.StatusOK {
+	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusAccepted {
 		return State{}, fmt.Errorf("waker answered %s: %s", resp.Status, strings.TrimSpace(string(body)))
 	}
 	var s State
@@ -100,4 +125,40 @@ func (c Client) State(ctx context.Context) (State, error) {
 		return State{}, fmt.Errorf("waker's state: %w", err)
 	}
 	return s, nil
+}
+
+// wakeMisses is how many questions in a row may go unanswered while a start is waited on.
+const wakeMisses = 3
+
+// Wake starts the runtime and waits until it is ready, asking every `every`; sleep waits
+// between questions. It returns the ready state, or why the runtime isn't ready: the
+// waker's own reason for a failed start, or ctx's end. Two callers waking one host wait on
+// the same start.
+func (c Client) Wake(ctx context.Context, every time.Duration, sleep func(context.Context, time.Duration) error) (State, error) {
+	st, err := c.Start(ctx)
+	if err != nil {
+		return State{}, err
+	}
+	for misses := 0; ; {
+		switch st.Runtime {
+		case Ready:
+			return st, nil
+		case Failed:
+			return st, fmt.Errorf("the start failed: %s", st.Reason)
+		case Off, Stopping:
+			// The waker dropped the start: it restarted, or something shut the runtime down.
+			return st, fmt.Errorf("the runtime is %s again, and no start is under way", st.Runtime)
+		}
+		if err := sleep(ctx, every); err != nil {
+			return st, fmt.Errorf("gave up waiting for the runtime, which is still %s: %w", st.Runtime, err)
+		}
+		next, err := c.State(ctx)
+		if err != nil {
+			if misses++; misses >= wakeMisses || ctx.Err() != nil {
+				return st, fmt.Errorf("the waker stopped answering while the runtime was %s: %w", st.Runtime, err)
+			}
+			continue
+		}
+		st, misses = next, 0
+	}
 }

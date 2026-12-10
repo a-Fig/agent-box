@@ -16,6 +16,27 @@ func writeConfig(t *testing.T, body string) string {
 	return path
 }
 
+func TestAllActive(t *testing.T) {
+	for out, want := range map[string]bool{
+		"active\nactive\nactive\n":                           true,
+		"active\r\nactive\r\nactive\r\n":                     true,
+		"active\ninactive\nactive\n":                         false, // systemctl exits 0 for this with --quiet
+		"active\nactivating\nactive\n":                       false,
+		"active\nactive\n":                                   false,
+		"wsl: a notice of its own\nactive\nactive\nactive\n": true,
+		"wsl: a notice of its own\nactive\nfailed\nactive\n": false,
+		"": false, // systemd isn't up yet
+		"System has not been booted with systemd as init system (PID 1). Can't operate.\n": false,
+	} {
+		if got := allActive([]byte(out), 3); got != want {
+			t.Errorf("allActive(%q) = %v, want %v", out, got, want)
+		}
+	}
+	if allActive(nil, 0) {
+		t.Error("no units count as all active")
+	}
+}
+
 func TestLoadConfig(t *testing.T) {
 	c, err := loadConfig(writeConfig(t, `{"distro":" agents-overflow ","owners":["owner@example.com"]}`))
 	if err != nil || c.Distro != "agents-overflow" || c.Listen != defaultListen || len(c.Owners) != 1 {

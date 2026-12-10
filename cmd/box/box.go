@@ -1134,6 +1134,10 @@ type RunOpts struct {
 	// Queue hands a run that can't start now to boxd's queue instead of
 	// refusing it (queue.go). box_run sets it when the result can be pushed.
 	Queue bool
+	// Wake lets the run wake an asleep overflow host and wait for it (#439). It is apart
+	// from Queue: box_run without push can't queue, since nothing would hear the result,
+	// but it waits out a wake inside the call like any start.
+	Wake bool
 }
 
 // exitTimeout is the exit code of a command the box killed at its timeout,

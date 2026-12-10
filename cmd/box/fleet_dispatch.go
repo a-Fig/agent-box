@@ -84,6 +84,7 @@ func (a *App) runFleet(ctx context.Context, o RunOpts, sz mode.Size, targets []f
 		Repo:          rp.Name,
 		RepoOriginKey: rp.OriginKey,
 		Queue:         o.Queue,
+		Wake:          o.Wake,
 	}
 	candidates, rest := a.probeFleetTiers(ctx, nil, targets, pickReq, info.Repo)
 
@@ -140,6 +141,12 @@ func (a *App) runFleet(ctx context.Context, o RunOpts, sz mode.Size, targets []f
 			}
 			reporter.printCapacity(detail)
 			return r, nil
+		}
+
+		// An asleep overflow host is woken, then probed and routed like any host (#439).
+		if c := findCandidate(candidates, pick.Host); pick.Action == pickStart && c.Asleep != nil {
+			*c = a.wakeCandidate(ctx, *c, pickReq, info.Repo)
+			continue
 		}
 
 		if prepared.snap.bundle == "" {

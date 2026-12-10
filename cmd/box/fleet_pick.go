@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/a-Fig/agent-box/internal/mode"
+	"github.com/a-Fig/agent-box/internal/wake"
 )
 
 // Fleet target selection (#163, #171).
@@ -81,6 +82,8 @@ type pickRequest struct {
 	RepoOriginKey string
 	// Queue allows choosing a queue destination when no host can start now.
 	Queue bool
+	// Wake allows starting on an asleep overflow host, by waking it and waiting.
+	Wake bool
 }
 
 // fleetCandidate holds typed probe facts for one host. Callers populate these
@@ -102,6 +105,10 @@ type fleetCandidate struct {
 	Queued             *int     // optional boxd queue depth when BoxdAvailable is true; nil if depth unknown
 	Unavailable        string   // non-empty when a reachable host refuses new starts (e.g. cloud paused/budget/busy)
 	CloudPaused        bool     // a boxd host's page has cloud launches paused (applyDashboardCloudPause)
+	// Asleep is what an overflow host's waker said when its runtime isn't up and a run may
+	// wake it (#439). Nothing else is known of the host until it is woken and probed.
+	Asleep *wake.State
+	asleep bool // asleep, and no run may wake it: Unavailable says why
 
 	startRefusal *turnAwayInfo // pre-start refusal from a live attempt
 	queueError   string        // queue rejection after probing
@@ -355,6 +362,20 @@ func evaluateCandidate(index int, c fleetCandidate, req pickRequest, sz mode.Siz
 		ev.markUnavailable("", "--box needs an Incus host", req, sz)
 		return ev
 	}
+	if c.Asleep != nil {
+		// An asleep host is empty, so it can start the run, at the price of a cold start.
+		// What it has room for is known only once it is up: the run is routed again then.
+		why := asleepWhy(*c.Asleep)
+		switch {
+		case !req.Wake:
+			ev.markUnavailable("", why+": a run that may not wait doesn't wake a host", req, sz)
+		case sz.GPU:
+			ev.markUnavailable("", why+": a GPU run doesn't wake a host", req, sz)
+		default:
+			ev.canStart, ev.startAff, ev.startReason = true, affinityCold, "waking "+hostLabel(c.Host)
+		}
+		return ev
+	}
 	if c.Unavailable != "" {
 		ev.markUnavailable("", c.Unavailable, req, sz)
 		return ev
@@ -528,6 +549,10 @@ func betterStart(a, b hostEval) bool {
 		if ac, bc := a.candidate.Host.Kind != "", b.candidate.Host.Kind != ""; ac != bc {
 			return ao
 		}
+	}
+	// At equal priority a host that is up comes before one that has to be woken.
+	if aw, bw := a.candidate.Asleep != nil, b.candidate.Asleep != nil; aw != bw {
+		return bw
 	}
 	// A running job holds the checkout lock on an otherwise reusable box.
 	aBusy, bBusy := a.startAff == affinityRepoBusy, b.startAff == affinityRepoBusy

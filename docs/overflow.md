@@ -4,8 +4,9 @@ An overflow host is a machine someone also uses, lent for runs the always-on hos
 (#439). The PC is an always-on host: WSL, Incus and boxd run all the time and hold RAM even with
 no boxes (#365). An overflow host runs none of that while it is idle. Only its waker runs.
 
-This page covers what exists as of 2026-12-09. Starting the runtime on demand, the idle
-shutdown and the installer are later steps of #439, and aren't built yet.
+This page covers what exists as of 2026-12-09. The idle shutdown and the installer are later
+steps of #439. Nothing here has run against a real overflow runtime yet: that needs the
+installer's distro, and is measured with it.
 
 ## What is built
 
@@ -15,7 +16,9 @@ shutdown and the installer are later steps of #439, and aren't built yet.
 - **The waker, `boxwake`.** A small program that runs outside the host's runtime and answers one
   question: is the runtime up. `box` asks it before anything else, so an idle overflow host shows
   as `asleep` in `box hosts`, `box status` and `box_status`, and nothing is asked of its WSL
-  distro. An asleep host takes no run yet.
+  distro.
+- **Waking on demand.** When `box run` picks an asleep host it asks the waker to start the
+  runtime, waits for `ready`, and runs there as on any host.
 - **The short teardown.** `"role": "overflow"` in the host's `boxd.json` makes its boxd keep a
   finished box five minutes, not the always-on 30 minutes or 2 hours.
 
@@ -79,9 +82,16 @@ Its config is `boxwake.json`, beside the tray's `boxtray.json` (`%APPDATA%\agent
 }
 ```
 
-- `runtime` is `off` or `ready` today: whether `wsl.exe -l --running` lists the distro. Listing
-  never starts a distro. `starting`, `stopping` and `failed` (with a `reason`) are in the contract
-  (`internal/wake`) for the steps that start and stop the runtime.
+- `runtime` is one of five states.
+  - `off`: `wsl.exe -l --running` doesn't list the distro. Listing never starts a distro.
+  - `ready`: the distro runs. Whether its services answer could only be asked inside it, and
+    asking a distro that has just stopped starts it, so a look doesn't ask. A start does, once,
+    before it calls the runtime ready; after that `box`'s own probe of the host is what finds a
+    broken one, and the host then reads as unreachable.
+  - `starting`: a start is under way.
+  - `failed`, with a `reason`: the last start failed. It stays until the next start, or until
+    the distro runs. `since` is when that start failed.
+  - `stopping` is in the contract (`internal/wake`) for the idle shutdown, which isn't built.
 - `since` is when this waker first saw the runtime in that state, so it starts over when the
   waker restarts.
 - `machine` is the whole machine's load, read when someone asks: CPU over 200 ms, physical
@@ -92,6 +102,38 @@ Its config is `boxwake.json`, beside the tray's `boxtray.json` (`%APPDATA%\agent
   has no distro of that name (a mistyped `distro`, or `boxwake` started under another account;
   WSL's distros are per account). `box` treats anything but 200 as a waker that didn't answer and
   probes the host as it would any other.
+
+### `POST /v1/start`
+
+Starts the runtime and answers with its state, without waiting for the start: `ready` (200) if
+the distro already runs, else `starting` (202). The caller then reads `/v1/state` until it says
+`ready` or `failed`. The waker reads the machine afresh first, so the answer can take a few
+seconds on a busy machine.
+
+- It needs the header `X-Agent-Box-Wake: 1`, and gets 403 without it. A page in a browser on
+  one of the owner's devices reaches the waker through serve with the owner's login, and can't
+  send that header.
+- It starts this host's distro and nothing else: one `wsl.exe -d <distro> --exec sleep infinity`
+  that `boxwake` holds, which is how the PC keeps its distro up too. It never runs
+  `wsl --shutdown`.
+- Only a distro that is off is started. One that already runs is answered `ready` and left
+  exactly as it is, whoever started it.
+- A start under way is every caller's. Two runs waking the host cause one start.
+- The runtime is called ready once the distro's systemd has `incus`, `agent-box-boxd` and
+  `tailscaled` all active.
+- A start has 3 minutes (a cold WSL start took 20 s on the PC, #370). One that fails or runs
+  out of time ends as `failed` with the reason, and the distro it brought up is terminated
+  (`wsl.exe --terminate <distro>`), so a failed start doesn't leave a half-started runtime on
+  the machine.
+- A caller who has gone by the time the waker has read the machine gets no start.
+- While a start is under way `/v1/state` answers `starting` without reading the machine.
+- Nothing shuts a started runtime down yet when its work is done: that is the idle shutdown.
+  The `wsl.exe` that holds the distro also outlives `boxwake`, so a waker that is restarted
+  finds the distro running and reads it as `ready`.
+
+`box` does the asking (`docs/box.md`): it gives a wake the waker's 3 minutes and a minute
+more, and after a failed start it leaves the host alone for 10 minutes, so that not every run
+waits out the same failure.
 
 On the `box` side, the host's `hosts.json` entry names the waker:
 `box hosts set <name> --wake https://<host>.<tailnet>.ts.net:7790`.
