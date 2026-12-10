@@ -213,7 +213,7 @@ func (q *Queue) Add(r dash.QueueRequest, body io.Reader, now time.Time) (*queued
 	if err != nil {
 		return nil, err
 	}
-	return q.commitStaged(it, tmp, nil)
+	return q.commitStaged(it, tmp, nil, nil)
 }
 
 // stageBundle streams body to a temporary file without holding locks.
@@ -257,7 +257,7 @@ func (q *Queue) stageBundle(r dash.QueueRequest, body io.Reader, now time.Time) 
 // against both existing instances (ins) and queued jobs, finalizes it.Box and
 // it.Job, and persists the bundle and metadata. Callers holding Watcher.mu
 // preserve the Watcher.mu -> Queue.mu lock order.
-func (q *Queue) commitStaged(it *queued, tmp string, ins []Instance) (*queued, error) {
+func (q *Queue) commitStaged(it *queued, tmp string, ins []Instance, recentOrigin map[string]string) (*queued, error) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	var used int64
@@ -275,6 +275,11 @@ func (q *Queue) commitStaged(it *queued, tmp string, ins []Instance) (*queued, e
 			if in.Name == it.Box && it.originConflictsWith(in) {
 				conflict = true
 				break
+			}
+		}
+		if !conflict {
+			if have := recentOrigin[it.Box]; have != "" && have != it.OriginKey {
+				conflict = true
 			}
 		}
 		if !conflict {

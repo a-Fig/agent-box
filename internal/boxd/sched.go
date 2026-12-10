@@ -600,7 +600,7 @@ func (w *Watcher) AddQueued(r dash.QueueRequest, body io.Reader, now time.Time) 
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.init()
-	return w.Queue.commitStaged(it, tmp, w.lastIns)
+	return w.Queue.commitStaged(it, tmp, w.lastIns, w.recentOrigin)
 }
 
 // Enqueued records a job just added and works out its place and wait.
@@ -793,6 +793,9 @@ func (w *Watcher) startQueued(it *queued, reuse bool, sz mode.Size, evict []Inst
 		w.dropQueued(it, it.view, w.Now().UTC(), err.Error())
 	default:
 		j := it.startedView(started, sz)
+		if !it.New && it.OriginKey != "" {
+			w.recentOrigin[it.Box] = it.OriginKey
+		}
 		w.started[it.Job] = j // GET /api/queue/{job} until a scan sees it
 		w.leaveQueue(it, j)   // the next scan announces it running
 	}

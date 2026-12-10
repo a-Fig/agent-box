@@ -950,6 +950,17 @@ func TestQueueRecordsAndEnforcesRepoOrigin(t *testing.T) {
 		t.Fatalf("launch utils cmd = %q (all cli: %v), want %s=%s", launchCmd, r.f.cli, jobrun.RepoOriginKey, aliceKey)
 	}
 
+	// Immediately after Alice starts — with NO intervening poll to refresh lastIns —
+	// Bob and an originless repo must still see Alice's ownership and get throwaways.
+	code, bobRepImmediate, eb := r.enqueue(bobReq, "BOB-IMMEDIATE")
+	if code != 201 || !strings.HasPrefix(bobRepImmediate.Job, "utils-") {
+		t.Fatalf("immediate bob enqueue = %d %+v %+v, want throwaway utils-*", code, bobRepImmediate, eb)
+	}
+	code, noOriginImmediate, eb := r.enqueue(noOriginReq, "LOCAL-IMMEDIATE")
+	if code != 201 || !strings.HasPrefix(noOriginImmediate.Job, "utils-") {
+		t.Fatalf("immediate originless enqueue = %d %+v %+v, want throwaway utils-*", code, noOriginImmediate, eb)
+	}
+
 	// Refresh lastIns with utils, then verify a later enqueue from Bob or originless also switches to a throwaway.
 	r.c.add(3 * time.Second)
 	r.poll()
