@@ -141,6 +141,7 @@ async function submit() {
   for (const row of ed.specs.children) {
     const [k, v] = [...row.querySelectorAll("input")].map((i) => i.value.trim());
     if (v && !k) {
+      ed.conflict = false;
       ed.err = "Give the spec with the value " + JSON.stringify(v) + " a name, or empty its value to leave it out.";
       return changed();
     }
