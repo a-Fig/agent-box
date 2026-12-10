@@ -4,8 +4,8 @@ An overflow host is a machine someone also uses, lent for runs the always-on hos
 (#439). The PC is an always-on host: WSL, Incus and boxd run all the time and hold RAM even with
 no boxes (#365). An overflow host runs none of that while it is idle. Only its waker runs.
 
-This page covers what exists as of 2026-12-09. Starting the runtime on demand, the short
-teardown, the idle shutdown and the installer are later steps of #439, and aren't built yet.
+This page covers what exists as of 2026-12-09. Starting the runtime on demand, the idle
+shutdown and the installer are later steps of #439, and aren't built yet.
 
 ## What is built
 
@@ -16,6 +16,8 @@ teardown, the idle shutdown and the installer are later steps of #439, and aren'
   question: is the runtime up. `box` asks it before anything else, so an idle overflow host shows
   as `asleep` in `box hosts`, `box status` and `box_status`, and nothing is asked of its WSL
   distro. An asleep host takes no run yet.
+- **The short teardown.** `"role": "overflow"` in the host's `boxd.json` makes its boxd keep a
+  finished box five minutes, not the always-on 30 minutes or 2 hours.
 
 ## The waker
 
@@ -70,6 +72,35 @@ Its config is `boxwake.json`, beside the tray's `boxtray.json` (`%APPDATA%\agent
 
 On the `box` side, the host's `hosts.json` entry names the waker:
 `box hosts set <name> --wake https://<host>.<tailnet>.ts.net:7790`.
+
+## The short teardown
+
+An always-on host keeps a box after its last job ended so the next run finds its checkout and
+caches: 30 minutes for a throwaway, 2 hours for a repo box. An overflow host's runtime can only
+shut down once its boxes are gone, so each of those minutes holds the owner's memory for
+nothing. With `"role": "overflow"` in `/etc/agent-box/boxd.json`, boxd keeps a box 5 minutes
+after its last job ended, a throwaway and a repo box alike.
+
+- When a job ends, the always-on expiry is written first, as on any host: by boxd, by the
+  throwaway pool, or by an older `box`, which doesn't know the host's role. On its next pass, a
+  few seconds later, boxd pulls that down to 5 minutes after the job's end. The reaper deletes
+  the box once the expiry passes, as it does on any host.
+- Only an expiry a job's end gave is shortened. A box with a job running or being set up, a
+  service, and a claimed box keep theirs. A hold still stands: `box new`'s own time, or the
+  dashboard's.
+- A second run inside the 5 minutes can reuse a repo box or a pooled throwaway, and the box gets
+  a fresh 5 minutes when that run ends. The 5 minutes count from the last job to end on the box.
+- A run's files can be pulled for 5 minutes after it ends; its log and result stay in boxd's
+  history. `box` still says a finished box is kept "up to 30 minutes", which is wrong on an
+  overflow host until `box` reads the host's own figure.
+- An expiry written by hand (`incus config set`) that is no later than the always-on one looks
+  the same as a job's, so it is shortened too. A hold isn't.
+- A host with no role, the PC included, behaves exactly as before: the keep times, what it
+  reports, and the writes it makes are unchanged, and tests hold that.
+- The host reports the 5 minutes in its `/api/state` config (`keptAfterJob`). A box launched
+  with no job yet keeps the 2 hours it gets anywhere.
+- Idle cooling (the stop after 3 idle minutes) is off on an overflow host: the box is deleted
+  two minutes later anyway, and a run inside those minutes would have to start it again.
 
 ## What it costs while idle
 

@@ -63,7 +63,11 @@ func main() {
 	defer stop()
 	if *reap {
 		sock := boxd.NewSocket(*socket, *project)
-		w := &boxd.Watcher{Incus: sock, Now: time.Now, Logf: log.Printf}
+		// The reaper gives an expired box whose job ended late the time it is still
+		// owed, so it needs the host's role to know how long that is. Without a
+		// readable config it keeps the always-on times.
+		cfg, _ := boxd.LoadConfig(*cfgPath)
+		w := &boxd.Watcher{Incus: sock, Now: time.Now, Logf: log.Printf, Overflow: cfg.Role == boxd.RoleOverflow}
 		reapErr := w.ReapExpired(ctx, *dryRun)
 		cacheStore := boxd.NewHostCacheStore(sock, boxd.HostCacheVolumeDir(*project))
 		_, cacheErr := boxd.TrimGoCache(ctx, cacheStore, time.Now, *dryRun, log.Printf)
@@ -101,13 +105,13 @@ func main() {
 		v.UpdatesOff = updatesOff()
 		ver = &v
 	}
-	w := &boxd.Watcher{Version: ver, Queue: queue, Priority: cfg.Priority, Whois: boxd.TailscaleWhois,
+	w := &boxd.Watcher{Version: ver, Queue: queue, Priority: cfg.Priority, Overflow: cfg.Role == boxd.RoleOverflow, Whois: boxd.TailscaleWhois,
 		Incus: boxd.NewSocket(*socket, mode.Project), Hist: hist, Now: time.Now,
 		MachineID: cfg.MachineID, MachineName: cfg.MachineName, WSLMemory: wslMemory, HasGPU: hasGPU, NoTray: !inWSL(), Logf: log.Printf,
 	}
 	w.Ports = &boxd.Ports{Owners: cfg.Owners, File: filepath.Join(filepath.Dir(cfg.HistoryDir), "ports.json"), Logf: log.Printf}
 	go w.Ports.Run(ctx, w.Instances)
-	go w.Run(ctx, cfg.CoolIdleThrowaways)
+	go w.Run(ctx, cfg.CoolIdle())
 	pub := boxd.NewPublisherFromConfig(cfg, w, log.Printf)
 	if pub != nil {
 		go pub.Run(ctx)

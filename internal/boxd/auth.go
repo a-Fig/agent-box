@@ -66,6 +66,9 @@ type Config struct {
 	// Priority is this host's scheduling priority reported in /api/state
 	// (higher wins; nil when unset, meaning default 0).
 	Priority *int `json:"priority,omitempty"`
+	// Role is "" (always-on, like the PC) or RoleOverflow: a machine its owner
+	// also uses, where a finished box is kept only overflowKeep (#439).
+	Role string `json:"role,omitempty"`
 }
 
 // DefaultListen is the port docs/ui.md picked, so nothing else on the
@@ -82,6 +85,12 @@ func LoadConfig(path string) (Config, error) {
 	c.CoolIdleThrowaways = true
 	if err := json.Unmarshal(b, &c); err != nil {
 		return c, fmt.Errorf("%s: %w", path, err)
+	}
+	if c.Role == "always-on" {
+		c.Role = ""
+	}
+	if c.Role != "" && c.Role != RoleOverflow {
+		return c, fmt.Errorf("%s: role must be %q or left out (always-on)", path, RoleOverflow)
 	}
 	if c.Listen == "" {
 		c.Listen = DefaultListen
