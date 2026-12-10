@@ -103,7 +103,7 @@ func TestLoadConfigManagerPauseFileDefault(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.Manager == nil || c.Manager.PauseFile != "/var/lib/agent-box/cloud-pause.json" {
+	if c.Manager == nil || c.Manager.PauseFile != "/var/lib/agent-box/cloud-pause.json" || c.Manager.NotesFile != "/var/lib/agent-box/notes.json" {
 		t.Fatalf("manager = %+v", c.Manager)
 	}
 }
