@@ -1155,6 +1155,90 @@ a.machine-name:hover {
   letter-spacing: 0.04em;
   color: var(--muted-foreground);
 }
+.files-closed {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  font-size: 0.8125rem;
+}
+.files-closed .btn {
+  flex: none;
+}
+.crumbs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem;
+  font-size: 0.8125rem;
+}
+.crumb {
+  padding: 0.125rem 0.25rem;
+  border-radius: var(--radius-sm);
+  color: var(--muted-foreground);
+  overflow-wrap: anywhere;
+}
+button.crumb:hover {
+  color: var(--foreground);
+  background: var(--accent);
+}
+.crumb-here {
+  color: var(--foreground);
+  font-weight: 500;
+}
+.crumb-sep {
+  color: var(--muted-foreground);
+}
+.file-list {
+  display: flex;
+  flex-direction: column;
+  padding: 0.25rem 0;
+  transition: opacity 0.15s;
+}
+.file-list.is-loading {
+  opacity: 0.55;
+}
+.file-row {
+  display: flex;
+  align-items: center;
+  gap: 0.625rem;
+  width: 100%;
+  padding: 0.375rem 1rem;
+  font-size: 0.8125rem;
+  text-align: left;
+  color: var(--foreground);
+}
+.file-row .icon {
+  flex: none;
+  width: 1rem;
+  height: 1rem;
+  color: var(--muted-foreground);
+}
+button.file-row:hover,
+a.file-row:hover {
+  background: var(--accent);
+}
+.file-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.file-size {
+  flex: none;
+  color: var(--muted-foreground);
+}
+.file-row .file-get {
+  opacity: 0;
+}
+a.file-row:hover .file-get,
+a.file-row:focus-visible .file-get {
+  opacity: 1;
+}
+.file-off {
+  color: var(--muted-foreground);
+}
 .box-idle {
   display: flex;
   align-items: center;

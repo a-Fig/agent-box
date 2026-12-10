@@ -2,7 +2,9 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
+	"path"
 	"slices"
 	"strconv"
 	"strings"
@@ -303,6 +305,69 @@ func (s *server) handleJob(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, *j)
+}
+
+// fakeTree is every job's checkout in the devserver: a few folders and files (#461).
+var fakeTree = map[string][]dash.FileEntry{
+	"":              {{Name: "cmd", Type: "dir"}, {Name: "coverage", Type: "dir"}, {Name: "go.mod", Type: "file", Size: 812}, {Name: ".keep", Type: "file"}, {Name: "README.md", Type: "file", Size: 6_420}, {Name: "latest", Type: "link"}},
+	"cmd":           {{Name: "main.go", Type: "file", Size: 3_118}},
+	"coverage":      {{Name: "html", Type: "dir"}, {Name: "coverage.out", Type: "file", Size: 184_220}},
+	"coverage/html": {{Name: "index.html", Type: "file", Size: 1_204_331}},
+}
+
+// jobFilesCheck answers for a job's files as boxd does, or says why not: a job whose box is gone
+// or frozen. The caller holds s.mu.
+func (s *server) jobFilesCheck(w http.ResponseWriter, r *http.Request) (string, bool) {
+	j, _ := s.findJob(r.PathValue("key"))
+	if j == nil {
+		writeErr(w, http.StatusNotFound, dash.CodeNotFound, "no such job")
+		return "", false
+	}
+	bi := s.jobBox(j)
+	if bi < 0 {
+		writeErr(w, http.StatusNotFound, dash.CodeNotFound, "the job's box is gone, and its files with it")
+		return "", false
+	}
+	if s.sc.State.Boxes[bi].State == dash.BoxFrozen {
+		writeErr(w, http.StatusConflict, dash.CodeFrozen, "the box is paused for My PC; its files show again when it runs")
+		return "", false
+	}
+	return strings.TrimPrefix(path.Clean("/"+r.URL.Query().Get("path")), "/"), true
+}
+
+func (s *server) handleFiles(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	p, ok := s.jobFilesCheck(w, r)
+	if !ok {
+		return
+	}
+	es, ok := fakeTree[p]
+	if !ok {
+		writeErr(w, http.StatusNotFound, dash.CodeNotFound, "nothing at "+p)
+		return
+	}
+	writeJSON(w, http.StatusOK, dash.FileList{Path: p, Entries: es})
+}
+
+func (s *server) handleFile(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	p, ok := s.jobFilesCheck(w, r)
+	if !ok {
+		return
+	}
+	dir, name := path.Split(p)
+	for _, e := range fakeTree[strings.TrimSuffix(dir, "/")] {
+		if e.Name == name && e.Type == "file" {
+			w.Header().Set("Content-Type", "application/octet-stream")
+			w.Header().Set("X-Content-Type-Options", "nosniff")
+			w.Header().Set("Content-Disposition", "attachment; filename="+strconv.Quote(name))
+			fmt.Fprintf(w, "devserver's stand-in for %s\n", p)
+			return
+		}
+	}
+	writeErr(w, http.StatusNotFound, dash.CodeNotFound, "nothing at "+p)
 }
 
 // handleLog answers a page of a job's log from offset: at most 64KiB, cut at a character's start,
