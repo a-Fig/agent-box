@@ -52,9 +52,12 @@ func (a *App) runDispatch(ctx context.Context, o RunOpts, sz mode.Size) (JobResu
 		if slices.ContainsFunc(configured, func(h fleetHost) bool {
 			return h.overflow() && h.Kind == "" && h.Remote == a.Remote && h.Project == a.Project
 		}) {
-			o.Queue = false
+			o.Queue, o.overflow = false, true
 		}
-		r, _, err := a.runOnHost(ctx, o, sz, nil, nil)
+		r, away, err := a.runOnHost(ctx, o, sz, nil, nil)
+		if away != nil && away.draining {
+			fmt.Fprintf(a.Err, "box: refused: %s; run it again to wake the host\n", away.msg)
+		}
 		return r, err
 	}
 	return a.runFleet(ctx, o, sz, targets)
@@ -183,18 +186,23 @@ func (a *App) runFleet(ctx context.Context, o RunOpts, sz mode.Size, targets []f
 			if away == nil || ctx.Err() != nil {
 				return r, err
 			}
+			if selected.overflow() && !redrained[selected.Name] && (away.draining || a.wentDown(ctx, selected)) {
+				// The host began its idle shutdown under the run: nothing started, so it
+				// is probed again, found asleep and woken. Once a host: one that turns
+				// the run away twice is left out like any other.
+				redrained[selected.Name] = true
+				if !away.draining {
+					away.msg = selected.Name + " shut down after idling as the run was set up; nothing started"
+				}
+				fmt.Fprintf(a.Err, "box: %s\n", away.msg)
+				*candidate = a.probeFleetCandidates(ctx, []fleetHost{selected}, pickReq, info.Repo)[0]
+				continue
+			}
 			if err != nil {
 				failedSetup, setupErr = r, fmt.Errorf("%s: %w", selected.Name, err)
 			}
 			if len(away.queue.limits) > 0 {
 				lastCapacityHost, lastLimits = hostApp, away.queue.limits
-			}
-			if away.draining && !redrained[selected.Name] {
-				// Once a host: one that turns the run away twice is left out like any other.
-				redrained[selected.Name] = true
-				fmt.Fprintf(a.Err, "box: %s\n", away.msg)
-				*candidate = a.probeFleetCandidates(ctx, []fleetHost{selected}, pickReq, info.Repo)[0]
-				continue
 			}
 			candidate.startRefusal = away
 			continue

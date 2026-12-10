@@ -73,8 +73,9 @@ const ExitHolds = 3
 // idlePoll is how often the waker asks a runtime that is up whether it holds anything.
 const idlePoll = 30 * time.Second
 
-// idleAskTimeout bounds one such question, and the drain before a shutdown.
-const idleAskTimeout = 30 * time.Second
+// idleAskTimeout bounds one such question, and the drain before a shutdown: boxd's own
+// limit for a drain is 40 s, and `boxd -drain` gives up at 50.
+const idleAskTimeout = time.Minute
 
 // Server is the waker's HTTP side: GET /v1/state and POST /v1/start, for the owners only.
 // It listens on loopback, and `tailscale serve` puts it on the tailnet and says who is
@@ -442,16 +443,26 @@ func (s *Server) idleTick(ctx context.Context, after time.Duration) {
 // first, and is shut down only if it agrees that it holds nothing: a run that arrived
 // since the last question keeps it up.
 func (s *Server) shutDown() {
-	ctx, cancel := context.WithTimeout(context.Background(), idleAskTimeout+stopTimeout)
-	defer cancel()
-	drained, holds, err := s.Read.Drain(ctx)
+	ctx, cancel := context.WithTimeout(context.Background(), idleAskTimeout)
+	// The drain is asked inside the runtime too, so not of one that went off meanwhile.
+	up, err := s.Read.Up(ctx)
+	drained, holds := false, ""
+	if err == nil && up {
+		drained, holds, err = s.Read.Drain(ctx)
+	}
+	cancel()
 	switch {
 	case err != nil:
 		s.logf("boxwake: no idle shutdown: the runtime couldn't be asked to refuse new runs: %v", err)
+	case !up:
+		s.logf("boxwake: no idle shutdown: the runtime went off by itself")
 	case !drained:
 		s.logf("boxwake: no idle shutdown: the runtime holds %s", holds)
 	default:
-		if err = s.Read.Stop(ctx); err != nil {
+		stopCtx, stop := context.WithTimeout(context.Background(), stopTimeout)
+		err = s.Read.Stop(stopCtx)
+		stop()
+		if err != nil {
 			// It refuses runs for a while yet, and takes them again by itself (boxd's
 			// drainHold). The next idle spell tries again.
 			s.logf("boxwake: the idle runtime couldn't be shut down: %v", err)
@@ -463,8 +474,10 @@ func (s *Server) shutDown() {
 	defer s.mu.Unlock()
 	want := s.wantStart
 	s.stopping, s.wantStart, s.idleSince, s.at = false, false, time.Time{}, time.Time{}
-	if want && drained && err == nil {
-		// A run asked for the runtime while it went down: it comes straight back up.
+	if want {
+		// A run asked for the runtime meanwhile. Whatever became of the shutdown, the
+		// start it was promised runs: it brings a runtime that went down straight back
+		// up, and finds one that stayed up ready.
 		s.starting, s.startSince, s.failed = true, s.now().UTC(), ""
 		go s.runStart()
 	}

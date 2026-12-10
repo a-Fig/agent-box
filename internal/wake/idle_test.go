@@ -264,3 +264,52 @@ func TestWatchIdleStopsWithItsContext(t *testing.T) {
 		t.Fatal("WatchIdle never asked")
 	}
 }
+
+// A start asked for during a shutdown that then doesn't happen still runs: the caller was
+// promised one, and it finds the runtime that stayed up ready.
+func TestStartDuringAShutdownThatIsCalledOffStillRuns(t *testing.T) {
+	now := time.Date(2026, 12, 10, 6, 0, 0, 0, time.UTC)
+	gate := make(chan struct{})
+	read := &fakeReader{up: true}
+	srv, c, _ := idleWaker(t, read, &now)
+	read.onDrain = func() {
+		<-gate
+		read.hold("1 box(es): site")
+	}
+	ctx := context.Background()
+	srv.idleTick(ctx, IdleAfter)
+	now = now.Add(IdleAfter)
+	done := make(chan struct{})
+	go func() { srv.idleTick(ctx, IdleAfter); close(done) }()
+	for i := 0; ; i++ {
+		if st, err := c.Start(ctx); err == nil && st.Runtime == Stopping {
+			break
+		}
+		if i == 400 {
+			t.Fatal("the shutdown never showed as stopping")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	close(gate)
+	<-done
+	if st := settled(t, c); st.Runtime != Ready {
+		t.Fatalf("after a shutdown that was called off: %+v", st)
+	}
+	if starts, stops := read.counts(); starts != 1 || stops != 0 {
+		t.Fatalf("%d starts, %d stops: want the promised start and no shutdown", starts, stops)
+	}
+}
+
+// A runtime that went off by itself before the drain is asked nothing: asking would start it.
+func TestShutdownOfARuntimeThatWentOffAsksNothing(t *testing.T) {
+	now := time.Date(2026, 12, 10, 6, 0, 0, 0, time.UTC)
+	read := &fakeReader{}
+	srv, _, logged := idleWaker(t, read, &now)
+	srv.mu.Lock()
+	srv.stopping = true
+	srv.mu.Unlock()
+	srv.shutDown()
+	if _, drains, stops := read.idleCounts(); drains != 0 || stops != 0 || !strings.Contains(logged(), "went off by itself") {
+		t.Fatalf("%d drains, %d stops, log %q", drains, stops, logged())
+	}
+}

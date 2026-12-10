@@ -70,20 +70,36 @@ func (w *Watcher) Left(ctx context.Context) (string, error) {
 	return fmt.Sprintf("%d box(es): %s", len(names), strings.Join(names, ", ")), nil
 }
 
+// errNotOverflow refuses a drain on an always-on host: nothing shuts its runtime down.
+var errNotOverflow = errors.New("only an overflow host drains: this boxd's config doesn't say role overflow")
+
 // Drain makes boxd refuse new runs if nothing is left, and says what is left if something
 // is. The refusal starts first and the count comes second, so a run that arrives meanwhile
-// is either refused or counted.
+// is either refused or counted. One drain, or its end, runs at a time (drainMu): the key a
+// drain sets is never cleared by an older one's end.
 func (w *Watcher) Drain(ctx context.Context) (left string, err error) {
+	if !w.Overflow {
+		return "", errNotOverflow
+	}
+	w.drainMu.Lock()
+	defer w.drainMu.Unlock()
 	w.mu.Lock()
+	already := w.draining
 	w.draining = true
-	w.drains++
+	if !already {
+		w.drains++
+	}
 	gen := w.drains
 	w.mu.Unlock()
+	if already {
+		// It agreed once and the shutdown is on its way: it doesn't go back on that.
+		return "", nil
+	}
 	if err = w.setProject(ctx, []string{"project", "set", mode.Project, mode.DrainingKey + "=true"}); err == nil {
 		left, err = w.Left(ctx)
 	}
 	if err != nil || left != "" {
-		w.endDrain(context.WithoutCancel(ctx), gen)
+		w.endDrainLocked(context.WithoutCancel(ctx), gen)
 		return left, err
 	}
 	w.logf("boxd: draining: nothing is left, so new runs are refused until the runtime is shut down")
@@ -98,40 +114,57 @@ func (w *Watcher) Draining() bool {
 	return w.draining
 }
 
-// endDrain takes drain gen back, unless a later one has replaced it. Zero ends any.
+// endDrain takes drain gen back, unless a later one has replaced it.
 func (w *Watcher) endDrain(ctx context.Context, gen int) {
+	w.drainMu.Lock()
+	defer w.drainMu.Unlock()
+	w.endDrainLocked(ctx, gen)
+}
+
+// endDrainLocked is endDrain with drainMu held.
+func (w *Watcher) endDrainLocked(ctx context.Context, gen int) {
 	w.mu.Lock()
-	if gen != 0 && gen != w.drains {
+	if gen != w.drains || !w.draining {
 		w.mu.Unlock()
 		return
 	}
-	was := w.draining
 	w.draining = false
 	w.mu.Unlock()
 	if err := w.setProject(ctx, []string{"project", "unset", mode.Project, mode.DrainingKey}); err != nil {
 		w.logf("boxd: can't clear %s, so box will keep leaving runs unstarted here: %v", mode.DrainingKey, err)
-	} else if was && gen == 0 {
-		w.logf("boxd: no longer draining")
-	}
-}
-
-// clearStaleDrain clears a drain this boxd didn't make: the key outlives the shutdown it was
-// set for, and the boxd that starts afterwards takes runs. With w.mu held.
-func (w *Watcher) clearStaleDrain(proj Project) {
-	if proj.Config[mode.DrainingKey] == "" || w.draining {
 		return
 	}
-	gen := w.drains
+	w.logf("boxd: no longer draining: the runtime wasn't shut down")
+}
+
+// ClearStaleDrain clears a drain this boxd didn't make. The key is in Incus's database, so
+// it outlives the shutdown it was set for, and the boxd that starts afterwards takes runs.
+// boxd calls it before it serves; a poll that still finds the key calls it again.
+func (w *Watcher) ClearStaleDrain(ctx context.Context) error {
+	w.drainMu.Lock()
+	defer w.drainMu.Unlock()
+	if w.Draining() {
+		return nil // the key is this boxd's own
+	}
+	return w.setProject(ctx, []string{"project", "unset", mode.Project, mode.DrainingKey})
+}
+
+// clearStaleDrain has ClearStaleDrain run when a poll finds the key and no drain, one at a
+// time. With w.mu held.
+func (w *Watcher) clearStaleDrain(proj Project) {
+	if proj.Config[mode.DrainingKey] == "" || w.draining || w.clearing {
+		return
+	}
+	w.clearing = true
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), controlTimeout)
 		defer cancel()
-		// Not if a drain began meanwhile: this key would be that one's.
-		w.mu.Lock()
-		stale := !w.draining && w.drains == gen
-		w.mu.Unlock()
-		if stale {
-			w.endDrain(ctx, 0)
+		if err := w.ClearStaleDrain(ctx); err != nil {
+			w.logf("boxd: can't clear a stale %s: %v", mode.DrainingKey, err)
 		}
+		w.mu.Lock()
+		w.clearing = false
+		w.mu.Unlock()
 	}()
 }
 
@@ -146,6 +179,10 @@ func (s *Server) drainRoutes(mux *http.ServeMux) {
 	})
 	mux.Handle("POST /api/drain", control(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		left, err := s.W.Drain(r.Context())
+		if errors.Is(err, errNotOverflow) {
+			writeError(w, http.StatusConflict, dash.CodeBadRequest, err.Error())
+			return
+		}
 		if err != nil {
 			writeError(w, http.StatusBadGateway, dash.CodeIncus, err.Error())
 			return

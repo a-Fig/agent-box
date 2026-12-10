@@ -52,8 +52,10 @@ type Watcher struct {
 	Ports *Ports
 
 	mu           sync.Mutex
-	draining     bool // new runs are refused for an idle shutdown (drain.go)
-	drains       int  // how many drains have begun; the latest one's number
+	drainMu      sync.Mutex // one drain, or one drain's end, at a time; taken before mu
+	draining     bool       // new runs are refused for an idle shutdown (drain.go)
+	drains       int        // how many drains have begun; the latest one's number
+	clearing     bool       // a stale drain key is being cleared
 	polled       bool
 	swept        map[string]bool // boxes (name@created) sweepEnded has looked at
 	machine      dash.Machine

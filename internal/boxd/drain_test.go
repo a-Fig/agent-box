@@ -17,6 +17,13 @@ import (
 const drainSet = "project set " + mode.Project + " " + mode.DrainingKey + "=true"
 const drainUnset = "project unset " + mode.Project + " " + mode.DrainingKey
 
+// overflowRig is a rig whose boxd is an overflow host's: only that one drains.
+func overflowRig(t *testing.T, cfg map[string]string) *queueRig {
+	r := newQueueRig(t, cfg)
+	r.w.Overflow = true
+	return r
+}
+
 func (r *queueRig) drain() DrainReply {
 	r.t.Helper()
 	code, b := r.post("/api/drain", "{}")
@@ -40,7 +47,7 @@ func (r *queueRig) cliCount(line string) (n int) {
 
 // With nothing left a drain succeeds: the project says so for box, and the queue refuses.
 func TestDrainWithNothingLeftRefusesNewRuns(t *testing.T) {
-	r := newQueueRig(t, map[string]string{mode.ProjectModeKey: dash.ModeShared})
+	r := overflowRig(t, map[string]string{mode.ProjectModeKey: dash.ModeShared})
 	if reply := r.drain(); reply.Left != "" || !reply.Draining {
 		t.Fatalf("drain of an empty host = %+v, want draining", reply)
 	}
@@ -68,7 +75,7 @@ func TestDrainWithNothingLeftRefusesNewRuns(t *testing.T) {
 // boxd goes on taking runs.
 func TestDrainWithSomethingLeftIsTakenBack(t *testing.T) {
 	t.Run("a box", func(t *testing.T) {
-		r := newQueueRig(t, map[string]string{mode.ProjectModeKey: dash.ModeShared})
+		r := overflowRig(t, map[string]string{mode.ProjectModeKey: dash.ModeShared})
 		idleFinished(t, r, "kept", r.c.now().Add(-1), false)
 		reply := r.drain()
 		if reply.Draining || !strings.Contains(reply.Left, "kept") {
@@ -83,7 +90,7 @@ func TestDrainWithSomethingLeftIsTakenBack(t *testing.T) {
 		}
 	})
 	t.Run("a queued job", func(t *testing.T) {
-		r := newQueueRig(t, map[string]string{mode.ProjectModeKey: dash.ModeMyPC})
+		r := overflowRig(t, map[string]string{mode.ProjectModeKey: dash.ModeMyPC})
 		if code, _, body := r.enqueue(small("site", "quiet-otter"), "bundle"); code != http.StatusCreated {
 			t.Fatalf("enqueue = %d %+v", code, body)
 		}
@@ -92,7 +99,7 @@ func TestDrainWithSomethingLeftIsTakenBack(t *testing.T) {
 		}
 	})
 	t.Run("Incus can't be asked", func(t *testing.T) {
-		r := newQueueRig(t, map[string]string{mode.ProjectModeKey: dash.ModeShared})
+		r := overflowRig(t, map[string]string{mode.ProjectModeKey: dash.ModeShared})
 		r.f.set(func() { r.f.err = context.DeadlineExceeded })
 		if code, b := r.post("/api/drain", "{}"); code != http.StatusBadGateway {
 			t.Fatalf("drain with Incus down = %d %s", code, b)
@@ -103,21 +110,46 @@ func TestDrainWithSomethingLeftIsTakenBack(t *testing.T) {
 	})
 }
 
-// A later drain's hold isn't cut short by an earlier one's timer.
+// A later drain's hold isn't cut short by an earlier one's timer, a drain asked for twice
+// stays agreed, and an always-on host doesn't drain at all.
 func TestAnOlderDrainsEndLeavesTheLatest(t *testing.T) {
-	r := newQueueRig(t, map[string]string{mode.ProjectModeKey: dash.ModeShared})
+	r := overflowRig(t, map[string]string{mode.ProjectModeKey: dash.ModeShared})
 	r.drain()
 	first := r.w.drains
+	if reply := r.drain(); !reply.Draining || r.w.drains != first || r.cliCount(drainSet) != 1 {
+		t.Fatalf("a second drain while draining = %+v, drain %d of %d", reply, r.w.drains, first)
+	}
+	r.w.endDrain(context.Background(), first) // the runtime wasn't shut down
 	r.drain()
-	r.w.endDrain(context.Background(), first)
-	if !r.w.Draining() {
-		t.Fatal("the first drain's end took the second one back")
+	r.w.endDrain(context.Background(), first) // the first one's timer, late
+	if !r.w.Draining() || r.cliCount(drainUnset) != 1 {
+		t.Fatalf("the first drain's end took the second one back (draining %v, writes %v)", r.w.Draining(), r.f.cli)
+	}
+}
+
+func TestAnAlwaysOnHostDoesNotDrain(t *testing.T) {
+	r := newQueueRig(t, map[string]string{mode.ProjectModeKey: dash.ModeShared})
+	code, b := r.post("/api/drain", "{}")
+	if code != http.StatusConflict || !strings.Contains(string(b), "only an overflow host drains") || r.w.Draining() || r.cliCount(drainSet) != 0 {
+		t.Fatalf("drain on an always-on host = %d %s (writes %v)", code, b, r.f.cli)
+	}
+}
+
+// A poll that finds this boxd's own key, set by the drain under way, leaves it.
+func TestAPollLeavesItsOwnDrainsKey(t *testing.T) {
+	r := overflowRig(t, map[string]string{mode.ProjectModeKey: dash.ModeShared})
+	r.drain()
+	r.f.set(func() { r.f.cfg[mode.DrainingKey] = "true" }) // as Incus now reads
+	r.poll()
+	time.Sleep(50 * time.Millisecond)
+	if !r.w.Draining() || r.cliCount(drainUnset) != 0 {
+		t.Fatalf("a poll during a drain: draining %v, writes %v", r.w.Draining(), r.f.cli)
 	}
 }
 
 // The key outlives the shutdown it was set for. The boxd that starts next clears it.
 func TestADrainFromBeforeTheShutdownIsCleared(t *testing.T) {
-	r := newQueueRig(t, map[string]string{mode.ProjectModeKey: dash.ModeShared, mode.DrainingKey: "true"})
+	r := overflowRig(t, map[string]string{mode.ProjectModeKey: dash.ModeShared, mode.DrainingKey: "true"})
 	for i := 0; i < 200 && r.cliCount(drainUnset) == 0; i++ {
 		time.Sleep(5 * time.Millisecond)
 	}
@@ -128,7 +160,7 @@ func TestADrainFromBeforeTheShutdownIsCleared(t *testing.T) {
 
 // GET looks without changing anything, and boxd -idle and -drain reach both.
 func TestAskDrain(t *testing.T) {
-	r := newQueueRig(t, map[string]string{mode.ProjectModeKey: dash.ModeShared})
+	r := overflowRig(t, map[string]string{mode.ProjectModeKey: dash.ModeShared})
 	u, _ := url.Parse(r.srv.URL)
 	cfg := Config{Listen: u.Host, Owners: []string{"owner@example.com"}}
 	reply, err := AskDrain(context.Background(), cfg, false)

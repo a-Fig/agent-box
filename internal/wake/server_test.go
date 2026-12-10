@@ -56,6 +56,9 @@ func (f *fakeReader) Drain(context.Context) (bool, string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.drains++
+	if !f.up {
+		panic("Drain asked of a runtime that is off: on a real host that starts it")
+	}
 	if f.idleErr != nil {
 		return false, "", f.idleErr
 	}

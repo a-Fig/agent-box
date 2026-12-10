@@ -9,6 +9,8 @@ import (
 	"strings"
 
 	"github.com/a-Fig/agent-box/internal/controller"
+
+	"github.com/a-Fig/agent-box/internal/mode"
 )
 
 const (
@@ -131,6 +133,11 @@ func (a *App) readHosts(path, configDir string) ([]fleetHost, error) {
 			}
 			if host.Project == "" {
 				host.Project = a.Project
+			}
+			// A waker shuts its runtime down when boxd says it holds nothing, and boxd
+			// counts the boxes of its own project only (#439).
+			if host.Wake != "" && host.Project != mode.Project {
+				return nil, fmt.Errorf("%s: host %d has a waker, so its project must be %q, not %q: its idle shutdown counts only that project's boxes", path, i+1, mode.Project, host.Project)
 			}
 			if raw.Priority != nil {
 				host.Priority = *raw.Priority

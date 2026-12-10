@@ -366,7 +366,7 @@ func TestConnectionsShowAnAsleepHost(t *testing.T) {
 func TestRunOnAHostThatBeginsItsIdleShutdownWakesItAgain(t *testing.T) {
 	shortWakes(t)
 	laptop := &fakeFleetHost{
-		remote: "laptop", project: "work", mode: "full", execStdout: "ok\n", keys: map[string]string{},
+		remote: "laptop", project: mode.Project, mode: "full", execStdout: "ok\n", keys: map[string]string{}, queueCapable: true,
 		insts: []instance{{Name: "widget", Status: "Running", Config: map[string]string{mode.SizeKey: "medium", expiresKey: "2026-11-26T14:00:00Z"}}},
 	}
 	// boxd agrees to the shutdown while the run uploads, once.
@@ -376,10 +376,11 @@ func TestRunOnAHostThatBeginsItsIdleShutdownWakesItAgain(t *testing.T) {
 		}
 	}
 	ff := newFakeFleet(t, laptop)
-	host := fleetHost{Name: "laptop", Remote: "laptop", Project: "work", Role: roleOverflow, Wake: testWakeURL}
+	ff.dashHosts["https://laptop.example.com"] = laptop
+	host := fleetHost{Name: "laptop", Remote: "laptop", Project: mode.Project, Role: roleOverflow, Wake: testWakeURL, DashboardURL: "https://laptop.example.com"}
 	a, out, repoDir := fleetDispatchTestApp(t, ff, []fleetHost{host})
-	a.Remote, a.Project = "laptop", "work"
-	starts := 0
+	a.Remote = "laptop"
+	starts, down := 0, false // down: the runtime is going down, with no key for box to read
 	a.HTTP = func(req *http.Request) (*http.Response, error) {
 		if !strings.HasPrefix(req.URL.String(), testWakeURL) {
 			return ff.httpDo(req)
@@ -391,9 +392,10 @@ func TestRunOnAHostThatBeginsItsIdleShutdownWakesItAgain(t *testing.T) {
 			// The waker finishes the shutdown and starts the runtime again: a new boxd,
 			// which isn't draining.
 			starts++
+			down, laptop.preStartError = false, ""
 			delete(laptop.keys, mode.DrainingKey)
 			st, code = wake.State{Runtime: wake.Stopping, Since: wakeTestNow, Reason: "an idle shutdown is under way"}, 202
-		} else if laptop.keys[mode.DrainingKey] == "true" {
+		} else if down || laptop.keys[mode.DrainingKey] == "true" {
 			st.Runtime = wake.Stopping
 		}
 		body, _ := json.Marshal(st)
@@ -412,6 +414,20 @@ func TestRunOnAHostThatBeginsItsIdleShutdownWakesItAgain(t *testing.T) {
 		}
 	}
 
+	// The shutdown can also take the runtime away before box reads the key: the upload
+	// fails. The waker says why, and the run wakes the host again all the same.
+	laptop.mu.Lock()
+	laptop.pushedFiles, laptop.startJobs = nil, nil
+	laptop.preStartError = "bundle"
+	laptop.onBundle = func() { down = true }
+	laptop.mu.Unlock()
+	out.Reset()
+	r, err = a.Run(context.Background(), RunOpts{Dir: repoDir, Cmd: []string{"echo ok"}, Queue: true, Wake: true, Reason: "A run whose setup the shutdown broke is woken for again."})
+	if err != nil || r.State != stateDone || r.Code != 0 || starts != 2 || len(laptop.startJobs) != 1 ||
+		!strings.Contains(out.String(), "box: laptop shut down after idling as the run was set up; nothing started") {
+		t.Fatalf("result %+v, %v after %d wakes and %d job starts\n%s", r, err, starts, len(laptop.startJobs), out.String())
+	}
+
 	// A host that is still shutting down the second time is left out, not asked for ever.
 	laptop.mu.Lock()
 	laptop.pushedFiles, laptop.startJobs = nil, nil
@@ -421,5 +437,14 @@ func TestRunOnAHostThatBeginsItsIdleShutdownWakesItAgain(t *testing.T) {
 	r, err = a.Run(context.Background(), RunOpts{Dir: repoDir, Cmd: []string{"echo ok"}, Queue: true, Wake: true, Reason: "A host that keeps shutting down is left out."})
 	if r.Code != exitPaused || len(laptop.startJobs) != 0 || !strings.Contains(out.String(), "began shutting down after idling") {
 		t.Fatalf("result %+v, %v after %d job starts\n%s", r, err, len(laptop.startJobs), out.String())
+	}
+}
+
+// A waker's idle shutdown counts the boxes of the agents project only, so a host with a
+// waker can't keep its boxes in another one.
+func TestHostsJSONRefusesAWakerOutsideTheAgentsProject(t *testing.T) {
+	a, _, _, _ := connTestApp(t, `{"hosts":[{"name":"laptop","remote":"laptop","project":"work","role":"overflow","wake":"`+testWakeURL+`"}]}`, nil)
+	if _, err := a.configuredHosts(); err == nil || !strings.Contains(err.Error(), `its project must be "agents"`) {
+		t.Fatalf("err = %v", err)
 	}
 }

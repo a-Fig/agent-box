@@ -71,7 +71,8 @@ func main() {
 			fmt.Fprintln(os.Stderr, "boxd:", err)
 			os.Exit(1)
 		}
-		actx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		// boxd's own limits for a drain are two Incus calls of 20 s each.
+		actx, cancel := context.WithTimeout(ctx, 50*time.Second)
 		reply, err := boxd.AskDrain(actx, cfg, *drain)
 		cancel()
 		if err != nil {
@@ -177,6 +178,15 @@ func main() {
 		defer cancel()
 		hs.Shutdown(sctx)
 	}()
+	if w.Overflow {
+		// A drain from before the shutdown that this start follows (#439). A poll tries
+		// again if Incus isn't answering yet.
+		cctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+		if err := w.ClearStaleDrain(cctx); err != nil {
+			log.Printf("boxd: clearing a drain from before this start: %v", err)
+		}
+		cancel()
+	}
 	log.Printf("boxd %s: listening on %s for %d owner(s)", version.Get(), cfg.Listen, len(cfg.Owners))
 	if err := hs.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 		log.Printf("boxd: %v", err)

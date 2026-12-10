@@ -23,7 +23,7 @@ const (
 	Off      = "off"      // only the waker runs
 	Starting = "starting" // a start is under way
 	Ready    = "ready"    // the runtime is up: the host is asked as any host is
-	Stopping = "stopping" // an idle shutdown is under way; a run waits for off, then wakes it
+	Stopping = "stopping" // an idle shutdown is under way; a start asked for now follows it
 	Failed   = "failed"   // the last start or stop failed; Reason says why
 )
 
