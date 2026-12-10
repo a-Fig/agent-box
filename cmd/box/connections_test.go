@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -438,13 +439,15 @@ func TestConnectionsOffersAHostAsTheController(t *testing.T) {
 		{"name":"pc","remote":"pc","project":"agents","dashboard_url":"`+pcURL+`/"},
 		{"name":"lent","remote":"lent","project":"agents","role":"overflow","dashboard_url":"`+lentURL+`"},
 		{"name":"den","remote":"den","project":"agents"}]}`, nil)
-	asked := 0
+	// The list probes the three hosts at once, and setupRunner keeps its calls unguarded.
+	a.R = noIncus{}
+	var asked atomic.Int32
 	a.HTTP = func(req *http.Request) (*http.Response, error) {
 		if req.Context().Err() != nil {
 			return nil, req.Context().Err()
 		}
 		if req.URL.Host == "pc.example.ts.net" && req.URL.Path == "/api/state" {
-			asked++
+			asked.Add(1)
 			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"machines":[{"id":"pc","noTray":true}],"boxes":[],"jobs":[]}`))}, nil
 		}
 		return nil, errors.New("dial tcp: no route to host")
@@ -466,8 +469,8 @@ func TestConnectionsOffersAHostAsTheController(t *testing.T) {
 	// The list's probe found no PC here (the test's incus answers nothing), so a host that
 	// didn't answer isn't asked again: it gets the command's "couldn't ask" line at once.
 	_, k := managerKind()
-	if asked != 0 || !strings.Contains(k.Cost, "- pc: Couldn't ask pc.example.ts.net") {
-		t.Fatalf("a host that is down was asked %d times:\n%s", asked, k.Cost)
+	if asked.Load() != 0 || !strings.Contains(k.Cost, "- pc: Couldn't ask pc.example.ts.net") {
+		t.Fatalf("a host that is down was asked %d times:\n%s", asked.Load(), k.Cost)
 	}
 	// A host that answered the probe is asked what it is.
 	hosts, err := a.configuredHosts()
@@ -476,8 +479,8 @@ func TestConnectionsOffersAHostAsTheController(t *testing.T) {
 	}
 	kinds := a.managerKinds(context.Background(), hosts, nil)
 	k = kinds[slices.IndexFunc(kinds, func(k connKind) bool { return k.ID == "manager" })]
-	if asked != 1 || !k.Connectable || !k.Once || k.Slot != managerSlot || len(k.Connect) != 1 {
-		t.Fatalf("manager kind (asked %d): %+v", asked, k)
+	if asked.Load() != 1 || !k.Connectable || !k.Once || k.Slot != managerSlot || len(k.Connect) != 1 {
+		t.Fatalf("manager kind (asked %d): %+v", asked.Load(), k)
 	}
 	f := k.Connect[0]
 	if f.Flag != "url" || f.Type != "choice" || f.Default != pcURL || !slices.Equal(f.Choices, [][2]string{{pcURL, "pc"}, {lentURL, "lent (sleeps)"}}) {
@@ -520,4 +523,12 @@ func TestConnectionsOffersAHostAsTheController(t *testing.T) {
 	if url, _, _ := readControllerMove(filepath.Join(dir, "controller.json")); url != pcURL {
 		t.Fatalf("a refused connect changed controller.json: %q", url)
 	}
+}
+
+// noIncus is a machine where no incus remote answers; unlike setupRunner it keeps nothing, so
+// hosts probed at the same time can share it.
+type noIncus struct{}
+
+func (noIncus) Run(context.Context, Cmd) (Result, error) {
+	return Result{}, errors.New("incus: remote unreachable")
 }
