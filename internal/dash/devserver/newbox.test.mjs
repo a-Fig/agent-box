@@ -1,5 +1,6 @@
-// Boxes' New box (#462): box new run by box app's window.boxConnections. Run as host.test.mjs
-// says: the devserver with -scenario headless -still. Each test stands in for box app.
+// Boxes' New box (#462) and its Service (#463): box new and box service add, run by box app's
+// window.boxConnections. Run as host.test.mjs says: the devserver with -scenario headless -still.
+// Each test stands in for box app.
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { after, before, test } from "node:test";
@@ -46,7 +47,7 @@ test("a browser tab has no New box", async (t) => {
 });
 
 test("New box sends box new's flags and closes when it is made", async (t) => {
-  const page = await boxesPage(t, () => ({ ok: true, log: "held" }), true);
+  const page = await boxesPage(t, () => ({ ok: true, log: "", name: "held" }), true);
   await page.locator('[data-key="box-new"]').click();
   const d = dialog(page);
   await d.getByRole("button", { name: "GPU" }).click();
@@ -79,4 +80,38 @@ test("a refusal stays in the dialog, and bad input is caught before box runs", a
   await d.getByRole("button", { name: "Make box" }).click();
   await d.getByRole("alert").getByText("refused: no room on the PC for a large box").waitFor();
   assert.ok(await d.getByRole("button", { name: "Make box" }).isEnabled());
+});
+
+test("Service starts box service add with a command and port, without a time or the GPU", async (t) => {
+  const page = await boxesPage(t, () => ({ ok: true, log: "", name: "search" }), true);
+  await page.locator('[data-key="box-new"]').click();
+  const d = dialog(page);
+  await d.getByRole("button", { name: "Service" }).click();
+  assert.ok(await d.getByLabel("Keep it for").isHidden());
+  assert.ok(await d.getByRole("button", { name: "GPU" }).isHidden());
+  await d.getByRole("button", { name: "Start service" }).click();
+  await d.getByRole("alert").getByText("needs a name").waitFor();
+  await d.getByLabel("Name").fill("search");
+  await d.getByLabel("Command").fill("docker run --rm -p 8080:8080 my/image");
+  await d.getByLabel("Port").fill("8080");
+  await d.getByRole("button", { name: "Start service" }).click();
+  await page.getByText("Service search is running.").waitFor();
+  const [[op, arg]] = await page.evaluate(() => window.fixtureCalls);
+  assert.equal(op, "service");
+  assert.deepEqual(arg, { name: "search", values: { size: "small", command: "docker run --rm -p 8080:8080 my/image", port: "8080", reason: "" } });
+});
+
+test("while box works, Escape and Cancel leave the dialog open", async (t) => {
+  let finish;
+  const page = await boxesPage(t, () => new Promise((r) => (finish = r)));
+  await page.locator('[data-key="box-new"]').click();
+  const d = dialog(page);
+  await d.getByRole("button", { name: "Make box" }).click();
+  await d.getByText("Making…").waitFor();
+  await page.keyboard.press("Escape");
+  assert.ok(await d.getByRole("button", { name: "Cancel" }).isDisabled());
+  assert.equal(await d.count(), 1);
+  finish({ ok: false, error: "The PC is in My PC mode, so no box starts until its owner switches to Shared or Full." });
+  await d.getByRole("alert").getByText("My PC mode").waitFor();
+  assert.ok(await d.getByRole("button", { name: "Cancel" }).isEnabled());
 });

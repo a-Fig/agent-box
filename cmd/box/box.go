@@ -305,6 +305,11 @@ func (a *App) New(ctx context.Context, name string, ttl time.Duration, size, rea
 	if name == "" {
 		name = "box-" + a.Rand()
 	}
+	// The tray freezes every box in My PC and stops one left frozen, a GPU box at once, so a box
+	// made now would be lost with the hold asked for (#462).
+	if a.mode(ctx) == "mypc" {
+		return "", errMyPC{a.Remote}
+	}
 	if sz.GPU {
 		if !a.hasGPU(ctx) {
 			return "", errNoGPU{}
@@ -409,8 +414,14 @@ func incusTrue(v string) bool {
 func isTempFail(err error) bool {
 	var g *errGPUBusy
 	var n errNoGPU
-	return isNoRoom(err) || errors.As(err, &g) || errors.As(err, &n)
+	var m errMyPC
+	return isNoRoom(err) || errors.As(err, &g) || errors.As(err, &n) || errors.As(err, &m)
 }
+
+// errMyPC is box new refused because the host is in My PC. Callers exit 75.
+type errMyPC struct{ host string }
+
+func (e errMyPC) Error() string { return e.host + " is in My PC mode" }
 
 // gpuHolder says what holds the GPU through box in: "job X" for its running
 // jobs, or "box X" when none runs (a box new --gpu box, or a paused one).

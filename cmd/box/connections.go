@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/a-Fig/agent-box/internal/mode"
 	"github.com/a-Fig/agent-box/internal/update"
 )
 
@@ -586,6 +587,7 @@ type connResult struct {
 	OK    bool   `json:"ok"`
 	Error string `json:"error,omitempty"`
 	Log   string `json:"log"`
+	Name  string `json:"name,omitempty"` // the box New box made
 }
 
 // connectionsCall is what the Connections page calls in box app's window (internal/desktop binds
@@ -637,6 +639,10 @@ func (a *App) connectionsCall(ctx context.Context) func(op, arg string) (any, er
 				return connResult{Log: strings.TrimSpace(log.String()), Error: err.Error()}, nil
 			}
 			return connResult{OK: true, Log: strings.TrimSpace(log.String())}, nil
+		case "new", "service":
+			// Boxes' New box (#462) and its Service (#463). Outside the mutex: a launch touches
+			// no hosts.json or setup state, and box already handles launches at the same time.
+			return a.newBoxCall(ctx, op, req.Name, req.Values), nil
 		}
 		mu.Lock()
 		defer mu.Unlock()
@@ -690,25 +696,6 @@ func (a *App) connectionsCall(ctx context.Context) func(op, arg string) (any, er
 			code = runHosts(ctx, &app, args)
 		case "remove":
 			code = runHosts(ctx, &app, []string{"remove", req.Name})
-		case "new":
-			// Boxes' New box (#462): box new, with its checks and refusals. The flags are the
-			// form's; box new itself checks each.
-			args := []string{"new"}
-			for _, f := range []string{"size", "ttl", "reason"} {
-				if v := strings.TrimSpace(req.Values[f]); v != "" {
-					args = append(args, "--"+f+"="+v)
-				}
-			}
-			if req.Name != "" {
-				args = append(args, req.Name)
-			}
-			nctx, cancel := context.WithTimeout(ctx, newBoxTimeout)
-			code = run(nctx, &app, args, nil)
-			cancel()
-			if code != 0 {
-				// A refusal is a line and the capacity it ran into; both are the answer.
-				return connResult{Log: strings.TrimSpace(log.String()), Error: plainErrors(errs.String())}, nil
-			}
 		case "stop", "resume":
 			// A cloud host's page (#459): box cloud stop or resume, then a fresh probe, so the page
 			// shows the runner paused and its jobs gone without waiting for an agent's next run.
@@ -735,18 +722,80 @@ func (a *App) connectionsCall(ctx context.Context) func(op, arg string) (any, er
 	}
 }
 
-// newBoxTimeout bounds box new from the page: a launch, its retries and any room it makes.
+// newBoxTimeout bounds box new or box service add from the page: a launch, its retries and any
+// room it makes, and a service's start.
 const newBoxTimeout = 5 * time.Minute
 
-// plainErrors is what box printed on stderr as one paragraph, without its "box: " prefixes.
-func plainErrors(s string) string {
-	var parts []string
-	for _, l := range strings.Split(strings.TrimSpace(s), "\n") {
-		if l = strings.TrimSpace(strings.TrimPrefix(l, "box: ")); l != "" {
-			parts = append(parts, l)
+// newBoxCall is box new (op new) or box service add (op service) with the dialog's values: the
+// same App methods, so the same checks, reclaim and refusals, with each refusal put as a person
+// reads it. Name is the box made.
+func (a *App) newBoxCall(ctx context.Context, op, name string, v map[string]string) connResult {
+	var log bytes.Buffer
+	app := *a
+	app.Out, app.Err, app.Warn = &log, &log, func(string) {}
+	val := func(k string) string { return strings.TrimSpace(v[k]) }
+	res := func(err error) connResult {
+		r := connResult{OK: err == nil, Log: strings.TrimSpace(log.String()), Name: name}
+		if err != nil {
+			r.Error = app.launchRefusal(ctx, err, val("size"))
+		}
+		return r
+	}
+	why, err := checkReason(val("reason"), false, "the reason")
+	if err != nil {
+		return res(err)
+	}
+	ctx, cancel := context.WithTimeout(ctx, newBoxTimeout)
+	defer cancel()
+	if op == "new" {
+		ttl := idleTTL
+		if s := val("ttl"); s != "" {
+			if ttl, err = time.ParseDuration(s); err != nil || ttl <= 0 {
+				return res(fmt.Errorf("%q isn't a time to keep it, like 2h", s))
+			}
+		}
+		name, err = app.New(ctx, name, ttl, val("size"), why)
+		return res(err)
+	}
+	port := 0
+	if s := val("port"); s != "" {
+		if port, err = strconv.Atoi(s); err != nil || port < 1 || port > 65535 {
+			return res(errors.New("a port is a number from 1 to 65535"))
 		}
 	}
-	return strings.Join(parts, " ")
+	switch {
+	case name == "":
+		return res(errors.New("a service box needs a name"))
+	case val("command") == "":
+		return res(errors.New("a service box needs a command to run"))
+	}
+	// One argument: a shell string, as box service add -- "cmd" runs it.
+	return res(app.ServiceAdd(ctx, name, val("size"), why, port, []string{val("command")}))
+}
+
+// launchRefusal is err as the page says it: a launch box refused (no room, the GPU, My PC) in
+// plain words, anything else as box said it.
+func (a *App) launchRefusal(ctx context.Context, err error, size string) string {
+	var room *errNoRoom
+	var busy *errGPUBusy
+	var my errMyPC
+	switch {
+	case errors.As(err, &room):
+		s := "No room on the PC for a " + room.size + " box now (" + room.resource + " limit)"
+		if sz, ok := mode.LookupSize(size); ok {
+			if d := a.capacityHint(ctx, sz, "", launchLimits(err)); d != nil && d.SmallerSize != "" {
+				return s + "; a " + d.SmallerSize + " one fits."
+			}
+		}
+		return s + ". Try again when a box ends, or pick a smaller size."
+	case errors.As(err, &busy):
+		return "The GPU is in use (" + busy.holder + "). One GPU box runs at a time."
+	case errors.Is(err, errNoGPU{}):
+		return "This PC has no GPU for boxes."
+	case errors.As(err, &my):
+		return "The PC is in My PC mode, so no box starts until its owner switches to Shared or Full."
+	}
+	return err.Error()
 }
 
 // cloudControlTimeout bounds a stop or resume from the page, its probe after included.

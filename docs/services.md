@@ -4,6 +4,8 @@ A service box runs one long-lived command, such as an MCP server several devices
 publishes its port to the owner's tailnet (#402). Other boxes are throwaway compute; this one is
 meant to be up whenever boxes may run.
 
+It can also be started from the dashboard in box app: Boxes → New box → Service (#463).
+
 ```
 box service add search --port 8080 -- docker run --rm -p 8080:8080 ghcr.io/belluxx/sharp-search-mcp --http
 # service box search runs: docker run --rm -p 8080:8080 ghcr.io/belluxx/sharp-search-mcp --http
