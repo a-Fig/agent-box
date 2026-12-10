@@ -28,6 +28,15 @@ type ControllerConfig struct {
 	Commands bool `json:"commands"`
 }
 
+// ManagerConfig is the fleet manager's tokens: the same HOST_TOKEN and
+// CLIENT_TOKEN the Cloudflare Worker takes (docs/controller-protocol.md).
+type ManagerConfig struct {
+	HostTokenFile   string `json:"host_token_file"`
+	ClientTokenFile string `json:"client_token_file"`
+	// PauseFile keeps the cloud pause across restarts.
+	PauseFile string `json:"pause_file"`
+}
+
 // Config is /etc/agent-box/boxd.json, written by provision/setup-host.sh.
 type Config struct {
 	// Owners are the tailnet logins (Tailscale-User-Login) allowed in. Empty
@@ -51,6 +60,9 @@ type Config struct {
 	CoolIdleThrowaways bool `json:"coolIdleThrowaways"`
 	// Controller optionally publishes trimmed host state to a fleet controller.
 	Controller *ControllerConfig `json:"controller,omitempty"`
+	// Manager makes this boxd the fleet manager (#357): it serves the
+	// controller's /v1/* itself, for hosts and box on the tailnet.
+	Manager *ManagerConfig `json:"manager,omitempty"`
 	// Priority is this host's scheduling priority reported in /api/state
 	// (higher wins; nil when unset, meaning default 0).
 	Priority *int `json:"priority,omitempty"`
@@ -85,6 +97,9 @@ func LoadConfig(path string) (Config, error) {
 	}
 	if c.MachineName == "" {
 		c.MachineName = "PC"
+	}
+	if c.Manager != nil && c.Manager.PauseFile == "" {
+		c.Manager.PauseFile = "/var/lib/agent-box/cloud-pause.json"
 	}
 	if c.Controller != nil {
 		c.Controller.URL = strings.TrimSpace(c.Controller.URL)
