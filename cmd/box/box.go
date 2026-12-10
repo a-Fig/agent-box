@@ -698,8 +698,9 @@ func (a *App) endedJobs(ctx context.Context, insts []instance, want func(instanc
 	return ended
 }
 
+// hasEndedJob is false when the box doesn't answer in time, so it is left alone.
 func (a *App) hasEndedJob(ctx context.Context, box string) bool {
-	look, cancel := a.probeCtx(ctx)
+	look, cancel := context.WithTimeout(ctx, a.probeLimit())
 	defer cancel()
 	res, err := a.incus(look, Cmd{Args: []string{"exec", a.target(box), "--", "bash", "-c", jobrun.KeptScript(workRoot)}})
 	return err == nil && res.Code == 0 && strings.TrimSpace(res.Stdout) == "kept"
@@ -2609,11 +2610,14 @@ func (c *countWriter) Write(p []byte) (int, error) {
 // probeCtx bounds the probes that follow a known result: a freeze there
 // must not hold the result back. It outlives ctx's cancellation.
 func (a *App) probeCtx(ctx context.Context) (context.Context, context.CancelFunc) {
-	d := a.ProbeTimeout
-	if d <= 0 {
-		d = probeTimeout
+	return context.WithTimeout(context.WithoutCancel(ctx), a.probeLimit())
+}
+
+func (a *App) probeLimit() time.Duration {
+	if a.ProbeTimeout > 0 {
+		return a.ProbeTimeout
 	}
-	return context.WithTimeout(context.WithoutCancel(ctx), d)
+	return probeTimeout
 }
 
 // markIdle shortens the box's expiry to idleTTL once a job has ended, unless

@@ -152,9 +152,13 @@ func (a *App) probeHostStatus(ctx context.Context, opts hostProbeOpts) hostStatu
 			}
 		}
 	}
-	// Each incus call is a round trip to the host, 0.6-2.5 s from the laptop (2026-12-10), and a
-	// fleet probe has fleetProbeTimeout for all of them (#535). So the project's config is one
-	// read, and everything that needs only the instance list runs together.
+	// Each incus call is a round trip to the host, 0.4-3 s from the laptop and now and then 6 s
+	// or more (2026-12-10), and a fleet probe has fleetProbeTimeout for all of them (#535). So
+	// the project's config is one read, and everything that needs only the instance list runs
+	// together. The reads inside boxes get less time, and a late one costs only what it would
+	// have said: that box isn't counted as room, or its jobs aren't listed.
+	guestCtx, cancel := context.WithTimeout(ctx, guestReadTimeout)
+	defer cancel()
 	var (
 		cfg            map[string]string
 		cfgErr, resErr error
@@ -168,10 +172,10 @@ func (a *App) probeHostStatus(ctx context.Context, opts hostProbeOpts) hostStatu
 	wg.Go(func() { resources, resErr = a.projectResourcesStrict(ctx) })
 	wg.Go(func() {
 		now := a.Now()
-		ended = a.endedJobs(ctx, insts, func(in instance) bool { return keptThrowawayConfig(in, now) || idleRepoConfig(in, now) })
+		ended = a.endedJobs(guestCtx, insts, func(in instance) bool { return keptThrowawayConfig(in, now) || idleRepoConfig(in, now) })
 	})
 	if repoBox != nil && repoBox.Status == "Running" {
-		wg.Go(func() { repoJobs, repoJobsErr = a.boxJobs(ctx, repoBox.Name) })
+		wg.Go(func() { repoJobs, repoJobsErr = a.boxJobs(guestCtx, repoBox.Name) })
 	}
 	wg.Wait()
 	if cfgErr != nil && opts.strictCaps {

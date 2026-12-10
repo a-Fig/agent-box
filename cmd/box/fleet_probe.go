@@ -250,17 +250,8 @@ func (a *App) probeFleetCandidate(ctx context.Context, host fleetHost, req pickR
 		exceptGPU:     req.Box,
 		strictCaps:    true,
 	})
-	// If the Incus probe timed out after connecting, capacity is incomplete:
-	// fail closed rather than treating partial caps as unlimited.
-	if p.report.Reachable && hostCtx.Err() != nil {
-		return fleetCandidate{
-			Host:      host,
-			Priority:  host.Priority,
-			Reachable: true,
-			Error:     hostCtx.Err().Error(),
-			Mode:      p.report.Mode,
-		}
-	}
+	// strictCaps fails closed: a cap that couldn't be read in time is report.Error, not "no
+	// limit". With the caps read, a timeout elsewhere doesn't lose them (#535).
 	c := fleetCandidate{
 		Host:               host,
 		Priority:           host.Priority,
