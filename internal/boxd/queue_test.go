@@ -1030,3 +1030,23 @@ func TestQueueCarriesUser(t *testing.T) {
 		}
 	}
 }
+
+// A queued job's user survives boxd restarting: it is in the queue's file,
+// which a new boxd reads back (#521).
+func TestQueueKeepsUserAcrossARestart(t *testing.T) {
+	r := newQueueRig(t, map[string]string{"user.agent-box.mode": "full", "limits.memory": "1GiB", "limits.instances": "10"})
+	req := small("widget", "quiet-otter")
+	req.User = true
+	code, rep, eb := r.enqueue(req, "BUNDLE")
+	if code != 201 {
+		t.Fatalf("enqueue: %d %+v %+v", code, rep, eb)
+	}
+	q, err := OpenQueue(r.w.Queue.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, ok := q.get(rep.Job)
+	if !ok || !got.User {
+		t.Fatalf("after reopening: %+v, %v", got, ok)
+	}
+}

@@ -241,9 +241,10 @@ func (a *App) probeFleetCandidate(ctx context.Context, host fleetHost, req pickR
 
 	// Optional boxd probes (mode.Project "agents" only). A failure or timeout
 	// here leaves the already-verified Incus start capacity usable.
-	queued, queueCapable, hostPrio, cloudPaused := hostApp.fleetBoxdState(hostCtx, host.DashboardURL)
+	queued, queueCapable, queueUser, hostPrio, cloudPaused := hostApp.fleetBoxdState(hostCtx, host.DashboardURL)
 	c.CloudPaused = cloudPaused
-	if queueCapable {
+	// A user run queues only where boxd carries user; an older boxd would run it as root (#521).
+	if queueCapable && (!req.User || queueUser) {
 		c.BoxdAvailable = true
 		c.Queued = queued
 	}

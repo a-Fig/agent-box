@@ -34,6 +34,7 @@ type fakeFleetHost struct {
 	execStdout     string
 	detachFollow   bool
 	queueCapable   bool
+	queueUser      bool // its state says it runs a queued user run as ubuntu (#521)
 	queueHTTPCode  int
 	loseQueueReply bool
 	queueError     string
@@ -261,7 +262,7 @@ func (ff *fakeFleet) httpDo(req *http.Request) (*http.Response, error) {
 	h.boxdHits++
 	switch {
 	case req.Method == http.MethodGet && req.URL.Path == "/api/state":
-		body, _ := json.Marshal(fleetBoxdSnapshot{Queue: h.queueCapable, Priority: h.priority, Jobs: append([]dash.Job{}, h.queuedJobs...), CloudPaused: h.cloudPaused})
+		body, _ := json.Marshal(fleetBoxdSnapshot{Queue: h.queueCapable, QueueUser: h.queueUser, Priority: h.priority, Jobs: append([]dash.Job{}, h.queuedJobs...), CloudPaused: h.cloudPaused})
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(bytes.NewReader(body))}, nil
 	case req.Method == http.MethodPost && req.URL.Path == "/api/queue":
 		mr, err := req.MultipartReader()
@@ -1313,8 +1314,8 @@ func TestUserRunRefusesCloudHosts(t *testing.T) {
 }
 
 // Unpinned, a user run the PC turns away isn't handed to the cloud host
-// next in line, which would run it as root: it is refused (#317). The same run without user does ask the cloud host,
-// so the test would see one being asked.
+// next in line, which would run it as root: it is refused (#317). The same
+// run without user does ask the cloud host, so the test would see one asked.
 func TestUserRunTurnedAwayDoesNotFallBackToCloud(t *testing.T) {
 	for _, user := range []bool{true, false} {
 		pc := &fakeFleetHost{remote: "pc", project: mode.Project, mode: "full", refuseLaunch: memoryRefusal}
@@ -1343,5 +1344,26 @@ func TestUserRunTurnedAwayDoesNotFallBackToCloud(t *testing.T) {
 		if user && (r.State != statePaused || r.Job != "") {
 			t.Errorf("user run = %+v\n%s", r, out)
 		}
+	}
+}
+
+// A user run that can't start anywhere queues on the host whose boxd carries
+// user, passing over a higher-priority one whose boxd doesn't: that one would
+// start it as root (#521).
+func TestUserRunQueuesOnlyWhereBoxdCarriesUser(t *testing.T) {
+	old := &fakeFleetHost{remote: "r1", project: mode.Project, mode: "full", queueCapable: true, refuseLaunch: memoryRefusal}
+	current := &fakeFleetHost{remote: "r2", project: mode.Project, mode: "full", queueCapable: true, queueUser: true, refuseLaunch: memoryRefusal}
+	ff := newFakeFleet(t, old, current)
+	ff.dashHosts["https://old.example.com"] = old
+	ff.dashHosts["https://current.example.com"] = current
+	hosts := []fleetHost{
+		{Name: "old", Remote: "r1", Project: mode.Project, DashboardURL: "https://old.example.com", Priority: 10},
+		{Name: "current", Remote: "r2", Project: mode.Project, DashboardURL: "https://current.example.com"},
+	}
+	a, out, repoDir := fleetDispatchTestApp(t, ff, hosts)
+	r, err := a.Run(context.Background(), RunOpts{Dir: repoDir, Cmd: []string{"true"}, New: true, Queue: true, User: true,
+		Reason: "A user run queues only where boxd carries user."})
+	if err != nil || r.State != stateQueued || r.Host != "current" || len(old.enqueued) != 0 || len(current.enqueued) != 1 || !current.enqueued[0].User {
+		t.Fatalf("user run = %+v, %v (old %d, current %d)\n%s", r, err, len(old.enqueued), len(current.enqueued), out)
 	}
 }

@@ -116,7 +116,10 @@ func (a *App) enqueue(ctx context.Context, q queueRun) (r JobResult, msg string,
 		if q.host != nil {
 			dashboardURL = q.host.DashboardURL
 		}
-		if st, ok := a.readFleetBoxdState(ctx, dashboardURL); !ok || !st.QueueUser {
+		stateCtx, cancel := context.WithTimeout(ctx, queueTimeout)
+		st, ok := a.readFleetBoxdState(stateCtx, dashboardURL)
+		cancel()
+		if !ok || !st.QueueUser {
 			return r, "this host's boxd can't queue a run as ubuntu (an older boxd would run it as root); update boxd, or run again when there's room", queueRejected
 		}
 	}

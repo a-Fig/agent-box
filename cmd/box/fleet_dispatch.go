@@ -99,6 +99,7 @@ func (a *App) runFleet(ctx context.Context, o RunOpts, sz mode.Size, targets []f
 		RepoOriginKey: rp.OriginKey,
 		Queue:         o.Queue,
 		Wake:          o.Wake,
+		User:          o.User,
 	}
 	candidates, rest := a.probeFleetTiers(ctx, nil, targets, pickReq, info.Repo)
 

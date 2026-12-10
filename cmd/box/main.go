@@ -230,7 +230,7 @@ func run(ctx context.Context, a *App, args []string, stdin io.Reader) int {
 		fs.Var(envs, "env", "K=V passed to the command (repeatable; no secrets)")
 		reason := fs.String("reason", "", "required: one or two sentences (10 to 300 characters) on why this run needs a box")
 		noQueue := fs.Bool("no-queue", false, "exit 75 at once when the run can't start now, instead of waiting in the PC's queue")
-		user := fs.Bool("user", false, "run the command as the box's ubuntu user, not root, so permission checks apply (sudo works); doesn't queue")
+		user := fs.Bool("user", false, "run the command as the box's ubuntu user, not root, so permission checks apply (sudo works)")
 		if fs.Parse(args[1:]) != nil {
 			return 2
 		}

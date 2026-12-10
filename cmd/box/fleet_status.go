@@ -159,7 +159,7 @@ func (a *App) probeFleetWithMode(ctx context.Context, dir string, hosts []fleetH
 				Mode: s.Mode, Room: s.Room, Sizes: s.Sizes, GPU: s.GPU,
 			}
 			if s.Reachable && s.Error == "" {
-				queued, _, hostPrio, paused := app.fleetBoxdState(hostCtx, host.DashboardURL)
+				queued, _, _, hostPrio, paused := app.fleetBoxdState(hostCtx, host.DashboardURL)
 				if paused {
 					boxdPaused.Store(true)
 				}
@@ -260,12 +260,13 @@ func (a *App) readFleetBoxdState(ctx context.Context, dashboardURL string) (flee
 	return state, true
 }
 
-// fleetBoxdState reads a boxd host's queue depth, queue capability and priority, and whether its
-// page has cloud launches paused (dash.State.CloudPaused).
-func (a *App) fleetBoxdState(ctx context.Context, dashboardURL string) (queued *int, queueCapable bool, priority *int, cloudPaused bool) {
+// fleetBoxdState reads a boxd host's queue depth, queue capability (and whether its queue runs a
+// user run as ubuntu, #521) and priority, and whether its page has cloud launches paused
+// (dash.State.CloudPaused).
+func (a *App) fleetBoxdState(ctx context.Context, dashboardURL string) (queued *int, queueCapable, queueUser bool, priority *int, cloudPaused bool) {
 	state, ok := a.readFleetBoxdState(ctx, dashboardURL)
 	if !ok {
-		return nil, false, nil, false
+		return nil, false, false, nil, false
 	}
 	n := 0
 	for _, job := range state.Jobs {
@@ -273,7 +274,7 @@ func (a *App) fleetBoxdState(ctx context.Context, dashboardURL string) (queued *
 			n++
 		}
 	}
-	return &n, state.Queue, state.Priority, state.CloudPaused
+	return &n, state.Queue, state.QueueUser, state.Priority, state.CloudPaused
 }
 
 func writeFleet(w io.Writer, hosts []fleetHostStatus) {
