@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/a-Fig/agent-box/internal/controller"
@@ -136,27 +137,28 @@ func (a *App) probeHostStatus(ctx context.Context, opts hostProbeOpts) hostStatu
 			MaxBoxes: -1, SlotsFree: -1, Error: firstLine(err.Error()),
 		}}
 	}
-	var resources map[string]projectResource
-	if opts.strictCaps {
-		m, err := a.projectKeyStrict(ctx, mode.ProjectModeKey)
-		if err != nil {
-			return failCap(err)
-		}
-		s.Mode = m
-	} else {
-		s.Mode = a.mode(ctx)
+	// Each incus call is a round trip to the host, about a second from the laptop, and a fleet
+	// probe has fleetProbeTimeout for all of them (#535). So the project's config is one read,
+	// and the reads that don't depend on each other run together.
+	var (
+		cfg            map[string]string
+		cfgErr, resErr error
+		resources      map[string]projectResource
+		ended          map[string]bool
+		wg             sync.WaitGroup
+	)
+	wg.Go(func() { cfg, cfgErr = a.projectConfigStrict(ctx) })
+	wg.Go(func() { resources, resErr = a.projectResourcesStrict(ctx) })
+	wg.Go(func() {
+		now := a.Now()
+		ended = a.endedJobs(ctx, insts, func(in instance) bool { return keptThrowawayConfig(in, now) || idleRepoConfig(in, now) })
+	})
+	wg.Wait()
+	if cfgErr != nil && opts.strictCaps {
+		return failCap(cfgErr)
 	}
-
-	hasGPU := false
-	if opts.strictCaps {
-		g, err := a.hasGPUStrict(ctx)
-		if err != nil {
-			return failCap(err)
-		}
-		hasGPU = g
-	} else {
-		hasGPU = a.hasGPU(ctx)
-	}
+	s.Mode = cfg[mode.ProjectModeKey]
+	hasGPU := gpuAllowed(cfg)
 
 	var gpuHolders []string
 	var gpuReclaimable map[string]bool
@@ -185,8 +187,8 @@ func (a *App) probeHostStatus(ctx context.Context, opts hostProbeOpts) hostStatu
 		}
 	}
 
-	keptThrowaways := a.keptThrowaways(ctx, insts)
-	idleRepos := a.idleRepoBoxes(ctx, insts)
+	keptThrowaways := a.keptThrowawaysOf(insts, ended)
+	idleRepos := a.idleRepoBoxesOf(insts, ended)
 	kept := make(map[string]bool, len(keptThrowaways)+len(idleRepos))
 	for _, in := range keptThrowaways {
 		kept[in.Name] = true
@@ -198,20 +200,15 @@ func (a *App) probeHostStatus(ctx context.Context, opts hostProbeOpts) hostStatu
 		return reclaimable(in, a.Now()) || kept[in.Name] || gpuReclaimable[in.Name]
 	}
 
-	var instRaw string
 	if opts.strictCaps {
-		instRaw, err = a.projectKeyStrict(ctx, "limits.instances")
-		if err != nil {
-			return failCap(err)
-		}
-		if instRaw != "" {
+		if instRaw := cfg["limits.instances"]; instRaw != "" {
 			n, perr := strconv.Atoi(instRaw)
 			if perr != nil || n < 0 {
 				return failCap(fmt.Errorf("invalid limits.instances %q", instRaw))
 			}
 			s.MaxBoxes = n
 		}
-	} else if n, err := strconv.Atoi(a.projectKey(ctx, "limits.instances")); err == nil && n >= 0 {
+	} else if n, err := strconv.Atoi(cfg["limits.instances"]); err == nil && n >= 0 {
 		s.MaxBoxes = n
 	}
 	if s.MaxBoxes >= 0 {
@@ -232,9 +229,7 @@ func (a *App) probeHostStatus(ctx context.Context, opts hostProbeOpts) hostStatu
 	if opts.strictCaps {
 		var cpuCap int64
 		var cpuKnown bool
-		if raw, err := a.projectKeyStrict(ctx, "limits.cpu"); err != nil {
-			return failCap(err)
-		} else if raw != "" {
+		if raw := cfg["limits.cpu"]; raw != "" {
 			n, perr := strconv.ParseInt(raw, 10, 64)
 			if perr != nil || n < 0 {
 				return failCap(fmt.Errorf("invalid limits.cpu %q", raw))
@@ -243,22 +238,19 @@ func (a *App) probeHostStatus(ctx context.Context, opts hostProbeOpts) hostStatu
 		}
 		var memCap int64
 		var memKnown bool
-		if raw, err := a.projectKeyStrict(ctx, "limits.memory"); err != nil {
-			return failCap(err)
-		} else if raw != "" {
+		if raw := cfg["limits.memory"]; raw != "" {
 			m, ok := mode.ParseBytes(raw)
 			if !ok {
 				return failCap(fmt.Errorf("invalid limits.memory %q", raw))
 			}
 			memCap, memKnown = m, true
 		}
-		resources, err = a.projectResourcesStrict(ctx)
-		if err != nil {
-			return failCap(err)
+		if resErr != nil {
+			return failCap(resErr)
 		}
 		s.Sizes, s.Room = computeRoom(insts, now, s.MaxBoxes, cpuCap, cpuKnown, memCap, memKnown, resources, evictable)
 	} else {
-		s.Sizes, s.Room = a.room(ctx, insts, now, s.MaxBoxes, evictable)
+		s.Sizes, s.Room = roomFrom(cfg, resources, insts, now, s.MaxBoxes, evictable)
 	}
 	if !hasGPU {
 		s.Sizes = slices.DeleteFunc(s.Sizes, func(sz SizeRoom) bool { return sz.GPU })
@@ -318,22 +310,15 @@ func (a *App) gpuHolders(insts []instance) []string {
 	return holders
 }
 
-func (a *App) hasGPUStrict(ctx context.Context) (bool, error) {
-	v, err := a.projectKeyStrict(ctx, gpuKey)
-	if err != nil {
-		return false, err
-	}
-	switch v {
+// gpuAllowed reads hasGPU's answer from the project's config.
+func gpuAllowed(cfg map[string]string) bool {
+	switch cfg[gpuKey] {
 	case "block":
-		return false, nil
+		return false
 	case "":
-		r, err := a.projectKeyStrict(ctx, "restricted")
-		if err != nil {
-			return false, err
-		}
-		return !incusTrue(r), nil
+		return !incusTrue(cfg["restricted"])
 	}
-	return true, nil
+	return true
 }
 
 // gpuNone is the GPU status of a host that can't run a GPU box (hasGPU).
@@ -373,9 +358,13 @@ func (a *App) gpuStatus(ctx context.Context, s StatusReport, insts []instance) s
 // max(the mode's budget, what they hold), since a tick can lower it to that
 // between the delete and the retry.
 func (a *App) room(ctx context.Context, insts []instance, now mode.Mode, maxBoxes int, evictable func(instance) bool) ([]SizeRoom, string) {
-	cpuCap, cpuErr := strconv.ParseInt(a.projectKey(ctx, "limits.cpu"), 10, 64)
-	memCap, memKnown := mode.ParseBytes(a.projectKey(ctx, "limits.memory"))
-	resources := a.projectResources(ctx)
+	cfg, _ := a.projectConfigStrict(ctx)
+	return roomFrom(cfg, a.projectResources(ctx), insts, now, maxBoxes, evictable)
+}
+
+func roomFrom(cfg map[string]string, resources map[string]projectResource, insts []instance, now mode.Mode, maxBoxes int, evictable func(instance) bool) ([]SizeRoom, string) {
+	cpuCap, cpuErr := strconv.ParseInt(cfg["limits.cpu"], 10, 64)
+	memCap, memKnown := mode.ParseBytes(cfg["limits.memory"])
 	return computeRoom(insts, now, maxBoxes, cpuCap, cpuErr == nil && cpuCap >= 0, memCap, memKnown, resources, evictable)
 }
 
@@ -589,6 +578,31 @@ func (a *App) projectKeyStrict(ctx context.Context, key string) (string, error) 
 		return "", err
 	}
 	return strings.TrimSpace(out), nil
+}
+
+// projectConfigStrict reads the box project's whole config in one incus call, an empty map
+// for no keys, and an error when the call fails or the project isn't listed.
+func (a *App) projectConfigStrict(ctx context.Context) (map[string]string, error) {
+	out, err := a.incusOK(ctx, "project", "list", a.Remote+":", "--format", "json")
+	if err != nil {
+		return nil, err
+	}
+	var ps []struct {
+		Name   string            `json:"name"`
+		Config map[string]string `json:"config"`
+	}
+	if err := json.Unmarshal([]byte(out), &ps); err != nil {
+		return nil, fmt.Errorf("incus project list: %w", err)
+	}
+	for _, p := range ps {
+		if p.Name == a.Project {
+			if p.Config == nil {
+				p.Config = map[string]string{}
+			}
+			return p.Config, nil
+		}
+	}
+	return nil, fmt.Errorf("incus project list: no project %s on %s", a.Project, a.Remote)
 }
 
 // projectKey reads one key of the box project's config; "" if unset or unreadable.
