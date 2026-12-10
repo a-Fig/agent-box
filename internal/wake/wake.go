@@ -3,8 +3,8 @@
 // runtime is up, so box can show the host as asleep without waking it.
 //
 // The waker serves GET /v1/state and POST /v1/start on the tailnet, to the owner only.
-// Looking never starts the runtime. Shutting it down when idle comes in a later step of
-// #439.
+// Looking never starts the runtime. The waker shuts the runtime down once it has idled,
+// after the runtime itself agrees that it holds nothing.
 package wake
 
 import (
@@ -131,7 +131,7 @@ func (c Client) do(ctx context.Context, method, path string) (State, error) {
 const wakeMisses = 3
 
 // Wake starts the runtime and waits until it is ready, asking every `every`; sleep waits
-// between questions. It returns the ready state, or why the runtime isn't ready: the
+// between questions. A runtime that is shutting down is waited for, and started again. It returns the ready state, or why the runtime isn't ready: the
 // waker's own reason for a failed start, or ctx's end. Two callers waking one host wait on
 // the same start.
 func (c Client) Wake(ctx context.Context, every time.Duration, sleep func(context.Context, time.Duration) error) (State, error) {
@@ -145,10 +145,12 @@ func (c Client) Wake(ctx context.Context, every time.Duration, sleep func(contex
 			return st, nil
 		case Failed:
 			return st, fmt.Errorf("the start failed: %s", st.Reason)
-		case Off, Stopping:
+		case Off:
 			// The waker dropped the start: it restarted, or something shut the runtime down.
-			return st, fmt.Errorf("the runtime is %s again, and no start is under way", st.Runtime)
+			return st, errors.New("the runtime is off again, and no start is under way")
 		}
+		// Starting, or Stopping: an idle shutdown was under way when the start was asked
+		// for, and the waker starts the runtime again as soon as that is done.
 		if err := sleep(ctx, every); err != nil {
 			return st, fmt.Errorf("gave up waiting for the runtime, which is still %s: %w", st.Runtime, err)
 		}

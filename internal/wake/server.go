@@ -27,6 +27,13 @@ type Reader interface {
 	Start(ctx context.Context) error
 	// Stop shuts this host's runtime down, and nothing else on the machine.
 	Stop(ctx context.Context) error
+	// Idle asks the runtime whether it holds nothing: no job, queued or running, and no
+	// box. holds says what it holds when it does. Like Ready it is asked inside the
+	// runtime, so only of one that is up.
+	Idle(ctx context.Context) (idle bool, holds string, err error)
+	// Drain is Idle, and when the runtime holds nothing it refuses new runs from then on,
+	// so none lands while it is shut down.
+	Drain(ctx context.Context) (drained bool, holds string, err error)
 }
 
 // LoginHeader is the header `tailscale serve` sets to the caller's tailnet login, as for
@@ -52,8 +59,22 @@ const StartTimeout = 3 * time.Minute
 // startPoll is how often a start looks whether the runtime is ready yet.
 const startPoll = 2 * time.Second
 
-// stopTimeout bounds shutting down a runtime whose start failed.
+// stopTimeout bounds shutting down a runtime: one whose start failed, or an idle one.
 const stopTimeout = 30 * time.Second
+
+// IdleAfter is how long a runtime holds nothing before the waker shuts it down. A run that
+// has just woken it gets its box well inside this.
+const IdleAfter = 2 * time.Minute
+
+// ExitHolds is the exit code of `boxd -idle` and `boxd -drain` when the runtime holds
+// something: how a waker's Reader tells that answer from a boxd that couldn't be asked.
+const ExitHolds = 3
+
+// idlePoll is how often the waker asks a runtime that is up whether it holds anything.
+const idlePoll = 30 * time.Second
+
+// idleAskTimeout bounds one such question, and the drain before a shutdown.
+const idleAskTimeout = 30 * time.Second
 
 // Server is the waker's HTTP side: GET /v1/state and POST /v1/start, for the owners only.
 // It listens on loopback, and `tailscale serve` puts it on the tailnet and says who is
@@ -84,6 +105,11 @@ type Server struct {
 	failed     string    // why the last start failed; cleared by the next start or a runtime that is up
 	failedAt   time.Time // when it failed
 	unstopped  bool      // that start's runtime couldn't be shut down, and may still be up
+
+	idleSince time.Time // since when the runtime has held nothing; zero while it holds something
+	stopping  bool      // an idle shutdown is under way
+	stopSince time.Time // when it began
+	wantStart bool      // a start was asked for during it, and follows it
 
 	refusedMu sync.Mutex
 	refusedAt time.Time // when a request ViaServe couldn't judge was last logged
@@ -192,6 +218,9 @@ func (s *Server) state(ctx context.Context) (State, error) {
 	if s.starting {
 		return s.startingState(), nil
 	}
+	if s.stopping {
+		return s.stoppingState(), nil
+	}
 	if !s.at.IsZero() && s.now().Sub(s.at) < stateFor {
 		return s.last, s.lastErr
 	}
@@ -205,6 +234,10 @@ func (s *Server) state(ctx context.Context) (State, error) {
 
 func (s *Server) startingState() State {
 	return State{Runtime: Starting, Since: s.startSince, Reason: "a start is under way"}
+}
+
+func (s *Server) stoppingState() State {
+	return State{Runtime: Stopping, Since: s.stopSince, Reason: "an idle shutdown is under way"}
 }
 
 // readLocked reads the machine and keeps the answer for stateFor. Once started, the reading
@@ -259,6 +292,12 @@ func (s *Server) start(ctx context.Context) (State, error) {
 	defer s.mu.Unlock()
 	if s.starting {
 		return s.startingState(), nil
+	}
+	if s.stopping {
+		// The shutdown isn't called off: the runtime already refuses runs. The start
+		// follows it, and the caller reads the state until that says ready.
+		s.wantStart = true
+		return s.stoppingState(), nil
 	}
 	// A fresh look, whatever the last reading said: the caller is about to act on it.
 	st, err := s.readLocked(ctx)
@@ -342,10 +381,91 @@ func (s *Server) runStart() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.starting, s.at, s.unstopped = false, time.Time{}, unstopped // the next question reads the machine afresh
+	s.idleSince = time.Time{}                                     // a run is on its way: the idle count starts over
 	if err != nil {
 		s.failed, s.failedAt = err.Error(), s.now().UTC()
 		s.logf("boxwake: start failed: %v", err)
 		return
 	}
 	s.logf("boxwake: runtime ready %s after the start began", s.now().Sub(began).Round(time.Second))
+}
+
+// WatchIdle shuts the runtime down once it has held nothing for after, until ctx ends. It
+// asks every idlePoll while the runtime is up, and nothing at all while it is off.
+func (s *Server) WatchIdle(ctx context.Context, after time.Duration) {
+	for s.sleep(ctx, idlePoll) == nil {
+		s.idleTick(ctx, after)
+	}
+}
+
+// idleTick asks once, and shuts the runtime down when it has been idle long enough.
+func (s *Server) idleTick(ctx context.Context, after time.Duration) {
+	s.mu.Lock()
+	busy := s.starting || s.stopping
+	s.mu.Unlock()
+	if busy {
+		return
+	}
+	idle := false
+	actx, cancel := context.WithTimeout(ctx, idleAskTimeout)
+	// Idle is asked inside the runtime, which would start one that is off: Up is asked first.
+	if up, err := s.Read.Up(actx); err == nil && up {
+		var err error
+		if idle, _, err = s.Read.Idle(actx); err != nil {
+			idle = false // a runtime that can't be asked isn't shut down
+			s.logf("boxwake: can't ask the runtime whether it is idle: %v", err)
+		}
+	}
+	cancel()
+	s.mu.Lock()
+	now := s.now()
+	switch {
+	case s.starting || s.stopping:
+		s.mu.Unlock()
+		return
+	case !idle:
+		s.idleSince = time.Time{}
+	case s.idleSince.IsZero():
+		s.idleSince = now
+	}
+	due := idle && now.Sub(s.idleSince) >= after
+	if due {
+		s.stopping, s.stopSince = true, now.UTC()
+	}
+	s.mu.Unlock()
+	if due {
+		s.shutDown()
+	}
+}
+
+// shutDown is the one idle shutdown under way. The runtime is asked to refuse new runs
+// first, and is shut down only if it agrees that it holds nothing: a run that arrived
+// since the last question keeps it up.
+func (s *Server) shutDown() {
+	ctx, cancel := context.WithTimeout(context.Background(), idleAskTimeout+stopTimeout)
+	defer cancel()
+	drained, holds, err := s.Read.Drain(ctx)
+	switch {
+	case err != nil:
+		s.logf("boxwake: no idle shutdown: the runtime couldn't be asked to refuse new runs: %v", err)
+	case !drained:
+		s.logf("boxwake: no idle shutdown: the runtime holds %s", holds)
+	default:
+		if err = s.Read.Stop(ctx); err != nil {
+			// It refuses runs for a while yet, and takes them again by itself (boxd's
+			// drainHold). The next idle spell tries again.
+			s.logf("boxwake: the idle runtime couldn't be shut down: %v", err)
+		} else {
+			s.logf("boxwake: shut the runtime down after it idled")
+		}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	want := s.wantStart
+	s.stopping, s.wantStart, s.idleSince, s.at = false, false, time.Time{}, time.Time{}
+	if want && drained && err == nil {
+		// A run asked for the runtime while it went down: it comes straight back up.
+		s.starting, s.startSince, s.failed = true, s.now().UTC(), ""
+		go s.runStart()
+	}
 }

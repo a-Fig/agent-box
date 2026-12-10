@@ -2,10 +2,11 @@
 // the host is idle. It runs outside the host's runtime (the WSL distro with Incus and boxd)
 // and says whether that runtime is up, so box shows the host as asleep without waking it.
 // It listens on loopback; `tailscale serve` puts it on the tailnet for the owner only.
-// Starting the runtime on demand and stopping it when idle come in later steps.
+// It starts the runtime when a run asks, and shuts it down once it has idled.
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -38,7 +39,15 @@ type config struct {
 	// Disk is a folder on the drive that holds the distro's disk, for the free-space reading.
 	// Empty is the system drive. One that can't be read stops boxwake at start.
 	Disk string `json:"disk"`
+	// IdleShutdown is how long the runtime holds nothing before boxwake shuts it down, like
+	// "5m". Empty is two minutes; "off" leaves it running until its owner stops it.
+	IdleShutdown string `json:"idleShutdown"`
+
+	idleAfter time.Duration // IdleShutdown as read; 0 is off
 }
+
+// minIdleShutdown keeps a typo from shutting the runtime down under a run that just woke it.
+const minIdleShutdown = 30 * time.Second
 
 var validDistro = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
 
@@ -56,6 +65,17 @@ func loadConfig(path string) (config, error) {
 	}
 	if c.Listen == "" {
 		c.Listen = defaultListen
+	}
+	switch v := strings.TrimSpace(c.IdleShutdown); v {
+	case "":
+		c.idleAfter = wake.IdleAfter
+	case "off":
+	default:
+		d, err := time.ParseDuration(v)
+		if err != nil || d < minIdleShutdown {
+			return c, fmt.Errorf(`%s: idleShutdown %q must be "off" or a time of %s or more, like "5m"`, path, v, minIdleShutdown)
+		}
+		c.idleAfter = d
 	}
 	host, port, err := net.SplitHostPort(c.Listen)
 	// IPv4, because that is the table viaServe reads to see who made a connection.
@@ -104,14 +124,22 @@ func main() {
 	if len(cfg.Owners) == 0 {
 		log.Printf("boxwake: %s names no owners, so nobody may ask", *cfgPath)
 	}
+	waker := &wake.Server{Owners: cfg.Owners, ViaServe: viaServe, Read: read, Logf: log.Printf}
+	if cfg.idleAfter > 0 {
+		go waker.WatchIdle(context.Background(), cfg.idleAfter)
+	}
 	srv := &http.Server{
 		Addr:              cfg.Listen,
-		Handler:           (&wake.Server{Owners: cfg.Owners, ViaServe: viaServe, Read: read, Logf: log.Printf}).Handler(),
+		Handler:           waker.Handler(),
 		ReadHeaderTimeout: 5 * time.Second,
 		IdleTimeout:       2 * time.Minute, // serve keeps its connections open between questions
 	}
 	// It holds nothing to finish or save, so it has no shutdown of its own: ending the
 	// process ends it.
-	log.Printf("boxwake: %s, distro %s, on %s", version.Text("boxwake", version.Get()), cfg.Distro, cfg.Listen)
+	idle := "idle shutdown off"
+	if cfg.idleAfter > 0 {
+		idle = "idle shutdown after " + cfg.idleAfter.String()
+	}
+	log.Printf("boxwake: %s, distro %s, on %s, %s", version.Text("boxwake", version.Get()), cfg.Distro, cfg.Listen, idle)
 	log.Fatalf("boxwake: %v", srv.ListenAndServe())
 }

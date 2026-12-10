@@ -18,6 +18,9 @@ type turnAwayInfo struct {
 	why   string
 	msg   string
 	queue queueRun
+	// draining: the host began an idle shutdown under the run (#439). It is probed again,
+	// which finds it asleep, and woken.
+	draining bool
 }
 
 type fleetRun struct {
@@ -99,6 +102,7 @@ func (a *App) runFleet(ctx context.Context, o RunOpts, sz mode.Size, targets []f
 	var setupErr error
 	var lastCapacityHost *App
 	var lastLimits []string
+	redrained := map[string]bool{} // hosts that began an idle shutdown under this run
 	for {
 		pick := pickFleetHost(candidates, pickReq)
 		if needsLowerTierProbe(pick, candidates, rest) && ctx.Err() == nil {
@@ -184,6 +188,13 @@ func (a *App) runFleet(ctx context.Context, o RunOpts, sz mode.Size, targets []f
 			}
 			if len(away.queue.limits) > 0 {
 				lastCapacityHost, lastLimits = hostApp, away.queue.limits
+			}
+			if away.draining && !redrained[selected.Name] {
+				// Once a host: one that turns the run away twice is left out like any other.
+				redrained[selected.Name] = true
+				fmt.Fprintf(a.Err, "box: %s\n", away.msg)
+				*candidate = a.probeFleetCandidates(ctx, []fleetHost{selected}, pickReq, info.Repo)[0]
+				continue
 			}
 			candidate.startRefusal = away
 			continue

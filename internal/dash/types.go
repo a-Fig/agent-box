@@ -918,6 +918,7 @@ const (
 	CodeNotRunning   = "not-running"        // 409: the job has already ended
 	CodeGone         = "gone"               // 409: the box of that name is another one now
 	CodeStopping     = "stopping"           // 409: an idle stop has reserved the box
+	CodeDraining     = "draining"           // 409: an overflow host is shutting down after idling (#439)
 	CodeNeedsConfirm = "needs-confirmation" // 409: deleting needs the warning first (#247)
 	CodeBoxDown      = "box-down"           // 409: the box is stopped, so its files can't be read (#461)
 	CodeReplaced     = "replaced"           // 409: a later job replaced the job's checkout (#461)

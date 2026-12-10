@@ -61,6 +61,9 @@ func (s *Server) enqueue(w http.ResponseWriter, r *http.Request) {
 	}
 	it, err := s.W.AddQueued(req, part, s.W.Now())
 	switch {
+	case errors.Is(err, errDraining):
+		writeError(w, http.StatusConflict, dash.CodeDraining, err.Error())
+		return
 	case errors.Is(err, errQueueFull):
 		writeError(w, http.StatusInsufficientStorage, dash.CodeQueueFull, err.Error())
 		return

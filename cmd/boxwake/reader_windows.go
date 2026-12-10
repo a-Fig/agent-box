@@ -191,6 +191,33 @@ func (r *winReader) Stop(ctx context.Context) error {
 	return nil
 }
 
+// boxdPath is where provision/setup-host.sh installs boxd in the distro.
+const boxdPath = "/opt/agent-box/bin/boxd"
+
+// Idle and Drain ask the distro's boxd, with `boxd -idle` and `boxd -drain` run inside it:
+// boxd answers on the distro's own loopback, to the host's owner.
+func (r *winReader) Idle(ctx context.Context) (bool, string, error) { return r.askBoxd(ctx, "-idle") }
+
+func (r *winReader) Drain(ctx context.Context) (bool, string, error) {
+	return r.askBoxd(ctx, "-drain")
+}
+
+func (r *winReader) askBoxd(ctx context.Context, flag string) (bool, string, error) {
+	out, err := hidden(ctx, "-d", r.distro, "-u", "root", "--exec", boxdPath, flag).Output()
+	if err == nil {
+		return true, "", nil
+	}
+	said := strings.Join(strings.Fields(strings.ReplaceAll(string(out), "\x00", "")), " ")
+	var exit *exec.ExitError
+	if errors.As(err, &exit) && ctx.Err() == nil {
+		if exit.ExitCode() == wake.ExitHolds && said != "" {
+			return false, said, nil
+		}
+		said = strings.TrimSpace(said + " " + strings.Join(strings.Fields(strings.ReplaceAll(string(exit.Stderr), "\x00", "")), " "))
+	}
+	return false, "", fmt.Errorf("boxd %s in the %s distro: %w: %s", flag, r.distro, err, said)
+}
+
 func (r *winReader) Machine(ctx context.Context) (wake.Machine, error) {
 	idle0, busy0, err := cpuTimes()
 	if err != nil {

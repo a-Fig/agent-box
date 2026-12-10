@@ -25,6 +25,7 @@ import (
 	"github.com/a-Fig/agent-box/internal/mode"
 	"github.com/a-Fig/agent-box/internal/update"
 	"github.com/a-Fig/agent-box/internal/version"
+	"github.com/a-Fig/agent-box/internal/wake"
 )
 
 func main() {
@@ -35,6 +36,8 @@ func main() {
 	reap := flag.Bool("reap", false, "run one expiry pass without starting the HTTP service")
 	project := flag.String("project", mode.Project, "Incus project for the expiry pass")
 	dryRun := flag.Bool("dry-run", false, "report expiry decisions without writing or deleting")
+	idle := flag.Bool("idle", false, "ask the running boxd what this host still holds: exit 0 for nothing, 3 with what it holds")
+	drain := flag.Bool("drain", false, "like -idle, and when nothing is held the running boxd refuses new runs, for a shutdown")
 	target := flag.Bool("update-target", false, "print the release update-boxd.sh installs over this boxd on -channel with -hold, or nothing, and exit")
 	channel := flag.String("channel", "", "with -update-target: the host's update channel (off, stable or nightly)")
 	hold := flag.String("hold", "", "with -update-target: the nightly the host went back to stable from")
@@ -61,6 +64,26 @@ func main() {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+	if *idle || *drain {
+		// An overflow host's waker asks before it shuts the runtime down (#439).
+		cfg, err := boxd.LoadConfig(*cfgPath)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "boxd:", err)
+			os.Exit(1)
+		}
+		actx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		reply, err := boxd.AskDrain(actx, cfg, *drain)
+		cancel()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "boxd:", err)
+			os.Exit(1)
+		}
+		if reply.Left != "" {
+			fmt.Println(reply.Left)
+			os.Exit(wake.ExitHolds)
+		}
+		return
+	}
 	if *reap {
 		sock := boxd.NewSocket(*socket, *project)
 		// The reaper gives an expired box whose job ended late the time it is still

@@ -44,6 +44,7 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("POST /api/jobs/ended", control(http.HandlerFunc(s.ended)))
 	mux.Handle("POST /api/updates/check", control(http.HandlerFunc(s.checkUpdates)))
 	s.queueRoutes(mux)
+	s.drainRoutes(mux)
 	s.controlRoutes(mux)
 	s.cloudRoutes(mux)
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
