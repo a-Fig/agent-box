@@ -24,6 +24,7 @@ type fakeReader struct {
 
 	notReady bool   // up, and its services don't answer
 	startErr error  // what Start fails with
+	stopErr  error  // what Stop fails with
 	onStart  func() // runs inside Start, with the lock held
 	starts   int
 	stops    int
@@ -51,6 +52,9 @@ func (f *fakeReader) Stop(context.Context) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.stops++
+	if f.stopErr != nil {
+		return f.stopErr // and the runtime stays as it was
+	}
 	f.up = false
 	return nil
 }
@@ -436,7 +440,7 @@ func TestStartThatFailsSaysWhyAndLeavesNothingRunning(t *testing.T) {
 	}
 	// A second failure is a new one: its time is its own, which is what box counts its
 	// pause from.
-	time.Sleep(5 * time.Millisecond)
+	time.Sleep(40 * time.Millisecond) // past a coarse clock's tick (Windows: 15.6 ms)
 	if st, err := c.Start(ctx); err != nil || st.Runtime != Starting {
 		t.Fatalf("second start = %+v, %v", st, err)
 	}
@@ -589,5 +593,33 @@ func TestClientWakeWaitsForReadyOrSaysWhyNot(t *testing.T) {
 	defer cancel()
 	if st, err := c.Wake(ctx, time.Millisecond, nap); err == nil || st.Runtime != Starting {
 		t.Fatalf("wake past its deadline = %+v, %v", st, err)
+	}
+}
+
+// A failed start whose runtime can't be shut down either leaves that runtime up. It reads
+// as failed, not ready: nothing may be sent to a runtime that just failed to start.
+func TestFailedStartThatCannotBeShutDownStaysFailed(t *testing.T) {
+	read := &fakeReader{notReady: true, stopErr: errors.New("wsl.exe --terminate: access denied")}
+	read.onStart = func() { read.up = true }
+	srv := &Server{Owners: []string{"owner@example.com"}, ViaServe: fromServe, Read: read, StartTimeout: 30 * time.Millisecond}
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+	c := Client{URL: ts.URL, HTTP: &http.Client{Transport: ownerClient{"owner@example.com"}}}
+	if st, err := c.Start(context.Background()); err != nil || st.Runtime != Starting {
+		t.Fatalf("start = %+v, %v", st, err)
+	}
+	st := settled(t, c)
+	if st.Runtime != Failed || !strings.Contains(st.Reason, "couldn't be shut down") || !strings.Contains(st.Reason, "access denied") {
+		t.Fatalf("a failed start left up: %+v, want failed with both reasons", st)
+	}
+	// Once it is seen off, that is over: off with the failure's reason kept as failed.
+	read.mu.Lock()
+	read.up = false
+	read.mu.Unlock()
+	srv.mu.Lock()
+	srv.at = time.Time{}
+	srv.mu.Unlock()
+	if st, err := c.State(context.Background()); err != nil || st.Runtime != Failed || srv.unstopped {
+		t.Fatalf("after it went off: %+v, %v (unstopped %v)", st, err, srv.unstopped)
 	}
 }

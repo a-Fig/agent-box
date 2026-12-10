@@ -130,7 +130,18 @@ func (r *winReader) Ready(ctx context.Context) (bool, error) {
 	if err != nil && (!errors.As(err, &exit) || ctx.Err() != nil) {
 		return false, err
 	}
-	return allActive(out, len(readyUnits)), nil
+	if allActive(out, len(readyUnits)) {
+		return true, nil
+	}
+	// What systemctl, or wsl.exe in its place, said goes into the start's reason.
+	said := strings.Join(strings.Fields(strings.ReplaceAll(string(out), "\x00", "")), " ")
+	if said == "" && exit != nil {
+		said = strings.Join(strings.Fields(strings.ReplaceAll(string(exit.Stderr), "\x00", "")), " ")
+	}
+	if said == "" {
+		return false, nil
+	}
+	return false, fmt.Errorf("systemctl is-active %s: %s", strings.Join(readyUnits, " "), said)
 }
 
 // Start holds the distro up the way the PC's keep-alive task does (provision/install-pc.ps1):

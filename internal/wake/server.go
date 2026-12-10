@@ -83,6 +83,7 @@ type Server struct {
 	startSince time.Time // when it began
 	failed     string    // why the last start failed; cleared by the next start or a runtime that is up
 	failedAt   time.Time // when it failed
+	unstopped  bool      // that start's runtime couldn't be shut down, and may still be up
 
 	refusedMu sync.Mutex
 	refusedAt time.Time // when a request ViaServe couldn't judge was last logged
@@ -224,8 +225,11 @@ func (s *Server) readLocked(ctx context.Context) (State, error) {
 	// must never do that. A start asks, once, before it calls the runtime ready; after
 	// that box's own probe of the host is what finds a broken one.
 	st := State{Runtime: Off, Since: now.UTC()}
+	if !up {
+		s.unstopped = false
+	}
 	switch {
-	case up:
+	case up && !s.unstopped:
 		st.Runtime, s.failed = Ready, ""
 	case s.failed != "":
 		// A failed start stays the answer until the next start, or until the runtime is up.
@@ -261,6 +265,8 @@ func (s *Server) start(ctx context.Context) (State, error) {
 	if err != nil || st.Runtime == Ready {
 		return st, err
 	}
+	// (A runtime a failed start couldn't shut down reads as failed while up: starting it
+	// again is right, and a second failure tries the shutdown again.)
 	// The reading can outlast the caller's patience. A caller who has gone gets no start:
 	// it went elsewhere, and nobody would use the runtime.
 	if err := ctx.Err(); err != nil {
@@ -297,6 +303,7 @@ func (s *Server) runStart() {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	err := s.Read.Start(ctx)
+	unstopped := false
 	waiting := "the runtime isn't running"
 	for err == nil {
 		up, uerr := s.Read.Up(ctx)
@@ -322,14 +329,19 @@ func (s *Server) runStart() {
 	}
 	if err != nil {
 		stopCtx, stop := context.WithTimeout(context.Background(), stopTimeout)
-		if serr := s.Read.Stop(stopCtx); serr != nil {
-			s.logf("boxwake: shutting down the runtime after its start failed: %v", serr)
-		}
+		serr := s.Read.Stop(stopCtx)
 		stop()
+		if serr != nil {
+			// The runtime that just failed may still be up. It stays failed, not ready,
+			// until it is seen off or a start succeeds.
+			s.logf("boxwake: shutting down the runtime after its start failed: %v", serr)
+			err = fmt.Errorf("%w; and it couldn't be shut down: %v", err, serr)
+		}
+		unstopped = serr != nil
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.starting, s.at = false, time.Time{} // the next question reads the machine afresh
+	s.starting, s.at, s.unstopped = false, time.Time{}, unstopped // the next question reads the machine afresh
 	if err != nil {
 		s.failed, s.failedAt = err.Error(), s.now().UTC()
 		s.logf("boxwake: start failed: %v", err)
