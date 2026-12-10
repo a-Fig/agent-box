@@ -5,6 +5,7 @@ import (
 	"context"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/a-Fig/agent-box/internal/jobrun"
@@ -74,20 +75,26 @@ func (a *App) applyPinnedCloudPause(ctx context.Context, cands []fleetCandidate)
 	if err != nil {
 		return
 	}
+	hostCtx, cancel := context.WithTimeout(ctx, 5*time.Second) // all at once, as a probe is
+	defer cancel()
+	var paused atomic.Bool
+	var wg sync.WaitGroup
 	for _, h := range configured {
 		if !isBoxdHost(h) || h.DashboardURL == "" {
 			continue
 		}
-		hostCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-		_, _, _, _, paused := a.jobHostApp(h).fleetBoxdState(hostCtx, h.DashboardURL)
-		cancel()
-		if paused {
-			for i := range cands {
-				if cands[i].Host.Kind != "" && cands[i].Error == "" {
-					cands[i].Unavailable = cloudPausedWhy
-				}
+		wg.Go(func() {
+			if _, _, _, _, p := a.jobHostApp(h).fleetBoxdState(hostCtx, h.DashboardURL); p {
+				paused.Store(true)
 			}
-			return
+		})
+	}
+	wg.Wait()
+	if paused.Load() {
+		for i := range cands {
+			if cands[i].Host.Kind != "" && cands[i].Error == "" {
+				cands[i].Unavailable = cloudPausedWhy
+			}
 		}
 	}
 }
