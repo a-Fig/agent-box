@@ -110,6 +110,8 @@ func (s *server) routes() http.Handler {
 	api("GET /api/jobs", s.handleJobs)
 	api("GET /api/jobs/{key}", s.handleJob)
 	api("GET /api/jobs/{key}/log", s.handleLog)
+	api("GET /api/jobs/{key}/files", s.handleFiles)
+	api("GET /api/jobs/{key}/file", s.handleFile)
 	api("GET /api/history", s.handleHistory)
 	api("POST /api/mode", s.control(s.handleMode))
 	api("POST /api/machine/name", s.control(s.handleName))

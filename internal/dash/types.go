@@ -880,6 +880,25 @@ type PortBody struct {
 // ExtendHours are the extensions the page offers and boxd accepts.
 var ExtendHours = []int{1, 4, 24}
 
+// FileList is GET /api/jobs/{key}/files: one folder of a job's checkout, while its box runs (#461).
+// Path is the folder's path inside the checkout, "" for the checkout itself. More says the folder
+// has more than MaxFileEntries entries, past those listed.
+type FileList struct {
+	Path    string      `json:"path"`
+	Entries []FileEntry `json:"entries"`
+	More    bool        `json:"more,omitempty"`
+}
+
+// FileEntry is one entry of a FileList. Type is dir, file, link or other; Size is a file's bytes.
+type FileEntry struct {
+	Name string `json:"name"`
+	Type string `json:"type"`
+	Size int64  `json:"size,omitempty"`
+}
+
+// MaxFileEntries is the most entries a FileList holds.
+const MaxFileEntries = 500
+
 // ControlHeader must be on every POST, with the value "1": another site can't
 // send it without a CORS preflight, which boxd never grants.
 const ControlHeader = "X-Agent-Box"
@@ -900,6 +919,9 @@ const (
 	CodeGone         = "gone"               // 409: the box of that name is another one now
 	CodeStopping     = "stopping"           // 409: an idle stop has reserved the box
 	CodeNeedsConfirm = "needs-confirmation" // 409: deleting needs the warning first (#247)
+	CodeBoxDown      = "box-down"           // 409: the box is stopped, so its files can't be read (#461)
+	CodeReplaced     = "replaced"           // 409: a later job replaced the job's checkout (#461)
+	CodeInUse        = "in-use"             // 409: the checkout is still another job's, which hasn't ended (#461)
 	CodeIncus        = "incus"              // 502: Incus failed
 	CodeController   = "controller"         // 502: the fleet controller didn't answer
 	CodeQueueFull    = "queue-full"         // 507: the queue's snapshots would pass QueueBytes

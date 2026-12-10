@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io"
 	"io/fs"
 	"maps"
 	"net/http"
@@ -48,6 +49,8 @@ type fakeIncus struct {
 	afterRun   func(box string)    // runs after each running-jobs script, under f.mu
 	onScan     func(box string)    // runs, under the lock, as a scan of box starts
 	counters   string              // the counters line each scan starts with
+
+	filesExec func(args []string) ([]byte, error) // answers filesScript (#461)
 }
 
 func (f *fakeIncus) InstanceBusy(ctx context.Context, name string) (bool, error) {
@@ -55,6 +58,16 @@ func (f *fakeIncus) InstanceBusy(ctx context.Context, name string) (bool, error)
 	defer f.mu.Unlock()
 	f.busyChecks++
 	return f.busyOperation || f.busyChecks <= f.busyFirst, ctx.Err()
+}
+
+func (f *fakeIncus) FileStream(ctx context.Context, box, path string) (io.ReadCloser, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	data, ok := f.files[box+path]
+	if !ok {
+		return nil, fs.ErrNotExist
+	}
+	return io.NopCloser(strings.NewReader(data)), nil
 }
 
 func (f *fakeIncus) FileRange(ctx context.Context, box, path string, offset, limit int64) ([]byte, int64, error) {
@@ -184,6 +197,12 @@ func (f *fakeIncus) Exec(_ context.Context, box, script string, args ...string) 
 	skip := map[string]bool{}
 	for _, a := range args {
 		skip[a] = true
+	}
+	if strings.HasPrefix(script, "# files") {
+		if f.filesExec == nil {
+			return nil, &ExitError{Code: 3}
+		}
+		return f.filesExec(args)
 	}
 	if strings.HasPrefix(script, "# cancel") {
 		f.cancel = script

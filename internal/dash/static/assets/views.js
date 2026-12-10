@@ -1226,6 +1226,93 @@ function waitingPage(j) {
   );
 }
 
+// A job's files (#461): its checkout in its box, a folder at a time, each file a download. What
+// box pull reaches, from the page, while the box is there; boxd refuses once a later job replaced
+// the checkout. Folded until asked for, so a job's page reads as before and boxd reads the box only
+// when someone looks. Not on Cloudflare: the controller doesn't carry the box's files.
+const browse = { key: "", path: "", state: "", list: null, error: "", seq: 0 };
+
+function openFolder(j, p) {
+  const seq = ++browse.seq;
+  // Another job's list never shows under this one's name, even for a moment.
+  if (browse.key !== j.key) browse.list = null;
+  Object.assign(browse, { key: j.key, path: p, state: "loading", error: "" });
+  changed();
+  api("/api/jobs/" + encodeURIComponent(j.key) + "/files?path=" + encodeURIComponent(p))
+    .then((list) => {
+      if (seq !== browse.seq) return;
+      Object.assign(browse, { state: "ok", list });
+      // The button that opened the folder is gone: the focus goes to where the list now is.
+      requestAnimationFrame(() => document.querySelector(".crumbs .crumb-here, .crumbs [data-key='files-crumb-root']")?.focus({ preventScroll: true }));
+    })
+    .catch((e) => seq === browse.seq && Object.assign(browse, { state: "error", error: e.message || "Couldn't read the box." }))
+    .finally(changed);
+}
+
+// A file's size as a file browser says it: 812 B, 184 KB, 1.2 MB (powers of 1024, as bytes() does).
+function fileSize(n) {
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  let i = 0;
+  while (n >= 1024 && i < units.length - 1) (n /= 1024), i++;
+  return (i === 0 || n >= 10 ? Math.round(n) : n.toFixed(1)) + " " + units[i];
+}
+
+function fileHref(j, p) {
+  return "/api/jobs/" + encodeURIComponent(j.key) + "/file?path=" + encodeURIComponent(p);
+}
+
+function filesSection(j) {
+  if (S.cloud || !jobBox(j)) return null;
+  const open = browse.key === j.key && browse.state;
+  if (!open) {
+    return section(
+      "Files",
+      null,
+      h(
+        "div",
+        { class: "group" },
+        h(
+          "div",
+          { class: "row files-closed" },
+          h("p", { class: "muted" }, "Its checkout on " + j.box + ", while the box is there: reports, coverage, what it built."),
+          h("button", { class: "btn btn-sm btn-outline", type: "button", "data-key": "files-open", onclick: () => openFolder(j, "") }, icon("folder"), "Browse files"),
+        ),
+      ),
+    );
+  }
+  const join = (p, name) => (p ? p + "/" + name : name);
+  const parts = browse.path ? browse.path.split("/") : [];
+  const crumbs = [h("button", { class: "crumb", type: "button", "data-key": "files-crumb-root", onclick: () => openFolder(j, "") }, j.repo ? shortRepo(j.repo) : "checkout")];
+  parts.forEach((part, i) => {
+    const to = parts.slice(0, i + 1).join("/");
+    crumbs.push(h("span", { class: "crumb-sep", "aria-hidden": "true" }, "/"), i === parts.length - 1 ? h("span", { class: "crumb crumb-here", "aria-current": "location", tabindex: "-1", "data-key": "files-here" }, part) : h("button", { class: "crumb", type: "button", "data-key": "files-crumb-" + to, onclick: () => openFolder(j, to) }, part));
+  });
+  let rows;
+  if (browse.state === "loading" && !browse.list) rows = h("p", { class: "row-empty" }, "Reading the box…");
+  else if (browse.state === "error") rows = h("p", { class: "row-empty row-error", role: "alert" }, browse.error + " ", h("button", { class: "btn btn-xs btn-outline", type: "button", "data-key": "files-retry", onclick: () => openFolder(j, browse.path) }, "Try again"));
+  else {
+    // Folders first, then by name.
+    const es = [...(browse.list?.entries || [])];
+    es.sort((a, b) => (b.type === "dir") - (a.type === "dir") || a.name.localeCompare(b.name));
+    rows = es.length
+      ? es.map((e) => {
+          // From the folder the list is of: while the next loads, the old one shows, dimmed.
+          const p = join(browse.list.path, e.name);
+          if (e.type === "dir") return h("button", { class: "file-row", type: "button", "data-key": "files-dir-" + p, onclick: () => openFolder(j, p) }, icon("folder"), h("span", { class: "file-name" }, e.name));
+          if (e.type === "file")
+            return h("a", { class: "file-row", href: fileHref(j, p), download: e.name, "data-key": "files-file-" + p }, icon("file"), h("span", { class: "file-name" }, e.name), h("span", { class: "file-size num" }, fileSize(e.size || 0)), icon("download", "file-get"));
+          return h("span", hint(e.type === "link" ? "A link. Open what it points to from its own folder." : "Not a file or a folder, so it can't be downloaded.", { class: "file-row file-off" }, "files-off-" + p), icon("file"), h("span", { class: "file-name" }, e.name), h("span", { class: "file-size" }, e.type === "link" ? "link" : ""));
+        })
+      : h("p", { class: "row-empty" }, "This folder is empty.");
+  }
+  const more = browse.state === "ok" && browse.list?.more ? h("p", { class: "row-empty" }, "The first " + browse.list.entries.length + " entries; box pull reaches the rest.") : null;
+  return section(
+    "Files",
+    h("button", { class: "btn btn-xs btn-ghost", type: "button", "data-key": "files-close", onclick: () => (browse.seq++, Object.assign(browse, { key: "", state: "" }), changed()) }, "Hide"),
+    h("div", { class: "group" }, h("nav", { class: "row crumbs", "aria-label": "Folder" }, crumbs), h("div", { class: "file-list" + (browse.state === "loading" ? " is-loading" : "") }, rows), more),
+  );
+}
+
 const jobDetail = {
   mount(el, key) {
     stopTail();
@@ -1235,7 +1322,8 @@ const jobDetail = {
     tailer.pre = h("pre", { class: "log log-tall", tabindex: "0", "aria-label": "Log" });
     this.logBox = h("div", { class: "group" }, this.logHead, tailer.pre);
     this.details = h("div", { class: "section" });
-    this.body = h("div", { class: "page" }, h("a", { class: "btn btn-sm btn-ghost back", href: "#jobs" }, icon("back"), "Jobs"), this.head, this.logBox, this.details);
+    this.files = h("div");
+    this.body = h("div", { class: "page" }, h("a", { class: "btn btn-sm btn-ghost back", href: "#jobs" }, icon("back"), "Jobs"), this.head, this.logBox, this.files, this.details);
     el.replaceChildren(this.body);
     this.update(el);
   },
@@ -1337,6 +1425,7 @@ const jobDetail = {
         ? "The box is gone, so this is the kept tail: the log's last 2 KiB."
         : tailer.status;
     this.logHead.replaceChildren(h("span", null, live && !tailer.gone ? h("span", { class: "dot dot-on dot-live" }) : null), h("span", null, note || "Log"));
+    this.files.replaceChildren(...[filesSection(j)].filter(Boolean));
     if (j.state === "lost" && !j.tail) tailer.pre.textContent = "No log was kept: the box went before boxd could read it.";
     tailer.pre.hidden = S.cloud && !j.tail;
   },

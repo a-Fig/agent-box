@@ -37,6 +37,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/jobs", s.jobs)
 	mux.HandleFunc("GET /api/jobs/{key}", s.job)
 	mux.HandleFunc("GET /api/jobs/{key}/log", s.log)
+	mux.HandleFunc("GET /api/jobs/{key}/files", s.files)
+	mux.HandleFunc("GET /api/jobs/{key}/file", s.file)
 	mux.HandleFunc("GET /api/history", s.history)
 	mux.Handle("POST /api/refusals", control(http.HandlerFunc(s.refusal)))
 	mux.Handle("POST /api/jobs/ended", control(http.HandlerFunc(s.ended)))

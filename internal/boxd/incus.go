@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -33,6 +34,8 @@ type Incus interface {
 	// FileRange reads a bounded byte range without starting the instance.
 	// It returns the full file size, including when offset is past EOF.
 	FileRange(ctx context.Context, name, path string, offset, limit int64) ([]byte, int64, error)
+	// FileStream reads a whole file without starting the instance (#461). The caller closes it.
+	FileStream(ctx context.Context, name, path string) (io.ReadCloser, error)
 	// InstanceBusy reports whether Incus has a pending operation for the instance.
 	InstanceBusy(ctx context.Context, name string) (bool, error)
 	// CLI runs `incus <args...>` in the project, with stdin (often ""), for
