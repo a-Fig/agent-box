@@ -346,3 +346,43 @@ func TestTailBuffer(t *testing.T) {
 		t.Errorf("tail = %q", s)
 	}
 }
+
+// A result whose digest covers the run keeps only the last 4 KiB of output, from a line start,
+// and says where the rest is; one the digest doesn't cover keeps it all (#331).
+func TestDigestShortensTail(t *testing.T) {
+	var b strings.Builder
+	for i := 0; b.Len() < 20<<10; i++ {
+		fmt.Fprintf(&b, "daemon log line %d ✓\n", i)
+	}
+	b.WriteString("--- FAIL: TestX\nFAIL\n")
+	log := b.String()
+	tail := func(r JobResult) string {
+		b, _ := json.Marshal(jobResult(r, nil, log, nil)["structuredContent"])
+		var out struct{ Tail string }
+		json.Unmarshal(b, &out)
+		return out.Tail
+	}
+	for _, tc := range []struct {
+		name  string
+		r     JobResult
+		short bool
+	}{
+		{"failed tests", JobResult{Job: "j", State: stateDone, Code: 1, Digest: "FAIL: 1 of 9 tests failed (go test)\n"}, true},
+		{"passed", JobResult{Job: "j", State: stateDone, Code: 0, Digest: "PASS: 9 tests passed (go test)\n"}, true},
+		{"passed, then something else failed", JobResult{Job: "j", State: stateDone, Code: 2, Digest: "PASS: 9 tests passed (go test)\n"}, false},
+		{"no digest", JobResult{Job: "j", State: stateDone, Code: 1}, false},
+	} {
+		got := tail(tc.r)
+		if !tc.short {
+			if got != log {
+				t.Errorf("%s: tail cut to %d bytes, want all %d", tc.name, len(got), len(log))
+			}
+			continue
+		}
+		note, rest, _ := strings.Cut(got, "\n")
+		if !strings.Contains(note, "box_job with offset or limit") || len(rest) > digestTail || !strings.HasSuffix(rest, "FAIL\n") ||
+			!strings.HasPrefix(rest, "daemon log line ") || !utf8.ValidString(rest) {
+			t.Errorf("%s: tail = %q…, %d bytes", tc.name, got[:min(len(got), 160)], len(rest))
+		}
+	}
+}
