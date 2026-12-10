@@ -1979,6 +1979,31 @@ done
 `, f, job, shq(exitMarker), shq(digest.Script(f)), shq(digestMarker), completionExited, completionCancelled, shq(metaMarker), dash.MaxJobMetaBytes, off)
 }
 
+// stillRunning is the line for a job still running when box stops following
+// it. After a wait that ran out it says how long box waited, so the result
+// doesn't read as an early return (#316): a job that seems to outlast its wait
+// has often not started yet, waiting for its repo box (#408).
+func stillRunning(job string, wait time.Duration, waitRanOut bool) string {
+	after := ""
+	if wait > 0 && waitRanOut {
+		s := wait.String() // 10m0s reads 10m, 1h0m0s 1h
+		if strings.HasSuffix(s, "m0s") {
+			s = strings.TrimSuffix(s, "0s")
+		}
+		if strings.HasSuffix(s, "h0m") {
+			s = strings.TrimSuffix(s, "0m")
+		}
+		after = "after " + s + ", "
+	}
+	if wait > 0 && !waitRanOut {
+		// The call was cancelled before its wait ran out: the client gave up,
+		// or box mcp was interrupted. Say so, rather than leave it to read as
+		// a wait that ended early.
+		after = "the call was cancelled before its wait ran out; "
+	}
+	return "box: " + after + "job " + job + " is still running; reattach with: box job " + job
+}
+
 // pausePoll is how often attach looks for a box frozen mid-run, pollTimeout
 // how long one look may take, and probeTimeout how long a probe after the
 // job's result is known may take.
@@ -2261,7 +2286,7 @@ func (a *App) attach(ctx context.Context, id jobID, wait time.Duration, source *
 		return r, nil
 	}
 	if follow.Err() != nil {
-		fmt.Fprintf(a.Err, "box: job %s is still running; reattach with: box job %s\n", job, job)
+		fmt.Fprintln(a.Err, stillRunning(job, wait, ctx.Err() == nil))
 		r.State, r.Code = stateDetached, exitDetached
 		return r, nil
 	}

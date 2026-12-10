@@ -720,7 +720,7 @@ func dropReattachLines(log string) string {
 	lines := strings.SplitAfter(log, "\n")
 	kept := lines[:0]
 	for _, l := range lines {
-		if strings.HasPrefix(l, "box: job ") && strings.Contains(l, "is still running; reattach with: box job ") ||
+		if strings.HasPrefix(l, "box: ") && strings.Contains(l, "is still running; reattach with: box job ") ||
 			strings.HasPrefix(l, "box: follow job ") && strings.Contains(l, " with: box job ") ||
 			strings.HasPrefix(l, "box: keeping ") && strings.Contains(l, "hands it to the reaper once the job has ended") {
 			continue

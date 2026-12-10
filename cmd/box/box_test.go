@@ -1125,6 +1125,22 @@ func TestBoxdEnd(t *testing.T) {
 		end, took := boxdEnd(dash.Job{EndedAt: c.ended}, "repo.20261123-115000-aaaa", now)
 		if took != c.took || (c.took > 0) != !end.IsZero() {
 			t.Errorf("boxdEnd(%v) = %v, %d; want took %d", c.ended, end, took, c.took)
+// A job still running after its wait says how long box waited (#316).
+func TestStillRunningSaysHowLongItWaited(t *testing.T) {
+	for _, c := range []struct {
+		wait time.Duration
+		ran  bool
+		want string
+	}{
+		{10 * time.Minute, true, "box: after 10m, job j is still running; reattach with: box job j"},
+		{30 * time.Second, true, "box: after 30s, job j is still running; reattach with: box job j"},
+		{time.Hour, true, "box: after 1h, job j is still running; reattach with: box job j"},
+		{90 * time.Second, true, "box: after 1m30s, job j is still running; reattach with: box job j"},
+		{10 * time.Minute, false, "box: the call was cancelled before its wait ran out; job j is still running; reattach with: box job j"},
+		{0, true, "box: job j is still running; reattach with: box job j"},
+	} {
+		if got := stillRunning("j", c.wait, c.ran); got != c.want {
+			t.Errorf("stillRunning(%v, %v) = %q, want %q", c.wait, c.ran, got, c.want)
 		}
 	}
 }
