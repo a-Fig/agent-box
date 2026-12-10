@@ -455,8 +455,14 @@ try {
         # A pool that exists keeps its size, which is Incus's to say.
         $have = (Invoke-InDistro @('sh', '-c', 'incus storage get default size 2>/dev/null') -AllowFail | Select-Object -Last 1)
         if ("$have" -match '^(\d+)GiB$') {
+            if ($PoolGB -and $PoolGB -ne [int]$Matches[1]) { Write-Warning "-PoolGB $PoolGB is ignored: the pool exists, at $($Matches[1]) GB." }
             $PoolGB = [int]$Matches[1]
             Note "boxes' pool: $PoolGB GB, as it was made ($freeGB GB free on $drive)"
+            # The cache volume keeps its size too: setup-host.sh sets it on every run.
+            if (-not $CacheGB) {
+                $haveCache = (Invoke-InDistro @('sh', '-c', 'incus storage volume get default cache size --project agents 2>/dev/null') -AllowFail | Select-Object -Last 1)
+                if ("$haveCache" -match '^(\d+)GiB$') { $CacheGB = [int]$Matches[1] }
+            }
         } else {
             if (-not $PoolGB) { $PoolGB = [math]::Min(200, [int][math]::Floor($freeGB * 0.8)) }
             elseif ($freeGB -lt $PoolGB + 10) { throw "-PoolGB $PoolGB needs $($PoolGB + 10) GB free on $drive (the pool and 10 GB to spare), and it has $freeGB." }

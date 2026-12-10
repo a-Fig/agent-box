@@ -76,7 +76,8 @@ func vmCaps(out []byte, cpus int, memory int64) (int, int64) {
 func wslMemory(cfg string, total int64) int64 {
 	section := ""
 	for _, line := range strings.Split(cfg, "\n") {
-		line = strings.TrimSpace(strings.TrimPrefix(line, "\ufeff"))
+		line, _, _ = strings.Cut(strings.TrimPrefix(line, "\ufeff"), "#") // a comment ends the line
+		line = strings.TrimSpace(line)
 		if strings.HasPrefix(line, "[") {
 			section = strings.ToLower(line)
 			continue

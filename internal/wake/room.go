@@ -35,8 +35,8 @@ func (m Machine) Budget() Budget {
 	if b.Memory < 0 {
 		b.Memory = 0
 	}
-	if share := m.boxShare(); share > 0 {
-		b.Memory = min(b.Memory, share)
+	if m.RuntimeMax > 0 {
+		b.Memory = min(b.Memory, m.boxShare())
 	}
 	if m.CPUs > 0 {
 		b.CPUs = max(int(float64(m.CPUs)*(100-m.CPUPct)/100)-OwnerCPUs, 0)
@@ -51,7 +51,7 @@ func (m Machine) Fits(sz mode.Size) string {
 	b := m.Budget()
 	need, _ := mode.ParseBytes(sz.Memory)
 	switch {
-	case m.boxShare() > 0 && m.boxShare() < need:
+	case m.RuntimeMax > 0 && m.boxShare() < need:
 		return fmt.Sprintf("its runtime may have %s of memory, %s of it for boxes, and a %s box needs %s", gib(m.RuntimeMax), gib(m.boxShare()), sz.Name, sz.Memory)
 	case b.Memory < need:
 		return fmt.Sprintf("%s RAM free, and a %s box needs %s with %s kept back", gib(m.MemFree), sz.Name, sz.Memory, gib(OwnerMemory+RuntimeMemory))
@@ -64,7 +64,8 @@ func (m Machine) Fits(sz mode.Size) string {
 }
 
 // boxShare is the most memory the runtime gives all its boxes: 3/4 of what the runtime may
-// have, in whole GiB, the cap provision/setup-host.sh gives a host. 0 when that isn't known.
+// have, in whole GiB, the cap provision/setup-host.sh gives a host. It counts only when
+// RuntimeMax is known.
 func (m Machine) boxShare() int64 { return m.RuntimeMax * 3 / 4 >> 30 << 30 }
 
 // Largest is the name of the largest size without a GPU that fits in m, or "" when none does.

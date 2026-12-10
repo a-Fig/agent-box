@@ -45,9 +45,9 @@ The machine is its owner's, and in use. Three things keep a run inside what is f
   A machine it can't read starts nothing.
 - **WSL's own ceiling counts too.** WSL's VM may have half the machine's memory unless the
   owner's `.wslconfig` says otherwise (`[wsl2] memory=`; the waker reads that file and never
-  writes it), and boxes get 3/4 of the VM. On a 16 GB machine that is 6 GiB for boxes, so a
-  large box (8 GiB) never fits there however much is free, and `box hosts` says
-  `room for a medium box`.
+  writes it), and boxes get 3/4 of the VM, in whole GiB. On a 16 GB machine that is about 5 GiB
+  for boxes, so a large box (8 GiB) never fits there however much is free, and `box hosts`
+  says `room for a medium box`.
 - **The boxes' caps follow what was free.** When a start succeeds, the waker sets the Incus
   project's `limits.memory` and `limits.cpu` from that same reading: free memory less the 3 GiB,
   in whole GiB, and twice the idle CPUs less 2 (a box counts at its Full CPUs and runs on half).

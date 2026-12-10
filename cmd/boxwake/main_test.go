@@ -118,6 +118,7 @@ func TestWSLMemoryReadsTheOwnersCeiling(t *testing.T) {
 		"a ceiling in GB":         {"\ufeff[wsl2]\r\nmemory=6GB\r\n[experimental]\r\nsparseVhd=true\r\n", 6 << 30},
 		"in MB, spaced, any case": {"[WSL2]\n Memory = 4096mb \n", 4 << 30},
 		"more than the machine":   {"[wsl2]\nmemory=64GB\n", total},
+		"comments after both":     {"[wsl2] # mine\nmemory=6GB # for Docker\n", 6 << 30},
 		"another section's key":   {"[experimental]\nmemory=2GB\n", 8 << 30},
 		"a value nobody can read": {"[wsl2]\nmemory=lots\n", 8 << 30},
 	} {
