@@ -223,6 +223,7 @@ func runHosts(ctx context.Context, a *App, args []string) int {
 		keep := fs.Duration("keep", 0, "")
 		mode := fs.String("mode", "", "")
 		paused := fs.Bool("paused", false, "")
+		role := fs.String("role", "", "")
 		if parseInterspersed(fs, args[1:]) != nil || fs.NArg() != 1 {
 			fmt.Fprint(a.Err, usageText())
 			return 2
@@ -243,6 +244,8 @@ func runHosts(ctx context.Context, a *App, args []string) int {
 				c.Mode = mode
 			case "paused":
 				c.Paused = paused
+			case "role":
+				c.Role = role
 			}
 		})
 		err = a.changeHost(ctx, fs.Arg(0), c)
@@ -269,6 +272,7 @@ type hostChange struct {
 	Keep          *time.Duration
 	Mode          *string
 	Paused        *bool
+	Role          *string
 }
 
 // changeHost changes a host's options. hosts.json's part is checked first, then a cloud runner
@@ -313,13 +317,16 @@ func (a *App) changeHost(ctx context.Context, name string, c hostChange) error {
 		runner["mode"] = *c.Mode
 	}
 	if host.Kind == "" && (len(runner) > 0 || c.Paused != nil) {
-		return fmt.Errorf("%s is a PC: only --priority applies to it", name)
+		return fmt.Errorf("%s is a PC: only --priority and --role apply to it", name)
 	}
-	if len(runner) == 0 && c.Paused == nil && c.Priority == nil {
-		return errors.New("nothing to change: give --priority, or a cloud host's --cap, --mode, --max-concurrent, --max-timeout, --keep or --paused")
+	if c.Role != nil && *c.Role != roleOverflow && *c.Role != "always-on" {
+		return fmt.Errorf("--role must be %s or always-on", roleOverflow)
+	}
+	if len(runner) == 0 && c.Paused == nil && c.Priority == nil && c.Role == nil {
+		return errors.New("nothing to change: give --priority or --role, or a cloud host's --cap, --mode, --max-concurrent, --max-timeout, --keep or --paused")
 	}
 	write := func() error { return nil }
-	if c.Priority != nil || c.Mode != nil {
+	if c.Priority != nil || c.Mode != nil || c.Role != nil {
 		if write, err = a.planHosts(func(hosts []map[string]json.RawMessage) ([]map[string]json.RawMessage, error) {
 			h := hosts[slices.IndexFunc(hosts, func(h map[string]json.RawMessage) bool { return rawName(h) == name })]
 			if c.Priority != nil {
@@ -327,6 +334,13 @@ func (a *App) changeHost(ctx context.Context, name string, c hostChange) error {
 			}
 			if c.Mode != nil {
 				h["mode"], _ = plainJSON(*c.Mode, "")
+			}
+			if c.Role != nil {
+				if *c.Role == roleOverflow {
+					h["role"], _ = plainJSON(roleOverflow, "")
+				} else {
+					delete(h, "role") // always-on is the default
+				}
 			}
 			return hosts, nil
 		}); err != nil {

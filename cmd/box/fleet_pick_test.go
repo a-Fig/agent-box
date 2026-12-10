@@ -770,3 +770,56 @@ func TestPickFleetHostPriority(t *testing.T) {
 		}
 	})
 }
+
+// An overflow host takes only runs no always-on host can start, whatever its
+// priority, and never takes a queued run (#439).
+func TestPickOverflowHost(t *testing.T) {
+	medium := pickTestSize(t, "medium")
+	pc := readyHost("pc", "pc", mode.Project)
+	laptop := readyHost("laptop", "laptop", mode.Project)
+	laptop.Host.Role, laptop.Priority = roleOverflow, 10
+	full := pc
+	full.Sizes = testSizes(0, 0, 0, 0)
+	mypc := pc
+	mypc.Mode = string(mode.MyPC)
+	req := pickRequest{Size: medium, ExplicitSize: true, Queue: true}
+
+	if p := pickFleetHost([]fleetCandidate{laptop, pc}, req); p.Action != pickStart || p.Host.Name != "pc" {
+		t.Errorf("room on the PC: %+v", p)
+	}
+	for name, always := range map[string]fleetCandidate{"full": full, "My PC": mypc} {
+		if p := pickFleetHost([]fleetCandidate{always, laptop}, req); p.Action != pickStart || p.Host.Name != "laptop" {
+			t.Errorf("PC %s: %+v", name, p)
+		}
+	}
+	busyLaptop := laptop
+	busyLaptop.Sizes = testSizes(0, 0, 0, 0)
+	if p := pickFleetHost([]fleetCandidate{full, busyLaptop}, req); p.Action != pickQueue || p.Host.Name != "pc" {
+		t.Errorf("both full: queues on the PC, not the overflow host: %+v", p)
+	}
+	if p := pickFleetHost([]fleetCandidate{busyLaptop}, req); p.Action != pickRefuse || !strings.Contains(p.Reason, "takes no queued runs") {
+		t.Errorf("only a full overflow host: %+v", p)
+	}
+}
+
+// Overflow hosts are probed last, and not at all when an always-on host can start the run.
+func TestOverflowHostsProbedLast(t *testing.T) {
+	pc := fleetHost{Name: "pc", Remote: "pc", Project: mode.Project}
+	laptop := fleetHost{Name: "laptop", Remote: "laptop", Project: mode.Project, Priority: 5, Role: roleOverflow}
+	modal := fleetHost{Name: "modal", Kind: hostKindModal, Priority: -1}
+	tiers := fleetPriorityTiers([]fleetHost{laptop, pc, modal})
+	if len(tiers) != 3 || tiers[0][0].Name != "pc" || tiers[1][0].Name != "modal" || tiers[2][0].Name != "laptop" {
+		t.Fatalf("tiers = %v", tiers)
+	}
+	cands := []fleetCandidate{{Host: pc, Reachable: true}}
+	if needsLowerTierProbe(fleetPick{Action: pickStart, Host: pc}, cands, []fleetHost{laptop}) {
+		t.Error("probed the overflow host though the PC can start the run")
+	}
+	if !needsLowerTierProbe(fleetPick{Action: pickQueue, Host: pc}, cands, []fleetHost{laptop}) {
+		t.Error("didn't probe the overflow host when the PC could only queue")
+	}
+	// Without an overflow host the tiers are as before.
+	if got := fleetPriorityTiers([]fleetHost{pc, modal}); len(got) != 2 || got[0][0].Name != "pc" {
+		t.Fatalf("tiers without overflow = %v", got)
+	}
+}

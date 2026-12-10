@@ -67,7 +67,7 @@ func TestHostsSetPriorityKeepsTheRest(t *testing.T) {
 	}
 	// A PC has no runner: its cloud options are refused, and nothing changes.
 	errb.Reset()
-	if c := run(context.Background(), a, []string{"hosts", "set", "den", "--cap", "5"}, nil); c != 1 || !strings.Contains(errb.String(), "only --priority applies") {
+	if c := run(context.Background(), a, []string{"hosts", "set", "den", "--cap", "5"}, nil); c != 1 || !strings.Contains(errb.String(), "only --priority and --role apply") {
 		t.Fatalf("PC --cap: exit %d: %s", c, errb)
 	}
 	errb.Reset()
@@ -288,5 +288,31 @@ func TestSetupModalRefusesANameThatIsAPath(t *testing.T) {
 	got, _ = a.connectionsCall(context.Background())("set", `{"kind":"pc","name":"pc","values":{"priority":"high"}}`)
 	if res := got.(connResult); res.OK || !strings.HasPrefix(res.Error, "invalid value") {
 		t.Fatalf("bad flag value: %+v", res)
+	}
+}
+
+// --role overflow marks a host for overflow; --role always-on takes the key out (#439).
+func TestHostsSetRole(t *testing.T) {
+	a, dir, _, errb := connTestApp(t, twoPCs, nil)
+	if c := run(context.Background(), a, []string{"hosts", "set", "den", "--role", "overflow"}, nil); c != 0 {
+		t.Fatalf("exit %d: %s", c, errb)
+	}
+	top, hosts := readHostsJSON(t, dir)
+	if hosts[1]["role"] != "overflow" || hosts[0]["note"] != "kept" || top["comment"] != "stays" {
+		t.Fatalf("hosts.json: %v", top)
+	}
+	got, err := a.configuredHosts()
+	if err != nil || len(got) != 2 || !got[1].overflow() || got[0].overflow() {
+		t.Fatalf("configured: %+v, %v", got, err)
+	}
+	if c := run(context.Background(), a, []string{"hosts", "set", "den", "--role", "always-on"}, nil); c != 0 {
+		t.Fatalf("exit %d: %s", c, errb)
+	}
+	if _, hosts := readHostsJSON(t, dir); hosts[1]["role"] != nil {
+		t.Fatalf("always-on left a role: %v", hosts[1])
+	}
+	errb.Reset()
+	if c := run(context.Background(), a, []string{"hosts", "set", "den", "--role", "spare"}, nil); c != 1 || !strings.Contains(errb.String(), "--role must be") {
+		t.Fatalf("bad role: exit %d: %s", c, errb)
 	}
 }

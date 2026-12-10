@@ -67,6 +67,9 @@ func needsLowerTierProbe(pick fleetPick, cands []fleetCandidate, rest []fleetHos
 	if pick.Action != pickStart {
 		return true
 	}
+	if rest[0].overflow() && !pick.Host.overflow() {
+		return false // an always-on host can start it: overflow hosts aren't asked (#439)
+	}
 	return rest[0].Priority >= findCandidate(cands, pick.Host).Priority
 }
 
@@ -75,6 +78,33 @@ func isBoxdHost(host fleetHost) bool {
 }
 
 func fleetPriorityTiers(targets []fleetHost) [][]fleetHost {
+	// Overflow hosts come after every always-on tier, in their own priority
+	// tiers, so a run an always-on host can start never asks them (#439).
+	var always, overflow []fleetHost
+	for _, host := range targets {
+		if host.overflow() {
+			overflow = append(overflow, host)
+		} else {
+			always = append(always, host)
+		}
+	}
+	if len(overflow) > 0 {
+		tiers := alwaysOnTiers(always)
+		ordered := slices.Clone(overflow)
+		slices.SortStableFunc(ordered, func(a, b fleetHost) int { return cmp.Compare(b.Priority, a.Priority) })
+		start := 0
+		for i := 1; i < len(ordered); i++ {
+			if ordered[i].Priority != ordered[start].Priority {
+				tiers = append(tiers, ordered[start:i])
+				start = i
+			}
+		}
+		return append(tiers, ordered[start:])
+	}
+	return alwaysOnTiers(targets)
+}
+
+func alwaysOnTiers(targets []fleetHost) [][]fleetHost {
 	if len(targets) == 0 {
 		return nil
 	}

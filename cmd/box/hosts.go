@@ -28,7 +28,16 @@ type fleetHost struct {
 	TokenFile    string `json:"token_file,omitempty"`
 	Mode         string `json:"mode,omitempty"`
 	ControllerID string `json:"controller_id,omitempty"`
+	// Role is "" (always-on, like the PC) or roleOverflow: a host used only when no
+	// always-on host can start a run now, which never takes a queued run (#439).
+	Role string `json:"role,omitempty"`
 }
+
+// roleOverflow is the role of a host its owner set aside for overflow (#439).
+const roleOverflow = "overflow"
+
+// overflow says whether the host is used only when no always-on host can start a run.
+func (h fleetHost) overflow() bool { return h.Role == roleOverflow }
 
 type rawFleetHost struct {
 	Name         string `json:"name"`
@@ -41,6 +50,7 @@ type rawFleetHost struct {
 	TokenFile    string `json:"token_file,omitempty"`
 	Mode         string `json:"mode,omitempty"`
 	ControllerID string `json:"controller_id,omitempty"`
+	Role         string `json:"role,omitempty"`
 }
 
 // configuredHosts reads agent-box/hosts.json in the user's config directory.
@@ -85,6 +95,10 @@ func (a *App) readHosts(path, configDir string) ([]fleetHost, error) {
 			TokenFile:    strings.TrimSpace(raw.TokenFile),
 			Mode:         strings.TrimSpace(raw.Mode),
 			ControllerID: strings.TrimSpace(raw.ControllerID),
+			Role:         strings.TrimSpace(raw.Role),
+		}
+		if host.Role != "" && host.Role != roleOverflow {
+			return nil, fmt.Errorf("%s: host %d role must be %q or left out (always-on)", path, i+1, roleOverflow)
 		}
 		if host.Kind == "" {
 			if host.Name == "" || host.Remote == "" {

@@ -312,6 +312,11 @@ func (ev *hostEval) markUnavailable(why, reason string, req pickRequest, sz mode
 		ev.refuseReason = reason
 		return
 	}
+	if ev.candidate.Host.overflow() {
+		// Its owner lent it for runs that can start now; a queued run waits on an always-on host (#439).
+		ev.refuseReason = reason + " (an overflow host takes no queued runs)"
+		return
+	}
 	if ok, block := canQueueOnHost(ev.candidate, why, sz); ok {
 		ev.refuseReason = reason
 		ev.canQueue = true
@@ -510,6 +515,10 @@ func canQueueOnHost(c fleetCandidate, why string, sz mode.Size) (bool, string) {
 }
 
 func betterStart(a, b hostEval) bool {
+	// An overflow host takes only what no always-on host can start (#439).
+	if ao, bo := a.candidate.Host.overflow(), b.candidate.Host.overflow(); ao != bo {
+		return !ao
+	}
 	if a.candidate.Priority != b.candidate.Priority {
 		return a.candidate.Priority > b.candidate.Priority
 	}

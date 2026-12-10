@@ -27,7 +27,7 @@ func cancelText(job string, cancelled bool, code int) string {
 const usage = `usage:
   box status                                is offloading worth it now? (hosts, room, this repo's box)
   box hosts                                 list hosts and their current capacity
-  box hosts set <name> [--priority N] [--cap USD] [--mode function|sandbox] [--max-concurrent N]
+  box hosts set <name> [--priority N] [--role overflow|always-on] [--cap USD] [--mode function|sandbox] [--max-concurrent N]
           [--max-timeout 1h] [--keep 5m] [--paused=true|false]
                                             change a host's options (the rest are a cloud runner's)
   box hosts remove <name>                   take a host out of hosts.json
