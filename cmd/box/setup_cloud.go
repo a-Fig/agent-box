@@ -40,6 +40,9 @@ const setupUsage = `usage:
                                             --redeploy updates its code and keeps its tokens
   box setup manager --url https://<host>.<tailnet>.ts.net [--dry-run]
                                             make that host's boxd the fleet controller instead
+  box setup carry [--dry-run] [--forget]    after setup manager replaced a manager: copy the cloud
+                                            pause and host notes from the old one (--dry-run reads
+                                            both and writes nothing; --forget goes on without it)
 --dry-run prints every step and the config changes without running modal or
 wrangler, touching the network or writing files. docs/cloud.md explains the costs.
 `
@@ -94,11 +97,20 @@ func runSetup(ctx context.Context, a *App, args []string, stdin io.Reader) int {
 			return 2
 		}
 		err = a.setupManager(ctx, o)
+	case "carry":
+		o := carrySetup{}
+		fs.BoolVar(&o.DryRun, "dry-run", false, "read both managers and write nothing")
+		fs.BoolVar(&o.Forget, "forget", false, "drop the record of the old manager without copying")
+		if fs.Parse(args[1:]) != nil || fs.NArg() != 0 {
+			fmt.Fprint(a.Err, setupUsage)
+			return 2
+		}
+		err = a.setupCarry(ctx, o)
 	case "-h", "--help", "help":
 		fmt.Fprint(a.Out, setupUsage)
 		return 0
 	default:
-		fmt.Fprintf(a.Err, "box: unknown setup target %q (want modal, cloudflare or manager)\n", args[0])
+		fmt.Fprintf(a.Err, "box: unknown setup target %q (want modal, cloudflare, manager or carry)\n", args[0])
 		return 2
 	}
 	if err != nil {
@@ -354,12 +366,15 @@ func (a *App) setupCloudflare(ctx context.Context, o cloudflareSetup) error {
 		fmt.Fprintln(out, "6. run: wrangler secret put HOST_TOKEN, then CLIENT_TOKEN (each token on stdin)")
 		fmt.Fprintf(out, "7. write %s and %s (mode 0600)\n", clientTokenFile, hostTokenFile)
 		fmt.Fprintf(out, "8. update %s:\n", controllerPath)
-		before, after, err := mergeControllerConfig(controllerPath, "<URL from wrangler deploy>", clientTokenFile)
+		before, after, err := mergeControllerConfig(controllerPath, "<URL from wrangler deploy>", clientTokenFile, "")
 		if err != nil {
 			return err
 		}
 		fmt.Fprint(out, lineDiff(before, after))
 		fmt.Fprintln(out, "9. print the boxd.json snippet for each host")
+		if oldURL, oldPrev, _ := readControllerMove(controllerPath); previousManager(oldURL, oldPrev, "") != "" {
+			fmt.Fprintf(out, "10. if the deploy made a new manager: copy the cloud pause and host notes to it from %s\n", previousManager(oldURL, oldPrev, ""))
+		}
 		return nil
 	}
 
@@ -422,13 +437,20 @@ func (a *App) setupCloudflare(ctx context.Context, o cloudflareSetup) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
+	// The manager until now, and the client token that reads it, before both are replaced:
+	// what it holds is copied to the Worker below (setup_carry.go).
+	oldURL, oldPrev, _ := readControllerMove(controllerPath)
+	from := managerEnd{URL: previousManager(oldURL, oldPrev, url)}
+	if _, tok, err := configuredController(); err == nil {
+		from.ClientToken = tok
+	}
 	if err := writeSecretFile(clientTokenFile, []byte(tokens["CLIENT_TOKEN"]+"\n")); err != nil {
 		return err
 	}
 	if err := writeSecretFile(hostTokenFile, []byte(tokens["HOST_TOKEN"]+"\n")); err != nil {
 		return err
 	}
-	before, after, err := mergeControllerConfig(controllerPath, url, clientTokenFile)
+	before, after, err := mergeControllerConfig(controllerPath, url, clientTokenFile, "")
 	if err != nil {
 		return err
 	}
@@ -436,6 +458,15 @@ func (a *App) setupCloudflare(ctx context.Context, o cloudflareSetup) error {
 		return err
 	}
 	fmt.Fprintf(out, "%s:\n%s", controllerPath, lineDiff(before, after))
+	if from.URL != "" && from.ClientToken == "" {
+		fmt.Fprintf(out, "\nNothing was carried from %s: its client token couldn't be read. If cloud launches were paused there, pause them again.\n", from.URL)
+	} else if from.URL != "" {
+		fmt.Fprintln(out)
+		to := managerEnd{URL: url, ClientToken: tokens["CLIENT_TOKEN"], HostToken: tokens["HOST_TOKEN"]}
+		if !a.carryManager(ctx, out, from, to, false) {
+			fmt.Fprintln(out, "Not everything was carried, and the old manager's tokens are replaced, so box can't try again: pause cloud launches again if they were paused, and write again the notes that matter.")
+		}
+	}
 	snippet, _ := plainJSON(map[string]any{"controller": map[string]string{
 		"url": url, "token_file": "/etc/agent-box/controller-host-token", "id": "<host-id>",
 	}}, "  ")
@@ -601,8 +632,10 @@ func mergeModalHost(hostsPath, remote, project, name, endpoint, tokenFile, mode 
 }
 
 // mergeControllerConfig returns controller.json before and after setting its
-// url and token_file, keeping any other keys.
-func mergeControllerConfig(p, url, tokenFile string) (before, after []byte, err error) {
+// url and token_file, keeping any other keys. An empty tokenFile keeps the one
+// it has. previous is the manager url replaces, still to be carried from
+// (setup_carry.go); "" removes that record.
+func mergeControllerConfig(p, url, tokenFile, previous string) (before, after []byte, err error) {
 	before, err = os.ReadFile(p)
 	if err != nil && !os.IsNotExist(err) {
 		return nil, nil, err
@@ -614,7 +647,13 @@ func mergeControllerConfig(p, url, tokenFile string) (before, after []byte, err 
 		}
 	}
 	top["url"], _ = plainJSON(url, "")
-	top["token_file"], _ = plainJSON(tokenFile, "")
+	if tokenFile != "" {
+		top["token_file"], _ = plainJSON(tokenFile, "")
+	}
+	delete(top, "previous_url")
+	if previous != "" {
+		top["previous_url"], _ = plainJSON(previous, "")
+	}
 	after, err = plainJSON(top, "  ")
 	return before, after, err
 }

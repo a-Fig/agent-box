@@ -20,6 +20,9 @@ const controllerTimeout = 3 * time.Second
 type controllerConfig struct {
 	URL       string `json:"url"`
 	TokenFile string `json:"token_file"`
+	// PreviousURL is the manager this one replaced, until box setup carry has copied the
+	// cloud pause and host notes from it (setup_carry.go).
+	PreviousURL string `json:"previous_url,omitempty"`
 }
 
 // configuredController reads agent-box/controller.json in the user's config
@@ -104,13 +107,18 @@ const (
 	cloudPauseTimeout = 2 * time.Second
 	cloudPausedWhy    = "cloud paused from the dashboard"
 	cloudPauseUnknown = "can't confirm cloud launches aren't paused"
+	cloudPauseMoved   = "the fleet manager moved and its cloud pause wasn't carried over: run box setup carry"
 )
 
 // cloudPauseReason reads the controller's pause on cloud launches
 // (docs/dashboard-cloud.md): why cloud hosts can't start, or "" when they may.
 // Without a controller it is "". A pause that can't be read within 2 s counts
-// as set, since the pause is about money.
+// as set, since the pause is about money. So does a manager that replaced
+// another whose pause hasn't been carried over: it can't say whether one was set.
 func (a *App) cloudPauseReason(ctx context.Context) string {
+	if cfg, _, err := configuredController(); err == nil && cfg != nil && strings.TrimSpace(cfg.PreviousURL) != "" {
+		return cloudPauseMoved
+	}
 	client, err := a.configuredControllerClient()
 	if err != nil {
 		return cloudPauseUnknown

@@ -270,6 +270,50 @@ Running `box setup manager` again keeps the token files that exist, including on
 `box setup cloudflare`, so moving from the Worker only changes each host's `url`. Delete them first
 to make new ones.
 
+### Moving the manager
+
+A new manager starts empty. Two things the old one held exist nowhere else, so box copies them
+(#529): the pause on cloud launches, and the host notes.
+
+- **To Cloudflare** (`box setup cloudflare` when `controller.json` names another manager): the
+  Worker answers as soon as it is deployed, so setup copies both as its last step and says what
+  it carried. It makes new tokens, so it can't try again later: if the old manager is down then,
+  setup says nothing was carried.
+- **To a host** (`box setup manager` with a new `--url`): the new manager doesn't answer until
+  its host is set up by hand, so setup writes the old one into `controller.json` as
+  `previous_url` and names the next step. Once `/v1/health` answers, `box setup carry` copies
+  both and removes the record; `box setup carry --dry-run` reads both managers and writes
+  nothing. Leave the old manager running until then. Setup keeps the token files, so the same
+  pair opens both; if you deleted them to make new ones, the old manager refuses the new pair
+  and only `--forget` goes on.
+
+While `previous_url` stands, cloud launches stop: the pause is about money, and until the carry
+the new manager can't say whether one was set. If the old manager is gone for good,
+`box setup carry --forget` drops the record without copying; pause cloud launches again if they
+were paused.
+
+The carry never overwrites. A pause is only ever set, never cleared, and a host that already
+has notes on the new manager keeps them. The protocol stamps each write with the time it
+arrives, so carried notes keep who wrote each part and show the day of the carry; a log entry
+has its own date put in front of its text when that fits in an entry's 500 characters. A host's
+notes have a size cap, and those dates need room: a log already at the cap leaves its oldest
+entries behind, and the carry says how many. If a write for a host fails, the carry says so
+and stops short of removing the record. When some of that host's notes had already arrived, a
+second carry leaves the host alone, since it now has notes on the new manager.
+
+A second move before the carry still carries from the first manager. What was written to the
+one in between is not read.
+
+Not carried, and not needed: each host's last state (a host pushes again once its `boxd.json`
+names the new manager), the request count, the notes' earlier versions, and controls waiting in
+a Worker's queue (press them again if a host hadn't taken them).
+
+Each host still learns the new URL by hand, one `controller` block per host, because box can't
+write a host's `/etc/agent-box`. The carry ends with the hosts in `hosts.json` that the new
+manager hasn't heard from lately: the ones still to change, and any already changed that are off
+or asleep. Until a host is changed, the pause button on its dashboard writes to the old manager,
+where box no longer looks.
+
 The cloud pause is kept in `/var/lib/agent-box/cloud-pause.json`, and host notes (#478) in
 `/var/lib/agent-box/notes.json`. `"pause_file"` and `"notes_file"` in the `manager` block move
 them, but only to somewhere under `/var/lib/agent-box`, the one place boxd can write. Moving
