@@ -210,7 +210,20 @@ function checkDialog() {
 }
 
 function confirmDialog({ title, body, action, danger = true, run, valid = () => true, goneText = "That changed while the dialog was open." }) {
-  // The opener is found again by its data-key on close: a redraw may have replaced it.
+  let close = () => {};
+  const go = h("button", { class: "btn btn-sm " + (danger ? "btn-danger" : "btn-primary"), onclick: () => (close(), run()) }, action);
+  const scrim = h(
+    "div",
+    { class: "scrim", onclick: (e) => e.target === scrim && close() },
+    h("div", { class: "dialog", role: "alertdialog", "aria-modal": "true", "aria-labelledby": "dlg-t" }, h("h2", { id: "dlg-t" }, title), h("p", null, body), h("div", { class: "dialog-actions" }, h("button", { class: "btn btn-sm btn-ghost", onclick: () => close() }, "Keep it"), go)),
+  );
+  close = openDialog(scrim, valid, goneText);
+  go.focus();
+}
+
+// Shows scrim as the open dialog, closed by Escape, and returns its close. On close the focus goes
+// back to what opened it, found again by its data-key, since a redraw may have replaced it.
+function openDialog(scrim, valid, goneText) {
   const opener = document.activeElement?.closest?.("[data-key]")?.dataset.key;
   const close = () => {
     scrim.remove();
@@ -222,18 +235,12 @@ function confirmDialog({ title, body, action, danger = true, run, valid = () => 
   const onKey = (e) => {
     if (e.key === "Escape") close();
   };
-  const go = h("button", { class: "btn btn-sm " + (danger ? "btn-danger" : "btn-primary"), onclick: () => (close(), run()) }, action);
-  const scrim = h(
-    "div",
-    { class: "scrim", onclick: (e) => e.target === scrim && close() },
-    h("div", { class: "dialog", role: "alertdialog", "aria-modal": "true", "aria-labelledby": "dlg-t" }, h("h2", { id: "dlg-t" }, title), h("p", null, body), h("div", { class: "dialog-actions" }, h("button", { class: "btn btn-sm btn-ghost", onclick: close }, "Keep it"), go)),
-  );
   dialog?.close();
   hideTip(); // a tap on the button that opened it showed its hint, which would sit on the dialog
   document.addEventListener("keydown", onKey);
   document.body.append(scrim);
   dialog = { close, valid, goneText };
-  go.focus();
+  return close;
 }
 
 // A box is one generation of a name: the box of that name made at createdAt. Controls send it,
@@ -319,6 +326,46 @@ async function deleteBox(b) {
 // A box control's key: two hosts' boxes can share a name.
 function boxKeyOf(what, b) {
   return what + "-" + b.machine + "/" + b.name;
+}
+
+// Publishes port of box b to the tailnet, or closes it for 0 (#460), as box expose does.
+function setPort(b, port) {
+  act(boxKeyOf("port", b), () => post("/api/boxes/" + encodeURIComponent(b.name) + "/port", { port, createdAt: b.createdAt }, b.machine), (box) => box?.name && S.boxes.set(box.machine + "/" + box.name, box));
+}
+
+// Asks which port of b to publish. Its own dialog, outside the view, so a redraw doesn't take what
+// is typed.
+function portDialog(b) {
+  const input = h("input", { type: "text", inputmode: "numeric", maxlength: 5, placeholder: "5173", "aria-label": "Port in the box", autocomplete: "off", spellcheck: "false" });
+  const err = h("p", { class: "row-error", role: "alert", hidden: true });
+  const submit = (e) => {
+    e.preventDefault();
+    const raw = input.value.trim();
+    const port = Number(raw);
+    if (!/^[0-9]+$/.test(raw) || port < 1 || port > 65535) {
+      err.textContent = "A port is a number from 1 to 65535.";
+      err.hidden = false;
+      input.focus();
+      return;
+    }
+    close();
+    setPort(b, port);
+  };
+  const scrim = h(
+    "div",
+    { class: "scrim", onclick: (e) => e.target === scrim && close() },
+    h(
+      "form",
+      { class: "dialog", role: "dialog", "aria-modal": "true", "aria-labelledby": "dlg-t", novalidate: true, onsubmit: submit },
+      h("h2", { id: "dlg-t" }, "Publish a port of " + b.name),
+      h("p", null, "It gets an https address on this host's tailnet name, which only the owners' tailnet logins can open. The service has to listen on the box's network address, not only on localhost: ", h("code", null, "vite --host"), ", for one."),
+      h("label", { class: "field port-field" }, input),
+      err,
+      h("div", { class: "dialog-actions" }, h("button", { class: "btn btn-sm btn-ghost", type: "button", onclick: () => close() }, "Cancel"), h("button", { class: "btn btn-sm btn-primary", type: "submit" }, "Publish")),
+    ),
+  );
+  const close = openDialog(scrim, () => sameBox(b), "The box was deleted while the dialog was open.");
+  input.focus();
 }
 
 function extendBox(b, hours) {
@@ -659,15 +706,43 @@ function boxRow(b, full) {
   return open ? [row, boxDetail(b, job)] : row;
 }
 
-// A box's published port (#190, docs/ports.md), read-only: the address on this host's tailnet
-// name, which only the PC's owner can open. box expose <box> off closes it. On Cloudflare the page
-// isn't on the box's host, so it says the port is published without a link.
+// A box's published port (#190, docs/ports.md): the address on this host's tailnet name, which
+// only the PC's owner can open. On Cloudflare the page isn't on the box's host, so it says the port
+// is published without a link. The box's row, opened on Boxes, publishes and closes it (#460).
 function published(b) {
-  if (!b.publicPort) return null;
-  const tip = "Port " + b.port + " of this box, published to the tailnet. Only the PC's owner can open it; box expose " + b.name + " off closes it.";
+  if (!b.publicPort || !b.port) return null;
+  const tip = "Port " + b.port + " of this box, published to the tailnet. Only the PC's owner can open it. " + (S.cloud ? "The PC's own dashboard closes it." : "Open the box's row on Boxes to close it.");
   const key = "box-" + b.name + "-port";
   if (S.cloud) return h("span", hint(tip, { class: "num" }, key), "port " + b.port + " published");
-  return h("a", hint(tip, { class: "num", href: "https://" + location.hostname + ":" + b.publicPort + "/", target: "_blank", rel: "noopener noreferrer" }, key), "port " + b.port + " published");
+  return h("a", hint(tip, { class: "num", href: portAddress(b), target: "_blank", rel: "noopener noreferrer" }, key), "port " + b.port + " published");
+}
+
+function portAddress(b) {
+  return "https://" + location.hostname + ":" + b.publicPort + "/";
+}
+
+// A box's published port in its opened row (#460, docs/ports.md): where it answers and Close, or
+// Publish a port. On Cloudflare the controls show, disabled, as the PC's own (control()).
+function portLine(b) {
+  const key = boxKeyOf("port", b);
+  const host = S.cloud ? undefined : b.machine;
+  let what;
+  let btn = null;
+  if (b.port && b.publicPort) {
+    const down = b.state === "running" ? "" : " It answers once the box runs again.";
+    what = S.cloud
+      ? ["Port " + b.port + " is published on the PC's tailnet name." + down]
+      : ["Port " + b.port + (down ? " is published at " : " answers at "), h("a", { href: portAddress(b), target: "_blank", rel: "noopener noreferrer", class: "num", "data-key": key + "-link" }, portAddress(b)), ", for the owners' tailnet logins only." + down];
+  } else if (b.port) {
+    what = ["Port " + b.port + " is being published" + (b.state === "running" ? "…" : "; it answers once the box runs.")];
+  } else if (b.publicPort) {
+    what = ["Closing its port…"];
+  } else {
+    what = ["None. A port of this box, such as a dev server's, can answer at an https address on the tailnet."];
+    btn = control(key, hint("Asks for the port, then publishes it as box expose does.", { host, class: "btn btn-xs btn-outline", onclick: () => portDialog(b) }), "Publish a port");
+  }
+  if (b.port) btn = control(key, hint("Closes the address now; open requests are cut. Publishing again gives a new address.", { host, class: "btn btn-xs btn-outline", onclick: () => setPort(b, 0) }), "Close");
+  return h("div", { class: "box-port" }, h("p", null, ...what), btn);
 }
 
 // Boxes: a row opens in place (#184) to show what its box is doing, from the jobs the page already
@@ -811,6 +886,8 @@ function boxDetail(b, job) {
     h("p", { class: "box-detail-label" }, "Ran before"),
     before,
     err,
+    h("p", { class: "box-detail-label" }, "Published port"),
+    portLine(b),
   );
 }
 

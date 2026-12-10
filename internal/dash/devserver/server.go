@@ -34,6 +34,8 @@ type server struct {
 	applyAt time.Time     // when the tray picks up a mode request
 	cmds    *commandQueue // the controller's queue of the page's controls, in the controller scenario
 	name    string        // the fixture's own name for the machine, which a rename to "" goes back to
+
+	nextPort int // the last tailnet port handlePort gave out, past 7810, wrapping inside 7800-7899
 }
 
 // newest orders finished jobs as /api/jobs pages them: by startedAt, then key, newest first.
@@ -566,6 +568,32 @@ func (s *server) handleExtend(r *http.Request, body []byte) (int, any, error) {
 	}
 	t := from.Add(time.Duration(b.Hours) * time.Hour)
 	bx.ExpiresAt = &t
+	s.publish(dash.EventBox, *bx)
+	return http.StatusOK, *bx, nil
+}
+
+// handlePort publishes a box's port, or closes it for 0 (#460). boxd's ports loop opens the address
+// a few seconds later; here it answers at once, at the next port of the range.
+func (s *server) handlePort(r *http.Request, body []byte) (int, any, error) {
+	var b dash.PortBody
+	if err := decode(body, &b); err != nil {
+		return 0, nil, err
+	}
+	if b.Port < 0 || b.Port > 65535 {
+		return 0, nil, fail(http.StatusBadRequest, dash.CodeBadRequest, "port is 1 to 65535, or 0 to close it")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	i, err := s.thisBox(r.PathValue("name"), b.CreatedAt)
+	if err != nil {
+		return 0, nil, err
+	}
+	bx := &s.sc.State.Boxes[i]
+	bx.Port, bx.PublicPort = b.Port, 0
+	if b.Port != 0 {
+		s.nextPort = (s.nextPort + 1) % 90
+		bx.PublicPort = 7810 + s.nextPort
+	}
 	s.publish(dash.EventBox, *bx)
 	return http.StatusOK, *bx, nil
 }

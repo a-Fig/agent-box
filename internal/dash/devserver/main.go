@@ -119,6 +119,7 @@ func (s *server) routes() http.Handler {
 	api("POST /api/jobs/{key}/cancel", s.control(s.handleCancel))
 	api("POST /api/boxes/{name}/delete", s.control(s.handleDelete))
 	api("POST /api/boxes/{name}/extend", s.control(s.handleExtend))
+	api("POST /api/boxes/{name}/port", s.control(s.handlePort))
 	api("POST /api/refusals", s.control(s.handleRefusal))
 	api("POST /api/jobs/ended", s.control(s.handleJobEnded))
 	api("POST /api/updates/check", s.control(s.handleUpdatesCheck))

@@ -34,6 +34,7 @@ func (s *Server) controlRoutes(mux *http.ServeMux) {
 	mux.Handle("POST /api/jobs/{key}/cancel", control(http.HandlerFunc(s.cancelJob)))
 	mux.Handle("POST /api/boxes/{name}/delete", control(http.HandlerFunc(s.deleteBox)))
 	mux.Handle("POST /api/boxes/{name}/extend", control(http.HandlerFunc(s.extendBox)))
+	mux.Handle("POST /api/boxes/{name}/port", control(http.HandlerFunc(s.boxPort)))
 	mux.HandleFunc("GET /api/throwaway-pool", s.throwawayPool)
 	mux.Handle("POST /api/boxes/{name}/claim", control(http.HandlerFunc(s.claimThrowaway)))
 	mux.Handle("POST /api/boxes/{name}/evict-idle", control(http.HandlerFunc(s.evictThrowaway)))
@@ -264,6 +265,23 @@ func (s *Server) extendBox(w http.ResponseWriter, r *http.Request) {
 	writeControl(w, err, func() { writeJSON(w, 200, box) })
 }
 
+func (s *Server) boxPort(w http.ResponseWriter, r *http.Request) {
+	var b dash.PortBody
+	if !decode(w, r, &b) {
+		return
+	}
+	if b.CreatedAt.IsZero() {
+		writeError(w, http.StatusBadRequest, dash.CodeBadRequest, "createdAt names the box")
+		return
+	}
+	if b.Port < 0 || b.Port > 65535 {
+		writeError(w, http.StatusBadRequest, dash.CodeBadRequest, "port is 1 to 65535, or 0 to close it")
+		return
+	}
+	box, err := s.W.SetBoxPort(r.Context(), r.PathValue("name"), b.CreatedAt, b.Port, s.device(r))
+	writeControl(w, err, func() { writeJSON(w, 200, box) })
+}
+
 // controlError is a control that can't be applied, with its status and code.
 type controlError struct {
 	status int
@@ -291,6 +309,64 @@ var (
 	errNameNew = &controlError{http.StatusConflict, dash.CodeGone, "the box of that name is another one now"}
 	errEnded   = &controlError{http.StatusConflict, dash.CodeNotRunning, "the job has already ended"}
 )
+
+// SetBoxPort sets the port a box asks to publish (jobrun.PortKey), as box expose does, or takes it
+// off for port 0 (#460). The ports loop opens or closes it within seconds (docs/ports.md); the box
+// it returns asks for the new port, and its publicPort follows once that is done.
+func (w *Watcher) SetBoxPort(ctx context.Context, name string, createdAt time.Time, port int, by string) (dash.Box, error) {
+	b, err := w.boxFor(name, createdAt)
+	if err != nil {
+		return b, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, controlTimeout)
+	defer cancel()
+	val := ""
+	if port != 0 {
+		val = itoa(port)
+	}
+	var replaced, stopping bool
+	wrote, err := w.Incus.SetConfigIf(ctx, name, func(in Instance) map[string]string {
+		replaced = !in.CreatedAt.Equal(createdAt)
+		stopping = jobrun.IdleStopReserved(in.Config) || jobrun.DeleteReserved(in.Config, w.Now())
+		if replaced || stopping {
+			return nil
+		}
+		return map[string]string{jobrun.PortKey: val}
+	})
+	if err != nil {
+		return b, err
+	}
+	if replaced {
+		return b, errNameNew
+	}
+	if stopping {
+		return b, &controlError{http.StatusConflict, dash.CodeStopping, "the box is being stopped or deleted"}
+	}
+	if !wrote {
+		return b, errBoxGone
+	}
+	action := "close port"
+	if port != 0 {
+		action = "publish port " + val
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.record(record{Type: recControl, Control: &controlRec{Action: action, Target: name, By: by}})
+	if cur, ok := w.boxes[name]; ok && cur.CreatedAt.Equal(createdAt) {
+		if cur.Port != port {
+			cur.Port = port
+			// A port asked for now answers only once the loop has opened it.
+			if port != 0 {
+				cur.PublicPort = 0
+			}
+			w.boxes[name] = cur
+			w.emit(dash.Event{Name: dash.EventBox, Data: cur})
+		}
+		return cur, nil
+	}
+	b.Port = port
+	return b, nil
+}
 
 // RequestMode writes user.agent-box.mode-request and announces the machine
 // with it pending.
