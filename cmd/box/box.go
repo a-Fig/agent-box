@@ -988,10 +988,12 @@ func (a *App) renewSetup(ctx context.Context, box, job string) (until time.Time,
 // another run has taken over its setup since. The check and the write are two
 // commands, so a run can take the setup over between them and have its
 // expiry set back. That can't get its box evicted: what protects a box during
-// setup is the setup key's deadline, which this write leaves alone, and the
-// reaper (expiry.go), the idle stop (idle.go) and the queue's room taking
-// (sched.go's idleRepo) all skip a box whose setup deadline is ahead. Once
-// that run's job starts, the reaper sees it running and keeps the box.
+// setup is the setup key's deadline, which this write leaves alone. In a
+// custom project the guards that read it are box's own eviction when a launch
+// is short of room (idleRepoWindow, stillIdle) and the reaper
+// (internal/boxd/expiry.go), which both skip a box whose setup deadline is
+// ahead. Once that run's job starts, confirmProtection gives the box the job
+// expiry, and a box with a running job has no ended job to be evicted for.
 func (a *App) restoreExpiry(ctx context.Context, box, job, prior string) {
 	ctx, cancel := a.probeCtx(ctx)
 	defer cancel()
@@ -1353,10 +1355,13 @@ func (a *App) runOnHost(ctx context.Context, o RunOpts, sz mode.Size, targetHost
 	origSz := sz
 	if !o.New {
 		// ensureBox reserves a stopped box's setup before it starts it, which
-		// gives a custom-project box the 24-hour expiry: the expiry a failed
-		// upload puts back is the one the box was listed with (#323).
-		if a.Project != mode.Project && inst != nil && inst.Status != "Running" {
-			prior = inst.Config[expiresKey]
+		// gives a custom-project box the 24-hour expiry, so the expiry a failed
+		// upload puts back is read now, from the box as it is (#323). The
+		// listing can be stale, or predate another run's launch of the box.
+		if a.Project != mode.Project {
+			if raw, err := a.incusOK(setupCtx, "config", "get", a.target(box), expiresKey); err == nil {
+				prior = strings.TrimSpace(raw)
+			}
 		}
 		actual, paused, err := a.ensureBox(setupCtx, box, box+"."+id, inst, sz, o.Size, checkOrigin, originKey)
 		var have existingBoxSize
