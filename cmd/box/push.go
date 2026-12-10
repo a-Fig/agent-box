@@ -43,6 +43,8 @@ import (
 //	                 end, or by
 //	                 box_cancel. Until it exists the end is still owed.
 //	<job>.paused     the watcher already pushed the paused message
+//	<job>.superseded a later run of the same command whose push tells this
+//	                 job's end instead (push_supersede.go)
 //
 //	<job>.result     the exit code and output tail box read, pushed or not
 //	                 (recordEnd), so box_job can give them after the box has gone
@@ -597,6 +599,7 @@ func (a *App) startWatchRecord(info jobMeta, job string, host *jobLocator, gpu, 
 		a.warn("box: warning: no push for " + job + ": " + err.Error())
 		return false
 	}
+	a.supersede(rec)
 	return true
 }
 
@@ -659,6 +662,9 @@ func (a *App) safetyNet(skip string) string {
 			continue
 		}
 		if end, ok := target.readJobEnd(id, ".ended", rec.Host != nil); ok {
+			if a.heldBySupersede(job) {
+				continue // a newer run's push tells it
+			}
 			if end.Lost {
 				lines = append(lines, fmt.Sprintf("%s lost (exit 75)", job))
 			} else {
@@ -697,7 +703,7 @@ func (a *App) pruneWatchRecord(job string) {
 	if err := retryInUse(func() error { return os.Remove(a.statePath(job, ".json")) }); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return
 	}
-	for _, ext := range []string{".watch", ".ended", ".sending", ".notified", ".paused", ".pauses", ".pauseseen", ".nudged", ".wake", ".watchlog", ".result", ".log"} {
+	for _, ext := range []string{".watch", ".ended", ".sending", ".notified", ".paused", ".superseded", ".pauses", ".pauseseen", ".nudged", ".wake", ".watchlog", ".result", ".log"} {
 		os.Remove(a.statePath(job, ext))
 	}
 }
@@ -1498,7 +1504,7 @@ func (a *App) probe(ctx context.Context, id jobID) probeResult {
 // marker is made only after t3 accepted the push; a send under way holds the
 // .sending lease so a restarted watcher doesn't send alongside it.
 func (a *App) deliver(ctx context.Context, rec jobRecord, end jobEnd) error {
-	if a.exists(rec.Job, ".notified") {
+	if a.exists(rec.Job, ".notified") || a.heldBySupersede(rec.Job) {
 		return nil
 	}
 	token, err := a.acquireLease(ctx, rec.Job, ".sending", sendLease)
@@ -1512,10 +1518,12 @@ func (a *App) deliver(ctx context.Context, rec jobRecord, end jobEnd) error {
 	if a.exists(rec.Job, ".notified") || a.waitForHook(ctx, rec) {
 		return nil // the agent has it, from box_job or mid-turn from the hook
 	}
-	if err := a.send(ctx, rec.Thread, endMessage(rec, a.withPauses(rec.Job, end))); err != nil {
+	msg, folded := a.pushMessage(rec, end)
+	if err := a.send(ctx, rec.Thread, msg); err != nil {
 		return err // .ended stays, so box_* results keep offering it
 	}
 	a.markNotified(rec.Job, "watcher")
+	a.markFolded(rec.Job, folded)
 	return nil
 }
 

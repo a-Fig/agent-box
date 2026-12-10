@@ -98,7 +98,7 @@ func (a *App) Hook(stdin io.Reader, out io.Writer) {
 	baseDir := a.t3BaseDir()
 	for _, e := range ents {
 		job, ok := strings.CutSuffix(e.Name(), ".ended")
-		if !ok || have[job+".notified"] || !have[job+".json"] {
+		if !ok || have[job+".notified"] || !have[job+".json"] || a.heldBySupersede(job) {
 			continue
 		}
 		rec, err := a.readWatchRecord(job)
@@ -118,7 +118,8 @@ func (a *App) Hook(stdin io.Reader, out io.Writer) {
 		if !ok {
 			continue
 		}
-		msgs, jobs = append(msgs, endMessage(rec, a.withPauses(rec.Job, end))), append(jobs, job)
+		msg, folded := a.pushMessage(rec, end)
+		msgs, jobs = append(msgs, msg), append(append(jobs, job), folded...)
 	}
 	// Claude Code drops a hook's output at its timeout (5s, set by join). A
 	// hook this slow says nothing, so it can't mark an end it may not deliver.
