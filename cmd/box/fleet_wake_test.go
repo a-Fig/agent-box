@@ -107,11 +107,11 @@ func TestStatusShowsAnAsleepHost(t *testing.T) {
 		t.Fatalf("writeFleet:\n%s\nwant:\n%s", out.String(), want)
 	}
 
-	// The selected host's runtime is still asked, for the report's own advice; its row is asleep.
+	// As the default host it is asked nothing either, and the report's advice says why.
 	a, incus = wakeTestApp(t, st, nil)
 	s = a.probeFleet(context.Background(), "", []fleetHost{overflowLaptop()}, 0, 1)
-	if !s.Hosts[0].Asleep || s.Reachable || *incus == 0 {
-		t.Fatalf("selected: row %+v, report reachable %v, %d Incus calls", s.Hosts[0], s.Reachable, *incus)
+	if !s.Hosts[0].Asleep || s.Available || s.Advice != "unavailable: laptop is asleep (runtime off)" || *incus != 0 {
+		t.Fatalf("selected: row %+v, report %+v, %d Incus calls", s.Hosts[0], s, *incus)
 	}
 }
 
@@ -198,6 +198,13 @@ func TestConnectionsShowAnAsleepHost(t *testing.T) {
 	list := a.connections(context.Background())
 	if list.Error != "" || len(list.Connections) == 0 {
 		t.Fatalf("connections = %+v", list)
+	}
+	// The page takes a waker out by sending its field empty.
+	if _, err := a.connectionsCall(context.Background())("set", `{"kind":"pc","name":"laptop","values":{"wake":""}}`); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := a.configuredHosts(); err != nil || got[0].Wake != "" || !got[0].overflow() {
+		t.Fatalf("after the page emptied the waker: %+v, %v", got, err)
 	}
 	if c := list.Connections[0]; c.Name != "laptop" || c.State != "asleep" || c.Line != "Asleep · runtime off" || c.Values["wake"] != testWakeURL || c.Values["role"] != roleOverflow {
 		t.Fatalf("laptop = %+v", c)

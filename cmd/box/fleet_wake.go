@@ -14,10 +14,6 @@ import (
 // that a waker that doesn't answer still leaves time to ask the host's Incus.
 const wakeProbeTimeout = 2 * time.Second
 
-type roundTrip func(*http.Request) (*http.Response, error)
-
-func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
-
 // wakeState asks an overflow host's waker for its runtime's state (#439). ok is false when
 // the host has no waker or the waker doesn't answer: the host is then probed as any other,
 // so a machine that is off shows as unreachable. Asking never starts the runtime.
@@ -29,7 +25,7 @@ func (a *App) wakeState(ctx context.Context, host fleetHost) (st wake.State, ok 
 	defer cancel()
 	c := wake.Client{URL: host.Wake}
 	if a.HTTP != nil {
-		c.HTTP = &http.Client{Transport: roundTrip(a.HTTP)}
+		c.HTTP = &http.Client{Transport: roundTripFunc(a.HTTP)}
 	}
 	st, err := c.State(ctx)
 	return st, err == nil
@@ -55,11 +51,23 @@ func asleepWhy(st wake.State) string {
 // asleepRow is an asleep host's line in box hosts and box status: what its waker said, with
 // nothing asked of its runtime.
 func asleepRow(host fleetHost, st wake.State, now time.Time) fleetHostStatus {
-	since := st.Since
-	return fleetHostStatus{
+	row := fleetHostStatus{
 		Name: host.Name, Remote: host.Remote, Project: host.Project, Priority: host.Priority, Role: host.Role,
-		Reachable: true, Asleep: true, Runtime: st.Runtime, RuntimeSince: &since, RuntimeReason: st.Reason,
+		Reachable: true, Asleep: true, Runtime: st.Runtime, RuntimeReason: st.Reason,
 		Machine: st.Machine, now: now,
+	}
+	if !st.Since.IsZero() {
+		row.RuntimeSince = &st.Since
+	}
+	return row
+}
+
+// asleepReport stands in for the default host's own report when it is asleep: its runtime is
+// asked nothing, like any asleep host's.
+func asleepReport(host fleetHost, st wake.State) StatusReport {
+	return StatusReport{
+		Remote: host.Remote, Reachable: true, MaxBoxes: -1, SlotsFree: -1,
+		Advice: fmt.Sprintf("unavailable: %s is %s", host.Name, asleepWhy(st)),
 	}
 }
 
@@ -71,7 +79,7 @@ func asleepLine(host fleetHostStatus) string {
 	if host.RuntimeReason != "" {
 		b.WriteString(" (" + host.RuntimeReason + ")")
 	}
-	if host.RuntimeSince != nil && !host.RuntimeSince.IsZero() && host.now.After(*host.RuntimeSince) {
+	if host.RuntimeSince != nil && host.now.After(*host.RuntimeSince) {
 		d := host.now.Sub(*host.RuntimeSince)
 		if d >= time.Minute {
 			d = d.Round(time.Minute)

@@ -112,11 +112,11 @@ func (a *App) probeFleetWithMode(ctx context.Context, dir string, hosts []fleetH
 			}
 			app.Remote, app.Project = host.Remote, host.Project
 			app.Warn = func(string) {}
-			// An asleep overflow host's row is what its waker said. Only the selected host's
-			// runtime is still asked, for the report's own advice.
-			st, hasWaker := app.wakeState(hostCtx, host)
-			asleep := hasWaker && st.Asleep()
-			if asleep && i != selected {
+			// An asleep overflow host's row is what its waker said: its runtime is asked nothing.
+			if st, ok := app.wakeState(hostCtx, host); ok && st.Asleep() {
+				if i == selected {
+					current = asleepReport(host, st)
+				}
 				if i < visible {
 					rows[i] = asleepRow(host, st, app.clock())
 				}
@@ -139,10 +139,6 @@ func (a *App) probeFleetWithMode(ctx context.Context, dir string, hosts []fleetH
 				current = s
 			}
 			if i >= visible {
-				return
-			}
-			if asleep {
-				rows[i] = asleepRow(host, st, app.clock())
 				return
 			}
 			row := fleetHostStatus{

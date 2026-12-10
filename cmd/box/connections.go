@@ -151,6 +151,9 @@ func (a *App) connections(ctx context.Context) connList {
 		switch {
 		case row.Asleep:
 			c.State, c.Line = "asleep", "Asleep · runtime "+row.Runtime
+			if row.RuntimeReason != "" {
+				c.Line += ": " + row.RuntimeReason
+			}
 		case !row.Reachable || row.Error != "":
 			c.State, c.Line = "down", "Not answering"
 			if row.Error != "" {
@@ -351,7 +354,7 @@ func (a *App) changeHost(ctx context.Context, name string, c hostChange) error {
 		case *c.Wake != "" && !overflow:
 			return fmt.Errorf("%s is always-on: --wake applies to an overflow host (--role overflow)", name)
 		case *c.Wake != "" && !validCloudEndpoint(*c.Wake):
-			return errors.New("--wake must be an https:// URL without credentials, query or fragment")
+			return errors.New("--wake must be an https:// URL (or http:// on loopback) without credentials, query or fragment")
 		}
 	}
 	if len(runner) == 0 && c.Paused == nil && c.Priority == nil && c.Role == nil && c.Wake == nil {
@@ -624,7 +627,8 @@ func (a *App) connectionsCall(ctx context.Context) func(op, arg string) (any, er
 			}
 			args := []string{"set", req.Name}
 			for _, f := range k.Options {
-				if v, ok := req.Values[f.Flag]; ok && strings.TrimSpace(v) != "" {
+				// An emptied text field is sent, as the way to take its value out.
+				if v, ok := req.Values[f.Flag]; ok && (strings.TrimSpace(v) != "" || f.Type == "text") {
 					args = append(args, "--"+f.Flag+"="+strings.TrimSpace(v))
 				}
 			}
