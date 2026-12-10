@@ -502,6 +502,12 @@ func TestBoxJobFromAnotherSessionMakesTheWatcherQuiet(t *testing.T) {
 	if b, _ := os.ReadFile(e.a.statePath(job, ".notified")); string(b) != "box_job in thread thread-2" {
 		t.Errorf(".notified = %q", b)
 	}
+	if !strings.Contains(text, "is thread thread-1's run, and this read stops its push: pass the result on") {
+		t.Errorf("the reader wasn't told to pass the result on:\n%s", text)
+	}
+	if text, _ := e.call(t, "box_job", map[string]any{"id": job}); strings.Contains(text, "pass the result on") {
+		t.Errorf("a second read warned again:\n%s", text)
+	}
 	e.a.Getenv = getenv
 	if err := e.a.Watch(context.Background(), job); err != nil || e.push.count() != 0 {
 		t.Errorf("watch pushed after another session read the result: %v, %d", err, e.push.count())

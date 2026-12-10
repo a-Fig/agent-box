@@ -429,21 +429,29 @@ func (a *App) exists(job, ext string) bool {
 // for, or another one, such as a subagent's thread or a later session (#515).
 // The agent has the details, so the watcher needn't push them again, and box
 // job deletes a throwaway at once, so a later push would say a box is kept
-// that is gone (#76). A duplicate turn costs more than a result seen only in
-// another session: the push's own session still gets it in safetyNet's line
-// until then, and box_job gives it whole. A read from a person's terminal, with
-// no thread, leaves the push to go. If the watcher pushed it in the same
-// moment, the agent gets it twice.
+// that is gone (#76). A duplicate turn costs more than a relayed result, but
+// nothing else tells the push's own session once another one has read it
+// (safetyNet skips a notified job), so a reader in another thread is told to
+// pass the result on. A read from a person's terminal, with no thread, leaves
+// the push to go. If the watcher pushed it in the same moment, the agent gets
+// it twice.
 func (a *App) markRead(job string, r JobResult, err error, who string) {
 	if err != nil || r.State != stateDone || a.StateDir == "" || a.thread() == "" {
 		return
 	}
 	rec, err := a.readWatchRecord(job)
-	if err == nil && rec.inProfile(a.t3BaseDir()) {
-		if rec.Thread != a.thread() {
-			who += " in thread " + a.thread()
-		}
+	if err != nil || !rec.inProfile(a.t3BaseDir()) {
+		return
+	}
+	if rec.Thread == "" || rec.Thread == a.thread() {
 		a.markNotified(job, who)
+		return
+	}
+	claimed, err := a.claimBy(job, ".notified", who+" in thread "+a.thread())
+	if err != nil {
+		a.warn("box: warning: recording that " + job + " was delivered: " + err.Error())
+	} else if claimed {
+		a.warn("box: " + job + " is thread " + rec.Thread + "'s run, and this read stops its push: pass the result on if that thread needs it.")
 	}
 }
 
