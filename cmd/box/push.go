@@ -476,7 +476,7 @@ func (a *App) acquireLease(ctx context.Context, job, ext string, ttl time.Durati
 	if a.leaseHeld(job, ext) {
 		return "", errLeaseHeld
 	}
-	if err := os.Remove(a.statePath(job, ext)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+	if err := retryInUse(func() error { return os.Remove(a.statePath(job, ext)) }); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return "", err
 	}
 	token := strconv.Itoa(os.Getpid()) + "-" + strconv.FormatInt(time.Now().UnixNano(), 36)
@@ -500,7 +500,7 @@ func (a *App) renewLease(job, ext, token string, ttl time.Duration) bool {
 	if t, _, ok := a.readLease(job, ext); !ok || t != token {
 		return false
 	}
-	return writeFile(a.statePath(job, ext), []byte(a.leaseText(token, ttl))) == nil
+	return retryInUse(func() error { return writeFile(a.statePath(job, ext), []byte(a.leaseText(token, ttl))) }) == nil
 }
 
 func (a *App) releaseLease(job, ext, token string) {
@@ -510,7 +510,7 @@ func (a *App) releaseLease(job, ext, token string) {
 	}
 	defer lock.Close()
 	if t, _, ok := a.readLease(job, ext); ok && t == token {
-		os.Remove(a.statePath(job, ext))
+		retryInUse(func() error { return os.Remove(a.statePath(job, ext)) })
 	}
 }
 
@@ -662,7 +662,12 @@ func (a *App) pruneWatchRecord(job string) {
 	if a.leaseHeld(job, ".watch") || a.leaseHeld(job, ".sending") {
 		return
 	}
-	for _, ext := range []string{".json", ".watch", ".ended", ".sending", ".notified", ".paused", ".pauses", ".pauseseen", ".nudged", ".watchlog", ".result"} {
+	// The record goes first, and if a reader keeps it, nothing else does: a
+	// record left without its .notified would look owed and be watched again.
+	if err := retryInUse(func() error { return os.Remove(a.statePath(job, ".json")) }); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return
+	}
+	for _, ext := range []string{".watch", ".ended", ".sending", ".notified", ".paused", ".pauses", ".pauseseen", ".nudged", ".watchlog", ".result"} {
 		os.Remove(a.statePath(job, ext))
 	}
 }
