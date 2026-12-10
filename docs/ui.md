@@ -99,7 +99,10 @@ answers, the window goes to it (2026-11-24).
 
 **Overview**, the first screen, answering "what's happening on my PC right now":
 - each machine (today the PC; later guest hosts, #8): its mode (Full, Shared or My PC), a mode
-  request waiting to be applied, what fits now (`box status`'s room), the caps against what is allocated, and whether the tray is alive;
+  request waiting to be applied, what fits now (`box status`'s room), the caps against what is allocated, and whether the tray is alive. A host where boxd
+  doesn't run in WSL (`noTray`), such as a Linux server from `provision/setup-host.sh`, has no
+  tray by design: the page says its mode is fixed, with no mode switch and no "nothing is
+  enforcing" warning. A PC whose tray stopped or never started still warns (#379);
 - the fleet in one line: its CPUs and memory, what boxes use of them, and what is open to agents
   (#294). On Cloudflare it leaves out hosts not heard from for 3 minutes, whose readings are as old
   as their last report. It counts the machines themselves, while the card's Box CPUs and Box memory
@@ -123,6 +126,18 @@ pending request, headless, or nothing enforcing). Every host is a PC today; clou
 one place that knows the kinds. Its foot, as Murmur's, holds the connection and the Settings
 button, and a notice that opens a host's page when its builds have been out of step past the
 2-hour warning. A release that is only out gets no notice: both builds install it within the hour.
+
+**Connections** (`#connections`, #410, 2026-12-09), the last entry under Fleet: everything box
+runs on, and adding, changing or removing it. What box runs on is the laptop's (`hosts.json`,
+token files, the `modal` and `wrangler` CLIs), not the PC's, so the page does this only in
+`box app`'s window, whose `window.boxConnections(op, arg)` binding runs `box setup` and
+`box hosts set|remove` on the laptop (`cmd/box/connections.go`) and returns what they printed. Each
+form is a command's flags, drawn from `connKinds` in that file, so a new kind of host is one entry
+there plus its setup command. Today Modal connects from the page; the PC and the fleet controller
+show their setup instructions, and every host can be changed (priority, and a runner's limits and
+pause) or removed. Secrets go to `box setup` on stdin and never come back to the page. In a browser
+tab, the page lists the hosts it knows and the commands. Where the fleet manager runs (#357) may
+move some of this later.
 
 **A host's page** (`#fleet/<id>`, #289) holds everything the page knows about one host: its
 name, which the pencil beside it changes (#291), the mode switch, caps and room (the card
@@ -152,8 +167,10 @@ from before #329 sends no `updates`, and its row isn't shown.
 - box-hours by size;
 - what agents use boxes for: jobs by kind (see Use cases below);
 - the busiest repos and agents;
-- how long passed and failed jobs take (average, p10, p50, p90 and p99, or the longest job when
-  there are under 100), by result, size, repo or kind, and the median per repo;
+- how long passed and failed jobs take: a box plot (p10–p90 whiskers, p25–p75 box, p50 median,
+  average, and p1 and p99, or the shortest and longest job when there are under 100) on a log or
+  linear scale, figures only for the median and the two ends and the rest on hover over each part,
+  with a toggle back to the figures table, by result, size, repo or kind, and the median per repo;
 - how full each size gets: its jobs' CPU and RAM at p50 and p90, how many filled them, and how many
   would fit the next size down, without jobs that shared a box or that boxd read too little of;
 - how each size's boxes spend their time, the room they hold with no job, and how much of that
@@ -436,7 +453,7 @@ controller, which counts the minute from when it queued the control, is the one 
 | `GET /api/jobs?repo=&agent=&kind=&machine=&result=&since=&until=&box=&uid=&created=&q=&before=&limit=` | `{jobs, more, last}`: finished jobs from history, newest first. `repo` is the URL or its last element, `agent` the session, `box` with `machine`, `uid` and `created` (its `createdAt`) one box: its jobs as above, and `last`, the one of them that ended last (400 without all four), `q` a substring of the reason, the command or the branch (each field on its own), with both sides lower-cased by Go's `strings.ToLower` (Unicode's simple mapping, code point by code point; the page folds the same way), `since` and `until` (RFC 3339) the jobs that started in `[since, until)`, which History's charts open, `limit` 1 to 200 (50). Jobs are ordered by `startedAt` and then key, newest first, and `before` is the last job's key: the page after it. Start times have one-second resolution, so a time alone would skip jobs that started together. `more` says there are more. |
 | `GET /api/jobs/{key}` | one `Job`, running or from history, for a job the page has let go |
 | `GET /api/jobs/{key}/log?offset=` | `{offset, data, eof, paused}`, at most 64KiB per call, cut at a UTF-8 character's start. `offset` is where to ask next. `eof` means nothing more for now. For a finished job whose original box is stopped, boxd reads the file in place and returns `stopped: true` and `logBytes`. `stopped=1` requests only stopped files, with an optional byte `limit` and `dataBase64` when the exact bytes aren't valid UTF-8. Once the box is gone, the page shows the kept `tail`. |
-| `GET /api/history?range=day\|week\|month` | `{range, buckets, segments, queued, previous, runTimes, sizeUse, boxTime}`, where each bucket is `{start, jobs: {byResult, byKind, byRepo, byAgent}, boxHours: {bySize}, refusals: {byWhy}, medianSeconds: {byRepo}, memUsed, memSamples, memCap, queued}`, oldest first. A day has 24 hourly buckets, a week 7 daily ones and a month 30, each a UTC day. `queued` is the range's `{jobs, started, medianWaitSeconds, p90WaitSeconds}`, from the waits themselves rather than the buckets' figures. `previous` is `{byResult, boxHours, refused, queued}` added up over the span just before, cut where now falls in this one (at 18:00, a day's `previous` runs to 18:00 the day before), for the page's change against it. `jobs` counts by start; `memUsed` is the mean of the minute samples and `memSamples` how many there were. A bucket without samples has `memSamples` 0: no data, not no use. `runTimes` (mean, p10, p50, p90, p99 and max, in all and by result, size, repo and kind) and `sizeUse` (how much of each size its jobs used) come from the range's passed and failed jobs, not from its buckets, since a percentile can't be rebuilt from theirs. `boxTime` is each size's seconds working, at low CPU, idle, frozen and stopped, from the minute samples, and how much of its idle and stopped time passed while jobs were queued (`internal/dash/summary.go`); `boxTimeSince` is set when that covers only part of the range. The mode timeline is `segments: [{start, end, mode}]`. |
+| `GET /api/history?range=day\|week\|month` | `{range, buckets, segments, queued, previous, runTimes, sizeUse, boxTime}`, where each bucket is `{start, jobs: {byResult, byKind, byRepo, byAgent}, boxHours: {bySize}, refusals: {byWhy}, medianSeconds: {byRepo}, memUsed, memSamples, memCap, queued}`, oldest first. A day has 24 hourly buckets, a week 7 daily ones and a month 30, each a UTC day. `queued` is the range's `{jobs, started, medianWaitSeconds, p90WaitSeconds}`, from the waits themselves rather than the buckets' figures. `previous` is `{byResult, boxHours, refused, queued}` added up over the span just before, cut where now falls in this one (at 18:00, a day's `previous` runs to 18:00 the day before), for the page's change against it. `jobs` counts by start; `memUsed` is the mean of the minute samples and `memSamples` how many there were. A bucket without samples has `memSamples` 0: no data, not no use. `runTimes` (mean, min, p1, p10, p25, p50, p75, p90, p99 and max, in all and by result, size, repo and kind) and `sizeUse` (how much of each size its jobs used) come from the range's passed and failed jobs, not from its buckets, since a percentile can't be rebuilt from theirs. `boxTime` is each size's seconds working, at low CPU, idle, frozen and stopped, from the minute samples, and how much of its idle and stopped time passed while jobs were queued (`internal/dash/summary.go`); `boxTimeSince` is set when that covers only part of the range. The mode timeline is `segments: [{start, end, mode}]`. |
 | `POST /api/machine/history` | `{days}`, one of 30, 90, 180 or 365. 200 with the `Machine`. Fewer days than before deletes what is older after the next poll, so the page asks first. |
 | `POST /api/mode` | `{mode}`. 202 with the `Machine`, its `modeRequested` set until the tray applies it. |
 | `POST /api/jobs/{key}/cancel` | 200 with the `Job`, ended with exit 130 |
@@ -502,6 +519,7 @@ controller, which counts the minute from when it queued the control, is the one 
   - My PC, with a job paused and two jobs queued;
   - full, with refusals and three jobs queued;
   - tray down;
+  - no tray: a Linux server, whose mode stays Shared;
   - headless: nobody logged on, the headless enforcer holding Full, a mode request waiting for the
     tray;
   - a lost job;

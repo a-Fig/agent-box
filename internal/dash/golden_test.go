@@ -100,6 +100,9 @@ func TestScenariosShowTheirCase(t *testing.T) {
 	if m := get("headless").State.Machines[0]; m.Enforcer != dash.EnforcerHeadless || !m.TrayAlive(goldenNow) || m.Mode != dash.ModeFull || m.ModeRequested == nil {
 		t.Errorf("headless: %+v", m)
 	}
+	if m := get("no-tray").State.Machines[0]; !m.NoTray || m.TrayLastSeen != nil || m.Enforcer != "" || m.Tray != nil || m.Mode != dash.ModeShared {
+		t.Errorf("no-tray: %+v", m)
+	}
 	if m := get("busy").State.Machines[0]; m.Enforcer != dash.EnforcerTray {
 		t.Errorf("busy's enforcer is %q", m.Enforcer)
 	}

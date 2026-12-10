@@ -33,6 +33,7 @@ type Watcher struct {
 	MachineName string
 	WSLMemory   func() int64  // bytes the distro's VM holds; nil reads 0
 	HasGPU      func() bool   // whether this host can give a box a GPU; nil reads false
+	NoTray      bool          // no tray can run here (not WSL), so the mode stays as set: Machine.NoTray
 	Version     *dash.Version // this boxd's build, shown as Machine.Boxd; nil if unknown
 	Logf        func(format string, args ...any)
 	// Queue is the waiting jobs (docs/queue.md); nil runs without one.
@@ -64,6 +65,7 @@ type Watcher struct {
 	noRoom       map[string]time.Time // queued job -> not before (noRoomBackoff)
 	promoting    map[string]bool      // box -> a claimed job's expiry write is in flight
 	started      map[string]dash.Job  // queued jobs started, until a scan sees them
+	recentOrigin map[string]string    // repo box -> originKey launched since last fresh poll (#380)
 	lastIns      []Instance
 	lastProj     Project
 	cpu          map[string]cpuMark
@@ -98,6 +100,7 @@ func (w *Watcher) init() {
 	w.useMarks, w.boxAggs, w.jobAggs = map[string]useMark{}, map[string]*boxAgg{}, map[string]*useAgg{}
 	w.died, w.qview = map[string]time.Time{}, map[string]dash.Job{}
 	w.noRoom, w.started = map[string]time.Time{}, map[string]dash.Job{}
+	w.recentOrigin = map[string]string{}
 	w.promoting = map[string]bool{}
 	w.machine = dash.Machine{ID: w.MachineID, Name: w.MachineName, Boxd: w.Version, Config: HostConfig(false)}
 	jobs, boxes := w.Hist.Open()
@@ -207,6 +210,9 @@ func (w *Watcher) Poll(ctx context.Context) {
 		w.sample(now, ins, boxes)
 	}
 	w.lastIns, w.lastProj = ins, proj
+	if !w.startDone.After(now) {
+		clear(w.recentOrigin)
+	}
 	w.schedule(now, ins)
 }
 
@@ -649,7 +655,7 @@ func incusTrue(v string) bool {
 func (w *Watcher) applyMachine(now time.Time, ins []Instance, proj Project, boxes map[string]dash.Box) {
 	cfg := proj.Config
 	m := dash.Machine{ID: w.MachineID, Name: w.MachineName, Reachable: true, Mode: cfg[mode.ProjectModeKey],
-		Boxd: w.Version, Config: HostConfig(w.HasGPU != nil && w.HasGPU())}
+		Boxd: w.Version, Config: HostConfig(w.HasGPU != nil && w.HasGPU()), NoTray: w.NoTray}
 	// A GPU box needs the device and the project's say-so, as box's own check reads it: "block"
 	// refuses, and so does an unset key on a restricted project, where Incus defaults it to block.
 	blocked := cfg[gpuProjectKey] == "block" || (cfg[gpuProjectKey] == "" && incusTrue(cfg["restricted"]))

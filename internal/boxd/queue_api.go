@@ -59,7 +59,7 @@ func (s *Server) enqueue(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, dash.CodeBadRequest, `the second part must be "bundle"`)
 		return
 	}
-	it, err := s.W.Queue.Add(req, part, s.W.Now())
+	it, err := s.W.AddQueued(req, part, s.W.Now())
 	switch {
 	case errors.Is(err, errQueueFull):
 		writeError(w, http.StatusInsufficientStorage, dash.CodeQueueFull, err.Error())

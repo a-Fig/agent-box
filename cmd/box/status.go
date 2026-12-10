@@ -12,6 +12,7 @@ import (
 
 	"github.com/a-Fig/agent-box/internal/controller"
 	"github.com/a-Fig/agent-box/internal/dash"
+	"github.com/a-Fig/agent-box/internal/jobrun"
 	"github.com/a-Fig/agent-box/internal/mode"
 	"github.com/a-Fig/agent-box/internal/version"
 )
@@ -69,36 +70,40 @@ type RepoBox struct {
 // strictCaps so failed Incus cap reads never masquerade as unlimited caps, and
 // sets gpuRequest when inspecting GPU reclaimability via inspectGPUBox.
 type hostProbeOpts struct {
-	repoName   string
-	gpuRequest bool
-	exceptGPU  string
-	strictCaps bool
+	repoName      string
+	checkOrigin   bool
+	repoOriginKey string
+	gpuRequest    bool
+	exceptGPU     string
+	strictCaps    bool
 }
 
 // hostStatusProbe holds the typed facts gathered from one Incus host so Status
 // and fleet target probing share a single inspection path without parsing
 // display strings.
 type hostStatusProbe struct {
-	report           StatusReport
-	insts            []instance
-	resources        map[string]projectResource // Incus allocation counters from a strict probe
-	keptThrowaways   []instance                 // already verified idle via keptThrowawayConfig + hasEndedJob
-	hasGPU           bool
-	gpuHolders       []string // names of GPU boxes currently holding the GPU
-	repoBox          *instance
-	repoBoxThrowaway bool
+	report             StatusReport
+	insts              []instance
+	resources          map[string]projectResource // Incus allocation counters from a strict probe
+	keptThrowaways     []instance                 // already verified idle via keptThrowawayConfig + hasEndedJob
+	hasGPU             bool
+	gpuHolders         []string // names of GPU boxes currently holding the GPU
+	repoBox            *instance
+	repoBoxThrowaway   bool
+	repoBoxOtherOrigin bool
 }
 
 // Status reports the PC's state and, when dir is in a git repo, the repo's
 // box and its running jobs. An unreachable PC is included in the report.
 func (a *App) Status(ctx context.Context, dir string) (s StatusReport) {
-	var repoName string
+	var repoName, originKey string
 	if dir != "" {
 		if rp, err := openRepo(ctx, a.R, dir); err == nil {
 			repoName = rp.Name
+			originKey = rp.OriginKey
 		}
 	}
-	p := a.probeHostStatus(ctx, hostProbeOpts{repoName: repoName})
+	p := a.probeHostStatus(ctx, hostProbeOpts{repoName: repoName, checkOrigin: repoName != "", repoOriginKey: originKey})
 	s = p.report
 	s.Update = behind(a.StateDir, version.Tag)
 	if !s.Reachable {
@@ -259,11 +264,20 @@ func (a *App) probeHostStatus(ctx context.Context, opts hostProbeOpts) hostStatu
 
 	var repoBox *instance
 	repoBoxThrowaway := false
+	repoBoxOtherOrigin := false
 	if opts.repoName != "" {
 		repoBox = find(insts, opts.repoName)
 	}
 	if repoBox != nil {
 		repoBoxThrowaway = repoBox.Config[throwawayKey] == "true"
+		if !repoBoxThrowaway && opts.checkOrigin {
+			if have := repoBox.Config[jobrun.RepoOriginKey]; have != "" && have != opts.repoOriginKey {
+				repoBoxOtherOrigin = true
+				repoBox = nil
+			}
+		}
+	}
+	if repoBox != nil {
 		s.RepoBox = &RepoBox{Name: repoBox.Name, Size: mode.SizeOf(repoBox.Config).Name, Status: repoBox.Status, Expires: repoBox.Config[expiresKey], Running: []JobInfo{}}
 		if repoBox.Status == "Running" {
 			jobs, err := a.boxJobs(ctx, repoBox.Name)
@@ -278,14 +292,15 @@ func (a *App) probeHostStatus(ctx context.Context, opts hostProbeOpts) hostStatu
 		}
 	}
 	return hostStatusProbe{
-		report:           s,
-		insts:            insts,
-		resources:        resources,
-		keptThrowaways:   keptThrowaways,
-		hasGPU:           hasGPU,
-		gpuHolders:       gpuHolders,
-		repoBox:          repoBox,
-		repoBoxThrowaway: repoBoxThrowaway,
+		report:             s,
+		insts:              insts,
+		resources:          resources,
+		keptThrowaways:     keptThrowaways,
+		hasGPU:             hasGPU,
+		gpuHolders:         gpuHolders,
+		repoBox:            repoBox,
+		repoBoxThrowaway:   repoBoxThrowaway,
+		repoBoxOtherOrigin: repoBoxOtherOrigin,
 	}
 }
 

@@ -77,7 +77,12 @@ exit "$status"`, secs, Shq("exec 2>&4 3>&- 4>&-\n"+cmd))
 // job currently owns /work/<repo>, both for box pull.
 // ref names the snapshot in the bundle (refs/agent-box/<ref>). Jobs on the
 // same repo in the same box take turns (flock), since they share the
-// checkout. The payload runs without the lock's FD, so a background child it
+// checkout. A job that has to wait says so in its log, naming the job that
+// holds the checkout and again whenever that changes, then says when it
+// starts, so a wait doesn't read as a hung command with an empty log (#408).
+// It polls the lock each second rather than blocking on it: flock isn't
+// first come, first served either way, and a poll can see the owner change.
+// The payload runs without the lock's FD, so a background child it
 // leaves behind can't keep holding the lock.
 //
 // The payload reaches the wrapper as its first argument and is run with eval,
@@ -99,7 +104,16 @@ func StartScript(root, job, ref, repo, payload string) string {
 export `+digest.JobVar+`=%[2]s
 echo "$$" > %[2]s.pid.tmp && mv %[2]s.pid.tmp %[2]s.pid || exit 1
 exec 9>%[1]s/.box/%[3]s.lock
-flock 9 || exit 1
+__box_ahead=
+until flock -n 9; do
+  __box_owner=$(cat %[1]s/.box/%[3]s.checkout 2>/dev/null)
+  if [ "$__box_owner" != "$__box_ahead" ]; then
+    echo "box: waiting for ${__box_owner:-another job} to finish: runs on this repo's box take turns. Its timeout starts when the command does. new: true (box run --new) runs alongside on a throwaway box."
+    __box_ahead=$__box_owner
+  fi
+  sleep 1
+done
+[ -n "$__box_ahead" ] && echo "box: the checkout is free; starting."
 echo %[5]s > %[1]s/.box/%[3]s.checkout.tmp && mv %[1]s/.box/%[3]s.checkout.tmp %[1]s/.box/%[3]s.checkout || exit 1
 if git init -q %[1]s/%[3]s && cd %[1]s/%[3]s &&
    git fetch -q %[2]s.bundle refs/agent-box/%[4]s &&
