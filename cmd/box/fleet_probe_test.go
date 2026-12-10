@@ -17,9 +17,19 @@ import (
 	"github.com/a-Fig/agent-box/internal/mode"
 )
 
-// respondHealthyProject handles Incus project get / project info for a healthy
+// respondHealthyProject handles Incus project list / get / info for a healthy
 // host whose unset keys return exit 0 with an empty string (as real Incus does).
 func respondHealthyProject(cmd Cmd, keys map[string]string, infoJSON string) (Result, bool) {
+	if len(cmd.Args) >= 5 && cmd.Args[2] == "project" && cmd.Args[3] == "list" {
+		cfg := map[string]string{}
+		for k, v := range keys {
+			if v != "" {
+				cfg[k] = v
+			}
+		}
+		b, _ := json.Marshal([]map[string]any{{"name": cmd.Args[1], "config": cfg}})
+		return Result{Stdout: string(b)}, true
+	}
 	if len(cmd.Args) >= 5 && cmd.Args[2] == "project" && cmd.Args[3] == "get" {
 		key := cmd.Args[5]
 		return Result{Stdout: keys[key] + "\n"}, true
@@ -204,16 +214,15 @@ func TestProbeFleetCandidateTimeoutIsolation(t *testing.T) {
 		var boxdCalled atomic.Bool
 		a := newApp()
 		a.R = fleetTestRunner(func(ctx context.Context, cmd Cmd) (Result, error) {
-			switch cmd.Args[len(cmd.Args)-1] {
-			case "json":
+			switch strings.Join(cmd.Args[2:4], " ") {
+			case "list pc:":
 				return Result{Stdout: "[]"}, nil
-			case "user.agent-box.mode":
-				return Result{Stdout: "full"}, nil
-			case gpuKey:
-				return Result{Stdout: "allow"}, nil
-			case "limits.instances":
+			case "project info": // connected, then the host stops answering
 				<-ctx.Done()
 				return Result{}, ctx.Err()
+			}
+			if res, ok := respondHealthyProject(cmd, keys, ""); ok {
+				return res, nil
 			}
 			return Result{Code: 1}, nil
 		})
@@ -269,7 +278,8 @@ func TestProbeFleetCandidateFailedCapReadFailsClosed(t *testing.T) {
 		// limits.instances, limits.cpu, limits.memory genuinely unset
 	}
 
-	for _, failTarget := range []string{mode.ProjectModeKey, gpuKey, "limits.instances", "limits.cpu", "limits.memory", "info"} {
+	// The project's config is one read (list), its allocation counters another (info).
+	for _, failTarget := range []string{"list", "info"} {
 		t.Run("EOF on "+failTarget, func(t *testing.T) {
 			var brokenBoxdCalls atomic.Int32
 			a := newApp()
@@ -279,8 +289,7 @@ func TestProbeFleetCandidateFailedCapReadFailsClosed(t *testing.T) {
 					return Result{Stdout: "[]"}, nil
 				}
 				if len(cmd.Args) >= 5 && cmd.Args[2] == "project" && strings.HasPrefix(cmd.Args[4], "broken:") {
-					if (cmd.Args[3] == "info" && failTarget == "info") ||
-						(cmd.Args[3] == "get" && len(cmd.Args) >= 6 && cmd.Args[5] == failTarget) {
+					if cmd.Args[3] == failTarget {
 						return Result{Code: 1, Stderr: "Error: EOF"}, nil
 					}
 					if res, ok := respondHealthyProject(cmd, healthyKeys, "{}"); ok {

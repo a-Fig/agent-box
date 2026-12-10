@@ -93,7 +93,7 @@ func runSetup(ctx context.Context, a *App, args []string, stdin io.Reader) int {
 			fmt.Fprint(a.Err, setupUsage)
 			return 2
 		}
-		err = a.setupManager(o)
+		err = a.setupManager(ctx, o)
 	case "-h", "--help", "help":
 		fmt.Fprint(a.Out, setupUsage)
 		return 0

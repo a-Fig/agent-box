@@ -791,13 +791,14 @@ func TestFleetRunCLIPinningAndBoxGuard(t *testing.T) {
 	}
 }
 
-func TestMCPBoxRunFleetWatcherAndSchemaUnchanged(t *testing.T) {
-	// Agent tool input schema must NOT expose host on box_run (#163).
+func TestMCPBoxRunFleetWatcherAndSchema(t *testing.T) {
+	// box_run exposes host: Tyler asked for agents to pin a run (#445, #536),
+	// which #163 had kept to the CLI.
 	for _, tl := range tools {
 		if tl.Name == "box_run" {
 			props := tl.InputSchema["properties"].(map[string]any)
-			if _, hasHost := props["host"]; hasHost {
-				t.Fatal("box_run MCP schema must not expose host")
+			if _, hasHost := props["host"]; !hasHost {
+				t.Fatal("box_run MCP schema must expose host")
 			}
 		}
 	}
@@ -1366,4 +1367,39 @@ func TestUserRunQueuesOnlyWhereBoxdCarriesUser(t *testing.T) {
 	if err != nil || r.State != stateQueued || r.Host != "current" || len(old.enqueued) != 0 || len(current.enqueued) != 1 || !current.enqueued[0].User {
 		t.Fatalf("user run = %+v, %v (old %d, current %d)\n%s", r, err, len(old.enqueued), len(current.enqueued), out)
 	}
+}
+
+// box_run's host pins a run as --host does (#536): it goes only to that host,
+// over another's warm repo box, and an unknown name lists the hosts.
+func TestMCPBoxRunHostPins(t *testing.T) {
+	alpha := &fakeFleetHost{
+		remote: "r1", project: mode.Project, mode: "full", queueCapable: true,
+		insts: []instance{{Name: "widget", Status: "Running", Config: map[string]string{mode.SizeKey: "medium"}}},
+	}
+	beta := &fakeFleetHost{remote: "r2", project: mode.Project, mode: "full", queueCapable: true, execStdout: "beta-pinned\n"}
+	ff := newFakeFleet(t, &fakeFleetHost{remote: "pc", project: mode.Project, mode: "full"}, alpha, beta)
+	ff.dashHosts["https://alpha.example.com"] = alpha
+	ff.dashHosts["https://beta.example.com"] = beta
+	hosts := []fleetHost{
+		{Name: "alpha", Remote: "r1", Project: mode.Project, DashboardURL: "https://alpha.example.com", Priority: 5},
+		{Name: "beta", Remote: "r2", Project: mode.Project, DashboardURL: "https://beta.example.com"},
+	}
+	a, _, repoDir := fleetDispatchTestApp(t, ff, hosts)
+	call := func(host string) (string, bool) {
+		b, _ := json.Marshal(map[string]any{"name": "box_run", "arguments": map[string]any{
+			"dir": repoDir, "command": "echo beta-pinned", "reason": "Pin this run to beta over alpha.", "host": host, "push": false}})
+		res := callTool(context.Background(), a, b, nil)
+		isErr, _ := res["isError"].(bool)
+		return res["content"].([]map[string]any)[0]["text"].(string), isErr
+	}
+	text, isErr := call("beta")
+	if isErr || len(alpha.startJobs) != 0 || len(beta.startJobs) != 1 || !strings.Contains(text, "beta-pinned") {
+		t.Fatalf("pinned box_run: alpha=%d beta=%d err=%v\n%s", len(alpha.startJobs), len(beta.startJobs), isErr, text)
+	}
+	t.Log("\n" + text)
+	text, _ = call("missing")
+	if !strings.Contains(text, `host "missing" is not configured (available: alpha, beta)`) || len(alpha.startJobs) != 0 {
+		t.Fatalf("unknown host: alpha=%d\n%s", len(alpha.startJobs), text)
+	}
+	t.Log("\n" + text)
 }

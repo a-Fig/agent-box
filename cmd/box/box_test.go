@@ -108,6 +108,19 @@ func (f *fakePC) Run(ctx context.Context, c Cmd) (Result, error) {
 		b, _ := json.Marshal(f.insts)
 		return Result{Stdout: string(b)}, nil
 	case "project":
+		if args[1] == "list" {
+			cfg := map[string]string{}
+			for k, v := range f.project {
+				if k != "info" && v != "" {
+					cfg[k] = v
+				}
+			}
+			if f.mode != "" {
+				cfg["user.agent-box.mode"] = f.mode
+			}
+			b, _ := json.Marshal([]map[string]any{{"name": "default"}, {"name": "agents", "config": cfg}})
+			return Result{Stdout: string(b)}, nil
+		}
 		if args[1] == "info" {
 			return Result{Stdout: f.project["info"]}, nil
 		}

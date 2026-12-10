@@ -158,7 +158,7 @@ func resolveFleetTargets(defaultHost fleetHost, configured []fleetHost, pinnedHo
 		if pin == name {
 			return []fleetHost{defaultHost}, true, nil
 		}
-		return nil, false, fmt.Errorf("host %q is not configured", pin)
+		return nil, false, fmt.Errorf("host %q is not configured (available: %s)", pin, name)
 	}
 	if pin == "" {
 		if explicitBox != "" {
