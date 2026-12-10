@@ -41,6 +41,9 @@ type Watcher struct {
 	// Priority is this host's scheduling priority reported in /api/state
 	// (higher wins; nil when unset).
 	Priority *int
+	// Overflow is set on an overflow host (boxd.json's role): a finished box
+	// is kept overflowKeep, not the always-on times (#439).
+	Overflow bool
 	// Whois names the device at a tailnet address, for the history; nil uses
 	// the login.
 	Whois func(ctx context.Context, ip string) string
@@ -106,7 +109,7 @@ func (w *Watcher) init() {
 	w.noRoom, w.started = map[string]time.Time{}, map[string]dash.Job{}
 	w.recentOrigin = map[string]string{}
 	w.promoting = map[string]bool{}
-	w.machine = dash.Machine{ID: w.MachineID, Name: w.MachineName, Boxd: w.Version, Config: HostConfig(false)}
+	w.machine = dash.Machine{ID: w.MachineID, Name: w.MachineName, Boxd: w.Version, Config: w.hostConfig(false)}
 	jobs, boxes := w.Hist.Open()
 	for _, j := range jobs {
 		w.live[j.Key] = &j
@@ -138,6 +141,7 @@ func (w *Watcher) Run(ctx context.Context, coolIdle bool) {
 			}
 		}
 		w.keepServices(ctx)
+		w.capOverflowExpiries(ctx)
 		if coolIdle {
 			w.coolIdleBoxes(ctx)
 		} else {
@@ -665,7 +669,7 @@ func incusTrue(v string) bool {
 func (w *Watcher) applyMachine(now time.Time, ins []Instance, proj Project, boxes map[string]dash.Box, keepControls bool) {
 	cfg := proj.Config
 	m := dash.Machine{ID: w.MachineID, Name: w.MachineName, Reachable: true, Mode: cfg[mode.ProjectModeKey],
-		Boxd: w.Version, Config: HostConfig(w.HasGPU != nil && w.HasGPU()), NoTray: w.NoTray}
+		Boxd: w.Version, Config: w.hostConfig(w.HasGPU != nil && w.HasGPU()), NoTray: w.NoTray}
 	// A GPU box needs the device and the project's say-so, as box's own check reads it: "block"
 	// refuses, and so does an unset key on a restricted project, where Incus defaults it to block.
 	blocked := cfg[gpuProjectKey] == "block" || (cfg[gpuProjectKey] == "" && incusTrue(cfg["restricted"]))

@@ -110,10 +110,7 @@ func (w *Watcher) reapInstance(ctx context.Context, selected Instance, dryRun bo
 		return err
 	}
 
-	ttl := idleTTL
-	if selected.Config[jobrun.ThrowawayKey] == "true" {
-		ttl = jobrun.EndedKeep
-	}
+	ttl := w.endedKeep(selected.Config)
 	// Use a recorded end when it covers the last setup. A leftover claim or
 	// an absent wrapper without a terminal record starts retention now.
 	if (managed || claim) && (end.IsZero() || (owner != "" && !ownerEnded)) {
