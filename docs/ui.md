@@ -134,7 +134,7 @@ token files, the `modal` and `wrangler` CLIs), not the PC's, so the page does th
 `box hosts set|remove` on the laptop (`cmd/box/connections.go`) and returns what they printed. Each
 form is a command's flags, drawn from `connKinds` in that file, so a new kind of host is one entry
 there plus its setup command. Today Modal connects from the page; the PC and the fleet controller
-show their setup instructions, and every host can be changed (priority, and a runner's limits and
+show their setup instructions, and every host can be changed (priority, a PC's role, and a runner's limits and
 pause) or removed. Secrets go to `box setup` on stdin and never come back to the page. In a browser
 tab, the page lists the hosts it knows and the commands. Where the fleet manager runs (#357) may
 move some of this later.

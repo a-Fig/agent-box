@@ -302,7 +302,7 @@ func TestHostsSetRole(t *testing.T) {
 		t.Fatalf("hosts.json: %v", top)
 	}
 	got, err := a.configuredHosts()
-	if err != nil || len(got) != 2 || !got[1].overflow() || got[0].overflow() {
+	if err != nil || len(got) != 2 || !got[1].overflow() || got[0].overflow() || got[1].Priority != overflowPriority {
 		t.Fatalf("configured: %+v, %v", got, err)
 	}
 	if c := run(context.Background(), a, []string{"hosts", "set", "den", "--role", "always-on"}, nil); c != 0 {
@@ -310,6 +310,9 @@ func TestHostsSetRole(t *testing.T) {
 	}
 	if _, hosts := readHostsJSON(t, dir); hosts[1]["role"] != nil {
 		t.Fatalf("always-on left a role: %v", hosts[1])
+	}
+	if got, err := a.configuredHosts(); err != nil || got[1].overflow() || got[1].Priority != 0 {
+		t.Fatalf("after always-on: %+v, %v", got, err)
 	}
 	errb.Reset()
 	if c := run(context.Background(), a, []string{"hosts", "set", "den", "--role", "spare"}, nil); c != 1 || !strings.Contains(errb.String(), "--role must be") {

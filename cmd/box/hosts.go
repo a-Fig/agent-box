@@ -37,6 +37,9 @@ type fleetHost struct {
 // roleOverflow is the role of a host its owner set aside for overflow (#439).
 const roleOverflow = "overflow"
 
+// roleAlwaysOn is the default role spelled out, as --role and the page name it.
+const roleAlwaysOn = "always-on"
+
 // overflowPriority is an overflow host's priority when hosts.json sets none: below a cloud
 // host's default -1, so the list goes PC, Modal, then the overflow host (#439, Tyler's
 // 2026-12-10 call that the priority list is absolute). An explicit priority always wins.
@@ -102,6 +105,9 @@ func (a *App) readHosts(path, configDir string) ([]fleetHost, error) {
 			Mode:         strings.TrimSpace(raw.Mode),
 			ControllerID: strings.TrimSpace(raw.ControllerID),
 			Role:         strings.TrimSpace(raw.Role),
+		}
+		if host.Role == roleAlwaysOn {
+			host.Role = "" // the default, as --role always-on writes it
 		}
 		if host.Role != "" && (host.Role != roleOverflow || host.Kind != "") {
 			return nil, fmt.Errorf("%s: host %d role must be %q, on a PC, or left out (always-on)", path, i+1, roleOverflow)
