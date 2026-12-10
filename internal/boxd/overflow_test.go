@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/a-Fig/agent-box/internal/dash"
 	"github.com/a-Fig/agent-box/internal/jobrun"
 	"github.com/a-Fig/agent-box/internal/mode"
 )
@@ -104,7 +105,7 @@ func TestOverflowHostShortensFinishedBoxes(t *testing.T) {
 	if n := len(r.f.expirySets); n != len(shortened) {
 		t.Errorf("%d expiry writes for %d boxes: %v", n, len(shortened), r.f.expirySets)
 	}
-	if c := r.w.hostConfig(false); c.KeptAfterJob != 300 || c.IdleExpiry != 300 {
+	if c := r.w.hostConfig(false); c.KeptAfterJob != 300 || c.IdleExpiry != int(idleTTL/time.Second) {
 		t.Errorf("overflow host reports keeping a box %ds and %ds", c.KeptAfterJob, c.IdleExpiry)
 	}
 }
@@ -221,7 +222,9 @@ func TestLoadConfigRole(t *testing.T) {
 		`{"role":"overflow "}`:     "error",
 		`{"priority":3,"role":""}`: "",
 	} {
-		os.WriteFile(p, []byte(body), 0o644)
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
 		c, err := LoadConfig(p)
 		if (want == "error") != (err != nil) || (err == nil && c.Role != want) {
 			t.Errorf("%s: role %q, err %v", body, c.Role, err)
@@ -242,5 +245,48 @@ func TestOverflowCapLosesToARunTakingTheBox(t *testing.T) {
 	r.w.capOverflowExpiries(context.Background())
 	if in, _ := r.f.instance("taken"); in.Config[jobrun.ExpiresKey] != next || len(r.f.expirySets) != 0 {
 		t.Fatalf("the new run's expiry was overwritten: %+v, writes %v", in.Config, r.f.expirySets)
+	}
+}
+
+// Two jobs on one box: the one that started first ends last. The keep counts
+// from that end, which is the one the reaper reads from the exit files.
+func TestOverflowCapCountsFromTheLastEnd(t *testing.T) {
+	r := newQueueRig(t, map[string]string{"user.agent-box.mode": "full"})
+	r.w.Overflow = true
+	now := r.c.now()
+	in := idleFinished(t, r, "two", now.Add(-4*time.Minute), false) // started 5 minutes ago
+	started, ended, exit := now.Add(-10*time.Minute), now.Add(-time.Minute), 0
+	id := started.UTC().Format("20060102-150405") + "-a000"
+	first := dash.Job{Key: dash.JobKey("two", id, started), ID: id, Box: "two", BoxUID: boxUID(in), Machine: "pc",
+		State: dash.JobDone, Exit: &exit, StartedAt: started, EndedAt: &ended}
+	if err := r.w.Hist.Record(record{Type: recJobEnd, At: ended, Job: &first}); err != nil {
+		t.Fatal(err)
+	}
+	r.f.set(func() {
+		r.f.jobs["two"] = append(r.f.jobs["two"], fakeJob{name: "two." + id, state: "done", exit: "0"})
+	})
+	r.poll()
+	r.w.capOverflowExpiries(context.Background())
+	got, _ := r.f.instance("two")
+	if want := ended.Add(overflowKeep).UTC().Format(time.RFC3339); got.Config[jobrun.ExpiresKey] != want {
+		t.Fatalf("expires %s, want %s (5 minutes after the last end)", got.Config[jobrun.ExpiresKey], want)
+	}
+}
+
+// Run is what calls the pass. One turn of its loop (the context is already
+// done, so it returns after the first) shortens a finished box on an overflow
+// host, and writes nothing on a host with no role.
+func TestRunCapsOnlyOnAnOverflowHost(t *testing.T) {
+	for _, overflow := range []bool{true, false} {
+		r := newQueueRig(t, map[string]string{"user.agent-box.mode": "full"})
+		r.w.Overflow = overflow
+		first := idleFinished(t, r, "done", r.c.now().Add(-time.Minute), false)
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		r.w.Run(ctx, false)
+		in, _ := r.f.instance("done")
+		if changed := in.Config[jobrun.ExpiresKey] != first.Config[jobrun.ExpiresKey]; changed != overflow {
+			t.Fatalf("overflow %v: expiry %s, was %s", overflow, in.Config[jobrun.ExpiresKey], first.Config[jobrun.ExpiresKey])
+		}
 	}
 }

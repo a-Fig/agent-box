@@ -81,13 +81,15 @@ shut down once its boxes are gone, so each of those minutes holds the owner's me
 nothing. With `"role": "overflow"` in `/etc/agent-box/boxd.json`, boxd keeps a box 5 minutes
 after its last job ended, a throwaway and a repo box alike.
 
-- `box` on the laptop doesn't know the host's role, and still writes the always-on expiry when
-  it reads a job's exit. boxd pulls it down on its next poll, a few seconds later, and the
-  reaper deletes the box once it passes, as it does on any host.
+- boxd writes the 5 minutes when it sees a job end. Whatever else wrote a longer expiry for that
+  end (an older `box`, which doesn't know the host's role, or the throwaway pool), boxd pulls
+  down on its next poll, a few seconds later. The reaper deletes the box once the expiry passes,
+  as it does on any host.
 - Only an expiry a job's end gave is shortened. A box with a job running or being set up, a
   service, and a claimed box keep theirs. A hold still stands: `box new`'s own time, or the
   dashboard's.
-- A second run inside the 5 minutes reuses the box, and gets a fresh 5 minutes when it ends.
+- A second run inside the 5 minutes can reuse a repo box or a pooled throwaway, and the box gets
+  a fresh 5 minutes when that run ends. The 5 minutes count from the last job to end on the box.
 - A run's files can be pulled for 5 minutes after it ends; its log and result stay in boxd's
   history. `box` still says a finished box is kept "up to 30 minutes", which is wrong on an
   overflow host until `box` reads the host's own figure.
@@ -95,7 +97,9 @@ after its last job ended, a throwaway and a repo box alike.
   the same as a job's, so it is shortened too. A hold isn't.
 - A host with no role, the PC included, behaves exactly as before: the keep times, what it
   reports, and the writes it makes are unchanged, and tests hold that.
-- The host reports the 5 minutes in its `/api/state` config (`idleExpiry`, `keptAfterJob`).
+- The host reports the 5 minutes in its `/api/state` config (`keptAfterJob`). A box launched
+  with no job yet keeps the 2 hours it gets anywhere.
+- Idle cooling still stops a finished box after 3 minutes, 2 minutes before it is deleted.
 
 ## What it costs while idle
 

@@ -34,21 +34,23 @@ func (w *Watcher) endedKeep(cfg map[string]string) time.Duration {
 	return idleTTL
 }
 
-// hostConfig is HostConfig with this host's own keep times.
+// hostConfig is HostConfig with this host's own keep time. IdleExpiry stays:
+// a box launched with no job yet still gets idleTTL, here too.
 func (w *Watcher) hostConfig(gpu bool) dash.Config {
 	c := HostConfig(gpu)
 	if w.Overflow {
-		c.IdleExpiry, c.KeptAfterJob = int(overflowKeep/time.Second), int(overflowKeep/time.Second)
+		c.KeptAfterJob = int(overflowKeep / time.Second)
 	}
 	return c
 }
 
 // capOverflowExpiries runs between polls on an overflow host, outside the
 // watcher lock. It pulls the expiry of each box whose last job has ended down
-// to that end plus overflowKeep. box and reapEnded write the always-on times
-// when a job ends, and box does so from the laptop without knowing the host's
-// role, so the cap is applied here, after them. The reaper deletes the box
-// once the expiry passes, and reads the box's jobs itself before it does.
+// to that end plus overflowKeep. reapEnded, the pool and an older box client
+// write the always-on times when a job ends (the client from the laptop,
+// without knowing the host's role), so the cap is applied here, after them.
+// The reaper deletes the box once the expiry passes, and reads the box's jobs
+// itself before it does.
 func (w *Watcher) capOverflowExpiries(ctx context.Context) {
 	if !w.Overflow {
 		return
@@ -107,8 +109,15 @@ func (w *Watcher) overflowCap(in Instance, now time.Time) (dash.Job, time.Time, 
 	if !ok {
 		return dash.Job{}, time.Time{}, false
 	}
+	// The keep runs from the last end on the box, as the reaper's does (it
+	// reads the newest exit file). An earlier job can end after the last one
+	// started, and counting from the wrong end had the two rewrite each other.
+	end := w.Hist.LatestEnd(in)
+	if end.Before(*j.EndedAt) {
+		end = *j.EndedAt
+	}
 	cur, err := time.Parse(time.RFC3339, in.Config[jobrun.ExpiresKey])
-	until := mode.Held(in.Config, j.EndedAt.Add(overflowKeep)).UTC().Truncate(time.Second)
+	until := mode.Held(in.Config, end.Add(overflowKeep)).UTC().Truncate(time.Second)
 	if err != nil || !cur.After(until) {
 		return dash.Job{}, time.Time{}, false
 	}
