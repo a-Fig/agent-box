@@ -77,7 +77,7 @@ func TestStartScriptPassesThePayloadAsOneArgument(t *testing.T) {
 
 func TestStartScriptRecordsCheckoutOwnerUnderLock(t *testing.T) {
 	got := StartScript("/work", "my-repo.20261125-120000-abcd", "20261125-120000-abcd", "my-repo", "true")
-	lockAt := strings.Index(got, "flock 9 || exit 1")
+	lockAt := strings.Index(got, "until flock -n 9; do")
 	ownerAt := strings.Index(got, "/work/.box/my-repo.checkout.tmp && mv /work/.box/my-repo.checkout.tmp /work/.box/my-repo.checkout")
 	gitAt := strings.Index(got, "git init -q /work/my-repo")
 	if lockAt < 0 || ownerAt < 0 || gitAt < 0 || !(lockAt < ownerAt && ownerAt < gitAt) {
@@ -104,13 +104,19 @@ func TestStartScriptSaysWhatItWaitsFor(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(box, "my-repo.checkout"), []byte("my-repo.20261125-110000-0001\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	// Hold the checkout's lock, as a running job does.
-	holder := exec.Command("flock", filepath.Join(box, "my-repo.lock"), "sleep", "30")
+	// Hold the checkout's lock, as a running job does. -o keeps it in flock
+	// itself, so killing flock frees it.
+	lock := filepath.Join(box, "my-repo.lock")
+	holder := exec.Command("flock", "-o", lock, "sleep", "30")
 	if err := holder.Start(); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { holder.Process.Kill(); holder.Wait() })
-	time.Sleep(200 * time.Millisecond)
+	for deadline := time.Now().Add(5 * time.Second); exec.Command("flock", "-n", lock, "true").Run() == nil; time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the holder never took the lock")
+		}
+	}
 
 	job := "my-repo.20261125-120000-abcd"
 	if out, err := exec.Command("bash", "-c", StartScript(root, job, "20261125-120000-abcd", "my-repo", "true")).CombinedOutput(); err != nil {
@@ -118,12 +124,26 @@ func TestStartScriptSaysWhatItWaitsFor(t *testing.T) {
 	}
 	t.Cleanup(func() { exec.Command("bash", "-c", CancelScript(root, job, 130, "")).Run() })
 	want := "box: waiting for my-repo.20261125-110000-0001 to finish: runs on this repo's box take turns."
-	var log []byte
-	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
-		log, _ = os.ReadFile(filepath.Join(box, job+".log"))
-		if strings.Contains(string(log), want) {
-			return
+	waitFor := func(want string) {
+		t.Helper()
+		var log []byte
+		for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
+			log, _ = os.ReadFile(filepath.Join(box, job+".log"))
+			if strings.Contains(string(log), want) {
+				return
+			}
 		}
+		t.Fatalf("the log should say %q; it has:\n%s", want, log)
 	}
-	t.Fatalf("the log should say what the job waits for; it has:\n%s", log)
+	waitFor(want)
+	// The owner changes while it waits, as when another waiting job won the
+	// lock: the log names the new one.
+	if err := os.WriteFile(filepath.Join(box, "my-repo.checkout"), []byte("my-repo.20261125-113000-0002\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	waitFor("box: waiting for my-repo.20261125-113000-0002 to finish")
+	// Once the checkout is free the log says the job starts, so a short run's
+	// tail doesn't end on the wait.
+	holder.Process.Kill()
+	waitFor("box: the checkout is free; starting.")
 }
