@@ -16,9 +16,11 @@ import (
 //	took 87s: queue 0s · box 31s (new) · sync 12s · command 44s
 //
 // queue shows only for a queued run, and wait (for the repo box's checkout)
-// only when there was one. Sync is the snapshot's upload and its checkout in
-// the box. A phase nothing measured shows as ?, and the total then counts only
-// what was measured. Empty when nothing was.
+// only when there was one. Sync is making and sending the snapshot (for a
+// queued run, only sending it from boxd) and checking it out in the box. The
+// total is the sum of the phases, not the wall clock from the call. A phase
+// nothing measured shows as ?, and the total then counts only what was
+// measured. Empty when nothing was.
 func timingLine(meta, times string) string {
 	var m jobMeta
 	if b, err := base64.StdEncoding.DecodeString(meta); err == nil {
@@ -55,7 +57,11 @@ func timingLine(meta, times string) string {
 		add("queue", s.Sub(q).Milliseconds(), qerr == nil && serr == nil && !s.Before(q), "")
 	}
 	if m.Setup != nil {
-		add("box", m.Setup.BoxMs, true, " ("+m.Setup.Box+")")
+		note := ""
+		if m.Setup.Box != "" {
+			note = " (" + m.Setup.Box + ")"
+		}
+		add("box", m.Setup.BoxMs, true, note)
 	} else {
 		add("box", 0, false, "")
 	}

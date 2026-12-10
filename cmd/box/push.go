@@ -1264,7 +1264,22 @@ func (a *App) follow(ctx context.Context, rec jobRecord, id jobID) (end jobEnd, 
 		case !ok:
 			return jobEnd{}, false
 		case out.end != nil:
-			return *out.end, true
+			// It ran and ended between two looks. boxd's record has the code;
+			// the kept box, while it lasts, has the digest, timing and tail.
+			e := *out.end
+			if !e.Dropped {
+				tail.reset()
+				if res, err := w.job(ctx, id, 0, source); err == nil && res.State == stateDone {
+					e.Timing = res.Timing
+					if e.Digest == "" {
+						e.Digest = res.Digest
+					}
+					if t := tail.lastLines(tailLines); t != "" {
+						e.Tail = t
+					}
+				}
+			}
+			return e, true
 		case !out.started.IsZero():
 			start = out.started // took counts the run, not the wait
 		}

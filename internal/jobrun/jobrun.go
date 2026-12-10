@@ -114,7 +114,7 @@ func StartScript(root, job, ref, repo, payload string) string {
 export `+digest.JobVar+`=%[2]s
 echo "$$" > %[2]s.pid.tmp && mv %[2]s.pid.tmp %[2]s.pid || exit 1
 exec 9>%[1]s/.box/%[3]s.lock
-__box_t0=${EPOCHREALTIME/./}
+__box_t0=${EPOCHREALTIME//[!0-9]/}
 __box_ahead=
 until flock -n 9; do
   __box_owner=$(cat %[1]s/.box/%[3]s.checkout 2>/dev/null)
@@ -125,18 +125,18 @@ until flock -n 9; do
   sleep 1
 done
 [ -n "$__box_ahead" ] && echo "box: the checkout is free; starting."
-__box_t1=${EPOCHREALTIME/./}
+__box_t1=${EPOCHREALTIME//[!0-9]/}
 echo %[5]s > %[1]s/.box/%[3]s.checkout.tmp && mv %[1]s/.box/%[3]s.checkout.tmp %[1]s/.box/%[3]s.checkout || exit 1
 if git init -q %[1]s/%[3]s && cd %[1]s/%[3]s &&
    git fetch -q %[2]s.bundle refs/agent-box/%[4]s &&
    git checkout -q --force --detach FETCH_HEAD && git clean -fdq &&
    { ! git rev-parse -q --verify FETCH_HEAD^ >/dev/null || git reset -q --soft FETCH_HEAD^; }; then
-  __box_t2=${EPOCHREALTIME/./}
+  __box_t2=${EPOCHREALTIME//[!0-9]/}
   (
     eval -- "$__box_payload"
   ) 9>&-
   code=$?
-  echo "$(( (__box_t1 - __box_t0) / 1000 )) $(( (__box_t2 - __box_t1) / 1000 )) $(( (${EPOCHREALTIME/./} - __box_t2) / 1000 ))" > %[2]s.times
+  [ -n "$__box_t0" ] && echo "$(( (__box_t1 - __box_t0) / 1000 )) $(( (__box_t2 - __box_t1) / 1000 )) $(( (${EPOCHREALTIME//[!0-9]/} - __box_t2) / 1000 ))" > %[2]s.times
 else
   echo "box: checkout failed" >&2
   code=1
