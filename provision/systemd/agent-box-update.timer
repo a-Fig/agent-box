@@ -2,9 +2,10 @@
 Description=agent-box: check hourly for a new stable boxd release
 
 [Timer]
-OnBootSec=15min
+# Soon after the distro starts, so a PC coming out of My PC updates before most runs reach it. No
+# random delay: it would put this check anywhere up to that much later.
+OnBootSec=2min
 OnUnitActiveSec=1h
-RandomizedDelaySec=5min
 Persistent=true
 
 [Install]

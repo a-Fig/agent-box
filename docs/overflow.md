@@ -144,8 +144,8 @@ is someone's own:
   distro's name, its drive and the owner's tailnet login (read from the distro), and a Scheduled
   Task starts `boxwake` at logon. The task has no window and no stored password; once started it
   runs until the machine restarts.
-- The certificate and update timers fire a minute or two after each start, not 10 and 15
-  minutes after boot: the distro is rarely up that long.
+- The certificate timer fires a minute after each start, not 10: the distro is rarely up that
+  long. The update timer fires after 2 minutes, as on every host.
 - The distro is shut down when setup ends (`wsl --terminate agents-overflow`).
 
 It needs 30 GB free on the drive that holds the distro, like the PC's install, and with the
