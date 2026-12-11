@@ -83,7 +83,7 @@ func (s *server) handlePriorities(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, controllerError{"bad_request", "The body needs hosts, an object of host IDs to priorities, and optionally a string by."})
 		return
 	}
-	now := s.now().UTC()
+	now := s.now().UTC().Truncate(time.Second) // as the Worker writes times
 	b.By, b.At = "owner@example.com", &now
 	s.mu.Lock()
 	s.sc.State.Priorities = &b

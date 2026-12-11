@@ -317,10 +317,21 @@ test("box app: a host that is off shows so where it can't be changed, and one th
   const { answer, puts } = app(saved, undefined, off);
   const page = await open(t, answer);
   await page.locator(".tier-loose").getByText("attic").waitFor();
-  assert.equal(await page.locator('[data-key="order-out-attic"]').count(), 0, "it isn't in the order");
+  assert.equal(await page.locator('[data-key="order-out-attic"], .tier-loose .tier-grip, .tier-loose .tier-move').count(), 0, "it isn't in the order, and where it belongs isn't known");
   await turn(page, "attic", "on");
   await page.locator(".tier-loose").waitFor({ state: "detached" });
   assert.deepEqual(puts, [{ id: "attic", off: false }]);
+});
+
+test("box app: a host that is off still says so while a command runs", async (t) => {
+  const { answer } = app(saved, undefined, { modal: { by: "owner", at: offAt } });
+  let release;
+  const page = await open(t, (op, arg) => (op === "remove" ? new Promise((r) => (release = () => r({ ok: true, log: "" }))) : answer(op, arg)));
+  await page.locator('[data-key="conn-remove-lab"]').click();
+  await page.getByRole("alertdialog").getByRole("button", { name: "Remove" }).click();
+  await page.getByText("Removing…").waitFor();
+  assert.equal(await page.locator(".host-off").count(), 1);
+  release();
 });
 
 test("the controller's page: a host turned off stays off over an older poll and a reload", async (t) => {
@@ -358,6 +369,27 @@ test("a PC's own dashboard: the order and On/Off are changed there, and other ta
   assert.deepEqual(await shown(other), await shown(page));
   await turn(page, "modal", "on");
   await offNow(other, "modal", false);
+
+  // Two quick moves: the first one's event doesn't undo the second here, and the other tab gets
+  // both, though the controller's times are whole seconds.
+  let release;
+  const held = new Promise((r) => (release = r));
+  let n = 0;
+  await page.route("**/api/fleet/priorities", async (route) => {
+    const res = await route.fetch(); // the server has saved it, and sends its event
+    if (!n++) await held;
+    await route.fulfill({ response: res });
+  });
+  await page.locator('[data-key="tier-down-studio"]').click();
+  const one = await shown(page);
+  await page.locator('[data-key="tier-up-studio"]').click();
+  const two = await shown(page);
+  assert.notDeepEqual(two, one);
+  await until(other, one);
+  assert.deepEqual(await shown(page), two);
+  release();
+  await until(other, two);
+  assert.deepEqual(await shown(page), two);
   await page.setViewportSize({ width: 375, height: 800 });
   await page.waitForTimeout(100);
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "the page scrolls sideways");

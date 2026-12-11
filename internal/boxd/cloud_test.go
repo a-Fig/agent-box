@@ -266,6 +266,7 @@ func TestFleetThroughController(t *testing.T) {
 		{host, "/api/hosts/PC/off", `{"off":true}`, 400, "host ID"},
 		{host, "/api/fleet/priorities", `{"hosts":{"pc":999999}}`, 400, "priorit"},
 		{host, "/api/fleet/priorities", `{}`, 400, "hosts"},
+		{host, "/api/fleet/priorities", `{"hosts":{"pc":null}}`, 400, "number"},
 		{&controller.Client{URL: cs.URL, Token: "wrong"}, "/api/hosts/pc/off", `{"off":true}`, 502, "didn't take the change"},
 		{&controller.Client{URL: old.URL, Token: "host-secret"}, "/api/hosts/pc/off", `{"off":true}`, 502, "too old"},
 	} {

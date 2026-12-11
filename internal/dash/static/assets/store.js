@@ -32,6 +32,7 @@ const S = {
   controller: null, // the fleet controller's requests today (dash.ControllerUsage), or null
   priorities: null, // the fleet's tier list (dash.Priorities), or null without a controller
   hostsOff: {}, // the hosts turned off, by their ID on the controller (dash.HostOff)
+  orderSaving: false, // while this page saves an order: what it shows is newer than what it is sent
   offSaved: "", // when the controller took this page's last On or Off
   toast: null,
 };
@@ -197,10 +198,12 @@ function applyCloud(c) {
   S.controller = c.controller || null;
 }
 
-// The controller's tier list and hosts off, of a state or an EventFleet (dash.FleetState). An answer
-// from before a save and read after it has them as they were: keep what was saved.
+// The controller's tier list and hosts off, of a state or an EventFleet (dash.FleetState). boxd's
+// come in order, so each is taken. A poll answered on Cloudflare before a save and read after it has
+// them as they were: keep what was saved.
 function applyFleet(f, oldOff = false) {
-  if (!(S.priorities?.at && f.priorities && !(Date.parse(f.priorities.at) > Date.parse(S.priorities.at)))) S.priorities = f.priorities || null;
+  const oldOrder = S.cloud && S.priorities?.at && f.priorities && !(Date.parse(f.priorities.at) > Date.parse(S.priorities.at));
+  if (!S.orderSaving && !oldOrder) S.priorities = f.priorities || null;
   if (!oldOff) S.hostsOff = f.hostsOff || {};
 }
 
@@ -281,7 +284,7 @@ function openStream() {
   on("job-gone", (j) => S.jobs.delete(j.key));
   on("updates", applyUpdates);
   on("cloud", applyCloud);
-  on("fleet", applyFleet);
+  on("fleet", (f) => applyFleet(f));
   // On a drop the page starts over from the state, after a breath, so a stream that keeps
   // failing doesn't spin.
   es.onerror = () => {

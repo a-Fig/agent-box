@@ -89,16 +89,26 @@ func (s *Server) cloudPause(w http.ResponseWriter, r *http.Request) {
 // fleetPriorities replaces the fleet's tier list, and hostOff turns a host off or on, both on the
 // controller with this host's token, as the page's pause does (#568).
 func (s *Server) fleetPriorities(w http.ResponseWriter, r *http.Request) {
-	var b dash.Priorities
+	var b struct {
+		Hosts map[string]*int `json:"hosts"`
+	}
 	if !decode(w, r, &b) {
 		return
 	}
-	if b.Hosts == nil { // {"hosts": {}} clears the list, and a body without it mustn't
-		writeError(w, http.StatusBadRequest, dash.CodeBadRequest, "the body is {hosts}")
+	// {"hosts": {}} clears the list, and a body without it mustn't; nor is a null a 0.
+	hosts := map[string]int{}
+	ok := b.Hosts != nil
+	for id, n := range b.Hosts {
+		if ok = ok && n != nil; ok {
+			hosts[id] = *n
+		}
+	}
+	if !ok {
+		writeError(w, http.StatusBadRequest, dash.CodeBadRequest, "the body is {hosts}, each with a number")
 		return
 	}
 	s.setFleet(w, r, func(ctx context.Context) (any, error) {
-		p, err := s.Controller.PutPriorities(ctx, b.Hosts, by(r))
+		p, err := s.Controller.PutPriorities(ctx, hosts, by(r))
 		if err != nil {
 			return nil, err
 		}

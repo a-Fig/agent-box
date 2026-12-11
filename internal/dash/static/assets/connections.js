@@ -247,8 +247,11 @@ function offLine(id) {
 }
 
 // A host in the saved order, or turned off, that this page doesn't know: one that doesn't report
-// here, or one removed since.
+// here, or one removed since. takeOut is null for one that isn't in the order: whether it is a cloud
+// host isn't known, so where it belongs isn't either, and it has only On/Off.
 function strangerRow(id, handle, arrows, takeOut) {
+  const canChange = !!arrows;
+  if (!takeOut) handle = arrows = null;
   return h(
     "div",
     { class: "row" },
@@ -256,7 +259,7 @@ function strangerRow(id, handle, arrows, takeOut) {
       "div",
       { class: "row-grid" },
       h("div", null, h("div", { class: "row-title conn-name" }, handle, icon("box"), id), h("p", { class: "row-description" }, "Not a host this page knows: another PC or laptop's, or one removed since."), offLine(id)),
-      arrows ? h("div", { class: "row-control conn-actions" }, arrows, onOff(id, id), takeOut ? h("button", { class: "btn btn-sm btn-ghost", type: "button", "data-key": "order-out-" + id, onclick: takeOut }, "Take out of the order") : null) : null,
+      canChange ? h("div", { class: "row-control conn-actions" }, arrows, onOff(id, id), takeOut ? h("button", { class: "btn btn-sm btn-ghost", type: "button", "data-key": "order-out-" + id, onclick: takeOut }, "Take out of the order") : null) : null,
     ),
   );
 }
@@ -297,7 +300,7 @@ function connectedSections() {
   for (const [id, priority] of Object.entries(order.hosts)) if (!known.has(id)) items.push({ id, priority });
   const render = (id, handle, arrows) => {
     const here = hosts.filter((c) => c.id === id); // two names in hosts.json can be one host
-    return here.length ? here.map((c, i) => connectionRow(c, i ? null : handle, i ? null : arrows)) : strangerRow(id, handle, arrows, id in order.hosts && (() => saveOrder(without(order.hosts, id))));
+    return here.length ? here.map((c, i) => connectionRow(c, i ? null : handle, i ? null : arrows)) : strangerRow(id, handle, arrows, id in order.hosts ? () => saveOrder(without(order.hosts, id)) : null);
   };
   return orderSection({
     count: String(hosts.length),
@@ -352,7 +355,7 @@ function connectionRow(c, handle = null, arrows = null) {
         null,
         h("div", { class: "row-title conn-name" }, handle, kindIcon(c.kind), c.name, h("span", { class: "badge badge-outline" }, k?.label || c.kind)),
         h("p", { class: "row-description" }, h("span", { class: "dot " + (DOTS[c.state] || "dot-off") }), " ", c.line || "", c.where ? h("span", { class: "muted" }, " · " + c.where) : null),
-        handle || list.order?.why ? offLine(c.id) : null,
+        offLine(c.id),
       ),
       controls.length ? h("div", { class: "row-control conn-actions" }, controls) : null,
     ),
@@ -526,7 +529,14 @@ const saveFleetOrder = orderSaver({
     S.priorities = order;
     changed();
   },
-  send: (hosts) => post("/api/fleet/priorities", { hosts }),
+  send: async (hosts) => {
+    S.orderSaving = true;
+    try {
+      return await post("/api/fleet/priorities", { hosts });
+    } finally {
+      S.orderSaving = false;
+    }
+  },
   failed: (e) => toast(e, true),
 });
 
@@ -546,7 +556,7 @@ function fleetOrder() {
     cloud: new Set([...[...S.cloudHosts.values()].map((c) => hostID(c.name)), ...strangersPaid(hosts, known)]),
     render: (id, handle, arrows) => {
       const m = known.get(id);
-      if (!m) return strangerRow(id, handle, arrows, id in hosts && (() => saveFleetOrder(without(hosts, id))));
+      if (!m) return strangerRow(id, handle, arrows, id in hosts ? () => saveFleetOrder(without(hosts, id)) : null);
       const about = id in hosts ? hostKind(m).about : "Not in the order: each laptop uses its own priority for it, so it can go before a tier above.";
       return row([handle, icon(hostKind(m).icon), m.name], about, h("div", { class: "conn-actions" }, arrows, onOff(id, m.name)), offLine(id));
     },
