@@ -104,14 +104,21 @@ func TestStatusShowsAHostThatIsOff(t *testing.T) {
 	}
 }
 
+// A default host that hosts.json doesn't list has no row, and its report still says it is off.
+func TestStatusOfAnUnlistedDefaultHostThatIsOff(t *testing.T) {
+	a, _, _, _, _, _ := offRunApp(t)
+	a.Remote = "main-pc"
+	s, err := a.fleetStatus(context.Background(), "", false)
+	if err != nil || s.Available || s.Advice != "unavailable: main-pc is "+offWhy+": box starts no run there" {
+		t.Errorf("available %v, advice %q, %v", s.Available, s.Advice, err)
+	}
+}
+
 // box hosts set --off tells the manager by the host's ID there, and keeps the tier list and the
 // cached copy as they were otherwise.
 func TestHostsSetOff(t *testing.T) {
 	a, _, out, errb, _, url := orderEditApp(t, map[string]int{"main-pc": 1}, true)
 	ctx := context.Background()
-	if _, ok := a.managerFleetOrder(ctx); !ok { // fills the cache, as a run does
-		t.Fatal("no order")
-	}
 	client := &controller.Client{URL: url, Token: "client-secret"}
 	if c := run(ctx, a, []string{"hosts", "set", "Den 2", "--off"}, nil); c != 0 {
 		t.Fatalf("exit %d: %s", c, errb)
@@ -193,15 +200,17 @@ func TestCarryHostsOff(t *testing.T) {
 	for name, tc := range map[string]struct {
 		have    []string
 		tooOld  bool
+		noFleet bool
 		dryRun  bool
 		done    bool
 		want    []string
 		printed string
 	}{
-		"to an empty one":    {done: true, want: []string{"pc"}, printed: "pc turned off: carried."},
-		"a dry run":          {done: true, dryRun: true, printed: "pc turned off: would be carried."},
-		"already off there":  {have: []string{"pc", "srv"}, done: true, want: []string{"pc", "srv"}, printed: "pc turned off: already so on the new manager."},
-		"the new one is old": {tooOld: true, printed: "pc turned off: NOT carried (the new manager's version is too old to keep it"},
+		"to an empty one":         {done: true, want: []string{"pc"}, printed: "pc turned off: carried."},
+		"a dry run":               {done: true, dryRun: true, printed: "pc turned off: would be carried."},
+		"already off there":       {have: []string{"pc", "srv"}, done: true, want: []string{"pc", "srv"}, printed: "pc turned off: already so on the new manager."},
+		"the new one is old":      {tooOld: true, printed: "pc turned off: NOT carried (the new manager's version is too old to keep it"},
+		"a dry run to an old one": {noFleet: true, dryRun: true, printed: "pc turned off: NOT carried (the new manager's version is too old to keep it"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, old, a, out := carryFixture(t)
@@ -216,8 +225,11 @@ func TestCarryHostsOff(t *testing.T) {
 					ms.ServeHTTP(w, r)
 				})
 			}
+			if tc.noFleet {
+				to = answering(ms, "/v1/fleet", 404)
+			}
 			a.HTTP = managers(map[string]http.Handler{oldManager: old, newManager: to})
-			if _, err := a.managerClient(oldManager, "host-secret").SetHostOff(ctx, "pc", true, "tyler"); err != nil {
+			if _, err := a.managerClient(oldManager, "host-secret").SetHostOff(ctx, "pc", true, "owner"); err != nil {
 				t.Fatal(err)
 			}
 			for _, id := range tc.have {
@@ -229,12 +241,15 @@ func TestCarryHostsOff(t *testing.T) {
 			if done != tc.done || !strings.Contains(out.String(), tc.printed) {
 				t.Errorf("done %v, want %v and %q in\n%s", done, tc.done, tc.printed, out)
 			}
+			if tc.noFleet {
+				return
+			}
 			f, err := a.managerClient(newManager, "client-secret").Fleet(ctx)
 			if err != nil || len(f.Off) != len(tc.want) {
 				t.Fatalf("off on the new manager = %+v, %v; want %v", f.Off, err, tc.want)
 			}
-			if tc.have == nil && len(tc.want) == 1 && f.Off["pc"].By != "tyler" {
-				t.Errorf("carried as %+v, want by tyler", f.Off["pc"])
+			if tc.have == nil && len(tc.want) == 1 && f.Off["pc"].By != "owner" {
+				t.Errorf("carried as %+v, want by owner", f.Off["pc"])
 			}
 		})
 	}

@@ -119,10 +119,10 @@ func (a *App) fleetStatus(ctx context.Context, dir string, listOnly bool) (Statu
 			}
 			if why := order.hostOff(hosts[i]); why != "" {
 				s.Hosts[i].Off, s.Hosts[i].Available = why, false
-				if i == selected {
-					s.turnedOff(hosts[i].Name, why)
-				}
 			}
+		}
+		if selected >= 0 { // it has no row when hosts.json doesn't list it
+			s.turnedOff(hosts[selected].Name, order.hostOff(hosts[selected]))
 		}
 		s.Order = order.source(hosts[:min(len(hosts), visible)])
 	}

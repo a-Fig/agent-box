@@ -74,7 +74,7 @@ func (a *App) planHostOff(host fleetHost, off bool) (save func(context.Context) 
 	}
 	return func(ctx context.Context) error {
 		id := notesID(host.Name, host.ControllerID)
-		got, err := client.SetHostOff(ctx, id, off, notesBy)
+		_, err := client.SetHostOff(ctx, id, off, notesBy)
 		var api *controller.APIError
 		if errors.As(err, &api) && (api.Status == http.StatusNotFound || api.Status == http.StatusMethodNotAllowed) {
 			return errors.New(oldManagerOff)
@@ -82,7 +82,7 @@ func (a *App) planHostOff(host fleetHost, off bool) (save func(context.Context) 
 		if err != nil {
 			return fmt.Errorf("the fleet controller didn't take the change to %s: %w", host.Name, err)
 		}
-		a.cacheHostOff(id, off, controller.HostOff{By: got.By, At: got.At})
+		a.managerFleetOrder(ctx) // the cached copy, so a manager that then stops answering doesn't undo this
 		if off {
 			fmt.Fprintf(a.Out, "%s is off: no laptop's box starts or queues a run there. Jobs already there go on. box hosts set %s --off=false turns it on\n", host.Name, quoteArgs([]string{host.Name}))
 		} else {
@@ -90,22 +90,4 @@ func (a *App) planHostOff(host fleetHost, off bool) (save func(context.Context) 
 		}
 		return nil
 	}, nil
-}
-
-// cacheHostOff keeps the cached copy in step with a change made here, so a manager that then
-// stops answering doesn't bring the old state back.
-func (a *App) cacheHostOff(id string, off bool, entry controller.HostOff) {
-	c, ok := a.readFleetOrderCache()
-	if !ok {
-		return
-	}
-	if c.Off == nil {
-		c.Off = map[string]controller.HostOff{}
-	}
-	if off {
-		c.Off[id] = entry
-	} else {
-		delete(c.Off, id)
-	}
-	a.writeFleetOrderCache(c)
 }

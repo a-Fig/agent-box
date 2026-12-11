@@ -269,6 +269,7 @@ func (a *App) carryOff(ctx context.Context, out io.Writer, from, to controller.F
 		fmt.Fprintf(out, "  hosts turned off: NOT carried: the new manager couldn't say which it has (%v).\n", toErr)
 		return false
 	}
+	const tooOld = "the new manager's version is too old to keep it: update it, then carry again"
 	done = true
 	for _, id := range slices.Sorted(maps.Keys(from.Off)) {
 		if _, ok := to.Off[id]; ok {
@@ -280,14 +281,17 @@ func (a *App) carryOff(ctx context.Context, out io.Writer, from, to controller.F
 			by = carryBy
 		}
 		var err error
-		if dryRun {
+		switch {
+		case toErr != nil:
+			err = errors.New(tooOld)
+		case dryRun:
 			verb = "would be carried"
-		} else {
+		default:
 			_, err = owner.SetHostOff(ctx, id, true, by)
 		}
 		var api *controller.APIError
 		if errors.As(err, &api) && api.Status == http.StatusNotFound {
-			err = errors.New("the new manager's version is too old to keep it: update it, then carry again")
+			err = errors.New(tooOld)
 		}
 		if err != nil {
 			fmt.Fprintf(out, "  %s turned off: NOT carried (%v).\n", id, err)
@@ -458,7 +462,7 @@ func (a *App) setupCarry(ctx context.Context, o carrySetup) error {
 	// old one too.
 	rawHost, err := os.ReadFile(hostTokenPath(cfg.TokenFile))
 	if err != nil {
-		return fmt.Errorf("read the host token, which sets the cloud pause and the tier list: %w", err)
+		return fmt.Errorf("read the host token, which sets the cloud pause, the tier list and which hosts are off: %w", err)
 	}
 	hostToken := strings.TrimSpace(string(rawHost))
 	if o.DryRun {
