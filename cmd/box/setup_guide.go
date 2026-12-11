@@ -33,6 +33,8 @@ const connectExample = "echo <fingerprint> | incus remote add pc https://<host>:
 // errNoAnswer is a question nobody answered: the input ended.
 var errNoAnswer = errors.New("stopped: no answer. Run box setup again to go on from here")
 
+var errStopped = errors.New("stopped. Run box setup again to go on from here")
+
 type guide struct {
 	a       *App
 	c       joinConfig
@@ -95,8 +97,16 @@ func (g *guide) ask(ctx context.Context, question string) (string, error) {
 	select {
 	case <-ctx.Done():
 		fmt.Fprintln(g.a.Out)
-		return "", errors.New("stopped. Run box setup again to go on from here")
+		return "", errStopped
 	case <-done:
+		// Windows ends the read too on Ctrl-C, sometimes just before ctx.
+		if err != nil {
+			select {
+			case <-ctx.Done():
+				return "", errStopped
+			case <-time.After(100 * time.Millisecond):
+			}
+		}
 	}
 	if err != nil && strings.TrimSpace(line) == "" {
 		fmt.Fprintln(g.a.Out)
@@ -307,10 +317,10 @@ func (g *guide) roles(st machineState) {
 	case len(st.hosts) > 0:
 		send = "not yet: " + andList(st.hosts) + " " + pick(len(st.hosts), "is", "are") + " connected, but no coding agent has box's tools"
 	}
-	g.say("  sends jobs   %s", send)
 	if len(st.missing) > 0 {
 		send += "\n               " + andList(st.missing) + " " + pick(len(st.missing), "is", "are") + " in hosts.json, but not connected here"
 	}
+	g.say("  sends jobs   %s", send)
 	runs := st.runs
 	if runs == "" {
 		runs = "no"
@@ -388,7 +398,7 @@ func (g *guide) installIncus(ctx context.Context) error {
 	case g.goos == "darwin" && has("brew"):
 		cmd = []string{"brew", "install", "incus"}
 	case g.goos == "linux" && has("apt-get"):
-		cmd = []string{"sh", "-c", "apt-get update && apt-get install -y incus-client"}
+		cmd = []string{"sh", "-c", "apt-get update; apt-get install -y incus-client"}
 		if os.Geteuid() != 0 {
 			cmd = append([]string{"sudo"}, cmd...)
 		}
@@ -509,7 +519,7 @@ func (g *guide) connectHost(ctx context.Context, st machineState) (string, error
 	addrs, there := st.remotes[l.name]
 	switch {
 	case there && slices.Contains(addrs, l.addr):
-		g.say("\n%s is already connected.", l.name)
+		g.say("\n%s is already connected. If it was set up again since, do this first: incus remote remove %s", l.name, l.name)
 	case there:
 		return "", fmt.Errorf("the incus client already has another host called %s, so nothing was changed. To replace it: incus remote remove %s, then run box setup again", l.name, l.name)
 	default:
@@ -626,8 +636,8 @@ func (g *guide) joinAgents(ctx context.Context, st machineState) error {
 	return nil
 }
 
-// prove runs one tiny job the way an agent's would go, on host when one was just added. A host that can't take it now is still
-// connected, so that isn't a failure: proved is false and the reason is said.
+// prove runs one tiny job the way an agent's would go, on host when one was just added. A host
+// that can't take it now is still connected, so that isn't a failure: proved is false and the reason is said.
 func (g *guide) prove(ctx context.Context, host string) (proved bool, err error) {
 	g.say("\nChecking it with one tiny job. The first one can take a minute...")
 	tmp, err := os.MkdirTemp("", "box-setup-")
@@ -676,7 +686,10 @@ func (g *guide) stopSending(ctx context.Context, st machineState) error {
 	if err := join(ctx, c, true); err != nil {
 		return err
 	}
-	g.say("\nThis machine's agents no longer have box's tools. Its hosts are still connected (%s);\nincus remote remove <name> disconnects one.", andList(st.hosts))
+	g.say("\nThis machine's agents no longer have box's tools.")
+	if len(st.hosts) > 0 {
+		g.say("Still connected: %s. incus remote remove <name> disconnects one.", andList(st.hosts))
+	}
 	return nil
 }
 

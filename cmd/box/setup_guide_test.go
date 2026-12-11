@@ -292,6 +292,10 @@ func TestGuideSameCommandTwice(t *testing.T) {
 		delete(w.remotes, name)
 		if st := lookT(t, g); len(st.hosts) != 0 {
 			t.Errorf("%s still counts as connected", name)
+		} else if name == "lab" {
+			out.Reset()
+			g.roles(st)
+			mustContain(t, out.String(), "lab is in hosts.json, but not connected here")
 		}
 		if err := g.run(context.Background(), true); err != nil {
 			t.Fatalf("%s: %v\n%s", name, err, out)
