@@ -166,6 +166,7 @@ type world struct {
 	others     []dash.Machine   // hosts besides the PC, in the controller's scenario
 	source     string           // State.Source
 	priorities *dash.Priorities // State.Priorities
+	hostsOff   map[string]dash.HostOff
 	updates    *dash.UpdateInfo
 }
 
@@ -612,7 +613,7 @@ func (w *world) finish(name, about string) Scenario {
 	return Scenario{
 		Name:  name,
 		About: about,
-		State: dash.State{Machines: append([]dash.Machine{*m}, w.others...), Boxes: boxes, Jobs: state, Cloud: w.cloud, Controller: w.control, Source: w.source, Priorities: w.priorities, Now: w.now, Updates: w.updates},
+		State: dash.State{Machines: append([]dash.Machine{*m}, w.others...), Boxes: boxes, Jobs: state, Cloud: w.cloud, Controller: w.control, Source: w.source, Priorities: w.priorities, HostsOff: w.hostsOff, Now: w.now, Updates: w.updates},
 		Jobs:  dash.JobsPage{Jobs: done},
 		Day:   w.historyFor(dash.RangeDay, done),
 		Week:  w.historyFor(dash.RangeWeek, done),
@@ -970,6 +971,9 @@ func buildCloud(w *world) {
 		host("modal-sandbox", "sandbox", 0, 2, 1.05, 0, 25, 30, true, 2*time.Hour),
 	}
 	w.control = &dash.ControllerUsage{Day: w.now.Format(time.DateOnly), Requests: 2412, Limit: 100000}
+	saved, off := w.now.Add(-3*time.Hour), w.now.Add(-25*time.Minute)
+	w.priorities = &dash.Priorities{Hosts: map[string]int{"pc": 2, "studio": 2, "modal": -1}, By: "owner@example.com", At: &saved}
+	w.hostsOff = map[string]dash.HostOff{"modal-gpu": {By: "owner@example.com", At: &off}}
 }
 
 func buildLost(w *world) {

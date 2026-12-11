@@ -164,8 +164,10 @@ type connection struct {
 type connList struct {
 	Kinds       []connKind   `json:"kinds"`
 	Connections []connection `json:"connections"`
-	// Order is the fleet controller's tier list (#539), absent when there is none.
-	Order *orderInfo `json:"order,omitempty"`
+	// Order is the fleet controller's tier list (#539), absent when there is none, and Off the hosts
+	// turned off there (#568), by ID.
+	Order *orderInfo                    `json:"order,omitempty"`
+	Off   map[string]controller.HostOff `json:"off,omitempty"`
 	// Config is the folder hosts.json and controller.json are in, and Error what's wrong with them.
 	Config string `json:"config"`
 	Error  string `json:"error,omitempty"`
@@ -177,7 +179,7 @@ func (a *App) connections(ctx context.Context) connList {
 	out := connList{Kinds: connKinds, Connections: []connection{}}
 	out.Config, _ = agentBoxConfigDir()
 	ordered := make(chan struct{})
-	go func() { out.Order = a.pageOrder(ctx); close(ordered) }()
+	go func() { out.Order, out.Off = a.pageOrder(ctx); close(ordered) }()
 	s, err := a.fleetStatus(ctx, "", true)
 	<-ordered
 	if err != nil {
@@ -502,9 +504,11 @@ func (a *App) changeHost(ctx context.Context, name string, c hostChange) error {
 	write := func() error { return nil }
 	saveOff := func(context.Context) error { return nil }
 	if c.Off != nil {
-		if saveOff, err = a.planHostOff(host, *c.Off); err != nil {
+		save, err := a.planHostOff(host, *c.Off)
+		if err != nil {
 			return err
 		}
+		saveOff = func(ctx context.Context) error { _, err := save(ctx); return err }
 	}
 	var saveOrder func() error // the manager keeps the order when there is one (#539)
 	if c.Priority != nil {
@@ -746,7 +750,7 @@ type connResult struct {
 // set and remove run box setup and box hosts with the form's values as flags, and stop and resume
 // run box cloud on a cloud host, one at a time. self, update, channel and rollback are Settings'
 // row for this laptop's box (#465). notes and notes-save are a host page's notes (#499), and order
-// saves the fleet's tier list (#539).
+// saves the fleet's tier list (#539), and off turns a host off or on there (#568).
 func (a *App) connectionsCall(ctx context.Context) func(op, arg string) (any, error) {
 	var mu sync.Mutex
 	// The running box is found once: on Linux os.Executable follows the rename an update makes, so
@@ -769,6 +773,8 @@ func (a *App) connectionsCall(ctx context.Context) func(op, arg string) (any, er
 			Values  map[string]string `json:"values"`
 			Secrets map[string]string `json:"secrets"`
 			Hosts   map[string]int    `json:"hosts"` // op order: the whole tier list
+			ID      string            `json:"id"`    // op off
+			Off     *bool             `json:"off"`
 		}
 		if arg != "" {
 			if err := json.Unmarshal([]byte(arg), &req); err != nil {
@@ -802,6 +808,19 @@ func (a *App) connectionsCall(ctx context.Context) func(op, arg string) (any, er
 				return nil, errors.New("order needs hosts")
 			}
 			return a.saveOrder(ctx, req.Hosts)
+		case "off":
+			// A host turned off or on, by its ID on the manager (#568): one this laptop doesn't
+			// have can be turned on again too.
+			if req.ID == "" || req.Off == nil {
+				return nil, errors.New("off needs id and off")
+			}
+			app := *a
+			app.Out = io.Discard
+			save, err := app.planHostOff(fleetHost{Name: req.ID, ControllerID: req.ID}, *req.Off)
+			if err != nil {
+				return nil, err
+			}
+			return save(ctx)
 		case "agents":
 			c, err := a.JoinConfig(io.Discard)
 			if err != nil {

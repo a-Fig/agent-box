@@ -865,6 +865,21 @@
       "requests": 2412,
       "limit": 100000
     },
+    "priorities": {
+      "hosts": {
+        "modal": -1,
+        "pc": 2,
+        "studio": 2
+      },
+      "by": "owner@example.com",
+      "at": "2026-11-24T14:30:00Z"
+    },
+    "hostsOff": {
+      "modal-gpu": {
+        "by": "owner@example.com",
+        "at": "2026-11-24T17:05:00Z"
+      }
+    },
     "now": "2026-11-24T17:30:00Z"
   },
   "jobs": {

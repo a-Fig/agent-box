@@ -167,7 +167,7 @@ func TestHostTokenIsBesideTheClientToken(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "controller.json"), b, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if o := a.pageOrder(context.Background()); o == nil || o.Why != "" {
+	if o, _ := a.pageOrder(context.Background()); o == nil || o.Why != "" {
 		t.Fatalf("order %+v", o)
 	}
 	if _, err := a.saveOrder(context.Background(), map[string]int{"pc": 1}); err != nil {
@@ -177,18 +177,18 @@ func TestHostTokenIsBesideTheClientToken(t *testing.T) {
 
 func TestConnectionsOrderSaysWhyItCantChange(t *testing.T) {
 	a, dir, _, _, _, _ := orderEditApp(t, map[string]int{"main-pc": 2}, false)
-	if o := a.pageOrder(context.Background()); o == nil || o.Hosts["main-pc"] != 2 || !strings.Contains(o.Why, "controller-host-token") {
+	if o, _ := a.pageOrder(context.Background()); o == nil || o.Hosts["main-pc"] != 2 || !strings.Contains(o.Why, "controller-host-token") {
 		t.Fatalf("no token: %+v", o)
 	}
 	if _, err := a.saveOrder(context.Background(), map[string]int{}); err == nil {
 		t.Fatal("saved without the host token")
 	}
 	writeControllerConfigInDir(t, dir, "http://127.0.0.1:1", "client-secret")
-	if o := a.pageOrder(context.Background()); o != nil {
+	if o, _ := a.pageOrder(context.Background()); o != nil {
 		t.Fatalf("down: %+v", o)
 	}
 	os.Remove(filepath.Join(dir, "controller.json"))
-	if o := a.pageOrder(context.Background()); o != nil {
+	if o, _ := a.pageOrder(context.Background()); o != nil {
 		t.Fatalf("no manager: %+v", o)
 	}
 }

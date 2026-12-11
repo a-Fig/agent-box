@@ -99,6 +99,8 @@ func (s *server) routes() http.Handler {
 	notes := notesHandler(s.now)
 	api("GET /api/notes", notes.ServeHTTP)
 	api("POST /api/notes", notes.ServeHTTP)
+	api("POST /api/fleet/priorities", s.handlePriorities)
+	api("POST /api/hosts/{id}/off", s.handleHostOff)
 	if s.sc.State.Source == dash.SourceController {
 		// As the fleet controller answers (docs/dashboard-cloud.md): the state, single jobs and the
 		// controls it carries to a host, and nothing else.

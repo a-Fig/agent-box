@@ -151,7 +151,7 @@ func main() {
 	}
 	if pub != nil {
 		srv.Controller = pub.Client
-		go boxd.SyncCloudPause(ctx, w, pub.Client, time.Minute)
+		go boxd.SyncFleet(ctx, w, pub.Client, time.Minute)
 	}
 	manager, err := boxd.NewManager(cfg.Manager)
 	if err != nil {

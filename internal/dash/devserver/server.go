@@ -107,6 +107,9 @@ func (s *server) publish(name string, data any) {
 func (s *server) snapshot() dash.State {
 	st := s.sc.State
 	st.Now = s.now().UTC()
+	if st.Source == dash.SourceController {
+		st.Now = st.Now.Truncate(time.Second) // as the Worker writes times
+	}
 	st.Machines = slices.Clone(st.Machines)
 	st.Boxes = slices.Clone(st.Boxes)
 	st.Jobs = slices.Clone(st.Jobs)

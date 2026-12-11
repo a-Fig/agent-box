@@ -2,7 +2,10 @@ package boxd
 
 import (
 	"context"
+	"errors"
+	"maps"
 	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -18,19 +21,28 @@ import (
 // holds it (docs/dashboard-cloud.md, "The cloud-launch pause"), this page's switch sets it there,
 // and boxd mirrors it, so the tailnet page and the Cloudflare page show one switch.
 
-// CloudPauser reads and sets the fleet controller's pause on cloud launches; *controller.Client
-// is one.
-type CloudPauser interface {
+//
+// The same goes for the tier list and which hosts are off (#568), but only with a controller:
+// without one they aren't kept anywhere, and the page has no order or On/Off.
+
+// FleetManager reads and sets what the fleet controller keeps for every laptop: the pause on cloud
+// launches, the tier list and which hosts are off. *controller.Client is one.
+type FleetManager interface {
 	CloudPause(ctx context.Context) (controller.CloudPause, error)
 	SetCloudPause(ctx context.Context, paused bool, by string) (controller.CloudPause, error)
+	Fleet(ctx context.Context) (controller.Fleet, error)
+	PutPriorities(ctx context.Context, hosts map[string]int, by string) (controller.Priorities, error)
+	SetHostOff(ctx context.Context, id string, off bool, by string) (controller.HostOffChange, error)
 }
 
-// cloudPauseTimeout bounds a call to the controller from the page's switch.
-const cloudPauseTimeout = 5 * time.Second
+// fleetTimeout bounds a call to the controller from the page.
+const fleetTimeout = 5 * time.Second
 
 func (s *Server) cloudRoutes(mux *http.ServeMux) {
 	mux.Handle("POST /api/cloud/usage", control(http.HandlerFunc(s.cloudUsage)))
 	mux.Handle("POST /api/cloud/pause", control(http.HandlerFunc(s.cloudPause)))
+	mux.Handle("POST /api/fleet/priorities", control(http.HandlerFunc(s.fleetPriorities)))
+	mux.Handle("POST /api/hosts/{id}/off", control(http.HandlerFunc(s.hostOff)))
 }
 
 func (s *Server) cloudUsage(w http.ResponseWriter, r *http.Request) {
@@ -58,10 +70,10 @@ func (s *Server) cloudPause(w http.ResponseWriter, r *http.Request) {
 	if s.Controller != nil {
 		// The controller's pause is the one box reads, so it must take the change first: if it
 		// can't, nothing changes here either and the page shows the error. pauseMu keeps
-		// SyncCloudPause's read from landing in between with the old value.
+		// SyncFleet's read from landing in between with the old value.
 		s.W.pauseMu.Lock()
 		defer s.W.pauseMu.Unlock()
-		ctx, cancel := context.WithTimeout(r.Context(), cloudPauseTimeout)
+		ctx, cancel := context.WithTimeout(r.Context(), fleetTimeout)
 		defer cancel()
 		p, err := s.Controller.SetCloudPause(ctx, b.Paused, by(r))
 		if err != nil {
@@ -74,20 +86,140 @@ func (s *Server) cloudPause(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, s.W.PauseCloud(paused, s.device(r)))
 }
 
-// SyncCloudPause mirrors the controller's pause on cloud launches into w, now and then every
-// interval until ctx ends, so a pause set on the Cloudflare page shows here, and survives a boxd
-// restart. A failed read keeps what boxd last knew. It costs one controller request a minute. box reads the controller itself, so the
-// mirror only feeds the page.
-func SyncCloudPause(ctx context.Context, w *Watcher, c CloudPauser, interval time.Duration) {
+// fleetPriorities replaces the fleet's tier list, and hostOff turns a host off or on, both on the
+// controller with this host's token, as the page's pause does (#568).
+func (s *Server) fleetPriorities(w http.ResponseWriter, r *http.Request) {
+	var b dash.Priorities
+	if !decode(w, r, &b) {
+		return
+	}
+	if b.Hosts == nil { // {"hosts": {}} clears the list, and a body without it mustn't
+		writeError(w, http.StatusBadRequest, dash.CodeBadRequest, "the body is {hosts}")
+		return
+	}
+	s.setFleet(w, r, func(ctx context.Context) (any, error) {
+		p, err := s.Controller.PutPriorities(ctx, b.Hosts, by(r))
+		if err != nil {
+			return nil, err
+		}
+		list := dash.Priorities(p)
+		s.W.setFleet(func(f *dash.FleetState) { f.Priorities = &list })
+		return list, nil
+	})
+}
+
+func (s *Server) hostOff(w http.ResponseWriter, r *http.Request) {
+	var b struct {
+		Off *bool `json:"off"`
+	}
+	if !decode(w, r, &b) {
+		return
+	}
+	if b.Off == nil {
+		writeError(w, http.StatusBadRequest, dash.CodeBadRequest, "the body is {off}")
+		return
+	}
+	id := r.PathValue("id")
+	s.setFleet(w, r, func(ctx context.Context) (any, error) {
+		got, err := s.Controller.SetHostOff(ctx, id, *b.Off, by(r))
+		if err != nil {
+			return nil, err
+		}
+		s.W.setFleet(func(f *dash.FleetState) {
+			f.HostsOff = maps.Clone(f.HostsOff)
+			if !*b.Off {
+				delete(f.HostsOff, id)
+				return
+			}
+			if f.HostsOff == nil {
+				f.HostsOff = map[string]dash.HostOff{}
+			}
+			f.HostsOff[id] = dash.HostOff{By: got.By, At: got.At}
+		})
+		return got, nil
+	})
+}
+
+// setFleet answers with what save returns once the controller has taken a change, under pauseMu as
+// cloudPause is.
+func (s *Server) setFleet(w http.ResponseWriter, r *http.Request, save func(context.Context) (any, error)) {
+	if s.Controller == nil {
+		writeError(w, http.StatusNotFound, dash.CodeNoManager, "This needs a fleet controller, and boxd has none.")
+		return
+	}
+	s.W.pauseMu.Lock()
+	defer s.W.pauseMu.Unlock()
+	ctx, cancel := context.WithTimeout(r.Context(), fleetTimeout)
+	defer cancel()
+	got, err := save(ctx)
+	if err == nil {
+		writeJSON(w, http.StatusOK, got)
+		return
+	}
+	s.W.logf("boxd: %s on the controller: %v", r.URL.Path, err)
+	var api *controller.APIError
+	switch errors.As(err, &api); {
+	case api != nil && api.Status == http.StatusBadRequest:
+		writeError(w, http.StatusBadRequest, dash.CodeBadRequest, api.Message)
+	case api != nil && (api.Status == http.StatusNotFound || api.Status == http.StatusMethodNotAllowed):
+		writeError(w, http.StatusBadGateway, dash.CodeController, "The fleet controller is too old for this, so nothing changed. Update it first.")
+	default:
+		writeError(w, http.StatusBadGateway, dash.CodeController, "The fleet controller didn't take the change, so nothing changed. Try again.")
+	}
+}
+
+// setFleet changes the page's copy of the controller's tier list and hosts off, announcing it if
+// it is now another.
+func (w *Watcher) setFleet(change func(*dash.FleetState)) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	was := w.fleet
+	change(&w.fleet)
+	if !reflect.DeepEqual(was, w.fleet) {
+		w.emit(dash.Event{Name: dash.EventFleet, Data: w.fleet})
+	}
+}
+
+// readFleet is the controller's pause, and its tier list and hosts off, nil from a controller that
+// can't give them (one from before #537, or one that can't read its list): the pause still counts.
+func readFleet(ctx context.Context, c FleetManager) (controller.CloudPause, *dash.FleetState, error) {
+	ctx, cancel := context.WithTimeout(ctx, fleetTimeout)
+	defer cancel()
+	f, err := c.Fleet(ctx)
+	var api *controller.APIError
+	if errors.As(err, &api) {
+		p, err := c.CloudPause(ctx)
+		return p, nil, err
+	}
+	if err != nil {
+		return controller.CloudPause{}, nil, err
+	}
+	list := dash.Priorities(f.Priorities)
+	st := &dash.FleetState{Priorities: &list}
+	for id, off := range f.Off {
+		if st.HostsOff == nil {
+			st.HostsOff = map[string]dash.HostOff{}
+		}
+		st.HostsOff[id] = dash.HostOff(off)
+	}
+	return f.CloudPause, st, nil
+}
+
+// SyncFleet mirrors the controller's pause on cloud launches, tier list and hosts off into w, now
+// and then every interval until ctx ends, so a change made on the Cloudflare page shows here, and
+// survives a boxd restart. A failed read keeps what boxd last knew. It costs one controller request
+// a minute. box reads the controller itself, so the mirror only feeds the page.
+func SyncFleet(ctx context.Context, w *Watcher, c FleetManager, interval time.Duration) {
 	t := time.NewTicker(interval)
 	defer t.Stop()
 	for {
-		// Under pauseMu, as a press on this page sets the controller's pause and then w's, so
+		// Under pauseMu, as a press on this page changes the controller and then w, so
 		// the read and its apply never straddle a press.
 		w.pauseMu.Lock()
-		rctx, cancel := context.WithTimeout(ctx, cloudPauseTimeout)
-		p, err := c.CloudPause(rctx)
-		cancel()
+		p, fleet, err := readFleet(ctx, c)
+		if err == nil && fleet != nil {
+			w.setFleet(func(f *dash.FleetState) { *f = *fleet })
+		}
 		if err == nil {
 			// A change found here was pressed elsewhere: on the Cloudflare page, or on another
 			// host's page. This page's own presses reach w at once and leave nothing to change.

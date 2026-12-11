@@ -341,6 +341,8 @@ export class Fleet {
       if (pause.at) state.cloudPausedAt = pause.at;
       const priorities = this.priorities();
       if (priorities) state.priorities = priorities; // left out when it can't be read
+      const off = this.hostsOff();
+      if (off && Object.keys(off).length) state.hostsOff = off;
       return jsonResponse(200, state);
     }
     if (matched.route === "job") {

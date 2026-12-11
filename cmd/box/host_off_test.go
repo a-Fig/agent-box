@@ -254,3 +254,40 @@ func TestCarryHostsOff(t *testing.T) {
 		})
 	}
 }
+
+// Connections in box app lists the hosts that are off, and its off op changes one by its ID, one
+// this laptop doesn't have too.
+func TestConnectionsOff(t *testing.T) {
+	a, _, out, _, _, url := orderEditApp(t, map[string]int{"main-pc": 1}, true)
+	ctx := context.Background()
+	call := a.connectionsCall(ctx)
+	for _, id := range []string{"main-pc", "attic"} {
+		got, err := call("off", `{"id":"`+id+`","off":true}`)
+		if c, ok := got.(controller.HostOffChange); err != nil || !ok || !*c.Off || c.By != notesBy || c.At == nil {
+			t.Fatalf("off %s = %+v, %v", id, got, err)
+		}
+	}
+	l, err := call("list", "")
+	if err != nil || len(l.(connList).Off) != 2 || l.(connList).Off["main-pc"].By != notesBy {
+		t.Fatalf("list = %+v, %v", l, err)
+	}
+	if _, err := call("off", `{"id":"attic","off":false}`); err != nil {
+		t.Fatal(err)
+	}
+	f, err := (&controller.Client{URL: url, Token: "client-secret"}).Fleet(ctx)
+	if err != nil || len(f.Off) != 1 || f.Priorities.Hosts["main-pc"] != 1 {
+		t.Fatalf("fleet = %+v, %v", f, err)
+	}
+	for _, arg := range []string{`{}`, `{"id":"pc"}`, `{"off":true}`} {
+		if _, err := call("off", arg); err == nil {
+			t.Errorf("off %s was taken", arg)
+		}
+	}
+	if s := out.String(); s != "" {
+		t.Errorf("printed %q", s)
+	}
+	b, _, _, _, _, _ := orderEditApp(t, nil, false)
+	if _, err := b.connectionsCall(ctx)("off", `{"id":"pc","off":true}`); err == nil || !strings.Contains(err.Error(), "no host token") {
+		t.Errorf("without the host token: %v", err)
+	}
+}

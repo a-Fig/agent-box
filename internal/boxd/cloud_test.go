@@ -192,7 +192,7 @@ func TestCloudPauseThroughController(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
-	go func() { SyncCloudPause(ctx, r.w, host, time.Hour); close(done) }()
+	go func() { SyncFleet(ctx, r.w, host, time.Hour); close(done) }()
 	deadline := time.Now().Add(5 * time.Second)
 	for r.w.State().CloudPaused && time.Now().Before(deadline) {
 		time.Sleep(10 * time.Millisecond)
@@ -210,5 +210,91 @@ func TestCloudPauseThroughController(t *testing.T) {
 	}
 	if len(got) != 2 || got[1] != "cloud resume by owner@example.com" {
 		t.Fatalf("controls recorded: %v", got)
+	}
+}
+
+// With a fleet controller, the page changes the tier list and turns hosts off on the controller,
+// with this host's token and as the owner who pressed it, and boxd mirrors both (#568).
+func TestFleetThroughController(t *testing.T) {
+	r := newQueueRig(t, map[string]string{"user.agent-box.mode": "full"})
+	if code, b := r.post("/api/hosts/pc/off", `{"off":true}`); code != http.StatusNotFound || !strings.Contains(string(b), dash.CodeNoManager) {
+		t.Fatalf("without a controller: %d %s", code, b)
+	}
+	ctx := context.Background()
+	cs := httptest.NewServer(&controller.MemServer{HostToken: "host-secret", ClientToken: "client-secret"})
+	defer cs.Close()
+	host := &controller.Client{URL: cs.URL, Token: "host-secret"}
+	serve := func(c FleetManager) {
+		r.srv.Close()
+		r.srv = httptest.NewServer((&Server{W: r.w, Controller: c}).Handler())
+		t.Cleanup(r.srv.Close)
+	}
+	serve(host)
+
+	if code, b := r.post("/api/fleet/priorities", `{"hosts":{"pc":2,"modal":-1}}`); code != 200 {
+		t.Fatalf("order: %d %s", code, b)
+	}
+	code, b := r.post("/api/hosts/modal/off", `{"off":true}`)
+	var got controller.HostOffChange
+	if json.Unmarshal(b, &got); code != 200 || got.Off == nil || !*got.Off || got.At == nil {
+		t.Fatalf("off: %d %s", code, b)
+	}
+	f, err := host.Fleet(ctx)
+	if err != nil || f.Priorities.Hosts["pc"] != 2 || f.Priorities.By != "owner@example.com" || f.Off["modal"].By != "owner@example.com" {
+		t.Fatalf("the controller has %+v, %v", f, err)
+	}
+	st := r.w.State()
+	if st.Priorities == nil || st.Priorities.Hosts["modal"] != -1 || st.HostsOff["modal"].By != "owner@example.com" {
+		t.Fatalf("the page has %+v, %+v", st.Priorities, st.HostsOff)
+	}
+	// It is the controller's own, so boxd doesn't send it back.
+	if sent := controller.TrimState(st); sent.Priorities != nil || sent.HostsOff != nil {
+		t.Errorf("published %+v, %+v", sent.Priorities, sent.HostsOff)
+	}
+
+	// What can't be saved changes nothing here: a bad body, a value the controller refuses, its
+	// token, and one from before On/Off.
+	old := httptest.NewServer(http.NotFoundHandler())
+	defer old.Close()
+	for _, tc := range []struct {
+		c          FleetManager
+		path, body string
+		status     int
+		msg        string
+	}{
+		{host, "/api/hosts/pc/off", `{}`, 400, "{off}"},
+		{host, "/api/hosts/PC/off", `{"off":true}`, 400, "host ID"},
+		{host, "/api/fleet/priorities", `{"hosts":{"pc":999999}}`, 400, "priorit"},
+		{host, "/api/fleet/priorities", `{}`, 400, "hosts"},
+		{&controller.Client{URL: cs.URL, Token: "wrong"}, "/api/hosts/pc/off", `{"off":true}`, 502, "didn't take the change"},
+		{&controller.Client{URL: old.URL, Token: "host-secret"}, "/api/hosts/pc/off", `{"off":true}`, 502, "too old"},
+	} {
+		serve(tc.c)
+		if code, b := r.post(tc.path, tc.body); code != tc.status || !strings.Contains(string(b), tc.msg) {
+			t.Errorf("%s %s: %d %s, want %d %q", tc.path, tc.body, code, b, tc.status, tc.msg)
+		}
+	}
+	if st := r.w.State(); len(st.HostsOff) != 1 || len(st.Priorities.Hosts) != 2 {
+		t.Errorf("after refusals the page has %+v, %+v", st.Priorities, st.HostsOff)
+	}
+
+	// Turned on elsewhere, it reaches boxd through the mirror. A controller that can't give the
+	// list still gives the pause, and what the page has stays.
+	if _, err := host.SetHostOff(ctx, "modal", false, ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, st, err := readFleet(ctx, host); err != nil || len(st.HostsOff) != 0 || st.Priorities.Hosts["pc"] != 2 {
+		t.Errorf("readFleet = %+v, %v", st, err)
+	}
+	noFleet := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, q *http.Request) {
+		if q.URL.Path == "/v1/fleet" {
+			http.Error(w, `{"error":"internal","message":"Can't read the saved priorities."}`, 500)
+			return
+		}
+		w.Write([]byte(`{"paused":true}`))
+	}))
+	defer noFleet.Close()
+	if p, st, err := readFleet(ctx, &controller.Client{URL: noFleet.URL, Token: "x"}); err != nil || st != nil || !p.Paused {
+		t.Errorf("with no list: %+v, %+v, %v", p, st, err)
 	}
 }

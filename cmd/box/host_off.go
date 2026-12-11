@@ -55,9 +55,9 @@ const (
 	oldManagerOff = "the fleet controller is from before --off: update it (box setup cloudflare --redeploy, or the managing host's boxd)"
 )
 
-// planHostOff is box hosts set --off: save tells the manager. It refuses here, before anything is
-// changed, when this laptop can't.
-func (a *App) planHostOff(host fleetHost, off bool) (save func(context.Context) error, err error) {
+// planHostOff is box hosts set --off, and a host's On/Off on Connections (#568): save tells the
+// manager. It refuses here, before anything is changed, when this laptop can't.
+func (a *App) planHostOff(host fleetHost, off bool) (save func(context.Context) (controller.HostOffChange, error), err error) {
 	configured, err := a.configuredControllerClient()
 	if err != nil {
 		return nil, err
@@ -72,15 +72,15 @@ func (a *App) planHostOff(host fleetHost, off bool) (save func(context.Context) 
 	if client == nil {
 		return nil, fmt.Errorf("%s can't be turned on or off from here: %s", host.Name, hostTokenMissing)
 	}
-	return func(ctx context.Context) error {
+	return func(ctx context.Context) (controller.HostOffChange, error) {
 		id := notesID(host.Name, host.ControllerID)
-		_, err := client.SetHostOff(ctx, id, off, notesBy)
+		got, err := client.SetHostOff(ctx, id, off, notesBy)
 		var api *controller.APIError
 		if errors.As(err, &api) && (api.Status == http.StatusNotFound || api.Status == http.StatusMethodNotAllowed) {
-			return errors.New(oldManagerOff)
+			return got, errors.New(oldManagerOff)
 		}
 		if err != nil {
-			return fmt.Errorf("the fleet controller didn't take the change to %s: %w", host.Name, err)
+			return got, fmt.Errorf("the fleet controller didn't take the change to %s: %w", host.Name, err)
 		}
 		a.managerFleetOrder(ctx) // the cached copy, so a manager that then stops answering doesn't undo this
 		if off {
@@ -88,6 +88,6 @@ func (a *App) planHostOff(host fleetHost, off bool) (save func(context.Context) 
 		} else {
 			fmt.Fprintf(a.Out, "%s is on\n", host.Name)
 		}
-		return nil
+		return got, nil
 	}, nil
 }

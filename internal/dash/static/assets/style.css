@@ -2480,6 +2480,9 @@ a.hbar:hover .truncate {
 .tier-move[aria-disabled="true"] {
   opacity: 0.35;
 }
+.host-off {
+  color: var(--warning-foreground);
+}
 .tier-foot {
   display: flex;
   justify-content: flex-end;

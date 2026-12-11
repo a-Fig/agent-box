@@ -50,11 +50,13 @@ async function load() {
   loadErr = "";
   bump();
   const was = list?.order;
+  const wasOff = list?.off;
   try {
     // The agents are read from their config files, so this is quick beside list's probes.
     const [got] = await Promise.all([call("list"), loadAgents()]);
     // The order is read before the probes end, so one saved meanwhile is newer.
     if (list && list.order !== was) got.order = list.order;
+    if (list && list.off !== wasOff) got.off = list.off;
     list = got;
   } catch (e) {
     loadErr = String(e?.message || e);
@@ -206,7 +208,46 @@ function orderSection({ count, order, items, loose, cloud, render, save, why, af
   );
 }
 
-// A host in the saved order that this page doesn't know: another laptop's, or one removed since.
+// A host's On/Off (#568): the fleet controller keeps it, and while a host is off no laptop's box
+// starts or queues a run there. In box app it goes through box, which has the host token; in a tab,
+// through the server of the page.
+const hostsOff = () => (inApp() ? list.off || {} : S.hostsOff);
+const flipping = new Set();
+async function flip(id, off) {
+  if (flipping.has(id)) return;
+  flipping.add(id);
+  orderErr = "";
+  bump();
+  try {
+    const got = inApp() ? await call("off", { id, off }) : await post("/api/hosts/" + id + "/off", { off });
+    const next = without(hostsOff(), id);
+    if (off) next[id] = { by: got.by, at: got.at };
+    if (inApp()) list.off = next;
+    else (S.hostsOff = next), (S.offSaved = got.at);
+  } catch (e) {
+    const why = id + " wasn't turned " + (off ? "off" : "on") + ": " + String(e?.message || e);
+    if (inApp()) orderErr = why;
+    else toast(why, true);
+  } finally {
+    flipping.delete(id);
+    bump();
+  }
+}
+
+function onOff(id, name) {
+  const off = id in hostsOff();
+  const choice = (label, to) =>
+    h("button", { type: "button", "aria-pressed": String(off === to), "aria-disabled": flipping.has(id) ? "true" : null, title: to ? "No laptop's box starts a run here; jobs already here go on" : "box may start runs here", "data-key": "host-" + label.toLowerCase() + "-" + id, onclick: () => off !== to && flip(id, to) }, label);
+  return h("div", { class: "segmented", role: "group", "aria-label": "New runs on " + name }, choice("On", false), choice("Off", true));
+}
+
+function offLine(id) {
+  const off = hostsOff()[id];
+  return off ? h("p", { class: "row-description host-off" }, off.at ? timeEl("ago", off.at, "Turned off ") : "Turned off", off.by ? " by " + off.by : "", ". No laptop's box starts a run here.") : null;
+}
+
+// A host in the saved order, or turned off, that this page doesn't know: one that doesn't report
+// here, or one removed since.
 function strangerRow(id, handle, arrows, takeOut) {
   return h(
     "div",
@@ -214,8 +255,8 @@ function strangerRow(id, handle, arrows, takeOut) {
     h(
       "div",
       { class: "row-grid" },
-      h("div", null, h("div", { class: "row-title conn-name" }, handle, icon("box"), id), h("p", { class: "row-description" }, "In the order, but not a host this page knows: another laptop's, or one removed since.")),
-      arrows ? h("div", { class: "row-control conn-actions" }, arrows, h("button", { class: "btn btn-sm btn-ghost", type: "button", "data-key": "order-out-" + id, onclick: takeOut }, "Take out")) : null,
+      h("div", null, h("div", { class: "row-title conn-name" }, handle, icon("box"), id), h("p", { class: "row-description" }, "Not a host this page knows: another PC or laptop's, or one removed since."), offLine(id)),
+      arrows ? h("div", { class: "row-control conn-actions" }, arrows, onOff(id, id), takeOut ? h("button", { class: "btn btn-sm btn-ghost", type: "button", "data-key": "order-out-" + id, onclick: takeOut }, "Take out of the order") : null) : null,
     ),
   );
 }
@@ -256,12 +297,13 @@ function connectedSections() {
   for (const [id, priority] of Object.entries(order.hosts)) if (!known.has(id)) items.push({ id, priority });
   const render = (id, handle, arrows) => {
     const here = hosts.filter((c) => c.id === id); // two names in hosts.json can be one host
-    return here.length ? here.map((c, i) => connectionRow(c, i ? null : handle, i ? null : arrows)) : strangerRow(id, handle, arrows, () => saveOrder(without(order.hosts, id)));
+    return here.length ? here.map((c, i) => connectionRow(c, i ? null : handle, i ? null : arrows)) : strangerRow(id, handle, arrows, id in order.hosts && (() => saveOrder(without(order.hosts, id))));
   };
   return orderSection({
     count: String(hosts.length),
     order,
     items,
+    loose: Object.keys(hostsOff()).filter((id) => !known.has(id) && !(id in order.hosts)),
     cloud: new Set([...hosts.filter((c) => c.kind !== "pc").map((c) => c.id), ...strangersPaid(order.hosts, known)]),
     render,
     save: order.why || busy ? null : saveOrder,
@@ -283,6 +325,7 @@ function connectionRow(c, handle = null, arrows = null) {
   const options = list.order && !list.order.why && c.id ? k?.options?.filter((f) => f.flag !== "priority") : k?.options;
   const controls = [
     arrows,
+    arrows ? onOff(c.id, c.name) : null,
     canChange && !editing ? h("button", { class: "btn btn-sm btn-outline", type: "button", disabled: !!busy, "data-key": "conn-change-" + c.name, onclick: () => (drafts.clear(), (open = { what: "set", key: c.name }), results.delete(key), bump()) }, "Change") : null,
     k?.removable
       ? h(
@@ -309,6 +352,7 @@ function connectionRow(c, handle = null, arrows = null) {
         null,
         h("div", { class: "row-title conn-name" }, handle, kindIcon(c.kind), c.name, h("span", { class: "badge badge-outline" }, k?.label || c.kind)),
         h("p", { class: "row-description" }, h("span", { class: "dot " + (DOTS[c.state] || "dot-off") }), " ", c.line || "", c.where ? h("span", { class: "muted" }, " · " + c.where) : null),
+        handle || list.order?.why ? offLine(c.id) : null,
       ),
       controls.length ? h("div", { class: "row-control conn-actions" }, controls) : null,
     ),
@@ -472,8 +516,9 @@ function agentsSection() {
   );
 }
 
-// On the fleet controller's own page the order is the controller's to change (#539). It knows the
-// hosts that report to it and the cloud hosts they named, and not the priorities each laptop has
+// In a tab the order and On/Off are changed through the page's server: the fleet controller itself
+// (#539), or a PC's boxd, which passes them on with its host token (#568). The page knows the hosts
+// that report to that server and the cloud hosts they named, and not the priorities each laptop has
 // for a host the order doesn't name, so those are shown apart.
 const saveFleetOrder = orderSaver({
   current: () => S.priorities,
@@ -497,13 +542,13 @@ function fleetOrder() {
     count: String(known.size),
     order: S.priorities,
     items: [...new Set([...known.keys(), ...Object.keys(hosts)])].filter((id) => id in hosts).map((id) => ({ id, priority: hosts[id] })),
-    loose: [...known.keys()].filter((id) => !(id in hosts)),
+    loose: [...new Set([...known.keys(), ...Object.keys(S.hostsOff)])].filter((id) => !(id in hosts)),
     cloud: new Set([...[...S.cloudHosts.values()].map((c) => hostID(c.name)), ...strangersPaid(hosts, known)]),
     render: (id, handle, arrows) => {
       const m = known.get(id);
-      if (!m) return strangerRow(id, handle, arrows, () => saveFleetOrder(without(hosts, id)));
+      if (!m) return strangerRow(id, handle, arrows, id in hosts && (() => saveFleetOrder(without(hosts, id))));
       const about = id in hosts ? hostKind(m).about : "Not in the order: each laptop uses its own priority for it, so it can go before a tier above.";
-      return row([handle, icon(hostKind(m).icon), m.name], about, arrows);
+      return row([handle, icon(hostKind(m).icon), m.name], about, h("div", { class: "conn-actions" }, arrows, onOff(id, m.name)), offLine(id));
     },
     save: saveFleetOrder,
   });
@@ -517,8 +562,8 @@ function tabPage() {
   return h(
     "div",
     { class: "page" },
-    h("div", { class: "page-head" }, h("p", null, "What box runs on is set on the laptop your agents run on: hosts.json and the cloud tokens live there. Open this page in box app there (", cmd("box app"), ") to add, change or remove a connection, or use the commands below.")),
-    S.cloud && S.priorities ? fleetOrder() : hosts.length ? section("Connected", null, group(hosts)) : null,
+    h("div", { class: "page-head" }, h("p", null, S.priorities ? "The order and On/Off are changed here, for every laptop. " : "", "What box runs on is set on the laptop your agents run on: hosts.json and the cloud tokens live there. Open this page in box app there (", cmd("box app"), ") to add, change or remove a connection, or use the commands below.")),
+    S.priorities ? fleetOrder() : hosts.length ? section("Connected", null, group(hosts)) : null,
     section(
       "Change or remove",
       null,
