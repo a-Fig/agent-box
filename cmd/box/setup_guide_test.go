@@ -83,7 +83,7 @@ func newGuide(t *testing.T, answers string) (*guide, *guideWorld, *bytes.Buffer)
 	a, out := testApp(w.fakePC)
 	a.R = w
 	in := strings.NewReader(answers)
-	g := &guide{a: a, goos: "linux", in: bufio.NewReader(in), stdin: in, hostReady: func() bool { return false }}
+	g := &guide{a: a, goos: "linux", in: bufio.NewReader(in), stdin: in}
 	g.c = joinConfig{
 		R: w, Home: home, Exe: filepath.Join(home, "bin", "box"), Out: out,
 		LookPath: func(name string) (string, error) {

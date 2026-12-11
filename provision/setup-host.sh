@@ -153,6 +153,9 @@ else
   free_gib=$(df -BG --output=avail /var/lib | awk 'NR==2 { sub("G", ""); print int($1) }')
   pool_gib=$(( free_gib * 8 / 10 )); [ "$pool_gib" -le 200 ] || pool_gib=200
   d_pool=${pool_gib}GiB
+  # A pool that exists keeps its size, whatever is free or asked for now.
+  pool_now=$(incus storage get default size 2>/dev/null || true)
+  [[ ! $pool_now =~ ^[0-9]+GiB$ ]] || AGENTS_POOL_SIZE=$pool_now
   # The disk cap never exceeds the pool, so a full pool is a clear quota refusal, not ENOSPC.
   pool_cap=${AGENTS_POOL_SIZE:-$d_pool}; pool_cap=${pool_cap%GiB}
   # At least the cache and one medium box (see the pool floor below), even with one box.
@@ -288,7 +291,7 @@ esac
 step "Installing prerequisites (curl, gnupg, ca-certificates, btrfs-progs, python3)"
 apt-get update -qq
 # python3 reads Tailscale's and Incus's JSON (here and in https-cert.sh); minimal Debian lacks it.
-apt-get install -y -qq curl gnupg ca-certificates btrfs-progs python3
+apt-get install -y -qq -o DPkg::Lock::Timeout=300 curl gnupg ca-certificates btrfs-progs python3
 
 # ---------------------------------------------------------------- Incus
 step "Adding the Zabbly Incus stable repository"
@@ -312,7 +315,7 @@ note "repo written, key fingerprint verified"
 
 step "Installing incus and incus-ui-canonical"
 apt-get update -qq
-apt-get install -y -qq incus incus-ui-canonical
+apt-get install -y -qq -o DPkg::Lock::Timeout=300 incus incus-ui-canonical
 systemctl enable --now incus.service incus.socket >/dev/null 2>&1 || systemctl enable --now incus
 incus version
 
@@ -362,8 +365,11 @@ if [ "$WSL" -eq 0 ]; then
   # Started with Docker, so one installed later is covered too.
   systemctl enable agent-box-docker-forward.service >/dev/null 2>&1
   if systemctl is-active --quiet docker.service; then
-    systemctl restart agent-box-docker-forward.service
-    note "Docker runs here: boxes' traffic is let through its firewall rules"
+    if systemctl restart agent-box-docker-forward.service; then
+      note "Docker runs here: boxes' traffic is let through its firewall rules"
+    else
+      note "Docker runs here without the DOCKER-USER rules this adds to: if boxes have no network, that is why"
+    fi
   else
     note "no Docker running here: the rules are added if one starts"
   fi
@@ -540,7 +546,7 @@ else
     curl -fsSL "https://pkgs.tailscale.com/stable/${ID}/${VERSION_CODENAME}.tailscale-keyring.list" \
       -o /etc/apt/sources.list.d/tailscale.list
     apt-get update -qq
-    apt-get install -y -qq tailscale
+    apt-get install -y -qq -o DPkg::Lock::Timeout=300 tailscale
     note "installed"
   else
     note "already installed"

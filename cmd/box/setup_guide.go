@@ -36,6 +36,8 @@ const connectExample = "echo <fingerprint> | incus remote add pc https://<host>:
 // errNoAnswer is a question nobody answered: the input ended.
 var errNoAnswer = errors.New("stopped: no answer. Run box setup again to go on from here")
 
+var errNoGit = errors.New("box copies your work with git, which isn't installed here. Install it (https://git-scm.com/downloads), then run box setup again")
+
 var errStopped = errors.New("stopped. Run box setup again to go on from here")
 
 type guide struct {
@@ -49,14 +51,12 @@ type guide struct {
 	disk    int    // GB for a new host's boxes; 0 asks, or takes the default with yes
 	root    bool
 	facts   func(context.Context) (hostFacts, error)
-	// hostReady says whether a finished host setup is here.
-	hostReady func() bool
-	oldPath   bool // this terminal's PATH is from before the incus client was installed
+	oldPath bool // this terminal's PATH is from before the incus client was installed
 }
 
 // runGuide is box setup, box setup send and box setup run.
 func runGuide(ctx context.Context, a *App, args []string, stdin io.Reader) int {
-	g := &guide{a: a, goos: runtime.GOOS, stdin: stdin, root: os.Geteuid() == 0, hostReady: func() bool { return runsJobs(runtime.GOOS) != "" },
+	g := &guide{a: a, goos: runtime.GOOS, stdin: stdin, root: os.Geteuid() == 0,
 		facts: func(ctx context.Context) (hostFacts, error) { return readHostFacts(ctx, a.R) }}
 	only := ""
 	if len(args) > 0 {
@@ -346,7 +346,7 @@ func (g *guide) roles(st machineState) {
 
 func (g *guide) sendJobs(ctx context.Context, st machineState) error {
 	if !st.git {
-		return errors.New("box copies your work with git, which isn't installed here. Install it (https://git-scm.com/downloads), then run box setup again")
+		return errNoGit
 	}
 	if !st.incus && (st.needIncus || g.connect != "") {
 		if err := g.installIncus(ctx); err != nil {
@@ -754,6 +754,9 @@ func (g *guide) both(ctx context.Context, st machineState) error {
 		g.say("")
 		g.hostSteps()
 		return nil
+	}
+	if !st.git { // before the long part
+		return errNoGit
 	}
 	line, err := g.makeHost(ctx)
 	if err != nil {

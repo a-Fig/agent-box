@@ -24,7 +24,7 @@ func (w *hostWorld) Run(ctx context.Context, c Cmd) (Result, error) {
 	switch {
 	case c.Name == "tailscale":
 		return Result{}, errors.New("not installed")
-	case strings.HasPrefix(line, "sudo ") && strings.HasSuffix(line, " -v"):
+	case strings.HasPrefix(line, "sudo ") && strings.HasSuffix(line, " true"):
 		if w.denied {
 			return Result{Code: 1}, nil
 		}
@@ -64,7 +64,7 @@ func TestGuideMakesAHost(t *testing.T) {
 		!strings.HasSuffix(w.scripts[0], "setup-host.sh --build-base --new-client --remote server-1") {
 		t.Errorf("ran %q", w.scripts)
 	}
-	mustContain(t, out.String(), "opens port 8443", "from 60 to 160? Enter for 160:", "Please type a number",
+	mustContain(t, out.String(), "listens on port 8443", "from 60 to 160? Enter for 160:", "Please type a number",
 		"  Checking systemd\n", "Building image 'agent-base': the longest step", "box setup send --connect 'echo "+testFpr)
 	if strings.Contains(out.String(), "apt noise") || strings.Contains(out.String(), "The echo answers") || strings.Contains(out.String(), "  Tailscale\n") {
 		t.Errorf("the script's own output was shown:\n%s", out)
@@ -72,9 +72,26 @@ func TestGuideMakesAHost(t *testing.T) {
 
 	// Already a host: one more line, and nothing else runs.
 	g, w, out = newHost(t, "2\n")
-	g.hostReady = func() bool { return true }
+	f, _ := g.facts(context.Background())
+	f.ready = true
+	g.facts = func(context.Context) (hostFacts, error) { return f, nil }
 	if err := g.run(context.Background(), ""); err != nil || len(w.scripts) != 1 || !strings.Contains(w.scripts[0], "--client-only --new-client") {
 		t.Errorf("%v, ran %q\n%s", err, w.scripts, out)
+	}
+}
+
+// After a setup that stopped halfway, the disk is there already: it isn't asked for again, and the
+// room its own downloads took doesn't stop it.
+func TestGuideHostGoesOn(t *testing.T) {
+	g, w, out := newHost(t, "2\ny\n")
+	f, _ := g.facts(context.Background())
+	f.pool, f.freeGB = true, 20
+	g.facts = func(context.Context) (hostFacts, error) { return f, nil }
+	if err := g.run(context.Background(), ""); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	if len(w.scripts) != 1 || strings.Contains(w.scripts[0], "AGENTS_POOL_SIZE") {
+		t.Errorf("ran %q", w.scripts)
 	}
 }
 
@@ -120,6 +137,9 @@ func TestGuideHostStops(t *testing.T) {
 		"no sudo":      {answers: "2\n\ny\n", change: func(w *hostWorld, _ *hostFacts) { w.denied = true }, want: "needs root"},
 		"old kernel":   {answers: "2\n", change: func(_ *hostWorld, f *hostFacts) { f.kernel = "6.8.0-51-generic" }, want: "linux-generic-hwe-24.04"},
 		"small disk":   {answers: "2\n", change: func(_ *hostWorld, f *hostFacts) { f.freeGB = 40 }, want: "need 75 GB"},
+		"old ubuntu":   {answers: "2\n", change: func(_ *hostWorld, f *hostFacts) { f.kernel, f.ubuntu = "5.15.0-1-generic", "22.04" }, want: "Ubuntu 24.04 or newer"},
+		"little RAM":   {answers: "2\n", change: func(_ *hostWorld, f *hostFacts) { f.ramGB = 4 }, want: "a host needs 6"},
+		"no git":       {answers: "3\n", change: func(w *hostWorld, _ *hostFacts) { w.path["git"] = false }, want: "git"},
 		"another kind": {answers: "2\n", change: func(_ *hostWorld, f *hostFacts) { f.id = "fedora" }, want: "Ubuntu or Debian"},
 		"wsl":          {answers: "2\n", change: func(_ *hostWorld, f *hostFacts) { f.kernel = "6.18.58.1-microsoft-standard-WSL2" }, want: "Run box setup in Windows"},
 		"script fails": {answers: "2\n\ny\n", ran: 1, want: "the pool is too small", change: func(w *hostWorld, _ *hostFacts) {

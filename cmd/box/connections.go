@@ -609,7 +609,7 @@ func (a *App) removeHost(name string) error {
 		return unknownHost(name, hosts)
 	}
 	if len(hosts) == 1 {
-		return fmt.Errorf("%s is the only host in hosts.json; without it box uses the %s remote", name, a.Remote)
+		return fmt.Errorf("%s is the only host in hosts.json: add another before removing it", name)
 	}
 	host := hosts[i]
 	if err := a.editHosts(func(raw []map[string]json.RawMessage) ([]map[string]json.RawMessage, error) {

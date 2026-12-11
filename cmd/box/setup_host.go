@@ -8,12 +8,8 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"strconv"
 	"strings"
-
-	"github.com/a-Fig/agent-box/internal/update"
-	"github.com/a-Fig/agent-box/internal/version"
 )
 
 // Run jobs on Linux (#580): the guide checks the machine, says what will change, and runs the
@@ -33,7 +29,8 @@ type hostFacts struct {
 	ramGB  int
 	freeGB int // under /var/lib, where the boxes' disk goes
 	name   string
-	boxd   bool // the dashboard server is set up
+	pool   bool // Incus has the boxes' disk, from a setup that was here before
+	ready  bool // a finished host setup is here
 }
 
 // readHostFacts reads them without changing anything.
@@ -67,7 +64,9 @@ func readHostFacts(ctx context.Context, r Runner) (hostFacts, error) {
 	f.freeGB, _ = strconv.Atoi(strings.TrimSuffix(endLine(df.Stdout), "G"))
 	host, _ := os.Hostname()
 	f.name = hostName(host)
-	f.boxd = isFile("/etc/agent-box/boxd.json")
+	_, err = os.Stat("/var/lib/incus/storage-pools/default")
+	f.pool = err == nil
+	f.ready = runsJobs("linux") != ""
 	return f, nil
 }
 
@@ -92,10 +91,15 @@ func (f hostFacts) blocked() string {
 		return "the host setup needs Ubuntu or Debian"
 	case major < 6 || major == 6 && minor < 12:
 		fix := "Install a newer one from your distribution"
-		if f.ubuntu == "24.04" {
+		switch {
+		case f.ubuntu == "24.04":
 			fix = "To get one: sudo apt install linux-generic-hwe-24.04"
+		case f.ubuntu != "" && f.ubuntu < "24.04":
+			fix = "That takes Ubuntu 24.04 or newer"
 		}
 		return fmt.Sprintf("boxes need Linux 6.12 or newer, and this is %s. %s, restart, then run box setup again", f.kernel, fix)
+	case f.ramGB < 6:
+		return fmt.Sprintf("it has %d GB of RAM, and a host needs 6", f.ramGB)
 	}
 	return ""
 }
@@ -109,42 +113,41 @@ func (g *guide) makeHost(ctx context.Context) (string, error) {
 	if why := f.blocked(); why != "" {
 		return "", errors.New("this machine can't run jobs yet: " + why)
 	}
-	if g.hostReady() && !f.boxd && g.onTailnet(ctx) {
-		g.say("\nThis machine is already a host, without the dashboard and the queue. It is on a tailnet now, so they\ncan be added, which takes a minute or two.")
-		yes, err := g.ok(ctx, "Add them now?")
-		if err != nil {
-			return "", err
-		}
-		if yes {
-			return g.hostScript(ctx, f.name, 0, "--build-base")
-		}
-	}
-	if g.hostReady() {
+	if f.ready {
 		g.say("\nThis machine is already a host. Making a line that connects one more machine to it...")
 		return g.hostScript(ctx, f.name, 0, "--client-only")
 	}
 	// A fifth stays free for the machine itself, as setup-host.sh's own default leaves it.
 	most := f.freeGB * 8 / 10
-	if most < minPoolGB {
-		return "", fmt.Errorf("this machine can't run jobs yet: boxes need %d GB of free disk and /var/lib has %d. Free some space, then run box setup again", minPoolGB*5/4, f.freeGB)
-	}
 	disk := g.disk
-	if disk == 0 {
+	switch {
+	case f.pool:
+		disk = 0 // it keeps the size it was made with
+	case most < minPoolGB:
+		return "", fmt.Errorf("this machine can't run jobs yet: boxes need %d GB of free disk and /var/lib has %d. Free some space, then run box setup again", minPoolGB*5/4, f.freeGB)
+	case disk == 0:
 		disk = min(most, maxPoolGB)
+	case disk < minPoolGB || disk > most:
+		return "", fmt.Errorf("--disk is from %d to %d GB here", minPoolGB, most)
+	}
+	diskLine := fmt.Sprintf("keeps up to %d GB of disk for boxes (%d GB is free now); it fills only as boxes use it", disk, f.freeGB)
+	if f.pool {
+		diskLine = "keeps the disk set aside for boxes earlier"
 	}
 	g.say(`
 This makes this machine, %s, a host for your agents' jobs. It takes 3 to 10 minutes and:
   - installs Incus, which runs the boxes, from its maintainers' package repository (Zabbly)
-  - keeps up to %d GB of disk for boxes (%d GB is free now); it fills only as boxes use it
+  - %s
   - lets boxes use up to three quarters of its %d GB of RAM, and its CPUs, while jobs run
-  - opens port 8443 on this machine's networks; only machines you connect get in
-  - adds a small timer that deletes boxes once they expire`, f.name, disk, f.freeGB, f.ramGB)
-	if !g.yes && g.disk == 0 {
+  - listens on port 8443; only machines you connect get in
+  - adds a small timer that deletes boxes once they expire`, f.name, diskLine, f.ramGB)
+	if g.onTailnet(ctx) {
+		g.say("  - goes by its tailnet name, so machines you connect must be on your tailnet")
+	}
+	if !g.yes && g.disk == 0 && !f.pool {
 		if disk, err = g.askDisk(ctx, disk, most); err != nil {
 			return "", err
 		}
-	} else if disk < minPoolGB || disk > most {
-		return "", fmt.Errorf("--disk is from %d to %d GB here", minPoolGB, most)
 	}
 	yes, err := g.ok(ctx, "Set it up now?")
 	if err != nil {
@@ -183,11 +186,6 @@ func (g *guide) hostScript(ctx context.Context, name string, diskGB int, mode st
 	if diskGB > 0 {
 		args = append(args, fmt.Sprintf("AGENTS_POOL_SIZE=%dGiB", diskGB))
 	}
-	if mode != "--client-only" {
-		if err := g.stageBoxd(ctx, dir); err != nil {
-			g.say("The dashboard server couldn't be downloaded, so this host has no dashboard or queue yet: %v", err)
-		}
-	}
 	args = append(args, "bash", filepath.Join(dir, "setup-host.sh"), mode, "--new-client", "--remote", name)
 	if !g.root {
 		sudo := []string{"sudo"}
@@ -195,9 +193,9 @@ func (g *guide) hostScript(ctx context.Context, name string, diskGB int, mode st
 			sudo = append(sudo, "-n")
 		}
 		// Asked for now, so the password prompt isn't lost among the steps.
-		r, err := g.a.R.Run(ctx, Cmd{Name: "sudo", Args: append(sudo[1:], "-v"), Stdin: g.stdin, Stdout: g.a.Out, Stderr: g.a.Err, Console: true})
+		r, err := g.a.R.Run(ctx, Cmd{Name: "sudo", Args: append(sudo[1:], "true"), Stdin: g.stdin, Stdout: g.a.Out, Stderr: g.a.Err, Console: true})
 		if err != nil || r.Code != 0 {
-			return "", errors.New("the host setup needs root, and sudo didn't allow it. Nothing was changed")
+			return "", errors.New("the host setup needs root, and sudo didn't allow it here. Run box setup as root instead. Nothing was changed")
 		}
 		// -H: with the owner's home, root would leave files there that their incus can't read.
 		args = append(append(sudo, "-H"), args...)
@@ -207,9 +205,6 @@ func (g *guide) hostScript(ctx context.Context, name string, diskGB int, mode st
 	r, err := g.a.R.Run(ctx, Cmd{Name: args[0], Args: args[1:], Stdout: steps, Stderr: steps, Console: true})
 	if err == nil && r.Code == 0 {
 		if m := hostLineRe.FindString(log.String()); m != "" {
-			if _, err := parseConnect(m); err != nil {
-				return "", fmt.Errorf("the host is set up, but its address wasn't found. Run this here with the address other machines reach it at: box setup files agent-box-host && sudo agent-box-host/setup-host.sh --client-only --new-client --remote %s --host <address>", name)
-			}
 			return m, nil
 		}
 		err = errors.New("it printed no line to connect with")
@@ -235,7 +230,7 @@ func (g *guide) hostScript(ctx context.Context, name string, diskGB int, mode st
 
 var (
 	hostLineRe    = regexp.MustCompile(`echo [0-9a-f]{64} \| incus remote add .*`)
-	tailnetStepRe = regexp.MustCompile(`^(Tailscale|HTTPS certificate|Dashboard server)`)
+	tailnetStepRe = regexp.MustCompile(`^(Tailscale|HTTPS certificate)`)
 	hostErrRe     = regexp.MustCompile(`(?m)^ERROR: (.*)$`)
 )
 
@@ -259,7 +254,7 @@ func (w *stepWriter) Write(p []byte) (int, error) {
 		line := strings.TrimRight(string(w.line[:i]), "\r")
 		w.line = w.line[i+1:]
 		step, ok := strings.CutPrefix(line, "==> ")
-		if !ok || strings.HasPrefix(step, "Done.") || !w.tailnet && tailnetStepRe.MatchString(step) {
+		if !ok || strings.HasPrefix(step, "Done.") || strings.HasPrefix(step, "Dashboard server") || !w.tailnet && tailnetStepRe.MatchString(step) {
 			continue
 		}
 		if strings.HasPrefix(step, "Building image") {
@@ -272,26 +267,4 @@ func (w *stepWriter) Write(p []byte) (int, error) {
 func (g *guide) onTailnet(ctx context.Context) bool {
 	r, err := g.a.R.Run(ctx, Cmd{Name: "tailscale", Args: []string{"status"}})
 	return err == nil && r.Code == 0
-}
-
-// stageBoxd puts the dashboard server beside setup-host.sh, which installs it on a machine that is
-// on a tailnet: boxd knows its owner by the tailnet login. It comes from box's own release.
-func (g *guide) stageBoxd(ctx context.Context, dir string) error {
-	if !g.onTailnet(ctx) {
-		g.say("\nThis machine isn't on a Tailscale tailnet, so it gets no dashboard and no queue; jobs run without them.\nTo add them later, join it to your tailnet and run box setup again.")
-		return nil
-	}
-	if runtime.GOARCH != "amd64" || version.Tag == "" {
-		return errors.New("there is no released one for this build of box")
-	}
-	gh := update.Client{}
-	rel, err := gh.ByTag(ctx, version.Tag)
-	if err != nil {
-		return err
-	}
-	b, err := gh.Asset(ctx, rel, "boxd-linux-amd64")
-	if err != nil {
-		return err
-	}
-	return os.WriteFile(filepath.Join(dir, "boxd"), b, 0o755)
 }
