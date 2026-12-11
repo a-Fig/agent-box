@@ -118,11 +118,12 @@ func runSetup(ctx context.Context, a *App, args []string, stdin io.Reader) int {
 			err = writeHostFiles(dir)
 		}
 		if err == nil {
-			next := "sudo " + filepath.Join(dir, "setup-host.sh") + " --build-base"
-			if runtime.GOOS == "windows" {
-				next = "install-pc.ps1, from an administrator PowerShell"
+			fmt.Fprintf(a.Out, "The host setup scripts are in %s. Nothing has run yet.\n", dir)
+			if runtime.GOOS == "linux" {
+				fmt.Fprintf(a.Out, "Next: sudo %s --build-base\nThe details: %s\n", filepath.Join(dir, "setup-host.sh"), provisionDocs)
+			} else { // which script and flags depends on whose machine it is
+				fmt.Fprintf(a.Out, "Next, on the Windows machine, the steps for its kind:\n  a gaming PC or a spare machine: %s\n  a laptop you use yourself: %s\n", provisionDocs, overflowDocs)
 			}
-			fmt.Fprintf(a.Out, "The host setup scripts are in %s. Nothing has run yet.\nNext: %s\nThe steps: %s\n", dir, next, provisionDocs)
 		}
 	case "carry":
 		o := carrySetup{}

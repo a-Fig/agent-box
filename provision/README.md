@@ -6,7 +6,7 @@ A machine needs no checkout for them: `box` carries the ones that set up a host,
 
 ## A Linux server
 
-Ubuntu or Debian with Linux 6.12 or newer (Incus 7.x's minimum; Ubuntu 24.04 gets it from `linux-generic-hwe-24.04`, Debian 13 ships it), systemd, and no Incus or one whose `default` pool is btrfs and whose `incusbr0` is a managed bridge. As root, from a checkout:
+Ubuntu or Debian with Linux 6.12 or newer (Incus 7.x's minimum; Ubuntu 24.04 gets it from `linux-generic-hwe-24.04`, Debian 13 ships it), systemd, and no Incus or one whose `default` pool is btrfs and whose `incusbr0` is a managed bridge. As root, from a checkout (or with the folder `box setup files` wrote in place of `provision`):
 
 ```sh
 sudo provision/setup-host.sh --build-base
@@ -27,6 +27,8 @@ installer measures on the Windows drive.
 `../docs/overflow.md` has the steps and what it leaves on the machine.
 
 ## A Windows gaming PC: order
+
+Windows refuses to run scripts until it is told otherwise: `Set-ExecutionPolicy -Scope Process RemoteSigned` allows them in that window only.
 
 1. **`bootstrap-ssh.ps1`** (Admin PowerShell on the PC, once). Gives the laptop SSH over the tailnet.
    ```powershell
