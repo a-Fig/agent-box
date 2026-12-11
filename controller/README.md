@@ -25,6 +25,7 @@ Every `/api/*` request needs a Cloudflare Access token for an email in `OWNERS`:
 | `202` `POST` a control | queued for the host in `X-Agent-Box-Host`; needs `X-Agent-Box: 1` and a JSON body of at most 16 KiB |
 | `200` `GET /api/commands/{id}` | `queued`, `running`, `done` (with the host's `result`) or `expired` |
 | `200` `POST /api/cloud/pause` | sets the pause on cloud launches, `by` the Access email |
+| `200` `POST /api/hosts/{id}/off` | turns a host off or on for every laptop, `by` the Access email |
 | `404 not_on_controller` | a job no host reported lately, and any other `/api/*` path |
 
 Hosts collect controls with `GET /v1/hosts/{id}/commands` and answer them with `POST /v1/hosts/{id}/commands/{cid}/result`; boxd reads and sets the pause with `/v1/cloud/pause` ([controller-protocol.md](../docs/controller-protocol.md)).

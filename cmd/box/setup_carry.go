@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"unicode/utf8"
@@ -17,9 +18,9 @@ import (
 	"github.com/a-Fig/agent-box/internal/controller"
 )
 
-// Moving the fleet manager (#529). A new manager starts empty, and three things it holds are
-// the owner's own and exist nowhere else: the pause on cloud launches, the tier list (#537)
-// and the host notes. box setup cloudflare copies them as its last step, since its Worker
+// Moving the fleet manager (#529). A new manager starts empty, and four things it holds are
+// the owner's own and exist nowhere else: the pause on cloud launches, the tier list (#537),
+// which hosts are off (#567) and the host notes. box setup cloudflare copies them as its last step, since its Worker
 // answers by then. A host-run manager doesn't answer until its host is set up by hand, so
 // box setup manager records the old manager as "previous_url" in controller.json and box
 // setup carry copies later. While that record stands cloud launches stop
@@ -115,9 +116,9 @@ func managerNotes(ctx context.Context, c *controller.Client) (controller.NotesRe
 	return notes, err
 }
 
-// carryManager copies the cloud pause, the tier list and the host notes from one manager to
-// another and says what it did. It never overwrites: a pause is only ever set, and a tier
-// list or a host's notes already on the new manager stay. done is false when something
+// carryManager copies the cloud pause, the tier list, which hosts are off and the host notes
+// from one manager to another and says what it did. It never overwrites: a pause is only ever
+// set, a host only ever turned off, and a tier list or a host's notes already on the new manager stay. done is false when something
 // couldn't be read or written, so the caller keeps its record of the old manager. A dry run
 // reads both managers and writes nothing.
 func (a *App) carryManager(ctx context.Context, out io.Writer, from, to managerEnd, dryRun bool) (done bool) {
@@ -149,7 +150,7 @@ func (a *App) carryManager(ctx context.Context, out io.Writer, from, to managerE
 		return false
 	}
 	done = true
-	// The pause and the tier list are the host token's to write (docs/controller-protocol.md).
+	// All but the notes are the host token's to write (docs/controller-protocol.md).
 	owner := a.managerClient(to.URL, to.HostToken)
 
 	switch {
@@ -207,6 +208,10 @@ func (a *App) carryManager(ctx context.Context, out io.Writer, from, to managerE
 		}
 	}
 
+	if !a.carryOff(ctx, out, fleet, newFleet, oldTiersErr, newTiersErr, owner, dryRun) {
+		done = false
+	}
+
 	existing := map[string]bool{}
 	for _, n := range have.Notes {
 		existing[n.ID] = n.Rev > 0
@@ -247,6 +252,54 @@ func (a *App) carryManager(ctx context.Context, out io.Writer, from, to managerE
 	}
 	fmt.Fprint(out, carryNotCarriedText)
 	a.listUnpushedHosts(ctx, out, client, to.URL)
+	return done
+}
+
+// carryOff turns off on the new manager the hosts that are off on the old one. A host that is
+// off there already stays as it is. A manager from before #567 has none.
+func (a *App) carryOff(ctx context.Context, out io.Writer, from, to controller.Fleet, fromErr, toErr error, owner *controller.Client, dryRun bool) (done bool) {
+	switch {
+	case fromErr != nil && fromErr != errNoTierList:
+		fmt.Fprintf(out, "  hosts turned off: NOT carried: the old manager couldn't give them (%v).\n", fromErr)
+		return false
+	case len(from.Off) == 0:
+		fmt.Fprintln(out, "  hosts turned off: none, so there is nothing to carry.")
+		return true
+	case toErr != nil && toErr != errNoTierList:
+		fmt.Fprintf(out, "  hosts turned off: NOT carried: the new manager couldn't say which it has (%v).\n", toErr)
+		return false
+	}
+	const tooOld = "the new manager's version is too old to keep it: update it, then carry again"
+	done = true
+	for _, id := range slices.Sorted(maps.Keys(from.Off)) {
+		if _, ok := to.Off[id]; ok {
+			fmt.Fprintf(out, "  %s turned off: already so on the new manager.\n", id)
+			continue
+		}
+		by, verb := from.Off[id].By, "carried"
+		if by == "" {
+			by = carryBy
+		}
+		var err error
+		switch {
+		case toErr != nil:
+			err = errors.New(tooOld)
+		case dryRun:
+			verb = "would be carried"
+		default:
+			_, err = owner.SetHostOff(ctx, id, true, by)
+		}
+		var api *controller.APIError
+		if errors.As(err, &api) && api.Status == http.StatusNotFound {
+			err = errors.New(tooOld)
+		}
+		if err != nil {
+			fmt.Fprintf(out, "  %s turned off: NOT carried (%v).\n", id, err)
+			done = false
+			continue
+		}
+		fmt.Fprintf(out, "  %s turned off: %s.\n", id, verb)
+	}
 	return done
 }
 
@@ -395,7 +448,7 @@ func (a *App) setupCarry(ctx context.Context, o carrySetup) error {
 			fmt.Fprintf(out, "dry run: would forget %s without copying anything from it.\n", previous)
 			return nil
 		}
-		fmt.Fprintf(out, "Forgetting %s without copying anything from it. If cloud launches were paused there, pause them again, and set the tier list again if it had one.\n", previous)
+		fmt.Fprintf(out, "Forgetting %s without copying anything from it. If cloud launches were paused there, pause them again, set the tier list again if it had one, and turn off again any host that was off.\n", previous)
 		return forget()
 	}
 	cfg, clientToken, err := configuredController()
@@ -409,7 +462,7 @@ func (a *App) setupCarry(ctx context.Context, o carrySetup) error {
 	// old one too.
 	rawHost, err := os.ReadFile(hostTokenPath(cfg.TokenFile))
 	if err != nil {
-		return fmt.Errorf("read the host token, which sets the cloud pause and the tier list: %w", err)
+		return fmt.Errorf("read the host token, which sets the cloud pause, the tier list and which hosts are off: %w", err)
 	}
 	hostToken := strings.TrimSpace(string(rawHost))
 	if o.DryRun {

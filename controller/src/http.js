@@ -65,6 +65,9 @@ export function matchRoute(pathname) {
   if (pathname === "/v1/notes") return { route: "notes", methods: ["GET"], role: "any" };
   let m = /^\/v1\/hosts\/([^/]*)\/state$/.exec(pathname);
   if (m) return { route: "host_state", methods: ["PUT"], role: "host", rawId: m[1] };
+  // Turning a free host off can send runs to a paid one (#567), so it takes the list's token.
+  m = /^\/v1\/hosts\/([^/]*)\/off$/.exec(pathname);
+  if (m) return { route: "host_off", methods: ["PUT"], role: "host", rawId: m[1] };
   m = /^\/v1\/hosts\/([^/]*)\/notes$/.exec(pathname);
   if (m) return { route: "host_notes", methods: ["GET", "PUT"], rawId: m[1] };
   m = /^\/v1\/hosts\/([^/]*)\/notes\/log$/.exec(pathname);
@@ -188,14 +191,16 @@ export const COMMAND_ID_RE = /^c-[0-9a-f]{12}$/;
  * Matches the dashboard API paths the controller answers. Everything else under /api/ is a
  * boxd path the controller doesn't serve.
  * @param {string} pathname
- * @returns {{ route: "state" | "cloud_pause" | "notes" | "priorities" | "command" | "job" | "control", methods: string[], id?: string, key?: string, path?: string } | null}
+ * @returns {{ route: "state" | "cloud_pause" | "notes" | "priorities" | "host_off" | "command" | "job" | "control", methods: string[], id?: string, key?: string, path?: string } | null}
  */
 export function matchApiRoute(pathname) {
   if (pathname === "/api/state") return { route: "state", methods: ["GET"] };
   if (pathname === "/api/cloud/pause") return { route: "cloud_pause", methods: ["POST"] };
   if (pathname === "/api/notes") return { route: "notes", methods: ["GET", "POST"] };
   if (pathname === "/api/fleet/priorities") return { route: "priorities", methods: ["POST"] };
-  let m = /^\/api\/commands\/([^/]+)$/.exec(pathname);
+  let m = /^\/api\/hosts\/([^/]+)\/off$/.exec(pathname);
+  if (m) return { route: "host_off", methods: ["POST"], id: m[1] };
+  m = /^\/api\/commands\/([^/]+)$/.exec(pathname);
   if (m) return { route: "command", methods: ["GET"], id: m[1] };
   const control = matchControl(pathname);
   if (control) return { route: "control", methods: ["POST"], path: control };

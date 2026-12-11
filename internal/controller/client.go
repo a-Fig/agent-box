@@ -145,6 +145,23 @@ func (c *Client) PutPriorities(ctx context.Context, hosts map[string]int, by str
 	return out, nil
 }
 
+// SetHostOff calls PUT /v1/hosts/{id}/off with the host bearer token (#567).
+// A 404 is a manager from before #567.
+func (c *Client) SetHostOff(ctx context.Context, id string, off bool, by string) (HostOffChange, error) {
+	if id == "" {
+		return HostOffChange{}, errors.New("controller: host id is required")
+	}
+	body, err := json.Marshal(HostOffChange{Off: &off, By: by})
+	if err != nil {
+		return HostOffChange{}, fmt.Errorf("controller: encode host off: %w", err)
+	}
+	var out HostOffChange
+	if err := c.doJSON(ctx, http.MethodPut, "/v1/hosts/"+url.PathEscape(id)+"/off", true, body, &out); err != nil {
+		return HostOffChange{}, err
+	}
+	return out, nil
+}
+
 // Notes calls GET /v1/notes: every host's notes (#478).
 func (c *Client) Notes(ctx context.Context) (NotesResponse, error) {
 	var out NotesResponse

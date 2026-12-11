@@ -143,8 +143,9 @@ box hosts remove modal                                    # out of hosts.json, i
 `box hosts set` changes only the flags given. It checks the `hosts.json` change first, then the
 runner takes its limits and pause, and only then is `hosts.json` written, so a value either refuses
 leaves `hosts.json` as it was. `--priority` works on any host, and with a fleet
-manager it goes to the manager's tier list instead ([box.md](box.md), #539), last, after the other
-changes are written. `box hosts remove` leaves
+manager it goes to the manager's tier list instead ([box.md](box.md), #539), after the other
+changes are written. `--off` goes to the manager too (#567), last, so if the manager refuses it the
+other changes stand. `box hosts remove` leaves
 the runner deployed in your Modal workspace, where it costs nothing idle, and prints
 `modal app stop agent-box-runner`, which deletes it. Both show the `hosts.json` diff they wrote,
 and a change that would make `hosts.json` fail to parse is refused before it is written.
@@ -279,8 +280,9 @@ to make new ones.
 
 ### Moving the manager
 
-A new manager starts empty. Three things the old one held exist nowhere else, so box copies them
-(#529, #544): the pause on cloud launches, the tier list, and the host notes.
+A new manager starts empty. Four things the old one held exist nowhere else, so box copies them
+(#529, #544, #567): the pause on cloud launches, the tier list, which hosts are off, and the host
+notes.
 
 - **To Cloudflare** (`box setup cloudflare` when `controller.json` names another manager): the
   Worker answers as soon as it is deployed, so setup copies them as its last step and says what
@@ -295,12 +297,14 @@ A new manager starts empty. Three things the old one held exist nowhere else, so
   and only `--forget` goes on.
 
 While `previous_url` stands, cloud launches stop: the pause is about money, and until the carry
-the new manager can't say whether one was set. If the old manager is gone for good,
+the new manager can't say whether one was set. A PC that was turned off takes runs again until the
+carry, since the new manager doesn't know yet that it was. If the old manager is gone for good,
 `box setup carry --forget` drops the record without copying; pause cloud launches again if they
-were paused, and set the tier list again.
+were paused, set the tier list again, and turn off again any host that was off.
 
-The carry never overwrites. A pause is only ever set, never cleared; a tier list with any host in
-it on the new manager stays as it is, and so do the notes of a host that has some there. A new
+The carry never overwrites. A pause is only ever set, never cleared; a host is only ever turned
+off; a tier list with any host in it on the new manager stays as it is, and so do the notes of a
+host that has some there. A new
 manager from before the tier list (#537) can't take one: the carry says so and keeps the record,
 so update that manager and carry again. An old manager that can't read its own list still has its
 pause and notes carried, and the record stays. The protocol stamps each write with the time it
@@ -325,9 +329,9 @@ or asleep. Until a host is changed, the pause button on its dashboard writes to 
 where box no longer looks.
 
 The cloud pause is kept in `/var/lib/agent-box/cloud-pause.json`, host notes (#478) in
-`/var/lib/agent-box/notes.json` and the tier list (#537) in
-`/var/lib/agent-box/priorities.json`. `"pause_file"`, `"notes_file"` and `"priorities_file"` in
-the `manager` block move them, but only to somewhere under `/var/lib/agent-box`, the one place
+`/var/lib/agent-box/notes.json`, the tier list (#537) in `/var/lib/agent-box/priorities.json` and
+which hosts are off (#567) in `/var/lib/agent-box/hosts-off.json`. `"pause_file"`, `"notes_file"`,
+`"priorities_file"` and `"off_file"` in the `manager` block move them, but only to somewhere under `/var/lib/agent-box`, the one place
 boxd can write. Moving any of them drops what that file held.
 
 A host-run manager doesn't queue the dashboard's controls, and has no need to: the Worker queues

@@ -44,6 +44,9 @@ type MemServer struct {
 	// PauseFile keeps the pause: read on first use, written on each PUT. A
 	// file that can't be read answers 500 rather than an empty list.
 	PrioritiesFile string
+	// OffFile, when set, keeps which hosts are off (#567), as PrioritiesFile
+	// keeps the tier list.
+	OffFile string
 
 	mu        sync.Mutex
 	hosts     map[string]storedHost
@@ -61,6 +64,9 @@ type MemServer struct {
 
 	priorities       Priorities
 	prioritiesLoaded bool // PrioritiesFile has been read
+
+	off       map[string]HostOff
+	offLoaded bool // OffFile has been read
 }
 
 type storedHost struct {
@@ -144,6 +150,13 @@ func (s *MemServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.handlePutPriorities(w, r, now)
+	// Turning a free host off can send runs to a paid one, so it takes what
+	// the tier list does.
+	case r.Method == http.MethodPut && hostRoute(r.URL.Path, "off") != "":
+		if !s.authorize(w, r, s.HostToken, s.ClientToken) {
+			return
+		}
+		s.handlePutHostOff(w, r, hostRoute(r.URL.Path, "off"), now)
 	case r.URL.Path == "/v1/notes" && r.Method == http.MethodGet:
 		if !s.authorizeAny(w, r) {
 			return

@@ -410,7 +410,7 @@ func fleetOrderRunApp(t *testing.T, ff *fakeFleet, hosts []fleetHost, list map[s
 }
 
 // Through box run: an unpinned run reads the list once and follows it over boxd's own
-// priority; a pinned run doesn't read it.
+// priority; a pinned run reads it only for whether its host is off (#567).
 func TestFleetOrderRunWiring(t *testing.T) {
 	newHosts := func() (*fakeFleet, []fleetHost) {
 		alpha := &fakeFleetHost{remote: "r1", project: mode.Project, mode: "full", queueCapable: true, priority: intPtr(20), execStdout: "alpha\n"}
@@ -436,8 +436,8 @@ func TestFleetOrderRunWiring(t *testing.T) {
 	t.Run("pinned", func(t *testing.T) {
 		ff, hosts := newHosts()
 		a, out, dir, reads := fleetOrderRunApp(t, ff, hosts, map[string]int{"beta": 30})
-		r, err := a.Run(context.Background(), RunOpts{Dir: dir, Host: "alpha", Cmd: []string{"echo ok"}, New: true, Reason: "A pinned run doesn't read the manager's list."})
-		if err != nil || r.Host != "alpha" || reads.Load() != 0 {
+		r, err := a.Run(context.Background(), RunOpts{Dir: dir, Host: "alpha", Cmd: []string{"echo ok"}, New: true, Reason: "A pinned run goes to its host whatever the list says."})
+		if err != nil || r.Host != "alpha" || reads.Load() != 1 {
 			t.Fatalf("run = %+v, %v, fleet reads %d\n%s", r, err, reads.Load(), out.String())
 		}
 	})

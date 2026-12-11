@@ -54,6 +54,10 @@ func (a *App) runDispatch(ctx context.Context, o RunOpts, sz mode.Size) (JobResu
 		return JobResult{Code: 2}, errors.New("--box needs an Incus host")
 	}
 	if bypassFleet {
+		if why := a.defaultHostOff(ctx, configured); why != "" {
+			fmt.Fprintf(a.Err, "box: refused: %s is %s; nothing started\n", a.defaultFleetHost(configured).Name, why)
+			return JobResult{State: statePaused, Code: exitPaused}, nil
+		}
 		// --box goes straight to the default host; if hosts.json makes that an overflow host,
 		// it still takes no queued run (#439), and keeps its boxes as short a time (#561).
 		if slices.ContainsFunc(configured, func(h fleetHost) bool {
@@ -71,13 +75,9 @@ func (a *App) runDispatch(ctx context.Context, o RunOpts, sz mode.Size) (JobResu
 		}
 		return r, err
 	}
-	// A pinned run goes to its host whatever the order, so only a routed one reads the list. It
+	// A pinned run goes to its host whatever the order, but not to one the owner turned off. It
 	// is read while the repo is opened and snapshotted, and waited for just before the probe.
-	var order func() (fleetOrder, bool)
-	if o.Host == "" {
-		order = a.startFleetOrder(ctx)
-	}
-	return a.runFleet(ctx, o, sz, targets, order)
+	return a.runFleet(ctx, o, sz, targets, a.startFleetOrder(ctx))
 }
 
 func (a *App) runFleet(ctx context.Context, o RunOpts, sz mode.Size, targets []fleetHost, order func() (fleetOrder, bool)) (JobResult, error) {

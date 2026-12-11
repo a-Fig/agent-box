@@ -13,6 +13,7 @@ import {
   requiredRole,
   toRFC3339,
 } from "./http.js";
+import { checkHostOff, withHostOff } from "./hostoff.js";
 import { checkPriorities, prioritiesJSON } from "./priorities.js";
 import { NOTES_HISTORY, NoteError, applyAppend, applyPut, notesJSON } from "./notes.js";
 
@@ -105,7 +106,7 @@ export class Fleet {
     );
     // Small settings and marks: "viewer_seen_at" is when an owner last made an /api/* request,
     // "cloud_pause" the pause on cloud launches as cloud-pause.json, "priorities" the tier list
-    // as priorities.json (#537).
+    // as priorities.json (#537), "hosts_off" the hosts turned off, {id: {by, at}} (#567).
     this.#sql.exec(
       `CREATE TABLE IF NOT EXISTS meta (
         key TEXT PRIMARY KEY,
@@ -276,6 +277,36 @@ export class Fleet {
     return jsonResponse(200, p);
   }
 
+  /**
+   * The hosts turned off, by ID, {} if none is; null if the row can't be read, which is an error
+   * rather than "every host is on".
+   * @returns {Record<string, { by?: string, at: string }> | null}
+   */
+  hostsOff() {
+    this.#ensureSchema();
+    const rows = this.#sql.exec("SELECT value FROM meta WHERE key = 'hosts_off'").toArray();
+    if (rows.length === 0) return {};
+    try {
+      const off = JSON.parse(rows[0].value);
+      if (isPlainObject(off)) return off;
+    } catch {
+      // falls through to null
+    }
+    return null;
+  }
+
+  // Turns one host off or on; by is who did.
+  #setHostOff(id, body, nowIso) {
+    const change = checkHostOff(body);
+    if (change.error) return jsonError(400, "bad_request", change.error);
+    const now = this.hostsOff();
+    if (now === null) return jsonError(500, "internal", "Can't read which hosts are off, so nothing changed.");
+    const next = withHostOff(now, id, change, nowIso);
+    if (next.error) return jsonError(400, "bad_request", next.error);
+    this.#setMeta("hosts_off", JSON.stringify(next.hosts));
+    return jsonResponse(200, change.by ? { off: change.off, by: change.by, at: nowIso } : { off: change.off, at: nowIso });
+  }
+
   #pollSec(nowMs) {
     const seen = Date.parse(this.viewerSeenAt() ?? "");
     return Number.isFinite(seen) && nowMs - seen <= VIEWER_WINDOW_MS ? FAST_POLL_SEC : SLOW_POLL_SEC;
@@ -356,6 +387,10 @@ export class Fleet {
     if (matched.route === "priorities") {
       // by is the Access email, whatever the body says.
       return this.#setPriorities(isPlainObject(body) ? { ...body, by } : body, nowIso);
+    }
+    if (matched.route === "host_off") {
+      if (!HOST_ID_RE.test(matched.id)) return jsonError(400, "bad_request", "Invalid host ID.");
+      return this.#setHostOff(matched.id, isPlainObject(body) ? { ...body, by } : body, nowIso);
     }
     return this.#queueControl(request.headers.get("x-agent-box-host") ?? "", matched.path, body, by, now.getTime());
   }
@@ -536,15 +571,20 @@ export class Fleet {
     }
 
     if (matched.route === "fleet") {
-      // Either one unreadable is a 500, as boxd's manager answers: box takes it as paused.
+      // Any one unreadable is a 500, as boxd's manager answers: box takes it as paused.
       const priorities = this.priorities();
       if (priorities === null) return jsonError(500, "internal", "Can't read the saved priorities.");
       const cloudPause = this.#readCloudPause();
       if (cloudPause === null) return jsonError(500, "internal", "Can't read the saved cloud pause.");
-      return jsonResponse(200, { cloudPause, priorities });
+      const off = this.hostsOff();
+      if (off === null) return jsonError(500, "internal", "Can't read which hosts are off.");
+      return jsonResponse(200, Object.keys(off).length ? { cloudPause, priorities, off } : { cloudPause, priorities });
     }
     if (matched.route === "priorities") {
       return this.#setPriorities(await readJSON(request), nowIso);
+    }
+    if (matched.route === "host_off") {
+      return this.#setHostOff(matched.rawId, await readJSON(request), nowIso);
     }
 
     if (matched.route === "notes") {

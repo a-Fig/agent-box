@@ -41,7 +41,8 @@ const setupUsage = `usage:
   box setup manager --url https://<host>.<tailnet>.ts.net [--dry-run]
                                             make that host's boxd the fleet controller instead
   box setup carry [--dry-run] [--forget]    after setup manager replaced a manager: copy the cloud
-                                            pause, tier list and host notes from the old one
+                                            pause, tier list, hosts turned off and host notes
+                                            from the old one
                                             (--dry-run reads both and writes nothing; --forget
                                             goes on without it)
 --dry-run prints every step and the config changes without running modal or
@@ -374,7 +375,7 @@ func (a *App) setupCloudflare(ctx context.Context, o cloudflareSetup) error {
 		fmt.Fprint(out, lineDiff(before, after))
 		fmt.Fprintln(out, "9. print the boxd.json snippet for each host")
 		if oldURL, oldPrev, _ := readControllerMove(controllerPath); previousManager(oldURL, oldPrev, "") != "" {
-			fmt.Fprintf(out, "10. if the deploy made a new manager: copy the cloud pause, tier list and host notes to it from %s\n", previousManager(oldURL, oldPrev, ""))
+			fmt.Fprintf(out, "10. if the deploy made a new manager: copy the cloud pause, tier list, hosts turned off and host notes to it from %s\n", previousManager(oldURL, oldPrev, ""))
 		}
 		return nil
 	}
@@ -460,12 +461,12 @@ func (a *App) setupCloudflare(ctx context.Context, o cloudflareSetup) error {
 	}
 	fmt.Fprintf(out, "%s:\n%s", controllerPath, lineDiff(before, after))
 	if from.URL != "" && from.ClientToken == "" {
-		fmt.Fprintf(out, "\nNothing was carried from %s: its client token couldn't be read. If cloud launches were paused there, pause them again, and set the tier list again if it had one.\n", from.URL)
+		fmt.Fprintf(out, "\nNothing was carried from %s: its client token couldn't be read. If cloud launches were paused there, pause them again, set the tier list again if it had one, and turn off again any host that was off.\n", from.URL)
 	} else if from.URL != "" {
 		fmt.Fprintln(out)
 		to := managerEnd{URL: url, ClientToken: tokens["CLIENT_TOKEN"], HostToken: tokens["HOST_TOKEN"]}
 		if !a.carryManager(ctx, out, from, to, false) {
-			fmt.Fprintln(out, "Not everything was carried, and the old manager's tokens are replaced, so box can't try again: pause cloud launches again if they were paused, set the tier list again, and write again the notes that matter.")
+			fmt.Fprintln(out, "Not everything was carried, and the old manager's tokens are replaced, so box can't try again: pause cloud launches again if they were paused, set the tier list again, turn off again any host that was off, and write again the notes that matter.")
 		}
 	}
 	snippet, _ := plainJSON(map[string]any{"controller": map[string]string{
