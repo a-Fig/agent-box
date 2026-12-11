@@ -411,3 +411,56 @@ func TestStartScriptRunsAsRootUnlessAsked(t *testing.T) {
 		t.Errorf("a user run should start the command with setpriv:\n%s", user)
 	}
 }
+
+// A job on a box that is still getting its network waits for it, and not for ever (#152).
+func TestWaitNetwork(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("runs in boxes, which are Linux")
+	}
+	dir := t.TempDir()
+	link, uplink := filepath.Join(dir, "resolv.conf"), filepath.Join(dir, "uplink.conf")
+	run := func() (string, time.Duration) {
+		t.Helper()
+		start := time.Now()
+		out, err := exec.Command("bash", "-c", waitNetwork(link, uplink)).CombinedOutput()
+		if err != nil {
+			t.Fatalf("%v: %s", err, out)
+		}
+		return string(out), time.Since(start)
+	}
+	write := func(path, text string) {
+		if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
+			t.Error(err)
+		}
+	}
+
+	// Not systemd-resolved's: nothing to wait for.
+	write(link, "nameserver 192.0.2.1\n")
+	if out, took := run(); out != "" || took > time.Second {
+		t.Errorf("a plain resolv.conf: %q after %v", out, took)
+	}
+
+	os.Remove(link)
+	if err := os.Symlink("stub-resolv.conf", link); err != nil {
+		t.Fatal(err)
+	}
+	write(uplink, "# No DNS servers known.\n")
+	time.AfterFunc(400*time.Millisecond, func() { write(uplink, "nameserver 192.0.2.1\n") })
+	if out, took := run(); out != "" || took < 400*time.Millisecond || took > 3*time.Second {
+		t.Errorf("a network 400ms away: %q after %v", out, took)
+	}
+	if out, took := run(); out != "" || took > time.Second {
+		t.Errorf("a network that is up: %q after %v", out, took)
+	}
+
+	os.Remove(uplink)
+	if out, took := run(); !strings.Contains(out, "no network after 5s; starting anyway") || took < 4*time.Second {
+		t.Errorf("no network: %q after %v", out, took)
+	}
+
+	// The command's own time starts after the wait.
+	script := StartScript("/work", "j", "r", "repo", "true", false)
+	if wait, cmd := strings.Index(script, "/run/systemd/resolve/resolv.conf"), strings.Index(script, "__box_t2="); wait < 0 || wait > cmd {
+		t.Errorf("the wait is at %d, the command's start at %d", wait, cmd)
+	}
+}
