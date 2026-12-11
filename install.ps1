@@ -8,6 +8,7 @@
 # Environment:
 #   BOX_VERSION      install this release (v0.1.2 or 0.1.2) instead of the latest stable one
 #   BOX_INSTALL_DIR  install here instead of %USERPROFILE%\.local\bin
+#   BOX_NO_SETUP     set to 1 to only install, without starting box setup
 #
 # The work is in a script block so that iex leaves no variables in your session, and it throws
 # rather than exits, since exit would close your window.
@@ -103,6 +104,19 @@
     Write-Host "Installed: $exe"
     if (-not $present) { Write-Host "Added $dir to your user PATH; new terminals find box, and so does this one." }
     Write-Host ''
+    # The guided setup does the rest, where someone is there to answer it. An older release doesn't
+    # have it, and then (or with BOX_NO_SETUP) the steps are only named.
+    $guided = $false
+    try { $guided = (& $exe setup -h 2>$null | Out-String) -match 'box setup send' } catch { }
+    if ($guided) {
+        if (-not $env:BOX_NO_SETUP -and -not [Console]::IsInputRedirected -and -not [Console]::IsOutputRedirected) {
+            & $exe setup
+            if ($LASTEXITCODE -ne 0) { Write-Host 'box is installed. To go on with its setup later: box setup' }
+        } else {
+            Write-Host 'Next: box setup'
+        }
+        return
+    }
     Write-Host 'Next:'
     if (-not (Get-Command incus -ErrorAction SilentlyContinue)) {
         Write-Host '  - install the incus client: winget install LinuxContainers.Incus'

@@ -8,6 +8,7 @@
 # Environment:
 #   BOX_VERSION      install this release (v0.1.2 or 0.1.2) instead of the latest stable one
 #   BOX_INSTALL_DIR  install here instead of ~/.local/bin
+#   BOX_NO_SETUP     set to 1 to only install, without starting box setup
 set -eu
 
 repo=a-Fig/agent-box
@@ -83,6 +84,16 @@ case ":$PATH:" in
      say "  export PATH=\"$dir:\$PATH\"" ;;
 esac
 say ''
+# The guided setup does the rest, where someone is there to answer it. An older release doesn't have
+# it, and then (or with BOX_NO_SETUP) the steps are only named.
+if "$dir/box" setup -h 2>/dev/null | grep -q 'box setup send'; then
+  if [ -z "${BOX_NO_SETUP:-}" ] && (exec </dev/tty) 2>/dev/null && [ -t 1 ]; then
+    "$dir/box" setup </dev/tty || say "box is installed. To go on with its setup later: $dir/box setup"
+  else
+    say "Next: $dir/box setup"
+  fi
+  exit 0
+fi
 say 'Next:'
 command -v incus >/dev/null 2>&1 ||
   say '  - install the incus client (Debian/Ubuntu: apt install incus-client; macOS: brew install incus)'

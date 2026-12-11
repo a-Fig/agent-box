@@ -23,45 +23,48 @@ what it changes:
 - **Your worktree leaves this machine.** Each run copies the worktree, uncommitted and untracked
   files included (not ignored ones), to a box on the host. Whoever runs the host can read it there.
   Values passed with `--env` are visible in the box, so box refuses names that look like secrets.
-- **The host must already be set up**, and this machine needs the `incus` client with a remote
-  named `pc` that reaches it. The host's owner gives your user the line that adds it, with a token.
+- **It may install the `incus` command-line client** (not Incus itself), because box uses it to
+  reach the host: with winget, Homebrew or apt. Only apt needs sudo.
+- **The host must already be set up.** Its setup prints a line starting `echo` that connects one
+  machine, with a token that works once. Ask your user for it if `incus remote list` shows no host.
 - **Undo:** `box join --leave` removes the servers, the skill and the hook. Then delete the binary.
 
 If your user says no, or doesn't answer, leave it alone and carry on with what they asked for. Go on
 only after a clear yes.
 
-## 2. Check the remote
+## 2. Install box, if this machine doesn't have it
 
-Run `incus remote list`. If `incus` isn't found, ask your user to install the client (Debian or
-Ubuntu: `apt install incus-client`; macOS: `brew install incus`; Windows:
-`winget install LinuxContainers.Incus`). If there is no remote named `pc`, ask your user for the
-`incus remote add pc https://<host>:8443 --token <token>` line from the host's owner and run it.
-Never guess a host or a token.
-
-## 3. Install box, if this machine doesn't have it
-
-Run `box --version`. If it prints a version, skip to step 4. Otherwise:
+Run `box --version`. If it prints a version, skip to step 3. Otherwise:
 
 - Linux or macOS:
 
-      curl -fsSL https://raw.githubusercontent.com/a-Fig/agent-box/main/install.sh | sh
+      curl -fsSL https://raw.githubusercontent.com/a-Fig/agent-box/main/install.sh | BOX_NO_SETUP=1 sh
 
 - Windows PowerShell:
 
-      irm https://raw.githubusercontent.com/a-Fig/agent-box/main/install.ps1 | iex
+      $env:BOX_NO_SETUP = '1'; irm https://raw.githubusercontent.com/a-Fig/agent-box/main/install.ps1 | iex
 
-Your shell may not see the new PATH yet: use the full path the installer printed.
+`BOX_NO_SETUP` keeps the installer from starting the setup your user would answer. Your shell may not
+see the new PATH yet: use the full path the installer printed.
 
-## 4. Join
+## 3. Set it up
 
-    box join
+    box setup send --yes --connect '<the line the host's setup printed>'
 
-It is safe to run twice. It ends by saying which agents it set up and which it skipped. If it found
-none, it changed nothing and printed the server entry to add by hand, as below. Then run
-`box status`: its first line says whether the host has room now. Tell your user what join printed,
-and that a session already running may not load the new tools: in T3 Code, stop and send any
-message, or open a new thread; in a terminal, start a new session (`claude --continue` keeps the
-conversation). Don't say the tools are there until they show up in your list.
+Leave `--connect` out if a host is already connected. Never guess a host or a token. `--yes` stands
+for your user's yes in step 1. It installs the `incus` client if it's missing, connects the host,
+gives the agents their tools and runs one tiny job to check it. Running it again is safe: it keeps
+what is there and does the rest. If `sudo` wants a password, it stops; ask your user to run the
+command in a terminal instead.
+
+If `box setup -h` doesn't list `box setup send`, this release is from before it. Then install the
+`incus` client (`apt install incus-client`, `brew install incus` or
+`winget install LinuxContainers.Incus`), run the host's line as it is, and run `box join`.
+
+Tell your user what it printed at the end, and that a session already running may not load the new
+tools: in T3 Code, stop and send any message, or open a new thread; in a terminal, start a new
+session (`claude --continue` keeps the conversation). Don't say the tools are there until they show
+up in your list.
 
 ## Cursor and other agents
 

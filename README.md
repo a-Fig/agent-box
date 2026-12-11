@@ -54,12 +54,10 @@ image build. The pool is 80% of the free disk under `/var/lib` and needs 60GiB: 
 one medium box ([provision/README.md](provision/README.md#a-linux-server) has the caps). A Windows
 gaming PC as the host, with the tray, is set up with [provision/README.md](provision/README.md).
 
-**2. Install `box` on each machine your agents run on** (Linux, macOS or Windows), with the `incus`
-client, then add the host with the line setup printed.
+**2. Install `box` on each machine your agents run on** (Linux, macOS or Windows).
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/a-Fig/agent-box/main/install.sh | sh
-incus remote add pc https://<host>:8443 --token <token>
 ```
 
 ```powershell
@@ -67,15 +65,14 @@ incus remote add pc https://<host>:8443 --token <token>
 irm https://raw.githubusercontent.com/a-Fig/agent-box/main/install.ps1 | iex
 ```
 
-**3. Give your agents the tools.**
+The installer goes on into `box setup`, which asks what the machine should do and does it. To send
+jobs, it installs the `incus` command-line client (not Incus itself) if it's missing, takes the line
+the host's setup printed, gives Claude Code, Codex and Antigravity box's tools, and runs one tiny
+job to check it all. Run `box setup` again to repair or undo that. If the installer only names the
+next steps, its release is from before `box setup`: follow the steps it prints.
 
-```sh
-box join
-```
-
-`box join` registers the box MCP server and installs the box skill for each of Claude Code, Codex and
-Antigravity it finds. Or hand your agent [docs/agents/join.md](docs/agents/join.md), which asks you
-first and also covers Cursor. From then on, agents offload heavy runs themselves.
+Or hand your agent [docs/agents/join.md](docs/agents/join.md), which asks you first and also covers
+Cursor. From then on, agents offload heavy runs themselves.
 
 ## How fast
 
