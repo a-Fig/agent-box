@@ -183,16 +183,16 @@ func (u *trayUpdater) Install(ctx context.Context, tag string) error {
 
 // updateBox runs box update --auto and logs what it said. A box from before --auto (every release
 // until one with it is out) refuses the flag: it gets a plain box update instead, the by-hand
-// update, which installs its channel's release but knows neither Off nor a rollback's pin. So it
-// runs only where neither box's own update.json nor the host's channel (hostOn) holds box back.
+// update, which installs its channel's release, unless that would undo what holds it back
+// (oldBoxHeld).
 func (u *trayUpdater) updateBox(ctx context.Context, hostOn bool) {
 	ctx, cancel := context.WithTimeout(ctx, boxUpdateTimeout)
 	defer cancel()
 	cmd := "box update --auto"
 	out, err := u.Box(ctx, "update", "--auto")
 	if err != nil && strings.Contains(out, "flag provided but not defined: -auto") {
-		if !hostOn || u.boxHeld() {
-			u.Logf("box update --auto: this box is from before --auto, and updates are off or a rollback holds it: leaving it to box update by hand")
+		if why := u.oldBoxHeld(hostOn); why != "" {
+			u.Logf("box update --auto: this box is from before --auto, and %s: leaving it to box update by hand", why)
 			return
 		}
 		u.Logf("box update --auto: this box is from before --auto; running box update instead")
@@ -213,14 +213,25 @@ func (u *trayUpdater) updateBox(ctx context.Context, hostOn bool) {
 	}
 }
 
-// boxHeld says box's own update.json (BoxStamp) holds it back: its channel is Off, or a rollback
-// pinned a release. Unreadable, it doesn't: a box that never wrote one has neither.
-func (u *trayUpdater) boxHeld() bool {
-	var s struct{ Channel, Skip string }
+// oldBoxHeld says why a box from before --auto mustn't get the plain box update, or "". That
+// update knows neither Off nor a rollback's pin (and clears the pin), so it runs only where box's
+// own update.json (BoxStamp) has neither, and box's channel is its own stable or nightly, or the
+// host's, read and not Off (hostOn). A pin counts only while the last check saw nothing newer
+// than the release it skips, as box's own check reads it.
+func (u *trayUpdater) oldBoxHeld(hostOn bool) string {
+	var s struct{ Channel, Skip, Latest string }
 	if b, err := os.ReadFile(u.BoxStamp); err == nil {
 		json.Unmarshal(b, &s)
 	}
-	return s.Channel == update.ChannelOff || s.Skip != ""
+	switch {
+	case s.Channel == update.ChannelOff:
+		return "its updates are off"
+	case s.Skip != "" && !update.After(s.Latest, s.Skip):
+		return "a rollback holds it"
+	case s.Channel == "" && !hostOn:
+		return "the host's channel is Off or can't be read"
+	}
+	return ""
 }
 
 // maxBoxLines is how much of what box said the log keeps: box's own lines are a few at most.

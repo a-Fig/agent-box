@@ -480,8 +480,8 @@ func TestTrayBoxUpdateAndItsRestart(t *testing.T) {
 	}
 }
 
-// A box from before --auto refuses the flag (as nightly .32 did on the PC): it gets one plain
-// box update, and the log keeps the start of what it said, not a whole usage text.
+// A box from before --auto refuses the flag (as nightly .32 did on the PC): it gets a plain box
+// update instead, and the log keeps the start of what it said, not a whole usage text.
 func TestTrayUpdatesABoxFromBeforeAuto(t *testing.T) {
 	u, _, logs := newTestTrayUpdater(t, "v0.3.0", "v0.3.0", &trayReleases{latest: "v0.3.0"})
 	var calls []string
@@ -511,31 +511,36 @@ func TestTrayUpdatesABoxFromBeforeAuto(t *testing.T) {
 }
 
 // The plain box update knows neither Off nor a rollback's pin, so an old box held back by either,
-// or on a host whose channel is Off or unread, is left alone; and only the flag's refusal falls
-// back, not any failure.
-func TestTrayLeavesAHeldOldBoxAlone(t *testing.T) {
-	refuse := func(calls *[]string) func(context.Context, ...string) (string, error) {
-		return func(_ context.Context, args ...string) (string, error) {
-			*calls = append(*calls, strings.Join(args, " "))
-			return "flag provided but not defined: -auto\n", errors.New("exit status 2")
-		}
-	}
+// or following a host whose channel is Off or unread, is left alone; box's own stable or nightly
+// beats the host's, a pin the last check saw passed doesn't hold, and only the flag's refusal
+// falls back, not any failure.
+func TestTrayOldBoxFallbackGate(t *testing.T) {
 	cases := []struct {
 		name, stamp string
 		hostOn      bool
+		falls       bool
 	}{
-		{"box's channel Off", `{"channel":"off"}`, true},
-		{"a rollback's pin", `{"skip":"v0.3.1"}`, true},
-		{"the host's channel Off or unread", `{}`, false},
+		{"box's channel Off", `{"channel":"off"}`, true, false},
+		{"a rollback's pin", `{"skip":"v0.3.1","latest":"v0.3.1"}`, true, false},
+		{"a pin passed", `{"skip":"v0.3.1","latest":"v0.3.2"}`, true, true},
+		{"the host Off or unread", `{}`, false, false},
+		{"box's own nightly, the host Off", `{"channel":"nightly"}`, false, true},
+		{"the host on, nothing held", `{}`, true, true},
+		{"no update.json", ``, true, true},
 	}
 	for _, c := range cases {
 		u, _, logs := newTestTrayUpdater(t, "v0.3.0", "v0.3.0", &trayReleases{latest: "v0.3.0"})
 		u.BoxStamp = filepath.Join(t.TempDir(), "update.json")
-		os.WriteFile(u.BoxStamp, []byte(c.stamp), 0o644)
+		if c.stamp != "" {
+			os.WriteFile(u.BoxStamp, []byte(c.stamp), 0o644)
+		}
 		var calls []string
-		u.Box = refuse(&calls)
+		u.Box = func(_ context.Context, args ...string) (string, error) {
+			calls = append(calls, strings.Join(args, " "))
+			return "flag provided but not defined: -auto\n", errors.New("exit status 2")
+		}
 		u.updateBox(context.Background(), c.hostOn)
-		if len(calls) != 1 || !strings.Contains(strings.Join(*logs, "\n"), "leaving it to box update by hand") {
+		if falls := len(calls) == 2; falls != c.falls {
 			t.Errorf("%s: ran %q, logged %q", c.name, calls, *logs)
 		}
 	}
@@ -548,5 +553,36 @@ func TestTrayLeavesAHeldOldBoxAlone(t *testing.T) {
 	u.updateBox(context.Background(), true)
 	if len(calls) != 1 {
 		t.Fatalf("another failure fell back: ran %q", calls)
+	}
+}
+
+// maintain passes whether the host's channel was read and isn't Off.
+func TestTrayHostOnFromItsSetting(t *testing.T) {
+	cases := []struct {
+		channel string
+		err     error
+		falls   bool
+	}{{"off", nil, false}, {"", errors.New("WSL is off"), false}, {"nightly", nil, true}, {"", nil, true}}
+	for _, c := range cases {
+		u, _, _ := newTestTrayUpdater(t, "v0.3.0", "v0.3.0", &trayReleases{latest: "v0.3.0"})
+		u.BoxStamp = filepath.Join(t.TempDir(), "update.json")
+		u.Setting = func(context.Context) (string, string, error) { return c.channel, "", c.err }
+		ran := make(chan string, 2)
+		u.Box = func(_ context.Context, args ...string) (string, error) {
+			ran <- strings.Join(args, " ")
+			return "flag provided but not defined: -auto\n", errors.New("exit status 2")
+		}
+		u.maintain(context.Background(), true)
+		<-ran
+		select {
+		case <-ran:
+			if !c.falls {
+				t.Errorf("%q %v: fell back", c.channel, c.err)
+			}
+		case <-time.After(time.Second):
+			if c.falls {
+				t.Errorf("%q %v: didn't fall back", c.channel, c.err)
+			}
+		}
 	}
 }
