@@ -19,7 +19,7 @@
 # Flags:
 #   --tailscale       install Tailscale and join it with $TS_AUTHKEY, then the tailnet certificate
 #                     and boxd. A host already on a tailnet gets these steps without the flag.
-#   --remote NAME     the client's name for this host (default pc, which box uses without BOX_REMOTE)
+#   --remote NAME     the client's name for this host (default pc, which box uses without a hosts.json)
 #   --host ADDR       the address clients reach this host at (default its tailnet name, else its main IP)
 #   --overflow        an overflow host (docs/overflow.md): a machine someone also uses, whose
 #                     runtime is off until a run wakes it. boxd gets "role": "overflow", there is
@@ -153,6 +153,9 @@ else
   free_gib=$(df -BG --output=avail /var/lib | awk 'NR==2 { sub("G", ""); print int($1) }')
   pool_gib=$(( free_gib * 8 / 10 )); [ "$pool_gib" -le 200 ] || pool_gib=200
   d_pool=${pool_gib}GiB
+  # A pool made here before keeps its size, whatever is free or asked for now.
+  pool_now=$(incus storage get default size 2>/dev/null || true)
+  [[ ! $pool_now =~ ^[0-9]+GiB$ ]] || AGENTS_POOL_SIZE=$pool_now
   # The disk cap never exceeds the pool, so a full pool is a clear quota refusal, not ENOSPC.
   pool_cap=${AGENTS_POOL_SIZE:-$d_pool}; pool_cap=${pool_cap%GiB}
   # At least the cache and one medium box (see the pool floor below), even with one box.
@@ -254,7 +257,7 @@ EOF
     ]}
 EOF
   elif [ "$REMOTE" != pc ]; then
-    printf '  box uses the remote named pc unless BOX_REMOTE=%s is set for it.\n' "$REMOTE"
+    printf '  Then list it in the client'"'"'s agent-box/hosts.json (docs/box.md says where that is):\n    {"hosts": [{"name": "%s", "remote": "%s"}]}\n  With other hosts there, add this one beside them.\n' "$REMOTE" "$REMOTE"
   fi
   if [ "$WSL" -eq 1 ] && [ "$OVERFLOW" -eq 0 ]; then
     echo
@@ -353,6 +356,24 @@ check_pool_and_bridge
 addr=$(incus config get core.https_address)
 [ -n "$addr" ] || { incus config set core.https_address "[::]:8443"; addr="[::]:8443"; }
 note "HTTPS API address: $addr"
+
+# The PC's distro has no Docker of its own.
+if [ "$WSL" -eq 0 ]; then
+  step "Network for boxes beside Docker"
+  install -m 0644 "$HERE/systemd/agent-box-docker-forward.service" /etc/systemd/system/
+  systemctl daemon-reload
+  # Started with Docker, so one installed later is covered too.
+  systemctl enable agent-box-docker-forward.service >/dev/null 2>&1
+  if systemctl is-active --quiet docker.service; then
+    if systemctl restart agent-box-docker-forward.service; then
+      note "Docker runs here: boxes' traffic is let through its firewall rules"
+    else
+      note "Docker runs here without the DOCKER-USER rules this adds to: if boxes have no network, that is why"
+    fi
+  else
+    note "no Docker running here: the rules are added if one starts"
+  fi
+fi
 
 # ---------------------------------------------------------------- project
 step "Project '$PROJECT'"

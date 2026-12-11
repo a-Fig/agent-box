@@ -1,0 +1,13 @@
+# Docker drops forwarded traffic that isn't its own, which cuts Incus's boxes off the network. Its
+# DOCKER-USER chain is where exceptions go; they are lost at a reboot, so this runs with Docker.
+[Unit]
+Description=agent-box: let boxes reach the network beside Docker
+After=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh -c 'iptables -C DOCKER-USER -i incusbr0 -j ACCEPT 2>/dev/null || iptables -I DOCKER-USER -i incusbr0 -j ACCEPT'
+ExecStart=/bin/sh -c 'iptables -C DOCKER-USER -o incusbr0 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT 2>/dev/null || iptables -I DOCKER-USER -o incusbr0 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT'
+
+[Install]
+WantedBy=docker.service
