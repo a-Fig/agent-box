@@ -19,6 +19,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/a-Fig/agent-box/internal/mode"
@@ -43,8 +44,12 @@ type trayUpdater struct {
 	Now     func() time.Time
 	Restart func() // start the boxtray on disk in this process's place, and exit
 	Logf    func(format string, args ...any)
-	next    time.Time   // when to ask GitHub next
-	seen    os.FileInfo // boxtray.exe as last probed
+	// Box runs `box update --auto` with the box.exe on PATH and returns what it printed; nil where
+	// there is none. The active enforcer runs it at its hourly check, so box stays current on a
+	// machine where nobody runs box mcp or box app (#552).
+	Box  func(context.Context) (string, error)
+	next time.Time   // when to ask GitHub next
+	seen os.FileInfo // boxtray.exe as last probed
 }
 
 const trayAsset = "boxtray-windows-amd64.exe"
@@ -100,6 +105,11 @@ func (u *trayUpdater) maintain(ctx context.Context, active bool) {
 	u.seen = fi
 	if ask {
 		u.next = u.Now().Add(trayCheckEvery) // before the probe: a dev build on disk probes "" every time
+		if u.Box != nil {
+			// Beside the mode loop, not in it: a download mustn't hold up the mode. box's own
+			// update.lock keeps two from overlapping.
+			go u.updateBox(ctx)
+		}
 	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
@@ -160,6 +170,24 @@ func (u *trayUpdater) Install(ctx context.Context, tag string) error {
 	b, _ := json.Marshal(map[string]string{"skip": skip})
 	return os.WriteFile(u.Pin, b, 0o644)
 }
+
+// updateBox runs box update --auto and logs what it said.
+func (u *trayUpdater) updateBox(ctx context.Context) {
+	ctx, cancel := context.WithTimeout(ctx, boxUpdateTimeout)
+	defer cancel()
+	out, err := u.Box(ctx)
+	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
+		if line != "" {
+			u.Logf("box update --auto: %s", line)
+		}
+	}
+	if err != nil {
+		u.Logf("box update --auto: %v", err)
+	}
+}
+
+// boxUpdateTimeout is a little over box's own 5 minutes for a check.
+const boxUpdateTimeout = 6 * time.Minute
 
 func (u *trayUpdater) skip() string {
 	var p struct{ Skip string }

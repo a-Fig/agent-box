@@ -552,6 +552,20 @@ func appCheck(ctx context.Context, a *App) {
 	}
 }
 
+// autoCheck is box update --auto: one round of box mcp's check, under the same lock and stamp, for
+// the tray to run hourly where no box mcp or box app does (#552). It says only what it did.
+func autoCheck(ctx context.Context, a *App) {
+	if update.EnvOff(os.Getenv(update.NoUpdateEnv)) {
+		return
+	}
+	u, err := makeUpdater(a, a.Out)
+	if err != nil {
+		return
+	}
+	u.auto(ctx)
+	u.syncSkill(ctx)
+}
+
 // behind is box status's line when a newer release is out on box's channel than this box, as the
 // last check saw it.
 func behind(stateDir, tag string) string {

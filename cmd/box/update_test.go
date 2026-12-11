@@ -631,3 +631,23 @@ func TestHostHoldPinAndUnread(t *testing.T) {
 		}
 	})
 }
+
+// box update --auto is one round of box mcp's check, for the tray to run (#552).
+func TestAutoCheck(t *testing.T) {
+	gh := &fakeReleases{latest: "v0.3.1"}
+	u, _, _ := newTestUpdater(t, "box v0.3.0 (e823842)\n", gh)
+	prev := makeUpdater
+	makeUpdater = func(*App, io.Writer) (*updater, error) { return u, nil }
+	t.Cleanup(func() { makeUpdater = prev })
+
+	t.Setenv(update.NoUpdateEnv, "1")
+	autoCheck(context.Background(), &App{})
+	if got := read(t, u.Exe); !strings.HasPrefix(got, "box v0.3.0") {
+		t.Fatalf("with %s set, box.exe = %q", update.NoUpdateEnv, got)
+	}
+	t.Setenv(update.NoUpdateEnv, "")
+	autoCheck(context.Background(), &App{})
+	if got := read(t, u.Exe); !strings.HasPrefix(got, "box v0.3.1") {
+		t.Fatalf("box.exe = %q", got)
+	}
+}

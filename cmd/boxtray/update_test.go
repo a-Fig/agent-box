@@ -403,3 +403,38 @@ func TestTraySkipsUpdateWhenReleaseFinishesDuringVersionProbe(t *testing.T) {
 		t.Fatalf("after release: Incus calls %d, GitHub checks %d, restarts %d", inc.calls-callsAtRelease, gh.asks, *restarts)
 	}
 }
+
+// The active enforcer runs box update --auto at its hourly check, beside the mode loop, and logs
+// what it said; one standing aside doesn't (#552).
+func TestTrayRunsBoxUpdateHourly(t *testing.T) {
+	gh := &trayReleases{latest: "v0.3.0"}
+	u, _, _ := newTestTrayUpdater(t, "v0.3.0", "v0.3.0", gh)
+	ran := make(chan struct{}, 4)
+	logged := make(chan string, 16)
+	u.Logf = func(f string, a ...any) { logged <- fmt.Sprintf(f, a...) }
+	u.Box = func(context.Context) (string, error) {
+		ran <- struct{}{}
+		return "box: updated box.exe from v0.2.0 to v0.3.0\n", nil
+	}
+	u.maintain(context.Background(), false)
+	u.maintain(context.Background(), true)
+	u.maintain(context.Background(), true) // within the hour
+	select {
+	case <-ran:
+	case <-time.After(5 * time.Second):
+		t.Fatal("box update --auto didn't run")
+	}
+	for {
+		select {
+		case l := <-logged:
+			if strings.Contains(l, "box update --auto: box: updated") {
+				if n := len(ran); n != 0 {
+					t.Fatalf("box update --auto ran %d more times", n)
+				}
+				return
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("box update --auto's output wasn't logged")
+		}
+	}
+}
