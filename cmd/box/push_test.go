@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/a-Fig/agent-box/internal/jobrun"
+	"github.com/a-Fig/agent-box/internal/mode"
 )
 
 type sentMsg struct{ thread, msg string }
@@ -795,6 +796,43 @@ func TestThrowawayKeptAfterItsPushedJob(t *testing.T) {
 	}
 	if !strings.Contains(e.push.sent[0].msg, "box and log kept up to 30 minutes") {
 		t.Errorf("message = %q", e.push.sent[0].msg)
+	}
+}
+
+// An overflow host deletes a finished box after 5 minutes, so the push doesn't promise 30 (#561).
+// The role reaches the watcher through the job's record.
+func TestPushFromAnOverflowHostSaysFiveMinutes(t *testing.T) {
+	lent := fleetHost{Name: "lent", Remote: "lent", Project: mode.Project, Role: roleOverflow}
+	pc := fleetHost{Name: "pc", Remote: "pc", Project: mode.Project}
+	for _, tc := range []struct {
+		host      fleetHost
+		throwaway bool
+		want      string
+	}{
+		{lent, true, "Artifacts: box_pull within 5 minutes, when the box is deleted (a launch that needs the room can take it sooner)."},
+		{lent, false, "Artifacts: box_pull within 5 minutes, when the box is deleted, and before this repo's next run."},
+		{pc, true, "Artifacts: box_pull; box and log kept up to 30 minutes (after 3, a queued job or another launch that needs the room can take them)."},
+		{pc, false, "Artifacts: box_pull, before this repo's next run."},
+	} {
+		id, err := runJobID(&tc.host, "my-repo.20261123-120000-0001", "my-repo")
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, err := json.Marshal(jobRecord{Job: id.ID, Host: locateJobHost(tc.host), New: tc.throwaway})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var rec jobRecord
+		if err := json.Unmarshal(b, &rec); err != nil {
+			t.Fatal(err)
+		}
+		if got := endedMessage(rec, jobEnd{}); !strings.HasSuffix(got, tc.want) {
+			t.Errorf("%s, throwaway %v: message = %q, want it to end %q", tc.host.Name, tc.throwaway, got, tc.want)
+		}
+		app, err := (&App{}).watchTarget(rec, id)
+		if err != nil || app.overflowHost != tc.host.overflow() {
+			t.Errorf("%s: watcher's app = %+v, %v", tc.host.Name, app, err)
+		}
 	}
 }
 

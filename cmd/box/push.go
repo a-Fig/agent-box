@@ -221,6 +221,7 @@ type jobLocator struct {
 	TokenFile    string `json:"token_file,omitempty"`
 	Mode         string `json:"mode,omitempty"`
 	ControllerID string `json:"controller_id,omitempty"`
+	Role         string `json:"role,omitempty"`
 }
 
 func locateJobHost(h fleetHost) *jobLocator {
@@ -235,6 +236,7 @@ func locateJobHost(h fleetHost) *jobLocator {
 		TokenFile:    h.TokenFile,
 		Mode:         h.Mode,
 		ControllerID: h.ControllerID,
+		Role:         h.Role,
 	}
 }
 
@@ -260,6 +262,7 @@ func (rec jobRecord) watchHost(id jobID) (fleetHost, error) {
 		TokenFile:    rec.Host.TokenFile,
 		Mode:         rec.Host.Mode,
 		ControllerID: rec.Host.ControllerID,
+		Role:         rec.Host.Role,
 	}
 	tag, err := jobHostTag(host)
 	if err != nil || (id.hostTag != "" && tag != id.hostTag) {
@@ -905,6 +908,12 @@ func endedMessage(r jobRecord, e jobEnd) string {
 		where = fmt.Sprintf("Details: box_job id %s.", r.Job)
 		if r.Host.Mode == cloudModeSandbox {
 			where = fmt.Sprintf("Details: box_job id %s. Artifacts: box_pull while the sandbox is kept.", r.Job)
+		}
+	} else if r.Host != nil && r.Host.Role == roleOverflow {
+		// Any box there, a repo box too, is deleted OverflowKeep after its last job.
+		where = fmt.Sprintf("Details: box_job id %s. Artifacts: box_pull within %d minutes, when the box is deleted (a launch that needs the room can take it sooner).", r.Job, int(jobrun.OverflowKeep.Minutes()))
+		if !r.New {
+			where = fmt.Sprintf("Details: box_job id %s. Artifacts: box_pull within %d minutes, when the box is deleted, and before this repo's next run.", r.Job, int(jobrun.OverflowKeep.Minutes()))
 		}
 	} else if r.New {
 		where = fmt.Sprintf("Details: box_job id %s. Artifacts: box_pull; box and log kept up to %d minutes (after %d, a queued job or another launch that needs the room can take them).", r.Job, int(endedKeep.Minutes()), int(jobrun.PullGrace.Minutes()))

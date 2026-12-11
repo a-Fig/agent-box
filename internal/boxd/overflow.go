@@ -14,14 +14,7 @@ import (
 // the role in box's hosts.json.
 const RoleOverflow = "overflow"
 
-// overflowKeep is how long an overflow host keeps a box after its last job
-// ended, a throwaway and a repo box alike. An always-on host keeps a throwaway
-// jobrun.EndedKeep and a repo box idleTTL, so the next run finds its checkout
-// and caches. An overflow host's runtime shuts down once its boxes are gone,
-// so every minute a finished box stays is a minute the owner's machine holds
-// the whole runtime's memory for nothing. Five minutes leaves time to pull a
-// run's files and to start the next run of a batch on the same box.
-const overflowKeep = 5 * time.Minute
+const overflowKeep = jobrun.OverflowKeep
 
 // CoolIdle says whether this host stops boxes that have run no job for
 // idleStopAfter. An overflow host doesn't: a finished box there is deleted

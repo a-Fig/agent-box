@@ -92,6 +92,9 @@ type App struct {
 	jobHostName string // display name for a qualified job destination
 	// boxdDisabled keeps a qualified lookup outside boxd's fixed project on Incus.
 	boxdDisabled bool
+	// overflowHost says this App's host has the overflow role: its boxd keeps a finished box
+	// only jobrun.OverflowKeep.
+	overflowHost bool
 	// Pushing a job's result to the agent's T3 thread (push.go). Push sends
 	// into a thread, Spawn starts a detached `box watch`, StateDir holds the
 	// per-job files. Any of them nil or empty means no push.
@@ -1939,17 +1942,22 @@ func (a *App) cleanup(ctx context.Context, box string, ours, pooled bool) {
 		return
 	}
 	if a.KeepEnded > 0 {
+		keep, sooner := a.KeepEnded, fmt.Sprintf("after the first %d, a queued job or another launch that needs the room can take it", int(jobrun.PullGrace.Minutes()))
+		if a.overflowHost {
+			// No PullGrace there: JustEnded doesn't know the shorter time.
+			keep, sooner = jobrun.OverflowKeep, "another launch that needs the room can take it sooner"
+		}
 		managed, err := a.hostManagesExpiry(ctx, box)
 		if err != nil {
 			return
 		}
 		if !managed {
-			if err := a.setExpiry(ctx, box, a.KeepEnded); err != nil {
+			if err := a.setExpiry(ctx, box, keep); err != nil {
 				a.warn(fmt.Sprintf("box: warning: setting expiry on %s: %v", box, err))
 				return
 			}
 		}
-		fmt.Fprintf(a.Err, "box: kept %s for box pull for up to %d minutes; after the first %d, a queued job or another launch that needs the room can take it; box rm %s deletes it now\n", box, int(a.KeepEnded.Minutes()), int(jobrun.PullGrace.Minutes()), box)
+		fmt.Fprintf(a.Err, "box: kept %s for box pull for up to %d minutes; %s; box rm %s deletes it now\n", box, int(keep.Minutes()), sooner, box)
 		return
 	}
 	a.removeQuietly(ctx, box)
