@@ -228,21 +228,26 @@ for (const ev of ["pointerup", "pointercancel"]) document.addEventListener(ev, r
 for (const ev of ["pointermove", "pointerover", "pointerenter"]) document.addEventListener(ev, (e) => e.buttons === 0 && release(), true);
 window.addEventListener("blur", release);
 
-// What a redraw would lose, by data-key: the focus, and where each scrolled element was (a log
-// tail scrolled up stays there; one at the bottom follows new lines).
+// What a redraw would lose, by data-key: the focus, with an input's selection, and where each
+// scrolled element was (a log tail scrolled up stays there; one at the bottom follows new lines).
 function keep() {
   const focus = document.activeElement?.closest?.("[data-key]")?.dataset.key;
+  const { selectionStart: from, selectionEnd: to } = document.activeElement || {};
   const scroll = new Map();
   for (const el of root.querySelectorAll("pre[data-key]")) scroll.set(el.dataset.key, el.scrollTop + el.clientHeight >= el.scrollHeight - 8 ? -1 : el.scrollTop);
-  return { focus, scroll };
+  return { focus, from, to, scroll };
 }
 
-function restore({ focus, scroll }) {
+function restore({ focus, from, to, scroll }) {
   for (const el of root.querySelectorAll("pre[data-key]")) {
     const at = scroll.get(el.dataset.key);
     if (at != null && at >= 0) el.scrollTop = at;
   }
-  if (focus && document.activeElement?.closest?.("[data-key]")?.dataset.key !== focus) root.querySelector(`[data-key="${CSS.escape(focus)}"]`)?.focus({ preventScroll: true });
+  if (focus && document.activeElement?.closest?.("[data-key]")?.dataset.key !== focus) {
+    const el = root.querySelector(`[data-key="${CSS.escape(focus)}"]`);
+    el?.focus({ preventScroll: true });
+    if (from != null) el?.setSelectionRange?.(from, to);
+  }
 }
 
 function draw() {

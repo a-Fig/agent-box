@@ -492,6 +492,9 @@ type State struct {
 	Cloud       []CloudHost      `json:"cloud,omitempty"`
 	CloudPaused bool             `json:"cloudPaused,omitempty"`
 	Controller  *ControllerUsage `json:"controller,omitempty"`
+	// Priorities is the fleet's tier list (#539), which only the fleet controller on Cloudflare
+	// adds, for its page to show and change.
+	Priorities *Priorities `json:"priorities,omitempty"`
 	// Source is SourceController when the fleet controller built this state from the hosts' last
 	// reports, for the page on Cloudflare: the page then polls GET /api/state instead of opening
 	// the event stream, and leaves logs, history and controls to the PC's own dashboard. boxd

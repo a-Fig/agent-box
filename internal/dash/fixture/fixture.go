@@ -152,20 +152,21 @@ func agentFor(r *repo, rnd *rand.Rand) dash.Agent {
 
 // world is a scenario being built.
 type world struct {
-	now      time.Time
-	rnd      *rand.Rand
-	machine  dash.Machine
-	boxes    []dash.Box
-	jobs     []dash.Job // every job, newest first once finished
-	logs     map[string]string
-	segments []dash.Segment
-	refusals []refusal
-	cloud    []dash.CloudHost
-	control  *dash.ControllerUsage
-	since    time.Time      // how far back history goes
-	others   []dash.Machine // hosts besides the PC, in the controller's scenario
-	source   string         // State.Source
-	updates  *dash.UpdateInfo
+	now        time.Time
+	rnd        *rand.Rand
+	machine    dash.Machine
+	boxes      []dash.Box
+	jobs       []dash.Job // every job, newest first once finished
+	logs       map[string]string
+	segments   []dash.Segment
+	refusals   []refusal
+	cloud      []dash.CloudHost
+	control    *dash.ControllerUsage
+	since      time.Time        // how far back history goes
+	others     []dash.Machine   // hosts besides the PC, in the controller's scenario
+	source     string           // State.Source
+	priorities *dash.Priorities // State.Priorities
+	updates    *dash.UpdateInfo
 }
 
 type refusal struct {
@@ -611,7 +612,7 @@ func (w *world) finish(name, about string) Scenario {
 	return Scenario{
 		Name:  name,
 		About: about,
-		State: dash.State{Machines: append([]dash.Machine{*m}, w.others...), Boxes: boxes, Jobs: state, Cloud: w.cloud, Controller: w.control, Source: w.source, Now: w.now, Updates: w.updates},
+		State: dash.State{Machines: append([]dash.Machine{*m}, w.others...), Boxes: boxes, Jobs: state, Cloud: w.cloud, Controller: w.control, Source: w.source, Priorities: w.priorities, Now: w.now, Updates: w.updates},
 		Jobs:  dash.JobsPage{Jobs: done},
 		Day:   w.historyFor(dash.RangeDay, done),
 		Week:  w.historyFor(dash.RangeWeek, done),
@@ -1038,6 +1039,8 @@ func buildController(w *world) {
 	w.load(b, 0.52, 0.86)
 	w.running(b, sparrow, 0, "fix/tokenizer-pad", 9*time.Minute, dash.JobRunning)
 	w.others = append(w.others, studio)
+	saved := w.now.Add(-3 * time.Hour)
+	w.priorities = &dash.Priorities{Hosts: map[string]int{"pc": 2, "lab-server": 1}, By: "owner@example.com", At: &saved}
 }
 
 // Logs.

@@ -123,7 +123,7 @@ test("GET /api/state joins every host's cached state, marks stale hosts and says
     assert.equal(res.status, 200);
     const state = await res.json();
 
-    assert.deepEqual(Object.keys(state), ["machines", "boxes", "jobs", "updates", "now", "source", "cloudPaused"]);
+    assert.deepEqual(Object.keys(state), ["machines", "boxes", "jobs", "updates", "now", "source", "cloudPaused", "priorities"]);
     assert.equal(state.source, "controller");
     assert.equal(state.now, "2026-11-27T15:52:00Z");
     assert.deepEqual(state.updates, { from: "pc" }, "updates come from the host seen last");
@@ -176,6 +176,7 @@ test("GET /api/state with no hosts yet is an empty state", async () => {
       now: "2026-11-27T15:50:00Z",
       source: "controller",
       cloudPaused: false,
+      priorities: { hosts: {} },
     });
   } finally {
     s.close();

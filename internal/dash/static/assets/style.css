@@ -2382,6 +2382,114 @@ a.hbar:hover .truncate {
   }
 }
 
+/* The fleet's order (#539): a tier is a number beside its hosts. While a host is dragged, the gaps
+   between tiers take it too, over a band wider than they look, so nothing moves under the pointer. */
+.tier-about {
+  padding: 0 1rem;
+  font-size: 0.75rem;
+  line-height: 1.5;
+  color: var(--muted-foreground);
+}
+.tiers {
+  display: flex;
+  flex-direction: column;
+}
+.tier {
+  display: grid;
+  grid-template-columns: 1.75rem minmax(0, 1fr);
+  align-items: stretch;
+}
+.tier-rank {
+  padding-top: 0.75rem;
+  text-align: center;
+}
+.tier-number {
+  font-size: 0.8125rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted-foreground);
+}
+.tier[data-tier="1"] .tier-number {
+  color: var(--foreground);
+}
+.tier.drop-here .tier-hosts {
+  border-color: var(--primary);
+  background: color-mix(in oklab, var(--primary) 12%, transparent);
+}
+.tier-loose {
+  margin-top: 0.5rem;
+}
+.tier-loose .tier-hosts {
+  border-style: dashed;
+  box-shadow: none;
+}
+.tier-gap {
+  position: relative;
+  height: 0.5rem;
+  margin-left: 1.75rem;
+}
+.tier-gap span {
+  position: absolute;
+  inset: -0.625rem 0;
+  z-index: 1;
+  display: none;
+  align-items: center;
+  gap: 0.5rem;
+  font-size: 0.6875rem;
+  font-weight: 500;
+  line-height: 1;
+  color: var(--muted-foreground);
+}
+.tier-gap span::before,
+.tier-gap span::after {
+  content: "";
+  flex: 1;
+  border-top: 1px dashed var(--muted-foreground);
+  opacity: 0.5;
+}
+.tiers.dragging .tier-gap span {
+  display: flex;
+}
+.tiers.dragging .tier-gap.drop-here span {
+  color: var(--primary);
+}
+.tier-gap.drop-here span::before,
+.tier-gap.drop-here span::after {
+  border-top: 2px solid var(--primary);
+  opacity: 1;
+}
+.tier-grip {
+  display: inline-flex;
+  margin-left: -0.375rem;
+  padding: 0.25rem 0;
+  cursor: grab;
+  color: var(--muted-foreground);
+}
+.tier-grip svg {
+  stroke-width: 2.5;
+}
+.tier-grip:hover {
+  color: var(--foreground);
+}
+.tier-grip:active {
+  cursor: grabbing;
+}
+.tier-moves {
+  display: inline-flex;
+}
+.tier-move[aria-disabled="true"] {
+  opacity: 0.35;
+}
+.tier-foot {
+  display: flex;
+  justify-content: flex-end;
+}
+/* A touch screen has no drag here: the arrows do it. */
+@media (pointer: coarse) {
+  .tier-grip {
+    display: none;
+  }
+}
 /* Join's confirm (#466): the folders box join writes into. */
 .dialog .join-list {
   margin: 0.5rem 0;

@@ -150,6 +150,8 @@ func hostKindID(kind string) string {
 // connection is one thing box runs on, as the page lists it.
 type connection struct {
 	Name string `json:"name"`
+	// ID is a host's key in the fleet controller's tier list; the controller's own row has none.
+	ID   string `json:"id,omitempty"`
 	Kind string `json:"kind"`
 	// State is ok, warn, down or asleep, and Line says it in words.
 	State string `json:"state"`
@@ -162,6 +164,8 @@ type connection struct {
 type connList struct {
 	Kinds       []connKind   `json:"kinds"`
 	Connections []connection `json:"connections"`
+	// Order is the fleet controller's tier list (#539), absent when there is none.
+	Order *orderInfo `json:"order,omitempty"`
 	// Config is the folder hosts.json and controller.json are in, and Error what's wrong with them.
 	Config string `json:"config"`
 	Error  string `json:"error,omitempty"`
@@ -172,14 +176,17 @@ type connList struct {
 func (a *App) connections(ctx context.Context) connList {
 	out := connList{Kinds: connKinds, Connections: []connection{}}
 	out.Config, _ = agentBoxConfigDir()
+	ordered := make(chan struct{})
+	go func() { out.Order = a.pageOrder(ctx); close(ordered) }()
 	s, err := a.fleetStatus(ctx, "", true)
+	<-ordered
 	if err != nil {
 		out.Error = err.Error()
 		return out
 	}
 	hosts, _ := a.configuredHosts()
 	for _, row := range s.Hosts {
-		c := connection{Name: row.Name, Kind: hostKindID(row.Kind), Values: map[string]string{"priority": strconv.Itoa(row.Priority)}}
+		c := connection{Name: row.Name, Kind: hostKindID(row.Kind), Values: map[string]string{"priority": strconv.Itoa(row.Priority)}, ID: notesID(row.Name, "")}
 		switch {
 		case row.Asleep:
 			c.State, c.Line = "asleep", "Asleep · runtime "+row.Runtime
@@ -223,6 +230,7 @@ func (a *App) connections(ctx context.Context) connList {
 			}
 		}
 		if i := slices.IndexFunc(hosts, func(h fleetHost) bool { return h.Name == row.Name }); i >= 0 {
+			c.ID = notesID(hosts[i].Name, hosts[i].ControllerID)
 			if hosts[i].Kind != "" {
 				c.Where = hosts[i].Endpoint
 			} else {
@@ -488,6 +496,15 @@ func (a *App) changeHost(ctx context.Context, name string, c hostChange) error {
 		return errors.New("nothing to change: give --priority, --role or --wake, or a cloud host's --cap, --mode, --max-concurrent, --max-timeout, --keep or --paused")
 	}
 	write := func() error { return nil }
+	var saveOrder func() error // the manager keeps the order when there is one (#539)
+	if c.Priority != nil {
+		if saveOrder, err = a.planPriority(ctx, host, *c.Priority); err != nil {
+			return err
+		}
+		if saveOrder != nil {
+			c.Priority = nil
+		}
+	}
 	if c.Priority != nil || c.Mode != nil || c.Role != nil || c.Wake != nil {
 		if write, err = a.planHosts(func(hosts []map[string]json.RawMessage) ([]map[string]json.RawMessage, error) {
 			h := hosts[slices.IndexFunc(hosts, func(h map[string]json.RawMessage) bool { return rawName(h) == name })]
@@ -550,7 +567,10 @@ func (a *App) changeHost(ctx context.Context, name string, c hostChange) error {
 			}
 		}
 	}
-	return write()
+	if err := write(); err != nil || saveOrder == nil {
+		return err
+	}
+	return saveOrder()
 }
 
 // removeHost takes a host out of hosts.json, and says what is left of it elsewhere.
@@ -710,7 +730,8 @@ type connResult struct {
 // it as window.boxConnections): op is list, add, set, remove, stop or resume, arg its JSON. add,
 // set and remove run box setup and box hosts with the form's values as flags, and stop and resume
 // run box cloud on a cloud host, one at a time. self, update, channel and rollback are Settings'
-// row for this laptop's box (#465). notes and notes-save are a host page's notes (#499).
+// row for this laptop's box (#465). notes and notes-save are a host page's notes (#499), and order
+// saves the fleet's tier list (#539).
 func (a *App) connectionsCall(ctx context.Context) func(op, arg string) (any, error) {
 	var mu sync.Mutex
 	// The running box is found once: on Linux os.Executable follows the rename an update makes, so
@@ -732,6 +753,7 @@ func (a *App) connectionsCall(ctx context.Context) func(op, arg string) (any, er
 			Name    string            `json:"name"`
 			Values  map[string]string `json:"values"`
 			Secrets map[string]string `json:"secrets"`
+			Hosts   map[string]int    `json:"hosts"` // op order: the whole tier list
 		}
 		if arg != "" {
 			if err := json.Unmarshal([]byte(arg), &req); err != nil {
@@ -759,6 +781,12 @@ func (a *App) connectionsCall(ctx context.Context) func(op, arg string) (any, er
 			// A host's page (#499): its notes, read and saved with this laptop's client token,
 			// as box hosts notes does, so the page can edit them where its own server can't.
 			return a.notesCall(ctx, op, arg)
+		case "order":
+			// The tier list, replaced (#539). It touches no file here but the cached copy.
+			if req.Hosts == nil {
+				return nil, errors.New("order needs hosts")
+			}
+			return a.saveOrder(ctx, req.Hosts)
 		case "agents":
 			c, err := a.JoinConfig(io.Discard)
 			if err != nil {
