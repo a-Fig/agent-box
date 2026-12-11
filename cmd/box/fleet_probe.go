@@ -215,6 +215,9 @@ func (a *App) probeFleetCandidates(ctx context.Context, targets []fleetHost, req
 }
 
 func (a *App) probeFleetCandidate(ctx context.Context, host fleetHost, req pickRequest, sz mode.Size, targetBox, repoKey, originKey string) fleetCandidate {
+	if host.off != "" {
+		return fleetCandidate{Host: host, Priority: host.Priority, Reachable: true, Unavailable: host.off}
+	}
 	if host.Kind != "" {
 		c, err := a.newCloudHost(host)
 		if err != nil {

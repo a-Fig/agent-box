@@ -29,12 +29,15 @@ const (
 type fleetOrderCache struct {
 	FetchedAt time.Time      `json:"fetchedAt"`
 	Hosts     map[string]int `json:"hosts"`
+	// Off is the hosts the owner turned off (#567), by ID (host_off.go).
+	Off map[string]controller.HostOff `json:"off,omitempty"`
 }
 
 // fleetOrder is the tier list box applies. Cached is zero when the manager
 // gave it just now, else when the cached copy was fetched.
 type fleetOrder struct {
 	Hosts  map[string]int
+	Off    map[string]controller.HostOff
 	Cached time.Time
 }
 
@@ -67,8 +70,8 @@ func (a *App) managerFleetOrder(ctx context.Context) (fleetOrder, bool) {
 		var f controller.Fleet
 		f, err = client.Fleet(ctx)
 		if err == nil {
-			a.writeFleetOrderCache(fleetOrderCache{FetchedAt: a.clock().UTC(), Hosts: f.Priorities.Hosts})
-			return fleetOrder{Hosts: f.Priorities.Hosts}, true
+			a.writeFleetOrderCache(fleetOrderCache{FetchedAt: a.clock().UTC(), Hosts: f.Priorities.Hosts, Off: f.Off})
+			return fleetOrder{Hosts: f.Priorities.Hosts, Off: f.Off}, true
 		}
 		var api *controller.APIError
 		if errors.As(err, &api) && (api.Status == http.StatusNotFound || api.Status == http.StatusMethodNotAllowed) {
@@ -79,7 +82,7 @@ func (a *App) managerFleetOrder(ctx context.Context) (fleetOrder, bool) {
 	if !ok {
 		return fleetOrder{}, false
 	}
-	return fleetOrder{Hosts: c.Hosts, Cached: c.FetchedAt}, true
+	return fleetOrder{Hosts: c.Hosts, Off: c.Off, Cached: c.FetchedAt}, true
 }
 
 func (a *App) writeFleetOrderCache(c fleetOrderCache) {
@@ -144,9 +147,11 @@ func (a *App) startFleetOrder(ctx context.Context) func() (fleetOrder, bool) {
 }
 
 // apply gives each target the list's number, when the list names it, and
-// marks it so that its boxd's own priority doesn't replace it.
+// marks it so that its boxd's own priority doesn't replace it. A host the
+// owner turned off is marked too: it isn't probed, and takes no run.
 func (o fleetOrder) apply(targets []fleetHost) []fleetHost {
 	for i := range targets {
+		targets[i].off = o.hostOff(targets[i])
 		if p, ok := o.priority(targets[i]); ok {
 			targets[i].Priority, targets[i].managerPriority = p, true
 		}

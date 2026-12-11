@@ -185,6 +185,9 @@ while any host is off.
 - `GET /api/state` carries the list as `priorities`, left out when it can't be read, so that the
   page can't save over a list it didn't see.
 - The page's Connections draws it as tiers to drag hosts between ([ui.md](ui.md), #539).
+- `POST /api/hosts/{id}/off` `{"off": bool}`, with `X-Agent-Box: 1`, turns a host off or on the
+  same way: answered by the Worker, `by` the Access email
+  ([rules](controller-protocol.md#put-v1hostsidoff), #567). The page doesn't use it yet (#568).
 
 ## Request budget
 

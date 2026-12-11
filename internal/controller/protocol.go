@@ -121,6 +121,23 @@ type Priorities struct {
 type Fleet struct {
 	CloudPause CloudPause `json:"cloudPause"`
 	Priorities Priorities `json:"priorities"`
+	// Off is the hosts the owner turned off (#567), by ID, left out when there
+	// are none. A manager from before #567 never sends it.
+	Off map[string]HostOff `json:"off,omitempty"`
+}
+
+// HostOff is who turned a host off, and when. box starts no new run on one.
+type HostOff struct {
+	By string     `json:"by,omitempty"`
+	At *time.Time `json:"at,omitempty"`
+}
+
+// HostOffChange turns a host off or on: a PUT /v1/hosts/{id}/off sends Off and
+// By, and the manager answers with the time it took it.
+type HostOffChange struct {
+	Off *bool      `json:"off"`
+	By  string     `json:"by,omitempty"`
+	At  *time.Time `json:"at,omitempty"`
 }
 
 // ErrorResponse is the JSON error envelope returned by non-2xx controller responses.

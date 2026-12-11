@@ -216,6 +216,7 @@ func resolveFleetTargets(defaultHost fleetHost, configured []fleetHost, pinnedHo
 				Mode:         resolved.Mode,
 				Role:         host.Role,
 				Wake:         host.Wake,
+				ControllerID: host.ControllerID, // the manager's On/Off is keyed by it
 			}}, false, nil
 		}
 	}

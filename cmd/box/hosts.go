@@ -40,6 +40,9 @@ type fleetHost struct {
 	// managerPriority says Priority came from the fleet manager's tier list (fleet_order.go),
 	// so the host's boxd doesn't replace it and it is tiered by its number.
 	managerPriority bool
+	// off is why box starts nothing here, when the owner turned the host off on the fleet
+	// manager (host_off.go).
+	off string
 }
 
 // roleOverflow is the role of a host its owner set aside for overflow (#439).

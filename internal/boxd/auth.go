@@ -39,6 +39,8 @@ type ManagerConfig struct {
 	NotesFile string `json:"notes_file"`
 	// PrioritiesFile keeps the fleet's tier list (#537).
 	PrioritiesFile string `json:"priorities_file"`
+	// OffFile keeps which hosts the owner turned off (#567).
+	OffFile string `json:"off_file"`
 }
 
 // Config is /etc/agent-box/boxd.json, written by provision/setup-host.sh.
@@ -119,6 +121,9 @@ func LoadConfig(path string) (Config, error) {
 	}
 	if c.Manager != nil && c.Manager.PrioritiesFile == "" {
 		c.Manager.PrioritiesFile = "/var/lib/agent-box/priorities.json"
+	}
+	if c.Manager != nil && c.Manager.OffFile == "" {
+		c.Manager.OffFile = "/var/lib/agent-box/hosts-off.json"
 	}
 	if c.Controller != nil {
 		c.Controller.URL = strings.TrimSpace(c.Controller.URL)

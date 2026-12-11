@@ -1,0 +1,14 @@
+{
+  "cloudPause": {
+    "paused": false
+  },
+  "priorities": {
+    "hosts": {}
+  },
+  "off": {
+    "pc": {
+      "by": "owner@example.com",
+      "at": "2026-12-10T18:10:00Z"
+    }
+  }
+}

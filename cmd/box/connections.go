@@ -373,6 +373,7 @@ func runHosts(ctx context.Context, a *App, args []string) int {
 		paused := fs.Bool("paused", false, "")
 		role := fs.String("role", "", "")
 		wakeURL := fs.String("wake", "", "")
+		off := fs.Bool("off", false, "")
 		if parseInterspersed(fs, args[1:]) != nil || fs.NArg() != 1 {
 			fmt.Fprint(a.Err, usageText())
 			return 2
@@ -397,6 +398,8 @@ func runHosts(ctx context.Context, a *App, args []string) int {
 				c.Role = role
 			case "wake":
 				c.Wake = wakeURL
+			case "off":
+				c.Off = off
 			}
 		})
 		err = a.changeHost(ctx, fs.Arg(0), c)
@@ -425,6 +428,7 @@ type hostChange struct {
 	Paused        *bool
 	Role          *string
 	Wake          *string // "" takes the waker out
+	Off           *bool   // for every laptop, on the fleet manager (#567)
 }
 
 // changeHost changes a host's options. hosts.json's part is checked first, then a cloud runner
@@ -469,7 +473,7 @@ func (a *App) changeHost(ctx context.Context, name string, c hostChange) error {
 		runner["mode"] = *c.Mode
 	}
 	if host.Kind == "" && (len(runner) > 0 || c.Paused != nil) {
-		return fmt.Errorf("%s is a PC: only --priority, --role and --wake apply to it", name)
+		return fmt.Errorf("%s is a PC: only --off, --priority, --role and --wake apply to it", name)
 	}
 	if c.Role != nil && *c.Role != roleOverflow && *c.Role != "always-on" {
 		return fmt.Errorf("--role must be %s or always-on", roleOverflow)
@@ -492,10 +496,16 @@ func (a *App) changeHost(ctx context.Context, name string, c hostChange) error {
 			return errors.New("--wake must be an https:// URL (or http:// on loopback) without credentials, query or fragment")
 		}
 	}
-	if len(runner) == 0 && c.Paused == nil && c.Priority == nil && c.Role == nil && c.Wake == nil {
-		return errors.New("nothing to change: give --priority, --role or --wake, or a cloud host's --cap, --mode, --max-concurrent, --max-timeout, --keep or --paused")
+	if len(runner) == 0 && c.Paused == nil && c.Priority == nil && c.Role == nil && c.Wake == nil && c.Off == nil {
+		return errors.New("nothing to change: give --off, --priority, --role or --wake, or a cloud host's --cap, --mode, --max-concurrent, --max-timeout, --keep or --paused")
 	}
 	write := func() error { return nil }
+	saveOff := func(context.Context) error { return nil }
+	if c.Off != nil {
+		if saveOff, err = a.planHostOff(host, *c.Off); err != nil {
+			return err
+		}
+	}
 	var saveOrder func() error // the manager keeps the order when there is one (#539)
 	if c.Priority != nil {
 		if saveOrder, err = a.planPriority(ctx, host, *c.Priority); err != nil {
@@ -567,10 +577,15 @@ func (a *App) changeHost(ctx context.Context, name string, c hostChange) error {
 			}
 		}
 	}
-	if err := write(); err != nil || saveOrder == nil {
+	if err := write(); err != nil {
 		return err
 	}
-	return saveOrder()
+	if saveOrder != nil {
+		if err := saveOrder(); err != nil {
+			return err
+		}
+	}
+	return saveOff(ctx)
 }
 
 // removeHost takes a host out of hosts.json, and says what is left of it elsewhere.

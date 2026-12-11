@@ -279,8 +279,9 @@ to make new ones.
 
 ### Moving the manager
 
-A new manager starts empty. Three things the old one held exist nowhere else, so box copies them
-(#529, #544): the pause on cloud launches, the tier list, and the host notes.
+A new manager starts empty. Four things the old one held exist nowhere else, so box copies them
+(#529, #544, #567): the pause on cloud launches, the tier list, which hosts are off, and the host
+notes.
 
 - **To Cloudflare** (`box setup cloudflare` when `controller.json` names another manager): the
   Worker answers as soon as it is deployed, so setup copies them as its last step and says what
@@ -297,10 +298,11 @@ A new manager starts empty. Three things the old one held exist nowhere else, so
 While `previous_url` stands, cloud launches stop: the pause is about money, and until the carry
 the new manager can't say whether one was set. If the old manager is gone for good,
 `box setup carry --forget` drops the record without copying; pause cloud launches again if they
-were paused, and set the tier list again.
+were paused, set the tier list again, and turn off again any host that was off.
 
-The carry never overwrites. A pause is only ever set, never cleared; a tier list with any host in
-it on the new manager stays as it is, and so do the notes of a host that has some there. A new
+The carry never overwrites. A pause is only ever set, never cleared; a host is only ever turned
+off; a tier list with any host in it on the new manager stays as it is, and so do the notes of a
+host that has some there. A new
 manager from before the tier list (#537) can't take one: the carry says so and keeps the record,
 so update that manager and carry again. An old manager that can't read its own list still has its
 pause and notes carried, and the record stays. The protocol stamps each write with the time it
@@ -325,9 +327,9 @@ or asleep. Until a host is changed, the pause button on its dashboard writes to 
 where box no longer looks.
 
 The cloud pause is kept in `/var/lib/agent-box/cloud-pause.json`, host notes (#478) in
-`/var/lib/agent-box/notes.json` and the tier list (#537) in
-`/var/lib/agent-box/priorities.json`. `"pause_file"`, `"notes_file"` and `"priorities_file"` in
-the `manager` block move them, but only to somewhere under `/var/lib/agent-box`, the one place
+`/var/lib/agent-box/notes.json`, the tier list (#537) in `/var/lib/agent-box/priorities.json` and
+which hosts are off (#567) in `/var/lib/agent-box/hosts-off.json`. `"pause_file"`, `"notes_file"`,
+`"priorities_file"` and `"off_file"` in the `manager` block move them, but only to somewhere under `/var/lib/agent-box`, the one place
 boxd can write. Moving any of them drops what that file held.
 
 A host-run manager doesn't queue the dashboard's controls, and has no need to: the Worker queues

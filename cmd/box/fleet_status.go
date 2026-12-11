@@ -49,6 +49,8 @@ type fleetHostStatus struct {
 	// Unavailable is why box won't start a job on a reachable cloud host, when the runner
 	// itself isn't the reason: the controller's pause on cloud launches, or its being unreadable.
 	Unavailable string `json:"unavailable,omitempty"`
+	// Off says who turned the host off, and when: box starts no run there (#567).
+	Off string `json:"off,omitempty"`
 	// Asleep is an overflow host whose waker answers and whose runtime isn't up (#439). Runtime
 	// is the waker's state (off, starting, stopping or failed), and Machine its reading of the
 	// whole machine.
@@ -76,9 +78,13 @@ func (a *App) fleetStatus(ctx context.Context, dir string, listOnly bool) (Statu
 		var notes []controller.HostNotes
 		done := make(chan struct{})
 		go func() { notes, _, _ = a.allHostNotes(ctx, notesLineAge); close(done) }()
+		readOrder := a.startFleetOrder(ctx)
 		s := a.Status(ctx, dir)
 		a.enrichControllerStatus(ctx, nil, nil, &s, -1, false)
 		<-done
+		if order, ok := readOrder(); ok {
+			s.turnedOff(a.Remote, order.hostOff(a.defaultFleetHost(nil)))
+		}
 		if n, ok := findNotes(notes, notesID(a.Remote, "")); ok {
 			s.Notes = notesLine(n, a.Remote)
 		}
@@ -111,10 +117,24 @@ func (a *App) fleetStatus(ctx context.Context, dir string, listOnly bool) (Statu
 			if p, ok := order.priority(hosts[i]); ok {
 				s.Hosts[i].Priority = p
 			}
+			if why := order.hostOff(hosts[i]); why != "" {
+				s.Hosts[i].Off, s.Hosts[i].Available = why, false
+				if i == selected {
+					s.turnedOff(hosts[i].Name, why)
+				}
+			}
 		}
 		s.Order = order.source(hosts[:min(len(hosts), visible)])
 	}
 	return s, nil
+}
+
+// turnedOff makes the default host's own report say that the owner turned it off; why is "" for a
+// host that is on.
+func (s *StatusReport) turnedOff(name, why string) {
+	if why != "" {
+		s.Available, s.Advice = false, fmt.Sprintf("unavailable: %s is %s: box starts no run there", name, why)
+	}
 }
 
 func (a *App) probeFleet(ctx context.Context, dir string, hosts []fleetHost, selected, visible int) StatusReport {
@@ -318,6 +338,9 @@ func writeFleet(w io.Writer, hosts []fleetHostStatus) {
 	fmt.Fprintf(w, "hosts: %d available, %d of %d reachable\n", ready, reachable, len(hosts))
 	for _, host := range hosts {
 		writeFleetHost(w, host, showPriority)
+		if host.Off != "" {
+			fmt.Fprintf(w, "    off: %s; box starts no run there\n", host.Off)
+		}
 		if host.Notes != "" {
 			fmt.Fprintf(w, "    notes: %s\n", host.Notes)
 		}

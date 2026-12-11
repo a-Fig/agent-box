@@ -54,16 +54,26 @@ func parsePriorities(body []byte) (map[string]int, string, string) {
 	return hosts, by, ""
 }
 
-func (s *MemServer) handlePutPriorities(w http.ResponseWriter, r *http.Request, now time.Time) {
-	r.Body = http.MaxBytesReader(w, r.Body, MaxPrioritiesBytes)
+// readLimited reads a body of at most limit bytes. When it can't, it has
+// answered the request, and ok is false.
+func readLimited(w http.ResponseWriter, r *http.Request, limit int64) (body []byte, ok bool) {
+	r.Body = http.MaxBytesReader(w, r.Body, limit)
 	body, err := io.ReadAll(r.Body)
-	if err != nil {
-		var maxErr *http.MaxBytesError
-		if errors.As(err, &maxErr) {
-			writeError(w, http.StatusRequestEntityTooLarge, "too_large", fmt.Sprintf("Request body exceeds the %d-byte limit.", MaxPrioritiesBytes))
-			return
-		}
+	var maxErr *http.MaxBytesError
+	switch {
+	case errors.As(err, &maxErr):
+		writeError(w, http.StatusRequestEntityTooLarge, "too_large", fmt.Sprintf("Request body exceeds the %d-byte limit.", limit))
+		return nil, false
+	case err != nil:
 		writeError(w, http.StatusBadRequest, "bad_request", "Unable to read request body.")
+		return nil, false
+	}
+	return body, true
+}
+
+func (s *MemServer) handlePutPriorities(w http.ResponseWriter, r *http.Request, now time.Time) {
+	body, ok := readLimited(w, r, MaxPrioritiesBytes)
+	if !ok {
 		return
 	}
 	hosts, by, msg := parsePriorities(body)
@@ -89,7 +99,8 @@ func (s *MemServer) handleFleet(w http.ResponseWriter) {
 	s.mu.Lock()
 	pauseErr := s.loadPauseLocked()
 	prioErr := s.loadPrioritiesLocked()
-	f := Fleet{CloudPause: s.pause, Priorities: s.priorities}
+	offErr := s.loadOffLocked()
+	f := Fleet{CloudPause: s.pause, Priorities: s.priorities, Off: maps.Clone(s.off)}
 	f.Priorities.Hosts = maps.Clone(s.priorities.Hosts)
 	s.mu.Unlock()
 	// Box takes an error here as paused, as it does from GET /v1/cloud/pause.
@@ -99,6 +110,10 @@ func (s *MemServer) handleFleet(w http.ResponseWriter) {
 	}
 	if prioErr != nil {
 		writeError(w, http.StatusInternalServerError, "internal", "Can't read the saved priorities.")
+		return
+	}
+	if offErr != nil {
+		writeError(w, http.StatusInternalServerError, "internal", "Can't read which hosts are off.")
 		return
 	}
 	if f.Priorities.Hosts == nil {

@@ -143,6 +143,7 @@ const BODY_LIMITS = {
   command_result: MAX_RESULT_REQUEST_BYTES,
   cloud_pause: MAX_PAUSE_BYTES,
   priorities: MAX_PRIORITIES_BYTES,
+  host_off: MAX_PAUSE_BYTES,
   host_notes: MAX_NOTES_REQUEST_BYTES,
   note_log: MAX_NOTES_REQUEST_BYTES,
 };
