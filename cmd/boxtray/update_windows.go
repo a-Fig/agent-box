@@ -39,14 +39,14 @@ func autoUpdater(args []string, setting func(context.Context) (string, string, e
 
 // boxAuto runs `box update --auto` with the box.exe on PATH, or nil when there is none: box.exe
 // does its own update, and the tray only starts it (#552).
-func boxAuto(logf func(string, ...any)) func(context.Context) (string, error) {
+func boxAuto(logf func(string, ...any)) func(context.Context, ...string) (string, error) {
 	exe, err := exec.LookPath("box")
 	if err != nil {
 		logf("update: no box.exe on PATH, so the tray doesn't update box")
 		return nil
 	}
-	return func(ctx context.Context) (string, error) {
-		out, err := hidden(exec.CommandContext(ctx, exe, "update", "--auto")).CombinedOutput()
+	return func(ctx context.Context, args ...string) (string, error) {
+		out, err := hidden(exec.CommandContext(ctx, exe, args...)).CombinedOutput()
 		return string(out), err
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -412,7 +413,7 @@ func TestTrayRunsBoxUpdateHourly(t *testing.T) {
 	ran := make(chan struct{}, 4)
 	logged := make(chan string, 16)
 	u.Logf = func(f string, a ...any) { logged <- fmt.Sprintf(f, a...) }
-	u.Box = func(context.Context) (string, error) {
+	u.Box = func(context.Context, ...string) (string, error) {
 		ran <- struct{}{}
 		return "box: updated box.exe from v0.2.0 to v0.3.0\n", nil
 	}
@@ -448,7 +449,7 @@ func TestTrayBoxUpdateAndItsRestart(t *testing.T) {
 		u, _, _ := newTestTrayUpdater(t, "v0.3.0", "v0.3.0", gh)
 		ran := make(chan error, 1)
 		quit := make(chan struct{})
-		u.Box = func(ctx context.Context) (string, error) {
+		u.Box = func(ctx context.Context, _ ...string) (string, error) {
 			<-quit // the mode loop has ended by now
 			ran <- ctx.Err()
 			return "", nil
@@ -476,5 +477,34 @@ func TestTrayBoxUpdateAndItsRestart(t *testing.T) {
 				t.Fatal("a failed restart: box update --auto didn't run")
 			}
 		}
+	}
+}
+
+// A box from before --auto refuses the flag (as nightly .32 did on the PC): it gets one plain
+// box update, and the log keeps the start of what it said, not a whole usage text.
+func TestTrayUpdatesABoxFromBeforeAuto(t *testing.T) {
+	u, _, logs := newTestTrayUpdater(t, "v0.3.0", "v0.3.0", &trayReleases{latest: "v0.3.0"})
+	var calls []string
+	u.Box = func(_ context.Context, args ...string) (string, error) {
+		calls = append(calls, strings.Join(args, " "))
+		if slices.Contains(args, "--auto") {
+			return "flag provided but not defined: -auto\nusage:\n" + strings.Repeat("  box ...\n", 100), errors.New("exit status 2")
+		}
+		return "box: updated box.exe from v0.2.0 to v0.3.0\n", nil
+	}
+	u.updateBox(context.Background())
+	if got := strings.Join(calls, "; "); got != "update --auto; update" {
+		t.Fatalf("ran %q", got)
+	}
+	if !slices.ContainsFunc(*logs, func(l string) bool { return l == "box update: box: updated box.exe from v0.2.0 to v0.3.0" }) {
+		t.Fatalf("logs %q", *logs)
+	}
+	u.Box = func(context.Context, ...string) (string, error) {
+		return strings.Repeat("line\n", 100), errors.New("exit status 1")
+	}
+	*logs = nil
+	u.updateBox(context.Background())
+	if len(*logs) > maxBoxLines+2 || !strings.Contains(strings.Join(*logs, "\n"), "(92 more lines)") {
+		t.Fatalf("logged %d lines: %q", len(*logs), *logs)
 	}
 }

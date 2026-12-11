@@ -18,6 +18,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"strings"
 	"time"
@@ -44,10 +45,10 @@ type trayUpdater struct {
 	Now     func() time.Time
 	Restart func() // start the boxtray on disk in this process's place, and exit
 	Logf    func(format string, args ...any)
-	// Box runs `box update --auto` with the box.exe on PATH and returns what it printed; nil where
-	// there is none. The active enforcer runs it at its hourly check, so box stays current on a
-	// machine where nobody runs box mcp or box app (#552).
-	Box  func(context.Context) (string, error)
+	// Box runs the box.exe on PATH with args and returns what it printed; nil where there is
+	// none. The active enforcer runs `box update --auto` at its hourly check, so box stays current
+	// on a machine where nobody runs box mcp or box app (#552).
+	Box  func(ctx context.Context, args ...string) (string, error)
 	next time.Time   // when to ask GitHub next
 	seen os.FileInfo // boxtray.exe as last probed
 }
@@ -175,20 +176,34 @@ func (u *trayUpdater) Install(ctx context.Context, tag string) error {
 	return os.WriteFile(u.Pin, b, 0o644)
 }
 
-// updateBox runs box update --auto and logs what it said.
+// updateBox runs box update --auto and logs what it said. A box from before --auto refuses the
+// flag: it gets one plain box update, which installs its channel's release, and that one has it.
 func (u *trayUpdater) updateBox(ctx context.Context) {
 	ctx, cancel := context.WithTimeout(ctx, boxUpdateTimeout)
 	defer cancel()
-	out, err := u.Box(ctx)
-	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
+	cmd := "box update --auto"
+	out, err := u.Box(ctx, "update", "--auto")
+	if err != nil && strings.Contains(out, "flag provided but not defined: -auto") {
+		u.Logf("box update --auto: this box is from before --auto; running box update once")
+		cmd = "box update"
+		out, err = u.Box(ctx, "update")
+	}
+	lines := strings.Split(strings.TrimSpace(out), "\n")
+	if len(lines) > maxBoxLines { // a usage text, say: the start says what went wrong
+		lines = append(lines[:maxBoxLines], fmt.Sprintf("(%d more lines)", len(lines)-maxBoxLines))
+	}
+	for _, line := range lines {
 		if line != "" {
-			u.Logf("box update --auto: %s", line)
+			u.Logf("%s: %s", cmd, line)
 		}
 	}
 	if err != nil {
-		u.Logf("box update --auto: %v", err)
+		u.Logf("%s: %v", cmd, err)
 	}
 }
+
+// maxBoxLines is how much of what box said the log keeps: box's own lines are a few at most.
+const maxBoxLines = 8
 
 // boxUpdateTimeout is a little over box's own worst case: 5 minutes for the check, then a minute
 // for the skill sync.
