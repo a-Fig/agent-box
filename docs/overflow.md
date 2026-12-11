@@ -112,7 +112,8 @@ the cache volume inside it.
 
 ## Setting one up
 
-On Windows, from an Administrator PowerShell in a checkout's `provision` folder:
+On Windows, from an Administrator PowerShell in a checkout's `provision` folder, or the
+one `box setup files <folder>` writes:
 
 ```powershell
 $env:TS_AUTHKEY = 'tskey-auth-...'    # or -TailscaleAuthKey; joins the distro to your tailnet

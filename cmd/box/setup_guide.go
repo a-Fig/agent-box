@@ -707,9 +707,9 @@ func runJobsAbout(goos string) string {
 func (g *guide) runJobs() {
 	switch g.goos {
 	case "linux":
-		g.say("To run jobs here, on Ubuntu or Debian with Linux 6.12 or newer (about 10 minutes):\n\n  git clone https://github.com/a-Fig/agent-box && sudo agent-box/provision/setup-host.sh --build-base\n\nIt ends with a line. On each machine that sends jobs: box setup send --connect '<that line>'\nThe details: %s", provisionDocs)
+		g.say("To run jobs here, on Ubuntu or Debian with Linux 6.12 or newer (about 10 minutes):\n\n  box setup files agent-box-host && sudo agent-box-host/setup-host.sh --build-base\n\nIt ends with a line. On each machine that sends jobs: box setup send --connect '<that line>'\nThe details: %s", provisionDocs)
 	case "windows":
-		g.say("To run jobs here, follow one of these from an administrator PowerShell:\n\n  A gaming PC or a spare machine, always ready, with a tray icon to take it back:\n    %s\n  A laptop you use yourself, which runs jobs only when one needs it:\n    https://github.com/a-Fig/agent-box/blob/main/docs/overflow.md#setting-one-up\n\nThe first ends with a line. On each machine that sends jobs: box setup send --connect '<that line>'\nThe second has a few steps of its own after that; its page has them.", provisionDocs)
+		g.say("To run jobs here, get the scripts with\n\n  box setup files agent-box-host\n\nthen follow one of these from an administrator PowerShell in that folder:\n\n  A gaming PC or a spare machine, always ready, with a tray icon to take it back:\n    %s\n  A laptop you use yourself, which runs jobs only when one needs it:\n    https://github.com/a-Fig/agent-box/blob/main/docs/overflow.md#setting-one-up\n\nThe first ends with a line. On each machine that sends jobs: box setup send --connect '<that line>'\nThe second has a few steps of its own after that; its page has them.", provisionDocs)
 	default:
 		g.say("%s can't run jobs: boxes need Linux, or Windows with WSL. It can send them.", osName(g.goos))
 	}
