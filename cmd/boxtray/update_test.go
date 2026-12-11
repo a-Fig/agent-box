@@ -492,19 +492,61 @@ func TestTrayUpdatesABoxFromBeforeAuto(t *testing.T) {
 		}
 		return "box: updated box.exe from v0.2.0 to v0.3.0\n", nil
 	}
-	u.updateBox(context.Background())
+	u.updateBox(context.Background(), true)
 	if got := strings.Join(calls, "; "); got != "update --auto; update" {
 		t.Fatalf("ran %q", got)
 	}
-	if !slices.ContainsFunc(*logs, func(l string) bool { return l == "box update: box: updated box.exe from v0.2.0 to v0.3.0" }) {
+	if !slices.ContainsFunc(*logs, func(l string) bool { return l == "box update: box: updated box.exe from v0.2.0 to v0.3.0" }) ||
+		!slices.ContainsFunc(*logs, func(l string) bool { return strings.Contains(l, "running box update instead") }) {
 		t.Fatalf("logs %q", *logs)
 	}
 	u.Box = func(context.Context, ...string) (string, error) {
 		return strings.Repeat("line\n", 100), errors.New("exit status 1")
 	}
 	*logs = nil
-	u.updateBox(context.Background())
+	u.updateBox(context.Background(), true)
 	if len(*logs) > maxBoxLines+2 || !strings.Contains(strings.Join(*logs, "\n"), "(92 more lines)") {
 		t.Fatalf("logged %d lines: %q", len(*logs), *logs)
+	}
+}
+
+// The plain box update knows neither Off nor a rollback's pin, so an old box held back by either,
+// or on a host whose channel is Off or unread, is left alone; and only the flag's refusal falls
+// back, not any failure.
+func TestTrayLeavesAHeldOldBoxAlone(t *testing.T) {
+	refuse := func(calls *[]string) func(context.Context, ...string) (string, error) {
+		return func(_ context.Context, args ...string) (string, error) {
+			*calls = append(*calls, strings.Join(args, " "))
+			return "flag provided but not defined: -auto\n", errors.New("exit status 2")
+		}
+	}
+	cases := []struct {
+		name, stamp string
+		hostOn      bool
+	}{
+		{"box's channel Off", `{"channel":"off"}`, true},
+		{"a rollback's pin", `{"skip":"v0.3.1"}`, true},
+		{"the host's channel Off or unread", `{}`, false},
+	}
+	for _, c := range cases {
+		u, _, logs := newTestTrayUpdater(t, "v0.3.0", "v0.3.0", &trayReleases{latest: "v0.3.0"})
+		u.BoxStamp = filepath.Join(t.TempDir(), "update.json")
+		os.WriteFile(u.BoxStamp, []byte(c.stamp), 0o644)
+		var calls []string
+		u.Box = refuse(&calls)
+		u.updateBox(context.Background(), c.hostOn)
+		if len(calls) != 1 || !strings.Contains(strings.Join(*logs, "\n"), "leaving it to box update by hand") {
+			t.Errorf("%s: ran %q, logged %q", c.name, calls, *logs)
+		}
+	}
+	u, _, _ := newTestTrayUpdater(t, "v0.3.0", "v0.3.0", &trayReleases{latest: "v0.3.0"})
+	var calls []string
+	u.Box = func(_ context.Context, args ...string) (string, error) {
+		calls = append(calls, strings.Join(args, " "))
+		return "box: another box is updating; try again in a minute\n", errors.New("exit status 1")
+	}
+	u.updateBox(context.Background(), true)
+	if len(calls) != 1 {
+		t.Fatalf("another failure fell back: ran %q", calls)
 	}
 }

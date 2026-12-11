@@ -48,9 +48,12 @@ type trayUpdater struct {
 	// Box runs the box.exe on PATH with args and returns what it printed; nil where there is
 	// none. The active enforcer runs `box update --auto` at its hourly check, so box stays current
 	// on a machine where nobody runs box mcp or box app (#552).
-	Box  func(ctx context.Context, args ...string) (string, error)
-	next time.Time   // when to ask GitHub next
-	seen os.FileInfo // boxtray.exe as last probed
+	Box func(ctx context.Context, args ...string) (string, error)
+	// BoxStamp is box's update.json, which says whether its own channel is Off or a rollback
+	// pinned a release.
+	BoxStamp string
+	next     time.Time   // when to ask GitHub next
+	seen     os.FileInfo // boxtray.exe as last probed
 }
 
 const trayAsset = "boxtray-windows-amd64.exe"
@@ -111,12 +114,14 @@ func (u *trayUpdater) maintain(ctx context.Context, active bool) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
 	disk := u.onDisk(ctx)
+	hostOn := false // the host's channel was read, and isn't Off: an old box may update by hand
 	if ask && disk != "" {
 		channel, hold := update.ChannelStable, ""
 		var err error
 		if u.Setting != nil {
 			channel, hold, err = u.Setting(ctx)
 		}
+		hostOn = err == nil && update.Channel(channel) != update.ChannelOff
 		// Unread, the choice isn't taken for stable: Off would install, and a held nightly come back.
 		if err != nil {
 			u.Logf("update: can't read the host's update choice (%v): not checking this hour", err)
@@ -147,7 +152,7 @@ func (u *trayUpdater) maintain(ctx context.Context, active bool) {
 	// not in it, so a download can't hold up the mode, and not cancelled with it; box's own
 	// update.lock keeps two from overlapping.
 	if ask && u.Box != nil && parent.Err() == nil {
-		go u.updateBox(context.WithoutCancel(parent))
+		go u.updateBox(context.WithoutCancel(parent), hostOn)
 	}
 }
 
@@ -176,15 +181,21 @@ func (u *trayUpdater) Install(ctx context.Context, tag string) error {
 	return os.WriteFile(u.Pin, b, 0o644)
 }
 
-// updateBox runs box update --auto and logs what it said. A box from before --auto refuses the
-// flag: it gets one plain box update, which installs its channel's release, and that one has it.
-func (u *trayUpdater) updateBox(ctx context.Context) {
+// updateBox runs box update --auto and logs what it said. A box from before --auto (every release
+// until one with it is out) refuses the flag: it gets a plain box update instead, the by-hand
+// update, which installs its channel's release but knows neither Off nor a rollback's pin. So it
+// runs only where neither box's own update.json nor the host's channel (hostOn) holds box back.
+func (u *trayUpdater) updateBox(ctx context.Context, hostOn bool) {
 	ctx, cancel := context.WithTimeout(ctx, boxUpdateTimeout)
 	defer cancel()
 	cmd := "box update --auto"
 	out, err := u.Box(ctx, "update", "--auto")
 	if err != nil && strings.Contains(out, "flag provided but not defined: -auto") {
-		u.Logf("box update --auto: this box is from before --auto; running box update once")
+		if !hostOn || u.boxHeld() {
+			u.Logf("box update --auto: this box is from before --auto, and updates are off or a rollback holds it: leaving it to box update by hand")
+			return
+		}
+		u.Logf("box update --auto: this box is from before --auto; running box update instead")
 		cmd = "box update"
 		out, err = u.Box(ctx, "update")
 	}
@@ -200,6 +211,16 @@ func (u *trayUpdater) updateBox(ctx context.Context) {
 	if err != nil {
 		u.Logf("%s: %v", cmd, err)
 	}
+}
+
+// boxHeld says box's own update.json (BoxStamp) holds it back: its channel is Off, or a rollback
+// pinned a release. Unreadable, it doesn't: a box that never wrote one has neither.
+func (u *trayUpdater) boxHeld() bool {
+	var s struct{ Channel, Skip string }
+	if b, err := os.ReadFile(u.BoxStamp); err == nil {
+		json.Unmarshal(b, &s)
+	}
+	return s.Channel == update.ChannelOff || s.Skip != ""
 }
 
 // maxBoxLines is how much of what box said the log keeps: box's own lines are a few at most.

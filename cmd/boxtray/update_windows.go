@@ -33,6 +33,7 @@ func autoUpdater(args []string, setting func(context.Context) (string, string, e
 	if u != nil {
 		u.Setting = setting
 		u.Box = boxAuto(logf)
+		u.BoxStamp = filepath.Join(filepath.Dir(logPath()), "update.json") // beside box's jobs folder
 	}
 	return u
 }
