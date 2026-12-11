@@ -121,7 +121,8 @@ is box's estimate; Modal's own spend limit is the hard stop.
 box setup is for people, not agents: it explains what each service costs,
 deploys it with your modal or wrangler login, and reads secrets only from a
 file or stdin. --dry-run prints the plan and config changes. See docs/cloud.md.
-Settings: BOX_REMOTE (pc), BOX_PROJECT (agents), BOX_IMAGE (agent-base).
+Settings: BOX_REMOTE (pc, or the first host in hosts.json without one),
+BOX_PROJECT (agents), BOX_IMAGE (agent-base).
 `
 
 // usageText is usage with the size table filled in.

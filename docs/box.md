@@ -95,7 +95,7 @@ Boxes have Chromium's runtime libraries, so Puppeteer and Playwright run headles
 
 ## Settings and several hosts
 
-`BOX_REMOTE`, `BOX_PROJECT` and `BOX_IMAGE` override `pc`, `agents` and `agent-base`.
+`BOX_REMOTE`, `BOX_PROJECT` and `BOX_IMAGE` override `pc`, `agents` and `agent-base`. When `hosts.json` lists Incus hosts and none uses the remote `pc`, the first of them is the default host instead (#582).
 
 For multiple hosts, create `agent-box/hosts.json` in your user config directory (`%APPDATA%` on Windows, `$XDG_CONFIG_HOME` or `~/.config` on Linux, `~/Library/Application Support` on macOS). Incus remotes must already be configured in Incus.
 
