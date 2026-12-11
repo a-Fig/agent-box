@@ -195,7 +195,10 @@ func (u *updater) auto(ctx context.Context) {
 	}
 	channel, hold, err := u.channel(ctx, s)
 	if err != nil {
-		return // the host's choice unread (WSL off, say): the next check tries again
+		// WSL off, say: the next check tries again. Said, so the tray's log tells it from
+		// "up to date".
+		fmt.Fprintf(u.Out, "box: can't read the host's update channel (%v); not checking this hour\n", err)
+		return
 	}
 	// Off still looks, for box status; Target says what installs, as for the tray and boxd.
 	var rel update.Release
@@ -550,6 +553,21 @@ func appCheck(ctx context.Context, a *App) {
 		u.writeStamp(s)
 		unlock()
 	}
+}
+
+// autoCheck is box update --auto: one round of box mcp's check, under the same lock and stamp, for
+// the tray to run hourly where no box mcp or box app does (#552). It says what it did, and when
+// it couldn't read the host's channel.
+func autoCheck(ctx context.Context, a *App) {
+	if update.EnvOff(os.Getenv(update.NoUpdateEnv)) {
+		return
+	}
+	u, err := makeUpdater(a, a.Out)
+	if err != nil {
+		return
+	}
+	u.auto(ctx)
+	u.syncSkill(ctx)
 }
 
 // behind is box status's line when a newer release is out on box's channel than this box, as the

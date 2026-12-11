@@ -184,7 +184,7 @@ to the `agents` project, where containers are unprivileged.
 **The PC stays yours.** Nothing touches its disks, partitions or boot config. My PC freezes every box
 in one click, and the tray holds the boxes to the mode you picked.
 
-**It updates itself.** `box mcp` and `box app` check GitHub hourly and install a newer release on its channel,
+**It updates itself.** `box mcp`, `box app` and, on a host, the tray check GitHub hourly and install a newer release on its channel,
 checksum checked; the host's `boxd`, tray and `box` follow the channel set on the dashboard.
 `box update --channel off`, or `AGENT_BOX_NO_UPDATE=1`, turns it off.
 

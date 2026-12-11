@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -401,5 +402,190 @@ func TestTraySkipsUpdateWhenReleaseFinishesDuringVersionProbe(t *testing.T) {
 	}
 	if inc.calls != callsAtRelease || gh.asks != 0 || *restarts != 0 {
 		t.Fatalf("after release: Incus calls %d, GitHub checks %d, restarts %d", inc.calls-callsAtRelease, gh.asks, *restarts)
+	}
+}
+
+// The active enforcer runs box update --auto at its hourly check, beside the mode loop, and logs
+// what it said; one standing aside doesn't (#552).
+func TestTrayRunsBoxUpdateHourly(t *testing.T) {
+	gh := &trayReleases{latest: "v0.3.0"}
+	u, _, _ := newTestTrayUpdater(t, "v0.3.0", "v0.3.0", gh)
+	ran := make(chan struct{}, 4)
+	logged := make(chan string, 16)
+	u.Logf = func(f string, a ...any) { logged <- fmt.Sprintf(f, a...) }
+	u.Box = func(context.Context, ...string) (string, error) {
+		ran <- struct{}{}
+		return "box: updated box.exe from v0.2.0 to v0.3.0\n", nil
+	}
+	u.maintain(context.Background(), false)
+	u.maintain(context.Background(), true)
+	u.maintain(context.Background(), true) // within the hour
+	select {
+	case <-ran:
+	case <-time.After(5 * time.Second):
+		t.Fatal("box update --auto didn't run")
+	}
+	for {
+		select {
+		case l := <-logged:
+			if strings.Contains(l, "box update --auto: box: updated") {
+				if n := len(ran); n != 0 {
+					t.Fatalf("box update --auto ran %d more times", n)
+				}
+				return
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("box update --auto's output wasn't logged")
+		}
+	}
+}
+
+// A tray that installs itself and restarts leaves box's check to the new tray, so its exit can't
+// cut a box install short; one whose restart failed carries on and runs it, on a context the mode
+// loop's end (a Quit) doesn't cancel.
+func TestTrayBoxUpdateAndItsRestart(t *testing.T) {
+	for _, started := range []bool{true, false} {
+		gh := &trayReleases{latest: "v0.4.0"}
+		u, _, _ := newTestTrayUpdater(t, "v0.3.0", "v0.3.0", gh)
+		ran := make(chan error, 1)
+		quit := make(chan struct{})
+		u.Box = func(ctx context.Context, _ ...string) (string, error) {
+			<-quit // the mode loop has ended by now
+			ran <- ctx.Err()
+			return "", nil
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		u.Restart = func() {
+			if started {
+				cancel() // as the tray's finish does before it exits
+			}
+		}
+		u.maintain(ctx, true)
+		cancel()
+		close(quit)
+		wait := 5 * time.Second
+		if started {
+			wait = 500 * time.Millisecond // waiting for nothing to happen
+		}
+		select {
+		case err := <-ran:
+			if started || err != nil {
+				t.Fatalf("restarted %v: box ran, its context %v", started, err)
+			}
+		case <-time.After(wait):
+			if !started {
+				t.Fatal("a failed restart: box update --auto didn't run")
+			}
+		}
+	}
+}
+
+// A box from before --auto refuses the flag (as nightly .32 did on the PC): it gets a plain box
+// update instead, and the log keeps the start of what it said, not a whole usage text.
+func TestTrayUpdatesABoxFromBeforeAuto(t *testing.T) {
+	u, _, logs := newTestTrayUpdater(t, "v0.3.0", "v0.3.0", &trayReleases{latest: "v0.3.0"})
+	var calls []string
+	u.Box = func(_ context.Context, args ...string) (string, error) {
+		calls = append(calls, strings.Join(args, " "))
+		if slices.Contains(args, "--auto") {
+			return "flag provided but not defined: -auto\nusage:\n" + strings.Repeat("  box ...\n", 100), errors.New("exit status 2")
+		}
+		return "box: updated box.exe from v0.2.0 to v0.3.0\n", nil
+	}
+	u.updateBox(context.Background(), true)
+	if got := strings.Join(calls, "; "); got != "update --auto; update" {
+		t.Fatalf("ran %q", got)
+	}
+	if !slices.ContainsFunc(*logs, func(l string) bool { return l == "box update: box: updated box.exe from v0.2.0 to v0.3.0" }) ||
+		!slices.ContainsFunc(*logs, func(l string) bool { return strings.Contains(l, "running box update instead") }) {
+		t.Fatalf("logs %q", *logs)
+	}
+	u.Box = func(context.Context, ...string) (string, error) {
+		return strings.Repeat("line\n", 100), errors.New("exit status 1")
+	}
+	*logs = nil
+	u.updateBox(context.Background(), true)
+	if len(*logs) > maxBoxLines+2 || !strings.Contains(strings.Join(*logs, "\n"), "(92 more lines)") {
+		t.Fatalf("logged %d lines: %q", len(*logs), *logs)
+	}
+}
+
+// The plain box update knows neither Off nor a rollback's pin, so an old box held back by either,
+// or following a host whose channel is Off or unread, is left alone; box's own stable or nightly
+// beats the host's, and only the flag's refusal falls back, not any failure.
+func TestTrayOldBoxFallbackGate(t *testing.T) {
+	cases := []struct {
+		name, stamp string
+		hostOn      bool
+		falls       bool
+	}{
+		{"box's channel Off", `{"channel":"off"}`, true, false},
+		{"a rollback's pin", `{"skip":"v0.3.1","latest":"v0.3.1"}`, true, false},
+		{"a pin, latest from another channel", `{"skip":"v0.3.1","latest":"v0.3.2-nightly.20261210.1"}`, true, false},
+		{"the host Off or unread", `{}`, false, false},
+		{"box's own nightly, the host Off", `{"channel":"nightly"}`, false, true},
+		{"the host on, nothing held", `{}`, true, true},
+		{"no update.json", ``, true, true},
+	}
+	for _, c := range cases {
+		u, _, logs := newTestTrayUpdater(t, "v0.3.0", "v0.3.0", &trayReleases{latest: "v0.3.0"})
+		u.BoxStamp = filepath.Join(t.TempDir(), "update.json")
+		if c.stamp != "" {
+			os.WriteFile(u.BoxStamp, []byte(c.stamp), 0o644)
+		}
+		var calls []string
+		u.Box = func(_ context.Context, args ...string) (string, error) {
+			calls = append(calls, strings.Join(args, " "))
+			return "flag provided but not defined: -auto\n", errors.New("exit status 2")
+		}
+		u.updateBox(context.Background(), c.hostOn)
+		if falls := len(calls) == 2; falls != c.falls {
+			t.Errorf("%s: ran %q, logged %q", c.name, calls, *logs)
+		}
+	}
+	u, _, _ := newTestTrayUpdater(t, "v0.3.0", "v0.3.0", &trayReleases{latest: "v0.3.0"})
+	var calls []string
+	u.Box = func(_ context.Context, args ...string) (string, error) {
+		calls = append(calls, strings.Join(args, " "))
+		return "box: another box is updating; try again in a minute\n", errors.New("exit status 1")
+	}
+	u.updateBox(context.Background(), true)
+	if len(calls) != 1 {
+		t.Fatalf("another failure fell back: ran %q", calls)
+	}
+}
+
+// maintain passes whether the host's channel was read and isn't Off.
+func TestTrayHostOnFromItsSetting(t *testing.T) {
+	cases := []struct {
+		channel string
+		err     error
+		falls   bool
+	}{{"off", nil, false}, {"", errors.New("WSL is off"), false}, {"nightly", nil, true}, {"", nil, true}}
+	for _, c := range cases {
+		u, _, _ := newTestTrayUpdater(t, "v0.3.0", "v0.3.0", &trayReleases{latest: "v0.3.0"})
+		u.BoxStamp = filepath.Join(t.TempDir(), "update.json")
+		u.Setting = func(context.Context) (string, string, error) { return c.channel, "", c.err }
+		ran := make(chan string, 2)
+		u.Box = func(_ context.Context, args ...string) (string, error) {
+			ran <- strings.Join(args, " ")
+			return "flag provided but not defined: -auto\n", errors.New("exit status 2")
+		}
+		u.maintain(context.Background(), true)
+		select {
+		case <-ran:
+		case <-time.After(5 * time.Second):
+			t.Fatal("box update --auto didn't run")
+		}
+		select {
+		case <-ran:
+			if !c.falls {
+				t.Errorf("%q %v: fell back", c.channel, c.err)
+			}
+		case <-time.After(time.Second):
+			if c.falls {
+				t.Errorf("%q %v: didn't fall back", c.channel, c.err)
+			}
+		}
 	}
 }

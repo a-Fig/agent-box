@@ -467,10 +467,16 @@ func run(ctx context.Context, a *App, args []string, stdin io.Reader) int {
 	case "update":
 		tag := fs.String("version", "", "install this release tag, a nightly included")
 		rollback := fs.Bool("rollback", false, "swap box.old back in")
+		auto := fs.Bool("auto", false, "box mcp's hourly check, for the tray to run (#552)")
 		channel := fs.String("channel", "", "what the hourly check installs: off, stable, nightly or host")
-		if parseInterspersed(fs, args[1:]) != nil || fs.NArg() > 0 || *rollback && *tag != "" || *channel != "" && (*rollback || *tag != "") {
+		if parseInterspersed(fs, args[1:]) != nil || fs.NArg() > 0 || *rollback && *tag != "" || *channel != "" && (*rollback || *tag != "") ||
+			*auto && (*rollback || *tag != "" || *channel != "") {
 			fmt.Fprint(a.Err, usageText())
 			return 2
+		}
+		if *auto {
+			autoCheck(ctx, a)
+			return 0
 		}
 		u, err := newUpdater(a, a.Out)
 		if err == nil {
