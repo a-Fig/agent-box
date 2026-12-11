@@ -512,8 +512,7 @@ func TestTrayUpdatesABoxFromBeforeAuto(t *testing.T) {
 
 // The plain box update knows neither Off nor a rollback's pin, so an old box held back by either,
 // or following a host whose channel is Off or unread, is left alone; box's own stable or nightly
-// beats the host's, a pin the last check saw passed doesn't hold, and only the flag's refusal
-// falls back, not any failure.
+// beats the host's, and only the flag's refusal falls back, not any failure.
 func TestTrayOldBoxFallbackGate(t *testing.T) {
 	cases := []struct {
 		name, stamp string
@@ -522,7 +521,7 @@ func TestTrayOldBoxFallbackGate(t *testing.T) {
 	}{
 		{"box's channel Off", `{"channel":"off"}`, true, false},
 		{"a rollback's pin", `{"skip":"v0.3.1","latest":"v0.3.1"}`, true, false},
-		{"a pin passed", `{"skip":"v0.3.1","latest":"v0.3.2"}`, true, true},
+		{"a pin, latest from another channel", `{"skip":"v0.3.1","latest":"v0.3.2-nightly.20261210.1"}`, true, false},
 		{"the host Off or unread", `{}`, false, false},
 		{"box's own nightly, the host Off", `{"channel":"nightly"}`, false, true},
 		{"the host on, nothing held", `{}`, true, true},
@@ -573,7 +572,11 @@ func TestTrayHostOnFromItsSetting(t *testing.T) {
 			return "flag provided but not defined: -auto\n", errors.New("exit status 2")
 		}
 		u.maintain(context.Background(), true)
-		<-ran
+		select {
+		case <-ran:
+		case <-time.After(5 * time.Second):
+			t.Fatal("box update --auto didn't run")
+		}
 		select {
 		case <-ran:
 			if !c.falls {

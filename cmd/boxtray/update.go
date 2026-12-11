@@ -216,17 +216,18 @@ func (u *trayUpdater) updateBox(ctx context.Context, hostOn bool) {
 // oldBoxHeld says why a box from before --auto mustn't get the plain box update, or "". That
 // update knows neither Off nor a rollback's pin (and clears the pin), so it runs only where box's
 // own update.json (BoxStamp) has neither, and box's channel is its own stable or nightly, or the
-// host's, read and not Off (hostOn). A pin counts only while the last check saw nothing newer
-// than the release it skips, as box's own check reads it.
+// host's, read and not Off (hostOn). Any pin holds: the stamp's latest may be another channel's,
+// so it can't tell a pin that's passed from one the plain update would undo; a pinned old box
+// waits for a box update by hand.
 func (u *trayUpdater) oldBoxHeld(hostOn bool) string {
-	var s struct{ Channel, Skip, Latest string }
+	var s struct{ Channel, Skip string }
 	if b, err := os.ReadFile(u.BoxStamp); err == nil {
 		json.Unmarshal(b, &s)
 	}
 	switch {
 	case s.Channel == update.ChannelOff:
 		return "its updates are off"
-	case s.Skip != "" && !update.After(s.Latest, s.Skip):
+	case s.Skip != "":
 		return "a rollback holds it"
 	case s.Channel == "" && !hostOn:
 		return "the host's channel is Off or can't be read"
