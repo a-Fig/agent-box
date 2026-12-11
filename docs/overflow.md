@@ -264,6 +264,10 @@ only while its distro is off or is its owner's ([releasing.md](releasing.md#how-
 `boxwake -update <tag>` installs a release by hand. A second waker for the same `listen` address
 leaves it to the first.
 
+`boxwake.json` is read at start. To apply a change, in an Administrator PowerShell:
+`Stop-Process -Name boxwake -Force`, then `Start-ScheduledTask agent-box-boxwake`. Stopping the task
+alone doesn't stop a waker that updated itself, which runs outside it.
+
 ### `GET /v1/state`
 
 ```json

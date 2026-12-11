@@ -195,3 +195,41 @@ func TestUpdateLeavesADevBuildAlone(t *testing.T) {
 		t.Fatalf("%s on disk, %d restarts, %d asks", r.at(), r.restarts, gh.asks)
 	}
 }
+
+// A rollback that couldn't be pinned would be undone within the hour, so it isn't made; one that
+// fails leaves the pin as it was.
+func TestUpdateByHandChangesNothingWhenItFails(t *testing.T) {
+	gh := &wakeReleases{} // offline
+	r := newUpdateRig(t, "v0.4.0", gh)
+	r.file(t, "boxwake-update.json", `{"skip":"v0.4.1"}`)
+	if err := r.Install(context.Background(), "v0.3.0"); err == nil || r.at() != "v0.4.0" || r.skip() != "v0.4.1" {
+		t.Errorf("unpinned: %v, %s on disk, skipping %q", err, r.at(), r.skip())
+	}
+	gh.latest = "v0.4.2"
+	r.Run = func(context.Context, string, ...string) (string, error) { return "", errors.New("won't run") }
+	if err := r.Install(context.Background(), "v0.3.0"); err == nil || r.at() != "v0.4.0" || r.skip() != "v0.4.1" {
+		t.Errorf("a build that won't run: %v, %s on disk, skipping %q", err, r.at(), r.skip())
+	}
+}
+
+// A probe that fails once, on a machine busy at logon, doesn't end updates until the next restart.
+func TestUpdateProbesAgainAfterAFailedProbe(t *testing.T) {
+	r := newUpdateRig(t, "v0.3.0", &wakeReleases{latest: "v0.4.0"})
+	run, probes := r.Run, 0
+	r.Run = func(ctx context.Context, exe string, args ...string) (string, error) {
+		if probes++; probes == 1 {
+			return "", context.DeadlineExceeded
+		}
+		return run(ctx, exe, args...)
+	}
+	r.look(context.Background())
+	r.look(context.Background())
+	if probes != 1 || r.at() != "v0.3.0" {
+		t.Fatalf("%d probes within the hour, %s on disk", probes, r.at())
+	}
+	r.now = r.now.Add(time.Hour)
+	r.look(context.Background())
+	if r.at() != "v0.4.0" {
+		t.Fatalf("%s on disk an hour later", r.at())
+	}
+}

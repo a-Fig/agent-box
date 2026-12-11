@@ -61,19 +61,22 @@ func (u *selfUpdater) watch(ctx context.Context) {
 	}
 }
 
-// look probes boxwake.exe when the file has changed, asks GitHub when an hour has passed, and
+// look probes boxwake.exe when the file has changed, or hourly while it says no release, asks GitHub when an hour has passed, and
 // restarts into the file when it is another release than this process, older too: that is a
 // rollback. It can't loop, since the pin keeps the hourly check off the release rolled back from.
 func (u *selfUpdater) look(ctx context.Context) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
+	due := !u.Now().Before(u.next)
 	fi, err := os.Stat(u.Exe)
-	if err == nil && (u.seen == nil || !fi.ModTime().Equal(u.seen.ModTime()) || fi.Size() != u.seen.Size()) {
+	if err == nil && (u.seen == nil || !fi.ModTime().Equal(u.seen.ModTime()) || fi.Size() != u.seen.Size() || due && u.disk == "") {
 		u.seen, u.disk = fi, u.onDisk(ctx)
 	}
-	if u.disk != "" && !u.Now().Before(u.next) {
+	if due {
 		u.next = u.Now().Add(updateCheckEvery)
-		u.check(ctx)
+		if u.disk != "" {
+			u.check(ctx)
+		}
 	}
 	if u.disk == "" || u.disk == u.Tag || u.Now().Before(u.restart) {
 		return
@@ -134,16 +137,31 @@ func (u *selfUpdater) Install(ctx context.Context, tag string) error {
 	if err != nil {
 		return err
 	}
-	if err := u.install(ctx, rel); err != nil {
+	// The pin goes first: the running waker may look as soon as the file has changed.
+	channel, _ := u.channel()
+	latest, err := update.ChannelRelease(ctx, u.GitHub, channel)
+	if err != nil && !errors.Is(err, update.ErrNoStable) {
+		return fmt.Errorf("can't tell whether the hourly check would undo it, so nothing was installed: %w", err)
+	}
+	was, skip := u.skip(), ""
+	if update.After(latest.Tag, rel.Tag) {
+		skip = latest.Tag
+	}
+	if err := u.pin(skip); err != nil {
 		return err
 	}
-	u.Logf("installed %s (the old one is %s). A waker running from here restarts into it within a minute, or once the runtime it started is down", rel.Tag, update.OldPath(u.Exe))
-	skip := ""
-	channel, _ := u.channel()
-	if latest, err := update.ChannelRelease(ctx, u.GitHub, channel); err == nil && update.After(latest.Tag, rel.Tag) {
-		skip = latest.Tag
+	if err := u.install(ctx, rel); err != nil {
+		u.pin(was)
+		return err
+	}
+	u.Logf("installed %s (the old one is %s). A waker from a release, with updates on, restarts into it within a minute, or once the runtime it started is down; any other needs restarting by hand", rel.Tag, update.OldPath(u.Exe))
+	if skip != "" {
 		u.Logf("the hourly check won't install %s; a newer release, or -update %s, will", skip, skip)
 	}
+	return nil
+}
+
+func (u *selfUpdater) pin(skip string) error {
 	b, _ := json.Marshal(map[string]string{"skip": skip})
 	return os.WriteFile(u.pinPath(), b, 0o644)
 }
