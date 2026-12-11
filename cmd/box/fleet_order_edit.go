@@ -56,35 +56,35 @@ func orderOf(p controller.Priorities) *orderInfo {
 	return &orderInfo{Hosts: p.Hosts, By: p.By, At: p.At}
 }
 
-// tierList reads the manager's list. has is false with no manager, or one from before the list
+// managerFleet reads the manager's list and which hosts are off. has is false with no manager, or one from before the list
 // (#537).
-func (a *App) tierList(ctx context.Context) (p controller.Priorities, has bool, err error) {
+func (a *App) managerFleet(ctx context.Context) (f controller.Fleet, has bool, err error) {
 	client, err := a.configuredControllerClient()
 	if err != nil || client == nil {
-		return p, false, err
+		return f, false, err
 	}
-	f, err := client.Fleet(ctx)
+	f, err = client.Fleet(ctx)
 	var api *controller.APIError
 	if errors.As(err, &api) && (api.Status == http.StatusNotFound || api.Status == http.StatusMethodNotAllowed) {
-		return p, false, nil
+		return f, false, nil
 	}
-	return f.Priorities, err == nil, err
+	return f, err == nil, err
 }
 
-// pageOrder is the list for the Connections page, nil when there is none to show. When the
+// pageOrder is the list and the hosts off for the Connections page, nil when there is none to show. When the
 // manager doesn't answer, its own row there says so.
-func (a *App) pageOrder(ctx context.Context) *orderInfo {
-	p, has, err := a.tierList(ctx)
+func (a *App) pageOrder(ctx context.Context) (*orderInfo, map[string]controller.HostOff) {
+	f, has, err := a.managerFleet(ctx)
 	if err != nil || !has {
-		return nil
+		return nil, nil
 	}
-	o := orderOf(p)
+	o := orderOf(f.Priorities)
 	if c, err := a.hostTokenClient(); err != nil {
-		o.Why = "The order can't be changed here: " + firstLine(err.Error())
+		o.Why = "The order and On/Off can't be changed here: " + firstLine(err.Error())
 	} else if c == nil {
-		o.Why = "The order can't be changed here: " + hostTokenMissing + "."
+		o.Why = "The order and On/Off can't be changed here: " + hostTokenMissing + "."
 	}
-	return o
+	return o, f.Off
 }
 
 // saveOrder replaces the manager's whole list.
@@ -108,14 +108,14 @@ func (a *App) saveOrder(ctx context.Context, hosts map[string]int) (*orderInfo, 
 // planPriority is where box hosts set --priority goes: save writes the manager's list, or is nil
 // when hosts.json is the place (no manager, one from before the list, or no host token here).
 func (a *App) planPriority(ctx context.Context, host fleetHost, n int) (save func() error, err error) {
-	p, has, err := a.tierList(ctx)
+	f, has, err := a.managerFleet(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("the fleet controller keeps the order and didn't answer, so nothing was changed: %w", err)
 	}
 	if !has {
 		return nil, nil
 	}
-	id := notesID(host.Name, host.ControllerID)
+	p, id := f.Priorities, notesID(host.Name, host.ControllerID)
 	client, err := a.hostTokenClient()
 	if err != nil {
 		return nil, err

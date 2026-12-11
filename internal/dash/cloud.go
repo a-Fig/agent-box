@@ -68,6 +68,19 @@ type Priorities struct {
 	At    *time.Time     `json:"at,omitempty"`
 }
 
+// HostOff is who turned a host off and when (controller.HostOff).
+type HostOff struct {
+	By string     `json:"by,omitempty"`
+	At *time.Time `json:"at,omitempty"`
+}
+
+// FleetState is EventFleet's data: State's copy of what the fleet controller keeps for every
+// laptop, the tier list and which hosts are off.
+type FleetState struct {
+	Priorities *Priorities        `json:"priorities,omitempty"`
+	HostsOff   map[string]HostOff `json:"hostsOff,omitempty"`
+}
+
 // CloudPauseBody is POST /api/cloud/pause. The reply is the CloudState.
 type CloudPauseBody struct {
 	Paused bool `json:"paused"`

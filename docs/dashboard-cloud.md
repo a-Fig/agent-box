@@ -169,7 +169,7 @@ doesn't need the PC, and the PC can be off while the cloud spends.
 - When boxd has a controller, its own `POST /api/cloud/pause` (the tailnet page's button)
   sets the controller's pause with `PUT /v1/cloud/pause`, so both pages show one switch. If the
   controller doesn't take it, boxd answers 502 and changes nothing. boxd also reads the pause
-  with `GET /v1/cloud/pause` when it starts and every minute after, so a pause pressed on the
+  with `GET /v1/fleet` (`GET /v1/cloud/pause` if that answers an error) when it starts and every minute after, so a pause pressed on the
   Cloudflare page shows on the tailnet page within a minute.
 - `box cloud pause` (#303) is still the runner's own kill switch, and is unchanged.
 
@@ -187,7 +187,11 @@ while any host is off.
 - The page's Connections draws it as tiers to drag hosts between ([ui.md](ui.md), #539).
 - `POST /api/hosts/{id}/off` `{"off": bool}`, with `X-Agent-Box: 1`, turns a host off or on the
   same way: answered by the Worker, `by` the Access email
-  ([rules](controller-protocol.md#put-v1hostsidoff), #567). The page doesn't use it yet (#568).
+  ([rules](controller-protocol.md#put-v1hostsidoff), #567). `GET /api/state` carries the hosts that
+  are off as `hostsOff`, host ID to `{by, at}`, left out when there are none.
+- A PC's own dashboard takes the same two `POST`s and sends them on with its host token, `by` the
+  tailnet login. boxd mirrors the list and the hosts off with the pause, from `GET /v1/fleet` once a
+  minute, for its own page only: it doesn't publish them back (#568).
 
 ## Request budget
 

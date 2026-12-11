@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -72,22 +73,48 @@ func (s *server) commandRoutes(api func(string, http.HandlerFunc)) {
 	}
 	s.cmds = &commandQueue{byID: map[string]*pageCommand{}, host: inner}
 	api("GET /api/commands/{id}", s.handleCommand)
-	api("POST /api/fleet/priorities", s.handlePriorities)
 }
 
-// handlePriorities replaces the fleet's tier list, as the Worker does, without its checks.
+// handlePriorities replaces the fleet's tier list, and handleHostOff turns a host off or on, as the
+// Worker does, and boxd for a fleet controller, without their checks.
 func (s *server) handlePriorities(w http.ResponseWriter, r *http.Request) {
 	var b dash.Priorities
 	if r.Header.Get(dash.ControlHeader) != "1" || json.NewDecoder(r.Body).Decode(&b) != nil || b.Hosts == nil {
 		writeJSON(w, http.StatusBadRequest, controllerError{"bad_request", "The body needs hosts, an object of host IDs to priorities, and optionally a string by."})
 		return
 	}
-	now := s.now().UTC()
+	now := s.now().UTC().Truncate(time.Second) // as the Worker writes times
 	b.By, b.At = "owner@example.com", &now
 	s.mu.Lock()
 	s.sc.State.Priorities = &b
+	s.publish(dash.EventFleet, dash.FleetState{Priorities: &b, HostsOff: s.sc.State.HostsOff})
 	s.mu.Unlock()
 	writeJSON(w, http.StatusOK, b)
+}
+
+func (s *server) handleHostOff(w http.ResponseWriter, r *http.Request) {
+	var b struct {
+		Off *bool `json:"off"`
+	}
+	if r.Header.Get(dash.ControlHeader) != "1" || json.NewDecoder(r.Body).Decode(&b) != nil || b.Off == nil {
+		writeJSON(w, http.StatusBadRequest, controllerError{"bad_request", "The body needs a boolean off, and optionally a string by."})
+		return
+	}
+	now, by := s.now().UTC().Truncate(time.Second), "owner@example.com"
+	s.mu.Lock()
+	st := &s.sc.State
+	st.HostsOff = maps.Clone(st.HostsOff) // a published one is being sent
+	if *b.Off {
+		if st.HostsOff == nil {
+			st.HostsOff = map[string]dash.HostOff{}
+		}
+		st.HostsOff[r.PathValue("id")] = dash.HostOff{By: by, At: &now}
+	} else {
+		delete(st.HostsOff, r.PathValue("id"))
+	}
+	s.publish(dash.EventFleet, dash.FleetState{Priorities: st.Priorities, HostsOff: st.HostsOff})
+	s.mu.Unlock()
+	writeJSON(w, http.StatusOK, map[string]any{"off": *b.Off, "by": by, "at": now})
 }
 
 func (s *server) queueCommand(w http.ResponseWriter, r *http.Request) {

@@ -30,7 +30,11 @@ const S = {
   cloudHosts: new Map(), // cloud hosts by name, as box last reported them (dash.CloudHost)
   cloudPaused: false, // the page's pause on cloud launches
   controller: null, // the fleet controller's requests today (dash.ControllerUsage), or null
-  priorities: null, // the fleet's tier list, which only the controller's state has (dash.Priorities)
+  priorities: null, // the fleet's tier list (dash.Priorities), or null without a controller
+  hostsOff: {}, // the hosts turned off, by their ID on the controller (dash.HostOff)
+  orderSaving: false, // while this page saves an order: what it shows is newer than what it is sent
+  orderSkipped: null, // the last order boxd sent meanwhile, shown if the save fails
+  offSaved: "", // when the controller took this page's last On or Off
   toast: null,
 };
 
@@ -183,8 +187,7 @@ function applyState(st) {
   applyUpdates(st.updates);
   S.cloud = st.source === "controller";
   applyCloud(st);
-  // A poll answered before a save and read after it has the list from before: keep what was saved.
-  if (!(S.priorities?.at && st.priorities && !(Date.parse(st.priorities.at) > Date.parse(S.priorities.at)))) S.priorities = st.priorities || null;
+  applyFleet(st, S.cloud && Date.parse(st.now) <= Date.parse(S.offSaved));
   S.gen++;
   S.conn = "live";
 }
@@ -194,6 +197,16 @@ function applyCloud(c) {
   S.cloudHosts = new Map((c.cloud || []).map((x) => [x.name, x]));
   S.cloudPaused = !!c.cloudPaused;
   S.controller = c.controller || null;
+}
+
+// The controller's tier list and hosts off, of a state or an EventFleet (dash.FleetState). boxd's
+// come in order, so each is taken. A poll answered on Cloudflare before a save and read after it has
+// them as they were: keep what was saved.
+function applyFleet(f, oldOff = false) {
+  const oldOrder = S.cloud && S.priorities?.at && f.priorities && !(Date.parse(f.priorities.at) > Date.parse(S.priorities.at));
+  if (S.orderSaving) S.orderSkipped = S.cloud ? null : f.priorities;
+  else if (!oldOrder) S.priorities = f.priorities || null;
+  if (!oldOff) S.hostsOff = f.hostsOff || {};
 }
 
 let es = null;
@@ -273,6 +286,7 @@ function openStream() {
   on("job-gone", (j) => S.jobs.delete(j.key));
   on("updates", applyUpdates);
   on("cloud", applyCloud);
+  on("fleet", (f) => applyFleet(f));
   // On a drop the page starts over from the state, after a breath, so a stream that keeps
   // failing doesn't spin.
   es.onerror = () => {

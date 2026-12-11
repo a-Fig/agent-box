@@ -1,6 +1,7 @@
 // The fleet's tier list on Connections (#539): in box app, with the test's own answers standing in
 // for box, and on the fleet controller's page, against the devserver. Run as controller.test.mjs
-// says: the devserver afresh with -scenario controller -still. SHOTS=<dir> also writes pictures.
+// says: the devserver afresh with -scenario controller -still. DASH_HOST_URL is another devserver,
+// with -scenario cloud -still, for a PC's own dashboard. SHOTS=<dir> also writes pictures.
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import path from "node:path";
@@ -9,6 +10,7 @@ import { numbers, place, step, tiersOf } from "../static/assets/order.js";
 
 const { chromium } = createRequire(import.meta.url)("playwright-core");
 const fixture = process.env.DASH_FIXTURE_URL || "http://127.0.0.1:7767";
+const hostPage = process.env.DASH_HOST_URL; // without it, the tests of a PC's own dashboard are skipped
 const shots = process.env.SHOTS;
 let browser;
 
@@ -50,7 +52,7 @@ const connections = [
 ];
 const saved = { hosts: { "main-pc": 2, lab: 2, modal: 1 }, by: "owner", at: "2026-12-10T09:00:00Z" };
 
-async function open(t, answer, viewport = { width: 1100, height: 1000 }) {
+async function open(t, answer, viewport = { width: 1100, height: 1000 }, at = fixture) {
   const page = await browser.newPage({ viewport, deviceScaleFactor: 2 });
   page.setDefaultTimeout(5000);
   const errors = [];
@@ -65,17 +67,26 @@ async function open(t, answer, viewport = { width: 1100, height: 1000 }) {
       window.boxConnections = (op, arg) => window.fixtureAnswer(op, arg);
     });
   }
-  await page.goto(fixture + "/#connections");
+  await page.goto(at + "/#connections");
   await page.getByRole("heading", { name: "Connected" }).waitFor();
   return page;
 }
 
 // app answers as box does: the list with order, and what the page saves, which save(hosts) can refuse.
-function app(order, save = () => {}) {
+// off is the hosts turned off, as box has them from the controller.
+function app(order, save = () => {}, off) {
   const puts = [];
   const answer = async (op, arg) => {
     if (op === "agents") return { agents: [], manual: "" };
-    if (op === "list") return { kinds, connections, config: "C:\\Users\\you\\AppData\\Roaming\\agent-box", order };
+    if (op === "list") return { kinds, connections, config: "C:\\Users\\you\\AppData\\Roaming\\agent-box", order, off };
+    if (op === "off") {
+      puts.push(arg);
+      await save(arg);
+      const { [arg.id]: was, ...rest } = off || {};
+      const now = { by: "owner", at: new Date().toISOString() };
+      off = arg.off ? { ...rest, [arg.id]: now } : rest;
+      return { off: arg.off, ...now };
+    }
     if (op !== "order") throw new Error("unexpected op " + op);
     puts.push(arg.hosts);
     await save(arg.hosts);
@@ -230,7 +241,7 @@ test("box app: with no order saved, hosts show by their own priority, and cleari
 });
 
 test("box app: an order that can't be changed here says why and has no handles; a Change form has no priority where it can", async (t) => {
-  const { answer } = app({ ...saved, why: "The order can't be changed here: this laptop has no host token." });
+  const { answer } = app({ ...saved, why: "The order and On/Off can't be changed here: this laptop has no host token." });
   const page = await open(t, answer);
   await page.getByText("this laptop has no host token").waitFor();
   await until(page, [["pc", "lab"], ["modal"]]);
@@ -257,6 +268,152 @@ test("box app: without a list from the controller, Connected is the flat list", 
   const page = await open(t, app(undefined).answer);
   await page.locator(".row", { hasText: "2,412 of 100,000" }).waitFor();
   assert.equal(await page.locator(".tiers").count(), 0);
+});
+
+const offAt = "2026-12-10T09:30:00Z";
+const turn = (page, id, to) => page.locator(`[data-key="host-${to}-${id}"]`).click();
+const isOff = async (page, id) => (await page.locator(`[data-key="host-off-${id}"]`).getAttribute("aria-pressed")) === "true";
+const offNow = async (page, id, want) => {
+  for (let i = 0; i < 50 && (await isOff(page, id)) !== want; i++) await page.waitForTimeout(50);
+  assert.equal(await isOff(page, id), want);
+};
+
+test("box app: a host is turned off and on, and says who turned it off", async (t) => {
+  const { answer, puts } = app(saved, undefined, { modal: { by: "owner", at: offAt } });
+  const page = await open(t, answer);
+  await until(page, [["pc", "lab"], ["modal"]]);
+  assert.equal(await isOff(page, "modal"), true);
+  assert.equal(await isOff(page, "lab"), false);
+  await page.locator(".tier .row", { hasText: "$3.16" }).getByText(/^Turned off .* by owner\. No laptop's box starts a run here\.$/).waitFor();
+  await shot(page, "app-off");
+  await turn(page, "lab", "off");
+  await offNow(page, "lab", true);
+  assert.equal(await page.evaluate(() => document.activeElement.dataset.key), "host-off-lab", "the focus stays on the switch");
+  await turn(page, "modal", "on");
+  await offNow(page, "modal", false);
+  await turn(page, "modal", "on"); // already on: nothing to save
+  assert.deepEqual(puts, [{ id: "lab", off: true }, { id: "modal", off: false }]);
+  // The order and On/Off don't undo each other.
+  await page.locator('[data-key="tier-up-modal"]').click();
+  await until(page, [["pc", "lab", "modal"]]);
+  assert.equal(await isOff(page, "lab"), true);
+});
+
+test("box app: a change the controller refuses leaves the host as it was, and says why", async (t) => {
+  const { answer } = app(saved, () => {
+    throw new Error("the controller didn't answer");
+  });
+  const page = await open(t, answer);
+  await turn(page, "lab", "off");
+  await page.getByRole("alert").filter({ hasText: "lab wasn't turned off: " }).waitFor();
+  assert.equal(await isOff(page, "lab"), false);
+});
+
+test("box app: a host that is off shows so where it can't be changed, and one this laptop doesn't have can be turned on", async (t) => {
+  const off = { "main-pc": { by: "owner", at: offAt }, attic: {} };
+  const locked = await open(t, app({ ...saved, why: "this laptop has no host token." }, undefined, off).answer);
+  await locked.locator(".tier .row", { hasText: "Shared" }).getByText("No laptop's box starts a run here").waitFor();
+  assert.equal(await locked.locator('[data-key^="host-o"]').count(), 0);
+  const { answer, puts } = app(saved, undefined, off);
+  const page = await open(t, answer);
+  await page.locator(".tier-loose").getByText("attic").waitFor();
+  assert.equal(await page.locator('[data-key="order-out-attic"], .tier-loose .tier-grip, .tier-loose .tier-move').count(), 0, "it isn't in the order, and where it belongs isn't known");
+  await turn(page, "attic", "on");
+  await page.locator(".tier-loose").waitFor({ state: "detached" });
+  assert.deepEqual(puts, [{ id: "attic", off: false }]);
+});
+
+test("box app: a host that is off still says so while a command runs", async (t) => {
+  const { answer } = app(saved, undefined, { modal: { by: "owner", at: offAt } });
+  let release;
+  const page = await open(t, (op, arg) => (op === "remove" ? new Promise((r) => (release = () => r({ ok: true, log: "" }))) : answer(op, arg)));
+  await page.locator('[data-key="conn-remove-lab"]').click();
+  await page.getByRole("alertdialog").getByRole("button", { name: "Remove" }).click();
+  await page.getByText("Removing…").waitFor();
+  assert.equal(await page.locator(".host-off").count(), 1);
+  release();
+});
+
+test("the controller's page: a host turned off stays off over an older poll and a reload", async (t) => {
+  const page = await open(t, null);
+  const old = await (await page.request.get(fixture + "/api/state")).json();
+  await page.route("**/api/state", (r) => r.fulfill({ json: old }));
+  await turn(page, "studio", "off");
+  await offNow(page, "studio", true);
+  await shot(page, "worker-off");
+  await page.waitForResponse("**/api/state", { timeout: 15000 });
+  await page.waitForTimeout(300);
+  assert.equal(await isOff(page, "studio"), true);
+  await page.unroute("**/api/state");
+  await page.reload();
+  await page.getByRole("heading", { name: "Connected" }).waitFor();
+  await offNow(page, "studio", true);
+  await turn(page, "studio", "on");
+  await offNow(page, "studio", false);
+  assert.equal(await page.locator(".host-off").count(), 0);
+});
+
+test("a PC's own dashboard: the order and On/Off are changed there, and other tabs follow", { skip: !hostPage }, async (t) => {
+  const page = await open(t, null, undefined, hostPage);
+  const other = await open(t, null, undefined, hostPage);
+  await page.getByText("The order and On/Off are changed here").waitFor();
+  assert.equal(await isOff(page, "modal-gpu"), true);
+  await shot(page, "host");
+  await turn(page, "modal", "off");
+  await offNow(page, "modal", true);
+  await offNow(other, "modal", true);
+  const before = await shown(other);
+  await page.locator('[data-key="tier-up-modal"]').click();
+  await page.waitForTimeout(300);
+  assert.notDeepEqual(await shown(page), before);
+  assert.deepEqual(await shown(other), await shown(page));
+  await turn(page, "modal", "on");
+  await offNow(other, "modal", false);
+
+  // Two quick moves: the first one's event doesn't undo the second here, and the other tab gets
+  // both, though the controller's times are whole seconds.
+  let release;
+  const held = new Promise((r) => (release = r));
+  let n = 0;
+  await page.route("**/api/fleet/priorities", async (route) => {
+    const res = await route.fetch(); // the server has saved it, and sends its event
+    if (!n++) await held;
+    await route.fulfill({ response: res });
+  });
+  const one = [["Gaming PC", "modal"], ["studio"]];
+  const two = [["Gaming PC", "modal", "studio"]];
+  await until(page, two);
+  await page.locator('[data-key="tier-down-studio"]').click();
+  await until(page, one);
+  await page.locator('[data-key="tier-up-studio"]').click();
+  await until(page, two);
+  await until(other, one);
+  await page.waitForTimeout(200);
+  assert.deepEqual(await shown(page), two);
+  release();
+  await until(other, two);
+  await until(page, two);
+
+  // A save that fails while another tab's lands shows that one's order, not the one before both.
+  await page.unroute("**/api/fleet/priorities");
+  let fail;
+  const failing = new Promise((r) => (fail = r));
+  await page.route("**/api/fleet/priorities", async (route) => {
+    await failing;
+    await route.fulfill({ status: 502, json: { error: "The fleet controller didn't take the change, so nothing changed. Try again.", code: "controller" } });
+  });
+  await page.locator('[data-key="tier-up-modal"]').click();
+  await until(page, [["modal"], ["Gaming PC", "studio"]]);
+  await other.locator('[data-key="tier-down-studio"]').click();
+  await until(other, one);
+  await page.waitForTimeout(200);
+  fail();
+  await page.getByText("The order wasn't saved").waitFor();
+  await until(page, one);
+  await page.setViewportSize({ width: 375, height: 800 });
+  await page.waitForTimeout(100);
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "the page scrolls sideways");
+  await shot(page, "host-phone");
 });
 
 test("the controller's page: an unplaced host is put in the order, dragged, and fits a phone", async (t) => {

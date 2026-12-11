@@ -59,6 +59,7 @@ async function setup() {
       if (xab !== null) headers["x-agent-box"] = xab;
       return send(`/api/hosts/${id}/off`, { method: "POST", headers, body: JSON.stringify(body) });
     },
+    state: async () => (await send("/api/state", { headers: { "cf-access-jwt-assertion": jwt } })).json(),
     fleet: async () => (await send("/v1/fleet", { headers: { authorization: `Bearer ${CLIENT_TOKEN}` } })).json(),
     close: () => storage.close(),
   };
@@ -132,6 +133,10 @@ test("the page's POST /api/hosts/{id}/off needs X-Agent-Box: 1, and by is the Ac
     const at = "2026-12-10T17:00:00Z";
     assert.deepEqual(await res.json(), { off: true, by: "owner@example.com", at });
     assert.deepEqual((await s.fleet()).off, { pc: { by: "owner@example.com", at } });
+    // The page's state has it, for its switches.
+    assert.deepEqual((await s.state()).hostsOff, { pc: { by: "owner@example.com", at } });
+    await s.page("pc", { off: false });
+    assert.equal("hostsOff" in (await s.state()), false);
     // Answered by the Worker, never queued for a host.
     assert.equal(s.storage.sql.exec("SELECT count(*) AS n FROM commands").one().n, 0);
   } finally {

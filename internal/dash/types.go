@@ -492,9 +492,11 @@ type State struct {
 	Cloud       []CloudHost      `json:"cloud,omitempty"`
 	CloudPaused bool             `json:"cloudPaused,omitempty"`
 	Controller  *ControllerUsage `json:"controller,omitempty"`
-	// Priorities is the fleet's tier list (#539), which only the fleet controller on Cloudflare
-	// adds, for its page to show and change.
-	Priorities *Priorities `json:"priorities,omitempty"`
+	// Priorities is the fleet's tier list (#539) and HostsOff the hosts turned off, by their ID on
+	// the fleet controller (#568): the controller's own, or boxd's copy of them, for the page to
+	// show and change. Both are absent without a controller.
+	Priorities *Priorities        `json:"priorities,omitempty"`
+	HostsOff   map[string]HostOff `json:"hostsOff,omitempty"`
 	// Source is SourceController when the fleet controller built this state from the hosts' last
 	// reports, for the page on Cloudflare: the page then polls GET /api/state instead of opening
 	// the event stream, and leaves logs, history and controls to the PC's own dashboard. boxd
@@ -970,6 +972,7 @@ const (
 	EventBoxGone = "box-gone" // BoxGone
 	EventJobGone = "job-gone" // JobGone
 	EventCloud   = "cloud"    // CloudState
+	EventFleet   = "fleet"    // FleetState
 )
 
 // BoxGone and JobGone name what went.

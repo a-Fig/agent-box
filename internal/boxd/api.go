@@ -26,7 +26,7 @@ type Server struct {
 	Page            fs.FS // static.FS, or a folder while working on the page
 	ReuseThrowaways bool
 	// Controller, when boxd has a fleet controller, holds the pause on cloud launches (cloud.go).
-	Controller CloudPauser
+	Controller FleetManager
 	// Notes is where this host's notes are read and written (notes.go).
 	Notes HostNotesStore
 }

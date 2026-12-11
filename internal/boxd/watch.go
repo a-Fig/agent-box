@@ -95,7 +95,8 @@ type Watcher struct {
 	deleting     map[string]bool           // dashboard deletes in flight
 	cloud        map[string]dash.CloudHost // cloud host name -> its last report (cloud.go)
 	cloudPaused  bool                      // the page's cloud pause switch
-	pauseMu      sync.Mutex                // orders the controller's pause with cloudPaused (cloud.go)
+	fleet        dash.FleetState           // the controller's tier list and hosts off, for the page
+	pauseMu      sync.Mutex                // orders the controller's copy with cloudPaused and fleet (cloud.go)
 	controller   *dash.ControllerUsage     // the fleet controller's last reported usage
 }
 
@@ -851,6 +852,7 @@ func (w *Watcher) state() dash.State {
 	s.Jobs = append(s.Jobs, w.Hist.Finished(Filter{Limit: dash.FinishedInState}).Jobs...)
 	c := w.cloudState()
 	s.Cloud, s.CloudPaused, s.Controller = c.Cloud, c.CloudPaused, c.Controller
+	s.Priorities, s.HostsOff = w.fleet.Priorities, w.fleet.HostsOff
 	return s
 }
 

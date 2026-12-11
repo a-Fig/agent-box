@@ -152,10 +152,19 @@ is -1, and with no cloud host the last tier is 1. The list is the manager's, so 
 for every laptop; the Change form then has no priority. In `box app` the op `order` saves it with
 the manager's host token, which `box setup` leaves in `controller-host-token`, beside the client
 token, on the laptop it ran on: agents use only the client token, and the order decides when paid
-runs start. A laptop without that file shows the order and says why it can't be changed there. The controller's own page on
-Cloudflare saves it as the signed-in owner. It can't know a laptop's own priorities, so a host the
-list doesn't name is shown apart, below the tiers. A host's own dashboard in a browser tab keeps
-the plain list of hosts. `internal/dash/devserver/order.test.mjs` checks both pages.
+runs start. A laptop without that file shows the order and says why it can't be changed there.
+
+Each host there also has **On/Off** (#568): while one is off, no laptop's box starts or queues a run
+on it, and its row says who turned it off and when. `box app` saves it with the op `off`, which is
+`box hosts set --off` ([box.md](box.md)).
+
+A browser tab changes both too. The controller's own page on Cloudflare saves them as the signed-in
+owner. A PC's own dashboard passes them to the controller with the PC's host token, as its pause on
+cloud launches does (Tyler, 2026-12-10), so whoever may press its other controls may change them; an
+owner sign-in is #565. boxd keeps a copy for that page (`SyncFleet`, read once a minute) and sends
+it as the `fleet` event. Neither page can know a laptop's own priorities, so a host the list
+doesn't name is shown apart, below the tiers. A PC with no controller shows the plain list of hosts.
+`internal/dash/devserver/order.test.mjs` checks all three.
 
 The fleet controller has one home, Cloudflare or one of the owner's hosts (#357, #530), so its two
 kinds share a `slot` in `connKinds`. Its row under Connected says which: "On Cloudflare", or "On
@@ -478,8 +487,8 @@ JSON over HTTPS, on the same origin as the page.
 From boxd the page polls nothing. It opens one `GET /api/events` server-sent-events stream.
 - The first event is `state`, the full `/api/state`.
 - After that, each event carries one whole object, which replaces the old one: `machine`, `box`,
-  `job`, `box-gone`, `job-gone`, `updates` and `cloud` (`{cloud, cloudPaused, controller}`, all three
-  at once).
+  `job`, `box-gone`, `job-gone`, `updates`, `cloud` (`{cloud, cloudPaused, controller}`, all three
+  at once) and `fleet` (`{priorities, hostsOff}`, both at once).
 - On reconnect the page starts over from `state`. There is no replay. If `/api/state` fails too, the
   page shows "PC unreachable" and tries again every 10s.
 - A running job's `job` events carry its `tail`, so Overview's log tails are live without a call.
@@ -536,6 +545,8 @@ controller, which counts the minute from when it queued the control, is the one 
 | `POST /api/jobs/ended` | from `box`, as above: `{box, id, exit, endedAt, tail}`; 204, or 404 for a job not running |
 | `POST /api/cloud/usage` | from `box`, as a best effort (2s): `{host?, controller?}`, a cloud host's last probe (`CloudHost` without `reportedAt`/`reportedBy`, which boxd sets) or the controller's `{day, requests, limit}`. 204, or 400 past 32 hosts. Kept in memory only, so a restart of boxd forgets them until the next probe. |
 | `POST /api/cloud/pause` | `{paused}`. 200 with `{cloud, cloudPaused, controller}`. While `cloudPaused`, `box` reads it from the `/api/state` it already fetches when probing the fleet and starts no new cloud job ("cloud paused from the dashboard"); running jobs go on, and `box cloud stop` stops them. In memory too: a restart of boxd resumes. When boxd has a fleet controller, the controller holds the pause instead: boxd sets it there first (502 `controller` if the controller doesn't take it, and nothing changes) and reads it back every minute, so a pause pressed on the Cloudflare page shows here and outlives a restart ([dashboard-cloud.md](dashboard-cloud.md#the-cloud-launch-pause)). |
+| `POST /api/fleet/priorities` | `{hosts}`, the fleet's whole tier list, sent on to the fleet controller (#568). 200 with `{hosts, by, at}`, 400 for a list it refuses, 404 `no-manager` without a controller, 502 `controller` if it doesn't take it, and then nothing changes. |
+| `POST /api/hosts/{id}/off` | `{off}`: turns the host with that ID on the controller off or on, the same way. 200 with `{off, by, at}`. |
 | `POST /api/updates/check` | `{}`. Queries GitHub for the latest stable release (read-only, coalescing concurrent clicks), updates `State.updates`, broadcasts `updates` over SSE, and answers 200 with `{latest, checkedAt}` (or 502 `update-check` on lookup failure). |
 | `POST /api/queue/{job}/cancel` | `{}`, `job` being `<box>.<id>`. 204. 409 `not-running` unless the job is waiting. |
 | `POST /api/queue/{job}/front` | `{}`. 200 with the `Job` at place 1; the others' new places follow as `job` events. 409 `not-running` unless the job is waiting. |
