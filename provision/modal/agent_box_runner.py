@@ -44,7 +44,7 @@ COMMIT_INTERVAL_SEC = 5.0
 MAX_FUNCTION_TIMEOUT_SEC = 86400
 
 # Toolchain versions mirror go.mod and provision/agent-base.yaml (built by provision/setup-host.sh).
-GO_VERSION = "1.27.4"  # matches go.mod
+GO_VERSION = "1.27.5"  # matches go.mod
 NODE_MAJOR = "22"  # matches .github/workflows/test.yml and agent-base Node LTS
 DEPLOYED_GPU_TYPE = os.environ.get("AGENT_BOX_GPU_TYPE", rates.DEFAULT_GPU_TYPE)
 if DEPLOYED_GPU_TYPE not in rates.GPU_RATES_USD_PER_SEC:
