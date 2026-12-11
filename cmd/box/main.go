@@ -45,7 +45,7 @@ const usage = `usage:
   box cloud pause|resume|stop [--host name]
                                             pause or resume a cloud runner, or pause and stop all jobs
   box setup                                 set this machine up, step by step: ask what it should do,
-                                            do it and check it; run it again to change or repair that
+                                            do it and check it; run it again to go on or undo it
   box setup send [--connect '<line>'] [--yes]
                                             only the part that sends jobs; --connect takes the line the
                                             host's setup printed, --yes answers every question

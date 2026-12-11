@@ -10,10 +10,12 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 const (
 	testFpr     = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	testAddr    = "https://pc.example.test:8443"
 	testConnect = "echo " + testFpr + " | incus remote add pc https://pc.example.test:8443 --token tok-secret --project agents"
 )
 
@@ -23,8 +25,8 @@ type guideWorld struct {
 	*fakePC
 	agents  *fakeAgents
 	path    map[string]bool
-	remotes map[string]bool
-	addErr  string // incus remote add fails with this
+	remotes map[string]string // name to address
+	addErr  string            // incus remote add fails with this
 	added   []Cmd
 	fprs    []string
 	ran     []string // installers
@@ -41,12 +43,12 @@ func (w *guideWorld) Run(ctx context.Context, c Cmd) (Result, error) {
 		if w.addErr != "" {
 			return Result{Code: 1, Stderr: w.addErr}, nil
 		}
-		w.remotes[c.Args[2]] = true
+		w.remotes[c.Args[2]] = c.Args[3]
 		return Result{}, nil
 	case c.Name == "incus" && strings.Contains(line, "remote list"):
 		var names []string
-		for n := range w.remotes {
-			names = append(names, `"`+n+`":{}`)
+		for n, addr := range w.remotes {
+			names = append(names, `"`+n+`":{"Addrs":["`+addr+`"]}`)
 		}
 		return Result{Stdout: "{" + strings.Join(names, ",") + "}"}, nil
 	case strings.Contains(filepath.Base(c.Name), "claude"):
@@ -76,7 +78,7 @@ func newGuide(t *testing.T, answers string) (*guide, *guideWorld, *bytes.Buffer)
 	w := &guideWorld{
 		fakePC: &fakePC{t: t, mode: "shared", log: "hello from your box\n", exit: "0"}, home: home,
 		agents: &fakeAgents{registered: map[string]bool{}},
-		path:   map[string]bool{"git": true, "incus": true, "claude": true}, remotes: map[string]bool{"local": true},
+		path:   map[string]bool{"git": true, "incus": true, "claude": true}, remotes: map[string]string{"local": "unix://"},
 	}
 	a, out := testApp(w.fakePC)
 	a.R = w
@@ -130,7 +132,7 @@ func TestGuideSendsJobsFromStartToFinish(t *testing.T) {
 	if err := g.run(context.Background(), false); err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
-	mustContain(t, out.String(), "Host: pc already connected", "Claude Code already has box's tools", "4  Stop sending jobs", "It worked")
+	mustContain(t, out.String(), "Hosts already connected: pc", "Claude Code already has box's tools", "4  Stop sending jobs", "It worked")
 	if len(w.added) != 1 {
 		t.Error("the remote was added twice")
 	}
@@ -219,7 +221,7 @@ func TestGuideInstallsTheClientOnlyAfterAYes(t *testing.T) {
 func TestGuideAddsAHostWithItsOwnName(t *testing.T) {
 	g, w, out := newGuide(t, "")
 	g.in, g.yes, g.connect = nil, true, strings.Replace(testConnect, "add pc", "add lab", 1)
-	if _, err := g.connectHost(context.Background(), machineState{}); err != nil {
+	if _, err := g.connectHost(context.Background(), lookT(t, g)); err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
 	hosts, err := g.a.configuredHosts()
@@ -228,50 +230,132 @@ func TestGuideAddsAHostWithItsOwnName(t *testing.T) {
 	}
 
 	// Beside a default host that box used without a hosts.json, that one stays.
-	g, _, _ = newGuide(t, "")
+	g, w, _ = newGuide(t, "")
+	w.remotes["pc"] = testAddr
 	g.in, g.connect = nil, strings.Replace(testConnect, "add pc", "add lab", 1)
-	if _, err := g.connectHost(context.Background(), machineState{hosts: []string{"pc"}}); err != nil {
+	if _, err := g.connectHost(context.Background(), lookT(t, g)); err != nil {
 		t.Fatal(err)
 	}
 	if hosts, _ = g.a.configuredHosts(); len(hosts) != 2 || hosts[0].Name != "pc" || hosts[1].Name != "lab" {
 		t.Errorf("hosts %+v", hosts)
 	}
 
-	// A name the client already has is never replaced.
+	// A name the client already has for another machine is never replaced.
 	g, w, _ = newGuide(t, "")
-	g.in, g.connect, w.remotes["pc"] = nil, testConnect, true
-	if _, err := g.connectHost(context.Background(), machineState{}); err == nil || len(w.added) != 0 {
+	g.in, g.connect, w.remotes["pc"] = nil, testConnect, "https://other.example.test:8443"
+	if _, err := g.connectHost(context.Background(), lookT(t, g)); err == nil || len(w.added) != 0 {
 		t.Errorf("error %v, added %+v", err, w.added)
 	}
 
 	// A refused token is explained without being printed.
 	g, w, _ = newGuide(t, "")
 	g.in, g.connect, w.addErr = nil, testConnect, "Error: no trust for tok-secret"
-	if _, err := g.connectHost(context.Background(), machineState{}); err == nil ||
+	if _, err := g.connectHost(context.Background(), lookT(t, g)); err == nil ||
 		strings.Contains(err.Error(), "tok-secret") || !strings.Contains(err.Error(), "--new-client") {
 		t.Errorf("error %v", err)
 	}
 
-	// So is another machine answering at that address.
+	// The client shows the certificate and asks even when it is the right one, so a used token
+	// isn't blamed on another machine.
 	g, w, _ = newGuide(t, "")
-	g.in, g.connect, w.addErr = nil, testConnect, "Certificate fingerprint: aaaa\nok (y/n/[fingerprint])? "
-	if _, err := g.connectHost(context.Background(), machineState{}); err == nil || !strings.Contains(err.Error(), "isn't the one that printed the line") {
+	g.in, g.connect = nil, testConnect
+	w.addErr = "Certificate fingerprint: " + testFpr + "\nok (y/n/[fingerprint])? \nError: No matching certificate add operation found"
+	if _, err := g.connectHost(context.Background(), lookT(t, g)); err == nil || !strings.Contains(err.Error(), "No matching certificate") {
 		t.Errorf("error %v", err)
 	}
+
+	// Another machine answering at that address is.
+	g, w, _ = newGuide(t, "")
+	g.in, g.connect, w.addErr = nil, testConnect, "Certificate fingerprint: "+strings.Repeat("a", 64)+"\nok (y/n/[fingerprint])? "
+	if _, err := g.connectHost(context.Background(), lookT(t, g)); err == nil || !strings.Contains(err.Error(), "isn't the one that printed the line") {
+		t.Errorf("error %v", err)
+	}
+}
+
+// The same command twice, as an agent told to run it again does, goes on from where it is.
+func TestGuideSameCommandTwice(t *testing.T) {
+	for _, name := range []string{"pc", "lab"} {
+		g, w, out := newGuide(t, "")
+		g.in, g.yes, g.connect = nil, true, strings.Replace(testConnect, "add pc", "add "+name, 1)
+		for range 2 {
+			if err := g.run(context.Background(), true); err != nil {
+				t.Fatalf("%s: %v\n%s", name, err, out)
+			}
+		}
+		mustContain(t, out.String(), name+" is already connected.")
+		if len(w.added) != 1 {
+			t.Errorf("%s was added %d times", name, len(w.added))
+		}
+
+		// Its remote removed, as advice says to do before a new line: not connected any more, and
+		// hosts.json still lists it once after the new line.
+		delete(w.remotes, name)
+		if st := lookT(t, g); len(st.hosts) != 0 {
+			t.Errorf("%s still counts as connected", name)
+		}
+		if err := g.run(context.Background(), true); err != nil {
+			t.Fatalf("%s: %v\n%s", name, err, out)
+		}
+		if hosts, err := g.a.configuredHosts(); err != nil || len(hosts) > 1 {
+			t.Errorf("hosts %+v, %v", hosts, err)
+		}
+	}
+}
+
+// winget's PATH change doesn't reach a terminal that was already open.
+func TestGuideFindsWingetsIncusOffPath(t *testing.T) {
+	g, w, out := newGuide(t, "")
+	local := t.TempDir()
+	dir := filepath.Join(local, "Microsoft", "WinGet", "Packages", "LinuxContainers.Incus_source")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(dir, "incus.exe"), "")
+	t.Setenv("LOCALAPPDATA", local)
+	t.Setenv("PATH", os.Getenv("PATH"))
+	g.goos, g.in, g.yes, g.connect, w.path["incus"] = "windows", nil, true, testConnect, false
+	if err := g.run(context.Background(), true); err != nil || len(w.ran) != 0 {
+		t.Fatalf("ran %q, error %v\n%s", w.ran, err, out)
+	}
+	if !strings.HasPrefix(os.Getenv("PATH"), dir) {
+		t.Error("the client's folder isn't on PATH for what box runs")
+	}
+	mustContain(t, out.String(), "from a new terminal")
+}
+
+func TestGuideStopsOnCtrlC(t *testing.T) {
+	g, _, out := newGuide(t, "")
+	never, w := io.Pipe()
+	defer w.Close()
+	g.in = bufio.NewReader(never)
+	ctx, cancel := context.WithCancel(context.Background())
+	time.AfterFunc(50*time.Millisecond, cancel)
+	if err := g.run(ctx, false); err == nil || !strings.Contains(err.Error(), "stopped") {
+		t.Errorf("error %v\n%s", err, out)
+	}
+}
+
+func lookT(t *testing.T, g *guide) machineState {
+	t.Helper()
+	st, err := g.look(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return st
 }
 
 func TestGuideProof(t *testing.T) {
 	// No room or My PC: connected all the same.
 	g, w, out := newGuide(t, "1\ny\n")
-	w.remotes["pc"], w.mode = true, "mypc"
+	w.remotes["pc"], w.mode = testAddr, "mypc"
 	if err := g.run(context.Background(), false); err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
-	mustContain(t, out.String(), "No host can take a job right now", "Set up, but the check didn't run a job", "yes: Claude Code can use pc")
+	mustContain(t, out.String(), "It couldn't start now", "Set up, but the check didn't run a job", "yes: Claude Code can use pc")
 
 	// A job that fails is a failure.
 	g, w, _ = newGuide(t, "1\ny\n")
-	w.remotes["pc"], w.exit, w.log = true, "1", "cat: broken\n"
+	w.remotes["pc"], w.exit, w.log = testAddr, "1", "cat: broken\n"
 	if err := g.run(context.Background(), false); err == nil || !strings.Contains(err.Error(), "the check job failed") {
 		t.Errorf("error %v", err)
 	}
@@ -279,7 +363,7 @@ func TestGuideProof(t *testing.T) {
 
 func TestGuideWithoutAgents(t *testing.T) {
 	g, w, out := newGuide(t, "1\n")
-	w.remotes["pc"], w.path["claude"] = true, false
+	w.remotes["pc"], w.path["claude"] = testAddr, false
 	if err := os.RemoveAll(filepath.Join(w.home, ".claude")); err != nil {
 		t.Fatal(err)
 	}
@@ -295,8 +379,8 @@ func TestParseConnect(t *testing.T) {
 	noEcho.fingerprint = ""
 	for line, want := range map[string]connectLine{
 		"echo " + testFpr + " | incus remote add pc https://h.example.test:8443 --token tok --project agents":        full,
-		"  echo " + testFpr + " |\tincus remote add pc\n https://h.example.test:8443 --token=tok --project=agents\n": full,
-		"incus remote add pc https://h.example.test:8443 --token 'tok' --project agents":                             noEcho,
+		"  echo " + testFpr + " |\tincus remote add pc\n https://h.example.test:8443 --token tok --project agents\n": full,
+		"incus remote add pc https://h.example.test:8443 --token tok --project agents":                               noEcho,
 	} {
 		if got, err := parseConnect(line); err != nil || got != want {
 			t.Errorf("%q: %+v, %v", line, got, err)

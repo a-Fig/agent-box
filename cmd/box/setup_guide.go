@@ -41,6 +41,7 @@ type guide struct {
 	stdin   io.Reader
 	yes     bool   // the owner already said yes to each step
 	connect string // the host's connect line, given up front
+	oldPath bool   // this terminal's PATH is from before the incus client was installed
 }
 
 // runGuide is box setup and box setup send.
@@ -84,9 +85,19 @@ func canAsk(stdin io.Reader) bool {
 
 func (g *guide) say(format string, args ...any) { fmt.Fprintf(g.a.Out, format+"\n", args...) }
 
-func (g *guide) ask(question string) (string, error) {
+// ask waits for a line, or for Ctrl-C, which ends ctx but not a read.
+func (g *guide) ask(ctx context.Context, question string) (string, error) {
 	fmt.Fprint(g.a.Out, question+" ")
-	line, err := g.in.ReadString('\n')
+	var line string
+	var err error
+	done := make(chan struct{})
+	go func() { line, err = g.in.ReadString('\n'); close(done) }()
+	select {
+	case <-ctx.Done():
+		fmt.Fprintln(g.a.Out)
+		return "", errors.New("stopped. Run box setup again to go on from here")
+	case <-done:
+	}
 	if err != nil && strings.TrimSpace(line) == "" {
 		fmt.Fprintln(g.a.Out)
 		return "", errNoAnswer
@@ -95,12 +106,12 @@ func (g *guide) ask(question string) (string, error) {
 }
 
 // ok asks a yes or no question; Enter is yes.
-func (g *guide) ok(question string) (bool, error) {
+func (g *guide) ok(ctx context.Context, question string) (bool, error) {
 	if g.yes {
 		return true, nil
 	}
 	for {
-		s, err := g.ask(question + " [Y/n]")
+		s, err := g.ask(ctx, question+" [Y/n]")
 		if err != nil {
 			return false, err
 		}
@@ -128,6 +139,9 @@ func (g *guide) run(ctx context.Context, send bool) error {
 	if send {
 		return g.sendJobs(ctx, st)
 	}
+	if _, err := g.c.LookPath("box"); err != nil {
+		g.say("box isn't on PATH in this terminal, so where this says box, type:\n  %s\n", g.c.Exe)
+	}
 	g.say("This machine (%s):", osName(g.goos))
 	g.roles(st)
 	g.say(`
@@ -141,7 +155,7 @@ What should it do?
 		g.say("  4  Stop sending jobs   Takes box's tools out of the coding agents here.")
 	}
 	for {
-		s, err := g.ask("\nType a number, or press Enter to leave things as they are:")
+		s, err := g.ask(ctx, "\nType a number, or press Enter to leave things as they are:")
 		if errors.Is(err, errNoAnswer) { // an agent's empty stdin can look like a terminal
 			g.nobody()
 			return nil
@@ -182,6 +196,10 @@ type machineState struct {
 	git    bool
 	incus  bool
 	hosts  []string // the connected hosts' names, as box uses them
+	// missing are hosts.json's hosts whose remote the incus client doesn't have.
+	missing []string
+	noFile  bool // hosts.json lists no hosts
+	remotes map[string][]string
 	// needIncus: a host here is, or will be, an Incus one. Cloud hosts need no client.
 	needIncus bool
 	runs      string // how this machine runs jobs, "" when it doesn't
@@ -195,47 +213,69 @@ func (g *guide) look(ctx context.Context) (machineState, error) {
 	st := machineState{agents: joinStatus(g.c).Agents, runs: runsJobs(g.goos)}
 	_, err := g.c.LookPath("git")
 	st.git = err == nil
-	_, err = g.c.LookPath("incus")
-	st.incus = err == nil
+	st.incus = g.findIncus()
+	if st.incus {
+		if st.remotes, err = g.remotes(ctx); err != nil {
+			return st, err
+		}
+	}
 	hosts, err := g.a.configuredHosts()
 	if err != nil {
 		return st, err
 	}
+	if len(hosts) == 0 { // box then uses its default remote alone
+		hosts = []fleetHost{{Name: g.a.Remote, Remote: g.a.Remote}}
+		st.noFile = true
+	}
 	for _, h := range hosts {
-		st.hosts = append(st.hosts, h.Name)
+		_, connected := st.remotes[h.Remote]
+		switch {
+		case h.Kind != "" || connected:
+			st.hosts = append(st.hosts, h.Name)
+		case !st.noFile:
+			st.missing = append(st.missing, h.Name)
+		}
 		st.needIncus = st.needIncus || h.Kind == ""
-	}
-	if len(hosts) > 0 {
-		return st, nil
-	}
-	// Without hosts.json box uses its default remote.
-	st.needIncus = true
-	if st.incus {
-		remotes, err := g.remotes(ctx)
-		if err != nil {
-			return st, err
-		}
-		if remotes[g.a.Remote] {
-			st.hosts = []string{g.a.Remote}
-		}
 	}
 	return st, nil
 }
 
-func (g *guide) remotes(ctx context.Context) (map[string]bool, error) {
+// findIncus says whether box can run the incus client. On Windows winget puts it on the user's
+// PATH, which a terminal opened before that doesn't have, so it is added to this process's.
+func (g *guide) findIncus() bool {
+	if _, err := g.c.LookPath("incus"); err == nil {
+		return true
+	}
+	if g.goos != "windows" {
+		return false
+	}
+	found, _ := filepath.Glob(filepath.Join(os.Getenv("LOCALAPPDATA"), "Microsoft", "WinGet", "Packages", "LinuxContainers.Incus_*", "incus.exe"))
+	if len(found) == 0 {
+		return false
+	}
+	os.Setenv("PATH", filepath.Dir(found[0])+string(os.PathListSeparator)+os.Getenv("PATH"))
+	g.oldPath = true
+	return true
+}
+
+// remotes are the incus client's, by name, with the addresses of each.
+func (g *guide) remotes(ctx context.Context) (map[string][]string, error) {
 	out, err := g.a.incusOK(ctx, "remote", "list", "--format", "json")
 	if err != nil {
 		return nil, fmt.Errorf("list the incus client's remotes: %w", err)
 	}
-	var list map[string]json.RawMessage
+	var list map[string]struct {
+		Addr  string
+		Addrs []string
+	}
 	if err := json.Unmarshal([]byte(out), &list); err != nil {
 		return nil, fmt.Errorf("list the incus client's remotes: %w", err)
 	}
-	names := map[string]bool{}
-	for name := range list {
-		names[name] = true
+	remotes := map[string][]string{}
+	for name, r := range list {
+		remotes[name] = append(r.Addrs, r.Addr)
 	}
-	return names, nil
+	return remotes, nil
 }
 
 // runsJobs reads how this machine runs jobs from what a host's setup leaves on it.
@@ -268,6 +308,9 @@ func (g *guide) roles(st machineState) {
 		send = "not yet: " + andList(st.hosts) + " " + pick(len(st.hosts), "is", "are") + " connected, but no coding agent has box's tools"
 	}
 	g.say("  sends jobs   %s", send)
+	if len(st.missing) > 0 {
+		send += "\n               " + andList(st.missing) + " " + pick(len(st.missing), "is", "are") + " in hosts.json, but not connected here"
+	}
 	runs := st.runs
 	if runs == "" {
 		runs = "no"
@@ -279,7 +322,7 @@ func (g *guide) sendJobs(ctx context.Context, st machineState) error {
 	if !st.git {
 		return errors.New("box copies your work with git, which isn't installed here. Install it (https://git-scm.com/downloads), then run box setup again")
 	}
-	if st.needIncus && !st.incus {
+	if !st.incus && (st.needIncus || g.connect != "") {
 		if err := g.installIncus(ctx); err != nil {
 			return err
 		}
@@ -296,7 +339,7 @@ func (g *guide) sendJobs(ctx context.Context, st machineState) error {
 			return err
 		}
 	} else {
-		g.say("\nHost: %s already connected.", andList(st.hosts))
+		g.say("\nHosts already connected: %s. To add another: box setup send --connect '<the line it printed>'", andList(st.hosts))
 	}
 	if err := g.joinAgents(ctx, st); err != nil {
 		return err
@@ -315,7 +358,11 @@ func (g *guide) sendJobs(ctx context.Context, st machineState) error {
 	}
 	g.roles(st)
 	if ready := readyAgents(st.agents); len(ready) > 0 {
-		g.say("\nStart a new session of %s to see box's tools: one already open may not load them.", andList(ready))
+		where := ""
+		if g.oldPath {
+			where = " from a new terminal"
+		}
+		g.say("\nStart a new session of %s%s to see box's tools: one already open may not load them.", andList(ready), where)
 	}
 	g.say("Change this any time: box setup")
 	return nil
@@ -325,6 +372,7 @@ func (g *guide) sendJobs(ctx context.Context, st machineState) error {
 // what it needs itself (sudo's password, winget's terms).
 func (g *guide) installIncus(ctx context.Context) error {
 	what := "box reaches your host with the incus command-line client (not Incus itself), which isn't\ninstalled here."
+	const byHand = "Install it (https://linuxcontainers.org/incus/docs/main/installing/), then run box setup again"
 	var cmd []string
 	has := func(name string) bool { _, err := g.c.LookPath(name); return err == nil }
 	switch {
@@ -340,16 +388,16 @@ func (g *guide) installIncus(ctx context.Context) error {
 	case g.goos == "darwin" && has("brew"):
 		cmd = []string{"brew", "install", "incus"}
 	case g.goos == "linux" && has("apt-get"):
-		cmd = []string{"apt-get", "install", "-y", "incus-client"}
+		cmd = []string{"sh", "-c", "apt-get update && apt-get install -y incus-client"}
 		if os.Geteuid() != 0 {
 			cmd = append([]string{"sudo"}, cmd...)
 		}
 	}
 	if cmd == nil {
-		return errors.New(strings.ReplaceAll(what, "\n", " ") + " Install it (https://linuxcontainers.org/incus/docs/main/installing/), then run box setup again")
+		return errors.New(strings.ReplaceAll(what, "\n", " ") + " " + byHand)
 	}
-	g.say("\n%s This installs only that client:\n\n  %s\n", what, strings.Join(cmd, " "))
-	yes, err := g.ok("Install it now?")
+	g.say("\n%s This installs only that client:\n\n  %s\n", what, quoteArgs(cmd))
+	yes, err := g.ok(ctx, "Install it now?")
 	if err != nil {
 		return err
 	}
@@ -361,16 +409,9 @@ func (g *guide) installIncus(ctx context.Context) error {
 		err = fmt.Errorf("exit %d", r.Code)
 	}
 	if err != nil {
-		return fmt.Errorf("installing the incus client failed (%w). Install it by hand, then run box setup again", err)
+		return fmt.Errorf("installing the incus client failed (%w). %s", err, byHand)
 	}
-	if !has("incus") && g.goos == "windows" {
-		// winget puts it on the user's PATH, which this process read before that.
-		found, _ := filepath.Glob(filepath.Join(os.Getenv("LOCALAPPDATA"), "Microsoft", "WinGet", "Packages", "LinuxContainers.Incus_*", "incus.exe"))
-		if len(found) > 0 {
-			os.Setenv("PATH", filepath.Dir(found[0])+string(os.PathListSeparator)+os.Getenv("PATH"))
-		}
-	}
-	if !has("incus") {
+	if !g.findIncus() {
 		return errors.New("the incus client is installed, but this terminal doesn't see it yet. Open a new terminal and run box setup again")
 	}
 	g.say("\nThe incus client is installed. Programs already open, your coding agents too, find it after a restart.")
@@ -385,6 +426,7 @@ type connectLine struct {
 var (
 	connectRe     = regexp.MustCompile(`\bincus\s+remote\s+add\s+(.*)$`)
 	remoteNameRe  = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]*$`)
+	shownRe       = regexp.MustCompile(`(?i)fingerprint: *([0-9a-f]{64})`)
 	fingerprintRe = regexp.MustCompile(`\becho\s+["']?([0-9a-fA-F]{64})\b`)
 )
 
@@ -404,25 +446,21 @@ func parseConnect(s string) (connectLine, error) {
 	}
 	words := strings.Fields(m[1])
 	for i := 0; i < len(words); i++ {
-		w := strings.Trim(words[i], `"'`)
-		flagName, value, joined := strings.Cut(w, "=")
-		if flagName == "--token" || flagName == "--project" {
-			if !joined {
-				if i++; i == len(words) {
-					return bad(flagName + " has no value")
-				}
-				value = strings.Trim(words[i], `"'`)
+		w := words[i]
+		if w == "--token" || w == "--project" {
+			if i++; i == len(words) {
+				return bad(w + " has no value")
 			}
-			if flagName == "--token" {
-				l.token = value
+			if w == "--token" {
+				l.token = words[i]
 			} else {
-				l.project = value
+				l.project = words[i]
 			}
 			continue
 		}
 		switch {
 		case strings.HasPrefix(w, "-"):
-			return bad("box doesn't know " + flagName + " in a connect line")
+			return bad("box doesn't know " + w + " in a connect line")
 		case l.name == "":
 			l.name = w
 		case l.addr == "":
@@ -457,7 +495,7 @@ func (g *guide) connectHost(ctx context.Context, st machineState) (string, error
 		g.say("\nWhich machine should run the jobs? Setting one up ends by printing a line like this:\n\n  %s\n\nNo machine set up yet? Start there: %s\n", connectExample, provisionDocs)
 	}
 	for l.name == "" {
-		s, err := g.ask("Paste that line here, or press Enter to stop:")
+		s, err := g.ask(ctx, "Paste that line here, or press Enter to stop:")
 		if err != nil {
 			return "", err
 		}
@@ -468,13 +506,21 @@ func (g *guide) connectHost(ctx context.Context, st machineState) (string, error
 			g.say("%s\n", upperFirst(err.Error()))
 		}
 	}
-	remotes, err := g.remotes(ctx)
-	if err != nil {
-		return "", err
+	addrs, there := st.remotes[l.name]
+	switch {
+	case there && slices.Contains(addrs, l.addr):
+		g.say("\n%s is already connected.", l.name)
+	case there:
+		return "", fmt.Errorf("the incus client already has another host called %s, so nothing was changed. To replace it: incus remote remove %s, then run box setup again", l.name, l.name)
+	default:
+		if err := g.addRemote(ctx, l); err != nil {
+			return "", err
+		}
 	}
-	if remotes[l.name] {
-		return "", fmt.Errorf("the incus client already has a host called %s, so nothing was changed. To replace it: incus remote remove %s, then run box setup again", l.name, l.name)
-	}
+	return g.listHost(l, st)
+}
+
+func (g *guide) addRemote(ctx context.Context, l connectLine) error {
 	args := []string{"remote", "add", l.name, l.addr, "--token", l.token}
 	if l.project != "" {
 		args = append(args, "--project", l.project)
@@ -482,27 +528,47 @@ func (g *guide) connectHost(ctx context.Context, st machineState) (string, error
 	g.say("\nConnecting to %s at %s...", l.name, l.addr)
 	// The fingerprint answers the client's question about a certificate it can't check itself.
 	r, err := g.a.R.Run(ctx, Cmd{Name: "incus", Args: args, Stdin: strings.NewReader(l.fingerprint + "\n")})
-	// The client asks about a certificate it doesn't trust, and takes only the right fingerprint.
-	if err == nil && r.Code != 0 && strings.Contains(r.Stdout+r.Stderr, "[fingerprint]") {
-		return "", fmt.Errorf("didn't connect to %s: the machine at %s isn't the one that printed the line, or the line lacks the fingerprint it starts with. Get a new line on the host, then run box setup again", l.name, l.addr)
+	out := r.Stdout + "\n" + r.Stderr
+	if err == nil && r.Code == 0 {
+		g.say("Connected to %s.", l.name)
+		return nil
 	}
-	if err == nil && r.Code != 0 {
-		err = errors.New(endLine(r.Stdout + "\n" + r.Stderr))
+	// The client shows the certificate's fingerprint when it asks.
+	if m := shownRe.FindStringSubmatch(out); m != nil && !strings.EqualFold(m[1], l.fingerprint) {
+		return fmt.Errorf("didn't connect to %s: the machine at %s isn't the one that printed the line, or the line lacks the fingerprint it starts with. Get a new line on the host, then run box setup again", l.name, l.addr)
 	}
+	if err == nil {
+		err = errors.New(endLine(out))
+	}
+	again := "setup-host.sh --client-only --new-client"
+	if l.name != "pc" {
+		again += " --remote " + l.name
+	}
+	return fmt.Errorf("couldn't connect to %s: %s\nThe token works once, and only while the host is up. Check the host answers at %s, get a new line there (%s), then run box setup again",
+		l.name, strings.ReplaceAll(err.Error(), l.token, "<token>"), l.addr, again)
+}
+
+// listHost puts a connected remote in hosts.json when box needs it there, and returns the host's
+// name in box.
+func (g *guide) listHost(l connectLine, st machineState) (string, error) {
+	hosts, err := g.a.configuredHosts()
 	if err != nil {
-		why := strings.ReplaceAll(err.Error(), l.token, "<token>")
-		return "", fmt.Errorf("couldn't connect to %s: %s\nThe token works once, and only while the host is up. Check the host answers at %s, get a new line there (setup-host.sh --client-only --new-client), then run box setup again", l.name, why, l.addr)
+		return "", err
 	}
-	g.say("Connected to %s.", l.name)
+	for _, h := range hosts {
+		if h.Kind == "" && h.Remote == l.name {
+			return h.Name, nil
+		}
+	}
 	// The default remote alone needs no hosts.json.
 	otherProject := l.project != "" && l.project != g.a.Project
-	if l.name == g.a.Remote && len(st.hosts) == 0 && !otherProject {
+	if l.name == g.a.Remote && st.noFile && !otherProject {
 		return l.name, nil
 	}
 	quiet := *g.a
 	quiet.Out = io.Discard
 	write, err := quiet.planHosts(func(hosts []map[string]json.RawMessage) ([]map[string]json.RawMessage, error) {
-		if len(st.hosts) == 0 {
+		if st.noFile && len(st.hosts) == 0 {
 			hosts = nil // only the default remote, which isn't there
 		}
 		h := map[string]json.RawMessage{}
@@ -529,12 +595,12 @@ func (g *guide) joinAgents(ctx context.Context, st machineState) error {
 	}
 	// One whose CLI isn't on PATH (Note) can't get the server, so asking again wouldn't help it.
 	if !slices.ContainsFunc(st.agents, func(a agentState) bool { return !a.MCP && a.Note == "" || !a.Skill || !a.Hook }) && len(readyAgents(st.agents)) > 0 {
-		g.say("Coding agents: %s already %s box's tools.", andList(readyAgents(st.agents)), pick(len(readyAgents(st.agents)), "has", "have"))
+		g.say("Coding agents: %s already %s box's tools. (box join registers this copy of box again.)", andList(readyAgents(st.agents)), pick(len(readyAgents(st.agents)), "has", "have"))
 		return nil
 	}
 	names := andList(agentNames(st.agents))
 	g.say("\nNext: %s. box adds its tools to them for every project: an MCP server, a skill that\nexplains when to use it and, in Claude Code, a hook that reports finished jobs. Undo it any time\nwith box setup.", names)
-	yes, err := g.ok("Add them?")
+	yes, err := g.ok(ctx, "Add them?")
 	if err != nil {
 		return err
 	}
@@ -547,6 +613,9 @@ func (g *guide) joinAgents(ctx context.Context, st machineState) error {
 	c.Out = &log
 	if err := join(ctx, c, false); err != nil {
 		g.say("%s", strings.TrimSpace(log.String()))
+		if strings.Contains(err.Error(), "differs from the embedded") {
+			err = fmt.Errorf("%w. If you didn't change that skill, it is an older copy: delete it, then run box setup again", err)
+		}
 		return fmt.Errorf("couldn't set up every agent: %w", err)
 	}
 	for _, s := range joinStatus(g.c).Agents {
@@ -593,7 +662,7 @@ func (g *guide) prove(ctx context.Context, host string) (proved bool, err error)
 		g.say("It worked: the job ran on %s and answered in %s.", where, time.Since(start).Round(time.Second))
 		return true, nil
 	case r.Code == exitPaused:
-		g.say("No host can take a job right now:\n  %s\nAgents' jobs wait in line when that happens. Check later with: box status", endLine(errb.String()))
+		g.say("It couldn't start now:\n  %s\nbox hosts shows how each host answers. Check again later with: box setup", endLine(errb.String()))
 		return false, nil
 	case err == nil:
 		err = fmt.Errorf("exit %d: %s", r.Code, endLine(errb.String()+"\n"+out.String()))
@@ -625,9 +694,9 @@ func runJobsAbout(goos string) string {
 func (g *guide) runJobs() {
 	switch g.goos {
 	case "linux":
-		g.say("To run jobs here, on Ubuntu or Debian with Linux 6.12 or newer (about 10 minutes):\n\n  git clone https://github.com/a-Fig/agent-box && sudo agent-box/provision/setup-host.sh --build-base\n\nIt ends with a line to paste into box setup on each machine that sends jobs.\nThe details: %s", provisionDocs)
+		g.say("To run jobs here, on Ubuntu or Debian with Linux 6.12 or newer (about 10 minutes):\n\n  git clone https://github.com/a-Fig/agent-box && sudo agent-box/provision/setup-host.sh --build-base\n\nIt ends with a line. On each machine that sends jobs: box setup send --connect '<that line>'\nThe details: %s", provisionDocs)
 	case "windows":
-		g.say("To run jobs here, follow one of these from an administrator PowerShell:\n\n  A gaming PC or a spare machine, always ready, with a tray icon to take it back:\n    %s\n  A laptop you use yourself, which runs jobs only when one needs it:\n    https://github.com/a-Fig/agent-box/blob/main/docs/overflow.md#setting-one-up\n\nEach ends with a line to paste into box setup on each machine that sends jobs.", provisionDocs)
+		g.say("To run jobs here, follow one of these from an administrator PowerShell:\n\n  A gaming PC or a spare machine, always ready, with a tray icon to take it back:\n    %s\n  A laptop you use yourself, which runs jobs only when one needs it:\n    https://github.com/a-Fig/agent-box/blob/main/docs/overflow.md#setting-one-up\n\nThe first ends with a line. On each machine that sends jobs: box setup send --connect '<that line>'\nThe second has a few steps of its own after that; its page has them.", provisionDocs)
 	default:
 		g.say("%s can't run jobs: boxes need Linux, or Windows with WSL. It can send them.", osName(g.goos))
 	}

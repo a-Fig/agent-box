@@ -33,8 +33,8 @@ const wranglerPin = "wrangler@4.135.0"
 
 const setupUsage = `usage:
   box setup                                 set this machine up: it asks what the machine should do,
-                                            does the steps and checks them; run it again to change
-                                            or repair that
+                                            does the steps and checks them; run it again to go on
+                                            or undo it
   box setup send [--connect '<line>'] [--yes]
                                             only the part that sends jobs to your hosts. --connect
                                             takes the line the host's setup printed; --yes answers

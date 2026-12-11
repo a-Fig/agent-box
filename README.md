@@ -68,7 +68,7 @@ irm https://raw.githubusercontent.com/a-Fig/agent-box/main/install.ps1 | iex
 The installer goes on into `box setup`, which asks what the machine should do and does it. To send
 jobs, it installs the `incus` command-line client (not Incus itself) if it's missing, takes the line
 the host's setup printed, gives Claude Code, Codex and Antigravity box's tools, and runs one tiny
-job to check it all. Run `box setup` again to repair or undo that. If the installer only names the
+job to check it all. Run `box setup` again to go on after a problem, or to undo that. If the installer only names the
 next steps, its release is from before `box setup`: follow the steps it prints.
 
 Or hand your agent [docs/agents/join.md](docs/agents/join.md), which asks you first and also covers
