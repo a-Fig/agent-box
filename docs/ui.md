@@ -143,6 +143,20 @@ there plus its setup command. Today Modal and the fleet controller connect from 
 pause) or removed. Secrets go to `box setup` on stdin and never come back to the page. In a browser
 tab, the page lists the hosts it knows and the commands.
 
+With a fleet controller, Connected is its tier list (#539, `assets/order.js`): numbered tiers in the
+order box tries them, hosts that share a number in one tier. A host is dragged into a tier or
+between two for one of its own, and arrows do the same one step at a time, for a keyboard or a
+touch screen. Each move saves the whole list. Its numbers keep free before metered for hosts it
+doesn't name, which have 0 (a PC), -1 (overflow) or -2 (cloud): the first tier with a cloud host
+is -1, and with no cloud host the last tier is 1. The list is the manager's, so it holds
+for every laptop; the Change form then has no priority. In `box app` the op `order` saves it with
+the manager's host token, which `box setup` leaves in `controller-host-token`, beside the client
+token, on the laptop it ran on: agents use only the client token, and the order decides when paid
+runs start. A laptop without that file shows the order and says why it can't be changed there. The controller's own page on
+Cloudflare saves it as the signed-in owner. It can't know a laptop's own priorities, so a host the
+list doesn't name is shown apart, below the tiers. A host's own dashboard in a browser tab keeps
+the plain list of hosts. `internal/dash/devserver/order.test.mjs` checks both pages.
+
 The fleet controller has one home, Cloudflare or one of the owner's hosts (#357, #530), so its two
 kinds share a `slot` in `connKinds`. Its row under Connected says which: "On Cloudflare", or "On
 pc's boxd" with the host's name from `hosts.json`; a move not yet carried

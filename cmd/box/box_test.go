@@ -995,6 +995,15 @@ func TestRunEndToEnd(t *testing.T) {
 	if err != nil || r.Code != 0 || !strings.Contains(f.names(), r.Box) || !strings.Contains(out.String(), "box: kept "+r.Box+" for box pull for up to 30 minutes") {
 		t.Fatalf("kept --new run = %+v, %v, boxes %q\n%s", r, err, f.names(), out)
 	}
+	a.Rm(ctx, r.Box)
+	// An overflow host's boxd deletes it after 5 (#561).
+	a.overflowHost = true
+	out.Reset()
+	r, err = a.Run(ctx, RunOpts{Dir: dir, Cmd: []string{"exit 0"}, New: true})
+	if err != nil || r.Code != 0 || !strings.Contains(out.String(), "box: kept "+r.Box+" for box pull for up to 5 minutes; another launch that needs the room can take it sooner; box rm "+r.Box+" deletes it now\n") {
+		t.Fatalf("kept --new run on an overflow host = %+v, %v\n%s", r, err, out)
+	}
+	a.overflowHost = false
 	a.KeepEnded = 0
 	a.Rm(ctx, r.Box)
 

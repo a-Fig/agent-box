@@ -142,7 +142,9 @@ box hosts remove modal                                    # out of hosts.json, i
 
 `box hosts set` changes only the flags given. It checks the `hosts.json` change first, then the
 runner takes its limits and pause, and only then is `hosts.json` written, so a value either refuses
-leaves `hosts.json` as it was. `--priority` works on any host. `box hosts remove` leaves
+leaves `hosts.json` as it was. `--priority` works on any host, and with a fleet
+manager it goes to the manager's tier list instead ([box.md](box.md), #539), last, after the other
+changes are written. `box hosts remove` leaves
 the runner deployed in your Modal workspace, where it costs nothing idle, and prints
 `modal app stop agent-box-runner`, which deletes it. Both show the `hosts.json` diff they wrote,
 and a change that would make `hosts.json` fail to parse is refused before it is written.

@@ -59,6 +59,7 @@ async function setup() {
       if (xab !== null) headers["x-agent-box"] = xab;
       return send("/api/fleet/priorities", { method: "POST", headers, body: typeof body === "string" ? body : JSON.stringify(body) });
     },
+    state: () => send("/api/state", { headers: { "cf-access-jwt-assertion": jwt } }),
     close: () => storage.close(),
   };
 }
@@ -210,6 +211,10 @@ test("a saved list that can't be read is a 500, never an empty list", async () =
     const res = await s.v1("/v1/fleet");
     assert.equal(res.status, 500);
     assert.equal((await res.json()).error, "internal");
+    // The page still gets its state, without an order it could save an empty one over.
+    const state = await s.state();
+    assert.equal(state.status, 200);
+    assert.equal("priorities" in (await state.json()), false);
   } finally {
     s.close();
   }

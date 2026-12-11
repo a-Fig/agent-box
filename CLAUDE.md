@@ -69,7 +69,8 @@ Tyler's rules:
   and the README. A behavior change updates them in the same PR. They load into other agents next
   to real work, so each line earns its place.
 - Every PR gets an Opus, Fable or Sol review before it is handed over, and its CI is green.
-  Docs-only PRs skip both. The PR body says which commits the review covered.
+  Docs-only PRs skip both. The PR body says which commits the review covered. A small, low-risk
+  commit after the review, such as a wording-only fix, needs no new review (2026-12-10).
 - A change to provisioning or the tray is tried on the real PC before it merges, and the PR says
   what ran (`docs/testing.md` has the live smoke test).
 - UI follows Murmur's look (Tyler, 2026-11-23).

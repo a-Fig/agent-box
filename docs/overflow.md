@@ -144,8 +144,8 @@ is someone's own:
   distro's name, its drive and the owner's tailnet login (read from the distro), and a Scheduled
   Task starts `boxwake` at logon. The task has no window and no stored password; once started it
   runs until the machine restarts.
-- The certificate and update timers fire a minute or two after each start, not 10 and 15
-  minutes after boot: the distro is rarely up that long.
+- The certificate timer fires a minute after each start, not 10: the distro is rarely up that
+  long. The update timer fires after 2 minutes, as on every host.
 - The distro is shut down when setup ends (`wsl --terminate agents-overflow`).
 
 It needs 30 GB free on the drive that holds the distro, like the PC's install, and with the
@@ -417,8 +417,8 @@ after its last job ended, a throwaway and a repo box alike.
 - A second run inside the 5 minutes can reuse a repo box or a pooled throwaway, and the box gets
   a fresh 5 minutes when that run ends. The 5 minutes count from the last job to end on the box.
 - A run's files can be pulled for 5 minutes after it ends; its log and result stay in boxd's
-  history. `box` still says a finished box is kept "up to 30 minutes", which is wrong on an
-  overflow host until `box` reads the host's own figure.
+  history. `box run --new` and the pushed result say 5 minutes when `hosts.json` gives the host
+  the overflow role (#561). An older `box` says 30.
 - An expiry written by hand (`incus config set`) that is no later than the always-on one looks
   the same as a job's, so it is shortened too. A hold isn't.
 - A host with no role, the PC included, behaves exactly as before: the keep times, what it

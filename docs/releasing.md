@@ -167,7 +167,8 @@ and `AGENT_BOX_NO_UPDATE=1` turns all of this off.
   - `boxtray.exe --update <tag>` installs a release, nightly or test prerelease by hand, logging
     to `boxtray.log`. It is also the rollback: one older than the latest stable release pins, so
     the hourly check skips that release until a newer one (`boxtray-update.json`).
-- **boxd.** An `agent-box-update.timer` in the distro runs `update-boxd.sh` hourly. It reads the
+- **boxd.** An `agent-box-update.timer` in the distro runs `update-boxd.sh` 2 minutes after the
+  distro starts, so a PC coming out of My PC updates early (#554), then hourly. It reads the
   host's channel and hold, has the installed boxd pick the release (`boxd -update-target`; a boxd
   from before #329 doesn't know it, and the script takes the latest stable release itself), fetches
   the release's `boxd`, unit and `install-boxd.sh`, checks them and probes the new boxd, and runs that

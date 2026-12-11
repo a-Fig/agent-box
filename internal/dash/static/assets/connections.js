@@ -5,11 +5,12 @@
 // connections.go); the forms are those commands' flags, drawn from the kinds box sends. In a
 // browser tab the page lists the hosts it knows and the commands that change them.
 
-import { h, icon } from "./dom.js";
-import { S, changed } from "./store.js";
+import { h, icon, timeEl } from "./dom.js";
+import { S, changed, post, toast } from "./store.js";
 import { section, empty, confirmDialog } from "./views.js";
 import { hostKind } from "./host.js";
 import { row, group } from "./settings.js";
+import { tiersOf, numbers, orderList, orderBusy, orderSaver } from "./order.js";
 
 export { connections };
 
@@ -48,9 +49,13 @@ async function load() {
   loading = true;
   loadErr = "";
   bump();
+  const was = list?.order;
   try {
     // The agents are read from their config files, so this is quick beside list's probes.
-    [list] = await Promise.all([call("list"), loadAgents()]);
+    const [got] = await Promise.all([call("list"), loadAgents()]);
+    // The order is read before the probes end, so one saved meanwhile is newer.
+    if (list && list.order !== was) got.order = list.order;
+    list = got;
   } catch (e) {
     loadErr = String(e?.message || e);
   } finally {
@@ -99,12 +104,13 @@ function field(f, value, key) {
   const typed = drafts.get(key)?.[f.flag];
   if (typed != null) value = typed;
   let input;
-  if (f.type === "choice") input = h("select", { name: f.flag, id }, f.choices.map(([v, label]) => h("option", { value: v, selected: v === value }, label)));
-  else if (f.type === "switch") input = h("input", { type: "checkbox", name: f.flag, id, checked: value === "true" });
+  if (f.type === "choice") input = h("select", { name: f.flag, id, "data-key": id }, f.choices.map(([v, label]) => h("option", { value: v, selected: v === value }, label)));
+  else if (f.type === "switch") input = h("input", { type: "checkbox", name: f.flag, id, "data-key": id, checked: value === "true" });
   else
     input = h("input", {
       name: f.flag,
       id,
+      "data-key": id,
       type: f.type === "secret" ? "password" : "text",
       inputmode: f.type === "number" ? "decimal" : null,
       value: value ?? "",
@@ -163,7 +169,108 @@ function form(key, fields, now, submit, action, working) {
   );
 }
 
-function connectionRow(c) {
+// The hosts as the fleet's tier list (#539), under Connected. items are { id, priority }, loose the
+// IDs with no number this page knows, cloud the IDs of cloud hosts. set is whether the owner has saved an order yet.
+function orderSection({ count, order, items, loose, cloud, render, save, why, after }) {
+  const set = Object.keys(order.hosts).length > 0;
+  const tiers = tiersOf(items);
+  const aside = set && order.at ? h("span", null, timeEl("ago", order.at, "Order saved "), order.by ? " by " + order.by : "") : count;
+  return section(
+    "Connected",
+    aside,
+    h(
+      "p",
+      { class: "tier-about" },
+      "box tries tier 1 first, and a lower one only when no host above it can start the job. Within a tier it picks by room and warm caches. ",
+      set ? "Every laptop follows this order." : "No order is saved yet, so each laptop uses its own priorities." + (save && tiers.length ? " Move a host to save one." : ""),
+    ),
+    why ? h("p", { class: "tier-about" }, why) : null,
+    orderList({ tiers, loose, render, save: save && ((next) => save(numbers(next, cloud))) }),
+    set && save
+      ? h(
+          "div",
+          { class: "tier-foot" },
+          h(
+            "button",
+            {
+              class: "btn btn-xs btn-ghost",
+              type: "button",
+              "data-key": "order-clear",
+              onclick: () => confirmDialog({ title: "Clear the order?", body: "Each laptop goes back to its own priorities, from its hosts.json and each PC's boxd.json.", action: "Clear", cancel: "Keep it", run: () => save({}) }),
+            },
+            "Clear the order",
+          ),
+        )
+      : null,
+    after,
+  );
+}
+
+// A host in the saved order that this page doesn't know: another laptop's, or one removed since.
+function strangerRow(id, handle, arrows, takeOut) {
+  return h(
+    "div",
+    { class: "row" },
+    h(
+      "div",
+      { class: "row-grid" },
+      h("div", null, h("div", { class: "row-title conn-name" }, handle, icon("box"), id), h("p", { class: "row-description" }, "In the order, but not a host this page knows: another laptop's, or one removed since.")),
+      arrows ? h("div", { class: "row-control conn-actions" }, arrows, h("button", { class: "btn btn-sm btn-ghost", type: "button", "data-key": "order-out-" + id, onclick: takeOut }, "Take out")) : null,
+    ),
+  );
+}
+
+// A listed host this page doesn't know that is below 0 was put there as a cloud host, or after one.
+const strangersPaid = (hosts, known) => Object.keys(hosts).filter((id) => !known.has(id) && hosts[id] < 0);
+
+const without = (hosts, id) => Object.fromEntries(Object.entries(hosts).filter(([k]) => k !== id));
+
+let orderErr = "";
+const saveOrder = orderSaver({
+  current: () => list.order,
+  show: (order) => {
+    list.order = order;
+    orderErr = "";
+    bump();
+  },
+  send: async (hosts) => {
+    const order = await call("order", { hosts });
+    if (!Object.keys(hosts).length) setTimeout(load); // the hosts' own priorities, which only box knows
+    return order;
+  },
+  failed: (e) => {
+    orderErr = e;
+    bump();
+  },
+});
+
+function connectedSections() {
+  const all = list.connections;
+  const hosts = all.filter((c) => c.id);
+  const others = all.filter((c) => !c.id);
+  const order = list.order;
+  if (!order || !hosts.length) return section("Connected", String(all.length), group(all.length ? all.map((c) => connectionRow(c)) : h("p", { class: "row-empty" }, "Nothing yet.")));
+  const known = new Set(hosts.map((c) => c.id));
+  // A host the order doesn't name keeps its own priority, so it shows where that puts it.
+  const items = hosts.map((c) => ({ id: c.id, priority: order.hosts[c.id] ?? Number(c.values?.priority || 0) }));
+  for (const [id, priority] of Object.entries(order.hosts)) if (!known.has(id)) items.push({ id, priority });
+  const render = (id, handle, arrows) => {
+    const here = hosts.filter((c) => c.id === id); // two names in hosts.json can be one host
+    return here.length ? here.map((c, i) => connectionRow(c, i ? null : handle, i ? null : arrows)) : strangerRow(id, handle, arrows, () => saveOrder(without(order.hosts, id)));
+  };
+  return orderSection({
+    count: String(hosts.length),
+    order,
+    items,
+    cloud: new Set([...hosts.filter((c) => c.kind !== "pc").map((c) => c.id), ...strangersPaid(order.hosts, known)]),
+    render,
+    save: order.why || busy ? null : saveOrder,
+    why: order.why,
+    after: [orderErr ? h("p", { class: "row-error tier-about", role: "alert" }, orderErr) : null, others.length ? group(others.map((c) => connectionRow(c))) : null],
+  });
+}
+
+function connectionRow(c, handle = null, arrows = null) {
   const k = kindOf(c.kind);
   const key = "host:" + c.name;
   const editing = open?.what === "set" && open.key === c.name;
@@ -172,7 +279,10 @@ function connectionRow(c) {
     c.kind === "pc"
       ? "box stops sending jobs to " + c.name + ". The PC, its boxes and its boxd stay as they are, and you can add it back to hosts.json."
       : "box stops sending jobs to " + c.name + " and deletes the token file box setup made for it. The runner stays deployed in your Modal workspace, where it costs nothing idle; the result says how to delete it.";
+  // With an order to change, a host's place in it is its priority.
+  const options = list.order && !list.order.why && c.id ? k?.options?.filter((f) => f.flag !== "priority") : k?.options;
   const controls = [
+    arrows,
     canChange && !editing ? h("button", { class: "btn btn-sm btn-outline", type: "button", disabled: !!busy, "data-key": "conn-change-" + c.name, onclick: () => (drafts.clear(), (open = { what: "set", key: c.name }), results.delete(key), bump()) }, "Change") : null,
     k?.removable
       ? h(
@@ -197,12 +307,12 @@ function connectionRow(c) {
       h(
         "div",
         null,
-        h("div", { class: "row-title conn-name" }, kindIcon(c.kind), c.name, h("span", { class: "badge badge-outline" }, k?.label || c.kind)),
+        h("div", { class: "row-title conn-name" }, handle, kindIcon(c.kind), c.name, h("span", { class: "badge badge-outline" }, k?.label || c.kind)),
         h("p", { class: "row-description" }, h("span", { class: "dot " + (DOTS[c.state] || "dot-off") }), " ", c.line || "", c.where ? h("span", { class: "muted" }, " · " + c.where) : null),
       ),
       controls.length ? h("div", { class: "row-control conn-actions" }, controls) : null,
     ),
-    editing ? form(key, k.options, c.values || {}, ({ values }) => run(key, "set", { kind: c.kind, name: c.name, values }), "Save", "Saving…") : null,
+    editing ? form(key, options, c.values || {}, ({ values }) => run(key, "set", { kind: c.kind, name: c.name, values }), "Save", "Saving…") : null,
     outcome(key),
   );
 }
@@ -256,7 +366,7 @@ function appPage() {
     head,
     list.error ? h("p", { class: "row-error", role: "alert" }, list.error) : null,
     loadErr ? h("p", { class: "row-error", role: "alert" }, loadErr) : null,
-    section("Connected", String(list.connections.length), group(list.connections.length ? list.connections.map(connectionRow) : h("p", { class: "row-empty" }, "Nothing yet."))),
+    connectedSections(),
     section("Add", null, group(list.kinds.map(kindRow))),
     agents || agentsErr ? agentsSection() : null,
   );
@@ -362,6 +472,43 @@ function agentsSection() {
   );
 }
 
+// On the fleet controller's own page the order is the controller's to change (#539). It knows the
+// hosts that report to it and the cloud hosts they named, and not the priorities each laptop has
+// for a host the order doesn't name, so those are shown apart.
+const saveFleetOrder = orderSaver({
+  current: () => S.priorities,
+  show: (order) => {
+    S.priorities = order;
+    changed();
+  },
+  send: (hosts) => post("/api/fleet/priorities", { hosts }),
+  failed: (e) => toast(e, true),
+});
+
+// controller.SanitizeHostID, the key of a host with no controller ID of its own.
+const hostID = (name) => name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 40).replace(/-$/, "") || "pc";
+
+function fleetOrder() {
+  const known = new Map();
+  for (const m of S.machines.values()) known.set(m.controllerId || m.id, m);
+  for (const c of S.cloudHosts.values()) known.set(hostID(c.name), c);
+  const hosts = S.priorities.hosts;
+  return orderSection({
+    count: String(known.size),
+    order: S.priorities,
+    items: [...new Set([...known.keys(), ...Object.keys(hosts)])].filter((id) => id in hosts).map((id) => ({ id, priority: hosts[id] })),
+    loose: [...known.keys()].filter((id) => !(id in hosts)),
+    cloud: new Set([...[...S.cloudHosts.values()].map((c) => hostID(c.name)), ...strangersPaid(hosts, known)]),
+    render: (id, handle, arrows) => {
+      const m = known.get(id);
+      if (!m) return strangerRow(id, handle, arrows, () => saveFleetOrder(without(hosts, id)));
+      const about = id in hosts ? hostKind(m).about : "Not in the order: each laptop uses its own priority for it, so it can go before a tier above.";
+      return row([handle, icon(hostKind(m).icon), m.name], about, arrows);
+    },
+    save: saveFleetOrder,
+  });
+}
+
 // In a browser tab: what the page knows, and the commands.
 function tabPage() {
   const cmd = (text) => h("code", null, text);
@@ -371,7 +518,7 @@ function tabPage() {
     "div",
     { class: "page" },
     h("div", { class: "page-head" }, h("p", null, "What box runs on is set on the laptop your agents run on: hosts.json and the cloud tokens live there. Open this page in box app there (", cmd("box app"), ") to add, change or remove a connection, or use the commands below.")),
-    hosts.length ? section("Connected", null, group(hosts)) : null,
+    S.cloud && S.priorities ? fleetOrder() : hosts.length ? section("Connected", null, group(hosts)) : null,
     section(
       "Change or remove",
       null,
@@ -397,7 +544,7 @@ function tabPage() {
 const connections = {
   mount(el) {
     el.dataset.ver = "";
-    if (inApp() && !list) load();
+    if (inApp() && !busy) load(); // each time: the order may have been changed elsewhere since
     this.update(el);
   },
   leave() {
@@ -407,6 +554,7 @@ const connections = {
     for (const key of results.keys()) if (key !== "kind:cloudflare" && key !== "kind:manager") results.delete(key);
   },
   update(el) {
+    if (orderBusy()) return; // the drop, or the next redraw after it, draws the page
     if (!inApp()) return el.replaceChildren(tabPage());
     // In the window the page is drawn from box's answers, not the stream, so a redraw for the
     // stream's events would only wipe what is being typed.
