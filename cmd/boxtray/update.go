@@ -105,12 +105,8 @@ func (u *trayUpdater) maintain(ctx context.Context, active bool) {
 	u.seen = fi
 	if ask {
 		u.next = u.Now().Add(trayCheckEvery) // before the probe: a dev build on disk probes "" every time
-		if u.Box != nil {
-			// Beside the mode loop, not in it: a download mustn't hold up the mode. box's own
-			// update.lock keeps two from overlapping.
-			go u.updateBox(ctx)
-		}
 	}
+	parent := ctx
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
 	disk := u.onDisk(ctx)
@@ -143,6 +139,13 @@ func (u *trayUpdater) maintain(ctx context.Context, active bool) {
 	if disk != "" && disk != u.Tag {
 		u.Logf("update: %s is %s, not this process's %s: restarting into it", u.Exe, disk, u.Tag)
 		u.Restart()
+	}
+	// After the restart, which exits when it starts the new boxtray: that one runs box's check
+	// at its first tick, rather than this one killing a box half way through an install. Beside
+	// the mode loop, not in it, so a download can't hold up the mode, and not cancelled with it;
+	// box's own update.lock keeps two from overlapping.
+	if ask && u.Box != nil {
+		go u.updateBox(context.WithoutCancel(parent))
 	}
 }
 
@@ -186,8 +189,9 @@ func (u *trayUpdater) updateBox(ctx context.Context) {
 	}
 }
 
-// boxUpdateTimeout is a little over box's own 5 minutes for a check.
-const boxUpdateTimeout = 6 * time.Minute
+// boxUpdateTimeout is a little over box's own worst case: 5 minutes for the check, then a minute
+// for the skill sync.
+const boxUpdateTimeout = 7 * time.Minute
 
 func (u *trayUpdater) skip() string {
 	var p struct{ Skip string }

@@ -195,7 +195,10 @@ func (u *updater) auto(ctx context.Context) {
 	}
 	channel, hold, err := u.channel(ctx, s)
 	if err != nil {
-		return // the host's choice unread (WSL off, say): the next check tries again
+		// WSL off, say: the next check tries again. Said, so the tray's log tells it from
+		// "up to date".
+		fmt.Fprintf(u.Out, "box: can't read the host's update channel (%v); not checking this hour\n", err)
+		return
 	}
 	// Off still looks, for box status; Target says what installs, as for the tray and boxd.
 	var rel update.Release

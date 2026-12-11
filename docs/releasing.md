@@ -132,7 +132,8 @@ and `AGENT_BOX_NO_UPDATE=1` turns all of this off.
 - **box.exe** (`cmd/box/update.go`, `internal/update`). There's no daemon on the laptop. The
   check runs in `box mcp` and in `box app` (before it opens the window, then hourly in it), and
   on a host the tray's active enforcer runs it hourly as `box update --auto` with the `box.exe`
-  on PATH, logging what it says to `boxtray.log` (#552):
+  on PATH, logging what it says to `boxtray.log` (`boxtray-headless.log` for the headless
+  enforcer) (#552):
   - at start, then hourly, under `update.lock` with a stamp (`update.json`, beside the jobs
     folder in `%LOCALAPPDATA%\agent-box`), so all sessions together ask GitHub once an hour. It
     compares the release with the box on disk (its `--version`), since another session may
