@@ -19,7 +19,7 @@
 # Flags:
 #   --tailscale       install Tailscale and join it with $TS_AUTHKEY, then the tailnet certificate
 #                     and boxd. A host already on a tailnet gets these steps without the flag.
-#   --remote NAME     the client's name for this host (default pc, which box uses without BOX_REMOTE)
+#   --remote NAME     the client's name for this host (default pc, which box uses without a hosts.json)
 #   --host ADDR       the address clients reach this host at (default its tailnet name, else its main IP)
 #   --overflow        an overflow host (docs/overflow.md): a machine someone also uses, whose
 #                     runtime is off until a run wakes it. boxd gets "role": "overflow", there is
@@ -153,7 +153,7 @@ else
   free_gib=$(df -BG --output=avail /var/lib | awk 'NR==2 { sub("G", ""); print int($1) }')
   pool_gib=$(( free_gib * 8 / 10 )); [ "$pool_gib" -le 200 ] || pool_gib=200
   d_pool=${pool_gib}GiB
-  # A pool that exists keeps its size, whatever is free or asked for now.
+  # A pool made here before keeps its size, whatever is free or asked for now.
   pool_now=$(incus storage get default size 2>/dev/null || true)
   [[ ! $pool_now =~ ^[0-9]+GiB$ ]] || AGENTS_POOL_SIZE=$pool_now
   # The disk cap never exceeds the pool, so a full pool is a clear quota refusal, not ENOSPC.
@@ -257,7 +257,7 @@ EOF
     ]}
 EOF
   elif [ "$REMOTE" != pc ]; then
-    printf '  box uses the remote named pc unless BOX_REMOTE=%s is set for it.\n' "$REMOTE"
+    printf '  Then list it in the client'"'"'s agent-box/hosts.json (docs/box.md says where that is):\n    {"hosts": [{"name": "%s", "remote": "%s"}]}\n  With other hosts there, add this one beside them.\n' "$REMOTE" "$REMOTE"
   fi
   if [ "$WSL" -eq 1 ] && [ "$OVERFLOW" -eq 0 ]; then
     echo
