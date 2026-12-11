@@ -105,7 +105,8 @@ exit "$status"`, secs, Shq("exec 2>&4 3>&- 4>&-\n"+cmd))
 //
 // Before the exit code it writes <job>.times: the milliseconds the job waited
 // for the checkout, took to check it out, and ran the command, each measured
-// in the box around that step (#255).
+// in the box around that step (#255). The checkout's time includes waiting for
+// a fresh box's network (waitNetwork).
 //
 // With user, the command runs as the box's ubuntu user rather than root, so a
 // test that expects a permission error gets one instead of skipping itself
@@ -139,7 +140,7 @@ echo %[5]s > %[1]s/.box/%[3]s.checkout.tmp && mv %[1]s/.box/%[3]s.checkout.tmp %
    git fetch -q %[2]s.bundle refs/agent-box/%[4]s &&
    git checkout -q --force --detach FETCH_HEAD && git clean -fdq &&
    { ! git rev-parse -q --verify FETCH_HEAD^ >/dev/null || git reset -q --soft FETCH_HEAD^; }; then
-%[8]s  __box_t2=${EPOCHREALTIME//[!0-9]/}
+%[8]s%[11]s  __box_t2=${EPOCHREALTIME//[!0-9]/}
   (
     %[9]s
   ) 9>&-
@@ -152,11 +153,27 @@ fi
 rm -f %[2]s.bundle
 echo $code > %[2]s.exit.tmp && ln %[2]s.exit.tmp %[2]s.exit 2>/dev/null
 rm -f %[2]s.exit.tmp
-`, w, f, repo, ref, Shq(job), before, guard, after, run, failed)
+`, w, f, repo, ref, Shq(job), before, guard, after, run, failed,
+		waitNetwork("/etc/resolv.conf", "/run/systemd/resolve/resolv.conf"))
 	// The log is created before the job starts, so a follow that begins at
 	// once never sees "no job". The word after the script is its $0.
 	return JobPIDFn + fmt.Sprintf("mkdir -p %[1]s/.box && : > %[3]s.log && echo %[4]s > %[3]s.repo && { setsid nohup bash -lc %[2]s bash %[5]s >> %[3]s.log 2>&1 < /dev/null & } && [ -n \"$(jobpid %[3]s)\" ]",
 		w, Shq(inner), f, Shq(repo), Shq(payload))
+}
+
+// waitNetwork is the part of StartScript that holds the command until the box knows its DNS server
+// (#152). Incus calls a box running before systemd in it has an address, and a command that began
+// with a download failed about half a second too early. systemd-resolved writes the server to
+// uplink when the address arrives, so a box that is up already passes at once and nothing outside
+// is asked. A box whose resolv is a plain file, not systemd-resolved's link, doesn't wait. Without a network the
+// command starts anyway after 5 seconds: it may not need one.
+func waitNetwork(resolv, uplink string) string {
+	return fmt.Sprintf(`  __box_n=0
+  while [ -L %[1]s ] && ! grep -qs '^nameserver' %[2]s; do
+    if [ "$__box_n" -ge 50 ]; then echo "box: this box still has no network after 5s; starting anyway"; break; fi
+    __box_n=$((__box_n + 1)); sleep 0.1
+  done
+`, resolv, uplink)
 }
 
 // UserCache is where runs as ubuntu keep their caches. Root made the shared
