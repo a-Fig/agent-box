@@ -54,7 +54,8 @@ A release is a pushed tag `vX.Y.Z` on `main`, as in Murmur.
    only its commit and never updates itself, as in Murmur. The release checks that box and boxd
    say the tag before it publishes.
 4. `govulncheck` stops a release that reaches a known vulnerability. Its first run (2026-11-25)
-   found twelve in Go 1.27.1's standard library, so `go.mod` moved to 1.27.4.
+   found twelve in Go 1.27.1's standard library, so `go.mod` moved to 1.27.4. Newly listed ones
+   can stop a release that changed nothing: four in 1.27.4 did on 2026-12-10, fixed by 1.27.5.
 
 **Nightlies are automatic, stable releases are by hand** (Tyler, 2026-11-25).
 - A push to `main` that passes CI is tagged `vX.Y.Z-nightly.YYYYMMDD.N` and published as a
