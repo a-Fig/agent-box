@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/a-Fig/agent-box/internal/controller"
@@ -88,6 +89,18 @@ func (a *App) configuredHosts() ([]fleetHost, error) {
 	}
 	configDir := filepath.Join(dir, "agent-box")
 	return a.readHosts(filepath.Join(configDir, "hosts.json"), configDir)
+}
+
+// defaultHost takes the first Incus host in hosts.json as the default one when none there is the
+// usual remote, pc: a first host set up under its own name (#580). A hosts.json that can't be read
+// is reported by the commands that need it.
+func (a *App) defaultHost() {
+	hosts, _ := a.configuredHosts()
+	hosts = slices.DeleteFunc(hosts, func(h fleetHost) bool { return h.Kind != "" })
+	if len(hosts) == 0 || slices.ContainsFunc(hosts, func(h fleetHost) bool { return h.Remote == a.Remote }) {
+		return
+	}
+	a.Remote, a.Project = hosts[0].Remote, hosts[0].Project
 }
 
 // readHosts reads and checks the hosts.json at path; a relative token_file is in configDir.

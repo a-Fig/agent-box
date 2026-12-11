@@ -354,6 +354,21 @@ addr=$(incus config get core.https_address)
 [ -n "$addr" ] || { incus config set core.https_address "[::]:8443"; addr="[::]:8443"; }
 note "HTTPS API address: $addr"
 
+# The PC's distro has no Docker of its own.
+if [ "$WSL" -eq 0 ]; then
+  step "Network for boxes beside Docker"
+  install -m 0644 "$HERE/systemd/agent-box-docker-forward.service" /etc/systemd/system/
+  systemctl daemon-reload
+  # Started with Docker, so one installed later is covered too.
+  systemctl enable agent-box-docker-forward.service >/dev/null 2>&1
+  if systemctl is-active --quiet docker.service; then
+    systemctl restart agent-box-docker-forward.service
+    note "Docker runs here: boxes' traffic is let through its firewall rules"
+  else
+    note "no Docker running here: the rules are added if one starts"
+  fi
+fi
+
 # ---------------------------------------------------------------- project
 step "Project '$PROJECT'"
 # features.profiles=true: the project has its own profiles. Incus refuses restricted=true on a
@@ -607,7 +622,8 @@ if [ "$BUILD_BASE" -eq 1 ]; then
     note "waiting for cloud-init (installs Go, Node, JDK, ...); this takes a few minutes"
     until incus exec "$builder" --project "$PROJECT" -- true >/dev/null 2>&1; do sleep 2; done
     incus exec "$builder" --project "$PROJECT" -- cloud-init status --wait --long \
-      || die "cloud-init failed in $builder; see: incus exec $builder --project $PROJECT -- cat /var/log/agent-box-provision.log"
+      || { incus exec "$builder" --project "$PROJECT" -- tail -n 15 /var/log/agent-box-provision.log || true
+           die "the image build failed in $builder (cloud-init); its whole log, as root: incus exec $builder --project $PROJECT -- cat /var/log/agent-box-provision.log"; }
     # A box is thrown away, so nothing in it updates itself or runs idle housekeeping: apt's
     # timers and unattended-upgrades hold the dpkg lock and change packages mid-job. Masked, not
     # just disabled, so no package postinst turns them back on. Kept: networkd, resolved, journald,
@@ -737,7 +753,8 @@ print(u.get("LoginName", "") if not d["Self"].get("Tags") else "")' 2>/dev/null 
       if [ -n "$owner" ]; then owners="[\"$owner\"]"; else owners="[]"; fi
       role=""
       # Its own id and name on the page and in the fleet: boxd's default is the PC's.
-      [ "$OVERFLOW" -eq 0 ] || role=", \"role\": \"overflow\", \"machineId\": \"$REMOTE\", \"machineName\": \"$REMOTE\""
+      [ "$REMOTE" = pc ] || role=", \"machineId\": \"$REMOTE\", \"machineName\": \"$REMOTE\""
+      [ "$OVERFLOW" -eq 0 ] || role="$role, \"role\": \"overflow\""
       printf '{"owners": %s, "listen": "127.0.0.1:7766"%s}\n' "$owners" "$role" > /etc/agent-box/boxd.json
       chmod 0644 /etc/agent-box/boxd.json
       [ -n "$owner" ] || note "WARNING: no tailnet login found; add owners to /etc/agent-box/boxd.json by hand"

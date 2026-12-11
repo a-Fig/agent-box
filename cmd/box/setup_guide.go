@@ -21,9 +21,9 @@ import (
 // The guided setup (#566): box setup with no arguments looks at this machine, asks what it should
 // do, does each step itself and proves it with a real run. A machine has roles, read from what is
 // installed rather than from a file of their own: it sends jobs when its agents have box's tools
-// and a host is connected, and it runs jobs when a host's parts are here. So far the guide sets up
-// the first (#576) and names the steps for the second. Each step checks before it acts, so running
-// it again repairs or goes on.
+// and a host is connected, and it runs jobs when a host's parts are here. The guide sets up the
+// first (#576), and the second on Linux (setup_host.go); on Windows it names the steps. Each step
+// checks before it acts, so running it again goes on.
 
 const (
 	provisionDocs = "https://github.com/a-Fig/agent-box/blob/main/provision/README.md"
@@ -46,18 +46,29 @@ type guide struct {
 	stdin   io.Reader
 	yes     bool   // the owner already said yes to each step
 	connect string // the host's connect line, given up front
-	oldPath bool   // this terminal's PATH is from before the incus client was installed
+	disk    int    // GB for a new host's boxes; 0 asks, or takes the default with yes
+	root    bool
+	facts   func(context.Context) (hostFacts, error)
+	// hostReady says whether a finished host setup is here.
+	hostReady func() bool
+	oldPath   bool // this terminal's PATH is from before the incus client was installed
 }
 
-// runGuide is box setup and box setup send.
+// runGuide is box setup, box setup send and box setup run.
 func runGuide(ctx context.Context, a *App, args []string, stdin io.Reader) int {
-	g := &guide{a: a, goos: runtime.GOOS, stdin: stdin}
-	send := len(args) > 0
-	if send {
-		fs := flag.NewFlagSet("box setup send", flag.ContinueOnError)
+	g := &guide{a: a, goos: runtime.GOOS, stdin: stdin, root: os.Geteuid() == 0, hostReady: func() bool { return runsJobs(runtime.GOOS) != "" },
+		facts: func(ctx context.Context) (hostFacts, error) { return readHostFacts(ctx, a.R) }}
+	only := ""
+	if len(args) > 0 {
+		only = args[0]
+		fs := flag.NewFlagSet("box setup "+only, flag.ContinueOnError)
 		fs.SetOutput(a.Err)
 		fs.Usage = func() { fmt.Fprint(a.Err, setupUsage) }
-		fs.StringVar(&g.connect, "connect", "", "the line the host's setup printed, in quotes")
+		if only == "send" {
+			fs.StringVar(&g.connect, "connect", "", "the line the host's setup printed, in quotes")
+		} else {
+			fs.IntVar(&g.disk, "disk", 0, "GB of disk boxes may use")
+		}
 		fs.BoolVar(&g.yes, "yes", false, "do every step without asking")
 		if fs.Parse(args[1:]) != nil || fs.NArg() != 0 {
 			return 2
@@ -68,7 +79,7 @@ func runGuide(ctx context.Context, a *App, args []string, stdin io.Reader) int {
 	}
 	var err error
 	if g.c, err = a.JoinConfig(io.Discard); err == nil {
-		err = g.run(ctx, send)
+		err = g.run(ctx, only)
 	}
 	if err != nil {
 		fmt.Fprintln(a.Err, "box:", err)
@@ -138,19 +149,23 @@ func (g *guide) ok(ctx context.Context, question string) (bool, error) {
 	}
 }
 
-func (g *guide) run(ctx context.Context, send bool) error {
+// run is the whole guide, or only the part named: send or run.
+func (g *guide) run(ctx context.Context, only string) error {
 	st, err := g.look(ctx)
 	if err != nil {
 		return err
 	}
-	if g.in == nil && !(send && g.yes) {
+	if g.in == nil && !(only != "" && g.yes) {
 		g.say("This machine (%s):", osName(g.goos))
 		g.roles(st)
 		g.nobody()
 		return nil
 	}
-	if send {
+	switch only {
+	case "send":
 		return g.sendJobs(ctx, st)
+	case "run":
+		return g.runJobs(ctx)
 	}
 	if _, err := g.c.LookPath("box"); err != nil {
 		g.say("box isn't on PATH in this terminal, so where this says box, type:\n  %s\n", g.c.Exe)
@@ -161,8 +176,8 @@ func (g *guide) run(ctx context.Context, send bool) error {
 What should it do?
   1  Send jobs   Its coding agents run tests and builds on your other machines. Takes a minute or two.
                  Each run copies the repo being worked in to the host, uncommitted files too.
-  2  Run jobs    It runs those jobs for your agents. %s
-  3  Both`, runJobsAbout(g.goos))
+  2  Run jobs    %s
+  3  Both`, g.runJobsAbout(st))
 	stop := st.joined()
 	if stop {
 		g.say("  4  Stop sending jobs   Takes box's tools out of the coding agents here.")
@@ -183,15 +198,9 @@ What should it do?
 		case s == "1":
 			return g.sendJobs(ctx, st)
 		case s == "2":
-			g.runJobs()
-			return nil
+			return g.runJobs(ctx)
 		case s == "3":
-			if err := g.sendJobs(ctx, st); err != nil {
-				return err
-			}
-			g.say("")
-			g.runJobs()
-			return nil
+			return g.both(ctx, st)
 		case s == "4" && stop:
 			return g.stopSending(ctx, st)
 		}
@@ -201,6 +210,9 @@ What should it do?
 
 func (g *guide) nobody() {
 	g.say("\nNobody can answer questions here, so nothing was changed. To set it up, run box setup in a\nterminal. Or, once this machine's owner has said yes:\n\n  box setup send --yes --connect '<the line the host's setup printed>'\n\n--connect isn't needed when a host is already connected.")
+	if g.goos == "linux" {
+		g.say("To make this machine a host: box setup run --yes")
+	}
 }
 
 // machineState is what the guide found here.
@@ -293,8 +305,9 @@ func (g *guide) remotes(ctx context.Context) (map[string][]string, error) {
 
 // runsJobs reads how this machine runs jobs from what a host's setup leaves on it.
 func runsJobs(goos string) string {
-	if goos == "linux" && isFile("/etc/agent-box/boxd.json") {
-		return "yes, it is a host"
+	// The reaper's timer is near the end of setup-host.sh, so a setup that stopped halfway isn't one.
+	if goos == "linux" && isFile("/etc/systemd/system/agent-box-reaper.timer") {
+		return "yes, always ready"
 	}
 	dir, err := agentBoxConfigDir()
 	if goos != "windows" || err != nil {
@@ -673,6 +686,14 @@ func (g *guide) prove(ctx context.Context, host string) (proved bool, err error)
 	switch {
 	case err == nil && r.Code == 0 && strings.Contains(out.String(), "hello from your box"):
 		g.say("It worked: the job ran on %s and answered in %s.", where, time.Since(start).Round(time.Second))
+		// Kept, it would hold most of a small host's room for half an hour.
+		on := &a
+		if r.fleetHost != nil {
+			on = a.jobHostApp(*r.fleetHost)
+		}
+		if r.fleetHost == nil || r.fleetHost.Kind == "" {
+			on.incusOK(ctx, "delete", on.target(r.Box), "--force")
+		}
 		return true, nil
 	case r.Code == exitPaused:
 		g.say("It couldn't start now:\n  %s\nbox hosts shows how each host answers. Check again later with: box setup", endLine(errb.String()))
@@ -696,21 +717,63 @@ func (g *guide) stopSending(ctx context.Context, st machineState) error {
 	return nil
 }
 
-func runJobsAbout(goos string) string {
-	switch goos {
-	case "linux":
-		return "Needs 6 GB RAM and 75 GB free.\n                 You run the steps yourself for now; box shows them."
-	case "windows":
-		return "Needs 75 GB free and administrator approval.\n                 You run the steps yourself for now; box shows them."
+func (g *guide) runJobsAbout(st machineState) string {
+	if g.goos == "linux" && st.runs != "" {
+		return "Set up here already. Choose it to connect one more machine that sends jobs."
 	}
-	return "Not possible on " + osName(goos) + ": boxes need Linux, or Windows with WSL."
-}
-
-// runJobs names today's steps, until setup does them (#566).
-func (g *guide) runJobs() {
 	switch g.goos {
 	case "linux":
-		g.say("To run jobs here, on Ubuntu or Debian with Linux 6.12 or newer (about 10 minutes):\n\n  box setup files agent-box-host && sudo agent-box-host/setup-host.sh --build-base\n\nIt ends with a line. On each machine that sends jobs: box setup send --connect '<that line>'\nThe details: %s", provisionDocs)
+		return "It runs those jobs for your agents. Takes 3 to 10 minutes; needs sudo, 6 GB of RAM\n                 and 75 GB of free disk."
+	case "windows":
+		return "It runs those jobs for your agents. Needs 75 GB free and administrator approval.\n                 You run the steps yourself for now; box shows them."
+	}
+	return "Not possible on " + osName(g.goos) + ": boxes need Linux, or Windows with WSL."
+}
+
+// runJobs makes this machine a host and gives the line that connects another to it.
+func (g *guide) runJobs(ctx context.Context) error {
+	if g.goos != "linux" {
+		g.hostSteps()
+		return nil
+	}
+	line, err := g.makeHost(ctx)
+	if err != nil {
+		return err
+	}
+	g.say("\nDone. This machine runs jobs, for the machines you connect to it. On one that sends jobs, run this\n(it works once, and box setup here makes another):\n\n  box setup send --connect '%s'", line)
+	return nil
+}
+
+// both makes this machine a host and sends its own agents' jobs to it. Where box can't make it a
+// host, sending comes first, since that part it can do.
+func (g *guide) both(ctx context.Context, st machineState) error {
+	if g.goos != "linux" {
+		if err := g.sendJobs(ctx, st); err != nil {
+			return err
+		}
+		g.say("")
+		g.hostSteps()
+		return nil
+	}
+	line, err := g.makeHost(ctx)
+	if err != nil {
+		return err
+	}
+	g.say("\nThis machine runs jobs now. Next, its own agents.")
+	g.connect = line
+	if st, err = g.look(ctx); err != nil { // the host setup brought the incus client
+		return err
+	}
+	if err := g.sendJobs(ctx, st); err != nil {
+		return err
+	}
+	g.say("To let another machine send jobs here: box setup, then 2")
+	return nil
+}
+
+// hostSteps names the steps where setup doesn't do them yet (#566).
+func (g *guide) hostSteps() {
+	switch g.goos {
 	case "windows":
 		g.say("To run jobs here, get the scripts with\n\n  box setup files agent-box-host\n\nthen open an administrator PowerShell in that folder, let it run them in that window with\n\n  Set-ExecutionPolicy -Scope Process RemoteSigned\n\nand follow one of these:\n\n  A gaming PC or a spare machine, always ready, with a tray icon to take it back:\n    %s\n  A laptop you use yourself, which runs jobs only when one needs it:\n    %s\n\nThe first ends with a line. On each machine that sends jobs: box setup send --connect '<that line>'\nThe second has a few steps of its own after that; its page has them.", provisionDocs, overflowDocs)
 	default:

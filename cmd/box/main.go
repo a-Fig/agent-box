@@ -49,6 +49,7 @@ const usage = `usage:
   box setup send [--connect '<line>'] [--yes]
                                             only the part that sends jobs; --connect takes the line the
                                             host's setup printed, --yes answers every question
+  box setup run [--disk <GB>] [--yes]       only the part that makes this Linux machine a host
   box setup files <folder>                  write the scripts that make a machine a host; runs nothing
   box setup modal --token-in <file|-> [--cap 25] [--max-concurrent 4] [--max-timeout 1h]
           [--mode function|sandbox] [--keep 5m] [--name modal] [--endpoint URL] [--dry-run]
@@ -128,7 +129,7 @@ box setup is for people, not agents, except box setup send --yes after the
 machine's owner agreed. modal and cloudflare explain what the service costs,
 deploy it with your modal or wrangler login, and read secrets only from a file
 or stdin. --dry-run prints the plan and config changes. See docs/cloud.md.
-Settings: BOX_REMOTE (pc), BOX_PROJECT (agents), BOX_IMAGE (agent-base).
+Settings: BOX_REMOTE (pc, or the first host in hosts.json without one), BOX_PROJECT (agents), BOX_IMAGE (agent-base).
 `
 
 // usageText is usage with the size table filled in.

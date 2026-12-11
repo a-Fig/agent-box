@@ -83,7 +83,7 @@ func newGuide(t *testing.T, answers string) (*guide, *guideWorld, *bytes.Buffer)
 	a, out := testApp(w.fakePC)
 	a.R = w
 	in := strings.NewReader(answers)
-	g := &guide{a: a, goos: "linux", in: bufio.NewReader(in), stdin: in}
+	g := &guide{a: a, goos: "linux", in: bufio.NewReader(in), stdin: in, hostReady: func() bool { return false }}
 	g.c = joinConfig{
 		R: w, Home: home, Exe: filepath.Join(home, "bin", "box"), Out: out,
 		LookPath: func(name string) (string, error) {
@@ -107,7 +107,7 @@ func mustContain(t *testing.T, out string, want ...string) {
 
 func TestGuideSendsJobsFromStartToFinish(t *testing.T) {
 	g, w, out := newGuide(t, "1\n"+testConnect+"\ny\n")
-	if err := g.run(context.Background(), false); err != nil {
+	if err := g.run(context.Background(), ""); err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
 	if len(w.added) != 1 || strings.Join(w.added[0].Args, " ") != "remote add pc https://pc.example.test:8443 --token tok-secret --project agents" || w.fprs[0] != testFpr {
@@ -129,7 +129,7 @@ func TestGuideSendsJobsFromStartToFinish(t *testing.T) {
 	// Again: everything is there, so nothing is asked or added and it is proved again.
 	out.Reset()
 	g.in = bufio.NewReader(strings.NewReader("1\n"))
-	if err := g.run(context.Background(), false); err != nil {
+	if err := g.run(context.Background(), ""); err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
 	mustContain(t, out.String(), "Hosts already connected: pc", "Claude Code already has box's tools", "4  Stop sending jobs", "It worked")
@@ -140,7 +140,7 @@ func TestGuideSendsJobsFromStartToFinish(t *testing.T) {
 	// And undone.
 	out.Reset()
 	g.in = bufio.NewReader(strings.NewReader("4\n"))
-	if err := g.run(context.Background(), false); err != nil || w.agents.has("claude") {
+	if err := g.run(context.Background(), ""); err != nil || w.agents.has("claude") {
 		t.Fatalf("leave: %v\n%s", err, out)
 	}
 	mustContain(t, out.String(), "no longer have box's tools")
@@ -150,24 +150,23 @@ func TestGuideChangesNothingWithoutAnAnswer(t *testing.T) {
 	for name, c := range map[string]struct {
 		answers string
 		noTTY   bool
-		send    bool
+		only    string
 		wantErr bool
 		want    string
 	}{
-		"enter":            {answers: "\n", want: "Nothing was changed."},
-		"input ended":      {answers: "", want: "box setup send --yes --connect"},
-		"no terminal":      {noTTY: true, want: "box setup send --yes --connect"},
-		"send, no --yes":   {noTTY: true, send: true, want: "nothing was changed"},
-		"no connect line":  {answers: "1\n\n", wantErr: true, want: "Which machine should run the jobs?"},
-		"a wrong one":      {answers: "1\nhello\n", wantErr: true, want: "That isn't a connect line"},
-		"run jobs, so far": {answers: "2\n", want: "setup-host.sh --build-base"},
+		"enter":           {answers: "\n", want: "Nothing was changed."},
+		"input ended":     {answers: "", want: "box setup send --yes --connect"},
+		"no terminal":     {noTTY: true, want: "box setup send --yes --connect"},
+		"send, no --yes":  {noTTY: true, only: "send", want: "nothing was changed"},
+		"no connect line": {answers: "1\n\n", wantErr: true, want: "Which machine should run the jobs?"},
+		"a wrong one":     {answers: "1\nhello\n", wantErr: true, want: "That isn't a connect line"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			g, w, out := newGuide(t, c.answers)
 			if c.noTTY {
 				g.in = nil
 			}
-			if err := g.run(context.Background(), c.send); (err != nil) != c.wantErr {
+			if err := g.run(context.Background(), c.only); (err != nil) != c.wantErr {
 				t.Errorf("error %v", err)
 			}
 			mustContain(t, out.String(), c.want)
@@ -181,7 +180,7 @@ func TestGuideChangesNothingWithoutAnAnswer(t *testing.T) {
 func TestGuideWithoutATerminal(t *testing.T) {
 	g, w, out := newGuide(t, "")
 	g.in, g.yes, g.connect = nil, true, testConnect
-	if err := g.run(context.Background(), true); err != nil {
+	if err := g.run(context.Background(), "send"); err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
 	if len(w.added) != 1 || !w.agents.has("claude") {
@@ -190,7 +189,7 @@ func TestGuideWithoutATerminal(t *testing.T) {
 
 	g, _, _ = newGuide(t, "")
 	g.in, g.yes = nil, true
-	if err := g.run(context.Background(), true); err == nil || !strings.Contains(err.Error(), "--connect") {
+	if err := g.run(context.Background(), "send"); err == nil || !strings.Contains(err.Error(), "--connect") {
 		t.Errorf("no host and no line: %v", err)
 	}
 }
@@ -198,14 +197,14 @@ func TestGuideWithoutATerminal(t *testing.T) {
 func TestGuideInstallsTheClientOnlyAfterAYes(t *testing.T) {
 	g, w, out := newGuide(t, "1\nn\n")
 	w.path["incus"], w.path["apt-get"] = false, true
-	if err := g.run(context.Background(), false); err == nil || len(w.ran) != 0 {
+	if err := g.run(context.Background(), ""); err == nil || len(w.ran) != 0 {
 		t.Fatalf("said no, ran %q, error %v", w.ran, err)
 	}
 	mustContain(t, out.String(), "the incus command-line client (not Incus itself)", "apt-get install -y incus-client")
 
 	g, w, out = newGuide(t, "1\ny\n"+testConnect+"\ny\n")
 	w.path["incus"], w.path["apt-get"] = false, true
-	if err := g.run(context.Background(), false); err != nil || len(w.ran) != 1 {
+	if err := g.run(context.Background(), ""); err != nil || len(w.ran) != 1 {
 		t.Fatalf("ran %q, error %v\n%s", w.ran, err, out)
 	}
 	mustContain(t, out.String(), "The incus client is installed.", "It worked")
@@ -213,7 +212,7 @@ func TestGuideInstallsTheClientOnlyAfterAYes(t *testing.T) {
 	// No package manager it knows.
 	g, w, _ = newGuide(t, "1\n")
 	w.path["incus"] = false
-	if err := g.run(context.Background(), false); err == nil || !strings.Contains(err.Error(), "linuxcontainers.org") {
+	if err := g.run(context.Background(), ""); err == nil || !strings.Contains(err.Error(), "linuxcontainers.org") {
 		t.Errorf("error %v", err)
 	}
 }
@@ -278,7 +277,7 @@ func TestGuideSameCommandTwice(t *testing.T) {
 		g, w, out := newGuide(t, "")
 		g.in, g.yes, g.connect = nil, true, strings.Replace(testConnect, "add pc", "add "+name, 1)
 		for range 2 {
-			if err := g.run(context.Background(), true); err != nil {
+			if err := g.run(context.Background(), "send"); err != nil {
 				t.Fatalf("%s: %v\n%s", name, err, out)
 			}
 		}
@@ -297,7 +296,7 @@ func TestGuideSameCommandTwice(t *testing.T) {
 			g.roles(st)
 			mustContain(t, out.String(), "lab is in hosts.json, but not connected here")
 		}
-		if err := g.run(context.Background(), true); err != nil {
+		if err := g.run(context.Background(), "send"); err != nil {
 			t.Fatalf("%s: %v\n%s", name, err, out)
 		}
 		if hosts, err := g.a.configuredHosts(); err != nil || len(hosts) > 1 {
@@ -318,7 +317,7 @@ func TestGuideFindsWingetsIncusOffPath(t *testing.T) {
 	t.Setenv("LOCALAPPDATA", local)
 	t.Setenv("PATH", os.Getenv("PATH"))
 	g.goos, g.in, g.yes, g.connect, w.path["incus"] = "windows", nil, true, testConnect, false
-	if err := g.run(context.Background(), true); err != nil || len(w.ran) != 0 {
+	if err := g.run(context.Background(), "send"); err != nil || len(w.ran) != 0 {
 		t.Fatalf("ran %q, error %v\n%s", w.ran, err, out)
 	}
 	if !strings.HasPrefix(os.Getenv("PATH"), dir) {
@@ -334,7 +333,7 @@ func TestGuideStopsOnCtrlC(t *testing.T) {
 	g.in = bufio.NewReader(never)
 	ctx, cancel := context.WithCancel(context.Background())
 	time.AfterFunc(50*time.Millisecond, cancel)
-	if err := g.run(ctx, false); err == nil || !strings.Contains(err.Error(), "stopped") {
+	if err := g.run(ctx, ""); err == nil || !strings.Contains(err.Error(), "stopped") {
 		t.Errorf("error %v\n%s", err, out)
 	}
 }
@@ -352,7 +351,7 @@ func TestGuideProof(t *testing.T) {
 	// No room or My PC: connected all the same.
 	g, w, out := newGuide(t, "1\ny\n")
 	w.remotes["pc"], w.mode = testAddr, "mypc"
-	if err := g.run(context.Background(), false); err != nil {
+	if err := g.run(context.Background(), ""); err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
 	mustContain(t, out.String(), "It couldn't start now", "Set up, but the check didn't run a job", "yes: Claude Code can use pc")
@@ -360,7 +359,7 @@ func TestGuideProof(t *testing.T) {
 	// A job that fails is a failure.
 	g, w, _ = newGuide(t, "1\ny\n")
 	w.remotes["pc"], w.exit, w.log = testAddr, "1", "cat: broken\n"
-	if err := g.run(context.Background(), false); err == nil || !strings.Contains(err.Error(), "the check job failed") {
+	if err := g.run(context.Background(), ""); err == nil || !strings.Contains(err.Error(), "the check job failed") {
 		t.Errorf("error %v", err)
 	}
 }
@@ -371,7 +370,7 @@ func TestGuideWithoutAgents(t *testing.T) {
 	if err := os.RemoveAll(filepath.Join(w.home, ".claude")); err != nil {
 		t.Fatal(err)
 	}
-	if err := g.run(context.Background(), false); err != nil {
+	if err := g.run(context.Background(), ""); err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
 	mustContain(t, out.String(), "No Claude Code, Codex or Antigravity was found", `"mcp"`, "It worked")

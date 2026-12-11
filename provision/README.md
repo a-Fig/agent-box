@@ -6,6 +6,8 @@ A machine needs no checkout for them: `box` carries the ones that set up a host,
 
 ## A Linux server
 
+`box setup` does this section for the owner, from the scripts it carries (#580). What follows is the same by hand.
+
 Ubuntu or Debian with Linux 6.12 or newer (Incus 7.x's minimum; Ubuntu 24.04 gets it from `linux-generic-hwe-24.04`, Debian 13 ships it), systemd, and no Incus or one whose `default` pool is btrfs and whose `incusbr0` is a managed bridge. As root, from a checkout (or with the folder `box setup files` wrote in place of `provision`):
 
 ```sh
