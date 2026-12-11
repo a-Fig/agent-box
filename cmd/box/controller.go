@@ -21,7 +21,7 @@ type controllerConfig struct {
 	URL       string `json:"url"`
 	TokenFile string `json:"token_file"`
 	// PreviousURL is the manager this one replaced, until box setup carry has copied the
-	// cloud pause and host notes from it (setup_carry.go).
+	// cloud pause, tier list and host notes from it (setup_carry.go).
 	PreviousURL string `json:"previous_url,omitempty"`
 }
 
@@ -66,6 +66,12 @@ func configuredController() (*controllerConfig, string, error) {
 		return nil, "", fmt.Errorf("%s: token_file %s is empty", path, cfg.TokenFile)
 	}
 	return &cfg, token, nil
+}
+
+// hostTokenPath is the controller's host token on this laptop: setup keeps it beside the client
+// token, which controller.json's token_file names and which needn't be beside controller.json.
+func hostTokenPath(clientTokenFile string) string {
+	return filepath.Join(filepath.Dir(clientTokenFile), "controller-host-token")
 }
 
 type roundTripFunc func(*http.Request) (*http.Response, error)

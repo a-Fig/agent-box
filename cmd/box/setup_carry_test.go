@@ -3,8 +3,10 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -35,8 +37,22 @@ func managers(m map[string]http.Handler) func(*http.Request) (*http.Response, er
 	}
 }
 
-// carryFixture is a laptop whose controller.json names oldManager, which holds a cloud pause
-// and notes for two hosts.
+// answering is h, but every route that starts with prefix answers status: 404 is a manager
+// from before the route, 500 one that can't read what it keeps.
+func answering(h http.Handler, prefix string, status int) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, prefix) {
+			http.Error(w, `{"error":"refused","message":"Can't answer that."}`, status)
+			return
+		}
+		h.ServeHTTP(w, r)
+	})
+}
+
+var oldTiers = map[string]int{"pc": 10, "modal": 5}
+
+// carryFixture is a laptop whose controller.json names oldManager, which holds a cloud pause,
+// a tier list and notes for two hosts.
 func carryFixture(t *testing.T) (dir string, old *controller.MemServer, a *App, out *bytes.Buffer) {
 	t.Helper()
 	dir = setupConfigDir(t)
@@ -58,6 +74,9 @@ func carryFixture(t *testing.T) (dir string, old *controller.MemServer, a *App, 
 	if _, err := a.managerClient(oldManager, "host-secret").SetCloudPause(ctx, true, "tyler"); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := a.managerClient(oldManager, "host-secret").PutPriorities(ctx, oldTiers, "tyler"); err != nil {
+		t.Fatal(err)
+	}
 	c := a.managerClient(oldManager, "client-secret")
 	must := func(_ controller.HostNotes, err error) {
 		t.Helper()
@@ -70,6 +89,49 @@ func carryFixture(t *testing.T) (dir string, old *controller.MemServer, a *App, 
 	must(c.AppendNote(ctx, "pc", controller.AppendNoteRequest{By: "tyler", Text: "New fan."}))
 	must(c.AppendNote(ctx, "srv", controller.AppendNoteRequest{By: "tyler", Text: "Old note about srv."}))
 	return dir, old, a, out
+}
+
+// Tokens kept away from controller.json are the ones setup keeps and the carry opens both
+// managers with: new ones would lock every host out, and the carry out of the old manager.
+func TestSetupManagerThenCarryWithTokensElsewhere(t *testing.T) {
+	dir, _, a, out := carryFixture(t)
+	elsewhere := t.TempDir()
+	for _, f := range []string{"controller-client-token", "controller-host-token"} {
+		if err := os.Rename(filepath.Join(dir, f), filepath.Join(elsewhere, f)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	controllerPath := filepath.Join(dir, "controller.json")
+	cfg, _ := json.Marshal(controllerConfig{URL: oldManager, TokenFile: filepath.Join(elsewhere, "controller-client-token")})
+	if err := os.WriteFile(controllerPath, cfg, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if code := run(ctx, a, []string{"setup", "manager", "--url", newManager}, nil); code != 0 {
+		t.Fatalf("setup manager: exit %d: %s", code, out)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "controller-client-token")); !os.IsNotExist(err) {
+		t.Fatalf("setup made a second client token (%v)", err)
+	}
+	got, token, err := configuredController()
+	if err != nil || token != "client-secret" || got.URL != newManager {
+		t.Fatalf("controller.json: %+v, %v", got, err)
+	}
+	fresh := &controller.MemServer{HostToken: "host-secret", ClientToken: "client-secret"}
+	old := a.HTTP
+	a.HTTP = func(req *http.Request) (*http.Response, error) {
+		if "https://"+req.URL.Host == newManager {
+			return managers(map[string]http.Handler{newManager: fresh})(req)
+		}
+		return old(req)
+	}
+	out.Reset()
+	if code := run(ctx, a, []string{"setup", "carry"}, nil); code != 0 {
+		t.Fatalf("carry: exit %d: %s", code, out)
+	}
+	if f, err := a.managerClient(newManager, "client-secret").Fleet(ctx); err != nil || !f.CloudPause.Paused || len(f.Priorities.Hosts) != len(oldTiers) {
+		t.Fatalf("carried %+v, %v", f, err)
+	}
 }
 
 // Moving to a host-run manager: setup records the old one, cloud launches stop until the
@@ -129,6 +191,9 @@ func TestSetupManagerThenCarry(t *testing.T) {
 	if p, _ := nc.CloudPause(ctx); p.Paused {
 		t.Fatal("the dry run set the pause")
 	}
+	if f, _ := nc.Fleet(ctx); len(f.Priorities.Hosts) != 0 {
+		t.Fatalf("the dry run wrote the tier list: %+v", f.Priorities)
+	}
 	if n, _ := nc.HostNotes(ctx, "pc"); n.Rev != 0 {
 		t.Fatalf("the dry run wrote notes: %+v", n)
 	}
@@ -142,6 +207,9 @@ func TestSetupManagerThenCarry(t *testing.T) {
 	}
 	if p, _ := nc.CloudPause(ctx); !p.Paused || p.By != "tyler" {
 		t.Fatalf("pause on the new manager: %+v", p)
+	}
+	if f, _ := nc.Fleet(ctx); !maps.Equal(f.Priorities.Hosts, oldTiers) || f.Priorities.By != "tyler" {
+		t.Fatalf("tier list on the new manager: %+v", f.Priorities)
 	}
 	pc, _ := nc.HostNotes(ctx, "pc")
 	if pc.Prose == nil || pc.Prose.Text != "The gaming PC." || pc.Prose.By != "tyler" {
@@ -161,8 +229,8 @@ func TestSetupManagerThenCarry(t *testing.T) {
 		t.Errorf("srv's notes on the new manager were touched: %+v", srv)
 	}
 	for _, want := range []string{
-		"cloud pause: carried", "notes for pc: prose, 2 specs, 2 log entries carried",
-		"notes for srv: the new manager has its own, which stay (1 log entry not carried)",
+		"cloud pause: carried", "tier list: 2 hosts carried", "notes for pc: prose, 2 specs, 2 log entries carried",
+		"notes for srv: the new manager already has some, which stay as they are.",
 		"Not carried, and not needed", "Not pushing to " + newManager + " now: srv.",
 	} {
 		if !strings.Contains(out.String(), want) {
@@ -182,6 +250,80 @@ func TestSetupManagerThenCarry(t *testing.T) {
 	out.Reset()
 	if code := run(ctx, a, []string{"setup", "carry"}, nil); code != 0 || !strings.Contains(out.String(), "Nothing to carry") {
 		t.Fatalf("a second carry: exit %d: %s", code, out.String())
+	}
+}
+
+// The tier list is never overwritten, and whatever happens to it, the pause is carried (#544).
+func TestCarryTierList(t *testing.T) {
+	own := map[string]int{"srv": 1}
+	for name, tc := range map[string]struct {
+		have         map[string]int // on the new manager
+		oldIs, newIs int            // what /v1/fleet answers, when not the list
+		refuse       bool           // the new manager refuses the host token
+		done         bool
+		want         map[string]int
+		line         string
+	}{
+		"the new one is empty":       {done: true, want: oldTiers, line: "tier list: 2 hosts carried."},
+		"the new one has its own":    {have: own, done: true, want: own, line: "tier list: the new manager has its own, which stays (2 hosts not carried)."},
+		"a second carry":             {have: oldTiers, done: true, want: oldTiers, line: "tier list: already on the new manager."},
+		"the old one is too old":     {oldIs: 404, done: true, line: "tier list: not set, so there is nothing to carry."},
+		"the new one is too old":     {newIs: 404, line: "tier list: NOT carried (2 hosts). The new manager's version is too old"},
+		"the old one can't read its": {oldIs: 500, line: "tier list: NOT carried: the old manager couldn't give it (controller HTTP 500"},
+		"the new one can't read its": {have: own, newIs: 500, want: own, line: "tier list: NOT carried (2 hosts): the new manager couldn't say whether it has one"},
+		"the write is refused":       {refuse: true, line: "tier list: NOT carried (controller HTTP 401"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, old, a, out := carryFixture(t)
+			ctx := context.Background()
+			next := &controller.MemServer{HostToken: "host-secret", ClientToken: "client-secret"}
+			a.HTTP = managers(map[string]http.Handler{newManager: next})
+			if tc.have != nil {
+				if _, err := a.managerClient(newManager, "host-secret").PutPriorities(ctx, tc.have, "someone"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var from, to http.Handler = old, next
+			if tc.oldIs != 0 {
+				from = answering(old, "/v1/fleet", tc.oldIs)
+			}
+			if tc.newIs != 0 {
+				to = answering(next, "/v1/fleet", tc.newIs)
+			}
+			a.HTTP = managers(map[string]http.Handler{oldManager: from, newManager: to})
+			end := managerEnd{URL: newManager, ClientToken: "client-secret", HostToken: "host-secret"}
+			if tc.refuse {
+				end.HostToken = "wrong"
+			}
+			done := a.carryManager(ctx, out, managerEnd{URL: oldManager, ClientToken: "client-secret"}, end, false)
+			if done != tc.done || !strings.Contains(out.String(), tc.line) {
+				t.Errorf("done %v, want %v with %q:\n%s", done, tc.done, tc.line, out.String())
+			}
+			a.HTTP = managers(map[string]http.Handler{newManager: next})
+			f, err := a.managerClient(newManager, "client-secret").Fleet(ctx)
+			if err != nil || !maps.Equal(f.Priorities.Hosts, tc.want) {
+				t.Errorf("tier list on the new manager: %v (%v), want %v", f.Priorities.Hosts, err, tc.want)
+			}
+			if !tc.refuse && !f.CloudPause.Paused { // a refused token can't set the pause either
+				t.Error("the pause wasn't carried")
+			}
+		})
+	}
+}
+
+// A manager on v0.2.0 has the pause but neither the tier list nor notes: its pause is carried.
+func TestCarryFromBeforeNotes(t *testing.T) {
+	_, old, a, out := carryFixture(t)
+	ctx := context.Background()
+	next := &controller.MemServer{HostToken: "host-secret", ClientToken: "client-secret"}
+	v020 := answering(answering(old, "/v1/fleet", http.StatusNotFound), "/v1/notes", http.StatusNotFound)
+	a.HTTP = managers(map[string]http.Handler{oldManager: v020, newManager: next})
+	if !a.carryManager(ctx, out, managerEnd{URL: oldManager, ClientToken: "client-secret"},
+		managerEnd{URL: newManager, ClientToken: "client-secret", HostToken: "host-secret"}, false) {
+		t.Errorf("not done:\n%s", out.String())
+	}
+	if p, _ := a.managerClient(newManager, "client-secret").CloudPause(ctx); !p.Paused {
+		t.Errorf("the pause wasn't carried:\n%s", out.String())
 	}
 }
 
@@ -263,6 +405,9 @@ func TestSetupCloudflareCarries(t *testing.T) {
 	nc := a.managerClient(worker, next.ClientToken)
 	if p, _ := nc.CloudPause(ctx); !p.Paused {
 		t.Errorf("the pause wasn't carried to the Worker:\n%s", out.String())
+	}
+	if f, _ := nc.Fleet(ctx); !maps.Equal(f.Priorities.Hosts, oldTiers) {
+		t.Errorf("tier list on the Worker: %+v", f.Priorities)
 	}
 	if pc, _ := nc.HostNotes(ctx, "pc"); pc.Prose == nil || len(pc.Log) != 2 {
 		t.Errorf("pc's notes on the Worker: %+v", pc)

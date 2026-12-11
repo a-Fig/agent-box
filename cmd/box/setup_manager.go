@@ -110,8 +110,12 @@ func (a *App) setupManager(ctx context.Context, o managerSetup) error {
 		return err
 	}
 	controllerPath := filepath.Join(dir, "controller.json")
+	// The tokens controller.json names are the ones the hosts and the old manager have.
 	clientTokenFile := filepath.Join(dir, "controller-client-token")
-	hostTokenFile := filepath.Join(dir, "controller-host-token")
+	if cfg, _, err := configuredController(); err == nil && cfg != nil {
+		clientTokenFile = cfg.TokenFile
+	}
+	hostTokenFile := hostTokenPath(clientTokenFile)
 	out := a.Out
 	fmt.Fprint(out, managerCostText)
 	fmt.Fprintln(out)
@@ -148,7 +152,7 @@ func (a *App) setupManager(ctx context.Context, o managerSetup) error {
 		if len(missing) > 0 {
 			fmt.Fprintf(out, "1. make %s (32 random bytes each, mode 0600)\n", strings.Join(missing, " and "))
 		} else {
-			fmt.Fprintln(out, "1. keep the tokens already in", dir)
+			fmt.Fprintln(out, "1. keep the tokens already in", filepath.Dir(clientTokenFile))
 		}
 		fmt.Fprintf(out, "2. update %s:\n", controllerPath)
 		fmt.Fprint(out, lineDiff(before, after))
@@ -190,7 +194,8 @@ The tokens are in %s and
 Until the manager host is set up, box can't read the cloud pause, so cloud
 launches stop.
 On the manager host (for the PC, inside its agents distro), as root:
-  1. Copy both files to /etc/agent-box/, readable only by root (chmod 600).
+  1. Copy them to /etc/agent-box/ as controller-host-token and
+     controller-client-token, readable only by root (chmod 600).
   2. Merge this into /etc/agent-box/boxd.json, replacing any "controller"
      block, then systemctl restart agent-box-boxd. Its controller block
      publishes to itself over loopback (7766, or boxd.json's "listen" port).
@@ -207,8 +212,9 @@ Running box setup manager again keeps these tokens; delete them first to make ne
 		fmt.Fprintf(out, `
 The manager until now was %s. Leave it running, and once
 the new one answers (step 3) run: box setup carry
-It copies the cloud pause and host notes from the old manager and lists the
-hosts that don't push to the new one yet. Cloud launches stop until it has run.
+It copies the cloud pause, tier list and host notes from the old manager and
+lists the hosts that don't push to the new one yet. Cloud launches stop until
+it has run.
 `, previous)
 	}
 	return nil
