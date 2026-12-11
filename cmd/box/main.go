@@ -224,7 +224,7 @@ func run(ctx context.Context, a *App, args []string, stdin io.Reader) int {
 	case "run":
 		box := fs.String("box", "", "box to use (default: the repo's own box)")
 		host := fs.String("host", "", "run only on this configured host, never moved")
-		isNew := fs.Bool("new", false, fmt.Sprintf("use a throwaway box, kept up to %d minutes after the job for box pull; after the first %d, another run that needs the room can take it", int(endedKeep.Minutes()), int(jobrun.PullGrace.Minutes())))
+		isNew := fs.Bool("new", false, fmt.Sprintf("use a throwaway box, kept up to %d minutes (%d on an overflow host) after the job for box pull; after the first %d, another run that needs the room can take it", int(endedKeep.Minutes()), int(jobrun.OverflowKeep.Minutes()), int(jobrun.PullGrace.Minutes())))
 		fresh := fs.Bool("fresh", false, "launch a new throwaway without reusing an idle box")
 		ttl := fs.Duration("ttl", idleTTL, "initial lifetime of a --new box before the job starts")
 		timeout := fs.Duration("timeout", 0, "kill the command after this long (exit 124)")
