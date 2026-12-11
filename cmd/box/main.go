@@ -49,6 +49,7 @@ const usage = `usage:
   box setup send [--connect '<line>'] [--yes]
                                             only the part that sends jobs; --connect takes the line the
                                             host's setup printed, --yes answers every question
+  box setup files <folder>                  write the scripts that make a machine a host; runs nothing
   box setup modal --token-in <file|-> [--cap 25] [--max-concurrent 4] [--max-timeout 1h]
           [--mode function|sandbox] [--keep 5m] [--name modal] [--endpoint URL] [--dry-run]
                                             deploy the Modal cloud runner, cap its spend, add it to hosts.json
