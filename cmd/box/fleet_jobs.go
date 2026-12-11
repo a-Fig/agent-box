@@ -93,8 +93,9 @@ func (a *App) listJobs(ctx context.Context, box string) ([]JobInfo, error) {
 				return
 			}
 			if box == "" && !result.bare && !app.boxdDisabled {
-				wg.Go(func() {
-					queueCtx, cancel := context.WithTimeout(ctx, fleetProbeTimeout)
+				deadline, _ := hostCtx.Deadline()
+				wg.Go(func() { // hostCtx ends with the box reads, so only its deadline is shared
+					queueCtx, cancel := context.WithDeadline(ctx, deadline)
 					defer cancel()
 					result.queueJobs = app.listQueueJobs(queueCtx, host.DashboardURL)
 				})
