@@ -400,3 +400,39 @@ func TestRuntimeTheOwnerStartedIsNeverShutDown(t *testing.T) {
 		t.Fatalf("a runtime the owner restarted: %d questions, %d drains, %d stops", idles, drains, stops)
 	}
 }
+
+// Another waker takes this one's place only while it has no runtime to look after: the next one
+// would take that for its owner's, and never shut it down.
+func TestHandOverWaitsForTheWakersOwnRuntime(t *testing.T) {
+	now := time.Date(2026, 12, 10, 6, 0, 0, 0, time.UTC)
+	read := &fakeReader{up: true}
+	srv, _, _ := idleWaker(t, read, &now)
+	ctx := context.Background()
+	ran := 0
+	if srv.HandOver(func() { ran++ }) || ran != 0 {
+		t.Fatal("handed over while the runtime it started is up")
+	}
+	srv.idleTick(ctx, IdleAfter)
+	now = now.Add(IdleAfter)
+	srv.idleTick(ctx, IdleAfter) // shuts it down
+	if !srv.HandOver(func() { ran++ }) || ran != 1 {
+		t.Fatal("not handed over with the runtime down")
+	}
+	for name, set := range map[string]func(bool){
+		"a start under way":    func(v bool) { srv.starting = v },
+		"a shutdown under way": func(v bool) { srv.stopping = v },
+	} {
+		set(true)
+		if srv.HandOver(func() { ran++ }) {
+			t.Errorf("handed over during %s", name)
+		}
+		set(false)
+	}
+	// One its owner started isn't this waker's to shut down, so nothing is lost.
+	read.mu.Lock()
+	read.up = true
+	read.mu.Unlock()
+	if !srv.HandOver(func() { ran++ }) {
+		t.Error("not handed over while its owner's runtime is up")
+	}
+}

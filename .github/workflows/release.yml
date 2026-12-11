@@ -1,4 +1,4 @@
-# Pushing a tag like v0.3.0 publishes a release: box for Windows, Linux and macOS, the tray, boxd
+# Pushing a tag like v0.3.0 publishes a release: box for Windows, Linux and macOS, the tray, boxwake, boxd
 # and what installs boxd, with a SHA256SUMS file every updater checks its download against
 # (docs/releasing.md). Shaped like Murmur's release.yml.
 #
@@ -65,6 +65,7 @@ jobs:
           build darwin arm64 box-darwin-arm64 ./cmd/box
           build darwin amd64 box-darwin-amd64 ./cmd/box
           build windows amd64 boxtray-windows-amd64.exe ./cmd/boxtray -H=windowsgui
+          build windows amd64 boxwake-windows-amd64.exe ./cmd/boxwake
           build linux amd64 boxd-linux-amd64 ./cmd/boxd
           # As LF, whatever the checkout did, since they run in the distro.
           tr -d '\r' < provision/systemd/agent-box-boxd.service > dist/agent-box-boxd.service
@@ -86,7 +87,7 @@ jobs:
       - name: Check the binaries for known vulnerabilities
         run: |
           go install golang.org/x/vuln/cmd/govulncheck@v1.9.0
-          for bin in dist/box-* dist/boxtray-* dist/boxd-*; do
+          for bin in dist/box-* dist/boxtray-* dist/boxwake-* dist/boxd-*; do
             echo "govulncheck $bin"
             "$(go env GOPATH)/bin/govulncheck" -mode=binary "$bin"
           done

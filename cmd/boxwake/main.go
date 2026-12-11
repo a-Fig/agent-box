@@ -16,10 +16,12 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/a-Fig/agent-box/internal/update"
 	"github.com/a-Fig/agent-box/internal/version"
 	"github.com/a-Fig/agent-box/internal/wake"
 )
@@ -100,9 +102,22 @@ func main() {
 	cfgPath := flag.String("config", defaultConfigPath(), "config file")
 	logPath := flag.String("log", "", "append the log to this file instead of standard error")
 	showVersion := flag.Bool("version", false, "print the release and commit this boxwake was built from, and exit")
+	updateTo := flag.String("update", "", "install this release, like v0.3.0, in this boxwake's place, and exit")
+	replacing := flag.Bool(afterUpdate, false, "set by a boxwake that starts this one in its place")
 	flag.Parse()
 	if *showVersion {
 		fmt.Println(version.Text("boxwake", version.Get()))
+		return
+	}
+	if *updateTo != "" {
+		// By hand: AGENT_BOX_NO_UPDATE stops the hourly check, not this.
+		u, err := newSelfUpdater(version.Tag, func(f string, a ...any) { fmt.Printf("boxwake: "+f+"\n", a...) })
+		if err == nil {
+			err = u.Install(context.Background(), *updateTo)
+		}
+		if err != nil {
+			log.Fatalf("boxwake: -update %s: %v", *updateTo, err)
+		}
 		return
 	}
 	if *logPath != "" {
@@ -120,6 +135,10 @@ func main() {
 	read, err := newReader(cfg)
 	if err != nil {
 		log.Fatalf("boxwake: %v", err)
+	}
+	if !onlyWaker(cfg.Listen, *replacing) {
+		log.Printf("boxwake: another boxwake serves %s already: leaving it to that one", cfg.Listen)
+		return
 	}
 	if len(cfg.Owners) == 0 {
 		log.Printf("boxwake: %s names no owners, so nobody may ask", *cfgPath)
@@ -141,7 +160,39 @@ func main() {
 		idle = "idle shutdown after " + cfg.idleAfter.String()
 	}
 	log.Printf("boxwake: %s, distro %s, on %s, %s", version.Text("boxwake", version.Get()), cfg.Distro, cfg.Listen, idle)
+	updateItself(waker)
 	log.Fatalf("boxwake: %v", srv.Serve(listenWhenFree(cfg.Listen, listenRetry, log.Printf)))
+}
+
+// afterUpdate is the flag a waker passes to the one it starts in its place.
+const afterUpdate = "after-update"
+
+// updateItself keeps this boxwake on its channel's release, unless it is a dev build or
+// AGENT_BOX_NO_UPDATE is set.
+func updateItself(waker *wake.Server) {
+	if version.Tag == "" {
+		return
+	}
+	if update.EnvOff(os.Getenv(update.NoUpdateEnv)) {
+		log.Printf("boxwake: updates off (%s)", update.NoUpdateEnv)
+		return
+	}
+	u, err := newSelfUpdater(version.Tag, log.Printf)
+	if err != nil {
+		log.Printf("boxwake: updates off (%v)", err)
+		return
+	}
+	args := slices.DeleteFunc(slices.Clone(os.Args[1:]), func(a string) bool { return a == "-"+afterUpdate })
+	u.Restart = func() (err error) {
+		waker.HandOver(func() {
+			if err = startInPlace(u.Exe, append(args, "-"+afterUpdate)); err == nil {
+				log.Printf("boxwake: the %s on disk takes over from this %s", u.disk, u.Tag)
+				os.Exit(0)
+			}
+		})
+		return err
+	}
+	go u.watch(context.Background())
 }
 
 // listenRetry is how often the waker asks again for a port another program holds.

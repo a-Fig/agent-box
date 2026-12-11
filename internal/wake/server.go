@@ -471,6 +471,20 @@ func (s *Server) runStart() {
 	s.logf("boxwake: runtime ready %s after the start began", s.now().Sub(began).Round(time.Second))
 }
 
+// HandOver runs fn, which puts another waker in this one's place, unless this one has a runtime to
+// look after: one it started, is starting or is shutting down. The next waker would take such a
+// runtime for its owner's and never shut it down. No start begins while fn runs. It says whether
+// fn ran.
+func (s *Server) HandOver(fn func()) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.starting || s.stopping || s.ours {
+		return false
+	}
+	fn()
+	return true
+}
+
 // WatchIdle shuts a runtime this waker started down once it has held nothing for after,
 // until ctx ends. It asks every idlePoll while that runtime is up, and nothing otherwise.
 func (s *Server) WatchIdle(ctx context.Context, after time.Duration) {

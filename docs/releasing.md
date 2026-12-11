@@ -22,13 +22,14 @@ machine (#8), would multiply all of this.
 
 ## What ships
 
-There are four parts, on two machines. Each one updates itself.
+There are five parts. Each one updates itself.
 
 | Part | Runs on | Held open by | Updated by |
 |---|---|---|---|
 | `box.exe` (CLI, MCP server, hook, watcher) | laptop | every agent session's MCP server | `box` itself (below) |
 | box skill (`skills/box/SKILL.md`) | laptop, 3 agent configs | nothing | `box`, with the binary |
 | `boxtray.exe` (tray and headless enforcer) | PC, Windows | the tray, the `agent-box-enforcer` task | the tray itself |
+| `boxwake.exe` (an overflow host's waker, [overflow.md](overflow.md)) | an overflow host, Windows | its scheduled task | boxwake itself |
 | `boxd` and its systemd unit | PC, `agents` distro | systemd | a timer in the distro, through `install-boxd.sh` (#46) |
 
 The `agent-base` image changes rarely and takes minutes to rebuild. It stays manual
@@ -45,6 +46,7 @@ A release is a pushed tag `vX.Y.Z` on `main`, as in Murmur.
    - `box-windows-amd64.exe`, `box-linux-amd64`, `box-linux-arm64`, `box-darwin-arm64`,
      `box-darwin-amd64` (`install.sh` and `install.ps1` download these)
    - `boxtray-windows-amd64.exe`
+   - `boxwake-windows-amd64.exe` (#571)
    - `boxd-linux-amd64`
    - `agent-box-boxd.service`, `install-boxd.sh`
 3. The version is the tag, built in with `-X` (`version.Tag`). Each binary's `--version` says it
@@ -81,9 +83,11 @@ set on the dashboard's Settings, and boxd keeps it in the `agents` project as
 `user.agent-box.updates` (`off`, `nightly`, unset for stable). The tray's updater and
 `update-boxd.sh` read it at their hourly checks. The laptop's box has its own,
 `box update --channel off|stable|nightly`, in `update.json`, also set from Settings' This laptop
-row in box app. On a host (the tray keeps `host.json` beside `update.json`), box follows the
+row in box app. An overflow host's boxwake follows the box on its own machine, from the same
+`update.json`, and stable where there is none: reading the host's choice from Incus would start
+its distro (#571). On a host (the tray keeps `host.json` beside `update.json`), box follows the
 host's choice and hold while its own is unset; `box update --channel host` unsets it again.
-`AGENT_BOX_NO_UPDATE=1` wins over either, and the page says when it does. The tray, boxd and box
+`AGENT_BOX_NO_UPDATE=1` wins over either, and the page says when it does. The tray, boxwake, boxd and box
 pick their release with one rule, `update.Target` (`internal/update/channel.go`);
 `update-boxd.sh` asks the installed boxd for it (`boxd -update-target`). box on a laptop has no
 hold, so the rule gives its channel's release. If the choice can't be read, a check is skipped
@@ -166,6 +170,17 @@ and `AGENT_BOX_NO_UPDATE=1` turns all of this off.
   - `boxtray.exe --update <tag>` installs a release, nightly or test prerelease by hand, logging
     to `boxtray.log`. It is also the rollback: one older than the latest stable release pins, so
     the hourly check skips that release until a newer one (`boxtray-update.json`).
+- **boxwake.exe** (`cmd/boxwake/update.go`, #571). The waker checks hourly with the same steps,
+  keeping `boxwake.old.exe`, and looks at `boxwake.exe` once a minute. When that is another release
+  than its own, it starts the new one with `-after-update`, watches it for 2 s, and exits.
+  - It does so only while it has no runtime it started, is starting or is shutting down: a waker
+    never shuts down a distro another one started ([overflow.md](overflow.md#the-idle-shutdown)).
+    A request that arrives during those 2 s may go unanswered.
+  - The new process runs outside the scheduled task, so a logon would start a second waker. A
+    named mutex lets one serve an address: the task's leaves it to the one that runs.
+  - A new build that ends within the 2 s leaves the old one serving, which tries again in an hour.
+  - `boxwake -update <tag>` installs a release, nightly or test prerelease by hand, and pins as the
+    tray's does (`boxwake-update.json`).
 - **boxd.** An `agent-box-update.timer` in the distro runs `update-boxd.sh` 2 minutes after the
   distro starts, so a PC coming out of My PC updates early (#554), then hourly. It reads the
   host's channel and hold, has the installed boxd pick the release (`boxd -update-target`; a boxd
@@ -182,7 +197,8 @@ and `AGENT_BOX_NO_UPDATE=1` turns all of this off.
 
 - **No canary** (Tyler's simple-first rule, 2026-11-25): a stable tag by Tyler's hand is the
   guard. The 10-minute wait for boxd's health was dropped before it was built.
-- **Rollback.** `box update --rollback` swaps `.old` back in, and `boxtray.exe --update <tag>` installs an older tag. The hourly
+- **Rollback.** `box update --rollback` swaps `.old` back in, and `boxtray.exe --update <tag>` and
+  `boxwake -update <tag>` install an older tag. The hourly
   check then skips the release rolled back from until a newer one comes out.
 - **What the checksum proves.** It catches a damaged download. It doesn't prove who built the
   file, as in Murmur. The repo is public, and only Tyler and his agents can push tags.
