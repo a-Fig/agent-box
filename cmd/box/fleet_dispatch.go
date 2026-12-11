@@ -55,11 +55,14 @@ func (a *App) runDispatch(ctx context.Context, o RunOpts, sz mode.Size) (JobResu
 	}
 	if bypassFleet {
 		// --box goes straight to the default host; if hosts.json makes that an overflow host,
-		// it still takes no queued run (#439).
+		// it still takes no queued run (#439), and keeps its boxes as short a time (#561).
 		if slices.ContainsFunc(configured, func(h fleetHost) bool {
 			return h.overflow() && h.Kind == "" && h.Remote == a.Remote && h.Project == a.Project
 		}) {
 			o.Queue, o.overflow = false, true
+			lent := *a
+			lent.overflowHost = true
+			a = &lent
 		}
 		r, away, err := a.runOnHost(ctx, o, sz, nil, nil)
 		if away != nil && away.draining {

@@ -32,6 +32,15 @@ func IsDisallowedMetadata(err error) bool {
 // The host sets the expiry from the recorded job end.
 const EndedKeep = 30 * time.Minute
 
+// OverflowKeep is how long an overflow host keeps a box after its last job
+// ended, a throwaway and a repo box alike. An always-on host keeps a throwaway
+// EndedKeep and a repo box two hours, so the next run finds its checkout and
+// caches. An overflow host's runtime shuts down once its boxes are gone, so
+// every minute a finished box stays is a minute the owner's machine holds the
+// whole runtime's memory for nothing. Five minutes leaves time to pull a run's
+// files and to start the next run of a batch on the same box.
+const OverflowKeep = 5 * time.Minute
+
 // PullGrace is how long after its job ends a kept throwaway is safe from a launch or a queued
 // job that needs its room. An agent pulls its artifacts as soon as the result arrives, and the
 // queue took boxes within the minute, before the pull or its retry (#309). An idle repo box can

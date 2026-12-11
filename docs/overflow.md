@@ -417,8 +417,8 @@ after its last job ended, a throwaway and a repo box alike.
 - A second run inside the 5 minutes can reuse a repo box or a pooled throwaway, and the box gets
   a fresh 5 minutes when that run ends. The 5 minutes count from the last job to end on the box.
 - A run's files can be pulled for 5 minutes after it ends; its log and result stay in boxd's
-  history. `box` still says a finished box is kept "up to 30 minutes", which is wrong on an
-  overflow host until `box` reads the host's own figure.
+  history. `box run --new` and the pushed result say 5 minutes when `hosts.json` gives the host
+  the overflow role (#561). An older `box` says 30.
 - An expiry written by hand (`incus config set`) that is no later than the always-on one looks
   the same as a job's, so it is shortened too. A hold isn't.
 - A host with no role, the PC included, behaves exactly as before: the keep times, what it

@@ -59,6 +59,7 @@ func (a *App) jobHostApp(host fleetHost) *App {
 	scoped := *a
 	scoped.Remote, scoped.Project, scoped.dashboardURL = host.Remote, host.Project, host.DashboardURL
 	scoped.jobHostName = host.Name
+	scoped.overflowHost = host.overflow()
 	scoped.boxdDisabled = host.Kind != "" || host.Project != mode.Project
 	if scoped.home == nil {
 		scoped.home = a
