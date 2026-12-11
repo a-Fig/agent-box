@@ -481,3 +481,153 @@ func TestAppCheckCutOffLeavesItToTheWindow(t *testing.T) {
 		t.Fatalf("box.exe = %q", got)
 	}
 }
+
+// On a host, box follows the host's channel and hold while its own is unset (#553).
+func TestAutoFollowsTheHost(t *testing.T) {
+	const nightly = "v0.3.2-nightly.20261210.1"
+	host := func(channel, hold string, err error) func(context.Context) (string, string, error) {
+		return func(context.Context) (string, string, error) { return channel, hold, err }
+	}
+	cases := []struct {
+		name, own, running string
+		host               func(context.Context) (string, string, error)
+		want               string // box on disk afterwards
+		checked            bool   // the stamp says GitHub was asked
+	}{
+		{"the host's nightly", "", "v0.3.0", host("nightly", "", nil), nightly, true},
+		{"box's own channel wins", "stable", "v0.3.0", host("nightly", "", nil), "v0.3.1", true},
+		{"the host's off", "", "v0.3.0", host("off", "", nil), "v0.3.0", true},
+		{"unread: no check this hour", "", "v0.3.0", host("", "", errors.New("WSL is off")), "v0.3.0", false},
+		{"the host went back to stable", "", nightly, host("stable", nightly, nil), "v0.3.1", true},
+		{"not a host: stable", "", "v0.3.0", nil, "v0.3.1", true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			u, _, _ := newTestUpdater(t, "box "+c.running+" (e823842)\n", &fakeReleases{latest: "v0.3.1", newest: nightly})
+			u.Host = c.host
+			u.writeStamp(stamp{Channel: c.own})
+			u.auto(context.Background())
+			if got := read(t, u.Exe); !strings.HasPrefix(got, "box "+c.want+" ") {
+				t.Errorf("box.exe = %q, want %s", got, c.want)
+			}
+			if s := u.readStamp(); s.Checked.IsZero() == c.checked {
+				t.Errorf("stamp %+v, checked want %v", s, c.checked)
+			}
+		})
+	}
+}
+
+// box update --channel host clears box's own channel, and only on a host.
+func TestSetChannelHost(t *testing.T) {
+	u, _, out := newTestUpdater(t, "box v0.3.0 (e823842)\n", &fakeReleases{latest: "v0.3.1"})
+	if err := u.SetChannel("host"); err == nil || !strings.Contains(err.Error(), "where the tray runs") {
+		t.Fatalf("not a host: %v", err)
+	}
+	u.Host = func(context.Context) (string, string, error) { return "nightly", "", nil }
+	u.SetChannel("stable")
+	if err := u.SetChannel("host"); err != nil {
+		t.Fatal(err)
+	}
+	if s := u.readStamp(); s.Channel != "" {
+		t.Fatalf("channel = %q", s.Channel)
+	}
+	if !strings.Contains(out.String(), "on the host's channel") {
+		t.Fatalf("said %q", out.String())
+	}
+}
+
+// By hand, box follows the host's hold as the hourly check does, so the two don't undo each other,
+// and --channel host checks only when the host's channel isn't Off.
+func TestUpdateByHandFollowsTheHost(t *testing.T) {
+	const nightly = "v0.3.2-nightly.20261210.1"
+	ctx := context.Background()
+	host := func(channel, hold string) func(context.Context) (string, string, error) {
+		return func(context.Context) (string, string, error) { return channel, hold, nil }
+	}
+	cases := []struct {
+		name, running, channel, hold, want, says string
+	}{
+		// The nightly gone back from is still the newest: by hand doesn't take it again.
+		{"nightly, held", "v0.3.1", "nightly", nightly, "v0.3.1", "up to date"},
+		{"back to stable", nightly, "stable", nightly, "v0.3.1", "going back to stable"},
+		{"nightly", "v0.3.1", "nightly", "", nightly, "from v0.3.1 to " + nightly},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			u, _, out := newTestUpdater(t, "box "+c.running+" (e823842)\n", &fakeReleases{latest: "v0.3.1", newest: nightly})
+			u.Host = host(c.channel, c.hold)
+			if err := u.Update(ctx, ""); err != nil {
+				t.Fatal(err)
+			}
+			if got := read(t, u.Exe); !strings.HasPrefix(got, "box "+c.want+" ") {
+				t.Errorf("box.exe = %q, want %s", got, c.want)
+			}
+			if !strings.Contains(out.String(), c.says) {
+				t.Errorf("said %q, want %q", out.String(), c.says)
+			}
+		})
+	}
+	t.Run("--channel host, the host Off", func(t *testing.T) {
+		u, _, _ := newTestUpdater(t, "box v0.3.0 (e823842)\n", &fakeReleases{latest: "v0.3.1"})
+		u.Host = host("off", "")
+		u.SetChannel("stable")
+		if err := u.SetChannel("host"); err != nil {
+			t.Fatal(err)
+		}
+		if err := u.checkNow(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if got := read(t, u.Exe); !strings.HasPrefix(got, "box v0.3.0") {
+			t.Errorf("box.exe = %q: the host said Off", got)
+		}
+	})
+}
+
+// A host's hold counts for the pin box update --version leaves, and an unread host makes
+// --channel host check nothing; only host.json makes a host.
+func TestHostHoldPinAndUnread(t *testing.T) {
+	const nightly = "v0.3.2-nightly.20261210.1"
+	ctx := context.Background()
+	t.Run("--version under a hold", func(t *testing.T) {
+		u, _, out := newTestUpdater(t, "box v0.3.1 (e823842)\n", &fakeReleases{latest: "v0.3.1", newest: nightly})
+		u.Host = func(context.Context) (string, string, error) { return "nightly", nightly, nil }
+		if err := u.Update(ctx, "v0.3.0"); err != nil {
+			t.Fatal(err)
+		}
+		// Nothing is newer than the hold, so the hourly check would take v0.3.1, not the nightly.
+		if s := u.readStamp(); s.Skip != "v0.3.1" {
+			t.Fatalf("skip = %q, said %q", s.Skip, out.String())
+		}
+	})
+	t.Run("--version of the held nightly says it won't stay", func(t *testing.T) {
+		u, _, out := newTestUpdater(t, "box v0.3.1 (e823842)\n", &fakeReleases{latest: "v0.3.1", newest: nightly})
+		u.Host = func(context.Context) (string, string, error) { return "stable", nightly, nil }
+		if err := u.Update(ctx, nightly); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(out.String(), "the hourly check will too") {
+			t.Fatalf("said %q", out.String())
+		}
+	})
+	t.Run("--channel host, the host unread", func(t *testing.T) {
+		u, _, out := newTestUpdater(t, "box v0.3.0 (e823842)\n", &fakeReleases{latest: "v0.3.1"})
+		u.Host = func(context.Context) (string, string, error) { return "", "", errors.New("WSL is off") }
+		u.SetChannel("host")
+		if err := u.checkNow(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if got := read(t, u.Exe); !strings.HasPrefix(got, "box v0.3.0") || !strings.Contains(out.String(), "can't read the host's channel") {
+			t.Fatalf("box.exe = %q, said %q", got, out.String())
+		}
+	})
+	t.Run("host.json", func(t *testing.T) {
+		dir := t.TempDir()
+		if onHostMachine(dir) {
+			t.Fatal("a host without host.json")
+		}
+		os.WriteFile(filepath.Join(dir, "host.json"), []byte("{}"), 0o644)
+		if !onHostMachine(dir) {
+			t.Fatal("not a host with host.json")
+		}
+	})
+}

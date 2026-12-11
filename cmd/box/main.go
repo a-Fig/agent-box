@@ -73,9 +73,11 @@ const usage = `usage:
   box app [--url U] [--wait]                open the dashboard in a window of its own
   box --version                             the release and commit this box was built from
   box update [--version <tag>] [--rollback] update box now, install a release or nightly by tag,
-             [--channel off|stable|nightly] or swap box.old back. --channel sets what the
-                                            hourly check (box mcp, box app) installs: stable
-                                            (the default), nightly too, or off
+             [--channel off|stable|nightly|host]
+                                            or swap box.old back. --channel sets what the hourly
+                                            check (box mcp, box app) installs: stable (the
+                                            default), nightly too, off, or host: the host's
+                                            channel, the default where the tray runs
                                             (AGENT_BOX_NO_UPDATE=1 also stops it)
 
 --reason (required for run): one or two sentences, 10 to 300 characters, on
@@ -465,7 +467,7 @@ func run(ctx context.Context, a *App, args []string, stdin io.Reader) int {
 	case "update":
 		tag := fs.String("version", "", "install this release tag, a nightly included")
 		rollback := fs.Bool("rollback", false, "swap box.old back in")
-		channel := fs.String("channel", "", "what the hourly check installs: off, stable or nightly")
+		channel := fs.String("channel", "", "what the hourly check installs: off, stable, nightly or host")
 		if parseInterspersed(fs, args[1:]) != nil || fs.NArg() > 0 || *rollback && *tag != "" || *channel != "" && (*rollback || *tag != "") {
 			fmt.Fprint(a.Err, usageText())
 			return 2
@@ -475,8 +477,8 @@ func run(ctx context.Context, a *App, args []string, stdin io.Reader) int {
 			switch {
 			case *channel != "":
 				// Then a check now, as Murmur's daemon checks within seconds of a change.
-				if err = u.SetChannel(*channel); err == nil && *channel != "off" && version.Tag != "" {
-					err = u.Update(ctx, "")
+				if err = u.SetChannel(*channel); err == nil && version.Tag != "" {
+					err = u.checkNow(ctx)
 				}
 			case *rollback:
 				err = u.Rollback(ctx)

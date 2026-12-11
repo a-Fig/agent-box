@@ -1025,6 +1025,12 @@ func selfInfo(ctx context.Context, updaterFor func(io.Writer) (*updater, error))
 	if !s.Checked.IsZero() {
 		st.Latest = s.Latest
 	}
+	if st.Channel == "" && u.Host != nil {
+		// On a host, unset is the host's channel (#553); unread, the row says stable as before.
+		if ch, _, err := u.Host(ctx); err == nil {
+			st.Channel = update.Channel(ch)
+		}
+	}
 	if st.Channel == "" {
 		st.Channel = "stable"
 	}
@@ -1043,7 +1049,7 @@ func selfUpdate(ctx context.Context, updaterFor func(io.Writer) (*updater, error
 	}
 	switch op {
 	case "channel":
-		if err := u.SetChannel(channel); err != nil || channel == "off" {
+		if err := u.SetChannel(channel); err != nil {
 			return err
 		}
 		// Then a check now, as box update --channel does. The channel is set either way, so a
@@ -1051,7 +1057,7 @@ func selfUpdate(ctx context.Context, updaterFor func(io.Writer) (*updater, error
 		if u.installed(ctx) == "" {
 			return nil
 		}
-		if err := u.Update(ctx, ""); err != nil {
+		if err := u.checkNow(ctx); err != nil {
 			fmt.Fprintf(out, "box: the channel is set; checking for a release failed: %v\n", err)
 		}
 		return nil

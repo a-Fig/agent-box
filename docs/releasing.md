@@ -75,18 +75,21 @@ all gone into `main`, keeping the two in step cost more than it saved, and `next
 - **On, nightly**: the newest release by tag, nightly or stable (`update.Client.Newest`); test
   prereleases still install only by hand.
 
-A PC host's choice covers its boxd and tray. It is set on the dashboard's Settings, and boxd keeps it in
-the `agents` project as `user.agent-box.updates` (`off`, `nightly`, unset for stable). The tray's
-updater and `update-boxd.sh` read it at their hourly checks. The laptop's box has its own,
-`box update --channel off|stable|nightly`, in `update.json`, also set from Settings' This laptop row
-in box app. `AGENT_BOX_NO_UPDATE=1` wins over
-either, and the page says when it does. The tray and boxd pick their release with one rule,
-`update.Target` (`internal/update/channel.go`); `update-boxd.sh` asks the installed boxd for it
-(`boxd -update-target`). box, which has no hold, takes its channel's release
-(`update.ChannelRelease`). If the choice can't be read, a check is skipped rather than taken for
-stable. For the tray and box, installing an older release by hand pins the channel's release,
-so the hourly check doesn't undo it, on nightly too. `update-boxd.sh` has no pin: a boxd
-installed by hand that is older than its channel's release is replaced at the next hourly run.
+A PC host's choice covers its boxd and tray, and the box on the host's own machine (#553). It is
+set on the dashboard's Settings, and boxd keeps it in the `agents` project as
+`user.agent-box.updates` (`off`, `nightly`, unset for stable). The tray's updater and
+`update-boxd.sh` read it at their hourly checks. The laptop's box has its own,
+`box update --channel off|stable|nightly`, in `update.json`, also set from Settings' This laptop
+row in box app. On a host (the tray keeps `host.json` beside `update.json`), box follows the
+host's choice and hold while its own is unset; `box update --channel host` unsets it again.
+`AGENT_BOX_NO_UPDATE=1` wins over either, and the page says when it does. The tray, boxd and box
+pick their release with one rule, `update.Target` (`internal/update/channel.go`);
+`update-boxd.sh` asks the installed boxd for it (`boxd -update-target`). box on a laptop has no
+hold, so the rule gives its channel's release. If the choice can't be read, a check is skipped
+rather than taken for stable. For the tray and box, installing an older release by hand pins the
+channel's release, so the hourly check doesn't undo it, on nightly too. `update-boxd.sh` has no
+pin: a boxd installed by hand that is older than its channel's release is replaced at the next
+hourly run.
 
 Moving from nightly to stable doesn't go back to an older release, as in Murmur: a nightly stays
 until a stable release passes it. **Go back to stable** on the dashboard does go back:
