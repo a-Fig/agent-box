@@ -44,6 +44,11 @@ const usage = `usage:
                                             copy a file or directory from a box into local-dir
   box cloud pause|resume|stop [--host name]
                                             pause or resume a cloud runner, or pause and stop all jobs
+  box setup                                 set this machine up, step by step: ask what it should do,
+                                            do it and check it; run it again to go on or undo it
+  box setup send [--connect '<line>'] [--yes]
+                                            only the part that sends jobs; --connect takes the line the
+                                            host's setup printed, --yes answers every question
   box setup modal --token-in <file|-> [--cap 25] [--max-concurrent 4] [--max-timeout 1h]
           [--mode function|sandbox] [--keep 5m] [--name modal] [--endpoint URL] [--dry-run]
                                             deploy the Modal cloud runner, cap its spend, add it to hosts.json
@@ -118,9 +123,10 @@ moved. --box uses the default host unless --host is given.
 Cloud runs print a cost line and support box pull only in sandbox mode;
 box cloud pause|resume|stop controls a cloud runner immediately. Its monthly cap
 is box's estimate; Modal's own spend limit is the hard stop.
-box setup is for people, not agents: it explains what each service costs,
-deploys it with your modal or wrangler login, and reads secrets only from a
-file or stdin. --dry-run prints the plan and config changes. See docs/cloud.md.
+box setup is for people, not agents, except box setup send --yes after the
+machine's owner agreed. modal and cloudflare explain what the service costs,
+deploy it with your modal or wrangler login, and read secrets only from a file
+or stdin. --dry-run prints the plan and config changes. See docs/cloud.md.
 Settings: BOX_REMOTE (pc), BOX_PROJECT (agents), BOX_IMAGE (agent-base).
 `
 

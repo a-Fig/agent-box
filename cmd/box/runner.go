@@ -21,6 +21,8 @@ type Cmd struct {
 	Stdin  io.Reader // optional input for the command
 	Stdout io.Writer // when set, stdout streams here instead of into Result.Stdout
 	Stderr io.Writer // when set, stderr streams here instead of into Result.Stderr
+	// Console lets the command talk to the person at this terminal (an installer, sudo).
+	Console bool
 }
 
 // Result is what a finished command left behind.
@@ -40,7 +42,9 @@ type execRunner struct{}
 func (execRunner) Run(ctx context.Context, c Cmd) (Result, error) {
 	cmd := exec.CommandContext(ctx, c.Name, c.Args...)
 	cmd.Dir = c.Dir
-	hideWindow(cmd)
+	if !c.Console {
+		hideWindow(cmd)
+	}
 	cmd.Stdin = c.Stdin
 	if len(c.Env) > 0 || len(c.Unset) > 0 {
 		env := os.Environ()
