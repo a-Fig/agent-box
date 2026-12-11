@@ -33,6 +33,7 @@ const S = {
   priorities: null, // the fleet's tier list (dash.Priorities), or null without a controller
   hostsOff: {}, // the hosts turned off, by their ID on the controller (dash.HostOff)
   orderSaving: false, // while this page saves an order: what it shows is newer than what it is sent
+  orderSkipped: null, // the last order boxd sent meanwhile, shown if the save fails
   offSaved: "", // when the controller took this page's last On or Off
   toast: null,
 };
@@ -203,7 +204,8 @@ function applyCloud(c) {
 // them as they were: keep what was saved.
 function applyFleet(f, oldOff = false) {
   const oldOrder = S.cloud && S.priorities?.at && f.priorities && !(Date.parse(f.priorities.at) > Date.parse(S.priorities.at));
-  if (!S.orderSaving && !oldOrder) S.priorities = f.priorities || null;
+  if (S.orderSaving) S.orderSkipped = S.cloud ? null : f.priorities;
+  else if (!oldOrder) S.priorities = f.priorities || null;
   if (!oldOff) S.hostsOff = f.hostsOff || {};
 }
 

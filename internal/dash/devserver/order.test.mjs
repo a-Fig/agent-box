@@ -380,16 +380,36 @@ test("a PC's own dashboard: the order and On/Off are changed there, and other ta
     if (!n++) await held;
     await route.fulfill({ response: res });
   });
+  const one = [["Gaming PC", "modal"], ["studio"]];
+  const two = [["Gaming PC", "modal", "studio"]];
+  await until(page, two);
   await page.locator('[data-key="tier-down-studio"]').click();
-  const one = await shown(page);
+  await until(page, one);
   await page.locator('[data-key="tier-up-studio"]').click();
-  const two = await shown(page);
-  assert.notDeepEqual(two, one);
+  await until(page, two);
   await until(other, one);
+  await page.waitForTimeout(200);
   assert.deepEqual(await shown(page), two);
   release();
   await until(other, two);
-  assert.deepEqual(await shown(page), two);
+  await until(page, two);
+
+  // A save that fails while another tab's lands shows that one's order, not the one before both.
+  await page.unroute("**/api/fleet/priorities");
+  let fail;
+  const failing = new Promise((r) => (fail = r));
+  await page.route("**/api/fleet/priorities", async (route) => {
+    await failing;
+    await route.fulfill({ status: 502, json: { error: "The fleet controller didn't take the change, so nothing changed. Try again.", code: "controller" } });
+  });
+  await page.locator('[data-key="tier-up-modal"]').click();
+  await until(page, [["modal"], ["Gaming PC", "studio"]]);
+  await other.locator('[data-key="tier-down-studio"]').click();
+  await until(other, one);
+  await page.waitForTimeout(200);
+  fail();
+  await page.getByText("The order wasn't saved").waitFor();
+  await until(page, one);
   await page.setViewportSize({ width: 375, height: 800 });
   await page.waitForTimeout(100);
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "the page scrolls sideways");

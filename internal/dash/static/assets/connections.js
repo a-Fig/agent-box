@@ -531,13 +531,17 @@ const saveFleetOrder = orderSaver({
   },
   send: async (hosts) => {
     S.orderSaving = true;
+    S.orderSkipped = null;
     try {
       return await post("/api/fleet/priorities", { hosts });
     } finally {
       S.orderSaving = false;
     }
   },
-  failed: (e) => toast(e, true),
+  failed: (e) => {
+    if (S.orderSkipped) S.priorities = S.orderSkipped;
+    toast(e, true);
+  },
 });
 
 // controller.SanitizeHostID, the key of a host with no controller ID of its own.
