@@ -61,9 +61,10 @@ func (u *selfUpdater) watch(ctx context.Context) {
 	}
 }
 
-// look probes boxwake.exe when the file has changed, or hourly while it says no release, asks GitHub when an hour has passed, and
-// restarts into the file when it is another release than this process, older too: that is a
-// rollback. It can't loop, since the pin keeps the hourly check off the release rolled back from.
+// look probes boxwake.exe when the file has changed, or hourly while it says no release, asks GitHub
+// when an hour has passed, and restarts into the file when it is another release than this process,
+// older too: that is a rollback. It can't loop, since the pin keeps the hourly check off the release
+// rolled back from.
 func (u *selfUpdater) look(ctx context.Context) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()

@@ -267,6 +267,8 @@ leaves it to the first.
 `boxwake.json` is read at start. To apply a change, in an Administrator PowerShell:
 `Stop-Process -Name boxwake -Force`, then `Start-ScheduledTask agent-box-boxwake`. Stopping the task
 alone doesn't stop a waker that updated itself, which runs outside it.
+Do it while the distro is off (`wsl -l --running`): a waker that starts while it is up never shuts it
+down ([the idle shutdown](#the-idle-shutdown)).
 
 ### `GET /v1/state`
 
