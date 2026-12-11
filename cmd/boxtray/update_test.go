@@ -440,13 +440,16 @@ func TestTrayRunsBoxUpdateHourly(t *testing.T) {
 }
 
 // A tray that installs itself and restarts leaves box's check to the new tray, so its exit can't
-// cut a box install short; one whose restart failed carries on and runs it.
+// cut a box install short; one whose restart failed carries on and runs it, on a context the mode
+// loop's end (a Quit) doesn't cancel.
 func TestTrayBoxUpdateAndItsRestart(t *testing.T) {
 	for _, started := range []bool{true, false} {
 		gh := &trayReleases{latest: "v0.4.0"}
 		u, _, _ := newTestTrayUpdater(t, "v0.3.0", "v0.3.0", gh)
 		ran := make(chan error, 1)
+		quit := make(chan struct{})
 		u.Box = func(ctx context.Context) (string, error) {
+			<-quit // the mode loop has ended by now
 			ran <- ctx.Err()
 			return "", nil
 		}
@@ -457,16 +460,21 @@ func TestTrayBoxUpdateAndItsRestart(t *testing.T) {
 			}
 		}
 		u.maintain(ctx, true)
+		cancel()
+		close(quit)
+		wait := 5 * time.Second
+		if started {
+			wait = 500 * time.Millisecond // waiting for nothing to happen
+		}
 		select {
 		case err := <-ran:
 			if started || err != nil {
 				t.Fatalf("restarted %v: box ran, its context %v", started, err)
 			}
-		case <-time.After(500 * time.Millisecond):
+		case <-time.After(wait):
 			if !started {
 				t.Fatal("a failed restart: box update --auto didn't run")
 			}
 		}
-		cancel()
 	}
 }
