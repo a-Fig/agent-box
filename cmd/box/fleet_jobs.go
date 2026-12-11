@@ -86,15 +86,22 @@ func (a *App) listJobs(ctx context.Context, box string) ([]JobInfo, error) {
 				result.jobs, result.err = ch.listJobs(hostCtx, 20)
 				return
 			}
+			// An asleep host's boxes and queue can't answer: asking them only waits out the
+			// limit, and listing never wakes a host.
+			if st, ok := app.wakeState(hostCtx, host); ok && st.Asleep() {
+				result.err = errors.New(asleepWhy(st))
+				return
+			}
+			if box == "" && !result.bare && !app.boxdDisabled {
+				deadline, _ := hostCtx.Deadline()
+				wg.Go(func() { // hostCtx ends with the box reads, so only its deadline is shared
+					queueCtx, cancel := context.WithDeadline(ctx, deadline)
+					defer cancel()
+					result.queueJobs = app.listQueueJobs(queueCtx, host.DashboardURL)
+				})
+			}
 			result.jobs, result.err = app.Jobs(hostCtx, box)
 		})
-		if box == "" && !result.bare && !app.boxdDisabled {
-			wg.Go(func() {
-				hostCtx, cancel := context.WithTimeout(ctx, fleetProbeTimeout)
-				defer cancel()
-				result.queueJobs = app.listQueueJobs(hostCtx, host.DashboardURL)
-			})
-		}
 	}
 	wg.Wait()
 	if err := ctx.Err(); err != nil {

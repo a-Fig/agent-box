@@ -15,6 +15,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"text/tabwriter"
 	"time"
 
@@ -136,21 +137,33 @@ func (a *App) Jobs(ctx context.Context, box string) ([]JobInfo, error) {
 		}
 		insts = []instance{*inst}
 	}
+	// Each box is a round trip to the host, so they are read together (#549).
+	type read struct {
+		jobs []JobInfo
+		err  error
+	}
+	reads := make([]read, len(insts))
+	var wg sync.WaitGroup
+	for i, in := range insts {
+		if in.Status == "Running" {
+			wg.Go(func() { reads[i].jobs, reads[i].err = a.boxJobs(ctx, in.Name) })
+		}
+	}
+	wg.Wait()
 	var jobs []JobInfo
-	for _, in := range insts {
+	for i, in := range insts {
 		if in.Status != "Running" {
 			a.warn(fmt.Sprintf("box: %s is %s; its jobs aren't listed", in.Name, in.Status))
 			continue
 		}
-		js, err := a.boxJobs(ctx, in.Name)
-		if err != nil {
+		if err := reads[i].err; err != nil {
 			if box != "" {
 				return nil, err
 			}
 			a.warn(fmt.Sprintf("box: listing jobs in %s: %v", in.Name, err))
 			continue
 		}
-		jobs = append(jobs, js...)
+		jobs = append(jobs, reads[i].jobs...)
 	}
 	sort.SliceStable(jobs, func(i, j int) bool {
 		_, x, _ := strings.Cut(jobs[i].Job, ".")
