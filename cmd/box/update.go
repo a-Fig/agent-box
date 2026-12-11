@@ -556,7 +556,8 @@ func appCheck(ctx context.Context, a *App) {
 }
 
 // autoCheck is box update --auto: one round of box mcp's check, under the same lock and stamp, for
-// the tray to run hourly where no box mcp or box app does (#552). It says only what it did.
+// the tray to run hourly where no box mcp or box app does (#552). It says what it did, and when
+// it couldn't read the host's channel.
 func autoCheck(ctx context.Context, a *App) {
 	if update.EnvOff(os.Getenv(update.NoUpdateEnv)) {
 		return

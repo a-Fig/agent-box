@@ -503,7 +503,7 @@ func TestAutoFollowsTheHost(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			u, _, _ := newTestUpdater(t, "box "+c.running+" (e823842)\n", &fakeReleases{latest: "v0.3.1", newest: nightly})
+			u, _, out := newTestUpdater(t, "box "+c.running+" (e823842)\n", &fakeReleases{latest: "v0.3.1", newest: nightly})
 			u.Host = c.host
 			u.writeStamp(stamp{Channel: c.own})
 			u.auto(context.Background())
@@ -512,6 +512,9 @@ func TestAutoFollowsTheHost(t *testing.T) {
 			}
 			if s := u.readStamp(); s.Checked.IsZero() == c.checked {
 				t.Errorf("stamp %+v, checked want %v", s, c.checked)
+			}
+			if !c.checked && !strings.Contains(out.String(), "can't read the host's update channel") {
+				t.Errorf("said %q", out.String())
 			}
 		})
 	}

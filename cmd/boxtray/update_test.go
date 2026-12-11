@@ -439,30 +439,34 @@ func TestTrayRunsBoxUpdateHourly(t *testing.T) {
 	}
 }
 
-// A tray that installs itself restarts before box's check starts, so the restart (which cancels
-// the mode loop's context and exits) can't cut a box install short.
-func TestTrayStartsBoxUpdateAfterItsRestart(t *testing.T) {
-	gh := &trayReleases{latest: "v0.4.0"}
-	u, _, _ := newTestTrayUpdater(t, "v0.3.0", "v0.3.0", gh)
-	events := make(chan string, 4)
-	var boxErr error
-	u.Box = func(ctx context.Context) (string, error) {
-		boxErr = ctx.Err() // not cancelled with the mode loop
-		events <- "box"
-		return "", nil
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	u.Restart = func() { events <- "restart"; cancel() } // as the interactive tray's finish does
-	u.maintain(ctx, true)
-	if first := <-events; first != "restart" {
-		t.Fatalf("first %q", first)
-	}
-	select {
-	case e := <-events:
-		if e != "box" || boxErr != nil {
-			t.Fatalf("then %q, box's context: %v", e, boxErr)
+// A tray that installs itself and restarts leaves box's check to the new tray, so its exit can't
+// cut a box install short; one whose restart failed carries on and runs it.
+func TestTrayBoxUpdateAndItsRestart(t *testing.T) {
+	for _, started := range []bool{true, false} {
+		gh := &trayReleases{latest: "v0.4.0"}
+		u, _, _ := newTestTrayUpdater(t, "v0.3.0", "v0.3.0", gh)
+		ran := make(chan error, 1)
+		u.Box = func(ctx context.Context) (string, error) {
+			ran <- ctx.Err()
+			return "", nil
 		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("box update --auto didn't run")
+		ctx, cancel := context.WithCancel(context.Background())
+		u.Restart = func() {
+			if started {
+				cancel() // as the tray's finish does before it exits
+			}
+		}
+		u.maintain(ctx, true)
+		select {
+		case err := <-ran:
+			if started || err != nil {
+				t.Fatalf("restarted %v: box ran, its context %v", started, err)
+			}
+		case <-time.After(500 * time.Millisecond):
+			if !started {
+				t.Fatal("a failed restart: box update --auto didn't run")
+			}
+		}
+		cancel()
 	}
 }

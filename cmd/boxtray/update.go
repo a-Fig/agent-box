@@ -140,11 +140,12 @@ func (u *trayUpdater) maintain(ctx context.Context, active bool) {
 		u.Logf("update: %s is %s, not this process's %s: restarting into it", u.Exe, disk, u.Tag)
 		u.Restart()
 	}
-	// After the restart, which exits when it starts the new boxtray: that one runs box's check
-	// at its first tick, rather than this one killing a box half way through an install. Beside
-	// the mode loop, not in it, so a download can't hold up the mode, and not cancelled with it;
-	// box's own update.lock keeps two from overlapping.
-	if ask && u.Box != nil {
+	// After the restart: one that started the new boxtray has cancelled the mode loop's context
+	// (the tray) or exited (the headless enforcer), and the new one runs box's check at its first
+	// tick, rather than this one leaving a box half way through an install. Beside the mode loop,
+	// not in it, so a download can't hold up the mode, and not cancelled with it; box's own
+	// update.lock keeps two from overlapping.
+	if ask && u.Box != nil && parent.Err() == nil {
 		go u.updateBox(context.WithoutCancel(parent))
 	}
 }
