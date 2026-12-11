@@ -165,7 +165,7 @@ rm -f %[2]s.exit.tmp
 // (#152). Incus calls a box running before systemd in it has an address, and a command that began
 // with a download failed about half a second too early. systemd-resolved writes the server to
 // uplink when the address arrives, so a box that is up already passes at once and nothing outside
-// is asked. A box whose resolv isn't systemd-resolved's link doesn't wait. Without a network the
+// is asked. A box whose resolv is a plain file, not systemd-resolved's link, doesn't wait. Without a network the
 // command starts anyway after 5 seconds: it may not need one.
 func waitNetwork(resolv, uplink string) string {
 	return fmt.Sprintf(`  __box_n=0

@@ -17,8 +17,8 @@ import (
 //
 // queue shows only for a queued run, and wait (for the repo box's checkout)
 // only when there was one. Sync is making and sending the snapshot (for a
-// queued run, only sending it from boxd) and checking it out in the box. The
-// total is the sum of the phases, not the wall clock from the call. A phase
+// queued run, only sending it from boxd), checking it out in the box and
+// waiting for a new box's network. The total is the sum of the phases, not the wall clock from the call. A phase
 // nothing measured shows as ?, and the total then counts only what was
 // measured. Empty when nothing was.
 func timingLine(meta, times string) string {
