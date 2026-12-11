@@ -72,7 +72,7 @@ const (
 type Status struct {
 	Chosen  Mode // the mode picked and applied
 	Running int  // instances running after this tick
-	Down    bool // the Incus host was not reachable (or Release memory runs), nothing was applied
+	Down    bool // the Incus host was not reachable and nothing was applied, or Release memory kept the tick out or cut it short
 	// The mode loop sets these two for the tray, not Tick.
 	Off      bool  // the host is down and stays down: My PC, with the WSL shutdown on
 	Starting bool  // the host was started within the last minute and isn't ready yet
@@ -168,7 +168,17 @@ func (m *Manager) Tick(ctx context.Context, now time.Time) Status {
 	if m.releasing.Load() {
 		return Status{Chosen: m.Chosen(), Down: true}
 	}
+	st := m.tick(ctx, now)
+	if m.releasing.Load() {
+		// Cut short by Release memory: its cancelled calls aren't errors, so
+		// it reads like a tick that starts during the release (#394).
+		return Status{Chosen: m.Chosen(), Down: true, Reclaimed: st.Reclaimed}
+	}
+	return st
+}
 
+// tick is Tick's work, with tickMu held and ctx cancelled by BeginRelease.
+func (m *Manager) tick(ctx context.Context, now time.Time) Status {
 	var hsErrs []error
 	if m.Handshake {
 		hsErrs = m.handshake(ctx, now)

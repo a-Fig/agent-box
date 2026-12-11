@@ -266,6 +266,40 @@ func TestReleaseCutsTheHeartbeatShort(t *testing.T) {
 	}
 }
 
+// cutList is an Incus whose List waits for its context to end, like a
+// wsl.exe call in flight when Release memory starts.
+type cutList struct {
+	noIncus
+	entered chan struct{}
+}
+
+func (c *cutList) List(ctx context.Context) ([]mode.Instance, error) {
+	close(c.entered)
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+// A tick cancelled by Release memory isn't an error: not in the status, and
+// not to the shutdown check (#394).
+func TestReleaseCuttingATickShortIsNoError(t *testing.T) {
+	h := newShutdownHarness(t)
+	inc := &cutList{entered: make(chan struct{})}
+	h.m = mode.New(inc, mode.MyPC)
+	ticked := make(chan mode.Status, 1)
+	go func() { ticked <- h.m.Tick(context.Background(), h.now) }()
+	<-inc.entered
+	if !h.m.BeginRelease(context.Background()) {
+		t.Fatal("BeginRelease")
+	}
+	st := <-ticked
+	if got := statusText(st); got != "My PC chosen, WSL not running" {
+		t.Errorf("status %q", got)
+	}
+	if h.w.observe(context.Background(), h.m, st, h.now) || h.w.why != "" {
+		t.Errorf("the shutdown check refused: %q", h.w.why)
+	}
+}
+
 // A request a little older than the seed wins, and still wins after a
 // restart: the seed must not look newer in host.json.
 func TestARequestAdoptedOverASeedSurvivesARestart(t *testing.T) {
