@@ -419,3 +419,29 @@ func TestCapsAfterFollowTheEnforcersBudget(t *testing.T) {
 		t.Errorf("no enforcer: caps %v", got)
 	}
 }
+
+// After a switch to Shared, a box that goes away without the queue deleting it (reaped,
+// box rm) leaves room under Full's cap until the tray's next tick. The queue judges that
+// room under the caps the tray is about to set, so it doesn't refill Full's share (#597).
+func TestWaitsForJudgesRoomUnderTheEnforcersCaps(t *testing.T) {
+	var ins []Instance
+	for i := range 3 {
+		ins = append(ins, Instance{Name: fmt.Sprint("busy", i), Status: "Running", Config: map[string]string{mode.SizeKey: "medium"}})
+	}
+	w := &Watcher{Now: time.Now}
+	w.lastIns = ins
+	w.lastProj = Project{Config: map[string]string{"limits.cpu": "24", "limits.memory": "24GiB"}}
+	w.machine.Mode, w.machine.Enforcer = "shared", dash.EnforcerTray
+	_, _, w.machine.Room = allot(w.lastProj.Config, w.lastProj, ins) // Full's cap, as polled
+	if w.machine.Room.Medium == 0 {
+		t.Fatalf("setup: Full's caps should fit another medium: %+v", w.machine.Room)
+	}
+	it := &queued{Box: "fresh", New: true, Size: "medium"}
+	if why := w.waitsFor(it, map[string]Instance{}); why == "" {
+		t.Fatalf("a medium started under Full's cap in Shared")
+	}
+	w.machine.Enforcer = "" // no tray: the caps as they stand are the truth
+	if why := w.waitsFor(it, map[string]Instance{}); why != "" {
+		t.Fatalf("no enforcer: waits for %q", why)
+	}
+}

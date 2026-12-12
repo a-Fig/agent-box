@@ -75,7 +75,14 @@ func (it *queued) sizeOf() mode.Size {
 // lists them; the starter deletes them first.
 func (w *Watcher) waitsFor(it *queued, byName map[string]Instance) string {
 	it.evict = nil
-	why := w.roomFor(it, byName, w.machine.Room)
+	// Room is judged under the caps the enforcer is about to set, not the ones it has yet to
+	// lower: a box reaped or removed after a switch to Shared would otherwise be replaced under
+	// Full's cap before the tray's next tick (#597).
+	room := w.machine.Room
+	if w.machine.Enforcer != "" {
+		_, _, room = allot(w.capsAfter(w.lastProj.Config, w.lastProj, w.lastIns), w.lastProj, w.lastIns)
+	}
+	why := w.roomFor(it, byName, room)
 	if why != dash.RefusedFull && why != dash.RefusedGPUBusy {
 		return why
 	}
