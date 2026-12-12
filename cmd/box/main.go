@@ -72,7 +72,7 @@ const usage = `usage:
   box ui [--url U]                          open the PC's dashboard in the browser
   box app [--url U] [--wait]                open the dashboard in a window of its own
   box --version                             the release and commit this box was built from
-  box help advanced                         the owner's commands, as the dashboard has them
+  box help advanced                         owner commands: the dashboard's controls, from a terminal
   box update [--version <tag>] [--rollback] update box now, install a release or nightly by tag,
              [--channel off|stable|nightly|host]
                                             or swap box.old back. --channel sets what the hourly

@@ -131,6 +131,7 @@ a box.
 | `box expose <box> <port>` | Publishes one port of a box at an HTTPS address on your tailnet, for your login only ([docs/ports.md](docs/ports.md)). |
 | `box ui`, `box app` | Opens the host's dashboard in the browser, or in a window of its own on Windows. |
 | `box join [--leave]` | Sets up the agents on this machine, or undoes it. |
+| `box help advanced` | Owner commands: the dashboard's controls (such as extending a box), from a terminal. |
 | `box update` | Updates `box` now. `--channel off\|stable\|nightly` picks what installs, `--rollback` swaps back. |
 
 [docs/box.md](docs/box.md) has every flag, exit code and setting, and several hosts.
