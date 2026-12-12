@@ -153,7 +153,8 @@ func TestQualifiedWatchRestartsOnSavedHosts(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if queueCalls != 1 || endReports != 1 || !slices.Equal(follows, []string{"work/west:repo", "agents/east:repo"}) {
+	// Two asks of east's queue: the recovery, and what the job used once boxd took its end (#177).
+	if queueCalls != 2 || endReports != 1 || !slices.Equal(follows, []string{"work/west:repo", "agents/east:repo"}) {
 		t.Fatalf("queue requests %d, end reports %d, follows %v", queueCalls, endReports, follows)
 	}
 	if pusher.count() != 2 || pusher.sent[0].thread != "thread-owner" || pusher.sent[1].thread != "thread-owner" ||

@@ -177,6 +177,9 @@ func run(ctx context.Context, a *App, args []string, stdin io.Reader) int {
 		if r.Timing != "" {
 			fmt.Fprintln(a.Err, "box:", r.Timing)
 		}
+		if r.Used != "" {
+			fmt.Fprintln(a.Err, "box:", r.Used)
+		}
 		if line := costLine(r.Cost); line != "" {
 			fmt.Fprintln(a.Err, "box:", line)
 		}

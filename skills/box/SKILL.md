@@ -20,10 +20,10 @@ description: Run heavy test suites and builds from your worktree on a disposable
 8. `box_expose`: owner-only HTTPS for a port (listen on 0.0.0.0); `off: true` after.
 
 `fresh: true` skips reuse. Permission tests: `user: true` (`ubuntu`, not root).
-Results/notices show HEAD, dirty, snapshot, cost; `box_run` warns when /cache ≥80%.
+Results/notices show HEAD, dirty, snapshot, cost, use; `box_run` warns when /cache ≥80%.
 
 **Never put secrets in `env`** (`*TOKEN*`, `*SECRET*`, `*KEY*`, `*PASSWORD*` refused).
 
-**Sizes** (`size`): small, medium (default), large (Gradle). **GPU**: `gpu: true` (one at a time; My PC stops it).
+**Sizes** (`size`): small, medium (default), large. **GPU**: `gpu: true` (one at a time; My PC stops it).
 
 Toolchain: Ubuntu 24.04, Go 1.27.3, Node LTS, uv, JDK 17, Android SDK 34/35 (lazy), gh, git, build-essential, Chromium libraries (Puppeteer: `--no-sandbox`), Playwright (`npx playwright install chromium`; cached), Docker with compose (Docker Hub rate-limits pulls): run compose, Testcontainers and `docker build` here, not locally.
