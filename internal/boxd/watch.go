@@ -616,6 +616,8 @@ func (w *Watcher) box(now time.Time, in Instance) dash.Box {
 			}
 		}
 		w.cpu[in.Name] = cpuMark{now, in.State.CPU.Usage}
+	} else {
+		delete(w.cpu, in.Name) // stopped or gone: a restarted box's CPU counter starts again from 0
 	}
 	return b
 }

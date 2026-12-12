@@ -47,7 +47,8 @@ type Incus interface {
 	SetConfigIf(ctx context.Context, name string, decide func(Instance) map[string]string) (bool, error)
 }
 
-// Instance is the part of GET /1.0/instances?recursion=1 or 2 boxd reads (State only with 2).
+// Instance is the part of GET /1.0/instances?recursion=1 boxd reads, with State from the box's
+// /state for a box that isn't stopped (Socket.Instances).
 type Instance struct {
 	Name           string            `json:"name"`
 	Status         string            `json:"status"` // Running, Frozen, Stopped, ...
@@ -57,7 +58,8 @@ type Instance struct {
 	State          *InstanceState    `json:"state"`
 }
 
-// InstanceState is the instance's state in that listing; Incus gives none for one it can't read.
+// InstanceState is GET /1.0/instances/{name}/state; nil for a stopped box, or one deleted since
+// the list.
 type InstanceState struct {
 	Pid    int64 `json:"pid"`
 	Memory struct {
@@ -131,16 +133,45 @@ func (s *Socket) get(ctx context.Context, path string, out any) error {
 	if err := json.NewDecoder(resp.Body).Decode(&env); err != nil {
 		return fmt.Errorf("incus %s: %w", path, err)
 	}
+	if resp.StatusCode == http.StatusNotFound {
+		return fmt.Errorf("incus %s: %s: %s%w", path, resp.Status, env.Error, errNotFound{})
+	}
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("incus %s: %s: %s", path, resp.Status, env.Error)
 	}
 	return json.Unmarshal(env.Metadata, out)
 }
 
+// errNotFound marks Incus's 404 in get's error, adding nothing to its text.
+type errNotFound struct{}
+
+func (errNotFound) Error() string { return "" }
+
+// Instances lists the project's boxes with recursion=1 and reads state only for those not
+// stopped (#243). recursion=2 costs incusd about 20ms per box, stopped ones too, on every 3s
+// poll; recursion=1 costs about 15ms in all (measured on the PC, 2026-12-09), so a stopped box
+// costs almost nothing. A stopped box's state is all zeros anyway: it has State nil. A box deleted
+// between the two reads has State nil too; any other failed read fails the list, as before.
 func (s *Socket) Instances(ctx context.Context) ([]Instance, error) {
 	var ins []Instance
-	err := s.get(ctx, "/1.0/instances?recursion=2&project="+url.QueryEscape(s.Proj), &ins)
-	return ins, err
+	if err := s.get(ctx, "/1.0/instances?recursion=1&project="+url.QueryEscape(s.Proj), &ins); err != nil {
+		return nil, err
+	}
+	for i := range ins {
+		if ins[i].Status == "Stopped" {
+			continue
+		}
+		var st InstanceState
+		err := s.get(ctx, "/1.0/instances/"+url.PathEscape(ins[i].Name)+"/state?project="+url.QueryEscape(s.Proj), &st)
+		if errors.As(err, &errNotFound{}) {
+			continue // deleted since the list
+		}
+		if err != nil {
+			return nil, err
+		}
+		ins[i].State = &st
+	}
+	return ins, nil
 }
 
 func (s *Socket) InstanceUIDs(ctx context.Context) (map[string]string, error) {

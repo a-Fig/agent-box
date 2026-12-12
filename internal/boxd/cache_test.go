@@ -507,3 +507,55 @@ func TestSocketCacheUsage(t *testing.T) {
 type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// Instances reads state only for boxes that aren't stopped (#243).
+func TestSocketInstancesReadsStateOfLiveBoxes(t *testing.T) {
+	var paths []string
+	fail := false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		paths = append(paths, r.URL.RequestURI())
+		switch {
+		case fail && r.URL.Path == "/1.0/instances/a/state":
+			w.WriteHeader(http.StatusInternalServerError)
+			fmt.Fprint(w, `{"error":"boom"}`)
+			return
+		}
+		switch r.URL.Path {
+		case "/1.0/instances":
+			fmt.Fprint(w, `{"metadata":[{"name":"a","status":"Running","config":{"volatile.uuid":"u1"}},{"name":"b","status":"Stopped"},{"name":"c","status":"Frozen"},{"name":"gone","status":"Running"}]}`)
+		case "/1.0/instances/a/state":
+			fmt.Fprint(w, `{"metadata":{"pid":7,"memory":{"usage":100},"cpu":{"usage":5}}}`)
+		case "/1.0/instances/c/state":
+			fmt.Fprint(w, `{"metadata":{"pid":8,"memory":{"usage":200}}}`)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+			fmt.Fprint(w, `{"error":"Instance not found"}`)
+		}
+	}))
+	defer srv.Close()
+	s := &Socket{Proj: "agents", client: &http.Client{
+		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			req = req.Clone(req.Context())
+			req.URL.Scheme = "http"
+			req.URL.Host = strings.TrimPrefix(srv.URL, "http://")
+			return srv.Client().Transport.RoundTrip(req)
+		}),
+	}}
+	ins, err := s.Instances(context.Background())
+	if err != nil || len(ins) != 4 {
+		t.Fatalf("Instances = %+v, %v", ins, err)
+	}
+	if ins[0].State == nil || ins[0].State.Pid != 7 || ins[0].State.Memory.Usage != 100 || ins[0].Config["volatile.uuid"] != "u1" ||
+		ins[1].State != nil || ins[2].State == nil || ins[2].State.Pid != 8 || ins[3].State != nil {
+		t.Errorf("states = %+v", ins)
+	}
+	want := "/1.0/instances?recursion=1&project=agents /1.0/instances/a/state?project=agents /1.0/instances/c/state?project=agents /1.0/instances/gone/state?project=agents"
+	if got := strings.Join(paths, " "); got != want {
+		t.Errorf("requests %s", got)
+	}
+	// Another failure fails the list, as recursion=2's did, so the poll logs it.
+	fail = true
+	if _, err := s.Instances(context.Background()); err == nil || !strings.Contains(err.Error(), "500") {
+		t.Errorf("a failed state read: %v", err)
+	}
+}
