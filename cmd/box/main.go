@@ -28,10 +28,9 @@ func cancelText(job string, cancelled bool, code int) string {
 const usage = `usage:
   box status                                is offloading worth it now? (hosts, room, this repo's box)
   box hosts                                 list hosts and their current capacity
-  box hosts set <name> [--label "Name"] [--off[=false]] [--priority N] [--role overflow|always-on] [--wake URL] [--cap USD] [--mode function|sandbox]
+  box hosts set <name> [--off[=false]] [--priority N] [--role overflow|always-on] [--wake URL] [--cap USD] [--mode function|sandbox]
           [--max-concurrent N] [--max-timeout 1h] [--keep 5m] [--paused=true|false]
-                                            change a host's options (the rest are a cloud runner's);
-                                            --label sets the name its page shows ("" clears it)
+                                            change a host's options (the rest are a cloud runner's)
   box hosts remove <name>                   take a host out of hosts.json
   box hosts notes [edit] <name>             a host's notes, or edit its prose and specs in $EDITOR
   box hosts notes set <name> --spec k=v...  set specs (an empty value removes one)
@@ -131,6 +130,7 @@ Settings: BOX_REMOTE (pc), BOX_PROJECT (agents), BOX_IMAGE (agent-base).
 const advancedUsage = `Advanced: the owner's commands, as the dashboard has them (docs/box.md, "Owner's commands").
 Agents don't need these.
   box extend <name> 1h|4h|24h               add time to a box's expiry and hold it until then
+  box hosts set <name> --label "Name"       the name a host's page shows ("" clears it)
 `
 
 // usageText is usage with the size table filled in.

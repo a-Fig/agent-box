@@ -104,3 +104,9 @@ func TestHostsSetLabelOnTheDefaultHost(t *testing.T) {
 		t.Fatalf("exit %d, asked %q: %s", c, asked, out)
 	}
 }
+
+func TestLabelIsInAdvancedHelpOnly(t *testing.T) {
+	if strings.Contains(usageText(), "--label") || !strings.Contains(advancedUsage, "box hosts set <name> --label") {
+		t.Errorf("--label belongs in box help advanced, not box help")
+	}
+}
