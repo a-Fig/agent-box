@@ -31,9 +31,7 @@ func (k *LogKeeper) KeepFiles(ctx context.Context, inc Incus, j dash.Job) error 
 	if !validJob.MatchString(job) || (j.State != dash.JobDone && j.State != dash.JobLost) {
 		return fs.ErrNotExist
 	}
-	if err := sameBox(ctx, inc, j); err != nil {
-		return err
-	}
+	// Most runs keep nothing: ask for the archive first, a cheap 404, and check the box after.
 	r, err := inc.FileStream(ctx, j.Box, jobDir+"/"+keptFilesName(job))
 	if err != nil {
 		return err

@@ -739,6 +739,9 @@ func (a *App) pullKept(ctx context.Context, job, remote, local string, boxErr er
 		return "", boxErr
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		return "", fmt.Errorf("%w; boxd has no kept copy of this job's files (the run kept none, or the copy expired or failed)", boxErr)
+	}
 	if resp.StatusCode != http.StatusOK {
 		return "", boxErr
 	}
@@ -810,7 +813,9 @@ func extractKept(r io.Reader, rel, staging string) (top []string, matched bool, 
 				break
 			}
 			var f *os.File
-			if f, err = os.OpenFile(target, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644); err != nil {
+			// Overlapping keep paths store a file twice: the later copy wins. Staging is new and
+			// holds no links, so truncating follows nothing.
+			if f, err = os.OpenFile(target, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, h.FileInfo().Mode().Perm()|0o600); err != nil {
 				break
 			}
 			_, err = io.Copy(f, tr)

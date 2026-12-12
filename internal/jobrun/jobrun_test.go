@@ -479,7 +479,7 @@ func TestStartScriptKeepsFiles(t *testing.T) {
 	}
 	log := b.read(".box/" + job + ".log")
 	if !strings.Contains(log, "box: nothing at missing to keep") || !strings.Contains(log, "box: kept out/report.txt dist (") ||
-		!strings.Contains(log, "box_pull gets them until ") {
+		!strings.Contains(log, "boxd copies them for box_pull by job ID until ") {
 		t.Fatalf("log:\n%s", log)
 	}
 	out, err := exec.Command("tar", "-tzf", filepath.Join(b.root, ".box", job+".files.tgz")).CombinedOutput()

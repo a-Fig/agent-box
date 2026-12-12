@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -114,5 +115,50 @@ func TestCheckKeep(t *testing.T) {
 	}
 	if checkKeep(make([]string, maxKeep+1)) == nil {
 		t.Error("too many paths accepted")
+	}
+}
+
+// Overlapping keep paths store a file twice; the pull takes it, with its mode.
+func TestExtractKeptOverlap(t *testing.T) {
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gz)
+	for _, body := range []string{"first\n", "second\n"} {
+		tw.WriteHeader(&tar.Header{Name: "out/run.sh", Typeflag: tar.TypeReg, Mode: 0o755, Size: int64(len(body))})
+		tw.Write([]byte(body))
+	}
+	tw.Close()
+	gz.Close()
+	staging := t.TempDir()
+	top, matched, err := extractKept(&buf, "out", staging)
+	if err != nil || !matched || strings.Join(top, ",") != "out" {
+		t.Fatalf("extract: %v %v %v", top, matched, err)
+	}
+	p := filepath.Join(staging, "out", "run.sh")
+	if b, _ := os.ReadFile(p); string(b) != "second\n" {
+		t.Errorf("run.sh = %q", b)
+	}
+	if st, err := os.Stat(p); err != nil || (runtime.GOOS != "windows" && st.Mode().Perm()&0o100 == 0) {
+		t.Errorf("mode %v, %v", st, err)
+	}
+}
+
+// A job boxd knows with no kept copy says so beside the box's error.
+func TestPullSaysNoKeptCopy(t *testing.T) {
+	const job = "my-repo.20261123-120000-0001"
+	f := &fakePC{t: t, remotes: testRemotes, scriptErr: `Error: Instance not found`, scriptRC: 1}
+	a, _ := testApp(f)
+	a.HTTP = func(req *http.Request) (*http.Response, error) {
+		rec := httptest.NewRecorder()
+		if req.URL.Path == "/api/queue/"+job {
+			json.NewEncoder(rec).Encode(dash.Job{Box: "my-repo", ID: "20261123-120000-0001", Key: "my-repo:key", State: dash.JobDone})
+		} else {
+			rec.WriteHeader(404)
+		}
+		return rec.Result(), nil
+	}
+	_, err := a.Pull(context.Background(), job, "out", t.TempDir())
+	if err == nil || !strings.Contains(err.Error(), "Instance not found") || !strings.Contains(err.Error(), "no kept copy") {
+		t.Errorf("err = %v", err)
 	}
 }

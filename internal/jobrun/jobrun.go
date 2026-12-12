@@ -7,6 +7,7 @@ package jobrun
 
 import (
 	"fmt"
+	"path"
 	"sort"
 	"strconv"
 	"strings"
@@ -174,7 +175,9 @@ const (
 // KeepScript is the part of StartScript that tars a run's keep paths, relative to the checkout it
 // runs in, into f.files.tgz once the command ends, and says in the log what it kept and until when.
 // A path with nothing at it is named and skipped. Over KeptFilesMax compressed, it keeps nothing.
-// It runs as root, before the .exit, so the archive is whole when boxd sees the job end.
+// It runs as root, before the .exit, so the archive is whole when boxd sees the job end. boxd
+// copies the archive within seconds of the end, so archives older than 10 minutes, earlier
+// jobs', are deleted first: a repo box would otherwise collect them on its quota'd disk.
 func KeepScript(f string, keep []string) string {
 	if len(keep) == 0 {
 		return ""
@@ -183,21 +186,22 @@ func KeepScript(f string, keep []string) string {
 	for i, p := range keep {
 		quoted[i] = Shq(p)
 	}
-	return fmt.Sprintf(`  __box_have=()
+	return fmt.Sprintf(`  find %[7]s -maxdepth 1 -name '*.files.tgz' -mmin +10 -delete 2>/dev/null
+  __box_have=()
   for __box_p in %[2]s; do
     if [ -e "$__box_p" ] || [ -L "$__box_p" ]; then __box_have+=("$__box_p"); else echo "box: nothing at $__box_p to keep"; fi
   done
   if [ ${#__box_have[@]} -gt 0 ]; then
-    tar -czf - -- "${__box_have[@]}" 2>/dev/null | head -c %[3]d > %[1]s.files.tgz.tmp
+    tar --hard-dereference -czf - -- "${__box_have[@]}" 2>/dev/null | head -c %[3]d > %[1]s.files.tgz.tmp
     __box_n=$(stat -c %%s %[1]s.files.tgz.tmp 2>/dev/null || echo 0)
     if [ "$__box_n" -gt %[4]d ]; then
       rm -f %[1]s.files.tgz.tmp
       echo "box: the files to keep come to over %[5]dMiB compressed, so none were kept"
     elif mv %[1]s.files.tgz.tmp %[1]s.files.tgz; then
-      echo "box: kept ${__box_have[*]} ($(( (__box_n + 1023) / 1024 ))KiB): box_pull gets them until $(date -u -d '+%[6]d days' '+%%Y-%%m-%%d %%H:%%M UTC'), after the box goes too"
+      echo "box: kept ${__box_have[*]} ($(( (__box_n + 1023) / 1024 ))KiB): boxd copies them for box_pull by job ID until $(date -u -d '+%[6]d days' '+%%Y-%%m-%%d %%H:%%M UTC'), after the box goes too"
     fi
   fi
-`, f, strings.Join(quoted, " "), KeptFilesMax+1, KeptFilesMax, KeptFilesMax>>20, int(KeptFor/(24*time.Hour)))
+`, f, strings.Join(quoted, " "), KeptFilesMax+1, KeptFilesMax, KeptFilesMax>>20, int(KeptFor/(24*time.Hour)), path.Dir(f))
 }
 
 // waitNetwork is the part of StartScript that holds the command until the box knows its DNS server
