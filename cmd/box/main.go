@@ -72,6 +72,7 @@ const usage = `usage:
   box ui [--url U]                          open the PC's dashboard in the browser
   box app [--url U] [--wait]                open the dashboard in a window of its own
   box --version                             the release and commit this box was built from
+  box help advanced                         owner commands: the dashboard's controls, from a terminal
   box update [--version <tag>] [--rollback] update box now, install a release or nightly by tag,
              [--channel off|stable|nightly|host]
                                             or swap box.old back. --channel sets what the hourly
@@ -122,6 +123,13 @@ box setup is for people, not agents: it explains what each service costs,
 deploys it with your modal or wrangler login, and reads secrets only from a
 file or stdin. --dry-run prints the plan and config changes. See docs/cloud.md.
 Settings: BOX_REMOTE (pc), BOX_PROJECT (agents), BOX_IMAGE (agent-base).
+`
+
+// advancedUsage is box help advanced: the owner's commands, which do what the dashboard's
+// controls do. Agents don't need them, so they stay out of the main list, the skill and MCP.
+const advancedUsage = `Advanced: the owner's commands, as the dashboard has them (docs/box.md, "Owner's commands").
+Agents don't need these.
+  box extend <name> 1h|4h|24h               add time to a box's expiry and hold it until then
 `
 
 // usageText is usage with the size table filled in.
@@ -447,6 +455,20 @@ func run(ctx context.Context, a *App, args []string, stdin io.Reader) int {
 			return fail(err)
 		}
 		return 0
+	case "extend":
+		if fs.Parse(args[1:]) != nil || fs.NArg() != 2 {
+			fmt.Fprint(a.Err, usageText())
+			return 2
+		}
+		hours, err := parseExtendHours(fs.Arg(1))
+		if err != nil {
+			fmt.Fprintln(a.Err, "box:", err)
+			return 2
+		}
+		if err := a.Extend(ctx, fs.Arg(0), hours); err != nil {
+			return fail(err)
+		}
+		return 0
 	case "ls":
 		if err := a.Ls(ctx); err != nil {
 			return fail(err)
@@ -537,6 +559,10 @@ func run(ctx context.Context, a *App, args []string, stdin io.Reader) int {
 		a.Hook(stdin, a.Out)
 		return 0
 	case "-h", "--help", "help":
+		if len(args) > 1 && args[1] == "advanced" {
+			fmt.Fprint(a.Out, advancedUsage)
+			return 0
+		}
 		fmt.Fprint(a.Out, usageText())
 		return 0
 	}
