@@ -127,6 +127,7 @@ a box.
 | `box hosts set <name>`, `box hosts remove <name>` | Changes a host's priority, role (`--role overflow`: takes no queued runs, and comes after always-on hosts and before cloud ones unless given a priority) or waker (`--wake <url>`, so an overflow host shows as asleep), or a cloud runner's cap, mode and limits; takes a host out of `hosts.json`. `box app`'s Connections page does the same from forms, and by dragging hosts into order. With a fleet controller, the order is kept there for every laptop, and `--off` stops every laptop's box from starting runs on a host until `--off=false`. |
 | `box hosts notes <name>` | Shows what the owner and agents noted about a host. `edit` opens its prose and specs in your editor, and `set --spec k=v` sets specs. Needs a fleet manager. |
 | `box new`, `box ls`, `box rm` | Makes, lists and deletes boxes by hand. |
+| `box extend <box> 1h\|4h\|24h` | Adds time to a box's expiry and holds it until then, as the dashboard's +1h/+4h/+24h do. |
 | `box service add <name> --port N -- <cmd>` | Runs a small server in a box that never expires, restarted when it exits and started again after a reboot or My PC ([docs/services.md](docs/services.md)). |
 | `box expose <box> <port>` | Publishes one port of a box at an HTTPS address on your tailnet, for your login only ([docs/ports.md](docs/ports.md)). |
 | `box ui`, `box app` | Opens the host's dashboard in the browser, or in a window of its own on Windows. |

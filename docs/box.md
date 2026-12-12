@@ -31,6 +31,7 @@ box pull <id> coverage ./out          # copy /work/<repo>/coverage into ./out/co
 box cloud pause|resume|stop [--host cloud]  # pause/resume a cloud runner, or pause and stop all jobs
 box new scratch --ttl 2h --size small # launch a box (sets user.expires and its size)
 box ls                                # boxes, status, expiry
+box extend scratch 4h                 # 4 more hours, held until then (the page's +1h/+4h/+24h)
 box rm scratch
 box service add search --port 8080 -- docker run --rm -p 8080:8080 some/image
                                       # a box that never expires and runs the command as a service,

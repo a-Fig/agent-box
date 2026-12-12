@@ -55,6 +55,8 @@ const usage = `usage:
   box new [name] [--ttl 2h] [--size S | --gpu] [--reason "why"]
                                             launch a box with a positive TTL
   box rm <name>                             delete a box
+  box extend <name> 1h|4h|24h               add time to a box's expiry and hold it until then, as the
+                                            dashboard's +1h/+4h/+24h do
   box ls                                    list boxes
   box service add <name> [--size small] [--port N] [--reason "why"] -- <cmd...>
                                             a box that never expires and runs cmd as a service: restarted
@@ -444,6 +446,20 @@ func run(ctx context.Context, a *App, args []string, stdin io.Reader) int {
 			return fail(fmt.Errorf("%q is not a port (1-65535) or off", fs.Arg(1)))
 		}
 		if err := a.Expose(ctx, fs.Arg(0), port); err != nil {
+			return fail(err)
+		}
+		return 0
+	case "extend":
+		if fs.Parse(args[1:]) != nil || fs.NArg() != 2 {
+			fmt.Fprint(a.Err, usageText())
+			return 2
+		}
+		hours, err := parseExtendHours(fs.Arg(1))
+		if err != nil {
+			fmt.Fprintln(a.Err, "box:", err)
+			return 2
+		}
+		if err := a.Extend(ctx, fs.Arg(0), hours); err != nil {
 			return fail(err)
 		}
 		return 0
