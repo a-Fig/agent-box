@@ -1272,8 +1272,10 @@ type JobResult struct {
 	// (internal/digest). "" for other runs.
 	Digest string `json:"digest,omitempty"`
 	// Timing is where a finished run's time went: queue, box, sync, command (#255).
-	Timing string     `json:"timing,omitempty"`
-	Cost   *cloudCost `json:"cost,omitempty"`
+	Timing string `json:"timing,omitempty"`
+	// Used is what a finished run used of its box, from boxd's readings (#177).
+	Used string     `json:"used,omitempty"`
+	Cost *cloudCost `json:"cost,omitempty"`
 
 	throwaway  bool       // a queued job's box is a throwaway, kept after the job
 	fleetHost  *fleetHost // exact fleet destination when dispatched via fleet routing
@@ -1721,7 +1723,7 @@ func (a *App) runOnHost(ctx context.Context, o RunOpts, sz mode.Size, targetHost
 		}
 		cancel()
 	}
-	r.State, r.Code, r.Digest, r.Timing, r.Source = attached.State, attached.Code, attached.Digest, attached.Timing, attached.Source
+	r.State, r.Code, r.Digest, r.Timing, r.Used, r.Source = attached.State, attached.Code, attached.Digest, attached.Timing, attached.Used, attached.Source
 	recoveredEnd := false
 	if err != nil && ctx.Err() == nil && !sz.GPU && a.Project == mode.Project {
 		look, cancel := context.WithTimeout(ctx, refusalTimeout)
@@ -1729,7 +1731,7 @@ func (a *App) runOnHost(ctx context.Context, o RunOpts, sz mode.Size, targetHost
 		cancel()
 		if ok {
 			fmt.Fprintln(a.Err, "box: using the recorded result after the log stream ended")
-			r.State, r.Code, r.Digest, r.Timing, err = stateDone, end.Code, end.Digest, end.Timing, nil
+			r.State, r.Code, r.Digest, r.Timing, r.Used, err = stateDone, end.Code, end.Digest, end.Timing, end.Used, nil
 			r.recorded, recoveredEnd = true, true
 		}
 	}
@@ -2068,7 +2070,7 @@ func (a *App) jobOnce(ctx context.Context, id jobID, wait time.Duration, source 
 				fmt.Fprintf(a.Err, "box: can't read %s from its box (%s); this is the result recorded when it ended. If the box is gone, so are its full log and files.\n", job, firstLine(err.Error()))
 			}
 			fmt.Fprint(a.Out, end.Tail)
-			r.State, r.Code, r.Digest, r.Timing, r.Cost = stateDone, end.Code, end.Digest, end.Timing, end.Cost
+			r.State, r.Code, r.Digest, r.Timing, r.Used, r.Cost = stateDone, end.Code, end.Digest, end.Timing, end.Used, end.Cost
 			r.ended, r.recorded = end.endedAt, true
 			if r.Source == nil {
 				r.Source = end.Source
@@ -2456,9 +2458,12 @@ func (a *App) attach(ctx context.Context, id jobID, wait time.Duration, source *
 		}
 		r.ended = ended
 		a.markIdle(ctx, box, id.Bare)
-		a.reportEnded(ctx, id.Bare, code, ended, tail.String())
+		reported := a.reportEnded(ctx, id.Bare, code, ended, tail.String())
 		r.State, r.Code, r.Digest, r.Timing = stateDone, code, ef.digest(), ef.timing()
-		end := jobEnd{Host: a.jobHostName, Code: code, Took: max(0, int64(ended.Sub(jobStart(id.Bare))/time.Second)), Tail: keepTail(kept.lastLines(1 << 20)), Digest: r.Digest, Timing: r.Timing, Completion: completion, Source: r.Source,
+		if reported {
+			r.Used = a.jobUsed(ctx, id.Bare) // boxd adds the job's use up as it takes the report
+		}
+		end := jobEnd{Host: a.jobHostName, Code: code, Took: max(0, int64(ended.Sub(jobStart(id.Bare))/time.Second)), Tail: keepTail(kept.lastLines(1 << 20)), Digest: r.Digest, Timing: r.Timing, Used: r.Used, Completion: completion, Source: r.Source,
 			Locator: &jobLocator{Remote: a.Remote, Project: a.Project}}
 		// The follow printed the log from its start, so printed.n is its length
 		// and kept its end: kept beside the result for box_job to page once the
