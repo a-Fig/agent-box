@@ -1363,7 +1363,10 @@ func (a *App) follow(ctx context.Context, rec jobRecord, id jobID) (end jobEnd, 
 			if !e.Dropped {
 				tail.reset()
 				if res, err := w.job(ctx, id, 0, source); err == nil && res.State == stateDone {
-					e.Timing, e.Used = res.Timing, res.Used
+					e.Timing = res.Timing
+					if res.Used != "" {
+						e.Used = res.Used
+					}
 					if e.Digest == "" {
 						e.Digest = res.Digest
 					}

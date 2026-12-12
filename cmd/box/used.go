@@ -35,15 +35,19 @@ func (a *App) jobUsed(ctx context.Context, job string) string {
 // usedLine says in one line what a job used: its box's mean CPU and peak memory (without the
 // file cache) against the box's limits, and whether it ran out of memory or waited for CPU.
 func usedLine(u *dash.Usage) string {
-	if u == nil || (u.CPUSeconds == 0 && u.MemSeconds == 0) {
+	if u == nil || (u.CPUSeconds == 0 && u.MemSeconds == 0 && u.OOMKills == 0) {
 		return ""
 	}
 	var parts []string
 	if u.CPUSeconds > 0 {
-		parts = append(parts, fmt.Sprintf("CPU avg %.0f%% of %d CPUs", u.CPUPct, u.CPUs))
+		cpus := "CPUs"
+		if u.CPUs == 1 {
+			cpus = "CPU"
+		}
+		parts = append(parts, fmt.Sprintf("CPU avg %.0f%% of %d %s", u.CPUPct, u.CPUs, cpus))
 	}
 	if u.MemSeconds > 0 {
-		parts = append(parts, fmt.Sprintf("memory peak %.1f of %.1f GiB", inGiB(u.MemMax), inGiB(u.MemLimit)))
+		parts = append(parts, "memory peak "+memSize(u.MemMax)+" of "+memSize(u.MemLimit))
 	}
 	if u.OOMKills > 0 {
 		parts = append(parts, fmt.Sprintf("out of memory (%d killed)", u.OOMKills))
@@ -58,4 +62,10 @@ func usedLine(u *dash.Usage) string {
 	return line
 }
 
-func inGiB(b int64) float64 { return float64(b) / (1 << 30) }
+// memSize is b in GiB to one place, or in whole MiB under 1 GiB.
+func memSize(b int64) string {
+	if b < 1<<30 {
+		return fmt.Sprintf("%d MiB", b>>20)
+	}
+	return fmt.Sprintf("%.1f GiB", float64(b)/(1<<30))
+}

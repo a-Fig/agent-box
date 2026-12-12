@@ -2013,7 +2013,7 @@ func (a *App) endedElsewhere(ctx context.Context, id jobID) (jobEnd, bool) {
 	if source == nil {
 		source = a.savedJobSource(id)
 	}
-	end := jobEnd{Code: *j.Exit, Tail: j.Tail, Source: source}
+	end := jobEnd{Code: *j.Exit, Tail: j.Tail, Source: source, Used: usedLine(j.Usage)}
 	end.endedAt, end.Took = boxdEnd(j, id.Bare, a.Now())
 	return end, true
 }
