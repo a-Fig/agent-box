@@ -137,10 +137,31 @@ func (s *Socket) get(ctx context.Context, path string, out any) error {
 	return json.Unmarshal(env.Metadata, out)
 }
 
+// Instances lists the project's boxes with recursion=1 and reads state only for those not
+// stopped (#243). recursion=2 costs incusd about 20ms per box, stopped ones too, on every 3s
+// poll; recursion=1 costs about 15ms in all and a state read about 20ms, so a stopped box costs
+// nothing (measured on the PC, 2026-12-09). A stopped box's state is all zeros anyway: it has
+// State nil. A box deleted or stopped between the two reads keeps State nil until the next poll.
 func (s *Socket) Instances(ctx context.Context) ([]Instance, error) {
 	var ins []Instance
-	err := s.get(ctx, "/1.0/instances?recursion=2&project="+url.QueryEscape(s.Proj), &ins)
-	return ins, err
+	if err := s.get(ctx, "/1.0/instances?recursion=1&project="+url.QueryEscape(s.Proj), &ins); err != nil {
+		return nil, err
+	}
+	for i := range ins {
+		if ins[i].Status == "Stopped" {
+			continue
+		}
+		var st InstanceState
+		err := s.get(ctx, "/1.0/instances/"+url.PathEscape(ins[i].Name)+"/state?project="+url.QueryEscape(s.Proj), &st)
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil, err
+			}
+			continue // gone since the list, or unreadable: as recursion=2 gives no state for it
+		}
+		ins[i].State = &st
+	}
+	return ins, nil
 }
 
 func (s *Socket) InstanceUIDs(ctx context.Context) (map[string]string, error) {

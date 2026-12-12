@@ -414,15 +414,17 @@ storage.
 `boxd` talks to Incus's REST API on its unix socket (`/var/lib/incus/unix.socket`, with stdlib
 `net/http` and a unix dialer).
 - **It polls rather than following events.** `/1.0/events` is WebSocket-only, and the standard
-  library has no WebSocket client. `boxd` polls `GET /1.0/instances?project=agents&recursion=2`
-  every 3s, which is a single call for ten boxes at most, and diffs the result to make its own
+  library has no WebSocket client. `boxd` polls `GET /1.0/instances?project=agents&recursion=1`
+  every 3s, then `/state` for each box that isn't stopped, and diffs the result to make its own
   events. After the scans below, a `recursion=1` list (no state) checks that no box was replaced
   by one of the same name meanwhile.
 - **What a poll costs** (measured on the PC, 2026-12-09, four boxes, #243). `recursion=2` reads
   every box's state, stopped ones too, at about 20 ms of incusd CPU each: about 90 ms a list,
   against about 15 ms for `recursion=1`. The project and its state take about 34 ms. Each scan
   `exec` takes about 90 ms of incusd CPU, mostly the `incus` command's own requests. So a poll
-  with no running box costs incusd about 4% of one core, and each running box adds about 3%.
+  with no running box cost incusd about 4% of one core, and each running box adds about 3%.
+  Since then the list is `recursion=1` plus a state read per box not stopped, so a stopped box
+  costs almost nothing: four stopped boxes poll for about 50 ms instead of about 115 ms.
 - **Job files are read with `exec`, bounded.** Exec over REST needs a WebSocket too, so `boxd`
   runs the `incus` command for it, with a 3s timeout. Each poll runs one scan in each running box:
   every job's state, exit code and log size, plus the `.meta` and the last 2KiB of the log for
