@@ -638,11 +638,11 @@ func (a *App) FrontQueued(ctx context.Context, job string) error {
 	switch {
 	case err != nil:
 		return err
-	case code == http.StatusConflict, code == http.StatusNotFound:
+	case code == http.StatusConflict:
 		return fmt.Errorf("%s isn't waiting in the queue: it has started or gone", job)
 	case code != http.StatusOK:
 		return errors.New(boxdError(code, b))
 	}
-	fmt.Fprintf(a.Out, "%s is first in the queue\n", job)
+	fmt.Fprintf(a.Out, "%s is first in the queue; a session with fewer jobs running can still start first\n", job)
 	return nil
 }

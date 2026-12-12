@@ -2,7 +2,9 @@
 
 A run that cannot start now can wait on the host instead of falling back to the laptop.
 `box job <id>` follows it, and `box cancel <id>` takes it off. The owner can move it to the front
-with `box queue front <id>` or the page's **Move to front**; agents have no such tool.
+with `box queue front <id>` or the page's **Move to front**. A free box still goes to the session
+with the fewest jobs running, so another session's job can start first. Agents have no such
+tool, though nothing on the host stops one that runs the command (it is the owner's login).
 For the commands, start with [Using `box`](box.md); this page covers queue
 behaviour, storage, scheduling and the API.
 

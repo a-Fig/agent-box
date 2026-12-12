@@ -33,7 +33,7 @@ func TestQueueFrontPostsTheControl(t *testing.T) {
 	if len(asked) != 1 || asked[0] != "POST https://pc.example.ts.net/api/queue/"+queuedJobName+"/front" {
 		t.Fatalf("asked %v", asked)
 	}
-	if out.String() != queuedJobName+" is first in the queue\n" {
+	if out.String() != queuedJobName+" is first in the queue; a session with fewer jobs running can still start first\n" {
 		t.Fatalf("said %q", out)
 	}
 
