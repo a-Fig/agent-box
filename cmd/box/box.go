@@ -1587,10 +1587,6 @@ func (a *App) runOnHost(ctx context.Context, o RunOpts, sz mode.Size, targetHost
 		return setupFailed(r, err)
 	}
 	remote := workRoot + "/.box/" + job
-	pushStart := time.Now()
-	if _, err := a.incusOK(setupCtx, "file", "push", "--create-dirs", snap.bundle, a.target(box)+remote+".bundle"); err != nil {
-		return uploadFailed(err)
-	}
 	how := "ready"
 	switch {
 	case reused:
@@ -1599,6 +1595,14 @@ func (a *App) runOnHost(ctx context.Context, o RunOpts, sz mode.Size, targetHost
 		how = "new"
 	case inst.Status == "Stopped":
 		how = "started"
+	}
+	pushStart := time.Now()
+	bundle := snap.bundle
+	if how != "new" {
+		bundle = a.smallerBundle(setupCtx, box, rp.Name, snap)
+	}
+	if _, err := a.incusOK(setupCtx, "file", "push", "--create-dirs", bundle, a.target(box)+remote+".bundle"); err != nil {
+		return uploadFailed(err)
 	}
 	info.Setup = &dash.RunSetup{BoxMs: (pushStart.Sub(setupStart) - snapHere).Milliseconds(), Box: how, SyncMs: (snap.took + time.Since(pushStart)).Milliseconds()}
 	if err := a.pushMeta(setupCtx, box, remote, filepath.Dir(snap.bundle), info); err != nil {

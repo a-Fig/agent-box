@@ -47,6 +47,7 @@ type fakePC struct {
 	startErr     bool            // the connection drops while starting the job
 	calls        []string
 	pushed       int
+	bundles      []string          // the local file each bundle push sent, by base name
 	project      map[string]string // project config other than the mode
 	memory       string            // the default profile's limits.memory
 	jobs         map[string]string // canned "# jobs" output by box
@@ -235,6 +236,9 @@ func (f *fakePC) Run(ctx context.Context, c Cmd) (Result, error) {
 			return Result{}, nil
 		}
 		f.pushed++
+		if strings.HasSuffix(args[4], ".bundle") {
+			f.bundles = append(f.bundles, filepath.Base(args[3]))
+		}
 		if f.afterBundle != nil && strings.HasSuffix(args[4], ".bundle") {
 			f.afterBundle(args[4])
 		}
@@ -917,6 +921,38 @@ func gitBash(t *testing.T) string {
 	}
 	t.Setenv("PATH", shims+string(os.PathListSeparator)+os.Getenv("PATH"))
 	return bash
+}
+
+// TestRunSendsAnIncrementalBundleToAWarmBox runs the real scripts: a box whose checkout has the
+// snapshot's parent gets only the snapshot commit, and one that lacks it the full bundle (#242).
+func TestRunSendsAnIncrementalBundleToAWarmBox(t *testing.T) {
+	bash := gitBash(t)
+	root := filepath.ToSlash(t.TempDir())
+	oldRoot, oldMin := workRoot, incrementalMin
+	workRoot, incrementalMin = root, 0
+	defer func() { workRoot, incrementalMin = oldRoot, oldMin }()
+
+	dir := newRepo(t)
+	f := &fakePC{t: t, bash: bash}
+	a, out := testApp(f)
+	ctx := context.Background()
+	run := func(want string) {
+		t.Helper()
+		out.Reset()
+		r, err := a.Run(ctx, RunOpts{Dir: dir, Cmd: []string{"cat a.txt untracked.txt"}})
+		if err != nil || r.Code != 0 || !strings.Contains(strings.ReplaceAll(out.String(), "\r", ""), want) {
+			t.Fatalf("run = %d, %v\n%s", r.Code, err, out)
+		}
+	}
+	run("two\nnew\n") // a new box: the full bundle
+	run("two\nnew\n") // the box has HEAD: the snapshot commit alone
+	write(t, filepath.Join(dir, "a.txt"), "three\n")
+	gitT(t, dir, "commit", "-qam", "three")
+	run("three\nnew\n") // the box lacks the new HEAD: the full bundle again
+	if len(f.bundles) != 3 || strings.HasSuffix(f.bundles[0], ".inc.bundle") || !strings.HasSuffix(f.bundles[1], ".inc.bundle") ||
+		strings.HasSuffix(f.bundles[2], ".inc.bundle") {
+		t.Fatalf("bundles sent: %v", f.bundles)
+	}
 }
 
 // TestRunEndToEnd runs the real start and follow scripts in a local bash.

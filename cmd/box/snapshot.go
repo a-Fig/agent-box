@@ -98,8 +98,11 @@ func boxName(s string) string {
 
 type worktreeSnapshot struct {
 	bundle string
-	source *dash.SourceRevision
-	took   time.Duration // making the commit and its bundle, for the timing line (#255)
+	// top, id and commit make the incremental bundle, of the snapshot commit alone, which a
+	// box that has base, its parent, can fetch instead (#242). base is "" without a parent.
+	top, id, commit, base string
+	source                *dash.SourceRevision
+	took                  time.Duration // making the commit and its bundle, for the timing line (#255)
 }
 
 // snapshot commits the worktree as it is, untracked files included and
@@ -151,8 +154,10 @@ func snapshot(ctx context.Context, r Runner, top, id string) (_ worktreeSnapshot
 	args := []string{"commit-tree", tree, "-m", "box snapshot " + id}
 	// A shallow clone lacks the history below its cut, so a bundle of it
 	// can't be fetched elsewhere: snapshot it without history.
+	base := ""
 	if shallow, _ := git(ctx, r, top, nil, "rev-parse", "--is-shallow-repository"); head != "" && shallow != "true" {
 		args = append(args, "-p", head)
+		base = head
 	}
 	commit, err := git(ctx, r, top, env, args...)
 	if err != nil {
@@ -176,5 +181,36 @@ func snapshot(ctx context.Context, r Runner, top, id string) (_ worktreeSnapshot
 	if _, err := git(ctx, r, top, nil, "bundle", "create", "-q", bundle, ref); err != nil {
 		return worktreeSnapshot{}, err
 	}
-	return worktreeSnapshot{bundle: bundle, source: source, took: time.Since(began)}, nil
+	return worktreeSnapshot{bundle: bundle, top: top, id: id, commit: commit, base: base, source: source, took: time.Since(began)}, nil
+}
+
+// incrementalMin is the full bundle's size from which a run on a box that has its checkout
+// already asks the box for the snapshot's parent, to send it only the snapshot commit (#242):
+// under it, the ask costs about what it saves.
+var incrementalMin int64 = 1 << 20
+
+// smallerBundle is the bundle to send to box: when the full one is large and the box's checkout
+// of repo has the snapshot's parent, which box checks there before the command starts, a bundle
+// of the snapshot commit alone; else the full one.
+func (a *App) smallerBundle(ctx context.Context, box, repo string, snap worktreeSnapshot) string {
+	if snap.base == "" || snap.top == "" {
+		return snap.bundle
+	}
+	if st, err := os.Stat(snap.bundle); err != nil || st.Size() < incrementalMin {
+		return snap.bundle
+	}
+	if _, err := a.incusOK(ctx, "exec", a.target(box), "--", "git", "-c", "safe.directory=*", "-C", workRoot+"/"+repo,
+		"cat-file", "-e", snap.base+"^{commit}"); err != nil {
+		return snap.bundle
+	}
+	ref := "refs/agent-box/" + snap.id
+	if _, err := git(ctx, a.R, snap.top, nil, "update-ref", ref, snap.commit); err != nil {
+		return snap.bundle
+	}
+	defer git(context.WithoutCancel(ctx), a.R, snap.top, nil, "update-ref", "-d", ref)
+	inc := filepath.Join(filepath.Dir(snap.bundle), snap.id+".inc.bundle")
+	if _, err := git(ctx, a.R, snap.top, nil, "bundle", "create", "-q", inc, ref, "^"+snap.base); err != nil {
+		return snap.bundle
+	}
+	return inc
 }
