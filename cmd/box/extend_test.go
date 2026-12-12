@@ -97,3 +97,13 @@ func TestExtendTakesOnlyThePagesHours(t *testing.T) {
 		t.Fatalf("exit %d: %s", c, out)
 	}
 }
+
+func TestOwnersCommandsAreOnlyInAdvancedHelp(t *testing.T) {
+	a, out := testApp(&fakePC{t: t})
+	if c := run(context.Background(), a, []string{"help", "advanced"}, nil); c != 0 || !strings.Contains(out.String(), "box extend <name>") {
+		t.Fatalf("exit %d: %s", c, out)
+	}
+	if strings.Contains(usageText(), "box extend") || !strings.Contains(usageText(), "box help advanced") {
+		t.Errorf("the main help lists box extend, or doesn't point to box help advanced")
+	}
+}
