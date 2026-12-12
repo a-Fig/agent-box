@@ -3,6 +3,7 @@ package boxd
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -384,5 +385,37 @@ func testQueueEvictsCooledBox(t *testing.T, repo bool) {
 	}
 	if prev := strings.Join(r.f.cli, "\n"); !strings.Contains(prev, "delete candidate --force\nlaunch") {
 		t.Fatalf("expected eviction before launch: %s", prev)
+	}
+}
+
+// After a switch to Shared the caps still hold what Full's boxes did; a queued job that
+// deletes idle boxes is judged under the caps the enforcer sets for the boxes left (#597).
+func TestCapsAfterFollowTheEnforcersBudget(t *testing.T) {
+	boxes := func(size string, n int) []Instance {
+		var out []Instance
+		for i := range n {
+			out = append(out, Instance{Name: fmt.Sprint(size, i), Config: map[string]string{mode.SizeKey: size}})
+		}
+		return out
+	}
+	cfg := map[string]string{"limits.cpu": "24", "limits.memory": "24GiB"}
+	w := &Watcher{}
+	w.machine.Mode, w.machine.Enforcer = "shared", dash.EnforcerTray
+	for name, c := range map[string]struct {
+		rest     []Instance
+		cpu, mem string
+	}{
+		"three medium left: Shared's budget": {boxes("medium", 3), "12", fmt.Sprint(12 << 30)},
+		"one small left: still the budget":   {boxes("small", 1), "12", fmt.Sprint(12 << 30)},
+		"two large left: what they hold":     {boxes("large", 2), "16", fmt.Sprint(16 << 30)},
+	} {
+		got := w.capsAfter(cfg, Project{}, c.rest)
+		if got["limits.cpu"] != c.cpu || got["limits.memory"] != c.mem {
+			t.Errorf("%s: caps %s CPUs, %s bytes; want %s, %s", name, got["limits.cpu"], got["limits.memory"], c.cpu, c.mem)
+		}
+	}
+	w.machine.Enforcer = "" // no tray: the caps stay as they are
+	if got := w.capsAfter(cfg, Project{}, boxes("small", 1)); got["limits.cpu"] != "24" {
+		t.Errorf("no enforcer: caps %v", got)
 	}
 }

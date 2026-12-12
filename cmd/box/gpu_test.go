@@ -360,7 +360,7 @@ func TestStatusDoesntCountStoppedGPUThrowaways(t *testing.T) {
 // would say one fits.
 func TestStatusRoomAfterEvictionUsesTheCapTheTrayWouldSet(t *testing.T) {
 	f := &fakePC{t: t, mode: "shared", project: map[string]string{
-		"limits.instances": "10", "limits.cpu": "24", "limits.memory": "14GiB",
+		"limits.instances": "10", "limits.cpu": "24", "limits.memory": "14GiB", mode.ProjectEnforcerKey: "tray",
 	}, insts: []instance{
 		{Name: "a", Status: "Running", Config: map[string]string{"limits.memory": "4GiB"}},
 		{Name: "b", Status: "Running", Config: map[string]string{mode.SizeKey: "small", "limits.memory": "2GiB"}},

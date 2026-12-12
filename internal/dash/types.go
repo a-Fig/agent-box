@@ -381,7 +381,7 @@ type Job struct {
 // CPUSeconds and MemSeconds with a job's length: a boxd restart drops what came before it (OOM
 // kills too), and time frozen isn't read.
 type Usage struct {
-	CPUs           int     `json:"cpus"`       // limits.cpu, the most it was: the mode changes it
+	CPUs           int     `json:"cpus"`       // limits.cpu, the most it was: its size's, unless changed by hand
 	CPUSeconds     float64 `json:"cpuSeconds"` // how long CPU was read for (not CPU time): 0 is no data
 	CPUPct         float64 `json:"cpuPct"`     // the mean
 	CPUMaxPct      float64 `json:"cpuMaxPct"`

@@ -645,7 +645,7 @@ function machineCard(m, linked = false) {
     else note = h("p", { class: "mode-note pending" }, "Switching to " + what + ": the " + enforcerName(m) + " applies it within a few seconds.");
   } else if (headless) note = h("p", { class: "mode-note" }, "Nobody is logged on to the PC, so the headless enforcer applies the mode. The tray takes over at logon.");
   else if (m.mode === "mypc") note = h("p", { class: "mode-note" }, "Boxes are frozen. Pick Shared or Full to let agents run.");
-  else note = h("p", { class: "mode-note" }, m.mode === "full" ? "Boxes may take most of the PC." : "Boxes may take about half of what they get in Full, so the PC stays smooth.");
+  else note = h("p", { class: "mode-note" }, m.mode === "full" ? "Boxes may take most of the PC." : "Boxes together may take about half of what Full allows, so the PC stays smooth.");
 
   const meter = (label, used, cap, fmt, tip) => {
     const p = pct(used, cap);

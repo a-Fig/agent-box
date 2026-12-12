@@ -390,8 +390,8 @@ else
     -c user.agent-box.mode=shared
   note "created (own profiles; images shared with the default project)"
 fi
-# The mode: the tray writes it on the PC; with no tray it is Shared for good, and box launches
-# each box with Shared's CPUs (internal/jobrun/launch.go). Written only when missing, so the
+# The mode: the tray writes it on the PC; with no tray it is Shared for good. Box sizes are the
+# same in every mode (internal/mode/size.go). Written only when missing, so the
 # tray's value stands.
 if [ -z "$(incus project get "$PROJECT" user.agent-box.mode)" ]; then
   incus project set "$PROJECT" user.agent-box.mode=shared

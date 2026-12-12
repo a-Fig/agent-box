@@ -272,7 +272,7 @@ func (a *App) probeHostStatus(ctx context.Context, opts hostProbeOpts) hostStatu
 		if resErr != nil {
 			return failCap(resErr)
 		}
-		s.Sizes, s.Room = computeRoom(insts, now, s.MaxBoxes, cpuCap, cpuKnown, memCap, memKnown, resources, evictable)
+		s.Sizes, s.Room = computeRoom(insts, enforced(cfg, now), s.MaxBoxes, cpuCap, cpuKnown, memCap, memKnown, resources, evictable)
 	} else {
 		s.Sizes, s.Room = roomFrom(cfg, resources, insts, now, s.MaxBoxes, evictable)
 	}
@@ -370,9 +370,19 @@ func (a *App) room(ctx context.Context, insts []instance, now mode.Mode, maxBoxe
 func roomFrom(cfg map[string]string, resources map[string]projectResource, insts []instance, now mode.Mode, maxBoxes int, evictable func(instance) bool) ([]SizeRoom, string) {
 	cpuCap, cpuErr := strconv.ParseInt(cfg["limits.cpu"], 10, 64)
 	memCap, memKnown := mode.ParseBytes(cfg["limits.memory"])
-	return computeRoom(insts, now, maxBoxes, cpuCap, cpuErr == nil && cpuCap >= 0, memCap, memKnown, resources, evictable)
+	return computeRoom(insts, enforced(cfg, now), maxBoxes, cpuCap, cpuErr == nil && cpuCap >= 0, memCap, memKnown, resources, evictable)
 }
 
+// enforced is the mode whose budgets a tray or headless enforcer applies to the project's caps,
+// or "" on a host with none (a server, guest or overflow host), whose caps stay as set.
+func enforced(cfg map[string]string, now mode.Mode) mode.Mode {
+	if cfg[mode.ProjectEnforcerKey] == "" {
+		return ""
+	}
+	return now
+}
+
+// now is the enforced mode (enforced), "" when nothing lowers the caps as boxes go.
 func computeRoom(insts []instance, now mode.Mode, maxBoxes int, cpuCap int64, cpuKnown bool, memCap int64, memKnown bool, resources map[string]projectResource, evictable func(instance) bool) ([]SizeRoom, string) {
 	instCap := int64(maxBoxes)
 	// held is what existing boxes allocate; evict is the reclaimable part.
