@@ -25,8 +25,8 @@ function modeLabel(m) {
 // Hints (tip.js) for agent-box's words and controls, written for someone who hasn't read the docs.
 // Each says what the code does: internal/mode for the modes, internal/boxd for the controls.
 const MODE_HINTS = {
-  full: "Boxes run at full speed: each gets its size's Full CPUs, more than in Shared, at a higher priority. For when nobody is using the PC.",
-  shared: "Boxes run beside you: each gets its size's Shared CPUs at normal priority, so the PC stays smooth to use.",
+  full: "Boxes run on as much of the PC as the caps allow, about twice as many at once as in Shared, at a higher priority. For when nobody is using the PC.",
+  shared: "Boxes run beside you: about half as many at once as in Full, at normal priority, so the PC stays smooth to use. A box is the same size in either.",
   mypc: "Every box is paused, so the PC is all yours; new runs wait in the queue or are turned away. A job left paused more than 15 minutes may be lost.",
 };
 const RESULT_HINTS = {
@@ -411,7 +411,7 @@ function newBoxDialog() {
     size = id;
     sizes.set(id);
     const s = specs.find((x) => (id === "gpu" ? x.gpu : x.name === id && !x.gpu));
-    const what = s ? plural(s.sharedCpus, "CPU") + " in Shared (" + s.fullCpus + " in Full), " + bytes(s.memory) + " of memory." : "";
+    const what = s ? plural(s.cpus ?? s.fullCpus, "CPU") + ", " + bytes(s.memory) + " of memory." : "";
     sizeAbout.textContent = id === "gpu" ? what + " Holds the PC's GPU until it goes; agents' GPU runs wait meanwhile." : what;
   };
   const kinds = seg(
@@ -645,7 +645,7 @@ function machineCard(m, linked = false) {
     else note = h("p", { class: "mode-note pending" }, "Switching to " + what + ": the " + enforcerName(m) + " applies it within a few seconds.");
   } else if (headless) note = h("p", { class: "mode-note" }, "Nobody is logged on to the PC, so the headless enforcer applies the mode. The tray takes over at logon.");
   else if (m.mode === "mypc") note = h("p", { class: "mode-note" }, "Boxes are frozen. Pick Shared or Full to let agents run.");
-  else note = h("p", { class: "mode-note" }, m.mode === "full" ? "Boxes get their size's Full CPUs." : "Boxes get their size's Shared CPUs, so the PC stays smooth.");
+  else note = h("p", { class: "mode-note" }, m.mode === "full" ? "Boxes may take most of the PC." : "Boxes may take about half of what they get in Full, so the PC stays smooth.");
 
   const meter = (label, used, cap, fmt, tip) => {
     const p = pct(used, cap);
@@ -668,7 +668,7 @@ function machineCard(m, linked = false) {
       h("div", { class: "machine-head" }, linked && h("a", { class: "machine-name", href: "#fleet/" + encodeURIComponent(m.id), "data-key": "card-" + m.id }, h("span", { class: "dot " + (m.reachable ? "dot-on" : "dot-off") }), m.name, icon("chevron", "machine-chev")), state, enforcerBadge, switcher),
       note,
     ),
-    h("div", { class: "row" }, h("div", { class: "meters" }, meter("Box CPUs", m.allocated.cpu, m.caps.cpu, n, "CPUs the boxes hold, each counted at its size's Full share, of the most all boxes together may have. That cap can be more than the machine's CPUs: a box's CPUs are a limit, not CPUs set aside for it."), meter("Box memory", m.allocated.memory, m.caps.memory, bytes, "Memory the boxes may use, by their sizes, of the most all boxes together may have. A new box starts only if its size fits."), meter("Boxes", m.allocated.instances, m.caps.instances, n, "Boxes that exist, of the most allowed at once."), meter("Disk", m.allocated.disk, m.caps.disk, bytes, "Disk the boxes and the image they start from use, of the most allowed for all of them."))),
+    h("div", { class: "row" }, h("div", { class: "meters" }, meter("Box CPUs", m.allocated.cpu, m.caps.cpu, n, "CPUs the boxes hold, each its size's, of the most all boxes together may have. The mode sets that cap, so Shared fits fewer boxes than Full. A box's CPUs are a limit, not CPUs set aside for it."), meter("Box memory", m.allocated.memory, m.caps.memory, bytes, "Memory the boxes may use, by their sizes, of the most all boxes together may have. A new box starts only if its size fits."), meter("Boxes", m.allocated.instances, m.caps.instances, n, "Boxes that exist, of the most allowed at once."), meter("Disk", m.allocated.disk, m.caps.disk, bytes, "Disk the boxes and the image they start from use, of the most allowed for all of them."))),
     h(
       "div",
       { class: "row room" },
@@ -785,10 +785,10 @@ function runningRow(j, fold = true) {
   );
 }
 
-// A box's size sets its memory, and its CPUs in each mode (internal/mode/size.go). The figures are
-// the box's own, so the hint holds for any host's sizes.
+// A box's size sets its memory and CPUs, the same in every mode (internal/mode/size.go). The
+// figures are the box's own, so the hint holds for any host's sizes.
 function sizeHint(b) {
-  return "Its size: up to " + bytes(b.memLimit) + " of memory and " + plural(b.cpus, "CPU") + "; the mode sets the CPUs." + (b.gpu ? " It has the PC's GPU." : "");
+  return "Its size: up to " + bytes(b.memLimit) + " of memory and " + plural(b.cpus, "CPU") + ", in every mode." + (b.gpu ? " It has the PC's GPU." : "");
 }
 
 // A time whose hint gives the time: without its title, which would show a second tooltip.
@@ -842,7 +842,7 @@ function boxRow(b, full) {
         { class: "meta" },
         h("span", null, icon("branch"), shortRepo(b.repo)),
         h("span", hint("Memory the box uses now, of the most its size allows.", { class: "num" }, "box-" + b.name + "-mem"), "mem " + bytes(b.memUsed) + " / " + bytes(b.memLimit)),
-        h("span", hint(b.state === "running" ? "How busy the box's CPUs are: 100% is all " + plural(b.cpus, "CPU") + " it may use now. The mode sets how many that is." : "The CPUs the box may use; the mode sets how many.", { class: "num" }, "box-" + b.name + "-cpu"), b.state === "running" ? "CPU " + Math.round(b.cpuPct) + "% of " + plural(b.cpus, "CPU") : plural(b.cpus, "CPU")),
+        h("span", hint(b.state === "running" ? "How busy the box's CPUs are: 100% is all " + plural(b.cpus, "CPU") + " it may use, its size's." : "The CPUs the box may use, its size's.", { class: "num" }, "box-" + b.name + "-cpu"), b.state === "running" ? "CPU " + Math.round(b.cpuPct) + "% of " + plural(b.cpus, "CPU") : plural(b.cpus, "CPU")),
         expiry(b),
         published(b),
         full ? timeEl("ago", b.createdAt, "made ") : null,

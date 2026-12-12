@@ -10,7 +10,7 @@
 # sized from nproc, RAM and free disk):
 #   TS_AUTHKEY        Tailscale auth key, with --tailscale. Read from the environment only; never
 #                     written to disk or logs. Without it Tailscale is installed but not joined.
-#   AGENTS_CPU_CAP    project cap on the sum of limits.cpu       (WSL 24; else 2 x nproc)
+#   AGENTS_CPU_CAP    project cap on the sum of limits.cpu       (WSL 24, then the tray's; else nproc)
 #   AGENTS_MEM_CAP    limits.memory, set once on a new project    (WSL 12GiB, then the tray's; else 3/4 of RAM)
 #   AGENTS_MAX_BOXES  project limits.instances                   (WSL 10; else RAM cap / 2GiB, at most 10)
 #   AGENTS_DISK_CAP   project limits.disk, all boxes + volumes   (WSL 210GiB; else 18GiB a box + 30GiB)
@@ -134,9 +134,8 @@ done
 
 # Caps. On WSL they stay the PC's (docs/DESIGN.md, Box sizes): the tray's memory budgets
 # (internal/mode/size.go) are fixed to them. Elsewhere there is no tray, so the mode stays Shared
-# and the caps follow the machine. A box counts against limits.cpu at its Full CPUs (medium: 4)
-# but runs on half that in Shared, so 2 x nproc lets boxes fill the CPUs. 3/4 of RAM leaves the
-# rest to the host. A small box is 2GiB and 18GiB of disk, and the cache volume 30GiB.
+# and the caps follow the machine. A box runs on its size's CPUs (medium: 4) in every mode, so
+# nproc lets boxes fill the CPUs. 3/4 of RAM leaves the rest to the host. A small box is 2GiB and 18GiB of disk, and the cache volume 30GiB.
 # An overflow host's WSL distro is on someone's own machine, with no tray: it is sized like a
 # server, from what WSL gives the distro. These caps are its ceiling: the waker lowers the CPU
 # and memory caps at each start to what the machine has free then (internal/wake/room.go). Inside
@@ -148,7 +147,7 @@ else
   mem_gib=$(awk '/^MemTotal:/ { printf "%d", $2 * 3 / 4 / 1048576 }' /proc/meminfo)
   [ "$mem_gib" -ge 2 ] || mem_gib=2
   d_boxes=$(( mem_gib / 2 )); [ "$d_boxes" -le 10 ] || d_boxes=10
-  d_cpu=$(( $(nproc) * 2 )); [ "$d_cpu" -ge 4 ] || d_cpu=4
+  d_cpu=$(nproc); [ "$d_cpu" -ge 4 ] || d_cpu=4
   d_mem=${mem_gib}GiB
   free_gib=$(df -BG --output=avail /var/lib | awk 'NR==2 { sub("G", ""); print int($1) }')
   pool_gib=$(( free_gib * 8 / 10 )); [ "$pool_gib" -le 200 ] || pool_gib=200
@@ -399,12 +398,14 @@ if [ -z "$(incus project get "$PROJECT" user.agent-box.mode)" ]; then
 fi
 note "mode: $(incus project get "$PROJECT" user.agent-box.mode) (with no tray it stays Shared)"
 # Allocation caps (docs/DESIGN.md, Box sizes). Box sizes (internal/mode/size.go) set each box's
-# memory and root disk at launch and its limits.cpu per mode. limits.memory is set only on a new
+# CPUs, memory and root disk at launch, the same in every mode. limits.memory is set only on a new
 # project: on the PC the tray owns it from then on (24GiB in Full, 12GiB otherwise, never below
 # what boxes already hold), and setting it again could fail (Incus won't lower it below what is
 # in use) or fight the tray. On the PC, 24GiB fits 12 small boxes, so 10 instances is the binding
 # cap; 10 small root disks and the 30GiB cache allocate 210GiB, the disk cap.
 incus project set "$PROJECT" limits.instances="$MAX_BOXES"
+# On the PC the tray also sets limits.cpu by mode (24 in Full, 12 otherwise, never below what boxes
+# hold), so the 24 set here lasts until its next tick.
 incus project set "$PROJECT" limits.cpu="$CPU_CAP"
 # A failed read prints nothing too; only a read that worked and came back empty means unset.
 MEM_NOW=$(incus project get "$PROJECT" limits.memory) || die "could not read limits.memory of project $PROJECT"
@@ -510,7 +511,7 @@ if [ "$BASE_LEGACY" -eq 1 ] && [ -n "$profile_ud" ]; then
   fi
 else
   incus profile edit default --project "$PROJECT" < "$HERE/default-profile.yaml"
-  note "applied default-profile.yaml (medium-size defaults: limits.cpu=2, limits.memory=4GiB, 30GiB root; nesting, /cache)"
+  note "applied default-profile.yaml (medium-size defaults: limits.cpu=4, limits.memory=4GiB, 30GiB root; nesting, /cache)"
 fi
 
 # ---------------------------------------------------------------- Tailscale

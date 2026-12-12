@@ -80,7 +80,7 @@ CONFIG_RESPONSE_KEYS = ("capUSD", "maxConcurrent", "maxTimeoutSec", "keepSec", "
 
 @dataclass(frozen=True)
 class SizeSpec:
-    """Resource spec mirroring internal/mode/size.go (FullCPUs -> Modal physical cores)."""
+    """Resource spec mirroring internal/mode/size.go (CPUs -> Modal physical cores)."""
 
     name: str
     vcpus: int
@@ -98,7 +98,7 @@ class SizeSpec:
         return self.mem_gib * 1024
 
 
-# Mirrors internal/mode/size.go FullCPUs (2, 4, 8, 6 vCPUs -> 1.0, 2.0, 4.0, 3.0 physical cores).
+# Mirrors internal/mode/size.go CPUs (2, 4, 8, 6 vCPUs -> 1.0, 2.0, 4.0, 3.0 physical cores).
 SIZES: dict[str, SizeSpec] = {
     "small": SizeSpec(name="small", vcpus=2, mem_gib=2, disk_gib=18, gpu=False),
     "medium": SizeSpec(name="medium", vcpus=4, mem_gib=4, disk_gib=30, gpu=False),

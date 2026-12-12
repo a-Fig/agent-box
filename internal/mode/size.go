@@ -6,15 +6,16 @@ import (
 	"strings"
 )
 
-// Size is one box size. A box records its size in SizeKey when `box`
-// launches it; memory and root disk are set on the instance then, and the
-// tray sets limits.cpu from the size and the mode on every tick.
+// Size is one box size, the same in every mode. A box records its size in
+// SizeKey when `box` launches it, with its CPUs, memory and root disk; the
+// tray puts limits.cpu back to the size's CPUs on every tick, so an agent
+// can't raise its own. A mode decides how many boxes fit (CPUBudgets,
+// MemoryBudgets), never how big one is (#597).
 type Size struct {
-	Name       string `json:"name"`
-	SharedCPUs int    `json:"sharedCpus"`
-	FullCPUs   int    `json:"fullCpus"`
-	Memory     string `json:"memory"` // limits.memory
-	Disk       string `json:"disk"`   // root disk size
+	Name   string `json:"name"`
+	CPUs   int    `json:"cpus"`   // limits.cpu
+	Memory string `json:"memory"` // limits.memory
+	Disk   string `json:"disk"`   // root disk size
 	// GPU boxes get the PC's RTX 3070 (GPUDevices, GPUEnv). One runs at a
 	// time, always as a throwaway, and the tray stops it rather than pausing
 	// it, because a frozen CUDA process keeps its VRAM.
@@ -24,11 +25,23 @@ type Size struct {
 // Sizes is the size table, smallest first. docs/DESIGN.md and the box skill
 // quote it.
 var Sizes = []Size{
-	{Name: "small", SharedCPUs: 1, FullCPUs: 2, Memory: "2GiB", Disk: "18GiB"},
-	{Name: "medium", SharedCPUs: 2, FullCPUs: 4, Memory: "4GiB", Disk: "30GiB"},
-	{Name: "large", SharedCPUs: 4, FullCPUs: 8, Memory: "8GiB", Disk: "40GiB"},
-	{Name: GPUSize, SharedCPUs: 4, FullCPUs: 6, Memory: "8GiB", Disk: "40GiB", GPU: true},
+	{Name: "small", CPUs: 2, Memory: "2GiB", Disk: "18GiB"},
+	{Name: "medium", CPUs: 4, Memory: "4GiB", Disk: "30GiB"},
+	{Name: "large", CPUs: 8, Memory: "8GiB", Disk: "40GiB"},
+	{Name: GPUSize, CPUs: 6, Memory: "8GiB", Disk: "40GiB", GPU: true},
 }
+
+// CPUBudgets is the project's limits.cpu in each mode: the CPUs all boxes
+// together may be launched with. Full's 24 is what the project cap was before
+// modes had their own (provision/setup-host.sh). Shared is half of it, so
+// boxes leave Tyler most of the PC; that is also what Shared's memory holds
+// (three medium boxes). My PC launches nothing, so it keeps Shared's. Like
+// MemoryBudgets, the tray sets it every tick, never below what existing boxes
+// hold, so a switch to Shared lets running boxes finish and queues new ones.
+var CPUBudgets = map[Mode]int{MyPC: 12, Shared: 12, Full: 24}
+
+// CPUCapKey is the project key the tray sets from CPUBudgets.
+const CPUCapKey = "limits.cpu"
 
 // MemoryBudgets is the project's limits.memory in each mode: the RAM all
 // boxes together may be launched with. The WSL VM's ceiling is the PC's 32GB
@@ -107,18 +120,6 @@ func SizeOf(config map[string]string) Size {
 	}
 	s, _ := LookupSize(DefaultSize)
 	return s
-}
-
-// CPUs is how many CPUs a box of this size may use in mode m: 0 when boxes
-// are paused (My PC) or the mode is unknown.
-func (s Size) CPUs(m Mode) int {
-	switch m {
-	case Shared:
-		return s.SharedCPUs
-	case Full:
-		return s.FullCPUs
-	}
-	return 0
 }
 
 // FormatBytes writes n the way Incus sizes are written: whole GiB or MiB

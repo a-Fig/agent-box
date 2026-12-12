@@ -37,8 +37,8 @@ func TestFitsKeepsTheOwnersShare(t *testing.T) {
 		"nothing fits":             {func(m *Machine) { m.MemFree = 4 << 30 }, "small", "4.0GiB RAM free, and a small box needs 2GiB with 3.0GiB kept back", ""},
 		"less free than is kept":   {func(m *Machine) { m.MemFree = 1 << 30 }, "small", "1.0GiB RAM free", ""},
 		"large needs 11GiB":        {func(m *Machine) { m.MemFree = 11 << 30 }, "large", "", "large"},
-		"CPUs busy":                {func(m *Machine) { m.CPUPct = 80 }, "medium", "CPU 80% busy on 16 CPUs, and a medium box needs 2 idle with 2 kept back", "small"},
-		"CPUs busy, small fits":    {func(m *Machine) { m.CPUPct = 80 }, "small", "", "small"},
+		"CPUs busy":                {func(m *Machine) { m.CPUPct = 75 }, "medium", "CPU 75% busy on 16 CPUs, and a medium box needs 4 idle with 2 kept back", "small"},
+		"CPUs busy, small fits":    {func(m *Machine) { m.CPUPct = 75 }, "small", "", "small"},
 		"no CPU count, no CPU bar": {func(m *Machine) { m.CPUs, m.CPUPct = 0, 99 }, "medium", "", "medium"},
 		"disk nearly full":         {func(m *Machine) { m.DiskFree = 10<<30 - 1 }, "small", "10.0GiB disk free, and 10.0GiB is kept back", ""},
 		// WSL's VM has half of a 16GiB machine by default, and boxes 3/4 of that: 6GiB.
@@ -54,9 +54,9 @@ func TestFitsKeepsTheOwnersShare(t *testing.T) {
 			t.Errorf("%s: Largest = %q, want %q", name, got, c.largest)
 		}
 	}
-	// The caps are the budget: whole GiB, and limits.cpu at twice the CPUs boxes run on.
-	if cpus, memory := roomy.Budget().Caps(); cpus != 24 || memory != 6<<30 {
-		t.Errorf("caps = %d CPUs, %d bytes; want 24 and 6GiB", cpus, memory)
+	// The caps are the budget: whole GiB, and limits.cpu at the CPUs boxes run on.
+	if cpus, memory := roomy.Budget().Caps(); cpus != 12 || memory != 6<<30 {
+		t.Errorf("caps = %d CPUs, %d bytes; want 12 and 6GiB", cpus, memory)
 	}
 	// And never more than the runtime can give its boxes.
 	roomy.MemFree, roomy.RuntimeMax = 14<<30, 8<<30
@@ -97,8 +97,8 @@ func TestStartIsRefusedWhileTheMachineIsBusy(t *testing.T) {
 	if st := settled(t, c); st.Runtime != Ready {
 		t.Fatalf("after the start: %+v", st)
 	}
-	// 6GiB free less 3 kept back; 7 idle CPUs less 2, at limits.cpu's two a CPU.
-	if got := read.limited(); !slices.Equal(got, []string{"10 CPUs, 3GiB"}) {
+	// 6GiB free less 3 kept back; 7 idle CPUs less 2.
+	if got := read.limited(); !slices.Equal(got, []string{"5 CPUs, 3GiB"}) {
 		t.Fatalf("caps set = %v", got)
 	}
 }

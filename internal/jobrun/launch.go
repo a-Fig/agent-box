@@ -146,8 +146,9 @@ func IdleStopReserved(cfg map[string]string) bool {
 
 // LaunchFlags are the -c and -d flags of `incus launch` for a box of size sz
 // that expires at expires, with extra flags after the size's. The size's memory and root disk are set here,
-// once; the tray sets limits.cpu from the size and the mode, so the Shared
-// values are only a start (each write the tray makes can race another writer's ETag). A GPU box also gets devices, as JSON (which is
+// once, with the size's CPUs, which the tray only puts back if they change; the
+// priority is Shared's, which the tray raises in Full (each write it makes can
+// race another writer's ETag). A GPU box also gets devices, as JSON (which is
 // YAML) for launch's stdin: -d only overrides devices a profile already has.
 func LaunchFlags(sz mode.Size, expires time.Time, throwaway bool, extra ...string) (flags []string, devices string) {
 	expiry := expires.UTC().Format(time.RFC3339)
@@ -159,7 +160,7 @@ func LaunchFlags(sz mode.Size, expires time.Time, throwaway bool, extra ...strin
 	}
 	flags = []string{"-c", ExpiresKey + "=" + expiry,
 		"-c", mode.SizeKey + "=" + sz.Name,
-		"-c", "limits.cpu=" + strconv.Itoa(sz.SharedCPUs),
+		"-c", "limits.cpu=" + strconv.Itoa(sz.CPUs),
 		"-c", "limits.cpu.priority=0", // Shared's, so the tray has nothing to write then
 		"-c", "limits.memory=" + sz.Memory,
 		"-d", "root,size=" + sz.Disk}

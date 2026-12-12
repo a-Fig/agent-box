@@ -34,7 +34,7 @@ The `agents` project's `default` profile sets `security.nesting=true`, the cache
 
 ## Isolation
 
-Project `agents` has its own profiles (`features.profiles=true`): Incus refuses `restricted=true` on a project without them. Agents' certs can edit those profiles, but `restricted=true` still validates what goes in them, the project caps bound the totals, and the tray resets each box's own CPU limits every tick. `features.images=false` shares images. Neither can change after creation, so `setup-host.sh` only checks an existing project and says how to recreate it if they are wrong. The project is `restricted=true` with `restricted.containers.privilege=unprivileged`, `restricted.containers.nesting=allow`, `restricted.devices.nic=managed` (`incusbr0`), and, on WSL only, for the GPU box, `restricted.devices.disk=allow` with `restricted.devices.disk.paths=/usr/lib/wsl/lib,/usr/lib/wsl/drivers` and `restricted.devices.unix-char=allow` (elsewhere `managed` and `block`). Project caps on the PC: `limits.instances=10`, `limits.cpu=24` and `limits.disk=210GiB`, set by `setup-host.sh`, and `limits.memory`, which the tray sets by mode (see Memory). On a Linux server with no tray, `setup-host.sh` sizes them from the machine (`provision/README.md`), sets `limits.memory` once, and the mode stays Shared. They are allocation caps, not usage caps. Incus refuses to lower one below what existing instances (stopped ones too) already hold.
+Project `agents` has its own profiles (`features.profiles=true`): Incus refuses `restricted=true` on a project without them. Agents' certs can edit those profiles, but `restricted=true` still validates what goes in them, the project caps bound the totals, and the tray resets each box's own CPU limit every tick. `features.images=false` shares images. Neither can change after creation, so `setup-host.sh` only checks an existing project and says how to recreate it if they are wrong. The project is `restricted=true` with `restricted.containers.privilege=unprivileged`, `restricted.containers.nesting=allow`, `restricted.devices.nic=managed` (`incusbr0`), and, on WSL only, for the GPU box, `restricted.devices.disk=allow` with `restricted.devices.disk.paths=/usr/lib/wsl/lib,/usr/lib/wsl/drivers` and `restricted.devices.unix-char=allow` (elsewhere `managed` and `block`). Project caps on the PC: `limits.instances=10`, `limits.disk=210GiB`, set by `setup-host.sh`, and `limits.cpu` and `limits.memory`, which the tray sets by mode (24 CPUs and 24GiB in Full, 12 and 12GiB otherwise; see the tray and Memory). `setup-host.sh` writes `limits.cpu=24` too, which the tray lowers in Shared within a tick. On a Linux server with no tray, `setup-host.sh` sizes them from the machine (`provision/README.md`), sets `limits.memory` once, and the mode stays Shared. They are allocation caps, not usage caps. Incus refuses to lower one below what existing instances (stopped ones too) already hold.
 
 What the GPU keys open up (checked in the Incus reference and source on 2026-11-24):
 
@@ -47,18 +47,20 @@ A restricted cert can still resume an instance and edit its own `limits.cpu`. So
 
 The table lives in `internal/mode/size.go`; `box`, the tray and `box help` read it there.
 
-| size | CPUs Shared / Full | RAM | root disk |
+| size | CPUs | RAM | root disk |
 |---|---|---|---|
-| small | 1 / 2 | 2GiB | 18GiB |
-| medium (default) | 2 / 4 | 4GiB | 30GiB |
-| large | 4 / 8 | 8GiB | 40GiB |
-| gpu | 4 / 6 | 8GiB | 40GiB, plus the RTX 3070 |
+| small | 2 | 2GiB | 18GiB |
+| medium (default) | 4 | 4GiB | 30GiB |
+| large | 8 | 8GiB | 40GiB |
+| gpu | 6 | 8GiB | 40GiB, plus the RTX 3070 |
 
-- `box` launches every box with `user.box.size`, `limits.memory`, a root disk `size` and the Shared `limits.cpu` on the instance, so no extra profiles are needed. A box without the key (one launched before sizes, or by hand) is medium. Boxes are never resized: memory and disk are fixed at launch.
-- The tray sets each box's `limits.cpu` from its size and the mode on every tick. An agent could rewrite `user.box.size` on its own box to get more CPUs; memory stays as launched, and the project caps still bound the total.
-- Incus counts configured allocations for all boxes, including stopped boxes. With Full's 24GiB of RAM the project fits ten small boxes (the instance cap; memory would allow twelve), six medium, or three large; with 12GiB, half that. The 24-CPU cap leaves room for those mixes in Full mode. Small boxes allocate the most disk per GiB of RAM, so ten small root disks plus the 30GiB cache (210GiB) is the most the caps allow, and `limits.disk` is 210GiB.
+A box is the same size in every mode (Tyler, 2026-12-11, #597): an agent that asks for a medium box gets 4 CPUs whatever the owner picked, and a switch never resizes a running box. Until then a box ran on half its CPUs in Shared and the tray rewrote them on every switch, so the same run took twice as long in Shared and changed speed under the agent. A mode now decides how many boxes fit: the project's `limits.cpu` and `limits.memory` follow it (`CPUBudgets`, `MemoryBudgets` in `internal/mode/size.go`).
+
+- `box` launches every box with `user.box.size`, `limits.cpu`, `limits.memory` and a root disk `size` on the instance, so no extra profiles are needed. A box without the key (one launched before sizes, or by hand) is medium. Boxes are never resized.
+- The tray puts each box's `limits.cpu` back to its size's on every tick. An agent could rewrite `user.box.size` on its own box to get more CPUs; memory stays as launched, and the project caps still bound the total.
+- Incus counts configured allocations for all boxes, including stopped boxes. With Full's 24 CPUs and 24GiB the project fits ten small boxes (the instance cap; CPUs and memory would allow twelve), six medium, or three large; Shared's 12 CPUs and 12GiB fit half that. The CPU and memory budgets agree on purpose, so neither runs out long before the other. Small boxes allocate the most disk per GiB of RAM, so ten small root disks plus the 30GiB cache (210GiB) is the most the caps allow, and `limits.disk` is 210GiB.
 - The disk cap is above the btrfs pool's 200GiB on purpose (2026-11-24). Both are allocations, and real use was 3.5GiB: boxes are clones of `agent-base` and write little. What really bounds the disk is the free space on C:, where the distro's sparse VHDX lives (190GB free that day); a pool that grows past that fills C: first, so a bigger pool would buy nothing.
-- `box status` works out what fits now from the caps minus the existing boxes' Full CPUs, memory and count, and the disk Incus reports in `incus project info`. A size fits if it fits as things are, or once reclaimable GPU boxes (below) are deleted; in that case the memory cap is the one the tray will set for the boxes left, max(the mode's budget, what they hold), not today's. A `box run` that Incus refuses for project limits waits in the PC's queue, like one in My PC ([queue.md](queue.md)); `--no-queue` and `box new` exit 75.
+- `box status` works out what fits now from the caps minus the existing boxes' CPUs, memory and count, and the disk Incus reports in `incus project info`. A size fits if it fits as things are, or once reclaimable GPU boxes (below) are deleted; in that case the CPU and memory caps are the ones the tray will set for the boxes left, max(the mode's budget, what they hold), not today's. A `box run` that Incus refuses for project limits waits in the PC's queue, like one in My PC ([queue.md](queue.md)); `--no-queue` and `box new` exit 75.
 
 ### The GPU box
 
@@ -177,13 +179,13 @@ Known limits. Subagents share their parent's thread, so a push wakes the parent:
 
 ### 2. Tray app (Windows): mode switch
 
-| Mode | Per box | Project memory cap | Notes |
+| Mode | Per box | Project caps (CPUs, memory) | Notes |
 |---|---|---|---|
-| My PC | paused, then pushed to swap; a GPU box is stopped (see The GPU box) | 12GiB | Boxes still frozen after 15 minutes are stopped to free RAM; 4 hours once a reclaim moved them to swap (Memory, below). **Release memory** terminates the distro. The enforcer restarts it automatically, then the tray drops the WSL VM's cache once (Memory, below). A switch to My PC drops it once too. |
-| Shared | `limits.cpu` = the size's Shared CPUs (1/2/4), `limits.cpu.priority=0` | 12GiB | Resumes paused boxes. |
-| Full | `limits.cpu` = the size's Full CPUs (2/4/8), `limits.cpu.priority=10` | 24GiB | Resumes paused boxes. |
+| My PC | paused, then pushed to swap; a GPU box is stopped (see The GPU box) | 12, 12GiB | Boxes still frozen after 15 minutes are stopped to free RAM; 4 hours once a reclaim moved them to swap (Memory, below). **Release memory** terminates the distro. The enforcer restarts it automatically, then the tray drops the WSL VM's cache once (Memory, below). A switch to My PC drops it once too. |
+| Shared | `limits.cpu` = the size's CPUs, `limits.cpu.priority=0` | 12, 12GiB | Resumes paused boxes. |
+| Full | `limits.cpu` = the size's CPUs, `limits.cpu.priority=10` | 24, 24GiB | Resumes paused boxes. |
 
-- `limits.cpu=N` is the real cap: the box can use at most N CPUs. `limits.cpu.allowance` is only a weight between Linux processes, so it does nothing against Windows. A box's memory stays as it was launched in every mode; the project's memory cap follows the mode (Memory, below).
+- `limits.cpu=N` is the real cap: the box can use at most N CPUs. `limits.cpu.allowance` and `limits.cpu.priority` only weigh Linux processes against each other, so they do nothing against Windows; what keeps Shared light for the owner is the project's CPU cap, which lets boxes hold about half the CPUs they may hold in Full. A box keeps its CPUs and memory in every mode. The tray sets the project caps every tick, never below what existing boxes hold (Incus refuses that), so after a switch to Shared running boxes finish, the caps tighten as they go, and new runs wait in the queue meanwhile (Memory, below).
 - **Every tick** the tray reads each instance's config from `incus list --format json` and sets only the keys that differ, so a limit an agent changed is put back, with no extra calls when nothing changed. In My PC it pauses any running instance on every tick, which also catches an agent resuming one.
 - Game detection was removed on 2026-11-25 (Tyler): the owner switches modes by hand; automatic switching may come later.
 - It has no client cert: it runs `incus` as root inside the distro (`wsl.exe -d agents -u root --exec incus`), over the local socket, which is admin. Agents reach Incus only over the network with their restricted cert, so they can't do what it does; anything that can run `wsl.exe` as the PC's Windows user can. The mode is stored in the `agents` project config as `user.agent-box.mode`, so `box` can read it. A mode check in `box` is advisory: an agent can ignore it. The tray's per-tick enforcement is what holds the limits.

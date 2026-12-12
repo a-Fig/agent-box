@@ -52,11 +52,9 @@ type StatusReport struct {
 	now   time.Time
 }
 
-// SizeRoom is one box size, what a box of it gets now, and how many more
-// fit in the project's caps.
+// SizeRoom is one box size and how many more fit in the project's caps.
 type SizeRoom struct {
 	mode.Size
-	CPUs   int      `json:"cpus"` // CPUs a box of this size gets now
 	Fits   int      `json:"fits"` // more boxes of this size that fit now; -1: no limit
 	limits []string // resources that prevent one more box of this size
 }
@@ -249,7 +247,7 @@ func (a *App) probeHostStatus(ctx context.Context, opts hostProbeOpts) hostStatu
 	}
 
 	now := mode.Mode(s.Mode)
-	if s.Mode == "" { // no tray: boxes keep the Shared CPUs they launched with
+	if s.Mode == "" { // no tray: the mode stays Shared
 		now = mode.Shared
 	}
 	if opts.strictCaps {
@@ -356,15 +354,14 @@ func (a *App) gpuStatus(ctx context.Context, s StatusReport, insts []instance) s
 
 // room works out how many more boxes of each size fit, from the project's
 // caps minus what existing boxes (stopped ones too) are allocated: CPUs at
-// at least their size's Full count, because the tray raises them in Full mode,
-// memory, instances, and disk as Incus counts it (root disks, volumes,
+// least their size's count, which the tray puts back, memory, instances, and disk as Incus counts it (root disks, volumes,
 // images). A cap that can't be read doesn't limit.
 //
 // A launch the caps refuse deletes reclaimable boxes and tries again, so a
 // size fits if it fits as things are, or once those boxes are gone. In the
-// second case the memory cap is the one the tray applies to the boxes left,
-// max(the mode's budget, what they hold), since a tick can lower it to that
-// between the delete and the retry.
+// second case the memory and CPU caps are the ones the tray applies to the
+// boxes left, max(the mode's budget, what they hold), since a tick can lower
+// them to that between the delete and the retry.
 func (a *App) room(ctx context.Context, insts []instance, now mode.Mode, maxBoxes int, evictable func(instance) bool) ([]SizeRoom, string) {
 	cfg, _ := a.projectConfigStrict(ctx)
 	return roomFrom(cfg, a.projectResources(ctx), insts, now, maxBoxes, evictable)
@@ -397,7 +394,7 @@ func computeRoom(insts []instance, now mode.Mode, maxBoxes int, cpuCap int64, cp
 			m, _ = mode.ParseBytes(sz.Memory)
 		}
 		d, _ := mode.ParseBytes(sz.Disk)
-		one := alloc{1, max(int64(sz.FullCPUs), cpu), m, d, gpu}
+		one := alloc{1, max(int64(sz.CPUs), cpu), m, d, gpu}
 		held = alloc{held.n + one.n, held.cpus + one.cpus, held.mem + one.mem, held.disk + one.disk, held.gpus + one.gpus}
 		if evictable(in) {
 			evict = alloc{evict.n + one.n, evict.cpus + one.cpus, evict.mem + one.mem, evict.disk + one.disk, evict.gpus + one.gpus}
@@ -405,9 +402,12 @@ func computeRoom(insts []instance, now mode.Mode, maxBoxes int, cpuCap int64, cp
 	}
 	diskFree, diskKnown := resources["disk"].remaining()
 	containersFree, containersKnown := resources["containers"].remaining()
-	evictMemCap := memCap
+	evictMemCap, evictCPUCap := memCap, cpuCap
 	if b, ok := mode.ParseBytes(mode.MemoryBudgets[now]); ok && evict.n > 0 {
 		evictMemCap = min(memCap, max(b, held.mem-evict.mem))
+	}
+	if b, ok := mode.CPUBudgets[now]; ok && evict.n > 0 {
+		evictCPUCap = min(cpuCap, max(int64(b), held.cpus-evict.cpus))
 	}
 
 	sizes := make([]SizeRoom, len(mode.Sizes))
@@ -417,10 +417,10 @@ func computeRoom(insts []instance, now mode.Mode, maxBoxes int, cpuCap int64, cp
 		szMem, _ := mode.ParseBytes(sz.Memory)
 		szDisk, _ := mode.ParseBytes(sz.Disk)
 		// fitsWith is how many fit once the boxes in gone are deleted, under
-		// memory cap mc; -1 when no cap limits. full collects the caps that
+		// memory cap mc and CPU cap cc; -1 when no cap limits. full collects the caps that
 		// still leave no room for one, each with what is held now.
 		var full, limits []string
-		fitsWith := func(gone alloc, mc int64) int64 {
+		fitsWith := func(gone alloc, mc, cc int64) int64 {
 			fits := int64(-1)
 			full = nil
 			limits = nil
@@ -440,8 +440,8 @@ func computeRoom(insts []instance, now mode.Mode, maxBoxes int, cpuCap int64, cp
 			if containersKnown {
 				limit(containersFree+gone.n, 1, "containers", "containers")
 			}
-			if cpuKnown { // each box counts at its Full CPUs, which the tray may give it
-				limit(cpuCap-held.cpus+gone.cpus, int64(sz.FullCPUs), "cpu", fmt.Sprintf("CPUs: %d of %d reserved", held.cpus, cpuCap))
+			if cpuKnown {
+				limit(cc-held.cpus+gone.cpus, int64(sz.CPUs), "cpu", fmt.Sprintf("CPUs: %d of %d reserved", held.cpus, cpuCap))
 			}
 			if memKnown {
 				limit(mc-held.mem+gone.mem, szMem, "memory", fmt.Sprintf("memory: %s of %s allocated", gib(held.mem), gib(memCap)))
@@ -455,13 +455,13 @@ func computeRoom(insts []instance, now mode.Mode, maxBoxes int, cpuCap int64, cp
 			}
 			return fits
 		}
-		fits := fitsWith(alloc{}, memCap)
+		fits := fitsWith(alloc{}, memCap, cpuCap)
 		if evict.n > 0 { // a launch deletes these first: name only the caps it would still hit
-			if f := fitsWith(evict, evictMemCap); f > fits || f < 0 {
+			if f := fitsWith(evict, evictMemCap, evictCPUCap); f > fits || f < 0 {
 				fits = f
 			}
 		}
-		sizes[i] = SizeRoom{Size: sz, CPUs: sz.CPUs(now), Fits: int(fits)}
+		sizes[i] = SizeRoom{Size: sz, Fits: int(fits)}
 		if fits == 0 {
 			sizes[i].limits = limits
 		}
@@ -516,7 +516,7 @@ func (a *App) projectResources(ctx context.Context) map[string]projectResource {
 	return r
 }
 
-// sizeText is "medium: 2 CPUs/4GiB" for a size as it is now.
+// sizeText is "medium: 4 CPUs/4GiB" for a size.
 func sizeText(s StatusReport, name string) string {
 	for _, sz := range s.Sizes {
 		if sz.Name == name {
@@ -668,7 +668,7 @@ func writeStatus(w io.Writer, s StatusReport) {
 			sizes = append(sizes, fmt.Sprintf("%s %d CPUs/%s/%s disk", sz.Name, sz.CPUs, sz.Memory, sz.Disk))
 		}
 	}
-	fmt.Fprintf(w, "sizes now: %s (default %s)\n", strings.Join(sizes, ", "), mode.DefaultSize)
+	fmt.Fprintf(w, "sizes: %s (default %s)\n", strings.Join(sizes, ", "), mode.DefaultSize)
 	fmt.Fprintf(w, "gpu: %s\n", s.GPU)
 	switch {
 	case s.RepoBox != nil:

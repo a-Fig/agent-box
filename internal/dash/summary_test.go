@@ -9,9 +9,9 @@ import (
 )
 
 var sizes = []dash.SizeSpec{
-	{Name: "small", SharedCPUs: 1, FullCPUs: 2, Memory: 2 << 30},
-	{Name: "medium", SharedCPUs: 2, FullCPUs: 4, Memory: 4 << 30},
-	{Name: "gpu", SharedCPUs: 4, FullCPUs: 6, Memory: 8 << 30, GPU: true},
+	{Name: "small", CPUs: 2, Memory: 2 << 30},
+	{Name: "medium", CPUs: 4, Memory: 4 << 30},
+	{Name: "gpu", CPUs: 6, Memory: 8 << 30, GPU: true},
 }
 
 func ran(i int, exit int, took time.Duration, u *dash.Usage) dash.Job {

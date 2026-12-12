@@ -24,7 +24,7 @@ this file loads into every session, so it stays short and points into `docs/` fo
 - **box.** One Incus container in project `agents`: throwaway compute, never storage. Also the CLI.
 - **size.** small, medium (default) or large, in `user.box.size`; the table is
   `internal/mode/size.go`, explained in `docs/DESIGN.md`.
-- **mode.** The owner's choice: My PC (boxes frozen), Shared, Full (twice Shared's CPUs). The
+- **mode.** The owner's choice: My PC (boxes frozen), Shared, Full (room for twice Shared's boxes). The
   tray writes `user.agent-box.mode` on the project; `box` only reads it.
 
 ## Traps

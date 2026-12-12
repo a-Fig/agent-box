@@ -592,7 +592,7 @@ func TestStartForACallerWhoHasGoneStartsNothing(t *testing.T) {
 	srv := &Server{Owners: []string{"owner@example.com"}, ViaServe: fromServe, Read: read}
 	ctx, cancel := context.WithCancel(context.Background())
 	read.duringUp = cancel // the caller goes while the machine is being read
-	if st, err := srv.start(ctx, mode.Size{Name: "small", SharedCPUs: 1, Memory: "2GiB"}); err == nil {
+	if st, err := srv.start(ctx, mode.Size{Name: "small", CPUs: 2, Memory: "2GiB"}); err == nil {
 		t.Fatalf("start for a caller who had gone = %+v", st)
 	}
 	if starts, _ := read.counts(); starts != 0 || srv.starting {

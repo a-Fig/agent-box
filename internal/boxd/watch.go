@@ -757,7 +757,7 @@ func (w *Watcher) applyMachine(now time.Time, ins []Instance, proj Project, boxe
 
 // allot works out the project's caps, what boxes hold of them and how many
 // boxes of each size fit, as box status does: a box holds at least its size's
-// Full CPUs (the tray raises them in Full), and disk is Incus's own count,
+// CPUs (the tray puts them back), and disk is Incus's own count,
 // which includes the image cache. A cap that is unset doesn't limit.
 func allot(cfg map[string]string, proj Project, ins []Instance) (caps, held dash.Resources, room dash.Room) {
 	caps.CPU, _ = strconv.Atoi(cfg["limits.cpu"])
@@ -776,7 +776,7 @@ func allot(cfg map[string]string, proj Project, ins []Instance) (caps, held dash
 		if !ok {
 			mem, _ = mode.ParseBytes(sz.Memory)
 		}
-		held.CPU += max(sz.FullCPUs, cpu)
+		held.CPU += max(sz.CPUs, cpu)
 		held.Memory += mem
 		held.Instances++
 		gpuTaken = gpuTaken || (sz.GPU && in.Status != "Stopped")
@@ -795,7 +795,7 @@ func allot(cfg map[string]string, proj Project, ins []Instance) (caps, held dash
 			}
 		}
 		limit(int64(caps.Instances), int64(held.Instances), 1)
-		limit(int64(caps.CPU), int64(held.CPU), int64(sz.FullCPUs))
+		limit(int64(caps.CPU), int64(held.CPU), int64(sz.CPUs))
 		limit(caps.Memory, held.Memory, mem)
 		limit(caps.Disk, held.Disk, disk)
 		return n

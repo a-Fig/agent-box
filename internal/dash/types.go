@@ -53,7 +53,7 @@ type ModeRequest struct {
 }
 
 // Resources is a set of allocations: the project's caps, or what existing
-// boxes hold of them. CPU counts each box's Full CPUs, as box status does.
+// boxes hold of them. CPU counts each box at least its size's CPUs, as box status does.
 type Resources struct {
 	CPU       int   `json:"cpu"`
 	Memory    int64 `json:"memory"`
@@ -192,14 +192,14 @@ type Capped struct {
 	Disk      bool `json:"disk"`
 }
 
-// SizeSpec is one box size: the CPUs a box gets in Shared and in Full, and its memory and disk.
+// SizeSpec is one box size: its CPUs, memory and disk, the same in every mode (#597). A boxd
+// from before that sent sharedCpus and fullCpus instead of cpus; the page reads fullCpus then.
 type SizeSpec struct {
-	Name       string `json:"name"`
-	SharedCPUs int    `json:"sharedCpus"`
-	FullCPUs   int    `json:"fullCpus"`
-	Memory     int64  `json:"memory"`
-	Disk       int64  `json:"disk"`
-	GPU        bool   `json:"gpu"`
+	Name   string `json:"name"`
+	CPUs   int    `json:"cpus"`
+	Memory int64  `json:"memory"`
+	Disk   int64  `json:"disk"`
+	GPU    bool   `json:"gpu"`
 }
 
 // Version is the commit a binary was built from, so the page can show when

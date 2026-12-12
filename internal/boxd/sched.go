@@ -55,7 +55,7 @@ func HostConfig(gpu bool) dash.Config {
 	for _, s := range mode.Sizes {
 		mem, _ := mode.ParseBytes(s.Memory)
 		disk, _ := mode.ParseBytes(s.Disk)
-		c.Sizes = append(c.Sizes, dash.SizeSpec{Name: s.Name, SharedCPUs: s.SharedCPUs, FullCPUs: s.FullCPUs, Memory: mem, Disk: disk, GPU: s.GPU})
+		c.Sizes = append(c.Sizes, dash.SizeSpec{Name: s.Name, CPUs: s.CPUs, Memory: mem, Disk: disk, GPU: s.GPU})
 	}
 	return c
 }
