@@ -3,6 +3,8 @@ package boxd
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"io/fs"
 	"reflect"
 	"slices"
 	"strconv"
@@ -40,6 +42,8 @@ type Watcher struct {
 	Logf         func(format string, args ...any)
 	// Queue is the waiting jobs (docs/queue.md); nil runs without one.
 	Queue *Queue
+	// Logs keeps ended jobs' logs off their boxes (#258); nil keeps none.
+	Logs *LogKeeper
 	// Priority is this host's scheduling priority reported in /api/state
 	// (higher wins; nil when unset).
 	Priority *int
@@ -508,6 +512,15 @@ func (w *Watcher) promotePoolJob(box, job string) {
 	}
 }
 
+// keepLog copies an ended job's log off its box, before a reap or a reuse can take it.
+func (w *Watcher) keepLog(j dash.Job) {
+	ctx, cancel := context.WithTimeout(context.Background(), keepLogTime)
+	defer cancel()
+	if err := w.Logs.Keep(ctx, w.Incus, j); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		w.logf("boxd: keeping %s.%s's log: %v", j.Box, j.ID, err)
+	}
+}
+
 // settle records and announces a job that changed, and drops it from the
 // live set once it ended.
 func (w *Watcher) settle(key string, j *dash.Job, before dash.Job) {
@@ -522,6 +535,9 @@ func (w *Watcher) settle(key string, j *dash.Job, before dash.Job) {
 		}
 		w.record(r)
 		delete(w.live, key)
+		if w.Logs != nil {
+			go w.keepLog(*j)
+		}
 		w.reapEnded(j)
 	}
 	if ended || !reflect.DeepEqual(before, *j) {
