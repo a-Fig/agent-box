@@ -137,7 +137,7 @@ function setupRows(m) {
   const rows = [];
   for (const s of k.sizes || []) {
     if (s.gpu && !k.gpu) continue;
-    rows.push(row((s.gpu ? "GPU" : s.name[0].toUpperCase() + s.name.slice(1)) + " box", "CPUs a box of this size gets in Shared and in Full. It also holds " + bytes(s.memory) + " of memory and " + bytes(s.disk) + " of disk.", value(s.sharedCpus + " Shared · " + s.fullCpus + " Full")));
+    rows.push(row((s.gpu ? "GPU" : s.name[0].toUpperCase() + s.name.slice(1)) + " box", "CPUs a box of this size gets, the same in every mode. It also holds " + bytes(s.memory) + " of memory and " + bytes(s.disk) + " of disk.", value(plural(s.cpus ?? s.fullCpus, "CPU"))));
   }
   rows.push(
     row("GPU boxes", k.gpu ? "This host can give a box a GPU. One runs at a time, always as a throwaway." : "This host can't give a box a GPU (" + gpuWhy(k.gpuWhy) + "), so runs that ask for one are turned away.", h("span", { class: "badge " + (k.gpu ? "badge-on" : "badge-outline") }, k.gpu ? "Available" : "Not on this host")),

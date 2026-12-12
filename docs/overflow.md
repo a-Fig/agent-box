@@ -34,8 +34,8 @@ The machine is its owner's, and in use. Three things keep a run inside what is f
 - **A run goes there only when it fits now.** The waker's state carries the machine's free
   memory, CPU load, CPU count and free disk, read from Windows when someone asks. A box fits when
   its memory is free beyond 3 GiB kept back (2 GiB for the owner, 1 GiB for the runtime itself:
-  WSL's VM, Incus, Tailscale, boxd), its Shared CPUs are idle beyond 2 kept back, and the
-  distro's drive has 10 GB free. A medium box (4 GiB, 2 CPUs) needs 7 GiB free; a small one 5.
+  WSL's VM, Incus, Tailscale, boxd), its CPUs are idle beyond 2 kept back, and the
+  distro's drive has 10 GB free. A medium box (4 GiB, 4 CPUs) needs 7 GiB free; a small one 5.
   Otherwise the host is full for that run: `box` says
   `asleep, and its machine is in use: 4.1GiB RAM free, and a medium box needs 4GiB with 3.0GiB kept back`
   and the run goes to the next host or the queue. `box hosts` shows what would fit.
@@ -50,8 +50,8 @@ The machine is its owner's, and in use. Three things keep a run inside what is f
   says `room for a medium box`.
 - **The boxes' caps follow what was free.** When a start succeeds, the waker sets the Incus
   project's `limits.memory` and `limits.cpu` from that same reading: free memory less the 3 GiB,
-  in whole GiB, and twice the idle CPUs less 2 (a box counts at its Full CPUs and runs on half).
-  They are held inside what the distro has: 3/4 of the VM's memory, twice its CPUs. Runs that
+  in whole GiB, and the idle CPUs less 2.
+  They are held inside what the distro has: 3/4 of the VM's memory, its CPUs. Runs that
   arrive while the runtime is up are placed by Incus's own room, like on any host, so together
   they fill what was free at the start and no more. The caps `setup-host.sh` wrote are only the
   ceiling a first start replaces.
@@ -133,7 +133,7 @@ is someone's own:
   WSL the owner's other distros run on. Incus needs WSL's kernel to be 6.12 or newer, and
   `setup-host.sh` stops and says so if it isn't; updating WSL is then the owner's to do.
 - The boxes' ceiling is sized from what the distro sees, as on a Linux server
-  (`provision/README.md`): 3/4 of its RAM, a box per 2 GiB, twice its CPUs. Each start then
+  (`provision/README.md`): 3/4 of its RAM, a box per 2 GiB, its CPUs. Each start then
   lowers the CPU and memory caps to what the machine has free
   ([What a run may take](#what-a-run-may-take)).
 - No keep-alive task and no tray. Nothing starts the distro but the waker, for a run.

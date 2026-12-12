@@ -27,9 +27,9 @@ func TestNewSetsSize(t *testing.T) {
 		t.Fatal(err)
 	}
 	for i, want := range []string{
-		"-c user.box.size=large -c limits.cpu=4 -c limits.cpu.priority=0 -c limits.memory=8GiB -d root,size=40GiB",
-		"-c user.box.size=medium -c limits.cpu=2 -c limits.cpu.priority=0 -c limits.memory=4GiB -d root,size=30GiB",
-		"-c user.box.size=small -c limits.cpu=1 -c limits.cpu.priority=0 -c limits.memory=2GiB -d root,size=18GiB",
+		"-c user.box.size=large -c limits.cpu=8 -c limits.cpu.priority=0 -c limits.memory=8GiB -d root,size=40GiB",
+		"-c user.box.size=medium -c limits.cpu=4 -c limits.cpu.priority=0 -c limits.memory=4GiB -d root,size=30GiB",
+		"-c user.box.size=small -c limits.cpu=2 -c limits.cpu.priority=0 -c limits.memory=2GiB -d root,size=18GiB",
 	} {
 		if got := strings.Join(f.launches[i], " "); !strings.Contains(got, want) {
 			t.Errorf("launch %d = %s\nwant %s", i, got, want)
@@ -330,5 +330,32 @@ func TestNewInMyPCExits75(t *testing.T) {
 	got, _ := a.connectionsCall(context.Background())("new", `{}`)
 	if res := got.(connResult); res.OK || !strings.Contains(res.Error, "My PC mode") {
 		t.Fatalf("page = %+v", res)
+	}
+}
+
+// Room once idle boxes are deleted counts the caps an enforcer lowers to the mode's budget; a
+// host with no enforcer keeps its caps, so its room isn't cut to the PC's Shared budget (#597).
+func TestRoomAfterEvictionFollowsOnlyAnEnforcedBudget(t *testing.T) {
+	var insts []instance
+	for i := range 6 {
+		insts = append(insts, instance{Name: fmt.Sprint("m", i), Status: "Stopped", Config: map[string]string{"user.box.size": "medium"}})
+	}
+	all := func(instance) bool { return true }
+	mediums := func(cfg map[string]string) int {
+		sizes, _ := roomFrom(cfg, nil, insts, mode.Shared, -1, all)
+		for _, s := range sizes {
+			if s.Name == "medium" {
+				return s.Fits
+			}
+		}
+		return -2
+	}
+	server := map[string]string{"limits.cpu": "32", "limits.memory": "32GiB"}
+	if n := mediums(server); n != 8 {
+		t.Errorf("server with no enforcer: %d medium fit once its boxes go, want 8", n)
+	}
+	pc := map[string]string{"limits.cpu": "32", "limits.memory": "32GiB", mode.ProjectEnforcerKey: "tray"}
+	if n := mediums(pc); n != 3 {
+		t.Errorf("PC in Shared: %d medium fit once its boxes go, want 3 (12 CPUs, 12GiB)", n)
 	}
 }

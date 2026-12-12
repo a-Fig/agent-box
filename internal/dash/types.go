@@ -53,7 +53,7 @@ type ModeRequest struct {
 }
 
 // Resources is a set of allocations: the project's caps, or what existing
-// boxes hold of them. CPU counts each box's Full CPUs, as box status does.
+// boxes hold of them. CPU counts each box at least its size's CPUs, as box status does.
 type Resources struct {
 	CPU       int   `json:"cpu"`
 	Memory    int64 `json:"memory"`
@@ -192,14 +192,14 @@ type Capped struct {
 	Disk      bool `json:"disk"`
 }
 
-// SizeSpec is one box size: the CPUs a box gets in Shared and in Full, and its memory and disk.
+// SizeSpec is one box size: its CPUs, memory and disk, the same in every mode (#597). A boxd
+// from before that sent sharedCpus and fullCpus instead of cpus; the page reads fullCpus then.
 type SizeSpec struct {
-	Name       string `json:"name"`
-	SharedCPUs int    `json:"sharedCpus"`
-	FullCPUs   int    `json:"fullCpus"`
-	Memory     int64  `json:"memory"`
-	Disk       int64  `json:"disk"`
-	GPU        bool   `json:"gpu"`
+	Name   string `json:"name"`
+	CPUs   int    `json:"cpus"`
+	Memory int64  `json:"memory"`
+	Disk   int64  `json:"disk"`
+	GPU    bool   `json:"gpu"`
 }
 
 // Version is the commit a binary was built from, so the page can show when
@@ -381,7 +381,7 @@ type Job struct {
 // CPUSeconds and MemSeconds with a job's length: a boxd restart drops what came before it (OOM
 // kills too), and time frozen isn't read.
 type Usage struct {
-	CPUs           int     `json:"cpus"`       // limits.cpu, the most it was: the mode changes it
+	CPUs           int     `json:"cpus"`       // limits.cpu, the most it was: its size's, unless changed by hand
 	CPUSeconds     float64 `json:"cpuSeconds"` // how long CPU was read for (not CPU time): 0 is no data
 	CPUPct         float64 `json:"cpuPct"`     // the mean
 	CPUMaxPct      float64 `json:"cpuMaxPct"`

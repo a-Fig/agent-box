@@ -12,7 +12,7 @@
         "trayLastSeen": "2026-11-24T17:29:48Z",
         "enforcer": "tray",
         "caps": {
-          "cpu": 24,
+          "cpu": 12,
           "memory": 12884901888,
           "instances": 6,
           "disk": 161061273600
@@ -44,32 +44,28 @@
           "sizes": [
             {
               "name": "small",
-              "sharedCpus": 1,
-              "fullCpus": 2,
+              "cpus": 2,
               "memory": 2147483648,
               "disk": 19327352832,
               "gpu": false
             },
             {
               "name": "medium",
-              "sharedCpus": 2,
-              "fullCpus": 4,
+              "cpus": 4,
               "memory": 4294967296,
               "disk": 32212254720,
               "gpu": false
             },
             {
               "name": "large",
-              "sharedCpus": 4,
-              "fullCpus": 8,
+              "cpus": 8,
               "memory": 8589934592,
               "disk": 42949672960,
               "gpu": false
             },
             {
               "name": "gpu",
-              "sharedCpus": 4,
-              "fullCpus": 6,
+              "cpus": 6,
               "memory": 8589934592,
               "disk": 42949672960,
               "gpu": true
@@ -114,7 +110,7 @@
         "trayLastSeen": "2026-11-24T17:25:46Z",
         "enforcer": "tray",
         "caps": {
-          "cpu": 16,
+          "cpu": 8,
           "memory": 8589934592,
           "instances": 4,
           "disk": 107374182400
@@ -146,32 +142,28 @@
           "sizes": [
             {
               "name": "small",
-              "sharedCpus": 1,
-              "fullCpus": 2,
+              "cpus": 2,
               "memory": 2147483648,
               "disk": 19327352832,
               "gpu": false
             },
             {
               "name": "medium",
-              "sharedCpus": 2,
-              "fullCpus": 4,
+              "cpus": 4,
               "memory": 4294967296,
               "disk": 32212254720,
               "gpu": false
             },
             {
               "name": "large",
-              "sharedCpus": 4,
-              "fullCpus": 8,
+              "cpus": 8,
               "memory": 8589934592,
               "disk": 42949672960,
               "gpu": false
             },
             {
               "name": "gpu",
-              "sharedCpus": 4,
-              "fullCpus": 6,
+              "cpus": 6,
               "memory": 8589934592,
               "disk": 42949672960,
               "gpu": true
@@ -266,7 +258,7 @@
         "expiresAt": "2026-11-25T16:20:00Z",
         "memUsed": 2233382993,
         "memLimit": 4294967296,
-        "cpus": 2,
+        "cpus": 4,
         "cpuPct": 86
       }
     ],

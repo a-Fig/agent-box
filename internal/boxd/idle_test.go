@@ -3,6 +3,7 @@ package boxd
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -384,5 +385,63 @@ func testQueueEvictsCooledBox(t *testing.T, repo bool) {
 	}
 	if prev := strings.Join(r.f.cli, "\n"); !strings.Contains(prev, "delete candidate --force\nlaunch") {
 		t.Fatalf("expected eviction before launch: %s", prev)
+	}
+}
+
+// After a switch to Shared the caps still hold what Full's boxes did; a queued job that
+// deletes idle boxes is judged under the caps the enforcer sets for the boxes left (#597).
+func TestCapsAfterFollowTheEnforcersBudget(t *testing.T) {
+	boxes := func(size string, n int) []Instance {
+		var out []Instance
+		for i := range n {
+			out = append(out, Instance{Name: fmt.Sprint(size, i), Config: map[string]string{mode.SizeKey: size}})
+		}
+		return out
+	}
+	cfg := map[string]string{"limits.cpu": "24", "limits.memory": "24GiB"}
+	w := &Watcher{}
+	w.machine.Mode, w.machine.Enforcer = "shared", dash.EnforcerTray
+	for name, c := range map[string]struct {
+		rest     []Instance
+		cpu, mem string
+	}{
+		"three medium left: Shared's budget": {boxes("medium", 3), "12", fmt.Sprint(12 << 30)},
+		"one small left: still the budget":   {boxes("small", 1), "12", fmt.Sprint(12 << 30)},
+		"two large left: what they hold":     {boxes("large", 2), "16", fmt.Sprint(16 << 30)},
+	} {
+		got := w.capsAfter(cfg, Project{}, c.rest)
+		if got["limits.cpu"] != c.cpu || got["limits.memory"] != c.mem {
+			t.Errorf("%s: caps %s CPUs, %s bytes; want %s, %s", name, got["limits.cpu"], got["limits.memory"], c.cpu, c.mem)
+		}
+	}
+	w.machine.Enforcer = "" // no tray: the caps stay as they are
+	if got := w.capsAfter(cfg, Project{}, boxes("small", 1)); got["limits.cpu"] != "24" {
+		t.Errorf("no enforcer: caps %v", got)
+	}
+}
+
+// After a switch to Shared, a box that goes away without the queue deleting it (reaped,
+// box rm) leaves room under Full's cap until the tray's next tick. The queue judges that
+// room under the caps the tray is about to set, so it doesn't refill Full's share (#597).
+func TestWaitsForJudgesRoomUnderTheEnforcersCaps(t *testing.T) {
+	var ins []Instance
+	for i := range 3 {
+		ins = append(ins, Instance{Name: fmt.Sprint("busy", i), Status: "Running", Config: map[string]string{mode.SizeKey: "medium"}})
+	}
+	w := &Watcher{Now: time.Now}
+	w.lastIns = ins
+	w.lastProj = Project{Config: map[string]string{"limits.cpu": "24", "limits.memory": "24GiB"}}
+	w.machine.Mode, w.machine.Enforcer = "shared", dash.EnforcerTray
+	_, _, w.machine.Room = allot(w.lastProj.Config, w.lastProj, ins) // Full's cap, as polled
+	if w.machine.Room.Medium == 0 {
+		t.Fatalf("setup: Full's caps should fit another medium: %+v", w.machine.Room)
+	}
+	it := &queued{Box: "fresh", New: true, Size: "medium"}
+	if why := w.waitsFor(it, map[string]Instance{}); why == "" {
+		t.Fatalf("a medium started under Full's cap in Shared")
+	}
+	w.machine.Enforcer = "" // no tray: the caps as they stand are the truth
+	if why := w.waitsFor(it, map[string]Instance{}); why != "" {
+		t.Fatalf("no enforcer: waits for %q", why)
 	}
 }

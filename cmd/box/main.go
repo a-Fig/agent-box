@@ -83,7 +83,7 @@ const usage = `usage:
 --reason (required for run): one or two sentences, 10 to 300 characters, on
 why this needs a box. The PC's owner sees it on the dashboard.
 
-Sizes (CPUs in Shared/Full mode, RAM, disk):
+Sizes (CPUs, RAM, disk; the same in every mode):
   %s.
 --size sets the size of a box that box new or box run launches (default
 medium). A reused box of another size isn't resized: the run gets a throwaway.
@@ -128,7 +128,7 @@ Settings: BOX_REMOTE (pc), BOX_PROJECT (agents), BOX_IMAGE (agent-base).
 func usageText() string {
 	var sizes []string
 	for _, s := range mode.Sizes {
-		sizes = append(sizes, fmt.Sprintf("%s %d/%d, %s, %s", s.Name, s.SharedCPUs, s.FullCPUs, s.Memory, s.Disk))
+		sizes = append(sizes, fmt.Sprintf("%s %d, %s, %s", s.Name, s.CPUs, s.Memory, s.Disk))
 	}
 	return fmt.Sprintf(usage, strings.Join(sizes, "; "))
 }
