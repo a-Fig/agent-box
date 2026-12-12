@@ -133,6 +133,7 @@ func main() {
 		Incus: boxd.NewSocket(*socket, mode.Project), Hist: hist, Now: time.Now,
 		MachineID: cfg.MachineID, MachineName: cfg.MachineName, ControllerID: boxd.ControllerHostID(cfg), WSLMemory: wslMemory, HasGPU: hasGPU, NoTray: !inWSL() || cfg.Role == boxd.RoleOverflow, Logf: log.Printf,
 	}
+	w.Logs = &boxd.LogKeeper{Dir: filepath.Join(filepath.Dir(cfg.HistoryDir), "logs"), Now: time.Now}
 	w.Ports = &boxd.Ports{Owners: cfg.Owners, File: filepath.Join(filepath.Dir(cfg.HistoryDir), "ports.json"), Logf: log.Printf}
 	go w.Ports.Run(ctx, w.Instances)
 	go w.Run(ctx, cfg.CoolIdle())

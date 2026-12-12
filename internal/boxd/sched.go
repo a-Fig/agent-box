@@ -208,6 +208,7 @@ func (w *Watcher) evictPooled(ctx context.Context, box, uid string) (bool, error
 }
 
 func (w *Watcher) evictThrowaway(ctx context.Context, box, uid string, pooled bool) (bool, error) {
+	w.Logs.Wait(ctx, box) // an ended job's log is being kept: let it finish first (#258)
 	ctx, cancel := context.WithTimeout(ctx, controlTimeout)
 	defer cancel()
 	reserved, err := w.reserveThrowaway(ctx, box, "", func(in Instance) bool {

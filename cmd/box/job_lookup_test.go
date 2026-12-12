@@ -342,6 +342,35 @@ func TestStoppedJobLogPageOfAJobThatDied(t *testing.T) {
 	}
 }
 
+func TestStoppedJobLogPageFromAKeptCopyStartingLater(t *testing.T) {
+	a, _, west, _ := lookupTestApp(t, "agents")
+	id := requireQualifiedJobID(t, west, testBareJobID)
+	_, suffix, _ := strings.Cut(id.Bare, ".")
+	exit := 1
+	j := dash.Job{Box: id.Box, ID: suffix, BoxUID: "west-original", State: dash.JobDone, Exit: &exit, StartedAt: jobStart(id.Bare)}
+	j.Key = dash.JobKey(j.Box, j.ID, j.StartedAt)
+	a.R = lookupRunner(func(context.Context, Cmd) (Result, error) {
+		return Result{Code: 1, Stderr: notRunning}, nil
+	})
+	a.HTTP = func(req *http.Request) (*http.Response, error) {
+		var body any = j
+		if strings.HasSuffix(req.URL.Path, "/log") {
+			// boxd kept bytes 1000-1009 of a 1010-byte log, and a page from 0 starts there.
+			body = dash.LogChunk{Stopped: true, Data: "the end.\n!", Offset: 1010, LogBytes: 1010, EOF: true}
+		}
+		raw, _ := json.Marshal(body)
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(raw))}, nil
+	}
+	lookup, err := a.lookupJob(id.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, end, err := lookup.page(context.Background(), 0, 0)
+	if err != nil || end != nil || p.Offset != 1000 || p.NextOffset != 1010 || p.Text != "the end.\n!" {
+		t.Fatalf("page = %+v, end %+v, %v", p, end, err)
+	}
+}
+
 func TestStoppedJobLogPageKeepsRawBytes(t *testing.T) {
 	a, _, west, _ := lookupTestApp(t, "agents")
 	id := requireQualifiedJobID(t, west, testBareJobID)

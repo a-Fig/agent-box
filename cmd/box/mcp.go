@@ -756,7 +756,7 @@ func mcpDuration(name, s string, def time.Duration) (time.Duration, error) {
 
 // digestTail is how much output a result keeps when its digest reports a failure: a 32 KiB
 // tail after it mostly repeated it, at 8-10k tokens a result (#331). Only while the box holds
-// the log, which box_job with offset or limit pages; the end recorded on the laptop once the
+// the log, which box_job with offset or limit pages (the host keeps a copy too, #258); the end recorded on the laptop once the
 // box is gone is all there is, so it is kept whole (only folded, #330). A passing run keeps its
 // tail too: a large one is usually output the agent asked for (coverage, benchmarks, -v).
 const digestTail = 4 << 10
@@ -785,7 +785,7 @@ func shortTail(log string) string {
 			cut++
 		}
 	}
-	return fmt.Sprintf("box: output cut to its last %d KiB after a failing digest; box_job with offset or limit pages the whole log while the box keeps it\n", digestTail>>10) + log[cut:]
+	return fmt.Sprintf("box: output cut to its last %d KiB after a failing digest; box_job with offset or limit pages the whole log\n", digestTail>>10) + log[cut:]
 }
 
 // tailBuffer keeps the last max bytes written to it.

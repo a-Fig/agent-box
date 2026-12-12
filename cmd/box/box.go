@@ -2037,7 +2037,7 @@ func (a *App) evictedFor(ctx context.Context, job string) string {
 }
 
 func evictedText(box, by string) string {
-	return fmt.Sprintf("%s was deleted to make room for queued job %s, so its files and full log are gone; rerun the job to get them", box, by)
+	return fmt.Sprintf("%s was deleted to make room for queued job %s, so its files are gone; rerun the job to get them", box, by)
 }
 
 // Job reattaches to a job started by Run. Once the job has ended, it hands
@@ -2065,7 +2065,7 @@ func (a *App) jobOnce(ctx context.Context, id jobID, wait time.Duration, source 
 			if by := a.evictedFor(ctx, id.Bare); by != "" {
 				fmt.Fprintf(a.Err, "box: %s; this is the result recorded when it ended\n", evictedText(box, by))
 			} else {
-				fmt.Fprintf(a.Err, "box: can't read %s from its box (%s); this is the result recorded when it ended. If the box is gone, so are its full log and files.\n", job, firstLine(err.Error()))
+				fmt.Fprintf(a.Err, "box: can't read %s from its box (%s); this is the result recorded when it ended. If the box is gone, so are its files.\n", job, firstLine(err.Error()))
 			}
 			fmt.Fprint(a.Out, end.Tail)
 			r.State, r.Code, r.Digest, r.Timing, r.Cost = stateDone, end.Code, end.Digest, end.Timing, end.Cost
