@@ -28,9 +28,10 @@ func cancelText(job string, cancelled bool, code int) string {
 const usage = `usage:
   box status                                is offloading worth it now? (hosts, room, this repo's box)
   box hosts                                 list hosts and their current capacity
-  box hosts set <name> [--off[=false]] [--priority N] [--role overflow|always-on] [--wake URL] [--cap USD] [--mode function|sandbox]
+  box hosts set <name> [--label "Name"] [--off[=false]] [--priority N] [--role overflow|always-on] [--wake URL] [--cap USD] [--mode function|sandbox]
           [--max-concurrent N] [--max-timeout 1h] [--keep 5m] [--paused=true|false]
-                                            change a host's options (the rest are a cloud runner's)
+                                            change a host's options (the rest are a cloud runner's);
+                                            --label sets the name its page shows ("" clears it)
   box hosts remove <name>                   take a host out of hosts.json
   box hosts notes [edit] <name>             a host's notes, or edit its prose and specs in $EDITOR
   box hosts notes set <name> --spec k=v...  set specs (an empty value removes one)

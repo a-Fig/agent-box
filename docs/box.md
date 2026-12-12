@@ -10,6 +10,7 @@ box status                            # worth offloading now? PC, mode, room per
 box hosts                             # list configured hosts and their current capacity
 box hosts set modal --cap 40          # change a host's priority, role or waker, or a cloud runner's limits
 box hosts set pc --off                # no new runs there, from any laptop; --off=false turns it on
+box hosts set pc --label "Den PC"     # the name its page shows (the pencil); --label "" clears it
 box hosts remove modal                # take a host out of hosts.json
 box hosts notes pc                    # what the owner and agents noted about a host
 box hosts notes edit pc               # edit its prose and specs in $EDITOR

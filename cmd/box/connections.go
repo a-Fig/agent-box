@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/a-Fig/agent-box/internal/controller"
+	"github.com/a-Fig/agent-box/internal/dash"
 	"github.com/a-Fig/agent-box/internal/mode"
 	"github.com/a-Fig/agent-box/internal/update"
 	"github.com/a-Fig/agent-box/internal/version"
@@ -376,11 +377,15 @@ func runHosts(ctx context.Context, a *App, args []string) int {
 		role := fs.String("role", "", "")
 		wakeURL := fs.String("wake", "", "")
 		off := fs.Bool("off", false, "")
+		label := fs.String("label", "", "")
 		if parseInterspersed(fs, args[1:]) != nil || fs.NArg() != 1 {
 			fmt.Fprint(a.Err, usageText())
 			return 2
 		}
+		labelled, others := false, false
 		fs.Visit(func(f *flag.Flag) {
+			labelled = labelled || f.Name == "label"
+			others = others || f.Name != "label"
 			switch f.Name {
 			case "priority":
 				c.Priority = priority
@@ -404,7 +409,12 @@ func runHosts(ctx context.Context, a *App, args []string) int {
 				c.Off = off
 			}
 		})
-		err = a.changeHost(ctx, fs.Arg(0), c)
+		if others || !labelled {
+			err = a.changeHost(ctx, fs.Arg(0), c)
+		}
+		if err == nil && labelled {
+			err = a.labelHost(ctx, fs.Arg(0), *label)
+		}
 	case "remove":
 		if parseInterspersed(fs, args[1:]) != nil || fs.NArg() != 1 {
 			fmt.Fprint(a.Err, usageText())
@@ -475,7 +485,7 @@ func (a *App) changeHost(ctx context.Context, name string, c hostChange) error {
 		runner["mode"] = *c.Mode
 	}
 	if host.Kind == "" && (len(runner) > 0 || c.Paused != nil) {
-		return fmt.Errorf("%s is a PC: only --off, --priority, --role and --wake apply to it", name)
+		return fmt.Errorf("%s is a PC: only --label, --off, --priority, --role and --wake apply to it", name)
 	}
 	if c.Role != nil && *c.Role != roleOverflow && *c.Role != "always-on" {
 		return fmt.Errorf("--role must be %s or always-on", roleOverflow)
@@ -499,7 +509,7 @@ func (a *App) changeHost(ctx context.Context, name string, c hostChange) error {
 		}
 	}
 	if len(runner) == 0 && c.Paused == nil && c.Priority == nil && c.Role == nil && c.Wake == nil && c.Off == nil {
-		return errors.New("nothing to change: give --off, --priority, --role or --wake, or a cloud host's --cap, --mode, --max-concurrent, --max-timeout, --keep or --paused")
+		return errors.New("nothing to change: give --label, --off, --priority, --role or --wake, or a cloud host's --cap, --mode, --max-concurrent, --max-timeout, --keep or --paused")
 	}
 	write := func() error { return nil }
 	saveOff := func(context.Context) error { return nil }
@@ -1161,4 +1171,22 @@ func lastBoxError(s string) string {
 		return lines[len(lines)-1]
 	}
 	return "That didn't work."
+}
+
+// labelHost sets the name a host's page and the fleet show (user.agent-box.name), or clears it
+// for "", through its boxd's control, the pencil on the host's page (#472).
+func (a *App) labelHost(ctx context.Context, name, label string) error {
+	label = strings.TrimSpace(label)
+	if !dash.ValidMachineName(label) {
+		return fmt.Errorf("--label is at most %d characters, on one line", dash.MaxMachineName)
+	}
+	if _, err := a.hostControl(ctx, name, "/api/machine/name", dash.NameBody{Name: label}); err != nil {
+		return err
+	}
+	if label == "" {
+		fmt.Fprintf(a.Out, "%s's label cleared\n", name)
+	} else {
+		fmt.Fprintf(a.Out, "%s is labelled %q\n", name, label)
+	}
+	return nil
 }
