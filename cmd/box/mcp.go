@@ -76,8 +76,10 @@ var tools = []tool{
 		"dir":     str("Absolute path of the local git worktree."),
 		"command": str(`Shell command to run in the repo's root, like "go test ./...".`),
 		"reason":  str(`One or two sentences (10-300 characters) on why this run needs a box, like "Full go test -race suite for the scheduler change." The PC's owner sees it.`),
-		"new":     map[string]any{"type": "boolean", "description": "Run on a throwaway box. An idle CPU throwaway for the same repo and size may be reused, so pull artifacts promptly."},
-		"fresh":   map[string]any{"type": "boolean", "description": "Always launch a fresh throwaway. Use for clean-build checks or to keep a separate box for artifacts."},
+		"new":     map[string]any{"type": "boolean", "description": "Run on a throwaway box. An idle CPU throwaway for the same repo and size may be reused."},
+		"fresh":   map[string]any{"type": "boolean", "description": "Always launch a fresh throwaway, for clean-build checks."},
+		"keep": map[string]any{"type": "array", "items": map[string]any{"type": "string"},
+			"description": "Checkout paths box_pull can still get for 7 days after the box goes; 64 MiB compressed at most."},
 		"size":    sizeArg,
 		"gpu":     gpuArg,
 		"timeout": str(`Kill the command after this long, like "30m" (exit 124), counted from the command's start. Default: no limit.`),
@@ -88,7 +90,7 @@ var tools = []tool{
 		"env": map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "string"},
 			"description": "Environment variables for the command. Boxes are shared: never pass secrets; names containing TOKEN, SECRET, KEY or PASSWORD are refused."},
 	}, "dir", "command", "reason"), jobOutput},
-	{"box_job", "Get the result of a box_run job. With id it waits up to wait (default 10m) and returns the exit code and output tail; state running means it still runs, so call again; state died means it ended without an exit code. With offset or limit it returns that piece of the log and nextOffset without waiting. Without id it lists jobs, newest first. A throwaway from new: true is kept up to " + keptMinutes + " minutes (" + overflowMinutes + " on an overflow host) after its job for box_pull; after the first " + graceMinutes + ", a run that needs the room can take it. Exit 75 and paused jobs: as in box_run.", obj(map[string]any{
+	{"box_job", "Get the result of a box_run job. With id it waits up to wait (default 10m) and returns the exit code and output tail; state running means it still runs, so call again; state died means it ended without an exit code. With offset or limit it returns that piece of the log and nextOffset without waiting. Without id it lists jobs, newest first. A throwaway from new: true is kept up to " + keptMinutes + " minutes (" + overflowMinutes + " on an overflow host) after its job for box_pull (after " + graceMinutes + ", a run needing the room can take it). Exit 75 and paused jobs: as in box_run.", obj(map[string]any{
 		"id":     str("Job ID from box_run. Omit to list jobs."),
 		"wait":   str(`Stop waiting after this long. Default 10m.`),
 		"offset": integer("Read the log from this byte offset, without waiting. Default 0."),
@@ -97,7 +99,7 @@ var tools = []tool{
 	{"box_cancel", "Stop a running job's process session, or take a queued job off the queue. A cancelled job exits 130.", obj(map[string]any{
 		"id": str("Job ID."),
 	}, "id"), nil},
-	{"box_pull", "Copy a file or directory (test reports, coverage, build output) from a box to <localDir>/<name>. It never replaces an existing file and drops symlinks. Pull right after the job: if a later job replaced the repo box's checkout, pulling by the earlier job ID refuses (fresh: true keeps a box of its own), and /tmp is emptied when the box starts again. On a cloud host only in sandbox mode.", obj(map[string]any{
+	{"box_pull", "Copy a file or directory (test reports, coverage, build output) from a box, or a job's keep paths, to <localDir>/<name>. It never replaces an existing file and drops symlinks. Without keep, pull right after the job: once a later job replaced the repo box's checkout, pulling by the earlier job ID refuses, and /tmp is emptied when the box starts again. On a cloud host only in sandbox mode.", obj(map[string]any{
 		"from":       str("Job ID, or a box name."),
 		"remotePath": str("Linux path in the box. A relative path starts at the job's checkout (/work/<repo>); an absolute path starts with /."),
 		"localDir":   str("Absolute path of the local directory to copy into; created if missing."),
@@ -312,6 +314,7 @@ type toolArgs struct {
 	New     bool              `json:"new"`
 	Fresh   bool              `json:"fresh"`
 	User    bool              `json:"user"`
+	Keep    []string          `json:"keep"`
 	Size    string            `json:"size"`
 	GPU     bool              `json:"gpu"`
 	ID      string            `json:"id"`
@@ -607,7 +610,7 @@ func callTool(ctx context.Context, base *App, params json.RawMessage, notify fun
 		// Only a run whose result can be pushed is queued: nothing else
 		// would hear when it starts (docs/queue.md).
 		queue := push && (args.Queue == nil || *args.Queue) && a.canPush()
-		r, err := a.Run(ctx, RunOpts{Dir: args.Dir, Cmd: []string{args.Command}, New: args.New, Fresh: args.Fresh, Size: args.Size, Wait: wait, Env: args.Env, Timeout: timeout, Reason: reason, Queue: queue, Wake: args.Queue == nil || *args.Queue, User: args.User, Host: args.Host})
+		r, err := a.Run(ctx, RunOpts{Dir: args.Dir, Cmd: []string{args.Command}, New: args.New, Fresh: args.Fresh, Size: args.Size, Wait: wait, Env: args.Env, Timeout: timeout, Reason: reason, Queue: queue, Wake: args.Queue == nil || *args.Queue, User: args.User, Host: args.Host, Keep: args.Keep})
 		info := jobMeta{Reason: reason, Command: displayCommand([]string{args.Command}), Agent: agentInfo{Worktree: filepath.FromSlash(args.Dir)}, Source: r.Source, envKey: envKey(args.Env)}
 		startWatch := func(throwaway, queued bool) bool {
 			if r.fleetHost != nil {

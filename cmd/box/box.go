@@ -12,6 +12,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -1208,6 +1209,9 @@ type RunOpts struct {
 	// only, and queues only on a boxd that says it carries it (QueueUser):
 	// a cloud host or an older boxd would run it as root without a word.
 	User bool
+	// Keep is paths in the checkout whose files boxd keeps for box pull once the job ends, after
+	// its box goes or is reused (#258). Incus hosts only.
+	Keep []string
 }
 
 // exitTimeout is the exit code of a command the box killed at its timeout,
@@ -1232,6 +1236,24 @@ func checkEnv(env map[string]string) error {
 		}
 		if strings.ContainsRune(value, 0) {
 			return fmt.Errorf("env %s contains NUL", k)
+		}
+	}
+	return nil
+}
+
+// maxKeep is how many paths a run may keep.
+const maxKeep = 20
+
+// checkKeep refuses keep paths that aren't clean relative paths inside the checkout, which the
+// kept copy names its files by (#258).
+func checkKeep(keep []string) error {
+	if len(keep) > maxKeep {
+		return fmt.Errorf("keep names %d paths; give at most %d (a folder keeps everything in it)", len(keep), maxKeep)
+	}
+	for _, p := range keep {
+		if p == "" || path.IsAbs(p) || isWindowsPath(p) || path.Clean(p) != p || p == "." || p == ".." || strings.HasPrefix(p, "../") ||
+			strings.ContainsAny(p, "\\\x00\n") {
+			return fmt.Errorf("keep path %q: give a clean relative path inside the checkout, like out/report.xml", p)
 		}
 	}
 	return nil
@@ -1300,6 +1322,9 @@ func (a *App) Run(ctx context.Context, o RunOpts) (JobResult, error) {
 		return JobResult{Code: 2}, errors.New("wait can't be negative")
 	}
 	if err := checkEnv(o.Env); err != nil {
+		return JobResult{Code: 2}, err
+	}
+	if err := checkKeep(o.Keep); err != nil {
 		return JobResult{Code: 2}, err
 	}
 	sz, err := lookupSize(o.Size)
@@ -1637,7 +1662,7 @@ func (a *App) runOnHost(ctx context.Context, o RunOpts, sz mode.Size, targetHost
 	fmt.Fprintf(a.Err, "box: job %s on %s%s%s\n", pubID.ID, box, onHost(hostName), as)
 	a.notify(jobNotice{Event: "starting_job", Box: box, Job: pubID.ID, Host: hostName})
 	started = true
-	_, err = a.incusOK(setupCtx, "exec", a.target(box), "--", "bash", "-lc", startScript(job, id, rp.Name, payload(o), o.User))
+	_, err = a.incusOK(setupCtx, "exec", a.target(box), "--", "bash", "-lc", startScript(job, id, rp.Name, payload(o), o.User, o.Keep))
 	if err == nil || a.Project == mode.Project {
 		if protectErr := a.confirmProtection(ctx, box, job); protectErr != nil && err == nil {
 			a.warn(fmt.Sprintf("box: warning: checking job protection on %s: %v", box, protectErr))
@@ -2690,8 +2715,8 @@ func (a *App) markIdle(ctx context.Context, box, job string) {
 func payload(o RunOpts) string { return jobrun.Payload(o.Env, o.Cmd, o.Timeout) }
 
 // startScript checks the bundle out and starts the job (jobrun.StartScript).
-func startScript(job, ref, repo, payload string, user bool) string {
-	return jobrun.StartScript(workRoot, job, ref, repo, payload, user)
+func startScript(job, ref, repo, payload string, user bool, keep []string) string {
+	return jobrun.StartScript(workRoot, job, ref, repo, payload, user, keep)
 }
 
 func shq(s string) string { return jobrun.Shq(s) }

@@ -1,17 +1,22 @@
 package main
 
 import (
+	"archive/tar"
+	"compress/gzip"
 	"context"
 	"errors"
 	"fmt"
-	"github.com/a-Fig/agent-box/internal/jobrun"
+	"io"
 	"io/fs"
 	"math"
+	"net/http"
+	"net/url"
 	"os"
 	"path"
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -20,6 +25,8 @@ import (
 	"time"
 
 	"github.com/a-Fig/agent-box/internal/dash"
+	"github.com/a-Fig/agent-box/internal/jobrun"
+	"github.com/a-Fig/agent-box/internal/mode"
 )
 
 // Job states as box jobs reports them.
@@ -530,7 +537,17 @@ func (a *App) Pull(ctx context.Context, target, remote, local string) (string, e
 	return lookup.app.pull(ctx, lookup.id.Box, lookup.id.Bare, remote, local)
 }
 
+// pull copies remote from box, or for a job whose box can't give it (deleted, reused, or its
+// checkout replaced by a later job), from the copy boxd kept of the job's keep paths (#258).
 func (a *App) pull(ctx context.Context, box, job, remote, local string) (string, error) {
+	dest, err := a.pullBox(ctx, box, job, remote, local)
+	if err == nil || job == "" || remote == "" || local == "" {
+		return dest, err
+	}
+	return a.pullKept(ctx, job, remote, local, err)
+}
+
+func (a *App) pullBox(ctx context.Context, box, job, remote, local string) (string, error) {
 	if remote == "" || strings.ContainsAny(remote, "\x00\n") {
 		return "", errors.New("give a remote path")
 	}
@@ -646,6 +663,12 @@ func (a *App) pull(ctx context.Context, box, job, remote, local string) (string,
 			return "", gone(err)
 		}
 	}
+	return a.publishPull(staging, remote, name, local, dest)
+}
+
+// publishPull moves the one entry in staging, remote's copy named name, to dest in local, dropping
+// links and special files.
+func (a *App) publishPull(staging, remote, name, local, dest string) (string, error) {
 	entries, err := os.ReadDir(staging)
 	if err != nil {
 		return "", err
@@ -689,4 +712,115 @@ func (a *App) pull(ctx context.Context, box, job, remote, local string) (string,
 		return "", err
 	}
 	return dest, nil
+}
+
+// pullKept gets remote, a path in job's checkout, from the copy boxd kept of the job's keep
+// paths (#258). It answers boxErr, the box's own failure, when boxd kept nothing that holds it.
+func (a *App) pullKept(ctx context.Context, job, remote, local string, boxErr error) (string, error) {
+	rel := path.Clean(remote)
+	name := path.Base(rel)
+	if a.Project != mode.Project || a.boxdDisabled || isWindowsPath(remote) || strings.ContainsAny(remote, "\x00\n") || path.IsAbs(rel) || rel == "." || strings.HasPrefix(rel, "../") || rel == ".." || !localPullName(name) {
+		return "", boxErr
+	}
+	j, found, err := a.queuedJob(ctx, job)
+	if err != nil || !found || j.Key == "" || (j.State != dash.JobDone && j.State != dash.JobLost) {
+		return "", boxErr
+	}
+	local, err = filepath.Abs(local)
+	if err != nil {
+		return "", boxErr
+	}
+	dest := filepath.Join(local, name)
+	if _, err := os.Lstat(dest); !errors.Is(err, os.ErrNotExist) {
+		return "", boxErr
+	}
+	resp, err := a.boxdStream(ctx, "/api/jobs/"+url.PathEscape(j.Key)+"/kept")
+	if err != nil {
+		return "", boxErr
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", boxErr
+	}
+	if err := os.MkdirAll(local, 0o755); err != nil {
+		return "", err
+	}
+	staging, err := os.MkdirTemp(local, ".box-pull-")
+	if err != nil {
+		return "", err
+	}
+	defer os.RemoveAll(staging)
+	kept, matched, err := extractKept(io.LimitReader(resp.Body, jobrun.KeptFilesMax+1), rel, staging)
+	if err != nil {
+		return "", fmt.Errorf("%w; reading boxd's copy of the job's kept files: %v", boxErr, err)
+	}
+	if !matched {
+		return "", fmt.Errorf("%w; boxd's copy of this job's kept files holds only %s", boxErr, strings.Join(kept, ", "))
+	}
+	got, err := a.publishPull(staging, rel, name, local, dest)
+	if err != nil {
+		return "", err
+	}
+	until := ""
+	if t, err := time.Parse(time.RFC3339, resp.Header.Get(dash.KeptUntilHeader)); err == nil {
+		until = ", kept until " + t.UTC().Format("2006-01-02 15:04 UTC")
+	}
+	a.warn(fmt.Sprintf("box: %s came from the copy boxd kept of the job's files%s, since the box can't give it (%s)", rel, until, firstLine(boxErr.Error())))
+	return got, nil
+}
+
+// extractKept writes the entries of the gzipped tar r that are rel, or inside it, into staging,
+// under rel's base name. It returns the archive's top-level names and whether any entry matched.
+// Entries other than files and folders are skipped, as a pull drops them.
+func extractKept(r io.Reader, rel, staging string) (top []string, matched bool, err error) {
+	gz, err := gzip.NewReader(r)
+	if err != nil {
+		return nil, false, err
+	}
+	tr := tar.NewReader(gz)
+	parent := path.Dir(rel)
+	for {
+		h, err := tr.Next()
+		if err == io.EOF {
+			return top, matched, nil
+		}
+		if err != nil {
+			return top, matched, err
+		}
+		name := path.Clean(h.Name)
+		if first, _, _ := strings.Cut(name, "/"); !slices.Contains(top, first) {
+			top = append(top, first)
+		}
+		if name != rel && !strings.HasPrefix(name, rel+"/") {
+			continue
+		}
+		out := name
+		if parent != "." {
+			out = strings.TrimPrefix(name, parent+"/")
+		}
+		target := filepath.Join(staging, filepath.FromSlash(out))
+		if !filepath.IsLocal(filepath.FromSlash(out)) {
+			return top, matched, fmt.Errorf("bad entry %q", h.Name)
+		}
+		switch h.Typeflag {
+		case tar.TypeDir:
+			err = os.MkdirAll(target, 0o755)
+		case tar.TypeReg:
+			if err = os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+				break
+			}
+			var f *os.File
+			if f, err = os.OpenFile(target, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644); err != nil {
+				break
+			}
+			_, err = io.Copy(f, tr)
+			err = errors.Join(err, f.Close())
+		default:
+			continue
+		}
+		if err != nil {
+			return top, matched, err
+		}
+		matched = true
+	}
 }
