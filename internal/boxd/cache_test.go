@@ -511,8 +511,15 @@ func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { retu
 // Instances reads state only for boxes that aren't stopped (#243).
 func TestSocketInstancesReadsStateOfLiveBoxes(t *testing.T) {
 	var paths []string
+	fail := false
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		paths = append(paths, r.URL.RequestURI())
+		switch {
+		case fail && r.URL.Path == "/1.0/instances/a/state":
+			w.WriteHeader(http.StatusInternalServerError)
+			fmt.Fprint(w, `{"error":"boom"}`)
+			return
+		}
 		switch r.URL.Path {
 		case "/1.0/instances":
 			fmt.Fprint(w, `{"metadata":[{"name":"a","status":"Running","config":{"volatile.uuid":"u1"}},{"name":"b","status":"Stopped"},{"name":"c","status":"Frozen"},{"name":"gone","status":"Running"}]}`)
@@ -545,5 +552,10 @@ func TestSocketInstancesReadsStateOfLiveBoxes(t *testing.T) {
 	want := "/1.0/instances?recursion=1&project=agents /1.0/instances/a/state?project=agents /1.0/instances/c/state?project=agents /1.0/instances/gone/state?project=agents"
 	if got := strings.Join(paths, " "); got != want {
 		t.Errorf("requests %s", got)
+	}
+	// Another failure fails the list, as recursion=2's did, so the poll logs it.
+	fail = true
+	if _, err := s.Instances(context.Background()); err == nil || !strings.Contains(err.Error(), "500") {
+		t.Errorf("a failed state read: %v", err)
 	}
 }

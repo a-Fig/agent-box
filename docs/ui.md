@@ -423,8 +423,10 @@ storage.
   against about 15 ms for `recursion=1`. The project and its state take about 34 ms. Each scan
   `exec` takes about 90 ms of incusd CPU, mostly the `incus` command's own requests. So a poll
   with no running box cost incusd about 4% of one core, and each running box adds about 3%.
-  Since then the list is `recursion=1` plus a state read per box not stopped, so a stopped box
-  costs almost nothing: four stopped boxes poll for about 50 ms instead of about 115 ms.
+  Since 2026-12-12 the list is `recursion=1` plus a `/state` read per box that isn't stopped, so
+  a stopped box costs almost nothing: by those figures, four stopped boxes poll for about 50 ms
+  instead of about 125 ms (estimated, not re-measured). A frozen box still costs a state read, so
+  My PC, which freezes every box, saves nothing.
 - **Job files are read with `exec`, bounded.** Exec over REST needs a WebSocket too, so `boxd`
   runs the `incus` command for it, with a 3s timeout. Each poll runs one scan in each running box:
   every job's state, exit code and log size, plus the `.meta` and the last 2KiB of the log for
