@@ -105,6 +105,10 @@ func TestKeptLogKeepsTheEndOfALongLog(t *testing.T) {
 	if err != nil || chunk.LogBytes != int64(len(log)) || chunk.Offset != 8+64 {
 		t.Fatalf("first page %+v, %v", chunk, err)
 	}
+	past, err := w.Logs.Read(j, int64(len(log))+5, 64, false)
+	if err != nil || past.Offset != int64(len(log))+5 || !past.EOF || past.Data != "" {
+		t.Fatalf("past the end %+v, %v", past, err)
+	}
 	end, err := w.Logs.Read(j, int64(len(log))-8, 64, false)
 	if err != nil || end.Data != "the end\n" || !end.EOF {
 		t.Fatalf("last page %+v, %v", end, err)
@@ -138,4 +142,19 @@ func TestKeptLogsPrune(t *testing.T) {
 	if got := strings.Join(names, " "); got != "big.20261120-000000-bbbb@0.fail.log new.20261122-000000-dddd@0.log" {
 		t.Fatalf("left %s", got)
 	}
+}
+
+func TestEvictionWaitsForALogCopy(t *testing.T) {
+	k := &LogKeeper{Dir: t.TempDir(), Now: time.Now}
+	done := k.begin("w")
+	waited := make(chan struct{})
+	go func() { k.Wait(context.Background(), "w"); close(waited) }()
+	select {
+	case <-waited:
+		t.Fatal("Wait returned during the copy")
+	case <-time.After(20 * time.Millisecond):
+	}
+	done()
+	<-waited
+	k.Wait(context.Background(), "other") // nothing copying: returns at once
 }

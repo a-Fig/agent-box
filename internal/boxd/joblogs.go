@@ -33,9 +33,43 @@ const (
 // LogKeeper keeps ended jobs' logs on the host. A file is <box>.<id>@<start>.log, or
 // .fail.log for a job that didn't exit 0, where start is the byte of the log it begins at.
 type LogKeeper struct {
-	Dir string
-	Now func() time.Time
-	mu  sync.Mutex
+	Dir     string
+	Now     func() time.Time
+	mu      sync.Mutex
+	copying map[string]chan struct{} // boxes whose logs are being copied, for Wait
+}
+
+// begin marks box's log as being copied until done is called.
+func (k *LogKeeper) begin(box string) (done func()) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if k.copying == nil {
+		k.copying = map[string]chan struct{}{}
+	}
+	ch := make(chan struct{})
+	k.copying[box] = ch
+	return func() {
+		k.mu.Lock()
+		delete(k.copying, box)
+		k.mu.Unlock()
+		close(ch)
+	}
+}
+
+// Wait returns once no copy of box's log runs, or ctx ends: a delete waits, so the copy finishes.
+func (k *LogKeeper) Wait(ctx context.Context, box string) {
+	if k == nil {
+		return
+	}
+	k.mu.Lock()
+	ch := k.copying[box]
+	k.mu.Unlock()
+	if ch != nil {
+		select {
+		case <-ch:
+		case <-ctx.Done():
+		}
+	}
 }
 
 // Keep copies j's log from its box, if the box is still the one j ran on, and prunes.
@@ -145,6 +179,12 @@ func (k *LogKeeper) logs(job string) []keptLog {
 // before failed ones'. With k.mu held.
 func (k *LogKeeper) prune() {
 	now := k.Now()
+	tmps, _ := filepath.Glob(filepath.Join(k.Dir, ".keep-*")) // a copy boxd stopped during
+	for _, p := range tmps {
+		if st, err := os.Stat(p); err == nil && now.Sub(st.ModTime()) > keepLogTime {
+			os.Remove(p)
+		}
+	}
 	var kept []keptLog
 	var total int64
 	for _, l := range k.logs("") {
@@ -189,7 +229,10 @@ func (k *LogKeeper) Read(j dash.Job, offset, limit int64, raw bool) (dash.LogChu
 	}
 	l := logs[0]
 	size := l.start + l.size
-	offset = min(max(offset, l.start), size)
+	if offset >= size {
+		return dash.LogChunk{Offset: offset, EOF: true, Stopped: true, LogBytes: size}, nil
+	}
+	offset = max(offset, l.start)
 	f, err := os.Open(l.path)
 	if err != nil {
 		return dash.LogChunk{}, err

@@ -222,6 +222,10 @@ func (s *Server) log(w http.ResponseWriter, r *http.Request) {
 		return
 	case dash.BoxRunning:
 	default:
+		if chunk, err := s.W.Logs.Read(j, offset, dash.MaxLogChunk, false); err == nil {
+			writeJSON(w, http.StatusOK, chunk)
+			return
+		}
 		writeError(w, http.StatusNotFound, dash.CodeNotFound, "the job's box is "+b.State)
 		return
 	}

@@ -536,7 +536,11 @@ func (w *Watcher) settle(key string, j *dash.Job, before dash.Job) {
 		w.record(r)
 		delete(w.live, key)
 		if w.Logs != nil {
-			go w.keepLog(*j)
+			done := w.Logs.begin(j.Box) // now, so an eviction that comes first waits for it
+			go func(j dash.Job) {
+				defer done()
+				w.keepLog(j)
+			}(*j)
 		}
 		w.reapEnded(j)
 	}
