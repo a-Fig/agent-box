@@ -40,6 +40,8 @@ const usage = `usage:
   box job <id> [--offset N] [--limit N]     reattach to a job, or read a piece of its log
   box jobs [--box name]                     list fleet jobs, newest first (--box uses the default host)
   box cancel <id>                           stop a running job, or take a queued one off the queue
+  box queue front <id>                      move a queued job to the front of its host's queue
+                                            (the owner's: agents don't jump each other's queue)
   box pull <id|box> <remote-path> <local-dir>
                                             copy a file or directory from a box into local-dir
   box cloud pause|resume|stop [--host name]
@@ -369,6 +371,15 @@ func run(ctx context.Context, a *App, args []string, stdin io.Reader) int {
 			return 0
 		}
 		fmt.Fprintln(a.Out, cancelText(fs.Arg(0), cancelled, c))
+		return 0
+	case "queue":
+		if len(args) < 2 || args[1] != "front" || fs.Parse(args[2:]) != nil || fs.NArg() != 1 {
+			fmt.Fprint(a.Err, usageText())
+			return 2
+		}
+		if err := a.FrontQueued(ctx, fs.Arg(0)); err != nil {
+			return fail(err)
+		}
 		return 0
 	case "pull":
 		if fs.Parse(args[1:]) != nil || fs.NArg() != 3 {

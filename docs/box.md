@@ -27,6 +27,7 @@ box job agent-box.20261123-120000-1a2b  # reattach to a job (the ID is printed a
 box job <id> --offset 65536 --limit 32768  # read a piece of the log without waiting
 box jobs [--box agent-box]            # jobs, newest first: running, done (exit code), died
 box cancel <id>                       # stop a job and everything it started (exit 130)
+box queue front <id>                  # move a queued job to the front (the owner's; not in MCP)
 box pull <id> coverage ./out          # copy /work/<repo>/coverage into ./out/coverage
 box cloud pause|resume|stop [--host cloud]  # pause/resume a cloud runner, or pause and stop all jobs
 box new scratch --ttl 2h --size small # launch a box (sets user.expires and its size)

@@ -621,3 +621,28 @@ func (a *App) cancelQueuedOrStarted(ctx context.Context, job string) (removed bo
 		}
 	}
 }
+
+// FrontQueued moves a job waiting in a host's queue to the front, as the page's Move to front
+// does (#470). It is the owner's: agents shouldn't jump each other's queue, so MCP has no such tool.
+func (a *App) FrontQueued(ctx context.Context, job string) error {
+	lookup, err := a.lookupJob(job)
+	if err != nil {
+		return err
+	}
+	if lookup.cloud != nil || lookup.app.boxdDisabled || lookup.app.Project != mode.Project {
+		return fmt.Errorf("%s isn't on a host with a queue", job)
+	}
+	ctx, cancel := context.WithTimeout(ctx, queueTimeout)
+	defer cancel()
+	code, b, err := lookup.app.boxdDo(ctx, http.MethodPost, "/api/queue/"+url.PathEscape(lookup.id.Bare)+"/front", "application/json", strings.NewReader("{}"))
+	switch {
+	case err != nil:
+		return err
+	case code == http.StatusConflict, code == http.StatusNotFound:
+		return fmt.Errorf("%s isn't waiting in the queue: it has started or gone", job)
+	case code != http.StatusOK:
+		return errors.New(boxdError(code, b))
+	}
+	fmt.Fprintf(a.Out, "%s is first in the queue\n", job)
+	return nil
+}

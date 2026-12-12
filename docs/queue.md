@@ -1,7 +1,8 @@
 # The queue
 
 A run that cannot start now can wait on the host instead of falling back to the laptop.
-`box job <id>` follows it, and `box cancel <id>` takes it off.
+`box job <id>` follows it, and `box cancel <id>` takes it off. The owner can move it to the front
+with `box queue front <id>` or the page's **Move to front**; agents have no such tool.
 For the commands, start with [Using `box`](box.md); this page covers queue
 behaviour, storage, scheduling and the API.
 

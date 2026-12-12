@@ -120,6 +120,7 @@ a box.
 | `box run --reason "..." -- <cmd>` | Runs a command on a box, as the agents do. `--new` for a throwaway box, `--size small\|medium\|large`, `--gpu`. |
 | `box jobs`, `box job <id>` | Lists jobs, or follows one again after Ctrl-C. |
 | `box cancel <id>` | Stops a job, or takes it off the queue. |
+| `box queue front <id>` | Moves a queued job to the front of its host's queue, as the dashboard's **Move to front** does. For the owner, not agents. |
 | `box pull <id> <path> <dir>` | Copies files out of a job's checkout. |
 | `box cloud pause\|resume\|stop` | Stops new cloud runs, starts them again, or also stops the running ones. |
 | `box setup modal`, `box setup cloudflare` | Deploys the Modal cloud runner, capped at $25 a month, or the free fleet controller, after saying what each costs. `--dry-run` shows the plan; `box setup cloudflare --redeploy` updates the controller's code and keeps its tokens. |
