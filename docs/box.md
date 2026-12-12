@@ -56,7 +56,7 @@ Commands run as root, unlike most CI. Root can change a test's result: a test th
 
 ## How long boxes live
 
-Boxes are disposable compute. Idle boxes expire after two hours by default. Only package caches in `/cache` survive deletion. `box new --ttl` sets the initial lifetime and holds the box that long. In project `agents`, the host protects a running job even when the client disconnects. Custom projects keep a 24-hour job expiry. Once the job ends, the box is kept for two hours (30 minutes for a `--new` throwaway); after 3 minutes with no job the host stops it, and the next run starts it again, checkout and caches intact. Set `--timeout` to limit the command's runtime. None of these cut short a hold: an extend from the dashboard, or `box new --ttl`, keeps the box until the time it set (`user.box.hold-until`).
+Boxes are disposable compute. Idle boxes expire after two hours by default. Only package caches in `/cache` survive deletion. `box new --ttl` sets the initial lifetime and holds the box that long. In project `agents`, the host protects a running job even when the client disconnects. Custom projects keep a 24-hour job expiry. Once the job ends, the box is kept for two hours (30 minutes for a `--new` throwaway); after 3 minutes with no job the host stops it, and the next run starts it again, checkout and caches intact. Set `--timeout` to limit the command's runtime. None of these cut short a hold: an extend from the dashboard or `box extend`, or `box new --ttl`, keeps the box until the time it set (`user.box.hold-until`).
 
 ## Sizes
 

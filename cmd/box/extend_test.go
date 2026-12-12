@@ -52,19 +52,32 @@ func TestExtendPostsTheBoxsCreatedAtAndHours(t *testing.T) {
 func TestExtendSaysWhatBoxdRefused(t *testing.T) {
 	a, out := testApp(&fakePC{t: t})
 	a.dashboardURL = "https://pc.example.ts.net"
+	posted := 0
 	a.HTTP = func(r *http.Request) (*http.Response, error) {
-		body, code := `{"boxes":[{"name":"svc","createdAt":"2026-12-10T09:00:00Z"}]}`, 200
+		body, code := `{"boxes":[{"name":"web","createdAt":"2026-12-10T09:00:00Z"},{"name":"svc","service":true,"createdAt":"2026-12-10T09:00:00Z"}]}`, 200
 		if r.Method == http.MethodPost {
-			body, code = `{"error":"svc is a service and never expires","code":"conflict"}`, 409
+			posted++
+			body, code = `{"error":"the box of that name is another one now","code":"gone"}`, 409
 		}
 		return &http.Response{StatusCode: code, Body: io.NopCloser(strings.NewReader(body))}, nil
 	}
-	if c := run(context.Background(), a, []string{"extend", "svc", "1h"}, nil); c != 1 || !strings.Contains(out.String(), "never expires") {
-		t.Fatalf("exit %d: %s", c, out)
+	for _, tc := range []struct{ box, want string }{
+		{"web", "another one now"},
+		{"svc", "svc is a service and never expires"},
+		{"scratch", "doesn't list a box scratch"},
+	} {
+		out.Reset()
+		if c := run(context.Background(), a, []string{"extend", tc.box, "1h"}, nil); c != 1 || !strings.Contains(out.String(), tc.want) {
+			t.Errorf("%s: exit %d: %s", tc.box, c, out)
+		}
 	}
+	if posted != 1 {
+		t.Fatalf("posted %d extends, want only web's", posted)
+	}
+	a.Project = "custom"
 	out.Reset()
-	if c := run(context.Background(), a, []string{"extend", "gone", "1h"}, nil); c != 1 || !strings.Contains(out.String(), "no box gone") {
-		t.Fatalf("missing box: exit %d: %s", c, out)
+	if c := run(context.Background(), a, []string{"extend", "web", "1h"}, nil); c != 1 || !strings.Contains(out.String(), "not custom") {
+		t.Fatalf("custom project: exit %d: %s", c, out)
 	}
 }
 

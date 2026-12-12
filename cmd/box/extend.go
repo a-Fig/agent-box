@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/a-Fig/agent-box/internal/dash"
+	"github.com/a-Fig/agent-box/internal/mode"
 )
 
 // Extend adds hours to a box's expiry through boxd's extend control, the
@@ -20,6 +21,9 @@ import (
 // boxd names a box by its name and createdAt, which box reads from the
 // host's state first.
 func (a *App) Extend(ctx context.Context, name string, hours int) error {
+	if a.Project != mode.Project {
+		return fmt.Errorf("box extend goes through boxd, which runs boxes in project %s, not %s", mode.Project, a.Project)
+	}
 	state := a.boxdURL(ctx, "/api/state")
 	if state == "" {
 		return errors.New("the host's address isn't known here; box ui extends a box from the page")
@@ -41,7 +45,10 @@ func (a *App) Extend(ctx context.Context, name string, hours int) error {
 	}
 	i := slices.IndexFunc(s.Boxes, func(b dash.Box) bool { return b.Name == name })
 	if i < 0 {
-		return fmt.Errorf("no box %s on this host", name)
+		return fmt.Errorf("the host doesn't list a box %s (a box made seconds ago may not be listed yet; box ls shows the boxes)", name)
+	}
+	if s.Boxes[i].Service {
+		return fmt.Errorf("%s is a service and never expires", name) // boxd would take it, then clear the expiry
 	}
 	req, _ := json.Marshal(dash.ExtendBody{Hours: hours, CreatedAt: s.Boxes[i].CreatedAt})
 	address := strings.TrimSuffix(state, "/api/state") + "/api/boxes/" + url.PathEscape(name) + "/extend"
