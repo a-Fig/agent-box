@@ -16,7 +16,7 @@ description: Run heavy test suites and builds from your worktree on a disposable
 4. **`state: queued`**: no room, My PC (owner paused boxes), or GPU busy; snapshot waits for the host; `box_cancel` drops it.
 5. **`state: refused` (exit 75)**: nothing started. Paused jobs may resume. Lost jobs never finished. `done` with exit 75 is the command's own.
 6. `go test`/vitest show failures first (file:line). `box_job` pages logs (`offset`/`limit`) or lists fleet jobs (no `id`).
-7. `box_pull` fetches artifacts (refuses if a later run replaced the checkout; cloud requires `sandbox` mode). Repo-box runs alternate; parallel: `new: true`.
+7. `box_pull` (cloud: `sandbox`) fetches artifacts until another run replaces the checkout; `keep` paths: 7 days. Repo-box runs alternate; parallel: `new: true`.
 8. `box_expose`: owner-only HTTPS for a port (listen on 0.0.0.0); `off: true` after.
 
 `fresh: true` skips reuse. Permission tests: `user: true` (`ubuntu`, not root).

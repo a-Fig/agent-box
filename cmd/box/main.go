@@ -35,7 +35,7 @@ const usage = `usage:
   box hosts notes [edit] <name>             a host's notes, or edit its prose and specs in $EDITOR
   box hosts notes set <name> --spec k=v...  set specs (an empty value removes one)
   box run --reason "why" [--box name | --new] [--size S | --gpu] [--host name]
-          [--env K=V]... [--timeout 30m] [--no-queue] [--user] -- <cmd...>
+          [--env K=V]... [--timeout 30m] [--no-queue] [--user] [--keep path]... -- <cmd...>
                                             sync this worktree to a box and run cmd
   box job <id> [--offset N] [--limit N]     reattach to a job, or read a piece of its log
   box jobs [--box name]                     list fleet jobs, newest first (--box uses the default host)
@@ -101,7 +101,8 @@ wait out My PC. --no-queue exits 75 at once instead.
 
 Commands run as root. --user runs one as the box's ubuntu user, so tests
 that check permissions get the errors they expect; sudo works without a
-password. A --user run goes only to Incus hosts.
+password. A --user run goes only to Incus hosts. --keep paths (Incus hosts
+only) stay pullable by job ID for 7 days, after the box is gone too.
 
 box run exits with the command's exit code, 124 when --timeout fired, or 75
 when the box was paused or stopped, the run wasn't queued, or it left the
@@ -146,6 +147,11 @@ func (e envFlags) Set(s string) error {
 	e[k] = v
 	return nil
 }
+
+type keepFlags []string
+
+func (k *keepFlags) String() string     { return "" }
+func (k *keepFlags) Set(s string) error { *k = append(*k, s); return nil }
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
@@ -235,6 +241,8 @@ func run(ctx context.Context, a *App, args []string, stdin io.Reader) int {
 		reason := fs.String("reason", "", "required: one or two sentences (10 to 300 characters) on why this run needs a box")
 		noQueue := fs.Bool("no-queue", false, "exit 75 at once when the run can't start now, instead of waiting in the PC's queue")
 		user := fs.Bool("user", false, "run the command as the box's ubuntu user, not root, so permission checks apply (sudo works)")
+		var keep keepFlags
+		fs.Var(&keep, "keep", "path in the checkout box pull can get for 7 days after the job, even once the box is gone (repeatable)")
 		if fs.Parse(args[1:]) != nil {
 			return 2
 		}
@@ -254,7 +262,7 @@ func run(ctx context.Context, a *App, args []string, stdin io.Reader) int {
 		if err != nil {
 			return fail(err)
 		}
-		r, err := a.Run(ctx, RunOpts{Dir: dir, Cmd: fs.Args(), Box: *box, Host: *host, New: *isNew, Fresh: *fresh, TTL: *ttl, Env: envs, Timeout: *timeout, Size: *size, Reason: why, Queue: !*noQueue, Wake: !*noQueue, User: *user})
+		r, err := a.Run(ctx, RunOpts{Dir: dir, Cmd: fs.Args(), Box: *box, Host: *host, New: *isNew, Fresh: *fresh, TTL: *ttl, Env: envs, Timeout: *timeout, Size: *size, Reason: why, Queue: !*noQueue, Wake: !*noQueue, User: *user, Keep: keep})
 		if err == nil && r.State == stateQueued {
 			// This process follows the job through the queue and into its box (#93).
 			info := jobMeta{Reason: why, Command: displayCommand(fs.Args()), Agent: agentInfo{Worktree: dir}, Source: r.Source}

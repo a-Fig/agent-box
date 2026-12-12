@@ -512,12 +512,16 @@ func (w *Watcher) promotePoolJob(box, job string) {
 	}
 }
 
-// keepLog copies an ended job's log off its box, before a reap or a reuse can take it.
+// keepLog copies an ended job's log and kept files off its box, before a reap or a reuse can
+// take them.
 func (w *Watcher) keepLog(j dash.Job) {
 	ctx, cancel := context.WithTimeout(context.Background(), keepLogTime)
 	defer cancel()
 	if err := w.Logs.Keep(ctx, w.Incus, j); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		w.logf("boxd: keeping %s.%s's log: %v", j.Box, j.ID, err)
+	}
+	if err := w.Logs.KeepFiles(ctx, w.Incus, j); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		w.logf("boxd: keeping %s.%s's files: %v", j.Box, j.ID, err)
 	}
 }
 
