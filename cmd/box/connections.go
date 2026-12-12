@@ -409,11 +409,18 @@ func runHosts(ctx context.Context, a *App, args []string) int {
 				c.Off = off
 			}
 		})
+		*label = strings.TrimSpace(*label)
+		if labelled && !dash.ValidMachineName(*label) {
+			err = fmt.Errorf("--label is at most %d characters, on one line, with no control characters", dash.MaxMachineName)
+			break
+		}
 		if others || !labelled {
 			err = a.changeHost(ctx, fs.Arg(0), c)
 		}
 		if err == nil && labelled {
-			err = a.labelHost(ctx, fs.Arg(0), *label)
+			if err = a.labelHost(ctx, fs.Arg(0), *label); err != nil && others {
+				err = fmt.Errorf("the other changes are saved, the label isn't: %w", err)
+			}
 		}
 	case "remove":
 		if parseInterspersed(fs, args[1:]) != nil || fs.NArg() != 1 {
@@ -447,18 +454,10 @@ type hostChange struct {
 // takes its limits and pause, and only then is hosts.json written, so a change either refuses
 // leaves hosts.json as it was. (A pause that fails after the limits were taken leaves those.)
 func (a *App) changeHost(ctx context.Context, name string, c hostChange) error {
-	hosts, err := a.configuredHosts()
+	host, err := a.findHost(name)
 	if err != nil {
 		return err
 	}
-	if len(hosts) == 0 {
-		hosts = []fleetHost{{Name: a.Remote, Remote: a.Remote, Project: a.Project}}
-	}
-	i := slices.IndexFunc(hosts, func(h fleetHost) bool { return h.Name == name })
-	if i < 0 {
-		return unknownHost(name, hosts)
-	}
-	host := hosts[i]
 	runner := map[string]any{}
 	if c.Cap != nil {
 		runner["capUSD"] = *c.Cap
@@ -1176,10 +1175,6 @@ func lastBoxError(s string) string {
 // labelHost sets the name a host's page and the fleet show (user.agent-box.name), or clears it
 // for "", through its boxd's control, the pencil on the host's page (#472).
 func (a *App) labelHost(ctx context.Context, name, label string) error {
-	label = strings.TrimSpace(label)
-	if !dash.ValidMachineName(label) {
-		return fmt.Errorf("--label is at most %d characters, on one line", dash.MaxMachineName)
-	}
 	if _, err := a.hostControl(ctx, name, "/api/machine/name", dash.NameBody{Name: label}); err != nil {
 		return err
 	}
