@@ -432,7 +432,7 @@ func (a *App) waitQueuedJob(ctx context.Context, rec jobRecord, id jobID, seen, 
 		case j.State == dash.JobDone && j.Exit != nil:
 			// It ran and ended while nobody watched: boxd has the result, and
 			// its kept box may be gone already.
-			e := &jobEnd{Code: *j.Exit, Tail: lastLines(j.Tail, tailLines), Source: out.source}
+			e := &jobEnd{Code: *j.Exit, Tail: lastLines(j.Tail, tailLines), Source: out.source, Used: usedLine(j.Usage)}
 			if j.EndedAt != nil {
 				e.Took = int64(j.EndedAt.Sub(j.StartedAt) / time.Second)
 			}

@@ -168,7 +168,7 @@ func (l jobLookup) page(ctx context.Context, offset, limit int64) (Page, *jobEnd
 		return Page{}, &end, err
 	}
 	if ended {
-		return Page{}, &jobEnd{Code: *j.Exit, Tail: j.Tail, Source: j.Source}, err
+		return Page{}, &jobEnd{Code: *j.Exit, Tail: j.Tail, Source: j.Source, Used: usedLine(j.Usage)}, err
 	}
 	return Page{}, nil, err
 }
