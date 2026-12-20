@@ -114,9 +114,9 @@ func NewSocket(path, project string) *Socket {
 	}
 	return &Socket{Path: path, Proj: project,
 		client: &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{DialContext: dial}},
-		// A client's Timeout covers reading the body too, so it cut every download that took
-		// longer than 10s. Incus still has 10s to answer; the body then lasts as long as the
-		// page's request does.
+		// A client's Timeout covers reading the body too, so it cut every dashboard download
+		// and kept-files copy that took longer than 10s. Incus still has 10s to answer; the
+		// body then lasts as long as the caller's context does.
 		stream: &http.Client{Transport: &http.Transport{DialContext: dial, ResponseHeaderTimeout: 10 * time.Second}},
 	}
 }
