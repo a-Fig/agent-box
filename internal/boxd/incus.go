@@ -103,17 +103,22 @@ type Socket struct {
 	Path   string // /var/lib/incus/unix.socket
 	Proj   string // the project, agents
 	client *http.Client
+	stream *http.Client // FileStream's: no limit on the whole answer, which a download reads
 }
 
 // NewSocket makes a client for the socket at path.
 func NewSocket(path, project string) *Socket {
-	return &Socket{Path: path, Proj: project, client: &http.Client{
-		Timeout: 10 * time.Second,
-		Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-			var d net.Dialer
-			return d.DialContext(ctx, "unix", path)
-		}},
-	}}
+	dial := func(ctx context.Context, _, _ string) (net.Conn, error) {
+		var d net.Dialer
+		return d.DialContext(ctx, "unix", path)
+	}
+	return &Socket{Path: path, Proj: project,
+		client: &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{DialContext: dial}},
+		// A client's Timeout covers reading the body too, so it cut every download that took
+		// longer than 10s. Incus still has 10s to answer; the body then lasts as long as the
+		// page's request does.
+		stream: &http.Client{Transport: &http.Transport{DialContext: dial, ResponseHeaderTimeout: 10 * time.Second}},
+	}
 }
 
 func (s *Socket) get(ctx context.Context, path string, out any) error {

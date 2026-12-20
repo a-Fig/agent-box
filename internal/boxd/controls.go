@@ -545,6 +545,9 @@ func (w *Watcher) classifyScan(in Instance, jobs []scanned) dash.DeleteWarning {
 	now := w.Now().UTC()
 	var warn dash.DeleteWarning
 	for _, s := range jobs {
+		if s.Skipped && s.State == "done" {
+			continue // the history has it, with its end (deleteRisk); the scan didn't read it
+		}
 		name, id, started := jobStart(s.Job)
 		if s.Meta != nil && s.Meta.QueuedAt != "" {
 			if t, err := time.Parse(time.RFC3339, s.Meta.StartedAt); err == nil {
