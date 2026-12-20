@@ -202,8 +202,8 @@ func (m *Manager) tick(ctx context.Context, now time.Time) Status {
 
 	errs := hsErrs
 	if m.projectDone && now.Sub(m.projectAt) >= ProjectRecheck {
-		// Read the label back once a minute; write only if it differs, so a
-		// quiet minute costs one read and no write.
+		// Check the label once a minute, from the tick's project read;
+		// write only if it differs.
 		m.projectAt = now
 		if perr == nil && proj[ProjectModeKey] != string(eff) {
 			m.projectDone = false

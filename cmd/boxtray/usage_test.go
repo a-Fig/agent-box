@@ -39,8 +39,8 @@ func TestParseNvidiaSMI(t *testing.T) {
 	}
 }
 
-// The heartbeat writes the machine's use after tray-seen, with every beat it writes, and a reading
-// that fails writes nothing: the heartbeat still counts.
+// The heartbeat writes the machine's use in the same call as tray-seen, with every beat, and a
+// reading that fails leaves the key out: the heartbeat still counts.
 func TestHeartbeatWritesHostUsage(t *testing.T) {
 	inc := &recIncus{}
 	hb := newHeartbeat(inc, mode.EnforcerTray, t.Logf)

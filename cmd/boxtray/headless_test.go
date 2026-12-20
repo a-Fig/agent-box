@@ -246,6 +246,32 @@ func (f *failIncus) SetProjectConfig(ctx context.Context, k, v string) error {
 	return f.recIncus.SetProjectConfig(ctx, k, v)
 }
 
+func (f *failIncus) SetProjectConfigs(ctx context.Context, kv map[string]string) error {
+	f.mu.Lock()
+	if f.n > 0 {
+		f.n--
+		f.mu.Unlock()
+		return errors.New("incus is starting")
+	}
+	f.mu.Unlock()
+	return f.recIncus.SetProjectConfigs(ctx, kv)
+}
+
+// A beat whose write fails doesn't count: the next tick writes every key
+// again, the version included.
+func TestHeartbeatRetriesAFailedWrite(t *testing.T) {
+	inc := &failIncus{n: 1}
+	hb := newHeartbeat(inc, mode.EnforcerTray, t.Logf)
+	t0 := time.Date(2026, 12, 20, 3, 0, 0, 0, time.UTC)
+	hb.beat(context.Background(), t0)
+	hb.beat(context.Background(), t0.Add(5*time.Second))
+	got := inc.snapshot()
+	want := []string{"user.agent-box.enforcer=tray", "user.agent-box.tray-seen=2026-12-20T03:00:05Z", "user.agent-box.tray-version=" + hb.build}
+	if !slices.Equal(got, want) || inc.multi != 1 {
+		t.Fatalf("writes = %v (%d calls)", got, inc.multi)
+	}
+}
+
 // Quit right after a release, while Incus is still coming up: the pick is
 // retried until it is stored, within Quit's limit.
 func TestQuitRetriesThePickWhileIncusStarts(t *testing.T) {
