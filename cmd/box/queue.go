@@ -64,6 +64,25 @@ func (a *App) boxdRequest(ctx context.Context, method, url, contentType string, 
 	return resp.StatusCode, b, err
 }
 
+// boxdStream is a GET from boxd whose body the caller reads and closes, for one too large for
+// boxdDo.
+func (a *App) boxdStream(ctx context.Context, path string) (*http.Response, error) {
+	address := a.boxdURL(ctx, path)
+	if address == "" {
+		return nil, errors.New("no address for boxd (incus remote " + a.Remote + ")")
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set(dash.ControlHeader, "1")
+	do := a.HTTP
+	if do == nil {
+		do = http.DefaultClient.Do
+	}
+	return do(req)
+}
+
 // boxdError is boxd's message in an error body, or the status.
 func boxdError(code int, b []byte) string {
 	var eb dash.ErrorBody
@@ -143,7 +162,7 @@ func (a *App) enqueue(ctx context.Context, q queueRun) (r JobResult, msg string,
 		timeout = 1
 	}
 	req := dash.QueueRequest{Box: q.box, New: q.new, Size: q.o.Size, GPU: q.sz.GPU, Checkout: q.rp.Name, Ref: ref,
-		Command: q.o.Cmd, Env: q.o.Env, Timeout: timeout, Meta: meta, User: q.o.User}
+		Command: q.o.Cmd, Env: q.o.Env, Timeout: timeout, Meta: meta, User: q.o.User, Keep: q.o.Keep}
 	if !q.new && q.o.Box == "" {
 		req.CheckOrigin = true
 		req.OriginKey = q.rp.OriginKey

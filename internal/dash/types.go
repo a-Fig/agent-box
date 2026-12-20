@@ -1034,7 +1034,14 @@ type QueueRequest struct {
 	// boxd from before it ignores the field and runs the job as root, so box
 	// sends it only to a boxd whose State says QueueUser.
 	User bool `json:"user,omitempty"`
+	// Keep is the run's paths in the checkout to keep after its box goes (#258). A boxd from
+	// before it ignores the field and keeps nothing, and its job's log doesn't say it kept any.
+	Keep []string `json:"keep,omitempty"`
 }
+
+// KeptUntilHeader is when a job's kept files expire, as RFC 3339, on GET /api/jobs/{key}/kept,
+// which serves them as a gzipped tar (#258).
+const KeptUntilHeader = "X-Box-Kept-Until"
 
 // QueueReply answers POST /api/queue (201). Job is "<box>.<id>", as box
 // names jobs; Key the job's key while it waits.

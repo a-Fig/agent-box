@@ -17,6 +17,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/a-Fig/agent-box/internal/dash"
+	"github.com/a-Fig/agent-box/internal/jobrun"
 )
 
 // Kept logs (#258): when a job ends, boxd copies its log off the box into Logs.Dir, so the log
@@ -26,7 +27,7 @@ import (
 const (
 	keptLogMax  = 16 << 20 // a longer log keeps its last 16MiB
 	keptLogsMax = 1 << 30
-	keptLogsFor = 7 * 24 * time.Hour
+	keptLogsFor = jobrun.KeptFor
 	keepLogTime = 2 * time.Minute
 )
 
