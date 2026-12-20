@@ -76,8 +76,8 @@ the installer printed:
 }
 ```
 
-Any agent that speaks MCP over stdio works the same way: the command is `box mcp`. Set `BOX_REMOTE`
-in its `env` if the remote isn't named `pc`.
+Any agent that speaks MCP over stdio works the same way: the command is `box mcp`. If the
+remote isn't named `pc`, list it in `hosts.json` ([box.md](../box.md)).
 
 ## Where results come back
 

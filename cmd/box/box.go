@@ -146,6 +146,9 @@ func newApp() *App {
 	if p := findT3(os.Getenv); p != "" {
 		a.Push = t3CLI{path: p}
 	}
+	if os.Getenv("BOX_REMOTE") == "" {
+		a.defaultHost()
+	}
 	return a
 }
 
