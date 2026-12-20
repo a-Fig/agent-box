@@ -985,8 +985,10 @@ func TestLineTailKeepsTheLastKeptLog(t *testing.T) {
 		line := []byte("line " + strconv.Itoa(i) + "\n")
 		all = append(all, line...)
 		l.Write(line)
-		if got := l.bytes(); len(all) <= keptLog && string(got) != string(all) {
-			t.Fatalf("before it fills, bytes() = %d bytes, want %d", len(got), len(all))
+		if i%1000 == 0 { // before it fills, and on both sides of each trim
+			if got, want := l.bytes(), all[max(0, len(all)-keptLog):]; string(got) != string(want) {
+				t.Fatalf("after %d bytes, bytes() = %d bytes, want the last %d", len(all), len(got), len(want))
+			}
 		}
 	}
 	if got, want := l.bytes(), all[len(all)-keptLog:]; string(got) != string(want) {
