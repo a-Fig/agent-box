@@ -55,7 +55,7 @@ Commands run as root, unlike most CI. Root can change a test's result: a test th
 
 ## How long boxes live
 
-Boxes are disposable compute. Idle boxes expire after two hours by default. Only package caches in `/cache` survive deletion. `box new --ttl` sets the initial lifetime and holds the box that long. In project `agents`, the host protects a running job even when the client disconnects. Custom projects keep a 24-hour job expiry. Once the job ends, the box is kept for two hours (30 minutes for a `--new` throwaway); after 3 minutes with no job the host stops it, and the next run starts it again, checkout and caches intact. Set `--timeout` to limit the command's runtime. None of these cut short a hold: an extend from the dashboard, or `box new --ttl`, keeps the box until the time it set (`user.box.hold-until`).
+Boxes are disposable compute. Idle boxes expire after two hours by default. Only package caches in `/cache` survive deletion. `box new --ttl` sets the initial lifetime and holds the box that long. In project `agents`, the host protects a running job even when the client disconnects. Custom projects keep a 24-hour job expiry. Once the job ends, the box is kept for two hours (30 minutes for a `--new` throwaway); after 3 minutes with no job the host stops it, and the next run starts it again, checkout and caches intact. Set `--timeout` to limit the command's runtime. None of these cut short a hold: an extend from the dashboard or [`box extend`](#owners-commands), or `box new --ttl`, keeps the box until the time it set (`user.box.hold-until`).
 
 ## Sizes
 
@@ -118,6 +118,18 @@ With a host registry, `box run` and `box_run` rank hosts by `priority` (higher w
 `box jobs` and `box_job` without an ID list jobs on the default and configured hosts, including cloud hosts and waiting jobs and recent runs reported by configured queues. Fleet listings qualify IDs for configured hosts and honor existing bare records on the default host. An asleep host isn't asked or woken: a warning says its jobs were left out (#549). `box jobs --box` looks up a box on the default host.
 
 When capacity blocks a run, the CLI and MCP report the limiting resource and whether it queued or was refused. A suggested smaller size is an estimate for the selected host. A queued run keeps the requested size and GPU requirement.
+
+## Owner's commands
+
+These do from a terminal what the dashboard's controls do, through the same boxd endpoints, so boxd
+applies them and records them in the history as it does for the page. They are the PC owner's:
+agents don't need them, so `box help` lists them only under `box help advanced`, and neither the
+box skill nor MCP mentions them.
+
+- **`box extend <box> 1h|4h|24h`** adds that long to the box's expiry and holds it until then
+  (`user.box.hold-until`), as the page's +1h / +4h / +24h do (`POST /api/boxes/{name}/extend`). A
+  job's end or a launch short of room won't take that time. A service box never expires, so it is
+  refused. A box made seconds ago may not be in boxd's state yet; `box ls` shows what Incus has.
 
 ## Optional fleet controller (offline status fallback)
 
