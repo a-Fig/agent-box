@@ -4,7 +4,7 @@
 // default-src 'self'. Widths and colors are set through the CSSOM, never a style attribute.
 
 import { h, icon, tickTimes, timeEl } from "./dom.js";
-import { S, start, retryNow, setChanged, trayAlive, noTray, jobsOf, RETRY_MS } from "./store.js";
+import { S, start, retryNow, setChanged, setToast, trayAlive, noTray, jobsOf, RETRY_MS } from "./store.js";
 import { overview, boxes, jobs, jobDetail, modeLabel, modeDot, checkDialog, MODE_HINTS } from "./views.js";
 import { history } from "./history.js";
 import { settings, themeSwitch } from "./settings.js";
@@ -45,6 +45,37 @@ function route() {
 
 let shell = null; // { el, side, content, title, mounted }
 let drawer = false;
+let sidebarSig = "";
+
+function sidebarSignature(r) {
+  let live = 0;
+  for (const j of S.jobs.values()) if (j.state === "running" || j.state === "paused") live++;
+  const parts = [r.name, r.name === "fleet" ? r.key : "", S.boxes.size, live, S.conn, S.cloud ? 1 : 0];
+  for (const m of S.machines.values()) {
+    const alive = trayAlive(m);
+    const d = drift(m.boxd, m.tray, alive);
+    parts.push(
+      m.id,
+      m.name,
+      m.kind || "",
+      m.reachable ? 1 : 0,
+      noTray(m) ? 1 : 0,
+      alive ? 1 : 0,
+      m.mode || "",
+      m.modeRequested?.mode || "",
+      m.modeRequested?.by || "",
+      m.enforcer || "",
+      m.stale ? 1 : 0,
+      m.seenAt || "",
+      d?.warn ? d.why : "",
+    );
+  }
+  for (const c of S.cloudHosts.values()) {
+    const st = cloudStatus(c);
+    parts.push(c.name, st.dot, st.why, cloudLine(c));
+  }
+  return parts.join("\x1f");
+}
 
 function sidebar(r) {
   const live = jobsOf((j) => j.state === "running" || j.state === "paused").length;
@@ -195,10 +226,13 @@ function loading() {
 
 // Widths, fills and scroll positions the views asked for with data- attributes, set through the
 // CSSOM, which the CSP allows where a style attribute isn't.
-function finish(el) {
+function finish(el, keptScroll = null) {
   for (const n of el.querySelectorAll("[data-w]")) n.style.width = Math.max(0, Math.min(100, Number(n.dataset.w))) + "%";
   for (const n of el.querySelectorAll("[data-bg]")) n.style.background = n.dataset.bg;
-  for (const n of el.querySelectorAll("[data-stick]")) n.scrollTop = n.scrollHeight;
+  for (const n of el.querySelectorAll("[data-stick]")) {
+    const at = keptScroll && n.dataset.key ? keptScroll.get(n.dataset.key) : null;
+    if (at == null || at < 0) n.scrollTop = n.scrollHeight;
+  }
 }
 
 let current = null; // { name, key, view }
@@ -261,6 +295,7 @@ function draw() {
     current?.view.leave?.();
     current = null;
     shell = null;
+    sidebarSig = "";
     root.replaceChildren(S.conn === "down" ? unreachable() : loading());
     syncTip();
     toastEl();
@@ -281,10 +316,16 @@ function draw() {
     shell = { el, content, title, source };
     root.replaceChildren(el);
     current = null;
+    sidebarSig = "";
   }
   shell.el.classList.toggle("drawer-open", drawer);
   shell.source.hidden = !S.cloud;
-  shell.el.firstChild.replaceWith(sidebar(r));
+  const sig = sidebarSignature(r);
+  if (sig !== sidebarSig) {
+    sidebarSig = sig;
+    shell.el.firstChild.replaceWith(sidebar(r));
+    finish(shell.el.firstChild);
+  }
   const scrim = shell.el.querySelector(".drawer-scrim");
   if (drawer && !scrim) shell.el.append(h("div", { class: "drawer-scrim", onclick: () => setDrawer(false) }));
   if (!drawer) scrim?.remove();
@@ -297,8 +338,7 @@ function draw() {
     shell.content.scrollTop = 0;
     v.mount(shell.content, r.key);
   } else v.update(shell.content, r.key);
-  finish(shell.content);
-  finish(shell.el.firstChild);
+  finish(shell.content, kept.scroll);
   restore(kept);
   syncTip();
   checkDialog();
@@ -314,6 +354,7 @@ function toastEl() {
 }
 
 setChanged(render);
+setToast(toastEl);
 window.addEventListener("hashchange", () => {
   drawer = false;
   render();
@@ -324,17 +365,28 @@ document.addEventListener("keydown", (e) => {
 });
 // Times on the page ("6m 12s", "expires in 2h") move on without an event: each second the ticker
 // rewrites only those spans, and the countdown on the unreachable screen. Every 30s it redraws,
-// for what turns on time alone, such as the tray's heartbeat going stale.
-let ticks = 0;
+// for what turns on time alone, such as the tray's heartbeat going stale. Skip while hidden so
+// background tabs use no CPU; catch up immediately on return.
+let lastRedrawAt = Date.now();
 setInterval(() => {
+  if (document.hidden) return;
   if (S.conn === "down") {
     const n = root.querySelector("[data-retry]");
     if (n) {
       const wait = Math.max(0, Math.round((S.nextTry - Date.now()) / 1000));
       n.textContent = "Trying again " + (wait ? "in " + wait + "s" : "now") + " · every " + RETRY_MS / 1000 + "s";
     }
-  } else if (++ticks % 30 === 0) render();
-  else tickTimes(root);
+  } else if (Date.now() - lastRedrawAt >= 30000) {
+    lastRedrawAt = Date.now();
+    render();
+  } else tickTimes(root);
 }, 1000);
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) return;
+  if (Date.now() - lastRedrawAt >= 30000) {
+    lastRedrawAt = Date.now();
+    render();
+  } else tickTimes(root);
+});
 
 start();

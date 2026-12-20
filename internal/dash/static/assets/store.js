@@ -10,7 +10,7 @@
 
 import { clock } from "./dom.js";
 
-export { S, api, post, applyUpdates, applyCloud, start, retryNow, changed, setChanged, toast, jobsOf, machineOf, boxOf, setMachine, trayAlive, noTray, heardAt, RETRY_MS };
+export { S, api, post, applyUpdates, applyCloud, start, retryNow, changed, setChanged, setToast, toast, jobsOf, machineOf, boxOf, setMachine, trayAlive, noTray, heardAt, RETRY_MS };
 
 const RETRY_MS = 10000;
 const POLL_MS = 10000; // the controller's /api/state, while the tab is visible
@@ -39,8 +39,12 @@ const S = {
 };
 
 let onChange = () => {};
+let onToast = null;
 function setChanged(fn) {
   onChange = fn;
+}
+function setToast(fn) {
+  onToast = fn;
 }
 function changed() {
   onChange();
@@ -70,11 +74,11 @@ async function request(path, opts = {}) {
   // Cloudflare Access sends a browser whose sign-in ended to its login page. boxd never redirects.
   if (res.type === "opaqueredirect") throw new ApiError(0, "signed-out", "The Cloudflare sign-in has ended: reload the page to sign in again.", undefined, true);
   let body = null;
-  if (res.status !== 204)
+  if (res.status !== 204 && res.status !== 304)
     try {
       body = await res.json();
     } catch {}
-  return { status: res.status, body };
+  return { status: res.status, body, etag: res.headers.get("ETag") || "" };
 }
 
 // What the page makes of an answer: its body, or an ApiError that says what went wrong.
@@ -148,7 +152,11 @@ function applyUpdates(info) {
   const last = S.updates?.checkedAt;
   // Snapshots and check results carry UTC timestamps from boxd. Drop the trailing Z so whole
   // seconds sort before fractional seconds, and keep precision past milliseconds.
-  if (at && (!last || at.slice(0, -1) > last.slice(0, -1))) S.updates = info;
+  if (at && (!last || at.slice(0, -1) > last.slice(0, -1))) {
+    S.updates = info;
+    return true;
+  }
+  return false;
 }
 
 // On Cloudflare a control's reply is newer than the controller's copy of its host, which the host
@@ -211,17 +219,39 @@ function applyFleet(f, oldOff = false) {
 
 let es = null;
 let retryTimer = 0;
+let stateEtag = "";
+let startSeq = 0;
+let startAbort = null;
 
 async function start() {
   clearTimeout(retryTimer);
+  const seq = ++startSeq;
+  startAbort?.abort();
+  startAbort = new AbortController();
+  const signal = AbortSignal.any ? AbortSignal.any([startAbort.signal, AbortSignal.timeout(15000)]) : startAbort.signal;
   S.lastTry = Date.now();
   try {
-    applyState(await api("/api/state", { redirect: "manual" }));
+    const headers = S.cloud && stateEtag && S.machines.size ? { "If-None-Match": stateEtag } : undefined;
+    const r = await request("/api/state", { redirect: "manual", signal, headers });
+    if (seq !== startSeq) return;
+    if (r.status === 304 && S.cloud && S.machines.size) {
+      if (S.conn !== "live") {
+        S.conn = "live";
+        S.refused = null;
+        changed();
+      }
+      poll();
+      return;
+    }
+    const st = answer(r.status, r.body);
+    stateEtag = r.etag || "";
+    applyState(st);
     S.refused = null;
     changed();
     if (S.cloud) poll();
     else openStream();
   } catch (e) {
+    if (seq !== startSeq) return;
     // A first ask the controller refused (Access not set up, a sign-in it doesn't accept) still
     // says it is the controller: its error envelope, or Access's redirect.
     if (e.cloud) S.cloud = true;
@@ -251,6 +281,7 @@ document.addEventListener("visibilitychange", () => {
 function down() {
   es?.close();
   es = null;
+  stateEtag = "";
   S.conn = "down";
   S.nextTry = Date.now() + RETRY_MS;
   changed();
@@ -264,6 +295,22 @@ function retryNow() {
   start();
 }
 
+const MAX_FINISHED_JOBS = 50;
+
+function trimFinishedJobs() {
+  let finished = 0;
+  for (const j of S.jobs.values()) {
+    if (j.state === "done" || j.state === "lost") finished++;
+  }
+  if (finished <= MAX_FINISHED_JOBS) return;
+  const done = [];
+  for (const j of S.jobs.values()) {
+    if (j.state === "done" || j.state === "lost") done.push(j);
+  }
+  done.sort((a, b) => Date.parse(b.startedAt) - Date.parse(a.startedAt));
+  for (let i = MAX_FINISHED_JOBS; i < done.length; i++) S.jobs.delete(done[i].key);
+}
+
 function openStream() {
   es?.close();
   es = new EventSource("/api/events");
@@ -275,14 +322,16 @@ function openStream() {
       } catch {
         return;
       }
-      fn(data);
-      changed();
+      if (fn(data) !== false) changed();
     });
   on("state", applyState);
   on("machine", (m) => S.machines.set(m.id, m));
   on("box", (b) => S.boxes.set(b.machine + "/" + b.name, b));
   on("box-gone", (b) => S.boxes.delete(b.machine + "/" + b.name));
-  on("job", (j) => S.jobs.set(j.key, j));
+  on("job", (j) => {
+    S.jobs.set(j.key, j);
+    if (j.state === "done" || j.state === "lost") trimFinishedJobs();
+  });
   on("job-gone", (j) => S.jobs.delete(j.key));
   on("updates", applyUpdates);
   on("cloud", applyCloud);
@@ -300,11 +349,11 @@ function openStream() {
 let toastTimer = 0;
 function toast(text, bad = false) {
   S.toast = { text, bad };
-  changed();
+  (onToast || changed)();
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => {
     S.toast = null;
-    changed();
+    (onToast || changed)();
   }, 5000);
 }
 

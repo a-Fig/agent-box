@@ -6,17 +6,26 @@ export { h, s, icon, clock, ago, until, dur, bytes, pct, stamp, hhmm, shortRepo,
 
 const NS = "http://www.w3.org/2000/svg";
 
-function build(el, props, kids) {
-  for (const [k, v] of Object.entries(props || {})) {
-    if (v == null || v === false) continue;
-    if (k === "class") el.setAttribute("class", v);
-    else if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
-    else el.setAttribute(k, v === true ? "" : String(v));
-  }
-  for (const kid of kids.flat(Infinity)) {
+function appendKids(el, kids) {
+  for (let i = 0; i < kids.length; i++) {
+    const kid = kids[i];
     if (kid == null || kid === false || kid === "") continue;
-    el.append(kid instanceof Node ? kid : String(kid));
+    if (Array.isArray(kid)) appendKids(el, kid);
+    else el.append(kid instanceof Node ? kid : String(kid));
   }
+}
+
+function build(el, props, kids) {
+  if (props) {
+    for (const k in props) {
+      const v = props[k];
+      if (v == null || v === false) continue;
+      if (k === "class") el.setAttribute("class", v);
+      else if (k.charCodeAt(0) === 111 && k.charCodeAt(1) === 110) el.addEventListener(k.slice(2), v);
+      else el.setAttribute(k, v === true ? "" : String(v));
+    }
+  }
+  appendKids(el, kids);
   return el;
 }
 
@@ -62,12 +71,21 @@ const shapes = {
   front: [["path", { d: "M5 3h14" }], ["path", { d: "m18 13-6-6-6 6" }], ["path", { d: "M12 7v14" }]],
 };
 
+const iconCache = new Map();
+
 function icon(name, cls = "") {
-  return s(
-    "svg",
-    { viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", "stroke-width": 1.75, "stroke-linecap": "round", "stroke-linejoin": "round", "aria-hidden": "true", class: ("icon " + cls).trim() },
-    shapes[name].map(([t, a]) => s(t, a)),
-  );
+  let tpl = iconCache.get(name);
+  if (!tpl) {
+    tpl = s(
+      "svg",
+      { viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", "stroke-width": 1.75, "stroke-linecap": "round", "stroke-linejoin": "round", "aria-hidden": "true", class: "icon" },
+      shapes[name].map(([t, a]) => s(t, a)),
+    );
+    iconCache.set(name, tpl);
+  }
+  const el = tpl.cloneNode(true);
+  if (cls) el.setAttribute("class", ("icon " + cls).trim());
+  return el;
 }
 
 // Time. The server's clock is the one that counts: clock.skew is its now minus ours, set from

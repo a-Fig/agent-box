@@ -156,9 +156,17 @@ function nextMark(m, key) {
     // vary in width, so the nearest centre can be a segment that doesn't cover this time. Of
     // several that hold it, the narrowest: a box plot row's whole-row mark holds every centre.
     const x = centre(m);
-    const gap = (b) => { const r = b.getBoundingClientRect(); return Math.max(r.left - x, 0, x - r.right); };
-    const width = (b) => b.getBoundingClientRect().width;
-    return along(row).reduce((a, b) => (gap(b) < gap(a) || (gap(b) === gap(a) && width(b) < width(a)) ? b : a));
+    let best = null, bestGap = Infinity, bestWidth = Infinity;
+    for (const b of along(row)) {
+      const r = b.getBoundingClientRect();
+      const g = Math.max(r.left - x, 0, x - r.right);
+      if (g < bestGap || (g === bestGap && r.width < bestWidth)) {
+        best = b;
+        bestGap = g;
+        bestWidth = r.width;
+      }
+    }
+    return best || m;
   }
   return marks[Math.min(marks.length - 1, Math.max(0, i + d))];
 }
@@ -180,14 +188,19 @@ document.addEventListener("keydown", (e) => {
 
 // A scroll moves the mark: a focused one's tooltip follows it, a hovered one's closes, and the
 // tooltip goes back to a mark focused from the keyboard, if there is one.
+let scrollRaf = 0;
 window.addEventListener(
   "scroll",
   () => {
-    if (!at) return;
-    if (at === document.activeElement) return place();
-    const k = keyed();
-    if (k) show(k);
-    else hide();
+    if (!at || scrollRaf) return;
+    scrollRaf = requestAnimationFrame(() => {
+      scrollRaf = 0;
+      if (!at) return;
+      if (at === document.activeElement) return place();
+      const k = keyed();
+      if (k) show(k);
+      else hide();
+    });
   },
   { capture: true, passive: true },
 );
