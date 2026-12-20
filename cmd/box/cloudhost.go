@@ -346,7 +346,6 @@ func (c *cloudHost) probeStatus(ctx context.Context) (fleetCandidate, cloudProbe
 		}
 		cand.Sizes = append(cand.Sizes, SizeRoom{
 			Size: sz,
-			CPUs: sz.FullCPUs,
 			Fits: room,
 		})
 	}

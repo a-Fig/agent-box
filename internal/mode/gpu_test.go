@@ -85,10 +85,10 @@ func TestGPUBoxCPUs(t *testing.T) {
 	f.config["g"] = map[string]string{SizeKey: GPUSize}
 	m := New(f, Shared)
 	tick(m, 0)
-	equal(t, f.take(), []string{"project user.agent-box.mode=shared", "set g limits.cpu=4", "set g limits.cpu.priority=0", "resume g"})
+	equal(t, f.take(), []string{"project user.agent-box.mode=shared", "set g limits.cpu=6", "set g limits.cpu.priority=0", "resume g"})
 	m.SetChosen(Full)
 	tick(m, time.Second)
-	equal(t, f.take(), []string{"project user.agent-box.mode=full", "set g limits.cpu=6", "set g limits.cpu.priority=10"})
+	equal(t, f.take(), []string{"project user.agent-box.mode=full", "set g limits.cpu.priority=10"})
 	if !IsGPU(f.config["g"]) || IsGPU(map[string]string{SizeKey: "large"}) {
 		t.Error("IsGPU")
 	}

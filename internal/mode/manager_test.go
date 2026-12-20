@@ -19,16 +19,16 @@ type fake struct {
 	failOn   string // a call prefix that returns an error
 	project  map[string]string
 	config   map[string]map[string]string // instance -> its own config
-	logCap   bool                         // log project limits.memory writes (only cap tests want them)
+	logCap   bool                         // log project limits.memory and limits.cpu writes (only cap tests want them)
 	onSet    func(k, v string)            // called after a project key is written
 }
 
 func newFake(kv ...string) *fake {
-	// The project starts at the Shared/My PC budget, so only Full writes the cap.
+	// The project starts at the Shared/My PC budgets, so only Full writes the caps.
 	f := &fake{
 		state:    map[string]string{},
 		lastUsed: map[string]time.Time{},
-		project:  map[string]string{MemoryCapKey: "12GiB"},
+		project:  map[string]string{MemoryCapKey: "12GiB", CPUCapKey: "12"},
 		config:   map[string]map[string]string{},
 	}
 	for i := 0; i < len(kv); i += 2 {
@@ -131,7 +131,7 @@ func (f *fake) ProjectConfig(_ context.Context, k string) (string, error) {
 	return f.project[k], nil
 }
 func (f *fake) SetProjectConfig(_ context.Context, k, v string) error {
-	if k == MemoryCapKey && !f.logCap {
+	if (k == MemoryCapKey || k == CPUCapKey) && !f.logCap {
 		f.project[k] = v
 		return nil
 	}
@@ -190,8 +190,8 @@ func TestSharedCapsCPUResumesAndIsIdempotent(t *testing.T) {
 	st := tick(m, 0)
 	equal(t, f.take(), []string{
 		"project user.agent-box.mode=shared",
-		"set a limits.cpu=2", "set a limits.cpu.priority=0", "resume a",
-		"set b limits.cpu=2", "set b limits.cpu.priority=0",
+		"set a limits.cpu=4", "set a limits.cpu.priority=0", "resume a",
+		"set b limits.cpu=4", "set b limits.cpu.priority=0",
 	})
 	if st.Running != 2 {
 		t.Fatalf("running = %d", st.Running)
@@ -201,7 +201,7 @@ func TestSharedCapsCPUResumesAndIsIdempotent(t *testing.T) {
 
 	f.add("new", "Running")
 	tick(m, 10*time.Second)
-	equal(t, f.take(), []string{"set new limits.cpu=2", "set new limits.cpu.priority=0"})
+	equal(t, f.take(), []string{"set new limits.cpu=4", "set new limits.cpu.priority=0"})
 }
 
 func TestNeverWritesOtherProjectLimitsOrBoxMemory(t *testing.T) {
@@ -214,7 +214,7 @@ func TestNeverWritesOtherProjectLimitsOrBoxMemory(t *testing.T) {
 	}
 	for _, c := range f.take() {
 		if strings.HasPrefix(c, "project ") && !strings.HasPrefix(c, "project user.agent-box.mode=") &&
-			!strings.HasPrefix(c, "project limits.memory=") {
+			!strings.HasPrefix(c, "project limits.memory=") && !strings.HasPrefix(c, "project limits.cpu=") {
 			t.Errorf("wrote a project limit: %s", c)
 		}
 		if strings.HasPrefix(c, "set ") && strings.Contains(c, "limits.memory") || strings.Contains(c, "limits.instances") {
@@ -284,6 +284,49 @@ func TestMemoryCapNeverBelowWhatBoxesHoldAndTightensAsTheyGo(t *testing.T) {
 	equal(t, memSets(f.take()), []string{"project limits.memory=12GiB"})
 }
 
+// cpuSets is the project limits.cpu writes among calls.
+func cpuSets(calls []string) []string {
+	var out []string
+	for _, c := range calls {
+		if strings.HasPrefix(c, "project limits.cpu=") {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+// A switch to Shared lowers the CPU cap but never a running box's CPUs: the
+// cap stays at what boxes hold and tightens as they go (#597).
+func TestCPUCapFollowsModeNeverResizesBoxes(t *testing.T) {
+	f := newFake("a", "Running", "b", "Running")
+	f.logCap = true
+	f.config["a"] = map[string]string{SizeKey: "large"}
+	f.config["b"] = map[string]string{SizeKey: "large"}
+	m := New(f, Full)
+	tick(m, 0)
+	calls := f.take()
+	equal(t, cpuSets(calls), []string{"project limits.cpu=24"})
+	f.add("c", "Running") // medium: 20 CPUs held
+	tick(m, 5*time.Second)
+	f.take()
+
+	m.SetChosen(Shared)
+	tick(m, 10*time.Second)
+	calls = f.take()
+	equal(t, cpuSets(calls), []string{"project limits.cpu=20"})
+	for _, c := range calls {
+		if strings.HasPrefix(c, "set ") && strings.Contains(c, " limits.cpu=") {
+			t.Errorf("Shared resized a box: %s", c)
+		}
+	}
+	f.Delete(context.Background(), "a")
+	f.take()
+	tick(m, 15*time.Second)
+	equal(t, cpuSets(f.take()), []string{"project limits.cpu=12"})
+	tick(m, 20*time.Second)
+	equal(t, cpuSets(f.take()), nil)
+}
+
 func TestAllocatedMemoryPrefersExpandedConfig(t *testing.T) {
 	ins := []Instance{
 		{Name: "a", Config: map[string]string{}, ExpandedConfig: map[string]string{MemoryCapKey: "4GiB"}},
@@ -310,9 +353,10 @@ func TestMemoryCapReadFailureIsReported(t *testing.T) {
 	}
 }
 
-func TestFullRaisesCPU(t *testing.T) {
+// Full raises only the priority: a box's CPUs are its size's in every mode (#597).
+func TestFullRaisesPriorityNotCPUs(t *testing.T) {
 	f := newFake("a", "Frozen")
-	f.config["a"] = map[string]string{"limits.cpu": "2", "limits.cpu.priority": "0"}
+	f.config["a"] = map[string]string{"limits.cpu": "4", "limits.cpu.priority": "0"}
 	m := New(f, Shared)
 	tick(m, 0)
 	equal(t, f.take(), []string{
@@ -323,7 +367,7 @@ func TestFullRaisesCPU(t *testing.T) {
 	tick(m, time.Second)
 	equal(t, f.take(), []string{
 		"project user.agent-box.mode=full",
-		"set a limits.cpu=4", "set a limits.cpu.priority=10",
+		"set a limits.cpu.priority=10",
 	})
 	tick(m, 2*time.Second)
 	equal(t, f.take(), nil)
@@ -347,7 +391,7 @@ func TestReenforcesLimitsAnAgentChanged(t *testing.T) {
 	f.config["a"]["limits.cpu"] = "12"           // agent raised its CPUs
 	delete(f.config["a"], "limits.cpu.priority") // and dropped the priority
 	tick(m, time.Second)
-	equal(t, f.take(), []string{"set a limits.cpu=2", "set a limits.cpu.priority=0"})
+	equal(t, f.take(), []string{"set a limits.cpu=4", "set a limits.cpu.priority=0"})
 	tick(m, 2*time.Second)
 	equal(t, f.take(), nil)
 }
@@ -372,7 +416,7 @@ func TestMyPCLeavesInstanceConfigAlone(t *testing.T) {
 
 func TestFrozenInstanceStaysFrozenIfLimitsFail(t *testing.T) {
 	f := newFake("a", "Frozen")
-	f.failOn = "set a limits.cpu=2"
+	f.failOn = "set a limits.cpu=4"
 	m := New(f, Shared)
 	st := tick(m, 0)
 	if st.Err == nil || st.Running != 0 {
@@ -385,7 +429,7 @@ func TestFrozenInstanceStaysFrozenIfLimitsFail(t *testing.T) {
 	}
 	f.failOn = ""
 	tick(m, time.Second)
-	equal(t, f.take(), []string{"set a limits.cpu=2", "resume a"})
+	equal(t, f.take(), []string{"set a limits.cpu=4", "resume a"})
 }
 
 func TestStoppedInstancesStayStopped(t *testing.T) {
@@ -418,9 +462,9 @@ func TestThawSkipsNeverStartedStoppedInstance(t *testing.T) {
 			f.state["creating"] = "Running"
 			f.lastUsed["creating"] = t0.Add(10 * time.Second)
 			tick(m, 10*time.Second)
-			want := []string{"set creating limits.cpu=2"} // an agent's 8 CPUs, back to Shared's
+			want := []string{"set creating limits.cpu=4"} // an agent's 8 CPUs, back to medium's
 			if md == Full {
-				want = []string{"set creating limits.cpu=4", "set creating limits.cpu.priority=10"}
+				want = append(want, "set creating limits.cpu.priority=10")
 			}
 			equal(t, f.take(), want)
 		})
@@ -452,14 +496,14 @@ func TestThawUpdatesLimitsOnPreviouslyRunStoppedInstance(t *testing.T) {
 		t.Fatalf("a state = %q, want Stopped", f.state["a"])
 	}
 
-	// Switch to Shared: both previously-run stopped boxes get Shared limits
-	// and stay stopped.
+	// Switch to Shared: both previously-run stopped boxes get Shared's
+	// priority, keep their CPUs and stay stopped.
 	m.SetChosen(Shared)
 	tick(m, time.Second+FrozenStop+time.Second)
 	equal(t, f.take(), []string{
 		"project user.agent-box.mode=shared",
-		"set a limits.cpu=2", "set a limits.cpu.priority=0",
-		"set old limits.cpu=2", "set old limits.cpu.priority=0",
+		"set a limits.cpu.priority=0",
+		"set old limits.cpu.priority=0",
 	})
 	if f.state["a"] != "Stopped" || f.state["old"] != "Stopped" {
 		t.Fatalf("states = %q, %q; want both Stopped", f.state["a"], f.state["old"])
@@ -577,21 +621,21 @@ func TestCPUsFollowEachBoxSize(t *testing.T) {
 	tick(m, 0)
 	equal(t, f.take(), []string{
 		"project user.agent-box.mode=shared",
-		"set s limits.cpu=1", "set s limits.cpu.priority=0", "resume s",
-		"set m limits.cpu=2", "set m limits.cpu.priority=0", "resume m",
-		"set l limits.cpu=4", "set l limits.cpu.priority=0", "resume l",
-		"set old limits.cpu=2", "set old limits.cpu.priority=0", "resume old",
-		"set odd limits.cpu=2", "set odd limits.cpu.priority=0", "resume odd",
+		"set s limits.cpu=2", "set s limits.cpu.priority=0", "resume s",
+		"set m limits.cpu=4", "set m limits.cpu.priority=0", "resume m",
+		"set l limits.cpu=8", "set l limits.cpu.priority=0", "resume l",
+		"set old limits.cpu=4", "set old limits.cpu.priority=0", "resume old",
+		"set odd limits.cpu=4", "set odd limits.cpu.priority=0", "resume odd",
 	})
-	m.SetChosen(Full)
+	m.SetChosen(Full) // the same CPUs in Full: only the priority changes
 	tick(m, time.Second)
 	equal(t, f.take(), []string{
 		"project user.agent-box.mode=full",
-		"set s limits.cpu=2", "set s limits.cpu.priority=10",
-		"set m limits.cpu=4", "set m limits.cpu.priority=10",
-		"set l limits.cpu=8", "set l limits.cpu.priority=10",
-		"set old limits.cpu=4", "set old limits.cpu.priority=10",
-		"set odd limits.cpu=4", "set odd limits.cpu.priority=10",
+		"set s limits.cpu.priority=10",
+		"set m limits.cpu.priority=10",
+		"set l limits.cpu.priority=10",
+		"set old limits.cpu.priority=10",
+		"set odd limits.cpu.priority=10",
 	})
 	tick(m, 2*time.Second)
 	equal(t, f.take(), nil)
@@ -610,18 +654,18 @@ func TestCPUsFollowEachBoxSize(t *testing.T) {
 }
 
 func TestSizeTable(t *testing.T) {
-	want := map[string][4]string{
-		"small":  {"1", "2", "2GiB", "18GiB"},
-		"medium": {"2", "4", "4GiB", "30GiB"},
-		"large":  {"4", "8", "8GiB", "40GiB"},
-		"gpu":    {"4", "6", "8GiB", "40GiB"},
+	want := map[string][3]string{
+		"small":  {"2", "2GiB", "18GiB"},
+		"medium": {"4", "4GiB", "30GiB"},
+		"large":  {"8", "8GiB", "40GiB"},
+		"gpu":    {"6", "8GiB", "40GiB"},
 	}
 	if len(Sizes) != len(want) {
 		t.Fatalf("%d sizes", len(Sizes))
 	}
 	for _, s := range Sizes {
-		got := [4]string{fmt.Sprint(s.CPUs(Shared)), fmt.Sprint(s.CPUs(Full)), s.Memory, s.Disk}
-		if got != want[s.Name] || s.CPUs(MyPC) != 0 {
+		got := [3]string{fmt.Sprint(s.CPUs), s.Memory, s.Disk}
+		if got != want[s.Name] {
 			t.Errorf("%s = %v", s.Name, got)
 		}
 	}

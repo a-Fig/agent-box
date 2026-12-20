@@ -50,6 +50,13 @@ func (a *App) runDispatch(ctx context.Context, o RunOpts, sz mode.Size) (JobResu
 			return JobResult{Code: 2}, errors.New("user runs need an Incus host (the PC or another box host); cloud hosts run commands as root")
 		}
 	}
+	if len(o.Keep) > 0 {
+		// A cloud host's jobs don't run jobrun's wrapper, so nothing would be kept (#258).
+		targets = slices.DeleteFunc(targets, func(h fleetHost) bool { return h.Kind != "" })
+		if len(targets) == 0 {
+			return JobResult{Code: 2}, errors.New("keep needs an Incus host (the PC or another box host)")
+		}
+	}
 	if o.Box != "" && len(targets) == 1 && targets[0].Kind != "" {
 		return JobResult{Code: 2}, errors.New("--box needs an Incus host")
 	}

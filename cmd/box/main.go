@@ -35,7 +35,7 @@ const usage = `usage:
   box hosts notes [edit] <name>             a host's notes, or edit its prose and specs in $EDITOR
   box hosts notes set <name> --spec k=v...  set specs (an empty value removes one)
   box run --reason "why" [--box name | --new] [--size S | --gpu] [--host name]
-          [--env K=V]... [--timeout 30m] [--no-queue] [--user] -- <cmd...>
+          [--env K=V]... [--timeout 30m] [--no-queue] [--user] [--keep path]... -- <cmd...>
                                             sync this worktree to a box and run cmd
   box job <id> [--offset N] [--limit N]     reattach to a job, or read a piece of its log
   box jobs [--box name]                     list fleet jobs, newest first (--box uses the default host)
@@ -72,6 +72,7 @@ const usage = `usage:
   box ui [--url U]                          open the PC's dashboard in the browser
   box app [--url U] [--wait]                open the dashboard in a window of its own
   box --version                             the release and commit this box was built from
+  box help advanced                         owner commands: the dashboard's controls, from a terminal
   box update [--version <tag>] [--rollback] update box now, install a release or nightly by tag,
              [--channel off|stable|nightly|host]
                                             or swap box.old back. --channel sets what the hourly
@@ -83,7 +84,7 @@ const usage = `usage:
 --reason (required for run): one or two sentences, 10 to 300 characters, on
 why this needs a box. The PC's owner sees it on the dashboard.
 
-Sizes (CPUs in Shared/Full mode, RAM, disk):
+Sizes (CPUs, RAM, disk; the same in every mode):
   %s.
 --size sets the size of a box that box new or box run launches (default
 medium). A reused box of another size isn't resized: the run gets a throwaway.
@@ -101,7 +102,8 @@ wait out My PC. --no-queue exits 75 at once instead.
 
 Commands run as root. --user runs one as the box's ubuntu user, so tests
 that check permissions get the errors they expect; sudo works without a
-password. A --user run goes only to Incus hosts.
+password. A --user run goes only to Incus hosts. --keep paths (Incus hosts
+only) stay pullable by job ID for 7 days, after the box is gone too.
 
 box run exits with the command's exit code, 124 when --timeout fired, or 75
 when the box was paused or stopped, the run wasn't queued, or it left the
@@ -125,11 +127,18 @@ Settings: BOX_REMOTE (pc, or hosts.json's first Incus host if none uses pc),
 BOX_PROJECT (agents), BOX_IMAGE (agent-base).
 `
 
+// advancedUsage is box help advanced: the owner's commands, which do what the dashboard's
+// controls do. Agents don't need them, so they stay out of the main list, the skill and MCP.
+const advancedUsage = `Advanced: the owner's commands, as the dashboard has them (docs/box.md, "Owner's commands").
+Agents don't need these.
+  box extend <name> 1h|4h|24h               add time to a box's expiry and hold it until then
+`
+
 // usageText is usage with the size table filled in.
 func usageText() string {
 	var sizes []string
 	for _, s := range mode.Sizes {
-		sizes = append(sizes, fmt.Sprintf("%s %d/%d, %s, %s", s.Name, s.SharedCPUs, s.FullCPUs, s.Memory, s.Disk))
+		sizes = append(sizes, fmt.Sprintf("%s %d, %s, %s", s.Name, s.CPUs, s.Memory, s.Disk))
 	}
 	return fmt.Sprintf(usage, strings.Join(sizes, "; "))
 }
@@ -147,6 +156,11 @@ func (e envFlags) Set(s string) error {
 	e[k] = v
 	return nil
 }
+
+type keepFlags []string
+
+func (k *keepFlags) String() string     { return "" }
+func (k *keepFlags) Set(s string) error { *k = append(*k, s); return nil }
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
@@ -177,6 +191,9 @@ func run(ctx context.Context, a *App, args []string, stdin io.Reader) int {
 		}
 		if r.Timing != "" {
 			fmt.Fprintln(a.Err, "box:", r.Timing)
+		}
+		if r.Used != "" {
+			fmt.Fprintln(a.Err, "box:", r.Used)
 		}
 		if line := costLine(r.Cost); line != "" {
 			fmt.Fprintln(a.Err, "box:", line)
@@ -236,6 +253,8 @@ func run(ctx context.Context, a *App, args []string, stdin io.Reader) int {
 		reason := fs.String("reason", "", "required: one or two sentences (10 to 300 characters) on why this run needs a box")
 		noQueue := fs.Bool("no-queue", false, "exit 75 at once when the run can't start now, instead of waiting in the PC's queue")
 		user := fs.Bool("user", false, "run the command as the box's ubuntu user, not root, so permission checks apply (sudo works)")
+		var keep keepFlags
+		fs.Var(&keep, "keep", "path in the checkout box pull can get for 7 days after the job, even once the box is gone (repeatable)")
 		if fs.Parse(args[1:]) != nil {
 			return 2
 		}
@@ -255,7 +274,7 @@ func run(ctx context.Context, a *App, args []string, stdin io.Reader) int {
 		if err != nil {
 			return fail(err)
 		}
-		r, err := a.Run(ctx, RunOpts{Dir: dir, Cmd: fs.Args(), Box: *box, Host: *host, New: *isNew, Fresh: *fresh, TTL: *ttl, Env: envs, Timeout: *timeout, Size: *size, Reason: why, Queue: !*noQueue, Wake: !*noQueue, User: *user})
+		r, err := a.Run(ctx, RunOpts{Dir: dir, Cmd: fs.Args(), Box: *box, Host: *host, New: *isNew, Fresh: *fresh, TTL: *ttl, Env: envs, Timeout: *timeout, Size: *size, Reason: why, Queue: !*noQueue, Wake: !*noQueue, User: *user, Keep: keep})
 		if err == nil && r.State == stateQueued {
 			// This process follows the job through the queue and into its box (#93).
 			info := jobMeta{Reason: why, Command: displayCommand(fs.Args()), Agent: agentInfo{Worktree: dir}, Source: r.Source}
@@ -448,6 +467,20 @@ func run(ctx context.Context, a *App, args []string, stdin io.Reader) int {
 			return fail(err)
 		}
 		return 0
+	case "extend":
+		if fs.Parse(args[1:]) != nil || fs.NArg() != 2 {
+			fmt.Fprint(a.Err, usageText())
+			return 2
+		}
+		hours, err := parseExtendHours(fs.Arg(1))
+		if err != nil {
+			fmt.Fprintln(a.Err, "box:", err)
+			return 2
+		}
+		if err := a.Extend(ctx, fs.Arg(0), hours); err != nil {
+			return fail(err)
+		}
+		return 0
 	case "ls":
 		if err := a.Ls(ctx); err != nil {
 			return fail(err)
@@ -538,6 +571,10 @@ func run(ctx context.Context, a *App, args []string, stdin io.Reader) int {
 		a.Hook(stdin, a.Out)
 		return 0
 	case "-h", "--help", "help":
+		if len(args) > 1 && args[1] == "advanced" {
+			fmt.Fprint(a.Out, advancedUsage)
+			return 0
+		}
 		fmt.Fprint(a.Out, usageText())
 		return 0
 	}

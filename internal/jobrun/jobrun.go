@@ -7,6 +7,7 @@ package jobrun
 
 import (
 	"fmt"
+	"path"
 	"sort"
 	"strconv"
 	"strings"
@@ -105,12 +106,16 @@ exit "$status"`, secs, Shq("exec 2>&4 3>&- 4>&-\n"+cmd))
 //
 // Before the exit code it writes <job>.times: the milliseconds the job waited
 // for the checkout, took to check it out, and ran the command, each measured
-// in the box around that step (#255).
+// in the box around that step (#255). The checkout's time includes waiting for
+// a fresh box's network (waitNetwork).
 //
 // With user, the command runs as the box's ubuntu user rather than root, so a
 // test that expects a permission error gets one instead of skipping itself
 // (#317). See asUbuntu for how.
-func StartScript(root, job, ref, repo, payload string, user bool) string {
+//
+// keep is the run's paths in the checkout to keep after the box goes (#258): once the command
+// ends, KeepScript tars them into <job>.files.tgz, which boxd copies off the box.
+func StartScript(root, job, ref, repo, payload string, user bool, keep []string) string {
 	w := root
 	f := w + "/.box/" + job
 	before, guard, after, run, failed := "", "", "", `eval -- "$__box_payload"`, `echo "box: checkout failed" >&2`
@@ -139,24 +144,79 @@ echo %[5]s > %[1]s/.box/%[3]s.checkout.tmp && mv %[1]s/.box/%[3]s.checkout.tmp %
    git fetch -q %[2]s.bundle refs/agent-box/%[4]s &&
    git checkout -q --force --detach FETCH_HEAD && git clean -fdq &&
    { ! git rev-parse -q --verify FETCH_HEAD^ >/dev/null || git reset -q --soft FETCH_HEAD^; }; then
-%[8]s  __box_t2=${EPOCHREALTIME//[!0-9]/}
+%[8]s%[11]s  __box_t2=${EPOCHREALTIME//[!0-9]/}
   (
     %[9]s
   ) 9>&-
   code=$?
   [ -n "$__box_t0" ] && echo "$(( (__box_t1 - __box_t0) / 1000 )) $(( (__box_t2 - __box_t1) / 1000 )) $(( (${EPOCHREALTIME//[!0-9]/} - __box_t2) / 1000 ))" > %[2]s.times
-else
+%[12]selse
   %[10]s
   code=1
 fi
 rm -f %[2]s.bundle
 echo $code > %[2]s.exit.tmp && ln %[2]s.exit.tmp %[2]s.exit 2>/dev/null
 rm -f %[2]s.exit.tmp
-`, w, f, repo, ref, Shq(job), before, guard, after, run, failed)
+`, w, f, repo, ref, Shq(job), before, guard, after, run, failed,
+		waitNetwork("/etc/resolv.conf", "/run/systemd/resolve/resolv.conf"), KeepScript(f, keep))
 	// The log is created before the job starts, so a follow that begins at
 	// once never sees "no job". The word after the script is its $0.
 	return JobPIDFn + fmt.Sprintf("mkdir -p %[1]s/.box && : > %[3]s.log && echo %[4]s > %[3]s.repo && { setsid nohup bash -lc %[2]s bash %[5]s >> %[3]s.log 2>&1 < /dev/null & } && [ -n \"$(jobpid %[3]s)\" ]",
 		w, Shq(inner), f, Shq(repo), Shq(payload))
+}
+
+// Kept files (#258). KeptFor is how long boxd keeps a job's kept files, and its log, after the
+// job ends; KeptFilesMax caps one job's kept files, compressed.
+const (
+	KeptFor      = 7 * 24 * time.Hour
+	KeptFilesMax = 64 << 20
+)
+
+// KeepScript is the part of StartScript that tars a run's keep paths, relative to the checkout it
+// runs in, into f.files.tgz once the command ends, and says in the log what it kept and until when.
+// A path with nothing at it is named and skipped. Over KeptFilesMax compressed, it keeps nothing.
+// It runs as root, before the .exit, so the archive is whole when boxd sees the job end. boxd
+// copies the archive within seconds of the end, so archives older than 10 minutes, earlier
+// jobs', are deleted first: a repo box would otherwise collect them on its quota'd disk.
+func KeepScript(f string, keep []string) string {
+	if len(keep) == 0 {
+		return ""
+	}
+	quoted := make([]string, len(keep))
+	for i, p := range keep {
+		quoted[i] = Shq(p)
+	}
+	return fmt.Sprintf(`  find %[7]s -maxdepth 1 -name '*.files.tgz' -mmin +10 -delete 2>/dev/null
+  __box_have=()
+  for __box_p in %[2]s; do
+    if [ -e "$__box_p" ] || [ -L "$__box_p" ]; then __box_have+=("$__box_p"); else echo "box: nothing at $__box_p to keep"; fi
+  done
+  if [ ${#__box_have[@]} -gt 0 ]; then
+    tar --hard-dereference -czf - -- "${__box_have[@]}" 2>/dev/null | head -c %[3]d > %[1]s.files.tgz.tmp
+    __box_n=$(stat -c %%s %[1]s.files.tgz.tmp 2>/dev/null || echo 0)
+    if [ "$__box_n" -gt %[4]d ]; then
+      rm -f %[1]s.files.tgz.tmp
+      echo "box: the files to keep come to over %[5]dMiB compressed, so none were kept"
+    elif mv %[1]s.files.tgz.tmp %[1]s.files.tgz; then
+      echo "box: kept ${__box_have[*]} ($(( (__box_n + 1023) / 1024 ))KiB): boxd copies them for box_pull by job ID until $(date -u -d '+%[6]d days' '+%%Y-%%m-%%d %%H:%%M UTC'), after the box goes too"
+    fi
+  fi
+`, f, strings.Join(quoted, " "), KeptFilesMax+1, KeptFilesMax, KeptFilesMax>>20, int(KeptFor/(24*time.Hour)), path.Dir(f))
+}
+
+// waitNetwork is the part of StartScript that holds the command until the box knows its DNS server
+// (#152). Incus calls a box running before systemd in it has an address, and a command that began
+// with a download failed about half a second too early. systemd-resolved writes the server to
+// uplink when the address arrives, so a box that is up already passes at once and nothing outside
+// is asked. A box whose resolv is a plain file, not systemd-resolved's link, doesn't wait. Without a network the
+// command starts anyway after 5 seconds: it may not need one.
+func waitNetwork(resolv, uplink string) string {
+	return fmt.Sprintf(`  __box_n=0
+  while [ -L %[1]s ] && ! grep -qs '^nameserver' %[2]s; do
+    if [ "$__box_n" -ge 50 ]; then echo "box: this box still has no network after 5s; starting anyway"; break; fi
+    __box_n=$((__box_n + 1)); sleep 0.1
+  done
+`, resolv, uplink)
 }
 
 // UserCache is where runs as ubuntu keep their caches. Root made the shared
