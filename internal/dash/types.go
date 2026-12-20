@@ -8,7 +8,6 @@
 package dash
 
 import (
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -327,8 +326,13 @@ func gitObjectID(id string) bool {
 	if len(id) != 40 && len(id) != 64 {
 		return false
 	}
-	_, err := hex.DecodeString(id)
-	return err == nil
+	for i := 0; i < len(id); i++ {
+		c := id[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+			return false
+		}
+	}
+	return true
 }
 
 // Job is one command run on a box.
@@ -688,15 +692,33 @@ func Total(bs []Bucket) Totals {
 // queued job that started, at p50 and p90.
 func QueueTotal(bs []Bucket) QueueCounts {
 	var q QueueCounts
-	var ws []float64
+	totalWaits := 0
 	for _, b := range bs {
 		q.Jobs += b.Queued.Jobs
-		ws = append(ws, b.Waits...)
+		totalWaits += len(b.Waits)
 	}
-	if len(ws) > 0 {
-		q.Started, q.MedianWaitSeconds, q.P90WaitSeconds = len(ws), Median(ws), P90(ws)
+	if totalWaits > 0 {
+		ws := make([]float64, 0, totalWaits)
+		for _, b := range bs {
+			ws = append(ws, b.Waits...)
+		}
+		q.Started = len(ws)
+		q.MedianWaitSeconds, q.P90WaitSeconds = MedianAndP90(ws)
 	}
 	return q
+}
+
+// MedianAndP90 returns both the median and 90th percentile of ds in whole
+// seconds, sorting ds only once. ds must not be empty.
+func MedianAndP90(ds []float64) (median, p90 float64) {
+	slices.Sort(ds)
+	n := len(ds)
+	if n%2 == 1 {
+		median = math.Round(ds[n/2])
+	} else {
+		median = math.Round((ds[n/2-1] + ds[n/2]) / 2)
+	}
+	return median, math.Round(percentile(ds, 90))
 }
 
 // Median is the middle of ds in whole seconds, the mean of the middle two for
@@ -872,9 +894,14 @@ func (j Job) DeleteClass(now time.Time) (active, recent bool) {
 // only jobs that ran on this instance of the box (RanOn).
 func DeleteRisk(jobs []Job, b Box, now time.Time) DeleteWarning {
 	var w DeleteWarning
-	seen := map[string]bool{}
+	var seen map[string]bool
 	for _, j := range jobs {
-		if seen[j.Key] || !j.RanOn(b) {
+		if !j.RanOn(b) {
+			continue
+		}
+		if seen == nil {
+			seen = make(map[string]bool, 4)
+		} else if seen[j.Key] {
 			continue
 		}
 		seen[j.Key] = true
@@ -991,10 +1018,35 @@ type (
 type Event struct {
 	Name string `json:"event"`
 	Data any    `json:"data"`
+	wire []byte // optional pre-marshaled SSE frame, shared across subscribers
+}
+
+// PreEncode marshals e into its SSE wire format once so broadcasting to
+// multiple subscribers doesn't re-marshal e.Data per client.
+func (e Event) PreEncode() Event {
+	if len(e.wire) > 0 {
+		return e
+	}
+	b, err := json.Marshal(e.Data)
+	if err != nil {
+		return e
+	}
+	buf := make([]byte, 0, len("event: \ndata: \n\n")+len(e.Name)+len(b))
+	buf = append(buf, "event: "...)
+	buf = append(buf, e.Name...)
+	buf = append(buf, "\ndata: "...)
+	buf = append(buf, b...)
+	buf = append(buf, "\n\n"...)
+	e.wire = buf
+	return e
 }
 
 // WriteTo writes e in the text/event-stream format.
 func (e Event) WriteTo(w io.Writer) (int64, error) {
+	if len(e.wire) > 0 {
+		n, err := w.Write(e.wire)
+		return int64(n), err
+	}
 	b, err := json.Marshal(e.Data)
 	if err != nil {
 		return 0, err

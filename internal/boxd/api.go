@@ -34,7 +34,7 @@ type Server struct {
 // Handler routes the API and serves the page.
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /api/state", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, 200, s.state()) })
+	mux.HandleFunc("GET /api/state", func(w http.ResponseWriter, r *http.Request) { writeJSONReq(w, r, 200, s.state()) })
 	mux.HandleFunc("GET /api/events", s.events)
 	mux.HandleFunc("GET /api/jobs", s.jobs)
 	mux.HandleFunc("GET /api/jobs/{key}", s.job)
@@ -162,7 +162,7 @@ func (s *Server) jobs(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, dash.CodeBadRequest, "unknown result")
 		return
 	}
-	writeJSON(w, 200, s.W.Hist.Finished(f))
+	writeJSONReq(w, r, 200, s.W.Hist.Finished(f))
 }
 
 // job answers one job, running or from history, for a page that let it go.
@@ -172,7 +172,7 @@ func (s *Server) job(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, dash.CodeNotFound, "no such job")
 		return
 	}
-	writeJSON(w, 200, j)
+	writeJSONReq(w, r, 200, j)
 }
 
 func (s *Server) log(w http.ResponseWriter, r *http.Request) {
@@ -229,7 +229,7 @@ func (s *Server) log(w http.ResponseWriter, r *http.Request) {
 	case err != nil:
 		writeError(w, http.StatusBadGateway, dash.CodeIncus, "reading the log: "+err.Error())
 	default:
-		writeJSON(w, 200, chunk)
+		writeJSONReq(w, r, 200, chunk)
 	}
 }
 
@@ -241,13 +241,13 @@ func (s *Server) stoppedLog(w http.ResponseWriter, r *http.Request, j dash.Job, 
 	case err != nil:
 		writeError(w, http.StatusBadGateway, dash.CodeIncus, "reading the stopped job's log: "+err.Error())
 	default:
-		writeJSON(w, http.StatusOK, chunk)
+		writeJSONReq(w, r, http.StatusOK, chunk)
 	}
 }
 
 func readStoppedLog(ctx context.Context, inc Incus, j dash.Job, offset, limit int64, raw bool) (dash.LogChunk, error) {
 	job := j.Box + "." + j.ID
-	if (j.State != dash.JobDone && j.State != dash.JobLost) || j.BoxUID == "" || !validJob.MatchString(job) {
+	if (j.State != dash.JobDone && j.State != dash.JobLost) || j.BoxUID == "" || !isValidJob(job) {
 		return dash.LogChunk{}, fs.ErrNotExist
 	}
 	ctx, cancel := context.WithTimeout(ctx, execTimeout)
@@ -278,14 +278,12 @@ func readStoppedLog(ctx context.Context, inc Incus, j dash.Job, offset, limit in
 }
 
 func checkStoppedJob(ctx context.Context, inc Incus, j dash.Job) error {
-	instances, err := inc.Instances(ctx)
+	in, found, err := getInstance(ctx, inc, j.Box)
 	if err != nil {
 		return err
 	}
-	for _, in := range instances {
-		if in.Status == "Stopped" && ranOnInstance(j, in) {
-			return nil
-		}
+	if found && in.Status == "Stopped" && ranOnInstance(j, in) {
+		return nil
 	}
 	return fs.ErrNotExist
 }
@@ -325,7 +323,7 @@ func (s *Server) history(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, dash.CodeBadRequest, "range is day, week or month")
 		return
 	}
-	writeJSON(w, 200, s.W.Hist.Range(rng, s.W.Live()))
+	writeJSONReq(w, r, 200, s.W.Hist.Range(rng, s.W.Live()))
 }
 
 // refusal records a run box turned away (docs/ui.md, "Refusals").

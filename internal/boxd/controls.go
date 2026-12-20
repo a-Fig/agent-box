@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/a-Fig/agent-box/internal/dash"
@@ -114,7 +115,7 @@ func (s *Server) poolExpiry(w http.ResponseWriter, r *http.Request) {
 
 func poolJobMatches(box, job string) bool {
 	name, _, started := jobStart(job)
-	return validBoxName.MatchString(box) && validJob.MatchString(job) && name == box && !started.IsZero()
+	return validBoxName.MatchString(box) && isValidJob(job) && name == box && !started.IsZero()
 }
 
 func poolReply(w http.ResponseWriter, changed bool, err error) {
@@ -150,8 +151,30 @@ func (s *Server) device(r *http.Request) string {
 	return by(r)
 }
 
-// TailscaleWhois is Watcher.Whois outside tests: the device's name.
+// TailscaleWhois is Watcher.Whois outside tests: the device's name. Results are
+// cached briefly per tailnet IP so bursts of control requests don't repeatedly
+// spawn the tailscale CLI.
+var (
+	whoisCacheMu sync.Mutex
+	whoisCache   = map[string]whoisEntry{}
+)
+
+type whoisEntry struct {
+	name string
+	at   time.Time
+}
+
+const whoisCacheTTL = time.Minute
+
 func TailscaleWhois(ctx context.Context, ip string) string {
+	now := time.Now()
+	whoisCacheMu.Lock()
+	if e, ok := whoisCache[ip]; ok && now.Sub(e.at) < whoisCacheTTL {
+		whoisCacheMu.Unlock()
+		return e.name
+	}
+	whoisCacheMu.Unlock()
+
 	out, err := exec.CommandContext(ctx, "tailscale", "whois", "--json", ip).Output()
 	if err != nil {
 		return ""
@@ -165,10 +188,19 @@ func TailscaleWhois(ctx context.Context, ip string) string {
 	if json.Unmarshal(out, &w) != nil {
 		return ""
 	}
-	if w.Node.ComputedName != "" {
-		return w.Node.ComputedName
+	name := w.Node.ComputedName
+	if name == "" {
+		name = strings.SplitN(w.Node.Name, ".", 2)[0]
 	}
-	return strings.SplitN(w.Node.Name, ".", 2)[0]
+	if name != "" {
+		whoisCacheMu.Lock()
+		if len(whoisCache) >= 64 {
+			clear(whoisCache)
+		}
+		whoisCache[ip] = whoisEntry{name: name, at: now}
+		whoisCacheMu.Unlock()
+	}
+	return name
 }
 
 func decode(w http.ResponseWriter, r *http.Request, v any) bool {
@@ -545,6 +577,9 @@ func (w *Watcher) classifyScan(in Instance, jobs []scanned) dash.DeleteWarning {
 	now := w.Now().UTC()
 	var warn dash.DeleteWarning
 	for _, s := range jobs {
+		if s.Skipped {
+			continue
+		}
 		name, id, started := jobStart(s.Job)
 		if s.Meta != nil && s.Meta.QueuedAt != "" {
 			if t, err := time.Parse(time.RFC3339, s.Meta.StartedAt); err == nil {
@@ -729,19 +764,17 @@ func (w *Watcher) DeleteBox(ctx context.Context, name string, createdAt time.Tim
 
 // checkCreated reads the box from Incus now and checks its creation time.
 func (w *Watcher) checkCreated(ctx context.Context, name string, createdAt time.Time) (Instance, error) {
-	ins, err := w.Incus.Instances(ctx)
+	in, found, err := getInstance(ctx, w.Incus, name)
 	if err != nil {
 		return Instance{}, err
 	}
-	for _, in := range ins {
-		if in.Name == name {
-			if !in.CreatedAt.Equal(createdAt) {
-				return in, errNameNew
-			}
-			return in, nil
-		}
+	if !found {
+		return Instance{}, errBoxGone
 	}
-	return Instance{}, errBoxGone
+	if !in.CreatedAt.Equal(createdAt) {
+		return in, errNameNew
+	}
+	return in, nil
 }
 
 // ExtendBox adds hours to the later of now and the box's expiry, and holds
@@ -809,7 +842,7 @@ func (w *Watcher) ExtendBox(ctx context.Context, name string, createdAt time.Tim
 	return b, nil
 }
 
-func itoa(n int) string { b, _ := json.Marshal(n); return string(b) }
+func itoa(n int) string { return strconv.Itoa(n) }
 
 // delete deletes a box, running or not, waiting out another operation on
 // it such as the tray's limit write (#71).

@@ -1,10 +1,10 @@
 package boxd
 
 import (
+	"bytes"
 	"context"
 	"math"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/a-Fig/agent-box/internal/dash"
@@ -52,14 +52,17 @@ echo "U $cur $file $shmem $slab $swap $sc $cw $mw $oom" ) 2>/dev/null
 // parseCounters finds usageScript's line in a scan's output. ok is false when it is missing or
 // incomplete.
 func parseCounters(out []byte) (c counters, ok bool) {
-	for l := range strings.Lines(string(out)) {
-		f := strings.Fields(l)
-		if len(f) != 10 || f[0] != "U" {
+	for line := range bytes.SplitSeq(out, []byte{'\n'}) {
+		if len(line) < 3 || line[0] != 'U' || line[1] != ' ' {
+			continue
+		}
+		f := bytes.Fields(line)
+		if len(f) != 10 {
 			continue
 		}
 		var n [9]int64
 		for i := range n {
-			v, err := strconv.ParseInt(f[i+1], 10, 64)
+			v, err := strconv.ParseInt(string(f[i+1]), 10, 64)
 			if err != nil {
 				return counters{}, false
 			}
@@ -320,6 +323,8 @@ func (w *Watcher) useSamples(now time.Time) []sample {
 	return out
 }
 
+const usageOnlyScript = "# boxd scan usage\n" + usageScript
+
 // lastReading reads box once more as box reports that its job ended. Otherwise whatever happened
 // since the last poll, such as the out-of-memory kill that ended the job, would be missed. It is a
 // best effort: the job's end is recorded either way.
@@ -337,18 +342,21 @@ func (w *Watcher) lastReading(ctx context.Context, b dash.JobEndedBody) {
 	ctx, cancel := context.WithTimeout(ctx, lastReadTimeout)
 	defer cancel()
 	now := w.Now().UTC()
-	ins, err := w.Incus.Instances(ctx)
-	if err != nil {
+	in, found, err := getInstance(ctx, w.Incus, b.Box)
+	if err != nil || !found || in.Status != "Running" {
 		return
 	}
-	for _, in := range ins {
-		if in.Name != b.Box || in.Status != "Running" {
-			continue
-		}
-		if _, cs := w.scanAll(ctx, []Instance{in}); cs[in.Name] != nil {
-			w.mu.Lock()
-			w.track(now, in, cs[in.Name])
-			w.mu.Unlock()
+	var cp *counters
+	if out, err := w.Incus.Exec(ctx, in.Name, usageOnlyScript); err == nil {
+		if c, ok := parseCounters(out); ok {
+			cp = &c
 		}
 	}
+	// Verify the box wasn't replaced while usageOnlyScript ran.
+	if after, found, err := getInstance(ctx, w.Incus, b.Box); err != nil || (found && boxUID(after) != boxUID(in)) {
+		return
+	}
+	w.mu.Lock()
+	w.track(now, in, cp)
+	w.mu.Unlock()
 }

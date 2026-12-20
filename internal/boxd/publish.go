@@ -215,15 +215,25 @@ func (p *Publisher) nextDue(dirty bool, lastAttempt, lastSuccess, backoffUntil t
 
 func (p *Publisher) pushOnce(ctx context.Context, now time.Time) error {
 	p.seq++
-	req, ok := fitPutStateRequest(p.HostID, p.HostName, p.seq, now, controller.TrimState(p.Watcher.State()))
+	body, ok := marshalFitPutStateRequest(p.HostID, p.HostName, p.seq, now, controller.TrimState(p.Watcher.State()))
 	if !ok {
 		p.logf("boxd: controller state exceeded %d bytes after trimming; skipping seq %d", controller.MaxBodyBytes, p.seq)
 		return nil
 	}
-	return p.Client.PutState(ctx, p.HostID, req)
+	return p.Client.PutStateRaw(ctx, p.HostID, body)
 }
 
 func fitPutStateRequest(id, name string, seq int64, now time.Time, st dash.State) (controller.PutStateRequest, bool) {
+	req, _, ok := fitPutStateRequestBytes(id, name, seq, now, st)
+	return req, ok
+}
+
+func marshalFitPutStateRequest(id, name string, seq int64, now time.Time, st dash.State) ([]byte, bool) {
+	_, body, ok := fitPutStateRequestBytes(id, name, seq, now, st)
+	return body, ok
+}
+
+func fitPutStateRequestBytes(id, name string, seq int64, now time.Time, st dash.State) (controller.PutStateRequest, []byte, bool) {
 	req := controller.PutStateRequest{
 		ID:     id,
 		Name:   name,
@@ -231,8 +241,8 @@ func fitPutStateRequest(id, name string, seq int64, now time.Time, st dash.State
 		SentAt: now.UTC(),
 		State:  st,
 	}
-	if fitsBodyCap(req) {
-		return req, true
+	if b, ok := marshalWithinCap(req); ok {
+		return req, b, true
 	}
 
 	// Step 1: drop finished jobs while keeping active jobs.
@@ -243,31 +253,32 @@ func fitPutStateRequest(id, name string, seq int64, now time.Time, st dash.State
 		}
 	}
 	req.State.Jobs = active
-	if fitsBodyCap(req) {
-		return req, true
+	if b, ok := marshalWithinCap(req); ok {
+		return req, b, true
 	}
 
 	// Step 2: strip job tails.
 	for i := range req.State.Jobs {
 		req.State.Jobs[i].Tail = ""
 	}
-	if fitsBodyCap(req) {
-		return req, true
+	if b, ok := marshalWithinCap(req); ok {
+		return req, b, true
 	}
 
 	// Step 3: drop excess jobs until within MaxBodyBytes.
 	for len(req.State.Jobs) > 0 {
 		req.State.Jobs = req.State.Jobs[:len(req.State.Jobs)/2]
-		if fitsBodyCap(req) {
-			return req, true
+		if b, ok := marshalWithinCap(req); ok {
+			return req, b, true
 		}
 	}
-	return req, fitsBodyCap(req)
+	b, ok := marshalWithinCap(req)
+	return req, b, ok
 }
 
-func fitsBodyCap(req controller.PutStateRequest) bool {
+func marshalWithinCap(req controller.PutStateRequest) ([]byte, bool) {
 	b, err := json.Marshal(req)
-	return err == nil && len(b) <= controller.MaxBodyBytes
+	return b, err == nil && len(b) <= controller.MaxBodyBytes
 }
 
 func backoffDelay(base, maxDelay time.Duration, failures int) time.Duration {

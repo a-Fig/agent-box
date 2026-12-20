@@ -53,8 +53,8 @@ type MemServer struct {
 	usageDay  string
 	requests  int
 	waiting   map[string][]Command // host ID -> queued, uncollected commands
-	collected map[string]string    // command ID -> host ID that collected it
-	results   map[string]CommandResult
+	collected map[string]collectedCmd
+	results   map[string]storedResult
 	nextCmd   int
 	pause     CloudPause
 
@@ -72,6 +72,44 @@ type MemServer struct {
 type storedHost struct {
 	record HostRecord
 	seq    int64
+}
+
+type collectedCmd struct {
+	host string
+	at   time.Time
+}
+
+type storedResult struct {
+	res CommandResult
+	at  time.Time
+}
+
+const memResultTTL = time.Hour
+
+func (s *MemServer) pruneCommandsLocked(now time.Time) {
+	for host, list := range s.waiting {
+		kept := list[:0]
+		for _, c := range list {
+			if now.Sub(c.CreatedAt) <= CommandTTL {
+				kept = append(kept, c)
+			}
+		}
+		if len(kept) == 0 {
+			delete(s.waiting, host)
+		} else {
+			s.waiting[host] = kept
+		}
+	}
+	for cid, col := range s.collected {
+		if now.Sub(col.at) > memResultTTL {
+			delete(s.collected, cid)
+		}
+	}
+	for cid, res := range s.results {
+		if now.Sub(res.at) > memResultTTL {
+			delete(s.results, cid)
+		}
+	}
 }
 
 func (s *MemServer) now() time.Time {
@@ -230,6 +268,7 @@ func (s *MemServer) QueueCommand(host string, cmd Command) string {
 	if cmd.CreatedAt.IsZero() {
 		cmd.CreatedAt = s.now()
 	}
+	s.pruneCommandsLocked(cmd.CreatedAt)
 	if s.waiting == nil {
 		s.waiting = make(map[string][]Command)
 	}
@@ -242,7 +281,7 @@ func (s *MemServer) Result(id string) (CommandResult, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	r, ok := s.results[id]
-	return r, ok
+	return r.res, ok
 }
 
 func (s *MemServer) handleCommands(w http.ResponseWriter, id string, now time.Time) {
@@ -251,6 +290,7 @@ func (s *MemServer) handleCommands(w http.ResponseWriter, id string, now time.Ti
 		return
 	}
 	s.mu.Lock()
+	s.pruneCommandsLocked(now)
 	out := []Command{}
 	for _, c := range s.waiting[id] {
 		if now.Sub(c.CreatedAt) > CommandTTL {
@@ -258,9 +298,9 @@ func (s *MemServer) handleCommands(w http.ResponseWriter, id string, now time.Ti
 		}
 		out = append(out, c)
 		if s.collected == nil {
-			s.collected = make(map[string]string)
+			s.collected = make(map[string]collectedCmd)
 		}
-		s.collected[c.ID] = id
+		s.collected[c.ID] = collectedCmd{host: id, at: now}
 	}
 	delete(s.waiting, id)
 	s.mu.Unlock()
@@ -273,9 +313,9 @@ func (s *MemServer) handleCommands(w http.ResponseWriter, id string, now time.Ti
 
 func (s *MemServer) handleResult(w http.ResponseWriter, r *http.Request, id, cid string) {
 	s.mu.Lock()
-	owner, ok := s.collected[cid]
+	col, ok := s.collected[cid]
 	s.mu.Unlock()
-	if !ok || owner != id {
+	if !ok || col.host != id {
 		writeError(w, http.StatusNotFound, "not_found", "Unknown command.")
 		return
 	}
@@ -299,11 +339,13 @@ func (s *MemServer) handleResult(w http.ResponseWriter, r *http.Request, id, cid
 		writeError(w, http.StatusBadRequest, "bad_request", "Invalid status.")
 		return
 	}
+	now := s.now()
 	s.mu.Lock()
 	if s.results == nil {
-		s.results = make(map[string]CommandResult)
+		s.results = make(map[string]storedResult)
 	}
-	s.results[cid] = res
+	s.results[cid] = storedResult{res: res, at: now}
+	delete(s.collected, cid)
 	s.mu.Unlock()
 	w.WriteHeader(http.StatusNoContent)
 }

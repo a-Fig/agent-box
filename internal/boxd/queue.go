@@ -85,7 +85,7 @@ func OpenQueue(dir string) (*Queue, error) {
 	for _, f := range files {
 		b, err := os.ReadFile(f)
 		var it queued
-		if err != nil || json.Unmarshal(b, &it) != nil || !validJob.MatchString(it.Job) {
+		if err != nil || json.Unmarshal(b, &it) != nil || !isValidJob(it.Job) {
 			os.Remove(f)
 			continue
 		}
@@ -356,6 +356,13 @@ func (q *Queue) Front(job string) bool {
 	return true
 }
 
+func queueOrder(a, b *queued) int {
+	if a.Order != b.Order {
+		return int(a.Order - b.Order)
+	}
+	return strings.Compare(a.Job, b.Job)
+}
+
 // list is the waiting jobs in their order. The pointers are the store's;
 // callers hold no lock, so they read only fields that don't change, and
 // Starting through startMark.
@@ -366,12 +373,7 @@ func (q *Queue) list() []*queued {
 	for _, it := range q.items {
 		out = append(out, it)
 	}
-	slices.SortFunc(out, func(a, b *queued) int {
-		if a.Order != b.Order {
-			return int(a.Order - b.Order)
-		}
-		return strings.Compare(a.Job, b.Job)
-	})
+	slices.SortFunc(out, queueOrder)
 	return out
 }
 
@@ -460,12 +462,24 @@ func (q *Queue) isStarting(it *queued) bool {
 // StartingFor returns the queued jobs for box that a start has begun for:
 // the ones deleting the box would interrupt (#247).
 func (q *Queue) StartingFor(box string) []dash.Job {
-	var out []dash.Job
-	for _, it := range q.list() {
-		if it.Box == box && (q.startMark(it) != nil || q.isStarting(it)) {
-			out = append(out, viewOf(it))
+	q.mu.Lock()
+	var items []*queued
+	for _, it := range q.items {
+		if it.Box == box && (it.Starting != nil || it.starting) {
+			items = append(items, it)
 		}
 	}
+	if len(items) > 1 {
+		slices.SortFunc(items, queueOrder)
+	}
+	var out []dash.Job
+	if len(items) > 0 {
+		out = make([]dash.Job, len(items))
+		for i, it := range items {
+			out[i] = it.view
+		}
+	}
+	q.mu.Unlock()
 	return out
 }
 

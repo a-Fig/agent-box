@@ -61,8 +61,13 @@ type Watcher struct {
 	polled       bool
 	swept        map[string]bool // boxes (name@created) sweepEnded has looked at
 	machine      dash.Machine
-	trayVer      string    // user.agent-box.tray-version as last read
-	traySince    time.Time // when it took that value
+	trayVer      string            // user.agent-box.tray-version as last read
+	trayVerVal   *dash.Version     // cached parsed trayVer
+	traySince    time.Time         // when it took that value
+	modeReqRaw   string            // cached raw user.agent-box.mode-request
+	modeReqVal   *dash.ModeRequest // cached parsed modeReqRaw
+	hostUsageRaw string            // cached raw user.agent-box.host-usage
+	hostUsageVal *dash.HostUsage   // cached parsed hostUsageRaw
 	boxes        map[string]dash.Box
 	known        map[string]boxRec // box id -> what was recorded as created
 	live         map[string]*dash.Job
@@ -80,24 +85,27 @@ type Watcher struct {
 	// projWrites counts controls that wrote the project and updated
 	// machine (wroteProject), so a poll that read the project before one
 	// skips its machine update rather than undo it for a cycle (#298).
-	projWrites   int
-	cpu          map[string]cpuMark
-	useMarks     map[string]useMark // box -> its last reading (usage.go)
-	boxAggs      map[string]*boxAgg // box UID -> its use since its last line
-	jobAggs      map[string]*useAgg // live job key -> its use
-	lastMode     *modeRec
-	sampled      time.Time
-	subs         map[chan dash.Event]struct{}
-	serviceTried map[string]time.Time      // service box -> when boxd last tried to start it
-	idleStopping string                    // box selected by the idle stop worker
-	idleSkips    map[string]string         // box -> why its last idle stop didn't go ahead; only that worker uses it
-	reapRetry    time.Duration             // reapNow's wait between tries; 0 is 2s
-	deleting     map[string]bool           // dashboard deletes in flight
-	cloud        map[string]dash.CloudHost // cloud host name -> its last report (cloud.go)
-	cloudPaused  bool                      // the page's cloud pause switch
-	fleet        dash.FleetState           // the controller's tier list and hosts off, for the page
-	pauseMu      sync.Mutex                // orders the controller's copy with cloudPaused and fleet (cloud.go)
-	controller   *dash.ControllerUsage     // the fleet controller's last reported usage
+	projWrites     int
+	cpu            map[string]cpuMark
+	useMarks       map[string]useMark // box -> its last reading (usage.go)
+	boxAggs        map[string]*boxAgg // box UID -> its use since its last line
+	jobAggs        map[string]*useAgg // live job key -> its use
+	lastMode       *modeRec
+	sampled        time.Time
+	subs           map[chan dash.Event]struct{}
+	serviceTried   map[string]time.Time      // service box -> when boxd last tried to start it
+	idleStopping   string                    // box selected by the idle stop worker
+	idleSkips      map[string]string         // box -> why its last idle stop didn't go ahead; only that worker uses it
+	idleNextTry    map[string]time.Time      // box -> earliest next idle-stop attempt after a skip
+	idleRetryAfter time.Duration             // backoff after a skip; set by Run(), 0 in direct unit tests
+	reaping        map[string]bool           // boxes with a reapEnded goroutine in flight
+	reapRetry      time.Duration             // reapNow's wait between tries; 0 is 2s
+	deleting       map[string]bool           // dashboard deletes in flight
+	cloud          map[string]dash.CloudHost // cloud host name -> its last report (cloud.go)
+	cloudPaused    bool                      // the page's cloud pause switch
+	fleet          dash.FleetState           // the controller's tier list and hosts off, for the page
+	pauseMu        sync.Mutex                // orders the controller's copy with cloudPaused and fleet (cloud.go)
+	controller     *dash.ControllerUsage     // the fleet controller's last reported usage
 }
 
 type cpuMark struct {
@@ -135,6 +143,9 @@ func (w *Watcher) logf(format string, args ...any) {
 
 // Run polls until ctx ends.
 func (w *Watcher) Run(ctx context.Context, coolIdle bool) {
+	if w.idleRetryAfter == 0 {
+		w.idleRetryAfter = 30 * time.Second
+	}
 	t := time.NewTicker(PollEvery)
 	defer t.Stop()
 	prune := time.NewTicker(time.Hour)
@@ -251,12 +262,20 @@ func (w *Watcher) scanAll(ctx context.Context, ins []Instance) (map[string][]sca
 			continue
 		}
 		skip := w.Hist.EndedOn(in)
+		skipArgs := make([]string, 0, min(len(skip), maxScanJobs*2))
+		for k := range skip {
+			skipArgs = append(skipArgs, k)
+		}
+		if len(skipArgs) > maxScanJobs*2 {
+			slices.Sort(skipArgs)
+			skipArgs = skipArgs[len(skipArgs)-maxScanJobs*2:]
+		}
 		wg.Add(1)
-		go func(name string) {
+		go func(name string, args []string) {
 			defer wg.Done()
 			c, cancel := context.WithTimeout(ctx, execTimeout)
 			defer cancel()
-			b, err := w.Incus.Exec(c, name, scanScript, slices.Collect(mapKeys(skip))...)
+			b, err := w.Incus.Exec(c, name, scanScript, args...)
 			if err != nil {
 				w.logf("boxd: scan %s: %v", name, err)
 				return
@@ -267,7 +286,7 @@ func (w *Watcher) scanAll(ctx context.Context, ins []Instance) (map[string][]sca
 				use[name] = &c
 			}
 			mu.Unlock()
-		}(in.Name)
+		}(in.Name, skipArgs)
 	}
 	wg.Wait()
 	// A scan finds a box by name. If the box was replaced by one of the same name after ins was
@@ -328,19 +347,14 @@ func (w *Watcher) EndJob(ctx context.Context, b dash.JobEndedBody) bool {
 	if w.endJob(b) {
 		return true
 	}
-	ins, err := w.Incus.Instances(ctx)
-	if err != nil {
+	in, found, err := getInstance(ctx, w.Incus, b.Box)
+	if err != nil || !found || in.Status != "Running" {
 		return false
 	}
-	for _, in := range ins {
-		if in.Name != b.Box || in.Status != "Running" {
-			continue
-		}
-		scans, _ := w.scanAll(ctx, []Instance{in})
-		w.mu.Lock()
-		w.applyJobs(w.Now().UTC(), []Instance{in}, scans, in.Name)
-		w.mu.Unlock()
-	}
+	scans, _ := w.scanAll(ctx, []Instance{in})
+	w.mu.Lock()
+	w.applyJobs(w.Now().UTC(), []Instance{in}, scans, in.Name)
+	w.mu.Unlock()
 	return w.endJob(b)
 }
 
@@ -513,6 +527,7 @@ func (w *Watcher) promotePoolJob(box, job string) {
 func (w *Watcher) settle(key string, j *dash.Job, before dash.Job) {
 	ended := j.State == dash.JobDone || j.State == dash.JobLost
 	if ended {
+		delete(w.died, key)
 		j.Usage = w.jobAggs[key].result()
 		delete(w.jobAggs, key)
 		r := record{Type: recJobEnd, Job: j}
@@ -652,6 +667,12 @@ func (w *Watcher) applyBoxes(now time.Time, ins []Instance, boxes map[string]das
 			delete(w.cpu, name)
 			delete(w.useMarks, name)
 			delete(w.repoOf, name)
+			delete(w.serviceTried, name)
+			for jobKey, sj := range w.started {
+				if sj.Box == name {
+					delete(w.started, jobKey)
+				}
+			}
 		}
 	}
 	w.boxes = boxes
@@ -690,46 +711,72 @@ func (w *Watcher) applyMachine(now time.Time, ins []Instance, proj Project, boxe
 		m.Config.GPUWhy = "device"
 	}
 	m.Config.GPU = m.Config.GPU && !blocked
-	for key, set := range map[string]*bool{"limits.cpu": &m.Config.Capped.CPU, "limits.memory": &m.Config.Capped.Memory,
-		"limits.instances": &m.Config.Capped.Instances, "limits.disk": &m.Config.Capped.Disk} {
-		*set = cfg[key] != ""
-	}
+	m.Config.Capped.CPU = cfg["limits.cpu"] != ""
+	m.Config.Capped.Memory = cfg["limits.memory"] != ""
+	m.Config.Capped.Instances = cfg["limits.instances"] != ""
+	m.Config.Capped.Disk = cfg["limits.disk"] != ""
 	if v := cfg[mode.ProjectTrayVersionKey]; v != "" {
-		var tv dash.Version
-		if json.Unmarshal([]byte(v), &tv) == nil && tv.Commit != "" {
-			if tv.Time != nil {
-				t := tv.Time.UTC()
-				tv.Time = &t
+		if v != w.trayVer {
+			w.trayVer = v
+			w.trayVerVal = nil
+			var tv dash.Version
+			if json.Unmarshal([]byte(v), &tv) == nil && tv.Commit != "" {
+				if tv.Time != nil {
+					t := tv.Time.UTC()
+					tv.Time = &t
+				}
+				w.traySince = now.UTC().Truncate(time.Second)
+				w.trayVerVal = &tv
 			}
-			// When the key took this value, so the page can tell a tray that updates within the
-			// hour from one that is stuck.
-			if v != w.trayVer {
-				w.trayVer, w.traySince = v, now.UTC().Truncate(time.Second)
-			}
+		}
+		if w.trayVerVal != nil {
+			tv := *w.trayVerVal
 			since := w.traySince
 			tv.Since = &since
 			m.Tray = &tv
 		}
+	} else {
+		w.trayVer, w.trayVerVal = "", nil
 	}
 	if v := cfg[ProjectNameKey]; v != "" {
 		m.Name = v
 	}
 	m.Updates = updateSetting(cfg)
 	if v := cfg[mode.ProjectModeRequestKey]; v != "" {
-		var r dash.ModeRequest
-		if json.Unmarshal([]byte(v), &r) == nil && r.Mode != "" {
+		if v != w.modeReqRaw {
+			w.modeReqRaw = v
+			w.modeReqVal = nil
+			var r dash.ModeRequest
+			if json.Unmarshal([]byte(v), &r) == nil && r.Mode != "" {
+				w.modeReqVal = &r
+			}
+		}
+		if w.modeReqVal != nil {
+			r := *w.modeReqVal
 			m.ModeRequested = &r
 		}
+	} else {
+		w.modeReqRaw, w.modeReqVal = "", nil
 	}
 	if t, err := time.Parse(time.RFC3339, cfg[mode.ProjectTraySeenKey]); err == nil {
 		t = t.UTC()
 		m.TrayLastSeen = &t
 	}
 	if v := cfg[mode.ProjectHostUsageKey]; v != "" {
-		var u dash.HostUsage
-		if json.Unmarshal([]byte(v), &u) == nil && u.MemTotal > 0 && u.CPUs > 0 {
+		if v != w.hostUsageRaw {
+			w.hostUsageRaw = v
+			w.hostUsageVal = nil
+			var u dash.HostUsage
+			if json.Unmarshal([]byte(v), &u) == nil && u.MemTotal > 0 && u.CPUs > 0 {
+				w.hostUsageVal = &u
+			}
+		}
+		if w.hostUsageVal != nil {
+			u := *w.hostUsageVal
 			m.Host = &u
 		}
+	} else {
+		w.hostUsageRaw, w.hostUsageVal = "", nil
 	}
 	// Which enforcer wrote the heartbeat. Values other than boxtray's are unknown.
 	switch e := cfg[mode.ProjectEnforcerKey]; e {
@@ -903,6 +950,10 @@ func (w *Watcher) Subscribe() (dash.State, <-chan dash.Event, func()) {
 // emit sends e to every subscriber; one whose buffer is full is dropped, and
 // its page starts over from state when it reconnects.
 func (w *Watcher) emit(e dash.Event) {
+	if len(w.subs) == 0 {
+		return
+	}
+	e = e.PreEncode()
 	for ch := range w.subs {
 		select {
 		case ch <- e:

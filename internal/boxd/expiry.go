@@ -18,9 +18,12 @@ import (
 const expiryScan = "# expiry scan\n" + jobrun.AliveFn + jobStateFn + `set -e
 if [ -e /work/.box ]; then
   cd /work/.box
+  declare -A seen_job
   for file in *.log *.pid *.exit; do
     [ -e "$file" ] || [ -L "$file" ] || continue
     job=${file%.*}
+    [ -n "${seen_job[$job]+x}" ] && continue
+    seen_job[$job]=1
     for f in "$job.log" "$job.pid" "$job.exit"; do
       if { [ -e "$f" ] || [ -L "$f" ]; } && [ ! -f "$f" ]; then exit 4; fi
     done
@@ -154,24 +157,24 @@ func (w *Watcher) reapInstance(ctx context.Context, selected Instance, dryRun bo
 	if busy, err := w.Incus.InstanceBusy(ctx, box); err != nil || busy {
 		return err
 	}
-	ins, err := w.Incus.Instances(ctx)
+	in, found, err := getInstance(ctx, w.Incus, box)
 	if err != nil {
 		return err
 	}
+	if !found {
+		return nil
+	}
 	selected.Config = maps.Clone(selected.Config)
 	selected.Config[jobrun.DirectEvictKey] = lease
-	for _, in := range ins {
-		if in.Name != box || !sameExpiryInstance(selected, in) {
-			continue
-		}
-		if ctx.Err() != nil || !jobrun.DeleteReserved(in.Config, w.Now()) {
-			return nil
-		}
-		w.logf("reaper: deleting %s (expired %s)", box, raw)
-		_, err := w.Incus.CLI(ctx, "", "delete", box, "--force")
-		return err
+	if !sameExpiryInstance(selected, in) {
+		return nil
 	}
-	return nil
+	if ctx.Err() != nil || !jobrun.DeleteReserved(in.Config, w.Now()) {
+		return nil
+	}
+	w.logf("reaper: deleting %s (expired %s)", box, raw)
+	_, err = w.Incus.CLI(ctx, "", "delete", box, "--force")
+	return err
 }
 
 func sameExpiryInstance(a, b Instance) bool {

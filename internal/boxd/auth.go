@@ -4,12 +4,18 @@
 package boxd
 
 import (
+	"bytes"
+	"compress/gzip"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/a-Fig/agent-box/internal/controller"
 	"github.com/a-Fig/agent-box/internal/dash"
@@ -186,10 +192,62 @@ func writeError(w http.ResponseWriter, status int, code, msg string) {
 	writeJSON(w, status, dash.ErrorBody{Error: msg, Code: code})
 }
 
+var gzipWriterPool = sync.Pool{
+	New: func() any {
+		gw, _ := gzip.NewWriterLevel(nil, gzip.BestSpeed)
+		return gw
+	},
+}
+
 func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	json.NewEncoder(w).Encode(v)
+}
+
+// writeJSONReq serializes v as JSON with ETag/If-None-Match (304 Not Modified)
+// and optional gzip compression when the client advertises Accept-Encoding: gzip.
+func writeJSONReq(w http.ResponseWriter, r *http.Request, status int, v any) {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		writeJSON(w, status, v)
+		return
+	}
+	raw = append(raw, '\n')
+	h := w.Header()
+	if status == http.StatusOK && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
+		sum := sha256.Sum256(raw)
+		etag := `"` + hex.EncodeToString(sum[:8]) + `"`
+		h.Set("ETag", etag)
+		h.Set("Vary", "Accept-Encoding")
+		if inm := r.Header.Get("If-None-Match"); inm == etag || inm == "W/"+etag || inm == "*" {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+	}
+	h.Set("Content-Type", "application/json")
+	if len(raw) >= 512 && strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {
+		var buf bytes.Buffer
+		gw := gzipWriterPool.Get().(*gzip.Writer)
+		gw.Reset(&buf)
+		_, werr := gw.Write(raw)
+		cerr := gw.Close()
+		gzipWriterPool.Put(gw)
+		if werr == nil && cerr == nil && buf.Len() < len(raw) {
+			h.Set("Content-Encoding", "gzip")
+			h.Set("Content-Length", strconv.Itoa(buf.Len()))
+			w.WriteHeader(status)
+			if r.Method != http.MethodHead {
+				_, _ = w.Write(buf.Bytes())
+			}
+			return
+		}
+	}
+	h.Set("Content-Length", strconv.Itoa(len(raw)))
+	w.WriteHeader(status)
+	if r.Method != http.MethodHead {
+		_, _ = w.Write(raw)
+	}
 }
 
 // SecurityHeaders sets the page's strict CSP on every answer, the API's too

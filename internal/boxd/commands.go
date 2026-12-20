@@ -73,7 +73,7 @@ func allowedCommand(method, path string) (string, bool) {
 				out[i] = v
 			case "{job}":
 				v, err := url.PathUnescape(segs[i])
-				ok = err == nil && validJob.MatchString(v)
+				ok = err == nil && isValidJob(v)
 				out[i] = v
 			case "{key}":
 				v, err := url.PathUnescape(segs[i])

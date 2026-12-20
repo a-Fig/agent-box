@@ -46,6 +46,14 @@ func (c *Client) PutState(ctx context.Context, id string, req PutStateRequest) e
 	if err != nil {
 		return fmt.Errorf("controller: encode put state: %w", err)
 	}
+	return c.PutStateRaw(ctx, id, body)
+}
+
+// PutStateRaw sends an already-marshaled PutStateRequest body to PUT /v1/hosts/{id}/state.
+func (c *Client) PutStateRaw(ctx context.Context, id string, body []byte) error {
+	if id == "" {
+		return errors.New("controller: host id is required")
+	}
 	return c.doJSON(ctx, http.MethodPut, "/v1/hosts/"+url.PathEscape(id)+"/state", true, body, nil)
 }
 

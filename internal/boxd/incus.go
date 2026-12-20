@@ -98,20 +98,60 @@ func (e *ExitError) Error() string {
 // the incus command: exec over REST needs a WebSocket client, which the
 // standard library doesn't have (docs/ui.md, "Watching Incus").
 type Socket struct {
-	Path   string // /var/lib/incus/unix.socket
-	Proj   string // the project, agents
-	client *http.Client
+	Path         string // /var/lib/incus/unix.socket
+	Proj         string // the project, agents
+	client       *http.Client
+	streamClient *http.Client
+}
+
+// singleInstanceIncus is implemented by Socket so single-box lookups can use
+// GET /1.0/instances/{name} instead of listing all instances with recursion=2.
+type singleInstanceIncus interface {
+	Instance(ctx context.Context, name string) (Instance, bool, error)
+}
+
+func getInstance(ctx context.Context, inc Incus, name string) (Instance, bool, error) {
+	if s, ok := inc.(singleInstanceIncus); ok {
+		return s.Instance(ctx, name)
+	}
+	ins, err := inc.Instances(ctx)
+	if err != nil {
+		return Instance{}, false, err
+	}
+	for _, in := range ins {
+		if in.Name == name {
+			return in, true, nil
+		}
+	}
+	return Instance{}, false, nil
+}
+
+func drainAndClose(r io.ReadCloser) {
+	if r == nil {
+		return
+	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(r, 64<<10))
+	_ = r.Close()
 }
 
 // NewSocket makes a client for the socket at path.
 func NewSocket(path, project string) *Socket {
-	return &Socket{Path: path, Proj: project, client: &http.Client{
-		Timeout: 10 * time.Second,
-		Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+	tr := &http.Transport{
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 			var d net.Dialer
 			return d.DialContext(ctx, "unix", path)
-		}},
-	}}
+		},
+		MaxIdleConns:        32,
+		MaxIdleConnsPerHost: 16,
+		IdleConnTimeout:     90 * time.Second,
+		DisableCompression:  true,
+	}
+	return &Socket{
+		Path:         path,
+		Proj:         project,
+		client:       &http.Client{Timeout: 10 * time.Second, Transport: tr},
+		streamClient: &http.Client{Transport: tr},
+	}
 }
 
 func (s *Socket) get(ctx context.Context, path string, out any) error {
@@ -123,18 +163,48 @@ func (s *Socket) get(ctx context.Context, path string, out any) error {
 	if err != nil {
 		return err
 	}
-	defer resp.Body.Close()
-	var env struct {
-		Error    string          `json:"error"`
-		Metadata json.RawMessage `json:"metadata"`
+	defer drainAndClose(resp.Body)
+	if resp.StatusCode != http.StatusOK {
+		var errEnv struct {
+			Error string `json:"error"`
+		}
+		_ = json.NewDecoder(resp.Body).Decode(&errEnv)
+		return fmt.Errorf("incus %s: %s: %s", path, resp.Status, errEnv.Error)
 	}
+	env := struct {
+		Metadata any `json:"metadata"`
+	}{Metadata: out}
 	if err := json.NewDecoder(resp.Body).Decode(&env); err != nil {
 		return fmt.Errorf("incus %s: %w", path, err)
 	}
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("incus %s: %s: %s", path, resp.Status, env.Error)
+	return nil
+}
+
+func (s *Socket) Instance(ctx context.Context, name string) (Instance, bool, error) {
+	path := "/1.0/instances/" + url.PathEscape(name) + "?recursion=1&project=" + url.QueryEscape(s.Proj)
+	req, err := http.NewRequestWithContext(ctx, "GET", "http://incus"+path, nil)
+	if err != nil {
+		return Instance{}, false, err
 	}
-	return json.Unmarshal(env.Metadata, out)
+	resp, err := s.client.Do(req)
+	if err != nil {
+		return Instance{}, false, err
+	}
+	defer drainAndClose(resp.Body)
+	if resp.StatusCode == http.StatusNotFound {
+		return Instance{}, false, nil
+	}
+	var env struct {
+		Error    string   `json:"error"`
+		Metadata Instance `json:"metadata"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&env); err != nil {
+		return Instance{}, false, fmt.Errorf("incus %s: %w", path, err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		return Instance{}, false, fmt.Errorf("incus %s: %s: %s", path, resp.Status, env.Error)
+	}
+	return env.Metadata, true, nil
 }
 
 func (s *Socket) Instances(ctx context.Context) ([]Instance, error) {
@@ -217,7 +287,7 @@ func (s *Socket) CacheUsage(ctx context.Context) (used, total int64, ok bool, er
 	if err != nil {
 		return 0, 0, false, err
 	}
-	defer resp.Body.Close()
+	defer drainAndClose(resp.Body)
 	if resp.StatusCode == http.StatusNotFound {
 		return 0, 0, false, nil
 	}
@@ -280,7 +350,7 @@ func (s *Socket) SetConfigIf(ctx context.Context, name string, decide func(Insta
 			Metadata Instance `json:"metadata"`
 		}
 		derr := json.NewDecoder(resp.Body).Decode(&env)
-		resp.Body.Close()
+		drainAndClose(resp.Body)
 		switch {
 		case resp.StatusCode == http.StatusNotFound:
 			return nil
@@ -312,7 +382,7 @@ func (s *Socket) SetConfigIf(ctx context.Context, name string, decide func(Insta
 			Error string `json:"error"`
 		}
 		json.NewDecoder(presp.Body).Decode(&penv)
-		presp.Body.Close()
+		drainAndClose(presp.Body)
 		switch presp.StatusCode {
 		case http.StatusOK:
 			wrote = true

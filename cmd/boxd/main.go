@@ -172,6 +172,7 @@ func main() {
 		Addr:              cfg.Listen,
 		Handler:           boxd.SecurityHeaders(boxd.WithManager(manager, api)),
 		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       90 * time.Second,
 	}
 	go func() {
 		<-ctx.Done()
@@ -204,15 +205,23 @@ func wslMemory() int64 {
 	}
 	defer f.Close()
 	var total, free int64
+	var gotTotal, gotFree bool
 	sc := bufio.NewScanner(f)
 	for sc.Scan() {
-		k, v, _ := strings.Cut(sc.Text(), ":")
+		line := sc.Text()
+		if !strings.HasPrefix(line, "MemTotal:") && !strings.HasPrefix(line, "MemFree:") {
+			continue
+		}
+		k, v, _ := strings.Cut(line, ":")
 		n, _ := strconv.ParseInt(strings.TrimSuffix(strings.TrimSpace(v), " kB"), 10, 64)
 		switch k {
 		case "MemTotal":
-			total = n << 10
+			total, gotTotal = n<<10, true
 		case "MemFree":
-			free = n << 10
+			free, gotFree = n<<10, true
+		}
+		if gotTotal && gotFree {
+			break
 		}
 	}
 	return total - free
