@@ -198,8 +198,11 @@ func (l jobLookup) stoppedPage(ctx context.Context, j dash.Job, offset, limit in
 		}
 		data = string(b)
 	}
-	want := min(limit, max(0, chunk.LogBytes-offset))
-	if int64(len(data)) != want || chunk.Offset != offset+want || chunk.EOF != (chunk.Offset >= chunk.LogBytes) {
+	// A copy boxd kept of a long log starts at its last 16MiB, so a page asked for before that
+	// starts where the copy does (#258).
+	from := chunk.Offset - int64(len(data))
+	want := min(limit, max(0, chunk.LogBytes-from))
+	if from < offset || int64(len(data)) != want || chunk.EOF != (chunk.Offset >= chunk.LogBytes) {
 		return Page{}, false
 	}
 	info := JobInfo{Job: l.id.ID, Box: j.Box, Host: l.host, State: jobDone, Code: j.Exit, Started: j.StartedAt, LogBytes: chunk.LogBytes}
@@ -217,7 +220,7 @@ func (l jobLookup) stoppedPage(ctx context.Context, j dash.Job, offset, limit in
 	if source == nil {
 		source = l.app.savedJobSource(l.id)
 	}
-	return Page{JobInfo: info, Source: source, Offset: offset, NextOffset: chunk.Offset, More: !chunk.EOF, Text: data}, true
+	return Page{JobInfo: info, Source: source, Offset: from, NextOffset: chunk.Offset, More: !chunk.EOF, Text: data}, true
 }
 
 // keptLogPage is a page of the log's end that box kept on the laptop when it
