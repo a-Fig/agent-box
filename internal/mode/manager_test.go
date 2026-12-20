@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -129,6 +131,20 @@ func (f *fake) ProjectConfig(_ context.Context, k string) (string, error) {
 		return "", errors.New("boom")
 	}
 	return f.project[k], nil
+}
+func (f *fake) ProjectConfigs(context.Context) (map[string]string, error) {
+	if f.failOn == "project get" {
+		return nil, errors.New("boom")
+	}
+	return maps.Clone(f.project), nil
+}
+func (f *fake) SetProjectConfigs(ctx context.Context, kv map[string]string) error {
+	for _, k := range slices.Sorted(maps.Keys(kv)) {
+		if err := f.SetProjectConfig(ctx, k, kv[k]); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 func (f *fake) SetProjectConfig(_ context.Context, k, v string) error {
 	if (k == MemoryCapKey || k == CPUCapKey) && !f.logCap {
@@ -584,6 +600,7 @@ func TestCLIArgs(t *testing.T) {
 	c.SetInstanceConfig(ctx, "a", "limits.cpu", "2")
 	c.SetProjectConfig(ctx, ProjectModeKey, "full")
 	c.ProjectConfig(ctx, MemoryCapKey)
+	c.SetProjectConfigs(ctx, map[string]string{ProjectTraySeenKey: "t", ProjectEnforcerKey: "tray"})
 	want := [][]string{
 		{"list", "--project", "agents", "--format", "json"},
 		{"pause", "a", "--project", "agents"},
@@ -592,9 +609,64 @@ func TestCLIArgs(t *testing.T) {
 		{"config", "set", "a", "limits.cpu=2", "--project", "agents"},
 		{"project", "set", "agents", "user.agent-box.mode=full"},
 		{"project", "get", "agents", "limits.memory"},
+		{"project", "set", "agents", "user.agent-box.enforcer=tray", "user.agent-box.tray-seen=t"},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %q\nwant %q", got, want)
+	}
+}
+
+func TestCLIProjectConfigs(t *testing.T) {
+	out := `[{"name":"default","config":{"limits.cpu":"1"}},{"name":"agents","config":{"limits.cpu":"12","user.agent-box.mode":"shared"}}]`
+	c := CLI{Run: func(_ context.Context, args ...string) ([]byte, error) {
+		if !reflect.DeepEqual(args, []string{"project", "list", "--format", "json"}) {
+			t.Fatalf("args %q", args)
+		}
+		return []byte(out), nil
+	}}
+	cfg, err := c.ProjectConfigs(context.Background())
+	if err != nil || cfg[CPUCapKey] != "12" || cfg[ProjectModeKey] != "shared" || len(cfg) != 2 {
+		t.Fatalf("cfg %v, %v", cfg, err)
+	}
+	out = `[{"name":"agents"}]`
+	if cfg, err := c.ProjectConfigs(context.Background()); err != nil || cfg == nil || len(cfg) != 0 {
+		t.Fatalf("no keys: %v, %v", cfg, err)
+	}
+	out = `[{"name":"default"}]`
+	if _, err := c.ProjectConfigs(context.Background()); err == nil {
+		t.Fatal("no agents project: no error")
+	}
+}
+
+// A settled tick makes two incus calls (wsl.exe spawns on Windows): one read
+// of the project's config for the handshake, the label recheck and both caps,
+// and the instance list. Each of those reads used to be a call of its own.
+func TestSettledTickCallsIncusTwice(t *testing.T) {
+	proj := `[{"name":"agents","config":{"limits.memory":"12GiB","limits.cpu":"12","user.agent-box.mode":"shared"}}]`
+	ins := `[{"name":"a","status":"Running","last_used_at":"2026-11-25T06:50:46Z","config":{"limits.cpu":"4","limits.cpu.priority":"0"}}]`
+	var calls []string
+	c := CLI{Run: func(_ context.Context, args ...string) ([]byte, error) {
+		calls = append(calls, strings.Join(args, " "))
+		switch {
+		case args[0] == "list":
+			return []byte(ins), nil
+		case args[0] == "project" && args[1] == "list":
+			return []byte(proj), nil
+		}
+		return nil, nil
+	}}
+	m := New(c, Shared)
+	m.Handshake = true
+	m.SetChosenAt(Shared, t0.Add(-time.Hour))
+	tick(m, 0) // stores the pick and the label
+	for i := 1; i <= 12; i++ {
+		calls = nil
+		if st := tick(m, time.Duration(i)*5*time.Second); st.Err != nil {
+			t.Fatalf("tick %d: %v", i, st.Err)
+		}
+		if want := []string{"project list --format json", "list --project agents --format json"}; !reflect.DeepEqual(calls, want) {
+			t.Fatalf("tick %d calls %q, want %q", i, calls, want)
+		}
 	}
 }
 

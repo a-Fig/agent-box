@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"errors"
+	"maps"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -15,8 +17,19 @@ import (
 // recIncus records the project keys written to it.
 type recIncus struct {
 	noIncus
-	mu   sync.Mutex
-	sets []string // "key=value", in order
+	mu    sync.Mutex
+	sets  []string // "key=value", in order (sorted within one SetProjectConfigs)
+	multi int      // SetProjectConfigs calls
+}
+
+func (r *recIncus) SetProjectConfigs(_ context.Context, kv map[string]string) error {
+	r.mu.Lock()
+	r.multi++
+	for _, k := range slices.Sorted(maps.Keys(kv)) {
+		r.sets = append(r.sets, k+"="+kv[k])
+	}
+	r.mu.Unlock()
+	return nil
 }
 
 func (r *recIncus) SetProjectConfig(_ context.Context, k, v string) error {
@@ -62,12 +75,12 @@ func TestHeartbeatThrottlesAndNamesTheEnforcer(t *testing.T) {
 	hb.beat(context.Background(), t0.Add(29*time.Second))
 	hb.beat(context.Background(), t0.Add(30*time.Second))
 	want := []string{
-		"user.agent-box.tray-version=" + hb.build,
 		"user.agent-box.enforcer=headless", "user.agent-box.tray-seen=2026-11-25T03:00:00Z",
+		"user.agent-box.tray-version=" + hb.build,
 		"user.agent-box.enforcer=headless", "user.agent-box.tray-seen=2026-11-25T03:00:30Z",
 	}
 	got := inc.snapshot()
-	if len(got) != len(want) {
+	if len(got) != len(want) || inc.multi != 2 { // one incus call per beat
 		t.Fatalf("writes = %v", got)
 	}
 	for i := range want {

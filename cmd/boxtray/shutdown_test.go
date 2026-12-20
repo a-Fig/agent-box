@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -339,8 +340,15 @@ type keyIncus struct {
 func (k *keyIncus) ProjectConfig(_ context.Context, key string) (string, error) {
 	return k.keys[key], nil
 }
+func (k *keyIncus) ProjectConfigs(context.Context) (map[string]string, error) {
+	return maps.Clone(k.keys), nil
+}
 func (k *keyIncus) SetProjectConfig(_ context.Context, key, v string) error {
 	k.keys[key] = v
+	return nil
+}
+func (k *keyIncus) SetProjectConfigs(_ context.Context, kv map[string]string) error {
+	maps.Copy(k.keys, kv)
 	return nil
 }
 

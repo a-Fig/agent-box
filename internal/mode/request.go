@@ -79,13 +79,14 @@ func (m *Manager) adoptNewer(c Mode, at time.Time, orEqual bool) bool {
 // handshake runs at the start of a Tick when Handshake is set. It first syncs
 // the chosen mode with the project (until that has worked the Tick applies
 // nothing: see Synced), then publishes a pick made here, then applies a
-// pending request. Every step that fails is retried next tick.
-func (m *Manager) handshake(ctx context.Context, now time.Time) (errs []error) {
+// pending request. Every step that fails is retried next tick. proj is the
+// project's config as the tick read it, perr the error if that read failed.
+func (m *Manager) handshake(ctx context.Context, now time.Time, proj map[string]string, perr error) (errs []error) {
 	if !m.chosenSynced {
-		cur, err := m.Incus.ProjectConfig(ctx, ProjectChosenKey)
-		if err != nil {
-			return []error{err}
+		if perr != nil {
+			return []error{perr}
 		}
+		cur := proj[ProjectChosenKey]
 		var v chosenValue
 		if json.Unmarshal([]byte(cur), &v) != nil {
 			v = chosenValue{}
@@ -115,10 +116,10 @@ func (m *Manager) handshake(ctx context.Context, now time.Time) (errs []error) {
 	if err := m.publishChosen(ctx); err != nil {
 		errs = append(errs, err)
 	}
-	raw, err := m.Incus.ProjectConfig(ctx, ProjectModeRequestKey)
-	if err != nil {
-		return append(errs, err)
+	if perr != nil {
+		return append(errs, perr)
 	}
+	raw := proj[ProjectModeRequestKey]
 	if raw == "" {
 		return errs
 	}
