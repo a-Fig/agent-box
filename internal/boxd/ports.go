@@ -62,15 +62,14 @@ type Ports struct {
 	live   map[string]applied // box -> what answers on the tailnet for it now
 
 	// Only Sync's goroutine uses the rest.
-	loaded    bool
-	state     portState
-	open      map[int]*http.Server // public port -> its loopback listener
-	served    map[int]serveKind    // public ports `tailscale serve` has
-	cleaned   bool                 // the serve entries an earlier boxd left were read
-	old       map[int]bool         // those entries, until each is turned off
-	unsaved   bool                 // the last write of File failed
-	said      map[string]string    // what was last logged per box or port, so a failure is logged once
-	transport *http.Transport      // shared across all published port reverse proxies
+	loaded  bool
+	state   portState
+	open    map[int]*http.Server // public port -> its loopback listener
+	served  map[int]serveKind    // public ports `tailscale serve` has
+	cleaned bool                 // the serve entries an earlier boxd left were read
+	old     map[int]bool         // those entries, until each is turned off
+	unsaved bool                 // the last write of File failed
+	said    map[string]string    // what was last logged per box or port, so a failure is logged once
 }
 
 // portState is File.
@@ -225,17 +224,11 @@ func (p *Ports) Sync(ctx context.Context, ins []Instance) {
 	// Where each port forwards now. A route that changed or went is cut first,
 	// before anything slower.
 	boxOf, targets, want := map[int]string{}, map[int]string{}, map[int]applied{}
-	var cachedNets, cachedLocals []net.Addr
-	addrsLoaded := false
 	for name, o := range p.state.Boxes {
 		in := asking[name]
 		boxOf[o.Port], targets[o.Port], want[o.Port] = name, "", applied{o.Port, BoxPort(in.Config), o.Created}
 		if in.Status == "Running" {
-			if !addrsLoaded {
-				cachedNets, cachedLocals = p.loadHostNets()
-				addrsLoaded = true
-			}
-			if addr := p.boxAddrWith(in, cachedNets, cachedLocals); addr != "" {
+			if addr := p.boxAddr(in); addr != "" {
 				targets[o.Port] = net.JoinHostPort(addr, strconv.Itoa(BoxPort(in.Config)))
 			}
 		}
@@ -350,7 +343,7 @@ func (p *Ports) Sync(ctx context.Context, ins []Instance) {
 				p.say(strconv.Itoa(pub), "boxd: ports: %v", err)
 				continue
 			}
-			srv := &http.Server{Handler: Owners(p.Owners, p.proxy(pub)), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 90 * time.Second}
+			srv := &http.Server{Handler: Owners(p.Owners, p.proxy(pub)), ReadHeaderTimeout: 10 * time.Second}
 			p.open[pub] = srv
 			go srv.Serve(ln)
 		}
@@ -414,7 +407,10 @@ func (p *Ports) save() error {
 // the host's is used. Forwarding anywhere else would reach what the host can
 // and a box can't; inside the subnet are only boxes, which reach each other
 // already.
-func (p *Ports) loadHostNets() (nets, locals []net.Addr) {
+func (p *Ports) boxAddr(in Instance) string {
+	if in.State == nil {
+		return ""
+	}
 	bridgeAddrs := p.BridgeAddrs
 	if bridgeAddrs == nil {
 		bridgeAddrs = func() ([]net.Addr, error) {
@@ -428,30 +424,18 @@ func (p *Ports) loadHostNets() (nets, locals []net.Addr) {
 	nets, err := bridgeAddrs()
 	if err != nil {
 		p.say("bridge", "boxd: ports: %s: %v", bridge, err)
-		return nil, nil
+		return ""
 	}
 	hostAddrs := p.HostAddrs
 	if hostAddrs == nil {
 		hostAddrs = net.InterfaceAddrs
 	}
-	locals, err = hostAddrs()
+	locals, err := hostAddrs()
 	if err != nil {
 		p.say("host-addrs", "boxd: ports: host addresses: %v", err)
-		return nil, nil
-	}
-	locals = append(slices.Clone(nets), locals...)
-	return nets, locals
-}
-
-func (p *Ports) boxAddr(in Instance) string {
-	nets, locals := p.loadHostNets()
-	return p.boxAddrWith(in, nets, locals)
-}
-
-func (p *Ports) boxAddrWith(in Instance, nets, locals []net.Addr) string {
-	if in.State == nil || len(nets) == 0 {
 		return ""
 	}
+	locals = append(slices.Clone(nets), locals...)
 	for _, a := range in.State.Network["eth0"].Addresses {
 		ip := net.ParseIP(a.Address)
 		if a.Family != "inet" || ip.To4() == nil {
@@ -483,14 +467,6 @@ func (p *Ports) boxAddrWith(in Instance, nets, locals []net.Addr) string {
 // that check it accept (GitHub Codespaces forwards the same way); the name
 // the caller used is in X-Forwarded-Host.
 func (p *Ports) proxy(pub int) http.Handler {
-	if p.transport == nil {
-		p.transport = &http.Transport{
-			DialContext:         (&net.Dialer{Timeout: 5 * time.Second}).DialContext,
-			MaxIdleConns:        32,
-			MaxIdleConnsPerHost: 8,
-			IdleConnTimeout:     time.Minute,
-		}
-	}
 	rp := &httputil.ReverseProxy{
 		Rewrite: func(r *httputil.ProxyRequest) {
 			target := r.Out.Context().Value(targetKey{}).(string)
@@ -505,7 +481,11 @@ func (p *Ports) proxy(pub int) http.Handler {
 				}
 			}
 		},
-		Transport: p.transport,
+		Transport: &http.Transport{
+			DialContext:         (&net.Dialer{Timeout: 5 * time.Second}).DialContext,
+			MaxIdleConnsPerHost: 8,
+			IdleConnTimeout:     time.Minute,
+		},
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
 			http.Error(w, "the box isn't answering on its published port", http.StatusBadGateway)
 		},

@@ -42,6 +42,7 @@ type queued struct {
 	CheckOrigin bool              `json:"checkOrigin,omitempty"`
 	OriginKey   string            `json:"originKey,omitempty"`
 	User        bool              `json:"user,omitempty"` // run the command as ubuntu (#317)
+	Keep        []string          `json:"keep,omitempty"` // paths to keep after the box goes (#258)
 	QueuedAt    time.Time         `json:"queuedAt"`
 	Order       int64             `json:"order"` // lower starts first; front moves a job below the rest
 	Bytes       int64             `json:"bytes"` // the bundle's size
@@ -85,7 +86,7 @@ func OpenQueue(dir string) (*Queue, error) {
 	for _, f := range files {
 		b, err := os.ReadFile(f)
 		var it queued
-		if err != nil || json.Unmarshal(b, &it) != nil || !isValidJob(it.Job) {
+		if err != nil || json.Unmarshal(b, &it) != nil || !validJob.MatchString(it.Job) {
 			os.Remove(f)
 			continue
 		}
@@ -222,7 +223,7 @@ func (q *Queue) stageBundle(r dash.QueueRequest, body io.Reader, now time.Time) 
 	now = now.UTC()
 	it := &queued{Box: r.Box, New: r.New, Size: r.Size, GPU: r.GPU, Checkout: r.Checkout, Ref: r.Ref,
 		Command: r.Command, Env: r.Env, Timeout: r.Timeout, Meta: r.Meta,
-		CheckOrigin: r.CheckOrigin, OriginKey: r.OriginKey, User: r.User, QueuedAt: now}
+		CheckOrigin: r.CheckOrigin, OriginKey: r.OriginKey, User: r.User, Keep: r.Keep, QueuedAt: now}
 	it.ID = now.Format("20060102-150405") + "-" + randHex(2)
 
 	q.mu.Lock()
@@ -356,13 +357,6 @@ func (q *Queue) Front(job string) bool {
 	return true
 }
 
-func queueOrder(a, b *queued) int {
-	if a.Order != b.Order {
-		return int(a.Order - b.Order)
-	}
-	return strings.Compare(a.Job, b.Job)
-}
-
 // list is the waiting jobs in their order. The pointers are the store's;
 // callers hold no lock, so they read only fields that don't change, and
 // Starting through startMark.
@@ -373,7 +367,12 @@ func (q *Queue) list() []*queued {
 	for _, it := range q.items {
 		out = append(out, it)
 	}
-	slices.SortFunc(out, queueOrder)
+	slices.SortFunc(out, func(a, b *queued) int {
+		if a.Order != b.Order {
+			return int(a.Order - b.Order)
+		}
+		return strings.Compare(a.Job, b.Job)
+	})
 	return out
 }
 
@@ -462,24 +461,12 @@ func (q *Queue) isStarting(it *queued) bool {
 // StartingFor returns the queued jobs for box that a start has begun for:
 // the ones deleting the box would interrupt (#247).
 func (q *Queue) StartingFor(box string) []dash.Job {
-	q.mu.Lock()
-	var items []*queued
-	for _, it := range q.items {
-		if it.Box == box && (it.Starting != nil || it.starting) {
-			items = append(items, it)
-		}
-	}
-	if len(items) > 1 {
-		slices.SortFunc(items, queueOrder)
-	}
 	var out []dash.Job
-	if len(items) > 0 {
-		out = make([]dash.Job, len(items))
-		for i, it := range items {
-			out[i] = it.view
+	for _, it := range q.list() {
+		if it.Box == box && (q.startMark(it) != nil || q.isStarting(it)) {
+			out = append(out, viewOf(it))
 		}
 	}
-	q.mu.Unlock()
 	return out
 }
 

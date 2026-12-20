@@ -51,9 +51,6 @@ func (w *Watcher) coolIdleBoxes(ctx context.Context) {
 	maps.DeleteFunc(w.idleSkips, func(box, _ string) bool {
 		return !slices.ContainsFunc(idle, func(c idleBox) bool { return c.in.Name == box })
 	})
-	maps.DeleteFunc(w.idleNextTry, func(box string, _ time.Time) bool {
-		return !slices.ContainsFunc(idle, func(c idleBox) bool { return c.in.Name == box })
-	})
 
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
@@ -64,11 +61,6 @@ func (w *Watcher) coolIdleBoxes(ctx context.Context) {
 		return strings.Compare(a.in.Name, b.in.Name)
 	})
 	for _, candidate := range idle {
-		if w.idleRetryAfter > 0 {
-			if next, ok := w.idleNextTry[candidate.in.Name]; ok && now.Before(next) {
-				continue
-			}
-		}
 		if ctx.Err() != nil || w.stopIdleBox(ctx, candidate) {
 			return
 		}
@@ -126,7 +118,7 @@ func (w *Watcher) finishedIdleJob(in Instance) (dash.Job, bool) {
 	}
 	j, found := w.Hist.LastEnded(in)
 	return j, found && (j.State == dash.JobLost || j.Exit != nil) && j.EndedAt != nil &&
-		j.BoxUID != "" && ranOnInstance(j, in) && isValidJob(j.Box+"."+j.ID)
+		j.BoxUID != "" && ranOnInstance(j, in) && validJob.MatchString(j.Box+"."+j.ID)
 }
 
 // stopIdleBox says whether it issued a stop, even if the outcome is
@@ -187,14 +179,17 @@ func (w *Watcher) stopIdleBox(ctx context.Context, c idleBox) bool {
 	} else if busy {
 		return w.skipIdleStop(box, "an Incus operation is open on it")
 	}
-	in, found, err := getInstance(ctx, w.Incus, box)
+	ins, err := w.Incus.Instances(ctx)
 	if err == nil {
 		err = ctx.Err()
 	}
 	if err != nil {
 		return w.skipIdleStop(box, "reading it again: "+err.Error())
 	}
-	if found && boxUID(in) == boxUID(c.in) && in.Config[jobrun.ThrowawayStopKey] == token {
+	for _, in := range ins {
+		if in.Name != box || boxUID(in) != boxUID(c.in) || in.Config[jobrun.ThrowawayStopKey] != token {
+			continue
+		}
 		j, ok := w.idleStopJob(in, w.Now())
 		w.mu.Lock()
 		busy := w.boxBusy(box, "")
@@ -217,12 +212,6 @@ func (w *Watcher) stopIdleBox(ctx context.Context, c idleBox) bool {
 // stopIdleBox. Each poll tries again, so it logs a box's reason only when it
 // changes.
 func (w *Watcher) skipIdleStop(box, why string) bool {
-	if w.idleRetryAfter > 0 {
-		if w.idleNextTry == nil {
-			w.idleNextTry = map[string]time.Time{}
-		}
-		w.idleNextTry[box] = w.Now().Add(w.idleRetryAfter)
-	}
 	if w.idleSkips[box] != why {
 		if w.idleSkips == nil {
 			w.idleSkips = map[string]string{}

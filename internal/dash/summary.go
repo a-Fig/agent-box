@@ -107,7 +107,7 @@ func runTimes(ds []float64) RunTimes {
 	if len(ds) == 0 {
 		return RunTimes{}
 	}
-	slices.Sort(ds)
+	ds = slices.Sorted(slices.Values(ds))
 	total := 0.0
 	for _, d := range ds {
 		total += d
@@ -118,45 +118,38 @@ func runTimes(ds []float64) RunTimes {
 		P90: r(percentile(ds, 90)), P99: r(percentile(ds, 99)), Max: r(ds[len(ds)-1])}
 }
 
-// isFinishedInRange reports whether j passed or failed and started from start to upto.
-func isFinishedInRange(j *Job, start, upto time.Time) (string, bool) {
-	r := j.Result()
-	if (r == ResultPass || r == ResultFail) && j.EndedAt != nil && !j.EndedAt.Before(j.StartedAt) &&
-		!j.StartedAt.Before(start) && !j.StartedAt.After(upto) {
-		return r, true
+// finished is the jobs that passed or failed and started from start to upto.
+func finished(jobs []Job, start, upto time.Time) []Job {
+	var out []Job
+	for _, j := range jobs {
+		r := j.Result()
+		if (r == ResultPass || r == ResultFail) && j.EndedAt != nil && !j.EndedAt.Before(j.StartedAt) &&
+			!j.StartedAt.Before(start) && !j.StartedAt.After(upto) {
+			out = append(out, j)
+		}
 	}
-	return "", false
+	return out
 }
 
 // RunTimesOf is the run times of the jobs that started from start to upto.
 func RunTimesOf(jobs []Job, start, upto time.Time) RunTimeSet {
-	all := make([]float64, 0, len(jobs))
-	byResult := make(map[string][]float64, 2)
-	bySize := make(map[string][]float64, 4)
-	byRepo := make(map[string][]float64)
-	byKind := make(map[string][]float64)
-	for i := range jobs {
-		j := &jobs[i]
-		r, ok := isFinishedInRange(j, start, upto)
-		if !ok {
-			continue
-		}
+	var all []float64
+	by := [4]map[string][]float64{{}, {}, {}, {}}
+	for _, j := range finished(jobs, start, upto) {
 		d := j.EndedAt.Sub(j.StartedAt).Seconds()
 		all = append(all, d)
-		byResult[r] = append(byResult[r], d)
-		bySize[j.Size] = append(bySize[j.Size], d)
-		repo := RepoShort(j.Repo)
-		byRepo[repo] = append(byRepo[repo], d)
-		byKind[j.Kind] = append(byKind[j.Kind], d)
+		for i, k := range []string{j.Result(), j.Size, RepoShort(j.Repo), j.Kind} {
+			by[i][k] = append(by[i][k], d)
+		}
 	}
 	split := func(m map[string][]float64) map[string]RunTimes {
-		out := make(map[string]RunTimes, len(m))
+		out := map[string]RunTimes{}
 		for k, ds := range m {
 			out[k] = runTimes(ds)
 		}
 		return out
 	}
-	return RunTimeSet{All: runTimes(all), ByResult: split(byResult), BySize: split(bySize), ByRepo: split(byRepo), ByKind: split(byKind)}
+	return RunTimeSet{All: runTimes(all), ByResult: split(by[0]), BySize: split(by[1]), ByRepo: split(by[2]), ByKind: split(by[3])}
 }
 
 // RepoShort is a repo's last path element without .git, as the page names it.
@@ -176,87 +169,63 @@ func readThrough(secs, took float64) bool {
 // the sizes that had such jobs with a Usage.
 func SizeUseOf(jobs []Job, sizes []SizeSpec, start, upto time.Time) []SizeUse {
 	out := []SizeUse{}
-	if len(sizes) == 0 {
-		return out
-	}
-	type sizeAcc struct {
-		u       SizeUse
-		sz      SizeSpec
-		smaller *SizeSpec
-		cpu     []float64
-		mem     []float64
-	}
-	accs := make([]sizeAcc, len(sizes))
-	byName := make(map[string]int, len(sizes))
+	fin := finished(jobs, start, upto)
 	for i, sz := range sizes {
-		accs[i].u.Size = sz.Name
-		accs[i].sz = sz
+		u := SizeUse{Size: sz.Name}
+		var smaller *SizeSpec
 		if i > 0 && !sz.GPU && !sizes[i-1].GPU {
-			accs[i].smaller = &sizes[i-1]
-			accs[i].u.Smaller = sizes[i-1].Name
+			smaller = &sizes[i-1]
+			u.Smaller = smaller.Name
 		}
-		byName[sz.Name] = i
-	}
-	for i := range jobs {
-		j := &jobs[i]
-		g := j.Usage
-		if g == nil {
-			continue
-		}
-		idx, ok := byName[j.Size]
-		if !ok {
-			continue
-		}
-		if _, ok := isFinishedInRange(j, start, upto); !ok {
-			continue
-		}
-		acc := &accs[idx]
-		took := j.EndedAt.Sub(j.StartedAt).Seconds()
-		switch {
-		case g.Shared:
-			acc.u.Shared++
-			continue
-		case !readThrough(g.CPUSeconds, took) || !readThrough(g.MemSeconds, took) || g.MemLimit <= 0:
-			acc.u.Unread++
-			continue
-		}
-		acc.u.Jobs++
-		acc.cpu = append(acc.cpu, g.CPUPct)
-		acc.mem = append(acc.mem, float64(g.MemMax)/float64(g.MemLimit)*100)
-		if g.CPUHighSeconds >= CPUFullSeconds {
-			acc.u.CPUFull++
-		}
-		if g.MemHighSeconds > 0 {
-			acc.u.MemFull++
-		}
-		if g.OOMKills > 0 {
-			acc.u.OOM++
-		}
-		if acc.smaller == nil {
-			continue
-		}
-		// The smaller size's share of this one's CPUs is the same in Shared and Full.
-		if acc.sz.FullCPUs > 0 && g.CPUMaxPct < 90*float64(acc.smaller.FullCPUs)/float64(acc.sz.FullCPUs) {
-			acc.u.CPUFits++
-		}
-		if g.MemSwapMax != nil {
-			acc.u.MemKnown++
-			if g.OOMKills == 0 && float64(*g.MemSwapMax) < 0.9*float64(acc.smaller.Memory) {
-				acc.u.MemFits++
+		var cpu, mem []float64
+		for _, j := range fin {
+			g := j.Usage
+			if j.Size != sz.Name || g == nil {
+				continue
+			}
+			took := j.EndedAt.Sub(j.StartedAt).Seconds()
+			switch {
+			case g.Shared:
+				u.Shared++
+				continue
+			case !readThrough(g.CPUSeconds, took) || !readThrough(g.MemSeconds, took) || g.MemLimit <= 0:
+				u.Unread++
+				continue
+			}
+			u.Jobs++
+			cpu = append(cpu, g.CPUPct)
+			mem = append(mem, float64(g.MemMax)/float64(g.MemLimit)*100)
+			if g.CPUHighSeconds >= CPUFullSeconds {
+				u.CPUFull++
+			}
+			if g.MemHighSeconds > 0 {
+				u.MemFull++
+			}
+			if g.OOMKills > 0 {
+				u.OOM++
+			}
+			if smaller == nil {
+				continue
+			}
+			if sz.CPUs > 0 && g.CPUMaxPct < 90*float64(smaller.CPUs)/float64(sz.CPUs) {
+				u.CPUFits++
+			}
+			if g.MemSwapMax != nil {
+				u.MemKnown++
+				if g.OOMKills == 0 && float64(*g.MemSwapMax) < 0.9*float64(smaller.Memory) {
+					u.MemFits++
+				}
 			}
 		}
-	}
-	r := math.Round
-	for i := range accs {
-		acc := &accs[i]
-		if acc.u.Jobs+acc.u.Shared+acc.u.Unread == 0 {
+		if u.Jobs+u.Shared+u.Unread == 0 {
 			continue
 		}
-		slices.Sort(acc.cpu)
-		slices.Sort(acc.mem)
-		acc.u.CPUP50, acc.u.CPUP90 = r(percentile(acc.cpu, 50)), r(percentile(acc.cpu, 90))
-		acc.u.MemP50, acc.u.MemP90 = r(percentile(acc.mem, 50)), r(percentile(acc.mem, 90))
-		out = append(out, acc.u)
+		slices.Sort(cpu)
+		slices.Sort(mem)
+		r := math.Round
+		u.CPUP50, u.CPUP90 = r(percentile(cpu, 50)), r(percentile(cpu, 90))
+		u.MemP50, u.MemP90 = r(percentile(mem, 50)), r(percentile(mem, 90))
+		out = append(out, u)
 	}
 	return out
 }

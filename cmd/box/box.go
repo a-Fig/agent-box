@@ -12,6 +12,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -144,6 +145,9 @@ func newApp() *App {
 	}
 	if p := findT3(os.Getenv); p != "" {
 		a.Push = t3CLI{path: p}
+	}
+	if os.Getenv("BOX_REMOTE") == "" {
+		a.defaultHost()
 	}
 	return a
 }
@@ -960,8 +964,8 @@ func (a *App) launchOnce(ctx context.Context, name string, ttl time.Duration, th
 // setExpiry sets the box's expiry to now plus ttl, or to its hold if that is
 // later (mode.Held): a person's extend outlives a job's start and end.
 // It retries a lost write race (jobrun.RetryETag): the tray sets a box's CPU
-// limits whenever they differ from the mode's, within a tick of a launch in
-// Full, just when box sets the job's expiry, or on any mode change.
+// priority within a tick of a launch in Full, just when box sets the job's
+// expiry, and on a switch between Shared and Full.
 func (a *App) setExpiry(ctx context.Context, box string, ttl time.Duration) error {
 	return jobrun.RetryETag(ctx, func() error {
 		until := a.heldExpiry(ctx, box, a.Now().Add(ttl))
@@ -1208,6 +1212,9 @@ type RunOpts struct {
 	// only, and queues only on a boxd that says it carries it (QueueUser):
 	// a cloud host or an older boxd would run it as root without a word.
 	User bool
+	// Keep is paths in the checkout whose files boxd keeps for box pull once the job ends, after
+	// its box goes or is reused (#258). Incus hosts only.
+	Keep []string
 }
 
 // exitTimeout is the exit code of a command the box killed at its timeout,
@@ -1232,6 +1239,24 @@ func checkEnv(env map[string]string) error {
 		}
 		if strings.ContainsRune(value, 0) {
 			return fmt.Errorf("env %s contains NUL", k)
+		}
+	}
+	return nil
+}
+
+// maxKeep is how many paths a run may keep.
+const maxKeep = 20
+
+// checkKeep refuses keep paths that aren't clean relative paths inside the checkout, which the
+// kept copy names its files by (#258).
+func checkKeep(keep []string) error {
+	if len(keep) > maxKeep {
+		return fmt.Errorf("keep names %d paths; give at most %d (a folder keeps everything in it)", len(keep), maxKeep)
+	}
+	for _, p := range keep {
+		if p == "" || path.IsAbs(p) || isWindowsPath(p) || path.Clean(p) != p || p == "." || p == ".." || strings.HasPrefix(p, "../") ||
+			strings.ContainsAny(p, "\\\x00\n") {
+			return fmt.Errorf("keep path %q: give a clean relative path inside the checkout, like out/report.xml", p)
 		}
 	}
 	return nil
@@ -1272,8 +1297,10 @@ type JobResult struct {
 	// (internal/digest). "" for other runs.
 	Digest string `json:"digest,omitempty"`
 	// Timing is where a finished run's time went: queue, box, sync, command (#255).
-	Timing string     `json:"timing,omitempty"`
-	Cost   *cloudCost `json:"cost,omitempty"`
+	Timing string `json:"timing,omitempty"`
+	// Used is what a finished run used of its box, from boxd's readings (#177).
+	Used string     `json:"used,omitempty"`
+	Cost *cloudCost `json:"cost,omitempty"`
 
 	throwaway  bool       // a queued job's box is a throwaway, kept after the job
 	fleetHost  *fleetHost // exact fleet destination when dispatched via fleet routing
@@ -1300,6 +1327,9 @@ func (a *App) Run(ctx context.Context, o RunOpts) (JobResult, error) {
 		return JobResult{Code: 2}, errors.New("wait can't be negative")
 	}
 	if err := checkEnv(o.Env); err != nil {
+		return JobResult{Code: 2}, err
+	}
+	if err := checkKeep(o.Keep); err != nil {
 		return JobResult{Code: 2}, err
 	}
 	sz, err := lookupSize(o.Size)
@@ -1587,10 +1617,6 @@ func (a *App) runOnHost(ctx context.Context, o RunOpts, sz mode.Size, targetHost
 		return setupFailed(r, err)
 	}
 	remote := workRoot + "/.box/" + job
-	pushStart := time.Now()
-	if _, err := a.incusOK(setupCtx, "file", "push", "--create-dirs", snap.bundle, a.target(box)+remote+".bundle"); err != nil {
-		return uploadFailed(err)
-	}
 	how := "ready"
 	switch {
 	case reused:
@@ -1599,6 +1625,14 @@ func (a *App) runOnHost(ctx context.Context, o RunOpts, sz mode.Size, targetHost
 		how = "new"
 	case inst.Status == "Stopped":
 		how = "started"
+	}
+	pushStart := time.Now()
+	bundle := snap.bundle
+	if how != "new" {
+		bundle = a.smallerBundle(setupCtx, box, rp.Name, snap)
+	}
+	if _, err := a.incusOK(setupCtx, "file", "push", "--create-dirs", bundle, a.target(box)+remote+".bundle"); err != nil {
+		return uploadFailed(err)
 	}
 	info.Setup = &dash.RunSetup{BoxMs: (pushStart.Sub(setupStart) - snapHere).Milliseconds(), Box: how, SyncMs: (snap.took + time.Since(pushStart)).Milliseconds()}
 	if err := a.pushMeta(setupCtx, box, remote, filepath.Dir(snap.bundle), info); err != nil {
@@ -1637,7 +1671,7 @@ func (a *App) runOnHost(ctx context.Context, o RunOpts, sz mode.Size, targetHost
 	fmt.Fprintf(a.Err, "box: job %s on %s%s%s\n", pubID.ID, box, onHost(hostName), as)
 	a.notify(jobNotice{Event: "starting_job", Box: box, Job: pubID.ID, Host: hostName})
 	started = true
-	_, err = a.incusOK(setupCtx, "exec", a.target(box), "--", "bash", "-lc", startScript(job, id, rp.Name, payload(o), o.User))
+	_, err = a.incusOK(setupCtx, "exec", a.target(box), "--", "bash", "-lc", startScript(job, id, rp.Name, payload(o), o.User, o.Keep))
 	if err == nil || a.Project == mode.Project {
 		if protectErr := a.confirmProtection(ctx, box, job); protectErr != nil && err == nil {
 			a.warn(fmt.Sprintf("box: warning: checking job protection on %s: %v", box, protectErr))
@@ -1721,7 +1755,7 @@ func (a *App) runOnHost(ctx context.Context, o RunOpts, sz mode.Size, targetHost
 		}
 		cancel()
 	}
-	r.State, r.Code, r.Digest, r.Timing, r.Source = attached.State, attached.Code, attached.Digest, attached.Timing, attached.Source
+	r.State, r.Code, r.Digest, r.Timing, r.Used, r.Source = attached.State, attached.Code, attached.Digest, attached.Timing, attached.Used, attached.Source
 	recoveredEnd := false
 	if err != nil && ctx.Err() == nil && !sz.GPU && a.Project == mode.Project {
 		look, cancel := context.WithTimeout(ctx, refusalTimeout)
@@ -1729,7 +1763,7 @@ func (a *App) runOnHost(ctx context.Context, o RunOpts, sz mode.Size, targetHost
 		cancel()
 		if ok {
 			fmt.Fprintln(a.Err, "box: using the recorded result after the log stream ended")
-			r.State, r.Code, r.Digest, r.Timing, err = stateDone, end.Code, end.Digest, end.Timing, nil
+			r.State, r.Code, r.Digest, r.Timing, r.Used, err = stateDone, end.Code, end.Digest, end.Timing, end.Used, nil
 			r.recorded, recoveredEnd = true, true
 		}
 	}
@@ -2011,7 +2045,7 @@ func (a *App) endedElsewhere(ctx context.Context, id jobID) (jobEnd, bool) {
 	if source == nil {
 		source = a.savedJobSource(id)
 	}
-	end := jobEnd{Code: *j.Exit, Tail: j.Tail, Source: source}
+	end := jobEnd{Code: *j.Exit, Tail: j.Tail, Source: source, Used: usedLine(j.Usage)}
 	end.endedAt, end.Took = boxdEnd(j, id.Bare, a.Now())
 	return end, true
 }
@@ -2037,7 +2071,7 @@ func (a *App) evictedFor(ctx context.Context, job string) string {
 }
 
 func evictedText(box, by string) string {
-	return fmt.Sprintf("%s was deleted to make room for queued job %s, so its files and full log are gone; rerun the job to get them", box, by)
+	return fmt.Sprintf("%s was deleted to make room for queued job %s, so its files are gone; rerun the job to get them", box, by)
 }
 
 // Job reattaches to a job started by Run. Once the job has ended, it hands
@@ -2065,10 +2099,10 @@ func (a *App) jobOnce(ctx context.Context, id jobID, wait time.Duration, source 
 			if by := a.evictedFor(ctx, id.Bare); by != "" {
 				fmt.Fprintf(a.Err, "box: %s; this is the result recorded when it ended\n", evictedText(box, by))
 			} else {
-				fmt.Fprintf(a.Err, "box: can't read %s from its box (%s); this is the result recorded when it ended. If the box is gone, so are its full log and files.\n", job, firstLine(err.Error()))
+				fmt.Fprintf(a.Err, "box: can't read %s from its box (%s); this is the result recorded when it ended. If the box is gone, so are its files.\n", job, firstLine(err.Error()))
 			}
 			fmt.Fprint(a.Out, end.Tail)
-			r.State, r.Code, r.Digest, r.Timing, r.Cost = stateDone, end.Code, end.Digest, end.Timing, end.Cost
+			r.State, r.Code, r.Digest, r.Timing, r.Used, r.Cost = stateDone, end.Code, end.Digest, end.Timing, end.Used, end.Cost
 			r.ended, r.recorded = end.endedAt, true
 			if r.Source == nil {
 				r.Source = end.Source
@@ -2456,9 +2490,12 @@ func (a *App) attach(ctx context.Context, id jobID, wait time.Duration, source *
 		}
 		r.ended = ended
 		a.markIdle(ctx, box, id.Bare)
-		a.reportEnded(ctx, id.Bare, code, ended, tail.String())
+		reported := a.reportEnded(ctx, id.Bare, code, ended, tail.String())
 		r.State, r.Code, r.Digest, r.Timing = stateDone, code, ef.digest(), ef.timing()
-		end := jobEnd{Host: a.jobHostName, Code: code, Took: max(0, int64(ended.Sub(jobStart(id.Bare))/time.Second)), Tail: keepTail(kept.lastLines(1 << 20)), Digest: r.Digest, Timing: r.Timing, Completion: completion, Source: r.Source,
+		if reported {
+			r.Used = a.jobUsed(ctx, id.Bare) // boxd adds the job's use up as it takes the report
+		}
+		end := jobEnd{Host: a.jobHostName, Code: code, Took: max(0, int64(ended.Sub(jobStart(id.Bare))/time.Second)), Tail: keepTail(kept.lastLines(1 << 20)), Digest: r.Digest, Timing: r.Timing, Used: r.Used, Completion: completion, Source: r.Source,
 			Locator: &jobLocator{Remote: a.Remote, Project: a.Project}}
 		// The follow printed the log from its start, so printed.n is its length
 		// and kept its end: kept beside the result for box_job to page once the
@@ -2690,8 +2727,8 @@ func (a *App) markIdle(ctx context.Context, box, job string) {
 func payload(o RunOpts) string { return jobrun.Payload(o.Env, o.Cmd, o.Timeout) }
 
 // startScript checks the bundle out and starts the job (jobrun.StartScript).
-func startScript(job, ref, repo, payload string, user bool) string {
-	return jobrun.StartScript(workRoot, job, ref, repo, payload, user)
+func startScript(job, ref, repo, payload string, user bool, keep []string) string {
+	return jobrun.StartScript(workRoot, job, ref, repo, payload, user, keep)
 }
 
 func shq(s string) string { return jobrun.Shq(s) }

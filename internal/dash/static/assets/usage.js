@@ -657,8 +657,8 @@ function boxTimeBars(times, sizes, since) {
     const spec = (sizes || []).find((x) => x.name === n);
     all.idle += idle;
     all.queued += times[n].whileQueued;
-    // Boxes count against the cap at their Full CPUs, in every mode.
-    all.cpu += (idle / 3600) * (spec?.fullCpus || 0);
+    // Boxes count against the cap at their size's CPUs (fullCpus from a boxd from before #597).
+    all.cpu += (idle / 3600) * (spec?.cpus ?? spec?.fullCpus ?? 0);
     all.mem += (idle / 3600) * (spec?.memory || 0);
   }
   const hours = (n) => (n < 10 ? n.toFixed(1) : String(Math.round(n)));

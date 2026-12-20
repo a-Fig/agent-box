@@ -47,7 +47,8 @@ type Incus interface {
 	SetConfigIf(ctx context.Context, name string, decide func(Instance) map[string]string) (bool, error)
 }
 
-// Instance is the part of GET /1.0/instances?recursion=1 or 2 boxd reads (State only with 2).
+// Instance is the part of GET /1.0/instances?recursion=1 boxd reads, with State from the box's
+// /state for a box that isn't stopped (Socket.Instances).
 type Instance struct {
 	Name           string            `json:"name"`
 	Status         string            `json:"status"` // Running, Frozen, Stopped, ...
@@ -57,7 +58,8 @@ type Instance struct {
 	State          *InstanceState    `json:"state"`
 }
 
-// InstanceState is the instance's state in that listing; Incus gives none for one it can't read.
+// InstanceState is GET /1.0/instances/{name}/state; nil for a stopped box, or one deleted since
+// the list.
 type InstanceState struct {
 	Pid    int64 `json:"pid"`
 	Memory struct {
@@ -98,60 +100,20 @@ func (e *ExitError) Error() string {
 // the incus command: exec over REST needs a WebSocket client, which the
 // standard library doesn't have (docs/ui.md, "Watching Incus").
 type Socket struct {
-	Path         string // /var/lib/incus/unix.socket
-	Proj         string // the project, agents
-	client       *http.Client
-	streamClient *http.Client
-}
-
-// singleInstanceIncus is implemented by Socket so single-box lookups can use
-// GET /1.0/instances/{name} instead of listing all instances with recursion=2.
-type singleInstanceIncus interface {
-	Instance(ctx context.Context, name string) (Instance, bool, error)
-}
-
-func getInstance(ctx context.Context, inc Incus, name string) (Instance, bool, error) {
-	if s, ok := inc.(singleInstanceIncus); ok {
-		return s.Instance(ctx, name)
-	}
-	ins, err := inc.Instances(ctx)
-	if err != nil {
-		return Instance{}, false, err
-	}
-	for _, in := range ins {
-		if in.Name == name {
-			return in, true, nil
-		}
-	}
-	return Instance{}, false, nil
-}
-
-func drainAndClose(r io.ReadCloser) {
-	if r == nil {
-		return
-	}
-	_, _ = io.Copy(io.Discard, io.LimitReader(r, 64<<10))
-	_ = r.Close()
+	Path   string // /var/lib/incus/unix.socket
+	Proj   string // the project, agents
+	client *http.Client
 }
 
 // NewSocket makes a client for the socket at path.
 func NewSocket(path, project string) *Socket {
-	tr := &http.Transport{
-		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+	return &Socket{Path: path, Proj: project, client: &http.Client{
+		Timeout: 10 * time.Second,
+		Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 			var d net.Dialer
 			return d.DialContext(ctx, "unix", path)
-		},
-		MaxIdleConns:        32,
-		MaxIdleConnsPerHost: 16,
-		IdleConnTimeout:     90 * time.Second,
-		DisableCompression:  true,
-	}
-	return &Socket{
-		Path:         path,
-		Proj:         project,
-		client:       &http.Client{Timeout: 10 * time.Second, Transport: tr},
-		streamClient: &http.Client{Transport: tr},
-	}
+		}},
+	}}
 }
 
 func (s *Socket) get(ctx context.Context, path string, out any) error {
@@ -163,54 +125,53 @@ func (s *Socket) get(ctx context.Context, path string, out any) error {
 	if err != nil {
 		return err
 	}
-	defer drainAndClose(resp.Body)
-	if resp.StatusCode != http.StatusOK {
-		var errEnv struct {
-			Error string `json:"error"`
-		}
-		_ = json.NewDecoder(resp.Body).Decode(&errEnv)
-		return fmt.Errorf("incus %s: %s: %s", path, resp.Status, errEnv.Error)
+	defer resp.Body.Close()
+	var env struct {
+		Error    string          `json:"error"`
+		Metadata json.RawMessage `json:"metadata"`
 	}
-	env := struct {
-		Metadata any `json:"metadata"`
-	}{Metadata: out}
 	if err := json.NewDecoder(resp.Body).Decode(&env); err != nil {
 		return fmt.Errorf("incus %s: %w", path, err)
 	}
-	return nil
-}
-
-func (s *Socket) Instance(ctx context.Context, name string) (Instance, bool, error) {
-	path := "/1.0/instances/" + url.PathEscape(name) + "?recursion=1&project=" + url.QueryEscape(s.Proj)
-	req, err := http.NewRequestWithContext(ctx, "GET", "http://incus"+path, nil)
-	if err != nil {
-		return Instance{}, false, err
-	}
-	resp, err := s.client.Do(req)
-	if err != nil {
-		return Instance{}, false, err
-	}
-	defer drainAndClose(resp.Body)
 	if resp.StatusCode == http.StatusNotFound {
-		return Instance{}, false, nil
-	}
-	var env struct {
-		Error    string   `json:"error"`
-		Metadata Instance `json:"metadata"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&env); err != nil {
-		return Instance{}, false, fmt.Errorf("incus %s: %w", path, err)
+		return fmt.Errorf("incus %s: %s: %s%w", path, resp.Status, env.Error, errNotFound{})
 	}
 	if resp.StatusCode != http.StatusOK {
-		return Instance{}, false, fmt.Errorf("incus %s: %s: %s", path, resp.Status, env.Error)
+		return fmt.Errorf("incus %s: %s: %s", path, resp.Status, env.Error)
 	}
-	return env.Metadata, true, nil
+	return json.Unmarshal(env.Metadata, out)
 }
 
+// errNotFound marks Incus's 404 in get's error, adding nothing to its text.
+type errNotFound struct{}
+
+func (errNotFound) Error() string { return "" }
+
+// Instances lists the project's boxes with recursion=1 and reads state only for those not
+// stopped (#243). recursion=2 costs incusd about 20ms per box, stopped ones too, on every 3s
+// poll; recursion=1 costs about 15ms in all (measured on the PC, 2026-12-09), so a stopped box
+// costs almost nothing. A stopped box's state is all zeros anyway: it has State nil. A box deleted
+// between the two reads has State nil too; any other failed read fails the list, as before.
 func (s *Socket) Instances(ctx context.Context) ([]Instance, error) {
 	var ins []Instance
-	err := s.get(ctx, "/1.0/instances?recursion=2&project="+url.QueryEscape(s.Proj), &ins)
-	return ins, err
+	if err := s.get(ctx, "/1.0/instances?recursion=1&project="+url.QueryEscape(s.Proj), &ins); err != nil {
+		return nil, err
+	}
+	for i := range ins {
+		if ins[i].Status == "Stopped" {
+			continue
+		}
+		var st InstanceState
+		err := s.get(ctx, "/1.0/instances/"+url.PathEscape(ins[i].Name)+"/state?project="+url.QueryEscape(s.Proj), &st)
+		if errors.As(err, &errNotFound{}) {
+			continue // deleted since the list
+		}
+		if err != nil {
+			return nil, err
+		}
+		ins[i].State = &st
+	}
+	return ins, nil
 }
 
 func (s *Socket) InstanceUIDs(ctx context.Context) (map[string]string, error) {
@@ -287,7 +248,7 @@ func (s *Socket) CacheUsage(ctx context.Context) (used, total int64, ok bool, er
 	if err != nil {
 		return 0, 0, false, err
 	}
-	defer drainAndClose(resp.Body)
+	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusNotFound {
 		return 0, 0, false, nil
 	}
@@ -350,7 +311,7 @@ func (s *Socket) SetConfigIf(ctx context.Context, name string, decide func(Insta
 			Metadata Instance `json:"metadata"`
 		}
 		derr := json.NewDecoder(resp.Body).Decode(&env)
-		drainAndClose(resp.Body)
+		resp.Body.Close()
 		switch {
 		case resp.StatusCode == http.StatusNotFound:
 			return nil
@@ -382,7 +343,7 @@ func (s *Socket) SetConfigIf(ctx context.Context, name string, decide func(Insta
 			Error string `json:"error"`
 		}
 		json.NewDecoder(presp.Body).Decode(&penv)
-		drainAndClose(presp.Body)
+		presp.Body.Close()
 		switch presp.StatusCode {
 		case http.StatusOK:
 			wrote = true

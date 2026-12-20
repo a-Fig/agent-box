@@ -10,7 +10,7 @@
 # sized from nproc, RAM and free disk):
 #   TS_AUTHKEY        Tailscale auth key, with --tailscale. Read from the environment only; never
 #                     written to disk or logs. Without it Tailscale is installed but not joined.
-#   AGENTS_CPU_CAP    project cap on the sum of limits.cpu       (WSL 24; else 2 x nproc)
+#   AGENTS_CPU_CAP    project cap on the sum of limits.cpu       (WSL 24, then the tray's; else nproc)
 #   AGENTS_MEM_CAP    limits.memory, set once on a new project    (WSL 12GiB, then the tray's; else 3/4 of RAM)
 #   AGENTS_MAX_BOXES  project limits.instances                   (WSL 10; else RAM cap / 2GiB, at most 10)
 #   AGENTS_DISK_CAP   project limits.disk, all boxes + volumes   (WSL 210GiB; else 18GiB a box + 30GiB)
@@ -19,7 +19,7 @@
 # Flags:
 #   --tailscale       install Tailscale and join it with $TS_AUTHKEY, then the tailnet certificate
 #                     and boxd. A host already on a tailnet gets these steps without the flag.
-#   --remote NAME     the client's name for this host (default pc, which box uses without BOX_REMOTE)
+#   --remote NAME     the client's name for this host (default pc, which box uses without a hosts.json)
 #   --host ADDR       the address clients reach this host at (default its tailnet name, else its main IP)
 #   --overflow        an overflow host (docs/overflow.md): a machine someone also uses, whose
 #                     runtime is off until a run wakes it. boxd gets "role": "overflow", there is
@@ -134,9 +134,8 @@ done
 
 # Caps. On WSL they stay the PC's (docs/DESIGN.md, Box sizes): the tray's memory budgets
 # (internal/mode/size.go) are fixed to them. Elsewhere there is no tray, so the mode stays Shared
-# and the caps follow the machine. A box counts against limits.cpu at its Full CPUs (medium: 4)
-# but runs on half that in Shared, so 2 x nproc lets boxes fill the CPUs. 3/4 of RAM leaves the
-# rest to the host. A small box is 2GiB and 18GiB of disk, and the cache volume 30GiB.
+# and the caps follow the machine. A box runs on its size's CPUs (medium: 4) in every mode, so
+# nproc lets boxes fill the CPUs. 3/4 of RAM leaves the rest to the host. A small box is 2GiB and 18GiB of disk, and the cache volume 30GiB.
 # An overflow host's WSL distro is on someone's own machine, with no tray: it is sized like a
 # server, from what WSL gives the distro. These caps are its ceiling: the waker lowers the CPU
 # and memory caps at each start to what the machine has free then (internal/wake/room.go). Inside
@@ -148,11 +147,14 @@ else
   mem_gib=$(awk '/^MemTotal:/ { printf "%d", $2 * 3 / 4 / 1048576 }' /proc/meminfo)
   [ "$mem_gib" -ge 2 ] || mem_gib=2
   d_boxes=$(( mem_gib / 2 )); [ "$d_boxes" -le 10 ] || d_boxes=10
-  d_cpu=$(( $(nproc) * 2 )); [ "$d_cpu" -ge 4 ] || d_cpu=4
+  d_cpu=$(nproc); [ "$d_cpu" -ge 4 ] || d_cpu=4
   d_mem=${mem_gib}GiB
   free_gib=$(df -BG --output=avail /var/lib | awk 'NR==2 { sub("G", ""); print int($1) }')
   pool_gib=$(( free_gib * 8 / 10 )); [ "$pool_gib" -le 200 ] || pool_gib=200
   d_pool=${pool_gib}GiB
+  # A pool made here before keeps its size, whatever is free or asked for now.
+  pool_now=$(incus storage get default size 2>/dev/null || true)
+  [[ ! $pool_now =~ ^[0-9]+GiB$ ]] || AGENTS_POOL_SIZE=$pool_now
   # The disk cap never exceeds the pool, so a full pool is a clear quota refusal, not ENOSPC.
   pool_cap=${AGENTS_POOL_SIZE:-$d_pool}; pool_cap=${pool_cap%GiB}
   # At least the cache and one medium box (see the pool floor below), even with one box.
@@ -254,7 +256,7 @@ EOF
     ]}
 EOF
   elif [ "$REMOTE" != pc ]; then
-    printf '  box uses the remote named pc unless BOX_REMOTE=%s is set for it.\n' "$REMOTE"
+    printf '  Then list it in the client'"'"'s agent-box/hosts.json (docs/box.md says where that is):\n    {"hosts": [{"name": "%s", "remote": "%s"}]}\n  With other hosts there, add this one beside them.\n' "$REMOTE" "$REMOTE"
   fi
   if [ "$WSL" -eq 1 ] && [ "$OVERFLOW" -eq 0 ]; then
     echo
@@ -354,6 +356,24 @@ addr=$(incus config get core.https_address)
 [ -n "$addr" ] || { incus config set core.https_address "[::]:8443"; addr="[::]:8443"; }
 note "HTTPS API address: $addr"
 
+# The PC's distro has no Docker of its own.
+if [ "$WSL" -eq 0 ]; then
+  step "Network for boxes beside Docker"
+  install -m 0644 "$HERE/systemd/agent-box-docker-forward.service" /etc/systemd/system/
+  systemctl daemon-reload
+  # Started with Docker, so one installed later is covered too.
+  systemctl enable agent-box-docker-forward.service >/dev/null 2>&1
+  if systemctl is-active --quiet docker.service; then
+    if systemctl restart agent-box-docker-forward.service; then
+      note "Docker runs here: boxes' traffic is let through its firewall rules"
+    else
+      note "Docker runs here without the DOCKER-USER rules this adds to: if boxes have no network, that is why"
+    fi
+  else
+    note "no Docker running here: the rules are added if one starts"
+  fi
+fi
+
 # ---------------------------------------------------------------- project
 step "Project '$PROJECT'"
 # features.profiles=true: the project has its own profiles. Incus refuses restricted=true on a
@@ -391,20 +411,22 @@ else
     -c user.agent-box.mode=shared
   note "created (own profiles; images shared with the default project)"
 fi
-# The mode: the tray writes it on the PC; with no tray it is Shared for good, and box launches
-# each box with Shared's CPUs (internal/jobrun/launch.go). Written only when missing, so the
+# The mode: the tray writes it on the PC; with no tray it is Shared for good. Box sizes are the
+# same in every mode (internal/mode/size.go). Written only when missing, so the
 # tray's value stands.
 if [ -z "$(incus project get "$PROJECT" user.agent-box.mode)" ]; then
   incus project set "$PROJECT" user.agent-box.mode=shared
 fi
 note "mode: $(incus project get "$PROJECT" user.agent-box.mode) (with no tray it stays Shared)"
 # Allocation caps (docs/DESIGN.md, Box sizes). Box sizes (internal/mode/size.go) set each box's
-# memory and root disk at launch and its limits.cpu per mode. limits.memory is set only on a new
+# CPUs, memory and root disk at launch, the same in every mode. limits.memory is set only on a new
 # project: on the PC the tray owns it from then on (24GiB in Full, 12GiB otherwise, never below
 # what boxes already hold), and setting it again could fail (Incus won't lower it below what is
 # in use) or fight the tray. On the PC, 24GiB fits 12 small boxes, so 10 instances is the binding
 # cap; 10 small root disks and the 30GiB cache allocate 210GiB, the disk cap.
 incus project set "$PROJECT" limits.instances="$MAX_BOXES"
+# On the PC the tray also sets limits.cpu by mode (24 in Full, 12 otherwise, never below what boxes
+# hold), so the 24 set here lasts until its next tick.
 incus project set "$PROJECT" limits.cpu="$CPU_CAP"
 # A failed read prints nothing too; only a read that worked and came back empty means unset.
 MEM_NOW=$(incus project get "$PROJECT" limits.memory) || die "could not read limits.memory of project $PROJECT"
@@ -510,7 +532,7 @@ if [ "$BASE_LEGACY" -eq 1 ] && [ -n "$profile_ud" ]; then
   fi
 else
   incus profile edit default --project "$PROJECT" < "$HERE/default-profile.yaml"
-  note "applied default-profile.yaml (medium-size defaults: limits.cpu=2, limits.memory=4GiB, 30GiB root; nesting, /cache)"
+  note "applied default-profile.yaml (medium-size defaults: limits.cpu=4, limits.memory=4GiB, 30GiB root; nesting, /cache)"
 fi
 
 # ---------------------------------------------------------------- Tailscale

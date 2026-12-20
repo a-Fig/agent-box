@@ -188,7 +188,7 @@ func newWorld(name string, now time.Time) *world {
 		machine: dash.Machine{
 			ID: machineID, Name: machineName, Reachable: true, Mode: dash.ModeShared,
 			TrayLastSeen: &seen, Enforcer: dash.EnforcerTray,
-			Caps:      dash.Resources{CPU: 24, Memory: 12 << 30, Instances: 6, Disk: 150 << 30},
+			Caps:      dash.Resources{CPU: 12, Memory: 12 << 30, Instances: 6, Disk: 150 << 30},
 			WSLMemory: 3 << 30,
 			Boxd:      &v, Tray: &v,
 			Config:  hostConfig(true),
@@ -400,7 +400,7 @@ func usageFor(j dash.Job) *dash.Usage {
 	limit := bytesOf(sz.Memory)
 	read := took - 3
 	top := math.Round(30 + 70*rnd.Float64())
-	u := &dash.Usage{CPUs: sz.FullCPUs, CPUSeconds: read, CPUMaxPct: top, CPUPct: math.Round(top * (0.3 + 0.5*rnd.Float64())),
+	u := &dash.Usage{CPUs: sz.CPUs, CPUSeconds: read, CPUMaxPct: top, CPUPct: math.Round(top * (0.3 + 0.5*rnd.Float64())),
 		MemLimit: limit, MemSeconds: read, MemMax: int64(float64(limit) * (0.15 + 0.7*rnd.Float64())),
 		CPUWaitPct: ptr(math.Round(top / 5)), MemWaitPct: ptr(0.0), Shared: rnd.IntN(20) == 0}
 	if top >= 90 {
@@ -513,22 +513,20 @@ func (w *world) refuseRecent(why string, n int, within time.Duration) {
 }
 
 // Allot works out what the boxes hold of m's caps and what fits now, as
-// box status does, and sets each box's CPUs for m's mode.
+// box status does, and sets each box's CPUs from its size.
 func Allot(m *dash.Machine, boxes []dash.Box) {
 	m.Allocated = dash.Resources{Disk: cacheDisk}
 	gpuTaken := false
 	for i := range boxes {
 		b := &boxes[i]
 		sz := sizeOf(b.Size)
-		m.Allocated.CPU += sz.FullCPUs
+		m.Allocated.CPU += sz.CPUs
 		m.Allocated.Memory += b.MemLimit
 		m.Allocated.Instances++
 		m.Allocated.Disk += bytesOf(sz.Disk)
 		gpuTaken = gpuTaken || sz.GPU
-		if b.State == dash.BoxRunning {
-			b.CPUs = sz.CPUs(mode.Mode(m.Mode))
-		} else {
-			b.CPUs = sz.SharedCPUs
+		b.CPUs = sz.CPUs
+		if b.State != dash.BoxRunning {
 			b.CPUPct = 0
 		}
 	}
@@ -538,7 +536,7 @@ func Allot(m *dash.Machine, boxes []dash.Box) {
 			CPU: m.Caps.CPU - m.Allocated.CPU, Memory: m.Caps.Memory - m.Allocated.Memory,
 			Instances: m.Caps.Instances - m.Allocated.Instances, Disk: m.Caps.Disk - m.Allocated.Disk,
 		}
-		n := min(free.Instances, free.CPU/sz.FullCPUs, int(free.Memory/bytesOf(sz.Memory)), int(free.Disk/bytesOf(sz.Disk)))
+		n := min(free.Instances, free.CPU/sz.CPUs, int(free.Memory/bytesOf(sz.Memory)), int(free.Disk/bytesOf(sz.Disk)))
 		return max(n, 0)
 	}
 	m.Room = dash.Room{Small: fits("small"), Medium: fits("medium"), Large: fits("large")}
@@ -1031,7 +1029,7 @@ func buildController(w *world) {
 	studio := dash.Machine{
 		ID: "studio", Name: "Studio PC", Reachable: true, Mode: dash.ModeShared,
 		TrayLastSeen: &tray, Enforcer: dash.EnforcerTray,
-		Caps:      dash.Resources{CPU: 16, Memory: 8 << 30, Instances: 4, Disk: 100 << 30},
+		Caps:      dash.Resources{CPU: 8, Memory: 8 << 30, Instances: 4, Disk: 100 << 30},
 		WSLMemory: 4 << 30,
 		Boxd:      &v, Tray: &v,
 		Config: hostConfig(false),

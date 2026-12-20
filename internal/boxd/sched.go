@@ -55,7 +55,7 @@ func HostConfig(gpu bool) dash.Config {
 	for _, s := range mode.Sizes {
 		mem, _ := mode.ParseBytes(s.Memory)
 		disk, _ := mode.ParseBytes(s.Disk)
-		c.Sizes = append(c.Sizes, dash.SizeSpec{Name: s.Name, SharedCPUs: s.SharedCPUs, FullCPUs: s.FullCPUs, Memory: mem, Disk: disk, GPU: s.GPU})
+		c.Sizes = append(c.Sizes, dash.SizeSpec{Name: s.Name, CPUs: s.CPUs, Memory: mem, Disk: disk, GPU: s.GPU})
 	}
 	return c
 }
@@ -75,7 +75,14 @@ func (it *queued) sizeOf() mode.Size {
 // lists them; the starter deletes them first.
 func (w *Watcher) waitsFor(it *queued, byName map[string]Instance) string {
 	it.evict = nil
-	why := w.roomFor(it, byName, w.machine.Room)
+	// Room is judged under the caps the enforcer is about to set, not the ones it has yet to
+	// lower: a box reaped or removed after a switch to Shared would otherwise be replaced under
+	// Full's cap before the tray's next tick (#597).
+	room := w.machine.Room
+	if w.machine.Enforcer != "" {
+		_, _, room = allot(w.capsAfter(w.lastProj.Config, w.lastProj, w.lastIns), w.lastProj, w.lastIns)
+	}
+	why := w.roomFor(it, byName, room)
 	if why != dash.RefusedFull && why != dash.RefusedGPUBusy {
 		return why
 	}
@@ -85,13 +92,37 @@ func (w *Watcher) waitsFor(it *queued, byName map[string]Instance) string {
 		rest := slices.DeleteFunc(slices.Clone(w.lastIns), func(in Instance) bool {
 			return slices.ContainsFunc(gone, func(g Instance) bool { return g.Name == in.Name })
 		})
-		_, _, room := allot(w.lastProj.Config, withoutDisk(w.lastProj, gone), rest)
+		proj := withoutDisk(w.lastProj, gone)
+		_, _, room := allot(w.capsAfter(w.lastProj.Config, proj, rest), proj, rest)
 		if w.roomFor(it, byName, room) == "" {
 			it.evict = slices.Clone(gone)
 			return ""
 		}
 	}
 	return why
+}
+
+// capsAfter is cfg with the CPU and memory caps an enforcer (tray or headless) sets once only
+// the boxes in rest are left: the mode's budget, or what they hold if that is more, as box
+// status counts it. After a switch to Shared the caps stay at what Full's boxes hold, and
+// deleting idle ones to start a queued job under them would keep Shared as heavy as Full (#597).
+// A host with no enforcer keeps its caps as they are.
+func (w *Watcher) capsAfter(cfg map[string]string, proj Project, rest []Instance) map[string]string {
+	m := mode.Mode(w.machine.Mode)
+	cpu, okCPU := mode.CPUBudgets[m]
+	mem, okMem := mode.ParseBytes(mode.MemoryBudgets[m])
+	if w.machine.Enforcer == "" || !okCPU || !okMem {
+		return cfg
+	}
+	caps, held, _ := allot(cfg, proj, rest)
+	out := maps.Clone(cfg)
+	if caps.CPU > 0 {
+		out["limits.cpu"] = strconv.Itoa(min(caps.CPU, max(cpu, held.CPU)))
+	}
+	if caps.Memory > 0 {
+		out["limits.memory"] = strconv.FormatInt(min(caps.Memory, max(mem, held.Memory)), 10)
+	}
+	return out
 }
 
 // withoutDisk is proj with the disk of the gone boxes taken off its use, by
@@ -208,6 +239,7 @@ func (w *Watcher) evictPooled(ctx context.Context, box, uid string) (bool, error
 }
 
 func (w *Watcher) evictThrowaway(ctx context.Context, box, uid string, pooled bool) (bool, error) {
+	w.Logs.Wait(ctx, box) // an ended job's log is being kept: let it finish first (#258)
 	ctx, cancel := context.WithTimeout(ctx, controlTimeout)
 	defer cancel()
 	reserved, err := w.reserveThrowaway(ctx, box, "", func(in Instance) bool {
@@ -220,24 +252,26 @@ func (w *Watcher) evictThrowaway(ctx context.Context, box, uid string, pooled bo
 		return false, err
 	}
 	err = jobrun.RetryETag(ctx, func() error {
-		in, found, err := getInstance(ctx, w.Incus, box)
+		ins, err := w.Incus.Instances(ctx)
 		if err != nil {
 			return err
 		}
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if !found {
-			return nil
+		for _, in := range ins {
+			if in.Name == box {
+				now := w.Now()
+				until, _ := time.Parse(time.RFC3339, in.Config[jobrun.ThrowawayClaimKey])
+				if jobrun.IsService(in.Config) || boxUID(in) != uid || in.Status == "Frozen" || mode.Held(in.Config, now).After(now) ||
+					in.Config[jobrun.ThrowawayOwnerKey] != "" || jobrun.IdleStopReserved(in.Config) || !until.After(now) {
+					return errNotIdle
+				}
+				_, err := w.Incus.CLI(ctx, "", "delete", box, "--force")
+				return err
+			}
 		}
-		now := w.Now()
-		until, _ := time.Parse(time.RFC3339, in.Config[jobrun.ThrowawayClaimKey])
-		if jobrun.IsService(in.Config) || boxUID(in) != uid || in.Status == "Frozen" || mode.Held(in.Config, now).After(now) ||
-			in.Config[jobrun.ThrowawayOwnerKey] != "" || jobrun.IdleStopReserved(in.Config) || !until.After(now) {
-			return errNotIdle
-		}
-		_, err = w.Incus.CLI(ctx, "", "delete", box, "--force")
-		return err
+		return nil
 	})
 	if errors.Is(err, errNotIdle) {
 		return false, nil
@@ -541,12 +575,14 @@ func (w *Watcher) startedInBox(ctx context.Context, box string, run *scriptRun) 
 	// Incus also says not found when the box is gone, and another box may have
 	// its name by now. schedule saw the script's box before these reads, so if
 	// it is there after them, they read that box.
-	cur, ok, err := getInstance(ctx, w.Incus, box)
+	ins, err := w.Incus.Instances(ctx)
 	if err != nil {
 		return false, in, nil, err
 	}
-	if ok && run.on(cur) {
-		return found, cur, exit, nil
+	for _, in := range ins {
+		if in.Name == box && run.on(in) {
+			return found, in, exit, nil
+		}
 	}
 	return false, in, nil, errors.New("its box went during the look")
 }
@@ -645,7 +681,6 @@ func (w *Watcher) CancelQueued(job, by string) bool {
 	}
 	w.Queue.Remove(job)
 	delete(w.qview, job)
-	delete(w.noRoom, job)
 	w.record(record{Type: recQueueCancel, Job: &it.view, Control: &controlRec{Action: "cancel", Target: job, By: by}})
 	w.emit(dash.Event{Name: dash.EventJobGone, Data: dash.JobGone{Key: it.view.Key}})
 	return true
@@ -716,17 +751,22 @@ func (w *Watcher) stillIdle(ctx context.Context, in Instance) bool {
 		out, err := w.Incus.Exec(ctx, in.Name, jobrun.RunningScript(workRoot))
 		noRunningJobs = err == nil && strings.TrimSpace(string(out)) == ""
 	}
-	current, found, err := getInstance(ctx, w.Incus, in.Name)
-	if err != nil || !found {
+	ins, err := w.Incus.Instances(ctx)
+	if err != nil {
 		return false
 	}
-	if boxUID(current) != boxUID(in) || (current.Status == "Running" && !noRunningJobs) {
-		return false
+	for _, current := range ins {
+		if current.Name == in.Name {
+			if boxUID(current) != boxUID(in) || (current.Status == "Running" && !noRunningJobs) {
+				return false
+			}
+			if in.Config[jobrun.ThrowawayKey] == "true" {
+				return keptThrowaway(current, w.Now())
+			}
+			return idleRepo(current, w.Now())
+		}
 	}
-	if in.Config[jobrun.ThrowawayKey] == "true" {
-		return keptThrowaway(current, w.Now())
-	}
-	return idleRepo(current, w.Now())
+	return false
 }
 
 // startQueued starts a job and settles the queue after.
@@ -947,7 +987,7 @@ func (w *Watcher) startJob(ctx context.Context, it *queued, reuse bool, sz mode.
 		return fmt.Errorf("record the start: %w", err)
 	}
 	dispatched = true
-	if _, err := w.Incus.CLI(ctx, "", "exec", box, "--", "bash", "-lc", jobrun.StartScript(workRoot, it.Job, it.Ref, it.Checkout, payload, it.User)); err != nil {
+	if _, err := w.Incus.CLI(ctx, "", "exec", box, "--", "bash", "-lc", jobrun.StartScript(workRoot, it.Job, it.Ref, it.Checkout, payload, it.User, it.Keep)); err != nil {
 		// The job may have started and only the wait for its PID or the
 		// stream failed, as box run allows for: then it runs, and is ours.
 		check, cancel := context.WithTimeout(context.WithoutCancel(ctx), execTimeout)
@@ -1015,19 +1055,7 @@ func (w *Watcher) reapEnded(j *dash.Job) {
 	if w.boxBusy(box, own) {
 		return
 	}
-	if w.reaping == nil {
-		w.reaping = map[string]bool{}
-	}
-	if w.reaping[box] {
-		return
-	}
-	w.reaping[box] = true
 	go func() {
-		defer func() {
-			w.mu.Lock()
-			delete(w.reaping, box)
-			w.mu.Unlock()
-		}()
 		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 		defer cancel()
 		_, err := w.Incus.SetConfigIf(ctx, box, func(in Instance) map[string]string {
@@ -1091,11 +1119,12 @@ func (w *Watcher) reapNow(ctx context.Context, job dash.Job) error {
 		wait = 2 * time.Second
 	}
 	for try := 1; ; try++ {
-		in, found, err := getInstance(ctx, w.Incus, job.Box)
+		ins, err := w.Incus.Instances(ctx)
 		if err != nil {
 			return err
 		}
-		if !found || !ranOnInstance(job, in) || !mode.ProtectedDeadline(in.Config[jobrun.ExpiresKey]) {
+		i := slices.IndexFunc(ins, func(in Instance) bool { return in.Name == job.Box })
+		if i < 0 || !ranOnInstance(job, ins[i]) || !mode.ProtectedDeadline(ins[i].Config[jobrun.ExpiresKey]) {
 			return nil
 		}
 		w.mu.Lock()
@@ -1105,7 +1134,7 @@ func (w *Watcher) reapNow(ctx context.Context, job dash.Job) error {
 			return nil
 		}
 		rctx, cancel := context.WithTimeout(ctx, jobrun.EvictTTL/2)
-		err = w.reapInstance(rctx, in, false)
+		err = w.reapInstance(rctx, ins[i], false)
 		cancel()
 		if !errors.Is(err, errIncusBusy) || try == reapNowTries {
 			return err

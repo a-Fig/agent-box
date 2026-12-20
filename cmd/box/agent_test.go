@@ -127,8 +127,8 @@ func TestStatus(t *testing.T) {
 			jobs:  map[string]string{"my-repo": "my-repo.20261123-110000-beef running - 10\nmy-repo.20261123-100000-0001 done 0 5\n"}},
 			"available: this repo's box my-repo (medium: 4 CPUs/4GiB) is running, 1 job(s) running there (runs take turns); no room for more boxes (box slots: 3 of 3)", true},
 		"large repo box": {&fakePC{mode: "shared", project: limits, insts: []instance{{Name: "my-repo", Status: "Stopped", Config: large}}},
-			"available: this repo's box my-repo (large: 4 CPUs/8GiB) is stopped; room for 1 medium, or 2 small more", true},
-		"no mode": {&fakePC{project: map[string]string{}}, "available: medium: 2 CPUs/4GiB (mode unknown: the tray hasn't set it)", true},
+			"available: this repo's box my-repo (large: 8 CPUs/8GiB) is stopped; room for 1 medium, or 2 small more", true},
+		"no mode": {&fakePC{project: map[string]string{}}, "available: medium: 4 CPUs/4GiB (mode unknown: the tray hasn't set it)", true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			tc.f.t = t
@@ -144,7 +144,7 @@ func TestStatus(t *testing.T) {
 				var b bytes.Buffer
 				writeStatus(&b, s)
 				want := "mode: full\nboxes: 3 of 3 (0 free)\nroom for: none (box slots: 3 of 3)\n" +
-					"sizes now: small 2 CPUs/2GiB/18GiB disk, medium 4 CPUs/4GiB/30GiB disk, large 8 CPUs/8GiB/40GiB disk (default medium)\n" +
+					"sizes: small 2 CPUs/2GiB/18GiB disk, medium 4 CPUs/4GiB/30GiB disk, large 8 CPUs/8GiB/40GiB disk (default medium)\n" +
 					"gpu: free, but no room for a gpu box now\n" +
 					"repo box: my-repo, medium, Running"
 				if !strings.Contains(b.String(), want) {
@@ -1269,7 +1269,7 @@ func TestMCPAgentTools(t *testing.T) {
 		got[r.ID] = r
 	}
 	first := func(id int) string { l, _, _ := strings.Cut(got[id].Result.Content[0].Text, "\n"); return l }
-	if l := first(1); l != "available: this repo's box my-repo (medium: 2 CPUs/4GiB) is running, 1 job(s) running there (runs take turns); room for 2 large, or 2 medium, or 2 small more" {
+	if l := first(1); l != "available: this repo's box my-repo (medium: 4 CPUs/4GiB) is running, 1 job(s) running there (runs take turns); room for 2 large, or 2 medium, or 2 small more" {
 		t.Errorf("box_status first line = %q", l)
 	}
 	if s := got[1].Result.Structured; s["slotsFree"] != 2.0 || s["mode"] != "shared" || s["room"] != "2 large, or 2 medium, or 2 small" {

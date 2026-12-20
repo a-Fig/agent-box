@@ -147,7 +147,6 @@ type HostCacheStore struct {
 
 	mu     sync.Mutex
 	goRoot *os.Root
-	shards map[string]*os.Root
 }
 
 // NewHostCacheStore makes a CacheStore backed by sock and the trusted cache
@@ -156,24 +155,16 @@ func NewHostCacheStore(sock *Socket, volumeDir string) *HostCacheStore {
 	return &HostCacheStore{usage: sock.CacheUsage, volumeDir: volumeDir}
 }
 
-// Close releases any open os.Root handles held by the store.
+// Close releases any open os.Root handle held by the store.
 func (s *HostCacheStore) Close() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	var firstErr error
-	for k, sr := range s.shards {
-		if err := sr.Close(); err != nil && firstErr == nil {
-			firstErr = err
-		}
-		delete(s.shards, k)
+	if s.goRoot == nil {
+		return nil
 	}
-	if s.goRoot != nil {
-		if err := s.goRoot.Close(); err != nil && firstErr == nil {
-			firstErr = err
-		}
-		s.goRoot = nil
-	}
-	return firstErr
+	err := s.goRoot.Close()
+	s.goRoot = nil
+	return err
 }
 
 func (s *HostCacheStore) Usage(ctx context.Context) (int64, int64, bool, error) {
@@ -309,39 +300,26 @@ func (s *HostCacheStore) Entries() ([]CacheEntry, error) {
 	return out, nil
 }
 
-func (s *HostCacheStore) shardRoot(sub string) (*os.Root, error) {
-	gb, err := s.goBuildRoot()
-	if err != nil || gb == nil {
-		return nil, err
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if sr, ok := s.shards[sub]; ok {
-		return sr, nil
-	}
-	sr, err := openShard(gb, sub)
-	if err != nil || sr == nil {
-		return nil, err
-	}
-	if s.shards == nil {
-		s.shards = make(map[string]*os.Root, 64)
-	}
-	s.shards[sub] = sr
-	return sr, nil
-}
-
 func (s *HostCacheStore) ModTime(rel string) (time.Time, error) {
 	sub, name, err := splitCacheRel(rel)
 	if err != nil {
 		return time.Time{}, err
 	}
-	sr, err := s.shardRoot(sub)
+	gb, err := s.goBuildRoot()
+	if err != nil {
+		return time.Time{}, err
+	}
+	if gb == nil {
+		return time.Time{}, os.ErrNotExist
+	}
+	sr, err := openShard(gb, sub)
 	if err != nil {
 		return time.Time{}, err
 	}
 	if sr == nil {
 		return time.Time{}, os.ErrNotExist
 	}
+	defer sr.Close()
 	info, err := sr.Lstat(name)
 	if err != nil {
 		return time.Time{}, err
@@ -357,13 +335,21 @@ func (s *HostCacheStore) Remove(rel string) error {
 	if err != nil {
 		return err
 	}
-	sr, err := s.shardRoot(sub)
+	gb, err := s.goBuildRoot()
+	if err != nil {
+		return err
+	}
+	if gb == nil {
+		return os.ErrNotExist
+	}
+	sr, err := openShard(gb, sub)
 	if err != nil {
 		return err
 	}
 	if sr == nil {
 		return os.ErrNotExist
 	}
+	defer sr.Close()
 	info, err := sr.Lstat(name)
 	if err != nil {
 		return err

@@ -30,7 +30,7 @@ func (s *Socket) FileRange(ctx context.Context, name, path string, offset, limit
 	if err != nil {
 		return nil, 0, err
 	}
-	defer drainAndClose(resp.Body)
+	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusNotFound {
 		return nil, 0, fs.ErrNotExist
 	}

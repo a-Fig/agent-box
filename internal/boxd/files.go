@@ -214,20 +214,16 @@ func (s *Socket) FileStream(ctx context.Context, name, p string) (io.ReadCloser,
 	if err != nil {
 		return nil, err
 	}
-	cl := s.streamClient
-	if cl == nil {
-		cl = s.client
-	}
-	resp, err := cl.Do(req)
+	resp, err := s.client.Do(req)
 	if err != nil {
 		return nil, err
 	}
 	if resp.StatusCode == http.StatusNotFound {
-		drainAndClose(resp.Body)
+		resp.Body.Close()
 		return nil, fs.ErrNotExist
 	}
 	if resp.StatusCode != http.StatusOK || resp.Header.Get("X-Incus-type") != "file" {
-		drainAndClose(resp.Body)
+		resp.Body.Close()
 		return nil, fmt.Errorf("Incus did not return a file (%s)", resp.Status)
 	}
 	return resp.Body, nil

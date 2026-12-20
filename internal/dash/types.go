@@ -8,6 +8,7 @@
 package dash
 
 import (
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -52,7 +53,7 @@ type ModeRequest struct {
 }
 
 // Resources is a set of allocations: the project's caps, or what existing
-// boxes hold of them. CPU counts each box's Full CPUs, as box status does.
+// boxes hold of them. CPU counts each box at least its size's CPUs, as box status does.
 type Resources struct {
 	CPU       int   `json:"cpu"`
 	Memory    int64 `json:"memory"`
@@ -191,14 +192,14 @@ type Capped struct {
 	Disk      bool `json:"disk"`
 }
 
-// SizeSpec is one box size: the CPUs a box gets in Shared and in Full, and its memory and disk.
+// SizeSpec is one box size: its CPUs, memory and disk, the same in every mode (#597). A boxd
+// from before that sent sharedCpus and fullCpus instead of cpus; the page reads fullCpus then.
 type SizeSpec struct {
-	Name       string `json:"name"`
-	SharedCPUs int    `json:"sharedCpus"`
-	FullCPUs   int    `json:"fullCpus"`
-	Memory     int64  `json:"memory"`
-	Disk       int64  `json:"disk"`
-	GPU        bool   `json:"gpu"`
+	Name   string `json:"name"`
+	CPUs   int    `json:"cpus"`
+	Memory int64  `json:"memory"`
+	Disk   int64  `json:"disk"`
+	GPU    bool   `json:"gpu"`
 }
 
 // Version is the commit a binary was built from, so the page can show when
@@ -326,13 +327,8 @@ func gitObjectID(id string) bool {
 	if len(id) != 40 && len(id) != 64 {
 		return false
 	}
-	for i := 0; i < len(id); i++ {
-		c := id[i]
-		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
-			return false
-		}
-	}
-	return true
+	_, err := hex.DecodeString(id)
+	return err == nil
 }
 
 // Job is one command run on a box.
@@ -385,7 +381,7 @@ type Job struct {
 // CPUSeconds and MemSeconds with a job's length: a boxd restart drops what came before it (OOM
 // kills too), and time frozen isn't read.
 type Usage struct {
-	CPUs           int     `json:"cpus"`       // limits.cpu, the most it was: the mode changes it
+	CPUs           int     `json:"cpus"`       // limits.cpu, the most it was: its size's, unless changed by hand
 	CPUSeconds     float64 `json:"cpuSeconds"` // how long CPU was read for (not CPU time): 0 is no data
 	CPUPct         float64 `json:"cpuPct"`     // the mean
 	CPUMaxPct      float64 `json:"cpuMaxPct"`
@@ -692,33 +688,15 @@ func Total(bs []Bucket) Totals {
 // queued job that started, at p50 and p90.
 func QueueTotal(bs []Bucket) QueueCounts {
 	var q QueueCounts
-	totalWaits := 0
+	var ws []float64
 	for _, b := range bs {
 		q.Jobs += b.Queued.Jobs
-		totalWaits += len(b.Waits)
+		ws = append(ws, b.Waits...)
 	}
-	if totalWaits > 0 {
-		ws := make([]float64, 0, totalWaits)
-		for _, b := range bs {
-			ws = append(ws, b.Waits...)
-		}
-		q.Started = len(ws)
-		q.MedianWaitSeconds, q.P90WaitSeconds = MedianAndP90(ws)
+	if len(ws) > 0 {
+		q.Started, q.MedianWaitSeconds, q.P90WaitSeconds = len(ws), Median(ws), P90(ws)
 	}
 	return q
-}
-
-// MedianAndP90 returns both the median and 90th percentile of ds in whole
-// seconds, sorting ds only once. ds must not be empty.
-func MedianAndP90(ds []float64) (median, p90 float64) {
-	slices.Sort(ds)
-	n := len(ds)
-	if n%2 == 1 {
-		median = math.Round(ds[n/2])
-	} else {
-		median = math.Round((ds[n/2-1] + ds[n/2]) / 2)
-	}
-	return median, math.Round(percentile(ds, 90))
 }
 
 // Median is the middle of ds in whole seconds, the mean of the middle two for
@@ -894,14 +872,9 @@ func (j Job) DeleteClass(now time.Time) (active, recent bool) {
 // only jobs that ran on this instance of the box (RanOn).
 func DeleteRisk(jobs []Job, b Box, now time.Time) DeleteWarning {
 	var w DeleteWarning
-	var seen map[string]bool
+	seen := map[string]bool{}
 	for _, j := range jobs {
-		if !j.RanOn(b) {
-			continue
-		}
-		if seen == nil {
-			seen = make(map[string]bool, 4)
-		} else if seen[j.Key] {
+		if seen[j.Key] || !j.RanOn(b) {
 			continue
 		}
 		seen[j.Key] = true
@@ -1018,35 +991,10 @@ type (
 type Event struct {
 	Name string `json:"event"`
 	Data any    `json:"data"`
-	wire []byte // optional pre-marshaled SSE frame, shared across subscribers
-}
-
-// PreEncode marshals e into its SSE wire format once so broadcasting to
-// multiple subscribers doesn't re-marshal e.Data per client.
-func (e Event) PreEncode() Event {
-	if len(e.wire) > 0 {
-		return e
-	}
-	b, err := json.Marshal(e.Data)
-	if err != nil {
-		return e
-	}
-	buf := make([]byte, 0, len("event: \ndata: \n\n")+len(e.Name)+len(b))
-	buf = append(buf, "event: "...)
-	buf = append(buf, e.Name...)
-	buf = append(buf, "\ndata: "...)
-	buf = append(buf, b...)
-	buf = append(buf, "\n\n"...)
-	e.wire = buf
-	return e
 }
 
 // WriteTo writes e in the text/event-stream format.
 func (e Event) WriteTo(w io.Writer) (int64, error) {
-	if len(e.wire) > 0 {
-		n, err := w.Write(e.wire)
-		return int64(n), err
-	}
 	b, err := json.Marshal(e.Data)
 	if err != nil {
 		return 0, err
@@ -1086,7 +1034,14 @@ type QueueRequest struct {
 	// boxd from before it ignores the field and runs the job as root, so box
 	// sends it only to a boxd whose State says QueueUser.
 	User bool `json:"user,omitempty"`
+	// Keep is the run's paths in the checkout to keep after its box goes (#258). A boxd from
+	// before it ignores the field and keeps nothing, and its job's log doesn't say it kept any.
+	Keep []string `json:"keep,omitempty"`
 }
+
+// KeptUntilHeader is when a job's kept files expire, as RFC 3339, on GET /api/jobs/{key}/kept,
+// which serves them as a gzipped tar (#258).
+const KeptUntilHeader = "X-Box-Kept-Until"
 
 // QueueReply answers POST /api/queue (201). Job is "<box>.<id>", as box
 // names jobs; Key the job's key while it waits.

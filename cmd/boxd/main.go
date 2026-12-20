@@ -133,6 +133,7 @@ func main() {
 		Incus: boxd.NewSocket(*socket, mode.Project), Hist: hist, Now: time.Now,
 		MachineID: cfg.MachineID, MachineName: cfg.MachineName, ControllerID: boxd.ControllerHostID(cfg), WSLMemory: wslMemory, HasGPU: hasGPU, NoTray: !inWSL() || cfg.Role == boxd.RoleOverflow, Logf: log.Printf,
 	}
+	w.Logs = &boxd.LogKeeper{Dir: filepath.Join(filepath.Dir(cfg.HistoryDir), "logs"), Now: time.Now}
 	w.Ports = &boxd.Ports{Owners: cfg.Owners, File: filepath.Join(filepath.Dir(cfg.HistoryDir), "ports.json"), Logf: log.Printf}
 	go w.Ports.Run(ctx, w.Instances)
 	go w.Run(ctx, cfg.CoolIdle())
@@ -172,7 +173,6 @@ func main() {
 		Addr:              cfg.Listen,
 		Handler:           boxd.SecurityHeaders(boxd.WithManager(manager, api)),
 		ReadHeaderTimeout: 10 * time.Second,
-		IdleTimeout:       90 * time.Second,
 	}
 	go func() {
 		<-ctx.Done()
@@ -205,23 +205,15 @@ func wslMemory() int64 {
 	}
 	defer f.Close()
 	var total, free int64
-	var gotTotal, gotFree bool
 	sc := bufio.NewScanner(f)
 	for sc.Scan() {
-		line := sc.Text()
-		if !strings.HasPrefix(line, "MemTotal:") && !strings.HasPrefix(line, "MemFree:") {
-			continue
-		}
-		k, v, _ := strings.Cut(line, ":")
+		k, v, _ := strings.Cut(sc.Text(), ":")
 		n, _ := strconv.ParseInt(strings.TrimSuffix(strings.TrimSpace(v), " kB"), 10, 64)
 		switch k {
 		case "MemTotal":
-			total, gotTotal = n<<10, true
+			total = n << 10
 		case "MemFree":
-			free, gotFree = n<<10, true
-		}
-		if gotTotal && gotFree {
-			break
+			free = n << 10
 		}
 	}
 	return total - free
