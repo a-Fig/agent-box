@@ -1186,14 +1186,12 @@ function options(label, key, values) {
 const jobs = {
   mount(el) {
     filtersFromHash();
-    clearTimeout(this.searchTimer);
-    this.searchTimer = 0;
+    let t = 0;
     const search = h("input", { type: "search", placeholder: "Search reasons, commands, branches", "aria-label": "Search jobs", value: F.q });
-    this.searchInput = search;
     search.addEventListener("input", () => {
       F.q = search.value;
-      clearTimeout(this.searchTimer);
-      this.searchTimer = setTimeout(() => fetchJobs(), 250);
+      clearTimeout(t);
+      t = setTimeout(() => fetchJobs(), 250);
       this.update(el);
     });
     this.filters = h("div", { class: "filters" });
@@ -1203,14 +1201,6 @@ const jobs = {
     el.replaceChildren(h("div", { class: "page" }, h("div", { class: "page-head" }, h("p", null, about)), h("div", { class: "section" }, this.filters, this.listEl)));
     fetchJobs();
     this.update(el);
-  },
-  leave() {
-    clearTimeout(this.searchTimer);
-    this.searchTimer = 0;
-    this.searchInput = null;
-    this.filters = null;
-    this.search = null;
-    this.listEl = null;
   },
   update() {
     const known = allJobs();
@@ -1293,66 +1283,38 @@ function spanChip() {
 
 function clearFilters() {
   for (const k of Object.keys(F)) F[k] = "";
-  if (jobs.searchInput) jobs.searchInput.value = "";
-  if (location.hash !== "#jobs") history.replaceState(null, "", location.pathname + location.search + "#jobs");
-  fetchJobs();
+  location.hash = "#jobs";
+  jobs.mount(document.querySelector(".content"));
 }
 
 // A job: its reason, what ran, who asked, and its log. The log tails with offset while the box
 // exists; after, the kept tail is all there is.
 
-const tailer = { key: "", pre: null, offset: 0, timer: 0, status: "", gone: false, seq: 0, abort: null, onVis: null };
+const tailer = { key: "", pre: null, offset: 0, timer: 0, status: "", gone: false, seq: 0, abort: null };
 
 function stopTail() {
   clearTimeout(tailer.timer);
-  tailer.timer = 0;
-  if (tailer.onVis) {
-    document.removeEventListener("visibilitychange", tailer.onVis);
-    tailer.onVis = null;
-  }
   tailer.abort?.abort();
   tailer.abort = null;
   tailer.seq++;
   tailer.key = "";
 }
 
-function appendLogText(pre, text) {
-  if (pre.lastChild?.nodeType === 3) pre.lastChild.appendData(text);
-  else pre.append(text);
-}
-
 async function pull(j, seq) {
   if (seq !== tailer.seq) return;
-  if (document.hidden) {
-    if (!tailer.onVis) {
-      tailer.onVis = () => {
-        if (document.hidden) return;
-        document.removeEventListener("visibilitychange", tailer.onVis);
-        tailer.onVis = null;
-        if (seq === tailer.seq) pull(j, seq);
-      };
-      document.addEventListener("visibilitychange", tailer.onVis);
-    }
-    return;
-  }
   const cur = S.jobs.get(j.key) || j;
-  const prevStatus = tailer.status;
-  const prevGone = tailer.gone;
-  let hadData = false;
+  const was = tailer.status + "|" + tailer.gone;
   let next = 0;
   try {
     tailer.abort = new AbortController();
     const c = await api("/api/jobs/" + encodeURIComponent(j.key) + "/log?offset=" + tailer.offset, { signal: tailer.abort.signal });
-    if (seq !== tailer.seq || !tailer.pre) return;
+    if (seq !== tailer.seq) return;
     const pre = tailer.pre;
     const stick = pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 24;
     if (tailer.offset === 0) pre.textContent = "";
-    if (c.data) {
-      appendLogText(pre, c.data);
-      hadData = true;
-    }
+    if (c.data) pre.append(c.data);
     tailer.offset = c.offset;
-    if (stick && hadData) pre.scrollTop = pre.scrollHeight;
+    if (stick) pre.scrollTop = pre.scrollHeight;
     if (c.paused) {
       tailer.status = "Paused: the box is frozen, so its log can't be read until it resumes.";
       next = 5000;
@@ -1368,25 +1330,20 @@ async function pull(j, seq) {
     if (e.status === 404) {
       tailer.gone = true;
       tailer.status = "";
-      if (tailer.pre) tailer.pre.textContent = cur.tail || "";
+      tailer.pre.textContent = cur.tail || "";
     } else {
       tailer.status = "Couldn't read the log: " + e.message + " Trying again.";
       next = 5000;
     }
   }
-  if (tailer.status !== prevStatus || tailer.gone !== prevGone) changed();
+  // New lines went straight into the <pre>; the page redraws only when the line above it changes.
+  if (tailer.status + "|" + tailer.gone !== was) changed();
   if (next) tailer.timer = setTimeout(() => pull(j, seq), next);
 }
 
-// Jobs the detail page has seen, by key, and its lookups of jobs it hadn't (bounded LRU).
+// Jobs the detail page has seen, by key, and its lookups of jobs it hadn't.
 const seen = new Map();
 const lookups = new Map();
-const MAX_CACHE = 100;
-function capSet(map, key, val) {
-  if (map.has(key)) map.delete(key);
-  map.set(key, val);
-  if (map.size > MAX_CACHE) map.delete(map.keys().next().value);
-}
 
 // A waiting job's page: where it is in line and why, or, once it has left the line, where it went.
 // The running job keeps the box and ID, so it is found by them.
@@ -1532,19 +1489,19 @@ const jobDetail = {
     // last 50) keeps the last copy seen, by key, and one never seen is asked for.
     const key = this.key;
     const j = S.jobs.get(key) || list.jobs.find((x) => x.key === key) || seen.get(key);
-    if (j) capSet(seen, key, j);
+    if (j) seen.set(key, j);
     if (!j) {
       stopTail();
       const look = lookups.get(key);
       if (!look || look.state === "retry") {
         const mine = { state: "loading" };
-        capSet(lookups, key, mine);
+        lookups.set(key, mine);
         api("/api/jobs/" + encodeURIComponent(key))
           .then((job) => {
             // Only this request's answer counts, and it is filed under its own key, so a late
             // answer for another job can't overwrite the one on screen.
             if (lookups.get(key) !== mine) return;
-            capSet(seen, key, job);
+            seen.set(key, job);
             lookups.delete(key);
           })
           .catch((e) => {
@@ -1631,12 +1588,5 @@ const jobDetail = {
   },
   leave() {
     stopTail();
-    tailer.pre = null;
-    this.head = null;
-    this.logHead = null;
-    this.logBox = null;
-    this.details = null;
-    this.files = null;
-    this.body = null;
   },
 };

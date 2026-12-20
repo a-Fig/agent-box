@@ -43,39 +43,8 @@ function route() {
   return { name: PAGES[name] ? name : "overview" };
 }
 
-let shell = null; // { el, side, content, title, mounted }
+let shell = null; // { el, content, title, source, side }
 let drawer = false;
-let sidebarSig = "";
-
-function sidebarSignature(r) {
-  let live = 0;
-  for (const j of S.jobs.values()) if (j.state === "running" || j.state === "paused") live++;
-  const parts = [r.name, r.name === "fleet" ? r.key : "", S.boxes.size, live, S.conn, S.cloud ? 1 : 0];
-  for (const m of S.machines.values()) {
-    const alive = trayAlive(m);
-    const d = drift(m.boxd, m.tray, alive);
-    parts.push(
-      m.id,
-      m.name,
-      m.kind || "",
-      m.reachable ? 1 : 0,
-      noTray(m) ? 1 : 0,
-      alive ? 1 : 0,
-      m.mode || "",
-      m.modeRequested?.mode || "",
-      m.modeRequested?.by || "",
-      m.enforcer || "",
-      m.stale ? 1 : 0,
-      m.seenAt || "",
-      d?.warn ? d.why : "",
-    );
-  }
-  for (const c of S.cloudHosts.values()) {
-    const st = cloudStatus(c);
-    parts.push(c.name, st.dot, st.why, cloudLine(c));
-  }
-  return parts.join("\x1f");
-}
 
 function sidebar(r) {
   const live = jobsOf((j) => j.state === "running" || j.state === "paused").length;
@@ -226,13 +195,10 @@ function loading() {
 
 // Widths, fills and scroll positions the views asked for with data- attributes, set through the
 // CSSOM, which the CSP allows where a style attribute isn't.
-function finish(el, keptScroll = null) {
+function finish(el) {
   for (const n of el.querySelectorAll("[data-w]")) n.style.width = Math.max(0, Math.min(100, Number(n.dataset.w))) + "%";
   for (const n of el.querySelectorAll("[data-bg]")) n.style.background = n.dataset.bg;
-  for (const n of el.querySelectorAll("[data-stick]")) {
-    const at = keptScroll && n.dataset.key ? keptScroll.get(n.dataset.key) : null;
-    if (at == null || at < 0) n.scrollTop = n.scrollHeight;
-  }
+  for (const n of el.querySelectorAll("[data-stick]")) n.scrollTop = n.scrollHeight;
 }
 
 let current = null; // { name, key, view }
@@ -295,7 +261,6 @@ function draw() {
     current?.view.leave?.();
     current = null;
     shell = null;
-    sidebarSig = "";
     root.replaceChildren(S.conn === "down" ? unreachable() : loading());
     syncTip();
     toastEl();
@@ -313,18 +278,20 @@ function draw() {
     // On Cloudflare, a line under the header says what this copy is (docs/dashboard-cloud.md).
     const source = h("p", { class: "source-line", hidden: true }, icon("clock"), h("span", null, "This page shows what each host last reported, and its controls reach the host within a few seconds while it is awake. Logs and history are on each PC's own dashboard."));
     const el = h("div", { class: "app" }, h("span"), h("div", { class: "main" }, top, source, content));
-    shell = { el, content, title, source };
+    shell = { el, content, title, source, side: "" };
     root.replaceChildren(el);
     current = null;
-    sidebarSig = "";
   }
   shell.el.classList.toggle("drawer-open", drawer);
   shell.source.hidden = !S.cloud;
-  const sig = sidebarSignature(r);
-  if (sig !== sidebarSig) {
-    sidebarSig = sig;
-    shell.el.firstChild.replaceWith(sidebar(r));
-    finish(shell.el.firstChild);
+  // Most updates leave the sidebar as it was. Swapping it anyway would reset its scroll and
+  // restart its dots' animations, so it is swapped only when its markup changed.
+  const side = sidebar(r);
+  const html = side.outerHTML;
+  if (html !== shell.side) {
+    shell.side = html;
+    finish(side);
+    shell.el.firstChild.replaceWith(side);
   }
   const scrim = shell.el.querySelector(".drawer-scrim");
   if (drawer && !scrim) shell.el.append(h("div", { class: "drawer-scrim", onclick: () => setDrawer(false) }));
@@ -338,7 +305,7 @@ function draw() {
     shell.content.scrollTop = 0;
     v.mount(shell.content, r.key);
   } else v.update(shell.content, r.key);
-  finish(shell.content, kept.scroll);
+  finish(shell.content);
   restore(kept);
   syncTip();
   checkDialog();
@@ -365,9 +332,9 @@ document.addEventListener("keydown", (e) => {
 });
 // Times on the page ("6m 12s", "expires in 2h") move on without an event: each second the ticker
 // rewrites only those spans, and the countdown on the unreachable screen. Every 30s it redraws,
-// for what turns on time alone, such as the tray's heartbeat going stale. Skip while hidden so
-// background tabs use no CPU; catch up immediately on return.
-let lastRedrawAt = Date.now();
+// for what turns on time alone, such as the tray's heartbeat going stale. A hidden tab skips all
+// of it and redraws when it is shown again.
+let ticks = 0;
 setInterval(() => {
   if (document.hidden) return;
   if (S.conn === "down") {
@@ -376,17 +343,9 @@ setInterval(() => {
       const wait = Math.max(0, Math.round((S.nextTry - Date.now()) / 1000));
       n.textContent = "Trying again " + (wait ? "in " + wait + "s" : "now") + " · every " + RETRY_MS / 1000 + "s";
     }
-  } else if (Date.now() - lastRedrawAt >= 30000) {
-    lastRedrawAt = Date.now();
-    render();
-  } else tickTimes(root);
+  } else if (++ticks % 30 === 0) render();
+  else tickTimes(root);
 }, 1000);
-document.addEventListener("visibilitychange", () => {
-  if (document.hidden) return;
-  if (Date.now() - lastRedrawAt >= 30000) {
-    lastRedrawAt = Date.now();
-    render();
-  } else tickTimes(root);
-});
+document.addEventListener("visibilitychange", () => document.hidden || render());
 
 start();

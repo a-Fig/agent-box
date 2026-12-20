@@ -105,14 +105,13 @@ function rowColor(by, key) {
 // Measure text width in CSS pixels via an offscreen canvas using the page's active sans font,
 // falling back to a conservative glyph-width estimate when canvas measurement isn't available.
 let measureCtx = null;
-let activeFont = null;
 function textW(str, size = 10, weight = 400) {
   str = String(str);
   if (typeof document !== "undefined") {
     try {
       if (!measureCtx) measureCtx = document.createElement("canvas").getContext("2d");
       if (measureCtx) {
-        const fam = activeFont || getComputedStyle(document.body).fontFamily || "sans-serif";
+        const fam = getComputedStyle(document.body).fontFamily || "sans-serif";
         measureCtx.font = `${weight} ${size}px ${fam}`;
         return measureCtx.measureText(str).width * 1.04;
       }
@@ -267,14 +266,6 @@ function bpLegend(hasIQR, hasP1, hasMin, hasP99, hasMax) {
 // median and the two ends carry a figure; each part shows its own on hover.
 function runTimesPlot(rt, by, scale = "log", width = 640) {
   if (!rt?.all?.jobs) return none("No job passed or failed in this range.");
-  if (typeof document !== "undefined") {
-    try {
-      activeFont = getComputedStyle(document.body).fontFamily || "sans-serif";
-    } catch {
-      activeFont = null;
-    }
-  }
-  try {
   const names = runTimeKeys(rt, by);
 
   const rows = [
@@ -604,9 +595,6 @@ function runTimesPlot(rt, by, scale = "log", width = 640) {
     rove(s("svg", { class: "bp-plot", viewBox: `0 0 ${W} ${height}`, role: "group", "aria-label": "Job run times (" + (scale === "linear" ? "linear" : "log") + " scale)" }, kids)),
     bpLegend(anyIQR, hasP1, hasMin, hasP99, hasMax),
   ];
-  } finally {
-    activeFont = null;
-  }
 }
 
 const of = (n, all) => (all ? n + " of " + all : "—");

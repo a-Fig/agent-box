@@ -324,20 +324,18 @@ function chart(title, sub, body, wide) {
   return h("div", { class: "group chart" + (wide ? " chart-wide" : "") }, h("h3", null, title), sub && h("p", { class: "sub" }, sub), body);
 }
 
-const NARROW_MEDIA = typeof window !== "undefined" ? window.matchMedia("(max-width: 767px)") : { matches: false };
-
 const history = {
   mount(el) {
     this.sig = "";
     this.ro?.disconnect();
-    clearTimeout(this.resizeTimer);
     this.w = el.clientWidth;
     if (typeof ResizeObserver !== "undefined") {
       this.ro = new ResizeObserver(() => {
         if (el.clientWidth && el.clientWidth !== this.w) {
           this.w = el.clientWidth;
-          clearTimeout(this.resizeTimer);
-          this.resizeTimer = setTimeout(changed, 100);
+          // Dragging a window's edge resizes every frame: redraw once it settles.
+          clearTimeout(this.resized);
+          this.resized = setTimeout(changed, 100);
         }
       });
       this.ro.observe(el);
@@ -346,8 +344,7 @@ const history = {
     if (!S.cloud) load(H.range);
   },
   leave() {
-    clearTimeout(this.resizeTimer);
-    this.resizeTimer = 0;
+    clearTimeout(this.resized);
     this.ro?.disconnect();
     this.ro = null;
   },
@@ -397,7 +394,7 @@ const history = {
     el.replaceChildren(h("div", { class: "page" }, head, body));
   },
   charts(d, avail) {
-    const narrow = NARROW_MEDIA.matches;
+    const narrow = window.matchMedia("(max-width: 767px)").matches;
     const gutter = narrow ? 12 : 20;
     const wide = Math.min(avail, 1024) - 2 * gutter - 34;
     const half = narrow ? wide : (wide + 34 - 16) / 2 - 34;
