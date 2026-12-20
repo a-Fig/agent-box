@@ -123,10 +123,7 @@ def _bundle_path(job_id: str) -> Path:
 
 
 def _read_tail_and_size(log_file: Path) -> tuple[int, str]:
-    if not log_file.exists():
-        return 0, ""
-    data = log_file.read_bytes()
-    return len(data), core.compute_tail(data)
+    return core.read_log_tail(log_file)
 
 
 def _record_monthly_cost_best_effort(job_id: str, job: dict[str, Any]) -> None:
@@ -783,15 +780,15 @@ class ModalBackend:
             _mark_job_lost(job_id, f"spawn failed: {exc}")
             raise
 
-    def read_log(self, job_id: str) -> bytes:
+    def read_log(self, job_id: str, offset: int, limit: int) -> tuple[bytes, int]:
+        """At most `limit` bytes of the job's log from `offset`, and the log's size."""
         # A commit that hangs mustn't wedge the endpoint: past the wait, read what is here.
         if _VOLUME_LOCK.acquire(timeout=VOLUME_LOCK_WAIT_SEC):
             try:
                 jobs_volume.reload()
             finally:
                 _VOLUME_LOCK.release()
-        log_file = _log_path(job_id)
-        return log_file.read_bytes() if log_file.exists() else b""
+        return core.read_log_slice(_log_path(job_id), offset, limit)
 
     def cancel_job(self, job_id: str, rec: dict[str, Any]) -> None:
         # Write tombstone + cancelled state and terminate backing compute BEFORE best-effort Volume spend.
@@ -967,13 +964,14 @@ def app_factory(backend: Any = None, admission_lock: asyncio.Lock | None = None)
         if rec is None:
             return _err(404, "not_found", f"Unknown job {job_id!r}.")
 
-        data = svc.read_log(job_id)
+        data, total = svc.read_log(job_id, offset, limit)
         chunk = core.build_log_chunk(
             data,
             offset=offset,
             limit=limit,
             paused=False,
             stopped=rec.get("state") in core.TERMINAL_STATES,
+            total_bytes=total,
         )
         return JSONResponse(status_code=200, content=chunk)
 

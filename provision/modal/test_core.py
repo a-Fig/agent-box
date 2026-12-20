@@ -674,6 +674,26 @@ class LogChunkAndPathSanitizationTest(unittest.TestCase):
         self.assertNotIn("dataBase64", c2)
         self.assertTrue(c2["eof"])
 
+    def test_log_file_reads_match_whole_file_reads(self) -> None:
+        # A multi-byte character straddles the tail's cut in some of these sizes.
+        line = "ok €\n".encode("utf-8")
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "job.log"
+            self.assertEqual(core.read_log_tail(path), (0, ""))
+            self.assertEqual(core.read_log_slice(path, 0, 10), (b"", 0))
+            for n in (0, 1, 2, core.TAIL_BYTES // len(line), core.TAIL_BYTES // len(line) + 1, 5000):
+                raw = (line * (n + 1))[: n * len(line) + n % 4]
+                path.write_bytes(raw)
+                self.assertEqual(core.read_log_tail(path), (len(raw), core.compute_tail(raw)), n)
+                for offset in (0, 1, 3, len(raw) // 2, len(raw), len(raw) + 7):
+                    for limit in (1, 3, 100, core.MAX_LOG_CHUNK):
+                        data, total = core.read_log_slice(path, offset, limit)
+                        self.assertEqual(
+                            core.build_log_chunk(data, offset=offset, limit=limit, stopped=True, total_bytes=total),
+                            core.build_log_chunk(raw, offset=offset, limit=limit, stopped=True),
+                            (n, offset, limit),
+                        )
+
     def test_sanitize_rel_path_and_safe_tar_blocks_traversal_symlinks_and_handles_dashes(self) -> None:
         self.assertEqual(core.sanitize_rel_path("./out/report.xml"), "out/report.xml")
         self.assertEqual(core.sanitize_rel_path("."), ".")
