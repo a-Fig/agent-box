@@ -28,6 +28,7 @@
           "disk": 64424509440
         },
         "room": {
+          "mini": 5,
           "small": 4,
           "medium": 2,
           "large": 1,
@@ -50,6 +51,13 @@
         },
         "config": {
           "sizes": [
+            {
+              "name": "mini",
+              "cpus": 1,
+              "memory": 1073741824,
+              "disk": 19327352832,
+              "gpu": false
+            },
             {
               "name": "small",
               "cpus": 2,

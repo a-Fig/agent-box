@@ -11,7 +11,7 @@ _Status: frozen v1 contract (2026-11-27), tracking #276, #277, #278, and #280._
 - **Protocol version:** `1` (reported by `GET /v1/probe`).
 - **Timestamps:** RFC 3339 UTC (`Z` suffix), matching [`internal/dash/types.go`](../internal/dash/types.go). Nullable timestamps are `null` in JSON when unset.
 - **Job IDs:** Bare IDs of the form `<repo>.<ref>` accepted by `validJob` (`^[a-z][a-z0-9-]*\.[0-9]{8}-[0-9]{6}-[0-9a-f]+$`, [`cmd/box/box.go`](../cmd/box/box.go#L1515)), where `<repo>` satisfies `validBox` (`^[a-z][a-z0-9-]{0,62}$`) and `<ref>` is `YYYYMMDD-HHMMSS-<hex>`. The client chooses `id` before submission so retries are idempotent; fleet qualification (`h1-<tag>~<bare>`, [`cmd/box/job_identity.go`](../cmd/box/job_identity.go)) stays client-side and is never sent on the wire.
-- **Sizes:** `small`, `medium`, `large`, `gpu` from [`internal/mode/size.go`](../internal/mode/size.go).
+- **Sizes:** `mini`, `small`, `medium`, `large`, `gpu` from [`internal/mode/size.go`](../internal/mode/size.go).
 
 ## Authentication
 
@@ -59,7 +59,7 @@ Reports runner availability, supported sizes, concurrency, pause state, timeout 
 
 - **Response:** `200 OK`, [`probe.json`](protocol/runner-v1/probe.json)
   - `protocol` (`int`): `1`
-  - `sizes` (`[]string`): supported sizes (subset of `small`, `medium`, `large`, `gpu`)
+  - `sizes` (`[]string`): supported sizes (subset of `mini`, `small`, `medium`, `large`, `gpu`)
   - `running` (`int`): active jobs count
   - `maxConcurrent` (`int`): configured concurrency ceiling
   - `paused` (`bool`): whether new submissions are turned away (`423 paused`)
@@ -83,7 +83,7 @@ Submits a job for execution. Uses `multipart/form-data` with two parts:
    - `cmd` (`[]string`): command argv (one string runs via shell, matching `box run`)
    - `env` (`map[string]string`): environment variables
    - `timeoutSec` (`int`): run timeout in seconds; `0` selects the runner's `maxTimeoutSec`
-   - `size` (`string`): one of `small`, `medium`, `large`, `gpu`
+   - `size` (`string`): one of `mini`, `small`, `medium`, `large`, `gpu`
    - `reason` (`string`): agent's reason for running remotely
    - `source` (`dash.SourceRevision`): exact JSON fields `commit`, `dirty`, `snapshotCommit` from [`internal/dash/types.go`](../internal/dash/types.go#L217-L221)
 2. `bundle` (`application/octet-stream`): `git bundle` bytes containing the worktree snapshot at `refs/agent-box/<ref>`.

@@ -118,7 +118,7 @@ a box.
 | Command | What it does |
 |---|---|
 | `box status` | Whether offloading is worth it now, with the mode, the room per size and this repo's box. |
-| `box run --reason "..." -- <cmd>` | Runs a command on a box, as the agents do. `--new` for a throwaway box, `--size small\|medium\|large`, `--gpu`. |
+| `box run --reason "..." -- <cmd>` | Runs a command on a box, as the agents do. `--new` for a throwaway box, `--size mini\|small\|medium\|large`, `--gpu`. |
 | `box jobs`, `box job <id>` | Lists jobs, or follows one again after Ctrl-C. |
 | `box cancel <id>` | Stops a job, or takes it off the queue. |
 | `box pull <id> <path> <dir>` | Copies files out of a job's checkout. |
@@ -151,6 +151,7 @@ runs in a WSL2 distro, on top of Windows. This repository is the glue:
 
 | Size | CPUs | RAM | Disk |
 |---|---|---|---|
+| mini | 1 | 1GiB | 18GiB |
 | small | 2 | 2GiB | 18GiB |
 | medium (default) | 4 | 4GiB | 30GiB |
 | large | 8 | 8GiB | 40GiB |

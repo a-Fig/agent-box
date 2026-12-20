@@ -7,7 +7,7 @@ import { rove, hint } from "./tip.js";
 
 export { runTimesTable, runTimesPlot, sizeUseTable, boxTimeBars, jobUse, RUN_BY, RUN_VIEWS, RUN_SCALES };
 
-const SIZES = ["small", "medium", "large", "gpu"];
+const SIZES = ["mini", "small", "medium", "large", "gpu"];
 const sizeRank = (k) => {
   const i = SIZES.indexOf(k);
   return i < 0 ? SIZES.length : i;

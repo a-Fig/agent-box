@@ -33,7 +33,7 @@ type StatusReport struct {
 	// ended, or idle repo boxes, which a launch short of room deletes first.
 	Replaceable int        `json:"replaceable,omitempty"`
 	Sizes       []SizeRoom `json:"sizes"`
-	Room        string     `json:"room"` // like "1 large, or 2 medium, or 4 small"; "none (disk: 205GiB of 210GiB allocated)"; "no limit"
+	Room        string     `json:"room"` // like "1 large, or 2 medium, or 4 small, or 8 mini"; "none (disk: 205GiB of 210GiB allocated)"; "no limit"
 	// GPU is "free", "free, but no room ...", "in use: job X",
 	// "unavailable: ..." (My PC) or gpuNone.
 	GPU     string            `json:"gpu"`
@@ -530,7 +530,7 @@ func (a *App) projectResources(ctx context.Context) map[string]projectResource {
 func sizeText(s StatusReport, name string) string {
 	for _, sz := range s.Sizes {
 		if sz.Name == name {
-			return fmt.Sprintf("%s: %d CPUs/%s", sz.Name, sz.CPUs, sz.Memory)
+			return fmt.Sprintf("%s: %s/%s", sz.Name, plural(sz.CPUs, "CPU"), sz.Memory)
 		}
 	}
 	return name
@@ -675,7 +675,7 @@ func writeStatus(w io.Writer, s StatusReport) {
 	var sizes []string
 	for _, sz := range s.Sizes {
 		if !sz.GPU { // the gpu line covers it
-			sizes = append(sizes, fmt.Sprintf("%s %d CPUs/%s/%s disk", sz.Name, sz.CPUs, sz.Memory, sz.Disk))
+			sizes = append(sizes, fmt.Sprintf("%s %s/%s/%s disk", sz.Name, plural(sz.CPUs, "CPU"), sz.Memory, sz.Disk))
 		}
 	}
 	fmt.Fprintf(w, "sizes: %s (default %s)\n", strings.Join(sizes, ", "), mode.DefaultSize)

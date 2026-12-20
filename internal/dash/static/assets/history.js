@@ -15,7 +15,7 @@ export { history };
 const H = { range: "day", by: "byResult", view: "plot", scale: "log", data: {}, loading: {}, error: {}, at: {} };
 
 const RESULT_COLORS = { pass: "var(--success)", fail: "var(--destructive)", cancelled: "var(--muted-foreground)", lost: "var(--warning)" };
-const SIZES = ["small", "medium", "large", "gpu"];
+const SIZES = ["mini", "small", "medium", "large", "gpu"];
 const KINDS = ["go-test", "go-build", "js-test", "py-test", "gradle", "build", "gpu", "other"];
 const slot = (i) => "var(--s" + (i < 0 ? 8 : (i % 8) + 1) + ")"; // -1, a kind the table lacks, is drawn as other
 const MODE_COLORS = { full: "var(--mode-full)", shared: "var(--mode-shared)", mypc: "var(--mode-mypc)" }; // as on every page
@@ -134,7 +134,8 @@ function legend(keys, color, name = (k) => k, about = () => null) {
 }
 
 const SIZE_HINTS = {
-  small: "Hours small boxes existed: the smallest size, for light runs.",
+  mini: "Hours mini boxes existed: the smallest size, one CPU, for quick jobs.",
+  small: "Hours small boxes existed: for light runs.",
   medium: "Hours medium boxes existed: the default size.",
   large: "Hours large boxes existed: for big test suites and builds.",
   gpu: "Hours the GPU box existed: one at a time, with the PC's GPU.",

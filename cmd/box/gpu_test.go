@@ -349,7 +349,7 @@ func TestStatusDoesntCountStoppedGPUThrowaways(t *testing.T) {
 		{Name: "gpu-1234", Status: "Stopped", Config: gpuConfig(throwawayKey, "true", mode.StoppedKey, "mypc")},
 	}}
 	a, _ := testApp(f)
-	if s := a.Status(context.Background(), ""); s.Room != "1 large, or 1 medium, or 1 small" || s.GPU != "free" || s.SlotsFree != 1 || !s.Available {
+	if s := a.Status(context.Background(), ""); s.Room != "1 large, or 1 medium, or 1 small, or 1 mini" || s.GPU != "free" || s.SlotsFree != 1 || !s.Available {
 		t.Errorf("room = %q, gpu = %q, slots %d, available %v", s.Room, s.GPU, s.SlotsFree, s.Available)
 	}
 }
@@ -367,13 +367,13 @@ func TestStatusRoomAfterEvictionUsesTheCapTheTrayWouldSet(t *testing.T) {
 		{Name: "gpu-1234", Status: "Stopped", Config: gpuConfig(throwawayKey, "true", mode.StoppedKey, "mypc")},
 	}}
 	a, _ := testApp(f)
-	if s := a.Status(context.Background(), ""); s.Room != "1 medium, or 3 small" {
+	if s := a.Status(context.Background(), ""); s.Room != "1 medium, or 3 small, or 6 mini" {
 		t.Errorf("room = %q", s.Room)
 	}
 	// In Full the budget is 24GiB, so the eviction frees the GPU box's 8GiB
 	// under a cap that stays at 14GiB (the tray will raise it next tick).
 	f.mode = "full"
-	if s := a.Status(context.Background(), ""); s.Room != "1 large, or 2 medium, or 4 small" {
+	if s := a.Status(context.Background(), ""); s.Room != "1 large, or 2 medium, or 4 small, or 8 mini" {
 		t.Errorf("full room = %q", s.Room)
 	}
 }

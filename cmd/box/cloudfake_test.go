@@ -495,7 +495,7 @@ func readRunnerFixture(t *testing.T, name string) []byte {
 
 func TestRunnerV1GoldenFixturesDecode(t *testing.T) {
 	var probe cloudProbeResponse
-	if err := json.Unmarshal(readRunnerFixture(t, "probe.json"), &probe); err != nil || probe.Protocol != 1 || len(probe.Sizes) != 4 {
+	if err := json.Unmarshal(readRunnerFixture(t, "probe.json"), &probe); err != nil || probe.Protocol != 1 || len(probe.Sizes) != 5 {
 		t.Fatalf("probe.json decode = %+v, %v", probe, err)
 	}
 	var spec cloudJobSpec

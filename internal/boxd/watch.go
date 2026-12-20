@@ -826,7 +826,7 @@ func allot(cfg map[string]string, proj Project, ins []Instance) (caps, held dash
 		limit(caps.Disk, held.Disk, disk)
 		return n
 	}
-	room = dash.Room{Small: fits("small"), Medium: fits("medium"), Large: fits("large")}
+	room = dash.Room{Mini: fits("mini"), Small: fits("small"), Medium: fits("medium"), Large: fits("large")}
 	if !gpuTaken {
 		room.GPU = min(fits(mode.GPUSize), 1)
 	}

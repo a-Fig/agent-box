@@ -25,6 +25,7 @@ type Size struct {
 // Sizes is the size table, smallest first. docs/DESIGN.md and the box skill
 // quote it.
 var Sizes = []Size{
+	{Name: "mini", CPUs: 1, Memory: "1GiB", Disk: "18GiB"},
 	{Name: "small", CPUs: 2, Memory: "2GiB", Disk: "18GiB"},
 	{Name: "medium", CPUs: 4, Memory: "4GiB", Disk: "30GiB"},
 	{Name: "large", CPUs: 8, Memory: "8GiB", Disk: "40GiB"},
@@ -93,7 +94,7 @@ const SizeKey = "user.box.size"
 // none is asked for.
 const DefaultSize = "medium"
 
-// SizeNames is "small, medium, large, gpu", for help text and errors.
+// SizeNames is "mini, small, medium, large, gpu", for help text and errors.
 func SizeNames() string {
 	n := make([]string, len(Sizes))
 	for i, s := range Sizes {

@@ -192,8 +192,8 @@ func TestStatusCountsLimitsInheritedFromProfiles(t *testing.T) {
 		Name: "old-box", Status: "Stopped", ExpandedConfig: map[string]string{"limits.cpu": "8", "limits.memory": "6GiB"},
 	}}}
 	a, _ := testApp(f)
-	if got := a.Status(context.Background(), "").Room; got != "1 small" {
-		t.Errorf("room = %q, want 1 small", got)
+	if got := a.Status(context.Background(), "").Room; got != "1 small, or 2 mini" {
+		t.Errorf("room = %q, want 1 small, or 2 mini", got)
 	}
 }
 
@@ -251,7 +251,7 @@ func TestStatusFitsSixSmallBoxesBesideCache(t *testing.T) {
 		"info": fmt.Sprintf(`{"resources":{"disk":{"Limit":%d,"Usage":%d}}}`, int64(150)<<30, int64(30)<<30),
 	}}
 	a, _ := testApp(f)
-	if got := a.Status(context.Background(), "").Room; got != "1 large, or 3 medium, or 6 small" {
+	if got := a.Status(context.Background(), "").Room; got != "1 large, or 3 medium, or 6 small, or 6 mini" {
 		t.Errorf("room = %q", got)
 	}
 }
@@ -260,7 +260,7 @@ func TestStatusSkipsUnknownDiskLimit(t *testing.T) {
 	a, _ := testApp(&fakePC{t: t, project: map[string]string{
 		"limits.instances": "1", "info": `{"resources":{"disk":{"Usage":0}}}`,
 	}})
-	if s := a.Status(context.Background(), ""); !s.Available || s.Room != "1 large, or 1 medium, or 1 small" {
+	if s := a.Status(context.Background(), ""); !s.Available || s.Room != "1 large, or 1 medium, or 1 small, or 1 mini" {
 		t.Errorf("available = %v, room = %q", s.Available, s.Room)
 	}
 }
@@ -277,7 +277,7 @@ func TestMCPSize(t *testing.T) {
 		}
 		b, _ := json.Marshal(tl.InputSchema)
 		json.Unmarshal(b, &schema)
-		if got := strings.Join(schema.Properties["size"].Enum, ","); got != "small,medium,large,gpu" {
+		if got := strings.Join(schema.Properties["size"].Enum, ","); got != "mini,small,medium,large,gpu" {
 			t.Errorf("%s size enum = %q", tl.Name, got)
 		}
 	}

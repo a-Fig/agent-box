@@ -2,7 +2,7 @@
 
 Exposes the HTTP+JSON endpoints defined in docs/runner-protocol.md via a
 Modal ASGI web endpoint (`requires_proxy_auth=True`) backed by:
-  - 1x Modal Functions per size (`small`, `medium`, `large`, `gpu`) with preemption retries
+  - 1x Modal Functions per size (`mini`, `small`, `medium`, `large`, `gpu`) with preemption retries
   - 3x Modal Sandboxes (opt-in `mode: "sandbox"`, isolated without `/jobs` volume mount)
   - `modal.Volume("agent-box-jobs")` for git bundles, streaming job logs, and monthly cost ledgers
   - `modal.Dict("agent-box-state")` for live job metadata, config, pause flag, and cancel tombstones
@@ -423,6 +423,18 @@ def _run_function_job(job_id: str) -> None:
 
 @app.function(
     image=base_image,
+    cpu=core.pinned(core.SIZES["mini"].cpu_cores),
+    memory=core.job_memory("mini"),
+    timeout=MAX_FUNCTION_TIMEOUT_SEC,
+    volumes={JOBS_MOUNT: jobs_volume},
+    retries=modal.Retries(max_retries=2),
+)
+def run_mini(job_id: str) -> None:
+    _run_function_job(job_id)
+
+
+@app.function(
+    image=base_image,
     cpu=core.pinned(core.SIZES["small"].cpu_cores),
     memory=core.job_memory("small"),
     timeout=MAX_FUNCTION_TIMEOUT_SEC,
@@ -471,6 +483,7 @@ def run_gpu(job_id: str) -> None:
 
 
 FUNCTION_BY_SIZE = {
+    "mini": run_mini,
     "small": run_small,
     "medium": run_medium,
     "large": run_large,

@@ -1,6 +1,7 @@
 {
   "protocol": 1,
   "sizes": [
+    "mini",
     "small",
     "medium",
     "large",

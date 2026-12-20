@@ -22,7 +22,7 @@ this file loads into every session, so it stays short and points into `docs/` fo
 - **pc (remote).** The laptop's Incus remote for the PC, `https://agent-box.tail051d13.ts.net:8443`,
   with a restricted cert. Incus there serves a Let's Encrypt cert for that name (renewed weekly).
 - **box.** One Incus container in project `agents`: throwaway compute, never storage. Also the CLI.
-- **size.** small, medium (default) or large, in `user.box.size`; the table is
+- **size.** mini, small, medium (default) or large, in `user.box.size`; the table is
   `internal/mode/size.go`, explained in `docs/DESIGN.md`.
 - **mode.** The owner's choice: My PC (boxes frozen), Shared, Full (room for twice Shared's boxes). The
   tray writes `user.agent-box.mode` on the project; `box` only reads it.

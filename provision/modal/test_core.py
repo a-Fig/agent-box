@@ -279,6 +279,9 @@ class GoldenFixturesTest(unittest.TestCase):
 
 class SizingAndCostTest(unittest.TestCase):
     def test_size_table_mirrors_go_sizes(self) -> None:
+        self.assertEqual(core.SIZES["mini"].vcpus, 1)
+        self.assertEqual(core.SIZES["mini"].cpu_cores, 0.5)
+        self.assertEqual(core.SIZES["mini"].mem_gib, 1)
         self.assertEqual(core.SIZES["small"].vcpus, 2)
         self.assertEqual(core.SIZES["small"].cpu_cores, 1.0)
         self.assertEqual(core.SIZES["small"].mem_gib, 2)
@@ -352,7 +355,7 @@ class SizingAndCostTest(unittest.TestCase):
         src = (MODAL_DIR / "agent_box_runner.py").read_text(encoding="utf-8")
         cpus = re.findall(r"(?:\bcpu=|\"cpu\": )([^,\n]+)", src)
         mems = re.findall(r"(?:\bmemory=|\"memory\": )([^\n]+)", src)
-        self.assertEqual((len(cpus), len(mems)), (7, 7), (cpus, mems))
+        self.assertEqual((len(cpus), len(mems)), (8, 8), (cpus, mems))
         for cpu in cpus:
             self.assertTrue(cpu.startswith("core.pinned("), cpu)
         for mem in mems:

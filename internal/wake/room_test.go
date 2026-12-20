@@ -34,7 +34,7 @@ func TestFitsKeepsTheOwnersShare(t *testing.T) {
 		"just enough memory":       {func(m *Machine) { m.MemFree = 7 << 30 }, "medium", "", "medium"},
 		"a little short of memory": {func(m *Machine) { m.MemFree = 7<<30 - 1 }, "medium", "7.0GiB RAM free, and a medium box needs 4GiB with 3.0GiB kept back", "small"},
 		"a small box still fits":   {func(m *Machine) { m.MemFree = 5 << 30 }, "small", "", "small"},
-		"nothing fits":             {func(m *Machine) { m.MemFree = 4 << 30 }, "small", "4.0GiB RAM free, and a small box needs 2GiB with 3.0GiB kept back", ""},
+		"nothing fits":             {func(m *Machine) { m.MemFree = 4 << 30 }, "small", "4.0GiB RAM free, and a small box needs 2GiB with 3.0GiB kept back", "mini"},
 		"less free than is kept":   {func(m *Machine) { m.MemFree = 1 << 30 }, "small", "1.0GiB RAM free", ""},
 		"large needs 11GiB":        {func(m *Machine) { m.MemFree = 11 << 30 }, "large", "", "large"},
 		"CPUs busy":                {func(m *Machine) { m.CPUPct = 75 }, "medium", "CPU 75% busy on 16 CPUs, and a medium box needs 4 idle with 2 kept back", "small"},

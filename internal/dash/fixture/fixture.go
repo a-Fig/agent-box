@@ -539,7 +539,7 @@ func Allot(m *dash.Machine, boxes []dash.Box) {
 		n := min(free.Instances, free.CPU/sz.CPUs, int(free.Memory/bytesOf(sz.Memory)), int(free.Disk/bytesOf(sz.Disk)))
 		return max(n, 0)
 	}
-	m.Room = dash.Room{Small: fits("small"), Medium: fits("medium"), Large: fits("large")}
+	m.Room = dash.Room{Mini: fits("mini"), Small: fits("small"), Medium: fits("medium"), Large: fits("large")}
 	if !gpuTaken {
 		m.Room.GPU = min(fits("gpu"), 1)
 	}
