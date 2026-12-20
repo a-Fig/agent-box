@@ -55,7 +55,7 @@ func HostConfig(gpu bool) dash.Config {
 	for _, s := range mode.Sizes {
 		mem, _ := mode.ParseBytes(s.Memory)
 		disk, _ := mode.ParseBytes(s.Disk)
-		c.Sizes = append(c.Sizes, dash.SizeSpec{Name: s.Name, SharedCPUs: s.SharedCPUs, FullCPUs: s.FullCPUs, Memory: mem, Disk: disk, GPU: s.GPU})
+		c.Sizes = append(c.Sizes, dash.SizeSpec{Name: s.Name, CPUs: s.CPUs, Memory: mem, Disk: disk, GPU: s.GPU})
 	}
 	return c
 }
@@ -75,7 +75,14 @@ func (it *queued) sizeOf() mode.Size {
 // lists them; the starter deletes them first.
 func (w *Watcher) waitsFor(it *queued, byName map[string]Instance) string {
 	it.evict = nil
-	why := w.roomFor(it, byName, w.machine.Room)
+	// Room is judged under the caps the enforcer is about to set, not the ones it has yet to
+	// lower: a box reaped or removed after a switch to Shared would otherwise be replaced under
+	// Full's cap before the tray's next tick (#597).
+	room := w.machine.Room
+	if w.machine.Enforcer != "" {
+		_, _, room = allot(w.capsAfter(w.lastProj.Config, w.lastProj, w.lastIns), w.lastProj, w.lastIns)
+	}
+	why := w.roomFor(it, byName, room)
 	if why != dash.RefusedFull && why != dash.RefusedGPUBusy {
 		return why
 	}
@@ -85,13 +92,37 @@ func (w *Watcher) waitsFor(it *queued, byName map[string]Instance) string {
 		rest := slices.DeleteFunc(slices.Clone(w.lastIns), func(in Instance) bool {
 			return slices.ContainsFunc(gone, func(g Instance) bool { return g.Name == in.Name })
 		})
-		_, _, room := allot(w.lastProj.Config, withoutDisk(w.lastProj, gone), rest)
+		proj := withoutDisk(w.lastProj, gone)
+		_, _, room := allot(w.capsAfter(w.lastProj.Config, proj, rest), proj, rest)
 		if w.roomFor(it, byName, room) == "" {
 			it.evict = slices.Clone(gone)
 			return ""
 		}
 	}
 	return why
+}
+
+// capsAfter is cfg with the CPU and memory caps an enforcer (tray or headless) sets once only
+// the boxes in rest are left: the mode's budget, or what they hold if that is more, as box
+// status counts it. After a switch to Shared the caps stay at what Full's boxes hold, and
+// deleting idle ones to start a queued job under them would keep Shared as heavy as Full (#597).
+// A host with no enforcer keeps its caps as they are.
+func (w *Watcher) capsAfter(cfg map[string]string, proj Project, rest []Instance) map[string]string {
+	m := mode.Mode(w.machine.Mode)
+	cpu, okCPU := mode.CPUBudgets[m]
+	mem, okMem := mode.ParseBytes(mode.MemoryBudgets[m])
+	if w.machine.Enforcer == "" || !okCPU || !okMem {
+		return cfg
+	}
+	caps, held, _ := allot(cfg, proj, rest)
+	out := maps.Clone(cfg)
+	if caps.CPU > 0 {
+		out["limits.cpu"] = strconv.Itoa(min(caps.CPU, max(cpu, held.CPU)))
+	}
+	if caps.Memory > 0 {
+		out["limits.memory"] = strconv.FormatInt(min(caps.Memory, max(mem, held.Memory)), 10)
+	}
+	return out
 }
 
 // withoutDisk is proj with the disk of the gone boxes taken off its use, by

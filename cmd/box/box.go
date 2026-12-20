@@ -960,8 +960,8 @@ func (a *App) launchOnce(ctx context.Context, name string, ttl time.Duration, th
 // setExpiry sets the box's expiry to now plus ttl, or to its hold if that is
 // later (mode.Held): a person's extend outlives a job's start and end.
 // It retries a lost write race (jobrun.RetryETag): the tray sets a box's CPU
-// limits whenever they differ from the mode's, within a tick of a launch in
-// Full, just when box sets the job's expiry, or on any mode change.
+// priority within a tick of a launch in Full, just when box sets the job's
+// expiry, and on a switch between Shared and Full.
 func (a *App) setExpiry(ctx context.Context, box string, ttl time.Duration) error {
 	return jobrun.RetryETag(ctx, func() error {
 		until := a.heldExpiry(ctx, box, a.Now().Add(ttl))

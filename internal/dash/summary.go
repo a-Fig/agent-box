@@ -207,8 +207,7 @@ func SizeUseOf(jobs []Job, sizes []SizeSpec, start, upto time.Time) []SizeUse {
 			if smaller == nil {
 				continue
 			}
-			// The smaller size's share of this one's CPUs is the same in Shared and Full.
-			if sz.FullCPUs > 0 && g.CPUMaxPct < 90*float64(smaller.FullCPUs)/float64(sz.FullCPUs) {
+			if sz.CPUs > 0 && g.CPUMaxPct < 90*float64(smaller.CPUs)/float64(sz.CPUs) {
 				u.CPUFits++
 			}
 			if g.MemSwapMax != nil {

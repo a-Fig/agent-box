@@ -217,12 +217,13 @@ show no live child. The two pulls should print `file-ok` and `dir-ok`.
 ### Box sizes
 
 On 2026-11-25, main `0d574a0`: the caps (10, 24, 24GiB in Full), and a small box's size, memory,
-disk, `limits.cpu.priority=0` and 2 CPUs in Full after a tick, all as below. The two large boxes
+disk, `limits.cpu.priority=0` and 2 CPUs in Full after a tick, all as below. Since #597 a box has
+its size's CPUs in every mode and `limits.cpu` follows the mode instead (24 in Full, 12 otherwise). The two large boxes
 weren't tried, since another agent's job was running.
 
 ```powershell
 incus --project agents project get pc:agents limits.instances   # 10
-incus --project agents project get pc:agents limits.cpu         # 24
+incus --project agents project get pc:agents limits.cpu         # 24 in Full, 12 in Shared
 $small = 'sizesmoke-' + [Guid]::NewGuid().ToString('N').Substring(0, 8)
 & $box new $small --size small
 if ($LASTEXITCODE -ne 0) { throw "Creating $small failed" }
@@ -230,7 +231,7 @@ incus --project agents config get "pc:$small" user.box.size     # small
 incus --project agents config get "pc:$small" limits.memory     # 2GiB
 incus --project agents config device get "pc:$small" root size  # 18GiB
 Start-Sleep 10
-incus --project agents config get "pc:$small" limits.cpu        # 1 in Shared, 2 in Full
+incus --project agents config get "pc:$small" limits.cpu        # 2, in either mode
 & $box status   # "room for:" counts the small box. Shared (12GiB): 1 large, or 2 medium, or 5 small at most
 & $box new --size large
 & $box new --size large   # in Shared, with 2GiB + 8GiB used, the second large is refused: exit 75, "no room"

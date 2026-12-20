@@ -29,7 +29,8 @@ repo's box stays warm between runs, and nothing in one is precious.
 
 On a Windows gaming PC, the PC's owner decides how much the agents get, with one click in the tray.
 **My PC** freezes the boxes and work waits in a queue, **Shared** gives them part of the machine, and
-**Full** gives them twice as much.
+**Full** gives them twice as much, so twice as many boxes run at once. A box is the same size in
+every mode.
 
 It works with **Claude Code, Codex and Antigravity** through `box join`, in
 [T3 Code](https://github.com/pingdotgg/t3code) or in a terminal, and with Cursor or any other MCP
@@ -147,12 +148,12 @@ runs in a WSL2 distro, on top of Windows. This repository is the glue:
 - **`boxtray`**, on a Windows host, sits in the tray and sets the mode. Without it, a host stays in
   Shared.
 
-| Size | CPUs in Shared / Full | RAM | Disk |
+| Size | CPUs | RAM | Disk |
 |---|---|---|---|
-| small | 1 / 2 | 2GiB | 18GiB |
-| medium (default) | 2 / 4 | 4GiB | 30GiB |
-| large | 4 / 8 | 8GiB | 40GiB |
-| gpu (the PC's RTX 3070, one at a time) | 4 / 6 | 8GiB | 40GiB |
+| small | 2 | 2GiB | 18GiB |
+| medium (default) | 4 | 4GiB | 30GiB |
+| large | 8 | 8GiB | 40GiB |
+| gpu (the PC's RTX 3070, one at a time) | 6 | 8GiB | 40GiB |
 
 A repo keeps its box for two hours after its last job, so the next run is warm. A throwaway box is
 kept 30 minutes, for `box_pull`, and the next run on the same repo and size can reuse it. A box

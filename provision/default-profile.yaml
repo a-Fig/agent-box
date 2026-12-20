@@ -3,9 +3,9 @@
 #   incus profile edit default --project agents < default-profile.yaml
 #
 # Its limits are the medium size, for boxes launched without `box`. `box` launches every box with
-# its size (internal/mode/size.go): user.box.size, limits.memory and a root disk size on the
-# instance, which override the values here. The tray sets each box's limits.cpu from its size and
-# the mode on every tick. limits.cpu / limits.memory MUST be set per box: the project caps count them.
+# its size (internal/mode/size.go): user.box.size, limits.cpu, limits.memory and a root disk size
+# on the instance, which override the values here. The tray puts each box's limits.cpu back to its
+# size's on every tick. limits.cpu / limits.memory MUST be set per box: the project caps count them.
 # The `cache` volume is created by setup-host.sh (project-scoped, shared by all boxes, 30GiB).
 # Boxes are deleted by the tray's reaper after user.expires; only /cache outlives a box, and it
 # may be wiped at any time.
@@ -14,7 +14,7 @@
 # `setup-host.sh --build-base` (or `--rebuild-base`), so boxes launched from `agent-base` pay no
 # cloud-init or package-install cost on first boot (#194).
 config:
-  limits.cpu: "2"
+  limits.cpu: "4"
   limits.memory: 4GiB
   security.nesting: "true"
 
