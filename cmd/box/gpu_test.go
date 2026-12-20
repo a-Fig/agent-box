@@ -38,7 +38,7 @@ func TestGPURunLaunchesThrowawayWithDevices(t *testing.T) {
 				t.Fatalf("launches = %q", f.launches)
 			}
 			got := strings.Join(f.launches[0], " ")
-			for _, want := range []string{"-c user.box.size=gpu", "-c limits.cpu=4", "-c limits.memory=8GiB", "-d root,size=40GiB",
+			for _, want := range []string{"-c user.box.size=gpu", "-c limits.cpu=6", "-c limits.memory=8GiB", "-d root,size=40GiB",
 				"-c " + throwawayKey + "=true", "-c environment.LD_LIBRARY_PATH=/usr/lib/wsl/lib",
 				"-c environment.PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/lib/wsl/lib"} {
 				if !strings.Contains(got, want) {
@@ -360,7 +360,7 @@ func TestStatusDoesntCountStoppedGPUThrowaways(t *testing.T) {
 // would say one fits.
 func TestStatusRoomAfterEvictionUsesTheCapTheTrayWouldSet(t *testing.T) {
 	f := &fakePC{t: t, mode: "shared", project: map[string]string{
-		"limits.instances": "10", "limits.cpu": "24", "limits.memory": "14GiB",
+		"limits.instances": "10", "limits.cpu": "24", "limits.memory": "14GiB", mode.ProjectEnforcerKey: "tray",
 	}, insts: []instance{
 		{Name: "a", Status: "Running", Config: map[string]string{"limits.memory": "4GiB"}},
 		{Name: "b", Status: "Running", Config: map[string]string{mode.SizeKey: "small", "limits.memory": "2GiB"}},

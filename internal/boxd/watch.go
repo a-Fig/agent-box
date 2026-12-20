@@ -3,6 +3,8 @@ package boxd
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"io/fs"
 	"reflect"
 	"slices"
 	"strconv"
@@ -40,6 +42,8 @@ type Watcher struct {
 	Logf         func(format string, args ...any)
 	// Queue is the waiting jobs (docs/queue.md); nil runs without one.
 	Queue *Queue
+	// Logs keeps ended jobs' logs off their boxes (#258); nil keeps none.
+	Logs *LogKeeper
 	// Priority is this host's scheduling priority reported in /api/state
 	// (higher wins; nil when unset).
 	Priority *int
@@ -508,6 +512,19 @@ func (w *Watcher) promotePoolJob(box, job string) {
 	}
 }
 
+// keepLog copies an ended job's log and kept files off its box, before a reap or a reuse can
+// take them.
+func (w *Watcher) keepLog(j dash.Job) {
+	ctx, cancel := context.WithTimeout(context.Background(), keepLogTime)
+	defer cancel()
+	if err := w.Logs.Keep(ctx, w.Incus, j); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		w.logf("boxd: keeping %s.%s's log: %v", j.Box, j.ID, err)
+	}
+	if err := w.Logs.KeepFiles(ctx, w.Incus, j); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		w.logf("boxd: keeping %s.%s's files: %v", j.Box, j.ID, err)
+	}
+}
+
 // settle records and announces a job that changed, and drops it from the
 // live set once it ended.
 func (w *Watcher) settle(key string, j *dash.Job, before dash.Job) {
@@ -522,6 +539,13 @@ func (w *Watcher) settle(key string, j *dash.Job, before dash.Job) {
 		}
 		w.record(r)
 		delete(w.live, key)
+		if w.Logs != nil {
+			done := w.Logs.begin(j.Box) // now, so an eviction that comes first waits for it
+			go func(j dash.Job) {
+				defer done()
+				w.keepLog(j)
+			}(*j)
+		}
 		w.reapEnded(j)
 	}
 	if ended || !reflect.DeepEqual(before, *j) {
@@ -616,6 +640,8 @@ func (w *Watcher) box(now time.Time, in Instance) dash.Box {
 			}
 		}
 		w.cpu[in.Name] = cpuMark{now, in.State.CPU.Usage}
+	} else {
+		delete(w.cpu, in.Name) // stopped or gone: a restarted box's CPU counter starts again from 0
 	}
 	return b
 }
@@ -757,7 +783,7 @@ func (w *Watcher) applyMachine(now time.Time, ins []Instance, proj Project, boxe
 
 // allot works out the project's caps, what boxes hold of them and how many
 // boxes of each size fit, as box status does: a box holds at least its size's
-// Full CPUs (the tray raises them in Full), and disk is Incus's own count,
+// CPUs (the tray puts them back), and disk is Incus's own count,
 // which includes the image cache. A cap that is unset doesn't limit.
 func allot(cfg map[string]string, proj Project, ins []Instance) (caps, held dash.Resources, room dash.Room) {
 	caps.CPU, _ = strconv.Atoi(cfg["limits.cpu"])
@@ -776,7 +802,7 @@ func allot(cfg map[string]string, proj Project, ins []Instance) (caps, held dash
 		if !ok {
 			mem, _ = mode.ParseBytes(sz.Memory)
 		}
-		held.CPU += max(sz.FullCPUs, cpu)
+		held.CPU += max(sz.CPUs, cpu)
 		held.Memory += mem
 		held.Instances++
 		gpuTaken = gpuTaken || (sz.GPU && in.Status != "Stopped")
@@ -795,7 +821,7 @@ func allot(cfg map[string]string, proj Project, ins []Instance) (caps, held dash
 			}
 		}
 		limit(int64(caps.Instances), int64(held.Instances), 1)
-		limit(int64(caps.CPU), int64(held.CPU), int64(sz.FullCPUs))
+		limit(int64(caps.CPU), int64(held.CPU), int64(sz.CPUs))
 		limit(caps.Memory, held.Memory, mem)
 		limit(caps.Disk, held.Disk, disk)
 		return n

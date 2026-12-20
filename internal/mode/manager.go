@@ -224,10 +224,10 @@ func (m *Manager) tick(ctx context.Context, now time.Time) Status {
 			errs = append(errs, rerrs...)
 		}
 		// Pausing, GPU stops and thawing come first; upkeep that the owner
-		// doesn't wait for (the memory cap, swap limits) runs after.
+		// doesn't wait for (the project caps, swap limits) runs after.
 		st.Running, errs = m.applyInstances(ctx, now, eff, ins, errs)
 		if ctx.Err() == nil {
-			if err := m.applyMemoryCap(ctx, eff, ins); err != nil {
+			if err := m.applyCaps(ctx, eff, ins); err != nil {
 				errs = append(errs, err)
 			}
 		}
@@ -241,29 +241,52 @@ func (m *Manager) tick(ctx context.Context, now time.Time) Status {
 	return st
 }
 
-// applyProject records the mode for box. It leaves project limits to applyMemoryCap.
+// applyProject records the mode for box. It leaves project limits to applyCaps.
 func (m *Manager) applyProject(ctx context.Context, eff Mode) error {
 	return m.Incus.SetProjectConfig(ctx, ProjectModeKey, string(eff))
 }
 
-// applyMemoryCap sets the project's limits.memory to the mode's budget
-// (MemoryBudgets), or to what existing instances already hold if that is
-// more, since Incus refuses a cap below it. So the cap tightens as boxes go
-// away. It writes only when the value differs.
-func (m *Manager) applyMemoryCap(ctx context.Context, eff Mode, ins []Instance) error {
-	want, ok := ParseBytes(MemoryBudgets[eff])
-	if !ok {
-		return fmt.Errorf("no memory budget for mode %q", eff)
+// applyCaps sets the project's limits.memory and limits.cpu to the mode's
+// budgets (MemoryBudgets, CPUBudgets), or to what existing instances already
+// hold if that is more, since Incus refuses a cap below it. So a cap tightens
+// as boxes go away, and a switch to a smaller budget never touches a running
+// box. It writes only a value that differs.
+func (m *Manager) applyCaps(ctx context.Context, eff Mode, ins []Instance) error {
+	mem, ok := ParseBytes(MemoryBudgets[eff])
+	cpu, cok := CPUBudgets[eff]
+	if !ok || !cok {
+		return fmt.Errorf("no budget for mode %q", eff)
 	}
-	want = max(want, AllocatedMemory(ins))
-	cur, err := m.Incus.ProjectConfig(ctx, MemoryCapKey)
-	if err != nil {
-		return err
+	set := func(key string, want int64, format func(int64) string) error {
+		cur, err := m.Incus.ProjectConfig(ctx, key)
+		if err != nil {
+			return err
+		}
+		if have, ok := ParseBytes(cur); ok && have == want {
+			return nil
+		}
+		return m.Incus.SetProjectConfig(ctx, key, format(want))
 	}
-	if have, ok := ParseBytes(cur); ok && have == want {
-		return nil
+	return errors.Join(
+		set(MemoryCapKey, max(mem, AllocatedMemory(ins)), FormatBytes),
+		set(CPUCapKey, max(int64(cpu), AllocatedCPUs(ins)), func(n int64) string { return strconv.FormatInt(n, 10) }))
+}
+
+// AllocatedCPUs is the limits.cpu of every instance added up, stopped ones
+// too, as Incus counts it against the project cap: the expanded config, then
+// the instance's own, then its size. A box counts at least its size's CPUs,
+// which the tray gives it when it next thaws.
+func AllocatedCPUs(ins []Instance) int64 {
+	var sum int64
+	for _, in := range ins {
+		v, ok := in.ExpandedConfig[CPUCapKey]
+		if !ok {
+			v = in.Config[CPUCapKey]
+		}
+		n, _ := strconv.ParseInt(v, 10, 64)
+		sum += max(n, int64(SizeOf(in.Config).CPUs))
 	}
-	return m.Incus.SetProjectConfig(ctx, MemoryCapKey, FormatBytes(want))
+	return sum
 }
 
 // AllocatedMemory is the limits.memory of every instance added up, stopped
@@ -426,8 +449,9 @@ func (m *Manager) stopGPU(ctx context.Context, now time.Time, in Instance, state
 }
 
 // thaw is the Shared/Full step for one instance. Every tick it compares the
-// instance's own config with what its size (user.box.size, medium if unset)
-// and the mode want and fixes only the keys that differ, so a limit an agent
+// instance's own config with its size's CPUs (user.box.size, medium if unset;
+// the same in every mode) and the mode's priority and fixes only the keys
+// that differ, so a limit an agent
 // changed is put back, and nothing is called when nothing changed. Limits go on before the resume so a thawed box is never
 // briefly uncapped.
 func (m *Manager) thaw(ctx context.Context, eff Mode, in Instance, state string) (string, error) {
@@ -442,7 +466,7 @@ func (m *Manager) thaw(ctx context.Context, eff Mode, in Instance, state string)
 	if state == "stopped" && in.LastUsedAt.Unix() <= 0 {
 		return state, nil
 	}
-	cpus := strconv.Itoa(SizeOf(in.Config).CPUs(eff))
+	cpus := strconv.Itoa(SizeOf(in.Config).CPUs)
 	want := [...][2]string{{"limits.cpu", cpus}, {"limits.cpu.priority", eff.priority()}}
 	var errs []error
 	for _, kv := range want {

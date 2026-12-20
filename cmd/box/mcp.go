@@ -72,12 +72,14 @@ var tools = []tool{
 		"note": str("Optional: add an observation box can't measure, such as a crash, to a host's notes; dated and signed with your session."),
 		"host": str("Host the note is about, as box_status names it; default: the default host."),
 	}), nil},
-	{"box_run", "Sync a local git worktree (uncommitted and untracked files, not ignored ones) to a box and run a shell command there; on a PC box, git diff HEAD (not git diff) shows your uncommitted edits. With several hosts it picks the best one and names it. A run that ends within 30 seconds of the command starting returns its result. Otherwise state is running, and the result's push says what follows: true, don't wait or poll; do other work or end your turn, and the result arrives as a turn starting \"box: job\" (box_job has the details). False (no T3 thread, or you passed false): call box_job, which waits. With push, a run that can't start now (no room, GPU taken, My PC) is queued (state queued, its place in line and what it waits for); the code is snapshotted now, so keep editing. Runs on one repo box take turns: one that finds another job there stays running and its log's first line names that job; new: true runs alongside on a throwaway. The command runs in bash with pipefail. Don't pipe it through tail or head: the result already trims. A result starts with the job ID, exit code and where the time went (queue, box, sync, command), then for go test or vitest a digest (failed tests with file:line, then counts), then the output tail with repeated lines folded: up to 32 KiB, or 4 KiB after a failing digest. " + pausedHint + " More: https://github.com/a-Fig/agent-box/blob/main/docs/box.md", obj(map[string]any{
+	{"box_run", "Sync a local git worktree (uncommitted and untracked files, not ignored ones) to a box and run a shell command there; on a PC box, git diff HEAD (not git diff) shows your uncommitted edits. With several hosts it picks the best one and names it. A run that ends within 30 seconds of the command starting returns its result. Otherwise state is running, and the result's push says what follows: true, don't wait or poll; do other work or end your turn, and the result arrives as a turn starting \"box: job\" (box_job has the details). False (no T3 thread, or you passed false): call box_job, which waits. With push, a run that can't start now (no room, GPU taken, My PC) is queued (state queued, its place in line and what it waits for); the code is snapshotted now, so keep editing. Runs on one repo box take turns: one that finds another job there stays running and its log's first line names that job; new: true runs alongside on a throwaway. The command runs in bash with pipefail. Don't pipe it through tail or head: the result already trims. A result starts with the job ID, exit code, where the time went and what it used, then for go test or vitest a digest (failed tests with file:line, then counts), then the output tail with repeated lines folded: up to 32 KiB, or 4 KiB after a failing digest. " + pausedHint + " More: https://github.com/a-Fig/agent-box/blob/main/docs/box.md", obj(map[string]any{
 		"dir":     str("Absolute path of the local git worktree."),
 		"command": str(`Shell command to run in the repo's root, like "go test ./...".`),
 		"reason":  str(`One or two sentences (10-300 characters) on why this run needs a box, like "Full go test -race suite for the scheduler change." The PC's owner sees it.`),
-		"new":     map[string]any{"type": "boolean", "description": "Run on a throwaway box. An idle CPU throwaway for the same repo and size may be reused, so pull artifacts promptly."},
-		"fresh":   map[string]any{"type": "boolean", "description": "Always launch a fresh throwaway. Use for clean-build checks or to keep a separate box for artifacts."},
+		"new":     map[string]any{"type": "boolean", "description": "Run on a throwaway box. An idle CPU throwaway for the same repo and size may be reused."},
+		"fresh":   map[string]any{"type": "boolean", "description": "Always launch a fresh throwaway, for clean-build checks."},
+		"keep": map[string]any{"type": "array", "items": map[string]any{"type": "string"},
+			"description": "Checkout paths box_pull can still get for 7 days after the box goes; 64 MiB compressed at most."},
 		"size":    sizeArg,
 		"gpu":     gpuArg,
 		"timeout": str(`Kill the command after this long, like "30m" (exit 124), counted from the command's start. Default: no limit.`),
@@ -88,7 +90,7 @@ var tools = []tool{
 		"env": map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "string"},
 			"description": "Environment variables for the command. Boxes are shared: never pass secrets; names containing TOKEN, SECRET, KEY or PASSWORD are refused."},
 	}, "dir", "command", "reason"), jobOutput},
-	{"box_job", "Get the result of a box_run job. With id it waits up to wait (default 10m) and returns the exit code and output tail; state running means it still runs, so call again; state died means it ended without an exit code. With offset or limit it returns that piece of the log and nextOffset without waiting. Without id it lists jobs, newest first. A throwaway from new: true is kept up to " + keptMinutes + " minutes (" + overflowMinutes + " on an overflow host) after its job for box_pull; after the first " + graceMinutes + ", a run that needs the room can take it. Exit 75 and paused jobs: as in box_run.", obj(map[string]any{
+	{"box_job", "Get the result of a box_run job. With id it waits up to wait (default 10m) and returns the exit code and output tail; state running means it still runs, so call again; state died means it ended without an exit code. With offset or limit it returns that piece of the log and nextOffset without waiting. Without id it lists jobs, newest first. A throwaway from new: true is kept up to " + keptMinutes + " minutes (" + overflowMinutes + " on an overflow host) after its job for box_pull (after " + graceMinutes + ", a run needing the room can take it). Exit 75 and paused jobs: as in box_run.", obj(map[string]any{
 		"id":     str("Job ID from box_run. Omit to list jobs."),
 		"wait":   str(`Stop waiting after this long. Default 10m.`),
 		"offset": integer("Read the log from this byte offset, without waiting. Default 0."),
@@ -97,7 +99,7 @@ var tools = []tool{
 	{"box_cancel", "Stop a running job's process session, or take a queued job off the queue. A cancelled job exits 130.", obj(map[string]any{
 		"id": str("Job ID."),
 	}, "id"), nil},
-	{"box_pull", "Copy a file or directory (test reports, coverage, build output) from a box to <localDir>/<name>. It never replaces an existing file and drops symlinks. Pull right after the job: if a later job replaced the repo box's checkout, pulling by the earlier job ID refuses (fresh: true keeps a box of its own), and /tmp is emptied when the box starts again. On a cloud host only in sandbox mode.", obj(map[string]any{
+	{"box_pull", "Copy a file or directory (test reports, coverage, build output) from a box, or a job's keep paths, to <localDir>/<name>. It never replaces an existing file and drops symlinks. Without keep, pull right after the job: once a later job replaced the repo box's checkout, pulling by the earlier job ID refuses, and /tmp is emptied when the box starts again. On a cloud host only in sandbox mode.", obj(map[string]any{
 		"from":       str("Job ID, or a box name."),
 		"remotePath": str("Linux path in the box. A relative path starts at the job's checkout (/work/<repo>); an absolute path starts with /."),
 		"localDir":   str("Absolute path of the local directory to copy into; created if missing."),
@@ -312,6 +314,7 @@ type toolArgs struct {
 	New     bool              `json:"new"`
 	Fresh   bool              `json:"fresh"`
 	User    bool              `json:"user"`
+	Keep    []string          `json:"keep"`
 	Size    string            `json:"size"`
 	GPU     bool              `json:"gpu"`
 	ID      string            `json:"id"`
@@ -405,6 +408,9 @@ func jobResult(r JobResult, err error, log string, warnings []string) map[string
 	if r.Timing != "" {
 		head += "\n" + r.Timing
 	}
+	if r.Used != "" {
+		head += "\n" + r.Used
+	}
 	text := head + "\n" + r.Digest
 	if r.Job != "" {
 		text += sourceLine(r.Source) + "\n"
@@ -429,6 +435,7 @@ func jobResult(r JobResult, err error, log string, warnings []string) map[string
 		Warnings []string `json:"warnings,omitempty"`
 		Digest   string   `json:"digest,omitempty"`
 		Timing   string   `json:"timing,omitempty"`
+		Used     string   `json:"used,omitempty"`
 		// Claude Code shows structuredContent instead of the text when a
 		// result has both (#33), so what the agent reads is here too.
 		Tail     string               `json:"tail"`
@@ -437,7 +444,7 @@ func jobResult(r JobResult, err error, log string, warnings []string) map[string
 		Source   *dash.SourceRevision `json:"source"`
 		Cost     *cloudCost           `json:"cost,omitempty"`
 		Paused   []string             `json:"paused,omitempty"` // when box saw it paused during its run (#319)
-	}{r.Job, r.Box, r.Host, r.State, &r.Code, r.Push, r.Position, r.Why, warnings, r.Digest, r.Timing, log, "", r.Capacity, r.Source, r.Cost, strings.Fields(r.paused)}
+	}{r.Job, r.Box, r.Host, r.State, &r.Code, r.Push, r.Position, r.Why, warnings, r.Digest, r.Timing, r.Used, log, "", r.Capacity, r.Source, r.Cost, strings.Fields(r.paused)}
 	if err != nil {
 		out.Error = err.Error()
 	}
@@ -607,7 +614,7 @@ func callTool(ctx context.Context, base *App, params json.RawMessage, notify fun
 		// Only a run whose result can be pushed is queued: nothing else
 		// would hear when it starts (docs/queue.md).
 		queue := push && (args.Queue == nil || *args.Queue) && a.canPush()
-		r, err := a.Run(ctx, RunOpts{Dir: args.Dir, Cmd: []string{args.Command}, New: args.New, Fresh: args.Fresh, Size: args.Size, Wait: wait, Env: args.Env, Timeout: timeout, Reason: reason, Queue: queue, Wake: args.Queue == nil || *args.Queue, User: args.User, Host: args.Host})
+		r, err := a.Run(ctx, RunOpts{Dir: args.Dir, Cmd: []string{args.Command}, New: args.New, Fresh: args.Fresh, Size: args.Size, Wait: wait, Env: args.Env, Timeout: timeout, Reason: reason, Queue: queue, Wake: args.Queue == nil || *args.Queue, User: args.User, Host: args.Host, Keep: args.Keep})
 		info := jobMeta{Reason: reason, Command: displayCommand([]string{args.Command}), Agent: agentInfo{Worktree: filepath.FromSlash(args.Dir)}, Source: r.Source, envKey: envKey(args.Env)}
 		startWatch := func(throwaway, queued bool) bool {
 			if r.fleetHost != nil {
@@ -686,7 +693,7 @@ func callTool(ctx context.Context, base *App, params json.RawMessage, notify fun
 				if end != nil {
 					box := lookup.id.Box
 					a.warn("box: can't read the log from " + box + " (" + firstLine(err.Error()) + "); this is the tail recorded when the job ended")
-					return jobResult(JobResult{Job: lookup.id.ID, Box: box, Host: lookup.host, State: stateDone, Code: end.Code, Digest: end.Digest, Timing: end.Timing, Source: end.Source, Cost: end.Cost, recorded: true}, nil, end.Tail, warnings)
+					return jobResult(JobResult{Job: lookup.id.ID, Box: box, Host: lookup.host, State: stateDone, Code: end.Code, Digest: end.Digest, Timing: end.Timing, Used: end.Used, Source: end.Source, Cost: end.Cost, recorded: true}, nil, end.Tail, warnings)
 				}
 				return textResult(err.Error(), true)
 			}
@@ -756,7 +763,7 @@ func mcpDuration(name, s string, def time.Duration) (time.Duration, error) {
 
 // digestTail is how much output a result keeps when its digest reports a failure: a 32 KiB
 // tail after it mostly repeated it, at 8-10k tokens a result (#331). Only while the box holds
-// the log, which box_job with offset or limit pages; the end recorded on the laptop once the
+// the log, which box_job with offset or limit pages (the host keeps a copy too, #258); the end recorded on the laptop once the
 // box is gone is all there is, so it is kept whole (only folded, #330). A passing run keeps its
 // tail too: a large one is usually output the agent asked for (coverage, benchmarks, -v).
 const digestTail = 4 << 10
@@ -785,7 +792,7 @@ func shortTail(log string) string {
 			cut++
 		}
 	}
-	return fmt.Sprintf("box: output cut to its last %d KiB after a failing digest; box_job with offset or limit pages the whole log while the box keeps it\n", digestTail>>10) + log[cut:]
+	return fmt.Sprintf("box: output cut to its last %d KiB after a failing digest; box_job with offset or limit pages the whole log\n", digestTail>>10) + log[cut:]
 }
 
 // tailBuffer keeps the last max bytes written to it.

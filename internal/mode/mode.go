@@ -9,8 +9,8 @@ type Mode string
 
 const (
 	MyPC   Mode = "mypc"   // every instance paused; long-frozen ones stopped
-	Shared Mode = "shared" // each box may use its size's Shared CPUs, normal priority
-	Full   Mode = "full"   // each box may use its size's Full CPUs, higher priority
+	Shared Mode = "shared" // boxes run, normal priority; about half Full's room (CPUBudgets, MemoryBudgets)
+	Full   Mode = "full"   // boxes run, higher priority; room for about twice as many
 )
 
 // All lists the modes in menu order.
@@ -70,11 +70,11 @@ func (m Mode) Label() string {
 }
 
 // priority is the limits.cpu.priority a running mode (Shared, Full) sets on
-// every box. The CPU count comes from the box's size (Size.CPUs):
-// limits.cpu=N is a real cap (N CPUs), unlike limits.cpu.allowance, which is
-// only a weight between Linux processes and does nothing against Windows.
-// Memory stays as the box was launched with; the project's memory cap
-// follows the mode (MemoryBudgets).
+// every box. The CPU count comes from the box's size (Size.CPUs) and is the
+// same in every mode: limits.cpu=N is a real cap (N CPUs), unlike
+// limits.cpu.allowance or this priority, which only weigh Linux processes
+// against each other and do nothing against Windows. What a mode changes is
+// the project's caps (CPUBudgets, MemoryBudgets): how many boxes fit.
 func (m Mode) priority() string {
 	if m == Full {
 		return "10"
