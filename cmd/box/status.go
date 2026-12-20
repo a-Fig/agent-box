@@ -489,7 +489,7 @@ func computeRoom(insts []instance, now mode.Mode, maxBoxes int, cpuCap int64, cp
 	switch {
 	case !limited:
 		return sizes, "no limit"
-	case len(parts) == 0: // some cap gave the small size 0, so fullCaps names it
+	case len(parts) == 0: // some cap gave the smallest size 0, so fullCaps names it
 		return sizes, "none (" + strings.Join(fullCaps, "; ") + ")"
 	}
 	return sizes, strings.Join(parts, ", or ")

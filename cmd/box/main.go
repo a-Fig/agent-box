@@ -429,7 +429,7 @@ func run(ctx context.Context, a *App, args []string, stdin io.Reader) int {
 		}
 		return 0
 	case "service":
-		size := fs.String("size", "", "small (default), medium or large")
+		size := fs.String("size", "", "mini, small (default), medium or large")
 		port := fs.Int("port", 0, "port of the service to publish on the tailnet (box expose)")
 		reason := fs.String("reason", "", "what this service is for (optional; 10 to 300 characters)")
 		// The command follows "--": its own flags aren't box's.

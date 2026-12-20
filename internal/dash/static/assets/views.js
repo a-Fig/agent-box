@@ -654,7 +654,7 @@ function machineCard(m, linked = false) {
   const n = (x) => String(x);
   const r = m.room || {};
   const fits = [
-    ["mini", r.mini],
+    ["mini", r.mini ?? 0], // a boxd from before mini (#606) sends none
     ["small", r.small],
     ["medium", r.medium],
     ["large", r.large],

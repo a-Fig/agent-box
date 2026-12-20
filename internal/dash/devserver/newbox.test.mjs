@@ -124,5 +124,5 @@ test("Box, Service, Box keeps the size Box had, and Service's fields go", async 
   await d.getByRole("button", { name: "Box", exact: true }).click();
   assert.equal(await d.getByRole("button", { name: "Large" }).getAttribute("aria-pressed"), "true");
   assert.ok(await d.getByLabel("Command").isHidden());
-  assert.match(await d.locator(".new-field .row-description").first().textContent(), /^4 CPUs in Shared/);
+  assert.match(await d.locator(".new-field .row-description").first().textContent(), /^8 CPUs, 8\.0 GiB of memory/);
 });

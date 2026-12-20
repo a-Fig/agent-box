@@ -8,6 +8,8 @@ import { rove, hint } from "./tip.js";
 export { runTimesTable, runTimesPlot, sizeUseTable, boxTimeBars, jobUse, RUN_BY, RUN_VIEWS, RUN_SCALES };
 
 const SIZES = ["mini", "small", "medium", "large", "gpu"];
+// Each size keeps the color it had before mini (#606), which takes the next one.
+const SIZE_COLORS = ["small", "medium", "large", "gpu", "mini"];
 const sizeRank = (k) => {
   const i = SIZES.indexOf(k);
   return i < 0 ? SIZES.length : i;
@@ -96,7 +98,7 @@ function tickDur(sec) {
 function rowColor(by, key) {
   if (by === "byResult") return key === "pass" ? "var(--bp-pass)" : key === "fail" ? "var(--bp-fail)" : "var(--bp-s7)";
   if (by === "bySize") {
-    const i = SIZES.indexOf(key);
+    const i = SIZE_COLORS.indexOf(key);
     return i >= 0 ? "var(--bp-s" + (i + 1) + ")" : "var(--bp-s7)";
   }
   return "var(--bp-s7)";
