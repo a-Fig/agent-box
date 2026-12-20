@@ -624,6 +624,7 @@ func (a *App) safetyNet(skip string) string {
 		return ""
 	}
 	baseDir := a.t3BaseDir()
+	done := notifiedJobs(ents)
 	var lines []string
 	for _, e := range ents {
 		name := e.Name()
@@ -645,6 +646,12 @@ func (a *App) safetyNet(skip string) string {
 		job, ok := strings.CutSuffix(name, ".json")
 		if !ok {
 			continue
+		}
+		if done[job] {
+			// Its record is read only to prune it once it is old.
+			if info, err := e.Info(); err != nil || a.Now().Sub(info.ModTime()) <= recordKeep {
+				continue
+			}
 		}
 		id, err := parseJobID(job)
 		if err != nil {
@@ -838,7 +845,10 @@ func (l *lineTail) Write(p []byte) (int, error) {
 		l.buf, l.stale = l.buf[:0], false
 	}
 	l.buf = append(l.buf, p...)
-	if len(l.buf) > keptLog {
+	// Trimming only past twice the tail copies each byte a bounded number of times; trimming
+	// past keptLog copied 256 KiB on every write, which a log arriving in small chunks pays
+	// per chunk (#610).
+	if len(l.buf) > 2*keptLog {
 		l.buf = append(l.buf[:0], l.buf[len(l.buf)-keptLog:]...)
 	}
 	return len(p), nil
@@ -847,18 +857,16 @@ func (l *lineTail) Write(p []byte) (int, error) {
 // keptLog is how much of a job's log box keeps on the laptop with its end.
 const keptLog = 256 << 10
 
-// bytes is a copy of what the tail holds.
+// bytes is a copy of the last keptLog bytes written.
 func (l *lineTail) bytes() []byte {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	return slices.Clone(l.buf)
+	return slices.Clone(l.buf[max(0, len(l.buf)-keptLog):])
 }
 
 // lastLines is the last n lines, cut at a whole character.
 func (l *lineTail) lastLines(n int) string {
-	l.mu.Lock()
-	b := l.buf
-	l.mu.Unlock()
+	b := l.bytes()
 	for len(b) > 0 && !utf8.RuneStart(b[0]) {
 		b = b[1:]
 	}

@@ -47,9 +47,10 @@ func (a *App) supersede(rec jobRecord) {
 	if err != nil {
 		return
 	}
+	done := notifiedJobs(ents)
 	for _, e := range ents {
 		job, ok := strings.CutSuffix(e.Name(), ".json")
-		if !ok || e.IsDir() || job == rec.Job {
+		if !ok || e.IsDir() || job == rec.Job || done[job] {
 			continue
 		}
 		if _, err := parseJobID(job); err != nil {
