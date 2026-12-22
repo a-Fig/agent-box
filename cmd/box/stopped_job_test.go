@@ -56,7 +56,7 @@ func TestJobOnAStoppedBox(t *testing.T) {
 	})
 	t.Run("digest and timing from boxd", func(t *testing.T) {
 		for _, gone := range []bool{false, true} {
-			f := &fakePC{t: t, insts: []instance{{Name: "my-repo", Status: "Stopped"}},
+			f := &fakePC{t: t, remotes: testRemotes, insts: []instance{{Name: "my-repo", Status: "Stopped"}},
 				files: map[string]string{stoppedJobFile(".log"): "ok\n", stoppedJobFile(".exit"): "3\n"}}
 			if gone {
 				f.insts, f.files, f.gone = nil, nil, map[string]bool{"my-repo": true}
