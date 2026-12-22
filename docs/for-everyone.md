@@ -37,7 +37,7 @@ agents on one laptop, mostly through T3 Code.
 
 **Works, but wrong for most machines**
 
-- **Sized for one PC.** CPU, disk and box caps (`setup-distro.sh:26-29`: 24 CPUs, 260GiB, 10 boxes), a
+- **Sized for one PC.** CPU, disk and box caps (`provision/setup-host.sh:145`: 24 CPUs, 260GiB, 10 boxes), a
   200GiB pool (`provision/incus-preseed.yaml:24`) and memory budgets of 12/24GiB
   (`internal/mode/size.go:40`). A 16GB machine gets a Full budget bigger than its RAM.
 - **The GPU is WSL-only.** `--gpu` attaches `/dev/dxg` and `/usr/lib/wsl/*` (`internal/mode/size.go:55-65`;
