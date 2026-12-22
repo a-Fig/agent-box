@@ -412,9 +412,6 @@ func (w *Watcher) applyJobs(now time.Time, ins []Instance, scans map[string][]sc
 			}
 			key := dash.JobKey(box, id, started)
 			seen[key] = true
-			// Each time, not only when the job is new here: a poll can see a queued job before its
-			// start returns and adds it to started, which would keep its box busy for good (#600).
-			delete(w.started, s.Job)
 			if s.Skipped {
 				continue
 			}
@@ -428,6 +425,7 @@ func (w *Watcher) applyJobs(now time.Time, ins []Instance, scans map[string][]sc
 				}
 				j = w.newJob(key, id, box, started, in, s.Meta)
 				w.live[key] = j
+				delete(w.started, s.Job)
 				w.record(record{Type: recJobStart, At: started, Job: j})
 			} else if s.Meta != nil && j.Command == "" && j.Reason == "" {
 				fillMeta(j, s.Meta)

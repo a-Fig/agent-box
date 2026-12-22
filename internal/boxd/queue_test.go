@@ -493,11 +493,22 @@ func (p *pollDuringStart) CLI(ctx context.Context, stdin string, args ...string)
 	return out, err
 }
 
-// A poll that sees a queued job running before its start returns must not leave its box busy for
-// good: the box is spare once the job ends, like any other (#600).
+// A poll that sees a queued job before its start returns must not leave its box busy for good: the
+// box is spare once the job ends, like any other (#600).
 func TestQueueTakesABoxWhoseJobWasSeenMidStart(t *testing.T) {
-	r := newQueueRig(t, map[string]string{"user.agent-box.mode": "full", "limits.memory": "24GiB", "limits.instances": "1"})
+	t.Run("running", func(t *testing.T) { testQueueTakesABoxSeenMidStart(t, "running", 0) })
+	// Once recorded as ended, the job is known only by the time it was queued, before its box.
+	t.Run("ended after a long wait", func(t *testing.T) {
+		testQueueTakesABoxSeenMidStart(t, "done", dash.JobBoxGrace+time.Minute)
+	})
+}
+
+func testQueueTakesABoxSeenMidStart(t *testing.T, state string, wait time.Duration) {
+	r := newQueueRig(t, map[string]string{"user.agent-box.mode": "full", "limits.memory": "1GiB", "limits.instances": "1"})
 	_, first, _ := r.enqueue(small("job", "quiet-otter"), "B")
+	r.poll()
+	r.c.add(wait + noRoomBackoff)
+	r.f.set(func() { r.f.cfg["limits.memory"] = "24GiB" })
 	seen := false
 	r.w.Incus = &pollDuringStart{Incus: r.f, poll: func(box string) {
 		meta := strings.TrimSuffix(string(queueMeta("quiet-otter")), "}") + `,"queuedAt":"` + t0.Format(time.RFC3339) +
@@ -505,11 +516,15 @@ func TestQueueTakesABoxWhoseJobWasSeenMidStart(t *testing.T) {
 		r.f.set(func() {
 			r.f.ins[0].CreatedAt = r.c.now()
 			r.f.ins[0].Config[jobrun.ThrowawayKey] = "true"
-			r.f.jobs[box] = []fakeJob{{name: first.Job, state: "running", log: "x", meta: meta}}
+			j := fakeJob{name: first.Job, state: state, log: "x", meta: meta}
+			if state == "done" {
+				j.exit, j.endedAt = "0", r.c.now().Unix()
+			}
+			r.f.jobs[box] = []fakeJob{j}
 		})
 		r.w.Poll(context.Background())
 		r.w.mu.Lock()
-		seen = len(r.w.live) == 1
+		_, seen = r.w.jobByID(box, strings.TrimPrefix(first.Job, box+"."))
 		r.w.mu.Unlock()
 	}}
 	r.poll()
