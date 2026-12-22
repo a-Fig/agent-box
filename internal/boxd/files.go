@@ -214,7 +214,7 @@ func (s *Socket) FileStream(ctx context.Context, name, p string) (io.ReadCloser,
 	if err != nil {
 		return nil, err
 	}
-	resp, err := s.client.Do(req)
+	resp, err := s.stream.Do(req)
 	if err != nil {
 		return nil, err
 	}

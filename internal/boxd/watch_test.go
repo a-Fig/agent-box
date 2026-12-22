@@ -221,6 +221,10 @@ func (f *fakeIncus) Exec(_ context.Context, box, script string, args ...string) 
 		var b strings.Builder
 		b.WriteString(f.counters)
 		for _, j := range f.jobs[box] {
+			if skip[j.name] && j.state == "done" {
+				fmt.Fprintf(&b, "J %s done - 0 0 - -\n", j.name) // scanScript reads nothing of these
+				continue
+			}
 			meta, tail := "-", "-"
 			if !skip[j.name] {
 				if j.meta != "" {
