@@ -47,7 +47,8 @@ let shell = null; // { el, content, title, source, side }
 let drawer = false;
 
 function sidebar(r) {
-  const live = jobsOf((j) => j.state === "running" || j.state === "paused").length;
+  let live = 0;
+  for (const j of S.jobs.values()) if (j.state === "running" || j.state === "paused") live++;
   const counts = { boxes: S.boxes.size || null, jobs: live || null };
   return h(
     "aside",
@@ -195,10 +196,19 @@ function loading() {
 
 // Widths, fills and scroll positions the views asked for with data- attributes, set through the
 // CSSOM, which the CSP allows where a style attribute isn't.
-function finish(el) {
-  for (const n of el.querySelectorAll("[data-w]")) n.style.width = Math.max(0, Math.min(100, Number(n.dataset.w))) + "%";
-  for (const n of el.querySelectorAll("[data-bg]")) n.style.background = n.dataset.bg;
-  for (const n of el.querySelectorAll("[data-stick]")) n.scrollTop = n.scrollHeight;
+function finish(el, keptScroll = null) {
+  for (const n of el.querySelectorAll("[data-w]")) {
+    const w = Math.max(0, Math.min(100, Number(n.dataset.w))) + "%";
+    if (n.style.width !== w) n.style.width = w;
+  }
+  for (const n of el.querySelectorAll("[data-bg]")) {
+    const bg = n.dataset.bg;
+    if (n.style.background !== bg) n.style.background = bg;
+  }
+  for (const n of el.querySelectorAll("[data-stick]")) {
+    const at = keptScroll && n.dataset.key ? keptScroll.get(n.dataset.key) : null;
+    if (at == null || at < 0) n.scrollTop = n.scrollHeight;
+  }
 }
 
 let current = null; // { name, key, view }
@@ -288,7 +298,8 @@ function draw() {
   // restart its dots' animations, so it is swapped only when its markup changed.
   const side = sidebar(r);
   const html = side.outerHTML;
-  if (html !== shell.side) {
+  const sideChanged = html !== shell.side;
+  if (sideChanged) {
     shell.side = html;
     finish(side);
     shell.el.firstChild.replaceWith(side);
@@ -297,16 +308,18 @@ function draw() {
   if (drawer && !scrim) shell.el.append(h("div", { class: "drawer-scrim", onclick: () => setDrawer(false) }));
   if (!drawer) scrim?.remove();
   const name = r.name === "fleet" ? "fleet" : r.key ? "job" : r.name;
-  shell.title.textContent = page.title;
-  document.title = (page.doc || page.title) + " · agent-box";
+  if (shell.title.textContent !== page.title) shell.title.textContent = page.title;
+  const docTitle = (page.doc || page.title) + " · agent-box";
+  if (document.title !== docTitle) document.title = docTitle;
+  let viewChanged = true;
   if (!current || current.name !== name || current.key !== r.key) {
     current?.view.leave?.();
     current = { name, key: r.key, view: v };
     shell.content.scrollTop = 0;
     v.mount(shell.content, r.key);
-  } else v.update(shell.content, r.key);
-  finish(shell.content);
-  restore(kept);
+  } else viewChanged = v.update(shell.content, r.key) !== false;
+  if (viewChanged) finish(shell.content, kept.scroll);
+  if (viewChanged || sideChanged) restore(kept);
   syncTip();
   checkDialog();
   toastEl();

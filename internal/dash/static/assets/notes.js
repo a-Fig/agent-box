@@ -20,6 +20,7 @@ const notesID = (m) => m.controllerId || m.id;
 
 const seen = new Map(); // id: { loading, err: { code, text }, notes, editable }
 let ed = null; // the open editor: { id, rev, saving, err, conflict, el, prose, specs, save }
+let viewCache = null; // { id, name, v, node } for reusing unchanged view-mode section
 
 async function read(id) {
   if (inApp()) {
@@ -55,6 +56,7 @@ async function load(id) {
 
 function notesLeave() {
   ed = null;
+  viewCache = null;
   seen.clear(); // a host's page reads them again when it opens
 }
 
@@ -210,16 +212,22 @@ function notesSection(m) {
   }
   const v = seen.get(id);
   if (!v) load(id);
+  const cur = seen.get(id);
+  if (viewCache && viewCache.id === id && viewCache.name === m.name && viewCache.v === cur) {
+    return viewCache.node;
+  }
   let body;
-  if (!v || (v.loading && !v.notes)) body = h("div", { class: "group" }, h("p", { class: "row-empty" }, "Reading the notes…"));
-  else if (v.err && !v.notes)
+  if (!cur || (cur.loading && !cur.notes)) body = h("div", { class: "group" }, h("p", { class: "row-empty" }, "Reading the notes…"));
+  else if (cur.err && !cur.notes)
     body = h(
       "div",
       { class: "group" },
-      v.err.code === "no-manager"
-        ? h("p", { class: "row-empty" }, v.err.text)
-        : h("div", { class: "row notes-error" }, h("p", { class: "row-error", role: "alert" }, v.err.text), h("button", { class: "btn btn-sm btn-outline", type: "button", onclick: () => (seen.delete(id), changed()) }, icon("retry"), "Try again")),
+      cur.err.code === "no-manager"
+        ? h("p", { class: "row-empty" }, cur.err.text)
+        : h("div", { class: "row notes-error" }, h("p", { class: "row-error", role: "alert" }, cur.err.text), h("button", { class: "btn btn-sm btn-outline", type: "button", onclick: () => (seen.delete(id), changed()) }, icon("retry"), "Try again")),
     );
-  else body = view(m, v);
-  return h("section", { class: "section" }, h("div", { class: "section-head" }, h("h2", { class: "section-title" }, "Notes"), v?.notes?.rev ? h("span", { class: "section-aside" }, "rev " + v.notes.rev) : null), body);
+  else body = view(m, cur);
+  const node = h("section", { class: "section" }, h("div", { class: "section-head" }, h("h2", { class: "section-title" }, "Notes"), cur?.notes?.rev ? h("span", { class: "section-aside" }, "rev " + cur.notes.rev) : null), body);
+  viewCache = { id, name: m.name, v: cur, node };
+  return node;
 }

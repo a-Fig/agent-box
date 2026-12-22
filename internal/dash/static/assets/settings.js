@@ -7,8 +7,8 @@ import { h } from "./dom.js";
 import { S, changed } from "./store.js";
 import { hint } from "./tip.js";
 import { section, tailsOpen, setTails } from "./views.js";
-import { updatesRow, laptopRow, laptopReset } from "./updates.js";
-import { keepRow } from "./keep.js";
+import { updatesRow, laptopRow, laptopReset, updatesSig } from "./updates.js";
+import { keepRow, keepSig } from "./keep.js";
 
 export { settings, themeSwitch, row, group };
 
@@ -81,15 +81,32 @@ function row(title, description, control, feedback) {
 
 const group = (rows) => h("div", { class: "group" }, rows);
 
+let settingsSig = "";
+
 const settings = {
   mount(el) {
+    settingsSig = "";
     laptopReset();
     this.update(el);
   },
+  leave() {
+    settingsSig = "";
+  },
   update(el) {
+    const ms = [...S.machines.values()];
+    const sig = JSON.stringify([
+      theme(),
+      tailsOpen,
+      S.cloud,
+      updatesSig(),
+      keepSig(),
+      ms.map((m) => [m.id, m.name, m.stale, m.historyDays, m.updates, m.boxd, m.tray]),
+    ]);
+    if (el.firstElementChild && sig === settingsSig) return false;
+    settingsSig = sig;
     // One row per host, under its name.
-    const updates = [...S.machines.values()].map((m) => updatesRow(m, row, m.name)).concat(laptopRow(row)).filter(Boolean);
-    const keeps = [...S.machines.values()].map((m) => keepRow(m, row, m.name)).filter(Boolean);
+    const updates = ms.map((m) => updatesRow(m, row, m.name)).concat(laptopRow(row)).filter(Boolean);
+    const keeps = ms.map((m) => keepRow(m, row, m.name)).filter(Boolean);
     el.replaceChildren(
       h(
         "div",

@@ -45,15 +45,25 @@ function drift(b, t, trayUp) {
   return { text: behind + " updates at its hourly check", why: behind + " checks for the latest stable release hourly and installs it by itself." };
 }
 
+const tagKeyCache = new Map();
+const TAG_RE = /^v(\d+)\.(\d+)\.(\d+)(?:-nightly\.(\d{8})\.(\d+)|-test\.(\d+))?$/;
+
 // A release tag's order, as internal/update's key: X, Y, Z, then a stable release above its
 // nightlies (by date and number) and its test prereleases. null for anything else.
 function tagKey(tag) {
-  const m = /^v(\d+)\.(\d+)\.(\d+)(?:-nightly\.(\d{8})\.(\d+)|-test\.(\d+))?$/.exec(tag || "");
-  if (!m) return null;
-  const n = (s) => Number(s || 0);
-  if (m[4]) return [n(m[1]), n(m[2]), n(m[3]), 0, n(m[4]), n(m[5])];
-  if (m[6]) return [n(m[1]), n(m[2]), n(m[3]), 0, 0, n(m[6])];
-  return [n(m[1]), n(m[2]), n(m[3]), 1, 0, 0];
+  const k = tag || "";
+  if (tagKeyCache.has(k)) return tagKeyCache.get(k);
+  const m = TAG_RE.exec(k);
+  let res = null;
+  if (m) {
+    const n = (s) => Number(s || 0);
+    if (m[4]) res = [n(m[1]), n(m[2]), n(m[3]), 0, n(m[4]), n(m[5])];
+    else if (m[6]) res = [n(m[1]), n(m[2]), n(m[3]), 0, 0, n(m[6])];
+    else res = [n(m[1]), n(m[2]), n(m[3]), 1, 0, 0];
+  }
+  if (tagKeyCache.size >= 256) tagKeyCache.clear();
+  tagKeyCache.set(k, res);
+  return res;
 }
 const cmpKey = (a, b) => a.reduce((c, v, i) => c || Math.sign(v - b[i]), 0);
 

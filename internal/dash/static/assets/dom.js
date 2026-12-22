@@ -79,24 +79,32 @@ function icon(name, cls = "") {
 // each state.
 const clock = { skew: 0, now: () => Date.now() + clock.skew };
 
-function ago(t) {
-  const sec = Math.max(0, (clock.now() - Date.parse(t)) / 1000);
+function agoMs(ms, now = clock.now()) {
+  const sec = Math.max(0, (now - ms) / 1000);
   if (sec < 45) return "just now";
   if (sec < 3600) return Math.round(sec / 60) + "m ago";
   if (sec < 86400) return Math.floor(sec / 3600) + "h ago";
   return Math.floor(sec / 86400) + "d ago";
 }
 
-function until(t) {
-  const sec = (Date.parse(t) - clock.now()) / 1000;
+function ago(t) {
+  return agoMs(Date.parse(t));
+}
+
+function untilMs(ms, now = clock.now()) {
+  const sec = (ms - now) / 1000;
   if (sec <= 0) return "expired";
   return "in " + dur(sec);
 }
 
+function until(t) {
+  return untilMs(Date.parse(t));
+}
+
 // A box's expiry: "expires in 2h 05m", then "expired 3m ago" once it is due. A box can outlive it
 // for a while: the reaper is about to delete it, or on Cloudflare the host hasn't reported since.
-function expires(t) {
-  return Date.parse(t) > clock.now() ? "expires " + until(t) : "expired " + ago(t);
+function expiresMs(ms, now = clock.now()) {
+  return ms > now ? "expires " + untilMs(ms, now) : "expired " + agoMs(ms, now);
 }
 
 function dur(sec) {
@@ -111,38 +119,47 @@ function dur(sec) {
 
 // A time that moves on by itself ("3m ago", "in 2h", a running job's "6m 12s"): the ticker
 // rewrites only these spans each second, so nothing else is redrawn for the clock's sake.
-function fmtTime(kind, t) {
-  if (kind === "ago") return ago(t);
-  if (kind === "until") return until(t);
-  if (kind === "expires") return expires(t);
-  return dur((clock.now() - Date.parse(t)) / 1000);
+function fmtTimeMs(kind, ms, now = clock.now()) {
+  if (kind === "ago") return agoMs(ms, now);
+  if (kind === "until") return untilMs(ms, now);
+  if (kind === "expires") return expiresMs(ms, now);
+  return dur((now - ms) / 1000);
 }
 
 function timeEl(kind, t, pre = "", post = "") {
-  return h("span", { "data-time": kind, "data-t": t, "data-pre": pre, "data-post": post, title: stamp(t) }, pre + fmtTime(kind, t) + post);
+  const ms = Date.parse(t);
+  return h("span", { "data-time": kind, "data-t": t, "data-ms": String(ms), "data-pre": pre, "data-post": post, title: stamp(ms) }, pre + fmtTimeMs(kind, ms) + post);
 }
 
 function tickTimes(root) {
+  const now = clock.now();
   for (const el of root.querySelectorAll("[data-time]")) {
-    const text = el.dataset.pre + fmtTime(el.dataset.time, el.dataset.t) + el.dataset.post;
+    const ms = el._tMs ?? (el._tMs = el.dataset.ms != null ? Number(el.dataset.ms) : Date.parse(el.dataset.t));
+    const text = el.dataset.pre + fmtTimeMs(el.dataset.time, ms, now) + el.dataset.post;
     if (el.textContent !== text) el.textContent = text;
   }
   // Something that shows from a time on, such as a queued job's nudged badge.
   for (const el of root.querySelectorAll("[data-show-after]")) {
-    const hide = clock.now() < Date.parse(el.dataset.showAfter);
+    const ms = el._afterMs ?? (el._afterMs = Date.parse(el.dataset.showAfter));
+    const hide = now < ms;
     if (el.hidden !== hide) el.hidden = hide;
   }
 }
 
+const stampFmt = new Intl.DateTimeFormat(undefined, { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+const timeFmt = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
+
 function stamp(t) {
-  return new Date(t).toLocaleString(undefined, { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+  const d = t instanceof Date ? t : new Date(t);
+  return Number.isNaN(d.getTime()) ? "Invalid Date" : stampFmt.format(d);
 }
 
 // A time of day, "16:02", for a time today; the stamp for one before.
 function hhmm(t) {
-  const d = new Date(t);
-  if (d.toDateString() !== new Date(clock.now()).toDateString()) return stamp(t);
-  return d.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+  const d = t instanceof Date ? t : new Date(t);
+  if (Number.isNaN(d.getTime())) return "Invalid Date";
+  if (d.toDateString() !== new Date(clock.now()).toDateString()) return stampFmt.format(d);
+  return timeFmt.format(d);
 }
 
 function bytes(n) {

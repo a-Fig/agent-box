@@ -51,7 +51,20 @@ function step(tiers, id, dir) {
   return to >= 0 && to < tiers.length ? { tier: to } : null;
 }
 
-const same = (a, b) => JSON.stringify(a.map((t) => [...t].sort())) === JSON.stringify(b.map((t) => [...t].sort()));
+function same(a, b) {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    const x = a[i], y = b[i];
+    if (x.length !== y.length) return false;
+    if (x.length === 1) {
+      if (x[0] !== y[0]) return false;
+    } else {
+      const xs = [...x].sort(), ys = [...y].sort();
+      for (let j = 0; j < xs.length; j++) if (xs[j] !== ys[j]) return false;
+    }
+  }
+  return true;
+}
 
 let dragged = null; // the host being dragged
 let grip = null; // what it is dragged by, whose dragend doesn't come if the page has gone
@@ -134,7 +147,7 @@ function orderList({ tiers, render, save, loose = [] }) {
           setTimeout(() => el.classList.add("dragging"));
         },
         ondragend: () => {
-          dragged = null;
+          if (dragged === id) dragged = null;
           el.classList.remove("dragging");
           el.querySelectorAll(".drop-here").forEach((x) => x.classList.remove("drop-here"));
         },
