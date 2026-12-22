@@ -62,12 +62,17 @@ const shapes = {
   front: [["path", { d: "M5 3h14" }], ["path", { d: "m18 13-6-6-6 6" }], ["path", { d: "M12 7v14" }]],
 };
 
+// Each redraw makes every icon again, so each is built once and copied after.
+const icons = new Map();
 function icon(name, cls = "") {
-  return s(
-    "svg",
-    { viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", "stroke-width": 1.75, "stroke-linecap": "round", "stroke-linejoin": "round", "aria-hidden": "true", class: ("icon " + cls).trim() },
-    shapes[name].map(([t, a]) => s(t, a)),
-  );
+  let svg = icons.get(name);
+  if (!svg) {
+    svg = s("svg", { viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", "stroke-width": 1.75, "stroke-linecap": "round", "stroke-linejoin": "round", "aria-hidden": "true" }, shapes[name].map(([t, a]) => s(t, a)));
+    icons.set(name, svg);
+  }
+  const el = svg.cloneNode(true);
+  el.setAttribute("class", ("icon " + cls).trim());
+  return el;
 }
 
 // Time. The server's clock is the one that counts: clock.skew is its now minus ours, set from

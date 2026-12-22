@@ -1303,6 +1303,7 @@ function stopTail() {
 async function pull(j, seq) {
   if (seq !== tailer.seq) return;
   const cur = S.jobs.get(j.key) || j;
+  const was = tailer.status + "|" + tailer.gone;
   let next = 0;
   try {
     tailer.abort = new AbortController();
@@ -1335,7 +1336,8 @@ async function pull(j, seq) {
       next = 5000;
     }
   }
-  changed();
+  // New lines went straight into the <pre>; the page redraws only when the line above it changes.
+  if (tailer.status + "|" + tailer.gone !== was) changed();
   if (next) tailer.timer = setTimeout(() => pull(j, seq), next);
 }
 

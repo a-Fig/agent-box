@@ -4,7 +4,7 @@
 // default-src 'self'. Widths and colors are set through the CSSOM, never a style attribute.
 
 import { h, icon, tickTimes, timeEl } from "./dom.js";
-import { S, start, retryNow, setChanged, trayAlive, noTray, jobsOf, RETRY_MS } from "./store.js";
+import { S, start, retryNow, setChanged, setToast, trayAlive, noTray, jobsOf, RETRY_MS } from "./store.js";
 import { overview, boxes, jobs, jobDetail, modeLabel, modeDot, checkDialog, MODE_HINTS } from "./views.js";
 import { history } from "./history.js";
 import { settings, themeSwitch } from "./settings.js";
@@ -43,7 +43,7 @@ function route() {
   return { name: PAGES[name] ? name : "overview" };
 }
 
-let shell = null; // { el, side, content, title, mounted }
+let shell = null; // { el, content, title, source, side }
 let drawer = false;
 
 function sidebar(r) {
@@ -278,13 +278,21 @@ function draw() {
     // On Cloudflare, a line under the header says what this copy is (docs/dashboard-cloud.md).
     const source = h("p", { class: "source-line", hidden: true }, icon("clock"), h("span", null, "This page shows what each host last reported, and its controls reach the host within a few seconds while it is awake. Logs and history are on each PC's own dashboard."));
     const el = h("div", { class: "app" }, h("span"), h("div", { class: "main" }, top, source, content));
-    shell = { el, content, title, source };
+    shell = { el, content, title, source, side: "" };
     root.replaceChildren(el);
     current = null;
   }
   shell.el.classList.toggle("drawer-open", drawer);
   shell.source.hidden = !S.cloud;
-  shell.el.firstChild.replaceWith(sidebar(r));
+  // Most updates leave the sidebar as it was. Swapping it anyway would reset its scroll and
+  // restart its dots' animations, so it is swapped only when its markup changed.
+  const side = sidebar(r);
+  const html = side.outerHTML;
+  if (html !== shell.side) {
+    shell.side = html;
+    finish(side);
+    shell.el.firstChild.replaceWith(side);
+  }
   const scrim = shell.el.querySelector(".drawer-scrim");
   if (drawer && !scrim) shell.el.append(h("div", { class: "drawer-scrim", onclick: () => setDrawer(false) }));
   if (!drawer) scrim?.remove();
@@ -298,7 +306,6 @@ function draw() {
     v.mount(shell.content, r.key);
   } else v.update(shell.content, r.key);
   finish(shell.content);
-  finish(shell.el.firstChild);
   restore(kept);
   syncTip();
   checkDialog();
@@ -314,6 +321,7 @@ function toastEl() {
 }
 
 setChanged(render);
+setToast(toastEl);
 window.addEventListener("hashchange", () => {
   drawer = false;
   render();
@@ -324,9 +332,11 @@ document.addEventListener("keydown", (e) => {
 });
 // Times on the page ("6m 12s", "expires in 2h") move on without an event: each second the ticker
 // rewrites only those spans, and the countdown on the unreachable screen. Every 30s it redraws,
-// for what turns on time alone, such as the tray's heartbeat going stale.
+// for what turns on time alone, such as the tray's heartbeat going stale. A hidden tab skips all
+// of it and redraws when it is shown again.
 let ticks = 0;
 setInterval(() => {
+  if (document.hidden) return;
   if (S.conn === "down") {
     const n = root.querySelector("[data-retry]");
     if (n) {
@@ -336,5 +346,6 @@ setInterval(() => {
   } else if (++ticks % 30 === 0) render();
   else tickTimes(root);
 }, 1000);
+document.addEventListener("visibilitychange", () => document.hidden || render());
 
 start();

@@ -333,7 +333,9 @@ const history = {
       this.ro = new ResizeObserver(() => {
         if (el.clientWidth && el.clientWidth !== this.w) {
           this.w = el.clientWidth;
-          changed();
+          // Dragging a window's edge resizes every frame: redraw once it settles.
+          clearTimeout(this.resized);
+          this.resized = setTimeout(changed, 100);
         }
       });
       this.ro.observe(el);
@@ -342,6 +344,7 @@ const history = {
     if (!S.cloud) load(H.range);
   },
   leave() {
+    clearTimeout(this.resized);
     this.ro?.disconnect();
     this.ro = null;
   },

@@ -323,6 +323,7 @@ p {
 pre,
 code {
   font-family: var(--font-mono);
+  text-rendering: auto;
 }
 :focus {
   outline: none;
