@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -443,5 +444,95 @@ func TestWaitsForJudgesRoomUnderTheEnforcersCaps(t *testing.T) {
 	w.machine.Enforcer = "" // no tray: the caps as they stand are the truth
 	if why := w.waitsFor(it, map[string]Instance{}); why != "" {
 		t.Fatalf("no enforcer: waits for %q", why)
+	}
+}
+
+// stopMeetsEviction holds an eviction at its look for running jobs until the idle stop is under way,
+// and the stop until the eviction is settled. The idle stop's own look is another script.
+type stopMeetsEviction struct {
+	Incus
+	evict   func() // lets the eviction go on
+	gate    chan struct{}
+	settled func()
+}
+
+func (f stopMeetsEviction) Exec(ctx context.Context, box, script string, args ...string) ([]byte, error) {
+	if script == jobrun.KeptScript(workRoot) || script == jobrun.RunningScript(workRoot) {
+		<-f.gate
+	}
+	return f.Incus.Exec(ctx, box, script, args...)
+}
+
+func (f stopMeetsEviction) CLI(ctx context.Context, stdin string, args ...string) ([]byte, error) {
+	if args[0] == "stop" {
+		f.evict()
+		f.settled()
+	}
+	return f.Incus.CLI(ctx, stdin, args...)
+}
+
+// The poll that sees a box finish picks it for the first job's room, and the idle stop that
+// follows the poll finds it too. The job keeps its turn (#644).
+func TestIdleStopLeavesABoxAQueuedJobTakes(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		repo   bool
+		waited time.Duration
+	}{
+		{"a job that holds the room", false, dash.QueueHold},
+		{"a job that just came", false, 0},
+		{"a repo box", true, dash.QueueHold},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newQueueRig(t, map[string]string{"user.agent-box.mode": "mypc", "limits.instances": "10", "limits.memory": "2GiB"})
+			r.add(small("first", "a"))
+			r.c.add(time.Second)
+			r.add(small("second", "b"))
+			r.c.add(tc.waited)
+			idleFinished(t, r, "candidate", r.c.now().Add(-idleStopAfter-time.Second), false)
+			r.f.set(func() {
+				r.f.cfg["user.agent-box.mode"] = "full"
+				r.f.ins[0].Config["limits.memory"] = "2GiB"
+				if tc.repo {
+					delete(r.f.ins[0].Config, jobrun.ThrowawayKey)
+				}
+			})
+			gate := make(chan struct{})
+			evict := sync.OnceFunc(func() { close(gate) })
+			r.w.Incus = stopMeetsEviction{r.f, evict, gate, r.settled}
+			ctx := context.Background()
+			r.w.Poll(ctx) // Run's order: the poll starts the job, then the idle stop looks
+			r.w.coolIdleBoxes(ctx)
+			evict() // no stop let it go on
+			r.settled()
+			r.poll()
+			if got := r.launched(); got != "first" {
+				t.Fatalf("launched %q, want the first in line", got)
+			}
+		})
+	}
+}
+
+// A box a run claimed as the queue took it isn't deleted, and the job waits out its backoff. The
+// idle stop can have the box once the claim is gone.
+func TestIdleStopTakesABoxAQueuedJobDidNotGet(t *testing.T) {
+	r := newQueueRig(t, map[string]string{"user.agent-box.mode": "full", "limits.instances": "10", "limits.memory": "2GiB"})
+	idleFinished(t, r, "candidate", r.c.now().Add(-idleStopAfter-time.Second), false)
+	r.f.set(func() {
+		r.f.ins[0].Config["limits.memory"] = "2GiB"
+		r.f.between = func(cfg map[string]string) {
+			cfg[jobrun.ThrowawayClaimKey] = r.c.now().Add(time.Second).Format(time.RFC3339)
+		}
+	})
+	r.add(small("next", "a"))
+	r.poll()
+	r.c.add(2 * time.Second)
+	r.poll()
+	if len(r.f.cli) != 0 || len(r.w.Queued()) != 1 {
+		t.Fatalf("the claimed box was taken, or the job didn't back off: %v", r.f.cli)
+	}
+	r.w.coolIdleBoxes(context.Background())
+	if got, _ := r.f.instance("candidate"); got.Status != "Stopped" {
+		t.Fatalf("the box stays %s: %v", got.Status, got.Config)
 	}
 }

@@ -94,6 +94,7 @@ type Watcher struct {
 	subs         map[chan dash.Event]struct{}
 	serviceTried map[string]time.Time      // service box -> when boxd last tried to start it
 	idleStopping string                    // box selected by the idle stop worker
+	evicting     []Instance                // boxes the queued start under way deletes for room
 	idleSkips    map[string]string         // box -> why its last idle stop didn't go ahead; only that worker uses it
 	reapRetry    time.Duration             // reapNow's wait between tries; 0 is 2s
 	deleting     map[string]bool           // dashboard deletes in flight

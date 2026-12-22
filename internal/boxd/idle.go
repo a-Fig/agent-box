@@ -139,7 +139,10 @@ func (w *Watcher) finishedIdleJob(in Instance) (dash.Job, bool) {
 func (w *Watcher) stopIdleBox(ctx context.Context, c idleBox) bool {
 	box := c.in.Name
 	w.mu.Lock()
-	if w.idleStopping != "" || w.deleting[box] || w.boxBusy(box, "") {
+	// A box finishes, and the poll that sees it picks it both for a waiting job's room and for this
+	// stop. The stop's reservation would refuse the job, which then lost its turn (#644).
+	evicting := slices.ContainsFunc(w.evicting, func(in Instance) bool { return in.Name == box })
+	if w.idleStopping != "" || evicting || w.deleting[box] || w.boxBusy(box, "") {
 		w.mu.Unlock()
 		return false
 	}

@@ -77,9 +77,15 @@ func (r *queueRig) enqueue(req dash.QueueRequest, bundle string) (int, dash.Queu
 	return resp.StatusCode, rep, eb
 }
 
-// settle polls until no start is in flight.
+// poll polls once, then waits until no start is in flight.
 func (r *queueRig) poll() {
 	r.w.Poll(context.Background())
+	r.settled()
+}
+
+// settled waits until no start is in flight.
+func (r *queueRig) settled() {
+	r.t.Helper()
 	for i := 0; i < 200; i++ {
 		r.w.mu.Lock()
 		busy := r.w.starting != ""
