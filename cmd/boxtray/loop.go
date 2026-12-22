@@ -172,35 +172,32 @@ func newHeartbeat(inc mode.Incus, who string, logf func(string, ...any)) *heartb
 	return &heartbeat{inc: inc, who: who, build: string(b), every: heartbeatEvery, logf: logf}
 }
 
-// beat writes the keys unless it did within the last h.every. Who comes
-// first, so a dashboard that sees a fresh time also sees the right name, and
-// the first beat (last is zero: this enforcer has just taken over) writes its
-// version too. A failed write is retried on the next tick.
+// beat writes the keys unless it did within the last h.every, all in one
+// incus call (one wsl.exe spawn), which Incus applies together: a dashboard
+// that sees a fresh time also sees the right name. The first beat (last is
+// zero: this enforcer has just taken over) writes its version too. The
+// machine's use rides along when it reads. A failed write is retried on the
+// next tick.
 func (h *heartbeat) beat(ctx context.Context, now time.Time) {
 	if !h.last.IsZero() && now.Sub(h.last) < h.every {
 		return
 	}
+	kv := map[string]string{
+		mode.ProjectEnforcerKey: h.who,
+		mode.ProjectTraySeenKey: now.UTC().Format(time.RFC3339),
+	}
 	if h.last.IsZero() {
-		if err := h.inc.SetProjectConfig(ctx, mode.ProjectTrayVersionKey, h.build); err != nil {
-			h.logf("heartbeat: %v", err)
-			return
+		kv[mode.ProjectTrayVersionKey] = h.build
+	}
+	if h.usage != nil {
+		if u := h.usage(ctx); u != nil {
+			b, _ := json.Marshal(u)
+			kv[mode.ProjectHostUsageKey] = string(b)
 		}
 	}
-	if err := h.inc.SetProjectConfig(ctx, mode.ProjectEnforcerKey, h.who); err != nil {
-		h.logf("heartbeat: %v", err)
-		return
-	}
-	if err := h.inc.SetProjectConfig(ctx, mode.ProjectTraySeenKey, now.UTC().Format(time.RFC3339)); err != nil {
+	if err := h.inc.SetProjectConfigs(ctx, kv); err != nil {
 		h.logf("heartbeat: %v", err)
 		return
 	}
 	h.last = now
-	if h.usage != nil {
-		if u := h.usage(ctx); u != nil {
-			b, _ := json.Marshal(u)
-			if err := h.inc.SetProjectConfig(ctx, mode.ProjectHostUsageKey, string(b)); err != nil {
-				h.logf("host usage: %v", err)
-			}
-		}
-	}
 }

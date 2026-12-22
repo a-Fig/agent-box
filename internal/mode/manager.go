@@ -179,9 +179,12 @@ func (m *Manager) Tick(ctx context.Context, now time.Time) Status {
 
 // tick is Tick's work, with tickMu held and ctx cancelled by BeginRelease.
 func (m *Manager) tick(ctx context.Context, now time.Time) Status {
+	// One read of the project's config serves the handshake, the label
+	// recheck and the caps (see Incus.ProjectConfigs).
+	proj, perr := m.Incus.ProjectConfigs(ctx)
 	var hsErrs []error
 	if m.Handshake {
-		hsErrs = m.handshake(ctx, now)
+		hsErrs = m.handshake(ctx, now, proj, perr)
 		if !m.Synced() {
 			// Not read yet: applying the default could undo an earlier pick.
 			m.last = Status{Chosen: m.Chosen(), Down: true, Running: m.last.Running, Err: errors.Join(hsErrs...)}
@@ -199,10 +202,10 @@ func (m *Manager) tick(ctx context.Context, now time.Time) Status {
 
 	errs := hsErrs
 	if m.projectDone && now.Sub(m.projectAt) >= ProjectRecheck {
-		// Read the label back once a minute; write only if it differs, so a
-		// quiet minute costs one read and no write.
+		// Check the label once a minute, from the tick's project read;
+		// write only if it differs.
 		m.projectAt = now
-		if cur, err := m.Incus.ProjectConfig(ctx, ProjectModeKey); err == nil && cur != string(eff) {
+		if perr == nil && proj[ProjectModeKey] != string(eff) {
 			m.projectDone = false
 		}
 	}
@@ -227,7 +230,7 @@ func (m *Manager) tick(ctx context.Context, now time.Time) Status {
 		// doesn't wait for (the project caps, swap limits) runs after.
 		st.Running, errs = m.applyInstances(ctx, now, eff, ins, errs)
 		if ctx.Err() == nil {
-			if err := m.applyCaps(ctx, eff, ins); err != nil {
+			if err := m.applyCaps(ctx, eff, ins, proj, perr); err != nil {
 				errs = append(errs, err)
 			}
 		}
@@ -250,19 +253,19 @@ func (m *Manager) applyProject(ctx context.Context, eff Mode) error {
 // budgets (MemoryBudgets, CPUBudgets), or to what existing instances already
 // hold if that is more, since Incus refuses a cap below it. So a cap tightens
 // as boxes go away, and a switch to a smaller budget never touches a running
-// box. It writes only a value that differs.
-func (m *Manager) applyCaps(ctx context.Context, eff Mode, ins []Instance) error {
+// box. It writes only a value that differs from proj, the project's config
+// as the tick read it (perr if that read failed).
+func (m *Manager) applyCaps(ctx context.Context, eff Mode, ins []Instance, proj map[string]string, perr error) error {
 	mem, ok := ParseBytes(MemoryBudgets[eff])
 	cpu, cok := CPUBudgets[eff]
 	if !ok || !cok {
 		return fmt.Errorf("no budget for mode %q", eff)
 	}
+	if perr != nil {
+		return perr
+	}
 	set := func(key string, want int64, format func(int64) string) error {
-		cur, err := m.Incus.ProjectConfig(ctx, key)
-		if err != nil {
-			return err
-		}
-		if have, ok := ParseBytes(cur); ok && have == want {
+		if have, ok := ParseBytes(proj[key]); ok && have == want {
 			return nil
 		}
 		return m.Incus.SetProjectConfig(ctx, key, format(want))
