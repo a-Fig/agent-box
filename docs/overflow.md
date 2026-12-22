@@ -189,14 +189,14 @@ Things on the machine that aren't the installer's doing, seen in the live test (
 
 ### Taking it off again
 
-On the host, in PowerShell:
+On the host, in an Administrator PowerShell of the same Windows account:
 
 ```powershell
-Stop-ScheduledTask agent-box-boxwake   # ends the waker: its process is in another logon session, so Stop-Process is refused without elevation
+Stop-Process -Name boxwake -Force      # as Administrator: the waker is in another logon session, and one that updated itself is no longer its task's
 Unregister-ScheduledTask agent-box-boxwake -Confirm:$false
 tailscale serve --https=7790 off
 wsl --unregister agents-overflow      # deletes the distro and its disk
-Remove-Item $env:APPDATA\agent-box\boxwake.json, $env:LOCALAPPDATA\agent-box\boxwake.exe, $env:LOCALAPPDATA\agent-box\boxwake.log
+Remove-Item $env:APPDATA\agent-box\boxwake.json, $env:LOCALAPPDATA\agent-box\boxwake*
 ```
 
 Then delete the install folder (`<drive>:\agent-box\wsl\agents-overflow`), remove the
@@ -258,7 +258,17 @@ Its config is `boxwake.json`, beside the tray's `boxtray.json` (`%APPDATA%\agent
 - `disk` is a folder (not a file) on the drive that holds the distro's disk, for the free-space
   reading. The default is the system drive. One that can't be read stops `boxwake` at start.
 
-`boxwake -config <file> -log <file>` runs it; `-version` prints its build.
+`boxwake -config <file> -log <file>` runs it; `-version` prints its build. One from a release keeps
+itself current, on the channel of the `box` on the same machine, and restarts into the new build
+only while its distro is off or is its owner's ([releasing.md](releasing.md#how-each-part-updates)).
+`boxwake -update <tag>` installs a release by hand. A second waker for the same `listen` address
+leaves it to the first.
+
+`boxwake.json` is read at start. To apply a change, in an Administrator PowerShell:
+`Stop-Process -Name boxwake -Force`, then `Start-ScheduledTask agent-box-boxwake`. Stopping the task
+alone doesn't stop a waker that updated itself, which runs outside it.
+Do it while the distro is off (`wsl -l --running`): a waker that starts while it is up never shuts it
+down ([the idle shutdown](#the-idle-shutdown)).
 
 ### `GET /v1/state`
 
