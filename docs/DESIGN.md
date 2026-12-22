@@ -123,7 +123,8 @@ fix-and-rerun loop buys little. It keeps its expiry, checkout, caches and logs. 
 takes no new room, and a launch short of room deletes it as it would an idle running one. The next run starts it: `box run` and boxd's queue after reserving the job's setup (waiting
 out a stop under way), and a pooled claim, which boxd hands a stopped throwaway only when the
 client says it starts what it claims (`startStopped`). No throwaway is kept warm any more: the
-3 minutes are the warm window, and a throwaway whose files are saved doesn't get them. Log paging and `box pull` read a stopped box's files. A hold keeps a
+3 minutes are the warm window, and a throwaway whose files are saved doesn't get them, nor does what is left of its
+own launch's setup reservation keep it up (#640). Log paging and `box pull` read a stopped box's files. A hold keeps a
 box from being deleted, not running, so a held box is stopped too. A box with a running or starting
 job, a GPU box, a frozen box and every box in My PC are left to the tray. Cooling is on unless
 `boxd.json` has `"coolIdleThrowaways": false`; the key is named for when only throwaways were
