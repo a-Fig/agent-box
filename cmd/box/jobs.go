@@ -700,34 +700,20 @@ func (a *App) publishPull(staging, remote, name, local, dest string) (string, er
 	if len(dropped) > 0 {
 		a.warn("box: warning: dropped links and special files: " + strings.Join(dropped, " "))
 	}
-	if err := publish(got, dest, entries[0].IsDir()); err != nil {
+	// Reserve a directory name before copying it. CopyFS alone would merge
+	// into an existing directory. For files it already uses exclusive creation.
+	if !entries[0].IsDir() {
+		err = os.CopyFS(local, os.DirFS(staging))
+	} else if err = os.Mkdir(dest, 0o755); err == nil {
+		err = os.CopyFS(dest, os.DirFS(got))
+		if err != nil {
+			err = errors.Join(err, os.RemoveAll(dest))
+		}
+	}
+	if err != nil {
 		return "", err
 	}
 	return dest, nil
-}
-
-// publish puts got, a staged file or directory, at dest, a new name on the same disk. It moves
-// the bytes rather than copy them where the disk allows: a file by a hard link, which unlike a
-// rename never replaces a file made there since.
-func publish(got, dest string, dir bool) error {
-	if !dir {
-		if err := os.Link(got, dest); err == nil || errors.Is(err, fs.ErrExist) {
-			return err
-		}
-		return os.CopyFS(filepath.Dir(dest), os.DirFS(filepath.Dir(got)))
-	}
-	if os.Rename(got, dest) == nil {
-		return nil
-	}
-	// Windows won't rename a directory while a virus scan has a file in it open. Mkdir fails
-	// if dest exists, where CopyFS alone would merge into it.
-	if err := os.Mkdir(dest, 0o755); err != nil {
-		return err
-	}
-	if err := os.CopyFS(dest, os.DirFS(got)); err != nil {
-		return errors.Join(err, os.RemoveAll(dest))
-	}
-	return nil
 }
 
 // pullKept gets remote, a path in job's checkout, from the copy boxd kept of the job's keep

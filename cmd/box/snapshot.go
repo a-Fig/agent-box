@@ -183,9 +183,9 @@ func snapshot(ctx context.Context, r Runner, top, id string) (_ worktreeSnapshot
 
 // copyIndex gives the snapshot an index of its own at index, which env names, with the entries of
 // top's, the file realIndex, so files tracked with git add -f stay tracked. A copy of the file
-// keeps its stat cache, so git add rehashes only what changed. When an entry is flagged
-// assume-unchanged or skip-worktree, git add would pass over its file, so the index is rebuilt
-// without flags.
+// keeps its stat cache, so git add rehashes only the files git status would. When an entry is
+// flagged assume-unchanged or skip-worktree, git add would pass over its file, so the index is
+// rebuilt without flags.
 func copyIndex(ctx context.Context, r Runner, top, realIndex, index string, env []string) error {
 	out, err := runGit(ctx, r, Cmd{Args: []string{"ls-files", "--stage", "-v", "-z"}, Dir: top})
 	if err != nil || out == "" {

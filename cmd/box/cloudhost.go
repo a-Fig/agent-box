@@ -914,8 +914,17 @@ func (c *cloudHost) pullToDir(ctx context.Context, bareID, remote, local string)
 	}
 	if len(entries) == 1 && entries[0].Name() == name {
 		got := filepath.Join(staging, name)
-		if err := publish(got, dest, entries[0].IsDir()); err != nil {
+		if !entries[0].IsDir() {
+			if err := os.CopyFS(local, os.DirFS(staging)); err != nil {
+				return "", err
+			}
+			return dest, nil
+		}
+		if err := os.Mkdir(dest, 0o755); err != nil {
 			return "", err
+		}
+		if err := os.CopyFS(dest, os.DirFS(got)); err != nil {
+			return "", errors.Join(err, os.RemoveAll(dest))
 		}
 		return dest, nil
 	}
