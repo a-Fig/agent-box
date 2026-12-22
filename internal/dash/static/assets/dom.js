@@ -134,15 +134,20 @@ function tickTimes(root) {
   }
 }
 
+// Made once: toLocaleString makes a formatter per call, which was a quarter of a redraw.
+const stampFmt = new Intl.DateTimeFormat(undefined, { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+const timeFmt = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
+
 function stamp(t) {
-  return new Date(t).toLocaleString(undefined, { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+  const d = new Date(t);
+  return isNaN(d) ? "Invalid Date" : stampFmt.format(d); // format throws on one
 }
 
 // A time of day, "16:02", for a time today; the stamp for one before.
 function hhmm(t) {
   const d = new Date(t);
   if (d.toDateString() !== new Date(clock.now()).toDateString()) return stamp(t);
-  return d.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+  return timeFmt.format(d);
 }
 
 function bytes(n) {
