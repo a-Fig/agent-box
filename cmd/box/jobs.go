@@ -779,7 +779,7 @@ func (a *App) pullArchive(ctx context.Context, key, kind, rel, name, local, dest
 		return "", fmt.Errorf("%w; reading boxd's copy of the job's kept files: %v", boxErr, err)
 	}
 	if !matched && kind == "saved" {
-		return "", fmt.Errorf("%w; the job wrote nothing at %s that boxd's copy holds (it leaves out node_modules, .git and files the job didn't change)", boxErr, rel)
+		return "", fmt.Errorf("%w; boxd's copy has nothing at %s (it leaves out node_modules, .git and tracked files the job didn't change)", boxErr, rel)
 	}
 	if !matched {
 		return "", fmt.Errorf("%w; boxd's copy of this job's kept files holds only %s", boxErr, strings.Join(kept, ", "))
@@ -793,7 +793,7 @@ func (a *App) pullArchive(ctx context.Context, key, kind, rel, name, local, dest
 		until = ", kept until " + t.UTC().Format("2006-01-02 15:04 UTC")
 	}
 	if kind == "saved" {
-		until += " (only what the job wrote, without node_modules and .git)"
+		until += " (what the job wrote and what git doesn't track, without node_modules and .git)"
 	}
 	a.warn(fmt.Sprintf("box: %s came from the copy boxd kept of the job's files%s, since the box can't give it (%s)", rel, until, firstLine(boxErr.Error())))
 	return got, nil

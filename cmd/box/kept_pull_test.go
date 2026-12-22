@@ -124,10 +124,10 @@ func TestPullFallsBackToSavedFiles(t *testing.T) {
 	if b, _ := os.ReadFile(filepath.Join(dest, "shots", "a.png")); string(b) != "png\n" {
 		t.Errorf("/tmp/shots/a.png = %q", b)
 	}
-	if !strings.Contains(out.String(), "only what the job wrote") {
+	if !strings.Contains(out.String(), "what the job wrote and what git doesn't track") {
 		t.Errorf("the pull didn't say what the copy holds: %s", out)
 	}
-	if _, err := a.Pull(context.Background(), job, "f.txt", t.TempDir()); err == nil || !strings.Contains(err.Error(), "wrote nothing at") {
+	if _, err := a.Pull(context.Background(), job, "f.txt", t.TempDir()); err == nil || !strings.Contains(err.Error(), "copy has nothing at") {
 		t.Errorf("a path the job didn't write: %v", err)
 	}
 }
