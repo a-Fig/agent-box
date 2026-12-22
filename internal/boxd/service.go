@@ -27,21 +27,25 @@ func (w *Watcher) keepServices(ctx context.Context) {
 	ins, reachable := w.lastIns, w.machine.Reachable
 	now := w.Now()
 	w.mu.Unlock()
-	for _, in := range ins {
-		if !reachable || !jobrun.IsService(in.Config) || in.Config[jobrun.ExpiresKey] == "" {
-			continue
-		}
-		wrote, err := w.Incus.SetConfigIf(ctx, in.Name, func(in Instance) map[string]string {
+	if reachable {
+		expCtx, expCancel := context.WithTimeout(ctx, 10*time.Second)
+		for _, in := range ins {
 			if !jobrun.IsService(in.Config) || in.Config[jobrun.ExpiresKey] == "" {
-				return nil
+				continue
 			}
-			return map[string]string{jobrun.ExpiresKey: ""}
-		})
-		if err != nil {
-			w.logf("boxd: service %s: removing its expiry: %v", in.Name, err)
-		} else if wrote {
-			w.logf("boxd: service box %s had an expiry (%s); removed it", in.Name, in.Config[jobrun.ExpiresKey])
+			wrote, err := w.Incus.SetConfigIf(expCtx, in.Name, func(in Instance) map[string]string {
+				if !jobrun.IsService(in.Config) || in.Config[jobrun.ExpiresKey] == "" {
+					return nil
+				}
+				return map[string]string{jobrun.ExpiresKey: ""}
+			})
+			if err != nil {
+				w.logf("boxd: service %s: removing its expiry: %v", in.Name, err)
+			} else if wrote {
+				w.logf("boxd: service box %s had an expiry (%s); removed it", in.Name, in.Config[jobrun.ExpiresKey])
+			}
 		}
+		expCancel()
 	}
 	w.mu.Lock()
 	var box string

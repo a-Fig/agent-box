@@ -244,12 +244,11 @@ func (c *Client) doJSON(ctx context.Context, method, path string, auth bool, req
 	}
 	defer resp.Body.Close()
 
-	respBytes, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes))
-	if err != nil {
-		return fmt.Errorf("controller: read %s %s: %w", method, path, err)
-	}
-
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		respBytes, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes))
+		if err != nil {
+			return fmt.Errorf("controller: read %s %s: %w", method, path, err)
+		}
 		var er ErrorResponse
 		if json.Unmarshal(respBytes, &er) == nil && (er.Error != "" || er.Message != "") {
 			return &APIError{Status: resp.StatusCode, Code: er.Error, Message: er.Message}
@@ -263,14 +262,24 @@ func (c *Client) doJSON(ctx context.Context, method, path string, auth bool, req
 	}
 
 	if dst != nil {
+		respBytes, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes))
+		if err != nil {
+			return fmt.Errorf("controller: read %s %s: %w", method, path, err)
+		}
 		if err := json.Unmarshal(respBytes, dst); err != nil {
 			return fmt.Errorf("controller: decode %s %s: %w", method, path, err)
 		}
+	} else {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
 	}
 	return nil
 }
 
-var defaultHTTPClient = &http.Client{Timeout: DefaultTimeout}
+var defaultHTTPClient = func() *http.Client {
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.MaxIdleConnsPerHost = 8
+	return &http.Client{Timeout: DefaultTimeout, Transport: tr}
+}()
 
 // maxErrorMessage bounds a non-envelope error body kept in APIError.Message.
 const maxErrorMessage = 512

@@ -50,7 +50,7 @@ func (s *Server) enqueue(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// A GPU run doesn't wait out My PC (docs/queue.md).
-	if m := s.W.Machine(); req.GPU && m.Mode == dash.ModeMyPC {
+	if req.GPU && s.W.Machine().Mode == dash.ModeMyPC {
 		writeError(w, http.StatusConflict, dash.CodeFrozen, "a GPU run isn't queued while the PC is in My PC")
 		return
 	}

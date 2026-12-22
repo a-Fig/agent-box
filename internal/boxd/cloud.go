@@ -206,11 +206,11 @@ func readFleet(ctx context.Context, c FleetManager) (controller.CloudPause, *das
 	}
 	list := dash.Priorities(f.Priorities)
 	st := &dash.FleetState{Priorities: &list}
-	for id, off := range f.Off {
-		if st.HostsOff == nil {
-			st.HostsOff = map[string]dash.HostOff{}
+	if len(f.Off) > 0 {
+		st.HostsOff = make(map[string]dash.HostOff, len(f.Off))
+		for id, off := range f.Off {
+			st.HostsOff[id] = dash.HostOff(off)
 		}
-		st.HostsOff[id] = dash.HostOff(off)
 	}
 	return f.CloudPause, st, nil
 }
@@ -281,16 +281,20 @@ func (w *Watcher) ReportCloud(b dash.CloudUsageBody, by string) bool {
 func (w *Watcher) PauseCloud(paused bool, by string) dash.CloudState {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if w.cloudPaused != paused {
+	changed := w.cloudPaused != paused
+	if changed {
 		w.cloudPaused = paused
 		action := "cloud resume"
 		if paused {
 			action = "cloud pause"
 		}
 		w.record(record{Type: recControl, At: w.Now().UTC(), Control: &controlRec{Action: action, Target: "cloud", By: by}})
-		w.emit(dash.Event{Name: dash.EventCloud, Data: w.cloudState()})
 	}
-	return w.cloudState()
+	st := w.cloudState()
+	if changed {
+		w.emit(dash.Event{Name: dash.EventCloud, Data: st})
+	}
+	return st
 }
 
 // cloudState copies the cloud fields, hosts by name; w.mu is held.

@@ -58,10 +58,11 @@ type Watcher struct {
 	Ports *Ports
 
 	mu           sync.Mutex
-	drainMu      sync.Mutex // one drain, or one drain's end, at a time; taken before mu
-	draining     bool       // new runs are refused for an idle shutdown (drain.go)
-	drains       int        // how many drains have begun; the latest one's number
-	clearing     bool       // a stale drain key is being cleared
+	drainMu      sync.Mutex  // one drain, or one drain's end, at a time; taken before mu
+	draining     bool        // new runs are refused for an idle shutdown (drain.go)
+	drains       int         // how many drains have begun; the latest one's number
+	drainTimer   *time.Timer // active drainHold timer; stopped when replaced or ended
+	clearing     bool        // a stale drain key is being cleared
 	polled       bool
 	swept        map[string]bool // boxes (name@created) sweepEnded has looked at
 	machine      dash.Machine
@@ -71,6 +72,7 @@ type Watcher struct {
 	known        map[string]boxRec // box id -> what was recorded as created
 	live         map[string]*dash.Job
 	repoOf       map[string]string    // box -> the repo of its latest job
+	repoChecked  map[string]string    // box -> UID already checked in History.BoxRepo
 	died         map[string]time.Time // job key -> when a scan first saw it died
 	qview        map[string]dash.Job  // queued job -> as last announced
 	starting     string               // the queued job being started, one at a time
@@ -114,7 +116,8 @@ func (w *Watcher) init() {
 		return
 	}
 	w.boxes, w.known, w.live = map[string]dash.Box{}, map[string]boxRec{}, map[string]*dash.Job{}
-	w.repoOf, w.cpu, w.subs = map[string]string{}, map[string]cpuMark{}, map[chan dash.Event]struct{}{}
+	w.repoOf, w.repoChecked = map[string]string{}, map[string]string{}
+	w.cpu, w.subs = map[string]cpuMark{}, map[chan dash.Event]struct{}{}
 	w.useMarks, w.boxAggs, w.jobAggs = map[string]useMark{}, map[string]*boxAgg{}, map[string]*useAgg{}
 	w.died, w.qview = map[string]time.Time{}, map[string]dash.Job{}
 	w.noRoom, w.started = map[string]time.Time{}, map[string]dash.Job{}
@@ -201,9 +204,13 @@ func (w *Watcher) Poll(ctx context.Context) {
 		return
 	}
 	scans, use := w.scanAll(ctx, ins)
+	hasGPU := w.HasGPU != nil && w.HasGPU()
+	var wslMem int64
+	if w.WSLMemory != nil {
+		wslMem = w.WSLMemory()
+	}
 
 	w.mu.Lock()
-	defer w.mu.Unlock()
 	w.polled = true
 	// A control wrote the project since this poll read it: proj is older than
 	// what the control put in machine, so those fields stay as they are until
@@ -212,11 +219,7 @@ func (w *Watcher) Poll(ctx context.Context) {
 	if fresh {
 		w.Hist.SetDays(historyDays(proj.Config)) // before the jobs: applyJobs asks which are too old
 	}
-	boxes := map[string]dash.Box{}
-	present := map[string]Instance{}
-	for _, in := range ins {
-		present[in.Name] = in
-	}
+	boxes := make(map[string]dash.Box, len(ins))
 	for _, in := range ins {
 		w.track(now, in, use[in.Name])
 	}
@@ -230,10 +233,11 @@ func (w *Watcher) Poll(ctx context.Context) {
 		boxes[in.Name] = w.box(now, in)
 	}
 	w.applyBoxes(now, ins, boxes)
-	w.applyMachine(now, ins, proj, boxes, !fresh)
+	w.applyMachine(now, ins, proj, boxes, !fresh, hasGPU, wslMem)
+	var samples []sample
 	if now.Sub(w.sampled) >= SampleEvery {
 		w.sampled = now
-		w.sample(now, ins, boxes)
+		samples = w.buildSamples(now, ins, boxes)
 	}
 	w.lastIns, w.lastProj = ins, proj
 	w.clearStaleDrain(proj)
@@ -241,7 +245,16 @@ func (w *Watcher) Poll(ctx context.Context) {
 		clear(w.recentOrigin)
 	}
 	w.schedule(now, ins)
+	w.mu.Unlock()
+
+	if len(samples) > 0 {
+		if err := w.Hist.Samples(samples); err != nil {
+			w.logf("boxd: history: %v", err)
+		}
+	}
 }
+
+const maxConcurrentScans = 8
 
 // scanAll scans the running boxes' job files, in parallel. A box missing from
 // the result couldn't be scanned. It also returns each scanned box's counters,
@@ -249,6 +262,7 @@ func (w *Watcher) Poll(ctx context.Context) {
 func (w *Watcher) scanAll(ctx context.Context, ins []Instance) (map[string][]scanned, map[string]*counters) {
 	var mu sync.Mutex
 	var wg sync.WaitGroup
+	sem := make(chan struct{}, maxConcurrentScans)
 	out, use := map[string][]scanned{}, map[string]*counters{}
 	for _, in := range ins {
 		if in.Status != "Running" {
@@ -256,8 +270,10 @@ func (w *Watcher) scanAll(ctx context.Context, ins []Instance) (map[string][]sca
 		}
 		skip := w.Hist.EndedOn(in)
 		wg.Add(1)
-		go func(name string) {
+		go func(name string, skip map[string]bool) {
 			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
 			c, cancel := context.WithTimeout(ctx, execTimeout)
 			defer cancel()
 			b, err := w.Incus.Exec(c, name, scanScript, slices.Collect(mapKeys(skip))...)
@@ -265,13 +281,15 @@ func (w *Watcher) scanAll(ctx context.Context, ins []Instance) (map[string][]sca
 				w.logf("boxd: scan %s: %v", name, err)
 				return
 			}
+			parsed := parseScan(b, skip)
+			cnt, ok := parseCounters(b)
 			mu.Lock()
-			out[name] = parseScan(b, skip)
-			if c, ok := parseCounters(b); ok {
-				use[name] = &c
+			out[name] = parsed
+			if ok {
+				use[name] = &cnt
 			}
 			mu.Unlock()
-		}(in.Name)
+		}(in.Name, skip)
 	}
 	wg.Wait()
 	// A scan finds a box by name. If the box was replaced by one of the same name after ins was
@@ -563,8 +581,9 @@ func (w *Watcher) newJob(key, id, box string, started time.Time, in Instance, m 
 			t = t.UTC()
 			j.QueuedAt = &t
 		}
+	} else {
+		j.Kind = dash.Classify(j.Command, j.GPU)
 	}
-	j.Kind = dash.Classify(j.Command, j.GPU)
 	return j
 }
 
@@ -608,15 +627,20 @@ func (w *Watcher) box(now time.Time, in Instance) dash.Box {
 	if cfg == nil {
 		cfg = in.Config
 	}
+	uid := boxUID(in)
 	repo := w.repoOf[in.Name]
-	if repo == "" && w.Hist != nil && !unsetTime(in.CreatedAt) {
+	if repo == "" && w.Hist != nil && !unsetTime(in.CreatedAt) && w.repoChecked[in.Name] != uid {
+		if w.repoChecked == nil {
+			w.repoChecked = map[string]string{}
+		}
+		w.repoChecked[in.Name] = uid
 		if r := w.Hist.BoxRepo(in.Name, in.CreatedAt.UTC()); r != "" {
 			w.repoOf[in.Name] = r
 			repo = r
 		}
 	}
 	b := dash.Box{Name: in.Name, Machine: w.MachineID, Size: sz.Name, GPU: sz.GPU, State: strings.ToLower(in.Status),
-		Throwaway: in.Config[jobrun.ThrowawayKey] == "true", Repo: repo, CreatedAt: in.CreatedAt.UTC(), UID: boxUID(in)}
+		Throwaway: in.Config[jobrun.ThrowawayKey] == "true", Repo: repo, CreatedAt: in.CreatedAt.UTC(), UID: uid}
 	b.Port, b.Service = BoxPort(in.Config), jobrun.IsService(in.Config)
 	if !b.Service {
 		if raw := in.Config[jobrun.ExpiresKey]; mode.ProtectedDeadline(raw) {
@@ -678,6 +702,13 @@ func (w *Watcher) applyBoxes(now time.Time, ins []Instance, boxes map[string]das
 			delete(w.cpu, name)
 			delete(w.useMarks, name)
 			delete(w.repoOf, name)
+			delete(w.repoChecked, name)
+			delete(w.serviceTried, name)
+			for jobKey, sj := range w.started {
+				if sj.Box == name {
+					delete(w.started, jobKey)
+				}
+			}
 		}
 	}
 	w.boxes = boxes
@@ -700,10 +731,10 @@ func incusTrue(v string) bool {
 // keepControls keeps the fields controls write to the project (the name, the
 // update setting, a mode request, history days) as machine has them, for a
 // poll that read the project before a control wrote it (#298).
-func (w *Watcher) applyMachine(now time.Time, ins []Instance, proj Project, boxes map[string]dash.Box, keepControls bool) {
+func (w *Watcher) applyMachine(now time.Time, ins []Instance, proj Project, boxes map[string]dash.Box, keepControls, hasGPU bool, wslMem int64) {
 	cfg := proj.Config
 	m := dash.Machine{ID: w.MachineID, Name: w.MachineName, ControllerID: w.ControllerID, Reachable: true, Mode: cfg[mode.ProjectModeKey],
-		Boxd: w.Version, Config: w.hostConfig(w.HasGPU != nil && w.HasGPU()), NoTray: w.NoTray}
+		Boxd: w.Version, Config: w.hostConfig(hasGPU), NoTray: w.NoTray}
 	// A GPU box needs the device and the project's say-so, as box's own check reads it: "block"
 	// refuses, and so does an unset key on a restricted project, where Incus defaults it to block.
 	blocked := cfg[gpuProjectKey] == "block" || (cfg[gpuProjectKey] == "" && incusTrue(cfg["restricted"]))
@@ -767,9 +798,7 @@ func (w *Watcher) applyMachine(now time.Time, ins []Instance, proj Project, boxe
 		m.Name, m.Updates, m.ModeRequested, m.HistoryDays = w.machine.Name, w.machine.Updates, w.machine.ModeRequested, w.machine.HistoryDays
 	}
 	m.Caps, m.Allocated, m.Room = allot(cfg, proj, ins)
-	if w.WSLMemory != nil {
-		m.WSLMemory = w.WSLMemory()
-	}
+	m.WSLMemory = wslMem
 
 	if cur := (modeRec{m.Mode}); m.Mode != "" && (w.lastMode == nil || *w.lastMode != cur) {
 		w.lastMode = &cur
@@ -833,16 +862,14 @@ func allot(cfg map[string]string, proj Project, ins []Instance) (caps, held dash
 	return caps, held, room
 }
 
-func (w *Watcher) sample(now time.Time, ins []Instance, boxes map[string]dash.Box) {
+func (w *Watcher) buildSamples(now time.Time, ins []Instance, boxes map[string]dash.Box) []sample {
 	s := sample{At: now, Kind: "machine", MemCap: w.machine.Caps.Memory, MemAlloc: w.machine.Allocated.Memory,
 		WSL: w.machine.WSLMemory}
 	for _, in := range ins {
 		s.MemUsed += boxes[in.Name].MemUsed
 	}
 	s.Queued = len(w.queuedJobs())
-	if err := w.Hist.Samples(append([]sample{s}, w.useSamples(now)...)); err != nil {
-		w.logf("boxd: history: %v", err)
-	}
+	return append([]sample{s}, w.useSamples(now)...)
 }
 
 func (w *Watcher) record(r record) {

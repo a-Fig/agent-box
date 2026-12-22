@@ -107,14 +107,17 @@ func (w *Watcher) overflowCap(in Instance, now time.Time) (dash.Job, time.Time, 
 	if !validBoxName.MatchString(in.Name) || !idleExpiry(in, now) || jobrun.ThrowawayClaimed(in.Config, now) {
 		return dash.Job{}, time.Time{}, false
 	}
-	j, ok := w.finishedIdleJob(in)
-	if !ok {
+	if w.Hist == nil || (in.Config["volatile.uuid"] == "" && unsetTime(in.CreatedAt)) {
+		return dash.Job{}, time.Time{}, false
+	}
+	j, end, found := w.Hist.LastAndLatestEnd(in)
+	if !found || (j.State != dash.JobLost && j.Exit == nil) || j.EndedAt == nil ||
+		j.BoxUID == "" || !ranOnInstance(j, in) || !validJob.MatchString(j.Box+"."+j.ID) {
 		return dash.Job{}, time.Time{}, false
 	}
 	// The keep runs from the last end on the box, as the reaper's does (it
 	// reads the newest exit file). An earlier job can end after the last one
 	// started, and counting from the wrong end had the two rewrite each other.
-	end := w.Hist.LatestEnd(in)
 	if end.Before(*j.EndedAt) {
 		end = *j.EndedAt
 	}
