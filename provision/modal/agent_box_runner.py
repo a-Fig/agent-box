@@ -86,6 +86,15 @@ base_image = (
         "tar",
         "gzip",
     )
+    # Chromium's runtime libraries, mirroring provision/agent-base.yaml (browser_pkgs). Function jobs
+    # aren't root, so they can't add these with `playwright install --with-deps`. Debian 12
+    # has no t64 packages, so these names drop that suffix.
+    .run_commands(
+        "apt-get update -qq && apt-get install -y -qq --no-install-recommends "
+        "libatk1.0-0 libatk-bridge2.0-0 libcups2 libdrm2 libxkbcommon0 libxcomposite1 libxdamage1 "
+        "libxfixes3 libxrandr2 libgbm1 libpango-1.0-0 libcairo2 libasound2 libnss3 libnspr4 "
+        "libxshmfence1 libgtk-3-0 fonts-liberation"
+    )
     # Go toolchain matching go.mod (mirroring provision/agent-base.yaml's GO_VERSION install).
     .run_commands(
         f'arch=$(dpkg --print-architecture) && '
