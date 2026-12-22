@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path"
 	"path/filepath"
@@ -1989,7 +1990,7 @@ func (a *App) cleanup(ctx context.Context, box string, ours, pooled bool) {
 				return
 			}
 		}
-		keep, sooner := a.KeepEnded, fmt.Sprintf("after the first %d, a queued job or another launch that needs the room can take it", int(jobrun.PullGrace.Minutes()))
+		keep, sooner := a.KeepEnded, "a queued job or another launch that needs the room can take it sooner, and what the job wrote stays pullable for a day"
 		if managed && a.overflowHost {
 			// No PullGrace there: JustEnded doesn't know the shorter time.
 			keep, sooner = jobrun.OverflowKeep, "another launch that needs the room can take it sooner"
@@ -2050,7 +2051,28 @@ func (a *App) endedElsewhere(ctx context.Context, id jobID) (jobEnd, bool) {
 	}
 	end := jobEnd{Code: *j.Exit, Tail: j.Tail, Source: source, Used: usedLine(j.Usage)}
 	end.endedAt, end.Took = boxdEnd(j, id.Bare, a.Now())
+	end.Digest, end.Timing = a.jobReport(ctx, j.Key)
 	return end, true
+}
+
+// jobReport is an ended job's digest and timing from boxd, for a box that can't be asked. Both are
+// empty when boxd kept none.
+func (a *App) jobReport(ctx context.Context, key string) (tests, timing string) {
+	if key == "" {
+		return "", ""
+	}
+	ctx, cancel := context.WithTimeout(ctx, probeTimeout)
+	defer cancel()
+	resp, err := a.boxdStream(ctx, "/api/jobs/"+url.PathEscape(key)+"/report")
+	if err != nil {
+		return "", ""
+	}
+	defer resp.Body.Close()
+	var r dash.JobReport
+	if resp.StatusCode != http.StatusOK || json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&r) != nil {
+		return "", ""
+	}
+	return r.Digest, timingLine(r.Meta, r.Times)
 }
 
 // boxdEnd is when a job ended, by boxd's record (its .exit's time, #315), and
@@ -2074,7 +2096,7 @@ func (a *App) evictedFor(ctx context.Context, job string) string {
 }
 
 func evictedText(box, by string) string {
-	return fmt.Sprintf("%s was deleted to make room for queued job %s, so its files are gone; rerun the job to get them", box, by)
+	return fmt.Sprintf("%s was deleted to make room for queued job %s", box, by)
 }
 
 // Job reattaches to a job started by Run. Once the job has ended, it hands
@@ -2100,9 +2122,9 @@ func (a *App) jobOnce(ctx context.Context, id jobID, wait time.Duration, source 
 		// took it), its recorded end is the result, not "lost".
 		if end, ok := a.endedElsewhere(ctx, id); ok {
 			if by := a.evictedFor(ctx, id.Bare); by != "" {
-				fmt.Fprintf(a.Err, "box: %s; this is the result recorded when it ended\n", evictedText(box, by))
+				fmt.Fprintf(a.Err, "box: %s; this is the result recorded when it ended, and box pull can still get what the job wrote if boxd saved it\n", evictedText(box, by))
 			} else {
-				fmt.Fprintf(a.Err, "box: can't read %s from its box (%s); this is the result recorded when it ended. If the box is gone, so are its files.\n", job, firstLine(err.Error()))
+				fmt.Fprintf(a.Err, "box: can't read %s from its box (%s); this is the result recorded when it ended. If the box is gone, box pull can still get what the job wrote if boxd saved it.\n", job, firstLine(err.Error()))
 			}
 			fmt.Fprint(a.Out, end.Tail)
 			r.State, r.Code, r.Digest, r.Timing, r.Used, r.Cost = stateDone, end.Code, end.Digest, end.Timing, end.Used, end.Cost

@@ -1044,6 +1044,14 @@ type QueueRequest struct {
 // which serves them as a gzipped tar (#258).
 const KeptUntilHeader = "X-Box-Kept-Until"
 
+// JobReport is GET /api/jobs/{key}/report: what box job shows of an ended job besides its log, for
+// when its box has stopped or gone. boxd keeps it for a job whose files it saved.
+type JobReport struct {
+	Times  string `json:"times,omitempty"` // the job's .times, as the wrapper wrote it
+	Meta   string `json:"meta,omitempty"`  // its .meta, base64
+	Digest string `json:"digest,omitempty"`
+}
+
 // QueueReply answers POST /api/queue (201). Job is "<box>.<id>", as box
 // names jobs; Key the job's key while it waits.
 type QueueReply struct {

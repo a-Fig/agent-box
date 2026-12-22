@@ -89,6 +89,49 @@ func TestPullFallsBackToKeptFiles(t *testing.T) {
 	}
 }
 
+// With no keep paths, a pull from a box that is gone gets what the job wrote: a path in the
+// checkout, or an absolute one.
+func TestPullFallsBackToSavedFiles(t *testing.T) {
+	const job = "my-repo.20261123-120000-0001"
+	f := &fakePC{t: t, remotes: testRemotes, scriptErr: `Error: Instance not found`, scriptRC: 1}
+	a, out := testApp(f)
+	archive := keptArchive(t, map[string]string{"/work/my-repo/out/report.txt": "report\n", "/tmp/shots/a.png": "png\n"}, "/work/my-repo")
+	a.HTTP = func(req *http.Request) (*http.Response, error) {
+		rec := httptest.NewRecorder()
+		switch req.URL.Path {
+		case "/api/queue/" + job:
+			json.NewEncoder(rec).Encode(dash.Job{Box: "my-repo", ID: "20261123-120000-0001", Key: "my-repo:key", State: dash.JobDone})
+		case "/api/jobs/my-repo:key/saved":
+			rec.Write(archive)
+		default:
+			rec.WriteHeader(404)
+		}
+		return rec.Result(), nil
+	}
+	for remote, want := range map[string]string{"out/report.txt": "report\n", "/work/my-repo/out/report.txt": "report\n", "/tmp/shots/a.png": "png\n"} {
+		dest, err := a.Pull(context.Background(), job, remote, t.TempDir())
+		if err != nil {
+			t.Fatalf("Pull %s: %v\n%s", remote, err, out)
+		}
+		if b, _ := os.ReadFile(dest); string(b) != want {
+			t.Errorf("%s = %q", remote, b)
+		}
+	}
+	dest, err := a.Pull(context.Background(), job, "/tmp", t.TempDir())
+	if err != nil {
+		t.Fatalf("Pull /tmp: %v", err)
+	}
+	if b, _ := os.ReadFile(filepath.Join(dest, "shots", "a.png")); string(b) != "png\n" {
+		t.Errorf("/tmp/shots/a.png = %q", b)
+	}
+	if !strings.Contains(out.String(), "what the job wrote and what git doesn't track") {
+		t.Errorf("the pull didn't say what the copy holds: %s", out)
+	}
+	if _, err := a.Pull(context.Background(), job, "f.txt", t.TempDir()); err == nil || !strings.Contains(err.Error(), "copy has nothing at") {
+		t.Errorf("a path the job didn't write: %v", err)
+	}
+}
+
 // With no copy, a pull fails as it did before.
 func TestPullWithoutKeptFilesKeepsTheBoxError(t *testing.T) {
 	f := &fakePC{t: t, remotes: testRemotes, scriptErr: `Error: Instance not found`, scriptRC: 1}

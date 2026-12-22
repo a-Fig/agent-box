@@ -26,6 +26,9 @@ const idleStopSettleAfter = time.Minute
 // Starting it again costs the next run a few seconds; staying up costs the
 // PC the box's whole memory and CPUs for as long as it idles (2026-11-30: idle
 // boxes held 29 CPU-hours and 29 GiB-hours over one range).
+//
+// A throwaway whose job's files boxd has saved doesn't wait: nothing needs it running, and a
+// reuse starts it.
 const idleStopAfter = 3 * time.Minute
 
 // coolIdleBoxes runs between polls, outside the watcher lock. It stops one
@@ -89,7 +92,11 @@ func (w *Watcher) idleStopJob(in Instance, now time.Time) (dash.Job, bool) {
 		return dash.Job{}, false
 	}
 	j, ok := w.finishedIdleJob(in)
-	if !ok || now.Before(j.EndedAt.Add(idleStopAfter)) {
+	after := idleStopAfter
+	if in.Config[jobrun.ThrowawayKey] == "true" && jobrun.FilesSaved(in.Config) {
+		after = 0
+	}
+	if !ok || now.Before(j.EndedAt.Add(after)) {
 		return dash.Job{}, false
 	}
 	return j, true

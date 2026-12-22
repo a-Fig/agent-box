@@ -716,12 +716,12 @@ func (a *App) publishPull(staging, remote, name, local, dest string) (string, er
 	return dest, nil
 }
 
-// pullKept gets remote, a path in job's checkout, from the copy boxd kept of the job's keep
-// paths (#258). It answers boxErr, the box's own failure, when boxd kept nothing that holds it.
+// pullKept gets remote from the copies boxd holds of the job's files: its keep paths (#258), then
+// what the job wrote. It answers boxErr, the box's own failure, when neither holds it.
 func (a *App) pullKept(ctx context.Context, job, remote, local string, boxErr error) (string, error) {
 	rel := path.Clean(remote)
 	name := path.Base(rel)
-	if a.Project != mode.Project || a.boxdDisabled || isWindowsPath(remote) || strings.ContainsAny(remote, "\x00\n") || path.IsAbs(rel) || rel == "." || strings.HasPrefix(rel, "../") || rel == ".." || !localPullName(name) {
+	if a.Project != mode.Project || a.boxdDisabled || isWindowsPath(remote) || strings.ContainsAny(remote, "\x00\n") || rel == "/" || rel == "." || strings.HasPrefix(rel, "../") || rel == ".." || !localPullName(name) {
 		return "", boxErr
 	}
 	j, found, err := a.queuedJob(ctx, job)
@@ -736,13 +736,32 @@ func (a *App) pullKept(ctx context.Context, job, remote, local string, boxErr er
 	if _, err := os.Lstat(dest); !errors.Is(err, os.ErrNotExist) {
 		return "", boxErr
 	}
-	resp, err := a.boxdStream(ctx, "/api/jobs/"+url.PathEscape(j.Key)+"/kept")
+	got, keptErr := a.pullArchive(ctx, j.Key, "kept", rel, name, local, dest, boxErr)
+	if keptErr == nil {
+		return got, nil
+	}
+	got, err = a.pullArchive(ctx, j.Key, "saved", rel, name, local, dest, boxErr)
+	if errors.Is(err, errNoArchive) {
+		err = keptErr // a run too big to save, or a boxd from before it saved them
+	}
+	if errors.Is(err, errNoArchive) {
+		return "", fmt.Errorf("%w; boxd has no kept copy of this job's files (they were too big, or the copy expired or failed); rerun the job to get them", boxErr)
+	}
+	return got, err
+}
+
+// errNoArchive is a job boxd holds no archive of that kind for.
+var errNoArchive = errors.New("boxd holds no such copy")
+
+// pullArchive gets rel from one of the job's archives in boxd, "kept" or "saved".
+func (a *App) pullArchive(ctx context.Context, key, kind, rel, name, local, dest string, boxErr error) (string, error) {
+	resp, err := a.boxdStream(ctx, "/api/jobs/"+url.PathEscape(key)+"/"+kind)
 	if err != nil {
 		return "", boxErr
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusNotFound {
-		return "", fmt.Errorf("%w; boxd has no kept copy of this job's files (the run kept none, or the copy expired or failed)", boxErr)
+		return "", errNoArchive
 	}
 	if resp.StatusCode != http.StatusOK {
 		return "", boxErr
@@ -755,9 +774,12 @@ func (a *App) pullKept(ctx context.Context, job, remote, local string, boxErr er
 		return "", err
 	}
 	defer os.RemoveAll(staging)
-	kept, matched, err := extractKept(io.LimitReader(resp.Body, jobrun.KeptFilesMax+1), rel, staging)
+	kept, matched, err := extractKept(io.LimitReader(resp.Body, max(jobrun.KeptFilesMax, jobrun.SavedFilesMax)+1), rel, staging)
 	if err != nil {
 		return "", fmt.Errorf("%w; reading boxd's copy of the job's kept files: %v", boxErr, err)
+	}
+	if !matched && kind == "saved" {
+		return "", fmt.Errorf("%w; boxd's copy has nothing at %s (it leaves out node_modules, .git and tracked files the job didn't change)", boxErr, rel)
 	}
 	if !matched {
 		return "", fmt.Errorf("%w; boxd's copy of this job's kept files holds only %s", boxErr, strings.Join(kept, ", "))
@@ -770,12 +792,16 @@ func (a *App) pullKept(ctx context.Context, job, remote, local string, boxErr er
 	if t, err := time.Parse(time.RFC3339, resp.Header.Get(dash.KeptUntilHeader)); err == nil {
 		until = ", kept until " + t.UTC().Format("2006-01-02 15:04 UTC")
 	}
+	if kind == "saved" {
+		until += " (what the job wrote and what git doesn't track, without node_modules and .git)"
+	}
 	a.warn(fmt.Sprintf("box: %s came from the copy boxd kept of the job's files%s, since the box can't give it (%s)", rel, until, firstLine(boxErr.Error())))
 	return got, nil
 }
 
 // extractKept writes the entries of the gzipped tar r that are rel, or inside it, into staging,
-// under rel's base name. It returns the archive's top-level names and whether any entry matched.
+// under rel's base name. An archive of what a job wrote has absolute names, the checkout's first,
+// which a relative rel starts from. It returns the archive's top-level names and whether any entry matched.
 // Entries other than files and folders are skipped, as a pull drops them.
 func extractKept(r io.Reader, rel, staging string) (top []string, matched bool, err error) {
 	gz, err := gzip.NewReader(r)
@@ -784,7 +810,7 @@ func extractKept(r io.Reader, rel, staging string) (top []string, matched bool, 
 	}
 	tr := tar.NewReader(gz)
 	parent := path.Dir(rel)
-	for {
+	for first := true; ; first = false {
 		h, err := tr.Next()
 		if err == io.EOF {
 			return top, matched, nil
@@ -793,6 +819,10 @@ func extractKept(r io.Reader, rel, staging string) (top []string, matched bool, 
 			return top, matched, err
 		}
 		name := path.Clean(h.Name)
+		if first && path.IsAbs(name) && !path.IsAbs(rel) {
+			rel = path.Join(name, rel)
+			parent = path.Dir(rel)
+		}
 		if first, _, _ := strings.Cut(name, "/"); !slices.Contains(top, first) {
 			top = append(top, first)
 		}
@@ -801,7 +831,7 @@ func extractKept(r io.Reader, rel, staging string) (top []string, matched bool, 
 		}
 		out := name
 		if parent != "." {
-			out = strings.TrimPrefix(name, parent+"/")
+			out = strings.TrimPrefix(name, strings.TrimSuffix(parent, "/")+"/")
 		}
 		target := filepath.Join(staging, filepath.FromSlash(out))
 		if !filepath.IsLocal(filepath.FromSlash(out)) {

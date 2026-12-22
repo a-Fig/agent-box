@@ -44,7 +44,8 @@ const OverflowKeep = 5 * time.Minute
 // PullGrace is how long after its job ends a kept throwaway is safe from a launch or a queued
 // job that needs its room. An agent pulls its artifacts as soon as the result arrives, and the
 // queue took boxes within the minute, before the pull or its retry (#309). An idle repo box can
-// be taken first; a job that needs this box's room waits this much longer at most.
+// be taken first; a job that needs this box's room waits this much longer at most. A box whose
+// job's files boxd has saved (FilesSaved) has no grace: the pull reads boxd's copy.
 const PullGrace = 3 * time.Minute
 
 // JustEnded says whether a kept throwaway's job ended less than PullGrace ago: its expiry, set
@@ -52,15 +53,24 @@ const PullGrace = 3 * time.Minute
 // 24 hours, a launch's 2) isn't a kept box's, so it doesn't count.
 func JustEnded(config map[string]string, now time.Time) bool {
 	exp, err := time.Parse(time.RFC3339, config[ExpiresKey])
-	return err == nil && exp.After(now.Add(EndedKeep-PullGrace)) && !exp.After(now.Add(EndedKeep+time.Minute))
+	return err == nil && !FilesSaved(config) && exp.After(now.Add(EndedKeep-PullGrace)) && !exp.After(now.Add(EndedKeep+time.Minute))
+}
+
+// FilesSaved says whether boxd holds a copy of what the box's last job wrote (SaveScript), so
+// nothing is lost when the box goes. The next job's setup makes an earlier job's mark stale.
+func FilesSaved(config map[string]string) bool {
+	job, _ := SetupOwner(config)
+	return job != "" && config[SavedKey] == job
 }
 
 // Instance keys a box is launched with (cmd/box reads them too).
 const (
-	ExpiresKey        = "user.expires"
-	ProtectedExpiry   = mode.ProtectedExpiry
-	SetupKey          = "user.box.setup"
-	SetupTTL          = 10 * time.Minute
+	ExpiresKey      = "user.expires"
+	ProtectedExpiry = mode.ProtectedExpiry
+	SetupKey        = "user.box.setup"
+	SetupTTL        = 10 * time.Minute
+	// SavedKey names the job whose files boxd has copied off the box (FilesSaved).
+	SavedKey          = "user.box.saved"
 	ThrowawayKey      = "user.box.throwaway"
 	ThrowawayRepoKey  = "user.box.repo-key"
 	ThrowawayOwnerKey = "user.box.pool-job"
