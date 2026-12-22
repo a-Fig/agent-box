@@ -247,6 +247,45 @@ func TestJobScriptsRequireMatchingJob(t *testing.T) {
 	}
 }
 
+func TestJobsScript(t *testing.T) {
+	bash := gitBash(t)
+	old := workRoot
+	workRoot = filepath.ToSlash(t.TempDir())
+	defer func() { workRoot = old }()
+	run := func() string {
+		t.Helper()
+		res, err := (execRunner{}).Run(context.Background(), Cmd{Name: bash, Args: []string{"-c", jobsScript()}})
+		if err != nil || res.Code != 0 || res.Stderr != "" {
+			t.Fatalf("jobs = %+v, %v", res, err)
+		}
+		return res.Stdout
+	}
+	if got := run(); got != "" {
+		t.Errorf("with no job directory: %q", got)
+	}
+	dir := filepath.Join(workRoot, ".box")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if got := run(); got != "" {
+		t.Errorf("with no jobs: %q", got)
+	}
+	write(t, filepath.Join(dir, "a.log"), "12345")
+	write(t, filepath.Join(dir, "a.pid"), "1\n")
+	write(t, filepath.Join(dir, "a.exit"), "7\n")
+	write(t, filepath.Join(dir, "b.log"), "") // its wrapper is gone
+	write(t, filepath.Join(dir, "b.pid"), "99999999\n")
+	write(t, filepath.Join(dir, "c.log"), "1") // no PID yet
+	write(t, filepath.Join(dir, "d.log"), "1") // no PID after two minutes
+	ago := time.Now().Add(-2 * time.Minute)
+	if err := os.Chtimes(filepath.Join(dir, "d.log"), ago, ago); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := run(), "a done 7 5\nb died - 0\nc starting - 1\nd died - 1\n"; got != want {
+		t.Errorf("jobs = %q, want %q", got, want)
+	}
+}
+
 func TestLogPage(t *testing.T) {
 	f := &fakePC{t: t, script: "running - 100\nabcdefghij"}
 	a, _ := testApp(f)

@@ -122,23 +122,22 @@ func snapshot(ctx context.Context, r Runner, top, id string) (_ worktreeSnapshot
 		}
 	}()
 
-	// Copy the real index's entries so files tracked with git add -f stay
-	// tracked. Rebuilding the index drops its flags and stale stat cache.
-	index := filepath.Join(tmp, "index")
-	entries, err := runGit(ctx, r, Cmd{Args: []string{"ls-files", "--stage", "-z"}, Dir: top})
-	if err != nil {
-		return worktreeSnapshot{}, err
+	var realIndex, shallow, head, headTree string // all "" before the first commit, when rev-parse fails
+	out, _ := git(ctx, r, top, nil, "rev-parse", "--git-path", "index", "--is-shallow-repository", "HEAD^{commit}", "HEAD^{tree}")
+	if l := strings.Split(out, "\n"); len(l) == 4 {
+		realIndex, shallow, head, headTree = l[0], l[1], l[2], l[3]
+		if !filepath.IsAbs(realIndex) {
+			realIndex = filepath.Join(top, realIndex)
+		}
 	}
-	head, _ := git(ctx, r, top, nil, "rev-parse", "-q", "--verify", "HEAD^{commit}")
+	index := filepath.Join(tmp, "index")
 	env := []string{
 		"GIT_INDEX_FILE=" + index,
 		"GIT_AUTHOR_NAME=box", "GIT_AUTHOR_EMAIL=box@agent-box",
 		"GIT_COMMITTER_NAME=box", "GIT_COMMITTER_EMAIL=box@agent-box",
 	}
-	if entries != "" {
-		if _, err := runGit(ctx, r, Cmd{Args: []string{"update-index", "-z", "--index-info"}, Dir: top, Env: env, Stdin: strings.NewReader(entries)}); err != nil {
-			return worktreeSnapshot{}, err
-		}
+	if err := copyIndex(ctx, r, top, realIndex, index, env); err != nil {
+		return worktreeSnapshot{}, err
 	}
 	if _, err := git(ctx, r, top, env, "add", "-A"); err != nil {
 		return worktreeSnapshot{}, err
@@ -155,7 +154,7 @@ func snapshot(ctx context.Context, r Runner, top, id string) (_ worktreeSnapshot
 	// A shallow clone lacks the history below its cut, so a bundle of it
 	// can't be fetched elsewhere: snapshot it without history.
 	base := ""
-	if shallow, _ := git(ctx, r, top, nil, "rev-parse", "--is-shallow-repository"); head != "" && shallow != "true" {
+	if head != "" && shallow != "true" {
 		args = append(args, "-p", head)
 		base = head
 	}
@@ -165,10 +164,8 @@ func snapshot(ctx context.Context, r Runner, top, id string) (_ worktreeSnapshot
 	}
 	source := &dash.SourceRevision{Commit: sourceHead, SnapshotCommit: commit}
 	if sourceHead != "" {
-		if headTree, err := git(ctx, r, top, nil, "rev-parse", "--verify", sourceHead+"^{tree}"); err == nil {
-			dirty := tree != headTree
-			source.Dirty = &dirty
-		}
+		dirty := tree != headTree
+		source.Dirty = &dirty
 	}
 
 	// git bundle needs a ref; keep it only as long as the bundle takes.
@@ -182,6 +179,48 @@ func snapshot(ctx context.Context, r Runner, top, id string) (_ worktreeSnapshot
 		return worktreeSnapshot{}, err
 	}
 	return worktreeSnapshot{bundle: bundle, top: top, id: id, commit: commit, base: base, source: source, took: time.Since(began)}, nil
+}
+
+// copyIndex gives the snapshot an index of its own at index, which env names, with the entries of
+// top's, the file realIndex, so files tracked with git add -f stay tracked. A copy of the file
+// keeps its stat cache, so git add rehashes only the files git status would. When an entry is
+// flagged assume-unchanged or skip-worktree, git add would pass over its file, so the index is
+// rebuilt without flags.
+func copyIndex(ctx context.Context, r Runner, top, realIndex, index string, env []string) error {
+	out, err := runGit(ctx, r, Cmd{Args: []string{"ls-files", "--stage", "-v", "-z"}, Dir: top})
+	if err != nil || out == "" {
+		return err
+	}
+	flagged := false
+	var entries strings.Builder
+	for e := range strings.SplitAfterSeq(out, "\x00") {
+		if tag, entry, ok := strings.Cut(e, " "); ok { // "H 100644 <hash> 0\t<path>"
+			flagged = flagged || tag == "S" || tag != strings.ToUpper(tag)
+			entries.WriteString(entry)
+		}
+	}
+	if !flagged && copyWithTime(realIndex, index) == nil {
+		return nil
+	}
+	_, err = runGit(ctx, r, Cmd{Args: []string{"update-index", "-z", "--index-info"}, Dir: top, Env: env, Stdin: strings.NewReader(entries.String())})
+	return err
+}
+
+// copyWithTime copies the file src to dst with its modification time, by which git tells which
+// files may have changed too soon after an index was written for their times to show it.
+func copyWithTime(src, dst string) error {
+	fi, err := os.Stat(src)
+	if err != nil {
+		return err
+	}
+	b, err := os.ReadFile(src)
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(dst, b, 0o600); err != nil {
+		return err
+	}
+	return os.Chtimes(dst, fi.ModTime(), fi.ModTime())
 }
 
 // incrementalMin is the full bundle's size from which a run on a box that has its checkout

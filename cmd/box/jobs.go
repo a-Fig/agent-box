@@ -49,24 +49,26 @@ type JobInfo struct {
 }
 
 // jobStateFn defines jobstate JOB, run in /work/.box: it prints the job's
-// state and exit code ("-" unless done). A log with no PID file for over a
-// minute means the start failed.
+// state and exit code ("-" unless done), with no newline. A log with no PID
+// file for over a minute means the start failed.
 const jobStateFn = `jobstate() {
-  if [ -f "$1.exit" ]; then echo "done $(cat "$1.exit")"
-  elif alive "$(cat "$1.pid" 2>/dev/null)" "$1"; then echo "running -"
-  elif [ -f "$1.pid" ] || [ -n "$(find "$1.log" -mmin +1 2>/dev/null)" ]; then echo "died -"
-  else echo "starting -"
+  if [ -f "$1.exit" ]; then printf 'done %s' "$(<"$1.exit")"
+  elif [ -f "$1.pid" ] && alive "$(<"$1.pid")" "$1"; then printf 'running -'
+  elif [ -f "$1.pid" ] || [ -n "$(find "$1.log" -mmin +1 2>/dev/null)" ]; then printf 'died -'
+  else printf 'starting -'
   fi
 }
 `
 
-// jobsScript prints "JOB STATE CODE LOGBYTES" for every job in a box.
+// jobsScript prints "JOB STATE CODE LOGBYTES" for every job in a box. A repo
+// box can hold hundreds, so an ended one starts no process.
 func jobsScript() string {
 	return "# jobs\n" + aliveFn + jobStateFn + fmt.Sprintf(`cd %s/.box 2>/dev/null || exit 0
-for l in *.log; do
-  [ -e "$l" ] || continue
+stat -c '%%s %%n' -- *.log 2>/dev/null | while read -r size l; do
   j=${l%%.log}
-  echo "$j $(jobstate "$j") $(( $(wc -c < "$l") ))"
+  printf '%%s ' "$j"
+  jobstate "$j"
+  echo " $size"
 done
 exit 0
 `, workRoot)
