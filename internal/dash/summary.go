@@ -119,9 +119,10 @@ func runTimes(ds []float64) RunTimes {
 }
 
 // finished is the jobs that passed or failed and started from start to upto.
-func finished(jobs []Job, start, upto time.Time) []Job {
-	var out []Job
-	for _, j := range jobs {
+func finished(jobs []Job, start, upto time.Time) []*Job {
+	var out []*Job
+	for i := range jobs {
+		j := &jobs[i]
 		r := j.Result()
 		if (r == ResultPass || r == ResultFail) && j.EndedAt != nil && !j.EndedAt.Before(j.StartedAt) &&
 			!j.StartedAt.Before(start) && !j.StartedAt.After(upto) {

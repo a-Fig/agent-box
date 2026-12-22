@@ -198,7 +198,14 @@ func TestJobHeldByUID(t *testing.T) {
 	job := dash.Job{ID: "a", Box: "w", Machine: "pc", BoxUID: "u1", State: dash.JobDone, StartedAt: t0.Add(10 * time.Second), EndedAt: &ended}
 	old := job
 	old.ID, old.BoxUID = "b", "" // recorded before BoxUID: the time rule decides
-	h := &History{jobs: map[string]*dash.Job{"a": &job, "b": &old}}
+	h, err := OpenHistory(t.TempDir(), func() time.Time { return t0 })
+	if err != nil {
+		t.Fatal(err)
+	}
+	for key, j := range map[string]dash.Job{"a": job, "b": old} {
+		j.Key = key
+		h.Record(record{Type: recJobEnd, At: ended, Job: &j})
+	}
 
 	if got := h.EndedOn(first); !got["w.a"] || !got["w.b"] {
 		t.Errorf("first box holds %v", got)

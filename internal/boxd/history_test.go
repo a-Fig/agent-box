@@ -3,6 +3,7 @@ package boxd
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -302,5 +303,110 @@ func TestHistoryPreviousIsCutAtNow(t *testing.T) {
 	// The day before runs from 19:00 two days back to 18:00 yesterday: only the first job.
 	if p := h.Range(dash.RangeDay, Live{MemCap: 12 << 30}).Previous; p.ByResult["pass"] != 1 {
 		t.Fatalf("previous: %+v", p)
+	}
+}
+
+// Samples written after a day was read count in it, as they do when the file is read afresh, and
+// a box's idle minute counts as queued only with its own minute's machine line.
+func TestHistorySamplesAfterRead(t *testing.T) {
+	dir := t.TempDir()
+	h, err := OpenHistory(dir, func() time.Time { return t0 })
+	if err != nil {
+		t.Fatal(err)
+	}
+	minute := func(ago time.Duration, mem int64, queued int) {
+		t.Helper()
+		at := t0.Add(-ago)
+		if err := h.Samples([]sample{
+			{At: at, Kind: "machine", MemUsed: mem, MemCap: 24 << 30, Queued: queued},
+			{At: at, Kind: "use", Use: &boxUse{Size: "medium", Idle: 60}},
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	minute(30*time.Minute, 2<<30, 1)
+	h.Range(dash.RangeDay, Live{}) // reads the day
+	minute(20*time.Minute, 4<<30, 0)
+	minute(10*time.Minute, 6<<30, 1)
+
+	got := h.Range(dash.RangeDay, Live{})
+	reopened, err := OpenHistory(dir, func() time.Time { return t0 })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := reopened.Range(dash.RangeDay, Live{}); !reflect.DeepEqual(got, want) {
+		t.Fatalf("after more samples:\n%+v\nreopened:\n%+v", got, want)
+	}
+	if b := got.Buckets[22]; b.MemUsed != 4<<30 || b.MemSamples != 3 {
+		t.Fatalf("hour: %+v", b)
+	}
+}
+
+// Pruning forgets everything past the days kept, as reopening would, but for the mode in force
+// where they begin.
+func TestPruneForgetsWhatItsFilesHeld(t *testing.T) {
+	now := t0
+	h, err := OpenHistory(t.TempDir(), func() time.Time { return now })
+	if err != nil {
+		t.Fatal(err)
+	}
+	add := func(at time.Time, name, m string) {
+		j := dash.Job{Key: name + "/1/x", ID: "1", Box: name, State: dash.JobDone, StartedAt: at, EndedAt: &at}
+		b := boxRec{Name: name, Size: "small", CreatedAt: at}
+		for _, r := range []record{
+			{Type: recBoxCreate, Box: &b}, {Type: recJobEnd, Job: &j}, {Type: recBoxDelete, Box: &b},
+			{Type: recMode, Mode: &modeRec{Mode: m}}, {Type: recRefusal, Refusal: &dash.RefusalBody{Why: dash.RefusedFull}},
+			{Type: recQueueAdd, Job: &j}, {Type: recQueueStart, Job: &j, Seconds: 5},
+			{Type: recControl, Control: &controlRec{Action: actionEvict, Target: name, By: "q"}},
+		} {
+			r.At = at
+			if err := h.Record(r); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	add(t0.Add(-time.Hour), "a", "full")
+	add(t0, "b", "shared")
+	now = t0.Add(100 * 24 * time.Hour)
+	add(now, "c", "mypc")
+	h.SetDays(30)
+	if err := h.Prune(); err != nil {
+		t.Fatal(err)
+	}
+	if len(h.jobs) != 1 || len(h.byBox) != 1 || len(h.boxes) != 1 || len(h.refusals) != 1 || len(h.queueAdd) != 1 || len(h.waits) != 1 || len(h.evicted) != 1 {
+		t.Errorf("kept %d jobs of %d boxes, %d boxes, %d refusals, %d queued, %d waits, %d evictions; want the last of each",
+			len(h.jobs), len(h.byBox), len(h.boxes), len(h.refusals), len(h.queueAdd), len(h.waits), len(h.evicted))
+	}
+	if len(h.modes) != 2 || h.modes[0].Mode != "shared" {
+		t.Errorf("modes: %+v", h.modes)
+	}
+	if _, ok := h.JobByID("c", "1"); !ok {
+		t.Error("the kept job isn't found by its box")
+	}
+	if _, ok := h.JobByID("a", "1"); ok {
+		t.Error("a pruned job is still found by its box")
+	}
+}
+
+// A job recorded into a day Prune has already been through loses its tail at the next one.
+func TestPruneStripsATailRecordedLate(t *testing.T) {
+	now := t0.Add(60 * 24 * time.Hour)
+	h, err := OpenHistory(t.TempDir(), func() time.Time { return now })
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.SetDays(180)
+	for _, id := range []string{"1", "2"} {
+		j := dash.Job{Key: "a/" + id + "/x", ID: id, Box: "a", State: dash.JobDone, StartedAt: t0, EndedAt: &t0, Tail: "late output"}
+		if err := h.Record(record{At: t0, Type: recJobEnd, Job: &j}); err != nil {
+			t.Fatal(err)
+		}
+		if err := h.Prune(); err != nil {
+			t.Fatal(err)
+		}
+		b, err := os.ReadFile(filepath.Join(h.dir, "events-"+t0.UTC().Format("2006-01-02")+".jsonl"))
+		if err != nil || strings.Contains(string(b), "late output") {
+			t.Fatalf("job %s: %v, file:\n%s", id, err, b)
+		}
 	}
 }
