@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -973,6 +974,29 @@ func TestLineTailResetIsLazy(t *testing.T) {
 	l.Write([]byte("again\n"))
 	if got := l.lastLines(5); got != "again" {
 		t.Errorf("after the next follow printed = %q", got)
+	}
+}
+
+// The tail trims in batches (#610) but always gives exactly the last keptLog bytes.
+func TestLineTailKeepsTheLastKeptLog(t *testing.T) {
+	var l lineTail
+	var all []byte
+	for i := 0; len(all) < 3*keptLog+1234; i++ {
+		line := []byte("line " + strconv.Itoa(i) + "\n")
+		all = append(all, line...)
+		l.Write(line)
+		if i%1000 == 0 { // before it fills, and on both sides of each trim
+			if got, want := l.bytes(), all[max(0, len(all)-keptLog):]; string(got) != string(want) {
+				t.Fatalf("after %d bytes, bytes() = %d bytes, want the last %d", len(all), len(got), len(want))
+			}
+		}
+	}
+	if got, want := l.bytes(), all[len(all)-keptLog:]; string(got) != string(want) {
+		t.Fatalf("bytes() = %d bytes ending %q, want the last %d", len(got), got[max(0, len(got)-20):], keptLog)
+	}
+	want := strings.Split(strings.TrimSuffix(string(all), "\n"), "\n")
+	if got := l.lastLines(3); got != strings.Join(want[len(want)-3:], "\n") {
+		t.Errorf("lastLines(3) = %q", got)
 	}
 }
 

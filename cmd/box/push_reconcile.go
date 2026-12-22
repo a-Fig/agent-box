@@ -50,6 +50,20 @@ func (a *App) reconcilePushes(ctx context.Context, interval time.Duration) {
 	}
 }
 
+// notifiedJobs is the jobs in a listing of StateDir that have a .notified. A job has nothing
+// left to send once it has one, and the file is removed only with its record, so the scans
+// below skip its .json without reading it: most of StateDir is such jobs, read on every tool
+// call and every 30 s per MCP server otherwise (#610).
+func notifiedJobs(ents []os.DirEntry) map[string]bool {
+	m := map[string]bool{}
+	for _, e := range ents {
+		if job, ok := strings.CutSuffix(e.Name(), ".notified"); ok && !e.IsDir() {
+			m[job] = true
+		}
+	}
+	return m
+}
+
 // With wake, as on box mcp's first pass, a detached watcher still holding an ended job
 // while it waits to retry its send gets a .wake file, so it tries again now (#254).
 func (a *App) reconcileProfile(ctx context.Context, baseDir string, wake bool) {
@@ -57,12 +71,13 @@ func (a *App) reconcileProfile(ctx context.Context, baseDir string, wake bool) {
 	if err != nil {
 		return
 	}
+	done := notifiedJobs(entries)
 	for _, entry := range entries {
 		if ctx.Err() != nil {
 			return
 		}
 		job, ok := strings.CutSuffix(entry.Name(), ".json")
-		if !ok || entry.IsDir() {
+		if !ok || entry.IsDir() || done[job] {
 			continue
 		}
 		if _, err := parseJobID(job); err != nil {
