@@ -584,7 +584,7 @@ function queueRow(j) {
     h(
       "div",
       { class: "queue-item" },
-      h("span", hint("Its place in the queue. Among jobs that fit, a free box goes to the session with the fewest jobs running, then to the job nearest the front. A job that has waited 15 minutes gets the next room before any job behind it.", { class: "queue-pos num" }, "q-" + j.key + "-pos"), String(j.position)),
+      h("span", hint("Its place in the queue. Among jobs that fit, a free box goes to the session with the fewest jobs running, then to the job nearest the front. A job that has waited 15 minutes for room gets the next room before the jobs behind it.", { class: "queue-pos num" }, "q-" + j.key + "-pos"), String(j.position)),
       h(
         "div",
         null,
@@ -604,7 +604,7 @@ function queueRow(j) {
       "div",
       { class: "row-control" },
       nudgedBadge(j),
-      j.position > 1 ? control("front-" + j.key, hint("Puts this job first in line. A free box goes to the session with the fewest jobs running, so a job of another session can still start before it.", { host: j.machine, class: "btn btn-xs btn-outline", onclick: () => frontJob(j) }), icon("front"), "Move to front") : h("span", hint("First in line. When there is room it starts, unless a job of a session with fewer jobs running fits too: that one goes first. After 15 minutes in line, none does.", { class: "badge" }, "q-" + j.key + "-next"), "next"),
+      j.position > 1 ? control("front-" + j.key, hint("Puts this job first in line. A free box goes to the session with the fewest jobs running, so a job of another session can still start before it.", { host: j.machine, class: "btn btn-xs btn-outline", onclick: () => frontJob(j) }), icon("front"), "Move to front") : h("span", hint("First in line. When there is room it starts, unless a job of a session with fewer jobs running fits too: that one goes first. Once it holds the next room, no job that needs a new box does.", { class: "badge" }, "q-" + j.key + "-next"), "next"),
       control("dequeue-" + j.key, hint("Takes the job out of the queue, after you confirm. It never runs, and its agent is told.", { host: j.machine, class: "btn btn-xs btn-danger-ghost", onclick: () => dequeueJob(j) }), "Cancel"),
     ),
   );
