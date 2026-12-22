@@ -106,8 +106,8 @@ laptop and agent reaches.
   if the box was made before the start. An older `boxd` also left that time on a job whose launch
   Incus refused for room. If that job has no box when `boxd` is upgraded, it is reported `lost`
   though it never ran.
-- **Scheduling.** Each poll (3s), `boxd` works out what each job waits for: My PC, the GPU,
-  or room for its size. A job on the repo's existing box needs no room, running or stopped (`boxd`
+- **Scheduling.** Each poll (3s), `boxd` works out what each job waits for: My PC, the GPU
+  (`gpu-busy`, only while another box has it), or room for its size (`full`, for a GPU job too). A job on the repo's existing box needs no room, running or stopped (`boxd`
   starts a stopped one). `boxd` starts at most one job at a time; the caps are read again on the
   next poll.
 - **Starting.** `boxd` starts a queued job by doing what `box run` does. It launches the box if

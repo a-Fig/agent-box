@@ -87,12 +87,12 @@ func (s *server) handleQueueFront(r *http.Request, body []byte) (int, any, error
 	return http.StatusOK, *j, nil
 }
 
-// whyWaiting is why a job waits now: the PC frozen, or no room for its size.
-func whyWaiting(m *dash.Machine, gpu bool) string {
+// whyWaiting is why a job waits now: the PC frozen, the GPU another box's, or no room for its size.
+func (s *server) whyWaiting(m *dash.Machine, gpu bool) string {
 	switch {
 	case m.Mode == dash.ModeMyPC:
 		return dash.RefusedMyPC
-	case gpu:
+	case gpu && slices.ContainsFunc(s.sc.State.Boxes, func(b dash.Box) bool { return b.GPU && b.State != dash.BoxStopped }):
 		return dash.RefusedGPUBusy
 	}
 	return dash.RefusedFull
@@ -123,7 +123,7 @@ func (s *server) stepQueue() {
 		}
 	}
 	for _, j := range s.queue() {
-		if why := whyWaiting(m, j.GPU); why != j.Why {
+		if why := s.whyWaiting(m, j.GPU); why != j.Why {
 			j.Why = why
 			s.publish(dash.EventJob, *j)
 		}

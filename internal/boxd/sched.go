@@ -414,10 +414,10 @@ func (w *Watcher) roomFor(it *queued, byName map[string]Instance, room dash.Room
 	case "large":
 		fits = room.Large
 	case mode.GPUSize:
-		if room.GPU < 1 {
-			return dash.RefusedGPUBusy
+		fits = room.GPU
+		if fits < 1 && gpuHeld(w.lastIns) {
+			return dash.RefusedGPUBusy // else the GPU is free, and a gpu box has no room (#632)
 		}
-		fits = 1
 	}
 	if fits < 1 {
 		return dash.RefusedFull
@@ -434,15 +434,10 @@ func (w *Watcher) holdsRoom(it *queued, why string, now time.Time, byName map[st
 	if _, exists := byName[it.Box]; exists || now.Sub(it.QueuedAt) < dash.QueueHold || now.Before(w.noRoom[it.Job]) {
 		return false
 	}
-	switch why {
-	case "":
+	if why == "" {
 		return true
-	case dash.RefusedGPUBusy:
-		if gpuHeld(w.lastIns) {
-			return false
-		}
-	case dash.RefusedFull:
-	default:
+	}
+	if why != dash.RefusedFull {
 		return false
 	}
 	var stay, gone []Instance

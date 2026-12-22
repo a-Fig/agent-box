@@ -225,6 +225,25 @@ func TestQueueHoldSkipsJobsRoomWontStart(t *testing.T) {
 	}
 }
 
+// The GPU is in use only while a box has it; a GPU job short of room says so (#632).
+func TestQueueSaysWhyAGPUJobWaits(t *testing.T) {
+	r := holdRig(t, "8", "gpu", "small")
+	rep := r.add(sized("gpujob", "a", "gpu"))
+	if rep.Why != dash.RefusedGPUBusy {
+		t.Fatalf("with a GPU box running it waits for %q", rep.Why)
+	}
+	r.f.set(func() { r.f.ins[0].Status = "Stopped" }) // it gives up the GPU, and keeps its CPUs
+	r.poll()
+	if why := r.waiting(rep.Job).Why; why != dash.RefusedFull {
+		t.Errorf("with the GPU free and no room it waits for %q, want full", why)
+	}
+	r.end("busy-0")
+	r.poll()
+	if got := r.launched(); got != "gpujob" {
+		t.Errorf("launched %q, want the GPU job once it fits", got)
+	}
+}
+
 // Once no box has the GPU, a GPU job waits for room like any other and holds it.
 func TestQueueHoldsRoomForAGPUJob(t *testing.T) {
 	r := holdRig(t, "6", "small", "medium")
