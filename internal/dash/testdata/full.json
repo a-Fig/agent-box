@@ -203,13 +203,13 @@
         "why": ""
       },
       {
-        "key": "tidepool-e625/20261124-171540-fe55/2026-11-24T17:15:40Z",
-        "id": "20261124-171540-fe55",
+        "key": "tidepool-e625/20261124-171340-fe55/2026-11-24T17:13:40Z",
+        "id": "20261124-171340-fe55",
         "box": "tidepool-e625",
         "machine": "pc",
         "state": "queued",
         "exit": null,
-        "startedAt": "2026-11-24T17:15:40Z",
+        "startedAt": "2026-11-24T17:13:40Z",
         "endedAt": null,
         "reason": "Coverage run for the review; it doubles the suite's memory.",
         "command": "npm test -- --coverage",
@@ -226,9 +226,10 @@
         "size": "large",
         "gpu": false,
         "tail": "",
-        "queuedAt": "2026-11-24T17:15:40Z",
+        "queuedAt": "2026-11-24T17:13:40Z",
         "position": 1,
-        "why": "full"
+        "why": "full",
+        "holding": true
       },
       {
         "key": "sparrow-ml-5f30/20261124-172355-ee80/2026-11-24T17:23:55Z",

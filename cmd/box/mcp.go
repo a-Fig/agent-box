@@ -138,7 +138,7 @@ var jobOutput = obj(map[string]any{
 	"position": map[string]any{"type": "integer", "description": "State queued: place in line, from 1."},
 	"why":      str("State queued: what it waits for: full (room), gpu-busy, or mypc."),
 	"capacity": obj(map[string]any{
-		"limits":      map[string]any{"type": "array", "items": str("Limiting resource, or unknown.")},
+		"limits":      map[string]any{"type": "array", "items": str("Limiting resource, queue (the next room is a waiting job's), or unknown.")},
 		"smallerSize": str("Smaller size that appears to fit on the selected host now."),
 	}, "limits"),
 	"exitCode": map[string]any{"type": []string{"integer", "null"},

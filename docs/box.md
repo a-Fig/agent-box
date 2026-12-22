@@ -123,7 +123,7 @@ With a host registry, `box run` and `box_run` rank hosts by `priority` (higher w
 
 `box jobs` and `box_job` without an ID list jobs on the default and configured hosts, including cloud hosts and waiting jobs and recent runs reported by configured queues. Fleet listings qualify IDs for configured hosts and honor existing bare records on the default host. An asleep host isn't asked or woken: a warning says its jobs were left out (#549). `box jobs --box` looks up a box on the default host.
 
-When capacity blocks a run, the CLI and MCP report the limiting resource and whether it queued or was refused. A suggested smaller size is an estimate for the selected host. A queued run keeps the requested size and GPU requirement.
+When capacity blocks a run, the CLI and MCP report the limiting resource and whether it queued or was refused. The limit `queue` means there may be room, but a job queued for over 15 minutes gets it first ([queue.md](queue.md)). A suggested smaller size is an estimate for the selected host. A queued run keeps the requested size and GPU requirement.
 
 ## Owner's commands
 

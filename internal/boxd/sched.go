@@ -425,6 +425,39 @@ func (w *Watcher) roomFor(it *queued, byName map[string]Instance, room dash.Room
 	return ""
 }
 
+// holdsRoom says whether a job that waits because of why has waited long enough to get the next
+// room (dash.QueueHold, #631). Only one that room alone can start holds it. The rest would keep
+// boxes idle for nothing: a job in My PC, one waiting for the GPU while a box has it, one Incus just
+// refused (noRoomBackoff), one with a box already, and one too big for the caps even once every box
+// that ends by itself is gone. With w.mu held.
+func (w *Watcher) holdsRoom(it *queued, why string, now time.Time, byName map[string]Instance) bool {
+	if _, exists := byName[it.Box]; exists || now.Sub(it.QueuedAt) < dash.QueueHold || now.Before(w.noRoom[it.Job]) {
+		return false
+	}
+	switch why {
+	case "":
+		return true
+	case dash.RefusedGPUBusy:
+		if gpuHeld(w.lastIns) {
+			return false
+		}
+	case dash.RefusedFull:
+	default:
+		return false
+	}
+	var stay, gone []Instance
+	for _, in := range w.lastIns {
+		if jobrun.IsService(in.Config) || mode.Held(in.Config, now).After(now) {
+			stay = append(stay, in)
+		} else {
+			gone = append(gone, in)
+		}
+	}
+	proj := withoutDisk(w.lastProj, gone)
+	_, _, room := allot(w.capsAfter(w.lastProj.Config, proj, stay), proj, stay)
+	return w.roomFor(it, byName, room) == ""
+}
+
 // noRoomBackoff is how long a job waits after Incus refused its launch for
 // room that boxd's own count said was there, or after a look in its box that
 // couldn't tell whether it had run. Other jobs start meanwhile.
@@ -447,6 +480,7 @@ func (w *Watcher) schedule(now time.Time, ins []Instance) {
 		running[j.Agent.Session]++
 	}
 	var pick *queued
+	held := false // a job nearer the front holds the room
 	pos := 0
 	for _, it := range w.Queue.list() {
 		run := w.Queue.scriptRun(it)
@@ -460,10 +494,15 @@ func (w *Watcher) schedule(now time.Time, ins []Instance) {
 		pos++
 		j := it.view
 		j.Position, j.Why = pos, w.waitsFor(it, byName)
+		if _, exists := byName[it.Box]; held && !exists && j.Why == "" {
+			j.Why = dash.RefusedFull // its room is the holder's
+		}
+		j.Holding = !held && w.holdsRoom(it, j.Why, now, byName)
+		held = held || j.Holding
 		if w.Queue.isStarting(it) {
 			j.Why = ""
 		}
-		if old, ok := w.qview[it.Job]; !ok || old.Position != j.Position || old.Why != j.Why {
+		if old, ok := w.qview[it.Job]; !ok || old.Position != j.Position || old.Why != j.Why || old.Holding != j.Holding {
 			w.qview[it.Job] = j
 			w.emit(dash.Event{Name: dash.EventJob, Data: j})
 		}
@@ -667,9 +706,22 @@ func (w *Watcher) Enqueued(it *queued) dash.QueueReply {
 		}
 	}
 	j.Why = w.waitsFor(it, byName)
+	if _, exists := byName[it.Box]; !exists && j.Why == "" && w.roomHeld() {
+		j.Why = dash.RefusedFull
+	}
 	w.qview[it.Job] = j
 	w.emit(dash.Event{Name: dash.EventJob, Data: j})
 	return dash.QueueReply{Job: it.Job, Key: j.Key, Position: j.Position, Why: j.Why}
+}
+
+// roomHeld says whether a waiting job holds the room, as of the last poll. With w.mu held.
+func (w *Watcher) roomHeld() bool {
+	for _, j := range w.qview {
+		if j.Holding {
+			return true
+		}
+	}
+	return false
 }
 
 // CancelQueued drops a waiting job; false when it isn't waiting (or is

@@ -667,6 +667,23 @@ func TestFleetRunQueuesOnBestAgentsHostAndFollowsCLI(t *testing.T) {
 	}
 }
 
+// The whole path: boxd says a waiting job gets the next room, so a run that would fit queues (#631).
+func TestFleetRunQueuesBehindAJobHoldingTheRoom(t *testing.T) {
+	pc := &fakeFleetHost{remote: "r1", project: mode.Project, mode: "full", queueCapable: true,
+		queuedJobs: []dash.Job{{ID: "20261126-110000-0001", Box: "waiting", State: dash.JobQueued, Holding: true}}}
+	ff := newFakeFleet(t, pc)
+	ff.dashHosts["https://pc.example.com"] = pc
+	a, out, repoDir := fleetDispatchTestApp(t, ff, []fleetHost{{Name: "pc", Remote: "r1", Project: mode.Project, DashboardURL: "https://pc.example.com"}})
+
+	r, err := a.Run(context.Background(), RunOpts{Dir: repoDir, Cmd: []string{"echo hi"}, New: true, Queue: true, Reason: "Queue behind a job that holds the next room."})
+	if err != nil {
+		t.Fatalf("Run: %v\n%s", err, out.String())
+	}
+	if r.State != stateQueued || len(pc.enqueued) != 1 || r.Capacity == nil || !slices.Equal(r.Capacity.Limits, []string{"queue"}) || r.Capacity.SmallerSize != "" {
+		t.Fatalf("result = %+v (capacity %+v)\n%s", r, r.Capacity, out.String())
+	}
+}
+
 func TestFleetRunQueueFallbackOnEnqueueFailure(t *testing.T) {
 	fullKeys := map[string]string{"limits.instances": "1"}
 	busyInst := []instance{{Name: "other", Status: "Running", Config: map[string]string{mode.SizeKey: "medium"}}}

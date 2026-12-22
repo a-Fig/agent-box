@@ -258,6 +258,36 @@ func TestPickFleetHostStartEligibility(t *testing.T) {
 	})
 }
 
+// A host whose next room is a waiting job's starts no run that needs a new box or a kept throwaway:
+// it goes to another host, or queues. A run on its repo's own box still starts (#631).
+func TestPickFleetHostRoomHeld(t *testing.T) {
+	small := pickTestSize(t, "small")
+	held := readyHost("held", "r1", mode.Project)
+	held.RoomHeld, held.WarmThrowaway = true, true
+	other := readyHost("other", "r2", mode.Project)
+	other.Priority = -1
+
+	if pick := pickFleetHost([]fleetCandidate{held, other}, pickRequest{Size: small, New: true, Queue: true}); pick.Action != pickStart || pick.Host.Name != "other" {
+		t.Errorf("with another host free: %+v", pick)
+	}
+	if pick := pickFleetHost([]fleetCandidate{held}, pickRequest{Size: small, New: true, Queue: true}); pick.Action != pickQueue || pick.Why != refusedFull {
+		t.Errorf("alone: %+v, want queue for room", pick)
+	}
+	pick := pickFleetHost([]fleetCandidate{held}, pickRequest{Size: small, New: true})
+	if pick.Action != pickRefuse || pick.Why != refusedFull || !strings.Contains(pick.Reason, "goes to a job queued over 15 minutes") || !slices.Equal(pick.Limits, []string{"queue"}) {
+		t.Errorf("without a queue: %+v", pick)
+	}
+	gpuHost := held
+	gpuHost.HasGPU, gpuHost.Sizes = true, testSizes(1, 1, 1, 1)
+	if pick := pickFleetHost([]fleetCandidate{gpuHost}, pickRequest{Size: pickTestSize(t, mode.GPUSize), New: true, Queue: true}); pick.Action != pickQueue {
+		t.Errorf("a GPU run: %+v, want queue", pick)
+	}
+	held.RepoBox = &RepoBox{Name: "repo", Status: "Running", Size: "medium"}
+	if pick := pickFleetHost([]fleetCandidate{held}, pickRequest{Repo: "repo"}); pick.Action != pickStart {
+		t.Errorf("on the repo's own box: %+v, want start", pick)
+	}
+}
+
 func TestPickFleetHostGPUSelection(t *testing.T) {
 	gpu := pickTestSize(t, mode.GPUSize)
 

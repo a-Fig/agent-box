@@ -527,7 +527,8 @@ function newBoxDialog() {
 // "<box>.<id>".
 
 const WHY = {
-  full: (j) => "no room for a " + j.size + " box",
+  // Past dash.QueueHold a job holds the next room (holding), and the jobs behind it wait for it.
+  full: (j) => (heldAhead(j) ? "the next room goes to a job ahead of it" : "no room for a " + j.size + " box" + (j.holding ? " yet, and it gets the next room" : "")),
   "gpu-busy": () => "the GPU is in use",
   mypc: () => "the PC is in My PC",
 };
@@ -542,6 +543,10 @@ function jobName(j) {
 function nudgedBadge(j) {
   const at = new Date(Date.parse(j.queuedAt) + NUDGE_MS).toISOString();
   return h("span", hint("It has waited 20+ minutes in the queue. The agent may have been told it still waits, and box_cancel takes it off.", { class: "badge badge-warn", "data-show-after": at, hidden: clock.now() < Date.parse(at) }, "q-" + j.key + "-nudged"), "nudged");
+}
+
+function heldAhead(j) {
+  return queued().some((o) => o.holding && o.machine === j.machine && o.position < j.position);
 }
 
 function whyText(j) {
@@ -579,7 +584,7 @@ function queueRow(j) {
     h(
       "div",
       { class: "queue-item" },
-      h("span", hint("Its place in the queue. Among jobs that fit, a free box goes to the session with the fewest jobs running, then to the job nearest the front.", { class: "queue-pos num" }, "q-" + j.key + "-pos"), String(j.position)),
+      h("span", hint("Its place in the queue. Among jobs that fit, a free box goes to the session with the fewest jobs running, then to the job nearest the front. A job that has waited 15 minutes gets the next room before any job behind it.", { class: "queue-pos num" }, "q-" + j.key + "-pos"), String(j.position)),
       h(
         "div",
         null,
@@ -599,7 +604,7 @@ function queueRow(j) {
       "div",
       { class: "row-control" },
       nudgedBadge(j),
-      j.position > 1 ? control("front-" + j.key, hint("Puts this job first in line. A free box goes to the session with the fewest jobs running, so a job of another session can still start before it.", { host: j.machine, class: "btn btn-xs btn-outline", onclick: () => frontJob(j) }), icon("front"), "Move to front") : h("span", hint("First in line. When there is room it starts, unless a job of a session with fewer jobs running fits too: that one goes first.", { class: "badge" }, "q-" + j.key + "-next"), "next"),
+      j.position > 1 ? control("front-" + j.key, hint("Puts this job first in line. A free box goes to the session with the fewest jobs running, so a job of another session can still start before it.", { host: j.machine, class: "btn btn-xs btn-outline", onclick: () => frontJob(j) }), icon("front"), "Move to front") : h("span", hint("First in line. When there is room it starts, unless a job of a session with fewer jobs running fits too: that one goes first. After 15 minutes in line, none does.", { class: "badge" }, "q-" + j.key + "-next"), "next"),
       control("dequeue-" + j.key, hint("Takes the job out of the queue, after you confirm. It never runs, and its agent is told.", { host: j.machine, class: "btn btn-xs btn-danger-ghost", onclick: () => dequeueJob(j) }), "Cancel"),
     ),
   );

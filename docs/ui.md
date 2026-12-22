@@ -588,9 +588,10 @@ controller, which counts the minute from when it queued the control, is the one 
   box ([services.md](services.md)), which has no `expiresAt`.
 - **`Job`:** `{key, id, box, boxUid, machine, state: running|done|paused|lost|queued, exit, startedAt, endedAt,
   reason, command, kind, repo, branch, commit, agent: {client, session, host, worktree}, size, gpu, tail,
-  queuedAt, position, why}`. `queuedAt` is set on a job that went through the queue. While it waits,
+  queuedAt, position, why, holding}`. `queuedAt` is set on a job that went through the queue. While it waits,
   `startedAt` is `queuedAt`, `position` is its place from 1, and `why` is one of the refusal causes;
-  every change to either comes as a `job` event. When it starts, `job-gone` takes its waiting key and
+  `holding` is true on the one that gets the next room ([queue.md](queue.md)). Every change to these
+  comes as a `job` event. When it starts, `job-gone` takes its waiting key and
   the running job comes under its own key with the same box and ID.
 - **`CloudHost`:** `{name, kind, mode: function|sandbox, paused, running, maxConcurrent, budget:
   {month, spentUSD, runningUSD, capUSD, creditUSD, warnAt} | null, reportedAt, reportedBy}`, a cloud
