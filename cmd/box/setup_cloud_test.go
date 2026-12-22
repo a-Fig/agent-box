@@ -194,6 +194,21 @@ func TestSetupModal(t *testing.T) {
 	}
 }
 
+func TestSetupModalRefusedToken(t *testing.T) {
+	setupConfigDir(t)
+	r := &setupRunner{reply: func(Cmd) (Result, error) {
+		return Result{Stdout: "https://me--agent-box-runner-web-app.modal.run"}, nil
+	}}
+	var out, errb bytes.Buffer
+	a := &App{R: r, Out: &out, Err: &errb, HTTP: func(*http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: 401, Body: io.NopCloser(strings.NewReader("modal-http: invalid credentials for proxy authorization")), Header: http.Header{}}, nil
+	}}
+	code := run(context.Background(), a, []string{"setup", "modal", "--token-in", "-"}, strings.NewReader("wk-1\nws-2\n"))
+	if code != 1 || !strings.Contains(errb.String(), "proxy-tokens allow") {
+		t.Fatalf("exit %d: %s", code, errb.String())
+	}
+}
+
 func TestSetupModalUpdatesExistingEntry(t *testing.T) {
 	dir := setupConfigDir(t)
 	hostsPath := filepath.Join(dir, "hosts.json")
