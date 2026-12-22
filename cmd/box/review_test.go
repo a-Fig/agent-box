@@ -276,6 +276,37 @@ func TestSnapshotIgnoresIndexFlags(t *testing.T) {
 	}
 }
 
+// An edit that keeps a file's size and time, made as the index was written, shows only in the
+// file's content. git looks there when the index is no newer than the file, so the snapshot's
+// copy of the index has to keep its time.
+func TestSnapshotSeesEditTheIndexTimesMiss(t *testing.T) {
+	dir := newRepo(t)
+	gitT(t, dir, "config", "core.trustctime", "false")
+	at := time.Now().Add(-time.Hour).Truncate(time.Second)
+	a, index := filepath.Join(dir, "a.txt"), filepath.Join(dir, ".git", "index")
+	chtimes := func(path string) {
+		t.Helper()
+		if err := os.Chtimes(path, at, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(t, a, "old\n")
+	chtimes(a)
+	gitT(t, dir, "add", "-A")
+	write(t, a, "new\n")
+	chtimes(a)
+	chtimes(index)
+
+	snap, err := snapshot(context.Background(), execRunner{}, dir, "id-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(filepath.Dir(snap.bundle))
+	if got := gitT(t, fetchSnapshot(t, snap.bundle, "id-1"), "show", "FETCH_HEAD:a.txt"); got != "new" {
+		t.Errorf("a.txt = %q, want the edit", got)
+	}
+}
+
 func TestSnapshotIncludesForceAddedFile(t *testing.T) {
 	dir := newRepo(t)
 	write(t, filepath.Join(dir, "ignored.txt"), "staged\n")

@@ -49,33 +49,27 @@ type JobInfo struct {
 }
 
 // jobStateFn defines jobstate JOB, run in /work/.box: it prints the job's
-// state and exit code ("-" unless done). A log with no PID file for over a
-// minute means the start failed.
+// state and exit code ("-" unless done), with no newline. A log with no PID
+// file for over a minute means the start failed.
 const jobStateFn = `jobstate() {
-  if [ -f "$1.exit" ]; then echo "done $(<"$1.exit")"
-  elif [ -f "$1.pid" ] && alive "$(<"$1.pid")" "$1"; then echo "running -"
-  elif [ -f "$1.pid" ] || [ -n "$(find "$1.log" -mmin +1 2>/dev/null)" ]; then echo "died -"
-  else echo "starting -"
+  if [ -f "$1.exit" ]; then printf 'done %s' "$(<"$1.exit")"
+  elif [ -f "$1.pid" ] && alive "$(<"$1.pid")" "$1"; then printf 'running -'
+  elif [ -f "$1.pid" ] || [ -n "$(find "$1.log" -mmin +1 2>/dev/null)" ]; then printf 'died -'
+  else printf 'starting -'
   fi
 }
 `
 
-// jobsScript prints "JOB STATE CODE LOGBYTES" for every job in a box.
+// jobsScript prints "JOB STATE CODE LOGBYTES" for every job in a box. A repo
+// box can hold hundreds, so an ended one starts no process.
 func jobsScript() string {
-	return "# jobs\n" + aliveFn + fmt.Sprintf(`cd %s/.box 2>/dev/null || exit 0
-shopt -s nullglob
-logs=(*.log)
-[ ${#logs[@]} -eq 0 ] && exit 0
-now=$(printf '%%(%%s)T' -1)
-while read -r sz mt l; do
+	return "# jobs\n" + aliveFn + jobStateFn + fmt.Sprintf(`cd %s/.box 2>/dev/null || exit 0
+stat -c '%%s %%n' -- *.log 2>/dev/null | while read -r size l; do
   j=${l%%.log}
-  if [ -f "$j.exit" ]; then st="done $(<"$j.exit")"
-  elif [ -f "$j.pid" ] && alive "$(<"$j.pid")" "$j"; then st="running -"
-  elif [ -f "$j.pid" ] || [ $((now - mt)) -ge 60 ]; then st="died -"
-  else st="starting -"
-  fi
-  echo "$j $st $sz"
-done < <(stat -c '%%s %%Y %%n' -- "${logs[@]}")
+  printf '%%s ' "$j"
+  jobstate "$j"
+  echo " $size"
+done
 exit 0
 `, workRoot)
 }
@@ -706,10 +700,34 @@ func (a *App) publishPull(staging, remote, name, local, dest string) (string, er
 	if len(dropped) > 0 {
 		a.warn("box: warning: dropped links and special files: " + strings.Join(dropped, " "))
 	}
-	if err := publishPulled(staging, got, local, dest, entries[0].IsDir()); err != nil {
+	if err := publish(got, dest, entries[0].IsDir()); err != nil {
 		return "", err
 	}
 	return dest, nil
+}
+
+// publish puts got, a staged file or directory, at dest, a new name on the same disk. It moves
+// the bytes rather than copy them where the disk allows: a file by a hard link, which unlike a
+// rename never replaces a file made there since.
+func publish(got, dest string, dir bool) error {
+	if !dir {
+		if err := os.Link(got, dest); err == nil || errors.Is(err, fs.ErrExist) {
+			return err
+		}
+		return os.CopyFS(filepath.Dir(dest), os.DirFS(filepath.Dir(got)))
+	}
+	if os.Rename(got, dest) == nil {
+		return nil
+	}
+	// Windows won't rename a directory while a virus scan has a file in it open. Mkdir fails
+	// if dest exists, where CopyFS alone would merge into it.
+	if err := os.Mkdir(dest, 0o755); err != nil {
+		return err
+	}
+	if err := os.CopyFS(dest, os.DirFS(got)); err != nil {
+		return errors.Join(err, os.RemoveAll(dest))
+	}
+	return nil
 }
 
 // pullKept gets remote, a path in job's checkout, from the copy boxd kept of the job's keep
@@ -826,35 +844,4 @@ func extractKept(r io.Reader, rel, staging string) (top []string, matched bool, 
 		}
 		matched = true
 	}
-}
-
-// publishPulled moves a verified staged file or directory into dest without
-// overwriting an existing entry, avoiding a full-file copy when on the same
-// filesystem.
-func publishPulled(staging, got, local, dest string, isDir bool) error {
-	if !isDir {
-		err := os.Link(got, dest)
-		if err == nil {
-			return nil
-		}
-		if errors.Is(err, os.ErrExist) {
-			return err
-		}
-		return os.CopyFS(local, os.DirFS(staging))
-	}
-	if _, err := os.Lstat(dest); err == nil {
-		return fmt.Errorf("%s already exists; remove it or pull into another directory", dest)
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-	if err := os.Rename(got, dest); err == nil {
-		return nil
-	}
-	if err := os.Mkdir(dest, 0o755); err != nil {
-		return err
-	}
-	if err := os.CopyFS(dest, os.DirFS(got)); err != nil {
-		return errors.Join(err, os.RemoveAll(dest))
-	}
-	return nil
 }

@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -36,28 +35,17 @@ const queueTimeout = 15 * time.Second
 // boxdDo sends a request to the selected boxd and returns the status
 // and body. A transport failure, or no host, is an error.
 func (a *App) boxdDo(ctx context.Context, method, path, contentType string, body io.Reader) (int, []byte, error) {
-	return a.boxdDoLen(ctx, method, path, contentType, body, -1)
-}
-
-func (a *App) boxdDoLen(ctx context.Context, method, path, contentType string, body io.Reader, contentLength int64) (int, []byte, error) {
 	address := a.boxdURL(ctx, path)
 	if address == "" {
 		return 0, nil, errors.New("no address for boxd (incus remote " + a.Remote + ")")
 	}
-	return a.boxdRequestLen(ctx, method, address, contentType, body, contentLength)
+	return a.boxdRequest(ctx, method, address, contentType, body)
 }
 
 func (a *App) boxdRequest(ctx context.Context, method, url, contentType string, body io.Reader) (int, []byte, error) {
-	return a.boxdRequestLen(ctx, method, url, contentType, body, -1)
-}
-
-func (a *App) boxdRequestLen(ctx context.Context, method, url, contentType string, body io.Reader, contentLength int64) (int, []byte, error) {
 	req, err := http.NewRequestWithContext(ctx, method, url, body)
 	if err != nil {
 		return 0, nil, err
-	}
-	if contentLength >= 0 {
-		req.ContentLength = contentLength
 	}
 	if contentType != "" {
 		req.Header.Set("Content-Type", contentType)
@@ -191,28 +179,30 @@ func (a *App) enqueue(ctx context.Context, q queueRun) (r JobResult, msg string,
 	}
 	defer f.Close()
 
-	fi, err := f.Stat()
-	if err != nil {
-		return r, err.Error(), queueInvalid
-	}
-
-	// Stream the bundle directly with a known Content-Length (no io.Pipe or chunked encoding).
-	var head bytes.Buffer
-	mw := multipart.NewWriter(&head)
-	w, err := mw.CreateFormField("request")
-	if err == nil {
-		err = json.NewEncoder(w).Encode(req)
-	}
-	if err == nil {
-		_, err = mw.CreateFormFile("bundle", "snapshot.bundle")
-	}
-	if err != nil {
-		return r, err.Error(), queueInvalid
-	}
-	tail := "\r\n--" + mw.Boundary() + "--\r\n"
-	contentLength := int64(head.Len()) + fi.Size() + int64(len(tail))
-	body := io.MultiReader(&head, f, strings.NewReader(tail))
-	code, b, err := a.boxdDoLen(ctx, http.MethodPost, "/api/queue", mw.FormDataContentType(), body, contentLength)
+	// Stream the body: a snapshot can be large.
+	pr, pw := io.Pipe()
+	mw := multipart.NewWriter(pw)
+	go func() {
+		err := func() error {
+			w, err := mw.CreateFormField("request")
+			if err != nil {
+				return err
+			}
+			if err := json.NewEncoder(w).Encode(req); err != nil {
+				return err
+			}
+			if w, err = mw.CreateFormFile("bundle", "snapshot.bundle"); err != nil {
+				return err
+			}
+			if _, err := io.Copy(w, f); err != nil {
+				return err
+			}
+			return mw.Close()
+		}()
+		pw.CloseWithError(err)
+	}()
+	code, b, err := a.boxdDo(ctx, http.MethodPost, "/api/queue", mw.FormDataContentType(), pr)
+	pr.Close()
 	switch {
 	case err != nil:
 		return r, "can't reach boxd to queue the run: " + firstLine(err.Error()), queueUnconfirmed

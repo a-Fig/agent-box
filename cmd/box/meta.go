@@ -149,18 +149,13 @@ func (a *App) agent(worktree string) agentInfo {
 
 // runInfo is what a run records: its .meta, and the parts a refusal sends.
 func (a *App) runInfo(ctx context.Context, rp repo, o RunOpts, sz mode.Size) jobMeta {
-	origin := rp.Origin
-	if origin == "" && !rp.originChecked {
-		raw, _ := git(ctx, a.R, rp.Top, nil, "remote", "get-url", "origin")
-		origin = stripCredentials(raw)
-	}
 	branch, _ := git(ctx, a.R, rp.Top, nil, "symbolic-ref", "-q", "--short", "HEAD")
 	names := []string{}
 	for k := range o.Env {
 		names = append(names, k)
 	}
 	sort.Strings(names)
-	return jobMeta{V: 1, Reason: o.Reason, Command: displayCommand(o.Cmd), Repo: stripCredentials(origin),
+	return jobMeta{V: 1, Reason: o.Reason, Command: displayCommand(o.Cmd), Repo: rp.Origin,
 		Branch: branch, Agent: a.agent(rp.Top), Size: sz.Name, GPU: sz.GPU, EnvNames: names, User: o.User}
 }
 

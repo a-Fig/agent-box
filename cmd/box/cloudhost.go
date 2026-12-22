@@ -227,17 +227,10 @@ func loadCloudHeaders(tokenFile string) (map[string]string, error) {
 }
 
 func (c *cloudHost) doRequest(ctx context.Context, method, reqPath, contentType string, body io.Reader) (*http.Response, error) {
-	return c.doRequestLen(ctx, method, reqPath, contentType, body, -1)
-}
-
-func (c *cloudHost) doRequestLen(ctx context.Context, method, reqPath, contentType string, body io.Reader, contentLength int64) (*http.Response, error) {
 	endpoint := strings.TrimRight(c.host.Endpoint, "/")
 	req, err := http.NewRequestWithContext(ctx, method, endpoint+reqPath, body)
 	if err != nil {
 		return nil, err
-	}
-	if contentLength >= 0 {
-		req.ContentLength = contentLength
 	}
 	for k, v := range c.headers {
 		req.Header.Set(k, v)
@@ -407,31 +400,33 @@ func (c *cloudHost) start(ctx context.Context, o RunOpts, sz mode.Size, prepared
 	}
 	defer f.Close()
 
-	fi, err := f.Stat()
-	if err != nil {
-		return JobResult{Code: 1}, nil, err
-	}
+	pr, pw := io.Pipe()
+	mw := multipart.NewWriter(pw)
+	go func() {
+		err := func() error {
+			h := make(textproto.MIMEHeader)
+			h.Set("Content-Disposition", `form-data; name="spec"`)
+			h.Set("Content-Type", "application/json")
+			w, err := mw.CreatePart(h)
+			if err != nil {
+				return err
+			}
+			if err := json.NewEncoder(w).Encode(spec); err != nil {
+				return err
+			}
+			if w, err = mw.CreateFormFile("bundle", filepath.Base(prepared.snap.bundle)); err != nil {
+				return err
+			}
+			if _, err := io.Copy(w, f); err != nil {
+				return err
+			}
+			return mw.Close()
+		}()
+		pw.CloseWithError(err)
+	}()
 
-	var head bytes.Buffer
-	mw := multipart.NewWriter(&head)
-	h := make(textproto.MIMEHeader)
-	h.Set("Content-Disposition", `form-data; name="spec"`)
-	h.Set("Content-Type", "application/json")
-	w, err := mw.CreatePart(h)
-	if err == nil {
-		err = json.NewEncoder(w).Encode(spec)
-	}
-	if err == nil {
-		_, err = mw.CreateFormFile("bundle", filepath.Base(prepared.snap.bundle))
-	}
-	if err != nil {
-		return JobResult{Code: 1}, nil, err
-	}
-	tail := "\r\n--" + mw.Boundary() + "--\r\n"
-	contentLength := int64(head.Len()) + fi.Size() + int64(len(tail))
-	bodyReader := io.MultiReader(&head, f, strings.NewReader(tail))
-
-	resp, err := c.doRequestLen(ctx, http.MethodPost, "/v1/jobs", mw.FormDataContentType(), bodyReader, contentLength)
+	resp, err := c.doRequest(ctx, http.MethodPost, "/v1/jobs", mw.FormDataContentType(), pr)
+	pr.Close()
 	hostCopy := c.host
 	unconfirmed := JobResult{Job: pubID.ID, Box: pubID.Box, Host: c.host.Name, Code: 1, Source: prepared.snap.source, fleetHost: &hostCopy}
 	if err != nil {
@@ -919,13 +914,16 @@ func (c *cloudHost) pullToDir(ctx context.Context, bareID, remote, local string)
 	}
 	if len(entries) == 1 && entries[0].Name() == name {
 		got := filepath.Join(staging, name)
-		if err := publishPulled(staging, got, local, dest, entries[0].IsDir()); err != nil {
+		if err := publish(got, dest, entries[0].IsDir()); err != nil {
 			return "", err
 		}
 		return dest, nil
 	}
-	if err := publishPulled(staging, staging, local, dest, true); err != nil {
+	if err := os.Mkdir(dest, 0o755); err != nil {
 		return "", err
+	}
+	if err := os.CopyFS(dest, os.DirFS(staging)); err != nil {
+		return "", errors.Join(err, os.RemoveAll(dest))
 	}
 	return dest, nil
 }

@@ -140,9 +140,9 @@ func (a *App) wakeCandidate(ctx context.Context, c fleetCandidate, req pickReque
 
 // wentDown says whether a host that just turned a run away, or failed to set it up, did so
 // because its runtime is shutting down or off: its waker says.
-func (a *App) wentDown(ctx context.Context, host fleetHost) (wake.State, bool) {
+func (a *App) wentDown(ctx context.Context, host fleetHost) bool {
 	st, ok := a.wakeState(ctx, host)
-	return st, ok && st.Asleep()
+	return ok && st.Asleep()
 }
 
 // asleepWhy says what an asleep host's runtime is doing, for the lines that name it.

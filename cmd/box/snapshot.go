@@ -16,11 +16,10 @@ import (
 
 // repo is the local git worktree a run starts from.
 type repo struct {
-	Top           string // worktree root
-	Name          string // box-safe name: the origin repo's name, else the folder's
-	Origin        string // credential-free origin URL for display/metadata, or "" when none
-	OriginKey     string // SHA-256 identity hash derived from raw origin + Top, or "" when none
-	originChecked bool   // true when openRepo already queried origin
+	Top       string // worktree root
+	Name      string // box-safe name: the origin repo's name, else the folder's
+	Origin    string // credential-free origin URL for display/metadata, or "" when none
+	OriginKey string // SHA-256 identity hash derived from raw origin + Top, or "" when none
 }
 
 func git(ctx context.Context, r Runner, dir string, env []string, args ...string) (string, error) {
@@ -55,7 +54,7 @@ func openRepo(ctx context.Context, r Runner, dir string) (repo, error) {
 			base = name
 		}
 	}
-	return repo{Top: top, Name: boxName(strings.TrimSuffix(base, ".git")), Origin: origin, OriginKey: originKey, originChecked: true}, nil
+	return repo{Top: top, Name: boxName(strings.TrimSuffix(base, ".git")), Origin: origin, OriginKey: originKey}, nil
 }
 
 // originBaseName extracts the repo folder segment from a credential-free origin
@@ -123,44 +122,23 @@ func snapshot(ctx context.Context, r Runner, top, id string) (_ worktreeSnapshot
 		}
 	}()
 
-	// Copy the real index file (preserving mtime for racy-git checks) so
-	// git add -A reuses its stat cache instead of rehashing every tracked file.
-	// Clear any assume-unchanged / skip-worktree flags in the copy; fall back
-	// to rebuilding from ls-files --stage when the index cannot be copied.
+	var realIndex, shallow, head, headTree string // all "" before the first commit, when rev-parse fails
+	out, _ := git(ctx, r, top, nil, "rev-parse", "--git-path", "index", "--is-shallow-repository", "HEAD^{commit}", "HEAD^{tree}")
+	if l := strings.Split(out, "\n"); len(l) == 4 {
+		realIndex, shallow, head, headTree = l[0], l[1], l[2], l[3]
+		if !filepath.IsAbs(realIndex) {
+			realIndex = filepath.Join(top, realIndex)
+		}
+	}
 	index := filepath.Join(tmp, "index")
 	env := []string{
 		"GIT_INDEX_FILE=" + index,
 		"GIT_AUTHOR_NAME=box", "GIT_AUTHOR_EMAIL=box@agent-box",
 		"GIT_COMMITTER_NAME=box", "GIT_COMMITTER_EMAIL=box@agent-box",
 	}
-	copiedIndex := false
-	if idxPath, ierr := git(ctx, r, top, nil, "rev-parse", "--git-path", "index"); ierr == nil && idxPath != "" {
-		if !filepath.IsAbs(idxPath) {
-			idxPath = filepath.Join(top, idxPath)
-		}
-		if fi, serr := os.Stat(idxPath); serr == nil && fi.Mode().IsRegular() {
-			if raw, rerr := os.ReadFile(idxPath); rerr == nil && os.WriteFile(index, raw, 0o600) == nil {
-				_ = os.Chtimes(index, fi.ModTime(), fi.ModTime())
-				if clearIndexFlags(ctx, r, top, env) == nil {
-					copiedIndex = true
-				} else {
-					os.Remove(index)
-				}
-			}
-		}
+	if err := copyIndex(ctx, r, top, realIndex, index, env); err != nil {
+		return worktreeSnapshot{}, err
 	}
-	if !copiedIndex {
-		entries, err := runGit(ctx, r, Cmd{Args: []string{"ls-files", "--stage", "-z"}, Dir: top})
-		if err != nil {
-			return worktreeSnapshot{}, err
-		}
-		if entries != "" {
-			if _, err := runGit(ctx, r, Cmd{Args: []string{"update-index", "-z", "--index-info"}, Dir: top, Env: env, Stdin: strings.NewReader(entries)}); err != nil {
-				return worktreeSnapshot{}, err
-			}
-		}
-	}
-	head, _ := git(ctx, r, top, nil, "rev-parse", "-q", "--verify", "HEAD^{commit}")
 	if _, err := git(ctx, r, top, env, "add", "-A"); err != nil {
 		return worktreeSnapshot{}, err
 	}
@@ -169,21 +147,8 @@ func snapshot(ctx context.Context, r Runner, top, id string) (_ worktreeSnapshot
 		return worktreeSnapshot{}, err
 	}
 	sourceHead := head
-	var shallow, headTree string
-	if head != "" {
-		if out, rerr := git(ctx, r, top, nil, "rev-parse", "--is-shallow-repository", "HEAD^{commit}", "HEAD^{tree}"); rerr == nil {
-			if lines := strings.Split(out, "\n"); len(lines) == 3 {
-				shallow = strings.TrimSpace(lines[0])
-				if strings.TrimSpace(lines[1]) != head {
-					sourceHead = "" // a concurrent checkout makes the comparison ambiguous
-				} else {
-					headTree = strings.TrimSpace(lines[2])
-				}
-			}
-		} else {
-			sourceHead = ""
-			shallow, _ = git(ctx, r, top, nil, "rev-parse", "--is-shallow-repository")
-		}
+	if current, _ := git(ctx, r, top, nil, "rev-parse", "-q", "--verify", "HEAD^{commit}"); current != head {
+		sourceHead = "" // a concurrent checkout makes the comparison ambiguous
 	}
 	args := []string{"commit-tree", tree, "-m", "box snapshot " + id}
 	// A shallow clone lacks the history below its cut, so a bundle of it
@@ -198,7 +163,7 @@ func snapshot(ctx context.Context, r Runner, top, id string) (_ worktreeSnapshot
 		return worktreeSnapshot{}, err
 	}
 	source := &dash.SourceRevision{Commit: sourceHead, SnapshotCommit: commit}
-	if sourceHead != "" && headTree != "" {
+	if sourceHead != "" {
 		dirty := tree != headTree
 		source.Dirty = &dirty
 	}
@@ -210,11 +175,52 @@ func snapshot(ctx context.Context, r Runner, top, id string) (_ worktreeSnapshot
 	}
 	defer git(context.WithoutCancel(ctx), r, top, nil, "update-ref", "-d", ref)
 	bundle := filepath.Join(tmp, id+".bundle")
-	bundleEnv := []string{"GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=pack.compression", "GIT_CONFIG_VALUE_0=1"}
-	if _, err := git(ctx, r, top, bundleEnv, "bundle", "create", "-q", bundle, ref); err != nil {
+	if _, err := git(ctx, r, top, nil, "bundle", "create", "-q", bundle, ref); err != nil {
 		return worktreeSnapshot{}, err
 	}
 	return worktreeSnapshot{bundle: bundle, top: top, id: id, commit: commit, base: base, source: source, took: time.Since(began)}, nil
+}
+
+// copyIndex gives the snapshot an index of its own at index, which env names, with the entries of
+// top's, the file realIndex, so files tracked with git add -f stay tracked. A copy of the file
+// keeps its stat cache, so git add rehashes only what changed. When an entry is flagged
+// assume-unchanged or skip-worktree, git add would pass over its file, so the index is rebuilt
+// without flags.
+func copyIndex(ctx context.Context, r Runner, top, realIndex, index string, env []string) error {
+	out, err := runGit(ctx, r, Cmd{Args: []string{"ls-files", "--stage", "-v", "-z"}, Dir: top})
+	if err != nil || out == "" {
+		return err
+	}
+	flagged := false
+	var entries strings.Builder
+	for e := range strings.SplitAfterSeq(out, "\x00") {
+		if tag, entry, ok := strings.Cut(e, " "); ok { // "H 100644 <hash> 0\t<path>"
+			flagged = flagged || tag == "S" || tag != strings.ToUpper(tag)
+			entries.WriteString(entry)
+		}
+	}
+	if !flagged && copyWithTime(realIndex, index) == nil {
+		return nil
+	}
+	_, err = runGit(ctx, r, Cmd{Args: []string{"update-index", "-z", "--index-info"}, Dir: top, Env: env, Stdin: strings.NewReader(entries.String())})
+	return err
+}
+
+// copyWithTime copies the file src to dst with its modification time, by which git tells which
+// files may have changed too soon after an index was written for their times to show it.
+func copyWithTime(src, dst string) error {
+	fi, err := os.Stat(src)
+	if err != nil {
+		return err
+	}
+	b, err := os.ReadFile(src)
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(dst, b, 0o600); err != nil {
+		return err
+	}
+	return os.Chtimes(dst, fi.ModTime(), fi.ModTime())
 }
 
 // incrementalMin is the full bundle's size from which a run on a box that has its checkout
@@ -246,31 +252,4 @@ func (a *App) smallerBundle(ctx context.Context, box, repo string, snap worktree
 		return snap.bundle
 	}
 	return inc
-}
-
-var errIndexFlagged = fmt.Errorf("index has assume-unchanged or skip-worktree entries")
-
-// clearIndexFlags checks for assume-unchanged or skip-worktree bits in the
-// temporary index; when any are present, returning an error falls back to
-// rebuilding the index from ls-files --stage so every flagged file is rehashed.
-func clearIndexFlags(ctx context.Context, r Runner, top string, env []string) error {
-	out, err := runGit(ctx, r, Cmd{Args: []string{"ls-files", "-v", "-z"}, Dir: top, Env: env})
-	if err != nil {
-		return err
-	}
-	for len(out) > 0 {
-		var rec string
-		if i := strings.IndexByte(out, 0); i >= 0 {
-			rec, out = out[:i], out[i+1:]
-		} else {
-			rec, out = out, ""
-		}
-		if len(rec) > 2 && rec[1] == ' ' {
-			tag := rec[0]
-			if tag == 'S' || (tag >= 'a' && tag <= 'z') {
-				return errIndexFlagged
-			}
-		}
-	}
-	return nil
 }

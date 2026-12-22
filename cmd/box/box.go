@@ -121,9 +121,8 @@ type App struct {
 	// MCPExe, when set, is the box.exe that box mcp hands each tools/list and tools/call to,
 	// so a long-lived server runs the newest code (mcpexe.go). Empty answers in process.
 	MCPExe string
-	// dashCache caches DashURL(ctx) per remote within a process so repeated calls
-	// avoid spawning `incus remote list`. Shared across host clones.
-	dashCache *dashURLCache
+	// remotes, when set, keeps the Incus remotes this process has read (app.go). Host clones share it.
+	remotes *remoteCache
 }
 
 func newApp() *App {
@@ -145,7 +144,7 @@ func newApp() *App {
 		Browse:     browse,
 		Spawn:      spawnWatcher,
 		StateDir:   defaultStateDir(),
-		dashCache:  &dashURLCache{},
+		remotes:    &remoteCache{},
 	}
 	if p := findT3(os.Getenv); p != "" {
 		a.Push = t3CLI{path: p}

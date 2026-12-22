@@ -108,7 +108,7 @@ func (a *App) fleetStatus(ctx context.Context, dir string, listOnly bool) (Statu
 		selected = len(hosts)
 		hosts = append(hosts, fleetHost{Name: a.Remote, Remote: a.Remote, Project: a.Project})
 	}
-	s := a.probeFleetWithOrder(ctx, dir, hosts, selected, visible, listOnly, readOrder)
+	s := a.probeFleetWithMode(ctx, dir, hosts, selected, visible, listOnly)
 	if readOrder == nil {
 		return s, nil
 	}
@@ -142,10 +142,6 @@ func (a *App) probeFleet(ctx context.Context, dir string, hosts []fleetHost, sel
 }
 
 func (a *App) probeFleetWithMode(ctx context.Context, dir string, hosts []fleetHost, selected, visible int, listOnly bool) StatusReport {
-	return a.probeFleetWithOrder(ctx, dir, hosts, selected, visible, listOnly, nil)
-}
-
-func (a *App) probeFleetWithOrder(ctx context.Context, dir string, hosts []fleetHost, selected, visible int, listOnly bool, readOrder func() (fleetOrder, bool)) StatusReport {
 	var wg sync.WaitGroup
 	var current StatusReport
 	var warnings []string
@@ -154,15 +150,7 @@ func (a *App) probeFleetWithOrder(ctx context.Context, dir string, hosts []fleet
 	var cloudPaused string
 	var boxdPaused atomic.Bool // a boxd's page has cloud launches paused
 	if slices.ContainsFunc(hosts, func(h fleetHost) bool { return h.Kind != "" }) {
-		wg.Go(func() {
-			if readOrder != nil {
-				if order, ok := readOrder(); ok && order.hasCloudPause {
-					cloudPaused = order.cloudPauseReason
-					return
-				}
-			}
-			cloudPaused = a.cloudPauseReason(ctx)
-		})
+		wg.Go(func() { cloudPaused = a.cloudPauseReason(ctx) })
 	}
 	// Host notes, or the cached copy when the manager doesn't answer; none without a manager.
 	var notes []controller.HostNotes
@@ -171,15 +159,15 @@ func (a *App) probeFleetWithOrder(ctx context.Context, dir string, hosts []fleet
 		wg.Go(func() {
 			hostCtx, cancel := context.WithTimeout(ctx, fleetProbeTimeout)
 			defer cancel()
+			app := *a
 			if host.Kind != "" {
 				if i >= visible {
 					return
 				}
-				app := *a
 				rows[i] = app.probeCloudStatus(hostCtx, host)
 				return
 			}
-			app := a.jobHostApp(host)
+			app.Remote, app.Project = host.Remote, host.Project
 			app.Warn = func(string) {}
 			// An asleep overflow host's row is what its waker said: its runtime is asked nothing.
 			if st, ok := app.wakeState(hostCtx, host); ok && st.Asleep() {

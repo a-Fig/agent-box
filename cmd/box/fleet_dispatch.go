@@ -125,10 +125,6 @@ func (a *App) runFleet(ctx context.Context, o RunOpts, sz mode.Size, targets []f
 	if order != nil {
 		if list, ok := order(); ok {
 			targets = list.apply(targets)
-			if list.hasCloudPause {
-				why := list.cloudPauseReason
-				pickReq.cloudPause = &why
-			}
 		}
 	}
 	candidates, rest := a.probeFleetTiers(ctx, nil, targets, pickReq, info.Repo)
@@ -225,23 +221,17 @@ func (a *App) runFleet(ctx context.Context, o RunOpts, sz mode.Size, targets []f
 			if away == nil || ctx.Err() != nil {
 				return r, err
 			}
-			if selected.overflow() && !redrained[selected.Name] {
-				if away.draining {
-					// The host began its idle shutdown under the run: nothing started, so it
-					// is probed again, found asleep and woken. Once a host: one that turns
-					// the run away twice is left out like any other.
-					redrained[selected.Name] = true
-					fmt.Fprintf(a.Err, "box: %s\n", away.msg)
-					*candidate = a.probeFleetCandidates(ctx, []fleetHost{selected}, pickReq, info.Repo)[0]
-					continue
-				}
-				if st, asleep := a.wentDown(ctx, selected); asleep {
-					redrained[selected.Name] = true
+			if selected.overflow() && !redrained[selected.Name] && (away.draining || a.wentDown(ctx, selected)) {
+				// The host began its idle shutdown under the run: nothing started, so it
+				// is probed again, found asleep and woken. Once a host: one that turns
+				// the run away twice is left out like any other.
+				redrained[selected.Name] = true
+				if !away.draining {
 					away.msg = selected.Name + " shut down after idling as the run was set up; nothing started"
-					fmt.Fprintf(a.Err, "box: %s\n", away.msg)
-					*candidate = a.asleepCandidate(selected, st, sz)
-					continue
 				}
+				fmt.Fprintf(a.Err, "box: %s\n", away.msg)
+				*candidate = a.probeFleetCandidates(ctx, []fleetHost{selected}, pickReq, info.Repo)[0]
+				continue
 			}
 			if err != nil {
 				failedSetup, setupErr = r, fmt.Errorf("%s: %w", selected.Name, err)

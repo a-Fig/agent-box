@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"strings"
 	"time"
 
 	"github.com/a-Fig/agent-box/internal/controller"
@@ -37,11 +36,9 @@ type fleetOrderCache struct {
 // fleetOrder is the tier list box applies. Cached is zero when the manager
 // gave it just now, else when the cached copy was fetched.
 type fleetOrder struct {
-	Hosts            map[string]int
-	Off              map[string]controller.HostOff
-	Cached           time.Time
-	hasCloudPause    bool   // true only from a live GET /v1/fleet response, never from cache
-	cloudPauseReason string // precomputed cloudPauseReason from the live response
+	Hosts  map[string]int
+	Off    map[string]controller.HostOff
+	Cached time.Time
 }
 
 // orderSource says where a fleet's order came from, when the manager's tier
@@ -63,34 +60,18 @@ func (a *App) fleetOrderPath() string {
 // #537 (404 or 405), whose missing list is no reason to use an old copy.
 // Any other failure gives the cached copy, if there is one.
 func (a *App) managerFleetOrder(ctx context.Context) (fleetOrder, bool) {
-	cfg, token, err := configuredController()
-	if err == nil && cfg == nil {
+	client, err := a.configuredControllerClient()
+	if err == nil && client == nil {
 		return fleetOrder{}, false
 	}
 	if err == nil {
-		hc := &http.Client{Timeout: controllerTimeout}
-		if a.HTTP != nil {
-			hc.Transport = roundTripFunc(a.HTTP)
-		}
-		client := &controller.Client{URL: cfg.URL, Token: token, HTTP: hc}
 		ctx, cancel := context.WithTimeout(ctx, fleetOrderTimeout)
 		defer cancel()
 		var f controller.Fleet
 		f, err = client.Fleet(ctx)
 		if err == nil {
 			a.writeFleetOrderCache(fleetOrderCache{FetchedAt: a.clock().UTC(), Hosts: f.Priorities.Hosts, Off: f.Off})
-			pauseWhy := ""
-			if strings.TrimSpace(cfg.PreviousURL) != "" {
-				pauseWhy = cloudPauseMoved
-			} else if f.CloudPause.Paused {
-				pauseWhy = cloudPausedWhy
-			}
-			return fleetOrder{
-				Hosts:            f.Priorities.Hosts,
-				Off:              f.Off,
-				hasCloudPause:    true,
-				cloudPauseReason: pauseWhy,
-			}, true
+			return fleetOrder{Hosts: f.Priorities.Hosts, Off: f.Off}, true
 		}
 		var api *controller.APIError
 		if errors.As(err, &api) && (api.Status == http.StatusNotFound || api.Status == http.StatusMethodNotAllowed) {

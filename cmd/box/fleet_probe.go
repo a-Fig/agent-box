@@ -10,7 +10,6 @@ import (
 
 	"github.com/a-Fig/agent-box/internal/jobrun"
 	"github.com/a-Fig/agent-box/internal/mode"
-	"github.com/a-Fig/agent-box/internal/wake"
 )
 
 // probeFleetTiers probes hosts in tiers and stops right after the first tier
@@ -202,11 +201,7 @@ func (a *App) probeFleetCandidates(ctx context.Context, targets []fleetHost, req
 	// The controller's pause on cloud launches covers every cloud host.
 	var paused string
 	if slices.ContainsFunc(targets, func(h fleetHost) bool { return h.Kind != "" }) {
-		if req.cloudPause != nil {
-			paused = *req.cloudPause
-		} else {
-			wg.Go(func() { paused = a.cloudPauseReason(ctx) })
-		}
+		wg.Go(func() { paused = a.cloudPauseReason(ctx) })
 	}
 	wg.Wait()
 	if paused != "" {
@@ -240,7 +235,16 @@ func (a *App) probeFleetCandidate(ctx context.Context, host fleetHost, req pickR
 	// An overflow host's waker answers for it while its runtime is off, and nothing is asked
 	// of the runtime (#439).
 	if st, ok := a.wakeState(hostCtx, host); ok && st.Asleep() {
-		return a.asleepCandidate(host, st, sz)
+		c := fleetCandidate{Host: host, Priority: host.Priority, Reachable: true}
+		if why := noWake(st, a.clock()); why != "" {
+			c.Unavailable, c.asleep = why, true
+		} else if why := busyWhy(st, sz); why != "" {
+			// The machine is someone's own, and in use: the host is full for this run.
+			c.Unavailable, c.asleep = why, true
+		} else {
+			c.Asleep = &st
+		}
+		return c
 	}
 
 	hostApp := a.jobHostApp(host)
@@ -253,7 +257,6 @@ func (a *App) probeFleetCandidate(ctx context.Context, host fleetHost, req pickR
 		gpuRequest:    sz.GPU,
 		exceptGPU:     req.Box,
 		strictCaps:    true,
-		skipRepoJobs:  req.New || req.Fresh || (sz.GPU && req.Box == ""),
 	})
 	// strictCaps fails closed: a cap that couldn't be read in time is report.Error, not "no
 	// limit". With the caps read, a timeout elsewhere doesn't lose them (#535).
@@ -291,19 +294,6 @@ func (a *App) probeFleetCandidate(ctx context.Context, host fleetHost, req pickR
 		hasClaimableThrowaway(p.keptThrowaways, repoKey, sz.Name, hostApp.Now()) &&
 		hostApp.poolEnabled(hostCtx) {
 		c.WarmThrowaway = true
-	}
-	return c
-}
-
-func (a *App) asleepCandidate(host fleetHost, st wake.State, sz mode.Size) fleetCandidate {
-	c := fleetCandidate{Host: host, Priority: host.Priority, Reachable: true}
-	if why := noWake(st, a.clock()); why != "" {
-		c.Unavailable, c.asleep = why, true
-	} else if why := busyWhy(st, sz); why != "" {
-		// The machine is someone's own, and in use: the host is full for this run.
-		c.Unavailable, c.asleep = why, true
-	} else {
-		c.Asleep = &st
 	}
 	return c
 }
