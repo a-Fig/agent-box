@@ -299,7 +299,9 @@ func (h *History) Record(r record) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.apply(r)
-	return appendLine(filepath.Join(h.dir, "events-"+r.At.Format("2006-01-02")+".jsonl"), b)
+	path := filepath.Join(h.dir, "events-"+r.At.Format("2006-01-02")+".jsonl")
+	delete(h.stripped, path) // an old job recorded late brings its tail
+	return appendLine(path, b)
 }
 
 // Samples appends one minute's samples.
@@ -842,9 +844,8 @@ func (h *History) fillSamples(bs []dash.Bucket, step time.Duration, capNow int64
 	}
 	from, to := bs[0].Start, bs[len(bs)-1].Start.Add(step)
 	sums := make([]memAgg, len(bs))
-	h.sampleMu.Lock()
-	defer h.sampleMu.Unlock()
 	for d := from.Truncate(24 * time.Hour); d.Before(to); d = d.Add(24 * time.Hour) {
+		h.sampleMu.Lock() // a day at a time: Samples waits for it with a poll held up
 		for hr, ha := range h.sampleDay(d.Format("2006-01-02")).hours {
 			a := ha.mem
 			t := d.Add(time.Duration(hr) * time.Hour)
@@ -864,6 +865,7 @@ func (h *History) fillSamples(bs []dash.Bucket, step time.Duration, capNow int64
 				boxes[size] = sum
 			}
 		}
+		h.sampleMu.Unlock()
 	}
 	for i := range bs {
 		if sums[i].n > 0 {

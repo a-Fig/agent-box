@@ -385,7 +385,7 @@ on the PC), so about 1 GB over 180 days with eight boxes. Both kinds of file are
 (the default) or 365 days, set per host in Settings (#337) and kept in the project key `user.agent-box.history-days`, which is unset for 180. A value boxd doesn't know keeps
 365, so a typo deletes nothing. Samples were kept 14 days until then, so older ones are missing.
 `boxd` prunes only once a poll has read the key (the default would delete what a longer setting
-keeps), then whenever the days change, and hourly. Pruned jobs also leave its memory, and a scan
+keeps), then whenever the days change, and hourly. What it prunes, expired boxes, modes and refusals included, also leaves its memory, and a scan
 skips finished jobs past the limit, as a long-lived box still has its old jobs' files. A boxd from
 before #337 doesn't know the setting: going back to one prunes samples to 14 days and events to 180
 as it starts.
@@ -397,8 +397,8 @@ How the files are written and read:
   box: a job whose box is gone is recorded as `lost`.
 - JSON lines keep to the standard library. SQLite would need cgo or a large pure-Go port.
 - `boxd` reads every events file into memory at start and keeps them there. A busy day is a few
-  hundred lines, so 180 days is a few MB. Samples are read per request; a finished day's hourly
-  sums are cached (built 2026-11-24).
+  hundred lines, so 180 days is a few MB. A day's samples are read when a range first
+  asks for them and kept as hourly sums, which each new minute is added to.
 
 **Secrets in the history.** Commands and log tails can hold secrets, and the history keeps them
 longer than the boxes do. Before writing, `boxd` masks anything that looks like a token in both:

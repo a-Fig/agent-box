@@ -387,3 +387,26 @@ func TestPruneForgetsWhatItsFilesHeld(t *testing.T) {
 		t.Error("a pruned job is still found by its box")
 	}
 }
+
+// A job recorded into a day Prune has already been through loses its tail at the next one.
+func TestPruneStripsATailRecordedLate(t *testing.T) {
+	now := t0.Add(60 * 24 * time.Hour)
+	h, err := OpenHistory(t.TempDir(), func() time.Time { return now })
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.SetDays(180)
+	for _, id := range []string{"1", "2"} {
+		j := dash.Job{Key: "a/" + id + "/x", ID: id, Box: "a", State: dash.JobDone, StartedAt: t0, EndedAt: &t0, Tail: "late output"}
+		if err := h.Record(record{At: t0, Type: recJobEnd, Job: &j}); err != nil {
+			t.Fatal(err)
+		}
+		if err := h.Prune(); err != nil {
+			t.Fatal(err)
+		}
+		b, err := os.ReadFile(filepath.Join(h.dir, "events-"+t0.UTC().Format("2006-01-02")+".jsonl"))
+		if err != nil || strings.Contains(string(b), "late output") {
+			t.Fatalf("job %s: %v, file:\n%s", id, err, b)
+		}
+	}
+}
