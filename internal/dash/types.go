@@ -726,8 +726,8 @@ func P90(ds []float64) float64 {
 // bucket's refusals.byWhy.
 const (
 	RefusedMyPC    = "mypc"
-	RefusedFull    = "full" // the caps have no room for its size
-	RefusedGPUBusy = "gpu-busy"
+	RefusedFull    = "full"     // the caps have no room for its size
+	RefusedGPUBusy = "gpu-busy" // another box has the GPU; a GPU run short of room is "full"
 )
 
 // Refusals lists the causes in display order.

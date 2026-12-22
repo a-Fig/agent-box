@@ -136,7 +136,7 @@ var jobOutput = obj(map[string]any{
 	"state":    str("done (exitCode is the command's), running, queued (waiting in the PC's queue), paused (exitCode 75; the job may resume), refused (exitCode 75; nothing started), or empty after an error."),
 	"push":     map[string]any{"type": "boolean", "description": "box_run, state running or queued: the result will arrive as a turn in your thread."},
 	"position": map[string]any{"type": "integer", "description": "State queued: place in line, from 1."},
-	"why":      str("State queued: what it waits for: full (room), gpu-busy, or mypc."),
+	"why":      str("State queued: what it waits for: full (room), gpu-busy (another box has the GPU), or mypc."),
 	"capacity": obj(map[string]any{
 		"limits":      map[string]any{"type": "array", "items": str("Limiting resource, queue (the next room is a waiting job's), or unknown.")},
 		"smallerSize": str("Smaller size that appears to fit on the selected host now."),
