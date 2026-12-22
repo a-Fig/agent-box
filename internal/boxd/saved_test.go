@@ -146,8 +146,10 @@ func TestSavedThrowawayStopsInsideItsLaunchReservation(t *testing.T) {
 			if !ok {
 				t.Fatal("the job's end isn't recorded")
 			}
+			if tc.name != "its own" {
+				r.c.add(idleStopAfter) // so only a reservation keeps it up
+			}
 			if tc.name == "a repo box" {
-				r.c.add(idleStopAfter)
 				// The reaper leaves a repo box's expiry alone while its setup is reserved, so set the idle one.
 				r.f.set(func() { r.f.ins[0].Config[jobrun.ExpiresKey] = r.c.now().Add(idleTTL).Format(time.RFC3339) })
 			}
