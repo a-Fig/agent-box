@@ -3,7 +3,9 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"os/exec"
 	"strings"
@@ -97,9 +99,57 @@ func shutdownWSL(ctx context.Context) error {
 	return nil
 }
 
+const shutdownBatchSep = "\n---BOXTRAY-SHUTDOWN-SEP---\n"
+
+const shutdownBatchScript = "set -e\n" +
+	"incus project show " + mode.Project + " --format json\n" +
+	"printf '\\n---BOXTRAY-SHUTDOWN-SEP---\\n'\n" +
+	"incus list --all-projects --format json\n" +
+	"printf '\\n---BOXTRAY-SHUTDOWN-SEP---\\n'\n" +
+	"incus operation list --all-projects --format json\n"
+
+type wslShutdownIncus struct {
+	mode.CLI
+}
+
+func (w wslShutdownIncus) ShutdownSnapshot(ctx context.Context) (map[string]string, []mode.Instance, []mode.Operation, error) {
+	ctx, cancel := context.WithTimeout(ctx, wslIncusTimeout)
+	defer cancel()
+	out, err := wslRoot(ctx, "sh", "-c", shutdownBatchScript)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	parts := bytes.Split(out, []byte(shutdownBatchSep))
+	if len(parts) != 3 {
+		return nil, nil, nil, fmt.Errorf("unexpected shutdown snapshot (%d sections)", len(parts))
+	}
+	var proj struct {
+		Config map[string]string `json:"config"`
+	}
+	if err := json.Unmarshal(parts[0], &proj); err != nil {
+		return nil, nil, nil, fmt.Errorf("parse incus project show: %w", err)
+	}
+	var ins []mode.Instance
+	if err := json.Unmarshal(parts[1], &ins); err != nil {
+		return nil, nil, nil, fmt.Errorf("parse incus list: %w", err)
+	}
+	var allOps, openOps []mode.Operation
+	if err := json.Unmarshal(parts[2], &allOps); err != nil {
+		return nil, nil, nil, fmt.Errorf("parse incus operation list: %w", err)
+	}
+	for _, op := range allOps {
+		switch strings.ToLower(op.Status) {
+		case "success", "failure", "cancelled":
+		default:
+			openOps = append(openOps, op)
+		}
+	}
+	return proj.Config, ins, openOps, nil
+}
+
 // newShutdown is the wslShutdown both enforcers use on the PC.
 func newShutdown(host *hostFile, drop *cacheDrop, aside func() bool) *wslShutdown {
-	return &wslShutdown{inc: mode.CLI{Run: wslIncus}, host: host.load, distros: runningDistros,
+	return &wslShutdown{inc: wslShutdownIncus{mode.CLI{Run: wslIncus}}, host: host.load, distros: runningDistros,
 		stop: shutdownWSL, aside: aside, drop: drop, logf: lg.Printf}
 }
 

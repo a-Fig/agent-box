@@ -13,18 +13,32 @@ import (
 // Run runs a binary with args and returns its stdout; Install uses it for the --version probe.
 type Run func(ctx context.Context, exe string, args ...string) (string, error)
 
+// StagedPath is the temporary path beside exe where an update binary is staged
+// before being probed and swapped into place.
+func StagedPath(exe, tag string) string {
+	dir, ext := filepath.Dir(exe), filepath.Ext(exe)
+	return filepath.Join(dir, "."+strings.TrimSuffix(filepath.Base(exe), ext)+"-update-"+tag+ext)
+}
+
 // Install puts data, the release tag's build of exe, in exe's place. It writes data beside exe,
 // runs it with --version and refuses it unless the second word is tag, then renames exe to
 // OldPath(exe) and the new file to exe. Windows allows those renames while exe runs, so a
 // running program can replace itself. A previous .old that is still running (Windows won't
 // delete it) is renamed aside for Sweep. If the last rename fails, exe is put back.
 func Install(ctx context.Context, exe, tag string, data []byte, run Run, now time.Time) error {
-	dir, ext := filepath.Dir(exe), filepath.Ext(exe)
 	Sweep(exe)
-	staged := filepath.Join(dir, "."+strings.TrimSuffix(filepath.Base(exe), ext)+"-update-"+tag+ext)
+	staged := StagedPath(exe, tag)
 	if err := os.WriteFile(staged, data, 0o755); err != nil {
 		return err
 	}
+	return InstallFromFile(ctx, exe, tag, staged, run, now)
+}
+
+// InstallFromFile probes an already-written staged binary beside exe and swaps it
+// into exe's place, removing staged on failure.
+func InstallFromFile(ctx context.Context, exe, tag, staged string, run Run, now time.Time) error {
+	ext := filepath.Ext(exe)
+	Sweep(exe)
 	defer os.Remove(staged) // gone already once it is swapped in
 	out, err := run(ctx, staged, "--version")
 	if f := strings.Fields(out); err != nil || len(f) < 2 || f[1] != tag {

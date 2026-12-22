@@ -97,7 +97,9 @@ func installByHand(tag string) int {
 		return 1
 	}
 	u.Setting = projectSetting(mode.CLI{Run: wslIncus}) // to pin against the host's channel
-	if err := u.Install(context.Background(), tag); err != nil {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	if err := u.Install(ctx, tag); err != nil {
 		lg.Printf("--update %s: %v", tag, err)
 		return 1
 	}
@@ -118,6 +120,7 @@ func runHidden(ctx context.Context, exe string, args ...string) (string, error) 
 func takeMutex(name string) bool {
 	wait := slices.Contains(os.Args[1:], afterUpdate)
 	deadline := time.Now().Add(20 * time.Second)
+	delay := 25 * time.Millisecond
 	for {
 		h, err := createMutex(name) // held for the life of the process
 		held := errors.Is(err, windows.ERROR_ALREADY_EXISTS) || errors.Is(err, windows.ERROR_ACCESS_DENIED)
@@ -130,6 +133,7 @@ func takeMutex(name string) bool {
 		if !wait || time.Now().After(deadline) {
 			return false
 		}
-		time.Sleep(500 * time.Millisecond)
+		time.Sleep(delay)
+		delay = min(delay*2, 500*time.Millisecond)
 	}
 }

@@ -321,11 +321,12 @@ func TestReleaseCutsShortTrayUpdateRead(t *testing.T) {
 	entered, ended := make(chan struct{}), make(chan struct{})
 	var readErr error
 	inc := mode.CLI{Run: func(ctx context.Context, args ...string) ([]byte, error) {
-		if args[len(args)-1] == update.HoldKey {
+		if (len(args) >= 2 && args[0] == "project" && (args[1] == "list" || args[1] == "show")) || args[len(args)-1] == update.HoldKey {
 			close(entered)
 			<-ctx.Done()
 			readErr = ctx.Err()
 			close(ended)
+			return nil, ctx.Err()
 		}
 		return nil, nil // an empty channel with no error would allow a stable update
 	}}

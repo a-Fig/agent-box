@@ -6,9 +6,10 @@ import "github.com/a-Fig/agent-box/internal/mode"
 // mode picks, the distro going up or down, errors. Ticks run
 // every few seconds, so logging each one would bury what matters.
 type statusLog struct {
-	logf func(format string, args ...any)
-	seen bool
-	last mode.Status
+	logf    func(format string, args ...any)
+	seen    bool
+	last    mode.Status
+	lastErr string
 }
 
 func errText(err error) string {
@@ -20,8 +21,10 @@ func errText(err error) string {
 
 func (s *statusLog) observe(st mode.Status) {
 	prev := s.last
+	prevErr := s.lastErr
 	first := !s.seen
-	s.last, s.seen = st, true
+	e := errText(st.Err)
+	s.last, s.lastErr, s.seen = st, e, true
 	if first {
 		s.logf("first status: chosen %s, %d running", st.Chosen, st.Running)
 	} else if st.Chosen != prev.Chosen {
@@ -37,9 +40,9 @@ func (s *statusLog) observe(st mode.Status) {
 	for _, r := range st.Reclaimed {
 		s.logf("reclaimed %s: %.0fMiB left in RAM", r.Name, float64(r.Left)/(1<<20))
 	}
-	if e := errText(st.Err); e != "" && e != errText(prev.Err) {
+	if e != "" && e != prevErr {
 		s.logf("tick error: %s", e)
-	} else if e == "" && errText(prev.Err) != "" {
+	} else if e == "" && prevErr != "" {
 		s.logf("tick errors cleared")
 	}
 }

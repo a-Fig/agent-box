@@ -32,6 +32,12 @@ type shutdownIncus interface {
 	OpenOperations(context.Context) ([]mode.Operation, error)
 }
 
+// shutdownReader is optionally implemented by the live Windows WSL adapter so
+// needed() reads the project config, instances, and operations in one wsl.exe call.
+type shutdownReader interface {
+	ShutdownSnapshot(ctx context.Context) (cfg map[string]string, ins []mode.Instance, ops []mode.Operation, err error)
+}
+
 // wslShutdown shuts the WSL VM down in My PC once nothing has needed it for
 // shutdownAfter (#367). The mode loop calls observe after each tick, so an
 // attempt never overlaps a tick, a start, a heartbeat or a self-update of
@@ -117,23 +123,76 @@ func (w *wslShutdown) attempt(ctx context.Context, m *mode.Manager) bool {
 // project: `wsl --shutdown` would end a job in one My PC doesn't manage. The
 // mode label and request are the agents project's.
 func (w *wslShutdown) needed(ctx context.Context, now time.Time) string {
-	label, err := w.inc.ProjectConfig(ctx, mode.ProjectModeKey)
-	if err != nil {
-		return "can't read the mode label: " + err.Error()
-	}
-	if label != string(mode.MyPC) {
-		return fmt.Sprintf("the mode label is %q", label)
-	}
-	req, err := w.inc.ProjectConfig(ctx, mode.ProjectModeRequestKey)
-	if err != nil {
-		return "can't read the mode request: " + err.Error()
-	}
-	if req != "" {
-		return "a mode request is waiting"
-	}
-	ins, err := w.inc.ListAll(ctx)
-	if err != nil {
-		return "can't list the boxes: " + err.Error()
+	var (
+		label, req string
+		ins        []mode.Instance
+		ops        []mode.Operation
+		err        error
+	)
+	if sr, ok := w.inc.(shutdownReader); ok {
+		var cfg map[string]string
+		cfg, ins, ops, err = sr.ShutdownSnapshot(ctx)
+		if err != nil {
+			return "can't read Incus state: " + err.Error()
+		}
+		label = cfg[mode.ProjectModeKey]
+		req = cfg[mode.ProjectModeRequestKey]
+		if label != string(mode.MyPC) {
+			return fmt.Sprintf("the mode label is %q", label)
+		}
+		if req != "" {
+			return "a mode request is waiting"
+		}
+	} else {
+		if pr, ok := w.inc.(projectConfigReader); ok {
+			cfg, perr := pr.ProjectConfigs(ctx)
+			if perr != nil {
+				return "can't read the mode label: " + perr.Error()
+			}
+			label = cfg[mode.ProjectModeKey]
+			req = cfg[mode.ProjectModeRequestKey]
+		} else {
+			label, err = w.inc.ProjectConfig(ctx, mode.ProjectModeKey)
+			if err != nil {
+				return "can't read the mode label: " + err.Error()
+			}
+		}
+		if label != string(mode.MyPC) {
+			return fmt.Sprintf("the mode label is %q", label)
+		}
+		if _, ok := w.inc.(projectConfigReader); !ok {
+			req, err = w.inc.ProjectConfig(ctx, mode.ProjectModeRequestKey)
+			if err != nil {
+				return "can't read the mode request: " + err.Error()
+			}
+		}
+		if req != "" {
+			return "a mode request is waiting"
+		}
+		ins, err = w.inc.ListAll(ctx)
+		if err != nil {
+			return "can't list the boxes: " + err.Error()
+		}
+		for _, in := range ins {
+			if !strings.EqualFold(in.Status, "stopped") {
+				return fmt.Sprintf("%s (project %s) is %s", in.Name, in.Project, in.Status)
+			}
+			if _, setup := jobrun.SetupOwner(in.Config); setup.After(now) || jobrun.ThrowawayClaimed(in.Config, now) {
+				return fmt.Sprintf("%s (project %s) is reserved", in.Name, in.Project)
+			}
+		}
+		ops, err = w.inc.OpenOperations(ctx)
+		if err != nil {
+			return "can't list Incus's operations: " + err.Error()
+		}
+		if len(ops) > 0 {
+			return fmt.Sprintf("an Incus operation is open (%s)", ops[0].Description)
+		}
+		// Last: nothing can keep another distro from starting before the shutdown.
+		if err := onlyAgents(ctx, w.distros); err != nil {
+			return err.Error()
+		}
+		return ""
 	}
 	for _, in := range ins {
 		if !strings.EqualFold(in.Status, "stopped") {
@@ -142,10 +201,6 @@ func (w *wslShutdown) needed(ctx context.Context, now time.Time) string {
 		if _, setup := jobrun.SetupOwner(in.Config); setup.After(now) || jobrun.ThrowawayClaimed(in.Config, now) {
 			return fmt.Sprintf("%s (project %s) is reserved", in.Name, in.Project)
 		}
-	}
-	ops, err := w.inc.OpenOperations(ctx)
-	if err != nil {
-		return "can't list Incus's operations: " + err.Error()
 	}
 	if len(ops) > 0 {
 		return fmt.Sprintf("an Incus operation is open (%s)", ops[0].Description)

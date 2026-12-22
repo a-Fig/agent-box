@@ -11,6 +11,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"strings"
 )
 
@@ -140,10 +141,11 @@ func (c Client) Newest(ctx context.Context) (Release, error) {
 	if api == "" {
 		api = "https://api.github.com"
 	}
-	b, err := c.get(ctx, api+"/repos/"+Repo+"/releases?per_page=50", 8<<20)
+	resp, err := c.doGet(ctx, api+"/repos/"+Repo+"/releases?per_page=50")
 	if err != nil {
 		return Release{}, err
 	}
+	defer resp.Body.Close()
 	var list []struct {
 		TagName string `json:"tag_name"`
 		Draft   bool   `json:"draft"`
@@ -152,7 +154,7 @@ func (c Client) Newest(ctx context.Context) (Release, error) {
 			URL  string `json:"browser_download_url"`
 		} `json:"assets"`
 	}
-	if err := json.Unmarshal(b, &list); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 8<<20)).Decode(&list); err != nil {
 		return Release{}, err
 	}
 	var best Release

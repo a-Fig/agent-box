@@ -14,10 +14,14 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 )
+
+var defaultHTTPClient = &http.Client{Timeout: 2 * time.Minute}
 
 // Repo is where releases are published.
 const Repo = "a-Fig/agent-box"
@@ -84,19 +88,23 @@ func (c Client) release(ctx context.Context, path string) (Release, error) {
 	return rel, nil
 }
 
-// Asset downloads a release's asset and checks it against the release's SHA256SUMS. The sum
-// catches a damaged download; it doesn't prove who built the file.
-func (c Client) Asset(ctx context.Context, rel Release, name string) ([]byte, error) {
-	url, ok := rel.Assets[name]
+// AssetDownloader is optionally implemented by GitHub clients (including Client)
+// that can stream and verify a release asset directly to disk without buffering
+// the whole binary in memory.
+type AssetDownloader interface {
+	DownloadAsset(ctx context.Context, rel Release, name, dstPath string) error
+}
+
+func (c Client) assetSum(ctx context.Context, rel Release, name string) (assetURL, want string, err error) {
+	assetURL, ok := rel.Assets[name]
 	sumsURL, sok := rel.Assets["SHA256SUMS"]
 	if !ok || !sok {
-		return nil, fmt.Errorf("release %s has no %s or no SHA256SUMS", rel.Tag, name)
+		return "", "", fmt.Errorf("release %s has no %s or no SHA256SUMS", rel.Tag, name)
 	}
 	sums, err := c.get(ctx, sumsURL, 1<<20)
 	if err != nil {
-		return nil, err
+		return "", "", err
 	}
-	want := ""
 	sc := bufio.NewScanner(bytes.NewReader(sums))
 	for sc.Scan() { // sha256sum's format: the hash, two spaces (or " *"), the name
 		f := strings.Fields(sc.Text())
@@ -105,7 +113,17 @@ func (c Client) Asset(ctx context.Context, rel Release, name string) ([]byte, er
 		}
 	}
 	if want == "" {
-		return nil, fmt.Errorf("SHA256SUMS of %s doesn't list %s", rel.Tag, name)
+		return "", "", fmt.Errorf("SHA256SUMS of %s doesn't list %s", rel.Tag, name)
+	}
+	return assetURL, want, nil
+}
+
+// Asset downloads a release's asset and checks it against the release's SHA256SUMS. The sum
+// catches a damaged download; it doesn't prove who built the file.
+func (c Client) Asset(ctx context.Context, rel Release, name string) ([]byte, error) {
+	url, want, err := c.assetSum(ctx, rel, name)
+	if err != nil {
+		return nil, err
 	}
 	data, err := c.get(ctx, url, 256<<20)
 	if err != nil {
@@ -117,7 +135,49 @@ func (c Client) Asset(ctx context.Context, rel Release, name string) ([]byte, er
 	return data, nil
 }
 
-func (c Client) get(ctx context.Context, url string, limit int64) ([]byte, error) {
+// DownloadAsset streams a release's asset directly to dstPath while computing its
+// SHA-256 and verifying it against SHA256SUMS. On any error, dstPath is removed.
+func (c Client) DownloadAsset(ctx context.Context, rel Release, name, dstPath string) (err error) {
+	assetURL, want, err := c.assetSum(ctx, rel, name)
+	if err != nil {
+		return err
+	}
+	resp, err := c.doGet(ctx, assetURL)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+
+	f, err := os.OpenFile(dstPath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o755)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if err != nil {
+			os.Remove(dstPath)
+		}
+	}()
+
+	const maxAssetBytes = 256 << 20
+	h := sha256.New()
+	buf := make([]byte, 64<<10)
+	n, err := io.CopyBuffer(io.MultiWriter(f, h), io.LimitReader(resp.Body, maxAssetBytes+1), buf)
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		return err
+	}
+	if n > maxAssetBytes {
+		return fmt.Errorf("GET %s: over %d bytes", assetURL, maxAssetBytes)
+	}
+	if !strings.EqualFold(hex.EncodeToString(h.Sum(nil)), want) {
+		return fmt.Errorf("%s of %s doesn't match SHA256SUMS", name, rel.Tag)
+	}
+	return nil
+}
+
+func (c Client) doGet(ctx context.Context, url string) (*http.Response, error) {
 	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
 	if err != nil {
 		return nil, err
@@ -125,19 +185,29 @@ func (c Client) get(ctx context.Context, url string, limit int64) ([]byte, error
 	req.Header.Set("User-Agent", "agent-box-updater")
 	hc := c.HTTP
 	if hc == nil {
-		hc = http.DefaultClient
+		hc = defaultHTTPClient
 	}
 	resp, err := hc.Do(req)
 	if err != nil {
 		return nil, err
 	}
-	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusNotFound {
+		resp.Body.Close()
 		return nil, fmt.Errorf("GET %s: %w", url, errNotFound)
 	}
 	if resp.StatusCode != 200 {
+		resp.Body.Close()
 		return nil, fmt.Errorf("GET %s: %s", url, resp.Status)
 	}
+	return resp, nil
+}
+
+func (c Client) get(ctx context.Context, url string, limit int64) ([]byte, error) {
+	resp, err := c.doGet(ctx, url)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
 	b, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 	if err == nil && int64(len(b)) > limit {
 		err = fmt.Errorf("GET %s: over %d bytes", url, limit)
