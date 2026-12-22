@@ -907,6 +907,37 @@ def compute_tail(data: bytes, limit: int = TAIL_BYTES) -> str:
     return slice_bytes.decode("utf-8", errors="replace")
 
 
+def read_log_tail(log_file: str | os.PathLike[str]) -> tuple[int, str]:
+    """A log's size and compute_tail of it, reading only its last TAIL_BYTES + 1 bytes.
+
+    The job loop calls this every few seconds, so reading the whole file made each call cost
+    the log's size in RAM and time (a 100 MiB log: 81 ms and 100 MiB a call, 2026-12-20).
+    """
+    try:
+        with open(log_file, "rb") as fh:
+            size = os.fstat(fh.fileno()).st_size
+            # One byte past the tail tells compute_tail the log was cut.
+            want = min(size, TAIL_BYTES + 1)
+            fh.seek(size - want)
+            data = fh.read(want)
+    except FileNotFoundError:
+        return 0, ""
+    return size, compute_tail(data)
+
+
+def read_log_slice(log_file: str | os.PathLike[str], offset: int, limit: int) -> tuple[bytes, int]:
+    """At most `limit` bytes of a log from `offset`, and the log's size then (0 when missing)."""
+    try:
+        with open(log_file, "rb") as fh:
+            size = os.fstat(fh.fileno()).st_size
+            if offset >= size:
+                return b"", size
+            fh.seek(offset)
+            return fh.read(min(limit, size - offset)), size
+    except FileNotFoundError:
+        return b"", 0
+
+
 def build_job_response(
     job: Mapping[str, Any],
     state: Mapping[str, Any],
@@ -948,14 +979,23 @@ def build_log_chunk(
     *,
     paused: bool = False,
     stopped: bool = False,
+    total_bytes: int | None = None,
 ) -> dict[str, Any]:
-    """Build a dash.LogChunk JSON object matching docs/protocol/runner-v1/log-chunk.json."""
+    """Build a dash.LogChunk JSON object matching docs/protocol/runner-v1/log-chunk.json.
+
+    With total_bytes, data is already the slice that starts at offset (read_log_slice) and
+    total_bytes is the whole log's size; without it, data is the whole log.
+    """
     raw = data.encode("utf-8") if isinstance(data, str) else bytes(data)
     if offset < 0:
         raise ValueError("offset must be non-negative")
     clamped_limit = max(1, min(int(limit), MAX_LOG_CHUNK))
-    total = len(raw)
-    chunk = raw[offset : offset + clamped_limit]
+    if total_bytes is None:
+        total = len(raw)
+        chunk = raw[offset : offset + clamped_limit]
+    else:
+        total = int(total_bytes)
+        chunk = raw[:clamped_limit]
     next_offset = offset + len(chunk)
 
     try:
