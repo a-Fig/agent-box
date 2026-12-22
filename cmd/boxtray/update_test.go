@@ -321,13 +321,13 @@ func TestReleaseCutsShortTrayUpdateRead(t *testing.T) {
 	entered, ended := make(chan struct{}), make(chan struct{})
 	var readErr error
 	inc := mode.CLI{Run: func(ctx context.Context, args ...string) ([]byte, error) {
-		if args[len(args)-1] == update.HoldKey {
+		if args[1] == "list" { // incus project list
 			close(entered)
 			<-ctx.Done()
 			readErr = ctx.Err()
 			close(ended)
 		}
-		return nil, nil // an empty channel with no error would allow a stable update
+		return []byte(`[{"name":"agents"}]`), nil // no channel and no error would allow a stable update
 	}}
 	m := mode.New(inc, mode.MyPC)
 	gh := &trayReleases{latest: "v0.4.0"}
@@ -343,7 +343,7 @@ func TestReleaseCutsShortTrayUpdateRead(t *testing.T) {
 	case <-entered:
 	case <-ctx.Done():
 		<-updateDone
-		t.Fatal("update never started reading the hold")
+		t.Fatal("update never started reading its setting")
 	}
 	if !m.BeginRelease(ctx) {
 		t.Fatal("could not begin Release memory")
@@ -352,10 +352,10 @@ func TestReleaseCutsShortTrayUpdateRead(t *testing.T) {
 	select {
 	case <-ended:
 		if readErr != context.Canceled {
-			t.Errorf("hold read ended with %v, want cancellation from Release memory", readErr)
+			t.Errorf("the read ended with %v, want cancellation from Release memory", readErr)
 		}
 	default:
-		t.Error("Release memory did not wait for the hold read")
+		t.Error("Release memory did not wait for the read")
 	}
 	<-updateDone
 	if gh.asks != 0 || *restarts != 0 {
