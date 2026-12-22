@@ -168,6 +168,11 @@ func TestUpdateByHandPinsAnOlderRelease(t *testing.T) {
 	if err := r.Install(ctx, "v0.3.0"); err != nil {
 		t.Fatal(err)
 	}
+	// The fake releases are the same size, and Windows can give two quick writes the same time, so
+	// look could miss the change. Real installs are minutes apart.
+	if err := os.Chtimes(r.Exe, time.Time{}, time.Now().Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
 	r.look(ctx)
 	if r.at() != "v0.3.0" || r.restarts != 1 {
 		t.Fatalf("%s on disk, %d restarts", r.at(), r.restarts)
