@@ -86,6 +86,8 @@ type pickRequest struct {
 	Wake bool
 	// User is a run as the box's ubuntu user: it queues only on a boxd that carries that (#521).
 	User bool
+	// cloudPause, when non-nil, carries a live cloudPauseReason already fetched from GET /v1/fleet.
+	cloudPause *string
 }
 
 // fleetCandidate holds typed probe facts for one host. Callers populate these

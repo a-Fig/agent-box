@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -108,6 +109,27 @@ func (a *App) listJobs(ctx context.Context, box string) ([]JobInfo, error) {
 		return nil, err
 	}
 
+	var stateFiles map[string]struct{}
+	if a.StateDir != "" {
+		if entries, err := os.ReadDir(a.StateDir); err == nil {
+			stateFiles = make(map[string]struct{}, len(entries))
+			for _, e := range entries {
+				stateFiles[e.Name()] = struct{}{}
+			}
+		}
+	}
+	hasRecord := func(job string) bool {
+		if a.StateDir == "" {
+			return false
+		}
+		if stateFiles != nil {
+			_, okJ := stateFiles[job+".json"]
+			_, okR := stateFiles[job+".result"]
+			return okJ || okR
+		}
+		return a.hasJobRecord(job)
+	}
+
 	var jobs []JobInfo
 	var failures []error
 	for _, result := range lists {
@@ -136,7 +158,7 @@ func (a *App) listJobs(ctx context.Context, box string) ([]JobInfo, error) {
 				}
 				// Keep legacy IDs only when there is no qualified record.
 				legacy := host.Kind == "" && hostKey(host) == defaultKey &&
-					a.hasJobRecord(id.Bare) && !a.hasJobRecord(id.ID)
+					hasRecord(id.Bare) && !hasRecord(id.ID)
 				if !legacy {
 					job.Job = id.ID
 				}

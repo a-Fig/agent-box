@@ -16,10 +16,11 @@ import (
 
 // repo is the local git worktree a run starts from.
 type repo struct {
-	Top       string // worktree root
-	Name      string // box-safe name: the origin repo's name, else the folder's
-	Origin    string // credential-free origin URL for display/metadata, or "" when none
-	OriginKey string // SHA-256 identity hash derived from raw origin + Top, or "" when none
+	Top           string // worktree root
+	Name          string // box-safe name: the origin repo's name, else the folder's
+	Origin        string // credential-free origin URL for display/metadata, or "" when none
+	OriginKey     string // SHA-256 identity hash derived from raw origin + Top, or "" when none
+	originChecked bool   // true when openRepo already queried origin
 }
 
 func git(ctx context.Context, r Runner, dir string, env []string, args ...string) (string, error) {
@@ -54,7 +55,7 @@ func openRepo(ctx context.Context, r Runner, dir string) (repo, error) {
 			base = name
 		}
 	}
-	return repo{Top: top, Name: boxName(strings.TrimSuffix(base, ".git")), Origin: origin, OriginKey: originKey}, nil
+	return repo{Top: top, Name: boxName(strings.TrimSuffix(base, ".git")), Origin: origin, OriginKey: originKey, originChecked: true}, nil
 }
 
 // originBaseName extracts the repo folder segment from a credential-free origin
@@ -122,24 +123,44 @@ func snapshot(ctx context.Context, r Runner, top, id string) (_ worktreeSnapshot
 		}
 	}()
 
-	// Copy the real index's entries so files tracked with git add -f stay
-	// tracked. Rebuilding the index drops its flags and stale stat cache.
+	// Copy the real index file (preserving mtime for racy-git checks) so
+	// git add -A reuses its stat cache instead of rehashing every tracked file.
+	// Clear any assume-unchanged / skip-worktree flags in the copy; fall back
+	// to rebuilding from ls-files --stage when the index cannot be copied.
 	index := filepath.Join(tmp, "index")
-	entries, err := runGit(ctx, r, Cmd{Args: []string{"ls-files", "--stage", "-z"}, Dir: top})
-	if err != nil {
-		return worktreeSnapshot{}, err
-	}
-	head, _ := git(ctx, r, top, nil, "rev-parse", "-q", "--verify", "HEAD^{commit}")
 	env := []string{
 		"GIT_INDEX_FILE=" + index,
 		"GIT_AUTHOR_NAME=box", "GIT_AUTHOR_EMAIL=box@agent-box",
 		"GIT_COMMITTER_NAME=box", "GIT_COMMITTER_EMAIL=box@agent-box",
 	}
-	if entries != "" {
-		if _, err := runGit(ctx, r, Cmd{Args: []string{"update-index", "-z", "--index-info"}, Dir: top, Env: env, Stdin: strings.NewReader(entries)}); err != nil {
-			return worktreeSnapshot{}, err
+	copiedIndex := false
+	if idxPath, ierr := git(ctx, r, top, nil, "rev-parse", "--git-path", "index"); ierr == nil && idxPath != "" {
+		if !filepath.IsAbs(idxPath) {
+			idxPath = filepath.Join(top, idxPath)
+		}
+		if fi, serr := os.Stat(idxPath); serr == nil && fi.Mode().IsRegular() {
+			if raw, rerr := os.ReadFile(idxPath); rerr == nil && os.WriteFile(index, raw, 0o600) == nil {
+				_ = os.Chtimes(index, fi.ModTime(), fi.ModTime())
+				if clearIndexFlags(ctx, r, top, env) == nil {
+					copiedIndex = true
+				} else {
+					os.Remove(index)
+				}
+			}
 		}
 	}
+	if !copiedIndex {
+		entries, err := runGit(ctx, r, Cmd{Args: []string{"ls-files", "--stage", "-z"}, Dir: top})
+		if err != nil {
+			return worktreeSnapshot{}, err
+		}
+		if entries != "" {
+			if _, err := runGit(ctx, r, Cmd{Args: []string{"update-index", "-z", "--index-info"}, Dir: top, Env: env, Stdin: strings.NewReader(entries)}); err != nil {
+				return worktreeSnapshot{}, err
+			}
+		}
+	}
+	head, _ := git(ctx, r, top, nil, "rev-parse", "-q", "--verify", "HEAD^{commit}")
 	if _, err := git(ctx, r, top, env, "add", "-A"); err != nil {
 		return worktreeSnapshot{}, err
 	}
@@ -148,14 +169,27 @@ func snapshot(ctx context.Context, r Runner, top, id string) (_ worktreeSnapshot
 		return worktreeSnapshot{}, err
 	}
 	sourceHead := head
-	if current, _ := git(ctx, r, top, nil, "rev-parse", "-q", "--verify", "HEAD^{commit}"); current != head {
-		sourceHead = "" // a concurrent checkout makes the comparison ambiguous
+	var shallow, headTree string
+	if head != "" {
+		if out, rerr := git(ctx, r, top, nil, "rev-parse", "--is-shallow-repository", "HEAD^{commit}", "HEAD^{tree}"); rerr == nil {
+			if lines := strings.Split(out, "\n"); len(lines) == 3 {
+				shallow = strings.TrimSpace(lines[0])
+				if strings.TrimSpace(lines[1]) != head {
+					sourceHead = "" // a concurrent checkout makes the comparison ambiguous
+				} else {
+					headTree = strings.TrimSpace(lines[2])
+				}
+			}
+		} else {
+			sourceHead = ""
+			shallow, _ = git(ctx, r, top, nil, "rev-parse", "--is-shallow-repository")
+		}
 	}
 	args := []string{"commit-tree", tree, "-m", "box snapshot " + id}
 	// A shallow clone lacks the history below its cut, so a bundle of it
 	// can't be fetched elsewhere: snapshot it without history.
 	base := ""
-	if shallow, _ := git(ctx, r, top, nil, "rev-parse", "--is-shallow-repository"); head != "" && shallow != "true" {
+	if head != "" && shallow != "true" {
 		args = append(args, "-p", head)
 		base = head
 	}
@@ -164,11 +198,9 @@ func snapshot(ctx context.Context, r Runner, top, id string) (_ worktreeSnapshot
 		return worktreeSnapshot{}, err
 	}
 	source := &dash.SourceRevision{Commit: sourceHead, SnapshotCommit: commit}
-	if sourceHead != "" {
-		if headTree, err := git(ctx, r, top, nil, "rev-parse", "--verify", sourceHead+"^{tree}"); err == nil {
-			dirty := tree != headTree
-			source.Dirty = &dirty
-		}
+	if sourceHead != "" && headTree != "" {
+		dirty := tree != headTree
+		source.Dirty = &dirty
 	}
 
 	// git bundle needs a ref; keep it only as long as the bundle takes.
@@ -178,7 +210,8 @@ func snapshot(ctx context.Context, r Runner, top, id string) (_ worktreeSnapshot
 	}
 	defer git(context.WithoutCancel(ctx), r, top, nil, "update-ref", "-d", ref)
 	bundle := filepath.Join(tmp, id+".bundle")
-	if _, err := git(ctx, r, top, nil, "bundle", "create", "-q", bundle, ref); err != nil {
+	bundleEnv := []string{"GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=pack.compression", "GIT_CONFIG_VALUE_0=1"}
+	if _, err := git(ctx, r, top, bundleEnv, "bundle", "create", "-q", bundle, ref); err != nil {
 		return worktreeSnapshot{}, err
 	}
 	return worktreeSnapshot{bundle: bundle, top: top, id: id, commit: commit, base: base, source: source, took: time.Since(began)}, nil
@@ -213,4 +246,31 @@ func (a *App) smallerBundle(ctx context.Context, box, repo string, snap worktree
 		return snap.bundle
 	}
 	return inc
+}
+
+var errIndexFlagged = fmt.Errorf("index has assume-unchanged or skip-worktree entries")
+
+// clearIndexFlags checks for assume-unchanged or skip-worktree bits in the
+// temporary index; when any are present, returning an error falls back to
+// rebuilding the index from ls-files --stage so every flagged file is rehashed.
+func clearIndexFlags(ctx context.Context, r Runner, top string, env []string) error {
+	out, err := runGit(ctx, r, Cmd{Args: []string{"ls-files", "-v", "-z"}, Dir: top, Env: env})
+	if err != nil {
+		return err
+	}
+	for len(out) > 0 {
+		var rec string
+		if i := strings.IndexByte(out, 0); i >= 0 {
+			rec, out = out[:i], out[i+1:]
+		} else {
+			rec, out = out, ""
+		}
+		if len(rec) > 2 && rec[1] == ' ' {
+			tag := rec[0]
+			if tag == 'S' || (tag >= 'a' && tag <= 'z') {
+				return errIndexFlagged
+			}
+		}
+	}
+	return nil
 }

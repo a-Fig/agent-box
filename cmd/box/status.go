@@ -79,6 +79,7 @@ type hostProbeOpts struct {
 	gpuRequest    bool
 	exceptGPU     string
 	strictCaps    bool
+	skipRepoJobs  bool
 }
 
 // hostStatusProbe holds the typed facts gathered from one Incus host so Status
@@ -174,7 +175,7 @@ func (a *App) probeHostStatus(ctx context.Context, opts hostProbeOpts) hostStatu
 		now := a.Now()
 		ended = a.endedJobs(guestCtx, insts, func(in instance) bool { return keptThrowawayConfig(in, now) || idleRepoConfig(in, now) })
 	})
-	if repoBox != nil && repoBox.Status == "Running" {
+	if !opts.skipRepoJobs && repoBox != nil && repoBox.Status == "Running" {
 		wg.Go(func() { repoJobs, repoJobsErr = a.boxJobs(guestCtx, repoBox.Name) })
 	}
 	wg.Wait()

@@ -52,8 +52,8 @@ type JobInfo struct {
 // state and exit code ("-" unless done). A log with no PID file for over a
 // minute means the start failed.
 const jobStateFn = `jobstate() {
-  if [ -f "$1.exit" ]; then echo "done $(cat "$1.exit")"
-  elif alive "$(cat "$1.pid" 2>/dev/null)" "$1"; then echo "running -"
+  if [ -f "$1.exit" ]; then echo "done $(<"$1.exit")"
+  elif [ -f "$1.pid" ] && alive "$(<"$1.pid")" "$1"; then echo "running -"
   elif [ -f "$1.pid" ] || [ -n "$(find "$1.log" -mmin +1 2>/dev/null)" ]; then echo "died -"
   else echo "starting -"
   fi
@@ -62,12 +62,20 @@ const jobStateFn = `jobstate() {
 
 // jobsScript prints "JOB STATE CODE LOGBYTES" for every job in a box.
 func jobsScript() string {
-	return "# jobs\n" + aliveFn + jobStateFn + fmt.Sprintf(`cd %s/.box 2>/dev/null || exit 0
-for l in *.log; do
-  [ -e "$l" ] || continue
+	return "# jobs\n" + aliveFn + fmt.Sprintf(`cd %s/.box 2>/dev/null || exit 0
+shopt -s nullglob
+logs=(*.log)
+[ ${#logs[@]} -eq 0 ] && exit 0
+now=$(printf '%%(%%s)T' -1)
+while read -r sz mt l; do
   j=${l%%.log}
-  echo "$j $(jobstate "$j") $(( $(wc -c < "$l") ))"
-done
+  if [ -f "$j.exit" ]; then st="done $(<"$j.exit")"
+  elif [ -f "$j.pid" ] && alive "$(<"$j.pid")" "$j"; then st="running -"
+  elif [ -f "$j.pid" ] || [ $((now - mt)) -ge 60 ]; then st="died -"
+  else st="starting -"
+  fi
+  echo "$j $st $sz"
+done < <(stat -c '%%s %%Y %%n' -- "${logs[@]}")
 exit 0
 `, workRoot)
 }
@@ -698,17 +706,7 @@ func (a *App) publishPull(staging, remote, name, local, dest string) (string, er
 	if len(dropped) > 0 {
 		a.warn("box: warning: dropped links and special files: " + strings.Join(dropped, " "))
 	}
-	// Reserve a directory name before copying it. CopyFS alone would merge
-	// into an existing directory. For files it already uses exclusive creation.
-	if !entries[0].IsDir() {
-		err = os.CopyFS(local, os.DirFS(staging))
-	} else if err = os.Mkdir(dest, 0o755); err == nil {
-		err = os.CopyFS(dest, os.DirFS(got))
-		if err != nil {
-			err = errors.Join(err, os.RemoveAll(dest))
-		}
-	}
-	if err != nil {
+	if err := publishPulled(staging, got, local, dest, entries[0].IsDir()); err != nil {
 		return "", err
 	}
 	return dest, nil
@@ -828,4 +826,35 @@ func extractKept(r io.Reader, rel, staging string) (top []string, matched bool, 
 		}
 		matched = true
 	}
+}
+
+// publishPulled moves a verified staged file or directory into dest without
+// overwriting an existing entry, avoiding a full-file copy when on the same
+// filesystem.
+func publishPulled(staging, got, local, dest string, isDir bool) error {
+	if !isDir {
+		err := os.Link(got, dest)
+		if err == nil {
+			return nil
+		}
+		if errors.Is(err, os.ErrExist) {
+			return err
+		}
+		return os.CopyFS(local, os.DirFS(staging))
+	}
+	if _, err := os.Lstat(dest); err == nil {
+		return fmt.Errorf("%s already exists; remove it or pull into another directory", dest)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if err := os.Rename(got, dest); err == nil {
+		return nil
+	}
+	if err := os.Mkdir(dest, 0o755); err != nil {
+		return err
+	}
+	if err := os.CopyFS(dest, os.DirFS(got)); err != nil {
+		return errors.Join(err, os.RemoveAll(dest))
+	}
+	return nil
 }

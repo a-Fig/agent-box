@@ -12,15 +12,68 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/a-Fig/agent-box/internal/desktop"
 )
 
+type dashURLCall struct {
+	done chan struct{}
+	url  string
+	err  error
+}
+
+type dashURLCache struct {
+	mu       sync.Mutex
+	urls     map[string]string
+	inflight map[string]*dashURLCall
+}
+
 // DashURL is the dashboard's address: https://<host>/ of the pc remote. Incus listens on 8443
 // there; Tailscale serve puts boxd on 443 of the same name (docs/ui.md). The name comes from the
 // remote, never from here: the repo is public.
 func (a *App) DashURL(ctx context.Context) (string, error) {
+	if a.dashCache == nil {
+		return a.lookupDashURL(ctx)
+	}
+	a.dashCache.mu.Lock()
+	if u, ok := a.dashCache.urls[a.Remote]; ok {
+		a.dashCache.mu.Unlock()
+		return u, nil
+	}
+	if call, ok := a.dashCache.inflight[a.Remote]; ok {
+		a.dashCache.mu.Unlock()
+		select {
+		case <-call.done:
+			return call.url, call.err
+		case <-ctx.Done():
+			return "", ctx.Err()
+		}
+	}
+	call := &dashURLCall{done: make(chan struct{})}
+	if a.dashCache.inflight == nil {
+		a.dashCache.inflight = map[string]*dashURLCall{}
+	}
+	a.dashCache.inflight[a.Remote] = call
+	a.dashCache.mu.Unlock()
+
+	u, err := a.lookupDashURL(ctx)
+	a.dashCache.mu.Lock()
+	if err == nil {
+		if a.dashCache.urls == nil {
+			a.dashCache.urls = map[string]string{}
+		}
+		a.dashCache.urls[a.Remote] = u
+	}
+	delete(a.dashCache.inflight, a.Remote)
+	call.url, call.err = u, err
+	close(call.done)
+	a.dashCache.mu.Unlock()
+	return u, err
+}
+
+func (a *App) lookupDashURL(ctx context.Context) (string, error) {
 	res, err := a.incus(ctx, Cmd{Args: []string{"remote", "list", "--format", "json"}})
 	if err != nil {
 		return "", err
