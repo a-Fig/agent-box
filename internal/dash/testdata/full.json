@@ -24,6 +24,7 @@
           "disk": 107374182400
         },
         "room": {
+          "mini": 0,
           "small": 0,
           "medium": 0,
           "large": 0,
@@ -42,6 +43,13 @@
         },
         "config": {
           "sizes": [
+            {
+              "name": "mini",
+              "cpus": 1,
+              "memory": 1073741824,
+              "disk": 19327352832,
+              "gpu": false
+            },
             {
               "name": "small",
               "cpus": 2,
@@ -3677,10 +3685,10 @@
         "memP90": 24,
         "memFull": 0,
         "oom": 0,
-        "smaller": "",
-        "cpuFits": 0,
-        "memFits": 0,
-        "memKnown": 0
+        "smaller": "mini",
+        "cpuFits": 1,
+        "memFits": 1,
+        "memKnown": 1
       },
       {
         "size": "medium",
@@ -4303,10 +4311,10 @@
         "memP90": 24,
         "memFull": 0,
         "oom": 0,
-        "smaller": "",
-        "cpuFits": 0,
-        "memFits": 0,
-        "memKnown": 0
+        "smaller": "mini",
+        "cpuFits": 1,
+        "memFits": 1,
+        "memKnown": 1
       },
       {
         "size": "medium",
@@ -5550,10 +5558,10 @@
         "memP90": 24,
         "memFull": 0,
         "oom": 0,
-        "smaller": "",
-        "cpuFits": 0,
-        "memFits": 0,
-        "memKnown": 0
+        "smaller": "mini",
+        "cpuFits": 1,
+        "memFits": 1,
+        "memKnown": 1
       },
       {
         "size": "medium",

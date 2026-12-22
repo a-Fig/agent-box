@@ -19,7 +19,7 @@ func TestCapacityRefusalRefreshesTheSelectedHost(t *testing.T) {
 		{name: "CLI no queue", memory: "3GiB", want: "small", cli: true},
 		{name: "MCP no queue", memory: "5GiB", want: "medium"},
 		{name: "MCP queued", memory: "3GiB", want: "small", queue: true},
-		{name: "no smaller size fits", memory: "1GiB"},
+		{name: "no smaller size fits", memory: "512MiB"},
 		{name: "failed capacity refresh", memory: "unreadable"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

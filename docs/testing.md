@@ -232,7 +232,7 @@ incus --project agents config get "pc:$small" limits.memory     # 2GiB
 incus --project agents config device get "pc:$small" root size  # 18GiB
 Start-Sleep 10
 incus --project agents config get "pc:$small" limits.cpu        # 2, in either mode
-& $box status   # "room for:" counts the small box. Shared (12GiB): 1 large, or 2 medium, or 5 small at most
+& $box status   # "room for:" counts the small box. Shared (12GiB): 1 large, or 2 medium, or 5 small, or 9 mini at most
 & $box new --size large
 & $box new --size large   # in Shared, with 2GiB + 8GiB used, the second large is refused: exit 75, "no room"
 if ($LASTEXITCODE -ne 75) { throw 'Expected exit 75 for a launch over the memory cap' }

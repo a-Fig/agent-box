@@ -26,6 +26,6 @@ Owner commands (dashboard controls): `box help advanced`.
 
 **Never put secrets in `env`** (`*TOKEN*`, `*SECRET*`, `*KEY*`, `*PASSWORD*` refused).
 
-**Sizes** (`size`): small, medium (default), large. **GPU**: `gpu: true` (one at a time; My PC stops it).
+**Sizes** (`size`): mini, small, medium (default), large. **GPU**: `gpu: true` (one at a time; My PC stops it).
 
-Toolchain: Ubuntu 24.04, Go 1.27.3, Node LTS, uv, JDK 17, Android SDK 34/35 (lazy), gh, git, build-essential, Chromium libraries (Puppeteer: `--no-sandbox`), Playwright (`npx playwright install chromium`; cached), Docker with compose: run compose, Testcontainers and `docker build` here, not locally.
+Toolchain: Ubuntu 24.04, Go 1.27.3, Node LTS, uv, JDK 17, Android SDK 34/35 (lazy), gh, git, build-essential, Chromium libraries (Puppeteer: `--no-sandbox`), Playwright (`npx playwright install chromium`; cached), Docker: run compose, Testcontainers and `docker build` here, not locally.

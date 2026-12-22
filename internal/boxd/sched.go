@@ -405,6 +405,8 @@ func (w *Watcher) roomFor(it *queued, byName map[string]Instance, room dash.Room
 	sz := it.sizeOf()
 	var fits int
 	switch sz.Name {
+	case "mini":
+		fits = room.Mini
 	case "small":
 		fits = room.Small
 	case "medium":

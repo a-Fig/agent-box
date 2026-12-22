@@ -49,6 +49,7 @@ The table lives in `internal/mode/size.go`; `box`, the tray and `box help` read 
 
 | size | CPUs | RAM | root disk |
 |---|---|---|---|
+| mini | 1 | 1GiB | 18GiB |
 | small | 2 | 2GiB | 18GiB |
 | medium (default) | 4 | 4GiB | 30GiB |
 | large | 8 | 8GiB | 40GiB |
@@ -58,7 +59,7 @@ A box is the same size in every mode (Tyler, 2026-12-11, #597): an agent that as
 
 - `box` launches every box with `user.box.size`, `limits.cpu`, `limits.memory` and a root disk `size` on the instance, so no extra profiles are needed. A box without the key (one launched before sizes, or by hand) is medium. Boxes are never resized.
 - The tray puts each box's `limits.cpu` back to its size's on every tick. An agent could rewrite `user.box.size` on its own box to get more CPUs; memory stays as launched, and the project caps still bound the total.
-- Incus counts configured allocations for all boxes, including stopped boxes. With Full's 24 CPUs and 24GiB the project fits ten small boxes (the instance cap; CPUs and memory would allow twelve), six medium, or three large; Shared's 12 CPUs and 12GiB fit half that. The CPU and memory budgets agree on purpose, so neither runs out long before the other. Small boxes allocate the most disk per GiB of RAM, so ten small root disks plus the 30GiB cache (210GiB) is the most the caps allow, and `limits.disk` is 210GiB.
+- Incus counts configured allocations for all boxes, including stopped boxes. With Full's 24 CPUs and 24GiB the project fits ten mini or ten small boxes (the instance cap; CPUs and memory would allow 24 mini or twelve small), six medium, or three large; Shared's 12 CPUs and 12GiB fit ten mini, six small, three medium or one large. The CPU and memory budgets agree on purpose, so neither runs out long before the other. Mini and small boxes share the smallest root disk, 18GiB, so ten of them plus the 30GiB cache (210GiB) is the most the caps allow, and `limits.disk` is 210GiB.
 - The disk cap is above the btrfs pool's 200GiB on purpose (2026-11-24). Both are allocations, and real use was 3.5GiB: boxes are clones of `agent-base` and write little. What really bounds the disk is the free space on C:, where the distro's sparse VHDX lives (190GB free that day); a pool that grows past that fills C: first, so a bigger pool would buy nothing.
 - `box status` works out what fits now from the caps minus the existing boxes' CPUs, memory and count, and the disk Incus reports in `incus project info`. A size fits if it fits as things are, or once reclaimable GPU boxes (below) are deleted; in that case the CPU and memory caps are the ones the tray will set for the boxes left, max(the mode's budget, what they hold), not today's. A `box run` that Incus refuses for project limits waits in the PC's queue, like one in My PC ([queue.md](queue.md)); `--no-queue` and `box new` exit 75.
 

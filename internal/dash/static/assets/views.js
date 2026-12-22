@@ -404,7 +404,7 @@ function newBoxDialog() {
   const sizeAbout = h("span", { class: "row-description" });
   const sizes = seg(
     "Size",
-    [["small", "Small"], ["medium", "Medium"], ["large", "Large"], ...(gpu ? [["gpu", "GPU"]] : [])],
+    [["mini", "Mini"], ["small", "Small"], ["medium", "Medium"], ["large", "Large"], ...(gpu ? [["gpu", "GPU"]] : [])],
     (id) => pickSize(id),
   );
   const pickSize = (id) => {
@@ -654,6 +654,7 @@ function machineCard(m, linked = false) {
   const n = (x) => String(x);
   const r = m.room || {};
   const fits = [
+    ["mini", r.mini ?? 0], // a boxd from before mini (#606) sends none
     ["small", r.small],
     ["medium", r.medium],
     ["large", r.large],

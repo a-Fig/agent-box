@@ -299,7 +299,7 @@ the distro already runs, else `starting` (202). The caller then reads `/v1/state
 `ready` or `failed`. The waker reads the machine afresh first, so the answer can take a few
 seconds on a busy machine.
 
-- `?size=small|medium|large` is the box the run wants; without it, medium. When that box
+- `?size=mini|small|medium|large` is the box the run wants; without it, medium. When that box
   doesn't fit in what the machine has free, the answer is 409 with the reason and nothing is
   started ([What a run may take](#what-a-run-may-take)). A start that follows an idle shutdown
   is checked again once the distro is down.

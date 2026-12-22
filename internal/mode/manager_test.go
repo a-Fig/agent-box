@@ -727,6 +727,7 @@ func TestCPUsFollowEachBoxSize(t *testing.T) {
 
 func TestSizeTable(t *testing.T) {
 	want := map[string][3]string{
+		"mini":   {"1", "1GiB", "18GiB"},
 		"small":  {"2", "2GiB", "18GiB"},
 		"medium": {"4", "4GiB", "30GiB"},
 		"large":  {"8", "8GiB", "40GiB"},

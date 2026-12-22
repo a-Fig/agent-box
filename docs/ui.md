@@ -561,8 +561,8 @@ controller, which counts the minute from when it queued the control, is the one 
 
 - **`Machine`:** `{id, name, reachable, mode, modeRequested: {mode, at, by} | null,
   trayLastSeen, enforcer: tray|headless|"", caps: {cpu,
-  memory, instances, disk}, allocated: {cpu, memory, instances, disk}, room: {small, medium, large,
-  gpu}, wslMemory, boxd: Version | null, tray: Version | null, host: HostUsage | null}`.
+  memory, instances, disk}, allocated: {cpu, memory, instances, disk}, room: {mini, small, medium,
+  large, gpu}, wslMemory, boxd: Version | null, tray: Version | null, host: HostUsage | null}`.
   `HostUsage` is `{at, cpus, cpuPct, memTotal, memUsed, gpu: {name, memTotal, memUsed, pct} | absent}`:
   the whole machine as Windows sees it, which boxd can't from inside WSL. The active enforcer reads
   it (memory and CPU from Windows, the GPU from `nvidia-smi`) and writes it with its heartbeat to

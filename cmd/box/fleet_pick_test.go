@@ -22,19 +22,24 @@ func pickTestSize(t *testing.T, name string) mode.Size {
 
 func testSizes(small, medium, large, gpu int) []SizeRoom {
 	return []SizeRoom{
-		{Size: mode.Sizes[0], Fits: small},
-		{Size: mode.Sizes[1], Fits: medium},
-		{Size: mode.Sizes[2], Fits: large},
-		{Size: mode.Sizes[3], Fits: gpu},
+		{Size: testSize("small"), Fits: small},
+		{Size: testSize("medium"), Fits: medium},
+		{Size: testSize("large"), Fits: large},
+		{Size: testSize(mode.GPUSize), Fits: gpu},
 	}
 }
 
 func testCPUSizes(small, medium, large int) []SizeRoom {
 	return []SizeRoom{
-		{Size: mode.Sizes[0], Fits: small},
-		{Size: mode.Sizes[1], Fits: medium},
-		{Size: mode.Sizes[2], Fits: large},
+		{Size: testSize("small"), Fits: small},
+		{Size: testSize("medium"), Fits: medium},
+		{Size: testSize("large"), Fits: large},
 	}
+}
+
+func testSize(name string) mode.Size {
+	sz, _ := mode.LookupSize(name)
+	return sz
 }
 
 func readyHost(name, remote, project string) fleetCandidate {

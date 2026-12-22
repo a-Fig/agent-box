@@ -115,9 +115,9 @@ func TestStatus(t *testing.T) {
 		"repo box frozen": {&fakePC{mode: "shared", project: limits, insts: []instance{{Name: "my-repo", Status: "Frozen"}}},
 			"unavailable: this repo's box my-repo is frozen", false},
 		"room": {&fakePC{mode: "shared", project: limits, insts: []instance{{Name: "other", Status: "Running"}}},
-			"available: room for 1 large, or 2 medium, or 4 small", true},
+			"available: room for 1 large, or 2 medium, or 4 small, or 5 mini", true},
 		"disk binds": {&fakePC{mode: "shared", project: diskFull},
-			"available: room for 1 large, or 1 medium, or 2 small", true},
+			"available: room for 1 large, or 1 medium, or 2 small, or 2 mini", true},
 		"memory full": {&fakePC{mode: "full", project: limits, insts: []instance{{Name: "a", Config: large}, {Name: "b"}}},
 			"busy: no room for another box (memory: 12GiB of 12GiB allocated): box run, or box_run with push, would wait in the PC's queue", false},
 		"full slots": {&fakePC{mode: "full", project: three, insts: []instance{{Name: "a"}, {Name: "b"}, {Name: "c"}}},
@@ -127,7 +127,7 @@ func TestStatus(t *testing.T) {
 			jobs:  map[string]string{"my-repo": "my-repo.20261123-110000-beef running - 10\nmy-repo.20261123-100000-0001 done 0 5\n"}},
 			"available: this repo's box my-repo (medium: 4 CPUs/4GiB) is running, 1 job(s) running there (runs take turns); no room for more boxes (box slots: 3 of 3)", true},
 		"large repo box": {&fakePC{mode: "shared", project: limits, insts: []instance{{Name: "my-repo", Status: "Stopped", Config: large}}},
-			"available: this repo's box my-repo (large: 8 CPUs/8GiB) is stopped; room for 1 medium, or 2 small more", true},
+			"available: this repo's box my-repo (large: 8 CPUs/8GiB) is stopped; room for 1 medium, or 2 small, or 4 mini more", true},
 		"no mode": {&fakePC{project: map[string]string{}}, "available: medium: 4 CPUs/4GiB (mode unknown: the tray hasn't set it)", true},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -138,13 +138,13 @@ func TestStatus(t *testing.T) {
 				t.Errorf("advice = %q, %v\nwant %q, %v", s.Advice, s.Available, tc.advice, tc.ok)
 			}
 			if name == "repo box" {
-				if s.RepoBox == nil || s.RepoBox.Size != "medium" || len(s.RepoBox.Running) != 1 || s.RepoBox.Running[0].Job != "my-repo.20261123-110000-beef" || s.SlotsFree != 0 || s.Sizes[2].CPUs != 8 || s.Sizes[2].Fits != 0 {
+				if s.RepoBox == nil || s.RepoBox.Size != "medium" || len(s.RepoBox.Running) != 1 || s.RepoBox.Running[0].Job != "my-repo.20261123-110000-beef" || s.SlotsFree != 0 || s.Sizes[3].CPUs != 8 || s.Sizes[3].Fits != 0 {
 					t.Errorf("report = %+v, repo box %+v", s, s.RepoBox)
 				}
 				var b bytes.Buffer
 				writeStatus(&b, s)
 				want := "mode: full\nboxes: 3 of 3 (0 free)\nroom for: none (box slots: 3 of 3)\n" +
-					"sizes: small 2 CPUs/2GiB/18GiB disk, medium 4 CPUs/4GiB/30GiB disk, large 8 CPUs/8GiB/40GiB disk (default medium)\n" +
+					"sizes: mini 1 CPU/1GiB/18GiB disk, small 2 CPUs/2GiB/18GiB disk, medium 4 CPUs/4GiB/30GiB disk, large 8 CPUs/8GiB/40GiB disk (default medium)\n" +
 					"gpu: free, but no room for a gpu box now\n" +
 					"repo box: my-repo, medium, Running"
 				if !strings.Contains(b.String(), want) {
@@ -1269,10 +1269,10 @@ func TestMCPAgentTools(t *testing.T) {
 		got[r.ID] = r
 	}
 	first := func(id int) string { l, _, _ := strings.Cut(got[id].Result.Content[0].Text, "\n"); return l }
-	if l := first(1); l != "available: this repo's box my-repo (medium: 4 CPUs/4GiB) is running, 1 job(s) running there (runs take turns); room for 2 large, or 2 medium, or 2 small more" {
+	if l := first(1); l != "available: this repo's box my-repo (medium: 4 CPUs/4GiB) is running, 1 job(s) running there (runs take turns); room for 2 large, or 2 medium, or 2 small, or 2 mini more" {
 		t.Errorf("box_status first line = %q", l)
 	}
-	if s := got[1].Result.Structured; s["slotsFree"] != 2.0 || s["mode"] != "shared" || s["room"] != "2 large, or 2 medium, or 2 small" {
+	if s := got[1].Result.Structured; s["slotsFree"] != 2.0 || s["mode"] != "shared" || s["room"] != "2 large, or 2 medium, or 2 small, or 2 mini" {
 		t.Errorf("box_status structured = %v", s)
 	}
 	if _, exists := got[1].Result.Structured["hosts"]; exists {

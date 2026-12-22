@@ -63,6 +63,7 @@ type Resources struct {
 
 // Room is how many boxes of each size fit now; GPU is 0 or 1.
 type Room struct {
+	Mini   int `json:"mini"`
 	Small  int `json:"small"`
 	Medium int `json:"medium"`
 	Large  int `json:"large"`

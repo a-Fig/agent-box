@@ -114,7 +114,7 @@ var tools = []tool{
 
 // sizeArg is the size property of box_new and box_run.
 var sizeArg = map[string]any{"type": "string", "enum": sizeEnum(),
-	"description": "small (quick unit tests), medium (default), large (big Gradle/Android builds, memory-hungry suites), gpu. A repo box of another size isn't resized; the run gets a throwaway."}
+	"description": "mini (1 CPU: a lint, one test package), small (quick unit tests), medium (default), large (big Gradle/Android builds, memory-hungry suites), gpu. A repo box of another size isn't resized; the run gets a throwaway."}
 
 // gpuArg is the gpu property of box_new and box_run.
 var gpuArg = map[string]any{"type": "boolean",

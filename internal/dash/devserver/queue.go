@@ -105,7 +105,7 @@ func (s *server) fits(j *dash.Job) bool {
 		return s.sc.State.Boxes[i].State == dash.BoxRunning && !s.busy(j.Box)
 	}
 	m := s.machine()
-	room := map[string]int{"small": m.Room.Small, "medium": m.Room.Medium, "large": m.Room.Large, "gpu": m.Room.GPU}
+	room := map[string]int{"mini": m.Room.Mini, "small": m.Room.Small, "medium": m.Room.Medium, "large": m.Room.Large, "gpu": m.Room.GPU}
 	return room[j.Size] > 0
 }
 

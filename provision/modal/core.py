@@ -98,14 +98,15 @@ class SizeSpec:
         return self.mem_gib * 1024
 
 
-# Mirrors internal/mode/size.go CPUs (2, 4, 8, 6 vCPUs -> 1.0, 2.0, 4.0, 3.0 physical cores).
+# Mirrors internal/mode/size.go CPUs (1, 2, 4, 8, 6 vCPUs -> 0.5, 1.0, 2.0, 4.0, 3.0 physical cores).
 SIZES: dict[str, SizeSpec] = {
+    "mini": SizeSpec(name="mini", vcpus=1, mem_gib=1, disk_gib=18, gpu=False),
     "small": SizeSpec(name="small", vcpus=2, mem_gib=2, disk_gib=18, gpu=False),
     "medium": SizeSpec(name="medium", vcpus=4, mem_gib=4, disk_gib=30, gpu=False),
     "large": SizeSpec(name="large", vcpus=8, mem_gib=8, disk_gib=40, gpu=False),
     "gpu": SizeSpec(name="gpu", vcpus=6, mem_gib=8, disk_gib=40, gpu=True),
 }
-SIZE_ORDER = ("small", "medium", "large", "gpu")
+SIZE_ORDER = ("mini", "small", "medium", "large", "gpu")
 
 # The runner's own containers, which Modal bills like any Function (#362): the web endpoint, and
 # the supervisor each sandbox job runs in. agent_box_runner.py reserves them at these sizes.

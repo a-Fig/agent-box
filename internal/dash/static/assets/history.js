@@ -15,7 +15,9 @@ export { history };
 const H = { range: "day", by: "byResult", view: "plot", scale: "log", data: {}, loading: {}, error: {}, at: {} };
 
 const RESULT_COLORS = { pass: "var(--success)", fail: "var(--destructive)", cancelled: "var(--muted-foreground)", lost: "var(--warning)" };
-const SIZES = ["small", "medium", "large", "gpu"];
+const SIZES = ["mini", "small", "medium", "large", "gpu"];
+// Each size keeps the color it had before mini (#606), which takes the next one.
+const SIZE_COLORS = ["small", "medium", "large", "gpu", "mini"];
 const KINDS = ["go-test", "go-build", "js-test", "py-test", "gradle", "build", "gpu", "other"];
 const slot = (i) => "var(--s" + (i < 0 ? 8 : (i % 8) + 1) + ")"; // -1, a kind the table lacks, is drawn as other
 const MODE_COLORS = { full: "var(--mode-full)", shared: "var(--mode-shared)", mypc: "var(--mode-mypc)" }; // as on every page
@@ -134,7 +136,8 @@ function legend(keys, color, name = (k) => k, about = () => null) {
 }
 
 const SIZE_HINTS = {
-  small: "Hours small boxes existed: the smallest size, for light runs.",
+  mini: "Hours mini boxes existed: the smallest size, one CPU, for quick jobs.",
+  small: "Hours small boxes existed: for light runs.",
   medium: "Hours medium boxes existed: the default size.",
   large: "Hours large boxes existed: for big test suites and builds.",
   gpu: "Hours the GPU box existed: one at a time, with the PC's GPU.",
@@ -474,7 +477,7 @@ const history = {
         chart("Mode", "The PC's mode, and the runs it turned away or queued in each " + (range === "day" ? "hour" : "day") + ".", [sized(wide, () => timeline(d, range)), legend(modeKeys, (k) => MODE_COLORS[k], modeLabel, (k) => MODE_HINTS[k]), h("div", { class: "legend" }, h("span", hint(REFUSED_HINT, {}, true), h("i", { "data-bg": "var(--s8)" }), "Runs refused (hover for why)"), h("span", hint(QUEUED_HINT, {}, true), h("i", { "data-bg": "var(--s7)" }), "Runs queued (hover for waits)"))], true),
         chart("Queue wait", "How long queued runs waited to start: the solid part is the median (p50), the faint cap p90, what 9 in 10 waited at most.", [sized(wide, () => waitColumns(B, range)), h("div", { class: "legend" }, h("span", null, h("i", { "data-bg": "var(--s7)" }), "p50"), h("span", null, h("i", { "data-bg": "color-mix(in srgb, var(--s7) 35%, transparent)" }), "p90"))], true),
         chart("Jobs by result", "Jobs started in " + per + ". Click a bar, or tap it twice, for its jobs.", [sized(wide, () => columns(B, range, (b) => b.jobs.byResult, ["pass", "fail", "cancelled", "lost"], (k) => RESULT_COLORS[k], String, 150, (b) => spanOf(b, range))), legend(["pass", "fail", "cancelled", "lost"], (k) => RESULT_COLORS[k], undefined, (k) => RESULT_HINTS[k])], true),
-        chart("Box-hours by size", "How long boxes existed.", [sized(half, () => columns(B, range, (b) => b.boxHours.bySize, SIZES, (k) => slot(SIZES.indexOf(k)), (v) => String(Math.round(v * 10) / 10))), legend(sizesSeen.length ? sizesSeen : SIZES, (k) => slot(SIZES.indexOf(k)), undefined, (k) => SIZE_HINTS[k])]),
+        chart("Box-hours by size", "How long boxes existed.", [sized(half, () => columns(B, range, (b) => b.boxHours.bySize, SIZES, (k) => slot(SIZE_COLORS.indexOf(k)), (v) => String(Math.round(v * 10) / 10))), legend(sizesSeen.length ? sizesSeen : SIZES, (k) => slot(SIZE_COLORS.indexOf(k)), undefined, (k) => SIZE_HINTS[k])]),
         chart("Memory in use", "Mean of the minute samples; the cap is " + bytes(Math.max(...B.map((b) => b.memCap))) + ".", sized(half, () => memory(B, range))),
         chart("How long jobs take", "Jobs that passed or failed, from start to end. Time paused in My PC counts; time in the queue doesn't.", [runBar, runBody], true),
         chart("How full each size gets", "What jobs used of their boxes. CPU and memory are apart, as a job can need a size for only one of them.", sizeUseTable(d.sizeUse, d.runTimes?.all?.jobs), true),
