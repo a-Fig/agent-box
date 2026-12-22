@@ -620,7 +620,7 @@ function enforcerName(m) {
 
 // On Overview (linked) the name opens the host's page; the host's page has its name as its
 // heading, so its card leaves the name out.
-function machineCard(m, linked = false, gpuBox = undefined) {
+function machineCard(m, linked = false) {
   const now = clock.now();
   const alive = trayAlive(m);
   const headless = alive && m.enforcer === "headless";
@@ -658,15 +658,7 @@ function machineCard(m, linked = false, gpuBox = undefined) {
     ["medium", r.medium],
     ["large", r.large],
   ];
-  if (gpuBox === undefined) {
-    gpuBox = null;
-    for (const b of S.boxes.values()) {
-      if (b.machine === m.id && b.gpu) {
-        gpuBox = b;
-        break;
-      }
-    }
-  }
+  const gpuBox = [...S.boxes.values()].find((b) => b.machine === m.id && b.gpu);
   return h(
     "div",
     { class: "group" },
@@ -757,44 +749,39 @@ function setTails(open) {
 }
 
 function runningRow(j, fold = true) {
-  let tailEl = null;
-  if (j.tail) {
-    const open = !fold || tailsOpen;
-    const raw = j.tail.endsWith("\n") ? j.tail.slice(0, -1) : j.tail;
-    const parts = raw.split("\n");
-    const want = open ? TAIL_OPEN : TAIL_FOLDED;
-    const shown = parts.length > want ? parts.slice(-want).join("\n") : raw;
-    const pre = h("pre", { class: "log " + (open ? "log-open" : "log-folded"), id: "tail-" + j.key, "data-stick": "1", "data-key": "tail-" + j.key }, shown);
-    tailEl = h(
-      "div",
-      { class: "tail" },
-      pre,
-      fold && parts.length > TAIL_FOLDED
-        ? h(
-            "div",
-            { class: "tail-foot" },
-            h(
-              "button",
-              {
-                class: "btn btn-xs btn-ghost tail-more",
-                type: "button",
-                "aria-expanded": open ? "true" : "false",
-                "aria-controls": pre.id,
-                "aria-label": (open ? "Show less of the log of " : "Show more of the log of ") + (j.reason || j.command),
-                "data-key": "tail-more-" + j.key,
-                onclick: () => setTails(!open),
-              },
-              open ? "Less" : "More",
-            ),
-          )
-        : null,
-    );
-  }
+  const open = !fold || tailsOpen;
+  const lines = lastLines(j.tail, TAIL_OPEN).split("\n").length;
+  const pre = h("pre", { class: "log " + (open ? "log-open" : "log-folded"), id: "tail-" + j.key, "data-stick": "1", "data-key": "tail-" + j.key }, lastLines(j.tail, open ? TAIL_OPEN : TAIL_FOLDED));
   return h(
     "div",
     null,
     h("a", { class: "row row-link", href: jobLink(j), "data-key": "run-" + j.key }, h("div", { class: "row-grid" }, h("div", null, reasonEl(j), h("code", { class: "cmd" }, j.command), jobMeta(j)), h("div", { class: "row-control" }, jobBadge(j)))),
-    tailEl,
+    j.tail
+      ? h(
+          "div",
+          { class: "tail" },
+          pre,
+          fold && lines > TAIL_FOLDED
+            ? h(
+                "div",
+                { class: "tail-foot" },
+                h(
+                  "button",
+                  {
+                    class: "btn btn-xs btn-ghost tail-more",
+                    type: "button",
+                    "aria-expanded": open ? "true" : "false",
+                    "aria-controls": pre.id,
+                    "aria-label": (open ? "Show less of the log of " : "Show more of the log of ") + (j.reason || j.command),
+                    "data-key": "tail-more-" + j.key,
+                    onclick: () => setTails(!open),
+                  },
+                  open ? "Less" : "More",
+                ),
+              )
+            : null,
+        )
+      : null,
   );
 }
 
@@ -820,23 +807,8 @@ function expiry(b) {
   return h("span", hint(tip, {}, "box-" + b.name + "-expiry"), untitled(timeEl("expires", b.expiresAt)));
 }
 
-function newestLiveJobOn(b) {
-  let best = null;
-  let bestT = -Infinity;
-  for (const j of S.jobs.values()) {
-    if ((j.state === "running" || j.state === "paused") && ranOn(j, b)) {
-      const t = Date.parse(j.startedAt);
-      if (!best || t > bestT) {
-        best = j;
-        bestT = t;
-      }
-    }
-  }
-  return best;
-}
-
-function boxRow(b, full, liveJob = undefined) {
-  const job = liveJob === undefined ? newestLiveJobOn(b) : liveJob;
+function boxRow(b, full) {
+  const job = jobsOf((j) => (j.state === "running" || j.state === "paused") && ranOn(j, b))[0];
   const open = full && opened.has(boxKey(b));
   // A reconnect replaces the jobs the stream held, so what the history gave may have missed some.
   const seen = open && boxJobs.get(boxKey(b));
@@ -1074,37 +1046,20 @@ const overview = {
   },
   update(el) {
     const ms = [...S.machines.values()];
-    const running = [];
-    const q = [];
-    const done = [];
-    for (const j of S.jobs.values()) {
-      if (j.state === "running" || j.state === "paused") running.push(j);
-      else if (j.state === "queued") q.push(j);
-      else if (j.state === "done" || j.state === "lost") done.push(j);
-    }
-    const byNewest = (a, b) => Date.parse(b.startedAt) - Date.parse(a.startedAt);
-    running.sort(byNewest);
-    q.sort((a, b) => a.position - b.position);
-    done.sort(byNewest);
-    const recentDone = done.slice(0, 5);
-
-    const bx = [];
-    const gpuBoxByMachine = new Map();
-    for (const b of S.boxes.values()) {
-      bx.push(b);
-      if (b.gpu && !gpuBoxByMachine.has(b.machine)) gpuBoxByMachine.set(b.machine, b);
-    }
-    bx.sort((a, b) => a.name.localeCompare(b.name));
+    const running = jobsOf((j) => j.state === "running" || j.state === "paused");
+    const q = queued();
+    const done = jobsOf((j) => j.state === "done" || j.state === "lost").slice(0, 5);
+    const bx = [...S.boxes.values()].sort((a, b) => a.name.localeCompare(b.name));
     el.replaceChildren(
       h(
         "div",
         { class: "page" },
         ms.flatMap(banners),
-        ms.length ? section("Fleet", ms.length > 1 ? plural(ms.length, "host") : null, fleetLine(ms), ms.map((m) => machineCard(m, true, gpuBoxByMachine.get(m.id) || null))) : null,
+        ms.length ? section("Fleet", ms.length > 1 ? plural(ms.length, "host") : null, fleetLine(ms), ms.map((m) => machineCard(m, true))) : null,
         section("Running jobs", running.length ? String(running.length) : null, h("div", { class: "group" }, running.length ? running.map((j) => runningRow(j)) : h("p", { class: "row-empty" }, "Nothing is running. Agents start jobs with box run; they show here as they start."))),
         q.length ? queueSection(q) : null,
-        section("Boxes", bx.length ? plural(bx.length, "box", "boxes") : null, h("div", { class: "group" }, bx.length ? bx.map((b) => boxRow(b, false, running.find((j) => ranOn(j, b)) || null)) : h("p", { class: "row-empty" }, "No boxes. One is made when an agent first runs something here."))),
-        recentDone.length ? section("Recently finished", h("a", { href: "#jobs" }, "All jobs →"), h("div", { class: "group" }, recentDone.map(finishedRow))) : null,
+        section("Boxes", bx.length ? plural(bx.length, "box", "boxes") : null, h("div", { class: "group" }, bx.length ? bx.map((b) => boxRow(b, false)) : h("p", { class: "row-empty" }, "No boxes. One is made when an agent first runs something here."))),
+        done.length ? section("Recently finished", h("a", { href: "#jobs" }, "All jobs →"), h("div", { class: "group" }, done.map(finishedRow))) : null,
       ),
     );
   },
@@ -1122,9 +1077,6 @@ const boxes = {
   },
   update(el) {
     const bx = [...S.boxes.values()].sort((a, b) => a.name.localeCompare(b.name));
-    const running = [];
-    for (const j of S.jobs.values()) if (j.state === "running" || j.state === "paused") running.push(j);
-    running.sort((a, b) => Date.parse(b.startedAt) - Date.parse(a.startedAt));
     // A box that went closes, and its jobs are let go.
     const live = new Set(bx.map(boxKey));
     for (const k of opened) if (!live.has(k)) opened.delete(k);
@@ -1140,7 +1092,7 @@ const boxes = {
           h("p", null, "Linux boxes on the PC that agents run their tests and builds in. A box is deleted when it expires; extend one an agent still needs. Open one to see its jobs."),
           inApp() ? h("button", hint("Make a box by hand, as box new does, to hold room for an agent or to get the GPU; or a service box that keeps a small server running.", { class: "btn btn-sm btn-outline", type: "button", "data-key": "box-new", onclick: newBoxDialog }), icon("plus"), "New box") : null,
         ),
-        bx.length ? h("div", { class: "group" }, bx.map((b) => boxRow(b, true, running.find((j) => ranOn(j, b)) || null))) : empty("box", "No boxes", "Agents make them with box run or box new. Nothing is using the PC now."),
+        bx.length ? h("div", { class: "group" }, bx.map((b) => boxRow(b, true))) : empty("box", "No boxes", "Agents make them with box run or box new. Nothing is using the PC now."),
       ),
     );
   },
@@ -1158,26 +1110,22 @@ const list = { jobs: [], more: false, loading: false, error: "", seq: 0 };
 // Search folds case as the server does (Go's strings.ToLower): each code point by Unicode's
 // simple lower-case mapping. Lower-casing one code point at a time gives that, except for
 // U+0130 (İ), whose full mapping is two code points; its simple mapping is i.
-const NON_ASCII = /[^\x00-\x7f]/;
 function fold(s) {
-  if (!s) return "";
-  if (!NON_ASCII.test(s)) return s.toLowerCase();
   let out = "";
-  for (const ch of s) out += ch === "\u0130" ? "i" : ch.toLowerCase();
+  for (const ch of s || "") out += ch === "\u0130" ? "i" : ch.toLowerCase();
   return out;
 }
 
-function matchesWith(j, q, sinceMs, untilMs) {
-  if (q && !fold(j.reason).includes(q) && !fold(j.command).includes(q) && !fold(j.branch).includes(q)) return false;
+function matches(j) {
+  const q = fold(F.q.trim());
+  if (q && ![j.reason, j.command, j.branch].some((v) => fold(v).includes(q))) return false;
   if (F.repo && shortRepo(j.repo) !== F.repo) return false;
   if (F.agent && j.agent?.session !== F.agent) return false;
   if (F.kind && j.kind !== F.kind) return false;
   if (F.machine && j.machine !== F.machine) return false;
   if (F.result && result(j) !== F.result) return false;
-  if (F.since || F.until) {
-    const t = Date.parse(j.startedAt);
-    if ((F.since && !(t >= sinceMs)) || (F.until && !(t < untilMs))) return false;
-  }
+  const t = Date.parse(j.startedAt);
+  if ((F.since && !(t >= Date.parse(F.since))) || (F.until && !(t < Date.parse(F.until)))) return false;
   return true;
 }
 
@@ -1268,33 +1216,20 @@ const jobs = {
     ].filter(Boolean);
     // Only when they change, so a held-open select or the focused search stays put.
     if (fs.some((f, i) => this.filters.children[i] !== f) || fs.length !== this.filters.children.length) this.filters.replaceChildren(...fs);
-    const q = fold(F.q.trim());
-    const sinceMs = F.since ? Date.parse(F.since) : NaN;
-    const untilMs = F.until ? Date.parse(F.until) : NaN;
-    const live = [];
-    const waiting = [];
-    const done = [];
-    for (const j of known) {
-      if (!matchesWith(j, q, sinceMs, untilMs)) continue;
-      if (j.state === "running" || j.state === "paused") live.push([j, Date.parse(j.startedAt)]);
-      else if (j.state === "queued") waiting.push(j);
-      else if (j.state === "done" || j.state === "lost") done.push([j, Date.parse(j.startedAt)]);
-    }
-    live.sort((a, b) => b[1] - a[1]);
-    waiting.sort((a, b) => a.position - b.position);
-    done.sort((a, b) => b[1] - a[1]);
-    const liveJobs = live.map((x) => x[0]);
-    const doneJobs = done.map((x) => x[0]);
+    const shown = known.filter(matches).sort((a, b) => Date.parse(b.startedAt) - Date.parse(a.startedAt));
+    const live = shown.filter((j) => j.state === "running" || j.state === "paused");
+    const waiting = shown.filter((j) => j.state === "queued").sort((a, b) => a.position - b.position);
+    const done = shown.filter((j) => j.state === "done" || j.state === "lost");
     const filtered = Object.values(F).some(Boolean);
     const kids = [];
     if (list.error) kids.push(h("div", { class: "banner banner-bad" }, icon("alert"), h("div", null, "Couldn't load finished jobs: " + list.error + " ", h("button", { class: "btn btn-xs btn-outline", onclick: () => fetchJobs() }, "Try again"))));
-    if (liveJobs.length) kids.push(section("Running", String(liveJobs.length), h("div", { class: "group" }, liveJobs.map(finishedRow))));
+    if (live.length) kids.push(section("Running", String(live.length), h("div", { class: "group" }, live.map(finishedRow))));
     if (waiting.length) kids.push(queueSection(waiting));
-    if (doneJobs.length) {
+    if (done.length) {
       const moreBtn = list.more ? h("button", { class: "btn btn-sm btn-outline", disabled: list.loading, onclick: () => fetchJobs(true) }, list.loading ? "Loading…" : "Show older") : null;
-      kids.push(section("Finished", filtered ? plural(doneJobs.length, "match", "matches") : null, h("div", { class: "group" }, doneJobs.map(finishedRow)), moreBtn));
+      kids.push(section("Finished", filtered ? plural(done.length, "match", "matches") : null, h("div", { class: "group" }, done.map(finishedRow)), moreBtn));
     }
-    if (!liveJobs.length && !waiting.length && !doneJobs.length) {
+    if (!live.length && !waiting.length && !done.length) {
       if (list.loading) kids.push(empty("retry", "Loading jobs…", null));
       else if (filtered) kids.push(empty("search", "No jobs match", "Try another search, or clear the filters.", h("button", { class: "btn btn-sm btn-outline", onclick: clearFilters }, "Clear filters")));
       else kids.push(empty("list", "No jobs yet", "When an agent runs something with box run, it shows here with its reason."));
@@ -1355,7 +1290,7 @@ function clearFilters() {
 // A job: its reason, what ran, who asked, and its log. The log tails with offset while the box
 // exists; after, the kept tail is all there is.
 
-const tailer = { key: "", pre: null, offset: 0, timer: 0, status: "", gone: false, seq: 0, abort: null, lastText: null };
+const tailer = { key: "", pre: null, offset: 0, timer: 0, status: "", gone: false, seq: 0, abort: null };
 
 function stopTail() {
   clearTimeout(tailer.timer);
@@ -1395,11 +1330,7 @@ async function pull(j, seq) {
     if (e.status === 404) {
       tailer.gone = true;
       tailer.status = "";
-      const t = cur.tail || "";
-      if (tailer.pre && tailer.lastText !== t) {
-        tailer.lastText = t;
-        tailer.pre.textContent = t;
-      }
+      tailer.pre.textContent = cur.tail || "";
     } else {
       tailer.status = "Couldn't read the log: " + e.message + " Trying again.";
       next = 5000;
@@ -1467,9 +1398,6 @@ function openFolder(j, p) {
   api("/api/jobs/" + encodeURIComponent(j.key) + "/files?path=" + encodeURIComponent(p))
     .then((list) => {
       if (seq !== browse.seq) return;
-      if (list?.entries?.length) {
-        list.entries = [...list.entries].sort((a, b) => (b.type === "dir") - (a.type === "dir") || a.name.localeCompare(b.name));
-      }
       Object.assign(browse, { state: "ok", list });
       // The button that opened the folder is gone: the focus goes to where the list now is.
       requestAnimationFrame(() => document.querySelector(".crumbs .crumb-here, .crumbs [data-key='files-crumb-root']")?.focus({ preventScroll: true }));
@@ -1520,8 +1448,9 @@ function filesSection(j) {
   if (browse.state === "loading" && !browse.list) rows = h("p", { class: "row-empty" }, "Reading the box…");
   else if (browse.state === "error") rows = h("p", { class: "row-empty row-error", role: "alert" }, browse.error + " ", h("button", { class: "btn btn-xs btn-outline", type: "button", "data-key": "files-retry", onclick: () => openFolder(j, browse.path) }, "Try again"));
   else {
-    // Folders first, then by name (pre-sorted on fetch).
-    const es = browse.list?.entries || [];
+    // Folders first, then by name.
+    const es = [...(browse.list?.entries || [])];
+    es.sort((a, b) => (b.type === "dir") - (a.type === "dir") || a.name.localeCompare(b.name));
     rows = es.length
       ? es.map((e) => {
           // From the folder the list is of: while the next loads, the old one shows, dimmed.
@@ -1545,14 +1474,9 @@ const jobDetail = {
   mount(el, key) {
     stopTail();
     this.key = key;
-    this.headSig = "";
-    this.detailsSig = "";
-    this.logHeadSig = "";
-    this.filesSig = "";
     this.head = h("div", { class: "section" });
     this.logHead = h("div", { class: "log-head" });
     tailer.pre = h("pre", { class: "log log-tall", tabindex: "0", "aria-label": "Log" });
-    tailer.lastText = null;
     this.logBox = h("div", { class: "group" }, this.logHead, tailer.pre);
     this.details = h("div", { class: "section" });
     this.files = h("div");
@@ -1601,93 +1525,55 @@ const jobDetail = {
       el.replaceChildren(waitingPage(j));
       return;
     }
-    let anyChanged = false;
-    if (!this.body.isConnected) {
-      el.replaceChildren(this.body);
-      anyChanged = true;
-    }
-    const jb = jobBox(j);
+    if (!this.body.isConnected) el.replaceChildren(this.body);
     if (tailer.key !== j.key) {
       stopTail();
       tailer.key = j.key;
       tailer.offset = 0;
       // On Cloudflare there are no logs (docs/dashboard-cloud.md): the tail the host last reported is
       // all the page has.
-      tailer.gone = S.cloud || !jb;
+      tailer.gone = S.cloud || !jobBox(j);
       tailer.status = "";
-      const initText = tailer.gone ? j.tail || "" : "";
-      tailer.lastText = initText;
-      tailer.pre.textContent = initText;
+      tailer.pre.textContent = tailer.gone ? j.tail || "" : "";
       if (!tailer.gone) pull(j, tailer.seq);
-      anyChanged = true;
     }
     // The box can go, or its name be taken by a new box, while the page is open: from then on the
     // kept tail is all there is.
-    if (!tailer.gone && !jb) {
+    if (!tailer.gone && !jobBox(j)) {
       stopTail();
       tailer.key = j.key;
       tailer.gone = true;
       tailer.status = "";
-      anyChanged = true;
     }
-    if (tailer.gone) {
-      const wantText = j.state === "lost" && !j.tail ? "No log was kept: the box went before boxd could read it." : j.tail || "";
-      if (tailer.lastText !== wantText) {
-        tailer.lastText = wantText;
-        tailer.pre.textContent = wantText;
-      }
-    } else if (j.state === "lost" && !j.tail) {
-      const lostText = "No log was kept: the box went before boxd could read it.";
-      if (tailer.lastText !== lostText) {
-        tailer.lastText = lostText;
-        tailer.pre.textContent = lostText;
-      }
-    }
-    const preHidden = S.cloud && !j.tail;
-    if (tailer.pre.hidden !== preHidden) tailer.pre.hidden = preHidden;
-
+    if (tailer.gone && tailer.pre.textContent !== (j.tail || "")) tailer.pre.textContent = j.tail || "";
     const live = j.state === "running" || j.state === "paused";
-    const cancelBusy = busy.has("cancel-" + j.key);
-    const machineStale = !!machineOf(j.machine)?.stale;
-    const headSig = JSON.stringify([j.key, j.state, j.exit, j.reason, j.command, j.repo, j.branch, j.box, j.size, j.gpu, j.startedAt, j.endedAt, j.agent, cancelBusy, S.cloud, machineStale]);
-    if (headSig !== this.headSig) {
-      this.headSig = headSig;
-      // A paused job's box is frozen, so boxd refuses the kill (409): the button shows only while
-      // it runs, and the paused badge says why it's gone.
-      const cancel = j.state === "running" ? control("cancel-" + j.key, hint("Kills the command, after you confirm. The job ends with exit 130, and its agent hears it was cancelled.", { host: j.machine, class: "btn btn-sm btn-danger-ghost", onclick: () => cancelJob(j) }), "Cancel job") : null;
-      this.head.replaceChildren(h("div", { class: "group" }, h("div", { class: "row row-grid" }, h("div", null, reasonEl(j, "headline"), h("code", { class: "cmd" }, j.command), jobMeta(j)), h("div", { class: "row-control" }, jobBadge(j, "job-state"), cancel))));
-      anyChanged = true;
-    }
-
-    const detailsSig = JSON.stringify([j.key, j.state, j.exit, j.repo, j.branch, j.commit, j.kind, j.box, j.size, j.gpu, j.startedAt, j.endedAt, j.agent, j.usage]);
-    if (detailsSig !== this.detailsSig) {
-      this.detailsSig = detailsSig;
-      const kv = (k, v, tip) => h("dl", { class: "kv" }, h("dt", tip ? hint(tip, {}, "kv-" + k) : null, k), h("dd", null, v || "—"));
-      this.details.replaceChildren(
-        section(
-          "Details",
-          null,
-          h(
-            "div",
-            { class: "group detail-grid" },
-            kv("Agent", (j.agent?.session || "unknown") + (j.agent?.client ? " · " + j.agent.client : "")),
-            kv("Repo", j.repo),
-            kv("Branch", j.branch),
-            kv("Commit", (j.commit || "").slice(0, 10)),
-            kv("Kind", j.kind, "What sort of run it is, read from the command: go-test, js-test, build and so on, or other."),
-            kv("Box", j.box + " · " + sizeLabel(j.size, j.gpu)),
-            kv("Started", stamp(j.startedAt)),
-            kv(live ? "Running for" : "Took", elapsed(j)),
-            kv("Exit", j.exit == null ? (j.state === "lost" ? "never read" : "—") : String(j.exit), j.exit == null ? (j.state === "lost" ? RESULT_HINTS.lost : null) : exitHint(j.exit)),
-            jobUse(j.usage).map((r) => kv(...r)),
-            kv("Host", j.agent?.host),
-            kv("Worktree", j.agent?.worktree),
-          ),
+    // A paused job's box is frozen, so boxd refuses the kill (409): the button shows only while
+    // it runs, and the paused badge says why it's gone.
+    const cancel = j.state === "running" ? control("cancel-" + j.key, hint("Kills the command, after you confirm. The job ends with exit 130, and its agent hears it was cancelled.", { host: j.machine, class: "btn btn-sm btn-danger-ghost", onclick: () => cancelJob(j) }), "Cancel job") : null;
+    const kv = (k, v, tip) => h("dl", { class: "kv" }, h("dt", tip ? hint(tip, {}, "kv-" + k) : null, k), h("dd", null, v || "—"));
+    this.head.replaceChildren(h("div", { class: "group" }, h("div", { class: "row row-grid" }, h("div", null, reasonEl(j, "headline"), h("code", { class: "cmd" }, j.command), jobMeta(j)), h("div", { class: "row-control" }, jobBadge(j, "job-state"), cancel))));
+    this.details.replaceChildren(
+      section(
+        "Details",
+        null,
+        h(
+          "div",
+          { class: "group detail-grid" },
+          kv("Agent", (j.agent?.session || "unknown") + (j.agent?.client ? " · " + j.agent.client : "")),
+          kv("Repo", j.repo),
+          kv("Branch", j.branch),
+          kv("Commit", (j.commit || "").slice(0, 10)),
+          kv("Kind", j.kind, "What sort of run it is, read from the command: go-test, js-test, build and so on, or other."),
+          kv("Box", j.box + " · " + sizeLabel(j.size, j.gpu)),
+          kv("Started", stamp(j.startedAt)),
+          kv(live ? "Running for" : "Took", elapsed(j)),
+          kv("Exit", j.exit == null ? (j.state === "lost" ? "never read" : "—") : String(j.exit), j.exit == null ? (j.state === "lost" ? RESULT_HINTS.lost : null) : exitHint(j.exit)),
+          jobUse(j.usage).map((r) => kv(...r)),
+          kv("Host", j.agent?.host),
+          kv("Worktree", j.agent?.worktree),
         ),
-      );
-      anyChanged = true;
-    }
-
+      ),
+    );
     const note = S.cloud
       ? j.tail
         ? "The whole log is on the PC's dashboard. This is its last 2 KiB, as the host last reported it."
@@ -1695,34 +1581,12 @@ const jobDetail = {
       : tailer.gone
         ? "The box is gone, so this is the kept tail: the log's last 2 KiB."
         : tailer.status;
-    const logHeadSig = (live && !tailer.gone ? "1:" : "0:") + (note || "Log");
-    if (logHeadSig !== this.logHeadSig) {
-      this.logHeadSig = logHeadSig;
-      this.logHead.replaceChildren(h("span", null, live && !tailer.gone ? h("span", { class: "dot dot-on dot-live" }) : null), h("span", null, note || "Log"));
-      anyChanged = true;
-    }
-
-    const filesSig = JSON.stringify([S.cloud, !!jb, j.key, j.box, j.repo, browse.key === j.key ? [browse.path, browse.state, browse.error, browse.seq] : null]);
-    if (filesSig !== this.filesSig) {
-      this.filesSig = filesSig;
-      this.files.replaceChildren(...[filesSection(j)].filter(Boolean));
-      anyChanged = true;
-    }
-    return anyChanged;
+    this.logHead.replaceChildren(h("span", null, live && !tailer.gone ? h("span", { class: "dot dot-on dot-live" }) : null), h("span", null, note || "Log"));
+    this.files.replaceChildren(...[filesSection(j)].filter(Boolean));
+    if (j.state === "lost" && !j.tail) tailer.pre.textContent = "No log was kept: the box went before boxd could read it.";
+    tailer.pre.hidden = S.cloud && !j.tail;
   },
   leave() {
     stopTail();
-    tailer.pre = null;
-    tailer.lastText = null;
-    this.head = null;
-    this.logHead = null;
-    this.logBox = null;
-    this.details = null;
-    this.files = null;
-    this.body = null;
-    this.headSig = "";
-    this.detailsSig = "";
-    this.logHeadSig = "";
-    this.filesSig = "";
   },
 };

@@ -24,8 +24,7 @@ function cloudLink(c) {
 const usd = (n) => "$" + (n || 0).toFixed(2);
 // The sidebar's narrower money: whole dollars without the cents, so the cap fits on the line.
 const usdShort = (n) => usd(n).replace(/\.00$/, "");
-const countFmt = new Intl.NumberFormat("en-US");
-const count = (n) => countFmt.format(n || 0);
+const count = (n) => (n || 0).toLocaleString("en-US");
 
 // What this month costs so far: settled spend and what running jobs have run up, as box's own cap
 // check counts it (cloudhost.go).
@@ -81,10 +80,7 @@ async function togglePause() {
   }
 }
 
-let lastCloudSig = "";
-
 function cloudLeave() {
-  lastCloudSig = "";
   if (!pausing) pauseErr = "";
   if (!runnerBusy) runnerErr = null;
 }
@@ -186,18 +182,6 @@ function controllerMeter(u) {
 function cloudPage(el, key) {
   const name = key.slice(CLOUD_KEY.length);
   const c = S.cloudHosts.get(name);
-  const sig = JSON.stringify([
-    name,
-    c || null,
-    S.cloudPaused,
-    pausing,
-    pauseErr,
-    runnerBusy?.name === name ? runnerBusy.op : "",
-    runnerErr?.name === name ? runnerErr.text : "",
-    S.controller || null,
-  ]);
-  if (el.firstElementChild && sig === lastCloudSig) return false;
-  lastCloudSig = sig;
   if (!c) {
     el.replaceChildren(h("div", { class: "page" }, empty("offline", "No such cloud host", "No box has reported a cloud host called " + name + " to this PC since boxd started. One shows up here once box probes it.", h("a", { class: "btn btn-sm btn-outline", href: "#overview" }, "Back to Overview"))));
     return;

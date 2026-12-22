@@ -1586,7 +1586,6 @@ a.file-row:focus-visible .file-get {
   padding: 0.75rem 1rem;
   max-height: 28rem;
   overflow: auto;
-  contain: layout style paint;
   font-size: 0.75rem;
   line-height: 1.55;
   white-space: pre-wrap;

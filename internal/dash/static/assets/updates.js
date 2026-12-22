@@ -9,7 +9,7 @@ import { hint } from "./tip.js";
 import { control as button, confirmDialog } from "./views.js";
 import { newer } from "./versions.js";
 
-export { updatesRow, laptopRow, laptopReset, updatesSig };
+export { updatesRow, laptopRow, laptopReset };
 
 const CHOICES = [
   ["off", "Off", "Nothing installs on its own: boxtray.exe --update and agent-box-update-boxd install a release by hand."],
@@ -177,14 +177,6 @@ function outLine(i) {
 function laptopReset() {
   self.asked = false;
   if (!self.busy) self.note = self.err = "";
-  if (inApp() && !self.busy) {
-    self.asked = true;
-    loadSelf();
-  }
-}
-
-function updatesSig() {
-  return JSON.stringify([S.updates || null, [...busy], [...errs], self.info, self.busy, self.note, self.err]);
 }
 
 async function selfOp(op, channel) {

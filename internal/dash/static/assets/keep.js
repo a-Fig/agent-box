@@ -7,7 +7,7 @@ import { S, post, changed, setMachine } from "./store.js";
 import { hint } from "./tip.js";
 import { confirmDialog, control } from "./views.js";
 
-export { keepRow, keepSig };
+export { keepRow };
 
 const DAYS = [30, 90, 180, 365]; // dash.HistoryDays
 
@@ -44,9 +44,7 @@ function pick(m, days) {
   });
 }
 
-function keepSig() {
-  return JSON.stringify([[...busy], [...errs]]);
-}
+// The host's row, built with settings.js's row() under title: null from a boxd from before #337.
 function keepRow(m, row, title) {
   if (!m.historyDays) return null;
   const err = errs.get(m.id);

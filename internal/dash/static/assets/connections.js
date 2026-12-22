@@ -600,40 +600,24 @@ function tabPage() {
   );
 }
 
-let tabSig = "";
-
 const connections = {
   mount(el) {
     el.dataset.ver = "";
-    tabSig = "";
     if (inApp() && !busy) load(); // each time: the order may have been changed elsewhere since
     this.update(el);
   },
   leave() {
     open = null;
-    tabSig = "";
     drafts.clear();
     // A controller's Connect result holds what is left to do on each host: keep it.
     for (const key of results.keys()) if (key !== "kind:cloudflare" && key !== "kind:manager") results.delete(key);
   },
   update(el) {
-    if (orderBusy()) return false; // the drop, or the next redraw after it, draws the page
-    if (!inApp()) {
-      const sig = JSON.stringify([
-        S.priorities || null,
-        S.hostsOff || null,
-        [...flipping],
-        [...S.machines.values()].map((m) => [m.id, m.controllerId, m.name, m.kind]),
-        [...S.cloudHosts.values()].map((c) => [c.name, c.kind]),
-      ]);
-      if (el.firstElementChild && sig === tabSig) return false;
-      tabSig = sig;
-      el.replaceChildren(tabPage());
-      return;
-    }
+    if (orderBusy()) return; // the drop, or the next redraw after it, draws the page
+    if (!inApp()) return el.replaceChildren(tabPage());
     // In the window the page is drawn from box's answers, not the stream, so a redraw for the
     // stream's events would only wipe what is being typed.
-    if (el.dataset.ver === String(ver)) return false;
+    if (el.dataset.ver === String(ver)) return;
     el.dataset.ver = String(ver);
     el.replaceChildren(appPage());
   },

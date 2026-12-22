@@ -255,23 +255,14 @@ function place(page, nodes) {
 
 const host = {
   mount(el, id) {
-    this.cache = new Map();
     el.replaceChildren(); // place() below reuses only this page's own children
     this.update(el, id);
   },
   leave() {
     if (!checking) checkErr = null;
     ed = null;
-    this.cache = null;
     notesLeave();
     cloudLeave();
-  },
-  cached(key, sig, build) {
-    const prev = this.cache?.get(key);
-    if (prev && prev.sig === sig) return prev.node;
-    const node = build();
-    this.cache?.set(key, { sig, node });
-    return node;
   },
   update(el, id) {
     if (id.startsWith("cloud/")) return cloudPage(el, id);
@@ -281,40 +272,20 @@ const host = {
       return;
     }
     const kind = hostKind(m);
-    const running = [];
-    const q = [];
-    for (const j of S.jobs.values()) {
-      if (j.machine !== m.id) continue;
-      if (j.state === "running" || j.state === "paused") running.push(j);
-      else if (j.state === "queued") q.push(j);
-    }
-    running.sort((a, b) => Date.parse(b.startedAt) - Date.parse(a.startedAt));
-    q.sort((a, b) => a.position - b.position);
-    const bx = [];
-    let gpuBox = null;
-    for (const b of S.boxes.values()) {
-      if (b.machine !== m.id) continue;
-      bx.push(b);
-      if (b.gpu && !gpuBox) gpuBox = b;
-    }
-    bx.sort((a, b) => a.name.localeCompare(b.name));
-
-    const alive = trayAlive(m);
-    const buildsSig = JSON.stringify([m.id, m.boxd, m.tray, m.enforcer, m.trayLastSeen, alive, noTray(m), S.updates, checking === m.id, checkErr?.id === m.id ? checkErr.text : "", S.cloud, !!m.stale]);
-    const setupSig = JSON.stringify([m.id, m.config]);
-    const limitsSig = JSON.stringify([m.id, m.caps, m.config]);
-
+    const running = jobsOf((j) => j.machine === m.id && (j.state === "running" || j.state === "paused"));
+    const q = queued().filter((j) => j.machine === m.id);
+    const bx = [...S.boxes.values()].filter((b) => b.machine === m.id).sort((a, b) => a.name.localeCompare(b.name));
     const rest = [
-      banners(m),
-      section("Now", null, machineCard(m, false, gpuBox)),
-      m.host ? section("Whole machine", null, useSection(m)) : null,
-      section("Running jobs", running.length ? String(running.length) : null, h("div", { class: "group" }, running.length ? running.map((j) => runningRow(j)) : h("p", { class: "row-empty" }, "Nothing is running on " + m.name + "."))),
-      q.length ? queueSection(q) : null,
-      section("Boxes", bx.length ? plural(bx.length, "box", "boxes") : null, h("div", { class: "group" }, bx.length ? bx.map((b) => boxRow(b, false, running.find((j) => j.box === b.name && (!j.boxUid || j.boxUid === b.uid)) || null)) : h("p", { class: "row-empty" }, "No boxes on " + m.name + "."))),
-      notesSection(m),
-      this.cached("builds", buildsSig, () => section("Builds", null, group(buildRows(m).filter(Boolean)))),
-      this.cached("setup", setupSig, () => section("Box sizes", null, group(setupRows(m)))),
-      this.cached("limits", limitsSig, () => section("Limits and expiry", null, group(limitRows(m)))),
+        banners(m),
+        section("Now", null, machineCard(m)),
+        m.host ? section("Whole machine", null, useSection(m)) : null,
+        section("Running jobs", running.length ? String(running.length) : null, h("div", { class: "group" }, running.length ? running.map((j) => runningRow(j)) : h("p", { class: "row-empty" }, "Nothing is running on " + m.name + "."))),
+        q.length ? queueSection(q) : null,
+        section("Boxes", bx.length ? plural(bx.length, "box", "boxes") : null, h("div", { class: "group" }, bx.length ? bx.map((b) => boxRow(b, false)) : h("p", { class: "row-empty" }, "No boxes on " + m.name + "."))),
+        notesSection(m),
+        section("Builds", null, group(buildRows(m).filter(Boolean))),
+        section("Box sizes", null, group(setupRows(m))),
+        section("Limits and expiry", null, group(limitRows(m))),
     ];
     // While the rename field is open, keep the head that holds it and redraw the rest (#328). The
     // head isn't built again: putting the field into a new one would move it. The notes editor is
