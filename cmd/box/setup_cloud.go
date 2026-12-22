@@ -282,7 +282,7 @@ func (a *App) setupModal(ctx context.Context, o modalSetup) error {
 	if err := ch.doJSON(ctx, http.MethodPut, "/v1/config", config, &applied); err != nil {
 		var se *cloudHTTPStatusError
 		if errors.As(err, &se) && se.status == http.StatusUnauthorized {
-			return errors.New("Modal refused the token (401): it must be a proxy-auth token (ID wk-..., secret ws-...), not an API token (ak-...), and allowed in the runner's environment: modal workspace proxy-tokens allow <wk-id> main")
+			return errors.New("Modal refused the token (401): it must be a proxy-auth token (ID wk-..., secret ws-...), not an API token (ak-...), and allowed in the runner's environment: modal workspace proxy-tokens allow <wk-id> main; then run box setup modal again")
 		}
 		return fmt.Errorf("set the runner's budget (PUT /v1/config): %w", err)
 	}

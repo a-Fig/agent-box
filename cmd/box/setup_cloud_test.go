@@ -204,7 +204,7 @@ func TestSetupModalRefusedToken(t *testing.T) {
 		return &http.Response{StatusCode: 401, Body: io.NopCloser(strings.NewReader("modal-http: invalid credentials for proxy authorization")), Header: http.Header{}}, nil
 	}}
 	code := run(context.Background(), a, []string{"setup", "modal", "--token-in", "-"}, strings.NewReader("wk-1\nws-2\n"))
-	if code != 1 || !strings.Contains(errb.String(), "proxy-tokens allow") {
+	if code != 1 || !strings.Contains(errb.String(), "ak-") || !strings.Contains(errb.String(), "proxy-tokens allow") {
 		t.Fatalf("exit %d: %s", code, errb.String())
 	}
 }
