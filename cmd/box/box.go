@@ -1989,7 +1989,7 @@ func (a *App) cleanup(ctx context.Context, box string, ours, pooled bool) {
 				return
 			}
 		}
-		keep, sooner := a.KeepEnded, fmt.Sprintf("after the first %d, a queued job or another launch that needs the room can take it", int(jobrun.PullGrace.Minutes()))
+		keep, sooner := a.KeepEnded, "a queued job or another launch that needs the room can take it sooner, and what the job wrote stays pullable for a day"
 		if managed && a.overflowHost {
 			// No PullGrace there: JustEnded doesn't know the shorter time.
 			keep, sooner = jobrun.OverflowKeep, "another launch that needs the room can take it sooner"

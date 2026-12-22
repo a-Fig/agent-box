@@ -58,7 +58,7 @@ func obj(props map[string]any, required ...string) map[string]any {
 func str(desc string) map[string]any { return map[string]any{"type": "string", "description": desc} }
 
 // How long a throwaway is kept after its job, and its first minutes safe from eviction.
-var keptMinutes, overflowMinutes, graceMinutes = strconv.Itoa(int(endedKeep.Minutes())), strconv.Itoa(int(jobrun.OverflowKeep.Minutes())), strconv.Itoa(int(jobrun.PullGrace.Minutes()))
+var keptMinutes, overflowMinutes = strconv.Itoa(int(endedKeep.Minutes())), strconv.Itoa(int(jobrun.OverflowKeep.Minutes()))
 
 var pausedHint = "state refused (exit 75): nothing started or queued; a capacity result names the limit and may suggest a smaller size that fits. A paused job resumes if the PC's owner switches back within " + frozenWindow + ", else it is lost; a resumed job's result says when it was paused, so check what needed the network then, even on exit 0. Exit 75 with state done is the command's own exit code."
 
@@ -90,7 +90,7 @@ var tools = []tool{
 		"env": map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "string"},
 			"description": "Environment variables for the command. Boxes are shared: never pass secrets; names containing TOKEN, SECRET, KEY or PASSWORD are refused."},
 	}, "dir", "command", "reason"), jobOutput},
-	{"box_job", "Get the result of a box_run job. With id it waits up to wait (default 10m) and returns the exit code and output tail; state running means it still runs, so call again; state died means it ended without an exit code. With offset or limit it returns that piece of the log and nextOffset without waiting. Without id it lists jobs, newest first. A throwaway from new: true is kept up to " + keptMinutes + " minutes (" + overflowMinutes + " on an overflow host) after its job for box_pull (after " + graceMinutes + ", a run needing the room can take it). Exit 75 and paused jobs: as in box_run.", obj(map[string]any{
+	{"box_job", "Get the result of a box_run job. With id it waits up to wait (default 10m) and returns the exit code and output tail; state running means it still runs, so call again; state died means it ended without an exit code. With offset or limit it returns that piece of the log and nextOffset without waiting. Without id it lists jobs, newest first. A throwaway from new: true goes within " + keptMinutes + " minutes (" + overflowMinutes + " on an overflow host) of its job; box_pull still gets what the job wrote for a day. Exit 75 and paused jobs: as in box_run.", obj(map[string]any{
 		"id":     str("Job ID from box_run. Omit to list jobs."),
 		"wait":   str(`Stop waiting after this long. Default 10m.`),
 		"offset": integer("Read the log from this byte offset, without waiting. Default 0."),
@@ -99,7 +99,7 @@ var tools = []tool{
 	{"box_cancel", "Stop a running job's process session, or take a queued job off the queue. A cancelled job exits 130.", obj(map[string]any{
 		"id": str("Job ID."),
 	}, "id"), nil},
-	{"box_pull", "Copy a file or directory (test reports, coverage, build output) from a box, or a job's keep paths, to <localDir>/<name>. It never replaces an existing file and drops symlinks. Without keep, pull right after the job: once a later job replaced the repo box's checkout, pulling by the earlier job ID refuses, and /tmp is emptied when the box starts again. On a cloud host only in sandbox mode.", obj(map[string]any{
+	{"box_pull", "Copy a file or directory (test reports, coverage, build output) from a box, or a job's keep paths, to <localDir>/<name>. It never replaces an existing file and drops symlinks. By job ID it gets what the job wrote for a day, after the box goes too. Over 64 MiB compressed, that isn't saved: pass keep, or pull right after the job. On a cloud host only in sandbox mode.", obj(map[string]any{
 		"from":       str("Job ID, or a box name."),
 		"remotePath": str("Linux path in the box. A relative path starts at the job's checkout (/work/<repo>); an absolute path starts with /."),
 		"localDir":   str("Absolute path of the local directory to copy into; created if missing."),

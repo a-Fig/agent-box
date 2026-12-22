@@ -144,7 +144,8 @@ echo %[5]s > %[1]s/.box/%[3]s.checkout.tmp && mv %[1]s/.box/%[3]s.checkout.tmp %
    git fetch -q %[2]s.bundle refs/agent-box/%[4]s &&
    git checkout -q --force --detach FETCH_HEAD && git clean -fdq &&
    { ! git rev-parse -q --verify FETCH_HEAD^ >/dev/null || git reset -q --soft FETCH_HEAD^; }; then
-%[8]s%[11]s  __box_t2=${EPOCHREALTIME//[!0-9]/}
+%[8]s%[11]s  : > %[2]s.start
+  __box_t2=${EPOCHREALTIME//[!0-9]/}
   (
     %[9]s
   ) 9>&-
@@ -158,7 +159,7 @@ rm -f %[2]s.bundle
 echo $code > %[2]s.exit.tmp && ln %[2]s.exit.tmp %[2]s.exit 2>/dev/null
 rm -f %[2]s.exit.tmp
 `, w, f, repo, ref, Shq(job), before, guard, after, run, failed,
-		waitNetwork("/etc/resolv.conf", "/run/systemd/resolve/resolv.conf"), KeepScript(f, keep))
+		waitNetwork("/etc/resolv.conf", "/run/systemd/resolve/resolv.conf"), KeepScript(f, keep)+SaveScript(w, f, saveDirs))
 	// The log is created before the job starts, so a follow that begins at
 	// once never sees "no job". The word after the script is its $0.
 	return JobPIDFn + fmt.Sprintf("mkdir -p %[1]s/.box && : > %[3]s.log && echo %[4]s > %[3]s.repo && { setsid nohup bash -lc %[2]s bash %[5]s >> %[3]s.log 2>&1 < /dev/null & } && [ -n \"$(jobpid %[3]s)\" ]",
@@ -202,6 +203,37 @@ func KeepScript(f string, keep []string) string {
     fi
   fi
 `, f, strings.Join(quoted, " "), KeptFilesMax+1, KeptFilesMax, KeptFilesMax>>20, int(KeptFor/(24*time.Hour)), path.Dir(f))
+}
+
+// Saved files: what every job wrote, copied off its box as it ends so the box can go at once.
+// SavedFor is how long boxd keeps them; SavedFilesMax caps one job's, compressed.
+const (
+	SavedFor      = 24 * time.Hour
+	SavedFilesMax = 64 << 20
+)
+
+// saveDirs are where jobs write outside /work. Of 725 pulls to 2026-12-22, 16% were from these.
+var saveDirs = "/tmp /root /home/ubuntu"
+
+// SaveScript is the part of StartScript that tars what the job wrote, in w or dirs, into
+// f.saved.tgz once the command ends. The checkout's own path is the first entry, so box pull can
+// resolve a relative path, and every name is absolute. A file counts by its ctime, since unpacking
+// and cp -a set old mtimes. node_modules, .git, home directories' dotfiles and box's own files
+// (but for the JSON reports beside the log) are left out.
+//
+// It is all or nothing and says nothing in the log: over SavedFilesMax, after 10 seconds, or when
+// tar couldn't read a file, there is no archive, and the box is kept for box pull as before.
+// tar's exit 1, a file that changed as it was read, still counts.
+func SaveScript(w, f, dirs string) string {
+	return fmt.Sprintf(`  rm -f %[4]s/*.saved.tgz
+  { printf '%%s\0' "$PWD"
+    find %[1]s %[3]s \( -name node_modules -o -name .git -o -path '/root/.*' -o -path '/home/ubuntu/.*' \) -prune -o \
+      -type f -cnewer %[2]s.start \( ! -path '%[4]s/*' -o -name '*.json' \) -print0 2>/dev/null
+  } | timeout 10 tar -P --no-recursion --hard-dereference --null -T - -I 'gzip -1' -cf - 2>/dev/null | head -c %[5]d > %[2]s.saved.tmp
+  __box_s=${PIPESTATUS[1]}
+  if [ "$__box_s" -le 1 ] && [ "$(stat -c %%s %[2]s.saved.tmp)" -le %[6]d ]; then mv %[2]s.saved.tmp %[2]s.saved.tgz; else rm -f %[2]s.saved.tmp; fi
+  rm -f %[2]s.start
+`, w, f, dirs, path.Dir(f), SavedFilesMax+1, SavedFilesMax)
 }
 
 // waitNetwork is the part of StartScript that holds the command until the box knows its DNS server

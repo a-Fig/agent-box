@@ -925,7 +925,7 @@ func endedMessage(r jobRecord, e jobEnd) string {
 			where = fmt.Sprintf("Details: box_job id %s. Artifacts: box_pull within %d minutes, when the box is deleted, and before this repo's next run.", r.Job, int(jobrun.OverflowKeep.Minutes()))
 		}
 	} else if r.New {
-		where = fmt.Sprintf("Details: box_job id %s. Artifacts: box_pull; box and log kept up to %d minutes (after %d, a queued job or another launch that needs the room can take them).", r.Job, int(endedKeep.Minutes()), int(jobrun.PullGrace.Minutes()))
+		where = fmt.Sprintf("Details: box_job id %s. Artifacts: box_pull, for a day (over 64 MiB compressed: soon, while the box lasts, %d minutes at most).", r.Job, int(endedKeep.Minutes()))
 	}
 	digest := strings.TrimRight(mask.Mask(e.Digest), "\n")
 	failed := testsFailed(digest)

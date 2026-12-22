@@ -157,9 +157,10 @@ runs in a WSL2 distro, on top of Windows. This repository is the glue:
 | large | 8 | 8GiB | 40GiB |
 | gpu (the PC's RTX 3070, one at a time) | 6 | 8GiB | 40GiB |
 
-A repo keeps its box for two hours after its last job, so the next run is warm. A throwaway box is
-kept 30 minutes, for `box_pull`, and the next run on the same repo and size can reuse it. A box
-that has run no job for 3 minutes is stopped to free the PC, and the next run starts it again
+A repo keeps its box for two hours after its last job, so the next run is warm. When a job
+ends, what it wrote is copied off its box, where `box_pull` can get it for a day. A throwaway box
+then stops at once, and for 30 minutes the next run on the same repo and size can reuse it. A repo's
+box that has run no job for 3 minutes is stopped too, and the next run starts it again
 with its checkout and caches. When room runs short, idle boxes give way first. Only package caches
 in `/cache` outlive a box.
 

@@ -520,8 +520,15 @@ func (w *Watcher) keepLog(j dash.Job) {
 	if err := w.Logs.Keep(ctx, w.Incus, j); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		w.logf("boxd: keeping %s.%s's log: %v", j.Box, j.ID, err)
 	}
-	if err := w.Logs.KeepFiles(ctx, w.Incus, j); err != nil && !errors.Is(err, fs.ErrNotExist) {
+	if err := w.Logs.KeepFiles(ctx, w.Incus, j, keptArchive); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		w.logf("boxd: keeping %s.%s's files: %v", j.Box, j.ID, err)
+	}
+	err := w.Logs.KeepFiles(ctx, w.Incus, j, savedArchive)
+	if err == nil {
+		err = w.markSaved(ctx, j)
+	}
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		w.logf("boxd: saving what %s.%s wrote: %v", j.Box, j.ID, err)
 	}
 }
 

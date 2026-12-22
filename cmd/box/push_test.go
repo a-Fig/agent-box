@@ -795,7 +795,7 @@ func TestThrowawayKeptAfterItsPushedJob(t *testing.T) {
 	if got := f.inst(box).Config[expiresKey]; got != want {
 		t.Errorf("expiry = %q, want %q", got, want)
 	}
-	if !strings.Contains(e.push.sent[0].msg, "box and log kept up to 30 minutes") {
+	if !strings.Contains(e.push.sent[0].msg, "Artifacts: box_pull, for a day") {
 		t.Errorf("message = %q", e.push.sent[0].msg)
 	}
 }
@@ -812,7 +812,7 @@ func TestPushFromAnOverflowHostSaysFiveMinutes(t *testing.T) {
 	}{
 		{lent, true, "Artifacts: box_pull within 5 minutes, when the box is deleted (a launch that needs the room can take it sooner)."},
 		{lent, false, "Artifacts: box_pull within 5 minutes, when the box is deleted, and before this repo's next run."},
-		{pc, true, "Artifacts: box_pull; box and log kept up to 30 minutes (after 3, a queued job or another launch that needs the room can take them)."},
+		{pc, true, "Artifacts: box_pull, for a day (over 64 MiB compressed: soon, while the box lasts, 30 minutes at most)."},
 		{pc, false, "Artifacts: box_pull, before this repo's next run."},
 	} {
 		id, err := runJobID(&tc.host, "my-repo.20261123-120000-0001", "my-repo")

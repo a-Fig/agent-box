@@ -23,7 +23,7 @@ func TestKeptFilesServeAfterTheBoxIsReused(t *testing.T) {
 	f.set(func() {
 		f.files = map[string]string{"w" + jobDir + "/w." + j.ID + ".files.tgz": "the old job's archive"}
 	})
-	if err := w.Logs.KeepFiles(context.Background(), f, j); err != nil {
+	if err := w.Logs.KeepFiles(context.Background(), f, j, keptArchive); err != nil {
 		t.Fatal(err)
 	}
 	f.set(func() {
@@ -41,7 +41,7 @@ func TestKeptFilesServeAfterTheBoxIsReused(t *testing.T) {
 		t.Errorf("kept until %v, %v", until, err)
 	}
 	// A replaced box gives nothing to keep.
-	if err := w.Logs.KeepFiles(context.Background(), f, j); err != fs.ErrNotExist {
+	if err := w.Logs.KeepFiles(context.Background(), f, j, keptArchive); err != fs.ErrNotExist {
 		t.Errorf("keep from a replaced box: %v", err)
 	}
 }
@@ -49,7 +49,7 @@ func TestKeptFilesServeAfterTheBoxIsReused(t *testing.T) {
 // A run that kept nothing has no archive, and the endpoint says so.
 func TestKeptFilesNoneKept(t *testing.T) {
 	f, w, j := keptLogSetup(t, "output")
-	if err := w.Logs.KeepFiles(context.Background(), f, j); err != fs.ErrNotExist {
+	if err := w.Logs.KeepFiles(context.Background(), f, j, keptArchive); err != fs.ErrNotExist {
 		t.Fatalf("keep with no archive: %v", err)
 	}
 	rec := httptest.NewRecorder()
@@ -75,7 +75,7 @@ func TestKeptFilesPrune(t *testing.T) {
 	put("b.20261121-000000-cccc.files.tgz", keptFilesMax/2, 2*time.Hour)
 	put("c.20261122-000000-dddd.files.tgz", 10, time.Hour)
 	k.mu.Lock()
-	k.pruneFiles()
+	k.pruneFiles(keptArchive)
 	k.mu.Unlock()
 	left, _ := filepath.Glob(filepath.Join(dir, "*.files.tgz"))
 	var names []string
@@ -87,7 +87,7 @@ func TestKeptFilesPrune(t *testing.T) {
 	}
 	// An expired archive isn't served even before a prune removes it.
 	put("d.20261123-000000-eeee.files.tgz", 10, jobrun.KeptFor+time.Minute)
-	if _, _, err := k.Files(dash.Job{Box: "d", ID: "20261123-000000-eeee"}); err == nil {
+	if _, _, err := k.Files(dash.Job{Box: "d", ID: "20261123-000000-eeee"}, keptArchive); err == nil {
 		t.Error("served an expired archive")
 	}
 }

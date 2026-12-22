@@ -2,10 +2,12 @@ package jobrun
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -91,6 +93,10 @@ func TestJustEnded(t *testing.T) {
 	at := func(d time.Duration) map[string]string {
 		return map[string]string{ExpiresKey: now.Add(d).Format(time.RFC3339)}
 	}
+	saved := func(cfg map[string]string, job, saved string) map[string]string {
+		cfg[SetupKey], cfg[SavedKey] = SetupValue(job, now), saved
+		return cfg
+	}
 	for _, tc := range []struct {
 		name string
 		cfg  map[string]string
@@ -98,6 +104,8 @@ func TestJustEnded(t *testing.T) {
 	}{
 		{"ended a minute ago", at(EndedKeep - time.Minute), true},
 		{"ended past the grace", at(EndedKeep - PullGrace - time.Minute), false},
+		{"its files are saved", saved(at(EndedKeep-time.Minute), "w.2", "w.2"), false},
+		{"only an earlier job's files are saved", saved(at(EndedKeep-time.Minute), "w.2", "w.1"), true},
 		{"a running job's expiry", at(24 * time.Hour), false},
 		{"no expiry", map[string]string{}, false},
 	} {
@@ -246,6 +254,7 @@ func needWrapperTools(t *testing.T) {
 
 // newBench makes a worktree with one commit, holding f.txt, and root/.box.
 func newBench(t *testing.T, root string) *bench {
+	saveDirs = "" // not this machine's own /tmp and /root
 	b := &bench{t: t, root: root, src: t.TempDir()}
 	b.git("init", "-q")
 	b.write("f.txt", "committed\n")
@@ -395,11 +404,11 @@ fi`, true)
 	}
 }
 
-// A root run is the run it was before user mode (#317): nothing about
+// A root run is the run it was before user mode (#317): nothing acts as
 // ubuntu, and the command runs in the wrapper's own shell.
 func TestStartScriptRunsAsRootUnlessAsked(t *testing.T) {
 	root := StartScript("/work", "my-repo.20261210-120000-0001", "20261210-120000-0001", "my-repo", "true", false, nil)
-	for _, s := range []string{"setpriv", "ubuntu", "safe.directory", "__box_nouser"} {
+	for _, s := range []string{"setpriv", "id -u ubuntu", "ubuntu:ubuntu", UserCache, "safe.directory", "__box_nouser"} {
 		if strings.Contains(root, s) {
 			t.Errorf("a root run's script has %q:\n%s", s, root)
 		}
@@ -488,6 +497,52 @@ func TestStartScriptKeepsFiles(t *testing.T) {
 	}
 	if got := strings.Fields(string(out)); strings.Join(got, " ") != "out/report.txt dist/ dist/sub/ dist/sub/a" {
 		t.Fatalf("archive holds %q", got)
+	}
+}
+
+// What a job wrote is tarred when it ends, whatever it exited, with the checkout first: new,
+// changed and old-dated files in /work and the other folders, but not the checkout's own
+// files, node_modules, .git or box's files (its JSON reports aside).
+func TestStartScriptSavesWhatTheJobWrote(t *testing.T) {
+	needWrapperTools(t)
+	b := newBench(t, t.TempDir())
+	saveDirs = t.TempDir()
+	defer func() { saveDirs = "" }()
+	const job = "my-repo.20261222-120000-0001"
+	b.run(job, "mkdir -p out node_modules/x && echo r > 'out/a b.txt' && echo n > node_modules/x/i.js && touch -d 2020-01-01 out/old"+
+		" && echo t > "+saveDirs+"/shot.png && echo j > ../.box/v.json && echo z > ../.box/z.lock && exit 3")
+	if got := b.read(".box/" + job + ".exit"); got != "3" {
+		t.Fatalf("exit = %s", got)
+	}
+	out, err := exec.Command("tar", "-tPzf", filepath.Join(b.root, ".box", job+".saved.tgz")).CombinedOutput()
+	if err != nil {
+		t.Fatalf("tar: %v\n%s", err, out)
+	}
+	got := strings.Split(strings.TrimSpace(string(out)), "\n")
+	checkout := filepath.Join(b.root, "my-repo")
+	if got[0] != checkout+"/" {
+		t.Errorf("first entry %q, want the checkout", got[0])
+	}
+	want := []string{checkout + "/", checkout + "/out/a b.txt", checkout + "/out/old", saveDirs + "/shot.png", b.root + "/.box/v.json"}
+	slices.Sort(got)
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Errorf("archive holds %q\nwant %q", got, want)
+	}
+	if log := b.read(".box/" + job + ".log"); strings.TrimSpace(log) != "" {
+		t.Errorf("the save wrote to the log: %q", log)
+	}
+}
+
+// A job that wrote more than the limit leaves no archive, so its box keeps its grace.
+func TestStartScriptSavesNothingOverTheLimit(t *testing.T) {
+	needWrapperTools(t)
+	b := newBench(t, t.TempDir())
+	const job = "my-repo.20261222-120000-0002"
+	b.run(job, fmt.Sprintf("head -c %d /dev/urandom > big", SavedFilesMax+1<<20))
+	left, _ := filepath.Glob(filepath.Join(b.root, ".box", job+".saved*"))
+	if got := b.read(".box/" + job + ".exit"); got != "0" || len(left) != 0 {
+		t.Errorf("exit %s, left %v", got, left)
 	}
 }
 
