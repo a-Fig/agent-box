@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/a-Fig/agent-box/internal/dash"
 	"github.com/a-Fig/agent-box/internal/mode"
 	"github.com/a-Fig/agent-box/internal/wake"
 )
@@ -105,6 +106,7 @@ type fleetCandidate struct {
 	WarmThrowaway      bool     // positive probe evidence of an idle claimable throwaway + enabled pool for this repo and size
 	BoxdAvailable      bool     // positively established boxd queue capability on this host
 	Queued             *int     // optional boxd queue depth when BoxdAvailable is true; nil if depth unknown
+	RoomHeld           bool     // a job queued there for dash.QueueHold gets the next room, so no new box starts before it (#631)
 	Unavailable        string   // non-empty when a reachable host refuses new starts (e.g. cloud paused/budget/busy)
 	CloudPaused        bool     // a boxd host's page has cloud launches paused (applyDashboardCloudPause)
 	// Asleep is what an overflow host's waker said when its runtime isn't up and a run may
@@ -343,6 +345,13 @@ func (ev *hostEval) markUnavailable(why, reason string, req pickRequest, sz mode
 	}
 }
 
+// markRoomHeld turns down a run that needs a new box on a host whose next room is a waiting job's.
+// It is no room as any other: the run goes to another host, or queues behind that job.
+func (ev *hostEval) markRoomHeld(req pickRequest, sz mode.Size) {
+	ev.markUnavailable(refusedFull, fmt.Sprintf("the next room goes to a job queued over %d minutes", int(dash.QueueHold.Minutes())), req, sz)
+	ev.refuseLimits = []string{"queue"}
+}
+
 func evaluateCandidate(index int, c fleetCandidate, req pickRequest, sz mode.Size) hostEval {
 	ev := hostEval{index: index, candidate: c}
 	if !c.Reachable {
@@ -443,6 +452,10 @@ func evaluateGPUCandidate(ev hostEval, req pickRequest, sz mode.Size) hostEval {
 		}
 		return ev
 	}
+	if c.RoomHeld {
+		ev.markRoomHeld(req, sz)
+		return ev
+	}
 	if sizeFits(c.Sizes, mode.GPUSize) {
 		ev.canStart = true
 		ev.startAff = repoHostAffinity(c, req)
@@ -499,6 +512,12 @@ func evaluateCPUCandidate(ev hostEval, req pickRequest, sz mode.Size) hostEval {
 				return ev
 			}
 		}
+	}
+
+	// A kept throwaway's room is the waiting job's too: boxd deletes it for that job.
+	if c.RoomHeld {
+		ev.markRoomHeld(req, sz)
+		return ev
 	}
 
 	// Claiming an idle pooled throwaway requires positive evidence for this repo

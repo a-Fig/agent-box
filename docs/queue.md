@@ -44,8 +44,25 @@ to sit and wait. So it can hand the run to a queue and keep working.
   overflow host that is shutting down after idling refuses too (409 `draining`, docs/overflow.md).
 - **Order: first in, first out, with one rule for fairness.** When a job can start, the next one is
   the oldest job from the session with the fewest jobs running. One agent's burst of ten can't hold
-  back everyone else. Size matters only in that a job starts when its size fits: a small job can
-  start ahead of a waiting large one if the large one doesn't fit yet.
+  back everyone else. A job starts when its size fits, so a small job can start ahead of a waiting
+  large one that doesn't fit yet, until the large one has waited 15 minutes.
+- **After 15 minutes a job gets the next room** (`dash.QueueHold`, #631). Until it starts, no job
+  behind it gets a new box, however small, and neither does a run that skips the queue. Before this
+  rule small jobs could take each bit of room as it came free: on 2026-12-22 a GPU job waited 89
+  minutes while 35 later runs started.
+  - Only the first such job in line holds the room. The next one holds it once that one starts.
+  - A job moved to the front of the line still goes ahead of it.
+  - A job whose box is already there (the repo's own box) takes no new room, so it still starts.
+  - A job that more room wouldn't start doesn't hold any: every job in My PC, a GPU job while another
+    box has the GPU, a job in the 30 seconds after Incus refused its launch, and a job too big for
+    the mode's caps next to the boxes that don't end by themselves (services and held boxes).
+  - The cost is idle room until enough boxes end: when CPUs are what is short, up to 3 for a medium,
+    5 for a GPU job and 7 for a large.
+  - 15 minutes comes from the 206 queued jobs of 2026-12-03 to 12-22: 9 in 10 started within 16
+    minutes, so most never hold anything, and it is before the 20-minute nudge.
+  - `box` checks the `holding` job in `/api/state` before a run that needs a new box or a kept
+    throwaway, and sends the run to another host or the queue. Three kinds of run don't check: those
+    of a `box` from before this, those with no host registry, and `--box` without `--host`.
 - **The nudge.** A job that has waited 20 minutes gets one push: "still queued (why); run it locally
   and box_cancel <job> if you can't wait". The agent decides. Jobs queued over 24 hours are dropped,
   with a push saying so, except one whose cut-short start may have run it (below).
@@ -140,8 +157,8 @@ The types are in `internal/dash` (`QueueRequest`, `QueueReply`). Every POST need
   is so `box watch` can follow it through its start.
 - **`POST /api/queue/{job}/cancel`** (204) and **`/front`** (200, the `Job`): controls. Both get 409
   `not-running` once the job has started, and cancel also while a cut-short start may have run it.
-- Queued jobs appear in `/api/state` as `Job.state: queued` with `queuedAt`, `position` and `why`
-  (one of the refusal causes).
+- Queued jobs appear in `/api/state` as `Job.state: queued` with `queuedAt`, `position`, `why`
+  (one of the refusal causes) and, on the one that gets the next room, `holding: true`.
 - `/api/history` buckets carry `queued: {jobs, started, medianWaitSeconds, p90WaitSeconds}`: the
   jobs queued in the bucket (cancelled and dropped ones too), and the queued jobs that started in it
   with their waits' median (p50) and 90th percentile (p90).

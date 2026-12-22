@@ -365,6 +365,9 @@ type Job struct {
 	QueuedAt *time.Time `json:"queuedAt"`
 	Position int        `json:"position"`
 	Why      string     `json:"why"`
+	// Holding is whether the job has waited QueueHold and gets the next room: until it starts, no
+	// other run gets a new box on this host. box reads it too, for the runs that don't queue.
+	Holding bool `json:"holding,omitempty"`
 	// Evicted is the queued job whose room took this job's kept throwaway
 	// box after it ended, or "" (#143).
 	Evicted string `json:"evicted,omitempty"`
@@ -1066,4 +1069,5 @@ const (
 	QueueBytes  = 2 << 30          // all waiting snapshots together
 	QueueMaxAge = 24 * time.Hour   // a job waiting longer is dropped
 	QueueNudge  = 20 * time.Minute // when box watch nudges the agent
+	QueueHold   = 15 * time.Minute // when a waiting job gets the next room (Job.Holding)
 )

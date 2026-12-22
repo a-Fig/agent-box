@@ -801,7 +801,6 @@ func allot(cfg map[string]string, proj Project, ins []Instance) (caps, held dash
 	caps.Memory, _ = mode.ParseBytes(cfg["limits.memory"])
 	caps.Instances, _ = strconv.Atoi(cfg["limits.instances"])
 	caps.Disk, _ = mode.ParseBytes(cfg["limits.disk"])
-	gpuTaken := false
 	for _, in := range ins {
 		sz := mode.SizeOf(in.Config)
 		ecfg := in.ExpandedConfig
@@ -816,7 +815,6 @@ func allot(cfg map[string]string, proj Project, ins []Instance) (caps, held dash
 		held.CPU += max(sz.CPUs, cpu)
 		held.Memory += mem
 		held.Instances++
-		gpuTaken = gpuTaken || (sz.GPU && in.Status != "Stopped")
 	}
 	if d, ok := proj.Resources["disk"]; ok && d.Usage >= 0 {
 		held.Disk = d.Usage
@@ -838,10 +836,15 @@ func allot(cfg map[string]string, proj Project, ins []Instance) (caps, held dash
 		return n
 	}
 	room = dash.Room{Mini: fits("mini"), Small: fits("small"), Medium: fits("medium"), Large: fits("large")}
-	if !gpuTaken {
+	if !gpuHeld(ins) {
 		room.GPU = min(fits(mode.GPUSize), 1)
 	}
 	return caps, held, room
+}
+
+// gpuHeld says whether a box has the GPU: one box at a time does, until it stops.
+func gpuHeld(ins []Instance) bool {
+	return slices.ContainsFunc(ins, func(in Instance) bool { return mode.IsGPU(in.Config) && in.Status != "Stopped" })
 }
 
 func (w *Watcher) sample(now time.Time, ins []Instance, boxes map[string]dash.Box) {
