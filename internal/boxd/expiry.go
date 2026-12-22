@@ -45,9 +45,8 @@ if [ -e /work/.box ]; then
     esac
   done
 fi
-# A start writes a log and a checkout first, so a box with neither, only uploads nobody has
-# written to for a minute, has started no job. A .meta counts as a start: boxd's queue may
-# have sent one.
+# A start writes its log first, so a box with nothing but uploads nobody has written to for a
+# minute has started no job. A .meta counts as a start: boxd's queue may have sent one.
 if left=$(find /work -mindepth 1 ! -path /work/.box ! \( -path '/work/.box/*.bundle' -mmin +1 \) -print -quit 2>/dev/null) && [ -z "$left" ]; then
   echo unused
 fi
