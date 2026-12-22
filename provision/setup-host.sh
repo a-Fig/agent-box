@@ -13,7 +13,7 @@
 #   AGENTS_CPU_CAP    project cap on the sum of limits.cpu       (WSL 24, then the tray's; else nproc)
 #   AGENTS_MEM_CAP    limits.memory, set once on a new project    (WSL 12GiB, then the tray's; else 3/4 of RAM)
 #   AGENTS_MAX_BOXES  project limits.instances                   (WSL 10; else RAM cap / 2GiB, at most 10)
-#   AGENTS_DISK_CAP   project limits.disk, all boxes + volumes   (WSL 210GiB; else 18GiB a box + 30GiB)
+#   AGENTS_DISK_CAP   project limits.disk, all boxes + volumes   (WSL 260GiB; else 18GiB a box + 30GiB)
 #   AGENTS_POOL_SIZE  btrfs pool size, on a fresh Incus only     (WSL 200GiB; else 80% of free disk, at most 200GiB)
 #   AGENTS_CACHE_SIZE the /cache volume all boxes share          (30GiB)
 # Flags:
@@ -142,7 +142,7 @@ done
 # WSL, df shows the distro disk's nominal size, not the Windows drive's free space, so
 # install-pc.ps1 -Overflow measures the drive and passes AGENTS_POOL_SIZE.
 if [ "$WSL" -eq 1 ] && [ "$OVERFLOW" -eq 0 ]; then
-  d_cpu=24; d_mem=12GiB; d_boxes=10; d_disk=210GiB; d_pool=200GiB
+  d_cpu=24; d_mem=12GiB; d_boxes=10; d_disk=260GiB; d_pool=200GiB
 else
   mem_gib=$(awk '/^MemTotal:/ { printf "%d", $2 * 3 / 4 / 1048576 }' /proc/meminfo)
   [ "$mem_gib" -ge 2 ] || mem_gib=2
@@ -423,7 +423,7 @@ note "mode: $(incus project get "$PROJECT" user.agent-box.mode) (with no tray it
 # project: on the PC the tray owns it from then on (24GiB in Full, 12GiB otherwise, never below
 # what boxes already hold), and setting it again could fail (Incus won't lower it below what is
 # in use) or fight the tray. On the PC, 24GiB fits 12 small boxes, so 10 instances is the binding
-# cap; 10 small root disks and the 30GiB cache allocate 210GiB, the disk cap.
+# cap; the disk cap, 260GiB, holds any mix of sizes the other caps allow.
 incus project set "$PROJECT" limits.instances="$MAX_BOXES"
 # On the PC the tray also sets limits.cpu by mode (24 in Full, 12 otherwise, never below what boxes
 # hold), so the 24 set here lasts until its next tick.
