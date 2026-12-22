@@ -525,7 +525,8 @@ func (w *Watcher) schedule(now time.Time, ins []Instance) {
 	if reuse {
 		sz = mode.SizeOf(in.Config)
 	}
-	go w.startQueued(pick, reuse, sz, slices.Clone(pick.evict))
+	w.evicting = slices.Clone(pick.evict)
+	go w.startQueued(pick, reuse, sz, w.evicting)
 }
 
 // settleRun takes a job whose script may have run off the queue when this poll
@@ -863,7 +864,7 @@ func (w *Watcher) startQueued(it *queued, reuse bool, sz mode.Size, evict []Inst
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	w.starting = ""
+	w.starting, w.evicting = "", nil
 	w.startDone = w.Now().UTC()
 	w.Queue.setStarting(it, false)
 	switch {
