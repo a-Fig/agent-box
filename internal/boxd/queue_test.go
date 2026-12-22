@@ -478,6 +478,70 @@ func testQueueDeletesKeptThrowawayForRoom(t *testing.T, short, scenario string) 
 	}
 }
 
+// pollDuringStart runs poll once the start script has been sent, while the start is still open.
+type pollDuringStart struct {
+	Incus
+	poll func(box string)
+}
+
+func (p *pollDuringStart) CLI(ctx context.Context, stdin string, args ...string) ([]byte, error) {
+	out, err := p.Incus.CLI(ctx, stdin, args...)
+	if poll := p.poll; args[0] == "exec" && poll != nil {
+		p.poll = nil
+		poll(args[1])
+	}
+	return out, err
+}
+
+// A poll that sees a queued job running before its start returns must not leave its box busy for
+// good: the box is spare once the job ends, like any other (#600).
+func TestQueueTakesABoxWhoseJobWasSeenMidStart(t *testing.T) {
+	r := newQueueRig(t, map[string]string{"user.agent-box.mode": "full", "limits.memory": "24GiB", "limits.instances": "1"})
+	_, first, _ := r.enqueue(small("job", "quiet-otter"), "B")
+	seen := false
+	r.w.Incus = &pollDuringStart{Incus: r.f, poll: func(box string) {
+		meta := strings.TrimSuffix(string(queueMeta("quiet-otter")), "}") + `,"queuedAt":"` + t0.Format(time.RFC3339) +
+			`","startedAt":"` + r.c.now().Format(time.RFC3339) + `"}`
+		r.f.set(func() {
+			r.f.ins[0].CreatedAt = r.c.now()
+			r.f.ins[0].Config[jobrun.ThrowawayKey] = "true"
+			r.f.jobs[box] = []fakeJob{{name: first.Job, state: "running", log: "x", meta: meta}}
+		})
+		r.w.Poll(context.Background())
+		r.w.mu.Lock()
+		seen = len(r.w.live) == 1
+		r.w.mu.Unlock()
+	}}
+	r.poll()
+	if !seen {
+		t.Fatal("the poll during the start didn't see the job")
+	}
+	box, _, _ := strings.Cut(first.Job, ".")
+
+	r.c.add(3 * time.Second)
+	r.f.set(func() {
+		j := &r.f.jobs[box][0]
+		j.state, j.exit, j.endedAt = "done", "0", r.c.now().Unix()
+	})
+	r.poll()
+	if _, rep, _ := r.enqueue(small("job", "calm-heron"), "B"); rep.Why != dash.RefusedFull {
+		t.Fatalf("second job: %+v", rep)
+	}
+	r.f.set(func() {
+		cfg := maps.Clone(r.f.ins[0].Config)
+		cfg[jobrun.ExpiresKey] = r.c.now().Add(20 * time.Minute).Format(time.RFC3339) // past PullGrace
+		r.f.ins[0].Config = cfg
+	})
+	r.c.add(3 * time.Second)
+	r.poll()
+	if q := r.w.Queued(); len(q) != 0 {
+		t.Fatalf("%s's job ended, but the next one still waits: %+v", box, q)
+	}
+	if _, ok := r.f.instance(box); ok {
+		t.Fatalf("%s is still there", box)
+	}
+}
+
 // idleRepoRig has two repo boxes whose jobs ended: murmur idle, and widget
 // with another job still running. Both have the idle expiry (#187).
 func idleRepoRig(t *testing.T, cfg map[string]string) *queueRig {
