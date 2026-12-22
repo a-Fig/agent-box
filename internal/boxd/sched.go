@@ -839,8 +839,12 @@ func (w *Watcher) startQueued(it *queued, reuse bool, sz mode.Size, evict []Inst
 		if !it.New && it.OriginKey != "" {
 			w.recentOrigin[it.Box] = it.OriginKey
 		}
-		w.started[it.Job] = j // GET /api/queue/{job} until a scan sees it
-		w.leaveQueue(it, j)   // the next scan announces it running
+		// GET /api/queue/{job} until a scan sees it. A scan that saw it before this start returned
+		// won't clear a later entry, which would keep its box busy for good (#600).
+		if _, ok := w.jobByID(it.Box, it.ID); !ok {
+			w.started[it.Job] = j
+		}
+		w.leaveQueue(it, j) // the next scan announces it running
 	}
 }
 
