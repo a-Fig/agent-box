@@ -86,17 +86,9 @@ func (h *History) takePruneDue() bool {
 	return due
 }
 
-// expiredAt says whether the UTC day of t is before cutoff (now - (days+1)*24h).
-func expiredAt(cutoff, t time.Time) bool {
-	return t.UTC().Truncate(24 * time.Hour).Before(cutoff)
-}
-
 // expired says whether the day t is on is past what is kept. With h.mu held.
 func (h *History) expired(t time.Time) bool {
-	if h.days <= 0 {
-		return false
-	}
-	return expiredAt(h.now().UTC().Add(-time.Duration(h.days+1)*24*time.Hour), t)
+	return h.days > 0 && h.now().UTC().Sub(t.UTC().Truncate(24*time.Hour)) > time.Duration(h.days+1)*24*time.Hour
 }
 
 // Expired says whether a job that started at t is past what is kept. A long-lived box still has

@@ -46,7 +46,7 @@ type DrainReply struct {
 // listing can be seconds old, and a box launched since then must count.
 func (w *Watcher) Left(ctx context.Context) (string, error) {
 	if w.Queue != nil {
-		if n := w.Queue.Len(); n > 0 {
+		if n := len(w.Queue.list()); n > 0 {
 			return fmt.Sprintf("%d queued job(s)", n), nil
 		}
 	}
@@ -86,10 +86,6 @@ func (w *Watcher) Drain(ctx context.Context) (left string, err error) {
 	// A drain asked for again is a new one: it counts again, and its hold starts over, so
 	// the earlier one's timer doesn't end it.
 	w.mu.Lock()
-	if w.drainTimer != nil {
-		w.drainTimer.Stop()
-		w.drainTimer = nil
-	}
 	w.draining = true
 	w.drains++
 	gen := w.drains
@@ -102,18 +98,7 @@ func (w *Watcher) Drain(ctx context.Context) (left string, err error) {
 		return left, err
 	}
 	w.logf("boxd: draining: nothing is left, so new runs are refused until the runtime is shut down")
-	t := time.AfterFunc(drainHold, func() {
-		endCtx, cancel := context.WithTimeout(context.Background(), controlTimeout)
-		defer cancel()
-		w.endDrain(endCtx, gen)
-	})
-	w.mu.Lock()
-	if w.drains == gen && w.draining {
-		w.drainTimer = t
-	} else {
-		t.Stop()
-	}
-	w.mu.Unlock()
+	time.AfterFunc(drainHold, func() { w.endDrain(context.Background(), gen) })
 	return "", nil
 }
 
@@ -137,10 +122,6 @@ func (w *Watcher) endDrainLocked(ctx context.Context, gen int) {
 	if gen != w.drains || !w.draining {
 		w.mu.Unlock()
 		return
-	}
-	if w.drainTimer != nil {
-		w.drainTimer.Stop()
-		w.drainTimer = nil
 	}
 	w.draining = false
 	w.mu.Unlock()
@@ -205,8 +186,6 @@ func (s *Server) drainRoutes(mux *http.ServeMux) {
 	})))
 }
 
-var drainHTTPClient = &http.Client{Timeout: controlTimeout}
-
 // AskDrain is `boxd -idle` and `boxd -drain`: it asks the boxd running on this host what is
 // left, and with drain also to refuse new runs if nothing is. The waker runs it inside the
 // runtime, where boxd listens, as the host's first owner.
@@ -228,7 +207,7 @@ func AskDrain(ctx context.Context, cfg Config, drain bool) (DrainReply, error) {
 		req.Header.Set(dash.ControlHeader, "1")
 		req.Header.Set("Content-Type", "application/json")
 	}
-	resp, err := drainHTTPClient.Do(req)
+	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		return reply, err
 	}

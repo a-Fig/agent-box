@@ -376,14 +376,6 @@ func (q *Queue) list() []*queued {
 	return out
 }
 
-// Len is the number of waiting jobs.
-func (q *Queue) Len() int {
-	q.mu.Lock()
-	n := len(q.items)
-	q.mu.Unlock()
-	return n
-}
-
 func (q *Queue) get(job string) (*queued, bool) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
@@ -489,16 +481,11 @@ func viewOf(it *queued) dash.Job {
 	var m meta
 	if json.Unmarshal(it.Meta, &m) == nil {
 		fillMeta(&j, &m)
-		gpuChanged := j.GPU != it.GPU
 		j.Size, j.GPU = it.Size, it.GPU
 		if j.Size == "" {
 			j.Size = mode.DefaultSize
 		}
-		if gpuChanged {
-			j.Kind = dash.Classify(j.Command, j.GPU)
-		}
-	} else {
-		j.Kind = dash.Classify(j.Command, j.GPU)
 	}
+	j.Kind = dash.Classify(j.Command, j.GPU)
 	return j
 }

@@ -71,22 +71,6 @@ func (c *UpdateChecker) run(call *inflightCheck, notify func(dash.UpdateInfo)) {
 	ctx, cancel := context.WithTimeout(base, updateCheckTimeout)
 	defer cancel()
 
-	// Fetch stable and nightly concurrently when supported (#329).
-	type newestRes struct {
-		rel update.Release
-		err error
-	}
-	var newestCh chan newestRes
-	if n, ok := c.Lookup.(interface {
-		Newest(context.Context) (update.Release, error)
-	}); ok {
-		newestCh = make(chan newestRes, 1)
-		go func() {
-			r, e := n.Newest(ctx)
-			newestCh <- newestRes{r, e}
-		}()
-	}
-
 	rel, err := c.Lookup.Latest(ctx)
 	var info dash.UpdateInfo
 	switch {
@@ -97,9 +81,12 @@ func (c *UpdateChecker) run(call *inflightCheck, notify func(dash.UpdateInfo)) {
 	case err == nil:
 		info.Latest = rel.Tag
 	}
-	if newestCh != nil {
-		if nr := <-newestCh; err == nil && nr.err == nil && update.After(nr.rel.Tag, info.Latest) {
-			info.Nightly = nr.rel.Tag
+	// The nightly channel's release too, for a host on it (#329). Its failure leaves it unsaid.
+	if n, ok := c.Lookup.(interface {
+		Newest(context.Context) (update.Release, error)
+	}); ok && err == nil {
+		if rel, nerr := n.Newest(ctx); nerr == nil && update.After(rel.Tag, info.Latest) {
+			info.Nightly = rel.Tag
 		}
 	}
 
