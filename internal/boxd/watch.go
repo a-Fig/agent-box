@@ -525,6 +525,10 @@ func (w *Watcher) keepLog(j dash.Job) {
 	}
 	err := w.Logs.KeepFiles(ctx, w.Incus, j, savedArchive)
 	if err == nil {
+		// The mark lets the box stop or go, so it comes last.
+		err = w.Logs.KeepReport(ctx, w.Incus, j)
+	}
+	if err == nil {
 		err = w.markSaved(ctx, j)
 	}
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {

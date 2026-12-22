@@ -25,6 +25,8 @@ import (
 
 // fakeIncus is a project whose boxes and job files a test sets.
 type fakeIncus struct {
+	report        string // what KeepReport's script prints
+	reportErr     error
 	busyOperation bool
 	busyFirst     int // the first n InstanceBusy calls also report busy
 	busyChecks    int // InstanceBusy calls
@@ -197,6 +199,9 @@ func (f *fakeIncus) Exec(_ context.Context, box, script string, args ...string) 
 	skip := map[string]bool{}
 	for _, a := range args {
 		skip[a] = true
+	}
+	if strings.HasPrefix(script, "# report") {
+		return []byte(f.report), f.reportErr
 	}
 	if strings.HasPrefix(script, "# files") {
 		if f.filesExec == nil {

@@ -1,12 +1,16 @@
 package boxd
 
 import (
+	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/a-Fig/agent-box/internal/dash"
 	"github.com/a-Fig/agent-box/internal/jobrun"
 )
 
@@ -39,6 +43,39 @@ func TestSavedFilesFreeTheBox(t *testing.T) {
 				t.Errorf("saved: %d %q", rec.Code, rec.Body)
 			}
 		})
+	}
+}
+
+// The test digest and timing outlive the box too, and a box whose report couldn't be read keeps
+// its grace.
+func TestSavedJobKeepsItsReport(t *testing.T) {
+	for _, fail := range []bool{false, true} {
+		f, w, j := keptLogSetup(t, "output")
+		job := j.Box + "." + j.ID
+		f.set(func() {
+			f.ins[0].Config[jobrun.SetupKey] = jobrun.SetupValue(job, t0)
+			f.files = map[string]string{"w" + jobDir + "/" + job + ".saved.tgz": "archive"}
+			f.report = "1 2 3\nbWV0YQ==\n#box-digest go\n" + `{"Action":"fail","Package":"p","Test":"TestX"}` + "\n" + `{"Action":"fail","Package":"p"}` + "\n"
+			if fail {
+				f.reportErr = errors.New("exec failed")
+			}
+		})
+		w.keepLog(j)
+		f.mu.Lock()
+		marked := jobrun.FilesSaved(f.ins[0].Config)
+		f.mu.Unlock()
+		if marked == fail {
+			t.Errorf("fail %t: marked = %t", fail, marked)
+		}
+		if fail {
+			continue
+		}
+		rec := httptest.NewRecorder()
+		(&Server{W: w}).Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/jobs/"+url.PathEscape(j.Key)+"/report", nil))
+		var got dash.JobReport
+		if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil || got.Times != "1 2 3" || got.Meta != "bWV0YQ==" || !strings.Contains(got.Digest, "TestX") {
+			t.Errorf("report: %d %s", rec.Code, rec.Body)
+		}
 	}
 }
 

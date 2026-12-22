@@ -144,7 +144,7 @@ echo %[5]s > %[1]s/.box/%[3]s.checkout.tmp && mv %[1]s/.box/%[3]s.checkout.tmp %
    git fetch -q %[2]s.bundle refs/agent-box/%[4]s &&
    git checkout -q --force --detach FETCH_HEAD && git clean -fdq &&
    { ! git rev-parse -q --verify FETCH_HEAD^ >/dev/null || git reset -q --soft FETCH_HEAD^; }; then
-%[8]s%[11]s  : > %[2]s.start
+%[8]s%[11]s  : > %[2]s.start; sleep 0.02
   __box_t2=${EPOCHREALTIME//[!0-9]/}
   (
     %[9]s
@@ -218,21 +218,28 @@ var saveDirs = "/tmp /root /home/ubuntu"
 // SaveScript is the part of StartScript that tars what the job wrote, in w or dirs, into
 // f.saved.tgz once the command ends. The checkout's own path is the first entry, so box pull can
 // resolve a relative path, and every name is absolute. A file counts by its ctime, since unpacking
-// and cp -a set old mtimes. node_modules, .git, home directories' dotfiles and box's own files
-// (but for the JSON reports beside the log) are left out.
+// and cp -a set old mtimes; file times tick every few milliseconds, so StartScript waits one out
+// after making f.start. Every file in the checkout that git doesn't track counts too, whatever its
+// time: a build on a reused box leaves an up-to-date output alone. node_modules, .git, home
+// directories' dotfiles and box's own files (but for the JSON reports beside the log) are left out.
 //
 // It is all or nothing and says nothing in the log: over SavedFilesMax, after 10 seconds, or when
-// tar couldn't read a file, there is no archive, and the box is kept for box pull as before.
-// tar's exit 1, a file that changed as it was read, still counts.
+// tar couldn't read a file or the disk is full, there is no archive, and the box is kept for box pull as before.
+// tar's exit 1, a file that changed as it was read, still counts. Like KeepScript it
+// deletes only archives boxd has had 10 minutes to copy.
 func SaveScript(w, f, dirs string) string {
-	return fmt.Sprintf(`  rm -f %[4]s/*.saved.tgz
+	return fmt.Sprintf(`  {
+  find %[4]s -maxdepth 1 -name '*.saved.tgz' -mmin +10 -delete
   { printf '%%s\0' "$PWD"
+    { git ls-files -oz -x node_modules | sed -z "s|^|$PWD/|"
     find %[1]s %[3]s \( -name node_modules -o -name .git -o -path '/root/.*' -o -path '/home/ubuntu/.*' \) -prune -o \
-      -type f -cnewer %[2]s.start \( ! -path '%[4]s/*' -o -name '*.json' \) -print0 2>/dev/null
-  } | timeout 10 tar -P --no-recursion --hard-dereference --null -T - -I 'gzip -1' -cf - 2>/dev/null | head -c %[5]d > %[2]s.saved.tmp
-  __box_s=${PIPESTATUS[1]}
-  if [ "$__box_s" -le 1 ] && [ "$(stat -c %%s %[2]s.saved.tmp)" -le %[6]d ]; then mv %[2]s.saved.tmp %[2]s.saved.tgz; else rm -f %[2]s.saved.tmp; fi
+      -type f -cnewer %[2]s.start \( ! -path '%[4]s/*' -o -name '*.json' \) -print0
+    } | sort -zu
+  } | timeout 10 tar -P --no-recursion --hard-dereference --null -T - -I 'gzip -1' -cf - | head -c %[5]d > %[2]s.saved.tmp
+  __box_s=("${PIPESTATUS[@]}")
+  if [ "${__box_s[1]}" -le 1 ] && [ "${__box_s[2]}" = 0 ] && [ "$(stat -c %%s %[2]s.saved.tmp)" -le %[6]d ]; then mv %[2]s.saved.tmp %[2]s.saved.tgz; else rm -f %[2]s.saved.tmp; fi
   rm -f %[2]s.start
+  } 2>/dev/null
 `, w, f, dirs, path.Dir(f), SavedFilesMax+1, SavedFilesMax)
 }
 

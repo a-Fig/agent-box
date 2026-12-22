@@ -304,7 +304,7 @@ func TestWatchPushesTheEnd(t *testing.T) {
 	if got.thread != "thread-1" {
 		t.Errorf("thread = %q", got.thread)
 	}
-	for _, want := range []string{"box: job " + job + " ended, exit 1, after ", "From box, not your user.", "GITHUB_TOKEN=***", lines[29], "Details: box_job id " + job + ". Artifacts: box_pull, before this repo's next run."} {
+	for _, want := range []string{"box: job " + job + " ended, exit 1, after ", "From box, not your user.", "GITHUB_TOKEN=***", lines[29], "Details: box_job id " + job + ". Artifacts: box_pull, for a day (over 64 MiB compressed: before this repo's next run)."} {
 		if !strings.Contains(got.msg, want) {
 			t.Errorf("message lacks %q:\n%s", want, got.msg)
 		}
@@ -338,7 +338,7 @@ func TestExitCode75IsSaidToBeTheCommands(t *testing.T) {
 func TestPassIsPushedAsOneLine(t *testing.T) {
 	r := jobRecord{Job: "my-repo.20261123-120000-0001", Reason: "Why.", Command: "go test ./...", Worktree: "w"}
 	end := jobEnd{Took: 372, Tail: "ok  p  0.1s\n", Digest: "PASS: 2325 tests passed, 2 skipped (go test)\n  skipped TestA  a_test.go:3: root\n  skipped TestB\nPASS: 4 tests passed (vitest)\n"}
-	want := "box: job my-repo.20261123-120000-0001 ended, exit 0, after 6m12s (Why.): PASS: 2325 tests passed, 2 skipped (go test); PASS: 4 tests passed (vitest). From box, not your user.\nok  p  0.1s\nDetails: box_job id my-repo.20261123-120000-0001. Artifacts: box_pull, before this repo's next run."
+	want := "box: job my-repo.20261123-120000-0001 ended, exit 0, after 6m12s (Why.): PASS: 2325 tests passed, 2 skipped (go test); PASS: 4 tests passed (vitest). From box, not your user.\nok  p  0.1s\nDetails: box_job id my-repo.20261123-120000-0001. Artifacts: box_pull, for a day (over 64 MiB compressed: before this repo's next run)."
 	if got := endedMessage(r, end); got != want {
 		t.Errorf("message =\n%s\nwant\n%s", got, want)
 	}
@@ -813,7 +813,7 @@ func TestPushFromAnOverflowHostSaysFiveMinutes(t *testing.T) {
 		{lent, true, "Artifacts: box_pull within 5 minutes, when the box is deleted (a launch that needs the room can take it sooner)."},
 		{lent, false, "Artifacts: box_pull within 5 minutes, when the box is deleted, and before this repo's next run."},
 		{pc, true, "Artifacts: box_pull, for a day (over 64 MiB compressed: soon, while the box lasts, 30 minutes at most)."},
-		{pc, false, "Artifacts: box_pull, before this repo's next run."},
+		{pc, false, "Artifacts: box_pull, for a day (over 64 MiB compressed: before this repo's next run)."},
 	} {
 		id, err := runJobID(&tc.host, "my-repo.20261123-120000-0001", "my-repo")
 		if err != nil {

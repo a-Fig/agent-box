@@ -912,7 +912,7 @@ func endedMessage(r jobRecord, e jobEnd) string {
 	if why := shortReason(r.Reason); why != "" {
 		head += " (" + why + ")" // which run this is, after compaction or among parallel runs
 	}
-	where := fmt.Sprintf("Details: box_job id %s. Artifacts: box_pull, before this repo's next run.", r.Job)
+	where := fmt.Sprintf("Details: box_job id %s. Artifacts: box_pull, for a day (over 64 MiB compressed: before this repo's next run).", r.Job)
 	if r.Host != nil && r.Host.Kind != "" {
 		where = fmt.Sprintf("Details: box_job id %s.", r.Job)
 		if r.Host.Mode == cloudModeSandbox {
@@ -1366,7 +1366,7 @@ func (a *App) follow(ctx context.Context, rec jobRecord, id jobID) (end jobEnd, 
 			return jobEnd{}, false
 		case out.end != nil:
 			// It ran and ended between two looks. boxd's record has the code;
-			// the kept box, while it lasts, has the digest, timing and tail.
+			// the box, or boxd once it has stopped, has the digest, timing and tail.
 			e := *out.end
 			if !e.Dropped {
 				tail.reset()

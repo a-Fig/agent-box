@@ -745,7 +745,7 @@ func (a *App) pullKept(ctx context.Context, job, remote, local string, boxErr er
 		err = keptErr // a run too big to save, or a boxd from before it saved them
 	}
 	if errors.Is(err, errNoArchive) {
-		return "", fmt.Errorf("%w; boxd has no kept copy of this job's files (they were too big, or the copy expired or failed)", boxErr)
+		return "", fmt.Errorf("%w; boxd has no kept copy of this job's files (they were too big, or the copy expired or failed); rerun the job to get them", boxErr)
 	}
 	return got, err
 }

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -51,6 +52,34 @@ func TestJobOnAStoppedBox(t *testing.T) {
 		}
 		if strings.Contains(f.callList(), "start") || strings.Contains(f.callList(), "delete") {
 			t.Errorf("touched the box: %s", f.callList())
+		}
+	})
+	t.Run("digest and timing from boxd", func(t *testing.T) {
+		for _, gone := range []bool{false, true} {
+			f := &fakePC{t: t, insts: []instance{{Name: "my-repo", Status: "Stopped"}},
+				files: map[string]string{stoppedJobFile(".log"): "ok\n", stoppedJobFile(".exit"): "3\n"}}
+			if gone {
+				f.insts, f.files, f.gone = nil, nil, map[string]bool{"my-repo": true}
+			}
+			a, out := testApp(f)
+			a.StateDir = t.TempDir()
+			exit := 3
+			a.HTTP = func(req *http.Request) (*http.Response, error) {
+				rec := httptest.NewRecorder()
+				switch req.URL.Path {
+				case "/api/queue/" + stoppedJob:
+					json.NewEncoder(rec).Encode(dash.Job{Box: "my-repo", ID: "20261123-110000-beef", Key: "k", State: dash.JobDone, Exit: &exit})
+				case "/api/jobs/k/report":
+					json.NewEncoder(rec).Encode(dash.JobReport{Times: "0 1000 2000", Digest: "FAIL: 1 test\n"})
+				default:
+					rec.WriteHeader(404)
+				}
+				return rec.Result(), nil
+			}
+			r, err := a.Job(context.Background(), stoppedJob, 0)
+			if err != nil || r.Code != 3 || r.Digest != "FAIL: 1 test\n" || r.Timing == "" {
+				t.Errorf("gone %t: Job = %+v, %v\n%s", gone, r, err, out)
+			}
 		}
 	})
 	t.Run("after a broken follow", func(t *testing.T) {

@@ -534,6 +534,61 @@ func TestStartScriptSavesWhatTheJobWrote(t *testing.T) {
 	}
 }
 
+// saved lists the job's archive, or nil when it left none.
+func (b *bench) saved(job string) []string {
+	b.t.Helper()
+	out, err := exec.Command("tar", "-tPzf", filepath.Join(b.root, ".box", job+".saved.tgz")).Output()
+	if err != nil {
+		return nil
+	}
+	return strings.Split(strings.TrimSpace(string(out)), "\n")
+}
+
+// A file the job writes in its first instant is saved: its time can equal the start marker's.
+func TestStartScriptSavesTheFirstWrite(t *testing.T) {
+	needWrapperTools(t)
+	b := newBench(t, t.TempDir())
+	saveDirs = t.TempDir()
+	defer func() { saveDirs = "" }()
+	for i := range 15 {
+		job, file := fmt.Sprintf("my-repo.20261222-120100-%04x", i), fmt.Sprintf("%s/first%d", saveDirs, i)
+		b.run(job, "echo x > "+file)
+		if got := b.saved(job); !slices.Contains(got, file) {
+			t.Fatalf("run %d: %s isn't in %q", i, file, got)
+		}
+	}
+}
+
+// An output an earlier job built and this one left alone is saved too, and the earlier job's
+// archive stays for boxd to copy.
+func TestStartScriptSavesAnUpToDateOutput(t *testing.T) {
+	needWrapperTools(t)
+	b := newBench(t, t.TempDir())
+	b.write(".gitignore", "bin/\n")
+	const first, second = "my-repo.20261222-120200-0001", "my-repo.20261222-120200-0002"
+	b.run(first, "mkdir bin && echo built > bin/app")
+	b.run(second, "test -f bin/app")
+	want := filepath.Join(b.root, "my-repo", "bin", "app")
+	if got := b.saved(second); !slices.Contains(got, want) {
+		t.Errorf("%s isn't in %q", want, got)
+	}
+	if b.saved(first) == nil {
+		t.Error("the earlier job's archive was deleted before boxd could copy it")
+	}
+}
+
+// A disk that fills while the archive is written leaves none, not a broken one.
+func TestStartScriptSavesNothingOnAFullDisk(t *testing.T) {
+	needWrapperTools(t)
+	b := newBench(t, t.TempDir())
+	const job = "my-repo.20261222-120300-0001"
+	b.run(job, "echo hi > out.txt && ln -s /dev/full ../.box/"+job+".saved.tmp")
+	left, _ := filepath.Glob(filepath.Join(b.root, ".box", job+".saved*"))
+	if log := b.read(".box/" + job + ".log"); len(left) != 0 || log != "" {
+		t.Errorf("left %v, log %q", left, log)
+	}
+}
+
 // A job that wrote more than the limit leaves no archive, so its box keeps its grace.
 func TestStartScriptSavesNothingOverTheLimit(t *testing.T) {
 	needWrapperTools(t)

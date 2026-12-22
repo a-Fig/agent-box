@@ -2,6 +2,7 @@ package boxd
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"io/fs"
@@ -9,9 +10,11 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/a-Fig/agent-box/internal/dash"
+	"github.com/a-Fig/agent-box/internal/digest"
 	"github.com/a-Fig/agent-box/internal/jobrun"
 )
 
@@ -36,7 +39,36 @@ const keptFilesMax = 2 << 30
 var (
 	keptArchive  = archiveKind{".files.tgz", jobrun.KeptFilesMax, keptFilesMax, jobrun.KeptFor}
 	savedArchive = archiveKind{".saved.tgz", jobrun.SavedFilesMax, 2 << 30, jobrun.SavedFor}
+	jobReport    = archiveKind{".report.json", 0, 64 << 20, jobrun.KeptFor} // KeepReport's
 )
+
+// KeepReport records what box job reads from a live box besides the log: the test digest and the
+// job's own timing. A saved box stops at once, before a watcher that comes late has read them.
+func (k *LogKeeper) KeepReport(ctx context.Context, inc Incus, j dash.Job) error {
+	job := j.Box + "." + j.ID
+	if !validJob.MatchString(job) {
+		return fs.ErrNotExist
+	}
+	f := jobDir + "/" + job
+	out, err := inc.Exec(ctx, j.Box, fmt.Sprintf("# report\nhead -c 100 %[1]s.times 2>/dev/null | tr -d '\\n'; echo\nhead -c %[2]d %[1]s.meta 2>/dev/null | base64 -w0; echo\ntimeout -k 2 10 bash -c %[3]s 2>/dev/null; exit 0",
+		f, dash.MaxJobMetaBytes, jobrun.Shq(digest.Script(f))))
+	if err != nil {
+		return err
+	}
+	times, rest, _ := strings.Cut(string(out), "\n")
+	meta, tests, _ := strings.Cut(rest, "\n")
+	b, err := json.Marshal(dash.JobReport{Times: times, Meta: meta, Digest: digest.Parse(tests)})
+	if err != nil {
+		return err
+	}
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if err := os.WriteFile(filepath.Join(k.Dir, job+jobReport.ext), b, 0o600); err != nil {
+		return err
+	}
+	k.pruneFiles(jobReport)
+	return nil
+}
 
 // KeepFiles copies j's archive of one kind from its box, if the box is still the one j ran on and
 // the job left one, and prunes. fs.ErrNotExist when there is nothing to keep.
@@ -153,12 +185,21 @@ func (w *Watcher) markSaved(ctx context.Context, j dash.Job) error {
 	return err
 }
 
+// report serves a job's dash.JobReport.
+func (s *Server) report(w http.ResponseWriter, r *http.Request) {
+	s.archive(w, r, jobReport, "application/json")
+}
+
 // kept serves a job's kept files, a gzipped tar of its keep paths, to box pull, and saved what
 // the job wrote.
-func (s *Server) kept(w http.ResponseWriter, r *http.Request)  { s.archive(w, r, keptArchive) }
-func (s *Server) saved(w http.ResponseWriter, r *http.Request) { s.archive(w, r, savedArchive) }
+func (s *Server) kept(w http.ResponseWriter, r *http.Request) {
+	s.archive(w, r, keptArchive, "application/gzip")
+}
+func (s *Server) saved(w http.ResponseWriter, r *http.Request) {
+	s.archive(w, r, savedArchive, "application/gzip")
+}
 
-func (s *Server) archive(w http.ResponseWriter, r *http.Request, kind archiveKind) {
+func (s *Server) archive(w http.ResponseWriter, r *http.Request, kind archiveKind, contentType string) {
 	j, ok := s.W.Job(r.PathValue("key"))
 	if !ok {
 		writeError(w, http.StatusNotFound, dash.CodeNotFound, "no such job")
@@ -170,7 +211,7 @@ func (s *Server) archive(w http.ResponseWriter, r *http.Request, kind archiveKin
 		return
 	}
 	defer f.Close()
-	w.Header().Set("Content-Type", "application/gzip")
+	w.Header().Set("Content-Type", contentType)
 	w.Header().Set(dash.KeptUntilHeader, until.UTC().Format(time.RFC3339))
 	http.ServeContent(w, r, "", time.Time{}, f)
 }
