@@ -106,6 +106,10 @@ func (w *Watcher) idleStopJob(in Instance, now time.Time) (dash.Job, bool) {
 // gave it (jobrun.EndedKeep for a throwaway, idleTTL for a repo box), so no
 // job runs or is being set up there. A hold may
 // stand in for that expiry: it keeps a box from being deleted, not running.
+//
+// A throwaway's launch reserves setup for SetupTTL, which can outlast its job. Once that job's
+// files are saved the job has ended, so its own reservation protects nothing (#640). A repo box's
+// can still stand for another run's upload (jobrun.Lease keeps the later end).
 func idleExpiry(in Instance, now time.Time) bool {
 	exp, err := time.Parse(time.RFC3339, in.Config[jobrun.ExpiresKey])
 	ttl := idleTTL
@@ -113,8 +117,9 @@ func idleExpiry(in Instance, now time.Time) bool {
 		ttl = jobrun.EndedKeep
 	}
 	_, setup := jobrun.SetupOwner(in.Config)
+	reserved := setup.After(now) && !(in.Config[jobrun.ThrowawayKey] == "true" && jobrun.FilesSaved(in.Config))
 	return !jobrun.IsService(in.Config) && err == nil && exp.After(now) && !exp.After(mode.Held(in.Config, now.Add(ttl+time.Minute))) &&
-		!setup.After(now)
+		!reserved
 }
 
 // finishedIdleJob is the last job on in, once it has ended. A lost one counts

@@ -1,6 +1,7 @@
 package boxd
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/a-Fig/agent-box/internal/dash"
 	"github.com/a-Fig/agent-box/internal/jobrun"
+	"github.com/a-Fig/agent-box/internal/mode"
 )
 
 // When a job ends boxd copies what it wrote and marks its box, and serves the copy once the box
@@ -100,5 +102,78 @@ func TestSavedThrowawayDoesNotWait(t *testing.T) {
 	delete(in.Config, jobrun.ThrowawayKey)
 	if _, ok := r.w.idleStopJob(in, now); ok {
 		t.Error("a repo box is stopped at once")
+	}
+}
+
+// A launch reserves setup for 10 minutes. Once a throwaway's job is saved, its own reservation
+// doesn't keep the box up; another job's does, also one made during the stop's checks. On a repo
+// box the reservation's end can be another run's, so it still counts (#640).
+func TestSavedThrowawayStopsInsideItsLaunchReservation(t *testing.T) {
+	for _, tc := range []struct {
+		name, want string
+	}{{"its own", "Stopped"}, {"another job's", "Running"}, {"another job's during the checks", "Running"},
+		{"not saved", "Running"}, {"a repo box", "Running"}} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newQueueRig(t, map[string]string{"user.agent-box.mode": "full", "limits.memory": "24GiB"})
+			ctx := context.Background()
+			sz, _ := mode.LookupSize("small")
+			flags, _ := jobrun.LaunchFlags(sz, t0.Add(idleTTL), tc.name != "a repo box", "-c", jobrun.SetupKey+"="+jobrun.SetupValue(nowJob, t0))
+			in := inst(nowBox, "Running", "small", t0)
+			in.Config = map[string]string{"volatile.uuid": "u1"}
+			for i := 1; i < len(flags); i++ {
+				if key, value, ok := strings.Cut(flags[i], "="); ok && flags[i-1] == "-c" {
+					in.Config[key] = value
+				}
+			}
+			r.f.set(func() {
+				r.f.ins = []Instance{in}
+				r.f.jobs[nowBox] = []fakeJob{{name: nowJob, state: "running", log: "x", meta: metaJSON}}
+			})
+			r.poll()
+			r.c.add(30 * time.Second)
+			r.f.set(func() {
+				j := &r.f.jobs[nowBox][0]
+				j.state, j.exit, j.endedAt = "done", "0", r.c.now().Unix()
+			})
+			r.poll()
+			for range 200 { // the end's own check replaces a throwaway's protected expiry
+				if got, _ := r.f.instance(nowBox); tc.name == "a repo box" || got.Config[jobrun.ExpiresKey] != jobrun.ProtectedExpiry {
+					break
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			j, ok := r.w.Hist.LastEnded(in)
+			if !ok {
+				t.Fatal("the job's end isn't recorded")
+			}
+			if tc.name == "a repo box" {
+				r.c.add(idleStopAfter)
+				// The reaper leaves a repo box's expiry alone while its setup is reserved, so set the idle one.
+				r.f.set(func() { r.f.ins[0].Config[jobrun.ExpiresKey] = r.c.now().Add(idleTTL).Format(time.RFC3339) })
+			}
+			if tc.name != "not saved" {
+				if err := r.w.markSaved(ctx, j); err != nil {
+					t.Fatal(err)
+				}
+			}
+			reserve := func() {
+				r.f.set(func() { r.f.ins[0].Config[jobrun.SetupKey] = jobrun.SetupValue(nextJob, r.c.now()) })
+			}
+			switch tc.name {
+			case "another job's":
+				reserve()
+			case "another job's during the checks":
+				r.w.Incus = interceptFileRange{Incus: r.f, afterRead: reserve}
+			}
+			r.poll()
+			r.w.coolIdleBoxes(ctx)
+			got, _ := r.f.instance(nowBox)
+			if got.Status != tc.want {
+				t.Fatalf("%s, want %s: %v", got.Status, tc.want, got.Config)
+			}
+			if tc.want == "Running" && got.Config[jobrun.ThrowawayStopKey] != "" {
+				t.Errorf("a stop reservation stayed: %v", got.Config)
+			}
+		})
 	}
 }
