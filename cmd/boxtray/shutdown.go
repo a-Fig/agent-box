@@ -27,7 +27,7 @@ func keepOff(hs hostState, m *mode.Manager) bool {
 
 // shutdownIncus is what the shutdown reads from Incus (mode.CLI).
 type shutdownIncus interface {
-	ProjectConfig(ctx context.Context, key string) (string, error)
+	ProjectConfigs(context.Context) (map[string]string, error)
 	ListAll(context.Context) ([]mode.Instance, error)
 	OpenOperations(context.Context) ([]mode.Operation, error)
 }
@@ -117,18 +117,14 @@ func (w *wslShutdown) attempt(ctx context.Context, m *mode.Manager) bool {
 // project: `wsl --shutdown` would end a job in one My PC doesn't manage. The
 // mode label and request are the agents project's.
 func (w *wslShutdown) needed(ctx context.Context, now time.Time) string {
-	label, err := w.inc.ProjectConfig(ctx, mode.ProjectModeKey)
+	proj, err := w.inc.ProjectConfigs(ctx)
 	if err != nil {
 		return "can't read the mode label: " + err.Error()
 	}
-	if label != string(mode.MyPC) {
+	if label := proj[mode.ProjectModeKey]; label != string(mode.MyPC) {
 		return fmt.Sprintf("the mode label is %q", label)
 	}
-	req, err := w.inc.ProjectConfig(ctx, mode.ProjectModeRequestKey)
-	if err != nil {
-		return "can't read the mode request: " + err.Error()
-	}
-	if req != "" {
+	if proj[mode.ProjectModeRequestKey] != "" {
 		return "a mode request is waiting"
 	}
 	ins, err := w.inc.ListAll(ctx)

@@ -6,7 +6,7 @@
 # when the certificate changed. Restarting the Incus daemon leaves running boxes alone.
 set -eu
 exec </dev/null
-name=$(tailscale status --json | python3 -c 'import json, sys; print(json.load(sys.stdin)["Self"]["DNSName"].rstrip("."))')
+name=$(tailscale status --json --peers=false | python3 -c 'import json, sys; print(json.load(sys.stdin)["Self"]["DNSName"].rstrip("."))')
 [ -n "$name" ] || { echo "tailscale has no DNS name for this node; is it joined?" >&2; exit 1; }
 dir=/var/lib/agent-box/cert
 mkdir -p "$dir"
