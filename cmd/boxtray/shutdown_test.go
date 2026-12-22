@@ -43,8 +43,8 @@ func (h *shutdownHarness) read(ctx context.Context) error {
 	return errors.Join(h.err, ctx.Err())
 }
 
-func (h *shutdownHarness) ProjectConfig(ctx context.Context, k string) (string, error) {
-	return h.project[k], h.read(ctx)
+func (h *shutdownHarness) ProjectConfigs(ctx context.Context) (map[string]string, error) {
+	return h.project, h.read(ctx)
 }
 func (h *shutdownHarness) ListAll(ctx context.Context) ([]mode.Instance, error) {
 	return h.ins, h.read(ctx)

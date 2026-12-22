@@ -69,16 +69,8 @@ if [ -z "$TAG" ]; then
     exit 0
   fi
   # Unread, the choice isn't taken for stable: Off would install, and a held nightly come back.
-  if proj_json=$(incus project show agents --format json </dev/null 2>/dev/null) && command -v python3 >/dev/null 2>&1; then
-    IFS=$'\t' read -r channel hold < <(printf '%s' "$proj_json" | python3 -c '
-import json, sys
-cfg = (json.load(sys.stdin) or {}).get("config") or {}
-print(cfg.get("user.agent-box.updates", "") + "\t" + cfg.get("user.agent-box.update-hold", ""))
-') || fail "can't read the host's update choice"
-  else
-    channel=$(incus project get agents user.agent-box.updates </dev/null) || fail "can't read the host's update choice"
-    hold=$(incus project get agents user.agent-box.update-hold </dev/null) || fail "can't read the host's update choice"
-  fi
+  channel=$(incus project get agents user.agent-box.updates </dev/null) || fail "can't read the host's update choice"
+  hold=$(incus project get agents user.agent-box.update-hold </dev/null) || fail "can't read the host's update choice"
   if [ "$channel" = off ]; then
     exit 0 # off on the dashboard: quiet, as an up-to-date hour is
   fi
@@ -136,14 +128,8 @@ trap 'rm -rf "$DIR"' EXIT
 cd "$DIR"
 say "downloading $TAG (boxd now: ${cur:-none})"
 base="https://github.com/$REPO/releases/download/$TAG"
-pids=()
-files=(SHA256SUMS boxd-linux-amd64 agent-box-boxd.service install-boxd.sh)
-for f in "${files[@]}"; do
-  curl -fsSL -m 300 -o "$f" "$base/$f" &
-  pids+=("$!")
-done
-for i in "${!files[@]}"; do
-  wait "${pids[$i]}" || fail "downloading ${files[$i]} from $TAG failed"
+for f in SHA256SUMS boxd-linux-amd64 agent-box-boxd.service install-boxd.sh; do
+  curl -fsSL -m 300 -o "$f" "$base/$f" || fail "downloading $f from $TAG failed"
 done
 sums=$(grep -E '  (boxd-linux-amd64|agent-box-boxd\.service|install-boxd\.sh)$' SHA256SUMS || true)
 [ "$(printf '%s\n' "$sums" | grep -c .)" = 3 ] || fail "$TAG's SHA256SUMS doesn't list boxd-linux-amd64, agent-box-boxd.service and install-boxd.sh"
@@ -152,11 +138,11 @@ chmod 0755 boxd-linux-amd64
 says=$(./boxd-linux-amd64 -version 2>/dev/null | awk '{ print $2 }') || says=
 [ "$says" = "$TAG" ] || fail "$TAG's boxd says it is \"$says\", not $TAG: nothing was changed"
 
-# install-boxd.sh's own folder layout: boxd, the unit and their sums (reuse verified SHA256SUMS).
+# install-boxd.sh's own folder layout: boxd, the unit and their sums.
 mkdir install
 mv boxd-linux-amd64 install/boxd
 mv agent-box-boxd.service install-boxd.sh install/
-printf '%s\n' "$sums" | sed 's/  boxd-linux-amd64$/  boxd/' > install/SHA256SUMS
+(cd install && sha256sum boxd agent-box-boxd.service install-boxd.sh > SHA256SUMS)
 say "installing boxd $TAG"
 bash install/install-boxd.sh
 say "boxd is $TAG"

@@ -54,7 +54,7 @@ jobs:
         run: |
           set -euo pipefail
           v=github.com/a-Fig/agent-box/internal/version
-          # -w strips DWARF debug info (~20-25% smaller binaries) while keeping .symtab for govulncheck -mode=binary.
+          # -w leaves out DWARF, about a quarter of a binary. govulncheck reads the symbol table, which stays.
           ldflags="-w -X $v.Tag=$TAG -X $v.Commit=$(git rev-parse HEAD) -X $v.Time=$(git log -1 --format=%cI HEAD) -X $v.Modified=false"
           mkdir dist
           build() { # GOOS GOARCH OUT PKG [EXTRA_LDFLAGS]

@@ -387,28 +387,12 @@ func (u *updater) oldPath() string { return update.OldPath(u.Exe) }
 
 // install downloads rel's box, checks it, swaps it in and updates the skill.
 func (u *updater) install(ctx context.Context, rel update.Release, from string) error {
-	var staged string
-	var data []byte
-	if dl, ok := u.GitHub.(update.AssetDownloader); ok {
-		staged = update.StagedPath(u.Exe, rel.Tag)
-		if err := dl.DownloadAsset(ctx, rel, u.Asset, staged); err != nil {
-			return err
-		}
-	} else {
-		var err error
-		data, err = u.GitHub.Asset(ctx, rel, u.Asset)
-		if err != nil {
-			return err
-		}
+	data, err := u.GitHub.Asset(ctx, rel, u.Asset)
+	if err != nil {
+		return err
 	}
 	was := u.skillSum(ctx)
-	var err error
-	if staged != "" {
-		err = update.InstallFromFile(ctx, u.Exe, rel.Tag, staged, u.Run, u.Now())
-	} else {
-		err = update.Install(ctx, u.Exe, rel.Tag, data, u.Run, u.Now())
-	}
-	if err != nil {
+	if err := update.Install(ctx, u.Exe, rel.Tag, data, u.Run, u.Now()); err != nil {
 		return err
 	}
 	u.rememberSkill(was)

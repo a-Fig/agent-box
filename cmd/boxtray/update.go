@@ -58,28 +58,11 @@ type trayUpdater struct {
 
 const trayAsset = "boxtray-windows-amd64.exe"
 
-// projectConfigReader is an optional batched project config reader satisfied by
-// mode.Incus implementations that fetch all project keys in one call.
-type projectConfigReader interface {
-	ProjectConfigs(context.Context) (map[string]string, error)
-}
-
 // projectSetting reads the host's update choice from the project.
 func projectSetting(inc mode.Incus) func(context.Context) (string, string, error) {
 	return func(ctx context.Context) (string, string, error) {
-		if r, ok := inc.(projectConfigReader); ok {
-			cfg, err := r.ProjectConfigs(ctx)
-			if err != nil {
-				return "", "", err
-			}
-			return cfg[update.ChannelKey], cfg[update.HoldKey], nil
-		}
-		channel, err := inc.ProjectConfig(ctx, update.ChannelKey)
-		if err != nil {
-			return "", "", err
-		}
-		hold, err := inc.ProjectConfig(ctx, update.HoldKey)
-		return channel, hold, err
+		proj, err := inc.ProjectConfigs(ctx)
+		return proj[update.ChannelKey], proj[update.HoldKey], err
 	}
 }
 
@@ -199,9 +182,6 @@ func (u *trayUpdater) Install(ctx context.Context, tag string) error {
 // update, which installs its channel's release, unless that would undo what holds it back
 // (oldBoxHeld).
 func (u *trayUpdater) updateBox(ctx context.Context, hostOn bool) {
-	if u.boxRecentlyChecked() {
-		return
-	}
 	ctx, cancel := context.WithTimeout(ctx, boxUpdateTimeout)
 	defer cancel()
 	cmd := "box update --auto"
@@ -266,27 +246,7 @@ func (u *trayUpdater) skip() string {
 	return p.Skip
 }
 
-func (u *trayUpdater) boxRecentlyChecked() bool {
-	if u.BoxStamp == "" {
-		return false
-	}
-	var s struct {
-		Checked time.Time `json:"checked"`
-	}
-	if b, err := os.ReadFile(u.BoxStamp); err != nil || json.Unmarshal(b, &s) != nil || s.Checked.IsZero() {
-		return false
-	}
-	return u.Now().Sub(s.Checked) < trayCheckEvery
-}
-
 func (u *trayUpdater) install(ctx context.Context, rel update.Release) error {
-	if dl, ok := u.GitHub.(update.AssetDownloader); ok {
-		staged := update.StagedPath(u.Exe, rel.Tag)
-		if err := dl.DownloadAsset(ctx, rel, trayAsset, staged); err != nil {
-			return err
-		}
-		return update.InstallFromFile(ctx, u.Exe, rel.Tag, staged, u.Run, u.Now())
-	}
 	data, err := u.GitHub.Asset(ctx, rel, trayAsset)
 	if err != nil {
 		return err

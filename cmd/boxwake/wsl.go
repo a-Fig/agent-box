@@ -20,58 +20,18 @@ func cpuPct(idle0, busy0, idle1, busy1 uint64) float64 {
 	return 100 * float64(busy) / float64(idle+busy)
 }
 
-func isWSLSpace(b byte) bool {
-	return b == ' ' || b == '\t' || b == '\r' || b == '\v' || b == '\f'
-}
-
 // distroListed reports whether `wsl.exe -l --running -q` output names the distro. wsl.exe
-// prints UTF-16, so the NULs (and BOM) are skipped in a single zero-alloc pass.
+// prints UTF-16, so the NULs (and BOM) are dropped first. The tray reads the same output
+// for the PC (cmd/boxtray/wsl.go).
 func distroListed(out []byte, distro string) bool {
-	if distro == "" {
-		return false
-	}
-	if len(out) >= 2 && out[0] == 0xff && out[1] == 0xfe {
-		out = out[2:]
-	}
-	var buf [128]byte
-	n := 0
-	overflow := false
-	matchLine := func() bool {
-		if overflow {
-			n, overflow = 0, false
-			return false
-		}
-		s, e := 0, n
-		for s < e && isWSLSpace(buf[s]) {
-			s++
-		}
-		for e > s && isWSLSpace(buf[e-1]) {
-			e--
-		}
-		n = 0
-		if e-s != len(distro) {
-			return false
-		}
-		return strings.EqualFold(string(buf[s:e]), distro)
-	}
-	for _, b := range out {
-		if b == 0 {
-			continue
-		}
-		if b == '\n' {
-			if matchLine() {
-				return true
-			}
-			continue
-		}
-		if n < len(buf) {
-			buf[n] = b
-			n++
-		} else {
-			overflow = true
+	out = bytes.ReplaceAll(out, []byte{0}, nil)
+	out = bytes.TrimPrefix(out, []byte("\xff\xfe"))
+	for _, line := range strings.Split(string(out), "\n") {
+		if strings.EqualFold(strings.TrimSpace(line), distro) {
+			return true
 		}
 	}
-	return matchLine()
+	return false
 }
 
 // allActive reports whether `systemctl is-active <n units>` printed "active" for every one.
@@ -128,13 +88,9 @@ func wslMemory(cfg string, total int64) int64 {
 		}
 		// WSL writes sizes as 8GB or 512MB, and means powers of two.
 		val = strings.ToUpper(strings.TrimSpace(val))
-		if num, ok := strings.CutSuffix(val, "GB"); ok {
-			if n, err := strconv.ParseInt(num, 10, 64); err == nil && n > 0 {
-				return min(n*(1<<30), total)
-			}
-		} else if num, ok := strings.CutSuffix(val, "MB"); ok {
-			if n, err := strconv.ParseInt(num, 10, 64); err == nil && n > 0 {
-				return min(n*(1<<20), total)
+		for suffix, mult := range map[string]int64{"GB": 1 << 30, "MB": 1 << 20} {
+			if n, err := strconv.ParseInt(strings.TrimSuffix(val, suffix), 10, 64); err == nil && strings.HasSuffix(val, suffix) && n > 0 {
+				return min(n*mult, total)
 			}
 		}
 	}

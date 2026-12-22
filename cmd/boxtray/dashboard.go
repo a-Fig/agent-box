@@ -176,16 +176,15 @@ func (d *dashResolver) lookup(ctx context.Context) (string, error) {
 	return u, nil
 }
 
-// needsWarm says whether a lookup ahead of a click would help: no address
-// looked up yet, and no explicit dashboard_url configured.
+// needsWarm says whether a lookup ahead of a click would help: no dashboard_url, and no address
+// looked up yet.
 func (d *dashResolver) needsWarm() bool {
-	d.mu.Lock()
-	cached := d.cached
-	d.mu.Unlock()
-	if cached != "" {
+	if d.explicit() != "" {
 		return false
 	}
-	return d.explicit() == ""
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.cached == ""
 }
 
 // parseDashboardArgs reads `--dashboard --url <url>`. ok is false when args don't ask for the

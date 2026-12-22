@@ -6,25 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
-	"sync"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
-)
-
-var (
-	tcpBufPool = sync.Pool{
-		New: func() any {
-			b := make([]byte, 64<<10)
-			return &b
-		},
-	}
-	procBufPool = sync.Pool{
-		New: func() any {
-			b := make([]byte, 1<<20)
-			return &b
-		},
-	}
 )
 
 var (
@@ -37,8 +21,6 @@ var (
 // 2026-12-09: the service is one tailscaled.exe and the proxy's connections belong to a
 // second one, its child).
 const tailscaleService = "Tailscale"
-
-var tailscaleServiceUTF16 = windows.StringToUTF16Ptr(tailscaleService)
 
 // viaServe says whether the connection from peer to local was made by Tailscale, which is
 // where `tailscale serve`'s proxy runs. Every local program reaches the waker's loopback
@@ -68,7 +50,7 @@ func viaServe(peer, local netip.AddrPort) (bool, error) {
 	if pid == svc {
 		return true, nil
 	}
-	procs, err := processesFor(pid, svc)
+	procs, err := processes()
 	if err != nil {
 		return false, err
 	}
@@ -105,19 +87,10 @@ func connOwner(peer, local netip.AddrPort) (uint32, error) {
 	if !peer.Addr().Is4() || !local.Addr().Is4() {
 		return 0, fmt.Errorf("can't tell who made the connection from %s to %s: only IPv4 is read", peer, local)
 	}
-	bp := tcpBufPool.Get().(*[]byte)
-	buf := *bp
-	defer func() {
-		if cap(buf) <= 4<<20 {
-			*bp = buf
-			tcpBufPool.Put(bp)
-		}
-	}()
-	size := uint32(len(buf))
+	size := uint32(64 << 10)
+	var buf []byte
 	for try := 0; ; try++ {
-		if uint32(len(buf)) < size {
-			buf = make([]byte, size)
-		}
+		buf = make([]byte, size)
 		r, _, _ := procGetExtendedTcpTable.Call(uintptr(unsafe.Pointer(&buf[0])), uintptr(unsafe.Pointer(&size)), 0,
 			windows.AF_INET, tcpTableOwnerPIDConnections, 0)
 		if r == 0 {
@@ -152,15 +125,9 @@ func servicePID(name string) (uint32, error) {
 		return 0, fmt.Errorf("opening the service manager: %w", err)
 	}
 	defer windows.CloseServiceHandle(scm)
-	var p *uint16
-	if name == tailscaleService {
-		p = tailscaleServiceUTF16
-	} else {
-		var err error
-		p, err = windows.UTF16PtrFromString(name)
-		if err != nil {
-			return 0, err
-		}
+	p, err := windows.UTF16PtrFromString(name)
+	if err != nil {
+		return 0, err
 	}
 	svc, err := windows.OpenService(scm, p, windows.SERVICE_QUERY_STATUS)
 	if err != nil {
@@ -182,29 +149,10 @@ func servicePID(name string) (uint32, error) {
 // processes lists every process on the machine. Unlike a process's own handle, the list
 // is open to an ordinary account for the system's processes too.
 func processes() (map[uint32]process, error) {
-	return queryProcesses(false, 0, 0)
-}
-
-// processesFor returns only the entries for pidA and pidB from the machine's process
-// table, avoiding allocating a full process map and hundreds of ImageName strings.
-func processesFor(pidA, pidB uint32) (map[uint32]process, error) {
-	return queryProcesses(true, pidA, pidB)
-}
-
-func queryProcesses(filter bool, pidA, pidB uint32) (map[uint32]process, error) {
-	bp := procBufPool.Get().(*[]byte)
-	buf := *bp
-	defer func() {
-		if cap(buf) <= 8<<20 {
-			*bp = buf
-			procBufPool.Put(bp)
-		}
-	}()
-	size := uint32(len(buf))
+	size := uint32(1 << 20)
+	var buf []byte
 	for try := 0; ; try++ {
-		if uint32(len(buf)) < size {
-			buf = make([]byte, size)
-		}
+		buf = make([]byte, size)
 		var need uint32
 		err := windows.NtQuerySystemInformation(windows.SystemProcessInformation, unsafe.Pointer(&buf[0]), size, &need)
 		if err == nil {
@@ -215,29 +163,15 @@ func queryProcesses(filter bool, pidA, pidB uint32) (map[uint32]process, error) 
 		}
 		size = max(need, size) + 64<<10 // processes start between the two calls
 	}
-	initCap := 2
-	if !filter {
-		initCap = 256
-	}
-	out := make(map[uint32]process, initCap)
+	out := map[uint32]process{}
 	entry := unsafe.Sizeof(windows.SYSTEM_PROCESS_INFORMATION{})
 	for off := uintptr(0); ; {
 		if off+entry > uintptr(len(buf)) {
 			return nil, errors.New("listing processes: the list runs past its buffer")
 		}
 		p := (*windows.SYSTEM_PROCESS_INFORMATION)(unsafe.Pointer(&buf[off]))
-		pid := uint32(p.UniqueProcessID)
-		if !filter || pid == pidA || pid == pidB {
-			var name string
-			if !filter || pid == pidA {
-				name = p.ImageName.String()
-			}
-			out[pid] = process{parent: uint32(p.InheritedFromUniqueProcessID), created: p.CreateTime,
-				name: name, session: p.SessionID}
-			if filter && len(out) == 2 {
-				return out, nil
-			}
-		}
+		out[uint32(p.UniqueProcessID)] = process{parent: uint32(p.InheritedFromUniqueProcessID), created: p.CreateTime,
+			name: p.ImageName.String(), session: p.SessionID}
 		if p.NextEntryOffset == 0 {
 			return out, nil
 		}

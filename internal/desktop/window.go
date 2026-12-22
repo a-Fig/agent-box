@@ -173,26 +173,16 @@ const initScript = `(() => {
     if (out) { window.boxOpen(out); return null; }
     return open.call(window, href, ...rest);
   };
-  let pageCache = null;
   const page = () => {
-    if (pageCache !== null) return pageCache;
     const nav = performance.getEntriesByType("navigation")[0];
     const failed = nav && nav.responseStatus >= 400;
-    const ok = !failed && !!document.querySelector('script[src="/assets/app.js"]');
-    if (document.readyState !== "loading") pageCache = ok;
-    return ok;
+    return !failed && !!document.querySelector('script[src="/assets/app.js"]');
   };
   window.boxPing = () => document.readyState !== "loading" && window.boxHere(location.origin, page());
   addEventListener("DOMContentLoaded", () => {
     window.boxPing();
     const root = document.documentElement;
-    let lastDark = null;
-    const tell = () => {
-      const dark = root.dataset.theme !== "light";
-      if (dark === lastDark) return;
-      lastDark = dark;
-      window.boxTheme(dark);
-    };
+    const tell = () => window.boxTheme(root.dataset.theme !== "light");
     new MutationObserver(tell).observe(root, { attributes: true, attributeFilter: ["data-theme"] });
     tell();
   });
