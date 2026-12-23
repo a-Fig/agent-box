@@ -27,8 +27,8 @@ const idleStopSettleAfter = time.Minute
 // PC the box's whole memory and CPUs for as long as it idles (2026-11-30: idle
 // boxes held 29 CPU-hours and 29 GiB-hours over one range).
 //
-// A throwaway whose job's files boxd has saved doesn't wait: nothing needs it running, and a
-// reuse starts it.
+// A throwaway whose job's files boxd has saved, or whose job was cancelled, doesn't wait: nothing
+// needs it running, and a reuse starts it.
 const idleStopAfter = 3 * time.Minute
 
 // coolIdleBoxes runs between polls, outside the watcher lock. It stops one

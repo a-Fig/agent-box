@@ -525,6 +525,11 @@ func (w *Watcher) keepLog(j dash.Job) {
 		w.logf("boxd: keeping %s.%s's files: %v", j.Box, j.ID, err)
 	}
 	err := w.Logs.KeepFiles(ctx, w.Incus, j, savedArchive)
+	if j.Result() == dash.ResultCancelled && errors.Is(err, fs.ErrNotExist) {
+		// A cancel stops the wrapper before it saves. Of 281 cancelled jobs to 2026-12-22, agents
+		// pulled files from two afterwards, so the box doesn't wait for a pull.
+		err = nil
+	}
 	if err == nil {
 		// The mark lets the box stop or go, so it comes last.
 		err = w.Logs.KeepReport(ctx, w.Incus, j)

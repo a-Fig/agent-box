@@ -45,7 +45,7 @@ const OverflowKeep = 5 * time.Minute
 // job that needs its room. An agent pulls its artifacts as soon as the result arrives, and the
 // queue took boxes within the minute, before the pull or its retry (#309). An idle repo box can
 // be taken first; a job that needs this box's room waits this much longer at most. A box whose
-// job's files boxd has saved (FilesSaved) has no grace: the pull reads boxd's copy.
+// job's files boxd has saved, or whose job was cancelled, has no grace (FilesSaved).
 const PullGrace = 3 * time.Minute
 
 // JustEnded says whether a kept throwaway's job ended less than PullGrace ago: its expiry, set
@@ -56,8 +56,9 @@ func JustEnded(config map[string]string, now time.Time) bool {
 	return err == nil && !FilesSaved(config) && exp.After(now.Add(EndedKeep-PullGrace)) && !exp.After(now.Add(EndedKeep+time.Minute))
 }
 
-// FilesSaved says whether boxd holds a copy of what the box's last job wrote (SaveScript), so
-// nothing is lost when the box goes. The next job's setup makes an earlier job's mark stale.
+// FilesSaved says whether the box can go: boxd holds a copy of what its last job wrote
+// (SaveScript), or that job was cancelled, which saves nothing. The next job's setup makes an
+// earlier job's mark stale.
 func FilesSaved(config map[string]string) bool {
 	job, _ := SetupOwner(config)
 	return job != "" && config[SavedKey] == job
@@ -69,7 +70,8 @@ const (
 	ProtectedExpiry = mode.ProtectedExpiry
 	SetupKey        = "user.box.setup"
 	SetupTTL        = 10 * time.Minute
-	// SavedKey names the job whose files boxd has copied off the box (FilesSaved).
+	// SavedKey names the job whose files boxd has copied off the box, or that was cancelled and
+	// left none to copy (FilesSaved).
 	SavedKey          = "user.box.saved"
 	ThrowawayKey      = "user.box.throwaway"
 	ThrowawayRepoKey  = "user.box.repo-key"
