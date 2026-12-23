@@ -762,7 +762,8 @@ class ModalBackend:
                 _VOLUME_LOCK.release()
         except Exception as exc:
             # The Volume looks empty during a reload, which would hide the jobs and the spend from
-            # the caps and stop. The Dict has both; walking all of it is slow.
+            # the caps and stop. The Dict has every running job, and the spend of the jobs whose
+            # entries haven't expired; walking all of it is slow.
             print(f"[box] warning: Volume reload failed during load_state: {exc}", file=sys.stderr)
             return core.snapshot_dict_state(state_dict, costs_root=COSTS_DIR)
         return core.read_state(state_dict, volume, newest=newest, cost_ids=[_WEB_COST_ID])
