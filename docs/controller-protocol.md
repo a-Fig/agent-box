@@ -135,7 +135,7 @@ Pushes a host's latest trimmed [`dash.State`](../internal/dash/types.go#L338-L34
   - `name` (`string`): human-readable host name
   - `seq` (`int64`): monotonically increasing per-process sequence number
   - `sentAt` (`string`): RFC 3339 UTC timestamp when `boxd` sent the snapshot
-  - `state` (`dash.State`): exact `dash.State` JSON (`machines`, `boxes`, `jobs`, `queue`, `updates`, `now`), with `jobs` trimmed to all currently running/paused/queued jobs plus at most the last `20` finished jobs so payloads stay compact.
+  - `state` (`dash.State`): exact `dash.State` JSON (`machines`, `boxes`, `jobs`, `queue`, `updates`, `now`), with `jobs` trimmed to all currently running/paused/queued jobs plus at most the last `20` finished jobs so payloads stay compact. `boxd` masks secrets in each job's command, reason and tail first, as its history does ([ui.md](ui.md)).
 - **Response:** `204 No Content` (empty body).
 
 ### `GET /v1/hosts`

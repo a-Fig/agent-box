@@ -101,7 +101,7 @@ function latestRow(machineId) {
 
 function buildRows(m) {
   const alive = trayAlive(m);
-  const note = drift(m.boxd, m.tray, alive);
+  const note = drift(m.boxd, m.tray, alive, m.updates);
   const who = m.enforcer === "headless" ? "Headless enforcer" : "Tray";
   const fixed = noTray(m);
   return [
@@ -157,7 +157,7 @@ function limitRows(m) {
     row("Disk", "Maximum disk all boxes and base images together may use.", cap("disk", bytes)),
     row("Idle expiry", "Initial expiry for a newly launched box unless a job or hold keeps it longer.", value(dur(k.idleExpiry))),
     row("Expiry during a job", "The host checks for active work before deleting a box. A job's --timeout still applies.", value("Protected while active")),
-    row("Kept after a job", "How long a throwaway box and its log stay after a job ends for box pull. Evicted sooner if another run needs room.", value(dur(k.keptAfterJob))),
+    row("Kept after a job", "How long a throwaway box stays after its job ends, ready for the next run. Evicted sooner if another run needs room; the job's log and files are kept apart from it.", value(dur(k.keptAfterJob))),
   ];
 }
 

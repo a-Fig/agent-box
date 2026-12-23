@@ -74,6 +74,10 @@ jobs:
             bash -n "$f"
             shellcheck -S warning "$f"
           done
+          for f in install.sh provision/https-cert.sh scripts/pr-media.sh; do
+            sh -n "$f"
+            shellcheck -S warning "$f"
+          done
           python3 - <<'PY'
           import glob, subprocess, tempfile, yaml
           for f in sorted(glob.glob('provision/*.yaml')):
@@ -101,7 +105,8 @@ jobs:
           PY
       - name: modal runner
         run: |
-          python3 -m py_compile provision/modal/*.py && python3 -m unittest discover -s provision/modal -p 'test_*.py'
+          python3 -m py_compile provision/modal/*.py
+          python3 -m unittest discover -s provision/modal -p 'test_*.py'
           sh -n provision/modal/smoke.sh
 
   # gofmt runs on Linux only: a Windows checkout of LF files can confuse it.
@@ -116,13 +121,15 @@ jobs:
         with:
           go-version-file: go.mod
       - run: go vet ./...
-      - run: go test -count=1 ./...
+      - name: go test, all but cmd/box
+        shell: bash
+        run: go test -count=1 $(go list ./... | grep -v '/cmd/box$')
       - run: go build -ldflags -H=windowsgui -o boxtray.exe ./cmd/boxtray
       - name: parse PowerShell
         shell: pwsh
         run: |
           $bad = 0
-          foreach ($f in Get-ChildItem provision/*.ps1) {
+          foreach ($f in Get-ChildItem install.ps1, provision/*.ps1) {
             $errs = $null
             [System.Management.Automation.Language.Parser]::ParseFile($f.FullName, [ref]$null, [ref]$errs) | Out-Null
             foreach ($e in $errs) { Write-Host "$($f.Name): $($e.Message)"; $bad++ }
@@ -131,3 +138,26 @@ jobs:
       - name: .wslconfig merge (Windows PowerShell 5.1, as on the PC)
         shell: powershell
         run: ./provision/test-wslconfig.ps1
+
+  # cmd/box's tests run one at a time, since many change the environment or the working directory, and
+  # took 6 of the Windows job's 9 minutes. So three runners take a third of them each. Several
+  # processes on one runner starved the tests that run Git Bash (2026-12-23).
+  test-windows-box:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [0, 1, 2]
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - name: go test
+        shell: bash
+        run: |
+          only=$(go test -list . ./cmd/box | grep -E '^(Test|Example|Fuzz)' | awk 'NR % 3 == ${{ matrix.part }}' | paste -sd'|')
+          go test -count=1 ./cmd/box -run "^($only)\$"

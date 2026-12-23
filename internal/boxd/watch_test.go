@@ -599,6 +599,42 @@ func TestJobsCarryTheirBoxUID(t *testing.T) {
 	}
 }
 
+// The page asks for a running job's log every 2 seconds while polls change that job in place. The
+// race detector fails this if Job copies it without the lock.
+func TestJobReadDuringPolls(t *testing.T) {
+	c := &clock{t: t0.Add(2 * time.Minute)}
+	f := &fakeIncus{
+		ins:  []Instance{inst("widget", "Running", "medium", t0)},
+		cfg:  map[string]string{"user.agent-box.mode": "full"},
+		jobs: map[string][]fakeJob{"widget": {{name: "widget.20261124-180100-ab12", state: "running", log: "ok 0\n", meta: metaJSON}}},
+	}
+	w := newWatcher(t, t.TempDir(), f, c)
+	w.Poll(context.Background())
+	key := w.State().Jobs[0].Key
+	stop, stopped := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(stopped)
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				if j, ok := w.Job(key); !ok || !strings.HasPrefix(j.Tail, "ok ") {
+					t.Errorf("job = %+v, %v", j, ok)
+					return
+				}
+			}
+		}
+	}()
+	for i := range 50 {
+		f.set(func() { f.jobs["widget"][0].log = fmt.Sprintf("ok %d\n", i) })
+		c.add(3 * time.Second)
+		w.Poll(context.Background())
+	}
+	close(stop)
+	<-stopped
+}
+
 func TestWatcherPausesAndLosesJobs(t *testing.T) {
 	dir := t.TempDir()
 	c := &clock{t: t0.Add(5 * time.Minute)}

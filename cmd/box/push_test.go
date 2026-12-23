@@ -735,8 +735,12 @@ func TestWatcherLeaseIsExclusive(t *testing.T) {
 	if err := e.a.Watch(context.Background(), job); err != nil || e.push.count() != 0 {
 		t.Errorf("a second watcher ran alongside the first: %v, %d", err, e.push.count())
 	}
-	if !e.a.renewLease(job, ".watch", token, watchLease) || e.a.renewLease(job, ".watch", "someone-else", watchLease) {
+	_, before, _ := e.a.readLease(job, ".watch")
+	if !e.a.renewLease(job, ".watch", token, 2*watchLease) || e.a.renewLease(job, ".watch", "someone-else", watchLease) {
 		t.Error("renew accepted the wrong token, or refused the right one")
+	}
+	if held, expiry, _ := e.a.readLease(job, ".watch"); held != token || !expiry.After(before) {
+		t.Errorf("after a renewal %q holds the lease until %v; it was %v", held, expiry, before)
 	}
 }
 
@@ -986,6 +990,24 @@ func TestRunningHasNoExitCode(t *testing.T) {
 	_, got := e.call(t, "box_job", map[string]any{"id": job, "wait": "10ms"})
 	if got["state"] != "running" || got["exitCode"] != nil {
 		t.Errorf("box_job on a running job = %v", got)
+	}
+	// 0 looks at the job and returns. It used to mean no limit, and block until the job ended.
+	defer func(d time.Duration) { jobLook = d }(jobLook)
+	jobLook = 10 * time.Millisecond
+	for _, wait := range []string{"0", "0s", "-1"} {
+		looked := make(chan map[string]any, 1)
+		go func() {
+			_, got := e.call(t, "box_job", map[string]any{"id": job, "wait": wait})
+			looked <- got
+		}()
+		select {
+		case got := <-looked:
+			if got["state"] != "running" {
+				t.Errorf("box_job with wait %q = %v", wait, got)
+			}
+		case <-time.After(30 * time.Second):
+			t.Fatalf("box_job with wait %q still waits for the job", wait)
+		}
 	}
 	f.mu.Lock()
 	f.script = "running - 7\nhello\n"

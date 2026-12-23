@@ -155,6 +155,17 @@ func (a *App) listJobs(ctx context.Context, box string) ([]JobInfo, error) {
 	return jobs, nil
 }
 
+// recentJobs keeps the newest 20 of jobs, which come newest first, and any older ones that haven't
+// ended: agents list jobs to find one of their latest, and the whole list was about 45 jobs (#716).
+func recentJobs(jobs []JobInfo) (keep []JobInfo) {
+	for i, j := range jobs {
+		if i < 20 || j.State != jobDone && j.State != jobDied && j.State != dash.JobLost {
+			keep = append(keep, j)
+		}
+	}
+	return keep
+}
+
 func (a *App) hasJobRecord(job string) bool {
 	return a.StateDir != "" && (a.exists(job, ".json") || a.exists(job, ".result"))
 }

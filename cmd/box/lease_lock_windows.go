@@ -18,8 +18,7 @@ func tryLeaseLockFile(f *os.File) (bool, error) {
 	return err == nil, err
 }
 
-// fileInUse is Windows refusing to remove or replace a file another handle has
-// open: a sharing violation, or access denied for a rename over it.
+// fileInUse is Windows refusing to remove a file another handle has open.
 func fileInUse(err error) bool {
 	return errors.Is(err, windows.ERROR_SHARING_VIOLATION) || errors.Is(err, windows.ERROR_ACCESS_DENIED)
 }

@@ -7,7 +7,7 @@
 # on the instance, which override the values here. The tray puts each box's limits.cpu back to its
 # size's on every tick. limits.cpu / limits.memory MUST be set per box: the project caps count them.
 # The `cache` volume is created by setup-host.sh (project-scoped, shared by all boxes, 30GiB).
-# Boxes are deleted by the tray's reaper after user.expires; only /cache outlives a box, and it
+# Boxes are deleted by agent-box-reaper.timer after user.expires; only /cache outlives a box, and it
 # may be wiped at any time.
 #
 # One-time toolchain installs and profile.d files live in `agent-base.yaml` and run only during

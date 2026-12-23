@@ -711,6 +711,20 @@ func TestCloudProbeMappingAndPick(t *testing.T) {
 		t.Fatalf("sizes = %+v, want Fits=4", cand.Sizes)
 	}
 
+	// A run that may take longer than the runner allows goes elsewhere: with an owned host full, to
+	// its queue. One that sets no timeout still starts here.
+	busyPC := fleetCandidate{Host: fleetHost{Name: "pc", Remote: "pc", Project: "agents"}, Reachable: true, Mode: "full", BoxdAvailable: true}
+	cands := []fleetCandidate{busyPC, cand}
+	for timeout, want := range map[time.Duration]pickAction{0: pickStart, time.Hour: pickStart, 2 * time.Hour: pickQueue} {
+		pick := pickFleetHost(cands, pickRequest{Queue: true, Timeout: timeout})
+		if pick.Action != want || (want == pickQueue) != (pick.Host.Name == "pc") {
+			t.Errorf("timeout %s: pick = %+v, want %v", timeout, pick, want)
+		}
+	}
+	if pick := pickFleetHost([]fleetCandidate{cand}, pickRequest{Timeout: 2 * time.Hour}); pick.Action != pickRefuse || !strings.Contains(pick.Reason, "its longest run is 1h") {
+		t.Errorf("only the cloud host: pick = %+v", pick)
+	}
+
 	// Paused.
 	srv.mu.Lock()
 	srv.paused = true
@@ -964,6 +978,15 @@ func TestCloudPassingFailuresDontEndTheRun(t *testing.T) {
 		srv.startLost, srv.jobState = 500, "lost"
 		r, err := a.Run(context.Background(), RunOpts{Dir: dir, Cmd: []string{"go", "test"}, Reason: "Spawn failure test."})
 		if err == nil || !strings.Contains(err.Error(), "could not be confirmed") || r.Job == "" {
+			t.Fatalf("Run = %+v, err=%v", r, err)
+		}
+	})
+
+	t.Run("a job the runner lost says to run it again", func(t *testing.T) {
+		srv, a, _, dir := newRun(t)
+		srv.jobState = "lost"
+		r, err := a.Run(context.Background(), RunOpts{Dir: dir, Cmd: []string{"go", "test"}, Reason: "Lost job test."})
+		if err == nil || !strings.Contains(err.Error(), " lost job "+r.Job+": it ended without an exit code") {
 			t.Fatalf("Run = %+v, err=%v", r, err)
 		}
 	})
@@ -1239,7 +1262,7 @@ func TestCloudCancelAndPull(t *testing.T) {
 	}
 
 	// Function-mode pull refuses cleanly without hitting Incus or runner.
-	if _, err := a.Pull(context.Background(), r.Job, "coverage", t.TempDir()); err == nil || !strings.Contains(err.Error(), "function-mode cloud jobs keep no files") {
+	if _, err := a.Pull(context.Background(), r.Job, "coverage", t.TempDir()); err == nil || !strings.Contains(err.Error(), "box hosts set fn-cloud --mode sandbox --keep 10m") {
 		t.Fatalf("function-mode Pull err = %v", err)
 	}
 

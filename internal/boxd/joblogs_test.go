@@ -146,7 +146,8 @@ func TestKeptLogsPrune(t *testing.T) {
 
 func TestEvictionWaitsForALogCopy(t *testing.T) {
 	k := &LogKeeper{Dir: t.TempDir(), Now: time.Now}
-	done := k.begin("w")
+	done, second := k.begin("w"), k.begin("w") // two jobs that ended one after the other
+	second()
 	waited := make(chan struct{})
 	go func() { k.Wait(context.Background(), "w"); close(waited) }()
 	select {
