@@ -14,6 +14,7 @@ box sessions pair                   # T3 Code opens and adds AgentBox
 Then pick AgentBox as the machine for a new thread. `box sessions status` shows what runs, and
 `box sessions down` takes it away but keeps the threads, files and logins (`--delete-files` doesn't).
 Running `up` again restarts T3 Code and deletes the machines, so it interrupts threads at work.
+After a `down`, the new box has a new address: `pair` again.
 
 ## Two kinds of box
 
@@ -40,7 +41,7 @@ Code knows. Hooks and MCP servers don't go through `$SHELL`, so they stay with t
 
 **When a machine goes.** A timer in the sessions box looks every 30 s:
 
-- A minute with no command: it stops.
+- A minute with no command: it stops. An open terminal in T3 Code counts as a command.
 - Something left running, such as a dev server started with `&` or a container: 15 minutes.
 - Once stopped, a launch or a queued job that is short of room may delete it, as it would an idle
   repo box, since Incus counts a stopped box against the host's caps. After two hours the reaper

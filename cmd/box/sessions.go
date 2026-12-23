@@ -566,7 +566,7 @@ func (a *App) SessionsDown(ctx context.Context, wipe bool) error {
 		return err
 	}
 	if !wipe {
-		fmt.Fprintln(a.Out, "threads, files and logins are kept: box sessions up brings them back, box sessions down --delete-files deletes them")
+		fmt.Fprintln(a.Out, "threads, files and logins are kept: box sessions up brings them back (then box sessions pair, as the address changes), box sessions down --delete-files deletes them")
 		return nil
 	}
 	if ours, err := a.ourVolume(ctx); err != nil || !ours {
