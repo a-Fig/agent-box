@@ -908,10 +908,9 @@ func (w *Watcher) Box(name string) (dash.Box, bool) {
 // Job returns a live job, or a recorded one.
 func (w *Watcher) Job(key string) (dash.Job, bool) {
 	w.mu.Lock()
-	j, ok := w.live[key]
-	w.mu.Unlock()
-	if ok {
-		return *j, true
+	defer w.mu.Unlock()
+	if j, ok := w.live[key]; ok {
+		return *j, true // copied under the lock: a poll changes the job in place
 	}
 	return w.Hist.Job(key)
 }
