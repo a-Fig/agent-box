@@ -95,7 +95,7 @@ Measured runs, through `box run`:
 | Tool | What it does |
 |---|---|
 | `box_status` | Whether offloading is worth it now: the host's mode, the room for each size, and this repo's box. With `note`, it first adds an agent's observation to a host's notes log. |
-| `box_run` | Sends the worktree to a box and runs a command there, with a required reason the PC's owner sees. A short run answers inline; a long one is pushed back when it ends, or followed with `box_job`. A run that can't start yet can wait in the host's queue. |
+| `box_run` | Sends the worktree to a box and runs a command there, with a required reason the PC's owner sees. A short run answers inline; a long one becomes a background task in Claude Code, and elsewhere is pushed back when it ends or followed with `box_job`. A run that can't start yet can wait in the host's queue. |
 | `box_job` | Follows a job to its result, reads a page of its log, or lists jobs. |
 | `box_cancel` | Stops a job and everything it started, or takes a queued one off the queue. |
 | `box_pull` | Copies a file or directory, such as coverage or a build output, from a job's checkout back to the laptop. |

@@ -476,6 +476,11 @@ func join(ctx context.Context, c joinConfig, leave bool) error {
 		if did != "" {
 			fmt.Fprintf(c.Out, "claude: %s\n", did)
 		}
+		if did, err = setBackgroundEnv(p, leave); err != nil {
+			errs = append(errs, fmt.Errorf("claude settings: %w", err))
+		} else if did != "" {
+			fmt.Fprintf(c.Out, "claude: %s\n", did)
+		}
 	}
 	for _, p := range skillAt {
 		existing, err := os.ReadFile(p)

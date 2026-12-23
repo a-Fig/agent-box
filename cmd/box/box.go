@@ -172,6 +172,8 @@ type jobNotice struct {
 	Box   string `json:"box"`
 	Job   string `json:"job,omitempty"`
 	Host  string `json:"host,omitempty"`
+	// Message is what noticeHolding shows as progress.
+	Message string `json:"message,omitempty"`
 }
 
 func (a *App) notify(notice jobNotice) {

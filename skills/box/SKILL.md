@@ -9,8 +9,8 @@ description: Run heavy test suites and builds from your worktree on a disposable
 
 1. `box_status` (`dir`) reports room per host.
 2. `box_run` takes `dir`, `command`, and `reason` (owner-visible). Syncs uncommitted/untracked, non-ignored files. `timeout` limits runtime (124). **Don't pipe through `tail` or `head`**: results already trim.
-3. A run ending within 30 s returns its result; else `running`:
-   - `push: true`: **don't wait or poll.** Expect "box: job …" (Claude Code: mid-turn). Notices retry on MCP restart in the same T3 profile.
+3. **Never poll.** Claude Code may background a long call: its notification brings the result. Otherwise, past 30 s it returns `running`:
+   - `push: true`: expect "box: job …" mid-turn or once your turn ends.
    - `push: false`: call `box_job` with ID; it waits ≤10 min.
    - **Subagents pass `push: false`** (it would wake the parent).
 4. **`state: queued`**: no room, My PC (owner paused boxes), or GPU busy; snapshot waits for the host; `box_cancel` drops it.
@@ -20,7 +20,7 @@ description: Run heavy test suites and builds from your worktree on a disposable
 8. `box_expose`: owner-only HTTPS for a port (listen on 0.0.0.0); `off: true` after.
 
 `fresh: true` skips reuse. Permission tests: `user: true` (`ubuntu`, not root).
-Results/notices show HEAD, dirty, snapshot, cost, use; `box_run` warns when /cache ≥80%.
+Results show HEAD, dirty, snapshot, cost, use; `box_run` warns when /cache ≥80%.
 
 Owner commands (dashboard controls): `box help advanced`.
 
