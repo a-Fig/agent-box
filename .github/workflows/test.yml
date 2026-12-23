@@ -32,6 +32,22 @@ jobs:
       - run: node --test site/test/files.test.mjs
       - run: node --test controller/test/*.test.mjs
 
+  # The dashboard's page, in the Chrome the runner comes with.
+  test-dashboard:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: CHROMIUM_PATH=$(which google-chrome) scripts/browser-tests.sh
+
   test-linux:
     runs-on: ubuntu-latest
     timeout-minutes: 20
