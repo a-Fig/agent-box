@@ -58,6 +58,10 @@ jobs:
             bash -n "$f"
             shellcheck -S warning "$f"
           done
+          for f in install.sh provision/https-cert.sh scripts/pr-media.sh; do
+            sh -n "$f"
+            shellcheck -S warning "$f"
+          done
           python3 - <<'PY'
           import glob, subprocess, tempfile, yaml
           for f in sorted(glob.glob('provision/*.yaml')):
@@ -85,7 +89,8 @@ jobs:
           PY
       - name: modal runner
         run: |
-          python3 -m py_compile provision/modal/*.py && python3 -m unittest discover -s provision/modal -p 'test_*.py'
+          python3 -m py_compile provision/modal/*.py
+          python3 -m unittest discover -s provision/modal -p 'test_*.py'
           sh -n provision/modal/smoke.sh
 
   # gofmt runs on Linux only: a Windows checkout of LF files can confuse it.
@@ -106,7 +111,7 @@ jobs:
         shell: pwsh
         run: |
           $bad = 0
-          foreach ($f in Get-ChildItem provision/*.ps1) {
+          foreach ($f in Get-ChildItem install.ps1, provision/*.ps1) {
             $errs = $null
             [System.Management.Automation.Language.Parser]::ParseFile($f.FullName, [ref]$null, [ref]$errs) | Out-Null
             foreach ($e in $errs) { Write-Host "$($f.Name): $($e.Message)"; $bad++ }

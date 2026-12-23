@@ -42,9 +42,12 @@ box rm incus-parity
 
 `.github/workflows/test.yml` runs on every PR and every push to `main`:
 
-- **Linux:** `gofmt`, `go vet` (also with `GOOS=windows`), `go test -race`, `bash -n` and
-  shellcheck on `setup-host.sh`, and a YAML parse of `provision/*.yaml`.
-- **Windows:** `go vet`, `go test`, a build of `boxtray.exe`, and a parse of `provision/*.ps1`.
+- **Linux:** `gofmt`, `go vet` (also for Windows, macOS and `-tags desktop`), `go test -race`, a
+  syntax check and shellcheck of `install.sh`, `scripts/pr-media.sh`, the provisioning scripts and
+  the scripts inside `provision/*.yaml`, and the Modal runner's Python tests.
+- **Windows:** `go vet`, `go test`, a build of `boxtray.exe`, a parse of `install.ps1` and
+  `provision/*.ps1`, and the `.wslconfig` merge test.
+- **Site and controller:** their Node tests. The dashboard's browser tests don't run here (#608).
 
 ## Live smoke test on the real PC
 
