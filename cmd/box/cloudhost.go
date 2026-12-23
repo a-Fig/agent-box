@@ -552,7 +552,7 @@ func (c *cloudHost) follow(ctx context.Context, pubID jobID, wait time.Duration,
 
 	// retry waits out a passing failure, and gives up once they have gone on for cloudRetryFor.
 	var failingSince time.Time
-	retry := func(err error) error {
+	retry := func(ctx context.Context, err error) error {
 		var se *cloudHTTPStatusError
 		if !errors.As(err, &se) || !passingStatus(se.status) {
 			return err
@@ -568,10 +568,22 @@ func (c *cloudHost) follow(ctx context.Context, pubID jobID, wait time.Duration,
 			pause = c.app.watchWait(pause)
 		}
 		select {
-		case <-followCtx.Done():
+		case <-ctx.Done():
 		case <-time.After(pause):
 		}
-		return nil
+		return ctx.Err()
+	}
+	// drainAll is drain through passing failures; a retry goes on from what was read.
+	drainAll := func(ctx context.Context) error {
+		for {
+			err := drain(ctx)
+			if err == nil {
+				return nil
+			}
+			if err := retry(ctx, err); err != nil {
+				return err
+			}
+		}
 	}
 
 	for followCtx.Err() == nil {
@@ -589,7 +601,7 @@ func (c *cloudHost) follow(ctx context.Context, pubID jobID, wait time.Duration,
 			if followCtx.Err() != nil {
 				break
 			}
-			if err := retry(err); err != nil {
+			if err := retry(followCtx, err); err != nil && followCtx.Err() == nil {
 				return r, err
 			}
 			continue
@@ -605,7 +617,7 @@ func (c *cloudHost) follow(ctx context.Context, pubID jobID, wait time.Duration,
 				drainCtx, cancelDrain = context.WithTimeout(context.WithoutCancel(ctx), probeTimeout)
 			}
 			if j.LogBytes > logOffset {
-				if derr := drain(drainCtx); derr != nil && logOffset == 0 && j.Tail != "" {
+				if derr := drainAll(drainCtx); derr != nil && logOffset == 0 && j.Tail != "" {
 					_, _ = io.WriteString(out, j.Tail)
 				}
 			} else if logOffset == 0 && j.Tail != "" {
@@ -650,7 +662,7 @@ func (c *cloudHost) follow(ctx context.Context, pubID jobID, wait time.Duration,
 		case "lost":
 			if j.LogBytes > logOffset {
 				drainCtx, cancelDrain := context.WithTimeout(context.WithoutCancel(ctx), probeTimeout)
-				_ = drain(drainCtx)
+				_ = drainAll(drainCtx)
 				cancelDrain()
 			} else if logOffset == 0 && j.Tail != "" {
 				_, _ = io.WriteString(out, j.Tail)
@@ -661,11 +673,8 @@ func (c *cloudHost) follow(ctx context.Context, pubID jobID, wait time.Duration,
 		}
 
 		if j.LogBytes > logOffset {
-			if err := drain(followCtx); err != nil && followCtx.Err() == nil {
-				if err := retry(err); err != nil {
-					return r, err
-				}
-				continue
+			if err := drainAll(followCtx); err != nil && followCtx.Err() == nil {
+				return r, err
 			}
 		}
 		failingSince = time.Time{}

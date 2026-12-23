@@ -62,6 +62,8 @@ type fakeRunnerV1 struct {
 	jobDelay     time.Duration
 	jobState     string // the state a started job is left in, instead of its own
 	startLost    int    // answer this after starting the job, as a lost reply does
+	noHold       bool   // answer a read of a job at once, whatever its wait
+	noTail       bool   // leave a job's tail out, so its output comes only from the log
 	failJobGets  []int  // answer these to the next reads of a job, before any that works
 	failLogGets  []int  // the same for its log
 }
@@ -286,6 +288,9 @@ func (f *fakeRunnerV1) serve(w http.ResponseWriter, r *http.Request) {
 			fj.job.Exit = &zero
 			fj.job.EndedAt = &ended
 		}
+		if f.noTail {
+			fj.job.Tail = ""
+		}
 		if f.jobState != "" {
 			fj.job.State = f.jobState
 		}
@@ -393,6 +398,9 @@ func (f *fakeRunnerV1) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		if !hasTail && r.Method == http.MethodGet {
 			waitSec, _ := strconv.Atoi(r.URL.Query().Get("wait"))
+			if f.noHold {
+				waitSec = 0
+			}
 			deadline := time.Now().Add(time.Duration(min(waitSec, 25)) * time.Second)
 			for {
 				f.mu.Lock()
@@ -936,7 +944,10 @@ func TestCloudPassingFailuresDontEndTheRun(t *testing.T) {
 		{"start answers 500", func(f *fakeRunnerV1) { f.startLost = 500 }},
 		{"start answers 408", func(f *fakeRunnerV1) { f.startLost = 408 }},
 		{"job reads fail", func(f *fakeRunnerV1) { f.failJobGets = []int{408, 500, 502} }},
-		{"a log read fails", func(f *fakeRunnerV1) { f.jobDelay, f.failLogGets = 100*time.Millisecond, []int{408} }},
+		{"a log read of a running job fails", func(f *fakeRunnerV1) {
+			f.jobDelay, f.noHold, f.noTail, f.failLogGets = 200*time.Millisecond, true, true, []int{408, 500}
+		}},
+		{"the last log read fails", func(f *fakeRunnerV1) { f.noTail, f.failLogGets = true, []int{408, 500} }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			srv, a, out, dir := newRun(t)

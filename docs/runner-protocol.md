@@ -49,7 +49,7 @@ Non-2xx JSON responses use a uniform error envelope:
 | `409` | `busy` | Runner at `maxConcurrent`; fleet turn-away to next host | [`error-busy.json`](protocol/runner-v1/error-busy.json) |
 | `409` | `gone` | Sandbox no longer kept (`keepSec` expired or `function` mode); `pull` unavailable | [`error-gone.json`](protocol/runner-v1/error-gone.json) |
 | `423` | `paused` | Runner paused (`POST /v1/pause`); fleet turn-away to next host | [`error-paused.json`](protocol/runner-v1/error-paused.json) |
-| `408` / `5xx` / network | — | On a submission: `408` and `5xx` make `box` look the job up; not found, or a network error, is an unconfirmed submission: **do not** retry on another host. While following a job: `408` and `5xx` are retried for up to 2 minutes | — |
+| `408` / `5xx` / network | — | On a submission: `408` and `5xx` make `box` look the job up; not found, or a network error, is an unconfirmed submission: **do not** retry on another host. While following a job: `408` and `5xx` are retried for up to 2 minutes, or 10 seconds for the last log read once the job has ended | — |
 
 ## Endpoints
 
