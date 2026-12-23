@@ -82,7 +82,13 @@ go() {
       -v|-v=true|--v|--v=true|-test.v|-test.v=true) v=true ;;
     esac
   done
-  command go test -json "$@" | tee -p -a "$%[2]s.gotest.json" | jq -nRj --unbuffered --argjson v "$v" --arg f "$%[2]s.gotest.json" "$__box_gojq"
+  # go takes -C only as test's first flag, so -json goes after it.
+  local cd=()
+  case ${1-} in
+    -C|--C) cd=("${@:1:2}"); shift "${#cd[@]}" ;;
+    -C=*|--C=*) cd=("$1"); shift ;;
+  esac
+  command go test "${cd[@]}" -json "$@" | tee -p -a "$%[2]s.gotest.json" | jq -nRj --unbuffered --argjson v "$v" --arg f "$%[2]s.gotest.json" "$__box_gojq"
   return "${PIPESTATUS[0]}"
 }
 __box_vargs() {
