@@ -203,3 +203,8 @@ Start with the [documentation map](docs/README.md) to find the right page:
 
 Named for Robert Fano (1917–2016), who founded MIT's Project MAC in 1963 and pioneered time-sharing:
 turning one computer into a shared compute utility.
+
+## License
+
+[MIT](LICENSE). The dashboard also includes work from other projects, listed with their licenses in
+[THIRD_PARTY_NOTICES](internal/dash/static/assets/THIRD_PARTY_NOTICES).
