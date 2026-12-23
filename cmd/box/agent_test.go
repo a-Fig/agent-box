@@ -16,6 +16,7 @@ import (
 
 	"github.com/a-Fig/agent-box/internal/digest"
 	"github.com/a-Fig/agent-box/internal/jobrun"
+	"github.com/a-Fig/agent-box/internal/mode"
 	"github.com/a-Fig/agent-box/skills"
 )
 
@@ -146,12 +147,29 @@ func TestStatus(t *testing.T) {
 				want := "mode: full\nboxes: 3 of 3 (0 free)\nroom for: none (box slots: 3 of 3)\n" +
 					"sizes: mini 1 CPU/1GiB/18GiB disk, small 2 CPUs/2GiB/18GiB disk, medium 4 CPUs/4GiB/30GiB disk, large 8 CPUs/8GiB/40GiB disk (default medium)\n" +
 					"gpu: free, but no room for a gpu box now\n" +
-					"repo box: my-repo, medium, Running"
+					"repo box: my-repo, medium, Running, expires 2026-11-23T14:00:00Z\n"
 				if !strings.Contains(b.String(), want) {
 					t.Errorf("text =\n%s", b.String())
 				}
 			}
 		})
+	}
+}
+
+// A box a job runs in carries the year 9999 as its expiry, which is no date to show anyone.
+func TestStatusOfAJobProtectedBox(t *testing.T) {
+	a, _ := testApp(&fakePC{t: t, mode: "full", project: map[string]string{"limits.instances": "3"},
+		insts: []instance{{Name: "my-repo", Status: "Running", Config: map[string]string{expiresKey: mode.ProtectedExpiry}}},
+		jobs:  map[string]string{"my-repo": "my-repo.20261123-110000-beef running - 10\n"}})
+	s := a.Status(context.Background(), newRepo(t))
+	var b bytes.Buffer
+	writeStatus(&b, s)
+	js, err := json.Marshal(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(b.String(), "repo box: my-repo, medium, Running, job protected\n") || strings.Contains(b.String()+string(js), "9999") {
+		t.Errorf("text =\n%s\njson = %s", b.String(), js)
 	}
 }
 
