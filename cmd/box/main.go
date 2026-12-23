@@ -30,7 +30,8 @@ const usage = `usage:
   box hosts                                 list configured hosts and their current capacity
   box hosts set <name> [--off[=false]] [--priority N] [--role overflow|always-on] [--wake URL]
           [--cap USD] [--mode function|sandbox] [--max-concurrent N] [--max-timeout 1h] [--keep 5m] [--paused=true|false]
-                                            update a host's settings (first line: all hosts; second line: cloud runners)
+                                            update a host's settings (--off, --priority: any host; --role, --wake: Incus hosts;
+                                            second line: cloud runners)
   box hosts remove <name>                   remove a host from hosts.json
   box hosts notes [edit] <name>             show a host's notes, or edit prose and specs in $EDITOR
   box hosts notes set <name> --spec k=v...  set host specs (pass an empty value to remove one)
@@ -39,7 +40,7 @@ const usage = `usage:
                                             sync this worktree to a box and run cmd
   box job <id> [--offset N] [--limit N]     follow a job to completion, or read a slice of its log
   box jobs [--box name]                     list fleet jobs, newest first (--box filters the default host)
-  box cancel <id>                           stop a running job (exit 130) or remove a queued job
+  box cancel <id>                           stop a running job (the job exits 130) or remove a queued job
   box pull <id|box> <remote-path> <local-dir>
                                             copy a file or directory from a job or box into local-dir
   box cloud pause|resume|stop [--host name]
@@ -72,8 +73,8 @@ const usage = `usage:
   box update [--version <tag>] [--rollback] update box now, install a specific tag, or roll back to box.old
              [--channel off|stable|nightly|host]
                                             --channel picks what hourly auto-updates install: stable (default),
-                                            nightly, off, or host (follow the host's channel; default where the tray
-                                            runs; AGENT_BOX_NO_UPDATE=1 also disables auto-updates)
+                                            nightly (stable and nightly releases), off, or host (follow the host's
+                                            channel; default where the tray runs; AGENT_BOX_NO_UPDATE=1 also disables it)
 
 Reason (--reason, required for run):
   One or two sentences (10-300 characters) explaining why this run needs a box.
@@ -89,13 +90,14 @@ Sizes & GPU (CPUs, RAM, disk; identical in every mode):
   If an Incus image lookup hits EOF, box retries the launch once.
 
 Queue & exit codes:
-  Runs that can't start now (no room, GPU busy, My PC) wait in the host's queue.
+  Runs that can't start now (no room, GPU busy, My PC) wait in the host's queue,
+  and box run follows the job through the queue until it finishes.
   Ctrl-C leaves a job queued (follow with box job, drop with box cancel).
   GPU runs don't wait out My PC; --no-queue exits 75 immediately instead.
   box run exits with the command's exit code, 124 on --timeout, or 75 when the box
   was paused/stopped or the run was refused/dropped. Paused jobs resume if the owner
-  leaves My PC within 15 minutes (4 hours once swapped), otherwise they are lost;
-  use box job to reattach.
+  leaves My PC within 15 minutes (4 hours once its memory is moved to swap),
+  otherwise they are lost; use box job to reattach.
 
 Files & permissions:
   Commands run as root. --user runs as ubuntu (passwordless sudo; Incus hosts only)

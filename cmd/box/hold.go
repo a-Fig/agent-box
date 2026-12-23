@@ -137,8 +137,8 @@ func heldResult(r JobResult, end jobEnd) (JobResult, error) {
 // boxRunHeld is what a client that takes a held call reads in place of
 // boxRunPushed.
 const (
-	boxRunPushed = "Runs finishing within 30 seconds of the command starting return inline. Otherwise state is running: if push is true, don't poll—do other work or end your turn, and the result arrives as a turn starting \"box: job\" (call box_job for details); if push is false (no T3 thread or push: false), call box_job to wait. With push enabled, a run that can't start immediately"
-	boxRunHeld   = "This call stays open until the job ends. Long runs move to a background task whose notification delivers the result—don't wait or poll; do other work or end your turn. Subagent calls wait inline. Stopping the background task does not stop the job; use box_cancel (call box_job without id to list IDs). In a T3 thread, a run that can't start immediately"
+	boxRunPushed = "Runs finishing within 30 seconds of the command starting return inline. Otherwise state is running: if push is true, don't poll; do other work or end your turn, and the result arrives as a turn starting \"box: job\" (call box_job for details). If push is false (no T3 thread or push: false), call box_job to wait. With push enabled, a run that can't start immediately"
+	boxRunHeld   = "This call stays open until the job ends. Long runs move to a background task whose notification delivers the result: don't wait or poll; do other work or end your turn. Subagent calls wait inline. Stopping the background task does not stop the job; use box_cancel (call box_job without id to list IDs). In a T3 thread, a run that can't start immediately"
 	pushHeld     = "Default true: if this call disconnects before the job ends (for example, the session closes), the result is pushed to your T3 thread instead."
 )
 

@@ -13,22 +13,26 @@ Do not install or run anything yet. Explain what setup changes and ask your user
 - **Auto-updates.** While `box mcp` or `box app` runs, `box` checks GitHub hourly and installs
   newer stable releases after verifying checksums. `box update --rollback` reverts to the previous
   build; `box update --channel off` or `AGENT_BOX_NO_UPDATE=1` disables auto-updates.
-- **Registers six MCP tools and the box skill.** `box join` registers `box mcp` as a user-scope MCP
-  server for every installed agent it finds (CLI on `PATH` or config folder present): Claude Code
-  and Codex via their CLIs, and Antigravity via `mcp_config.json`. Uninstalled agents are skipped.
-  It also installs the `box` skill into each agent's skills folder.
+- **Registers six MCP tools and the box skill.** `box join` sets up every installed agent it finds
+  (CLI on `PATH` or config folder present): it registers `box mcp` as a user-scope MCP server for
+  Claude Code and Codex when their CLI is on `PATH` (config folders without the CLI get only the
+  skill) and for Antigravity via `mcp_config.json`. Uninstalled agents are skipped. It also installs
+  the `box` skill into each agent's skills folder.
 - **Updates Claude Code `settings.json`.** In each Claude Code config folder, `box join` adds
   `box hook` to `hooks.PostToolUse` (so a busy agent sees finished jobs mid-turn) and sets
   `CLAUDE_AUTO_BACKGROUND_TASKS=1` and `CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS=60000` in `env` unless
-  already set (so long `box_run` calls move to a background task after 1 minute; note that
-  `CLAUDE_AUTO_BACKGROUND_TASKS=1` also backgrounds long foreground subagents).
+  already set (so long `box_run` calls move to a background task after 1 minute). Note that
+  `CLAUDE_AUTO_BACKGROUND_TASKS=1` also backgrounds long foreground subagents, and one-shot
+  `claude -p` scripts exit when their turn ends unless run with
+  `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1`.
 - **Sends your worktree to the host.** Each run copies the worktree, including uncommitted and
   untracked files (excluding ignored files), to a box on the host. Anyone with access to the host
   can read it. `--env` values are visible inside the box, so secret-like names are refused.
 - **Needs an existing host.** This machine must have the `incus` client with a remote named `pc`
   pointing at the host. The host's owner provides the `incus remote add` command and token.
-- **Undo:** `box join --leave` removes the MCP server entries, installed skill files, Claude Code
-  hook, and auto-background settings. Delete the `box` binary afterward.
+- **Undo:** `box join --leave` removes the MCP server entries, unmodified skill files, Claude Code
+  hook, and unchanged auto-background settings (custom skill files or edited settings are kept).
+  Delete the `box` binary afterward.
 
 If your user says no, or does not answer, stop and return to their original task.
 

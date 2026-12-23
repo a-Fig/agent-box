@@ -1,8 +1,8 @@
 # Project Fano
 
-> Project Fano (`a-Fig/agent-box`) turns a spare Linux server, Windows PC, or optional Modal cloud runner into on-demand, disposable Linux boxes for coding agents to run heavy test suites, `-race`, and builds. Its CLI and stdio MCP server is `box`.
+> Project Fano (`a-Fig/agent-box`) turns a spare Linux server or Windows PC into on-demand, disposable Linux boxes for coding agents to run heavy test suites, `-race`, and builds, with optional cloud overflow to Modal. Its CLI and stdio MCP server is `box`.
 
-Project Fano is in early development and built for one setup first. Nothing is sent to `fano.afig.dev` by `box`, `boxd`, or `boxtray`; worktree snapshots and logs stay between your client machines and your own hosts.
+Project Fano is in early development and built for one setup first. Nothing is sent to `fano.afig.dev` by `box`, `boxd`, or `boxtray`; worktree snapshots and logs stay between your client machines and your own Incus hosts, unless you configure the optional Modal cloud runner (which receives worktrees for jobs sent to it).
 
 ## Links
 

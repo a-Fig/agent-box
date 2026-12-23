@@ -72,7 +72,7 @@ var tools = []tool{
 		"note": str("Optional: append a dated, signed observation to a host's notes log for things box can't measure (such as a crash)."),
 		"host": str("Target host for note, matching a name from box_status. Defaults to the default host."),
 	}), nil},
-	{"box_run", "Sync a local git worktree (uncommitted and untracked files, excluding ignored ones) to a remote Linux box and run a shell command in bash with pipefail. On an Incus box, git diff HEAD (not git diff) shows uncommitted edits. With multiple hosts, box picks the best fit and names it. " + boxRunPushed + " (no room, GPU busy, or My PC) is queued (state queued, position, and reason); the worktree is already snapshotted, so keep editing. Runs on the same repo box take turns (the log's first line names the active job); pass new: true to run in parallel on a throwaway. Don't pipe through tail or head—output is already trimmed. Results start with job ID, exit code, timing, and resource usage, followed by a go test/vitest failure digest (file:line and counts) and a folded output tail (up to 32 KiB, or 4 KiB after a failing digest). " + pausedHint + " Docs: https://github.com/a-Fig/agent-box/blob/main/docs/box.md", obj(map[string]any{
+	{"box_run", "Sync a local git worktree (uncommitted and untracked files, excluding ignored ones) to a remote Linux box and run a shell command in bash with pipefail. On an Incus box, git diff HEAD (not git diff) shows uncommitted edits. With multiple hosts, box picks the best fit and names it. " + boxRunPushed + " (no room, GPU busy, or My PC) is queued (state queued, position, and reason); the worktree is already snapshotted, so keep editing. Runs on the same repo box take turns: a waiting run stays running and its log's first line names the active job; pass new: true to run in parallel on a throwaway. Don't pipe through tail or head, as output is already trimmed. Results start with job ID, exit code, timing, and resource usage, followed by a go test/vitest failure digest (file:line and counts) and a folded output tail (up to 32 KiB, or 4 KiB after a failing digest). " + pausedHint + " Docs: https://github.com/a-Fig/agent-box/blob/main/docs/box.md", obj(map[string]any{
 		"dir":     str("Absolute path of the local git worktree."),
 		"command": str(`Shell command to run in the repo root, e.g. "go test ./...".`),
 		"reason":  str(`One or two sentences (10-300 chars) explaining why this run needs a box, e.g. "Full go test -race suite for the scheduler change." Shown to the host's owner.`),
@@ -88,7 +88,7 @@ var tools = []tool{
 		"host":    str("Pin this run to one host (named as in box_status): it starts, queues, or is refused there and never moves. Use only when the user names a host or the run requires it; default: box chooses."),
 		"user":    map[string]any{"type": "boolean", "description": "Run as the box's ubuntu user instead of root, so permission tests fail as expected (as root they skip or pass). Passwordless sudo is available."},
 		"env": map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "string"},
-			"description": "Environment variables for the command. Boxes are shared—never pass secrets; names containing TOKEN, SECRET, KEY, PASSWORD, PASSWD, or CREDENTIAL are refused."},
+			"description": "Environment variables for the command. Boxes are shared, so never pass secrets; names containing TOKEN, SECRET, KEY, PASSWORD, PASSWD, or CREDENTIAL are refused."},
 	}, "dir", "command", "reason"), jobOutput},
 	{"box_job", "Follow a box_run job, page its log, or list jobs. With id, waits up to wait (default 10m) and returns the exit code, digest, and output tail; state running means call again, and state died means it ended without an exit code. With offset or limit, returns that log slice and nextOffset immediately without waiting. Without id, lists fleet jobs newest first. A new: true throwaway is deleted within " + keptMinutes + " minutes (" + overflowMinutes + " on an overflow host), though box_pull can still fetch files the job wrote for 24 hours. Exit 75 and paused jobs work as in box_run.", obj(map[string]any{
 		"id":     str("Job ID from box_run. Omit to list fleet jobs."),
@@ -99,7 +99,7 @@ var tools = []tool{
 	{"box_cancel", "Stop a running job's process session (exit 130), or remove a queued job from the queue.", obj(map[string]any{
 		"id": str("Job ID to cancel."),
 	}, "id"), nil},
-	{"box_pull", "Copy a file or directory (test reports, coverage, build artifacts) from a job or box to <localDir>/<name>. Never overwrites existing files and drops symlinks. Passing a job ID fetches files the job wrote for 24 hours even after its box is deleted, unless compressed output exceeds 64 MiB—for larger artifacts, pass keep on box_run or pull immediately after completion. On cloud hosts, works only in sandbox mode.", obj(map[string]any{
+	{"box_pull", "Copy a file or directory (test reports, coverage, build artifacts) from a job or box to <localDir>/<name>. Never overwrites existing files and drops symlinks. Passing a job ID fetches files the job wrote for 24 hours even after its box is deleted, unless all output exceeds 64 MiB compressed; if so, none is saved, so list only needed paths in keep (same 64 MiB cap) or pull right after the job. On cloud hosts, works only in sandbox mode.", obj(map[string]any{
 		"from":       str("Job ID or box name."),
 		"remotePath": str("Linux path in the box. Relative paths start at the checkout (/work/<repo>); absolute paths start with /."),
 		"localDir":   str("Absolute path to the local destination directory (created if missing)."),
@@ -114,7 +114,7 @@ var tools = []tool{
 
 // sizeArg is the size property of box_new and box_run.
 var sizeArg = map[string]any{"type": "string", "enum": sizeEnum(),
-	"description": "Box size: mini (1 CPU: lint or one test package), small (2 CPUs: quick unit tests), medium (4 CPUs, default), large (8 CPUs: big Gradle/Android builds or memory-hungry suites), or gpu. Existing repo boxes are never resized; requesting a different size uses a throwaway."}
+	"description": "Box size: mini (1 CPU: lint or one test package), small (quick unit tests), medium (default), large (big Gradle/Android builds or memory-hungry suites), or gpu. Existing repo boxes are never resized; requesting a different size uses a throwaway."}
 
 // gpuArg is the gpu property of box_new and box_run.
 var gpuArg = map[string]any{"type": "boolean",
@@ -136,7 +136,7 @@ var jobOutput = obj(map[string]any{
 	"state":    str("done (exitCode is the command's), running, queued (waiting in a host's queue), paused (exitCode 75; may resume), refused (exitCode 75; nothing started), died (ended without an exit code), or empty on error."),
 	"push":     map[string]any{"type": "boolean", "description": "For box_run in state running or queued: true if the result will arrive as a turn in your thread."},
 	"position": map[string]any{"type": "integer", "description": "In state queued: 1-based position in line."},
-	"why":      str("In state queued: wait reason—full (no room), gpu-busy (another box holds the GPU), or mypc."),
+	"why":      str("In state queued: wait reason: full (no room), gpu-busy (another box holds the GPU), or mypc."),
 	"capacity": obj(map[string]any{
 		"limits":      map[string]any{"type": "array", "items": str("Limiting resource, queue (next room is reserved for a waiting job), or unknown.")},
 		"smallerSize": str("Smaller size that appears to fit on the selected host now."),
