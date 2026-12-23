@@ -391,14 +391,12 @@ func (a *App) bootMachine(ctx context.Context, name string) error {
 // container.
 const machineLeft = `pgrep -u ubuntu >/dev/null || { systemctl is-active -q docker && [ -n "$(docker ps -q)" ]; }`
 
-// SessionsTidy stops the machines no command has used for a while. A timer in the sessions box
-// runs it.
+// SessionsTidy stops the machines no command has used for a while, and lets go of an idle T3
+// Code's memory. A timer in the sessions box runs it.
 func (a *App) SessionsTidy(ctx context.Context) error {
+	errs := []error{restT3(a.Now())}
 	insts, err := a.list(ctx)
-	if err != nil {
-		return err
-	}
-	var errs []error
+	errs = append(errs, err)
 	for _, in := range insts {
 		if in.Config[sessionKey] == "" {
 			continue
@@ -459,6 +457,52 @@ func (a *App) tidyMachine(ctx context.Context, name string) error {
 		_, err := a.incusOK(ctx, "config", "set", a.target(in.Name), jobrun.ThrowawayStopKey+"="+jobrun.ThrowawayStopped, expiresKey+"="+a.machineExpiry())
 		return err
 	})
+}
+
+// t3Cgroup holds T3 Code's service in the sessions box and, beside it, a scope for each agent with
+// its MCP servers. ubuntu's own systemd made it, so ubuntu may write to it. Tests replace it.
+var t3Cgroup = fmt.Sprintf("/sys/fs/cgroup/user.slice/user-%[1]d.slice/user@%[1]d.service/app.slice", os.Getuid())
+
+const (
+	restAfter = 5 * time.Minute // idle for this long, T3 Code's memory goes to swap
+	restCPU   = 3               // and idle is under this percentage of one CPU
+)
+
+// restT3 pushes the memory of T3 Code and its agents to swap once they have been idle for
+// restAfter. What they still use comes back page by page, and the rest stays there. It does so
+// once each time they fall idle, since each push writes to the disk.
+func restT3(now time.Time) error {
+	b, err := os.ReadFile(filepath.Join(t3Cgroup, "cpu.stat"))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil // T3 Code isn't running
+	}
+	if err != nil {
+		return err
+	}
+	type look struct {
+		CPU  int64 // microseconds used by then
+		At   time.Time
+		Idle time.Duration
+	}
+	var last look
+	next := look{At: now}
+	if _, err := fmt.Sscanf(string(b), "usage_usec %d", &next.CPU); err != nil {
+		return fmt.Errorf("T3 Code's cpu.stat: %w", err)
+	}
+	path := filepath.Join(sessionsRun, "t3.idle")
+	if b, err := os.ReadFile(path); err == nil && json.Unmarshal(b, &last) == nil {
+		if since := now.Sub(last.At); next.CPU-last.CPU < since.Microseconds()*restCPU/100 {
+			next.Idle = last.Idle + since
+		}
+	}
+	b, _ = json.Marshal(next)
+	if err := os.WriteFile(path, b, 0o600); err != nil {
+		return err
+	}
+	if last.Idle >= restAfter || next.Idle < restAfter {
+		return nil
+	}
+	return reclaim(filepath.Join(t3Cgroup, "memory.reclaim"))
 }
 
 // keepMachine puts off the expiry of a machine in use once half of it is gone.

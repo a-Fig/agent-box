@@ -16,3 +16,5 @@ func become(path string, argv []string) int {
 	fmt.Fprintln(os.Stderr, "box: this runs only in the sessions box")
 	return 126
 }
+
+func reclaim(path string) error { return nil }

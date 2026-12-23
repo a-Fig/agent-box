@@ -47,3 +47,18 @@ func become(path string, argv []string) int {
 	fmt.Fprintf(os.Stderr, "box: %s: %v\n", path, err)
 	return 126
 }
+
+// reclaim asks the kernel, through a cgroup's memory.reclaim, to take back all the memory it can.
+// It answers EAGAIN when some was still in use, as it always is here. os.WriteFile would take that
+// for "try again" and never return.
+func reclaim(path string) error {
+	fd, err := unix.Open(path, unix.O_WRONLY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return &os.PathError{Op: "open", Path: path, Err: err}
+	}
+	defer unix.Close(fd)
+	if _, err := unix.Write(fd, []byte("64G")); err != nil && err != unix.EAGAIN {
+		return &os.PathError{Op: "write", Path: path, Err: err}
+	}
+	return nil
+}
