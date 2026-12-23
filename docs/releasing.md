@@ -157,7 +157,8 @@ and `AGENT_BOX_NO_UPDATE=1` turns all of this off.
     takes its name. A `box.old.exe` that a session still runs is renamed aside and removed by
     a later update. Once the box on disk isn't the one `box mcp` runs, it hands
     each tool call to that one (#70), so running sessions get the new code at their next call
-    (`box_run` always goes to it, so a session killed mid-call doesn't lose the job);
+    (`box_run` and `box_pull` always go to it, so a session killed mid-call doesn't lose the job
+    or leave half a copy);
   - the new box then installs its skill wherever the installed skill is one an update replaced
     (`box skill-sync`; `update.json` keeps their SHA-256s), and leaves a skill someone edited
     alone. A session sees only its own configs (`~/.claude`, `$CLAUDE_CONFIG_DIR`,

@@ -119,9 +119,11 @@ func TestMCPCallerFallsBack(t *testing.T) {
 	if res := call(context.Background(), mcpCall{Method: "tools/call", Params: json.RawMessage(`{"name":"nope"}`)}, nil); fresh != 1 || strings.Contains(text(res), "without a result") {
 		t.Fatalf("fresh %d, res %v", fresh, res)
 	}
-	// box_run does get one, so that a client killing the server doesn't lose the job.
-	if res := call(context.Background(), mcpCall{Method: "tools/call", Params: json.RawMessage(`{"name":"box_run"}`)}, nil); fresh != 1 || !strings.Contains(text(res), "without a result") {
-		t.Fatalf("box_run: fresh %d, res %v", fresh, res)
+	// These do get one, so that a client killing the server doesn't lose the job or leave half a copy.
+	for _, name := range []string{"box_run", "box_pull"} {
+		if res := call(context.Background(), mcpCall{Method: "tools/call", Params: json.RawMessage(`{"name":"` + name + `"}`)}, nil); fresh != 1 || !strings.Contains(text(res), "without a result") {
+			t.Fatalf("%s: fresh %d, res %v", name, fresh, res)
+		}
 	}
 	if err := os.Chtimes(exe, time.Time{}, time.Now().Add(time.Hour)); err != nil { // a release
 		t.Fatal(err)
