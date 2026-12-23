@@ -3,7 +3,9 @@ package main
 import (
 	"archive/tar"
 	"bytes"
+	"compress/gzip"
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -24,15 +26,23 @@ import (
 
 	"github.com/a-Fig/agent-box/internal/controller"
 	"github.com/a-Fig/agent-box/internal/dash"
-	"github.com/a-Fig/agent-box/internal/digest"
 	"github.com/a-Fig/agent-box/internal/mode"
 )
 
 // What a passing go test leaves for a job's reportCmd to print, and its digest.
-const (
-	passReport = "#box-digest go\n" + `{"Action":"pass","Package":"p","Test":"TestA"}` + "\n"
+var (
+	passReport = packReport("#box-digest go\n" + `{"Action":"pass","Package":"p","Test":"TestA"}` + "\n")
 	passDigest = "PASS: 1 tests passed (go test)\n"
 )
+
+// packReport packs a report as cloudReportCmd does.
+func packReport(s string) string {
+	var b bytes.Buffer
+	z := gzip.NewWriter(&b)
+	z.Write([]byte(s))
+	z.Close()
+	return base64.StdEncoding.EncodeToString(b.Bytes())
+}
 
 type fakeCloudJob struct {
 	spec       cloudJobSpec
@@ -1095,6 +1105,22 @@ func TestCloudInlineFollowAndLookupPaging(t *testing.T) {
 
 // The command and report command a cloud job is sent with, run as the Modal runner runs them, give
 // a failing go test its digest.
+func TestCloudDigestOfACutReport(t *testing.T) {
+	r := "#box-digest go\n" + `{"Action":"fail","Package":"p","Test":"TestA"}` + "\n"
+	for i := range 5000 {
+		r += fmt.Sprintf(`{"Action":"output","Package":"p","Test":"TestA","Output":"%x"}`+"\n", sha256.Sum256([]byte{byte(i), byte(i >> 8)}))
+	}
+	packed := packReport(r)
+	if got := cloudDigest(packed[:64<<10]); !strings.HasPrefix(got, "FAIL: 1 of 1 tests failed") {
+		t.Errorf("digest of a cut report = %q", got)
+	}
+	for _, s := range []string{"", "not base64!", packReport("")} {
+		if got := cloudDigest(s); got != "" {
+			t.Errorf("cloudDigest(%q) = %q, want none", s, got)
+		}
+	}
+}
+
 func TestCloudCommandLeavesADigest(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("the runner is Linux")
@@ -1115,7 +1141,7 @@ func TestCloudCommandLeavesADigest(t *testing.T) {
 		return string(out)
 	}
 	log := run("set -o pipefail; " + cloudCommand([]string{"go test ./..."})[0])
-	got := digest.Parse(run(digest.Script(cloudReports)))
+	got := cloudDigest(run(cloudReportCmd()))
 	if !strings.HasPrefix(got, "FAIL: ") || !strings.Contains(got, "TestAssert  fail_test.go:12:") {
 		t.Fatalf("digest %q, log:\n%s", got, log)
 	}
