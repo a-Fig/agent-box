@@ -107,8 +107,11 @@ func TestBoxJobListsRecentAndUnfinishedJobs(t *testing.T) {
 	var log strings.Builder
 	for i := range 30 {
 		state := "done 0"
-		if i == 3 {
+		switch i {
+		case 3:
 			state = "running -"
+		case 4:
+			state = "died -"
 		}
 		fmt.Fprintf(&log, "repo.20261126-2240%02d-1234 %s 8\n", i, state)
 	}
@@ -130,6 +133,10 @@ func TestBoxJobListsRecentAndUnfinishedJobs(t *testing.T) {
 	}
 	if c := run(context.Background(), a, []string{"jobs"}, nil); c != 0 || strings.Count(out.String(), "repo.") != 30 {
 		t.Errorf("box jobs = %d, %s", c, &out)
+	}
+	// boxd's own state for a queued job that went away.
+	if got := recentJobs(append(make([]JobInfo, 20), JobInfo{State: dash.JobLost})); len(got) != 20 {
+		t.Errorf("an old lost job is listed: %+v", got)
 	}
 }
 

@@ -159,7 +159,7 @@ func (a *App) listJobs(ctx context.Context, box string) ([]JobInfo, error) {
 // ended: agents list jobs to find one of their latest, and the whole list was about 45 jobs (#716).
 func recentJobs(jobs []JobInfo) (keep []JobInfo) {
 	for i, j := range jobs {
-		if i < 20 || j.State != jobDone && j.State != jobDied {
+		if i < 20 || j.State != jobDone && j.State != jobDied && j.State != dash.JobLost {
 			keep = append(keep, j)
 		}
 	}
