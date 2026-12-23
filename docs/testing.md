@@ -135,7 +135,7 @@ The command should return `75` without printing `THIS_SHOULD_NOT_RUN` in its out
 
 ```powershell
 $original = incus --project agents project get pc:agents limits.cpu
-if ($LASTEXITCODE -ne 0 -or $original -ne '24') { throw 'Unexpected project CPU limit. Stop and verify the target.' }
+if ($LASTEXITCODE -ne 0 -or $original -notin '12', '24') { throw 'Unexpected project CPU limit. Stop and verify the target.' } # 24 in Full, 12 otherwise
 $denial = incus --project agents project set pc:agents limits.cpu=99 2>&1
 $code = $LASTEXITCODE
 if ($code -eq 0) {
