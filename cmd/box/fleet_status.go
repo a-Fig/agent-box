@@ -282,11 +282,12 @@ func (a *App) probeCloudStatus(ctx context.Context, host fleetHost) fleetHostSta
 }
 
 type fleetBoxdSnapshot struct {
-	Queue       bool       `json:"queue"`
-	QueueUser   bool       `json:"queueUser"`
-	Priority    *int       `json:"priority,omitempty"`
-	Jobs        []dash.Job `json:"jobs"`
-	CloudPaused bool       `json:"cloudPaused"`
+	Queue        bool       `json:"queue"`
+	QueueUser    bool       `json:"queueUser"`
+	QueueHistory bool       `json:"queueHistory"`
+	Priority     *int       `json:"priority,omitempty"`
+	Jobs         []dash.Job `json:"jobs"`
+	CloudPaused  bool       `json:"cloudPaused"`
 }
 
 func (a *App) readFleetBoxdState(ctx context.Context, dashboardURL string) (fleetBoxdSnapshot, bool) {

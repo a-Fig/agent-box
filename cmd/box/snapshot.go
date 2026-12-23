@@ -232,11 +232,11 @@ const historyAsk = 1000
 // that a job made shallow is skipped: it can have a commit and lack the ones before it.
 const hasScript = `l=$(cat); for r in "$@"; do [ -d "$r" ] && [ ! -e "$r/.git/shallow" ] && echo "$l" | git -c safe.directory='*' -C "$r" cat-file --batch-check; done | sed -n 's/ commit .*//p'`
 
-// smallerBundle is the bundle to send to box: when the full one is large and box, in its checkout
-// of repo or in the shared history, has some of the worktree's commits, a bundle of the rest; else
+// smallerBundle is the bundle to send to box: when the full one is large and one of box's repos (its
+// checkout, or the shared history) has some of the worktree's commits, a bundle of the rest; else
 // the full one (#242, #721). It asks before the command starts, and the start script gets what the
-// checkout lacks from history.
-func (a *App) smallerBundle(ctx context.Context, box, repo, history string, snap worktreeSnapshot) string {
+// checkout lacks from the shared history.
+func (a *App) smallerBundle(ctx context.Context, box string, snap worktreeSnapshot, repos ...string) string {
 	if snap.base == "" || snap.top == "" {
 		return snap.bundle
 	}
@@ -247,10 +247,7 @@ func (a *App) smallerBundle(ctx context.Context, box, repo, history string, snap
 	if err != nil {
 		return snap.bundle
 	}
-	args := []string{"exec", a.target(box), "--", "bash", "-c", hasScript, "bash", workRoot + "/" + repo}
-	if history != "" {
-		args = append(args, history)
-	}
+	args := append([]string{"exec", a.target(box), "--", "bash", "-c", hasScript, "bash"}, repos...)
 	res, err := a.incus(ctx, Cmd{Args: args, Stdin: strings.NewReader(recent + "\n")})
 	has := strings.Fields(res.Stdout)
 	if err != nil || len(has) == 0 {

@@ -35,7 +35,7 @@ to sit and wait. So it can hand the run to a queue and keep working.
 - **The code is snapshotted when the job is queued.** The agent keeps editing after it hands the run
   off, so `box` sends the worktree as it is now. That covers uncommitted and untracked files, as a
   sync does: the snapshot is the git bundle `box run` already makes and pushes, with the commit at
-  `refs/agent-box/<ref>`. It goes to `boxd`, which keeps it in
+  `refs/agent-box/<ref>`, less the commits the host already has ([box.md](box.md), #723). It goes to `boxd`, which keeps it in
   `/var/lib/agent-box/queue/<job>.bundle` until the job starts, and the job checks it out the way a
   run does. A tar was the first plan. The bundle was picked when it was built (2026-11-24), because
   it reuses `box run`'s snapshot and checkout unchanged. The bundle is deleted when the job starts or
