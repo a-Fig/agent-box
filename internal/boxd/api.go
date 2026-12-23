@@ -34,9 +34,9 @@ type Server struct {
 // Handler routes the API and serves the page.
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /api/state", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, 200, s.state()) })
+	mux.HandleFunc("GET /api/state", zipped(func(w http.ResponseWriter, r *http.Request) { writeJSON(w, 200, s.state()) }))
 	mux.HandleFunc("GET /api/events", s.events)
-	mux.HandleFunc("GET /api/jobs", s.jobs)
+	mux.HandleFunc("GET /api/jobs", zipped(s.jobs))
 	mux.HandleFunc("GET /api/jobs/{key}", s.job)
 	mux.HandleFunc("GET /api/jobs/{key}/log", s.log)
 	mux.HandleFunc("GET /api/jobs/{key}/files", s.files)
@@ -44,7 +44,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/jobs/{key}/kept", s.kept)
 	mux.HandleFunc("GET /api/jobs/{key}/saved", s.saved)
 	mux.HandleFunc("GET /api/jobs/{key}/report", s.report)
-	mux.HandleFunc("GET /api/history", s.history)
+	mux.HandleFunc("GET /api/history", zipped(s.history))
 	mux.Handle("POST /api/refusals", control(http.HandlerFunc(s.refusal)))
 	mux.Handle("POST /api/jobs/ended", control(http.HandlerFunc(s.ended)))
 	mux.Handle("POST /api/updates/check", control(http.HandlerFunc(s.checkUpdates)))

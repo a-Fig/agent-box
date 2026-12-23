@@ -39,7 +39,7 @@ func TestGPURunLaunchesThrowawayWithDevices(t *testing.T) {
 			}
 			got := strings.Join(f.launches[0], " ")
 			for _, want := range []string{"-c user.box.size=gpu", "-c limits.cpu=6", "-c limits.memory=8GiB", "-d root,size=40GiB",
-				"-c " + throwawayKey + "=true", "-c environment.LD_LIBRARY_PATH=/usr/lib/wsl/lib",
+				"-c " + throwawayKey + "=true", "-c environment.LD_LIBRARY_PATH=/usr/lib/wsl/lib", "-c environment.GALLIUM_DRIVER=d3d12",
 				"-c environment.PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/lib/wsl/lib"} {
 				if !strings.Contains(got, want) {
 					t.Errorf("launch %s\nlacks %s", got, want)
@@ -370,7 +370,7 @@ func TestStatusRoomAfterEvictionUsesTheCapTheTrayWouldSet(t *testing.T) {
 	if s := a.Status(context.Background(), ""); s.Room != "1 medium, or 3 small, or 6 mini" {
 		t.Errorf("room = %q", s.Room)
 	}
-	// In Full the budget is 24GiB, so the eviction frees the GPU box's 8GiB
+	// In Full the budget is 32GiB, so the eviction frees the GPU box's 8GiB
 	// under a cap that stays at 14GiB (the tray will raise it next tick).
 	f.mode = "full"
 	if s := a.Status(context.Background(), ""); s.Room != "1 large, or 2 medium, or 4 small, or 8 mini" {

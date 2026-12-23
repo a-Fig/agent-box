@@ -30,7 +30,7 @@ failures. A repo's box stays warm between runs, and nothing in a box is permanen
 On a Windows gaming PC, a tray icon lets you choose how much capacity agents get:
 - **My PC** freezes every box and queues new runs.
 - **Shared** gives agents part of the machine so the PC stays responsive.
-- **Full** doubles the room so twice as many boxes fit at once.
+- **Full** makes room for almost three times as many boxes at once.
 
 A box keeps the same CPU and memory size in every mode.
 
@@ -126,7 +126,7 @@ offload runs.
 | `box cancel <id>` | Stops a running job or removes a queued job. |
 | `box pull <id> <path> <dir>` | Copies files out of a job's checkout. |
 | `box cloud pause\|resume\|stop` | Pauses or resumes a cloud runner, or pauses and stops all its running jobs. |
-| `box setup modal`, `box setup cloudflare` | Deploys the Modal cloud runner ($25/mo default cap) or the free Cloudflare fleet manager after showing costs (`--dry-run` previews; `--redeploy` updates code and keeps tokens). |
+| `box setup modal`, `box setup cloudflare` | Deploys the Modal cloud runner ($25/mo default cap) or the free Cloudflare fleet manager after showing costs (`--dry-run` previews). Run `setup modal` again to update the runner's code; it keeps your cap. `setup cloudflare --redeploy` updates the manager's code and keeps its tokens. |
 | `box setup manager --url <tailnet URL>` | Uses a host's `boxd` as the fleet manager instead of Cloudflare ([docs/cloud.md](docs/cloud.md#a-host-as-the-fleet-manager)). Run `box setup carry` afterward to migrate state ([moving the manager](docs/cloud.md#moving-the-manager)). |
 | `box hosts set <name>`, `box hosts remove <name>` | Updates a host's priority, role (`overflow`/`always-on`), waker URL, on/off switch, or cloud limits; removes a host from `hosts.json`. Also editable in `box app`'s Connections page. |
 | `box hosts notes <name>` | Views a host's prose, specs, and agent observations (`edit` opens `$EDITOR`; `set --spec k=v` updates specs). Requires a fleet manager. |
@@ -203,3 +203,8 @@ Start with the [documentation map](docs/README.md) to find the right page:
 
 Named for Robert Fano (1917–2016), who founded MIT's Project MAC in 1963 and pioneered time-sharing:
 turning one computer into a shared compute utility.
+
+## License
+
+[MIT](LICENSE). The dashboard also includes work from other projects, listed with their licenses in
+[THIRD_PARTY_NOTICES](internal/dash/static/assets/THIRD_PARTY_NOTICES).

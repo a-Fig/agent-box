@@ -7,6 +7,7 @@ Matches docs/runner-protocol.md, docs/protocol/runner-v1/*.json, and internal/mo
 from __future__ import annotations
 
 import base64
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import io
@@ -16,7 +17,7 @@ import os
 from pathlib import Path, PurePosixPath, PureWindowsPath
 import re
 import tarfile
-from typing import Any, Mapping, MutableMapping
+from typing import Any, Iterable, Mapping, MutableMapping
 
 from rates import (
     CPU_CORE_SEC_USD,
@@ -29,9 +30,12 @@ from rates import (
 PROTOCOL_VERSION = 1
 TAIL_BYTES = 2048  # dash.TailBytes (2 KiB)
 MAX_LOG_CHUNK = 65536  # dash.MaxLogChunk (64 KiB)
+# A reportCmd prints what matters most first, and the report travels in the job record.
+MAX_REPORT_BYTES = 64 * 1024
 MAX_POLL_WAIT_SEC = 25
 DEFAULT_LIST_LIMIT = 20
 MAX_LIST_LIMIT = 200
+READ_THREADS = 32  # reads of the Dict or the Volume at once
 MAX_SANDBOX_LIFETIME_SEC = 86400  # Modal Sandbox hard 24h timeout ceiling
 
 MODES = ("function", "sandbox")
@@ -223,6 +227,11 @@ def build_subprocess_kwargs(
         kwargs["user"] = user
         kwargs["group"] = group
     return kwargs
+
+
+def report_args(report_cmd: str) -> list[str]:
+    """The argv that runs a job's reportCmd, ended after 10 seconds so it can't hold the result back."""
+    return ["timeout", "-k", "1", "10", "bash", "-c", report_cmd]
 
 
 def restrict_jobs_mount(
@@ -604,6 +613,10 @@ def validate_spec(
     if not isinstance(reason, str):
         return False, 400, "invalid", "reason must be a string.", None
 
+    report_cmd = spec.get("reportCmd", "")
+    if not isinstance(report_cmd, str):
+        return False, 400, "invalid", "reportCmd must be a string.", None
+
     source = spec.get("source")
     if source is not None and not _valid_source_revision(source):
         return False, 400, "invalid", "source must be a valid SourceRevision.", None
@@ -650,6 +663,7 @@ def validate_spec(
         "reason": reason,
         "mode": mode,
         "gpuType": gpu_type,
+        "reportCmd": report_cmd,
     }
     if source is not None:
         normalized["source"] = {
@@ -713,10 +727,13 @@ def function_cost_usd(cpu_cores: float, memory_mib: float, duration_sec: float) 
     return cpu_cores * sec * CPU_CORE_SEC_USD + (memory_mib / 1024.0) * sec * MEM_GIB_SEC_USD
 
 
+RUNNER_COST_PREFIX = "_runner-"
+
+
 def runner_cost_id(container: str, task_id: str) -> str:
     """The ledger ID under which one of the runner's own containers records its spend."""
     safe = re.sub(r"[^a-z0-9-]", "-", task_id.lower())[:64] or "unknown"
-    return f"_runner-{container}-{safe}"
+    return f"{RUNNER_COST_PREFIX}{container}-{safe}"
 
 
 def container_cost_by_month(
@@ -770,13 +787,18 @@ def read_monthly_costs(costs_root: str | os.PathLike[str], month: str) -> dict[s
     if not month_dir.is_dir():
         return {}
     out: dict[str, float] = {}
-    for entry in month_dir.iterdir():
-        if entry.name.startswith(".") or entry.suffix != ".json":
-            continue
+
+    def read(entry: Path) -> Any:
         try:
-            data = json.loads(entry.read_text(encoding="utf-8"))
+            return json.loads(entry.read_text(encoding="utf-8"))
         except (OSError, ValueError):
-            continue
+            return None
+
+    # A new container fetches each file over the network: 190 of them took 4.3 s one by one (#648).
+    entries = [e for e in month_dir.iterdir() if not e.name.startswith(".") and e.suffix == ".json"]
+    with ThreadPoolExecutor(READ_THREADS) as pool:
+        records = list(pool.map(read, entries))
+    for entry, data in zip(entries, records):
         if isinstance(data, Mapping) and _is_finite_number(data.get("usd")):
             job_id = str(data.get("jobId") or entry.stem)
             out[cost_entry_key(month, job_id)] = float(data["usd"])
@@ -943,6 +965,8 @@ def build_job_response(
     job: Mapping[str, Any],
     state: Mapping[str, Any],
     now: datetime | None = None,
+    *,
+    with_report: bool = False,
 ) -> dict[str, Any]:
     """Build a runner-v1 Job JSON object matching job-done.json / job-list.json."""
     ts = utc_now(now)
@@ -958,7 +982,7 @@ def build_job_response(
     else:
         cost = {"usd": 0.0, "cpuSec": 0.0, "gpuSec": 0}
 
-    return {
+    out = {
         "id": job["id"],
         "state": job["state"],
         "exit": job.get("exit"),
@@ -971,6 +995,9 @@ def build_job_response(
         "cost": cost,
         "budget": compute_budget(state, ts),
     }
+    if with_report and job.get("report"):
+        out["report"] = job["report"]
+    return out
 
 
 def build_log_chunk(
@@ -1101,6 +1128,7 @@ def new_job_record(spec: Mapping[str, Any], now: datetime | None = None) -> dict
         "source": spec.get("source"),
         "mode": spec["mode"],
         "gpuType": spec.get("gpuType", DEFAULT_GPU_TYPE),
+        "reportCmd": spec.get("reportCmd", ""),
         "state": "queued",
         "exit": None,
         "attempt": 1,
@@ -1191,15 +1219,67 @@ def apply_cancellation_tombstone(
     return out
 
 
+def read_volume_state(
+    jobs_root: str | os.PathLike[str],
+    costs_root: str | os.PathLike[str],
+    *,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """What the Volume says: every job's ID, newest first, which have ended, and this month's spend."""
+    month = month_key(now)
+    ids = [p.name for p in Path(jobs_root).iterdir() if valid_job_id(p.name)]
+    ids.sort(key=lambda job_id: job_id.split(".")[1], reverse=True)
+    return {
+        "month": month,
+        "jobs": ids,
+        "settled": {p.stem for p in Path(costs_root).glob("*/*.json")},
+        "costs": read_monthly_costs(costs_root, month),
+    }
+
+
+def read_state(
+    store: Mapping[str, Any],
+    volume: Mapping[str, Any],
+    *,
+    newest: int = 0,
+    cost_ids: Iterable[str] = (),
+) -> dict[str, Any]:
+    """The state snapshot, from read_volume_state's `volume` and the Dict entries it leads to.
+
+    Walking a modal.Dict costs about 9 ms an entry, for its keys alone too: 4.7 s at 550 entries,
+    against 0.2 s for 180 reads by key at once (measured in Modal, 2026-12-22, #648). So the job IDs
+    come from the Volume, where each job has a folder from before its record is written. A job in
+    the cost ledger has ended and its spend is known, so its record is left out unless it is one of
+    the `newest`. The runner's own containers' spend is read from the Dict too, which may be ahead
+    of the ledger; `cost_ids` names any that may not be in the ledger yet.
+    """
+    month = volume["month"]
+    unsettled = [job_id for job_id in volume["jobs"] if job_id not in volume["settled"]]
+    keys = ["config", "paused"]
+    for job_id in (*volume["jobs"][:newest], *unsettled):
+        keys += [job_entry_key(job_id), cancelled_entry_key(job_id)]
+    keys += [cost_entry_key(month, cost_id) for cost_id in (*unsettled, *cost_ids)]
+    keys += [k for k in volume["costs"] if k.startswith(cost_entry_key(month, RUNNER_COST_PREFIX))]
+    keys = list(dict.fromkeys(keys))
+    with ThreadPoolExecutor(READ_THREADS) as pool:
+        values = list(pool.map(store.get, keys))
+    entries = {k: v for k, v in zip(keys, values) if v is not None}
+    return snapshot_dict_state(entries, costs=volume["costs"])
+
+
 def snapshot_dict_state(
     store: Mapping[str, Any],
     *,
     costs_root: str | os.PathLike[str] | None = None,
+    costs: Mapping[str, float] | None = None,
     now: datetime | None = None,
 ) -> dict[str, Any]:
-    """Build a read-only state snapshot from the backing Dict and optional Volume cost ledger."""
+    """Build a read-only state snapshot from the backing Dict and optional Volume cost ledger.
+
+    The ledger is `costs`, already read, or is read from `costs_root`.
+    """
     jobs: dict[str, dict[str, Any]] = {}
-    costs: dict[str, float] = {}
+    spend: dict[str, float] = {}
     cancelled_ids: set[str] = set()
     for k, v in store.items():
         if isinstance(k, str):
@@ -1208,19 +1288,19 @@ def snapshot_dict_state(
             elif k.startswith("job:") and isinstance(v, Mapping):
                 jobs[k[4:]] = dict(v)
             elif k.startswith("cost:") and _is_finite_number(v):
-                costs[k] = float(v)
+                spend[k] = float(v)
     for jid in cancelled_ids:
         if jid in jobs:
             jobs[jid] = apply_cancellation_tombstone(jobs[jid], True)
     if costs_root is not None:
-        month = month_key(now)
-        for k, v in read_monthly_costs(costs_root, month).items():
-            costs[k] = max(v, costs.get(k, 0.0))
+        costs = read_monthly_costs(costs_root, month_key(now))
+    for k, v in (costs or {}).items():
+        spend[k] = max(v, spend.get(k, 0.0))
     return {
         "config": normalize_config(store.get("config")),
         "paused": bool(store.get("paused", False)),
         "jobs": jobs,
-        "costs": costs,
+        "costs": spend,
     }
 
 

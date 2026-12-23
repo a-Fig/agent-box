@@ -55,12 +55,13 @@ function place() {
   el.style.top = Math.round(y) + "px";
 }
 
-// After each redraw: a replaced mark hands its tooltip to the mark now under the pointer that
-// showed it, or, if the keyboard's focus showed it, to the focused mark (app.js puts the focus back
-// by data-key), with its text read again, so a figure that moved shows its new value. With
-// neither, it closes.
+// After each redraw: a mark that is still there may have moved, so its tooltip is placed again. A
+// replaced mark hands its tooltip to the mark now under the pointer that showed it, or, if the
+// keyboard's focus showed it, to the focused mark (app.js puts the focus back by data-key), with its
+// text read again, so a figure that moved shows its new value. With neither, it closes.
 function syncTip() {
-  if (!at || at.isConnected) return;
+  if (!at) return;
+  if (at.isConnected) return place();
   const next = point ? document.elementFromPoint(point.x, point.y)?.closest?.("[data-tip]") : keyed();
   if (next) show(next, point);
   else hide();

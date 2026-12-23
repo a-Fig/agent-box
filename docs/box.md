@@ -146,7 +146,7 @@ so.
 
 **Eviction when capacity is tight.** If Incus refuses a launch for project limits, `box` evicts
 replaceable boxes only if deleting them makes the new box fit (never evicting held boxes):
-1. Kept throwaways past their pull grace (3 minutes after job end unless files are already saved, #309), soonest-expiring first.
+1. Kept throwaways past their pull grace (3 minutes after the job ends; none once its files are saved or it was cancelled, #309), soonest-expiring first.
 2. Idle repo boxes, longest-idle first.
 
 Deleted boxes are printed (`deleted idle box murmur to make room`). If the box still does not fit,
@@ -159,7 +159,7 @@ Deleted boxes are printed (`deleted idle box murmur to make room`). If the box s
 WSL's `/dev/dxg` for CUDA/PyTorch workloads ([The GPU box](DESIGN.md#the-gpu-box)).
 
 - **One at a time, always a throwaway.** Another GPU run waits in the queue (`--no-queue` exits 75:
-  `the GPU box is in use (job X)`). A finished GPU throwaway is held for 3 minutes for `box pull`
+  `the GPU box is in use (job X)`). A finished GPU throwaway whose files aren't saved is held for 3 minutes for `box pull`
   unless removed earlier with `box rm X`.
 - **My PC stops GPU boxes.** Frozen CUDA processes hold VRAM, so switching to My PC stops a GPU box
   instead of pausing it; any running job is lost (`box job` exits 75). The stopped GPU box stays
@@ -167,6 +167,12 @@ WSL's `/dev/dxg` for CUDA/PyTorch workloads ([The GPU box](DESIGN.md#the-gpu-box
 - **Status and PyTorch.** `box status` reports `gpu:` as `free`, `in use`, or `unavailable` (or
   `none on this host`). `uv run --no-project --with torch python x.py` works out of the box (~3 GB
   download / 7m46s first time on 2026-11-25; ~12s thereafter from `/cache`).
+- **WebGL.** Chromium draws on the card when launched with `--use-gl=angle --use-angle=gl-egl
+  --ignore-gpu-blocklist` (headless, no display server needed); without them it draws on the CPU. Pin
+  the PC with `--host`: a run that goes to a Modal GPU instead still draws on the CPU. A fallback gives no
+  error; on the card, WebGL's `UNMASKED_RENDERER_WEBGL` names `D3D12 (NVIDIA`. One WebGL-heavy browser
+  suite took 79 s and 88 CPU-seconds on the card, against 290 s and 607 in software on a box of the same
+  size (2026-12-23, one run each).
 
 ## Throwaway boxes
 
@@ -175,7 +181,8 @@ for the same HTTP(S) git origin and size; pass `--fresh` (`fresh: true`) for a c
 isolated checkout.
 
 - **Teardown and reuse.** When a job finishes, `boxd` saves what the job wrote (below) and stops the
-  throwaway immediately; reuse restarts it. If file saving fails, the box stays up 3 minutes. Stopped
+  throwaway immediately; reuse restarts it. If file saving fails, the box stays up 3 minutes. A
+  cancelled job saves no files, and its box stops at once too. Stopped
   boxes still support `box job`, log paging, and `box pull` without starting the box. Throwaways are
   reaped after 30 minutes (5 minutes on an [overflow host](overflow.md#the-short-teardown)), or
   sooner if another launch needs the room. `box rm` deletes one immediately.
@@ -197,7 +204,7 @@ isolated checkout.
 
 `box status` prints a one-line advice summary first (e.g., `available: room for 1 large, or 2 medium,
 or 4 small, or 8 mini`, or why offloading is unavailable), followed by mode, free box slots, room
-under project caps (24 CPUs / 24 GiB in Full; 12 CPUs / 12 GiB otherwise), sizes, GPU state, and
+under project caps (32 CPUs / 32 GiB in Full; 12 CPUs / 12 GiB otherwise), sizes, GPU state, and
 this repo's box. Exits `75` when offloading is currently unavailable.
 
 ### Git state and provenance
@@ -236,14 +243,16 @@ each Modal job downloads its browser fresh.
 Browser downloads use shared `/cache` (`PUPPETEER_CACHE_DIR=/cache/puppeteer`,
 `PLAYWRIGHT_BROWSERS_PATH=/cache/ms-playwright`), so `npx playwright install chromium` downloads a
 Playwright version once per host (~50s / 700 MB for Playwright 1.65.2 on 2026-12-10, #409) instead of
-baking a single pinned build into `agent-base`. The Android SDK is likewise fetched lazily into
-`/cache` (~1 GB on first build, [DESIGN.md](DESIGN.md)).
+baking a single pinned build into `agent-base`. Playwright's own clean-up is off
+(`PLAYWRIGHT_SKIP_BROWSER_GC=1`), as it would delete the versions other boxes use (#731). The Android
+SDK is likewise fetched lazily into `/cache` (~1 GB on first build, [DESIGN.md](DESIGN.md)).
 
 ## Environment, timeouts, cancel, and pull
 
 - **Environment (`--env K=V`).** Repeatable. Values are visible inside shared boxes, so names
   containing `TOKEN`, `SECRET`, `KEY`, `PASSWORD`, `PASSWD`, or `CREDENTIAL` are refused.
-- **Timeouts and cancel.** `--timeout` sends `TERM`, force-kills after 10s, and exits `124`.
+- **Timeouts and cancel.** `--timeout` sends `TERM`, force-kills after 10s, and exits `124`. Without
+  it a run has no limit on your hosts; a cloud host ends one at its `maxTimeoutSec` (1h by default).
   `box cancel` stops the job's process session and records exit `130` if no exit was written.
 - **Pulling files (`box pull <job|box> <remote-path> <local-dir>`).** Copies into `<local-dir>/<name>`
   without overwriting existing files and drops symlinks. Relative paths start at the checkout;
@@ -272,9 +281,10 @@ lifecycle commands (`new`, `ls`, `rm`, `--box`) are CLI-only.
   text).
 - Runs of 3+ lines differing only by a leading timestamp fold to the first line plus a repeat count
   (full logs and paged slices stay unfolded, #330).
-- Tails cap at 32 KiB, or 4 KiB after a failing test digest while the box still holds the full log
-  (#331). Use `box_job` with `offset`/`limit` to page logs without waiting (`logBase64` preserves
-  invalid UTF-8 bytes), or omit `id` to list fleet jobs.
+- Tails cap at 32 KiB, or 4 KiB after a test digest or while the job runs, if the box still holds
+  the full log (#331, #714). A run that failed although its tests passed keeps 32 KiB. Use `box_job`
+  with `offset`/`limit` to page logs without waiting (`logBase64` preserves invalid UTF-8 bytes), or
+  omit `id` to list fleet jobs.
 - Info notifications announce throwaway launches and job IDs before start. Cancelling a tool call
   stops setup or detaches without killing a started job.
 - Sessions holding an older tool list can still pass removed `box`/`wait` args or omit `reason`; `box`
@@ -409,7 +419,8 @@ Incus remotes must already exist in `incus remote list`.
   in `box app`, a cloud host's page also offers **Stop jobs** and **Resume runner** (#459).
 - **Fleet job listing.** `box jobs` and `box_job` (no `id`) list jobs across all configured hosts,
   queues, and clouds with qualified IDs. Asleep hosts are skipped with a warning rather than woken
-  (#549). `box jobs --box` targets the default host.
+  (#549). `box jobs --box` targets the default host. `box_job` returns the newest 20 and any older
+  job that hasn't ended; `box jobs` lists them all (#716).
 - **Capacity diagnostics.** Blocked runs report the limiting resource (`queue` means a job waiting
   >15 minutes holds the next room, [queue.md](queue.md)) and may suggest a smaller size estimate.
   Queued runs always keep their requested size and GPU requirement.

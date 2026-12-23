@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/a-Fig/agent-box/internal/dash"
 	"github.com/a-Fig/agent-box/internal/mode"
@@ -85,6 +86,9 @@ type pickRequest struct {
 	Queue bool
 	// Wake allows starting on an asleep overflow host, by waking it and waiting.
 	Wake bool
+	// Timeout is the run's own limit (--timeout), 0 for none. A cloud host with a lower one can't
+	// take it, and an owned host's queue can.
+	Timeout time.Duration
 	// User is a run as the box's ubuntu user: it queues only on a boxd that carries that (#521).
 	User bool
 }
@@ -113,6 +117,8 @@ type fleetCandidate struct {
 	// wake it (#439). Nothing else is known of the host until it is woken and probed.
 	Asleep *wake.State
 	asleep bool // asleep, and no run may wake it: Unavailable says why
+
+	MaxTimeout time.Duration // a cloud runner's longest run; 0 when the host sets none
 
 	startRefusal *turnAwayInfo // pre-start refusal from a live attempt
 	queueError   string        // queue rejection after probing
@@ -391,6 +397,10 @@ func evaluateCandidate(index int, c fleetCandidate, req pickRequest, sz mode.Siz
 	}
 	if c.Unavailable != "" {
 		ev.markUnavailable("", c.Unavailable, req, sz)
+		return ev
+	}
+	if c.MaxTimeout > 0 && req.Timeout > c.MaxTimeout {
+		ev.markUnavailable("", fmt.Sprintf("its longest run is %s, less than this run's timeout", shortDuration(c.MaxTimeout)), req, sz)
 		return ev
 	}
 	if c.Mode == string(mode.MyPC) {

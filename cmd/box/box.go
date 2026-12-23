@@ -2016,6 +2016,9 @@ func (a *App) cleanup(ctx context.Context, box string, ours, pooled bool) {
 
 // warnSubmodules says that checked-out submodules stay behind.
 func (a *App) warnSubmodules(ctx context.Context, top string) {
+	if _, err := os.Stat(filepath.Join(top, ".gitmodules")); err != nil {
+		return // no submodules, and asking takes git 0.7 seconds on Windows
+	}
 	out, err := git(ctx, a.R, top, nil, "submodule", "status")
 	if err != nil {
 		return

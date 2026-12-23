@@ -499,9 +499,10 @@ func goroot(file string) bool {
 		file == "_testmain.go" // go test's generated main, in a timeout's stacks
 }
 
-// rel makes a path in a box's checkout (/work/<repo>/...) relative to it.
+// rel makes a path in a job's checkout relative to it: /work/<repo>/... in a box and
+// /tmp/agent-box-<job>-<random>/work/<repo>/... on a cloud runner.
 func rel(p string) string {
-	if r, ok := strings.CutPrefix(p, "/work/"); ok {
+	if dir, r, ok := strings.Cut(p, "/work/"); ok && (dir == "" || strings.HasPrefix(dir, "/tmp/agent-box-")) {
 		if _, after, ok := strings.Cut(r, "/"); ok {
 			return after
 		}
