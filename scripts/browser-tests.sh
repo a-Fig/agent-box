@@ -6,7 +6,7 @@ cd "$(dirname "$0")/.."
 
 tmp=$(mktemp -d)
 trap 'kill $(jobs -p) 2>/dev/null || true; rm -rf "$tmp"' EXIT
-npm install --prefix "$tmp" --silent playwright-core@1.57.0
+npm install --prefix "$tmp" --silent playwright-core@1.66.1
 if [ -z "${CHROMIUM_PATH:-}" ]; then
   "$tmp/node_modules/.bin/playwright-core" install chromium-headless-shell
 fi
