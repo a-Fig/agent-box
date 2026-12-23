@@ -378,6 +378,7 @@ func (c *cloudHost) probeStatus(ctx context.Context) (fleetCandidate, cloudProbe
 
 	cand.Reachable = true
 	cand.Mode = string(mode.Full)
+	cand.MaxTimeout = time.Duration(p.MaxTimeoutSec) * time.Second
 	room := max(0, p.MaxConcurrent-p.Running)
 	for _, name := range p.Sizes {
 		sz, ok := mode.LookupSize(name)

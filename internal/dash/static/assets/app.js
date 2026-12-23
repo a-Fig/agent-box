@@ -284,8 +284,8 @@ function draw() {
   }
   shell.el.classList.toggle("drawer-open", drawer);
   shell.source.hidden = !S.cloud;
-  // Most updates leave the sidebar as it was. Swapping it anyway would reset its scroll and
-  // restart its dots' animations, so it is swapped only when its markup changed.
+  // Most updates leave the sidebar as it was. Swapping it anyway would reset its scroll, so
+  // it is swapped only when its markup changed.
   const side = sidebar(r);
   const html = side.outerHTML;
   if (html !== shell.side) {

@@ -730,6 +730,20 @@ func TestCloudProbeMappingAndPick(t *testing.T) {
 		t.Fatalf("sizes = %+v, want Fits=4", cand.Sizes)
 	}
 
+	// A run that may take longer than the runner allows goes elsewhere: with an owned host full, to
+	// its queue. One that sets no timeout still starts here.
+	busyPC := fleetCandidate{Host: fleetHost{Name: "pc", Remote: "pc", Project: "agents"}, Reachable: true, Mode: "full", BoxdAvailable: true}
+	cands := []fleetCandidate{busyPC, cand}
+	for timeout, want := range map[time.Duration]pickAction{0: pickStart, time.Hour: pickStart, 2 * time.Hour: pickQueue} {
+		pick := pickFleetHost(cands, pickRequest{Queue: true, Timeout: timeout})
+		if pick.Action != want || (want == pickQueue) != (pick.Host.Name == "pc") {
+			t.Errorf("timeout %s: pick = %+v, want %v", timeout, pick, want)
+		}
+	}
+	if pick := pickFleetHost([]fleetCandidate{cand}, pickRequest{Timeout: 2 * time.Hour}); pick.Action != pickRefuse || !strings.Contains(pick.Reason, "its longest run is 1h") {
+		t.Errorf("only the cloud host: pick = %+v", pick)
+	}
+
 	// Paused.
 	srv.mu.Lock()
 	srv.paused = true
