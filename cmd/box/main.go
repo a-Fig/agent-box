@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -60,6 +61,9 @@ const usage = `usage:
   box service add <name> [--size small] [--port N] [--reason "why"] -- <cmd...>
                                             create a non-expiring service box (restarted on exit and after reboot or
                                             My PC; --port publishes it like box expose; box rm deletes it)
+  box sessions up|login|add|pair|status|down
+                                            cloud sessions: run T3 Code threads on the host, each checkout on a machine that
+                                            stops when idle (box sessions prints more)
   box expose <box> <port>|off               publish one port of a box at an owner-only HTTPS tailnet URL (off closes it)
   box mcp                                   serve MCP on stdio (box_status, box_run, box_job, box_cancel, box_pull, box_expose)
   box watch [--state dir] <id>              follow a job and push its result to T3 (internal; started by box_run)
@@ -158,6 +162,10 @@ func (k *keepFlags) String() string     { return "" }
 func (k *keepFlags) Set(s string) error { *k = append(*k, s); return nil }
 
 func main() {
+	// The shell of a cloud session (sessions_shell.go).
+	if name := strings.TrimPrefix(filepath.Base(os.Args[0]), "-"); name == "bash" {
+		os.Exit(sessionShell(os.Args[1:]))
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 	os.Exit(run(ctx, newApp(), os.Args[1:], os.Stdin))
@@ -447,6 +455,8 @@ func run(ctx context.Context, a *App, args []string, stdin io.Reader) int {
 			return fail(err)
 		}
 		return 0
+	case "sessions":
+		return runSessions(ctx, a, args[1:], stdin)
 	case "expose":
 		if fs.Parse(args[1:]) != nil || fs.NArg() != 2 {
 			fmt.Fprint(a.Err, usageText())

@@ -36,6 +36,8 @@ box ls                                # list boxes, status, and expiry
 box rm scratch
 box service add search --port 8080 -- docker run --rm -p 8080:8080 some/image
                                       # non-expiring service box published on the tailnet (docs/services.md)
+box sessions up                       # T3 Code threads that run on the host (docs/sessions.md); then:
+box sessions add                      # put this repo there; box sessions pair adds it to T3 Code
 box expose scratch 5173               # publish port 5173 at https://<host>:78xx/ (owner-only; docs/ports.md)
                                       # box expose scratch off closes it
 box ui                                # open the host's dashboard in your browser

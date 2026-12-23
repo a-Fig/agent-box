@@ -132,6 +132,7 @@ offload runs.
 | `box hosts notes <name>` | Views a host's prose, specs, and agent observations (`edit` opens `$EDITOR`; `set --spec k=v` updates specs). Requires a fleet manager. |
 | `box new`, `box ls`, `box rm` | Creates, lists, and deletes boxes manually. |
 | `box service add <name> --port N -- <cmd>` | Runs a non-expiring service box that restarts on exit and after reboot or My PC ([docs/services.md](docs/services.md)). |
+| `box sessions up`, `add`, `pair` | Runs T3 Code threads on the host instead of the laptop, Murmur included; each checkout's commands get a box that stops a minute after the last one ([docs/sessions.md](docs/sessions.md)). |
 | `box expose <box> <port>` | Publishes one port of a box at an owner-only HTTPS tailnet URL ([docs/ports.md](docs/ports.md)). |
 | `box ui`, `box app` | Opens the dashboard in your browser or in a standalone window on Windows. |
 | `box join [--leave]` | Sets up installed coding agents on this machine, or removes the setup. |

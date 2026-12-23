@@ -1,0 +1,210 @@
+//go:build !windows
+
+package main
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/a-Fig/agent-box/internal/jobrun"
+)
+
+// machines is an App whose fake PC records what is done to a session's machine.
+type machines struct {
+	*App
+	pc    *fakePC
+	mu    sync.Mutex
+	did   []string
+	left  bool // a process an agent started still runs
+	full  bool // no room for a new box
+	clock time.Time
+	holds []*os.File // of the commands that run
+}
+
+var testSessions = sessionsConfig{Remote: "pc", Project: "agents", Image: "agent-base", Volume: "sessions", Size: "small"}
+
+func newMachines(t *testing.T) *machines {
+	old := sessionsRun
+	sessionsRun = t.TempDir()
+	t.Cleanup(func() { sessionsRun = old })
+	f := &fakePC{t: t}
+	a, _ := testApp(f)
+	m := &machines{App: a, pc: f, clock: time.Now()}
+	a.Now = func() time.Time { return m.clock }
+	a.R = lookupRunner(func(ctx context.Context, cmd Cmd) (Result, error) {
+		args := cmd.Args[2:]
+		what := args[0]
+		if what == "config" {
+			what += " " + args[1]
+		}
+		m.mu.Lock()
+		if !slices.Contains([]string{"list", "project", "profile"}, args[0]) {
+			m.did = append(m.did, what)
+		}
+		full, left := m.full, m.left
+		m.mu.Unlock()
+		switch what {
+		case "create":
+			if full {
+				return Result{Code: 1, Stderr: `Error: Reached maximum aggregate value "24" for "limits.cpu" in project "agents"`}, nil
+			}
+			res, err := f.Run(ctx, Cmd{Name: "incus", Args: append([]string{"--project", "agents", "launch"}, args[1:]...), Stdin: cmd.Stdin})
+			f.mu.Lock()
+			f.inst(args[2]).Status = "Stopped"
+			f.mu.Unlock()
+			return res, err
+		case "stop":
+			f.mu.Lock()
+			f.inst(args[1]).Status = "Stopped"
+			f.mu.Unlock()
+			return Result{}, nil
+		case "config device", "file":
+			return Result{}, nil
+		case "exec":
+			if strings.HasPrefix(args[len(args)-1], "pgrep") && !left {
+				return Result{Code: 1}, nil
+			}
+			return Result{}, nil
+		}
+		return f.Run(ctx, cmd)
+	})
+	return m
+}
+
+// letGo ends the commands that run.
+func (m *machines) letGo() {
+	for _, f := range m.holds {
+		f.Close()
+	}
+	m.holds = nil
+}
+
+func (m *machines) steps() string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	s := strings.Join(m.did, ", ")
+	m.did = nil
+	return s
+}
+
+func (m *machines) use(t *testing.T) {
+	t.Helper()
+	hold, err := m.useMachine(context.Background(), testSessions, "s-repo-123456", "/home/ubuntu/projects/repo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.holds = append(m.holds, hold)
+}
+
+func (m *machines) tidyAfter(t *testing.T, d time.Duration) *instance {
+	t.Helper()
+	m.clock = m.clock.Add(d)
+	if err := m.SessionsTidy(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	return m.pc.inst("pc:s-repo-123456")
+}
+
+func TestAMachineLivesOnlyWhileItIsUsed(t *testing.T) {
+	m := newMachines(t)
+	m.use(t)
+	in := m.pc.inst("pc:s-repo-123456")
+	if got := m.steps(); got != "create, config device, config device, file, start, exec" {
+		t.Fatalf("first command: %s", got)
+	}
+	if in.Config[sessionKey] != "/home/ubuntu/projects/repo" || in.Config[expiresKey] == "" || in.Config[throwawayKey] == "true" {
+		t.Fatalf("config %v", in.Config)
+	}
+	m.use(t)
+	if got := m.steps(); got != "" {
+		t.Fatalf("second command: %s", got)
+	}
+
+	// A command that runs for an hour and a half keeps it, and moves its expiry.
+	was := in.Config[expiresKey]
+	if in := m.tidyAfter(t, 90*time.Minute); in.Status != "Running" || in.Config[expiresKey] <= was {
+		t.Fatalf("while a command runs: %s, expires %s (was %s)", in.Status, in.Config[expiresKey], was)
+	}
+	m.letGo()
+	if in := m.tidyAfter(t, machineStopAfter/2); in.Status != "Running" {
+		t.Fatal("stopped too soon")
+	}
+	if in := m.tidyAfter(t, machineStopAfter); in.Status != "Stopped" || in.Config[jobrun.ThrowawayStopKey] != "" {
+		t.Fatalf("after %s idle: %s %v", machineStopAfter, in.Status, in.Config)
+	}
+	in = m.tidyAfter(t, machineSpareAfter)
+	if !stoppedIdleRepo(*in, m.clock) {
+		t.Fatalf("a launch short of room can't take it: %v", in.Config)
+	}
+	m.steps()
+
+	m.use(t)
+	if got := m.steps(); got != "config set, start, exec" || in.Status != "Running" || in.Config[jobrun.ThrowawayStopKey] != "" {
+		t.Fatalf("back: %s, %s %v", got, in.Status, in.Config)
+	}
+}
+
+func TestAMachineWithSomethingLeftRunningStaysLonger(t *testing.T) {
+	m := newMachines(t)
+	m.use(t)
+	m.letGo()
+	m.left = true
+	if in := m.tidyAfter(t, 2*machineStopAfter); in.Status != "Running" {
+		t.Fatal("a dev server was stopped with its machine")
+	}
+	if in := m.tidyAfter(t, machineLeftAfter); in.Status != "Stopped" {
+		t.Fatal("a forgotten process keeps the machine up")
+	}
+}
+
+func TestCommandsSentAtOnceStartOneMachine(t *testing.T) {
+	m := newMachines(t)
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() {
+			hold, err := m.useMachine(context.Background(), testSessions, "s-repo-123456", "/home/ubuntu/projects/repo")
+			if err != nil {
+				t.Error(err)
+			}
+			defer hold.Close()
+		})
+	}
+	wg.Wait()
+	if got := m.steps(); strings.Count(got, "create") != 1 || strings.Count(got, "start") != 1 {
+		t.Fatalf("did %s", got)
+	}
+}
+
+func TestNoRoomIsNotAskedForAtEveryCommand(t *testing.T) {
+	m := newMachines(t)
+	m.full = true
+	use := func() error {
+		hold, err := m.useMachine(context.Background(), testSessions, "s-repo-123456", "/home/ubuntu/projects/repo")
+		if err == nil {
+			hold.Close()
+		}
+		return err
+	}
+	if err := use(); !isNoRoom(err) {
+		t.Fatalf("err %v", err)
+	}
+	if st, err := os.Stat(filepath.Join(sessionsRun, "s-repo-123456.full")); err != nil || st == nil {
+		t.Fatal(err)
+	}
+	m.steps()
+	if err := use(); !errors.Is(err, errStillFull) || m.steps() != "" {
+		t.Fatalf("asked again at once: %v", err)
+	}
+	m.full = false
+	m.clock = m.clock.Add(machineRetry)
+	if err := use(); err != nil {
+		t.Fatal(err)
+	}
+}

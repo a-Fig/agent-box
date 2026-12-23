@@ -12,6 +12,7 @@ Pick the page for the task in front of you. For an overview and quick start, see
 | Run work and follow jobs | [box.md](box.md) | [queue.md](queue.md) when a run waits; [DESIGN.md](DESIGN.md) for push, digests, and box lifetime |
 | Add Modal overflow or a fleet manager | [cloud.md](cloud.md) | [dashboard-cloud.md](dashboard-cloud.md) for the Cloudflare dashboard |
 | Keep a small server running on a host | [services.md](services.md) | [ports.md](ports.md) for publishing its port on the tailnet |
+| Run T3 Code threads on a host, off the laptop | [sessions.md](sessions.md) | [services.md](services.md) for the box that stays up |
 | Expose a port from a box | [ports.md](ports.md) | [ui.md](ui.md#who-may-look-and-act) for the owner check it shares |
 | Lend a Windows machine as overflow | [overflow.md](overflow.md) | [box.md](box.md) for role, priority, and waker settings in `hosts.json` |
 | Use or work on the dashboard and tray | [ui.md](ui.md) | [DESIGN.md](DESIGN.md) for tray enforcement and memory reclaim |
@@ -50,6 +51,7 @@ Changes to `box`, provisioning, or the tray require the live smoke test in
 | [dashboard-cloud.md](dashboard-cloud.md) | Owners and contributors using the Cloudflare dashboard | Current Cloudflare Access, polling, and remote controls |
 | [queue.md](queue.md) | Contributors and agents waiting on a run | Current queue behavior, scheduling, and API |
 | [services.md](services.md) | Owners running long-lived service boxes | Current `box service` behavior and limits |
+| [sessions.md](sessions.md) | Owners running T3 Code threads on a host | Current `box sessions` behavior, measurements, and limits |
 | [ports.md](ports.md) | Owners and agents exposing box ports | Current `box expose` and `box_expose` behavior |
 | [overflow.md](overflow.md) | Owners lending a daily-use Windows machine | Current overflow role, `boxwake`, and idle shutdown |
 | [ui.md](ui.md) | Contributors working on the dashboard or tray | Current UI contract, endpoints, and build history |
