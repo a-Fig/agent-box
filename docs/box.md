@@ -407,7 +407,8 @@ Incus remotes must already exist in `incus remote list`.
   in `box app`, a cloud host's page also offers **Stop jobs** and **Resume runner** (#459).
 - **Fleet job listing.** `box jobs` and `box_job` (no `id`) list jobs across all configured hosts,
   queues, and clouds with qualified IDs. Asleep hosts are skipped with a warning rather than woken
-  (#549). `box jobs --box` targets the default host.
+  (#549). `box jobs --box` targets the default host. `box_job` returns the newest 20 and any older
+  job that hasn't ended; `box jobs` lists them all (#716).
 - **Capacity diagnostics.** Blocked runs report the limiting resource (`queue` means a job waiting
   >15 minutes holds the next room, [queue.md](queue.md)) and may suggest a smaller size estimate.
   Queued runs always keep their requested size and GPU requirement.

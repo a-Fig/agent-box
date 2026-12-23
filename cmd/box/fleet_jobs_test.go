@@ -96,6 +96,43 @@ func TestFleetJobsListUniqueDestinationsWithPartialResults(t *testing.T) {
 	}
 }
 
+// box_job lists the newest 20 jobs and any older one that hasn't ended, and says how many it left
+// out; box jobs lists them all (#716).
+func TestBoxJobListsRecentAndUnfinishedJobs(t *testing.T) {
+	hostsTestPath(t)
+	a := newApp()
+	a.Remote, a.Project, a.StateDir = "default", "work", t.TempDir()
+	var out bytes.Buffer
+	a.Out, a.Err = &out, &out
+	var log strings.Builder
+	for i := range 30 {
+		state := "done 0"
+		if i == 3 {
+			state = "running -"
+		}
+		fmt.Fprintf(&log, "repo.20261126-2240%02d-1234 %s 8\n", i, state)
+	}
+	a.R = lookupRunner(func(_ context.Context, cmd Cmd) (Result, error) {
+		if cmd.Args[2] == "list" {
+			return Result{Stdout: `[{"name":"repo","status":"Running"}]`}, nil
+		}
+		return Result{Stdout: log.String()}, nil
+	})
+	res := callTool(context.Background(), a, json.RawMessage(`{"name":"box_job"}`), nil)
+	structured, _ := res["structuredContent"].(map[string]any)
+	jobs, _ := structured["jobs"].([]JobInfo)
+	if len(jobs) != 21 || jobs[0].Job != "repo.20261126-224029-1234" || jobs[20].Job != "repo.20261126-224003-1234" {
+		t.Errorf("listed %d: %+v", len(jobs), jobs)
+	}
+	text := fmt.Sprint(res["content"])
+	if !strings.Contains(text, "30 job(s), 1 running") || !strings.Contains(text, "left out 9 older finished jobs") || !strings.Contains(fmt.Sprint(structured["warnings"]), "left out 9") {
+		t.Errorf("said %s, warnings %v", text, structured["warnings"])
+	}
+	if c := run(context.Background(), a, []string{"jobs"}, nil); c != 0 || strings.Count(out.String(), "repo.") != 30 {
+		t.Errorf("box jobs = %d, %s", c, &out)
+	}
+}
+
 func TestFleetJobsPreserveDefaultListings(t *testing.T) {
 	for _, filter := range []bool{false, true} {
 		name := "missing registry"
