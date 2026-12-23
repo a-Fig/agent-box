@@ -16,7 +16,7 @@ go build -o "$tmp/devserver" ./internal/dash/devserver
 # serve <port> <scenario>: a devserver, once it answers.
 serve() {
   "$tmp/devserver" -addr "127.0.0.1:$1" -scenario "$2" -still >"$tmp/$1.log" 2>&1 &
-  curl -s -o "$tmp/$1.state" --retry 20 --retry-delay 1 --retry-connrefused "http://127.0.0.1:$1/api/state"
+  curl -sS -o "$tmp/$1.state" --retry 20 --retry-delay 1 --retry-connrefused "http://127.0.0.1:$1/api/state"
 }
 
 port=7800
