@@ -163,7 +163,17 @@ The laptop builds the digest because that half is plain Go with tests, and it ne
 
 #### Pushing results to the agent
 
-Claude Code and Codex can't background an MCP call, so an agent that waits on `box_run` sits idle (Tyler, 2026-11-24: "blocking for 10mins is crazy"). Instead `box_run` waits 30 seconds, counted from the command's start, and a job still running comes back as `state: running` (`exitCode: null`) with `push: true|false` and its ID. `box_run` takes no `box` or `wait`; naming a box is for the CLI. It takes `push: false`, which subagents pass.
+An agent that waits on `box_run` sits idle (Tyler, 2026-11-24: "blocking for 10mins is crazy"), so its result comes to it, in one of two ways.
+
+**Claude Code: the call is a background task (#650, 2026-12-22).** Claude Code (2.1.212 or later) moves an MCP call that runs long to a background task, and gives the agent the call's result when it ends, as for a background command. It knows whether the agent is busy, which box can only ask T3 about. So where that is on, `box_run` keeps its call open until the job ends (`cmd/box/hold.go`).
+
+- **When.** The client is `claude-code` and box's own environment, which Claude Code fills from the `env` of its settings, has `CLAUDE_AUTO_BACKGROUND_TASKS=1` and neither `CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS=0` nor `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS`. In T3, which runs Claude Code non-interactively, long calls move only with the first one set. `box join` sets it, and the threshold to 60 seconds (two minutes by default), leaving a value the user chose. A session reads them when it starts. The first also moves a foreground *subagent* to the background after about two minutes, in every session that uses those settings: Claude Code has no switch for MCP calls alone.
+- **A subagent's call never moves.** It blocks, and the subagent gets the result, so in this mode `push: false` isn't needed.
+- **The watcher is the backup.** It follows the job and records the end as below, and the call returns what it recorded. While the call is open it renews `<job>.attached`, a 90 second lease, and the watcher, the hook and the safety net leave the end to it. A call that goes first drops the lease (or, with box killed, lets it expire), and the end is pushed. That covers a session closed mid-job and an agent that stops the task: Claude Code then cancels the call, which can't be told from a user's interrupt, so the job runs on. `box_cancel` stops a job.
+- **Without a watcher** (no T3 thread, or `push: false`) the call follows the job itself, so a Claude Code terminal outside T3 gets its results too. If that call goes, `box_job` has the result.
+- **Progress.** The call reports its job and how long it has run every 30 seconds. Claude Code ends a stdio call that is silent for 30 minutes, and T3 shows the text on the task; the agent doesn't see it, nor the job ID until the result (`box_job` without `id` lists jobs). When box's stdin closes, the next report ends the call.
+
+**Everything else: the push.** `box_run` waits 30 seconds, counted from the command's start, and a job still running comes back as `state: running` (`exitCode: null`) with `push: true|false` and its ID. `box_run` takes no `box` or `wait`; naming a box is for the CLI. It takes `push: false`, which subagents pass.
 
 **The rule: a duplicate notice is fine, a lost one is not.** Every choice below leans that way. A duplicate costs the agent a line to skim; a lost result leaves it waiting on a job that ended.
 
@@ -178,7 +188,7 @@ Claude Code and Codex can't background an MCP call, so an agent that waits on `b
 - **Safety net.** Every `box_*` call first looks at the records for this session's thread. For each job without `.notified`: if it has ended, the result starts with `finished since you last looked: <job> exit N`, and keeps starting with it until `.notified` exists; if it has no live watcher (a laptop sleep or reboot kills them) or, once ended, nobody is sending it, a watcher is started to follow it or retry the send. Only the recipient thread and T3 profile see the line.
 - **MCP restart.** Box scans for undelivered records with the same saved T3 base directory at startup and every 30 seconds. A local file lock serializes changes to watch and send leases between processes. Box can deliver from a saved exit while the host is offline. The saved result records whether Box observed a cancellation marker, so a command that exits 130 still gets a notice and a confirmed cancellation stays quiet. Older records without a saved profile use the per-call safety net. Recovery begins when Box MCP starts. An idle T3 thread may still be waiting for its provider to launch.
 
-Known limits. Subagents share their parent's thread, so a push wakes the parent: the skill tells subagents to pass `push: false` and call `box_job`. Outside T3 there is no push.
+Known limits. Subagents share their parent's thread, so a push wakes the parent: the skill tells subagents to pass `push: false` and call `box_job`. Outside T3 there is no push, so a client that doesn't background calls has only `box_job`.
 
 ### 2. Tray app (Windows): mode switch
 

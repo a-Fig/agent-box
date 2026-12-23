@@ -93,13 +93,15 @@ func (f *fakePC) Run(ctx context.Context, c Cmd) (Result, error) {
 	args := c.Args[2:]
 	f.mu.Lock()
 	f.calls = append(f.calls, args[0])
-	hang := (f.block && isScript(c, "# follow")) || (f.pushHang && args[0] == "file")
-	f.mu.Unlock()
-	if hang {
-		<-ctx.Done()
-		return Result{}, ctx.Err()
+	for (f.block && isScript(c, "# follow")) || (f.pushHang && args[0] == "file") {
+		f.mu.Unlock()
+		select {
+		case <-ctx.Done():
+			return Result{}, ctx.Err()
+		case <-time.After(time.Millisecond): // finish ends the follows in flight
+		}
+		f.mu.Lock()
 	}
-	f.mu.Lock()
 	defer f.mu.Unlock()
 	switch args[0] {
 	case "list":

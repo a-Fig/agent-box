@@ -711,8 +711,8 @@ func (a *App) safetyNet(skip string) string {
 			continue
 		}
 		if end, ok := target.readJobEnd(id, ".ended", rec.Host != nil); ok {
-			if a.heldBySupersede(job) {
-				continue // a newer run's push tells it
+			if a.heldBySupersede(job) || a.leaseHeld(job, ".attached") {
+				continue // a newer run's push tells it, or its own box_run call
 			}
 			if end.Lost {
 				lines = append(lines, fmt.Sprintf("%s lost (exit 75)", job))
@@ -752,7 +752,7 @@ func (a *App) pruneWatchRecord(job string) {
 	if err := retryInUse(func() error { return os.Remove(a.statePath(job, ".json")) }); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return
 	}
-	for _, ext := range []string{".watch", ".ended", ".sending", ".notified", ".paused", ".superseded", ".pauses", ".pauseseen", ".nudged", ".wake", ".watchlog", ".result", ".log"} {
+	for _, ext := range []string{".watch", ".ended", ".sending", ".notified", ".paused", ".superseded", ".pauses", ".pauseseen", ".nudged", ".wake", ".watchlog", ".result", ".log", ".attached"} {
 		os.Remove(a.statePath(job, ext))
 	}
 }
@@ -799,6 +799,7 @@ func (a *App) recordEnd(job string, end jobEnd) {
 			os.Remove(a.statePath(job, ".log"))
 			os.Remove(a.statePath(job, ".pauses")) // a run with no watch record has nothing else to prune them (#319)
 			os.Remove(a.statePath(job, ".pauseseen"))
+			os.Remove(a.statePath(job, ".attached"))
 		}
 	}
 }
@@ -1636,7 +1637,8 @@ func (a *App) waitUntilIdle(ctx context.Context, rec jobRecord) bool {
 		if ctx.Err() != nil || a.exists(rec.Job, ".notified") || a.heldBySupersede(rec.Job) {
 			return false
 		}
-		if !a.threadBusy(ctx, rec.Thread) {
+		// A box_run call still open has the end to give (hold.go).
+		if !a.leaseHeld(rec.Job, ".attached") && !a.threadBusy(ctx, rec.Thread) {
 			return true
 		}
 		a.sleep(ctx, busyPoll)
@@ -1693,7 +1695,7 @@ func (a *App) takeOwedEnds(ctx context.Context, rec jobRecord) []owedEnd {
 	var out []owedEnd
 	for _, e := range ents {
 		job, ok := strings.CutSuffix(e.Name(), ".ended")
-		if !ok || job == rec.Job || a.exists(job, ".notified") || a.leaseHeld(job, ".sending") {
+		if !ok || job == rec.Job || a.exists(job, ".notified") || a.leaseHeld(job, ".sending") || a.leaseHeld(job, ".attached") {
 			continue
 		}
 		id, err := parseJobID(job)

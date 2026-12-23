@@ -72,7 +72,7 @@ var tools = []tool{
 		"note": str("Optional: add an observation box can't measure, such as a crash, to a host's notes; dated and signed with your session."),
 		"host": str("Host the note is about, as box_status names it; default: the default host."),
 	}), nil},
-	{"box_run", "Sync a local git worktree (uncommitted and untracked files, not ignored ones) to a box and run a shell command there; on a PC box, git diff HEAD (not git diff) shows your uncommitted edits. With several hosts it picks the best one and names it. A run that ends within 30 seconds of the command starting returns its result. Otherwise state is running, and the result's push says what follows: true, don't wait or poll; do other work or end your turn, and the result arrives as a turn starting \"box: job\" (box_job has the details). False (no T3 thread, or you passed false): call box_job, which waits. With push, a run that can't start now (no room, GPU taken, My PC) is queued (state queued, its place in line and what it waits for); the code is snapshotted now, so keep editing. Runs on one repo box take turns: one that finds another job there stays running and its log's first line names that job; new: true runs alongside on a throwaway. The command runs in bash with pipefail. Don't pipe it through tail or head: the result already trims. A result starts with the job ID, exit code, where the time went and what it used, then for go test or vitest a digest (failed tests with file:line, then counts), then the output tail with repeated lines folded: up to 32 KiB, or 4 KiB after a failing digest. " + pausedHint + " More: https://github.com/a-Fig/agent-box/blob/main/docs/box.md", obj(map[string]any{
+	{"box_run", "Sync a local git worktree (uncommitted and untracked files, not ignored ones) to a box and run a shell command there; on a PC box, git diff HEAD (not git diff) shows your uncommitted edits. With several hosts it picks the best one and names it. " + boxRunPushed + " (no room, GPU taken, My PC) is queued (state queued, its place in line and what it waits for); the code is snapshotted now, so keep editing. Runs on one repo box take turns: one that finds another job there stays running and its log's first line names that job; new: true runs alongside on a throwaway. The command runs in bash with pipefail. Don't pipe it through tail or head: the result already trims. A result starts with the job ID, exit code, where the time went and what it used, then for go test or vitest a digest (failed tests with file:line, then counts), then the output tail with repeated lines folded: up to 32 KiB, or 4 KiB after a failing digest. " + pausedHint + " More: https://github.com/a-Fig/agent-box/blob/main/docs/box.md", obj(map[string]any{
 		"dir":     str("Absolute path of the local git worktree."),
 		"command": str(`Shell command to run in the repo's root, like "go test ./...".`),
 		"reason":  str(`One or two sentences (10-300 characters) on why this run needs a box, like "Full go test -race suite for the scheduler change." The PC's owner sees it.`),
@@ -194,7 +194,7 @@ func serveMCP(ctx context.Context, a *App, in io.Reader, out io.Writer) error {
 	}
 	var callsMu sync.Mutex
 	calls := map[string]context.CancelCauseFunc{} // by request id
-	var suppressInfo atomic.Bool
+	var suppressInfo, closed atomic.Bool
 	var client clientInfo // from initialize; read and written only in this loop
 	call := mcpCaller(a, a.MCPExe)
 	sc := bufio.NewScanner(in)
@@ -260,7 +260,7 @@ func serveMCP(ctx context.Context, a *App, in io.Reader, out io.Writer) error {
 			}
 			send(rpcMsg{ID: req.ID, Result: map[string]any{}})
 		case "tools/list":
-			send(rpcMsg{ID: req.ID, Result: call(ctx, mcpCall{Method: req.Method}, func(jobNotice) {})})
+			send(rpcMsg{ID: req.ID, Result: call(ctx, mcpCall{Method: req.Method, Client: client}, func(jobNotice) {})})
 		case "tools/call":
 			// Registered before the goroutine starts, so a cancel that
 			// follows the call on the wire always finds it.
@@ -276,7 +276,24 @@ func serveMCP(ctx context.Context, a *App, in io.Reader, out io.Writer) error {
 			wg.Add(1)
 			go func(req rpcMsg) {
 				defer wg.Done()
+				var p struct {
+					Meta struct {
+						ProgressToken json.RawMessage `json:"progressToken"`
+					} `json:"_meta"`
+				}
+				json.Unmarshal(req.Params, &p)
+				progress := 0
 				res := call(callCtx, mcpCall{Method: req.Method, Params: req.Params, Client: cl}, func(note jobNotice) {
+					if note.Event == noticeHolding {
+						if closed.Load() {
+							cancel(errClientCancelled) // the call only waits, and nobody is left to answer
+						} else if len(p.Meta.ProgressToken) > 0 && callCtx.Err() == nil {
+							progress++
+							params, _ := json.Marshal(map[string]any{"progressToken": p.Meta.ProgressToken, "progress": progress, "message": note.Message})
+							send(rpcMsg{Method: "notifications/progress", Params: params})
+						}
+						return
+					}
 					if suppressInfo.Load() || callCtx.Err() != nil {
 						return
 					}
@@ -301,6 +318,7 @@ func serveMCP(ctx context.Context, a *App, in io.Reader, out io.Writer) error {
 			send(rpcMsg{ID: req.ID, Error: &rpcError{-32601, "method not found: " + req.Method}})
 		}
 	}
+	closed.Store(true)
 	wg.Wait()
 	return sc.Err()
 }
@@ -488,8 +506,8 @@ func callTool(ctx context.Context, base *App, params json.RawMessage, notify fun
 	a.Warn = func(message string) { warnings = append(warnings, message) }
 
 	// Say what finished since the agent last looked, and restart lost
-	// watchers (push.go).
-	if net := a.safetyNet(args.ID); net != "" {
+	// watchers (push.go). A held box_run would say it when it is long stale.
+	if net := a.safetyNet(args.ID); net != "" && (p.Name != "box_run" || !a.holdsRuns()) {
 		defer func() {
 			if c, ok := res["content"].([]map[string]any); ok && len(c) > 0 {
 				c[0]["text"] = net + fmt.Sprint(c[0]["text"])
@@ -622,6 +640,14 @@ func callTool(ctx context.Context, base *App, params json.RawMessage, notify fun
 			}
 			return a.startWatch(info, r.Job, args.Size == mode.GPUSize, throwaway, queued)
 		}
+		holding := false
+		if err == nil && r.Job != "" && r.State != stateDone && a.holdsRuns() {
+			// Before the watcher starts, which would push the end.
+			var detach func()
+			if detach, holding = a.holdJob(ctx, r.Job, r.Host); holding {
+				defer detach()
+			}
+		}
 		switch {
 		case err != nil:
 		case r.Job == "" && r.State == statePaused:
@@ -643,6 +669,25 @@ func callTool(ctx context.Context, base *App, params json.RawMessage, notify fun
 				push = startWatch(r.throwaway || args.New || args.Fresh, false)
 			}
 			r.Push = &push
+		}
+		if holding && r.Push != nil && *r.Push {
+			if end, ok := a.awaitEnd(ctx, r.Job); ok {
+				r, err = heldResult(r, end)
+				if note := pausedNote(end.Paused); note != "" {
+					a.warn(note)
+				}
+				a.markNotified(r.Job, "box_run")
+				return jobResult(r, err, end.Tail, warnings)
+			}
+		} else if holding && r.State == stateDetached {
+			// Nothing else follows this one: no T3 thread, or push: false.
+			lookup, err := a.lookupJob(r.Job)
+			if err != nil {
+				return jobResult(r, err, out.String(), warnings)
+			}
+			out.reset() // the follow prints the log from its start
+			r, err := lookup.job(ctx, 0)
+			return jobResult(r, err, out.String(), warnings)
 		}
 		log := out.String()
 		if r.State == stateDetached && r.Push != nil && *r.Push {
@@ -812,6 +857,12 @@ func (t *tailBuffer) Write(p []byte) (int, error) {
 		t.lost = true
 	}
 	return len(p), nil
+}
+
+func (t *tailBuffer) reset() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.buf, t.lost = nil, false
 }
 
 func (t *tailBuffer) String() string {
