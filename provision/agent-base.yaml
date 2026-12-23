@@ -23,6 +23,8 @@ config:
           # reach the same folders through root's symlinks (agent-box-provision.sh).
           export PUPPETEER_CACHE_DIR=/cache/puppeteer
           export PLAYWRIGHT_BROWSERS_PATH=/cache/ms-playwright
+          # Playwright's install deletes browsers no copy of it on this box points to: here, other boxes' too.
+          export PLAYWRIGHT_SKIP_BROWSER_GC=1
           # ANDROID_HOME only (not deprecated ANDROID_SDK_ROOT), so a per-job ANDROID_HOME override
           # does not collide with AGP's duplicate-SDK-var check.
           export ANDROID_HOME=/cache/android-sdk
