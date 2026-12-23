@@ -426,7 +426,7 @@ note "mode: $(incus project get "$PROJECT" user.agent-box.mode) (with no tray it
 # cap; the disk cap, 300GiB, holds any mix of sizes the other caps allow.
 incus project set "$PROJECT" limits.instances="$MAX_BOXES"
 # On the PC the tray also sets limits.cpu by mode (32 in Full, 12 otherwise, never below what boxes
-# hold), so the 24 set here lasts until its next tick.
+# hold), so the 32 set here lasts until its next tick.
 incus project set "$PROJECT" limits.cpu="$CPU_CAP"
 # A failed read prints nothing too; only a read that worked and came back empty means unset.
 MEM_NOW=$(incus project get "$PROJECT" limits.memory) || die "could not read limits.memory of project $PROJECT"
