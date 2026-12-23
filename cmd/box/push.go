@@ -524,7 +524,11 @@ func (a *App) leaseText(token string, ttl time.Duration) string {
 }
 
 func (a *App) readLease(job, ext string) (token string, expiry time.Time, ok bool) {
-	b, err := os.ReadFile(a.statePath(job, ext))
+	var b []byte
+	err := retryInUse(func() (err error) {
+		b, err = os.ReadFile(a.statePath(job, ext))
+		return err
+	})
 	if err != nil {
 		return "", time.Time{}, false
 	}
@@ -564,17 +568,20 @@ func (a *App) acquireLease(ctx context.Context, job, ext string, ttl time.Durati
 	return token, nil
 }
 
-// renewLease extends a lease this token holds; false means it was lost.
+// renewLease extends a lease this token holds; false means it was lost. When the lock or the file
+// is only busy, the lease still stands and the next beat renews it: a watcher that stopped for that
+// left its job's end untold.
 func (a *App) renewLease(job, ext, token string, ttl time.Duration) bool {
 	lock, err := a.lockLeasesBriefly()
 	if err != nil {
-		return false
+		return true
 	}
 	defer lock.Close()
 	if t, _, ok := a.readLease(job, ext); !ok || t != token {
 		return false
 	}
-	return retryInUse(func() error { return writeFile(a.statePath(job, ext), []byte(a.leaseText(token, ttl))) }) == nil
+	retryInUse(func() error { return writeFile(a.statePath(job, ext), []byte(a.leaseText(token, ttl))) })
+	return true
 }
 
 func (a *App) releaseLease(job, ext, token string) {
