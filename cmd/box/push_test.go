@@ -987,6 +987,24 @@ func TestRunningHasNoExitCode(t *testing.T) {
 	if got["state"] != "running" || got["exitCode"] != nil {
 		t.Errorf("box_job on a running job = %v", got)
 	}
+	// 0 looks at the job and returns. It used to mean no limit, and block until the job ended.
+	defer func(d time.Duration) { jobLook = d }(jobLook)
+	jobLook = 10 * time.Millisecond
+	for _, wait := range []string{"0", "0s", "-1"} {
+		looked := make(chan map[string]any, 1)
+		go func() {
+			_, got := e.call(t, "box_job", map[string]any{"id": job, "wait": wait})
+			looked <- got
+		}()
+		select {
+		case got := <-looked:
+			if got["state"] != "running" {
+				t.Errorf("box_job with wait %q = %v", wait, got)
+			}
+		case <-time.After(30 * time.Second):
+			t.Fatalf("box_job with wait %q still waits for the job", wait)
+		}
+	}
 	f.mu.Lock()
 	f.script = "running - 7\nhello\n"
 	f.mu.Unlock()

@@ -92,7 +92,7 @@ var tools = []tool{
 	}, "dir", "command", "reason"), jobOutput},
 	{"box_job", "Follow a box_run job, page its log, or list jobs. With id, waits up to wait (default 10m) and returns the exit code, digest, and output tail; state running means call again, and state died means it ended without an exit code. With offset or limit, returns that log slice and nextOffset immediately without waiting. Without id, lists fleet jobs newest first. A new: true throwaway is deleted within " + keptMinutes + " minutes (" + overflowMinutes + " on an overflow host), though box_pull can still fetch files the job wrote for 24 hours. Exit 75 and paused jobs work as in box_run.", obj(map[string]any{
 		"id":     str("Job ID from box_run. Omit to list fleet jobs."),
-		"wait":   str(`Maximum time to wait before returning, e.g. "10m". Default: 10m.`),
+		"wait":   str(`Maximum time to wait before returning, e.g. "10m"; "0" returns what the job has now. Default: 10m.`),
 		"offset": integer("Start reading the log at this byte offset without waiting. Default: 0."),
 		"limit":  integer("Maximum log bytes to return (default 32768, max 1048576)."),
 	}), jobOutput},
@@ -766,6 +766,9 @@ func callTool(ctx context.Context, base *App, params json.RawMessage, notify fun
 		if err != nil {
 			return textResult(err.Error(), true)
 		}
+		if wait <= 0 {
+			wait = jobLook // to job, 0 is no limit: the call would block until the job ends
+		}
 		if j, queued, err := lookup.queued(ctx); err == nil && queued {
 			if j.Source == nil {
 				j.Source = lookup.app.savedJobSource(lookup.id)
@@ -780,6 +783,10 @@ func callTool(ctx context.Context, base *App, params json.RawMessage, notify fun
 	}
 	return textResult("unknown tool "+p.Name, true)
 }
+
+// jobLook is how long box_job follows a job for a wait of 0: long enough to reach the box and read
+// the end of a job that is over.
+var jobLook = 5 * time.Second
 
 // missingReason is the reason recorded for a box_run sent without one by a
 // session holding an older tool list, so the dashboard shows it as such.
