@@ -381,7 +381,7 @@ type writerFunc func([]byte) (int, error)
 func (f writerFunc) Write(p []byte) (int, error) { return f(p) }
 
 // TestIncusRunnerLive compares every answer with the incus command's, on a running box:
-// BOX_LIVE_INCUS=pc:<box>. The box is only read, but for a key set and emptied (docs/testing.md).
+// BOX_LIVE_INCUS=pc:<box>. It writes a key and a few files there, and removes them (docs/testing.md).
 func TestIncusRunnerLive(t *testing.T) {
 	target := os.Getenv("BOX_LIVE_INCUS")
 	if target == "" {
