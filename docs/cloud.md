@@ -78,7 +78,8 @@ Several limits stack, so one mistake doesn't become a bill:
     counted before credits. Modal calls it the workspace's hard outer cap.
 
 `box setup modal` sets `capUSD`, `maxConcurrent`, `maxTimeoutSec`, `keepSec` and `mode` through
-the runner's `PUT /v1/config`; running it again with new flags changes them.
+the runner's `PUT /v1/config`. Running it again changes only the settings you give flags for, so
+a rerun for a new token or newer runner code keeps your cap.
 
 ## `box setup modal`
 
@@ -117,7 +118,8 @@ What it does:
 3. Writes the token to `<config>/agent-box/<name>-token.json`, readable only by you (0600).
    `<config>` is `%APPDATA%` on Windows, `~/Library/Application Support` on macOS and
    `~/.config` on Linux.
-4. Applies the budget with `PUT /v1/config`.
+4. Applies the budget with `PUT /v1/config`: every setting the first time, only the flags given
+   when `hosts.json` already has the host. It prints what the runner then has.
 5. Adds the host to `hosts.json`, keeping every existing host and field. Without a
    `hosts.json`, box used only the default host (`BOX_REMOTE`, `pc`), so that host goes in first.
    Re-running updates the entry's endpoint, token file and mode and keeps its priority.

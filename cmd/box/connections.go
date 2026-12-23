@@ -91,7 +91,7 @@ var connKinds = []connKind{
 		Working: "Connecting… the first deploy builds the runner's image, a few minutes",
 		About:   "Metered overflow: jobs run on Modal when every owned host is busy, asleep, or in My PC.",
 		Setup:   "box setup modal --token-in -",
-		Cost:    fmt.Sprintf(modalCostText, 25.0, 5*time.Minute),
+		Cost:    fmt.Sprintf(modalCostText, "$25.00 a month", 5*time.Minute),
 		Connect: append([]connField{
 			{Flag: "name", Label: "Name", Type: "text", Default: "modal", About: "Its name in hosts.json and on the dashboard."},
 			{Flag: "token-id", Label: "Token ID", Type: "secret", About: "A proxy-auth token from Modal's dashboard (Settings, Proxy Auth Tokens). Saved locally to a token file and never shown again."},
@@ -867,7 +867,9 @@ func (a *App) connectionsCall(ctx context.Context) func(op, arg string) (any, er
 				if f.Type == "secret" {
 					stdin += strings.TrimSpace(req.Secrets[f.Flag]) + "\n"
 					secrets = true
-				} else if v := strings.TrimSpace(req.Values[f.Flag]); v != "" {
+				} else if v := strings.TrimSpace(req.Values[f.Flag]); v != "" && (f.Type != "choice" || v != f.Default) {
+					// The page fills a choice's default in by itself. It is the command's default too,
+					// and naming it would change a runner that is set up already.
 					args = append(args, "--"+f.Flag+"="+v)
 				}
 			}

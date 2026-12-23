@@ -34,7 +34,9 @@ const wranglerPin = "wrangler@4.135.0"
 const setupUsage = `usage:
   box setup modal --token-in <file|-> [--name modal] [--cap 25] [--max-concurrent 4]
           [--max-timeout 1h] [--mode function|sandbox] [--keep 5m] [--endpoint URL] [--dry-run]
-                                            deploy the Modal cloud runner, set its budget, add it to hosts.json
+                                            deploy the Modal cloud runner, set its budget, add it to hosts.json;
+                                            run again, it updates the code and token and keeps
+                                            every setting you give no flag for
   box setup cloudflare [--redeploy] [--dry-run]
                                             deploy the free fleet controller, write controller.json;
                                             --redeploy updates its code and keeps its tokens
@@ -80,6 +82,8 @@ func runSetup(ctx context.Context, a *App, args []string, stdin io.Reader) int {
 			return 2
 		}
 		o.Stdin = stdin
+		o.Given = map[string]bool{}
+		fs.Visit(func(f *flag.Flag) { o.Given[f.Name] = true })
 		err = a.setupModal(ctx, o)
 	case "cloudflare":
 		o := cloudflareSetup{}
@@ -133,11 +137,12 @@ type modalSetup struct {
 	TokenIn       string
 	DryRun        bool
 	Stdin         io.Reader
+	Given         map[string]bool // the flags on the command line, by name
 }
 
 const modalCostText = `box setup modal: what this costs
   - Modal's Starter plan includes $30 of free compute credit each month.
-  - box caps the runner at $%.2f a month (--cap); at the cap it turns new runs
+  - box caps the runner at %s (--cap); at the cap it turns new runs
     away to your other hosts and box status says "cap reached". The cap is
     box's own estimate, meant to err high: the jobs plus the runner's web
     endpoint and sandbox supervisors, each counted at its CPU and memory
@@ -203,10 +208,36 @@ func (a *App) setupModal(ctx context.Context, o modalSetup) error {
 		"keepSec":       int(o.Keep / time.Second),
 		"mode":          o.Mode,
 	}
-	configJSON, _ := plainJSON(config, "")
 	out := a.Out
-	fmt.Fprintf(out, modalCostText, o.CapUSD, o.Keep)
+	costCap, costKeep := fmt.Sprintf("$%.2f a month", o.CapUSD), o.Keep.String()
+	// A runner that is already set up (this is a new token, or newer code) keeps the settings no
+	// flag names: the defaults would raise a lowered spend cap without a word.
+	mode, rerun, err := modalHostMode(hostsPath, a.Remote, a.Project, o.Name)
+	if err != nil {
+		return err
+	}
+	if rerun {
+		for key, name := range map[string]string{"capUSD": "cap", "maxConcurrent": "max-concurrent", "maxTimeoutSec": "max-timeout", "keepSec": "keep", "mode": "mode"} {
+			if !o.Given[name] {
+				delete(config, key)
+			}
+		}
+		if !o.Given["mode"] {
+			o.Mode = mode
+		}
+		if !o.Given["cap"] {
+			costCap = "the monthly cap it has now"
+		}
+		if !o.Given["keep"] {
+			costKeep = "as long as it does now"
+		}
+	}
+	configJSON, _ := plainJSON(config, "")
+	fmt.Fprintf(out, modalCostText, costCap, costKeep)
 	fmt.Fprintln(out)
+	if rerun {
+		fmt.Fprintf(out, "%s is set up already: its runner keeps every setting you gave no flag for.\n\n", o.Name)
+	}
 
 	if o.DryRun {
 		endpoint := o.Endpoint
@@ -278,7 +309,13 @@ func (a *App) setupModal(ctx context.Context, o modalSetup) error {
 	if err != nil {
 		return err
 	}
-	var applied map[string]any
+	var applied struct {
+		CapUSD        float64 `json:"capUSD"`
+		MaxConcurrent int     `json:"maxConcurrent"`
+		MaxTimeoutSec int     `json:"maxTimeoutSec"`
+		KeepSec       int     `json:"keepSec"`
+		Mode          string  `json:"mode"`
+	}
 	if err := ch.doJSON(ctx, http.MethodPut, "/v1/config", config, &applied); err != nil {
 		var se *cloudHTTPStatusError
 		if errors.As(err, &se) && se.status == http.StatusUnauthorized {
@@ -286,11 +323,12 @@ func (a *App) setupModal(ctx context.Context, o modalSetup) error {
 		}
 		return fmt.Errorf("set the runner's budget (PUT /v1/config): %w", err)
 	}
-	fmt.Fprintf(out, "budget: $%.2f a month, %d at once, runs up to %s, %s mode\n", o.CapUSD, o.MaxConcurrent, o.MaxTimeout, o.Mode)
-	if o.Mode == cloudModeSandbox {
-		fmt.Fprintf(out, "sandboxes stay %s after each job, for box pull\n", o.Keep)
+	// The runner's answer, not the flags: it is what a rerun left as it was, too.
+	fmt.Fprintf(out, "budget: $%.2f a month, %d at once, runs up to %s, %s mode\n", applied.CapUSD, applied.MaxConcurrent, time.Duration(applied.MaxTimeoutSec)*time.Second, applied.Mode)
+	if applied.Mode == cloudModeSandbox {
+		fmt.Fprintf(out, "sandboxes stay %s after each job, for box pull\n", time.Duration(applied.KeepSec)*time.Second)
 	}
-	before, after, err := mergeModalHost(hostsPath, a.Remote, a.Project, o.Name, endpoint, tokenFile, o.Mode)
+	before, after, err := mergeModalHost(hostsPath, a.Remote, a.Project, o.Name, endpoint, tokenFile, applied.Mode)
 	if err != nil {
 		return err
 	}
@@ -586,6 +624,28 @@ func pickModalURL(output string) string {
 		return urls[0]
 	}
 	return ""
+}
+
+// modalHostMode is the mode of the modal host hosts.json already has by that name, and whether it
+// has one.
+func modalHostMode(hostsPath, remote, project, name string) (mode string, found bool, err error) {
+	_, _, hosts, err := readHostsFile(hostsPath, remote, project)
+	if err != nil {
+		return "", false, err
+	}
+	for _, h := range hosts {
+		var kind string
+		_ = json.Unmarshal(h["kind"], &kind)
+		if rawName(h) != name || kind != hostKindModal {
+			continue
+		}
+		_ = json.Unmarshal(h["mode"], &mode)
+		if mode == "" {
+			mode = cloudModeFunction
+		}
+		return mode, true, nil
+	}
+	return "", false, nil
 }
 
 // mergeModalHost returns hosts.json before and after adding or updating the
