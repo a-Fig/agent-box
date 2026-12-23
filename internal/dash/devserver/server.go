@@ -376,7 +376,8 @@ func (s *server) handleFile(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleLog answers a page of a job's log from offset: at most 64KiB, cut at a character's start,
-// paused while the box is frozen, and 404 once the box is gone, since logs go with their box.
+// paused while the box is frozen, and 404 once the box is gone: unlike boxd, the devserver keeps no
+// copy.
 func (s *server) handleLog(w http.ResponseWriter, r *http.Request) {
 	key := r.PathValue("key")
 	off, err := strconv.ParseInt(r.URL.Query().Get("offset"), 10, 64)
@@ -396,7 +397,7 @@ func (s *server) handleLog(w http.ResponseWriter, r *http.Request) {
 	}
 	bi := s.jobBox(j)
 	if bi < 0 {
-		writeErr(w, http.StatusNotFound, dash.CodeNotFound, "box "+j.Box+" is gone, and its log went with it; the job keeps its tail")
+		writeErr(w, http.StatusNotFound, dash.CodeNotFound, "box "+j.Box+" is gone, and the devserver keeps no copy of its log; the job keeps its tail")
 		return
 	}
 	if s.sc.State.Boxes[bi].State == dash.BoxFrozen {

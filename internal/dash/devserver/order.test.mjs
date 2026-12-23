@@ -356,7 +356,7 @@ test("the controller's page: a host turned off stays off over an older poll and 
 test("a PC's own dashboard: the order and On/Off are changed there, and other tabs follow", { skip: !hostPage }, async (t) => {
   const page = await open(t, null, undefined, hostPage);
   const other = await open(t, null, undefined, hostPage);
-  await page.getByText("The order and On/Off are changed here").waitFor();
+  await page.getByText("Tier order and host On/Off switches apply across every laptop.").waitFor();
   assert.equal(await isOff(page, "modal-gpu"), true);
   await shot(page, "host");
   await turn(page, "modal", "off");

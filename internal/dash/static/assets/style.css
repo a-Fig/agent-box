@@ -566,14 +566,6 @@ code {
   border: 1.5px solid var(--dot-off);
   background: transparent;
 }
-.dot-live {
-  animation: pulse 2s var(--ease) infinite;
-}
-@keyframes pulse {
-  50% {
-    opacity: 0.45;
-  }
-}
 
 /* Segmented control (components/ui/toggle-group.tsx, variant segmented). */
 .segmented {

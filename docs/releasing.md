@@ -62,7 +62,7 @@ A release is a pushed tag `vX.Y.Z` on `main`, as in Murmur.
   prerelease (`.github/workflows/nightly.yml`, on test.yml's run; it fires only from `main`'s copy
   of the file). X.Y.Z is the latest stable release with its patch raised by one, `v0.0.1` while
   there is none, and N counts that day's nightlies. A commit already out is not tagged again.
-  Pruning keeps the newest seven, as in Murmur.
+  Pruning keeps the newest seven that were published.
 - A stable `vX.Y.Z` is tagged by hand, on a commit a nightly already ran.
 
 **One branch, `main`** (Tyler, 2026-12-09). A `next` branch held the cloud stack (#281 and the
@@ -78,23 +78,23 @@ all gone into `main`, keeping the two in step cost more than it saved, and `next
 - **On, nightly**: the newest release by tag, nightly or stable (`update.Client.Newest`); test
   prereleases still install only by hand.
 
-A PC host's choice covers its boxd and tray, and the box on the host's own machine (#553). It is
-set on the dashboard's Settings, and boxd keeps it in the `agents` project as
-`user.agent-box.updates` (`off`, `nightly`, unset for stable). The tray's updater and
-`update-boxd.sh` read it at their hourly checks. The laptop's box has its own,
-`box update --channel off|stable|nightly`, in `update.json`, also set from Settings' This laptop
-row in box app. An overflow host's boxwake follows the box on its own machine, from the same
-`update.json`, and stable where there is none: reading the host's choice from Incus would start
-its distro (#571). On a host (the tray keeps `host.json` beside `update.json`), box follows the
-host's choice and hold while its own is unset; `box update --channel host` unsets it again.
-`AGENT_BOX_NO_UPDATE=1` wins over either, and the page says when it does. The tray, boxwake, boxd and box
-pick their release with one rule, `update.Target` (`internal/update/channel.go`);
-`update-boxd.sh` asks the installed boxd for it (`boxd -update-target`). box on a laptop has no
-hold, so the rule gives its channel's release. If the choice can't be read, a check is skipped
-rather than taken for stable. For the tray and box, installing an older release by hand pins the
-channel's release, so the hourly check doesn't undo it, on nightly too. `update-boxd.sh` has no
-pin: a boxd installed by hand that is older than its channel's release is replaced at the next
-hourly run.
+A PC host's choice covers its `boxd`, tray, and local `box` binary (#553):
+- Set on the dashboard's Settings page and stored on the `agents` project as
+  `user.agent-box.updates` (`off`, `nightly`, or unset for `stable`). Both the tray updater and
+  `update-boxd.sh` read it during hourly checks.
+- A laptop's `box` has its own channel (`box update --channel off|stable|nightly` in `update.json`,
+  or the **This laptop** row in `box app` Settings).
+- An overflow host's `boxwake` reads the local `box`'s `update.json` (defaulting to `stable`),
+  avoiding Incus calls that would wake its distro (#571).
+- On a host where the tray writes `host.json` beside `update.json`, local `box` follows the host's
+  channel and hold while its own channel is unset (`box update --channel host` restores this).
+
+`AGENT_BOX_NO_UPDATE=1` overrides all channels, and the dashboard indicates when it is active.
+Every updater uses `update.Target` (`internal/update/channel.go`; `update-boxd.sh` calls
+`boxd -update-target`). If the channel cannot be read, the check is skipped rather than assumed
+`stable`. Manually installing an older release pins `box`, `boxtray`, and `boxwake` against hourly
+re-upgrades until a newer release ships; `update-boxd.sh` has no pin and upgrades at the next
+hourly check.
 
 Moving from nightly to stable doesn't go back to an older release, as in Murmur: a nightly stays
 until a stable release passes it. **Go back to stable** on the dashboard does go back:
@@ -122,6 +122,16 @@ nightly at or below it that is installed by hand leaves it at the next check, as
 updates are Off. The laptop's box has no Go back to stable; `box update --version <tag>`
 installs one.
 
+### The crypto module
+
+`release.yml` builds with `GOFIPS140=v1.0.0`, which takes Go's crypto from the frozen v1.0.0 module.
+FIPS mode itself stays off (`godebug fips140=off` in `go.mod`). The reason is memory: since Go 1.27
+the current module has a 32 MB buffer (`crypto/internal/fips140/drbg`) that only FIPS mode uses,
+and Windows charges each running process for it. An idle `box mcp` went from 53 MB of committed
+memory to 19 MB (2026-12-22). The cost is that a fix to that module's code reaches a release only
+when Go ships a newer frozen module: `ls $(go env GOROOT)/lib/fips140` lists them. Drop the setting
+when an idle `box mcp` built without it is as small.
+
 ## How each part updates
 
 All of them follow the same steps:
@@ -145,8 +155,10 @@ and `AGENT_BOX_NO_UPDATE=1` turns all of this off.
     have updated it already. A dev build never updates itself;
   - Windows lets a running exe be renamed, so `box.exe` becomes `box.old.exe` and the new file
     takes its name. A `box.old.exe` that a session still runs is renamed aside and removed by
-    a later update. `box mcp` runs each tool call through the box on disk (#70), so running
-    sessions get the new code at their next call;
+    a later update. Once the box on disk isn't the one `box mcp` runs, it hands
+    each tool call to that one (#70), so running sessions get the new code at their next call
+    (`box_run` and `box_pull` always go to it, so a session killed mid-call doesn't lose the job
+    or leave half a copy);
   - the new box then installs its skill wherever the installed skill is one an update replaced
     (`box skill-sync`; `update.json` keeps their SHA-256s), and leaves a skill someone edited
     alone. A session sees only its own configs (`~/.claude`, `$CLAUDE_CONFIG_DIR`,
@@ -205,20 +217,11 @@ and `AGENT_BOX_NO_UPDATE=1` turns all of this off.
   check then skips the release rolled back from until a newer one comes out.
 - **What the checksum proves.** It catches a damaged download. It doesn't prove who built the
   file, as in Murmur. The repo is public, and only Tyler and his agents can push tags.
-- **Visible.** The dashboard already shows each part's commit (#52), and will show its version.
-  `box status` says when the laptop is behind.
+- **Visible.** Each host's dashboard page shows `boxd` and tray release tags and commits (#52),
+  and `box status` warns when the laptop's `box` is behind.
 
-## Order of work
+## Decisions (Tyler)
 
-1. `release.yml` and `nightly.yml` (tag on a green main), versions from tags, `box update --version`.
-2. boxd's update timer: the easiest part, since #46 did most of it.
-3. box.exe's self-update and the skill sync.
-4. The tray's self-update, tried live with the tray running and with only the headless enforcer.
-5. Retire the manual steps in the `box-rollout` notes and in this doc.
-
-## Decided (Tyler, 2026-11-25)
-
-1. Merges to main are tagged automatically as nightlies. Stable releases are tagged by hand.
-2. Installed parts follow stable only. Changed on 2026-11-28 (#329): each machine chooses Off,
-   stable or nightly, as in Murmur.
-3. Image rebuilds stay manual.
+1. Merges to `main` are tagged automatically as nightlies; stable releases are tagged by hand (2026-11-25).
+2. Each machine chooses `Off`, `On` (stable), or `On, nightly` (2026-11-28, #329; originally stable-only).
+3. Base image rebuilds stay manual (2026-11-25).

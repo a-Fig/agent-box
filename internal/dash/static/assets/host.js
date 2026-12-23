@@ -101,7 +101,7 @@ function latestRow(machineId) {
 
 function buildRows(m) {
   const alive = trayAlive(m);
-  const note = drift(m.boxd, m.tray, alive);
+  const note = drift(m.boxd, m.tray, alive, m.updates);
   const who = m.enforcer === "headless" ? "Headless enforcer" : "Tray";
   const fixed = noTray(m);
   return [
@@ -119,7 +119,7 @@ function buildRows(m) {
     note ? row(note.warn ? "Out of step" : "Different builds", note.why, h("span", { class: "badge " + (note.warn ? "badge-warn" : "") }, note.text)) : null,
     row(
       "Enforcer",
-      "What applies the mode to the boxes: the tray while someone is logged on, a headless task while nobody is. With none reporting, a mode change waits and boxes keep the CPUs they have.",
+      "Applies the mode on this host: the tray while someone is logged on, or a headless task while nobody is. When neither reports, mode changes wait.",
       h("div", { class: "settings-stack" }, h("span", { class: "badge " + (alive ? "badge-on" : "badge-outline") }, alive ? who : fixed ? "none, mode fixed" : "none reporting"), m.trayLastSeen ? h("span", { class: "muted" }, timeEl("ago", m.trayLastSeen, "seen ")) : null),
     ),
   ];
@@ -151,13 +151,13 @@ function limitRows(m) {
   // An unset cap doesn't limit; one set to 0 does, so it reads 0.
   const cap = (key, fmt = String) => value(k.capped?.[key] ? fmt(c[key]) : "no limit");
   return [
-    row("Boxes", "Most boxes that may exist at once; a run that needs one more waits in the queue.", cap("instances")),
-    row("CPUs", "Most CPUs all boxes together may hold, counting each at its size's Full share.", cap("cpu")),
-    row("Memory", "Most memory all boxes together may be given. The tray sets it from the mode.", cap("memory", bytes)),
-    row("Disk", "Most disk all boxes together, and the image they start from, may use.", cap("disk", bytes)),
-    row("Idle expiry", "A box made for a run expires this long after it is made unless a job keeps it.", value(dur(k.idleExpiry))),
-    row("Expiry during a job", "The host checks for active work before deleting a box. A job's own timeout can still end its command.", value("Protected while active")),
-    row("Kept after a job", "A throwaway box and its log stay up to this long once the job ends, so an agent can pull what it built. A queued job, or another launch that needs the room, takes it sooner.", value(dur(k.keptAfterJob))),
+    row("Boxes", "Maximum boxes allowed at once; runs needing another box wait in the queue.", cap("instances")),
+    row("CPUs", "Maximum CPUs all boxes together may be assigned (a limit, not cores set aside; each box keeps its size's CPUs in every mode).", cap("cpu")),
+    row("Memory", "Maximum memory all boxes together may be assigned. Set by the tray from the active mode.", cap("memory", bytes)),
+    row("Disk", "Maximum disk all boxes and base images together may use.", cap("disk", bytes)),
+    row("Idle expiry", "Initial expiry for a newly launched box unless a job or hold keeps it longer.", value(dur(k.idleExpiry))),
+    row("Expiry during a job", "The host checks for active work before deleting a box. A job's --timeout still applies.", value("Protected while active")),
+    row("Kept after a job", "How long a throwaway box stays after its job ends, ready for the next run. Evicted sooner if another run needs room; the job's log and files are kept apart from it.", value(dur(k.keptAfterJob))),
   ];
 }
 

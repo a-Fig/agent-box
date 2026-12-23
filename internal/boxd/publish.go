@@ -215,12 +215,26 @@ func (p *Publisher) nextDue(dirty bool, lastAttempt, lastSuccess, backoffUntil t
 
 func (p *Publisher) pushOnce(ctx context.Context, now time.Time) error {
 	p.seq++
-	req, ok := fitPutStateRequest(p.HostID, p.HostName, p.seq, now, controller.TrimState(p.Watcher.State()))
+	req, ok := fitPutStateRequest(p.HostID, p.HostName, p.seq, now, maskState(controller.TrimState(p.Watcher.State())))
 	if !ok {
 		p.logf("boxd: controller state exceeded %d bytes after trimming; skipping seq %d", controller.MaxBodyBytes, p.seq)
 		return nil
 	}
 	return p.Client.PutState(ctx, p.HostID, req)
+}
+
+// maskState hides what looks like a secret in the jobs st carries, as History.Record does before it
+// writes to the PC's own disk: a running job's command and tail are raw, and the controller may
+// be off the tailnet. st is TrimState's copy, so the watcher's jobs stay as they are.
+func maskState(st dash.State) dash.State {
+	for i := range st.Jobs {
+		j := &st.Jobs[i]
+		j.Command, j.Reason, j.Tail, j.Repo = Mask(j.Command), Mask(j.Reason), Mask(j.Tail), Mask(j.Repo)
+	}
+	for i := range st.Boxes {
+		st.Boxes[i].Repo = Mask(st.Boxes[i].Repo)
+	}
+	return st
 }
 
 func fitPutStateRequest(id, name string, seq int64, now time.Time, st dash.State) (controller.PutStateRequest, bool) {

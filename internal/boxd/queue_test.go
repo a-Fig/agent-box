@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -659,6 +660,30 @@ func TestQueueDeletesIdleRepoBoxForRoom(t *testing.T) {
 	}
 	if q := r.w.Queued(); len(q) != 0 {
 		t.Fatalf("still queued: %+v", q)
+	}
+}
+
+// A repo box is idle as soon as its job ends, while boxd still copies the job's log and files off
+// it: the delete waits for the copy, as a throwaway's does, or box pull finds nothing.
+func TestQueueDeletesIdleRepoBoxAfterItsCopy(t *testing.T) {
+	r := idleRepoRig(t, map[string]string{"user.agent-box.mode": "full", "limits.memory": "24GiB", "limits.instances": "2"})
+	r.w.Logs = &LogKeeper{Dir: t.TempDir(), Now: r.c.now}
+	copied := r.w.Logs.begin("murmur")
+	if code, rep, _ := r.enqueue(small("job", "quiet-otter"), "B"); code != 201 {
+		t.Fatalf("enqueue: %d %+v", code, rep)
+	}
+	r.c.add(3 * time.Second)
+	r.w.Poll(context.Background())
+	time.Sleep(50 * time.Millisecond)
+	var cli []string
+	r.f.set(func() { cli = slices.Clone(r.f.cli) })
+	if len(cli) != 0 {
+		t.Fatalf("deleted the box during the copy: %v", cli)
+	}
+	copied()
+	r.settled()
+	if len(r.f.cli) < 2 || r.f.cli[0] != "delete murmur --force" || !strings.HasPrefix(r.f.cli[1], "launch agent-base job-") {
+		t.Fatalf("cli: %v", r.f.cli)
 	}
 }
 

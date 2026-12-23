@@ -244,6 +244,16 @@ func TestGoWrapper(t *testing.T) {
 	if log, code, _ := run(t, dir, "go test -v -run TestPass ."); code != 0 || !strings.Contains(log, "passing output is hidden") {
 		t.Fatalf("-v: exit %d\n%s", code, log)
 	}
+	// go refuses -C anywhere but first, so the wrapper's -json can't go before it.
+	for _, flag := range []string{"-C gofail", "-C=gofail"} {
+		log, code, prefix := run(t, filepath.Dir(dir), "go test "+flag+" -run TestPass .")
+		if code != 0 || strings.Contains(log, `"Action"`) {
+			t.Fatalf("go test %s: exit %d\n%s", flag, code, log)
+		}
+		if _, err := os.Stat(prefix + ".gotest.json"); err != nil {
+			t.Errorf("go test %s kept no report: %v", flag, err)
+		}
+	}
 	if log, code, _ := run(t, dir, "go env GOOS"); code != 0 || strings.TrimSpace(log) != "linux" {
 		t.Fatalf("go env: exit %d\n%s", code, log)
 	}

@@ -284,6 +284,38 @@ func TestPublisherCoalescingHeartbeatAndShutdown(t *testing.T) {
 	})
 }
 
+// A running job's command and tail are raw in the watcher; what leaves for the controller is masked,
+// and the watcher's own state isn't.
+func TestPublisherMasksSecrets(t *testing.T) {
+	now := time.Date(2026, 11, 24, 18, 1, 0, 0, time.UTC)
+	w, f := newPublishTestWatcher(t, func() time.Time { return now })
+	meta, err := json.Marshal(map[string]any{"v": 1, "reason": "Deploy with API_KEY=hunter2hunter2 set.", "command": "DEPLOY_TOKEN=hunter2 make deploy", "size": "small"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.ins = []Instance{inst("b1", "Running", "small", now.Add(-time.Minute))}
+	f.jobs = map[string][]fakeJob{"b1": {{name: "b1.20261124-180030-ab12", state: "running", log: "GITHUB_TOKEN=hunter2\n", meta: string(meta)}}}
+	w.Poll(context.Background())
+
+	rc := newRecordingController(func() time.Time { return now })
+	pub := &Publisher{Watcher: w, HostID: "pc", HostName: "Gaming PC",
+		Client: &controller.Client{URL: "https://ctrl.test", Token: "host-secret", HTTP: &http.Client{Transport: handlerTransport{rc}}}}
+	if err := pub.pushOnce(context.Background(), now); err != nil {
+		t.Fatal(err)
+	}
+	pushes, _ := rc.snapshot()
+	if len(pushes) != 1 || len(pushes[0].req.State.Jobs) != 1 {
+		t.Fatalf("pushes = %+v", pushes)
+	}
+	j := pushes[0].req.State.Jobs[0]
+	if sent := j.Command + j.Reason + j.Tail; strings.Contains(sent, "hunter2") || j.Command != "DEPLOY_TOKEN=*** make deploy" || !strings.Contains(j.Tail, "GITHUB_TOKEN=***") {
+		t.Errorf("sent command %q, reason %q, tail %q", j.Command, j.Reason, j.Tail)
+	}
+	if live := w.State().Jobs[0]; !strings.Contains(live.Command, "hunter2") {
+		t.Errorf("masked the watcher's own job: %q", live.Command)
+	}
+}
+
 func TestPublisherBackoffWithoutLogSpam(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		w, _ := newPublishTestWatcher(t, time.Now)

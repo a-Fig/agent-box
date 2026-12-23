@@ -132,7 +132,7 @@ function cloudRow(c, r) {
 function foot(r) {
   const notes = [...S.machines.values()]
     .map((m) => {
-      const d = drift(m.boxd, m.tray, trayAlive(m));
+      const d = drift(m.boxd, m.tray, trayAlive(m), m.updates);
       return d?.warn && h("a", hint(d.why, { class: "side-notice", href: hostLink(m), "data-key": "notice-" + m.id, onclick: () => setDrawer(false) }, "inner"), icon("alert"), h("span", { class: "side-notice-text" }, h("span", null, "Builds out of step"), S.machines.size > 1 ? h("span", { class: "side-notice-host truncate" }, m.name) : null));
     })
     .filter(Boolean);
@@ -172,7 +172,7 @@ function refusedText(e) {
 
 function unreachable() {
   const wait = Math.max(0, Math.round((S.nextTry - Date.now()) / 1000));
-  const [title, line] = S.cloud ? refusedText(S.refused) : ["PC unreachable", "The dashboard runs on the PC, and it isn't answering. It is probably asleep or off, or its memory was released from the tray, which stops the agents' Linux."];
+  const [title, line] = S.cloud ? refusedText(S.refused) : ["PC unreachable", "The host's dashboard isn't answering. The machine may be asleep or off, or its WSL distro was stopped."];
   return h(
     "div",
     { class: "full-screen" },
@@ -276,7 +276,7 @@ function draw() {
     const title = h("h1", null);
     const top = h("header", { class: "topbar" }, h("button", { class: "icon-btn menu-toggle", "aria-label": "Open navigation", onclick: () => setDrawer(true) }, icon("menu")), title);
     // On Cloudflare, a line under the header says what this copy is (docs/dashboard-cloud.md).
-    const source = h("p", { class: "source-line", hidden: true }, icon("clock"), h("span", null, "This page shows what each host last reported, and its controls reach the host within a few seconds while it is awake. Logs and history are on each PC's own dashboard."));
+    const source = h("p", { class: "source-line", hidden: true }, icon("clock"), h("span", null, "Showing each host's last report; controls reach awake hosts within seconds. Full logs and history live on each host's own dashboard."));
     const el = h("div", { class: "app" }, h("span"), h("div", { class: "main" }, top, source, content));
     shell = { el, content, title, source, side: "" };
     root.replaceChildren(el);
@@ -284,8 +284,8 @@ function draw() {
   }
   shell.el.classList.toggle("drawer-open", drawer);
   shell.source.hidden = !S.cloud;
-  // Most updates leave the sidebar as it was. Swapping it anyway would reset its scroll and
-  // restart its dots' animations, so it is swapped only when its markup changed.
+  // Most updates leave the sidebar as it was. Swapping it anyway would reset its scroll, so
+  // it is swapped only when its markup changed.
   const side = sidebar(r);
   const html = side.outerHTML;
   if (html !== shell.side) {

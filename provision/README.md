@@ -8,7 +8,9 @@ Ubuntu or Debian with Linux 6.12 or newer (Incus 7.x's minimum; Ubuntu 24.04 get
 
 ```sh
 sudo provision/setup-host.sh --build-base
-# with the dashboard and queue (sudo drops other variables):
+# with the dashboard and queue, which need a Linux build of boxd beside the script
+# (boxd-linux-amd64 from a release, or cmd/boxd built for Linux), saved as provision/boxd;
+# without it that step is skipped (sudo drops other variables):
 # TS_AUTHKEY=tskey-auth-... sudo --preserve-env=TS_AUTHKEY provision/setup-host.sh --tailscale --build-base
 ```
 
@@ -103,7 +105,11 @@ the 24-hour deadline before relying on timestamp expiry.
 
 Boxes are throwaway. Nothing on one is kept: push work to git before the box goes.
 
-- **Expiry.** `box` stamps every box with `user.expires` (RFC3339 UTC): 24h from now while a job runs, 2h after the job finishes (so an idle box lives 2h). A job whose exit box never reads (no push, no `box_job`) would keep its 24h, so boxd, which sees every job end, sets the same 2h (30 minutes for a throwaway, as box gives it) once nothing else runs there, in a write Incus refuses if the box changed since boxd read it, and only over the job's own 24h (#53). A throwaway's room can then be taken for a launch; `box job` gives its end from boxd's history once the box is gone (#90).
-- **Reaper.** On every tick, in every mode (My PC too, since deleting frees RAM and disk), the tray runs `incus delete --force` on each instance in project `agents` whose `user.expires` is in the past. An instance with no `user.expires`, or one that isn't RFC3339, is skipped (the bad value is reported once). A failed delete is retried next tick.
+- **Expiry.** `box` stamps every box with `user.expires` (RFC3339 UTC): a reserved date in year 9999 while a job runs, so nothing reaps it (24h from now from a `box` older than that), and 2h after the job finishes (so an idle box lives 2h). A job whose exit box never reads (no push, no `box_job`) would keep that, so boxd, which sees every job end, sets the same 2h (30 minutes for a throwaway, as box gives it) once nothing else runs there, in a write Incus refuses if the box changed since boxd read it, and only over the job's own expiry (#53). A throwaway's room can then be taken for a launch; `box job` gives its end from boxd's history once the box is gone (#90).
+- **Reaper.** `agent-box-reaper.timer` runs `/usr/local/sbin/agent-box-reaper` (`provision/reaper.sh`)
+  inside the distro in every mode, freeing RAM and disk. When `boxd` supports `-reap`, it applies
+  host job-state protection (protecting active jobs, services, and `user.box.hold-until`); during
+  setup or rollback it falls back to timestamp-based `user.expires` deletion. Instances with a
+  missing or malformed `user.expires` are skipped, and failed deletes retry on the next run.
 - **Disk caps.** Root disk 18/30/40GiB per box by size, set by `box` at launch. `default-profile.yaml` gives other launches the 30GiB default. The 260GiB project cap includes the shared 30GiB cache volume. Rerunning setup applies the lower cache quota in place on Btrfs. If usage is already over 30GiB, free space before applying the quota so writes can continue. This WSL ext4 configuration lacks the project quotas needed by an Incus `dir` pool.
 - **Only `/cache` survives**, and it is a cache: it can be wiped at any time (Go, npm, Gradle, uv and browser downloads rebuild it).

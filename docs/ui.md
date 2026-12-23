@@ -117,18 +117,18 @@ show the job running there now, with its log's last lines, or how long the box h
 the jobs it ran before, each linked to its page (#184, 2026-11-25).
 
 **Jobs**: running and finished, filterable by repo, agent, kind, machine and result. Each shows its
-whole log while the box still exists, and the kept tail after. While its box runs, a job's page
+whole log, from the box or, once that is gone, from the copy `boxd` keeps for 7 days, and only its
+last 2KiB after that. While its box runs, a job's page
 can also browse its checkout and download a file of it, as `box pull` does (#461): folded until
 **Browse files**, a folder at a time, and refused once a later job replaced the checkout. Not on
 Cloudflare, which doesn't carry the box's files.
 
-**The sidebar** (#286, 2026-11-27) lists the pages used every day (Overview, Boxes, Jobs,
-History), then **Fleet**: each host as a link to its page, with a line of state (its mode, a
-pending request, headless, or nothing enforcing). Every host is a PC today; cloud hosts
-(Cloudflare Workers #277, Modal #278) will join the same list, and `hostKind` in `host.js` is the
-one place that knows the kinds. Its foot, as Murmur's, holds the connection and the Settings
-button, and a notice that opens a host's page when its builds have been out of step past the
-2-hour warning. A release that is only out gets no notice: both builds install it within the hour.
+**The sidebar** (#286, 2026-11-27) lists the daily pages (Overview, Boxes, Jobs, History), then
+**Fleet**: each PC and configured cloud host (Modal #278, Cloudflare controller #277) as a link to
+its page with a one-line status summary, using `hostKind` in `host.js` for per-kind labels and
+icons. Its foot mirrors Murmur's: connection status, Settings button, and an out-of-step notice
+linking to a host's page if its builds have drifted past the 2-hour auto-update window. A newly
+published release does not trigger a notice, since both builds install it within the hour.
 
 **Connections** (`#connections`, #410, 2026-12-09), the last entry under Fleet: everything box
 runs on, and adding, changing or removing it. What box runs on is the laptop's (`hosts.json`,
@@ -406,8 +406,8 @@ strings matching `box`'s own secret-name rule, `KEY=value` pairs whose name matc
 high-entropy strings of 32 characters or more. A job's kept tail is its last 2KiB, kept 30 days,
 then dropped from the event.
 
-Logs themselves aren't kept: a box's logs go when the box goes, since boxes are compute, never
-storage.
+Whole logs are kept too, apart from the history and unmasked: `boxd` copies each off its box when
+the job ends, and the job's page and `box job` read the copy (the `log` endpoint, below).
 
 ### Watching Incus
 
@@ -463,8 +463,8 @@ JSON over HTTPS, on the same origin as the page.
 - **A job's box** is the box of its name made no later than 10 minutes after the job started
   (`createdAt <= startedAt + 10m`, `dash.JobBoxGrace`): `box run --new` makes the job's ID and
   start before it launches the box, so a throwaway's `createdAt` is a few seconds after its job's
-  `startedAt`. A box of the name made later is a reuse of the name, not the job's: its log is gone,
-  and the page shows the kept `tail`.
+  `startedAt`. A box of the name made later is a reuse of the name, not the job's: the page
+  shows the log `boxd` kept, or the `tail` without one.
 - **A box's jobs** are the ones whose `boxUid` is its `uid` (`dash.Job.RanOn`). boxd records the
   `uid` (Incus's `volatile.uuid`, else `createdAt` to the nanosecond) with a job when it first finds
   the job's files on a box, so no clock decides it. A time rule can't be right both ways: one loose
@@ -543,7 +543,7 @@ controller, which counts the minute from when it queued the control, is the one 
 | `POST /api/machine/history` | `{days}`, one of 30, 90, 180 or 365. 200 with the `Machine`. Fewer days than before deletes what is older after the next poll, so the page asks first. |
 | `POST /api/mode` | `{mode}`. 202 with the `Machine`, its `modeRequested` set until the tray applies it. |
 | `POST /api/jobs/{key}/cancel` | 200 with the `Job`, ended with exit 130 |
-| `POST /api/boxes/{name}/delete` | `{createdAt, confirmed?}`. 204. Its running jobs become `lost`. Without `confirmed`, boxd scans a Running or Frozen box fresh and classifies the scan for that request (read-only; a job can start or freeze after the last poll), rechecks identity after the scan, and answers 409 `needs-confirmation` with `{error, code, warning:{active, recent}}` when that box instance has a starting, running or paused job, or one that ended within 2 minutes. When the scan cannot establish the box's state — a probe failure, or a status besides Running, Frozen or Stopped — and no work is known, it answers 502 `incus` and deletes nothing, so the page retries rather than confirming past an unknown; with `confirmed` it deletes as before. Incus deletes by name: a job or a replacement can arrive after the final recheck and before or during the delete call, and that arrival is not covered (#217) |
+| `POST /api/boxes/{name}/delete` | `{createdAt, confirmed?}`. 204. Its running jobs become `lost`. Without `confirmed`, boxd scans a Running or Frozen box fresh and classifies the scan for that request (read-only; a job can start or freeze after the last poll), rechecks identity after the scan, and answers 409 `needs-confirmation` with `{error, code, warning:{active, recent}}` when that box instance has a starting, running or paused job, or one that ended within 2 minutes. When the scan cannot establish the box's state (a probe failure, or a status besides Running, Frozen, or Stopped) and no work is known, it answers 502 `incus` and deletes nothing, so the page retries rather than confirming past an unknown; with `confirmed` it deletes as before. Incus deletes by name: a job or a replacement can arrive after the final recheck and before or during the delete call, and that arrival is not covered (#217) |
 | `POST /api/boxes/{name}/extend` | `{hours, createdAt}`, `hours` one of 1, 4 or 24, added to the later of now and `user.expires`, written to `user.expires` and `user.box.hold-until`. 200 with the `Box`. |
 | `POST /api/boxes/{name}/port` | `{port, createdAt}`, `port` 1 to 65535, or 0 to close it (#460). Written to `user.box.port` (cleared for 0), as `box expose` does; the ports loop opens or closes the address within seconds. 200 with the `Box`, which asks for the new port, with `publicPort` 0 until it answers. 400 for a port out of range, 404 and 409 `gone` as for extend. Not in the controller's routes. |
 | `POST /api/refusals` | from `box`, as above |
@@ -573,12 +573,12 @@ controller, which counts the minute from when it queued the control, is the one 
   which the active enforcer writes when it starts enforcing. `since` is when boxd first saw that build
   run: its own start, or when the tray's key took its value. The host's page shows both, with a
   note when they differ: on 2026-11-25 the PC twice ran a boxd hours older than the repo, and nothing
-  showed it. Both update hourly to the latest stable release, so the note says which one updates
+  showed it. Both update hourly from the host's channel, so the note says which one updates
   ("tray updates at its hourly check"), and it turns to a warning only when the two have differed
   for over 2 hours. Which one is behind is decided by release tag, as the updaters decide
   (`update.After`): a nightly of v0.3.0 is behind v0.3.0 on the same commit. A dev build never
-  updates itself, nothing updates to a nightly, and a stopped tray checks for nothing; the note says
-  so instead (2026-11-25).
+  updates itself, only the nightly channel installs a nightly, updates can be off, and a stopped tray
+  checks for nothing; the note says so instead of warning.
   `trayLastSeen` is the active enforcer's heartbeat, and `enforcer` says which one wrote it; `""` is a
   key never written, or one holding a value boxtray doesn't write.
 - **`Box`:** `{name, machine, size, gpu, state, throwaway, repo, createdAt, uid, expiresAt, memUsed,
@@ -644,24 +644,18 @@ controller, which counts the minute from when it queued the control, is the one 
   (`cmd/boxtray/dashboard.go`). What goes wrong goes to `boxtray.log`.
 - The laptop's `box ui` and `box app` get that address from the `pc` remote's host name.
 
-## Order of work
+## Build history (original order of work)
 
-0. **A spike first:** `tailscale serve` plus the owner check, with a hello page on the real PC. It
-   tests the riskiest unknown first: the header from a laptop browser, from the phone, and a tagged
-   device refused.
-1. **The contract:** the `internal/dash` types, the kind table, the fixtures and the devserver. Also
-   `.meta` recording and refusals in `box run`/`box mcp`.
-2. **`boxd`'s read side:** polling Incus, the history files, `/api/state`, `/api/events`, logs and
-   the owner check. History is recorded from here on.
-3. **The page**, against the devserver, then live. This runs in parallel with 2.
-4. **The controls,** with the tray's mode request and the tray's heartbeat.
-5. **`box ui`, `box app`,** the tray's **Open dashboard**, and the "PC unreachable" screen.
-6. **The history page and its charts.**
+0. **Spike:** `tailscale serve` plus the owner check with a hello page on the real PC.
+1. **Contract:** `internal/dash` types, `kind` table, fixtures, devserver, and `.meta`/refusal recording in `box`.
+2. **`boxd` read side:** Incus polling, JSONL history, `/api/state`, `/api/events`, logs, and owner check.
+3. **Page:** built in parallel against the devserver, then wired live.
+4. **Controls:** mode handshake, tray heartbeat, cancel, delete, extend.
+5. **Entry points:** `box ui`, `box app`, tray **Open dashboard**, and unreachable screen.
+6. **History:** charts, box plots, usage, and mode timeline.
 
-## Not now
+## Not built yet
 
-- Guest hosts (#8). `Machine.id` exists so that a second machine is just a second entry.
-- Notifications, for example a job failing or the mode changing. The app can do them as Murmur's
-  does once the basics are in.
-- A separate Agents page: it is a filter on Jobs for now.
-- GPU sampling, p90s and a month range.
+- Guest hosts (#8). `Machine.id` is already designed for multiple machines.
+- Push notifications (for example, on job failure or mode change).
+- A separate Agents view (currently a filter on Jobs).

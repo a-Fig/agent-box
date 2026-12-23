@@ -57,6 +57,10 @@ jobs:
           # -w leaves out DWARF, about a quarter of a binary. govulncheck reads the symbol table, which stays.
           ldflags="-w -X $v.Tag=$TAG -X $v.Commit=$(git rev-parse HEAD) -X $v.Time=$(git log -1 --format=%cI HEAD) -X $v.Modified=false"
           mkdir dist
+          # Go's crypto from the v1.0.0 module, in its ordinary mode (go.mod's godebug). The newest
+          # one carries a 32 MB buffer that only FIPS mode uses, and Windows charges every running
+          # box.exe for it (docs/releasing.md).
+          export GOFIPS140=v1.0.0
           build() { # GOOS GOARCH OUT PKG [EXTRA_LDFLAGS]
             CGO_ENABLED=0 GOOS=$1 GOARCH=$2 go build -trimpath -ldflags "$ldflags ${5:-}" -o "dist/$3" "$4"
           }

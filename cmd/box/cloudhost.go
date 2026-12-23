@@ -345,6 +345,7 @@ func (c *cloudHost) probeStatus(ctx context.Context) (fleetCandidate, cloudProbe
 
 	cand.Reachable = true
 	cand.Mode = string(mode.Full)
+	cand.MaxTimeout = time.Duration(p.MaxTimeoutSec) * time.Second
 	room := max(0, p.MaxConcurrent-p.Running)
 	for _, name := range p.Sizes {
 		sz, ok := mode.LookupSize(name)
@@ -669,7 +670,7 @@ func (c *cloudHost) follow(ctx context.Context, pubID jobID, wait time.Duration,
 			}
 			r.Cost = c.makeCost(j)
 			r.State, r.Code = statePaused, exitPaused
-			return r, fmt.Errorf("lost job %s (reattach with: box job %s)", pubID.ID, pubID.ID)
+			return r, fmt.Errorf("%s lost job %s: it ended without an exit code, so run it again if you need its result", c.host.Name, pubID.ID)
 		}
 
 		if j.LogBytes > logOffset {
@@ -931,7 +932,7 @@ func (c *cloudHost) pullToDir(ctx context.Context, bareID, remote, local string)
 		return "", fmt.Errorf("can't use %q as a local file name", name)
 	}
 	if c.host.Mode == "" || c.host.Mode == cloudModeFunction {
-		return "", errors.New("function-mode cloud jobs keep no files; set mode: sandbox and keep_sec")
+		return "", fmt.Errorf("function-mode cloud jobs keep no files, so print what you need or run it on another host. The owner can have later jobs keep them, at about 3x the CPU and memory price: box hosts set %s --mode sandbox --keep 10m", c.host.Name)
 	}
 
 	local, err := filepath.Abs(local)

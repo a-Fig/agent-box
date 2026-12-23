@@ -67,39 +67,39 @@ type connField struct {
 }
 
 var (
-	priorityField = connField{Flag: "priority", Label: "Priority", Type: "number", About: "Higher goes first. box picks among the hosts with the highest priority that have room, and only then looks lower."}
-	roleField     = connField{Flag: "role", Label: "Role", Type: "choice", Default: "always-on", Choices: [][2]string{{"always-on", "Always on"}, {roleOverflow, "Overflow"}}, About: "An overflow host never takes a queued run. With no priority of its own it comes after always-on hosts and before cloud ones (priority -1, cloud -2); its priority decides its place like any host's."}
-	wakeField     = connField{Flag: "wake", Label: "Waker URL", Type: "text", About: "An overflow host's waker: the small daemon that answers for it while its runtime is off, so it shows as asleep."}
+	priorityField = connField{Flag: "priority", Label: "Priority", Type: "number", About: "Higher goes first. box picks among the highest-priority hosts with room before trying lower tiers."}
+	roleField     = connField{Flag: "role", Label: "Role", Type: "choice", Default: "always-on", Choices: [][2]string{{"always-on", "Always on"}, {roleOverflow, "Overflow"}}, About: "Overflow hosts never take queued runs. Without an explicit priority, they default to -1 (after always-on hosts at 0, before cloud hosts at -2)."}
+	wakeField     = connField{Flag: "wake", Label: "Waker URL", Type: "text", About: "An overflow host's waker daemon URL, so box sees it as asleep and wakes it on demand."}
 	modalFields   = []connField{
-		{Flag: "cap", Label: "Monthly cap (USD)", Type: "number", Default: "25", About: "At the cap the runner turns new runs away to your other hosts. Modal's Starter plan includes $30 of credit a month."},
-		{Flag: "mode", Label: "Mode", Type: "choice", Default: cloudModeFunction, Choices: [][2]string{{cloudModeFunction, "Function"}, {cloudModeSandbox, "Sandbox"}}, About: "Function bills Modal's 1x rate. Sandbox bills about 3x for CPU and memory, and keeps a job's files so box pull works."},
-		{Flag: "max-concurrent", Label: "Jobs at once", Type: "number", Default: "4", About: "The most jobs the runner runs at the same time, 1 to 100."},
-		{Flag: "max-timeout", Label: "Longest run", Type: "duration", Default: "1h", About: "A run asking for longer is turned away. Up to 24h, such as 30m or 2h."},
-		{Flag: "keep", Label: "Kept after a job", Type: "duration", Default: "5m", About: "In Sandbox mode, how long a job's sandbox stays for box pull. That time is billed too."},
+		{Flag: "cap", Label: "Monthly cap (USD)", Type: "number", Default: "25", About: "At the cap, the runner turns new runs away to your other hosts. Modal Starter includes $30/month in compute credit."},
+		{Flag: "mode", Label: "Mode", Type: "choice", Default: cloudModeFunction, Choices: [][2]string{{cloudModeFunction, "Function"}, {cloudModeSandbox, "Sandbox"}}, About: "Function bills Modal's 1x rate (no box pull). Sandbox bills ~3x for CPU and memory and keeps job files for box pull."},
+		{Flag: "max-concurrent", Label: "Jobs at once", Type: "number", Default: "4", About: "Maximum concurrent jobs on the runner (1 to 100)."},
+		{Flag: "max-timeout", Label: "Longest run", Type: "duration", Default: "1h", About: "Runs with a longer timeout go to another host or its queue (up to 24h, e.g. 30m or 2h)."},
+		{Flag: "keep", Label: "Kept after a job", Type: "duration", Default: "5m", About: "In Sandbox mode, how long a finished sandbox stays up for box pull (billed at the sandbox rate)."},
 	}
 )
 
 var connKinds = []connKind{
 	{
 		ID: "pc", Label: "PC", Removable: true,
-		About:   "A Windows PC that runs boxes in WSL, through Incus.",
-		Setup:   "Set the PC up with provision/ (docs/DESIGN.md), add it as an Incus remote, then add it to hosts.json.",
-		Options: []connField{withAbout(priorityField, " A priority in the host's own boxd.json wins over this one."), roleField, wakeField},
+		About:   "An Incus host (Windows PC in WSL or Linux server) that runs boxes.",
+		Setup:   "Set the host up with provision/ (docs/DESIGN.md), add it as an Incus remote, then add it to hosts.json.",
+		Options: []connField{withAbout(priorityField, " A priority set in the host's boxd.json overrides this value."), roleField, wakeField},
 	},
 	{
 		ID: hostKindModal, Label: "Modal", Removable: true, Connectable: true,
 		Working: "Connecting… the first deploy builds the runner's image, a few minutes",
-		About:   "Metered overflow: jobs run on Modal when every owned host is busy, asleep or in My PC.",
+		About:   "Metered overflow: jobs run on Modal when every owned host is busy, asleep, or in My PC.",
 		Setup:   "box setup modal --token-in -",
-		Cost:    fmt.Sprintf(modalCostText, 25.0, 5*time.Minute),
+		Cost:    fmt.Sprintf(modalCostText, "$25.00 a month", 5*time.Minute),
 		Connect: append([]connField{
-			{Flag: "name", Label: "Name", Type: "text", Default: "modal", About: "Its name in hosts.json and on the page."},
-			{Flag: "token-id", Label: "Token ID", Type: "secret", About: "A proxy-auth token from Modal's dashboard (Settings, Proxy Auth Tokens). It is written to a file only you can read, and never shown."},
+			{Flag: "name", Label: "Name", Type: "text", Default: "modal", About: "Its name in hosts.json and on the dashboard."},
+			{Flag: "token-id", Label: "Token ID", Type: "secret", About: "A proxy-auth token from Modal's dashboard (Settings, Proxy Auth Tokens). Saved locally to a token file and never shown again."},
 			{Flag: "token-secret", Label: "Token secret", Type: "secret"},
 		}, modalFields...),
 		Options: append(append([]connField{}, modalFields...),
-			withAbout(priorityField, " Cloud hosts start at -1, so the PCs go first."),
-			connField{Flag: "paused", Label: "Paused", Type: "switch", About: "A paused runner takes no new jobs; jobs already running go on."},
+			withAbout(priorityField, " Cloud hosts default to -2, so owned and overflow hosts go first."),
+			connField{Flag: "paused", Label: "Paused", Type: "switch", About: "A paused runner rejects new jobs; running jobs continue."},
 		),
 	},
 	{
@@ -867,7 +867,9 @@ func (a *App) connectionsCall(ctx context.Context) func(op, arg string) (any, er
 				if f.Type == "secret" {
 					stdin += strings.TrimSpace(req.Secrets[f.Flag]) + "\n"
 					secrets = true
-				} else if v := strings.TrimSpace(req.Values[f.Flag]); v != "" {
+				} else if v := strings.TrimSpace(req.Values[f.Flag]); v != "" && (f.Type != "choice" || v != f.Default) {
+					// The page fills a choice's default in by itself. It is the command's default too,
+					// and naming it would change a runner that is set up already.
 					args = append(args, "--"+f.Flag+"="+v)
 				}
 			}

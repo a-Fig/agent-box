@@ -124,24 +124,19 @@ laptop and agent reaches.
   - once it runs, the key's time is its real start, which `boxd` writes into the `.meta` as
     `startedAt`, next to `queuedAt`;
   - so the page gets `job-gone` for the waiting key, then `job` for the running one.
-- **Throwaways.** A queued job's end may go unread (a push, or a CLI follower that was
-  interrupted), so once that job ends and nothing else runs
-  there, `boxd` gives a throwaway it launched 30 minutes to live, as `box run` does since #23, so
-  `box pull` and the full log still work; the reaper deletes it then. A `box run` throwaway whose
-  end nobody read (#53) gets the same 30 minutes, and its room can be taken like any kept one: its
-  exit code and tail are in boxd's history, which `box job` gives once the box is gone (#90). A queued job that needs the room of kept throwaways (its own, or `box run`'s) gets
-  it once boxd has copied what their job wrote (`jobrun.FilesSaved`), or without a copy once the job ended 3 minutes ago or more (`jobrun.PullGrace`, so its agent can pull, #309): boxd deletes them first, soonest to expire first, as `box`'s claimGPU deletes an idle GPU
-  throwaway. Otherwise back-to-back queued jobs would wait 30 minutes each. After them come repo
-  boxes idle since their last job (one ended in boxd's history, none running or being started, the
-  idle expiry, no hold), the longest idle first, as `box`'s launch takes them (#187): a repo box is
-  a cache, and losing it costs that repo's next run a fresh checkout and a cold build cache. boxd
-  takes the fewest spare boxes that make room, or none. Before each delete attempt, boxd checks
-  that the selected box still has the same UID, is idle, and has no hold. The idle stop leaves a box
-  alone while it is being deleted for a queued job: a stop there refused the delete, and the job lost
-  its turn to one behind it (#644). Each deletion is a
-  history control `evict` (target the box, by the queued job), and `GET /api/queue/{job}` gives an
-  ended job whose box went that way `evicted`: the queued job's name. `box pull` and `box job` then
-  say the box was deleted for that job's room, instead of Incus's "Instance not found" (#143).
+- **Throwaways and eviction.**
+  - Once a queued job finishes and nothing else runs on its throwaway, `boxd` sets a 30-minute
+    expiry so `box pull` and full logs remain accessible (the same applies to unread `box run`
+    throwaways, #53; exit code and tail stay in `boxd`'s history once deleted, #90).
+  - When a queued job needs room, `boxd` evicts kept throwaways first (soonest-expiring first) once
+    their files are saved or their job was cancelled (`jobrun.FilesSaved`), or 3 minutes after job end (`jobrun.PullGrace`, #309).
+  - Next come idle repo boxes (longest-idle first, #187), skipping any box with an active/starting
+    job or manual hold. `boxd` evicts only the fewest boxes needed (or none), verifies UID, idle
+    state, and hold before each delete, and pauses idle cooling during eviction so a stop never
+    blocks the delete (#644).
+  - Each eviction is recorded as a history control (`evict`), and `GET /api/queue/{job}` sets
+    `evicted` to the winning job's name so `box pull` and `box job` explain why the box is gone
+    instead of showing Incus's "Instance not found" (#143).
 - `boxd` has no T3 access, so it doesn't push. The laptop's `box watch <job>` process (from the push
   design) follows the job while it is queued too, and sends the turn when it ends, or the nudge at 20
   minutes.
@@ -165,16 +160,11 @@ The types are in `internal/dash` (`QueueRequest`, `QueueReply`). Every POST need
   jobs queued in the bucket (cancelled and dropped ones too), and the queued jobs that started in it
   with their waits' median (p50) and 90th percentile (p90).
 
-## Order of work
+## Implementation layout
 
-It is built after the push design and `boxd`'s read side, both of which it depends on.
-1. `boxd`: the queue store, the scheduler, the starter and the API.
-2. `box`: queue on no room or pause, the snapshot upload, `box watch` following queued jobs, the
-   nudge, and `queue: false`. Built in `cmd/box/queue.go`. At first only `box_run` queued, since
-   only it could push; the CLI's `box run` queues since #93, following its own job.
-3. The page: the Queue section and its controls. Overview and Jobs show the line in order, with
-   each job's place, reason, agent, size, wait and why; a job past `QueueNudge` is marked "nudged".
-   **Move to front** and **Cancel** (which asks first) are on each one, and a waiting job's own page
-   says where it is in line. The `full` and `mypc` fixtures hold queued jobs, and the devserver
-   plays the queue. History counts queued jobs beside the runs turned away, with their waits at p50
-   and p90.
+1. **`boxd`:** queue store, scheduler, starter, and HTTP API.
+2. **`box` (`cmd/box/queue.go`):** queueing on no room or pause, snapshot upload, `box watch`
+   following queued jobs, 20-minute nudge, `--no-queue`/`queue: false`, and CLI `box run` queueing (#93).
+3. **Dashboard:** Queue section on Overview and Jobs with position, reason, agent, size, wait,
+   "nudged" badge, **Move to front**, and **Cancel**; waiting job detail page; `full`/`mypc`
+   fixtures; and History queue counts with p50/p90 waits.
