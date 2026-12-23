@@ -286,7 +286,8 @@ puts it back within a tick.
 ### GPU box
 
 Its parts passed on the PC on 2026-11-25 (nvidia-smi, PyTorch CUDA, one at a time, the stop in
-My PC, `box pull` from the stopped box), though not this checklist end to end. Start in Shared
+My PC, `box pull` from the stopped box), and two boxes at once with a third refused on 2026-12-23,
+though not this checklist end to end. Start in Shared
 or Full.
 
 ```powershell
@@ -327,7 +328,7 @@ Push-Location -LiteralPath $repo
 & $box run --reason "Live smoke test of agent-box (docs/testing.md)." --gpu -- 'nvidia-smi -l 5'   # press Ctrl-C after the first table; record the job ID
 & $box status                           # gpu: in use: job <id>; 1 more fits
 & $box run --reason "Live smoke test of agent-box (docs/testing.md)." --gpu -- 'nvidia-smi -l 5'   # the same again: a second box, beside the first
-& $box run --reason "Live smoke test of agent-box (docs/testing.md)." --gpu --no-queue -- true     # exit 75: the GPU boxes are in use (job <id>; job <id>)
+& $box run --reason "Live smoke test of agent-box (docs/testing.md)." --gpu --no-queue -- true     # exit 75: pc: GPU is in use
 if ($LASTEXITCODE -ne 75) { throw 'Expected exit 75 for a third GPU box' }
 Pop-Location
 ```
