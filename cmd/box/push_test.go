@@ -26,6 +26,16 @@ type fakePusher struct {
 	err   error
 	fails int // sends refused before they are taken, as while T3 is closed
 	tries int
+	asked int                  // how often Busy was asked
+	busy  func(asked int) bool // whether the thread is in a turn; nil: idle
+	mute  error                // Busy can't say
+}
+
+func (p *fakePusher) Busy(ctx context.Context, thread string) (bool, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.asked++
+	return p.busy != nil && p.busy(p.asked), p.mute
 }
 
 func (p *fakePusher) Send(ctx context.Context, thread, msg string) error {
@@ -776,6 +786,33 @@ func TestPauseProbeNoticesADeletedBox(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("the follow of a deleted box never ended")
+	}
+}
+
+// A paused job's message waits for an idle thread, like its end (#649).
+func TestPausedMessageWaitsForAnIdleThread(t *testing.T) {
+	f := &fakePC{t: t, insts: []instance{{Name: "my-repo", Status: "Frozen"}}, block: true}
+	e := newPushEnv(t, f, "thread-1")
+	e.a.PausePoll = time.Millisecond
+	const job = "my-repo.20261123-120000-0001"
+	hookJob(t, e.a, job, "thread-1", nil, false)
+	e.push.busy = func(asked int) bool {
+		if e.a.exists(job, ".paused") {
+			t.Error("marked paused while the thread was busy")
+		}
+		return asked < 3
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- e.a.Watch(ctx, job) }()
+	for e.push.count() == 0 && ctx.Err() == nil {
+		time.Sleep(time.Millisecond)
+	}
+	cancel()
+	<-done
+	if e.push.count() != 1 || !strings.Contains(e.push.sent[0].msg, "paused: the PC's owner took the PC back") || e.push.asked != 3 {
+		t.Fatalf("asked %d times, sent %+v", e.push.asked, e.push.sent)
 	}
 }
 

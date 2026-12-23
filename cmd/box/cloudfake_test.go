@@ -1353,9 +1353,8 @@ func TestCloudMCPBoxRunLongJobSpawnsWatcherAndDeliversCostNotice(t *testing.T) {
 		t.Fatalf("pusher sent %d messages, want 1", pusher.count())
 	}
 	notice := pusher.sent[0].msg
-	wantCost := "cloud · ~$0.01 · $21.88 of $25.00 cap left"
 	if !strings.Contains(notice, "box: job "+jobID+" on cloud ended, exit 0") ||
-		!strings.Contains(notice, wantCost) ||
+		strings.Contains(notice, "cap left") || // box_job has the spend
 		!strings.Contains(notice, "source ") ||
 		strings.Contains(notice, "box_pull") {
 		t.Fatalf("completion notice = %q", notice)
@@ -1378,7 +1377,7 @@ func TestCloudMCPBoxRunLongJobSpawnsWatcherAndDeliversCostNotice(t *testing.T) {
 	}
 	var hookOut bytes.Buffer
 	a.Hook(strings.NewReader(`{"session_id":"s1"}`), &hookOut)
-	if !strings.Contains(hookOut.String(), wantCost) || !a.exists(jobID, ".notified") {
+	if !strings.Contains(hookOut.String(), jobID+" on cloud ended, exit 0") || !a.exists(jobID, ".notified") {
 		t.Fatalf("Hook output = %q, notified=%v", hookOut.String(), a.exists(jobID, ".notified"))
 	}
 
@@ -1411,7 +1410,7 @@ func TestCloudMCPBoxRunLongJobSpawnsWatcherAndDeliversCostNotice(t *testing.T) {
 	if jobRes["isError"] != false || jobData["state"] != stateDone || jobData["exitCode"] != 0.0 || jobData["cost"] == nil {
 		t.Fatalf("box_job follow-up = %+v", jobRes)
 	}
-	if text := jobRes["content"].([]map[string]any)[0]["text"].(string); !strings.Contains(text, wantCost) {
+	if text := jobRes["content"].([]map[string]any)[0]["text"].(string); !strings.Contains(text, "cloud · ~$0.01 · $21.88 of $25.00 cap left") {
 		t.Fatalf("box_job text missing cost line:\n%s", text)
 	}
 }
@@ -1481,11 +1480,15 @@ func TestCloudCostLineAndStructuredCost(t *testing.T) {
 		}
 	}
 
-	// Verify sandbox notice text includes sandbox box_pull guidance + cost line.
+	// A sandbox notice has the box_pull guidance, and the cost only once it nears the cap.
 	rec := jobRecord{Job: "h1~j", Host: &jobLocator{Name: "cloud", Kind: "modal", Mode: "sandbox"}}
 	end := jobEnd{Code: 0, Cost: &cloudCost{Host: "cloud", Kind: "modal", USD: 0.012, MonthUSD: 3.12, CapUSD: 25, WarnAt: 0.75}}
-	if msg := endMessage(rec, end); !strings.Contains(msg, "box_pull while the sandbox is kept") || !strings.Contains(msg, "cloud · ~$0.01 · $21.88 of $25.00 cap left") {
+	if msg := endMessage(rec, end); !strings.Contains(msg, "box_pull while the sandbox is kept") || strings.Contains(msg, "cap left") {
 		t.Fatalf("sandbox endMessage = %q", msg)
+	}
+	end.Cost.MonthUSD = 20.5
+	if msg := endMessage(rec, end); !strings.Contains(msg, "warning: cloud · ~$0.01 · $4.50 of $25.00 cap left") {
+		t.Fatalf("sandbox endMessage near the cap = %q", msg)
 	}
 
 	// Verify Incus MCP box_run omits structured cost while cloud MCP box_run includes it,

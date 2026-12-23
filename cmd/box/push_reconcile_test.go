@@ -22,6 +22,8 @@ import (
 
 type reconcilePusher func(context.Context, string, string) error
 
+func (p reconcilePusher) Busy(context.Context, string) (bool, error) { return false, nil }
+
 func (p reconcilePusher) Send(ctx context.Context, thread, msg string) error {
 	return p(ctx, thread, msg)
 }
@@ -267,7 +269,7 @@ func TestWatchRecordsProfileAndKeepsAnOldUndeliveredResult(t *testing.T) {
 		t.Fatalf("saved record = %+v, %v", rec, err)
 	}
 	cli := t3CLI{baseDir: rec.T3BaseDir}
-	if got := cli.sendArgs(rec.Thread); !slices.Equal(got, []string{"thread", "send", "--base-dir", profile, "origin", "-"}) {
+	if got := cli.threadArgs("send", rec.Thread, "-"); !slices.Equal(got, []string{"thread", "send", "--base-dir", profile, "origin", "-"}) {
 		t.Fatalf("send args = %q", got)
 	}
 	a.recordEnd(testBareJobID, jobEnd{Code: 7})
@@ -376,8 +378,8 @@ func TestBareCompletionNoticeUsesSavedWatchTarget(t *testing.T) {
 				t.Fatalf("Watch = %v, notices = %d", err, pusher.count())
 			}
 			msg := pusher.sent[0].msg
-			if !strings.Contains(msg, "exit 7") || !strings.Contains(msg, "current output") || !strings.Contains(msg, sourceLine(source)) ||
-				strings.Contains(msg, "foreign output") || strings.Contains(msg, sourceLine(foreign)) {
+			if !strings.Contains(msg, "exit 7") || !strings.Contains(msg, "current output") || !strings.Contains(msg, shortSource(source)) ||
+				strings.Contains(msg, "foreign output") || strings.Contains(msg, shortSource(foreign)) {
 				t.Fatalf("wrong completion notice: %q", msg)
 			}
 		})
