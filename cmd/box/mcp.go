@@ -198,7 +198,7 @@ func serveMCP(ctx context.Context, a *App, in io.Reader, out io.Writer) error {
 	var client clientInfo // from initialize; read and written only in this loop
 	call := mcpCaller(a, a.MCPExe)
 	sc := bufio.NewScanner(in)
-	sc.Buffer(make([]byte, 1<<20), 16<<20)
+	sc.Buffer(make([]byte, 64<<10), 16<<20) // it grows to a long line
 	for sc.Scan() {
 		line := strings.TrimSpace(sc.Text())
 		if line == "" {

@@ -1,0 +1,344 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/json"
+	"encoding/pem"
+	"fmt"
+	"io"
+	"math/big"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/coder/websocket"
+)
+
+// fakeIncusAPI is an Incus server with one box, b1, that runs a "script" by its name.
+type fakeIncusAPI struct {
+	mu      sync.Mutex
+	config  map[string]string
+	etag    int
+	racing  bool // another write lands between the read and the write
+	conns   map[string]*websocket.Conn
+	joined  chan struct{} // closed once the four websockets are up
+	script  string
+	killed  chan struct{}
+	queries []string
+}
+
+func (f *fakeIncusAPI) answer(w http.ResponseWriter, status int, meta any, msg string) {
+	w.WriteHeader(status)
+	json.NewEncoder(w).Encode(map[string]any{"error": msg, "error_code": status, "metadata": meta})
+}
+
+func (f *fakeIncusAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	f.queries = append(f.queries, r.Method+" "+r.URL.RequestURI())
+	f.mu.Unlock()
+	box := map[string]any{"name": "b1", "status": "Running", "config": f.config}
+	switch p := r.URL.Path; {
+	case len(r.TLS.PeerCertificates) == 0:
+		f.answer(w, 403, nil, "not authorized")
+	case p == "/1.0/instances":
+		f.answer(w, 200, []any{box}, "")
+	case p == "/1.0/projects/agents":
+		f.answer(w, 200, map[string]any{"config": map[string]string{"user.agent-box.mode": "full"}}, "")
+	case p == "/1.0/instances/b1" && r.Method == "GET":
+		w.Header().Set("ETag", fmt.Sprint(f.etag))
+		if f.racing {
+			f.etag++
+		}
+		f.answer(w, 200, box, "")
+	case p == "/1.0/instances/b1" && r.Method == "PATCH":
+		if r.Header.Get("If-Match") != fmt.Sprint(f.etag) {
+			f.answer(w, 412, nil, "ETag doesn't match: 1 vs 2")
+			return
+		}
+		var body struct{ Config map[string]string }
+		json.NewDecoder(r.Body).Decode(&body)
+		for k, v := range body.Config {
+			f.config[k] = v
+		}
+		f.answer(w, 200, nil, "")
+	case p == "/1.0/instances/b1/files":
+		switch r.URL.Query().Get("path") {
+		case "/work/a b":
+			w.Header().Set("X-Incus-Type", "file")
+			io.WriteString(w, "contents")
+		case "/work/link":
+			w.Header().Set("X-Incus-Type", "symlink")
+			io.WriteString(w, "/work/a b")
+		default:
+			f.answer(w, 404, nil, "Not Found")
+		}
+	case p == "/1.0/instances/b1/exec":
+		var body struct{ Command []string }
+		json.NewDecoder(r.Body).Decode(&body)
+		f.mu.Lock()
+		f.script, f.conns, f.joined, f.killed = body.Command[len(body.Command)-1], map[string]*websocket.Conn{}, make(chan struct{}), make(chan struct{})
+		f.mu.Unlock()
+		f.answer(w, 202, map[string]any{"id": "op1", "metadata": map[string]any{
+			"fds": map[string]string{"0": "s0", "1": "s1", "2": "s2", "control": "sc"}}}, "")
+	case p == "/1.0/operations/op1/websocket":
+		c, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		f.mu.Lock()
+		if f.conns[r.URL.Query().Get("secret")] = c; len(f.conns) == 4 {
+			close(f.joined)
+		}
+		killed := f.killed // this exec's: the next one may have begun when this connection ends
+		f.mu.Unlock()
+		if r.URL.Query().Get("secret") == "sc" { // gone when the client is
+			c.Reader(context.Background())
+			close(killed)
+		}
+	case p == "/1.0/operations/op1/wait":
+		f.mu.Lock()
+		script, conns, joined, killed := f.script, f.conns, f.joined, f.killed
+		f.mu.Unlock()
+		<-joined
+		ctx := context.Background()
+		op := map[string]any{"status_code": 200, "metadata": map[string]any{"return": 0}}
+		switch script {
+		case "fail":
+			conns["s1"].Write(ctx, websocket.MessageBinary, []byte("out\n"))
+			conns["s1"].Write(ctx, websocket.MessageBinary, bytes.Repeat([]byte("x"), 200<<10))
+			conns["s2"].Write(ctx, websocket.MessageBinary, []byte("err\n"))
+			op["metadata"] = map[string]any{"return": 7}
+		case "nocommand":
+			op["metadata"], op["err"] = map[string]any{"return": 127}, "Command not found"
+		case "hang":
+			conns["s1"].Write(ctx, websocket.MessageBinary, []byte("started"))
+			<-killed
+			return
+		}
+		for _, s := range []string{"s1", "s2"} {
+			conns[s].Write(ctx, websocket.MessageText, nil)
+		}
+		f.answer(w, 200, op, "")
+	default:
+		f.answer(w, 404, nil, `Failed to fetch instance "x" in project "agents": Instance not found`)
+	}
+}
+
+// cliRunner stands in for the incus command: it knows the remotes, and records the rest.
+type cliRunner struct {
+	remotes string
+	calls   []string
+}
+
+func (c *cliRunner) Run(_ context.Context, cmd Cmd) (Result, error) {
+	args := strings.Join(cmd.Args[min(2, len(cmd.Args)):], " ")
+	c.calls = append(c.calls, args)
+	if args == "remote list --format json" {
+		return Result{Stdout: c.remotes}, nil
+	}
+	return Result{Stdout: "from the cli"}, nil
+}
+
+func apiRunner(t *testing.T) (*incusRunner, *fakeIncusAPI, *cliRunner) {
+	f := &fakeIncusAPI{config: map[string]string{"user.expires": "soon"}, etag: 1}
+	srv := httptest.NewUnstartedServer(f)
+	srv.TLS = &tls.Config{ClientAuth: tls.RequestClientCert}
+	srv.StartTLS()
+	t.Cleanup(srv.Close)
+	conf := t.TempDir()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{SerialNumber: big.NewInt(1), NotAfter: time.Now().Add(time.Hour)}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, key.Public(), key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kb, _ := x509.MarshalPKCS8PrivateKey(key)
+	put := func(name, kind string, b []byte) {
+		p := filepath.Join(conf, name)
+		os.MkdirAll(filepath.Dir(p), 0o755)
+		if err := os.WriteFile(p, pem.EncodeToMemory(&pem.Block{Type: kind, Bytes: b}), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put("client.crt", "CERTIFICATE", der)
+	put("client.key", "PRIVATE KEY", kb)
+	put("servercerts/pc.crt", "CERTIFICATE", srv.Certificate().Raw)
+	put("servercerts/other.crt", "CERTIFICATE", der)
+	os.WriteFile(filepath.Join(conf, "config.yml"), []byte("remotes: {}"), 0o600)
+	tlsRemote := fmt.Sprintf(`{"Addrs":[%q],"AuthType":"tls","Protocol":"incus"}`, srv.URL)
+	cli := &cliRunner{remotes: fmt.Sprintf(`{"pc":%s,"other":%s,"images":{"Addrs":["https://images.example"],"Protocol":"simplestreams","Public":true}}`, tlsRemote, tlsRemote)}
+	return &incusRunner{next: cli, conf: conf, cache: filepath.Join(conf, "kept.json")}, f, cli
+}
+
+func incusArgs(args ...string) Cmd {
+	return Cmd{Name: "incus", Args: append([]string{"--project", "agents"}, args...)}
+}
+
+func TestIncusRunnerAnswersAsTheCommand(t *testing.T) {
+	r, f, cli := apiRunner(t)
+	for _, c := range []struct {
+		args []string
+		want Result
+	}{
+		{[]string{"config", "get", "pc:b1", "user.expires"}, Result{Stdout: "soon\n"}},
+		{[]string{"config", "get", "pc:b1", "user.none"}, Result{Stdout: "\n"}},
+		{[]string{"config", "get", "pc:gone", "k"}, Result{Code: 1, Stderr: "Error: Failed to fetch instance \"x\" in project \"agents\": Instance not found\n"}},
+		{[]string{"config", "set", "pc:b1", "user.expires=later", "user.a=b=c"}, Result{}},
+		{[]string{"project", "get", "pc:agents", "user.agent-box.mode"}, Result{Stdout: "full\n"}},
+		{[]string{"list", "pc:", "^gone$", "--format", "json"}, Result{Stdout: "[]"}},
+		{[]string{"file", "pull", "pc:b1/work/a b", "-"}, Result{Stdout: "contents"}},
+		{[]string{"file", "pull", "pc:b1/work/none", "-"}, Result{Code: 1, Stderr: "Error: file does not exist\n"}},
+		{[]string{"exec", "pc:b1", "--", "bash", "-c", "fail"}, Result{Code: 7, Stdout: "out\n" + strings.Repeat("x", 200<<10), Stderr: "err\n"}},
+		{[]string{"exec", "pc:b1", "--", "nocommand"}, Result{Code: 127, Stderr: "Error: Command not found\n"}},
+	} {
+		if res, err := r.Run(context.Background(), incusArgs(c.args...)); err != nil || res != c.want {
+			t.Errorf("%v: %+v, %v; want %+v", c.args, res, err, c.want)
+		}
+	}
+	if f.config["user.expires"] != "later" || f.config["user.a"] != "b=c" {
+		t.Errorf("config set wrote %v", f.config)
+	}
+	for _, args := range [][]string{{"list", "pc:", "--format", "json"}, {"list", "pc:", "^b1$", "--format", "json"}} {
+		res, err := r.Run(context.Background(), incusArgs(args...))
+		var insts []instance
+		if json.Unmarshal([]byte(res.Stdout), &insts); err != nil || len(insts) != 1 || insts[0].Status != "Running" {
+			t.Errorf("%v: %+v, %v", args, res, err)
+		}
+	}
+	f.racing = true
+	if res, _ := r.Run(context.Background(), incusArgs("config", "set", "pc:b1", "k=v")); res.Code != 1 || !strings.Contains(res.Stderr, "ETag doesn't match") {
+		t.Errorf("a lost write race: %+v", res)
+	}
+	if len(cli.calls) != 1 {
+		t.Errorf("the incus command ran %q, want the remote list alone", cli.calls)
+	}
+}
+
+func TestIncusRunnerLeavesTheRestToTheCommand(t *testing.T) {
+	r, _, cli := apiRunner(t)
+	for _, args := range [][]string{
+		{"launch", "pc:agent-base", "pc:b2"},
+		{"delete", "pc:b1", "--force"},
+		{"list", "pc:", "b1", "--format", "json"},
+		{"file", "pull", "-r", "pc:b1/work", "dir"},
+		{"file", "pull", "pc:b1/work/link", "-"},
+		{"config", "get", "images:b1", "k"},
+		{"config", "get", "nowhere:b1", "k"},
+	} {
+		if res, err := r.Run(context.Background(), incusArgs(args...)); err != nil || res.Stdout != "from the cli" {
+			t.Errorf("%v: %+v, %v", args, res, err)
+		}
+	}
+	c := incusArgs("config", "get", "pc:b1", "k")
+	c.Stdin = strings.NewReader("x")
+	if res, _ := r.Run(context.Background(), c); res.Stdout != "from the cli" {
+		t.Errorf("a command with stdin: %+v", res)
+	}
+	// The remotes are kept for the next process, until config.yml changes.
+	n := len(cli.calls)
+	again := &incusRunner{next: cli, conf: r.conf, cache: r.cache}
+	if res, _ := again.Run(context.Background(), incusArgs("remote", "list", "--format", "json")); res.Stdout != cli.remotes || len(cli.calls) != n {
+		t.Errorf("a second process asked again: %q", cli.calls[n:])
+	}
+	os.WriteFile(filepath.Join(r.conf, "config.yml"), []byte("remotes: {pc: }"), 0o600)
+	if r.Run(context.Background(), incusArgs("remote", "list", "--format", "json")); len(cli.calls) != n+1 {
+		t.Error("a changed config.yml was not read again")
+	}
+}
+
+func TestIncusRunnerRefusesAnotherCertificate(t *testing.T) {
+	r, f, _ := apiRunner(t)
+	res, err := r.Run(context.Background(), incusArgs("config", "get", "other:b1", "k"))
+	if err != nil || res.Code != 1 || !strings.Contains(res.Stderr, "certificate isn't the one kept") || len(f.queries) != 0 {
+		t.Fatalf("%+v, %v; the server saw %q", res, err, f.queries)
+	}
+}
+
+func TestIncusRunnerCancelEndsTheCommand(t *testing.T) {
+	r, f, _ := apiRunner(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	started := make(chan struct{})
+	c := incusArgs("exec", "pc:b1", "--", "bash", "-c", "hang")
+	c.Stdout = writerFunc(func(p []byte) (int, error) { close(started); return len(p), nil })
+	go func() { <-started; cancel() }()
+	if _, err := r.Run(ctx, c); err != context.Canceled {
+		t.Fatalf("err %v", err)
+	}
+	select {
+	case <-f.killed:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the command's websockets stayed open, so Incus would leave it running")
+	}
+}
+
+type writerFunc func([]byte) (int, error)
+
+func (f writerFunc) Write(p []byte) (int, error) { return f(p) }
+
+// TestIncusRunnerLive compares every answer with the incus command's, on a running box:
+// BOX_LIVE_INCUS=pc:<box>. The box is only read, but for a key set and emptied (docs/testing.md).
+func TestIncusRunnerLive(t *testing.T) {
+	target := os.Getenv("BOX_LIVE_INCUS")
+	if target == "" {
+		t.Skip("BOX_LIVE_INCUS isn't set")
+	}
+	remote, _, _ := strings.Cut(target, ":")
+	cli, api := Runner(execRunner{}), newIncusRunner(refuse{t})
+	list, err := cli.Run(context.Background(), incusArgs("remote", "list", "--format", "json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fi, _ := os.Stat(filepath.Join(api.conf, "config.yml"))
+	api.stamp, api.list, api.hosts = fmt.Sprintf("%s %d %d", api.conf, fi.ModTime().UnixNano(), fi.Size()), list.Stdout, map[string]*incusHost{}
+	for _, args := range [][]string{
+		{"config", "get", target, "user.expires"}, {"config", "get", target, "user.none"}, {"config", "get", remote + ":nope", "k"},
+		{"config", "set", target, "user.box.livetest=x"}, {"config", "get", target, "user.box.livetest"},
+		{"config", "set", target, "user.box.livetest="}, {"config", "get", target, "user.box.livetest"},
+		{"project", "get", remote + ":agents", "user.agent-box.mode"},
+		{"file", "pull", target + "/etc/hostname", "-"}, {"file", "pull", target + "/nope", "-"}, {"file", "pull", remote + ":nope/x", "-"},
+		{"exec", target, "--", "bash", "-c", "id; pwd; echo $HOME $PATH $LANG; cat; echo e >&2; exit 7"},
+		{"exec", target, "--", "bash", "-c", "sleep 60 & head -c 3000000 /dev/zero | tr '\\0' x; kill -9 $$"},
+		{"exec", target, "--", "nosuchcommand"}, {"exec", remote + ":nope", "--", "true"},
+	} {
+		began := time.Now()
+		want, _ := cli.Run(context.Background(), incusArgs(args...))
+		cliTook := time.Since(began)
+		began = time.Now()
+		got, err := api.Run(context.Background(), incusArgs(args...))
+		t.Logf("%v: incus %v, box %v", args, cliTook.Round(time.Millisecond), time.Since(began).Round(time.Millisecond))
+		if err != nil || got != want {
+			t.Errorf("%v:\n got %.300q %.300q %d %v\nwant %.300q %.300q %d", args, got.Stdout, got.Stderr, got.Code, err, want.Stdout, want.Stderr, want.Code)
+		}
+	}
+	// A cancelled exec ends its command on the box.
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	api.Run(ctx, incusArgs("exec", target, "--", "bash", "-c", "sleep 98765; true"))
+	time.Sleep(2 * time.Second)
+	left, _ := cli.Run(context.Background(), incusArgs("exec", target, "--", "bash", "-c", "ps -eo args | grep '^bash -c sleep 98765' || true"))
+	if left.Stdout != "" {
+		t.Errorf("a cancelled exec left %q running", left.Stdout)
+	}
+}
+
+// refuse fails a test whose command reached the incus command.
+type refuse struct{ t *testing.T }
+
+func (r refuse) Run(_ context.Context, c Cmd) (Result, error) {
+	r.t.Errorf("%v went to the incus command", c.Args)
+	return Result{}, nil
+}

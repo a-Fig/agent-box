@@ -1,0 +1,477 @@
+package main
+
+// box used to start incus for every question it asks a host. On a laptop that was 113 incus.exe a
+// minute, each about 28 MB with its console host, most of them the look every follow takes every
+// 5 seconds, and one more held open for each followed job (2026-12-22). incusRunner answers those
+// commands itself over Incus's REST API, on connections it keeps, with the remotes and client
+// certificate the incus command already set up. Whatever it doesn't know goes to the incus command:
+// launch, delete, start, file push and recursive pulls run seldom and do more than one call.
+
+import (
+	"bytes"
+	"context"
+	"crypto/tls"
+	"encoding/json"
+	"encoding/pem"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/coder/websocket"
+)
+
+// incusRunner is a Runner that answers the common incus commands in process. What it returns is
+// what the command would: the same output, the same "Error: ..." on stderr, and code 1 for one.
+type incusRunner struct {
+	next  Runner
+	conf  string // the incus command's config directory
+	cache string // file that keeps `incus remote list` between processes; "" keeps none
+
+	mu    sync.Mutex
+	stamp string // of the config.yml that list and hosts are from
+	list  string // `incus remote list --format json`
+	hosts map[string]*incusHost
+}
+
+// incusHost is one remote's API.
+type incusHost struct {
+	addr   string
+	client *http.Client
+}
+
+func newIncusRunner(next Runner) *incusRunner {
+	conf := os.Getenv("INCUS_CONF")
+	if conf == "" {
+		if d, err := os.UserConfigDir(); err == nil {
+			conf = filepath.Join(d, "incus")
+		}
+	}
+	return &incusRunner{next: next, conf: conf, cache: filepath.Join(filepath.Dir(defaultStateDir()), "incus-remotes.json")}
+}
+
+func (r *incusRunner) Run(ctx context.Context, c Cmd) (Result, error) {
+	if c.Name != "incus" || c.Stdin != nil || len(c.Args) < 4 || c.Args[0] != "--project" {
+		return r.next.Run(ctx, c)
+	}
+	project, args := c.Args[1], c.Args[2:]
+	if strings.Join(args, " ") == "remote list --format json" {
+		return r.remoteList(ctx, c)
+	}
+	call, remote := incusCall(project, args)
+	if call == nil {
+		return r.next.Run(ctx, c)
+	}
+	h := r.host(ctx, project, remote)
+	if h == nil {
+		return r.next.Run(ctx, c)
+	}
+	var out, errb bytes.Buffer
+	stdout, stderr := io.Writer(&out), io.Writer(&errb)
+	if c.Stdout != nil {
+		stdout = c.Stdout
+	}
+	if c.Stderr != nil {
+		stderr = c.Stderr
+	}
+	code, err := call(ctx, h, stdout, stderr)
+	if errors.Is(err, errUseCLI) {
+		return r.next.Run(ctx, c)
+	}
+	if err != nil && ctx.Err() == nil {
+		fmt.Fprintf(stderr, "Error: %v\n", err)
+		code = max(code, 1)
+	}
+	return Result{Stdout: out.String(), Stderr: errb.String(), Code: code}, ctx.Err()
+}
+
+// errUseCLI is a call that turned out to need the incus command. Nothing was written yet.
+var errUseCLI = errors.New("needs the incus command")
+
+// incusFunc makes one command's API calls. Like exec's, its code can be nonzero without an error.
+type incusFunc func(ctx context.Context, h *incusHost, stdout, stderr io.Writer) (int, error)
+
+// incusCall is the API call for an incus command and the remote it names, or nil for a command
+// that is the incus command's.
+func incusCall(project string, args []string) (incusFunc, string) {
+	in := "?project=" + url.QueryEscape(project)
+	// raw prints an answer's metadata, as --format json does.
+	raw := func(path string) incusFunc {
+		return func(ctx context.Context, h *incusHost, stdout, _ io.Writer) (int, error) {
+			b, _, err := h.do(ctx, "GET", path, nil, "")
+			if err == nil {
+				stdout.Write(b)
+			}
+			return 0, err
+		}
+	}
+	configKey := func(path, key string) incusFunc {
+		return func(ctx context.Context, h *incusHost, stdout, _ io.Writer) (int, error) {
+			b, _, err := h.do(ctx, "GET", path, nil, "")
+			var v struct {
+				Config map[string]string `json:"config"`
+			}
+			if err == nil {
+				err = json.Unmarshal(b, &v)
+			}
+			if err == nil {
+				fmt.Fprintln(stdout, v.Config[key])
+			}
+			return 0, err
+		}
+	}
+	jsonOut := len(args) > 2 && strings.Join(args[len(args)-2:], " ") == "--format json"
+	target := func(i int) (remote, name string) {
+		remote, name, _ = strings.Cut(args[i], ":")
+		return remote, name
+	}
+	switch {
+	case args[0] == "list" && jsonOut && len(args) == 4:
+		remote, name := target(1)
+		if name != "" {
+			return nil, ""
+		}
+		return raw("/1.0/instances" + in + "&recursion=2"), remote
+	case args[0] == "list" && jsonOut && len(args) == 5: // one box: ^name$ (App.listBox)
+		remote, _ := target(1)
+		name := strings.TrimSuffix(strings.TrimPrefix(args[2], "^"), "$")
+		if "^"+name+"$" != args[2] || !validBox.MatchString(name) {
+			return nil, ""
+		}
+		return func(ctx context.Context, h *incusHost, stdout, _ io.Writer) (int, error) {
+			b, _, err := h.do(ctx, "GET", "/1.0/instances/"+name+in+"&recursion=1", nil, "")
+			if isGoneAPI(err) {
+				fmt.Fprint(stdout, "[]")
+				return 0, nil
+			}
+			if err == nil {
+				fmt.Fprintf(stdout, "[%s]", b)
+			}
+			return 0, err
+		}, remote
+	case args[0] == "project" && len(args) == 4 && args[1] == "get":
+		remote, name := target(2)
+		return configKey("/1.0/projects/"+url.PathEscape(name), args[3]), remote
+	case args[0] == "project" && len(args) == 5 && args[1] == "info" && jsonOut:
+		remote, name := target(2)
+		return raw("/1.0/projects/" + url.PathEscape(name) + "/state"), remote
+	case args[0] == "project" && len(args) == 5 && args[1] == "list" && jsonOut:
+		remote, _ := target(2)
+		return raw("/1.0/projects?recursion=1"), remote
+	case args[0] == "config" && len(args) == 4 && args[1] == "get":
+		remote, name := target(2)
+		return configKey("/1.0/instances/"+url.PathEscape(name)+in, args[3]), remote
+	case args[0] == "config" && len(args) > 3 && args[1] == "set":
+		remote, name := target(2)
+		set := map[string]string{}
+		for _, kv := range args[3:] {
+			k, v, ok := strings.Cut(kv, "=")
+			if !ok || strings.HasPrefix(k, "-") {
+				return nil, ""
+			}
+			set[k] = v
+		}
+		return setConfig("/1.0/instances/"+url.PathEscape(name)+in, set), remote
+	case args[0] == "exec" && len(args) > 3 && args[2] == "--":
+		remote, name := target(1)
+		return execIn("/1.0/instances/"+url.PathEscape(name)+"/exec"+in, args[3:]), remote
+	case args[0] == "file" && len(args) == 4 && args[1] == "pull" && args[3] == "-":
+		remote, rest := target(2)
+		name, path, _ := strings.Cut(rest, "/")
+		return readFile("/1.0/instances/" + url.PathEscape(name) + "/files" + in + "&path=" + url.QueryEscape("/"+path)), remote
+	}
+	return nil, ""
+}
+
+// setConfig merges set into an instance's config under the ETag it was read with, so a write that
+// lost a race says "ETag doesn't match", which jobrun.RetryETag tries again.
+func setConfig(path string, set map[string]string) incusFunc {
+	return func(ctx context.Context, h *incusHost, _, _ io.Writer) (int, error) {
+		_, etag, err := h.do(ctx, "GET", path, nil, "")
+		if err != nil {
+			return 0, err
+		}
+		_, _, err = h.do(ctx, "PATCH", path, map[string]any{"config": set}, etag)
+		return 0, err
+	}
+}
+
+// readFile prints one file of an instance, running or not.
+func readFile(path string) incusFunc {
+	return func(ctx context.Context, h *incusHost, stdout, _ io.Writer) (int, error) {
+		req, err := http.NewRequestWithContext(ctx, "GET", h.addr+path, nil)
+		if err != nil {
+			return 0, err
+		}
+		resp, err := h.client.Do(req)
+		if err != nil {
+			return 0, err
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			_, _, err := envelope(resp)
+			if resp.StatusCode == http.StatusNotFound && !isGoneAPI(err) {
+				err = errors.New("file does not exist") // as the incus command says it (checkFileOwner)
+			}
+			return 0, err
+		}
+		if resp.Header.Get("X-Incus-Type") != "file" {
+			return 0, errUseCLI // a link, which the incus command follows, or a directory
+		}
+		_, err = io.Copy(stdout, resp.Body)
+		return 0, err
+	}
+}
+
+// execIn runs command in an instance and streams its output. Incus carries each of the command's
+// streams on a websocket and kills the command when they close, so a cancelled ctx ends it.
+func execIn(path string, command []string) incusFunc {
+	return func(ctx context.Context, h *incusHost, stdout, stderr io.Writer) (int, error) {
+		ctx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		b, _, err := h.do(ctx, "POST", path, map[string]any{
+			"command": command, "wait-for-websocket": true, "interactive": false,
+			"environment": map[string]string{"TERM": env("TERM", "dumb")},
+		}, "")
+		var op struct {
+			ID       string `json:"id"`
+			Metadata struct {
+				FDs map[string]string `json:"fds"`
+			} `json:"metadata"`
+		}
+		if err == nil {
+			err = json.Unmarshal(b, &op)
+		}
+		if err != nil {
+			return 0, err
+		}
+		// All at once: each is a connection of its own, and Incus gives them 5 seconds.
+		conns := map[string]*websocket.Conn{}
+		var mu sync.Mutex
+		var wg sync.WaitGroup
+		for _, fd := range []string{"0", "1", "2", "control"} {
+			wg.Go(func() {
+				conn, _, derr := websocket.Dial(ctx, h.addr+"/1.0/operations/"+op.ID+"/websocket?secret="+url.QueryEscape(op.Metadata.FDs[fd]),
+					&websocket.DialOptions{HTTPClient: h.client})
+				mu.Lock()
+				defer mu.Unlock()
+				if derr != nil {
+					err = derr
+					cancel()
+					return
+				}
+				conn.SetReadLimit(-1)
+				conns[fd] = conn
+			})
+		}
+		wg.Wait()
+		defer func() {
+			for _, c := range conns {
+				c.CloseNow()
+			}
+		}()
+		if err != nil {
+			return 0, err
+		}
+		// Reading is also what answers the pings Incus sends on the two nothing is read from.
+		conns["0"].CloseRead(ctx)
+		conns["control"].CloseRead(ctx)
+		conns["0"].Write(ctx, websocket.MessageText, nil) // stdin's end
+		wg.Go(func() { copyStream(ctx, stdout, conns["1"]) })
+		wg.Go(func() { copyStream(ctx, stderr, conns["2"]) })
+		b, _, err = h.do(ctx, "GET", "/1.0/operations/"+op.ID+"/wait?timeout=-1", nil, "")
+		if err != nil {
+			cancel()
+			wg.Wait()
+			return 0, err
+		}
+		wg.Wait()
+		var end struct {
+			Err      string `json:"err"`
+			Metadata struct {
+				Return *int `json:"return"`
+			} `json:"metadata"`
+		}
+		if err := json.Unmarshal(b, &end); err != nil {
+			return 0, err
+		}
+		code := 1
+		if end.Metadata.Return != nil {
+			code = *end.Metadata.Return
+		}
+		if end.Err != "" {
+			err = errors.New(end.Err)
+		}
+		return code, err
+	}
+}
+
+// copyStream copies one of a command's streams until its end, which Incus marks with a text message.
+func copyStream(ctx context.Context, w io.Writer, conn *websocket.Conn) {
+	for {
+		kind, r, err := conn.Reader(ctx)
+		if err != nil || kind == websocket.MessageText {
+			return
+		}
+		if _, err := io.Copy(w, r); err != nil {
+			return
+		}
+	}
+}
+
+// apiError is an answer that is an error, in Incus's words.
+type apiError struct {
+	status int
+	msg    string
+}
+
+func (e *apiError) Error() string { return e.msg }
+
+// isGoneAPI says whether err is Incus not having the instance.
+func isGoneAPI(err error) bool {
+	var e *apiError
+	return errors.As(err, &e) && e.status == http.StatusNotFound && strings.Contains(e.msg, "Instance not found")
+}
+
+// do makes one call and returns its metadata and ETag. A nil body sends none.
+func (h *incusHost) do(ctx context.Context, method, path string, body any, ifMatch string) (json.RawMessage, string, error) {
+	var in io.Reader
+	if body != nil {
+		b, err := json.Marshal(body)
+		if err != nil {
+			return nil, "", err
+		}
+		in = bytes.NewReader(b)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, h.addr+path, in)
+	if err != nil {
+		return nil, "", err
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if ifMatch != "" {
+		req.Header.Set("If-Match", ifMatch)
+	}
+	resp, err := h.client.Do(req)
+	if err != nil {
+		return nil, "", err
+	}
+	defer resp.Body.Close()
+	return envelope(resp)
+}
+
+// envelope reads what wraps every answer of Incus's.
+func envelope(resp *http.Response) (json.RawMessage, string, error) {
+	var env struct {
+		Error    string          `json:"error"`
+		Metadata json.RawMessage `json:"metadata"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&env); err != nil {
+		return nil, "", fmt.Errorf("incus answered %s: %w", resp.Status, err)
+	}
+	io.Copy(io.Discard, resp.Body) // to its end, so the connection is kept
+	if resp.StatusCode >= 400 {
+		return nil, "", &apiError{resp.StatusCode, env.Error}
+	}
+	return env.Metadata, resp.Header.Get("ETag"), nil
+}
+
+// remoteList answers `incus remote list --format json` from what was kept of it, while config.yml
+// hasn't changed since.
+func (r *incusRunner) remoteList(ctx context.Context, c Cmd) (Result, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	fi, err := os.Stat(filepath.Join(r.conf, "config.yml"))
+	if err != nil {
+		return r.next.Run(ctx, c)
+	}
+	stamp := fmt.Sprintf("%s %d %d", r.conf, fi.ModTime().UnixNano(), fi.Size())
+	if r.stamp == stamp {
+		return Result{Stdout: r.list}, nil
+	}
+	type kept struct {
+		Stamp string `json:"stamp"`
+		List  string `json:"list"`
+	}
+	var k kept
+	if b, err := os.ReadFile(r.cache); err != nil || json.Unmarshal(b, &k) != nil || k.Stamp != stamp {
+		res, err := r.next.Run(ctx, c)
+		if err != nil || res.Code != 0 {
+			return res, err
+		}
+		k = kept{stamp, res.Stdout}
+		if r.cache != "" {
+			b, _ := json.Marshal(k)
+			os.MkdirAll(filepath.Dir(r.cache), 0o755)
+			writeFile(r.cache, b)
+		}
+	}
+	r.stamp, r.list, r.hosts = stamp, k.List, map[string]*incusHost{}
+	return Result{Stdout: k.List}, nil
+}
+
+// host is remote's API, or nil when only the incus command can talk to it: a remote that isn't an
+// Incus server signed in to with the client certificate, or one with several addresses to try.
+func (r *incusRunner) host(ctx context.Context, project, remote string) *incusHost {
+	res, err := r.remoteList(ctx, Cmd{Name: "incus", Args: []string{"--project", project, "remote", "list", "--format", "json"}})
+	if err != nil || res.Code != 0 {
+		return nil
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if h, ok := r.hosts[remote]; ok {
+		return h
+	}
+	var remotes map[string]struct {
+		incusRemote
+		AuthType, Protocol string
+		Public             bool
+	}
+	json.Unmarshal([]byte(res.Stdout), &remotes)
+	m := remotes[remote]
+	addr := m.Addr
+	if addr == "" && len(m.Addrs) == 1 {
+		addr = m.Addrs[0]
+	}
+	cert, err := tls.LoadX509KeyPair(filepath.Join(r.conf, "client.crt"), filepath.Join(r.conf, "client.key"))
+	if err != nil || len(m.Addrs) > 1 || !strings.HasPrefix(addr, "https://") ||
+		m.Protocol != "incus" || m.AuthType != "tls" || m.Public {
+		return nil
+	}
+	conf := &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12}
+	// A certificate no authority signed was accepted at `incus remote add`, which kept it here:
+	// the server must present that very one.
+	if b, err := os.ReadFile(filepath.Join(r.conf, "servercerts", remote+".crt")); err == nil {
+		pin, _ := pem.Decode(b)
+		if pin == nil {
+			return nil
+		}
+		conf.InsecureSkipVerify = true // VerifyConnection checks it instead
+		conf.VerifyConnection = func(cs tls.ConnectionState) error {
+			if !bytes.Equal(cs.PeerCertificates[0].Raw, pin.Bytes) {
+				return fmt.Errorf("%s's certificate isn't the one kept for it", remote)
+			}
+			return nil
+		}
+	}
+	h := &incusHost{addr: strings.TrimSuffix(addr, "/"), client: &http.Client{Transport: &http.Transport{
+		Proxy:               http.ProxyFromEnvironment,
+		DialContext:         (&net.Dialer{Timeout: 10 * time.Second}).DialContext,
+		TLSClientConfig:     conf,
+		TLSHandshakeTimeout: 10 * time.Second,
+		IdleConnTimeout:     90 * time.Second,
+		MaxIdleConnsPerHost: 4,
+	}}}
+	if r.hosts != nil {
+		r.hosts[remote] = h
+	}
+	return h
+}

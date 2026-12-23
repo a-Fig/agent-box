@@ -122,13 +122,16 @@ type App struct {
 	// MCPExe, when set, is the box.exe that box mcp hands each tools/list and tools/call to,
 	// so a long-lived server runs the newest code (mcpexe.go). Empty answers in process.
 	MCPExe string
+	// Fresh, when set, makes the App each call box mcp answers in process runs on, so a call sees
+	// hosts.json and T3 as they are now, not as they were when the server started.
+	Fresh func() *App
 	// remotes, when set, keeps the Incus remotes this process has read (app.go). Host clones share it.
 	remotes *remoteCache
 }
 
 func newApp() *App {
 	a := &App{
-		R:       execRunner{},
+		R:       newIncusRunner(execRunner{}),
 		Remote:  env("BOX_REMOTE", "pc"),
 		Project: env("BOX_PROJECT", "agents"),
 		Image:   env("BOX_IMAGE", "agent-base"),
@@ -253,7 +256,17 @@ func cacheDiskSample(insts []instance) (warning string, known bool) {
 }
 
 func (a *App) list(ctx context.Context) ([]instance, error) {
-	out, err := a.incusOK(ctx, "list", a.Remote+":", "--format", "json")
+	return a.listed(ctx, "list", a.Remote+":", "--format", "json")
+}
+
+// listBox lists box alone, or nothing when it is gone: for a look made over and over, a seventh of
+// the answer list gets from a host with eight boxes.
+func (a *App) listBox(ctx context.Context, box string) ([]instance, error) {
+	return a.listed(ctx, "list", a.Remote+":", "^"+box+"$", "--format", "json")
+}
+
+func (a *App) listed(ctx context.Context, args ...string) ([]instance, error) {
+	out, err := a.incusOK(ctx, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -2403,7 +2416,7 @@ func (a *App) watchPause(ctx context.Context, box string, stop context.CancelFun
 		case <-t.C:
 		}
 		look, cancel := context.WithTimeout(ctx, limit)
-		insts, err := a.list(look)
+		insts, err := a.listBox(look, box)
 		cancel()
 		if err != nil {
 			continue
@@ -2653,7 +2666,7 @@ func (a *App) followBroke(ctx context.Context, id jobID, res Result, err error, 
 	}
 	look, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
-	insts, lerr := a.list(look)
+	insts, lerr := a.listBox(look, box)
 	if lerr != nil {
 		return true // the PC doesn't answer either: that is the connection
 	}
