@@ -193,8 +193,12 @@ func setBackgroundEnv(path string, leave bool) (string, error) {
 		return "", nil
 	}
 	did := "set " + strings.Join(changed, " and ") + " in " + path
-	if changed[0] == autoBackground {
-		did = "long box_run calls, and subagents, now move to the background: " + did +
+	if changed[0] == autoBackground && !env.has(noBackgroundAtAll) {
+		who := "long box_run calls, and subagents,"
+		if env.get(autoBackgroundMS) == "0" {
+			who = "subagents" // the user's 0 keeps MCP calls where they are
+		}
+		did = who + " now move to the background: " + did +
 			". A one-shot claude -p exits without their results: run it with " + noBackgroundAtAll + "=1"
 	}
 	if leave {

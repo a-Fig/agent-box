@@ -211,6 +211,7 @@ func TestHeldRunIsNotSupersededWhileItsCallIsOpen(t *testing.T) {
 	e := newHoldEnv(t, &fakePC{t: t, block: true}, "thread-1")
 	ctx, cancel := context.WithCancel(context.Background())
 	first, dropped := e.start(t, ctx, nil)
+	eventually(t, "the first run has no watcher", func() bool { return e.a.leaseHeld(first, ".watch") }) // so the rerun sees its record
 	second, result := e.start(t, context.Background(), map[string]any{"new": true})
 	writeJSON(e.a.statePath(second, ".ended"), jobEnd{Tail: "ok\n"})
 	if text, _ := await(t, result); strings.Contains(text, first) {
@@ -220,6 +221,22 @@ func TestHeldRunIsNotSupersededWhileItsCallIsOpen(t *testing.T) {
 	await(t, dropped)
 	e.f.finish("1", "boom\n")
 	eventually(t, "the first run's end was never pushed", func() bool { return e.push.count() == 1 })
+}
+
+// join claims only what its settings do, given the user's own.
+func TestBackgroundEnvSaysWhatMoves(t *testing.T) {
+	for env, want := range map[string]string{
+		`{}`:                                "long box_run calls, and subagents, now move",
+		`{"` + autoBackgroundMS + `":"0"}`:  "subagents now move",
+		`{"` + noBackgroundAtAll + `":"1"}`: "set " + autoBackground,
+		`{"` + autoBackground + `":"0"}`:    "set " + autoBackgroundMS,
+	} {
+		p := filepath.Join(t.TempDir(), "settings.json")
+		write(t, p, `{"env":`+env+`}`)
+		if did, err := setBackgroundEnv(p, false); err != nil || !strings.HasPrefix(did, want) {
+			t.Errorf("%s: %q, %v; want %q", env, did, err, want)
+		}
+	}
 }
 
 // A cancelled job records no end; the held call still returns.
@@ -377,9 +394,6 @@ func TestBackgroundEnvInSettings(t *testing.T) {
 			}
 			if again := i%2 == 1; again && did != "" {
 				t.Errorf("%s: a second time did %q", c.name, did)
-			}
-			if c.name == "user's own off" && strings.Contains(did, "background:") {
-				t.Errorf("%s: claims to turn it on: %q", c.name, did)
 			}
 			want := c.joined
 			if leave {
