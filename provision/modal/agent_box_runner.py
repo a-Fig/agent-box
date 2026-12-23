@@ -55,9 +55,12 @@ jobs_volume = modal.Volume.from_name(JOBS_VOLUME_NAME, create_if_missing=True)
 state_dict = modal.Dict.from_name(STATE_DICT_NAME, create_if_missing=True)
 _ADMISSION_LOCK = asyncio.Lock()
 # Serializes Volume reloads and commits within one container: the web container's billing thread
-# commits while request handlers reload (#362).
+# commits while request handlers reload (#362). Handlers hold it while they read the Volume too: a
+# reload fails while any file on it is open.
 _VOLUME_LOCK = threading.Lock()
 VOLUME_LOCK_WAIT_SEC = 10.0
+# The web container's own ID in the cost ledger (_bill_web_container).
+_WEB_COST_ID = core.runner_cost_id("web", os.environ.get("MODAL_TASK_ID") or uuid.uuid4().hex)
 
 # Executed via `sb.exec("python3", "-c", ...)` to read raw binary log bytes across Modal's text stdout.
 _SANDBOX_LOG_READ_SCRIPT = (
@@ -747,19 +750,21 @@ def _cancel_backing_execution(job_id: str, rec: dict[str, Any]) -> None:
 class ModalBackend:
     """Modal-backed storage and job execution adapter for app_factory."""
 
-    def load_state(self) -> dict[str, Any]:
+    def load_state(self, newest: int = 0) -> dict[str, Any]:
+        """The config, this month's spend, and the jobs that haven't ended, with the `newest` jobs too."""
+        locked = _VOLUME_LOCK.acquire(timeout=VOLUME_LOCK_WAIT_SEC)
         try:
-            if not _VOLUME_LOCK.acquire(timeout=VOLUME_LOCK_WAIT_SEC):
-                raise TimeoutError("the Volume is busy with a commit")
             try:
+                if not locked:
+                    raise TimeoutError("the Volume is busy with a commit")
                 jobs_volume.reload()
-            finally:
+            except Exception as exc:
+                print(f"[box] warning: Volume reload failed during load_state: {exc}", file=sys.stderr)
+            volume = core.read_volume_state(JOBS_MOUNT, COSTS_DIR)
+        finally:
+            if locked:
                 _VOLUME_LOCK.release()
-            costs_root: str | None = COSTS_DIR
-        except Exception as exc:
-            print(f"[box] warning: Volume reload failed during load_state: {exc}", file=sys.stderr)
-            costs_root = COSTS_DIR if os.path.isdir(COSTS_DIR) else None
-        return core.snapshot_dict_state(state_dict, costs_root=costs_root)
+        return core.read_state(state_dict, volume, newest=newest, cost_ids=[_WEB_COST_ID])
 
     def get_job(self, job_id: str) -> dict[str, Any] | None:
         rec = state_dict.get(core.job_entry_key(job_id))
@@ -807,12 +812,14 @@ class ModalBackend:
     def read_log(self, job_id: str, offset: int, limit: int) -> tuple[bytes, int]:
         """At most `limit` bytes of the job's log from `offset`, and the log's size."""
         # A commit that hangs mustn't wedge the endpoint: past the wait, read what is here.
-        if _VOLUME_LOCK.acquire(timeout=VOLUME_LOCK_WAIT_SEC):
-            try:
+        locked = _VOLUME_LOCK.acquire(timeout=VOLUME_LOCK_WAIT_SEC)
+        try:
+            if locked:
                 jobs_volume.reload()
-            finally:
+            return core.read_log_slice(_log_path(job_id), offset, limit)
+        finally:
+            if locked:
                 _VOLUME_LOCK.release()
-        return core.read_log_slice(_log_path(job_id), offset, limit)
 
     def cancel_job(self, job_id: str, rec: dict[str, Any]) -> None:
         # Write tombstone + cancelled state and terminate backing compute BEFORE best-effort Volume spend.
@@ -859,7 +866,7 @@ def app_factory(backend: Any = None, admission_lock: asyncio.Lock | None = None)
 
     @api.get("/v1/probe")
     async def probe() -> JSONResponse:
-        state = svc.load_state()
+        state = await asyncio.to_thread(svc.load_state)
         return JSONResponse(status_code=200, content=core.build_probe_response(state))
 
     @api.post("/v1/jobs")
@@ -888,12 +895,11 @@ def app_factory(backend: Any = None, admission_lock: asyncio.Lock | None = None)
             return _err(400, "invalid", "Part 'bundle' must not be empty.")
 
         async with lock:
-            state = svc.load_state()
-            existing = core.find_existing_job(
-                {core.job_entry_key(k): v for k, v in state["jobs"].items()}, spec_obj
-            )
+            state = await asyncio.to_thread(svc.load_state)
+            job_id = spec_obj.get("id") if isinstance(spec_obj, dict) else None
+            existing = await asyncio.to_thread(svc.get_job, job_id) if core.valid_job_id(job_id) else None
             if existing is not None:
-                return JSONResponse(status_code=200, content=core.build_job_response(dict(existing), state))
+                return JSONResponse(status_code=200, content=core.build_job_response(existing, state))
 
             ok, status, err_code, msg, norm = core.validate_spec(
                 spec_obj, state["config"], deployed_gpu_type=DEPLOYED_GPU_TYPE
@@ -906,7 +912,7 @@ def app_factory(backend: Any = None, admission_lock: asyncio.Lock | None = None)
                 return _err(status, err_code, msg)
 
             try:
-                svc.write_bundle_and_spawn(norm, bundle_bytes)
+                await asyncio.to_thread(svc.write_bundle_and_spawn, norm, bundle_bytes)
             except Exception as exc:
                 return _err(500, "spawn_failed", f"Failed to schedule job: {exc}")
 
@@ -925,7 +931,7 @@ def app_factory(backend: Any = None, admission_lock: asyncio.Lock | None = None)
         except ValueError as exc:
             return _err(400, "invalid", str(exc))
 
-        state = svc.load_state()
+        state = await asyncio.to_thread(svc.load_state, clamped)
         now = core.utc_now()
         ordered = sorted(
             state["jobs"].values(),
@@ -950,7 +956,7 @@ def app_factory(backend: Any = None, admission_lock: asyncio.Lock | None = None)
         except ValueError as exc:
             return _err(400, "invalid", str(exc))
 
-        rec = svc.get_job(job_id)
+        rec = await asyncio.to_thread(svc.get_job, job_id)
         if rec is None:
             return _err(404, "not_found", f"Unknown job {job_id!r}.")
 
@@ -959,7 +965,7 @@ def app_factory(backend: Any = None, admission_lock: asyncio.Lock | None = None)
             deadline = time.monotonic() + wait_sec
             while time.monotonic() < deadline:
                 await asyncio.sleep(0.5)
-                latest = svc.get_job(job_id)
+                latest = await asyncio.to_thread(svc.get_job, job_id)
                 if latest is None:
                     break
                 rec = latest
@@ -967,7 +973,7 @@ def app_factory(backend: Any = None, admission_lock: asyncio.Lock | None = None)
                 if cur_state in core.TERMINAL_STATES or cur_state != initial_state:
                     break
 
-        state = svc.load_state()
+        state = await asyncio.to_thread(svc.load_state)
         return JSONResponse(status_code=200, content=core.build_job_response(rec, state))
 
     @api.get("/v1/jobs/{job_id}/log")
@@ -984,11 +990,11 @@ def app_factory(backend: Any = None, admission_lock: asyncio.Lock | None = None)
         except ValueError as exc:
             return _err(400, "invalid", str(exc))
 
-        rec = svc.get_job(job_id)
+        rec = await asyncio.to_thread(svc.get_job, job_id)
         if rec is None:
             return _err(404, "not_found", f"Unknown job {job_id!r}.")
 
-        data, total = svc.read_log(job_id, offset, limit)
+        data, total = await asyncio.to_thread(svc.read_log, job_id, offset, limit)
         chunk = core.build_log_chunk(
             data,
             offset=offset,
@@ -1058,12 +1064,13 @@ def app_factory(backend: Any = None, admission_lock: asyncio.Lock | None = None)
 
     @api.post("/v1/stop")
     async def emergency_stop() -> JSONResponse:
-        state = svc.load_state()
         stopped = 0
-        for job_id, rec in state["jobs"].items():
-            if rec.get("state") in core.ACTIVE_STATES:
-                svc.cancel_job(job_id, rec)
-                stopped += 1
+        async with lock:  # so a job being submitted is stopped too
+            state = await asyncio.to_thread(svc.load_state)
+            for job_id, rec in state["jobs"].items():
+                if rec.get("state") in core.ACTIVE_STATES:
+                    svc.cancel_job(job_id, rec)
+                    stopped += 1
         return JSONResponse(status_code=200, content={"stopped": stopped})
 
     @api.put("/v1/config")
@@ -1109,7 +1116,7 @@ def _bill_web_container() -> None:
     its boot and ahead to cover the next write, to the Dict and the Volume ledger each tick, under an ID of its own that the
     budget sums with the jobs'.
     """
-    cost_id = core.runner_cost_id("web", os.environ.get("MODAL_TASK_ID") or uuid.uuid4().hex)
+    cost_id = _WEB_COST_ID
     started = core.utc_now()
     writing = threading.Lock()  # held while a Volume write is under way
 
