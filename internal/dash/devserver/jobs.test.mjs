@@ -1,0 +1,85 @@
+// The Jobs page's redraws (#667). Run as host.test.mjs says, but with -scenario busy -still. The
+// test hands the page its stream events.
+import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+import { after, before, test } from "node:test";
+
+const { chromium } = createRequire(import.meta.url)("playwright-core");
+const fixture = process.env.DASH_FIXTURE_URL || "http://127.0.0.1:7767";
+let browser;
+
+before(async () => {
+  browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
+});
+after(() => browser?.close());
+
+async function jobsPage(t) {
+  const page = await browser.newPage();
+  page.setDefaultTimeout(5000);
+  t.after(() => page.close());
+  const state = await (await page.request.get(fixture + "/api/state")).json();
+  await page.route("**/api/state", (route) => route.fulfill({ json: state }));
+  await page.addInitScript(() => {
+    window.EventSource = class extends EventTarget {
+      constructor() {
+        super();
+        window.fixtureEvents = this;
+      }
+      close() {}
+    };
+  });
+  const loaded = page.waitForResponse("**/api/jobs?*");
+  await page.goto(fixture + "/#jobs");
+  await loaded;
+  await finished(page).locator("a.row").first().waitFor();
+  await frame(page);
+  return { page, state };
+}
+
+const frame = (page) => page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+const finished = (page) => section(page, "Finished");
+const section = (page, title) => page.locator(".content section").filter({ has: page.getByRole("heading", { name: title, exact: true }) });
+
+async function event(page, type, payload) {
+  await page.evaluate(({ type, payload }) => window.fixtureEvents.dispatchEvent(new MessageEvent(type, { data: JSON.stringify(payload) })), { type, payload });
+  await frame(page);
+}
+
+test("a box's event leaves the finished jobs in place, and a job that ends joins them", async (t) => {
+  const { page, state } = await jobsPage(t);
+  const rows = finished(page).locator("a.row");
+  const count = await rows.count();
+  await page.evaluate(() => {
+    window.changes = 0;
+    const group = [...document.querySelectorAll(".content section")].at(-1);
+    window.group = group;
+    new MutationObserver((l) => l.forEach((r) => [...r.addedNodes, ...r.removedNodes].forEach((n) => (window.changes += n === group || group.contains(n) ? 1 : 0)))).observe(document.querySelector(".content"), { childList: true, subtree: true });
+  });
+  await event(page, "box", { ...state.boxes[0], cpuPct: 42 });
+  assert.equal(await page.evaluate(() => window.changes), 0, "the finished section was taken out or redrawn");
+  assert.equal(await page.evaluate(() => window.group.isConnected), true);
+
+  const job = state.jobs.find((j) => j.state === "running");
+  const running = await section(page, "Running").locator("a.row").count();
+  await event(page, "job", { ...job, state: "done", exit: 3, endedAt: state.now });
+  assert.equal(await rows.count(), count + 1);
+  assert.equal(await finished(page).locator(`[data-key="job-${job.key}"]`).getByText("exit 3").count(), 1);
+  assert.equal(await section(page, "Running").locator("a.row").count(), running - 1);
+});
+
+test("a search that matches nothing empties the list, and clearing it brings the jobs back", async (t) => {
+  const { page } = await jobsPage(t);
+  const count = await finished(page).locator("a.row").count();
+  await page.getByLabel("Search jobs").fill("no job says this");
+  await page.getByText("No jobs match").waitFor();
+  assert.equal(await finished(page).count(), 0);
+  await page.getByRole("button", { name: "Clear filters" }).click();
+  await finished(page).locator("a.row").first().waitFor();
+  assert.equal(await finished(page).locator("a.row").count(), count);
+});
+
+test("a running job's badge has no animation: one costs a tenth of a core for as long as a job runs", async (t) => {
+  const { page } = await jobsPage(t);
+  assert.ok(await section(page, "Running").locator("a.row").count());
+  assert.deepEqual(await page.evaluate(() => document.getAnimations().map((a) => a.animationName)), []);
+});

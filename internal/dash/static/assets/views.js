@@ -71,7 +71,7 @@ function jobBadge(j, term = false) {
   const tip = (text, props) => hint(text, props, term || "inner");
   switch (j.state) {
     case "running":
-      return h("span", tip("The command is running on its box now.", { class: "badge badge-info" }), h("span", { class: "dot dot-on dot-live" }), "running");
+      return h("span", tip("The command is running on its box now.", { class: "badge badge-info" }), h("span", { class: "dot dot-on" }), "running");
     case "paused":
       return h("span", tip("Its box is paused because the PC is in My PC. It carries on if the mode goes back to Shared or Full within 15 minutes (longer once its memory is moved to swap); after that it is lost. It can't be cancelled while its box is paused.", { class: "badge badge-warn" }), "paused");
     case "lost":
@@ -1203,6 +1203,7 @@ const jobs = {
     this.filters = h("div", { class: "filters" });
     this.search = h("label", { class: "field search" }, icon("search"), search);
     this.listEl = h("div", { class: "section" });
+    this.finished = null;
     const about = S.cloud ? "What agents ran on boxes, and why: each host's running jobs and its last 50 finished. Older jobs are on the PC's dashboard." : "What agents ran on boxes, and why.";
     el.replaceChildren(h("div", { class: "page" }, h("div", { class: "page-head" }, h("p", null, about)), h("div", { class: "section" }, this.filters, this.listEl)));
     fetchJobs();
@@ -1231,16 +1232,26 @@ const jobs = {
     if (list.error) kids.push(h("div", { class: "banner banner-bad" }, icon("alert"), h("div", null, "Couldn't load finished jobs: " + list.error + " ", h("button", { class: "btn btn-xs btn-outline", onclick: () => fetchJobs() }, "Try again"))));
     if (live.length) kids.push(section("Running", String(live.length), h("div", { class: "group" }, live.map(finishedRow))));
     if (waiting.length) kids.push(queueSection(waiting));
-    if (done.length) {
+    // Most events are a box's, and leave the finished jobs, nearly all of this page, as they were.
+    // A finished row shows only its job, which the stream replaces rather than changes, and times
+    // that tick by themselves: so the section stays while its jobs are the same objects (#667).
+    const shows = [filtered, list.more, list.loading, ...done];
+    if (!done.length) this.finished = null;
+    else if (this.finished?.shows.length !== shows.length || shows.some((v, i) => v !== this.finished.shows[i])) {
       const moreBtn = list.more ? h("button", { class: "btn btn-sm btn-outline", disabled: list.loading, onclick: () => fetchJobs(true) }, list.loading ? "Loading…" : "Show older") : null;
-      kids.push(section("Finished", filtered ? plural(done.length, "match", "matches") : null, h("div", { class: "group" }, done.map(finishedRow)), moreBtn));
+      this.finished = { shows, el: section("Finished", filtered ? plural(done.length, "match", "matches") : null, h("div", { class: "group" }, done.map(finishedRow)), moreBtn) };
     }
     if (!live.length && !waiting.length && !done.length) {
       if (list.loading) kids.push(empty("retry", "Loading jobs…", null));
       else if (filtered) kids.push(empty("search", "No jobs match", "Try another search, or clear the filters.", h("button", { class: "btn btn-sm btn-outline", onclick: clearFilters }, "Clear filters")));
       else kids.push(empty("list", "No jobs yet", "When an agent runs something with box run, it shows here with its reason."));
     }
-    this.listEl.replaceChildren(...kids);
+    // Taking the finished section out and back in would lay it all out again, so what is above it
+    // is swapped around it.
+    const last = this.finished?.el;
+    if (last?.parentNode !== this.listEl) return this.listEl.replaceChildren(...kids, ...(last ? [last] : []));
+    while (this.listEl.firstChild !== last) this.listEl.firstChild.remove();
+    last.before(...kids);
   },
 };
 
@@ -1587,7 +1598,7 @@ const jobDetail = {
       : tailer.gone
         ? "The box is gone, so this is the kept tail: the log's last 2 KiB."
         : tailer.status;
-    this.logHead.replaceChildren(h("span", null, live && !tailer.gone ? h("span", { class: "dot dot-on dot-live" }) : null), h("span", null, note || "Log"));
+    this.logHead.replaceChildren(h("span", null, live && !tailer.gone ? h("span", { class: "dot dot-on" }) : null), h("span", null, note || "Log"));
     this.files.replaceChildren(...[filesSection(j)].filter(Boolean));
     if (j.state === "lost" && !j.tail) tailer.pre.textContent = "No log was kept: the box went before boxd could read it.";
     tailer.pre.hidden = S.cloud && !j.tail;
