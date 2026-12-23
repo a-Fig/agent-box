@@ -101,7 +101,7 @@ function latestRow(machineId) {
 
 function buildRows(m) {
   const alive = trayAlive(m);
-  const note = drift(m.boxd, m.tray, alive);
+  const note = drift(m.boxd, m.tray, alive, m.updates);
   const who = m.enforcer === "headless" ? "Headless enforcer" : "Tray";
   const fixed = noTray(m);
   return [
