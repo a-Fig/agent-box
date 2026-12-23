@@ -207,9 +207,10 @@ top, so `git status` and `git diff HEAD` show your edits and `git checkout HEAD 
 queues set `HEAD` to the snapshot commit.) Results and pushes report source `HEAD`, dirty state, and
 the snapshot commit (also in MCP `structuredContent.source`).
 
-When an existing box already has the snapshot's parent commit and the full bundle is ≥1 MiB, `box`
-sends an incremental bundle containing only the snapshot commit (e.g., 3 KB instead of 8.5 MB for
-this repo, #242).
+When the full bundle is ≥1 MiB, a direct run first asks the box which of the worktree's last 1,000
+commits it has, in its checkout or in the repo's shared history on `/cache`, and sends only the rest
+(#242, #721). A new box's sync of a 32 MB repo went from 62 s to 9-11 s (2026-12-22). Queued and
+cloud runs send the full bundle.
 
 ### Timing and resource usage lines
 

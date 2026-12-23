@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/a-Fig/agent-box/internal/dash"
+	"github.com/a-Fig/agent-box/internal/jobrun"
 )
 
 // repo is the local git worktree a run starts from.
@@ -98,8 +99,8 @@ func boxName(s string) string {
 
 type worktreeSnapshot struct {
 	bundle string
-	// top, id and commit make the incremental bundle, of the snapshot commit alone, which a
-	// box that has base, its parent, can fetch instead (#242). base is "" without a parent.
+	// top, id and commit make a bundle without the commits a box has already (smallerBundle).
+	// base is the snapshot's parent, "" without one.
 	top, id, commit, base string
 	source                *dash.SourceRevision
 	took                  time.Duration // making the commit and its bundle, for the timing line (#255)
@@ -223,23 +224,35 @@ func copyWithTime(src, dst string) error {
 	return os.Chtimes(dst, fi.ModTime(), fi.ModTime())
 }
 
-// incrementalMin is the full bundle's size from which a run on a box that has its checkout
-// already asks the box for the snapshot's parent, to send it only the snapshot commit (#242):
-// under it, the ask costs about what it saves.
-var incrementalMin int64 = 1 << 20
+// historyAsk is how many of the worktree's latest commits box asks a box about. A box that has
+// none of them gets the full bundle.
+const historyAsk = 1000
 
-// smallerBundle is the bundle to send to box: when the full one is large and the box's checkout
-// of repo has the snapshot's parent, which box checks there before the command starts, a bundle
-// of the snapshot commit alone; else the full one.
-func (a *App) smallerBundle(ctx context.Context, box, repo string, snap worktreeSnapshot) string {
+// hasScript prints which of the commits on its stdin the repos in its arguments have.
+const hasScript = `l=$(cat); for r in "$@"; do [ -d "$r" ] && echo "$l" | git -c safe.directory='*' -C "$r" cat-file --batch-check; done | sed -n 's/ commit .*//p'`
+
+// smallerBundle is the bundle to send to box: when the full one is large and box, in its checkout
+// of repo or in the shared history, has some of the worktree's commits, a bundle of the rest; else
+// the full one (#242, #721). It asks before the command starts, and the start script gets what the
+// checkout lacks from history.
+func (a *App) smallerBundle(ctx context.Context, box, repo, history string, snap worktreeSnapshot) string {
 	if snap.base == "" || snap.top == "" {
 		return snap.bundle
 	}
-	if st, err := os.Stat(snap.bundle); err != nil || st.Size() < incrementalMin {
+	if st, err := os.Stat(snap.bundle); err != nil || st.Size() < jobrun.HistoryMin {
 		return snap.bundle
 	}
-	if _, err := a.incusOK(ctx, "exec", a.target(box), "--", "git", "-c", "safe.directory=*", "-C", workRoot+"/"+repo,
-		"cat-file", "-e", snap.base+"^{commit}"); err != nil {
+	recent, err := git(ctx, a.R, snap.top, nil, "rev-list", fmt.Sprintf("--max-count=%d", historyAsk), snap.base)
+	if err != nil {
+		return snap.bundle
+	}
+	args := []string{"exec", a.target(box), "--", "bash", "-c", hasScript, "bash", workRoot + "/" + repo}
+	if history != "" {
+		args = append(args, history)
+	}
+	res, err := a.incus(ctx, Cmd{Args: args, Stdin: strings.NewReader(recent + "\n")})
+	has := strings.Fields(res.Stdout)
+	if err != nil || len(has) == 0 {
 		return snap.bundle
 	}
 	ref := "refs/agent-box/" + snap.id
@@ -248,7 +261,8 @@ func (a *App) smallerBundle(ctx context.Context, box, repo string, snap worktree
 	}
 	defer git(context.WithoutCancel(ctx), a.R, snap.top, nil, "update-ref", "-d", ref)
 	inc := filepath.Join(filepath.Dir(snap.bundle), snap.id+".inc.bundle")
-	if _, err := git(ctx, a.R, snap.top, nil, "bundle", "create", "-q", inc, ref, "^"+snap.base); err != nil {
+	if _, err := runGit(ctx, a.R, Cmd{Args: []string{"bundle", "create", "-q", inc, "--stdin", ref}, Dir: snap.top,
+		Stdin: strings.NewReader("^" + strings.Join(has, "\n^") + "\n")}); err != nil {
 		return snap.bundle
 	}
 	return inc

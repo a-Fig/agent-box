@@ -115,7 +115,11 @@ exit "$status"`, secs, Shq("exec 2>&4 3>&- 4>&-\n"+cmd))
 //
 // keep is the run's paths in the checkout to keep after the box goes (#258): once the command
 // ends, KeepScript tars them into <job>.files.tgz, which boxd copies off the box.
-func StartScript(root, job, ref, repo, payload string, user bool, keep []string) string {
+//
+// history is the repo's shared history (HistoryDir), or "" for none. A bundle may leave out
+// commits the box said it has (#721): those the checkout lacks come from there. After a bundle
+// of HistoryMin or more, the history gets the commits it brought.
+func StartScript(root, job, ref, repo, payload, history string, user bool, keep []string) string {
 	w := root
 	f := w + "/.box/" + job
 	before, guard, after, run, failed := "", "", "", `eval -- "$__box_payload"`, `echo "box: checkout failed" >&2`
@@ -141,10 +145,10 @@ done
 __box_t1=${EPOCHREALTIME//[!0-9]/}
 echo %[5]s > %[1]s/.box/%[3]s.checkout.tmp && mv %[1]s/.box/%[3]s.checkout.tmp %[1]s/.box/%[3]s.checkout || exit 1
 %[6]sif %[7]sgit init -q %[1]s/%[3]s && cd %[1]s/%[3]s &&
-   git fetch -q %[2]s.bundle refs/agent-box/%[4]s &&
+   %[13]sgit fetch -q %[2]s.bundle refs/agent-box/%[4]s &&
    git checkout -q --force --detach FETCH_HEAD && git clean -fdq &&
    { ! git rev-parse -q --verify FETCH_HEAD^ >/dev/null || git reset -q --soft FETCH_HEAD^; }; then
-%[8]s%[11]s  : > %[2]s.start; sleep 0.02
+%[14]s%[8]s%[11]s  : > %[2]s.start; sleep 0.02
   __box_t2=${EPOCHREALTIME//[!0-9]/}
   (
     %[9]s
@@ -159,11 +163,58 @@ rm -f %[2]s.bundle
 echo $code > %[2]s.exit.tmp && ln %[2]s.exit.tmp %[2]s.exit 2>/dev/null
 rm -f %[2]s.exit.tmp
 `, w, f, repo, ref, Shq(job), before, guard, after, run, failed,
-		waitNetwork("/etc/resolv.conf", "/run/systemd/resolve/resolv.conf"), KeepScript(f, keep)+SaveScript(w, f, saveDirs))
+		waitNetwork("/etc/resolv.conf", "/run/systemd/resolve/resolv.conf"), KeepScript(f, keep)+SaveScript(w, f, saveDirs),
+		historyFetch(f, history), historySave(f, history))
 	// The log is created before the job starts, so a follow that begins at
 	// once never sees "no job". The word after the script is its $0.
 	return JobPIDFn + fmt.Sprintf("mkdir -p %[1]s/.box && : > %[3]s.log && echo %[4]s > %[3]s.repo && { setsid nohup bash -lc %[2]s bash %[5]s >> %[3]s.log 2>&1 < /dev/null & } && [ -n \"$(jobpid %[3]s)\" ]",
 		w, Shq(inner), f, Shq(repo), Shq(payload))
+}
+
+// Shared history (#721). Boxes keep each repo's commits in a bare repo on the /cache volume, so
+// box can send a new box only what is missing there. Like the rest of /cache it can be wiped at
+// any time, and the next full bundle fills it again.
+
+// HistoryMin is the bundle size from which box asks what the box has, and from which a job adds
+// what the bundle brought to the shared history: under it, both cost about what they save.
+var HistoryMin int64 = 1 << 20
+
+// HistoryRoot holds the shared histories.
+var HistoryRoot = "/cache/git"
+
+// HistoryDir is the shared history of the repo whose origin has this key, "" without an origin.
+func HistoryDir(originKey string) string {
+	if originKey == "" {
+		return ""
+	}
+	return HistoryRoot + "/" + originKey + ".git"
+}
+
+// historyFetch is the part of StartScript that gets, from the shared history h, the commits f's
+// bundle builds on that the checkout lacks. A bundle's header lists them as "-<hash> <subject>".
+func historyFetch(f, h string) string {
+	if h == "" {
+		return ""
+	}
+	return fmt.Sprintf(`__box_need=$(sed -n '/^$/q;s/^-\([0-9a-f]*\).*/\1/p' %[1]s.bundle | while read -r c; do git cat-file -e "$c^{commit}" 2>/dev/null || echo "$c"; done) &&
+   { [ -z "$__box_need" ] || git fetch -q --no-write-fetch-head %[2]s $__box_need; } &&
+   `, f, h)
+}
+
+// historySave is the part of StartScript that adds the worktree's HEAD to the shared history h
+// after a large bundle. Boxes may do this at once: git takes a lock, and the one that fails has
+// only not saved. Nothing there is ever collected (gc.auto 0), so what box was told is there
+// stays, though only the last branch pushed has a ref. The snapshot itself isn't saved, nor is a
+// snapshot without history. A hook in the checkout doesn't run.
+func historySave(f, h string) string {
+	if h == "" {
+		return ""
+	}
+	return fmt.Sprintf(`  if [ -d %[3]s ] && [ "$(stat -c %%s %[1]s.bundle)" -ge %[4]d ] && git rev-parse -q --verify FETCH_HEAD^ >/dev/null; then
+    git --git-dir=%[2]s cat-file -e "$(git rev-parse HEAD)" 2>/dev/null ||
+      { git init -q --bare %[2]s && git --git-dir=%[2]s config gc.auto 0 && git push -q -f --no-verify %[2]s HEAD:refs/heads/latest; } >/dev/null 2>&1
+  fi
+`, f, h, path.Dir(HistoryRoot), HistoryMin)
 }
 
 // Kept files (#258). KeptFor is how long boxd keeps a job's kept files, and its log, after the
