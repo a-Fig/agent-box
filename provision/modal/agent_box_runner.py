@@ -186,6 +186,15 @@ def _prepare_command(cmd: list[str]) -> list[str]:
     return list(cmd)
 
 
+def _read_report(run: Any) -> str:
+    """What the job's reportCmd printed, through run(), or "" when it can't be had: only the digest is lost."""
+    try:
+        return run()[: core.MAX_REPORT_BYTES].decode("utf-8", errors="replace")
+    except Exception as exc:
+        print(f"[box] warning: reportCmd failed: {exc}", file=sys.stderr)
+        return ""
+
+
 def _mark_job_lost(job_id: str, message: str, *, log_file: Path | None = None) -> None:
     """Persist `lost` status first so a Volume read/write failure can never strand an active job."""
     if state_dict.get(core.cancelled_entry_key(job_id)):
@@ -219,8 +228,11 @@ def _restrict_jobs_mount() -> None:
     core.restrict_jobs_mount(JOBS_MOUNT)
 
 
-def _execute_in_workspace(job_id: str, rec: dict[str, Any]) -> int:
-    """Copy bundle to an isolated temp dir, drop privileges, and stream output to job.log."""
+def _execute_in_workspace(job_id: str, rec: dict[str, Any]) -> tuple[int, str]:
+    """Copy bundle to an isolated temp dir, drop privileges, and stream output to job.log.
+
+    Returns the exit code and what the job's reportCmd printed.
+    """
     log_file = _log_path(job_id)
     log_file.parent.mkdir(parents=True, exist_ok=True)
     volume_bundle = _bundle_path(job_id)
@@ -270,7 +282,7 @@ def _execute_in_workspace(job_id: str, rec: dict[str, Any]) -> int:
             with log_file.open("ab") as fh:
                 fh.write(f"[box] failed to unpack bundle: {unpack.stdout}\n".encode("utf-8", errors="replace"))
             jobs_volume.commit()
-            return unpack.returncode or 1
+            return unpack.returncode or 1, ""
 
         proc = subprocess.Popen(
             _prepare_command(rec["cmd"]),
@@ -350,10 +362,20 @@ def _execute_in_workspace(job_id: str, rec: dict[str, Any]) -> int:
         jobs_volume.commit()
 
         if cancelled:
-            return 137
-        if timed_out:
-            return 124
-        return int(proc.returncode or 0)
+            return 137, ""
+        report = ""
+        if rec.get("reportCmd"):
+            report = _read_report(
+                lambda: subprocess.run(
+                    core.report_args(rec["reportCmd"]),
+                    cwd=str(workdir),
+                    env=clean_env,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.DEVNULL,
+                    **popen_kwargs,
+                ).stdout
+            )
+        return (124 if timed_out else int(proc.returncode or 0)), report
 
 
 def _run_function_job(job_id: str) -> None:
@@ -388,7 +410,7 @@ def _run_function_job(job_id: str) -> None:
             completed = True
             return
 
-        exit_code = _execute_in_workspace(job_id, rec)
+        exit_code, report = _execute_in_workspace(job_id, rec)
         log_bytes, tail = _read_tail_and_size(log_file)
 
         if _is_cancelled(job_id):
@@ -401,6 +423,7 @@ def _run_function_job(job_id: str) -> None:
         if latest.get("size") == "gpu":
             latest["gpuType"] = DEPLOYED_GPU_TYPE
 
+        latest["report"] = report
         final_state = "cancelled" if exit_code == 137 and _is_cancelled(job_id) else "done"
         core.transition_job(
             latest,
@@ -643,11 +666,17 @@ def run_sandbox_job(job_id: str) -> None:
             remote_offset = _drain_sandbox_log(sb, remote_log, log_file, remote_offset)
         jobs_volume.commit()
 
+        report = ""
+        if rec.get("reportCmd") and not cancelled:
+            report = _read_report(
+                lambda: sb.exec(*core.report_args(rec["reportCmd"]), workdir=workdir, text=False).stdout.read()
+            )
         log_bytes, tail = _read_tail_and_size(log_file)
         effective_keep = 0
         if not _is_cancelled(job_id):
             latest = state_dict.get(key)
             if isinstance(latest, dict) and latest.get("state") not in core.TERMINAL_STATES:
+                latest["report"] = report
                 final_state = "cancelled" if cancelled else "done"
                 effective_keep = 0 if (cancelled or timed_out) else keep_sec
                 core.transition_job(
@@ -968,7 +997,7 @@ def app_factory(backend: Any = None, admission_lock: asyncio.Lock | None = None)
                     break
 
         state = svc.load_state()
-        return JSONResponse(status_code=200, content=core.build_job_response(rec, state))
+        return JSONResponse(status_code=200, content=core.build_job_response(rec, state, with_report=True))
 
     @api.get("/v1/jobs/{job_id}/log")
     async def get_job_log(request: Request, job_id: str) -> JSONResponse:

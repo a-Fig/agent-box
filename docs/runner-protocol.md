@@ -86,6 +86,7 @@ Submits a job for execution. Uses `multipart/form-data` with two parts:
    - `size` (`string`): one of `mini`, `small`, `medium`, `large`, `gpu`
    - `reason` (`string`): agent's reason for running remotely
    - `source` (`dash.SourceRevision`): exact JSON fields `commit`, `dirty`, `snapshotCommit` from [`internal/dash/types.go`](../internal/dash/types.go#L217-L221)
+   - `reportCmd` (`string,omitempty`): bash that the runner runs in the checkout once the command ends or times out, for at most 10 seconds; what it prints comes back as the job's `report`. `box` sends the script that cuts the job's test reports down for the [failure digest](DESIGN.md#failure-digest) (#719). A runner from before this ignores it, and its jobs have no digest
 2. `bundle` (`application/octet-stream`): `git bundle` bytes containing the worktree snapshot at `refs/agent-box/<ref>`.
 
 - **Responses:**
@@ -116,6 +117,7 @@ Fetches a single job, with optional long-polling.
   - `endedAt` (`string | null`): RFC 3339 UTC timestamp
   - `logBytes` (`int64`): total log bytes written so far
   - `tail` (`string`): trailing log excerpt (`dash.TailBytes` = 2 KiB)
+  - `report` (`string,omitempty`): the first 64 KiB of what `reportCmd` printed; not in the job list
   - `mode` (`string`): `function | sandbox`
   - `cost` (`object`): `{"usd": number, "cpuSec": number, "gpuSec": number}`
   - `budget` (`object`): current monthly budget snapshot (same schema as `/v1/probe`)

@@ -29,6 +29,8 @@ from rates import (
 PROTOCOL_VERSION = 1
 TAIL_BYTES = 2048  # dash.TailBytes (2 KiB)
 MAX_LOG_CHUNK = 65536  # dash.MaxLogChunk (64 KiB)
+# A reportCmd prints what matters most first, and the report travels in the job record.
+MAX_REPORT_BYTES = 64 * 1024
 MAX_POLL_WAIT_SEC = 25
 DEFAULT_LIST_LIMIT = 20
 MAX_LIST_LIMIT = 200
@@ -223,6 +225,11 @@ def build_subprocess_kwargs(
         kwargs["user"] = user
         kwargs["group"] = group
     return kwargs
+
+
+def report_args(report_cmd: str) -> list[str]:
+    """The argv that runs a job's reportCmd, ended after 10 seconds so it can't hold the result back."""
+    return ["timeout", "-k", "1", "10", "bash", "-c", report_cmd]
 
 
 def restrict_jobs_mount(
@@ -604,6 +611,10 @@ def validate_spec(
     if not isinstance(reason, str):
         return False, 400, "invalid", "reason must be a string.", None
 
+    report_cmd = spec.get("reportCmd", "")
+    if not isinstance(report_cmd, str):
+        return False, 400, "invalid", "reportCmd must be a string.", None
+
     source = spec.get("source")
     if source is not None and not _valid_source_revision(source):
         return False, 400, "invalid", "source must be a valid SourceRevision.", None
@@ -650,6 +661,7 @@ def validate_spec(
         "reason": reason,
         "mode": mode,
         "gpuType": gpu_type,
+        "reportCmd": report_cmd,
     }
     if source is not None:
         normalized["source"] = {
@@ -943,6 +955,8 @@ def build_job_response(
     job: Mapping[str, Any],
     state: Mapping[str, Any],
     now: datetime | None = None,
+    *,
+    with_report: bool = False,
 ) -> dict[str, Any]:
     """Build a runner-v1 Job JSON object matching job-done.json / job-list.json."""
     ts = utc_now(now)
@@ -958,7 +972,7 @@ def build_job_response(
     else:
         cost = {"usd": 0.0, "cpuSec": 0.0, "gpuSec": 0}
 
-    return {
+    out = {
         "id": job["id"],
         "state": job["state"],
         "exit": job.get("exit"),
@@ -971,6 +985,9 @@ def build_job_response(
         "cost": cost,
         "budget": compute_budget(state, ts),
     }
+    if with_report and job.get("report"):
+        out["report"] = job["report"]
+    return out
 
 
 def build_log_chunk(
@@ -1101,6 +1118,7 @@ def new_job_record(spec: Mapping[str, Any], now: datetime | None = None) -> dict
         "source": spec.get("source"),
         "mode": spec["mode"],
         "gpuType": spec.get("gpuType", DEFAULT_GPU_TYPE),
+        "reportCmd": spec.get("reportCmd", ""),
         "state": "queued",
         "exit": None,
         "attempt": 1,

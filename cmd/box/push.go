@@ -20,6 +20,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/a-Fig/agent-box/internal/dash"
+	"github.com/a-Fig/agent-box/internal/digest"
 	"github.com/a-Fig/agent-box/internal/jobrun"
 	"github.com/a-Fig/agent-box/internal/mask"
 	"github.com/a-Fig/agent-box/internal/mode"
@@ -1362,6 +1363,7 @@ func (a *App) followCloud(ctx context.Context, rec jobRecord, id jobID) (end job
 				Code:       code,
 				Took:       took(j),
 				Tail:       tail,
+				Digest:     digest.Parse(j.Report),
 				Completion: completionExited,
 				Source:     rec.Source,
 				Cost:       ch.makeCost(j),
