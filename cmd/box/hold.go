@@ -137,9 +137,9 @@ func heldResult(r JobResult, end jobEnd) (JobResult, error) {
 // boxRunHeld is what a client that takes a held call reads in place of
 // boxRunPushed.
 const (
-	boxRunPushed = "A run that ends within 30 seconds of the command starting returns its result. Otherwise state is running, and the result's push says what follows: true, don't wait or poll; do other work or end your turn, and the result arrives as a turn starting \"box: job\" (box_job has the details). False (no T3 thread, or you passed false): call box_job, which waits. With push, a run that can't start now"
-	boxRunHeld   = "The call returns when the job ends. A long one moves to a background task, whose notification brings the result: don't wait or poll; do other work or end your turn. A subagent's call just waits. Stopping the task doesn't stop the job: box_cancel does (box_job without id lists IDs). In a T3 thread, a run that can't start now"
-	pushHeld     = "Default true: if this call goes before the job ends (the session closed, say), the result is pushed into your T3 thread instead."
+	boxRunPushed = "Runs finishing within 30 seconds of the command starting return inline. Otherwise state is running: if push is true, don't poll; do other work or end your turn, and the result arrives as a turn starting \"box: job\" (call box_job for details). If push is false (no T3 thread or push: false), call box_job to wait. With push enabled, a run that can't start immediately"
+	boxRunHeld   = "This call stays open until the job ends. Long runs move to a background task whose notification delivers the result: don't wait or poll; do other work or end your turn. Subagent calls wait inline. Stopping the background task does not stop the job; use box_cancel (call box_job without id to list IDs). In a T3 thread, a run that can't start immediately"
+	pushHeld     = "Default true: if this call disconnects before the job ends (for example, the session closes), the result is pushed to your T3 thread instead."
 )
 
 // toolsFor is the tool list of a client that holds runs, or of one that doesn't.

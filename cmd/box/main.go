@@ -26,112 +26,107 @@ func cancelText(job string, cancelled bool, code int) string {
 }
 
 const usage = `usage:
-  box status                                is offloading worth it now? (hosts, room, this repo's box)
-  box hosts                                 list hosts and their current capacity
-  box hosts set <name> [--off[=false]] [--priority N] [--role overflow|always-on] [--wake URL] [--cap USD] [--mode function|sandbox]
-          [--max-concurrent N] [--max-timeout 1h] [--keep 5m] [--paused=true|false]
-                                            change a host's options (the rest are a cloud runner's)
-  box hosts remove <name>                   take a host out of hosts.json
-  box hosts notes [edit] <name>             a host's notes, or edit its prose and specs in $EDITOR
-  box hosts notes set <name> --spec k=v...  set specs (an empty value removes one)
+  box status                                check host availability, mode, room per size, and this repo's box
+  box hosts                                 list configured hosts and their current capacity
+  box hosts set <name> [--off[=false]] [--priority N] [--role overflow|always-on] [--wake URL]
+          [--cap USD] [--mode function|sandbox] [--max-concurrent N] [--max-timeout 1h] [--keep 5m] [--paused=true|false]
+                                            update a host's settings (--off, --priority: any host; --role, --wake: Incus hosts;
+                                            second line: cloud runners)
+  box hosts remove <name>                   remove a host from hosts.json
+  box hosts notes [edit] <name>             show a host's notes, or edit prose and specs in $EDITOR
+  box hosts notes set <name> --spec k=v...  set host specs (pass an empty value to remove one)
   box run --reason "why" [--box name | --new] [--size S | --gpu] [--host name]
           [--env K=V]... [--timeout 30m] [--no-queue] [--user] [--keep path]... -- <cmd...>
                                             sync this worktree to a box and run cmd
-  box job <id> [--offset N] [--limit N]     reattach to a job, or read a piece of its log
-  box jobs [--box name]                     list fleet jobs, newest first (--box uses the default host)
-  box cancel <id>                           stop a running job, or take a queued one off the queue
+  box job <id> [--offset N] [--limit N]     follow a job to completion, or read a slice of its log
+  box jobs [--box name]                     list fleet jobs, newest first (--box filters the default host)
+  box cancel <id>                           stop a running job (the job exits 130) or remove a queued job
   box pull <id|box> <remote-path> <local-dir>
-                                            copy a file or directory from a box into local-dir
+                                            copy a file or directory from a job or box into local-dir
   box cloud pause|resume|stop [--host name]
-                                            pause or resume a cloud runner, or pause and stop all jobs
+                                            pause or resume a cloud runner, or pause and cancel all its jobs
   box setup modal --token-in <file|-> [--cap 25] [--max-concurrent 4] [--max-timeout 1h]
           [--mode function|sandbox] [--keep 5m] [--name modal] [--endpoint URL] [--dry-run]
-                                            deploy the Modal cloud runner, cap its spend, add it to hosts.json
+                                            deploy the Modal cloud runner, set its spend cap, and add it to hosts.json
   box setup cloudflare [--redeploy] [--dry-run]
-                                            deploy the free fleet controller, write controller.json;
-                                            --redeploy updates its code and keeps its tokens
+                                            deploy the free Cloudflare fleet controller and write controller.json
+                                            (--redeploy updates code while keeping existing tokens)
   box setup manager --url https://<host>.<tailnet>.ts.net [--dry-run]
-                                            make that host's boxd the fleet controller instead
+                                            use a host's boxd as the fleet controller instead of Cloudflare
   box new [name] [--ttl 2h] [--size S | --gpu] [--reason "why"]
                                             launch a box with a positive TTL
   box rm <name>                             delete a box
-  box ls                                    list boxes
+  box ls                                    list boxes on the default host
   box service add <name> [--size small] [--port N] [--reason "why"] -- <cmd...>
-                                            a box that never expires and runs cmd as a service: restarted
-                                            when it exits, started again after a reboot or My PC; --port
-                                            publishes it as box expose does; box rm deletes it
-  box expose <box> <port>|off               publish one port of a box at an https address on the
-                                            tailnet, for the owner's login only; off closes it
-  box mcp                                   serve MCP on stdio: box_status, box_run, box_job, box_cancel, box_pull, box_expose
-  box watch [--state dir] <id>              follow a job and push its result into this session's T3 thread
-                                            (box_run starts it detached; not for people)
-  box hook                                  Claude Code's PostToolUse hook: this session's ended jobs,
-                                            mid-turn (box join adds it; not for people)
-  box join [--leave]                        register box mcp with the installed Claude Code, Codex and
-                                            Antigravity, install the skill and Claude Code's hook
-  box ui [--url U]                          open the PC's dashboard in the browser
-  box app [--url U] [--wait]                open the dashboard in a window of its own
-  box --version                             the release and commit this box was built from
-  box help advanced                         owner commands: the dashboard's controls, from a terminal
-  box update [--version <tag>] [--rollback] update box now, install a release or nightly by tag,
+                                            create a non-expiring service box (restarted on exit and after reboot or
+                                            My PC; --port publishes it like box expose; box rm deletes it)
+  box expose <box> <port>|off               publish one port of a box at an owner-only HTTPS tailnet URL (off closes it)
+  box mcp                                   serve MCP on stdio (box_status, box_run, box_job, box_cancel, box_pull, box_expose)
+  box watch [--state dir] <id>              follow a job and push its result to T3 (internal; started by box_run)
+  box hook                                  Claude Code PostToolUse hook for finished jobs (internal; added by box join)
+  box join [--leave]                        register box mcp, install the box skill, and configure Claude Code hooks
+                                            for installed agents (Claude Code, Codex, Antigravity)
+  box ui [--url U]                          open the host's dashboard in your browser
+  box app [--url U] [--wait]                open the dashboard in a standalone window
+  box --version                             print the release tag and commit
+  box help advanced                         owner-only dashboard controls from the terminal
+  box update [--version <tag>] [--rollback] update box now, install a specific tag, or roll back to box.old
              [--channel off|stable|nightly|host]
-                                            or swap box.old back. --channel sets what the hourly
-                                            check (box mcp, box app) installs: stable (the
-                                            default), nightly too, off, or host: the host's
-                                            channel, the default where the tray runs
-                                            (AGENT_BOX_NO_UPDATE=1 also stops it)
+                                            --channel picks what hourly auto-updates install: stable (default),
+                                            nightly (stable and nightly releases), off, or host (follow the host's
+                                            channel; default where the tray runs; AGENT_BOX_NO_UPDATE=1 also disables it)
 
---reason (required for run): one or two sentences, 10 to 300 characters, on
-why this needs a box. The PC's owner sees it on the dashboard.
+Reason (--reason, required for run):
+  One or two sentences (10-300 characters) explaining why this run needs a box.
+  Shown to the host's owner on the dashboard.
 
-Sizes (CPUs, RAM, disk; the same in every mode):
+Sizes & GPU (CPUs, RAM, disk; identical in every mode):
   %s.
---size sets the size of a box that box new or box run launches (default
-medium). A reused box of another size isn't resized: the run gets a throwaway.
---gpu is --size gpu: the PC's GPU, one GPU box at a time; on a host without
-one (box status: gpu: none) it exits 75. box run --gpu uses a throwaway. The
-tray stops a GPU box in My PC.
-CPU throwaways reuse an idle box for the same repo and size when available.
---fresh bypasses the pool and launches a new throwaway.
-If the Incus image lookup ends with EOF, box retries the launch once.
+  --size picks the size of a newly launched box (default medium). Existing boxes
+  are never resized; requesting a different size launches a throwaway.
+  --gpu is shorthand for --size gpu (one GPU box at a time, always a throwaway;
+  exits 75 on hosts without a GPU; stopped by the tray in My PC).
+  CPU throwaways may reuse an idle box for the same repo and size (--fresh skips reuse).
+  If an Incus image lookup hits EOF, box retries the launch once.
 
-A run that can't start now (no room, the GPU taken, My PC) waits in the PC's
-queue, and box run follows it there and then in its box; Ctrl-C leaves it
-queued, box job follows it again, box cancel takes it off. A GPU run doesn't
-wait out My PC. --no-queue exits 75 at once instead.
+Queue & exit codes:
+  Runs that can't start now (no room, GPU busy, My PC) wait in the host's queue,
+  and box run follows the job through the queue until it finishes.
+  Ctrl-C leaves a job queued (follow with box job, drop with box cancel).
+  GPU runs don't wait out My PC; --no-queue exits 75 immediately instead.
+  box run exits with the command's exit code, 124 on --timeout, or 75 when the box
+  was paused/stopped or the run was refused/dropped. Paused jobs resume if the owner
+  leaves My PC within 15 minutes (4 hours once its memory is moved to swap),
+  otherwise they are lost; use box job to reattach.
 
-Commands run as root. --user runs one as the box's ubuntu user, so tests
-that check permissions get the errors they expect; sudo works without a
-password. A --user run goes only to Incus hosts. --keep paths (Incus hosts
-only) stay pullable by job ID for 7 days, after the box is gone too.
+Files & permissions:
+  Commands run as root. --user runs as ubuntu (passwordless sudo; Incus hosts only)
+  so permission tests fail as expected. --keep paths (Incus hosts only) stay pullable
+  by job ID for 7 days even after the box is deleted.
+  In box pull, relative remote paths start at the checkout and absolute paths start
+  with / (in Git Bash, set MSYS_NO_PATHCONV=1). Pulling by job ID fails if a later
+  job replaced the checkout.
 
-box run exits with the command's exit code, 124 when --timeout fired, or 75
-when the box was paused or stopped, the run wasn't queued, or it left the
-queue without running. A job paused mid-run resumes if the PC's owner switches back within
-15 minutes (4 hours once its memory is moved to swap), else it is lost; box job
-reattaches. In box pull, a relative remote path starts at the job's checkout and
-an absolute path starts with / (in Git Bash, set MSYS_NO_PATHCONV=1); pulling by
-job ID refuses if a later job replaced the checkout.
-The dashboard is https://<host>/ of the remote; --url points them elsewhere.
-With hosts.json, box run picks a host, names it in the result, and returns a
-qualified job ID. If no host can start now, it looks for a queue.
---host runs only on that host: it starts, queues or is refused there, never
-moved. --box uses the default host unless --host is given.
-Cloud runs print a cost line and support box pull only in sandbox mode;
-box cloud pause|resume|stop controls a cloud runner immediately. Its monthly cap
-is box's estimate; Modal's own spend limit is the hard stop.
-box setup is for people, not agents: it explains what each service costs,
-deploys it with your modal or wrangler login, and reads secrets only from a
-file or stdin. --dry-run prints the plan and config changes. See docs/cloud.md.
-Settings: BOX_REMOTE (pc, or hosts.json's first Incus host if none uses pc),
-BOX_PROJECT (agents), BOX_IMAGE (agent-base).
+Multiple hosts & cloud:
+  With hosts.json, box run picks the best host, names it in the result, and returns a
+  qualified job ID. --host pins a run to one host (never moved); --box uses the
+  default host unless --host is given. The dashboard is https://<host>/ (--url overrides).
+  Cloud runs print a cost line and support box pull only in sandbox mode. Control a
+  cloud runner immediately with box cloud pause|resume|stop; its monthly cap is box's
+  estimate (set a hard spend limit in Modal too).
+  box setup is for humans: it explains costs, deploys via your modal or wrangler login,
+  and reads secrets only from a file or stdin (--dry-run previews changes; see docs/cloud.md).
+
+Settings:
+  BOX_REMOTE (pc, or first Incus host in hosts.json if none uses pc),
+  BOX_PROJECT (agents), BOX_IMAGE (agent-base).
 `
 
 // advancedUsage is box help advanced: the owner's commands, which do what the dashboard's
 // controls do. Agents don't need them, so they stay out of the main list, the skill and MCP.
-const advancedUsage = `Advanced: the owner's commands, as the dashboard has them (docs/box.md, "Owner's commands").
+const advancedUsage = `Advanced: owner-only dashboard controls from the terminal (docs/box.md, "Owner's commands").
 Agents don't need these.
-  box extend <name> 1h|4h|24h               add time to a box's expiry and hold it until then
+  box extend <name> 1h|4h|24h               extend a box's expiry and hold it until then
 `
 
 // usageText is usage with the size table filled in.

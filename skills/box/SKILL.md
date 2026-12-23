@@ -5,27 +5,22 @@ description: Run heavy test suites and builds from your worktree on a disposable
 
 # box: offload heavy runs
 
-**Offload** Go `-race`, full suites, Gradle/Android tests, runs over ~2 min, and parallel builds.
+**Offload** Go `-race`, full suites, Gradle/Android tests, runs >2 min, parallel builds, Docker (`compose`, Testcontainers, `docker build`).
 
-1. `box_status` (`dir`) reports room per host.
-2. `box_run` takes `dir`, `command`, and `reason` (owner-visible). Syncs uncommitted/untracked, non-ignored files. `timeout` limits runtime (124). **Don't pipe through `tail` or `head`**: results already trim.
-3. **Never poll.** Claude Code may background a long call: its notification brings the result. Otherwise, past 30 s it returns `running`:
-   - `push: true`: expect "box: job …" mid-turn or once your turn ends.
-   - `push: false`: call `box_job` with ID; it waits ≤10 min.
-   - **Subagents pass `push: false`** (it would wake the parent).
-4. **`state: queued`**: no room, My PC (owner paused boxes), or GPU busy; snapshot waits for the host; `box_cancel` drops it.
-5. **`state: refused` (exit 75)**: nothing started. Paused jobs may resume. Lost jobs never finished. `done` with exit 75 is the command's own.
-6. `go test`/vitest show failures first (file:line). `box_job` pages logs (`offset`/`limit`) or lists fleet jobs (no `id`).
-7. `box_pull` (cloud: `sandbox`) fetches job output for 24h (>64 MiB: at once); `keep` paths: 7 days. Repo-box runs alternate; parallel: `new: true`.
-8. `box_expose`: owner-only HTTPS for a port (listen on 0.0.0.0); `off: true` after.
+1. `box_status` (`dir` optional) checks room, mode, GPU, queue.
+2. `box_run` (`dir`, `command`, owner-visible `reason`) syncs uncommitted/untracked, non-ignored files. `timeout` exits 124. **Don't pipe to `tail`/`head`**: output trims.
+3. **Never poll.**
+   - Claude Code (auto-background on) backgrounds long `box_run` calls and notifies on completion (stopping the task won't stop the job; call `box_cancel`).
+   - Otherwise, past 30 s it returns `running`:
+     - `push: true`: stop or work elsewhere; result arrives as `"box: job …"`.
+     - `push: false`: call `box_job` (waits ≤10 min).
+     - **Subagents** pass `push: false` (unless `box_run` stays open); push wakes parent.
+4. **States:** `queued` waits for room, GPU, or My PC (snapshotted; `box_cancel` drops it; GPU in My PC and `push: false` refuse). `refused` (75): nothing started. `paused` (75): frozen in My PC, may resume, else lost. `done` 75 is the command's own.
+5. **Logs & files:** `go test`/vitest show failures first (`file:line`). `box_job` pages logs (`offset`/`limit`) or lists jobs (no `id`). `box_pull` fetches output 24h (cloud: `sandbox` only); >64 MiB compressed isn't saved (pull immediately or pass smaller `keep` paths: 64 MiB max, 7d).
+6. **Parallel & ports:** Repo-box runs take turns; `new: true` runs parallel (`fresh: true` skips reuse). `box_expose` publishes one port over owner-only HTTPS (bind `0.0.0.0`); `off: true` closes it.
 
-`fresh: true` skips reuse. Permission tests: `user: true` (`ubuntu`, not root).
-Results show HEAD, dirty, snapshot, cost, use; `box_run` warns when /cache ≥80%.
+**Defaults:** Root; `user: true` runs `ubuntu` (passwordless `sudo`) for permission tests. No secrets in `env` (`TOKEN`/`SECRET`/`KEY`/`PASSWORD`/`PASSWD`/`CREDENTIAL` refused). Owner controls: `box help advanced`.
 
-Owner commands (dashboard controls): `box help advanced`.
+**Sizes:** `mini` (1 CPU), `small` (2), `medium` (4, default), `large` (8); `gpu: true` (1 at a time; My PC stops it).
 
-**Never put secrets in `env`** (`*TOKEN*`, `*SECRET*`, `*KEY*`, `*PASSWORD*` refused).
-
-**Sizes** (`size`): mini, small, medium (default), large. **GPU**: `gpu: true` (one at a time; My PC stops it).
-
-Toolchain: Ubuntu 24.04, Go 1.27.3, Node LTS, uv, JDK 17, Android SDK 34/35 (lazy), gh, git, build-essential, Chromium libraries (Puppeteer: `--no-sandbox`), Playwright (`npx playwright install chromium`; cached), Docker: run compose, Testcontainers and `docker build` here, not locally.
+**Toolchain:** Ubuntu 24.04, Go 1.27.3, Node LTS, `uv`, JDK 17, Android SDK 34/35 (lazy), `gh`, `git`, `build-essential`, Chromium libs (Puppeteer: `--no-sandbox`), Playwright (`npx playwright install chromium`, cached), Docker.

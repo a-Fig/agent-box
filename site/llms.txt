@@ -1,13 +1,14 @@
 # Project Fano
 
-> Project Fano (repo: `a-Fig/agent-box`) turns a spare Linux server or Windows PC into on-demand, disposable Incus Linux containers that coding agents use for heavy test suites, `-race`, and builds. Its CLI and MCP server is `box`.
+> Project Fano (`a-Fig/agent-box`) turns a spare Linux server or Windows PC into on-demand, disposable Linux boxes for coding agents to run heavy test suites, `-race`, and builds, with optional cloud overflow to Modal. Its CLI and stdio MCP server is `box`.
 
-Project Fano is in early development and built for one setup first. Nothing is sent to `fano.afig.dev` by `box`, `boxd`, or `boxtray`; all worktree snapshots and logs stay between your client machines and your own Incus host.
+Project Fano is in early development and built for one setup first. Nothing is sent to `fano.afig.dev` by `box`, `boxd`, or `boxtray`; worktree snapshots and logs stay between your client machines and your own Incus hosts, unless you configure the optional Modal cloud runner (which receives worktrees for jobs sent to it).
 
 ## Links
 
 - [Repository and README](https://github.com/a-Fig/agent-box): overview and quick start
-- [box reference](https://github.com/a-Fig/agent-box/blob/main/docs/box.md): `box` CLI / MCP reference
-- [Join a host (for coding agents)](https://raw.githubusercontent.com/a-Fig/agent-box/main/docs/agents/join.md): connect a client machine to an existing host
+- [Documentation map](https://github.com/a-Fig/agent-box/blob/main/docs/README.md): task-based guide to every doc
+- [box reference](https://github.com/a-Fig/agent-box/blob/main/docs/box.md): full `box` CLI and MCP reference
+- [Join a host (for coding agents)](https://raw.githubusercontent.com/a-Fig/agent-box/main/docs/agents/join.md): step-by-step client setup for coding agents
 - [install.sh](https://raw.githubusercontent.com/a-Fig/agent-box/main/install.sh): Linux and macOS installer
 - [install.ps1](https://raw.githubusercontent.com/a-Fig/agent-box/main/install.ps1): Windows PowerShell installer
