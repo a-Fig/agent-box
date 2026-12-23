@@ -883,7 +883,7 @@ func buildFull(w *world) {
 	w.refuseRecent(dash.RefusedFull, 9, 3*time.Hour)
 	w.refuseRecent(dash.RefusedGPUBusy, 4, 25*time.Minute)
 	w.queued(tidepool, 1, "feat/router-cache", dash.RefusedFull, 16*time.Minute+20*time.Second).Holding = true
-	w.queued(sparrow, 1, "fix/tokenizer-pad", dash.RefusedGPUBusy, 6*time.Minute+5*time.Second)
+	w.queued(sparrow, 1, "fix/tokenizer-pad", dash.RefusedFull, 6*time.Minute+5*time.Second)
 	w.queued(orbit, 0, "fix/sync-retry", dash.RefusedFull, 2*time.Minute+40*time.Second)
 }
 

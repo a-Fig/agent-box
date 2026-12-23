@@ -257,7 +257,7 @@
         "tail": "",
         "queuedAt": "2026-11-24T17:23:55Z",
         "position": 2,
-        "why": "gpu-busy"
+        "why": "full"
       },
       {
         "key": "orbit-android-a2db/20261124-172720-ce23/2026-11-24T17:27:20Z",

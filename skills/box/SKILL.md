@@ -21,6 +21,6 @@ description: Run heavy test suites and builds from your worktree on a disposable
 
 **Defaults:** Root; `user: true` runs `ubuntu` (passwordless `sudo`) for permission tests. No secrets in `env` (`TOKEN`/`SECRET`/`KEY`/`PASSWORD`/`PASSWD`/`CREDENTIAL` refused). Owner controls: `box help advanced`.
 
-**Sizes:** `mini` (1 CPU), `small` (2), `medium` (4, default), `large` (8); `gpu: true` (2 at a time; My PC stops them).
+**Sizes:** `mini` (1 CPU), `small` (2), `medium` (4, default), `large` (8); `gpu: true` (Full: 2, Shared: 1; My PC stops them).
 
 **Toolchain:** Ubuntu 24.04, Go 1.27.3, Node LTS, `uv`, JDK 17, Android SDK 34/35 (lazy), `gh`, `git`, `build-essential`, Chromium libs (Puppeteer: `--no-sandbox`), Playwright (`npx playwright install chromium`, cached), Docker.

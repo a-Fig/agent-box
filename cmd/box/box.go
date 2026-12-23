@@ -566,7 +566,8 @@ func (a *App) claimGPU(ctx context.Context, insts []instance, except string) err
 // confirmGPU closes the race between two launches that both passed
 // claimGPU: once GPU box name exists, if mode.GPUBoxes others are running or
 // paused, name is deleted and the caller backs off with errGPUBusy. Both may
-// back off, but the GPU never has more than mode.GPUBoxes boxes.
+// back off. boxd's own launches don't check again, so one at the same moment can
+// still make one box more.
 func (a *App) confirmGPU(ctx context.Context, name string, sz mode.Size) error {
 	if !sz.GPU {
 		return nil

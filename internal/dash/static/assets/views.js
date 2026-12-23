@@ -412,7 +412,7 @@ function newBoxDialog() {
     sizes.set(id);
     const s = specs.find((x) => (id === "gpu" ? x.gpu : x.name === id && !x.gpu));
     const what = s ? plural(s.cpus ?? s.fullCpus, "CPU") + ", " + bytes(s.memory) + " of memory." : "";
-    sizeAbout.textContent = id === "gpu" ? what + " Shares the PC's GPU with one other box at most, and keeps its place until it goes." : what;
+    sizeAbout.textContent = id === "gpu" ? what + " Shares the PC's GPU with one other box at most, and keeps its place until it goes. In Shared it is the only one, and agents' GPU runs wait." : what;
   };
   const kinds = seg(
     "Kind",
@@ -664,7 +664,7 @@ function machineCard(m, linked = false) {
     ["medium", r.medium],
     ["large", r.large],
   ];
-  const gpuBox = [...S.boxes.values()].find((b) => b.machine === m.id && b.gpu);
+  const gpuBox = [...S.boxes.values()].find((b) => b.machine === m.id && b.gpu && b.state !== "stopped");
   return h(
     "div",
     { class: "group" },

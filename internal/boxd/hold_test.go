@@ -190,6 +190,14 @@ func TestQueueHoldSkipsJobsRoomWontStart(t *testing.T) {
 			r := holdRig(t, "14", "gpu", "small", "gpu")
 			return r, r.add(sized("gpujob", "a", "gpu"))
 		}},
+		{"no room beside the GPU box that runs", func(t *testing.T) (*queueRig, dash.QueueReply) { // as in Shared
+			r := holdRig(t, "10", "gpu", "small")
+			rep := r.add(sized("gpujob", "a", "gpu"))
+			if rep.Why != dash.RefusedFull {
+				t.Fatalf("it waits for %q", rep.Why)
+			}
+			return r, rep
+		}},
 		{"too big for the caps", func(t *testing.T) (*queueRig, dash.QueueReply) {
 			r := holdRig(t, "6", "medium", "small")
 			return r, r.add(sized("big", "a", "large"))
@@ -264,9 +272,13 @@ func TestQueueSharesTheGPU(t *testing.T) {
 	}
 }
 
-// Once no box has the GPU, a GPU job waits for room like any other and holds it.
+// While the GPU can take one more, a GPU job waits for room like any other and holds it.
 func TestQueueHoldsRoomForAGPUJob(t *testing.T) {
-	r := holdRig(t, "6", "small", "medium")
+	t.Run("no GPU box", func(t *testing.T) { testHoldsRoomForAGPUJob(t, holdRig(t, "6", "small", "medium")) })
+	t.Run("beside one", func(t *testing.T) { testHoldsRoomForAGPUJob(t, holdRig(t, "12", "small", "medium", "gpu")) })
+}
+
+func testHoldsRoomForAGPUJob(t *testing.T, r *queueRig) {
 	rep := r.add(sized("gpujob", "a", "gpu"))
 	r.c.add(dash.QueueHold)
 	r.add(sized("little", "b", "small"))

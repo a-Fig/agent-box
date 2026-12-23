@@ -431,7 +431,8 @@ func (w *Watcher) roomFor(it *queued, byName map[string]Instance, room dash.Room
 // room (dash.QueueHold, #631). Only one that room alone can start holds it. The rest would keep
 // boxes idle for nothing: a job in My PC, one waiting for the GPU while others have it, one Incus just
 // refused (noRoomBackoff), one with a box already, and one too big for the caps even once every box
-// that ends by itself is gone. With w.mu held.
+// that ends by itself is gone. A GPU job doesn't fit beside another GPU box in Shared, so there it
+// waits for that box, which can train for hours, and holds nothing (#745). With w.mu held.
 func (w *Watcher) holdsRoom(it *queued, why string, now time.Time, byName map[string]Instance) bool {
 	if _, exists := byName[it.Box]; exists || now.Sub(it.QueuedAt) < dash.QueueHold || now.Before(w.noRoom[it.Job]) {
 		return false
@@ -444,7 +445,8 @@ func (w *Watcher) holdsRoom(it *queued, why string, now time.Time, byName map[st
 	}
 	var stay, gone []Instance
 	for _, in := range w.lastIns {
-		if jobrun.IsService(in.Config) || mode.Held(in.Config, now).After(now) {
+		besideGPU := it.sizeOf().GPU && mode.IsGPU(in.Config) && in.Status != "Stopped"
+		if besideGPU || jobrun.IsService(in.Config) || mode.Held(in.Config, now).After(now) {
 			stay = append(stay, in)
 		} else {
 			gone = append(gone, in)
