@@ -118,7 +118,7 @@ var sizeArg = map[string]any{"type": "string", "enum": sizeEnum(),
 
 // gpuArg is the gpu property of box_new and box_run.
 var gpuArg = map[string]any{"type": "boolean",
-	"description": "Shorthand for size: gpu (CUDA/PyTorch). Always uses a throwaway, one GPU box at a time; while busy, runs with push queue and others exit 75. Exits 75 on hosts without a GPU or in My PC mode (which stops GPU boxes)."}
+	"description": "Shorthand for size: gpu (CUDA/PyTorch, or heavy WebGL: Chromium flags --use-gl=angle --use-angle=gl-egl --ignore-gpu-blocklist). Always uses a throwaway, one GPU box at a time; while busy, runs with push queue and others exit 75. Exits 75 on hosts without a GPU or in My PC mode (which stops GPU boxes)."}
 
 func sizeEnum() []string {
 	var n []string

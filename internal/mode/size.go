@@ -74,8 +74,11 @@ var GPUDevices = map[string]map[string]string{
 // GPUEnv is the instance config a GPU box gets beside GPUDevices, so CUDA
 // programs find WSL's libcuda and nvidia-smi is on PATH. The PATH is incus
 // exec's default plus the WSL folder; a login shell still adds Go to it.
+// GALLIUM_DRIVER makes Mesa draw OpenGL on the card through /dev/dxg; left to
+// itself it draws on the CPU.
 var GPUEnv = map[string]string{
 	"environment.LD_LIBRARY_PATH": "/usr/lib/wsl/lib",
+	"environment.GALLIUM_DRIVER":  "d3d12",
 	"environment.PATH":            "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/lib/wsl/lib",
 }
 

@@ -166,6 +166,10 @@ WSL's `/dev/dxg` for CUDA/PyTorch workloads ([The GPU box](DESIGN.md#the-gpu-box
 - **Status and PyTorch.** `box status` reports `gpu:` as `free`, `in use`, or `unavailable` (or
   `none on this host`). `uv run --no-project --with torch python x.py` works out of the box (~3 GB
   download / 7m46s first time on 2026-11-25; ~12s thereafter from `/cache`).
+- **WebGL.** Chromium draws on the card when launched with `--use-gl=angle --use-angle=gl-egl
+  --ignore-gpu-blocklist` (headless, no display server needed); without them it draws on the CPU. One
+  WebGL-heavy browser suite took 79 s and 88 CPU-seconds this way, against 290 s and 607 in software on
+  the same box (2026-12-23). PC only: on a Modal GPU, WebGL stays in software.
 
 ## Throwaway boxes
 
