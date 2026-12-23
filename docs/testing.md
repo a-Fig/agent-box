@@ -447,7 +447,8 @@ about 40 seconds:
 - The session closes while the job runs: the watcher outlives it and pushes into
   `T3CODE_THREAD_ID`'s thread, up to 90 seconds late if the server was killed. Start this one
   outside an agent's shell (`Invoke-CimMethod Win32_Process Create`): that shell's job object
-  takes the watcher along when the session goes.
+  takes the watcher along when the session goes, as a session inside T3 does. Close it only once
+  the job has started: closing during the box's setup cancels the call, and no job runs.
 
 ### Hook
 
