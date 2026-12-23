@@ -31,6 +31,10 @@ const (
 	cloudMaxBodyBytes  = 1 << 20
 )
 
+// cloudRetryFor is how long following a job rides out a runner that answers 408 or 5xx. A
+// variable for tests.
+var cloudRetryFor = 2 * time.Minute
+
 // cloudHTTPClient never follows redirects so auth headers from token_file are
 // never forwarded to another host or scheme.
 var cloudHTTPClient = &http.Client{
@@ -185,6 +189,12 @@ type cloudHTTPStatusError struct {
 
 func (e *cloudHTTPStatusError) Error() string {
 	return e.msg
+}
+
+// passingStatus: the runner, or the proxy in front of it, failed this request without saying
+// anything about the job (#635).
+func passingStatus(status int) bool {
+	return status == http.StatusRequestTimeout || status >= 500
 }
 
 func (a *App) newCloudHost(host fleetHost) (*cloudHost, error) {
@@ -444,6 +454,15 @@ func (c *cloudHost) start(ctx context.Context, o RunOpts, sz mode.Size, prepared
 		return unconfirmed, nil, fmt.Errorf("%s: submission could not be confirmed; check box jobs: %w", hostLabel(c.host), err)
 	}
 
+	follow := func() (JobResult, *turnAwayInfo, error) {
+		fmt.Fprintf(c.errOut(), "box: job %s on %s%s\n", pubID.ID, pubID.Box, onHost(c.host.Name))
+		if c.app != nil {
+			c.app.notify(jobNotice{Event: "starting_job", Box: pubID.Box, Job: pubID.ID, Host: c.host.Name})
+		}
+		r, err := c.follow(ctx, pubID, o.Wait, prepared.snap.source)
+		return r, nil, err
+	}
+
 	switch resp.StatusCode {
 	case http.StatusCreated, http.StatusOK:
 		var submitted cloudJob
@@ -451,12 +470,7 @@ func (c *cloudHost) start(ctx context.Context, o RunOpts, sz mode.Size, prepared
 			return JobResult{Job: pubID.ID, Box: pubID.Box, Host: c.host.Name, Code: 1, Source: prepared.snap.source, fleetHost: &hostCopy},
 				nil, fmt.Errorf("%s: submission could not be confirmed; check box jobs: %w", hostLabel(c.host), err)
 		}
-		fmt.Fprintf(c.errOut(), "box: job %s on %s%s\n", pubID.ID, pubID.Box, onHost(c.host.Name))
-		if c.app != nil {
-			c.app.notify(jobNotice{Event: "starting_job", Box: pubID.Box, Job: pubID.ID, Host: c.host.Name})
-		}
-		r, err := c.follow(ctx, pubID, o.Wait, prepared.snap.source)
-		return r, nil, err
+		return follow()
 	case http.StatusPaymentRequired, http.StatusConflict, http.StatusLocked:
 		env := readCloudError(resp.StatusCode, body)
 		return JobResult{State: statePaused, Code: exitPaused}, &turnAwayInfo{msg: env.Message}, nil
@@ -465,9 +479,18 @@ func (c *cloudHost) start(ctx context.Context, o RunOpts, sz mode.Size, prepared
 		return JobResult{Code: 2}, nil, fmt.Errorf("%s: %s", hostLabel(c.host), env.Message)
 	default:
 		env := readCloudError(resp.StatusCode, body)
-		if resp.StatusCode >= 500 {
-			return JobResult{Job: pubID.ID, Box: pubID.Box, Host: c.host.Name, Code: 1, Source: prepared.snap.source, fleetHost: &hostCopy},
-				nil, fmt.Errorf("%s: submission could not be confirmed; check box jobs (%s)", hostLabel(c.host), env.Message)
+		if passingStatus(resp.StatusCode) {
+			// The job may have started all the same. The runner marks one it couldn't start lost.
+			checkCtx, cancel := context.WithTimeout(ctx, cloudProbeTimeout)
+			j, err := c.job(checkCtx, bareID, 0)
+			cancel()
+			if err == nil && j.State != "lost" {
+				return follow()
+			}
+			if ctx.Err() != nil {
+				return unconfirmed, nil, ctx.Err()
+			}
+			return unconfirmed, nil, fmt.Errorf("%s: submission could not be confirmed; check box jobs (%s)", hostLabel(c.host), env.Message)
 		}
 		return JobResult{Code: 1}, nil, fmt.Errorf("%s: %s", hostLabel(c.host), env.Message)
 	}
@@ -527,6 +550,30 @@ func (c *cloudHost) follow(ctx context.Context, pubID jobID, wait time.Duration,
 		}
 	}
 
+	// retry waits out a passing failure, and gives up once they have gone on for cloudRetryFor.
+	var failingSince time.Time
+	retry := func(err error) error {
+		var se *cloudHTTPStatusError
+		if !errors.As(err, &se) || !passingStatus(se.status) {
+			return err
+		}
+		if failingSince.IsZero() {
+			failingSince = time.Now()
+		}
+		if time.Since(failingSince) >= cloudRetryFor {
+			return fmt.Errorf("%s: %w; job %s may still be running (box job %s)", hostLabel(c.host), err, pubID.ID, pubID.ID)
+		}
+		pause := 2 * time.Second
+		if c.app != nil {
+			pause = c.app.watchWait(pause)
+		}
+		select {
+		case <-followCtx.Done():
+		case <-time.After(pause):
+		}
+		return nil
+	}
+
 	for followCtx.Err() == nil {
 		waitSec := cloudFollowWaitSec
 		if wait > 0 {
@@ -542,7 +589,10 @@ func (c *cloudHost) follow(ctx context.Context, pubID jobID, wait time.Duration,
 			if followCtx.Err() != nil {
 				break
 			}
-			return r, err
+			if err := retry(err); err != nil {
+				return r, err
+			}
+			continue
 		}
 
 		switch j.State {
@@ -612,9 +662,13 @@ func (c *cloudHost) follow(ctx context.Context, pubID jobID, wait time.Duration,
 
 		if j.LogBytes > logOffset {
 			if err := drain(followCtx); err != nil && followCtx.Err() == nil {
-				return r, err
+				if err := retry(err); err != nil {
+					return r, err
+				}
+				continue
 			}
 		}
+		failingSince = time.Time{}
 		if time.Since(startedCall) < 50*time.Millisecond {
 			poll := 50 * time.Millisecond
 			if c.app != nil && c.app.WatchPoll > 0 {

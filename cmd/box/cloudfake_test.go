@@ -60,6 +60,10 @@ type fakeRunnerV1 struct {
 	startErrMsg  string
 	startNetErr  error
 	jobDelay     time.Duration
+	jobState     string // the state a started job is left in, instead of its own
+	startLost    int    // answer this after starting the job, as a lost reply does
+	failJobGets  []int  // answer these to the next reads of a job, before any that works
+	failLogGets  []int  // the same for its log
 }
 
 func newFakeRunnerV1(t *testing.T) *fakeRunnerV1 {
@@ -282,10 +286,18 @@ func (f *fakeRunnerV1) serve(w http.ResponseWriter, r *http.Request) {
 			fj.job.Exit = &zero
 			fj.job.EndedAt = &ended
 		}
+		if f.jobState != "" {
+			fj.job.State = f.jobState
+		}
 		f.jobs[spec.ID] = fj
 		f.jobOrder = append([]string{spec.ID}, f.jobOrder...)
+		lost := f.startLost
 		f.mu.Unlock()
 
+		if lost != 0 {
+			w.WriteHeader(lost)
+			return
+		}
 		f.writeJSON(w, http.StatusCreated, map[string]string{"id": spec.ID, "state": "queued"})
 
 	case r.Method == http.MethodGet && r.URL.Path == "/v1/jobs":
@@ -363,6 +375,22 @@ func (f *fakeRunnerV1) serve(w http.ResponseWriter, r *http.Request) {
 	case strings.HasPrefix(r.URL.Path, "/v1/jobs/"):
 		rest := strings.TrimPrefix(r.URL.Path, "/v1/jobs/")
 		id, tail, hasTail := strings.Cut(rest, "/")
+		if r.Method == http.MethodGet {
+			fails := &f.failJobGets
+			if tail == "log" {
+				fails = &f.failLogGets
+			}
+			f.mu.Lock()
+			status := 0
+			if len(*fails) > 0 {
+				status, *fails = (*fails)[0], (*fails)[1:]
+			}
+			f.mu.Unlock()
+			if status != 0 {
+				w.WriteHeader(status)
+				return
+			}
+		}
 		if !hasTail && r.Method == http.MethodGet {
 			waitSec, _ := strconv.Atoi(r.URL.Query().Get("wait"))
 			deadline := time.Now().Add(time.Duration(min(waitSec, 25)) * time.Second)
@@ -863,6 +891,7 @@ func TestCloudStartTurnAwayAndErrorSemantics(t *testing.T) {
 			netErr error
 		}{
 			{name: "500", status: http.StatusInternalServerError},
+			{name: "408", status: http.StatusRequestTimeout},
 			{name: "network", netErr: io.ErrUnexpectedEOF},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
@@ -884,10 +913,68 @@ func TestCloudStartTurnAwayAndErrorSemantics(t *testing.T) {
 					return backup.doHTTP(req)
 				})
 				r, err := a.Run(ctx, RunOpts{Dir: dir, Cmd: []string{"go", "test"}, Reason: "Unconfirmed submit test."})
-				if err == nil || !strings.Contains(err.Error(), "submission could not be confirmed; check box jobs") || backup.startHits != 0 || backup.probeHits != 0 {
+				if err == nil || !strings.Contains(err.Error(), "submission could not be confirmed; check box jobs") || backup.startHits != 0 || backup.probeHits != 0 || r.Job == "" {
 					t.Fatalf("Run = %+v, err=%v, backup probe=%d start=%d", r, err, backup.probeHits, backup.startHits)
 				}
 			})
+		}
+	})
+}
+
+// The runner, or the proxy in front of it, can fail a request about a job that runs on (#635).
+func TestCloudPassingFailuresDontEndTheRun(t *testing.T) {
+	newRun := func(t *testing.T) (*fakeRunnerV1, *App, *bytes.Buffer, string) {
+		srv := newFakeRunnerV1(t)
+		hosts := []fleetHost{{Name: "cloud", Kind: "modal", Endpoint: srv.endpoint(), TokenFile: srv.writeTokenFile(t, t.TempDir(), "modal.json"), Mode: "function"}}
+		a, out, _, dir := cloudDispatchTestApp(t, newFakeFleet(t), hosts, srv.doHTTP)
+		return srv, a, out, dir
+	}
+	for _, tc := range []struct {
+		name  string
+		setup func(*fakeRunnerV1)
+	}{
+		{"start answers 500", func(f *fakeRunnerV1) { f.startLost = 500 }},
+		{"start answers 408", func(f *fakeRunnerV1) { f.startLost = 408 }},
+		{"job reads fail", func(f *fakeRunnerV1) { f.failJobGets = []int{408, 500, 502} }},
+		{"a log read fails", func(f *fakeRunnerV1) { f.jobDelay, f.failLogGets = 100*time.Millisecond, []int{408} }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, a, out, dir := newRun(t)
+			tc.setup(srv)
+			r, err := a.Run(context.Background(), RunOpts{Dir: dir, Cmd: []string{"go", "test"}, Reason: "Passing failure test."})
+			if err != nil || r.State != stateDone || r.Code != 0 || strings.Count(out.String(), "cloud-ok:") != 1 || srv.startHits != 1 {
+				t.Fatalf("Run = %+v, err=%v, out=%q, starts=%d", r, err, out.String(), srv.startHits)
+			}
+		})
+	}
+
+	t.Run("a job the runner couldn't start is still an error", func(t *testing.T) {
+		srv, a, _, dir := newRun(t)
+		srv.startLost, srv.jobState = 500, "lost"
+		r, err := a.Run(context.Background(), RunOpts{Dir: dir, Cmd: []string{"go", "test"}, Reason: "Spawn failure test."})
+		if err == nil || !strings.Contains(err.Error(), "could not be confirmed") || r.Job == "" {
+			t.Fatalf("Run = %+v, err=%v", r, err)
+		}
+	})
+
+	t.Run("box_run still failing at its wait returns running", func(t *testing.T) {
+		srv, a, _, dir := newRun(t)
+		srv.failJobGets = slices.Repeat([]int{408}, 100000)
+		r, err := a.Run(context.Background(), RunOpts{Dir: dir, Cmd: []string{"go", "test"}, Wait: 50 * time.Millisecond, Reason: "Wait test."})
+		if err != nil || r.State != stateDetached || r.Job == "" {
+			t.Fatalf("Run = %+v, err=%v", r, err)
+		}
+	})
+
+	t.Run("gives up in time and names the job", func(t *testing.T) {
+		old := cloudRetryFor
+		cloudRetryFor = 20 * time.Millisecond
+		t.Cleanup(func() { cloudRetryFor = old })
+		srv, a, _, dir := newRun(t)
+		srv.failJobGets = slices.Repeat([]int{500}, 100000)
+		r, err := a.Run(context.Background(), RunOpts{Dir: dir, Cmd: []string{"go", "test"}, Reason: "Give up test."})
+		if err == nil || r.Job == "" || !strings.Contains(err.Error(), "job "+r.Job+" may still be running") {
+			t.Fatalf("Run = %+v, err=%v", r, err)
 		}
 	})
 }

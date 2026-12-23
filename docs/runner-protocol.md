@@ -49,7 +49,7 @@ Non-2xx JSON responses use a uniform error envelope:
 | `409` | `busy` | Runner at `maxConcurrent`; fleet turn-away to next host | [`error-busy.json`](protocol/runner-v1/error-busy.json) |
 | `409` | `gone` | Sandbox no longer kept (`keepSec` expired or `function` mode); `pull` unavailable | [`error-gone.json`](protocol/runner-v1/error-gone.json) |
 | `423` | `paused` | Runner paused (`POST /v1/pause`); fleet turn-away to next host | [`error-paused.json`](protocol/runner-v1/error-paused.json) |
-| `5xx` / network | — | Unconfirmed submission error; **do not** retry on another host | — |
+| `408` / `5xx` / network | — | On a submission: `408` and `5xx` make `box` look the job up; not found, or a network error, is an unconfirmed submission: **do not** retry on another host. While following a job: `408` and `5xx` are retried for up to 2 minutes | — |
 
 ## Endpoints
 
@@ -93,7 +93,7 @@ Submits a job for execution. Uses `multipart/form-data` with two parts:
   - `200 OK`: duplicate `id` (idempotent retry); returns the existing Job object (`{"id", "state", ...}`).
   - `402 budget` / `409 busy` / `423 paused`: fleet turns away to the next configured host (and exits `75` if all hosts turn away).
   - `400 invalid` / `400 timeout_cap`: client error; `box` exits with code `2` without falling back.
-  - Network error or `5xx`: `box` returns an unconfirmed-submission error and **does not** retry on another host, because the job may already be queued or running on the first runner. Same-runner retries with the identical `id` are safe via `200 OK` deduplication.
+  - Network error, `408` or `5xx`: the job may already be queued or running on this runner, so `box` **does not** retry on another host. After `408` or `5xx` it asks `GET /v1/jobs/{id}` and follows the job if it is there and not `lost`; otherwise it returns an unconfirmed-submission error. A proxy in front of the runner can answer these too, with no error envelope (seen on Modal, 2026-12-22, #635). Same-runner retries with the identical `id` are safe via `200 OK` deduplication.
 
 ### `GET /v1/jobs?limit=20`
 
