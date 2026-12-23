@@ -440,9 +440,7 @@ func (a *App) waitQueuedJob(ctx context.Context, rec jobRecord, id jobID, seen, 
 				queuedAt = *j.QueuedAt
 			}
 			if waited := a.Now().Sub(queuedAt); rec.Thread != "" && waited >= dash.QueueNudge {
-				if won, _ := a.claimBy(rec.Job, ".nudged", "watcher"); won {
-					a.send(ctx, rec.Thread, nudgeMessage(rec, waited, j.Why))
-				}
+				a.tellOnce(ctx, rec, ".nudged", nudgeMessage(rec, waited, j.Why))
 			}
 			a.sleep(ctx, backoff)
 			continue

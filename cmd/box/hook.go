@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -25,34 +24,12 @@ import (
 // It reads only the state files the watcher writes: no network, and any error
 // is silence, so it never fails or slows the tool call it follows.
 //
-// The watcher and the hook take turns. A hook that ran for this thread lately
-// leaves <thread>.hookseen; the watcher then waits hookGrace after a job ends
-// before it sends, so the hook can deliver mid-turn. If the hook does, the
-// watcher sends nothing, and the agent gets no second turn for it. If not (the
-// agent sits in one long tool call, or is idle), the watcher sends and marks
-// the job notified, and the hook stays quiet.
+// The watcher sends only into an idle thread (waitUntilIdle in push.go), so
+// while the agent works its ended jobs are the hook's to tell.
 
-const (
-	hookGrace  = 8 * time.Second  // how long the watcher leaves the job to the hook
-	hookFresh  = 10 * time.Minute // a hook seen this recently is taken to be installed
-	hookBudget = 3 * time.Second  // past this the hook stays quiet: join gives it 5s
-)
-
-var validThread = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
-
-func (a *App) hookSeenPath(thread string) string {
-	return filepath.Join(a.StateDir, thread+".hookseen")
-}
-
-// hookActive says whether this thread's hook has run lately, so it will see
-// an ended job at the agent's next tool call.
-func (a *App) hookActive(thread string) bool {
-	if !validThread.MatchString(thread) {
-		return false
-	}
-	st, err := os.Stat(a.hookSeenPath(thread))
-	return err == nil && a.Now().Sub(st.ModTime()) < hookFresh
-}
+// hookBudget is how long the hook may take: past it the hook stays quiet,
+// since join gives it 5s.
+const hookBudget = 3 * time.Second
 
 // Hook is `box hook`: it writes Claude Code's PostToolUse output for the
 // ended jobs of this session, or nothing.
@@ -76,19 +53,12 @@ func (a *App) Hook(stdin io.Reader, out io.Writer) {
 		io.Copy(io.Discard, stdin)
 	}
 	thread := a.thread()
-	if !validThread.MatchString(thread) || a.StateDir == "" || ev.AgentID != "" {
+	if thread == "" || a.StateDir == "" || ev.AgentID != "" {
 		return
-	}
-	if _, err := os.Stat(a.StateDir); err != nil {
-		return // box has never pushed on this laptop
-	}
-	now := a.Now()
-	if os.Chtimes(a.hookSeenPath(thread), now, now) != nil && os.WriteFile(a.hookSeenPath(thread), nil, 0o644) == nil {
-		os.Chtimes(a.hookSeenPath(thread), now, now)
 	}
 	ents, err := os.ReadDir(a.StateDir)
 	if err != nil {
-		return
+		return // box has never pushed on this laptop
 	}
 	have := map[string]bool{}
 	for _, e := range ents {
@@ -142,26 +112,6 @@ func (a *App) Hook(stdin io.Reader, out io.Writer) {
 	for _, job := range jobs {
 		a.claimBy(job, ".notified", "hook")
 	}
-}
-
-// waitForHook gives the hook hookGrace to deliver an ended job, when this
-// thread's hook is running. It says whether the job reached the agent.
-func (a *App) waitForHook(ctx context.Context, rec jobRecord) bool {
-	if !a.hookActive(rec.Thread) {
-		return false
-	}
-	const step = 250 * time.Millisecond
-	for range int(hookGrace / step) {
-		if a.exists(rec.Job, ".notified") {
-			return true
-		}
-		select {
-		case <-ctx.Done():
-			return false
-		case <-time.After(a.watchWait(step)):
-		}
-	}
-	return a.exists(rec.Job, ".notified")
 }
 
 // Claude Code's settings: box join adds the hook to them and leave removes

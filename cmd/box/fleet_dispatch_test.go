@@ -871,7 +871,7 @@ func TestMCPBoxRunFleetWatcherAndSchema(t *testing.T) {
 	if !rec.Source.Valid() || !strings.Contains(string(raw), `"snapshotCommit":"`+rec.Source.SnapshotCommit+`"`) {
 		t.Fatalf("detached watch source = %+v, structuredContent = %s", rec.Source, raw)
 	}
-	if msg := endMessage(rec, jobEnd{Code: 0, Source: rec.Source}); !strings.Contains(msg, sc.Job+" on beta ended") || !strings.Contains(msg, sourceLine(rec.Source)) {
+	if msg := endMessage(rec, jobEnd{Code: 0, Source: rec.Source}); !strings.Contains(msg, sc.Job+" on beta ended") || !strings.Contains(msg, shortSource(rec.Source)) {
 		t.Fatalf("completion notice = %q", msg)
 	}
 
