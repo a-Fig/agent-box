@@ -235,8 +235,9 @@ each Modal job downloads its browser fresh.
 Browser downloads use shared `/cache` (`PUPPETEER_CACHE_DIR=/cache/puppeteer`,
 `PLAYWRIGHT_BROWSERS_PATH=/cache/ms-playwright`), so `npx playwright install chromium` downloads a
 Playwright version once per host (~50s / 700 MB for Playwright 1.65.2 on 2026-12-10, #409) instead of
-baking a single pinned build into `agent-base`. The Android SDK is likewise fetched lazily into
-`/cache` (~1 GB on first build, [DESIGN.md](DESIGN.md)).
+baking a single pinned build into `agent-base`. Playwright's own clean-up is off
+(`PLAYWRIGHT_SKIP_BROWSER_GC=1`), as it would delete the versions other boxes use (#731). The Android
+SDK is likewise fetched lazily into `/cache` (~1 GB on first build, [DESIGN.md](DESIGN.md)).
 
 ## Environment, timeouts, cancel, and pull
 
