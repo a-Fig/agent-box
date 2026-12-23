@@ -33,13 +33,13 @@ var Sizes = []Size{
 }
 
 // CPUBudgets is the project's limits.cpu in each mode: the CPUs all boxes
-// together may be launched with. Full's 24 is what the project cap was before
-// modes had their own (provision/setup-host.sh). Shared is half of it, so
-// boxes leave Tyler most of the PC; that is also what Shared's memory holds
-// (three medium boxes). My PC launches nothing, so it keeps Shared's. Like
+// together may be launched with. Full's 32 is eight medium boxes on 12
+// threads: at 24, boxes used about 8 threads half the time a job was queued
+// (#733). Shared is 12, so boxes leave Tyler most of the PC; that is also what
+// Shared's memory holds (three medium boxes). My PC launches nothing, so it keeps Shared's. Like
 // MemoryBudgets, the tray sets it every tick, never below what existing boxes
 // hold, so a switch to Shared lets running boxes finish and queues new ones.
-var CPUBudgets = map[Mode]int{MyPC: 12, Shared: 12, Full: 24}
+var CPUBudgets = map[Mode]int{MyPC: 12, Shared: 12, Full: 32}
 
 // CPUCapKey is the project key the tray sets from CPUBudgets.
 const CPUCapKey = "limits.cpu"
@@ -47,11 +47,13 @@ const CPUCapKey = "limits.cpu"
 // MemoryBudgets is the project's limits.memory in each mode: the RAM all
 // boxes together may be launched with. The WSL VM's ceiling is the PC's 32GB
 // minus 6GB for Windows (provision/install-pc.ps1); the distro itself (Incus,
-// Tailscale, lxcfs) takes 1-2GB of that, so Full gets 24GiB. In Shared Tyler
+// Tailscale, lxcfs) takes 1-2GB of that. Full's 32GiB is more than the VM has,
+// because jobs use far less than their limits: two weeks of them never went
+// over 14.7GiB together (#733). Swap covers the rest. In Shared Tyler
 // uses the PC, so boxes get the 12GiB they had before Full had its own budget;
 // My PC launches nothing new, so it keeps that too. The tray sets the cap
 // every tick, never below what existing boxes already hold (Manager.Tick).
-var MemoryBudgets = map[Mode]string{MyPC: "12GiB", Shared: "12GiB", Full: "24GiB"}
+var MemoryBudgets = map[Mode]string{MyPC: "12GiB", Shared: "12GiB", Full: "32GiB"}
 
 // MemoryCapKey is the project key the tray sets from MemoryBudgets.
 const MemoryCapKey = "limits.memory"

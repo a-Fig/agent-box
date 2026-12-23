@@ -9,7 +9,7 @@ type Mode string
 
 const (
 	MyPC   Mode = "mypc"   // every instance paused; long-frozen ones stopped
-	Shared Mode = "shared" // boxes run, normal priority; about half Full's room (CPUBudgets, MemoryBudgets)
+	Shared Mode = "shared" // boxes run, normal priority; about a third of Full's room (CPUBudgets, MemoryBudgets)
 	Full   Mode = "full"   // boxes run, higher priority; room for about twice as many
 )
 

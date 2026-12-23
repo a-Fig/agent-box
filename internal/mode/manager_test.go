@@ -255,7 +255,7 @@ func TestMemoryCapFollowsModeAndOnlyChanges(t *testing.T) {
 	f.logCap = true
 	m := New(f, Full)
 	tick(m, 0)
-	equal(t, memSets(f.take()), []string{"project limits.memory=24GiB"})
+	equal(t, memSets(f.take()), []string{"project limits.memory=32GiB"})
 	tick(m, 5*time.Second)
 	equal(t, memSets(f.take()), nil) // already right: no write
 	m.SetChosen(Shared)
@@ -279,7 +279,7 @@ func TestMemoryCapNeverBelowWhatBoxesHoldAndTightensAsTheyGo(t *testing.T) {
 	f.config["big"] = map[string]string{SizeKey: "large", MemoryCapKey: "8GiB"}
 	f.config["mid"] = map[string]string{} // no key: medium's 4GiB
 	f.config["small"] = map[string]string{SizeKey: "small", MemoryCapKey: "2GiB"}
-	f.project[MemoryCapKey] = "24GiB"
+	f.project[MemoryCapKey] = "32GiB"
 	m := New(f, Full)
 	tick(m, 0)
 	equal(t, memSets(f.take()), nil)
