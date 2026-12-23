@@ -526,6 +526,36 @@ func TestBoxJobFromAnotherSessionMakesTheWatcherQuiet(t *testing.T) {
 	}
 }
 
+// A box_job call its client gives up on as the job ends has no reader, so the push still tells the end.
+func TestBoxJobCancelledAtTheEndLeavesItToThePush(t *testing.T) {
+	f := &fakePC{t: t, block: true}
+	e := newPushEnv(t, f, "thread-1")
+	_, st := e.run(t, "make test")
+	job := st["job"].(string)
+	f.finish("0", "tail line\n")
+	ctx, cancel := context.WithCancel(context.Background())
+	a := *e.a
+	a.R = ctxRunner(func(c context.Context, cmd Cmd) (Result, error) {
+		res, err := f.Run(c, cmd)
+		if isScript(cmd, "# follow") { // its end is read, and the call hasn't returned
+			cancel()
+		}
+		return res, err
+	})
+	b, _ := json.Marshal(map[string]any{"name": "box_job", "arguments": map[string]any{"id": job}})
+	callTool(ctx, &a, b, nil)
+	if ctx.Err() == nil || e.a.exists(job, ".notified") {
+		t.Fatal("an end nobody read was marked as told")
+	}
+	if err := e.a.Watch(context.Background(), job); err != nil || e.push.count() != 1 {
+		t.Errorf("watch: %v, %d pushes", err, e.push.count())
+	}
+}
+
+type ctxRunner func(context.Context, Cmd) (Result, error)
+
+func (f ctxRunner) Run(ctx context.Context, c Cmd) (Result, error) { return f(ctx, c) }
+
 // Whatever the interleaving, the end reaches the agent at least once.
 func TestBoxJobAndWatcherRaceNeverLoseTheEnd(t *testing.T) {
 	f := &fakePC{t: t, block: true}

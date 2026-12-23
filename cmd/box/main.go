@@ -484,7 +484,7 @@ func run(ctx context.Context, a *App, args []string, stdin io.Reader) int {
 	case "mcp":
 		go autoUpdate(ctx, a)
 		if exe, err := os.Executable(); err == nil {
-			a.MCPExe = exe
+			a.MCPExe, a.Fresh = exe, newApp
 		}
 		mcpCtx, stop := context.WithCancel(ctx)
 		defer stop()

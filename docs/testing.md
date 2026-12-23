@@ -28,6 +28,16 @@ bash .scratch/golock.sh go test ./...
 Unit tests use fakes for Incus, git (sometimes real git in a temp repo), WSL and Windows, so they
 need no PC.
 
+`TestIncusRunnerLive` compares box's own Incus client with the `incus` command on a real host. It
+runs only when it is given a box to try them on, which it writes a few config keys and files to, so
+make one for it:
+
+```sh
+box new incus-parity --size mini --ttl 30m
+BOX_LIVE_INCUS=pc:incus-parity bash .scratch/golock.sh go test -run TestIncusRunnerLive -v ./cmd/box
+box rm incus-parity
+```
+
 ## CI
 
 `.github/workflows/test.yml` runs on every PR and every push to `main`:

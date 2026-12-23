@@ -122,6 +122,16 @@ nightly at or below it that is installed by hand leaves it at the next check, as
 updates are Off. The laptop's box has no Go back to stable; `box update --version <tag>`
 installs one.
 
+### The crypto module
+
+`release.yml` builds with `GOFIPS140=v1.0.0`, which takes Go's crypto from the frozen v1.0.0 module.
+FIPS mode itself stays off (`godebug fips140=off` in `go.mod`). The reason is memory: since Go 1.27
+the current module has a 32 MB buffer (`crypto/internal/fips140/drbg`) that only FIPS mode uses,
+and Windows charges each running process for it. An idle `box mcp` went from 53 MB of committed
+memory to 19 MB (2026-12-22). The cost is that a fix to that module's code reaches a release only
+when Go ships a newer frozen module: `ls $(go env GOROOT)/lib/fips140` lists them. Drop the setting
+when an idle `box mcp` built without it is as small.
+
 ## How each part updates
 
 All of them follow the same steps:
@@ -145,8 +155,10 @@ and `AGENT_BOX_NO_UPDATE=1` turns all of this off.
     have updated it already. A dev build never updates itself;
   - Windows lets a running exe be renamed, so `box.exe` becomes `box.old.exe` and the new file
     takes its name. A `box.old.exe` that a session still runs is renamed aside and removed by
-    a later update. `box mcp` runs each tool call through the box on disk (#70), so running
-    sessions get the new code at their next call;
+    a later update. Once the box on disk isn't the one `box mcp` runs, it hands
+    each tool call to that one (#70), so running sessions get the new code at their next call
+    (`box_run` and `box_pull` always go to it, so a session killed mid-call doesn't lose the job
+    or leave half a copy);
   - the new box then installs its skill wherever the installed skill is one an update replaced
     (`box skill-sync`; `update.json` keeps their SHA-256s), and leaves a skill someone edited
     alone. A session sees only its own configs (`~/.claude`, `$CLAUDE_CONFIG_DIR`,

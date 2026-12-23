@@ -200,7 +200,7 @@ func serveMCP(ctx context.Context, a *App, in io.Reader, out io.Writer) error {
 	var client clientInfo // from initialize; read and written only in this loop
 	call := mcpCaller(a, a.MCPExe)
 	sc := bufio.NewScanner(in)
-	sc.Buffer(make([]byte, 1<<20), 16<<20)
+	sc.Buffer(make([]byte, 64<<10), 16<<20) // it grows to a long line
 	for sc.Scan() {
 		line := strings.TrimSpace(sc.Text())
 		if line == "" {
@@ -773,7 +773,9 @@ func callTool(ctx context.Context, base *App, params json.RawMessage, notify fun
 			return jobResult(JobResult{Job: lookup.id.ID, Box: j.Box, Host: lookup.host, State: stateQueued, Position: j.Position, Why: j.Why, Source: j.Source}, nil, "", warnings)
 		}
 		r, err := lookup.job(ctx, wait)
-		a.markRead(lookup.id.ID, r, err, "box_job")
+		if ctx.Err() == nil { // else nobody reads this result: the push still tells the end
+			a.markRead(lookup.id.ID, r, err, "box_job")
+		}
 		return jobResult(r, err, out.String(), warnings)
 	}
 	return textResult("unknown tool "+p.Name, true)
