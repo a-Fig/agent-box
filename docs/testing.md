@@ -426,8 +426,9 @@ The last line prints this hour's job count and
 Agent: `box_run` with `dir`, command `sleep 40; echo push-smoke-ok`, `new: true`, `size: small`
 and a reason. It returns `state: running`, `push: true`. End the turn. A new turn arrives within
 seconds of the job ending: `box: job <id> ended, exit 0, after ...`, with `push-smoke-ok` in the
-tail. `%LOCALAPPDATA%\agent-box\jobs\<id>.notified` reads `watcher`. If the agent is mid-turn, T3
-holds the push until the turn ends, unless the hook below is installed.
+tail. `%LOCALAPPDATA%\agent-box\jobs\<id>.notified` reads `watcher`. If the agent is mid-turn,
+the watcher holds the push until the turn ends, unless the hook below tells it first (`.notified`
+then reads `hook`) or the agent reads it with `box_job`.
 
 ### Hook
 
@@ -450,7 +451,7 @@ printf '{"code":0,"tookSeconds":5,"tail":"hook-smoke-ok"}' > "$D/$J.ended"
 echo '{"session_id":"s"}' | T3CODE_THREAD_ID=$T "$BOX" hook   # {"hookSpecificOutput":{"additionalContext":"box: job ... ended, exit 0 ... hook-smoke-ok ...","hookEventName":"PostToolUse"}}
 echo '{"session_id":"s"}' | T3CODE_THREAD_ID=$T "$BOX" hook   # nothing: told once
 cat "$D/$J.notified"                                                                 # hook
-rm -f "${D:?}/${J:?}".json "${D:?}/${J:?}".ended "${D:?}/${J:?}".notified "${D:?}/${T:?}.hookseen"
+rm -f "${D:?}/${J:?}".json "${D:?}/${J:?}".ended "${D:?}/${J:?}".notified
 ```
 
 Not yet run end to end (2026-11-25): a push landing mid-turn as `PostToolUse ... hook additional

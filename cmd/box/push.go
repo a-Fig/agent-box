@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -81,26 +82,58 @@ const (
 	endedKeep             = jobrun.EndedKeep
 )
 
-// Pusher sends a message into a T3 thread as its next turn.
+// Pusher sends a message into a T3 thread as its next turn, and says whether
+// the thread is in a turn now. T3 queues what is sent to a busy thread and
+// can't take it back, so the watcher asks first (waitUntilIdle).
 type Pusher interface {
 	Send(ctx context.Context, thread, message string) error
+	Busy(ctx context.Context, thread string) (bool, error)
 }
 
 // t3CLI sends through the local T3 launcher with the message on stdin.
 type t3CLI struct{ path, baseDir string }
 
-func (c t3CLI) sendArgs(thread string) []string {
-	args := []string{"thread", "send"}
+func (c t3CLI) threadArgs(verb string, rest ...string) []string {
+	args := []string{"thread", verb}
 	if c.baseDir != "" {
 		args = append(args, "--base-dir", c.baseDir)
 	}
-	return append(args, thread, "-")
+	return append(args, rest...)
+}
+
+func (c t3CLI) Busy(ctx context.Context, thread string) (bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, sendTry)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, c.path, c.threadArgs("show", "--messages", "0", "--json", thread)...)
+	hideWindow(cmd)
+	out, err := cmd.Output()
+	if err != nil {
+		return false, fmt.Errorf("t3 thread show: %w", err)
+	}
+	return parseBusy(out)
+}
+
+// parseBusy reads t3 thread show --json. A thread waiting on the user's
+// answer has an active run too, and T3 would take a message as that answer.
+func parseBusy(show []byte) (bool, error) {
+	var v struct {
+		Thread *struct {
+			ActiveRunID string `json:"activeRunId"`
+		} `json:"thread"`
+	}
+	if err := json.Unmarshal(show, &v); err != nil {
+		return false, fmt.Errorf("t3 thread show: %w", err)
+	}
+	if v.Thread == nil {
+		return false, errors.New("t3 thread show: no thread in its answer")
+	}
+	return v.Thread.ActiveRunID != "", nil
 }
 
 func (c t3CLI) Send(ctx context.Context, thread, message string) error {
 	ctx, cancel := context.WithTimeout(ctx, sendTry)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, c.path, c.sendArgs(thread)...)
+	cmd := exec.CommandContext(ctx, c.path, c.threadArgs("send", thread, "-")...)
 	cmd.Stdin = strings.NewReader(message)
 	hideWindow(cmd)
 	var out bytes.Buffer
@@ -639,7 +672,7 @@ func (a *App) safetyNet(skip string) string {
 		}
 		if strings.HasSuffix(name, ".hookseen") {
 			if info, err := e.Info(); err == nil && a.Now().Sub(info.ModTime()) > recordKeep {
-				os.Remove(filepath.Join(a.StateDir, name)) // a thread long gone
+				os.Remove(filepath.Join(a.StateDir, name)) // written by a box from before #649
 			}
 			continue
 		}
@@ -1041,12 +1074,16 @@ func endMessage(rec jobRecord, end jobEnd) string {
 	default:
 		msg = endedMessage(rec, end)
 	}
-	msg += "\n" + sourceLine(end.Source)
-	if line := costLine(end.Cost); line != "" {
+	// box_job has the whole source line and the cost.
+	msg += "\n" + shortSource(end.Source)
+	if line := costLine(end.Cost); strings.HasPrefix(line, "warning:") {
 		msg += "\n" + line
 	}
-	return msg
+	return ansiCodes.ReplaceAllString(msg, "")
 }
+
+// ansiCodes are a terminal's colours and cursor moves, noise to an agent.
+var ansiCodes = regexp.MustCompile("\x1b\\[[0-9;?]*[A-Za-z]")
 
 // send delivers a message, retrying a few times.
 func (a *App) send(ctx context.Context, thread, msg string) error {
@@ -1448,9 +1485,7 @@ func (a *App) follow(ctx context.Context, rec jobRecord, id jobID) (end jobEnd, 
 			backoff = min(backoff*2, 2*time.Minute)
 			continue
 		case err == nil && res.State == statePaused:
-			if won, _ := a.claimBy(job, ".paused", "watcher"); won {
-				a.send(ctx, rec.Thread, pausedMessage(rec))
-			}
+			a.tellOnce(ctx, rec, ".paused", pausedMessage(rec))
 			if pauseDeadline.IsZero() {
 				pauseDeadline = a.Now().Add(mode.FrozenSwappedStop + 10*time.Minute)
 			}
@@ -1538,13 +1573,10 @@ func (a *App) deliver(ctx context.Context, rec jobRecord, end jobEnd) error {
 	}
 	// Wait before taking the sending lease, so another watcher of this thread
 	// that finishes its wait first can take this end into its turn (#517).
-	// The hook's grace is that wait when the hook runs; the .watch lease,
-	// still held, keeps reconcile from starting a second watcher meanwhile.
-	if a.waitForHook(ctx, rec) {
-		return nil // the agent has it, mid-turn from the hook
-	}
-	if !a.hookActive(rec.Thread) && !a.sleep(ctx, coalesceWait) {
-		return ctx.Err()
+	// The .watch lease, still held, keeps reconcile from starting a second
+	// watcher meanwhile.
+	if !a.sleep(ctx, coalesceWait) || !a.waitUntilIdle(ctx, rec) {
+		return ctx.Err() // nil when the agent got it meanwhile
 	}
 	token, err := a.acquireLease(ctx, rec.Job, ".sending", sendLease)
 	if err != nil {
@@ -1580,6 +1612,50 @@ func (a *App) deliver(ctx context.Context, rec jobRecord, end jobEnd) error {
 		a.markFolded(o.job, o.folded)
 	}
 	return nil
+}
+
+// busyPoll is how long a watcher waits before it asks again whether a busy
+// thread is idle. Asking starts T3's CLI, about a second of CPU.
+const busyPoll = 15 * time.Second
+
+// waitUntilIdle holds an end while its thread is in a turn. T3 would queue
+// it, and hand it over once the turn ends even if the agent had read it by
+// then: one long turn ended to 16 such turns, most for results already read.
+// Held, the end is the hook's to tell mid-turn, a box_job read settles it,
+// and what is still owed when the turn ends goes in one message
+// (takeOwedEnds). It is false when nothing is left to send: the agent has the
+// end, or ctx ended.
+func (a *App) waitUntilIdle(ctx context.Context, rec jobRecord) bool {
+	for {
+		if ctx.Err() != nil || a.exists(rec.Job, ".notified") || a.heldBySupersede(rec.Job) {
+			return false
+		}
+		if !a.threadBusy(ctx, rec.Thread) {
+			return true
+		}
+		a.sleep(ctx, busyPoll)
+	}
+}
+
+// threadBusy says whether T3 has the thread in a turn. When T3 can't say (it
+// is closed, or too old to answer) the send goes ahead: a duplicate is fine,
+// a lost end isn't.
+func (a *App) threadBusy(ctx context.Context, thread string) bool {
+	busy, err := a.Push.Busy(ctx, thread)
+	return err == nil && busy
+}
+
+// tellOnce sends word of a job that hasn't ended (paused, still queued), once,
+// with ext as its mark. Into a busy thread it sends nothing: the message would
+// wait in T3's queue and could arrive when it is no longer true. The caller's
+// next look at the job tries again.
+func (a *App) tellOnce(ctx context.Context, rec jobRecord, ext, msg string) {
+	if a.exists(rec.Job, ext) || a.threadBusy(ctx, rec.Thread) {
+		return
+	}
+	if won, _ := a.claimBy(rec.Job, ext, "watcher"); won {
+		a.send(ctx, rec.Thread, msg)
+	}
 }
 
 // errSentElsewhere is deliver finding its end's sending lease held, most

@@ -30,6 +30,19 @@ func sourceLine(s *dash.SourceRevision) string {
 	return line
 }
 
+// shortSource is sourceLine for a pushed message: enough of the commit to tell
+// which version of the code ran.
+func shortSource(s *dash.SourceRevision) string {
+	if !s.Valid() || s.Commit == "" {
+		return sourceLine(s)
+	}
+	line := "source " + s.Commit[:min(10, len(s.Commit))]
+	if s.Dirty != nil && *s.Dirty {
+		line += " with uncommitted edits"
+	}
+	return line
+}
+
 // decodeSource reads the base64-encoded job metadata carried by follow and
 // log page headers. A legacy or malformed record has unknown provenance.
 func decodeSource(encoded string) *dash.SourceRevision {
