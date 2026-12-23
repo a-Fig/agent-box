@@ -44,7 +44,8 @@ box rm incus-parity
 
 - **Linux:** `gofmt`, `go vet` (also with `GOOS=windows`), `go test -race`, `bash -n` and
   shellcheck on `setup-host.sh`, and a YAML parse of `provision/*.yaml`.
-- **Windows:** `go vet`, `go test`, a build of `boxtray.exe`, and a parse of `provision/*.ps1`.
+- **Windows:** `go vet`, `go test`, a build of `boxtray.exe`, and a parse of `provision/*.ps1`. The tests
+  of `cmd/box` are split over three runners.
 
 ## Live smoke test on the real PC
 
