@@ -3,7 +3,9 @@ package main
 import (
 	"archive/tar"
 	"bytes"
+	"compress/gzip"
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -12,7 +14,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -24,6 +28,21 @@ import (
 	"github.com/a-Fig/agent-box/internal/dash"
 	"github.com/a-Fig/agent-box/internal/mode"
 )
+
+// What a passing go test leaves for a job's reportCmd to print, and its digest.
+var (
+	passReport = packReport("#box-digest go\n" + `{"Action":"pass","Package":"p","Test":"TestA"}` + "\n")
+	passDigest = "PASS: 1 tests passed (go test)\n"
+)
+
+// packReport packs a report as cloudReportCmd does.
+func packReport(s string) string {
+	var b bytes.Buffer
+	z := gzip.NewWriter(&b)
+	z.Write([]byte(s))
+	z.Close()
+	return base64.StdEncoding.EncodeToString(b.Bytes())
+}
 
 type fakeCloudJob struct {
 	spec       cloudJobSpec
@@ -1047,7 +1066,7 @@ func TestCloudInlineFollowAndLookupPaging(t *testing.T) {
 	sentSpec := srv.jobs[lookup.id.Bare].spec
 	sentBundle := srv.jobs[lookup.id.Bare].bundle
 	srv.mu.Unlock()
-	if sentSpec.ID != lookup.id.Bare || sentSpec.Repo != "lantern" || sentSpec.Ref == "" || len(sentSpec.Cmd) != 3 ||
+	if sentSpec.ID != lookup.id.Bare || sentSpec.Repo != "lantern" || sentSpec.Ref == "" || len(sentSpec.Cmd) != 1 || !strings.HasSuffix(sentSpec.Cmd[0], "'go' 'test' './...'") ||
 		sentSpec.Size != "medium" || sentSpec.Reason == "" || sentSpec.Source == nil || !sentSpec.Source.Valid() || len(sentBundle) == 0 {
 		t.Fatalf("sent spec = %+v, bundleLen=%d", sentSpec, len(sentBundle))
 	}
@@ -1057,11 +1076,12 @@ func TestCloudInlineFollowAndLookupPaging(t *testing.T) {
 	fj := srv.jobs[lookup.id.Bare]
 	fj.log = []byte("line-1\xffline-2\n")
 	fj.job.LogBytes = int64(len(fj.log))
+	fj.job.Report = passReport
 	srv.mu.Unlock()
 
 	out.Reset()
 	res, err := lookup.job(context.Background(), 0)
-	if err != nil || res.State != stateDone || res.Code != 0 || res.Host != "cloud" || out.String() != "line-1\xffline-2\n" {
+	if err != nil || res.State != stateDone || res.Code != 0 || res.Digest != passDigest || res.Host != "cloud" || out.String() != "line-1\xffline-2\n" {
 		t.Fatalf("lookup.job = %+v, err=%v, out=%q", res, err, out.String())
 	}
 
@@ -1094,6 +1114,51 @@ func TestCloudInlineFollowAndLookupPaging(t *testing.T) {
 	stopped, err := ch.stop(context.Background())
 	if err != nil || stopped != 0 {
 		t.Fatalf("stop = %d, %v", stopped, err)
+	}
+}
+
+// A report over the runner's cap arrives cut short, and still gives a digest of what came.
+func TestCloudDigestOfACutReport(t *testing.T) {
+	r := "#box-digest go\n" + `{"Action":"fail","Package":"p","Test":"TestA"}` + "\n"
+	for i := range 5000 {
+		r += fmt.Sprintf(`{"Action":"output","Package":"p","Test":"TestA","Output":"%x"}`+"\n", sha256.Sum256([]byte{byte(i), byte(i >> 8)}))
+	}
+	packed := packReport(r)
+	if got := cloudDigest(packed[:64<<10]); !strings.HasPrefix(got, "FAIL: 1 of 1 tests failed") {
+		t.Errorf("digest of a cut report = %q", got)
+	}
+	for _, s := range []string{"", "not base64!", packReport("")} {
+		if got := cloudDigest(s); got != "" {
+			t.Errorf("cloudDigest(%q) = %q, want none", s, got)
+		}
+	}
+}
+
+// The command and report command a cloud job is sent with, run as the Modal runner runs them, give
+// a failing go test its digest.
+func TestCloudCommandLeavesADigest(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the runner is Linux")
+	}
+	for _, x := range []string{"bash", "jq", "go"} {
+		if _, err := exec.LookPath(x); err != nil {
+			t.Skip(x + " not found")
+		}
+	}
+	dir := filepath.Join(t.TempDir(), "work", "lantern")
+	if err := os.CopyFS(dir, os.DirFS("../../internal/digest/testdata/gofail")); err != nil {
+		t.Fatal(err)
+	}
+	run := func(script string) string {
+		c := exec.Command("bash", "-c", script)
+		c.Dir = dir
+		out, _ := c.CombinedOutput() // the tests fail
+		return string(out)
+	}
+	log := run("set -o pipefail; " + cloudCommand([]string{"go test ./..."})[0])
+	got := cloudDigest(run(cloudReportCmd()))
+	if !strings.HasPrefix(got, "FAIL: ") || !strings.Contains(got, "TestAssert  fail_test.go:12:") {
+		t.Fatalf("digest %q, log:\n%s", got, log)
 	}
 }
 
@@ -1379,6 +1444,12 @@ func TestCloudMCPBoxRunLongJobSpawnsWatcherAndDeliversCostNotice(t *testing.T) {
 		t.Fatalf("spawned = %v, want [%s]", spawned, jobID)
 	}
 
+	srv.mu.Lock()
+	for _, fj := range srv.jobs {
+		fj.job.Report = passReport
+	}
+	srv.mu.Unlock()
+
 	// Run Watch to completion; verify .ended has cloud Locator + Cost and notice includes cost line.
 	if err := a.Watch(context.Background(), jobID); err != nil {
 		t.Fatalf("Watch(%s) = %v", jobID, err)
@@ -1389,7 +1460,7 @@ func TestCloudMCPBoxRunLongJobSpawnsWatcherAndDeliversCostNotice(t *testing.T) {
 	notice := pusher.sent[0].msg
 	if !strings.Contains(notice, "box: job "+jobID+" on cloud ended, exit 0") ||
 		strings.Contains(notice, "cap left") || // box_job has the spend
-		!strings.Contains(notice, "source ") ||
+		!strings.Contains(notice, "source ") || !strings.Contains(notice, strings.TrimSpace(passDigest)) ||
 		strings.Contains(notice, "box_pull") {
 		t.Fatalf("completion notice = %q", notice)
 	}

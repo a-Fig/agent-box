@@ -513,6 +513,19 @@ class ValidationAndLifecycleTest(unittest.TestCase):
         self.assertFalse(core.valid_job_id("lantern.20261127-150405-xyz"))
         self.assertFalse(core.valid_job_id("h1-pc~lantern.20261127-150405-a1b2"))
 
+    def test_report_cmd_reaches_the_job_and_its_report_only_the_single_job(self) -> None:
+        ok, _, _, _, norm = core.validate_spec(self._spec(reportCmd="echo hi"), core.DEFAULT_CONFIG)
+        self.assertTrue(ok)
+        rec = core.new_job_record(norm)
+        self.assertEqual(rec["reportCmd"], "echo hi")
+        rec["report"] = "hi\n"
+        state = {"config": {}, "jobs": {}}
+        self.assertEqual(core.build_job_response(rec, state, with_report=True)["report"], "hi\n")
+        self.assertNotIn("report", core.build_job_response(rec, state))
+
+        ok, status, code, _, _ = core.validate_spec(self._spec(reportCmd=["echo"]), core.DEFAULT_CONFIG)
+        self.assertEqual((ok, status, code), (False, 400, "invalid"))
+
     def test_validate_spec_bounds_overrides_and_sandbox_24h_cap(self) -> None:
         ok, _, _, _, norm = core.validate_spec(self._spec(timeoutSec=0), core.DEFAULT_CONFIG)
         self.assertTrue(ok)

@@ -3,6 +3,7 @@ package main
 import (
 	"archive/tar"
 	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -22,6 +23,8 @@ import (
 	"time"
 
 	"github.com/a-Fig/agent-box/internal/dash"
+	"github.com/a-Fig/agent-box/internal/digest"
+	"github.com/a-Fig/agent-box/internal/jobrun"
 	"github.com/a-Fig/agent-box/internal/mode"
 )
 
@@ -88,6 +91,35 @@ type cloudJobSpec struct {
 	Size       string               `json:"size"`
 	Reason     string               `json:"reason"`
 	Source     *dash.SourceRevision `json:"source"`
+	ReportCmd  string               `json:"reportCmd,omitempty"`
+}
+
+// cloudReports is where a cloud job keeps its test reports, seen from its checkout: only the runner
+// knows the full path. The names are those digest.Script reads.
+const cloudReports = "../.box/job"
+
+// cloudCommand wraps a job's command as jobrun does on a box, so its test runs leave the reports
+// that the job's reportCmd cuts down for the digest.
+func cloudCommand(args []string) []string {
+	setup := `mkdir -p ../.box && basename "$PWD" >` + cloudReports + `.repo && export ` + digest.JobVar + `="$(cd ../.box && pwd)/job"` + "\n"
+	return []string{setup + digest.Wrappers + jobrun.ShellCommand(args)}
+}
+
+// cloudReportCmd prints the job's reports cut down for the digest. They are packed because the
+// runner keeps only the first 64 KiB, and 60 failed vitest tests are more than that.
+func cloudReportCmd() string {
+	return "(\n" + digest.Script(cloudReports) + ") | gzip | base64 -w0"
+}
+
+// cloudDigest writes the digest from what cloudReportCmd printed, or "" when there is none. A
+// report that was cut short still gives what came before the cut.
+func cloudDigest(report string) string {
+	z, err := gzip.NewReader(base64.NewDecoder(base64.StdEncoding, strings.NewReader(report)))
+	if err != nil {
+		return ""
+	}
+	b, _ := io.ReadAll(z)
+	return digest.Parse(string(b))
 }
 
 type cloudJobCost struct {
@@ -159,6 +191,7 @@ type cloudJob struct {
 	EndedAt   *time.Time    `json:"endedAt"`
 	LogBytes  int64         `json:"logBytes"`
 	Tail      string        `json:"tail"`
+	Report    string        `json:"report,omitempty"` // what reportCmd printed
 	Mode      string        `json:"mode"`
 	Cost      *cloudJobCost `json:"cost,omitempty"`
 	Budget    *cloudBudget  `json:"budget,omitempty"`
@@ -397,12 +430,13 @@ func (c *cloudHost) start(ctx context.Context, o RunOpts, sz mode.Size, prepared
 		ID:         bareID,
 		Repo:       prepared.repo.Name,
 		Ref:        prepared.ref,
-		Cmd:        o.Cmd,
+		Cmd:        cloudCommand(o.Cmd),
 		Env:        env,
 		TimeoutSec: timeoutSec,
 		Size:       sz.Name,
 		Reason:     o.Reason,
 		Source:     prepared.snap.source,
+		ReportCmd:  cloudReportCmd(),
 	}
 
 	f, err := os.Open(prepared.snap.bundle)
@@ -632,7 +666,7 @@ func (c *cloudHost) follow(ctx context.Context, pubID jobID, wait time.Duration,
 			} else if j.State == "cancelled" {
 				code = exitDetached
 			}
-			r.State, r.Code, r.Cost = stateDone, code, c.makeCost(j)
+			r.State, r.Code, r.Digest, r.Cost = stateDone, code, cloudDigest(j.Report), c.makeCost(j)
 			if c.app != nil {
 				ended := c.app.Now()
 				if j.EndedAt != nil && !j.EndedAt.IsZero() {
@@ -652,6 +686,7 @@ func (c *cloudHost) follow(ctx context.Context, pubID jobID, wait time.Duration,
 					Code:       code,
 					Took:       took,
 					Tail:       keepTail(kept.lastLines(1 << 20)),
+					Digest:     r.Digest,
 					Completion: completion,
 					Source:     source,
 					Cost:       r.Cost,

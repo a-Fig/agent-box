@@ -1362,6 +1362,7 @@ func (a *App) followCloud(ctx context.Context, rec jobRecord, id jobID) (end job
 				Code:       code,
 				Took:       took(j),
 				Tail:       tail,
+				Digest:     cloudDigest(j.Report),
 				Completion: completionExited,
 				Source:     rec.Source,
 				Cost:       ch.makeCost(j),
