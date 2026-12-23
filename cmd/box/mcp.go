@@ -90,7 +90,7 @@ var tools = []tool{
 		"env": map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "string"},
 			"description": "Environment variables for the command. Boxes are shared, so never pass secrets; names containing TOKEN, SECRET, KEY, PASSWORD, PASSWD, or CREDENTIAL are refused."},
 	}, "dir", "command", "reason"), jobOutput},
-	{"box_job", "Follow a box_run job, page its log, or list jobs. With id, waits up to wait (default 10m) and returns the exit code, digest, and output tail; state running means call again, and state died means it ended without an exit code. With offset or limit, returns that log slice and nextOffset immediately without waiting. Without id, lists fleet jobs newest first. A new: true throwaway is deleted within " + keptMinutes + " minutes (" + overflowMinutes + " on an overflow host), though box_pull can still fetch files the job wrote for 24 hours. Exit 75 and paused jobs work as in box_run.", obj(map[string]any{
+	{"box_job", "Follow a box_run job, page its log, or list jobs. With id, waits up to wait (default 10m) and returns the exit code, digest, and output tail; state running means call again, and state died means it ended without an exit code. With offset or limit, returns that log slice and nextOffset immediately without waiting. Without id, lists the fleet's newest 20 jobs and any others that haven't ended. A new: true throwaway is deleted within " + keptMinutes + " minutes (" + overflowMinutes + " on an overflow host), though box_pull can still fetch files the job wrote for 24 hours. Exit 75 and paused jobs work as in box_run.", obj(map[string]any{
 		"id":     str("Job ID from box_run. Omit to list fleet jobs."),
 		"wait":   str(`Maximum time to wait before returning, e.g. "10m"; "0" returns what the job has now. Default: 10m.`),
 		"offset": integer("Start reading the log at this byte offset without waiting. Default: 0."),
@@ -728,6 +728,10 @@ func callTool(ctx context.Context, base *App, params json.RawMessage, notify fun
 			}
 			var b strings.Builder
 			fmt.Fprintf(&b, "%d job(s), %d running\n", len(jobs), running)
+			total := len(jobs)
+			if jobs = recentJobs(jobs); len(jobs) < total {
+				warnings = append(warnings, fmt.Sprintf("box: left out %d older finished jobs; box jobs in a shell lists them all", total-len(jobs)))
+			}
 			for _, j := range jobs {
 				fmt.Fprint(&b, j.Job)
 				if j.Host != "" {
