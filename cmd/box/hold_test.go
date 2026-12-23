@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -26,16 +27,21 @@ func newHoldEnv(t *testing.T, f *fakePC, thread string) pushEnv {
 		return was(k)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
+	var mu sync.Mutex // calls held side by side each start watchers
 	var watchers []chan struct{}
 	e.a.Spawn = func(dir, job string) error {
 		w := *e.a
 		done := make(chan struct{})
+		mu.Lock()
 		watchers = append(watchers, done)
+		mu.Unlock()
 		go func() { defer close(done); w.Watch(ctx, job) }()
 		return errWatcherInJob
 	}
 	t.Cleanup(func() {
 		cancel()
+		mu.Lock()
+		defer mu.Unlock()
 		for _, w := range watchers {
 			<-w
 		}
