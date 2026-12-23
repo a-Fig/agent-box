@@ -191,12 +191,13 @@ func HistoryDir(originKey string) string {
 }
 
 // historyFetch is the part of StartScript that gets, from the shared history h, the commits f's
-// bundle builds on that the checkout lacks. A bundle's header lists them as "-<hash> <subject>".
+// bundle builds on that the checkout lacks. A bundle's header lists them as "-<hash> <subject>"; in
+// the C locale sed also gets past a subject that isn't UTF-8.
 func historyFetch(f, h string) string {
 	if h == "" {
 		return ""
 	}
-	return fmt.Sprintf(`__box_need=$(sed -n '/^$/q;s/^-\([0-9a-f]*\).*/\1/p' %[1]s.bundle | while read -r c; do git cat-file -e "$c^{commit}" 2>/dev/null || echo "$c"; done) &&
+	return fmt.Sprintf(`__box_need=$(LC_ALL=C sed -n '/^$/q;s/^-\([0-9a-f]*\).*/\1/p' %[1]s.bundle | while read -r c; do git cat-file -e "$c^{commit}" 2>/dev/null || echo "$c"; done) &&
    { [ -z "$__box_need" ] || git fetch -q --no-write-fetch-head %[2]s $__box_need; } &&
    `, f, h)
 }

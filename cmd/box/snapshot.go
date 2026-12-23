@@ -228,8 +228,9 @@ func copyWithTime(src, dst string) error {
 // none of them gets the full bundle.
 const historyAsk = 1000
 
-// hasScript prints which of the commits on its stdin the repos in its arguments have.
-const hasScript = `l=$(cat); for r in "$@"; do [ -d "$r" ] && echo "$l" | git -c safe.directory='*' -C "$r" cat-file --batch-check; done | sed -n 's/ commit .*//p'`
+// hasScript prints which of the commits on its stdin the repos in its arguments have. A checkout
+// that a job made shallow is skipped: it can have a commit and lack the ones before it.
+const hasScript = `l=$(cat); for r in "$@"; do [ -d "$r" ] && [ ! -e "$r/.git/shallow" ] && echo "$l" | git -c safe.directory='*' -C "$r" cat-file --batch-check; done | sed -n 's/ commit .*//p'`
 
 // smallerBundle is the bundle to send to box: when the full one is large and box, in its checkout
 // of repo or in the shared history, has some of the worktree's commits, a bundle of the rest; else

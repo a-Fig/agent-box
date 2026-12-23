@@ -969,9 +969,22 @@ func TestRunSendsOnlyMissingCommits(t *testing.T) {
 	commit("four\n")
 	newBox()
 	run("a new box, with the shared history", "four\nnew\n3\n", true)
-	if err := os.RemoveAll(jobrun.HistoryRoot); err != nil {
-		t.Fatal(err)
+	// A commit whose subject isn't UTF-8, as an import can make one.
+	raw := strings.TrimSuffix(gitT(t, dir, "cat-file", "commit", "HEAD"), "four") + "caf\xe9 fix\n"
+	write(t, filepath.Join(dir, "ignored.txt"), raw)
+	gitT(t, dir, "reset", "-q", "--soft", gitT(t, dir, "hash-object", "-w", "-t", "commit", "--no-filters", "ignored.txt"))
+	run("a box with HEAD's parent", "four\nnew\n3\n", true)
+	run("a box with HEAD, its subject not UTF-8", "four\nnew\n3\n", true)
+	wipe := func() {
+		t.Helper()
+		if err := os.RemoveAll(jobrun.HistoryRoot); err != nil {
+			t.Fatal(err)
+		}
 	}
+	wipe()
+	write(t, filepath.Join(workRoot, "my-repo", ".git", "shallow"), gitT(t, dir, "rev-parse", "HEAD")+"\n")
+	run("a box a job made shallow", "four\nnew\n1\n", false)
+	wipe()
 	newBox()
 	run("a new box, with /cache wiped", "four\nnew\n3\n", false)
 }

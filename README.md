@@ -163,8 +163,8 @@ runs inside a WSL2 distro. This repository provides three pieces of glue:
 After 3 idle minutes, the host stops the box and restarts it on the next run with checkout and
 caches intact. When a job ends, files it wrote are copied off the box so `box_pull` can fetch them
 for 24 hours. Throwaway boxes stop immediately after saving files and stay reusable for 30 minutes.
-When capacity runs short, finished throwaways and idle repo boxes are evicted first. Only package
-caches in `/cache` outlive boxes.
+When capacity runs short, finished throwaways and idle repo boxes are evicted first. Only `/cache`
+outlives boxes: package caches and repos' committed history.
 
 See [docs/DESIGN.md](docs/DESIGN.md) for architecture and [docs/VISION.md](docs/VISION.md) for
 long-term direction.

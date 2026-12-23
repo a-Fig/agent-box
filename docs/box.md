@@ -116,7 +116,8 @@ Pass `--user` (`user: true` in MCP) to run as the box's `ubuntu` user instead (#
 
 ## How long boxes live
 
-Boxes are disposable compute; only package caches in `/cache` survive deletion.
+Boxes are disposable compute; only `/cache` survives deletion: package caches, and the committed
+history of repos that have run here ([DESIGN.md](DESIGN.md)).
 
 - **Default lifetimes.** Idle repo boxes expire 2 hours after their last job; `--new` throwaways
   expire after 30 minutes (5 minutes on an [overflow host](overflow.md#the-short-teardown)).
