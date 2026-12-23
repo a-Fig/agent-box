@@ -122,7 +122,8 @@ class StdlibAndStaticSafetyTest(unittest.TestCase):
             self.assertIn("/v1/probe", paths)
             self.assertIn("/v1/jobs", paths)
             self.assertIn("/v1/jobs/{job_id}/file", paths)
-            self._stop_waits_for_a_submission(runner)
+            self._stop_and_cancel_wait_for_a_submission(runner)
+            self._a_busy_volume_hides_no_jobs_or_spend(runner)
         finally:
             if prev is None:
                 sys.modules.pop("modal", None)
@@ -131,27 +132,44 @@ class StdlibAndStaticSafetyTest(unittest.TestCase):
             sys.modules.pop("agent_box_runner", None)
 
 
-    def _stop_waits_for_a_submission(self, runner) -> None:
+    def _stop_and_cancel_wait_for_a_submission(self, runner) -> None:
         import asyncio
 
         cancelled = []
         backend = types.SimpleNamespace(
             load_state=lambda newest=0: {"config": {}, "jobs": {"a": {"id": "a", "state": "queued"}}},
+            get_job=lambda job_id: {"id": job_id, "state": "queued"},
             cancel_job=lambda job_id, rec: cancelled.append(job_id),
         )
 
         async def stop_during_a_submission() -> None:
             lock = asyncio.Lock()
             api = runner.app_factory(backend=backend, admission_lock=lock)
-            stop = next(r.endpoint for r in api.routes if r.path == "/v1/stop")
+            routes = {r.path: r.endpoint for r in api.routes}
             async with lock:  # held by a submission
-                call = asyncio.create_task(stop())
+                calls = [asyncio.create_task(routes["/v1/stop"]())]
+                calls.append(asyncio.create_task(routes["/v1/jobs/{job_id}/cancel"]("b")))
                 await asyncio.sleep(0.05)
                 self.assertEqual(cancelled, [])
-            await call
-            self.assertEqual(cancelled, ["a"])
+            await asyncio.gather(*calls)
+            self.assertEqual(sorted(cancelled), ["a", "b"])
 
         asyncio.run(stop_during_a_submission())
+
+    def _a_busy_volume_hides_no_jobs_or_spend(self, runner) -> None:
+        month = core.month_key()
+        runner.state_dict = {
+            "config": {**core.DEFAULT_CONFIG, "capUSD": 5.0},
+            "job:a.20261127-150000-0001": {"id": "a.20261127-150000-0001", "state": "running"},
+            core.cost_entry_key(month, "b.20261127-150000-0002"): 6.0,
+        }
+        runner.VOLUME_LOCK_WAIT_SEC = 0.01
+        with tempfile.TemporaryDirectory() as empty:  # as the mount looks during a reload
+            runner.JOBS_MOUNT, runner.COSTS_DIR = empty, os.path.join(empty, "_costs")
+            with runner._VOLUME_LOCK:
+                state = runner.ModalBackend().load_state()
+        self.assertEqual(core.count_active_jobs(state), 1)
+        self.assertEqual(core.check_admission(state, {})[1:3], (402, "budget"))
 
 
 class GoldenFixturesTest(unittest.TestCase):

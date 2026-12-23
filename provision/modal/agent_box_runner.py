@@ -752,18 +752,19 @@ class ModalBackend:
 
     def load_state(self, newest: int = 0) -> dict[str, Any]:
         """The config, this month's spend, and the jobs that haven't ended, with the `newest` jobs too."""
-        locked = _VOLUME_LOCK.acquire(timeout=VOLUME_LOCK_WAIT_SEC)
         try:
+            if not _VOLUME_LOCK.acquire(timeout=VOLUME_LOCK_WAIT_SEC):
+                raise TimeoutError("the Volume is busy with a commit")
             try:
-                if not locked:
-                    raise TimeoutError("the Volume is busy with a commit")
                 jobs_volume.reload()
-            except Exception as exc:
-                print(f"[box] warning: Volume reload failed during load_state: {exc}", file=sys.stderr)
-            volume = core.read_volume_state(JOBS_MOUNT, COSTS_DIR)
-        finally:
-            if locked:
+                volume = core.read_volume_state(JOBS_MOUNT, COSTS_DIR)
+            finally:
                 _VOLUME_LOCK.release()
+        except Exception as exc:
+            # The Volume looks empty during a reload, which would hide the jobs and the spend from
+            # the caps and stop. The Dict has both; walking all of it is slow.
+            print(f"[box] warning: Volume reload failed during load_state: {exc}", file=sys.stderr)
+            return core.snapshot_dict_state(state_dict, costs_root=COSTS_DIR)
         return core.read_state(state_dict, volume, newest=newest, cost_ids=[_WEB_COST_ID])
 
     def get_job(self, job_id: str) -> dict[str, Any] | None:
@@ -788,10 +789,10 @@ class ModalBackend:
     def write_bundle_and_spawn(self, norm: dict[str, Any], bundle_bytes: bytes) -> None:
         job_id = norm["id"]
         bundle_file = _bundle_path(job_id)
-        bundle_file.parent.mkdir(parents=True, exist_ok=True)
         if not _VOLUME_LOCK.acquire(timeout=VOLUME_LOCK_WAIT_SEC):
             raise TimeoutError("the Volume is busy; try again")
         try:
+            bundle_file.parent.mkdir(parents=True, exist_ok=True)
             bundle_file.write_bytes(bundle_bytes)
             jobs_volume.commit()
         finally:
@@ -912,7 +913,8 @@ def app_factory(backend: Any = None, admission_lock: asyncio.Lock | None = None)
                 return _err(status, err_code, msg)
 
             try:
-                await asyncio.to_thread(svc.write_bundle_and_spawn, norm, bundle_bytes)
+                # Not in a thread: a cancelled request would let go of the lock while it still ran.
+                svc.write_bundle_and_spawn(norm, bundle_bytes)
             except Exception as exc:
                 return _err(500, "spawn_failed", f"Failed to schedule job: {exc}")
 
@@ -1007,13 +1009,14 @@ def app_factory(backend: Any = None, admission_lock: asyncio.Lock | None = None)
 
     @api.post("/v1/jobs/{job_id}/cancel")
     async def cancel_job(job_id: str) -> JSONResponse:
-        rec = svc.get_job(job_id)
-        if rec is None:
-            return _err(404, "not_found", f"Unknown job {job_id!r}.")
+        async with lock:  # so a job being submitted is found
+            rec = svc.get_job(job_id)
+            if rec is None:
+                return _err(404, "not_found", f"Unknown job {job_id!r}.")
 
-        if rec.get("state") in core.ACTIVE_STATES:
-            svc.cancel_job(job_id, rec)
-            return JSONResponse(status_code=200, content={"cancelled": True, "exit": 137})
+            if rec.get("state") in core.ACTIVE_STATES:
+                svc.cancel_job(job_id, rec)
+                return JSONResponse(status_code=200, content={"cancelled": True, "exit": 137})
 
         return JSONResponse(
             status_code=200,
