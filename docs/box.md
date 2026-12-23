@@ -145,7 +145,7 @@ so.
 
 **Eviction when capacity is tight.** If Incus refuses a launch for project limits, `box` evicts
 replaceable boxes only if deleting them makes the new box fit (never evicting held boxes):
-1. Kept throwaways past their pull grace (3 minutes after job end unless files are already saved, #309), soonest-expiring first.
+1. Kept throwaways past their pull grace (3 minutes after job end unless its files are already saved or it was cancelled, #309), soonest-expiring first.
 2. Idle repo boxes, longest-idle first.
 
 Deleted boxes are printed (`deleted idle box murmur to make room`). If the box still does not fit,
@@ -174,7 +174,8 @@ for the same HTTP(S) git origin and size; pass `--fresh` (`fresh: true`) for a c
 isolated checkout.
 
 - **Teardown and reuse.** When a job finishes, `boxd` saves what the job wrote (below) and stops the
-  throwaway immediately; reuse restarts it. If file saving fails, the box stays up 3 minutes. Stopped
+  throwaway immediately; reuse restarts it. If file saving fails, the box stays up 3 minutes. A
+  cancelled job saves nothing and its box stops at once too: `box pull` still reads the stopped box. Stopped
   boxes still support `box job`, log paging, and `box pull` without starting the box. Throwaways are
   reaped after 30 minutes (5 minutes on an [overflow host](overflow.md#the-short-teardown)), or
   sooner if another launch needs the room. `box rm` deletes one immediately.
