@@ -403,7 +403,7 @@ function appPage() {
   const head = h(
     "div",
     { class: "page-head conn-head" },
-    h("p", null, "Everything box can run on, as this laptop's hosts.json says, how each answers now, and which coding agents here have box's tools. Changes are written to ", h("code", null, list?.config || "hosts.json"), ", as box setup and box hosts write them."),
+    h("p", null, "Hosts configured on this laptop, their live status, and installed coding agents. Edits save to ", h("code", null, list?.config || "hosts.json"), "."),
     h("button", { class: "btn btn-sm btn-outline", type: "button", disabled: loading, "data-key": "conn-refresh", onclick: load }, icon("retry", loading ? "spin" : ""), loading ? "Checking…" : "Check again"),
   );
   if (!list) return h("div", { class: "page" }, head, loadErr ? h("p", { class: "row-error", role: "alert" }, loadErr) : empty("retry", "Checking each connection…", "Every host is asked how it is, which takes a few seconds."));
@@ -576,7 +576,7 @@ function tabPage() {
   return h(
     "div",
     { class: "page" },
-    h("div", { class: "page-head" }, h("p", null, S.priorities ? "The order and On/Off are changed here, for every laptop. " : "", "What box runs on is set on the laptop your agents run on: hosts.json and the cloud tokens live there. Open this page in box app there (", cmd("box app"), ") to add, change or remove a connection, or use the commands below.")),
+    h("div", { class: "page-head" }, h("p", null, S.priorities ? "Tier order and host On/Off switches apply across every laptop. " : "", "Host entries and cloud tokens live on your laptop. Open ", cmd("box app"), " there to add, edit, or remove connections, or run the commands below.")),
     S.priorities ? fleetOrder() : hosts.length ? section("Connected", null, group(hosts)) : null,
     section(
       "Change or remove",

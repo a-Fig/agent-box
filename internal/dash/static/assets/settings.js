@@ -94,7 +94,7 @@ const settings = {
       h(
         "div",
         { class: "page" },
-        h("div", { class: "page-head" }, h("p", null, "Changes save as you make them. Updates and History are saved on the host, for every device; the rest in this browser only. A host's name and mode are on its page under Fleet.")),
+        h("div", { class: "page-head" }, h("p", null, "Changes save immediately. Updates and History apply on the host for every device; other settings stay in this browser. Rename a host or switch its mode on its Fleet page.")),
         updates.length ? section("Updates", null, group(updates)) : null,
         keeps.length ? section("History", null, group(keeps)) : null,
         section(

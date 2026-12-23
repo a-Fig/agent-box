@@ -25,9 +25,9 @@ function modeLabel(m) {
 // Hints (tip.js) for agent-box's words and controls, written for someone who hasn't read the docs.
 // Each says what the code does: internal/mode for the modes, internal/boxd for the controls.
 const MODE_HINTS = {
-  full: "Boxes run on as much of the PC as the caps allow, about twice as many at once as in Shared, at a higher priority. For when nobody is using the PC.",
-  shared: "Boxes run beside you: about half as many at once as in Full, at normal priority, so the PC stays smooth to use. A box is the same size in either.",
-  mypc: "Every box is paused, so the PC is all yours; new runs wait in the queue or are turned away. A job left paused more than 15 minutes may be lost.",
+  full: "Boxes can use the full project cap (about twice as many as Shared), at higher priority. Best when nobody is using the PC.",
+  shared: "Boxes share the machine with you: about half as many as Full, at normal priority, so the PC stays responsive. Box sizes stay the same.",
+  mypc: "Pauses every box (and stops GPU boxes) so the PC is all yours; new runs queue or are refused. Jobs paused over 15 minutes (4 hours if swapped) are lost.",
 };
 const RESULT_HINTS = {
   pass: "The command exited 0.",
@@ -83,8 +83,8 @@ function jobBadge(j, term = false) {
 }
 
 const BOX_STATE_HINTS = {
-  frozen: "Paused because the PC is in My PC. It resumes when the mode goes back to Shared or Full.",
-  stopped: "Stopped by My PC: a GPU box at once, others after 15 minutes paused (longer once their memory is moved to swap). A job that was running on it is lost.",
+  frozen: "Paused because the host is in My PC mode. Resumes when switched back to Shared or Full.",
+  stopped: "Stopped: idle-cooled between runs, saved after a throwaway job, or stopped by My PC (GPU boxes immediately; others after 15 minutes paused, or 4 hours once swapped). Any running job is lost.",
 };
 
 function boxBadge(b) {
@@ -674,7 +674,7 @@ function machineCard(m, linked = false) {
       h("div", { class: "machine-head" }, linked && h("a", { class: "machine-name", href: "#fleet/" + encodeURIComponent(m.id), "data-key": "card-" + m.id }, h("span", { class: "dot " + (m.reachable ? "dot-on" : "dot-off") }), m.name, icon("chevron", "machine-chev")), state, enforcerBadge, switcher),
       note,
     ),
-    h("div", { class: "row" }, h("div", { class: "meters" }, meter("Box CPUs", m.allocated.cpu, m.caps.cpu, n, "CPUs the boxes hold, each its size's, of the most all boxes together may have. The mode sets that cap, so Shared fits fewer boxes than Full. A box's CPUs are a limit, not CPUs set aside for it."), meter("Box memory", m.allocated.memory, m.caps.memory, bytes, "Memory the boxes may use, by their sizes, of the most all boxes together may have. A new box starts only if its size fits."), meter("Boxes", m.allocated.instances, m.caps.instances, n, "Boxes that exist, of the most allowed at once."), meter("Disk", m.allocated.disk, m.caps.disk, bytes, "Disk the boxes and the image they start from use, of the most allowed for all of them."))),
+    h("div", { class: "row" }, h("div", { class: "meters" }, meter("Box CPUs", m.allocated.cpu, m.caps.cpu, n, "CPUs reserved by existing boxes against the project cap. Modes change this cap, not each box's CPU limit."), meter("Box memory", m.allocated.memory, m.caps.memory, bytes, "Memory reserved by existing boxes against the project cap. New boxes start only when their size fits."), meter("Boxes", m.allocated.instances, m.caps.instances, n, "Existing boxes against the maximum allowed at once."), meter("Disk", m.allocated.disk, m.caps.disk, bytes, "Disk used by boxes and base images against the project cap."))),
     h(
       "div",
       { class: "row room" },
@@ -1095,7 +1095,7 @@ const boxes = {
           "div",
           // conn-head: the intro beside a button, as on Connections.
           { class: "page-head conn-head" },
-          h("p", null, "Linux boxes on the PC that agents run their tests and builds in. A box is deleted when it expires; extend one an agent still needs. Open one to see its jobs."),
+          h("p", null, "Disposable Linux boxes for agent tests and builds. Boxes delete on expiry unless extended. Click a row to view its jobs and published port."),
           inApp() ? h("button", hint("Make a box by hand, as box new does, to hold room for an agent or to get the GPU; or a service box that keeps a small server running.", { class: "btn btn-sm btn-outline", type: "button", "data-key": "box-new", onclick: newBoxDialog }), icon("plus"), "New box") : null,
         ),
         bx.length ? h("div", { class: "group" }, bx.map((b) => boxRow(b, true))) : empty("box", "No boxes", "Agents make them with box run or box new. Nothing is using the PC now."),
@@ -1203,7 +1203,7 @@ const jobs = {
     this.filters = h("div", { class: "filters" });
     this.search = h("label", { class: "field search" }, icon("search"), search);
     this.listEl = h("div", { class: "section" });
-    const about = S.cloud ? "What agents ran on boxes, and why: each host's running jobs and its last 50 finished. Older jobs are on the PC's dashboard." : "What agents ran on boxes, and why.";
+    const about = S.cloud ? "Runs from your agents: each host's active jobs and last 50 finished. Older jobs live on each host's own dashboard." : "Active and finished runs from your agents.";
     el.replaceChildren(h("div", { class: "page" }, h("div", { class: "page-head" }, h("p", null, about)), h("div", { class: "section" }, this.filters, this.listEl)));
     fetchJobs();
     this.update(el);
