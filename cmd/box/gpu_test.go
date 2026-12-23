@@ -370,7 +370,7 @@ func TestStatusRoomAfterEvictionUsesTheCapTheTrayWouldSet(t *testing.T) {
 	if s := a.Status(context.Background(), ""); s.Room != "1 medium, or 3 small, or 6 mini" {
 		t.Errorf("room = %q", s.Room)
 	}
-	// In Full the budget is 24GiB, so the eviction frees the GPU box's 8GiB
+	// In Full the budget is 32GiB, so the eviction frees the GPU box's 8GiB
 	// under a cap that stays at 14GiB (the tray will raise it next tick).
 	f.mode = "full"
 	if s := a.Status(context.Background(), ""); s.Room != "1 large, or 2 medium, or 4 small, or 8 mini" {

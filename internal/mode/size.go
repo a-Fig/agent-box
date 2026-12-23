@@ -48,8 +48,8 @@ const CPUCapKey = "limits.cpu"
 // boxes together may be launched with. The WSL VM's ceiling is the PC's 32GB
 // minus 6GB for Windows (provision/install-pc.ps1); the distro itself (Incus,
 // Tailscale, lxcfs) takes 1-2GB of that. Full's 32GiB is more than the VM has,
-// because jobs use far less than their limits: two weeks of them never went
-// over 14.7GiB together (#733). Swap covers the rest. In Shared Tyler
+// because jobs use far less than their limits: in two weeks, whenever a job
+// was queued, the running ones' peaks came to 14.7GiB at most (#733). Swap covers the rest. In Shared Tyler
 // uses the PC, so boxes get the 12GiB they had before Full had its own budget;
 // My PC launches nothing new, so it keeps that too. The tray sets the cap
 // every tick, never below what existing boxes already hold (Manager.Tick).

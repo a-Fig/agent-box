@@ -39,8 +39,8 @@ agents on one laptop, mostly through T3 Code.
 
 - **Sized for one PC.** CPU, disk and box caps (`provision/setup-host.sh:145`: 32 CPUs, 300GiB, 10 boxes), a
   200GiB pool (`provision/incus-preseed.yaml:24`) and memory budgets of 12/32GiB
-  (`internal/mode/size.go:40`). A 16GB machine gets a Full budget bigger than its RAM.
-- **The GPU is WSL-only.** `--gpu` attaches `/dev/dxg` and `/usr/lib/wsl/*` (`internal/mode/size.go:55-65`;
+  (`internal/mode/size.go:56`). A 16GB machine gets a Full budget bigger than its RAM.
+- **The GPU is WSL-only.** `--gpu` attaches `/dev/dxg` and `/usr/lib/wsl/*` (`internal/mode/size.go:70-82`;
   `setup-distro.sh:211`). On native Linux, an NVIDIA card needs Incus's `gpu` device instead. Docs
   name this PC's card (`README.md:35,61`).
 - **The tray is Windows and WSL only.** It drives `wsl.exe -d agents` (`cmd/boxtray/sensors_windows.go:17`,
