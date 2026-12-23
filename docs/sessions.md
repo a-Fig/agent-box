@@ -24,7 +24,7 @@ apart from what does the work.
 | How many | One, `sessions` | One per git checkout, `s-<repo>-<hash>` |
 | Holds | T3 Code, Claude Code, MCP servers, hooks, Murmur's daemon, the logins | Nothing of its own |
 | Runs | Always, as a [service box](services.md) | From a session's first command until a minute after its last |
-| Uses | About 280 MB with no thread at work | Nothing while stopped: no CPU, memory or slot |
+| Uses | About 280 MB with no thread at work | Nothing while stopped, and its room goes to whoever needs it |
 | Size | small (`--size`) | small (`--machine-size`) |
 
 Both mount one Incus volume at `/home/ubuntu` and `/tmp`, so a file has the same path in either.
@@ -39,15 +39,21 @@ Code knows. Hooks and MCP servers don't go through `$SHELL`, so they stay with t
 
 **When a machine goes.** A timer in the sessions box looks every 30 s:
 
-- A minute with no command: it stops, and its room is free for other boxes. Files stay.
+- A minute with no command: it stops.
 - Something left running, such as a dev server started with `&` or a container: 15 minutes.
-- Ten minutes stopped: any launch that is short of room may delete it, as it would an idle repo box.
-- Two hours unused: the reaper deletes it. The next command makes a new one. Only what was installed
-  outside the home is lost.
+- Once stopped, a launch or a queued job that is short of room may delete it, as it would an idle
+  repo box, since Incus counts a stopped box against the host's caps. After two hours the reaper
+  deletes it anyway. The next command makes a new one, and files aren't touched: only what was
+  installed outside the home is lost. The queue does this from the boxd released with `box sessions`
+  on; an older one leaves a stopped machine its room for the two hours.
+
+**Which machine.** A checkout is the folder with the `.git`; a thread without a project gets one for
+its scratch folder. A command run anywhere else, such as in the home itself, runs in the sessions box.
 
 **When there is no room** the command runs in the sessions box, which has the same files, and says
 so. It is first to go if memory runs out, before T3 Code or an agent. Heavy work belongs on
-`box_run`, which a session has like any other agent.
+`box_run`, a tool sessions have like any other agent. The `box` command itself doesn't work on a
+machine, which has no key to the host.
 
 Measured on the PC on 2026-12-23, while other agents kept it at a load of about 25:
 
@@ -74,13 +80,16 @@ after. What happens to boxes left frozen is in [services.md](services.md#what-ha
 - **T3 Code there answers only to the owner's tailnet login** ([ports.md](ports.md)), and then only
   to a paired device.
 - **Sessions act as the owner on GitHub.** `up` copies the token `gh` has on the laptop
-  (`--no-github` doesn't). Machines get it too, as a file, so `git push` and `gh` work there.
+  (`--no-github` doesn't). Machines get it too, as a file, so `git push` and `gh` work there. After
+  signing in again on the laptop, run `up` again: it replaces the login and deletes the machines, which
+  come back with it.
 - **The sessions box holds a copy of the laptop's Incus key**, to start and stop machines. The key
   is restricted to the boxes' project; a session with it can do what `box` on the laptop can.
-- **The split isn't a wall.** An agent's commands don't see the Claude login or the Incus key, and
-  don't run where they are. But the home is shared, so a command could change a file the
-  sessions box later runs, such as a repo's hook. It guards against accidents, not against an agent
-  that means harm; the same agent on the laptop has the laptop.
+- **The split isn't a wall.** A machine has neither the Claude login nor the Incus key. But when there
+  is no room a command runs in the sessions box, where both are files it could read, and the home is
+  shared, so a command could change a file the sessions box later runs, such as a repo's hook. It
+  guards against accidents, not against an agent that means harm; the same agent on the laptop has
+  the laptop.
 
 ## Not built
 

@@ -40,7 +40,7 @@ const sessionsUsage = `usage:
   box sessions login --token-in <file|->    use a Claude subscription: the token claude setup-token prints
   box sessions add [<git-url>]              clone a repo there (default: this one) and join its Murmur
   box sessions pair                         open T3 Code here and add AgentBox as a machine
-  box sessions status                       what runs, and since when
+  box sessions status                       what runs
   box sessions down [--delete-files]        remove the boxes; threads, files and logins stay on the volume
                                             unless --delete-files
 `
@@ -152,10 +152,10 @@ func (a *App) SessionsUp(ctx context.Context, o sessionsUpOpts) error {
 	if err != nil {
 		return err
 	}
-	if in != nil && !jobrun.IsService(in.Config) && in.Config[sessionsSetupKey] == "" {
-		return fmt.Errorf("there is already a box named %s that isn't for cloud sessions", sessionsBox)
+	if in != nil && in.Config[sessionsKey] == "" {
+		return errNotOurs
 	}
-	if err := a.sessionsVolume(ctx, o.Disk); err != nil {
+	if err := a.sessionsVolume(ctx, o.Disk, in == nil); err != nil {
 		return err
 	}
 	if in == nil {
@@ -180,6 +180,10 @@ func (a *App) SessionsUp(ctx context.Context, o sessionsUpOpts) error {
 	if err != nil {
 		return err
 	}
+	// Machines have the image, size and GitHub login of when they were made.
+	if err := a.deleteMachines(ctx); err != nil {
+		return err
+	}
 	// One write makes it a service box (docs/services.md): up whenever boxes may run, never
 	// expired, its port on the tailnet for the owner alone.
 	if _, err := a.incusOK(ctx, "config", "set", a.target(sessionsBox), jobrun.ServiceKey+"=true", expiresKey+"=",
@@ -198,30 +202,46 @@ func (a *App) SessionsUp(ctx context.Context, o sessionsUpOpts) error {
 	return nil
 }
 
-// sessionsSetupKey marks the sessions box while it is first set up, so a setup that stopped can
-// go on.
-const sessionsSetupKey = "user.box.sessions"
+// sessionsKey marks the box and the volume as cloud sessions', so nobody else's of the same name
+// is changed or deleted.
+const sessionsKey = "user.box.sessions"
 
-func (a *App) sessionsVolume(ctx context.Context, disk string) error {
+var errNotOurs = fmt.Errorf("there is already a box or volume named %s that isn't for cloud sessions", sessionsBox)
+
+// ourVolume says whether the volume exists, or errNotOurs if it is someone else's.
+func (a *App) ourVolume(ctx context.Context) (bool, error) {
+	res, err := a.incus(ctx, Cmd{Args: []string{"storage", "volume", "get", a.Remote + ":" + sessionsPool, sessionsBox, sessionsKey}})
+	switch {
+	case err != nil:
+		return false, err
+	case res.Code != 0 && strings.Contains(strings.ToLower(res.Stderr), "not found"):
+		return false, nil
+	case res.Code != 0:
+		return false, fmt.Errorf("incus storage volume get: %s", strings.TrimSpace(res.Stderr))
+	case strings.TrimSpace(res.Stdout) != "true":
+		return false, errNotOurs
+	}
+	return true, nil
+}
+
+// sessionsVolume makes the volume, or resizes it. folders says to make its folders, which gives
+// them to root until the setup script runs, so only for a box that isn't there yet.
+func (a *App) sessionsVolume(ctx context.Context, disk string, folders bool) error {
 	vol := a.Remote + ":" + sessionsPool
-	res, err := a.incus(ctx, Cmd{Args: []string{"storage", "volume", "show", vol, sessionsBox}})
-	if err != nil {
+	ours, err := a.ourVolume(ctx)
+	switch {
+	case err != nil:
 		return err
-	}
-	if res.Code == 0 {
-		if disk != "" {
-			_, err = a.incusOK(ctx, "storage", "volume", "set", vol, sessionsBox, "size="+disk)
+	case !ours:
+		if disk == "" {
+			disk = "20GiB"
 		}
-		return err
+		fmt.Fprintf(a.Out, "making the %s volume for repos, threads and logins\n", disk)
+		_, err = a.incusOK(ctx, "storage", "volume", "create", vol, sessionsBox, "size="+disk, sessionsKey+"=true")
+	case disk != "":
+		_, err = a.incusOK(ctx, "storage", "volume", "set", vol, sessionsBox, "size="+disk)
 	}
-	if !strings.Contains(strings.ToLower(res.Stderr), "not found") {
-		return fmt.Errorf("incus storage volume show: %s", strings.TrimSpace(res.Stderr))
-	}
-	if disk == "" {
-		disk = "20GiB"
-	}
-	fmt.Fprintf(a.Out, "making the %s volume for repos, threads and logins\n", disk)
-	if _, err := a.incusOK(ctx, "storage", "volume", "create", vol, sessionsBox, "size="+disk); err != nil {
+	if err != nil || !folders {
 		return err
 	}
 	for _, d := range [][2]string{{"home", "0755"}, {"tmp", "1777"}, {"private", "0700"}} {
@@ -233,7 +253,7 @@ func (a *App) sessionsVolume(ctx context.Context, disk string) error {
 }
 
 func (a *App) createSessionsBox(ctx context.Context, sz mode.Size) (err error) {
-	if err := a.create(ctx, sessionsBox, serviceSetupTTL, sz, "-c", sessionsSetupKey+"=true",
+	if err := a.create(ctx, sessionsBox, serviceSetupTTL, sz, "-c", sessionsKey+"=true",
 		"-c", reasonKey+"=Cloud sessions: T3 Code and its agents. Their commands run on machines named s-*."); err != nil {
 		return err
 	}
@@ -345,6 +365,8 @@ func (a *App) inSessions(ctx context.Context, stdin io.Reader, out io.Writer, sc
 	switch {
 	case in == nil:
 		return Result{}, errors.New("cloud sessions aren't set up here: run box sessions up")
+	case in.Config[sessionsKey] == "":
+		return Result{}, errNotOurs
 	case in.Status == "Frozen":
 		return Result{}, errMyPC{a.Remote}
 	case in.Status != "Running":
@@ -521,26 +543,56 @@ func (a *App) get(ctx context.Context, u string) (int, error) {
 
 // SessionsDown deletes the sessions box and its machines, and the volume when wipe says so.
 func (a *App) SessionsDown(ctx context.Context, wipe bool) error {
-	insts, err := a.list(ctx)
+	in, err := a.machine(ctx, sessionsBox)
 	if err != nil {
 		return err
 	}
-	for _, in := range insts {
-		if in.Config[sessionKey] == "" && (in.Name != sessionsBox || in.Config[sessionsSetupKey] == "") {
-			continue
-		}
-		if _, err := a.incusOK(ctx, "delete", a.target(in.Name), "--force"); err != nil && !isGone(err) {
+	if in != nil && in.Config[sessionsKey] == "" {
+		return errNotOurs
+	}
+	// The sessions box first: it makes the machines.
+	if in != nil {
+		if err := a.deleteBox(ctx, sessionsBox); err != nil {
 			return err
 		}
-		fmt.Fprintln(a.Out, "deleted "+in.Name)
+	}
+	if err := a.deleteMachines(ctx); err != nil {
+		return err
 	}
 	if !wipe {
 		fmt.Fprintln(a.Out, "threads, files and logins are kept: box sessions up brings them back, box sessions down --delete-files deletes them")
 		return nil
 	}
+	if ours, err := a.ourVolume(ctx); err != nil || !ours {
+		return err
+	}
 	if _, err := a.incusOK(ctx, "storage", "volume", "delete", a.Remote+":"+sessionsPool, sessionsBox); err != nil {
 		return err
 	}
 	fmt.Fprintln(a.Out, "deleted the volume with their threads, files and logins")
+	return nil
+}
+
+func (a *App) deleteMachines(ctx context.Context) error {
+	insts, err := a.list(ctx)
+	if err != nil {
+		return err
+	}
+	for _, in := range insts {
+		if in.Config[sessionKey] == "" {
+			continue
+		}
+		if err := a.deleteBox(ctx, in.Name); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (a *App) deleteBox(ctx context.Context, name string) error {
+	if _, err := a.incusOK(ctx, "delete", a.target(name), "--force"); err != nil && !isGone(err) {
+		return err
+	}
+	fmt.Fprintln(a.Out, "deleted "+name)
 	return nil
 }

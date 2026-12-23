@@ -26,6 +26,7 @@ type machines struct {
 	full  bool // no room for a new box
 	clock time.Time
 	holds []*os.File // of the commands that run
+	boot  chan bool  // when set, a started machine is ready once this closes
 }
 
 var testSessions = sessionsConfig{Remote: "pc", Project: "agents", Image: "agent-base", Volume: "sessions", Size: "small"}
@@ -70,6 +71,9 @@ func newMachines(t *testing.T) *machines {
 		case "exec":
 			if strings.HasPrefix(args[len(args)-1], "pgrep") && !left {
 				return Result{Code: 1}, nil
+			}
+			if m.boot != nil {
+				<-m.boot
 			}
 			return Result{}, nil
 		}
@@ -136,12 +140,8 @@ func TestAMachineLivesOnlyWhileItIsUsed(t *testing.T) {
 	if in := m.tidyAfter(t, machineStopAfter/2); in.Status != "Running" {
 		t.Fatal("stopped too soon")
 	}
-	if in := m.tidyAfter(t, machineStopAfter); in.Status != "Stopped" || in.Config[jobrun.ThrowawayStopKey] != "" {
-		t.Fatalf("after %s idle: %s %v", machineStopAfter, in.Status, in.Config)
-	}
-	in = m.tidyAfter(t, machineSpareAfter)
-	if !stoppedIdleRepo(*in, m.clock) {
-		t.Fatalf("a launch short of room can't take it: %v", in.Config)
+	if in := m.tidyAfter(t, machineStopAfter); in.Status != "Stopped" || !stoppedIdleRepo(*in, m.clock) {
+		t.Fatalf("after %s idle: %s, and a launch short of room can't take it: %v", machineStopAfter, in.Status, in.Config)
 	}
 	m.steps()
 
@@ -179,6 +179,43 @@ func TestCommandsSentAtOnceStartOneMachine(t *testing.T) {
 	wg.Wait()
 	if got := m.steps(); strings.Count(got, "create") != 1 || strings.Count(got, "start") != 1 {
 		t.Fatalf("did %s", got)
+	}
+}
+
+func TestACommandWaitsForAMachineThatIsStillStarting(t *testing.T) {
+	m := newMachines(t)
+	m.boot = make(chan bool)
+	done := make(chan error, 2)
+	use := func() {
+		hold, err := m.useMachine(context.Background(), testSessions, "s-repo-123456", "/home/ubuntu/projects/repo")
+		if err == nil {
+			hold.Close()
+		}
+		done <- err
+	}
+	go use()
+	for !strings.Contains(m.pc.callList(), "start") {
+		time.Sleep(time.Millisecond)
+	}
+	go use() // Incus says Running now
+	select {
+	case <-done:
+		t.Fatal("a command ran on a machine that wasn't ready")
+	case <-time.After(50 * time.Millisecond):
+	}
+	close(m.boot)
+	for range 2 {
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestABoxOfTheSameNameIsNotUsed(t *testing.T) {
+	m := newMachines(t)
+	m.pc.insts = []instance{{Name: "s-repo-123456", Status: "Running", Config: map[string]string{sessionKey: "/home/ubuntu/projects/other"}}}
+	if _, err := m.useMachine(context.Background(), testSessions, "s-repo-123456", "/home/ubuntu/projects/repo"); err == nil || m.steps() != "" {
+		t.Fatalf("used another checkout's machine: %v", err)
 	}
 }
 

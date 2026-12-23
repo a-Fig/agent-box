@@ -876,7 +876,11 @@ func (a *App) launch(ctx context.Context, name string, ttl time.Duration, throwa
 				if !a.stillIdle(ctx, gone, "") {
 					return errNotIdle
 				}
-				_, err := a.incusOK(context.WithoutCancel(ctx), "delete", a.target(gone.Name), "--force")
+				args := []string{"delete", a.target(gone.Name)}
+				if gone.Status != "Stopped" { // one started since then is in use, and Incus refuses
+					args = append(args, "--force")
+				}
+				_, err := a.incusOK(context.WithoutCancel(ctx), args...)
 				return err
 			})
 		}

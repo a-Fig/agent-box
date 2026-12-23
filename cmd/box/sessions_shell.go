@@ -37,10 +37,6 @@ const (
 	// machineLeftAfter is how long it runs when a command left something behind, such as a dev
 	// server started with &, or a container.
 	machineLeftAfter = 15 * time.Minute
-	// machineSpareAfter is how long a stopped machine keeps its room to itself. After that any
-	// launch or queued job short of room may delete it, as it would an idle repo box. Nothing is
-	// lost but what was installed outside the home: the next command makes it again.
-	machineSpareAfter = 10 * time.Minute
 	// machineRetry is how long commands run in the sessions box before a machine that had no
 	// room is tried again.
 	machineRetry = 30 * time.Second
@@ -72,10 +68,15 @@ var sessionsRun = "/run/box-sessions"
 // sessions box deletes old files there (sessions_setup.sh).
 const sharedTmpConf = "# box sessions: /tmp is shared, so a boot must not empty it.\nd /tmp 1777 root root -\n"
 
-// checkoutOf is the git checkout dir is in, if that is on the shared home, or "".
+// checkoutOf is the git checkout dir is in, or the folder of a thread without a project, if that
+// is on the shared home, or "".
 func checkoutOf(dir, home string) string {
-	for d := filepath.Clean(dir); strings.HasPrefix(d, home+"/"); d = filepath.Dir(d) {
-		if _, err := os.Stat(filepath.Join(d, ".git")); err == nil {
+	dir, err := filepath.EvalSymlinks(dir) // T3 Code reaches its scratch folder through one
+	if err != nil {
+		return ""
+	}
+	for d := dir; strings.HasPrefix(d, home+"/"); d = filepath.Dir(d) {
+		if _, err := os.Stat(filepath.Join(d, ".git")); err == nil || filepath.Dir(d) == home+"/scratch" {
 			return d
 		}
 	}
@@ -104,14 +105,15 @@ var notBoxName = regexp.MustCompile(`[^a-z0-9]+`)
 
 // agentSetup says whether a shell call is the agent looking at its own environment, which is the
 // sessions box, rather than running a command: Claude Code 2.1 starts by saving a snapshot of
-// the shell to its config folder and printing its environment. Anything not recognised runs on
-// the machine.
+// the shell to its config folder and printing its environment. What it runs for the model is
+// always inside an eval after other words. Anything not recognised runs on the machine.
 func agentSetup(args []string) bool {
 	if len(args) == 0 {
 		return false
 	}
-	cmd := args[len(args)-1]
-	return strings.Contains(cmd, "SNAPSHOT_FILE=") || strings.HasSuffix(strings.TrimSpace(cmd), "&& env")
+	cmd := strings.TrimSpace(args[len(args)-1])
+	return strings.HasPrefix(cmd, `\builtin echo '--- claude-code-snapshot`) ||
+		strings.HasPrefix(cmd, `{ 'eval' `) && strings.HasSuffix(cmd, "&& env")
 }
 
 // machineEnv is what of the agent's environment its commands get on the machine. HOME, PATH and
@@ -157,6 +159,9 @@ func sessionShell(args []string) int {
 		return local()
 	}
 	dir, err := os.Getwd()
+	if err == nil {
+		dir, err = filepath.EvalSymlinks(dir)
+	}
 	if err != nil || strings.HasPrefix(dir+"/", sessionsPrivate+"/") || agentSetup(args) {
 		return local()
 	}
@@ -174,7 +179,13 @@ func sessionShell(args []string) int {
 	hold, err := a.useMachine(context.Background(), cfg, name, checkout)
 	if err != nil {
 		// The sessions box has the same files, so the command still works there, in less room.
-		// If that room runs out, the command goes, not T3 or the agent.
+		// If that room runs out, the command goes, not T3 or the agent. The logins are files it
+		// could read there, but it needn't have them in its environment.
+		for _, kv := range os.Environ() {
+			if k, _, _ := strings.Cut(kv, "="); secretName.MatchString(strings.ToUpper(k)) {
+				os.Unsetenv(k)
+			}
+		}
 		if !errors.Is(err, errStillFull) { // said when it was tried
 			why := err.Error()
 			if isNoRoom(err) {
@@ -219,9 +230,18 @@ func (a *App) useMachine(ctx context.Context, cfg sessionsConfig, name, checkout
 	}()
 	now := a.Now()
 	os.Chtimes(base+".lock", now, now)
-	in, err := a.machine(ctx, name)
+	// Running isn't ready: whoever starts it holds this until it is.
+	ready, err := lockFile(base+".start", false, true)
 	if err != nil {
 		return hold, err
+	}
+	in, err := a.machine(ctx, name)
+	ready.Close()
+	if err != nil {
+		return hold, err
+	}
+	if in != nil && in.Config[sessionKey] != checkout {
+		return hold, fmt.Errorf("box %s isn't this checkout's machine", name)
 	}
 	if in != nil && in.Status == "Running" {
 		return hold, nil
@@ -262,20 +282,23 @@ func (a *App) startMachine(ctx context.Context, cfg sessionsConfig, name, checko
 	if err != nil {
 		return err
 	}
-	if in == nil {
-		return a.createMachine(ctx, cfg, name, checkout)
-	}
-	if in.Status == "Running" {
+	if in != nil && in.Status == "Running" {
 		return nil
 	}
-	// Take it back from the spare boxes first, so no launch deletes it as it starts.
-	if err := jobrun.RetryETag(ctx, func() error {
-		_, err := a.incusOK(ctx, "config", "set", a.target(name), jobrun.ThrowawayStopKey+"=", expiresKey+"="+a.machineExpiry())
-		return err
-	}); err != nil {
-		return err
+	if in != nil {
+		// Take it back from the spare boxes first, so no launch deletes it as it starts.
+		err := jobrun.RetryETag(ctx, func() error {
+			_, err := a.incusOK(ctx, "config", "set", a.target(name), jobrun.ThrowawayStopKey+"=", expiresKey+"="+a.machineExpiry())
+			return err
+		})
+		if err == nil {
+			err = a.bootMachine(ctx, name)
+		}
+		if err == nil || !isGone(err) {
+			return err
+		}
 	}
-	return a.bootMachine(ctx, name)
+	return a.createMachine(ctx, cfg, name, checkout)
 }
 
 func (a *App) machineExpiry() string { return a.Now().Add(machineTTL).UTC().Format(time.RFC3339) }
@@ -362,8 +385,8 @@ func (a *App) bootMachine(ctx context.Context, name string) error {
 // container.
 const machineLeft = `pgrep -u ubuntu >/dev/null || { systemctl is-active -q docker && [ -n "$(docker ps -q)" ]; }`
 
-// SessionsTidy stops the machines no command has used for a while and lets go of the room of
-// those stopped for longer. A timer in the sessions box runs it.
+// SessionsTidy stops the machines no command has used for a while. A timer in the sessions box
+// runs it.
 func (a *App) SessionsTidy(ctx context.Context) error {
 	insts, err := a.list(ctx)
 	if err != nil {
@@ -399,8 +422,7 @@ func (a *App) tidyMachine(ctx context.Context, in instance) error {
 		return err
 	}
 	idle := now.Sub(st.ModTime())
-	switch {
-	case in.Status == "Running" && idle >= machineStopAfter:
+	if in.Status == "Running" && idle >= machineStopAfter {
 		if idle < machineLeftAfter {
 			res, err := a.incus(ctx, Cmd{Args: []string{"exec", a.target(in.Name), "--", "bash", "-c", machineLeft}})
 			if err != nil {
@@ -413,14 +435,18 @@ func (a *App) tidyMachine(ctx context.Context, in instance) error {
 		if _, err := a.incusOK(ctx, "stop", a.target(in.Name), "--force"); err != nil {
 			return err
 		}
-		return a.setExpiry(ctx, in.Name, machineTTL)
-	case in.Status == "Stopped" && idle >= machineSpareAfter && in.Config[jobrun.ThrowawayStopKey] == "":
-		return jobrun.RetryETag(ctx, func() error {
-			_, err := a.incusOK(ctx, "config", "set", a.target(in.Name), jobrun.ThrowawayStopKey+"="+jobrun.ThrowawayStopped)
-			return err
-		})
+		in.Status = "Stopped"
 	}
-	return nil
+	if in.Status != "Stopped" || in.Config[jobrun.ThrowawayStopKey] != "" {
+		return nil
+	}
+	// Incus counts a stopped box against the host's caps. The mark lets a launch or a queued job
+	// short of room delete it, as it would an idle repo box. That loses only what was installed
+	// outside the home, and the next command makes it again.
+	return jobrun.RetryETag(ctx, func() error {
+		_, err := a.incusOK(ctx, "config", "set", a.target(in.Name), jobrun.ThrowawayStopKey+"="+jobrun.ThrowawayStopped, expiresKey+"="+a.machineExpiry())
+		return err
+	})
 }
 
 // keepMachine puts off the expiry of a machine in use once half of it is gone.

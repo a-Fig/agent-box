@@ -2,13 +2,17 @@ package main
 
 import (
 	"context"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/a-Fig/agent-box/internal/jobrun"
 )
 
 func TestMachineNameIsTheReposAndTheCheckouts(t *testing.T) {
@@ -30,13 +34,32 @@ func TestMachineNameIsTheReposAndTheCheckouts(t *testing.T) {
 	}
 }
 
+func TestAThreadWithoutAProjectHasAMachineOfItsOwn(t *testing.T) {
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	home = filepath.ToSlash(home)
+	if err := os.MkdirAll(home+"/scratch/abc/src", 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for dir, want := range map[string]string{"/scratch/abc/src": "/scratch/abc", "/scratch/abc": "/scratch/abc", "/scratch": "", "": ""} {
+		if want != "" {
+			want = home + want
+		}
+		if got := filepath.ToSlash(checkoutOf(home+dir, home)); runtime.GOOS != "windows" && got != want {
+			t.Errorf("%s: %q, want %q", dir, got, want)
+		}
+	}
+}
+
 func TestAgentSetupStaysInTheSessionsBox(t *testing.T) {
-	for cmd, want := range map[string]bool{
-		"SNAPSHOT_FILE=/home/ubuntu/.claude/shell-snapshots/x.sh\nsource ~/.bashrc": true,
-		"source x.sh && env":        true,
-		"go test ./...":             false,
-		"env | grep PATH":           false,
-		"eval 'ls' && pwd -P >| /x": false,
+	for cmd, want := range map[string]bool{ // the first three as Claude Code 2.1.357 sends them, shortened
+		"\n      \\builtin echo '--- claude-code-snapshot-started ---'\n      SNAPSHOT_FILE=/home/ubuntu/.claude/shell-snapshots/x.sh\n    ": true,
+		"{ 'eval' 'case ...; esac' 2>/dev/null || :; } && env":                                                                               true,
+		"source x.sh 2>/dev/null || true && eval 'grep SNAPSHOT_FILE= x && env' < /dev/null && pwd -P >| /tmp/claude-d264-cwd":               false,
+		"go test ./...":      false,
+		"source .env && env": false,
 	} {
 		if got := agentSetup([]string{"-c", "-l", cmd}); got != want {
 			t.Errorf("%q: setup %v", cmd, got)
@@ -64,7 +87,7 @@ func TestOnMachinePassesArgumentsUntouched(t *testing.T) {
 }
 
 func TestSessionsLoginSendsTheTokenOnStdinOnly(t *testing.T) {
-	f := &fakePC{t: t, insts: []instance{{Name: "sessions", Status: "Running"}}}
+	f := &fakePC{t: t, insts: []instance{{Name: "sessions", Status: "Running", Config: map[string]string{sessionsKey: "true"}}}}
 	a, out := testApp(f)
 	var sent string
 	a.R = lookupRunner(func(ctx context.Context, cmd Cmd) (Result, error) {
@@ -88,7 +111,7 @@ func TestSessionsLoginSendsTheTokenOnStdinOnly(t *testing.T) {
 }
 
 func TestSessionsAddRefusesOddURLs(t *testing.T) {
-	f := &fakePC{t: t, insts: []instance{{Name: "sessions", Status: "Running"}}}
+	f := &fakePC{t: t, insts: []instance{{Name: "sessions", Status: "Running", Config: map[string]string{sessionsKey: "true"}}}}
 	a, _ := testApp(f)
 	var got []string
 	a.R = lookupRunner(func(ctx context.Context, cmd Cmd) (Result, error) {
@@ -108,14 +131,32 @@ func TestSessionsAddRefusesOddURLs(t *testing.T) {
 	}
 }
 
-func TestSessionsUpLeavesAnotherBoxNamedSessionsAlone(t *testing.T) {
-	f := &fakePC{t: t, insts: []instance{{Name: "sessions", Status: "Running"}}}
+func TestSessionsLeavesOthersOfTheSameNameAlone(t *testing.T) {
+	ctx := context.Background()
+	f := &fakePC{t: t, insts: []instance{{Name: "sessions", Status: "Running", Config: map[string]string{jobrun.ServiceKey: "true"}}}}
 	a, _ := testApp(f)
-	err := a.SessionsUp(context.Background(), sessionsUpOpts{Size: "small", MachineSize: "small", Binary: "box"})
-	if err == nil || !strings.Contains(err.Error(), "isn't for cloud sessions") {
-		t.Fatalf("err %v", err)
+	up := sessionsUpOpts{Size: "small", MachineSize: "small", Binary: "box"}
+	for what, err := range map[string]error{"up": a.SessionsUp(ctx, up), "down": a.SessionsDown(ctx, true), "add": a.SessionsAdd(ctx, "https://github.com/you/repo")} {
+		if !errors.Is(err, errNotOurs) || f.names() != "sessions" {
+			t.Errorf("%s with someone's service of that name: %v, left %q", what, err, f.names())
+		}
 	}
-	if err := a.SessionsDown(context.Background(), false); err != nil || f.names() != "sessions" {
-		t.Fatalf("down: %v, left %q", err, f.names())
+
+	// No box, but a volume without the mark.
+	f.insts = nil
+	a.R = lookupRunner(func(ctx context.Context, cmd Cmd) (Result, error) {
+		if i := slices.Index(cmd.Args, "volume"); i >= 0 {
+			if cmd.Args[i+1] != "get" {
+				t.Errorf("changed someone's volume: %q", cmd.Args)
+			}
+			return Result{Stdout: "\n"}, nil
+		}
+		return f.Run(ctx, cmd)
+	})
+	if err := a.SessionsUp(ctx, up); !errors.Is(err, errNotOurs) {
+		t.Errorf("up: %v", err)
+	}
+	if err := a.SessionsDown(ctx, true); !errors.Is(err, errNotOurs) {
+		t.Errorf("down: %v", err)
 	}
 }
