@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import types
 import unittest
 
 MODAL_DIR = Path(__file__).resolve().parent
@@ -89,8 +90,6 @@ class StdlibAndStaticSafetyTest(unittest.TestCase):
         except ImportError:
             self.skipTest("fastapi not installed in stdlib-only environment")
 
-        import types
-
         fake_modal = types.ModuleType("modal")
 
         class _Dummy:
@@ -123,12 +122,54 @@ class StdlibAndStaticSafetyTest(unittest.TestCase):
             self.assertIn("/v1/probe", paths)
             self.assertIn("/v1/jobs", paths)
             self.assertIn("/v1/jobs/{job_id}/file", paths)
+            self._stop_and_cancel_wait_for_a_submission(runner)
+            self._a_busy_volume_hides_no_jobs_or_spend(runner)
         finally:
             if prev is None:
                 sys.modules.pop("modal", None)
             else:
                 sys.modules["modal"] = prev
             sys.modules.pop("agent_box_runner", None)
+
+
+    def _stop_and_cancel_wait_for_a_submission(self, runner) -> None:
+        import asyncio
+
+        cancelled = []
+        backend = types.SimpleNamespace(
+            load_state=lambda newest=0: {"config": {}, "jobs": {"a": {"id": "a", "state": "queued"}}},
+            get_job=lambda job_id: {"id": job_id, "state": "queued"},
+            cancel_job=lambda job_id, rec: cancelled.append(job_id),
+        )
+
+        async def stop_during_a_submission() -> None:
+            lock = asyncio.Lock()
+            api = runner.app_factory(backend=backend, admission_lock=lock)
+            routes = {r.path: r.endpoint for r in api.routes}
+            async with lock:  # held by a submission
+                calls = [asyncio.create_task(routes["/v1/stop"]())]
+                calls.append(asyncio.create_task(routes["/v1/jobs/{job_id}/cancel"]("b")))
+                await asyncio.sleep(0.05)
+                self.assertEqual(cancelled, [])
+            await asyncio.gather(*calls)
+            self.assertEqual(sorted(cancelled), ["a", "b"])
+
+        asyncio.run(stop_during_a_submission())
+
+    def _a_busy_volume_hides_no_jobs_or_spend(self, runner) -> None:
+        month = core.month_key()
+        runner.state_dict = {
+            "config": {**core.DEFAULT_CONFIG, "capUSD": 5.0},
+            "job:a.20261127-150000-0001": {"id": "a.20261127-150000-0001", "state": "running"},
+            core.cost_entry_key(month, "b.20261127-150000-0002"): 6.0,
+        }
+        runner.VOLUME_LOCK_WAIT_SEC = 0.01
+        with tempfile.TemporaryDirectory() as empty:  # as the mount looks during a reload
+            runner.JOBS_MOUNT, runner.COSTS_DIR = empty, os.path.join(empty, "_costs")
+            with runner._VOLUME_LOCK:
+                state = runner.ModalBackend().load_state()
+        self.assertEqual(core.count_active_jobs(state), 1)
+        self.assertEqual(core.check_admission(state, {})[1:3], (402, "budget"))
 
 
 class GoldenFixturesTest(unittest.TestCase):
@@ -382,6 +423,54 @@ class SizingAndCostTest(unittest.TestCase):
             self.assertEqual(budget["spentUSD"], 5.0)
             ok, status, code, _ = core.check_admission(snap, {}, now=now)
             self.assertEqual((ok, status, code), (False, 402, "budget"))
+
+    def test_state_is_read_by_key_from_what_the_volume_lists(self) -> None:
+        now = datetime(2026, 11, 27, 16, 10, 0, tzinfo=timezone.utc)
+
+        class ByKey(dict):
+            """A Dict too slow to walk (#648)."""
+
+            def _walk(self, *_):
+                raise AssertionError("the Dict was walked")
+
+            __iter__ = items = keys = values = _walk
+
+        def rec(job_id: str, state: str) -> dict:
+            return {"id": job_id, "state": state, "size": "medium", "mode": "function", "startedAt": "2026-11-27T16:00:00Z"}
+
+        ended = [f"a.2026112{d}-150000-000{d}" for d in range(7)]
+        running, stopped, unrecorded = "b.20261127-155000-0011", "a.20261127-155500-0012", "c.20261127-155900-0013"
+        web, new_web = core.runner_cost_id("web", "ta-1"), core.runner_cost_id("web", "ta-2")
+        with tempfile.TemporaryDirectory() as tmp:
+            costs_dir = Path(tmp) / "_costs"
+            for job_id in (*ended, running, stopped, unrecorded):
+                (Path(tmp) / job_id).mkdir()
+            for job_id in ended:
+                core.write_cost_record(costs_dir, "2026-11", job_id, 1.0)
+            core.write_cost_record(costs_dir, "2026-11", web, 0.5)
+            entries = {
+                "config": {**core.DEFAULT_CONFIG, "capUSD": 20.0},
+                "paused": True,
+                **{core.job_entry_key(j): rec(j, "done") for j in ended},
+                core.job_entry_key(running): rec(running, "running"),
+                core.job_entry_key(stopped): rec(stopped, "running"),
+                core.cancelled_entry_key(stopped): True,
+                core.cost_entry_key("2026-11", stopped): 0.25,  # its Volume write failed
+                core.cost_entry_key("2026-11", web): 0.75,  # ahead of the Volume
+                core.cost_entry_key("2026-11", new_web): 0.1,  # not on the Volume yet
+            }
+            walked = core.snapshot_dict_state(entries, costs_root=costs_dir, now=now)
+            volume = core.read_volume_state(tmp, costs_dir, now=now)
+            state = core.read_state(ByKey(entries), volume, cost_ids=[new_web])
+            newest = core.read_state(ByKey(entries), volume, newest=4, cost_ids=[new_web])
+
+        self.assertEqual(volume["jobs"][:4], [unrecorded, stopped, running, ended[6]])
+        # Same answers as a walk, without the records of jobs that ended.
+        self.assertEqual(core.build_probe_response(state, now), core.build_probe_response(walked, now))
+        self.assertEqual(core.compute_budget(state, now)["spentUSD"], 8.1)
+        self.assertEqual(set(state["jobs"]), {running, stopped})
+        self.assertEqual(state["jobs"][stopped]["state"], "cancelled")
+        self.assertEqual(set(newest["jobs"]), {running, stopped, ended[6]})
 
     def test_volume_monthly_cost_ledger_and_kept_sandbox_spend(self) -> None:
         now = datetime(2026, 11, 27, 16, 10, 0, tzinfo=timezone.utc)

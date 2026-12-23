@@ -89,6 +89,7 @@ jobs:
           PY
       - name: modal runner
         run: |
+          pip install -q --break-system-packages fastapi python-multipart  # without it the endpoint's tests skip
           python3 -m py_compile provision/modal/*.py
           python3 -m unittest discover -s provision/modal -p 'test_*.py'
           sh -n provision/modal/smoke.sh
