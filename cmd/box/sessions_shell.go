@@ -492,7 +492,7 @@ func restT3(now time.Time) error {
 	path := filepath.Join(sessionsRun, "t3.idle")
 	if b, err := os.ReadFile(path); err == nil && json.Unmarshal(b, &last) == nil {
 		if since := now.Sub(last.At); next.CPU-last.CPU < since.Microseconds()*restCPU/100 {
-			next.Idle = last.Idle + since
+			next.Idle = last.Idle + min(since, time.Minute) // a long gap is a freeze (My PC), not idling
 		}
 	}
 	b, _ = json.Marshal(next)
@@ -502,7 +502,7 @@ func restT3(now time.Time) error {
 	if last.Idle >= restAfter || next.Idle < restAfter {
 		return nil
 	}
-	return reclaim(filepath.Join(t3Cgroup, "memory.reclaim"))
+	return reclaim(t3Cgroup)
 }
 
 // keepMachine puts off the expiry of a machine in use once half of it is gone.

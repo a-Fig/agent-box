@@ -275,7 +275,8 @@ func TestAnIdleT3CodesMemoryIsLetGoOnce(t *testing.T) {
 		t.Helper()
 		now, cpu = now.Add(d), cpu+used
 		stat := fmt.Sprintf("usage_usec %d\nuser_usec 1\n", cpu.Microseconds())
-		if err := errors.Join(os.WriteFile(filepath.Join(t3Cgroup, "cpu.stat"), []byte(stat), 0o600), os.WriteFile(push, nil, 0o600), restT3(now)); err != nil {
+		if err := errors.Join(os.WriteFile(filepath.Join(t3Cgroup, "cpu.stat"), []byte(stat), 0o600), os.WriteFile(push, nil, 0o600),
+			os.WriteFile(filepath.Join(t3Cgroup, "memory.current"), []byte("1048576\n"), 0o600), restT3(now)); err != nil {
 			t.Fatal(err)
 		}
 		b, _ := os.ReadFile(push)
@@ -297,6 +298,10 @@ func TestAnIdleT3CodesMemoryIsLetGoOnce(t *testing.T) {
 		}
 	}
 	look(0, 0)
+	if look(tick, tick/100) || look(3*time.Hour, 0) {
+		t.Fatal("pushed out for the time it was frozen")
+	}
+	look(tick, tick/10)
 	idle("at first")
 	look(tick, tick/10)
 	idle("after a thread worked")

@@ -430,3 +430,30 @@ func TestLaunchTakesAnIdleBoxWhenBoxdCantBeAskedForAThrowaway(t *testing.T) {
 		t.Fatalf("boxes = %s", got)
 	}
 }
+
+func TestLaunchTakesNoSecondBoxWhenAnEvictionTimesOut(t *testing.T) {
+	const pooled, idle = "widget-0001", "s-widget-123456"
+	f := &fakePC{t: t, remotes: testRemotes, refuse: memoryRefusal, kept: map[string]bool{pooled: true}}
+	a, _ := testApp(f)
+	sz := mustSize(t, "small")
+	f.insts = []instance{
+		{Name: pooled, Status: "Running", Config: map[string]string{
+			jobrun.ThrowawayKey:     "true",
+			jobrun.ThrowawayRepoKey: "pool",
+			jobrun.ExpiresKey:       a.Now().Add(20 * time.Minute).Format(time.RFC3339),
+			mode.SizeKey:            sz.Name,
+		}},
+		{Name: idle, Status: "Stopped", Config: map[string]string{
+			jobrun.ThrowawayStopKey: jobrun.ThrowawayStopped,
+			jobrun.ExpiresKey:       a.Now().Add(20 * time.Minute).Format(time.RFC3339),
+			mode.SizeKey:            sz.Name,
+		}},
+	}
+	a.HTTP = func(*http.Request) (*http.Response, error) { return nil, context.DeadlineExceeded }
+	if err := a.launch(context.Background(), "new-1", time.Hour, true, sz); !isNoRoom(err) {
+		t.Fatalf("launch: %v, want no room", err)
+	}
+	if got := f.names(); !strings.Contains(got, idle) {
+		t.Fatalf("boxes = %s, want %s left alone", got, idle)
+	}
+}

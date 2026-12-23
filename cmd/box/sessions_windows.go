@@ -17,4 +17,4 @@ func become(path string, argv []string) int {
 	return 126
 }
 
-func reclaim(path string) error { return nil }
+func reclaim(cgroup string) error { return nil }
