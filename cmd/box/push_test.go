@@ -735,8 +735,12 @@ func TestWatcherLeaseIsExclusive(t *testing.T) {
 	if err := e.a.Watch(context.Background(), job); err != nil || e.push.count() != 0 {
 		t.Errorf("a second watcher ran alongside the first: %v, %d", err, e.push.count())
 	}
-	if !e.a.renewLease(job, ".watch", token, watchLease) || e.a.renewLease(job, ".watch", "someone-else", watchLease) {
+	_, before, _ := e.a.readLease(job, ".watch")
+	if !e.a.renewLease(job, ".watch", token, 2*watchLease) || e.a.renewLease(job, ".watch", "someone-else", watchLease) {
 		t.Error("renew accepted the wrong token, or refused the right one")
+	}
+	if held, expiry, _ := e.a.readLease(job, ".watch"); held != token || !expiry.After(before) {
+		t.Errorf("after a renewal %q holds the lease until %v; it was %v", held, expiry, before)
 	}
 }
 
