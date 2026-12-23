@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/a-Fig/agent-box/internal/dash"
+	"github.com/a-Fig/agent-box/internal/jobrun"
 	"github.com/a-Fig/agent-box/internal/mode"
 )
 
@@ -173,7 +174,8 @@ func (a *App) enqueue(ctx context.Context, q queueRun) (r JobResult, msg string,
 	if q.new && req.Size == "" {
 		req.Size = q.sz.Name
 	}
-	f, err := os.Open(snap.bundle)
+	req.HistoryKey = q.rp.OriginKey
+	f, err := os.Open(a.queueBundle(ctx, q, snap))
 	if err != nil {
 		return r, err.Error(), queueInvalid
 	}
@@ -234,6 +236,31 @@ func (a *App) enqueue(ctx context.Context, q queueRun) (r JobResult, msg string,
 	detail := a.capacityHint(ctx, q.sz, q.o.Box, q.limits)
 	a.printCapacity(detail)
 	return JobResult{Job: pubID.ID, Box: box, Host: hostName, State: stateQueued, Code: exitPaused, Position: rep.Position, Why: rep.Why, Capacity: detail, Source: snap.source, throwaway: q.new, fleetHost: q.host}, "", 0
+}
+
+// queueBundle is the bundle to queue: without the commits in the shared history, when boxd carries
+// a HistoryKey and a box is running to look there, as one usually is while a run waits for room
+// (#723); else the full one.
+func (a *App) queueBundle(ctx context.Context, q queueRun, snap worktreeSnapshot) string {
+	if st, err := os.Stat(snap.bundle); q.rp.OriginKey == "" || err != nil || st.Size() < jobrun.HistoryMin {
+		return snap.bundle
+	}
+	ctx, cancel := context.WithTimeout(ctx, queueTimeout)
+	defer cancel()
+	dashboardURL := ""
+	if q.host != nil {
+		dashboardURL = q.host.DashboardURL
+	}
+	if st, ok := a.readFleetBoxdState(ctx, dashboardURL); !ok || !st.QueueHistory {
+		return snap.bundle
+	}
+	insts, _ := a.list(ctx)
+	for _, in := range insts {
+		if in.Status == "Running" {
+			return a.smallerBundle(ctx, in.Name, snap, jobrun.HistoryDir(q.rp.OriginKey))
+		}
+	}
+	return snap.bundle
 }
 
 // Boxd uses 400 for both request validation and failures

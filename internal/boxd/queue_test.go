@@ -1165,6 +1165,36 @@ func TestQueueCarriesUser(t *testing.T) {
 	}
 }
 
+// A queued job starts with its repo's shared history, which its bundle may lean on, also after a
+// boxd restart (#723).
+func TestQueueCarriesHistoryKey(t *testing.T) {
+	r := newQueueRig(t, map[string]string{"user.agent-box.mode": "full", "limits.memory": "24GiB", "limits.instances": "10"})
+	if !r.w.State().QueueHistory {
+		t.Fatal("state doesn't say this boxd carries a history key")
+	}
+	req := small("widget", "quiet-otter")
+	req.HistoryKey = "not a key"
+	if code, _, _ := r.enqueue(req, "BUNDLE"); code != 400 {
+		t.Errorf("a bad key: %d, want 400", code)
+	}
+	req.HistoryKey = strings.Repeat("ab", 32)
+	code, rep, eb := r.enqueue(req, "BUNDLE")
+	if code != 201 {
+		t.Fatalf("enqueue: %d %+v %+v", code, rep, eb)
+	}
+	q, err := OpenQueue(r.w.Queue.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := q.get(rep.Job); !ok || got.HistoryKey != req.HistoryKey {
+		t.Errorf("after reopening: %+v, %v", got, ok)
+	}
+	r.poll()
+	if cli := strings.Join(r.f.cli, "\n"); !strings.Contains(cli, jobrun.HistoryDir(req.HistoryKey)) {
+		t.Errorf("the start script doesn't name the shared history: %.600q", cli)
+	}
+}
+
 // A queued job's user survives boxd restarting: it is in the queue's file,
 // which a new boxd reads back (#521).
 func TestQueueKeepsUserAcrossARestart(t *testing.T) {

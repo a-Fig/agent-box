@@ -1657,7 +1657,7 @@ func (a *App) runOnHost(ctx context.Context, o RunOpts, sz mode.Size, targetHost
 	}
 	pushStart := time.Now()
 	history := jobrun.HistoryDir(rp.OriginKey)
-	bundle := a.smallerBundle(setupCtx, box, rp.Name, history, snap)
+	bundle := a.smallerBundle(setupCtx, box, snap, workRoot+"/"+rp.Name, history)
 	if _, err := a.incusOK(setupCtx, "file", "push", "--create-dirs", bundle, a.target(box)+remote+".bundle"); err != nil {
 		return uploadFailed(err)
 	}
