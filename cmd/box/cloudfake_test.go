@@ -1042,7 +1042,7 @@ func TestCloudInlineFollowAndLookupPaging(t *testing.T) {
 	sentSpec := srv.jobs[lookup.id.Bare].spec
 	sentBundle := srv.jobs[lookup.id.Bare].bundle
 	srv.mu.Unlock()
-	if sentSpec.ID != lookup.id.Bare || sentSpec.Repo != "lantern" || sentSpec.Ref == "" || !strings.HasSuffix(strings.Join(sentSpec.Cmd, " "), "go test ./...") ||
+	if sentSpec.ID != lookup.id.Bare || sentSpec.Repo != "lantern" || sentSpec.Ref == "" || len(sentSpec.Cmd) != 1 || !strings.HasSuffix(sentSpec.Cmd[0], "'go' 'test' './...'") ||
 		sentSpec.Size != "medium" || sentSpec.Reason == "" || sentSpec.Source == nil || !sentSpec.Source.Valid() || len(sentBundle) == 0 {
 		t.Fatalf("sent spec = %+v, bundleLen=%d", sentSpec, len(sentBundle))
 	}
