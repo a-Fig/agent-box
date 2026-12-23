@@ -91,6 +91,13 @@ token for the runner's endpoint (`modal workspace proxy-tokens create`, or the M
 Settings, Proxy Auth Tokens). The token's ID and secret become the `Modal-Key` and `Modal-Secret`
 headers on every request.
 
+Modal can create the token with no access to any environment (seen 2026-12-22), and then refuses it
+with a 401. Allow it in the one the runner is deployed to, usually `main`:
+
+```sh
+modal workspace proxy-tokens allow <wk-id> main
+```
+
 Save the token to a file, one value per line (ID, then secret), or as
 `{"headers":{"Modal-Key":"…","Modal-Secret":"…"}}`, and pass the file. box never takes a secret
 as a flag value, which would leave it in shell history and process lists:
