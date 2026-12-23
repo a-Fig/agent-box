@@ -12,6 +12,7 @@ import (
 	"encoding/pem"
 	"fmt"
 	"io"
+	"maps"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
@@ -37,6 +38,8 @@ type fakeIncusAPI struct {
 	script  string
 	killed  chan struct{}
 	queries []string
+	files   map[string]string // what was pushed: "<type> <mode> <contents>" by path
+	stdin   string            // what the last exec was given
 }
 
 func (f *fakeIncusAPI) answer(w http.ResponseWriter, status int, meta any, msg string) {
@@ -73,6 +76,21 @@ func (f *fakeIncusAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			f.config[k] = v
 		}
 		f.answer(w, 200, nil, "")
+	case p == "/1.0/instances/b1/files" && r.Method == "POST":
+		path := r.URL.Query().Get("path")
+		if dir := path[:strings.LastIndex(path, "/")]; dir != "" && f.files[dir] == "" {
+			f.answer(w, 404, nil, "Not Found")
+			return
+		}
+		b, _ := io.ReadAll(r.Body)
+		f.files[path] = r.Header.Get("X-Incus-Type") + " " + r.Header.Get("X-Incus-Mode") + " " + string(b)
+		f.answer(w, 200, nil, "")
+	case p == "/1.0/instances/b1/state" && r.Method == "PUT":
+		var body struct{ Action string }
+		json.NewDecoder(r.Body).Decode(&body)
+		f.answer(w, 202, map[string]any{"id": body.Action}, "")
+	case p == "/1.0/operations/start/wait": // b1 runs already
+		f.answer(w, 200, map[string]any{"status_code": 400, "err": "The instance is already running"}, "")
 	case p == "/1.0/instances/b1/files":
 		switch r.URL.Query().Get("path") {
 		case "/work/a b":
@@ -99,6 +117,7 @@ func (f *fakeIncusAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return
 		}
+		c.SetReadLimit(-1) // as Incus's
 		f.mu.Lock()
 		if f.conns[r.URL.Query().Get("secret")] = c; len(f.conns) == 4 {
 			close(f.joined)
@@ -117,6 +136,16 @@ func (f *fakeIncusAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		ctx := context.Background()
 		op := map[string]any{"status_code": 200, "metadata": map[string]any{"return": 0}}
 		switch script {
+		case "read":
+			f.stdin = ""
+			for {
+				kind, b, err := conns["s0"].Read(ctx)
+				if err != nil || kind == websocket.MessageText {
+					break
+				}
+				f.stdin += string(b)
+				conns["s1"].Write(ctx, websocket.MessageBinary, b)
+			}
 		case "fail":
 			conns["s1"].Write(ctx, websocket.MessageBinary, []byte("out\n"))
 			conns["s1"].Write(ctx, websocket.MessageBinary, bytes.Repeat([]byte("x"), 200<<10))
@@ -160,7 +189,7 @@ func (c *cliRunner) Run(_ context.Context, cmd Cmd) (Result, error) {
 }
 
 func apiRunner(t *testing.T) (*incusRunner, *fakeIncusAPI, *cliRunner) {
-	f := &fakeIncusAPI{config: map[string]string{"user.expires": "soon"}, etag: 1}
+	f := &fakeIncusAPI{config: map[string]string{"user.expires": "soon"}, etag: 1, files: map[string]string{}}
 	srv := httptest.NewUnstartedServer(f)
 	srv.TLS = &tls.Config{ClientAuth: tls.RequestClientCert}
 	srv.StartTLS()
@@ -213,6 +242,8 @@ func TestIncusRunnerAnswersAsTheCommand(t *testing.T) {
 		{[]string{"file", "pull", "pc:b1/work/a b", "-"}, Result{Stdout: "contents"}},
 		{[]string{"file", "pull", "pc:b1/work/none", "-"}, Result{Code: 1, Stderr: "Error: file does not exist\n"}},
 		{[]string{"exec", "pc:b1", "--", "bash", "-c", "fail"}, Result{Code: 7, Stdout: "out\n" + strings.Repeat("x", 200<<10), Stderr: "err\n"}},
+		{[]string{"start", "pc:b1"}, Result{Code: 1, Stderr: "Error: The instance is already running\n"}},
+		{[]string{"start", "pc:gone"}, Result{Code: 1, Stderr: "Error: Failed to fetch instance \"x\" in project \"agents\": Instance not found\n"}},
 		{[]string{"exec", "pc:b1", "--", "nocommand"}, Result{Code: 127, Stderr: "Error: Command not found\n"}},
 	} {
 		if res, err := r.Run(context.Background(), incusArgs(c.args...)); err != nil || res != c.want {
@@ -243,6 +274,44 @@ func TestIncusRunnerAnswersAsTheCommand(t *testing.T) {
 	f.refuse = true
 	if res, _ := r.Run(ctx, incusArgs("exec", "pc:b1", "--", "true")); res.Code != 1 || !strings.Contains(res.Stderr, "403") || strings.Contains(res.Stderr, "=s1") {
 		t.Errorf("a refused stream: %+v", res)
+	}
+	if len(cli.calls) != 1 {
+		t.Errorf("the incus command ran %q, want the remote list alone", cli.calls)
+	}
+}
+
+func TestIncusRunnerSendsFilesAndInput(t *testing.T) {
+	r, f, cli := apiRunner(t)
+	local := filepath.Join(t.TempDir(), "job.meta")
+	write(t, local, "contents")
+	push := incusArgs("file", "push", "--create-dirs", local, "pc:b1/work/.box/b1.meta")
+	for range 2 { // into a new box, then over the first
+		if res, err := r.Run(context.Background(), push); err != nil || res != (Result{}) {
+			t.Fatalf("push: %+v, %v", res, err)
+		}
+	}
+	want := map[string]string{"/work": "directory 0755 ", "/work/.box": "directory 0755 ", "/work/.box/b1.meta": "file 0644 contents"}
+	if !maps.Equal(f.files, want) {
+		t.Errorf("pushed %q, want %q", f.files, want)
+	}
+	if n := len(f.queries); n != 5 {
+		t.Errorf("%d calls, want 4 into the new box and 1 after: %q", n, f.queries)
+	}
+	res, err := r.Run(context.Background(), incusArgs("file", "push", "--create-dirs", local, "pc:gone/work/x"))
+	if err != nil || res.Code != 1 || !strings.Contains(res.Stderr, "Instance not found") {
+		t.Errorf("push to a box that is gone: %+v, %v", res, err)
+	}
+
+	in := strings.Repeat("0123456789abcdef\n", 8<<10) // more than the connection buffers, both ways
+	c := incusArgs("exec", "pc:b1", "--", "read")
+	c.Stdin = strings.NewReader(in)
+	if res, err := r.Run(context.Background(), c); err != nil || res.Code != 0 || f.stdin != in || res.Stdout != in {
+		t.Errorf("exec with input: code %d, %v; it read %d bytes and printed %d, want %d", res.Code, err, len(f.stdin), len(res.Stdout), len(in))
+	}
+	c = incusArgs("exec", "pc:b1", "--", "nocommand") // reads none of it
+	c.Stdin = strings.NewReader(in)
+	if res, err := r.Run(context.Background(), c); err != nil || res.Code != 127 {
+		t.Errorf("exec that leaves its input: %+v, %v", res, err)
 	}
 	if len(cli.calls) != 1 {
 		t.Errorf("the incus command ran %q, want the remote list alone", cli.calls)
@@ -312,7 +381,7 @@ type writerFunc func([]byte) (int, error)
 func (f writerFunc) Write(p []byte) (int, error) { return f(p) }
 
 // TestIncusRunnerLive compares every answer with the incus command's, on a running box:
-// BOX_LIVE_INCUS=pc:<box>. The box is only read, but for a key set and emptied (docs/testing.md).
+// BOX_LIVE_INCUS=pc:<box>. It writes a key and a few files there, and removes them (docs/testing.md).
 func TestIncusRunnerLive(t *testing.T) {
 	target := os.Getenv("BOX_LIVE_INCUS")
 	if target == "" {
@@ -326,7 +395,26 @@ func TestIncusRunnerLive(t *testing.T) {
 	}
 	fi, _ := os.Stat(filepath.Join(api.conf, "config.yml"))
 	api.stamp, api.list, api.hosts = fmt.Sprintf("%s %d %d", api.conf, fi.ModTime().UnixNano(), fi.Size()), list.Stdout, map[string]*incusHost{}
+	local := filepath.Join(t.TempDir(), "file")
+	write(t, local, "contents\n")
+	var pushed [2]string
+	for i, r := range []Runner{cli, api} {
+		began := time.Now()
+		res, err := r.Run(context.Background(), incusArgs("file", "push", "--create-dirs", local, target+"/tmp/livetest/a/file"))
+		t.Logf("push by %T: %v", r, time.Since(began).Round(time.Millisecond))
+		if err != nil || res.Code != 0 {
+			t.Fatalf("push by %T: %+v, %v", r, res, err)
+		}
+		// Not the file's mode: from Windows, which has none, the command makes it 666.
+		res, _ = cli.Run(context.Background(), incusArgs("exec", target, "--", "bash", "-c",
+			"cd /tmp/livetest; stat -c '%U %G %a %n' . a; stat -c '%U %G %F' a/file; cat a/file; rm -rf /tmp/livetest"))
+		pushed[i] = res.Stdout
+	}
+	if pushed[0] != pushed[1] {
+		t.Errorf("incus pushed:\n%sbox pushed:\n%s", pushed[0], pushed[1])
+	}
 	for _, args := range [][]string{
+		{"file", "push", "--create-dirs", local, remote + ":nope/tmp/x"}, {"start", target}, {"start", remote + ":nope"},
 		{"config", "get", target, "user.expires"}, {"config", "get", target, "user.none"}, {"config", "get", remote + ":nope", "k"},
 		{"config", "set", target, "user.box.livetest=x"}, {"config", "get", target, "user.box.livetest"},
 		{"config", "set", target, "user.box.livetest="}, {"config", "get", target, "user.box.livetest"},
@@ -337,10 +425,17 @@ func TestIncusRunnerLive(t *testing.T) {
 		{"exec", target, "--", "nosuchcommand"}, {"exec", remote + ":nope", "--", "true"},
 	} {
 		began := time.Now()
-		want, _ := cli.Run(context.Background(), incusArgs(args...))
+		cmd := incusArgs(args...)
+		if args[0] == "exec" {
+			cmd.Stdin = strings.NewReader("input\n")
+		}
+		want, _ := cli.Run(context.Background(), cmd)
 		cliTook := time.Since(began)
+		if args[0] == "exec" {
+			cmd.Stdin = strings.NewReader("input\n")
+		}
 		began = time.Now()
-		got, err := api.Run(context.Background(), incusArgs(args...))
+		got, err := api.Run(context.Background(), cmd)
 		t.Logf("%v: incus %v, box %v", args, cliTook.Round(time.Millisecond), time.Since(began).Round(time.Millisecond))
 		if err != nil || got != want {
 			t.Errorf("%v:\n got %.300q %.300q %d %v\nwant %.300q %.300q %d", args, got.Stdout, got.Stderr, got.Code, err, want.Stdout, want.Stderr, want.Code)

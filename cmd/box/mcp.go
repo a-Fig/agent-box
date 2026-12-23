@@ -72,7 +72,7 @@ var tools = []tool{
 		"note": str("Optional: append a dated, signed observation to a host's notes log for things box can't measure (such as a crash)."),
 		"host": str("Target host for note, matching a name from box_status. Defaults to the default host."),
 	}), nil},
-	{"box_run", "Sync a local git worktree (uncommitted and untracked files, excluding ignored ones) to a remote Linux box and run a shell command in bash with pipefail. On an Incus box, git diff HEAD (not git diff) shows uncommitted edits. With multiple hosts, box picks the best fit and names it. " + boxRunPushed + " (no room, GPU busy, or My PC) is queued (state queued, position, and reason); the worktree is already snapshotted, so keep editing. Runs on the same repo box take turns: a waiting run stays running and its log's first line names the active job; pass new: true to run in parallel on a throwaway. Don't pipe through tail or head, as output is already trimmed. Results start with job ID, exit code, timing, and resource usage, followed by a go test/vitest failure digest (file:line and counts) and a folded output tail (up to 32 KiB, or 4 KiB after a failing digest). " + pausedHint + " Docs: https://github.com/a-Fig/agent-box/blob/main/docs/box.md", obj(map[string]any{
+	{"box_run", "Sync a local git worktree (uncommitted and untracked files, excluding ignored ones) to a remote Linux box and run a shell command in bash with pipefail. On an Incus box, git diff HEAD (not git diff) shows uncommitted edits. With multiple hosts, box picks the best fit and names it. " + boxRunPushed + " (no room, GPU busy, or My PC) is queued (state queued, position, and reason); the worktree is already snapshotted, so keep editing. Runs on the same repo box take turns: a waiting run stays running and its log's first line names the active job; pass new: true to run in parallel on a throwaway. Don't pipe through tail or head, as output is already trimmed. Results start with job ID, exit code, timing, and resource usage, followed by a go test/vitest failure digest (file:line and counts) and a folded output tail (up to 32 KiB, or 4 KiB while it runs or after a test digest). " + pausedHint + " Docs: https://github.com/a-Fig/agent-box/blob/main/docs/box.md", obj(map[string]any{
 		"dir":     str("Absolute path of the local git worktree."),
 		"command": str(`Shell command to run in the repo root, e.g. "go test ./...".`),
 		"reason":  str(`One or two sentences (10-300 chars) explaining why this run needs a box, e.g. "Full go test -race suite for the scheduler change." Shown to the host's owner.`),
@@ -82,7 +82,7 @@ var tools = []tool{
 			"description": "Checkout paths box_pull can retrieve for 7 days after the box is deleted (64 MiB compressed max)."},
 		"size":    sizeArg,
 		"gpu":     gpuArg,
-		"timeout": str(`Kill the command after this duration, e.g. "30m" (exit 124), counted from when the command starts. Default: no limit.`),
+		"timeout": str(`Kill the command after this duration, e.g. "30m" (exit 124), counted from when the command starts. Default: no limit on your hosts; a cloud host ends a run at its longest allowed, 1h unless the owner changed it.`),
 		"push":    map[string]any{"type": "boolean", "description": "Default true: jobs still running after 30 seconds are pushed into your thread when they finish. Subagents must pass false (push wakes the parent) and call box_job."},
 		"queue":   map[string]any{"type": "boolean", "description": "Default true: with push enabled, runs that can't start now wait in a host's queue. Pass false to return exit 75 immediately instead."},
 		"host":    str("Pin this run to one host (named as in box_status): it starts, queues, or is refused there and never moves. Use only when the user names a host or the run requires it; default: box chooses."),
@@ -90,7 +90,7 @@ var tools = []tool{
 		"env": map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "string"},
 			"description": "Environment variables for the command. Boxes are shared, so never pass secrets; names containing TOKEN, SECRET, KEY, PASSWORD, PASSWD, or CREDENTIAL are refused."},
 	}, "dir", "command", "reason"), jobOutput},
-	{"box_job", "Follow a box_run job, page its log, or list jobs. With id, waits up to wait (default 10m) and returns the exit code, digest, and output tail; state running means call again, and state died means it ended without an exit code. With offset or limit, returns that log slice and nextOffset immediately without waiting. Without id, lists fleet jobs newest first. A new: true throwaway is deleted within " + keptMinutes + " minutes (" + overflowMinutes + " on an overflow host), though box_pull can still fetch files the job wrote for 24 hours. Exit 75 and paused jobs work as in box_run.", obj(map[string]any{
+	{"box_job", "Follow a box_run job, page its log, or list jobs. With id, waits up to wait (default 10m) and returns the exit code, digest, and output tail; state running means call again, and state died means it ended without an exit code. With offset or limit, returns that log slice and nextOffset immediately without waiting. Without id, lists the fleet's newest 20 jobs and any others that haven't ended. A new: true throwaway is deleted within " + keptMinutes + " minutes (" + overflowMinutes + " on an overflow host), though box_pull can still fetch files the job wrote for 24 hours. Exit 75 and paused jobs work as in box_run.", obj(map[string]any{
 		"id":     str("Job ID from box_run. Omit to list fleet jobs."),
 		"wait":   str(`Maximum time to wait before returning, e.g. "10m"; "0" returns what the job has now. Default: 10m.`),
 		"offset": integer("Start reading the log at this byte offset without waiting. Default: 0."),
@@ -112,11 +112,11 @@ var tools = []tool{
 	}, "dir"), nil},
 }
 
-// sizeArg is the size property of box_new and box_run.
+// sizeArg is the size property of box_run.
 var sizeArg = map[string]any{"type": "string", "enum": sizeEnum(),
-	"description": "Box size: mini (1 CPU: lint or one test package), small (quick unit tests), medium (default), large (big Gradle/Android builds or memory-hungry suites), or gpu. Existing repo boxes are never resized; requesting a different size uses a throwaway."}
+	"description": "Box size: mini (1 CPU: lint or one test package), small (quick unit tests, or a server you leave running), medium (default), large (big Gradle/Android builds or memory-hungry suites), or gpu. Existing repo boxes are never resized; requesting a different size uses a throwaway."}
 
-// gpuArg is the gpu property of box_new and box_run.
+// gpuArg is the gpu property of box_run.
 var gpuArg = map[string]any{"type": "boolean",
 	"description": "Shorthand for size: gpu (CUDA/PyTorch). Always uses a throwaway, one GPU box at a time; while busy, runs with push queue and others exit 75. Exits 75 on hosts without a GPU or in My PC mode (which stops GPU boxes)."}
 
@@ -145,7 +145,7 @@ var jobOutput = obj(map[string]any{
 		"description": "Command's exit code when state is done; 75 when paused or refused; null while the job is still running."},
 	"warnings": map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
 	"digest":   str("For go test or vitest: failed tests with file:line and failing assertion or panic, then counts (max 3 KiB)."),
-	"tail":     str("End of the job's output (up to 32 KiB, or 4 KiB after a failing digest), matching the text result."),
+	"tail":     str("End of the job's output (up to 32 KiB, or 4 KiB while it runs or after a test digest), matching the text result."),
 	"error":    str("Failure reason when the call errored."),
 	"finished": str("Summary of your jobs that finished since your last box call."),
 	"paused":   map[string]any{"type": "array", "items": str("Timestamps when box observed the job paused mid-run.")},
@@ -410,7 +410,9 @@ func jobResult(r JobResult, err error, log string, warnings []string) map[string
 	if r.State == stateDone && r.Code == 0 && testsFailed(r.Digest) {
 		warnings = append(append([]string{}, warnings...), exitHidesFailure)
 	}
-	if !r.recorded && testsFailed(r.Digest) {
+	// A digest that passes doesn't explain a failed exit, so that run keeps its tail.
+	digested := r.Digest != "" && (r.Code == 0 || testsFailed(r.Digest))
+	if !r.recorded && (digested || r.State == stateRunning) {
 		log = shortTail(log)
 	}
 	head := "exit code: " + strconv.Itoa(r.Code)
@@ -726,6 +728,10 @@ func callTool(ctx context.Context, base *App, params json.RawMessage, notify fun
 			}
 			var b strings.Builder
 			fmt.Fprintf(&b, "%d job(s), %d running\n", len(jobs), running)
+			total := len(jobs)
+			if jobs = recentJobs(jobs); len(jobs) < total {
+				warnings = append(warnings, fmt.Sprintf("box: left out %d older finished jobs; box jobs in a shell lists them all", total-len(jobs)))
+			}
 			for _, j := range jobs {
 				fmt.Fprint(&b, j.Job)
 				if j.Host != "" {
@@ -833,11 +839,12 @@ func mcpDuration(name, s string, def time.Duration) (time.Duration, error) {
 	return d, nil
 }
 
-// digestTail is how much output a result keeps when its digest reports a failure: a 32 KiB
-// tail after it mostly repeated it, at 8-10k tokens a result (#331). Only while the box holds
-// the log, which box_job with offset or limit pages (the host keeps a copy too, #258); the end recorded on the laptop once the
-// box is gone is all there is, so it is kept whole (only folded, #330). A passing run keeps its
-// tail too: a large one is usually output the agent asked for (coverage, benchmarks, -v).
+// digestTail is how much output a result keeps when a digest tells how the run went, or while
+// the job runs. A 32 KiB tail after a failing digest mostly repeated it, at 8-10k tokens a result
+// (#331). After a passing one it is mostly the runner's line for each test, and while a job runs
+// it is only a look at its progress (#714). Only while the box holds the log, which box_job with
+// offset or limit pages (the host keeps a copy too, #258); the end recorded on the laptop once
+// the box is gone is all there is, so it is kept whole (only folded, #330).
 const digestTail = 4 << 10
 
 // shortTail is the last digestTail bytes of log, from a line start, with a line saying so.
@@ -864,7 +871,7 @@ func shortTail(log string) string {
 			cut++
 		}
 	}
-	return fmt.Sprintf("box: output cut to its last %d KiB after a failing digest; box_job with offset or limit pages the whole log\n", digestTail>>10) + log[cut:]
+	return fmt.Sprintf("box: output cut to its last %d KiB; box_job with offset or limit pages the whole log\n", digestTail>>10) + log[cut:]
 }
 
 // tailBuffer keeps the last max bytes written to it.

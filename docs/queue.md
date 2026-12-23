@@ -129,7 +129,7 @@ laptop and agent reaches.
     expiry so `box pull` and full logs remain accessible (the same applies to unread `box run`
     throwaways, #53; exit code and tail stay in `boxd`'s history once deleted, #90).
   - When a queued job needs room, `boxd` evicts kept throwaways first (soonest-expiring first) once
-    their files are saved (`jobrun.FilesSaved`) or 3 minutes after job end (`jobrun.PullGrace`, #309).
+    their files are saved or their job was cancelled (`jobrun.FilesSaved`), or 3 minutes after job end (`jobrun.PullGrace`, #309).
   - Next come idle repo boxes (longest-idle first, #187), skipping any box with an active/starting
     job or manual hold. `boxd` evicts only the fewest boxes needed (or none), verifies UID, idle
     state, and hold before each delete, and pauses idle cooling during eviction so a stop never
