@@ -241,7 +241,8 @@ baking a single pinned build into `agent-base`. The Android SDK is likewise fetc
 
 - **Environment (`--env K=V`).** Repeatable. Values are visible inside shared boxes, so names
   containing `TOKEN`, `SECRET`, `KEY`, `PASSWORD`, `PASSWD`, or `CREDENTIAL` are refused.
-- **Timeouts and cancel.** `--timeout` sends `TERM`, force-kills after 10s, and exits `124`.
+- **Timeouts and cancel.** `--timeout` sends `TERM`, force-kills after 10s, and exits `124`. Without
+  it a run has no limit on your hosts; a cloud host ends one at its `maxTimeoutSec` (1h by default).
   `box cancel` stops the job's process session and records exit `130` if no exit was written.
 - **Pulling files (`box pull <job|box> <remote-path> <local-dir>`).** Copies into `<local-dir>/<name>`
   without overwriting existing files and drops symlinks. Relative paths start at the checkout;

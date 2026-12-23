@@ -122,6 +122,9 @@ func (a *App) runFleet(ctx context.Context, o RunOpts, sz mode.Size, targets []f
 		Wake:          o.Wake,
 		User:          o.User,
 	}
+	if o.Host == "" { // a pinned run goes nowhere else, so the runner's own refusal says it best
+		pickReq.Timeout = o.Timeout
+	}
 	if order != nil {
 		if list, ok := order(); ok {
 			targets = list.apply(targets)

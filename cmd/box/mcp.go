@@ -82,7 +82,7 @@ var tools = []tool{
 			"description": "Checkout paths box_pull can retrieve for 7 days after the box is deleted (64 MiB compressed max)."},
 		"size":    sizeArg,
 		"gpu":     gpuArg,
-		"timeout": str(`Kill the command after this duration, e.g. "30m" (exit 124), counted from when the command starts. Default: no limit.`),
+		"timeout": str(`Kill the command after this duration, e.g. "30m" (exit 124), counted from when the command starts. Default: no limit on your hosts; a cloud host ends a run at its longest allowed, 1h unless the owner changed it.`),
 		"push":    map[string]any{"type": "boolean", "description": "Default true: jobs still running after 30 seconds are pushed into your thread when they finish. Subagents must pass false (push wakes the parent) and call box_job."},
 		"queue":   map[string]any{"type": "boolean", "description": "Default true: with push enabled, runs that can't start now wait in a host's queue. Pass false to return exit 75 immediately instead."},
 		"host":    str("Pin this run to one host (named as in box_status): it starts, queues, or is refused there and never moves. Use only when the user names a host or the run requires it; default: box chooses."),

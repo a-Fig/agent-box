@@ -74,7 +74,7 @@ var (
 		{Flag: "cap", Label: "Monthly cap (USD)", Type: "number", Default: "25", About: "At the cap, the runner turns new runs away to your other hosts. Modal Starter includes $30/month in compute credit."},
 		{Flag: "mode", Label: "Mode", Type: "choice", Default: cloudModeFunction, Choices: [][2]string{{cloudModeFunction, "Function"}, {cloudModeSandbox, "Sandbox"}}, About: "Function bills Modal's 1x rate (no box pull). Sandbox bills ~3x for CPU and memory and keeps job files for box pull."},
 		{Flag: "max-concurrent", Label: "Jobs at once", Type: "number", Default: "4", About: "Maximum concurrent jobs on the runner (1 to 100)."},
-		{Flag: "max-timeout", Label: "Longest run", Type: "duration", Default: "1h", About: "Runs requesting a longer timeout are refused (up to 24h, e.g. 30m or 2h)."},
+		{Flag: "max-timeout", Label: "Longest run", Type: "duration", Default: "1h", About: "Runs with a longer timeout go to another host or its queue (up to 24h, e.g. 30m or 2h)."},
 		{Flag: "keep", Label: "Kept after a job", Type: "duration", Default: "5m", About: "In Sandbox mode, how long a finished sandbox stays up for box pull (billed at the sandbox rate)."},
 	}
 )
