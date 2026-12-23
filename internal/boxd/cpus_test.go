@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 )
@@ -26,15 +27,23 @@ func TestPlaceCPUs(t *testing.T) {
 		{"one medium box gets four cores", []cpuBox{{"a", 4, true}}, map[string][]int{"a": {4, 6, 8, 10}}},
 		{"three medium boxes share nothing", []cpuBox{{"a", 4, true}, {"b", 4, true}, {"c", 4, true}},
 			map[string][]int{"a": {4, 6, 8, 10}, "b": {0, 1, 2, 3}, "c": {5, 7, 9, 11}}},
-		{"a large box starts at 0", []cpuBox{{"m", 4, true}, {"l", 8, true}},
-			map[string][]int{"l": {0, 1, 2, 3, 4, 5, 6, 7}, "m": {8, 9, 10, 11}}},
-		{"a second large box takes the rest", []cpuBox{{"a", 8, true}, {"b", 8, true}},
-			map[string][]int{"a": {0, 1, 2, 3, 4, 5, 6, 7}, "b": {4, 5, 6, 7, 8, 9, 10, 11}}},
+		{"a large box gets all six cores", []cpuBox{{"l", 8, true}}, map[string][]int{"l": {0, 1, 2, 3, 4, 6, 8, 10}}},
+		{"so does a GPU box", []cpuBox{{"g", 6, true}}, map[string][]int{"g": {0, 2, 4, 6, 8, 10}}},
 		{"no number, or the whole host", []cpuBox{{"a", 0, true}, {"b", 12, true}}, map[string][]int{}},
 	} {
 		if got := placeCPUs(c.boxes, pcCores()); !reflect.DeepEqual(got, c.want) {
 			t.Errorf("%s: %v, want %v", c.name, got, c.want)
 		}
+	}
+	// Three large boxes put two on every CPU.
+	load := make([]int, 12)
+	for _, cpus := range placeCPUs([]cpuBox{{"a", 8, true}, {"b", 8, true}, {"c", 8, true}}, pcCores()) {
+		for _, c := range cpus {
+			load[c]++
+		}
+	}
+	if slices.Min(load) != 2 || slices.Max(load) != 2 {
+		t.Errorf("three large boxes load the CPUs %v", load)
 	}
 	// Idle boxes come last, so busy ones don't share while there is room.
 	got := placeCPUs([]cpuBox{{"a", 4, false}, {"b", 4, false}, {"x", 4, true}, {"y", 4, true}, {"z", 4, true}}, pcCores())
@@ -49,12 +58,15 @@ func TestPlaceCPUs(t *testing.T) {
 	}
 }
 
-// Every set is all of 0 to n-1 or, where the host has room, none of it.
+// A box smaller than half the host gets all of 0 to n-1 or none of it.
 func TestPlaceCPUsNeverMixes(t *testing.T) {
 	var boxes []cpuBox
-	for i, n := range []int{4, 2, 6, 1, 4, 2, 4, 1} {
+	for i, n := range []int{4, 2, 8, 1, 4, 2, 4, 1} {
 		boxes = append(boxes, cpuBox{string(rune('a' + i)), n, i%2 == 0})
 		for name, cpus := range placeCPUs(boxes, pcCores()) {
+			if len(cpus) == 8 {
+				continue
+			}
 			low := 0
 			for _, c := range cpus {
 				if c < len(cpus) {

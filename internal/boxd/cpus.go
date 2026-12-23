@@ -19,7 +19,8 @@ import (
 // (SwiftShader) takes a box's CPUs to be numbered 0 to N-1 and pins its threads to those: in a box
 // on CPUs 3, 4, 10 and 11 they all share CPU 3. In a box on exactly 0 to 3 they get all four, and
 // in one with none of those the pin fails and they may use the whole box. So boxd moves each box
-// to one of those two kinds of set after Incus has picked (docs/DESIGN.md, "Box sizes").
+// smaller than half the host to one of those two kinds of set after Incus has picked
+// (docs/DESIGN.md, "Box sizes").
 
 // cpuBox is a running box to place.
 type cpuBox struct {
@@ -73,9 +74,14 @@ func placeCPUs(boxes []cpuBox, cores [][]int) map[string][]int {
 			continue // no number to go by, or the whole host
 		}
 		cpus, cost := pick(0, b.n, b.n)
-		// A box bigger than half the host can't avoid all of the first n: its other choice is the last n.
-		if high, c := pick(min(b.n, host-b.n), host, b.n); c < cost {
-			cpus = high
+		// Half the host or more would be only half its cores as one of those sets, so such a box takes
+		// the least used of all. The first n in it are still about as many cores for a browser.
+		lo := b.n
+		if 2*b.n >= host {
+			lo = 0
+		}
+		if other, c := pick(lo, host, b.n); c < cost {
+			cpus = other
 		}
 		for _, c := range cpus {
 			load[c]++
