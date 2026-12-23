@@ -347,9 +347,10 @@ func TestTailBuffer(t *testing.T) {
 	}
 }
 
-// A result whose digest reports a failure keeps only the last 4 KiB of output, from a line
-// start, and says where the rest is, while the box holds the log; a passing run, a run with no
-// digest and the end recorded on the laptop once the box is gone keep it all (#331).
+// A result with a digest, or of a job still running, keeps only the last 4 KiB of output, from a
+// line start, and says where the rest is, while the box holds the log. A finished run with no
+// digest, one that failed though its tests passed, and the end recorded on the laptop once the box
+// is gone keep it all (#331, #714).
 func TestDigestShortensTail(t *testing.T) {
 	var b strings.Builder
 	for i := 0; b.Len() < 20<<10; i++ {
@@ -380,7 +381,10 @@ func TestDigestShortensTail(t *testing.T) {
 		{"failed tests, one long line", JobResult{Job: "j", State: stateDone, Code: 1, Digest: fail}, oneLine, true},
 		{"failed tests, short log", JobResult{Job: "j", State: stateDone, Code: 1, Digest: fail}, "FAIL\n", false},
 		{"failed tests, box gone", JobResult{Job: "j", State: stateDone, Code: 1, Digest: fail, recorded: true}, lines, false},
-		{"passed", JobResult{Job: "j", State: stateDone, Code: 0, Digest: "PASS: 9 tests passed (go test)\n"}, lines, false},
+		{"passed", JobResult{Job: "j", State: stateDone, Code: 0, Digest: "PASS: 9 tests passed (go test)\n"}, lines, true},
+		{"passed, box gone", JobResult{Job: "j", State: stateDone, Code: 0, Digest: "PASS: 9 tests passed (go test)\n", recorded: true}, lines, false},
+		{"tests passed, the run failed", JobResult{Job: "j", State: stateDone, Code: 1, Digest: "PASS: 9 tests passed (go test)\n"}, lines, false},
+		{"still running", JobResult{Job: "j", State: stateDetached}, lines, true},
 		{"a later report failed", JobResult{Job: "j", State: stateDone, Code: 1, Digest: "PASS: 9 tests passed (go test)\nFAIL: 1 of 3 tests failed (vitest)\n"}, lines, true},
 		{"no digest", JobResult{Job: "j", State: stateDone, Code: 1}, lines, false},
 	} {
