@@ -56,6 +56,11 @@ type Watcher struct {
 	// Ports publishes boxes' ports to the tailnet (ports.go) in a loop of its
 	// own; the watcher only reads where each answers. nil publishes none.
 	Ports *Ports
+	// Cores is which CPUs share a core with each of the host's (ReadCores), and Cgroups where the
+	// boxes' cgroups are, for placeBoxes. Without Cores, boxes stay on the CPUs Incus gave them.
+	Cores   [][]int
+	Cgroups string
+	cpusErr string // why placeBoxes last failed
 
 	mu           sync.Mutex
 	drainMu      sync.Mutex // one drain, or one drain's end, at a time; taken before mu
@@ -232,6 +237,7 @@ func (w *Watcher) Poll(ctx context.Context) {
 	}
 	w.applyBoxes(now, ins, boxes)
 	w.applyMachine(now, ins, proj, boxes, !fresh)
+	w.placeBoxes(ins)
 	if now.Sub(w.sampled) >= SampleEvery {
 		w.sampled = now
 		w.sample(now, ins, boxes)
