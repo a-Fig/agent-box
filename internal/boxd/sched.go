@@ -815,6 +815,9 @@ func (w *Watcher) stillIdle(ctx context.Context, in Instance) bool {
 			if in.Config[jobrun.ThrowawayKey] == "true" {
 				return keptThrowaway(current, w.Now())
 			}
+			if in.Config[jobrun.ThrowawayStopKey] == jobrun.ThrowawayStopped && current.Config[jobrun.ThrowawayStopKey] != jobrun.ThrowawayStopped {
+				return false // being started again
+			}
 			return idleRepo(current, w.Now())
 		}
 	}

@@ -177,6 +177,10 @@ func sessionShell(args []string) int {
 	a := sessionsApp(cfg)
 	name := machineName(checkout)
 	hold, err := a.useMachine(context.Background(), cfg, name, checkout)
+	if err != nil && !isNoRoom(err) && !errors.Is(err, errStillFull) {
+		fmt.Fprintf(os.Stderr, "box: this session's machine didn't start, so nothing ran: %v\n", err)
+		return exitPaused
+	}
 	if err != nil {
 		// The sessions box has the same files, so the command still works there, in less room.
 		// If that room runs out, the command goes, not T3 or the agent. The logins are files it
@@ -186,12 +190,8 @@ func sessionShell(args []string) int {
 				os.Unsetenv(k)
 			}
 		}
-		if !errors.Is(err, errStillFull) { // said when it was tried
-			why := err.Error()
-			if isNoRoom(err) {
-				why = "no room on " + cfg.Remote + " for this session's machine now"
-			}
-			fmt.Fprintf(os.Stderr, "box: %s, so commands run in the small sessions box: keep them light, and use box_run for heavy ones\n", why)
+		if isNoRoom(err) { // not errStillFull: it was said when the machine was tried
+			fmt.Fprintf(os.Stderr, "box: no room on %s for this session's machine now, so commands run in the small sessions box: keep them light, and use box_run for heavy ones\n", cfg.Remote)
 		}
 		return become("/usr/bin/choom", append([]string{"choom", "-n", "900", "--", "/bin/bash"}, args...))
 	}
@@ -235,13 +235,10 @@ func (a *App) useMachine(ctx context.Context, cfg sessionsConfig, name, checkout
 	if err != nil {
 		return hold, err
 	}
-	in, err := a.machine(ctx, name)
+	in, err := a.machineOf(ctx, name, checkout)
 	ready.Close()
 	if err != nil {
 		return hold, err
-	}
-	if in != nil && in.Config[sessionKey] != checkout {
-		return hold, fmt.Errorf("box %s isn't this checkout's machine", name)
 	}
 	if in != nil && in.Status == "Running" {
 		return hold, nil
@@ -265,6 +262,15 @@ func (a *App) useMachine(ctx context.Context, cfg sessionsConfig, name, checkout
 	return hold, err
 }
 
+// machineOf is the checkout's machine, or nil if it has none now.
+func (a *App) machineOf(ctx context.Context, name, checkout string) (*instance, error) {
+	in, err := a.machine(ctx, name)
+	if err == nil && in != nil && in.Config[sessionKey] != checkout {
+		return nil, fmt.Errorf("box %s isn't this checkout's machine", name)
+	}
+	return in, err
+}
+
 func (a *App) machine(ctx context.Context, name string) (*instance, error) {
 	insts, err := a.listBox(ctx, name)
 	if err != nil {
@@ -278,7 +284,7 @@ func (a *App) machine(ctx context.Context, name string) (*instance, error) {
 const machineTTL = idleTTL
 
 func (a *App) startMachine(ctx context.Context, cfg sessionsConfig, name, checkout string) error {
-	in, err := a.machine(ctx, name)
+	in, err := a.machineOf(ctx, name, checkout)
 	if err != nil {
 		return err
 	}
@@ -397,26 +403,32 @@ func (a *App) SessionsTidy(ctx context.Context) error {
 		if in.Config[sessionKey] == "" {
 			continue
 		}
-		if err := a.tidyMachine(ctx, in); err != nil {
+		if err := a.tidyMachine(ctx, in.Name); err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", in.Name, err))
 		}
 	}
 	return errors.Join(errs...)
 }
 
-func (a *App) tidyMachine(ctx context.Context, in instance) error {
-	path := filepath.Join(sessionsRun, in.Name+".lock")
+func (a *App) tidyMachine(ctx context.Context, name string) error {
+	path := filepath.Join(sessionsRun, name+".lock")
 	now := a.Now()
 	lock, err := lockFile(path, true, false)
-	if errors.Is(err, errLocked) { // a command runs
-		os.Chtimes(path, now, now)
-		return a.keepMachine(ctx, in)
-	}
-	if err != nil {
+	inUse := errors.Is(err, errLocked) // a command runs
+	if err != nil && !inUse {
 		return err
 	}
-	// Held until this is done, so a command that comes now waits, then starts the machine again.
+	// Read under the lock, which is held until this is done: a command that comes now waits, then
+	// starts the machine again.
 	defer lock.Close()
+	in, err := a.machine(ctx, name)
+	if err != nil || in == nil {
+		return err
+	}
+	if inUse {
+		os.Chtimes(path, now, now)
+		return a.keepMachine(ctx, *in)
+	}
 	st, err := lock.Stat()
 	if err != nil {
 		return err
@@ -429,7 +441,7 @@ func (a *App) tidyMachine(ctx context.Context, in instance) error {
 				return err
 			}
 			if res.Code == 0 {
-				return a.keepMachine(ctx, in)
+				return a.keepMachine(ctx, *in)
 			}
 		}
 		if _, err := a.incusOK(ctx, "stop", a.target(in.Name), "--force"); err != nil {

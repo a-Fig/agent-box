@@ -13,6 +13,7 @@ box sessions pair                   # T3 Code opens and adds AgentBox
 
 Then pick AgentBox as the machine for a new thread. `box sessions status` shows what runs, and
 `box sessions down` takes it away but keeps the threads, files and logins (`--delete-files` doesn't).
+Running `up` again restarts T3 Code and deletes the machines, so it interrupts threads at work.
 
 ## Two kinds of box
 
@@ -51,9 +52,10 @@ Code knows. Hooks and MCP servers don't go through `$SHELL`, so they stay with t
 its scratch folder. A command run anywhere else, such as in the home itself, runs in the sessions box.
 
 **When there is no room** the command runs in the sessions box, which has the same files, and says
-so. It is first to go if memory runs out, before T3 Code or an agent. Heavy work belongs on
-`box_run`, a tool sessions have like any other agent. The `box` command itself doesn't work on a
-machine, which has no key to the host.
+so. If memory runs out there it is the first to go, before T3 Code or an agent. Any other failure to
+start the machine is an error, exit 75, and nothing runs. Heavy work belongs on `box_run`, a tool
+sessions have like any other agent. The `box` command itself doesn't work on a machine, which has no
+key to the host.
 
 Measured on the PC on 2026-12-23, while other agents kept it at a load of about 25:
 
@@ -72,8 +74,9 @@ GitHub proxy takes pushes to branches only, and Murmur's messages are in `refs/m
 ## My PC
 
 The tray freezes the sessions box and its machines like every other box, so nothing of a session
-runs while the owner games. T3 Code on the laptop shows AgentBox as disconnected and reconnects
-after. What happens to boxes left frozen is in [services.md](services.md#what-happens-to-it).
+runs while the owner games, and T3 Code can't reach AgentBox until they switch back. T3 Code went on
+after a freeze of a few seconds, tried on the PC on 2026-12-23; a longer one hasn't been. What
+happens to boxes left frozen is in [services.md](services.md#what-happens-to-it).
 
 ## Who can do what
 

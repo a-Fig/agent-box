@@ -35,8 +35,9 @@ const (
 
 const sessionsUsage = `usage:
   box sessions up [--size small] [--machine-size small] [--disk 20GiB] [--no-github]
-                                            set up cloud sessions, or update them: a small always-on box with T3 Code,
-                                            and a machine per checkout that runs only while it is used
+                                            set up cloud sessions, or update them (which interrupts running threads):
+                                            a small always-on box with T3 Code, and a machine per checkout that runs
+                                            only while it is used
   box sessions login --token-in <file|->    use a Claude subscription: the token claude setup-token prints
   box sessions add [<git-url>]              clone a repo there (default: this one) and join its Murmur
   box sessions pair                         open T3 Code here and add AgentBox as a machine
@@ -253,7 +254,7 @@ func (a *App) sessionsVolume(ctx context.Context, disk string, folders bool) err
 }
 
 func (a *App) createSessionsBox(ctx context.Context, sz mode.Size) (err error) {
-	if err := a.create(ctx, sessionsBox, serviceSetupTTL, sz, "-c", sessionsKey+"=true",
+	if err := a.create(ctx, sessionsBox, serviceSetupTTL, sz,
 		"-c", reasonKey+"=Cloud sessions: T3 Code and its agents. Their commands run on machines named s-*."); err != nil {
 		return err
 	}
@@ -266,6 +267,11 @@ func (a *App) createSessionsBox(ctx context.Context, sz mode.Size) (err error) {
 		return err
 	}
 	if err := a.addVolumeDir(ctx, sessionsBox, sessionsBox, "private", sessionsPrivate); err != nil {
+		return err
+	}
+	// Marked once it has the volume: an up cut short before that leaves a box the reaper deletes in
+	// ten minutes, not one the next up would keep its threads in.
+	if _, err := a.incusOK(ctx, "config", "set", a.target(sessionsBox), sessionsKey+"=true"); err != nil {
 		return err
 	}
 	return a.bootMachine(ctx, sessionsBox)

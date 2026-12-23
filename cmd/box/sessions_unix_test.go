@@ -211,6 +211,22 @@ func TestACommandWaitsForAMachineThatIsStillStarting(t *testing.T) {
 	}
 }
 
+// The tidying's list can be older than a command that made the machine and ended.
+func TestTidyingLooksAgainOnceItHasTheLock(t *testing.T) {
+	m := newMachines(t)
+	m.use(t)
+	m.letGo()
+	if err := m.tidyMachine(context.Background(), "s-repo-123456"); err != nil {
+		t.Fatal(err)
+	}
+	if in := m.pc.inst("pc:s-repo-123456"); in.Status != "Running" || in.Config[jobrun.ThrowawayStopKey] != "" {
+		t.Fatalf("%s %v", in.Status, in.Config)
+	}
+	if err := m.tidyMachine(context.Background(), "s-gone-123456"); err != nil {
+		t.Fatalf("a machine deleted meanwhile: %v", err)
+	}
+}
+
 func TestABoxOfTheSameNameIsNotUsed(t *testing.T) {
 	m := newMachines(t)
 	m.pc.insts = []instance{{Name: "s-repo-123456", Status: "Running", Config: map[string]string{sessionKey: "/home/ubuntu/projects/other"}}}

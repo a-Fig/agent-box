@@ -182,6 +182,8 @@ long-term direction.
   containing `TOKEN`, `SECRET`, `KEY`, `PASSWORD`, `PASSWD`, or `CREDENTIAL`.
 - **Agents are fenced to one project.** Clients join with a single-use token and a certificate
   restricted to the `agents` project, where containers are unprivileged.
+- **Cloud sessions hold logins.** `box sessions up` copies your GitHub login and this machine's Incus
+  key into a box on the host ([docs/sessions.md](docs/sessions.md#who-can-do-what)).
 - **Your PC stays yours.** Nothing touches disks, partitions, or boot config. **My PC** freezes
   every box in one click, and the tray enforces the mode you pick.
 - **Auto-updates.** `box mcp`, `box app`, and the host's tray and `boxd` check GitHub hourly and
