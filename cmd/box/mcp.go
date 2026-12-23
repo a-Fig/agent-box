@@ -689,7 +689,12 @@ func callTool(ctx context.Context, base *App, params json.RawMessage, notify fun
 				if note := pausedNote(end.Paused); note != "" {
 					a.warn(note)
 				}
+				earlier, folded := a.earlierRuns(r.Job)
+				for _, line := range earlier {
+					a.warn(line)
+				}
 				a.markNotified(r.Job, "box_run")
+				a.markFolded(r.Job, folded)
 				return jobResult(r, err, end.Tail, warnings)
 			}
 		} else if holding && r.State == stateDetached {

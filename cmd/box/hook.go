@@ -165,7 +165,7 @@ var backgroundEnv = [][2]string{{autoBackground, "1"}, {autoBackgroundMS, autoBa
 
 // setBackgroundEnv adds backgroundEnv to a settings file, or with leave
 // removes it, and says what it did, "" for nothing. A value the user chose
-// stays, both ways.
+// stays, except that leave can't tell one equal to box's from its own.
 func setBackgroundEnv(path string, leave bool) (string, error) {
 	path, root, bom, err := readSettings(path)
 	if err != nil {
@@ -192,7 +192,8 @@ func setBackgroundEnv(path string, leave bool) (string, error) {
 	if !changed {
 		return "", nil
 	}
-	did := "long box_run calls, and subagents, now move to the background: set " + autoBackground + " and " + autoBackgroundMS + " in " + path
+	did := "long box_run calls, and subagents, now move to the background: set " + autoBackground + " and " + autoBackgroundMS + " in " + path +
+		". A one-shot claude -p exits without their results: run it with " + noBackgroundAtAll + "=1"
 	if leave {
 		did = "removed the background settings from " + path
 	}

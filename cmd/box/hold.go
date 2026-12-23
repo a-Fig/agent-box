@@ -86,6 +86,9 @@ func (a *App) holdJob(ctx context.Context, job, host string) (detach func(), ok 
 func (a *App) awaitEnd(ctx context.Context, job string) (end jobEnd, ok bool) {
 	looked := a.Now()
 	for {
+		if ctx.Err() != nil {
+			return jobEnd{}, false // nobody reads this call's result
+		}
 		ended := readJSON(a.statePath(job, ".ended"), &end) == nil
 		// .notified before .ended: cancelled, which records no .ended, or
 		// box_job read the end before the watcher did.

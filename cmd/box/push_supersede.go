@@ -16,8 +16,8 @@ import (
 // whose end is still owed with <job>.superseded, holding the new job. Its
 // watcher still records the end, but the newer job's push tells it in one
 // line, and marks it delivered. A chain (A, then B, then C) points every owed
-// job at C. Only the newer job's own push or hook message carries that line,
-// so anything else that ends the newer job's push (a cancel, a box_job read)
+// job at C. Only the newer job's own push, hook message or held call (hold.go)
+// carries that line, so anything else that ends its push (a cancel, a box_job read)
 // releases the earlier end, to be pushed as before: a duplicate at worst.
 
 // envKey is a hash of a run's env, so the record keeps no values.
@@ -82,7 +82,7 @@ func (a *App) supersededBy(job string) string {
 		return ""
 	}
 	switch a.notifiedBy(newer) {
-	case "", "watcher", "hook":
+	case "", "watcher", "hook", "box_run":
 		return newer
 	}
 	return ""
@@ -107,15 +107,19 @@ func (a *App) heldBySupersede(job string) bool {
 // marks delivered once the message reaches the agent; one still running is
 // named, and marked quietly when it ends (heldBySupersede).
 func (a *App) pushMessage(rec jobRecord, end jobEnd) (msg string, folded []string) {
-	msg = endMessage(rec, a.withPauses(rec.Job, end))
+	lines, folded := a.earlierRuns(rec.Job)
+	return strings.Join(append([]string{endMessage(rec, a.withPauses(rec.Job, end))}, lines...), "\n"), folded
+}
+
+// earlierRuns is pushMessage's line for each earlier run newest supersedes.
+func (a *App) earlierRuns(newest string) (lines, folded []string) {
 	ents, err := os.ReadDir(a.StateDir)
 	if err != nil {
-		return msg, nil
+		return nil, nil
 	}
-	var lines []string
 	for _, e := range ents {
 		job, ok := strings.CutSuffix(e.Name(), ".superseded")
-		if !ok || a.exists(job, ".notified") || a.supersededBy(job) != rec.Job {
+		if !ok || a.exists(job, ".notified") || a.supersededBy(job) != newest {
 			continue
 		}
 		var old jobEnd
@@ -123,20 +127,17 @@ func (a *App) pushMessage(rec jobRecord, end jobEnd) (msg string, folded []strin
 		case readJSON(a.statePath(job, ".ended"), &old) != nil:
 			lines = append(lines, fmt.Sprintf("(also: %s, an earlier run of this command, hasn't ended; its end won't be pushed)", job))
 		case old.Dropped:
-			lines = append(lines, fmt.Sprintf("(also ended: %s left the queue without running, superseded by %s)", job, rec.Job))
+			lines = append(lines, fmt.Sprintf("(also ended: %s left the queue without running, superseded by %s)", job, newest))
 			folded = append(folded, job)
 		case old.Lost:
-			lines = append(lines, fmt.Sprintf("(also ended: %s lost, exit 75, superseded by %s)", job, rec.Job))
+			lines = append(lines, fmt.Sprintf("(also ended: %s lost, exit 75, superseded by %s)", job, newest))
 			folded = append(folded, job)
 		default:
-			lines = append(lines, fmt.Sprintf("(also ended: %s exit %d, superseded by %s)", job, old.Code, rec.Job))
+			lines = append(lines, fmt.Sprintf("(also ended: %s exit %d, superseded by %s)", job, old.Code, newest))
 			folded = append(folded, job)
 		}
 	}
-	if len(lines) > 0 {
-		msg += "\n" + strings.Join(lines, "\n")
-	}
-	return msg, folded
+	return lines, folded
 }
 
 // markFolded marks the earlier runs a delivered push told as delivered.

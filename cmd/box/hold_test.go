@@ -154,6 +154,51 @@ func TestDroppedHeldRunIsPushed(t *testing.T) {
 	eventually(t, "the end was never pushed", func() bool { return e.push.count() == 1 })
 }
 
+// An end that is there when the client has gone isn't taken: the answer would
+// be dropped, and the job marked as told.
+func TestCancelledCallLeavesTheEnd(t *testing.T) {
+	const job = "widget.20261123-115000-aaaa"
+	e := newPushEnv(t, &fakePC{t: t}, "thread-a")
+	hookJob(t, e.a, job, "thread-a", &jobEnd{Code: 1, Took: 260}, false)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, ok := e.a.awaitEnd(ctx, job); ok {
+		t.Error("a cancelled call took the end")
+	}
+}
+
+// The agent stops a run, whose job goes on, and reruns the command: the
+// rerun's result tells the first one's end, which isn't pushed as well.
+func TestHeldRerunTellsTheStoppedRunsEnd(t *testing.T) {
+	for _, late := range []bool{false, true} {
+		e := newHoldEnv(t, &fakePC{t: t, block: true}, "thread-1")
+		ctx, cancel := context.WithCancel(context.Background())
+		first, dropped := e.start(t, ctx, nil)
+		cancel()
+		await(t, dropped)
+		second, result := e.start(t, context.Background(), map[string]any{"new": true})
+		want := "(also ended: " + first + " exit 0, superseded by " + second + ")"
+		if late { // the rerun ends first
+			want = "(also: " + first + ", an earlier run"
+			writeJSON(e.a.statePath(second, ".ended"), jobEnd{Tail: "ok\n"})
+		} else {
+			writeJSON(e.a.statePath(first, ".ended"), jobEnd{Tail: "old\n"})
+			writeJSON(e.a.statePath(second, ".ended"), jobEnd{Tail: "ok\n"})
+		}
+		text, _ := await(t, result)
+		if !strings.Contains(text, want) {
+			t.Fatalf("late %v: want %q in\n%s", late, want, text)
+		}
+		e.f.finish("0", "ok\n")
+		eventually(t, "the watchers never finished", func() bool {
+			return !e.a.leaseHeld(first, ".watch") && !e.a.leaseHeld(second, ".watch")
+		})
+		if line := e.a.safetyNet(""); line != "" || e.push.count() != 0 || !strings.HasPrefix(e.a.notifiedBy(first), "superseded") {
+			t.Errorf("late %v: told again: %q, %v; first notified by %q", late, line, e.push.sent, e.a.notifiedBy(first))
+		}
+	}
+}
+
 // A cancelled job records no end; the held call still returns.
 func TestHeldRunReturnsWhenItsJobIsCancelled(t *testing.T) {
 	e := newHoldEnv(t, &fakePC{t: t, block: true}, "thread-1")
