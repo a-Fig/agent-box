@@ -106,6 +106,8 @@ base_image = (
         "curl -LsSf https://astral.sh/uv/install.sh | env UV_INSTALL_DIR=/usr/local/bin UV_NO_MODIFY_PATH=1 sh",
         # Unprivileged user for Function mode so untrusted jobs cannot tamper with /jobs.
         "id -u agent >/dev/null 2>&1 || useradd -m -s /bin/bash agent",
+        # Jobs run in a login shell, where /etc/profile replaces the PATH below (#630).
+        "ln -s /usr/local/go/bin/go /usr/local/go/bin/gofmt /usr/local/bin/",
     )
     .pip_install("fastapi[standard]", "python-multipart")
     .env(
