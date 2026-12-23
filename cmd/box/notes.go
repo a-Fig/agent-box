@@ -394,7 +394,12 @@ func (a *App) editHostNotes(ctx context.Context, id, name string) error {
 		return err
 	}
 	path := f.Name()
-	defer os.Remove(path)
+	unsaved := false
+	defer func() {
+		if !unsaved {
+			os.Remove(path)
+		}
+	}()
 	before := notesForm(cur, name)
 	_, werr := f.WriteString(before)
 	opened := time.Now()
@@ -405,10 +410,20 @@ func (a *App) editHostNotes(ctx context.Context, id, name string) error {
 	if edit == nil {
 		edit = runEditor
 	}
-	if err := edit(path); err != nil {
-		return fmt.Errorf("editor: %w", err)
+	// What the owner wrote is only in this file until the manager has it.
+	keep := func(err error) error {
+		unsaved = true
+		return fmt.Errorf("%w; your text is in %s", err, path)
 	}
+	editErr := edit(path)
 	b, err := os.ReadFile(path)
+	if editErr != nil {
+		editErr = fmt.Errorf("editor: %w", editErr)
+		if err == nil && string(b) != before {
+			return keep(editErr)
+		}
+		return editErr
+	}
 	if err != nil {
 		return err
 	}
@@ -421,7 +436,7 @@ func (a *App) editHostNotes(ctx context.Context, id, name string) error {
 	}
 	prose, specs, err := parseNotesForm(string(b))
 	if err != nil {
-		return err
+		return keep(err)
 	}
 	if notesSame(cur, prose, specs) {
 		fmt.Fprintf(a.Out, "%s notes unchanged\n", name)
@@ -429,7 +444,7 @@ func (a *App) editHostNotes(ctx context.Context, id, name string) error {
 	}
 	n, err := client.PutNotes(ctx, id, controller.PutNotesRequest{Rev: cur.Rev, By: notesBy, Prose: prose, Specs: specs})
 	if err != nil {
-		return notesWriteError(err)
+		return keep(notesWriteError(err))
 	}
 	a.cacheHostNotes(n)
 	fmt.Fprintf(a.Out, "%s notes are at rev %d\n", name, n.Rev)
