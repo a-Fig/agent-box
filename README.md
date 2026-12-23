@@ -19,44 +19,45 @@ Your agents send them to a spare Linux server or your gaming PC, and you take th
 
 ---
 
-A coding agent that runs a full test suite, `-race` or a Gradle build on your laptop takes the laptop
-with it. Fans spin, everything else slows down, and two agents at once make it worse.
+A coding agent running a full test suite, `-race`, or a Gradle build on your laptop slows everything
+else down. Two agents at once make it worse.
 
-Project Fano gives that work to a Linux box on a machine you already own. The agent makes one call.
-Its worktree, uncommitted changes included, goes to a box, the command runs there, and the agent gets
-back the exit code and a short digest of the tests that failed. Boxes are throwaway containers: a
-repo's box stays warm between runs, and nothing in one is precious.
+Project Fano offloads that work to disposable Linux containers ("boxes") on a machine you already
+own. The agent makes one call: its worktree (uncommitted and untracked files included) syncs to a box,
+the command runs there, and the agent gets back the exit code and a short digest of any test
+failures. A repo's box stays warm between runs, and nothing in a box is permanent.
 
-On a Windows gaming PC, the PC's owner decides how much the agents get, with one click in the tray.
-**My PC** freezes the boxes and work waits in a queue, **Shared** gives them part of the machine, and
-**Full** gives them twice as much, so twice as many boxes run at once. A box is the same size in
-every mode.
+On a Windows gaming PC, a tray icon lets you choose how much capacity agents get:
+- **My PC** freezes every box and queues new runs.
+- **Shared** gives agents part of the machine so the PC stays responsive.
+- **Full** doubles the room so twice as many boxes fit at once.
 
-It works with **Claude Code, Codex and Antigravity** through `box join`, in
-[T3 Code](https://github.com/pingdotgg/t3code) or in a terminal, and with Cursor or any other MCP
-client by hand.
+A box keeps the same CPU and memory size in every mode.
 
-> **Early work in progress.** Built for daily use on one setup first, and not ready for outside
-> users yet. The repository and CLI are still called `agent-box` and `box`.
+`box join` sets up **Claude Code, Codex, and Antigravity** (in [T3 Code](https://github.com/pingdotgg/t3code)
+or a terminal). Cursor and other stdio MCP clients connect with a one-entry config.
+
+> **Early work in progress.** Built for daily use on one setup first and not ready for outside users
+> yet. The repository and CLI are still called `agent-box` and `box`.
 
 ## Get started
 
-**1. Set up a host.** Ubuntu or Debian, kernel 6.12 or newer, 6GiB RAM and 75GiB free disk, as root.
-Ubuntu 24.04 ships 6.8: first `sudo apt install linux-generic-hwe-24.04` and reboot.
+**1. Set up a host.** Ubuntu or Debian, Linux 6.12 or newer, 6 GiB RAM, and 75 GiB free disk, run as
+root. Ubuntu 24.04 ships kernel 6.8; install `linux-generic-hwe-24.04` and reboot first.
 
 ```sh
 sudo apt install -y git
 git clone https://github.com/a-Fig/agent-box && sudo agent-box/provision/setup-host.sh --build-base
 ```
 
-`setup-host.sh` installs Incus and the `agents` project, builds the `agent-base` image boxes start
-from, then prints the line a client adds the host with. It takes about 10 minutes, most of it the
-image build. The pool is 80% of the free disk under `/var/lib` and needs 60GiB: the 30GiB cache and
-one medium box ([provision/README.md](provision/README.md#a-linux-server) has the caps). A Windows
-gaming PC as the host, with the tray, is set up with [provision/README.md](provision/README.md).
+`setup-host.sh` installs Incus and the `agents` project, builds the `agent-base` image, and prints
+the `incus remote add` command for clients. Setup takes about 10 minutes (mostly the image build).
+The storage pool uses 80% of free disk under `/var/lib` and needs at least 60 GiB: 30 GiB for the
+shared cache plus one medium box ([provision/README.md](provision/README.md#a-linux-server) lists
+the caps). To set up a Windows gaming PC with the tray, see [provision/README.md](provision/README.md).
 
-**2. Install `box` on each machine your agents run on** (Linux, macOS or Windows), with the `incus`
-client, then add the host with the line setup printed.
+**2. Install `box` on each machine your agents run on** (Linux, macOS, or Windows), install the
+`incus` client, and add the host using the command setup printed:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/a-Fig/agent-box/main/install.sh | sh
@@ -68,141 +69,135 @@ incus remote add pc https://<host>:8443 --token <token>
 irm https://raw.githubusercontent.com/a-Fig/agent-box/main/install.ps1 | iex
 ```
 
-**3. Give your agents the tools.**
+**3. Connect your agents.**
 
 ```sh
 box join
 ```
 
-`box join` registers the box MCP server and installs the box skill for each of Claude Code, Codex and
-Antigravity it finds. Or hand your agent [docs/agents/join.md](docs/agents/join.md), which asks you
-first and also covers Cursor. From then on, agents offload heavy runs themselves.
+`box join` registers the `box` MCP server and installs the `box` skill for each Claude Code, Codex,
+and Antigravity installation it finds. You can also hand your agent
+[docs/agents/join.md](docs/agents/join.md) (which asks before installing and includes Cursor). From
+then on, agents offload heavy runs themselves.
 
 ## How fast
 
-Measured runs, through `box run`:
+Measured runs through `box run`:
 
 | Run | Box | Time | Date |
 |---|---|---|---|
-| Murmur's `go test -race ./internal/daemon` (913 tests) | large | 420s, against 1,013s on the laptop | 2026-11-25 |
-| pi-vi's daemon, UI and vm/provision suites (5,716 tests) | medium | about 4 min | 2026-11-25 |
-| pi-vi's `:vi:testDebugUnitTest --rerun` (Android, Robolectric), caches cold | medium | 6m18s | 2026-11-24 |
-| the same, caches warm, in a new throwaway box | medium | 1m05s (80s with launch and sync) | 2026-11-24 |
-| PyTorch 4096×4096 matmul, CPU against the RTX 3070 | gpu | 590ms against 10ms | 2026-11-25 |
+| Murmur's `go test -race ./internal/daemon` (913 tests) | large | 420s (vs. 1,013s on the laptop) | 2026-11-25 |
+| pi-vi's daemon, UI, and vm/provision suites (5,716 tests) | medium | ~4 min | 2026-11-25 |
+| pi-vi's `:vi:testDebugUnitTest --rerun` (Android, Robolectric), cold caches | medium | 6m18s | 2026-11-24 |
+| Same run, warm caches, in a new throwaway box | medium | 1m05s (80s with launch and sync) | 2026-11-24 |
+| PyTorch 4096×4096 matmul, CPU vs. RTX 3070 | gpu | 590ms vs. 10ms | 2026-11-25 |
 
 ## What agents get
 
 | Tool | What it does |
 |---|---|
-| `box_status` | Whether offloading is worth it now: the host's mode, the room for each size, and this repo's box. With `note`, it first adds an agent's observation to a host's notes log. |
-| `box_run` | Sends the worktree to a box and runs a command there, with a required reason the PC's owner sees. A short run answers inline; a long one becomes a background task in Claude Code, and elsewhere is pushed back when it ends or followed with `box_job`. A run that can't start yet can wait in the host's queue. |
-| `box_job` | Follows a job to its result, reads a page of its log, or lists jobs. |
-| `box_cancel` | Stops a job and everything it started, or takes a queued one off the queue. |
-| `box_pull` | Copies a file or directory, such as coverage or a build output, from a job's checkout back to the laptop. |
-| `box_expose` | Publishes one port of the worktree's box at an HTTPS address on the tailnet, which only the PC's owner can open, or closes it. |
+| `box_status` | Reports each host's mode, room per size, GPU, queue, and this repo's box. With `note`, appends a dated observation to a host's notes log. |
+| `box_run` | Syncs the worktree to a box and runs a command with a required owner-visible reason. Short runs return inline; long runs background in Claude Code, push back to T3 threads, or follow via `box_job`. Busy hosts queue runs automatically. |
+| `box_job` | Follows a job to completion, reads a slice of its log (`offset`/`limit`), or lists fleet jobs. |
+| `box_cancel` | Stops a running job (exit 130) or removes a queued job. |
+| `box_pull` | Copies a file or directory (such as coverage or build artifacts) from a job or box back to the laptop. |
+| `box_expose` | Publishes one port of the worktree's box at an owner-only HTTPS tailnet URL, or closes it. |
 
-Results lead with the job ID, exit code and any warnings. When the command runs `go test` or vitest,
-they also carry a digest of at most 3KiB: each failed test with its file:line and failing assertion or
-panic, then the counts.
+Results start with the job ID, exit code, timing, resource usage, and any warnings. For `go test` or
+vitest, they lead with a failure digest (at most 3 KiB): each failed test with its `file:line` and
+failing assertion or panic, followed by counts.
 
-| Agent | When a long run ends |
+| Client | When a long run ends |
 |---|---|
-| Claude Code or Codex in a T3 Code thread | the result arrives in the thread as a new turn, so the agent can end its turn and wait; a busy Claude Code sees it after its next tool call |
-| any other, or in a terminal | `box_job` waits up to 10 minutes per call and always returns the result: digest and tail |
+| Claude Code (after `box join`) | `box_run` stays open, moves to a background task after 1 minute, and returns the result on completion |
+| Codex (or Claude Code without auto-backgrounding) in a T3 Code thread | The result arrives as a new turn, so the agent can end its turn and wait; a busy Claude Code session sees it after its next tool call |
+| Any other client, or in a terminal | `box_job` waits up to 10 minutes per call and returns the digest and output tail |
 
-`box join` also installs the [box skill](skills/box/SKILL.md), which tells agents when a run is worth
-a box.
+`box join` also installs the [box skill](skills/box/SKILL.md), which tells agents when and how to
+offload runs.
 
 ## For humans
 
 | Command | What it does |
 |---|---|
-| `box status` | Whether offloading is worth it now, with the mode, the room per size and this repo's box. |
-| `box run --reason "..." -- <cmd>` | Runs a command on a box, as the agents do. `--new` for a throwaway box, `--size mini\|small\|medium\|large`, `--gpu`. |
-| `box jobs`, `box job <id>` | Lists jobs, or follows one again after Ctrl-C. |
-| `box cancel <id>` | Stops a job, or takes it off the queue. |
+| `box status` | Shows host availability, mode, room per size, and this repo's box. |
+| `box run --reason "..." -- <cmd>` | Runs a command on a box (`--new` throwaway, `--size mini\|small\|medium\|large`, `--gpu`). |
+| `box jobs`, `box job <id>` | Lists fleet jobs, or reattaches to one after Ctrl-C. |
+| `box cancel <id>` | Stops a running job or removes a queued job. |
 | `box pull <id> <path> <dir>` | Copies files out of a job's checkout. |
-| `box cloud pause\|resume\|stop` | Stops new cloud runs, starts them again, or also stops the running ones. |
-| `box setup modal`, `box setup cloudflare` | Deploys the Modal cloud runner, capped at $25 a month, or the free fleet controller, after saying what each costs. `--dry-run` shows the plan; `box setup cloudflare --redeploy` updates the controller's code and keeps its tokens. |
-| `box setup manager --url <host's tailnet URL>` | Makes a host's boxd the fleet controller instead of Cloudflare. It writes the laptop's side and prints the steps for the hosts ([docs/cloud.md](docs/cloud.md#a-host-as-the-fleet-manager)). When it replaces a manager, `box setup carry` then copies the cloud pause, tier list, hosts turned off and host notes across ([moving the manager](docs/cloud.md#moving-the-manager)). |
-| `box hosts set <name>`, `box hosts remove <name>` | Changes a host's priority, role (`--role overflow`: takes no queued runs, and comes after always-on hosts and before cloud ones unless given a priority) or waker (`--wake <url>`, so an overflow host shows as asleep), or a cloud runner's cap, mode and limits; takes a host out of `hosts.json`. `box app`'s Connections page does the same from forms, and by dragging hosts into order. With a fleet controller, the order is kept there for every laptop, and `--off` stops every laptop's box from starting runs on a host until `--off=false`. |
-| `box hosts notes <name>` | Shows what the owner and agents noted about a host. `edit` opens its prose and specs in your editor, and `set --spec k=v` sets specs. Needs a fleet manager. |
-| `box new`, `box ls`, `box rm` | Makes, lists and deletes boxes by hand. |
-| `box service add <name> --port N -- <cmd>` | Runs a small server in a box that never expires, restarted when it exits and started again after a reboot or My PC ([docs/services.md](docs/services.md)). |
-| `box expose <box> <port>` | Publishes one port of a box at an HTTPS address on your tailnet, for your login only ([docs/ports.md](docs/ports.md)). |
-| `box ui`, `box app` | Opens the host's dashboard in the browser, or in a window of its own on Windows. |
-| `box join [--leave]` | Sets up the agents on this machine, or undoes it. |
-| `box help advanced` | Owner commands: the dashboard's controls (such as extending a box), from a terminal. |
-| `box update` | Updates `box` now. `--channel off\|stable\|nightly` picks what installs, `--rollback` swaps back. |
+| `box cloud pause\|resume\|stop` | Pauses or resumes a cloud runner, or pauses and stops all its running jobs. |
+| `box setup modal`, `box setup cloudflare` | Deploys the Modal cloud runner ($25/mo default cap) or the free Cloudflare fleet manager after showing costs (`--dry-run` previews; `--redeploy` updates code and keeps tokens). |
+| `box setup manager --url <tailnet URL>` | Uses a host's `boxd` as the fleet manager instead of Cloudflare ([docs/cloud.md](docs/cloud.md#a-host-as-the-fleet-manager)). Run `box setup carry` afterward to migrate state ([moving the manager](docs/cloud.md#moving-the-manager)). |
+| `box hosts set <name>`, `box hosts remove <name>` | Updates a host's priority, role (`overflow`/`always-on`), waker URL, on/off switch, or cloud limits; removes a host from `hosts.json`. Also editable in `box app`'s Connections page. |
+| `box hosts notes <name>` | Views a host's prose, specs, and agent observations (`edit` opens `$EDITOR`; `set --spec k=v` updates specs). Requires a fleet manager. |
+| `box new`, `box ls`, `box rm` | Creates, lists, and deletes boxes manually. |
+| `box service add <name> --port N -- <cmd>` | Runs a non-expiring service box that restarts on exit and after reboot or My PC ([docs/services.md](docs/services.md)). |
+| `box expose <box> <port>` | Publishes one port of a box at an owner-only HTTPS tailnet URL ([docs/ports.md](docs/ports.md)). |
+| `box ui`, `box app` | Opens the dashboard in your browser or in a standalone window on Windows. |
+| `box join [--leave]` | Sets up installed coding agents on this machine, or removes the setup. |
+| `box help advanced` | Owner-only dashboard controls (such as extending a box) from a terminal. |
+| `box update` | Updates `box` now (`--channel off\|stable\|nightly\|host` sets auto-updates; `--rollback` reverts). |
 
-[docs/box.md](docs/box.md) has every flag, exit code and setting, and several hosts.
+See [docs/box.md](docs/box.md) for every flag, exit code, setting, and multi-host option.
 
 ## How it works
 
-**Incus** on the host does the containers, the API, authentication and the web UI. On a Windows PC it
-runs in a WSL2 distro, on top of Windows. This repository is the glue:
+**Incus** on the host handles containers, the API, authentication, and raw admin UI. On Windows it
+runs inside a WSL2 distro. This repository provides three pieces of glue:
 
-- **`box`**, on the laptop, is the CLI and MCP server. It bundles the worktree as a git snapshot
-  without touching your index, sends it to the box, checks it out in `/work/<repo>` and runs the
-  command there, logging so a job can be followed again later.
-- **`boxd`**, on the host, serves the dashboard, keeps the queue, and deletes boxes when they expire.
-- **`boxtray`**, on a Windows host, sits in the tray and sets the mode. Without it, a host stays in
-  Shared.
+- **`box`** (laptop): CLI and MCP server. Bundles your worktree as a git snapshot without touching
+  the index, syncs it to `/work/<repo>`, runs the command, and logs output for reattachment.
+- **`boxd`** (host): serves the dashboard, runs the job queue, saves job artifacts, and reaps expired boxes.
+- **`boxtray`** (Windows host): sits in the system tray and enforces the chosen mode. Without it, a
+  host stays in Shared.
 
 | Size | CPUs | RAM | Disk |
 |---|---|---|---|
-| mini | 1 | 1GiB | 18GiB |
-| small | 2 | 2GiB | 18GiB |
-| medium (default) | 4 | 4GiB | 30GiB |
-| large | 8 | 8GiB | 40GiB |
-| gpu (the PC's RTX 3070, one at a time) | 6 | 8GiB | 40GiB |
+| mini | 1 | 1 GiB | 18 GiB |
+| small | 2 | 2 GiB | 18 GiB |
+| medium (default) | 4 | 4 GiB | 30 GiB |
+| large | 8 | 8 GiB | 40 GiB |
+| gpu (PC's RTX 3070, one at a time) | 6 | 8 GiB | 40 GiB |
 
-A repo keeps its box for two hours after its last job, so the next run is warm. When a job
-ends, what it wrote is copied off its box, where `box_pull` can get it for a day. A throwaway box
-then stops at once, and for 30 minutes the next run on the same repo and size can reuse it. A repo's
-box that has run no job for 3 minutes is stopped too, and the next run starts it again
-with its checkout and caches. When room runs short, idle boxes give way first. Only package caches
-in `/cache` outlive a box.
+**Box lifetime.** A repo keeps its box for 2 hours after its last job so the next run starts warm.
+After 3 idle minutes, the host stops the box and restarts it on the next run with checkout and
+caches intact. When a job ends, files it wrote are copied off the box so `box_pull` can fetch them
+for 24 hours. Throwaway boxes stop immediately after saving files and stay reusable for 30 minutes.
+When capacity runs short, finished throwaways and idle repo boxes are evicted first. Only package
+caches in `/cache` outlive boxes.
 
-[docs/DESIGN.md](docs/DESIGN.md) is how it works and why, and [docs/VISION.md](docs/VISION.md) is
-where it is going.
+See [docs/DESIGN.md](docs/DESIGN.md) for architecture and [docs/VISION.md](docs/VISION.md) for
+long-term direction.
 
 ## Trust and safety
 
-**Your worktree leaves your laptop.** Each run copies it, uncommitted and untracked files included
-(not ignored ones), to a box on the host. Whoever runs the host can read it there.
-
-**Boxes are compute, not storage.** They expire, and only `/cache` survives, and that can be wiped at
-any time. Push your work to git.
-
-**Commands run as root in the box**, unlike most CI. A test that expects a permission error can pass
-or fail differently; [docs/box.md](docs/box.md#running-a-command) shows how to run it as a normal
-user.
-
-**Keep secrets out.** Values passed with `--env` are visible in the box, so box refuses names that
-look like secrets (`TOKEN`, `SECRET`, `KEY`, `PASSWORD`, `PASSWD`, `CREDENTIAL`).
-
-**Agents get a fenced-off project.** Clients join with a single-use token and a certificate restricted
-to the `agents` project, where containers are unprivileged.
-
-**The PC stays yours.** Nothing touches its disks, partitions or boot config. My PC freezes every box
-in one click, and the tray holds the boxes to the mode you picked.
-
-**It updates itself.** `box mcp`, `box app` and, on a host, the tray check GitHub hourly and install a newer release on its channel,
-checksum checked; the host's `boxd`, tray and `box` follow the channel set on the dashboard.
-`box update --channel off`, or `AGENT_BOX_NO_UPDATE=1`, turns it off.
+- **Your worktree leaves your laptop.** Each run copies the worktree, including uncommitted and
+  untracked files (excluding ignored ones), to the host, where anyone with host access can read it.
+- **Boxes are compute, not storage.** Boxes expire and `/cache` can be wiped at any time. Push work
+  to git.
+- **Commands run as root by default.** Unlike most CI, permission tests can skip or pass as root;
+  use `--user` (`user: true`) to run as `ubuntu` ([docs/box.md](docs/box.md#running-a-command)).
+- **Secrets stay out of `--env`.** Values are visible inside the box, so `box` refuses names
+  containing `TOKEN`, `SECRET`, `KEY`, `PASSWORD`, `PASSWD`, or `CREDENTIAL`.
+- **Agents are fenced to one project.** Clients join with a single-use token and a certificate
+  restricted to the `agents` project, where containers are unprivileged.
+- **Your PC stays yours.** Nothing touches disks, partitions, or boot config. **My PC** freezes
+  every box in one click, and the tray enforces the mode you pick.
+- **Auto-updates.** `box mcp`, `box app`, and the host's tray and `boxd` check GitHub hourly and
+  install checksum-verified releases on their configured channel. Disable with
+  `box update --channel off` or `AGENT_BOX_NO_UPDATE=1`.
 
 ## Documentation
 
-The [documentation map](docs/README.md) finds the right page for the job in front of you:
+Start with the [documentation map](docs/README.md) to find the right page:
 
-- [docs/box.md](docs/box.md): every `box` command, flag and setting
-- [docs/cloud.md](docs/cloud.md): Modal and Cloudflare, what they cost and how `box setup` deploys them
-- [docs/agents/join.md](docs/agents/join.md): setup, written for an agent to follow
-- [provision/README.md](provision/README.md): hosts, Linux and Windows
-- [docs/queue.md](docs/queue.md): what happens when a run waits
-- [docs/ui.md](docs/ui.md): the dashboard and the tray
-- [docs/testing.md](docs/testing.md) and [docs/releasing.md](docs/releasing.md): changing and shipping agent-box
+- [docs/box.md](docs/box.md): every `box` command, flag, and setting
+- [docs/cloud.md](docs/cloud.md): Modal overflow, fleet managers, costs, and `box setup`
+- [docs/agents/join.md](docs/agents/join.md): agent-driven client setup
+- [provision/README.md](provision/README.md): Linux and Windows host provisioning
+- [docs/queue.md](docs/queue.md): how queued runs wait and start
+- [docs/ui.md](docs/ui.md): dashboard, Connections, and tray controls
+- [docs/testing.md](docs/testing.md) and [docs/releasing.md](docs/releasing.md): testing and shipping releases
 
 ## The name
 
