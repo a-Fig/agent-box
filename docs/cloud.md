@@ -1,26 +1,22 @@
-# Cloud overflow and the fleet controller
+# Cloud overflow and the fleet manager
 
-agent-box runs on machines you own first. Two optional cloud pieces sit beside them:
+agent-box runs on machines you own first. Two optional components sit beside them:
 
-- **A Modal runner** (`kind: "modal"` in `hosts.json`): metered overflow compute for when every
-  owned host is busy, asleep or in My PC. It runs `box run` jobs on [Modal](https://modal.com),
-  speaking [`runner-v1`](runner-protocol.md).
-- **A fleet controller**, also called the fleet manager: a tiny cache of each host's last
-  dashboard state, so `box status` can say what a host was doing when it stopped answering. It
-  also holds the pause on cloud launches. It speaks [`controller-v1`](controller-protocol.md) and
-  runs in one of two places:
-  - **Cloudflare Workers**, which also serves the dashboard's page from anywhere, behind
-    Cloudflare Access ([dashboard-cloud.md](dashboard-cloud.md)). It never sleeps and costs $0,
-    so it's usually the best choice.
-  - **A host you own**, such as the PC (#357, 2026-12-09). Its boxd serves the controller on the
-    tailnet. Nothing goes through Cloudflare, but the controller is down whenever that host is
-    off or asleep, only devices on the tailnet can reach it, and it doesn't serve the dashboard
-    from anywhere ([below](#a-host-as-the-fleet-manager)).
+- **Modal cloud runner** (`kind: "modal"` in `hosts.json`): metered overflow compute when every
+  owned host is busy, asleep, or in My PC. Runs `box run` jobs on [Modal](https://modal.com) via
+  [`runner-v1`](runner-protocol.md).
+- **Fleet manager** (also called the fleet controller): holds each host's last dashboard state, the
+  global cloud-launch pause, the fleet tier list, host on/off switches, and host notes over
+  [`controller-v1`](controller-protocol.md). Runs in one of two places:
+  - **Cloudflare Workers** (`box setup cloudflare`): serves the dashboard from anywhere behind
+    Cloudflare Access ([dashboard-cloud.md](dashboard-cloud.md)), never sleeps, and costs $0 on the
+    free tier. Usually the best choice.
+  - **An owned host's `boxd`** (`box setup manager`, #357): serves the manager on your tailnet with
+    no Cloudflare dependency, but goes down whenever that host sleeps or turns off and only answers
+    on the tailnet ([below](#a-host-as-the-fleet-manager)).
 
-Neither piece is needed. The Modal runner and the Cloudflare controller are each set up by one
-command, `box setup modal` and `box setup cloudflare`. A host-run controller starts from
-`box setup manager`, plus steps on the host. All three take `--dry-run`, which prints every step
-and the exact config changes without running `modal` or `wrangler`, touching the network or
+Neither component is required. `box setup modal`, `box setup cloudflare`, and `box setup manager`
+all support `--dry-run` to preview every step and config diff without making network calls or
 writing files.
 
 ## What it costs
@@ -203,16 +199,16 @@ with an error when the deploy lands on a different URL, since that Worker has no
 
 ## Choosing a manager
 
-The manager holds three things: each host's last state, the pause on cloud launches, and the host
-notes. What stops while it is down:
+The fleet manager stores five pieces of shared state: each host's last status, the global
+cloud-launch pause, the tier list, host on/off switches, and host notes. While it is unreachable:
 
-- **Cloud launches.** box can't read the pause, and an unread pause counts as paused (#308).
-- **`box status` for a host that is down** shows nothing of what it was doing.
-- **Host notes** can't be read fresh or changed. box shows its last copy, with its age.
-- On Cloudflare only: the dashboard from outside the tailnet.
+- **Cloud launches stop.** `box` fails closed when it cannot confirm cloud launches are unpaused (#308).
+- **Offline host status** is unavailable in `box status`.
+- **Host notes** cannot be edited or refreshed (cached copies show with their age).
+- **Tier list and host on/off** fall back to the last cached copy.
+- **Off-tailnet dashboard** (Cloudflare only) is unavailable.
 
-Runs on owned hosts go on without it. So the one thing to ask of a manager is that it is always
-on and always reachable. In order:
+Runs on owned hosts continue unaffected. Because availability matters most, prefer managers in this order:
 
 1. **Cloudflare** (`box setup cloudflare`). It never sleeps, costs $0 on the free tier, and
    serves the dashboard from anywhere. Fleet state then sits on Cloudflare's servers, behind

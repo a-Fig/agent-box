@@ -1,46 +1,56 @@
 # Joining agent-box (for coding agents)
 
-You are reading this because your user wants their coding agents to run heavy work (test suites,
-`-race`, builds) on an agent-box host, a Linux machine running Incus that hands out disposable
-boxes. This page is yours to follow, step by step.
+Follow these steps to connect this machine's coding agents to an existing agent-box host (a Linux
+machine running Incus that hands out disposable boxes for heavy test suites, `-race`, and builds).
 
-## 1. Ask your user, and wait for the answer
+## 1. Ask your user first, and wait for a clear yes
 
-Don't install or run anything yet. Ask your user whether to set up box on this machine, and say
-what it changes:
+Do not install or run anything yet. Explain what setup changes and ask your user to confirm:
 
-- **A program, `box`.** It is downloaded from GitHub's latest stable release of a-Fig/agent-box,
-  checked against the release's SHA-256 checksums, and put in `~/.local/bin` (on Windows,
-  `%USERPROFILE%\.local\bin`, which is also added to the user PATH). No sudo or admin rights.
-- **It updates itself.** While an agent runs `box mcp`, or `box app` is open, it checks GitHub hourly
-  and installs a newer stable release, checksum checked; `box update --rollback` swaps the previous one back.
-  `AGENT_BOX_NO_UPDATE=1` in the environment turns this off.
-- **The agents get six tools.** `box join` registers `box mcp` as a user-scope MCP server, for every
-  project, with each agent installed here (its CLI on PATH, or its config folder present): Claude
-  Code and Codex through their CLIs, and Antigravity in its `mcp_config.json`. Agents that aren't
-  installed are skipped. It copies the box skill into their skills folders, and adds `box hook` to
-  Claude Code's `PostToolUse` hooks, which shows a busy agent its finished jobs.
-- **Your worktree leaves this machine.** Each run copies the worktree, uncommitted and untracked
-  files included (not ignored ones), to a box on the host. Whoever runs the host can read it there.
-  Values passed with `--env` are visible in the box, so box refuses names that look like secrets.
-- **The host must already be set up**, and this machine needs the `incus` client with a remote
-  named `pc` that reaches it. The host's owner gives your user the line that adds it, with a token.
-- **Undo:** `box join --leave` removes the servers, the skill and the hook. Then delete the binary.
+- **Installs `box`.** Downloads the latest stable release from `a-Fig/agent-box` on GitHub,
+  verifies its SHA-256 checksum, and installs it to `~/.local/bin` (Windows:
+  `%USERPROFILE%\.local\bin`, added to the user `PATH`). Needs no sudo or admin rights.
+- **Auto-updates.** While `box mcp` or `box app` runs, `box` checks GitHub hourly and installs
+  newer stable releases after verifying checksums. `box update --rollback` reverts to the previous
+  build; `box update --channel off` or `AGENT_BOX_NO_UPDATE=1` disables auto-updates.
+- **Registers six MCP tools and the box skill.** `box join` sets up every installed agent it finds
+  (CLI on `PATH` or config folder present): it registers `box mcp` as a user-scope MCP server for
+  Claude Code and Codex when their CLI is on `PATH` (config folders without the CLI get only the
+  skill) and for Antigravity via `mcp_config.json`. Uninstalled agents are skipped. It also installs
+  the `box` skill into each agent's skills folder.
+- **Updates Claude Code `settings.json`.** In each Claude Code config folder, `box join` adds
+  `box hook` to `hooks.PostToolUse` (so a busy agent sees finished jobs mid-turn) and sets
+  `CLAUDE_AUTO_BACKGROUND_TASKS=1` and `CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS=60000` in `env` unless
+  already set (so long `box_run` calls move to a background task after 1 minute). Note that
+  `CLAUDE_AUTO_BACKGROUND_TASKS=1` also backgrounds long foreground subagents, and one-shot
+  `claude -p` scripts exit when their turn ends unless run with
+  `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1`.
+- **Sends your worktree to the host.** Each run copies the worktree, including uncommitted and
+  untracked files (excluding ignored files), to a box on the host. Anyone with access to the host
+  can read it. `--env` values are visible inside the box, so secret-like names are refused.
+- **Needs an existing host.** This machine must have the `incus` client with a remote named `pc`
+  pointing at the host. The host's owner provides the `incus remote add` command and token.
+- **Undo:** `box join --leave` removes the MCP server entries, unmodified skill files, Claude Code
+  hook, and unchanged auto-background settings (custom skill files or edited settings are kept).
+  Delete the `box` binary afterward.
 
-If your user says no, or doesn't answer, leave it alone and carry on with what they asked for. Go on
-only after a clear yes.
+If your user says no, or does not answer, stop and return to their original task.
 
-## 2. Check the remote
+## 2. Check the Incus remote
 
-Run `incus remote list`. If `incus` isn't found, ask your user to install the client (Debian or
-Ubuntu: `apt install incus-client`; macOS: `brew install incus`; Windows:
-`winget install LinuxContainers.Incus`). If there is no remote named `pc`, ask your user for the
-`incus remote add pc https://<host>:8443 --token <token>` line from the host's owner and run it.
-Never guess a host or a token.
+Run `incus remote list`.
 
-## 3. Install box, if this machine doesn't have it
+- If `incus` is not installed, ask your user to install it:
+  - Debian or Ubuntu: `apt install incus-client`
+  - macOS: `brew install incus`
+  - Windows: `winget install LinuxContainers.Incus`
+- If no remote named `pc` is listed, ask your user for the
+  `incus remote add pc https://<host>:8443 --token <token>` command from the host's owner and run
+  it. Never guess a host address or token.
 
-Run `box --version`. If it prints a version, skip to step 4. Otherwise:
+## 3. Install `box` (if missing)
+
+Run `box --version`. If it prints a version, skip to step 4. Otherwise install it:
 
 - Linux or macOS:
 
@@ -50,23 +60,32 @@ Run `box --version`. If it prints a version, skip to step 4. Otherwise:
 
       irm https://raw.githubusercontent.com/a-Fig/agent-box/main/install.ps1 | iex
 
-Your shell may not see the new PATH yet: use the full path the installer printed.
+If your current shell does not see the updated `PATH` yet, invoke `box` using the full path the
+installer printed.
 
-## 4. Join
+## 4. Join and verify
 
-    box join
+```sh
+box join
+box status
+```
 
-It is safe to run twice. It ends by saying which agents it set up and which it skipped. If it found
-none, it changed nothing and printed the server entry to add by hand, as below. Then run
-`box status`: its first line says whether the host has room now. Tell your user what join printed,
-and that a session already running may not load the new tools: in T3 Code, stop and send any
-message, or open a new thread; in a terminal, start a new session (`claude --continue` keeps the
-conversation). Don't say the tools are there until they show up in your list.
+`box join` is idempotent and reports which agents it configured or skipped. If it finds no
+supported agents, it changes nothing and prints the manual MCP server entry below.
 
-## Cursor and other agents
+`box status`'s first line reports whether the host has room now. Report what `box join` printed to
+your user, and remind them that already-running sessions may not load the new tools until
+restarted:
 
-`box join` doesn't know Cursor. Add the server by hand in `~/.cursor/mcp.json`, with the full path
-the installer printed:
+- **T3 Code:** stop and send any message, or open a new thread.
+- **Terminal:** start a new session (`claude --continue` keeps the conversation).
+
+Do not claim the `box_*` tools are available until they appear in your tool list.
+
+## Cursor and other MCP clients
+
+`box join` does not configure Cursor. Add the server manually to `~/.cursor/mcp.json`, using the
+full path the installer printed:
 
 ```json
 {
@@ -76,14 +95,13 @@ the installer printed:
 }
 ```
 
-Any agent that speaks MCP over stdio works the same way: the command is `box mcp`. If the
-remote isn't named `pc`, list it in `hosts.json` ([box.md](../box.md)).
+Any stdio MCP client uses the same `box mcp` command. If your Incus remote is not named `pc`,
+configure it in `hosts.json` ([box.md](../box.md)).
 
-## Where results come back
+## How long-running jobs return results
 
-A run that ends within 30 seconds returns its result inline. A longer one comes back like this:
-
-| Agent | Long run's result |
+| Client | What happens on a long run |
 |---|---|
-| Claude Code or Codex in a T3 Code thread | pushed into the thread as a new turn; the agent can end its turn |
-| Claude Code, Codex, Antigravity, Cursor, anything else | the agent calls `box_job`, which waits up to 10 minutes per call |
+| Claude Code (after `box join` enables background tasks) | `box_run` stays open and moves to a background task after 1 minute; its notification delivers the result. If the session closes or the task is stopped, the result is pushed to the T3 thread (if any). |
+| Codex (or Claude Code without auto-backgrounding) in a T3 Code thread | Runs over 30 seconds return `state: running` with `push: true`. End your turn or do other work; the result arrives as a new turn starting `"box: job …"`. |
+| Any other client, terminal sessions without auto-backgrounding, or `push: false` | Runs over 30 seconds return `state: running` with `push: false`. Call `box_job` with the job ID; each call waits up to 10 minutes and returns the result. |
