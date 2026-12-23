@@ -804,8 +804,8 @@ type BoxBody struct {
 }
 
 // RecentJobWindow is how long after a job ends deleting its box still
-// warns: the full log and any unpushed files go with the box, and only the
-// kept tail survives (#247).
+// warns: boxd may still be copying its log and files off the box, and what it
+// hasn't copied goes with the box (#247).
 const RecentJobWindow = 2 * time.Minute
 
 // DeleteBody is POST /api/boxes/{name}/delete; the reply is 204, or 409
@@ -818,7 +818,7 @@ type DeleteBody struct {
 }
 
 // DeleteWarning is the jobs that make deleting a box worth a warning: Active
-// would be interrupted, Recent ended within RecentJobWindow and would lose
+// would be interrupted, Recent ended within RecentJobWindow and could lose
 // its files and full log.
 type DeleteWarning struct {
 	Active []Job `json:"active"`
@@ -836,7 +836,7 @@ func (w DeleteWarning) Message(name string) string {
 		parts = append(parts, pluralJobs(n, "job")+" on "+name+" would be interrupted and lost")
 	}
 	if n := len(w.Recent); n > 0 {
-		parts = append(parts, pluralJobs(n, "job")+" on "+name+" ended in the last 2 minutes; deleting now discards its files and full log (only the last lines are kept)")
+		parts = append(parts, pluralJobs(n, "job")+" on "+name+" ended in the last 2 minutes; deleting now can lose the log and files boxd is still copying off the box")
 	}
 	if len(parts) == 0 {
 		return "Nothing on " + name + " needs a warning."
