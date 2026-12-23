@@ -68,7 +68,7 @@ func (a *App) Hook(stdin io.Reader, out io.Writer) {
 	baseDir := a.t3BaseDir()
 	for _, e := range ents {
 		job, ok := strings.CutSuffix(e.Name(), ".ended")
-		if !ok || have[job+".notified"] || !have[job+".json"] || a.heldBySupersede(job) {
+		if !ok || have[job+".notified"] || !have[job+".json"] || a.heldBySupersede(job) || a.leaseHeld(job, ".attached") {
 			continue
 		}
 		rec, err := a.readWatchRecord(job)
@@ -133,34 +133,96 @@ func (c joinConfig) claudeSettingsPaths() []string {
 	return paths
 }
 
+// readSettings reads a settings file, through a symlink, keeping its keys'
+// order. A missing or empty one is an empty object.
+func readSettings(path string) (real string, root *object, bom bool, err error) {
+	if p, err := filepath.EvalSymlinks(path); err == nil {
+		path = p
+	}
+	b, err := os.ReadFile(path)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return path, nil, false, err
+	}
+	bom = bytes.HasPrefix(b, utf8BOM)
+	b = bytes.TrimPrefix(b, utf8BOM)
+	if len(bytes.TrimSpace(b)) == 0 {
+		return path, &object{}, bom, nil
+	}
+	v, err := decodeOrdered(b)
+	if err != nil {
+		return path, nil, bom, fmt.Errorf("%s: %w", path, err)
+	}
+	root, ok := v.(*object)
+	if !ok {
+		return path, nil, bom, fmt.Errorf("%s: not a JSON object", path)
+	}
+	return path, root, bom, nil
+}
+
+// backgroundEnv is what join sets in a settings file's env so that Claude Code
+// moves a long box_run to a background task (hold.go).
+var backgroundEnv = [][2]string{{autoBackground, "1"}, {autoBackgroundMS, autoBackgroundWait}}
+
+// setBackgroundEnv adds backgroundEnv to a settings file, or with leave
+// removes it, and says what it did, "" for nothing. A value the user chose
+// stays, except that leave can't tell one equal to box's from its own.
+func setBackgroundEnv(path string, leave bool) (string, error) {
+	path, root, bom, err := readSettings(path)
+	if err != nil {
+		return "", err
+	}
+	env, _ := root.get("env").(*object)
+	if env == nil && root.has("env") {
+		return "", fmt.Errorf("%s: env isn't an object", path)
+	}
+	if env == nil {
+		env = &object{}
+	}
+	var changed []string
+	for _, kv := range backgroundEnv {
+		switch {
+		case leave && env.get(kv[0]) == kv[1]:
+			env.del(kv[0])
+			changed = append(changed, kv[0])
+		case !leave && !env.has(kv[0]):
+			env.set(kv[0], kv[1])
+			changed = append(changed, kv[0])
+		}
+	}
+	if len(changed) == 0 {
+		return "", nil
+	}
+	did := "set " + strings.Join(changed, " and ") + " in " + path
+	if changed[0] == autoBackground && !env.has(noBackgroundAtAll) {
+		who := "long box_run calls, and subagents,"
+		if env.get(autoBackgroundMS) == "0" {
+			who = "subagents" // the user's 0 keeps MCP calls where they are
+		}
+		did = who + " now move to the background: " + did +
+			". A one-shot claude -p exits without their results: run it with " + noBackgroundAtAll + "=1"
+	}
+	if leave {
+		did = "removed the background settings from " + path
+	}
+	if leave && len(env.keys) == 0 {
+		root.del("env")
+	} else {
+		root.set("env", env)
+	}
+	return did, writeOrdered(path, root, bom)
+}
+
 // setHook adds box's PostToolUse hook to a settings file, or with leave
 // removes it. It says what it did, "" for nothing. A file it changes keeps its
 // keys, their order and a BOM, but is written back indented by 2 spaces with
 // LF line ends: leave restores the settings, not always the file's bytes. A
 // symlinked file is written through the link.
 func setHook(path, exe string, leave bool) (string, error) {
-	if p, err := filepath.EvalSymlinks(path); err == nil {
-		path = p
-	}
-	b, err := os.ReadFile(path)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
+	path, root, bom, err := readSettings(path)
+	if err != nil {
 		return "", err
 	}
-	bom := bytes.HasPrefix(b, utf8BOM)
-	b = bytes.TrimPrefix(b, utf8BOM)
 	write := func(v any) error { return writeOrdered(path, v, bom) }
-	root := &object{}
-	if len(bytes.TrimSpace(b)) > 0 {
-		v, err := decodeOrdered(b)
-		if err != nil {
-			return "", fmt.Errorf("%s: %w", path, err)
-		}
-		o, ok := v.(*object)
-		if !ok {
-			return "", fmt.Errorf("%s: not a JSON object", path)
-		}
-		root = o
-	}
 	hooks, _ := root.get("hooks").(*object)
 	if hooks == nil && root.has("hooks") {
 		return "", fmt.Errorf("%s: hooks isn't an object", path)

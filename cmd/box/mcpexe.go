@@ -77,7 +77,9 @@ func runMCPCall(ctx context.Context, in io.Reader, out io.Writer,
 func callInProcess(a *App) func(ctx context.Context, req mcpCall, notify func(jobNotice)) map[string]any {
 	return func(ctx context.Context, req mcpCall, notify func(jobNotice)) map[string]any {
 		if req.Method == "tools/list" {
-			return map[string]any{"tools": tools}
+			ca := *a
+			ca.Client = req.Client
+			return map[string]any{"tools": toolsFor(ca.holdsRuns())}
 		}
 		ca := *a
 		ca.Client = req.Client

@@ -430,6 +430,26 @@ tail. `%LOCALAPPDATA%\agent-box\jobs\<id>.notified` reads `watcher`. If the agen
 the watcher holds the push until the turn ends, unless the hook below tells it first (`.notified`
 then reads `hook`) or the agent reads it with `box_job`.
 
+This is the push alone, so the session must not background calls: `CLAUDE_AUTO_BACKGROUND_TASKS=0`
+in its settings' `env`, or Codex.
+
+### Held run
+
+Passed 2026-12-22 with Claude Code 2.1.355. A Claude Code session, driven as T3 drives it
+(`claude -p --input-format stream-json --output-format stream-json`, stdin kept open), with
+`--settings` holding `CLAUDE_AUTO_BACKGROUND_TASKS=1` and `CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS=10000`
+in `env`, and `--mcp-config` naming the built `box.exe`. Give that server its own `LOCALAPPDATA`,
+or the installed box's hook tells the result first. The agent calls `box_run` with a command of
+about 40 seconds:
+
+- It ends its turn once the call moves to the background: a new turn brings the result.
+- It keeps making short calls instead: the result comes between two of them.
+- The session closes while the job runs: the watcher outlives it and pushes into
+  `T3CODE_THREAD_ID`'s thread, up to 90 seconds late if the server was killed. Start this one
+  outside an agent's shell (`Invoke-CimMethod Win32_Process Create`): that shell's job object
+  takes the watcher along when the session goes, as a session inside T3 does. Close it only once
+  the job has started: closing during the box's setup cancels the call, and no job runs.
+
 ### Hook
 
 `box join` in a scratch home adds the hook, and `--leave` removes it. Run join only from a built
@@ -438,7 +458,7 @@ binary outside `%TEMP%`. The fake `claude` keeps the real Claude config out of i
 ```sh
 H="$LOCALAPPDATA/Temp/box-join-smoke"; mkdir -p "$H/bin" "$H/.claude" "$H/.gemini/config"; printf '@exit /b 0\r\n' > "$H/bin/claude.cmd"
 J() { env -u CLAUDE_CONFIG_DIR -u CODEX_HOME -u GEMINI_HOME -u T3CODE_HOME -u T3CODE_THREAD_ID -u CLAUDE_CODE_SESSION_ID HOME="$H" USERPROFILE="$(cygpath -w "$H")" PATH="$H/bin:/usr/bin:/c/Windows/System32" "$BOX" join "$@"; }
-J; J; cat "$H/.claude/settings.json"; cat "$H/.gemini/config/mcp_config.json"   # "added the hook", then "hook already in"; one PostToolUse entry and one Antigravity box entry
+J; J; cat "$H/.claude/settings.json"; cat "$H/.gemini/config/mcp_config.json"   # "added the hook", then "hook already in"; one PostToolUse entry, the two background settings in env, and one Antigravity box entry
 J --leave; cat "$H/.claude/settings.json"; cat "$H/.gemini/config/mcp_config.json"; rm -r "$H"   # "removed the hook" and "removed MCP server box"; both files are {}
 ```
 
