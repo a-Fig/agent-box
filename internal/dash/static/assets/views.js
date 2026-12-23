@@ -25,8 +25,8 @@ function modeLabel(m) {
 // Hints (tip.js) for agent-box's words and controls, written for someone who hasn't read the docs.
 // Each says what the code does: internal/mode for the modes, internal/boxd for the controls.
 const MODE_HINTS = {
-  full: "Boxes can use the full project cap (about twice as many as Shared), at higher priority. Best when nobody is using the PC.",
-  shared: "Boxes share the machine with you: about half as many as Full, at normal priority, so the PC stays responsive. Box sizes stay the same.",
+  full: "Boxes can use the full project cap (almost three times as many as Shared), at higher priority. Best when nobody is using the PC.",
+  shared: "Boxes share the machine with you: about a third as many as Full, at normal priority, so the PC stays responsive. Box sizes stay the same.",
   mypc: "Pauses every box (and stops GPU boxes) so the PC is all yours; new runs queue or are refused. Jobs paused over 15 minutes (4 hours if swapped) are lost.",
 };
 const RESULT_HINTS = {
@@ -650,7 +650,7 @@ function machineCard(m, linked = false) {
     else note = h("p", { class: "mode-note pending" }, "Switching to " + what + ": the " + enforcerName(m) + " applies it within a few seconds.");
   } else if (headless) note = h("p", { class: "mode-note" }, "Nobody is logged on to the PC, so the headless enforcer applies the mode. The tray takes over at logon.");
   else if (m.mode === "mypc") note = h("p", { class: "mode-note" }, "Boxes are frozen. Pick Shared or Full to let agents run.");
-  else note = h("p", { class: "mode-note" }, m.mode === "full" ? "Boxes may take most of the PC." : "Boxes together may take about half of what Full allows, so the PC stays smooth.");
+  else note = h("p", { class: "mode-note" }, m.mode === "full" ? "Boxes may take most of the PC." : "Boxes together may take about a third of what Full allows, so the PC stays smooth.");
 
   const meter = (label, used, cap, fmt, tip) => {
     const p = pct(used, cap);

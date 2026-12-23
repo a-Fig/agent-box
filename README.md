@@ -30,7 +30,7 @@ failures. A repo's box stays warm between runs, and nothing in a box is permanen
 On a Windows gaming PC, a tray icon lets you choose how much capacity agents get:
 - **My PC** freezes every box and queues new runs.
 - **Shared** gives agents part of the machine so the PC stays responsive.
-- **Full** doubles the room so twice as many boxes fit at once.
+- **Full** makes room for almost three times as many boxes at once.
 
 A box keeps the same CPU and memory size in every mode.
 

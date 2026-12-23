@@ -138,7 +138,7 @@ The command should return `75` without printing `THIS_SHOULD_NOT_RUN` in its out
 
 ```powershell
 $original = incus --project agents project get pc:agents limits.cpu
-if ($LASTEXITCODE -ne 0 -or $original -notin '12', '24') { throw 'Unexpected project CPU limit. Stop and verify the target.' } # 24 in Full, 12 otherwise
+if ($LASTEXITCODE -ne 0 -or $original -notin '12', '32') { throw 'Unexpected project CPU limit. Stop and verify the target.' } # 32 in Full, 12 otherwise
 $denial = incus --project agents project set pc:agents limits.cpu=99 2>&1
 $code = $LASTEXITCODE
 if ($code -eq 0) {
@@ -234,12 +234,12 @@ show no live child. The two pulls should print `file-ok` and `dir-ok`.
 
 On 2026-11-25, main `0d574a0`: the caps (10, 24, 24GiB in Full), and a small box's size, memory,
 disk, `limits.cpu.priority=0` and 2 CPUs in Full after a tick, all as below. Since #597 a box has
-its size's CPUs in every mode and `limits.cpu` follows the mode instead (24 in Full, 12 otherwise). The two large boxes
+its size's CPUs in every mode and `limits.cpu` follows the mode instead (32 in Full since #733, 12 otherwise). The two large boxes
 weren't tried, since another agent's job was running.
 
 ```powershell
 incus --project agents project get pc:agents limits.instances   # 10
-incus --project agents project get pc:agents limits.cpu         # 24 in Full, 12 in Shared
+incus --project agents project get pc:agents limits.cpu         # 32 in Full, 12 in Shared
 $small = 'sizesmoke-' + [Guid]::NewGuid().ToString('N').Substring(0, 8)
 & $box new $small --size small
 if ($LASTEXITCODE -ne 0) { throw "Creating $small failed" }
@@ -264,7 +264,7 @@ Needs the tray from the change under test. The cap follows the mode, and never d
 boxes hold:
 
 ```powershell
-incus project get pc:agents limits.memory   # 24GiB in Full, 12GiB in Shared or My PC
+incus project get pc:agents limits.memory   # 32GiB in Full, 12GiB in Shared or My PC
 ```
 
 With a large and a small box (10GiB) plus a medium (4GiB), switching Full to Shared leaves it at

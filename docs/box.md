@@ -197,7 +197,7 @@ isolated checkout.
 
 `box status` prints a one-line advice summary first (e.g., `available: room for 1 large, or 2 medium,
 or 4 small, or 8 mini`, or why offloading is unavailable), followed by mode, free box slots, room
-under project caps (24 CPUs / 24 GiB in Full; 12 CPUs / 12 GiB otherwise), sizes, GPU state, and
+under project caps (32 CPUs / 32 GiB in Full; 12 CPUs / 12 GiB otherwise), sizes, GPU state, and
 this repo's box. Exits `75` when offloading is currently unavailable.
 
 ### Git state and provenance
