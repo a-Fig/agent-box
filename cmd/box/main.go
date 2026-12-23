@@ -104,8 +104,9 @@ Files & permissions:
   so permission tests fail as expected. --keep paths (Incus hosts only) stay pullable
   by job ID for 7 days even after the box is deleted.
   In box pull, relative remote paths start at the checkout and absolute paths start
-  with / (in Git Bash, set MSYS_NO_PATHCONV=1). Pulling by job ID fails if a later
-  job replaced the checkout.
+  with / (in Git Bash, set MSYS_NO_PATHCONV=1). Pulling by job ID still works once
+  the box is gone or a later job replaced the checkout: it gets the copy of what the
+  job wrote (kept 24 hours) or of its --keep paths.
 
 Multiple hosts & cloud:
   With hosts.json, box run picks the best host, names it in the result, and returns a

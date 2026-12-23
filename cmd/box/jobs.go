@@ -733,7 +733,10 @@ func (a *App) pullKept(ctx context.Context, job, remote, local string, boxErr er
 		return "", boxErr
 	}
 	dest := filepath.Join(local, name)
-	if _, err := os.Lstat(dest); !errors.Is(err, os.ErrNotExist) {
+	if _, err := os.Lstat(dest); err == nil {
+		// boxErr would read as the files being gone, when boxd may still hold them.
+		return "", fmt.Errorf("%s already exists; remove it or pull into another directory", dest)
+	} else if !errors.Is(err, os.ErrNotExist) {
 		return "", boxErr
 	}
 	got, keptErr := a.pullArchive(ctx, j.Key, "kept", rel, name, local, dest, boxErr)
