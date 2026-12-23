@@ -112,11 +112,11 @@ var tools = []tool{
 	}, "dir"), nil},
 }
 
-// sizeArg is the size property of box_new and box_run.
+// sizeArg is the size property of box_run.
 var sizeArg = map[string]any{"type": "string", "enum": sizeEnum(),
 	"description": "Box size: mini (1 CPU: lint or one test package), small (quick unit tests, or a server you leave running), medium (default), large (big Gradle/Android builds or memory-hungry suites), or gpu. Existing repo boxes are never resized; requesting a different size uses a throwaway."}
 
-// gpuArg is the gpu property of box_new and box_run.
+// gpuArg is the gpu property of box_run.
 var gpuArg = map[string]any{"type": "boolean",
 	"description": "Shorthand for size: gpu (CUDA/PyTorch). Always uses a throwaway, one GPU box at a time; while busy, runs with push queue and others exit 75. Exits 75 on hosts without a GPU or in My PC mode (which stops GPU boxes)."}
 
