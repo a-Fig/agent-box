@@ -524,11 +524,7 @@ func (a *App) leaseText(token string, ttl time.Duration) string {
 }
 
 func (a *App) readLease(job, ext string) (token string, expiry time.Time, ok bool) {
-	var b []byte
-	err := retryInUse(func() (err error) {
-		b, err = os.ReadFile(a.statePath(job, ext))
-		return err
-	})
+	b, err := os.ReadFile(a.statePath(job, ext))
 	if err != nil {
 		return "", time.Time{}, false
 	}
@@ -580,7 +576,14 @@ func (a *App) renewLease(job, ext, token string, ttl time.Duration) bool {
 	if t, _, ok := a.readLease(job, ext); !ok || t != token {
 		return false
 	}
-	retryInUse(func() error { return writeFile(a.statePath(job, ext), []byte(a.leaseText(token, ttl))) })
+	// Into the same file: the text's length never changes, and a file that is replaced is missing
+	// for a moment on Windows, so a reader (leaseHeld takes no lock) saw a held lease as free (#672).
+	f, err := os.OpenFile(a.statePath(job, ext), os.O_WRONLY, 0)
+	if err != nil {
+		return true
+	}
+	defer f.Close()
+	f.WriteString(a.leaseText(token, ttl))
 	return true
 }
 

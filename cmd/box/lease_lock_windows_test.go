@@ -9,8 +9,8 @@ import (
 	"time"
 )
 
-// A lease read while its holder renews it is still held: Windows refuses to open a file that is being
-// replaced.
+// A lease read while its holder renews it is still held: a file that is replaced is missing for a
+// moment on Windows.
 func TestLeaseReadDuringRenewalsIsHeld(t *testing.T) {
 	a := reconciliationApp(t, t.TempDir())
 	job := testBareJobID
