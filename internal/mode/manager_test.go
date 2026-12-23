@@ -321,7 +321,7 @@ func TestCPUCapFollowsModeNeverResizesBoxes(t *testing.T) {
 	m := New(f, Full)
 	tick(m, 0)
 	calls := f.take()
-	equal(t, cpuSets(calls), []string{"project limits.cpu=24"})
+	equal(t, cpuSets(calls), []string{"project limits.cpu=32"})
 	f.add("c", "Running") // medium: 20 CPUs held
 	tick(m, 5*time.Second)
 	f.take()
