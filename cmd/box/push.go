@@ -629,6 +629,9 @@ func (a *App) startWatchRecord(info jobMeta, job string, host *jobLocator, gpu, 
 	}
 	a.supersede(rec) // before the watcher starts, which could push this job before it's done
 	err = a.Spawn(a.StateDir, job)
+	if errors.Is(err, errWatcherInJob) && a.holdsRuns() {
+		err = nil // the call gives the end; a notice of its backup would be stale by then
+	}
 	if errors.Is(err, errWatcherInJob) {
 		recovery := "Call box_job " + job + " to recover the result after a restart."
 		if rec.T3BaseDir != "" {

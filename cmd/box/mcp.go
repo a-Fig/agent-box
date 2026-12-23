@@ -194,7 +194,9 @@ func serveMCP(ctx context.Context, a *App, in io.Reader, out io.Writer) error {
 	}
 	var callsMu sync.Mutex
 	calls := map[string]context.CancelCauseFunc{} // by request id
-	var suppressInfo, closed atomic.Bool
+	held := map[string]context.CancelCauseFunc{}  // those that only wait for their job (hold.go)
+	closed := false                               // the client is gone
+	var suppressInfo atomic.Bool
 	var client clientInfo // from initialize; read and written only in this loop
 	call := mcpCaller(a, a.MCPExe)
 	sc := bufio.NewScanner(in)
@@ -285,8 +287,12 @@ func serveMCP(ctx context.Context, a *App, in io.Reader, out io.Writer) error {
 				progress := 0
 				res := call(callCtx, mcpCall{Method: req.Method, Params: req.Params, Client: cl}, func(note jobNotice) {
 					if note.Event == noticeHolding {
-						if closed.Load() {
-							cancel(errClientCancelled) // the call only waits, and nobody is left to answer
+						callsMu.Lock()
+						held[key] = cancel
+						gone := closed
+						callsMu.Unlock()
+						if gone {
+							cancel(errClientCancelled)
 						} else if len(p.Meta.ProgressToken) > 0 && callCtx.Err() == nil {
 							progress++
 							params, _ := json.Marshal(map[string]any{"progressToken": p.Meta.ProgressToken, "progress": progress, "message": note.Message})
@@ -306,6 +312,7 @@ func serveMCP(ctx context.Context, a *App, in io.Reader, out io.Writer) error {
 				})
 				callsMu.Lock()
 				delete(calls, key)
+				delete(held, key)
 				callsMu.Unlock()
 				cancelled := context.Cause(callCtx) == errClientCancelled
 				cancel(nil)
@@ -318,7 +325,13 @@ func serveMCP(ctx context.Context, a *App, in io.Reader, out io.Writer) error {
 			send(rpcMsg{ID: req.ID, Error: &rpcError{-32601, "method not found: " + req.Method}})
 		}
 	}
-	closed.Store(true)
+	// Nobody is left to answer: a held call goes now, and its job is pushed.
+	callsMu.Lock()
+	closed = true
+	for _, cancel := range held {
+		cancel(errClientCancelled)
+	}
+	callsMu.Unlock()
 	wg.Wait()
 	return sc.Err()
 }

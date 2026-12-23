@@ -32,7 +32,7 @@ func newHoldEnv(t *testing.T, f *fakePC, thread string) pushEnv {
 		done := make(chan struct{})
 		watchers = append(watchers, done)
 		go func() { defer close(done); w.Watch(ctx, job) }()
-		return nil
+		return errWatcherInJob
 	}
 	t.Cleanup(func() {
 		cancel()
@@ -101,7 +101,7 @@ func TestHeldRunReturnsTheJobsEnd(t *testing.T) {
 	job, result := e.start(t, context.Background(), nil)
 	e.f.finish("3", "boom\n")
 	text, st := await(t, result)
-	if st["state"] != "done" || st["exitCode"] != 3.0 || st["push"] != nil || !strings.Contains(text, "boom") {
+	if st["state"] != "done" || st["exitCode"] != 3.0 || st["push"] != nil || !strings.Contains(text, "boom") || strings.Contains(text, "watcher") {
 		t.Fatalf("structured = %v\n%s", st, text)
 	}
 	if by := e.a.notifiedBy(job); by != "box_run" {
