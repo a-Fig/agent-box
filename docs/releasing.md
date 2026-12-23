@@ -62,7 +62,7 @@ A release is a pushed tag `vX.Y.Z` on `main`, as in Murmur.
   prerelease (`.github/workflows/nightly.yml`, on test.yml's run; it fires only from `main`'s copy
   of the file). X.Y.Z is the latest stable release with its patch raised by one, `v0.0.1` while
   there is none, and N counts that day's nightlies. A commit already out is not tagged again.
-  Pruning keeps the newest seven, as in Murmur.
+  Pruning keeps the newest seven that were published.
 - A stable `vX.Y.Z` is tagged by hand, on a commit a nightly already ran.
 
 **One branch, `main`** (Tyler, 2026-12-09). A `next` branch held the cloud stack (#281 and the

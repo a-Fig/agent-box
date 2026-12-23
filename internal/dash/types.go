@@ -486,6 +486,9 @@ type State struct {
 	// QueueUser reports that this boxd runs a queued job's User as ubuntu
 	// (#317). Absent means it would run it as root.
 	QueueUser bool `json:"queueUser,omitempty"`
+	// QueueHistory reports that this boxd's queue carries a HistoryKey, so the bundle may leave
+	// out commits in the shared history (#723).
+	QueueHistory bool `json:"queueHistory,omitempty"`
 	// Priority is this host's scheduling priority reported by boxd (higher
 	// wins; nil when unset, meaning default 0).
 	Priority *int        `json:"priority,omitempty"`
@@ -1041,6 +1044,11 @@ type QueueRequest struct {
 	// Keep is the run's paths in the checkout to keep after its box goes (#258). A boxd from
 	// before it ignores the field and keeps nothing, and its job's log doesn't say it kept any.
 	Keep []string `json:"keep,omitempty"`
+	// HistoryKey is the hash of the repo's origin, whose shared history on the boxes' /cache the
+	// job reads and adds to (jobrun.HistoryDir). The bundle may leave out commits that are there
+	// (#723). A boxd from before it can't start such a job, so box sends the full bundle unless
+	// State says QueueHistory.
+	HistoryKey string `json:"historyKey,omitempty"`
 }
 
 // KeptUntilHeader is when a job's kept files expire, as RFC 3339, on GET /api/jobs/{key}/kept,

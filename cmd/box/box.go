@@ -1657,10 +1657,8 @@ func (a *App) runOnHost(ctx context.Context, o RunOpts, sz mode.Size, targetHost
 		how = "started"
 	}
 	pushStart := time.Now()
-	bundle := snap.bundle
-	if how != "new" {
-		bundle = a.smallerBundle(setupCtx, box, rp.Name, snap)
-	}
+	history := jobrun.HistoryDir(rp.OriginKey)
+	bundle := a.smallerBundle(setupCtx, box, snap, workRoot+"/"+rp.Name, history)
 	if _, err := a.incusOK(setupCtx, "file", "push", "--create-dirs", bundle, a.target(box)+remote+".bundle"); err != nil {
 		return uploadFailed(err)
 	}
@@ -1701,7 +1699,7 @@ func (a *App) runOnHost(ctx context.Context, o RunOpts, sz mode.Size, targetHost
 	fmt.Fprintf(a.Err, "box: job %s on %s%s%s\n", pubID.ID, box, onHost(hostName), as)
 	a.notify(jobNotice{Event: "starting_job", Box: box, Job: pubID.ID, Host: hostName})
 	started = true
-	_, err = a.incusOK(setupCtx, "exec", a.target(box), "--", "bash", "-lc", startScript(job, id, rp.Name, payload(o), o.User, o.Keep))
+	_, err = a.incusOK(setupCtx, "exec", a.target(box), "--", "bash", "-lc", startScript(job, id, rp.Name, payload(o), history, o.User, o.Keep))
 	if err == nil || a.Project == mode.Project {
 		if protectErr := a.confirmProtection(ctx, box, job); protectErr != nil && err == nil {
 			a.warn(fmt.Sprintf("box: warning: checking job protection on %s: %v", box, protectErr))
@@ -2029,6 +2027,9 @@ func (a *App) cleanup(ctx context.Context, box string, ours, pooled bool) {
 
 // warnSubmodules says that checked-out submodules stay behind.
 func (a *App) warnSubmodules(ctx context.Context, top string) {
+	if _, err := os.Stat(filepath.Join(top, ".gitmodules")); err != nil {
+		return // no submodules, and asking takes git 0.7 seconds on Windows
+	}
 	out, err := git(ctx, a.R, top, nil, "submodule", "status")
 	if err != nil {
 		return
@@ -2778,8 +2779,8 @@ func (a *App) markIdle(ctx context.Context, box, job string) {
 func payload(o RunOpts) string { return jobrun.Payload(o.Env, o.Cmd, o.Timeout) }
 
 // startScript checks the bundle out and starts the job (jobrun.StartScript).
-func startScript(job, ref, repo, payload string, user bool, keep []string) string {
-	return jobrun.StartScript(workRoot, job, ref, repo, payload, user, keep)
+func startScript(job, ref, repo, payload, history string, user bool, keep []string) string {
+	return jobrun.StartScript(workRoot, job, ref, repo, payload, history, user, keep)
 }
 
 func shq(s string) string { return jobrun.Shq(s) }

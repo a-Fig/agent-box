@@ -48,6 +48,23 @@ func TestSavedFilesFreeTheBox(t *testing.T) {
 	}
 }
 
+// A cancelled job saves nothing, and its box doesn't wait for a pull. A job that ended by itself
+// without a saved copy leaves its box the grace.
+func TestCancelledJobFreesTheBox(t *testing.T) {
+	for exit, want := range map[int]bool{130: true, 1: false} {
+		f, w, j := keptLogSetup(t, "output")
+		j.Exit = &exit
+		f.set(func() { f.ins[0].Config[jobrun.SetupKey] = jobrun.SetupValue(j.Box+"."+j.ID, t0) })
+		w.keepLog(j)
+		f.mu.Lock()
+		got := jobrun.FilesSaved(f.ins[0].Config)
+		f.mu.Unlock()
+		if got != want {
+			t.Errorf("exit %d: marked = %t, want %t", exit, got, want)
+		}
+	}
+}
+
 // The test digest and timing outlive the box too, and a box whose report couldn't be read keeps
 // its grace.
 func TestSavedJobKeepsItsReport(t *testing.T) {

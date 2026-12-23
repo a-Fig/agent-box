@@ -7,7 +7,7 @@ Unit tests prove the logic with fakes; they do not prove that Incus, WSL, Window
 |---|---|
 | Plain Go logic | `go test ./...` on a box; `go vet ./...` and `gofmt` in the same pass |
 | `cmd/box` behaviour | The unit tests, then the live smoke test's job, detach and pull checks |
-| Queue or dashboard behaviour | The unit tests, then the matching live check below |
+| Queue or dashboard behaviour | The unit tests and `scripts/browser-tests.sh`, then the matching live check below |
 | Provisioning, tray or mode enforcement | The full live smoke test on the real PC, in Shared or Full |
 | Docs only | Links, headings and the reader path; no live run |
 
@@ -42,9 +42,15 @@ box rm incus-parity
 
 `.github/workflows/test.yml` runs on every PR and every push to `main`:
 
-- **Linux:** `gofmt`, `go vet` (also with `GOOS=windows`), `go test -race`, `bash -n` and
-  shellcheck on `setup-host.sh`, and a YAML parse of `provision/*.yaml`.
-- **Windows:** `go vet`, `go test`, a build of `boxtray.exe`, and a parse of `provision/*.ps1`.
+- **Linux:** `gofmt`, `go vet` (also for Windows, macOS and `-tags desktop`), `go test -race`, a
+  syntax check and shellcheck of `install.sh`, `scripts/pr-media.sh`, the provisioning scripts and
+  the scripts inside `provision/*.yaml`, and the Modal runner's Python tests.
+- **Dashboard:** `scripts/browser-tests.sh`, the page's browser tests against the devserver. It runs on a
+  box too.
+- **Windows:** `go vet`, `go test`, a build of `boxtray.exe`, a parse of `install.ps1` and
+  `provision/*.ps1`, and the `.wslconfig` merge test. The tests of `cmd/box` are split over
+  three runners.
+- **Site and controller:** their Node tests.
 
 ## Live smoke test on the real PC
 
@@ -132,7 +138,7 @@ The command should return `75` without printing `THIS_SHOULD_NOT_RUN` in its out
 
 ```powershell
 $original = incus --project agents project get pc:agents limits.cpu
-if ($LASTEXITCODE -ne 0 -or $original -ne '24') { throw 'Unexpected project CPU limit. Stop and verify the target.' }
+if ($LASTEXITCODE -ne 0 -or $original -notin '12', '32') { throw 'Unexpected project CPU limit. Stop and verify the target.' } # 32 in Full, 12 otherwise
 $denial = incus --project agents project set pc:agents limits.cpu=99 2>&1
 $code = $LASTEXITCODE
 if ($code -eq 0) {
@@ -228,12 +234,12 @@ show no live child. The two pulls should print `file-ok` and `dir-ok`.
 
 On 2026-11-25, main `0d574a0`: the caps (10, 24, 24GiB in Full), and a small box's size, memory,
 disk, `limits.cpu.priority=0` and 2 CPUs in Full after a tick, all as below. Since #597 a box has
-its size's CPUs in every mode and `limits.cpu` follows the mode instead (24 in Full, 12 otherwise). The two large boxes
+its size's CPUs in every mode and `limits.cpu` follows the mode instead (32 in Full since #733, 12 otherwise). The two large boxes
 weren't tried, since another agent's job was running.
 
 ```powershell
 incus --project agents project get pc:agents limits.instances   # 10
-incus --project agents project get pc:agents limits.cpu         # 24 in Full, 12 in Shared
+incus --project agents project get pc:agents limits.cpu         # 32 in Full, 12 in Shared
 $small = 'sizesmoke-' + [Guid]::NewGuid().ToString('N').Substring(0, 8)
 & $box new $small --size small
 if ($LASTEXITCODE -ne 0) { throw "Creating $small failed" }
@@ -258,7 +264,7 @@ Needs the tray from the change under test. The cap follows the mode, and never d
 boxes hold:
 
 ```powershell
-incus project get pc:agents limits.memory   # 24GiB in Full, 12GiB in Shared or My PC
+incus project get pc:agents limits.memory   # 32GiB in Full, 12GiB in Shared or My PC
 ```
 
 With a large and a small box (10GiB) plus a medium (4GiB), switching Full to Shared leaves it at

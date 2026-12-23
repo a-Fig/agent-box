@@ -41,6 +41,7 @@ type queued struct {
 	Meta        json.RawMessage   `json:"meta"`
 	CheckOrigin bool              `json:"checkOrigin,omitempty"`
 	OriginKey   string            `json:"originKey,omitempty"`
+	HistoryKey  string            `json:"historyKey,omitempty"`
 	User        bool              `json:"user,omitempty"` // run the command as ubuntu (#317)
 	Keep        []string          `json:"keep,omitempty"` // paths to keep after the box goes (#258)
 	QueuedAt    time.Time         `json:"queuedAt"`
@@ -163,6 +164,8 @@ func check(r *dash.QueueRequest) error {
 		return errors.New("meta must be a JSON object")
 	case r.OriginKey != "" && !validOriginKey(r.OriginKey):
 		return errors.New("bad originKey")
+	case r.HistoryKey != "" && !validOriginKey(r.HistoryKey):
+		return errors.New("bad historyKey")
 	}
 	for k, v := range r.Env {
 		if !validEnvName.MatchString(k) || secretEnvName.MatchString(strings.ToUpper(k)) || strings.ContainsRune(v, 0) {
@@ -223,7 +226,7 @@ func (q *Queue) stageBundle(r dash.QueueRequest, body io.Reader, now time.Time) 
 	now = now.UTC()
 	it := &queued{Box: r.Box, New: r.New, Size: r.Size, GPU: r.GPU, Checkout: r.Checkout, Ref: r.Ref,
 		Command: r.Command, Env: r.Env, Timeout: r.Timeout, Meta: r.Meta,
-		CheckOrigin: r.CheckOrigin, OriginKey: r.OriginKey, User: r.User, Keep: r.Keep, QueuedAt: now}
+		CheckOrigin: r.CheckOrigin, OriginKey: r.OriginKey, User: r.User, Keep: r.Keep, HistoryKey: r.HistoryKey, QueuedAt: now}
 	it.ID = now.Format("20060102-150405") + "-" + randHex(2)
 
 	q.mu.Lock()

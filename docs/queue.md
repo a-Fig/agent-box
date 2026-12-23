@@ -35,7 +35,7 @@ to sit and wait. So it can hand the run to a queue and keep working.
 - **The code is snapshotted when the job is queued.** The agent keeps editing after it hands the run
   off, so `box` sends the worktree as it is now. That covers uncommitted and untracked files, as a
   sync does: the snapshot is the git bundle `box run` already makes and pushes, with the commit at
-  `refs/agent-box/<ref>`. It goes to `boxd`, which keeps it in
+  `refs/agent-box/<ref>`, less the commits the host already has ([box.md](box.md), #723). It goes to `boxd`, which keeps it in
   `/var/lib/agent-box/queue/<job>.bundle` until the job starts, and the job checks it out the way a
   run does. A tar was the first plan. The bundle was picked when it was built (2026-11-24), because
   it reuses `box run`'s snapshot and checkout unchanged. The bundle is deleted when the job starts or
@@ -129,7 +129,7 @@ laptop and agent reaches.
     expiry so `box pull` and full logs remain accessible (the same applies to unread `box run`
     throwaways, #53; exit code and tail stay in `boxd`'s history once deleted, #90).
   - When a queued job needs room, `boxd` evicts kept throwaways first (soonest-expiring first) once
-    their files are saved (`jobrun.FilesSaved`) or 3 minutes after job end (`jobrun.PullGrace`, #309).
+    their files are saved or their job was cancelled (`jobrun.FilesSaved`), or 3 minutes after job end (`jobrun.PullGrace`, #309).
   - Next come idle repo boxes (longest-idle first, #187), skipping any box with an active/starting
     job or manual hold. `boxd` evicts only the fewest boxes needed (or none), verifies UID, idle
     state, and hold before each delete, and pauses idle cooling during eviction so a stop never

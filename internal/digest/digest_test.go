@@ -163,6 +163,19 @@ func needs(t *testing.T, tools ...string) {
 	}
 }
 
+func TestRel(t *testing.T) {
+	for p, want := range map[string]string{
+		"/work/lantern/a/b_test.go":                            "a/b_test.go",
+		"/tmp/agent-box-lantern.1-x7/work/lantern/a/work/b.go": "a/work/b.go",
+		"/home/me/work/lantern/b.go":                           "/home/me/work/lantern/b.go",
+		"a/b_test.go":                                          "a/b_test.go",
+	} {
+		if got := rel(p); got != want {
+			t.Errorf("rel(%q) = %q, want %q", p, got, want)
+		}
+	}
+}
+
 // The cut-down report from the box gives the same digest as the whole one.
 func TestReduceKeepsDigest(t *testing.T) {
 	needs(t, "jq")
