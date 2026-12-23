@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # The dashboard's browser tests, each file against its own devserver, all at once. CI runs it, and it
-# runs on a box. Set CHROMIUM_PATH to a Chromium or Chrome; without it, one is downloaded.
+# runs on a box, medium or larger. Set CHROMIUM_PATH to a Chromium or Chrome; without it, one is downloaded.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -16,7 +16,8 @@ go build -o "$tmp/devserver" ./internal/dash/devserver
 # serve <port> <scenario>: a devserver, once it answers.
 serve() {
   "$tmp/devserver" -addr "127.0.0.1:$1" -scenario "$2" -still >"$tmp/$1.log" 2>&1 &
-  curl -sS -o "$tmp/$1.state" --retry 20 --retry-delay 1 --retry-connrefused "http://127.0.0.1:$1/api/state"
+  curl -sS -o "$tmp/$1.state" --retry 20 --retry-delay 1 --retry-connrefused "http://127.0.0.1:$1/api/state" ||
+    { cat "$tmp/$1.log"; return 1; }
 }
 
 port=7800
