@@ -199,6 +199,23 @@ func TestHeldRerunTellsTheStoppedRunsEnd(t *testing.T) {
 	}
 }
 
+// A rerun beside a run whose own call is still open leaves that run's end to
+// its call, and to the push once that call goes.
+func TestHeldRunIsNotSupersededWhileItsCallIsOpen(t *testing.T) {
+	e := newHoldEnv(t, &fakePC{t: t, block: true}, "thread-1")
+	ctx, cancel := context.WithCancel(context.Background())
+	first, dropped := e.start(t, ctx, nil)
+	second, result := e.start(t, context.Background(), map[string]any{"new": true})
+	writeJSON(e.a.statePath(second, ".ended"), jobEnd{Tail: "ok\n"})
+	if text, _ := await(t, result); strings.Contains(text, first) {
+		t.Errorf("the rerun told of a run whose call is open:\n%s", text)
+	}
+	cancel()
+	await(t, dropped)
+	e.f.finish("1", "boom\n")
+	eventually(t, "the first run's end was never pushed", func() bool { return e.push.count() == 1 })
+}
+
 // A cancelled job records no end; the held call still returns.
 func TestHeldRunReturnsWhenItsJobIsCancelled(t *testing.T) {
 	e := newHoldEnv(t, &fakePC{t: t, block: true}, "thread-1")
@@ -341,6 +358,7 @@ func TestBackgroundEnvInSettings(t *testing.T) {
 		{"none", ``, `{"env":{"` + autoBackground + `":"1","` + autoBackgroundMS + `":"60000"}}`, `{}`},
 		{"others kept", `{"a":1,"env":{"A":"1"}}`, `{"a":1,"env":{"A":"1","` + autoBackground + `":"1","` + autoBackgroundMS + `":"60000"}}`, `{"a":1,"env":{"A":"1"}}`},
 		{"user's own", `{"env":{"` + autoBackground + `":"0","` + autoBackgroundMS + `":"0"}}`, `{"env":{"` + autoBackground + `":"0","` + autoBackgroundMS + `":"0"}}`, `{"env":{"` + autoBackground + `":"0","` + autoBackgroundMS + `":"0"}}`},
+		{"user's own off", `{"env":{"` + autoBackground + `":"0"}}`, `{"env":{"` + autoBackground + `":"0","` + autoBackgroundMS + `":"60000"}}`, `{"env":{"` + autoBackground + `":"0"}}`},
 	} {
 		p := filepath.Join(t.TempDir(), "settings.json")
 		if c.before != "" {
@@ -353,6 +371,9 @@ func TestBackgroundEnvInSettings(t *testing.T) {
 			}
 			if again := i%2 == 1; again && did != "" {
 				t.Errorf("%s: a second time did %q", c.name, did)
+			}
+			if c.name == "user's own off" && strings.Contains(did, "background:") {
+				t.Errorf("%s: claims to turn it on: %q", c.name, did)
 			}
 			want := c.joined
 			if leave {

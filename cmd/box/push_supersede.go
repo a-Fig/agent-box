@@ -18,7 +18,8 @@ import (
 // line, and marks it delivered. A chain (A, then B, then C) points every owed
 // job at C. Only the newer job's own push, hook message or held call (hold.go)
 // carries that line, so anything else that ends its push (a cancel, a box_job read)
-// releases the earlier end, to be pushed as before: a duplicate at worst.
+// releases the earlier end, to be pushed as before: a duplicate at worst. An
+// earlier run whose own call is still held isn't marked: that call tells it.
 
 // envKey is a hash of a run's env, so the record keeps no values.
 func envKey(env map[string]string) string {
@@ -59,7 +60,7 @@ func (a *App) supersede(rec jobRecord) {
 		old, err := a.readWatchRecord(job)
 		if err != nil || old.Thread != rec.Thread || old.T3BaseDir != rec.T3BaseDir ||
 			old.Worktree != rec.Worktree || old.Command != rec.Command || old.Env != rec.Env || old.GPU != rec.GPU ||
-			a.exists(job, ".notified") {
+			a.exists(job, ".notified") || a.leaseHeld(job, ".attached") {
 			continue
 		}
 		writeFile(a.statePath(job, ".superseded"), []byte(rec.Job))

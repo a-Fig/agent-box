@@ -178,22 +178,25 @@ func setBackgroundEnv(path string, leave bool) (string, error) {
 	if env == nil {
 		env = &object{}
 	}
-	changed := false
+	var changed []string
 	for _, kv := range backgroundEnv {
 		switch {
 		case leave && env.get(kv[0]) == kv[1]:
 			env.del(kv[0])
-			changed = true
+			changed = append(changed, kv[0])
 		case !leave && !env.has(kv[0]):
 			env.set(kv[0], kv[1])
-			changed = true
+			changed = append(changed, kv[0])
 		}
 	}
-	if !changed {
+	if len(changed) == 0 {
 		return "", nil
 	}
-	did := "long box_run calls, and subagents, now move to the background: set " + autoBackground + " and " + autoBackgroundMS + " in " + path +
-		". A one-shot claude -p exits without their results: run it with " + noBackgroundAtAll + "=1"
+	did := "set " + strings.Join(changed, " and ") + " in " + path
+	if changed[0] == autoBackground {
+		did = "long box_run calls, and subagents, now move to the background: " + did +
+			". A one-shot claude -p exits without their results: run it with " + noBackgroundAtAll + "=1"
+	}
 	if leave {
 		did = "removed the background settings from " + path
 	}
