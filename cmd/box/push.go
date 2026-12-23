@@ -113,12 +113,15 @@ func (c t3CLI) Busy(ctx context.Context, thread string) (bool, error) {
 	return parseBusy(out)
 }
 
-// parseBusy reads t3 thread show --json. A thread waiting on the user's
-// answer has an active run too, and T3 would take a message as that answer.
+// parseBusy reads t3 thread show --json. A thread with a question open for the
+// user counts as busy, since T3 takes a message as the answer. Most such
+// threads have an active run, but a question can outlive its run (Codex's
+// async ones, and after T3 restarts).
 func parseBusy(show []byte) (bool, error) {
 	var v struct {
 		Thread *struct {
-			ActiveRunID string `json:"activeRunId"`
+			ActiveRunID string   `json:"activeRunId"`
+			Questions   []string `json:"pendingQuestionRequestIds"` // left out when there are none
 		} `json:"thread"`
 	}
 	if err := json.Unmarshal(show, &v); err != nil {
@@ -127,7 +130,7 @@ func parseBusy(show []byte) (bool, error) {
 	if v.Thread == nil {
 		return false, errors.New("t3 thread show: no thread in its answer")
 	}
-	return v.Thread.ActiveRunID != "", nil
+	return v.Thread.ActiveRunID != "" || len(v.Thread.Questions) > 0, nil
 }
 
 func (c t3CLI) Send(ctx context.Context, thread, message string) error {
@@ -1065,6 +1068,9 @@ func lostMessage(r jobRecord, e jobEnd) string {
 
 // endMessage is what the agent is told of a job's end.
 func endMessage(rec jobRecord, end jobEnd) string {
+	// Before masking, which a colour code inside NAME=value would get past.
+	end.Tail = ansiCodes.ReplaceAllString(end.Tail, "")
+	end.Digest = ansiCodes.ReplaceAllString(end.Digest, "")
 	var msg string
 	switch {
 	case end.Dropped:
@@ -1079,7 +1085,7 @@ func endMessage(rec jobRecord, end jobEnd) string {
 	if line := costLine(end.Cost); strings.HasPrefix(line, "warning:") {
 		msg += "\n" + line
 	}
-	return ansiCodes.ReplaceAllString(msg, "")
+	return msg
 }
 
 // ansiCodes are a terminal's colours and cursor moves, noise to an agent.

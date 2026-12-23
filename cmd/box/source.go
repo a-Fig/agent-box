@@ -37,7 +37,9 @@ func shortSource(s *dash.SourceRevision) string {
 		return sourceLine(s)
 	}
 	line := "source " + s.Commit[:min(10, len(s.Commit))]
-	if s.Dirty != nil && *s.Dirty {
+	if s.Dirty == nil {
+		line += ", state unknown"
+	} else if *s.Dirty {
 		line += " with uncommitted edits"
 	}
 	return line

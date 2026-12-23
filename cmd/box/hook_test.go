@@ -178,6 +178,7 @@ func TestThreadBusyReadsT3sAnswer(t *testing.T) {
 	}{
 		{`{"thread":{"status":"running","activeRunId":"run:1"},"messages":[],"error":null}`, true, false},
 		{`{"thread":{"status":"completed","activeRunId":null},"messages":[]}`, false, false},
+		{`{"thread":{"status":"completed","activeRunId":null,"pendingQuestionRequestIds":["request:1"]},"messages":[]}`, true, false},
 		{`{"thread":null,"error":"no such thread"}`, false, true},
 		{`not json`, false, true},
 	} {
@@ -195,6 +196,11 @@ func TestPushedMessageIsPlainAndShort(t *testing.T) {
 	msg := endMessage(jobRecord{Job: runA}, jobEnd{Code: 1, Tail: "\x1b[31mFAIL\x1b[0m x\x1b[?25h", Source: src})
 	if !strings.Contains(msg, "\nFAIL x\n") || strings.Contains(msg, "\x1b") || strings.Contains(msg, "bbbb") ||
 		!strings.Contains(msg, "source aaaaaaaaaa with uncommitted edits") {
+		t.Fatalf("message:\n%q", msg)
+	}
+	src.Dirty = nil
+	msg = endMessage(jobRecord{Job: runA}, jobEnd{Code: 1, Tail: "API_TOKEN\x1b[0m=\x1b[33mhunter2hunter2", Source: src})
+	if strings.Contains(msg, "hunter2") || !strings.Contains(msg, "source aaaaaaaaaa, state unknown") {
 		t.Fatalf("message:\n%q", msg)
 	}
 }
