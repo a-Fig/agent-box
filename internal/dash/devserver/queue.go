@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/a-Fig/agent-box/internal/dash"
+	"github.com/a-Fig/agent-box/internal/mode"
 )
 
 // The queue as boxd keeps it (docs/queue.md, internal/boxd/queue_api.go): waiting jobs in
@@ -87,12 +88,18 @@ func (s *server) handleQueueFront(r *http.Request, body []byte) (int, any, error
 	return http.StatusOK, *j, nil
 }
 
-// whyWaiting is why a job waits now: the PC frozen, the GPU another box's, or no room for its size.
+// whyWaiting is why a job waits now: the PC frozen, the GPU other boxes', or no room for its size.
 func (s *server) whyWaiting(m *dash.Machine, gpu bool) string {
+	gpus := 0
+	for _, b := range s.sc.State.Boxes {
+		if b.GPU && b.State != dash.BoxStopped {
+			gpus++
+		}
+	}
 	switch {
 	case m.Mode == dash.ModeMyPC:
 		return dash.RefusedMyPC
-	case gpu && slices.ContainsFunc(s.sc.State.Boxes, func(b dash.Box) bool { return b.GPU && b.State != dash.BoxStopped }):
+	case gpu && gpus >= mode.GPUBoxes:
 		return dash.RefusedGPUBusy
 	}
 	return dash.RefusedFull

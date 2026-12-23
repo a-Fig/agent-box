@@ -296,7 +296,7 @@ func TestPickFleetHostGPUSelection(t *testing.T) {
 	noGPU.Sizes = testCPUSizes(4, 2, 1)
 
 	busyGPU := readyHost("busy-gpu", "r2", mode.Project)
-	busyGPU.GPUHolders = []string{"other-gpu"}
+	busyGPU.GPUHolders = []string{"other-gpu", "other-gpu2"}
 
 	fullGPU := readyHost("full-gpu", "r3", mode.Project)
 	fullGPU.Sizes = testSizes(2, 1, 0, 0)
@@ -353,9 +353,15 @@ func TestPickFleetHostGPUSelection(t *testing.T) {
 			t.Fatalf("stopped GPU box at cap pick = %+v, want start", pick)
 		}
 
-		// Another GPU box holding the GPU still blocks the named GPU box.
+		// One other GPU box shares the GPU with the named one; two block it.
+		oneOther := runningSelf
+		oneOther.GPUHolders = []string{"mygpu", "other-gpu"}
+		pick = pickFleetHost([]fleetCandidate{oneOther}, pickRequest{Size: gpu, ExplicitSize: true, Box: "mygpu", Queue: true})
+		if pick.Action != pickStart {
+			t.Fatalf("one-other pick = %+v, want start", pick)
+		}
 		otherHolder := runningSelf
-		otherHolder.GPUHolders = []string{"mygpu", "other-gpu"}
+		otherHolder.GPUHolders = []string{"mygpu", "other-gpu", "other-gpu2"}
 
 		pick = pickFleetHost([]fleetCandidate{otherHolder}, pickRequest{Size: gpu, ExplicitSize: true, Box: "mygpu", Queue: true})
 		if pick.Action != pickQueue || pick.Host.Name != "gpu-self" || pick.Why != refusedGPUBusy {
@@ -643,15 +649,15 @@ func TestPickFleetHostQueueDestinationAndBoxdGuards(t *testing.T) {
 		noGPU.Sizes = testCPUSizes(4, 2, 1)
 
 		busyOtherProject := readyHost("busy-work", "r2", "work")
-		busyOtherProject.GPUHolders = []string{"other"}
+		busyOtherProject.GPUHolders = []string{"other", "other2"}
 		busyOtherProject.BoxdAvailable = true
 
 		busyNoBoxd := readyHost("busy-noboxd", "r3", mode.Project)
-		busyNoBoxd.GPUHolders = []string{"other"}
+		busyNoBoxd.GPUHolders = []string{"other", "other2"}
 		busyNoBoxd.BoxdAvailable = false
 
 		busyAgents := readyHost("busy-agents", "r4", mode.Project)
-		busyAgents.GPUHolders = []string{"other"}
+		busyAgents.GPUHolders = []string{"other", "other2"}
 		busyAgents.Queued = intPtr(1)
 
 		pick := pickFleetHost([]fleetCandidate{noGPU, busyOtherProject, busyNoBoxd, busyAgents}, pickRequest{Size: gpu, ExplicitSize: true, Queue: true})

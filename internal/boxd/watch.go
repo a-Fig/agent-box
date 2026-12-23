@@ -848,15 +848,19 @@ func allot(cfg map[string]string, proj Project, ins []Instance) (caps, held dash
 		return n
 	}
 	room = dash.Room{Mini: fits("mini"), Small: fits("small"), Medium: fits("medium"), Large: fits("large")}
-	if !gpuHeld(ins) {
-		room.GPU = min(fits(mode.GPUSize), 1)
-	}
+	room.GPU = max(min(fits(mode.GPUSize), mode.GPUBoxes-gpuBoxes(ins)), 0)
 	return caps, held, room
 }
 
-// gpuHeld says whether a box has the GPU: one box at a time does, until it stops.
-func gpuHeld(ins []Instance) bool {
-	return slices.ContainsFunc(ins, func(in Instance) bool { return mode.IsGPU(in.Config) && in.Status != "Stopped" })
+// gpuBoxes counts the boxes that have the GPU, which each does until it stops.
+func gpuBoxes(ins []Instance) int {
+	n := 0
+	for _, in := range ins {
+		if mode.IsGPU(in.Config) && in.Status != "Stopped" {
+			n++
+		}
+	}
+	return n
 }
 
 func (w *Watcher) sample(now time.Time, ins []Instance, boxes map[string]dash.Box) {

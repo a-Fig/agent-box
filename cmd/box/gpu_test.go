@@ -105,10 +105,14 @@ func TestGPUNewAndMCP(t *testing.T) {
 	if got := strings.Join(f.launches[0], " "); !strings.Contains(got, "user.box.size=gpu") || strings.Contains(got, throwawayKey) {
 		t.Errorf("launch = %s", got)
 	}
-	// A second GPU box is refused while the first holds the GPU.
+	// A second GPU box shares the GPU; a third is refused while both hold it.
 	out.Reset()
-	if code := run(context.Background(), a, []string{"new", "--gpu"}, nil); code == 0 || !strings.Contains(out.String(), "the GPU box is in use (box trainer)") || len(f.launches) != 1 {
+	if code := run(context.Background(), a, []string{"new", "trainer2", "--gpu"}, nil); code != 0 || len(f.launches) != 2 {
 		t.Errorf("second box new --gpu = %d\n%s", code, out)
+	}
+	out.Reset()
+	if code := run(context.Background(), a, []string{"new", "--gpu"}, nil); code == 0 || !strings.Contains(out.String(), "the GPU boxes are in use (box trainer; box trainer2)") || len(f.launches) != 2 {
+		t.Errorf("third box new --gpu = %d\n%s", code, out)
 	}
 	var schema struct {
 		Properties map[string]map[string]any `json:"properties"`
@@ -127,9 +131,10 @@ func TestGPUNewAndMCP(t *testing.T) {
 func TestGPUInUseExits75(t *testing.T) {
 	busy := func(t *testing.T) *fakePC {
 		return &fakePC{t: t, mode: "shared", running: "other-1234.20261123-110000-beef\n",
-			insts: []instance{{Name: "other-1234", Status: "Running", Config: gpuConfig(throwawayKey, "true")}}}
+			insts: []instance{{Name: "other-1234", Status: "Running", Config: gpuConfig(throwawayKey, "true")},
+				{Name: "paused-1234", Status: "Frozen", Config: gpuConfig(throwawayKey, "true")}}}
 	}
-	want := "box: refused: the GPU box is in use (job other-1234.20261123-110000-beef); nothing started\n"
+	want := "box: refused: the GPU boxes are in use (job other-1234.20261123-110000-beef; box paused-1234, frozen); nothing started\n"
 
 	f := busy(t)
 	a, out := testApp(f)
@@ -137,7 +142,7 @@ func TestGPUInUseExits75(t *testing.T) {
 	if err != nil || r.Code != exitPaused || r.State != statePaused || !strings.Contains(out.String(), want) {
 		t.Fatalf("Run = %+v, %v\n%s", r, err, out)
 	}
-	if len(f.launches) != 0 || f.pushed != 0 || f.names() != "other-1234" {
+	if len(f.launches) != 0 || f.pushed != 0 || f.names() != "other-1234 paused-1234" {
 		t.Errorf("launches %q, pushed %d, boxes %s", f.launches, f.pushed, f.names())
 	}
 
@@ -156,7 +161,7 @@ func TestGPUInUseExits75(t *testing.T) {
 
 	f = busy(t)
 	a, out = testApp(f)
-	if code := run(context.Background(), a, []string{"new", "--gpu"}, nil); code != exitPaused || !strings.Contains(out.String(), "the GPU box is in use") {
+	if code := run(context.Background(), a, []string{"new", "--gpu"}, nil); code != exitPaused || !strings.Contains(out.String(), "the GPU boxes are in use") {
 		t.Errorf("box new --gpu = %d\n%s", code, out)
 	}
 }
@@ -193,13 +198,14 @@ func TestGPUClaimRemovesDeadThrowaways(t *testing.T) {
 		expires string
 		kept    bool
 	}{{"2026-11-23T12:29:00Z", true}, {"2026-11-23T12:20:00Z", false}} {
-		f := &fakePC{t: t, mode: "shared", insts: []instance{{Name: "pulled-1234", Status: "Running", Config: gpuConfig(throwawayKey, "true", expiresKey, tc.expires)}}}
+		f := &fakePC{t: t, mode: "shared", insts: []instance{{Name: "pulled-1234", Status: "Running", Config: gpuConfig(throwawayKey, "true", expiresKey, tc.expires)},
+			{Name: "trainer", Status: "Running", Config: gpuConfig()}}}
 		a, _ := testApp(f)
 		err := a.claimGPU(context.Background(), f.insts, "")
-		if tc.kept && (err == nil || !strings.Contains(err.Error(), "kept for box pull") || f.names() != "pulled-1234") {
+		if tc.kept && (err == nil || !strings.Contains(err.Error(), "kept for box pull") || f.names() != "pulled-1234 trainer") {
 			t.Errorf("in the grace: claimGPU = %v, boxes %q", err, f.names())
 		}
-		if !tc.kept && (err != nil || f.names() != "") {
+		if !tc.kept && (err != nil || f.names() != "trainer") {
 			t.Errorf("past the grace: claimGPU = %v, boxes %q", err, f.names())
 		}
 	}
@@ -211,18 +217,43 @@ func TestGPUClaimRemovesDeadThrowaways(t *testing.T) {
 	}
 }
 
+// A finished GPU throwaway isn't deleted for a run that is refused anyway.
+func TestGPUClaimRefusedDeletesNothing(t *testing.T) {
+	f := &fakePC{t: t, mode: "full", insts: []instance{
+		{Name: "old-1234", Status: "Stopped", Config: gpuConfig(throwawayKey, "true", mode.StoppedKey, "mypc")},
+		{Name: "a", Status: "Running", Config: gpuConfig()}, {Name: "b", Status: "Running", Config: gpuConfig()}}}
+	a, _ := testApp(f)
+	if err := a.claimGPU(context.Background(), f.insts, ""); err == nil || f.names() != "old-1234 a b" {
+		t.Errorf("claimGPU = %v, boxes %q", err, f.names())
+	}
+}
+
+// Two runs that launch at once both keep their boxes: the GPU takes two.
+func TestGPULaunchRaceSharesTheGPU(t *testing.T) {
+	f := &fakePC{t: t, mode: "full", exit: "0"}
+	f.launched = func(f *fakePC) {
+		f.insts = append(f.insts, instance{Name: "rival-1234", Status: "Running", Config: gpuConfig(throwawayKey, "true")})
+		f.launched = nil
+	}
+	a, out := testApp(f)
+	r, err := a.Run(context.Background(), RunOpts{Dir: newRepo(t), Cmd: []string{"true"}, Size: "gpu"})
+	if err != nil || r.Code != 0 || f.names() != "rival-1234" { // ours ran, and went once its job was done
+		t.Fatalf("Run = %+v, %v, boxes %s\n%s", r, err, f.names(), out)
+	}
+}
+
 func TestGPULaunchRaceBacksOff(t *testing.T) {
-	f := &fakePC{t: t, mode: "shared"}
+	f := &fakePC{t: t, mode: "shared", insts: []instance{{Name: "trainer", Status: "Running", Config: gpuConfig()}}}
 	f.launched = func(f *fakePC) { // another run's GPU box appears right after ours
 		f.insts = append(f.insts, instance{Name: "rival-1234", Status: "Running", Config: gpuConfig(throwawayKey, "true")})
 		f.launched = nil
 	}
 	a, out := testApp(f)
 	r, err := a.Run(context.Background(), RunOpts{Dir: newRepo(t), Cmd: []string{"true"}, Size: "gpu"})
-	if err != nil || r.Code != exitPaused || !strings.Contains(out.String(), "the GPU box is in use (box rival-1234)") {
+	if err != nil || r.Code != exitPaused || !strings.Contains(out.String(), "the GPU boxes are in use (box trainer; box rival-1234)") {
 		t.Fatalf("Run = %+v, %v\n%s", r, err, out)
 	}
-	if f.names() != "rival-1234" || f.pushed != 0 {
+	if f.names() != "trainer rival-1234" || f.pushed != 0 {
 		t.Errorf("boxes %s, pushed %d", f.names(), f.pushed)
 	}
 }
@@ -293,7 +324,11 @@ func TestStatusGPU(t *testing.T) {
 	}{
 		"free": {&fakePC{mode: "shared", project: caps}, "free"},
 		"in use": {&fakePC{mode: "full", project: caps, running: "g-1.20261123-110000-beef\n",
-			insts: []instance{{Name: "g-1", Status: "Running", Config: gpuConfig()}}}, "in use: job g-1.20261123-110000-beef"},
+			insts: []instance{{Name: "g-1", Status: "Running", Config: gpuConfig()}}}, "in use: job g-1.20261123-110000-beef; no room for another gpu box now"},
+		"one more": {&fakePC{mode: "full", project: map[string]string{"limits.memory": "32GiB"},
+			insts: []instance{{Name: "g-1", Status: "Running", Config: gpuConfig()}}}, "in use: box g-1; 1 more fits"},
+		"both in use": {&fakePC{mode: "full", project: map[string]string{"limits.memory": "32GiB"},
+			insts: []instance{{Name: "g-1", Status: "Running", Config: gpuConfig()}, {Name: "g-2", Status: "Frozen", Config: gpuConfig()}}}, "in use: box g-1; box g-2, frozen"},
 		"stopped box": {&fakePC{mode: "shared", project: map[string]string{"limits.memory": "24GiB"},
 			insts: []instance{{Name: "g-1", Status: "Stopped", Config: gpuConfig()}}}, "free"},
 		"no room": {&fakePC{mode: "shared", project: caps,
@@ -386,9 +421,10 @@ func TestGPUClaimSparesStartingBoxes(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			f := &fakePC{t: t, mode: "shared", exit: "0"}
 			a, out := testApp(f)
-			f.insts = []instance{{Name: "new-1234", Status: status, Config: gpuConfig(throwawayKey, "true"), CreatedAt: a.Now().Add(-time.Minute)}}
+			f.insts = []instance{{Name: "new-1234", Status: status, Config: gpuConfig(throwawayKey, "true"), CreatedAt: a.Now().Add(-time.Minute)},
+				{Name: "trainer", Status: "Running", Config: gpuConfig()}}
 			r, err := a.Run(context.Background(), RunOpts{Dir: newRepo(t), Cmd: []string{"true"}, Size: "gpu"})
-			if err != nil || r.Code != exitPaused || f.names() != "new-1234" || len(f.launches) != 0 {
+			if err != nil || r.Code != exitPaused || f.names() != "new-1234 trainer" || len(f.launches) != 0 {
 				t.Errorf("Run = %+v, %v, boxes %q, launches %q\n%s", r, err, f.names(), f.launches, out)
 			}
 		})

@@ -34,7 +34,7 @@ type StatusReport struct {
 	Replaceable int        `json:"replaceable,omitempty"`
 	Sizes       []SizeRoom `json:"sizes"`
 	Room        string     `json:"room"` // like "1 large, or 2 medium, or 4 small, or 8 mini"; "none (disk: 205GiB of 210GiB allocated)"; "no limit"
-	// GPU is "free", "free, but no room ...", "in use: job X",
+	// GPU is "free", "free, but no room ...", "in use: job X; 1 more fits",
 	// "unavailable: ..." (My PC) or gpuNone.
 	GPU     string            `json:"gpu"`
 	Repo    string            `json:"repo,omitempty"`    // when run in a git repo
@@ -340,19 +340,31 @@ func (a *App) gpuStatus(ctx context.Context, s StatusReport, insts []instance) s
 	if s.Mode == string(mode.MyPC) {
 		return "unavailable: the PC is in My PC mode"
 	}
+	var holders []string
 	for _, in := range insts {
 		if mode.IsGPU(in.Config) && a.beingCreated(in) {
-			return "in use: box " + in.Name + ", starting"
-		}
-		if mode.IsGPU(in.Config) && in.Status != "Stopped" {
+			holders = append(holders, "box "+in.Name+", starting")
+		} else if mode.IsGPU(in.Config) && in.Status != "Stopped" {
 			holder, _ := a.gpuHolder(ctx, in)
-			return "in use: " + holder
+			holders = append(holders, holder)
 		}
 	}
+	room := true
 	for _, sz := range s.Sizes {
 		if sz.GPU && sz.Fits == 0 {
-			return "free, but no room for a gpu box now"
+			room = false
 		}
+	}
+	used := "in use: " + strings.Join(holders, "; ")
+	switch left := mode.GPUBoxes - len(holders); {
+	case left <= 0:
+		return used
+	case len(holders) > 0 && room:
+		return fmt.Sprintf("%s; %d more fits", used, left)
+	case len(holders) > 0:
+		return used + "; no room for another gpu box now"
+	case !room:
+		return "free, but no room for a gpu box now"
 	}
 	return "free"
 }
@@ -465,8 +477,8 @@ func computeRoom(insts []instance, now mode.Mode, maxBoxes int, cpuCap int64, cp
 				d := resources["disk"]
 				limit(diskFree+gone.disk, szDisk, "disk", fmt.Sprintf("disk: %s of %s allocated", gib(*d.Usage), gib(*d.Limit)))
 			}
-			if sz.GPU { // one at a time
-				limit(1-held.gpus+gone.gpus, 1, "gpu", "the GPU")
+			if sz.GPU {
+				limit(mode.GPUBoxes-held.gpus+gone.gpus, 1, "gpu", "the GPU")
 			}
 			return fits
 		}

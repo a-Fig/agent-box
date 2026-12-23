@@ -319,20 +319,21 @@ try {
 ```
 
 `nvidia-smi` lists the RTX 3070 and the check prints `cuda ok: 1 device(s), ...`; the throwaway
-is kept 30 minutes for `box pull` (`box ls`), and holds the GPU: `box rm` it first. Then check
-one-at-a-time and the stop in My PC:
+is kept 30 minutes for `box pull` (`box ls`), and holds a place on the GPU: `box rm` it first. Then, in
+Full, check that two share the GPU, a third is refused, and My PC stops both:
 
 ```powershell
 Push-Location -LiteralPath $repo
 & $box run --reason "Live smoke test of agent-box (docs/testing.md)." --gpu -- 'nvidia-smi -l 5'   # press Ctrl-C after the first table; record the job ID
-& $box status                           # gpu: in use: job <id>
-& $box run --reason "Live smoke test of agent-box (docs/testing.md)." --gpu --no-queue -- true     # exit 75: the GPU box is in use (job <id>); run on CPU or wait
-if ($LASTEXITCODE -ne 75) { throw 'Expected exit 75 for a second GPU box' }
+& $box status                           # gpu: in use: job <id>; 1 more fits
+& $box run --reason "Live smoke test of agent-box (docs/testing.md)." --gpu -- 'nvidia-smi -l 5'   # the same again: a second box, beside the first
+& $box run --reason "Live smoke test of agent-box (docs/testing.md)." --gpu --no-queue -- true     # exit 75: the GPU boxes are in use (job <id>; job <id>)
+if ($LASTEXITCODE -ne 75) { throw 'Expected exit 75 for a third GPU box' }
 Pop-Location
 ```
 
-Pick My PC in the tray. Within a tick the GPU box shows `STOPPED` in `box ls`,
-and `nvidia-smi` on Windows no longer lists its process. Then:
+Pick My PC in the tray. Within a tick both GPU boxes show `STOPPED` in `box ls`,
+and `nvidia-smi` on Windows no longer lists their processes. Then:
 
 ```powershell
 & $box job '<job ID>'   # exit 75: the GPU box was stopped because the PC's owner switched it to My PC

@@ -417,8 +417,8 @@ func (w *Watcher) roomFor(it *queued, byName map[string]Instance, room dash.Room
 		fits = room.Large
 	case mode.GPUSize:
 		fits = room.GPU
-		if fits < 1 && gpuHeld(w.lastIns) {
-			return dash.RefusedGPUBusy // else the GPU is free, and a gpu box has no room (#632)
+		if fits < 1 && gpuBoxes(w.lastIns) >= mode.GPUBoxes {
+			return dash.RefusedGPUBusy // else the GPU can take one more, and a gpu box has no room (#632)
 		}
 	}
 	if fits < 1 {
@@ -429,7 +429,7 @@ func (w *Watcher) roomFor(it *queued, byName map[string]Instance, room dash.Room
 
 // holdsRoom says whether a job that waits because of why has waited long enough to get the next
 // room (dash.QueueHold, #631). Only one that room alone can start holds it. The rest would keep
-// boxes idle for nothing: a job in My PC, one waiting for the GPU while a box has it, one Incus just
+// boxes idle for nothing: a job in My PC, one waiting for the GPU while others have it, one Incus just
 // refused (noRoomBackoff), one with a box already, and one too big for the caps even once every box
 // that ends by itself is gone. With w.mu held.
 func (w *Watcher) holdsRoom(it *queued, why string, now time.Time, byName map[string]Instance) bool {

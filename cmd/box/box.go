@@ -403,12 +403,12 @@ func isNoRoom(err error) bool {
 	return errors.As(err, &e)
 }
 
-// errGPUBusy is a GPU box asked for while another one holds the GPU.
+// errGPUBusy is a GPU box asked for while mode.GPUBoxes others hold the GPU.
 // Callers exit 75, like a paused PC.
 type errGPUBusy struct{ holder string }
 
 func (e *errGPUBusy) Error() string {
-	return fmt.Sprintf("the GPU box is in use (%s)", e.holder)
+	return fmt.Sprintf("the GPU boxes are in use (%s)", e.holder)
 }
 
 func invalidGPUBox(box string) error {
@@ -533,33 +533,40 @@ func (a *App) inspectGPUBox(ctx context.Context, in instance) (gpuBoxState, stri
 	return gpuBoxBusy, holder
 }
 
-// claimGPU checks that no box but except holds the GPU, so only one GPU box
-// runs at a time. Throwaway GPU boxes that are done are deleted on the way,
+// claimGPU checks that fewer than mode.GPUBoxes boxes, not counting except,
+// hold the GPU. Throwaway GPU boxes that are done are then deleted,
 // since they hold 8GiB of the project's memory and would block the next one:
 // stopped ones the tray marked (reclaimable) or that are past startup, and
 // running ones past startup that run no job and whose job didn't end under
-// jobrun.PullGrace ago. Otherwise a running, paused or
-// starting GPU box makes it return errGPUBusy. A throwaway a person extended
+// jobrun.PullGrace ago. Any other running, paused or
+// starting GPU box holds the GPU. A throwaway a person extended
 // (mode.Held) isn't deleted.
 func (a *App) claimGPU(ctx context.Context, insts []instance, except string) error {
+	var holders, done []string
 	for _, in := range insts {
 		if in.Name == except || !mode.IsGPU(in.Config) {
 			continue
 		}
 		switch state, holder := a.inspectGPUBox(ctx, in); state {
 		case gpuBoxReclaimable:
-			a.removeQuietly(ctx, in.Name)
+			done = append(done, in.Name)
 		case gpuBoxBusy:
-			return &errGPUBusy{holder: holder}
+			holders = append(holders, holder)
 		}
+	}
+	if len(holders) >= mode.GPUBoxes {
+		return &errGPUBusy{holder: strings.Join(holders, "; ")}
+	}
+	for _, name := range done {
+		a.removeQuietly(ctx, name)
 	}
 	return nil
 }
 
 // confirmGPU closes the race between two launches that both passed
-// claimGPU: once GPU box name exists, if another GPU box is running or
+// claimGPU: once GPU box name exists, if mode.GPUBoxes others are running or
 // paused, name is deleted and the caller backs off with errGPUBusy. Both may
-// back off, but the GPU never has two boxes.
+// back off, but the GPU never has more than mode.GPUBoxes boxes.
 func (a *App) confirmGPU(ctx context.Context, name string, sz mode.Size) error {
 	if !sz.GPU {
 		return nil
@@ -571,15 +578,19 @@ func (a *App) confirmGPU(ctx context.Context, name string, sz mode.Size) error {
 	if find(insts, name) == nil { // another run took ours for dead
 		return &errGPUBusy{holder: "a box that replaced " + name}
 	}
+	var others []string
 	for _, in := range insts {
 		if in.Name == name || !mode.IsGPU(in.Config) {
 			continue
 		}
 		// A stopped box still being created counts: it is about to run.
 		if in.Status != "Stopped" || a.beingCreated(in) {
-			a.removeQuietly(ctx, name)
-			return &errGPUBusy{holder: "box " + in.Name}
+			others = append(others, "box "+in.Name)
 		}
+	}
+	if len(others) >= mode.GPUBoxes {
+		a.removeQuietly(ctx, name)
+		return &errGPUBusy{holder: strings.Join(others, "; ")}
 	}
 	return nil
 }

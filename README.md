@@ -158,7 +158,7 @@ runs inside a WSL2 distro. This repository provides three pieces of glue:
 | small | 2 | 2 GiB | 18 GiB |
 | medium (default) | 4 | 4 GiB | 30 GiB |
 | large | 8 | 8 GiB | 40 GiB |
-| gpu (PC's RTX 3070, one at a time) | 6 | 8 GiB | 40 GiB |
+| gpu (PC's RTX 3070, shared by up to two) | 6 | 8 GiB | 40 GiB |
 
 **Box lifetime.** A repo keeps its box for 2 hours after its last job so the next run starts warm.
 After 3 idle minutes, the host stops the box and restarts it on the next run with checkout and

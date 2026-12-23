@@ -53,8 +53,8 @@ to sit and wait. So it can hand the run to a queue and keep working.
   - Only the first such job in line holds the room. The next one holds it once that one starts.
   - A job moved to the front of the line still goes ahead of it.
   - A job whose box is already there (the repo's own box) takes no new room, so it still starts.
-  - A job that more room wouldn't start doesn't hold any: every job in My PC, a GPU job while another
-    box has the GPU, a job in the 30 seconds after Incus refused its launch, and a job too big for
+  - A job that more room wouldn't start doesn't hold any: every job in My PC, a GPU job while two
+    boxes have the GPU, a job in the 30 seconds after Incus refused its launch, and a job too big for
     the mode's caps next to the boxes that don't end by themselves (services and held boxes).
   - The cost is idle room until enough boxes end: when CPUs are what is short, up to 3 for a medium,
     5 for a GPU job and 7 for a large.
@@ -107,7 +107,7 @@ laptop and agent reaches.
   Incus refused for room. If that job has no box when `boxd` is upgraded, it is reported `lost`
   though it never ran.
 - **Scheduling.** Each poll (3s), `boxd` works out what each job waits for: My PC, the GPU
-  (`gpu-busy`, only while another box has it), or room for its size (`full`, for a GPU job too). A job on the repo's existing box needs no room, running or stopped (`boxd`
+  (`gpu-busy`, only while two boxes have it), or room for its size (`full`, for a GPU job too). A job on the repo's existing box needs no room, running or stopped (`boxd`
   starts a stopped one). `boxd` starts at most one job at a time; the caps are read again on the
   next poll.
 - **Starting.** `boxd` starts a queued job by doing what `box run` does. It launches the box if

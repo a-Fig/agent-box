@@ -118,7 +118,7 @@ var sizeArg = map[string]any{"type": "string", "enum": sizeEnum(),
 
 // gpuArg is the gpu property of box_run.
 var gpuArg = map[string]any{"type": "boolean",
-	"description": "Shorthand for size: gpu (CUDA/PyTorch, or heavy WebGL). WebGL needs Chromium flags --use-gl=angle --use-angle=gl-egl --ignore-gpu-blocklist, and host pinned to the PC: a cloud GPU draws it on the CPU. Always uses a throwaway, one GPU box at a time; while busy, runs with push queue and others exit 75. Exits 75 on hosts without a GPU or in My PC mode (which stops GPU boxes)."}
+	"description": "Shorthand for size: gpu (CUDA/PyTorch, or heavy WebGL). WebGL needs Chromium flags --use-gl=angle --use-angle=gl-egl --ignore-gpu-blocklist, and host pinned to the PC: a cloud GPU draws it on the CPU. Always uses a throwaway. Two GPU boxes at a time share the card's speed and 8 GB; while both are busy, runs with push queue and others exit 75. Exits 75 on hosts without a GPU or in My PC mode (which stops GPU boxes)."}
 
 func sizeEnum() []string {
 	var n []string
@@ -136,7 +136,7 @@ var jobOutput = obj(map[string]any{
 	"state":    str("done (exitCode is the command's), running, queued (waiting in a host's queue), paused (exitCode 75; may resume), refused (exitCode 75; nothing started), died (ended without an exit code), or empty on error."),
 	"push":     map[string]any{"type": "boolean", "description": "For box_run in state running or queued: true if the result will arrive as a turn in your thread."},
 	"position": map[string]any{"type": "integer", "description": "In state queued: 1-based position in line."},
-	"why":      str("In state queued: wait reason: full (no room), gpu-busy (another box holds the GPU), or mypc."),
+	"why":      str("In state queued: wait reason: full (no room), gpu-busy (other boxes hold the GPU), or mypc."),
 	"capacity": obj(map[string]any{
 		"limits":      map[string]any{"type": "array", "items": str("Limiting resource, queue (next room is reserved for a waiting job), or unknown.")},
 		"smallerSize": str("Smaller size that appears to fit on the selected host now."),
