@@ -62,7 +62,9 @@ Several limits stack, so one mistake doesn't become a bill:
   Enterprise plans only, and reports only whole days or hours.
 - **`warnAt`** (default 0.75): the fraction of the cap at which `box status` shows "warning".
 - **`maxConcurrent`** (default 4): most runs at once; more get `409 busy` and go elsewhere.
-- **`maxTimeoutSec`** (default 3600): the longest run allowed; asking for more is refused.
+- **`maxTimeoutSec`** (default 3600): the longest run allowed, and the limit of a run
+  that sets none. `box` sends a run with a longer `--timeout` to another host or its queue; one
+  pinned here with `--host` is refused.
 - **`priority: -2`**: `box setup modal` adds the runner below owned hosts (priority 0) and an
   overflow host's default (-1), so cloud runs happen only when no owned host can start them. An
   entry an older `box setup modal` wrote at `-1` ties with an overflow host, which wins the tie.
