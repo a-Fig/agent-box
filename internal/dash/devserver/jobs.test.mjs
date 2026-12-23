@@ -53,7 +53,7 @@ test("a box's event leaves the finished jobs in place, and a job that ends joins
     window.changes = 0;
     const group = [...document.querySelectorAll(".content section")].at(-1);
     window.group = group;
-    new MutationObserver((l) => l.forEach((r) => [...r.addedNodes, ...r.removedNodes].forEach((n) => (window.changes += n === group || group.contains(n) ? 1 : 0)))).observe(document.querySelector(".content"), { childList: true, subtree: true });
+    new MutationObserver((l) => l.forEach((r) => [...r.addedNodes, ...r.removedNodes].forEach((n) => (window.changes += n.nodeType === 1 && (n === group || group.contains(n)) ? 1 : 0)))).observe(document.querySelector(".content"), { childList: true, subtree: true });
   });
   await event(page, "box", { ...state.boxes[0], cpuPct: 42 });
   assert.equal(await page.evaluate(() => window.changes), 0, "the finished section was taken out or redrawn");
@@ -65,6 +65,20 @@ test("a box's event leaves the finished jobs in place, and a job that ends joins
   assert.equal(await rows.count(), count + 1);
   assert.equal(await finished(page).locator(`[data-key="job-${job.key}"]`).getByText("exit 3").count(), 1);
   assert.equal(await section(page, "Running").locator("a.row").count(), running - 1);
+});
+
+test("the tooltip of a finished job stays by its badge when a job starts above it", async (t) => {
+  const { page, state } = await jobsPage(t);
+  const badge = finished(page).locator("a.row [data-tip]").first();
+  const gap = async () => (await badge.boundingBox()).y - (await page.locator(".tip").boundingBox()).y;
+  await page.keyboard.press("Tab");
+  await finished(page).locator("a.row").first().focus();
+  await page.locator(".tip").waitFor();
+  const top = (await badge.boundingBox()).y, before = await gap();
+  const job = state.jobs.find((j) => j.state === "running");
+  await event(page, "job", { ...job, key: job.key + "-new", id: job.id + "-new" });
+  assert.notEqual((await badge.boundingBox()).y, top, "the list didn't move");
+  assert.equal(await gap(), before);
 });
 
 test("a search that matches nothing empties the list, and clearing it brings the jobs back", async (t) => {
