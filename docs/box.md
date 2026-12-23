@@ -247,8 +247,9 @@ baking a single pinned build into `agent-base`. The Android SDK is likewise fetc
   `box cancel` stops the job's process session and records exit `130` if no exit was written.
 - **Pulling files (`box pull <job|box> <remote-path> <local-dir>`).** Copies into `<local-dir>/<name>`
   without overwriting existing files and drops symlinks. Relative paths start at the checkout;
-  absolute paths start with `/` (in Git Bash, set `MSYS_NO_PATHCONV=1`). Pulling by job ID fails if a
-  later job replaced the checkout; pull promptly or run with `--fresh`.
+  absolute paths start with `/` (in Git Bash, set `MSYS_NO_PATHCONV=1`). Once the box is
+  gone or a later job replaced the checkout, a pull by job ID gets `boxd`'s copy instead: the
+  [saved output](#throwaway-boxes) or the `--keep` paths.
 - **Longer retention (`--keep`).** Repeatable (`keep` in MCP; Incus hosts only, #258). Paths inside
   the checkout are tarred at job end into `/work/.box/<job>.files.tgz` (max 64 MiB compressed; older
   archives >10m are cleaned first), copied by `boxd` to `/var/lib/agent-box/logs`, and kept for 7 days

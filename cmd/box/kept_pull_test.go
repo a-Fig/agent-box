@@ -79,6 +79,10 @@ func TestPullFallsBackToKeptFiles(t *testing.T) {
 	if _, err := os.Lstat(filepath.Join(dest, "link")); err == nil {
 		t.Error("a link was kept")
 	}
+	// Pulled again, it says what is in the way, not that the box is gone.
+	if _, err := a.Pull(context.Background(), job, "dist", local); err == nil || !strings.Contains(err.Error(), dest+" already exists") || strings.Contains(err.Error(), "Instance not found") {
+		t.Errorf("pull onto an existing copy: %v", err)
+	}
 	// A path boxd didn't keep fails with the box's error and what was kept.
 	_, err = a.Pull(context.Background(), job, "coverage.out", local)
 	if err == nil || !strings.Contains(err.Error(), "Instance not found") || !strings.Contains(err.Error(), "kept files holds only dist, out") {

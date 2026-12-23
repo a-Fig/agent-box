@@ -117,7 +117,8 @@ show the job running there now, with its log's last lines, or how long the box h
 the jobs it ran before, each linked to its page (#184, 2026-11-25).
 
 **Jobs**: running and finished, filterable by repo, agent, kind, machine and result. Each shows its
-whole log while the box still exists, and the kept tail after. While its box runs, a job's page
+whole log, from the box or, once that is gone, from the copy `boxd` keeps for 7 days, and only its
+last 2KiB after that. While its box runs, a job's page
 can also browse its checkout and download a file of it, as `box pull` does (#461): folded until
 **Browse files**, a folder at a time, and refused once a later job replaced the checkout. Not on
 Cloudflare, which doesn't carry the box's files.
@@ -405,8 +406,8 @@ strings matching `box`'s own secret-name rule, `KEY=value` pairs whose name matc
 high-entropy strings of 32 characters or more. A job's kept tail is its last 2KiB, kept 30 days,
 then dropped from the event.
 
-Logs themselves aren't kept: a box's logs go when the box goes, since boxes are compute, never
-storage.
+Whole logs are kept too, apart from the history and unmasked: `boxd` copies each off its box when
+the job ends, and the job's page and `box job` read the copy (the `log` endpoint, below).
 
 ### Watching Incus
 
@@ -462,8 +463,8 @@ JSON over HTTPS, on the same origin as the page.
 - **A job's box** is the box of its name made no later than 10 minutes after the job started
   (`createdAt <= startedAt + 10m`, `dash.JobBoxGrace`): `box run --new` makes the job's ID and
   start before it launches the box, so a throwaway's `createdAt` is a few seconds after its job's
-  `startedAt`. A box of the name made later is a reuse of the name, not the job's: its log is gone,
-  and the page shows the kept `tail`.
+  `startedAt`. A box of the name made later is a reuse of the name, not the job's: the page
+  shows the log `boxd` kept, or the `tail` without one.
 - **A box's jobs** are the ones whose `boxUid` is its `uid` (`dash.Job.RanOn`). boxd records the
   `uid` (Incus's `volatile.uuid`, else `createdAt` to the nanosecond) with a job when it first finds
   the job's files on a box, so no clock decides it. A time rule can't be right both ways: one loose
@@ -572,12 +573,12 @@ controller, which counts the minute from when it queued the control, is the one 
   which the active enforcer writes when it starts enforcing. `since` is when boxd first saw that build
   run: its own start, or when the tray's key took its value. The host's page shows both, with a
   note when they differ: on 2026-11-25 the PC twice ran a boxd hours older than the repo, and nothing
-  showed it. Both update hourly to the latest stable release, so the note says which one updates
+  showed it. Both update hourly from the host's channel, so the note says which one updates
   ("tray updates at its hourly check"), and it turns to a warning only when the two have differed
   for over 2 hours. Which one is behind is decided by release tag, as the updaters decide
   (`update.After`): a nightly of v0.3.0 is behind v0.3.0 on the same commit. A dev build never
-  updates itself, nothing updates to a nightly, and a stopped tray checks for nothing; the note says
-  so instead (2026-11-25).
+  updates itself, only the nightly channel installs a nightly, updates can be off, and a stopped tray
+  checks for nothing; the note says so instead of warning.
   `trayLastSeen` is the active enforcer's heartbeat, and `enforcer` says which one wrote it; `""` is a
   key never written, or one holding a value boxtray doesn't write.
 - **`Box`:** `{name, machine, size, gpu, state, throwaway, repo, createdAt, uid, expiresAt, memUsed,

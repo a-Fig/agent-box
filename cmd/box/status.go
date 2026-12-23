@@ -64,8 +64,10 @@ type RepoBox struct {
 	Name    string    `json:"name"`
 	Size    string    `json:"size"`
 	Status  string    `json:"status"`
-	Expires string    `json:"expires,omitempty"`
+	Expires string    `json:"expires,omitempty"` // left out while a job protects the box
 	Running []JobInfo `json:"running"`
+
+	protected bool // a job holds it (mode.ProtectedDeadline)
 }
 
 // hostProbeOpts tunes how probeHostStatus reads one Incus host. Legacy Status
@@ -282,6 +284,9 @@ func (a *App) probeHostStatus(ctx context.Context, opts hostProbeOpts) hostStatu
 
 	if repoBox != nil {
 		s.RepoBox = &RepoBox{Name: repoBox.Name, Size: mode.SizeOf(repoBox.Config).Name, Status: repoBox.Status, Expires: repoBox.Config[expiresKey], Running: []JobInfo{}}
+		if mode.ProtectedDeadline(s.RepoBox.Expires) {
+			s.RepoBox.Expires, s.RepoBox.protected = "", true // the year 9999: a job holds the box, and boxd sets its expiry after
+		}
 		if repoJobsErr != nil {
 			a.warn(fmt.Sprintf("box: listing jobs in %s: %v", repoBox.Name, repoJobsErr))
 		}
@@ -682,7 +687,13 @@ func writeStatus(w io.Writer, s StatusReport) {
 	fmt.Fprintf(w, "gpu: %s\n", s.GPU)
 	switch {
 	case s.RepoBox != nil:
-		fmt.Fprintf(w, "repo box: %s, %s, %s, expires %s\n", s.RepoBox.Name, s.RepoBox.Size, s.RepoBox.Status, s.RepoBox.Expires)
+		expires := "expires " + s.RepoBox.Expires
+		if s.RepoBox.protected {
+			expires = "job protected" // as box ls says it
+		} else if s.RepoBox.Expires == "" {
+			expires = "no expiry"
+		}
+		fmt.Fprintf(w, "repo box: %s, %s, %s, %s\n", s.RepoBox.Name, s.RepoBox.Size, s.RepoBox.Status, expires)
 		for _, j := range s.RepoBox.Running {
 			fmt.Fprintf(w, "  %s %s since %s\n", j.Job, j.State, j.Started.Format("2006-01-02 15:04:05Z"))
 		}
