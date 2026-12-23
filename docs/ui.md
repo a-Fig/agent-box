@@ -572,12 +572,12 @@ controller, which counts the minute from when it queued the control, is the one 
   which the active enforcer writes when it starts enforcing. `since` is when boxd first saw that build
   run: its own start, or when the tray's key took its value. The host's page shows both, with a
   note when they differ: on 2026-11-25 the PC twice ran a boxd hours older than the repo, and nothing
-  showed it. Both update hourly to the latest stable release, so the note says which one updates
+  showed it. Both update hourly from the host's channel, so the note says which one updates
   ("tray updates at its hourly check"), and it turns to a warning only when the two have differed
   for over 2 hours. Which one is behind is decided by release tag, as the updaters decide
   (`update.After`): a nightly of v0.3.0 is behind v0.3.0 on the same commit. A dev build never
-  updates itself, nothing updates to a nightly, and a stopped tray checks for nothing; the note says
-  so instead (2026-11-25).
+  updates itself, only the nightly channel installs a nightly, updates can be off, and a stopped tray
+  checks for nothing; the note says so instead of warning.
   `trayLastSeen` is the active enforcer's heartbeat, and `enforcer` says which one wrote it; `""` is a
   key never written, or one holding a value boxtray doesn't write.
 - **`Box`:** `{name, machine, size, gpu, state, throwaway, repo, createdAt, uid, expiresAt, memUsed,
