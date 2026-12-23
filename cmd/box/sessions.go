@@ -34,7 +34,7 @@ const (
 )
 
 const sessionsUsage = `usage:
-  box sessions up [--size small] [--machine-size small] [--disk 20GiB] [--no-github]
+  box sessions up [--size mini] [--machine-size small] [--disk 20GiB] [--no-github]
                                             set up cloud sessions, or update them (which interrupts running threads):
                                             a small always-on box with T3 Code, and a machine per checkout that runs
                                             only while it is used
@@ -58,7 +58,7 @@ func runSessions(ctx context.Context, a *App, args []string, stdin io.Reader) in
 	switch args[0] {
 	case "up":
 		var o sessionsUpOpts
-		fs.StringVar(&o.Size, "size", "small", "size of the box T3 Code and the agents run in")
+		fs.StringVar(&o.Size, "size", "mini", "size of the box T3 Code and the agents run in")
 		fs.StringVar(&o.MachineSize, "machine-size", "small", "size of each checkout's machine")
 		fs.StringVar(&o.Disk, "disk", "", "size of the volume with the repos and threads (20GiB when new)")
 		fs.BoolVar(&o.NoGitHub, "no-github", false, "don't sign sessions in to GitHub as you")

@@ -892,7 +892,11 @@ func (a *App) launch(ctx context.Context, name string, ttl time.Duration, throwa
 		}
 		if rerr != nil && !isGone(rerr) {
 			a.warn(fmt.Sprintf("box: warning: removing %s: %v", gone.Name, rerr))
-			break // it would be listed again
+			if errors.Is(rerr, context.DeadlineExceeded) {
+				break // boxd may still be deleting it, so don't take a second box for this launch
+			}
+			rejected[gone.Name] = true // the next may not need boxd, which a cloud session can't reach
+			continue
 		}
 		if gone.Config[throwawayKey] == "true" {
 			fmt.Fprintf(a.Err, "box: deleted %s, kept after its job, to make room\n", gone.Name)

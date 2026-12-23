@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -394,5 +395,65 @@ func TestLaunchTriesAnotherPooledBoxAfterEvictionConflict(t *testing.T) {
 	}
 	if len(tried) != 2 || !strings.Contains(f.names(), first) || strings.Contains(f.names(), second) {
 		t.Fatalf("evictions = %v, boxes = %s", tried, f.names())
+	}
+}
+
+func TestLaunchTakesAnIdleBoxWhenBoxdCantBeAskedForAThrowaway(t *testing.T) {
+	const pooled, idle = "widget-0001", "s-widget-123456"
+	f := &fakePC{t: t, remotes: testRemotes, refuse: memoryRefusal, kept: map[string]bool{pooled: true}}
+	a, out := testApp(f)
+	sz := mustSize(t, "small")
+	f.insts = []instance{
+		{Name: pooled, Status: "Running", Config: map[string]string{
+			jobrun.ThrowawayKey:     "true",
+			jobrun.ThrowawayRepoKey: "pool",
+			jobrun.ExpiresKey:       a.Now().Add(20 * time.Minute).Format(time.RFC3339),
+			mode.SizeKey:            sz.Name,
+		}},
+		{Name: idle, Status: "Stopped", Config: map[string]string{
+			jobrun.ThrowawayStopKey: jobrun.ThrowawayStopped,
+			jobrun.ExpiresKey:       a.Now().Add(20 * time.Minute).Format(time.RFC3339),
+			mode.SizeKey:            sz.Name,
+		}},
+	}
+	a.HTTP = func(*http.Request) (*http.Response, error) { return nil, errors.New("connection refused") }
+	a.R = lookupRunner(func(ctx context.Context, cmd Cmd) (Result, error) {
+		if slices.Contains(cmd.Args, "delete") {
+			f.refuse = "" // there is room once one of them is gone
+		}
+		return f.Run(ctx, cmd)
+	})
+	if err := a.launch(context.Background(), "new-1", time.Hour, true, sz); err != nil {
+		t.Fatalf("launch: %v\n%s", err, out)
+	}
+	if got := f.names(); !strings.Contains(got, pooled) || strings.Contains(got, idle) {
+		t.Fatalf("boxes = %s", got)
+	}
+}
+
+func TestLaunchTakesNoSecondBoxWhenAnEvictionTimesOut(t *testing.T) {
+	const pooled, idle = "widget-0001", "s-widget-123456"
+	f := &fakePC{t: t, remotes: testRemotes, refuse: memoryRefusal, kept: map[string]bool{pooled: true}}
+	a, _ := testApp(f)
+	sz := mustSize(t, "small")
+	f.insts = []instance{
+		{Name: pooled, Status: "Running", Config: map[string]string{
+			jobrun.ThrowawayKey:     "true",
+			jobrun.ThrowawayRepoKey: "pool",
+			jobrun.ExpiresKey:       a.Now().Add(20 * time.Minute).Format(time.RFC3339),
+			mode.SizeKey:            sz.Name,
+		}},
+		{Name: idle, Status: "Stopped", Config: map[string]string{
+			jobrun.ThrowawayStopKey: jobrun.ThrowawayStopped,
+			jobrun.ExpiresKey:       a.Now().Add(20 * time.Minute).Format(time.RFC3339),
+			mode.SizeKey:            sz.Name,
+		}},
+	}
+	a.HTTP = func(*http.Request) (*http.Response, error) { return nil, context.DeadlineExceeded }
+	if err := a.launch(context.Background(), "new-1", time.Hour, true, sz); !isNoRoom(err) {
+		t.Fatalf("launch: %v, want no room", err)
+	}
+	if got := f.names(); !strings.Contains(got, idle) {
+		t.Fatalf("boxes = %s, want %s left alone", got, idle)
 	}
 }
