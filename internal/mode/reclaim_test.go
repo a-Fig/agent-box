@@ -166,7 +166,7 @@ func TestUpkeepRunsAfterPausesStopsAndThaws(t *testing.T) {
 	m.SetChosen(Full)
 	rtick(m, 2*time.Second)
 	equal(t, only(f.take(), "resume ", "project limits.memory", "swap"),
-		[]string{"resume a", "project limits.memory=24GiB", "swap"})
+		[]string{"resume a", "project limits.memory=32GiB", "swap"})
 }
 
 func TestMyPCReclaimsFrozenBoxesInParallelNotGPUOnes(t *testing.T) {
