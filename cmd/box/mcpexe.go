@@ -6,7 +6,8 @@ package main
 // tools/list and tools/call to the box.exe on disk (`box mcp-call`) once that isn't the one it
 // runs, so a release reaches every session at its next call. Until then, or if that box.exe can't
 // be run, it answers in process: a second process held about 60 MB for as long as a call waited on
-// its job, up to 10 minutes (2026-12-22).
+// its job, up to 10 minutes (2026-12-22). box_run always gets a process of its own: a client that
+// kills its server mid-call leaves that one to hand the job to a watcher, or to clean up.
 
 import (
 	"bufio"
@@ -152,7 +153,8 @@ func callExe(ctx context.Context, exe string, req mcpCall, notify func(jobNotice
 }
 
 // mcpCaller is how serveMCP answers tools/list and tools/call: through the box.exe on disk when
-// exe is set and has changed since the server started, else, or when that can't start, in process.
+// exe is set and has changed since the server started, or for box_run, else, or when that can't
+// start, in process.
 func mcpCaller(a *App, exe string) func(ctx context.Context, req mcpCall, notify func(jobNotice)) map[string]any {
 	local := callInProcess(a)
 	if exe == "" {
@@ -160,7 +162,9 @@ func mcpCaller(a *App, exe string) func(ctx context.Context, req mcpCall, notify
 	}
 	started := fileStamp(exe)
 	return func(ctx context.Context, req mcpCall, notify func(jobNotice)) map[string]any {
-		if fileStamp(exe) == started {
+		var p struct{ Name string }
+		json.Unmarshal(req.Params, &p)
+		if p.Name != "box_run" && fileStamp(exe) == started {
 			return local(ctx, req, notify)
 		}
 		res, err := callExe(ctx, exe, req, notify)

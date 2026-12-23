@@ -263,7 +263,9 @@ func execIn(path string, command []string) incusFunc {
 				mu.Lock()
 				defer mu.Unlock()
 				if derr != nil {
-					err = derr
+					if err == nil { // the others then fail with the cancel
+						err = errors.New(strings.ReplaceAll(derr.Error(), op.Metadata.FDs[fd], "..."))
+					}
 					cancel()
 					return
 				}
@@ -313,7 +315,9 @@ func execIn(path string, command []string) incusFunc {
 	}
 }
 
-// copyStream copies one of a command's streams until its end, which Incus marks with a text message.
+// copyStream copies one of a command's streams until its end, which Incus marks with a text
+// message. When w takes no more (box job | head), it closes the stream, as the incus command does:
+// left open and unread, it would hold the command up.
 func copyStream(ctx context.Context, w io.Writer, conn *websocket.Conn) {
 	for {
 		kind, r, err := conn.Reader(ctx)
@@ -321,6 +325,7 @@ func copyStream(ctx context.Context, w io.Writer, conn *websocket.Conn) {
 			return
 		}
 		if _, err := io.Copy(w, r); err != nil {
+			conn.CloseNow()
 			return
 		}
 	}
@@ -441,6 +446,9 @@ func (r *incusRunner) host(ctx context.Context, project, remote string) *incusHo
 	if addr == "" && len(m.Addrs) == 1 {
 		addr = m.Addrs[0]
 	}
+	if _, err := os.Stat(filepath.Join(r.conf, "clientcerts", remote+".crt")); err == nil {
+		return nil // a certificate for this remote alone
+	}
 	cert, err := tls.LoadX509KeyPair(filepath.Join(r.conf, "client.crt"), filepath.Join(r.conf, "client.key"))
 	if err != nil || len(m.Addrs) > 1 || !strings.HasPrefix(addr, "https://") ||
 		m.Protocol != "incus" || m.AuthType != "tls" || m.Public {
@@ -467,7 +475,7 @@ func (r *incusRunner) host(ctx context.Context, project, remote string) *incusHo
 		DialContext:         (&net.Dialer{Timeout: 10 * time.Second}).DialContext,
 		TLSClientConfig:     conf,
 		TLSHandshakeTimeout: 10 * time.Second,
-		IdleConnTimeout:     90 * time.Second,
+		IdleConnTimeout:     20 * time.Second, // Incus closes one idle for 30, and a POST sent then fails
 		MaxIdleConnsPerHost: 4,
 	}}}
 	if r.hosts != nil {

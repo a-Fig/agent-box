@@ -31,6 +31,7 @@ type fakeIncusAPI struct {
 	config  map[string]string
 	etag    int
 	racing  bool // another write lands between the read and the write
+	refuse  bool // the stdout stream
 	conns   map[string]*websocket.Conn
 	joined  chan struct{} // closed once the four websockets are up
 	script  string
@@ -91,6 +92,8 @@ func (f *fakeIncusAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		f.mu.Unlock()
 		f.answer(w, 202, map[string]any{"id": "op1", "metadata": map[string]any{
 			"fds": map[string]string{"0": "s0", "1": "s1", "2": "s2", "control": "sc"}}}, "")
+	case p == "/1.0/operations/op1/websocket" && r.URL.Query().Get("secret") == "s1" && f.refuse:
+		w.WriteHeader(403)
 	case p == "/1.0/operations/op1/websocket":
 		c, err := websocket.Accept(w, r, nil)
 		if err != nil {
@@ -119,6 +122,12 @@ func (f *fakeIncusAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			conns["s1"].Write(ctx, websocket.MessageBinary, bytes.Repeat([]byte("x"), 200<<10))
 			conns["s2"].Write(ctx, websocket.MessageBinary, []byte("err\n"))
 			op["metadata"] = map[string]any{"return": 7}
+		case "flood": // more than the connection buffers
+			for range 64 {
+				if conns["s1"].Write(ctx, websocket.MessageBinary, make([]byte, 1<<20)) != nil {
+					break
+				}
+			}
 		case "nocommand":
 			op["metadata"], op["err"] = map[string]any{"return": 127}, "Command not found"
 		case "hang":
@@ -176,11 +185,12 @@ func apiRunner(t *testing.T) (*incusRunner, *fakeIncusAPI, *cliRunner) {
 	}
 	put("client.crt", "CERTIFICATE", der)
 	put("client.key", "PRIVATE KEY", kb)
+	put("clientcerts/own.crt", "CERTIFICATE", der)
 	put("servercerts/pc.crt", "CERTIFICATE", srv.Certificate().Raw)
 	put("servercerts/other.crt", "CERTIFICATE", der)
 	os.WriteFile(filepath.Join(conf, "config.yml"), []byte("remotes: {}"), 0o600)
 	tlsRemote := fmt.Sprintf(`{"Addrs":[%q],"AuthType":"tls","Protocol":"incus"}`, srv.URL)
-	cli := &cliRunner{remotes: fmt.Sprintf(`{"pc":%s,"other":%s,"images":{"Addrs":["https://images.example"],"Protocol":"simplestreams","Public":true}}`, tlsRemote, tlsRemote)}
+	cli := &cliRunner{remotes: fmt.Sprintf(`{"pc":%s,"other":%s,"own":%s,"images":{"Addrs":["https://images.example"],"Protocol":"simplestreams","Public":true}}`, tlsRemote, tlsRemote, tlsRemote)}
 	return &incusRunner{next: cli, conf: conf, cache: filepath.Join(conf, "kept.json")}, f, cli
 }
 
@@ -223,6 +233,17 @@ func TestIncusRunnerAnswersAsTheCommand(t *testing.T) {
 	if res, _ := r.Run(context.Background(), incusArgs("config", "set", "pc:b1", "k=v")); res.Code != 1 || !strings.Contains(res.Stderr, "ETag doesn't match") {
 		t.Errorf("a lost write race: %+v", res)
 	}
+	c := incusArgs("exec", "pc:b1", "--", "flood")
+	c.Stdout = writerFunc(func([]byte) (int, error) { return 0, io.ErrClosedPipe })
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	if res, err := r.Run(ctx, c); err != nil || res.Code != 0 {
+		t.Errorf("a reader that went away: %+v, %v", res, err)
+	}
+	f.refuse = true
+	if res, _ := r.Run(ctx, incusArgs("exec", "pc:b1", "--", "true")); res.Code != 1 || !strings.Contains(res.Stderr, "403") || strings.Contains(res.Stderr, "=s1") {
+		t.Errorf("a refused stream: %+v", res)
+	}
 	if len(cli.calls) != 1 {
 		t.Errorf("the incus command ran %q, want the remote list alone", cli.calls)
 	}
@@ -238,6 +259,7 @@ func TestIncusRunnerLeavesTheRestToTheCommand(t *testing.T) {
 		{"file", "pull", "pc:b1/work/link", "-"},
 		{"config", "get", "images:b1", "k"},
 		{"config", "get", "nowhere:b1", "k"},
+		{"config", "get", "own:b1", "k"},
 	} {
 		if res, err := r.Run(context.Background(), incusArgs(args...)); err != nil || res.Stdout != "from the cli" {
 			t.Errorf("%v: %+v, %v", args, res, err)
