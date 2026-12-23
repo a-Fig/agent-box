@@ -1103,8 +1103,7 @@ func TestCloudInlineFollowAndLookupPaging(t *testing.T) {
 	}
 }
 
-// The command and report command a cloud job is sent with, run as the Modal runner runs them, give
-// a failing go test its digest.
+// A report over the runner's cap arrives cut short, and still gives a digest of what came.
 func TestCloudDigestOfACutReport(t *testing.T) {
 	r := "#box-digest go\n" + `{"Action":"fail","Package":"p","Test":"TestA"}` + "\n"
 	for i := range 5000 {
@@ -1121,6 +1120,8 @@ func TestCloudDigestOfACutReport(t *testing.T) {
 	}
 }
 
+// The command and report command a cloud job is sent with, run as the Modal runner runs them, give
+// a failing go test its digest.
 func TestCloudCommandLeavesADigest(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("the runner is Linux")
