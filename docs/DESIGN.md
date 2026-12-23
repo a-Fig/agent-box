@@ -242,8 +242,11 @@ The PC has 32 GB (Tyler, 2026-11-24: in Full, leave Windows about 6 GB). `.wslco
 ### 3. Provisioning (`provision/`)
 `bootstrap-ssh.ps1`, `install-pc.ps1` (WSL, distro import, `wsl --update`, `.wslconfig` with installed RAM minus 6 GB / 24GB swap / `autoMemoryReclaim=gradual` / `vmIdleTimeout=-1`, the scheduled task, the tray at logon), `setup-host.sh` (the same on the PC's distro and a Linux server: kernel check, Incus + UI, preseed, project/profile/volume, opt-in Tailscale and certs, image, the client's `incus remote add` line).
 
+### 4. Cloud sessions (`box sessions`)
+T3 Code and its agents in a small service box, with a box per checkout for the commands they run, started by the first command and stopped a minute after the last ([sessions.md](sessions.md)). It is all in `cmd/box` and the sessions box's own setup: boxd and the tray see a service box and boxes with an expiry, and treat them as such.
+
 ## Deferred
-Wake-on-LAN via homeserver (`wakeonlan`), automatic sleep, VMs (needs `/dev/kvm` in WSL), egress allowlists (see pixels), and running whole agent sessions remotely (look at Coder or coi then).
+Wake-on-LAN via homeserver (`wakeonlan`), automatic sleep, VMs (needs `/dev/kvm` in WSL), and egress allowlists (see pixels).
 
 ## References
 code-on-incus (local only; profile and egress ideas), pixels (remote Incus backend, checkpoints, egress allowlists), Containarium and Coder (heavier control planes; not adopted). Incus docs: projects (limits are allocation caps; `restricted.*` keys), instance options (`limits.cpu` and `limits.memory` update live).

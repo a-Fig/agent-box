@@ -125,6 +125,8 @@ type App struct {
 	// Fresh, when set, makes the App each call box mcp answers in process runs on, so a call sees
 	// hosts.json and T3 as they are now, not as they were when the server started.
 	Fresh func() *App
+	// createOnly makes a launch leave the box stopped (sessions_shell.go).
+	createOnly bool
 	// remotes, when set, keeps the Incus remotes this process has read (app.go). Host clones share it.
 	remotes *remoteCache
 }
@@ -874,7 +876,11 @@ func (a *App) launch(ctx context.Context, name string, ttl time.Duration, throwa
 				if !a.stillIdle(ctx, gone, "") {
 					return errNotIdle
 				}
-				_, err := a.incusOK(context.WithoutCancel(ctx), "delete", a.target(gone.Name), "--force")
+				args := []string{"delete", a.target(gone.Name)}
+				if gone.Status != "Stopped" { // one started since then is in use, and Incus refuses
+					args = append(args, "--force")
+				}
+				_, err := a.incusOK(context.WithoutCancel(ctx), args...)
 				return err
 			})
 		}
@@ -944,7 +950,11 @@ func (a *App) launchOnce(ctx context.Context, name string, ttl time.Duration, th
 	}
 	// Unqualified, the image would be looked up on the local (laptop) remote.
 	flags, devices := jobrun.LaunchFlags(sz, a.Now().Add(ttl), throwaway, extra...)
-	args := append([]string{"launch", a.target(a.Image), a.target(name)}, flags...)
+	verb := "launch"
+	if a.createOnly {
+		verb = "create"
+	}
+	args := append([]string{verb, a.target(a.Image), a.target(name)}, flags...)
 	run := func() (Result, error) {
 		var stdin io.Reader
 		if devices != "" {
@@ -957,7 +967,7 @@ func (a *App) launchOnce(ctx context.Context, name string, ttl time.Duration, th
 		res, err = run()
 	}
 	if err == nil && res.Code != 0 {
-		err = fmt.Errorf("incus launch: %s", strings.TrimSpace(res.Stderr))
+		err = fmt.Errorf("incus %s: %s", verb, strings.TrimSpace(res.Stderr))
 	}
 	if err != nil {
 		if match := projectLimitRefusal.FindStringSubmatch(err.Error()); match != nil {
@@ -974,7 +984,7 @@ func (a *App) launchOnce(ctx context.Context, name string, ttl time.Duration, th
 					resource = "unknown"
 				}
 			}
-			return &errNoRoom{size: sz.Name, resource: resource, reason: firstLine(strings.TrimPrefix(err.Error(), "incus launch: "))}
+			return &errNoRoom{size: sz.Name, resource: resource, reason: firstLine(strings.TrimPrefix(err.Error(), "incus "+verb+": "))}
 		}
 	}
 	return err

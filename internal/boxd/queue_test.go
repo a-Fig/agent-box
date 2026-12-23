@@ -746,6 +746,30 @@ func TestQueueKeepsReplacedRepoBox(t *testing.T) {
 	}
 }
 
+// A cloud session's machine runs no jobs, so only its idle-stop mark says a queued job may have its
+// room (#675).
+func TestQueueTakesAStoppedSessionMachine(t *testing.T) {
+	for _, mark := range []string{"", jobrun.ThrowawayStopped} {
+		r := idleRepoRig(t, map[string]string{"user.agent-box.mode": "full", "limits.memory": "24GiB", "limits.instances": "2"})
+		r.f.set(func() {
+			in := inst("s-murmur-123456", "Stopped", "small", r.c.now())
+			in.Config["user.expires"] = r.c.now().Add(time.Hour).Format(time.RFC3339)
+			in.Config[jobrun.ThrowawayStopKey] = mark
+			r.f.ins[0] = in
+		})
+		r.c.add(3 * time.Second)
+		r.poll()
+		if code, rep, _ := r.enqueue(small("job", "quiet-otter"), "B"); code != 201 {
+			t.Fatalf("enqueue: %d %+v", code, rep)
+		}
+		r.c.add(3 * time.Second)
+		r.poll()
+		if took := len(r.f.cli) > 0 && r.f.cli[0] == "delete s-murmur-123456"; took != (mark != "") {
+			t.Fatalf("mark %q: cli %v", mark, r.f.cli)
+		}
+	}
+}
+
 // Idle repo boxes that together still wouldn't make room are all left (#187).
 func TestQueueLeavesIdleRepoBoxesThatCantMakeRoom(t *testing.T) {
 	// 8GiB of 10GiB held: deleting murmur frees 4GiB, short of a large box's 8GiB.

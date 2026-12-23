@@ -333,14 +333,16 @@ func (w *Watcher) poolExpiryConfig(ctx context.Context, in Instance, job string,
 // launch takes them. A repo box is a cache: deleting it costs the repo's next
 // run a fresh checkout and a cold build cache. Idle is what spareThrowaways
 // checks: running or stopped, no job running or being started there (boxBusy),
-// one ended in boxd's history on this very box (its UID: EndedHere), and an
-// expiry still the idle one set when its last job ended (idleTTL), not a
-// later job's 24h. Never a held one (mode.Held):
+// one ended in boxd's history on this very box (its UID: EndedHere) or a mark
+// that says it was stopped for idling (a cloud session's machine runs no jobs,
+// #675), and an expiry still the idle one set when its last job ended
+// (idleTTL), not a later job's 24h. Never a held one (mode.Held):
 // a person's extend, or box new --ttl. With w.mu held.
 func (w *Watcher) idleRepoBoxes(ins []Instance, now time.Time) []Instance {
 	var out []Instance
 	for _, in := range ins {
-		if in.Name != w.idleStopping && !w.boxBusy(in.Name, "") && idleRepo(in, now) && w.Hist != nil && w.Hist.EndedHere(in) {
+		if in.Name != w.idleStopping && !w.boxBusy(in.Name, "") && idleRepo(in, now) &&
+			(in.Status == "Stopped" && in.Config[jobrun.ThrowawayStopKey] == jobrun.ThrowawayStopped || w.Hist != nil && w.Hist.EndedHere(in)) {
 			out = append(out, in)
 		}
 	}
@@ -813,6 +815,9 @@ func (w *Watcher) stillIdle(ctx context.Context, in Instance) bool {
 			if in.Config[jobrun.ThrowawayKey] == "true" {
 				return keptThrowaway(current, w.Now())
 			}
+			if in.Config[jobrun.ThrowawayStopKey] == jobrun.ThrowawayStopped && current.Config[jobrun.ThrowawayStopKey] != jobrun.ThrowawayStopped {
+				return false // being started again
+			}
 			return idleRepo(current, w.Now())
 		}
 	}
@@ -841,7 +846,11 @@ func (w *Watcher) startQueued(it *queued, reuse bool, sz mode.Size, evict []Inst
 				if !w.stillIdle(ctx, in) {
 					return errNotIdle
 				}
-				_, err := w.Incus.CLI(ctx, "", "delete", box, "--force")
+				args := []string{"delete", box}
+				if in.Status != "Stopped" { // one started since then is in use, and Incus refuses
+					args = append(args, "--force")
+				}
+				_, err := w.Incus.CLI(ctx, "", args...)
 				return err
 			})
 		}

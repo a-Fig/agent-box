@@ -384,7 +384,11 @@ func testQueueEvictsCooledBox(t *testing.T, repo bool) {
 	if _, exists := r.f.instance(in.Name); exists || len(r.w.Queued()) != 0 {
 		t.Fatalf("queue did not make room for %s: %v", rep.Job, r.f.cli)
 	}
-	if prev := strings.Join(r.f.cli, "\n"); !strings.Contains(prev, "delete candidate --force\nlaunch") {
+	del := "delete candidate --force\nlaunch"
+	if repo { // a repo box, or a session's machine, that was started again meanwhile is refused
+		del = "delete candidate\nlaunch"
+	}
+	if prev := strings.Join(r.f.cli, "\n"); !strings.Contains(prev, del) {
 		t.Fatalf("expected eviction before launch: %s", prev)
 	}
 }

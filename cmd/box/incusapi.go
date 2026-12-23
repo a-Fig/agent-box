@@ -51,13 +51,19 @@ type incusHost struct {
 }
 
 func newIncusRunner(next Runner) *incusRunner {
-	conf := os.Getenv("INCUS_CONF")
-	if conf == "" {
-		if d, err := os.UserConfigDir(); err == nil {
-			conf = filepath.Join(d, "incus")
-		}
+	return &incusRunner{next: next, conf: incusConfDir(), cache: filepath.Join(filepath.Dir(defaultStateDir()), "incus-remotes.json")}
+}
+
+// incusConfDir is the incus command's config directory.
+func incusConfDir() string {
+	if d := os.Getenv("INCUS_CONF"); d != "" {
+		return d
 	}
-	return &incusRunner{next: next, conf: conf, cache: filepath.Join(filepath.Dir(defaultStateDir()), "incus-remotes.json")}
+	d, err := os.UserConfigDir()
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(d, "incus")
 }
 
 func (r *incusRunner) Run(ctx context.Context, c Cmd) (Result, error) {

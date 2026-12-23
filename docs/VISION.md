@@ -99,8 +99,9 @@ These hold today and are meant to keep holding as the project grows.
 
 Recorded as of 2026-11-26; each could change.
 
-- **Running whole agent sessions on the compute.** The agent stays where it is and sends work out.
-  Coder, Perry and others run the agent remotely; `DESIGN.md` lists it as deferred.
+- **Agent sessions as the main way in.** Usually the agent stays where it is and sends work out.
+  Since 2026-12-22 (Tyler, #675) T3 Code threads can also run on the owner's own host
+  ([sessions.md](sessions.md)); Coder, Perry and others build their whole product on that.
 - **A marketplace or billing.** Lending compute to others is in scope; selling it is not
   (`ideas.md`, Appendix C).
 - **A CI system.** Boxes serve agents mid-task, not pull requests.
