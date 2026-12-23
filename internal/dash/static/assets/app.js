@@ -132,7 +132,7 @@ function cloudRow(c, r) {
 function foot(r) {
   const notes = [...S.machines.values()]
     .map((m) => {
-      const d = drift(m.boxd, m.tray, trayAlive(m));
+      const d = drift(m.boxd, m.tray, trayAlive(m), m.updates);
       return d?.warn && h("a", hint(d.why, { class: "side-notice", href: hostLink(m), "data-key": "notice-" + m.id, onclick: () => setDrawer(false) }, "inner"), icon("alert"), h("span", { class: "side-notice-text" }, h("span", null, "Builds out of step"), S.machines.size > 1 ? h("span", { class: "side-notice-host truncate" }, m.name) : null));
     })
     .filter(Boolean);
@@ -284,8 +284,8 @@ function draw() {
   }
   shell.el.classList.toggle("drawer-open", drawer);
   shell.source.hidden = !S.cloud;
-  // Most updates leave the sidebar as it was. Swapping it anyway would reset its scroll and
-  // restart its dots' animations, so it is swapped only when its markup changed.
+  // Most updates leave the sidebar as it was. Swapping it anyway would reset its scroll, so
+  // it is swapped only when its markup changed.
   const side = sidebar(r);
   const html = side.outerHTML;
   if (html !== shell.side) {

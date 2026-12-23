@@ -37,7 +37,7 @@ type LogKeeper struct {
 	Dir     string
 	Now     func() time.Time
 	mu      sync.Mutex
-	copying map[string]chan struct{} // boxes whose logs are being copied, for Wait
+	copying map[chan struct{}]string // the box each running copy reads, for Wait
 }
 
 // begin marks box's log as being copied until done is called.
@@ -45,13 +45,13 @@ func (k *LogKeeper) begin(box string) (done func()) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	if k.copying == nil {
-		k.copying = map[string]chan struct{}{}
+		k.copying = map[chan struct{}]string{}
 	}
 	ch := make(chan struct{})
-	k.copying[box] = ch
+	k.copying[ch] = box
 	return func() {
 		k.mu.Lock()
-		delete(k.copying, box)
+		delete(k.copying, ch)
 		k.mu.Unlock()
 		close(ch)
 	}
@@ -63,9 +63,14 @@ func (k *LogKeeper) Wait(ctx context.Context, box string) {
 		return
 	}
 	k.mu.Lock()
-	ch := k.copying[box]
+	var running []chan struct{} // jobs on a repo box end back to back, so their copies overlap
+	for ch, b := range k.copying {
+		if b == box {
+			running = append(running, ch)
+		}
+	}
 	k.mu.Unlock()
-	if ch != nil {
+	for _, ch := range running {
 		select {
 		case <-ch:
 		case <-ctx.Done():

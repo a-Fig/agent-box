@@ -42,10 +42,13 @@ box rm incus-parity
 
 `.github/workflows/test.yml` runs on every PR and every push to `main`:
 
-- **Linux:** `gofmt`, `go vet` (also with `GOOS=windows`), `go test -race`, `bash -n` and
-  shellcheck on `setup-host.sh`, and a YAML parse of `provision/*.yaml`.
-- **Windows:** `go vet`, `go test`, a build of `boxtray.exe`, and a parse of `provision/*.ps1`. The tests
-  of `cmd/box` are split over three runners.
+- **Linux:** `gofmt`, `go vet` (also for Windows, macOS and `-tags desktop`), `go test -race`, a
+  syntax check and shellcheck of `install.sh`, `scripts/pr-media.sh`, the provisioning scripts and
+  the scripts inside `provision/*.yaml`, and the Modal runner's Python tests.
+- **Windows:** `go vet`, `go test`, a build of `boxtray.exe`, a parse of `install.ps1` and
+  `provision/*.ps1`, and the `.wslconfig` merge test. The tests of `cmd/box` are split over
+  three runners.
+- **Site and controller:** their Node tests. The dashboard's browser tests don't run here (#608).
 
 ## Live smoke test on the real PC
 
@@ -133,7 +136,7 @@ The command should return `75` without printing `THIS_SHOULD_NOT_RUN` in its out
 
 ```powershell
 $original = incus --project agents project get pc:agents limits.cpu
-if ($LASTEXITCODE -ne 0 -or $original -ne '24') { throw 'Unexpected project CPU limit. Stop and verify the target.' }
+if ($LASTEXITCODE -ne 0 -or $original -notin '12', '24') { throw 'Unexpected project CPU limit. Stop and verify the target.' } # 24 in Full, 12 otherwise
 $denial = incus --project agents project set pc:agents limits.cpu=99 2>&1
 $code = $LASTEXITCODE
 if ($code -eq 0) {

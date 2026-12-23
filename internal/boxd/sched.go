@@ -836,6 +836,7 @@ func (w *Watcher) startQueued(it *queued, reuse bool, sz mode.Size, evict []Inst
 				err = errNotIdle
 			}
 		} else {
+			w.Logs.Wait(ctx, box) // as evictThrowaway does: its last job may have ended only now
 			err = jobrun.RetryETag(ctx, func() error {
 				if !w.stillIdle(ctx, in) {
 					return errNotIdle

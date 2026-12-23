@@ -68,3 +68,20 @@ func TestRunWhoseLeaseRanOutRunsNothing(t *testing.T) {
 		t.Fatalf("the job was started: notices %v\n%s", notices, out)
 	}
 }
+
+// A renewal that can't get the lock in time hasn't lost the lease, so a watcher goes on watching.
+func TestRenewalWithABusyLockKeepsTheLease(t *testing.T) {
+	e := newPushEnv(t, &fakePC{t: t}, "thread-1")
+	token, err := e.a.acquireLease(context.Background(), testBareJobID, ".watch", watchLease)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lock, err := e.a.lockLeases(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+	if !e.a.renewLease(testBareJobID, ".watch", token, watchLease) {
+		t.Error("a renewal that found the lock busy says the lease is lost")
+	}
+}

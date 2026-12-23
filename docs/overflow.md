@@ -339,7 +339,7 @@ seconds on a busy machine.
   the distro running and reads it as `ready`. It doesn't shut that one down when it idles
   (see [the idle shutdown](#the-idle-shutdown)).
 
-`box` does the asking (`docs/box.md`): it gives a wake the waker's 3 minutes and a minute
+`box` does the asking (`docs/box.md`): it gives a wake the waker's 3 minutes and 3
 more, and after a failed start it leaves the host alone for 10 minutes, so that not every run
 waits out the same failure.
 

@@ -41,7 +41,7 @@ func (a *App) lockLeases(ctx context.Context) (*os.File, error) {
 
 // retryInUse runs fn again for up to about 100ms while Windows says the file is
 // open elsewhere. leaseHeld reads a lease without the lock, and on Windows a
-// reader blocks removing or replacing the file for that moment. Before this, a
+// reader blocks removing the file for that moment. Before this, a
 // release that met a reader left the lease in place until it expired, which
 // delayed a failed push's retry by up to the lease's length (#350).
 func retryInUse(fn func() error) error {

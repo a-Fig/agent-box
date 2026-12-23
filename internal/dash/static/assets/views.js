@@ -71,7 +71,7 @@ function jobBadge(j, term = false) {
   const tip = (text, props) => hint(text, props, term || "inner");
   switch (j.state) {
     case "running":
-      return h("span", tip("The command is running on its box now.", { class: "badge badge-info" }), h("span", { class: "dot dot-on dot-live" }), "running");
+      return h("span", tip("The command is running on its box now.", { class: "badge badge-info" }), h("span", { class: "dot dot-on" }), "running");
     case "paused":
       return h("span", tip("Its box is paused because the PC is in My PC. It carries on if the mode goes back to Shared or Full within 15 minutes (longer once its memory is moved to swap); after that it is lost. It can't be cancelled while its box is paused.", { class: "badge badge-warn" }), "paused");
     case "lost":
@@ -286,7 +286,7 @@ function deleteRisk(b) {
 function deleteBodyText(name, { active, recent }) {
   const parts = [];
   if (active.length) parts.push(plural(active.length, "job") + " on it " + (active.length === 1 ? "is" : "are") + " still working and would be interrupted and lost.");
-  if (recent.length) parts.push(plural(recent.length, "job") + " on it ended in the last 2 minutes; deleting now discards its files and full log (only the last lines are kept).");
+  if (recent.length) parts.push(plural(recent.length, "job") + " on it ended in the last 2 minutes; deleting now can lose the log and files boxd is still copying off the box.");
   return parts.join(" ") + " Boxes are compute, not storage: anything on it that wasn't pushed is gone.";
 }
 
@@ -1203,6 +1203,7 @@ const jobs = {
     this.filters = h("div", { class: "filters" });
     this.search = h("label", { class: "field search" }, icon("search"), search);
     this.listEl = h("div", { class: "section" });
+    this.finished = null;
     const about = S.cloud ? "Runs from your agents: each host's active jobs and last 50 finished. Older jobs live on each host's own dashboard." : "Active and finished runs from your agents.";
     el.replaceChildren(h("div", { class: "page" }, h("div", { class: "page-head" }, h("p", null, about)), h("div", { class: "section" }, this.filters, this.listEl)));
     fetchJobs();
@@ -1231,16 +1232,26 @@ const jobs = {
     if (list.error) kids.push(h("div", { class: "banner banner-bad" }, icon("alert"), h("div", null, "Couldn't load finished jobs: " + list.error + " ", h("button", { class: "btn btn-xs btn-outline", onclick: () => fetchJobs() }, "Try again"))));
     if (live.length) kids.push(section("Running", String(live.length), h("div", { class: "group" }, live.map(finishedRow))));
     if (waiting.length) kids.push(queueSection(waiting));
-    if (done.length) {
+    // Most events are a box's, and leave the finished jobs, nearly all of this page, as they were.
+    // A finished row shows only its job, which the stream replaces rather than changes, and times
+    // that tick by themselves: so the section stays while its jobs are the same objects (#667).
+    const shows = [filtered, list.more, list.loading, ...done];
+    if (!done.length) this.finished = null;
+    else if (this.finished?.shows.length !== shows.length || shows.some((v, i) => v !== this.finished.shows[i])) {
       const moreBtn = list.more ? h("button", { class: "btn btn-sm btn-outline", disabled: list.loading, onclick: () => fetchJobs(true) }, list.loading ? "Loading…" : "Show older") : null;
-      kids.push(section("Finished", filtered ? plural(done.length, "match", "matches") : null, h("div", { class: "group" }, done.map(finishedRow)), moreBtn));
+      this.finished = { shows, el: section("Finished", filtered ? plural(done.length, "match", "matches") : null, h("div", { class: "group" }, done.map(finishedRow)), moreBtn) };
     }
     if (!live.length && !waiting.length && !done.length) {
       if (list.loading) kids.push(empty("retry", "Loading jobs…", null));
       else if (filtered) kids.push(empty("search", "No jobs match", "Try another search, or clear the filters.", h("button", { class: "btn btn-sm btn-outline", onclick: clearFilters }, "Clear filters")));
       else kids.push(empty("list", "No jobs yet", "When an agent runs something with box run, it shows here with its reason."));
     }
-    this.listEl.replaceChildren(...kids);
+    // Taking the finished section out and back in would lay it all out again, so what is above it
+    // is swapped around it.
+    const last = this.finished?.el;
+    if (last?.parentNode !== this.listEl) return this.listEl.replaceChildren(...kids, ...(last ? [last] : []));
+    while (this.listEl.firstChild !== last) this.listEl.firstChild.remove();
+    last.before(...kids);
   },
 };
 
@@ -1293,10 +1304,11 @@ function clearFilters() {
   jobs.mount(document.querySelector(".content"));
 }
 
-// A job: its reason, what ran, who asked, and its log. The log tails with offset while the box
-// exists; after, the kept tail is all there is.
+// A job: its reason, what ran, who asked, and its log. The log tails with offset from the box, and
+// once that is gone from the copy boxd kept when the job ended (#591). With neither, tailer.gone:
+// the page shows the job's own tail.
 
-const tailer = { key: "", pre: null, offset: 0, timer: 0, status: "", gone: false, seq: 0, abort: null };
+const tailer = { key: "", pre: null, offset: 0, cut: false, timer: 0, status: "", gone: false, seq: 0, abort: null };
 
 function stopTail() {
   clearTimeout(tailer.timer);
@@ -1317,7 +1329,11 @@ async function pull(j, seq) {
     if (seq !== tailer.seq) return;
     const pre = tailer.pre;
     const stick = pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 24;
-    if (tailer.offset === 0) pre.textContent = "";
+    if (tailer.offset === 0) {
+      pre.textContent = "";
+      // A kept copy of a long log is its end, so its first page (64KiB at most) ends further on.
+      tailer.cut = !!c.stopped && c.offset > 64 << 10;
+    }
     if (c.data) pre.append(c.data);
     tailer.offset = c.offset;
     if (stick) pre.scrollTop = pre.scrollHeight;
@@ -1330,10 +1346,12 @@ async function pull(j, seq) {
     } else if (cur.state === "running" || cur.state === "paused") {
       tailer.status = "Following the log";
       next = 2000;
-    } else tailer.status = "The whole log";
+    } else tailer.status = tailer.cut ? "The end of the log: it was too long to keep whole" : "The whole log";
   } catch (e) {
     if (seq !== tailer.seq) return;
-    if (e.status === 404) {
+    if (e.status === 404 && tailer.offset > 0) {
+      tailer.status = "The rest of the log can't be read any more.";
+    } else if (e.status === 404) {
       tailer.gone = true;
       tailer.status = "";
       tailer.pre.textContent = cur.tail || "";
@@ -1536,20 +1554,14 @@ const jobDetail = {
       stopTail();
       tailer.key = j.key;
       tailer.offset = 0;
+      tailer.cut = false;
       // On Cloudflare there are no logs (docs/dashboard-cloud.md): the tail the host last reported is
       // all the page has.
-      tailer.gone = S.cloud || !jobBox(j);
+      tailer.gone = S.cloud;
       tailer.status = "";
-      tailer.pre.textContent = tailer.gone ? j.tail || "" : "";
+      // The first page clears the tail.
+      tailer.pre.textContent = tailer.gone || !jobBox(j) ? j.tail || "" : "";
       if (!tailer.gone) pull(j, tailer.seq);
-    }
-    // The box can go, or its name be taken by a new box, while the page is open: from then on the
-    // kept tail is all there is.
-    if (!tailer.gone && !jobBox(j)) {
-      stopTail();
-      tailer.key = j.key;
-      tailer.gone = true;
-      tailer.status = "";
     }
     if (tailer.gone && tailer.pre.textContent !== (j.tail || "")) tailer.pre.textContent = j.tail || "";
     const live = j.state === "running" || j.state === "paused";
@@ -1585,11 +1597,11 @@ const jobDetail = {
         ? "The whole log is on the PC's dashboard. This is its last 2 KiB, as the host last reported it."
         : "The log is on the PC's dashboard."
       : tailer.gone
-        ? "The box is gone, so this is the kept tail: the log's last 2 KiB."
+        ? "The box is gone and boxd has no copy of the log. This is its last 2 KiB."
         : tailer.status;
-    this.logHead.replaceChildren(h("span", null, live && !tailer.gone ? h("span", { class: "dot dot-on dot-live" }) : null), h("span", null, note || "Log"));
+    this.logHead.replaceChildren(h("span", null, live && !tailer.gone ? h("span", { class: "dot dot-on" }) : null), h("span", null, note || "Log"));
     this.files.replaceChildren(...[filesSection(j)].filter(Boolean));
-    if (j.state === "lost" && !j.tail) tailer.pre.textContent = "No log was kept: the box went before boxd could read it.";
+    if (tailer.gone && !S.cloud && j.state === "lost" && !j.tail) tailer.pre.textContent = "No log was kept: the box went before boxd could read it.";
     tailer.pre.hidden = S.cloud && !j.tail;
   },
   leave() {
