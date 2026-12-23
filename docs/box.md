@@ -145,7 +145,7 @@ so.
 
 **Eviction when capacity is tight.** If Incus refuses a launch for project limits, `box` evicts
 replaceable boxes only if deleting them makes the new box fit (never evicting held boxes):
-1. Kept throwaways past their pull grace (3 minutes after job end unless its files are already saved or it was cancelled, #309), soonest-expiring first.
+1. Kept throwaways past their pull grace (3 minutes after the job ends; none once its files are saved or it was cancelled, #309), soonest-expiring first.
 2. Idle repo boxes, longest-idle first.
 
 Deleted boxes are printed (`deleted idle box murmur to make room`). If the box still does not fit,
@@ -158,7 +158,7 @@ Deleted boxes are printed (`deleted idle box murmur to make room`). If the box s
 WSL's `/dev/dxg` for CUDA/PyTorch workloads ([The GPU box](DESIGN.md#the-gpu-box)).
 
 - **One at a time, always a throwaway.** Another GPU run waits in the queue (`--no-queue` exits 75:
-  `the GPU box is in use (job X)`). A finished GPU throwaway is held for 3 minutes for `box pull`
+  `the GPU box is in use (job X)`). A finished GPU throwaway whose files aren't saved is held for 3 minutes for `box pull`
   unless removed earlier with `box rm X`.
 - **My PC stops GPU boxes.** Frozen CUDA processes hold VRAM, so switching to My PC stops a GPU box
   instead of pausing it; any running job is lost (`box job` exits 75). The stopped GPU box stays
@@ -175,7 +175,7 @@ isolated checkout.
 
 - **Teardown and reuse.** When a job finishes, `boxd` saves what the job wrote (below) and stops the
   throwaway immediately; reuse restarts it. If file saving fails, the box stays up 3 minutes. A
-  cancelled job saves nothing and its box stops at once too: `box pull` still reads the stopped box. Stopped
+  cancelled job saves no files, and its box stops at once too. Stopped
   boxes still support `box job`, log paging, and `box pull` without starting the box. Throwaways are
   reaped after 30 minutes (5 minutes on an [overflow host](overflow.md#the-short-teardown)), or
   sooner if another launch needs the room. `box rm` deletes one immediately.

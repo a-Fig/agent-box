@@ -172,8 +172,9 @@ func (k *LogKeeper) Files(j dash.Job, kind archiveKind) (*os.File, time.Time, er
 	return f, until, nil
 }
 
-// markSaved records on j's box that boxd holds what j wrote (or that j was cancelled), which ends the box's grace for box
-// pull (jobrun.JustEnded) and lets it stop at once, unless the box has moved on to another job.
+// markSaved records on j's box that boxd holds what j wrote, or that j was cancelled. That ends the
+// box's grace for box pull (jobrun.JustEnded) and lets it stop at once, unless the box has moved on
+// to another job.
 func (w *Watcher) markSaved(ctx context.Context, j dash.Job) error {
 	job := j.Box + "." + j.ID
 	_, err := w.Incus.SetConfigIf(ctx, j.Box, func(in Instance) map[string]string {
