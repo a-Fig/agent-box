@@ -271,7 +271,7 @@ lifecycle commands (`new`, `ls`, `rm`, `--box`) are CLI-only.
 - Runs of 3+ lines differing only by a leading timestamp fold to the first line plus a repeat count
   (full logs and paged slices stay unfolded, #330).
 - Tails cap at 32 KiB, or 4 KiB after a test digest or while the job runs, if the box still holds
-  the full log (#331, #714). Use `box_job` with `offset`/`limit` to page logs without waiting (`logBase64` preserves
+  the full log (#331, #714). A run that failed although its tests passed keeps 32 KiB. Use `box_job` with `offset`/`limit` to page logs without waiting (`logBase64` preserves
   invalid UTF-8 bytes), or omit `id` to list fleet jobs.
 - Info notifications announce throwaway launches and job IDs before start. Cancelling a tool call
   stops setup or detaches without killing a started job.

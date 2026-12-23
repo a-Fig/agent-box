@@ -72,7 +72,7 @@ var tools = []tool{
 		"note": str("Optional: append a dated, signed observation to a host's notes log for things box can't measure (such as a crash)."),
 		"host": str("Target host for note, matching a name from box_status. Defaults to the default host."),
 	}), nil},
-	{"box_run", "Sync a local git worktree (uncommitted and untracked files, excluding ignored ones) to a remote Linux box and run a shell command in bash with pipefail. On an Incus box, git diff HEAD (not git diff) shows uncommitted edits. With multiple hosts, box picks the best fit and names it. " + boxRunPushed + " (no room, GPU busy, or My PC) is queued (state queued, position, and reason); the worktree is already snapshotted, so keep editing. Runs on the same repo box take turns: a waiting run stays running and its log's first line names the active job; pass new: true to run in parallel on a throwaway. Don't pipe through tail or head, as output is already trimmed. Results start with job ID, exit code, timing, and resource usage, followed by a go test/vitest failure digest (file:line and counts) and a folded output tail (up to 32 KiB, or 4 KiB while it runs or after a digest). " + pausedHint + " Docs: https://github.com/a-Fig/agent-box/blob/main/docs/box.md", obj(map[string]any{
+	{"box_run", "Sync a local git worktree (uncommitted and untracked files, excluding ignored ones) to a remote Linux box and run a shell command in bash with pipefail. On an Incus box, git diff HEAD (not git diff) shows uncommitted edits. With multiple hosts, box picks the best fit and names it. " + boxRunPushed + " (no room, GPU busy, or My PC) is queued (state queued, position, and reason); the worktree is already snapshotted, so keep editing. Runs on the same repo box take turns: a waiting run stays running and its log's first line names the active job; pass new: true to run in parallel on a throwaway. Don't pipe through tail or head, as output is already trimmed. Results start with job ID, exit code, timing, and resource usage, followed by a go test/vitest failure digest (file:line and counts) and a folded output tail (up to 32 KiB, or 4 KiB while it runs or after a test digest). " + pausedHint + " Docs: https://github.com/a-Fig/agent-box/blob/main/docs/box.md", obj(map[string]any{
 		"dir":     str("Absolute path of the local git worktree."),
 		"command": str(`Shell command to run in the repo root, e.g. "go test ./...".`),
 		"reason":  str(`One or two sentences (10-300 chars) explaining why this run needs a box, e.g. "Full go test -race suite for the scheduler change." Shown to the host's owner.`),
@@ -145,7 +145,7 @@ var jobOutput = obj(map[string]any{
 		"description": "Command's exit code when state is done; 75 when paused or refused; null while the job is still running."},
 	"warnings": map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
 	"digest":   str("For go test or vitest: failed tests with file:line and failing assertion or panic, then counts (max 3 KiB)."),
-	"tail":     str("End of the job's output (up to 32 KiB, or 4 KiB while it runs or after a digest), matching the text result."),
+	"tail":     str("End of the job's output (up to 32 KiB, or 4 KiB while it runs or after a test digest), matching the text result."),
 	"error":    str("Failure reason when the call errored."),
 	"finished": str("Summary of your jobs that finished since your last box call."),
 	"paused":   map[string]any{"type": "array", "items": str("Timestamps when box observed the job paused mid-run.")},
@@ -411,7 +411,7 @@ func jobResult(r JobResult, err error, log string, warnings []string) map[string
 		warnings = append(append([]string{}, warnings...), exitHidesFailure)
 	}
 	// A digest that passes doesn't explain a failed exit, so that run keeps its tail.
-	digested := testsFailed(r.Digest) || r.Digest != "" && r.Code == 0
+	digested := r.Digest != "" && (r.Code == 0 || testsFailed(r.Digest))
 	if !r.recorded && (digested || r.State == stateRunning) {
 		log = shortTail(log)
 	}
@@ -837,10 +837,10 @@ func mcpDuration(name, s string, def time.Duration) (time.Duration, error) {
 
 // digestTail is how much output a result keeps when a digest tells how the run went, or while
 // the job runs. A 32 KiB tail after a failing digest mostly repeated it, at 8-10k tokens a result
-// (#331), after a passing one it is mostly the runner's line for each test, and a running job's
-// comes again with its end (#714). Only while the box holds
-// the log, which box_job with offset or limit pages (the host keeps a copy too, #258); the end recorded on the laptop once the
-// box is gone is all there is, so it is kept whole (only folded, #330).
+// (#331). After a passing one it is mostly the runner's line for each test, and while a job runs
+// it is only a look at its progress (#714). Only while the box holds the log, which box_job with
+// offset or limit pages (the host keeps a copy too, #258); the end recorded on the laptop once
+// the box is gone is all there is, so it is kept whole (only folded, #330).
 const digestTail = 4 << 10
 
 // shortTail is the last digestTail bytes of log, from a line start, with a line saying so.
