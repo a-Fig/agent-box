@@ -94,7 +94,7 @@ var connKinds = []connKind{
 		Cost:    fmt.Sprintf(modalCostText, 25.0, 5*time.Minute),
 		Connect: append([]connField{
 			{Flag: "name", Label: "Name", Type: "text", Default: "modal", About: "Its name in hosts.json and on the dashboard."},
-			{Flag: "token-id", Label: "Token ID", Type: "secret", About: "A proxy-auth token from Modal's dashboard (Settings, Proxy Auth Tokens). Saved to a 0600 file and never shown again."},
+			{Flag: "token-id", Label: "Token ID", Type: "secret", About: "A proxy-auth token from Modal's dashboard (Settings, Proxy Auth Tokens). Saved locally to a token file and never shown again."},
 			{Flag: "token-secret", Label: "Token secret", Type: "secret"},
 		}, modalFields...),
 		Options: append(append([]connField{}, modalFields...),

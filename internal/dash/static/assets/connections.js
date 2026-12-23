@@ -403,7 +403,7 @@ function appPage() {
   const head = h(
     "div",
     { class: "page-head conn-head" },
-    h("p", null, "Hosts configured on this laptop, their live status, and installed coding agents. Edits save to ", h("code", null, list?.config || "hosts.json"), "."),
+    h("p", null, "Hosts configured on this laptop, their live status, and installed coding agents. Local host config saves to ", h("code", null, list?.config || "hosts.json"), "."),
     h("button", { class: "btn btn-sm btn-outline", type: "button", disabled: loading, "data-key": "conn-refresh", onclick: load }, icon("retry", loading ? "spin" : ""), loading ? "Checking…" : "Check again"),
   );
   if (!list) return h("div", { class: "page" }, head, loadErr ? h("p", { class: "row-error", role: "alert" }, loadErr) : empty("retry", "Checking each connection…", "Every host is asked how it is, which takes a few seconds."));

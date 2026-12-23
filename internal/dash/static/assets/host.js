@@ -152,10 +152,10 @@ function limitRows(m) {
   const cap = (key, fmt = String) => value(k.capped?.[key] ? fmt(c[key]) : "no limit");
   return [
     row("Boxes", "Maximum boxes allowed at once; runs needing another box wait in the queue.", cap("instances")),
-    row("CPUs", "Maximum CPUs all boxes together may reserve (each box keeps its size's CPUs in every mode).", cap("cpu")),
-    row("Memory", "Maximum memory all boxes together may reserve. Set by the tray from the active mode.", cap("memory", bytes)),
+    row("CPUs", "Maximum CPUs all boxes together may be assigned (a limit, not cores set aside; each box keeps its size's CPUs in every mode).", cap("cpu")),
+    row("Memory", "Maximum memory all boxes together may be assigned. Set by the tray from the active mode.", cap("memory", bytes)),
     row("Disk", "Maximum disk all boxes and base images together may use.", cap("disk", bytes)),
-    row("Idle expiry", "How long a box stays after its last job before expiring.", value(dur(k.idleExpiry))),
+    row("Idle expiry", "Initial expiry for a newly launched box unless a job or hold keeps it longer.", value(dur(k.idleExpiry))),
     row("Expiry during a job", "The host checks for active work before deleting a box. A job's --timeout still applies.", value("Protected while active")),
     row("Kept after a job", "How long a throwaway box and its log stay after a job ends for box pull. Evicted sooner if another run needs room.", value(dur(k.keptAfterJob))),
   ];

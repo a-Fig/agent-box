@@ -84,7 +84,7 @@ function jobBadge(j, term = false) {
 
 const BOX_STATE_HINTS = {
   frozen: "Paused because the host is in My PC mode. Resumes when switched back to Shared or Full.",
-  stopped: "Stopped: idle-cooled between runs, saved after a throwaway job, or stopped by My PC (GPU boxes immediately; others after 15 minutes paused, or 4 hours once swapped). Any running job is lost.",
+  stopped: "Stopped (for example, idle-cooled between runs, saved after a throwaway job, or stopped by My PC: GPU boxes immediately, others after 15 minutes paused or 4 hours once swapped). Any running job is lost.",
 };
 
 function boxBadge(b) {
@@ -674,7 +674,7 @@ function machineCard(m, linked = false) {
       h("div", { class: "machine-head" }, linked && h("a", { class: "machine-name", href: "#fleet/" + encodeURIComponent(m.id), "data-key": "card-" + m.id }, h("span", { class: "dot " + (m.reachable ? "dot-on" : "dot-off") }), m.name, icon("chevron", "machine-chev")), state, enforcerBadge, switcher),
       note,
     ),
-    h("div", { class: "row" }, h("div", { class: "meters" }, meter("Box CPUs", m.allocated.cpu, m.caps.cpu, n, "CPUs reserved by existing boxes against the project cap. Modes change this cap, not each box's CPU limit."), meter("Box memory", m.allocated.memory, m.caps.memory, bytes, "Memory reserved by existing boxes against the project cap. New boxes start only when their size fits."), meter("Boxes", m.allocated.instances, m.caps.instances, n, "Existing boxes against the maximum allowed at once."), meter("Disk", m.allocated.disk, m.caps.disk, bytes, "Disk used by boxes and base images against the project cap."))),
+    h("div", { class: "row" }, h("div", { class: "meters" }, meter("Box CPUs", m.allocated.cpu, m.caps.cpu, n, "CPUs assigned across existing boxes against the project cap (a limit, not cores set aside). Modes change this cap, not each box's CPU limit."), meter("Box memory", m.allocated.memory, m.caps.memory, bytes, "Memory assigned across existing boxes against the project cap. New boxes start only when their size fits."), meter("Boxes", m.allocated.instances, m.caps.instances, n, "Existing boxes against the maximum allowed at once."), meter("Disk", m.allocated.disk, m.caps.disk, bytes, "Disk used by boxes and base images against the project cap."))),
     h(
       "div",
       { class: "row room" },
