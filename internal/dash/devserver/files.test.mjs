@@ -66,6 +66,43 @@ test("a box that can't be read says why, and Try again asks again", async (t) =>
   await page.locator(".file-list").getByRole("button", { name: "cmd" }).waitFor();
 });
 
+// goneJob opens a finished job whose box is gone, with log answering its log requests.
+async function goneJob(t, log) {
+  const page = await browser.newPage();
+  page.setDefaultTimeout(5000);
+  t.after(() => page.close());
+  const state = await (await page.request.get(fixture + "/api/state")).json();
+  const job = state.jobs.find((j) => j.box === "lantern");
+  Object.assign(job, { state: "done", exit: 0, endedAt: state.now, tail: "the last line\n" });
+  state.boxes = state.boxes.filter((b) => b.name !== "lantern");
+  await page.route("**/api/state", (route) => route.fulfill({ json: state }));
+  await page.route("**/log?offset=*", (route) => log(route, Number(new URL(route.request().url()).searchParams.get("offset"))));
+  await page.addInitScript(() => {
+    window.EventSource = class extends EventTarget {
+      close() {}
+    };
+  });
+  await page.goto(fixture + "/#jobs/" + encodeURIComponent(job.key));
+  return page;
+}
+
+test("a job whose box is gone shows the whole log boxd kept", async (t) => {
+  const page = await goneJob(t, (route, offset) => route.fulfill({ json: offset === 0 ? { offset: 11, data: "first line\n", eof: false, stopped: true, logBytes: 25 } : { offset: 25, data: "the last line\n", eof: true, stopped: true, logBytes: 25 } }));
+  await page.getByText("The whole log", { exact: true }).waitFor();
+  assert.equal(await page.getByLabel("Log", { exact: true }).textContent(), "first line\nthe last line\n");
+});
+
+test("a kept log that lost its start says so", async (t) => {
+  const page = await goneJob(t, (route) => route.fulfill({ json: { offset: 17 << 20, data: "the last line\n", eof: true, stopped: true, logBytes: 17 << 20 } }));
+  await page.getByText("The end of the log", { exact: false }).waitFor();
+});
+
+test("a job whose log boxd no longer has shows its tail", async (t) => {
+  const page = await goneJob(t, (route) => route.fulfill({ status: 404, json: { error: "the job's box is gone", code: "not-found" } }));
+  await page.getByText("boxd has no copy of the log", { exact: false }).waitFor();
+  assert.equal(await page.getByLabel("Log", { exact: true }).textContent(), "the last line\n");
+});
+
 test("a job whose box is gone has no Files section", async (t) => {
   const page = await browser.newPage();
   page.setDefaultTimeout(5000);

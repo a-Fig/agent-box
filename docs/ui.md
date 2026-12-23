@@ -117,7 +117,8 @@ show the job running there now, with its log's last lines, or how long the box h
 the jobs it ran before, each linked to its page (#184, 2026-11-25).
 
 **Jobs**: running and finished, filterable by repo, agent, kind, machine and result. Each shows its
-whole log while the box still exists, and the kept tail after. While its box runs, a job's page
+whole log, from the box or, once that is gone, from the copy `boxd` keeps for 7 days, and only its
+last 2KiB after that. While its box runs, a job's page
 can also browse its checkout and download a file of it, as `box pull` does (#461): folded until
 **Browse files**, a folder at a time, and refused once a later job replaced the checkout. Not on
 Cloudflare, which doesn't carry the box's files.
@@ -405,8 +406,8 @@ strings matching `box`'s own secret-name rule, `KEY=value` pairs whose name matc
 high-entropy strings of 32 characters or more. A job's kept tail is its last 2KiB, kept 30 days,
 then dropped from the event.
 
-Logs themselves aren't kept: a box's logs go when the box goes, since boxes are compute, never
-storage.
+Whole logs are kept too, apart from the history and unmasked: `boxd` copies each off its box when
+the job ends, and the job's page and `box job` read the copy (the `log` endpoint, below).
 
 ### Watching Incus
 
@@ -462,8 +463,8 @@ JSON over HTTPS, on the same origin as the page.
 - **A job's box** is the box of its name made no later than 10 minutes after the job started
   (`createdAt <= startedAt + 10m`, `dash.JobBoxGrace`): `box run --new` makes the job's ID and
   start before it launches the box, so a throwaway's `createdAt` is a few seconds after its job's
-  `startedAt`. A box of the name made later is a reuse of the name, not the job's: its log is gone,
-  and the page shows the kept `tail`.
+  `startedAt`. A box of the name made later is a reuse of the name, not the job's: the page
+  shows the log `boxd` kept, or the `tail` without one.
 - **A box's jobs** are the ones whose `boxUid` is its `uid` (`dash.Job.RanOn`). boxd records the
   `uid` (Incus's `volatile.uuid`, else `createdAt` to the nanosecond) with a job when it first finds
   the job's files on a box, so no clock decides it. A time rule can't be right both ways: one loose
