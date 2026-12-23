@@ -5,7 +5,10 @@ package main
 // 5 seconds, and one more held open for each followed job (2026-12-22). incusRunner answers those
 // commands itself over Incus's REST API, on connections it keeps, with the remotes and client
 // certificate the incus command already set up. Whatever it doesn't know goes to the incus command:
-// launch, delete, start, file push and recursive pulls run seldom and do more than one call.
+// launch, delete and recursive pulls run seldom and do more than one call.
+//
+// From a laptop 100 ms away, the incus command takes 2 seconds for what takes a tenth to a third of
+// that here: it opens a connection for each request it makes (2026-12-23).
 
 import (
 	"bytes"
@@ -58,14 +61,14 @@ func newIncusRunner(next Runner) *incusRunner {
 }
 
 func (r *incusRunner) Run(ctx context.Context, c Cmd) (Result, error) {
-	if c.Name != "incus" || c.Stdin != nil || len(c.Args) < 4 || c.Args[0] != "--project" {
+	if c.Name != "incus" || len(c.Args) < 4 || c.Args[0] != "--project" || c.Stdin != nil && c.Args[2] != "exec" {
 		return r.next.Run(ctx, c)
 	}
 	project, args := c.Args[1], c.Args[2:]
 	if strings.Join(args, " ") == "remote list --format json" {
 		return r.remoteList(ctx, c)
 	}
-	call, remote := incusCall(project, args)
+	call, remote := incusCall(project, args, c.Stdin)
 	if call == nil {
 		return r.next.Run(ctx, c)
 	}
@@ -99,8 +102,8 @@ var errUseCLI = errors.New("needs the incus command")
 type incusFunc func(ctx context.Context, h *incusHost, stdout, stderr io.Writer) (int, error)
 
 // incusCall is the API call for an incus command and the remote it names, or nil for a command
-// that is the incus command's.
-func incusCall(project string, args []string) (incusFunc, string) {
+// that is the incus command's. Only exec reads stdin.
+func incusCall(project string, args []string, stdin io.Reader) (incusFunc, string) {
 	in := "?project=" + url.QueryEscape(project)
 	// raw prints an answer's metadata, as --format json does.
 	raw := func(path string) incusFunc {
@@ -181,7 +184,14 @@ func incusCall(project string, args []string) (incusFunc, string) {
 		return setConfig("/1.0/instances/"+url.PathEscape(name)+in, set), remote
 	case args[0] == "exec" && len(args) > 3 && args[2] == "--":
 		remote, name := target(1)
-		return execIn("/1.0/instances/"+url.PathEscape(name)+"/exec"+in, args[3:]), remote
+		return execIn("/1.0/instances/"+url.PathEscape(name)+"/exec"+in, args[3:], stdin), remote
+	case args[0] == "start" && len(args) == 2:
+		remote, name := target(1)
+		return startBox("/1.0/instances/" + url.PathEscape(name) + "/state" + in), remote
+	case args[0] == "file" && len(args) == 5 && args[1] == "push" && args[2] == "--create-dirs":
+		remote, rest := target(4)
+		name, path, _ := strings.Cut(rest, "/")
+		return pushFile("/1.0/instances/"+url.PathEscape(name)+"/files"+in+"&path=", args[3], "/"+path), remote
 	case args[0] == "file" && len(args) == 4 && args[1] == "pull" && args[3] == "-":
 		remote, rest := target(2)
 		name, path, _ := strings.Cut(rest, "/")
@@ -230,9 +240,74 @@ func readFile(path string) incusFunc {
 	}
 }
 
-// execIn runs command in an instance and streams its output. Incus carries each of the command's
-// streams on a websocket and kills the command when they close, so a cancelled ctx ends it.
-func execIn(path string, command []string) incusFunc {
+// pushFile writes the file local to path in an instance, running or not, and makes the directories
+// it lacks. files is the API's path up to the file's.
+func pushFile(files, local, path string) incusFunc {
+	return func(ctx context.Context, h *incusHost, _, _ io.Writer) (int, error) {
+		post := func(path, kind, mode string, body io.Reader) error {
+			req, err := http.NewRequestWithContext(ctx, "POST", h.addr+files+url.QueryEscape(path), body)
+			if err != nil {
+				return err
+			}
+			req.Header.Set("X-Incus-Type", kind)
+			req.Header.Set("X-Incus-Mode", mode)
+			resp, err := h.client.Do(req)
+			if err != nil {
+				return err
+			}
+			defer resp.Body.Close()
+			_, _, err = envelope(resp)
+			return err
+		}
+		push := func() error {
+			f, err := os.Open(local)
+			if err != nil {
+				return err
+			}
+			defer f.Close()
+			return post(path, "file", "0644", f)
+		}
+		err := push()
+		var e *apiError
+		if !errors.As(err, &e) || e.status != http.StatusNotFound || isGoneAPI(err) {
+			return 0, err
+		}
+		for i, c := range path {
+			if c == '/' && i > 0 {
+				if err := post(path[:i], "directory", "0755", nil); err != nil { // fine if it's there
+					return 0, err
+				}
+			}
+		}
+		return 0, push()
+	}
+}
+
+// startBox starts an instance and waits until it runs.
+func startBox(path string) incusFunc {
+	return func(ctx context.Context, h *incusHost, _, _ io.Writer) (int, error) {
+		b, _, err := h.do(ctx, "PUT", path, map[string]any{"action": "start", "timeout": -1}, "")
+		var op struct {
+			ID string `json:"id"`
+		}
+		if err == nil {
+			err = json.Unmarshal(b, &op)
+		}
+		if err != nil {
+			return 0, err
+		}
+		end, err := h.wait(ctx, op.ID)
+		if err == nil {
+			err = end.err()
+		}
+		return 0, err
+	}
+}
+
+// execIn runs command in an instance, gives it stdin (nil is none) and streams its output. Incus
+// carries each of the command's streams on a websocket and kills the command when they close, so a
+// cancelled ctx ends it.
+func execIn(path string, command []string, stdin io.Reader) incusFunc {
 	return func(ctx context.Context, h *incusHost, stdout, stderr io.Writer) (int, error) {
 		ctx, cancel := context.WithCancel(ctx)
 		defer cancel()
@@ -285,34 +360,39 @@ func execIn(path string, command []string) incusFunc {
 		// Reading is also what answers the pings Incus sends on the two nothing is read from.
 		conns["0"].CloseRead(ctx)
 		conns["control"].CloseRead(ctx)
-		conns["0"].Write(ctx, websocket.MessageText, nil) // stdin's end
+		wg.Go(func() {
+			if stdin != nil {
+				io.Copy(stdinWriter{ctx, conns["0"]}, stdin)
+			}
+			conns["0"].Write(ctx, websocket.MessageText, nil) // stdin's end
+		})
 		wg.Go(func() { copyStream(ctx, stdout, conns["1"]) })
 		wg.Go(func() { copyStream(ctx, stderr, conns["2"]) })
-		b, _, err = h.do(ctx, "GET", "/1.0/operations/"+op.ID+"/wait?timeout=-1", nil, "")
+		end, err := h.wait(ctx, op.ID)
 		if err != nil {
 			cancel()
-			wg.Wait()
-			return 0, err
 		}
+		conns["0"].CloseNow() // the command may have ended without reading it all
 		wg.Wait()
-		var end struct {
-			Err      string `json:"err"`
-			Metadata struct {
-				Return *int `json:"return"`
-			} `json:"metadata"`
-		}
-		if err := json.Unmarshal(b, &end); err != nil {
+		if err != nil {
 			return 0, err
 		}
 		code := 1
 		if end.Metadata.Return != nil {
 			code = *end.Metadata.Return
 		}
-		if end.Err != "" {
-			err = errors.New(end.Err)
-		}
-		return code, err
+		return code, end.err()
 	}
+}
+
+// stdinWriter sends what is written to it to a command's stdin.
+type stdinWriter struct {
+	ctx  context.Context
+	conn *websocket.Conn
+}
+
+func (w stdinWriter) Write(p []byte) (int, error) {
+	return len(p), w.conn.Write(w.ctx, websocket.MessageBinary, p)
 }
 
 // copyStream copies one of a command's streams until its end, which Incus marks with a text
@@ -371,6 +451,30 @@ func (h *incusHost) do(ctx context.Context, method, path string, body any, ifMat
 	}
 	defer resp.Body.Close()
 	return envelope(resp)
+}
+
+// operation is something Incus did in the background, once it has ended.
+type operation struct {
+	Err      string `json:"err"`
+	Metadata struct {
+		Return *int `json:"return"` // an exec's exit code
+	} `json:"metadata"`
+}
+
+func (o operation) err() error {
+	if o.Err == "" {
+		return nil
+	}
+	return errors.New(o.Err)
+}
+
+// wait waits for an operation to end. Its error says that the call failed, not the operation.
+func (h *incusHost) wait(ctx context.Context, id string) (o operation, err error) {
+	b, _, err := h.do(ctx, "GET", "/1.0/operations/"+id+"/wait?timeout=-1", nil, "")
+	if err == nil {
+		err = json.Unmarshal(b, &o)
+	}
+	return o, err
 }
 
 // envelope reads what wraps every answer of Incus's.
