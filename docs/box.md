@@ -163,7 +163,7 @@ WSL's `/dev/dxg` for CUDA/PyTorch workloads ([The GPU box](DESIGN.md#the-gpu-box
 - **Two at a time, always throwaways.** They share the card's speed and its 8 GB of memory, and nothing
   divides either: a job needing most of the 8 GB slows down badly beside another that does. In Shared
   only one fits the memory cap. A third GPU run waits in the queue (`--no-queue` exits 75:
-  `the GPU boxes are in use (job X; job Y)`). A finished GPU throwaway whose files aren't saved is held for 3 minutes for `box pull`
+  `pc: GPU is in use`). A finished GPU throwaway whose files aren't saved is held for 3 minutes for `box pull`
   unless removed earlier with `box rm X`.
 - **My PC stops GPU boxes.** Frozen CUDA processes hold VRAM, so switching to My PC stops a GPU box
   instead of pausing it; any running job is lost (`box job` exits 75). The stopped GPU box stays
