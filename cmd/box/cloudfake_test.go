@@ -968,6 +968,15 @@ func TestCloudPassingFailuresDontEndTheRun(t *testing.T) {
 		}
 	})
 
+	t.Run("a job the runner lost says to run it again", func(t *testing.T) {
+		srv, a, _, dir := newRun(t)
+		srv.jobState = "lost"
+		r, err := a.Run(context.Background(), RunOpts{Dir: dir, Cmd: []string{"go", "test"}, Reason: "Lost job test."})
+		if err == nil || !strings.Contains(err.Error(), " lost job "+r.Job+": it ended without an exit code") {
+			t.Fatalf("Run = %+v, err=%v", r, err)
+		}
+	})
+
 	t.Run("box_run still failing at its wait returns running", func(t *testing.T) {
 		srv, a, _, dir := newRun(t)
 		srv.failJobGets = slices.Repeat([]int{408}, 100000)
@@ -1239,7 +1248,7 @@ func TestCloudCancelAndPull(t *testing.T) {
 	}
 
 	// Function-mode pull refuses cleanly without hitting Incus or runner.
-	if _, err := a.Pull(context.Background(), r.Job, "coverage", t.TempDir()); err == nil || !strings.Contains(err.Error(), "function-mode cloud jobs keep no files") {
+	if _, err := a.Pull(context.Background(), r.Job, "coverage", t.TempDir()); err == nil || !strings.Contains(err.Error(), "box hosts set fn-cloud --mode sandbox --keep 10m") {
 		t.Fatalf("function-mode Pull err = %v", err)
 	}
 
