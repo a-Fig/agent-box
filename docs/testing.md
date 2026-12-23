@@ -7,7 +7,7 @@ Unit tests prove the logic with fakes; they do not prove that Incus, WSL, Window
 |---|---|
 | Plain Go logic | `go test ./...` on a box; `go vet ./...` and `gofmt` in the same pass |
 | `cmd/box` behaviour | The unit tests, then the live smoke test's job, detach and pull checks |
-| Queue or dashboard behaviour | The unit tests, then the matching live check below |
+| Queue or dashboard behaviour | The unit tests and `scripts/browser-tests.sh`, then the matching live check below |
 | Provisioning, tray or mode enforcement | The full live smoke test on the real PC, in Shared or Full |
 | Docs only | Links, headings and the reader path; no live run |
 
@@ -45,10 +45,12 @@ box rm incus-parity
 - **Linux:** `gofmt`, `go vet` (also for Windows, macOS and `-tags desktop`), `go test -race`, a
   syntax check and shellcheck of `install.sh`, `scripts/pr-media.sh`, the provisioning scripts and
   the scripts inside `provision/*.yaml`, and the Modal runner's Python tests.
+- **Dashboard:** `scripts/browser-tests.sh`, the page's browser tests against the devserver. It runs on a
+  box too.
 - **Windows:** `go vet`, `go test`, a build of `boxtray.exe`, a parse of `install.ps1` and
   `provision/*.ps1`, and the `.wslconfig` merge test. The tests of `cmd/box` are split over
   three runners.
-- **Site and controller:** their Node tests. The dashboard's browser tests don't run here (#608).
+- **Site and controller:** their Node tests.
 
 ## Live smoke test on the real PC
 
