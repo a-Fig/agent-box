@@ -33,6 +33,11 @@ func (s Size) Label() string {
 	return s.Name
 }
 
+// SizeText is a size label as a person reads it: "small GPU" for "small+gpu".
+func SizeText(label string) string {
+	return strings.Replace(label, plusGPU, " GPU", 1)
+}
+
 // Sizes is the size table, smallest first. docs/DESIGN.md and the box skill
 // quote it.
 var Sizes = []Size{

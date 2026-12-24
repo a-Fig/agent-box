@@ -561,7 +561,7 @@ func sizeText(s StatusReport, name string) string {
 			return fmt.Sprintf("%s: %s/%s", sz.Name, plural(sz.CPUs, "CPU"), sz.Memory)
 		}
 	}
-	return name
+	return mode.SizeText(name)
 }
 
 // waitsAdvice ends a status that says a run can't start now but would queue:
@@ -716,7 +716,7 @@ func writeStatus(w io.Writer, s StatusReport) {
 		} else if s.RepoBox.Expires == "" {
 			expires = "no expiry"
 		}
-		fmt.Fprintf(w, "repo box: %s, %s, %s, %s\n", s.RepoBox.Name, s.RepoBox.Size, s.RepoBox.Status, expires)
+		fmt.Fprintf(w, "repo box: %s, %s, %s, %s\n", s.RepoBox.Name, mode.SizeText(s.RepoBox.Size), s.RepoBox.Status, expires)
 		for _, j := range s.RepoBox.Running {
 			fmt.Fprintf(w, "  %s %s since %s\n", j.Job, j.State, j.Started.Format("2006-01-02 15:04:05Z"))
 		}

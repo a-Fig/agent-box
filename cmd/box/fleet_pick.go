@@ -434,6 +434,11 @@ func evaluateGPUCandidate(ev hostEval, req pickRequest, sz mode.Size) hostEval {
 			ev.markUnavailable("", fmt.Sprintf("box %s is not a reusable GPU box on this host", req.Box), req, sz)
 			return ev
 		}
+		if req.ExplicitSize && otherSize(sz.Label(), c.RepoBox.Size) {
+			req.Box = "" // the run falls back to a throwaway of the size it asked for (reusableBox)
+		}
+	}
+	if req.Box != "" {
 		switch c.RepoBox.Status {
 		case "Running", "Stopped":
 		case "Frozen":
@@ -476,7 +481,7 @@ func evaluateGPUCandidate(ev hostEval, req pickRequest, sz mode.Size) hostEval {
 		ev.startReason = "GPU free with room"
 		return ev
 	}
-	ev.markUnavailable(refusedFull, "no room for a "+sz.Label()+" box", req, sz)
+	ev.markUnavailable(refusedFull, "no room for a "+mode.SizeText(sz.Label())+" box", req, sz)
 	return ev
 }
 
