@@ -80,7 +80,8 @@ A job waits in one host's queue, though its run may be allowed on several. On 20
 28 to 42 minutes for the PC while Modal was starting others. So a waiting job looks elsewhere (#165):
 
 - About once a minute, whoever follows the job (the laptop's watcher, or a `box run` that waits for
-  it) looks for another host the run allows that can start it now. If there is one, it cancels the
+  it) looks for another host the run allows that can start it now. One whose repo box is running
+  another job doesn't count: the job would only wait there too. If there is a host, it cancels the
   job where it waits, which `boxd` refuses once the job has started, so it never runs twice. Then it
   submits the same snapshot again.
 - **Where it may go:** any host, unless `--host` names some: `--host pc,modal` keeps it to those two,

@@ -105,6 +105,7 @@ func TestQueuedRunMovesToAHostWithRoom(t *testing.T) {
 	if next == "" || !strings.Contains(msg, "box: job "+next+" on beta (was "+r.Job+") ended, exit 0") || !strings.Contains(msg, "ran on beta") {
 		t.Fatalf("moved to %q, pushed:\n%s", next, msg)
 	}
+	t.Log("\n" + msg)
 	if e.a.exists(r.Job, ".plan") || e.a.exists(next, ".plan") {
 		t.Fatal("the plan outlived the job's wait")
 	}
@@ -297,5 +298,67 @@ func TestPruneRemovesAPlan(t *testing.T) {
 	e.a.pruneWatchRecord(r.Job)
 	if e.a.exists(r.Job, ".plan") {
 		t.Fatal("the plan outlived its job's record")
+	}
+}
+
+// A host whose repo box is running a job would only make the queued one wait again, so it is no
+// room, even on the host that comes first.
+func TestQueuedRunDoesNotMoveBehindARunningJob(t *testing.T) {
+	first := 5
+	for _, room := range []bool{false, true} {
+		e := newMoveEnv(t)
+		r := e.queue(t, "")
+		e.beta.priority = &first
+		e.beta.insts = []instance{{Name: "widget", Status: "Running", Config: map[string]string{
+			mode.SizeKey: "medium"}}}
+		e.beta.repoBusy = true
+		if room {
+			e.gamma.keys = nil
+		}
+		id, _ := parseJobID(r.Job)
+		moved, end, _ := e.a.jobHostApp(*r.fleetHost).moveQueued(context.Background(), jobRecord{Job: r.Job, Host: locateJobHost(*r.fleetHost)}, id)
+		if !room && (moved != "" || end != nil || len(e.alpha.cancelled) != 0) {
+			t.Errorf("no room anywhere: moveQueued = %q, %+v, cancelled %v", moved, end, e.alpha.cancelled)
+		}
+		if started := len(e.gamma.startJobs); len(e.beta.startJobs) != 0 || room != (started == 1) {
+			t.Errorf("room on gamma %v: started on beta %d, gamma %d", room, len(e.beta.startJobs), started)
+		}
+	}
+}
+
+// Ctrl-C as the job leaves its queue doesn't lose it.
+func TestInterruptedMoveGoesOn(t *testing.T) {
+	e := newMoveEnv(t)
+	r := e.queue(t, "")
+	e.beta.keys = nil
+	e.a.recordQueuedOnHost(e.info(r), r.Job, r.fleetHost, false, r.throwaway)
+	ctx, cancel := context.WithCancel(context.Background())
+	do := e.a.HTTP
+	e.a.HTTP = func(req *http.Request) (*http.Response, error) {
+		res, err := do(req)
+		if strings.HasSuffix(req.URL.Path, "/cancel") {
+			cancel()
+			if req.Context().Err() != nil {
+				return nil, req.Context().Err()
+			}
+		}
+		return res, err
+	}
+	if _, err := e.a.followQueuedResult(ctx, r); err != nil && ctx.Err() == nil {
+		t.Fatal(err)
+	}
+	if next := e.a.movedTo(r.Job); next == "" || len(e.beta.startJobs) != 1 || strings.Contains(e.out.String(), r.Job+" is still queued") {
+		t.Fatalf("moved to %q, started on beta %d\n%s", next, len(e.beta.startJobs), e.out)
+	}
+}
+
+// A host that fails before the job starts leaves no job to follow, so its error is the end.
+func TestMoveWhoseSetupFails(t *testing.T) {
+	e := newMoveEnv(t)
+	r := e.queue(t, "")
+	e.beta.keys, e.beta.preStartError, e.alpha.queueHTTPCode = nil, "bundle", http.StatusInsufficientStorage
+	msg := e.watch(t, r)
+	if e.a.movedTo(r.Job) != "" || !strings.Contains(msg, "couldn't start there: ") || !strings.Contains(msg, "connection reset") {
+		t.Fatalf("pushed:\n%s", msg)
 	}
 }

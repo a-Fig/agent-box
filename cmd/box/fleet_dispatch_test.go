@@ -38,6 +38,7 @@ type fakeFleetHost struct {
 	queueHTTPCode  int
 	loseQueueReply bool
 	notQueued      bool // answer a cancel as boxd does for a job that has started
+	repoBusy       bool // its boxes are running a job
 	queueError     string
 	preStartError  string
 	lateBox        *instance
@@ -231,6 +232,9 @@ func (ff *fakeFleet) Run(ctx context.Context, c Cmd) (Result, error) {
 			return Result{}, nil
 		case script == jobsScript():
 			_, name, _ := strings.Cut(args[1], ":")
+			if h.repoBusy {
+				return Result{Stdout: name + ".20261126-120000-0001 running - 8\n"}, nil
+			}
 			return Result{Stdout: name + ".20261126-120000-0001 done 0 8\n"}, nil
 		case strings.HasPrefix(script, "# follow\n"):
 			h.followJobs = append(h.followJobs, script)

@@ -86,6 +86,8 @@ type pickRequest struct {
 	Queue bool
 	// Wake allows starting on an asleep overflow host, by waking it and waiting.
 	Wake bool
+	// Moving is a queued job's move: a busy repo box, where it would only wait again, is no start.
+	Moving bool
 	// Timeout is the run's own limit (--timeout), 0 for none. A cloud host with a lower one can't
 	// take it, and an owned host's queue can.
 	Timeout time.Duration
@@ -511,6 +513,10 @@ func evaluateCPUCandidate(ev hostEval, req pickRequest, sz mode.Size) hostEval {
 		} else {
 			switch c.RepoBox.Status {
 			case "Running":
+				if req.Moving && len(c.RepoBox.Running) > 0 {
+					ev.markUnavailable(refusedFull, fmt.Sprintf("box %s is running another job", boxLabel(c.RepoBox, targetBox)), req, sz)
+					return ev
+				}
 				ev.canStart = true
 				ev.startAff = repoBoxAffinity(c.RepoBox)
 				if len(c.RepoBox.Running) == 0 {

@@ -132,7 +132,7 @@ func (a *App) moveQueued(ctx context.Context, rec jobRecord, id jobID) (moved st
 		return err != nil || tag == id.hostTag
 	})
 	req := fleetPickRequest(o, sz, plan.Repo)
-	req.Queue = false
+	req.Queue, req.Moving = false, true
 	if len(others) == 0 || !home.canStartOn(ctx, others, req, plan.Info.Repo) {
 		return "", nil, true
 	}
@@ -151,12 +151,12 @@ func (a *App) moveQueued(ctx context.Context, rec jobRecord, id jobID) (moved st
 		return "", nil, false
 	}
 	defer home.releaseLease(rec.Job, ".moving", moving)
+	// Once the job is in no queue, the move goes on whatever stops the follower.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), moveLease)
+	defer cancel()
 	if a.cancelQueued(ctx, id.Bare) != nil {
 		return "", nil, true // it started, or its host can't be asked
 	}
-	// The job is in no queue now, so whatever stops the follower, the move goes on.
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), moveLease)
-	defer cancel()
 	home.dropPlan(rec.Job)
 	o.Queue, o.Wait, o.moving = true, time.Second, &run
 	r, err := home.runFleet(ctx, o, sz, targets, nil)

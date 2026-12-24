@@ -496,7 +496,8 @@ func (a *App) waitQueuedJob(ctx context.Context, rec jobRecord, id jobID, seen, 
 			if lookAgain -= backoff; lookAgain <= 0 && a.follows(rec.Job, watching) {
 				moved, end, tried := a.moveQueued(ctx, rec, id)
 				if moved != "" {
-					continue
+					out.moved = moved
+					return out, false
 				}
 				if end != nil {
 					out.end = end

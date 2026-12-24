@@ -154,6 +154,9 @@ func (a *App) runFleet(ctx context.Context, o RunOpts, sz mode.Size, targets []f
 				return JobResult{Code: 2}, fmt.Errorf("%s", pick.Reason)
 			}
 			if setupErr != nil {
+				if o.moving != nil {
+					failedSetup = JobResult{Code: failedSetup.Code} // no job to follow
+				}
 				return failedSetup, setupErr
 			}
 			reporter := a
@@ -294,6 +297,7 @@ func fleetPickRequest(o RunOpts, sz mode.Size, rp repo) pickRequest {
 		Queue:         o.Queue,
 		Wake:          o.Wake,
 		User:          o.User,
+		Moving:        o.moving != nil,
 	}
 	if len(pinnedHosts(o.Host)) != 1 { // a run pinned to one host goes nowhere else, so the runner's own refusal says it best
 		req.Timeout = o.Timeout
