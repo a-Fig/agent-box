@@ -319,7 +319,7 @@ func (g *guide) hostScript(ctx context.Context, flags ...string) (string, error)
 	if why == "" && err != nil {
 		why = err.Error()
 	}
-	if slices.Contains(flags, "--off") && why != "" {
+	if strings.HasSuffix(why, "Nothing was changed.") { // it refused, so there is no log to go through
 		return "", errors.New(why)
 	}
 	p := filepath.Join(os.TempDir(), "box-setup-host.log")

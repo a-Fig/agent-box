@@ -105,9 +105,15 @@ func TestGuideHostOffAndOn(t *testing.T) {
 
 	g, w, _ = newHost(t, "2\ny\n")
 	wasHost(g, true)
-	w.code, w.out = 1, "==> Stopping the boxes\nERROR: Incus here also runs web\n"
-	if err := g.run(context.Background(), ""); err == nil || err.Error() != "Incus here also runs web" {
+	w.code, w.out = 1, "==> Stopping the boxes\nERROR: Incus here also runs web. Nothing was changed.\n"
+	if err := g.run(context.Background(), ""); err == nil || err.Error() != "Incus here also runs web. Nothing was changed." {
 		t.Errorf("off refused: %v", err)
+	}
+	g, w, _ = newHost(t, "2\ny\n")
+	wasHost(g, true)
+	w.code, w.out = 1, "==> Stopping the boxes\nError: Instance not found\nERROR: setup-host.sh failed (exit 1) at line 129\n"
+	if err := g.run(context.Background(), ""); err == nil || !strings.Contains(err.Error(), "Error: Instance not found") {
+		t.Errorf("off failed: %v", err)
 	}
 
 	g, w, out = newHost(t, "2\n")
