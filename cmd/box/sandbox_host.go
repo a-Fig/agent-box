@@ -532,7 +532,8 @@ func (h *sandboxHost) probe(ctx context.Context) (cloudProbeResponse, error) {
 }
 
 // refresh asks after every active job, since one that ended counts as running until someone does.
-// A job that can't be asked after stays as it was.
+// A job that can't be asked after stays as it was. An ended one is on the books before the service
+// is asked to keep its sandbox, which can take longer than callers have, so that isn't waited for.
 func (h *sandboxHost) refresh(ctx context.Context, st *sandboxState) (*sandboxState, error) {
 	active := st.activeJobs()
 	if len(active) == 0 {
@@ -544,7 +545,12 @@ func (h *sandboxHost) refresh(ctx context.Context, st *sandboxState) (*sandboxSt
 	for _, j := range active {
 		wg.Go(func() { _, _, _ = h.observe(ctx, *j, 0, 0) })
 	}
-	wg.Wait()
+	asked := make(chan struct{})
+	go func() { wg.Wait(); close(asked) }()
+	select {
+	case <-asked:
+	case <-ctx.Done():
+	}
 	return h.load(context.WithoutCancel(ctx))
 }
 
@@ -978,7 +984,11 @@ func (h *sandboxHost) finish(ctx context.Context, j sandboxJob, seen sandboxSeen
 			rec.LogBytes = size
 			if seen.exit != nil {
 				rec.State, rec.Exit = "done", seen.exit
-				keep = time.Duration(st.Config.KeepSec) * time.Second
+				if keep = time.Duration(st.Config.KeepSec) * time.Second; keep > 0 {
+					// Before the service is asked, so box pull works meanwhile, and after if we die.
+					until := now.Add(keep)
+					rec.KeepUntil = &until
+				}
 			}
 		}
 		j = *rec
@@ -1005,9 +1015,13 @@ func (h *sandboxHost) finish(ctx context.Context, j sandboxJob, seen sandboxSeen
 		}
 		billed := until
 		if h.p.limits().KeepFree {
-			billed = until.Add(-keep)
+			// Read late, it was paused at its Deadline.
+			if billed = until.Add(-keep); billed.After(rec.Deadline) {
+				billed = rec.Deadline
+			}
 		}
 		rec.BilledTo = &billed
+		rec.KeepUntil = nil
 		if keep > 0 {
 			rec.KeepUntil = &until
 		}

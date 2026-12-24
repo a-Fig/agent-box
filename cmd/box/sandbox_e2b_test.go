@@ -609,9 +609,13 @@ func TestE2BReportsAJobNobodyWatched(t *testing.T) {
 	if j.State != "done" || j.Exit == nil || *j.Exit != 3 || s.logText(spec.ID) != "hello\n" {
 		t.Errorf("job = %+v, log %q", j, s.logText(spec.ID))
 	}
+	// Its limit was 36 minutes, a minute's timeout and what box adds, and read at 90.
+	if mins := j.Cost.USD / p.rate(e2bSizeNamed(t, "small")) / 60; mins < 35 || mins > 38 {
+		t.Errorf("billed for %.0f minutes", mins)
+	}
 }
 
-func TestE2BRetriesOnlyWhatIsSafe(t *testing.T) {
+func TestE2BRetries(t *testing.T) {
 	ctx := context.Background()
 	for _, c := range []struct {
 		name   string
@@ -631,7 +635,14 @@ func TestE2BRetriesOnlyWhatIsSafe(t *testing.T) {
 			return err
 		}, true, 3},
 		{"a post past a limit", []int{429}, func(p *e2bProvider, ref sandboxRef) error { return p.extend(ctx, ref, time.Minute) }, true, 2},
-		{"a post that failed", []int{503}, func(p *e2bProvider, ref sandboxRef) error { return p.extend(ctx, ref, time.Minute) }, false, 1},
+		{"a pause whose node is busy", []int{503}, func(p *e2bProvider, ref sandboxRef) error { return p.keep(ctx, ref, time.Minute) }, true, 2},
+		{"a create that never says how it went", []int{504, 409, 409, 409}, func(p *e2bProvider, ref sandboxRef) error {
+			_, err := p.create(ctx, sandboxSpec{Job: "k", Image: "i", TTL: time.Minute})
+			if !unanswered(err) {
+				t.Errorf("a create that may have worked counts as refused: %v", err)
+			}
+			return err
+		}, false, 4},
 		{"a bad key", []int{401}, func(p *e2bProvider, ref sandboxRef) error { return p.check(ctx) }, false, 1},
 	} {
 		f, p := newFakeE2B(t)

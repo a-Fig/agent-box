@@ -103,9 +103,10 @@ func e2bGone(err error) error {
 }
 
 // call is one request to the control API: in, when not nil, goes as JSON, and the answer comes back
-// into out. A 429 was not acted on, so any request is sent again after one; a 502, 503 or 504 only
-// when doing it twice is harmless. Sent again with its idempotency key, one that is still running
-// answers 409.
+// into out. A 429, 502, 503 or 504 is tried again, because every call here is harmless to repeat:
+// starting a build or a sandbox has an idempotency key, registering a build replaces one nobody
+// started, and the other POSTs only set a state. A pause answers 503 when its node is busy. Sent
+// again with its key, a request that is still running answers 409.
 func (p *e2bProvider) call(ctx context.Context, method, path string, header map[string]string, in, out any) (http.Header, error) {
 	var body []byte
 	if in != nil {
@@ -114,7 +115,6 @@ func (p *e2bProvider) call(ctx context.Context, method, path string, header map[
 			return nil, err
 		}
 	}
-	again := method != http.MethodPost || header["Idempotency-Key"] != ""
 	for try := 0; ; try++ {
 		req, err := http.NewRequestWithContext(ctx, method, p.endpoint+path, bytes.NewReader(body))
 		if err != nil {
@@ -138,7 +138,7 @@ func (p *e2bProvider) call(ctx context.Context, method, path string, header map[
 		if code == http.StatusUnauthorized {
 			err = &cloudHTTPStatusError{status: code, msg: "E2B refused the API key; box setup e2b takes a new one"}
 		}
-		if try == 3 || !(code == http.StatusTooManyRequests || again && code >= 502 && code <= 504 || e2bCode(err) == "idempotency_in_progress") {
+		if try == 3 || !(code == http.StatusTooManyRequests || code >= 502 && code <= 504 || e2bCode(err) == "idempotency_in_progress") {
 			return res.Header, err
 		}
 		wait := p.pause1 << try
@@ -297,6 +297,10 @@ func (p *e2bProvider) create(ctx context.Context, s sandboxSpec) (sandboxRef, er
 	key := map[string]string{"Idempotency-Key": "agent-box-" + hex.EncodeToString(sum[:])}
 	var got e2bSandbox
 	if _, err := p.call(ctx, http.MethodPost, "/v2/sandboxes", key, in, &got); err != nil {
+		if strings.HasPrefix(e2bCode(err), "idempotency_") {
+			// An earlier try is still running, or ended nobody knows how: not a refusal, so not a status.
+			err = fmt.Errorf("E2B may have started the sandbox: %v", err)
+		}
 		return sandboxRef{}, err
 	}
 	return got.ref(), nil
