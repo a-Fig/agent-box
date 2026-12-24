@@ -43,6 +43,17 @@ fi
 chmod 0755 "$REAPER.new"
 mv -f "$REAPER.new" "$REAPER"
 
+# Here too, so a host set up before #760 gets it with an update. boxd works without it, so a failure
+# doesn't stop the install.
+block_tailnet() {
+  if declare -F write_packaged_tailnet_block >/dev/null; then write_packaged_tailnet_block; else cat "$HERE/block-tailnet.sh"; fi | sh
+}
+if block_tailnet; then
+  say "boxes are kept off this host's tailnet"
+else
+  say "WARNING: boxes can still reach this host's tailnet: running provision/setup-host.sh again sets the block"
+fi
+
 # Healthy: systemd says active, the service hasn't restarted itself while we
 # waited, something answers HTTP on boxd's address (any status: the owner
 # check refuses a request with no tailnet login, which still shows boxd is
