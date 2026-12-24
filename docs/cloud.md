@@ -188,7 +188,8 @@ Daytona has nowhere to host a runner of ours, so `box` itself is the runner
   box started on the account, including other computers' and ones kept for `box pull`.
 - **A job outlives the `box` that started it.** Its result is read by the next `box` command that asks
   about it, on the same computer. If none does, the sandbox is billed until the job's time limit and
-  about 35 minutes more (5 and `--keep`, if `--keep` is over 30 minutes), then deleted with the result unread, and the job shows as `lost`.
+  about 35 minutes more (5 and `--keep`, if `--keep` is over 30 minutes), then deleted with the result
+  unread, and the job shows as `lost`.
 - **`box pull` works** while the sandbox is kept (`--keep`, 5 minutes by default), and that time is
   billed.
 
@@ -197,7 +198,8 @@ is no GPU and no `/cache`. A run took 12 to 18 seconds from command to result on
 the image, and 40 to 60 while it hadn't (2026-12-24). The job's worktree, uncommitted changes included,
 goes to Daytona's computers.
 
-The spend is box's estimate at Daytona's list prices. **The hard limit is Daytona's own**: a monthly
+The spend is box's estimate at Daytona's list prices. box asks for its cheapest region, `earth`, which is
+any of them, whatever the account's default is: a narrower one costs 1.15 to 2 times as much. **The hard limit is Daytona's own**: a monthly
 budget on the key's project, in its dashboard. An empty wallet also stops new sandboxes while automatic
 top-up is off.
 

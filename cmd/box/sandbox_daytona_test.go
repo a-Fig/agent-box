@@ -177,7 +177,7 @@ func TestDaytonaCreate(t *testing.T) {
 	body := f.created[0]
 	life := body["lifecycle_policy"].(map[string]any)
 	labels := body["labels"].(map[string]any)
-	if body["image"] != "img" || body["cpu"] != float64(sz.CPUs)/2 || body["memory_mib"] != float64(sizeMiB(sz.Memory)) || body["disk_mib"] != float64(sizeMiB(sz.Disk)) ||
+	if body["image"] != "img" || body["region_id"] != "earth" || body["idempotency_key"] != "r.1" || body["cpu"] != float64(sz.CPUs)/2 || body["memory_mib"] != float64(sizeMiB(sz.Memory)) || body["disk_mib"] != float64(sizeMiB(sz.Disk)) ||
 		life["timeout_seconds"] != 1800.0 || life["on_timeout"] != "delete" || labels["agent-box"] != "job" || labels["agent-box-job"] != "r.1" {
 		t.Errorf("%v", body)
 	}

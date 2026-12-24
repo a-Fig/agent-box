@@ -24,7 +24,8 @@ import (
 const daytonaEndpoint = "https://api.daytona.com"
 
 // Daytona's pay-as-you-go prices for a sandbox that names no CPU type, checked 2026-12-24
-// (daytona.com/docs, Pricing). A core is two of a box's CPUs, and the disk is free.
+// (daytona.com/docs, Pricing). A core is two of a box's CPUs, and the disk is free. They are for the
+// region "earth", which is anywhere; a narrower one costs up to twice as much (Regions).
 const (
 	daytonaCoreHourUSD = 0.101
 	daytonaGiBHourUSD  = 0.0162
@@ -184,8 +185,9 @@ func (d *daytona) create(ctx context.Context, spec sandboxSpec) (sandboxRef, err
 		ToolboxProxyURL string `json:"toolbox_proxy_url"`
 	}
 	err := d.api(ctx, http.MethodPost, "/sandboxes", map[string]any{
-		"image": spec.Image, "cpu_arch": "amd64",
-		"cpu": cores, "cores_max": cores, "memory_mib": mem, "memory_max_mib": mem, "disk_mib": disk, "disk_max_mib": disk,
+		"image": spec.Image, "cpu_arch": "amd64", "region_id": "earth",
+		"idempotency_key": spec.Job, // Daytona wants one from whoever names a region
+		"cpu":             cores, "cores_max": cores, "memory_mib": mem, "memory_max_mib": mem, "disk_mib": disk, "disk_max_mib": disk,
 		"labels":                 map[string]string{daytonaLabel: "job", daytonaJobLabel: spec.Job},
 		"lifecycle_policy":       map[string]any{"timeout_seconds": int(spec.TTL.Seconds()), "on_timeout": "delete"},
 		"create_timeout_seconds": 300,

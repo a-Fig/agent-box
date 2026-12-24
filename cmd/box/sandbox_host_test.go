@@ -34,6 +34,7 @@ type fakeSandboxes struct {
 	extended []time.Duration
 
 	createErr, execErr, keepErr, killErr, checkErr, readErr error
+	slowRead                                                func(context.Context) // before a read's end
 	onCreate, onExtend                                      func()
 	afterExec                                               func(script string) error
 	maxLife                                                 time.Duration // 0: a day
@@ -143,14 +144,28 @@ func (f *fakeSandboxes) write(_ context.Context, ref sandboxRef, p string, body 
 	return os.WriteFile(p, raw, 0o644)
 }
 
-func (f *fakeSandboxes) read(_ context.Context, ref sandboxRef, p string) (io.ReadCloser, error) {
+type readerFunc func([]byte) (int, error)
+
+func (r readerFunc) Read(b []byte) (int, error) { return r(b) }
+
+func (f *fakeSandboxes) read(ctx context.Context, ref sandboxRef, p string) (io.ReadCloser, error) {
 	if err := f.alive(ref); err != nil {
 		return nil, err
 	}
 	if f.readErr != nil {
 		return nil, f.readErr
 	}
-	return os.Open(p)
+	file, err := os.Open(p)
+	if err != nil || f.slowRead == nil {
+		return file, err
+	}
+	return struct {
+		io.Reader
+		io.Closer
+	}{io.MultiReader(io.LimitReader(file, 3), readerFunc(func([]byte) (int, error) {
+		f.slowRead(ctx)
+		return 0, cmp.Or(ctx.Err(), io.EOF)
+	}), file), file}, nil
 }
 
 type sandboxTest struct {
@@ -635,6 +650,35 @@ func TestSandboxHostLogTrouble(t *testing.T) {
 	}
 }
 
+// An asker with little time, long after the job ended, whose copy of the log is cut short.
+func TestSandboxHostLogOutlastsAnAsker(t *testing.T) {
+	needSandboxShell(t)
+	s := newSandboxTest(t)
+	spec := s.spec("echo a whole log; exit 3")
+	s.mustSubmit(spec)
+	s.ended()
+	s.skew = 2 * time.Minute
+	s.p.slowRead = func(ctx context.Context) { <-ctx.Done() }
+	short, stop := context.WithTimeout(t.Context(), time.Second)
+	defer stop()
+	if _, err := s.c.job(short, spec.ID, 0); err == nil {
+		t.Error("a log cut short by its asker was recorded")
+	}
+	// Meanwhile another asker reads all of it, and records the end first.
+	s.p.slowRead = func(context.Context) {
+		s.p.slowRead = nil
+		if j, err := s.c.job(t.Context(), spec.ID, 0); err != nil || j.State != "done" {
+			t.Errorf("job = %+v, %v", j, err)
+		}
+	}
+	if j, err := s.c.job(t.Context(), spec.ID, 0); err != nil || *j.Exit != 3 || s.logText(spec.ID) != "a whole log\n" {
+		t.Errorf("job = %+v, %v, log %q", j, err, s.logText(spec.ID))
+	}
+	if left, _ := filepath.Glob(filepath.Join(s.h.dir, "logs", ".log-*")); len(left) != 0 {
+		t.Errorf("left %v", left)
+	}
+}
+
 // ended waits until the job in the sandbox wrote its exit code.
 func (s *sandboxTest) ended() {
 	s.t.Helper()
@@ -653,11 +697,23 @@ func TestSandboxHostCancelsAnEndedJob(t *testing.T) {
 	spec := s.spec("echo result; exit 3")
 	s.mustSubmit(spec)
 	s.ended()
-	if r, err := s.c.cancel(t.Context(), spec.ID); err != nil || r.Cancelled || r.Exit != 3 {
-		t.Errorf("cancel = %+v, %v", r, err)
+	for _, s.p.readErr = range []error{errors.New("reset"), nil} { // its log may not be readable yet
+		if r, err := s.c.cancel(t.Context(), spec.ID); err != nil || r.Cancelled || r.Exit != 3 {
+			t.Errorf("cancel = %+v, %v", r, err)
+		}
 	}
 	if j, err := s.c.job(t.Context(), spec.ID, 0); err != nil || j.State != "done" || s.logText(spec.ID) != "result\n" {
 		t.Errorf("job = %+v, %v", j, err)
+	}
+}
+
+func TestSandboxHostCancelsALostJob(t *testing.T) {
+	s := newSandboxTest(t)
+	s.record("gone."+s.ref, func(j *sandboxJob) { delete(s.p.live, j.Sandbox.ID) })
+	for range 2 { // as it is found lost, and once it is known to be
+		if r, err := s.c.cancel(t.Context(), "gone."+s.ref); err == nil || !strings.Contains(err.Error(), "was lost") {
+			t.Errorf("cancel = %+v, %v", r, err)
+		}
 	}
 }
 
@@ -667,6 +723,20 @@ func TestSandboxHostStopsAStartingJob(t *testing.T) {
 	s.record("starting."+s.ref, func(j *sandboxJob) { j.State, j.Sandbox, j.StartedAt = "queued", sandboxRef{}, nil })
 	if n, err := s.c.stop(t.Context()); err != nil || n != 1 || len(s.p.live) != 0 {
 		t.Errorf("stop = %d, %v, left %v", n, err, s.p.live)
+	}
+}
+
+func TestSandboxHostStopsAnEndedJob(t *testing.T) {
+	needSandboxShell(t)
+	s := newSandboxTest(t)
+	spec := s.spec("exit 3")
+	s.mustSubmit(spec)
+	s.ended()
+	if n, err := s.c.stop(t.Context()); err != nil || n != 0 || len(s.p.live) != 0 {
+		t.Errorf("stop = %d, %v, left %v", n, err, s.p.live)
+	}
+	if j, err := s.c.job(t.Context(), spec.ID, 0); err != nil || j.State != "done" || j.Cost.USD > 0.1 {
+		t.Errorf("job = %+v, %v; want its result, and no keep billed", j, err)
 	}
 }
 
