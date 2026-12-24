@@ -12,6 +12,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -40,6 +41,7 @@ type fakeE2B struct {
 	byKey     map[string]*fakeE2BSandbox
 	templates map[string]map[string]any // name: its POST /v3/templates body
 	building  map[string]int            // name: status polls left before it is ready
+	polls     int                       // that a new build takes
 	starts    []map[string]any          // POST /v2/templates/.../builds bodies
 	buildFail string
 	refuse    []int // statuses the next control calls answer, one each
@@ -56,7 +58,7 @@ type fakeE2BSandbox struct {
 }
 
 func newFakeE2B(t *testing.T) (*fakeE2B, *e2bProvider) {
-	f := &fakeE2B{t: t, byKey: map[string]*fakeE2BSandbox{}, templates: map[string]map[string]any{}, building: map[string]int{}}
+	f := &fakeE2B{t: t, byKey: map[string]*fakeE2BSandbox{}, templates: map[string]map[string]any{}, building: map[string]int{}, polls: 2}
 	m := http.NewServeMux()
 	m.HandleFunc("GET /v2/sandboxes", f.list)
 	m.HandleFunc("POST /v2/sandboxes", f.create)
@@ -96,7 +98,7 @@ func newFakeE2B(t *testing.T) (*fakeE2B, *e2bProvider) {
 		defer f.mu.Unlock()
 		b := f.body(r)
 		f.templates[b["name"].(string)] = b
-		f.building[b["name"].(string)] = 2
+		f.building[b["name"].(string)] = f.polls
 		f.json(w, 202, map[string]any{"templateID": b["name"], "buildID": "b1"})
 	})
 	m.HandleFunc("POST /v2/templates/{name}/builds/b1", func(w http.ResponseWriter, r *http.Request) {
@@ -625,6 +627,52 @@ func TestE2BErrorsNeverHoldTheKey(t *testing.T) {
 	f.srv.Close()
 	if err := p.check(context.Background()); err == nil || strings.Contains(err.Error(), key) {
 		t.Errorf("err = %v", err)
+	}
+}
+
+func TestSetupE2B(t *testing.T) {
+	a, dir, out, errb := connTestApp(t, twoPCs, nil)
+	f, _ := newFakeE2B(t)
+	f.polls = 0 // setup waits seconds between them
+	fake, err := url.Parse(f.srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.StateDir = t.TempDir()
+	a.HTTP = func(r *http.Request) (*http.Response, error) {
+		if r.URL.Host != "api.e2b.app" {
+			t.Errorf("asked %s", r.URL.Host)
+		}
+		r.URL.Scheme, r.URL.Host = fake.Scheme, fake.Host
+		return f.srv.Client().Do(r)
+	}
+	setup := func(key string, args ...string) int {
+		out.Reset()
+		errb.Reset()
+		return run(context.Background(), a, append([]string{"setup", "e2b", "--token-in", "-"}, args...), strings.NewReader(key))
+	}
+	if code := setup("e2b_wrong"); code != 1 || !strings.Contains(errb.String(), "refused the key (401)") || strings.Contains(errb.String(), "e2b_wrong") {
+		t.Errorf("a wrong key: %d %s", code, errb)
+	}
+	if code := setup(fakeE2BKey, "--max-timeout", "1h"); code != 1 || !strings.Contains(errb.String(), "at most 3000") {
+		t.Errorf("a longer job than a sandbox lives: %d %s", code, errb)
+	}
+	if code := setup(fakeE2BKey); code != 0 || strings.Contains(out.String(), fakeE2BKey) {
+		t.Fatalf("exit %d: %s%s", code, out, errb)
+	}
+	for _, want := range []string{"$25.00 a month, 4 at once, runs up to 50m0s, sandboxes kept 5m0s", "at no cost", "image: agent-box-large-"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("no %q in\n%s", want, out)
+		}
+	}
+	if len(f.templates) != 4 {
+		t.Errorf("made %d templates", len(f.templates))
+	}
+	if h, err := loadCloudHeaders(filepath.Join(dir, "e2b-token.json")); err != nil || h["X-API-Key"] != fakeE2BKey {
+		t.Errorf("token file: %v", err)
+	}
+	if hosts, err := a.configuredHosts(); err != nil || len(hosts) != 3 || hosts[2].Kind != "e2b" || hosts[2].Mode != cloudModeSandbox {
+		t.Errorf("%+v, %v", hosts, err)
 	}
 }
 

@@ -126,7 +126,7 @@ func (p *e2bProvider) call(ctx context.Context, method, path string, header map[
 		err = e2bAnswer(res, out)
 		code := e2bStatus(err)
 		if code == http.StatusUnauthorized {
-			err = &cloudHTTPStatusError{status: code, msg: "E2B refused the API key; make a new one at https://e2b.dev/dashboard and run box setup e2b again"}
+			err = &cloudHTTPStatusError{status: code, msg: "E2B refused the API key; box setup e2b takes a new one"}
 		}
 		if try == 3 || !(code == http.StatusTooManyRequests || again && code >= 502 && code <= 504) {
 			return res.Header, err
