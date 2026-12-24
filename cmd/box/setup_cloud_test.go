@@ -265,7 +265,7 @@ func TestSetupModalUpdatesExistingEntry(t *testing.T) {
 	hostsPath := filepath.Join(dir, "hosts.json")
 	_ = os.MkdirAll(dir, 0o700)
 	_ = os.WriteFile(hostsPath, []byte(`{"hosts":[{"name":"modal","kind":"modal","endpoint":"https://old.modal.run","token_file":"t.json","priority":3,"extra":true}]}`), 0o644)
-	_, after, err := mergeModalHost(hostsPath, "pc", "agents", "modal", "https://new.modal.run", "/x/modal-token.json", "sandbox")
+	_, after, err := mergeCloudHost(hostsPath, "pc", "agents", "modal", "modal", "https://new.modal.run", "/x/modal-token.json", "sandbox")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -280,7 +280,7 @@ func TestSetupModalUpdatesExistingEntry(t *testing.T) {
 	}
 
 	_ = os.WriteFile(hostsPath, []byte(`{"hosts":[{"name":"modal","remote":"pc"}]}`), 0o644)
-	if _, _, err := mergeModalHost(hostsPath, "pc", "agents", "modal", "https://new.modal.run", "t", "function"); err == nil || !strings.Contains(err.Error(), "isn't a modal host") {
+	if _, _, err := mergeCloudHost(hostsPath, "pc", "agents", "modal", "modal", "https://new.modal.run", "t", "function"); err == nil || !strings.Contains(err.Error(), "isn't a modal host") {
 		t.Errorf("name clash err %v", err)
 	}
 }

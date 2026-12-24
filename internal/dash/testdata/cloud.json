@@ -987,18 +987,18 @@
         "reportedBy": "laptop"
       },
       {
-        "name": "modal-sandbox",
-        "kind": "modal",
+        "name": "daytona",
+        "kind": "daytona",
         "mode": "sandbox",
         "paused": true,
         "running": 0,
-        "maxConcurrent": 2,
+        "maxConcurrent": 4,
         "budget": {
           "month": "2026-11",
           "spentUSD": 1.05,
           "runningUSD": 0,
           "capUSD": 25,
-          "creditUSD": 30,
+          "creditUSD": 0,
           "warnAt": 0.75
         },
         "reportedAt": "2026-11-24T15:30:00Z",

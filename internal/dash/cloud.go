@@ -35,7 +35,7 @@ type CloudBudget struct {
 }
 
 // CloudHost is one cloud host as box last reported it. Kind is the runner ("modal",
-// "cloudflare"), Mode how it runs a job ("function" or "sandbox"), Paused the runner's own pause
+// "daytona"), Mode how it runs a job ("function" or "sandbox"), Paused the runner's own pause
 // (`box cloud pause`). ReportedAt and ReportedBy are boxd's: when the report came and from which
 // device.
 type CloudHost struct {

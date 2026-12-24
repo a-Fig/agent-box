@@ -239,6 +239,13 @@ func (a *App) newCloudHost(host fleetHost) (*cloudHost, error) {
 	if do == nil {
 		do = cloudHTTPClient.Do
 	}
+	if k, ok := sandboxKindOf(host.Kind); ok {
+		h, err := newSandboxHost(host.Name, a.StateDir, k.New(host, headers, do), a.Now)
+		if err != nil {
+			return nil, err
+		}
+		do, headers = h.do, nil
+	}
 	return &cloudHost{
 		host:    host,
 		do:      do,

@@ -574,12 +574,14 @@ type notesResult struct {
 	Editable  bool                  `json:"editable,omitempty"`
 }
 
-// A Modal host's first notes (#500): what setting it up says about it that box doesn't show
+// A cloud host's first notes (#500): what setting it up says about it that box doesn't show
 // elsewhere. Its cap, mode and GPU are in hosts.json and box status, so they aren't copied here,
 // where they would go stale.
-const modalNotes = "Modal cloud runner, metered: each run costs money, against the monthly cap box status shows. box sends runs here only when no owned host can start them, or when --host names it."
+func cloudNotes(what string) string {
+	return what + ", metered: each run costs money, against the monthly cap box status shows. box sends runs here only when no owned host can start them, or when --host names it."
+}
 
-var modalSpecs = map[string]string{"availability": "on demand; a run may wait seconds for a container"}
+var cloudSpecs = map[string]string{"availability": "on demand; a run may wait seconds for a container"}
 
 // firstNotes writes host name's first notes as by box setup, only if it has none: the save from
 // revision 0 is refused once it has some. It returns the line setup prints, or "" without a

@@ -997,8 +997,9 @@ func buildCloud(w *world) {
 		host("modal", "function", 1, 4, 3.12, 0.04, 25, 30, false, 40*time.Second),
 		host("modal-gpu", "sandbox", 2, 2, 19.4, 0.62, 25, 0, false, 3*time.Minute),
 		host("modal-spare", "function", 0, 4, 10, 0, 10, 0, false, 26*time.Minute),
-		host("modal-sandbox", "sandbox", 0, 2, 1.05, 0, 25, 30, true, 2*time.Hour),
+		host("daytona", "sandbox", 0, 4, 1.05, 0, 25, 0, true, 2*time.Hour),
 	}
+	w.cloud[3].Kind = "daytona"
 	w.cloudJob("modal", tidepool, 0, "feat/router-cache", 3*time.Minute, 0, nil)
 	w.cloudJob("modal-gpu", sparrow, 1, "exp/lora-rank", 12*time.Minute, 0, nil)
 	w.cloudJob("modal-gpu", sparrow, 1, "exp/lora-rank", 5*time.Minute, 0, nil)

@@ -323,7 +323,7 @@ function connectionRow(c, handle = null, arrows = null) {
   const removeBody =
     c.kind === "pc"
       ? "box stops sending jobs to " + c.name + ". The PC, its boxes and its boxd stay as they are, and you can add it back to hosts.json."
-      : "box stops sending jobs to " + c.name + " and deletes the token file box setup made for it. The runner stays deployed in your Modal workspace, where it costs nothing idle; the result says how to delete it.";
+      : "box stops sending jobs to " + c.name + " and deletes the token file box setup made for it. " + (k?.removed || "");
   // With an order to change, a host's place in it is its priority.
   const options = list.order && !list.order.why && c.id ? k?.options?.filter((f) => f.flag !== "priority") : k?.options;
   const controls = [
@@ -592,6 +592,7 @@ function tabPage() {
       null,
       group([
         row("Modal", ["Metered overflow when every PC is busy. ", cmd("box setup modal --token-in -")]),
+        row("Daytona", ["Metered overflow in Daytona's sandboxes, with nothing to deploy. ", cmd("box setup daytona --token-in -")]),
         row("Fleet controller", ["A free Cloudflare Worker that keeps each host's last state. ", cmd("box setup cloudflare")]),
         row("Fleet controller on a host", ["One of your own hosts keeps it instead; only your tailnet reaches it. ", cmd("box setup manager --url https://<host>.<tailnet>.ts.net")]),
         row("PC", "Set the PC up with provision/ (docs/DESIGN.md), add it as an Incus remote, then add it to hosts.json."),

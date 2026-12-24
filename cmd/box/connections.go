@@ -43,6 +43,8 @@ type connKind struct {
 	Options []connField `json:"options,omitempty"`
 	// Removable says whether box hosts remove takes one off.
 	Removable bool `json:"removable"`
+	// Removed is what the page says stays behind when one is removed.
+	Removed string `json:"removed,omitempty"`
 	// Connectable says the page can run its setup, with the Connect fields (none for some kinds);
 	// Once, that there is only ever one, so the page offers no Connect once it is there; Working,
 	// what the page says while it connects.
@@ -79,7 +81,7 @@ var (
 	}
 )
 
-var connKinds = []connKind{
+var connKinds = slices.Concat([]connKind{
 	{
 		ID: "pc", Label: "PC", Removable: true,
 		About:   "An Incus host (Windows PC in WSL or Linux server) that runs boxes.",
@@ -91,6 +93,7 @@ var connKinds = []connKind{
 		Working: "Connecting… the first deploy builds the runner's image, a few minutes",
 		About:   "Metered overflow: jobs run on Modal when every owned host is busy, asleep, or in My PC.",
 		Setup:   "box setup modal --token-in -",
+		Removed: "The runner stays deployed in your Modal workspace, where it costs nothing idle; the result says how to delete it.",
 		Cost:    fmt.Sprintf(modalCostText, "$25.00 a month", 5*time.Minute),
 		Connect: append([]connField{
 			{Flag: "name", Label: "Name", Type: "text", Default: "modal", About: "Its name in hosts.json and on the dashboard."},
@@ -102,6 +105,7 @@ var connKinds = []connKind{
 			connField{Flag: "paused", Label: "Paused", Type: "switch", About: "A paused runner rejects new jobs; running jobs continue."},
 		),
 	},
+}, sandboxConnKinds(), []connKind{
 	{
 		ID: "cloudflare", Label: "Fleet controller", Connectable: true, Once: true, Slot: managerSlot,
 		About:   "A free Cloudflare Worker that keeps each host's last state, and serves this page from anywhere behind Cloudflare Access.",
@@ -117,7 +121,7 @@ var connKinds = []connKind{
 		Working: "Writing this laptop's side",
 		Connect: []connField{managerURLField},
 	},
-}
+})
 
 // managerSlot is the Slot of the kinds that can be the fleet's manager.
 const managerSlot = "manager"
@@ -629,6 +633,10 @@ func (a *App) removeHost(name string) error {
 		if err := os.Remove(host.TokenFile); err == nil {
 			fmt.Fprintln(a.Out, "deleted its token file", host.TokenFile)
 		}
+	}
+	if k, ok := sandboxKindOf(host.Kind); ok {
+		fmt.Fprintf(a.Out, "A job still running there goes on until its time limit; box can't stop it now. %s\n", k.Left)
+		return nil
 	}
 	fmt.Fprintf(a.Out, "The runner is still deployed in your Modal workspace, as %s. Idle it costs nothing (it keeps no warm containers); jobs already running on it go on. To delete it: modal app stop %s\n", modalAppName, modalAppName)
 	return nil

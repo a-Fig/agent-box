@@ -61,6 +61,10 @@ const usage = `usage:
   box setup modal --token-in <file|-> [--cap 25] [--max-concurrent 4] [--max-timeout 1h]
           [--mode function|sandbox] [--keep 5m] [--name modal] [--endpoint URL] [--dry-run]
                                             deploy the Modal cloud runner, set its spend cap, and add it to hosts.json
+  box setup daytona --token-in <file|-> [--cap 25] [--max-concurrent 4] [--max-timeout 1h]
+          [--keep 5m] [--name daytona] [--dry-run]
+                                            use Daytona's sandboxes as a cloud host: check the key, build the
+                                            image, set the spend cap, and add it to hosts.json
   box setup cloudflare [--redeploy] [--dry-run]
                                             deploy the free Cloudflare fleet controller and write controller.json
                                             (--redeploy updates code while keeping existing tokens)
@@ -131,10 +135,10 @@ Multiple hosts & cloud:
   default host unless --host is given. The dashboard is https://<host>/ (--url overrides).
   Cloud runs print a cost line and support box pull only in sandbox mode. Control a
   cloud runner immediately with box cloud pause|resume|stop; its monthly cap is box's
-  estimate (set a hard spend limit in Modal too).
+  estimate (set a hard spend limit with the provider too).
   box setup is for humans, except box setup send --yes once the machine's owner agreed.
-  modal and cloudflare explain costs, deploy via your modal or wrangler login, and read
-  secrets only from a file or stdin (--dry-run previews changes; see docs/cloud.md).
+  modal, daytona and cloudflare explain costs and read secrets only from a file or stdin
+  (--dry-run previews changes; see docs/cloud.md).
 
 Settings:
   BOX_REMOTE (pc, or first Incus host in hosts.json if none uses pc),

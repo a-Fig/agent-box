@@ -23,6 +23,7 @@ export { host, hostKind, hostLink };
 const KINDS = {
   pc: { icon: "monitor", label: "PC", about: "A Windows PC that runs boxes in WSL." },
   modal: { icon: "cloud", label: "Modal", about: "A Modal account that runs jobs in the cloud when the PCs have no room. Each job costs money, against a monthly cap." },
+  daytona: { icon: "cloud", label: "Daytona", about: "A Daytona account whose sandboxes run jobs when the PCs have no room. Each job costs money, against a monthly cap." },
   cloud: { icon: "cloud", label: "Cloud", about: "A cloud runner that takes jobs when the PCs have no room. Each job costs money, against a monthly cap." },
 };
 
