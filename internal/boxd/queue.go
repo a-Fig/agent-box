@@ -73,8 +73,9 @@ type Queue struct {
 	dir string
 	max int64 // dash.QueueBytes; tests set less
 
-	mu    sync.Mutex
-	items map[string]*queued
+	mu      sync.Mutex
+	items   map[string]*queued
+	machine string // the views' Machine (setMachine)
 }
 
 // OpenQueue loads the queue in dir, dropping a job whose bundle is missing
@@ -305,6 +306,7 @@ func (q *Queue) commitStaged(it *queued, tmp string, ins []Instance, recentOrigi
 	}
 	it.Job = it.Box + "." + it.ID
 	it.view = viewOf(it)
+	it.view.Machine = q.machine
 	if err := os.Rename(tmp, q.bundle(it.Job)); err != nil {
 		os.Remove(tmp)
 		return nil, err
@@ -315,6 +317,16 @@ func (q *Queue) commitStaged(it *queued, tmp string, ins []Instance, recentOrigi
 	}
 	q.items[it.Job] = it
 	return it, nil
+}
+
+// setMachine names the host whose queue this is, on the jobs loaded from disk and those to come.
+func (q *Queue) setMachine(id string) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.machine = id
+	for _, it := range q.items {
+		it.view.Machine = id
+	}
 }
 
 // save writes a job's JSON file, whole or not at all. Called with mu held.

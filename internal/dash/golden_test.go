@@ -120,6 +120,23 @@ func TestScenariosShowTheirCase(t *testing.T) {
 			t.Errorf("cloud host %s: %v", c.Name, err)
 		}
 	}
+	hosts := map[string]bool{}
+	for _, c := range get("cloud").State.Cloud {
+		hosts[dash.CloudMachine+c.Name] = true
+	}
+	onCloud := 0
+	for _, j := range get("cloud").State.Jobs {
+		if !strings.HasPrefix(j.Machine, dash.CloudMachine) {
+			continue
+		}
+		onCloud++
+		if err := (dash.CloudUsageBody{Job: &j}).Validate(); err != nil || !hosts[j.Machine] {
+			t.Errorf("cloud job %s on %s: %v", j.Key, j.Machine, err)
+		}
+	}
+	if onCloud == 0 {
+		t.Error("cloud has no cloud jobs")
+	}
 	ctl := get("controller")
 	if ctl.State.Source != dash.SourceController || len(ctl.State.Machines) != 2 {
 		t.Fatalf("controller: source %q, %d machines", ctl.State.Source, len(ctl.State.Machines))

@@ -121,7 +121,7 @@ func TestQueueWaitsForRoomThenStarts(t *testing.T) {
 	}
 	st := r.w.State()
 	if len(st.Jobs) != 1 || st.Jobs[0].State != dash.JobQueued || st.Jobs[0].Agent.Session != "quiet-otter" ||
-		st.Jobs[0].Reason == "" || st.Jobs[0].QueuedAt == nil || !hasSource(st.Jobs[0]) {
+		st.Jobs[0].Reason == "" || st.Jobs[0].QueuedAt == nil || !hasSource(st.Jobs[0]) || st.Jobs[0].Machine != r.w.MachineID || r.w.MachineID == "" {
 		t.Fatalf("state: %+v", st.Jobs)
 	}
 	bundle := r.w.Queue.BundlePath(rep.Job)

@@ -2033,10 +2033,21 @@ func TestCloudUsageReportedToBoxdBestEffort(t *testing.T) {
 		t.Fatalf("Run = %+v, err=%v", r, err)
 	}
 	got := posts.got()
-	if len(got) != 2 {
-		t.Fatalf("usage posts = %d, want 2 (probe, job end)", len(got))
+	if len(got) != 4 {
+		t.Fatalf("posts = %d, want 4 (probe, job start, job end, usage after it)", len(got))
 	}
-	for _, b := range got {
+	start, end := got[1].Job, got[2].Job
+	if start == nil || end == nil || got[1].Validate() != nil || got[2].Validate() != nil {
+		t.Fatalf("job posts = %+v, %+v", got[1], got[2])
+	}
+	if start.State != dash.JobRunning || start.Machine != "cloud/cloud" || start.Command != "go test" ||
+		start.Reason != "Usage reports after a probe and a job end." || start.Size == "" || start.Agent.Session == "" {
+		t.Fatalf("start = %+v", start)
+	}
+	if end.Key != start.Key || end.State != dash.JobDone || end.Exit == nil || *end.Exit != 0 || end.Machine != start.Machine {
+		t.Fatalf("end = %+v, want %s done with exit 0", end, start.Key)
+	}
+	for _, b := range []dash.CloudUsageBody{got[0], got[3]} {
 		h := b.Host
 		if h == nil || h.Name != "cloud" || h.Kind != "modal" || h.Mode != "sandbox" || h.MaxConcurrent != 4 ||
 			h.Budget == nil || h.Budget.CapUSD != 25 || h.Budget.CreditUSD != 30 || h.Budget.WarnAt != 0.75 || b.Validate() != nil {
@@ -2048,7 +2059,7 @@ func TestCloudUsageReportedToBoxdBestEffort(t *testing.T) {
 			t.Fatalf("usage post deadline %v, want within %v", d, cloudUsageTimeout)
 		}
 	}
-	if len(posts.deadlines) != 2 {
+	if len(posts.deadlines) != 4 {
 		t.Fatalf("usage posts without a deadline: %v", posts.deadlines)
 	}
 

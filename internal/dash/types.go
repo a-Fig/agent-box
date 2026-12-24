@@ -350,7 +350,8 @@ type Job struct {
 	Box string `json:"box"`
 	// BoxUID is the UID of the box the job ran on, recorded when boxd first saw it there. Jobs
 	// recorded before 2026-11-25 have "" (see RanOn).
-	BoxUID    string     `json:"boxUid,omitempty"`
+	BoxUID string `json:"boxUid,omitempty"`
+	// Machine is the host it runs on: a Machine's ID, or CloudMachine and a cloud host's name.
 	Machine   string     `json:"machine"`
 	State     string     `json:"state"`
 	Exit      *int       `json:"exit"`

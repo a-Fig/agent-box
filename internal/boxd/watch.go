@@ -104,6 +104,7 @@ type Watcher struct {
 	reapRetry    time.Duration             // reapNow's wait between tries; 0 is 2s
 	deleting     map[string]bool           // dashboard deletes in flight
 	cloud        map[string]dash.CloudHost // cloud host name -> its last report (cloud.go)
+	cloudJobs    map[string]dash.Job       // job key -> a cloud host's job, as last reported (cloud.go)
 	cloudPaused  bool                      // the page's cloud pause switch
 	fleet        dash.FleetState           // the controller's tier list and hosts off, for the page
 	pauseMu      sync.Mutex                // orders the controller's copy with cloudPaused and fleet (cloud.go)
@@ -135,6 +136,9 @@ func (w *Watcher) init() {
 		w.known[b.id()] = b
 	}
 	w.lastMode = w.Hist.LastMode()
+	if w.Queue != nil {
+		w.Queue.setMachine(w.MachineID)
+	}
 }
 
 func (w *Watcher) logf(format string, args ...any) {
@@ -904,6 +908,9 @@ func (w *Watcher) state() dash.State {
 	for _, j := range w.live {
 		s.Jobs = append(s.Jobs, *j)
 	}
+	for _, j := range w.cloudJobs {
+		s.Jobs = append(s.Jobs, j)
+	}
 	slices.SortFunc(s.Jobs, func(a, b dash.Job) int { return b.StartedAt.Compare(a.StartedAt) })
 	s.Jobs = append(s.Jobs, w.queuedJobs()...)
 	s.Jobs = append(s.Jobs, w.Hist.Finished(Filter{Limit: dash.FinishedInState}).Jobs...)
@@ -927,6 +934,9 @@ func (w *Watcher) Job(key string) (dash.Job, bool) {
 	defer w.mu.Unlock()
 	if j, ok := w.live[key]; ok {
 		return *j, true // copied under the lock: a poll changes the job in place
+	}
+	if j, ok := w.cloudJobs[key]; ok {
+		return j, true
 	}
 	return w.Hist.Job(key)
 }
