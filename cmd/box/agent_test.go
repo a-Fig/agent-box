@@ -1391,7 +1391,7 @@ func TestAgentToolsEndToEnd(t *testing.T) {
 
 	// A job left running, then cancelled.
 	out.Reset()
-	r, err = a.Run(ctx, RunOpts{Dir: dir, Cmd: []string{"echo started; sleep 20"}, Wait: 2 * time.Second})
+	r, err = a.Run(ctx, RunOpts{Dir: dir, Cmd: []string{"echo started; sleep 60"}, Wait: 2 * time.Second})
 	if err != nil || r.State != stateDetached {
 		t.Fatalf("long run = %+v, %v\n%s", r, err, out)
 	}
@@ -1403,6 +1403,9 @@ func TestAgentToolsEndToEnd(t *testing.T) {
 		t.Errorf("jobs = %+v", jobs)
 	}
 	p, err := a.LogPage(ctx, r.Job, 2, 3)
+	for end := time.Now().Add(30 * time.Second); err == nil && p.LogBytes == 0 && time.Now().Before(end); p, err = a.LogPage(ctx, r.Job, 2, 3) {
+		time.Sleep(200 * time.Millisecond) // a slow machine's job may not have reached its echo (#755)
+	}
 	if err != nil || strings.ReplaceAll(p.Text, "\r", "") != "art" || p.NextOffset != 5 || !p.More {
 		t.Errorf("page = %+v, %v", p, err)
 	}
