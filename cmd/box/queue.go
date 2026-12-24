@@ -583,8 +583,13 @@ func (a *App) followQueuedJob(ctx context.Context, id jobID, seen bool) (JobResu
 		if err != nil {
 			return r, err
 		}
-		fmt.Fprintf(a.Err, "box: job %s left this queue for %s, which has room, as job %s\n", job, next.host, out.moved)
-		if _, queued, qerr := next.queued(ctx); queued {
+		_, queued, qerr := next.queued(ctx)
+		where := next.host + ", which has room,"
+		if queued { // another run took the room first
+			where = "the back of " + next.host + "'s"
+		}
+		fmt.Fprintf(a.Err, "box: job %s left this queue for %s as job %s\n", job, where, out.moved)
+		if queued {
 			return next.app.followQueuedJob(ctx, next.id, qerr == nil)
 		}
 		return next.job(ctx, 0)
