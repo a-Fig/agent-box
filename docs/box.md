@@ -340,13 +340,14 @@ others, is added to `hosts.json`. Turning it off does what `box join --leave` do
 the host connected, because a connect line works once. Without a terminal it changes nothing and
 prints the state; `box setup send --yes [--connect '<line>']` is the form for that case.
 
-On Linux there is a second switch, "This computer runs jobs for coding agents" (#580). Turning it on
-checks the machine (Ubuntu or Debian, Linux 6.12, 6 GB of RAM, 75 GB free), says what it will change,
+On Ubuntu and Debian there is a second switch, "This computer runs jobs for coding agents" (#580). Turning it on
+checks the machine (Linux 6.12, 6 GB of RAM, 75 GB free), says what it will change,
 asks how much disk boxes may use, and runs `provision/setup-host.sh` with sudo, showing its steps;
 a failure names the full log, and running it again goes on. It ends with the line that connects
 another computer, or connects this one's own agents. `box setup run [--disk <GB>] [--yes]` is the same
 without the first question, and on a host it only makes one more line. Turning it off stops the boxes
-and Incus, at boot too, and keeps the disk and the connected computers for turning it on again. A
+and Incus as a whole, at boot too, and keeps the disk, the limits and the connected computers for
+turning it on again; it refuses while containers from outside agent-box are up. A
 Windows host is still set up by the steps in `provision/README.md`. `box setup files <folder>` writes
 the scripts those steps run, from the same release as `box`, so a host needs no checkout (#578).
 

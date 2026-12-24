@@ -48,7 +48,7 @@ func newHost(t *testing.T, answers string) (*guide, *hostWorld, *bytes.Buffer) {
 	t.Setenv("TMP", t.TempDir())
 	w := &hostWorld{guideWorld: gw, out: "==> Checking systemd\n    systemd is running\n==> Tailscale\n    skipped\n==> Building image 'agent-base'\napt noise\n==> Done. Connect a client\n\n    " +
 		strings.Replace(testConnect, "add pc", "add server-1", 1) + "\n\n  The echo answers\n"}
-	g.a.R, g.goos = w, "linux"
+	g.a.R, g.canHost = w, true
 	g.facts = func(context.Context) (hostFacts, error) {
 		return hostFacts{id: "ubuntu", ubuntu: "24.04", kernel: "6.14.0-37-generic", ramGB: 16, freeGB: 200, name: "server-1"}, nil
 	}
@@ -106,7 +106,7 @@ func TestGuideHostOffAndOn(t *testing.T) {
 	g, w, out = newHost(t, "2\n")
 	wasHost(g, false)
 	w.out = "==> Done.\n"
-	if err := g.run(context.Background(), ""); err != nil || len(w.scripts) != 1 || !strings.HasSuffix(w.scripts[0], "setup-host.sh --build-base --remote server-1") {
+	if err := g.run(context.Background(), ""); err != nil || len(w.scripts) != 1 || !strings.HasSuffix(w.scripts[0], "setup-host.sh --on") {
 		t.Fatalf("on again: %v, ran %q\n%s", err, w.scripts, out)
 	}
 	mustContain(t, out.String(), "2 [ ] This computer runs jobs", "for the computers connected to it before")
@@ -143,6 +143,31 @@ func TestGuideHostForItsOwnAgents(t *testing.T) {
 	}
 }
 
+// An Incus that was the owner's before is upgraded and shared, so the yes is asked for that.
+func TestGuideHostNamesTheOwnersIncus(t *testing.T) {
+	g, w, out := newHost(t, "2\nn\n")
+	f, _ := g.facts(context.Background())
+	f.pool, f.theirs = true, true
+	g.facts = func(context.Context) (hostFacts, error) { return f, nil }
+	if err := g.run(context.Background(), ""); err == nil || len(w.scripts) != 0 {
+		t.Errorf("%v, ran %q", err, w.scripts)
+	}
+	mustContain(t, out.String(), "upgrades the Incus that is already here", "your Incus's own disk")
+}
+
+func TestHostKindFits(t *testing.T) {
+	for want, kinds := range map[bool][]hostFacts{
+		true:  {{id: "ubuntu", kernel: "6.8.0-51-generic"}, {id: "debian", kernel: "6.12.9"}},
+		false: {{id: "fedora", kernel: "6.14.0"}, {id: "ubuntu", kernel: "6.18.58.1-microsoft-standard-WSL2"}, {}},
+	} {
+		for _, f := range kinds {
+			if f.fits() != want {
+				t.Errorf("%+v: %v", f, !want)
+			}
+		}
+	}
+}
+
 func TestGuideHostWithoutATerminal(t *testing.T) {
 	g, w, out := newHost(t, "")
 	g.in, g.yes, g.disk = nil, true, 80
@@ -151,6 +176,13 @@ func TestGuideHostWithoutATerminal(t *testing.T) {
 	}
 	if len(w.scripts) != 1 || !strings.HasPrefix(w.scripts[0], "sudo -n -H env -u XDG_CONFIG_HOME AGENTS_POOL_SIZE=80GiB ") {
 		t.Errorf("ran %q", w.scripts)
+	}
+	// The disk is made once.
+	g, w, _ = newHost(t, "")
+	g.in, g.yes, g.disk = nil, true, 80
+	wasHost(g, true)
+	if err := g.run(context.Background(), "run"); err == nil || !strings.Contains(err.Error(), "keeps its size") || len(w.scripts) != 0 {
+		t.Errorf("--disk on a host: %v, ran %q", err, w.scripts)
 	}
 	g, w, _ = newHost(t, "")
 	g.in, g.yes, g.disk = nil, true, 20

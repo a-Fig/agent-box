@@ -51,6 +51,7 @@ type guide struct {
 	disk    int    // GB for a new host's boxes; 0 asks, or takes the default with yes
 	root    bool
 	facts   func(context.Context) (hostFacts, error)
+	canHost bool // the second switch is here
 	hostOn  func() bool
 	oldPath bool   // this terminal's PATH is from before the incus client was installed
 	again   string // the command that goes on from where a stop left it, once something was begun
@@ -58,7 +59,7 @@ type guide struct {
 
 // runGuide is box setup, box setup send and box setup run.
 func runGuide(ctx context.Context, a *App, args []string, stdin io.Reader) int {
-	g := &guide{a: a, goos: runtime.GOOS, stdin: stdin, root: os.Geteuid() == 0, hostOn: hostIsOn,
+	g := &guide{a: a, goos: runtime.GOOS, stdin: stdin, root: os.Geteuid() == 0, canHost: hostKind().fits(), hostOn: hostIsOn,
 		facts: func(ctx context.Context) (hostFacts, error) { return readHostFacts(ctx, a.R) }}
 	only := ""
 	if len(args) > 0 {
@@ -183,7 +184,7 @@ func (g *guide) run(ctx context.Context, only string) error {
 	}
 	g.show(st)
 	pick, change := "1", true
-	if g.canHost() {
+	if g.canHost {
 		pick, err = g.pick(ctx)
 		change = pick != ""
 	}
@@ -192,10 +193,10 @@ func (g *guide) run(ctx context.Context, only string) error {
 	case err != nil || !change:
 	case on:
 		if pick == "2" {
-			g.say("\nJobs running here now would stop, and the computers connected to this one couldn't use it until it\nis on again. Its disk for boxes and those connections stay.")
+			g.say("\nJobs running here now would stop, and the computers connected to this one couldn't use it until it\nis on again. Incus is turned off as a whole, so containers of your own in it wouldn't start either.\nThe disk for boxes and the connections stay.")
 		}
 		change, err = g.yesNo(ctx, "\nTurn it off? [y/N]", false)
-	case !g.canHost():
+	case !g.canHost:
 		change, err = g.yesNo(ctx, "\nTurn it on? [Y/n]", true)
 	}
 	if errors.Is(err, errNoAnswer) { // an agent's empty stdin can look like a terminal
@@ -221,9 +222,6 @@ func (g *guide) run(ctx context.Context, only string) error {
 	return g.turnOn(ctx, st)
 }
 
-// canHost says whether the second switch is here.
-func (g *guide) canHost() bool { return g.goos == "linux" }
-
 func (g *guide) pick(ctx context.Context) (string, error) {
 	for {
 		s, err := g.ask(ctx, "\nType 1 or 2 to turn one on or off, or press Enter to leave them:")
@@ -236,7 +234,7 @@ func (g *guide) pick(ctx context.Context) (string, error) {
 
 func (g *guide) nobody() {
 	g.say("\nNobody can answer questions here, so nothing was changed. To change it, run box setup in a\nterminal. Or, to turn it on once this computer's owner has said yes:\n\n  box setup send --yes --connect '<the line the host's setup printed>'\n\n--connect isn't needed when a host is already connected.")
-	if g.canHost() {
+	if g.canHost {
 		g.say("To have this computer run jobs: box setup run --yes")
 	}
 }
@@ -260,7 +258,7 @@ type machineState struct {
 func (s machineState) on() bool { return len(readyAgents(s.agents)) > 0 && len(s.hosts) > 0 }
 
 func (g *guide) look(ctx context.Context) (machineState, error) {
-	st := machineState{agents: joinStatus(g.c).Agents, host: g.canHost() && g.hostOn()}
+	st := machineState{agents: joinStatus(g.c).Agents, host: g.canHost && g.hostOn()}
 	_, err := g.c.LookPath("git")
 	st.git = err == nil
 	st.incus = g.findIncus()
@@ -332,12 +330,12 @@ func (g *guide) remotes(ctx context.Context) (map[string][]string, error) {
 func (g *guide) show(st machineState) {
 	tick := map[bool]string{true: "[x]", false: "[ ]"}
 	number, pad := "", "      "
-	if g.canHost() {
+	if g.canHost {
 		number, pad = "1 ", "        "
 	}
 	g.say("agent-box on this computer\n\n  %s%s My coding agents can use my other computers", number, tick[st.on()])
 	g.showAgents(st, pad)
-	if g.canHost() {
+	if g.canHost {
 		g.say("  2 %s This computer runs jobs for coding agents", tick[st.host])
 		if st.host {
 			g.say(pad + "To connect a computer whose agents may use it: box setup run")

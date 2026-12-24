@@ -29,7 +29,8 @@
 #                     set up. An overflow host's token is made this way, when the client is
 #                     added: a token made at install dies when the distro shuts down
 #   --off             stop running boxes: stops them, Incus and the timers here, at boot too. The pool,
-#                     the project and the trusted clients stay, so a plain rerun turns it on again
+#                     the project and the trusted clients stay
+#   --on              turn a host on again after --off, as it was
 #   --build-base      build the `agent-base` image if it does not exist
 #   --rebuild-base    build it again even if it exists
 set -Eeuo pipefail
@@ -48,6 +49,7 @@ REMOTE=pc
 HOST_ADDR=
 NEW_CLIENT=0
 CLIENT_ONLY=0
+ON=0
 OFF=0
 OVERFLOW=0
 
@@ -55,6 +57,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --new-client) NEW_CLIENT=1 ;;
     --client-only) CLIENT_ONLY=1 ;;
+    --on) ON=1 ;;
     --off) OFF=1 ;;
     --overflow) OVERFLOW=1 ;;
     --build-base) BUILD_BASE=1 ;;
@@ -62,7 +65,7 @@ while [ $# -gt 0 ]; do
     --tailscale) TAILSCALE=1 ;;
     --remote) [ $# -ge 2 ] || { echo "--remote needs a name" >&2; exit 2; }; REMOTE=$2; shift ;;
     --host) [ $# -ge 2 ] || { echo "--host needs an address" >&2; exit 2; }; HOST_ADDR=$2; shift ;;
-    -h|--help) sed -n '2,34p' "${BASH_SOURCE[0]}"; exit 0 ;;
+    -h|--help) sed -n '2,35p' "${BASH_SOURCE[0]}"; exit 0 ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
   shift
@@ -88,24 +91,53 @@ esac
 WSL=0
 if grep -qi microsoft /proc/sys/kernel/osrelease 2>/dev/null; then WSL=1; fi
 
+# --off and --on. Incus's units are masked, not only disabled: its package enables and starts them
+# again at each upgrade, except masked ones.
 INCUS_UNITS="incus.socket incus.service incus-startup.service"
+HOST_UNITS="agent-box-reaper.timer agent-box-boxd.service agent-box-update.timer agent-box-https-cert.timer agent-box-docker-forward.service"
+is_off() { [ "$(systemctl is-enabled incus.service 2>/dev/null || true)" = masked ]; }
+turn_on() {
+  # shellcheck disable=SC2086
+  systemctl unmask $INCUS_UNITS >/dev/null 2>&1
+  # shellcheck disable=SC2086
+  systemctl enable --now $INCUS_UNITS >/dev/null 2>&1
+  incus admin waitready --timeout 60 || die "Incus didn't start (systemctl status incus)"
+  for u in $HOST_UNITS; do # those this host was set up with
+    [ ! -e "/etc/systemd/system/$u" ] || systemctl enable --now "$u" >/dev/null 2>&1 \
+      || [ "$u" = agent-box-docker-forward.service ] || note "WARNING: $u didn't start" # that one needs Docker running
+  done
+}
+if [ "$ON" -eq 1 ]; then
+  step "Starting Incus"
+  is_off || die "this host isn't turned off"
+  turn_on
+  note "on, as it was before --off"
+  exit 0
+fi
 if [ "$OFF" -eq 1 ]; then
   [ "$WSL" -eq 0 ] || die "--off is for a Linux host. A Windows one is turned off with the tray (My PC) or the waker."
-  step "Stopping the boxes"
-  # Incus stops as a whole, so nobody else's containers may be running in it.
-  others=$(incus list --all-projects --format csv --columns en status=running 2>/dev/null | awk -F, -v p="$PROJECT" '$1 != p { print $2 }' | paste -sd ' ' || true)
-  [ -z "$others" ] || die "Incus on this machine also runs $others, which would stop too. Stop those first if that is all right."
-  # The reaper first, or it works against this.
-  for u in agent-box-reaper.timer agent-box-boxd.service agent-box-update.timer agent-box-https-cert.timer agent-box-docker-forward.service; do
-    systemctl disable --now "$u" >/dev/null 2>&1 || true
-  done
-  for b in $(incus list --project "$PROJECT" --format csv --columns n status=running 2>/dev/null || true); do
-    incus stop "$b" --project "$PROJECT" --timeout 20 >/dev/null 2>&1 || incus stop "$b" --project "$PROJECT" --force
-  done
+  if systemctl is-active --quiet incus.service incus.socket; then
+    step "Stopping the boxes"
+    # Incus stops as a whole, paused containers too, so nobody else's may be up in it.
+    list=$(incus list --all-projects --format csv --columns ens) || die "couldn't list what runs in Incus here, so nothing was stopped"
+    others=$(printf '%s\n' "$list" | awk -F, -v p="$PROJECT" '$1 && $1 != p && $3 != "STOPPED" { print $2 }' | paste -sd ' ')
+    [ -z "$others" ] || die "Incus on this machine also runs $others. It is turned off as a whole, so they would stop and couldn't start until it is on again. To go ahead, stop them first."
+    # Stopped before the boxes, or they work against this, but disabled last: box setup reads the
+    # reaper's timer, so an off that is cut short still shows as on.
+    # shellcheck disable=SC2086
+    systemctl stop $HOST_UNITS >/dev/null 2>&1 || true
+    for b in $(printf '%s\n' "$list" | awk -F, -v p="$PROJECT" '$1 == p && $3 != "STOPPED" { print $2 }'); do
+      incus stop "$b" --project "$PROJECT" --timeout 20 >/dev/null 2>&1 || incus stop "$b" --project "$PROJECT" --force
+    done
+  fi
   step "Stopping Incus"
   # shellcheck disable=SC2086
   systemctl disable --now $INCUS_UNITS >/dev/null 2>&1 || true
   ! systemctl is-active --quiet incus.service || die "Incus is still running (systemctl status incus)"
+  # shellcheck disable=SC2086
+  systemctl mask $INCUS_UNITS >/dev/null 2>&1
+  # shellcheck disable=SC2086
+  systemctl disable $HOST_UNITS >/dev/null 2>&1 || true
   note "off, at boot too. The boxes' disk and the connected machines are kept"
   exit 0
 fi
@@ -139,11 +171,9 @@ check_pool_and_bridge() {
   { printf '%s\n' "$net" | grep -qx 'managed: true' && printf '%s\n' "$net" | grep -qx 'type: bridge'; } \
     || die "network 'incusbr0' isn't a managed bridge, which boxes need."
 }
-# A host turned off with --off: Incus runs again first, so the checks and the pool's size are read
-# from it.
-if [ -e /etc/systemd/system/agent-box-reaper.timer ] && ! systemctl is-enabled --quiet incus.socket 2>/dev/null; then
-  # shellcheck disable=SC2086
-  systemctl enable --now $INCUS_UNITS >/dev/null 2>&1 || true
+if is_off; then
+  [ "$CLIENT_ONLY" -eq 0 ] || die "this host is turned off: run this with --on first"
+  turn_on # first, so the checks and the pool's size are read from it
 fi
 # Before anything changes: an Incus that is already here is checked first. One with pools but
 # none named `default` is refused too: the preseed would rewrite its default profile and
@@ -361,7 +391,7 @@ modprobe btrfs
 echo btrfs > /etc/modules-load.d/agent-box-btrfs.conf
 note "btrfs loaded, and loaded at every boot"
 
-step "lxcfs (boxes see their own memory and CPUs in /proc)"
+step "Boxes see their own memory and CPUs (lxcfs)"
 if [ "$WSL" -eq 1 ]; then
   # systemd in WSL counts as a container, and incus-lxcfs.service skips containers
   # (ConditionVirtualization=!container). Without lxcfs, a box's /proc/meminfo shows the whole VM,
@@ -733,7 +763,7 @@ else
 fi
 
 # ---------------------------------------------------------------- VM capability
-step "Reaper (deletes expired boxes every minute, with or without the tray)"
+step "Timer that deletes expired boxes (the reaper: every minute, with or without the tray)"
 # The wrapper uses timestamp expiry until a capable boxd is installed.
 install -m 0755 "$HERE/reaper.sh" /usr/local/sbin/agent-box-reaper.new
 mv -f /usr/local/sbin/agent-box-reaper.new /usr/local/sbin/agent-box-reaper

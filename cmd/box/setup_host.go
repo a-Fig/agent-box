@@ -30,20 +30,21 @@ type hostFacts struct {
 	ramGB  int
 	freeGB int // under /var/lib, where the boxes' disk goes
 	name   string
-	pool   bool // Incus has the boxes' disk, from a setup that was here before
+	pool   bool // Incus has the boxes' disk
+	theirs bool // and it is the owner's own, not from a setup here before
 	was    bool // it was a host before, and is one now or was turned off
 }
 
 // The timer that deletes expired boxes comes near the end of setup-host.sh, so a setup that stopped
-// halfway hasn't enabled it, and setup-host.sh --off disables it.
+// halfway hasn't enabled it, and it is the last that setup-host.sh --off disables.
 const reaperTimer = "/etc/systemd/system/agent-box-reaper.timer"
 
 func hostIsOn() bool {
 	return exists("/etc/systemd/system/timers.target.wants/" + filepath.Base(reaperTimer))
 }
 
-// readHostFacts reads them without changing anything.
-func readHostFacts(ctx context.Context, r Runner) (hostFacts, error) {
+// hostKind reads what doesn't change on a machine: its system and kernel.
+func hostKind() hostFacts {
 	var f hostFacts
 	release, _ := os.ReadFile("/etc/os-release")
 	for _, line := range strings.Split(string(release), "\n") {
@@ -61,6 +62,18 @@ func readHostFacts(ctx context.Context, r Runner) (hostFacts, error) {
 	}
 	kernel, _ := os.ReadFile("/proc/sys/kernel/osrelease")
 	f.kernel = strings.TrimSpace(string(kernel))
+	return f
+}
+
+// wsl says the kernel is the one inside Windows.
+func (f hostFacts) wsl() bool { return strings.Contains(strings.ToLower(f.kernel), "microsoft") }
+
+// fits says whether setup-host.sh is for this kind of machine. The second switch is shown only there.
+func (f hostFacts) fits() bool { return !f.wsl() && (f.id == "ubuntu" || f.id == "debian") }
+
+// readHostFacts reads them without changing anything.
+func readHostFacts(ctx context.Context, r Runner) (hostFacts, error) {
+	f := hostKind()
 	mem, _ := os.ReadFile("/proc/meminfo")
 	if m := regexp.MustCompile(`MemTotal:\s+(\d+) kB`).FindSubmatch(mem); m != nil {
 		kb, _ := strconv.Atoi(string(m[1]))
@@ -76,6 +89,8 @@ func readHostFacts(ctx context.Context, r Runner) (hostFacts, error) {
 	_, err = os.Stat("/var/lib/incus/storage-pools/default")
 	f.pool = err == nil
 	f.was = isFile(reaperTimer)
+	// setup-host.sh writes this one before it makes the disk.
+	f.theirs = f.pool && !isFile("/etc/modules-load.d/agent-box-btrfs.conf")
 	return f, nil
 }
 
@@ -94,9 +109,9 @@ func (f hostFacts) blocked() string {
 	var major, minor int
 	fmt.Sscanf(f.kernel, "%d.%d", &major, &minor)
 	switch {
-	case strings.Contains(strings.ToLower(f.kernel), "microsoft"):
+	case f.wsl():
 		return "this Linux runs inside Windows (WSL). A Windows computer is set up from Windows: " + provisionDocs
-	case f.id != "ubuntu" && f.id != "debian":
+	case !f.fits():
 		return "the host setup needs Ubuntu or Debian"
 	case major < 6 || major == 6 && minor < 12:
 		fix := "Install a newer one from your distribution"
@@ -152,7 +167,7 @@ func (g *guide) turnHostOn(ctx context.Context, st machineState) error {
 			}
 		}
 	}
-	g.say("\nOn the computer whose agents may use it, run this. It works once; box setup run here makes another:\n\n  box setup send --connect '%s'", line)
+	g.say("\nOn the computer whose agents may use it, run this. It works once. For one more computer, run\nbox setup run here after that:\n\n  box setup send --connect '%s'", line)
 	return nil
 }
 
@@ -174,13 +189,16 @@ func (g *guide) makeHost(ctx context.Context, on bool) (string, error) {
 	if why := f.blocked(); why != "" {
 		return "", errors.New("this computer can't run jobs yet: " + why)
 	}
+	if g.disk > 0 && (f.pool || f.was) {
+		return "", errors.New("--disk is for a first setup: the disk for boxes here is made already, and keeps its size")
+	}
 	if on {
 		g.say("\nThis computer runs jobs already. Making a line that connects one more to it...")
 		return g.hostScript(ctx, "--client-only", "--new-client", "--remote", f.name)
 	}
 	if f.was {
-		g.say("\nThis computer ran jobs before. Turning that on again, with the same disk and connections...")
-		return g.hostScript(ctx, "--build-base", "--remote", f.name)
+		g.say("\nThis computer ran jobs before. Turning that on again...")
+		return g.hostScript(ctx, "--on")
 	}
 	// A fifth stays free for the machine itself, as setup-host.sh's own default leaves it.
 	most := f.freeGB * 8 / 10
@@ -196,18 +214,26 @@ func (g *guide) makeHost(ctx context.Context, on bool) (string, error) {
 		return "", fmt.Errorf("--disk is from %d to %d GB here", minPoolGB, most)
 	}
 	diskLine := fmt.Sprintf("keeps up to %d GB of disk for boxes (%d GB is free now); it fills only as boxes use it", disk, f.freeGB)
-	if f.pool {
+	incus := "installs Incus, which runs the boxes, from its maintainers' package repository (Zabbly)"
+	switch {
+	case f.theirs:
+		incus = "upgrades the Incus that is already here to its newest release, from its maintainers' repository\n    (Zabbly). That can't be undone"
+		diskLine = "puts boxes on your Incus's own disk (its pool named default)"
+	case f.pool:
 		diskLine = "keeps the disk set aside for boxes earlier"
 	}
 	g.say(`
 This lets coding agents run jobs on this computer, %s. Setting it up takes 3 to 10 minutes and:
-  - installs Incus, which runs the boxes, from its maintainers' package repository (Zabbly)
+  - %s
   - %s
   - lets boxes use up to three quarters of its %d GB of RAM, and its CPUs, while jobs run
   - listens on port 8443; only computers you connect get in
-  - adds a small timer that deletes boxes once they expire`, f.name, diskLine, f.ramGB)
+  - adds a small timer that deletes boxes once they expire`, f.name, incus, diskLine, f.ramGB)
 	if g.onTailnet(ctx) {
 		g.say("  - goes by its tailnet name, so computers you connect must be on your tailnet")
+		if f.theirs {
+			g.say("  - gives your Incus a certificate for that name: computers that use it now must connect to it again")
+		}
 	}
 	if !g.yes && g.disk == 0 && !f.pool {
 		if disk, err = g.askDisk(ctx, disk, most); err != nil {
@@ -326,9 +352,10 @@ func (w *stepWriter) Write(p []byte) (int, error) {
 		line := strings.TrimRight(string(w.line[:i]), "\r")
 		w.line = w.line[i+1:]
 		step, ok := strings.CutPrefix(line, "==> ")
-		if !ok || strings.HasPrefix(step, "Done.") || strings.HasPrefix(step, "Dashboard server") || !w.tailnet && tailnetStepRe.MatchString(step) {
+		if !ok || strings.HasPrefix(step, "Done.") || strings.HasPrefix(step, "Dashboard server") || strings.HasPrefix(step, "Virtual machines") || !w.tailnet && tailnetStepRe.MatchString(step) {
 			continue
 		}
+		step, _, _ = strings.Cut(step, " (") // what is in brackets is for the script's own readers
 		if strings.HasPrefix(step, "Building image") {
 			step += ": the longest step, several minutes"
 		}

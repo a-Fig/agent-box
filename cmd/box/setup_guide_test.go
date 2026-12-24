@@ -67,8 +67,8 @@ func (w *guideWorld) Run(ctx context.Context, c Cmd) (Result, error) {
 	return w.fakePC.Run(ctx, c)
 }
 
-// newGuide is a Mac with git, the incus client and Claude Code, and no host yet: it has one switch.
-// newHost is a Linux machine, with both.
+// newGuide is a machine with git, the incus client and Claude Code, and no host yet, of a kind that
+// has one switch. newHost has both.
 func newGuide(t *testing.T, answers string) (*guide, *guideWorld, *bytes.Buffer) {
 	t.Helper()
 	setupConfigDir(t)
@@ -84,7 +84,7 @@ func newGuide(t *testing.T, answers string) (*guide, *guideWorld, *bytes.Buffer)
 	a, out := testApp(w.fakePC)
 	a.R = w
 	in := strings.NewReader(answers)
-	g := &guide{a: a, goos: "darwin", hostOn: func() bool { return false }, in: bufio.NewReader(in), stdin: in}
+	g := &guide{a: a, goos: "linux", hostOn: func() bool { return false }, in: bufio.NewReader(in), stdin: in}
 	g.c = joinConfig{
 		R: w, Home: home, Exe: filepath.Join(home, "bin", "box"), Out: out,
 		LookPath: func(name string) (string, error) {
@@ -213,16 +213,14 @@ func TestGuideWithoutATerminal(t *testing.T) {
 }
 
 func TestGuideInstallsTheClientOnlyAfterAYes(t *testing.T) {
-	g, w, out := newGuide(t, "1\nn\n")
-	g.goos = "linux"
+	g, w, out := newGuide(t, "y\nn\n")
 	w.path["incus"], w.path["apt-get"] = false, true
 	if err := g.run(context.Background(), ""); err == nil || len(w.ran) != 0 {
 		t.Fatalf("said no, ran %q, error %v", w.ran, err)
 	}
 	mustContain(t, out.String(), "the incus command-line client (not Incus itself)", "apt-get install -y incus-client")
 
-	g, w, out = newGuide(t, "1\ny\n"+testConnect+"\ny\n")
-	g.goos = "linux"
+	g, w, out = newGuide(t, "y\ny\n"+testConnect+"\ny\n")
 	w.path["incus"], w.path["apt-get"] = false, true
 	if err := g.run(context.Background(), ""); err != nil || len(w.ran) != 1 {
 		t.Fatalf("ran %q, error %v\n%s", w.ran, err, out)
