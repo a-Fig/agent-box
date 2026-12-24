@@ -94,7 +94,7 @@ if grep -qi microsoft /proc/sys/kernel/osrelease 2>/dev/null; then WSL=1; fi
 # --off and --on. Incus's units are masked, not only disabled: its package enables and starts them
 # again at each upgrade, except masked ones.
 INCUS_UNITS="incus.socket incus.service incus-startup.service"
-HOST_UNITS="agent-box-reaper.timer agent-box-boxd.service agent-box-update.timer agent-box-https-cert.timer agent-box-docker-forward.service"
+HOST_UNITS="agent-box-boxd.service agent-box-update.timer agent-box-https-cert.timer agent-box-docker-forward.service agent-box-reaper.timer"
 is_off() { [ "$(systemctl is-enabled incus.service 2>/dev/null || true)" = masked ]; }
 turn_on() {
   # shellcheck disable=SC2086
@@ -109,7 +109,6 @@ turn_on() {
 }
 if [ "$ON" -eq 1 ]; then
   step "Starting Incus"
-  is_off || die "this host isn't turned off"
   turn_on
   note "on, as it was before --off"
   exit 0
@@ -136,8 +135,8 @@ if [ "$OFF" -eq 1 ]; then
   ! systemctl is-active --quiet incus.service || die "Incus is still running (systemctl status incus)"
   # shellcheck disable=SC2086
   systemctl mask $INCUS_UNITS >/dev/null 2>&1
-  # shellcheck disable=SC2086
-  systemctl disable $HOST_UNITS >/dev/null 2>&1 || true
+  # One at a time: given a unit this host doesn't have, systemctl before 257 disables none of them.
+  for u in $HOST_UNITS; do systemctl disable "$u" >/dev/null 2>&1 || true; done
   note "off, at boot too. The boxes' disk and the connected machines are kept"
   exit 0
 fi

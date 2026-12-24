@@ -190,7 +190,7 @@ func (g *guide) makeHost(ctx context.Context, on bool) (string, error) {
 		return "", errors.New("this computer can't run jobs yet: " + why)
 	}
 	if g.disk > 0 && (f.pool || f.was) {
-		return "", errors.New("--disk is for a first setup: the disk for boxes here is made already, and keeps its size")
+		return "", errors.New("the disk for boxes here is made already, and keeps its size. Run it again without --disk")
 	}
 	if on {
 		g.say("\nThis computer runs jobs already. Making a line that connects one more to it...")
