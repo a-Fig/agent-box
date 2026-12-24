@@ -217,6 +217,30 @@ top-up is off.
 account until you delete them there. A box release that changes the toolchain builds a new image and
 leaves the old one, which is safe to delete.
 
+## `box setup e2b`
+
+[E2B](https://e2b.dev) rents Linux VMs by the second (#772). It has nowhere to host a runner, so
+`box` does the runner's part itself: it starts one sandbox for each job, runs the job there and
+reads its log, all from your machine. Nothing is deployed and no CLI is needed, only an API key
+from [the dashboard](https://e2b.dev/dashboard?tab=keys).
+
+What to know before connecting it (E2B's docs, 2026-12-24):
+
+- **Cost.** $0.000014 per vCPU-second and $0.0000045 per GiB-second while a sandbox runs, so a
+  medium box is about $0.27 an hour. The Hobby plan starts with a one-time $100 credit.
+- **Hobby's limits.** A sandbox runs for at most an hour, so a job's longest timeout is 50 minutes,
+  on Pro too: E2B's API doesn't say which plan a key is on. Ten run at once, each of up
+  to 8 vCPUs, 8 GiB and 25 GiB of free disk, so a medium or large box has less disk there than on a
+  PC. There are no GPUs.
+- **After a job** its sandbox is paused, which costs no compute, and its files stay for `box pull`
+  for five minutes (`keepSec`). E2B deletes it after an hour, the least it allows.
+- **If your machine goes away mid-job,** the job runs on. Its sandbox pauses at its time limit, and
+  its result can still be read for an hour after that.
+- **The first job of each size** waits while E2B builds that size's image: E2B fixes a sandbox's CPUs
+  and memory in its image, so each size has its own. A `box` that installs other tools builds them again.
+- **The spend `box` shows counts only this machine's jobs.** E2B's API has no figure to read, so set
+  a monthly limit in [its console](https://e2b.dev/dashboard?tab=limits) as the backstop.
+
 ## `box setup cloudflare`
 
 You need `wrangler` signed in to Cloudflare (`wrangler login`). Without `wrangler` installed, box
