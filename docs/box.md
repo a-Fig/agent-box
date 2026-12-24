@@ -340,7 +340,8 @@ others, is added to `hosts.json`. Turning it off does what `box join --leave` do
 the host connected, because a connect line works once. Without a terminal it changes nothing and
 prints the state; `box setup send --yes [--connect '<line>']` is the form for that case. Setting up
 a host is still the steps in `provision/README.md`: it becomes a second switch where setup can do
-all of it (#566).
+all of it (#566). `box setup files <folder>` writes the scripts those steps run, from the same
+release as `box`, so a host needs no checkout (#578).
 
 `box join` configures only agents already installed on the machine (CLI on `PATH` or config folder
 present):

@@ -17,6 +17,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
 	"strings"
 	"time"
@@ -40,6 +41,8 @@ const setupUsage = `usage:
                                             problem, or check it again. --connect takes the line the
                                             host's setup printed; --yes answers yes to every step,
                                             for use without a terminal
+  box setup files <folder>                  write the scripts that make a machine a host, from this
+                                            box's release, over any already there; it runs nothing
   box setup modal --token-in <file|-> [--name modal] [--cap 25] [--max-concurrent 4]
           [--max-timeout 1h] [--mode function|sandbox] [--keep 5m] [--endpoint URL] [--dry-run]
                                             deploy the Modal cloud runner, set its budget, add it to hosts.json;
@@ -110,6 +113,23 @@ func runSetup(ctx context.Context, a *App, args []string, stdin io.Reader) int {
 			return 2
 		}
 		err = a.setupManager(ctx, o)
+	case "files":
+		if fs.Parse(args[1:]) != nil || fs.NArg() != 1 {
+			fmt.Fprint(a.Err, setupUsage)
+			return 2
+		}
+		var dir string
+		if dir, err = filepath.Abs(fs.Arg(0)); err == nil {
+			err = writeHostFiles(dir)
+		}
+		if err == nil {
+			fmt.Fprintf(a.Out, "The host setup scripts are in %s. Nothing has run yet.\n", dir)
+			if runtime.GOOS == "linux" {
+				fmt.Fprintf(a.Out, "Next: sudo %s --build-base\nThe details: %s\n", filepath.Join(dir, "setup-host.sh"), provisionDocs)
+			} else { // which script and flags depends on whose machine it is
+				fmt.Fprintf(a.Out, "Next, on the machine that will run jobs, the steps for its kind:\n  a Linux server, a gaming PC or a spare Windows machine: %s\n  a Windows laptop someone also uses: %s\n", provisionDocs, overflowDocs)
+			}
+		}
 	case "carry":
 		o := carrySetup{}
 		fs.BoolVar(&o.DryRun, "dry-run", false, "read both managers and write nothing")
@@ -123,7 +143,7 @@ func runSetup(ctx context.Context, a *App, args []string, stdin io.Reader) int {
 		fmt.Fprint(a.Out, setupUsage)
 		return 0
 	default:
-		fmt.Fprintf(a.Err, "box: unknown setup target %q (want send, modal, cloudflare, manager or carry)\n", args[0])
+		fmt.Fprintf(a.Err, "box: unknown setup target %q (want send, files, modal, cloudflare, manager or carry)\n", args[0])
 		return 2
 	}
 	if err != nil {

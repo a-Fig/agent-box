@@ -112,12 +112,17 @@ the cache volume inside it.
 
 ## Setting one up
 
-On Windows, from an Administrator PowerShell in a checkout's `provision` folder:
+On Windows, from an Administrator PowerShell in a checkout's `provision` folder, or the
+one `box setup files <folder>` writes:
 
 ```powershell
+Set-ExecutionPolicy -Scope Process RemoteSigned    # Windows refuses scripts by default; this window only
 $env:TS_AUTHKEY = 'tskey-auth-...'    # or -TailscaleAuthKey; joins the distro to your tailnet
 .\install-pc.ps1 -Overflow -BoxdPath C:\...\boxd -BoxwakePath C:\...\boxwake.exe -BuildBase
 ```
+
+`boxd` is the release's `boxd-linux-amd64` and `boxwake.exe` its `boxwake-windows-amd64.exe`, which
+releases after v0.2.0 carry (#571).
 
 The auth key must not be an ephemeral one: Tailscale removes an ephemeral node soon after it
 goes offline, and this distro is offline most of the time.

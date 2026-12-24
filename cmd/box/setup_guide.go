@@ -25,7 +25,10 @@ import (
 // it; until then it isn't shown. Each step checks before it acts, so box setup send goes on after a
 // problem.
 
-const provisionDocs = "https://github.com/a-Fig/agent-box/blob/main/provision/README.md"
+const (
+	provisionDocs = "https://github.com/a-Fig/agent-box/blob/main/provision/README.md"
+	overflowDocs  = "https://github.com/a-Fig/agent-box/blob/main/docs/overflow.md#setting-one-up"
+)
 
 // connectExample is the line setup-host.sh ends with (connect_client there).
 const connectExample = "echo <fingerprint> | incus remote add pc https://<host>:8443 --token <token> --project agents"
