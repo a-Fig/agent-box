@@ -9,11 +9,11 @@ A machine needs no checkout for them: `box` carries the ones that set up a host,
 Ubuntu or Debian with Linux 6.12 or newer (Incus 7.x's minimum; Ubuntu 24.04 gets it from `linux-generic-hwe-24.04`, Debian 13 ships it), systemd, and no Incus or one whose `default` pool is btrfs and whose `incusbr0` is a managed bridge. As root, from a checkout (or with the folder `box setup files` wrote in place of `provision`):
 
 ```sh
-sudo provision/setup-host.sh --build-base
+sudo bash provision/setup-host.sh --build-base
 # with the dashboard and queue, which need a Linux build of boxd beside the script
 # (boxd-linux-amd64 from a release, or cmd/boxd built for Linux), saved as provision/boxd;
 # without it that step is skipped (sudo drops other variables):
-# TS_AUTHKEY=tskey-auth-... sudo --preserve-env=TS_AUTHKEY provision/setup-host.sh --tailscale --build-base
+# TS_AUTHKEY=tskey-auth-... sudo --preserve-env=TS_AUTHKEY bash provision/setup-host.sh --tailscale --build-base
 ```
 
 It ends by printing the line a client runs, such as `echo <fingerprint> | incus remote add pc https://<host>:8443 --token <token> --project agents`. The echo answers the client's check of the host's self-signed certificate with its fingerprint, so it is checked without a prompt; the token is single-use. Once a client is trusted, a rerun makes no new token without `--new-client`. `--remote NAME` names the remote (default `pc`; `box` finds one with another name through `hosts.json`), and `--host ADDR` sets the address in it (default the tailnet name with `--tailscale`, else the address of the default route).

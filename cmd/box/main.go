@@ -52,7 +52,8 @@ const usage = `usage:
                                             turn it on without the first question, go on after a problem, or
                                             check it again; --connect takes the line the host's setup
                                             printed, --yes answers every question
-  box setup files <folder>                  write the scripts that make a machine a host; runs nothing
+  box setup files <folder>                  write the scripts that make a machine a host, over any
+                                            already there; runs nothing
   box setup modal --token-in <file|-> [--cap 25] [--max-concurrent 4] [--max-timeout 1h]
           [--mode function|sandbox] [--keep 5m] [--name modal] [--endpoint URL] [--dry-run]
                                             deploy the Modal cloud runner, set its spend cap, and add it to hosts.json

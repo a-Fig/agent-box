@@ -10,7 +10,7 @@ import (
 // Every file a setup script takes from its own folder is embedded, so the copy box writes isn't
 // missing one a checkout has.
 func TestEmbedsWhatTheScriptsNeed(t *testing.T) {
-	needs := map[string][]string{}
+	needs := map[string][]string{"provision/README.md": {"bootstrap-ssh.ps1"}} // its first step on a PC
 	for script, re := range map[string]string{
 		"setup-host.sh":  `\$HERE/([\w./-]+)`,
 		"install-pc.ps1": `'(\w[\w/-]*\.(?:sh|yaml|conf|service|timer))'`,
