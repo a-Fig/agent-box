@@ -6,7 +6,7 @@ A machine needs no checkout for them: `box` carries the ones that set up a host,
 
 ## A Linux server
 
-`box setup` does this section for the owner, from the scripts it carries, and turns the host off again (#580). What follows is the same by hand; `setup-host.sh --off` stops the boxes and Incus, at boot too, and `--on` starts it again as it was. Off masks Incus's units, because its package turns them on again at every upgrade. A firewall such as `ufw` must allow port 8443 in, and `incusbr0` traffic, or boxes get no network.
+`box setup` does this section for the owner, from the scripts it carries, and turns the host off again (#580). What follows is the same by hand; `setup-host.sh --off` stops the boxes and Incus, at boot too, and `--on` starts it again as it was. Off masks Incus's units, because its package turns them on again at every upgrade. On a host that joined a tailnet, `box setup run` adds the dashboard and the queue; by hand that is `setup-host.sh --dashboard` with a `boxd` beside it. A host whose clients connected before keeps Incus's self-signed certificate, because they pinned it (#581). A firewall such as `ufw` must allow port 8443 in, and `incusbr0` traffic, or boxes get no network.
 
 Ubuntu or Debian with Linux 6.12 or newer (Incus 7.x's minimum; Ubuntu 24.04 gets it from `linux-generic-hwe-24.04`, Debian 13 ships it), systemd, and no Incus or one whose `default` pool is btrfs and whose `incusbr0` is a managed bridge. As root, from a checkout (or with the folder `box setup files` wrote in place of `provision`):
 
@@ -46,7 +46,7 @@ Windows refuses to run scripts until it is told otherwise: `Set-ExecutionPolicy 
    ```
    If Windows features had to be enabled, it asks for a reboot; run it again afterwards.
 3. **`setup-host.sh --tailscale`** runs by itself at the end of step 2 (inside the distro, as root). To run it again by hand: `wsl -d agents -u root --exec bash /opt/agent-box-provision/setup-host.sh [--build-base|--rebuild-base]`; a host already on the tailnet keeps its Tailscale steps without the flag. On WSL it keeps the PC's caps and the GPU keys. On an existing host whose `agent-base` predates `#194`, ordinary reruns keep the legacy `default` profile's cloud-init intact until `--rebuild-base` publishes the new image.
-4. Add the agents' client cert (setup prints its `incus remote add` line), then `incus remote add pc https://agent-box.<tailnet>.ts.net:8443 --token ...` on the laptop. Use the tailnet name, not an IP: Incus serves a Let's Encrypt certificate for that name (`https-cert.sh`, needs HTTPS certificates enabled in the tailnet's DNS settings), so the client trusts it without pinning and renewals need no client change.
+4. Add the agents' client cert (setup prints its `incus remote add` line), then `incus remote add pc https://agent-box.<tailnet>.ts.net:8443 --token ...` on the laptop. Use the tailnet name, not an IP: Incus serves a Let's Encrypt certificate for that name (`https-cert.sh`, needs HTTPS certificates enabled in the tailnet's DNS settings, before the first client connects: after that Incus keeps the self-signed one that client pinned), so the client trusts it without pinning and renewals need no client change.
 
 ## Updating boxd
 

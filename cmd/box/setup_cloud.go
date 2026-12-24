@@ -42,7 +42,8 @@ const setupUsage = `usage:
                                             host's setup printed; --yes answers yes to every step,
                                             for use without a terminal
   box setup run [--disk <GB>] [--yes]       make this computer run jobs for coding agents (Ubuntu or
-                                            Debian, with sudo), or connect one more computer to it
+                                            Debian, with sudo), or connect one more computer to it. On
+                                            a tailnet it adds the dashboard and the queue too
   box setup files <folder>                  write the scripts that make a machine a host, from this
                                             box's release, over any already there; it runs nothing
   box setup modal --token-in <file|-> [--name modal] [--cap 25] [--max-concurrent 4]
