@@ -346,10 +346,10 @@ setup shows, and Approve and Refuse. After Approve the host makes a single-use c
 the `agents` project as ever, and setup goes on with it. A request ends after 10 minutes, or 90 seconds
 after setup stops waiting. The host's page lists the computers that may use it and removes one. Only
 devices signed in as the dashboard's owner can ask or approve, so an approval proves no more than that:
-a program on one of them could click too, and so may a box on another of the owner's hosts (#760). An
-overflow host can't be asked, since connecting it takes its waker's address. Without a terminal it
-changes nothing and prints the state; `box setup send --yes [--connect '<line>']` is the form for that
-case.
+a program on one of them could click too. A box can't: the host keeps boxes off the tailnet
+([ports.md](ports.md#what-it-must-not-do)). An overflow host can't be asked, since connecting it takes
+its waker's address. Without a terminal it changes nothing and prints the state;
+`box setup send --yes [--connect '<line>']` is the form for that case.
 
 A host that is reached only by SSH takes `box setup send --connect ssh:<host>`, with whatever you type
 after `ssh` (#762). It runs `box setup run` there, reads the line it prints, and lists the host with
