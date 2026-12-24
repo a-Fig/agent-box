@@ -83,7 +83,7 @@ Submits a job for execution. Uses `multipart/form-data` with two parts:
    - `cmd` (`[]string`): command argv (one string runs via shell, matching `box run`)
    - `env` (`map[string]string`): environment variables
    - `timeoutSec` (`int`): run timeout in seconds; `0` selects the runner's `maxTimeoutSec`
-   - `size` (`string`): one of `mini`, `small`, `medium`, `large`, `gpu`
+   - `size` (`string`): one of `mini`, `small`, `medium`, `large`, `gpu`. A GPU run is always `gpu`, whatever size it asked for (#748)
    - `reason` (`string`): agent's reason for running remotely
    - `source` (`dash.SourceRevision`): exact JSON fields `commit`, `dirty`, `snapshotCommit` from [`internal/dash/types.go`](../internal/dash/types.go#L217-L221)
    - `reportCmd` (`string,omitempty`): bash that the runner runs in the checkout once the command ends or times out, for at most 10 seconds; what it prints comes back as the job's `report`. `box` sends the script that cuts the job's test reports down for the [failure digest](DESIGN.md#failure-digest), its output packed with gzip and base64 (#719). In sandbox mode without `keepSec`, the sandbox can end with the job's timeout before this runs, and then there is no `report`. A runner from before this ignores it, and its jobs have no digest

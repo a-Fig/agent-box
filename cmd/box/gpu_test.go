@@ -70,29 +70,45 @@ func sizeFlag(t *testing.T, args []string) string {
 			size = args[i]
 		}
 	}
-	a, _ := testApp(&fakePC{t: t})
-	if !gpuSize(a, &size, gpu) {
-		t.Fatalf("gpuSize refused %q", args)
+	if gpu {
+		return mode.WithGPU(size)
 	}
 	return size
 }
 
-func TestGPUFlagsDontMixWithOtherSizes(t *testing.T) {
-	for _, args := range [][]string{
-		{"new", "--gpu", "--size", "large"},
-		{"run", "--gpu", "--size", "small", "--reason", "Train the model on the GPU box.", "--", "true"},
-	} {
-		f := &fakePC{t: t}
-		a, out := testApp(f)
-		if code := run(context.Background(), a, args, nil); code != 2 || !strings.Contains(out.String(), "--gpu and --size") {
-			t.Errorf("%q = %d\n%s", args, code, out)
-		}
+func TestGPUOnAnySize(t *testing.T) {
+	runFlags := func(size string) []string {
+		return []string{"run", "--gpu", "--size", size, "--reason", "Check WebGL on the GPU box.", "--", "true"}
 	}
-	f := &fakePC{t: t}
-	a, _ := testApp(f)
-	res := callTool(context.Background(), a, json.RawMessage(`{"name":"box_run","arguments":{"dir":"/x","command":"true","reason":"Check that gpu and size don't mix.","gpu":true,"size":"small"}}`), nil)
-	if res["isError"] != true || len(f.launches) != 0 {
-		t.Errorf("box_run gpu+small = %v", res)
+	for _, tc := range []struct {
+		args []string
+		want []string // in the launch's flags
+	}{
+		{[]string{"new", "--gpu", "--size", "large"}, []string{"-c user.box.size=large", "-c user.box.gpu=true", "-c limits.cpu=8", "-c environment.GALLIUM_DRIVER=d3d12"}},
+		{[]string{"new", "--size", "gpu"}, []string{"-c user.box.size=gpu", "-c user.box.gpu=true", "-c limits.cpu=6"}},
+		{runFlags("small"), []string{"-c user.box.size=small", "-c user.box.gpu=true", "-c limits.cpu=2", "-c limits.memory=2GiB", "-d root,size=18GiB", "-c " + throwawayKey + "=true"}},
+		{runFlags("gpu"), []string{"-c user.box.size=gpu", "-c limits.cpu=6"}},
+	} {
+		t.Run(strings.Join(tc.args[:3], " ")+" "+tc.want[0], func(t *testing.T) {
+			f := &fakePC{t: t, exit: "0"}
+			a, out := testApp(f)
+			t.Chdir(newRepo(t))
+			if code := run(context.Background(), a, tc.args, nil); code != 0 || len(f.launches) != 1 {
+				t.Fatalf("%q = %d, launches %q\n%s", tc.args, code, f.launches, out)
+			}
+			got := strings.Join(f.launches[0], " ")
+			for _, want := range tc.want {
+				if !strings.Contains(got, want) {
+					t.Errorf("launch %s\nlacks %s", got, want)
+				}
+			}
+			var in struct {
+				Devices map[string]map[string]string `json:"devices"`
+			}
+			if err := json.Unmarshal([]byte(f.stdins[0]), &in); err != nil || !reflect.DeepEqual(in.Devices, mode.GPUDevices) {
+				t.Errorf("launch stdin = %q (%v)", f.stdins[0], err)
+			}
+		})
 	}
 }
 
@@ -270,6 +286,19 @@ func TestGPURunWithBox(t *testing.T) {
 	if r, err := a.Run(context.Background(), RunOpts{Dir: newRepo(t), Cmd: []string{"true"}, Box: "trainer", Size: "gpu"}); err != nil || r.Code != 0 || r.Box != "trainer" || len(f.launches) != 0 {
 		t.Errorf("Run on the GPU box = %+v, %v, launches %q\n%s", r, err, f.launches, out)
 	}
+	// A GPU box of another size doesn't serve the run: it gets a throwaway, and the named box counts.
+	small := RunOpts{Dir: newRepo(t), Cmd: []string{"true"}, Box: "trainer", Size: "small+gpu"}
+	f = &fakePC{t: t, mode: "full", insts: []instance{{Name: "trainer", Status: "Running", Config: gpuConfig()}}, exit: "0"}
+	a, out = testApp(f)
+	if r, err := a.Run(context.Background(), small); err != nil || r.Code != 0 || r.Box == "trainer" || len(f.launches) != 1 ||
+		!strings.Contains(out.String(), "box: trainer is gpu, so this run uses a throwaway small GPU box") {
+		t.Errorf("Run at another size = %+v, %v, launches %q\n%s", r, err, f.launches, out)
+	}
+	f = &fakePC{t: t, mode: "full", insts: []instance{{Name: "trainer", Status: "Running", Config: gpuConfig()}, {Name: "render", Status: "Running", Config: gpuConfig()}}}
+	a, out = testApp(f)
+	if r, err := a.Run(context.Background(), small); err != nil || r.Code != exitPaused || len(f.launches) != 0 {
+		t.Errorf("Run at another size beside two GPU boxes = %+v, %v, launches %q\n%s", r, err, f.launches, out)
+	}
 }
 
 func TestGPUBoxStoppedByTrayTellsTheAgent(t *testing.T) {
@@ -324,7 +353,7 @@ func TestStatusGPU(t *testing.T) {
 	}{
 		"free": {&fakePC{mode: "shared", project: caps}, "free"},
 		"in use": {&fakePC{mode: "full", project: caps, running: "g-1.20261123-110000-beef\n",
-			insts: []instance{{Name: "g-1", Status: "Running", Config: gpuConfig()}}}, "in use: job g-1.20261123-110000-beef; no room for another gpu box now"},
+			insts: []instance{{Name: "g-1", Status: "Running", Config: gpuConfig()}}}, "in use: job g-1.20261123-110000-beef; 1 more fits at size medium or smaller"},
 		"one more": {&fakePC{mode: "full", project: map[string]string{"limits.memory": "32GiB"},
 			insts: []instance{{Name: "g-1", Status: "Running", Config: gpuConfig()}}}, "in use: box g-1; 1 more fits"},
 		"both in use": {&fakePC{mode: "full", project: map[string]string{"limits.memory": "32GiB"},
@@ -332,7 +361,13 @@ func TestStatusGPU(t *testing.T) {
 		"stopped box": {&fakePC{mode: "shared", project: map[string]string{"limits.memory": "24GiB"},
 			insts: []instance{{Name: "g-1", Status: "Stopped", Config: gpuConfig()}}}, "free"},
 		"no room": {&fakePC{mode: "shared", project: caps,
-			insts: []instance{{Name: "a", Config: map[string]string{mode.SizeKey: "large"}}}}, "free, but no room for a gpu box now"},
+			insts: []instance{{Name: "a", Config: map[string]string{mode.SizeKey: "large"}}, {Name: "b", Config: map[string]string{mode.SizeKey: "medium"}}}}, "free, but no room for a GPU box now"},
+		"no room beside one": {&fakePC{mode: "shared", project: caps,
+			insts: []instance{{Name: "g-1", Status: "Running", Config: gpuConfig()}, {Name: "b", Config: map[string]string{mode.SizeKey: "medium"}}}}, "in use: box g-1; no room for another GPU box now"},
+		"no room for the gpu size": {&fakePC{mode: "shared", project: caps,
+			insts: []instance{{Name: "a", Config: map[string]string{mode.SizeKey: "medium"}}, {Name: "b", Config: map[string]string{mode.SizeKey: "small"}}}}, "free, at size medium or smaller"},
+		"small box has it": {&fakePC{mode: "shared", project: caps,
+			insts: []instance{{Name: "g-1", Status: "Running", Config: map[string]string{mode.SizeKey: "small", mode.GPUKey: "true"}}, {Name: "a", Config: map[string]string{mode.SizeKey: "medium"}}}}, "in use: box g-1; 1 more fits at size medium or smaller"},
 		"my pc": {&fakePC{mode: "mypc", project: caps}, "unavailable: the PC is in My PC mode"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -520,5 +555,60 @@ func TestHeldStoppedGPUThrowawayIsNotReclaimed(t *testing.T) {
 		if got := a.reclaim(context.Background()); got != tc.reclaimed || (f.names() == "") != tc.reclaimed {
 			t.Errorf("hold %q: reclaim = %v, boxes %q", tc.hold, got, f.names())
 		}
+	}
+}
+
+// A repo's named box is reused only by a run that agrees on the GPU as well as the size.
+func TestReusableBoxMatchesTheGPU(t *testing.T) {
+	small := map[string]string{mode.SizeKey: "small"}
+	smallGPU := map[string]string{mode.SizeKey: "small", mode.GPUKey: "true"}
+	for _, tc := range []struct {
+		config map[string]string
+		size   string
+		ok     bool
+	}{
+		{small, "small", true}, {small, "small+gpu", false}, {small, "gpu", false},
+		{smallGPU, "small+gpu", true}, {smallGPU, "gpu", true}, {smallGPU, "", true},
+		{smallGPU, "small", false}, {smallGPU, "medium+gpu", false},
+		{gpuConfig(), "gpu", true}, {gpuConfig(), "small+gpu", false},
+	} {
+		if err := reusableBox(&instance{Name: "b", Config: tc.config}, tc.size, false, ""); (err == nil) != tc.ok {
+			t.Errorf("%v for size %q: %v", tc.config, tc.size, err)
+		}
+	}
+}
+
+func TestPickFleetHostGPUOnASmallBox(t *testing.T) {
+	small := pickTestSize(t, "small+gpu")
+	full := readyHost("pc", "r1", mode.Project)
+	full.Sizes = testSizes(1, 0, 0, 0)
+	if pick := pickFleetHost([]fleetCandidate{full}, pickRequest{Size: small, ExplicitSize: true}); pick.Action != pickStart {
+		t.Errorf("room for a small box: %+v", pick)
+	}
+	full.Sizes = testSizes(0, 0, 0, 0)
+	if pick := pickFleetHost([]fleetCandidate{full}, pickRequest{Size: small, ExplicitSize: true}); pick.Action != pickRefuse || !strings.Contains(pick.Reason, "no room for a small GPU box") {
+		t.Errorf("no room: %+v", pick)
+	}
+	// A named GPU box of another size doesn't serve the run, so its throwaway needs room.
+	full.RepoBox = &RepoBox{Name: "render", Size: "gpu", Status: "Running"}
+	full.GPUHolders = []string{"render"}
+	named := pickRequest{Box: "render", Size: small, ExplicitSize: true}
+	if pick := pickFleetHost([]fleetCandidate{full}, named); pick.Action != pickRefuse || !strings.Contains(pick.Reason, "no room for a small GPU box") {
+		t.Errorf("named box of another size, no room: %+v", pick)
+	}
+	full.Sizes, full.GPUHolders = testSizes(1, 0, 0, 0), []string{"render", "other"}
+	if pick := pickFleetHost([]fleetCandidate{full}, named); pick.Action != pickRefuse || pick.Why != refusedGPUBusy {
+		t.Errorf("named box of another size, two GPU boxes: %+v", pick)
+	}
+	named.Size = pickTestSize(t, "gpu")
+	full.RepoBox.Size = "small+gpu"
+	if pick := pickFleetHost([]fleetCandidate{full}, named); pick.Action != pickStart {
+		t.Errorf("--gpu alone with a named small GPU box: %+v", pick)
+	}
+	// A cloud runner has one GPU size, whatever the run asks.
+	cloud := readyHost("cloud", "", "")
+	cloud.Host.Kind, cloud.Sizes = "modal", []SizeRoom{{Size: testSize("gpu"), Fits: 1}}
+	if pick := pickFleetHost([]fleetCandidate{cloud}, pickRequest{Size: small, ExplicitSize: true}); pick.Action != pickStart {
+		t.Errorf("cloud: %+v", pick)
 	}
 }

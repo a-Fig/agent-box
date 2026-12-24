@@ -1520,6 +1520,32 @@ func TestCloudMCPBoxRunLongJobSpawnsWatcherAndDeliversCostNotice(t *testing.T) {
 	}
 }
 
+// A runner gives the GPU at one size, so any GPU run asks for that one and never lands on a CPU box.
+func TestCloudStartAsksForTheGPUSize(t *testing.T) {
+	srv := newFakeRunnerV1(t)
+	host := fleetHost{Name: "cloud", Kind: "modal", Endpoint: srv.endpoint(), TokenFile: srv.writeTokenFile(t, t.TempDir(), "modal.json"), Mode: "function"}
+	a, _, _, dir := cloudDispatchTestApp(t, newFakeFleet(t), []fleetHost{host}, nil)
+	ch, err := a.newCloudHost(host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for size, want := range map[string]string{"small+gpu": "gpu", "gpu": "gpu", "small": "small"} {
+		ref := "20261127-150405-" + map[string]string{"small+gpu": "aaaa", "gpu": "bbbb", "small": "cccc"}[size]
+		snap, err := snapshot(context.Background(), execRunner{}, dir, ref)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer os.RemoveAll(filepath.Dir(snap.bundle))
+		prep := &fleetRun{repo: repo{Top: dir, Name: "lantern"}, ref: ref, snap: snap}
+		if _, _, err := ch.start(context.Background(), RunOpts{Cmd: []string{"echo"}, Reason: testReason}, pickTestSize(t, size), prep); err != nil {
+			t.Fatal(err)
+		}
+		if got := srv.jobs["lantern."+ref].spec.Size; got != want {
+			t.Errorf("a %s run asks the runner for %q, want %q", size, got, want)
+		}
+	}
+}
+
 func TestCloudStartContextCancelledMidUploadPreservesJobID(t *testing.T) {
 	srv := newFakeRunnerV1(t)
 	tok := srv.writeTokenFile(t, t.TempDir(), "modal.json")

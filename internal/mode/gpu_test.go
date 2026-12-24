@@ -142,3 +142,49 @@ func TestHeldIgnoresMalformedHold(t *testing.T) {
 		t.Errorf("Held = %v", got)
 	}
 }
+
+// A box of any size can have the GPU, in a key of its own beside the size.
+func TestSizesWithTheGPU(t *testing.T) {
+	for label, want := range map[string]Size{
+		"small":     {Name: "small", CPUs: 2, Memory: "2GiB", Disk: "18GiB"},
+		"small+gpu": {Name: "small", CPUs: 2, Memory: "2GiB", Disk: "18GiB", GPU: true},
+		"gpu":       {Name: "gpu", CPUs: 6, Memory: "8GiB", Disk: "40GiB", GPU: true},
+	} {
+		got, ok := LookupSize(label)
+		if !ok || got != want || got.Label() != label {
+			t.Errorf("LookupSize(%q) = %+v, %v, label %q", label, got, ok, got.Label())
+		}
+		config := map[string]string{SizeKey: want.Name}
+		if want.GPU && want.Name != GPUSize { // a gpu box from before the key has the GPU too
+			config[GPUKey] = "true"
+		}
+		if got := SizeOf(config); got != want || IsGPU(config) != want.GPU {
+			t.Errorf("SizeOf(%v) = %+v", config, got)
+		}
+	}
+	for _, bad := range []string{"gpu+gpu", "+gpu", "small+", "huge+gpu"} {
+		if sz, ok := LookupSize(bad); ok {
+			t.Errorf("LookupSize(%q) = %+v", bad, sz)
+		}
+	}
+	for name, want := range map[string]string{"": "gpu", "gpu": "gpu", "small": "small+gpu", "small+gpu": "small+gpu"} {
+		if got := WithGPU(name); got != want {
+			t.Errorf("WithGPU(%q) = %q", name, got)
+		}
+	}
+}
+
+func TestMyPCStopsASmallGPUBox(t *testing.T) {
+	f := gpuFake(later)
+	f.config["g"][SizeKey], f.config["g"][GPUKey] = "small", "true"
+	m := New(f, Shared)
+	tick(m, 0)
+	if got := strings.Join(f.take(), "; "); !strings.Contains(got, "set g limits.cpu=2") {
+		t.Errorf("Shared: %s", got)
+	}
+	m.SetChosen(MyPC)
+	tick(m, time.Second)
+	if got := strings.Join(f.take(), "; "); !strings.Contains(got, "stop g") || strings.Contains(got, "pause g") {
+		t.Errorf("My PC: %s", got)
+	}
+}

@@ -1010,7 +1010,7 @@ func (a *App) launchRefusal(ctx context.Context, err error, size string) string 
 				return s + "; a " + d.SmallerSize + " one fits."
 			}
 		}
-		if ok && !sz.GPU && sz.Name != mode.Sizes[0].Name && room.resource != "instances" {
+		if ok && sz.Name != mode.Sizes[0].Name && room.resource != "instances" {
 			return s + ". Try again when a box ends, or pick a smaller size."
 		}
 		return s + ". Try again when a box ends."

@@ -54,10 +54,10 @@ to sit and wait. So it can hand the run to a queue and keep working.
   - A job moved to the front of the line still goes ahead of it.
   - A job whose box is already there (the repo's own box) takes no new room, so it still starts.
   - A job that more room wouldn't start doesn't hold any: every job in My PC, a GPU job while two
-    boxes have the GPU, or while one has it and a second doesn't fit beside it (Shared), a job in the 30 seconds after Incus refused its launch, and a job too big for
+    boxes have the GPU, or while one has it and this one is too big to fit beside it (two of the `gpu` size in Shared), a job in the 30 seconds after Incus refused its launch, and a job too big for
     the mode's caps next to the boxes that don't end by themselves (services and held boxes).
   - The cost is idle room until enough boxes end: when CPUs are what is short, up to 3 for a medium,
-    5 for a GPU job and 7 for a large.
+    5 for a GPU job of the `gpu` size and 7 for a large.
   - 15 minutes comes from the 206 queued jobs of 2026-12-03 to 12-22: 9 in 10 started within 16
     minutes, so most never hold anything, and it is before the 20-minute nudge.
   - `box` checks the `holding` job in `/api/state` before a run that needs a new box or a kept

@@ -318,7 +318,7 @@ func hasClaimableThrowaway(kept []instance, repoKey, sizeName string, now time.T
 	}
 	for _, in := range kept {
 		if !validBox.MatchString(in.Name) || in.Config[jobrun.ThrowawayRepoKey] != repoKey ||
-			mode.SizeOf(in.Config).Name != sizeName || !keptThrowawayConfig(in, now) {
+			mode.SizeOf(in.Config).Label() != sizeName || !keptThrowawayConfig(in, now) {
 			continue
 		}
 		expires, err := time.Parse(time.RFC3339, in.Config[expiresKey])

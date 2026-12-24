@@ -387,6 +387,12 @@ func lookupSize(name string) (mode.Size, error) {
 	return sz, nil
 }
 
+// isGPUSize says whether a size value ("gpu", "small+gpu") has the GPU.
+func isGPUSize(name string) bool {
+	sz, _ := mode.LookupSize(name)
+	return sz.GPU
+}
+
 // errNoRoom is a launch that Incus refused for the project's limits. Callers
 // treat it like a paused PC: nothing starts (exit 75). It names no machine: the host may be
 // an overflow laptop, and callers put the host's name in front when there are several.
@@ -535,7 +541,7 @@ func (a *App) inspectGPUBox(ctx context.Context, in instance) (gpuBoxState, stri
 
 // claimGPU checks that fewer than mode.GPUBoxes boxes, not counting except,
 // hold the GPU. Throwaway GPU boxes that are done are then deleted,
-// since they hold 8GiB of the project's memory and would block the next one:
+// since they hold room under the project's caps and would block the next one:
 // stopped ones the tray marked (reclaimable) or that are past startup, and
 // running ones past startup that run no job and whose job didn't end under
 // jobrun.PullGrace ago. Any other running, paused or
@@ -636,10 +642,16 @@ func reusableBox(in *instance, requestedSize string, checkOrigin bool, originKey
 			return existingBoxOrigin{}
 		}
 	}
-	if have := mode.SizeOf(in.Config).Name; requestedSize != "" && have != requestedSize {
+	if have := mode.SizeOf(in.Config).Label(); otherSize(requestedSize, have) {
 		return existingBoxSize(have)
 	}
 	return nil
+}
+
+// otherSize says whether a box of size have can't serve a run that asked for size want.
+// --gpu alone takes a named GPU box whatever its size.
+func otherSize(want, have string) bool {
+	return want != "" && have != want && !(want == mode.GPUSize && isGPUSize(have))
 }
 
 // projectLimitRefusal matches Incus's refusals for project limits, like
@@ -867,7 +879,7 @@ func (a *App) launch(ctx context.Context, name string, ttl time.Duration, throwa
 			break
 		}
 		if !a.fitsWithout(ctx, insts, spare, sz) {
-			fmt.Fprintf(a.Err, "box: deleting the %d kept throwaways and idle boxes wouldn't make room for a %s box; leaving them\n", len(spare), sz.Name)
+			fmt.Fprintf(a.Err, "box: deleting the %d kept throwaways and idle boxes wouldn't make room for a %s box; leaving them\n", len(spare), mode.SizeText(sz.Label()))
 			break
 		}
 		gone := spare[0]
@@ -1000,7 +1012,7 @@ func (a *App) launchOnce(ctx context.Context, name string, ttl time.Duration, th
 					resource = "unknown"
 				}
 			}
-			return &errNoRoom{size: sz.Name, resource: resource, reason: firstLine(strings.TrimPrefix(err.Error(), "incus "+verb+": "))}
+			return &errNoRoom{size: mode.SizeText(sz.Label()), resource: resource, reason: firstLine(strings.TrimPrefix(err.Error(), "incus "+verb+": "))}
 		}
 	}
 	return err
@@ -1462,7 +1474,7 @@ func (a *App) runOnHost(ctx context.Context, o RunOpts, sz mode.Size, targetHost
 			return JobResult{Box: box, Code: 2}, nil, invalidGPUBox(box)
 		}
 		except := ""
-		if !o.New {
+		if !o.New && !otherSize(o.Size, mode.SizeOf(inst.Config).Label()) {
 			except = box
 		}
 		if err := a.claimGPU(ctx, insts, except); err != nil {
@@ -1481,10 +1493,10 @@ func (a *App) runOnHost(ctx context.Context, o RunOpts, sz mode.Size, targetHost
 		if inst = find(insts, box); inst != nil {
 			switch err := reusableBox(inst, o.Size, checkOrigin, originKey); have := err.(type) {
 			case existingBoxOrigin:
-				a.warn(fmt.Sprintf("box: %s belongs to another repo, so this run uses a throwaway %s box", box, sz.Name))
+				a.warn(fmt.Sprintf("box: %s belongs to another repo, so this run uses a throwaway %s box", box, mode.SizeText(sz.Label())))
 				o.New = true
 			case existingBoxSize:
-				a.warn(fmt.Sprintf("box: %s is %s, so this run uses a throwaway %s box", box, string(have), sz.Name)) // a warning, so box_run puts it ahead of the tail (#314)
+				a.warn(fmt.Sprintf("box: %s is %s, so this run uses a throwaway %s box", box, mode.SizeText(string(have)), mode.SizeText(sz.Label()))) // a warning, so box_run puts it ahead of the tail (#314)
 				o.New = true
 			case nil:
 				if inst.Status == "Frozen" {
@@ -1540,10 +1552,10 @@ func (a *App) runOnHost(ctx context.Context, o RunOpts, sz mode.Size, targetHost
 		var otherRepo existingBoxOrigin
 		switch {
 		case errors.As(err, &otherRepo):
-			a.warn(fmt.Sprintf("box: %s belongs to another repo, so this run uses a throwaway %s box", box, sz.Name))
+			a.warn(fmt.Sprintf("box: %s belongs to another repo, so this run uses a throwaway %s box", box, mode.SizeText(sz.Label())))
 			o.New = true
 		case errors.As(err, &have):
-			a.warn(fmt.Sprintf("box: %s is %s, so this run uses a throwaway %s box", box, string(have), sz.Name)) // a warning, so box_run puts it ahead of the tail (#314)
+			a.warn(fmt.Sprintf("box: %s is %s, so this run uses a throwaway %s box", box, mode.SizeText(string(have)), mode.SizeText(sz.Label()))) // a warning, so box_run puts it ahead of the tail (#314)
 			o.New = true
 		case isTempFail(err):
 			return handleTurnAway(false, err)
@@ -1567,7 +1579,7 @@ func (a *App) runOnHost(ctx context.Context, o RunOpts, sz mode.Size, targetHost
 				sz = origSz
 				info.Size, info.GPU = sz.Name, sz.GPU
 				prior = ""
-				a.warn(fmt.Sprintf("box: %s belongs to another repo, so this run uses a throwaway %s box", box, sz.Name))
+				a.warn(fmt.Sprintf("box: %s belongs to another repo, so this run uses a throwaway %s box", box, mode.SizeText(sz.Label())))
 				o.New = true
 			} else if err != nil {
 				pubID, _ := runJobID(targetHost, box+"."+id, box)

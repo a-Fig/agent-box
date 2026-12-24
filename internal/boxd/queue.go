@@ -1,6 +1,7 @@
 package boxd
 
 import (
+	"cmp"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -135,10 +136,10 @@ func check(r *dash.QueueRequest) error {
 		if !ok {
 			return fmt.Errorf("unknown size %q", r.Size)
 		}
-		r.GPU = r.GPU || sz.GPU
+		r.Size, r.GPU = sz.Name, r.GPU || sz.GPU
 	}
 	if r.GPU {
-		r.Size, r.New = mode.GPUSize, true // a GPU run always gets a throwaway, as box run does
+		r.Size, r.New = cmp.Or(r.Size, mode.GPUSize), true // a GPU run always gets a throwaway, as box run does
 	}
 	if r.New && len(r.Box) > 50 { // room for the random suffix
 		r.Box = strings.TrimRight(r.Box[:50], "-")

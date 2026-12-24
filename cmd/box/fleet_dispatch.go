@@ -253,7 +253,7 @@ func (a *App) runFleet(ctx context.Context, o RunOpts, sz mode.Size, targets []f
 			if !o.New && !sz.GPU && candidate.RepoBoxOtherOrigin {
 				hostApp.warn(fmt.Sprintf("box: %s belongs to another repo, so this run uses a throwaway %s box", box, sz.Name))
 			} else if !o.New && !sz.GPU && queueSizeMismatch(o, box, sz, *candidate) {
-				hostApp.warn(fmt.Sprintf("box: %s is %s, so this run uses a throwaway %s box", box, candidate.RepoBox.Size, sz.Name))
+				hostApp.warn(fmt.Sprintf("box: %s is %s, so this run uses a throwaway %s box", box, mode.SizeText(candidate.RepoBox.Size), sz.Name))
 			}
 			q = fleetQueueRun(o, prepared, box, sz, &selected, *candidate, pick.Why)
 		}

@@ -396,6 +396,7 @@ function newBoxDialog() {
   let kind = "box";
   let size = "medium";
   let boxSize = size; // what Box had, back when Service is left
+  let withGPU = false;
   let running = false;
   const seg = (label, items, pick) => {
     const btns = items.map(([id, text]) => h("button", { type: "button", "data-id": id, onclick: () => pick(id) }, text));
@@ -404,16 +405,28 @@ function newBoxDialog() {
   const sizeAbout = h("span", { class: "row-description" });
   const sizes = seg(
     "Size",
-    [["mini", "Mini"], ["small", "Small"], ["medium", "Medium"], ["large", "Large"], ...(gpu ? [["gpu", "GPU"]] : [])],
+    [["mini", "Mini"], ["small", "Small"], ["medium", "Medium"], ["large", "Large"]],
     (id) => pickSize(id),
   );
   const pickSize = (id) => {
     size = id;
     sizes.set(id);
-    const s = specs.find((x) => (id === "gpu" ? x.gpu : x.name === id && !x.gpu));
-    const what = s ? plural(s.cpus ?? s.fullCpus, "CPU") + ", " + bytes(s.memory) + " of memory." : "";
-    sizeAbout.textContent = id === "gpu" ? what + " Shares the PC's GPU with one other box at most, and keeps its place until it goes. In Shared it is the only one, and agents' GPU runs wait." : what;
+    const s = specs.find((x) => x.name === id);
+    sizeAbout.textContent = s ? plural(s.cpus ?? s.fullCpus, "CPU") + ", " + bytes(s.memory) + " of memory." : "";
   };
+  const gpus = seg(
+    "GPU",
+    [["no", "No"], ["yes", "Yes"]],
+    (id) => pickGPU(id),
+  );
+  const gpuAbout = h("span", { class: "row-description" });
+  const pickGPU = (id) => {
+    withGPU = id === "yes";
+    gpus.set(id);
+    gpuAbout.textContent = withGPU ? "At most two boxes share the PC's GPU, and this one keeps its place until it goes. My PC stops it." : "";
+    gpuAbout.hidden = !withGPU;
+  };
+  const gpuField = h("div", { class: "new-field" }, h("span", { class: "row-title" }, "GPU"), gpus.el, gpuAbout);
   const kinds = seg(
     "Kind",
     [["box", "Box"], ["service", "Service"]],
@@ -447,9 +460,9 @@ function newBoxDialog() {
     nameAbout.textContent = svc ? "Its address and box rm use it." : "";
     nameAbout.hidden = !svc;
     // A service can't hold the GPU, and is small unless asked.
-    for (const b of sizes.btns) b.hidden = svc && b.dataset.id === "gpu";
+    gpuField.hidden = svc || !gpu;
     if (svc && was !== "service") boxSize = size;
-    pickSize(svc ? (size === "gpu" || size === "medium" ? "small" : size) : boxSize);
+    pickSize(svc ? (size === "medium" ? "small" : size) : boxSize);
     if (!running) go.replaceChildren(svc ? "Start service" : "Make box");
   };
   const err = h("p", { class: "row-error", role: "alert", tabindex: -1, hidden: true });
@@ -482,7 +495,7 @@ function newBoxDialog() {
     running = true;
     go.disabled = true;
     go.replaceChildren(icon("retry", "spin"), svc ? "Starting…" : "Making…");
-    const values = svc ? { size, command: command.value.trim(), port: p, reason: why } : { size, ttl: ttl.value, reason: why };
+    const values = svc ? { size, command: command.value.trim(), port: p, reason: why } : { size: withGPU ? size + "+gpu" : size, ttl: ttl.value, reason: why };
     try {
       const r = await window.boxConnections(svc ? "service" : "new", JSON.stringify({ name: n, values }));
       if (!r?.ok) throw new Error(r?.error || "box didn't make it.");
@@ -507,6 +520,7 @@ function newBoxDialog() {
       kinds.el,
       intro,
       h("div", { class: "new-field" }, h("span", { class: "row-title" }, "Size"), sizes.el, sizeAbout),
+      gpuField,
       ttlField,
       nameField,
       serviceFields,
@@ -515,6 +529,7 @@ function newBoxDialog() {
       h("div", { class: "dialog-actions" }, cancel, go),
     ),
   );
+  pickGPU("no");
   pickKind("box");
   idle();
   const close = openDialog(scrim, () => true, "");
@@ -528,7 +543,7 @@ function newBoxDialog() {
 
 const WHY = {
   // Past dash.QueueHold a job holds the next room (holding), and the jobs behind it wait for it.
-  full: (j) => (heldAhead(j) ? "the next room goes to a job ahead of it" : "no room for a " + j.size + " box" + (j.holding ? " yet, and it gets the next room" : "")),
+  full: (j) => (heldAhead(j) ? "the next room goes to a job ahead of it" : "no room for a " + sizeLabel(j.size, j.gpu) + " box" + (j.holding ? " yet, and it gets the next room" : "")),
   "gpu-busy": () => "the GPU is in use",
   mypc: () => "the PC is in My PC",
 };
@@ -658,6 +673,7 @@ function machineCard(m, linked = false) {
   };
   const n = (x) => String(x);
   const r = m.room || {};
+  const gpuRoom = r.gpuAny ?? r.gpu; // a boxd from before a small box could have the GPU (#748) sends none
   const fits = [
     ["mini", r.mini ?? 0], // a boxd from before mini (#606) sends none
     ["small", r.small],
@@ -680,7 +696,7 @@ function machineCard(m, linked = false) {
       { class: "row room" },
       h("span", hint("How many more boxes of each size could start now, with what is left under the limits above. A run that doesn't fit waits in the queue.", {}, true), "Room now:"),
       fits.map(([size, k]) => h("span", { class: "badge " + (k > 0 ? "badge-on" : "") }, k + " " + size)),
-      h("span", { class: "badge " + (r.gpu > 0 ? "badge-on" : "") }, r.gpu > 0 ? (gpuBox ? "GPU: " + r.gpu + " more" : "GPU free") : gpuBox ? "GPU in use" : "no room for GPU"),
+      h("span", { class: "badge " + (gpuRoom > 0 ? "badge-on" : "") }, gpuRoom > 0 ? (gpuBox ? "GPU: " + gpuRoom + " more" : "GPU free") : gpuBox ? "GPU in use" : "no room for GPU"),
       h(
         "span",
         { class: "section-aside room-aside" },

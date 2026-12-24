@@ -67,7 +67,18 @@ type Room struct {
 	Small  int `json:"small"`
 	Medium int `json:"medium"`
 	Large  int `json:"large"`
-	GPU    int `json:"gpu"`
+	GPU    int `json:"gpu"` // of the gpu size
+	// GPUAny is how many more boxes could have the GPU, of the smallest size.
+	GPUAny int `json:"gpuAny"`
+}
+
+// Fits is how many more boxes of a size fit, with the GPU or without.
+func (r Room) Fits(size string, gpu bool) int {
+	n := map[string]int{"mini": r.Mini, "small": r.Small, "medium": r.Medium, "large": r.Large, "gpu": r.GPU}[size]
+	if gpu {
+		n = min(n, r.GPUAny)
+	}
+	return n
 }
 
 // Machine is a PC that runs boxes. Today there is one; ID lets a second

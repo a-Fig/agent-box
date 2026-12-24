@@ -19,8 +19,11 @@ func holdRig(t *testing.T, cpus string, sizes ...string) *queueRig {
 	r.f.set(func() {
 		for i, size := range sizes {
 			name := "busy-" + string(rune('0'+i))
-			in := inst(name, "Running", size, t0)
 			sz, _ := mode.LookupSize(size)
+			in := inst(name, "Running", sz.Name, t0)
+			if sz.GPU {
+				in.Config[mode.GPUKey] = "true"
+			}
 			in.Config["limits.cpu"], in.Config["limits.memory"] = "1", sz.Memory // allot counts the size's CPUs
 			r.f.ins = append(r.f.ins, in)
 			r.f.jobs[name] = []fakeJob{{name: name + ".20261124-180000-0001", state: "running", log: "x", meta: string(queueMeta("other"))}}
@@ -32,7 +35,8 @@ func holdRig(t *testing.T, cpus string, sizes ...string) *queueRig {
 
 func sized(box, session, size string) dash.QueueRequest {
 	req := small(box, session)
-	req.Size, req.GPU = size, size == mode.GPUSize
+	sz, _ := mode.LookupSize(size)
+	req.Size, req.GPU = sz.Name, sz.GPU
 	return req
 }
 
@@ -269,6 +273,55 @@ func TestQueueSharesTheGPU(t *testing.T) {
 	}
 	if why := r.waiting(third.Job).Why; why != dash.RefusedGPUBusy {
 		t.Errorf("the third waits for %q", why)
+	}
+}
+
+// Where two boxes of the gpu size don't fit, a small one with the GPU still starts beside one,
+// as a small box, and it counts as a GPU box (#748).
+func TestQueueStartsASmallGPUJobInShared(t *testing.T) {
+	r := holdRig(t, "12", "medium+gpu", "medium")
+	if room := r.w.Machine().Room; room.GPU != 0 || room.GPUAny != 1 {
+		t.Fatalf("room = %+v, want none of the gpu size and one GPU place", room)
+	}
+	big := r.add(sized("big", "a", "gpu"))
+	if big.Why != dash.RefusedFull {
+		t.Errorf("the gpu size waits for %q, want full", big.Why)
+	}
+	r.add(sized("web", "b", "small+gpu"))
+	r.poll()
+	if got := r.launched(); got != "web" {
+		t.Fatalf("launched %q, want the small GPU job", got)
+	}
+	r.f.set(func() {
+		for _, c := range r.f.cli {
+			if strings.HasPrefix(c, "launch ") && (!strings.Contains(c, "user.box.size=small ") || !strings.Contains(c, "user.box.gpu=true") || !strings.Contains(c, "limits.cpu=2 ")) {
+				t.Errorf("launch: %s", c)
+			}
+		}
+	})
+	third := r.add(sized("third", "c", "mini+gpu"))
+	r.poll()
+	if got := r.launched(); got != "web" {
+		t.Fatalf("launched %q beside two GPU boxes", got)
+	}
+	if why := r.waiting(third.Job).Why; why != dash.RefusedGPUBusy {
+		t.Errorf("a third GPU job waits for %q, want the GPU", why)
+	}
+}
+
+// A size label and an old box's request without one both come out as a size and the GPU.
+func TestQueueRequestSizeAndGPU(t *testing.T) {
+	for _, tc := range []struct {
+		size    string
+		gpu     bool
+		want    string
+		wantGPU bool
+	}{{"small", true, "small", true}, {"small+gpu", false, "small", true}, {"", true, "gpu", true}, {"gpu", false, "gpu", true}, {"small", false, "small", false}} {
+		req := small("job", "a")
+		req.Size, req.GPU, req.New = tc.size, tc.gpu, false
+		if err := check(&req); err != nil || req.Size != tc.want || req.GPU != tc.wantGPU || req.New != tc.wantGPU {
+			t.Errorf("%q gpu=%v: size %q gpu=%v new=%v, %v", tc.size, tc.gpu, req.Size, req.GPU, req.New, err)
+		}
 	}
 }
 

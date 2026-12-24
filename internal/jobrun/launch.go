@@ -181,6 +181,7 @@ func LaunchFlags(sz mode.Size, expires time.Time, throwaway bool, extra ...strin
 	}
 	flags = append(flags, extra...)
 	if sz.GPU {
+		flags = append(flags, "-c", mode.GPUKey+"=true")
 		keys := make([]string, 0, len(mode.GPUEnv))
 		for k := range mode.GPUEnv {
 			keys = append(keys, k)

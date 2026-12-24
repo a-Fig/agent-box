@@ -50,7 +50,9 @@ test("New box sends box new's flags and closes when it is made", async (t) => {
   const page = await boxesPage(t, () => ({ ok: true, log: "", name: "held" }), true);
   await page.locator('[data-key="box-new"]').click();
   const d = dialog(page);
-  await d.getByRole("button", { name: "GPU" }).click();
+  await d.getByRole("button", { name: "Small" }).click();
+  await d.getByRole("group", { name: "GPU" }).getByRole("button", { name: "Yes" }).click();
+  await d.getByText("At most two boxes share").waitFor();
   await d.getByLabel("Keep it for").selectOption("8h");
   await d.getByLabel("Name").fill("held");
   await d.getByLabel("Why").fill("Holding the GPU for tonight's training run.");
@@ -59,13 +61,17 @@ test("New box sends box new's flags and closes when it is made", async (t) => {
   assert.equal(await d.count(), 0);
   const [[op, arg]] = await page.evaluate(() => window.fixtureCalls);
   assert.equal(op, "new");
-  assert.deepEqual(arg, { name: "held", values: { size: "gpu", ttl: "8h", reason: "Holding the GPU for tonight's training run." } });
+  assert.deepEqual(arg, { name: "held", values: { size: "small+gpu", ttl: "8h", reason: "Holding the GPU for tonight's training run." } });
 });
 
-test("no GPU on the PC, no GPU size", async (t) => {
+test("no GPU on the PC, no GPU choice", async (t) => {
   const page = await boxesPage(t, () => ({ ok: true, log: "x" }));
   await page.locator('[data-key="box-new"]').click();
-  assert.equal(await dialog(page).getByRole("button", { name: "GPU" }).count(), 0);
+  assert.equal(await dialog(page).getByRole("group", { name: "GPU" }).count(), 0);
+  await dialog(page).getByRole("button", { name: "Make box" }).click();
+  await page.getByText("is up.").waitFor();
+  const [[, arg]] = await page.evaluate(() => window.fixtureCalls);
+  assert.equal(arg.values.size, "medium");
 });
 
 test("a refusal stays in the dialog, and bad input is caught before box runs", async (t) => {
@@ -88,7 +94,7 @@ test("Service starts box service add with a command and port, without a time or 
   const d = dialog(page);
   await d.getByRole("button", { name: "Service", exact: true }).click();
   assert.ok(await d.getByLabel("Keep it for").isHidden());
-  assert.ok(await d.getByRole("button", { name: "GPU" }).isHidden());
+  assert.ok(await d.getByText("GPU", { exact: true }).isHidden());
   await d.getByRole("button", { name: "Start service" }).click();
   await d.getByRole("alert").getByText("needs a name").waitFor();
   await d.getByLabel("Name").fill("search");

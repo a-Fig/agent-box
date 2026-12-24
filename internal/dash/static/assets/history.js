@@ -140,7 +140,7 @@ const SIZE_HINTS = {
   small: "Hours small boxes existed: for light runs.",
   medium: "Hours medium boxes existed: the default size.",
   large: "Hours large boxes existed: for big test suites and builds.",
-  gpu: "Hours GPU boxes existed: up to two at a time share the PC's GPU.",
+  gpu: "Hours boxes of the gpu size existed. A GPU box of another size counts under that size.",
 };
 const REFUSED_HINT = "Runs box turned away: it exited 75 and nothing started, because of My PC, no room under the limits, or the GPU in use.";
 const QUEUED_HINT = "Runs that waited in the queue for room, counted when they joined it. They start by themselves once their size fits.";
