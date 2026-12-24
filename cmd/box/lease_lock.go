@@ -9,7 +9,9 @@ import (
 )
 
 // lockLeases serializes lease changes between processes. The lock file stays
-// in place so each opener locks the same file, including after a crash.
+// in place so each opener locks the same file, including after a crash. It tries
+// once even when ctx has ended: opening the file on a slow disk can take all of
+// lockLeasesBriefly's wait, and a release that then gave up left the lease held (#743).
 func (a *App) lockLeases(ctx context.Context) (*os.File, error) {
 	if a.StateDir == "" {
 		return nil, errors.New("no state directory")
@@ -21,7 +23,7 @@ func (a *App) lockLeases(ctx context.Context) (*os.File, error) {
 	if err != nil {
 		return nil, err
 	}
-	for ctx.Err() == nil {
+	for {
 		locked, err := tryLeaseLockFile(f)
 		if err != nil {
 			f.Close()
@@ -32,11 +34,11 @@ func (a *App) lockLeases(ctx context.Context) (*os.File, error) {
 		}
 		select {
 		case <-ctx.Done():
+			f.Close()
+			return nil, ctx.Err()
 		case <-time.After(10 * time.Millisecond):
 		}
 	}
-	f.Close()
-	return nil, ctx.Err()
 }
 
 // retryInUse runs fn again for up to about 100ms while Windows says the file is
