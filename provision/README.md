@@ -6,6 +6,8 @@ A machine needs no checkout for them: `box` carries the ones that set up a host,
 
 ## A Linux server
 
+`box setup` does this section for the owner, from the scripts it carries, and turns the host off again (#580). What follows is the same by hand; `setup-host.sh --off` stops the boxes and Incus, at boot too, and `--on` starts it again as it was. Off masks Incus's units, because its package turns them on again at every upgrade. A firewall such as `ufw` must allow port 8443 in, and `incusbr0` traffic, or boxes get no network.
+
 Ubuntu or Debian with Linux 6.12 or newer (Incus 7.x's minimum; Ubuntu 24.04 gets it from `linux-generic-hwe-24.04`, Debian 13 ships it), systemd, and no Incus or one whose `default` pool is btrfs and whose `incusbr0` is a managed bridge. As root, from a checkout (or with the folder `box setup files` wrote in place of `provision`):
 
 ```sh

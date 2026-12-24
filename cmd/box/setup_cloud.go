@@ -41,6 +41,8 @@ const setupUsage = `usage:
                                             problem, or check it again. --connect takes the line the
                                             host's setup printed; --yes answers yes to every step,
                                             for use without a terminal
+  box setup run [--disk <GB>] [--yes]       make this computer run jobs for coding agents (Ubuntu or
+                                            Debian, with sudo), or connect one more computer to it
   box setup files <folder>                  write the scripts that make a machine a host, from this
                                             box's release, over any already there; it runs nothing
   box setup modal --token-in <file|-> [--name modal] [--cap 25] [--max-concurrent 4]
@@ -68,7 +70,7 @@ var (
 )
 
 func runSetup(ctx context.Context, a *App, args []string, stdin io.Reader) int {
-	if len(args) == 0 || args[0] == "send" {
+	if len(args) == 0 || args[0] == "send" || args[0] == "run" {
 		return runGuide(ctx, a, args, stdin)
 	}
 	fs := flag.NewFlagSet("box setup "+args[0], flag.ContinueOnError)
@@ -143,7 +145,7 @@ func runSetup(ctx context.Context, a *App, args []string, stdin io.Reader) int {
 		fmt.Fprint(a.Out, setupUsage)
 		return 0
 	default:
-		fmt.Fprintf(a.Err, "box: unknown setup target %q (want send, files, modal, cloudflare, manager or carry)\n", args[0])
+		fmt.Fprintf(a.Err, "box: unknown setup target %q (want send, run, files, modal, cloudflare, manager or carry)\n", args[0])
 		return 2
 	}
 	if err != nil {

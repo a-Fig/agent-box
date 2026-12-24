@@ -52,6 +52,8 @@ const usage = `usage:
                                             turn it on without the first question, go on after a problem, or
                                             check it again; --connect takes the line the host's setup
                                             printed, --yes answers every question
+  box setup run [--disk <GB>] [--yes]       make this Linux machine a host, or print the line that connects
+                                            one more machine to it
   box setup files <folder>                  write the scripts that make a machine a host, over any
                                             already there; runs nothing
   box setup modal --token-in <file|-> [--cap 25] [--max-concurrent 4] [--max-timeout 1h]
