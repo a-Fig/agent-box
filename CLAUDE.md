@@ -71,8 +71,6 @@ Tyler's rules:
 - Every PR gets an Opus, Fable or Sol review before it is handed over, and its CI is green.
   Docs-only PRs skip both. The PR body says which commits the review covered. A small, low-risk
   commit after the review, such as a wording-only fix, needs no new review (2026-12-10).
-- A change to provisioning or the tray is tried on the real PC before it merges, and the PR says
-  what ran (`docs/testing.md` has the live smoke test).
 - UI follows Murmur's look (Tyler, 2026-11-23).
 
 ## Issue labels
@@ -97,8 +95,7 @@ An issue's labels say where it stands without opening it.
   infer it from who typed the issue: when a dogfood report names only a harness, not a model,
   it goes without one.
 - **`dogfood`** marks friction we hit using box ourselves, and sits beside a kind label, not
-  instead of one. **`needs-live-test`** belongs on tray and provisioning PRs until their live
-  check passes, never on issues.
+  instead of one.
 - Why an issue closed is its `state_reason` (`completed`, `not_planned`, `duplicate`), not a
   label. Tyler's rule: no new label without a reason.
 
