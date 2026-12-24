@@ -912,7 +912,7 @@ func (h *sandboxHost) observe(ctx context.Context, j sandboxJob, wait int, last 
 	if seen.exit == nil && (seen.alive || seen.unstarted) {
 		return j, seen, nil
 	}
-	if j, err = h.finish(ctx, j, seen); err != nil {
+	if j, err = h.finish(ctx, j, seen, false); err != nil {
 		return j, seen, err
 	}
 	seen.size = j.LogBytes
@@ -938,11 +938,12 @@ func (h *sandboxHost) lost(ctx context.Context, j sandboxJob) (sandboxJob, error
 }
 
 // finish saves an ended job's log and report here, records its end, and then has the service keep
-// the sandbox only as long as box pull may want it.
-func (h *sandboxHost) finish(ctx context.Context, j sandboxJob, seen sandboxSeen) (sandboxJob, error) {
+// the sandbox only as long as box pull may want it. If the log can't be copied it may leave all that
+// for the next asker, but not when last says there may be none.
+func (h *sandboxHost) finish(ctx context.Context, j sandboxJob, seen sandboxSeen, last bool) (sandboxJob, error) {
 	tmp, size, err := h.copyLog(ctx, j, seen.tail)
 	defer os.Remove(tmp)
-	if err != nil && h.retryLog(ctx, seen, err) {
+	if err != nil && !last && h.retryLog(ctx, seen, err) {
 		return j, fmt.Errorf("read the ended job's log: %w", providerError(err))
 	}
 	if len(seen.report) > 0 {
@@ -1062,8 +1063,8 @@ func (h *sandboxHost) copyLog(ctx context.Context, j sandboxJob, tail string) (s
 	return f.Name(), n, errors.Join(rerr, f.Close())
 }
 
-// keepLog makes copyLog's copy the job's log. Only the process that records the job's end does, with
-// the state locked, so a partial copy never replaces a whole one.
+// keepLog makes copyLog's copy the job's log. A process does so as it records the job's end, with the
+// state locked, so one that finds the end recorded doesn't put its partial copy over a whole one.
 func (h *sandboxHost) keepLog(id, tmp string) error {
 	if tmp == "" {
 		return nil
@@ -1147,8 +1148,10 @@ func (h *sandboxHost) end(ctx context.Context, j sandboxJob) (sandboxJob, error)
 		switch {
 		case err == nil:
 			j = now
-		case seen.exit != nil: // its log couldn't be copied yet, so the next asker records it
-			j.State, j.Exit = "done", seen.exit
+		case seen.exit != nil: // it ended, but its log is slow or can't be read: keep what there is
+			saveCtx, stop := context.WithTimeout(ctx, 20*time.Second)
+			defer stop()
+			return h.finish(saveCtx, j, seen, true)
 		}
 	}
 	if !j.active() {

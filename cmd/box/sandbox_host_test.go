@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"mime/multipart"
 	"net/http"
@@ -697,13 +698,54 @@ func TestSandboxHostCancelsAnEndedJob(t *testing.T) {
 	spec := s.spec("echo result; exit 3")
 	s.mustSubmit(spec)
 	s.ended()
-	for _, s.p.readErr = range []error{errors.New("reset"), nil} { // its log may not be readable yet
-		if r, err := s.c.cancel(t.Context(), spec.ID); err != nil || r.Cancelled || r.Exit != 3 {
-			t.Errorf("cancel = %+v, %v", r, err)
-		}
+	if r, err := s.c.cancel(t.Context(), spec.ID); err != nil || r.Cancelled || r.Exit != 3 {
+		t.Errorf("cancel = %+v, %v", r, err)
 	}
 	if j, err := s.c.job(t.Context(), spec.ID, 0); err != nil || j.State != "done" || s.logText(spec.ID) != "result\n" {
 		t.Errorf("job = %+v, %v", j, err)
+	}
+}
+
+// Whoever cancels or stops a job may be the last to ask about it, so its end is recorded then even if
+// its log can't be read: nobody else would, and it would go on being billed.
+func TestSandboxHostRecordsAnEndedJobWithNoLog(t *testing.T) {
+	needSandboxShell(t)
+	for name, end := range map[string]func(*sandboxTest, string) error{
+		"cancel": func(s *sandboxTest, id string) error {
+			r, err := s.c.cancel(t.Context(), id)
+			if err == nil && (r.Cancelled || r.Exit != 3) {
+				err = fmt.Errorf("cancel = %+v", r)
+			}
+			return err
+		},
+		"stop": func(s *sandboxTest, _ string) error {
+			_, err := s.c.stop(t.Context())
+			if err == nil && len(s.p.live) != 0 {
+				err = fmt.Errorf("left %v", s.p.live)
+			}
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newSandboxTest(t)
+			spec := s.spec("echo result; exit 3")
+			s.mustSubmit(spec)
+			s.ended()
+			s.p.readErr = errors.New("reset")
+			if err := end(s, spec.ID); err != nil {
+				t.Error(err)
+			}
+			st, err := s.h.load(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if j := st.job(spec.ID); j.State != "done" || j.Exit == nil || *j.Exit != 3 || j.BilledTo == nil || !j.BilledTo.Before(j.Deadline) {
+				t.Errorf("recorded %+v", j)
+			}
+			if log := s.logText(spec.ID); !strings.Contains(log, "couldn't be copied") || !strings.HasSuffix(log, "result\n") {
+				t.Errorf("log = %q", log)
+			}
+		})
 	}
 }
 

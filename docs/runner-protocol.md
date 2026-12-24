@@ -157,7 +157,9 @@ Reads a chunk of a job's log using the exact `dash.LogChunk` JSON schema from [`
 
 Cancels a queued or running job.
 
-- **Response:** `200 OK`, [`cancel.json`](protocol/runner-v1/cancel.json): `{"cancelled": true, "exit": 137}`.
+- **Response:**
+  - `200 OK`, [`cancel.json`](protocol/runner-v1/cancel.json): `{"cancelled": true, "exit": 137}`. For a job that had already ended, `cancelled` is `false` and `exit` is its own.
+  - `424 Failed Dependency`, `lost`: the job was lost, so there is no exit code to give. Only the hosts `box` answers for itself (Daytona) send it.
 
 ### `GET /v1/jobs/{id}/file?path=rel`
 
