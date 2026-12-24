@@ -35,7 +35,7 @@ const RESULT_HINTS = {
   pass: "The command exited 0.",
   fail: "The command exited with a code other than 0 or 130: usually tests failed or a build broke.",
   cancelled: "Exit 130: the job was cancelled, from this page or by its agent, or the command was interrupted.",
-  lost: "No exit code was read: its box, or its cloud host's container, was deleted, stopped or went away while it ran, or, still queued, it was dropped without starting.",
+  lost: "No exit code was read: its box was deleted, stopped or went away while it ran, nothing reported its end from a cloud host, or, still queued, it was dropped without starting.",
 };
 
 // What an exit code means here. 124 is box's when --timeout fired (cmd/box exitTimeout), but a
