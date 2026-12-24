@@ -154,7 +154,7 @@ if [ "$kmajor" -lt 6 ] || { [ "$kmajor" -eq 6 ] && [ "${kminor:-0}" -lt 12 ]; };
   fi
   die "kernel is $kernel; Incus 7.x needs Linux 6.12 or newer. Ubuntu 24.04: apt install linux-generic-hwe-24.04, then reboot. Debian 12: a kernel from bookworm-backports. Debian 13 ships 6.12."
 fi
-for f in incus-preseed.yaml default-profile.yaml agent-base.yaml reaper.sh https-cert.sh update-boxd.sh systemd; do
+for f in incus-preseed.yaml default-profile.yaml agent-base.yaml reaper.sh https-cert.sh update-boxd.sh block-tailnet.sh systemd; do
   [ -r "$HERE/$f" ] || die "missing $HERE/$f"
 done
 
@@ -422,6 +422,10 @@ check_pool_and_bridge
 addr=$(incus config get core.https_address)
 [ -n "$addr" ] || { incus config set core.https_address "[::]:8443"; addr="[::]:8443"; }
 note "HTTPS API address: $addr"
+
+step "Boxes kept off the host's tailnet"
+sh "$HERE/block-tailnet.sh"
+note "boxes reach the internet, not the other devices on this host's tailnet (docs/ports.md)"
 
 # The PC's distro has no Docker of its own.
 if [ "$WSL" -eq 0 ]; then

@@ -19,7 +19,7 @@ description: Run heavy test suites and builds from your worktree on a disposable
 5. **Logs & files:** `go test`/vitest show failures first (`file:line`). `box_job` pages logs (`offset`/`limit`) or lists jobs (no `id`). `box_pull` fetches output 24h (cloud: `sandbox` only); >64 MiB compressed isn't saved (pull immediately or pass smaller `keep` paths: 64 MiB max, 7d).
 6. **Parallel & ports:** Repo-box runs take turns; `new: true` runs parallel (`fresh: true` skips reuse). `box_expose` publishes one port over owner-only HTTPS (bind `0.0.0.0`); `off: true` closes it.
 
-**Defaults:** Root; `user: true` runs `ubuntu` (passwordless `sudo`) for permission tests. No secrets in `env` (`TOKEN`/`SECRET`/`KEY`/`PASSWORD`/`PASSWD`/`CREDENTIAL` refused). Owner controls: `box help advanced`.
+**Defaults:** Root; `user: true` runs `ubuntu` (passwordless `sudo`) for permission tests. No secrets in `env` (`TOKEN`/`SECRET`/`KEY`/`PASSWORD`/`PASSWD`/`CREDENTIAL` refused). Boxes can't reach the tailnet. Owner controls: `box help advanced`.
 
 **Sizes:** `mini` (1 CPU), `small` (2), `medium` (4, default), `large` (8); `gpu: true` with any (max 2; My PC stops them).
 

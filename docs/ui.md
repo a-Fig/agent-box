@@ -92,7 +92,7 @@ answers, the window goes to it (2026-11-24).
   is a browser network setting to look at in step 5, not `boxd`.
 - **Boxes can't reach `boxd`.** A test from inside a box checks that neither the distro's
   `127.0.0.1:7766` nor the serve address answers: boxes are on `incusbr0` with no route to the
-  host's loopback, and they aren't on the tailnet.
+  host's loopback, and the host keeps them off the tailnet ([ports.md](ports.md#what-it-must-not-do)).
 - **The repo is public:** the tailnet name and logins live in config on the PC, never in code.
 
 ## What it shows

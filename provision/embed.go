@@ -9,5 +9,5 @@ import "embed"
 //
 //go:embed setup-host.sh install-pc.ps1 bootstrap-ssh.ps1
 //go:embed incus-preseed.yaml default-profile.yaml agent-base.yaml wsl.conf
-//go:embed reaper.sh update-boxd.sh https-cert.sh systemd
+//go:embed reaper.sh update-boxd.sh https-cert.sh block-tailnet.sh systemd
 var FS embed.FS

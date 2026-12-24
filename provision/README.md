@@ -93,6 +93,7 @@ the 24-hour deadline before relying on timestamp expiry.
 | | `%TEMP%\agent-box-dl` (rootfs download) | delete it |
 | `setup-host.sh` | Zabbly apt repo + key, `incus`, `incus-ui-canonical`, Tailscale (all inside the distro) | `apt remove` them; `rm /etc/apt/sources.list.d/zabbly-incus-stable.sources` |
 | | Incus: storage pool `default`, bridge `incusbr0`, HTTPS `:8443`, project `agents` (restricted, caps, `cache` volume), its `default` profile, image `agent-base` | `incus project delete agents` after removing its instances and volume; or just `wsl --unregister agents` |
+| | Incus network ACL `agent-box-no-tailnet` on `incusbr0`, which keeps boxes off the tailnet (`block-tailnet.sh`; a `boxd` update sets it too) | `incus network unset incusbr0 security.acls`, then `incus network acl delete agent-box-no-tailnet` |
 | | Tailscale node `agent-box` | `tailscale logout` in the distro and remove the node in the admin console |
 | | With `-BoxdPath`: `boxd` in `/opt/agent-box/bin`, `agent-box-boxd.service`, `/etc/agent-box/boxd.json` (owners: this node's tailnet login), and `tailscale serve` on 443 to `127.0.0.1:7766` | `tailscale serve --https=443 off`, `systemctl disable --now agent-box-boxd`, delete those files |
 | | `/usr/local/sbin/agent-box-update-boxd` (`update-boxd.sh`), `agent-box-update.service` and `.timer` | `systemctl disable --now agent-box-update.timer`, then delete the three |
