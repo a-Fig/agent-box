@@ -88,7 +88,7 @@ say ''
 # it, and then (or with BOX_NO_SETUP) the steps are only named.
 if "$dir/box" setup -h 2>/dev/null | grep -q 'box setup send'; then
   if [ -z "${BOX_NO_SETUP:-}" ] && (exec </dev/tty) 2>/dev/null && [ -t 1 ]; then
-    "$dir/box" setup </dev/tty || say "box is installed. To go on with its setup later: $dir/box setup"
+    "$dir/box" setup </dev/tty || say "box is installed. To go on with its setup: $dir/box setup send"
   else
     say "Next: $dir/box setup"
   fi

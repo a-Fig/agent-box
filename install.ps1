@@ -111,7 +111,7 @@
     if ($guided) {
         if (-not $env:BOX_NO_SETUP -and -not [Console]::IsInputRedirected -and -not [Console]::IsOutputRedirected) {
             & $exe setup
-            if ($LASTEXITCODE -ne 0) { Write-Host 'box is installed. To go on with its setup later: box setup' }
+            if ($LASTEXITCODE -ne 0) { Write-Host 'box is installed. To go on with its setup: box setup send' }
         } else {
             Write-Host 'Next: box setup'
         }

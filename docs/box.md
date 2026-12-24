@@ -333,7 +333,8 @@ lifecycle commands (`new`, `ls`, `rm`, `--box`) are CLI-only.
 use my other computers", on or off as read from what is installed (no file records it), and asks
 whether to change it. Turning it on installs the `incus` client with winget, Homebrew or apt, reads
 the host's connect line (it runs only the `incus remote add` in it), does what `box join` does, and
-runs one small throwaway job as proof; what is there already is kept. A host not called `pc`, or
+runs one small throwaway job as proof; what is there already is kept, so
+`box setup send`, which starts with this part, also repairs and checks again. A host not called `pc`, or
 beside others, is added to `hosts.json`. Turning it off does what `box join --leave` does and leaves
 the host connected, because a connect line works once. Without a terminal it changes nothing and
 prints the state; `box setup send --yes [--connect '<line>']` is the form for that case. Setting up
