@@ -17,6 +17,9 @@ import (
 // Cloud hosts on the page (#280; dash/cloud.go says how the reports flow). boxd only keeps what box
 // reported, in memory: a restart forgets the reports, and the next probe reports again.
 //
+// A cloud host's jobs are kept here too (#753), apart from the PC's: they have no box to poll, so
+// what box reports of one is all boxd knows, and nothing that decides about boxes sees them.
+//
 // The pause lives in boxd's memory too, unless boxd has a fleet controller: then the controller
 // holds it (docs/dashboard-cloud.md, "The cloud-launch pause"), this page's switch sets it there,
 // and boxd mirrors it, so the tailnet page and the Cloudflare page show one switch.
@@ -249,7 +252,7 @@ func SyncFleet(ctx context.Context, w *Watcher, c FleetManager, interval time.Du
 	}
 }
 
-// ReportCloud keeps a cloud usage report and announces it. It is false when the report names a
+// ReportCloud keeps a cloud report and announces it. It is false when the report names a
 // host past dash.MaxCloudHosts.
 func (w *Watcher) ReportCloud(b dash.CloudUsageBody, by string) bool {
 	w.mu.Lock()
@@ -273,8 +276,67 @@ func (w *Watcher) ReportCloud(b dash.CloudUsageBody, by string) bool {
 		u := *b.Controller
 		w.controller = &u
 	}
-	w.emit(dash.Event{Name: dash.EventCloud, Data: w.cloudState()})
+	if b.Host != nil || b.Controller != nil {
+		w.emit(dash.Event{Name: dash.EventCloud, Data: w.cloudState()})
+	}
+	if b.Job != nil {
+		w.reportCloudJob(*b.Job)
+	}
+	if h := b.Host; h != nil && h.Running == 0 {
+		w.loseCloudJobs(dash.CloudMachine + h.Name)
+	}
 	return true
+}
+
+// cloudJobGrace is how long after its start a cloud job may be missing from its host's count: a
+// probe made before the start can report after it.
+const cloudJobGrace = time.Minute
+
+// reportCloudJob keeps and announces what box said of a cloud host's job. With w.mu held.
+func (w *Watcher) reportCloudJob(j dash.Job) {
+	if old, ok := w.cloudJobs[j.Key]; ok {
+		if j.State == dash.JobRunning {
+			return
+		}
+		// The box that saw it end may not be the one that started it, and then knows less of it.
+		old.State, old.Exit, old.EndedAt = j.State, j.Exit, j.EndedAt
+		if j.Tail != "" { // a cancel's report has none, and can follow the watcher's
+			old.Tail = j.Tail
+		}
+		j = old
+	}
+	j.Command, j.Reason, j.Tail, j.Repo = Mask(j.Command), Mask(j.Reason), Mask(j.Tail), Mask(j.Repo)
+	j.Kind = dash.Classify(j.Command, j.GPU)
+	if w.cloudJobs == nil {
+		w.cloudJobs = map[string]dash.Job{}
+	}
+	w.cloudJobs[j.Key] = j
+	w.emit(dash.Event{Name: dash.EventJob, Data: j})
+	if len(w.cloudJobs) <= dash.MaxCloudJobs {
+		return
+	}
+	oldest := j
+	for _, o := range w.cloudJobs {
+		if o.StartedAt.Before(oldest.StartedAt) {
+			oldest = o
+		}
+	}
+	delete(w.cloudJobs, oldest.Key)
+	w.emit(dash.Event{Name: dash.EventJobGone, Data: dash.JobGone{Key: oldest.Key}})
+}
+
+// loseCloudJobs marks lost the jobs still shown running on a cloud host that says it runs none: no
+// box saw them end, say because the laptop slept. One that box reads the end of later is put
+// right. With w.mu held.
+func (w *Watcher) loseCloudJobs(machine string) {
+	now := w.Now().UTC()
+	for key, j := range w.cloudJobs {
+		if j.Machine == machine && j.State == dash.JobRunning && now.Sub(j.StartedAt) > cloudJobGrace {
+			j.State, j.EndedAt = dash.JobLost, &now
+			w.cloudJobs[key] = j
+			w.emit(dash.Event{Name: dash.EventJob, Data: j})
+		}
+	}
 }
 
 // PauseCloud sets the page's cloud pause, announcing and recording a change.

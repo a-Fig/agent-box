@@ -191,3 +191,50 @@ test("in box app, a stop says it is stopping until box answers, and a failed res
   await page.getByRole("button", { name: "Resume runner" }).click();
   await page.getByRole("alert").getByText("the runner didn't answer").waitFor();
 });
+
+// Where each job runs (#753).
+const cloudJob = (id, more = {}) => ({ key: "lantern/" + id + "/2026-11-24T17:20:00Z", id, box: "lantern", machine: "cloud/modal", state: "running", exit: null, startedAt: "2026-11-24T17:20:00Z", endedAt: null, reason: "Run " + id, command: "go test ./...", kind: "go-test", repo: "https://github.com/acme/lantern", branch: "main", commit: "", agent: { client: "codex", session: "brisk-heron", host: "laptop", worktree: "" }, size: "medium", gpu: false, tail: "", ...more });
+const withJobs = (...jobs) => (state) => (state.jobs = [...jobs, ...state.jobs]);
+const row = (page, j) => page.locator(`[data-key="job-${j.key}"]`);
+
+test("each job and box names its host, and Jobs filters by it", async (t) => {
+  const j = cloudJob("20261124-172000-aaaa");
+  const { page, state } = await cloudPage(t, [host("modal")], "#jobs", withJobs(j));
+  const pc = state.machines[0];
+  assert.equal((await row(page, j).locator(".meta-host").textContent()).trim(), "modal");
+  assert.match(await row(page, j).locator(".meta-host").getAttribute("data-tip"), /in the cloud/);
+  const hosts = async () => new Set((await page.locator(".content a.row .meta-host").allTextContents()).map((s) => s.trim()));
+  assert.deepEqual(await hosts(), new Set(["modal", pc.name]));
+
+  const filter = page.getByLabel("Host", { exact: true });
+  assert.deepEqual(await filter.locator("option").allTextContents(), ["Host", pc.name, "modal"]);
+  await filter.selectOption({ label: "modal" });
+  await page.waitForFunction(() => document.querySelectorAll(".content a.row .meta-host").length === 1);
+  assert.deepEqual(await hosts(), new Set(["modal"]));
+
+  await page.goto(fixture + "/#boxes");
+  const box = state.boxes[0];
+  const label = page.locator(".content .meta-host").first();
+  await label.waitFor();
+  assert.equal(await page.locator(".content .meta-host").count(), state.boxes.length);
+  assert.equal((await label.textContent()).trim(), state.machines.find((m) => m.id === box.machine).name);
+});
+
+test("a cloud job's page links its host, and has no Cancel and no log to fetch", async (t) => {
+  const j = cloudJob("20261124-172000-bbbb");
+  const { page } = await cloudPage(t, [host("modal")], "#jobs", withJobs(j));
+  const logs = [];
+  page.on("request", (r) => /\/log/.test(r.url()) && logs.push(r.url()));
+  await row(page, j).click();
+  const dl = (name) => page.locator("dl.kv").filter({ has: page.locator("dt", { hasText: new RegExp("^" + name + "$") }) }).locator("dd");
+  assert.equal(await dl("Runs on").locator("a").getAttribute("href"), "#fleet/cloud/modal");
+  assert.equal(await dl("Size").textContent(), "medium");
+  assert.equal(await dl("Box").count(), 0);
+  assert.equal(await page.getByRole("button", { name: "Cancel job" }).count(), 0);
+  await page.getByText("The log is on the cloud host while the job runs.", { exact: false }).waitFor();
+
+  await event(page, "job", { ...j, state: "done", exit: 1, endedAt: "2026-11-24T17:28:00Z", tail: "FAIL lantern/store" });
+  await page.getByText("FAIL lantern/store").waitFor();
+  assert.equal(await dl("Ran on").textContent(), "modal");
+  assert.deepEqual(logs, []);
+});

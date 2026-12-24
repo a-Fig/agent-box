@@ -74,7 +74,7 @@ jobs:
             bash -n "$f"
             shellcheck -S warning "$f"
           done
-          for f in install.sh provision/https-cert.sh scripts/pr-media.sh; do
+          for f in install.sh provision/https-cert.sh provision/block-tailnet.sh scripts/pr-media.sh; do
             sh -n "$f"
             shellcheck -S warning "$f"
           done

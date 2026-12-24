@@ -92,7 +92,7 @@ answers, the window goes to it (2026-11-24).
   is a browser network setting to look at in step 5, not `boxd`.
 - **Boxes can't reach `boxd`.** A test from inside a box checks that neither the distro's
   `127.0.0.1:7766` nor the serve address answers: boxes are on `incusbr0` with no route to the
-  host's loopback, and they aren't on the tailnet.
+  host's loopback, and the host keeps them off the tailnet ([ports.md](ports.md#what-it-must-not-do)).
 - **The repo is public:** the tailnet name and logins live in config on the PC, never in code.
 
 ## What it shows
@@ -112,13 +112,16 @@ answers, the window goes to it (2026-11-24).
 - each box: name, repo, size, state, memory and CPU use, and its expiry;
 - running jobs: command, agent, repo and branch, how long they have run, and a live log tail.
 
-**Boxes**: every box with its full state. A row opens in place (a click, or Enter on its name) to
+**Boxes**: every box with its full state, and the host it is on (#753). A row opens in place (a click, or Enter on its name) to
 show the job running there now, with its log's last lines, or how long the box has been idle, and
 the jobs it ran before, each linked to its page (#184, 2026-11-25).
 
-**Jobs**: running and finished, filterable by repo, agent, kind, machine and result. Each shows its
-whole log, from the box or, once that is gone, from the copy `boxd` keeps for 7 days, and only its
-last 2KiB after that. While its box runs, a job's page
+**Jobs**: running and finished, filterable by repo, agent, kind, host and result. Each says which
+host it runs on: a PC, or a cloud host such as Modal, whose jobs `box` reports as they start and end
+(#753). A cloud job shows only its log's last 2KiB, can't be cancelled here and isn't in History. A
+PC's own page lists that PC's jobs and the cloud's; Cloudflare's lists every host's. A PC's job shows
+its whole log, from the box or, once that is gone, from the copy `boxd` keeps for 7 days, and only
+its last 2KiB after that. While its box runs, a job's page
 can also browse its checkout and download a file of it, as `box pull` does (#461): folded until
 **Browse files**, a folder at a time, and refused once a later job replaced the checkout. Not on
 Cloudflare, which doesn't carry the box's files.
@@ -551,7 +554,7 @@ controller, which counts the minute from when it queued the control, is the one 
 | `POST /api/boxes/{name}/port` | `{port, createdAt}`, `port` 1 to 65535, or 0 to close it (#460). Written to `user.box.port` (cleared for 0), as `box expose` does; the ports loop opens or closes the address within seconds. 200 with the `Box`, which asks for the new port, with `publicPort` 0 until it answers. 400 for a port out of range, 404 and 409 `gone` as for extend. Not in the controller's routes. |
 | `POST /api/refusals` | from `box`, as above |
 | `POST /api/jobs/ended` | from `box`, as above: `{box, id, exit, endedAt, tail}`; 204, or 404 for a job not running |
-| `POST /api/cloud/usage` | from `box`, as a best effort (2s): `{host?, controller?}`, a cloud host's last probe (`CloudHost` without `reportedAt`/`reportedBy`, which boxd sets) or the controller's `{day, requests, limit}`. 204, or 400 past 32 hosts. Kept in memory only, so a restart of boxd forgets them until the next probe. |
+| `POST /api/cloud/usage` | from `box`, as a best effort (2s): `{host?, controller?, job?}`, a cloud host's last probe (`CloudHost` without `reportedAt`/`reportedBy`, which boxd sets), the controller's `{day, requests, limit}`, or a `Job` that started or ended on a cloud host, its `machine` `cloud/<host>`. 204, or 400 past 32 hosts. Kept in memory only (the newest 50 jobs), so a restart of boxd forgets them until the next report. |
 | `POST /api/cloud/pause` | `{paused}`. 200 with `{cloud, cloudPaused, controller}`. While `cloudPaused`, `box` reads it from the `/api/state` it already fetches when probing the fleet and starts no new cloud job ("cloud paused from the dashboard"); running jobs go on, and `box cloud stop` stops them. In memory too: a restart of boxd resumes. When boxd has a fleet controller, the controller holds the pause instead: boxd sets it there first (502 `controller` if the controller doesn't take it, and nothing changes) and reads it back every minute, so a pause pressed on the Cloudflare page shows here and outlives a restart ([dashboard-cloud.md](dashboard-cloud.md#the-cloud-launch-pause)). |
 | `POST /api/fleet/priorities` | `{hosts}`, the fleet's whole tier list, sent on to the fleet controller (#568). 200 with `{hosts, by, at}`, 400 for a list it refuses, 404 `no-manager` without a controller, 502 `controller` if it doesn't take it, and then nothing changes. |
 | `POST /api/hosts/{id}/off` | `{off}`: turns the host with that ID on the controller off or on, the same way. 200 with `{off, by, at}`. |

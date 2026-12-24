@@ -823,7 +823,20 @@ func (s *server) handleCloudUsage(r *http.Request, body []byte) (int, any, error
 		u := *b.Controller
 		s.sc.State.Controller = &u
 	}
-	s.publish(dash.EventCloud, s.cloudState())
+	if b.Host != nil || b.Controller != nil {
+		s.publish(dash.EventCloud, s.cloudState())
+	}
+	if b.Job != nil {
+		j := *b.Job
+		if i := slices.IndexFunc(s.sc.State.Jobs, func(x dash.Job) bool { return x.Key == j.Key }); i < 0 {
+			s.sc.State.Jobs = append(s.sc.State.Jobs, j)
+		} else {
+			old := s.sc.State.Jobs[i]
+			old.State, old.Exit, old.EndedAt, old.Tail = j.State, j.Exit, j.EndedAt, j.Tail
+			j, s.sc.State.Jobs[i] = old, old
+		}
+		s.publish(dash.EventJob, j)
+	}
 	return http.StatusNoContent, nil, nil
 }
 

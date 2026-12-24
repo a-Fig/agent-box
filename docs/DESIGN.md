@@ -22,6 +22,7 @@ On-demand compute for coding agents on Tyler's Windows gaming PC (`desktop-l0rvq
 | Linux host on Windows | WSL2 distro `agents` (Ubuntu 24.04, systemd on, automount + interop off, VHDX on the biggest drive, `sparseVhd`) |
 | Boxes, API, auth | **Incus** from the Zabbly repo (Ubuntu's 6.0.0 has nested AppArmor issues), HTTPS API on `:8443` |
 | Network reach | Tailscale **inside** the distro as node `agent-box`; WSL stays on NAT networking |
+| Boxes off the tailnet | An Incus network ACL on `incusbr0` (`provision/block-tailnet.sh`; why: [ports.md](ports.md#what-it-must-not-do)) |
 | Isolation for agents | Incus project `agents` (`restricted=true`, its own profiles) + **restricted client certs** (`incus config trust add --restricted --projects agents`); see Isolation below |
 | Dashboard | Incus web UI (`incus-ui-canonical`) at `https://agent-box.<tailnet>.ts.net:8443`, with a Let's Encrypt certificate from Tailscale (`provision/https-cert.sh`, renewed weekly) |
 | Client on the laptop | Windows `incus` client (`winget install LinuxContainers.Incus`), `incus remote add pc` |

@@ -639,4 +639,20 @@ func TestCloud(t *testing.T) {
 	if i < 0 || st.Cloud[i].Running != 4 || st.Cloud[i].ReportedBy != "devserver" || len(st.Cloud) != 4 {
 		t.Errorf("after the report: %+v", st.Cloud)
 	}
+	k := slices.IndexFunc(st.Jobs, func(j dash.Job) bool { return j.Machine == "cloud/modal" && j.State == dash.JobRunning })
+	if k < 0 {
+		t.Fatal("no running job on modal")
+	}
+	j := st.Jobs[k]
+	exit := 0
+	b, _ := json.Marshal(dash.CloudUsageBody{Job: &dash.Job{Key: j.Key, ID: j.ID, Box: j.Box, Machine: j.Machine, StartedAt: j.StartedAt, State: dash.JobDone, Exit: &exit, EndedAt: &st.Now}})
+	if code, _, body := call(t, ts, "POST", "/api/cloud/usage", string(b), true); code != 204 {
+		t.Fatalf("job report: %d %s", code, body)
+	}
+	_, _, body = call(t, ts, "GET", "/api/state", "", false)
+	json.Unmarshal(body, &st)
+	k = slices.IndexFunc(st.Jobs, func(x dash.Job) bool { return x.Key == j.Key })
+	if k < 0 || st.Jobs[k].State != dash.JobDone || st.Jobs[k].Command != j.Command {
+		t.Errorf("after the job's end: %+v", st.Jobs)
+	}
 }

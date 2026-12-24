@@ -162,6 +162,7 @@ type world struct {
 	segments   []dash.Segment
 	refusals   []refusal
 	cloud      []dash.CloudHost
+	cloudJobs  []dash.Job // the cloud hosts' jobs, as box reported them
 	control    *dash.ControllerUsage
 	since      time.Time        // how far back history goes
 	others     []dash.Machine   // hosts besides the PC, in the controller's scenario
@@ -297,6 +298,24 @@ func (w *world) running(b *dash.Box, r *repo, ri int, branch string, ago time.Du
 	j.Tail = tail(log)
 	w.jobs = append(w.jobs, j)
 	return &w.jobs[len(w.jobs)-1]
+}
+
+// cloudJob adds a job on a cloud host, started ago, as box reports it: still running, or ended
+// after took with exit.
+func (w *world) cloudJob(host string, r *repo, ri int, branch string, ago, took time.Duration, exit *int) {
+	rn := r.runs[ri]
+	started := w.now.Add(-ago)
+	id := started.Format("20060102-150405") + "-" + w.hex(4)
+	j := dash.Job{
+		Key: dash.JobKey(r.short, id, started), ID: id, Box: r.short, Machine: dash.CloudMachine + host, State: dash.JobRunning,
+		StartedAt: started, Reason: rn.reason, Command: rn.command, Kind: dash.Classify(rn.command, rn.gpu),
+		Repo: r.url, Branch: branch, Commit: w.hex(40), Agent: agentFor(r, w.rnd), Size: rn.size, GPU: rn.gpu,
+	}
+	if exit != nil {
+		j.State, j.Exit, j.EndedAt = dash.JobDone, exit, ptr(started.Add(took))
+		j.Tail = tail(w.log(j, 40, false))
+	}
+	w.cloudJobs = append(w.cloudJobs, j)
 }
 
 // queued adds a job that has waited in the queue since ago, for why, at the end of the line.
@@ -584,6 +603,7 @@ func (w *world) finish(name, about string) Scenario {
 			done = append(done, j)
 		}
 	}
+	live = append(live, w.cloudJobs...) // as boxd's state has them: not in its history
 	slices.SortFunc(live, func(a, b dash.Job) int { return b.StartedAt.Compare(a.StartedAt) })
 	slices.SortFunc(queue, func(a, b dash.Job) int { return a.Position - b.Position })
 	live = append(live, queue...)
@@ -979,6 +999,11 @@ func buildCloud(w *world) {
 		host("modal-spare", "function", 0, 4, 10, 0, 10, 0, false, 26*time.Minute),
 		host("modal-sandbox", "sandbox", 0, 2, 1.05, 0, 25, 30, true, 2*time.Hour),
 	}
+	w.cloudJob("modal", tidepool, 0, "feat/router-cache", 3*time.Minute, 0, nil)
+	w.cloudJob("modal-gpu", sparrow, 1, "exp/lora-rank", 12*time.Minute, 0, nil)
+	w.cloudJob("modal-gpu", sparrow, 1, "exp/lora-rank", 5*time.Minute, 0, nil)
+	w.cloudJob("modal", lantern, 0, "feat/resumable-sync", 38*time.Minute, 6*time.Minute, ptr(0))
+	w.cloudJob("modal", orbit, 0, "fix/sync-retry", 95*time.Minute, 9*time.Minute, ptr(1))
 	w.control = &dash.ControllerUsage{Day: w.now.Format(time.DateOnly), Requests: 2412, Limit: 100000}
 	saved, off := w.now.Add(-3*time.Hour), w.now.Add(-25*time.Minute)
 	w.priorities = &dash.Priorities{Hosts: map[string]int{"pc": 2, "studio": 2, "modal": -1}, By: "owner@example.com", At: &saved}
@@ -1052,8 +1077,13 @@ func buildController(w *world) {
 	w.load(b, 0.52, 0.86)
 	w.running(b, sparrow, 0, "fix/tokenizer-pad", 9*time.Minute, dash.JobRunning)
 	w.others = append(w.others, studio)
+	w.cloud = []dash.CloudHost{{Name: "modal", Kind: "modal", Mode: "function", Running: 1, MaxConcurrent: 4,
+		Budget:     &dash.CloudBudget{Month: w.now.Format("2006-01"), SpentUSD: 3.12, RunningUSD: 0.04, CapUSD: 25, CreditUSD: 30, WarnAt: 0.75},
+		ReportedAt: w.now.Add(-40 * time.Second), ReportedBy: "laptop"}}
+	w.cloudJob("modal", tidepool, 1, "feat/router-cache", 2*time.Minute, 0, nil)
+	w.cloudJob("modal", lantern, 0, "feat/resumable-sync", 16*time.Minute, 6*time.Minute, ptr(0))
 	saved := w.now.Add(-3 * time.Hour)
-	w.priorities = &dash.Priorities{Hosts: map[string]int{"pc": 2, "lab-server": 1}, By: "owner@example.com", At: &saved}
+	w.priorities = &dash.Priorities{Hosts: map[string]int{"pc": 2, "lab-server": 1, "modal": 1}, By: "owner@example.com", At: &saved}
 }
 
 // Logs.

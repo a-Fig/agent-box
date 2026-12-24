@@ -130,6 +130,146 @@
     ],
     "jobs": [
       {
+        "key": "tidepool/20261124-172700-3d60/2026-11-24T17:27:00Z",
+        "id": "20261124-172700-3d60",
+        "box": "tidepool",
+        "machine": "cloud/modal",
+        "state": "running",
+        "exit": null,
+        "startedAt": "2026-11-24T17:27:00Z",
+        "endedAt": null,
+        "reason": "Whole vitest suite after the router refactor; it spawns a worker per core.",
+        "command": "npx vitest run",
+        "kind": "js-test",
+        "repo": "https://github.com/acme/tidepool",
+        "branch": "feat/router-cache",
+        "commit": "9659421a19bf81d9aa7d2ea14d6b9db05a24ca00",
+        "agent": {
+          "client": "codex",
+          "session": "brisk-heron",
+          "host": "dev-laptop",
+          "worktree": "C:\\Users\\dev\\src\\tidepool"
+        },
+        "size": "medium",
+        "gpu": false,
+        "tail": "",
+        "queuedAt": null,
+        "position": 0,
+        "why": ""
+      },
+      {
+        "key": "sparrow-ml/20261124-172500-81c8/2026-11-24T17:25:00Z",
+        "id": "20261124-172500-81c8",
+        "box": "sparrow-ml",
+        "machine": "cloud/modal-gpu",
+        "state": "running",
+        "exit": null,
+        "startedAt": "2026-11-24T17:25:00Z",
+        "endedAt": null,
+        "reason": "Fine-tuning smoke test; it needs CUDA.",
+        "command": "uv run python train.py --smoke --steps 200",
+        "kind": "gpu",
+        "repo": "https://github.com/acme/sparrow-ml",
+        "branch": "exp/lora-rank",
+        "commit": "5a1c49b7c8a6ecab77f11fd37a4bbded8b627982",
+        "agent": {
+          "client": "cli",
+          "session": "sparrow-wt-2",
+          "host": "dev-laptop",
+          "worktree": "C:\\Users\\dev\\src\\sparrow-wt-2"
+        },
+        "size": "gpu",
+        "gpu": true,
+        "tail": "",
+        "queuedAt": null,
+        "position": 0,
+        "why": ""
+      },
+      {
+        "key": "sparrow-ml/20261124-171800-0b91/2026-11-24T17:18:00Z",
+        "id": "20261124-171800-0b91",
+        "box": "sparrow-ml",
+        "machine": "cloud/modal-gpu",
+        "state": "running",
+        "exit": null,
+        "startedAt": "2026-11-24T17:18:00Z",
+        "endedAt": null,
+        "reason": "Fine-tuning smoke test; it needs CUDA.",
+        "command": "uv run python train.py --smoke --steps 200",
+        "kind": "gpu",
+        "repo": "https://github.com/acme/sparrow-ml",
+        "branch": "exp/lora-rank",
+        "commit": "b82411f30994c214594ff7952228190237f941f2",
+        "agent": {
+          "client": "claude-code",
+          "session": "still-pine",
+          "host": "dev-laptop",
+          "worktree": "C:\\Users\\dev\\src\\sparrow-ml"
+        },
+        "size": "gpu",
+        "gpu": true,
+        "tail": "",
+        "queuedAt": null,
+        "position": 0,
+        "why": ""
+      },
+      {
+        "key": "lantern/20261124-165200-9440/2026-11-24T16:52:00Z",
+        "id": "20261124-165200-9440",
+        "box": "lantern",
+        "machine": "cloud/modal",
+        "state": "done",
+        "exit": 0,
+        "startedAt": "2026-11-24T16:52:00Z",
+        "endedAt": "2026-11-24T16:58:00Z",
+        "reason": "Full -race suite before opening the PR; it pins every core.",
+        "command": "go test -race ./...",
+        "kind": "go-test",
+        "repo": "https://github.com/acme/lantern",
+        "branch": "feat/resumable-sync",
+        "commit": "34fa91f796207addbcda7fd296cd561d69bb3aef",
+        "agent": {
+          "client": "claude-code",
+          "session": "quiet-otter",
+          "host": "dev-laptop",
+          "worktree": "C:\\Users\\dev\\src\\lantern\\.claude\\worktrees\\agent-3f1c"
+        },
+        "size": "medium",
+        "gpu": false,
+        "tail": "ok  \tgithub.com/acme/lantern/internal/sync\t8.159s\nok  \tgithub.com/acme/lantern/internal/api\t4.894s\n?   \tgithub.com/acme/lantern/internal/config\t[no test files]\nok  \tgithub.com/acme/lantern/internal/metrics\t8.256s\nok  \tgithub.com/acme/lantern/cmd/lantern\t8.015s\nok  \tgithub.com/acme/lantern/internal/wire\t5.066s\nok  \tgithub.com/acme/lantern/internal/cache\t3.716s\nok  \tgithub.com/acme/lantern/internal/store\t6.566s\nok  \tgithub.com/acme/lantern/internal/sync\t3.659s\n?   \tgithub.com/acme/lantern/internal/api\t[no test files]\nok  \tgithub.com/acme/lantern/internal/config\t5.331s\nok  \tgithub.com/acme/lantern/internal/metrics\t1.470s\nok  \tgithub.com/acme/lantern/cmd/lantern\t6.272s\nok  \tgithub.com/acme/lantern/internal/wire\t0.893s\nok  \tgithub.com/acme/lantern/internal/cache\t1.199s\nok  \tgithub.com/acme/lantern/internal/store\t4.093s\n?   \tgithub.com/acme/lantern/internal/sync\t[no test files]\nok  \tgithub.com/acme/lantern/internal/api\t1.987s\nok  \tgithub.com/acme/lantern/internal/config\t5.055s\nok  \tgithub.com/acme/lantern/internal/metrics\t2.638s\nok  \tgithub.com/acme/lantern/cmd/lantern\t7.617s\nok  \tgithub.com/acme/lantern/internal/wire\t7.142s\nok  \tgithub.com/acme/lantern/internal/cache\t5.133s\n?   \tgithub.com/acme/lantern/internal/store\t[no test files]\nok  \tgithub.com/acme/lantern/internal/sync\t5.958s\nok  \tgithub.com/acme/lantern/internal/api\t0.455s\nok  \tgithub.com/acme/lantern/internal/config\t7.824s\nok  \tgithub.com/acme/lantern/internal/metrics\t1.200s\nok  \tgithub.com/acme/lantern/cmd/lantern\t4.271s\nok  \tgithub.com/acme/lantern/internal/wire\t4.754s\n?   \tgithub.com/acme/lantern/internal/cache\t[no test files]\nok  \tgithub.com/acme/lantern/internal/store\t6.281s\nok  \tgithub.com/acme/lantern/internal/sync\t6.529s\nok  \tgithub.com/acme/lantern/internal/api\t7.936s\nok  \tgithub.com/acme/lantern/internal/config\t8.093s\nok  \tgithub.com/acme/lantern/internal/metrics\t4.028s\nok  \tgithub.com/acme/lantern/cmd/lantern\t6.097s\n?   \tgithub.com/acme/lantern/internal/wire\t[no test files]\nok  \tgithub.com/acme/lantern/internal/cache\t7.504s\n",
+        "queuedAt": null,
+        "position": 0,
+        "why": ""
+      },
+      {
+        "key": "orbit-android/20261124-155500-ec19/2026-11-24T15:55:00Z",
+        "id": "20261124-155500-ec19",
+        "box": "orbit-android",
+        "machine": "cloud/modal",
+        "state": "done",
+        "exit": 1,
+        "startedAt": "2026-11-24T15:55:00Z",
+        "endedAt": "2026-11-24T16:04:00Z",
+        "reason": "Robolectric unit tests for the sync change; the full run needs a lot of disk.",
+        "command": "./gradlew :app:testDebugUnitTest",
+        "kind": "gradle",
+        "repo": "https://github.com/acme/orbit-android",
+        "branch": "fix/sync-retry",
+        "commit": "591d5ed518a90d970199c14f7528411bb9753ad9",
+        "agent": {
+          "client": "claude-code",
+          "session": "amber-fox",
+          "host": "dev-laptop",
+          "worktree": "C:\\Users\\dev\\src\\orbit-android\\.claude\\worktrees\\agent-9b20"
+        },
+        "size": "large",
+        "gpu": false,
+        "tail": "$ ./gradlew :app:testDebugUnitTest\n\u003e Task :app:compileDebugKotlin\n\u003e Task :app:processDebugResources\n\u003e Task :core:testDebugUnitTest\n\u003e Task :app:testDebugUnitTest\n\u003e Task :sync:testDebugUnitTest\n\u003e Task :app:compileDebugKotlin\n\u003e Task :app:processDebugResources\n\u003e Task :core:testDebugUnitTest\n\u003e Task :app:testDebugUnitTest\n\u003e Task :sync:testDebugUnitTest\n\u003e Task :app:compileDebugKotlin\n\u003e Task :app:processDebugResources\n\u003e Task :core:testDebugUnitTest\n\u003e Task :app:testDebugUnitTest\n\u003e Task :sync:testDebugUnitTest\n\u003e Task :app:compileDebugKotlin\n\u003e Task :app:processDebugResources\n\u003e Task :core:testDebugUnitTest\n\u003e Task :app:testDebugUnitTest\n\u003e Task :sync:testDebugUnitTest\n\u003e Task :app:compileDebugKotlin\n\u003e Task :app:processDebugResources\n\u003e Task :core:testDebugUnitTest\n\u003e Task :app:testDebugUnitTest\n\u003e Task :sync:testDebugUnitTest\n\u003e Task :app:compileDebugKotlin\n\u003e Task :app:processDebugResources\n\u003e Task :core:testDebugUnitTest\n\u003e Task :app:testDebugUnitTest\n\u003e Task :sync:testDebugUnitTest\n\u003e Task :app:compileDebugKotlin\n\u003e Task :app:processDebugResources\n\u003e Task :core:testDebugUnitTest\n\u003e Task :app:testDebugUnitTest\n\u003e Task :sync:testDebugUnitTest\n\u003e Task :app:compileDebugKotlin\n\u003e Task :app:processDebugResources\n\u003e Task :core:testDebugUnitTest\n\u003e Task :app:testDebugUnitTest\n\u003e Task :sync:testDebugUnitTest\nerror: process exited with status 1\n",
+        "queuedAt": null,
+        "position": 0,
+        "why": ""
+      },
+      {
         "key": "orbit-android/20261124-162320-6527/2026-11-24T16:23:20Z",
         "id": "20261124-162320-6527",
         "box": "orbit-android",
@@ -389,7 +529,7 @@
         },
         "size": "medium",
         "gpu": false,
-        "tail": "$ go test -race ./...\nok  \tgithub.com/acme/lantern/internal/store\t7.192s\nok  \tgithub.com/acme/lantern/internal/sync\t6.333s\nok  \tgithub.com/acme/lantern/internal/api\t4.265s\n?   \tgithub.com/acme/lantern/internal/config\t[no test files]\nok  \tgithub.com/acme/lantern/internal/metrics\t5.504s\nok  \tgithub.com/acme/lantern/cmd/lantern\t8.615s\nok  \tgithub.com/acme/lantern/internal/wire\t1.453s\nok  \tgithub.com/acme/lantern/internal/cache\t1.652s\nok  \tgithub.com/acme/lantern/internal/store\t4.946s\nok  \tgithub.com/acme/lantern/internal/sync\t8.458s\n?   \tgithub.com/acme/lantern/internal/api\t[no test files]\nok  \tgithub.com/acme/lantern/internal/config\t8.329s\nok  \tgithub.com/acme/lantern/internal/metrics\t4.807s\nok  \tgithub.com/acme/lantern/cmd/lantern\t2.945s\nok  \tgithub.com/acme/lantern/internal/wire\t2.139s\nok  \tgithub.com/acme/lantern/internal/cache\t8.991s\nok  \tgithub.com/acme/lantern/internal/store\t0.633s\n?   \tgithub.com/acme/lantern/internal/sync\t[no test files]\nok  \tgithub.com/acme/lantern/internal/api\t5.231s\nok  \tgithub.com/acme/lantern/internal/config\t6.900s\nok  \tgithub.com/acme/lantern/internal/metrics\t6.174s\nok  \tgithub.com/acme/lantern/cmd/lantern\t2.180s\nok  \tgithub.com/acme/lantern/internal/wire\t7.558s\nok  \tgithub.com/acme/lantern/internal/cache\t4.433s\n?   \tgithub.com/acme/lantern/internal/store\t[no test files]\nok  \tgithub.com/acme/lantern/internal/sync\t8.102s\nok  \tgithub.com/acme/lantern/internal/api\t3.804s\nok  \tgithub.com/acme/lantern/internal/config\t0.625s\nok  \tgithub.com/acme/lantern/internal/metrics\t3.872s\nok  \tgithub.com/acme/lantern/cmd/lantern\t7.316s\n",
+        "tail": "$ go test -race ./...\nok  \tgithub.com/acme/lantern/internal/store\t7.148s\nok  \tgithub.com/acme/lantern/internal/sync\t2.717s\nok  \tgithub.com/acme/lantern/internal/api\t5.807s\n?   \tgithub.com/acme/lantern/internal/config\t[no test files]\nok  \tgithub.com/acme/lantern/internal/metrics\t6.205s\nok  \tgithub.com/acme/lantern/cmd/lantern\t7.527s\nok  \tgithub.com/acme/lantern/internal/wire\t7.582s\nok  \tgithub.com/acme/lantern/internal/cache\t7.518s\nok  \tgithub.com/acme/lantern/internal/store\t1.865s\nok  \tgithub.com/acme/lantern/internal/sync\t8.770s\n?   \tgithub.com/acme/lantern/internal/api\t[no test files]\nok  \tgithub.com/acme/lantern/internal/config\t2.900s\nok  \tgithub.com/acme/lantern/internal/metrics\t8.412s\nok  \tgithub.com/acme/lantern/cmd/lantern\t6.091s\nok  \tgithub.com/acme/lantern/internal/wire\t8.164s\nok  \tgithub.com/acme/lantern/internal/cache\t7.426s\nok  \tgithub.com/acme/lantern/internal/store\t2.642s\n?   \tgithub.com/acme/lantern/internal/sync\t[no test files]\nok  \tgithub.com/acme/lantern/internal/api\t6.872s\nok  \tgithub.com/acme/lantern/internal/config\t3.822s\nok  \tgithub.com/acme/lantern/internal/metrics\t8.560s\nok  \tgithub.com/acme/lantern/cmd/lantern\t5.132s\nok  \tgithub.com/acme/lantern/internal/wire\t7.069s\nok  \tgithub.com/acme/lantern/internal/cache\t7.477s\n?   \tgithub.com/acme/lantern/internal/store\t[no test files]\nok  \tgithub.com/acme/lantern/internal/sync\t8.900s\nok  \tgithub.com/acme/lantern/internal/api\t3.600s\nok  \tgithub.com/acme/lantern/internal/config\t2.098s\nok  \tgithub.com/acme/lantern/internal/metrics\t7.732s\nok  \tgithub.com/acme/lantern/cmd/lantern\t5.414s\n",
         "queuedAt": null,
         "position": 0,
         "why": "",
@@ -720,7 +860,7 @@
         },
         "size": "medium",
         "gpu": false,
-        "tail": "$ go vet ./... \u0026\u0026 go test ./...\nok  \tgithub.com/acme/lantern/internal/store\t1.028s\nok  \tgithub.com/acme/lantern/internal/sync\t3.034s\nok  \tgithub.com/acme/lantern/internal/api\t1.014s\n?   \tgithub.com/acme/lantern/internal/config\t[no test files]\nok  \tgithub.com/acme/lantern/internal/metrics\t5.481s\nok  \tgithub.com/acme/lantern/cmd/lantern\t1.716s\nok  \tgithub.com/acme/lantern/internal/wire\t3.997s\nok  \tgithub.com/acme/lantern/internal/cache\t7.873s\nok  \tgithub.com/acme/lantern/internal/store\t1.538s\nok  \tgithub.com/acme/lantern/internal/sync\t8.876s\n?   \tgithub.com/acme/lantern/internal/api\t[no test files]\nok  \tgithub.com/acme/lantern/internal/config\t0.555s\nok  \tgithub.com/acme/lantern/internal/metrics\t8.349s\nok  \tgithub.com/acme/lantern/cmd/lantern\t2.724s\nok  \tgithub.com/acme/lantern/internal/wire\t7.847s\nok  \tgithub.com/acme/lantern/internal/cache\t5.229s\nok  \tgithub.com/acme/lantern/internal/store\t1.832s\n?   \tgithub.com/acme/lantern/internal/sync\t[no test files]\nok  \tgithub.com/acme/lantern/internal/api\t7.715s\nok  \tgithub.com/acme/lantern/internal/config\t8.810s\nok  \tgithub.com/acme/lantern/internal/metrics\t6.317s\nok  \tgithub.com/acme/lantern/cmd/lantern\t8.165s\nok  \tgithub.com/acme/lantern/internal/wire\t1.022s\nok  \tgithub.com/acme/lantern/internal/cache\t3.299s\n?   \tgithub.com/acme/lantern/internal/store\t[no test files]\nok  \tgithub.com/acme/lantern/internal/sync\t5.789s\nok  \tgithub.com/acme/lantern/internal/api\t8.737s\nok  \tgithub.com/acme/lantern/internal/config\t2.756s\nok  \tgithub.com/acme/lantern/internal/metrics\t6.311s\nok  \tgithub.com/acme/lantern/cmd/lantern\t5.789s\n^C\nbox: cancelled\n",
+        "tail": "$ go vet ./... \u0026\u0026 go test ./...\nok  \tgithub.com/acme/lantern/internal/store\t6.004s\nok  \tgithub.com/acme/lantern/internal/sync\t5.678s\nok  \tgithub.com/acme/lantern/internal/api\t4.575s\n?   \tgithub.com/acme/lantern/internal/config\t[no test files]\nok  \tgithub.com/acme/lantern/internal/metrics\t9.000s\nok  \tgithub.com/acme/lantern/cmd/lantern\t5.084s\nok  \tgithub.com/acme/lantern/internal/wire\t2.176s\nok  \tgithub.com/acme/lantern/internal/cache\t0.747s\nok  \tgithub.com/acme/lantern/internal/store\t6.513s\nok  \tgithub.com/acme/lantern/internal/sync\t5.961s\n?   \tgithub.com/acme/lantern/internal/api\t[no test files]\nok  \tgithub.com/acme/lantern/internal/config\t4.850s\nok  \tgithub.com/acme/lantern/internal/metrics\t2.261s\nok  \tgithub.com/acme/lantern/cmd/lantern\t7.231s\nok  \tgithub.com/acme/lantern/internal/wire\t3.694s\nok  \tgithub.com/acme/lantern/internal/cache\t3.932s\nok  \tgithub.com/acme/lantern/internal/store\t8.936s\n?   \tgithub.com/acme/lantern/internal/sync\t[no test files]\nok  \tgithub.com/acme/lantern/internal/api\t3.861s\nok  \tgithub.com/acme/lantern/internal/config\t3.831s\nok  \tgithub.com/acme/lantern/internal/metrics\t4.208s\nok  \tgithub.com/acme/lantern/cmd/lantern\t4.402s\nok  \tgithub.com/acme/lantern/internal/wire\t6.666s\nok  \tgithub.com/acme/lantern/internal/cache\t3.704s\n?   \tgithub.com/acme/lantern/internal/store\t[no test files]\nok  \tgithub.com/acme/lantern/internal/sync\t8.463s\nok  \tgithub.com/acme/lantern/internal/api\t0.990s\nok  \tgithub.com/acme/lantern/internal/config\t6.788s\nok  \tgithub.com/acme/lantern/internal/metrics\t0.796s\nok  \tgithub.com/acme/lantern/cmd/lantern\t2.522s\n^C\nbox: cancelled\n",
         "queuedAt": null,
         "position": 0,
         "why": "",
@@ -1149,7 +1289,7 @@
         },
         "size": "medium",
         "gpu": false,
-        "tail": "$ go test -race ./...\nok  \tgithub.com/acme/lantern/internal/store\t7.192s\nok  \tgithub.com/acme/lantern/internal/sync\t6.333s\nok  \tgithub.com/acme/lantern/internal/api\t4.265s\n?   \tgithub.com/acme/lantern/internal/config\t[no test files]\nok  \tgithub.com/acme/lantern/internal/metrics\t5.504s\nok  \tgithub.com/acme/lantern/cmd/lantern\t8.615s\nok  \tgithub.com/acme/lantern/internal/wire\t1.453s\nok  \tgithub.com/acme/lantern/internal/cache\t1.652s\nok  \tgithub.com/acme/lantern/internal/store\t4.946s\nok  \tgithub.com/acme/lantern/internal/sync\t8.458s\n?   \tgithub.com/acme/lantern/internal/api\t[no test files]\nok  \tgithub.com/acme/lantern/internal/config\t8.329s\nok  \tgithub.com/acme/lantern/internal/metrics\t4.807s\nok  \tgithub.com/acme/lantern/cmd/lantern\t2.945s\nok  \tgithub.com/acme/lantern/internal/wire\t2.139s\nok  \tgithub.com/acme/lantern/internal/cache\t8.991s\nok  \tgithub.com/acme/lantern/internal/store\t0.633s\n?   \tgithub.com/acme/lantern/internal/sync\t[no test files]\nok  \tgithub.com/acme/lantern/internal/api\t5.231s\nok  \tgithub.com/acme/lantern/internal/config\t6.900s\nok  \tgithub.com/acme/lantern/internal/metrics\t6.174s\nok  \tgithub.com/acme/lantern/cmd/lantern\t2.180s\nok  \tgithub.com/acme/lantern/internal/wire\t7.558s\nok  \tgithub.com/acme/lantern/internal/cache\t4.433s\n?   \tgithub.com/acme/lantern/internal/store\t[no test files]\nok  \tgithub.com/acme/lantern/internal/sync\t8.102s\nok  \tgithub.com/acme/lantern/internal/api\t3.804s\nok  \tgithub.com/acme/lantern/internal/config\t0.625s\nok  \tgithub.com/acme/lantern/internal/metrics\t3.872s\nok  \tgithub.com/acme/lantern/cmd/lantern\t7.316s\n",
+        "tail": "$ go test -race ./...\nok  \tgithub.com/acme/lantern/internal/store\t7.148s\nok  \tgithub.com/acme/lantern/internal/sync\t2.717s\nok  \tgithub.com/acme/lantern/internal/api\t5.807s\n?   \tgithub.com/acme/lantern/internal/config\t[no test files]\nok  \tgithub.com/acme/lantern/internal/metrics\t6.205s\nok  \tgithub.com/acme/lantern/cmd/lantern\t7.527s\nok  \tgithub.com/acme/lantern/internal/wire\t7.582s\nok  \tgithub.com/acme/lantern/internal/cache\t7.518s\nok  \tgithub.com/acme/lantern/internal/store\t1.865s\nok  \tgithub.com/acme/lantern/internal/sync\t8.770s\n?   \tgithub.com/acme/lantern/internal/api\t[no test files]\nok  \tgithub.com/acme/lantern/internal/config\t2.900s\nok  \tgithub.com/acme/lantern/internal/metrics\t8.412s\nok  \tgithub.com/acme/lantern/cmd/lantern\t6.091s\nok  \tgithub.com/acme/lantern/internal/wire\t8.164s\nok  \tgithub.com/acme/lantern/internal/cache\t7.426s\nok  \tgithub.com/acme/lantern/internal/store\t2.642s\n?   \tgithub.com/acme/lantern/internal/sync\t[no test files]\nok  \tgithub.com/acme/lantern/internal/api\t6.872s\nok  \tgithub.com/acme/lantern/internal/config\t3.822s\nok  \tgithub.com/acme/lantern/internal/metrics\t8.560s\nok  \tgithub.com/acme/lantern/cmd/lantern\t5.132s\nok  \tgithub.com/acme/lantern/internal/wire\t7.069s\nok  \tgithub.com/acme/lantern/internal/cache\t7.477s\n?   \tgithub.com/acme/lantern/internal/store\t[no test files]\nok  \tgithub.com/acme/lantern/internal/sync\t8.900s\nok  \tgithub.com/acme/lantern/internal/api\t3.600s\nok  \tgithub.com/acme/lantern/internal/config\t2.098s\nok  \tgithub.com/acme/lantern/internal/metrics\t7.732s\nok  \tgithub.com/acme/lantern/cmd/lantern\t5.414s\n",
         "queuedAt": null,
         "position": 0,
         "why": "",
@@ -1480,7 +1620,7 @@
         },
         "size": "medium",
         "gpu": false,
-        "tail": "$ go vet ./... \u0026\u0026 go test ./...\nok  \tgithub.com/acme/lantern/internal/store\t1.028s\nok  \tgithub.com/acme/lantern/internal/sync\t3.034s\nok  \tgithub.com/acme/lantern/internal/api\t1.014s\n?   \tgithub.com/acme/lantern/internal/config\t[no test files]\nok  \tgithub.com/acme/lantern/internal/metrics\t5.481s\nok  \tgithub.com/acme/lantern/cmd/lantern\t1.716s\nok  \tgithub.com/acme/lantern/internal/wire\t3.997s\nok  \tgithub.com/acme/lantern/internal/cache\t7.873s\nok  \tgithub.com/acme/lantern/internal/store\t1.538s\nok  \tgithub.com/acme/lantern/internal/sync\t8.876s\n?   \tgithub.com/acme/lantern/internal/api\t[no test files]\nok  \tgithub.com/acme/lantern/internal/config\t0.555s\nok  \tgithub.com/acme/lantern/internal/metrics\t8.349s\nok  \tgithub.com/acme/lantern/cmd/lantern\t2.724s\nok  \tgithub.com/acme/lantern/internal/wire\t7.847s\nok  \tgithub.com/acme/lantern/internal/cache\t5.229s\nok  \tgithub.com/acme/lantern/internal/store\t1.832s\n?   \tgithub.com/acme/lantern/internal/sync\t[no test files]\nok  \tgithub.com/acme/lantern/internal/api\t7.715s\nok  \tgithub.com/acme/lantern/internal/config\t8.810s\nok  \tgithub.com/acme/lantern/internal/metrics\t6.317s\nok  \tgithub.com/acme/lantern/cmd/lantern\t8.165s\nok  \tgithub.com/acme/lantern/internal/wire\t1.022s\nok  \tgithub.com/acme/lantern/internal/cache\t3.299s\n?   \tgithub.com/acme/lantern/internal/store\t[no test files]\nok  \tgithub.com/acme/lantern/internal/sync\t5.789s\nok  \tgithub.com/acme/lantern/internal/api\t8.737s\nok  \tgithub.com/acme/lantern/internal/config\t2.756s\nok  \tgithub.com/acme/lantern/internal/metrics\t6.311s\nok  \tgithub.com/acme/lantern/cmd/lantern\t5.789s\n^C\nbox: cancelled\n",
+        "tail": "$ go vet ./... \u0026\u0026 go test ./...\nok  \tgithub.com/acme/lantern/internal/store\t6.004s\nok  \tgithub.com/acme/lantern/internal/sync\t5.678s\nok  \tgithub.com/acme/lantern/internal/api\t4.575s\n?   \tgithub.com/acme/lantern/internal/config\t[no test files]\nok  \tgithub.com/acme/lantern/internal/metrics\t9.000s\nok  \tgithub.com/acme/lantern/cmd/lantern\t5.084s\nok  \tgithub.com/acme/lantern/internal/wire\t2.176s\nok  \tgithub.com/acme/lantern/internal/cache\t0.747s\nok  \tgithub.com/acme/lantern/internal/store\t6.513s\nok  \tgithub.com/acme/lantern/internal/sync\t5.961s\n?   \tgithub.com/acme/lantern/internal/api\t[no test files]\nok  \tgithub.com/acme/lantern/internal/config\t4.850s\nok  \tgithub.com/acme/lantern/internal/metrics\t2.261s\nok  \tgithub.com/acme/lantern/cmd/lantern\t7.231s\nok  \tgithub.com/acme/lantern/internal/wire\t3.694s\nok  \tgithub.com/acme/lantern/internal/cache\t3.932s\nok  \tgithub.com/acme/lantern/internal/store\t8.936s\n?   \tgithub.com/acme/lantern/internal/sync\t[no test files]\nok  \tgithub.com/acme/lantern/internal/api\t3.861s\nok  \tgithub.com/acme/lantern/internal/config\t3.831s\nok  \tgithub.com/acme/lantern/internal/metrics\t4.208s\nok  \tgithub.com/acme/lantern/cmd/lantern\t4.402s\nok  \tgithub.com/acme/lantern/internal/wire\t6.666s\nok  \tgithub.com/acme/lantern/internal/cache\t3.704s\n?   \tgithub.com/acme/lantern/internal/store\t[no test files]\nok  \tgithub.com/acme/lantern/internal/sync\t8.463s\nok  \tgithub.com/acme/lantern/internal/api\t0.990s\nok  \tgithub.com/acme/lantern/internal/config\t6.788s\nok  \tgithub.com/acme/lantern/internal/metrics\t0.796s\nok  \tgithub.com/acme/lantern/cmd/lantern\t2.522s\n^C\nbox: cancelled\n",
         "queuedAt": null,
         "position": 0,
         "why": "",
@@ -1575,7 +1715,7 @@
         "medianSeconds": {
           "byRepo": {}
         },
-        "memUsed": 2530183981,
+        "memUsed": 2193651440,
         "memSamples": 60,
         "memCap": 12884901888,
         "queued": {
@@ -1604,7 +1744,7 @@
         "medianSeconds": {
           "byRepo": {}
         },
-        "memUsed": 1921534168,
+        "memUsed": 1665956399,
         "memSamples": 60,
         "memCap": 12884901888,
         "queued": {
@@ -1707,7 +1847,7 @@
             "tidepool": 365
           }
         },
-        "memUsed": 4069817130,
+        "memUsed": 4202829908,
         "memSamples": 60,
         "memCap": 12884901888,
         "queued": {
@@ -1746,7 +1886,7 @@
             "sparrow-ml": 522
           }
         },
-        "memUsed": 5287762361,
+        "memUsed": 4798575906,
         "memSamples": 60,
         "memCap": 12884901888,
         "queued": {
@@ -1775,7 +1915,7 @@
         "medianSeconds": {
           "byRepo": {}
         },
-        "memUsed": 3372164658,
+        "memUsed": 2624727678,
         "memSamples": 60,
         "memCap": 12884901888,
         "queued": {
@@ -1815,7 +1955,7 @@
             "sparrow-ml": 716
           }
         },
-        "memUsed": 2700501567,
+        "memUsed": 2216398090,
         "memSamples": 60,
         "memCap": 12884901888,
         "queued": {
@@ -1854,7 +1994,7 @@
             "sparrow-ml": 635
           }
         },
-        "memUsed": 489511014,
+        "memUsed": 504117108,
         "memSamples": 60,
         "memCap": 12884901888,
         "queued": {
@@ -1893,7 +2033,7 @@
             "orbit-android": 614
           }
         },
-        "memUsed": 932918206,
+        "memUsed": 691104606,
         "memSamples": 60,
         "memCap": 12884901888,
         "queued": {
@@ -1932,7 +2072,7 @@
             "lantern": 365
           }
         },
-        "memUsed": 1158766539,
+        "memUsed": 1237473232,
         "memSamples": 60,
         "memCap": 12884901888,
         "queued": {
@@ -1961,7 +2101,7 @@
         "medianSeconds": {
           "byRepo": {}
         },
-        "memUsed": 2359479378,
+        "memUsed": 2519741875,
         "memSamples": 60,
         "memCap": 12884901888,
         "queued": {
@@ -1990,7 +2130,7 @@
         "medianSeconds": {
           "byRepo": {}
         },
-        "memUsed": 1479262488,
+        "memUsed": 1579738170,
         "memSamples": 60,
         "memCap": 12884901888,
         "queued": {
@@ -2029,7 +2169,7 @@
             "lantern": 161
           }
         },
-        "memUsed": 164012928,
+        "memUsed": 164866047,
         "memSamples": 60,
         "memCap": 12884901888,
         "queued": {
@@ -2095,7 +2235,7 @@
             "tidepool": 442
           }
         },
-        "memUsed": 429395771,
+        "memUsed": 589135035,
         "memSamples": 60,
         "memCap": 12884901888,
         "queued": {
@@ -2273,7 +2413,7 @@
             "sparrow-ml": 667
           }
         },
-        "memUsed": 2522920885,
+        "memUsed": 2204351948,
         "memSamples": 60,
         "memCap": 12884901888,
         "queued": {
@@ -2312,7 +2452,7 @@
             "orbit-android": 389
           }
         },
-        "memUsed": 5826201399,
+        "memUsed": 5204666809,
         "memSamples": 60,
         "memCap": 12884901888,
         "queued": {
@@ -2341,7 +2481,7 @@
         "medianSeconds": {
           "byRepo": {}
         },
-        "memUsed": 2835969250,
+        "memUsed": 2602619797,
         "memSamples": 60,
         "memCap": 12884901888,
         "queued": {
@@ -2842,7 +2982,7 @@
             "tidepool": 365
           }
         },
-        "memUsed": 566615372,
+        "memUsed": 602474238,
         "memSamples": 1440,
         "memCap": 12884901888,
         "queued": {
@@ -2898,7 +3038,7 @@
             "tidepool": 442
           }
         },
-        "memUsed": 1083490783,
+        "memUsed": 1014870026,
         "memSamples": 1440,
         "memCap": 12884901888,
         "queued": {
@@ -4020,7 +4160,7 @@
             "tidepool": 365
           }
         },
-        "memUsed": 602137047,
+        "memUsed": 636636076,
         "memSamples": 1440,
         "memCap": 12884901888,
         "queued": {
@@ -4076,7 +4216,7 @@
             "tidepool": 442
           }
         },
-        "memUsed": 1074352320,
+        "memUsed": 929583769,
         "memSamples": 1440,
         "memCap": 12884901888,
         "queued": {
@@ -4397,7 +4537,7 @@
     }
   },
   "logs": {
-    "lantern/20261123-220404-acba/2026-11-23T22:04:04Z": "$ go vet ./... \u0026\u0026 go test ./...\nok  \tgithub.com/acme/lantern/internal/store\t1.028s\nok  \tgithub.com/acme/lantern/internal/sync\t3.034s\nok  \tgithub.com/acme/lantern/internal/api\t1.014s\n?   \tgithub.com/acme/lantern/internal/config\t[no test files]\nok  \tgithub.com/acme/lantern/internal/metrics\t5.481s\nok  \tgithub.com/acme/lantern/cmd/lantern\t1.716s\nok  \tgithub.com/acme/lantern/internal/wire\t3.997s\nok  \tgithub.com/acme/lantern/internal/cache\t7.873s\nok  \tgithub.com/acme/lantern/internal/store\t1.538s\nok  \tgithub.com/acme/lantern/internal/sync\t8.876s\n?   \tgithub.com/acme/lantern/internal/api\t[no test files]\nok  \tgithub.com/acme/lantern/internal/config\t0.555s\nok  \tgithub.com/acme/lantern/internal/metrics\t8.349s\nok  \tgithub.com/acme/lantern/cmd/lantern\t2.724s\nok  \tgithub.com/acme/lantern/internal/wire\t7.847s\nok  \tgithub.com/acme/lantern/internal/cache\t5.229s\nok  \tgithub.com/acme/lantern/internal/store\t1.832s\n?   \tgithub.com/acme/lantern/internal/sync\t[no test files]\nok  \tgithub.com/acme/lantern/internal/api\t7.715s\nok  \tgithub.com/acme/lantern/internal/config\t8.810s\nok  \tgithub.com/acme/lantern/internal/metrics\t6.317s\nok  \tgithub.com/acme/lantern/cmd/lantern\t8.165s\nok  \tgithub.com/acme/lantern/internal/wire\t1.022s\nok  \tgithub.com/acme/lantern/internal/cache\t3.299s\n?   \tgithub.com/acme/lantern/internal/store\t[no test files]\nok  \tgithub.com/acme/lantern/internal/sync\t5.789s\nok  \tgithub.com/acme/lantern/internal/api\t8.737s\nok  \tgithub.com/acme/lantern/internal/config\t2.756s\nok  \tgithub.com/acme/lantern/internal/metrics\t6.311s\nok  \tgithub.com/acme/lantern/cmd/lantern\t5.789s\n^C\nbox: cancelled\n",
-    "lantern/20261124-043132-2dde/2026-11-24T04:31:32Z": "$ go test -race ./...\nok  \tgithub.com/acme/lantern/internal/store\t7.192s\nok  \tgithub.com/acme/lantern/internal/sync\t6.333s\nok  \tgithub.com/acme/lantern/internal/api\t4.265s\n?   \tgithub.com/acme/lantern/internal/config\t[no test files]\nok  \tgithub.com/acme/lantern/internal/metrics\t5.504s\nok  \tgithub.com/acme/lantern/cmd/lantern\t8.615s\nok  \tgithub.com/acme/lantern/internal/wire\t1.453s\nok  \tgithub.com/acme/lantern/internal/cache\t1.652s\nok  \tgithub.com/acme/lantern/internal/store\t4.946s\nok  \tgithub.com/acme/lantern/internal/sync\t8.458s\n?   \tgithub.com/acme/lantern/internal/api\t[no test files]\nok  \tgithub.com/acme/lantern/internal/config\t8.329s\nok  \tgithub.com/acme/lantern/internal/metrics\t4.807s\nok  \tgithub.com/acme/lantern/cmd/lantern\t2.945s\nok  \tgithub.com/acme/lantern/internal/wire\t2.139s\nok  \tgithub.com/acme/lantern/internal/cache\t8.991s\nok  \tgithub.com/acme/lantern/internal/store\t0.633s\n?   \tgithub.com/acme/lantern/internal/sync\t[no test files]\nok  \tgithub.com/acme/lantern/internal/api\t5.231s\nok  \tgithub.com/acme/lantern/internal/config\t6.900s\nok  \tgithub.com/acme/lantern/internal/metrics\t6.174s\nok  \tgithub.com/acme/lantern/cmd/lantern\t2.180s\nok  \tgithub.com/acme/lantern/internal/wire\t7.558s\nok  \tgithub.com/acme/lantern/internal/cache\t4.433s\n?   \tgithub.com/acme/lantern/internal/store\t[no test files]\nok  \tgithub.com/acme/lantern/internal/sync\t8.102s\nok  \tgithub.com/acme/lantern/internal/api\t3.804s\nok  \tgithub.com/acme/lantern/internal/config\t0.625s\nok  \tgithub.com/acme/lantern/internal/metrics\t3.872s\nok  \tgithub.com/acme/lantern/cmd/lantern\t7.316s\n"
+    "lantern/20261123-220404-acba/2026-11-23T22:04:04Z": "$ go vet ./... \u0026\u0026 go test ./...\nok  \tgithub.com/acme/lantern/internal/store\t6.004s\nok  \tgithub.com/acme/lantern/internal/sync\t5.678s\nok  \tgithub.com/acme/lantern/internal/api\t4.575s\n?   \tgithub.com/acme/lantern/internal/config\t[no test files]\nok  \tgithub.com/acme/lantern/internal/metrics\t9.000s\nok  \tgithub.com/acme/lantern/cmd/lantern\t5.084s\nok  \tgithub.com/acme/lantern/internal/wire\t2.176s\nok  \tgithub.com/acme/lantern/internal/cache\t0.747s\nok  \tgithub.com/acme/lantern/internal/store\t6.513s\nok  \tgithub.com/acme/lantern/internal/sync\t5.961s\n?   \tgithub.com/acme/lantern/internal/api\t[no test files]\nok  \tgithub.com/acme/lantern/internal/config\t4.850s\nok  \tgithub.com/acme/lantern/internal/metrics\t2.261s\nok  \tgithub.com/acme/lantern/cmd/lantern\t7.231s\nok  \tgithub.com/acme/lantern/internal/wire\t3.694s\nok  \tgithub.com/acme/lantern/internal/cache\t3.932s\nok  \tgithub.com/acme/lantern/internal/store\t8.936s\n?   \tgithub.com/acme/lantern/internal/sync\t[no test files]\nok  \tgithub.com/acme/lantern/internal/api\t3.861s\nok  \tgithub.com/acme/lantern/internal/config\t3.831s\nok  \tgithub.com/acme/lantern/internal/metrics\t4.208s\nok  \tgithub.com/acme/lantern/cmd/lantern\t4.402s\nok  \tgithub.com/acme/lantern/internal/wire\t6.666s\nok  \tgithub.com/acme/lantern/internal/cache\t3.704s\n?   \tgithub.com/acme/lantern/internal/store\t[no test files]\nok  \tgithub.com/acme/lantern/internal/sync\t8.463s\nok  \tgithub.com/acme/lantern/internal/api\t0.990s\nok  \tgithub.com/acme/lantern/internal/config\t6.788s\nok  \tgithub.com/acme/lantern/internal/metrics\t0.796s\nok  \tgithub.com/acme/lantern/cmd/lantern\t2.522s\n^C\nbox: cancelled\n",
+    "lantern/20261124-043132-2dde/2026-11-24T04:31:32Z": "$ go test -race ./...\nok  \tgithub.com/acme/lantern/internal/store\t7.148s\nok  \tgithub.com/acme/lantern/internal/sync\t2.717s\nok  \tgithub.com/acme/lantern/internal/api\t5.807s\n?   \tgithub.com/acme/lantern/internal/config\t[no test files]\nok  \tgithub.com/acme/lantern/internal/metrics\t6.205s\nok  \tgithub.com/acme/lantern/cmd/lantern\t7.527s\nok  \tgithub.com/acme/lantern/internal/wire\t7.582s\nok  \tgithub.com/acme/lantern/internal/cache\t7.518s\nok  \tgithub.com/acme/lantern/internal/store\t1.865s\nok  \tgithub.com/acme/lantern/internal/sync\t8.770s\n?   \tgithub.com/acme/lantern/internal/api\t[no test files]\nok  \tgithub.com/acme/lantern/internal/config\t2.900s\nok  \tgithub.com/acme/lantern/internal/metrics\t8.412s\nok  \tgithub.com/acme/lantern/cmd/lantern\t6.091s\nok  \tgithub.com/acme/lantern/internal/wire\t8.164s\nok  \tgithub.com/acme/lantern/internal/cache\t7.426s\nok  \tgithub.com/acme/lantern/internal/store\t2.642s\n?   \tgithub.com/acme/lantern/internal/sync\t[no test files]\nok  \tgithub.com/acme/lantern/internal/api\t6.872s\nok  \tgithub.com/acme/lantern/internal/config\t3.822s\nok  \tgithub.com/acme/lantern/internal/metrics\t8.560s\nok  \tgithub.com/acme/lantern/cmd/lantern\t5.132s\nok  \tgithub.com/acme/lantern/internal/wire\t7.069s\nok  \tgithub.com/acme/lantern/internal/cache\t7.477s\n?   \tgithub.com/acme/lantern/internal/store\t[no test files]\nok  \tgithub.com/acme/lantern/internal/sync\t8.900s\nok  \tgithub.com/acme/lantern/internal/api\t3.600s\nok  \tgithub.com/acme/lantern/internal/config\t2.098s\nok  \tgithub.com/acme/lantern/internal/metrics\t7.732s\nok  \tgithub.com/acme/lantern/cmd/lantern\t5.414s\n"
   }
 }

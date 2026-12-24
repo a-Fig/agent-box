@@ -106,6 +106,8 @@ happens to boxes left frozen is in [services.md](services.md#what-happens-to-it)
   come back with it.
 - **The sessions box holds a copy of the laptop's Incus key**, to start and stop machines. The key
   is restricted to the boxes' project; a session with it can do what `box` on the laptop can.
+  Boxes are kept off the tailnet ([ports.md](ports.md#what-it-must-not-do)), so setup points the
+  host's tailnet name at the bridge in the box's `/etc/hosts`.
 - **The split isn't a wall.** A machine has neither the Claude login nor the Incus key. But when there
   is no room a command runs in the sessions box, where both are files it could read, and the home is
   shared, so a command could change a file the sessions box later runs, such as a repo's hook. It

@@ -1323,6 +1323,7 @@ func (a *App) followCloud(ctx context.Context, rec jobRecord, id jobID) (end job
 		}
 		if err != nil {
 			if strings.HasPrefix(err.Error(), "no job ") {
+				ch.reportJobEnd(ctx, id, cloudJob{State: "lost", Tail: lastTail})
 				return jobEnd{
 					Code:   exitPaused,
 					Lost:   true,
@@ -1341,6 +1342,8 @@ func (a *App) followCloud(ctx context.Context, rec jobRecord, id jobID) (end job
 		}
 		switch j.State {
 		case "done", "cancelled":
+			ch.reportJobEnd(ctx, id, j)
+			ch.reportUsage(ctx)
 			if j.State == "cancelled" {
 				saved, _ := a.recordedEnd(job)
 				if saved.Completion == completionCancelled || a.exists(job, ".notified") {
@@ -1368,6 +1371,7 @@ func (a *App) followCloud(ctx context.Context, rec jobRecord, id jobID) (end job
 				Cost:       ch.makeCost(j),
 			}, true
 		case "lost":
+			ch.reportJobEnd(ctx, id, j)
 			tail := ch.readTail(ctx, id.Bare, j)
 			if tail == "" {
 				tail = lastTail

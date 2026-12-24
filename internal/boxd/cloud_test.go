@@ -65,6 +65,7 @@ func TestCloudUsageAndPause(t *testing.T) {
 		`{"host":{"name":"x","kind":"modal","budget":{"spentUSD":-2}}}`,
 		`{"host":{"name":"x","kind":"modal","budget":{"warnAt":1.5}}}`,
 		`{"controller":{"requests":-1}}`,
+		`{"job":{"key":"r/1/2026-11-27T10:00:00Z","id":"1","box":"r","machine":"pc","state":"running","startedAt":"2026-11-27T10:00:00Z"}}`,
 		`{"host":{"name":"` + strings.Repeat("x", 20<<10) + `","kind":"modal"}}`,
 	} {
 		if code, b := r.post("/api/cloud/usage", bad); code != http.StatusBadRequest {
@@ -106,6 +107,89 @@ func TestCloudUsageAndPause(t *testing.T) {
 	}
 	if strings.Join(acts, ",") != "cloud pause,cloud resume" {
 		t.Fatalf("controls recorded: %v", acts)
+	}
+}
+
+// A cloud host's jobs (#753): listed from their start's report to their end's, with what the start
+// said of them, and lost once their host says it runs nothing.
+func TestCloudJobs(t *testing.T) {
+	r := newQueueRig(t, map[string]string{"user.agent-box.mode": "full"})
+	job := func(n int, state string) dash.Job {
+		id := fmt.Sprintf("20261127-1000%02d-00aa", n)
+		j := dash.Job{ID: id, Box: "repo", Machine: dash.CloudMachine + "modal", State: state, StartedAt: t0.Add(time.Duration(n) * time.Second)}
+		j.Key = dash.JobKey(j.Box, j.ID, j.StartedAt)
+		if state != dash.JobRunning {
+			j.EndedAt = &t0
+		}
+		return j
+	}
+	post := func(j dash.Job) {
+		t.Helper()
+		b, _ := json.Marshal(dash.CloudUsageBody{Job: &j})
+		if code, b := r.post("/api/cloud/usage", string(b)); code != http.StatusNoContent {
+			t.Fatalf("job report: %d %s", code, b)
+		}
+	}
+	get := func(key string) dash.Job {
+		t.Helper()
+		for _, j := range r.w.State().Jobs {
+			if j.Key == key {
+				if one, ok := r.w.Job(key); !ok || one.State != j.State {
+					t.Fatalf("Job(%s) = %+v, %v", key, one, ok)
+				}
+				return j
+			}
+		}
+		t.Fatalf("no job %s", key)
+		return dash.Job{}
+	}
+
+	a, b := job(1, dash.JobRunning), job(2, dash.JobRunning)
+	a.Command, a.Reason, a.Size = "go test ./...", "The whole suite.", "medium"
+	post(a)
+	post(b)
+	if j := get(a.Key); j.State != dash.JobRunning || j.Kind != dash.KindGoTest || j.Machine != "cloud/modal" {
+		t.Fatalf("started: %+v", j)
+	}
+	end, exit := job(1, dash.JobDone), 3
+	end.Exit, end.Tail = &exit, "FAIL"
+	post(end)
+	post(a) // a start that comes late doesn't bring it back
+	if j := get(a.Key); j.State != dash.JobDone || *j.Exit != 3 || j.Tail != "FAIL" || j.Command != a.Command || j.Size != "medium" {
+		t.Fatalf("ended: %+v", j)
+	}
+
+	idle := `{"host":{"name":"modal","kind":"modal","running":0,"maxConcurrent":4}}`
+	r.post("/api/cloud/usage", idle)
+	if j := get(b.Key); j.State != dash.JobRunning {
+		t.Fatalf("lost to a probe from before its start: %+v", j)
+	}
+	r.c.add(3 * time.Minute)
+	r.post("/api/cloud/usage", strings.Replace(idle, `"modal"`, `"other"`, 1))
+	if j := get(b.Key); j.State != dash.JobRunning {
+		t.Fatalf("lost to another host's report: %+v", j)
+	}
+	r.post("/api/cloud/usage", idle)
+	if j := get(b.Key); j.State != dash.JobLost || j.EndedAt == nil {
+		t.Fatalf("still running on a host that runs nothing: %+v", j)
+	}
+	if j := get(a.Key); j.State != dash.JobDone {
+		t.Fatalf("an ended job changed: %+v", j)
+	}
+	post(job(2, dash.JobDone))
+	if j := get(b.Key); j.State != dash.JobDone {
+		t.Fatalf("its real end came later: %+v", j)
+	}
+
+	for n := 3; n < 3+dash.MaxCloudJobs; n++ {
+		post(job(n, dash.JobDone))
+	}
+	st := r.w.State()
+	if len(st.Jobs) != dash.MaxCloudJobs {
+		t.Fatalf("%d cloud jobs kept, want %d", len(st.Jobs), dash.MaxCloudJobs)
+	}
+	if _, ok := r.w.Job(a.Key); ok {
+		t.Fatal("the oldest is still kept")
 	}
 }
 
