@@ -188,13 +188,13 @@ Daytona has nowhere to host a runner of ours, so `box` itself is the runner
   box started on the account, including other computers' and ones kept for `box pull`.
 - **A job outlives the `box` that started it.** Its result is read by the next `box` command that asks
   about it, on the same computer. If none does, the sandbox is billed until the job's time limit and
-  about 35 minutes more, then deleted with the result unread, and the job shows as `lost`.
+  about 35 minutes more (5 and `--keep`, if `--keep` is over 30 minutes), then deleted with the result unread, and the job shows as `lost`.
 - **`box pull` works** while the sandbox is kept (`--keep`, 5 minutes by default), and that time is
   billed.
 
 Each job gets a new sandbox with its size's CPUs, memory and disk: mini, small, medium or large. There
 is no GPU and no `/cache`. A run took 12 to 18 seconds from command to result once Daytona had used
-the image, and about 45 while it hadn't (2026-12-24). The job's worktree, uncommitted changes included,
+the image, and 40 to 60 while it hadn't (2026-12-24). The job's worktree, uncommitted changes included,
 goes to Daytona's computers.
 
 The spend is box's estimate at Daytona's list prices. **The hard limit is Daytona's own**: a monthly
@@ -202,7 +202,8 @@ budget on the key's project, in its dashboard. An empty wallet also stops new sa
 top-up is off.
 
 `box hosts remove daytona` deletes the token file. Box's image and the API key stay in the Daytona
-account until you delete them there.
+account until you delete them there. A box release that changes the toolchain builds a new image and
+leaves the old one, which is safe to delete.
 
 ## `box setup cloudflare`
 

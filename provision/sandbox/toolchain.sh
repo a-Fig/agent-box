@@ -1,6 +1,6 @@
 #!/bin/bash
 # Installs a box's toolchain on Ubuntu 24.04, as root, for a cloud host whose image is built from a
-# script (E2B). It follows provision/agent-base.yaml without Docker, gh and the shared /cache, as the
+# script (Daytona, E2B). It follows provision/agent-base.yaml without Docker, gh and the shared /cache, as the
 # Modal runner's image does.
 set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive
