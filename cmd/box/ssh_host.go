@@ -226,7 +226,7 @@ func (g *guide) connectSSH(ctx context.Context, to string, st machineState) (con
 	if g.yes {
 		run += " --yes"
 	}
-	g.say("\nRunning box setup on %s, which makes a line that connects this computer...\n", to)
+	g.say("\nRunning box setup on %s. It prints a line to connect with, which is used here for you...\n", to)
 	var out bytes.Buffer
 	line := ""
 	for range 2 { // a host just set up may have kept its line for its own agents; the next one is for here
