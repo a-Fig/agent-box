@@ -299,7 +299,10 @@ func (w *Watcher) reportCloudJob(j dash.Job) {
 			return
 		}
 		// The box that saw it end may not be the one that started it, and then knows less of it.
-		old.State, old.Exit, old.EndedAt, old.Tail = j.State, j.Exit, j.EndedAt, j.Tail
+		old.State, old.Exit, old.EndedAt = j.State, j.Exit, j.EndedAt
+		if j.Tail != "" { // a cancel's report has none, and can follow the watcher's
+			old.Tail = j.Tail
+		}
 		j = old
 	}
 	j.Command, j.Reason, j.Tail, j.Repo = Mask(j.Command), Mask(j.Reason), Mask(j.Tail), Mask(j.Repo)

@@ -63,6 +63,9 @@ func (c *cloudHost) reportJob(ctx context.Context, id jobID, j dash.Job) {
 	_, ref, _ := strings.Cut(id.Bare, ".")
 	j.ID, j.Box, j.Machine, j.StartedAt = ref, id.Box, dash.CloudMachine+c.host.Name, jobStart(id.Bare)
 	j.Key = dash.JobKey(j.Box, j.ID, j.StartedAt)
+	if len(j.Command) > maxCloudCommand {
+		j.Command = strings.ToValidUTF8(j.Command[:maxCloudCommand], "") + "…"
+	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cloudUsageTimeout)
 	defer cancel()
 	c.app.postCloud(ctx, dash.CloudUsageBody{Job: &j})
@@ -76,9 +79,13 @@ func (c *cloudHost) reportJobStart(ctx context.Context, id jobID, m jobMeta, siz
 		Agent: dash.Agent{Client: m.Agent.Client, Session: m.Agent.Display, Host: m.Agent.Host, Worktree: m.Agent.Worktree}})
 }
 
-// reportJobEnd reports a job's end: lost, or done with its exit code. boxd has the rest from the
-// start's report, unless it restarted since: then the watch record gives what it can.
-func (c *cloudHost) reportJobEnd(ctx context.Context, id jobID, j cloudJob, exit *int) {
+// maxCloudCommand is how much of a command a report carries, so that it fits boxd's 16 KiB body.
+const maxCloudCommand = 4 << 10
+
+// reportJobEnd reports a job's end as the runner has it: done, cancelled or lost. Whoever sees a
+// job end calls it: the run itself, its watcher or a cancel. boxd has the rest from the start's
+// report, unless it restarted since: then the watch record gives what it can.
+func (c *cloudHost) reportJobEnd(ctx context.Context, id jobID, j cloudJob) {
 	if c.app == nil {
 		return
 	}
@@ -86,9 +93,20 @@ func (c *cloudHost) reportJobEnd(ctx context.Context, id jobID, j cloudJob, exit
 	if j.EndedAt != nil && !j.EndedAt.IsZero() {
 		ended = *j.EndedAt
 	}
-	d := dash.Job{State: dash.JobDone, Exit: exit, EndedAt: &ended, Tail: j.Tail}
-	if exit == nil {
-		d.State = dash.JobLost
+	tail := j.Tail
+	if len(tail) > dash.TailBytes {
+		tail = strings.ToValidUTF8(tail[len(tail)-dash.TailBytes:], "")
+	}
+	code := 0
+	if j.Exit != nil {
+		code = *j.Exit
+	}
+	d := dash.Job{State: dash.JobDone, Exit: &code, EndedAt: &ended, Tail: tail}
+	switch j.State {
+	case "cancelled":
+		code = exitDetached // the runner says 137, which the page would show as a failure
+	case "lost":
+		d.State, d.Exit = dash.JobLost, nil
 	}
 	if rec, err := c.app.readWatchRecord(id.ID); err == nil {
 		d.Reason, d.Command, d.GPU, d.Source = rec.Reason, rec.Command, rec.GPU, rec.Source

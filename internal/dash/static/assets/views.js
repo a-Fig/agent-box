@@ -35,7 +35,7 @@ const RESULT_HINTS = {
   pass: "The command exited 0.",
   fail: "The command exited with a code other than 0 or 130: usually tests failed or a build broke.",
   cancelled: "Exit 130: the job was cancelled, from this page or by its agent, or the command was interrupted.",
-  lost: "No exit code was read: its box was deleted, stopped or went away while it ran, or, still queued, it was dropped without starting.",
+  lost: "No exit code was read: its box, or its cloud host's container, was deleted, stopped or went away while it ran, or, still queued, it was dropped without starting.",
 };
 
 // What an exit code means here. 124 is box's when --timeout fired (cmd/box exitTimeout), but a
@@ -73,7 +73,7 @@ function jobBadge(j, term = false) {
   const tip = (text, props) => hint(text, props, term || "inner");
   switch (j.state) {
     case "running":
-      return h("span", tip("The command is running on its box now.", { class: "badge badge-info" }), h("span", { class: "dot dot-on" }), "running");
+      return h("span", tip("The command is running now.", { class: "badge badge-info" }), h("span", { class: "dot dot-on" }), "running");
     case "paused":
       return h("span", tip("Its box is paused because the PC is in My PC. It carries on if the mode goes back to Shared or Full within 15 minutes (longer once its memory is moved to swap); after that it is lost. It can't be cancelled while its box is paused.", { class: "badge badge-warn" }), "paused");
     case "lost":

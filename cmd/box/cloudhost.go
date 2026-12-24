@@ -697,7 +697,7 @@ func (c *cloudHost) follow(ctx context.Context, pubID jobID, wait time.Duration,
 					Cost:       r.Cost,
 					Locator:    &jobLocator{Name: c.host.Name, Kind: c.host.Kind, Endpoint: c.host.Endpoint, Mode: c.host.Mode},
 				})
-				c.reportJobEnd(ctx, pubID, j, &code)
+				c.reportJobEnd(ctx, pubID, j)
 				c.reportUsage(ctx)
 			}
 			return r, nil
@@ -711,7 +711,7 @@ func (c *cloudHost) follow(ctx context.Context, pubID jobID, wait time.Duration,
 			}
 			r.Cost = c.makeCost(j)
 			r.State, r.Code = statePaused, exitPaused
-			c.reportJobEnd(ctx, pubID, j, nil)
+			c.reportJobEnd(ctx, pubID, j)
 			return r, fmt.Errorf("%s lost job %s: it ended without an exit code, so run it again if you need its result", c.host.Name, pubID.ID)
 		}
 

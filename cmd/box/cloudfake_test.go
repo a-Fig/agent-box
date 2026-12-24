@@ -1311,6 +1311,9 @@ func TestCloudCancelAndPull(t *testing.T) {
 	hosts := []fleetHost{fnHost}
 	a, _, _, dir := cloudDispatchTestApp(t, newFakeFleet(t), hosts, srv.doHTTP)
 
+	posts := &usagePosts{}
+	a.Post, a.dashboardURL = posts.post, "https://pc.example.com"
+
 	// Start a slow job and cancel it via CancelAny.
 	r, err := a.Run(context.Background(), RunOpts{
 		Dir:    dir,
@@ -1324,6 +1327,10 @@ func TestCloudCancelAndPull(t *testing.T) {
 	removed, cancelled, code, err := a.CancelAny(context.Background(), r.Job)
 	if err != nil || removed || !cancelled || code != 137 {
 		t.Fatalf("CancelAny = removed:%v cancelled:%v code:%d err:%v", removed, cancelled, code, err)
+	}
+	js := posts.jobs()
+	if len(js) != 2 || js[1].Key != js[0].Key || js[1].Result() != dash.ResultCancelled {
+		t.Fatalf("job reports = %+v, want its start and a cancelled end", js)
 	}
 
 	// Function-mode pull refuses cleanly without hitting Incus or runner.
@@ -1399,6 +1406,8 @@ func TestCloudMCPBoxRunLongJobSpawnsWatcherAndDeliversCostNotice(t *testing.T) {
 		return ""
 	}
 	a.Push = pusher
+	posts := &usagePosts{}
+	a.Post, a.dashboardURL = posts.post, "https://pc.example.com"
 	var spawned []string
 	a.Spawn = func(_, job string) error {
 		spawned = append(spawned, job)
@@ -1456,6 +1465,11 @@ func TestCloudMCPBoxRunLongJobSpawnsWatcherAndDeliversCostNotice(t *testing.T) {
 	}
 	if pusher.count() != 1 {
 		t.Fatalf("pusher sent %d messages, want 1", pusher.count())
+	}
+	// The watcher saw the end, so it is the one to tell boxd (#753).
+	if js := posts.jobs(); len(js) != 2 || js[0].State != dash.JobRunning || js[1].Key != js[0].Key ||
+		js[1].State != dash.JobDone || js[1].Exit == nil || *js[1].Exit != 0 {
+		t.Fatalf("job reports = %+v, want its start and its end", js)
 	}
 	notice := pusher.sent[0].msg
 	if !strings.Contains(notice, "box: job "+jobID+" on cloud ended, exit 0") ||
@@ -2016,6 +2030,16 @@ func (u *usagePosts) got() []dash.CloudUsageBody {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	return slices.Clone(u.bodies)
+}
+
+func (u *usagePosts) jobs() []dash.Job {
+	var js []dash.Job
+	for _, b := range u.got() {
+		if b.Job != nil {
+			js = append(js, *b.Job)
+		}
+	}
+	return js
 }
 
 func TestCloudUsageReportedToBoxdBestEffort(t *testing.T) {
