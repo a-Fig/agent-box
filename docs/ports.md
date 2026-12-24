@@ -69,11 +69,11 @@ box expose web off
 - **Boxes stay off the tailnet** (#760, 2026-12-24). A box's traffic leaves as the host's own, so
   another device on the tailnet would take it for the host's owner. The host refuses what boxes
   send to Tailscale's addresses, `100.64.0.0/10` and `fd7a:115c:a1e0::/48`, its own included, with
-  an Incus network ACL on `incusbr0` (`provision/block-tailnet.sh`). The internet, DNS and
-  the host's local network still work. Networks behind a Tailscale subnet router have ordinary
-  addresses, so where the host takes such routes, boxes can use them. So a box can't use a server on the tailnet, such as a model
+  an Incus network ACL on `incusbr0` (`provision/block-tailnet.sh`). The internet, DNS and the
+  host's local network still work. So a box can't use a server on the tailnet, such as a model
   server, and there is no setting for an exception. Host setup and every `boxd` update set the
-  block; a host with neither since then doesn't have it.
+  block; a host with neither since then doesn't have it. Networks behind a Tailscale subnet
+  router have ordinary addresses: where the host takes such routes, boxes can use them.
 - **Not held yet: which box answers.** Inside the bridge's subnet nothing stops a box from taking
   another box's address, in its own report or on the wire (ARP), so code in one box could answer
   at another box's published address, to the owner's session there. The owner check says who is
