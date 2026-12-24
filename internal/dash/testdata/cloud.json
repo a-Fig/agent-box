@@ -1,6 +1,6 @@
 {
   "name": "cloud",
-  "about": "The PC in My PC, so runs spill over to four Modal hosts: one well under its cap, one past its warning, one at its cap, and one the runner itself has paused.",
+  "about": "The PC in My PC, so runs spill over to four cloud hosts: one well under its cap, one past its warning, one at its cap, and one the runner itself has paused.",
   "state": {
     "machines": [
       {
