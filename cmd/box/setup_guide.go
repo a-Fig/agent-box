@@ -208,7 +208,7 @@ func (g *guide) run(ctx context.Context, only string) error {
 		return err
 	case !change:
 		g.say("Nothing was changed.")
-		if st.on() {
+		if st.on() && pick != "2" {
 			g.say("To check it or finish what is missing: box setup send\nTo add another computer: box setup send --connect '<the line its setup printed>'")
 		}
 		return nil
