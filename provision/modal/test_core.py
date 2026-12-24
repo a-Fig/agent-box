@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import types
 import unittest
 
 MODAL_DIR = Path(__file__).resolve().parent
@@ -89,8 +90,6 @@ class StdlibAndStaticSafetyTest(unittest.TestCase):
         except ImportError:
             self.skipTest("fastapi not installed in stdlib-only environment")
 
-        import types
-
         fake_modal = types.ModuleType("modal")
 
         class _Dummy:
@@ -123,12 +122,54 @@ class StdlibAndStaticSafetyTest(unittest.TestCase):
             self.assertIn("/v1/probe", paths)
             self.assertIn("/v1/jobs", paths)
             self.assertIn("/v1/jobs/{job_id}/file", paths)
+            self._stop_and_cancel_wait_for_a_submission(runner)
+            self._a_busy_volume_hides_no_jobs_or_spend(runner)
         finally:
             if prev is None:
                 sys.modules.pop("modal", None)
             else:
                 sys.modules["modal"] = prev
             sys.modules.pop("agent_box_runner", None)
+
+
+    def _stop_and_cancel_wait_for_a_submission(self, runner) -> None:
+        import asyncio
+
+        cancelled = []
+        backend = types.SimpleNamespace(
+            load_state=lambda newest=0: {"config": {}, "jobs": {"a": {"id": "a", "state": "queued"}}},
+            get_job=lambda job_id: {"id": job_id, "state": "queued"},
+            cancel_job=lambda job_id, rec: cancelled.append(job_id),
+        )
+
+        async def stop_during_a_submission() -> None:
+            lock = asyncio.Lock()
+            api = runner.app_factory(backend=backend, admission_lock=lock)
+            routes = {r.path: r.endpoint for r in api.routes}
+            async with lock:  # held by a submission
+                calls = [asyncio.create_task(routes["/v1/stop"]())]
+                calls.append(asyncio.create_task(routes["/v1/jobs/{job_id}/cancel"]("b")))
+                await asyncio.sleep(0.05)
+                self.assertEqual(cancelled, [])
+            await asyncio.gather(*calls)
+            self.assertEqual(sorted(cancelled), ["a", "b"])
+
+        asyncio.run(stop_during_a_submission())
+
+    def _a_busy_volume_hides_no_jobs_or_spend(self, runner) -> None:
+        month = core.month_key()
+        runner.state_dict = {
+            "config": {**core.DEFAULT_CONFIG, "capUSD": 5.0},
+            "job:a.20261127-150000-0001": {"id": "a.20261127-150000-0001", "state": "running"},
+            core.cost_entry_key(month, "b.20261127-150000-0002"): 6.0,
+        }
+        runner.VOLUME_LOCK_WAIT_SEC = 0.01
+        with tempfile.TemporaryDirectory() as empty:  # as the mount looks during a reload
+            runner.JOBS_MOUNT, runner.COSTS_DIR = empty, os.path.join(empty, "_costs")
+            with runner._VOLUME_LOCK:
+                state = runner.ModalBackend().load_state()
+        self.assertEqual(core.count_active_jobs(state), 1)
+        self.assertEqual(core.check_admission(state, {})[1:3], (402, "budget"))
 
 
 class GoldenFixturesTest(unittest.TestCase):
@@ -279,6 +320,9 @@ class GoldenFixturesTest(unittest.TestCase):
 
 class SizingAndCostTest(unittest.TestCase):
     def test_size_table_mirrors_go_sizes(self) -> None:
+        self.assertEqual(core.SIZES["mini"].vcpus, 1)
+        self.assertEqual(core.SIZES["mini"].cpu_cores, 0.5)
+        self.assertEqual(core.SIZES["mini"].mem_gib, 1)
         self.assertEqual(core.SIZES["small"].vcpus, 2)
         self.assertEqual(core.SIZES["small"].cpu_cores, 1.0)
         self.assertEqual(core.SIZES["small"].mem_gib, 2)
@@ -352,7 +396,7 @@ class SizingAndCostTest(unittest.TestCase):
         src = (MODAL_DIR / "agent_box_runner.py").read_text(encoding="utf-8")
         cpus = re.findall(r"(?:\bcpu=|\"cpu\": )([^,\n]+)", src)
         mems = re.findall(r"(?:\bmemory=|\"memory\": )([^\n]+)", src)
-        self.assertEqual((len(cpus), len(mems)), (7, 7), (cpus, mems))
+        self.assertEqual((len(cpus), len(mems)), (8, 8), (cpus, mems))
         for cpu in cpus:
             self.assertTrue(cpu.startswith("core.pinned("), cpu)
         for mem in mems:
@@ -379,6 +423,54 @@ class SizingAndCostTest(unittest.TestCase):
             self.assertEqual(budget["spentUSD"], 5.0)
             ok, status, code, _ = core.check_admission(snap, {}, now=now)
             self.assertEqual((ok, status, code), (False, 402, "budget"))
+
+    def test_state_is_read_by_key_from_what_the_volume_lists(self) -> None:
+        now = datetime(2026, 11, 27, 16, 10, 0, tzinfo=timezone.utc)
+
+        class ByKey(dict):
+            """A Dict too slow to walk (#648)."""
+
+            def _walk(self, *_):
+                raise AssertionError("the Dict was walked")
+
+            __iter__ = items = keys = values = _walk
+
+        def rec(job_id: str, state: str) -> dict:
+            return {"id": job_id, "state": state, "size": "medium", "mode": "function", "startedAt": "2026-11-27T16:00:00Z"}
+
+        ended = [f"a.2026112{d}-150000-000{d}" for d in range(7)]
+        running, stopped, unrecorded = "b.20261127-155000-0011", "a.20261127-155500-0012", "c.20261127-155900-0013"
+        web, new_web = core.runner_cost_id("web", "ta-1"), core.runner_cost_id("web", "ta-2")
+        with tempfile.TemporaryDirectory() as tmp:
+            costs_dir = Path(tmp) / "_costs"
+            for job_id in (*ended, running, stopped, unrecorded):
+                (Path(tmp) / job_id).mkdir()
+            for job_id in ended:
+                core.write_cost_record(costs_dir, "2026-11", job_id, 1.0)
+            core.write_cost_record(costs_dir, "2026-11", web, 0.5)
+            entries = {
+                "config": {**core.DEFAULT_CONFIG, "capUSD": 20.0},
+                "paused": True,
+                **{core.job_entry_key(j): rec(j, "done") for j in ended},
+                core.job_entry_key(running): rec(running, "running"),
+                core.job_entry_key(stopped): rec(stopped, "running"),
+                core.cancelled_entry_key(stopped): True,
+                core.cost_entry_key("2026-11", stopped): 0.25,  # its Volume write failed
+                core.cost_entry_key("2026-11", web): 0.75,  # ahead of the Volume
+                core.cost_entry_key("2026-11", new_web): 0.1,  # not on the Volume yet
+            }
+            walked = core.snapshot_dict_state(entries, costs_root=costs_dir, now=now)
+            volume = core.read_volume_state(tmp, costs_dir, now=now)
+            state = core.read_state(ByKey(entries), volume, cost_ids=[new_web])
+            newest = core.read_state(ByKey(entries), volume, newest=4, cost_ids=[new_web])
+
+        self.assertEqual(volume["jobs"][:4], [unrecorded, stopped, running, ended[6]])
+        # Same answers as a walk, without the records of jobs that ended.
+        self.assertEqual(core.build_probe_response(state, now), core.build_probe_response(walked, now))
+        self.assertEqual(core.compute_budget(state, now)["spentUSD"], 8.1)
+        self.assertEqual(set(state["jobs"]), {running, stopped})
+        self.assertEqual(state["jobs"][stopped]["state"], "cancelled")
+        self.assertEqual(set(newest["jobs"]), {running, stopped, ended[6]})
 
     def test_volume_monthly_cost_ledger_and_kept_sandbox_spend(self) -> None:
         now = datetime(2026, 11, 27, 16, 10, 0, tzinfo=timezone.utc)
@@ -420,6 +512,19 @@ class ValidationAndLifecycleTest(unittest.TestCase):
         self.assertFalse(core.valid_job_id("lantern_1.20261127-150405-a1b2"))
         self.assertFalse(core.valid_job_id("lantern.20261127-150405-xyz"))
         self.assertFalse(core.valid_job_id("h1-pc~lantern.20261127-150405-a1b2"))
+
+    def test_report_cmd_reaches_the_job_and_its_report_only_the_single_job(self) -> None:
+        ok, _, _, _, norm = core.validate_spec(self._spec(reportCmd="echo hi"), core.DEFAULT_CONFIG)
+        self.assertTrue(ok)
+        rec = core.new_job_record(norm)
+        self.assertEqual(rec["reportCmd"], "echo hi")
+        rec["report"] = "hi\n"
+        state = {"config": {}, "jobs": {}}
+        self.assertEqual(core.build_job_response(rec, state, with_report=True)["report"], "hi\n")
+        self.assertNotIn("report", core.build_job_response(rec, state))
+
+        ok, status, code, _, _ = core.validate_spec(self._spec(reportCmd=["echo"]), core.DEFAULT_CONFIG)
+        self.assertEqual((ok, status, code), (False, 400, "invalid"))
 
     def test_validate_spec_bounds_overrides_and_sandbox_24h_cap(self) -> None:
         ok, _, _, _, norm = core.validate_spec(self._spec(timeoutSec=0), core.DEFAULT_CONFIG)
@@ -673,6 +778,26 @@ class LogChunkAndPathSanitizationTest(unittest.TestCase):
         self.assertEqual(c2["data"], "€")
         self.assertNotIn("dataBase64", c2)
         self.assertTrue(c2["eof"])
+
+    def test_log_file_reads_match_whole_file_reads(self) -> None:
+        # A multi-byte character straddles the tail's cut in some of these sizes.
+        line = "ok €\n".encode("utf-8")
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "job.log"
+            self.assertEqual(core.read_log_tail(path), (0, ""))
+            self.assertEqual(core.read_log_slice(path, 0, 10), (b"", 0))
+            for n in (0, 1, 2, core.TAIL_BYTES // len(line), core.TAIL_BYTES // len(line) + 1, 5000):
+                raw = (line * (n + 1))[: n * len(line) + n % 4]
+                path.write_bytes(raw)
+                self.assertEqual(core.read_log_tail(path), (len(raw), core.compute_tail(raw)), n)
+                for offset in (0, 1, 3, len(raw) // 2, len(raw), len(raw) + 7):
+                    for limit in (1, 3, 100, core.MAX_LOG_CHUNK):
+                        data, total = core.read_log_slice(path, offset, limit)
+                        self.assertEqual(
+                            core.build_log_chunk(data, offset=offset, limit=limit, stopped=True, total_bytes=total),
+                            core.build_log_chunk(raw, offset=offset, limit=limit, stopped=True),
+                            (n, offset, limit),
+                        )
 
     def test_sanitize_rel_path_and_safe_tar_blocks_traversal_symlinks_and_handles_dashes(self) -> None:
         self.assertEqual(core.sanitize_rel_path("./out/report.xml"), "out/report.xml")

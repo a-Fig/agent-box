@@ -1,24 +1,32 @@
 package main
 
 import (
+	"archive/tar"
+	"compress/gzip"
 	"context"
 	"errors"
 	"fmt"
-	"github.com/a-Fig/agent-box/internal/jobrun"
+	"io"
 	"io/fs"
 	"math"
+	"net/http"
+	"net/url"
 	"os"
 	"path"
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"text/tabwriter"
 	"time"
 
 	"github.com/a-Fig/agent-box/internal/dash"
+	"github.com/a-Fig/agent-box/internal/jobrun"
+	"github.com/a-Fig/agent-box/internal/mode"
 )
 
 // Job states as box jobs reports them.
@@ -41,24 +49,26 @@ type JobInfo struct {
 }
 
 // jobStateFn defines jobstate JOB, run in /work/.box: it prints the job's
-// state and exit code ("-" unless done). A log with no PID file for over a
-// minute means the start failed.
+// state and exit code ("-" unless done), with no newline. A log with no PID
+// file for over a minute means the start failed.
 const jobStateFn = `jobstate() {
-  if [ -f "$1.exit" ]; then echo "done $(cat "$1.exit")"
-  elif alive "$(cat "$1.pid" 2>/dev/null)" "$1"; then echo "running -"
-  elif [ -f "$1.pid" ] || [ -n "$(find "$1.log" -mmin +1 2>/dev/null)" ]; then echo "died -"
-  else echo "starting -"
+  if [ -f "$1.exit" ]; then printf 'done %s' "$(<"$1.exit")"
+  elif [ -f "$1.pid" ] && alive "$(<"$1.pid")" "$1"; then printf 'running -'
+  elif [ -f "$1.pid" ] || [ -n "$(find "$1.log" -mmin +1 2>/dev/null)" ]; then printf 'died -'
+  else printf 'starting -'
   fi
 }
 `
 
-// jobsScript prints "JOB STATE CODE LOGBYTES" for every job in a box.
+// jobsScript prints "JOB STATE CODE LOGBYTES" for every job in a box. A repo
+// box can hold hundreds, so an ended one starts no process.
 func jobsScript() string {
 	return "# jobs\n" + aliveFn + jobStateFn + fmt.Sprintf(`cd %s/.box 2>/dev/null || exit 0
-for l in *.log; do
-  [ -e "$l" ] || continue
+stat -c '%%s %%n' -- *.log 2>/dev/null | while read -r size l; do
   j=${l%%.log}
-  echo "$j $(jobstate "$j") $(( $(wc -c < "$l") ))"
+  printf '%%s ' "$j"
+  jobstate "$j"
+  echo " $size"
 done
 exit 0
 `, workRoot)
@@ -136,21 +146,33 @@ func (a *App) Jobs(ctx context.Context, box string) ([]JobInfo, error) {
 		}
 		insts = []instance{*inst}
 	}
+	// Each box is a round trip to the host, so they are read together (#549).
+	type read struct {
+		jobs []JobInfo
+		err  error
+	}
+	reads := make([]read, len(insts))
+	var wg sync.WaitGroup
+	for i, in := range insts {
+		if in.Status == "Running" {
+			wg.Go(func() { reads[i].jobs, reads[i].err = a.boxJobs(ctx, in.Name) })
+		}
+	}
+	wg.Wait()
 	var jobs []JobInfo
-	for _, in := range insts {
+	for i, in := range insts {
 		if in.Status != "Running" {
 			a.warn(fmt.Sprintf("box: %s is %s; its jobs aren't listed", in.Name, in.Status))
 			continue
 		}
-		js, err := a.boxJobs(ctx, in.Name)
-		if err != nil {
+		if err := reads[i].err; err != nil {
 			if box != "" {
 				return nil, err
 			}
 			a.warn(fmt.Sprintf("box: listing jobs in %s: %v", in.Name, err))
 			continue
 		}
-		jobs = append(jobs, js...)
+		jobs = append(jobs, reads[i].jobs...)
 	}
 	sort.SliceStable(jobs, func(i, j int) bool {
 		_, x, _ := strings.Cut(jobs[i].Job, ".")
@@ -517,7 +539,17 @@ func (a *App) Pull(ctx context.Context, target, remote, local string) (string, e
 	return lookup.app.pull(ctx, lookup.id.Box, lookup.id.Bare, remote, local)
 }
 
+// pull copies remote from box, or for a job whose box can't give it (deleted, reused, or its
+// checkout replaced by a later job), from the copy boxd kept of the job's keep paths (#258).
 func (a *App) pull(ctx context.Context, box, job, remote, local string) (string, error) {
+	dest, err := a.pullBox(ctx, box, job, remote, local)
+	if err == nil || job == "" || remote == "" || local == "" {
+		return dest, err
+	}
+	return a.pullKept(ctx, job, remote, local, err)
+}
+
+func (a *App) pullBox(ctx context.Context, box, job, remote, local string) (string, error) {
 	if remote == "" || strings.ContainsAny(remote, "\x00\n") {
 		return "", errors.New("give a remote path")
 	}
@@ -633,6 +665,12 @@ func (a *App) pull(ctx context.Context, box, job, remote, local string) (string,
 			return "", gone(err)
 		}
 	}
+	return a.publishPull(staging, remote, name, local, dest)
+}
+
+// publishPull moves the one entry in staging, remote's copy named name, to dest in local, dropping
+// links and special files.
+func (a *App) publishPull(staging, remote, name, local, dest string) (string, error) {
 	entries, err := os.ReadDir(staging)
 	if err != nil {
 		return "", err
@@ -676,4 +714,153 @@ func (a *App) pull(ctx context.Context, box, job, remote, local string) (string,
 		return "", err
 	}
 	return dest, nil
+}
+
+// pullKept gets remote from the copies boxd holds of the job's files: its keep paths (#258), then
+// what the job wrote. It answers boxErr, the box's own failure, when neither holds it.
+func (a *App) pullKept(ctx context.Context, job, remote, local string, boxErr error) (string, error) {
+	rel := path.Clean(remote)
+	name := path.Base(rel)
+	if a.Project != mode.Project || a.boxdDisabled || isWindowsPath(remote) || strings.ContainsAny(remote, "\x00\n") || rel == "/" || rel == "." || strings.HasPrefix(rel, "../") || rel == ".." || !localPullName(name) {
+		return "", boxErr
+	}
+	j, found, err := a.queuedJob(ctx, job)
+	if err != nil || !found || j.Key == "" || (j.State != dash.JobDone && j.State != dash.JobLost) {
+		return "", boxErr
+	}
+	local, err = filepath.Abs(local)
+	if err != nil {
+		return "", boxErr
+	}
+	dest := filepath.Join(local, name)
+	if _, err := os.Lstat(dest); err == nil {
+		// boxErr would read as the files being gone, when boxd may still hold them.
+		return "", fmt.Errorf("%s already exists; remove it or pull into another directory", dest)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return "", boxErr
+	}
+	got, keptErr := a.pullArchive(ctx, j.Key, "kept", rel, name, local, dest, boxErr)
+	if keptErr == nil {
+		return got, nil
+	}
+	got, err = a.pullArchive(ctx, j.Key, "saved", rel, name, local, dest, boxErr)
+	if errors.Is(err, errNoArchive) {
+		err = keptErr // a run too big to save, or a boxd from before it saved them
+	}
+	if errors.Is(err, errNoArchive) {
+		return "", fmt.Errorf("%w; boxd has no kept copy of this job's files (they were too big, the job was cancelled, or the copy expired or failed); rerun the job to get them", boxErr)
+	}
+	return got, err
+}
+
+// errNoArchive is a job boxd holds no archive of that kind for.
+var errNoArchive = errors.New("boxd holds no such copy")
+
+// pullArchive gets rel from one of the job's archives in boxd, "kept" or "saved".
+func (a *App) pullArchive(ctx context.Context, key, kind, rel, name, local, dest string, boxErr error) (string, error) {
+	resp, err := a.boxdStream(ctx, "/api/jobs/"+url.PathEscape(key)+"/"+kind)
+	if err != nil {
+		return "", boxErr
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		return "", errNoArchive
+	}
+	if resp.StatusCode != http.StatusOK {
+		return "", boxErr
+	}
+	if err := os.MkdirAll(local, 0o755); err != nil {
+		return "", err
+	}
+	staging, err := os.MkdirTemp(local, ".box-pull-")
+	if err != nil {
+		return "", err
+	}
+	defer os.RemoveAll(staging)
+	kept, matched, err := extractKept(io.LimitReader(resp.Body, max(jobrun.KeptFilesMax, jobrun.SavedFilesMax)+1), rel, staging)
+	if err != nil {
+		return "", fmt.Errorf("%w; reading boxd's copy of the job's kept files: %v", boxErr, err)
+	}
+	if !matched && kind == "saved" {
+		return "", fmt.Errorf("%w; boxd's copy has nothing at %s (it leaves out node_modules, .git and tracked files the job didn't change)", boxErr, rel)
+	}
+	if !matched {
+		return "", fmt.Errorf("%w; boxd's copy of this job's kept files holds only %s", boxErr, strings.Join(kept, ", "))
+	}
+	got, err := a.publishPull(staging, rel, name, local, dest)
+	if err != nil {
+		return "", err
+	}
+	until := ""
+	if t, err := time.Parse(time.RFC3339, resp.Header.Get(dash.KeptUntilHeader)); err == nil {
+		until = ", kept until " + t.UTC().Format("2006-01-02 15:04 UTC")
+	}
+	if kind == "saved" {
+		until += " (what the job wrote and what git doesn't track, without node_modules and .git)"
+	}
+	a.warn(fmt.Sprintf("box: %s came from the copy boxd kept of the job's files%s, since the box can't give it (%s)", rel, until, firstLine(boxErr.Error())))
+	return got, nil
+}
+
+// extractKept writes the entries of the gzipped tar r that are rel, or inside it, into staging,
+// under rel's base name. An archive of what a job wrote has absolute names, the checkout's first,
+// which a relative rel starts from. It returns the archive's top-level names and whether any entry matched.
+// Entries other than files and folders are skipped, as a pull drops them.
+func extractKept(r io.Reader, rel, staging string) (top []string, matched bool, err error) {
+	gz, err := gzip.NewReader(r)
+	if err != nil {
+		return nil, false, err
+	}
+	tr := tar.NewReader(gz)
+	parent := path.Dir(rel)
+	for first := true; ; first = false {
+		h, err := tr.Next()
+		if err == io.EOF {
+			return top, matched, nil
+		}
+		if err != nil {
+			return top, matched, err
+		}
+		name := path.Clean(h.Name)
+		if first && path.IsAbs(name) && !path.IsAbs(rel) {
+			rel = path.Join(name, rel)
+			parent = path.Dir(rel)
+		}
+		if first, _, _ := strings.Cut(name, "/"); !slices.Contains(top, first) {
+			top = append(top, first)
+		}
+		if name != rel && !strings.HasPrefix(name, rel+"/") {
+			continue
+		}
+		out := name
+		if parent != "." {
+			out = strings.TrimPrefix(name, strings.TrimSuffix(parent, "/")+"/")
+		}
+		target := filepath.Join(staging, filepath.FromSlash(out))
+		if !filepath.IsLocal(filepath.FromSlash(out)) {
+			return top, matched, fmt.Errorf("bad entry %q", h.Name)
+		}
+		switch h.Typeflag {
+		case tar.TypeDir:
+			err = os.MkdirAll(target, 0o755)
+		case tar.TypeReg:
+			if err = os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+				break
+			}
+			var f *os.File
+			// Overlapping keep paths store a file twice: the later copy wins. Staging is new and
+			// holds no links, so truncating follows nothing.
+			if f, err = os.OpenFile(target, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, h.FileInfo().Mode().Perm()|0o600); err != nil {
+				break
+			}
+			_, err = io.Copy(f, tr)
+			err = errors.Join(err, f.Close())
+		default:
+			continue
+		}
+		if err != nil {
+			return top, matched, err
+		}
+		matched = true
+	}
 }

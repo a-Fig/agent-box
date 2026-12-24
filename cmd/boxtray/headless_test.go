@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"errors"
+	"maps"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -15,8 +17,19 @@ import (
 // recIncus records the project keys written to it.
 type recIncus struct {
 	noIncus
-	mu   sync.Mutex
-	sets []string // "key=value", in order
+	mu    sync.Mutex
+	sets  []string // "key=value", in order (sorted within one SetProjectConfigs)
+	multi int      // SetProjectConfigs calls
+}
+
+func (r *recIncus) SetProjectConfigs(_ context.Context, kv map[string]string) error {
+	r.mu.Lock()
+	r.multi++
+	for _, k := range slices.Sorted(maps.Keys(kv)) {
+		r.sets = append(r.sets, k+"="+kv[k])
+	}
+	r.mu.Unlock()
+	return nil
 }
 
 func (r *recIncus) SetProjectConfig(_ context.Context, k, v string) error {
@@ -62,12 +75,12 @@ func TestHeartbeatThrottlesAndNamesTheEnforcer(t *testing.T) {
 	hb.beat(context.Background(), t0.Add(29*time.Second))
 	hb.beat(context.Background(), t0.Add(30*time.Second))
 	want := []string{
-		"user.agent-box.tray-version=" + hb.build,
 		"user.agent-box.enforcer=headless", "user.agent-box.tray-seen=2026-11-25T03:00:00Z",
+		"user.agent-box.tray-version=" + hb.build,
 		"user.agent-box.enforcer=headless", "user.agent-box.tray-seen=2026-11-25T03:00:30Z",
 	}
 	got := inc.snapshot()
-	if len(got) != len(want) {
+	if len(got) != len(want) || inc.multi != 2 { // one incus call per beat
 		t.Fatalf("writes = %v", got)
 	}
 	for i := range want {
@@ -231,6 +244,32 @@ func (f *failIncus) SetProjectConfig(ctx context.Context, k, v string) error {
 	}
 	f.mu.Unlock()
 	return f.recIncus.SetProjectConfig(ctx, k, v)
+}
+
+func (f *failIncus) SetProjectConfigs(ctx context.Context, kv map[string]string) error {
+	f.mu.Lock()
+	if f.n > 0 {
+		f.n--
+		f.mu.Unlock()
+		return errors.New("incus is starting")
+	}
+	f.mu.Unlock()
+	return f.recIncus.SetProjectConfigs(ctx, kv)
+}
+
+// A beat whose write fails doesn't count: the next tick writes every key
+// again, the version included.
+func TestHeartbeatRetriesAFailedWrite(t *testing.T) {
+	inc := &failIncus{n: 1}
+	hb := newHeartbeat(inc, mode.EnforcerTray, t.Logf)
+	t0 := time.Date(2026, 12, 20, 3, 0, 0, 0, time.UTC)
+	hb.beat(context.Background(), t0)
+	hb.beat(context.Background(), t0.Add(5*time.Second))
+	got := inc.snapshot()
+	want := []string{"user.agent-box.enforcer=tray", "user.agent-box.tray-seen=2026-12-20T03:00:05Z", "user.agent-box.tray-version=" + hb.build}
+	if !slices.Equal(got, want) || inc.multi != 1 {
+		t.Fatalf("writes = %v (%d calls)", got, inc.multi)
+	}
 }
 
 // Quit right after a release, while Incus is still coming up: the pick is

@@ -18,12 +18,12 @@ import (
 	"time"
 )
 
-// The guided setup (#566): box setup with no arguments looks at this machine, asks what it should
-// do, does each step itself and proves it with a real run. A machine has roles, read from what is
-// installed rather than from a file of their own: it sends jobs when its agents have box's tools
-// and a host is connected, and it runs jobs when a host's parts are here. The guide sets up the
-// first (#576), and the second on Linux (setup_host.go); on Windows it names the steps. Each step
-// checks before it acts, so running it again goes on.
+// The guided setup (#566): box setup with no arguments shows what is on, asks whether to switch it,
+// does each step itself and proves it with a real run. What is on is read from what is installed
+// rather than from a file of its own. There are two switches: this machine's agents can use the
+// owner's other computers (#576), and this machine runs jobs (#580, setup_host.go). The second is
+// shown only where setup can do all of it, so far Linux. Each step checks before it acts, so running
+// it again repairs or goes on.
 
 const (
 	provisionDocs = "https://github.com/a-Fig/agent-box/blob/main/provision/README.md"
@@ -34,11 +34,11 @@ const (
 const connectExample = "echo <fingerprint> | incus remote add pc https://<host>:8443 --token <token> --project agents"
 
 // errNoAnswer is a question nobody answered: the input ended.
-var errNoAnswer = errors.New("stopped: no answer. Run box setup again to go on from here")
+var errNoAnswer = errors.New("stopped: no answer")
 
-var errNoGit = errors.New("box copies your work with git, which isn't installed here. Install it (https://git-scm.com/downloads), then run box setup again")
+var errNoGit = errors.New("box copies your work with git, which isn't installed here. Install it (https://git-scm.com/downloads), then run box setup send")
 
-var errStopped = errors.New("stopped. Run box setup again to go on from here")
+var errStopped = errors.New("stopped")
 
 type guide struct {
 	a       *App
@@ -51,12 +51,14 @@ type guide struct {
 	disk    int    // GB for a new host's boxes; 0 asks, or takes the default with yes
 	root    bool
 	facts   func(context.Context) (hostFacts, error)
-	oldPath bool // this terminal's PATH is from before the incus client was installed
+	hostOn  func() bool
+	again   string // the command that goes on from where this stopped
+	oldPath bool   // this terminal's PATH is from before the incus client was installed
 }
 
 // runGuide is box setup, box setup send and box setup run.
 func runGuide(ctx context.Context, a *App, args []string, stdin io.Reader) int {
-	g := &guide{a: a, goos: runtime.GOOS, stdin: stdin, root: os.Geteuid() == 0,
+	g := &guide{a: a, goos: runtime.GOOS, stdin: stdin, root: os.Geteuid() == 0, hostOn: hostIsOn,
 		facts: func(ctx context.Context) (hostFacts, error) { return readHostFacts(ctx, a.R) }}
 	only := ""
 	if len(args) > 0 {
@@ -80,6 +82,9 @@ func runGuide(ctx context.Context, a *App, args []string, stdin io.Reader) int {
 	var err error
 	if g.c, err = a.JoinConfig(io.Discard); err == nil {
 		err = g.run(ctx, only)
+	}
+	if g.again != "" && (errors.Is(err, errStopped) || errors.Is(err, errNoAnswer)) {
+		err = fmt.Errorf("%w. To go on from here: %s", err, g.again)
 	}
 	if err != nil {
 		fmt.Fprintln(a.Err, "box:", err)
@@ -129,18 +134,25 @@ func (g *guide) ask(ctx context.Context, question string) (string, error) {
 	return strings.TrimSpace(line), nil
 }
 
-// ok asks a yes or no question; Enter is yes.
+// ok asks for a go-ahead, which --yes has given; Enter is yes.
 func (g *guide) ok(ctx context.Context, question string) (bool, error) {
 	if g.yes {
 		return true, nil
 	}
+	return g.yesNo(ctx, question+" [Y/n]", true)
+}
+
+// yesNo asks a yes or no question; enter is what Enter means.
+func (g *guide) yesNo(ctx context.Context, question string, enter bool) (bool, error) {
 	for {
-		s, err := g.ask(ctx, question+" [Y/n]")
+		s, err := g.ask(ctx, question)
 		if err != nil {
 			return false, err
 		}
 		switch strings.ToLower(s) {
-		case "", "y", "yes":
+		case "":
+			return enter, nil
+		case "y", "yes":
 			return true, nil
 		case "n", "no":
 			return false, nil
@@ -156,62 +168,76 @@ func (g *guide) run(ctx context.Context, only string) error {
 		return err
 	}
 	if g.in == nil && !(only != "" && g.yes) {
-		g.say("This machine (%s):", osName(g.goos))
-		g.roles(st)
+		g.show(st)
 		g.nobody()
 		return nil
 	}
 	switch only {
 	case "send":
-		return g.sendJobs(ctx, st)
+		return g.turnOn(ctx, st)
 	case "run":
-		return g.runJobs(ctx)
+		return g.turnHostOn(ctx, st)
 	}
 	if _, err := g.c.LookPath("box"); err != nil {
 		g.say("box isn't on PATH in this terminal, so where this says box, type:\n  %s\n", g.c.Exe)
 	}
-	g.say("This machine (%s):", osName(g.goos))
-	g.roles(st)
-	g.say(`
-What should it do?
-  1  Send jobs   Its coding agents run tests and builds on your other machines. Takes a minute or two.
-                 Each run copies the repo being worked in to the host, uncommitted files too.
-  2  Run jobs    %s
-  3  Both`, g.runJobsAbout(st))
-	stop := st.joined()
-	if stop {
-		g.say("  4  Stop sending jobs   Takes box's tools out of the coding agents here.")
+	g.show(st)
+	pick, change := "1", true
+	if g.canHost() {
+		pick, err = g.pick(ctx)
+		change = pick != ""
 	}
+	on := pick == "1" && st.on() || pick == "2" && st.host
+	switch {
+	case err != nil || !change:
+	case on:
+		if pick == "2" {
+			g.say("\nJobs running here now would stop, and the computers connected to this one couldn't use it until it\nis on again. Its disk for boxes and those connections stay.")
+		}
+		change, err = g.yesNo(ctx, "\nTurn it off? [y/N]", false)
+	case !g.canHost():
+		change, err = g.yesNo(ctx, "\nTurn it on? [Y/n]", true)
+	}
+	if errors.Is(err, errNoAnswer) { // an agent's empty stdin can look like a terminal
+		g.nobody()
+		return nil
+	}
+	switch {
+	case err != nil:
+		return err
+	case !change:
+		g.say("Nothing was changed.")
+		if st.on() {
+			g.say("To check it or finish what is missing: box setup send\nTo add another computer: box setup send --connect '<the line its setup printed>'")
+		}
+		return nil
+	case pick == "2" && on:
+		return g.turnHostOff(ctx)
+	case pick == "2":
+		return g.turnHostOn(ctx, st)
+	case on:
+		return g.turnOff(ctx, st)
+	}
+	return g.turnOn(ctx, st)
+}
+
+// canHost says whether the second switch is here.
+func (g *guide) canHost() bool { return g.goos == "linux" }
+
+func (g *guide) pick(ctx context.Context) (string, error) {
 	for {
-		s, err := g.ask(ctx, "\nType a number, or press Enter to leave things as they are:")
-		if errors.Is(err, errNoAnswer) { // an agent's empty stdin can look like a terminal
-			g.nobody()
-			return nil
+		s, err := g.ask(ctx, "\nType 1 or 2 to turn one on or off, or press Enter to leave them:")
+		if err != nil || s == "" || s == "1" || s == "2" {
+			return s, err
 		}
-		if err != nil {
-			return err
-		}
-		switch {
-		case s == "":
-			g.say("Nothing was changed.")
-			return nil
-		case s == "1":
-			return g.sendJobs(ctx, st)
-		case s == "2":
-			return g.runJobs(ctx)
-		case s == "3":
-			return g.both(ctx, st)
-		case s == "4" && stop:
-			return g.stopSending(ctx, st)
-		}
-		g.say("Please type one of the numbers.")
+		g.say("Please type 1 or 2.")
 	}
 }
 
 func (g *guide) nobody() {
-	g.say("\nNobody can answer questions here, so nothing was changed. To set it up, run box setup in a\nterminal. Or, once this machine's owner has said yes:\n\n  box setup send --yes --connect '<the line the host's setup printed>'\n\n--connect isn't needed when a host is already connected.")
-	if g.goos == "linux" {
-		g.say("To make this machine a host: box setup run --yes")
+	g.say("\nNobody can answer questions here, so nothing was changed. To change it, run box setup in a\nterminal. Or, to turn it on once this computer's owner has said yes:\n\n  box setup send --yes --connect '<the line the host's setup printed>'\n\n--connect isn't needed when a host is already connected.")
+	if g.canHost() {
+		g.say("To have this computer run jobs: box setup run --yes")
 	}
 }
 
@@ -227,15 +253,14 @@ type machineState struct {
 	remotes map[string][]string
 	// needIncus: a host here is, or will be, an Incus one. Cloud hosts need no client.
 	needIncus bool
-	runs      string // how this machine runs jobs, "" when it doesn't
+	host      bool // this machine runs jobs
 }
 
-func (s machineState) joined() bool {
-	return slices.ContainsFunc(s.agents, func(a agentState) bool { return a.MCP || a.Skill })
-}
+// on says whether an agent here can use a host.
+func (s machineState) on() bool { return len(readyAgents(s.agents)) > 0 && len(s.hosts) > 0 }
 
 func (g *guide) look(ctx context.Context) (machineState, error) {
-	st := machineState{agents: joinStatus(g.c).Agents, runs: runsJobs(g.goos)}
+	st := machineState{agents: joinStatus(g.c).Agents, host: g.canHost() && g.hostOn()}
 	_, err := g.c.LookPath("git")
 	st.git = err == nil
 	st.incus = g.findIncus()
@@ -303,48 +328,56 @@ func (g *guide) remotes(ctx context.Context) (map[string][]string, error) {
 	return remotes, nil
 }
 
-// runsJobs reads how this machine runs jobs from what a host's setup leaves on it.
-func runsJobs(goos string) string {
-	// The reaper's timer is near the end of setup-host.sh, so a setup that stopped halfway isn't one.
-	if goos == "linux" && isFile("/etc/systemd/system/agent-box-reaper.timer") {
-		return "yes, always ready"
+// show prints the switches as they are now, and under each what that means here.
+func (g *guide) show(st machineState) {
+	tick := map[bool]string{true: "[x]", false: "[ ]"}
+	number, pad := "", "      "
+	if g.canHost() {
+		number, pad = "1 ", "        "
 	}
-	dir, err := agentBoxConfigDir()
-	if goos != "windows" || err != nil {
-		return ""
+	g.say("agent-box on this computer\n\n  %s%s My coding agents can use my other computers", number, tick[st.on()])
+	g.showAgents(st, pad)
+	if g.canHost() {
+		g.say("  2 %s This computer runs jobs for coding agents", tick[st.host])
+		if st.host {
+			g.say(pad + "To connect a computer whose agents may use it: box setup run")
+		}
 	}
-	switch {
-	case isFile(filepath.Join(dir, "boxtray.json")):
-		return "yes, as an always-on host; the tray sets how much"
-	case isFile(filepath.Join(dir, "boxwake.json")):
-		return "yes, as overflow: only when a run needs it"
-	}
-	return ""
 }
 
-func (g *guide) roles(st machineState) {
-	send := "no"
+func (g *guide) showAgents(st machineState, pad string) {
 	ready := readyAgents(st.agents)
 	switch {
-	case len(ready) > 0 && len(st.hosts) > 0:
-		send = "yes: " + andList(ready) + " can use " + andList(st.hosts)
+	case st.on():
+		g.say(pad+"%s can use %s.", andList(ready), andList(st.hosts))
 	case len(ready) > 0:
-		send = "not yet: " + andList(ready) + " " + pick(len(ready), "has", "have") + " box's tools, but no host is connected"
+		g.say(pad+"%s %s box's tools, but no computer is connected.", andList(ready), pick(len(ready), "has", "have"))
 	case len(st.hosts) > 0:
-		send = "not yet: " + andList(st.hosts) + " " + pick(len(st.hosts), "is", "are") + " connected, but no coding agent has box's tools"
+		g.say(pad+"%s %s connected, but no coding agent has box's tools.", andList(st.hosts), pick(len(st.hosts), "is", "are"))
+	}
+	// One whose CLI isn't on PATH (Note) can't get them. Claude Code can have several config folders.
+	var without []string
+	for _, a := range st.agents {
+		if a.MCP || a.Note != "" {
+			continue
+		}
+		name := a.Name
+		if slices.Contains(ready, name) {
+			name += " in " + a.Where
+		}
+		without = append(without, name)
+	}
+	if st.on() && len(without) > 0 {
+		g.say(pad+"%s %s box's tools yet. To add them: box setup send", andList(without), pick(len(without), "doesn't have", "don't have"))
 	}
 	if len(st.missing) > 0 {
-		send += "\n               " + andList(st.missing) + " " + pick(len(st.missing), "is", "are") + " in hosts.json, but not connected here"
+		g.say(pad+"%s %s in hosts.json, but not connected here.", andList(st.missing), pick(len(st.missing), "is", "are"))
 	}
-	g.say("  sends jobs   %s", send)
-	runs := st.runs
-	if runs == "" {
-		runs = "no"
-	}
-	g.say("  runs jobs    %s", runs)
 }
 
-func (g *guide) sendJobs(ctx context.Context, st machineState) error {
+func (g *guide) turnOn(ctx context.Context, st machineState) error {
+	g.again = "box setup send"
+	g.say("\nYour coding agents run tests and builds on another computer instead of this one. Each run copies the\nrepo being worked in to it, uncommitted files too.")
 	if !st.git {
 		return errNoGit
 	}
@@ -377,12 +410,11 @@ func (g *guide) sendJobs(ctx context.Context, st machineState) error {
 	if st, err = g.look(ctx); err != nil {
 		return err
 	}
-	if proved {
-		g.say("\nDone. This machine:")
-	} else {
-		g.say("\nSet up, but the check didn't run a job. This machine:")
+	if !proved {
+		g.say("\nSet up, but the check didn't run a job.")
 	}
-	g.roles(st)
+	g.say("")
+	g.show(st)
 	if ready := readyAgents(st.agents); len(ready) > 0 {
 		where := ""
 		if g.oldPath {
@@ -398,7 +430,7 @@ func (g *guide) sendJobs(ctx context.Context, st machineState) error {
 // what it needs itself (sudo's password, winget's terms).
 func (g *guide) installIncus(ctx context.Context) error {
 	what := "box reaches your host with the incus command-line client (not Incus itself), which isn't\ninstalled here."
-	const byHand = "Install it (https://linuxcontainers.org/incus/docs/main/installing/), then run box setup again"
+	const byHand = "Install it (https://linuxcontainers.org/incus/docs/main/installing/), then run box setup send"
 	var cmd []string
 	has := func(name string) bool { _, err := g.c.LookPath(name); return err == nil }
 	switch {
@@ -438,7 +470,7 @@ func (g *guide) installIncus(ctx context.Context) error {
 		return fmt.Errorf("installing the incus client failed (%w). %s", err, byHand)
 	}
 	if !g.findIncus() {
-		return errors.New("the incus client is installed, but this terminal doesn't see it yet. Open a new terminal and run box setup again")
+		return errors.New("the incus client is installed, but this terminal doesn't see it yet. Open a new terminal and run box setup send")
 	}
 	g.say("\nThe incus client is installed. Programs already open, your coding agents too, find it after a restart.")
 	return nil
@@ -518,7 +550,7 @@ func (g *guide) connectHost(ctx context.Context, st machineState) (string, error
 		return "", errors.New("no host is connected. Give the line the host's setup printed: box setup send --yes --connect '<line>'")
 	}
 	if l.name == "" {
-		g.say("\nWhich machine should run the jobs? Setting one up ends by printing a line like this:\n\n  %s\n\nNo machine set up yet? Start there: %s\n", connectExample, provisionDocs)
+		g.say("\nWhich computer should they use? Setting one up ends by printing a line like this:\n\n  %s\n\nNone set up yet? Start there: %s\n", connectExample, provisionDocs)
 	}
 	for l.name == "" {
 		s, err := g.ask(ctx, "Paste that line here, or press Enter to stop:")
@@ -526,7 +558,7 @@ func (g *guide) connectHost(ctx context.Context, st machineState) (string, error
 			return "", err
 		}
 		if s == "" {
-			return "", errors.New("stopped: no host was added. Run box setup again when you have the line")
+			return "", errors.New("stopped: no host was added. Run box setup send when you have the line")
 		}
 		if l, err = parseConnect(s); err != nil {
 			g.say("%s\n", upperFirst(err.Error()))
@@ -537,7 +569,7 @@ func (g *guide) connectHost(ctx context.Context, st machineState) (string, error
 	case there && slices.Contains(addrs, l.addr):
 		g.say("\n%s is already connected. If it was set up again since, do this first: incus remote remove %s", l.name, l.name)
 	case there:
-		return "", fmt.Errorf("the incus client already has another host called %s, so nothing was changed. To replace it: incus remote remove %s, then run box setup again", l.name, l.name)
+		return "", fmt.Errorf("the incus client already has another host called %s, so nothing was changed. To replace it: incus remote remove %s, then run box setup send", l.name, l.name)
 	default:
 		if err := g.addRemote(ctx, l); err != nil {
 			return "", err
@@ -561,7 +593,7 @@ func (g *guide) addRemote(ctx context.Context, l connectLine) error {
 	}
 	// The client shows the certificate's fingerprint when it asks.
 	if m := shownRe.FindStringSubmatch(out); m != nil && !strings.EqualFold(m[1], l.fingerprint) {
-		return fmt.Errorf("didn't connect to %s: the machine at %s isn't the one that printed the line, or the line lacks the fingerprint it starts with. Get a new line on the host, then run box setup again", l.name, l.addr)
+		return fmt.Errorf("didn't connect to %s: the machine at %s isn't the one that printed the line, or the line lacks the fingerprint it starts with. Get a new line on the host, then run box setup send", l.name, l.addr)
 	}
 	if err == nil {
 		err = errors.New(endLine(out))
@@ -570,7 +602,8 @@ func (g *guide) addRemote(ctx context.Context, l connectLine) error {
 	if l.name != "pc" {
 		again += " --remote " + l.name
 	}
-	return fmt.Errorf("couldn't connect to %s: %s\nThe token works once, and only while the host is up. Check the host answers at %s, get a new line there (%s), then run box setup again",
+	again = "on Linux: box setup run; on Windows: " + again
+	return fmt.Errorf("couldn't connect to %s: %s\nThe token works once, and only while the host is up. Check the host answers at %s, get a new line there (%s), then run box setup send",
 		l.name, strings.ReplaceAll(err.Error(), l.token, "<token>"), l.addr, again)
 }
 
@@ -616,16 +649,20 @@ func (g *guide) listHost(l connectLine, st machineState) (string, error) {
 
 func (g *guide) joinAgents(ctx context.Context, st machineState) error {
 	if len(st.agents) == 0 {
-		g.say("\nNo Claude Code, Codex or Antigravity was found here. Install one and run box setup again, or add\nthis server to another agent's MCP config by hand:\n\n%s", manualMCP(g.c.Exe))
+		g.say("\nNo Claude Code, Codex or Antigravity was found here. Install one and run box setup send, or add\nthis server to another agent's MCP config by hand:\n\n%s", manualMCP(g.c.Exe))
 		return nil
 	}
 	// One whose CLI isn't on PATH (Note) can't get the server, so asking again wouldn't help it.
 	if !slices.ContainsFunc(st.agents, func(a agentState) bool { return !a.MCP && a.Note == "" || !a.Skill || !a.Hook }) && len(readyAgents(st.agents)) > 0 {
-		g.say("Coding agents: %s already %s box's tools. (box join registers this copy of box again.)", andList(readyAgents(st.agents)), pick(len(readyAgents(st.agents)), "has", "have"))
+		g.say("Coding agents: %s already %s box's tools. (box join sets them up again, with this copy of box.)", andList(readyAgents(st.agents)), pick(len(readyAgents(st.agents)), "has", "have"))
 		return nil
 	}
-	names := andList(agentNames(st.agents))
-	g.say("\nNext: %s. box adds its tools to them for every project: an MCP server, a skill that\nexplains when to use it and, in Claude Code, a hook that reports finished jobs. Undo it any time\nwith box setup.", names)
+	names := agentNames(st.agents)
+	g.say("\nNext: %s. box adds its tools for every project: an MCP server, and a skill that explains\nwhen to use it.", andList(names))
+	if slices.Contains(names, "Claude Code") {
+		g.say("In Claude Code it also adds a hook that reports finished jobs, and settings that move long box\ncalls to the background. They move long subagents too, and a one-shot claude -p then exits\nwithout their results, unless it runs with %s=1.", noBackgroundAtAll)
+	}
+	g.say("box join --leave takes them out again.")
 	yes, err := g.ok(ctx, "Add them?")
 	if err != nil {
 		return err
@@ -640,13 +677,13 @@ func (g *guide) joinAgents(ctx context.Context, st machineState) error {
 	if err := join(ctx, c, false); err != nil {
 		g.say("%s", strings.TrimSpace(log.String()))
 		if strings.Contains(err.Error(), "differs from the embedded") {
-			err = fmt.Errorf("%w. If you didn't change that skill, it is an older copy: delete it, then run box setup again", err)
+			err = fmt.Errorf("%w. If you didn't change that skill, it is an older copy: delete it, then run box setup send", err)
 		}
 		return fmt.Errorf("couldn't set up every agent: %w", err)
 	}
 	for _, s := range joinStatus(g.c).Agents {
 		if !s.MCP && s.Note != "" {
-			g.say("%s: %s, so it only got the skill. Put it on PATH and run box setup again.", s.Name, s.Note)
+			g.say("%s: %s, so it only got the skill. Put it on PATH and run box setup send.", s.Name, s.Note)
 		}
 	}
 	return nil
@@ -696,104 +733,28 @@ func (g *guide) prove(ctx context.Context, host string) (proved bool, err error)
 		}
 		return true, nil
 	case r.Code == exitPaused:
-		g.say("It couldn't start now:\n  %s\nbox hosts shows how each host answers. Check again later with: box setup", endLine(errb.String()))
+		g.say("It couldn't start now:\n  %s\nbox hosts shows how each host answers. Check again later with: box setup send", endLine(errb.String()))
 		return false, nil
 	case err == nil:
 		err = fmt.Errorf("exit %d: %s", r.Code, endLine(errb.String()+"\n"+out.String()))
 	}
-	return false, fmt.Errorf("the host is connected and the agents are set up, but the check job failed: %w\nSee how the hosts answer with box hosts, then run box setup again", err)
+	return false, fmt.Errorf("the host is connected, but the check job failed: %w\nSee how the hosts answer with box hosts, then run box setup send", err)
 }
 
-func (g *guide) stopSending(ctx context.Context, st machineState) error {
+func (g *guide) turnOff(ctx context.Context, st machineState) error {
 	c := g.c
 	c.Out = g.a.Out
 	if err := join(ctx, c, true); err != nil {
 		return err
 	}
-	g.say("\nThis machine's agents no longer have box's tools.")
-	if len(st.hosts) > 0 {
-		g.say("Still connected: %s. incus remote remove <name> disconnects one.", andList(st.hosts))
+	// join can't take the server out of one whose CLI isn't on PATH, and said how to.
+	if left := readyAgents(joinStatus(g.c).Agents); len(left) > 0 {
+		return fmt.Errorf("not all off: %s still %s box's tools; what is left to do is above", andList(left), pick(len(left), "has", "have"))
 	}
+	g.say("\nOff: this computer's agents no longer have box's tools. A session already open may keep them until\nit restarts.")
+	// The connection stays: a connect line works once, so without it turning this on again needs a new one.
+	g.say("%s %s connected, so turning this on again needs no new line.", andList(st.hosts), pick(len(st.hosts), "stays", "stay"))
 	return nil
-}
-
-func (g *guide) runJobsAbout(st machineState) string {
-	if g.goos == "linux" && st.runs != "" {
-		return "Set up here already. Choose it to connect one more machine that sends jobs."
-	}
-	switch g.goos {
-	case "linux":
-		return "It runs those jobs for your agents. Takes 3 to 10 minutes; needs sudo, 6 GB of RAM\n                 and 75 GB of free disk."
-	case "windows":
-		return "It runs those jobs for your agents. Needs 75 GB free and administrator approval.\n                 You run the steps yourself for now; box shows them."
-	}
-	return "Not possible on " + osName(g.goos) + ": boxes need Linux, or Windows with WSL."
-}
-
-// runJobs makes this machine a host and gives the line that connects another to it.
-func (g *guide) runJobs(ctx context.Context) error {
-	if g.goos != "linux" {
-		g.hostSteps()
-		return nil
-	}
-	line, err := g.makeHost(ctx)
-	if err != nil {
-		return err
-	}
-	g.say("\nDone. This machine runs jobs, for the machines you connect to it. On one that sends jobs, run this\n(it works once, and box setup here makes another):\n\n  box setup send --connect '%s'", line)
-	return nil
-}
-
-// both makes this machine a host and sends its own agents' jobs to it. Where box can't make it a
-// host, sending comes first, since that part it can do.
-func (g *guide) both(ctx context.Context, st machineState) error {
-	if g.goos != "linux" {
-		if err := g.sendJobs(ctx, st); err != nil {
-			return err
-		}
-		g.say("")
-		g.hostSteps()
-		return nil
-	}
-	if !st.git { // before the long part
-		return errNoGit
-	}
-	line, err := g.makeHost(ctx)
-	if err != nil {
-		return err
-	}
-	g.say("\nThis machine runs jobs now. Next, its own agents.")
-	g.connect = line
-	if st, err = g.look(ctx); err != nil { // the host setup brought the incus client
-		return err
-	}
-	if err := g.sendJobs(ctx, st); err != nil {
-		return err
-	}
-	g.say("To let another machine send jobs here: box setup, then 2")
-	return nil
-}
-
-// hostSteps names the steps where setup doesn't do them yet (#566).
-func (g *guide) hostSteps() {
-	switch g.goos {
-	case "windows":
-		g.say("To run jobs here, get the scripts with\n\n  box setup files agent-box-host\n\nthen open an administrator PowerShell in that folder, let it run them in that window with\n\n  Set-ExecutionPolicy -Scope Process RemoteSigned\n\nand follow one of these:\n\n  A gaming PC or a spare machine, always ready, with a tray icon to take it back:\n    %s\n  A laptop you use yourself, which runs jobs only when one needs it:\n    %s\n\nThe first ends with a line. On each machine that sends jobs: box setup send --connect '<that line>'\nThe second has a few steps of its own after that; its page has them.", provisionDocs, overflowDocs)
-	default:
-		g.say("%s can't run jobs: boxes need Linux, or Windows with WSL. It can send them.", osName(g.goos))
-	}
-}
-
-func osName(goos string) string {
-	switch goos {
-	case "windows":
-		return "Windows"
-	case "darwin":
-		return "macOS"
-	case "linux":
-		return "Linux"
-	}
-	return goos
 }
 
 // agentNames is each agent once: Claude Code can have several config folders.

@@ -35,7 +35,7 @@ to sit and wait. So it can hand the run to a queue and keep working.
 - **The code is snapshotted when the job is queued.** The agent keeps editing after it hands the run
   off, so `box` sends the worktree as it is now. That covers uncommitted and untracked files, as a
   sync does: the snapshot is the git bundle `box run` already makes and pushes, with the commit at
-  `refs/agent-box/<ref>`. It goes to `boxd`, which keeps it in
+  `refs/agent-box/<ref>`, less the commits the host already has ([box.md](box.md), #723). It goes to `boxd`, which keeps it in
   `/var/lib/agent-box/queue/<job>.bundle` until the job starts, and the job checks it out the way a
   run does. A tar was the first plan. The bundle was picked when it was built (2026-11-24), because
   it reuses `box run`'s snapshot and checkout unchanged. The bundle is deleted when the job starts or
@@ -44,8 +44,25 @@ to sit and wait. So it can hand the run to a queue and keep working.
   overflow host that is shutting down after idling refuses too (409 `draining`, docs/overflow.md).
 - **Order: first in, first out, with one rule for fairness.** When a job can start, the next one is
   the oldest job from the session with the fewest jobs running. One agent's burst of ten can't hold
-  back everyone else. Size matters only in that a job starts when its size fits: a small job can
-  start ahead of a waiting large one if the large one doesn't fit yet.
+  back everyone else. A job starts when its size fits, so a small job can start ahead of a waiting
+  large one that doesn't fit yet, until the large one has waited 15 minutes.
+- **After 15 minutes a job gets the next room** (`dash.QueueHold`, #631). Until it starts, no job
+  behind it gets a new box, however small, and neither does a run that skips the queue. Before this
+  rule small jobs could take each bit of room as it came free: on 2026-12-22 a GPU job waited 89
+  minutes while 35 later runs started.
+  - Only the first such job in line holds the room. The next one holds it once that one starts.
+  - A job moved to the front of the line still goes ahead of it.
+  - A job whose box is already there (the repo's own box) takes no new room, so it still starts.
+  - A job that more room wouldn't start doesn't hold any: every job in My PC, a GPU job while two
+    boxes have the GPU, or while one has it and this one is too big to fit beside it (two of the `gpu` size in Shared), a job in the 30 seconds after Incus refused its launch, and a job too big for
+    the mode's caps next to the boxes that don't end by themselves (services and held boxes).
+  - The cost is idle room until enough boxes end: when CPUs are what is short, up to 3 for a medium,
+    5 for a GPU job of the `gpu` size and 7 for a large.
+  - 15 minutes comes from the 206 queued jobs of 2026-12-03 to 12-22: 9 in 10 started within 16
+    minutes, so most never hold anything, and it is before the 20-minute nudge.
+  - `box` checks the `holding` job in `/api/state` before a run that needs a new box or a kept
+    throwaway, and sends the run to another host or the queue. Three kinds of run don't check: those
+    of a `box` from before this, those with no host registry, and `--box` without `--host`.
 - **The nudge.** A job that has waited 20 minutes gets one push: "still queued (why); run it locally
   and box_cancel <job> if you can't wait". The agent decides. Jobs queued over 24 hours are dropped,
   with a push saying so, except one whose cut-short start may have run it (below).
@@ -89,8 +106,8 @@ laptop and agent reaches.
   if the box was made before the start. An older `boxd` also left that time on a job whose launch
   Incus refused for room. If that job has no box when `boxd` is upgraded, it is reported `lost`
   though it never ran.
-- **Scheduling.** Each poll (3s), `boxd` works out what each job waits for: My PC, the GPU,
-  or room for its size. A job on the repo's existing box needs no room, running or stopped (`boxd`
+- **Scheduling.** Each poll (3s), `boxd` works out what each job waits for: My PC, the GPU
+  (`gpu-busy`, only while two boxes have it), or room for its size (`full`, for a GPU job too). A job on the repo's existing box needs no room, running or stopped (`boxd`
   starts a stopped one). `boxd` starts at most one job at a time; the caps are read again on the
   next poll.
 - **Starting.** `boxd` starts a queued job by doing what `box run` does. It launches the box if
@@ -107,22 +124,19 @@ laptop and agent reaches.
   - once it runs, the key's time is its real start, which `boxd` writes into the `.meta` as
     `startedAt`, next to `queuedAt`;
   - so the page gets `job-gone` for the waiting key, then `job` for the running one.
-- **Throwaways.** A queued job's end may go unread (a push, or a CLI follower that was
-  interrupted), so once that job ends and nothing else runs
-  there, `boxd` gives a throwaway it launched 30 minutes to live, as `box run` does since #23, so
-  `box pull` and the full log still work; the reaper deletes it then. A `box run` throwaway whose
-  end nobody read (#53) gets the same 30 minutes, and its room can be taken like any kept one: its
-  exit code and tail are in boxd's history, which `box job` gives once the box is gone (#90). A queued job that needs the room of kept throwaways (its own, or `box run`'s) gets
-  it once their job ended 3 minutes ago or more (`jobrun.PullGrace`, so its agent can pull, #309): boxd deletes them first, soonest to expire first, as `box`'s claimGPU deletes an idle GPU
-  throwaway. Otherwise back-to-back queued jobs would wait 30 minutes each. After them come repo
-  boxes idle since their last job (one ended in boxd's history, none running or being started, the
-  idle expiry, no hold), the longest idle first, as `box`'s launch takes them (#187): a repo box is
-  a cache, and losing it costs that repo's next run a fresh checkout and a cold build cache. boxd
-  takes the fewest spare boxes that make room, or none. Before each delete attempt, boxd checks
-  that the selected box still has the same UID, is idle, and has no hold. Each deletion is a
-  history control `evict` (target the box, by the queued job), and `GET /api/queue/{job}` gives an
-  ended job whose box went that way `evicted`: the queued job's name. `box pull` and `box job` then
-  say the box was deleted for that job's room, instead of Incus's "Instance not found" (#143).
+- **Throwaways and eviction.**
+  - Once a queued job finishes and nothing else runs on its throwaway, `boxd` sets a 30-minute
+    expiry so `box pull` and full logs remain accessible (the same applies to unread `box run`
+    throwaways, #53; exit code and tail stay in `boxd`'s history once deleted, #90).
+  - When a queued job needs room, `boxd` evicts kept throwaways first (soonest-expiring first) once
+    their files are saved or their job was cancelled (`jobrun.FilesSaved`), or 3 minutes after job end (`jobrun.PullGrace`, #309).
+  - Next come idle repo boxes (longest-idle first, #187), skipping any box with an active/starting
+    job or manual hold. `boxd` evicts only the fewest boxes needed (or none), verifies UID, idle
+    state, and hold before each delete, and pauses idle cooling during eviction so a stop never
+    blocks the delete (#644).
+  - Each eviction is recorded as a history control (`evict`), and `GET /api/queue/{job}` sets
+    `evicted` to the winning job's name so `box pull` and `box job` explain why the box is gone
+    instead of showing Incus's "Instance not found" (#143).
 - `boxd` has no T3 access, so it doesn't push. The laptop's `box watch <job>` process (from the push
   design) follows the job while it is queued too, and sends the turn when it ends, or the nudge at 20
   minutes.
@@ -140,22 +154,17 @@ The types are in `internal/dash` (`QueueRequest`, `QueueReply`). Every POST need
   is so `box watch` can follow it through its start.
 - **`POST /api/queue/{job}/cancel`** (204) and **`/front`** (200, the `Job`): controls. Both get 409
   `not-running` once the job has started, and cancel also while a cut-short start may have run it.
-- Queued jobs appear in `/api/state` as `Job.state: queued` with `queuedAt`, `position` and `why`
-  (one of the refusal causes).
+- Queued jobs appear in `/api/state` as `Job.state: queued` with `queuedAt`, `position`, `why`
+  (one of the refusal causes) and, on the one that gets the next room, `holding: true`.
 - `/api/history` buckets carry `queued: {jobs, started, medianWaitSeconds, p90WaitSeconds}`: the
   jobs queued in the bucket (cancelled and dropped ones too), and the queued jobs that started in it
   with their waits' median (p50) and 90th percentile (p90).
 
-## Order of work
+## Implementation layout
 
-It is built after the push design and `boxd`'s read side, both of which it depends on.
-1. `boxd`: the queue store, the scheduler, the starter and the API.
-2. `box`: queue on no room or pause, the snapshot upload, `box watch` following queued jobs, the
-   nudge, and `queue: false`. Built in `cmd/box/queue.go`. At first only `box_run` queued, since
-   only it could push; the CLI's `box run` queues since #93, following its own job.
-3. The page: the Queue section and its controls. Overview and Jobs show the line in order, with
-   each job's place, reason, agent, size, wait and why; a job past `QueueNudge` is marked "nudged".
-   **Move to front** and **Cancel** (which asks first) are on each one, and a waiting job's own page
-   says where it is in line. The `full` and `mypc` fixtures hold queued jobs, and the devserver
-   plays the queue. History counts queued jobs beside the runs turned away, with their waits at p50
-   and p90.
+1. **`boxd`:** queue store, scheduler, starter, and HTTP API.
+2. **`box` (`cmd/box/queue.go`):** queueing on no room or pause, snapshot upload, `box watch`
+   following queued jobs, 20-minute nudge, `--no-queue`/`queue: false`, and CLI `box run` queueing (#93).
+3. **Dashboard:** Queue section on Overview and Jobs with position, reason, agent, size, wait,
+   "nudged" badge, **Move to front**, and **Cancel**; waiting job detail page; `full`/`mypc`
+   fixtures; and History queue counts with p50/p90 waits.

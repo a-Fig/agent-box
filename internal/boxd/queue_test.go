@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -77,9 +78,15 @@ func (r *queueRig) enqueue(req dash.QueueRequest, bundle string) (int, dash.Queu
 	return resp.StatusCode, rep, eb
 }
 
-// settle polls until no start is in flight.
+// poll polls once, then waits until no start is in flight.
 func (r *queueRig) poll() {
 	r.w.Poll(context.Background())
+	r.settled()
+}
+
+// settled waits until no start is in flight.
+func (r *queueRig) settled() {
+	r.t.Helper()
 	for i := 0; i < 200; i++ {
 		r.w.mu.Lock()
 		busy := r.w.starting != ""
@@ -478,6 +485,85 @@ func testQueueDeletesKeptThrowawayForRoom(t *testing.T, short, scenario string) 
 	}
 }
 
+// pollDuringStart runs poll once the start script has been sent, while the start is still open.
+type pollDuringStart struct {
+	Incus
+	poll func(box string)
+}
+
+func (p *pollDuringStart) CLI(ctx context.Context, stdin string, args ...string) ([]byte, error) {
+	out, err := p.Incus.CLI(ctx, stdin, args...)
+	if poll := p.poll; args[0] == "exec" && poll != nil {
+		p.poll = nil
+		poll(args[1])
+	}
+	return out, err
+}
+
+// A poll that sees a queued job before its start returns must not leave its box busy for good: the
+// box is spare once the job ends, like any other (#600).
+func TestQueueTakesABoxWhoseJobWasSeenMidStart(t *testing.T) {
+	t.Run("running", func(t *testing.T) { testQueueTakesABoxSeenMidStart(t, "running", 0) })
+	// Once recorded as ended, the job is known only by the time it was queued, before its box.
+	t.Run("ended after a long wait", func(t *testing.T) {
+		testQueueTakesABoxSeenMidStart(t, "done", dash.JobBoxGrace+time.Minute)
+	})
+}
+
+func testQueueTakesABoxSeenMidStart(t *testing.T, state string, wait time.Duration) {
+	r := newQueueRig(t, map[string]string{"user.agent-box.mode": "full", "limits.memory": "1GiB", "limits.instances": "1"})
+	_, first, _ := r.enqueue(small("job", "quiet-otter"), "B")
+	r.poll()
+	r.c.add(wait + noRoomBackoff)
+	r.f.set(func() { r.f.cfg["limits.memory"] = "24GiB" })
+	seen := false
+	r.w.Incus = &pollDuringStart{Incus: r.f, poll: func(box string) {
+		meta := strings.TrimSuffix(string(queueMeta("quiet-otter")), "}") + `,"queuedAt":"` + t0.Format(time.RFC3339) +
+			`","startedAt":"` + r.c.now().Format(time.RFC3339) + `"}`
+		r.f.set(func() {
+			r.f.ins[0].CreatedAt = r.c.now()
+			r.f.ins[0].Config[jobrun.ThrowawayKey] = "true"
+			j := fakeJob{name: first.Job, state: state, log: "x", meta: meta}
+			if state == "done" {
+				j.exit, j.endedAt = "0", r.c.now().Unix()
+			}
+			r.f.jobs[box] = []fakeJob{j}
+		})
+		r.w.Poll(context.Background())
+		r.w.mu.Lock()
+		_, seen = r.w.jobByID(box, strings.TrimPrefix(first.Job, box+"."))
+		r.w.mu.Unlock()
+	}}
+	r.poll()
+	if !seen {
+		t.Fatal("the poll during the start didn't see the job")
+	}
+	box, _, _ := strings.Cut(first.Job, ".")
+
+	r.c.add(3 * time.Second)
+	r.f.set(func() {
+		j := &r.f.jobs[box][0]
+		j.state, j.exit, j.endedAt = "done", "0", r.c.now().Unix()
+	})
+	r.poll()
+	if _, rep, _ := r.enqueue(small("job", "calm-heron"), "B"); rep.Why != dash.RefusedFull {
+		t.Fatalf("second job: %+v", rep)
+	}
+	r.f.set(func() {
+		cfg := maps.Clone(r.f.ins[0].Config)
+		cfg[jobrun.ExpiresKey] = r.c.now().Add(20 * time.Minute).Format(time.RFC3339) // past PullGrace
+		r.f.ins[0].Config = cfg
+	})
+	r.c.add(3 * time.Second)
+	r.poll()
+	if q := r.w.Queued(); len(q) != 0 {
+		t.Fatalf("%s's job ended, but the next one still waits: %+v", box, q)
+	}
+	if _, ok := r.f.instance(box); ok {
+		t.Fatalf("%s is still there", box)
+	}
+}
+
 // idleRepoRig has two repo boxes whose jobs ended: murmur idle, and widget
 // with another job still running. Both have the idle expiry (#187).
 func idleRepoRig(t *testing.T, cfg map[string]string) *queueRig {
@@ -577,6 +663,30 @@ func TestQueueDeletesIdleRepoBoxForRoom(t *testing.T) {
 	}
 }
 
+// A repo box is idle as soon as its job ends, while boxd still copies the job's log and files off
+// it: the delete waits for the copy, as a throwaway's does, or box pull finds nothing.
+func TestQueueDeletesIdleRepoBoxAfterItsCopy(t *testing.T) {
+	r := idleRepoRig(t, map[string]string{"user.agent-box.mode": "full", "limits.memory": "24GiB", "limits.instances": "2"})
+	r.w.Logs = &LogKeeper{Dir: t.TempDir(), Now: r.c.now}
+	copied := r.w.Logs.begin("murmur")
+	if code, rep, _ := r.enqueue(small("job", "quiet-otter"), "B"); code != 201 {
+		t.Fatalf("enqueue: %d %+v", code, rep)
+	}
+	r.c.add(3 * time.Second)
+	r.w.Poll(context.Background())
+	time.Sleep(50 * time.Millisecond)
+	var cli []string
+	r.f.set(func() { cli = slices.Clone(r.f.cli) })
+	if len(cli) != 0 {
+		t.Fatalf("deleted the box during the copy: %v", cli)
+	}
+	copied()
+	r.settled()
+	if len(r.f.cli) < 2 || r.f.cli[0] != "delete murmur --force" || !strings.HasPrefix(r.f.cli[1], "launch agent-base job-") {
+		t.Fatalf("cli: %v", r.f.cli)
+	}
+}
+
 // Recheck a repo box after the guest probe catches a hold or setup
 // reservation that arrived after it was selected for pressure eviction.
 func TestQueueRechecksIdleRepoBoxBeforeDelete(t *testing.T) {
@@ -633,6 +743,30 @@ func TestQueueKeepsReplacedRepoBox(t *testing.T) {
 	r.poll()
 	if len(r.f.cli) != 0 {
 		t.Fatalf("deleted the replacement box: %v", r.f.cli)
+	}
+}
+
+// A cloud session's machine runs no jobs, so only its idle-stop mark says a queued job may have its
+// room (#675).
+func TestQueueTakesAStoppedSessionMachine(t *testing.T) {
+	for _, mark := range []string{"", jobrun.ThrowawayStopped} {
+		r := idleRepoRig(t, map[string]string{"user.agent-box.mode": "full", "limits.memory": "24GiB", "limits.instances": "2"})
+		r.f.set(func() {
+			in := inst("s-murmur-123456", "Stopped", "small", r.c.now())
+			in.Config["user.expires"] = r.c.now().Add(time.Hour).Format(time.RFC3339)
+			in.Config[jobrun.ThrowawayStopKey] = mark
+			r.f.ins[0] = in
+		})
+		r.c.add(3 * time.Second)
+		r.poll()
+		if code, rep, _ := r.enqueue(small("job", "quiet-otter"), "B"); code != 201 {
+			t.Fatalf("enqueue: %d %+v", code, rep)
+		}
+		r.c.add(3 * time.Second)
+		r.poll()
+		if took := len(r.f.cli) > 0 && r.f.cli[0] == "delete s-murmur-123456"; took != (mark != "") {
+			t.Fatalf("mark %q: cli %v", mark, r.f.cli)
+		}
 	}
 }
 
@@ -1028,6 +1162,36 @@ func TestQueueCarriesUser(t *testing.T) {
 		if start == "" || strings.Contains(start, "setpriv --reuid=ubuntu") != user {
 			t.Errorf("user %v: start = %.300q", user, start)
 		}
+	}
+}
+
+// A queued job starts with its repo's shared history, which its bundle may lean on, also after a
+// boxd restart (#723).
+func TestQueueCarriesHistoryKey(t *testing.T) {
+	r := newQueueRig(t, map[string]string{"user.agent-box.mode": "full", "limits.memory": "24GiB", "limits.instances": "10"})
+	if !r.w.State().QueueHistory {
+		t.Fatal("state doesn't say this boxd carries a history key")
+	}
+	req := small("widget", "quiet-otter")
+	req.HistoryKey = "not a key"
+	if code, _, _ := r.enqueue(req, "BUNDLE"); code != 400 {
+		t.Errorf("a bad key: %d, want 400", code)
+	}
+	req.HistoryKey = strings.Repeat("ab", 32)
+	code, rep, eb := r.enqueue(req, "BUNDLE")
+	if code != 201 {
+		t.Fatalf("enqueue: %d %+v %+v", code, rep, eb)
+	}
+	q, err := OpenQueue(r.w.Queue.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := q.get(rep.Job); !ok || got.HistoryKey != req.HistoryKey {
+		t.Errorf("after reopening: %+v, %v", got, ok)
+	}
+	r.poll()
+	if cli := strings.Join(r.f.cli, "\n"); !strings.Contains(cli, jobrun.HistoryDir(req.HistoryKey)) {
+		t.Errorf("the start script doesn't name the shared history: %.600q", cli)
 	}
 }
 

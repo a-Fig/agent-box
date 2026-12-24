@@ -10,16 +10,16 @@
 # sized from nproc, RAM and free disk):
 #   TS_AUTHKEY        Tailscale auth key, with --tailscale. Read from the environment only; never
 #                     written to disk or logs. Without it Tailscale is installed but not joined.
-#   AGENTS_CPU_CAP    project cap on the sum of limits.cpu       (WSL 24; else 2 x nproc)
+#   AGENTS_CPU_CAP    project cap on the sum of limits.cpu       (WSL 32, then the tray's; else nproc)
 #   AGENTS_MEM_CAP    limits.memory, set once on a new project    (WSL 12GiB, then the tray's; else 3/4 of RAM)
 #   AGENTS_MAX_BOXES  project limits.instances                   (WSL 10; else RAM cap / 2GiB, at most 10)
-#   AGENTS_DISK_CAP   project limits.disk, all boxes + volumes   (WSL 210GiB; else 18GiB a box + 30GiB)
+#   AGENTS_DISK_CAP   project limits.disk, all boxes + volumes   (WSL 320GiB; else 18GiB a box + 30GiB)
 #   AGENTS_POOL_SIZE  btrfs pool size, on a fresh Incus only     (WSL 200GiB; else 80% of free disk, at most 200GiB)
 #   AGENTS_CACHE_SIZE the /cache volume all boxes share          (30GiB)
 # Flags:
 #   --tailscale       install Tailscale and join it with $TS_AUTHKEY, then the tailnet certificate
 #                     and boxd. A host already on a tailnet gets these steps without the flag.
-#   --remote NAME     the client's name for this host (default pc, which box uses without BOX_REMOTE)
+#   --remote NAME     the client's name for this host (default pc, which box uses without a hosts.json)
 #   --host ADDR       the address clients reach this host at (default its tailnet name, else its main IP)
 #   --overflow        an overflow host (docs/overflow.md): a machine someone also uses, whose
 #                     runtime is off until a run wakes it. boxd gets "role": "overflow", there is
@@ -28,6 +28,8 @@
 #   --client-only     only make the client's token and print how to connect; nothing else is
 #                     set up. An overflow host's token is made this way, when the client is
 #                     added: a token made at install dies when the distro shuts down
+#   --off             stop running boxes: stops them, Incus and the timers here, at boot too. The pool,
+#                     the project and the trusted clients stay, so a plain rerun turns it on again
 #   --build-base      build the `agent-base` image if it does not exist
 #   --rebuild-base    build it again even if it exists
 set -Eeuo pipefail
@@ -46,19 +48,21 @@ REMOTE=pc
 HOST_ADDR=
 NEW_CLIENT=0
 CLIENT_ONLY=0
+OFF=0
 OVERFLOW=0
 
 while [ $# -gt 0 ]; do
   case "$1" in
     --new-client) NEW_CLIENT=1 ;;
     --client-only) CLIENT_ONLY=1 ;;
+    --off) OFF=1 ;;
     --overflow) OVERFLOW=1 ;;
     --build-base) BUILD_BASE=1 ;;
     --rebuild-base) BUILD_BASE=1; REBUILD=1 ;;
     --tailscale) TAILSCALE=1 ;;
     --remote) [ $# -ge 2 ] || { echo "--remote needs a name" >&2; exit 2; }; REMOTE=$2; shift ;;
     --host) [ $# -ge 2 ] || { echo "--host needs an address" >&2; exit 2; }; HOST_ADDR=$2; shift ;;
-    -h|--help) sed -n '2,32p' "${BASH_SOURCE[0]}"; exit 0 ;;
+    -h|--help) sed -n '2,34p' "${BASH_SOURCE[0]}"; exit 0 ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
   shift
@@ -83,6 +87,28 @@ esac
 # lxcfs workaround, the PC's fixed caps and the tray.
 WSL=0
 if grep -qi microsoft /proc/sys/kernel/osrelease 2>/dev/null; then WSL=1; fi
+
+INCUS_UNITS="incus.socket incus.service incus-startup.service"
+if [ "$OFF" -eq 1 ]; then
+  [ "$WSL" -eq 0 ] || die "--off is for a Linux host. A Windows one is turned off with the tray (My PC) or the waker."
+  step "Stopping the boxes"
+  # Incus stops as a whole, so nobody else's containers may be running in it.
+  others=$(incus list --all-projects --format csv --columns en status=running 2>/dev/null | awk -F, -v p="$PROJECT" '$1 != p { print $2 }' | paste -sd ' ' || true)
+  [ -z "$others" ] || die "Incus on this machine also runs $others, which would stop too. Stop those first if that is all right."
+  # The reaper first, or it works against this.
+  for u in agent-box-reaper.timer agent-box-boxd.service agent-box-update.timer agent-box-https-cert.timer agent-box-docker-forward.service; do
+    systemctl disable --now "$u" >/dev/null 2>&1 || true
+  done
+  for b in $(incus list --project "$PROJECT" --format csv --columns n status=running 2>/dev/null || true); do
+    incus stop "$b" --project "$PROJECT" --timeout 20 >/dev/null 2>&1 || incus stop "$b" --project "$PROJECT" --force
+  done
+  step "Stopping Incus"
+  # shellcheck disable=SC2086
+  systemctl disable --now $INCUS_UNITS >/dev/null 2>&1 || true
+  ! systemctl is-active --quiet incus.service || die "Incus is still running (systemctl status incus)"
+  note "off, at boot too. The boxes' disk and the connected machines are kept"
+  exit 0
+fi
 
 # Incus 7.x (Zabbly stable) documents Linux 6.12 as its minimum: 7.0 raised it from 5.15 and
 # dropped cgroup v1, and containers fail to start on older kernels (no core scheduling). So the
@@ -113,6 +139,12 @@ check_pool_and_bridge() {
   { printf '%s\n' "$net" | grep -qx 'managed: true' && printf '%s\n' "$net" | grep -qx 'type: bridge'; } \
     || die "network 'incusbr0' isn't a managed bridge, which boxes need."
 }
+# A host turned off with --off: Incus runs again first, so the checks and the pool's size are read
+# from it.
+if [ -e /etc/systemd/system/agent-box-reaper.timer ] && ! systemctl is-enabled --quiet incus.socket 2>/dev/null; then
+  # shellcheck disable=SC2086
+  systemctl enable --now $INCUS_UNITS >/dev/null 2>&1 || true
+fi
 # Before anything changes: an Incus that is already here is checked first. One with pools but
 # none named `default` is refused too: the preseed would rewrite its default profile and
 # core.https_address under whatever already runs there.
@@ -134,26 +166,25 @@ done
 
 # Caps. On WSL they stay the PC's (docs/DESIGN.md, Box sizes): the tray's memory budgets
 # (internal/mode/size.go) are fixed to them. Elsewhere there is no tray, so the mode stays Shared
-# and the caps follow the machine. A box counts against limits.cpu at its Full CPUs (medium: 4)
-# but runs on half that in Shared, so 2 x nproc lets boxes fill the CPUs. 3/4 of RAM leaves the
-# rest to the host. A small box is 2GiB and 18GiB of disk, and the cache volume 30GiB.
+# and the caps follow the machine. A box runs on its size's CPUs (medium: 4) in every mode, so
+# nproc lets boxes fill the CPUs. 3/4 of RAM leaves the rest to the host. A small box is 2GiB and 18GiB of disk, and the cache volume 30GiB.
 # An overflow host's WSL distro is on someone's own machine, with no tray: it is sized like a
 # server, from what WSL gives the distro. These caps are its ceiling: the waker lowers the CPU
 # and memory caps at each start to what the machine has free then (internal/wake/room.go). Inside
 # WSL, df shows the distro disk's nominal size, not the Windows drive's free space, so
 # install-pc.ps1 -Overflow measures the drive and passes AGENTS_POOL_SIZE.
 if [ "$WSL" -eq 1 ] && [ "$OVERFLOW" -eq 0 ]; then
-  d_cpu=24; d_mem=12GiB; d_boxes=10; d_disk=210GiB; d_pool=200GiB
+  d_cpu=32; d_mem=12GiB; d_boxes=10; d_disk=320GiB; d_pool=200GiB
 else
   mem_gib=$(awk '/^MemTotal:/ { printf "%d", $2 * 3 / 4 / 1048576 }' /proc/meminfo)
   [ "$mem_gib" -ge 2 ] || mem_gib=2
   d_boxes=$(( mem_gib / 2 )); [ "$d_boxes" -le 10 ] || d_boxes=10
-  d_cpu=$(( $(nproc) * 2 )); [ "$d_cpu" -ge 4 ] || d_cpu=4
+  d_cpu=$(nproc); [ "$d_cpu" -ge 4 ] || d_cpu=4
   d_mem=${mem_gib}GiB
   free_gib=$(df -BG --output=avail /var/lib | awk 'NR==2 { sub("G", ""); print int($1) }')
   pool_gib=$(( free_gib * 8 / 10 )); [ "$pool_gib" -le 200 ] || pool_gib=200
   d_pool=${pool_gib}GiB
-  # A pool that exists keeps its size, whatever is free or asked for now.
+  # A pool made here before keeps its size, whatever is free or asked for now.
   pool_now=$(incus storage get default size 2>/dev/null || true)
   [[ ! $pool_now =~ ^[0-9]+GiB$ ]] || AGENTS_POOL_SIZE=$pool_now
   # The disk cap never exceeds the pool, so a full pool is a clear quota refusal, not ENOSPC.
@@ -257,7 +288,7 @@ EOF
     ]}
 EOF
   elif [ "$REMOTE" != pc ]; then
-    printf '  box uses the remote named pc unless BOX_REMOTE=%s is set for it.\n' "$REMOTE"
+    printf '  Then list it in the client'"'"'s agent-box/hosts.json (docs/box.md says where that is):\n    {"hosts": [{"name": "%s", "remote": "%s"}]}\n  With other hosts there, add this one beside them.\n' "$REMOTE" "$REMOTE"
   fi
   if [ "$WSL" -eq 1 ] && [ "$OVERFLOW" -eq 0 ]; then
     echo
@@ -281,6 +312,12 @@ export DEBIAN_FRONTEND=noninteractive
 step "Checking systemd"
 state=$(systemctl is-system-running 2>/dev/null || true)
 case "$state" in
+  initializing|starting)
+    note "the machine is still booting: waiting for that, at most 2 minutes"
+    timeout 120 systemctl is-system-running --wait >/dev/null 2>&1 || true
+    state=$(systemctl is-system-running 2>/dev/null || true) ;;
+esac
+case "$state" in
   running|degraded) note "systemd is $state" ;;
   *)
     [ "$WSL" -eq 1 ] && die "systemd is '$state'. Is systemd=true in /etc/wsl.conf and has the distro been restarted (wsl --terminate agents)?"
@@ -291,7 +328,7 @@ esac
 step "Installing prerequisites (curl, gnupg, ca-certificates, btrfs-progs, python3)"
 apt-get update -qq
 # python3 reads Tailscale's and Incus's JSON (here and in https-cert.sh); minimal Debian lacks it.
-apt-get install -y -qq -o DPkg::Lock::Timeout=300 curl gnupg ca-certificates btrfs-progs python3
+apt-get install -y -qq curl gnupg ca-certificates btrfs-progs python3
 
 # ---------------------------------------------------------------- Incus
 step "Adding the Zabbly Incus stable repository"
@@ -315,7 +352,7 @@ note "repo written, key fingerprint verified"
 
 step "Installing incus and incus-ui-canonical"
 apt-get update -qq
-apt-get install -y -qq -o DPkg::Lock::Timeout=300 incus incus-ui-canonical
+apt-get install -y -qq incus incus-ui-canonical
 systemctl enable --now incus.service incus.socket >/dev/null 2>&1 || systemctl enable --now incus
 incus version
 
@@ -412,20 +449,22 @@ else
     -c user.agent-box.mode=shared
   note "created (own profiles; images shared with the default project)"
 fi
-# The mode: the tray writes it on the PC; with no tray it is Shared for good, and box launches
-# each box with Shared's CPUs (internal/jobrun/launch.go). Written only when missing, so the
+# The mode: the tray writes it on the PC; with no tray it is Shared for good. Box sizes are the
+# same in every mode (internal/mode/size.go). Written only when missing, so the
 # tray's value stands.
 if [ -z "$(incus project get "$PROJECT" user.agent-box.mode)" ]; then
   incus project set "$PROJECT" user.agent-box.mode=shared
 fi
 note "mode: $(incus project get "$PROJECT" user.agent-box.mode) (with no tray it stays Shared)"
 # Allocation caps (docs/DESIGN.md, Box sizes). Box sizes (internal/mode/size.go) set each box's
-# memory and root disk at launch and its limits.cpu per mode. limits.memory is set only on a new
-# project: on the PC the tray owns it from then on (24GiB in Full, 12GiB otherwise, never below
+# CPUs, memory and root disk at launch, the same in every mode. limits.memory is set only on a new
+# project: on the PC the tray owns it from then on (32GiB in Full, 12GiB otherwise, never below
 # what boxes already hold), and setting it again could fail (Incus won't lower it below what is
-# in use) or fight the tray. On the PC, 24GiB fits 12 small boxes, so 10 instances is the binding
-# cap; 10 small root disks and the 30GiB cache allocate 210GiB, the disk cap.
+# in use) or fight the tray. On the PC, 32GiB fits 16 small boxes, so 10 instances is the binding
+# cap; the disk cap, 320GiB, holds any mix of sizes the other caps allow.
 incus project set "$PROJECT" limits.instances="$MAX_BOXES"
+# On the PC the tray also sets limits.cpu by mode (32 in Full, 12 otherwise, never below what boxes
+# hold), so the 32 set here lasts until its next tick.
 incus project set "$PROJECT" limits.cpu="$CPU_CAP"
 # A failed read prints nothing too; only a read that worked and came back empty means unset.
 MEM_NOW=$(incus project get "$PROJECT" limits.memory) || die "could not read limits.memory of project $PROJECT"
@@ -531,7 +570,7 @@ if [ "$BASE_LEGACY" -eq 1 ] && [ -n "$profile_ud" ]; then
   fi
 else
   incus profile edit default --project "$PROJECT" < "$HERE/default-profile.yaml"
-  note "applied default-profile.yaml (medium-size defaults: limits.cpu=2, limits.memory=4GiB, 30GiB root; nesting, /cache)"
+  note "applied default-profile.yaml (medium-size defaults: limits.cpu=4, limits.memory=4GiB, 30GiB root; nesting, /cache)"
 fi
 
 # ---------------------------------------------------------------- Tailscale
@@ -546,7 +585,7 @@ else
     curl -fsSL "https://pkgs.tailscale.com/stable/${ID}/${VERSION_CODENAME}.tailscale-keyring.list" \
       -o /etc/apt/sources.list.d/tailscale.list
     apt-get update -qq
-    apt-get install -y -qq -o DPkg::Lock::Timeout=300 tailscale
+    apt-get install -y -qq tailscale
     note "installed"
   else
     note "already installed"
@@ -628,8 +667,7 @@ if [ "$BUILD_BASE" -eq 1 ]; then
     note "waiting for cloud-init (installs Go, Node, JDK, ...); this takes a few minutes"
     until incus exec "$builder" --project "$PROJECT" -- true >/dev/null 2>&1; do sleep 2; done
     incus exec "$builder" --project "$PROJECT" -- cloud-init status --wait --long \
-      || { incus exec "$builder" --project "$PROJECT" -- tail -n 15 /var/log/agent-box-provision.log || true
-           die "the image build failed in $builder (cloud-init); its whole log, as root: incus exec $builder --project $PROJECT -- cat /var/log/agent-box-provision.log"; }
+      || die "cloud-init failed in $builder; see: incus exec $builder --project $PROJECT -- cat /var/log/agent-box-provision.log"
     # A box is thrown away, so nothing in it updates itself or runs idle housekeeping: apt's
     # timers and unattended-upgrades hold the dpkg lock and change packages mid-job. Masked, not
     # just disabled, so no package postinst turns them back on. Kept: networkd, resolved, journald,
@@ -759,8 +797,7 @@ print(u.get("LoginName", "") if not d["Self"].get("Tags") else "")' 2>/dev/null 
       if [ -n "$owner" ]; then owners="[\"$owner\"]"; else owners="[]"; fi
       role=""
       # Its own id and name on the page and in the fleet: boxd's default is the PC's.
-      [ "$REMOTE" = pc ] || role=", \"machineId\": \"$REMOTE\", \"machineName\": \"$REMOTE\""
-      [ "$OVERFLOW" -eq 0 ] || role="$role, \"role\": \"overflow\""
+      [ "$OVERFLOW" -eq 0 ] || role=", \"role\": \"overflow\", \"machineId\": \"$REMOTE\", \"machineName\": \"$REMOTE\""
       printf '{"owners": %s, "listen": "127.0.0.1:7766"%s}\n' "$owners" "$role" > /etc/agent-box/boxd.json
       chmod 0644 /etc/agent-box/boxd.json
       [ -n "$owner" ] || note "WARNING: no tailnet login found; add owners to /etc/agent-box/boxd.json by hand"

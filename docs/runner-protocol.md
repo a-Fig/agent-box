@@ -11,7 +11,7 @@ _Status: frozen v1 contract (2026-11-27), tracking #276, #277, #278, and #280._
 - **Protocol version:** `1` (reported by `GET /v1/probe`).
 - **Timestamps:** RFC 3339 UTC (`Z` suffix), matching [`internal/dash/types.go`](../internal/dash/types.go). Nullable timestamps are `null` in JSON when unset.
 - **Job IDs:** Bare IDs of the form `<repo>.<ref>` accepted by `validJob` (`^[a-z][a-z0-9-]*\.[0-9]{8}-[0-9]{6}-[0-9a-f]+$`, [`cmd/box/box.go`](../cmd/box/box.go#L1515)), where `<repo>` satisfies `validBox` (`^[a-z][a-z0-9-]{0,62}$`) and `<ref>` is `YYYYMMDD-HHMMSS-<hex>`. The client chooses `id` before submission so retries are idempotent; fleet qualification (`h1-<tag>~<bare>`, [`cmd/box/job_identity.go`](../cmd/box/job_identity.go)) stays client-side and is never sent on the wire.
-- **Sizes:** `small`, `medium`, `large`, `gpu` from [`internal/mode/size.go`](../internal/mode/size.go).
+- **Sizes:** `mini`, `small`, `medium`, `large`, `gpu` from [`internal/mode/size.go`](../internal/mode/size.go).
 
 ## Authentication
 
@@ -49,7 +49,7 @@ Non-2xx JSON responses use a uniform error envelope:
 | `409` | `busy` | Runner at `maxConcurrent`; fleet turn-away to next host | [`error-busy.json`](protocol/runner-v1/error-busy.json) |
 | `409` | `gone` | Sandbox no longer kept (`keepSec` expired or `function` mode); `pull` unavailable | [`error-gone.json`](protocol/runner-v1/error-gone.json) |
 | `423` | `paused` | Runner paused (`POST /v1/pause`); fleet turn-away to next host | [`error-paused.json`](protocol/runner-v1/error-paused.json) |
-| `5xx` / network | — | Unconfirmed submission error; **do not** retry on another host | — |
+| `408` / `5xx` / network | — | On a submission: `408` and `5xx` make `box` look the job up; not found, or a network error, is an unconfirmed submission: **do not** retry on another host. While following a job: `408` and `5xx` are retried for up to 2 minutes, or 10 seconds for the last log read once the job has ended | — |
 
 ## Endpoints
 
@@ -59,7 +59,7 @@ Reports runner availability, supported sizes, concurrency, pause state, timeout 
 
 - **Response:** `200 OK`, [`probe.json`](protocol/runner-v1/probe.json)
   - `protocol` (`int`): `1`
-  - `sizes` (`[]string`): supported sizes (subset of `small`, `medium`, `large`, `gpu`)
+  - `sizes` (`[]string`): supported sizes (subset of `mini`, `small`, `medium`, `large`, `gpu`)
   - `running` (`int`): active jobs count
   - `maxConcurrent` (`int`): configured concurrency ceiling
   - `paused` (`bool`): whether new submissions are turned away (`423 paused`)
@@ -83,9 +83,10 @@ Submits a job for execution. Uses `multipart/form-data` with two parts:
    - `cmd` (`[]string`): command argv (one string runs via shell, matching `box run`)
    - `env` (`map[string]string`): environment variables
    - `timeoutSec` (`int`): run timeout in seconds; `0` selects the runner's `maxTimeoutSec`
-   - `size` (`string`): one of `small`, `medium`, `large`, `gpu`
+   - `size` (`string`): one of `mini`, `small`, `medium`, `large`, `gpu`. A GPU run is always `gpu`, whatever size it asked for (#748)
    - `reason` (`string`): agent's reason for running remotely
    - `source` (`dash.SourceRevision`): exact JSON fields `commit`, `dirty`, `snapshotCommit` from [`internal/dash/types.go`](../internal/dash/types.go#L217-L221)
+   - `reportCmd` (`string,omitempty`): bash that the runner runs in the checkout once the command ends or times out, for at most 10 seconds; what it prints comes back as the job's `report`. `box` sends the script that cuts the job's test reports down for the [failure digest](DESIGN.md#failure-digest), its output packed with gzip and base64 (#719). In sandbox mode without `keepSec`, the sandbox can end with the job's timeout before this runs, and then there is no `report`. A runner from before this ignores it, and its jobs have no digest
 2. `bundle` (`application/octet-stream`): `git bundle` bytes containing the worktree snapshot at `refs/agent-box/<ref>`.
 
 - **Responses:**
@@ -93,7 +94,7 @@ Submits a job for execution. Uses `multipart/form-data` with two parts:
   - `200 OK`: duplicate `id` (idempotent retry); returns the existing Job object (`{"id", "state", ...}`).
   - `402 budget` / `409 busy` / `423 paused`: fleet turns away to the next configured host (and exits `75` if all hosts turn away).
   - `400 invalid` / `400 timeout_cap`: client error; `box` exits with code `2` without falling back.
-  - Network error or `5xx`: `box` returns an unconfirmed-submission error and **does not** retry on another host, because the job may already be queued or running on the first runner. Same-runner retries with the identical `id` are safe via `200 OK` deduplication.
+  - Network error, `408` or `5xx`: the job may already be queued or running on this runner, so `box` **does not** retry on another host. After `408` or `5xx` it asks `GET /v1/jobs/{id}` and follows the job if it is there and not `lost`; otherwise it returns an unconfirmed-submission error. A proxy in front of the runner can answer these too, with no error envelope (seen on Modal, 2026-12-22, #635). Same-runner retries with the identical `id` are safe via `200 OK` deduplication.
 
 ### `GET /v1/jobs?limit=20`
 
@@ -116,6 +117,7 @@ Fetches a single job, with optional long-polling.
   - `endedAt` (`string | null`): RFC 3339 UTC timestamp
   - `logBytes` (`int64`): total log bytes written so far
   - `tail` (`string`): trailing log excerpt (`dash.TailBytes` = 2 KiB)
+  - `report` (`string,omitempty`): the first 64 KiB of what `reportCmd` printed; not in the job list
   - `mode` (`string`): `function | sandbox`
   - `cost` (`object`): `{"usd": number, "cpuSec": number, "gpuSec": number}`
   - `budget` (`object`): current monthly budget snapshot (same schema as `/v1/probe`)

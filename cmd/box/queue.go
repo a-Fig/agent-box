@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/a-Fig/agent-box/internal/dash"
+	"github.com/a-Fig/agent-box/internal/jobrun"
 	"github.com/a-Fig/agent-box/internal/mode"
 )
 
@@ -62,6 +63,25 @@ func (a *App) boxdRequest(ctx context.Context, method, url, contentType string, 
 	defer resp.Body.Close()
 	b, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	return resp.StatusCode, b, err
+}
+
+// boxdStream is a GET from boxd whose body the caller reads and closes, for one too large for
+// boxdDo.
+func (a *App) boxdStream(ctx context.Context, path string) (*http.Response, error) {
+	address := a.boxdURL(ctx, path)
+	if address == "" {
+		return nil, errors.New("no address for boxd (incus remote " + a.Remote + ")")
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set(dash.ControlHeader, "1")
+	do := a.HTTP
+	if do == nil {
+		do = http.DefaultClient.Do
+	}
+	return do(req)
 }
 
 // boxdError is boxd's message in an error body, or the status.
@@ -143,7 +163,7 @@ func (a *App) enqueue(ctx context.Context, q queueRun) (r JobResult, msg string,
 		timeout = 1
 	}
 	req := dash.QueueRequest{Box: q.box, New: q.new, Size: q.o.Size, GPU: q.sz.GPU, Checkout: q.rp.Name, Ref: ref,
-		Command: q.o.Cmd, Env: q.o.Env, Timeout: timeout, Meta: meta, User: q.o.User}
+		Command: q.o.Cmd, Env: q.o.Env, Timeout: timeout, Meta: meta, User: q.o.User, Keep: q.o.Keep}
 	if !q.new && q.o.Box == "" {
 		req.CheckOrigin = true
 		req.OriginKey = q.rp.OriginKey
@@ -151,10 +171,11 @@ func (a *App) enqueue(ctx context.Context, q queueRun) (r JobResult, msg string,
 			req.OriginKey = repoOriginKey(q.rp.Top, q.info.Repo)
 		}
 	}
-	if q.new && req.Size == "" {
+	if q.sz.GPU || q.new && req.Size == "" { // the request says GPU apart from the size
 		req.Size = q.sz.Name
 	}
-	f, err := os.Open(snap.bundle)
+	req.HistoryKey = q.rp.OriginKey
+	f, err := os.Open(a.queueBundle(ctx, q, snap))
 	if err != nil {
 		return r, err.Error(), queueInvalid
 	}
@@ -215,6 +236,31 @@ func (a *App) enqueue(ctx context.Context, q queueRun) (r JobResult, msg string,
 	detail := a.capacityHint(ctx, q.sz, q.o.Box, q.limits)
 	a.printCapacity(detail)
 	return JobResult{Job: pubID.ID, Box: box, Host: hostName, State: stateQueued, Code: exitPaused, Position: rep.Position, Why: rep.Why, Capacity: detail, Source: snap.source, throwaway: q.new, fleetHost: q.host}, "", 0
+}
+
+// queueBundle is the bundle to queue: without the commits in the shared history, when boxd carries
+// a HistoryKey and a box is running to look there, as one usually is while a run waits for room
+// (#723); else the full one.
+func (a *App) queueBundle(ctx context.Context, q queueRun, snap worktreeSnapshot) string {
+	if st, err := os.Stat(snap.bundle); q.rp.OriginKey == "" || err != nil || st.Size() < jobrun.HistoryMin {
+		return snap.bundle
+	}
+	ctx, cancel := context.WithTimeout(ctx, queueTimeout)
+	defer cancel()
+	dashboardURL := ""
+	if q.host != nil {
+		dashboardURL = q.host.DashboardURL
+	}
+	if st, ok := a.readFleetBoxdState(ctx, dashboardURL); !ok || !st.QueueHistory {
+		return snap.bundle
+	}
+	insts, _ := a.list(ctx)
+	for _, in := range insts {
+		if in.Status == "Running" {
+			return a.smallerBundle(ctx, in.Name, snap, jobrun.HistoryDir(q.rp.OriginKey))
+		}
+	}
+	return snap.bundle
 }
 
 // Boxd uses 400 for both request validation and failures
@@ -421,9 +467,7 @@ func (a *App) waitQueuedJob(ctx context.Context, rec jobRecord, id jobID, seen, 
 				queuedAt = *j.QueuedAt
 			}
 			if waited := a.Now().Sub(queuedAt); rec.Thread != "" && waited >= dash.QueueNudge {
-				if won, _ := a.claimBy(rec.Job, ".nudged", "watcher"); won {
-					a.send(ctx, rec.Thread, nudgeMessage(rec, waited, j.Why))
-				}
+				a.tellOnce(ctx, rec, ".nudged", nudgeMessage(rec, waited, j.Why))
 			}
 			a.sleep(ctx, backoff)
 			continue
@@ -432,7 +476,7 @@ func (a *App) waitQueuedJob(ctx context.Context, rec jobRecord, id jobID, seen, 
 		case j.State == dash.JobDone && j.Exit != nil:
 			// It ran and ended while nobody watched: boxd has the result, and
 			// its kept box may be gone already.
-			e := &jobEnd{Code: *j.Exit, Tail: lastLines(j.Tail, tailLines), Source: out.source}
+			e := &jobEnd{Code: *j.Exit, Tail: lastLines(j.Tail, tailLines), Source: out.source, Used: usedLine(j.Usage)}
 			if j.EndedAt != nil {
 				e.Took = int64(j.EndedAt.Sub(j.StartedAt) / time.Second)
 			}

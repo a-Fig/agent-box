@@ -50,6 +50,13 @@ func (a *App) runDispatch(ctx context.Context, o RunOpts, sz mode.Size) (JobResu
 			return JobResult{Code: 2}, errors.New("user runs need an Incus host (the PC or another box host); cloud hosts run commands as root")
 		}
 	}
+	if len(o.Keep) > 0 {
+		// A cloud host's jobs don't run jobrun's wrapper, so nothing would be kept (#258).
+		targets = slices.DeleteFunc(targets, func(h fleetHost) bool { return h.Kind != "" })
+		if len(targets) == 0 {
+			return JobResult{Code: 2}, errors.New("keep needs an Incus host (the PC or another box host)")
+		}
+	}
 	if o.Box != "" && len(targets) == 1 && targets[0].Kind != "" {
 		return JobResult{Code: 2}, errors.New("--box needs an Incus host")
 	}
@@ -114,6 +121,9 @@ func (a *App) runFleet(ctx context.Context, o RunOpts, sz mode.Size, targets []f
 		Queue:         o.Queue,
 		Wake:          o.Wake,
 		User:          o.User,
+	}
+	if o.Host == "" { // a pinned run goes nowhere else, so the runner's own refusal says it best
+		pickReq.Timeout = o.Timeout
 	}
 	if order != nil {
 		if list, ok := order(); ok {
@@ -243,7 +253,7 @@ func (a *App) runFleet(ctx context.Context, o RunOpts, sz mode.Size, targets []f
 			if !o.New && !sz.GPU && candidate.RepoBoxOtherOrigin {
 				hostApp.warn(fmt.Sprintf("box: %s belongs to another repo, so this run uses a throwaway %s box", box, sz.Name))
 			} else if !o.New && !sz.GPU && queueSizeMismatch(o, box, sz, *candidate) {
-				hostApp.warn(fmt.Sprintf("box: %s is %s, so this run uses a throwaway %s box", box, candidate.RepoBox.Size, sz.Name))
+				hostApp.warn(fmt.Sprintf("box: %s is %s, so this run uses a throwaway %s box", box, mode.SizeText(candidate.RepoBox.Size), sz.Name))
 			}
 			q = fleetQueueRun(o, prepared, box, sz, &selected, *candidate, pick.Why)
 		}

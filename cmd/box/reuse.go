@@ -104,7 +104,7 @@ func (a *App) claimIdleThrowaway(ctx context.Context, insts []instance, repoKey,
 	now := a.Now()
 	for _, in := range insts {
 		if !validBox.MatchString(in.Name) || in.Config[jobrun.ThrowawayRepoKey] != repoKey ||
-			mode.SizeOf(in.Config).Name != sz.Name || !(keptThrowawayConfig(in, now) || stoppedIdleThrowaway(in, now)) {
+			mode.SizeOf(in.Config).Label() != sz.Label() || !(keptThrowawayConfig(in, now) || stoppedIdleThrowaway(in, now)) {
 			continue
 		}
 		expires, _ := time.Parse(time.RFC3339, in.Config[expiresKey])

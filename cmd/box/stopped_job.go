@@ -9,7 +9,8 @@ import (
 )
 
 // stoppedEnd is box job's answer for a job whose box is stopped, where
-// attach can't follow it: boxd stops a box 3 minutes after its last job, a
+// attach can't follow it: boxd stops a throwaway once its job's files are
+// saved, and any other box 3 minutes after its last job, a
 // job that died without an exit file included (#384). Nothing runs in a
 // stopped box, so the job has ended, and the box's disk, which Incus reads
 // on a stopped box, holds its log and its .exit if it wrote one (#389).
@@ -47,13 +48,16 @@ func (a *App) stoppedEnd(ctx context.Context, id jobID, r JobResult, printed int
 	}
 	fmt.Fprintf(a.Err, "box: %s is stopped; job %s ended before it stopped, and this is its log\n", id.Box, id.ID)
 	io.WriteString(a.Out, log[min(printed, int64(len(log))):])
-	// boxd stops a box 3 minutes after its last job, so a watcher that reads
-	// the end later lands here: boxd's record says when it ended (#315).
+	// A watcher that reads the end after boxd stopped the box lands here:
+	// boxd's record says when it ended (#315), and has its digest and timing.
 	var took int64
 	if j, found, err := a.queuedJob(ctx, id.Bare); err == nil && found {
 		r.ended, took = boxdEnd(j, id.Bare, a.Now())
+		r.Digest, r.Timing = a.jobReport(ctx, j.Key)
+		r.Used = usedLine(j.Usage)
 	}
 	a.recordEnd(id.ID, jobEnd{Host: a.jobHostName, Code: code, Took: took, Tail: keepTail(log), Completion: completion, Source: r.Source,
+		Digest: r.Digest, Timing: r.Timing, Used: r.Used,
 		Locator: &jobLocator{Remote: a.Remote, Project: a.Project}})
 	r.State, r.Code = stateDone, code
 	return r, nil, true

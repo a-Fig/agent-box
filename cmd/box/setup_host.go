@@ -8,11 +8,12 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 )
 
-// Run jobs on Linux (#580): the guide checks the machine, says what will change, and runs the
+// Running jobs on Linux (#580): the guide checks the machine, says what will change, and runs the
 // provision/setup-host.sh that box carries, showing its steps. The script stays the one place that
 // knows how a host is built; it checks each step before it acts, so after a failure it goes on.
 
@@ -30,7 +31,15 @@ type hostFacts struct {
 	freeGB int // under /var/lib, where the boxes' disk goes
 	name   string
 	pool   bool // Incus has the boxes' disk, from a setup that was here before
-	ready  bool // a finished host setup is here
+	was    bool // it was a host before, and is one now or was turned off
+}
+
+// The timer that deletes expired boxes comes near the end of setup-host.sh, so a setup that stopped
+// halfway hasn't enabled it, and setup-host.sh --off disables it.
+const reaperTimer = "/etc/systemd/system/agent-box-reaper.timer"
+
+func hostIsOn() bool {
+	return exists("/etc/systemd/system/timers.target.wants/" + filepath.Base(reaperTimer))
 }
 
 // readHostFacts reads them without changing anything.
@@ -66,7 +75,7 @@ func readHostFacts(ctx context.Context, r Runner) (hostFacts, error) {
 	f.name = hostName(host)
 	_, err = os.Stat("/var/lib/incus/storage-pools/default")
 	f.pool = err == nil
-	f.ready = runsJobs("linux") != ""
+	f.was = isFile(reaperTimer)
 	return f, nil
 }
 
@@ -86,7 +95,7 @@ func (f hostFacts) blocked() string {
 	fmt.Sscanf(f.kernel, "%d.%d", &major, &minor)
 	switch {
 	case strings.Contains(strings.ToLower(f.kernel), "microsoft"):
-		return "this Linux runs inside Windows (WSL). Run box setup in Windows instead"
+		return "this Linux runs inside Windows (WSL). A Windows computer is set up from Windows: " + provisionDocs
 	case f.id != "ubuntu" && f.id != "debian":
 		return "the host setup needs Ubuntu or Debian"
 	case major < 6 || major == 6 && minor < 12:
@@ -97,25 +106,81 @@ func (f hostFacts) blocked() string {
 		case f.ubuntu != "" && f.ubuntu < "24.04":
 			fix = "That takes Ubuntu 24.04 or newer"
 		}
-		return fmt.Sprintf("boxes need Linux 6.12 or newer, and this is %s. %s, restart, then run box setup again", f.kernel, fix)
+		return fmt.Sprintf("boxes need Linux 6.12 or newer, and this is %s. %s, restart, then run box setup run", f.kernel, fix)
 	case f.ramGB < 6:
 		return fmt.Sprintf("it has %d GB of RAM, and a host needs 6", f.ramGB)
 	}
 	return ""
 }
 
-// makeHost turns this machine into a host and returns the line that connects a client to it.
-func (g *guide) makeHost(ctx context.Context) (string, error) {
+// turnHostOn makes this machine a host, or gives a line for one more computer when it is one.
+func (g *guide) turnHostOn(ctx context.Context, st machineState) error {
+	g.again = "box setup run"
+	switch g.goos {
+	case "linux":
+	case "windows":
+		return fmt.Errorf("box can't set up a Windows computer to run jobs by itself yet. The steps:\n  a gaming PC or a spare machine: %s\n  a laptop you use yourself: %s", provisionDocs, overflowDocs)
+	default:
+		return errors.New("this computer can't run jobs: boxes need Linux, or Windows with WSL")
+	}
+	line, err := g.makeHost(ctx, st.host)
+	if err != nil {
+		return err
+	}
+	if line == "" {
+		g.say("\nOn: this computer runs jobs again, for the computers connected to it before.\nTo connect another: box setup run")
+		return nil
+	}
+	if !st.host {
+		g.say("\nOn: this computer runs jobs now, for the computers you connect to it.")
+		// Its own agents take git to copy their work with, as turnOn checks.
+		if len(st.agents) > 0 && st.git && !g.yes {
+			own, err := g.yesNo(ctx, "\nMay the coding agents on this computer use it too? [Y/n]", true)
+			if err != nil && !errors.Is(err, errNoAnswer) {
+				return err
+			}
+			if own {
+				g.connect = line
+				if st, err = g.look(ctx); err != nil { // the host setup brought the incus client
+					return err
+				}
+				if err := g.turnOn(ctx, st); err != nil {
+					return err
+				}
+				g.say("To connect another computer to this one: box setup run")
+				return nil
+			}
+		}
+	}
+	g.say("\nOn the computer whose agents may use it, run this. It works once; box setup run here makes another:\n\n  box setup send --connect '%s'", line)
+	return nil
+}
+
+func (g *guide) turnHostOff(ctx context.Context) error {
+	if _, err := g.hostScript(ctx, "--off"); err != nil {
+		return err
+	}
+	g.say("\nOff: this computer no longer runs jobs. box setup turns it on again, for the computers connected\nto it now too.")
+	return nil
+}
+
+// makeHost turns this machine into a host and returns the line that connects a client to it, or no
+// line when it was a host before: then its clients still are.
+func (g *guide) makeHost(ctx context.Context, on bool) (string, error) {
 	f, err := g.facts(ctx)
 	if err != nil {
 		return "", err
 	}
 	if why := f.blocked(); why != "" {
-		return "", errors.New("this machine can't run jobs yet: " + why)
+		return "", errors.New("this computer can't run jobs yet: " + why)
 	}
-	if f.ready {
-		g.say("\nThis machine is already a host. Making a line that connects one more machine to it...")
-		return g.hostScript(ctx, f.name, 0, "--client-only")
+	if on {
+		g.say("\nThis computer runs jobs already. Making a line that connects one more to it...")
+		return g.hostScript(ctx, "--client-only", "--new-client", "--remote", f.name)
+	}
+	if f.was {
+		g.say("\nThis computer ran jobs before. Turning that on again, with the same disk and connections...")
+		return g.hostScript(ctx, "--build-base", "--remote", f.name)
 	}
 	// A fifth stays free for the machine itself, as setup-host.sh's own default leaves it.
 	most := f.freeGB * 8 / 10
@@ -124,7 +189,7 @@ func (g *guide) makeHost(ctx context.Context) (string, error) {
 	case f.pool:
 		disk = 0 // it keeps the size it was made with
 	case most < minPoolGB:
-		return "", fmt.Errorf("this machine can't run jobs yet: boxes need %d GB of free disk and /var/lib has %d. Free some space, then run box setup again", minPoolGB*5/4, f.freeGB)
+		return "", fmt.Errorf("this computer can't run jobs yet: boxes need %d GB of free disk and /var/lib has %d. Free some space, then run box setup run", minPoolGB*5/4, f.freeGB)
 	case disk == 0:
 		disk = min(most, maxPoolGB)
 	case disk < minPoolGB || disk > most:
@@ -135,14 +200,14 @@ func (g *guide) makeHost(ctx context.Context) (string, error) {
 		diskLine = "keeps the disk set aside for boxes earlier"
 	}
 	g.say(`
-This makes this machine, %s, a host for your agents' jobs. It takes 3 to 10 minutes and:
+This lets coding agents run jobs on this computer, %s. Setting it up takes 3 to 10 minutes and:
   - installs Incus, which runs the boxes, from its maintainers' package repository (Zabbly)
   - %s
   - lets boxes use up to three quarters of its %d GB of RAM, and its CPUs, while jobs run
-  - listens on port 8443; only machines you connect get in
+  - listens on port 8443; only computers you connect get in
   - adds a small timer that deletes boxes once they expire`, f.name, diskLine, f.ramGB)
 	if g.onTailnet(ctx) {
-		g.say("  - goes by its tailnet name, so machines you connect must be on your tailnet")
+		g.say("  - goes by its tailnet name, so computers you connect must be on your tailnet")
 	}
 	if !g.yes && g.disk == 0 && !f.pool {
 		if disk, err = g.askDisk(ctx, disk, most); err != nil {
@@ -156,7 +221,8 @@ This makes this machine, %s, a host for your agents' jobs. It takes 3 to 10 minu
 	if !yes {
 		return "", errors.New("stopped: nothing was changed")
 	}
-	return g.hostScript(ctx, f.name, disk, "--build-base")
+	g.disk = disk
+	return g.hostScript(ctx, "--build-base", "--new-client", "--remote", f.name)
 }
 
 func (g *guide) askDisk(ctx context.Context, disk, most int) (int, error) {
@@ -172,8 +238,9 @@ func (g *guide) askDisk(ctx context.Context, disk, most int) (int, error) {
 	}
 }
 
-// hostScript runs setup-host.sh as root, shows its steps, and returns the connect line it prints.
-func (g *guide) hostScript(ctx context.Context, name string, diskGB int, mode string) (string, error) {
+// hostScript runs setup-host.sh as root, shows its steps, and returns the connect line it prints,
+// which --new-client makes sure of.
+func (g *guide) hostScript(ctx context.Context, flags ...string) (string, error) {
 	dir, err := os.MkdirTemp("", "box-host-")
 	if err != nil {
 		return "", err
@@ -183,10 +250,11 @@ func (g *guide) hostScript(ctx context.Context, name string, diskGB int, mode st
 		return "", err
 	}
 	args := []string{"env"}
-	if diskGB > 0 {
-		args = append(args, fmt.Sprintf("AGENTS_POOL_SIZE=%dGiB", diskGB))
+	newClient := slices.Contains(flags, "--new-client")
+	if g.disk > 0 && slices.Contains(flags, "--build-base") {
+		args = append(args, fmt.Sprintf("AGENTS_POOL_SIZE=%dGiB", g.disk))
 	}
-	args = append(args, "bash", filepath.Join(dir, "setup-host.sh"), mode, "--new-client", "--remote", name)
+	args = append(append(args, "bash", filepath.Join(dir, "setup-host.sh")), flags...)
 	if !g.root {
 		sudo := []string{"sudo"}
 		if g.in == nil {
@@ -195,7 +263,7 @@ func (g *guide) hostScript(ctx context.Context, name string, diskGB int, mode st
 		// Asked for now, so the password prompt isn't lost among the steps.
 		r, err := g.a.R.Run(ctx, Cmd{Name: "sudo", Args: append(sudo[1:], "true"), Stdin: g.stdin, Stdout: g.a.Out, Stderr: g.a.Err, Console: true})
 		if err != nil || r.Code != 0 {
-			return "", errors.New("the host setup needs root, and sudo didn't allow it here. Run box setup as root instead. Nothing was changed")
+			return "", errors.New("this needs root, and sudo didn't allow it here. Run box setup as root instead. Nothing was changed")
 		}
 		// -H: with the owner's home, root would leave files there that their incus can't read.
 		args = append(append(sudo, "-H"), args...)
@@ -206,6 +274,9 @@ func (g *guide) hostScript(ctx context.Context, name string, diskGB int, mode st
 	if err == nil && r.Code == 0 {
 		if m := hostLineRe.FindString(log.String()); m != "" {
 			return m, nil
+		}
+		if !newClient {
+			return "", nil
 		}
 		err = errors.New("it printed no line to connect with")
 	}
@@ -225,7 +296,7 @@ func (g *guide) hostScript(ctx context.Context, name string, diskGB int, mode st
 	if err := writeFileAtomic(p, log.Bytes(), 0o600); err != nil {
 		p = "unsaved: " + err.Error()
 	}
-	return "", fmt.Errorf("the host setup stopped: %s\nThe last of its output:\n%s\nAll of it: %s. Once that is fixed, run box setup again: it keeps what is done and goes on", why, lastLines(strings.TrimSpace(log.String()), 8), p)
+	return "", fmt.Errorf("the host setup stopped: %s\nThe last of its output:\n%s\nAll of it: %s. Once that is fixed, run the same again: it keeps what is done and goes on", why, lastLines(strings.TrimSpace(log.String()), 8), p)
 }
 
 var (

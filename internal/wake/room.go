@@ -47,7 +47,7 @@ func (m Machine) Budget() Budget {
 
 // Fits is "" when a box of size sz fits in m's budget, and otherwise why it doesn't, like
 // "4.1GiB RAM free, and a medium box needs 4GiB with 3GiB kept back". A box runs on its
-// Shared CPUs here: an overflow host has no tray, so its mode never leaves Shared.
+// size's CPUs, here as anywhere.
 func (m Machine) Fits(sz mode.Size) string {
 	b := m.Budget()
 	need, _ := mode.ParseBytes(sz.Memory)
@@ -56,8 +56,8 @@ func (m Machine) Fits(sz mode.Size) string {
 		return fmt.Sprintf("its runtime may have %s of memory, %s of it for boxes, and a %s box needs %s", gib(m.RuntimeMax), gib(m.boxShare()), sz.Name, sz.Memory)
 	case b.Memory < need:
 		return fmt.Sprintf("%s RAM free, and a %s box needs %s with %s kept back", gib(m.MemFree), sz.Name, sz.Memory, gib(OwnerMemory+RuntimeMemory))
-	case b.CPUs >= 0 && b.CPUs < sz.SharedCPUs:
-		return fmt.Sprintf("CPU %.0f%% busy on %d CPUs, and a %s box needs %d idle with %d kept back", m.CPUPct, m.CPUs, sz.Name, sz.SharedCPUs, OwnerCPUs)
+	case b.CPUs >= 0 && b.CPUs < sz.CPUs:
+		return fmt.Sprintf("CPU %.0f%% busy on %d CPUs, and a %s box needs %d idle with %d kept back", m.CPUPct, m.CPUs, sz.Name, sz.CPUs, OwnerCPUs)
 	case m.DiskFree < OwnerDisk:
 		return fmt.Sprintf("%s disk free, and %s is kept back", gib(m.DiskFree), gib(OwnerDisk))
 	}
@@ -80,8 +80,8 @@ func (m Machine) Largest() string {
 	return name
 }
 
-// Caps are the Incus project limits for b: limits.cpu counts a box at its Full CPUs, twice
-// what it runs on in Shared, so the cap is twice the CPUs.
-func (b Budget) Caps() (cpus int, memory int64) { return 2 * b.CPUs, b.Memory }
+// Caps are the Incus project limits for b: a box counts against limits.cpu at the CPUs it
+// runs on, so the caps are the budget.
+func (b Budget) Caps() (cpus int, memory int64) { return b.CPUs, b.Memory }
 
 func gib(n int64) string { return fmt.Sprintf("%.1fGiB", float64(n)/(1<<30)) }

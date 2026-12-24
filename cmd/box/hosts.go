@@ -92,7 +92,7 @@ func (a *App) configuredHosts() ([]fleetHost, error) {
 }
 
 // defaultHost takes the first Incus host in hosts.json as the default one when none there is the
-// usual remote, pc: a first host set up under its own name (#580). A hosts.json that can't be read
+// usual remote, pc: a host set up under its own name (#582). A hosts.json that can't be read
 // is reported by the commands that need it.
 func (a *App) defaultHost() {
 	hosts, _ := a.configuredHosts()

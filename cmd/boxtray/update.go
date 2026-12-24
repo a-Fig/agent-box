@@ -61,12 +61,8 @@ const trayAsset = "boxtray-windows-amd64.exe"
 // projectSetting reads the host's update choice from the project.
 func projectSetting(inc mode.Incus) func(context.Context) (string, string, error) {
 	return func(ctx context.Context) (string, string, error) {
-		channel, err := inc.ProjectConfig(ctx, update.ChannelKey)
-		if err != nil {
-			return "", "", err
-		}
-		hold, err := inc.ProjectConfig(ctx, update.HoldKey)
-		return channel, hold, err
+		proj, err := inc.ProjectConfigs(ctx)
+		return proj[update.ChannelKey], proj[update.HoldKey], err
 	}
 }
 

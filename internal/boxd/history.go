@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"math"
 	"os"
 	"path/filepath"
@@ -127,16 +128,27 @@ type History struct {
 	now func() time.Time
 
 	mu       sync.Mutex
-	jobs     map[string]*dash.Job
+	jobs     map[string]*dash.Job            // by key; put and drop keep byBox in step
+	byBox    map[string]map[string]*dash.Job // the same jobs by box name, then key
 	boxes    map[string]*boxSpan
 	modes    []modeAt
 	refusals []refusalAt
 	queueAdd []time.Time
 	waits    []waitAt
-	evicted  map[string]evictAt   // kept throwaways the queue deleted for room, by box name
-	days     int                  // how many days to keep; 0 until a poll has read it
-	pruneDue bool                 // days changed since the last prune
-	hourly   map[string][]hourAgg // done days' minute samples, by UTC hour
+	evicted  map[string]evictAt // kept throwaways the queue deleted for room, by box name
+	days     int                // how many days to keep; 0 until a poll has read it
+	pruneDue bool               // days changed since the last prune
+	stripped map[string]bool    // the events files stripTails has been through
+
+	sampleMu   sync.Mutex // the samples files and sampleDays; taken after mu, never before it
+	sampleDays map[string]*sampleDay
+}
+
+// sampleDay is a day's minute samples by UTC hour. It is read from the day's
+// file once, and Samples adds what it writes after that.
+type sampleDay struct {
+	hours    [24]hourAgg
+	queuedAt time.Time // the last machine line with jobs queued
 }
 
 // hourAgg is an hour's minute samples: the machine's memory, and each size's
@@ -156,7 +168,8 @@ func OpenHistory(dir string, now func() time.Time) (*History, error) {
 	if err := os.MkdirAll(dir, 0o750); err != nil {
 		return nil, err
 	}
-	h := &History{dir: dir, now: now, jobs: map[string]*dash.Job{}, boxes: map[string]*boxSpan{}, evicted: map[string]evictAt{}, hourly: map[string][]hourAgg{}}
+	h := &History{dir: dir, now: now, jobs: map[string]*dash.Job{}, byBox: map[string]map[string]*dash.Job{}, boxes: map[string]*boxSpan{},
+		evicted: map[string]evictAt{}, stripped: map[string]bool{}, sampleDays: map[string]*sampleDay{}}
 	files, _ := filepath.Glob(filepath.Join(dir, "events-*.jsonl"))
 	slices.Sort(files)
 	for _, f := range files {
@@ -205,7 +218,7 @@ func (h *History) apply(r record) {
 		if old, ok := h.jobs[j.Key]; ok && r.Type == recJobStart && old.State != dash.JobRunning {
 			return // an end already read wins over a repeated start
 		}
-		h.jobs[j.Key] = &j
+		h.put(&j)
 	case recBoxCreate:
 		if r.Box != nil {
 			start := r.Box.CreatedAt
@@ -236,6 +249,29 @@ func (h *History) apply(r record) {
 	}
 }
 
+// put records j under its key, in place of the job it had. With h.mu held.
+func (h *History) put(j *dash.Job) {
+	h.drop(j.Key) // its box can have changed
+	h.jobs[j.Key] = j
+	if h.byBox[j.Box] == nil {
+		h.byBox[j.Box] = map[string]*dash.Job{}
+	}
+	h.byBox[j.Box][j.Key] = j
+}
+
+// drop forgets the job of a key. With h.mu held.
+func (h *History) drop(key string) {
+	j, ok := h.jobs[key]
+	if !ok {
+		return
+	}
+	delete(h.jobs, key)
+	delete(h.byBox[j.Box], key)
+	if len(h.byBox[j.Box]) == 0 {
+		delete(h.byBox, j.Box)
+	}
+}
+
 // Record appends an event, masking the job's and the refusal's text first.
 func (h *History) Record(r record) error {
 	r.V = 1
@@ -263,7 +299,9 @@ func (h *History) Record(r record) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.apply(r)
-	return appendLine(filepath.Join(h.dir, "events-"+r.At.Format("2006-01-02")+".jsonl"), b)
+	path := filepath.Join(h.dir, "events-"+r.At.Format("2006-01-02")+".jsonl")
+	delete(h.stripped, path) // an old job recorded late brings its tail
+	return appendLine(path, b)
 }
 
 // Samples appends one minute's samples.
@@ -281,8 +319,18 @@ func (h *History) Samples(ss []sample) error {
 		buf.Write(b)
 		buf.WriteByte('\n')
 	}
-	at := ss[0].At.UTC()
-	return appendLine(filepath.Join(h.dir, "samples-"+at.Format("2006-01-02")+".jsonl"), bytes.TrimSuffix(buf.Bytes(), []byte("\n")))
+	date := ss[0].At.UTC().Format("2006-01-02")
+	h.sampleMu.Lock()
+	defer h.sampleMu.Unlock()
+	if err := appendLine(filepath.Join(h.dir, "samples-"+date+".jsonl"), bytes.TrimSuffix(buf.Bytes(), []byte("\n"))); err != nil {
+		return err
+	}
+	if d := h.sampleDays[date]; d != nil {
+		for _, s := range ss {
+			d.add(s)
+		}
+	}
+	return nil
 }
 
 func appendLine(path string, b []byte) error {
@@ -325,20 +373,37 @@ func (h *History) Prune() error {
 					errs = append(errs, err)
 				}
 				if prefix == "samples-" {
-					delete(h.hourly, t.Format("2006-01-02"))
+					h.sampleMu.Lock()
+					delete(h.sampleDays, t.Format("2006-01-02"))
+					h.sampleMu.Unlock()
 				}
-			case prefix == "events-" && age > time.Duration(TailDays+1)*24*time.Hour:
+			case prefix == "events-" && age > time.Duration(TailDays+1)*24*time.Hour && !h.stripped[f]:
 				if err := stripTails(f); err != nil {
 					errs = append(errs, err)
+				} else {
+					h.stripped[f] = true
 				}
 			}
 		}
 	}
 	for key, j := range h.jobs {
 		if h.expired(j.StartedAt) && (j.State == dash.JobDone || j.State == dash.JobLost) {
-			delete(h.jobs, key)
+			h.drop(key)
 		}
 	}
+	for id, s := range h.boxes {
+		if s.end != nil && h.expired(*s.end) {
+			delete(h.boxes, id)
+		}
+	}
+	// The newest expired mode stays: it is the one in force where the days kept begin.
+	for len(h.modes) > 1 && h.expired(h.modes[1].at) {
+		h.modes = h.modes[1:]
+	}
+	h.refusals = slices.DeleteFunc(h.refusals, func(r refusalAt) bool { return h.expired(r.at) })
+	h.queueAdd = slices.DeleteFunc(h.queueAdd, h.expired)
+	h.waits = slices.DeleteFunc(h.waits, func(w waitAt) bool { return h.expired(w.at) })
+	maps.DeleteFunc(h.evicted, func(_ string, e evictAt) bool { return h.expired(e.at) })
 	h.dropOldTails()
 	if len(errs) > 0 {
 		return fmt.Errorf("prune history: %v", errs)
@@ -387,7 +452,7 @@ func (h *History) DeleteRiskOn(b dash.Box, now time.Time) dash.DeleteWarning {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	var w dash.DeleteWarning
-	for _, j := range h.jobs {
+	for _, j := range h.byBox[b.Name] {
 		if !ranOn(*j, b) {
 			continue
 		}
@@ -421,8 +486,8 @@ func (h *History) EndedOn(in Instance) map[string]bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	out := map[string]bool{}
-	for _, j := range h.jobs {
-		if j.Box == in.Name && (j.State == dash.JobDone || j.State == dash.JobLost) && ranOnInstance(*j, in) {
+	for _, j := range h.byBox[in.Name] {
+		if (j.State == dash.JobDone || j.State == dash.JobLost) && ranOnInstance(*j, in) {
 			out[in.Name+"."+j.ID] = true
 		}
 	}
@@ -436,7 +501,7 @@ func (h *History) EndedOn(in Instance) map[string]bool {
 func (h *History) EndedHere(in Instance) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	for _, j := range h.jobs {
+	for _, j := range h.byBox[in.Name] {
 		if j.BoxUID != "" && (j.State == dash.JobDone || j.State == dash.JobLost) && ranOnInstance(*j, in) {
 			return true
 		}
@@ -451,8 +516,8 @@ func (h *History) LastEnded(in Instance) (dash.Job, bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	var out dash.Job
-	for _, j := range h.jobs {
-		if j.Box == in.Name && ranOnInstance(*j, in) && j.StartedAt.After(out.StartedAt) {
+	for _, j := range h.byBox[in.Name] {
+		if ranOnInstance(*j, in) && j.StartedAt.After(out.StartedAt) {
 			out = *j
 		}
 	}
@@ -466,8 +531,8 @@ func (h *History) LatestEnd(in Instance) time.Time {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	var out time.Time
-	for _, j := range h.jobs {
-		if j.Box == in.Name && ranOnInstance(*j, in) && j.EndedAt != nil && j.EndedAt.After(out) {
+	for _, j := range h.byBox[in.Name] {
+		if ranOnInstance(*j, in) && j.EndedAt != nil && j.EndedAt.After(out) {
 			out = *j.EndedAt
 		}
 	}
@@ -521,14 +586,15 @@ type Filter struct {
 
 // newest orders jobs newest first: by startedAt, then by key, since start
 // times have one-second resolution.
-func newest(a, b dash.Job) int {
+func newest(a, b *dash.Job) int {
 	if c := b.StartedAt.Compare(a.StartedAt); c != 0 {
 		return c
 	}
 	return strings.Compare(b.Key, a.Key)
 }
 
-func (f Filter) match(j *dash.Job) bool {
+// match says whether j passes f, whose Q is lower case.
+func (f *Filter) match(j *dash.Job) bool {
 	if f.Repo != "" && f.Repo != j.Repo && f.Repo != repoShort(j.Repo) {
 		return false
 	}
@@ -540,13 +606,11 @@ func (f Filter) match(j *dash.Job) bool {
 	if (!f.Since.IsZero() && j.StartedAt.Before(f.Since)) || (!f.Until.IsZero() && !j.StartedAt.Before(f.Until)) {
 		return false
 	}
-	if f.Before != nil && newest(*f.Before, *j) >= 0 {
+	if f.Before != nil && newest(f.Before, j) >= 0 {
 		return false
 	}
-	if q := strings.ToLower(f.Q); q != "" && !strings.Contains(strings.ToLower(j.Reason+"\n"+j.Command+"\n"+j.Branch), q) {
-		return false
-	}
-	return true
+	has := func(s string) bool { return strings.Contains(strings.ToLower(s), f.Q) }
+	return f.Q == "" || has(j.Reason) || has(j.Command) || has(j.Branch)
 }
 
 // Finished returns finished jobs that match f, newest first.
@@ -554,26 +618,33 @@ func (h *History) Finished(f Filter) dash.JobsPage {
 	if f.Limit <= 0 {
 		f.Limit = 50
 	}
+	f.Q = strings.ToLower(f.Q)
 	var p dash.JobsPage
 	h.mu.Lock()
-	var all []dash.Job
-	for _, j := range h.jobs {
+	defer h.mu.Unlock()
+	from := h.jobs
+	if f.Box.UID != "" {
+		from = h.byBox[f.Box.Name]
+	}
+	var all []*dash.Job
+	for _, j := range from {
 		if j.State != dash.JobDone && j.State != dash.JobLost {
 			continue
 		}
 		if f.match(j) {
-			all = append(all, *j)
+			all = append(all, j)
 		}
 		if f.Box.UID != "" && j.RanOn(f.Box) && (p.Last == nil || lastEnded(*j, *p.Last)) {
 			last := *j
 			p.Last = &last
 		}
 	}
-	h.mu.Unlock()
 	slices.SortFunc(all, newest)
-	p.Jobs, p.More = all[:min(len(all), f.Limit)], len(all) > f.Limit
-	if p.Jobs == nil {
-		p.Jobs = []dash.Job{}
+	p.More = len(all) > f.Limit
+	all = all[:min(len(all), f.Limit)]
+	p.Jobs = make([]dash.Job, len(all))
+	for i, j := range all {
+		p.Jobs[i] = *j
 	}
 	return p
 }
@@ -689,7 +760,7 @@ func (h *History) buckets(start time.Time, step time.Duration, n int, upto time.
 		if s.end != nil {
 			to = earlier(*s.end, upto)
 		}
-		for i := range out {
+		for i := max(0, int(s.start.Sub(start)/step)); i < n && out[i].Start.Before(to); i++ {
 			bs := out[i].Start
 			lo, hi := later(s.start, bs), earlier(to, bs.Add(step))
 			if hi.After(lo) {
@@ -771,12 +842,11 @@ func (h *History) fillSamples(bs []dash.Bucket, step time.Duration, capNow int64
 	if len(bs) == 0 {
 		return boxes, first
 	}
-	today := h.now().UTC().Format("2006-01-02")
 	from, to := bs[0].Start, bs[len(bs)-1].Start.Add(step)
 	sums := make([]memAgg, len(bs))
 	for d := from.Truncate(24 * time.Hour); d.Before(to); d = d.Add(24 * time.Hour) {
-		date := d.Format("2006-01-02")
-		for hr, ha := range h.sampleDay(date, date != today) {
+		h.sampleMu.Lock() // a day at a time: Samples waits for it with a poll held up
+		for hr, ha := range h.sampleDay(d.Format("2006-01-02")).hours {
 			a := ha.mem
 			t := d.Add(time.Duration(hr) * time.Hour)
 			if t.Before(from) || !t.Before(to) {
@@ -795,6 +865,7 @@ func (h *History) fillSamples(bs []dash.Bucket, step time.Duration, capNow int64
 				boxes[size] = sum
 			}
 		}
+		h.sampleMu.Unlock()
 	}
 	for i := range bs {
 		if sums[i].n > 0 {
@@ -812,52 +883,48 @@ func (h *History) fillSamples(bs []dash.Bucket, step time.Duration, capNow int64
 	return boxes, first
 }
 
-// sampleDay reads a day's samples into 24 hourly sums; a finished day is
-// cached. A minute's box lines follow its machine line and share its time,
-// which says whether jobs were queued.
-func (h *History) sampleDay(date string, done bool) []hourAgg {
-	h.mu.Lock()
-	if a, ok := h.hourly[date]; ok {
-		h.mu.Unlock()
-		return a
-	}
-	h.mu.Unlock()
-	a := make([]hourAgg, 24)
-	var queuedAt time.Time // the last machine line with jobs queued
-	eachLine(filepath.Join(h.dir, "samples-"+date+".jsonl"), func(b []byte) {
-		var s sample
-		if json.Unmarshal(b, &s) != nil || s.V != 1 {
-			return
+// add sums one sample into its hour. A minute's box lines follow its machine
+// line and share its time, which says whether jobs were queued.
+func (d *sampleDay) add(s sample) {
+	hr := &d.hours[s.At.UTC().Hour()]
+	switch {
+	case s.Kind == "machine":
+		hr.mem.sum += s.MemUsed
+		hr.mem.n++
+		hr.mem.cap = max(hr.mem.cap, s.MemCap)
+		if s.Queued > 0 {
+			d.queuedAt = s.At
 		}
-		hr := &a[s.At.UTC().Hour()]
-		switch {
-		case s.Kind == "machine":
-			hr.mem.sum += s.MemUsed
-			hr.mem.n++
-			hr.mem.cap = max(hr.mem.cap, s.MemCap)
-			if s.Queued > 0 {
-				queuedAt = s.At
-			}
-		case s.Kind == "use" && s.Use != nil:
-			u := s.Use
-			bt := dash.BoxTime{Working: u.Working, Low: u.Low, Idle: u.Idle, Frozen: u.Frozen, Stopped: u.Stopped}
-			if s.At.Equal(queuedAt) {
-				bt.WhileQueued = u.Idle + u.Stopped
-			}
-			if hr.boxes == nil {
-				hr.boxes = map[string]dash.BoxTime{}
-			}
-			sum := hr.boxes[u.Size]
-			sum.Add(bt)
-			hr.boxes[u.Size] = sum
+	case s.Kind == "use" && s.Use != nil:
+		u := s.Use
+		bt := dash.BoxTime{Working: u.Working, Low: u.Low, Idle: u.Idle, Frozen: u.Frozen, Stopped: u.Stopped}
+		if s.At.Equal(d.queuedAt) {
+			bt.WhileQueued = u.Idle + u.Stopped
 		}
-	})
-	if done {
-		h.mu.Lock()
-		h.hourly[date] = a
-		h.mu.Unlock()
+		if hr.boxes == nil {
+			hr.boxes = map[string]dash.BoxTime{}
+		}
+		sum := hr.boxes[u.Size]
+		sum.Add(bt)
+		hr.boxes[u.Size] = sum
 	}
-	return a
+}
+
+// sampleDay is a day's samples, read from its file the first time. With
+// h.sampleMu held.
+func (h *History) sampleDay(date string) *sampleDay {
+	d := h.sampleDays[date]
+	if d == nil {
+		d = &sampleDay{}
+		h.sampleDays[date] = d
+		eachLine(filepath.Join(h.dir, "samples-"+date+".jsonl"), func(b []byte) {
+			var s sample
+			if json.Unmarshal(b, &s) == nil && s.V == 1 {
+				d.add(s)
+			}
+		})
+	}
+	return d
 }
 
 func later(a, b time.Time) time.Time {
@@ -881,8 +948,8 @@ func (h *History) JobByID(box, id string) (dash.Job, bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	var best *dash.Job
-	for _, j := range h.jobs {
-		if j.Box == box && j.ID == id && (best == nil || j.StartedAt.After(best.StartedAt)) {
+	for _, j := range h.byBox[box] {
+		if j.ID == id && (best == nil || j.StartedAt.After(best.StartedAt)) {
 			best = j
 		}
 	}
@@ -902,8 +969,8 @@ func (h *History) BoxRepo(box string, created time.Time) string {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	var best *dash.Job
-	for _, j := range h.jobs {
-		if j.Box == box && j.Repo != "" && holds(created, j.StartedAt) && (best == nil || j.StartedAt.After(best.StartedAt)) {
+	for _, j := range h.byBox[box] {
+		if j.Repo != "" && holds(created, j.StartedAt) && (best == nil || j.StartedAt.After(best.StartedAt)) {
 			best = j
 		}
 	}

@@ -39,8 +39,8 @@ func TestParseNvidiaSMI(t *testing.T) {
 	}
 }
 
-// The heartbeat writes the machine's use after tray-seen, with every beat it writes, and a reading
-// that fails writes nothing: the heartbeat still counts.
+// The heartbeat writes the machine's use in the same call as tray-seen, with every beat, and a
+// reading that fails leaves the key out: the heartbeat still counts.
 func TestHeartbeatWritesHostUsage(t *testing.T) {
 	inc := &recIncus{}
 	hb := newHeartbeat(inc, mode.EnforcerTray, t.Logf)
@@ -56,7 +56,8 @@ func TestHeartbeatWritesHostUsage(t *testing.T) {
 	hb.beat(context.Background(), t0)
 	hb.beat(context.Background(), t0.Add(30*time.Second))
 	got := inc.snapshot()
-	if len(got) != 6 || !strings.HasPrefix(got[3], mode.ProjectHostUsageKey+`={"at":`) || !strings.Contains(got[3], `"cpus":24`) ||
+	// Keys sorted within each beat: enforcer, host-usage, tray-seen, tray-version.
+	if len(got) != 6 || inc.multi != 2 || !strings.HasPrefix(got[1], mode.ProjectHostUsageKey+`={"at":`) || !strings.Contains(got[1], `"cpus":24`) ||
 		got[5] != "user.agent-box.tray-seen=2026-11-27T03:00:30Z" {
 		t.Fatalf("writes = %v", got)
 	}

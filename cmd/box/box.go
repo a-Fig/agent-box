@@ -11,7 +11,9 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -120,11 +122,18 @@ type App struct {
 	// MCPExe, when set, is the box.exe that box mcp hands each tools/list and tools/call to,
 	// so a long-lived server runs the newest code (mcpexe.go). Empty answers in process.
 	MCPExe string
+	// Fresh, when set, makes the App each call box mcp answers in process runs on, so a call sees
+	// hosts.json and T3 as they are now, not as they were when the server started.
+	Fresh func() *App
+	// createOnly makes a launch leave the box stopped (sessions_shell.go).
+	createOnly bool
+	// remotes, when set, keeps the Incus remotes this process has read (app.go). Host clones share it.
+	remotes *remoteCache
 }
 
 func newApp() *App {
 	a := &App{
-		R:       execRunner{},
+		R:       newIncusRunner(execRunner{}),
 		Remote:  env("BOX_REMOTE", "pc"),
 		Project: env("BOX_PROJECT", "agents"),
 		Image:   env("BOX_IMAGE", "agent-base"),
@@ -141,6 +150,7 @@ func newApp() *App {
 		Browse:     browse,
 		Spawn:      spawnWatcher,
 		StateDir:   defaultStateDir(),
+		remotes:    &remoteCache{},
 	}
 	if p := findT3(os.Getenv); p != "" {
 		a.Push = t3CLI{path: p}
@@ -164,6 +174,8 @@ type jobNotice struct {
 	Box   string `json:"box"`
 	Job   string `json:"job,omitempty"`
 	Host  string `json:"host,omitempty"`
+	// Message is what noticeHolding shows as progress.
+	Message string `json:"message,omitempty"`
 }
 
 func (a *App) notify(notice jobNotice) {
@@ -248,7 +260,17 @@ func cacheDiskSample(insts []instance) (warning string, known bool) {
 }
 
 func (a *App) list(ctx context.Context) ([]instance, error) {
-	out, err := a.incusOK(ctx, "list", a.Remote+":", "--format", "json")
+	return a.listed(ctx, "list", a.Remote+":", "--format", "json")
+}
+
+// listBox lists box alone, or nothing when it is gone: for a look made over and over, a seventh of
+// the answer list gets from a host with eight boxes.
+func (a *App) listBox(ctx context.Context, box string) ([]instance, error) {
+	return a.listed(ctx, "list", a.Remote+":", "^"+box+"$", "--format", "json")
+}
+
+func (a *App) listed(ctx context.Context, args ...string) ([]instance, error) {
+	out, err := a.incusOK(ctx, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -365,6 +387,12 @@ func lookupSize(name string) (mode.Size, error) {
 	return sz, nil
 }
 
+// isGPUSize says whether a size value ("gpu", "small+gpu") has the GPU.
+func isGPUSize(name string) bool {
+	sz, _ := mode.LookupSize(name)
+	return sz.GPU
+}
+
 // errNoRoom is a launch that Incus refused for the project's limits. Callers
 // treat it like a paused PC: nothing starts (exit 75). It names no machine: the host may be
 // an overflow laptop, and callers put the host's name in front when there are several.
@@ -381,12 +409,12 @@ func isNoRoom(err error) bool {
 	return errors.As(err, &e)
 }
 
-// errGPUBusy is a GPU box asked for while another one holds the GPU.
+// errGPUBusy is a GPU box asked for while mode.GPUBoxes others hold the GPU.
 // Callers exit 75, like a paused PC.
 type errGPUBusy struct{ holder string }
 
 func (e *errGPUBusy) Error() string {
-	return fmt.Sprintf("the GPU box is in use (%s)", e.holder)
+	return fmt.Sprintf("the GPU boxes are in use (%s)", e.holder)
 }
 
 func invalidGPUBox(box string) error {
@@ -511,33 +539,41 @@ func (a *App) inspectGPUBox(ctx context.Context, in instance) (gpuBoxState, stri
 	return gpuBoxBusy, holder
 }
 
-// claimGPU checks that no box but except holds the GPU, so only one GPU box
-// runs at a time. Throwaway GPU boxes that are done are deleted on the way,
-// since they hold 8GiB of the project's memory and would block the next one:
+// claimGPU checks that fewer than mode.GPUBoxes boxes, not counting except,
+// hold the GPU. Throwaway GPU boxes that are done are then deleted,
+// since they hold room under the project's caps and would block the next one:
 // stopped ones the tray marked (reclaimable) or that are past startup, and
 // running ones past startup that run no job and whose job didn't end under
-// jobrun.PullGrace ago. Otherwise a running, paused or
-// starting GPU box makes it return errGPUBusy. A throwaway a person extended
+// jobrun.PullGrace ago. Any other running, paused or
+// starting GPU box holds the GPU. A throwaway a person extended
 // (mode.Held) isn't deleted.
 func (a *App) claimGPU(ctx context.Context, insts []instance, except string) error {
+	var holders, done []string
 	for _, in := range insts {
 		if in.Name == except || !mode.IsGPU(in.Config) {
 			continue
 		}
 		switch state, holder := a.inspectGPUBox(ctx, in); state {
 		case gpuBoxReclaimable:
-			a.removeQuietly(ctx, in.Name)
+			done = append(done, in.Name)
 		case gpuBoxBusy:
-			return &errGPUBusy{holder: holder}
+			holders = append(holders, holder)
 		}
+	}
+	if len(holders) >= mode.GPUBoxes {
+		return &errGPUBusy{holder: strings.Join(holders, "; ")}
+	}
+	for _, name := range done {
+		a.removeQuietly(ctx, name)
 	}
 	return nil
 }
 
 // confirmGPU closes the race between two launches that both passed
-// claimGPU: once GPU box name exists, if another GPU box is running or
+// claimGPU: once GPU box name exists, if mode.GPUBoxes others are running or
 // paused, name is deleted and the caller backs off with errGPUBusy. Both may
-// back off, but the GPU never has two boxes.
+// back off. boxd's own launches don't check again, so one at the same moment can
+// still make one box more.
 func (a *App) confirmGPU(ctx context.Context, name string, sz mode.Size) error {
 	if !sz.GPU {
 		return nil
@@ -549,15 +585,19 @@ func (a *App) confirmGPU(ctx context.Context, name string, sz mode.Size) error {
 	if find(insts, name) == nil { // another run took ours for dead
 		return &errGPUBusy{holder: "a box that replaced " + name}
 	}
+	var others []string
 	for _, in := range insts {
 		if in.Name == name || !mode.IsGPU(in.Config) {
 			continue
 		}
 		// A stopped box still being created counts: it is about to run.
 		if in.Status != "Stopped" || a.beingCreated(in) {
-			a.removeQuietly(ctx, name)
-			return &errGPUBusy{holder: "box " + in.Name}
+			others = append(others, "box "+in.Name)
 		}
+	}
+	if len(others) >= mode.GPUBoxes {
+		a.removeQuietly(ctx, name)
+		return &errGPUBusy{holder: strings.Join(others, "; ")}
 	}
 	return nil
 }
@@ -602,10 +642,16 @@ func reusableBox(in *instance, requestedSize string, checkOrigin bool, originKey
 			return existingBoxOrigin{}
 		}
 	}
-	if have := mode.SizeOf(in.Config).Name; requestedSize != "" && have != requestedSize {
+	if have := mode.SizeOf(in.Config).Label(); otherSize(requestedSize, have) {
 		return existingBoxSize(have)
 	}
 	return nil
+}
+
+// otherSize says whether a box of size have can't serve a run that asked for size want.
+// --gpu alone takes a named GPU box whatever its size.
+func otherSize(want, have string) bool {
+	return want != "" && have != want && !(want == mode.GPUSize && isGPUSize(have))
 }
 
 // projectLimitRefusal matches Incus's refusals for project limits, like
@@ -833,7 +879,7 @@ func (a *App) launch(ctx context.Context, name string, ttl time.Duration, throwa
 			break
 		}
 		if !a.fitsWithout(ctx, insts, spare, sz) {
-			fmt.Fprintf(a.Err, "box: deleting the %d kept throwaways and idle boxes wouldn't make room for a %s box; leaving them\n", len(spare), sz.Name)
+			fmt.Fprintf(a.Err, "box: deleting the %d kept throwaways and idle boxes wouldn't make room for a %s box; leaving them\n", len(spare), mode.SizeText(sz.Label()))
 			break
 		}
 		gone := spare[0]
@@ -854,7 +900,11 @@ func (a *App) launch(ctx context.Context, name string, ttl time.Duration, throwa
 				if !a.stillIdle(ctx, gone, "") {
 					return errNotIdle
 				}
-				_, err := a.incusOK(context.WithoutCancel(ctx), "delete", a.target(gone.Name), "--force")
+				args := []string{"delete", a.target(gone.Name)}
+				if gone.Status != "Stopped" { // one started since then is in use, and Incus refuses
+					args = append(args, "--force")
+				}
+				_, err := a.incusOK(context.WithoutCancel(ctx), args...)
 				return err
 			})
 		}
@@ -866,7 +916,11 @@ func (a *App) launch(ctx context.Context, name string, ttl time.Duration, throwa
 		}
 		if rerr != nil && !isGone(rerr) {
 			a.warn(fmt.Sprintf("box: warning: removing %s: %v", gone.Name, rerr))
-			break // it would be listed again
+			if errors.Is(rerr, context.DeadlineExceeded) {
+				break // boxd may still be deleting it, so don't take a second box for this launch
+			}
+			rejected[gone.Name] = true // the next may not need boxd, which a cloud session can't reach
+			continue
 		}
 		if gone.Config[throwawayKey] == "true" {
 			fmt.Fprintf(a.Err, "box: deleted %s, kept after its job, to make room\n", gone.Name)
@@ -924,7 +978,11 @@ func (a *App) launchOnce(ctx context.Context, name string, ttl time.Duration, th
 	}
 	// Unqualified, the image would be looked up on the local (laptop) remote.
 	flags, devices := jobrun.LaunchFlags(sz, a.Now().Add(ttl), throwaway, extra...)
-	args := append([]string{"launch", a.target(a.Image), a.target(name)}, flags...)
+	verb := "launch"
+	if a.createOnly {
+		verb = "create"
+	}
+	args := append([]string{verb, a.target(a.Image), a.target(name)}, flags...)
 	run := func() (Result, error) {
 		var stdin io.Reader
 		if devices != "" {
@@ -937,7 +995,7 @@ func (a *App) launchOnce(ctx context.Context, name string, ttl time.Duration, th
 		res, err = run()
 	}
 	if err == nil && res.Code != 0 {
-		err = fmt.Errorf("incus launch: %s", strings.TrimSpace(res.Stderr))
+		err = fmt.Errorf("incus %s: %s", verb, strings.TrimSpace(res.Stderr))
 	}
 	if err != nil {
 		if match := projectLimitRefusal.FindStringSubmatch(err.Error()); match != nil {
@@ -954,7 +1012,7 @@ func (a *App) launchOnce(ctx context.Context, name string, ttl time.Duration, th
 					resource = "unknown"
 				}
 			}
-			return &errNoRoom{size: sz.Name, resource: resource, reason: firstLine(strings.TrimPrefix(err.Error(), "incus launch: "))}
+			return &errNoRoom{size: mode.SizeText(sz.Label()), resource: resource, reason: firstLine(strings.TrimPrefix(err.Error(), "incus "+verb+": "))}
 		}
 	}
 	return err
@@ -963,8 +1021,8 @@ func (a *App) launchOnce(ctx context.Context, name string, ttl time.Duration, th
 // setExpiry sets the box's expiry to now plus ttl, or to its hold if that is
 // later (mode.Held): a person's extend outlives a job's start and end.
 // It retries a lost write race (jobrun.RetryETag): the tray sets a box's CPU
-// limits whenever they differ from the mode's, within a tick of a launch in
-// Full, just when box sets the job's expiry, or on any mode change.
+// priority within a tick of a launch in Full, just when box sets the job's
+// expiry, and on a switch between Shared and Full.
 func (a *App) setExpiry(ctx context.Context, box string, ttl time.Duration) error {
 	return jobrun.RetryETag(ctx, func() error {
 		until := a.heldExpiry(ctx, box, a.Now().Add(ttl))
@@ -1211,6 +1269,9 @@ type RunOpts struct {
 	// only, and queues only on a boxd that says it carries it (QueueUser):
 	// a cloud host or an older boxd would run it as root without a word.
 	User bool
+	// Keep is paths in the checkout whose files boxd keeps for box pull once the job ends, after
+	// its box goes or is reused (#258). Incus hosts only.
+	Keep []string
 }
 
 // exitTimeout is the exit code of a command the box killed at its timeout,
@@ -1235,6 +1296,24 @@ func checkEnv(env map[string]string) error {
 		}
 		if strings.ContainsRune(value, 0) {
 			return fmt.Errorf("env %s contains NUL", k)
+		}
+	}
+	return nil
+}
+
+// maxKeep is how many paths a run may keep.
+const maxKeep = 20
+
+// checkKeep refuses keep paths that aren't clean relative paths inside the checkout, which the
+// kept copy names its files by (#258).
+func checkKeep(keep []string) error {
+	if len(keep) > maxKeep {
+		return fmt.Errorf("keep names %d paths; give at most %d (a folder keeps everything in it)", len(keep), maxKeep)
+	}
+	for _, p := range keep {
+		if p == "" || path.IsAbs(p) || isWindowsPath(p) || path.Clean(p) != p || p == "." || p == ".." || strings.HasPrefix(p, "../") ||
+			strings.ContainsAny(p, "\\\x00\n") {
+			return fmt.Errorf("keep path %q: give a clean relative path inside the checkout, like out/report.xml", p)
 		}
 	}
 	return nil
@@ -1275,8 +1354,10 @@ type JobResult struct {
 	// (internal/digest). "" for other runs.
 	Digest string `json:"digest,omitempty"`
 	// Timing is where a finished run's time went: queue, box, sync, command (#255).
-	Timing string     `json:"timing,omitempty"`
-	Cost   *cloudCost `json:"cost,omitempty"`
+	Timing string `json:"timing,omitempty"`
+	// Used is what a finished run used of its box, from boxd's readings (#177).
+	Used string     `json:"used,omitempty"`
+	Cost *cloudCost `json:"cost,omitempty"`
 
 	throwaway  bool       // a queued job's box is a throwaway, kept after the job
 	fleetHost  *fleetHost // exact fleet destination when dispatched via fleet routing
@@ -1303,6 +1384,9 @@ func (a *App) Run(ctx context.Context, o RunOpts) (JobResult, error) {
 		return JobResult{Code: 2}, errors.New("wait can't be negative")
 	}
 	if err := checkEnv(o.Env); err != nil {
+		return JobResult{Code: 2}, err
+	}
+	if err := checkKeep(o.Keep); err != nil {
 		return JobResult{Code: 2}, err
 	}
 	sz, err := lookupSize(o.Size)
@@ -1390,7 +1474,7 @@ func (a *App) runOnHost(ctx context.Context, o RunOpts, sz mode.Size, targetHost
 			return JobResult{Box: box, Code: 2}, nil, invalidGPUBox(box)
 		}
 		except := ""
-		if !o.New {
+		if !o.New && !otherSize(o.Size, mode.SizeOf(inst.Config).Label()) {
 			except = box
 		}
 		if err := a.claimGPU(ctx, insts, except); err != nil {
@@ -1409,10 +1493,10 @@ func (a *App) runOnHost(ctx context.Context, o RunOpts, sz mode.Size, targetHost
 		if inst = find(insts, box); inst != nil {
 			switch err := reusableBox(inst, o.Size, checkOrigin, originKey); have := err.(type) {
 			case existingBoxOrigin:
-				a.warn(fmt.Sprintf("box: %s belongs to another repo, so this run uses a throwaway %s box", box, sz.Name))
+				a.warn(fmt.Sprintf("box: %s belongs to another repo, so this run uses a throwaway %s box", box, mode.SizeText(sz.Label())))
 				o.New = true
 			case existingBoxSize:
-				a.warn(fmt.Sprintf("box: %s is %s, so this run uses a throwaway %s box", box, string(have), sz.Name)) // a warning, so box_run puts it ahead of the tail (#314)
+				a.warn(fmt.Sprintf("box: %s is %s, so this run uses a throwaway %s box", box, mode.SizeText(string(have)), mode.SizeText(sz.Label()))) // a warning, so box_run puts it ahead of the tail (#314)
 				o.New = true
 			case nil:
 				if inst.Status == "Frozen" {
@@ -1468,10 +1552,10 @@ func (a *App) runOnHost(ctx context.Context, o RunOpts, sz mode.Size, targetHost
 		var otherRepo existingBoxOrigin
 		switch {
 		case errors.As(err, &otherRepo):
-			a.warn(fmt.Sprintf("box: %s belongs to another repo, so this run uses a throwaway %s box", box, sz.Name))
+			a.warn(fmt.Sprintf("box: %s belongs to another repo, so this run uses a throwaway %s box", box, mode.SizeText(sz.Label())))
 			o.New = true
 		case errors.As(err, &have):
-			a.warn(fmt.Sprintf("box: %s is %s, so this run uses a throwaway %s box", box, string(have), sz.Name)) // a warning, so box_run puts it ahead of the tail (#314)
+			a.warn(fmt.Sprintf("box: %s is %s, so this run uses a throwaway %s box", box, mode.SizeText(string(have)), mode.SizeText(sz.Label()))) // a warning, so box_run puts it ahead of the tail (#314)
 			o.New = true
 		case isTempFail(err):
 			return handleTurnAway(false, err)
@@ -1495,7 +1579,7 @@ func (a *App) runOnHost(ctx context.Context, o RunOpts, sz mode.Size, targetHost
 				sz = origSz
 				info.Size, info.GPU = sz.Name, sz.GPU
 				prior = ""
-				a.warn(fmt.Sprintf("box: %s belongs to another repo, so this run uses a throwaway %s box", box, sz.Name))
+				a.warn(fmt.Sprintf("box: %s belongs to another repo, so this run uses a throwaway %s box", box, mode.SizeText(sz.Label())))
 				o.New = true
 			} else if err != nil {
 				pubID, _ := runJobID(targetHost, box+"."+id, box)
@@ -1590,10 +1674,6 @@ func (a *App) runOnHost(ctx context.Context, o RunOpts, sz mode.Size, targetHost
 		return setupFailed(r, err)
 	}
 	remote := workRoot + "/.box/" + job
-	pushStart := time.Now()
-	if _, err := a.incusOK(setupCtx, "file", "push", "--create-dirs", snap.bundle, a.target(box)+remote+".bundle"); err != nil {
-		return uploadFailed(err)
-	}
 	how := "ready"
 	switch {
 	case reused:
@@ -1602,6 +1682,12 @@ func (a *App) runOnHost(ctx context.Context, o RunOpts, sz mode.Size, targetHost
 		how = "new"
 	case inst.Status == "Stopped":
 		how = "started"
+	}
+	pushStart := time.Now()
+	history := jobrun.HistoryDir(rp.OriginKey)
+	bundle := a.smallerBundle(setupCtx, box, snap, workRoot+"/"+rp.Name, history)
+	if _, err := a.incusOK(setupCtx, "file", "push", "--create-dirs", bundle, a.target(box)+remote+".bundle"); err != nil {
+		return uploadFailed(err)
 	}
 	info.Setup = &dash.RunSetup{BoxMs: (pushStart.Sub(setupStart) - snapHere).Milliseconds(), Box: how, SyncMs: (snap.took + time.Since(pushStart)).Milliseconds()}
 	if err := a.pushMeta(setupCtx, box, remote, filepath.Dir(snap.bundle), info); err != nil {
@@ -1640,7 +1726,7 @@ func (a *App) runOnHost(ctx context.Context, o RunOpts, sz mode.Size, targetHost
 	fmt.Fprintf(a.Err, "box: job %s on %s%s%s\n", pubID.ID, box, onHost(hostName), as)
 	a.notify(jobNotice{Event: "starting_job", Box: box, Job: pubID.ID, Host: hostName})
 	started = true
-	_, err = a.incusOK(setupCtx, "exec", a.target(box), "--", "bash", "-lc", startScript(job, id, rp.Name, payload(o), o.User))
+	_, err = a.incusOK(setupCtx, "exec", a.target(box), "--", "bash", "-lc", startScript(job, id, rp.Name, payload(o), history, o.User, o.Keep))
 	if err == nil || a.Project == mode.Project {
 		if protectErr := a.confirmProtection(ctx, box, job); protectErr != nil && err == nil {
 			a.warn(fmt.Sprintf("box: warning: checking job protection on %s: %v", box, protectErr))
@@ -1724,7 +1810,7 @@ func (a *App) runOnHost(ctx context.Context, o RunOpts, sz mode.Size, targetHost
 		}
 		cancel()
 	}
-	r.State, r.Code, r.Digest, r.Timing, r.Source = attached.State, attached.Code, attached.Digest, attached.Timing, attached.Source
+	r.State, r.Code, r.Digest, r.Timing, r.Used, r.Source = attached.State, attached.Code, attached.Digest, attached.Timing, attached.Used, attached.Source
 	recoveredEnd := false
 	if err != nil && ctx.Err() == nil && !sz.GPU && a.Project == mode.Project {
 		look, cancel := context.WithTimeout(ctx, refusalTimeout)
@@ -1732,7 +1818,7 @@ func (a *App) runOnHost(ctx context.Context, o RunOpts, sz mode.Size, targetHost
 		cancel()
 		if ok {
 			fmt.Fprintln(a.Err, "box: using the recorded result after the log stream ended")
-			r.State, r.Code, r.Digest, r.Timing, err = stateDone, end.Code, end.Digest, end.Timing, nil
+			r.State, r.Code, r.Digest, r.Timing, r.Used, err = stateDone, end.Code, end.Digest, end.Timing, end.Used, nil
 			r.recorded, recoveredEnd = true, true
 		}
 	}
@@ -1955,7 +2041,7 @@ func (a *App) cleanup(ctx context.Context, box string, ours, pooled bool) {
 				return
 			}
 		}
-		keep, sooner := a.KeepEnded, fmt.Sprintf("after the first %d, a queued job or another launch that needs the room can take it", int(jobrun.PullGrace.Minutes()))
+		keep, sooner := a.KeepEnded, "a queued job or another launch that needs the room can take it sooner, and what the job wrote stays pullable for a day"
 		if managed && a.overflowHost {
 			// No PullGrace there: JustEnded doesn't know the shorter time.
 			keep, sooner = jobrun.OverflowKeep, "another launch that needs the room can take it sooner"
@@ -1968,6 +2054,9 @@ func (a *App) cleanup(ctx context.Context, box string, ours, pooled bool) {
 
 // warnSubmodules says that checked-out submodules stay behind.
 func (a *App) warnSubmodules(ctx context.Context, top string) {
+	if _, err := os.Stat(filepath.Join(top, ".gitmodules")); err != nil {
+		return // no submodules, and asking takes git 0.7 seconds on Windows
+	}
 	out, err := git(ctx, a.R, top, nil, "submodule", "status")
 	if err != nil {
 		return
@@ -2014,9 +2103,30 @@ func (a *App) endedElsewhere(ctx context.Context, id jobID) (jobEnd, bool) {
 	if source == nil {
 		source = a.savedJobSource(id)
 	}
-	end := jobEnd{Code: *j.Exit, Tail: j.Tail, Source: source}
+	end := jobEnd{Code: *j.Exit, Tail: j.Tail, Source: source, Used: usedLine(j.Usage)}
 	end.endedAt, end.Took = boxdEnd(j, id.Bare, a.Now())
+	end.Digest, end.Timing = a.jobReport(ctx, j.Key)
 	return end, true
+}
+
+// jobReport is an ended job's digest and timing from boxd, for a box that can't be asked. Both are
+// empty when boxd kept none.
+func (a *App) jobReport(ctx context.Context, key string) (tests, timing string) {
+	if key == "" {
+		return "", ""
+	}
+	ctx, cancel := context.WithTimeout(ctx, probeTimeout)
+	defer cancel()
+	resp, err := a.boxdStream(ctx, "/api/jobs/"+url.PathEscape(key)+"/report")
+	if err != nil {
+		return "", ""
+	}
+	defer resp.Body.Close()
+	var r dash.JobReport
+	if resp.StatusCode != http.StatusOK || json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&r) != nil {
+		return "", ""
+	}
+	return r.Digest, timingLine(r.Meta, r.Times)
 }
 
 // boxdEnd is when a job ended, by boxd's record (its .exit's time, #315), and
@@ -2040,7 +2150,7 @@ func (a *App) evictedFor(ctx context.Context, job string) string {
 }
 
 func evictedText(box, by string) string {
-	return fmt.Sprintf("%s was deleted to make room for queued job %s, so its files and full log are gone; rerun the job to get them", box, by)
+	return fmt.Sprintf("%s was deleted to make room for queued job %s", box, by)
 }
 
 // Job reattaches to a job started by Run. Once the job has ended, it hands
@@ -2066,12 +2176,12 @@ func (a *App) jobOnce(ctx context.Context, id jobID, wait time.Duration, source 
 		// took it), its recorded end is the result, not "lost".
 		if end, ok := a.endedElsewhere(ctx, id); ok {
 			if by := a.evictedFor(ctx, id.Bare); by != "" {
-				fmt.Fprintf(a.Err, "box: %s; this is the result recorded when it ended\n", evictedText(box, by))
+				fmt.Fprintf(a.Err, "box: %s; this is the result recorded when it ended, and box pull can still get what the job wrote if boxd saved it\n", evictedText(box, by))
 			} else {
-				fmt.Fprintf(a.Err, "box: can't read %s from its box (%s); this is the result recorded when it ended. If the box is gone, so are its full log and files.\n", job, firstLine(err.Error()))
+				fmt.Fprintf(a.Err, "box: can't read %s from its box (%s); this is the result recorded when it ended. If the box is gone, box pull can still get what the job wrote if boxd saved it.\n", job, firstLine(err.Error()))
 			}
 			fmt.Fprint(a.Out, end.Tail)
-			r.State, r.Code, r.Digest, r.Timing, r.Cost = stateDone, end.Code, end.Digest, end.Timing, end.Cost
+			r.State, r.Code, r.Digest, r.Timing, r.Used, r.Cost = stateDone, end.Code, end.Digest, end.Timing, end.Used, end.Cost
 			r.ended, r.recorded = end.endedAt, true
 			if r.Source == nil {
 				r.Source = end.Source
@@ -2347,7 +2457,7 @@ func (a *App) watchPause(ctx context.Context, box string, stop context.CancelFun
 		case <-t.C:
 		}
 		look, cancel := context.WithTimeout(ctx, limit)
-		insts, err := a.list(look)
+		insts, err := a.listBox(look, box)
 		cancel()
 		if err != nil {
 			continue
@@ -2459,9 +2569,12 @@ func (a *App) attach(ctx context.Context, id jobID, wait time.Duration, source *
 		}
 		r.ended = ended
 		a.markIdle(ctx, box, id.Bare)
-		a.reportEnded(ctx, id.Bare, code, ended, tail.String())
+		reported := a.reportEnded(ctx, id.Bare, code, ended, tail.String())
 		r.State, r.Code, r.Digest, r.Timing = stateDone, code, ef.digest(), ef.timing()
-		end := jobEnd{Host: a.jobHostName, Code: code, Took: max(0, int64(ended.Sub(jobStart(id.Bare))/time.Second)), Tail: keepTail(kept.lastLines(1 << 20)), Digest: r.Digest, Timing: r.Timing, Completion: completion, Source: r.Source,
+		if reported {
+			r.Used = a.jobUsed(ctx, id.Bare) // boxd adds the job's use up as it takes the report
+		}
+		end := jobEnd{Host: a.jobHostName, Code: code, Took: max(0, int64(ended.Sub(jobStart(id.Bare))/time.Second)), Tail: keepTail(kept.lastLines(1 << 20)), Digest: r.Digest, Timing: r.Timing, Used: r.Used, Completion: completion, Source: r.Source,
 			Locator: &jobLocator{Remote: a.Remote, Project: a.Project}}
 		// The follow printed the log from its start, so printed.n is its length
 		// and kept its end: kept beside the result for box_job to page once the
@@ -2594,7 +2707,7 @@ func (a *App) followBroke(ctx context.Context, id jobID, res Result, err error, 
 	}
 	look, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
-	insts, lerr := a.list(look)
+	insts, lerr := a.listBox(look, box)
 	if lerr != nil {
 		return true // the PC doesn't answer either: that is the connection
 	}
@@ -2693,8 +2806,8 @@ func (a *App) markIdle(ctx context.Context, box, job string) {
 func payload(o RunOpts) string { return jobrun.Payload(o.Env, o.Cmd, o.Timeout) }
 
 // startScript checks the bundle out and starts the job (jobrun.StartScript).
-func startScript(job, ref, repo, payload string, user bool) string {
-	return jobrun.StartScript(workRoot, job, ref, repo, payload, user)
+func startScript(job, ref, repo, payload, history string, user bool, keep []string) string {
+	return jobrun.StartScript(workRoot, job, ref, repo, payload, history, user, keep)
 }
 
 func shq(s string) string { return jobrun.Shq(s) }

@@ -34,8 +34,8 @@ The machine is its owner's, and in use. Three things keep a run inside what is f
 - **A run goes there only when it fits now.** The waker's state carries the machine's free
   memory, CPU load, CPU count and free disk, read from Windows when someone asks. A box fits when
   its memory is free beyond 3 GiB kept back (2 GiB for the owner, 1 GiB for the runtime itself:
-  WSL's VM, Incus, Tailscale, boxd), its Shared CPUs are idle beyond 2 kept back, and the
-  distro's drive has 10 GB free. A medium box (4 GiB, 2 CPUs) needs 7 GiB free; a small one 5.
+  WSL's VM, Incus, Tailscale, boxd), its CPUs are idle beyond 2 kept back, and the
+  distro's drive has 10 GB free. A medium box (4 GiB, 4 CPUs) needs 7 GiB free; a small one 5.
   Otherwise the host is full for that run: `box` says
   `asleep, and its machine is in use: 4.1GiB RAM free, and a medium box needs 4GiB with 3.0GiB kept back`
   and the run goes to the next host or the queue. `box hosts` shows what would fit.
@@ -50,8 +50,8 @@ The machine is its owner's, and in use. Three things keep a run inside what is f
   says `room for a medium box`.
 - **The boxes' caps follow what was free.** When a start succeeds, the waker sets the Incus
   project's `limits.memory` and `limits.cpu` from that same reading: free memory less the 3 GiB,
-  in whole GiB, and twice the idle CPUs less 2 (a box counts at its Full CPUs and runs on half).
-  They are held inside what the distro has: 3/4 of the VM's memory, twice its CPUs. Runs that
+  in whole GiB, and the idle CPUs less 2.
+  They are held inside what the distro has: 3/4 of the VM's memory, its CPUs. Runs that
   arrive while the runtime is up are placed by Incus's own room, like on any host, so together
   they fill what was free at the start and no more. The caps `setup-host.sh` wrote are only the
   ceiling a first start replaces.
@@ -121,8 +121,8 @@ $env:TS_AUTHKEY = 'tskey-auth-...'    # or -TailscaleAuthKey; joins the distro t
 .\install-pc.ps1 -Overflow -BoxdPath C:\...\boxd -BoxwakePath C:\...\boxwake.exe -BuildBase
 ```
 
-`boxd` is the release's `boxd-linux-amd64`. `boxwake.exe` is built from a checkout until a release
-carries it (#571).
+`boxd` is the release's `boxd-linux-amd64` and `boxwake.exe` its `boxwake-windows-amd64.exe`, which
+releases after v0.2.0 carry (#571).
 
 The auth key must not be an ephemeral one: Tailscale removes an ephemeral node soon after it
 goes offline, and this distro is offline most of the time.
@@ -138,7 +138,7 @@ is someone's own:
   WSL the owner's other distros run on. Incus needs WSL's kernel to be 6.12 or newer, and
   `setup-host.sh` stops and says so if it isn't; updating WSL is then the owner's to do.
 - The boxes' ceiling is sized from what the distro sees, as on a Linux server
-  (`provision/README.md`): 3/4 of its RAM, a box per 2 GiB, twice its CPUs. Each start then
+  (`provision/README.md`): 3/4 of its RAM, a box per 2 GiB, its CPUs. Each start then
   lowers the CPU and memory caps to what the machine has free
   ([What a run may take](#what-a-run-may-take)).
 - No keep-alive task and no tray. Nothing starts the distro but the waker, for a run.
@@ -194,14 +194,14 @@ Things on the machine that aren't the installer's doing, seen in the live test (
 
 ### Taking it off again
 
-On the host, in PowerShell:
+On the host, in an Administrator PowerShell of the same Windows account:
 
 ```powershell
-Stop-ScheduledTask agent-box-boxwake   # ends the waker: its process is in another logon session, so Stop-Process is refused without elevation
+Stop-Process -Name boxwake -Force      # as Administrator: the waker is in another logon session, and one that updated itself is no longer its task's
 Unregister-ScheduledTask agent-box-boxwake -Confirm:$false
 tailscale serve --https=7790 off
 wsl --unregister agents-overflow      # deletes the distro and its disk
-Remove-Item $env:APPDATA\agent-box\boxwake.json, $env:LOCALAPPDATA\agent-box\boxwake.exe, $env:LOCALAPPDATA\agent-box\boxwake.log
+Remove-Item $env:APPDATA\agent-box\boxwake.json, $env:LOCALAPPDATA\agent-box\boxwake*
 ```
 
 Then delete the install folder (`<drive>:\agent-box\wsl\agents-overflow`), remove the
@@ -263,7 +263,17 @@ Its config is `boxwake.json`, beside the tray's `boxtray.json` (`%APPDATA%\agent
 - `disk` is a folder (not a file) on the drive that holds the distro's disk, for the free-space
   reading. The default is the system drive. One that can't be read stops `boxwake` at start.
 
-`boxwake -config <file> -log <file>` runs it; `-version` prints its build.
+`boxwake -config <file> -log <file>` runs it; `-version` prints its build. One from a release keeps
+itself current, on the channel of the `box` on the same machine, and restarts into the new build
+only while its distro is off or is its owner's ([releasing.md](releasing.md#how-each-part-updates)).
+`boxwake -update <tag>` installs a release by hand. A second waker for the same `listen` address
+leaves it to the first.
+
+`boxwake.json` is read at start. To apply a change, in an Administrator PowerShell:
+`Stop-Process -Name boxwake -Force`, then `Start-ScheduledTask agent-box-boxwake`. Stopping the task
+alone doesn't stop a waker that updated itself, which runs outside it.
+Do it while the distro is off (`wsl -l --running`): a waker that starts while it is up never shuts it
+down ([the idle shutdown](#the-idle-shutdown)).
 
 ### `GET /v1/state`
 
@@ -304,7 +314,7 @@ the distro already runs, else `starting` (202). The caller then reads `/v1/state
 `ready` or `failed`. The waker reads the machine afresh first, so the answer can take a few
 seconds on a busy machine.
 
-- `?size=small|medium|large` is the box the run wants; without it, medium. When that box
+- `?size=mini|small|medium|large` is the box the run wants; without it, medium. When that box
   doesn't fit in what the machine has free, the answer is 409 with the reason and nothing is
   started ([What a run may take](#what-a-run-may-take)). A start that follows an idle shutdown
   is checked again once the distro is down.
@@ -334,7 +344,7 @@ seconds on a busy machine.
   the distro running and reads it as `ready`. It doesn't shut that one down when it idles
   (see [the idle shutdown](#the-idle-shutdown)).
 
-`box` does the asking (`docs/box.md`): it gives a wake the waker's 3 minutes and a minute
+`box` does the asking (`docs/box.md`): it gives a wake the waker's 3 minutes and 3
 more, and after a failed start it leaves the host alone for 10 minutes, so that not every run
 waits out the same failure.
 

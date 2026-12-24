@@ -49,6 +49,24 @@ func TestDashURL(t *testing.T) {
 	}
 }
 
+// A process reads the remotes once for all its hosts, and again for one it hasn't seen.
+func TestDashURLReadsRemotesOnce(t *testing.T) {
+	a, _ := testApp(nil)
+	a.remotes = &remoteCache{}
+	list := remotes{out: `{"pc":{"Addr":"https://pc.example.test:8443"},"den":{"Addr":"https://den.example.test:8443"}}`}
+	want := func(name string, r Runner, url string) {
+		t.Helper()
+		host := *a
+		host.Remote, host.R = name, r
+		if got, err := host.DashURL(context.Background()); err != nil || got != url {
+			t.Errorf("%s = %q, %v; want %q", name, got, err, url)
+		}
+	}
+	want("pc", list, "https://pc.example.test/")
+	want("den", remotes{code: 1}, "https://den.example.test/")
+	want("new", remotes{out: `{"new":{"Addr":"https://new.example.test:8443"}}`}, "https://new.example.test/")
+}
+
 func TestDashURLIncusFails(t *testing.T) {
 	a, _ := testApp(nil)
 	a.R = remotes{code: 1}

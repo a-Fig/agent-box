@@ -27,9 +27,9 @@ func TestNewSetsSize(t *testing.T) {
 		t.Fatal(err)
 	}
 	for i, want := range []string{
-		"-c user.box.size=large -c limits.cpu=4 -c limits.cpu.priority=0 -c limits.memory=8GiB -d root,size=40GiB",
-		"-c user.box.size=medium -c limits.cpu=2 -c limits.cpu.priority=0 -c limits.memory=4GiB -d root,size=30GiB",
-		"-c user.box.size=small -c limits.cpu=1 -c limits.cpu.priority=0 -c limits.memory=2GiB -d root,size=18GiB",
+		"-c user.box.size=large -c limits.cpu=8 -c limits.cpu.priority=0 -c limits.memory=8GiB -d root,size=40GiB",
+		"-c user.box.size=medium -c limits.cpu=4 -c limits.cpu.priority=0 -c limits.memory=4GiB -d root,size=30GiB",
+		"-c user.box.size=small -c limits.cpu=2 -c limits.cpu.priority=0 -c limits.memory=2GiB -d root,size=18GiB",
 	} {
 		if got := strings.Join(f.launches[i], " "); !strings.Contains(got, want) {
 			t.Errorf("launch %d = %s\nwant %s", i, got, want)
@@ -192,8 +192,8 @@ func TestStatusCountsLimitsInheritedFromProfiles(t *testing.T) {
 		Name: "old-box", Status: "Stopped", ExpandedConfig: map[string]string{"limits.cpu": "8", "limits.memory": "6GiB"},
 	}}}
 	a, _ := testApp(f)
-	if got := a.Status(context.Background(), "").Room; got != "1 small" {
-		t.Errorf("room = %q, want 1 small", got)
+	if got := a.Status(context.Background(), "").Room; got != "1 small, or 2 mini" {
+		t.Errorf("room = %q, want 1 small, or 2 mini", got)
 	}
 }
 
@@ -251,7 +251,7 @@ func TestStatusFitsSixSmallBoxesBesideCache(t *testing.T) {
 		"info": fmt.Sprintf(`{"resources":{"disk":{"Limit":%d,"Usage":%d}}}`, int64(150)<<30, int64(30)<<30),
 	}}
 	a, _ := testApp(f)
-	if got := a.Status(context.Background(), "").Room; got != "1 large, or 3 medium, or 6 small" {
+	if got := a.Status(context.Background(), "").Room; got != "1 large, or 3 medium, or 6 small, or 6 mini" {
 		t.Errorf("room = %q", got)
 	}
 }
@@ -260,7 +260,7 @@ func TestStatusSkipsUnknownDiskLimit(t *testing.T) {
 	a, _ := testApp(&fakePC{t: t, project: map[string]string{
 		"limits.instances": "1", "info": `{"resources":{"disk":{"Usage":0}}}`,
 	}})
-	if s := a.Status(context.Background(), ""); !s.Available || s.Room != "1 large, or 1 medium, or 1 small" {
+	if s := a.Status(context.Background(), ""); !s.Available || s.Room != "1 large, or 1 medium, or 1 small, or 1 mini" {
 		t.Errorf("available = %v, room = %q", s.Available, s.Room)
 	}
 }
@@ -277,7 +277,7 @@ func TestMCPSize(t *testing.T) {
 		}
 		b, _ := json.Marshal(tl.InputSchema)
 		json.Unmarshal(b, &schema)
-		if got := strings.Join(schema.Properties["size"].Enum, ","); got != "small,medium,large,gpu" {
+		if got := strings.Join(schema.Properties["size"].Enum, ","); got != "mini,small,medium,large,gpu" {
 			t.Errorf("%s size enum = %q", tl.Name, got)
 		}
 	}
@@ -330,5 +330,32 @@ func TestNewInMyPCExits75(t *testing.T) {
 	got, _ := a.connectionsCall(context.Background())("new", `{}`)
 	if res := got.(connResult); res.OK || !strings.Contains(res.Error, "My PC mode") {
 		t.Fatalf("page = %+v", res)
+	}
+}
+
+// Room once idle boxes are deleted counts the caps an enforcer lowers to the mode's budget; a
+// host with no enforcer keeps its caps, so its room isn't cut to the PC's Shared budget (#597).
+func TestRoomAfterEvictionFollowsOnlyAnEnforcedBudget(t *testing.T) {
+	var insts []instance
+	for i := range 6 {
+		insts = append(insts, instance{Name: fmt.Sprint("m", i), Status: "Stopped", Config: map[string]string{"user.box.size": "medium"}})
+	}
+	all := func(instance) bool { return true }
+	mediums := func(cfg map[string]string) int {
+		sizes, _ := roomFrom(cfg, nil, insts, mode.Shared, -1, all)
+		for _, s := range sizes {
+			if s.Name == "medium" {
+				return s.Fits
+			}
+		}
+		return -2
+	}
+	server := map[string]string{"limits.cpu": "32", "limits.memory": "32GiB"}
+	if n := mediums(server); n != 8 {
+		t.Errorf("server with no enforcer: %d medium fit once its boxes go, want 8", n)
+	}
+	pc := map[string]string{"limits.cpu": "32", "limits.memory": "32GiB", mode.ProjectEnforcerKey: "tray"}
+	if n := mediums(pc); n != 3 {
+		t.Errorf("PC in Shared: %d medium fit once its boxes go, want 3 (12 CPUs, 12GiB)", n)
 	}
 }

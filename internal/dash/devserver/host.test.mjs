@@ -244,6 +244,44 @@ test("the foot's notice opens the host only once its builds are out of step past
   await page.getByRole("heading", { name: "Builds", exact: true }).waitFor();
 });
 
+test("builds that differ are judged by the host's update channel", async (t) => {
+  const long = new Date(Date.now() - 3 * 3600e3).toISOString();
+  const { page, state } = await hostPage(t, (state) => {
+    const m = state.machines[0];
+    Object.assign(m.boxd, { tag: "v0.3.0", since: long, channels: true });
+    Object.assign(m.tray, { tag: "v0.2.0", since: long, channels: true });
+    m.updates = { channel: "off" };
+  });
+  const m = state.machines[0];
+  const notice = page.locator(".sidebar-foot .side-notice");
+  // Off: neither installs anything by itself, so a day apart is no fault.
+  await row(page, "Different builds").getByText("Updates are off for tray", { exact: false }).waitFor();
+  assert.equal(await notice.count(), 0);
+
+  // A tray from before the choice follows stable releases whatever it says.
+  m.tray.channels = false;
+  await event(page, "machine", m);
+  await row(page, "Out of step").waitFor();
+  m.tray.channels = true;
+
+  // Nightly: a nightly on one should reach the other, and warns once it hasn't.
+  m.updates = { channel: "nightly" };
+  m.boxd.tag = "v0.3.1-nightly.20261126.1";
+  m.tray.tag = "v0.3.0";
+  await event(page, "machine", m);
+  await row(page, "Out of step").getByText("tray still on v0.3.0", { exact: false }).waitFor();
+  assert.equal(await notice.count(), 1);
+
+  // A held nightly is going back to stable, and on stable no nightly installs by itself.
+  m.updates = { channel: "nightly", hold: m.boxd.tag };
+  await event(page, "machine", m);
+  await row(page, "Different builds").getByText("don't install v0.3.1-nightly.20261126.1", { exact: false }).waitFor();
+  m.updates = { channel: "stable" };
+  await event(page, "machine", m);
+  await row(page, "Different builds").getByText("from stable releases only", { exact: false }).waitFor();
+  assert.equal(await notice.count(), 0);
+});
+
 test("a host is renamed from its page, and an empty name goes back to the host's own", async (t) => {
   const { page, state } = await hostPage(t);
   const m = state.machines[0];

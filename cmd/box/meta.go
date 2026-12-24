@@ -149,14 +149,13 @@ func (a *App) agent(worktree string) agentInfo {
 
 // runInfo is what a run records: its .meta, and the parts a refusal sends.
 func (a *App) runInfo(ctx context.Context, rp repo, o RunOpts, sz mode.Size) jobMeta {
-	origin, _ := git(ctx, a.R, rp.Top, nil, "remote", "get-url", "origin")
 	branch, _ := git(ctx, a.R, rp.Top, nil, "symbolic-ref", "-q", "--short", "HEAD")
 	names := []string{}
 	for k := range o.Env {
 		names = append(names, k)
 	}
 	sort.Strings(names)
-	return jobMeta{V: 1, Reason: o.Reason, Command: displayCommand(o.Cmd), Repo: stripCredentials(origin),
+	return jobMeta{V: 1, Reason: o.Reason, Command: displayCommand(o.Cmd), Repo: rp.Origin,
 		Branch: branch, Agent: a.agent(rp.Top), Size: sz.Name, GPU: sz.GPU, EnvNames: names, User: o.User}
 }
 
@@ -343,23 +342,24 @@ func (t *tailWriter) String() string {
 
 // reportEnded tells boxd how a job ended, as a best effort. A throwaway box
 // goes right after its exit code is read, usually before boxd's next look,
-// so without this its job would be recorded as lost. Errors are dropped.
-func (a *App) reportEnded(ctx context.Context, job string, code int, ended time.Time, tail string) {
+// so without this its job would be recorded as lost. It says whether boxd
+// took the report.
+func (a *App) reportEnded(ctx context.Context, job string, code int, ended time.Time, tail string) bool {
 	if a.Post == nil || a.Project != mode.Project {
-		return
+		return false
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), refusalTimeout)
 	defer cancel()
 	address := a.boxdURL(ctx, "/api/jobs/ended")
 	if address == "" {
-		return
+		return false
 	}
 	box, id, _ := strings.Cut(job, ".")
 	b, err := json.Marshal(dash.JobEndedBody{Box: box, ID: id, Exit: code, EndedAt: ended.UTC().Truncate(time.Second), Tail: tail})
 	if err != nil {
-		return
+		return false
 	}
-	a.Post(ctx, address, b)
+	return a.Post(ctx, address, b) == nil
 }
 
 func (a *App) boxdURL(ctx context.Context, path string) string {

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -8,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -205,6 +207,47 @@ func TestUserRunQueuesOnlyOnABoxdThatCarriesIt(t *testing.T) {
 		var meta jobMeta
 		if json.Unmarshal(b.req.Meta, &meta) != nil || !meta.User {
 			t.Errorf("meta = %s", b.req.Meta)
+		}
+	}
+}
+
+// A queued run leaves out the commits in the repo's shared history when boxd can fetch them and a
+// box is running to look there; else it sends them all (#723).
+func TestQueueSendsOnlyMissingCommits(t *testing.T) {
+	bash := gitBash(t)
+	oldRoot, oldMin := jobrun.HistoryRoot, jobrun.HistoryMin
+	defer func() { jobrun.HistoryRoot, jobrun.HistoryMin = oldRoot, oldMin }()
+	jobrun.HistoryMin = 0
+	for _, tc := range []struct {
+		name                string
+		carries, saved, out bool
+		status              string
+	}{
+		{"commits in the shared history", true, true, true, "Running"},
+		{"an older boxd", false, true, false, "Running"},
+		{"no shared history", true, false, false, "Running"},
+		{"no running box", true, true, false, "Frozen"},
+	} {
+		jobrun.HistoryRoot = filepath.ToSlash(t.TempDir())
+		e, b := newQueueEnv(t, &fakePC{refuse: memoryRefusal, bash: bash, insts: []instance{{Name: "other", Status: tc.status}}})
+		b.state = &dash.State{Jobs: []dash.Job{}, Queue: true, QueueHistory: tc.carries}
+		gitT(t, e.repo, "remote", "add", "origin", "https://example.com/my-repo.git")
+		rp, err := openRepo(context.Background(), execRunner{}, e.repo)
+		if err != nil {
+			t.Fatal(err)
+		}
+		history := jobrun.HistoryDir(rp.OriginKey)
+		if tc.saved {
+			gitT(t, e.repo, "init", "-q", "--bare", history)
+			gitT(t, e.repo, "push", "-q", history, "HEAD:refs/heads/x")
+		}
+		text, st := e.call(t, "box_run", e.runArgs(map[string]any{"new": true}, "go test ./..."))
+		if st["state"] != "queued" || b.req.HistoryKey != rp.OriginKey {
+			t.Errorf("%s: structured = %v, request %+v\n%s", tc.name, st, b.req, text)
+		}
+		// A bundle's header names each commit it leaves out on a line that starts with "-".
+		if header, _, _ := bytes.Cut(b.bundle, []byte("\n\n")); bytes.Contains(header, []byte("\n-")) != tc.out {
+			t.Errorf("%s: leaves commits out = %v, header %q", tc.name, !tc.out, header)
 		}
 	}
 }

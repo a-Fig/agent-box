@@ -46,7 +46,7 @@ func TestResultFoldsTail(t *testing.T) {
 	}
 }
 
-// The 4 KiB cut after a failing digest never leaves a fold's count line under box's own note:
+// The 4 KiB cut never leaves a fold's count line under box's own note:
 // the line it counts comes too (#330).
 func TestShortTailKeepsTheFoldedLine(t *testing.T) {
 	head := strings.Repeat("filler line\n", 300)

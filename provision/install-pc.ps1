@@ -42,7 +42,7 @@
 .PARAMETER Remote
   The name clients use for this host (setup-host.sh --remote). Default: pc, or laptop with -Overflow.
 .PARAMETER SwapGB
-  WSL swap written to .wslconfig. Default 24, enough to hold every box's memory: the tray pushes frozen boxes
+  WSL swap written to .wslconfig. Default 24, more than boxes have been seen to use at once: the tray pushes frozen boxes
   out to swap in My PC, so the RAM goes back to Windows.
 #>
 [CmdletBinding()]

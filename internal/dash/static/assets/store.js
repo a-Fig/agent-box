@@ -10,7 +10,7 @@
 
 import { clock } from "./dom.js";
 
-export { S, api, post, applyUpdates, applyCloud, start, retryNow, changed, setChanged, toast, jobsOf, machineOf, boxOf, setMachine, trayAlive, noTray, heardAt, RETRY_MS };
+export { S, api, post, applyUpdates, applyCloud, start, retryNow, changed, setChanged, setToast, toast, jobsOf, machineOf, boxOf, setMachine, trayAlive, noTray, heardAt, RETRY_MS };
 
 const RETRY_MS = 10000;
 const POLL_MS = 10000; // the controller's /api/state, while the tab is visible
@@ -41,6 +41,11 @@ const S = {
 let onChange = () => {};
 function setChanged(fn) {
   onChange = fn;
+}
+// A toast is one element on top of the page: showing or clearing it needs no redraw.
+let onToast = () => onChange();
+function setToast(fn) {
+  onToast = fn;
 }
 function changed() {
   onChange();
@@ -300,11 +305,11 @@ function openStream() {
 let toastTimer = 0;
 function toast(text, bad = false) {
   S.toast = { text, bad };
-  changed();
+  onToast();
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => {
     S.toast = null;
-    changed();
+    onToast();
   }, 5000);
 }
 

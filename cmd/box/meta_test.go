@@ -329,7 +329,8 @@ func TestRefusalPosted(t *testing.T) {
 	}{
 		"full": {&fakePC{refuse: memoryRefusal}, refusedFull},
 		"gpu busy": {&fakePC{mode: "shared", running: "other-1234.20261123-110000-beef",
-			insts: []instance{{Name: "other-1234", Status: "Running", Config: gpuConfig(throwawayKey, "true")}}}, refusedGPUBusy},
+			insts: []instance{{Name: "other-1234", Status: "Running", Config: gpuConfig(throwawayKey, "true")},
+				{Name: "trainer", Status: "Running", Config: gpuConfig()}}}, refusedGPUBusy},
 		"unreachable":        {&fakePC{listErr: true}, ""},
 		"frozen box, shared": {&fakePC{mode: "shared", insts: []instance{{Name: "my-repo", Status: "Frozen"}}}, ""},
 	} {

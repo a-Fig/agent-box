@@ -19,7 +19,7 @@ func TestCapacityRefusalRefreshesTheSelectedHost(t *testing.T) {
 		{name: "CLI no queue", memory: "3GiB", want: "small", cli: true},
 		{name: "MCP no queue", memory: "5GiB", want: "medium"},
 		{name: "MCP queued", memory: "3GiB", want: "small", queue: true},
-		{name: "no smaller size fits", memory: "1GiB"},
+		{name: "no smaller size fits", memory: "512MiB"},
 		{name: "failed capacity refresh", memory: "unreadable"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -95,7 +95,7 @@ func TestCapacityRefusalRefreshesTheSelectedHost(t *testing.T) {
 func TestCapacityPreservesGPURequirement(t *testing.T) {
 	host := fleetHost{Name: "worker", Remote: "worker", Project: mode.Project, DashboardURL: "https://worker.example.com"}
 	worker := &fakeFleetHost{remote: host.Remote, project: host.Project, mode: "full", queueCapable: true,
-		keys: map[string]string{gpuKey: "allow"}, insts: []instance{{Name: "training", Status: "Running", Config: gpuConfig()}}}
+		keys: map[string]string{gpuKey: "allow"}, insts: []instance{{Name: "training", Status: "Running", Config: gpuConfig()}, {Name: "training2", Status: "Running", Config: gpuConfig()}}}
 	ff := newFakeFleet(t, worker)
 	ff.dashHosts[host.DashboardURL] = worker
 	a, out, dir := fleetDispatchTestApp(t, ff, []fleetHost{host})
@@ -162,6 +162,18 @@ func TestCapacityEstimateForNamedBoxDependsOnWhetherItExists(t *testing.T) {
 				t.Fatalf("launch did not use the requested name: %v", f.launches)
 			}
 		})
+	}
+}
+
+// A GPU run is pointed at a smaller box that still has the GPU, never at large (more CPUs).
+func TestCapacitySuggestsASmallerGPUBox(t *testing.T) {
+	hostsTestPath(t)
+	f := &fakePC{t: t, refuse: memoryRefusal, mode: "full", project: map[string]string{"limits.memory": "5GiB", "info": "{}"}}
+	a, out := testApp(f)
+	t.Chdir(newRepo(t))
+	code := run(context.Background(), a, []string{"run", "--gpu", "--no-queue", "--reason", testReason, "true"}, nil)
+	if code != exitPaused || !strings.Contains(out.String(), "A medium box with the GPU appears to fit now") {
+		t.Fatalf("run --gpu = %d, %q", code, out)
 	}
 }
 

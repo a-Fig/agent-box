@@ -3,6 +3,7 @@ package main
 import (
 	"archive/tar"
 	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -22,6 +23,8 @@ import (
 	"time"
 
 	"github.com/a-Fig/agent-box/internal/dash"
+	"github.com/a-Fig/agent-box/internal/digest"
+	"github.com/a-Fig/agent-box/internal/jobrun"
 	"github.com/a-Fig/agent-box/internal/mode"
 )
 
@@ -30,6 +33,10 @@ const (
 	cloudFollowWaitSec = 25
 	cloudMaxBodyBytes  = 1 << 20
 )
+
+// cloudRetryFor is how long following a job rides out a runner that answers 408 or 5xx. A
+// variable for tests.
+var cloudRetryFor = 2 * time.Minute
 
 // cloudHTTPClient never follows redirects so auth headers from token_file are
 // never forwarded to another host or scheme.
@@ -84,6 +91,35 @@ type cloudJobSpec struct {
 	Size       string               `json:"size"`
 	Reason     string               `json:"reason"`
 	Source     *dash.SourceRevision `json:"source"`
+	ReportCmd  string               `json:"reportCmd,omitempty"`
+}
+
+// cloudReports is where a cloud job keeps its test reports, seen from its checkout: only the runner
+// knows the full path. The names are those digest.Script reads.
+const cloudReports = "../.box/job"
+
+// cloudCommand wraps a job's command as jobrun does on a box, so its test runs leave the reports
+// that the job's reportCmd cuts down for the digest.
+func cloudCommand(args []string) []string {
+	setup := `mkdir -p ../.box && basename "$PWD" >` + cloudReports + `.repo && export ` + digest.JobVar + `="$(cd ../.box && pwd)/job"` + "\n"
+	return []string{setup + digest.Wrappers + jobrun.ShellCommand(args)}
+}
+
+// cloudReportCmd prints the job's reports cut down for the digest. They are packed because the
+// runner keeps only the first 64 KiB, and 60 failed vitest tests are more than that.
+func cloudReportCmd() string {
+	return "(\n" + digest.Script(cloudReports) + ") | gzip | base64 -w0"
+}
+
+// cloudDigest writes the digest from what cloudReportCmd printed, or "" when there is none. A
+// report that was cut short still gives what came before the cut.
+func cloudDigest(report string) string {
+	z, err := gzip.NewReader(base64.NewDecoder(base64.StdEncoding, strings.NewReader(report)))
+	if err != nil {
+		return ""
+	}
+	b, _ := io.ReadAll(z)
+	return digest.Parse(string(b))
 }
 
 type cloudJobCost struct {
@@ -155,6 +191,7 @@ type cloudJob struct {
 	EndedAt   *time.Time    `json:"endedAt"`
 	LogBytes  int64         `json:"logBytes"`
 	Tail      string        `json:"tail"`
+	Report    string        `json:"report,omitempty"` // what reportCmd printed
 	Mode      string        `json:"mode"`
 	Cost      *cloudJobCost `json:"cost,omitempty"`
 	Budget    *cloudBudget  `json:"budget,omitempty"`
@@ -185,6 +222,12 @@ type cloudHTTPStatusError struct {
 
 func (e *cloudHTTPStatusError) Error() string {
 	return e.msg
+}
+
+// passingStatus: the runner, or the proxy in front of it, failed this request without saying
+// anything about the job (#635).
+func passingStatus(status int) bool {
+	return status == http.StatusRequestTimeout || status >= 500
 }
 
 func (a *App) newCloudHost(host fleetHost) (*cloudHost, error) {
@@ -335,6 +378,7 @@ func (c *cloudHost) probeStatus(ctx context.Context) (fleetCandidate, cloudProbe
 
 	cand.Reachable = true
 	cand.Mode = string(mode.Full)
+	cand.MaxTimeout = time.Duration(p.MaxTimeoutSec) * time.Second
 	room := max(0, p.MaxConcurrent-p.Running)
 	for _, name := range p.Sizes {
 		sz, ok := mode.LookupSize(name)
@@ -346,7 +390,6 @@ func (c *cloudHost) probeStatus(ctx context.Context) (fleetCandidate, cloudProbe
 		}
 		cand.Sizes = append(cand.Sizes, SizeRoom{
 			Size: sz,
-			CPUs: sz.FullCPUs,
 			Fits: room,
 		})
 	}
@@ -383,16 +426,21 @@ func (c *cloudHost) start(ctx context.Context, o RunOpts, sz mode.Size, prepared
 	if o.Timeout > 0 && timeoutSec == 0 {
 		timeoutSec = 1
 	}
+	size := sz.Name
+	if sz.GPU {
+		size = mode.GPUSize // the one size a runner gives the GPU
+	}
 	spec := cloudJobSpec{
 		ID:         bareID,
 		Repo:       prepared.repo.Name,
 		Ref:        prepared.ref,
-		Cmd:        o.Cmd,
+		Cmd:        cloudCommand(o.Cmd),
 		Env:        env,
 		TimeoutSec: timeoutSec,
-		Size:       sz.Name,
+		Size:       size,
 		Reason:     o.Reason,
 		Source:     prepared.snap.source,
+		ReportCmd:  cloudReportCmd(),
 	}
 
 	f, err := os.Open(prepared.snap.bundle)
@@ -445,6 +493,15 @@ func (c *cloudHost) start(ctx context.Context, o RunOpts, sz mode.Size, prepared
 		return unconfirmed, nil, fmt.Errorf("%s: submission could not be confirmed; check box jobs: %w", hostLabel(c.host), err)
 	}
 
+	follow := func() (JobResult, *turnAwayInfo, error) {
+		fmt.Fprintf(c.errOut(), "box: job %s on %s%s\n", pubID.ID, pubID.Box, onHost(c.host.Name))
+		if c.app != nil {
+			c.app.notify(jobNotice{Event: "starting_job", Box: pubID.Box, Job: pubID.ID, Host: c.host.Name})
+		}
+		r, err := c.follow(ctx, pubID, o.Wait, prepared.snap.source)
+		return r, nil, err
+	}
+
 	switch resp.StatusCode {
 	case http.StatusCreated, http.StatusOK:
 		var submitted cloudJob
@@ -452,12 +509,7 @@ func (c *cloudHost) start(ctx context.Context, o RunOpts, sz mode.Size, prepared
 			return JobResult{Job: pubID.ID, Box: pubID.Box, Host: c.host.Name, Code: 1, Source: prepared.snap.source, fleetHost: &hostCopy},
 				nil, fmt.Errorf("%s: submission could not be confirmed; check box jobs: %w", hostLabel(c.host), err)
 		}
-		fmt.Fprintf(c.errOut(), "box: job %s on %s%s\n", pubID.ID, pubID.Box, onHost(c.host.Name))
-		if c.app != nil {
-			c.app.notify(jobNotice{Event: "starting_job", Box: pubID.Box, Job: pubID.ID, Host: c.host.Name})
-		}
-		r, err := c.follow(ctx, pubID, o.Wait, prepared.snap.source)
-		return r, nil, err
+		return follow()
 	case http.StatusPaymentRequired, http.StatusConflict, http.StatusLocked:
 		env := readCloudError(resp.StatusCode, body)
 		return JobResult{State: statePaused, Code: exitPaused}, &turnAwayInfo{msg: env.Message}, nil
@@ -466,9 +518,18 @@ func (c *cloudHost) start(ctx context.Context, o RunOpts, sz mode.Size, prepared
 		return JobResult{Code: 2}, nil, fmt.Errorf("%s: %s", hostLabel(c.host), env.Message)
 	default:
 		env := readCloudError(resp.StatusCode, body)
-		if resp.StatusCode >= 500 {
-			return JobResult{Job: pubID.ID, Box: pubID.Box, Host: c.host.Name, Code: 1, Source: prepared.snap.source, fleetHost: &hostCopy},
-				nil, fmt.Errorf("%s: submission could not be confirmed; check box jobs (%s)", hostLabel(c.host), env.Message)
+		if passingStatus(resp.StatusCode) {
+			// The job may have started all the same. The runner marks one it couldn't start lost.
+			checkCtx, cancel := context.WithTimeout(ctx, cloudProbeTimeout)
+			j, err := c.job(checkCtx, bareID, 0)
+			cancel()
+			if err == nil && j.State != "lost" {
+				return follow()
+			}
+			if ctx.Err() != nil {
+				return unconfirmed, nil, ctx.Err()
+			}
+			return unconfirmed, nil, fmt.Errorf("%s: submission could not be confirmed; check box jobs (%s)", hostLabel(c.host), env.Message)
 		}
 		return JobResult{Code: 1}, nil, fmt.Errorf("%s: %s", hostLabel(c.host), env.Message)
 	}
@@ -528,6 +589,42 @@ func (c *cloudHost) follow(ctx context.Context, pubID jobID, wait time.Duration,
 		}
 	}
 
+	// retry waits out a passing failure, and gives up once they have gone on for cloudRetryFor.
+	var failingSince time.Time
+	retry := func(ctx context.Context, err error) error {
+		var se *cloudHTTPStatusError
+		if !errors.As(err, &se) || !passingStatus(se.status) {
+			return err
+		}
+		if failingSince.IsZero() {
+			failingSince = time.Now()
+		}
+		if time.Since(failingSince) >= cloudRetryFor {
+			return fmt.Errorf("%s: %w; job %s may still be running (box job %s)", hostLabel(c.host), err, pubID.ID, pubID.ID)
+		}
+		pause := 2 * time.Second
+		if c.app != nil {
+			pause = c.app.watchWait(pause)
+		}
+		select {
+		case <-ctx.Done():
+		case <-time.After(pause):
+		}
+		return ctx.Err()
+	}
+	// drainAll is drain through passing failures; a retry goes on from what was read.
+	drainAll := func(ctx context.Context) error {
+		for {
+			err := drain(ctx)
+			if err == nil {
+				return nil
+			}
+			if err := retry(ctx, err); err != nil {
+				return err
+			}
+		}
+	}
+
 	for followCtx.Err() == nil {
 		waitSec := cloudFollowWaitSec
 		if wait > 0 {
@@ -543,7 +640,10 @@ func (c *cloudHost) follow(ctx context.Context, pubID jobID, wait time.Duration,
 			if followCtx.Err() != nil {
 				break
 			}
-			return r, err
+			if err := retry(followCtx, err); err != nil && followCtx.Err() == nil {
+				return r, err
+			}
+			continue
 		}
 
 		switch j.State {
@@ -556,7 +656,7 @@ func (c *cloudHost) follow(ctx context.Context, pubID jobID, wait time.Duration,
 				drainCtx, cancelDrain = context.WithTimeout(context.WithoutCancel(ctx), probeTimeout)
 			}
 			if j.LogBytes > logOffset {
-				if derr := drain(drainCtx); derr != nil && logOffset == 0 && j.Tail != "" {
+				if derr := drainAll(drainCtx); derr != nil && logOffset == 0 && j.Tail != "" {
 					_, _ = io.WriteString(out, j.Tail)
 				}
 			} else if logOffset == 0 && j.Tail != "" {
@@ -570,7 +670,7 @@ func (c *cloudHost) follow(ctx context.Context, pubID jobID, wait time.Duration,
 			} else if j.State == "cancelled" {
 				code = exitDetached
 			}
-			r.State, r.Code, r.Cost = stateDone, code, c.makeCost(j)
+			r.State, r.Code, r.Digest, r.Cost = stateDone, code, cloudDigest(j.Report), c.makeCost(j)
 			if c.app != nil {
 				ended := c.app.Now()
 				if j.EndedAt != nil && !j.EndedAt.IsZero() {
@@ -590,6 +690,7 @@ func (c *cloudHost) follow(ctx context.Context, pubID jobID, wait time.Duration,
 					Code:       code,
 					Took:       took,
 					Tail:       keepTail(kept.lastLines(1 << 20)),
+					Digest:     r.Digest,
 					Completion: completion,
 					Source:     source,
 					Cost:       r.Cost,
@@ -601,21 +702,22 @@ func (c *cloudHost) follow(ctx context.Context, pubID jobID, wait time.Duration,
 		case "lost":
 			if j.LogBytes > logOffset {
 				drainCtx, cancelDrain := context.WithTimeout(context.WithoutCancel(ctx), probeTimeout)
-				_ = drain(drainCtx)
+				_ = drainAll(drainCtx)
 				cancelDrain()
 			} else if logOffset == 0 && j.Tail != "" {
 				_, _ = io.WriteString(out, j.Tail)
 			}
 			r.Cost = c.makeCost(j)
 			r.State, r.Code = statePaused, exitPaused
-			return r, fmt.Errorf("lost job %s (reattach with: box job %s)", pubID.ID, pubID.ID)
+			return r, fmt.Errorf("%s lost job %s: it ended without an exit code, so run it again if you need its result", c.host.Name, pubID.ID)
 		}
 
 		if j.LogBytes > logOffset {
-			if err := drain(followCtx); err != nil && followCtx.Err() == nil {
+			if err := drainAll(followCtx); err != nil && followCtx.Err() == nil {
 				return r, err
 			}
 		}
+		failingSince = time.Time{}
 		if time.Since(startedCall) < 50*time.Millisecond {
 			poll := 50 * time.Millisecond
 			if c.app != nil && c.app.WatchPoll > 0 {
@@ -869,7 +971,7 @@ func (c *cloudHost) pullToDir(ctx context.Context, bareID, remote, local string)
 		return "", fmt.Errorf("can't use %q as a local file name", name)
 	}
 	if c.host.Mode == "" || c.host.Mode == cloudModeFunction {
-		return "", errors.New("function-mode cloud jobs keep no files; set mode: sandbox and keep_sec")
+		return "", fmt.Errorf("function-mode cloud jobs keep no files, so print what you need or run it on another host. The owner can have later jobs keep them, at about 3x the CPU and memory price: box hosts set %s --mode sandbox --keep 10m", c.host.Name)
 	}
 
 	local, err := filepath.Abs(local)

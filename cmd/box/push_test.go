@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -25,6 +26,16 @@ type fakePusher struct {
 	err   error
 	fails int // sends refused before they are taken, as while T3 is closed
 	tries int
+	asked int                  // how often Busy was asked
+	busy  func(asked int) bool // whether the thread is in a turn; nil: idle
+	mute  error                // Busy can't say
+}
+
+func (p *fakePusher) Busy(ctx context.Context, thread string) (bool, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.asked++
+	return p.busy != nil && p.busy(p.asked), p.mute
 }
 
 func (p *fakePusher) Send(ctx context.Context, thread, msg string) error {
@@ -303,7 +314,7 @@ func TestWatchPushesTheEnd(t *testing.T) {
 	if got.thread != "thread-1" {
 		t.Errorf("thread = %q", got.thread)
 	}
-	for _, want := range []string{"box: job " + job + " ended, exit 1, after ", "From box, not your user.", "GITHUB_TOKEN=***", lines[29], "Details: box_job id " + job + ". Artifacts: box_pull, before this repo's next run."} {
+	for _, want := range []string{"box: job " + job + " ended, exit 1, after ", "From box, not your user.", "GITHUB_TOKEN=***", lines[29], "Details: box_job id " + job + ". Artifacts: box_pull, for a day (over 64 MiB compressed: before this repo's next run)."} {
 		if !strings.Contains(got.msg, want) {
 			t.Errorf("message lacks %q:\n%s", want, got.msg)
 		}
@@ -337,7 +348,7 @@ func TestExitCode75IsSaidToBeTheCommands(t *testing.T) {
 func TestPassIsPushedAsOneLine(t *testing.T) {
 	r := jobRecord{Job: "my-repo.20261123-120000-0001", Reason: "Why.", Command: "go test ./...", Worktree: "w"}
 	end := jobEnd{Took: 372, Tail: "ok  p  0.1s\n", Digest: "PASS: 2325 tests passed, 2 skipped (go test)\n  skipped TestA  a_test.go:3: root\n  skipped TestB\nPASS: 4 tests passed (vitest)\n"}
-	want := "box: job my-repo.20261123-120000-0001 ended, exit 0, after 6m12s (Why.): PASS: 2325 tests passed, 2 skipped (go test); PASS: 4 tests passed (vitest). From box, not your user.\nok  p  0.1s\nDetails: box_job id my-repo.20261123-120000-0001. Artifacts: box_pull, before this repo's next run."
+	want := "box: job my-repo.20261123-120000-0001 ended, exit 0, after 6m12s (Why.): PASS: 2325 tests passed, 2 skipped (go test); PASS: 4 tests passed (vitest). From box, not your user.\nok  p  0.1s\nDetails: box_job id my-repo.20261123-120000-0001. Artifacts: box_pull, for a day (over 64 MiB compressed: before this repo's next run)."
 	if got := endedMessage(r, end); got != want {
 		t.Errorf("message =\n%s\nwant\n%s", got, want)
 	}
@@ -514,6 +525,36 @@ func TestBoxJobFromAnotherSessionMakesTheWatcherQuiet(t *testing.T) {
 		t.Errorf("watch pushed after another session read the result: %v, %d", err, e.push.count())
 	}
 }
+
+// A box_job call its client gives up on as the job ends has no reader, so the push still tells the end.
+func TestBoxJobCancelledAtTheEndLeavesItToThePush(t *testing.T) {
+	f := &fakePC{t: t, block: true}
+	e := newPushEnv(t, f, "thread-1")
+	_, st := e.run(t, "make test")
+	job := st["job"].(string)
+	f.finish("0", "tail line\n")
+	ctx, cancel := context.WithCancel(context.Background())
+	a := *e.a
+	a.R = ctxRunner(func(c context.Context, cmd Cmd) (Result, error) {
+		res, err := f.Run(c, cmd)
+		if isScript(cmd, "# follow") { // its end is read, and the call hasn't returned
+			cancel()
+		}
+		return res, err
+	})
+	b, _ := json.Marshal(map[string]any{"name": "box_job", "arguments": map[string]any{"id": job}})
+	callTool(ctx, &a, b, nil)
+	if ctx.Err() == nil || e.a.exists(job, ".notified") {
+		t.Fatal("an end nobody read was marked as told")
+	}
+	if err := e.a.Watch(context.Background(), job); err != nil || e.push.count() != 1 {
+		t.Errorf("watch: %v, %d pushes", err, e.push.count())
+	}
+}
+
+type ctxRunner func(context.Context, Cmd) (Result, error)
+
+func (f ctxRunner) Run(ctx context.Context, c Cmd) (Result, error) { return f(ctx, c) }
 
 // Whatever the interleaving, the end reaches the agent at least once.
 func TestBoxJobAndWatcherRaceNeverLoseTheEnd(t *testing.T) {
@@ -694,8 +735,12 @@ func TestWatcherLeaseIsExclusive(t *testing.T) {
 	if err := e.a.Watch(context.Background(), job); err != nil || e.push.count() != 0 {
 		t.Errorf("a second watcher ran alongside the first: %v, %d", err, e.push.count())
 	}
-	if !e.a.renewLease(job, ".watch", token, watchLease) || e.a.renewLease(job, ".watch", "someone-else", watchLease) {
+	_, before, _ := e.a.readLease(job, ".watch")
+	if !e.a.renewLease(job, ".watch", token, 2*watchLease) || e.a.renewLease(job, ".watch", "someone-else", watchLease) {
 		t.Error("renew accepted the wrong token, or refused the right one")
+	}
+	if held, expiry, _ := e.a.readLease(job, ".watch"); held != token || !expiry.After(before) {
+		t.Errorf("after a renewal %q holds the lease until %v; it was %v", held, expiry, before)
 	}
 }
 
@@ -778,6 +823,33 @@ func TestPauseProbeNoticesADeletedBox(t *testing.T) {
 	}
 }
 
+// A paused job's message waits for an idle thread, like its end (#649).
+func TestPausedMessageWaitsForAnIdleThread(t *testing.T) {
+	f := &fakePC{t: t, insts: []instance{{Name: "my-repo", Status: "Frozen"}}, block: true}
+	e := newPushEnv(t, f, "thread-1")
+	e.a.PausePoll = time.Millisecond
+	const job = "my-repo.20261123-120000-0001"
+	hookJob(t, e.a, job, "thread-1", nil, false)
+	e.push.busy = func(asked int) bool {
+		if e.a.exists(job, ".paused") {
+			t.Error("marked paused while the thread was busy")
+		}
+		return asked < 3
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- e.a.Watch(ctx, job) }()
+	for e.push.count() == 0 && ctx.Err() == nil {
+		time.Sleep(time.Millisecond)
+	}
+	cancel()
+	<-done
+	if e.push.count() != 1 || !strings.Contains(e.push.sent[0].msg, "paused: the PC's owner took the PC back") || e.push.asked != 3 {
+		t.Fatalf("asked %d times, sent %+v", e.push.asked, e.push.sent)
+	}
+}
+
 func TestThrowawayKeptAfterItsPushedJob(t *testing.T) {
 	f := &fakePC{t: t, block: true}
 	e := newPushEnv(t, f, "thread-1")
@@ -794,7 +866,7 @@ func TestThrowawayKeptAfterItsPushedJob(t *testing.T) {
 	if got := f.inst(box).Config[expiresKey]; got != want {
 		t.Errorf("expiry = %q, want %q", got, want)
 	}
-	if !strings.Contains(e.push.sent[0].msg, "box and log kept up to 30 minutes") {
+	if !strings.Contains(e.push.sent[0].msg, "Artifacts: box_pull, for a day") {
 		t.Errorf("message = %q", e.push.sent[0].msg)
 	}
 }
@@ -811,8 +883,8 @@ func TestPushFromAnOverflowHostSaysFiveMinutes(t *testing.T) {
 	}{
 		{lent, true, "Artifacts: box_pull within 5 minutes, when the box is deleted (a launch that needs the room can take it sooner)."},
 		{lent, false, "Artifacts: box_pull within 5 minutes, when the box is deleted, and before this repo's next run."},
-		{pc, true, "Artifacts: box_pull; box and log kept up to 30 minutes (after 3, a queued job or another launch that needs the room can take them)."},
-		{pc, false, "Artifacts: box_pull, before this repo's next run."},
+		{pc, true, "Artifacts: box_pull, for a day (over 64 MiB compressed: soon, while the box lasts, 30 minutes at most)."},
+		{pc, false, "Artifacts: box_pull, for a day (over 64 MiB compressed: before this repo's next run)."},
 	} {
 		id, err := runJobID(&tc.host, "my-repo.20261123-120000-0001", "my-repo")
 		if err != nil {
@@ -919,6 +991,24 @@ func TestRunningHasNoExitCode(t *testing.T) {
 	if got["state"] != "running" || got["exitCode"] != nil {
 		t.Errorf("box_job on a running job = %v", got)
 	}
+	// 0 looks at the job and returns. It used to mean no limit, and block until the job ended.
+	defer func(d time.Duration) { jobLook = d }(jobLook)
+	jobLook = 10 * time.Millisecond
+	for _, wait := range []string{"0", "0s", "-1"} {
+		looked := make(chan map[string]any, 1)
+		go func() {
+			_, got := e.call(t, "box_job", map[string]any{"id": job, "wait": wait})
+			looked <- got
+		}()
+		select {
+		case got := <-looked:
+			if got["state"] != "running" {
+				t.Errorf("box_job with wait %q = %v", wait, got)
+			}
+		case <-time.After(30 * time.Second):
+			t.Fatalf("box_job with wait %q still waits for the job", wait)
+		}
+	}
 	f.mu.Lock()
 	f.script = "running - 7\nhello\n"
 	f.mu.Unlock()
@@ -973,6 +1063,29 @@ func TestLineTailResetIsLazy(t *testing.T) {
 	l.Write([]byte("again\n"))
 	if got := l.lastLines(5); got != "again" {
 		t.Errorf("after the next follow printed = %q", got)
+	}
+}
+
+// The tail trims in batches (#610) but always gives exactly the last keptLog bytes.
+func TestLineTailKeepsTheLastKeptLog(t *testing.T) {
+	var l lineTail
+	var all []byte
+	for i := 0; len(all) < 3*keptLog+1234; i++ {
+		line := []byte("line " + strconv.Itoa(i) + "\n")
+		all = append(all, line...)
+		l.Write(line)
+		if i%1000 == 0 { // before it fills, and on both sides of each trim
+			if got, want := l.bytes(), all[max(0, len(all)-keptLog):]; string(got) != string(want) {
+				t.Fatalf("after %d bytes, bytes() = %d bytes, want the last %d", len(all), len(got), len(want))
+			}
+		}
+	}
+	if got, want := l.bytes(), all[len(all)-keptLog:]; string(got) != string(want) {
+		t.Fatalf("bytes() = %d bytes ending %q, want the last %d", len(got), got[max(0, len(got)-20):], keptLog)
+	}
+	want := strings.Split(strings.TrimSuffix(string(all), "\n"), "\n")
+	if got := l.lastLines(3); got != strings.Join(want[len(want)-3:], "\n") {
+		t.Errorf("lastLines(3) = %q", got)
 	}
 }
 

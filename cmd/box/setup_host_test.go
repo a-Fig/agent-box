@@ -48,7 +48,7 @@ func newHost(t *testing.T, answers string) (*guide, *hostWorld, *bytes.Buffer) {
 	t.Setenv("TMP", t.TempDir())
 	w := &hostWorld{guideWorld: gw, out: "==> Checking systemd\n    systemd is running\n==> Tailscale\n    skipped\n==> Building image 'agent-base'\napt noise\n==> Done. Connect a client\n\n    " +
 		strings.Replace(testConnect, "add pc", "add server-1", 1) + "\n\n  The echo answers\n"}
-	g.a.R = w
+	g.a.R, g.goos = w, "linux"
 	g.facts = func(context.Context) (hostFacts, error) {
 		return hostFacts{id: "ubuntu", ubuntu: "24.04", kernel: "6.14.0-37-generic", ramGB: 16, freeGB: 200, name: "server-1"}, nil
 	}
@@ -56,7 +56,7 @@ func newHost(t *testing.T, answers string) (*guide, *hostWorld, *bytes.Buffer) {
 }
 
 func TestGuideMakesAHost(t *testing.T) {
-	g, w, out := newHost(t, "2\n500\n100\ny\n")
+	g, w, out := newHost(t, "2\n500\n100\ny\nn\n")
 	if err := g.run(context.Background(), ""); err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
@@ -70,20 +70,52 @@ func TestGuideMakesAHost(t *testing.T) {
 		t.Errorf("the script's own output was shown:\n%s", out)
 	}
 
-	// Already a host: one more line, and nothing else runs.
-	g, w, out = newHost(t, "2\n")
-	f, _ := g.facts(context.Background())
-	f.ready = true
-	g.facts = func(context.Context) (hostFacts, error) { return f, nil }
-	if err := g.run(context.Background(), ""); err != nil || len(w.scripts) != 1 || !strings.Contains(w.scripts[0], "--client-only --new-client") {
+	// It is on: box setup run gives one more line, and nothing else runs.
+	g, w, out = newHost(t, "")
+	wasHost(g, true)
+	if err := g.run(context.Background(), "run"); err != nil || len(w.scripts) != 1 || !strings.Contains(w.scripts[0], "--client-only --new-client") {
 		t.Errorf("%v, ran %q\n%s", err, w.scripts, out)
 	}
+	mustContain(t, out.String(), "box setup send --connect 'echo "+testFpr)
+}
+
+func wasHost(g *guide, on bool) {
+	f, _ := g.facts(context.Background())
+	f.pool, f.was = true, true
+	g.facts = func(context.Context) (hostFacts, error) { return f, nil }
+	g.hostOn = func() bool { return on }
+}
+
+// Off stops it and keeps the disk and the connections, so on again needs no question and no line.
+func TestGuideHostOffAndOn(t *testing.T) {
+	g, w, out := newHost(t, "2\n\n")
+	wasHost(g, true)
+	if err := g.run(context.Background(), ""); err != nil || len(w.scripts) != 0 {
+		t.Fatalf("Enter: %v, ran %q\n%s", err, w.scripts, out)
+	}
+	mustContain(t, out.String(), "2 [x] This computer runs jobs", "Turn it off? [y/N]", "Nothing was changed.")
+
+	g, w, out = newHost(t, "2\ny\n")
+	wasHost(g, true)
+	w.out = "==> Stopping the boxes\n==> Stopping Incus\n"
+	if err := g.run(context.Background(), ""); err != nil || len(w.scripts) != 1 || !strings.HasSuffix(w.scripts[0], "setup-host.sh --off") {
+		t.Fatalf("off: %v, ran %q\n%s", err, w.scripts, out)
+	}
+	mustContain(t, out.String(), "Off: this computer no longer runs jobs.")
+
+	g, w, out = newHost(t, "2\n")
+	wasHost(g, false)
+	w.out = "==> Done.\n"
+	if err := g.run(context.Background(), ""); err != nil || len(w.scripts) != 1 || !strings.HasSuffix(w.scripts[0], "setup-host.sh --build-base --remote server-1") {
+		t.Fatalf("on again: %v, ran %q\n%s", err, w.scripts, out)
+	}
+	mustContain(t, out.String(), "2 [ ] This computer runs jobs", "for the computers connected to it before")
 }
 
 // After a setup that stopped halfway, the disk is there already: it isn't asked for again, and the
 // room its own downloads took doesn't stop it.
 func TestGuideHostGoesOn(t *testing.T) {
-	g, w, out := newHost(t, "2\ny\n")
+	g, w, out := newHost(t, "2\ny\nn\n")
 	f, _ := g.facts(context.Background())
 	f.pool, f.freeGB = true, 20
 	g.facts = func(context.Context) (hostFacts, error) { return f, nil }
@@ -95,8 +127,9 @@ func TestGuideHostGoesOn(t *testing.T) {
 	}
 }
 
-func TestGuideBoth(t *testing.T) {
-	g, w, out := newHost(t, "3\n\ny\ny\n")
+// A new host's own agents can use it: one more yes, and the line is used here.
+func TestGuideHostForItsOwnAgents(t *testing.T) {
+	g, w, out := newHost(t, "2\n\ny\n\ny\n")
 	w.project = map[string]string{"info": "{}"}
 	if err := g.run(context.Background(), ""); err != nil {
 		t.Fatalf("%v\n%s", err, out)
@@ -104,7 +137,7 @@ func TestGuideBoth(t *testing.T) {
 	if len(w.scripts) != 1 || len(w.added) != 1 || w.added[0].Args[2] != "server-1" || !w.agents.has("claude") {
 		t.Errorf("ran %q, added %+v", w.scripts, w.added)
 	}
-	mustContain(t, out.String(), "It worked: the job ran on server-1", "yes: Claude Code can use server-1")
+	mustContain(t, out.String(), "It worked: the job ran on server-1", "1 [x] My coding agents can use my other computers\n        Claude Code can use server-1.", "box setup run")
 	if len(w.insts) != 0 {
 		t.Errorf("the check job's box is still there: %s", w.names())
 	}
@@ -139,9 +172,8 @@ func TestGuideHostStops(t *testing.T) {
 		"small disk":   {answers: "2\n", change: func(_ *hostWorld, f *hostFacts) { f.freeGB = 40 }, want: "need 75 GB"},
 		"old ubuntu":   {answers: "2\n", change: func(_ *hostWorld, f *hostFacts) { f.kernel, f.ubuntu = "5.15.0-1-generic", "22.04" }, want: "Ubuntu 24.04 or newer"},
 		"little RAM":   {answers: "2\n", change: func(_ *hostWorld, f *hostFacts) { f.ramGB = 4 }, want: "a host needs 6"},
-		"no git":       {answers: "3\n", change: func(w *hostWorld, _ *hostFacts) { w.path["git"] = false }, want: "git"},
 		"another kind": {answers: "2\n", change: func(_ *hostWorld, f *hostFacts) { f.id = "fedora" }, want: "Ubuntu or Debian"},
-		"wsl":          {answers: "2\n", change: func(_ *hostWorld, f *hostFacts) { f.kernel = "6.18.58.1-microsoft-standard-WSL2" }, want: "Run box setup in Windows"},
+		"wsl":          {answers: "2\n", change: func(_ *hostWorld, f *hostFacts) { f.kernel = "6.18.58.1-microsoft-standard-WSL2" }, want: "is set up from Windows"},
 		"script fails": {answers: "2\n\ny\n", ran: 1, want: "the pool is too small", change: func(w *hostWorld, _ *hostFacts) {
 			w.code, w.out = 1, "==> Initialising Incus (preseed)\nERROR: the pool is too small\nERROR: setup-host.sh failed (exit 1) at line 3\n"
 		}},
@@ -163,30 +195,6 @@ func TestGuideHostStops(t *testing.T) {
 				}
 			}
 		})
-	}
-}
-
-// With only a host of another name, commands that use the default host use that one, not pc.
-func TestDefaultHostWithoutPC(t *testing.T) {
-	dir := setupConfigDir(t)
-	t.Setenv("BOX_REMOTE", "")
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	for hosts, want := range map[string]string{
-		`{"name":"server-1","remote":"server-1"}`:                                                                "server-1",
-		`{"name":"server-1","remote":"server-1"},{"name":"gaming","remote":"pc"}`:                                "pc",
-		`{"name":"modal","kind":"modal","endpoint":"https://x.example.test","token_file":"t","mode":"function"}`: "pc",
-	} {
-		write(t, filepath.Join(dir, "hosts.json"), `{"hosts":[`+hosts+`]}`)
-		if got := newApp().Remote; got != want {
-			t.Errorf("%s: default %q, want %q", hosts, got, want)
-		}
-	}
-	t.Setenv("BOX_REMOTE", "mine")
-	write(t, filepath.Join(dir, "hosts.json"), `{"hosts":[{"name":"server-1","remote":"server-1"}]}`)
-	if got := newApp().Remote; got != "mine" {
-		t.Errorf("BOX_REMOTE was replaced by %q", got)
 	}
 }
 

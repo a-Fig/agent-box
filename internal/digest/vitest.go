@@ -161,12 +161,10 @@ func stackLine(msg, file string) []string {
 	return nil
 }
 
-// workPrefix is /work/<repo>/ for a file in a box's checkout.
+// workPrefix is the checkout's folder, as rel cuts it, for a file in a job's checkout.
 func workPrefix(file string) string {
-	if r, ok := strings.CutPrefix(file, "/work/"); ok {
-		if repo, _, ok := strings.Cut(r, "/"); ok {
-			return "/work/" + repo + "/"
-		}
+	if r := rel(file); r != file {
+		return strings.TrimSuffix(file, r)
 	}
 	return "\x00"
 }
