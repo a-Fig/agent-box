@@ -279,8 +279,8 @@ func TestDaytonaExec(t *testing.T) {
 
 func TestDaytonaGone(t *testing.T) {
 	f, d := newFakeDaytona(t)
-	if _, _, err := d.exec(t.Context(), daytonaRef, "true"); !errors.Is(err, errSandboxGone) {
-		t.Errorf("the proxy forgot it: %v", err)
+	if _, _, err := d.exec(t.Context(), daytonaRef, "true"); err == nil || errors.Is(err, errSandboxGone) || statusOf(err) != 0 {
+		t.Errorf("only the proxy forgot it: %v", err)
 	}
 	f.fail["POST /toolbox/s1/processes"] = 502
 	if _, _, err := d.exec(t.Context(), daytonaRef, "true"); statusOf(err) != 502 {

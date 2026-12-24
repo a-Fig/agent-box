@@ -88,7 +88,7 @@ func (k sandboxKind) costText(limit, keep string) string {
 	} else {
 		line(fmt.Sprintf("Nothing runs between jobs. A sandbox stays %s after its job (--keep) so box pull can copy from it, and that time is billed too.", keep))
 	}
-	line(fmt.Sprintf("If this computer goes offline during a job, the sandbox is billed until the job's time limit and about %d minutes more.", int((sandboxGrace + sandboxUnseen).Minutes())))
+	line(fmt.Sprintf("If this computer goes offline during a job, the sandbox is billed until the job's time limit and about %d minutes more, or %d and --keep if that is longer.", int((sandboxGrace + sandboxUnseen).Minutes()), int(sandboxGrace.Minutes())))
 	line(k.Hard)
 	line(fmt.Sprintf("Each job copies the repo it runs in, uncommitted changes included, to %s's computers.", k.Label))
 	return b.String()

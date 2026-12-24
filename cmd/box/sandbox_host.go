@@ -104,6 +104,8 @@ const (
 	sandboxGrace       = 5 * time.Minute  // for the checkout before the job and the report after it
 	sandboxUnseen      = 30 * time.Minute // how long an ended job waits for someone to read its result
 	sandboxExecTimeout = time.Minute
+	sandboxLaunchWait  = 2 * time.Minute // how long after its start a job may have no process yet
+	sandboxMaxLog      = 64 << 20        // the most of an ended job's log that is copied here
 	sandboxMaxReport   = 64 << 10
 	sandboxTail        = 2 << 10
 	sandboxGoneMessage = "Sandbox is no longer kept; files are unavailable."
@@ -176,6 +178,8 @@ type sandboxHost struct {
 	root string // sandboxRoot, or a test's directory
 	p    sandboxProvider
 	now  func() time.Time
+	// maxLog is sandboxMaxLog, or a test's.
+	maxLog int64
 
 	mu   sync.Mutex
 	seen map[string]int64 // job ID to the log size last reported, so a wait ends when it grows
@@ -188,7 +192,7 @@ func newSandboxHost(name, stateDir string, p sandboxProvider, now func() time.Ti
 	if now == nil {
 		now = time.Now
 	}
-	return &sandboxHost{name: name, dir: filepath.Join(stateDir, "cloud", name), root: sandboxRoot, p: p, now: now, seen: map[string]int64{}}, nil
+	return &sandboxHost{name: name, dir: filepath.Join(stateDir, "cloud", name), root: sandboxRoot, p: p, now: now, maxLog: sandboxMaxLog, seen: map[string]int64{}}, nil
 }
 
 // do answers a runner-v1 request, as a runner's HTTP server would.
@@ -530,7 +534,7 @@ func (h *sandboxHost) refresh(ctx context.Context, st *sandboxState) (*sandboxSt
 	if len(active) == 0 {
 		return st, nil
 	}
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second) // callers give the whole answer 10 s
 	defer cancel()
 	var wg sync.WaitGroup
 	for _, j := range active {
@@ -715,31 +719,40 @@ func (h *sandboxHost) submit(req *http.Request) (int, any, error) {
 		return http.StatusOK, known, nil
 	}
 
-	var j sandboxJob
-	ref, err := h.start(ctx, spec, sz, bundle, ttl)
-	after := context.WithoutCancel(ctx)
+	ref, step, err := h.start(ctx, spec, sz, bundle, ttl)
 	if err == nil {
-		j, err = h.updateJob(after, spec.ID, func(j *sandboxJob) {
-			started := h.now()
-			j.State, j.StartedAt, j.Deadline = "running", &started, started.Add(ttl)
-		})
-		if err == nil && (j.active() || j.State == "done") {
-			return http.StatusCreated, map[string]string{"id": spec.ID, "state": "queued"}, nil
-		}
+		return http.StatusCreated, map[string]string{"id": spec.ID, "state": "queued"}, nil
 	}
-	// Nothing runs without its record, so whatever failed, the sandbox goes.
-	killed := h.killQuietly(after, ref)
+	// Whatever failed, the sandbox goes.
+	after := context.WithoutCancel(ctx)
+	killed := h.killQuietly(after, ref) && !(step == sandboxCreating && ref.ID == "" && unanswered(err))
 	j, uerr := h.updateJob(after, spec.ID, func(j *sandboxJob) {
+		if step == sandboxLaunching && !killed {
+			return // the job may be running, and its record is what finds it again
+		}
 		ended, billedTo := h.now(), j.Deadline
 		if killed {
 			billedTo = ended
 		}
 		j.endUnread(ended, billedTo)
 	})
-	if uerr == nil && j.State == "cancelled" { // not turned away, which would run it elsewhere
-		return 0, nil, runnerError(http.StatusFailedDependency, "cancelled", "Job %s was cancelled while it started.", spec.ID)
+	if uerr == nil {
+		switch {
+		case j.State == "done": // another box process read its result already
+			return http.StatusCreated, map[string]string{"id": spec.ID, "state": "queued"}, nil
+		case j.State == "cancelled": // not turned away, which would run it elsewhere
+			return 0, nil, runnerError(http.StatusFailedDependency, "cancelled", "Job %s was cancelled while it started.", spec.ID)
+		case j.active(): // nor this, which would run it twice
+			return 0, nil, runnerError(http.StatusBadGateway, "unavailable", "job %s may have started, and its sandbox couldn't be deleted: %v", spec.ID, err)
+		}
 	}
 	return 0, nil, errors.Join(startError(err), uerr)
+}
+
+// unanswered says a request may have been carried out although it failed.
+func unanswered(err error) bool {
+	var se *cloudHTTPStatusError
+	return !errors.As(err, &se) || passingStatus(se.status) && se.status != http.StatusServiceUnavailable
 }
 
 // killQuietly reports whether the sandbox is gone. One that isn't goes at its Deadline.
@@ -793,42 +806,65 @@ func (h *sandboxHost) readSubmission(req *http.Request) (*cloudJobSpec, *os.File
 	return spec, bundle, err
 }
 
+// sandboxStep is how far start got.
+type sandboxStep int
+
+const (
+	sandboxPreparing sandboxStep = iota
+	sandboxCreating              // the service was asked for a sandbox
+	sandboxLaunching             // the sandbox was told to run the job
+)
+
 // start makes the job's sandbox and launches the job in it. The ref it returns with an error is a
 // sandbox to delete.
-func (h *sandboxHost) start(ctx context.Context, spec *cloudJobSpec, sz mode.Size, bundle io.ReadSeeker, ttl time.Duration) (sandboxRef, error) {
+func (h *sandboxHost) start(ctx context.Context, spec *cloudJobSpec, sz mode.Size, bundle io.ReadSeeker, ttl time.Duration) (sandboxRef, sandboxStep, error) {
 	image, err := h.p.image(ctx, sz)
 	if err != nil {
-		return sandboxRef{}, err
+		return sandboxRef{}, sandboxPreparing, err
 	}
+	step := sandboxCreating
 	created := h.now()
 	ref, err := h.p.create(ctx, sandboxSpec{Job: spec.ID, Size: sz, Image: image, TTL: sandboxStartTTL})
 	if err != nil {
-		return ref, err
+		return ref, step, err
 	}
 	// Recorded at once: cancel and the bill need it if the rest is slow or we die.
 	j, err := h.updateJob(context.WithoutCancel(ctx), spec.ID, func(j *sandboxJob) {
 		j.Sandbox, j.CreatedAt, j.Deadline = ref, created, created.Add(sandboxStartTTL)
 	})
 	if err != nil {
-		return ref, err
+		return ref, step, err
 	}
 	if !j.active() {
-		return ref, errors.New("the job was cancelled")
+		return ref, step, errors.New("the job was cancelled")
 	}
 	if err := h.p.write(ctx, ref, h.control("repo.bundle"), bundle); err != nil {
-		return ref, fmt.Errorf("upload the checkout: %w", err)
+		return ref, step, fmt.Errorf("upload the checkout: %w", err)
 	}
 	if err := h.p.write(ctx, ref, h.control("run.sh"), strings.NewReader(h.runScript(spec))); err != nil {
-		return ref, fmt.Errorf("upload the job: %w", err)
+		return ref, step, fmt.Errorf("upload the job: %w", err)
+	}
+	// Recorded before the sandbox gets its long life, so that if we die from here on, whoever asks
+	// next looks into the sandbox: it finds the job, or that nothing launched it.
+	j, err = h.updateJob(context.WithoutCancel(ctx), spec.ID, func(j *sandboxJob) {
+		started := h.now()
+		j.State, j.StartedAt, j.Deadline = "running", &started, started.Add(ttl)
+	})
+	if err != nil {
+		return ref, step, err
+	}
+	if !j.active() {
+		return ref, step, errors.New("the job was cancelled")
 	}
 	if err := h.p.extend(ctx, ref, ttl); err != nil {
-		return ref, fmt.Errorf("set the sandbox's time limit: %w", err)
+		return ref, step, fmt.Errorf("set the sandbox's time limit: %w", err)
 	}
+	step = sandboxLaunching
 	_, exit, err := h.exec(ctx, ref, h.launchScript())
 	if err == nil && exit != 0 {
 		err = fmt.Errorf("the job's script didn't start (exit %d)", exit)
 	}
-	return ref, err
+	return ref, step, err
 }
 
 func (h *sandboxHost) exec(ctx context.Context, ref sandboxRef, script string) ([]byte, int, error) {
@@ -845,7 +881,7 @@ func (h *sandboxHost) observe(ctx context.Context, j sandboxJob, wait int, last 
 	}
 	if h.now().After(j.Deadline.Add(h.p.limits().ReadableAfter)) {
 		// Its time limit passed, and nobody read how it ended.
-		j, err := h.lost(ctx, j, j.Deadline)
+		j, err := h.lost(ctx, j)
 		return j, sandboxSeen{size: j.LogBytes}, err
 	}
 	if j.State == "queued" {
@@ -859,7 +895,7 @@ func (h *sandboxHost) observe(ctx context.Context, j sandboxJob, wait int, last 
 	}
 	out, exit, err := h.exec(ctx, j.Sandbox, h.statusScript(min(wait, 20), last))
 	if errors.Is(err, errSandboxGone) {
-		j, err := h.lost(ctx, j, h.now())
+		j, err := h.lost(ctx, j)
 		return j, sandboxSeen{size: j.LogBytes}, err
 	}
 	if err != nil {
@@ -869,7 +905,11 @@ func (h *sandboxHost) observe(ctx context.Context, j sandboxJob, wait int, last 
 	if exit != 0 || !ok {
 		return j, sandboxSeen{}, fmt.Errorf("couldn't read the job's state in its sandbox (exit %d)", exit)
 	}
-	if seen.exit == nil && seen.alive {
+	if seen.unstarted && j.StartedAt != nil && h.now().Sub(*j.StartedAt) > sandboxLaunchWait {
+		j, err := h.lost(ctx, j) // box died before it launched the job
+		return j, sandboxSeen{size: j.LogBytes}, err
+	}
+	if seen.exit == nil && (seen.alive || seen.unstarted) {
 		return j, seen, nil
 	}
 	if j, err = h.finish(ctx, j, seen); err != nil {
@@ -879,10 +919,20 @@ func (h *sandboxHost) observe(ctx context.Context, j sandboxJob, wait int, last 
 	return j, seen, nil
 }
 
-// lost records that a job's sandbox went, at billedTo, without its result being read.
-func (h *sandboxHost) lost(ctx context.Context, j sandboxJob, billedTo time.Time) (sandboxJob, error) {
+// lost ends a job whose result can't be read. It deletes the sandbox first, in case it is there after
+// all. While that fails the job stays on the books, until the Deadline ends the sandbox anyway.
+func (h *sandboxHost) lost(ctx context.Context, j sandboxJob) (sandboxJob, error) {
+	if j.Sandbox.ID != "" {
+		if err := h.p.kill(ctx, j.Sandbox); err != nil && h.now().Before(j.Deadline) {
+			return j, fmt.Errorf("delete a lost job's sandbox: %w", providerError(err))
+		}
+	}
 	return h.updateJob(context.WithoutCancel(ctx), j.ID, func(j *sandboxJob) {
 		now := h.now()
+		billedTo := now
+		if billedTo.After(j.Deadline) {
+			billedTo = j.Deadline
+		}
 		j.endUnread(now, billedTo)
 	})
 }
@@ -890,8 +940,8 @@ func (h *sandboxHost) lost(ctx context.Context, j sandboxJob, billedTo time.Time
 // finish saves an ended job's log and report here, records its end, and then has the service keep
 // the sandbox only as long as box pull may want it.
 func (h *sandboxHost) finish(ctx context.Context, j sandboxJob, seen sandboxSeen) (sandboxJob, error) {
-	size, err := h.saveLog(ctx, j)
-	if err != nil {
+	size, err := h.saveLog(ctx, j, seen.tail)
+	if err != nil && h.retryLog(seen, err) {
 		return j, fmt.Errorf("read the ended job's log: %w", providerError(err))
 	}
 	if len(seen.report) > 0 {
@@ -958,12 +1008,22 @@ func (h *sandboxHost) finish(ctx context.Context, j sandboxJob, seen sandboxSeen
 	return j, err
 }
 
-func (h *sandboxHost) saveLog(ctx context.Context, j sandboxJob) (int64, error) {
-	rc, err := h.p.read(ctx, j.Sandbox, h.control("log"))
-	if err != nil {
-		return 0, err
+// retryLog says whether an ended job whose log couldn't be copied is worth leaving for the next
+// asker: for a minute after its end, if the failure may pass. After that its exit code matters more.
+func (h *sandboxHost) retryLog(seen sandboxSeen, err error) bool {
+	if errors.Is(err, context.Canceled) {
+		return true // this asker left
 	}
-	defer rc.Close()
+	var se *cloudHTTPStatusError
+	if errors.Is(err, errSandboxGone) || errors.As(providerError(err), &se) && !passingStatus(se.status) {
+		return false
+	}
+	return seen.ended != nil && h.now().Sub(*seen.ended) < time.Minute
+}
+
+// saveLog copies the job's log here and returns the copy's size. If the log is too long or reading it
+// fails, the copy is what was read, a line that says so, and tail, the log's end.
+func (h *sandboxHost) saveLog(ctx context.Context, j sandboxJob, tail string) (int64, error) {
 	p := h.logPath(j.ID)
 	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
 		return 0, err
@@ -973,11 +1033,37 @@ func (h *sandboxHost) saveLog(ctx context.Context, j sandboxJob) (int64, error) 
 		return 0, err
 	}
 	defer os.Remove(f.Name())
-	n, err := io.Copy(f, rc)
-	if err := errors.Join(err, f.Close()); err != nil {
-		return 0, err
+	defer f.Close()
+	var n int64
+	rc, rerr := h.p.read(ctx, j.Sandbox, h.control("log"))
+	if rerr == nil {
+		n, rerr = io.Copy(f, io.LimitReader(rc, h.maxLog+1))
+		rc.Close()
 	}
-	return n, retryInUse(func() error { return os.Rename(f.Name(), p) })
+	note := ""
+	switch {
+	case rerr != nil && n+int64(len(tail)) > 0:
+		note = "the rest of this log couldn't be copied"
+	case n > h.maxLog:
+		note = fmt.Sprintf("this log is longer than the %d MiB box keeps", h.maxLog>>20)
+	}
+	if note != "" {
+		if tail != "" {
+			note += "; it ends with:"
+		}
+		m, err := fmt.Fprintf(f, "\n[box] %s\n%s", note, tail)
+		if n += int64(m); err != nil {
+			return 0, errors.Join(rerr, err)
+		}
+	}
+	err = f.Close()
+	if err == nil {
+		err = retryInUse(func() error { return os.Rename(f.Name(), p) })
+	}
+	if err != nil {
+		return 0, errors.Join(rerr, err)
+	}
+	return n, rerr
 }
 
 func (h *sandboxHost) localLog(id string, offset, limit int64) ([]byte, int64, error) {
@@ -1044,6 +1130,13 @@ func (h *sandboxHost) cancel(ctx context.Context, j sandboxJob) (cloudCancelResp
 		}
 		return r
 	}
+	if j.State == "running" { // it may have ended since anyone asked, with a result to keep
+		seeCtx, stop := context.WithTimeout(ctx, 10*time.Second)
+		if now, _, err := h.observe(seeCtx, j, 0, 0); err == nil {
+			j = now
+		}
+		stop()
+	}
 	if !j.active() {
 		return reply(j), nil
 	}
@@ -1054,7 +1147,7 @@ func (h *sandboxHost) cancel(ctx context.Context, j sandboxJob) (cloudCancelResp
 	var size int64
 	if j.State == "running" {
 		saveCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
-		size, _ = h.saveLog(saveCtx, j) // what it printed so far; the cancel matters more
+		size, _ = h.saveLog(saveCtx, j, "") // what it printed so far; the cancel matters more
 		cancel()
 	}
 	if j.Sandbox.ID != "" {
@@ -1113,10 +1206,18 @@ func (h *sandboxHost) stop(ctx context.Context) (cloudStopResponse, error) {
 	if err != nil {
 		return out, errors.Join(append(errs, fmt.Errorf("list the account's sandboxes: %w", providerError(err)))...)
 	}
+	now, err := h.load(ctx)
+	if err != nil {
+		return out, errors.Join(append(errs, err)...)
+	}
 	for _, s := range left {
 		j := st.job(s.Job)
 		if j != nil && j.active() {
-			continue // cancelled above; the service's list lags
+			// Cancelled above, and the service's list lags. A job that was still starting may have
+			// got its sandbox since, which that cancel didn't know of.
+			if rec := now.job(s.Job); rec != nil && rec.Sandbox.ID == s.Ref.ID {
+				continue
+			}
 		}
 		each(func() (bool, error) {
 			if err := h.p.kill(ctx, s.Ref); err != nil {

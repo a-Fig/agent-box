@@ -269,19 +269,19 @@ func (d *daytona) toolbox(ref sandboxRef, reqPath string) (string, map[string]st
 	return ref.Host + "/" + url.PathEscape(ref.ID) + reqPath, map[string]string{"Authorization": "Bearer " + ref.Token}
 }
 
-// toolboxError tells a sandbox that is gone from a toolbox that failed. The proxy forgets a deleted
-// sandbox within seconds; until then, and for one that crashed, the API knows.
+// toolboxError tells a sandbox that is gone from a toolbox that failed. The API knows; the proxy's word
+// alone isn't enough to give up a job that may be running.
 func (d *daytona) toolboxError(ctx context.Context, ref sandboxRef, err error) error {
 	var se *cloudHTTPStatusError
 	if !errors.As(err, &se) {
 		return err
 	}
-	if se.status == http.StatusNotFound && se.code == "NOT_FOUND" {
-		return errSandboxGone
-	}
 	var sb struct{ Status string }
 	if aerr := d.api(ctx, http.MethodGet, "/sandboxes/"+url.PathEscape(ref.ID), nil, &sb); statusOf(aerr) == http.StatusNotFound || aerr == nil && daytonaEnded(sb.Status) {
 		return errSandboxGone
+	}
+	if se.status == http.StatusNotFound && se.code == "NOT_FOUND" {
+		return fmt.Errorf("Daytona's proxy can't find sandbox %s, which Daytona didn't say is gone", ref.ID) // it may pass
 	}
 	return err
 }

@@ -85,22 +85,24 @@ exit 1
 
 // statusScript prints how the job is, once it has ended, its log is longer than last, or wait
 // seconds passed. It looks for the process before the exit file, so a job that ends in between
-// isn't taken for one that died.
+// isn't taken for one that died. Without a pid file nothing has launched the job yet.
 func (h *sandboxHost) statusScript(wait int, last int64) string {
 	return "cd " + shellQuote(h.control("")) + " || exit 1\n" + fmt.Sprintf("wait=%d last=%d tail=%d\n", wait, last, sandboxTail) + `SECONDS=0
 while :; do
-  alive=0
+  started=0 alive=0
+  [ -s pid ] && started=1
   grep -q '^State:[[:space:]]*[^ZX]' "/proc/$(cat pid)/status" 2>/dev/null && alive=1
   code=$(cat exit 2>/dev/null)
-  size=$(stat -c %s log)
-  if [ -n "$code" ] || [ $alive = 0 ] || [ "$size" -gt "$last" ] || [ $SECONDS -ge $wait ]; then break; fi
+  size=$(stat -c %s log 2>/dev/null || echo 0)
+  if [ -n "$code" ] || [ $started$alive = 10 ] || [ "$size" -gt "$last" ] || [ $SECONDS -ge $wait ]; then break; fi
   sleep 1
 done
+echo "started=$started"
 echo "alive=$alive"
 echo "exit=$code"
 echo "size=$size"
 echo "ended=$(cat ended 2>/dev/null)"
-echo "tail=$(tail -c $tail log | base64 -w0)"
+echo "tail=$(tail -c $tail log 2>/dev/null | base64 -w0)"
 [ -n "$code" ] && [ -f report ] && echo "report=$(base64 -w0 report)"
 exit 0
 `
@@ -108,6 +110,9 @@ exit 0
 
 // sandboxSeen is what statusScript printed.
 type sandboxSeen struct {
+	// unstarted: nothing has launched the job yet.
+	unstarted bool
+
 	alive  bool
 	exit   *int
 	size   int64
@@ -123,6 +128,8 @@ func parseSandboxSeen(out []byte) (sandboxSeen, bool) {
 		k, v, _ := strings.Cut(strings.TrimSpace(line), "=")
 		n, err := strconv.ParseInt(v, 10, 64)
 		switch k {
+		case "started":
+			s.unstarted = v == "0"
 		case "alive":
 			s.alive = v == "1"
 		case "exit":
@@ -149,7 +156,7 @@ func parseSandboxSeen(out []byte) (sandboxSeen, bool) {
 
 // logScript prints the log's size, then up to limit bytes of it from offset, in base64.
 func (h *sandboxHost) logScript(offset, limit int64) string {
-	return fmt.Sprintf("cd %s || exit 1\nstat -c %%s log\ntail -c +%d log | head -c %d | base64 -w0\n", shellQuote(h.control("")), offset+1, limit)
+	return fmt.Sprintf("cd %s || exit 1\n[ -f log ] || { echo 0; exit 0; }\nstat -c %%s log\ntail -c +%d log | head -c %d | base64 -w0\n", shellQuote(h.control("")), offset+1, limit)
 }
 
 // pullScript packs target into tmp under its base name. Exit 3 says it isn't there.

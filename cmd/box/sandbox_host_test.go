@@ -33,9 +33,10 @@ type fakeSandboxes struct {
 	kept     []time.Duration
 	extended []time.Duration
 
-	createErr, execErr, keepErr, killErr, checkErr error
-	onCreate                                       func()
-	maxLife                                        time.Duration // 0: a day
+	createErr, execErr, keepErr, killErr, checkErr, readErr error
+	onCreate, onExtend                                      func()
+	afterExec                                               func(script string) error
+	maxLife                                                 time.Duration // 0: a day
 }
 
 func (f *fakeSandboxes) limits() sandboxLimits {
@@ -83,6 +84,9 @@ func (f *fakeSandboxes) alive(ref sandboxRef) error {
 
 func (f *fakeSandboxes) extend(_ context.Context, ref sandboxRef, d time.Duration) error {
 	f.extended = append(f.extended, d)
+	if f.onExtend != nil {
+		f.onExtend()
+	}
 	return f.alive(ref)
 }
 
@@ -113,6 +117,11 @@ func (f *fakeSandboxes) exec(ctx context.Context, ref sandboxRef, script string)
 		return nil, 0, err
 	}
 	out, err := exec.CommandContext(ctx, "bash", "-c", script).Output()
+	if f.afterExec != nil {
+		if err := f.afterExec(script); err != nil {
+			return nil, 0, err
+		}
+	}
 	var ee *exec.ExitError
 	if errors.As(err, &ee) {
 		return out, ee.ExitCode(), nil
@@ -137,6 +146,9 @@ func (f *fakeSandboxes) write(_ context.Context, ref sandboxRef, p string, body 
 func (f *fakeSandboxes) read(_ context.Context, ref sandboxRef, p string) (io.ReadCloser, error) {
 	if err := f.alive(ref); err != nil {
 		return nil, err
+	}
+	if f.readErr != nil {
+		return nil, f.readErr
 	}
 	return os.Open(p)
 }
@@ -474,8 +486,13 @@ func TestSandboxHostStartFailures(t *testing.T) {
 		if len(s.p.live) != 0 {
 			t.Errorf("%s: left sandboxes %v", name, s.p.live)
 		}
-		if j, err := s.c.job(t.Context(), spec.ID, 0); err != nil || j.State != "lost" {
+		j, err := s.c.job(t.Context(), spec.ID, 0)
+		if err != nil || j.State != "lost" {
 			t.Errorf("%s: job = %+v, %v", name, j, err)
+		}
+		// Only a create that nobody answered may have left a sandbox, which lives half an hour.
+		if billed := j.Cost.USD > 1; billed != (name == "unreachable") {
+			t.Errorf("%s: cost = $%.2f", name, j.Cost.USD)
 		}
 	}
 }
@@ -524,6 +541,132 @@ func TestSandboxHostLostSandboxes(t *testing.T) {
 	s.p.killErr = errors.New("reset")
 	if _, err := s.c.cancel(t.Context(), "fine."+s.ref); err == nil {
 		t.Error("a cancel that couldn't delete the sandbox said it had")
+	}
+}
+
+// box dies after it gave the sandbox its long life and before it launched the job.
+func TestSandboxHostDiesBeforeTheLaunch(t *testing.T) {
+	needSandboxShell(t)
+	s := newSandboxTest(t)
+	spec := s.spec("true")
+	s.p.onExtend = func() { // what another box process sees from here on
+		j, err := s.c.job(t.Context(), spec.ID, 0)
+		if err != nil || j.State != "running" || s.logText(spec.ID) != "" {
+			t.Errorf("just after: job = %+v, %v", j, err)
+		}
+		s.skew = 3 * time.Minute
+		if j, err = s.c.job(t.Context(), spec.ID, 0); err != nil || j.State != "lost" || len(s.p.live) != 0 {
+			t.Errorf("later: job = %+v, %v, sandboxes %v", j, err, s.p.live)
+		}
+	}
+	s.submit(spec)
+}
+
+// The launch worked, its answer was lost, and the sandbox can't be deleted.
+func TestSandboxHostUnsureOfTheLaunch(t *testing.T) {
+	needSandboxShell(t)
+	s := newSandboxTest(t)
+	s.p.killErr = errors.New("reset")
+	s.p.afterExec = func(script string) error {
+		if strings.Contains(script, "setsid") {
+			return errors.New("reset")
+		}
+		return nil
+	}
+	spec := s.spec("exit 3")
+	if code, body := s.submit(spec); code != http.StatusBadGateway {
+		t.Fatalf("submit = %d %s; a turned-away job runs again elsewhere", code, body)
+	}
+	if j := s.wait(spec.ID); j.State != "done" || *j.Exit != 3 {
+		t.Errorf("job = %+v", j)
+	}
+}
+
+func TestSandboxHostDeletesALostSandbox(t *testing.T) {
+	s := newSandboxTest(t)
+	s.record("there."+s.ref, nil)
+	s.p.execErr, s.p.killErr = errSandboxGone, errors.New("reset")
+	_, err := s.c.job(t.Context(), "there."+s.ref, 0)
+	var se *cloudHTTPStatusError
+	if !errors.As(err, &se) || !passingStatus(se.status) {
+		t.Errorf("a sandbox that couldn't be deleted: %v", err)
+	}
+	s.p.killErr = nil
+	if j, err := s.c.job(t.Context(), "there."+s.ref, 0); err != nil || j.State != "lost" || len(s.p.live) != 0 {
+		t.Errorf("job = %+v, %v, sandboxes %v", j, err, s.p.live)
+	}
+
+	s.record("late."+s.ref, nil)
+	s.p.killErr = &cloudHTTPStatusError{status: 401, msg: "who"}
+	s.skew = 2 * time.Hour
+	if j, err := s.c.job(t.Context(), "late."+s.ref, 0); err != nil || j.State != "lost" || j.Cost.USD < 7.1 || j.Cost.USD > 7.3 {
+		t.Errorf("past its time limit, job = %+v, %v; want its hour billed", j, err)
+	}
+}
+
+func TestSandboxHostLogTrouble(t *testing.T) {
+	needSandboxShell(t)
+	s := newSandboxTest(t)
+	spec := s.spec("echo last words; exit 3")
+	s.mustSubmit(spec)
+	s.p.readErr = errors.New("reset")
+	s.ended()
+	_, err := s.c.job(t.Context(), spec.ID, 0)
+	var se *cloudHTTPStatusError
+	if !errors.As(err, &se) || !passingStatus(se.status) {
+		t.Errorf("a log that can't be read yet: %v", err)
+	}
+	s.skew = 2 * time.Minute
+	j, err := s.c.job(t.Context(), spec.ID, 0)
+	if err != nil || j.State != "done" || *j.Exit != 3 {
+		t.Fatalf("job = %+v, %v; want its exit code without its log", j, err)
+	}
+	if got := s.logText(spec.ID); !strings.Contains(got, "couldn't be copied") || !strings.HasSuffix(got, "\nlast words\n") {
+		t.Errorf("log = %q", got)
+	}
+
+	s = newSandboxTest(t)
+	s.h.maxLog = 4
+	spec = s.spec("echo first; echo last")
+	s.mustSubmit(spec)
+	s.wait(spec.ID)
+	if got := s.logText(spec.ID); !strings.HasPrefix(got, "first\n[box] this log is longer") || !strings.HasSuffix(got, "\nfirst\nlast\n") {
+		t.Errorf("a long log = %q", got)
+	}
+}
+
+// ended waits until the job in the sandbox wrote its exit code.
+func (s *sandboxTest) ended() {
+	s.t.Helper()
+	for range 300 {
+		if _, err := os.Stat(s.h.control("exit")); err == nil {
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	s.t.Fatal("the job didn't end")
+}
+
+func TestSandboxHostCancelsAnEndedJob(t *testing.T) {
+	needSandboxShell(t)
+	s := newSandboxTest(t)
+	spec := s.spec("echo result; exit 3")
+	s.mustSubmit(spec)
+	s.ended()
+	if r, err := s.c.cancel(t.Context(), spec.ID); err != nil || r.Cancelled || r.Exit != 3 {
+		t.Errorf("cancel = %+v, %v", r, err)
+	}
+	if j, err := s.c.job(t.Context(), spec.ID, 0); err != nil || j.State != "done" || s.logText(spec.ID) != "result\n" {
+		t.Errorf("job = %+v, %v", j, err)
+	}
+}
+
+// A job whose sandbox its record doesn't name yet, since it is still starting.
+func TestSandboxHostStopsAStartingJob(t *testing.T) {
+	s := newSandboxTest(t)
+	s.record("starting."+s.ref, func(j *sandboxJob) { j.State, j.Sandbox, j.StartedAt = "queued", sandboxRef{}, nil })
+	if n, err := s.c.stop(t.Context()); err != nil || n != 1 || len(s.p.live) != 0 {
+		t.Errorf("stop = %d, %v, left %v", n, err, s.p.live)
 	}
 }
 
