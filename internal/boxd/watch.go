@@ -3,6 +3,8 @@ package boxd
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"io/fs"
 	"reflect"
 	"slices"
 	"strconv"
@@ -40,6 +42,8 @@ type Watcher struct {
 	Logf         func(format string, args ...any)
 	// Queue is the waiting jobs (docs/queue.md); nil runs without one.
 	Queue *Queue
+	// Logs keeps ended jobs' logs off their boxes (#258); nil keeps none.
+	Logs *LogKeeper
 	// Priority is this host's scheduling priority reported in /api/state
 	// (higher wins; nil when unset).
 	Priority *int
@@ -52,6 +56,11 @@ type Watcher struct {
 	// Ports publishes boxes' ports to the tailnet (ports.go) in a loop of its
 	// own; the watcher only reads where each answers. nil publishes none.
 	Ports *Ports
+	// Cores is which CPUs share a core with each of the host's (ReadCores), and Cgroups where the
+	// boxes' cgroups are, for placeBoxes. Without Cores, boxes stay on the CPUs Incus gave them.
+	Cores   [][]int
+	Cgroups string
+	cpusErr string // why placeBoxes last failed
 
 	mu           sync.Mutex
 	drainMu      sync.Mutex // one drain, or one drain's end, at a time; taken before mu
@@ -90,6 +99,7 @@ type Watcher struct {
 	subs         map[chan dash.Event]struct{}
 	serviceTried map[string]time.Time      // service box -> when boxd last tried to start it
 	idleStopping string                    // box selected by the idle stop worker
+	evicting     []Instance                // boxes the queued start under way deletes for room
 	idleSkips    map[string]string         // box -> why its last idle stop didn't go ahead; only that worker uses it
 	reapRetry    time.Duration             // reapNow's wait between tries; 0 is 2s
 	deleting     map[string]bool           // dashboard deletes in flight
@@ -227,6 +237,7 @@ func (w *Watcher) Poll(ctx context.Context) {
 	}
 	w.applyBoxes(now, ins, boxes)
 	w.applyMachine(now, ins, proj, boxes, !fresh)
+	w.placeBoxes(ins)
 	if now.Sub(w.sampled) >= SampleEvery {
 		w.sampled = now
 		w.sample(now, ins, boxes)
@@ -508,6 +519,35 @@ func (w *Watcher) promotePoolJob(box, job string) {
 	}
 }
 
+// keepLog copies an ended job's log and kept files off its box, before a reap or a reuse can
+// take them.
+func (w *Watcher) keepLog(j dash.Job) {
+	ctx, cancel := context.WithTimeout(context.Background(), keepLogTime)
+	defer cancel()
+	if err := w.Logs.Keep(ctx, w.Incus, j); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		w.logf("boxd: keeping %s.%s's log: %v", j.Box, j.ID, err)
+	}
+	if err := w.Logs.KeepFiles(ctx, w.Incus, j, keptArchive); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		w.logf("boxd: keeping %s.%s's files: %v", j.Box, j.ID, err)
+	}
+	err := w.Logs.KeepFiles(ctx, w.Incus, j, savedArchive)
+	if j.Result() == dash.ResultCancelled && errors.Is(err, fs.ErrNotExist) {
+		// A cancel stops the wrapper before it saves. Of 281 cancelled jobs to 2026-12-22, agents
+		// pulled files from two afterwards, so the box doesn't wait for a pull.
+		err = nil
+	}
+	if err == nil {
+		// The mark lets the box stop or go, so it comes last.
+		err = w.Logs.KeepReport(ctx, w.Incus, j)
+	}
+	if err == nil {
+		err = w.markSaved(ctx, j)
+	}
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		w.logf("boxd: saving what %s.%s wrote: %v", j.Box, j.ID, err)
+	}
+}
+
 // settle records and announces a job that changed, and drops it from the
 // live set once it ended.
 func (w *Watcher) settle(key string, j *dash.Job, before dash.Job) {
@@ -522,6 +562,13 @@ func (w *Watcher) settle(key string, j *dash.Job, before dash.Job) {
 		}
 		w.record(r)
 		delete(w.live, key)
+		if w.Logs != nil {
+			done := w.Logs.begin(j.Box) // now, so an eviction that comes first waits for it
+			go func(j dash.Job) {
+				defer done()
+				w.keepLog(j)
+			}(*j)
+		}
 		w.reapEnded(j)
 	}
 	if ended || !reflect.DeepEqual(before, *j) {
@@ -616,6 +663,8 @@ func (w *Watcher) box(now time.Time, in Instance) dash.Box {
 			}
 		}
 		w.cpu[in.Name] = cpuMark{now, in.State.CPU.Usage}
+	} else {
+		delete(w.cpu, in.Name) // stopped or gone: a restarted box's CPU counter starts again from 0
 	}
 	return b
 }
@@ -757,14 +806,13 @@ func (w *Watcher) applyMachine(now time.Time, ins []Instance, proj Project, boxe
 
 // allot works out the project's caps, what boxes hold of them and how many
 // boxes of each size fit, as box status does: a box holds at least its size's
-// Full CPUs (the tray raises them in Full), and disk is Incus's own count,
+// CPUs (the tray puts them back), and disk is Incus's own count,
 // which includes the image cache. A cap that is unset doesn't limit.
 func allot(cfg map[string]string, proj Project, ins []Instance) (caps, held dash.Resources, room dash.Room) {
 	caps.CPU, _ = strconv.Atoi(cfg["limits.cpu"])
 	caps.Memory, _ = mode.ParseBytes(cfg["limits.memory"])
 	caps.Instances, _ = strconv.Atoi(cfg["limits.instances"])
 	caps.Disk, _ = mode.ParseBytes(cfg["limits.disk"])
-	gpuTaken := false
 	for _, in := range ins {
 		sz := mode.SizeOf(in.Config)
 		ecfg := in.ExpandedConfig
@@ -776,10 +824,9 @@ func allot(cfg map[string]string, proj Project, ins []Instance) (caps, held dash
 		if !ok {
 			mem, _ = mode.ParseBytes(sz.Memory)
 		}
-		held.CPU += max(sz.FullCPUs, cpu)
+		held.CPU += max(sz.CPUs, cpu)
 		held.Memory += mem
 		held.Instances++
-		gpuTaken = gpuTaken || (sz.GPU && in.Status != "Stopped")
 	}
 	if d, ok := proj.Resources["disk"]; ok && d.Usage >= 0 {
 		held.Disk = d.Usage
@@ -795,16 +842,26 @@ func allot(cfg map[string]string, proj Project, ins []Instance) (caps, held dash
 			}
 		}
 		limit(int64(caps.Instances), int64(held.Instances), 1)
-		limit(int64(caps.CPU), int64(held.CPU), int64(sz.FullCPUs))
+		limit(int64(caps.CPU), int64(held.CPU), int64(sz.CPUs))
 		limit(caps.Memory, held.Memory, mem)
 		limit(caps.Disk, held.Disk, disk)
 		return n
 	}
-	room = dash.Room{Small: fits("small"), Medium: fits("medium"), Large: fits("large")}
-	if !gpuTaken {
-		room.GPU = min(fits(mode.GPUSize), 1)
-	}
+	room = dash.Room{Mini: fits("mini"), Small: fits("small"), Medium: fits("medium"), Large: fits("large")}
+	room.GPUAny = max(min(room.Mini, mode.GPUBoxes-gpuBoxes(ins)), 0)
+	room.GPU = min(fits(mode.GPUSize), room.GPUAny)
 	return caps, held, room
+}
+
+// gpuBoxes counts the boxes that have the GPU, which each does until it stops.
+func gpuBoxes(ins []Instance) int {
+	n := 0
+	for _, in := range ins {
+		if mode.IsGPU(in.Config) && in.Status != "Stopped" {
+			n++
+		}
+	}
+	return n
 }
 
 func (w *Watcher) sample(now time.Time, ins []Instance, boxes map[string]dash.Box) {
@@ -839,7 +896,7 @@ func (w *Watcher) state() dash.State {
 		v := *w.Priority
 		prio = &v
 	}
-	s := dash.State{Machines: []dash.Machine{w.machine}, Boxes: []dash.Box{}, Jobs: []dash.Job{}, Queue: w.Queue != nil, QueueUser: w.Queue != nil, Priority: prio, Now: w.Now().UTC()}
+	s := dash.State{Machines: []dash.Machine{w.machine}, Boxes: []dash.Box{}, Jobs: []dash.Job{}, Queue: w.Queue != nil, QueueUser: w.Queue != nil, QueueHistory: w.Queue != nil, Priority: prio, Now: w.Now().UTC()}
 	for _, b := range w.boxes {
 		s.Boxes = append(s.Boxes, b)
 	}
@@ -867,10 +924,9 @@ func (w *Watcher) Box(name string) (dash.Box, bool) {
 // Job returns a live job, or a recorded one.
 func (w *Watcher) Job(key string) (dash.Job, bool) {
 	w.mu.Lock()
-	j, ok := w.live[key]
-	w.mu.Unlock()
-	if ok {
-		return *j, true
+	defer w.mu.Unlock()
+	if j, ok := w.live[key]; ok {
+		return *j, true // copied under the lock: a poll changes the job in place
 	}
 	return w.Hist.Job(key)
 }

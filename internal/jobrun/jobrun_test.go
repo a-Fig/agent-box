@@ -2,10 +2,12 @@ package jobrun
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -64,7 +66,7 @@ func TestPayloadIncludesDigestWrappers(t *testing.T) {
 // quote-heavy command past Windows' 32,767-character command line (#378).
 func TestStartScriptPassesThePayloadAsOneArgument(t *testing.T) {
 	start := func(payload string) string {
-		return StartScript("/work", "my-repo.20261125-120000-abcd", "20261125-120000-abcd", "my-repo", payload, false)
+		return StartScript("/work", "my-repo.20261125-120000-abcd", "20261125-120000-abcd", "my-repo", payload, "", false, nil)
 	}
 	payload := `python3 -c 'print("it'\''s")'`
 	got := start(payload)
@@ -77,7 +79,7 @@ func TestStartScriptPassesThePayloadAsOneArgument(t *testing.T) {
 }
 
 func TestStartScriptRecordsCheckoutOwnerUnderLock(t *testing.T) {
-	got := StartScript("/work", "my-repo.20261125-120000-abcd", "20261125-120000-abcd", "my-repo", "true", false)
+	got := StartScript("/work", "my-repo.20261125-120000-abcd", "20261125-120000-abcd", "my-repo", "true", "", false, nil)
 	lockAt := strings.Index(got, "until flock -n 9; do")
 	ownerAt := strings.Index(got, "/work/.box/my-repo.checkout.tmp && mv /work/.box/my-repo.checkout.tmp /work/.box/my-repo.checkout")
 	gitAt := strings.Index(got, "git init -q /work/my-repo")
@@ -91,6 +93,10 @@ func TestJustEnded(t *testing.T) {
 	at := func(d time.Duration) map[string]string {
 		return map[string]string{ExpiresKey: now.Add(d).Format(time.RFC3339)}
 	}
+	saved := func(cfg map[string]string, job, saved string) map[string]string {
+		cfg[SetupKey], cfg[SavedKey] = SetupValue(job, now), saved
+		return cfg
+	}
 	for _, tc := range []struct {
 		name string
 		cfg  map[string]string
@@ -98,6 +104,8 @@ func TestJustEnded(t *testing.T) {
 	}{
 		{"ended a minute ago", at(EndedKeep - time.Minute), true},
 		{"ended past the grace", at(EndedKeep - PullGrace - time.Minute), false},
+		{"its files are saved", saved(at(EndedKeep-time.Minute), "w.2", "w.2"), false},
+		{"only an earlier job's files are saved", saved(at(EndedKeep-time.Minute), "w.2", "w.1"), true},
 		{"a running job's expiry", at(24 * time.Hour), false},
 		{"no expiry", map[string]string{}, false},
 	} {
@@ -141,7 +149,7 @@ func TestStartScriptSaysWhatItWaitsFor(t *testing.T) {
 	}
 
 	job := "my-repo.20261125-120000-abcd"
-	if out, err := exec.Command("bash", "-c", StartScript(root, job, "20261125-120000-abcd", "my-repo", "true", false)).CombinedOutput(); err != nil {
+	if out, err := exec.Command("bash", "-c", StartScript(root, job, "20261125-120000-abcd", "my-repo", "true", "", false, nil)).CombinedOutput(); err != nil {
 		t.Fatalf("start: %v\n%s", err, out)
 	}
 	t.Cleanup(func() { exec.Command("bash", "-c", CancelScript(root, job, 130, "")).Run() })
@@ -228,6 +236,7 @@ func TestStartScriptLeavesHEADAtTheWorktreesHEAD(t *testing.T) {
 type bench struct {
 	t         *testing.T
 	root, src string
+	keep      []string // the run's keep paths
 	head      string
 }
 
@@ -245,6 +254,7 @@ func needWrapperTools(t *testing.T) {
 
 // newBench makes a worktree with one commit, holding f.txt, and root/.box.
 func newBench(t *testing.T, root string) *bench {
+	saveDirs = "" // not this machine's own /tmp and /root
 	b := &bench{t: t, root: root, src: t.TempDir()}
 	b.git("init", "-q")
 	b.write("f.txt", "committed\n")
@@ -290,7 +300,7 @@ func (b *bench) start(job, payload string, user bool) {
 	b.git("update-ref", "refs/agent-box/"+ref, snap)
 	b.git("bundle", "create", "-q", filepath.Join(box, job+".bundle"), "refs/agent-box/"+ref)
 	b.git("reset", "-q")
-	if out, err := exec.Command("bash", "-c", StartScript(b.root, job, ref, "my-repo", payload, user)).CombinedOutput(); err != nil {
+	if out, err := exec.Command("bash", "-c", StartScript(b.root, job, ref, "my-repo", payload, "", user, b.keep)).CombinedOutput(); err != nil {
 		b.t.Fatalf("start: %v\n%s", err, out)
 	}
 	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) {
@@ -394,11 +404,11 @@ fi`, true)
 	}
 }
 
-// A root run is the run it was before user mode (#317): nothing about
+// A root run is the run it was before user mode (#317): nothing acts as
 // ubuntu, and the command runs in the wrapper's own shell.
 func TestStartScriptRunsAsRootUnlessAsked(t *testing.T) {
-	root := StartScript("/work", "my-repo.20261210-120000-0001", "20261210-120000-0001", "my-repo", "true", false)
-	for _, s := range []string{"setpriv", "ubuntu", "safe.directory", "__box_nouser"} {
+	root := StartScript("/work", "my-repo.20261210-120000-0001", "20261210-120000-0001", "my-repo", "true", "", false, nil)
+	for _, s := range []string{"setpriv", "id -u ubuntu", "ubuntu:ubuntu", UserCache, "safe.directory", "__box_nouser"} {
 		if strings.Contains(root, s) {
 			t.Errorf("a root run's script has %q:\n%s", s, root)
 		}
@@ -406,8 +416,198 @@ func TestStartScriptRunsAsRootUnlessAsked(t *testing.T) {
 	if !strings.Contains(root, `eval -- "$__box_payload"`) || !strings.Contains(root, `echo "box: checkout failed" >&2`) {
 		t.Errorf("a root run should run the command in its own shell:\n%s", root)
 	}
-	user := StartScript("/work", "my-repo.20261210-120000-0001", "20261210-120000-0001", "my-repo", "true", true)
+	user := StartScript("/work", "my-repo.20261210-120000-0001", "20261210-120000-0001", "my-repo", "true", "", true, nil)
 	if !strings.Contains(user, "setpriv --reuid=ubuntu") || strings.Contains(user, `eval -- "$__box_payload"`) {
 		t.Errorf("a user run should start the command with setpriv:\n%s", user)
+	}
+}
+
+// A job on a box that is still getting its network waits for it, and not for ever (#152).
+func TestWaitNetwork(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("runs in boxes, which are Linux")
+	}
+	dir := t.TempDir()
+	link, uplink := filepath.Join(dir, "resolv.conf"), filepath.Join(dir, "uplink.conf")
+	run := func() (string, time.Duration) {
+		t.Helper()
+		start := time.Now()
+		out, err := exec.Command("bash", "-c", waitNetwork(link, uplink)).CombinedOutput()
+		if err != nil {
+			t.Fatalf("%v: %s", err, out)
+		}
+		return string(out), time.Since(start)
+	}
+	write := func(path, text string) {
+		if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
+			t.Error(err)
+		}
+	}
+
+	// Not systemd-resolved's: nothing to wait for.
+	write(link, "nameserver 192.0.2.1\n")
+	if out, took := run(); out != "" || took > time.Second {
+		t.Errorf("a plain resolv.conf: %q after %v", out, took)
+	}
+
+	os.Remove(link)
+	if err := os.Symlink("stub-resolv.conf", link); err != nil {
+		t.Fatal(err)
+	}
+	write(uplink, "# No DNS servers known.\n")
+	time.AfterFunc(400*time.Millisecond, func() { write(uplink, "nameserver 192.0.2.1\n") })
+	if out, took := run(); out != "" || took < 400*time.Millisecond || took > 3*time.Second {
+		t.Errorf("a network 400ms away: %q after %v", out, took)
+	}
+	if out, took := run(); out != "" || took > time.Second {
+		t.Errorf("a network that is up: %q after %v", out, took)
+	}
+
+	os.Remove(uplink)
+	if out, took := run(); !strings.Contains(out, "no network after 5s; starting anyway") || took < 4*time.Second {
+		t.Errorf("no network: %q after %v", out, took)
+	}
+
+	// The command's own time starts after the wait.
+	script := StartScript("/work", "j", "r", "repo", "true", "", false, nil)
+	if wait, cmd := strings.Index(script, "/run/systemd/resolve/resolv.conf"), strings.Index(script, "__box_t2="); wait < 0 || wait > cmd {
+		t.Errorf("the wait is at %d, the command's start at %d", wait, cmd)
+	}
+}
+
+// A run's keep paths are tarred beside its log once the command ends, whatever it exited, and the
+// log says what was kept and until when; a path with nothing at it is named (#258).
+func TestStartScriptKeepsFiles(t *testing.T) {
+	needWrapperTools(t)
+	b := newBench(t, t.TempDir())
+	b.keep = []string{"out/report.txt", "missing", "dist"}
+	const job = "my-repo.20261211-120000-0001"
+	b.run(job, "mkdir -p out dist/sub && echo report > out/report.txt && echo bin > dist/sub/a && exit 3")
+	if got := b.read(".box/" + job + ".exit"); got != "3" {
+		t.Fatalf("exit = %s", got)
+	}
+	log := b.read(".box/" + job + ".log")
+	if !strings.Contains(log, "box: nothing at missing to keep") || !strings.Contains(log, "box: kept out/report.txt dist (") ||
+		!strings.Contains(log, "boxd copies them for box_pull by job ID until ") {
+		t.Fatalf("log:\n%s", log)
+	}
+	out, err := exec.Command("tar", "-tzf", filepath.Join(b.root, ".box", job+".files.tgz")).CombinedOutput()
+	if err != nil {
+		t.Fatalf("tar: %v\n%s", err, out)
+	}
+	if got := strings.Fields(string(out)); strings.Join(got, " ") != "out/report.txt dist/ dist/sub/ dist/sub/a" {
+		t.Fatalf("archive holds %q", got)
+	}
+}
+
+// What a job wrote is tarred when it ends, whatever it exited, with the checkout first: new,
+// changed and old-dated files in /work and the other folders, but not the checkout's own
+// files, node_modules, .git or box's files (its JSON reports aside).
+func TestStartScriptSavesWhatTheJobWrote(t *testing.T) {
+	needWrapperTools(t)
+	b := newBench(t, t.TempDir())
+	saveDirs = t.TempDir()
+	defer func() { saveDirs = "" }()
+	const job = "my-repo.20261222-120000-0001"
+	b.run(job, "mkdir -p out node_modules/x && echo r > 'out/a b.txt' && echo n > node_modules/x/i.js && touch -d 2020-01-01 out/old"+
+		" && echo t > "+saveDirs+"/shot.png && echo j > ../.box/v.json && echo z > ../.box/z.lock && exit 3")
+	if got := b.read(".box/" + job + ".exit"); got != "3" {
+		t.Fatalf("exit = %s", got)
+	}
+	out, err := exec.Command("tar", "-tPzf", filepath.Join(b.root, ".box", job+".saved.tgz")).CombinedOutput()
+	if err != nil {
+		t.Fatalf("tar: %v\n%s", err, out)
+	}
+	got := strings.Split(strings.TrimSpace(string(out)), "\n")
+	checkout := filepath.Join(b.root, "my-repo")
+	if got[0] != checkout+"/" {
+		t.Errorf("first entry %q, want the checkout", got[0])
+	}
+	want := []string{checkout + "/", checkout + "/out/a b.txt", checkout + "/out/old", saveDirs + "/shot.png", b.root + "/.box/v.json"}
+	slices.Sort(got)
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Errorf("archive holds %q\nwant %q", got, want)
+	}
+	if log := b.read(".box/" + job + ".log"); strings.TrimSpace(log) != "" {
+		t.Errorf("the save wrote to the log: %q", log)
+	}
+}
+
+// saved lists the job's archive, or nil when it left none.
+func (b *bench) saved(job string) []string {
+	b.t.Helper()
+	out, err := exec.Command("tar", "-tPzf", filepath.Join(b.root, ".box", job+".saved.tgz")).Output()
+	if err != nil {
+		return nil
+	}
+	return strings.Split(strings.TrimSpace(string(out)), "\n")
+}
+
+// A file the job writes in its first instant is saved: its time can equal the start marker's.
+func TestStartScriptSavesTheFirstWrite(t *testing.T) {
+	needWrapperTools(t)
+	b := newBench(t, t.TempDir())
+	saveDirs = t.TempDir()
+	defer func() { saveDirs = "" }()
+	for i := range 15 {
+		job, file := fmt.Sprintf("my-repo.20261222-120100-%04x", i), fmt.Sprintf("%s/first%d", saveDirs, i)
+		b.run(job, "echo x > "+file)
+		if got := b.saved(job); !slices.Contains(got, file) {
+			t.Fatalf("run %d: %s isn't in %q", i, file, got)
+		}
+	}
+}
+
+// An output an earlier job built and this one left alone is saved too, and the earlier job's
+// archive stays for boxd to copy.
+func TestStartScriptSavesAnUpToDateOutput(t *testing.T) {
+	needWrapperTools(t)
+	b := newBench(t, t.TempDir())
+	b.write(".gitignore", "bin/\n")
+	const first, second = "my-repo.20261222-120200-0001", "my-repo.20261222-120200-0002"
+	b.run(first, "mkdir bin && echo built > bin/app")
+	b.run(second, "test -f bin/app")
+	want := filepath.Join(b.root, "my-repo", "bin", "app")
+	if got := b.saved(second); !slices.Contains(got, want) {
+		t.Errorf("%s isn't in %q", want, got)
+	}
+	if b.saved(first) == nil {
+		t.Error("the earlier job's archive was deleted before boxd could copy it")
+	}
+}
+
+// A disk that fills while the archive is written leaves none, not a broken one.
+func TestStartScriptSavesNothingOnAFullDisk(t *testing.T) {
+	needWrapperTools(t)
+	b := newBench(t, t.TempDir())
+	const job = "my-repo.20261222-120300-0001"
+	b.run(job, "echo hi > out.txt && ln -s /dev/full ../.box/"+job+".saved.tmp")
+	left, _ := filepath.Glob(filepath.Join(b.root, ".box", job+".saved*"))
+	if log := b.read(".box/" + job + ".log"); len(left) != 0 || log != "" {
+		t.Errorf("left %v, log %q", left, log)
+	}
+}
+
+// A job that wrote more than the limit leaves no archive, so its box keeps its grace.
+func TestStartScriptSavesNothingOverTheLimit(t *testing.T) {
+	needWrapperTools(t)
+	b := newBench(t, t.TempDir())
+	const job = "my-repo.20261222-120000-0002"
+	b.run(job, fmt.Sprintf("head -c %d /dev/urandom > big", SavedFilesMax+1<<20))
+	left, _ := filepath.Glob(filepath.Join(b.root, ".box", job+".saved*"))
+	if got := b.read(".box/" + job + ".exit"); got != "0" || len(left) != 0 {
+		t.Errorf("exit %s, left %v", got, left)
+	}
+}
+
+// Without keep paths nothing is tarred.
+func TestStartScriptKeepsNothingUnasked(t *testing.T) {
+	needWrapperTools(t)
+	b := newBench(t, t.TempDir())
+	const job = "my-repo.20261211-120000-0002"
+	b.run(job, "echo hi > out.txt")
+	if _, err := os.Stat(filepath.Join(b.root, ".box", job+".files.tgz")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("an archive without keep: %v", err)
 	}
 }

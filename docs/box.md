@@ -1,105 +1,373 @@
 # Using `box`
 
-`box` is the CLI and MCP server agents use to run work on a host. This page is its full reference;
-the [README](../README.md) has the quick start, and `box --help` prints the short form.
+`box` is the CLI and stdio MCP server for running work on remote Linux boxes. For a quick start, see
+the [README](../README.md); `box --help` prints the short summary.
 
-Install it with the [quick start](../README.md#get-started), or build it with `go build ./cmd/box`. It needs the `incus` client with a remote named `pc` that can reach the `agents` project.
+Install `box` via the [quick start](../README.md#get-started), or build it with `go build ./cmd/box`.
+It requires the `incus` client with a remote named `pc` (or a configured `hosts.json`) that can reach
+the `agents` project.
 
 ```sh
-box status                            # worth offloading now? PC, mode, room per size, this repo's box
+box status                            # check availability, mode, room per size, and this repo's box
 box hosts                             # list configured hosts and their current capacity
-box hosts set modal --cap 40          # change a host's priority, role or waker, or a cloud runner's limits
-box hosts set pc --off                # no new runs there, from any laptop; --off=false turns it on
-box hosts remove modal                # take a host out of hosts.json
-box hosts notes pc                    # what the owner and agents noted about a host
-box hosts notes edit pc               # edit its prose and specs in $EDITOR
+box hosts set modal --cap 40          # update a host's priority, role, waker, or cloud limits
+box hosts set pc --off                # stop all laptops from starting runs on pc (--off=false re-enables)
+box hosts remove modal                # remove a host from hosts.json
+box hosts notes pc                    # show prose, specs, and agent observations for a host
+box hosts notes edit pc               # edit prose and specs in $EDITOR
 box hosts notes set pc --spec gpu="Example GPU, 8 GB"
 box run --reason "Full test suite for the parser change." -- go test ./...
                                       # sync this worktree to the repo's box and run there
-                                      # (--reason is required; left out below)
-box run --new -- 'npm ci && npx vitest run'   # throwaway box, kept up to 30 minutes for box pull
-box run --new --fresh -- make test   # a new throwaway, not a reused idle one
-box run --box big -- make test        # a box you name
-box run --size large -- ./gradlew test  # size of a box the run launches: small, medium (default), large
-box run --gpu -- python train.py      # throwaway box with the PC's RTX 3070 (CUDA); one at a time
-box run --env CI=1 --timeout 30m -- npm test  # env for the command; killed with exit 124 after 30m
-box job agent-box.20261123-120000-1a2b  # reattach to a job (the ID is printed at the start)
-box job <id> --offset 65536 --limit 32768  # read a piece of the log without waiting
-box jobs [--box agent-box]            # jobs, newest first: running, done (exit code), died
-box cancel <id>                       # stop a job and everything it started (exit 130)
+                                      # (--reason is required; omitted in examples below)
+box run --new -- 'npm ci && npx vitest run'   # throwaway box, kept up to 30m for box pull
+box run --new --fresh -- make test    # brand-new throwaway (skip idle-box reuse)
+box run --box big -- make test        # run on a named box
+box run --size large -- ./gradlew test  # choose box size: mini, small, medium (default), large
+box run --gpu -- python train.py      # throwaway box with the PC's RTX 3070 (CUDA); two at a time
+box run --gpu --size small -- npm run test:webgl   # the GPU on a smaller box, which fits sooner
+box run --env CI=1 --timeout 30m -- npm test  # pass env vars; kill with exit 124 after 30m
+box job agent-box.20261123-120000-1a2b  # follow a job to completion (ID printed at start)
+box job <id> --offset 65536 --limit 32768  # read a byte slice of the log without waiting
+box jobs [--box agent-box]            # list jobs newest first: running, done (exit code), died
+box cancel <id>                       # stop a running job (exit 130) or drop a queued job
 box pull <id> coverage ./out          # copy /work/<repo>/coverage into ./out/coverage
-box cloud pause|resume|stop [--host cloud]  # pause/resume a cloud runner, or pause and stop all jobs
-box new scratch --ttl 2h --size small # launch a box (sets user.expires and its size)
-box ls                                # boxes, status, expiry
+box cloud pause|resume|stop [--host cloud]  # pause/resume a cloud runner, or pause and cancel all jobs
+box new scratch --ttl 2h --size small # launch a box manually (sets user.expires and size)
+box ls                                # list boxes, status, and expiry
 box rm scratch
 box service add search --port 8080 -- docker run --rm -p 8080:8080 some/image
-                                      # a box that never expires and runs the command as a service,
-                                      # published on the tailnet (docs/services.md); box rm stops it
-box expose scratch 5173               # port 5173 of the box at https://<host>:78xx/ on the tailnet, for
-                                      # your login only (docs/ports.md); box expose scratch off closes it
-box ui                                # the PC's dashboard in the browser
-box app                               # the dashboard in a window of its own (Windows; pinnable)
-box --version                         # the release and commit this box was built from
-box update                            # update box now (box mcp and box app check hourly); --rollback swaps back,
-                                      # --channel off|stable|nightly picks what installs; host follows the host's
-                                      # dashboard (the default where the tray runs)
+                                      # non-expiring service box published on the tailnet (docs/services.md)
+box sessions up                       # T3 Code threads that run on the host (docs/sessions.md); then:
+box sessions add                      # put this repo there; box sessions pair adds it to T3 Code
+box expose scratch 5173               # publish port 5173 at https://<host>:78xx/ (owner-only; docs/ports.md)
+                                      # box expose scratch off closes it
+box ui                                # open the host's dashboard in your browser
+box app                               # open the dashboard in a standalone window (Windows; pinnable)
+box --version                         # print the release tag and commit
+box update                            # update box now (--rollback reverts; --channel off|stable|nightly|host)
 ```
 
 ## Running a command
 
-`box run --reason` (required, 10 to 300 characters) says why the run needs a box; `box new --reason` stores one as `user.box.reason`. `box run` records it in `/work/.box/<job>.meta` with the command, repo, branch, commit, size, `--env` names (never values) and who asked, and reports to the dashboard, best effort, a run turned away with exit 75 and how each run ended. Both are self-reported, for display ([docs/ui.md](ui.md#agent-identity)).
+### Reason and metadata
 
-`box run` snapshots the worktree, including uncommitted and untracked files, without touching your index. It skips files that are both untracked and ignored. By default it reuses a box named after the repo's credential-free `origin` URL (or the worktree folder when there is no `origin`), recording a SHA-256 hash of the origin identity in `user.box.origin` at launch (for both direct and queued runs). If an existing box of that name has a different `user.box.origin` — including when an originless repo encounters a tagged box — the run leaves that box untouched, uses a throwaway box instead, and warns. Untagged boxes launched before this change remain reusable by name, originless repos keep reusing an untagged named box, and explicit `--box <name>` bypasses the origin check without modifying `user.box.origin`. Older `box` clients ignore `user.box.origin` on direct runs and older `boxd` ignores `checkOrigin`/`originKey` on queued runs until updated. It checks the snapshot out in `/work/<repo>` and runs the command there, logging to `/work/.box/<job>.log` for reattachment. One argument runs as a bash string with `pipefail`, so `go test ./... | tail` exits with `go test`'s code (and `x | head` can exit 141). Several are quoted word by word. When the command runs `go test` or vitest (`vitest`, `npx`/`pnpm`/`yarn vitest`, or `npm test` / `npm run <script>`, including single-directory `-w`/`--prefix`, whose script is plain `vitest`), box adds `-json` or vitest's JSON reporter and keeps the report beside the log, which stays close to the tool's own output ([details](DESIGN.md#failure-digest)); the result then leads with a digest of at most 3KiB: the failed tests, each with file:line and its failing assertion or panic line, then the counts. A run that can't start now (no room, the GPU taken, My PC) waits in the PC's queue, and `box run` follows it there and then in its box. Ctrl-C leaves it queued, and `box job` follows it again. `--no-queue` exits 75 at once instead, and a GPU run doesn't wait out My PC. The command returns its exit code, or **75** when the box is paused, the PC can't be reached or the run wasn't queued: box couldn't run it now, and nothing started. If the box is frozen while a job runs, `box run` and `box job` stop following at once and exit 75 with `job X is paused`. The job resumes if the PC's owner switches back within 15 minutes, or 4 hours once the tray has moved the box's memory to swap; after that the tray stops the box and the job is lost. A job box saw paused that later ends says so in its final result and push, with when box saw it (`paused` in structuredContent): a command that needed the network then may have failed, even if the job exits 0 (#319). `box job X` reattaches later. If the connection to the PC drops while `box run` or `box job` follows a job, box follows it again from where the log stopped, trying for about 30 seconds. If no follow gets through, it says the job may still be running and exits 130, as after Ctrl-C, or 75 when the PC itself can't be reached; `box job X` picks it up, and `box_run` returns the job with its ID, with its watcher following it when push is on. Here 75 doesn't mean nothing started. Runs on the same repo and box take turns: a run that finds another job there stays `running`, and its log's first line says which job it waits for and that `--new` (`new: true`) runs alongside on a throwaway. `--timeout` counts from the command's start, not the wait (#408). The job ID is printed before the job starts. Shallow clones produce snapshots without history. If the repo has checked-out submodules, box warns that their directories will be empty in the box.
+`box run --reason` is required (10–300 characters) and explains why the run needs a box; `box new --reason`
+is optional and saved as `user.box.reason`. `box run` writes metadata to `/work/.box/<job>.meta`
+(reason, command, repo, branch, commit, size, `--env` names without values, and caller identity) and
+best-effort reports exit-75 refusals and job completions to the dashboard. Both are self-reported for
+display ([docs/ui.md](ui.md#agent-identity)).
 
-Commands run as root, unlike most CI. Root can change a test's result: a test that expects a permission error (writing into a read-only folder) skips itself or passes, and code may do something extra as root (one pi-vi test failed as root and passed as `ubuntu`, 2026-11-25). `--user` (`user: true`) runs the command as the box's `ubuntu` user instead (#317). Root still checks the snapshot out and keeps the job's files, then hands the checkout to `ubuntu`. The run sets git's `safe.directory` to `*` in the box's `/etc/gitconfig`, so later root runs, from any version of box, can still use the checkout. `ubuntu` is in the `docker` group and has `sudo` with no password, so `sudo apt-get install` works. It builds into its own caches under `/cache/ubuntu`, since root made the shared ones. The header says `as ubuntu`, and the run's `.meta` has `"user": true`. A `--user` run goes only to Incus hosts, because cloud hosts run commands as root. It queues like any run, but only on a boxd that carries the flag, which its `/api/state` says with `"queueUser": true`. An older boxd would start the job as root, so box doesn't queue there; a run that can't start now exits 75 and says why (#521). For the same reason, cancel any queued `--user` jobs before rolling boxd back to a version without it.
+### Syncing, repo boxes, and concurrency
+
+- **Worktree snapshot.** `box run` bundles the worktree, including uncommitted and untracked files
+  (excluding ignored files), without modifying your git index. Shallow clones produce snapshots without
+  history; checked-out submodules trigger a warning and appear empty in the box.
+- **Origin-safe repo box reuse.** By default `box run` reuses a box named after the repo's
+  credential-free `origin` URL (or folder name if no `origin` exists) and records a SHA-256 hash of
+  that identity in `user.box.origin` at launch (for direct and queued runs). If an existing box with
+  that name has a different `user.box.origin` (including an originless repo meeting a tagged box),
+  the run leaves it alone, warns, and uses a throwaway instead. Legacy untagged boxes remain reusable
+  by name, and explicit `--box <name>` bypasses the origin check without changing `user.box.origin`.
+  Older `box` clients ignore `user.box.origin` on direct runs and older `boxd` ignores
+  `checkOrigin`/`originKey` on queued runs until updated.
+- **Execution and digests.** The snapshot checks out to `/work/<repo>` and logs to
+  `/work/.box/<job>.log`. The job ID is printed before the command starts. A single command argument
+  runs in `bash` with `pipefail` (so `go test ./... | tail` preserves `go test`'s exit code, and
+  `x | head` can exit 141); multiple arguments are quoted word by word. For `go test` or vitest
+  (`vitest`, `npx`/`pnpm`/`yarn vitest`, or `npm test`/`npm run <script>` whose script is plain
+  `vitest`, including single-directory `-w`/`--prefix`), `box` adds JSON reporting beside the log
+  ([details](DESIGN.md#failure-digest)) and leads the result with a failure digest (max 3 KiB: failed
+  tests with `file:line`, failing assertion or panic, and counts).
+- **Turns on shared repo boxes.** Runs targeting the same repo box take turns: a run that finds
+  another active job stays `running`, and its log's first line names the active job and notes that
+  `--new` (`new: true`) runs in parallel on a throwaway. `--timeout` starts counting only when the
+  command itself starts (#408).
+
+### Queueing, pausing, disconnects, and exit codes
+
+- **Queueing.** Runs that cannot start immediately (no room, GPU busy, or My PC) wait in the host's
+  queue, and `box run` follows them through the queue into their box. Pressing Ctrl-C leaves a job
+  queued (`box job` reattaches; `box cancel` drops it). `--no-queue` exits `75` immediately instead.
+  GPU runs never wait out My PC.
+- **Exit 75 (refused vs. paused).** `box run` returns the command's exit code, or **`75`** when a
+  run was refused (host paused, unreachable, or not queued; nothing started) or when the box is
+  frozen mid-run (`job X is paused`).
+- **Paused jobs.** A frozen job resumes if the owner switches out of My PC within 15 minutes (or
+  4 hours once the tray moves its memory to swap); after that the tray stops the box and the job is
+  lost. A job that resumed after a pause reports the pause timestamps in its final result and push
+  (`paused` in `structuredContent`) so you can verify network-sensitive steps even on exit 0 (#319).
+  Reattach with `box job X`.
+- **Connection drops.** If the connection drops while `box run` or `box job` follows a job, `box`
+  retries from the last log offset for ~30 seconds. If it cannot reconnect, it warns that the job may
+  still be running and exits `130` (or `75` if the host itself is unreachable; here `75` does not mean
+  nothing started). Reattach with `box job X`.
+
+### Running as `ubuntu` (`--user`)
+
+Commands run as `root` by default, unlike most CI. Tests that expect permission errors (such as
+writing to a read-only directory) can skip or pass as root, and some tools behave differently (one
+pi-vi test failed as root and passed as `ubuntu`, 2026-11-25).
+
+Pass `--user` (`user: true` in MCP) to run as the box's `ubuntu` user instead (#317):
+- Root still checks out the snapshot and saves job files, then hands ownership of the checkout to
+  `ubuntu` and sets `safe.directory = *` in `/etc/gitconfig` so later root runs still work.
+- `ubuntu` belongs to the `docker` group, has passwordless `sudo`, and uses its own `/cache/ubuntu`
+  cache directory. Output headers say `as ubuntu` and `.meta` records `"user": true`.
+- `--user` runs go only to Incus hosts (cloud hosts run as root) and queue only on a `boxd` that
+  advertises `"queueUser": true` in `/api/state`; older `boxd` versions refuse with exit 75 so the
+  job is not silently run as root (#521). Cancel queued `--user` jobs before rolling `boxd` back.
 
 ## How long boxes live
 
-Boxes are disposable compute. Idle boxes expire after two hours by default. Only package caches in `/cache` survive deletion. `box new --ttl` sets the initial lifetime and holds the box that long. In project `agents`, the host protects a running job even when the client disconnects. Custom projects keep a 24-hour job expiry. Once the job ends, the box is kept for two hours (30 minutes for a `--new` throwaway); after 3 minutes with no job the host stops it, and the next run starts it again, checkout and caches intact. Set `--timeout` to limit the command's runtime. None of these cut short a hold: an extend from the dashboard, or `box new --ttl`, keeps the box until the time it set (`user.box.hold-until`).
+Boxes are disposable compute; only `/cache` survives deletion: package caches, and the committed
+history of repos that have run here ([DESIGN.md](DESIGN.md)).
+
+- **Default lifetimes.** Idle repo boxes expire 2 hours after their last job; `--new` throwaways
+  expire after 30 minutes (5 minutes on an [overflow host](overflow.md#the-short-teardown)).
+- **Idle cooling.** After 3 minutes with no active job, the host stops an idle box; the next run
+  restarts it with checkout and caches intact.
+- **Active job protection.** In project `agents`, the host protects running jobs from expiry even if
+  the client disconnects. Custom projects use a 24-hour job expiry. Use `--timeout` to cap command
+  runtime.
+- **Manual holds.** `box new --ttl`, dashboard extends, and [`box extend`](#owners-commands) set
+  `user.box.hold-until`, which protects the box from expiry, job-end shortening, and eviction until
+  that time passes.
 
 ## Sizes
 
-Sizes are small (1 CPU in Shared, 2 in Full, 2GiB RAM, 18GiB disk), medium (2/4, 4GiB, 30GiB, the default) and large (4/8, 8GiB, 40GiB). A box records its size in `user.box.size` and is never resized. `--size` picks the size of a box the run launches. If the repo's box exists in another size, the run uses a throwaway box of the requested size and says so. A launch Incus refuses for the project's limits first deletes throwaways kept after their job (30 minutes, for `box_pull`; not in the first 3 minutes after the job, so its agent can pull, #309), the first to expire first, then repo boxes idle since their last job, the longest idle first, but only if deleting them would make the box fit, and never a held box (an extend or `box new --ttl`); the run's output names each one (`deleted idle box murmur to make room`). If it still doesn't fit, `box run` waits in the PC's queue (`--no-queue`: exit 75) and `box new` exits 75. `box new` also exits 75 in My PC, as `box run` turns away: the tray would freeze the box and stop it (#462). `box status` counts kept throwaways and idle repo boxes, stopped ones included, as free room. [Box sizes](DESIGN.md#box-sizes)
+| Size | CPUs | RAM | Disk |
+|---|---|---|---|
+| `mini` | 1 | 1 GiB | 18 GiB |
+| `small` | 2 | 2 GiB | 18 GiB |
+| `medium` (default) | 4 | 4 GiB | 30 GiB |
+| `large` | 8 | 8 GiB | 40 GiB |
+
+Box sizes are identical in every mode; modes change how many boxes fit, not each box's resources
+([Box sizes](DESIGN.md#box-sizes)). A box records its size in `user.box.size` and is never resized:
+requesting a different `--size` for an existing repo box launches a throwaway of that size and says
+so.
+
+**Eviction when capacity is tight.** If Incus refuses a launch for project limits, `box` evicts
+replaceable boxes only if deleting them makes the new box fit (never evicting held boxes):
+1. Kept throwaways past their pull grace (3 minutes after the job ends; none once its files are saved or it was cancelled, #309), soonest-expiring first.
+2. Idle repo boxes, longest-idle first.
+
+Deleted boxes are printed (`deleted idle box murmur to make room`). If the box still does not fit,
+`box run` queues (`--no-queue`: exit 75) and `box new` exits 75. `box new` also exits 75 in My PC
+(#462). `box status` counts replaceable throwaways and idle repo boxes (stopped included) as free room.
 
 ## The GPU box
 
-`--gpu` (`--size gpu`: 4/6 CPUs, 8GiB, 40GiB) gives the box the RTX 3070 through WSL's `/dev/dxg`, for CUDA or PyTorch training and inference and GPU builds. GPU runs always use a throwaway box, and only one GPU box runs at a time: another GPU run waits in the queue (with `--no-queue` it exits 75: `the GPU box is in use (job X)`). A GPU throwaway whose job ended under 3 minutes ago is kept for its `box pull` first (`box X, kept for box pull`; `box rm X` frees it now). Because a frozen CUDA process keeps its VRAM, the tray stops a GPU box instead of pausing it when the PC's owner picks My PC; its job is lost and `box job` exits 75 saying so. `box status` has a `gpu:` line: free, in use, or unavailable. PyTorch needs nothing in the image: `uv run --no-project --with torch python x.py` works. Its first install downloads about 3GB (7m46s on 2026-11-25); after that the shared uv cache brings it to about 12s. My PC keeps a stopped GPU box for 30 minutes, and `box pull` gets its files. [The GPU box](DESIGN.md#the-gpu-box)
+`--gpu` passes the PC's RTX 3070 into the box via WSL's `/dev/dxg` for CUDA/PyTorch workloads and
+WebGL ([The GPU box](DESIGN.md#the-gpu-box)). Alone it makes a box of 6 CPUs, 8 GiB RAM and 40 GiB
+disk (`--size gpu`); with `--size mini`, `small`, `medium` or `large` the box has that size and the
+GPU (#748). A smaller one waits less for room. A cloud host has one GPU size and uses it whatever
+the run asks.
+
+- **Two at a time, always throwaways.** They share the card's speed and its 8 GB of memory, and nothing
+  divides either: a job needing most of the 8 GB slows down badly beside another that does. In Shared
+  two of the default size don't fit, but it fits beside a medium one, and two medium ones fit. A third GPU run waits in the queue (`--no-queue` exits 75:
+  `pc: GPU is in use`). A finished GPU throwaway whose files aren't saved is held for 3 minutes for `box pull`
+  unless removed earlier with `box rm X`.
+- **My PC stops GPU boxes.** Frozen CUDA processes hold VRAM, so switching to My PC stops a GPU box
+  instead of pausing it; any running job is lost (`box job` exits 75). The stopped GPU box stays
+  available for `box pull` for 30 minutes.
+- **Status and PyTorch.** `box status` reports `gpu:` as `free`, `in use` (and whether one more fits), with the largest size that fits when the default doesn't, or `unavailable` (or
+  `none on this host`). `uv run --no-project --with torch python x.py` works out of the box (~3 GB
+  download / 7m46s first time on 2026-11-25; ~12s thereafter from `/cache`).
+- **WebGL.** Chromium draws on the card when launched with `--use-gl=angle --use-angle=gl-egl
+  --ignore-gpu-blocklist` (headless, no display server needed); without them it draws on the CPU. Pin
+  the PC with `--host`: a run that goes to a Modal GPU instead still draws on the CPU. A fallback gives no
+  error; on the card, WebGL's `UNMASKED_RENDERER_WEBGL` names `D3D12 (NVIDIA`. One WebGL-heavy browser
+  suite took 79 s and 88 CPU-seconds on the card, against 290 s and 607 in software on a box of the same
+  size (2026-12-23, one run each).
 
 ## Throwaway boxes
 
-`--new` uses a box marked `user.box.throwaway=true`. CPU runs can claim an idle throwaway for the same HTTP(S) Git origin and size when boxd supports reuse. Use `--fresh` (`fresh: true` in MCP) for a clean box or to keep a separate checkout for artifacts. Once the job ends the box is kept for up to 30 minutes (5 on an [overflow host](overflow.md#the-short-teardown)), then the reaper deletes it. boxd stops it after 3 minutes with no job, and a reuse starts it again. Log paging, `box pull` and `box job` still work on a stopped box: `box job` prints the job's log from the box's disk with the exit code the job left, or says it died if it left none, without starting the box. After its first 3 minutes, a queued job or another launch that needs the room can delete the box sooner, and `box pull` and `box job` then say so. `box pull` copies over an SFTP session that ends with "connection lost" if it drops partway, as when the link drops or the box is stopped or deleted under it; it tries 3 times, and then suggests running it again or gzipping the file in the job's command (#309). `box rm` deletes it at once. Use `--box` with a reusable box. Box retries a launch once if the Incus image lookup ends with EOF. If the launch still fails after losing its connection, look for the printed box name in `box ls` and remove it with `box rm` if it was created.
+`--new` launches a throwaway box (`user.box.throwaway=true`). CPU runs may reuse an idle throwaway
+for the same HTTP(S) git origin and size; pass `--fresh` (`fresh: true`) for a clean box or an
+isolated checkout.
+
+- **Teardown and reuse.** When a job finishes, `boxd` saves what the job wrote (below) and stops the
+  throwaway immediately; reuse restarts it. If file saving fails, the box stays up 3 minutes. A
+  cancelled job saves no files, and its box stops at once too. Stopped
+  boxes still support `box job`, log paging, and `box pull` without starting the box. Throwaways are
+  reaped after 30 minutes (5 minutes on an [overflow host](overflow.md#the-short-teardown)), or
+  sooner if another launch needs the room. `box rm` deletes one immediately.
+- **Saved job output (24 hours).** What a job wrote stays pullable by job ID for 24 hours even after
+  its box is deleted (`box pull` falls back to `boxd`'s copy and notes it). The saved copy includes
+  files created or modified in `/work`, `/tmp`, `/root`, and `/home/ubuntu`, plus untracked checkout
+  files (excluding `node_modules`, `.git`, and home dotfiles). Outputs exceeding 64 MiB compressed or
+  10 seconds to pack are skipped (including large ignored build directories left by earlier runs on
+  the same box). Pass `--keep` to save specific paths. `boxd` caps saved artifacts at 2 GiB total,
+  evicting oldest first.
+- **SFTP retries and launch recovery.** `box pull` retries up to 3 times on dropped SFTP connections
+  and suggests retrying or gzipping large files (#309). `box` retries a launch once if Incus image
+  lookup hits EOF; if a launch still fails after a disconnect, check `box ls` and remove any orphan
+  with `box rm`.
 
 ## Status and results
 
-`box status` prints one advice line first, like `available: room for 1 large, or 2 medium, or 4 small` or `unavailable: PC is in My PC mode: box run, or box_run with push, would wait in the PC's queue (a GPU run doesn't wait)`, then the mode, free box slots (`limits.instances` minus existing boxes), what fits (the project caps minus existing boxes' Full CPUs, memory and disk; the memory cap is 24GiB in Full and 12GiB otherwise), CPUs and RAM per size now, and this repo's box with its size and running jobs. It exits 75 when offloading isn't possible now.
+### `box status`
 
-In the box, HEAD is the worktree's HEAD with the snapshot (its uncommitted edits and untracked files) staged on it, so `git status` and `git diff HEAD` show them and `git checkout HEAD -- <file>` gives HEAD's version (#313); `git diff` without `HEAD` is empty. Before this, and still on a cloud runner, from an older `box`, or for a job queued on a `boxd` from before it, HEAD is the snapshot commit. Job results and completion notices show the source HEAD, whether the synced tree differed from it, and the bundled snapshot commit. Queued jobs report the snapshot sent when they entered the queue. Older records can show `source unknown`. MCP results also carry these details in `structuredContent.source`. A finished run's result, `box job` and its push add one line saying where the time went, such as `took 1m27s: queue 0s · box 31s (new) · sync 12s · command 44s` (#255). `queue` appears only for a run that waited in boxd's queue, and `wait` only when the run waited 0.5s or more for another job on the same checkout. `box` is getting the box ready: `new`, `started` (it was stopped), `reused` (a kept throwaway) or `ready`. `sync` is snapshotting, sending and checking out the tree (for a queued run, the snapshot was made and sent when it entered the queue, so only boxd's push to the box counts), and `command` is timed on the box around the command alone, including any time the box spent paused. The total adds up the phases; small gaps between them, such as the box's shell starting, aren't counted. A phase box couldn't measure, from an older `box` or `boxd`, shows `?`, and the total then reads `took at least`.
+`box status` prints a one-line advice summary first (e.g., `available: room for 1 large, or 2 medium,
+or 4 small, or 8 mini`, or why offloading is unavailable), followed by mode, free box slots, room
+under project caps (32 CPUs / 32 GiB in Full; 12 CPUs / 12 GiB otherwise), sizes, GPU state, and
+this repo's box. Exits `75` when offloading is currently unavailable.
+
+### Git state and provenance
+
+In an Incus box, `HEAD` is your worktree's `HEAD` with uncommitted and untracked changes staged on
+top, so `git status` and `git diff HEAD` show your edits and `git checkout HEAD -- <file>` restores
+`HEAD` (#313); plain `git diff` is empty. (Cloud runners, older `box` clients, and older `boxd`
+queues set `HEAD` to the snapshot commit.) Results and pushes report source `HEAD`, dirty state, and
+the snapshot commit (also in MCP `structuredContent.source`).
+
+When the full bundle is ≥1 MiB, a direct run first asks the box which of the worktree's last 1,000
+commits it has, in its checkout or in the repo's shared history on `/cache`, and sends only the rest
+(#242, #721). A new box's sync of a 32 MB repo went from 62 s to 9-11 s (2026-12-22). A queued
+run asks any running box about the shared history, if `boxd` advertises `"queueHistory": true` in
+`/api/state` (#723). Cloud runs send the full bundle.
+
+### Timing and resource usage lines
+
+Finished results, `box job`, and pushes include:
+- **Timing** (#255): e.g., `took 1m27s: queue 0s · box 31s (new) · sync 12s · command 44s`.
+  - `queue` appears only when queued; `wait` appears when waiting ≥0.5s for another job on the same box.
+  - `box` shows how the box was prepared (`new`, `started`, `reused`, or `ready`).
+  - `sync` covers snapshotting, upload, checkout, and up to 5s of network wait on new boxes (#152).
+  - `command` is timed around the command itself (including paused time). Unmeasured phases from
+    older versions show `?` and `took at least`.
+- **Usage** (#177, on hosts with `boxd` from #337+): e.g., `used: CPU avg 35% of 4 CPUs, memory peak
+  1.1 GiB of 4.0 GiB` (excluding file cache). Adds `out of memory (N killed)` on OOM kills, `waited
+  for CPU N% of the time` when CPU pressure ≥25%, and `(shared with another job on the box)` when
+  jobs overlapped.
 
 ## Browsers and the Android SDK
 
-Boxes have Chromium's runtime libraries, so Puppeteer and Playwright run headless with nothing else to install. Puppeteer as root needs `--no-sandbox`; Playwright adds it itself. Browser downloads go to the shared `/cache` (`PUPPETEER_CACHE_DIR=/cache/puppeteer`, `PLAYWRIGHT_BROWSERS_PATH=/cache/ms-playwright`), which every box mounts and which outlives them. So `npx playwright install chromium` downloads a Playwright version's browsers once for the whole host, and later boxes find them. For Playwright 1.65.2 that first install took 50 s and about 700 MB (Chromium, its headless shell and ffmpeg), and needed no `install-deps` (2026-12-10, #409). The image doesn't bake a browser in. Playwright pins one browser build per version, so a baked one would serve only repos on that version, and `PLAYWRIGHT_BROWSERS_PATH` would have to leave the shared cache to find it. The Android SDK is also fetched lazily into `/cache`: about 1 GB on the first Android build after `/cache` is empty ([DESIGN.md](DESIGN.md)).
+Boxes include Chromium runtime libraries so headless Puppeteer (`--no-sandbox` as root) and
+Playwright run without `install-deps`. The Modal runner includes them too, but lacks `/cache`, so
+each Modal job downloads its browser fresh.
 
-## Environment, timeouts, cancel and pull
+Browser downloads use shared `/cache` (`PUPPETEER_CACHE_DIR=/cache/puppeteer`,
+`PLAYWRIGHT_BROWSERS_PATH=/cache/ms-playwright`), so `npx playwright install chromium` downloads a
+Playwright version once per host (~50s / 700 MB for Playwright 1.65.2 on 2026-12-10, #409) instead of
+baking a single pinned build into `agent-base`. Playwright's own clean-up is off
+(`PLAYWRIGHT_SKIP_BROWSER_GC=1`), as it would delete the versions other boxes use (#731). The Android
+SDK is likewise fetched lazily into `/cache` (~1 GB on first build, [DESIGN.md](DESIGN.md)).
 
-`--env K=V` (repeatable) passes variables to the command. Boxes are shared and the values are visible in the box, so names containing `TOKEN`, `SECRET`, `KEY`, `PASSWORD`, `PASSWD` or `CREDENTIAL` are refused. `--timeout` returns exit `124` and force-kills a command that ignores TERM for 10 seconds. `box cancel` stops the job's session and writes exit code `130` if the wrapper hasn't already recorded an exit. `box pull <job|box> <remote-path> <local-dir>` copies a file or directory into `<local-dir>/<name>`. A relative remote path starts at the job's checkout; an absolute path starts with `/` (in Git Bash, set `MSYS_NO_PATHCONV=1` so `/...` isn't rewritten to a Windows path). It never replaces an existing file and drops symlinks, so nothing lands outside `<local-dir>`. Pull right after the job (or run with `--fresh`): if a later job replaced the checkout, pulling by the earlier job ID refuses instead of returning the wrong files. A box's `/tmp` is on its disk, shared by its jobs, and emptied each time the box starts again (as after boxd stops an idle repo box), so pull a dump a test wrote there right after the job. Other paths outside the checkout stay until the box is deleted (#314).
+## Environment, timeouts, cancel, and pull
+
+- **Environment (`--env K=V`).** Repeatable. Values are visible inside shared boxes, so names
+  containing `TOKEN`, `SECRET`, `KEY`, `PASSWORD`, `PASSWD`, or `CREDENTIAL` are refused.
+- **Timeouts and cancel.** `--timeout` sends `TERM`, force-kills after 10s, and exits `124`. Without
+  it a run has no limit on your hosts; a cloud host ends one at its `maxTimeoutSec` (1h by default).
+  `box cancel` stops the job's process session and records exit `130` if no exit was written.
+- **Pulling files (`box pull <job|box> <remote-path> <local-dir>`).** Copies into `<local-dir>/<name>`
+  without overwriting existing files and drops symlinks. Relative paths start at the checkout;
+  absolute paths start with `/` (in Git Bash, set `MSYS_NO_PATHCONV=1`). Once the box is
+  gone or a later job replaced the checkout, a pull by job ID gets `boxd`'s copy instead: the
+  [saved output](#throwaway-boxes) or the `--keep` paths.
+- **Longer retention (`--keep`).** Repeatable (`keep` in MCP; Incus hosts only, #258). Paths inside
+  the checkout are tarred at job end into `/work/.box/<job>.files.tgz` (max 64 MiB compressed; older
+  archives >10m are cleaned first), copied by `boxd` to `/var/lib/agent-box/logs`, and kept for 7 days
+  (2 GiB total cap, oldest evicted first). `box pull` falls back to this archive when the box or
+  checkout is gone. Older `boxd` versions ignore queued keeps and leave direct archives uncopied.
+- **`/tmp` vs. other paths.** `/tmp` is shared across jobs on a box and cleared whenever the box
+  restarts (including after idle cooling); pull `/tmp` files immediately. Other paths outside the
+  checkout persist until the box is deleted (#314).
 
 ## The MCP server
 
-`box mcp` is a stdio MCP server with six tools, `box_status`, `box_run`, `box_job`, `box_cancel`, `box_pull` and `box_expose`, which behave like the commands above. `box_expose` publishes a port only of the agent's own worktree's box, or a throwaway of it ([ports.md](ports.md)). Creating, listing and deleting boxes (`new`, `ls`, `rm`) and `--box` are CLI only. Results start with a line that carries the key facts, and most also return `structuredContent`. `box_run` and `box_job` put the job ID, box, exit code and any warnings ahead of the output tail, and `structuredContent` repeats the tail (`tail`, or `log` for a page), since Claude Code shows it in place of the text. A run of 3 or more lines that are the same apart from a leading timestamp is folded to its first line and `box: the line above repeated N more times, the last at <time>`; the log on the box and its pages are not (#330). The tail is up to 32KiB, or its last 4KiB when the digest reports a failure (failed tests, failed packages or a timeout) and the box still holds the log, which `box_job` with `offset` or `limit` pages (#331). `box_job` with `offset` or `limit` returns a page of the log and `nextOffset` without waiting, and without `id` it lists jobs. If a page contains incomplete UTF-8, `logBase64` in `structuredContent` preserves the original bytes. Info-level notifications announce the throwaway box before launch and the job ID before the job starts. Cancelling a call stops its setup, or stops following a started job without killing it.
+`box mcp` serves six stdio tools: `box_status`, `box_run`, `box_job`, `box_cancel`, `box_pull`, and
+`box_expose` (restricted to the caller's worktree box or its throwaways, [ports.md](ports.md)). Box
+lifecycle commands (`new`, `ls`, `rm`, `--box`) are CLI-only.
 
-`box_run` returns the result inline if the job ends within 30 seconds of the command starting. Otherwise it returns `state: running` (`exitCode: null`) and `push`. When `push` is true, box has a T3 thread for this session (`T3CODE_THREAD_ID`, or Codex's `_meta.threadId`) and a detached `box watch` process on the laptop follows the job and sends the result into that thread with `t3 thread send`, as a turn starting `box: job ...`, so the agent can end its turn instead of waiting. The message is short, since the details are a `box_job` call away and the agent may read them there too: a first line (job ID, exit code, how long, the run's reason cut to 80 characters, and a passing test run's digest such as `PASS: 2325 tests passed, 28 skipped (go test)`), then for any exit 0 the log's last 3 lines, since a digest can miss a failure; a test failure is its digest (the failed tests with file:line and failing assertion or panic) and the log's last 3 lines; any other failure is the digest, if any, and the last 10 lines. It is masked like the dashboard's history. A throwaway box and its log are kept up to 30 minutes after the job, so `box_pull` still works unless another run needed the room. Once box has read a job's exit it keeps the exit code and the last 32KiB of output on the laptop, so `box_job` still gives them after the box is gone, and the log's last 256KiB, which `box_job` with `offset` or `limit` pages then (#258) (a launch short of room can take a kept throwaway early). When `push` is false (no T3 thread, or `push: false`, which subagents pass) the agent calls `box_job`, which waits up to 10 minutes and always returns the result, digest and tail (cut to 4KiB after a failing digest while the box keeps its log, as above). When a T3 profile launches Box MCP again, Box retries its pending notices after any old leases expire. A later `box_*` call still shows `finished since you last looked: ...` for that thread and can recover older records. With `push`, a run that can't start now (no room, the GPU taken, My PC) is handed to boxd's queue instead of refused. `box_run` sends the worktree's snapshot, the same git bundle a run pushes, and returns `state: queued` with the job ID, its `position` in line and `why` it waits. The watcher follows it through the queue, pushes one nudge if it has waited 20 minutes, and pushes the result when it has run, or says it left the queue without running (boxd drops a job after 24 hours). `box_cancel` takes a queued job off the queue, and `box_job` says where it is in line. `queue: false` turns the queue off for that run. A GPU run during My PC, a run without push, and a run the queue can't take still come back at once as `state: refused` (exit 75), which is never pushed, nor is a job the agent cancelled. A pushed rerun of the same command from the same session and worktree, with the same env, supersedes an earlier run still owed: its end comes as one `(also ended: ...)` line in the newer push, not a turn of its own. Results that end within a few seconds of each other arrive as one turn. [The queue](queue.md) A notice can arrive twice if `box_job` and the watcher race or if the watcher stops after T3 accepts a notice and before Box saves the acknowledgement. `box_run` takes no `box` or `wait`. A session holding an older box's tool list may still send them, or leave out `reason`: the run goes ahead with a notice, the reason recorded as `(no reason given) <command>`, and the server sends `notifications/tools/list_changed` at startup so clients reload the tools. [Pushing results to the agent](DESIGN.md#pushing-results-to-the-agent)
+### Output format and log paging
+
+- Results lead with job ID, box, exit code, timing, usage, and warnings, mirrored in
+  `structuredContent` (including `tail` or `log`, since Claude Code displays `structuredContent` over
+  text).
+- Runs of 3+ lines differing only by a leading timestamp fold to the first line plus a repeat count
+  (full logs and paged slices stay unfolded, #330).
+- Tails cap at 32 KiB, or 4 KiB after a test digest or while the job runs, if the box still holds
+  the full log (#331, #714). A run that failed although its tests passed keeps 32 KiB. Use `box_job`
+  with `offset`/`limit` to page logs without waiting (`logBase64` preserves invalid UTF-8 bytes), or
+  omit `id` to list fleet jobs.
+- Info notifications announce throwaway launches and job IDs before start. Cancelling a tool call
+  stops setup or detaches without killing a started job.
+- Sessions holding an older tool list can still pass removed `box`/`wait` args or omit `reason`; `box`
+  warns, records `(no reason given) <command>`, and sends `notifications/tools/list_changed` on startup.
+
+### Long runs: backgrounding, push, and queueing
+
+- **Claude Code auto-backgrounding.** Once `box join` enables background tasks, `box_run` stays open
+  until the job ends; Claude Code moves it to a background task after 1 minute and notifies the agent
+  on completion (subagents wait inline). If the session closes or the task is stopped, the job keeps
+  running and its result falls back to push below.
+- **T3 push (`push: true`).** Elsewhere, runs finishing within 30 seconds of command start return
+  inline; longer runs return `state: running` (`exitCode: null`) and `push: true` when `box` sees a
+  T3 thread (`T3CODE_THREAD_ID` or Codex `_meta.threadId`). A detached `box watch` process sends a
+  short completion message (`box: job ...`) via `t3 thread send` (job ID, exit code, duration,
+  reason truncated to 80 chars, digest if any, plus last 3 lines on exit 0 / test failure or last 10
+  lines on other failures; masked like dashboard history). While the thread is busy, notices wait
+  (Claude Code sees them mid-turn via `box hook`; `box_job` settles them; remaining notices coalesce
+  into one turn). Rerunning the same command/worktree/env supersedes an unnotified earlier run into
+  one `(also ended: ...)` line.
+- **Waiting (`push: false`).** Without a T3 thread, or when subagents pass `push: false`, call `box_job`,
+  which waits up to 10 minutes per call and returns the full digest and tail.
+- **Queueing over MCP.** With `push: true`, runs that cannot start immediately queue and return
+  `state: queued`, `position`, and `why`. The watcher nudges once after 20 minutes and reports
+  completion or 24-hour expiry ([queue.md](queue.md)). `queue: false`, GPU runs in My PC, and
+  non-push runs return `state: refused` (exit 75) immediately.
+- **Saved logs and safety net.** `box` keeps the exit code, 32 KiB tail, and 256 KiB of log locally
+  once read (#258), and `boxd` keeps the last 16 MiB of every ended job's log for 7 days (1 GiB cap,
+  failed jobs kept longest) so `box_job` paging works from any laptop after the box is gone. Later
+  `box_*` calls surface unacknowledged finishes via `finished since you last looked: ...`. Duplicate
+  notices can occur only if `box_job` and the watcher race or the watcher dies before recording its
+  acknowledgement ([DESIGN.md](DESIGN.md#pushing-results-to-the-agent)).
 
 ## Joining agents
 
-`box setup` is the guided way to the same place (#576). It shows what this machine does now (read from what is installed; there is no role file), asks what it should do, and for sending jobs installs the `incus` client with winget, Homebrew or apt, reads the host's connect line (it runs only the `incus remote add` in it), does what `box join` does, and runs one small throwaway job as proof. A host not called `pc`, or beside others, is added to `hosts.json`. Running it again keeps what is there and does the rest, and offers to undo `box join`. Without a terminal it changes nothing and prints the state; `box setup send --yes [--connect '<line>']` is the form for that case. Running jobs here is still the steps in `provision/README.md`, which it prints (#566).
+`box setup` is the guided way to the same place (#576). It shows what this machine does now (read
+from what is installed; there is no role file) and asks what it should do. For sending jobs it
+installs the `incus` client with winget, Homebrew or apt, reads the host's connect line (it runs
+only the `incus remote add` in it), does what `box join` does, and runs one small throwaway job as
+proof. A host not called `pc`, or beside others, is added to `hosts.json`. Running it again keeps
+what is there and does the rest, and offers to undo `box join`. Without a terminal it changes
+nothing and prints the state; `box setup send --yes [--connect '<line>']` is the form for that case.
+Running jobs here is still the steps in `provision/README.md`, which it prints (#566).
 
-`box join` sets up only the agents it finds: one whose CLI is on PATH or whose config folder exists (`~/.claude`, `$CLAUDE_CONFIG_DIR` and the home of each Claude provider in T3 Code's `~/.t3/userdata/settings.json`, `~/.codex` or `$CODEX_HOME`, the Antigravity homes below). It says which it set up and which it skipped; with none, it changes nothing and prints the server entry to add by hand. It registers `box mcp` as a user-scope MCP server: Claude Code and Codex via their CLIs (one whose folder exists but whose CLI isn't on PATH gets the skill but not the server; `claude mcp` runs once per Claude folder, with `CLAUDE_CONFIG_DIR` pointing at it, since each keeps its own user-scope servers), and Antigravity via `config/mcp_config.json` in `$GEMINI_HOME`, `~/.gemini`, and T3 Code's Antigravity provider homes (`~/.t3/userdata/providers/antigravity/*`, or `$T3CODE_HOME`). It installs the [box skill](../skills/box/SKILL.md) in `skills/box/` of each Claude Code and Codex folder it found, and `config/skills/box/` in each Antigravity home. Run `box join` from a built binary at its final path. In each Claude Code folder it also adds `box hook` to the `hooks.PostToolUse` of `settings.json`: T3 holds a pushed result until the agent's turn ends, so the hook shows a busy agent its ended jobs after its next tool call instead, and the watcher then sends nothing. `box join --leave` unregisters the servers and removes the installed skill files and the hook. A skill file with different contents is kept.
+`box join` configures only agents already installed on the machine (CLI on `PATH` or config folder
+present):
+- **Claude Code:** `~/.claude`, `$CLAUDE_CONFIG_DIR`, and every Claude provider home in T3 Code's
+  `~/.t3/userdata/settings.json`. Registers `box mcp` via `claude mcp` per folder (folders without
+  `claude` on `PATH` receive only the skill), installs `skills/box/SKILL.md`, adds `box hook` to
+  `hooks.PostToolUse`, and sets `CLAUDE_AUTO_BACKGROUND_TASKS=1` and
+  `CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS=60000` in `settings.json`'s `env` unless already set (requires
+  Claude Code 2.1.212+, applies next session).
+  - *Note on background tasks:* `CLAUDE_AUTO_BACKGROUND_TASKS=1` also moves foreground subagents to
+    the background after ~2 minutes; set it to `0` in `settings.json` to disable both. For one-shot
+    `claude -p` scripts, pass `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1` (shell `CLAUDE_AUTO_BACKGROUND_TASKS=0`
+    is overridden by `settings.json`, checked 2026-12-22).
+- **Codex:** `~/.codex` or `$CODEX_HOME`. Registers `box mcp` via `codex mcp` and installs the skill.
+- **Antigravity:** `$GEMINI_HOME`, `~/.gemini`, and T3 Code Antigravity provider homes
+  (`~/.t3/userdata/providers/antigravity/*` or `$T3CODE_HOME`). Writes `config/mcp_config.json` and
+  `config/skills/box/SKILL.md`.
+
+Run `box join` from the installed binary at its final path. If no agents are found, it changes
+nothing and prints the manual MCP snippet. `box join --leave` removes registered servers, unmodified
+skill files, the hook, and the two auto-background env entries (edited skills are preserved).
 
 ## Settings and several hosts
 
-`BOX_REMOTE`, `BOX_PROJECT` and `BOX_IMAGE` override `pc`, `agents` and `agent-base`.
+`BOX_REMOTE`, `BOX_PROJECT`, and `BOX_IMAGE` override `pc`, `agents`, and `agent-base`. If
+`hosts.json` lists Incus hosts and none uses remote `pc`, the first Incus host becomes the default
+(#582).
 
-For multiple hosts, create `agent-box/hosts.json` in your user config directory (`%APPDATA%` on Windows, `$XDG_CONFIG_HOME` or `~/.config` on Linux, `~/Library/Application Support` on macOS). Incus remotes must already be configured in Incus.
+To configure multiple hosts, create `agent-box/hosts.json` in your user config directory (`%APPDATA%`
+on Windows, `$XDG_CONFIG_HOME` or `~/.config` on Linux, `~/Library/Application Support` on macOS).
+Incus remotes must already exist in `incus remote list`.
 
 ```json
 {
@@ -111,19 +379,113 @@ For multiple hosts, create `agent-box/hosts.json` in your user config directory 
 }
 ```
 
-`project` defaults to `BOX_PROJECT`. A host owns its scheduling `priority` (default `0`, higher wins) in `/etc/agent-box/boxd.json` and reports it via `/api/state`, so every client agrees on ranking; `boxd`-capable (`agents` project) hosts are always probed together in the initial tier so no client hint can hide a host-reported priority. For hosts without `boxd` (custom-project hosts, cloud hosts, or as a fallback when `boxd` is unavailable or omits `priority`), `hosts.json` `priority` sets the fallback priority and orders lower non-`boxd` probe tiers (negative priority alongside `boxd` hosts, or descending priority when no `boxd`-capable host is configured), stopping once a host can start so overflow still starts on a lower-priority host before queueing on a higher-priority one. Cloud hosts set `"kind": "modal"`, `endpoint` (`https://`, or `http://` on loopback for tests), `token_file` (JSON `{"headers": {...}}`, resolved relative to the `agent-box` config dir), and optional `mode` (`"function"` default, or `"sandbox"`), with `remote` and `project` omitted and `priority` defaulting to `-2` (written by `box setup modal`) so owned hardware, overflow hosts included, runs before metered cloud. Without `dashboard_url`, `box` looks for the dashboard at the remote's hostname. `box hosts`, `box status`, and `box_status` show each host's reachability, mode, room, GPU, and queued jobs for Incus hosts, or running count, monthly spend/cap, and pause/cap state for cloud hosts (and `priority` when any host has a non-zero effective priority). A host's queue shows as `unknown` if its dashboard is unavailable.
+### Host kinds and probing
 
-**Host notes** (#478) are what the owner and agents know about a host that box can't measure: free text (the prose), short specs such as `gpu`, `reliability` or `availability`, and a log of dated observations. They live on the fleet manager ([controller-protocol.md](controller-protocol.md)), so they need one (`box setup cloudflare`, or a host's boxd as manager). `box hosts`, `box status` and `box_status` show a host's notes in one line under it: its `gpu`, `reliability` and `availability` specs and the start of the prose, cut at 80 characters, then `(box hosts notes <name>)` for the rest. That command shows the prose, every spec and the log, each with who set it and when. `box hosts notes edit <name>` opens the prose and specs in `$VISUAL` or `$EDITOR` (Notepad on Windows, `vi` elsewhere) and saves them with the revision it read, so a change made meanwhile is refused rather than overwritten; the log stays as it is. `box hosts notes set <name> --spec k=v` sets specs, and an empty value removes one. Both record the change as by `owner`. `box setup modal` writes a new runner's first notes, as by `box setup`, and never over notes it already has ([cloud.md](cloud.md#box-setup-modal), #500). A PC's setup (`provision/`) holds only a host token, which can't write notes, so a PC's first notes are the owner's. Over MCP, agents can only add to the log: `box_status` with `note` (and `host`, else the default host) appends a dated observation of at most 500 characters, on one line, recorded as by `agent: <harness> <session source> <session>` (#498), then reports status as usual, with a line saying where the note went. No MCP tool changes the prose or specs; `set` and `edit` are the owner's commands, and so is the host's page on the dashboard ([ui.md](ui.md), #499). The manager can't tell an agent from the owner, since both use the laptop's token; the limit is that box offers agents only this append, and every change keeps the version it replaced. box keeps the last notes it read in its state directory (`host-notes.json`), and shows that copy, with its age, when the manager doesn't answer; edits need the manager. The short lines reuse a copy, or a failed read, under five minutes old, so frequent `box_status` calls don't each spend a request from the Worker's daily limit; `box hosts notes <name>` always asks. A manager deployed before notes existed answers `404`; with no copy to show, box says to redeploy it (`box setup cloudflare --redeploy` keeps its tokens). Times are UTC. A name must be one `box hosts` lists; its notes are kept under its `controller_id`, or its name as the manager writes host IDs.
+- **Incus hosts.** `project` defaults to `BOX_PROJECT`. Without `dashboard_url`, `box` derives the
+  dashboard URL from the remote's hostname. `boxd`-capable hosts (`agents` project) report their
+  scheduling `priority` (default `0`, higher wins) in `/etc/agent-box/boxd.json` via `/api/state`
+  and are always probed together in the first tier. `hosts.json` `priority` acts as a fallback and
+  orders non-`boxd` probe tiers; probing stops once a tier can start the run.
+- **Cloud hosts (Modal).** Set `"kind": "modal"`, `endpoint` (`https://`, or loopback `http://` for
+  tests), `token_file` (`{"headers": {...}}`, relative to the `agent-box` config dir), and optional
+  `mode` (`"function"` default, or `"sandbox"`). Omit `remote` and `project`. `box setup modal` sets
+  `priority: -2` so owned and overflow hosts run before metered cloud.
+- **Status display.** `box hosts`, `box status`, and `box_status` report reachability, mode, room,
+  GPU, queue (`unknown` if the dashboard is unreachable), cloud spend/cap/pause, and effective
+  priorities (when any host is non-zero).
 
-With a host registry, `box run` and `box_run` rank hosts by `priority` (higher wins), preferring a host that can start without waiting on another checkout within a tier; repo affinity and registry order break ties. If no host can start, runs that allow queuing wait on an eligible host (ranking by `priority` first). With a fleet manager, its tier list (`GET /v1/fleet`, #537) sets the priority of the hosts it names, over `hosts.json` and the priority a host's boxd reports; hosts it doesn't name keep theirs. box reads it for each routed run and keeps the last copy it fetched, for when the manager doesn't answer; with no copy it uses `hosts.json` and boxd's priorities. The order never fails closed, but the cloud pause still does. The owner changes the list on the Connections page or with `box hosts set <name> --priority N` (#539), both of which write it on the laptop that has the manager's host token (`controller-host-token`, where `box setup` made the manager); on a laptop without it, `--priority` goes to `hosts.json`, and box says so when the list names the host, since the list wins. `box status`, `box_status` and `box hosts` say when the list set the order (`order: the fleet manager's tier list`, with `as of <time>` for a cached copy), and `box_status`'s `order` field says the same (#538). With a fleet manager the owner can also turn a host off (`box hosts set <name> --off`, on the laptop with the host token): until `--off=false`, no laptop's box starts or queues a run there, pinned or not, and a refusal says who turned it off and when (`pc: turned off by owner on 2026-12-10 18:10 UTC`). Jobs already running or queued there go on. `box hosts`, `box status` and `box_status` (`off`) show it. box reads it with the tier list and, when the manager doesn't answer, uses the same cached copy, so to stop spending use the cloud pause, which fails closed. A host is known by its `controller_id`, or its name without one, so laptops that name a host differently each need its `controller_id` in `hosts.json` (#567). A host with `"role": "overflow"` (`box hosts set <name> --role overflow`) is one its owner lent for overflow: it takes no queued runs, and with no `priority` of its own it gets `-1`, after always-on hosts (`0`) and before cloud hosts (`-2`): free before metered. Priority alone orders hosts, so raising an overflow host's priority puts it first; at equal priority an overflow host comes before a cloud host, so a Modal entry that `box setup modal` wrote at `-1` before this still comes after it. `box hosts` marks it `overflow` (#439). An overflow host can also name its waker with `"wake": "https://..."` (`box hosts set <name> --wake <url>`; `--wake ""` takes it out): the small daemon that answers `GET /v1/state` for the host while its runtime (WSL, Incus, boxd) is off (`internal/wake`). When the waker says the runtime isn't up, `box hosts`, `box status` and `box_status` show the host as `asleep`, with how long and the machine's own CPU, RAM and disk, and ask its runtime nothing, so looking never wakes it. When the router picks an asleep host, `box run` wakes it: it says `waking <host>, about 20-30 s`, asks the waker to start the runtime (`POST /v1/start`), waits until the waker says `ready`, then probes the host and routes the run as for any host. Two runs waking one host wait on the same start. Priority orders asleep hosts like any others. At the same priority a host that is up comes first, except that an asleep overflow host still comes before a cloud host: free before metered. A run whose box doesn't fit in what the machine has free now doesn't wake it either (`asleep, and its machine is in use: 4.1GiB RAM free, and a medium box needs 4GiB with 3.0GiB kept back`), `box hosts` says what would fit (`room for a medium box`, `no room for a box now`), and the waker checks again before it starts anything (`docs/overflow.md`). A run told not to wait (`--no-queue`, `queue: false`) and a GPU run don't wake a host; `box_run` with `push: false` can't queue and still wakes one, since it waits inside the call. A host that is shutting down after idling is woken like one that is off: its waker finishes the shutdown and starts it again if the run still fits then, and a run it began shutting down under is not started there but wakes it again, once (`<host> began shutting down after idling; nothing started`). A host with a `wake` URL must be in the `agents` project. No run wakes a host whose start failed in the last 10 minutes. A wake that fails leaves the host out and the run goes on to the next host or the queue (#439). A waker that doesn't answer leaves the host probed as any other, so a machine that is off shows as unreachable. Results name the host and include a qualified job ID for follow-up commands. Cloud runs push completion notices after 30 seconds just like Incus runs, include a per-run cost line (and `cost` in MCP `structuredContent`), support `box pull` only in `"sandbox"` mode, and can be halted immediately with `box cloud pause|resume|stop [--host <name>]`. The dashboard shows each cloud host's spend against its cap, as `box` last reported it, and its own **Pause cloud launches** stops `box run` from starting new cloud jobs on any of them ("cloud paused from the dashboard") until it is resumed; running jobs go on. In `box app`, a cloud host's page also has **Stop jobs** while any run (`box cloud stop`, after a confirm) and **Resume runner** while the runner is paused (`box cloud resume`): they run on the laptop, where the runner's token is, so a browser tab only names them (#459). `box run --host <name>` and `box_run`'s `host` pin a run to one host, as `box_status` names it: it starts, queues or is refused there and is never moved to another host, whatever the order says (#536); an unknown name is refused with the list of hosts. `--box` uses the default host unless pinned. `BOX_REMOTE` and `BOX_PROJECT` set the default host. An absent or empty registry keeps single-host behavior and bare job IDs.
+### Routing, fleet tier list, and on/off controls
 
-`box jobs` and `box_job` without an ID list jobs on the default and configured hosts, including cloud hosts and waiting jobs and recent runs reported by configured queues. Fleet listings qualify IDs for configured hosts and honor existing bare records on the default host. `box jobs --box` looks up a box on the default host.
+- **Host selection.** `box run` and `box_run` pick the highest-priority host that can start without
+  waiting on another checkout (breaking ties by repo affinity, then registry order). If none can
+  start, queueable runs queue on the highest-priority eligible host. Results name the host and return
+  a qualified job ID; an absent or empty `hosts.json` keeps single-host behavior and bare job IDs.
+- **Pinning.** `--host <name>` (`host` in `box_run`) pins a run to one host: it starts, queues, or is
+  refused there and never moves (#536). `--box` uses the default host unless `--host` is set.
+- **Fleet manager tier list (`GET /v1/fleet`, #537).** When a fleet manager is configured, its tier
+  list overrides `hosts.json` and `boxd` priorities for every host it names (cached locally for
+  offline fallback; never fails closed, unlike the cloud pause). Update it from Connections or
+  `box hosts set <name> --priority N` on the laptop holding `controller-host-token` (#539). Status
+  commands show when the tier list controls order (#538).
+- **Turning a host off (`--off`, #567).** `box hosts set <name> --off` (with a fleet manager and host
+  token) stops all laptops from starting or queueing new runs on that host until `--off=false`, even
+  when pinned, and refusals report who turned it off and when. Running and queued jobs finish normally.
+  Hosts match by `controller_id` (falling back to `name`), so laptops using different local names must
+  set `controller_id`. Use `box cloud pause` (which fails closed) rather than `--off` to stop spending.
 
-When capacity blocks a run, the CLI and MCP report the limiting resource and whether it queued or was refused. A suggested smaller size is an estimate for the selected host. A queued run keeps the requested size and GPU requirement.
+### Overflow hosts and waking on demand
+
+- **Role (`"role": "overflow"`, #439).** Set via `box hosts set <name> --role overflow`. Overflow
+  hosts never accept queued runs and default to priority `-1` (after always-on `0`, before cloud `-2`;
+  at equal priority overflow still beats cloud).
+- **Waker (`"wake": "https://..."`).** Set via `box hosts set <name> --wake <url>` (`--wake ""` clears
+  it; requires project `agents`). While the runtime is off, `box` queries only the waker (`GET /v1/state`)
+  and shows the host as `asleep` with its machine's free CPU, RAM, and disk. Checking status never wakes it.
+- **Wake behavior.** When selected, `box run` prints `waking <host>, about 20-30 s`, calls
+  `POST /v1/start` (concurrent runs share one wake), and routes once `ready`. Runs whose box does not
+  fit free machine resources, `--no-queue`/`queue: false` runs, and GPU runs do not wake asleep hosts
+  (`box_run` with `push: false` still wakes since it waits inline). At equal priority, awake hosts beat
+  asleep hosts, except asleep overflow hosts still beat cloud hosts. Hosts that just started idling
+  down are woken again once; hosts whose start failed are skipped for 10 minutes; unreachable wakers
+  fall back to normal host probing ([overflow.md](overflow.md)).
+
+### Cloud controls and capacity hints
+
+- **Cloud runs.** Push completion notices after 30s, print a cost line (and `structuredContent.cost`),
+  support `box pull` only in `sandbox` mode, and respond immediately to `box cloud pause|resume|stop`.
+  The dashboard's **Pause cloud launches** blocks new cloud launches globally while running jobs finish;
+  in `box app`, a cloud host's page also offers **Stop jobs** and **Resume runner** (#459).
+- **Fleet job listing.** `box jobs` and `box_job` (no `id`) list jobs across all configured hosts,
+  queues, and clouds with qualified IDs. Asleep hosts are skipped with a warning rather than woken
+  (#549). `box jobs --box` targets the default host. `box_job` returns the newest 20 and any older
+  job that hasn't ended; `box jobs` lists them all (#716).
+- **Capacity diagnostics.** Blocked runs report the limiting resource (`queue` means a job waiting
+  >15 minutes holds the next room, [queue.md](queue.md)) and may suggest a smaller size estimate.
+  Queued runs always keep their requested size and GPU requirement.
+
+### Host notes
+
+Host notes (#478) store facts `box` cannot measure (owner prose, key/value specs like `gpu`, `reliability`,
+`availability`, and a dated log of agent observations) on the fleet manager ([controller-protocol.md](controller-protocol.md)).
+
+- **Reading.** `box hosts`, `box status`, and `box_status` print a one-line summary (key specs plus
+  the first 80 chars of prose, cached for 5 minutes to conserve Worker requests; falls back to
+  `host-notes.json` with age if the manager is unreachable). `box hosts notes <name>` fetches the full
+  prose, specs, and log live.
+- **Editing (owner only).** `box hosts notes edit <name>` opens prose and specs in `$VISUAL`/`$EDITOR`
+  with optimistic revision locking; `box hosts notes set <name> --spec k=v` updates specs (empty value
+  removes one). Both record `owner`, preserve the observation log, and are also available on each
+  host's dashboard page ([ui.md](ui.md), #499). `box setup modal` seeds initial notes only if none
+  exist ([cloud.md](cloud.md#box-setup-modal), #500).
+- **Agent observations.** Over MCP, agents can only append one-line observations (max 500 chars) via
+  `box_status` with `note` (and optional `host`), signed with harness and session (#498). All timestamps
+  are UTC. Redeploy an older Cloudflare manager (`box setup cloudflare --redeploy`) if notes return `404`.
+
+## Owner's commands
+
+These run dashboard controls from a terminal through `boxd`'s endpoints, recording history the same
+way. Agents do not need them, so `box help` hides them under `box help advanced`, and neither the box
+skill nor MCP exposes them.
+
+- **`box extend <box> 1h|4h|24h`** extends the box's expiry and sets `user.box.hold-until` (matching
+  the dashboard's `+1h`/`+4h`/`+24h` buttons, `POST /api/boxes/{name}/extend`). Job completion and
+  eviction respect the hold. Service boxes never expire and are refused. A newly created box may take
+  a few seconds to appear in `boxd`; check `box ls` for Incus's live list.
 
 ## Optional fleet controller (offline status fallback)
 
-To show last-known host state when a host is unreachable, configure an optional `controller-v1` server: the Cloudflare Worker (`box setup cloudflare`) or a host's own boxd ([cloud.md](cloud.md#a-host-as-the-fleet-manager)).
+To retain last-known host state when hosts are unreachable, configure a `controller-v1` server:
+either the Cloudflare Worker (`box setup cloudflare`) or a host's `boxd`
+([cloud.md](cloud.md#a-host-as-the-fleet-manager)).
 
-- **Host (`boxd.json`):** add `"controller": {"url": "https://...", "token_file": "/etc/agent-box/controller-host.token", "id": "pc"}` (`id` defaults to `machineId` sanitized to `^[a-z0-9-]{1,40}$`; single-host setups without `hosts.json` should set `"id": "pc"` matching `BOX_REMOTE` so offline fallback matches by default). Missing or unreadable `token_file` disables publishing with a warning without blocking `boxd`. `"commands": true` (off by default) also runs the controls pressed on the Cloudflare dashboard, after boxd checks the control against its own list and the presser against its `owners` ([docs/dashboard-cloud.md](dashboard-cloud.md)).
-- **Client (`agent-box/controller.json`):** add `{"url": "https://...", "token_file": "/path/to/client.token"}` (`https://`, or loopback `http://` for tests). In `hosts.json`, set `"controller_id"` on a host if its controller ID differs from `"name"`. When all hosts are reachable, `box status` makes zero controller requests. With a controller, `box run` reads its pause on cloud launches before it picks a cloud host: paused, or unreadable within 2 s, cloud hosts are unavailable.
+- **Host (`/etc/agent-box/boxd.json`):** add `"controller": {"url": "https://...", "token_file":
+  "/etc/agent-box/controller-host.token", "id": "pc"}` (`id` defaults to sanitized `machineId`;
+  single-host setups without `hosts.json` should use `"id": "pc"`). Unreadable `token_file` warns and
+  disables publishing without blocking `boxd`. Set `"commands": true` (off by default) to execute
+  controls queued from the Cloudflare dashboard after verifying the route allowlist and `owners`
+  ([docs/dashboard-cloud.md](dashboard-cloud.md)).
+- **Client (`agent-box/controller.json`):** add `{"url": "https://...", "token_file": "/path/to/client.token"}`
+  (`https://`, or loopback `http://` for tests). Set `"controller_id"` on a `hosts.json` entry if its
+  controller ID differs from `"name"`. When every host answers, `box status` makes zero controller
+  requests. Before choosing a cloud host, `box run` checks the controller's cloud pause and fails
+  closed if paused or unreadable within 2s.

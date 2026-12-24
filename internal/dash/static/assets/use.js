@@ -79,8 +79,8 @@ function bar(title, total, parts, fmt, totalFmt = fmt) {
 
 function gpuBar(m) {
   const g = m.host.gpu;
-  const box = boxesOn(m).find((b) => b.gpu);
-  const used = { label: box ? "In use, with " + box.name + " holding it" : "In use", about: box ? "The GPU's memory in use. A GPU box (" + box.name + ") holds the GPU now, beside Windows and the owner's apps." : "The GPU's memory in use, by Windows and the owner's apps: no box holds the GPU now." };
+  const box = boxesOn(m).filter((b) => b.gpu).map((b) => b.name).join(" and ");
+  const used = { label: box ? "In use, with " + box + " on it" : "In use", about: box ? "The GPU's memory in use, by " + box + ", Windows and the owner's apps. GPU boxes share its speed and memory." : "The GPU's memory in use, by Windows and the owner's apps: no box has the GPU now." };
   const free = g.memTotal - g.memUsed;
   const pct = (v) => (v / g.memTotal) * 100;
   return h(

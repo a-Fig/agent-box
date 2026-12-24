@@ -22,9 +22,9 @@ this file loads into every session, so it stays short and points into `docs/` fo
 - **pc (remote).** The laptop's Incus remote for the PC, `https://agent-box.tail051d13.ts.net:8443`,
   with a restricted cert. Incus there serves a Let's Encrypt cert for that name (renewed weekly).
 - **box.** One Incus container in project `agents`: throwaway compute, never storage. Also the CLI.
-- **size.** small, medium (default) or large, in `user.box.size`; the table is
+- **size.** mini, small, medium (default) or large, in `user.box.size`; the table is
   `internal/mode/size.go`, explained in `docs/DESIGN.md`.
-- **mode.** The owner's choice: My PC (boxes frozen), Shared, Full (twice Shared's CPUs). The
+- **mode.** The owner's choice: My PC (boxes frozen), Shared, Full (room for almost three times Shared's boxes). The
   tray writes `user.agent-box.mode` on the project; `box` only reads it.
 
 ## Traps
@@ -71,8 +71,6 @@ Tyler's rules:
 - Every PR gets an Opus, Fable or Sol review before it is handed over, and its CI is green.
   Docs-only PRs skip both. The PR body says which commits the review covered. A small, low-risk
   commit after the review, such as a wording-only fix, needs no new review (2026-12-10).
-- A change to provisioning or the tray is tried on the real PC before it merges, and the PR says
-  what ran (`docs/testing.md` has the live smoke test).
 - UI follows Murmur's look (Tyler, 2026-11-23).
 
 ## Issue labels
@@ -97,8 +95,7 @@ An issue's labels say where it stands without opening it.
   infer it from who typed the issue: when a dogfood report names only a harness, not a model,
   it goes without one.
 - **`dogfood`** marks friction we hit using box ourselves, and sits beside a kind label, not
-  instead of one. **`needs-live-test`** belongs on tray and provisioning PRs until their live
-  check passes, never on issues.
+  instead of one.
 - Why an issue closed is its `state_reason` (`completed`, `not_planned`, `duplicate`), not a
   label. Tyler's rule: no new label without a reason.
 

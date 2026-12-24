@@ -165,7 +165,7 @@ func (d *dashResolver) lookup(ctx context.Context) (string, error) {
 	if !d.canRun(ctx) {
 		return "", errDown
 	}
-	out, err2 := d.run(ctx, "tailscale", "status", "--json")
+	out, err2 := d.run(ctx, "tailscale", "status", "--json", "--peers=false")
 	if err2 != nil {
 		return "", errors.Join(err, err2)
 	}

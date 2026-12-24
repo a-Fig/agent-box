@@ -472,8 +472,8 @@ func TestProbeFleetCandidateGPUReclaimableVsBusy(t *testing.T) {
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				cand, pick := probeWith(t, tc.inst, tc.execRes, tc.execErr, pickRequest{Size: gpu, ExplicitSize: true, Queue: true})
-				if !slices.Equal(cand.GPUHolders, []string{tc.inst.Name}) || pick.Action != pickQueue || pick.Why != refusedGPUBusy {
-					t.Fatalf("%s: holders=%v pick=%+v; want busy + queue gpu-busy", tc.name, cand.GPUHolders, pick)
+				if !slices.Equal(cand.GPUHolders, []string{tc.inst.Name}) || pick.Action != pickQueue || pick.Why != refusedFull {
+					t.Fatalf("%s: holders=%v pick=%+v; want busy + queue full (the caps fit one box)", tc.name, cand.GPUHolders, pick)
 				}
 			})
 		}

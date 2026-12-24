@@ -197,7 +197,9 @@ test("box app: a list that arrives while a form is typed in keeps the focus and 
     return answer(op, arg);
   });
   await until(page, [["pc", "lab"], ["modal"]]);
+  // The click draws the list again; wait for that, or it can replace a field as the test takes it.
   await page.locator('[data-key="conn-refresh"]').click();
+  await page.getByRole("button", { name: "Checking…" }).waitFor();
   await page.locator(".tier .row", { hasText: "$3.16" }).getByRole("button", { name: "Change" }).click();
   const cap = page.getByLabel("Monthly cap, USD");
   await cap.focus();
@@ -209,6 +211,7 @@ test("box app: a list that arrives while a form is typed in keeps the focus and 
   assert.equal(await cap.inputValue(), "150");
   // A value selected before the redraw is still replaced by what is typed after it.
   await page.locator('[data-key="conn-refresh"]').click();
+  await page.getByRole("button", { name: "Checking…" }).waitFor();
   await cap.selectText();
   release();
   await page.getByRole("button", { name: "Check again" }).waitFor();
@@ -356,7 +359,7 @@ test("the controller's page: a host turned off stays off over an older poll and 
 test("a PC's own dashboard: the order and On/Off are changed there, and other tabs follow", { skip: !hostPage }, async (t) => {
   const page = await open(t, null, undefined, hostPage);
   const other = await open(t, null, undefined, hostPage);
-  await page.getByText("The order and On/Off are changed here").waitFor();
+  await page.getByText("Tier order and host On/Off switches apply across every laptop.").waitFor();
   assert.equal(await isOff(page, "modal-gpu"), true);
   await shot(page, "host");
   await turn(page, "modal", "off");

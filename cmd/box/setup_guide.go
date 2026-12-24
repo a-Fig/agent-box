@@ -608,8 +608,12 @@ func (g *guide) joinAgents(ctx context.Context, st machineState) error {
 		g.say("Coding agents: %s already %s box's tools. (box join registers this copy of box again.)", andList(readyAgents(st.agents)), pick(len(readyAgents(st.agents)), "has", "have"))
 		return nil
 	}
-	names := andList(agentNames(st.agents))
-	g.say("\nNext: %s. box adds its tools to them for every project: an MCP server, a skill that\nexplains when to use it and, in Claude Code, a hook that reports finished jobs. Undo it any time\nwith box setup.", names)
+	names := agentNames(st.agents)
+	g.say("\nNext: %s. box adds its tools for every project: an MCP server, and a skill that explains\nwhen to use it.", andList(names))
+	if slices.Contains(names, "Claude Code") {
+		g.say("In Claude Code it also adds a hook that reports finished jobs, and settings that move long box\ncalls to the background. They move long subagents too, and a one-shot claude -p then exits\nwithout their results, unless it runs with %s=1.", noBackgroundAtAll)
+	}
+	g.say("Undo it any time with box setup.")
 	yes, err := g.ok(ctx, "Add them?")
 	if err != nil {
 		return err

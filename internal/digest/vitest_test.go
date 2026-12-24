@@ -165,3 +165,13 @@ func TestVitestCorruptReportDoesNotDropValidReport(t *testing.T) {
 		t.Fatalf("digest with corrupt sibling:\n%s", got)
 	}
 }
+
+// A file that fails to load shows where, in the checkout's own terms, on a box and on a cloud runner.
+func TestVitestLoadFailurePath(t *testing.T) {
+	for _, dir := range []string{"/work/lantern", "/tmp/agent-box-lantern.1-x7/work/lantern"} {
+		got := Parse("#box-digest vitest\n" + `{"numTotalTests":0,"testResults":[{"name":"` + dir + `/src/a.test.ts","status":"failed","message":"Error: boom\n    at ` + dir + `/src/setup.ts:3:7","assertionResults":[]}]}` + "\n")
+		if !strings.Contains(got, "src/a.test.ts: Error: boom") || !strings.Contains(got, "at src/setup.ts:3:7") || strings.Contains(got, "/work/") {
+			t.Errorf("in %s, digest:\n%s", dir, got)
+		}
+	}
+}

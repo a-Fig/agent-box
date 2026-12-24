@@ -4,12 +4,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
+
+	"github.com/a-Fig/agent-box/internal/dash"
 )
 
 // hookJob writes the state files of a watched job: its record, and its end
@@ -71,9 +73,6 @@ func TestHookTellsThisSessionsEndedJobsOnce(t *testing.T) {
 	if a.exists("widget.20261123-115100-bbbb", ".notified") {
 		t.Error("marked another session's job notified")
 	}
-	if !a.hookActive("thread-a") || a.hookActive("thread-b") {
-		t.Error("hookseen not recorded for thread-a alone")
-	}
 
 	out.Reset()
 	run(context.Background(), a, []string{"hook"}, strings.NewReader("{}"))
@@ -99,48 +98,110 @@ func TestHookIsSilentWithoutThreadOrState(t *testing.T) {
 	}
 }
 
-// With this thread's hook running, the watcher leaves an ended job to it for
-// hookGrace and sends nothing if the hook delivers it; otherwise it sends.
-func TestWatcherLeavesTheEndToARunningHook(t *testing.T) {
+// While the thread is in a turn the watcher sends nothing: the hook or a
+// box_job read may tell the agent first, and what is still owed when the turn
+// ends goes in one message.
+func TestWatcherHoldsTheEndWhileTheThreadIsBusy(t *testing.T) {
+	const job = "widget.20261123-115000-aaaa"
 	end := jobEnd{Code: 0, Took: 50}
 	for _, c := range []struct {
-		name                string
-		hookSeen, hookTakes bool
-		sends               int
+		name      string
+		meanwhile func(a *App) // what happens while the thread is busy
+		by        string       // who told the agent
+		sends     int
 	}{
-		{"no hook", false, false, 1},
-		{"hook delivers", true, true, 0},
-		{"hook idle", true, false, 1},
+		{"nobody tells it", func(*App) {}, "watcher", 1},
+		{"the hook does", func(a *App) { a.Hook(nil, io.Discard) }, "hook", 0},
+		{"box_job does", func(a *App) { a.markNotified(job, "box_job") }, "box_job", 0},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			e := newPushEnv(t, &fakePC{t: t}, "thread-a")
-			a := e.a
-			a.WatchPoll = 50 * time.Millisecond // a grace of 32 steps, about 1.6s: room for the hook on a slow runner
-			job := "widget.20261123-115000-aaaa"
-			hookJob(t, a, job, "thread-a", &end, false)
-			if c.hookSeen {
-				p := a.hookSeenPath("thread-a")
-				write(t, p, "")
-				os.Chtimes(p, a.Now(), a.Now())
+			// A delegated thread's ID, which the hook used to refuse (#649).
+			thread := "thread:delegated-task:command%3Amcp%3A" + strings.Repeat("a", 128)
+			e := newPushEnv(t, &fakePC{t: t}, thread)
+			hookJob(t, e.a, job, thread, &end, false)
+			e.push.busy = func(asked int) bool {
+				if asked == 3 {
+					c.meanwhile(e.a)
+				}
+				return asked < 6
 			}
-			var rec jobRecord
-			readJSON(a.statePath(job, ".json"), &rec)
-			done := make(chan error)
-			go func() { done <- a.deliver(context.Background(), rec, end) }()
-			if c.hookTakes {
-				time.Sleep(5 * time.Millisecond)
-				a.Hook(nil, io.Discard)
-			}
-			if err := <-done; err != nil {
+			rec, err := e.a.readWatchRecord(job)
+			if err != nil {
 				t.Fatal(err)
 			}
-			if n := e.push.count(); n != c.sends {
-				t.Fatalf("sent %d, want %d", n, c.sends)
+			if err := e.a.deliver(context.Background(), rec, end); err != nil {
+				t.Fatal(err)
 			}
-			if !a.exists(job, ".notified") {
-				t.Fatal("not marked notified")
+			if n := e.push.count(); n != c.sends || e.a.notifiedBy(job) != c.by {
+				t.Fatalf("sent %d, told by %q; want %d, %q", n, e.a.notifiedBy(job), c.sends, c.by)
 			}
 		})
+	}
+}
+
+// Several ends held through one long turn go in one message when it ends.
+func TestEndsHeldThroughATurnGoInOneMessage(t *testing.T) {
+	e := newPushEnv(t, &fakePC{t: t}, "thread-1")
+	a := saveRun(t, e.a, runA, "go test ./internal/...")
+	endA := endRun(t, e.a, runA, 0)
+	e.push.busy = func(asked int) bool {
+		if asked == 3 { // B ends while A's is held
+			saveRun(t, e.a, runB, "go vet ./...")
+			endRun(t, e.a, runB, 1)
+		}
+		return asked < 5
+	}
+	if err := e.a.deliver(context.Background(), a, endA); err != nil {
+		t.Fatal(err)
+	}
+	if e.push.count() != 1 || !strings.Contains(e.push.sent[0].msg, runA) || !strings.Contains(e.push.sent[0].msg, runB) {
+		t.Fatalf("pushes %+v, want one telling both", e.push.sent)
+	}
+}
+
+// A T3 that can't say whether the thread is busy doesn't cost the end.
+func TestWatcherSendsWhenT3CantSay(t *testing.T) {
+	e := newPushEnv(t, &fakePC{t: t}, "thread-1")
+	a := saveRun(t, e.a, runA, "go test ./...")
+	end := endRun(t, e.a, runA, 0)
+	e.push.busy, e.push.mute = func(int) bool { return true }, errors.New("unknown command show")
+	if err := e.a.deliver(context.Background(), a, end); err != nil || e.push.count() != 1 {
+		t.Fatalf("deliver = %v, %d pushes", err, e.push.count())
+	}
+}
+
+func TestThreadBusyReadsT3sAnswer(t *testing.T) {
+	for _, c := range []struct {
+		show string
+		busy bool
+		err  bool
+	}{
+		{`{"thread":{"status":"running","activeRunId":"run:1"},"messages":[],"error":null}`, true, false},
+		{`{"thread":{"status":"completed","activeRunId":null},"messages":[]}`, false, false},
+		{`{"thread":{"status":"completed","activeRunId":null,"pendingQuestionRequestIds":["request:1"]},"messages":[]}`, true, false},
+		{`{"thread":null,"error":"no such thread"}`, false, true},
+		{`not json`, false, true},
+	} {
+		if busy, err := parseBusy([]byte(c.show)); busy != c.busy || (err != nil) != c.err {
+			t.Errorf("%s: %t, %v", c.show, busy, err)
+		}
+	}
+}
+
+// A pushed message has no colour codes, and names its commit without the
+// snapshot's.
+func TestPushedMessageIsPlainAndShort(t *testing.T) {
+	dirty := true
+	src := &dash.SourceRevision{Commit: strings.Repeat("a", 40), SnapshotCommit: strings.Repeat("b", 40), Dirty: &dirty}
+	msg := endMessage(jobRecord{Job: runA}, jobEnd{Code: 1, Tail: "\x1b[31mFAIL\x1b[0m x\x1b[?25h", Source: src})
+	if !strings.Contains(msg, "\nFAIL x\n") || strings.Contains(msg, "\x1b") || strings.Contains(msg, "bbbb") ||
+		!strings.Contains(msg, "source aaaaaaaaaa with uncommitted edits") {
+		t.Fatalf("message:\n%q", msg)
+	}
+	src.Dirty = nil
+	msg = endMessage(jobRecord{Job: runA}, jobEnd{Code: 1, Tail: "API_TOKEN\x1b[0m=\x1b[33mhunter2hunter2", Source: src})
+	if strings.Contains(msg, "hunter2") || !strings.Contains(msg, "source aaaaaaaaaa, state unknown") {
+		t.Fatalf("message:\n%q", msg)
 	}
 }
 

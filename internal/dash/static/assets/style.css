@@ -238,6 +238,7 @@
   --bp-s2: #eb7342;
   --bp-s3: #22b07d;
   --bp-s4: #e09a12;
+  --bp-s5: #e0628f;
   --bp-s7: #9a90ee;
   --bp-pass: var(--success-foreground);
   --bp-fail: var(--destructive-foreground);
@@ -256,6 +257,7 @@
   --bp-s2: #c94c1a;
   --bp-s3: #10855b;
   --bp-s4: #a66c00;
+  --bp-s5: #c2416f;
   --bp-s7: #5542c8;
   --bp-pass: var(--success-foreground);
   --bp-fail: var(--destructive-foreground);
@@ -323,6 +325,7 @@ p {
 pre,
 code {
   font-family: var(--font-mono);
+  text-rendering: auto;
 }
 :focus {
   outline: none;
@@ -562,14 +565,6 @@ code {
 .dot-off {
   border: 1.5px solid var(--dot-off);
   background: transparent;
-}
-.dot-live {
-  animation: pulse 2s var(--ease) infinite;
-}
-@keyframes pulse {
-  50% {
-    opacity: 0.45;
-  }
 }
 
 /* Segmented control (components/ui/toggle-group.tsx, variant segmented). */

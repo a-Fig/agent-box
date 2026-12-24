@@ -11,6 +11,10 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
+
+	"github.com/a-Fig/agent-box/internal/dash"
+	"github.com/a-Fig/agent-box/internal/wake"
 )
 
 func TestFleetJobsListUniqueDestinationsWithPartialResults(t *testing.T) {
@@ -93,6 +97,50 @@ func TestFleetJobsListUniqueDestinationsWithPartialResults(t *testing.T) {
 	}
 }
 
+// box_job lists the newest 20 jobs and any older one that hasn't ended, and says how many it left
+// out; box jobs lists them all (#716).
+func TestBoxJobListsRecentAndUnfinishedJobs(t *testing.T) {
+	hostsTestPath(t)
+	a := newApp()
+	a.Remote, a.Project, a.StateDir = "default", "work", t.TempDir()
+	var out bytes.Buffer
+	a.Out, a.Err = &out, &out
+	var log strings.Builder
+	for i := range 30 {
+		state := "done 0"
+		switch i {
+		case 3:
+			state = "running -"
+		case 4:
+			state = "died -"
+		}
+		fmt.Fprintf(&log, "repo.20261126-2240%02d-1234 %s 8\n", i, state)
+	}
+	a.R = lookupRunner(func(_ context.Context, cmd Cmd) (Result, error) {
+		if cmd.Args[2] == "list" {
+			return Result{Stdout: `[{"name":"repo","status":"Running"}]`}, nil
+		}
+		return Result{Stdout: log.String()}, nil
+	})
+	res := callTool(context.Background(), a, json.RawMessage(`{"name":"box_job"}`), nil)
+	structured, _ := res["structuredContent"].(map[string]any)
+	jobs, _ := structured["jobs"].([]JobInfo)
+	if len(jobs) != 21 || jobs[0].Job != "repo.20261126-224029-1234" || jobs[20].Job != "repo.20261126-224003-1234" {
+		t.Errorf("listed %d: %+v", len(jobs), jobs)
+	}
+	text := fmt.Sprint(res["content"])
+	if !strings.Contains(text, "30 job(s), 1 running") || !strings.Contains(text, "left out 9 older finished jobs") || !strings.Contains(fmt.Sprint(structured["warnings"]), "left out 9") {
+		t.Errorf("said %s, warnings %v", text, structured["warnings"])
+	}
+	if c := run(context.Background(), a, []string{"jobs"}, nil); c != 0 || strings.Count(out.String(), "repo.") != 30 {
+		t.Errorf("box jobs = %d, %s", c, &out)
+	}
+	// boxd's own state for a queued job that went away.
+	if got := recentJobs(append(make([]JobInfo, 20), JobInfo{State: dash.JobLost})); len(got) != 20 {
+		t.Errorf("an old lost job is listed: %+v", got)
+	}
+}
+
 func TestFleetJobsPreserveDefaultListings(t *testing.T) {
 	for _, filter := range []bool{false, true} {
 		name := "missing registry"
@@ -156,5 +204,67 @@ func TestFleetJobsReportUnavailableAndConflictingHosts(t *testing.T) {
 	jobs, err := a.listJobs(context.Background(), "")
 	if len(jobs) != 0 || err == nil || !strings.Contains(err.Error(), "conflicting dashboard URLs") || !strings.Contains(err.Error(), "East (east/agents): host offline") {
 		t.Fatalf("listing with no reachable destination = %v, %v", jobs, err)
+	}
+}
+
+// An asleep host is asked nothing but its waker's state, and the listing says it was left out.
+func TestFleetJobsSkipAnAsleepHost(t *testing.T) {
+	a, incus := wakeTestApp(t, wake.State{Runtime: wake.Off, Since: wakeTestNow}, nil)
+	writeLookupTestHosts(t, fleetHost{Name: "pc", Remote: "pc", Project: "work"}, overflowLaptop())
+	a.Remote, a.Project = "pc", "work"
+	var errs bytes.Buffer
+	a.Err = &errs
+	onLaptop := a.R
+	a.R = lookupRunner(func(ctx context.Context, cmd Cmd) (Result, error) {
+		switch {
+		case !strings.HasPrefix(cmd.Args[3], "pc:"):
+			return onLaptop.Run(ctx, cmd)
+		case cmd.Args[2] == "list":
+			return Result{Stdout: `[{"name":"repo","status":"Running"}]`}, nil
+		default:
+			return Result{Stdout: testBareJobID + " running - 8\n"}, nil
+		}
+	})
+	jobs, err := a.listJobs(context.Background(), "")
+	if err != nil || len(jobs) != 1 || jobs[0].Host != "pc" || *incus != 0 {
+		t.Fatalf("jobs = %+v, %v after %d Incus calls to the asleep host", jobs, err, *incus)
+	}
+	if want := "box: listing jobs on laptop (laptop/agents): asleep (runtime off)"; !strings.Contains(errs.String(), want) {
+		t.Fatalf("stderr = %q, want %q", errs.String(), want)
+	}
+}
+
+// Every box's read is under way before any returns, and a box that fails costs only its own jobs.
+func TestJobsReadBoxesTogether(t *testing.T) {
+	a := newApp()
+	a.Remote, a.Project = "pc", "work"
+	var errs bytes.Buffer
+	a.Err = &errs
+	var started sync.WaitGroup
+	started.Add(3)
+	a.R = lookupRunner(func(ctx context.Context, cmd Cmd) (Result, error) {
+		if cmd.Args[2] == "list" {
+			return Result{Stdout: `[{"name":"one","status":"Running"},{"name":"two","status":"Running"},{"name":"off","status":"Stopped"},{"name":"bad","status":"Running"}]`}, nil
+		}
+		started.Done()
+		all := make(chan struct{})
+		go func() { started.Wait(); close(all) }()
+		select {
+		case <-all:
+		case <-time.After(5 * time.Second):
+			return Result{}, fmt.Errorf("read alone")
+		}
+		_, name, _ := strings.Cut(cmd.Args[3], ":")
+		if name == "bad" {
+			return Result{}, fmt.Errorf("no shell")
+		}
+		return Result{Stdout: name + ".20261126-224000-1234 running - 8\n"}, nil
+	})
+	jobs, err := a.Jobs(context.Background(), "")
+	if err != nil || len(jobs) != 2 || jobs[0].Box != "one" || jobs[1].Box != "two" {
+		t.Fatalf("jobs = %+v, %v", jobs, err)
+	}
+	if want := "box: off is Stopped; its jobs aren't listed\nbox: listing jobs in bad: no shell\n"; errs.String() != want {
+		t.Fatalf("stderr = %q, want %q", errs.String(), want)
 	}
 }

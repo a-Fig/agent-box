@@ -11,7 +11,7 @@
 # checkout. The URLs are pinned to the commit, so later pushes never change a picture.
 set -eu
 
-BRANCH=pr-media
+BRANCH="pr-media"
 REMOTE=origin
 MAX_TRIES=5
 

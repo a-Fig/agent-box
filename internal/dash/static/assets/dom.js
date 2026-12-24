@@ -62,12 +62,17 @@ const shapes = {
   front: [["path", { d: "M5 3h14" }], ["path", { d: "m18 13-6-6-6 6" }], ["path", { d: "M12 7v14" }]],
 };
 
+// Each redraw makes every icon again, so each is built once and copied after.
+const icons = new Map();
 function icon(name, cls = "") {
-  return s(
-    "svg",
-    { viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", "stroke-width": 1.75, "stroke-linecap": "round", "stroke-linejoin": "round", "aria-hidden": "true", class: ("icon " + cls).trim() },
-    shapes[name].map(([t, a]) => s(t, a)),
-  );
+  let svg = icons.get(name);
+  if (!svg) {
+    svg = s("svg", { viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", "stroke-width": 1.75, "stroke-linecap": "round", "stroke-linejoin": "round", "aria-hidden": "true" }, shapes[name].map(([t, a]) => s(t, a)));
+    icons.set(name, svg);
+  }
+  const el = svg.cloneNode(true);
+  el.setAttribute("class", ("icon " + cls).trim());
+  return el;
 }
 
 // Time. The server's clock is the one that counts: clock.skew is its now minus ours, set from
@@ -129,15 +134,20 @@ function tickTimes(root) {
   }
 }
 
+// Made once: toLocaleString makes a formatter per call, which was a quarter of a redraw.
+const stampFmt = new Intl.DateTimeFormat(undefined, { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+const timeFmt = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
+
 function stamp(t) {
-  return new Date(t).toLocaleString(undefined, { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+  const d = new Date(t);
+  return isNaN(d) ? "Invalid Date" : stampFmt.format(d); // format throws on one
 }
 
 // A time of day, "16:02", for a time today; the stamp for one before.
 function hhmm(t) {
   const d = new Date(t);
   if (d.toDateString() !== new Date(clock.now()).toDateString()) return stamp(t);
-  return d.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+  return timeFmt.format(d);
 }
 
 function bytes(n) {

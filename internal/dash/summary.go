@@ -119,9 +119,10 @@ func runTimes(ds []float64) RunTimes {
 }
 
 // finished is the jobs that passed or failed and started from start to upto.
-func finished(jobs []Job, start, upto time.Time) []Job {
-	var out []Job
-	for _, j := range jobs {
+func finished(jobs []Job, start, upto time.Time) []*Job {
+	var out []*Job
+	for i := range jobs {
+		j := &jobs[i]
 		r := j.Result()
 		if (r == ResultPass || r == ResultFail) && j.EndedAt != nil && !j.EndedAt.Before(j.StartedAt) &&
 			!j.StartedAt.Before(start) && !j.StartedAt.After(upto) {
@@ -207,8 +208,7 @@ func SizeUseOf(jobs []Job, sizes []SizeSpec, start, upto time.Time) []SizeUse {
 			if smaller == nil {
 				continue
 			}
-			// The smaller size's share of this one's CPUs is the same in Shared and Full.
-			if sz.FullCPUs > 0 && g.CPUMaxPct < 90*float64(smaller.FullCPUs)/float64(sz.FullCPUs) {
+			if sz.CPUs > 0 && g.CPUMaxPct < 90*float64(smaller.CPUs)/float64(sz.CPUs) {
 				u.CPUFits++
 			}
 			if g.MemSwapMax != nil {

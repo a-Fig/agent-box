@@ -2,7 +2,7 @@
 
 Exposes the HTTP+JSON endpoints defined in docs/runner-protocol.md via a
 Modal ASGI web endpoint (`requires_proxy_auth=True`) backed by:
-  - 1x Modal Functions per size (`small`, `medium`, `large`, `gpu`) with preemption retries
+  - 1x Modal Functions per size (`mini`, `small`, `medium`, `large`, `gpu`) with preemption retries
   - 3x Modal Sandboxes (opt-in `mode: "sandbox"`, isolated without `/jobs` volume mount)
   - `modal.Volume("agent-box-jobs")` for git bundles, streaming job logs, and monthly cost ledgers
   - `modal.Dict("agent-box-state")` for live job metadata, config, pause flag, and cancel tombstones
@@ -55,9 +55,12 @@ jobs_volume = modal.Volume.from_name(JOBS_VOLUME_NAME, create_if_missing=True)
 state_dict = modal.Dict.from_name(STATE_DICT_NAME, create_if_missing=True)
 _ADMISSION_LOCK = asyncio.Lock()
 # Serializes Volume reloads and commits within one container: the web container's billing thread
-# commits while request handlers reload (#362).
+# commits while request handlers reload (#362). Handlers hold it while they read the Volume too: a
+# reload fails while any file on it is open.
 _VOLUME_LOCK = threading.Lock()
 VOLUME_LOCK_WAIT_SEC = 10.0
+# The web container's own ID in the cost ledger (_bill_web_container).
+_WEB_COST_ID = core.runner_cost_id("web", os.environ.get("MODAL_TASK_ID") or uuid.uuid4().hex)
 
 # Executed via `sb.exec("python3", "-c", ...)` to read raw binary log bytes across Modal's text stdout.
 _SANDBOX_LOG_READ_SCRIPT = (
@@ -86,6 +89,15 @@ base_image = (
         "tar",
         "gzip",
     )
+    # Chromium's runtime libraries, mirroring provision/agent-base.yaml (browser_pkgs). Function jobs
+    # aren't root, so they can't add these with `playwright install --with-deps`. Debian 12
+    # has no t64 packages, so these names drop that suffix.
+    .run_commands(
+        "apt-get update -qq && apt-get install -y -qq --no-install-recommends "
+        "libatk1.0-0 libatk-bridge2.0-0 libcups2 libdrm2 libxkbcommon0 libxcomposite1 libxdamage1 "
+        "libxfixes3 libxrandr2 libgbm1 libpango-1.0-0 libcairo2 libasound2 libnss3 libnspr4 "
+        "libxshmfence1 libgtk-3-0 fonts-liberation"
+    )
     # Go toolchain matching go.mod (mirroring provision/agent-base.yaml's GO_VERSION install).
     .run_commands(
         f'arch=$(dpkg --print-architecture) && '
@@ -97,6 +109,8 @@ base_image = (
         "curl -LsSf https://astral.sh/uv/install.sh | env UV_INSTALL_DIR=/usr/local/bin UV_NO_MODIFY_PATH=1 sh",
         # Unprivileged user for Function mode so untrusted jobs cannot tamper with /jobs.
         "id -u agent >/dev/null 2>&1 || useradd -m -s /bin/bash agent",
+        # Jobs run in a login shell, where /etc/profile replaces the PATH below (#630).
+        "ln -s /usr/local/go/bin/go /usr/local/go/bin/gofmt /usr/local/bin/",
     )
     .pip_install("fastapi[standard]", "python-multipart")
     .env(
@@ -123,10 +137,7 @@ def _bundle_path(job_id: str) -> Path:
 
 
 def _read_tail_and_size(log_file: Path) -> tuple[int, str]:
-    if not log_file.exists():
-        return 0, ""
-    data = log_file.read_bytes()
-    return len(data), core.compute_tail(data)
+    return core.read_log_tail(log_file)
 
 
 def _record_monthly_cost_best_effort(job_id: str, job: dict[str, Any]) -> None:
@@ -178,6 +189,15 @@ def _prepare_command(cmd: list[str]) -> list[str]:
     return list(cmd)
 
 
+def _read_report(run: Any) -> str:
+    """What the job's reportCmd printed, through run(), or "" when it can't be had: only the digest is lost."""
+    try:
+        return run()[: core.MAX_REPORT_BYTES].decode("utf-8", errors="replace")
+    except Exception as exc:
+        print(f"[box] warning: reportCmd failed: {exc}", file=sys.stderr)
+        return ""
+
+
 def _mark_job_lost(job_id: str, message: str, *, log_file: Path | None = None) -> None:
     """Persist `lost` status first so a Volume read/write failure can never strand an active job."""
     if state_dict.get(core.cancelled_entry_key(job_id)):
@@ -211,8 +231,11 @@ def _restrict_jobs_mount() -> None:
     core.restrict_jobs_mount(JOBS_MOUNT)
 
 
-def _execute_in_workspace(job_id: str, rec: dict[str, Any]) -> int:
-    """Copy bundle to an isolated temp dir, drop privileges, and stream output to job.log."""
+def _execute_in_workspace(job_id: str, rec: dict[str, Any]) -> tuple[int, str]:
+    """Copy bundle to an isolated temp dir, drop privileges, and stream output to job.log.
+
+    Returns the exit code and what the job's reportCmd printed.
+    """
     log_file = _log_path(job_id)
     log_file.parent.mkdir(parents=True, exist_ok=True)
     volume_bundle = _bundle_path(job_id)
@@ -262,7 +285,7 @@ def _execute_in_workspace(job_id: str, rec: dict[str, Any]) -> int:
             with log_file.open("ab") as fh:
                 fh.write(f"[box] failed to unpack bundle: {unpack.stdout}\n".encode("utf-8", errors="replace"))
             jobs_volume.commit()
-            return unpack.returncode or 1
+            return unpack.returncode or 1, ""
 
         proc = subprocess.Popen(
             _prepare_command(rec["cmd"]),
@@ -342,10 +365,20 @@ def _execute_in_workspace(job_id: str, rec: dict[str, Any]) -> int:
         jobs_volume.commit()
 
         if cancelled:
-            return 137
-        if timed_out:
-            return 124
-        return int(proc.returncode or 0)
+            return 137, ""
+        report = ""
+        if rec.get("reportCmd"):
+            report = _read_report(
+                lambda: subprocess.run(
+                    core.report_args(rec["reportCmd"]),
+                    cwd=str(workdir),
+                    env=clean_env,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.DEVNULL,
+                    **popen_kwargs,
+                ).stdout
+            )
+        return (124 if timed_out else int(proc.returncode or 0)), report
 
 
 def _run_function_job(job_id: str) -> None:
@@ -380,7 +413,7 @@ def _run_function_job(job_id: str) -> None:
             completed = True
             return
 
-        exit_code = _execute_in_workspace(job_id, rec)
+        exit_code, report = _execute_in_workspace(job_id, rec)
         log_bytes, tail = _read_tail_and_size(log_file)
 
         if _is_cancelled(job_id):
@@ -393,6 +426,7 @@ def _run_function_job(job_id: str) -> None:
         if latest.get("size") == "gpu":
             latest["gpuType"] = DEPLOYED_GPU_TYPE
 
+        latest["report"] = report
         final_state = "cancelled" if exit_code == 137 and _is_cancelled(job_id) else "done"
         core.transition_job(
             latest,
@@ -419,6 +453,18 @@ def _run_function_job(job_id: str) -> None:
     finally:
         if not completed:
             _mark_job_lost(job_id, "worker exited unexpectedly", log_file=log_file)
+
+
+@app.function(
+    image=base_image,
+    cpu=core.pinned(core.SIZES["mini"].cpu_cores),
+    memory=core.job_memory("mini"),
+    timeout=MAX_FUNCTION_TIMEOUT_SEC,
+    volumes={JOBS_MOUNT: jobs_volume},
+    retries=modal.Retries(max_retries=2),
+)
+def run_mini(job_id: str) -> None:
+    _run_function_job(job_id)
 
 
 @app.function(
@@ -471,6 +517,7 @@ def run_gpu(job_id: str) -> None:
 
 
 FUNCTION_BY_SIZE = {
+    "mini": run_mini,
     "small": run_small,
     "medium": run_medium,
     "large": run_large,
@@ -622,11 +669,17 @@ def run_sandbox_job(job_id: str) -> None:
             remote_offset = _drain_sandbox_log(sb, remote_log, log_file, remote_offset)
         jobs_volume.commit()
 
+        report = ""
+        if rec.get("reportCmd") and not cancelled:
+            report = _read_report(
+                lambda: sb.exec(*core.report_args(rec["reportCmd"]), workdir=workdir, text=False).stdout.read()
+            )
         log_bytes, tail = _read_tail_and_size(log_file)
         effective_keep = 0
         if not _is_cancelled(job_id):
             latest = state_dict.get(key)
             if isinstance(latest, dict) and latest.get("state") not in core.TERMINAL_STATES:
+                latest["report"] = report
                 final_state = "cancelled" if cancelled else "done"
                 effective_keep = 0 if (cancelled or timed_out) else keep_sec
                 core.transition_job(
@@ -726,19 +779,23 @@ def _cancel_backing_execution(job_id: str, rec: dict[str, Any]) -> None:
 class ModalBackend:
     """Modal-backed storage and job execution adapter for app_factory."""
 
-    def load_state(self) -> dict[str, Any]:
+    def load_state(self, newest: int = 0) -> dict[str, Any]:
+        """The config, this month's spend, and the jobs that haven't ended, with the `newest` jobs too."""
         try:
             if not _VOLUME_LOCK.acquire(timeout=VOLUME_LOCK_WAIT_SEC):
                 raise TimeoutError("the Volume is busy with a commit")
             try:
                 jobs_volume.reload()
+                volume = core.read_volume_state(JOBS_MOUNT, COSTS_DIR)
             finally:
                 _VOLUME_LOCK.release()
-            costs_root: str | None = COSTS_DIR
         except Exception as exc:
+            # The Volume looks empty during a reload, which would hide the jobs and the spend from
+            # the caps and stop. The Dict has every running job, and the spend of the jobs whose
+            # entries haven't expired; walking all of it is slow.
             print(f"[box] warning: Volume reload failed during load_state: {exc}", file=sys.stderr)
-            costs_root = COSTS_DIR if os.path.isdir(COSTS_DIR) else None
-        return core.snapshot_dict_state(state_dict, costs_root=costs_root)
+            return core.snapshot_dict_state(state_dict, costs_root=COSTS_DIR)
+        return core.read_state(state_dict, volume, newest=newest, cost_ids=[_WEB_COST_ID])
 
     def get_job(self, job_id: str) -> dict[str, Any] | None:
         rec = state_dict.get(core.job_entry_key(job_id))
@@ -762,10 +819,10 @@ class ModalBackend:
     def write_bundle_and_spawn(self, norm: dict[str, Any], bundle_bytes: bytes) -> None:
         job_id = norm["id"]
         bundle_file = _bundle_path(job_id)
-        bundle_file.parent.mkdir(parents=True, exist_ok=True)
         if not _VOLUME_LOCK.acquire(timeout=VOLUME_LOCK_WAIT_SEC):
             raise TimeoutError("the Volume is busy; try again")
         try:
+            bundle_file.parent.mkdir(parents=True, exist_ok=True)
             bundle_file.write_bytes(bundle_bytes)
             jobs_volume.commit()
         finally:
@@ -783,15 +840,17 @@ class ModalBackend:
             _mark_job_lost(job_id, f"spawn failed: {exc}")
             raise
 
-    def read_log(self, job_id: str) -> bytes:
+    def read_log(self, job_id: str, offset: int, limit: int) -> tuple[bytes, int]:
+        """At most `limit` bytes of the job's log from `offset`, and the log's size."""
         # A commit that hangs mustn't wedge the endpoint: past the wait, read what is here.
-        if _VOLUME_LOCK.acquire(timeout=VOLUME_LOCK_WAIT_SEC):
-            try:
+        locked = _VOLUME_LOCK.acquire(timeout=VOLUME_LOCK_WAIT_SEC)
+        try:
+            if locked:
                 jobs_volume.reload()
-            finally:
+            return core.read_log_slice(_log_path(job_id), offset, limit)
+        finally:
+            if locked:
                 _VOLUME_LOCK.release()
-        log_file = _log_path(job_id)
-        return log_file.read_bytes() if log_file.exists() else b""
 
     def cancel_job(self, job_id: str, rec: dict[str, Any]) -> None:
         # Write tombstone + cancelled state and terminate backing compute BEFORE best-effort Volume spend.
@@ -838,7 +897,7 @@ def app_factory(backend: Any = None, admission_lock: asyncio.Lock | None = None)
 
     @api.get("/v1/probe")
     async def probe() -> JSONResponse:
-        state = svc.load_state()
+        state = await asyncio.to_thread(svc.load_state)
         return JSONResponse(status_code=200, content=core.build_probe_response(state))
 
     @api.post("/v1/jobs")
@@ -867,12 +926,11 @@ def app_factory(backend: Any = None, admission_lock: asyncio.Lock | None = None)
             return _err(400, "invalid", "Part 'bundle' must not be empty.")
 
         async with lock:
-            state = svc.load_state()
-            existing = core.find_existing_job(
-                {core.job_entry_key(k): v for k, v in state["jobs"].items()}, spec_obj
-            )
+            state = await asyncio.to_thread(svc.load_state)
+            job_id = spec_obj.get("id") if isinstance(spec_obj, dict) else None
+            existing = await asyncio.to_thread(svc.get_job, job_id) if core.valid_job_id(job_id) else None
             if existing is not None:
-                return JSONResponse(status_code=200, content=core.build_job_response(dict(existing), state))
+                return JSONResponse(status_code=200, content=core.build_job_response(existing, state))
 
             ok, status, err_code, msg, norm = core.validate_spec(
                 spec_obj, state["config"], deployed_gpu_type=DEPLOYED_GPU_TYPE
@@ -885,6 +943,7 @@ def app_factory(backend: Any = None, admission_lock: asyncio.Lock | None = None)
                 return _err(status, err_code, msg)
 
             try:
+                # Not in a thread: a cancelled request would let go of the lock while it still ran.
                 svc.write_bundle_and_spawn(norm, bundle_bytes)
             except Exception as exc:
                 return _err(500, "spawn_failed", f"Failed to schedule job: {exc}")
@@ -904,7 +963,7 @@ def app_factory(backend: Any = None, admission_lock: asyncio.Lock | None = None)
         except ValueError as exc:
             return _err(400, "invalid", str(exc))
 
-        state = svc.load_state()
+        state = await asyncio.to_thread(svc.load_state, clamped)
         now = core.utc_now()
         ordered = sorted(
             state["jobs"].values(),
@@ -929,7 +988,7 @@ def app_factory(backend: Any = None, admission_lock: asyncio.Lock | None = None)
         except ValueError as exc:
             return _err(400, "invalid", str(exc))
 
-        rec = svc.get_job(job_id)
+        rec = await asyncio.to_thread(svc.get_job, job_id)
         if rec is None:
             return _err(404, "not_found", f"Unknown job {job_id!r}.")
 
@@ -938,7 +997,7 @@ def app_factory(backend: Any = None, admission_lock: asyncio.Lock | None = None)
             deadline = time.monotonic() + wait_sec
             while time.monotonic() < deadline:
                 await asyncio.sleep(0.5)
-                latest = svc.get_job(job_id)
+                latest = await asyncio.to_thread(svc.get_job, job_id)
                 if latest is None:
                     break
                 rec = latest
@@ -946,8 +1005,8 @@ def app_factory(backend: Any = None, admission_lock: asyncio.Lock | None = None)
                 if cur_state in core.TERMINAL_STATES or cur_state != initial_state:
                     break
 
-        state = svc.load_state()
-        return JSONResponse(status_code=200, content=core.build_job_response(rec, state))
+        state = await asyncio.to_thread(svc.load_state)
+        return JSONResponse(status_code=200, content=core.build_job_response(rec, state, with_report=True))
 
     @api.get("/v1/jobs/{job_id}/log")
     async def get_job_log(request: Request, job_id: str) -> JSONResponse:
@@ -963,29 +1022,31 @@ def app_factory(backend: Any = None, admission_lock: asyncio.Lock | None = None)
         except ValueError as exc:
             return _err(400, "invalid", str(exc))
 
-        rec = svc.get_job(job_id)
+        rec = await asyncio.to_thread(svc.get_job, job_id)
         if rec is None:
             return _err(404, "not_found", f"Unknown job {job_id!r}.")
 
-        data = svc.read_log(job_id)
+        data, total = await asyncio.to_thread(svc.read_log, job_id, offset, limit)
         chunk = core.build_log_chunk(
             data,
             offset=offset,
             limit=limit,
             paused=False,
             stopped=rec.get("state") in core.TERMINAL_STATES,
+            total_bytes=total,
         )
         return JSONResponse(status_code=200, content=chunk)
 
     @api.post("/v1/jobs/{job_id}/cancel")
     async def cancel_job(job_id: str) -> JSONResponse:
-        rec = svc.get_job(job_id)
-        if rec is None:
-            return _err(404, "not_found", f"Unknown job {job_id!r}.")
+        async with lock:  # so a job being submitted is found
+            rec = svc.get_job(job_id)
+            if rec is None:
+                return _err(404, "not_found", f"Unknown job {job_id!r}.")
 
-        if rec.get("state") in core.ACTIVE_STATES:
-            svc.cancel_job(job_id, rec)
-            return JSONResponse(status_code=200, content={"cancelled": True, "exit": 137})
+            if rec.get("state") in core.ACTIVE_STATES:
+                svc.cancel_job(job_id, rec)
+                return JSONResponse(status_code=200, content={"cancelled": True, "exit": 137})
 
         return JSONResponse(
             status_code=200,
@@ -1036,12 +1097,13 @@ def app_factory(backend: Any = None, admission_lock: asyncio.Lock | None = None)
 
     @api.post("/v1/stop")
     async def emergency_stop() -> JSONResponse:
-        state = svc.load_state()
         stopped = 0
-        for job_id, rec in state["jobs"].items():
-            if rec.get("state") in core.ACTIVE_STATES:
-                svc.cancel_job(job_id, rec)
-                stopped += 1
+        async with lock:  # so a job being submitted is stopped too
+            state = await asyncio.to_thread(svc.load_state)
+            for job_id, rec in state["jobs"].items():
+                if rec.get("state") in core.ACTIVE_STATES:
+                    svc.cancel_job(job_id, rec)
+                    stopped += 1
         return JSONResponse(status_code=200, content={"stopped": stopped})
 
     @api.put("/v1/config")
@@ -1087,7 +1149,7 @@ def _bill_web_container() -> None:
     its boot and ahead to cover the next write, to the Dict and the Volume ledger each tick, under an ID of its own that the
     budget sums with the jobs'.
     """
-    cost_id = core.runner_cost_id("web", os.environ.get("MODAL_TASK_ID") or uuid.uuid4().hex)
+    cost_id = _WEB_COST_ID
     started = core.utc_now()
     writing = threading.Lock()  # held while a Volume write is under way
 

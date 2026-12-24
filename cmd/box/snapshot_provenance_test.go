@@ -182,7 +182,7 @@ func TestQueuedBundleKeepsSourceWhenHeadAdvances(t *testing.T) {
 				t.Fatalf("retained queued end = %+v, present %t", end, ok)
 			}
 			requireSourceRevision(t, end.Source, head, true, synced)
-			if e.push.count() != 1 || !strings.Contains(e.push.sent[0].msg, sourceLine(meta.Source)) {
+			if e.push.count() != 1 || !strings.Contains(e.push.sent[0].msg, shortSource(meta.Source)) {
 				t.Fatalf("completion notice lost its saved source: %v", e.push.sent)
 			}
 			text, st = e.call(t, "box_job", map[string]any{"id": queuedJobName, "limit": 1})

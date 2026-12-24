@@ -55,43 +55,85 @@ func HostConfig(gpu bool) dash.Config {
 	for _, s := range mode.Sizes {
 		mem, _ := mode.ParseBytes(s.Memory)
 		disk, _ := mode.ParseBytes(s.Disk)
-		c.Sizes = append(c.Sizes, dash.SizeSpec{Name: s.Name, SharedCPUs: s.SharedCPUs, FullCPUs: s.FullCPUs, Memory: mem, Disk: disk, GPU: s.GPU})
+		c.Sizes = append(c.Sizes, dash.SizeSpec{Name: s.Name, CPUs: s.CPUs, Memory: mem, Disk: disk, GPU: s.GPU})
 	}
 	return c
 }
 
-// sizeOf is a waiting job's size.
+// sizeOf is a waiting job's size, with the GPU if it asked for it.
 func (it *queued) sizeOf() mode.Size {
-	if sz, ok := mode.LookupSize(it.Size); ok {
-		return sz
+	sz, ok := mode.LookupSize(it.Size)
+	if !ok {
+		sz, _ = mode.LookupSize(mode.DefaultSize)
 	}
-	sz, _ := mode.LookupSize(mode.DefaultSize)
+	sz.GPU = sz.GPU || it.GPU
 	return sz
 }
 
 // waitsFor says what a job waits for now, or "" when it can start. A job
 // that can start only once kept throwaways or idle repo boxes are deleted
-// gets them in it.evict, the fewest that make room in the order spareBoxes
-// lists them; the starter deletes them first.
+// gets them in it.evict, taken in the order spareBoxes lists them and without
+// any it doesn't need gone; the starter deletes them first.
 func (w *Watcher) waitsFor(it *queued, byName map[string]Instance) string {
 	it.evict = nil
-	why := w.roomFor(it, byName, w.machine.Room)
+	// Room is judged under the caps the enforcer is about to set, not the ones it has yet to
+	// lower: a box reaped or removed after a switch to Shared would otherwise be replaced under
+	// Full's cap before the tray's next tick (#597).
+	room := w.machine.Room
+	if w.machine.Enforcer != "" {
+		_, _, room = allot(w.capsAfter(w.lastProj.Config, w.lastProj, w.lastIns), w.lastProj, w.lastIns)
+	}
+	why := w.roomFor(it, byName, room)
 	if why != dash.RefusedFull && why != dash.RefusedGPUBusy {
 		return why
 	}
-	spare := w.spareBoxes(w.lastIns, w.Now().UTC())
-	for k := 1; k <= len(spare); k++ {
-		gone := spare[:k]
+	fits := func(gone []Instance) bool {
 		rest := slices.DeleteFunc(slices.Clone(w.lastIns), func(in Instance) bool {
 			return slices.ContainsFunc(gone, func(g Instance) bool { return g.Name == in.Name })
 		})
-		_, _, room := allot(w.lastProj.Config, withoutDisk(w.lastProj, gone), rest)
-		if w.roomFor(it, byName, room) == "" {
-			it.evict = slices.Clone(gone)
-			return ""
+		proj := withoutDisk(w.lastProj, gone)
+		_, _, room := allot(w.capsAfter(w.lastProj.Config, proj, rest), proj, rest)
+		return w.roomFor(it, byName, room) == ""
+	}
+	spare := w.spareBoxes(w.lastIns, w.Now().UTC())
+	for k := 1; k <= len(spare); k++ {
+		if !fits(spare[:k]) {
+			continue
 		}
+		// The last one made room. Of those before it, keep each the job can start without: one
+		// waiting only for the GPU needs no CPU box gone (#751).
+		it.evict = slices.Clone(spare[:k])
+		for i := k - 2; i >= 0; i-- {
+			if less := slices.Delete(slices.Clone(it.evict), i, i+1); fits(less) {
+				it.evict = less
+			}
+		}
+		return ""
 	}
 	return why
+}
+
+// capsAfter is cfg with the CPU and memory caps an enforcer (tray or headless) sets once only
+// the boxes in rest are left: the mode's budget, or what they hold if that is more, as box
+// status counts it. After a switch to Shared the caps stay at what Full's boxes hold, and
+// deleting idle ones to start a queued job under them would keep Shared as heavy as Full (#597).
+// A host with no enforcer keeps its caps as they are.
+func (w *Watcher) capsAfter(cfg map[string]string, proj Project, rest []Instance) map[string]string {
+	m := mode.Mode(w.machine.Mode)
+	cpu, okCPU := mode.CPUBudgets[m]
+	mem, okMem := mode.ParseBytes(mode.MemoryBudgets[m])
+	if w.machine.Enforcer == "" || !okCPU || !okMem {
+		return cfg
+	}
+	caps, held, _ := allot(cfg, proj, rest)
+	out := maps.Clone(cfg)
+	if caps.CPU > 0 {
+		out["limits.cpu"] = strconv.Itoa(min(caps.CPU, max(cpu, held.CPU)))
+	}
+	if caps.Memory > 0 {
+		out["limits.memory"] = strconv.FormatInt(min(caps.Memory, max(mem, held.Memory)), 10)
+	}
+	return out
 }
 
 // withoutDisk is proj with the disk of the gone boxes taken off its use, by
@@ -152,7 +194,7 @@ func keptThrowawayWindow(in Instance, now time.Time) bool {
 func (w *Watcher) claimThrowaway(ctx context.Context, box, repoKey, size, job string, startStopped bool) (bool, error) {
 	return w.reserveThrowaway(ctx, box, job, func(in Instance) bool {
 		return claimable(in, w.Now(), startStopped) && in.Config[jobrun.ThrowawayRepoKey] == repoKey &&
-			mode.SizeOf(in.Config).Name == size
+			mode.SizeOf(in.Config).Label() == size
 	})
 }
 
@@ -208,6 +250,7 @@ func (w *Watcher) evictPooled(ctx context.Context, box, uid string) (bool, error
 }
 
 func (w *Watcher) evictThrowaway(ctx context.Context, box, uid string, pooled bool) (bool, error) {
+	w.Logs.Wait(ctx, box) // an ended job's log is being kept: let it finish first (#258)
 	ctx, cancel := context.WithTimeout(ctx, controlTimeout)
 	defer cancel()
 	reserved, err := w.reserveThrowaway(ctx, box, "", func(in Instance) bool {
@@ -301,14 +344,16 @@ func (w *Watcher) poolExpiryConfig(ctx context.Context, in Instance, job string,
 // launch takes them. A repo box is a cache: deleting it costs the repo's next
 // run a fresh checkout and a cold build cache. Idle is what spareThrowaways
 // checks: running or stopped, no job running or being started there (boxBusy),
-// one ended in boxd's history on this very box (its UID: EndedHere), and an
-// expiry still the idle one set when its last job ended (idleTTL), not a
-// later job's 24h. Never a held one (mode.Held):
+// one ended in boxd's history on this very box (its UID: EndedHere) or a mark
+// that says it was stopped for idling (a cloud session's machine runs no jobs,
+// #675), and an expiry still the idle one set when its last job ended
+// (idleTTL), not a later job's 24h. Never a held one (mode.Held):
 // a person's extend, or box new --ttl. With w.mu held.
 func (w *Watcher) idleRepoBoxes(ins []Instance, now time.Time) []Instance {
 	var out []Instance
 	for _, in := range ins {
-		if in.Name != w.idleStopping && !w.boxBusy(in.Name, "") && idleRepo(in, now) && w.Hist != nil && w.Hist.EndedHere(in) {
+		if in.Name != w.idleStopping && !w.boxBusy(in.Name, "") && idleRepo(in, now) &&
+			(in.Status == "Stopped" && in.Config[jobrun.ThrowawayStopKey] == jobrun.ThrowawayStopped || w.Hist != nil && w.Hist.EndedHere(in)) {
 			out = append(out, in)
 		}
 	}
@@ -371,24 +416,43 @@ func (w *Watcher) roomFor(it *queued, byName map[string]Instance, room dash.Room
 		return dash.RefusedFull // a throwaway's name is taken; it waits for a fresh one
 	}
 	sz := it.sizeOf()
-	var fits int
-	switch sz.Name {
-	case "small":
-		fits = room.Small
-	case "medium":
-		fits = room.Medium
-	case "large":
-		fits = room.Large
-	case mode.GPUSize:
-		if room.GPU < 1 {
-			return dash.RefusedGPUBusy
+	switch {
+	case room.Fits(sz.Name, sz.GPU) > 0:
+		return ""
+	case sz.GPU && gpuBoxes(w.lastIns) >= mode.GPUBoxes:
+		return dash.RefusedGPUBusy // else the GPU can take one more, and a box this size has no room (#632)
+	}
+	return dash.RefusedFull
+}
+
+// holdsRoom says whether a job that waits because of why has waited long enough to get the next
+// room (dash.QueueHold, #631). Only one that room alone can start holds it. The rest would keep
+// boxes idle for nothing: a job in My PC, one waiting for the GPU while others have it, one Incus just
+// refused (noRoomBackoff), one with a box already, and one too big for the caps even once every box
+// that ends by itself is gone. A GPU job too big to fit beside another GPU box (two of the gpu size
+// in Shared) waits for that box, which can train for hours, and holds nothing (#745). With w.mu held.
+func (w *Watcher) holdsRoom(it *queued, why string, now time.Time, byName map[string]Instance) bool {
+	if _, exists := byName[it.Box]; exists || now.Sub(it.QueuedAt) < dash.QueueHold || now.Before(w.noRoom[it.Job]) {
+		return false
+	}
+	if why == "" {
+		return true
+	}
+	if why != dash.RefusedFull {
+		return false
+	}
+	var stay, gone []Instance
+	for _, in := range w.lastIns {
+		besideGPU := it.sizeOf().GPU && mode.IsGPU(in.Config) && in.Status != "Stopped"
+		if besideGPU || jobrun.IsService(in.Config) || mode.Held(in.Config, now).After(now) {
+			stay = append(stay, in)
+		} else {
+			gone = append(gone, in)
 		}
-		fits = 1
 	}
-	if fits < 1 {
-		return dash.RefusedFull
-	}
-	return ""
+	proj := withoutDisk(w.lastProj, gone)
+	_, _, room := allot(w.capsAfter(w.lastProj.Config, proj, stay), proj, stay)
+	return w.roomFor(it, byName, room) == ""
 }
 
 // noRoomBackoff is how long a job waits after Incus refused its launch for
@@ -413,6 +477,7 @@ func (w *Watcher) schedule(now time.Time, ins []Instance) {
 		running[j.Agent.Session]++
 	}
 	var pick *queued
+	held := false // a job nearer the front holds the room
 	pos := 0
 	for _, it := range w.Queue.list() {
 		run := w.Queue.scriptRun(it)
@@ -426,10 +491,15 @@ func (w *Watcher) schedule(now time.Time, ins []Instance) {
 		pos++
 		j := it.view
 		j.Position, j.Why = pos, w.waitsFor(it, byName)
+		if _, exists := byName[it.Box]; held && !exists && j.Why == "" {
+			j.Why = dash.RefusedFull // its room is the holder's
+		}
+		j.Holding = !held && w.holdsRoom(it, j.Why, now, byName)
+		held = held || j.Holding
 		if w.Queue.isStarting(it) {
 			j.Why = ""
 		}
-		if old, ok := w.qview[it.Job]; !ok || old.Position != j.Position || old.Why != j.Why {
+		if old, ok := w.qview[it.Job]; !ok || old.Position != j.Position || old.Why != j.Why || old.Holding != j.Holding {
 			w.qview[it.Job] = j
 			w.emit(dash.Event{Name: dash.EventJob, Data: j})
 		}
@@ -457,7 +527,8 @@ func (w *Watcher) schedule(now time.Time, ins []Instance) {
 	if reuse {
 		sz = mode.SizeOf(in.Config)
 	}
-	go w.startQueued(pick, reuse, sz, slices.Clone(pick.evict))
+	w.evicting = slices.Clone(pick.evict)
+	go w.startQueued(pick, reuse, sz, w.evicting)
 }
 
 // settleRun takes a job whose script may have run off the queue when this poll
@@ -633,9 +704,22 @@ func (w *Watcher) Enqueued(it *queued) dash.QueueReply {
 		}
 	}
 	j.Why = w.waitsFor(it, byName)
+	if _, exists := byName[it.Box]; !exists && j.Why == "" && w.roomHeld() {
+		j.Why = dash.RefusedFull
+	}
 	w.qview[it.Job] = j
 	w.emit(dash.Event{Name: dash.EventJob, Data: j})
 	return dash.QueueReply{Job: it.Job, Key: j.Key, Position: j.Position, Why: j.Why}
+}
+
+// roomHeld says whether a waiting job holds the room, as of the last poll. With w.mu held.
+func (w *Watcher) roomHeld() bool {
+	for _, j := range w.qview {
+		if j.Holding {
+			return true
+		}
+	}
+	return false
 }
 
 // CancelQueued drops a waiting job; false when it isn't waiting (or is
@@ -731,6 +815,9 @@ func (w *Watcher) stillIdle(ctx context.Context, in Instance) bool {
 			if in.Config[jobrun.ThrowawayKey] == "true" {
 				return keptThrowaway(current, w.Now())
 			}
+			if in.Config[jobrun.ThrowawayStopKey] == jobrun.ThrowawayStopped && current.Config[jobrun.ThrowawayStopKey] != jobrun.ThrowawayStopped {
+				return false // being started again
+			}
 			return idleRepo(current, w.Now())
 		}
 	}
@@ -754,11 +841,16 @@ func (w *Watcher) startQueued(it *queued, reuse bool, sz mode.Size, evict []Inst
 				err = errNotIdle
 			}
 		} else {
+			w.Logs.Wait(ctx, box) // as evictThrowaway does: its last job may have ended only now
 			err = jobrun.RetryETag(ctx, func() error {
 				if !w.stillIdle(ctx, in) {
 					return errNotIdle
 				}
-				_, err := w.Incus.CLI(ctx, "", "delete", box, "--force")
+				args := []string{"delete", box}
+				if in.Status != "Stopped" { // one started since then is in use, and Incus refuses
+					args = append(args, "--force")
+				}
+				_, err := w.Incus.CLI(ctx, "", args...)
 				return err
 			})
 		}
@@ -782,7 +874,7 @@ func (w *Watcher) startQueued(it *queued, reuse bool, sz mode.Size, evict []Inst
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	w.starting = ""
+	w.starting, w.evicting = "", nil
 	w.startDone = w.Now().UTC()
 	w.Queue.setStarting(it, false)
 	switch {
@@ -805,8 +897,12 @@ func (w *Watcher) startQueued(it *queued, reuse bool, sz mode.Size, evict []Inst
 		if !it.New && it.OriginKey != "" {
 			w.recentOrigin[it.Box] = it.OriginKey
 		}
-		w.started[it.Job] = j // GET /api/queue/{job} until a scan sees it
-		w.leaveQueue(it, j)   // the next scan announces it running
+		// GET /api/queue/{job} until a scan sees it. A scan that saw it before this start returned
+		// won't clear a later entry, which would keep its box busy for good (#600).
+		if _, ok := w.jobByID(it.Box, it.ID); !ok {
+			w.started[it.Job] = j
+		}
+		w.leaveQueue(it, j) // the next scan announces it running
 	}
 }
 
@@ -955,7 +1051,7 @@ func (w *Watcher) startJob(ctx context.Context, it *queued, reuse bool, sz mode.
 		return fmt.Errorf("record the start: %w", err)
 	}
 	dispatched = true
-	if _, err := w.Incus.CLI(ctx, "", "exec", box, "--", "bash", "-lc", jobrun.StartScript(workRoot, it.Job, it.Ref, it.Checkout, payload, it.User)); err != nil {
+	if _, err := w.Incus.CLI(ctx, "", "exec", box, "--", "bash", "-lc", jobrun.StartScript(workRoot, it.Job, it.Ref, it.Checkout, payload, jobrun.HistoryDir(it.HistoryKey), it.User, it.Keep)); err != nil {
 		// The job may have started and only the wait for its PID or the
 		// stream failed, as box run allows for: then it runs, and is ours.
 		check, cancel := context.WithTimeout(context.WithoutCancel(ctx), execTimeout)

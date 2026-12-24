@@ -21,10 +21,13 @@ import (
 
 	"github.com/a-Fig/agent-box/internal/dash"
 	"github.com/a-Fig/agent-box/internal/jobrun"
+	"github.com/a-Fig/agent-box/internal/mode"
 )
 
 // fakeIncus is a project whose boxes and job files a test sets.
 type fakeIncus struct {
+	report        string // what KeepReport's script prints
+	reportErr     error
 	busyOperation bool
 	busyFirst     int // the first n InstanceBusy calls also report busy
 	busyChecks    int // InstanceBusy calls
@@ -198,6 +201,9 @@ func (f *fakeIncus) Exec(_ context.Context, box, script string, args ...string) 
 	for _, a := range args {
 		skip[a] = true
 	}
+	if strings.HasPrefix(script, "# report") {
+		return []byte(f.report), f.reportErr
+	}
 	if strings.HasPrefix(script, "# files") {
 		if f.filesExec == nil {
 			return nil, &ExitError{Code: 3}
@@ -221,6 +227,10 @@ func (f *fakeIncus) Exec(_ context.Context, box, script string, args ...string) 
 		var b strings.Builder
 		b.WriteString(f.counters)
 		for _, j := range f.jobs[box] {
+			if skip[j.name] && j.state == "done" {
+				fmt.Fprintf(&b, "J %s done - 0 0 - -\n", j.name) // scanScript reads nothing of these
+				continue
+			}
 			meta, tail := "-", "-"
 			if !skip[j.name] {
 				if j.meta != "" {
@@ -357,6 +367,9 @@ func (f *fakeIncus) CLI(_ context.Context, stdin string, args ...string) ([]byte
 			}
 		}
 		in := inst(args[2], "Running", size, t0)
+		if slices.Contains(args, mode.GPUKey+"=true") {
+			in.Config[mode.GPUKey] = "true"
+		}
 		if origin != "" {
 			in.Config[jobrun.RepoOriginKey] = origin
 		}
@@ -474,8 +487,8 @@ func TestWatcherFollowsAJobFromStartToEnd(t *testing.T) {
 		t.Fatalf("box or machine: %+v %+v", st.Boxes[0], st.Machines[0])
 	}
 	m := st.Machines[0]
-	// 24 CPUs less the medium box's 4 Full CPUs: 2 large by CPU; memory 20GiB free: 2 large.
-	if m.Allocated.CPU != 4 || m.Room.Large != 2 || m.Room.Medium != 5 || m.Room.GPU != 1 {
+	// 24 CPUs less the medium box's 4: 2 large by CPU; memory 20GiB free: 2 large, or 2 that share the GPU.
+	if m.Allocated.CPU != 4 || m.Room.Large != 2 || m.Room.Medium != 5 || m.Room.GPU != 2 {
 		t.Fatalf("room: %+v %+v", m.Allocated, m.Room)
 	}
 	got := map[string]int{}
@@ -588,6 +601,42 @@ func TestJobsCarryTheirBoxUID(t *testing.T) {
 	if got := boxUID(in); got != "2026-11-24T18:00:00.123Z" {
 		t.Fatalf("UID without volatile.uuid: %q", got)
 	}
+}
+
+// The page asks for a running job's log every 2 seconds while polls change that job in place. The
+// race detector fails this if Job copies it without the lock.
+func TestJobReadDuringPolls(t *testing.T) {
+	c := &clock{t: t0.Add(2 * time.Minute)}
+	f := &fakeIncus{
+		ins:  []Instance{inst("widget", "Running", "medium", t0)},
+		cfg:  map[string]string{"user.agent-box.mode": "full"},
+		jobs: map[string][]fakeJob{"widget": {{name: "widget.20261124-180100-ab12", state: "running", log: "ok 0\n", meta: metaJSON}}},
+	}
+	w := newWatcher(t, t.TempDir(), f, c)
+	w.Poll(context.Background())
+	key := w.State().Jobs[0].Key
+	stop, stopped := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(stopped)
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				if j, ok := w.Job(key); !ok || !strings.HasPrefix(j.Tail, "ok ") {
+					t.Errorf("job = %+v, %v", j, ok)
+					return
+				}
+			}
+		}
+	}()
+	for i := range 50 {
+		f.set(func() { f.jobs["widget"][0].log = fmt.Sprintf("ok %d\n", i) })
+		c.add(3 * time.Second)
+		w.Poll(context.Background())
+	}
+	close(stop)
+	<-stopped
 }
 
 func TestWatcherPausesAndLosesJobs(t *testing.T) {

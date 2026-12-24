@@ -3,7 +3,9 @@ package main
 import (
 	"archive/tar"
 	"bytes"
+	"compress/gzip"
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -12,7 +14,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -24,6 +28,21 @@ import (
 	"github.com/a-Fig/agent-box/internal/dash"
 	"github.com/a-Fig/agent-box/internal/mode"
 )
+
+// What a passing go test leaves for a job's reportCmd to print, and its digest.
+var (
+	passReport = packReport("#box-digest go\n" + `{"Action":"pass","Package":"p","Test":"TestA"}` + "\n")
+	passDigest = "PASS: 1 tests passed (go test)\n"
+)
+
+// packReport packs a report as cloudReportCmd does.
+func packReport(s string) string {
+	var b bytes.Buffer
+	z := gzip.NewWriter(&b)
+	z.Write([]byte(s))
+	z.Close()
+	return base64.StdEncoding.EncodeToString(b.Bytes())
+}
 
 type fakeCloudJob struct {
 	spec       cloudJobSpec
@@ -60,6 +79,12 @@ type fakeRunnerV1 struct {
 	startErrMsg  string
 	startNetErr  error
 	jobDelay     time.Duration
+	jobState     string // the state a started job is left in, instead of its own
+	startLost    int    // answer this after starting the job, as a lost reply does
+	noHold       bool   // answer a read of a job at once, whatever its wait
+	noTail       bool   // leave a job's tail out, so its output comes only from the log
+	failJobGets  []int  // answer these to the next reads of a job, before any that works
+	failLogGets  []int  // the same for its log
 }
 
 func newFakeRunnerV1(t *testing.T) *fakeRunnerV1 {
@@ -282,10 +307,21 @@ func (f *fakeRunnerV1) serve(w http.ResponseWriter, r *http.Request) {
 			fj.job.Exit = &zero
 			fj.job.EndedAt = &ended
 		}
+		if f.noTail {
+			fj.job.Tail = ""
+		}
+		if f.jobState != "" {
+			fj.job.State = f.jobState
+		}
 		f.jobs[spec.ID] = fj
 		f.jobOrder = append([]string{spec.ID}, f.jobOrder...)
+		lost := f.startLost
 		f.mu.Unlock()
 
+		if lost != 0 {
+			w.WriteHeader(lost)
+			return
+		}
 		f.writeJSON(w, http.StatusCreated, map[string]string{"id": spec.ID, "state": "queued"})
 
 	case r.Method == http.MethodGet && r.URL.Path == "/v1/jobs":
@@ -363,8 +399,27 @@ func (f *fakeRunnerV1) serve(w http.ResponseWriter, r *http.Request) {
 	case strings.HasPrefix(r.URL.Path, "/v1/jobs/"):
 		rest := strings.TrimPrefix(r.URL.Path, "/v1/jobs/")
 		id, tail, hasTail := strings.Cut(rest, "/")
+		if r.Method == http.MethodGet {
+			fails := &f.failJobGets
+			if tail == "log" {
+				fails = &f.failLogGets
+			}
+			f.mu.Lock()
+			status := 0
+			if len(*fails) > 0 {
+				status, *fails = (*fails)[0], (*fails)[1:]
+			}
+			f.mu.Unlock()
+			if status != 0 {
+				w.WriteHeader(status)
+				return
+			}
+		}
 		if !hasTail && r.Method == http.MethodGet {
 			waitSec, _ := strconv.Atoi(r.URL.Query().Get("wait"))
+			if f.noHold {
+				waitSec = 0
+			}
 			deadline := time.Now().Add(time.Duration(min(waitSec, 25)) * time.Second)
 			for {
 				f.mu.Lock()
@@ -495,7 +550,7 @@ func readRunnerFixture(t *testing.T, name string) []byte {
 
 func TestRunnerV1GoldenFixturesDecode(t *testing.T) {
 	var probe cloudProbeResponse
-	if err := json.Unmarshal(readRunnerFixture(t, "probe.json"), &probe); err != nil || probe.Protocol != 1 || len(probe.Sizes) != 4 {
+	if err := json.Unmarshal(readRunnerFixture(t, "probe.json"), &probe); err != nil || probe.Protocol != 1 || len(probe.Sizes) != 5 {
 		t.Fatalf("probe.json decode = %+v, %v", probe, err)
 	}
 	var spec cloudJobSpec
@@ -673,6 +728,20 @@ func TestCloudProbeMappingAndPick(t *testing.T) {
 	}
 	if !sizeFits(cand.Sizes, "medium") || cand.Sizes[0].Fits != 4 {
 		t.Fatalf("sizes = %+v, want Fits=4", cand.Sizes)
+	}
+
+	// A run that may take longer than the runner allows goes elsewhere: with an owned host full, to
+	// its queue. One that sets no timeout still starts here.
+	busyPC := fleetCandidate{Host: fleetHost{Name: "pc", Remote: "pc", Project: "agents"}, Reachable: true, Mode: "full", BoxdAvailable: true}
+	cands := []fleetCandidate{busyPC, cand}
+	for timeout, want := range map[time.Duration]pickAction{0: pickStart, time.Hour: pickStart, 2 * time.Hour: pickQueue} {
+		pick := pickFleetHost(cands, pickRequest{Queue: true, Timeout: timeout})
+		if pick.Action != want || (want == pickQueue) != (pick.Host.Name == "pc") {
+			t.Errorf("timeout %s: pick = %+v, want %v", timeout, pick, want)
+		}
+	}
+	if pick := pickFleetHost([]fleetCandidate{cand}, pickRequest{Timeout: 2 * time.Hour}); pick.Action != pickRefuse || !strings.Contains(pick.Reason, "its longest run is 1h") {
+		t.Errorf("only the cloud host: pick = %+v", pick)
 	}
 
 	// Paused.
@@ -863,6 +932,7 @@ func TestCloudStartTurnAwayAndErrorSemantics(t *testing.T) {
 			netErr error
 		}{
 			{name: "500", status: http.StatusInternalServerError},
+			{name: "408", status: http.StatusRequestTimeout},
 			{name: "network", netErr: io.ErrUnexpectedEOF},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
@@ -884,10 +954,80 @@ func TestCloudStartTurnAwayAndErrorSemantics(t *testing.T) {
 					return backup.doHTTP(req)
 				})
 				r, err := a.Run(ctx, RunOpts{Dir: dir, Cmd: []string{"go", "test"}, Reason: "Unconfirmed submit test."})
-				if err == nil || !strings.Contains(err.Error(), "submission could not be confirmed; check box jobs") || backup.startHits != 0 || backup.probeHits != 0 {
+				if err == nil || !strings.Contains(err.Error(), "submission could not be confirmed; check box jobs") || backup.startHits != 0 || backup.probeHits != 0 || r.Job == "" {
 					t.Fatalf("Run = %+v, err=%v, backup probe=%d start=%d", r, err, backup.probeHits, backup.startHits)
 				}
 			})
+		}
+	})
+}
+
+// The runner, or the proxy in front of it, can fail a request about a job that runs on (#635).
+func TestCloudPassingFailuresDontEndTheRun(t *testing.T) {
+	newRun := func(t *testing.T) (*fakeRunnerV1, *App, *bytes.Buffer, string) {
+		srv := newFakeRunnerV1(t)
+		hosts := []fleetHost{{Name: "cloud", Kind: "modal", Endpoint: srv.endpoint(), TokenFile: srv.writeTokenFile(t, t.TempDir(), "modal.json"), Mode: "function"}}
+		a, out, _, dir := cloudDispatchTestApp(t, newFakeFleet(t), hosts, srv.doHTTP)
+		return srv, a, out, dir
+	}
+	for _, tc := range []struct {
+		name  string
+		setup func(*fakeRunnerV1)
+	}{
+		{"start answers 500", func(f *fakeRunnerV1) { f.startLost = 500 }},
+		{"start answers 408", func(f *fakeRunnerV1) { f.startLost = 408 }},
+		{"job reads fail", func(f *fakeRunnerV1) { f.failJobGets = []int{408, 500, 502} }},
+		{"a log read of a running job fails", func(f *fakeRunnerV1) {
+			f.jobDelay, f.noHold, f.noTail, f.failLogGets = 200*time.Millisecond, true, true, []int{408, 500}
+		}},
+		{"the last log read fails", func(f *fakeRunnerV1) { f.noTail, f.failLogGets = true, []int{408, 500} }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, a, out, dir := newRun(t)
+			tc.setup(srv)
+			r, err := a.Run(context.Background(), RunOpts{Dir: dir, Cmd: []string{"go", "test"}, Reason: "Passing failure test."})
+			if err != nil || r.State != stateDone || r.Code != 0 || strings.Count(out.String(), "cloud-ok:") != 1 || srv.startHits != 1 {
+				t.Fatalf("Run = %+v, err=%v, out=%q, starts=%d", r, err, out.String(), srv.startHits)
+			}
+		})
+	}
+
+	t.Run("a job the runner couldn't start is still an error", func(t *testing.T) {
+		srv, a, _, dir := newRun(t)
+		srv.startLost, srv.jobState = 500, "lost"
+		r, err := a.Run(context.Background(), RunOpts{Dir: dir, Cmd: []string{"go", "test"}, Reason: "Spawn failure test."})
+		if err == nil || !strings.Contains(err.Error(), "could not be confirmed") || r.Job == "" {
+			t.Fatalf("Run = %+v, err=%v", r, err)
+		}
+	})
+
+	t.Run("a job the runner lost says to run it again", func(t *testing.T) {
+		srv, a, _, dir := newRun(t)
+		srv.jobState = "lost"
+		r, err := a.Run(context.Background(), RunOpts{Dir: dir, Cmd: []string{"go", "test"}, Reason: "Lost job test."})
+		if err == nil || !strings.Contains(err.Error(), " lost job "+r.Job+": it ended without an exit code") {
+			t.Fatalf("Run = %+v, err=%v", r, err)
+		}
+	})
+
+	t.Run("box_run still failing at its wait returns running", func(t *testing.T) {
+		srv, a, _, dir := newRun(t)
+		srv.failJobGets = slices.Repeat([]int{408}, 100000)
+		r, err := a.Run(context.Background(), RunOpts{Dir: dir, Cmd: []string{"go", "test"}, Wait: 50 * time.Millisecond, Reason: "Wait test."})
+		if err != nil || r.State != stateDetached || r.Job == "" {
+			t.Fatalf("Run = %+v, err=%v", r, err)
+		}
+	})
+
+	t.Run("gives up in time and names the job", func(t *testing.T) {
+		old := cloudRetryFor
+		cloudRetryFor = 20 * time.Millisecond
+		t.Cleanup(func() { cloudRetryFor = old })
+		srv, a, _, dir := newRun(t)
+		srv.failJobGets = slices.Repeat([]int{500}, 100000)
+		r, err := a.Run(context.Background(), RunOpts{Dir: dir, Cmd: []string{"go", "test"}, Reason: "Give up test."})
+		if err == nil || r.Job == "" || !strings.Contains(err.Error(), "job "+r.Job+" may still be running") {
+			t.Fatalf("Run = %+v, err=%v", r, err)
 		}
 	})
 }
@@ -926,7 +1066,7 @@ func TestCloudInlineFollowAndLookupPaging(t *testing.T) {
 	sentSpec := srv.jobs[lookup.id.Bare].spec
 	sentBundle := srv.jobs[lookup.id.Bare].bundle
 	srv.mu.Unlock()
-	if sentSpec.ID != lookup.id.Bare || sentSpec.Repo != "lantern" || sentSpec.Ref == "" || len(sentSpec.Cmd) != 3 ||
+	if sentSpec.ID != lookup.id.Bare || sentSpec.Repo != "lantern" || sentSpec.Ref == "" || len(sentSpec.Cmd) != 1 || !strings.HasSuffix(sentSpec.Cmd[0], "'go' 'test' './...'") ||
 		sentSpec.Size != "medium" || sentSpec.Reason == "" || sentSpec.Source == nil || !sentSpec.Source.Valid() || len(sentBundle) == 0 {
 		t.Fatalf("sent spec = %+v, bundleLen=%d", sentSpec, len(sentBundle))
 	}
@@ -936,11 +1076,12 @@ func TestCloudInlineFollowAndLookupPaging(t *testing.T) {
 	fj := srv.jobs[lookup.id.Bare]
 	fj.log = []byte("line-1\xffline-2\n")
 	fj.job.LogBytes = int64(len(fj.log))
+	fj.job.Report = passReport
 	srv.mu.Unlock()
 
 	out.Reset()
 	res, err := lookup.job(context.Background(), 0)
-	if err != nil || res.State != stateDone || res.Code != 0 || res.Host != "cloud" || out.String() != "line-1\xffline-2\n" {
+	if err != nil || res.State != stateDone || res.Code != 0 || res.Digest != passDigest || res.Host != "cloud" || out.String() != "line-1\xffline-2\n" {
 		t.Fatalf("lookup.job = %+v, err=%v, out=%q", res, err, out.String())
 	}
 
@@ -973,6 +1114,51 @@ func TestCloudInlineFollowAndLookupPaging(t *testing.T) {
 	stopped, err := ch.stop(context.Background())
 	if err != nil || stopped != 0 {
 		t.Fatalf("stop = %d, %v", stopped, err)
+	}
+}
+
+// A report over the runner's cap arrives cut short, and still gives a digest of what came.
+func TestCloudDigestOfACutReport(t *testing.T) {
+	r := "#box-digest go\n" + `{"Action":"fail","Package":"p","Test":"TestA"}` + "\n"
+	for i := range 5000 {
+		r += fmt.Sprintf(`{"Action":"output","Package":"p","Test":"TestA","Output":"%x"}`+"\n", sha256.Sum256([]byte{byte(i), byte(i >> 8)}))
+	}
+	packed := packReport(r)
+	if got := cloudDigest(packed[:64<<10]); !strings.HasPrefix(got, "FAIL: 1 of 1 tests failed") {
+		t.Errorf("digest of a cut report = %q", got)
+	}
+	for _, s := range []string{"", "not base64!", packReport("")} {
+		if got := cloudDigest(s); got != "" {
+			t.Errorf("cloudDigest(%q) = %q, want none", s, got)
+		}
+	}
+}
+
+// The command and report command a cloud job is sent with, run as the Modal runner runs them, give
+// a failing go test its digest.
+func TestCloudCommandLeavesADigest(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the runner is Linux")
+	}
+	for _, x := range []string{"bash", "jq", "go"} {
+		if _, err := exec.LookPath(x); err != nil {
+			t.Skip(x + " not found")
+		}
+	}
+	dir := filepath.Join(t.TempDir(), "work", "lantern")
+	if err := os.CopyFS(dir, os.DirFS("../../internal/digest/testdata/gofail")); err != nil {
+		t.Fatal(err)
+	}
+	run := func(script string) string {
+		c := exec.Command("bash", "-c", script)
+		c.Dir = dir
+		out, _ := c.CombinedOutput() // the tests fail
+		return string(out)
+	}
+	log := run("set -o pipefail; " + cloudCommand([]string{"go test ./..."})[0])
+	got := cloudDigest(run(cloudReportCmd()))
+	if !strings.HasPrefix(got, "FAIL: ") || !strings.Contains(got, "TestAssert  fail_test.go:12:") {
+		t.Fatalf("digest %q, log:\n%s", got, log)
 	}
 }
 
@@ -1141,7 +1327,7 @@ func TestCloudCancelAndPull(t *testing.T) {
 	}
 
 	// Function-mode pull refuses cleanly without hitting Incus or runner.
-	if _, err := a.Pull(context.Background(), r.Job, "coverage", t.TempDir()); err == nil || !strings.Contains(err.Error(), "function-mode cloud jobs keep no files") {
+	if _, err := a.Pull(context.Background(), r.Job, "coverage", t.TempDir()); err == nil || !strings.Contains(err.Error(), "box hosts set fn-cloud --mode sandbox --keep 10m") {
 		t.Fatalf("function-mode Pull err = %v", err)
 	}
 
@@ -1258,6 +1444,12 @@ func TestCloudMCPBoxRunLongJobSpawnsWatcherAndDeliversCostNotice(t *testing.T) {
 		t.Fatalf("spawned = %v, want [%s]", spawned, jobID)
 	}
 
+	srv.mu.Lock()
+	for _, fj := range srv.jobs {
+		fj.job.Report = passReport
+	}
+	srv.mu.Unlock()
+
 	// Run Watch to completion; verify .ended has cloud Locator + Cost and notice includes cost line.
 	if err := a.Watch(context.Background(), jobID); err != nil {
 		t.Fatalf("Watch(%s) = %v", jobID, err)
@@ -1266,10 +1458,9 @@ func TestCloudMCPBoxRunLongJobSpawnsWatcherAndDeliversCostNotice(t *testing.T) {
 		t.Fatalf("pusher sent %d messages, want 1", pusher.count())
 	}
 	notice := pusher.sent[0].msg
-	wantCost := "cloud · ~$0.01 · $21.88 of $25.00 cap left"
 	if !strings.Contains(notice, "box: job "+jobID+" on cloud ended, exit 0") ||
-		!strings.Contains(notice, wantCost) ||
-		!strings.Contains(notice, "source ") ||
+		strings.Contains(notice, "cap left") || // box_job has the spend
+		!strings.Contains(notice, "source ") || !strings.Contains(notice, strings.TrimSpace(passDigest)) ||
 		strings.Contains(notice, "box_pull") {
 		t.Fatalf("completion notice = %q", notice)
 	}
@@ -1291,7 +1482,7 @@ func TestCloudMCPBoxRunLongJobSpawnsWatcherAndDeliversCostNotice(t *testing.T) {
 	}
 	var hookOut bytes.Buffer
 	a.Hook(strings.NewReader(`{"session_id":"s1"}`), &hookOut)
-	if !strings.Contains(hookOut.String(), wantCost) || !a.exists(jobID, ".notified") {
+	if !strings.Contains(hookOut.String(), jobID+" on cloud ended, exit 0") || !a.exists(jobID, ".notified") {
 		t.Fatalf("Hook output = %q, notified=%v", hookOut.String(), a.exists(jobID, ".notified"))
 	}
 
@@ -1324,8 +1515,34 @@ func TestCloudMCPBoxRunLongJobSpawnsWatcherAndDeliversCostNotice(t *testing.T) {
 	if jobRes["isError"] != false || jobData["state"] != stateDone || jobData["exitCode"] != 0.0 || jobData["cost"] == nil {
 		t.Fatalf("box_job follow-up = %+v", jobRes)
 	}
-	if text := jobRes["content"].([]map[string]any)[0]["text"].(string); !strings.Contains(text, wantCost) {
+	if text := jobRes["content"].([]map[string]any)[0]["text"].(string); !strings.Contains(text, "cloud · ~$0.01 · $21.88 of $25.00 cap left") {
 		t.Fatalf("box_job text missing cost line:\n%s", text)
+	}
+}
+
+// A runner gives the GPU at one size, so any GPU run asks for that one and never lands on a CPU box.
+func TestCloudStartAsksForTheGPUSize(t *testing.T) {
+	srv := newFakeRunnerV1(t)
+	host := fleetHost{Name: "cloud", Kind: "modal", Endpoint: srv.endpoint(), TokenFile: srv.writeTokenFile(t, t.TempDir(), "modal.json"), Mode: "function"}
+	a, _, _, dir := cloudDispatchTestApp(t, newFakeFleet(t), []fleetHost{host}, nil)
+	ch, err := a.newCloudHost(host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for size, want := range map[string]string{"small+gpu": "gpu", "gpu": "gpu", "small": "small"} {
+		ref := "20261127-150405-" + map[string]string{"small+gpu": "aaaa", "gpu": "bbbb", "small": "cccc"}[size]
+		snap, err := snapshot(context.Background(), execRunner{}, dir, ref)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer os.RemoveAll(filepath.Dir(snap.bundle))
+		prep := &fleetRun{repo: repo{Top: dir, Name: "lantern"}, ref: ref, snap: snap}
+		if _, _, err := ch.start(context.Background(), RunOpts{Cmd: []string{"echo"}, Reason: testReason}, pickTestSize(t, size), prep); err != nil {
+			t.Fatal(err)
+		}
+		if got := srv.jobs["lantern."+ref].spec.Size; got != want {
+			t.Errorf("a %s run asks the runner for %q, want %q", size, got, want)
+		}
 	}
 }
 
@@ -1394,11 +1611,15 @@ func TestCloudCostLineAndStructuredCost(t *testing.T) {
 		}
 	}
 
-	// Verify sandbox notice text includes sandbox box_pull guidance + cost line.
+	// A sandbox notice has the box_pull guidance, and the cost only once it nears the cap.
 	rec := jobRecord{Job: "h1~j", Host: &jobLocator{Name: "cloud", Kind: "modal", Mode: "sandbox"}}
 	end := jobEnd{Code: 0, Cost: &cloudCost{Host: "cloud", Kind: "modal", USD: 0.012, MonthUSD: 3.12, CapUSD: 25, WarnAt: 0.75}}
-	if msg := endMessage(rec, end); !strings.Contains(msg, "box_pull while the sandbox is kept") || !strings.Contains(msg, "cloud · ~$0.01 · $21.88 of $25.00 cap left") {
+	if msg := endMessage(rec, end); !strings.Contains(msg, "box_pull while the sandbox is kept") || strings.Contains(msg, "cap left") {
 		t.Fatalf("sandbox endMessage = %q", msg)
+	}
+	end.Cost.MonthUSD = 20.5
+	if msg := endMessage(rec, end); !strings.Contains(msg, "warning: cloud · ~$0.01 · $4.50 of $25.00 cap left") {
+		t.Fatalf("sandbox endMessage near the cap = %q", msg)
 	}
 
 	// Verify Incus MCP box_run omits structured cost while cloud MCP box_run includes it,

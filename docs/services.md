@@ -47,9 +47,10 @@ box rm search              # the only way to stop it for good
 
 ## What it costs, and what isn't built
 
-- **It counts against the project's caps like any box**: one of `limits.instances`, and its
-  size's memory (small, the default: 2 GiB) of the mode's budget, though `sharp-search` used
-  125 MiB (2026-12-06). There is no smaller size and no separate budget yet.
+- **Counts against project caps like any box.** It uses one slot of `limits.instances` and its
+  size's memory (default `small`: 2 GiB) from the mode's budget, even when the service uses much
+  less (`sharp-search` used 125 MiB on 2026-12-06). Pass `--size mini` (1 CPU, 1 GiB) for lighter
+  services; there is no separate budget for service boxes yet.
 - **It goes down in My PC.** Keeping a service up there would keep the WSL VM up too, which is
   the 1-2 GB the distro takes plus its cache, not just the service's memory, and it would hold
   off the WSL shutdown (#367). Not built until a service going down while the owner games is a
@@ -61,8 +62,8 @@ box rm search              # the only way to stop it for good
   (seen on the PC, 2026-12-06). The systemd unit calls it, which is one more reason the command
   is `docker run` in the foreground.
 - **Nothing updates the image.** `--pull=always` in the command pulls on each start.
-- The dashboard has no Services section yet: a service box is in the box list, where its expiry
-  reads "Nothing deletes this box on a timer".
+- **Dashboard visibility.** There is no dedicated Services section yet; service boxes appear in the
+  Boxes list with expiry shown as `no expiry` ("Nothing deletes this box on a timer").
 
 ## Tried on the PC, 2026-12-06
 

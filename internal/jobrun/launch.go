@@ -44,7 +44,8 @@ const OverflowKeep = 5 * time.Minute
 // PullGrace is how long after its job ends a kept throwaway is safe from a launch or a queued
 // job that needs its room. An agent pulls its artifacts as soon as the result arrives, and the
 // queue took boxes within the minute, before the pull or its retry (#309). An idle repo box can
-// be taken first; a job that needs this box's room waits this much longer at most.
+// be taken first; a job that needs this box's room waits this much longer at most. A box whose
+// job's files boxd has saved, or whose job was cancelled, has no grace (FilesSaved).
 const PullGrace = 3 * time.Minute
 
 // JustEnded says whether a kept throwaway's job ended less than PullGrace ago: its expiry, set
@@ -52,15 +53,26 @@ const PullGrace = 3 * time.Minute
 // 24 hours, a launch's 2) isn't a kept box's, so it doesn't count.
 func JustEnded(config map[string]string, now time.Time) bool {
 	exp, err := time.Parse(time.RFC3339, config[ExpiresKey])
-	return err == nil && exp.After(now.Add(EndedKeep-PullGrace)) && !exp.After(now.Add(EndedKeep+time.Minute))
+	return err == nil && !FilesSaved(config) && exp.After(now.Add(EndedKeep-PullGrace)) && !exp.After(now.Add(EndedKeep+time.Minute))
+}
+
+// FilesSaved says whether the box can go: boxd holds a copy of what its last job wrote
+// (SaveScript), or that job was cancelled, which saves nothing. The next job's setup makes an
+// earlier job's mark stale.
+func FilesSaved(config map[string]string) bool {
+	job, _ := SetupOwner(config)
+	return job != "" && config[SavedKey] == job
 }
 
 // Instance keys a box is launched with (cmd/box reads them too).
 const (
-	ExpiresKey        = "user.expires"
-	ProtectedExpiry   = mode.ProtectedExpiry
-	SetupKey          = "user.box.setup"
-	SetupTTL          = 10 * time.Minute
+	ExpiresKey      = "user.expires"
+	ProtectedExpiry = mode.ProtectedExpiry
+	SetupKey        = "user.box.setup"
+	SetupTTL        = 10 * time.Minute
+	// SavedKey names the job whose files boxd has copied off the box, or that was cancelled and
+	// left none to copy (FilesSaved).
+	SavedKey          = "user.box.saved"
 	ThrowawayKey      = "user.box.throwaway"
 	ThrowawayRepoKey  = "user.box.repo-key"
 	ThrowawayOwnerKey = "user.box.pool-job"
@@ -146,8 +158,9 @@ func IdleStopReserved(cfg map[string]string) bool {
 
 // LaunchFlags are the -c and -d flags of `incus launch` for a box of size sz
 // that expires at expires, with extra flags after the size's. The size's memory and root disk are set here,
-// once; the tray sets limits.cpu from the size and the mode, so the Shared
-// values are only a start (each write the tray makes can race another writer's ETag). A GPU box also gets devices, as JSON (which is
+// once, with the size's CPUs, which the tray only puts back if they change; the
+// priority is Shared's, which the tray raises in Full (each write it makes can
+// race another writer's ETag). A GPU box also gets devices, as JSON (which is
 // YAML) for launch's stdin: -d only overrides devices a profile already has.
 func LaunchFlags(sz mode.Size, expires time.Time, throwaway bool, extra ...string) (flags []string, devices string) {
 	expiry := expires.UTC().Format(time.RFC3339)
@@ -159,7 +172,7 @@ func LaunchFlags(sz mode.Size, expires time.Time, throwaway bool, extra ...strin
 	}
 	flags = []string{"-c", ExpiresKey + "=" + expiry,
 		"-c", mode.SizeKey + "=" + sz.Name,
-		"-c", "limits.cpu=" + strconv.Itoa(sz.SharedCPUs),
+		"-c", "limits.cpu=" + strconv.Itoa(sz.CPUs),
 		"-c", "limits.cpu.priority=0", // Shared's, so the tray has nothing to write then
 		"-c", "limits.memory=" + sz.Memory,
 		"-d", "root,size=" + sz.Disk}
@@ -168,6 +181,7 @@ func LaunchFlags(sz mode.Size, expires time.Time, throwaway bool, extra ...strin
 	}
 	flags = append(flags, extra...)
 	if sz.GPU {
+		flags = append(flags, "-c", mode.GPUKey+"=true")
 		keys := make([]string, 0, len(mode.GPUEnv))
 		for k := range mode.GPUEnv {
 			keys = append(keys, k)

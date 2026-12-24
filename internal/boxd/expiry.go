@@ -45,6 +45,11 @@ if [ -e /work/.box ]; then
     esac
   done
 fi
+# A start writes its log first, so a box with nothing but uploads nobody has written to for a
+# minute has started no job. A .meta counts as a start: boxd's queue may have sent one.
+if left=$(find /work -mindepth 1 ! -path /work/.box ! \( -path '/work/.box/*.bundle' -mmin +1 \) -print -quit 2>/dev/null) && [ -z "$left" ]; then
+  echo unused
+fi
 echo checked
 `
 
@@ -105,7 +110,7 @@ func (w *Watcher) reapInstance(ctx context.Context, selected Instance, dryRun bo
 		}
 		return errIncusBusy
 	}
-	busy, end, ownerEnded, err := w.expiryJobs(ctx, selected, owner)
+	busy, unused, end, ownerEnded, err := w.expiryJobs(ctx, selected, owner)
 	if err != nil || busy || (setup.After(now) && !ownerEnded) {
 		return err
 	}
@@ -115,6 +120,9 @@ func (w *Watcher) reapInstance(ctx context.Context, selected Instance, dryRun bo
 	// an absent wrapper without a terminal record starts retention now.
 	if (managed || claim) && (end.IsZero() || (owner != "" && !ownerEnded)) {
 		end = now
+		if unused && owner != "" && selected.Config[jobrun.ThrowawayKey] == "true" {
+			ttl = 0 // its upload was cut off, so there is nothing to pull: the next pass deletes it (#641)
+		}
 	}
 	deadline := mode.Held(selected.Config, end.Add(ttl))
 	update := managed || claim || (!end.IsZero() && deadline.After(expires))
@@ -148,7 +156,7 @@ func (w *Watcher) reapInstance(ctx context.Context, selected Instance, dryRun bo
 	}
 	// Recheck live evidence under the reservation and read the instance
 	// again before Incus's name-bound delete (#217).
-	if busy, _, _, err := w.expiryJobs(ctx, selected, owner); err != nil || busy {
+	if busy, _, _, _, err := w.expiryJobs(ctx, selected, owner); err != nil || busy {
 		return err
 	}
 	if busy, err := w.Incus.InstanceBusy(ctx, box); err != nil || busy {
@@ -187,17 +195,19 @@ func sameExpiryInstance(a, b Instance) bool {
 	return true
 }
 
-func (w *Watcher) expiryJobs(ctx context.Context, in Instance, owner string) (busy bool, ended time.Time, ownerEnded bool, err error) {
+// expiryJobs reads the jobs on in. unused says that no job ever started there; it is false when
+// that can't be told, as on a stopped box.
+func (w *Watcher) expiryJobs(ctx context.Context, in Instance, owner string) (busy, unused bool, ended time.Time, ownerEnded bool, err error) {
 	if in.Status == "Stopped" {
-		return false, time.Time{}, false, nil
+		return false, false, time.Time{}, false, nil
 	}
 	out, err := w.Incus.Exec(ctx, in.Name, expiryScan)
 	if err != nil {
-		return false, time.Time{}, false, err
+		return false, false, time.Time{}, false, err
 	}
 	body, checked := strings.CutSuffix(string(out), "checked\n")
 	if !checked {
-		return false, time.Time{}, false, fmt.Errorf("incomplete job state")
+		return false, false, time.Time{}, false, fmt.Errorf("incomplete job state")
 	}
 	for _, line := range strings.Split(strings.TrimSuffix(body, "\n"), "\n") {
 		f := strings.Fields(line)
@@ -207,18 +217,20 @@ func (w *Watcher) expiryJobs(ctx context.Context, in Instance, owner string) (bu
 		switch {
 		case len(f) == 2 && f[0] == "busy":
 			busy = true
+		case len(f) == 1 && f[0] == "unused":
+			unused = true
 		case len(f) == 3 && f[0] == "done":
 			stamp, err := strconv.ParseInt(f[2], 10, 64)
 			if err != nil || stamp <= 0 {
-				return false, time.Time{}, false, fmt.Errorf("invalid job end time")
+				return false, false, time.Time{}, false, fmt.Errorf("invalid job end time")
 			}
 			if t := time.Unix(stamp, 0).UTC(); t.After(ended) {
 				ended = t
 			}
 			ownerEnded = ownerEnded || f[1] == owner
 		default:
-			return false, time.Time{}, false, fmt.Errorf("invalid job state")
+			return false, false, time.Time{}, false, fmt.Errorf("invalid job state")
 		}
 	}
-	return busy, ended, ownerEnded, nil
+	return busy, unused, ended, ownerEnded, nil
 }

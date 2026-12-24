@@ -34,14 +34,17 @@ type Server struct {
 // Handler routes the API and serves the page.
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /api/state", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, 200, s.state()) })
+	mux.HandleFunc("GET /api/state", zipped(func(w http.ResponseWriter, r *http.Request) { writeJSON(w, 200, s.state()) }))
 	mux.HandleFunc("GET /api/events", s.events)
-	mux.HandleFunc("GET /api/jobs", s.jobs)
+	mux.HandleFunc("GET /api/jobs", zipped(s.jobs))
 	mux.HandleFunc("GET /api/jobs/{key}", s.job)
 	mux.HandleFunc("GET /api/jobs/{key}/log", s.log)
 	mux.HandleFunc("GET /api/jobs/{key}/files", s.files)
 	mux.HandleFunc("GET /api/jobs/{key}/file", s.file)
-	mux.HandleFunc("GET /api/history", s.history)
+	mux.HandleFunc("GET /api/jobs/{key}/kept", s.kept)
+	mux.HandleFunc("GET /api/jobs/{key}/saved", s.saved)
+	mux.HandleFunc("GET /api/jobs/{key}/report", s.report)
+	mux.HandleFunc("GET /api/history", zipped(s.history))
 	mux.Handle("POST /api/refusals", control(http.HandlerFunc(s.refusal)))
 	mux.Handle("POST /api/jobs/ended", control(http.HandlerFunc(s.ended)))
 	mux.Handle("POST /api/updates/check", control(http.HandlerFunc(s.checkUpdates)))
@@ -206,6 +209,10 @@ func (s *Server) log(w http.ResponseWriter, r *http.Request) {
 	}
 	b, ok := s.W.Box(j.Box)
 	if !ok || !ranOn(j, b) {
+		if chunk, err := s.W.Logs.Read(j, offset, dash.MaxLogChunk, false); err == nil {
+			writeJSON(w, http.StatusOK, chunk)
+			return
+		}
 		writeError(w, http.StatusNotFound, dash.CodeNotFound, "the job's box is gone")
 		return
 	}
@@ -218,6 +225,10 @@ func (s *Server) log(w http.ResponseWriter, r *http.Request) {
 		return
 	case dash.BoxRunning:
 	default:
+		if chunk, err := s.W.Logs.Read(j, offset, dash.MaxLogChunk, false); err == nil {
+			writeJSON(w, http.StatusOK, chunk)
+			return
+		}
 		writeError(w, http.StatusNotFound, dash.CodeNotFound, "the job's box is "+b.State)
 		return
 	}
@@ -235,6 +246,9 @@ func (s *Server) log(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) stoppedLog(w http.ResponseWriter, r *http.Request, j dash.Job, offset, limit int64, raw bool) {
 	chunk, err := readStoppedLog(r.Context(), s.W.Incus, j, offset, limit, raw)
+	if errors.Is(err, fs.ErrNotExist) && (j.State == dash.JobDone || j.State == dash.JobLost) {
+		chunk, err = s.W.Logs.Read(j, offset, limit, raw) // the box is gone or reused: the copy boxd kept
+	}
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 		writeError(w, http.StatusNotFound, dash.CodeNotFound, "the stopped job's log is unavailable")

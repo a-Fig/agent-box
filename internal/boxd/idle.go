@@ -26,6 +26,9 @@ const idleStopSettleAfter = time.Minute
 // Starting it again costs the next run a few seconds; staying up costs the
 // PC the box's whole memory and CPUs for as long as it idles (2026-11-30: idle
 // boxes held 29 CPU-hours and 29 GiB-hours over one range).
+//
+// A throwaway whose job's files boxd has saved, or whose job was cancelled, doesn't wait: nothing
+// needs it running, and a reuse starts it.
 const idleStopAfter = 3 * time.Minute
 
 // coolIdleBoxes runs between polls, outside the watcher lock. It stops one
@@ -84,12 +87,16 @@ func (w *Watcher) reconcileIdleStops(ctx context.Context) {
 }
 
 func (w *Watcher) idleStopJob(in Instance, now time.Time) (dash.Job, bool) {
-	size, known := mode.LookupSize(in.Config[mode.SizeKey])
-	if in.Status != "Running" || !validBoxName.MatchString(in.Name) || !known || size.GPU || !idleExpiry(in, now) {
+	_, known := mode.LookupSize(in.Config[mode.SizeKey])
+	if in.Status != "Running" || !validBoxName.MatchString(in.Name) || !known || mode.IsGPU(in.Config) || !idleExpiry(in, now) {
 		return dash.Job{}, false
 	}
 	j, ok := w.finishedIdleJob(in)
-	if !ok || now.Before(j.EndedAt.Add(idleStopAfter)) {
+	after := idleStopAfter
+	if in.Config[jobrun.ThrowawayKey] == "true" && jobrun.FilesSaved(in.Config) {
+		after = 0
+	}
+	if !ok || now.Before(j.EndedAt.Add(after)) {
 		return dash.Job{}, false
 	}
 	return j, true
@@ -99,6 +106,10 @@ func (w *Watcher) idleStopJob(in Instance, now time.Time) (dash.Job, bool) {
 // gave it (jobrun.EndedKeep for a throwaway, idleTTL for a repo box), so no
 // job runs or is being set up there. A hold may
 // stand in for that expiry: it keeps a box from being deleted, not running.
+//
+// A throwaway's launch reserves setup for SetupTTL, which can outlast its job. Once that job's
+// files are saved the job has ended, so its own reservation protects nothing (#640). A repo box's
+// can still stand for another run's upload (jobrun.Lease keeps the later end).
 func idleExpiry(in Instance, now time.Time) bool {
 	exp, err := time.Parse(time.RFC3339, in.Config[jobrun.ExpiresKey])
 	ttl := idleTTL
@@ -106,8 +117,9 @@ func idleExpiry(in Instance, now time.Time) bool {
 		ttl = jobrun.EndedKeep
 	}
 	_, setup := jobrun.SetupOwner(in.Config)
+	reserved := setup.After(now) && !(in.Config[jobrun.ThrowawayKey] == "true" && jobrun.FilesSaved(in.Config))
 	return !jobrun.IsService(in.Config) && err == nil && exp.After(now) && !exp.After(mode.Held(in.Config, now.Add(ttl+time.Minute))) &&
-		!setup.After(now)
+		!reserved
 }
 
 // finishedIdleJob is the last job on in, once it has ended. A lost one counts
@@ -127,7 +139,10 @@ func (w *Watcher) finishedIdleJob(in Instance) (dash.Job, bool) {
 func (w *Watcher) stopIdleBox(ctx context.Context, c idleBox) bool {
 	box := c.in.Name
 	w.mu.Lock()
-	if w.idleStopping != "" || w.deleting[box] || w.boxBusy(box, "") {
+	// A box finishes, and the poll that sees it picks it both for a waiting job's room and for this
+	// stop. The stop's reservation would refuse the job, which then lost its turn (#644).
+	evicting := slices.ContainsFunc(w.evicting, func(in Instance) bool { return in.Name == box })
+	if w.idleStopping != "" || evicting || w.deleting[box] || w.boxBusy(box, "") {
 		w.mu.Unlock()
 		return false
 	}

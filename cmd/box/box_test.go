@@ -47,6 +47,7 @@ type fakePC struct {
 	startErr     bool            // the connection drops while starting the job
 	calls        []string
 	pushed       int
+	bundles      []string          // the local file each bundle push sent, by base name
 	project      map[string]string // project config other than the mode
 	memory       string            // the default profile's limits.memory
 	jobs         map[string]string // canned "# jobs" output by box
@@ -92,13 +93,15 @@ func (f *fakePC) Run(ctx context.Context, c Cmd) (Result, error) {
 	args := c.Args[2:]
 	f.mu.Lock()
 	f.calls = append(f.calls, args[0])
-	hang := (f.block && isScript(c, "# follow")) || (f.pushHang && args[0] == "file")
-	f.mu.Unlock()
-	if hang {
-		<-ctx.Done()
-		return Result{}, ctx.Err()
+	for (f.block && isScript(c, "# follow")) || (f.pushHang && args[0] == "file") {
+		f.mu.Unlock()
+		select {
+		case <-ctx.Done():
+			return Result{}, ctx.Err()
+		case <-time.After(time.Millisecond): // finish ends the follows in flight
+		}
+		f.mu.Lock()
 	}
-	f.mu.Lock()
 	defer f.mu.Unlock()
 	switch args[0] {
 	case "list":
@@ -235,6 +238,9 @@ func (f *fakePC) Run(ctx context.Context, c Cmd) (Result, error) {
 			return Result{}, nil
 		}
 		f.pushed++
+		if strings.HasSuffix(args[4], ".bundle") {
+			f.bundles = append(f.bundles, filepath.Base(args[3]))
+		}
 		if f.afterBundle != nil && strings.HasSuffix(args[4], ".bundle") {
 			f.afterBundle(args[4])
 		}
@@ -376,7 +382,7 @@ func (f *fakePC) Run(ctx context.Context, c Cmd) (Result, error) {
 		script := filepath.Join(f.t.TempDir(), "script.sh")
 		write(f.t, script, argv[1])
 		argv = append([]string{argv[0], ". '" + filepath.ToSlash(script) + "'"}, argv[2:]...)
-		cmd := Cmd{Name: f.bash, Args: argv, Stdout: c.Stdout, Stderr: c.Stderr, Env: c.Env}
+		cmd := Cmd{Name: f.bash, Args: argv, Stdin: c.Stdin, Stdout: c.Stdout, Stderr: c.Stderr, Env: c.Env}
 		f.mu.Unlock()
 		defer f.mu.Lock()
 		return execRunner{}.Run(ctx, cmd)
@@ -917,6 +923,70 @@ func gitBash(t *testing.T) string {
 	}
 	t.Setenv("PATH", shims+string(os.PathListSeparator)+os.Getenv("PATH"))
 	return bash
+}
+
+// TestRunSendsOnlyMissingCommits runs the real scripts: a box gets the commits that neither its
+// checkout nor the shared history has, and the full bundle when both have none (#242, #721).
+func TestRunSendsOnlyMissingCommits(t *testing.T) {
+	bash := gitBash(t)
+	cache := filepath.ToSlash(t.TempDir())
+	oldWork, oldRoot, oldMin := workRoot, jobrun.HistoryRoot, jobrun.HistoryMin
+	jobrun.HistoryRoot, jobrun.HistoryMin = cache+"/git", 0
+	defer func() { workRoot, jobrun.HistoryRoot, jobrun.HistoryMin = oldWork, oldRoot, oldMin }()
+
+	dir := newRepo(t)
+	gitT(t, dir, "remote", "add", "origin", "https://example.com/my-repo.git")
+	commit := func(text string) {
+		t.Helper()
+		write(t, filepath.Join(dir, "a.txt"), text)
+		gitT(t, dir, "commit", "-qam", text)
+	}
+	var f *fakePC
+	var a *App
+	var out *bytes.Buffer
+	newBox := func() {
+		workRoot, f = filepath.ToSlash(t.TempDir()), &fakePC{t: t, bash: bash}
+		a, out = testApp(f)
+	}
+	run := func(name, want string, incremental bool) {
+		t.Helper()
+		out.Reset()
+		sent := len(f.bundles)
+		r, err := a.Run(context.Background(), RunOpts{Dir: dir, Cmd: []string{"cat a.txt untracked.txt; git rev-list --count HEAD"}})
+		if err != nil || r.Code != 0 || !strings.Contains(strings.ReplaceAll(out.String(), "\r", ""), want) {
+			t.Fatalf("%s: run = %d, %v\n%s", name, r.Code, err, out)
+		}
+		if len(f.bundles) != sent+1 || strings.HasSuffix(f.bundles[sent], ".inc.bundle") != incremental {
+			t.Errorf("%s: sent %v, want one more, incremental %v", name, f.bundles[sent:], incremental)
+		}
+	}
+
+	newBox()
+	run("the first box", "two\nnew\n1\n", false)
+	run("a box with HEAD", "two\nnew\n1\n", true)
+	commit("three\n")
+	run("a box without the last commit", "three\nnew\n2\n", true)
+	commit("four\n")
+	newBox()
+	run("a new box, with the shared history", "four\nnew\n3\n", true)
+	// A commit whose subject isn't UTF-8, as an import can make one.
+	raw := strings.TrimSuffix(gitT(t, dir, "cat-file", "commit", "HEAD"), "four") + "caf\xe9 fix\n"
+	write(t, filepath.Join(dir, "ignored.txt"), raw)
+	gitT(t, dir, "reset", "-q", "--soft", gitT(t, dir, "hash-object", "-w", "-t", "commit", "--no-filters", "ignored.txt"))
+	run("a box with HEAD's parent", "four\nnew\n3\n", true)
+	run("a box with HEAD, its subject not UTF-8", "four\nnew\n3\n", true)
+	wipe := func() {
+		t.Helper()
+		if err := os.RemoveAll(jobrun.HistoryRoot); err != nil {
+			t.Fatal(err)
+		}
+	}
+	wipe()
+	write(t, filepath.Join(workRoot, "my-repo", ".git", "shallow"), gitT(t, dir, "rev-parse", "HEAD")+"\n")
+	run("a box a job made shallow", "four\nnew\n1\n", false)
+	wipe()
+	newBox()
+	run("a new box, with /cache wiped", "four\nnew\n3\n", false)
 }
 
 // TestRunEndToEnd runs the real start and follow scripts in a local bash.

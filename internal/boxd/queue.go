@@ -1,6 +1,7 @@
 package boxd
 
 import (
+	"cmp"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -41,7 +42,9 @@ type queued struct {
 	Meta        json.RawMessage   `json:"meta"`
 	CheckOrigin bool              `json:"checkOrigin,omitempty"`
 	OriginKey   string            `json:"originKey,omitempty"`
+	HistoryKey  string            `json:"historyKey,omitempty"`
 	User        bool              `json:"user,omitempty"` // run the command as ubuntu (#317)
+	Keep        []string          `json:"keep,omitempty"` // paths to keep after the box goes (#258)
 	QueuedAt    time.Time         `json:"queuedAt"`
 	Order       int64             `json:"order"` // lower starts first; front moves a job below the rest
 	Bytes       int64             `json:"bytes"` // the bundle's size
@@ -133,10 +136,10 @@ func check(r *dash.QueueRequest) error {
 		if !ok {
 			return fmt.Errorf("unknown size %q", r.Size)
 		}
-		r.GPU = r.GPU || sz.GPU
+		r.Size, r.GPU = sz.Name, r.GPU || sz.GPU
 	}
 	if r.GPU {
-		r.Size, r.New = mode.GPUSize, true // a GPU run always gets a throwaway, as box run does
+		r.Size, r.New = cmp.Or(r.Size, mode.GPUSize), true // a GPU run always gets a throwaway, as box run does
 	}
 	if r.New && len(r.Box) > 50 { // room for the random suffix
 		r.Box = strings.TrimRight(r.Box[:50], "-")
@@ -162,6 +165,8 @@ func check(r *dash.QueueRequest) error {
 		return errors.New("meta must be a JSON object")
 	case r.OriginKey != "" && !validOriginKey(r.OriginKey):
 		return errors.New("bad originKey")
+	case r.HistoryKey != "" && !validOriginKey(r.HistoryKey):
+		return errors.New("bad historyKey")
 	}
 	for k, v := range r.Env {
 		if !validEnvName.MatchString(k) || secretEnvName.MatchString(strings.ToUpper(k)) || strings.ContainsRune(v, 0) {
@@ -222,7 +227,7 @@ func (q *Queue) stageBundle(r dash.QueueRequest, body io.Reader, now time.Time) 
 	now = now.UTC()
 	it := &queued{Box: r.Box, New: r.New, Size: r.Size, GPU: r.GPU, Checkout: r.Checkout, Ref: r.Ref,
 		Command: r.Command, Env: r.Env, Timeout: r.Timeout, Meta: r.Meta,
-		CheckOrigin: r.CheckOrigin, OriginKey: r.OriginKey, User: r.User, QueuedAt: now}
+		CheckOrigin: r.CheckOrigin, OriginKey: r.OriginKey, User: r.User, Keep: r.Keep, HistoryKey: r.HistoryKey, QueuedAt: now}
 	it.ID = now.Format("20060102-150405") + "-" + randHex(2)
 
 	q.mu.Lock()
