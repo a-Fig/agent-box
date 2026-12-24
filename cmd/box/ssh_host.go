@@ -181,8 +181,10 @@ func openForward(ctx context.Context, to, addr string) error {
 	}
 }
 
+// ControlPath=none: on a connection its user shares (ControlMaster), the forward would keep their
+// own ssh from ending, or outlive its hour there.
 func sshForwardArgs(to, addr string) []string {
-	return []string{"-o", "BatchMode=yes", "-o", "ConnectTimeout=15", "-o", "ExitOnForwardFailure=yes",
+	return []string{"-o", "BatchMode=yes", "-o", "ControlPath=none", "-o", "ConnectTimeout=15", "-o", "ExitOnForwardFailure=yes",
 		"-o", "ServerAliveInterval=10", "-o", "ServerAliveCountMax=2", "-L", addr + ":127.0.0.1:8443", "--", to, sshStays}
 }
 
