@@ -13,7 +13,7 @@ Do not install or run anything yet. Explain what setup changes and ask your user
 - **Auto-updates.** While `box mcp` or `box app` runs, `box` checks GitHub hourly and installs
   newer stable releases after verifying checksums. `box update --rollback` reverts to the previous
   build; `box update --channel off` or `AGENT_BOX_NO_UPDATE=1` disables auto-updates.
-- **Registers six MCP tools and the box skill.** `box join` sets up every installed agent it finds
+- **Registers six MCP tools and the box skill.** Setup covers every installed agent it finds
   (CLI on `PATH` or config folder present): it registers `box mcp` as a user-scope MCP server for
   Claude Code and Codex when their CLI is on `PATH` (config folders without the CLI get only the
   skill) and for Antigravity via `mcp_config.json`. Uninstalled agents are skipped. It also installs
@@ -28,54 +28,49 @@ Do not install or run anything yet. Explain what setup changes and ask your user
 - **Sends your worktree to the host.** Each run copies the worktree, including uncommitted and
   untracked files (excluding ignored files), to a box on the host. Anyone with access to the host
   can read it. `--env` values are visible inside the box, so secret-like names are refused.
-- **Needs an existing host.** This machine must have the `incus` client with a remote named `pc`
-  pointing at the host. The host's owner provides the `incus remote add` command and token.
+- **May install the `incus` command-line client** (not Incus itself), which `box` uses to reach the
+  host: with winget, Homebrew, or apt. Only apt needs sudo.
+- **Needs an existing host.** Its setup prints a line starting `echo` that connects one machine,
+  with a token that works once. Ask your user for it if `incus remote list` shows no host.
 - **Undo:** `box join --leave` removes the MCP server entries, unmodified skill files, Claude Code
   hook, and unchanged auto-background settings (custom skill files or edited settings are kept).
   Delete the `box` binary afterward.
 
 If your user says no, or does not answer, stop and return to their original task.
 
-## 2. Check the Incus remote
+## 2. Install `box` (if missing)
 
-Run `incus remote list`.
-
-- If `incus` is not installed, ask your user to install it:
-  - Debian or Ubuntu: `apt install incus-client`
-  - macOS: `brew install incus`
-  - Windows: `winget install LinuxContainers.Incus`
-- If no remote named `pc` is listed, ask your user for the
-  `incus remote add pc https://<host>:8443 --token <token>` command from the host's owner and run
-  it. Never guess a host address or token.
-
-## 3. Install `box` (if missing)
-
-Run `box --version`. If it prints a version, skip to step 4. Otherwise install it:
+Run `box --version`. If it prints a version, skip to step 3. Otherwise install it:
 
 - Linux or macOS:
 
-      curl -fsSL https://raw.githubusercontent.com/a-Fig/agent-box/main/install.sh | sh
+      curl -fsSL https://raw.githubusercontent.com/a-Fig/agent-box/main/install.sh | BOX_NO_SETUP=1 sh
 
 - Windows PowerShell:
 
-      irm https://raw.githubusercontent.com/a-Fig/agent-box/main/install.ps1 | iex
+      $env:BOX_NO_SETUP = '1'; irm https://raw.githubusercontent.com/a-Fig/agent-box/main/install.ps1 | iex
 
-If your current shell does not see the updated `PATH` yet, invoke `box` using the full path the
-installer printed.
+`BOX_NO_SETUP` keeps the installer from starting the setup your user would answer. If your current
+shell does not see the updated `PATH` yet, invoke `box` using the full path the installer printed.
 
-## 4. Join and verify
+## 3. Set it up and check it
 
 ```sh
-box join
-box status
+box setup send --yes --connect '<the line the host's setup printed>'
 ```
 
-`box join` is idempotent and reports which agents it configured or skipped. If it finds no
-supported agents, it changes nothing and prints the manual MCP server entry below.
+Leave `--connect` out if a host is already connected. Never guess a host address or token. `--yes`
+stands for your user's yes in step 1. The command installs the `incus` client if it is missing,
+connects the host, gives the agents their tools, and runs one tiny job to check it. It is
+idempotent: it keeps what is there and does the rest. If `sudo` wants a password, it stops; ask your
+user to run the command in a terminal instead.
 
-`box status`'s first line reports whether the host has room now. Report what `box join` printed to
-your user, and remind them that already-running sessions may not load the new tools until
-restarted:
+If `box setup -h` does not list `box setup send`, this release is from before it. Then install the
+`incus` client (`apt install incus-client`, `brew install incus`, or
+`winget install LinuxContainers.Incus`), run the host's line as it is, and run `box join`.
+
+Report what it printed at the end to your user, and remind them that already-running sessions may
+not load the new tools until restarted:
 
 - **T3 Code:** stop and send any message, or open a new thread.
 - **Terminal:** start a new session (`claude --continue` keeps the conversation).

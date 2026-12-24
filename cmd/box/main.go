@@ -46,6 +46,12 @@ const usage = `usage:
                                             copy a file or directory from a job or box into local-dir
   box cloud pause|resume|stop [--host name]
                                             pause or resume a cloud runner, or pause and cancel all its jobs
+  box setup                                 let this machine's coding agents use your other computers, step
+                                            by step; run it again to see what's on or turn it off
+  box setup send [--connect '<line>'] [--yes]
+                                            turn it on without the first question, go on after a problem, or
+                                            check it again; --connect takes the line the host's setup
+                                            printed, --yes answers every question
   box setup modal --token-in <file|-> [--cap 25] [--max-concurrent 4] [--max-timeout 1h]
           [--mode function|sandbox] [--keep 5m] [--name modal] [--endpoint URL] [--dry-run]
                                             deploy the Modal cloud runner, set its spend cap, and add it to hosts.json
@@ -120,8 +126,9 @@ Multiple hosts & cloud:
   Cloud runs print a cost line and support box pull only in sandbox mode. Control a
   cloud runner immediately with box cloud pause|resume|stop; its monthly cap is box's
   estimate (set a hard spend limit in Modal too).
-  box setup is for humans: it explains costs, deploys via your modal or wrangler login,
-  and reads secrets only from a file or stdin (--dry-run previews changes; see docs/cloud.md).
+  box setup is for humans, except box setup send --yes once the machine's owner agreed.
+  modal and cloudflare explain costs, deploy via your modal or wrangler login, and read
+  secrets only from a file or stdin (--dry-run previews changes; see docs/cloud.md).
 
 Settings:
   BOX_REMOTE (pc, or first Incus host in hosts.json if none uses pc),

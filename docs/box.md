@@ -329,6 +329,19 @@ lifecycle commands (`new`, `ls`, `rm`, `--box`) are CLI-only.
 
 ## Joining agents
 
+`box setup` is the guided way to the same place (#576). It shows one switch, "My coding agents can
+use my other computers", on or off as read from what is installed (no file records it), and asks
+whether to change it. Turning it on installs the `incus` client with winget, Homebrew or apt, reads
+the host's connect line (it runs only the `incus remote add` in it), does what `box join` does, and
+runs one small throwaway job as proof; what is there already is kept, so
+`box setup send`, which starts with this part, also adds what is missing and checks again (`box join`
+sets up an agent again that has the tools but can't start them). A host not called `pc`, or beside
+others, is added to `hosts.json`. Turning it off does what `box join --leave` does and leaves
+the host connected, because a connect line works once. Without a terminal it changes nothing and
+prints the state; `box setup send --yes [--connect '<line>']` is the form for that case. Setting up
+a host is still the steps in `provision/README.md`: it becomes a second switch where setup can do
+all of it (#566).
+
 `box join` configures only agents already installed on the machine (CLI on `PATH` or config folder
 present):
 - **Claude Code:** `~/.claude`, `$CLAUDE_CONFIG_DIR`, and every Claude provider home in T3 Code's
