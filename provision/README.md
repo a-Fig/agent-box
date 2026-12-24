@@ -46,7 +46,7 @@ Windows refuses to run scripts until it is told otherwise: `Set-ExecutionPolicy 
    ```
    If Windows features had to be enabled, it asks for a reboot; run it again afterwards.
 3. **`setup-host.sh --tailscale`** runs by itself at the end of step 2 (inside the distro, as root). To run it again by hand: `wsl -d agents -u root --exec bash /opt/agent-box-provision/setup-host.sh [--build-base|--rebuild-base]`; a host already on the tailnet keeps its Tailscale steps without the flag. On WSL it keeps the PC's caps and the GPU keys. On an existing host whose `agent-base` predates `#194`, ordinary reruns keep the legacy `default` profile's cloud-init intact until `--rebuild-base` publishes the new image.
-4. Add the agents' client cert (setup prints its `incus remote add` line), then `incus remote add pc https://agent-box.<tailnet>.ts.net:8443 --token ...` on the laptop. Use the tailnet name, not an IP: Incus serves a Let's Encrypt certificate for that name (`https-cert.sh`, needs HTTPS certificates enabled in the tailnet's DNS settings), so the client trusts it without pinning and renewals need no client change.
+4. Add the agents' client cert (setup prints its `incus remote add` line), then `incus remote add pc https://agent-box.<tailnet>.ts.net:8443 --token ...` on the laptop. Use the tailnet name, not an IP: Incus serves a Let's Encrypt certificate for that name (`https-cert.sh`, needs HTTPS certificates enabled in the tailnet's DNS settings, before the first client connects: after that Incus keeps the self-signed one that client pinned), so the client trusts it without pinning and renewals need no client change.
 
 ## Updating boxd
 

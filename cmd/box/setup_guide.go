@@ -53,6 +53,7 @@ type guide struct {
 	hasBoxd bool // releases have a boxd for this machine
 	getBoxd func(context.Context) ([]byte, error)
 	boxd    []byte // it, once downloaded
+	noOwner func() bool
 	facts   func(context.Context) (hostFacts, error)
 	canHost bool // the second switch is here
 	hostOn  func() bool
@@ -63,7 +64,7 @@ type guide struct {
 // runGuide is box setup, box setup send and box setup run.
 func runGuide(ctx context.Context, a *App, args []string, stdin io.Reader) int {
 	g := &guide{a: a, goos: runtime.GOOS, stdin: stdin, root: os.Geteuid() == 0, canHost: hostKind().fits(), hostOn: hostIsOn,
-		hasBoxd: runtime.GOARCH == "amd64", getBoxd: releasedBoxd,
+		hasBoxd: runtime.GOARCH == "amd64", getBoxd: releasedBoxd, noOwner: boxdHasNoOwner,
 		facts: func(ctx context.Context) (hostFacts, error) { return readHostFacts(ctx, a.R) }}
 	only := ""
 	if len(args) > 0 {

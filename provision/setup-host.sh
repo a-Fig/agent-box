@@ -409,7 +409,7 @@ PY
           note 'boxd.json had no owners: set to the tailnet login this node now belongs to'
           boxd_new=yes
         else
-          note 'WARNING: /etc/agent-box/boxd.json has no owners, so boxd lets nobody in: add your tailnet login to "owners"'
+          note 'WARNING: /etc/agent-box/boxd.json has no owners, so boxd lets nobody in: add your tailnet login to "owners", then: sudo systemctl restart agent-box-boxd'
         fi
       fi
       systemctl daemon-reload
@@ -429,7 +429,11 @@ PY
           step "Dashboard: https://$name"
         else
           link=$(printf '%s\n' "$out" | grep -o 'https://login\.tailscale\.com/[^ ]*' | head -n1 || true)
-          note "WARNING: nobody can open the dashboard yet: tailscale serve failed. Turn on HTTPS certificates for your tailnet at ${link:-https://login.tailscale.com/admin/dns}, then run this again"
+          if [ -n "$link" ]; then
+            note "WARNING: nobody can open the dashboard yet. Turn on HTTPS certificates for your tailnet at $link, then run this again"
+          else
+            note "WARNING: nobody can open the dashboard yet: tailscale serve failed: $(printf '%s\n' "$out" | grep . | tail -n1 || true)"
+          fi
         fi
       else
         note "Tailscale is not up: run 'tailscale serve --bg --https=443 http://127.0.0.1:7766' once it is"

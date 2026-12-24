@@ -243,9 +243,6 @@ This lets coding agents run jobs on this computer, %s. Setting it up takes 3 to 
   - adds a small timer that deletes boxes once they expire`, f.name, incus, diskLine, f.ramGB)
 	if g.tailnet(ctx).name != "" {
 		g.say("  - goes by its tailnet name, so computers you connect must be on your tailnet")
-		if f.theirs {
-			g.say("  - gives your Incus a certificate for that name: computers that use it now must connect to it again")
-		}
 	}
 	if !g.yes && g.disk == 0 && !f.pool {
 		if disk, err = g.askDisk(ctx, disk, most); err != nil {
@@ -430,6 +427,10 @@ func (g *guide) tailnet(ctx context.Context) tailnet {
 			t.port = "something else"
 		}
 	}
+	// Set up while this machine was tagged, it lets nobody in. Adding it again fills the owner in.
+	if t.port == boxdURL && t.owner != "" && g.noOwner() {
+		t.port = ""
+	}
 	return t
 }
 
@@ -451,7 +452,15 @@ func (t tailnet) dashboard() string {
 
 const boxdPath = "/opt/agent-box/bin/boxd"
 
-// addDashboard offers the dashboard and the queue on a host that can have them, and doesn't.
+// boxdHasNoOwner says boxd is set up here and lets nobody in.
+func boxdHasNoOwner() bool {
+	var c struct{ Owners []string }
+	b, err := os.ReadFile("/etc/agent-box/boxd.json")
+	return err == nil && json.Unmarshal(b, &c) == nil && len(c.Owners) == 0
+}
+
+// addDashboard offers the dashboard and the queue on a host that can have them, and doesn't. The
+// host works without them, so a failure is said here and stops nothing.
 func (g *guide) addDashboard(ctx context.Context, t tailnet) error {
 	if t.name == "" || t.dashboard() != "" || !g.hasBoxd {
 		return nil
@@ -466,7 +475,7 @@ and the queue, where jobs wait while it is full. Adding them:
   - runs boxd, agent-box's own service, as root; it checks for a new release every hour
   - shows the page at https://%s, on your tailnet only`, t.name)
 	if t.owner == "" {
-		g.say("  - lets nobody in yet: this computer has a tag on your tailnet, not an owner. Your login goes in\n    \"owners\" in /etc/agent-box/boxd.json")
+		g.say("  - lets nobody in yet: this computer has a tag on your tailnet, not an owner. Your login goes in\n    \"owners\" in /etc/agent-box/boxd.json, then: sudo systemctl restart agent-box-boxd")
 	} else {
 		g.say("  - lets only %s open it", t.owner)
 	}
@@ -480,12 +489,20 @@ and the queue, where jobs wait while it is full. Adding them:
 	if g.boxd == nil && !isFile(boxdPath) {
 		g.say("  Downloading boxd")
 		if g.boxd, err = g.getBoxd(ctx); err != nil {
-			return fmt.Errorf("couldn't download boxd: %w. This computer runs jobs without it. To try again: box setup run", err)
+			if ctx.Err() != nil {
+				return errStopped
+			}
+			g.say("The dashboard wasn't added: couldn't download boxd: %v\nTo try again: box setup run", err)
+			return nil
 		}
 	}
 	url, err := g.hostScript(ctx, "--dashboard", "--remote", hostKind().name)
-	if err != nil {
+	if errors.Is(err, errStopped) {
 		return err
+	}
+	if err != nil {
+		g.say("The dashboard wasn't added: %v", err)
+		return nil
 	}
 	if url == "" {
 		g.say("The dashboard isn't up yet. Once the above is done: box setup run")

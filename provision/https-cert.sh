@@ -12,7 +12,9 @@ exec </dev/null
 name=$(tailscale status --json --peers=false | python3 -c 'import json, sys; print(json.load(sys.stdin)["Self"]["DNSName"].rstrip("."))')
 [ -n "$name" ] || { echo "tailscale has no DNS name for this node; is it joined?" >&2; exit 1; }
 dir=/var/lib/agent-box/cert
-if [ ! -f "$dir/$name.crt" ]; then
+# With a .selfsigned copy, Incus already serves a tailnet certificate, perhaps for this node's old
+# name. Nobody pins that one, so it is replaced.
+if [ ! -f "$dir/$name.crt" ] && [ ! -f /var/lib/incus/server.crt.selfsigned ]; then
   clients=$(incus query '/1.0/certificates?recursion=1' | python3 -c 'import json, sys; print(sum(c.get("type") == "client" for c in json.load(sys.stdin)))')
   if [ "$clients" -gt 0 ]; then
     echo "kept Incus's self-signed certificate: $clients connected client(s) pin it"

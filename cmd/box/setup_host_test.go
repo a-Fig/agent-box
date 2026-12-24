@@ -14,14 +14,15 @@ import (
 // hostWorld is a Linux machine whose setup-host.sh is played: it records what ran as root.
 type hostWorld struct {
 	*guideWorld
-	scripts []string // the script's command lines
-	denied  bool     // sudo refuses
-	tailnet string   // tailscale status --json; "" is no Tailscale
-	serve   string   // tailscale serve status --json
-	out     string   // what the script prints
-	code    int
-	dashOut string // what it prints for --dashboard
-	boxd    string // the boxd it was given
+	scripts  []string // the script's command lines
+	denied   bool     // sudo refuses
+	tailnet  string   // tailscale status --json; "" is no Tailscale
+	serve    string   // tailscale serve status --json
+	out      string   // what the script prints
+	code     int
+	dashOut  string // what it prints for --dashboard
+	dashCode int
+	boxd     string // the boxd it was given
 }
 
 func (w *hostWorld) Run(ctx context.Context, c Cmd) (Result, error) {
@@ -50,7 +51,7 @@ func (w *hostWorld) Run(ctx context.Context, c Cmd) (Result, error) {
 			b, _ := os.ReadFile(filepath.Join(filepath.Dir(c.Args[slices.IndexFunc(c.Args, func(a string) bool { return filepath.Base(a) == "setup-host.sh" })]), "boxd"))
 			w.boxd = string(b)
 			c.Stdout.Write([]byte(w.dashOut))
-			return Result{}, nil
+			return Result{Code: w.dashCode}, nil
 		}
 		c.Stdout.Write([]byte(w.out))
 		return Result{Code: w.code}, nil
@@ -105,6 +106,7 @@ func newDashHost(t *testing.T, answers string) (*guide, *hostWorld, *bytes.Buffe
 	g, w, out := newHost(t, answers)
 	w.tailnet, w.serve, w.dashOut = onTailnet, "{}", "==> Dashboard server (boxd)\n==> Dashboard: https://server-1.example.ts.net\n"
 	g.hasBoxd, g.getBoxd = true, func(context.Context) ([]byte, error) { return []byte("boxd"), nil }
+	g.noOwner = func() bool { return false }
 	return g, w, out
 }
 
@@ -138,6 +140,36 @@ func TestGuideAddsTheDashboard(t *testing.T) {
 		t.Errorf("%v, ran %q", err, w.scripts)
 	}
 	mustContain(t, out.String(), "Its dashboard: https://server-1.example.ts.net")
+}
+
+// The host works without its dashboard, so what goes wrong with it doesn't cost the connect line.
+func TestGuideDashboardFailureKeepsTheLine(t *testing.T) {
+	g, w, out := newDashHost(t, "")
+	g.in, g.yes = nil, true
+	g.getBoxd = func(context.Context) ([]byte, error) { return nil, errors.New("GitHub is down") }
+	if err := g.run(context.Background(), "run"); err != nil || len(w.scripts) != 1 {
+		t.Errorf("%v, ran %q", err, w.scripts)
+	}
+	mustContain(t, out.String(), "The dashboard wasn't added: couldn't download boxd: GitHub is down", "box setup send --connect")
+
+	g, w, out = newDashHost(t, "")
+	g.in, g.yes, w.dashCode, w.dashOut = nil, true, 1, "ERROR: no room\n"
+	wasHost(g, true)
+	if err := g.run(context.Background(), "run"); err != nil || len(w.scripts) != 2 {
+		t.Errorf("%v, ran %q", err, w.scripts)
+	}
+	mustContain(t, out.String(), "The dashboard wasn't added: ", "no room", "box setup send --connect")
+}
+
+// A dashboard set up while the machine was tagged lets nobody in. Once it has an owner it is offered again.
+func TestGuideDashboardWithoutAnOwner(t *testing.T) {
+	g, w, _ := newDashHost(t, "")
+	g.in, g.yes, w.serve = nil, true, serveBoxd
+	g.noOwner = func() bool { return true }
+	wasHost(g, true)
+	if err := g.run(context.Background(), "run"); err != nil || len(w.scripts) != 2 || !strings.Contains(w.scripts[0], "--dashboard") {
+		t.Errorf("%v, ran %q", err, w.scripts)
+	}
 }
 
 func TestGuideDashboardAsksFirst(t *testing.T) {
