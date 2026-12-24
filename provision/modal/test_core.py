@@ -416,14 +416,17 @@ class SizingAndCostTest(unittest.TestCase):
         # A medium job reserves 0.5 cores and 1 GiB, and may use 2 cores and 8 GiB.
         idle = self._metered("medium", [(0, 5.0, 0.1), (10, 5.1, 0.1)])
         self.assertEqual(idle, {"sec": 10.0, "cpuSec": 5.0, "memGiBSec": 10.0})
-        busy = self._metered("medium", [(0, 5.0, 3.0), (10, 25.0, 2.0)])
-        self.assertEqual(busy, {"sec": 10.0, "cpuSec": 20.0, "memGiBSec": 30.0})
+        busy = self._metered("medium", [(0, 5.0, 3.0), (10, 17.0, 2.0)])
+        self.assertEqual(busy, {"sec": 10.0, "cpuSec": 12.0 * core.CPU_USE_FACTOR, "memGiBSec": 30.0})
+        # Modal holds the container to its limit, so the factor doesn't pass it.
+        full = self._metered("medium", [(0, 0.0, 0.1), (10, 20.0, 0.1)])
+        self.assertEqual(full, {"sec": 10.0, "cpuSec": 20.0, "memGiBSec": 10.0})
         # Each stretch is billed on its own: an idle one doesn't offset a busy one.
         both = self._metered("medium", [(0, 0.0, 0.1), (10, 20.0, 0.1), (20, 20.0, 0.1)])
         self.assertEqual(both, {"sec": 20.0, "cpuSec": 25.0, "memGiBSec": 20.0})
         # What an attempt before a preemption measured is kept.
         again = self._metered("medium", [(0, 0.0, 0.1), (10, 0.0, 0.1)], earlier=busy)
-        self.assertEqual(again, {"sec": 20.0, "cpuSec": 25.0, "memGiBSec": 40.0})
+        self.assertEqual(again, {"sec": 20.0, "cpuSec": 23.0, "memGiBSec": 40.0})
 
     def test_job_meter_leaves_out_what_it_cannot_read(self) -> None:
         self.assertIsNone(self._metered("medium", [None, None]))

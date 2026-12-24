@@ -317,6 +317,10 @@ def _execute_in_workspace(job_id: str, rec: dict[str, Any], meter: core.JobMeter
                 os.killpg(proc.pid, signal.SIGKILL)
             except ProcessLookupError:
                 pass
+            if euid == 0:
+                # And what left the group, such as a daemon: it would be billed until the container
+                # goes, and run beside the next job in it. -1 is every process of agent's.
+                subprocess.run(["bash", "-c", "kill -KILL -1"], **popen_kwargs)
             try:
                 proc.wait(timeout=10)
             except subprocess.TimeoutExpired:

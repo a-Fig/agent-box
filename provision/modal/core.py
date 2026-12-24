@@ -16,6 +16,7 @@ import math
 import os
 from pathlib import Path, PurePosixPath, PureWindowsPath
 import re
+import sys
 import tarfile
 import time
 from typing import Any, Callable, Iterable, Mapping, MutableMapping
@@ -752,11 +753,17 @@ def estimate_job_cost(
     }
 
 
+# What Modal bills over the CPU a container's own cgroup counts, which leaves out its sandbox's
+# (gVisor's) own work. Three busy medium jobs, 2026-12-24: 1.23 building Go, 1.24 starting processes,
+# 1.51 installing npm packages.
+CPU_USE_FACTOR = 1.5
+
+
 class JobMeter:
     """What Modal bills a Function job for: at each moment, the higher of its request and its use.
 
     The use comes from the container's cgroup v1 files, which Modal's containers have (there are
-    no v2 ones, 2026-12-24). `earlier` is what an attempt before a preemption measured. Seconds it
+    no v2 ones, 2026-12-24), the CPU raised by CPU_USE_FACTOR. `earlier` is what an attempt before a preemption measured. Seconds it
     couldn't measure are left out, and estimate_job_cost charges them at the job's limits.
     """
 
@@ -768,7 +775,7 @@ class JobMeter:
         cgroup: str | os.PathLike[str] = "/sys/fs/cgroup",
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
-        self._cpu_request = job_cpu(size)[0]
+        self._cpu_request, self._cpu_limit = job_cpu(size)
         self._mem_request = job_memory(size)[0] / 1024.0
         self._cgroup = Path(cgroup)
         self._clock = clock
@@ -777,6 +784,8 @@ class JobMeter:
         self._cpu_sec = float(start.get("cpuSec", 0.0))
         self._mem_gib_sec = float(start.get("memGiBSec", 0.0))
         self._last = self._read()
+        if self._last is None:
+            print(f"no CPU or memory reading under {cgroup}: the job is charged at its limits", file=sys.stderr)
 
     def _read(self) -> tuple[float, float, float] | None:
         try:
@@ -793,7 +802,8 @@ class JobMeter:
         if now is not None and last is not None:
             sec = now[0] - last[0]
             self._sec += sec
-            self._cpu_sec += max(self._cpu_request * sec, now[1] - last[1])
+            used = min(self._cpu_limit * sec, (now[1] - last[1]) * CPU_USE_FACTOR)
+            self._cpu_sec += max(self._cpu_request * sec, used)
             self._mem_gib_sec += max(self._mem_request, last[2], now[2]) * sec
         if self._sec <= 0:
             return None
