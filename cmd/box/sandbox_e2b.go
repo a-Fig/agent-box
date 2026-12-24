@@ -85,6 +85,15 @@ func e2bStatus(err error) int {
 	return 0
 }
 
+// e2bCode is the error_code E2B gave with err.
+func e2bCode(err error) string {
+	var e *cloudHTTPStatusError
+	if errors.As(err, &e) {
+		return e.code
+	}
+	return ""
+}
+
 // e2bGone is err, or errSandboxGone when it says E2B has no such sandbox.
 func e2bGone(err error) error {
 	if e2bStatus(err) == http.StatusNotFound {
@@ -95,7 +104,8 @@ func e2bGone(err error) error {
 
 // call is one request to the control API: in, when not nil, goes as JSON, and the answer comes back
 // into out. A 429 was not acted on, so any request is sent again after one; a 502, 503 or 504 only
-// when doing it twice is harmless.
+// when doing it twice is harmless. Sent again with its idempotency key, one that is still running
+// answers 409.
 func (p *e2bProvider) call(ctx context.Context, method, path string, header map[string]string, in, out any) (http.Header, error) {
 	var body []byte
 	if in != nil {
@@ -128,7 +138,7 @@ func (p *e2bProvider) call(ctx context.Context, method, path string, header map[
 		if code == http.StatusUnauthorized {
 			err = &cloudHTTPStatusError{status: code, msg: "E2B refused the API key; box setup e2b takes a new one"}
 		}
-		if try == 3 || !(code == http.StatusTooManyRequests || again && code >= 502 && code <= 504) {
+		if try == 3 || !(code == http.StatusTooManyRequests || again && code >= 502 && code <= 504 || e2bCode(err) == "idempotency_in_progress") {
 			return res.Header, err
 		}
 		wait := p.pause1 << try
@@ -211,29 +221,22 @@ func (p *e2bProvider) image(ctx context.Context, size mode.Size) (string, error)
 	sum := sha256.Sum256(recipe)
 	name := "agent-box-" + size.Name + "-" + hex.EncodeToString(sum[:6])
 
-	have := func() (t e2bTemplate, err error) {
-		_, err = p.call(ctx, http.MethodGet, "/v2/templates/"+name, nil, nil, &t)
-		return t, err
-	}
-	t, err := have()
-	if err != nil && e2bStatus(err) != http.StatusNotFound {
-		return "", err
-	}
-	if t.DefaultBuild != nil {
-		return name, nil
-	}
-	if t.BuildStatus == "building" || t.BuildStatus == "waiting" {
-		// Another box is at it, and a second build of the same name would cancel that one.
-		for t.DefaultBuild == nil && (t.BuildStatus == "building" || t.BuildStatus == "waiting") {
-			if err := sleepCtx(ctx, p.pause1); err != nil {
-				return "", err
-			}
-			if t, err = have(); err != nil {
-				return "", err
-			}
+	var t e2bTemplate
+	for {
+		t = e2bTemplate{}
+		if _, err := p.call(ctx, http.MethodGet, "/v2/templates/"+name, nil, nil, &t); err != nil && e2bStatus(err) != http.StatusNotFound {
+			return "", err
 		}
 		if t.DefaultBuild != nil {
 			return name, nil
+		}
+		// Another box's build is waited for, as a second one of the same name cancels it. One that is
+		// only registered ("waiting") isn't: its box may have gone before starting it.
+		if t.BuildStatus != "building" {
+			break
+		}
+		if err := sleepCtx(ctx, p.pause1); err != nil {
+			return "", err
 		}
 	}
 
@@ -242,7 +245,8 @@ func (p *e2bProvider) image(ctx context.Context, size mode.Size) (string, error)
 		return "", fmt.Errorf("making the %s template: %w", size.Name, err)
 	}
 	build := url.PathEscape(t.TemplateID) + "/builds/" + url.PathEscape(t.BuildID)
-	if _, err := p.call(ctx, http.MethodPost, "/v2/templates/"+build, nil, start, nil); err != nil {
+	key := map[string]string{"Idempotency-Key": "agent-box-" + t.BuildID}
+	if _, err := p.call(ctx, http.MethodPost, "/v2/templates/"+build, key, start, nil); err != nil {
 		return "", fmt.Errorf("building the %s template: %w", size.Name, err)
 	}
 	for {

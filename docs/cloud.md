@@ -243,6 +243,7 @@ What differs from Daytona, by E2B's docs:
   sandbox after an hour. Pro allows a day, but the API doesn't say which plan a key is on, so the limit
   is the same there.
 - **A finished sandbox is paused**, which costs no compute, so the time kept for `box pull` is free.
+  The pause takes about 4 seconds for each GiB of memory, 16 for a medium, and a run's result waits for it.
 - **A lost result can be read for longer.** A sandbox pauses at its time limit instead of being deleted,
   and E2B keeps it for an hour after that.
 - **Setup builds four images**, one for each size, because E2B fixes a sandbox's CPUs and memory in its

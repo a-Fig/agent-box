@@ -92,7 +92,10 @@ func (f *fakeSandboxes) extend(_ context.Context, ref sandboxRef, d time.Duratio
 	return f.alive(ref)
 }
 
-func (f *fakeSandboxes) keep(_ context.Context, ref sandboxRef, d time.Duration) error {
+func (f *fakeSandboxes) keep(ctx context.Context, ref sandboxRef, d time.Duration) error {
+	if end, ok := ctx.Deadline(); ok && time.Until(end) < 40*time.Second {
+		return context.DeadlineExceeded // E2B takes 32 seconds to pause a large sandbox
+	}
 	if f.keepErr != nil {
 		return f.keepErr
 	}

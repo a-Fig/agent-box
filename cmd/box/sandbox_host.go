@@ -36,6 +36,10 @@ import (
 // ended, whoever asks about the job reads that, and the sandbox's own time limit ends it if nobody
 // asks again.
 
+// sandboxKeepTimeout is how long a provider's keep may take: E2B pauses a sandbox at about 4 seconds
+// a GiB of memory, so 32 for a large one.
+const sandboxKeepTimeout = time.Minute
+
 // sandboxRef finds one sandbox again. Host and Token are the provider's own, for a service that
 // gives each sandbox an address or key.
 type sandboxRef struct {
@@ -983,10 +987,10 @@ func (h *sandboxHost) finish(ctx context.Context, j sandboxJob, seen sandboxSeen
 	if err != nil || !first {
 		return j, err
 	}
-	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	keepCtx, cancel := context.WithTimeout(ctx, sandboxKeepTimeout)
 	defer cancel()
 	until := h.now()
-	if keep > 0 && h.p.keep(ctx, j.Sandbox, keep) == nil {
+	if keep > 0 && h.p.keep(keepCtx, j.Sandbox, keep) == nil {
 		until = until.Add(keep)
 	} else {
 		keep = 0
@@ -1296,7 +1300,7 @@ func (h *sandboxHost) file(ctx context.Context, j sandboxJob, rel string) (io.Re
 		if j.KeepUntil == nil {
 			return
 		}
-		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), sandboxKeepTimeout)
 		defer cancel()
 		if left := j.KeepUntil.Sub(h.now()); left > 0 {
 			_ = h.p.keep(ctx, j.Sandbox, left)

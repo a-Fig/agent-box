@@ -41,6 +41,7 @@ type fakeE2B struct {
 	byKey     map[string]*fakeE2BSandbox
 	templates map[string]map[string]any // name: its POST /v3/templates body
 	building  map[string]int            // name: status polls left before it is ready
+	waiting   map[string]bool           // name: registered, and its build not started
 	polls     int                       // that a new build takes
 	starts    []map[string]any          // POST /v2/templates/.../builds bodies
 	buildFail string
@@ -58,7 +59,7 @@ type fakeE2BSandbox struct {
 }
 
 func newFakeE2B(t *testing.T) (*fakeE2B, *e2bProvider) {
-	f := &fakeE2B{t: t, byKey: map[string]*fakeE2BSandbox{}, templates: map[string]map[string]any{}, building: map[string]int{}, polls: 2}
+	f := &fakeE2B{t: t, byKey: map[string]*fakeE2BSandbox{}, templates: map[string]map[string]any{}, building: map[string]int{}, waiting: map[string]bool{}, polls: 2}
 	m := http.NewServeMux()
 	m.HandleFunc("GET /v2/sandboxes", f.list)
 	m.HandleFunc("POST /v2/sandboxes", f.create)
@@ -99,6 +100,7 @@ func newFakeE2B(t *testing.T) (*fakeE2B, *e2bProvider) {
 		b := f.body(r)
 		f.templates[b["name"].(string)] = b
 		f.building[b["name"].(string)] = f.polls
+		f.waiting[b["name"].(string)] = true
 		f.json(w, 202, map[string]any{"templateID": b["name"], "buildID": "b1"})
 	})
 	m.HandleFunc("POST /v2/templates/{name}/builds/b1", func(w http.ResponseWriter, r *http.Request) {
@@ -107,6 +109,7 @@ func newFakeE2B(t *testing.T) (*fakeE2B, *e2bProvider) {
 		}
 		defer f.mu.Unlock()
 		f.starts = append(f.starts, f.body(r))
+		f.waiting[r.PathValue("name")] = false
 		w.WriteHeader(202)
 	})
 	m.HandleFunc("GET /templates/{name}/builds/b1/status", func(w http.ResponseWriter, r *http.Request) {
@@ -180,7 +183,11 @@ func (f *fakeE2B) admit(w http.ResponseWriter, r *http.Request) bool {
 		return true
 	}
 	f.mu.Unlock()
-	f.json(w, code, map[string]any{"code": code, "message": "refused by the test"})
+	answer := map[string]any{"code": code, "message": "refused by the test"}
+	if code == 409 && r.Header.Get("Idempotency-Key") != "" {
+		answer["error_code"] = "idempotency_in_progress"
+	}
+	f.json(w, code, answer)
 	return false
 }
 
@@ -299,6 +306,8 @@ func (f *fakeE2B) template(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case f.templates[name] == nil:
 		f.json(w, 404, map[string]any{"code": 404, "message": "template not found"})
+	case f.waiting[name]:
+		f.json(w, 200, map[string]any{"templateID": name, "buildStatus": "waiting"})
 	case f.tick(name):
 		f.json(w, 200, map[string]any{"templateID": name, "buildStatus": "building"})
 	default:
@@ -409,6 +418,20 @@ func TestE2BWaitsForAnotherBoxsBuild(t *testing.T) {
 	f.building[name] = 3
 	if again, err := p.image(context.Background(), e2bSizeNamed(t, "mini")); again != name || err != nil || len(f.starts) != 1 {
 		t.Errorf("%s, %v, %d builds", again, err, len(f.starts))
+	}
+}
+
+// A box that goes between registering a build and starting it leaves one nobody will start.
+func TestE2BBuildsAgainWhenNobodyStartedTheBuild(t *testing.T) {
+	f, p := newFakeE2B(t)
+	f.refuse = []int{0, 0, 400} // the look, the registration, the start
+	if _, err := p.image(context.Background(), e2bSizeNamed(t, "mini")); e2bStatus(err) != http.StatusBadRequest {
+		t.Fatalf("err = %v", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if _, err := p.image(ctx, e2bSizeNamed(t, "mini")); err != nil || len(f.starts) != 1 {
+		t.Errorf("%v, %d builds", err, len(f.starts))
 	}
 }
 
@@ -603,6 +626,10 @@ func TestE2BRetriesOnlyWhatIsSafe(t *testing.T) {
 			_, err := p.create(ctx, sandboxSpec{Job: "k", Image: "i", TTL: time.Minute})
 			return err
 		}, true, 2},
+		{"a create still running from the first try", []int{504, 409}, func(p *e2bProvider, ref sandboxRef) error {
+			_, err := p.create(ctx, sandboxSpec{Job: "k", Image: "i", TTL: time.Minute})
+			return err
+		}, true, 3},
 		{"a post past a limit", []int{429}, func(p *e2bProvider, ref sandboxRef) error { return p.extend(ctx, ref, time.Minute) }, true, 2},
 		{"a post that failed", []int{503}, func(p *e2bProvider, ref sandboxRef) error { return p.extend(ctx, ref, time.Minute) }, false, 1},
 		{"a bad key", []int{401}, func(p *e2bProvider, ref sandboxRef) error { return p.check(ctx) }, false, 1},
