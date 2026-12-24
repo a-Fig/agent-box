@@ -247,7 +247,7 @@ Finished results, `box job`, and pushes include:
 
 Boxes include Chromium runtime libraries so headless Puppeteer (`--no-sandbox` as root) and
 Playwright run without `install-deps`. The Modal runner includes them too, but lacks `/cache`, so
-each Modal job downloads its browser fresh.
+each Modal job downloads its browser fresh. Daytona's sandboxes are the same.
 
 Browser downloads use shared `/cache` (`PUPPETEER_CACHE_DIR=/cache/puppeteer`,
 `PLAYWRIGHT_BROWSERS_PATH=/cache/ms-playwright`), so `npx playwright install chromium` downloads a
@@ -429,6 +429,8 @@ Incus remotes must already exist in `incus remote list`.
   scheduling `priority` (default `0`, higher wins) in `/etc/agent-box/boxd.json` via `/api/state`
   and are always probed together in the first tier. `hosts.json` `priority` acts as a fallback and
   orders non-`boxd` probe tiers; probing stops once a tier can start the run.
+- **Cloud hosts (Daytona).** `box setup daytona` writes the entry: `"kind": "daytona"`, `endpoint`,
+  `token_file` and `"mode": "sandbox"`, its only mode, at `priority: -2` ([cloud.md](cloud.md#box-setup-daytona)).
 - **Cloud hosts (Modal).** Set `"kind": "modal"`, `endpoint` (`https://`, or loopback `http://` for
   tests), `token_file` (`{"headers": {...}}`, relative to the `agent-box` config dir), and optional
   `mode` (`"function"` default, or `"sandbox"`). Omit `remote` and `project`. `box setup modal` sets
@@ -498,8 +500,8 @@ Host notes (#478) store facts `box` cannot measure (owner prose, key/value specs
 - **Editing (owner only).** `box hosts notes edit <name>` opens prose and specs in `$VISUAL`/`$EDITOR`
   with optimistic revision locking; `box hosts notes set <name> --spec k=v` updates specs (empty value
   removes one). Both record `owner`, preserve the observation log, and are also available on each
-  host's dashboard page ([ui.md](ui.md), #499). `box setup modal` seeds initial notes only if none
-  exist ([cloud.md](cloud.md#box-setup-modal), #500).
+  host's dashboard page ([ui.md](ui.md), #499). `box setup modal` and `box setup daytona` seed initial notes
+  only if none exist ([cloud.md](cloud.md#box-setup-modal), #500).
 - **Agent observations.** Over MCP, agents can only append one-line observations (max 500 chars) via
   `box_status` with `note` (and optional `host`), signed with harness and session (#498). All timestamps
   are UTC. Redeploy an older Cloudflare manager (`box setup cloudflare --redeploy`) if notes return `404`.

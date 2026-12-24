@@ -1,6 +1,6 @@
 # Cloud Runner Protocol (`runner-v1`)
 
-`runner-v1` is the HTTP+JSON contract between the `box` CLI / fleet dispatcher and a remote cloud runner (such as Modal). The Go client stays backend-agnostic: it speaks only this protocol and reads opaque auth headers from the host's token file.
+`runner-v1` is the HTTP+JSON contract between the `box` CLI / fleet dispatcher and a cloud runner: a remote one (Modal's), or [one inside `box`](#a-runner-inside-box) for a sandbox service. The Go client stays backend-agnostic: it speaks only this protocol and reads opaque auth headers from the host's token file.
 
 Golden fixtures live under [`docs/protocol/runner-v1/`](protocol/runner-v1/).
 
@@ -50,6 +50,23 @@ Non-2xx JSON responses use a uniform error envelope:
 | `409` | `gone` | Sandbox no longer kept (`keepSec` expired or `function` mode); `pull` unavailable | [`error-gone.json`](protocol/runner-v1/error-gone.json) |
 | `423` | `paused` | Runner paused (`POST /v1/pause`); fleet turn-away to next host | [`error-paused.json`](protocol/runner-v1/error-paused.json) |
 | `408` / `5xx` / network | — | On a submission: `408` and `5xx` make `box` look the job up; not found, or a network error, is an unconfirmed submission: **do not** retry on another host. While following a job: `408` and `5xx` are retried for up to 2 minutes, or 10 seconds for the last log read once the job has ended | — |
+
+## A runner inside `box`
+
+A sandbox service such as Daytona rents Linux machines and has nowhere to host a runner, so for it
+`sandboxHost` (`cmd/box/sandbox_host.go`) answers this protocol inside the `box` process, and the
+client code above it is the same as for Modal (#771).
+
+- **State** is `cloud/<host>/` in the state directory beside box's job files: the limits, the pause,
+  each job with its cost, and ended jobs' logs. A lock file orders the `box` processes that share it.
+- **The job** runs under a script in the sandbox that writes its log, report and exit code to files.
+  Any `box` process can read them, so none has to stay. Each sandbox has a time limit at the service,
+  set before the job starts, which deletes it if no `box` comes back.
+- **A service** is a `sandboxProvider` (create, delete, run a command, copy a file) and an entry in
+  `sandboxKinds` (`cmd/box/sandbox_kinds.go`), which gives it a `box setup` command and a place on the
+  Connections page. The image is `provision/sandbox/toolchain.sh`, shared by all of them.
+- **Two more errors**: `424 provider` when the service refused something, with its own message, and
+  `502 unavailable` when it couldn't be reached.
 
 ## Endpoints
 

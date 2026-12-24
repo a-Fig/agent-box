@@ -50,7 +50,7 @@ var scenarios = []struct {
 	{"headless", "Nobody is logged on to the PC: the headless enforcer holds Full, and a request for Shared from a phone waits for the tray.", buildHeadless},
 	{"lost", "boxd restarted and found a job's box gone: the job is lost.", buildLost},
 	{"week", "A week of history: jobs, box-hours, modes and refusals.", buildWeek},
-	{"cloud", "The PC in My PC, so runs spill over to four Modal hosts: one well under its cap, one past its warning, one at its cap, and one the runner itself has paused.", buildCloud},
+	{"cloud", "The PC in My PC, so runs spill over to four cloud hosts: one well under its cap, one past its warning, one at its cap, and one the runner itself has paused.", buildCloud},
 	{"controller", "The page on Cloudflare: the fleet controller's copy of two hosts, the PC heard from 20s ago and a second PC last heard from 4 minutes ago.", buildController},
 	{"nightly", "The host follows nightlies: boxd and the tray run last night's, and Go back to stable is offered.", buildNightly},
 }

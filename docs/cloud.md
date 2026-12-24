@@ -1,10 +1,12 @@
 # Cloud overflow and the fleet manager
 
-agent-box runs on machines you own first. Two optional components sit beside them:
+agent-box runs on machines you own first. Three optional components sit beside them:
 
 - **Modal cloud runner** (`kind: "modal"` in `hosts.json`): metered overflow compute when every
   owned host is busy, asleep, or in My PC. Runs `box run` jobs on [Modal](https://modal.com) via
   [`runner-v1`](runner-protocol.md).
+- **Daytona sandboxes** (`kind: "daytona"`): the same overflow on [Daytona](https://daytona.com),
+  with an API key and nothing to deploy ([below](#box-setup-daytona)).
 - **Fleet manager** (also called the fleet controller): holds each host's last dashboard state, the
   global cloud-launch pause, the fleet tier list, host on/off switches, and host notes over
   [`controller-v1`](controller-protocol.md). Runs in one of two places:
@@ -15,18 +17,19 @@ agent-box runs on machines you own first. Two optional components sit beside the
     no Cloudflare dependency, but goes down whenever that host sleeps or turns off and only answers
     on the tailnet ([below](#a-host-as-the-fleet-manager)).
 
-Neither component is required. `box setup modal`, `box setup cloudflare`, and `box setup manager`
-all support `--dry-run` to preview every step and config diff without making network calls or
+None of them is required. `box setup modal`, `box setup daytona`, `box setup cloudflare`, and
+`box setup manager` all support `--dry-run` to preview every step and config diff without making network calls or
 writing files.
 
 ## What it costs
 
-The aim is $0 a month for both. Prices and plan limits are as of 2026-11-27; check the providers'
-pages before relying on them.
+The aim is $0 a month. Prices and plan limits are as of 2026-11-27 (Daytona's: 2026-12-24); check
+the providers' pages before relying on them.
 
 | | Free part | What needs a card |
 | --- | --- | --- |
 | Modal runner | Modal's Starter plan includes $30 of compute credit a month. box caps the runner at $25 a month by default, and it keeps no warm containers (`min_containers=0`), so an idle runner costs nothing; its endpoint bills while it answers and for about a minute after. | Spending past the monthly credit. Set a hard limit in Modal too (below). |
+| Daytona sandboxes | A new account comes with free credit. After it, a medium sandbox is about $0.27 an hour, billed by the second, and box's image (1.5 GiB) about $0.12 a month. box caps it at $25 a month by default, and nothing runs between jobs. | Spending past the free credit. Set a hard limit in Daytona too ([below](#box-setup-daytona)). |
 | Fleet controller | Workers Free: 100,000 requests a day and SQLite Durable Objects, with no D1, KV or R2. A host sends about 2,000 to 3,000 requests a day, so a handful of hosts fit. | Nothing. Past the daily limit Cloudflare refuses requests until the next day; it doesn't bill. |
 
 Modal bills two ways, chosen by the host's `mode`:
@@ -40,7 +43,8 @@ Each cloud run prints a cost line, and `box status` shows the month's spend agai
 
 ## Budget guardrails
 
-Several limits stack, so one mistake doesn't become a bill:
+Several limits stack, so one mistake doesn't become a bill. These are the Modal runner's; Daytona
+has the same settings, and [its section](#box-setup-daytona) says what differs:
 
 - **`capUSD`** (default 25): the runner's monthly cap. Once spent plus running cost reaches it,
   the runner answers `402 budget` and `box run` moves on to your other hosts (exit 75 if none can
@@ -156,6 +160,49 @@ other changes stand. `box hosts remove` leaves
 the runner deployed in your Modal workspace, where it costs nothing idle, and prints
 `modal app stop agent-box-runner`, which deletes it. Both show the `hosts.json` diff they wrote,
 and a change that would make `hosts.json` fail to parse is refused before it is written.
+
+## `box setup daytona`
+
+You need an API key from [Daytona's dashboard](https://app.daytona.com/dashboard/keys) that can read
+and write sandboxes and images, and delete them. box uses Daytona's v2 API; keys from the older
+app.daytona.io don't work with it (seen 2026-12-24). Save the key to a file, alone on one line:
+
+```sh
+box setup daytona --dry-run --token-in daytona-key.txt   # see the plan first
+box setup daytona --token-in daytona-key.txt             # or --token-in - to read stdin
+```
+
+Setup checks the key, saves the limits, has Daytona build box's image (about a minute, the first time
+only), writes the key to `<config>/agent-box/<name>-token.json` (0600) and adds the host to
+`hosts.json` at priority -2. The flags are Modal's `--name`, `--cap`, `--max-concurrent`,
+`--max-timeout` and `--keep`, with the same defaults, and a rerun likewise changes only what it is
+given flags for. `box hosts set`, `box hosts remove`, `box cloud pause|resume|stop` and the Connections
+page work as they do for Modal.
+
+Daytona has nowhere to host a runner of ours, so `box` itself is the runner
+([runner-protocol.md](runner-protocol.md#a-runner-inside-box)). What follows from that:
+
+- **The cap, the pause and the job list belong to one computer.** A second computer set up with the same
+  account has its own, so together they can spend both caps. The budget in Daytona covers them all.
+- **`box cloud stop` reaches further**: it cancels this computer's jobs and deletes every other sandbox
+  box started on the account, including other computers' and ones kept for `box pull`.
+- **A job outlives the `box` that started it.** Its result is read by the next `box` command that asks
+  about it, on the same computer. If none does, the sandbox is billed until the job's time limit and
+  about 35 minutes more, then deleted with the result unread, and the job shows as `lost`.
+- **`box pull` works** while the sandbox is kept (`--keep`, 5 minutes by default), and that time is
+  billed.
+
+Each job gets a new sandbox with its size's CPUs, memory and disk: mini, small, medium or large. There
+is no GPU and no `/cache`. A run took 12 to 18 seconds from command to result once Daytona had used
+the image, and about 45 while it hadn't (2026-12-24). The job's worktree, uncommitted changes included,
+goes to Daytona's computers.
+
+The spend is box's estimate at Daytona's list prices. **The hard limit is Daytona's own**: a monthly
+budget on the key's project, in its dashboard. An empty wallet also stops new sandboxes while automatic
+top-up is off.
+
+`box hosts remove daytona` deletes the token file. Box's image and the API key stay in the Daytona
+account until you delete them there.
 
 ## `box setup cloudflare`
 
