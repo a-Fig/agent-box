@@ -38,6 +38,8 @@ type fleetHost struct {
 	// Wake is the base URL of an overflow host's waker (internal/wake): the small daemon that
 	// answers for the host while its runtime is off. Empty means the host has none.
 	Wake string `json:"wake,omitempty"`
+	// SSH is what ssh calls a host that is reached through it (ssh_host.go).
+	SSH string `json:"ssh,omitempty"`
 	// managerPriority says Priority came from the fleet manager's tier list (fleet_order.go),
 	// so the host's boxd doesn't replace it and it is tiered by its number.
 	managerPriority bool
@@ -78,6 +80,7 @@ type rawFleetHost struct {
 	ControllerID string `json:"controller_id,omitempty"`
 	Role         string `json:"role,omitempty"`
 	Wake         string `json:"wake,omitempty"`
+	SSH          string `json:"ssh,omitempty"`
 }
 
 // configuredHosts reads agent-box/hosts.json in the user's config directory.
@@ -136,6 +139,7 @@ func (a *App) readHosts(path, configDir string) ([]fleetHost, error) {
 			ControllerID: strings.TrimSpace(raw.ControllerID),
 			Role:         strings.TrimSpace(raw.Role),
 			Wake:         strings.TrimSpace(raw.Wake),
+			SSH:          strings.TrimSpace(raw.SSH),
 		}
 		if host.Role == roleAlwaysOn {
 			host.Role = "" // the default, as --role always-on writes it
@@ -145,6 +149,9 @@ func (a *App) readHosts(path, configDir string) ([]fleetHost, error) {
 		}
 		if host.Wake != "" && (!host.overflow() || !validCloudEndpoint(host.Wake)) {
 			return nil, fmt.Errorf("%s: host %d wake must be an absolute https:// URL (or http:// on loopback) without credentials, query, or fragment, on an overflow host", path, i+1)
+		}
+		if host.SSH != "" && (host.Kind != "" || !sshName.MatchString(host.SSH)) {
+			return nil, fmt.Errorf("%s: host %d ssh must be what the ssh command calls it, on a host with an incus remote", path, i+1)
 		}
 		if host.Kind == "" {
 			if host.Name == "" || host.Remote == "" {

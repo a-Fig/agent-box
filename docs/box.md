@@ -351,6 +351,20 @@ overflow host can't be asked, since connecting it takes its waker's address. Wit
 changes nothing and prints the state; `box setup send --yes [--connect '<line>']` is the form for that
 case.
 
+A host that is reached only by SSH takes `box setup send --connect ssh:<host>`, with whatever you type
+after `ssh` (#762). It runs `box setup run` there, reads the line it prints, and lists the host with
+`"ssh": "<host>"` in `hosts.json`. The host's incus remote is then a port on this computer (18443 or
+the next free one), forwarded to the host's Incus. `box` opens that forward with the system's `ssh`
+before it uses the host, if nothing answers on the port. The forward ends on its own an hour later, or
+once nothing uses it after that. A job doesn't depend on it: when it drops, following the job opens it
+again. What to know:
+- `ssh` has to get in without asking anything, so with a key that is in `ssh-agent` or has no
+  passphrase.
+- The forward carries Incus alone, not `boxd`: from this computer such a host has no dashboard and no
+  queue, so a run that doesn't fit is refused, and `box sessions` can't use it.
+- A host whose certificate is renewed (one on a tailnet with HTTPS certificates) is refused, because
+  the certificate is pinned. Connect to it over the tailnet.
+
 On Ubuntu and Debian there is a second switch, "This computer runs jobs for coding agents" (#580). Turning it on
 checks the machine (Linux 6.12, 6 GB of RAM, 75 GB free), says what it will change,
 asks how much disk boxes may use, and runs `provision/setup-host.sh` with sudo, showing its steps;

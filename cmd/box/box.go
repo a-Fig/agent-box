@@ -132,8 +132,9 @@ type App struct {
 }
 
 func newApp() *App {
+	r := &sshRunner{next: newIncusRunner(execRunner{}), open: openForward}
 	a := &App{
-		R:       newIncusRunner(execRunner{}),
+		R:       r,
 		Remote:  env("BOX_REMOTE", "pc"),
 		Project: env("BOX_PROJECT", "agents"),
 		Image:   env("BOX_IMAGE", "agent-base"),
@@ -152,6 +153,7 @@ func newApp() *App {
 		StateDir:   defaultStateDir(),
 		remotes:    &remoteCache{},
 	}
+	r.hosts = a.configuredHosts
 	if p := findT3(os.Getenv); p != "" {
 		a.Push = t3CLI{path: p}
 	}

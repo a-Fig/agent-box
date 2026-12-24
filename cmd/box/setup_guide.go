@@ -55,7 +55,9 @@ type guide struct {
 	getBoxd  func(context.Context) ([]byte, error)
 	boxd     []byte // it, once downloaded
 	noOwner  func() bool
-	askEvery time.Duration // between looks while a host's owner decides
+	askEvery time.Duration                                    // between looks while a host's owner decides
+	forward  func(ctx context.Context, to, addr string) error // opens a connection over SSH
+	certEnds func(ctx context.Context, addr string) (time.Time, error)
 	facts    func(context.Context) (hostFacts, error)
 	canHost  bool // the second switch is here
 	hostOn   func() bool
@@ -67,6 +69,7 @@ type guide struct {
 func runGuide(ctx context.Context, a *App, args []string, stdin io.Reader) int {
 	g := &guide{a: a, goos: runtime.GOOS, stdin: stdin, root: os.Geteuid() == 0, canHost: hostKind().fits(), hostOn: hostIsOn,
 		hasBoxd: runtime.GOARCH == "amd64", getBoxd: releasedBoxd, noOwner: boxdHasNoOwner, askEvery: 2 * time.Second,
+		forward: openForward, certEnds: certificateEnds,
 		facts: func(ctx context.Context) (hostFacts, error) { return readHostFacts(ctx, a.R) }}
 	only := ""
 	if len(args) > 0 {
@@ -75,7 +78,7 @@ func runGuide(ctx context.Context, a *App, args []string, stdin io.Reader) int {
 		fs.SetOutput(a.Err)
 		fs.Usage = func() { fmt.Fprint(a.Err, setupUsage) }
 		if only == "send" {
-			fs.StringVar(&g.connect, "connect", "", "a host's name on your tailnet, or the line its setup printed, in quotes")
+			fs.StringVar(&g.connect, "connect", "", "a host's name on your tailnet, ssh:<host>, or the line its setup printed, in quotes")
 		} else {
 			fs.IntVar(&g.disk, "disk", 0, "GB of disk boxes may use")
 		}
@@ -216,7 +219,7 @@ func (g *guide) run(ctx context.Context, only string) error {
 	case !change:
 		g.say("Nothing was changed.")
 		if st.on() && pick != "2" {
-			g.say("To check it or finish what is missing: box setup send\nTo add another computer: box setup send --connect <its name on your tailnet, or in quotes the line\nits setup printed>")
+			g.say("To check it or finish what is missing: box setup send\nTo add another computer: box setup send --connect <its name on your tailnet, ssh:<host>, or in\nquotes the line its setup printed>")
 		}
 		return nil
 	case pick == "2" && on:
@@ -240,7 +243,7 @@ func (g *guide) pick(ctx context.Context) (string, error) {
 }
 
 func (g *guide) nobody() {
-	g.say("\nNobody can answer questions here, so nothing was changed. To change it, run box setup in a\nterminal. Or, to turn it on once this computer's owner has said yes:\n\n  box setup send --yes --connect '<the line the host's setup printed>'\n\n--connect isn't needed when a host is already connected. Without it, on your tailnet, it asks the host\nthere, and the owner approves that on the host's dashboard.")
+	g.say("\nNobody can answer questions here, so nothing was changed. To change it, run box setup in a\nterminal. Or, to turn it on once this computer's owner has said yes:\n\n  box setup send --yes --connect '<the line the host's setup printed>'\n\n--connect isn't needed when a host is already connected. Without it, on your tailnet, it asks the host\nthere, and the owner approves that on the host's dashboard. For a host reached only with ssh, it is\n--connect ssh:<host>.")
 	if g.canHost {
 		g.say("To have this computer run jobs: box setup run --yes")
 	}
@@ -416,7 +419,7 @@ func (g *guide) turnOn(ctx context.Context, st machineState) error {
 			return err
 		}
 	} else {
-		g.say("\nHosts already connected: %s. To add another: box setup send --connect <its name on your\ntailnet, or in quotes the line its setup printed>", andList(st.hosts))
+		g.say("\nHosts already connected: %s. To add another: box setup send --connect <its name on your\ntailnet, ssh:<host>, or in quotes the line its setup printed>", andList(st.hosts))
 	}
 	if err := g.joinAgents(ctx, st); err != nil {
 		return err
@@ -497,6 +500,7 @@ func (g *guide) installIncus(ctx context.Context) error {
 // connectLine is what the host's connect line says.
 type connectLine struct {
 	name, addr, token, fingerprint, project string
+	ssh                                     string // what ssh calls the host, when it is reached through it
 }
 
 var (
@@ -564,6 +568,10 @@ func (g *guide) connectHost(ctx context.Context, st machineState) (string, error
 		if l, err = parseConnect(g.connect); err != nil {
 			return "", err
 		}
+	} else if to, ok := sshTarget(g.connect); ok {
+		if l, err = g.connectSSH(ctx, to, st); err != nil {
+			return "", err
+		}
 	} else if h, ask, err := g.chooseHost(ctx); err != nil {
 		return "", err
 	} else if ask {
@@ -571,15 +579,21 @@ func (g *guide) connectHost(ctx context.Context, st machineState) (string, error
 			return "", err
 		}
 	} else if g.in == nil {
-		return "", errors.New("no host is connected, and none on a tailnet can be asked. Give the line the host's setup printed: box setup send --yes --connect '<line>'")
+		return "", errors.New("no host is connected, and none on a tailnet can be asked. Give the line the host's setup printed, or ssh:<host>: box setup send --yes --connect '<line>'")
 	}
 	if l.name == "" {
 		g.say("\nWhich computer should they use? Setting one up ends by printing a line like this:\n\n  %s\n\nNone set up yet? Start there: %s\n", connectExample, provisionDocs)
 	}
 	for l.name == "" {
-		s, err := g.ask(ctx, "Paste that line here, or press Enter to stop:")
+		s, err := g.ask(ctx, "Paste that line here, or ssh:<host> for one you reach with ssh, or press Enter to stop:")
 		if err != nil {
 			return "", err
+		}
+		if to, ok := sshTarget(s); ok {
+			if l, err = g.connectSSH(ctx, to, st); err != nil {
+				return "", err
+			}
+			break
 		}
 		if s == "" {
 			return "", errors.New("stopped: no host was added. Run box setup send when you have the line")
@@ -640,6 +654,9 @@ func (g *guide) addRemote(ctx context.Context, l connectLine) error {
 	if err == nil {
 		err = errors.New(endLine(out))
 	}
+	if l.ssh != "" {
+		return fmt.Errorf("couldn't connect to %s over SSH: %s\nTo try again with a new line: box setup send --connect ssh:%s", l.name, strings.ReplaceAll(err.Error(), l.token, "<token>"), l.ssh)
+	}
 	again := "setup-host.sh --client-only --new-client"
 	if l.name != "pc" {
 		again += " --remote " + l.name
@@ -657,18 +674,30 @@ func (g *guide) listHost(l connectLine, st machineState) (string, error) {
 		return "", err
 	}
 	for _, h := range hosts {
-		if h.Kind == "" && h.Remote == l.name {
+		if h.Kind != "" || h.Remote != l.name {
+			continue
+		}
+		if h.SSH == l.ssh {
 			return h.Name, nil
 		}
+		return h.Name, g.editHosts(l.name, func(hosts []map[string]json.RawMessage) ([]map[string]json.RawMessage, error) {
+			for _, raw := range hosts {
+				if remote, _ := plainJSON(l.name, ""); string(raw["remote"]) != string(remote) {
+					continue
+				}
+				if delete(raw, "ssh"); l.ssh != "" {
+					raw["ssh"], _ = plainJSON(l.ssh, "")
+				}
+			}
+			return hosts, nil
+		})
 	}
 	// The default remote alone needs no hosts.json.
 	otherProject := l.project != "" && l.project != g.a.Project
-	if l.name == g.a.Remote && st.noFile && !otherProject {
+	if l.name == g.a.Remote && st.noFile && !otherProject && l.ssh == "" {
 		return l.name, nil
 	}
-	quiet := *g.a
-	quiet.Out = io.Discard
-	write, err := quiet.planHosts(func(hosts []map[string]json.RawMessage) ([]map[string]json.RawMessage, error) {
+	return l.name, g.editHosts(l.name, func(hosts []map[string]json.RawMessage) ([]map[string]json.RawMessage, error) {
 		if st.noFile && len(st.hosts) == 0 {
 			hosts = nil // only the default remote, which isn't there
 		}
@@ -678,15 +707,25 @@ func (g *guide) listHost(l connectLine, st machineState) (string, error) {
 		if otherProject {
 			h["project"], _ = plainJSON(l.project, "")
 		}
+		if l.ssh != "" {
+			h["ssh"], _ = plainJSON(l.ssh, "")
+		}
 		return append(hosts, h), nil
 	})
+}
+
+// editHosts changes hosts.json for the host called name.
+func (g *guide) editHosts(name string, edit func([]map[string]json.RawMessage) ([]map[string]json.RawMessage, error)) error {
+	quiet := *g.a
+	quiet.Out = io.Discard
+	write, err := quiet.planHosts(edit)
 	if err == nil {
 		err = write()
 	}
 	if err != nil {
-		return "", fmt.Errorf("%s is connected, but couldn't be listed in hosts.json: %w", l.name, err)
+		return fmt.Errorf("%s is connected, but couldn't be listed in hosts.json: %w", name, err)
 	}
-	return l.name, nil
+	return nil
 }
 
 func (g *guide) joinAgents(ctx context.Context, st machineState) error {

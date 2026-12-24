@@ -36,12 +36,12 @@ const setupUsage = `usage:
   box setup                                 let this machine's coding agents use your other computers:
                                             it does the steps and checks them; run it again to see
                                             what's on or turn it off
-  box setup send [--connect <host>|'<line>'] [--yes]
+  box setup send [--connect <host>|ssh:<host>|'<line>'] [--yes]
                                             turn it on without the first question, go on after a
                                             problem, or check it again. On a tailnet it finds your
                                             hosts and asks one; you approve on its dashboard.
-                                            --connect names the host to ask, or takes the line its
-                                            setup printed; --yes answers yes to every step, for use
+                                            --connect names the host to ask, or one you reach with
+                                            ssh, or takes the line its setup printed; --yes answers yes to every step, for use
                                             without a terminal
   box setup run [--disk <GB>] [--yes]       make this computer run jobs for coding agents (Ubuntu or
                                             Debian, with sudo), or connect one more computer to it. On
