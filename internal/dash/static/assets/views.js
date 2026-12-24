@@ -725,8 +725,31 @@ function enforcerLine(m, alive) {
   );
 }
 
+// A computer whose box setup asks to use this host (#757). The code is on its screen too, so the
+// owner can tell it from another one asking.
+function askBanner(a, m) {
+  const answer = (approve) =>
+    act(
+      "ask-" + a.code,
+      () => post("/api/asks/" + a.code, { approve }),
+      (asks) => ((S.asks = asks), toast(approve ? a.name + " may use " + m.name + " now." : "Refused " + a.name + ".")),
+    );
+  return h(
+    "div",
+    { class: "banner ask", role: "status" },
+    icon("monitor"),
+    h("div", { class: "ask-text" }, h("strong", null, a.name + " asks to use " + m.name + ". "), "Its coding agents could then run jobs in boxes here. Approve it only if its box setup shows the code ", h("strong", { class: "ask-code" }, a.code), "."),
+    h(
+      "div",
+      { class: "ask-actions" },
+      control("ask-" + a.code, { class: "btn btn-sm btn-primary", type: "button", onclick: () => answer(true) }, "Approve"),
+      control("refuse-" + a.code, { class: "btn btn-sm btn-outline", type: "button", disabled: busy.has("ask-" + a.code), onclick: () => answer(false) }, "Refuse"),
+    ),
+  );
+}
+
 function banners(m) {
-  const out = [];
+  const out = S.asks.map((a) => askBanner(a, m));
   // On Cloudflare, a host the controller hasn't heard from for 3 minutes: it is shown as it last
   // reported, not as down, since the controller can't tell asleep from a dropped connection.
   if (m.stale && m.seenAt)

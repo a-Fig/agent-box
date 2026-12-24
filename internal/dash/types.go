@@ -515,6 +515,8 @@ type State struct {
 	// show and change. Both are absent without a controller.
 	Priorities *Priorities        `json:"priorities,omitempty"`
 	HostsOff   map[string]HostOff `json:"hostsOff,omitempty"`
+	// Asks is the computers waiting for the owner to let them use this host (#757).
+	Asks []Ask `json:"asks,omitempty"`
 	// Source is SourceController when the fleet controller built this state from the hosts' last
 	// reports, for the page on Cloudflare: the page then polls GET /api/state instead of opening
 	// the event stream, and leaves logs, history and controls to the PC's own dashboard. boxd
@@ -528,6 +530,56 @@ const SourceController = "controller"
 
 // FinishedInState is how many finished jobs State.Jobs keeps.
 const FinishedInState = 50
+
+// Ask is a computer on the owner's tailnet that asks to use this host. box setup shows the same
+// Code there, so the owner can tell which one it is.
+type Ask struct {
+	Code string    `json:"code"`
+	Name string    `json:"name"`
+	At   time.Time `json:"at"`
+}
+
+// AskHost is GET /api/connect: a host that takes requests, by the name box calls it.
+type AskHost struct {
+	ID string `json:"id"`
+}
+
+// AskBody is POST /api/connect, and AskReply its answer. ID is for the computer that asked alone.
+type (
+	AskBody struct {
+		Name string `json:"name"`
+	}
+	AskReply struct {
+		ID   string `json:"id"`
+		Code string `json:"code"`
+	}
+)
+
+// AskAnswerBody is POST /api/asks/{code}, the owner's answer; the reply is the []Ask still waiting.
+type AskAnswerBody struct {
+	Approve bool `json:"approve"`
+}
+
+// AskAnswer is POST /api/connect/{id}: how the request stands, with the connect line once approved.
+type AskAnswer struct {
+	State string `json:"state"`
+	Line  string `json:"line,omitempty"`
+}
+
+// AskAnswer.State.
+const (
+	AskWaiting  = "waiting"
+	AskApproved = "approved"
+	AskRefused  = "refused"
+	AskGone     = "gone" // not answered in time, or boxd restarted
+)
+
+// Client is a computer that may use this host: GET /api/clients lists them, and
+// POST /api/clients/{fingerprint}/remove takes one out and answers with the rest.
+type Client struct {
+	Name        string `json:"name"` // empty for one added with a pasted line
+	Fingerprint string `json:"fingerprint"`
+}
 
 // ParseBoxQuery reads the box GET /api/jobs asks about: box (its name), machine, uid and created
 // (its createdAt, RFC3339, for jobs recorded before BoxUID; see RanOn). All four are needed.
@@ -991,6 +1043,7 @@ const (
 	EventJobGone = "job-gone" // JobGone
 	EventCloud   = "cloud"    // CloudState
 	EventFleet   = "fleet"    // FleetState
+	EventAsks    = "asks"     // []Ask
 )
 
 // BoxGone and JobGone name what went.

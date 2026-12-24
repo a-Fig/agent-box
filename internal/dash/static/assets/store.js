@@ -31,6 +31,7 @@ const S = {
   cloudPaused: false, // the page's pause on cloud launches
   controller: null, // the fleet controller's requests today (dash.ControllerUsage), or null
   priorities: null, // the fleet's tier list (dash.Priorities), or null without a controller
+  asks: [], // computers asking to use this host (dash.Ask); none on Cloudflare
   hostsOff: {}, // the hosts turned off, by their ID on the controller (dash.HostOff)
   orderSaving: false, // while this page saves an order: what it shows is newer than what it is sent
   orderSkipped: null, // the last order boxd sent meanwhile, shown if the save fails
@@ -193,6 +194,7 @@ function applyState(st) {
   S.cloud = st.source === "controller";
   applyCloud(st);
   applyFleet(st, S.cloud && Date.parse(st.now) <= Date.parse(S.offSaved));
+  S.asks = st.asks || [];
   S.gen++;
   S.conn = "live";
 }
@@ -292,6 +294,7 @@ function openStream() {
   on("updates", applyUpdates);
   on("cloud", applyCloud);
   on("fleet", (f) => applyFleet(f));
+  on("asks", (a) => (S.asks = a || []));
   // On a drop the page starts over from the state, after a breath, so a stream that keeps
   // failing doesn't spin.
   es.onerror = () => {

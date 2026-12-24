@@ -40,6 +40,7 @@ type fakeIncus struct {
 	fileReads     int
 	cli           []string
 	cliErr        func(args []string) error
+	cliOut        map[string]string // a CLI command, its arguments joined -> what it prints
 	files         map[string]string // <box><path> -> its content
 	fileErr       func() error      // runs, under the lock, as FileRange reads
 	cancel        string            // the last cancel script
@@ -346,6 +347,9 @@ func (f *fakeIncus) CLI(_ context.Context, stdin string, args ...string) ([]byte
 		if err := f.cliErr(args); err != nil {
 			return nil, err
 		}
+	}
+	if out, ok := f.cliOut[strings.Join(args, " ")]; ok {
+		return []byte(out), nil
 	}
 	switch args[0] {
 	case "file":

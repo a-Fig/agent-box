@@ -65,7 +65,7 @@ box expose web off
   box is root in its own network namespace: it can add any address there, the bridge gateway's
   included (tried on the PC, 2026-12-06). So `boxd` forwards only to an address inside the
   bridge's subnet that isn't the host's. Anywhere else would reach what the host can and a box
-  can't (the host's own ports, the tailnet).
+  can't (the host's own ports). A box does reach the tailnet's other devices, as its host (#760).
 - **Not held yet: which box answers.** Inside the bridge's subnet nothing stops a box from taking
   another box's address, in its own report or on the wire (ARP), so code in one box could answer
   at another box's published address, to the owner's session there. The owner check says who is

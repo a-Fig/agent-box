@@ -59,6 +59,8 @@ func (w *guideWorld) Run(ctx context.Context, c Cmd) (Result, error) {
 		}
 		write(w.t, filepath.Join(w.home, ".claude.json"), cfg)
 		return r, err
+	case c.Name == "tailscale":
+		return Result{}, errors.New("not installed")
 	case c.Console:
 		w.ran = append(w.ran, c.Name+" "+line)
 		w.path["incus"] = true

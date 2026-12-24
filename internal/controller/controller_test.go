@@ -363,10 +363,14 @@ func TestTrimState(t *testing.T) {
 		Machines: []dash.Machine{{ID: "pc", Host: &dash.HostUsage{CPUs: 16, CPUPct: 12.5}}},
 		Boxes:    []dash.Box{{Name: "b1"}},
 		Jobs:     jobs,
+		Asks:     []dash.Ask{{Code: "4821", Name: "laptop"}},
 		Now:      base,
 	}
 
 	trimmed := TrimState(orig)
+	if trimmed.Asks != nil {
+		t.Errorf("a computer's request to connect went to the controller: %+v", trimmed.Asks)
+	}
 	if len(orig.Jobs) != 28 {
 		t.Fatalf("TrimState mutated input length to %d", len(orig.Jobs))
 	}

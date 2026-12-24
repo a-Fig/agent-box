@@ -68,11 +68,11 @@ irm https://raw.githubusercontent.com/a-Fig/agent-box/main/install.ps1 | iex
 ```
 
 The installer goes on into `box setup`, which lets the machine's coding agents use your host. It
-installs the `incus` command-line client (not Incus itself) if it's missing, takes the line the
-host's setup printed, gives Claude Code, Codex, and Antigravity box's tools, and runs one tiny job to
-check it all. After a problem, `box setup send` goes on from there; `box setup` shows what's on and
-turns it off. If the installer only names the next steps, its release is from before `box setup`:
-follow the steps it prints.
+installs the `incus` command-line client (not Incus itself) if it's missing, finds your host on your
+tailnet or takes the line its setup printed, gives Claude Code, Codex, and Antigravity box's tools, and
+runs one tiny job to check it all. After a problem, `box setup send` goes on from there; `box setup`
+shows what's on and turns it off. If the installer only names the next steps, its release is from before
+`box setup`: follow the steps it prints.
 
 You can also hand your agent [docs/agents/join.md](docs/agents/join.md) (which asks before
 installing and includes Cursor). From then on, agents offload heavy runs themselves.

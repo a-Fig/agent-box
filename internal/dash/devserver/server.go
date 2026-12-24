@@ -37,6 +37,8 @@ type server struct {
 	cmds    *commandQueue // the controller's queue of the page's controls, in the controller scenario
 	name    string        // the fixture's own name for the machine, which a rename to "" goes back to
 
+	clients []dash.Client // the computers that may use the host
+
 	nextPort int // the last tailnet port handlePort gave out, past 7810, wrapping inside 7800-7899
 }
 
@@ -57,7 +59,8 @@ func newServer(sc fixture.Scenario, now func() time.Time) *server {
 	s := &server{
 		now: now, sc: sc, done: done, logs: sc.Logs,
 		subs: map[chan dash.Event]bool{}, player: fixture.NewPlayer(uint64(len(sc.Name)) * 7919),
-		plan: map[string]time.Time{},
+		plan:    map[string]time.Time{},
+		clients: []dash.Client{{Fingerprint: strings.Repeat("7be2c945", 8)}, {Name: "dev-laptop", Fingerprint: strings.Repeat("3f9a17c0", 8)}},
 	}
 	if s.logs == nil {
 		s.logs = map[string]string{}
@@ -822,6 +825,39 @@ func (s *server) handleCloudUsage(r *http.Request, body []byte) (int, any, error
 	}
 	s.publish(dash.EventCloud, s.cloudState())
 	return http.StatusNoContent, nil, nil
+}
+
+// handleAsk answers a computer that asks to connect. One let in is trusted at once here; on a host
+// that waits for its box setup to use the token.
+func (s *server) handleAsk(r *http.Request, body []byte) (int, any, error) {
+	var b dash.AskAnswerBody
+	if err := decode(body, &b); err != nil {
+		return 0, nil, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	i := slices.IndexFunc(s.sc.State.Asks, func(a dash.Ask) bool { return a.Code == r.PathValue("code") })
+	if i < 0 {
+		return 0, nil, fail(http.StatusNotFound, dash.CodeNotFound, "That computer isn't asking any more.")
+	}
+	if b.Approve {
+		a := s.sc.State.Asks[i]
+		s.clients = append(s.clients, dash.Client{Name: a.Name, Fingerprint: strings.Repeat("b0"+a.Code+"d2", 8)})
+	}
+	s.sc.State.Asks = slices.Delete(slices.Clone(s.sc.State.Asks), i, i+1)
+	s.publish(dash.EventAsks, s.sc.State.Asks)
+	return http.StatusOK, s.sc.State.Asks, nil
+}
+
+func (s *server) handleClientRemove(r *http.Request, _ []byte) (int, any, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	i := slices.IndexFunc(s.clients, func(c dash.Client) bool { return c.Fingerprint == r.PathValue("fingerprint") })
+	if i < 0 {
+		return 0, nil, fail(http.StatusNotFound, dash.CodeNotFound, "That computer isn't connected any more.")
+	}
+	s.clients = slices.Delete(slices.Clone(s.clients), i, i+1)
+	return http.StatusOK, s.clients, nil
 }
 
 // handleCloudPause sets the page's cloud pause, as boxd's POST /api/cloud/pause.
