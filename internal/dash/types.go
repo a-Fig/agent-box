@@ -61,7 +61,7 @@ type Resources struct {
 	Disk      int64 `json:"disk"`
 }
 
-// Room is how many boxes of each size fit now; GPU is 0 or 1.
+// Room is how many boxes of each size fit now; GPU is at most mode.GPUBoxes.
 type Room struct {
 	Mini   int `json:"mini"`
 	Small  int `json:"small"`
@@ -730,7 +730,7 @@ func P90(ds []float64) float64 {
 const (
 	RefusedMyPC    = "mypc"
 	RefusedFull    = "full"     // the caps have no room for its size
-	RefusedGPUBusy = "gpu-busy" // another box has the GPU; a GPU run short of room is "full"
+	RefusedGPUBusy = "gpu-busy" // mode.GPUBoxes boxes have the GPU; a GPU run short of room is "full"
 )
 
 // Refusals lists the causes in display order.

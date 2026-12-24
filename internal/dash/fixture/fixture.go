@@ -516,7 +516,7 @@ func (w *world) refuseRecent(why string, n int, within time.Duration) {
 // box status does, and sets each box's CPUs from its size.
 func Allot(m *dash.Machine, boxes []dash.Box) {
 	m.Allocated = dash.Resources{Disk: cacheDisk}
-	gpuTaken := false
+	gpus := 0
 	for i := range boxes {
 		b := &boxes[i]
 		sz := sizeOf(b.Size)
@@ -524,7 +524,9 @@ func Allot(m *dash.Machine, boxes []dash.Box) {
 		m.Allocated.Memory += b.MemLimit
 		m.Allocated.Instances++
 		m.Allocated.Disk += bytesOf(sz.Disk)
-		gpuTaken = gpuTaken || sz.GPU
+		if sz.GPU {
+			gpus++
+		}
 		b.CPUs = sz.CPUs
 		if b.State != dash.BoxRunning {
 			b.CPUPct = 0
@@ -540,9 +542,7 @@ func Allot(m *dash.Machine, boxes []dash.Box) {
 		return max(n, 0)
 	}
 	m.Room = dash.Room{Mini: fits("mini"), Small: fits("small"), Medium: fits("medium"), Large: fits("large")}
-	if !gpuTaken {
-		m.Room.GPU = min(fits("gpu"), 1)
-	}
+	m.Room.GPU = max(min(fits("gpu"), mode.GPUBoxes-gpus), 0)
 }
 
 // finish works out what follows from the boxes and jobs: allocations, room,
@@ -883,7 +883,7 @@ func buildFull(w *world) {
 	w.refuseRecent(dash.RefusedFull, 9, 3*time.Hour)
 	w.refuseRecent(dash.RefusedGPUBusy, 4, 25*time.Minute)
 	w.queued(tidepool, 1, "feat/router-cache", dash.RefusedFull, 16*time.Minute+20*time.Second).Holding = true
-	w.queued(sparrow, 1, "fix/tokenizer-pad", dash.RefusedGPUBusy, 6*time.Minute+5*time.Second)
+	w.queued(sparrow, 1, "fix/tokenizer-pad", dash.RefusedFull, 6*time.Minute+5*time.Second)
 	w.queued(orbit, 0, "fix/sync-retry", dash.RefusedFull, 2*time.Minute+40*time.Second)
 }
 

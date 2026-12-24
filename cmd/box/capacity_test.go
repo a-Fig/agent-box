@@ -95,7 +95,7 @@ func TestCapacityRefusalRefreshesTheSelectedHost(t *testing.T) {
 func TestCapacityPreservesGPURequirement(t *testing.T) {
 	host := fleetHost{Name: "worker", Remote: "worker", Project: mode.Project, DashboardURL: "https://worker.example.com"}
 	worker := &fakeFleetHost{remote: host.Remote, project: host.Project, mode: "full", queueCapable: true,
-		keys: map[string]string{gpuKey: "allow"}, insts: []instance{{Name: "training", Status: "Running", Config: gpuConfig()}}}
+		keys: map[string]string{gpuKey: "allow"}, insts: []instance{{Name: "training", Status: "Running", Config: gpuConfig()}, {Name: "training2", Status: "Running", Config: gpuConfig()}}}
 	ff := newFakeFleet(t, worker)
 	ff.dashHosts[host.DashboardURL] = worker
 	a, out, dir := fleetDispatchTestApp(t, ff, []fleetHost{host})

@@ -23,7 +23,7 @@ box run --new -- 'npm ci && npx vitest run'   # throwaway box, kept up to 30m fo
 box run --new --fresh -- make test    # brand-new throwaway (skip idle-box reuse)
 box run --box big -- make test        # run on a named box
 box run --size large -- ./gradlew test  # choose box size: mini, small, medium (default), large
-box run --gpu -- python train.py      # throwaway box with the PC's RTX 3070 (CUDA); one at a time
+box run --gpu -- python train.py      # throwaway box with the PC's RTX 3070 (CUDA); two at a time
 box run --env CI=1 --timeout 30m -- npm test  # pass env vars; kill with exit 124 after 30m
 box job agent-box.20261123-120000-1a2b  # follow a job to completion (ID printed at start)
 box job <id> --offset 65536 --limit 32768  # read a byte slice of the log without waiting
@@ -160,13 +160,15 @@ Deleted boxes are printed (`deleted idle box murmur to make room`). If the box s
 `--gpu` (`--size gpu`: 6 CPUs, 8 GiB RAM, 40 GiB disk) passes the PC's RTX 3070 into the box via
 WSL's `/dev/dxg` for CUDA/PyTorch workloads ([The GPU box](DESIGN.md#the-gpu-box)).
 
-- **One at a time, always a throwaway.** Another GPU run waits in the queue (`--no-queue` exits 75:
-  `the GPU box is in use (job X)`). A finished GPU throwaway whose files aren't saved is held for 3 minutes for `box pull`
+- **Two at a time, always throwaways.** They share the card's speed and its 8 GB of memory, and nothing
+  divides either: a job needing most of the 8 GB slows down badly beside another that does. In Shared
+  only one fits the memory cap. A third GPU run waits in the queue (`--no-queue` exits 75:
+  `pc: GPU is in use`). A finished GPU throwaway whose files aren't saved is held for 3 minutes for `box pull`
   unless removed earlier with `box rm X`.
 - **My PC stops GPU boxes.** Frozen CUDA processes hold VRAM, so switching to My PC stops a GPU box
   instead of pausing it; any running job is lost (`box job` exits 75). The stopped GPU box stays
   available for `box pull` for 30 minutes.
-- **Status and PyTorch.** `box status` reports `gpu:` as `free`, `in use`, or `unavailable` (or
+- **Status and PyTorch.** `box status` reports `gpu:` as `free`, `in use` (and whether one more fits), or `unavailable` (or
   `none on this host`). `uv run --no-project --with torch python x.py` works out of the box (~3 GB
   download / 7m46s first time on 2026-11-25; ~12s thereafter from `/cache`).
 - **WebGL.** Chromium draws on the card when launched with `--use-gl=angle --use-angle=gl-egl

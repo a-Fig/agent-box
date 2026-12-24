@@ -88,7 +88,7 @@ Sizes & GPU (CPUs, RAM, disk; identical in every mode):
   %s.
   --size picks the size of a newly launched box (default medium). Existing boxes
   are never resized; requesting a different size launches a throwaway.
-  --gpu is shorthand for --size gpu (one GPU box at a time, always a throwaway;
+  --gpu is shorthand for --size gpu (two GPU boxes share the card in Full, one fits in Shared; always throwaways;
   exits 75 on hosts without a GPU; stopped by the tray in My PC).
   CPU throwaways may reuse an idle box for the same repo and size (--fresh skips reuse).
   If an Incus image lookup hits EOF, box retries the launch once.

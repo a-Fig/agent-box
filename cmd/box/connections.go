@@ -1015,7 +1015,7 @@ func (a *App) launchRefusal(ctx context.Context, err error, size string) string 
 		}
 		return s + ". Try again when a box ends."
 	case errors.As(err, &busy):
-		return "The GPU is in use (" + busy.holder + "). One GPU box runs at a time."
+		return "The GPU is in use (" + busy.holder + "). Try again when one ends."
 	case errors.Is(err, errNoGPU{}):
 		return "This PC has no GPU for boxes."
 	case errors.As(err, &my):

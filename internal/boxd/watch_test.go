@@ -483,8 +483,8 @@ func TestWatcherFollowsAJobFromStartToEnd(t *testing.T) {
 		t.Fatalf("box or machine: %+v %+v", st.Boxes[0], st.Machines[0])
 	}
 	m := st.Machines[0]
-	// 24 CPUs less the medium box's 4: 2 large by CPU; memory 20GiB free: 2 large.
-	if m.Allocated.CPU != 4 || m.Room.Large != 2 || m.Room.Medium != 5 || m.Room.GPU != 1 {
+	// 24 CPUs less the medium box's 4: 2 large by CPU; memory 20GiB free: 2 large, or 2 that share the GPU.
+	if m.Allocated.CPU != 4 || m.Room.Large != 2 || m.Room.Medium != 5 || m.Room.GPU != 2 {
 		t.Fatalf("room: %+v %+v", m.Allocated, m.Room)
 	}
 	got := map[string]int{}

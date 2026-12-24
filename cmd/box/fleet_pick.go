@@ -445,7 +445,7 @@ func evaluateGPUCandidate(ev hostEval, req pickRequest, sz mode.Size) hostEval {
 		}
 	}
 	// Matches claimGPU(ctx, insts, except): a named reusable GPU box does not
-	// block itself from running; only another GPU holder makes the GPU busy.
+	// block itself from running; only mode.GPUBoxes others make the GPU busy.
 	if gpuBusyFor(c.GPUHolders, req.Box) {
 		ev.markUnavailable(refusedGPUBusy, "GPU is in use", req, sz)
 		return ev
@@ -673,15 +673,16 @@ func startableMode(m string) bool {
 	return m == "" || m == string(mode.Shared) || m == string(mode.Full)
 }
 
-// gpuBusyFor reports whether any GPU holder other than except currently holds
-// the host's GPU, matching claimGPU(ctx, insts, except).
+// gpuBusyFor reports whether mode.GPUBoxes boxes other than except hold the
+// host's GPU, matching claimGPU(ctx, insts, except).
 func gpuBusyFor(holders []string, except string) bool {
+	n := 0
 	for _, name := range holders {
 		if except == "" || name != except {
-			return true
+			n++
 		}
 	}
-	return false
+	return n >= mode.GPUBoxes
 }
 
 // sizeFits reports whether sizes indicates room for at least one additional box

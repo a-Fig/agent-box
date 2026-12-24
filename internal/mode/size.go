@@ -16,9 +16,9 @@ type Size struct {
 	CPUs   int    `json:"cpus"`   // limits.cpu
 	Memory string `json:"memory"` // limits.memory
 	Disk   string `json:"disk"`   // root disk size
-	// GPU boxes get the PC's RTX 3070 (GPUDevices, GPUEnv). One runs at a
-	// time, always as a throwaway, and the tray stops it rather than pausing
-	// it, because a frozen CUDA process keeps its VRAM.
+	// GPU boxes get the PC's RTX 3070 (GPUDevices, GPUEnv). Up to GPUBoxes
+	// share it, always as throwaways, and the tray stops them rather than
+	// pausing them, because a frozen CUDA process keeps its VRAM.
 	GPU bool `json:"gpu,omitempty"`
 }
 
@@ -60,6 +60,12 @@ const MemoryCapKey = "limits.memory"
 
 // GPUSize is the name of the GPU box size.
 const GPUSize = "gpu"
+
+// GPUBoxes is how many GPU boxes may run at once. They share the card's time
+// about evenly, but nothing divides its 8GB: past that, Windows moves the overflow
+// to the PC's RAM and the jobs in both slow down (measured 2026-12-23, #745;
+// docs/DESIGN.md, "The GPU box").
+const GPUBoxes = 2
 
 // GPUDevices are the Incus devices that give a box the GPU under WSL2,
 // proven by hand on the PC on 2026-11-24: WSL exposes the GPU as /dev/dxg,
