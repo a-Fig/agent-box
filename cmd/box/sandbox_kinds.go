@@ -49,12 +49,12 @@ var sandboxKinds = []sandboxKind{{
 }, {
 	ID: "e2b", Label: "E2B", Endpoint: e2bEndpoint, New: newE2B,
 	Header: func(key string) map[string]string { return map[string]string{"X-API-Key": key} },
-	Key:    "an API key from https://e2b.dev/dashboard?tab=keys",
+	Key:    "an API key from https://console.e2b.dev/?tab=keys",
 	Prices: []string{
 		"E2B bills by the second: about $0.27 an hour for box's medium size, at its list prices of 2026-12-24. A new account comes with $100 of credit, once.",
 	},
-	Hard: "Set a hard limit in E2B too: a monthly budget at https://e2b.dev/dashboard?tab=limits.",
-	Left: "Box's templates (agent-box-...) are still in your E2B account, and the API key still works: delete both at https://e2b.dev/dashboard.",
+	Hard: "Set a hard limit in E2B too: a monthly spending limit at https://console.e2b.dev/?tab=limits.",
+	Left: "Box's templates (agent-box-...) are still in your E2B account, and the API key still works: delete both at https://console.e2b.dev.",
 }}
 
 func sandboxKindOf(id string) (sandboxKind, bool) {

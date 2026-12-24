@@ -222,7 +222,7 @@ leaves the old one, which is safe to delete.
 [E2B](https://e2b.dev) rents Linux VMs by the second (#772). It has nowhere to host a runner, so
 `box` does the runner's part itself: it starts one sandbox for each job, runs the job there and
 reads its log, all from your machine. Nothing is deployed and no CLI is needed, only an API key
-from [the dashboard](https://e2b.dev/dashboard?tab=keys).
+from [its console](https://console.e2b.dev/?tab=keys).
 
 What to know before connecting it (E2B's docs, 2026-12-24):
 
@@ -236,10 +236,11 @@ What to know before connecting it (E2B's docs, 2026-12-24):
   for five minutes (`keepSec`). E2B deletes it after an hour, the least it allows.
 - **If your machine goes away mid-job,** the job runs on. Its sandbox pauses at its time limit, and
   its result can still be read for an hour after that.
-- **The first job of each size** waits while E2B builds that size's image: E2B fixes a sandbox's CPUs
-  and memory in its image, so each size has its own. A `box` that installs other tools builds them again.
+- **Setup builds four images,** one for each size, because E2B fixes a sandbox's CPUs and memory in
+  its image. A later `box` that installs other tools builds its own, and the first job of each size
+  waits for that.
 - **The spend `box` shows counts only this machine's jobs.** E2B's API has no figure to read, so set
-  a monthly limit in [its console](https://e2b.dev/dashboard?tab=limits) as the backstop.
+  a monthly spending limit on [its Limits page](https://console.e2b.dev/?tab=limits) as the backstop.
 
 ## `box setup cloudflare`
 
