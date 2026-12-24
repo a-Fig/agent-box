@@ -28,6 +28,8 @@
 #   --client-only     only make the client's token and print how to connect; nothing else is
 #                     set up. An overflow host's token is made this way, when the client is
 #                     added: a token made at install dies when the distro shuts down
+#   --dashboard       only add or repair the dashboard and the queue (boxd) on a host on a tailnet;
+#                     nothing else is set up. A boxd beside this script is installed
 #   --off             stop running boxes: stops them, Incus and the timers here, at boot too. The pool,
 #                     the project and the trusted clients stay
 #   --on              turn a host on again after --off, as it was
@@ -49,6 +51,7 @@ REMOTE=pc
 HOST_ADDR=
 NEW_CLIENT=0
 CLIENT_ONLY=0
+DASHBOARD=0
 ON=0
 OFF=0
 OVERFLOW=0
@@ -57,6 +60,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --new-client) NEW_CLIENT=1 ;;
     --client-only) CLIENT_ONLY=1 ;;
+    --dashboard) DASHBOARD=1 ;;
     --on) ON=1 ;;
     --off) OFF=1 ;;
     --overflow) OVERFLOW=1 ;;
@@ -65,7 +69,7 @@ while [ $# -gt 0 ]; do
     --tailscale) TAILSCALE=1 ;;
     --remote) [ $# -ge 2 ] || { echo "--remote needs a name" >&2; exit 2; }; REMOTE=$2; shift ;;
     --host) [ $# -ge 2 ] || { echo "--host needs an address" >&2; exit 2; }; HOST_ADDR=$2; shift ;;
-    -h|--help) sed -n '2,35p' "${BASH_SOURCE[0]}"; exit 0 ;;
+    -h|--help) sed -n '2,37p' "${BASH_SOURCE[0]}"; exit 0 ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
   shift
@@ -333,6 +337,123 @@ if [ "$CLIENT_ONLY" -eq 1 ]; then
   command -v incus >/dev/null 2>&1 || die "--client-only needs the host set up first: run without it"
   addr=$(incus config get core.https_address)
   connect_client
+  exit 0
+fi
+
+# ---------------------------------------------------------------- dashboard
+# The dashboard and the queue: a step of the setup, and all of --dashboard.
+dashboard() {
+  step "Dashboard server (boxd, docs/ui.md)"
+  # boxd trusts only Tailscale's login header (internal/boxd/auth.go), so it comes with --tailscale.
+  # boxd is copied in by install-pc.ps1 -BoxdPath, which empties this folder first, so a boxd here
+  # is one this run staged. It is used once and deleted: on 2026-11-25 a rerun of this script by
+  # hand found the copy staged at the first install still here and put it over the newer boxd that
+  # deploy-boxd.sh had installed. It never downgrades either: a staged boxd older (by mtime) than
+  # the installed one is skipped. deploy-boxd.sh is how boxd is updated after setup.
+  # The mtime check gates only the binary: the unit (when new or missing), boxd.json and tailscale
+  # serve are applied whenever a boxd is installed, so a rerun repairs a setup that stopped
+  # halfway. To put an older build in on purpose, use deploy-boxd.sh, or delete the installed one.
+  if [ "$TAILSCALE" -eq 0 ]; then
+    note "skipped (needs --tailscale and a boxd staged beside this script)"
+  else
+    boxd_new=no
+    if [ -f "$HERE/boxd" ]; then
+      # The same file counts as new, so a rerun after a failure below installs and restarts it.
+      if [ -f /opt/agent-box/bin/boxd ] && ! cmp -s "$HERE/boxd" /opt/agent-box/bin/boxd && [ "$HERE/boxd" -ot /opt/agent-box/bin/boxd ]; then
+        note "the staged boxd is older than the installed one: kept the installed one (deploy-boxd.sh updates boxd)"
+      else
+        install -D -m 0755 "$HERE/boxd" /opt/agent-box/bin/boxd
+        boxd_new=yes
+      fi
+    fi
+    if [ -f /opt/agent-box/bin/boxd ]; then
+      # A unit deploy-boxd.sh installed is kept unless this run brings a new boxd with it.
+      if [ "$boxd_new" = yes ] || [ ! -f /etc/systemd/system/agent-box-boxd.service ]; then
+        install -m 0644 "$HERE/systemd/agent-box-boxd.service" /etc/systemd/system/
+      fi
+      install -d -m 0755 /etc/agent-box
+      # The owner is the tailnet login this node belongs to. It is read here, never written into
+      # the repo, which is public. A tagged node has no login: the list stays empty and boxd
+      # refuses everyone until it is filled in by hand.
+      if [ ! -s /etc/agent-box/boxd.json ]; then
+        owner=$(tailscale status --json 2>/dev/null | python3 -c 'import json, sys
+d = json.load(sys.stdin); u = d.get("User", {}).get(str(d["Self"].get("UserID", "")), {})
+print(u.get("LoginName", "") if not d["Self"].get("Tags") else "")' 2>/dev/null || true)
+        if [ -n "$owner" ]; then owners="[\"$owner\"]"; else owners="[]"; fi
+        role=""
+        # Its own id and name on the page and in the fleet: boxd's default is the PC's.
+        if [ "$WSL" -eq 0 ] || [ "$OVERFLOW" -eq 1 ]; then role=", \"machineId\": \"$REMOTE\", \"machineName\": \"$REMOTE\""; fi
+        [ "$OVERFLOW" -eq 0 ] || role=", \"role\": \"overflow\"$role"
+        printf '{"owners": %s, "listen": "127.0.0.1:7766"%s}\n' "$owners" "$role" > /etc/agent-box/boxd.json
+        chmod 0644 /etc/agent-box/boxd.json
+      elif [ "$OVERFLOW" -eq 1 ] && ! grep -q '"role" *: *"overflow"' /etc/agent-box/boxd.json; then
+        # An existing config is its owner's: it is never rewritten.
+        note 'WARNING: /etc/agent-box/boxd.json has no "role": "overflow": add it by hand, or the short teardown and the idle shutdown stay off'
+      fi
+      # A config written before this node joined the tailnet (an install with no auth key) has no
+      # owner. Once the tailnet names one, it is filled in: an empty list lets nobody in, so there
+      # is nothing of the owner's to overwrite.
+      if grep -q '"owners" *: *\[ *\]' /etc/agent-box/boxd.json; then
+        if python3 - <<'PY' 2>/dev/null
+import json, subprocess, sys
+d = json.loads(subprocess.run(["tailscale", "status", "--json"], capture_output=True, text=True).stdout)
+login = "" if d["Self"].get("Tags") else d.get("User", {}).get(str(d["Self"].get("UserID", "")), {}).get("LoginName", "")
+if not login:
+    sys.exit(1)
+p = "/etc/agent-box/boxd.json"
+c = json.load(open(p))
+c["owners"] = [login]
+json.dump(c, open(p, "w"))
+PY
+        then
+          note 'boxd.json had no owners: set to the tailnet login this node now belongs to'
+          boxd_new=yes
+        else
+          note 'WARNING: /etc/agent-box/boxd.json has no owners, so boxd lets nobody in: add your tailnet login to "owners"'
+        fi
+      fi
+      systemctl daemon-reload
+      systemctl enable agent-box-boxd.service >/dev/null 2>&1
+      if [ "$boxd_new" = yes ]; then
+        systemctl restart agent-box-boxd.service
+      else
+        systemctl start agent-box-boxd.service # a no-op when it runs
+      fi
+      note "boxd: $(systemctl is-active agent-box-boxd.service || true), owners in /etc/agent-box/boxd.json"
+      if tailscale status >/dev/null 2>&1; then
+        # It runs on every rerun now, so a failure is a warning rather than the end of setup. With
+        # serve or HTTPS certificates off in the tailnet, it prints the page that turns them on and
+        # waits for that, hence the timeout.
+        name=$(tailscale status --json --peers=false | python3 -c 'import json, sys; print(json.load(sys.stdin)["Self"]["DNSName"].rstrip("."))')
+        if out=$(timeout 30 tailscale serve --bg --https=443 http://127.0.0.1:7766 2>&1 </dev/null); then
+          step "Dashboard: https://$name"
+        else
+          link=$(printf '%s\n' "$out" | grep -o 'https://login\.tailscale\.com/[^ ]*' | head -n1 || true)
+          note "WARNING: nobody can open the dashboard yet: tailscale serve failed. Turn on HTTPS certificates for your tailnet at ${link:-https://login.tailscale.com/admin/dns}, then run this again"
+        fi
+      else
+        note "Tailscale is not up: run 'tailscale serve --bg --https=443 http://127.0.0.1:7766' once it is"
+      fi
+    else
+      note "not installed (stage a Linux boxd beside this script; install-pc.ps1 -BoxdPath does)"
+    fi
+
+    step "boxd updates (the latest stable release, checked hourly; docs/releasing.md)"
+    # After the boxd step: the timer runs at once when started, and must see the boxd this run installed.
+    install -m 0755 "$HERE/update-boxd.sh" /usr/local/sbin/agent-box-update-boxd
+    install -m 0644 "$HERE/systemd/agent-box-update.service" "$HERE/systemd/agent-box-update.timer" /etc/systemd/system/
+    systemctl daemon-reload
+    systemctl enable --now agent-box-update.timer >/dev/null 2>&1
+    note "agent-box-update.timer enabled; a boxd that isn't a release is left alone (AGENT_BOX_NO_UPDATE=1 in /etc/agent-box/update.env turns it off)"
+  fi
+  # Only now, with the step done (set -e stops the script on a failure above, keeping it for a
+  # rerun), is the staged copy deleted.
+  rm -f "$HERE/boxd"
+}
+if [ "$DASHBOARD" -eq 1 ]; then
+  [ "$TAILSCALE" -eq 1 ] || die "--dashboard needs this machine on a tailnet"
+  command -v incus >/dev/null 2>&1 || die "--dashboard needs the host set up first: run without it"
+  dashboard
   exit 0
 fi
 
@@ -781,115 +902,13 @@ else
   overflow_timer agent-box-https-cert 1min
   systemctl enable --now agent-box-https-cert.timer >/dev/null 2>&1
   if /usr/local/sbin/agent-box-https-cert; then
-    note "Incus serves a trusted certificate; renewed weekly"
+    note "checked weekly"
   else
     note "no certificate yet (Tailscale not joined, or HTTPS certificates off in the tailnet's DNS settings); the timer retries weekly"
   fi
 fi
 
-step "Dashboard server (boxd, docs/ui.md)"
-# boxd trusts only Tailscale's login header (internal/boxd/auth.go), so it comes with --tailscale.
-# boxd is copied in by install-pc.ps1 -BoxdPath, which empties this folder first, so a boxd here
-# is one this run staged. It is used once and deleted: on 2026-11-25 a rerun of this script by
-# hand found the copy staged at the first install still here and put it over the newer boxd that
-# deploy-boxd.sh had installed. It never downgrades either: a staged boxd older (by mtime) than
-# the installed one is skipped. deploy-boxd.sh is how boxd is updated after setup.
-# The mtime check gates only the binary: the unit (when new or missing), boxd.json and tailscale
-# serve are applied whenever a boxd is installed, so a rerun repairs a setup that stopped
-# halfway. To put an older build in on purpose, use deploy-boxd.sh, or delete the installed one.
-if [ "$TAILSCALE" -eq 0 ]; then
-  note "skipped (needs --tailscale and a boxd staged beside this script)"
-else
-  boxd_new=no
-  if [ -f "$HERE/boxd" ]; then
-    # The same file counts as new, so a rerun after a failure below installs and restarts it.
-    if [ -f /opt/agent-box/bin/boxd ] && ! cmp -s "$HERE/boxd" /opt/agent-box/bin/boxd && [ "$HERE/boxd" -ot /opt/agent-box/bin/boxd ]; then
-      note "the staged boxd is older than the installed one: kept the installed one (deploy-boxd.sh updates boxd)"
-    else
-      install -D -m 0755 "$HERE/boxd" /opt/agent-box/bin/boxd
-      boxd_new=yes
-    fi
-  fi
-  if [ -f /opt/agent-box/bin/boxd ]; then
-    # A unit deploy-boxd.sh installed is kept unless this run brings a new boxd with it.
-    if [ "$boxd_new" = yes ] || [ ! -f /etc/systemd/system/agent-box-boxd.service ]; then
-      install -m 0644 "$HERE/systemd/agent-box-boxd.service" /etc/systemd/system/
-    fi
-    install -d -m 0755 /etc/agent-box
-    # The owner is the tailnet login this node belongs to. It is read here, never written into
-    # the repo, which is public. A tagged node has no login: the list stays empty and boxd
-    # refuses everyone until it is filled in by hand.
-    if [ ! -s /etc/agent-box/boxd.json ]; then
-      owner=$(tailscale status --json 2>/dev/null | python3 -c 'import json, sys
-d = json.load(sys.stdin); u = d.get("User", {}).get(str(d["Self"].get("UserID", "")), {})
-print(u.get("LoginName", "") if not d["Self"].get("Tags") else "")' 2>/dev/null || true)
-      if [ -n "$owner" ]; then owners="[\"$owner\"]"; else owners="[]"; fi
-      role=""
-      # Its own id and name on the page and in the fleet: boxd's default is the PC's.
-      [ "$OVERFLOW" -eq 0 ] || role=", \"role\": \"overflow\", \"machineId\": \"$REMOTE\", \"machineName\": \"$REMOTE\""
-      printf '{"owners": %s, "listen": "127.0.0.1:7766"%s}\n' "$owners" "$role" > /etc/agent-box/boxd.json
-      chmod 0644 /etc/agent-box/boxd.json
-      [ -n "$owner" ] || note "WARNING: no tailnet login found; add owners to /etc/agent-box/boxd.json by hand"
-    elif [ "$OVERFLOW" -eq 1 ] && ! grep -q '"role" *: *"overflow"' /etc/agent-box/boxd.json; then
-      # An existing config is its owner's: it is never rewritten.
-      note 'WARNING: /etc/agent-box/boxd.json has no "role": "overflow": add it by hand, or the short teardown and the idle shutdown stay off'
-    fi
-    # A config written before this node joined the tailnet (an install with no auth key) has no
-    # owner. Once the tailnet names one, it is filled in: an empty list lets nobody in, so there
-    # is nothing of the owner's to overwrite.
-    if grep -q '"owners" *: *\[ *\]' /etc/agent-box/boxd.json; then
-      if python3 - <<'PY' 2>/dev/null
-import json, subprocess, sys
-d = json.loads(subprocess.run(["tailscale", "status", "--json"], capture_output=True, text=True).stdout)
-login = "" if d["Self"].get("Tags") else d.get("User", {}).get(str(d["Self"].get("UserID", "")), {}).get("LoginName", "")
-if not login:
-    sys.exit(1)
-p = "/etc/agent-box/boxd.json"
-c = json.load(open(p))
-c["owners"] = [login]
-json.dump(c, open(p, "w"))
-PY
-      then
-        note 'boxd.json had no owners: set to the tailnet login this node now belongs to'
-        boxd_new=yes
-      else
-        note 'WARNING: /etc/agent-box/boxd.json has no owners, so boxd lets nobody in: add your tailnet login to "owners"'
-      fi
-    fi
-    systemctl daemon-reload
-    systemctl enable agent-box-boxd.service >/dev/null 2>&1
-    if [ "$boxd_new" = yes ]; then
-      systemctl restart agent-box-boxd.service
-    else
-      systemctl start agent-box-boxd.service # a no-op when it runs
-    fi
-    note "boxd: $(systemctl is-active agent-box-boxd.service || true), owners in /etc/agent-box/boxd.json"
-    if tailscale status >/dev/null 2>&1; then
-      # It runs on every rerun now, so a failure (HTTPS certificates off in the tailnet's DNS
-      # settings) is a note rather than the end of setup; timeout in case it waits for a consent.
-      if timeout 30 tailscale serve --bg --https=443 http://127.0.0.1:7766 >/dev/null </dev/null; then
-        note "tailscale serve: https://<this node>.<tailnet>.ts.net/ -> 127.0.0.1:7766 (tailnet only)"
-      else
-        note "tailscale serve failed (HTTPS certificates off in the tailnet's DNS settings?): run 'tailscale serve --bg --https=443 http://127.0.0.1:7766' once they are on"
-      fi
-    else
-      note "Tailscale is not up: run 'tailscale serve --bg --https=443 http://127.0.0.1:7766' once it is"
-    fi
-  else
-    note "not installed (stage a Linux boxd beside this script; install-pc.ps1 -BoxdPath does)"
-  fi
-
-  step "boxd updates (the latest stable release, checked hourly; docs/releasing.md)"
-  # After the boxd step: the timer runs at once when started, and must see the boxd this run installed.
-  install -m 0755 "$HERE/update-boxd.sh" /usr/local/sbin/agent-box-update-boxd
-  install -m 0644 "$HERE/systemd/agent-box-update.service" "$HERE/systemd/agent-box-update.timer" /etc/systemd/system/
-  systemctl daemon-reload
-  systemctl enable --now agent-box-update.timer >/dev/null 2>&1
-  note "agent-box-update.timer enabled; a boxd that isn't a release is left alone (AGENT_BOX_NO_UPDATE=1 in /etc/agent-box/update.env turns it off)"
-fi
-# Only now, with the step done (set -e stops the script on a failure above, keeping it for a
-# rerun), is the staged copy deleted.
-rm -f "$HERE/boxd"
+dashboard
 
 step "Virtual machines (/dev/kvm)"
 if [ -e /dev/kvm ]; then

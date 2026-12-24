@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -11,6 +12,9 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/a-Fig/agent-box/internal/update"
+	"github.com/a-Fig/agent-box/internal/version"
 )
 
 // Running jobs on Linux (#580): the guide checks the machine, says what will change, and runs the
@@ -43,7 +47,7 @@ func hostIsOn() bool {
 	return exists("/etc/systemd/system/timers.target.wants/" + filepath.Base(reaperTimer))
 }
 
-// hostKind reads what doesn't change on a machine: its system and kernel.
+// hostKind reads what doesn't change on a machine: its name, system and kernel.
 func hostKind() hostFacts {
 	var f hostFacts
 	release, _ := os.ReadFile("/etc/os-release")
@@ -60,6 +64,8 @@ func hostKind() hostFacts {
 	if f.id != "ubuntu" {
 		f.ubuntu = ""
 	}
+	host, _ := os.Hostname()
+	f.name = hostName(host)
 	kernel, _ := os.ReadFile("/proc/sys/kernel/osrelease")
 	f.kernel = strings.TrimSpace(string(kernel))
 	return f
@@ -84,8 +90,6 @@ func readHostFacts(ctx context.Context, r Runner) (hostFacts, error) {
 		return f, err
 	}
 	f.freeGB, _ = strconv.Atoi(strings.TrimSuffix(endLine(df.Stdout), "G"))
-	host, _ := os.Hostname()
-	f.name = hostName(host)
 	_, err = os.Stat("/var/lib/incus/storage-pools/default")
 	f.pool = err == nil
 	f.was = isFile(reaperTimer)
@@ -138,6 +142,11 @@ func (g *guide) turnHostOn(ctx context.Context, st machineState) error {
 	default:
 		return errors.New("this computer can't run jobs: boxes need Linux, or Windows with WSL")
 	}
+	if st.host && st.dashboard == "" { // offered before one more line is made
+		if err := g.addDashboard(ctx, st.tailnet); err != nil {
+			return err
+		}
+	}
 	line, err := g.makeHost(ctx, st.host)
 	if err != nil {
 		return err
@@ -148,6 +157,9 @@ func (g *guide) turnHostOn(ctx context.Context, st machineState) error {
 	}
 	if !st.host {
 		g.say("\nOn: this computer runs jobs now, for the computers you connect to it.")
+		if err := g.addDashboard(ctx, g.tailnet(ctx)); err != nil {
+			return err
+		}
 		// Its own agents take git to copy their work with, as turnOn checks.
 		if len(st.agents) > 0 && st.git && !g.yes {
 			own, err := g.yesNo(ctx, "\nMay the coding agents on this computer use it too? [Y/n]", true)
@@ -229,7 +241,7 @@ This lets coding agents run jobs on this computer, %s. Setting it up takes 3 to 
   - lets boxes use up to three quarters of its %d GB of RAM, and its CPUs, while jobs run
   - listens on port 8443; only computers you connect get in
   - adds a small timer that deletes boxes once they expire`, f.name, incus, diskLine, f.ramGB)
-	if g.onTailnet(ctx) {
+	if g.tailnet(ctx).name != "" {
 		g.say("  - goes by its tailnet name, so computers you connect must be on your tailnet")
 		if f.theirs {
 			g.say("  - gives your Incus a certificate for that name: computers that use it now must connect to it again")
@@ -265,7 +277,7 @@ func (g *guide) askDisk(ctx context.Context, disk, most int) (int, error) {
 }
 
 // hostScript runs setup-host.sh as root, shows its steps, and returns the connect line it prints,
-// which --new-client makes sure of.
+// which --new-client makes sure of, or with --dashboard the dashboard's address.
 func (g *guide) hostScript(ctx context.Context, flags ...string) (string, error) {
 	dir, err := os.MkdirTemp("", "box-host-")
 	if err != nil {
@@ -296,9 +308,17 @@ func (g *guide) hostScript(ctx context.Context, flags ...string) (string, error)
 		args = append(append(sudo, "-H"), args...)
 	}
 	var log bytes.Buffer
-	steps := &stepWriter{g: g, log: &log, tailnet: g.onTailnet(ctx)}
+	if g.boxd != nil && slices.Contains(flags, "--dashboard") {
+		if err := os.WriteFile(filepath.Join(dir, "boxd"), g.boxd, 0o755); err != nil {
+			return "", err
+		}
+	}
+	steps := &stepWriter{g: g, log: &log, tailnet: g.tailnet(ctx).name != ""}
 	r, err := g.a.R.Run(ctx, Cmd{Name: args[0], Args: args[1:], Stdout: steps, Stderr: steps, Console: true})
 	if err == nil && r.Code == 0 {
+		if m := dashboardRe.FindStringSubmatch(log.String()); m != nil {
+			return m[1], nil
+		}
 		if m := hostLineRe.FindString(log.String()); m != "" {
 			return m, nil
 		}
@@ -332,6 +352,7 @@ func (g *guide) hostScript(ctx context.Context, flags ...string) (string, error)
 var (
 	hostLineRe    = regexp.MustCompile(`echo [0-9a-f]{64} \| incus remote add .*`)
 	tailnetStepRe = regexp.MustCompile(`^(Tailscale|HTTPS certificate)`)
+	dashboardRe   = regexp.MustCompile(`(?m)^==> Dashboard: (https://\S+)$`)
 	hostErrRe     = regexp.MustCompile(`(?m)^ERROR: (.*)$`)
 )
 
@@ -354,8 +375,12 @@ func (w *stepWriter) Write(p []byte) (int, error) {
 		}
 		line := strings.TrimRight(string(w.line[:i]), "\r")
 		w.line = w.line[i+1:]
+		if warning, ok := strings.CutPrefix(line, "    WARNING: "); ok {
+			w.g.say("  ! %s", warning)
+			continue
+		}
 		step, ok := strings.CutPrefix(line, "==> ")
-		if !ok || strings.HasPrefix(step, "Done.") || strings.HasPrefix(step, "Dashboard server") || strings.HasPrefix(step, "Virtual machines") || !w.tailnet && tailnetStepRe.MatchString(step) {
+		if !ok || strings.HasPrefix(step, "Done.") || strings.HasPrefix(step, "Dashboard") || strings.HasPrefix(step, "Virtual machines") || !w.tailnet && tailnetStepRe.MatchString(step) {
 			continue
 		}
 		step, _, _ = strings.Cut(step, " (") // what is in brackets is for the script's own readers
@@ -366,7 +391,120 @@ func (w *stepWriter) Write(p []byte) (int, error) {
 	}
 }
 
-func (g *guide) onTailnet(ctx context.Context) bool {
-	r, err := g.a.R.Run(ctx, Cmd{Name: "tailscale", Args: []string{"status"}})
-	return err == nil && r.Code == 0
+// The dashboard and the queue (#581) need a tailnet: Tailscale says who opens the page. They are a
+// step of their own, asked for once the host works, so they can also be added or repaired later.
+
+// tailnet is what Tailscale says about this machine; no name when it isn't on one.
+type tailnet struct {
+	name  string // its address there
+	owner string // the login it belongs to; none when it is tagged
+	port  string // what tailscale serve shows at that address now, as a local URL; "" for nothing
+}
+
+func (g *guide) tailnet(ctx context.Context) tailnet {
+	var st struct {
+		BackendState string
+		Self         struct {
+			DNSName string
+			UserID  json.Number
+			Tags    []string
+		}
+		User map[string]struct{ LoginName string }
+	}
+	if !g.readJSON(ctx, &st, "status", "--json", "--peers=false") || st.BackendState != "Running" {
+		return tailnet{}
+	}
+	t := tailnet{name: strings.TrimSuffix(st.Self.DNSName, ".")}
+	if len(st.Self.Tags) == 0 {
+		t.owner = st.User[st.Self.UserID.String()].LoginName
+	}
+	var serve struct {
+		TCP map[string]json.RawMessage
+		Web map[string]struct {
+			Handlers map[string]struct{ Proxy string }
+		}
+	}
+	if g.readJSON(ctx, &serve, "serve", "status", "--json") {
+		t.port = serve.Web[t.name+":443"].Handlers["/"].Proxy
+		if _, used := serve.TCP["443"]; used && t.port == "" {
+			t.port = "something else"
+		}
+	}
+	return t
+}
+
+func (g *guide) readJSON(ctx context.Context, v any, args ...string) bool {
+	r, err := g.a.R.Run(ctx, Cmd{Name: "tailscale", Args: args})
+	return err == nil && r.Code == 0 && json.Unmarshal([]byte(r.Stdout), v) == nil
+}
+
+// boxdURL is where boxd listens, behind tailscale serve.
+const boxdURL = "http://127.0.0.1:7766"
+
+// dashboard is its address when it is shown there; "" when it isn't.
+func (t tailnet) dashboard() string {
+	if t.port != boxdURL {
+		return ""
+	}
+	return "https://" + t.name
+}
+
+const boxdPath = "/opt/agent-box/bin/boxd"
+
+// addDashboard offers the dashboard and the queue on a host that can have them, and doesn't.
+func (g *guide) addDashboard(ctx context.Context, t tailnet) error {
+	if t.name == "" || t.dashboard() != "" || !g.hasBoxd {
+		return nil
+	}
+	if t.port != "" && g.yes {
+		g.say("\nThe dashboard wasn't added: tailscale serve shows %s at https://%s, and the dashboard would take its\nplace. The owner can add it by running box setup run in a terminal.", t.port, t.name)
+		return nil
+	}
+	g.say(`
+This computer is on your tailnet, so it can also have the dashboard, a page with its boxes and jobs,
+and the queue, where jobs wait while it is full. Adding them:
+  - runs boxd, agent-box's own service, as root; it checks for a new release every hour
+  - shows the page at https://%s, on your tailnet only`, t.name)
+	if t.owner == "" {
+		g.say("  - lets nobody in yet: this computer has a tag on your tailnet, not an owner. Your login goes in\n    \"owners\" in /etc/agent-box/boxd.json")
+	} else {
+		g.say("  - lets only %s open it", t.owner)
+	}
+	if t.port != "" {
+		g.say("  - replaces what tailscale serve shows there now: %s", t.port)
+	}
+	yes, err := g.ok(ctx, "Add them?")
+	if err != nil || !yes {
+		return err
+	}
+	if g.boxd == nil && !isFile(boxdPath) {
+		g.say("  Downloading boxd")
+		if g.boxd, err = g.getBoxd(ctx); err != nil {
+			return fmt.Errorf("couldn't download boxd: %w. This computer runs jobs without it. To try again: box setup run", err)
+		}
+	}
+	url, err := g.hostScript(ctx, "--dashboard", "--remote", hostKind().name)
+	if err != nil {
+		return err
+	}
+	if url == "" {
+		g.say("The dashboard isn't up yet. Once the above is done: box setup run")
+		return nil
+	}
+	g.say("\nThe dashboard is at %s, for devices on your tailnet.", url)
+	return nil
+}
+
+// releasedBoxd is the boxd of box's own release, or of the latest stable one for a box built by hand.
+func releasedBoxd(ctx context.Context) ([]byte, error) {
+	var c update.Client
+	find := func() (update.Release, error) { return c.ByTag(ctx, version.Tag) }
+	if version.Tag == "" {
+		find = func() (update.Release, error) { return c.Latest(ctx) }
+	}
+	rel, err := find()
+	if err != nil {
+		return nil, err
+	}
+	return c.Asset(ctx, rel, "boxd-linux-amd64")
 }

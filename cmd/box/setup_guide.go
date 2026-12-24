@@ -50,6 +50,9 @@ type guide struct {
 	connect string // the host's connect line, given up front
 	disk    int    // GB for a new host's boxes; 0 asks, or takes the default with yes
 	root    bool
+	hasBoxd bool // releases have a boxd for this machine
+	getBoxd func(context.Context) ([]byte, error)
+	boxd    []byte // it, once downloaded
 	facts   func(context.Context) (hostFacts, error)
 	canHost bool // the second switch is here
 	hostOn  func() bool
@@ -60,6 +63,7 @@ type guide struct {
 // runGuide is box setup, box setup send and box setup run.
 func runGuide(ctx context.Context, a *App, args []string, stdin io.Reader) int {
 	g := &guide{a: a, goos: runtime.GOOS, stdin: stdin, root: os.Geteuid() == 0, canHost: hostKind().fits(), hostOn: hostIsOn,
+		hasBoxd: runtime.GOARCH == "amd64", getBoxd: releasedBoxd,
 		facts: func(ctx context.Context) (hostFacts, error) { return readHostFacts(ctx, a.R) }}
 	only := ""
 	if len(args) > 0 {
@@ -251,7 +255,9 @@ type machineState struct {
 	remotes map[string][]string
 	// needIncus: a host here is, or will be, an Incus one. Cloud hosts need no client.
 	needIncus bool
-	host      bool // this machine runs jobs
+	host      bool    // this machine runs jobs
+	tailnet   tailnet // read only then
+	dashboard string  // its dashboard's address
 }
 
 // on says whether an agent here can use a host.
@@ -259,6 +265,10 @@ func (s machineState) on() bool { return len(readyAgents(s.agents)) > 0 && len(s
 
 func (g *guide) look(ctx context.Context) (machineState, error) {
 	st := machineState{agents: joinStatus(g.c).Agents, host: g.canHost && g.hostOn()}
+	if st.host {
+		st.tailnet = g.tailnet(ctx)
+		st.dashboard = st.tailnet.dashboard()
+	}
 	_, err := g.c.LookPath("git")
 	st.git = err == nil
 	st.incus = g.findIncus()
@@ -338,7 +348,14 @@ func (g *guide) show(st machineState) {
 	if g.canHost {
 		g.say("  2 %s This computer runs jobs for coding agents", tick[st.host])
 		if st.host {
-			g.say(pad + "To connect a computer whose agents may use it: box setup run")
+			more := "To connect a computer whose agents may use it"
+			switch {
+			case st.dashboard != "":
+				g.say(pad+"Its dashboard: %s", st.dashboard)
+			case st.tailnet.name != "" && g.hasBoxd:
+				more = "To add its dashboard and queue, or connect a computer whose agents may use it"
+			}
+			g.say(pad + more + ": box setup run")
 		}
 	}
 }
