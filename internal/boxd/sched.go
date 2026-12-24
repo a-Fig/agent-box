@@ -72,8 +72,8 @@ func (it *queued) sizeOf() mode.Size {
 
 // waitsFor says what a job waits for now, or "" when it can start. A job
 // that can start only once kept throwaways or idle repo boxes are deleted
-// gets them in it.evict, the fewest that make room in the order spareBoxes
-// lists them; the starter deletes them first.
+// gets them in it.evict, taken in the order spareBoxes lists them and without
+// any it doesn't need gone; the starter deletes them first.
 func (w *Watcher) waitsFor(it *queued, byName map[string]Instance) string {
 	it.evict = nil
 	// Room is judged under the caps the enforcer is about to set, not the ones it has yet to
@@ -87,18 +87,28 @@ func (w *Watcher) waitsFor(it *queued, byName map[string]Instance) string {
 	if why != dash.RefusedFull && why != dash.RefusedGPUBusy {
 		return why
 	}
-	spare := w.spareBoxes(w.lastIns, w.Now().UTC())
-	for k := 1; k <= len(spare); k++ {
-		gone := spare[:k]
+	fits := func(gone []Instance) bool {
 		rest := slices.DeleteFunc(slices.Clone(w.lastIns), func(in Instance) bool {
 			return slices.ContainsFunc(gone, func(g Instance) bool { return g.Name == in.Name })
 		})
 		proj := withoutDisk(w.lastProj, gone)
 		_, _, room := allot(w.capsAfter(w.lastProj.Config, proj, rest), proj, rest)
-		if w.roomFor(it, byName, room) == "" {
-			it.evict = slices.Clone(gone)
-			return ""
+		return w.roomFor(it, byName, room) == ""
+	}
+	spare := w.spareBoxes(w.lastIns, w.Now().UTC())
+	for k := 1; k <= len(spare); k++ {
+		if !fits(spare[:k]) {
+			continue
 		}
+		// The last one made room. Of those before it, keep each the job can start without: one
+		// waiting only for the GPU needs no CPU box gone (#751).
+		it.evict = slices.Clone(spare[:k])
+		for i := k - 2; i >= 0; i-- {
+			if less := slices.Delete(slices.Clone(it.evict), i, i+1); fits(less) {
+				it.evict = less
+			}
+		}
+		return ""
 	}
 	return why
 }
