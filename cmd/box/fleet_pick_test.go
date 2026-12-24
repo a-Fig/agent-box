@@ -22,19 +22,24 @@ func pickTestSize(t *testing.T, name string) mode.Size {
 
 func testSizes(small, medium, large, gpu int) []SizeRoom {
 	return []SizeRoom{
-		{Size: mode.Sizes[0], Fits: small},
-		{Size: mode.Sizes[1], Fits: medium},
-		{Size: mode.Sizes[2], Fits: large},
-		{Size: mode.Sizes[3], Fits: gpu},
+		{Size: testSize("small"), Fits: small},
+		{Size: testSize("medium"), Fits: medium},
+		{Size: testSize("large"), Fits: large},
+		{Size: testSize(mode.GPUSize), Fits: gpu},
 	}
 }
 
 func testCPUSizes(small, medium, large int) []SizeRoom {
 	return []SizeRoom{
-		{Size: mode.Sizes[0], Fits: small},
-		{Size: mode.Sizes[1], Fits: medium},
-		{Size: mode.Sizes[2], Fits: large},
+		{Size: testSize("small"), Fits: small},
+		{Size: testSize("medium"), Fits: medium},
+		{Size: testSize("large"), Fits: large},
 	}
+}
+
+func testSize(name string) mode.Size {
+	sz, _ := mode.LookupSize(name)
+	return sz
 }
 
 func readyHost(name, remote, project string) fleetCandidate {
@@ -253,6 +258,36 @@ func TestPickFleetHostStartEligibility(t *testing.T) {
 	})
 }
 
+// A host whose next room is a waiting job's starts no run that needs a new box or a kept throwaway:
+// it goes to another host, or queues. A run on its repo's own box still starts (#631).
+func TestPickFleetHostRoomHeld(t *testing.T) {
+	small := pickTestSize(t, "small")
+	held := readyHost("held", "r1", mode.Project)
+	held.RoomHeld, held.WarmThrowaway = true, true
+	other := readyHost("other", "r2", mode.Project)
+	other.Priority = -1
+
+	if pick := pickFleetHost([]fleetCandidate{held, other}, pickRequest{Size: small, New: true, Queue: true}); pick.Action != pickStart || pick.Host.Name != "other" {
+		t.Errorf("with another host free: %+v", pick)
+	}
+	if pick := pickFleetHost([]fleetCandidate{held}, pickRequest{Size: small, New: true, Queue: true}); pick.Action != pickQueue || pick.Why != refusedFull {
+		t.Errorf("alone: %+v, want queue for room", pick)
+	}
+	pick := pickFleetHost([]fleetCandidate{held}, pickRequest{Size: small, New: true})
+	if pick.Action != pickRefuse || pick.Why != refusedFull || !strings.Contains(pick.Reason, "goes to a job queued over 15 minutes") || !slices.Equal(pick.Limits, []string{"queue"}) {
+		t.Errorf("without a queue: %+v", pick)
+	}
+	gpuHost := held
+	gpuHost.HasGPU, gpuHost.Sizes = true, testSizes(1, 1, 1, 1)
+	if pick := pickFleetHost([]fleetCandidate{gpuHost}, pickRequest{Size: pickTestSize(t, mode.GPUSize), New: true, Queue: true}); pick.Action != pickQueue {
+		t.Errorf("a GPU run: %+v, want queue", pick)
+	}
+	held.RepoBox = &RepoBox{Name: "repo", Status: "Running", Size: "medium"}
+	if pick := pickFleetHost([]fleetCandidate{held}, pickRequest{Repo: "repo"}); pick.Action != pickStart {
+		t.Errorf("on the repo's own box: %+v, want start", pick)
+	}
+}
+
 func TestPickFleetHostGPUSelection(t *testing.T) {
 	gpu := pickTestSize(t, mode.GPUSize)
 
@@ -261,7 +296,7 @@ func TestPickFleetHostGPUSelection(t *testing.T) {
 	noGPU.Sizes = testCPUSizes(4, 2, 1)
 
 	busyGPU := readyHost("busy-gpu", "r2", mode.Project)
-	busyGPU.GPUHolders = []string{"other-gpu"}
+	busyGPU.GPUHolders = []string{"other-gpu", "other-gpu2"}
 
 	fullGPU := readyHost("full-gpu", "r3", mode.Project)
 	fullGPU.Sizes = testSizes(2, 1, 0, 0)
@@ -318,9 +353,15 @@ func TestPickFleetHostGPUSelection(t *testing.T) {
 			t.Fatalf("stopped GPU box at cap pick = %+v, want start", pick)
 		}
 
-		// Another GPU box holding the GPU still blocks the named GPU box.
+		// One other GPU box shares the GPU with the named one; two block it.
+		oneOther := runningSelf
+		oneOther.GPUHolders = []string{"mygpu", "other-gpu"}
+		pick = pickFleetHost([]fleetCandidate{oneOther}, pickRequest{Size: gpu, ExplicitSize: true, Box: "mygpu", Queue: true})
+		if pick.Action != pickStart {
+			t.Fatalf("one-other pick = %+v, want start", pick)
+		}
 		otherHolder := runningSelf
-		otherHolder.GPUHolders = []string{"mygpu", "other-gpu"}
+		otherHolder.GPUHolders = []string{"mygpu", "other-gpu", "other-gpu2"}
 
 		pick = pickFleetHost([]fleetCandidate{otherHolder}, pickRequest{Size: gpu, ExplicitSize: true, Box: "mygpu", Queue: true})
 		if pick.Action != pickQueue || pick.Host.Name != "gpu-self" || pick.Why != refusedGPUBusy {
@@ -608,15 +649,15 @@ func TestPickFleetHostQueueDestinationAndBoxdGuards(t *testing.T) {
 		noGPU.Sizes = testCPUSizes(4, 2, 1)
 
 		busyOtherProject := readyHost("busy-work", "r2", "work")
-		busyOtherProject.GPUHolders = []string{"other"}
+		busyOtherProject.GPUHolders = []string{"other", "other2"}
 		busyOtherProject.BoxdAvailable = true
 
 		busyNoBoxd := readyHost("busy-noboxd", "r3", mode.Project)
-		busyNoBoxd.GPUHolders = []string{"other"}
+		busyNoBoxd.GPUHolders = []string{"other", "other2"}
 		busyNoBoxd.BoxdAvailable = false
 
 		busyAgents := readyHost("busy-agents", "r4", mode.Project)
-		busyAgents.GPUHolders = []string{"other"}
+		busyAgents.GPUHolders = []string{"other", "other2"}
 		busyAgents.Queued = intPtr(1)
 
 		pick := pickFleetHost([]fleetCandidate{noGPU, busyOtherProject, busyNoBoxd, busyAgents}, pickRequest{Size: gpu, ExplicitSize: true, Queue: true})

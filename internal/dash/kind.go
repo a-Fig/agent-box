@@ -38,6 +38,7 @@ var Kinds = []string{KindGoTest, KindGoBuild, KindJSTest, KindPyTest, KindGradle
 
 type compiledRule struct {
 	kind string
+	word string // the pattern's first word: a command without it can't match, which is quick to see
 	re   *regexp.Regexp
 }
 
@@ -50,7 +51,8 @@ var compiled = func() []compiledRule {
 			// A pattern matches whole words: `make` is not `makefile`, and
 			// a space in it is any run of blanks.
 			q := strings.ReplaceAll(regexp.QuoteMeta(p), " ", `\s+`)
-			out = append(out, compiledRule{r.kind, regexp.MustCompile(`(?:^|` + boundary + `)` + q + `(?:$|` + boundary + `)`)})
+			word, _, _ := strings.Cut(p, " ")
+			out = append(out, compiledRule{r.kind, word, regexp.MustCompile(`(?:^|` + boundary + `)` + q + `(?:$|` + boundary + `)`)})
 		}
 	}
 	return out
@@ -63,7 +65,7 @@ func Classify(command string, gpu bool) string {
 		return KindGPU
 	}
 	for _, r := range compiled {
-		if r.re.MatchString(command) {
+		if strings.Contains(command, r.word) && r.re.MatchString(command) {
 			return r.kind
 		}
 	}

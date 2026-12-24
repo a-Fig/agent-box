@@ -7,8 +7,8 @@ Unit tests prove the logic with fakes; they do not prove that Incus, WSL, Window
 |---|---|
 | Plain Go logic | `go test ./...` on a box; `go vet ./...` and `gofmt` in the same pass |
 | `cmd/box` behaviour | The unit tests, then the live smoke test's job, detach and pull checks |
-| Queue or dashboard behaviour | The unit tests, then the matching live check below |
-| Provisioning, tray or mode enforcement | The full live smoke test on the real PC, in Shared or Full |
+| Queue or dashboard behaviour | The unit tests and `scripts/browser-tests.sh`, then the matching live check below |
+| Provisioning, tray or mode enforcement | The unit tests; the live smoke test on the real PC when it's worth it, before or after the merge |
 | Docs only | Links, headings and the reader path; no live run |
 
 If `box` refuses a run with exit 75, use the laptop path below.
@@ -28,18 +28,34 @@ bash .scratch/golock.sh go test ./...
 Unit tests use fakes for Incus, git (sometimes real git in a temp repo), WSL and Windows, so they
 need no PC.
 
+`TestIncusRunnerLive` compares box's own Incus client with the `incus` command on a real host. It
+runs only when it is given a box to try them on, which it writes a few config keys and files to, so
+make one for it:
+
+```sh
+box new incus-parity --size mini --ttl 30m
+BOX_LIVE_INCUS=pc:incus-parity bash .scratch/golock.sh go test -run TestIncusRunnerLive -v ./cmd/box
+box rm incus-parity
+```
+
 ## CI
 
 `.github/workflows/test.yml` runs on every PR and every push to `main`:
 
-- **Linux:** `gofmt`, `go vet` (also with `GOOS=windows`), `go test -race`, `bash -n` and
-  shellcheck on `setup-host.sh`, and a YAML parse of `provision/*.yaml`.
-- **Windows:** `go vet`, `go test`, a build of `boxtray.exe`, and a parse of `provision/*.ps1`.
+- **Linux:** `gofmt`, `go vet` (also for Windows, macOS and `-tags desktop`), `go test -race`, a
+  syntax check and shellcheck of `install.sh`, `scripts/pr-media.sh`, the provisioning scripts and
+  the scripts inside `provision/*.yaml`, and the Modal runner's Python tests.
+- **Dashboard:** `scripts/browser-tests.sh`, the page's browser tests against the devserver. It runs on a
+  box too.
+- **Windows:** `go vet`, `go test`, a build of `boxtray.exe`, a parse of `install.ps1` and
+  `provision/*.ps1`, and the `.wslconfig` merge test. The tests of `cmd/box` are split over
+  three runners.
+- **Site and controller:** their Node tests.
 
 ## Live smoke test on the real PC
 
-Changes to `box`, provisioning or the tray are tried against the real PC before they merge. This
-is the checklist that passed on 2026-11-24 (Incus 7.6, all seven checks). Run it from Windows
+A merge doesn't wait for this (Tyler, 2026-12-23). It is for a change to `box`, provisioning or
+the tray whose tests leave a real doubt, or for a nightly once it is on the PC. This is the checklist that passed on 2026-11-24 (Incus 7.6, all seven checks). Run it from Windows
 PowerShell on the laptop, at the repository root, with the restricted remote `pc` set up and the
 tray in Shared or Full. It creates disposable boxes and removes only the ones it creates.
 
@@ -122,7 +138,7 @@ The command should return `75` without printing `THIS_SHOULD_NOT_RUN` in its out
 
 ```powershell
 $original = incus --project agents project get pc:agents limits.cpu
-if ($LASTEXITCODE -ne 0 -or $original -ne '24') { throw 'Unexpected project CPU limit. Stop and verify the target.' }
+if ($LASTEXITCODE -ne 0 -or $original -notin '12', '32') { throw 'Unexpected project CPU limit. Stop and verify the target.' } # 32 in Full, 12 otherwise
 $denial = incus --project agents project set pc:agents limits.cpu=99 2>&1
 $code = $LASTEXITCODE
 if ($code -eq 0) {
@@ -217,12 +233,13 @@ show no live child. The two pulls should print `file-ok` and `dir-ok`.
 ### Box sizes
 
 On 2026-11-25, main `0d574a0`: the caps (10, 24, 24GiB in Full), and a small box's size, memory,
-disk, `limits.cpu.priority=0` and 2 CPUs in Full after a tick, all as below. The two large boxes
+disk, `limits.cpu.priority=0` and 2 CPUs in Full after a tick, all as below. Since #597 a box has
+its size's CPUs in every mode and `limits.cpu` follows the mode instead (32 in Full since #733, 12 otherwise). The two large boxes
 weren't tried, since another agent's job was running.
 
 ```powershell
 incus --project agents project get pc:agents limits.instances   # 10
-incus --project agents project get pc:agents limits.cpu         # 24
+incus --project agents project get pc:agents limits.cpu         # 32 in Full, 12 in Shared
 $small = 'sizesmoke-' + [Guid]::NewGuid().ToString('N').Substring(0, 8)
 & $box new $small --size small
 if ($LASTEXITCODE -ne 0) { throw "Creating $small failed" }
@@ -230,8 +247,8 @@ incus --project agents config get "pc:$small" user.box.size     # small
 incus --project agents config get "pc:$small" limits.memory     # 2GiB
 incus --project agents config device get "pc:$small" root size  # 18GiB
 Start-Sleep 10
-incus --project agents config get "pc:$small" limits.cpu        # 1 in Shared, 2 in Full
-& $box status   # "room for:" counts the small box. Shared (12GiB): 1 large, or 2 medium, or 5 small at most
+incus --project agents config get "pc:$small" limits.cpu        # 2, in either mode
+& $box status   # "room for:" counts the small box. Shared (12GiB): 1 large, or 2 medium, or 5 small, or 9 mini at most
 & $box new --size large
 & $box new --size large   # in Shared, with 2GiB + 8GiB used, the second large is refused: exit 75, "no room"
 if ($LASTEXITCODE -ne 75) { throw 'Expected exit 75 for a launch over the memory cap' }
@@ -247,7 +264,7 @@ Needs the tray from the change under test. The cap follows the mode, and never d
 boxes hold:
 
 ```powershell
-incus project get pc:agents limits.memory   # 24GiB in Full, 12GiB in Shared or My PC
+incus project get pc:agents limits.memory   # 32GiB in Full, 12GiB in Shared or My PC
 ```
 
 With a large and a small box (10GiB) plus a medium (4GiB), switching Full to Shared leaves it at
@@ -269,7 +286,8 @@ puts it back within a tick.
 ### GPU box
 
 Its parts passed on the PC on 2026-11-25 (nvidia-smi, PyTorch CUDA, one at a time, the stop in
-My PC, `box pull` from the stopped box), though not this checklist end to end. Start in Shared
+My PC, `box pull` from the stopped box), and two boxes at once with a third refused on 2026-12-23,
+though not this checklist end to end. Start in Shared
 or Full.
 
 ```powershell
@@ -302,20 +320,24 @@ try {
 ```
 
 `nvidia-smi` lists the RTX 3070 and the check prints `cuda ok: 1 device(s), ...`; the throwaway
-is kept 30 minutes for `box pull` (`box ls`), and holds the GPU: `box rm` it first. Then check
-one-at-a-time and the stop in My PC:
+is kept 30 minutes for `box pull` (`box ls`), and holds a place on the GPU: `box rm` it first. Then, in
+Full, check that two share the GPU, a third is refused, and My PC stops both:
 
 ```powershell
 Push-Location -LiteralPath $repo
 & $box run --reason "Live smoke test of agent-box (docs/testing.md)." --gpu -- 'nvidia-smi -l 5'   # press Ctrl-C after the first table; record the job ID
-& $box status                           # gpu: in use: job <id>
-& $box run --reason "Live smoke test of agent-box (docs/testing.md)." --gpu --no-queue -- true     # exit 75: the GPU box is in use (job <id>); run on CPU or wait
-if ($LASTEXITCODE -ne 75) { throw 'Expected exit 75 for a second GPU box' }
+& $box status                           # gpu: in use: job <id>; 1 more fits
+& $box run --reason "Live smoke test of agent-box (docs/testing.md)." --gpu -- 'nvidia-smi -l 5'   # the same again: a second box, beside the first
+& $box run --reason "Live smoke test of agent-box (docs/testing.md)." --gpu --no-queue -- true     # exit 75: pc: GPU is in use
+if ($LASTEXITCODE -ne 75) { throw 'Expected exit 75 for a third GPU box' }
 Pop-Location
 ```
 
-Pick My PC in the tray. Within a tick the GPU box shows `STOPPED` in `box ls`,
-and `nvidia-smi` on Windows no longer lists its process. Then:
+A box of another size gets the GPU too: `& $box run ... --gpu --size small -- 'nvidia-smi && nproc'`
+lists the RTX 3070 and prints 2 (passed 2026-12-23).
+
+Pick My PC in the tray. Within a tick both GPU boxes show `STOPPED` in `box ls`,
+and `nvidia-smi` on Windows no longer lists their processes. Then:
 
 ```powershell
 & $box job '<job ID>'   # exit 75: the GPU box was stopped because the PC's owner switched it to My PC
@@ -425,8 +447,29 @@ The last line prints this hour's job count and
 Agent: `box_run` with `dir`, command `sleep 40; echo push-smoke-ok`, `new: true`, `size: small`
 and a reason. It returns `state: running`, `push: true`. End the turn. A new turn arrives within
 seconds of the job ending: `box: job <id> ended, exit 0, after ...`, with `push-smoke-ok` in the
-tail. `%LOCALAPPDATA%\agent-box\jobs\<id>.notified` reads `watcher`. If the agent is mid-turn, T3
-holds the push until the turn ends, unless the hook below is installed.
+tail. `%LOCALAPPDATA%\agent-box\jobs\<id>.notified` reads `watcher`. If the agent is mid-turn,
+the watcher holds the push until the turn ends, unless the hook below tells it first (`.notified`
+then reads `hook`) or the agent reads it with `box_job`.
+
+This is the push alone, so the session must not background calls: `CLAUDE_AUTO_BACKGROUND_TASKS=0`
+in its settings' `env`, or Codex.
+
+### Held run
+
+Passed 2026-12-22 with Claude Code 2.1.355. A Claude Code session, driven as T3 drives it
+(`claude -p --input-format stream-json --output-format stream-json`, stdin kept open), with
+`--settings` holding `CLAUDE_AUTO_BACKGROUND_TASKS=1` and `CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS=10000`
+in `env`, and `--mcp-config` naming the built `box.exe`. Give that server its own `LOCALAPPDATA`,
+or the installed box's hook tells the result first. The agent calls `box_run` with a command of
+about 40 seconds:
+
+- It ends its turn once the call moves to the background: a new turn brings the result.
+- It keeps making short calls instead: the result comes between two of them.
+- The session closes while the job runs: the watcher outlives it and pushes into
+  `T3CODE_THREAD_ID`'s thread, up to 90 seconds late if the server was killed. Start this one
+  outside an agent's shell (`Invoke-CimMethod Win32_Process Create`): that shell's job object
+  takes the watcher along when the session goes, as a session inside T3 does. Close it only once
+  the job has started: closing during the box's setup cancels the call, and no job runs.
 
 ### Hook
 
@@ -436,7 +479,7 @@ binary outside `%TEMP%`. The fake `claude` keeps the real Claude config out of i
 ```sh
 H="$LOCALAPPDATA/Temp/box-join-smoke"; mkdir -p "$H/bin" "$H/.claude" "$H/.gemini/config"; printf '@exit /b 0\r\n' > "$H/bin/claude.cmd"
 J() { env -u CLAUDE_CONFIG_DIR -u CODEX_HOME -u GEMINI_HOME -u T3CODE_HOME -u T3CODE_THREAD_ID -u CLAUDE_CODE_SESSION_ID HOME="$H" USERPROFILE="$(cygpath -w "$H")" PATH="$H/bin:/usr/bin:/c/Windows/System32" "$BOX" join "$@"; }
-J; J; cat "$H/.claude/settings.json"; cat "$H/.gemini/config/mcp_config.json"   # "added the hook", then "hook already in"; one PostToolUse entry and one Antigravity box entry
+J; J; cat "$H/.claude/settings.json"; cat "$H/.gemini/config/mcp_config.json"   # "added the hook", then "hook already in"; one PostToolUse entry, the two background settings in env, and one Antigravity box entry
 J --leave; cat "$H/.claude/settings.json"; cat "$H/.gemini/config/mcp_config.json"; rm -r "$H"   # "removed the hook" and "removed MCP server box"; both files are {}
 ```
 
@@ -449,7 +492,7 @@ printf '{"code":0,"tookSeconds":5,"tail":"hook-smoke-ok"}' > "$D/$J.ended"
 echo '{"session_id":"s"}' | T3CODE_THREAD_ID=$T "$BOX" hook   # {"hookSpecificOutput":{"additionalContext":"box: job ... ended, exit 0 ... hook-smoke-ok ...","hookEventName":"PostToolUse"}}
 echo '{"session_id":"s"}' | T3CODE_THREAD_ID=$T "$BOX" hook   # nothing: told once
 cat "$D/$J.notified"                                                                 # hook
-rm -f "${D:?}/${J:?}".json "${D:?}/${J:?}".ended "${D:?}/${J:?}".notified "${D:?}/${T:?}.hookseen"
+rm -f "${D:?}/${J:?}".json "${D:?}/${J:?}".ended "${D:?}/${J:?}".notified
 ```
 
 Not yet run end to end (2026-11-25): a push landing mid-turn as `PostToolUse ... hook additional

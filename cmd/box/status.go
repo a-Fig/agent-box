@@ -33,8 +33,8 @@ type StatusReport struct {
 	// ended, or idle repo boxes, which a launch short of room deletes first.
 	Replaceable int        `json:"replaceable,omitempty"`
 	Sizes       []SizeRoom `json:"sizes"`
-	Room        string     `json:"room"` // like "1 large, or 2 medium, or 4 small"; "none (disk: 205GiB of 210GiB allocated)"; "no limit"
-	// GPU is "free", "free, but no room ...", "in use: job X",
+	Room        string     `json:"room"` // like "1 large, or 2 medium, or 4 small, or 8 mini"; "none (disk: 205GiB of 210GiB allocated)"; "no limit"
+	// GPU is "free", "free, at size small or smaller", "free, but no room ...", "in use: job X; 1 more fits",
 	// "unavailable: ..." (My PC) or gpuNone.
 	GPU     string            `json:"gpu"`
 	Repo    string            `json:"repo,omitempty"`    // when run in a git repo
@@ -52,11 +52,9 @@ type StatusReport struct {
 	now   time.Time
 }
 
-// SizeRoom is one box size, what a box of it gets now, and how many more
-// fit in the project's caps.
+// SizeRoom is one box size and how many more fit in the project's caps.
 type SizeRoom struct {
 	mode.Size
-	CPUs   int      `json:"cpus"` // CPUs a box of this size gets now
 	Fits   int      `json:"fits"` // more boxes of this size that fit now; -1: no limit
 	limits []string // resources that prevent one more box of this size
 }
@@ -66,8 +64,10 @@ type RepoBox struct {
 	Name    string    `json:"name"`
 	Size    string    `json:"size"`
 	Status  string    `json:"status"`
-	Expires string    `json:"expires,omitempty"`
+	Expires string    `json:"expires,omitempty"` // left out while a job protects the box
 	Running []JobInfo `json:"running"`
+
+	protected bool // a job holds it (mode.ProtectedDeadline)
 }
 
 // hostProbeOpts tunes how probeHostStatus reads one Incus host. Legacy Status
@@ -249,7 +249,7 @@ func (a *App) probeHostStatus(ctx context.Context, opts hostProbeOpts) hostStatu
 	}
 
 	now := mode.Mode(s.Mode)
-	if s.Mode == "" { // no tray: boxes keep the Shared CPUs they launched with
+	if s.Mode == "" { // no tray: the mode stays Shared
 		now = mode.Shared
 	}
 	if opts.strictCaps {
@@ -274,7 +274,7 @@ func (a *App) probeHostStatus(ctx context.Context, opts hostProbeOpts) hostStatu
 		if resErr != nil {
 			return failCap(resErr)
 		}
-		s.Sizes, s.Room = computeRoom(insts, now, s.MaxBoxes, cpuCap, cpuKnown, memCap, memKnown, resources, evictable)
+		s.Sizes, s.Room = computeRoom(insts, enforced(cfg, now), s.MaxBoxes, cpuCap, cpuKnown, memCap, memKnown, resources, evictable)
 	} else {
 		s.Sizes, s.Room = roomFrom(cfg, resources, insts, now, s.MaxBoxes, evictable)
 	}
@@ -283,7 +283,10 @@ func (a *App) probeHostStatus(ctx context.Context, opts hostProbeOpts) hostStatu
 	}
 
 	if repoBox != nil {
-		s.RepoBox = &RepoBox{Name: repoBox.Name, Size: mode.SizeOf(repoBox.Config).Name, Status: repoBox.Status, Expires: repoBox.Config[expiresKey], Running: []JobInfo{}}
+		s.RepoBox = &RepoBox{Name: repoBox.Name, Size: mode.SizeOf(repoBox.Config).Label(), Status: repoBox.Status, Expires: repoBox.Config[expiresKey], Running: []JobInfo{}}
+		if mode.ProtectedDeadline(s.RepoBox.Expires) {
+			s.RepoBox.Expires, s.RepoBox.protected = "", true // the year 9999: a job holds the box, and boxd sets its expiry after
+		}
 		if repoJobsErr != nil {
 			a.warn(fmt.Sprintf("box: listing jobs in %s: %v", repoBox.Name, repoJobsErr))
 		}
@@ -337,34 +340,56 @@ func (a *App) gpuStatus(ctx context.Context, s StatusReport, insts []instance) s
 	if s.Mode == string(mode.MyPC) {
 		return "unavailable: the PC is in My PC mode"
 	}
+	var holders []string
 	for _, in := range insts {
 		if mode.IsGPU(in.Config) && a.beingCreated(in) {
-			return "in use: box " + in.Name + ", starting"
-		}
-		if mode.IsGPU(in.Config) && in.Status != "Stopped" {
+			holders = append(holders, "box "+in.Name+", starting")
+		} else if mode.IsGPU(in.Config) && in.Status != "Stopped" {
 			holder, _ := a.gpuHolder(ctx, in)
-			return "in use: " + holder
+			holders = append(holders, holder)
 		}
 	}
-	for _, sz := range s.Sizes {
-		if sz.GPU && sz.Fits == 0 {
-			return "free, but no room for a gpu box now"
+	// The biggest size with room; the gpu size comes last.
+	room, upTo := false, ""
+	for _, sz := range slices.Backward(s.Sizes) {
+		if sz.Fits != 0 {
+			room = true
+			if !sz.GPU {
+				upTo = " at size " + sz.Name
+				if sz.Name != mode.Sizes[0].Name {
+					upTo += " or smaller"
+				}
+			}
+			break
 		}
+	}
+	used := "in use: " + strings.Join(holders, "; ")
+	switch left := mode.GPUBoxes - len(holders); {
+	case left <= 0:
+		return used
+	case len(holders) > 0 && room:
+		return fmt.Sprintf("%s; %d more fits%s", used, left, upTo)
+	case len(holders) > 0:
+		return used + "; no room for another GPU box now"
+	case !room:
+		return "free, but no room for a GPU box now"
+	}
+	if upTo != "" {
+		return "free," + upTo
 	}
 	return "free"
 }
 
 // room works out how many more boxes of each size fit, from the project's
 // caps minus what existing boxes (stopped ones too) are allocated: CPUs at
-// at least their size's Full count, because the tray raises them in Full mode,
-// memory, instances, and disk as Incus counts it (root disks, volumes,
+// least their size's count, which the tray puts back, memory, instances, and disk as Incus counts it (root disks, volumes,
 // images). A cap that can't be read doesn't limit.
 //
 // A launch the caps refuse deletes reclaimable boxes and tries again, so a
 // size fits if it fits as things are, or once those boxes are gone. In the
-// second case the memory cap is the one the tray applies to the boxes left,
-// max(the mode's budget, what they hold), since a tick can lower it to that
-// between the delete and the retry.
+// second case the memory and CPU caps are the ones the tray applies to the
+// boxes left, max(the mode's budget, what they hold), since a tick can lower
+// them to that between the delete and the retry.
 func (a *App) room(ctx context.Context, insts []instance, now mode.Mode, maxBoxes int, evictable func(instance) bool) ([]SizeRoom, string) {
 	cfg, _ := a.projectConfigStrict(ctx)
 	return roomFrom(cfg, a.projectResources(ctx), insts, now, maxBoxes, evictable)
@@ -373,9 +398,19 @@ func (a *App) room(ctx context.Context, insts []instance, now mode.Mode, maxBoxe
 func roomFrom(cfg map[string]string, resources map[string]projectResource, insts []instance, now mode.Mode, maxBoxes int, evictable func(instance) bool) ([]SizeRoom, string) {
 	cpuCap, cpuErr := strconv.ParseInt(cfg["limits.cpu"], 10, 64)
 	memCap, memKnown := mode.ParseBytes(cfg["limits.memory"])
-	return computeRoom(insts, now, maxBoxes, cpuCap, cpuErr == nil && cpuCap >= 0, memCap, memKnown, resources, evictable)
+	return computeRoom(insts, enforced(cfg, now), maxBoxes, cpuCap, cpuErr == nil && cpuCap >= 0, memCap, memKnown, resources, evictable)
 }
 
+// enforced is the mode whose budgets a tray or headless enforcer applies to the project's caps,
+// or "" on a host with none (a server, guest or overflow host), whose caps stay as set.
+func enforced(cfg map[string]string, now mode.Mode) mode.Mode {
+	if cfg[mode.ProjectEnforcerKey] == "" {
+		return ""
+	}
+	return now
+}
+
+// now is the enforced mode (enforced), "" when nothing lowers the caps as boxes go.
 func computeRoom(insts []instance, now mode.Mode, maxBoxes int, cpuCap int64, cpuKnown bool, memCap int64, memKnown bool, resources map[string]projectResource, evictable func(instance) bool) ([]SizeRoom, string) {
 	instCap := int64(maxBoxes)
 	// held is what existing boxes allocate; evict is the reclaimable part.
@@ -397,7 +432,7 @@ func computeRoom(insts []instance, now mode.Mode, maxBoxes int, cpuCap int64, cp
 			m, _ = mode.ParseBytes(sz.Memory)
 		}
 		d, _ := mode.ParseBytes(sz.Disk)
-		one := alloc{1, max(int64(sz.FullCPUs), cpu), m, d, gpu}
+		one := alloc{1, max(int64(sz.CPUs), cpu), m, d, gpu}
 		held = alloc{held.n + one.n, held.cpus + one.cpus, held.mem + one.mem, held.disk + one.disk, held.gpus + one.gpus}
 		if evictable(in) {
 			evict = alloc{evict.n + one.n, evict.cpus + one.cpus, evict.mem + one.mem, evict.disk + one.disk, evict.gpus + one.gpus}
@@ -405,9 +440,12 @@ func computeRoom(insts []instance, now mode.Mode, maxBoxes int, cpuCap int64, cp
 	}
 	diskFree, diskKnown := resources["disk"].remaining()
 	containersFree, containersKnown := resources["containers"].remaining()
-	evictMemCap := memCap
+	evictMemCap, evictCPUCap := memCap, cpuCap
 	if b, ok := mode.ParseBytes(mode.MemoryBudgets[now]); ok && evict.n > 0 {
 		evictMemCap = min(memCap, max(b, held.mem-evict.mem))
+	}
+	if b, ok := mode.CPUBudgets[now]; ok && evict.n > 0 {
+		evictCPUCap = min(cpuCap, max(int64(b), held.cpus-evict.cpus))
 	}
 
 	sizes := make([]SizeRoom, len(mode.Sizes))
@@ -417,10 +455,10 @@ func computeRoom(insts []instance, now mode.Mode, maxBoxes int, cpuCap int64, cp
 		szMem, _ := mode.ParseBytes(sz.Memory)
 		szDisk, _ := mode.ParseBytes(sz.Disk)
 		// fitsWith is how many fit once the boxes in gone are deleted, under
-		// memory cap mc; -1 when no cap limits. full collects the caps that
+		// memory cap mc and CPU cap cc; -1 when no cap limits. full collects the caps that
 		// still leave no room for one, each with what is held now.
 		var full, limits []string
-		fitsWith := func(gone alloc, mc int64) int64 {
+		fitsWith := func(gone alloc, mc, cc int64) int64 {
 			fits := int64(-1)
 			full = nil
 			limits = nil
@@ -440,8 +478,8 @@ func computeRoom(insts []instance, now mode.Mode, maxBoxes int, cpuCap int64, cp
 			if containersKnown {
 				limit(containersFree+gone.n, 1, "containers", "containers")
 			}
-			if cpuKnown { // each box counts at its Full CPUs, which the tray may give it
-				limit(cpuCap-held.cpus+gone.cpus, int64(sz.FullCPUs), "cpu", fmt.Sprintf("CPUs: %d of %d reserved", held.cpus, cpuCap))
+			if cpuKnown {
+				limit(cc-held.cpus+gone.cpus, int64(sz.CPUs), "cpu", fmt.Sprintf("CPUs: %d of %d reserved", held.cpus, cpuCap))
 			}
 			if memKnown {
 				limit(mc-held.mem+gone.mem, szMem, "memory", fmt.Sprintf("memory: %s of %s allocated", gib(held.mem), gib(memCap)))
@@ -450,18 +488,18 @@ func computeRoom(insts []instance, now mode.Mode, maxBoxes int, cpuCap int64, cp
 				d := resources["disk"]
 				limit(diskFree+gone.disk, szDisk, "disk", fmt.Sprintf("disk: %s of %s allocated", gib(*d.Usage), gib(*d.Limit)))
 			}
-			if sz.GPU { // one at a time
-				limit(1-held.gpus+gone.gpus, 1, "gpu", "the GPU")
+			if sz.GPU {
+				limit(mode.GPUBoxes-held.gpus+gone.gpus, 1, "gpu", "the GPU")
 			}
 			return fits
 		}
-		fits := fitsWith(alloc{}, memCap)
+		fits := fitsWith(alloc{}, memCap, cpuCap)
 		if evict.n > 0 { // a launch deletes these first: name only the caps it would still hit
-			if f := fitsWith(evict, evictMemCap); f > fits || f < 0 {
+			if f := fitsWith(evict, evictMemCap, evictCPUCap); f > fits || f < 0 {
 				fits = f
 			}
 		}
-		sizes[i] = SizeRoom{Size: sz, CPUs: sz.CPUs(now), Fits: int(fits)}
+		sizes[i] = SizeRoom{Size: sz, Fits: int(fits)}
 		if fits == 0 {
 			sizes[i].limits = limits
 		}
@@ -479,7 +517,7 @@ func computeRoom(insts []instance, now mode.Mode, maxBoxes int, cpuCap int64, cp
 	switch {
 	case !limited:
 		return sizes, "no limit"
-	case len(parts) == 0: // some cap gave the small size 0, so fullCaps names it
+	case len(parts) == 0: // some cap gave the smallest size 0, so fullCaps names it
 		return sizes, "none (" + strings.Join(fullCaps, "; ") + ")"
 	}
 	return sizes, strings.Join(parts, ", or ")
@@ -516,14 +554,14 @@ func (a *App) projectResources(ctx context.Context) map[string]projectResource {
 	return r
 }
 
-// sizeText is "medium: 2 CPUs/4GiB" for a size as it is now.
+// sizeText is "medium: 4 CPUs/4GiB" for a size.
 func sizeText(s StatusReport, name string) string {
 	for _, sz := range s.Sizes {
 		if sz.Name == name {
-			return fmt.Sprintf("%s: %d CPUs/%s", sz.Name, sz.CPUs, sz.Memory)
+			return fmt.Sprintf("%s: %s/%s", sz.Name, plural(sz.CPUs, "CPU"), sz.Memory)
 		}
 	}
-	return name
+	return mode.SizeText(name)
 }
 
 // waitsAdvice ends a status that says a run can't start now but would queue:
@@ -665,14 +703,20 @@ func writeStatus(w io.Writer, s StatusReport) {
 	var sizes []string
 	for _, sz := range s.Sizes {
 		if !sz.GPU { // the gpu line covers it
-			sizes = append(sizes, fmt.Sprintf("%s %d CPUs/%s/%s disk", sz.Name, sz.CPUs, sz.Memory, sz.Disk))
+			sizes = append(sizes, fmt.Sprintf("%s %s/%s/%s disk", sz.Name, plural(sz.CPUs, "CPU"), sz.Memory, sz.Disk))
 		}
 	}
-	fmt.Fprintf(w, "sizes now: %s (default %s)\n", strings.Join(sizes, ", "), mode.DefaultSize)
+	fmt.Fprintf(w, "sizes: %s (default %s)\n", strings.Join(sizes, ", "), mode.DefaultSize)
 	fmt.Fprintf(w, "gpu: %s\n", s.GPU)
 	switch {
 	case s.RepoBox != nil:
-		fmt.Fprintf(w, "repo box: %s, %s, %s, expires %s\n", s.RepoBox.Name, s.RepoBox.Size, s.RepoBox.Status, s.RepoBox.Expires)
+		expires := "expires " + s.RepoBox.Expires
+		if s.RepoBox.protected {
+			expires = "job protected" // as box ls says it
+		} else if s.RepoBox.Expires == "" {
+			expires = "no expiry"
+		}
+		fmt.Fprintf(w, "repo box: %s, %s, %s, %s\n", s.RepoBox.Name, mode.SizeText(s.RepoBox.Size), s.RepoBox.Status, expires)
 		for _, j := range s.RepoBox.Running {
 			fmt.Fprintf(w, "  %s %s since %s\n", j.Job, j.State, j.Started.Format("2006-01-02 15:04:05Z"))
 		}

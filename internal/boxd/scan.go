@@ -43,7 +43,13 @@ const jobStateFn = `jobstate() {
 //
 // It looks at the newest maxScanJobs jobs only (job names sort by start).
 // Jobs named in its arguments (ones boxd has already recorded as ended) get
-// "-" for meta and tail, so a long-lived box costs little to scan.
+// "-" for meta and tail, so a long-lived box costs little to scan. One of them
+// with its .exit file is "done - 0 0" without reading anything: a done job's
+// state can't change, and reading it cost five forks and three execs per
+// ended job on every poll: with 200 ended jobs a scan took 1.6s, against 16ms
+// without (measured on the PC, 2026-12-20). Without .exit (died or lost) it is
+// still read, so a job boxd called lost that is in fact running stays visible
+// (sweepEnded).
 var scanScript = "# boxd scan\n" + usageScript + jobrun.AliveFn + jobStateFn + fmt.Sprintf(`cd %s 2>/dev/null || exit 0
 declare -A skip; for s in "$@"; do skip[$s]=1; done
 logs=(*.log); [ -e "${logs[0]}" ] || exit 0
@@ -51,6 +57,7 @@ n=%d; first=$(( ${#logs[@]} > n ? ${#logs[@]} - n : 0 ))
 for l in "${logs[@]:first}"; do
   [ -f "$l" ] || continue # a FIFO or a device would hang the reads
   j=${l%%.log}
+  if [ -n "${skip[$j]}" ] && [ -f "$j.exit" ]; then echo "J $j done - 0 0 - -"; continue; fi
   st=$(jobstate "$j")
   mt=0; [ -f "$j.exit" ] && mt=$(stat -c %%Y "$j.exit")
   meta=-; tail=-
@@ -81,11 +88,11 @@ var validJob = regexp.MustCompile(`^[a-z][a-z0-9-]*\.[0-9]{8}-[0-9]{6}-[0-9a-f]+
 
 // scanned is one job as a scan saw it.
 type scanned struct {
-	Job      string // <box>.<id>
-	State    string // running, done, died, starting
-	Exit     *int
-	LogBytes int64
-	EndedAt  *time.Time // the .exit file's mtime
+	Job      string     // <box>.<id>
+	State    string     // running, done, died, starting
+	Exit     *int       // nil when skipped and done
+	LogBytes int64      // 0 when skipped and done
+	EndedAt  *time.Time // the .exit file's mtime; nil when skipped and done
 	Meta     *meta      // nil when skipped or missing
 	Tail     string     // "" when skipped
 	Skipped  bool

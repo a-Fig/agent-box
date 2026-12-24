@@ -250,6 +250,21 @@ func TestConnectionsAddRunsSetupWithTheTokenOnStdin(t *testing.T) {
 		t.Fatalf("hosts: %v", hosts)
 	}
 
+	// Connected again, for a new token: the page fills Function in by itself, which would turn a
+	// sandbox runner into a function one.
+	put = nil
+	arg, _ = json.Marshal(map[string]any{
+		"kind":    "modal",
+		"values":  map[string]string{"name": "m2", "mode": "function"},
+		"secrets": map[string]string{"token-id": key, "token-secret": secret},
+	})
+	if got, err := a.connectionsCall(context.Background())("add", string(arg)); err != nil || !got.(connResult).OK {
+		t.Fatalf("add again: %+v, %v", got, err)
+	}
+	if _, ok := put["mode"]; ok || put == nil {
+		t.Errorf("PUT again: %v", put)
+	}
+
 	// A refusal comes back as a line in plain words.
 	got, _ = a.connectionsCall(context.Background())("add", `{"kind":"modal","values":{"cap":"-1"},"secrets":{}}`)
 	if res := got.(connResult); res.OK || res.Error != "--cap must not be negative" {

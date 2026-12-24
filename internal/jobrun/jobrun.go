@@ -7,6 +7,7 @@ package jobrun
 
 import (
 	"fmt"
+	"path"
 	"sort"
 	"strconv"
 	"strings"
@@ -105,12 +106,20 @@ exit "$status"`, secs, Shq("exec 2>&4 3>&- 4>&-\n"+cmd))
 //
 // Before the exit code it writes <job>.times: the milliseconds the job waited
 // for the checkout, took to check it out, and ran the command, each measured
-// in the box around that step (#255).
+// in the box around that step (#255). The checkout's time includes waiting for
+// a fresh box's network (waitNetwork).
 //
 // With user, the command runs as the box's ubuntu user rather than root, so a
 // test that expects a permission error gets one instead of skipping itself
 // (#317). See asUbuntu for how.
-func StartScript(root, job, ref, repo, payload string, user bool) string {
+//
+// keep is the run's paths in the checkout to keep after the box goes (#258): once the command
+// ends, KeepScript tars them into <job>.files.tgz, which boxd copies off the box.
+//
+// history is the repo's shared history (HistoryDir), or "" for none. A bundle may leave out
+// commits the box said it has (#721): those the checkout lacks come from there. After a bundle
+// of HistoryMin or more, the history gets the commits it brought.
+func StartScript(root, job, ref, repo, payload, history string, user bool, keep []string) string {
 	w := root
 	f := w + "/.box/" + job
 	before, guard, after, run, failed := "", "", "", `eval -- "$__box_payload"`, `echo "box: checkout failed" >&2`
@@ -136,33 +145,190 @@ done
 __box_t1=${EPOCHREALTIME//[!0-9]/}
 echo %[5]s > %[1]s/.box/%[3]s.checkout.tmp && mv %[1]s/.box/%[3]s.checkout.tmp %[1]s/.box/%[3]s.checkout || exit 1
 %[6]sif %[7]sgit init -q %[1]s/%[3]s && cd %[1]s/%[3]s &&
-   git fetch -q %[2]s.bundle refs/agent-box/%[4]s &&
+   %[13]sgit fetch -q %[2]s.bundle refs/agent-box/%[4]s &&
    git checkout -q --force --detach FETCH_HEAD && git clean -fdq &&
    { ! git rev-parse -q --verify FETCH_HEAD^ >/dev/null || git reset -q --soft FETCH_HEAD^; }; then
-%[8]s  __box_t2=${EPOCHREALTIME//[!0-9]/}
+%[14]s%[8]s%[11]s  : > %[2]s.start; sleep 0.02
+  __box_t2=${EPOCHREALTIME//[!0-9]/}
   (
     %[9]s
   ) 9>&-
   code=$?
   [ -n "$__box_t0" ] && echo "$(( (__box_t1 - __box_t0) / 1000 )) $(( (__box_t2 - __box_t1) / 1000 )) $(( (${EPOCHREALTIME//[!0-9]/} - __box_t2) / 1000 ))" > %[2]s.times
-else
+%[12]selse
   %[10]s
   code=1
 fi
 rm -f %[2]s.bundle
 echo $code > %[2]s.exit.tmp && ln %[2]s.exit.tmp %[2]s.exit 2>/dev/null
 rm -f %[2]s.exit.tmp
-`, w, f, repo, ref, Shq(job), before, guard, after, run, failed)
+`, w, f, repo, ref, Shq(job), before, guard, after, run, failed,
+		waitNetwork("/etc/resolv.conf", "/run/systemd/resolve/resolv.conf"), KeepScript(f, keep)+SaveScript(w, f, saveDirs),
+		historyFetch(f, history), historySave(f, history))
 	// The log is created before the job starts, so a follow that begins at
 	// once never sees "no job". The word after the script is its $0.
 	return JobPIDFn + fmt.Sprintf("mkdir -p %[1]s/.box && : > %[3]s.log && echo %[4]s > %[3]s.repo && { setsid nohup bash -lc %[2]s bash %[5]s >> %[3]s.log 2>&1 < /dev/null & } && [ -n \"$(jobpid %[3]s)\" ]",
 		w, Shq(inner), f, Shq(repo), Shq(payload))
 }
 
+// Shared history (#721). Boxes keep each repo's commits in a bare repo on the /cache volume, so
+// box can send a new box only what is missing there. Like the rest of /cache it can be wiped at
+// any time, and the next full bundle fills it again.
+
+// HistoryMin is the bundle size from which box asks what the box has, and from which a job adds
+// what the bundle brought to the shared history: under it, both cost about what they save.
+var HistoryMin int64 = 1 << 20
+
+// HistoryRoot holds the shared histories.
+var HistoryRoot = "/cache/git"
+
+// HistoryDir is the shared history of the repo whose origin has this key, "" without an origin.
+func HistoryDir(originKey string) string {
+	if originKey == "" {
+		return ""
+	}
+	return HistoryRoot + "/" + originKey + ".git"
+}
+
+// historyFetch is the part of StartScript that gets, from the shared history h, the commits f's
+// bundle builds on that the checkout lacks. A bundle's header lists them as "-<hash> <subject>"; in
+// the C locale sed also gets past a subject that isn't UTF-8.
+func historyFetch(f, h string) string {
+	if h == "" {
+		return ""
+	}
+	return fmt.Sprintf(`__box_need=$(LC_ALL=C sed -n '/^$/q;s/^-\([0-9a-f]*\).*/\1/p' %[1]s.bundle | while read -r c; do git cat-file -e "$c^{commit}" 2>/dev/null || echo "$c"; done) &&
+   { [ -z "$__box_need" ] || git fetch -q --no-write-fetch-head %[2]s $__box_need; } &&
+   `, f, h)
+}
+
+// historySave is the part of StartScript that adds the worktree's HEAD to the shared history h
+// after a large bundle. Boxes may do this at once: git takes a lock, and the one that fails has
+// only not saved. Nothing there is ever collected (gc.auto 0), so what box was told is there
+// stays, though only the last branch pushed has a ref. The snapshot itself isn't saved, nor is a
+// snapshot without history. A hook in the checkout doesn't run.
+func historySave(f, h string) string {
+	if h == "" {
+		return ""
+	}
+	return fmt.Sprintf(`  if [ -d %[3]s ] && [ "$(stat -c %%s %[1]s.bundle)" -ge %[4]d ] && git rev-parse -q --verify FETCH_HEAD^ >/dev/null; then
+    git --git-dir=%[2]s cat-file -e "$(git rev-parse HEAD)" 2>/dev/null ||
+      { git init -q --bare %[2]s && git --git-dir=%[2]s config gc.auto 0 && git push -q -f --no-verify %[2]s HEAD:refs/heads/latest; } >/dev/null 2>&1
+  fi
+`, f, h, path.Dir(HistoryRoot), HistoryMin)
+}
+
+// Kept files (#258). KeptFor is how long boxd keeps a job's kept files, and its log, after the
+// job ends; KeptFilesMax caps one job's kept files, compressed.
+const (
+	KeptFor      = 7 * 24 * time.Hour
+	KeptFilesMax = 64 << 20
+)
+
+// KeepScript is the part of StartScript that tars a run's keep paths, relative to the checkout it
+// runs in, into f.files.tgz once the command ends, and says in the log what it kept and until when.
+// A path with nothing at it is named and skipped. Over KeptFilesMax compressed, it keeps nothing.
+// It runs as root, before the .exit, so the archive is whole when boxd sees the job end. boxd
+// copies the archive within seconds of the end, so archives older than 10 minutes, earlier
+// jobs', are deleted first: a repo box would otherwise collect them on its quota'd disk.
+func KeepScript(f string, keep []string) string {
+	if len(keep) == 0 {
+		return ""
+	}
+	quoted := make([]string, len(keep))
+	for i, p := range keep {
+		quoted[i] = Shq(p)
+	}
+	return fmt.Sprintf(`  find %[7]s -maxdepth 1 -name '*.files.tgz' -mmin +10 -delete 2>/dev/null
+  __box_have=()
+  for __box_p in %[2]s; do
+    if [ -e "$__box_p" ] || [ -L "$__box_p" ]; then __box_have+=("$__box_p"); else echo "box: nothing at $__box_p to keep"; fi
+  done
+  if [ ${#__box_have[@]} -gt 0 ]; then
+    tar --hard-dereference -czf - -- "${__box_have[@]}" 2>/dev/null | head -c %[3]d > %[1]s.files.tgz.tmp
+    __box_n=$(stat -c %%s %[1]s.files.tgz.tmp 2>/dev/null || echo 0)
+    if [ "$__box_n" -gt %[4]d ]; then
+      rm -f %[1]s.files.tgz.tmp
+      echo "box: the files to keep come to over %[5]dMiB compressed, so none were kept"
+    elif mv %[1]s.files.tgz.tmp %[1]s.files.tgz; then
+      echo "box: kept ${__box_have[*]} ($(( (__box_n + 1023) / 1024 ))KiB): boxd copies them for box_pull by job ID until $(date -u -d '+%[6]d days' '+%%Y-%%m-%%d %%H:%%M UTC'), after the box goes too"
+    fi
+  fi
+`, f, strings.Join(quoted, " "), KeptFilesMax+1, KeptFilesMax, KeptFilesMax>>20, int(KeptFor/(24*time.Hour)), path.Dir(f))
+}
+
+// Saved files: what every job wrote, copied off its box as it ends so the box can go at once.
+// SavedFor is how long boxd keeps them; SavedFilesMax caps one job's, compressed.
+const (
+	SavedFor      = 24 * time.Hour
+	SavedFilesMax = 64 << 20
+)
+
+// saveDirs are where jobs write outside /work. Of 725 pulls to 2026-12-22, 16% were from these.
+var saveDirs = "/tmp /root /home/ubuntu"
+
+// SaveScript is the part of StartScript that tars what the job wrote, in w or dirs, into
+// f.saved.tgz once the command ends. The checkout's own path is the first entry, so box pull can
+// resolve a relative path, and every name is absolute. A file counts by its ctime, since unpacking
+// and cp -a set old mtimes; file times tick every few milliseconds, so StartScript waits one out
+// after making f.start. Every file in the checkout that git doesn't track counts too, whatever its
+// time: a build on a reused box leaves an up-to-date output alone. node_modules, .git, home
+// directories' dotfiles and box's own files (but for the JSON reports beside the log) are left out.
+//
+// It is all or nothing and says nothing in the log: over SavedFilesMax, after 10 seconds, or when
+// tar couldn't read a file or the disk is full, there is no archive, and the box is kept for box pull as before.
+// tar's exit 1, a file that changed as it was read, still counts. Like KeepScript it
+// deletes only archives boxd has had 10 minutes to copy.
+func SaveScript(w, f, dirs string) string {
+	return fmt.Sprintf(`  {
+  find %[4]s -maxdepth 1 -name '*.saved.tgz' -mmin +10 -delete
+  { printf '%%s\0' "$PWD"
+    { git ls-files -oz -x node_modules | sed -z "s|^|$PWD/|"
+    find %[1]s %[3]s \( -name node_modules -o -name .git -o -path '/root/.*' -o -path '/home/ubuntu/.*' \) -prune -o \
+      -type f -cnewer %[2]s.start \( ! -path '%[4]s/*' -o -name '*.json' \) -print0
+    } | sort -zu
+  } | timeout 10 tar -P --no-recursion --hard-dereference --null -T - -I 'gzip -1' -cf - | head -c %[5]d > %[2]s.saved.tmp
+  __box_s=("${PIPESTATUS[@]}")
+  if [ "${__box_s[1]}" -le 1 ] && [ "${__box_s[2]}" = 0 ] && [ "$(stat -c %%s %[2]s.saved.tmp)" -le %[6]d ]; then mv %[2]s.saved.tmp %[2]s.saved.tgz; else rm -f %[2]s.saved.tmp; fi
+  rm -f %[2]s.start
+  } 2>/dev/null
+`, w, f, dirs, path.Dir(f), SavedFilesMax+1, SavedFilesMax)
+}
+
+// waitNetwork is the part of StartScript that holds the command until the box knows its DNS server
+// (#152). Incus calls a box running before systemd in it has an address, and a command that began
+// with a download failed about half a second too early. systemd-resolved writes the server to
+// uplink when the address arrives, so a box that is up already passes at once and nothing outside
+// is asked. A box whose resolv is a plain file, not systemd-resolved's link, doesn't wait. Without a network the
+// command starts anyway after 5 seconds: it may not need one.
+func waitNetwork(resolv, uplink string) string {
+	return fmt.Sprintf(`  __box_n=0
+  while [ -L %[1]s ] && ! grep -qs '^nameserver' %[2]s; do
+    if [ "$__box_n" -ge 50 ]; then echo "box: this box still has no network after 5s; starting anyway"; break; fi
+    __box_n=$((__box_n + 1)); sleep 0.1
+  done
+`, resolv, uplink)
+}
+
 // UserCache is where runs as ubuntu keep their caches. Root made the shared
 // ones in /cache (go-build/00 is root's, mode 755), so ubuntu can read them
 // but not add to them, and a Go build would fail at once.
 const UserCache = "/cache/ubuntu"
+
+// UserCaches is a root script that makes ubuntu's caches and leaves their variables in the bash
+// array __box_env.
+var UserCaches = fmt.Sprintf(`  __box_env=()
+  if [ -d /cache ]; then
+    mkdir -p %[1]s/go-build %[1]s/go-mod %[1]s/npm %[1]s/gradle/init.d %[1]s/uv %[1]s/puppeteer %[1]s/ms-playwright /home/ubuntu/.cache
+    cp -n /cache/gradle/init.d/agent-box-android.gradle %[1]s/gradle/init.d/ 2>/dev/null
+    chown -h ubuntu:ubuntu %[1]s %[1]s/* /home/ubuntu/.cache
+    for d in puppeteer ms-playwright; do
+      [ -e /home/ubuntu/.cache/$d ] || ln -s %[1]s/$d /home/ubuntu/.cache/$d 2>/dev/null
+    done
+    [ -d /cache/robolectric-m2 ] && find /cache/robolectric-m2 -type d ! -perm -0777 -exec chmod a+rwx {} +
+    __box_env=(GOCACHE=%[1]s/go-build GOMODCACHE=%[1]s/go-mod npm_config_cache=%[1]s/npm GRADLE_USER_HOME=%[1]s/gradle UV_CACHE_DIR=%[1]s/uv PUPPETEER_CACHE_DIR=%[1]s/puppeteer PLAYWRIGHT_BROWSERS_PATH=%[1]s/ms-playwright)
+  fi
+`, UserCache)
 
 // asUbuntu is the part of StartScript that runs the command as the box's
 // ubuntu user (#317), which the cloud image makes: uid 1000, in the docker
@@ -203,21 +369,9 @@ fi
 `
 	guard = `[ -z "$__box_nouser" ] && `
 	failed = `[ -n "$__box_nouser" ] || echo "box: checkout failed" >&2`
-	c := UserCache
 	after = fmt.Sprintf(`  find %[1]s/%[2]s ! -user ubuntu -exec chown -h ubuntu:ubuntu {} +
   chmod 1777 %[1]s/.box
-  __box_env=()
-  if [ -d /cache ]; then
-    mkdir -p %[3]s/go-build %[3]s/go-mod %[3]s/npm %[3]s/gradle/init.d %[3]s/uv %[3]s/puppeteer %[3]s/ms-playwright /home/ubuntu/.cache
-    cp -n /cache/gradle/init.d/agent-box-android.gradle %[3]s/gradle/init.d/ 2>/dev/null
-    chown -h ubuntu:ubuntu %[3]s %[3]s/* /home/ubuntu/.cache
-    for d in puppeteer ms-playwright; do
-      [ -e /home/ubuntu/.cache/$d ] || ln -s %[3]s/$d /home/ubuntu/.cache/$d 2>/dev/null
-    done
-    [ -d /cache/robolectric-m2 ] && find /cache/robolectric-m2 -type d ! -perm -0777 -exec chmod a+rwx {} +
-    __box_env=(GOCACHE=%[3]s/go-build GOMODCACHE=%[3]s/go-mod npm_config_cache=%[3]s/npm GRADLE_USER_HOME=%[3]s/gradle UV_CACHE_DIR=%[3]s/uv PUPPETEER_CACHE_DIR=%[3]s/puppeteer PLAYWRIGHT_BROWSERS_PATH=%[3]s/ms-playwright)
-  fi
-`, w, repo, c)
+`, w, repo) + UserCaches
 	run = `exec setpriv --reuid=ubuntu --regid=ubuntu --init-groups env HOME=/home/ubuntu USER=ubuntu LOGNAME=ubuntu "${__box_env[@]}" bash -c "$__box_payload" bash`
 	return before, guard, after, run, failed
 }

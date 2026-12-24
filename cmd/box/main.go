@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -26,116 +27,126 @@ func cancelText(job string, cancelled bool, code int) string {
 }
 
 const usage = `usage:
-  box status                                is offloading worth it now? (hosts, room, this repo's box)
-  box hosts                                 list hosts and their current capacity
-  box hosts set <name> [--off[=false]] [--priority N] [--role overflow|always-on] [--wake URL] [--cap USD] [--mode function|sandbox]
-          [--max-concurrent N] [--max-timeout 1h] [--keep 5m] [--paused=true|false]
-                                            change a host's options (the rest are a cloud runner's)
-  box hosts remove <name>                   take a host out of hosts.json
-  box hosts notes [edit] <name>             a host's notes, or edit its prose and specs in $EDITOR
-  box hosts notes set <name> --spec k=v...  set specs (an empty value removes one)
+  box status                                check host availability, mode, room per size, and this repo's box
+  box hosts                                 list configured hosts and their current capacity
+  box hosts set <name> [--off[=false]] [--priority N] [--role overflow|always-on] [--wake URL]
+          [--cap USD] [--mode function|sandbox] [--max-concurrent N] [--max-timeout 1h] [--keep 5m] [--paused=true|false]
+                                            update a host's settings (--off, --priority: any host; --role, --wake: Incus hosts;
+                                            second line: cloud runners)
+  box hosts remove <name>                   remove a host from hosts.json
+  box hosts notes [edit] <name>             show a host's notes, or edit prose and specs in $EDITOR
+  box hosts notes set <name> --spec k=v...  set host specs (pass an empty value to remove one)
   box run --reason "why" [--box name | --new] [--size S | --gpu] [--host name]
-          [--env K=V]... [--timeout 30m] [--no-queue] [--user] -- <cmd...>
+          [--env K=V]... [--timeout 30m] [--no-queue] [--user] [--keep path]... -- <cmd...>
                                             sync this worktree to a box and run cmd
-  box job <id> [--offset N] [--limit N]     reattach to a job, or read a piece of its log
-  box jobs [--box name]                     list fleet jobs, newest first (--box uses the default host)
-  box cancel <id>                           stop a running job, or take a queued one off the queue
+  box job <id> [--offset N] [--limit N]     follow a job to completion, or read a slice of its log
+  box jobs [--box name]                     list fleet jobs, newest first (--box filters the default host)
+  box cancel <id>                           stop a running job (the job exits 130) or remove a queued job
   box pull <id|box> <remote-path> <local-dir>
-                                            copy a file or directory from a box into local-dir
+                                            copy a file or directory from a job or box into local-dir
   box cloud pause|resume|stop [--host name]
-                                            pause or resume a cloud runner, or pause and stop all jobs
-  box setup                                 set this machine up, step by step: ask what it should do,
-                                            do it and check it; run it again to go on or undo it
+                                            pause or resume a cloud runner, or pause and cancel all its jobs
+  box setup                                 let this machine's coding agents use your other computers, step
+                                            by step; run it again to see what's on, go on or turn it off
   box setup send [--connect '<line>'] [--yes]
-                                            only the part that sends jobs; --connect takes the line the
-                                            host's setup printed, --yes answers every question
+                                            turn it on without the first question; --connect takes the line
+                                            the host's setup printed, --yes answers every question
   box setup files <folder>                  write the scripts that make a machine a host; runs nothing
   box setup modal --token-in <file|-> [--cap 25] [--max-concurrent 4] [--max-timeout 1h]
           [--mode function|sandbox] [--keep 5m] [--name modal] [--endpoint URL] [--dry-run]
-                                            deploy the Modal cloud runner, cap its spend, add it to hosts.json
+                                            deploy the Modal cloud runner, set its spend cap, and add it to hosts.json
   box setup cloudflare [--redeploy] [--dry-run]
-                                            deploy the free fleet controller, write controller.json;
-                                            --redeploy updates its code and keeps its tokens
+                                            deploy the free Cloudflare fleet controller and write controller.json
+                                            (--redeploy updates code while keeping existing tokens)
   box setup manager --url https://<host>.<tailnet>.ts.net [--dry-run]
-                                            make that host's boxd the fleet controller instead
+                                            use a host's boxd as the fleet controller instead of Cloudflare
   box new [name] [--ttl 2h] [--size S | --gpu] [--reason "why"]
                                             launch a box with a positive TTL
   box rm <name>                             delete a box
-  box ls                                    list boxes
+  box ls                                    list boxes on the default host
   box service add <name> [--size small] [--port N] [--reason "why"] -- <cmd...>
-                                            a box that never expires and runs cmd as a service: restarted
-                                            when it exits, started again after a reboot or My PC; --port
-                                            publishes it as box expose does; box rm deletes it
-  box expose <box> <port>|off               publish one port of a box at an https address on the
-                                            tailnet, for the owner's login only; off closes it
-  box mcp                                   serve MCP on stdio: box_status, box_run, box_job, box_cancel, box_pull, box_expose
-  box watch [--state dir] <id>              follow a job and push its result into this session's T3 thread
-                                            (box_run starts it detached; not for people)
-  box hook                                  Claude Code's PostToolUse hook: this session's ended jobs,
-                                            mid-turn (box join adds it; not for people)
-  box join [--leave]                        register box mcp with the installed Claude Code, Codex and
-                                            Antigravity, install the skill and Claude Code's hook
-  box ui [--url U]                          open the PC's dashboard in the browser
-  box app [--url U] [--wait]                open the dashboard in a window of its own
-  box --version                             the release and commit this box was built from
-  box update [--version <tag>] [--rollback] update box now, install a release or nightly by tag,
+                                            create a non-expiring service box (restarted on exit and after reboot or
+                                            My PC; --port publishes it like box expose; box rm deletes it)
+  box sessions up|login|add|pair|status|down
+                                            cloud sessions: run T3 Code threads on the host, each checkout on a machine that
+                                            stops when idle (box sessions prints more)
+  box expose <box> <port>|off               publish one port of a box at an owner-only HTTPS tailnet URL (off closes it)
+  box mcp                                   serve MCP on stdio (box_status, box_run, box_job, box_cancel, box_pull, box_expose)
+  box watch [--state dir] <id>              follow a job and push its result to T3 (internal; started by box_run)
+  box hook                                  Claude Code PostToolUse hook for finished jobs (internal; added by box join)
+  box join [--leave]                        register box mcp, install the box skill, and configure Claude Code hooks
+                                            for installed agents (Claude Code, Codex, Antigravity)
+  box ui [--url U]                          open the host's dashboard in your browser
+  box app [--url U] [--wait]                open the dashboard in a standalone window
+  box --version                             print the release tag and commit
+  box help advanced                         owner-only dashboard controls from the terminal
+  box update [--version <tag>] [--rollback] update box now, install a specific tag, or roll back to box.old
              [--channel off|stable|nightly|host]
-                                            or swap box.old back. --channel sets what the hourly
-                                            check (box mcp, box app) installs: stable (the
-                                            default), nightly too, off, or host: the host's
-                                            channel, the default where the tray runs
-                                            (AGENT_BOX_NO_UPDATE=1 also stops it)
+                                            --channel picks what hourly auto-updates install: stable (default),
+                                            nightly (stable and nightly releases), off, or host (follow the host's
+                                            channel; default where the tray runs; AGENT_BOX_NO_UPDATE=1 also disables it)
 
---reason (required for run): one or two sentences, 10 to 300 characters, on
-why this needs a box. The PC's owner sees it on the dashboard.
+Reason (--reason, required for run):
+  One or two sentences (10-300 characters) explaining why this run needs a box.
+  Shown to the host's owner on the dashboard.
 
-Sizes (CPUs in Shared/Full mode, RAM, disk):
+Sizes & GPU (CPUs, RAM, disk; identical in every mode):
   %s.
---size sets the size of a box that box new or box run launches (default
-medium). A reused box of another size isn't resized: the run gets a throwaway.
---gpu is --size gpu: the PC's GPU, one GPU box at a time; on a host without
-one (box status: gpu: none) it exits 75. box run --gpu uses a throwaway. The
-tray stops a GPU box in My PC.
-CPU throwaways reuse an idle box for the same repo and size when available.
---fresh bypasses the pool and launches a new throwaway.
-If the Incus image lookup ends with EOF, box retries the launch once.
+  --size picks the size of a newly launched box (default medium). Existing boxes
+  are never resized; requesting a different size launches a throwaway.
+  --gpu gives the box the PC's GPU, at any --size (alone it is --size gpu). At most two GPU boxes
+  share the card; in Shared two of size gpu don't fit. Always throwaways; exits 75 on hosts
+  without a GPU; stopped by the tray in My PC.
+  CPU throwaways may reuse an idle box for the same repo and size (--fresh skips reuse).
+  If an Incus image lookup hits EOF, box retries the launch once.
 
-A run that can't start now (no room, the GPU taken, My PC) waits in the PC's
-queue, and box run follows it there and then in its box; Ctrl-C leaves it
-queued, box job follows it again, box cancel takes it off. A GPU run doesn't
-wait out My PC. --no-queue exits 75 at once instead.
+Queue & exit codes:
+  Runs that can't start now (no room, GPU busy, My PC) wait in the host's queue,
+  and box run follows the job through the queue until it finishes.
+  Ctrl-C leaves a job queued (follow with box job, drop with box cancel).
+  GPU runs don't wait out My PC; --no-queue exits 75 immediately instead.
+  box run exits with the command's exit code, 124 on --timeout, or 75 when the box
+  was paused/stopped or the run was refused/dropped. Paused jobs resume if the owner
+  leaves My PC within 15 minutes (4 hours once its memory is moved to swap),
+  otherwise they are lost; use box job to reattach.
 
-Commands run as root. --user runs one as the box's ubuntu user, so tests
-that check permissions get the errors they expect; sudo works without a
-password. A --user run goes only to Incus hosts.
+Files & permissions:
+  Commands run as root. --user runs as ubuntu (passwordless sudo; Incus hosts only)
+  so permission tests fail as expected. --keep paths (Incus hosts only) stay pullable
+  by job ID for 7 days even after the box is deleted.
+  In box pull, relative remote paths start at the checkout and absolute paths start
+  with / (in Git Bash, set MSYS_NO_PATHCONV=1). Pulling by job ID still works once
+  the box is gone or a later job replaced the checkout: it gets the copy of what the
+  job wrote (kept 24 hours) or of its --keep paths.
 
-box run exits with the command's exit code, 124 when --timeout fired, or 75
-when the box was paused or stopped, the run wasn't queued, or it left the
-queue without running. A job paused mid-run resumes if the PC's owner switches back within
-15 minutes (4 hours once its memory is moved to swap), else it is lost; box job
-reattaches. In box pull, a relative remote path starts at the job's checkout and
-an absolute path starts with / (in Git Bash, set MSYS_NO_PATHCONV=1); pulling by
-job ID refuses if a later job replaced the checkout.
-The dashboard is https://<host>/ of the remote; --url points them elsewhere.
-With hosts.json, box run picks a host, names it in the result, and returns a
-qualified job ID. If no host can start now, it looks for a queue.
---host runs only on that host: it starts, queues or is refused there, never
-moved. --box uses the default host unless --host is given.
-Cloud runs print a cost line and support box pull only in sandbox mode;
-box cloud pause|resume|stop controls a cloud runner immediately. Its monthly cap
-is box's estimate; Modal's own spend limit is the hard stop.
-box setup is for people, not agents, except box setup send --yes after the
-machine's owner agreed. modal and cloudflare explain what the service costs,
-deploy it with your modal or wrangler login, and read secrets only from a file
-or stdin. --dry-run prints the plan and config changes. See docs/cloud.md.
-Settings: BOX_REMOTE (pc), BOX_PROJECT (agents), BOX_IMAGE (agent-base).
+Multiple hosts & cloud:
+  With hosts.json, box run picks the best host, names it in the result, and returns a
+  qualified job ID. --host pins a run to one host (never moved); --box uses the
+  default host unless --host is given. The dashboard is https://<host>/ (--url overrides).
+  Cloud runs print a cost line and support box pull only in sandbox mode. Control a
+  cloud runner immediately with box cloud pause|resume|stop; its monthly cap is box's
+  estimate (set a hard spend limit in Modal too).
+  box setup is for humans, except box setup send --yes once the machine's owner agreed.
+  modal and cloudflare explain costs, deploy via your modal or wrangler login, and read
+  secrets only from a file or stdin (--dry-run previews changes; see docs/cloud.md).
+
+Settings:
+  BOX_REMOTE (pc, or first Incus host in hosts.json if none uses pc),
+  BOX_PROJECT (agents), BOX_IMAGE (agent-base).
+`
+
+// advancedUsage is box help advanced: the owner's commands, which do what the dashboard's
+// controls do. Agents don't need them, so they stay out of the main list, the skill and MCP.
+const advancedUsage = `Advanced: owner-only dashboard controls from the terminal (docs/box.md, "Owner's commands").
+Agents don't need these.
+  box extend <name> 1h|4h|24h               extend a box's expiry and hold it until then
 `
 
 // usageText is usage with the size table filled in.
 func usageText() string {
 	var sizes []string
 	for _, s := range mode.Sizes {
-		sizes = append(sizes, fmt.Sprintf("%s %d/%d, %s, %s", s.Name, s.SharedCPUs, s.FullCPUs, s.Memory, s.Disk))
+		sizes = append(sizes, fmt.Sprintf("%s %d, %s, %s", s.Name, s.CPUs, s.Memory, s.Disk))
 	}
 	return fmt.Sprintf(usage, strings.Join(sizes, "; "))
 }
@@ -154,7 +165,16 @@ func (e envFlags) Set(s string) error {
 	return nil
 }
 
+type keepFlags []string
+
+func (k *keepFlags) String() string     { return "" }
+func (k *keepFlags) Set(s string) error { *k = append(*k, s); return nil }
+
 func main() {
+	// The shell of a cloud session (sessions_shell.go).
+	if name := strings.TrimPrefix(filepath.Base(os.Args[0]), "-"); name == "bash" {
+		os.Exit(sessionShell(os.Args[1:]))
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 	os.Exit(run(ctx, newApp(), os.Args[1:], os.Stdin))
@@ -184,6 +204,9 @@ func run(ctx context.Context, a *App, args []string, stdin io.Reader) int {
 		if r.Timing != "" {
 			fmt.Fprintln(a.Err, "box:", r.Timing)
 		}
+		if r.Used != "" {
+			fmt.Fprintln(a.Err, "box:", r.Used)
+		}
 		if line := costLine(r.Cost); line != "" {
 			fmt.Fprintln(a.Err, "box:", line)
 		}
@@ -203,13 +226,13 @@ func run(ctx context.Context, a *App, args []string, stdin io.Reader) int {
 	case "new":
 		ttl := fs.Duration("ttl", idleTTL, "lifetime, stored as user.expires; it also holds the box until then")
 		size := fs.String("size", "", mode.SizeNames()+" (default "+mode.DefaultSize+")")
-		gpu := fs.Bool("gpu", false, "same as --size gpu")
+		gpu := fs.Bool("gpu", false, "give the box the GPU; without --size, a box of size gpu")
 		reason := fs.String("reason", "", "why this needs a box (optional; 10 to 300 characters)")
 		if parseInterspersed(fs, args[1:]) != nil || fs.NArg() > 1 {
 			return 2
 		}
-		if !gpuSize(a, size, *gpu) {
-			return 2
+		if *gpu {
+			*size = mode.WithGPU(*size)
 		}
 		why, err := checkReason(*reason, false, "--reason")
 		if err != nil {
@@ -231,17 +254,19 @@ func run(ctx context.Context, a *App, args []string, stdin io.Reader) int {
 	case "run":
 		box := fs.String("box", "", "box to use (default: the repo's own box)")
 		host := fs.String("host", "", "run only on this configured host, never moved")
-		isNew := fs.Bool("new", false, fmt.Sprintf("use a throwaway box, kept up to %d minutes (%d on an overflow host) after the job for box pull; after the first %d, another run that needs the room can take it", int(endedKeep.Minutes()), int(jobrun.OverflowKeep.Minutes()), int(jobrun.PullGrace.Minutes())))
+		isNew := fs.Bool("new", false, fmt.Sprintf("use a throwaway box, deleted within %d minutes (%d on an overflow host) of the job; box pull still gets what the job wrote for a day", int(endedKeep.Minutes()), int(jobrun.OverflowKeep.Minutes())))
 		fresh := fs.Bool("fresh", false, "launch a new throwaway without reusing an idle box")
 		ttl := fs.Duration("ttl", idleTTL, "initial lifetime of a --new box before the job starts")
 		timeout := fs.Duration("timeout", 0, "kill the command after this long (exit 124)")
 		size := fs.String("size", "", "size of a box this run launches: "+mode.SizeNames()+" (default "+mode.DefaultSize+")")
-		gpu := fs.Bool("gpu", false, "same as --size gpu: run in a throwaway GPU box")
+		gpu := fs.Bool("gpu", false, "run in a throwaway box with the GPU; without --size, one of size gpu")
 		envs := envFlags{}
 		fs.Var(envs, "env", "K=V passed to the command (repeatable; no secrets)")
 		reason := fs.String("reason", "", "required: one or two sentences (10 to 300 characters) on why this run needs a box")
 		noQueue := fs.Bool("no-queue", false, "exit 75 at once when the run can't start now, instead of waiting in the PC's queue")
 		user := fs.Bool("user", false, "run the command as the box's ubuntu user, not root, so permission checks apply (sudo works)")
+		var keep keepFlags
+		fs.Var(&keep, "keep", "path in the checkout box pull can get for 7 days after the job, even once the box is gone (repeatable)")
 		if fs.Parse(args[1:]) != nil {
 			return 2
 		}
@@ -249,8 +274,8 @@ func run(ctx context.Context, a *App, args []string, stdin io.Reader) int {
 			fmt.Fprintln(a.Err, "box: --box cannot be used with --new or --fresh")
 			return 2
 		}
-		if !gpuSize(a, size, *gpu) {
-			return 2
+		if *gpu {
+			*size = mode.WithGPU(*size)
 		}
 		why, err := checkReason(*reason, true, "--reason")
 		if err != nil {
@@ -261,11 +286,11 @@ func run(ctx context.Context, a *App, args []string, stdin io.Reader) int {
 		if err != nil {
 			return fail(err)
 		}
-		r, err := a.Run(ctx, RunOpts{Dir: dir, Cmd: fs.Args(), Box: *box, Host: *host, New: *isNew, Fresh: *fresh, TTL: *ttl, Env: envs, Timeout: *timeout, Size: *size, Reason: why, Queue: !*noQueue, Wake: !*noQueue, User: *user})
+		r, err := a.Run(ctx, RunOpts{Dir: dir, Cmd: fs.Args(), Box: *box, Host: *host, New: *isNew, Fresh: *fresh, TTL: *ttl, Env: envs, Timeout: *timeout, Size: *size, Reason: why, Queue: !*noQueue, Wake: !*noQueue, User: *user, Keep: keep})
 		if err == nil && r.State == stateQueued {
 			// This process follows the job through the queue and into its box (#93).
 			info := jobMeta{Reason: why, Command: displayCommand(fs.Args()), Agent: agentInfo{Worktree: dir}, Source: r.Source}
-			a.recordQueuedOnHost(info, r.Job, r.fleetHost, *size == mode.GPUSize, r.throwaway)
+			a.recordQueuedOnHost(info, r.Job, r.fleetHost, isGPUSize(*size), r.throwaway)
 			r, err = a.followQueuedResult(ctx, r)
 			if r.Source == nil {
 				r.Source = info.Source
@@ -416,7 +441,7 @@ func run(ctx context.Context, a *App, args []string, stdin io.Reader) int {
 		}
 		return 0
 	case "service":
-		size := fs.String("size", "", "small (default), medium or large")
+		size := fs.String("size", "", "mini, small (default), medium or large")
 		port := fs.Int("port", 0, "port of the service to publish on the tailnet (box expose)")
 		reason := fs.String("reason", "", "what this service is for (optional; 10 to 300 characters)")
 		// The command follows "--": its own flags aren't box's.
@@ -439,6 +464,8 @@ func run(ctx context.Context, a *App, args []string, stdin io.Reader) int {
 			return fail(err)
 		}
 		return 0
+	case "sessions":
+		return runSessions(ctx, a, args[1:], stdin)
 	case "expose":
 		if fs.Parse(args[1:]) != nil || fs.NArg() != 2 {
 			fmt.Fprint(a.Err, usageText())
@@ -454,6 +481,20 @@ func run(ctx context.Context, a *App, args []string, stdin io.Reader) int {
 			return fail(err)
 		}
 		return 0
+	case "extend":
+		if fs.Parse(args[1:]) != nil || fs.NArg() != 2 {
+			fmt.Fprint(a.Err, usageText())
+			return 2
+		}
+		hours, err := parseExtendHours(fs.Arg(1))
+		if err != nil {
+			fmt.Fprintln(a.Err, "box:", err)
+			return 2
+		}
+		if err := a.Extend(ctx, fs.Arg(0), hours); err != nil {
+			return fail(err)
+		}
+		return 0
 	case "ls":
 		if err := a.Ls(ctx); err != nil {
 			return fail(err)
@@ -462,7 +503,7 @@ func run(ctx context.Context, a *App, args []string, stdin io.Reader) int {
 	case "mcp":
 		go autoUpdate(ctx, a)
 		if exe, err := os.Executable(); err == nil {
-			a.MCPExe = exe
+			a.MCPExe, a.Fresh = exe, newApp
 		}
 		mcpCtx, stop := context.WithCancel(ctx)
 		defer stop()
@@ -544,24 +585,15 @@ func run(ctx context.Context, a *App, args []string, stdin io.Reader) int {
 		a.Hook(stdin, a.Out)
 		return 0
 	case "-h", "--help", "help":
+		if len(args) > 1 && args[1] == "advanced" {
+			fmt.Fprint(a.Out, advancedUsage)
+			return 0
+		}
 		fmt.Fprint(a.Out, usageText())
 		return 0
 	}
 	fmt.Fprint(a.Err, usageText())
 	return 2
-}
-
-// gpuSize folds --gpu into --size, refusing --gpu with another size.
-func gpuSize(a *App, size *string, gpu bool) bool {
-	if !gpu {
-		return true
-	}
-	if *size != "" && *size != mode.GPUSize {
-		fmt.Fprintf(a.Err, "box: --gpu and --size %s don't mix\n", *size)
-		return false
-	}
-	*size = mode.GPUSize
-	return true
 }
 
 // parseInterspersed lets flags follow positional arguments ("box new foo --ttl 2h").

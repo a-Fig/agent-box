@@ -31,6 +31,19 @@ func TestMain(m *testing.M) {
 		}
 		os.Exit(0)
 	}
+	// This machine's own hosts.json stays out of the tests: with it, one started a job on a real
+	// host (2026-12-22). TestIncusRunnerLive is there to use the real ones.
+	if os.Getenv("BOX_LIVE_INCUS") == "" {
+		dir, err := os.MkdirTemp("", "box-test-config")
+		if err != nil {
+			panic(err)
+		}
+		os.Setenv("APPDATA", dir)
+		os.Setenv("XDG_CONFIG_HOME", dir)
+		code := m.Run()
+		os.RemoveAll(dir)
+		os.Exit(code)
+	}
 	os.Exit(m.Run())
 }
 
@@ -91,7 +104,30 @@ func TestMCPCallerFallsBack(t *testing.T) {
 	// One that ran but answered nothing may have done the work, so a call isn't run again;
 	// tools/list has no side effects, so it is.
 	t.Setenv("BOX_TEST_MCPCALL", "die")
-	call = mcpCaller(a, os.Args[0])
+	exe := filepath.Join(t.TempDir(), "box.exe")
+	b, err := os.ReadFile(os.Args[0])
+	if err == nil {
+		err = os.WriteFile(exe, b, 0o755)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	call = mcpCaller(a, exe)
+	// The box.exe the server started from needs no second process, and each call starts fresh.
+	fresh := 0
+	a.Fresh = func() *App { fresh++; f := *a; return &f }
+	if res := call(context.Background(), mcpCall{Method: "tools/call", Params: json.RawMessage(`{"name":"nope"}`)}, nil); fresh != 1 || strings.Contains(text(res), "without a result") {
+		t.Fatalf("fresh %d, res %v", fresh, res)
+	}
+	// These do get one, so that a client killing the server doesn't lose the job or leave half a copy.
+	for _, name := range []string{"box_run", "box_pull"} {
+		if res := call(context.Background(), mcpCall{Method: "tools/call", Params: json.RawMessage(`{"name":"` + name + `"}`)}, nil); fresh != 1 || !strings.Contains(text(res), "without a result") {
+			t.Fatalf("%s: fresh %d, res %v", name, fresh, res)
+		}
+	}
+	if err := os.Chtimes(exe, time.Time{}, time.Now().Add(time.Hour)); err != nil { // a release
+		t.Fatal(err)
+	}
 	res := call(context.Background(), mcpCall{Method: "tools/call", Params: json.RawMessage(`{"name":"box_status"}`)}, nil)
 	if res["isError"] != true || !strings.Contains(text(res), "without a result") {
 		t.Fatalf("res %v", res)

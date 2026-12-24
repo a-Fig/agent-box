@@ -163,6 +163,19 @@ func needs(t *testing.T, tools ...string) {
 	}
 }
 
+func TestRel(t *testing.T) {
+	for p, want := range map[string]string{
+		"/work/lantern/a/b_test.go":                            "a/b_test.go",
+		"/tmp/agent-box-lantern.1-x7/work/lantern/a/work/b.go": "a/work/b.go",
+		"/home/me/work/lantern/b.go":                           "/home/me/work/lantern/b.go",
+		"a/b_test.go":                                          "a/b_test.go",
+	} {
+		if got := rel(p); got != want {
+			t.Errorf("rel(%q) = %q, want %q", p, got, want)
+		}
+	}
+}
+
 // The cut-down report from the box gives the same digest as the whole one.
 func TestReduceKeepsDigest(t *testing.T) {
 	needs(t, "jq")
@@ -243,6 +256,16 @@ func TestGoWrapper(t *testing.T) {
 	// run without the job's prefix are untouched.
 	if log, code, _ := run(t, dir, "go test -v -run TestPass ."); code != 0 || !strings.Contains(log, "passing output is hidden") {
 		t.Fatalf("-v: exit %d\n%s", code, log)
+	}
+	// go refuses -C anywhere but first, so the wrapper's -json can't go before it.
+	for _, flag := range []string{"-C gofail", "-C=gofail"} {
+		log, code, prefix := run(t, filepath.Dir(dir), "go test "+flag+" -run TestPass .")
+		if code != 0 || strings.Contains(log, `"Action"`) {
+			t.Fatalf("go test %s: exit %d\n%s", flag, code, log)
+		}
+		if _, err := os.Stat(prefix + ".gotest.json"); err != nil {
+			t.Errorf("go test %s kept no report: %v", flag, err)
+		}
 	}
 	if log, code, _ := run(t, dir, "go env GOOS"); code != 0 || strings.TrimSpace(log) != "linux" {
 		t.Fatalf("go env: exit %d\n%s", code, log)

@@ -120,8 +120,7 @@ func (s *server) running() int {
 func (s *server) startJob() {
 	m := s.machine()
 	box, job := s.player.Start(s.now(), func(name string) bool { return s.findBox(name) >= 0 })
-	room := map[string]int{"small": m.Room.Small, "medium": m.Room.Medium, "large": m.Room.Large, "gpu": m.Room.GPU}
-	if room[box.Size] == 0 {
+	if m.Room.Fits(box.Size, box.GPU) == 0 {
 		return // boxd would have seen a refusal here
 	}
 	s.sc.State.Boxes = append(s.sc.State.Boxes, box)

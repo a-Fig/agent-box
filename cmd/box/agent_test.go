@@ -16,6 +16,7 @@ import (
 
 	"github.com/a-Fig/agent-box/internal/digest"
 	"github.com/a-Fig/agent-box/internal/jobrun"
+	"github.com/a-Fig/agent-box/internal/mode"
 	"github.com/a-Fig/agent-box/skills"
 )
 
@@ -115,9 +116,9 @@ func TestStatus(t *testing.T) {
 		"repo box frozen": {&fakePC{mode: "shared", project: limits, insts: []instance{{Name: "my-repo", Status: "Frozen"}}},
 			"unavailable: this repo's box my-repo is frozen", false},
 		"room": {&fakePC{mode: "shared", project: limits, insts: []instance{{Name: "other", Status: "Running"}}},
-			"available: room for 1 large, or 2 medium, or 4 small", true},
+			"available: room for 1 large, or 2 medium, or 4 small, or 5 mini", true},
 		"disk binds": {&fakePC{mode: "shared", project: diskFull},
-			"available: room for 1 large, or 1 medium, or 2 small", true},
+			"available: room for 1 large, or 1 medium, or 2 small, or 2 mini", true},
 		"memory full": {&fakePC{mode: "full", project: limits, insts: []instance{{Name: "a", Config: large}, {Name: "b"}}},
 			"busy: no room for another box (memory: 12GiB of 12GiB allocated): box run, or box_run with push, would wait in the PC's queue", false},
 		"full slots": {&fakePC{mode: "full", project: three, insts: []instance{{Name: "a"}, {Name: "b"}, {Name: "c"}}},
@@ -127,8 +128,8 @@ func TestStatus(t *testing.T) {
 			jobs:  map[string]string{"my-repo": "my-repo.20261123-110000-beef running - 10\nmy-repo.20261123-100000-0001 done 0 5\n"}},
 			"available: this repo's box my-repo (medium: 4 CPUs/4GiB) is running, 1 job(s) running there (runs take turns); no room for more boxes (box slots: 3 of 3)", true},
 		"large repo box": {&fakePC{mode: "shared", project: limits, insts: []instance{{Name: "my-repo", Status: "Stopped", Config: large}}},
-			"available: this repo's box my-repo (large: 4 CPUs/8GiB) is stopped; room for 1 medium, or 2 small more", true},
-		"no mode": {&fakePC{project: map[string]string{}}, "available: medium: 2 CPUs/4GiB (mode unknown: the tray hasn't set it)", true},
+			"available: this repo's box my-repo (large: 8 CPUs/8GiB) is stopped; room for 1 medium, or 2 small, or 4 mini more", true},
+		"no mode": {&fakePC{project: map[string]string{}}, "available: medium: 4 CPUs/4GiB (mode unknown: the tray hasn't set it)", true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			tc.f.t = t
@@ -138,20 +139,37 @@ func TestStatus(t *testing.T) {
 				t.Errorf("advice = %q, %v\nwant %q, %v", s.Advice, s.Available, tc.advice, tc.ok)
 			}
 			if name == "repo box" {
-				if s.RepoBox == nil || s.RepoBox.Size != "medium" || len(s.RepoBox.Running) != 1 || s.RepoBox.Running[0].Job != "my-repo.20261123-110000-beef" || s.SlotsFree != 0 || s.Sizes[2].CPUs != 8 || s.Sizes[2].Fits != 0 {
+				if s.RepoBox == nil || s.RepoBox.Size != "medium" || len(s.RepoBox.Running) != 1 || s.RepoBox.Running[0].Job != "my-repo.20261123-110000-beef" || s.SlotsFree != 0 || s.Sizes[3].CPUs != 8 || s.Sizes[3].Fits != 0 {
 					t.Errorf("report = %+v, repo box %+v", s, s.RepoBox)
 				}
 				var b bytes.Buffer
 				writeStatus(&b, s)
 				want := "mode: full\nboxes: 3 of 3 (0 free)\nroom for: none (box slots: 3 of 3)\n" +
-					"sizes now: small 2 CPUs/2GiB/18GiB disk, medium 4 CPUs/4GiB/30GiB disk, large 8 CPUs/8GiB/40GiB disk (default medium)\n" +
-					"gpu: free, but no room for a gpu box now\n" +
-					"repo box: my-repo, medium, Running"
+					"sizes: mini 1 CPU/1GiB/18GiB disk, small 2 CPUs/2GiB/18GiB disk, medium 4 CPUs/4GiB/30GiB disk, large 8 CPUs/8GiB/40GiB disk (default medium)\n" +
+					"gpu: free, but no room for a GPU box now\n" +
+					"repo box: my-repo, medium, Running, expires 2026-11-23T14:00:00Z\n"
 				if !strings.Contains(b.String(), want) {
 					t.Errorf("text =\n%s", b.String())
 				}
 			}
 		})
+	}
+}
+
+// A box a job runs in carries the year 9999 as its expiry, which is no date to show anyone.
+func TestStatusOfAJobProtectedBox(t *testing.T) {
+	a, _ := testApp(&fakePC{t: t, mode: "full", project: map[string]string{"limits.instances": "3"},
+		insts: []instance{{Name: "my-repo", Status: "Running", Config: map[string]string{expiresKey: mode.ProtectedExpiry}}},
+		jobs:  map[string]string{"my-repo": "my-repo.20261123-110000-beef running - 10\n"}})
+	s := a.Status(context.Background(), newRepo(t))
+	var b bytes.Buffer
+	writeStatus(&b, s)
+	js, err := json.Marshal(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(b.String(), "repo box: my-repo, medium, Running, job protected\n") || strings.Contains(b.String()+string(js), "9999") {
+		t.Errorf("text =\n%s\njson = %s", b.String(), js)
 	}
 }
 
@@ -244,6 +262,45 @@ func TestJobScriptsRequireMatchingJob(t *testing.T) {
 	res, err = (execRunner{}).Run(ctx, Cmd{Name: bash, Args: []string{"-c", setup + cancelScript(job)}})
 	if err != nil || res.Code != 0 || strings.TrimSpace(res.Stdout) != "finished 0" {
 		t.Errorf("cancel during startup = %+v, %v", res, err)
+	}
+}
+
+func TestJobsScript(t *testing.T) {
+	bash := gitBash(t)
+	old := workRoot
+	workRoot = filepath.ToSlash(t.TempDir())
+	defer func() { workRoot = old }()
+	run := func() string {
+		t.Helper()
+		res, err := (execRunner{}).Run(context.Background(), Cmd{Name: bash, Args: []string{"-c", jobsScript()}})
+		if err != nil || res.Code != 0 || res.Stderr != "" {
+			t.Fatalf("jobs = %+v, %v", res, err)
+		}
+		return res.Stdout
+	}
+	if got := run(); got != "" {
+		t.Errorf("with no job directory: %q", got)
+	}
+	dir := filepath.Join(workRoot, ".box")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if got := run(); got != "" {
+		t.Errorf("with no jobs: %q", got)
+	}
+	write(t, filepath.Join(dir, "a.log"), "12345")
+	write(t, filepath.Join(dir, "a.pid"), "1\n")
+	write(t, filepath.Join(dir, "a.exit"), "7\n")
+	write(t, filepath.Join(dir, "b.log"), "") // its wrapper is gone
+	write(t, filepath.Join(dir, "b.pid"), "99999999\n")
+	write(t, filepath.Join(dir, "c.log"), "1") // no PID yet
+	write(t, filepath.Join(dir, "d.log"), "1") // no PID after two minutes
+	ago := time.Now().Add(-2 * time.Minute)
+	if err := os.Chtimes(filepath.Join(dir, "d.log"), ago, ago); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := run(), "a done 7 5\nb died - 0\nc starting - 1\nd died - 1\n"; got != want {
+		t.Errorf("jobs = %q, want %q", got, want)
 	}
 }
 
@@ -1269,10 +1326,10 @@ func TestMCPAgentTools(t *testing.T) {
 		got[r.ID] = r
 	}
 	first := func(id int) string { l, _, _ := strings.Cut(got[id].Result.Content[0].Text, "\n"); return l }
-	if l := first(1); l != "available: this repo's box my-repo (medium: 2 CPUs/4GiB) is running, 1 job(s) running there (runs take turns); room for 2 large, or 2 medium, or 2 small more" {
+	if l := first(1); l != "available: this repo's box my-repo (medium: 4 CPUs/4GiB) is running, 1 job(s) running there (runs take turns); room for 2 large, or 2 medium, or 2 small, or 2 mini more" {
 		t.Errorf("box_status first line = %q", l)
 	}
-	if s := got[1].Result.Structured; s["slotsFree"] != 2.0 || s["mode"] != "shared" || s["room"] != "2 large, or 2 medium, or 2 small" {
+	if s := got[1].Result.Structured; s["slotsFree"] != 2.0 || s["mode"] != "shared" || s["room"] != "2 large, or 2 medium, or 2 small, or 2 mini" {
 		t.Errorf("box_status structured = %v", s)
 	}
 	if _, exists := got[1].Result.Structured["hosts"]; exists {

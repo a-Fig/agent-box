@@ -53,7 +53,7 @@ type ModeRequest struct {
 }
 
 // Resources is a set of allocations: the project's caps, or what existing
-// boxes hold of them. CPU counts each box's Full CPUs, as box status does.
+// boxes hold of them. CPU counts each box at least its size's CPUs, as box status does.
 type Resources struct {
 	CPU       int   `json:"cpu"`
 	Memory    int64 `json:"memory"`
@@ -61,12 +61,24 @@ type Resources struct {
 	Disk      int64 `json:"disk"`
 }
 
-// Room is how many boxes of each size fit now; GPU is 0 or 1.
+// Room is how many boxes of each size fit now; GPU is at most mode.GPUBoxes.
 type Room struct {
+	Mini   int `json:"mini"`
 	Small  int `json:"small"`
 	Medium int `json:"medium"`
 	Large  int `json:"large"`
-	GPU    int `json:"gpu"`
+	GPU    int `json:"gpu"` // of the gpu size
+	// GPUAny is how many more boxes could have the GPU, of the smallest size.
+	GPUAny int `json:"gpuAny"`
+}
+
+// Fits is how many more boxes of a size fit, with the GPU or without.
+func (r Room) Fits(size string, gpu bool) int {
+	n := map[string]int{"mini": r.Mini, "small": r.Small, "medium": r.Medium, "large": r.Large, "gpu": r.GPU}[size]
+	if gpu {
+		n = min(n, r.GPUAny)
+	}
+	return n
 }
 
 // Machine is a PC that runs boxes. Today there is one; ID lets a second
@@ -192,14 +204,14 @@ type Capped struct {
 	Disk      bool `json:"disk"`
 }
 
-// SizeSpec is one box size: the CPUs a box gets in Shared and in Full, and its memory and disk.
+// SizeSpec is one box size: its CPUs, memory and disk, the same in every mode (#597). A boxd
+// from before that sent sharedCpus and fullCpus instead of cpus; the page reads fullCpus then.
 type SizeSpec struct {
-	Name       string `json:"name"`
-	SharedCPUs int    `json:"sharedCpus"`
-	FullCPUs   int    `json:"fullCpus"`
-	Memory     int64  `json:"memory"`
-	Disk       int64  `json:"disk"`
-	GPU        bool   `json:"gpu"`
+	Name   string `json:"name"`
+	CPUs   int    `json:"cpus"`
+	Memory int64  `json:"memory"`
+	Disk   int64  `json:"disk"`
+	GPU    bool   `json:"gpu"`
 }
 
 // Version is the commit a binary was built from, so the page can show when
@@ -364,6 +376,9 @@ type Job struct {
 	QueuedAt *time.Time `json:"queuedAt"`
 	Position int        `json:"position"`
 	Why      string     `json:"why"`
+	// Holding is whether the job has waited QueueHold and gets the next room: until it starts, no
+	// other run gets a new box on this host. box reads it too, for the runs that don't queue.
+	Holding bool `json:"holding,omitempty"`
 	// Evicted is the queued job whose room took this job's kept throwaway
 	// box after it ended, or "" (#143).
 	Evicted string `json:"evicted,omitempty"`
@@ -381,7 +396,7 @@ type Job struct {
 // CPUSeconds and MemSeconds with a job's length: a boxd restart drops what came before it (OOM
 // kills too), and time frozen isn't read.
 type Usage struct {
-	CPUs           int     `json:"cpus"`       // limits.cpu, the most it was: the mode changes it
+	CPUs           int     `json:"cpus"`       // limits.cpu, the most it was: its size's, unless changed by hand
 	CPUSeconds     float64 `json:"cpuSeconds"` // how long CPU was read for (not CPU time): 0 is no data
 	CPUPct         float64 `json:"cpuPct"`     // the mean
 	CPUMaxPct      float64 `json:"cpuMaxPct"`
@@ -482,6 +497,9 @@ type State struct {
 	// QueueUser reports that this boxd runs a queued job's User as ubuntu
 	// (#317). Absent means it would run it as root.
 	QueueUser bool `json:"queueUser,omitempty"`
+	// QueueHistory reports that this boxd's queue carries a HistoryKey, so the bundle may leave
+	// out commits in the shared history (#723).
+	QueueHistory bool `json:"queueHistory,omitempty"`
 	// Priority is this host's scheduling priority reported by boxd (higher
 	// wins; nil when unset, meaning default 0).
 	Priority *int        `json:"priority,omitempty"`
@@ -722,8 +740,8 @@ func P90(ds []float64) float64 {
 // bucket's refusals.byWhy.
 const (
 	RefusedMyPC    = "mypc"
-	RefusedFull    = "full" // the caps have no room for its size
-	RefusedGPUBusy = "gpu-busy"
+	RefusedFull    = "full"     // the caps have no room for its size
+	RefusedGPUBusy = "gpu-busy" // mode.GPUBoxes boxes have the GPU; a GPU run short of room is "full"
 )
 
 // Refusals lists the causes in display order.
@@ -800,8 +818,8 @@ type BoxBody struct {
 }
 
 // RecentJobWindow is how long after a job ends deleting its box still
-// warns: the full log and any unpushed files go with the box, and only the
-// kept tail survives (#247).
+// warns: boxd may still be copying its log and files off the box, and what it
+// hasn't copied goes with the box (#247).
 const RecentJobWindow = 2 * time.Minute
 
 // DeleteBody is POST /api/boxes/{name}/delete; the reply is 204, or 409
@@ -814,7 +832,7 @@ type DeleteBody struct {
 }
 
 // DeleteWarning is the jobs that make deleting a box worth a warning: Active
-// would be interrupted, Recent ended within RecentJobWindow and would lose
+// would be interrupted, Recent ended within RecentJobWindow and could lose
 // its files and full log.
 type DeleteWarning struct {
 	Active []Job `json:"active"`
@@ -832,7 +850,7 @@ func (w DeleteWarning) Message(name string) string {
 		parts = append(parts, pluralJobs(n, "job")+" on "+name+" would be interrupted and lost")
 	}
 	if n := len(w.Recent); n > 0 {
-		parts = append(parts, pluralJobs(n, "job")+" on "+name+" ended in the last 2 minutes; deleting now discards its files and full log (only the last lines are kept)")
+		parts = append(parts, pluralJobs(n, "job")+" on "+name+" ended in the last 2 minutes; deleting now can lose the log and files boxd is still copying off the box")
 	}
 	if len(parts) == 0 {
 		return "Nothing on " + name + " needs a warning."
@@ -1034,6 +1052,26 @@ type QueueRequest struct {
 	// boxd from before it ignores the field and runs the job as root, so box
 	// sends it only to a boxd whose State says QueueUser.
 	User bool `json:"user,omitempty"`
+	// Keep is the run's paths in the checkout to keep after its box goes (#258). A boxd from
+	// before it ignores the field and keeps nothing, and its job's log doesn't say it kept any.
+	Keep []string `json:"keep,omitempty"`
+	// HistoryKey is the hash of the repo's origin, whose shared history on the boxes' /cache the
+	// job reads and adds to (jobrun.HistoryDir). The bundle may leave out commits that are there
+	// (#723). A boxd from before it can't start such a job, so box sends the full bundle unless
+	// State says QueueHistory.
+	HistoryKey string `json:"historyKey,omitempty"`
+}
+
+// KeptUntilHeader is when a job's kept files expire, as RFC 3339, on GET /api/jobs/{key}/kept,
+// which serves them as a gzipped tar (#258).
+const KeptUntilHeader = "X-Box-Kept-Until"
+
+// JobReport is GET /api/jobs/{key}/report: what box job shows of an ended job besides its log, for
+// when its box has stopped or gone. boxd keeps it for a job whose files it saved.
+type JobReport struct {
+	Times  string `json:"times,omitempty"` // the job's .times, as the wrapper wrote it
+	Meta   string `json:"meta,omitempty"`  // its .meta, base64
+	Digest string `json:"digest,omitempty"`
 }
 
 // QueueReply answers POST /api/queue (201). Job is "<box>.<id>", as box
@@ -1050,4 +1088,5 @@ const (
 	QueueBytes  = 2 << 30          // all waiting snapshots together
 	QueueMaxAge = 24 * time.Hour   // a job waiting longer is dropped
 	QueueNudge  = 20 * time.Minute // when box watch nudges the agent
+	QueueHold   = 15 * time.Minute // when a waiting job gets the next room (Job.Holding)
 )

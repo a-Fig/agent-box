@@ -12,33 +12,64 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/a-Fig/agent-box/internal/desktop"
 )
 
+// incusRemote is where an Incus remote answers.
+type incusRemote struct {
+	Addr            string   `json:"Addr"`
+	Addrs           []string `json:"Addrs"`
+	LastWorkingAddr string   `json:"LastWorkingAddr"`
+}
+
+// remoteCache holds the Incus remotes once read: asking starts a process, and a queued run's
+// watcher needs the address at every poll.
+type remoteCache struct {
+	mu     sync.Mutex
+	byName map[string]incusRemote
+}
+
+// remote is a.Remote's entry in the list of Incus remotes. One the cache lacks is looked for
+// again, since it may have been added since.
+func (a *App) remote(ctx context.Context) (incusRemote, error) {
+	c := a.remotes
+	if c == nil {
+		c = &remoteCache{}
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if r, ok := c.byName[a.Remote]; ok {
+		return r, nil
+	}
+	res, err := a.incus(ctx, Cmd{Args: []string{"remote", "list", "--format", "json"}})
+	if err != nil {
+		return incusRemote{}, err
+	}
+	if res.Code != 0 {
+		return incusRemote{}, fmt.Errorf("incus remote list: %s", strings.TrimSpace(res.Stderr))
+	}
+	var remotes map[string]incusRemote
+	if err := json.Unmarshal([]byte(res.Stdout), &remotes); err != nil {
+		return incusRemote{}, fmt.Errorf("incus remote list: %v", err)
+	}
+	c.byName = remotes
+	r, ok := remotes[a.Remote]
+	if !ok {
+		return incusRemote{}, fmt.Errorf("no incus remote %q (BOX_REMOTE); --url gives the dashboard's address", a.Remote)
+	}
+	return r, nil
+}
+
 // DashURL is the dashboard's address: https://<host>/ of the pc remote. Incus listens on 8443
 // there; Tailscale serve puts boxd on 443 of the same name (docs/ui.md). The name comes from the
 // remote, never from here: the repo is public.
 func (a *App) DashURL(ctx context.Context) (string, error) {
-	res, err := a.incus(ctx, Cmd{Args: []string{"remote", "list", "--format", "json"}})
+	r, err := a.remote(ctx)
 	if err != nil {
 		return "", err
-	}
-	if res.Code != 0 {
-		return "", fmt.Errorf("incus remote list: %s", strings.TrimSpace(res.Stderr))
-	}
-	var remotes map[string]struct {
-		Addr            string   `json:"Addr"`
-		Addrs           []string `json:"Addrs"`
-		LastWorkingAddr string   `json:"LastWorkingAddr"`
-	}
-	if err := json.Unmarshal([]byte(res.Stdout), &remotes); err != nil {
-		return "", fmt.Errorf("incus remote list: %v", err)
-	}
-	r, ok := remotes[a.Remote]
-	if !ok {
-		return "", fmt.Errorf("no incus remote %q (BOX_REMOTE); --url gives the dashboard's address", a.Remote)
 	}
 	addr := r.Addr
 	if len(r.Addrs) > 0 {

@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -25,34 +24,12 @@ import (
 // It reads only the state files the watcher writes: no network, and any error
 // is silence, so it never fails or slows the tool call it follows.
 //
-// The watcher and the hook take turns. A hook that ran for this thread lately
-// leaves <thread>.hookseen; the watcher then waits hookGrace after a job ends
-// before it sends, so the hook can deliver mid-turn. If the hook does, the
-// watcher sends nothing, and the agent gets no second turn for it. If not (the
-// agent sits in one long tool call, or is idle), the watcher sends and marks
-// the job notified, and the hook stays quiet.
+// The watcher sends only into an idle thread (waitUntilIdle in push.go), so
+// while the agent works its ended jobs are the hook's to tell.
 
-const (
-	hookGrace  = 8 * time.Second  // how long the watcher leaves the job to the hook
-	hookFresh  = 10 * time.Minute // a hook seen this recently is taken to be installed
-	hookBudget = 3 * time.Second  // past this the hook stays quiet: join gives it 5s
-)
-
-var validThread = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
-
-func (a *App) hookSeenPath(thread string) string {
-	return filepath.Join(a.StateDir, thread+".hookseen")
-}
-
-// hookActive says whether this thread's hook has run lately, so it will see
-// an ended job at the agent's next tool call.
-func (a *App) hookActive(thread string) bool {
-	if !validThread.MatchString(thread) {
-		return false
-	}
-	st, err := os.Stat(a.hookSeenPath(thread))
-	return err == nil && a.Now().Sub(st.ModTime()) < hookFresh
-}
+// hookBudget is how long the hook may take: past it the hook stays quiet,
+// since join gives it 5s.
+const hookBudget = 3 * time.Second
 
 // Hook is `box hook`: it writes Claude Code's PostToolUse output for the
 // ended jobs of this session, or nothing.
@@ -76,19 +53,12 @@ func (a *App) Hook(stdin io.Reader, out io.Writer) {
 		io.Copy(io.Discard, stdin)
 	}
 	thread := a.thread()
-	if !validThread.MatchString(thread) || a.StateDir == "" || ev.AgentID != "" {
+	if thread == "" || a.StateDir == "" || ev.AgentID != "" {
 		return
-	}
-	if _, err := os.Stat(a.StateDir); err != nil {
-		return // box has never pushed on this laptop
-	}
-	now := a.Now()
-	if os.Chtimes(a.hookSeenPath(thread), now, now) != nil && os.WriteFile(a.hookSeenPath(thread), nil, 0o644) == nil {
-		os.Chtimes(a.hookSeenPath(thread), now, now)
 	}
 	ents, err := os.ReadDir(a.StateDir)
 	if err != nil {
-		return
+		return // box has never pushed on this laptop
 	}
 	have := map[string]bool{}
 	for _, e := range ents {
@@ -98,7 +68,7 @@ func (a *App) Hook(stdin io.Reader, out io.Writer) {
 	baseDir := a.t3BaseDir()
 	for _, e := range ents {
 		job, ok := strings.CutSuffix(e.Name(), ".ended")
-		if !ok || have[job+".notified"] || !have[job+".json"] || a.heldBySupersede(job) {
+		if !ok || have[job+".notified"] || !have[job+".json"] || a.heldBySupersede(job) || a.leaseHeld(job, ".attached") {
 			continue
 		}
 		rec, err := a.readWatchRecord(job)
@@ -144,26 +114,6 @@ func (a *App) Hook(stdin io.Reader, out io.Writer) {
 	}
 }
 
-// waitForHook gives the hook hookGrace to deliver an ended job, when this
-// thread's hook is running. It says whether the job reached the agent.
-func (a *App) waitForHook(ctx context.Context, rec jobRecord) bool {
-	if !a.hookActive(rec.Thread) {
-		return false
-	}
-	const step = 250 * time.Millisecond
-	for range int(hookGrace / step) {
-		if a.exists(rec.Job, ".notified") {
-			return true
-		}
-		select {
-		case <-ctx.Done():
-			return false
-		case <-time.After(a.watchWait(step)):
-		}
-	}
-	return a.exists(rec.Job, ".notified")
-}
-
 // Claude Code's settings: box join adds the hook to them and leave removes
 // it. The file is edited in place, its other keys kept in their order.
 
@@ -183,34 +133,96 @@ func (c joinConfig) claudeSettingsPaths() []string {
 	return paths
 }
 
+// readSettings reads a settings file, through a symlink, keeping its keys'
+// order. A missing or empty one is an empty object.
+func readSettings(path string) (real string, root *object, bom bool, err error) {
+	if p, err := filepath.EvalSymlinks(path); err == nil {
+		path = p
+	}
+	b, err := os.ReadFile(path)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return path, nil, false, err
+	}
+	bom = bytes.HasPrefix(b, utf8BOM)
+	b = bytes.TrimPrefix(b, utf8BOM)
+	if len(bytes.TrimSpace(b)) == 0 {
+		return path, &object{}, bom, nil
+	}
+	v, err := decodeOrdered(b)
+	if err != nil {
+		return path, nil, bom, fmt.Errorf("%s: %w", path, err)
+	}
+	root, ok := v.(*object)
+	if !ok {
+		return path, nil, bom, fmt.Errorf("%s: not a JSON object", path)
+	}
+	return path, root, bom, nil
+}
+
+// backgroundEnv is what join sets in a settings file's env so that Claude Code
+// moves a long box_run to a background task (hold.go).
+var backgroundEnv = [][2]string{{autoBackground, "1"}, {autoBackgroundMS, autoBackgroundWait}}
+
+// setBackgroundEnv adds backgroundEnv to a settings file, or with leave
+// removes it, and says what it did, "" for nothing. A value the user chose
+// stays, except that leave can't tell one equal to box's from its own.
+func setBackgroundEnv(path string, leave bool) (string, error) {
+	path, root, bom, err := readSettings(path)
+	if err != nil {
+		return "", err
+	}
+	env, _ := root.get("env").(*object)
+	if env == nil && root.has("env") {
+		return "", fmt.Errorf("%s: env isn't an object", path)
+	}
+	if env == nil {
+		env = &object{}
+	}
+	var changed []string
+	for _, kv := range backgroundEnv {
+		switch {
+		case leave && env.get(kv[0]) == kv[1]:
+			env.del(kv[0])
+			changed = append(changed, kv[0])
+		case !leave && !env.has(kv[0]):
+			env.set(kv[0], kv[1])
+			changed = append(changed, kv[0])
+		}
+	}
+	if len(changed) == 0 {
+		return "", nil
+	}
+	did := "set " + strings.Join(changed, " and ") + " in " + path
+	if changed[0] == autoBackground && !env.has(noBackgroundAtAll) {
+		who := "long box_run calls, and subagents,"
+		if env.get(autoBackgroundMS) == "0" {
+			who = "subagents" // the user's 0 keeps MCP calls where they are
+		}
+		did = who + " now move to the background: " + did +
+			". A one-shot claude -p exits without their results: run it with " + noBackgroundAtAll + "=1"
+	}
+	if leave {
+		did = "removed the background settings from " + path
+	}
+	if leave && len(env.keys) == 0 {
+		root.del("env")
+	} else {
+		root.set("env", env)
+	}
+	return did, writeOrdered(path, root, bom)
+}
+
 // setHook adds box's PostToolUse hook to a settings file, or with leave
 // removes it. It says what it did, "" for nothing. A file it changes keeps its
 // keys, their order and a BOM, but is written back indented by 2 spaces with
 // LF line ends: leave restores the settings, not always the file's bytes. A
 // symlinked file is written through the link.
 func setHook(path, exe string, leave bool) (string, error) {
-	if p, err := filepath.EvalSymlinks(path); err == nil {
-		path = p
-	}
-	b, err := os.ReadFile(path)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
+	path, root, bom, err := readSettings(path)
+	if err != nil {
 		return "", err
 	}
-	bom := bytes.HasPrefix(b, utf8BOM)
-	b = bytes.TrimPrefix(b, utf8BOM)
 	write := func(v any) error { return writeOrdered(path, v, bom) }
-	root := &object{}
-	if len(bytes.TrimSpace(b)) > 0 {
-		v, err := decodeOrdered(b)
-		if err != nil {
-			return "", fmt.Errorf("%s: %w", path, err)
-		}
-		o, ok := v.(*object)
-		if !ok {
-			return "", fmt.Errorf("%s: not a JSON object", path)
-		}
-		root = o
-	}
 	hooks, _ := root.get("hooks").(*object)
 	if hooks == nil && root.has("hooks") {
 		return "", fmt.Errorf("%s: hooks isn't an object", path)

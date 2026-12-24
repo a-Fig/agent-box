@@ -25,9 +25,9 @@ function modeLabel(m) {
 // Hints (tip.js) for agent-box's words and controls, written for someone who hasn't read the docs.
 // Each says what the code does: internal/mode for the modes, internal/boxd for the controls.
 const MODE_HINTS = {
-  full: "Boxes run at full speed: each gets its size's Full CPUs, more than in Shared, at a higher priority. For when nobody is using the PC.",
-  shared: "Boxes run beside you: each gets its size's Shared CPUs at normal priority, so the PC stays smooth to use.",
-  mypc: "Every box is paused, so the PC is all yours; new runs wait in the queue or are turned away. A job left paused more than 15 minutes may be lost.",
+  full: "Boxes can use the full project cap (almost three times as many as Shared), at higher priority. Best when nobody is using the PC.",
+  shared: "Boxes share the machine with you: about a third as many as Full, at normal priority, so the PC stays responsive. Box sizes stay the same.",
+  mypc: "Pauses every box (and stops GPU boxes) so the PC is all yours; new runs queue or are refused. Jobs paused over 15 minutes (4 hours if swapped) are lost.",
 };
 const RESULT_HINTS = {
   pass: "The command exited 0.",
@@ -71,7 +71,7 @@ function jobBadge(j, term = false) {
   const tip = (text, props) => hint(text, props, term || "inner");
   switch (j.state) {
     case "running":
-      return h("span", tip("The command is running on its box now.", { class: "badge badge-info" }), h("span", { class: "dot dot-on dot-live" }), "running");
+      return h("span", tip("The command is running on its box now.", { class: "badge badge-info" }), h("span", { class: "dot dot-on" }), "running");
     case "paused":
       return h("span", tip("Its box is paused because the PC is in My PC. It carries on if the mode goes back to Shared or Full within 15 minutes (longer once its memory is moved to swap); after that it is lost. It can't be cancelled while its box is paused.", { class: "badge badge-warn" }), "paused");
     case "lost":
@@ -83,8 +83,8 @@ function jobBadge(j, term = false) {
 }
 
 const BOX_STATE_HINTS = {
-  frozen: "Paused because the PC is in My PC. It resumes when the mode goes back to Shared or Full.",
-  stopped: "Stopped by My PC: a GPU box at once, others after 15 minutes paused (longer once their memory is moved to swap). A job that was running on it is lost.",
+  frozen: "Paused because the host is in My PC mode. Resumes when switched back to Shared or Full.",
+  stopped: "Stopped (for example, idle-cooled between runs, saved after a throwaway job, or stopped by My PC: GPU boxes immediately, others after 15 minutes paused or 4 hours once swapped). Any running job is lost.",
 };
 
 function boxBadge(b) {
@@ -286,7 +286,7 @@ function deleteRisk(b) {
 function deleteBodyText(name, { active, recent }) {
   const parts = [];
   if (active.length) parts.push(plural(active.length, "job") + " on it " + (active.length === 1 ? "is" : "are") + " still working and would be interrupted and lost.");
-  if (recent.length) parts.push(plural(recent.length, "job") + " on it ended in the last 2 minutes; deleting now discards its files and full log (only the last lines are kept).");
+  if (recent.length) parts.push(plural(recent.length, "job") + " on it ended in the last 2 minutes; deleting now can lose the log and files boxd is still copying off the box.");
   return parts.join(" ") + " Boxes are compute, not storage: anything on it that wasn't pushed is gone.";
 }
 
@@ -396,6 +396,7 @@ function newBoxDialog() {
   let kind = "box";
   let size = "medium";
   let boxSize = size; // what Box had, back when Service is left
+  let withGPU = false;
   let running = false;
   const seg = (label, items, pick) => {
     const btns = items.map(([id, text]) => h("button", { type: "button", "data-id": id, onclick: () => pick(id) }, text));
@@ -404,16 +405,28 @@ function newBoxDialog() {
   const sizeAbout = h("span", { class: "row-description" });
   const sizes = seg(
     "Size",
-    [["small", "Small"], ["medium", "Medium"], ["large", "Large"], ...(gpu ? [["gpu", "GPU"]] : [])],
+    [["mini", "Mini"], ["small", "Small"], ["medium", "Medium"], ["large", "Large"]],
     (id) => pickSize(id),
   );
   const pickSize = (id) => {
     size = id;
     sizes.set(id);
-    const s = specs.find((x) => (id === "gpu" ? x.gpu : x.name === id && !x.gpu));
-    const what = s ? plural(s.sharedCpus, "CPU") + " in Shared (" + s.fullCpus + " in Full), " + bytes(s.memory) + " of memory." : "";
-    sizeAbout.textContent = id === "gpu" ? what + " Holds the PC's GPU until it goes; agents' GPU runs wait meanwhile." : what;
+    const s = specs.find((x) => x.name === id);
+    sizeAbout.textContent = s ? plural(s.cpus ?? s.fullCpus, "CPU") + ", " + bytes(s.memory) + " of memory." : "";
   };
+  const gpus = seg(
+    "GPU",
+    [["no", "No"], ["yes", "Yes"]],
+    (id) => pickGPU(id),
+  );
+  const gpuAbout = h("span", { class: "row-description" });
+  const pickGPU = (id) => {
+    withGPU = id === "yes";
+    gpus.set(id);
+    gpuAbout.textContent = withGPU ? "At most two boxes share the PC's GPU, and this one keeps its place until it goes. My PC stops it." : "";
+    gpuAbout.hidden = !withGPU;
+  };
+  const gpuField = h("div", { class: "new-field" }, h("span", { class: "row-title" }, "GPU"), gpus.el, gpuAbout);
   const kinds = seg(
     "Kind",
     [["box", "Box"], ["service", "Service"]],
@@ -447,9 +460,9 @@ function newBoxDialog() {
     nameAbout.textContent = svc ? "Its address and box rm use it." : "";
     nameAbout.hidden = !svc;
     // A service can't hold the GPU, and is small unless asked.
-    for (const b of sizes.btns) b.hidden = svc && b.dataset.id === "gpu";
+    gpuField.hidden = svc || !gpu;
     if (svc && was !== "service") boxSize = size;
-    pickSize(svc ? (size === "gpu" || size === "medium" ? "small" : size) : boxSize);
+    pickSize(svc ? (size === "medium" ? "small" : size) : boxSize);
     if (!running) go.replaceChildren(svc ? "Start service" : "Make box");
   };
   const err = h("p", { class: "row-error", role: "alert", tabindex: -1, hidden: true });
@@ -482,7 +495,7 @@ function newBoxDialog() {
     running = true;
     go.disabled = true;
     go.replaceChildren(icon("retry", "spin"), svc ? "Starting…" : "Making…");
-    const values = svc ? { size, command: command.value.trim(), port: p, reason: why } : { size, ttl: ttl.value, reason: why };
+    const values = svc ? { size, command: command.value.trim(), port: p, reason: why } : { size: withGPU ? size + "+gpu" : size, ttl: ttl.value, reason: why };
     try {
       const r = await window.boxConnections(svc ? "service" : "new", JSON.stringify({ name: n, values }));
       if (!r?.ok) throw new Error(r?.error || "box didn't make it.");
@@ -507,6 +520,7 @@ function newBoxDialog() {
       kinds.el,
       intro,
       h("div", { class: "new-field" }, h("span", { class: "row-title" }, "Size"), sizes.el, sizeAbout),
+      gpuField,
       ttlField,
       nameField,
       serviceFields,
@@ -515,6 +529,7 @@ function newBoxDialog() {
       h("div", { class: "dialog-actions" }, cancel, go),
     ),
   );
+  pickGPU("no");
   pickKind("box");
   idle();
   const close = openDialog(scrim, () => true, "");
@@ -527,7 +542,8 @@ function newBoxDialog() {
 // "<box>.<id>".
 
 const WHY = {
-  full: (j) => "no room for a " + j.size + " box",
+  // Past dash.QueueHold a job holds the next room (holding), and the jobs behind it wait for it.
+  full: (j) => (heldAhead(j) ? "the next room goes to a job ahead of it" : "no room for a " + sizeLabel(j.size, j.gpu) + " box" + (j.holding ? " yet, and it gets the next room" : "")),
   "gpu-busy": () => "the GPU is in use",
   mypc: () => "the PC is in My PC",
 };
@@ -542,6 +558,10 @@ function jobName(j) {
 function nudgedBadge(j) {
   const at = new Date(Date.parse(j.queuedAt) + NUDGE_MS).toISOString();
   return h("span", hint("It has waited 20+ minutes in the queue. The agent may have been told it still waits, and box_cancel takes it off.", { class: "badge badge-warn", "data-show-after": at, hidden: clock.now() < Date.parse(at) }, "q-" + j.key + "-nudged"), "nudged");
+}
+
+function heldAhead(j) {
+  return queued().some((o) => o.holding && o.machine === j.machine && o.position < j.position);
 }
 
 function whyText(j) {
@@ -579,7 +599,7 @@ function queueRow(j) {
     h(
       "div",
       { class: "queue-item" },
-      h("span", hint("Its place in the queue. Among jobs that fit, a free box goes to the session with the fewest jobs running, then to the job nearest the front.", { class: "queue-pos num" }, "q-" + j.key + "-pos"), String(j.position)),
+      h("span", hint("Its place in the queue. Among jobs that fit, a free box goes to the session with the fewest jobs running, then to the job nearest the front. A job that has waited 15 minutes for room gets the next room before the jobs behind it.", { class: "queue-pos num" }, "q-" + j.key + "-pos"), String(j.position)),
       h(
         "div",
         null,
@@ -599,7 +619,7 @@ function queueRow(j) {
       "div",
       { class: "row-control" },
       nudgedBadge(j),
-      j.position > 1 ? control("front-" + j.key, hint("Puts this job first in line. A free box goes to the session with the fewest jobs running, so a job of another session can still start before it.", { host: j.machine, class: "btn btn-xs btn-outline", onclick: () => frontJob(j) }), icon("front"), "Move to front") : h("span", hint("First in line. When there is room it starts, unless a job of a session with fewer jobs running fits too: that one goes first.", { class: "badge" }, "q-" + j.key + "-next"), "next"),
+      j.position > 1 ? control("front-" + j.key, hint("Puts this job first in line. A free box goes to the session with the fewest jobs running, so a job of another session can still start before it.", { host: j.machine, class: "btn btn-xs btn-outline", onclick: () => frontJob(j) }), icon("front"), "Move to front") : h("span", hint("First in line. When there is room it starts, unless a job of a session with fewer jobs running fits too: that one goes first. Once it holds the next room, no job that needs a new box does.", { class: "badge" }, "q-" + j.key + "-next"), "next"),
       control("dequeue-" + j.key, hint("Takes the job out of the queue, after you confirm. It never runs, and its agent is told.", { host: j.machine, class: "btn btn-xs btn-danger-ghost", onclick: () => dequeueJob(j) }), "Cancel"),
     ),
   );
@@ -645,7 +665,7 @@ function machineCard(m, linked = false) {
     else note = h("p", { class: "mode-note pending" }, "Switching to " + what + ": the " + enforcerName(m) + " applies it within a few seconds.");
   } else if (headless) note = h("p", { class: "mode-note" }, "Nobody is logged on to the PC, so the headless enforcer applies the mode. The tray takes over at logon.");
   else if (m.mode === "mypc") note = h("p", { class: "mode-note" }, "Boxes are frozen. Pick Shared or Full to let agents run.");
-  else note = h("p", { class: "mode-note" }, m.mode === "full" ? "Boxes get their size's Full CPUs." : "Boxes get their size's Shared CPUs, so the PC stays smooth.");
+  else note = h("p", { class: "mode-note" }, m.mode === "full" ? "Boxes may take most of the PC." : "Boxes together may take about a third of what Full allows, so the PC stays smooth.");
 
   const meter = (label, used, cap, fmt, tip) => {
     const p = pct(used, cap);
@@ -653,12 +673,14 @@ function machineCard(m, linked = false) {
   };
   const n = (x) => String(x);
   const r = m.room || {};
+  const gpuRoom = r.gpuAny ?? r.gpu; // a boxd from before a small box could have the GPU (#748) sends none
   const fits = [
+    ["mini", r.mini ?? 0], // a boxd from before mini (#606) sends none
     ["small", r.small],
     ["medium", r.medium],
     ["large", r.large],
   ];
-  const gpuBox = [...S.boxes.values()].find((b) => b.machine === m.id && b.gpu);
+  const gpuBox = [...S.boxes.values()].find((b) => b.machine === m.id && b.gpu && b.state !== "stopped");
   return h(
     "div",
     { class: "group" },
@@ -668,13 +690,13 @@ function machineCard(m, linked = false) {
       h("div", { class: "machine-head" }, linked && h("a", { class: "machine-name", href: "#fleet/" + encodeURIComponent(m.id), "data-key": "card-" + m.id }, h("span", { class: "dot " + (m.reachable ? "dot-on" : "dot-off") }), m.name, icon("chevron", "machine-chev")), state, enforcerBadge, switcher),
       note,
     ),
-    h("div", { class: "row" }, h("div", { class: "meters" }, meter("Box CPUs", m.allocated.cpu, m.caps.cpu, n, "CPUs the boxes hold, each counted at its size's Full share, of the most all boxes together may have. That cap can be more than the machine's CPUs: a box's CPUs are a limit, not CPUs set aside for it."), meter("Box memory", m.allocated.memory, m.caps.memory, bytes, "Memory the boxes may use, by their sizes, of the most all boxes together may have. A new box starts only if its size fits."), meter("Boxes", m.allocated.instances, m.caps.instances, n, "Boxes that exist, of the most allowed at once."), meter("Disk", m.allocated.disk, m.caps.disk, bytes, "Disk the boxes and the image they start from use, of the most allowed for all of them."))),
+    h("div", { class: "row" }, h("div", { class: "meters" }, meter("Box CPUs", m.allocated.cpu, m.caps.cpu, n, "CPUs assigned across existing boxes against the project cap (a limit, not cores set aside). Modes change this cap, not each box's CPU limit."), meter("Box memory", m.allocated.memory, m.caps.memory, bytes, "Memory assigned across existing boxes against the project cap. New boxes start only when their size fits."), meter("Boxes", m.allocated.instances, m.caps.instances, n, "Existing boxes against the maximum allowed at once."), meter("Disk", m.allocated.disk, m.caps.disk, bytes, "Disk used by boxes and base images against the project cap."))),
     h(
       "div",
       { class: "row room" },
       h("span", hint("How many more boxes of each size could start now, with what is left under the limits above. A run that doesn't fit waits in the queue.", {}, true), "Room now:"),
       fits.map(([size, k]) => h("span", { class: "badge " + (k > 0 ? "badge-on" : "") }, k + " " + size)),
-      h("span", { class: "badge " + (r.gpu > 0 ? "badge-on" : "") }, r.gpu > 0 ? "GPU free" : gpuBox ? "GPU in use" : "no room for GPU"),
+      h("span", { class: "badge " + (gpuRoom > 0 ? "badge-on" : "") }, gpuRoom > 0 ? (gpuBox ? "GPU: " + gpuRoom + " more" : "GPU free") : gpuBox ? "GPU in use" : "no room for GPU"),
       h(
         "span",
         { class: "section-aside room-aside" },
@@ -785,10 +807,10 @@ function runningRow(j, fold = true) {
   );
 }
 
-// A box's size sets its memory, and its CPUs in each mode (internal/mode/size.go). The figures are
-// the box's own, so the hint holds for any host's sizes.
+// A box's size sets its memory and CPUs, the same in every mode (internal/mode/size.go). The
+// figures are the box's own, so the hint holds for any host's sizes.
 function sizeHint(b) {
-  return "Its size: up to " + bytes(b.memLimit) + " of memory and " + plural(b.cpus, "CPU") + "; the mode sets the CPUs." + (b.gpu ? " It has the PC's GPU." : "");
+  return "Its size: up to " + bytes(b.memLimit) + " of memory and " + plural(b.cpus, "CPU") + ", in every mode." + (b.gpu ? " It has the PC's GPU." : "");
 }
 
 // A time whose hint gives the time: without its title, which would show a second tooltip.
@@ -842,7 +864,7 @@ function boxRow(b, full) {
         { class: "meta" },
         h("span", null, icon("branch"), shortRepo(b.repo)),
         h("span", hint("Memory the box uses now, of the most its size allows.", { class: "num" }, "box-" + b.name + "-mem"), "mem " + bytes(b.memUsed) + " / " + bytes(b.memLimit)),
-        h("span", hint(b.state === "running" ? "How busy the box's CPUs are: 100% is all " + plural(b.cpus, "CPU") + " it may use now. The mode sets how many that is." : "The CPUs the box may use; the mode sets how many.", { class: "num" }, "box-" + b.name + "-cpu"), b.state === "running" ? "CPU " + Math.round(b.cpuPct) + "% of " + plural(b.cpus, "CPU") : plural(b.cpus, "CPU")),
+        h("span", hint(b.state === "running" ? "How busy the box's CPUs are: 100% is all " + plural(b.cpus, "CPU") + " it may use, its size's." : "The CPUs the box may use, its size's.", { class: "num" }, "box-" + b.name + "-cpu"), b.state === "running" ? "CPU " + Math.round(b.cpuPct) + "% of " + plural(b.cpus, "CPU") : plural(b.cpus, "CPU")),
         expiry(b),
         published(b),
         full ? timeEl("ago", b.createdAt, "made ") : null,
@@ -1089,7 +1111,7 @@ const boxes = {
           "div",
           // conn-head: the intro beside a button, as on Connections.
           { class: "page-head conn-head" },
-          h("p", null, "Linux boxes on the PC that agents run their tests and builds in. A box is deleted when it expires; extend one an agent still needs. Open one to see its jobs."),
+          h("p", null, "Disposable Linux boxes for agent tests and builds. Boxes delete on expiry unless extended. Click a row to view its jobs and published port."),
           inApp() ? h("button", hint("Make a box by hand, as box new does, to hold room for an agent or to get the GPU; or a service box that keeps a small server running.", { class: "btn btn-sm btn-outline", type: "button", "data-key": "box-new", onclick: newBoxDialog }), icon("plus"), "New box") : null,
         ),
         bx.length ? h("div", { class: "group" }, bx.map((b) => boxRow(b, true))) : empty("box", "No boxes", "Agents make them with box run or box new. Nothing is using the PC now."),
@@ -1197,7 +1219,8 @@ const jobs = {
     this.filters = h("div", { class: "filters" });
     this.search = h("label", { class: "field search" }, icon("search"), search);
     this.listEl = h("div", { class: "section" });
-    const about = S.cloud ? "What agents ran on boxes, and why: each host's running jobs and its last 50 finished. Older jobs are on the PC's dashboard." : "What agents ran on boxes, and why.";
+    this.finished = null;
+    const about = S.cloud ? "Runs from your agents: each host's active jobs and last 50 finished. Older jobs live on each host's own dashboard." : "Active and finished runs from your agents.";
     el.replaceChildren(h("div", { class: "page" }, h("div", { class: "page-head" }, h("p", null, about)), h("div", { class: "section" }, this.filters, this.listEl)));
     fetchJobs();
     this.update(el);
@@ -1225,16 +1248,26 @@ const jobs = {
     if (list.error) kids.push(h("div", { class: "banner banner-bad" }, icon("alert"), h("div", null, "Couldn't load finished jobs: " + list.error + " ", h("button", { class: "btn btn-xs btn-outline", onclick: () => fetchJobs() }, "Try again"))));
     if (live.length) kids.push(section("Running", String(live.length), h("div", { class: "group" }, live.map(finishedRow))));
     if (waiting.length) kids.push(queueSection(waiting));
-    if (done.length) {
+    // Most events are a box's, and leave the finished jobs, nearly all of this page, as they were.
+    // A finished row shows only its job, which the stream replaces rather than changes, and times
+    // that tick by themselves: so the section stays while its jobs are the same objects (#667).
+    const shows = [filtered, list.more, list.loading, ...done];
+    if (!done.length) this.finished = null;
+    else if (this.finished?.shows.length !== shows.length || shows.some((v, i) => v !== this.finished.shows[i])) {
       const moreBtn = list.more ? h("button", { class: "btn btn-sm btn-outline", disabled: list.loading, onclick: () => fetchJobs(true) }, list.loading ? "Loading…" : "Show older") : null;
-      kids.push(section("Finished", filtered ? plural(done.length, "match", "matches") : null, h("div", { class: "group" }, done.map(finishedRow)), moreBtn));
+      this.finished = { shows, el: section("Finished", filtered ? plural(done.length, "match", "matches") : null, h("div", { class: "group" }, done.map(finishedRow)), moreBtn) };
     }
     if (!live.length && !waiting.length && !done.length) {
       if (list.loading) kids.push(empty("retry", "Loading jobs…", null));
       else if (filtered) kids.push(empty("search", "No jobs match", "Try another search, or clear the filters.", h("button", { class: "btn btn-sm btn-outline", onclick: clearFilters }, "Clear filters")));
       else kids.push(empty("list", "No jobs yet", "When an agent runs something with box run, it shows here with its reason."));
     }
-    this.listEl.replaceChildren(...kids);
+    // Taking the finished section out and back in would lay it all out again, so what is above it
+    // is swapped around it.
+    const last = this.finished?.el;
+    if (last?.parentNode !== this.listEl) return this.listEl.replaceChildren(...kids, ...(last ? [last] : []));
+    while (this.listEl.firstChild !== last) this.listEl.firstChild.remove();
+    last.before(...kids);
   },
 };
 
@@ -1287,10 +1320,11 @@ function clearFilters() {
   jobs.mount(document.querySelector(".content"));
 }
 
-// A job: its reason, what ran, who asked, and its log. The log tails with offset while the box
-// exists; after, the kept tail is all there is.
+// A job: its reason, what ran, who asked, and its log. The log tails with offset from the box, and
+// once that is gone from the copy boxd kept when the job ended (#591). With neither, tailer.gone:
+// the page shows the job's own tail.
 
-const tailer = { key: "", pre: null, offset: 0, timer: 0, status: "", gone: false, seq: 0, abort: null };
+const tailer = { key: "", pre: null, offset: 0, cut: false, timer: 0, status: "", gone: false, seq: 0, abort: null };
 
 function stopTail() {
   clearTimeout(tailer.timer);
@@ -1303,6 +1337,7 @@ function stopTail() {
 async function pull(j, seq) {
   if (seq !== tailer.seq) return;
   const cur = S.jobs.get(j.key) || j;
+  const was = tailer.status + "|" + tailer.gone;
   let next = 0;
   try {
     tailer.abort = new AbortController();
@@ -1310,7 +1345,11 @@ async function pull(j, seq) {
     if (seq !== tailer.seq) return;
     const pre = tailer.pre;
     const stick = pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 24;
-    if (tailer.offset === 0) pre.textContent = "";
+    if (tailer.offset === 0) {
+      pre.textContent = "";
+      // A kept copy of a long log is its end, so its first page (64KiB at most) ends further on.
+      tailer.cut = !!c.stopped && c.offset > 64 << 10;
+    }
     if (c.data) pre.append(c.data);
     tailer.offset = c.offset;
     if (stick) pre.scrollTop = pre.scrollHeight;
@@ -1323,10 +1362,12 @@ async function pull(j, seq) {
     } else if (cur.state === "running" || cur.state === "paused") {
       tailer.status = "Following the log";
       next = 2000;
-    } else tailer.status = "The whole log";
+    } else tailer.status = tailer.cut ? "The end of the log: it was too long to keep whole" : "The whole log";
   } catch (e) {
     if (seq !== tailer.seq) return;
-    if (e.status === 404) {
+    if (e.status === 404 && tailer.offset > 0) {
+      tailer.status = "The rest of the log can't be read any more.";
+    } else if (e.status === 404) {
       tailer.gone = true;
       tailer.status = "";
       tailer.pre.textContent = cur.tail || "";
@@ -1335,7 +1376,8 @@ async function pull(j, seq) {
       next = 5000;
     }
   }
-  changed();
+  // New lines went straight into the <pre>; the page redraws only when the line above it changes.
+  if (tailer.status + "|" + tailer.gone !== was) changed();
   if (next) tailer.timer = setTimeout(() => pull(j, seq), next);
 }
 
@@ -1528,20 +1570,14 @@ const jobDetail = {
       stopTail();
       tailer.key = j.key;
       tailer.offset = 0;
+      tailer.cut = false;
       // On Cloudflare there are no logs (docs/dashboard-cloud.md): the tail the host last reported is
       // all the page has.
-      tailer.gone = S.cloud || !jobBox(j);
+      tailer.gone = S.cloud;
       tailer.status = "";
-      tailer.pre.textContent = tailer.gone ? j.tail || "" : "";
+      // The first page clears the tail.
+      tailer.pre.textContent = tailer.gone || !jobBox(j) ? j.tail || "" : "";
       if (!tailer.gone) pull(j, tailer.seq);
-    }
-    // The box can go, or its name be taken by a new box, while the page is open: from then on the
-    // kept tail is all there is.
-    if (!tailer.gone && !jobBox(j)) {
-      stopTail();
-      tailer.key = j.key;
-      tailer.gone = true;
-      tailer.status = "";
     }
     if (tailer.gone && tailer.pre.textContent !== (j.tail || "")) tailer.pre.textContent = j.tail || "";
     const live = j.state === "running" || j.state === "paused";
@@ -1577,11 +1613,11 @@ const jobDetail = {
         ? "The whole log is on the PC's dashboard. This is its last 2 KiB, as the host last reported it."
         : "The log is on the PC's dashboard."
       : tailer.gone
-        ? "The box is gone, so this is the kept tail: the log's last 2 KiB."
+        ? "The box is gone and boxd has no copy of the log. This is its last 2 KiB."
         : tailer.status;
-    this.logHead.replaceChildren(h("span", null, live && !tailer.gone ? h("span", { class: "dot dot-on dot-live" }) : null), h("span", null, note || "Log"));
+    this.logHead.replaceChildren(h("span", null, live && !tailer.gone ? h("span", { class: "dot dot-on" }) : null), h("span", null, note || "Log"));
     this.files.replaceChildren(...[filesSection(j)].filter(Boolean));
-    if (j.state === "lost" && !j.tail) tailer.pre.textContent = "No log was kept: the box went before boxd could read it.";
+    if (tailer.gone && !S.cloud && j.state === "lost" && !j.tail) tailer.pre.textContent = "No log was kept: the box went before boxd could read it.";
     tailer.pre.hidden = S.cloud && !j.tail;
   },
   leave() {

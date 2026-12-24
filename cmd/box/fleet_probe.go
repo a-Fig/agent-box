@@ -86,7 +86,7 @@ func (a *App) applyPinnedCloudPause(ctx context.Context, cands []fleetCandidate)
 			continue
 		}
 		wg.Go(func() {
-			if _, _, _, _, p := a.jobHostApp(h).fleetBoxdState(hostCtx, h.DashboardURL); p {
+			if _, _, _, _, p, _ := a.jobHostApp(h).fleetBoxdState(hostCtx, h.DashboardURL); p {
 				paused.Store(true)
 			}
 		})
@@ -279,8 +279,8 @@ func (a *App) probeFleetCandidate(ctx context.Context, host fleetHost, req pickR
 
 	// Optional boxd probes (mode.Project "agents" only). A failure or timeout
 	// here leaves the already-verified Incus start capacity usable.
-	queued, queueCapable, queueUser, hostPrio, cloudPaused := hostApp.fleetBoxdState(hostCtx, host.DashboardURL)
-	c.CloudPaused = cloudPaused
+	queued, queueCapable, queueUser, hostPrio, cloudPaused, held := hostApp.fleetBoxdState(hostCtx, host.DashboardURL)
+	c.CloudPaused, c.RoomHeld = cloudPaused, held
 	// A user run queues only where boxd carries user; an older boxd would run it as root (#521).
 	if queueCapable && (!req.User || queueUser) {
 		c.BoxdAvailable = true
@@ -318,7 +318,7 @@ func hasClaimableThrowaway(kept []instance, repoKey, sizeName string, now time.T
 	}
 	for _, in := range kept {
 		if !validBox.MatchString(in.Name) || in.Config[jobrun.ThrowawayRepoKey] != repoKey ||
-			mode.SizeOf(in.Config).Name != sizeName || !keptThrowawayConfig(in, now) {
+			mode.SizeOf(in.Config).Label() != sizeName || !keptThrowawayConfig(in, now) {
 			continue
 		}
 		expires, err := time.Parse(time.RFC3339, in.Config[expiresKey])

@@ -6,7 +6,7 @@
 #
 # Shaped like Murmur's nightly.yml, but on each green push rather than once a night. A tag created
 # with GITHUB_TOKEN starts no workflow, so this calls release.yml itself. Only the newest seven
-# nightlies are kept.
+# published nightlies are kept.
 name: nightly
 
 on:
@@ -140,15 +140,22 @@ jobs:
             case $out in *'HTTP 404'*) return 1 ;; esac
             echo "::error::Reading the release $1: $out"; exit 1
           }
+          # Seven published nightlies stay. A failed build's tag isn't one of them, so a run of
+          # failures can't push out the builds people can still go back to; it goes once it is older.
           keep=7
-          old=$(gh api "repos/$GH_REPO/git/matching-refs/tags/v" --paginate \
+          tags=$(gh api "repos/$GH_REPO/git/matching-refs/tags/v" --paginate \
             --jq '.[].ref | ltrimstr("refs/tags/") | select(test("^v[0-9]+\\.[0-9]+\\.[0-9]+-nightly\\.[0-9]{8}\\.[0-9]+$"))' \
-            | awk '{ split($1, a, "nightly."); split(a[2], b, "."); print b[1], b[2], $1 }' | sort -k1,1n -k2,2n | cut -d' ' -f3 | head -n -"$keep")
-          for t in $old; do
+            | awk '{ split($1, a, "nightly."); split(a[2], b, "."); print b[1], b[2], $1 }' | sort -k1,1n -k2,2n | cut -d' ' -f3 | tac)
+          for t in $tags; do # newest first
+            published=false
+            if has_release "$t"; then published=true; fi
+            if [ "$keep" -gt 0 ]; then
+              if [ "$published" = true ]; then keep=$((keep - 1)); fi
+              continue
+            fi
             echo "Deleting $t."
             if [ "$DRY_RUN" = true ]; then continue; fi
-            # A tag whose build failed has no release.
-            if has_release "$t"; then
+            if [ "$published" = true ]; then
               gh release delete "$t" --cleanup-tag --yes
             else
               gh api -X DELETE "repos/$GH_REPO/git/refs/tags/$t" --silent

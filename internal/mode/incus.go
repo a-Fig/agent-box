@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"time"
 )
@@ -44,10 +46,17 @@ type Incus interface {
 	SetInstanceConfig(ctx context.Context, name, key, value string) error
 	// ProjectConfig reads one key of the project's config ("" when unset).
 	ProjectConfig(ctx context.Context, key string) (string, error)
+	// ProjectConfigs reads the project's whole config in one call. A Tick
+	// reads it once rather than key by key: on Windows each call is a
+	// wsl.exe spawn, every 5 seconds.
+	ProjectConfigs(ctx context.Context) (map[string]string, error)
 	// SetProjectConfig sets the mode label, the handshake keys and the memory
 	// cap (MemoryCapKey). Incus refuses to lower a cap below what existing
 	// instances already hold, so the Manager never asks it to.
 	SetProjectConfig(ctx context.Context, key, value string) error
+	// SetProjectConfigs sets several keys in one call, which Incus applies
+	// together or not at all.
+	SetProjectConfigs(ctx context.Context, kv map[string]string) error
 }
 
 // Project is the Incus project agents live in.
@@ -136,6 +145,39 @@ func (c CLI) ProjectConfig(ctx context.Context, key string) (string, error) {
 	return strings.TrimSpace(string(out)), err
 }
 
+// ProjectConfigs reads the config from `incus project list`, as box does
+// (cmd/box/status.go): the JSON form every Incus version gives.
+func (c CLI) ProjectConfigs(ctx context.Context) (map[string]string, error) {
+	out, err := c.Run(ctx, "project", "list", "--format", "json")
+	if err != nil {
+		return nil, err
+	}
+	var ps []struct {
+		Name   string            `json:"name"`
+		Config map[string]string `json:"config"`
+	}
+	if err := json.Unmarshal(out, &ps); err != nil {
+		return nil, fmt.Errorf("parse incus project list: %w", err)
+	}
+	for _, p := range ps {
+		if p.Name == Project {
+			if p.Config == nil {
+				p.Config = map[string]string{}
+			}
+			return p.Config, nil
+		}
+	}
+	return nil, fmt.Errorf("incus project list: no project %s", Project)
+}
+
 func (c CLI) SetProjectConfig(ctx context.Context, key, value string) error {
 	return c.do(ctx, "project", "set", Project, key+"="+value)
+}
+
+func (c CLI) SetProjectConfigs(ctx context.Context, kv map[string]string) error {
+	args := []string{"project", "set", Project}
+	for _, k := range slices.Sorted(maps.Keys(kv)) {
+		args = append(args, k+"="+kv[k])
+	}
+	return c.do(ctx, args...)
 }

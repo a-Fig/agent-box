@@ -194,6 +194,72 @@ func TestSetupModal(t *testing.T) {
 	}
 }
 
+func TestSetupModalRefusedToken(t *testing.T) {
+	setupConfigDir(t)
+	r := &setupRunner{reply: func(Cmd) (Result, error) {
+		return Result{Stdout: "https://me--agent-box-runner-web-app.modal.run"}, nil
+	}}
+	var out, errb bytes.Buffer
+	a := &App{R: r, Out: &out, Err: &errb, HTTP: func(*http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: 401, Body: io.NopCloser(strings.NewReader("modal-http: invalid credentials for proxy authorization")), Header: http.Header{}}, nil
+	}}
+	code := run(context.Background(), a, []string{"setup", "modal", "--token-in", "-"}, strings.NewReader("wk-1\nws-2\n"))
+	if code != 1 || !strings.Contains(errb.String(), "ak-") || !strings.Contains(errb.String(), "proxy-tokens allow") {
+		t.Fatalf("exit %d: %s", code, errb.String())
+	}
+}
+
+// A rerun for a new token or newer runner code must not undo the owner's settings: the flag
+// defaults once raised a lowered spend cap back to $25.
+func TestSetupModalRerunKeepsSettings(t *testing.T) {
+	const url = "https://me--agent-box-runner-web-app.modal.run"
+	for _, tc := range []struct {
+		name string
+		args []string
+		put  string
+		says string
+	}{
+		{"no flags", nil, `{}`, "budget: $5.00 a month, 2 at once, runs up to 30m0s, sandbox mode\nsandboxes stay 10m0s"},
+		{"one flag", []string{"--cap", "8"}, `{"capUSD":8}`, "budget: $8.00 a month, 2 at once, runs up to 30m0s, sandbox mode\nsandboxes stay 10m0s"},
+		{"a flag at its default", []string{"--mode", "function"}, `{"mode":"function"}`, "budget: $5.00 a month, 2 at once, runs up to 30m0s, function mode\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setupConfigDir(t)
+			hostsPath := filepath.Join(dir, "hosts.json")
+			if err := os.MkdirAll(dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(hostsPath, []byte(`{"hosts":[{"name":"modal","kind":"modal","endpoint":"`+url+`","token_file":"old.json","mode":"sandbox","priority":-2}]}`), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			runner := map[string]any{"capUSD": 5, "maxConcurrent": 2, "maxTimeoutSec": 1800, "keepSec": 600, "mode": "sandbox"}
+			var put string
+			var out, errb bytes.Buffer
+			a := &App{R: &setupRunner{reply: func(Cmd) (Result, error) { return Result{Stdout: url}, nil }}, Out: &out, Err: &errb, HTTP: func(req *http.Request) (*http.Response, error) {
+				b, _ := io.ReadAll(req.Body)
+				put = strings.TrimSpace(string(b))
+				_ = json.Unmarshal(b, &runner) // merged, as the runner does
+				b, _ = json.Marshal(runner)
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(bytes.NewReader(b)), Header: http.Header{}}, nil
+			}}
+			args := append([]string{"setup", "modal", "--token-in", "-"}, tc.args...)
+			if code := run(context.Background(), a, args, strings.NewReader("wk-1\nws-2\n")); code != 0 {
+				t.Fatalf("exit %d: %s", code, errb.String())
+			}
+			if put != tc.put || !strings.Contains(out.String(), tc.says) {
+				t.Errorf("PUT %s, want %s; output:\n%s", put, tc.put, out.String())
+			}
+			if tc.name == "no flags" && strings.Contains(out.String(), "$25") {
+				t.Errorf("says the default cap:\n%s", out.String())
+			}
+			hosts, err := a.configuredHosts()
+			if err != nil || len(hosts) != 1 || hosts[0].Mode != runner["mode"] {
+				t.Errorf("hosts %+v, %v; want mode %v", hosts, err, runner["mode"])
+			}
+		})
+	}
+}
+
 func TestSetupModalUpdatesExistingEntry(t *testing.T) {
 	dir := setupConfigDir(t)
 	hostsPath := filepath.Join(dir, "hosts.json")

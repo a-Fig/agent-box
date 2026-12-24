@@ -13,6 +13,7 @@ import (
 type capacityDetail struct {
 	Limits      []string `json:"limits"`
 	SmallerSize string   `json:"smallerSize,omitempty"`
+	gpu         bool     // the run asked for the GPU, so SmallerSize is a size with it
 }
 
 func launchLimits(err error) []string {
@@ -29,14 +30,14 @@ func launchLimits(err error) []string {
 }
 
 // capacityHint refreshes the selected host's capacity after the refusal.
-// GPU has one size. Changing the size for an existing named box could
-// send the job to a throwaway instead.
+// A GPU run's smaller size is one to ask for with the GPU still. Changing the
+// size for an existing named box could send the job to a throwaway instead.
 func (a *App) capacityHint(ctx context.Context, size mode.Size, box string, limits []string) *capacityDetail {
 	if len(limits) == 0 {
 		return nil
 	}
-	detail := &capacityDetail{Limits: limits}
-	if size.GPU || size.Name == mode.Sizes[0].Name {
+	detail := &capacityDetail{Limits: limits, gpu: size.GPU}
+	if size.Name == mode.Sizes[0].Name {
 		return detail
 	}
 	ctx, cancel := context.WithTimeout(ctx, refusalTimeout)
@@ -69,7 +70,7 @@ func (a *App) capacityHint(ctx context.Context, size mode.Size, box string, limi
 		if smaller.Name == size.Name {
 			break
 		}
-		if smaller.GPU == size.GPU && sizeFits(s.Sizes, smaller.Name) {
+		if smaller.CPUs <= size.CPUs && sizeFits(s.Sizes, smaller.Name) { // large has more CPUs than gpu
 			detail.SmallerSize = smaller.Name
 		}
 	}
@@ -88,7 +89,11 @@ func (a *App) printCapacity(detail *capacityDetail) {
 	}
 	fmt.Fprintf(a.Err, "box: capacity limit%s: %s.", onHost(a.jobHostName), strings.Join(labels, ", "))
 	if detail.SmallerSize != "" {
-		fmt.Fprintf(a.Err, " A %s box appears to fit now if it meets the job's needs.", detail.SmallerSize)
+		with := ""
+		if detail.gpu {
+			with = " with the GPU"
+		}
+		fmt.Fprintf(a.Err, " A %s box%s appears to fit now if it meets the job's needs.", detail.SmallerSize, with)
 	}
 	fmt.Fprintln(a.Err)
 }

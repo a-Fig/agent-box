@@ -151,9 +151,31 @@ func TestHostNotesCommands(t *testing.T) {
 		}
 		return os.WriteFile(path, []byte("---\nMine.\n"), 0o600)
 	}
+	// A save that fails keeps what the owner wrote, and says where.
+	kept := func(want string) {
+		t.Helper()
+		_, path, ok := strings.Cut(strings.TrimSpace(errb.String()), "; your text is in ")
+		if b, err := os.ReadFile(path); !ok || err != nil || string(b) != want {
+			t.Fatalf("the text is lost: %q holds %q (%v); stderr %q", path, b, err, errb)
+		}
+		os.Remove(path)
+	}
 	if c := runNotes("edit", "pc"); c != 1 || !strings.Contains(errb.String(), "the notes changed since they were read") {
 		t.Fatalf("conflict: %d %q %q", c, out, errb)
 	}
+	kept("---\nMine.\n")
+	a.EditFile = func(path string) error { return os.WriteFile(path, []byte("No line.\n"), 0o600) }
+	if c := runNotes("edit", "pc"); c != 1 || !strings.Contains(errb.String(), "the --- line between the specs and the prose is missing") {
+		t.Fatalf("no --- line: %d %q %q", c, out, errb)
+	}
+	kept("No line.\n")
+	a.EditFile = func(path string) error {
+		return errors.Join(os.WriteFile(path, []byte("---\nSaved.\n"), 0o600), errors.New("exit status 1"))
+	}
+	if c := runNotes("edit", "pc"); c != 1 || !strings.Contains(errb.String(), "editor: exit status 1") {
+		t.Fatalf("a failing editor: %d %q %q", c, out, errb)
+	}
+	kept("---\nSaved.\n")
 
 	if c := runNotes("pc"); c != 0 {
 		t.Fatalf("show: %d %q", c, errb)

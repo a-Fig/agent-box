@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/a-Fig/agent-box/internal/dash"
+	"github.com/a-Fig/agent-box/internal/jobrun"
 )
 
 // repo is the local git worktree a run starts from.
@@ -98,8 +99,11 @@ func boxName(s string) string {
 
 type worktreeSnapshot struct {
 	bundle string
-	source *dash.SourceRevision
-	took   time.Duration // making the commit and its bundle, for the timing line (#255)
+	// top, id and commit make a bundle without the commits a box has already (smallerBundle).
+	// base is the snapshot's parent, "" without one.
+	top, id, commit, base string
+	source                *dash.SourceRevision
+	took                  time.Duration // making the commit and its bundle, for the timing line (#255)
 }
 
 // snapshot commits the worktree as it is, untracked files included and
@@ -119,23 +123,22 @@ func snapshot(ctx context.Context, r Runner, top, id string) (_ worktreeSnapshot
 		}
 	}()
 
-	// Copy the real index's entries so files tracked with git add -f stay
-	// tracked. Rebuilding the index drops its flags and stale stat cache.
-	index := filepath.Join(tmp, "index")
-	entries, err := runGit(ctx, r, Cmd{Args: []string{"ls-files", "--stage", "-z"}, Dir: top})
-	if err != nil {
-		return worktreeSnapshot{}, err
+	var realIndex, shallow, head, headTree string // all "" before the first commit, when rev-parse fails
+	out, _ := git(ctx, r, top, nil, "rev-parse", "--git-path", "index", "--is-shallow-repository", "HEAD^{commit}", "HEAD^{tree}")
+	if l := strings.Split(out, "\n"); len(l) == 4 {
+		realIndex, shallow, head, headTree = l[0], l[1], l[2], l[3]
+		if !filepath.IsAbs(realIndex) {
+			realIndex = filepath.Join(top, realIndex)
+		}
 	}
-	head, _ := git(ctx, r, top, nil, "rev-parse", "-q", "--verify", "HEAD^{commit}")
+	index := filepath.Join(tmp, "index")
 	env := []string{
 		"GIT_INDEX_FILE=" + index,
 		"GIT_AUTHOR_NAME=box", "GIT_AUTHOR_EMAIL=box@agent-box",
 		"GIT_COMMITTER_NAME=box", "GIT_COMMITTER_EMAIL=box@agent-box",
 	}
-	if entries != "" {
-		if _, err := runGit(ctx, r, Cmd{Args: []string{"update-index", "-z", "--index-info"}, Dir: top, Env: env, Stdin: strings.NewReader(entries)}); err != nil {
-			return worktreeSnapshot{}, err
-		}
+	if err := copyIndex(ctx, r, top, realIndex, index, env); err != nil {
+		return worktreeSnapshot{}, err
 	}
 	if _, err := git(ctx, r, top, env, "add", "-A"); err != nil {
 		return worktreeSnapshot{}, err
@@ -151,8 +154,10 @@ func snapshot(ctx context.Context, r Runner, top, id string) (_ worktreeSnapshot
 	args := []string{"commit-tree", tree, "-m", "box snapshot " + id}
 	// A shallow clone lacks the history below its cut, so a bundle of it
 	// can't be fetched elsewhere: snapshot it without history.
-	if shallow, _ := git(ctx, r, top, nil, "rev-parse", "--is-shallow-repository"); head != "" && shallow != "true" {
+	base := ""
+	if head != "" && shallow != "true" {
 		args = append(args, "-p", head)
+		base = head
 	}
 	commit, err := git(ctx, r, top, env, args...)
 	if err != nil {
@@ -160,10 +165,8 @@ func snapshot(ctx context.Context, r Runner, top, id string) (_ worktreeSnapshot
 	}
 	source := &dash.SourceRevision{Commit: sourceHead, SnapshotCommit: commit}
 	if sourceHead != "" {
-		if headTree, err := git(ctx, r, top, nil, "rev-parse", "--verify", sourceHead+"^{tree}"); err == nil {
-			dirty := tree != headTree
-			source.Dirty = &dirty
-		}
+		dirty := tree != headTree
+		source.Dirty = &dirty
 	}
 
 	// git bundle needs a ref; keep it only as long as the bundle takes.
@@ -176,5 +179,89 @@ func snapshot(ctx context.Context, r Runner, top, id string) (_ worktreeSnapshot
 	if _, err := git(ctx, r, top, nil, "bundle", "create", "-q", bundle, ref); err != nil {
 		return worktreeSnapshot{}, err
 	}
-	return worktreeSnapshot{bundle: bundle, source: source, took: time.Since(began)}, nil
+	return worktreeSnapshot{bundle: bundle, top: top, id: id, commit: commit, base: base, source: source, took: time.Since(began)}, nil
+}
+
+// copyIndex gives the snapshot an index of its own at index, which env names, with the entries of
+// top's, the file realIndex, so files tracked with git add -f stay tracked. A copy of the file
+// keeps its stat cache, so git add rehashes only the files git status would. When an entry is
+// flagged assume-unchanged or skip-worktree, git add would pass over its file, so the index is
+// rebuilt without flags.
+func copyIndex(ctx context.Context, r Runner, top, realIndex, index string, env []string) error {
+	out, err := runGit(ctx, r, Cmd{Args: []string{"ls-files", "--stage", "-v", "-z"}, Dir: top})
+	if err != nil || out == "" {
+		return err
+	}
+	flagged := false
+	var entries strings.Builder
+	for e := range strings.SplitAfterSeq(out, "\x00") {
+		if tag, entry, ok := strings.Cut(e, " "); ok { // "H 100644 <hash> 0\t<path>"
+			flagged = flagged || tag == "S" || tag != strings.ToUpper(tag)
+			entries.WriteString(entry)
+		}
+	}
+	if !flagged && copyWithTime(realIndex, index) == nil {
+		return nil
+	}
+	_, err = runGit(ctx, r, Cmd{Args: []string{"update-index", "-z", "--index-info"}, Dir: top, Env: env, Stdin: strings.NewReader(entries.String())})
+	return err
+}
+
+// copyWithTime copies the file src to dst with its modification time, by which git tells which
+// files may have changed too soon after an index was written for their times to show it.
+func copyWithTime(src, dst string) error {
+	fi, err := os.Stat(src)
+	if err != nil {
+		return err
+	}
+	b, err := os.ReadFile(src)
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(dst, b, 0o600); err != nil {
+		return err
+	}
+	return os.Chtimes(dst, fi.ModTime(), fi.ModTime())
+}
+
+// historyAsk is how many of the worktree's latest commits box asks a box about. A box that has
+// none of them gets the full bundle.
+const historyAsk = 1000
+
+// hasScript prints which of the commits on its stdin the repos in its arguments have. A checkout
+// that a job made shallow is skipped: it can have a commit and lack the ones before it.
+const hasScript = `l=$(cat); for r in "$@"; do [ -d "$r" ] && [ ! -e "$r/.git/shallow" ] && echo "$l" | git -c safe.directory='*' -C "$r" cat-file --batch-check; done | sed -n 's/ commit .*//p'`
+
+// smallerBundle is the bundle to send to box: when the full one is large and one of box's repos (its
+// checkout, or the shared history) has some of the worktree's commits, a bundle of the rest; else
+// the full one (#242, #721). It asks before the command starts, and the start script gets what the
+// checkout lacks from the shared history.
+func (a *App) smallerBundle(ctx context.Context, box string, snap worktreeSnapshot, repos ...string) string {
+	if snap.base == "" || snap.top == "" {
+		return snap.bundle
+	}
+	if st, err := os.Stat(snap.bundle); err != nil || st.Size() < jobrun.HistoryMin {
+		return snap.bundle
+	}
+	recent, err := git(ctx, a.R, snap.top, nil, "rev-list", fmt.Sprintf("--max-count=%d", historyAsk), snap.base)
+	if err != nil {
+		return snap.bundle
+	}
+	args := append([]string{"exec", a.target(box), "--", "bash", "-c", hasScript, "bash"}, repos...)
+	res, err := a.incus(ctx, Cmd{Args: args, Stdin: strings.NewReader(recent + "\n")})
+	has := strings.Fields(res.Stdout)
+	if err != nil || len(has) == 0 {
+		return snap.bundle
+	}
+	ref := "refs/agent-box/" + snap.id
+	if _, err := git(ctx, a.R, snap.top, nil, "update-ref", ref, snap.commit); err != nil {
+		return snap.bundle
+	}
+	defer git(context.WithoutCancel(ctx), a.R, snap.top, nil, "update-ref", "-d", ref)
+	inc := filepath.Join(filepath.Dir(snap.bundle), snap.id+".inc.bundle")
+	if _, err := runGit(ctx, a.R, Cmd{Args: []string{"bundle", "create", "-q", inc, "--stdin", ref}, Dir: snap.top,
+		Stdin: strings.NewReader("^" + strings.Join(has, "\n^") + "\n")}); err != nil {
+		return snap.bundle
+	}
+	return inc
 }

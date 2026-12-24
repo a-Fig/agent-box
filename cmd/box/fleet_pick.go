@@ -4,7 +4,9 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
+	"github.com/a-Fig/agent-box/internal/dash"
 	"github.com/a-Fig/agent-box/internal/mode"
 	"github.com/a-Fig/agent-box/internal/wake"
 )
@@ -84,6 +86,9 @@ type pickRequest struct {
 	Queue bool
 	// Wake allows starting on an asleep overflow host, by waking it and waiting.
 	Wake bool
+	// Timeout is the run's own limit (--timeout), 0 for none. A cloud host with a lower one can't
+	// take it, and an owned host's queue can.
+	Timeout time.Duration
 	// User is a run as the box's ubuntu user: it queues only on a boxd that carries that (#521).
 	User bool
 }
@@ -105,12 +110,15 @@ type fleetCandidate struct {
 	WarmThrowaway      bool     // positive probe evidence of an idle claimable throwaway + enabled pool for this repo and size
 	BoxdAvailable      bool     // positively established boxd queue capability on this host
 	Queued             *int     // optional boxd queue depth when BoxdAvailable is true; nil if depth unknown
+	RoomHeld           bool     // a job queued there for dash.QueueHold gets the next room, so no new box starts before it (#631)
 	Unavailable        string   // non-empty when a reachable host refuses new starts (e.g. cloud paused/budget/busy)
 	CloudPaused        bool     // a boxd host's page has cloud launches paused (applyDashboardCloudPause)
 	// Asleep is what an overflow host's waker said when its runtime isn't up and a run may
 	// wake it (#439). Nothing else is known of the host until it is woken and probed.
 	Asleep *wake.State
 	asleep bool // asleep, and no run may wake it: Unavailable says why
+
+	MaxTimeout time.Duration // a cloud runner's longest run; 0 when the host sets none
 
 	startRefusal *turnAwayInfo // pre-start refusal from a live attempt
 	queueError   string        // queue rejection after probing
@@ -343,6 +351,13 @@ func (ev *hostEval) markUnavailable(why, reason string, req pickRequest, sz mode
 	}
 }
 
+// markRoomHeld turns down a run that needs a new box on a host whose next room is a waiting job's.
+// It is no room as any other: the run goes to another host, or queues behind that job.
+func (ev *hostEval) markRoomHeld(req pickRequest, sz mode.Size) {
+	ev.markUnavailable(refusedFull, fmt.Sprintf("the next room goes to a job queued over %d minutes", int(dash.QueueHold.Minutes())), req, sz)
+	ev.refuseLimits = []string{"queue"}
+}
+
 func evaluateCandidate(index int, c fleetCandidate, req pickRequest, sz mode.Size) hostEval {
 	ev := hostEval{index: index, candidate: c}
 	if !c.Reachable {
@@ -384,6 +399,10 @@ func evaluateCandidate(index int, c fleetCandidate, req pickRequest, sz mode.Siz
 		ev.markUnavailable("", c.Unavailable, req, sz)
 		return ev
 	}
+	if c.MaxTimeout > 0 && req.Timeout > c.MaxTimeout {
+		ev.markUnavailable("", fmt.Sprintf("its longest run is %s, less than this run's timeout", shortDuration(c.MaxTimeout)), req, sz)
+		return ev
+	}
 	if c.Mode == string(mode.MyPC) {
 		ev.markUnavailable(refusedMyPC, "in My PC mode", req, sz)
 		return ev
@@ -400,7 +419,7 @@ func evaluateCandidate(index int, c fleetCandidate, req pickRequest, sz mode.Siz
 
 func evaluateGPUCandidate(ev hostEval, req pickRequest, sz mode.Size) hostEval {
 	c := ev.candidate
-	if req.Box != "" && (c.RepoBox == nil && c.HasGPU || c.RepoBox != nil && c.RepoBox.Size != mode.GPUSize) {
+	if req.Box != "" && (c.RepoBox == nil && c.HasGPU || c.RepoBox != nil && !isGPUSize(c.RepoBox.Size)) {
 		ev.invalid = true
 		ev.markUnavailable("", invalidGPUBox(req.Box).Error(), req, sz)
 		return ev
@@ -411,10 +430,15 @@ func evaluateGPUCandidate(ev hostEval, req pickRequest, sz mode.Size) hostEval {
 		return ev
 	}
 	if req.Box != "" {
-		if c.RepoBox == nil || !boxMatches(c.RepoBox, req.Box) || c.RepoBox.Size != mode.GPUSize || c.RepoBoxThrowaway {
+		if c.RepoBox == nil || !boxMatches(c.RepoBox, req.Box) || !isGPUSize(c.RepoBox.Size) || c.RepoBoxThrowaway {
 			ev.markUnavailable("", fmt.Sprintf("box %s is not a reusable GPU box on this host", req.Box), req, sz)
 			return ev
 		}
+		if req.ExplicitSize && otherSize(sz.Label(), c.RepoBox.Size) {
+			req.Box = "" // the run falls back to a throwaway of the size it asked for (reusableBox)
+		}
+	}
+	if req.Box != "" {
 		switch c.RepoBox.Status {
 		case "Running", "Stopped":
 		case "Frozen":
@@ -426,7 +450,7 @@ func evaluateGPUCandidate(ev hostEval, req pickRequest, sz mode.Size) hostEval {
 		}
 	}
 	// Matches claimGPU(ctx, insts, except): a named reusable GPU box does not
-	// block itself from running; only another GPU holder makes the GPU busy.
+	// block itself from running; only mode.GPUBoxes others make the GPU busy.
 	if gpuBusyFor(c.GPUHolders, req.Box) {
 		ev.markUnavailable(refusedGPUBusy, "GPU is in use", req, sz)
 		return ev
@@ -443,13 +467,21 @@ func evaluateGPUCandidate(ev hostEval, req pickRequest, sz mode.Size) hostEval {
 		}
 		return ev
 	}
-	if sizeFits(c.Sizes, mode.GPUSize) {
+	if c.RoomHeld {
+		ev.markRoomHeld(req, sz)
+		return ev
+	}
+	room := sz.Name
+	if c.Host.Kind != "" {
+		room = mode.GPUSize // a cloud runner has one GPU size, whatever the run asks
+	}
+	if sizeFits(c.Sizes, room) {
 		ev.canStart = true
 		ev.startAff = repoHostAffinity(c, req)
 		ev.startReason = "GPU free with room"
 		return ev
 	}
-	ev.markUnavailable(refusedFull, "no room for a gpu box", req, sz)
+	ev.markUnavailable(refusedFull, "no room for a "+mode.SizeText(sz.Label())+" box", req, sz)
 	return ev
 }
 
@@ -499,6 +531,12 @@ func evaluateCPUCandidate(ev hostEval, req pickRequest, sz mode.Size) hostEval {
 				return ev
 			}
 		}
+	}
+
+	// A kept throwaway's room is the waiting job's too: boxd deletes it for that job.
+	if c.RoomHeld {
+		ev.markRoomHeld(req, sz)
+		return ev
 	}
 
 	// Claiming an idle pooled throwaway requires positive evidence for this repo
@@ -644,15 +682,16 @@ func startableMode(m string) bool {
 	return m == "" || m == string(mode.Shared) || m == string(mode.Full)
 }
 
-// gpuBusyFor reports whether any GPU holder other than except currently holds
-// the host's GPU, matching claimGPU(ctx, insts, except).
+// gpuBusyFor reports whether mode.GPUBoxes boxes other than except hold the
+// host's GPU, matching claimGPU(ctx, insts, except).
 func gpuBusyFor(holders []string, except string) bool {
+	n := 0
 	for _, name := range holders {
 		if except == "" || name != except {
-			return true
+			n++
 		}
 	}
-	return false
+	return n >= mode.GPUBoxes
 }
 
 // sizeFits reports whether sizes indicates room for at least one additional box
