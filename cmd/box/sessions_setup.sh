@@ -33,6 +33,14 @@ as_ubuntu ln -sfn $P/incus $H/.config/incus
 as_ubuntu ln -sfn $H/scratch $P/t3/scratch # threads without a project
 chown -R ubuntu:ubuntu $P/incus $P/gh
 
+# The host keeps boxes off its tailnet, its own address there included (docs/ports.md). Its Incus
+# answers on the boxes' bridge too, so its tailnet name leads there, and its certificate still fits.
+host=$(sed -nE 's#^ *addr: https://([^/:]+\.ts\.net)(:[0-9]+)?/?$#\1#p' $P/incus/config.yml)
+if [ -n "$host" ]; then
+  { grep -vF " $host" /etc/hosts || true; echo "$(ip -4 route show default | awk '{print $3; exit}') $host"; } > /root/hosts
+  cat /root/hosts > /etc/hosts
+fi
+
 if ! command -v incus >/dev/null; then
   say "installing the Incus client"
   key=$(mktemp)
