@@ -120,7 +120,7 @@ if [ "$OFF" -eq 1 ]; then
     # Incus stops as a whole, paused containers too, so nobody else's may be up in it.
     list=$(incus list --all-projects --format csv --columns ens) || die "couldn't list what runs in Incus here, so nothing was stopped"
     others=$(printf '%s\n' "$list" | awk -F, -v p="$PROJECT" '$1 && $1 != p && $3 != "STOPPED" { print $2 }' | paste -sd ' ')
-    [ -z "$others" ] || die "Incus on this machine also runs $others. It is turned off as a whole, so they would stop and couldn't start until it is on again. To go ahead, stop them first."
+    [ -z "$others" ] || die "Incus here also runs containers that aren't agent-box's: $others. Turning this off turns off all of Incus, so they would stop, and couldn't start until it is on again. To go ahead, stop them first. Nothing was changed."
     # Stopped before the boxes, or they work against this, but disabled last: box setup reads the
     # reaper's timer, so an off that is cut short still shows as on.
     # shellcheck disable=SC2086

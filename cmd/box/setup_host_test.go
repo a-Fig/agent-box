@@ -103,6 +103,13 @@ func TestGuideHostOffAndOn(t *testing.T) {
 	}
 	mustContain(t, out.String(), "Off: this computer no longer runs jobs.")
 
+	g, w, _ = newHost(t, "2\ny\n")
+	wasHost(g, true)
+	w.code, w.out = 1, "==> Stopping the boxes\nERROR: Incus here also runs web\n"
+	if err := g.run(context.Background(), ""); err == nil || err.Error() != "Incus here also runs web" {
+		t.Errorf("off refused: %v", err)
+	}
+
 	g, w, out = newHost(t, "2\n")
 	wasHost(g, false)
 	w.out = "==> Done.\n"
