@@ -83,6 +83,9 @@ func (a *App) DashURL(ctx context.Context) (string, error) {
 		return "", fmt.Errorf("incus remote %s is at %q, not an https address; --url gives the dashboard's address", a.Remote, addr)
 	}
 	host := u.Hostname()
+	if host == "127.0.0.1" { // the forward to a host reached over SSH carries its Incus alone
+		return "", fmt.Errorf("%s is reached over SSH, which doesn't carry its dashboard; --url gives the dashboard's address", a.Remote)
+	}
 	if strings.Contains(host, ":") {
 		host = "[" + host + "]"
 	}

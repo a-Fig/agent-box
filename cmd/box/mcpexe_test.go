@@ -14,6 +14,9 @@ import (
 // With BOX_TEST_MCPCALL set, this test binary stands in for a newer box.exe: `mcp-call` answers
 // with a fake call, so callExe is tested across a real process boundary.
 func TestMain(m *testing.M) {
+	if d := os.Getenv("BOX_TEST_SSH"); d != "" && strings.HasPrefix(filepath.Base(os.Args[0]), "ssh") {
+		os.Exit(fakeSSH(d, os.Args[1:]))
+	}
 	if how := os.Getenv("BOX_TEST_MCPCALL"); how != "" && len(os.Args) > 1 && os.Args[1] == "mcp-call" {
 		if how == "die" {
 			os.Exit(3)

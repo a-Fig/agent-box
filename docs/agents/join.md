@@ -62,7 +62,8 @@ box setup send --yes --connect '<the line the host's setup printed>'
 Leave `--connect` out if a host is already connected, or if this machine is on your user's tailnet:
 then it finds the host there and asks it, and waits up to 10 minutes for your user to approve that on
 the host's dashboard. Show them the address and the code it prints. With more than one host found, it
-names them: `--connect <name>` picks one. Never guess a host address or token. `--yes`
+names them: `--connect <name>` picks one. For a host your user reaches only with `ssh`, use
+`--connect ssh:<host>`. Never guess a host address or token. `--yes`
 stands for your user's yes in step 1. The command installs the `incus` client if it is missing,
 connects the host, gives the agents their tools, and runs one tiny job to check it. It is
 idempotent: it keeps what is there and does the rest. If `sudo` wants a password, it stops; ask your
