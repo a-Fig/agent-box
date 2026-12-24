@@ -66,12 +66,35 @@ to sit and wait. So it can hand the run to a queue and keep working.
 - **The nudge.** A job that has waited 20 minutes gets one push: "still queued (why); run it locally
   and box_cancel <job> if you can't wait". The agent decides. Jobs queued over 24 hours are dropped,
   with a push saying so, except one whose cut-short start may have run it (below).
+- **It moves if another host gets room first** ([below](#moving-to-another-host)).
 - **Cancel:** `box_cancel` removes a queued job and deletes its snapshot.
 - **On the dashboard:**
   - Overview shows a Queue section: each job's reason, agent, size, how long it has waited and why
     it waits.
   - Controls: cancel, and move to front.
   - History counts queued jobs and their wait times, next to refusals.
+
+## Moving to another host
+
+A job waits in one host's queue, though its run may be allowed on several. On 2026-12-24 jobs waited
+28 to 42 minutes for the PC while Modal was starting others. So a waiting job looks elsewhere (#165):
+
+- About once a minute, whoever follows the job (the laptop's watcher, or a `box run` that waits for
+  it) looks for another host the run allows that can start it now. If there is one, it cancels the
+  job where it waits, which `boxd` refuses once the job has started, so it never runs twice. Then it
+  submits the same snapshot again.
+- **Where it may go:** any host, unless `--host` names some: `--host pc,modal` keeps it to those two,
+  and `--host pc` or `--box` to one, so it stays put. A run that a cloud host can't do (`--user`,
+  `--keep`) doesn't go to one.
+- **The ID changes**, since an ID names its host. The old ID still works on that laptop in `box job`,
+  `box cancel` and `box pull`, and the result says `(was <old ID>)`.
+- **It moves once.** If another run takes the room in between, the job goes to the back of a queue
+  and stays there. If no queue takes it, the result says so (exit 75).
+- One job moves at a time per laptop, so ten waiting jobs don't all leave for one free place.
+- A job stays where it is while its laptop is asleep or off, and when it was queued by a `box` from
+  before this. A cloud host has no queue to wait in (#775).
+
+`box` keeps what a move needs in its state directory, in `<job>.plan`, until the job leaves the queue.
 
 ## Where it lives
 

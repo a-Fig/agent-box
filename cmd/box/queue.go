@@ -384,9 +384,17 @@ func nudgeMessage(r jobRecord, waited time.Duration, why string) string {
 
 // droppedMessage is the push for a queued job that never ran: boxd dropped
 // it after dash.QueueMaxAge, or couldn't start it.
-func droppedMessage(r jobRecord) string {
-	return fmt.Sprintf("box: job %s left the queue without running (it waited %s at most, or couldn't start), exit 75. %s\n%s",
-		r.noticeJob(), elapsed(dash.QueueMaxAge), fromBox, r.context())
+func droppedMessage(r jobRecord, end jobEnd) string {
+	return fmt.Sprintf("box: job %s left the queue without running (%s), exit 75. %s\n%s",
+		r.noticeJob(), droppedWhy(end), fromBox, r.context())
+}
+
+// droppedWhy is why a queued job never ran: the tail has it when a move did it (moveQueued).
+func droppedWhy(end jobEnd) string {
+	if end.Tail != "" {
+		return end.Tail
+	}
+	return fmt.Sprintf("it waited %s at most, or couldn't start", elapsed(dash.QueueMaxAge))
 }
 
 // queueOutcome is how a queued job left the queue: started is when it began
@@ -397,6 +405,7 @@ type queueOutcome struct {
 	end       *jobEnd
 	source    *dash.SourceRevision
 	cancelled bool
+	moved     string // the job it became on another host
 }
 
 // jobInBox says whether the job's log exists in its box: it started there.
@@ -409,7 +418,8 @@ func (a *App) jobInBox(ctx context.Context, job string) bool {
 
 // waitQueuedJob follows the selected host. A watcher stops once the job
 // was acknowledged. A manual follow uses a local cancel marker only to
-// explain why the job is gone after checking the host.
+// explain why the job is gone after checking the host. Every moveCheck it
+// looks for another host that can start the job now, and moves it there.
 func (a *App) waitQueuedJob(ctx context.Context, rec jobRecord, id jobID, seen, watching bool) (out queueOutcome, ok bool) {
 	bare := id.Bare
 	queuedAt := jobStart(bare) // boxd names a queued job by when it was queued
@@ -420,8 +430,18 @@ func (a *App) waitQueuedJob(ctx context.Context, rec jobRecord, id jobID, seen, 
 	}
 	backoff := 15 * time.Second
 	gone := 0 // 404s in a row since boxd answered queued
+	lookAgain := moveCheck
+	defer func() {
+		if ctx.Err() == nil {
+			a.dropPlan(rec.Job) // it left the queue
+		}
+	}()
 	for ctx.Err() == nil {
-		if watching && a.exists(rec.Job, ".notified") {
+		notified := watching && a.exists(rec.Job, ".notified")
+		if out.moved = a.movedTo(rec.Job); out.moved != "" {
+			return out, false
+		}
+		if notified {
 			return out, false
 		}
 		j, found, err := a.queuedJob(ctx, bare)
@@ -439,6 +459,9 @@ func (a *App) waitQueuedJob(ctx context.Context, rec jobRecord, id jobID, seen, 
 			}
 			a.sleep(ctx, backoff)
 			backoff = min(backoff*2, 2*time.Minute)
+			continue
+		case !found && a.StateDir != "" && a.leaseHeld(rec.Job, ".moving"):
+			a.awaitMove(ctx, rec.Job)
 			continue
 		case !found:
 			// Before boxd has answered queued, or for a job in its box (a
@@ -468,6 +491,20 @@ func (a *App) waitQueuedJob(ctx context.Context, rec jobRecord, id jobID, seen, 
 			}
 			if waited := a.Now().Sub(queuedAt); rec.Thread != "" && waited >= dash.QueueNudge {
 				a.tellOnce(ctx, rec, ".nudged", nudgeMessage(rec, waited, j.Why))
+			}
+			// The laptop can sleep through a wait, so this counts the waits, not the clock.
+			if lookAgain -= backoff; lookAgain <= 0 && a.follows(rec.Job, watching) {
+				moved, end, tried := a.moveQueued(ctx, rec, id)
+				if moved != "" {
+					continue
+				}
+				if end != nil {
+					out.end = end
+					return out, true
+				}
+				if tried {
+					lookAgain = moveCheck
+				}
 			}
 			a.sleep(ctx, backoff)
 			continue
@@ -536,6 +573,20 @@ func (a *App) followQueuedJob(ctx context.Context, id jobID, seen bool) (JobResu
 		fmt.Fprintf(a.Err, "box: job %s was taken off the queue; it never ran\n", job)
 		r.Code = exitDetached
 		return r, nil
+	case out.moved != "":
+		home := a
+		if a.home != nil {
+			home = a.home
+		}
+		next, err := home.lookupJob(out.moved)
+		if err != nil {
+			return r, err
+		}
+		fmt.Fprintf(a.Err, "box: job %s left this queue for %s, which has room, as job %s\n", job, next.host, out.moved)
+		if _, queued, qerr := next.queued(ctx); queued {
+			return next.app.followQueuedJob(ctx, next.id, qerr == nil)
+		}
+		return next.job(ctx, 0)
 	case !ok:
 		// Interrupted: 130 as for a detach from a running job, not 75, which
 		// says nothing started, though the job will still run on the PC.
@@ -543,7 +594,7 @@ func (a *App) followQueuedJob(ctx context.Context, id jobID, seen bool) (JobResu
 		r.State, r.Code = stateQueued, exitDetached
 		return r, nil
 	case out.end != nil && out.end.Dropped:
-		fmt.Fprintf(a.Err, "box: job %s left the queue without running (it waited %s at most, or couldn't start)\n", job, elapsed(dash.QueueMaxAge))
+		fmt.Fprintf(a.Err, "box: job %s left the queue without running (%s)\n", job, droppedWhy(*out.end))
 		r.Code = exitPaused
 		return r, nil
 	case out.end != nil:
@@ -607,6 +658,7 @@ func lastLines(s string, n int) string {
 // can come from another client, so its queue is checked without a local record.
 // Legacy IDs without a queue marker still try the default host's box first.
 func (a *App) CancelAny(ctx context.Context, job string) (removed, cancelled bool, code int, err error) {
+	a.awaitMove(ctx, job)
 	lookup, err := a.lookupJob(job)
 	if err != nil {
 		return false, false, 0, err
@@ -630,6 +682,9 @@ func (a *App) CancelAny(ctx context.Context, job string) (removed, cancelled boo
 		}
 	}
 	if !removed {
+		if a.awaitMove(ctx, id.ID); a.movedTo(id.ID) != "" { // it moved during this call
+			return a.CancelAny(ctx, id.ID)
+		}
 		cancelled, code, err = target.cancelJob(ctx, id)
 		if err != nil && target.cancelQueued(ctx, id.Bare) == nil {
 			removed, err = true, nil

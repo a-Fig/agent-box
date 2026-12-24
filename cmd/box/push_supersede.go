@@ -60,7 +60,7 @@ func (a *App) supersede(rec jobRecord) {
 		old, err := a.readWatchRecord(job)
 		if err != nil || old.Thread != rec.Thread || old.T3BaseDir != rec.T3BaseDir ||
 			old.Worktree != rec.Worktree || old.Command != rec.Command || old.Env != rec.Env || old.GPU != rec.GPU ||
-			a.exists(job, ".notified") || a.leaseHeld(job, ".attached") {
+			a.exists(job, ".notified") || a.attached(job) {
 			continue
 		}
 		writeFile(a.statePath(job, ".superseded"), []byte(rec.Job))
@@ -79,6 +79,9 @@ func (a *App) supersededBy(job string) string {
 		return ""
 	}
 	newer := strings.TrimSpace(string(b))
+	if next := a.movedTo(newer); next != "" {
+		newer = next
+	}
 	if newer == "" || !a.exists(newer, ".json") {
 		return ""
 	}

@@ -81,8 +81,8 @@ func (a *App) holdJob(ctx context.Context, job, host string) (detach func(), ok 
 	}, true
 }
 
-// awaitEnd waits for the watcher to record job's end. ok is false when ctx
-// ended first.
+// awaitEnd waits for the watcher to record job's end, on the host it moved to
+// if it did. ok is false when ctx ended first.
 func (a *App) awaitEnd(ctx context.Context, job string) (end jobEnd, ok bool) {
 	looked := a.Now()
 	for {
@@ -93,6 +93,10 @@ func (a *App) awaitEnd(ctx context.Context, job string) (end jobEnd, ok bool) {
 		// .notified before .ended: cancelled, which records no .ended, or
 		// box_job read the end before the watcher did.
 		if ended || a.exists(job, ".notified") {
+			if next := a.movedTo(job); next != "" {
+				job = next
+				continue
+			}
 			// .result, when there is one, has more of the output.
 			if full, ok := a.recordedEnd(job); ok && !end.Lost && !end.Dropped {
 				full.Paused = end.Paused
@@ -126,7 +130,7 @@ func heldResult(r JobResult, end jobEnd) (JobResult, error) {
 	switch {
 	case end.Dropped:
 		r.State = stateRefused
-		return r, errors.New("the job left the queue without running")
+		return r, errors.New("the job left the queue without running: " + droppedWhy(end))
 	case end.Lost:
 		r.State = ""
 		return r, errors.New("the job is lost: it stopped before it finished")

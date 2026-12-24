@@ -84,8 +84,8 @@ var tools = []tool{
 		"gpu":     gpuArg,
 		"timeout": str(`Kill the command after this duration, e.g. "30m" (exit 124), counted from when the command starts. Default: no limit on your hosts; a cloud host ends a run at its longest allowed, 1h unless the owner changed it.`),
 		"push":    map[string]any{"type": "boolean", "description": "Default true: jobs still running after 30 seconds are pushed into your thread when they finish. Subagents must pass false (push wakes the parent) and call box_job."},
-		"queue":   map[string]any{"type": "boolean", "description": "Default true: with push enabled, runs that can't start now wait in a host's queue. Pass false to return exit 75 immediately instead."},
-		"host":    str("Pin this run to one host (named as in box_status): it starts, queues, or is refused there and never moves. Use only when the user names a host or the run requires it; default: box chooses."),
+		"queue":   map[string]any{"type": "boolean", "description": "Default true: with push enabled, runs that can't start now wait in a host's queue, and move to another host that gets room first (under a new job ID; the old one still works). Pass false to return exit 75 immediately instead."},
+		"host":    str("Pin this run to one host, or to several separated by commas (named as in box_status): it starts, queues, or is refused there and goes nowhere else. Use only when the user names a host or the run requires it; default: box chooses."),
 		"user":    map[string]any{"type": "boolean", "description": "Run as the box's ubuntu user instead of root, so permission tests fail as expected (as root they skip or pass). Passwordless sudo is available."},
 		"env": map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "string"},
 			"description": "Environment variables for the command. Boxes are shared, so never pass secrets; names containing TOKEN, SECRET, KEY, PASSWORD, PASSWD, or CREDENTIAL are refused."},
@@ -684,6 +684,11 @@ func callTool(ctx context.Context, base *App, params json.RawMessage, notify fun
 		}
 		if holding && r.Push != nil && *r.Push {
 			if end, ok := a.awaitEnd(ctx, r.Job); ok {
+				if a.movedTo(r.Job) != "" {
+					if l, err := a.lookupJob(r.Job); err == nil { // it warns that the job moved
+						r.Job, r.Box, r.Host = l.id.ID, l.id.Box, l.host
+					}
+				}
 				r, err = heldResult(r, end)
 				if note := pausedNote(end.Paused); note != "" {
 					a.warn(note)
@@ -740,6 +745,7 @@ func callTool(ctx context.Context, base *App, params json.RawMessage, notify fun
 			res["structuredContent"] = map[string]any{"jobs": append([]JobInfo{}, jobs...), "warnings": append([]string{}, warnings...)}
 			return res
 		}
+		a.awaitMove(ctx, args.ID)
 		lookup, err := a.lookupJob(args.ID)
 		if err != nil {
 			return textResult(err.Error(), true)

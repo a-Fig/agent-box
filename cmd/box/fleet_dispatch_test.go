@@ -37,6 +37,7 @@ type fakeFleetHost struct {
 	queueUser      bool // its state says it runs a queued user run as ubuntu (#521)
 	queueHTTPCode  int
 	loseQueueReply bool
+	notQueued      bool // answer a cancel as boxd does for a job that has started
 	queueError     string
 	preStartError  string
 	lateBox        *instance
@@ -318,6 +319,9 @@ func (ff *fakeFleet) httpDo(req *http.Request) (*http.Response, error) {
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(bytes.NewReader(j))}, nil
 	case req.Method == http.MethodPost && strings.HasPrefix(req.URL.Path, "/api/queue/") && strings.HasSuffix(req.URL.Path, "/cancel"):
 		bare := strings.TrimSuffix(strings.TrimPrefix(req.URL.Path, "/api/queue/"), "/cancel")
+		if h.notQueued {
+			return &http.Response{StatusCode: http.StatusConflict, Body: io.NopCloser(strings.NewReader(`{"error":"started"}`))}, nil
+		}
 		h.cancelled = append(h.cancelled, bare)
 		h.queuedJobs = slices.DeleteFunc(h.queuedJobs, func(j dash.Job) bool { return j.Box+"."+j.ID == bare })
 		return &http.Response{StatusCode: http.StatusNoContent, Body: io.NopCloser(strings.NewReader(""))}, nil

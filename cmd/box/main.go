@@ -36,7 +36,7 @@ const usage = `usage:
   box hosts remove <name>                   remove a host from hosts.json
   box hosts notes [edit] <name>             show a host's notes, or edit prose and specs in $EDITOR
   box hosts notes set <name> --spec k=v...  set host specs (pass an empty value to remove one)
-  box run --reason "why" [--box name | --new] [--size S | --gpu] [--host name]
+  box run --reason "why" [--box name | --new] [--size S | --gpu] [--host name,...]
           [--env K=V]... [--timeout 30m] [--no-queue] [--user] [--keep path]... -- <cmd...>
                                             sync this worktree to a box and run cmd
   box job <id> [--offset N] [--limit N]     follow a job to completion, or read a slice of its log
@@ -107,8 +107,9 @@ Sizes & GPU (CPUs, RAM, disk; identical in every mode):
   If an Incus image lookup hits EOF, box retries the launch once.
 
 Queue & exit codes:
-  Runs that can't start now (no room, GPU busy, My PC) wait in the host's queue,
-  and box run follows the job through the queue until it finishes.
+  Runs that can't start now (no room, GPU busy, My PC) wait in a host's queue,
+  and box run follows the job through the queue until it finishes. If another host
+  gets room first, the job moves there under a new ID; its old ID still works.
   Ctrl-C leaves a job queued (follow with box job, drop with box cancel).
   GPU runs don't wait out My PC; --no-queue exits 75 immediately instead.
   box run exits with the command's exit code, 124 on --timeout, or 75 when the box
@@ -127,8 +128,8 @@ Files & permissions:
 
 Multiple hosts & cloud:
   With hosts.json, box run picks the best host, names it in the result, and returns a
-  qualified job ID. --host pins a run to one host (never moved); --box uses the
-  default host unless --host is given. The dashboard is https://<host>/ (--url overrides).
+  qualified job ID. --host pc keeps a run to that host, and --host pc,modal to those
+  two; --box uses the default host unless --host is given. The dashboard is https://<host>/ (--url overrides).
   Cloud runs print a cost line and support box pull only in sandbox mode. Control a
   cloud runner immediately with box cloud pause|resume|stop; its monthly cap is box's
   estimate (set a hard spend limit in Modal too).
@@ -259,7 +260,7 @@ func run(ctx context.Context, a *App, args []string, stdin io.Reader) int {
 		return 0
 	case "run":
 		box := fs.String("box", "", "box to use (default: the repo's own box)")
-		host := fs.String("host", "", "run only on this configured host, never moved")
+		host := fs.String("host", "", "run only on this configured host, or on these (comma-separated)")
 		isNew := fs.Bool("new", false, fmt.Sprintf("use a throwaway box, deleted within %d minutes (%d on an overflow host) of the job; box pull still gets what the job wrote for a day", int(endedKeep.Minutes()), int(jobrun.OverflowKeep.Minutes())))
 		fresh := fs.Bool("fresh", false, "launch a new throwaway without reusing an idle box")
 		ttl := fs.Duration("ttl", idleTTL, "initial lifetime of a --new box before the job starts")
@@ -329,7 +330,11 @@ func run(ctx context.Context, a *App, args []string, stdin io.Reader) int {
 			} else {
 				r, err = lookup.job(ctx, 0)
 			}
-			a.markRead(lookup.id.ID, r, err, "box job")
+			job := lookup.id.ID
+			if next := a.movedTo(job); next != "" { // while this followed it
+				job = next
+			}
+			a.markRead(job, r, err, "box job")
 			return code(r, err)
 		}
 		p, end, err := lookup.page(ctx, *offset, *limit)

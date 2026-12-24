@@ -49,6 +49,9 @@ import (
 //
 //	<job>.result     the exit code and output tail box read, pushed or not
 //	                 (recordEnd), so box_job can give them after the box has gone
+//	<job>.plan       a queued job's run, env values included, while it may still
+//	                 move to another host (queue_move.go)
+//	<job>.moving     a lease held while it moves
 
 // deliverWait is the first wait between a detached watcher's tries to deliver a result T3
 // didn't take (closed or restarting), doubling up to deliverWaitMax; it tries for
@@ -244,6 +247,10 @@ type jobRecord struct {
 	Queued bool `json:"queued,omitempty"`
 	// Env is a hash of the run's env, so a run with other env isn't a rerun.
 	Env string `json:"env,omitempty"`
+	// Moved is the job this one became when it moved to another host's queue, and MovedFrom the
+	// one it was (queue_move.go).
+	Moved     string `json:"moved,omitempty"`
+	MovedFrom string `json:"movedFrom,omitempty"`
 }
 
 type jobLocator struct {
@@ -277,10 +284,14 @@ func locateJobHost(h fleetHost) *jobLocator {
 }
 
 func (rec jobRecord) noticeJob() string {
-	if rec.Host == nil {
-		return rec.Job
+	job := rec.Job
+	if rec.Host != nil {
+		job += onHost(rec.Host.Name)
 	}
-	return rec.Job + onHost(rec.Host.Name)
+	if rec.MovedFrom != "" {
+		job += " (was " + rec.MovedFrom + ")"
+	}
+	return job
 }
 
 func (rec jobRecord) watchHost(id jobID) (fleetHost, error) {
@@ -724,7 +735,7 @@ func (a *App) safetyNet(skip string) string {
 			continue
 		}
 		if end, ok := target.readJobEnd(id, ".ended", rec.Host != nil); ok {
-			if a.heldBySupersede(job) || a.leaseHeld(job, ".attached") {
+			if a.heldBySupersede(job) || a.attached(job) {
 				continue // a newer run's push tells it, or its own box_run call
 			}
 			if end.Lost {
@@ -765,7 +776,7 @@ func (a *App) pruneWatchRecord(job string) {
 	if err := retryInUse(func() error { return os.Remove(a.statePath(job, ".json")) }); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return
 	}
-	for _, ext := range []string{".watch", ".ended", ".sending", ".notified", ".paused", ".superseded", ".pauses", ".pauseseen", ".nudged", ".wake", ".watchlog", ".result", ".log", ".attached"} {
+	for _, ext := range []string{".watch", ".ended", ".sending", ".notified", ".paused", ".superseded", ".pauses", ".pauseseen", ".nudged", ".wake", ".watchlog", ".result", ".log", ".attached", ".plan", ".moving"} {
 		os.Remove(a.statePath(job, ext))
 	}
 }
@@ -1088,7 +1099,7 @@ func endMessage(rec jobRecord, end jobEnd) string {
 	var msg string
 	switch {
 	case end.Dropped:
-		msg = droppedMessage(rec)
+		msg = droppedMessage(rec, end)
 	case end.Lost:
 		msg = lostMessage(rec, end)
 	default:
@@ -1218,6 +1229,9 @@ func (a *App) Watch(ctx context.Context, job string) error {
 		if !ended {
 			if ctx.Err() != nil {
 				return ctx.Err()
+			}
+			if next := a.movedTo(job); next != "" {
+				return a.Watch(ctx, next)
 			}
 			return nil // cancelled by the agent: nothing to tell it
 		}
@@ -1656,7 +1670,7 @@ func (a *App) waitUntilIdle(ctx context.Context, rec jobRecord) bool {
 			return false
 		}
 		// A box_run call still open has the end to give (hold.go).
-		if !a.leaseHeld(rec.Job, ".attached") && !a.threadBusy(ctx, rec.Thread) {
+		if !a.attached(rec.Job) && !a.threadBusy(ctx, rec.Thread) {
 			return true
 		}
 		a.sleep(ctx, busyPoll)
@@ -1713,7 +1727,7 @@ func (a *App) takeOwedEnds(ctx context.Context, rec jobRecord) []owedEnd {
 	var out []owedEnd
 	for _, e := range ents {
 		job, ok := strings.CutSuffix(e.Name(), ".ended")
-		if !ok || job == rec.Job || a.exists(job, ".notified") || a.leaseHeld(job, ".sending") || a.leaseHeld(job, ".attached") {
+		if !ok || job == rec.Job || a.exists(job, ".notified") || a.leaseHeld(job, ".sending") || a.attached(job) {
 			continue
 		}
 		id, err := parseJobID(job)

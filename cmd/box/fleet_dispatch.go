@@ -38,27 +38,9 @@ func (a *App) runDispatch(ctx context.Context, o RunOpts, sz mode.Size) (JobResu
 	if err != nil {
 		return JobResult{Code: 1}, err
 	}
-	defaultHost := fleetHost{Name: a.Remote, Remote: a.Remote, Project: a.Project}
-	targets, bypassFleet, err := resolveFleetTargets(defaultHost, configured, o.Host, o.Box)
+	targets, bypassFleet, err := a.runTargets(o, configured)
 	if err != nil {
 		return JobResult{Code: 2}, err
-	}
-	if o.User {
-		// Cloud hosts run the command as root whatever the run asks (#317).
-		targets = slices.DeleteFunc(targets, func(h fleetHost) bool { return h.Kind != "" })
-		if len(targets) == 0 {
-			return JobResult{Code: 2}, errors.New("user runs need an Incus host (the PC or another box host); cloud hosts run commands as root")
-		}
-	}
-	if len(o.Keep) > 0 {
-		// A cloud host's jobs don't run jobrun's wrapper, so nothing would be kept (#258).
-		targets = slices.DeleteFunc(targets, func(h fleetHost) bool { return h.Kind != "" })
-		if len(targets) == 0 {
-			return JobResult{Code: 2}, errors.New("keep needs an Incus host (the PC or another box host)")
-		}
-	}
-	if o.Box != "" && len(targets) == 1 && targets[0].Kind != "" {
-		return JobResult{Code: 2}, errors.New("--box needs an Incus host")
 	}
 	if bypassFleet {
 		if why := a.defaultHostOff(ctx, configured); why != "" {
@@ -87,6 +69,33 @@ func (a *App) runDispatch(ctx context.Context, o RunOpts, sz mode.Size) (JobResu
 	return a.runFleet(ctx, o, sz, targets, a.startFleetOrder(ctx))
 }
 
+// runTargets is the hosts a run may go to, and whether it goes straight to the default one.
+func (a *App) runTargets(o RunOpts, configured []fleetHost) (targets []fleetHost, bypassFleet bool, err error) {
+	defaultHost := fleetHost{Name: a.Remote, Remote: a.Remote, Project: a.Project}
+	targets, bypassFleet, err = resolveFleetTargets(defaultHost, configured, o.Host, o.Box)
+	if err != nil {
+		return nil, false, err
+	}
+	if o.User {
+		// Cloud hosts run the command as root whatever the run asks (#317).
+		targets = slices.DeleteFunc(targets, func(h fleetHost) bool { return h.Kind != "" })
+		if len(targets) == 0 {
+			return nil, false, errors.New("user runs need an Incus host (the PC or another box host); cloud hosts run commands as root")
+		}
+	}
+	if len(o.Keep) > 0 {
+		// A cloud host's jobs don't run jobrun's wrapper, so nothing would be kept (#258).
+		targets = slices.DeleteFunc(targets, func(h fleetHost) bool { return h.Kind != "" })
+		if len(targets) == 0 {
+			return nil, false, errors.New("keep needs an Incus host (the PC or another box host)")
+		}
+	}
+	if o.Box != "" && len(targets) == 1 && targets[0].Kind != "" {
+		return nil, false, errors.New("--box needs an Incus host")
+	}
+	return targets, bypassFleet, nil
+}
+
 func (a *App) runFleet(ctx context.Context, o RunOpts, sz mode.Size, targets []fleetHost, order func() (fleetOrder, bool)) (JobResult, error) {
 	if order != nil {
 		// An early return waits for the read too, so it never writes its cache after the run (at
@@ -96,10 +105,24 @@ func (a *App) runFleet(ctx context.Context, o RunOpts, sz mode.Size, targets []f
 	if o.Box != "" && len(targets) == 1 && targets[0].Kind != "" {
 		return JobResult{Code: 2}, errors.New("--box needs an Incus host")
 	}
-	rp, err := openRepo(ctx, a.R, o.Dir)
-	if err != nil {
-		return JobResult{Code: 1}, err
+	movable := len(targets) > 1 && o.Box == "" && o.moving == nil // before the order's switched-off hosts matter
+	var prepared fleetRun
+	if o.moving != nil {
+		prepared = *o.moving
+	} else {
+		rp, err := openRepo(ctx, a.R, o.Dir)
+		if err != nil {
+			return JobResult{Code: 1}, err
+		}
+		a.warnSubmodules(ctx, rp.Top)
+		prepared = fleetRun{repo: rp, info: a.runInfo(ctx, rp, o, sz)}
 	}
+	defer func() {
+		if prepared.snap.bundle != "" {
+			os.RemoveAll(filepath.Dir(prepared.snap.bundle))
+		}
+	}()
+	rp, info := prepared.repo, prepared.info
 	box := o.Box
 	if box == "" {
 		box = rp.Name
@@ -107,37 +130,13 @@ func (a *App) runFleet(ctx context.Context, o RunOpts, sz mode.Size, targets []f
 	if !validBox.MatchString(box) {
 		return JobResult{Code: 2}, fmt.Errorf("bad box name %q", box)
 	}
-	a.warnSubmodules(ctx, rp.Top)
-	info := a.runInfo(ctx, rp, o, sz)
-
-	pickReq := pickRequest{
-		Size:          sz,
-		ExplicitSize:  o.Size != "",
-		New:           o.New,
-		Fresh:         o.Fresh,
-		Box:           o.Box,
-		Repo:          rp.Name,
-		RepoOriginKey: rp.OriginKey,
-		Queue:         o.Queue,
-		Wake:          o.Wake,
-		User:          o.User,
-	}
-	if o.Host == "" { // a pinned run goes nowhere else, so the runner's own refusal says it best
-		pickReq.Timeout = o.Timeout
-	}
+	pickReq := fleetPickRequest(o, sz, rp)
 	if order != nil {
 		if list, ok := order(); ok {
 			targets = list.apply(targets)
 		}
 	}
 	candidates, rest := a.probeFleetTiers(ctx, nil, targets, pickReq, info.Repo)
-
-	prepared := fleetRun{repo: rp, info: info}
-	defer func() {
-		if prepared.snap.bundle != "" {
-			os.RemoveAll(filepath.Dir(prepared.snap.bundle))
-		}
-	}()
 
 	var failedSetup JobResult
 	var setupErr error
@@ -196,10 +195,11 @@ func (a *App) runFleet(ctx context.Context, o RunOpts, sz mode.Size, targets []f
 
 		if prepared.snap.bundle == "" {
 			prepared.ref = a.Now().UTC().Format("20060102-150405") + "-" + a.Rand()
-			prepared.snap, err = snapshot(ctx, a.R, rp.Top, prepared.ref)
+			snap, err := snapshot(ctx, a.R, rp.Top, prepared.ref)
 			if err != nil {
 				return JobResult{Code: 1}, err
 			}
+			prepared.snap = snap
 		}
 		selected := pick.Host
 		candidate := findCandidate(candidates, selected)
@@ -260,6 +260,9 @@ func (a *App) runFleet(ctx context.Context, o RunOpts, sz mode.Size, targets []f
 		q.limits = pick.Limits
 		r, msg, failure := hostApp.enqueue(ctx, q)
 		if msg == "" {
+			if movable {
+				a.savePlan(r.Job, o, prepared)
+			}
 			return r, nil
 		}
 		// Only try another queue when boxd explicitly rejected the request.
@@ -277,6 +280,25 @@ func (a *App) runFleet(ctx context.Context, o RunOpts, sz mode.Size, targets []f
 			return JobResult{Host: selected.Name, Code: 1}, fmt.Errorf("%s: queue submission could not be confirmed: %s. Check box jobs for the job before retrying", selected.Name, msg)
 		}
 	}
+}
+
+func fleetPickRequest(o RunOpts, sz mode.Size, rp repo) pickRequest {
+	req := pickRequest{
+		Size:          sz,
+		ExplicitSize:  o.Size != "",
+		New:           o.New,
+		Fresh:         o.Fresh,
+		Box:           o.Box,
+		Repo:          rp.Name,
+		RepoOriginKey: rp.OriginKey,
+		Queue:         o.Queue,
+		Wake:          o.Wake,
+		User:          o.User,
+	}
+	if len(pinnedHosts(o.Host)) != 1 { // a run pinned to one host goes nowhere else, so the runner's own refusal says it best
+		req.Timeout = o.Timeout
+	}
+	return req
 }
 
 func fleetQueueRun(o RunOpts, prepared fleetRun, box string, sz mode.Size, host *fleetHost, cand fleetCandidate, why string) queueRun {
@@ -317,14 +339,17 @@ func (a *App) followQueuedResult(ctx context.Context, r JobResult) (JobResult, e
 	}
 	target := a.jobHostApp(*r.fleetHost)
 	res, err := target.followQueuedJob(ctx, id, true)
-	res.Host = r.Host
-	res.fleetHost = r.fleetHost
+	if res.Job == r.Job { // else it moved to another host
+		res.Host = r.Host
+		res.fleetHost = r.fleetHost
+	}
 	return res, err
 }
 
 // cancelQueuedResult removes a queued job from the destination host's queue,
 // sending the bare job ID to boxd when fleet-dispatched.
 func (a *App) cancelQueuedResult(ctx context.Context, r JobResult) error {
+	a.dropPlan(r.Job)
 	if r.fleetHost == nil {
 		return a.cancelQueued(ctx, r.Job)
 	}
