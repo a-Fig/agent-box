@@ -618,6 +618,7 @@ func (a *App) CancelAny(ctx context.Context, job string) (removed, cancelled boo
 		}
 		if res.Cancelled {
 			lookup.app.markNotified(lookup.id.ID, "cancel")
+			lookup.cloud.reportJobEnd(ctx, lookup.id, cloudJob{State: "cancelled"})
 		}
 		return false, res.Cancelled, res.Exit, nil
 	}

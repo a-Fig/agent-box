@@ -1311,6 +1311,9 @@ func TestCloudCancelAndPull(t *testing.T) {
 	hosts := []fleetHost{fnHost}
 	a, _, _, dir := cloudDispatchTestApp(t, newFakeFleet(t), hosts, srv.doHTTP)
 
+	posts := &usagePosts{}
+	a.Post, a.dashboardURL = posts.post, "https://pc.example.com"
+
 	// Start a slow job and cancel it via CancelAny.
 	r, err := a.Run(context.Background(), RunOpts{
 		Dir:    dir,
@@ -1324,6 +1327,10 @@ func TestCloudCancelAndPull(t *testing.T) {
 	removed, cancelled, code, err := a.CancelAny(context.Background(), r.Job)
 	if err != nil || removed || !cancelled || code != 137 {
 		t.Fatalf("CancelAny = removed:%v cancelled:%v code:%d err:%v", removed, cancelled, code, err)
+	}
+	js := posts.jobs()
+	if len(js) != 2 || js[1].Key != js[0].Key || js[1].Result() != dash.ResultCancelled {
+		t.Fatalf("job reports = %+v, want its start and a cancelled end", js)
 	}
 
 	// Function-mode pull refuses cleanly without hitting Incus or runner.
@@ -1399,6 +1406,8 @@ func TestCloudMCPBoxRunLongJobSpawnsWatcherAndDeliversCostNotice(t *testing.T) {
 		return ""
 	}
 	a.Push = pusher
+	posts := &usagePosts{}
+	a.Post, a.dashboardURL = posts.post, "https://pc.example.com"
 	var spawned []string
 	a.Spawn = func(_, job string) error {
 		spawned = append(spawned, job)
@@ -1456,6 +1465,11 @@ func TestCloudMCPBoxRunLongJobSpawnsWatcherAndDeliversCostNotice(t *testing.T) {
 	}
 	if pusher.count() != 1 {
 		t.Fatalf("pusher sent %d messages, want 1", pusher.count())
+	}
+	// The watcher saw the end, so it is the one to tell boxd (#753).
+	if js := posts.jobs(); len(js) != 2 || js[0].State != dash.JobRunning || js[1].Key != js[0].Key ||
+		js[1].State != dash.JobDone || js[1].Exit == nil || *js[1].Exit != 0 {
+		t.Fatalf("job reports = %+v, want its start and its end", js)
 	}
 	notice := pusher.sent[0].msg
 	if !strings.Contains(notice, "box: job "+jobID+" on cloud ended, exit 0") ||
@@ -2018,6 +2032,16 @@ func (u *usagePosts) got() []dash.CloudUsageBody {
 	return slices.Clone(u.bodies)
 }
 
+func (u *usagePosts) jobs() []dash.Job {
+	var js []dash.Job
+	for _, b := range u.got() {
+		if b.Job != nil {
+			js = append(js, *b.Job)
+		}
+	}
+	return js
+}
+
 func TestCloudUsageReportedToBoxdBestEffort(t *testing.T) {
 	srv := newFakeRunnerV1(t)
 	tok := srv.writeTokenFile(t, t.TempDir(), "modal.json")
@@ -2033,10 +2057,21 @@ func TestCloudUsageReportedToBoxdBestEffort(t *testing.T) {
 		t.Fatalf("Run = %+v, err=%v", r, err)
 	}
 	got := posts.got()
-	if len(got) != 2 {
-		t.Fatalf("usage posts = %d, want 2 (probe, job end)", len(got))
+	if len(got) != 4 {
+		t.Fatalf("posts = %d, want 4 (probe, job start, job end, usage after it)", len(got))
 	}
-	for _, b := range got {
+	start, end := got[1].Job, got[2].Job
+	if start == nil || end == nil || got[1].Validate() != nil || got[2].Validate() != nil {
+		t.Fatalf("job posts = %+v, %+v", got[1], got[2])
+	}
+	if start.State != dash.JobRunning || start.Machine != "cloud/cloud" || start.Command != "go test" ||
+		start.Reason != "Usage reports after a probe and a job end." || start.Size == "" || start.Agent.Session == "" {
+		t.Fatalf("start = %+v", start)
+	}
+	if end.Key != start.Key || end.State != dash.JobDone || end.Exit == nil || *end.Exit != 0 || end.Machine != start.Machine {
+		t.Fatalf("end = %+v, want %s done with exit 0", end, start.Key)
+	}
+	for _, b := range []dash.CloudUsageBody{got[0], got[3]} {
 		h := b.Host
 		if h == nil || h.Name != "cloud" || h.Kind != "modal" || h.Mode != "sandbox" || h.MaxConcurrent != 4 ||
 			h.Budget == nil || h.Budget.CapUSD != 25 || h.Budget.CreditUSD != 30 || h.Budget.WarnAt != 0.75 || b.Validate() != nil {
@@ -2048,7 +2083,7 @@ func TestCloudUsageReportedToBoxdBestEffort(t *testing.T) {
 			t.Fatalf("usage post deadline %v, want within %v", d, cloudUsageTimeout)
 		}
 	}
-	if len(posts.deadlines) != 2 {
+	if len(posts.deadlines) != 4 {
 		t.Fatalf("usage posts without a deadline: %v", posts.deadlines)
 	}
 

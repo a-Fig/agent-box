@@ -498,6 +498,7 @@ func (c *cloudHost) start(ctx context.Context, o RunOpts, sz mode.Size, prepared
 		if c.app != nil {
 			c.app.notify(jobNotice{Event: "starting_job", Box: pubID.Box, Job: pubID.ID, Host: c.host.Name})
 		}
+		c.reportJobStart(ctx, pubID, prepared.info, size, sz.GPU, prepared.snap.source)
 		r, err := c.follow(ctx, pubID, o.Wait, prepared.snap.source)
 		return r, nil, err
 	}
@@ -696,6 +697,7 @@ func (c *cloudHost) follow(ctx context.Context, pubID jobID, wait time.Duration,
 					Cost:       r.Cost,
 					Locator:    &jobLocator{Name: c.host.Name, Kind: c.host.Kind, Endpoint: c.host.Endpoint, Mode: c.host.Mode},
 				})
+				c.reportJobEnd(ctx, pubID, j)
 				c.reportUsage(ctx)
 			}
 			return r, nil
@@ -709,6 +711,7 @@ func (c *cloudHost) follow(ctx context.Context, pubID jobID, wait time.Duration,
 			}
 			r.Cost = c.makeCost(j)
 			r.State, r.Code = statePaused, exitPaused
+			c.reportJobEnd(ctx, pubID, j)
 			return r, fmt.Errorf("%s lost job %s: it ended without an exit code, so run it again if you need its result", c.host.Name, pubID.ID)
 		}
 

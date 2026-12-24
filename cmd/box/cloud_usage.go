@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/a-Fig/agent-box/internal/dash"
@@ -24,6 +26,19 @@ func (a *App) reportCloudUsage(ctx context.Context, host fleetHost, p cloudProbe
 }
 
 func (a *App) postCloudUsage(ctx context.Context, host fleetHost, p cloudProbeResponse) {
+	mode := host.Mode
+	if mode == "" {
+		mode = cloudModeFunction
+	}
+	body := dash.CloudUsageBody{Host: &dash.CloudHost{Name: host.Name, Kind: host.Kind, Mode: mode, Paused: p.Paused, Running: p.Running, MaxConcurrent: p.MaxConcurrent}}
+	if b := p.Budget; b != nil {
+		body.Host.Budget = &dash.CloudBudget{Month: b.Month, SpentUSD: b.SpentUSD, RunningUSD: b.RunningUSD, CapUSD: b.CapUSD, CreditUSD: b.CreditUSD, WarnAt: b.WarnAt}
+	}
+	a.postCloud(ctx, body)
+}
+
+// postCloud posts to the default host's boxd, dropping errors.
+func (a *App) postCloud(ctx context.Context, b dash.CloudUsageBody) {
 	if a.home != nil {
 		a = a.home
 	}
@@ -34,19 +49,63 @@ func (a *App) postCloudUsage(ctx context.Context, host fleetHost, p cloudProbeRe
 	if address == "" {
 		return
 	}
-	mode := host.Mode
-	if mode == "" {
-		mode = cloudModeFunction
+	if body, err := json.Marshal(b); err == nil {
+		_ = a.Post(ctx, address, body)
 	}
-	h := dash.CloudHost{Name: host.Name, Kind: host.Kind, Mode: mode, Paused: p.Paused, Running: p.Running, MaxConcurrent: p.MaxConcurrent}
-	if b := p.Budget; b != nil {
-		h.Budget = &dash.CloudBudget{Month: b.Month, SpentUSD: b.SpentUSD, RunningUSD: b.RunningUSD, CapUSD: b.CapUSD, CreditUSD: b.CreditUSD, WarnAt: b.WarnAt}
-	}
-	body, err := json.Marshal(dash.CloudUsageBody{Host: &h})
-	if err != nil {
+}
+
+// reportJob tells the default host's boxd of a job on this cloud host, so the dashboard lists it
+// (#753): a best effort within cloudUsageTimeout, as the usage is.
+func (c *cloudHost) reportJob(ctx context.Context, id jobID, j dash.Job) {
+	if c.app == nil {
 		return
 	}
-	_ = a.Post(ctx, address, body)
+	_, ref, _ := strings.Cut(id.Bare, ".")
+	j.ID, j.Box, j.Machine, j.StartedAt = ref, id.Box, dash.CloudMachine+c.host.Name, jobStart(id.Bare)
+	j.Key = dash.JobKey(j.Box, j.ID, j.StartedAt)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cloudUsageTimeout)
+	defer cancel()
+	c.app.postCloud(ctx, dash.CloudUsageBody{Job: &j})
+}
+
+// reportJobStart reports a job the runner took, with what the run recorded of itself.
+func (c *cloudHost) reportJobStart(ctx context.Context, id jobID, m jobMeta, size string, gpu bool, source *dash.SourceRevision) {
+	m.setSource(source)
+	c.reportJob(ctx, id, dash.Job{State: dash.JobRunning, Reason: m.Reason, Command: m.Command, Repo: m.Repo, Branch: m.Branch,
+		Commit: m.Commit, Source: m.Source, Size: size, GPU: gpu,
+		Agent: dash.Agent{Client: m.Agent.Client, Session: m.Agent.Display, Host: m.Agent.Host, Worktree: m.Agent.Worktree}})
+}
+
+// reportJobEnd reports a job's end as the runner has it: done, cancelled or lost. The run itself,
+// its watcher and a cancel call it; a job none of those sees end shows as lost. boxd has the rest
+// from the start's report, unless it restarted since: then the watch record gives what it can.
+func (c *cloudHost) reportJobEnd(ctx context.Context, id jobID, j cloudJob) {
+	if c.app == nil {
+		return
+	}
+	ended := c.app.Now().UTC()
+	if j.EndedAt != nil && !j.EndedAt.IsZero() {
+		ended = *j.EndedAt
+	}
+	code := 0
+	if j.Exit != nil {
+		code = *j.Exit
+	}
+	d := dash.Job{State: dash.JobDone, Exit: &code, EndedAt: &ended, Tail: j.Tail}
+	switch j.State {
+	case "cancelled":
+		code = exitDetached // the runner says 137, which the page would show as a failure
+	case "lost":
+		d.State, d.Exit = dash.JobLost, nil
+	}
+	if rec, err := c.app.readWatchRecord(id.ID); err == nil {
+		d.Reason, d.Command, d.GPU, d.Source = rec.Reason, rec.Command, rec.GPU, rec.Source
+		d.Agent.Worktree = rec.Worktree
+		if rec.Worktree != "" {
+			d.Agent.Session = filepath.Base(rec.Worktree)
+		}
+	}
+	c.reportJob(ctx, id, d)
 }
 
 // reportUsage probes the runner again once a job ends, so the page's spend and running count
