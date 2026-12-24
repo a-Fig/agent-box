@@ -41,8 +41,8 @@ const setupUsage = `usage:
                                             problem, or check it again. On a tailnet it finds your
                                             hosts and asks one; you approve on its dashboard.
                                             --connect names the host to ask, or one you reach with
-                                            ssh, or takes the line its setup printed; --yes answers yes to every step, for use
-                                            without a terminal
+                                            ssh, or takes the line its setup printed; --yes answers
+                                            yes to every step, for use without a terminal
   box setup run [--disk <GB>] [--yes]       make this computer run jobs for coding agents (Ubuntu or
                                             Debian, with sudo), or connect one more computer to it. On
                                             a tailnet it adds the dashboard and the queue too
