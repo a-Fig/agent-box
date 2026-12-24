@@ -319,8 +319,12 @@ def _execute_in_workspace(job_id: str, rec: dict[str, Any], meter: core.JobMeter
                 pass
             if euid == 0:
                 # And what left the group, such as a daemon: it would be billed until the container
-                # goes, and run beside the next job in it. -1 is every process of agent's.
-                subprocess.run(["bash", "-c", "kill -KILL -1"], **popen_kwargs)
+                # goes, and run beside the next job in it. -1 is every process of agent's, which can
+                # read this one's environment too, so it gets none of the runner's.
+                try:
+                    subprocess.run(["/bin/bash", "-c", "kill -KILL -1"], env={}, timeout=10, **popen_kwargs)
+                except (OSError, subprocess.SubprocessError) as exc:
+                    print(f"[box] warning: couldn't stop what {job_id} left running: {exc}", file=sys.stderr)
             try:
                 proc.wait(timeout=10)
             except subprocess.TimeoutExpired:
