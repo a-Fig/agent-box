@@ -70,9 +70,9 @@ irm https://raw.githubusercontent.com/a-Fig/agent-box/main/install.ps1 | iex
 The installer goes on into `box setup`, which lets the machine's coding agents use your host. It
 installs the `incus` command-line client (not Incus itself) if it's missing, takes the line the
 host's setup printed, gives Claude Code, Codex, and Antigravity box's tools, and runs one tiny job to
-check it all. Run `box setup` again to go on after a problem, or to turn it off. If the
-installer only names the next steps, its release is from before `box setup`: follow the steps it
-prints.
+check it all. After a problem, `box setup send` goes on from there; `box setup` shows what's on and
+turns it off. If the installer only names the next steps, its release is from before `box setup`:
+follow the steps it prints.
 
 You can also hand your agent [docs/agents/join.md](docs/agents/join.md) (which asks before
 installing and includes Cursor). From then on, agents offload heavy runs themselves.
@@ -123,6 +123,7 @@ offload runs.
 | `box cancel <id>` | Stops a running job or removes a queued job. |
 | `box pull <id> <path> <dir>` | Copies files out of a job's checkout. |
 | `box cloud pause\|resume\|stop` | Pauses or resumes a cloud runner, or pauses and stops all its running jobs. |
+| `box setup`, `box setup send` | Shows whether this machine's agents can use your hosts and turns that on or off; `send` turns it on, or checks and repairs it. |
 | `box setup modal`, `box setup cloudflare` | Deploys the Modal cloud runner ($25/mo default cap) or the free Cloudflare fleet manager after showing costs (`--dry-run` previews). Run `setup modal` again to update the runner's code; it keeps your cap. `setup cloudflare --redeploy` updates the manager's code and keeps its tokens. |
 | `box setup manager --url <tailnet URL>` | Uses a host's `boxd` as the fleet manager instead of Cloudflare ([docs/cloud.md](docs/cloud.md#a-host-as-the-fleet-manager)). Run `box setup carry` afterward to migrate state ([moving the manager](docs/cloud.md#moving-the-manager)). |
 | `box hosts set <name>`, `box hosts remove <name>` | Updates a host's priority, role (`overflow`/`always-on`), waker URL, on/off switch, or cloud limits; removes a host from `hosts.json`. Also editable in `box app`'s Connections page. |

@@ -367,7 +367,14 @@ func TestGuideProof(t *testing.T) {
 	if err := g.run(context.Background(), false); err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
-	mustContain(t, out.String(), "It couldn't start now", "Set up, but the check didn't run a job", "[x] My coding agents", "Claude Code can use pc.")
+	mustContain(t, out.String(), "It couldn't start now", "Check again later with: box setup send",
+		"Set up, but the check didn't run a job", "[x] My coding agents", "Claude Code can use pc.")
+	out.Reset()
+	w.mode = "shared"
+	if err := g.run(context.Background(), true); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	mustContain(t, out.String(), "It worked")
 
 	// A job that fails is a failure.
 	g, w, _ = newGuide(t, "y\ny\n")
@@ -375,6 +382,29 @@ func TestGuideProof(t *testing.T) {
 	if err := g.run(context.Background(), false); err == nil || !strings.Contains(err.Error(), "the check job failed") {
 		t.Errorf("error %v", err)
 	}
+}
+
+// box can take its server out of Claude Code only through claude, so without that on PATH it is not off.
+func TestGuideTurnsOffOnlyWhatItCan(t *testing.T) {
+	g, w, out := newGuide(t, "y\n")
+	w.remotes["pc"], w.path["claude"] = testAddr, false
+	write(t, filepath.Join(w.home, ".claude.json"), `{"mcpServers":{"box":{"command":"box"}}}`)
+	if err := g.run(context.Background(), false); err == nil || !strings.Contains(err.Error(), "Claude Code still has box's tools") {
+		t.Errorf("error %v", err)
+	}
+	mustContain(t, out.String(), "Turn it off?", "isn't on PATH")
+	if strings.Contains(out.String(), "Off: this computer") {
+		t.Errorf("it says off:\n%s", out)
+	}
+}
+
+// A second Claude Code folder without the tools isn't hidden behind the first.
+func TestGuideNamesTheFolderWithoutTools(t *testing.T) {
+	g, _, out := newGuide(t, "")
+	g.show(machineState{hosts: []string{"pc"}, agents: []agentState{
+		{Name: "Claude Code", Where: "/a", MCP: true}, {Name: "Claude Code", Where: "/b"}, {Name: "Codex", Where: "/c", Note: "codex isn't on PATH here"},
+	}})
+	mustContain(t, out.String(), "Claude Code can use pc.", "Claude Code in /b doesn't have box's tools yet. To add them: box setup send")
 }
 
 func TestGuideWithoutAgents(t *testing.T) {
