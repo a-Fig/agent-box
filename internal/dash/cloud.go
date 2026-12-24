@@ -3,6 +3,7 @@ package dash
 import (
 	"errors"
 	"math"
+	"strings"
 	"time"
 	"unicode/utf8"
 )
@@ -11,6 +12,9 @@ import (
 // from box: after it probes a cloud host or follows a cloud job to its end, box posts what the
 // runner said to the default host's boxd (POST /api/cloud/usage), as a best effort. boxd keeps the
 // last report of each host in memory and shows it on the host's page, with how long ago it came.
+//
+// box posts each cloud job the same way, when it starts and when box reads its end, so the page can
+// list it with the PC's own jobs (#753). boxd keeps the newest MaxCloudJobs, also in memory.
 //
 // The page's pause switch (POST /api/cloud/pause) is boxd's, not the runner's: without a fleet
 // controller, box reads State.CloudPaused when it probes the fleet and launches nothing on a cloud
@@ -54,12 +58,22 @@ type ControllerUsage struct {
 	Limit    int    `json:"limit"`
 }
 
-// CloudUsageBody is POST /api/cloud/usage: one cloud host's report, the controller's usage, or
-// both. boxd sets the host's ReportedAt and ReportedBy itself.
+// CloudUsageBody is POST /api/cloud/usage: one cloud host's report, the controller's usage, one
+// cloud job, or several of them. boxd sets the host's ReportedAt and ReportedBy itself.
 type CloudUsageBody struct {
 	Host       *CloudHost       `json:"host,omitempty"`
 	Controller *ControllerUsage `json:"controller,omitempty"`
+	// Job is a job that started (running) or ended (done or lost) on a cloud host. Its Machine is
+	// CloudMachine and the host's name.
+	Job *Job `json:"job,omitempty"`
 }
+
+// CloudMachine starts the Machine of a job that ran on a cloud host, before the host's name. No
+// Machine in State.Machines has it.
+const CloudMachine = "cloud/"
+
+// MaxCloudJobs is how many cloud jobs boxd keeps.
+const MaxCloudJobs = FinishedInState
 
 // Priorities is the fleet's tier list as the controller answers it (controller.Priorities).
 type Priorities struct {
@@ -98,8 +112,21 @@ const MaxCloudHosts = 32
 
 // Validate checks a usage report before boxd keeps it.
 func (b CloudUsageBody) Validate() error {
-	if b.Host == nil && b.Controller == nil {
-		return errors.New("the body is {host} or {controller}, or both")
+	if b.Host == nil && b.Controller == nil && b.Job == nil {
+		return errors.New("the body has a host, a controller or a job")
+	}
+	if j := b.Job; j != nil {
+		name, cloud := strings.CutPrefix(j.Machine, CloudMachine)
+		switch {
+		case !cloud || name == "" || utf8.RuneCountInString(name) > 64:
+			return errors.New("job.machine is " + CloudMachine + " and the host's name")
+		case j.Box == "" || j.ID == "" || j.StartedAt.IsZero() || j.Key != JobKey(j.Box, j.ID, j.StartedAt):
+			return errors.New("job.key is its box, id and startedAt")
+		case j.State != JobRunning && j.State != JobDone && j.State != JobLost:
+			return errors.New("job.state is running, done or lost")
+		case (j.State == JobRunning) != (j.EndedAt == nil):
+			return errors.New("job.endedAt is set once it ended")
+		}
 	}
 	if h := b.Host; h != nil {
 		switch {

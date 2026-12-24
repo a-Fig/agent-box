@@ -7,6 +7,8 @@ import { S, api, post, changed, toast, jobsOf, boxOf, machineOf, setMachine, tra
 import { fleetLine } from "./use.js";
 import { hint, hideTip } from "./tip.js";
 import { jobUse } from "./usage.js";
+import { hostKind, hostLink } from "./host.js";
+import { cloudLink } from "./cloud.js";
 
 export { overview, boxes, jobs, jobsHref, modeDot, jobDetail, confirmDialog, checkDialog, empty, section, modeLabel, jobBox, fold, machineCard, banners, runningRow, boxRow, queued, queueSection, control, tailsOpen, setTails, MODE_HINTS, RESULT_HINTS };
 
@@ -33,7 +35,7 @@ const RESULT_HINTS = {
   pass: "The command exited 0.",
   fail: "The command exited with a code other than 0 or 130: usually tests failed or a build broke.",
   cancelled: "Exit 130: the job was cancelled, from this page or by its agent, or the command was interrupted.",
-  lost: "No exit code was read: its box was deleted, stopped or went away while it ran, or, still queued, it was dropped without starting.",
+  lost: "No exit code was read: its box was deleted, stopped or went away while it ran, nothing reported its end from a cloud host, or, still queued, it was dropped without starting.",
 };
 
 // What an exit code means here. 124 is box's when --timeout fired (cmd/box exitTimeout), but a
@@ -71,7 +73,7 @@ function jobBadge(j, term = false) {
   const tip = (text, props) => hint(text, props, term || "inner");
   switch (j.state) {
     case "running":
-      return h("span", tip("The command is running on its box now.", { class: "badge badge-info" }), h("span", { class: "dot dot-on" }), "running");
+      return h("span", tip("The command is running now.", { class: "badge badge-info" }), h("span", { class: "dot dot-on" }), "running");
     case "paused":
       return h("span", tip("Its box is paused because the PC is in My PC. It carries on if the mode goes back to Shared or Full within 15 minutes (longer once its memory is moved to swap); after that it is lost. It can't be cancelled while its box is paused.", { class: "badge badge-warn" }), "paused");
     case "lost":
@@ -121,8 +123,46 @@ function ranOn(j, b) {
   return Date.parse(j.startedAt) >= Date.parse(b.createdAt) - BOX_JOB_SKEW_MS;
 }
 
+// A job's box and size. A cloud job has no box: it has a container of its own.
+function boxName(j) {
+  return [isCloud(j.machine) ? "" : j.box, j.size ? sizeLabel(j.size, j.gpu) : ""].filter(Boolean).join(" · ");
+}
+
 function sizeLabel(size, gpu, sep = " ") {
   return size + (gpu && size !== "gpu" ? sep + "GPU" : "");
+}
+
+// Where a box or job runs, from its machine: a PC's ID, or "cloud/" and a cloud host's name
+// (dash.CloudMachine). A name nobody reported since boxd started is still shown. A PC on a boxd from
+// before #753 leaves a queued job's machine empty, which can only mean itself.
+const CLOUD_MACHINE = "cloud/";
+function isCloud(id) {
+  return !!id?.startsWith(CLOUD_MACHINE);
+}
+function hostOf(id) {
+  if (isCloud(id)) {
+    const name = id.slice(CLOUD_MACHINE.length);
+    const c = S.cloudHosts.get(name) || { name, kind: "cloud" };
+    return { name, icon: hostKind(c).icon, href: cloudLink(c) };
+  }
+  const m = machineOf(id) || (!id && S.machines.size === 1 ? [...S.machines.values()][0] : null);
+  return m ? { name: m.name || m.id, icon: hostKind(m).icon, href: hostLink(m) } : { name: id || "unknown host", icon: "monitor", href: null };
+}
+function hostEl(id, tip, key) {
+  const o = hostOf(id);
+  return h("span", hint(tip, { class: "meta-host" }, key), icon(o.icon), o.name);
+}
+function hostLinkEl(id) {
+  const o = hostOf(id);
+  return o.href ? h("a", { href: o.href }, o.name) : o.name;
+}
+// The hosts to filter Jobs by, as [machine, name].
+function hostChoices() {
+  return [...S.machines.keys(), ...[...S.cloudHosts.keys()].map((n) => CLOUD_MACHINE + n)].map((id) => [id, hostOf(id).name]);
+}
+function jobHost(j) {
+  const tip = j.state === "queued" ? "The host whose queue it waits in." : (j.endedAt ? "The host it ran on" : "The host it runs on") + (isCloud(j.machine) ? ", in the cloud." : ".");
+  return hostEl(j.machine, tip, "job-" + j.key + "-host");
 }
 
 function jobMeta(j) {
@@ -131,7 +171,8 @@ function jobMeta(j) {
     { class: "meta" },
     h("span", null, icon("user"), j.agent?.session || "unknown agent", j.agent?.client ? h("span", { class: "muted" }, "· " + j.agent.client) : null),
     h("span", null, icon("branch"), shortRepo(j.repo), j.branch ? "@" + j.branch : ""),
-    h("span", null, icon("box"), j.box, " · ", sizeLabel(j.size, j.gpu)),
+    jobHost(j),
+    boxName(j) && h("span", null, icon("box"), boxName(j)),
     h("span", { title: stamp(j.startedAt) }, icon("clock"), j.state === "running" || j.state === "paused" ? elapsed(j) : [timeEl("ago", j.endedAt || j.startedAt), " · took " + elapsed(j)]),
   );
 }
@@ -610,7 +651,8 @@ function queueRow(j) {
           { class: "meta" },
           h("span", null, icon("user"), j.agent?.session || "unknown agent", j.agent?.client ? h("span", { class: "muted" }, "· " + j.agent.client) : null),
           h("span", null, icon("branch"), shortRepo(j.repo), j.branch ? "@" + j.branch : ""),
-          h("span", null, icon("box"), j.box + " · " + sizeLabel(j.size, j.gpu)),
+          jobHost(j),
+          h("span", null, icon("box"), boxName(j)),
           h("span", hint("Queued " + stamp(j.queuedAt) + ". It waits because " + why + ", and starts by itself once that clears.", {}, "q-" + j.key + "-wait"), icon("hourglass"), untitled(timeEl("elapsed", j.queuedAt, "waiting ")), h("span", { class: "muted" }, " · " + why)),
         ),
       ),
@@ -862,6 +904,7 @@ function boxRow(b, full) {
       h(
         "div",
         { class: "meta" },
+        hostEl(b.machine, "The host this box is on.", "box-" + b.name + "-host"),
         h("span", null, icon("branch"), shortRepo(b.repo)),
         h("span", hint("Memory the box uses now, of the most its size allows.", { class: "num" }, "box-" + b.name + "-mem"), "mem " + bytes(b.memUsed) + " / " + bytes(b.memLimit)),
         h("span", hint(b.state === "running" ? "How busy the box's CPUs are: 100% is all " + plural(b.cpus, "CPU") + " it may use, its size's." : "The CPUs the box may use, its size's.", { class: "num" }, "box-" + b.name + "-cpu"), b.state === "running" ? "CPU " + Math.round(b.cpuPct) + "% of " + plural(b.cpus, "CPU") : plural(b.cpus, "CPU")),
@@ -1144,7 +1187,7 @@ function matches(j) {
   if (F.repo && shortRepo(j.repo) !== F.repo) return false;
   if (F.agent && j.agent?.session !== F.agent) return false;
   if (F.kind && j.kind !== F.kind) return false;
-  if (F.machine && j.machine !== F.machine) return false;
+  if (F.machine && j.machine !== F.machine && !(j.machine === "" && S.machines.size === 1 && S.machines.has(F.machine))) return false;
   if (F.result && result(j) !== F.result) return false;
   const t = Date.parse(j.startedAt);
   if ((F.since && !(t >= Date.parse(F.since))) || (F.until && !(t < Date.parse(F.until)))) return false;
@@ -1183,9 +1226,10 @@ function allJobs() {
 }
 
 // A filter's select is built once and only its options change, so one held open survives the
-// stream's events.
+// stream's events. A value is its own label, or a pair of the two.
 const selects = {};
 function options(label, key, values) {
+  values = values.map((v) => [].concat(v, v).slice(0, 2));
   let f = selects[key];
   if (!f) {
     const sel = h("select", { "aria-label": label });
@@ -1195,11 +1239,11 @@ function options(label, key, values) {
     });
     f = selects[key] = { el: h("label", { class: "field" }, sel), sel, seen: null };
   }
-  if (F[key] && !values.includes(F[key])) values = [...values, F[key]];
+  if (F[key] && !values.some(([v]) => v === F[key])) values = [...values, [F[key], key === "machine" ? hostOf(F[key]).name : F[key]]];
   const sig = values.join("|");
   if (sig !== f.seen) {
     f.seen = sig;
-    f.sel.replaceChildren(h("option", { value: "" }, label), ...values.map((v) => h("option", { value: v }, v)));
+    f.sel.replaceChildren(h("option", { value: "" }, label), ...values.map(([v, text]) => h("option", { value: v }, text)));
   }
   f.sel.value = F[key];
   return f.el;
@@ -1227,13 +1271,14 @@ const jobs = {
   },
   update() {
     const known = allJobs();
+    const hosts = hostChoices();
     const uniq = (f) => [...new Set(known.map(f).filter(Boolean))].sort();
     const fs = [
       this.search,
       options("Repo", "repo", uniq((j) => (j.repo ? shortRepo(j.repo) : ""))),
       options("Agent", "agent", uniq((j) => j.agent?.session)),
       options("Kind", "kind", KINDS),
-      S.machines.size > 1 ? options("Machine", "machine", [...S.machines.keys()]) : null,
+      hosts.length > 1 || F.machine ? options("Host", "machine", hosts) : null,
       options("Result", "result", RESULTS),
       spanChip(),
     ].filter(Boolean);
@@ -1249,9 +1294,10 @@ const jobs = {
     if (live.length) kids.push(section("Running", String(live.length), h("div", { class: "group" }, live.map(finishedRow))));
     if (waiting.length) kids.push(queueSection(waiting));
     // Most events are a box's, and leave the finished jobs, nearly all of this page, as they were.
-    // A finished row shows only its job, which the stream replaces rather than changes, and times
-    // that tick by themselves: so the section stays while its jobs are the same objects (#667).
-    const shows = [filtered, list.more, list.loading, ...done];
+    // A finished row shows only its job, which the stream replaces rather than changes, its host's
+    // name and times that tick by themselves: so the section stays while its jobs are the same
+    // objects and the hosts keep their names (#667).
+    const shows = [filtered, list.more, list.loading, hosts.join("|"), ...done];
     if (!done.length) this.finished = null;
     else if (this.finished?.shows.length !== shows.length || shows.some((v, i) => v !== this.finished.shows[i])) {
       const moreBtn = list.more ? h("button", { class: "btn btn-sm btn-outline", disabled: list.loading, onclick: () => fetchJobs(true) }, list.loading ? "Loading…" : "Show older") : null;
@@ -1416,7 +1462,8 @@ function waitingPage(j) {
         kv("Agent", (now.agent?.session || "unknown") + (now.agent?.client ? " · " + now.agent.client : "")),
         kv("Repo", now.repo),
         kv("Branch", now.branch),
-        kv("Box", now.box + " · " + sizeLabel(now.size, now.gpu)),
+        kv("Host", hostLinkEl(now.machine)),
+        kv("Box", boxName(now)),
       ),
       h("div", { class: "row-control queue-actions" }, now.position > 1 ? control("front-" + now.key, { host: now.machine, class: "btn btn-sm btn-outline", onclick: () => frontJob(now) }, icon("front"), "Move to front") : null, control("dequeue-" + now.key, { host: now.machine, class: "btn btn-sm btn-danger-ghost", onclick: () => dequeueJob(now) }, "Cancel")),
     ),
@@ -1566,6 +1613,7 @@ const jobDetail = {
       return;
     }
     if (!this.body.isConnected) el.replaceChildren(this.body);
+    const cloud = isCloud(j.machine);
     if (tailer.key !== j.key) {
       stopTail();
       tailer.key = j.key;
@@ -1573,7 +1621,8 @@ const jobDetail = {
       tailer.cut = false;
       // On Cloudflare there are no logs (docs/dashboard-cloud.md): the tail the host last reported is
       // all the page has.
-      tailer.gone = S.cloud;
+      // Nor has boxd a cloud host's: only the tail box reported when the job ended.
+      tailer.gone = S.cloud || cloud;
       tailer.status = "";
       // The first page clears the tail.
       tailer.pre.textContent = tailer.gone || !jobBox(j) ? j.tail || "" : "";
@@ -1581,9 +1630,10 @@ const jobDetail = {
     }
     if (tailer.gone && tailer.pre.textContent !== (j.tail || "")) tailer.pre.textContent = j.tail || "";
     const live = j.state === "running" || j.state === "paused";
+    // boxd can't stop a cloud host's job: that takes the runner's token, which stays on the laptop.
     // A paused job's box is frozen, so boxd refuses the kill (409): the button shows only while
     // it runs, and the paused badge says why it's gone.
-    const cancel = j.state === "running" ? control("cancel-" + j.key, hint("Kills the command, after you confirm. The job ends with exit 130, and its agent hears it was cancelled.", { host: j.machine, class: "btn btn-sm btn-danger-ghost", onclick: () => cancelJob(j) }), "Cancel job") : null;
+    const cancel = j.state === "running" && !cloud ? control("cancel-" + j.key, hint("Kills the command, after you confirm. The job ends with exit 130, and its agent hears it was cancelled.", { host: j.machine, class: "btn btn-sm btn-danger-ghost", onclick: () => cancelJob(j) }), "Cancel job") : null;
     const kv = (k, v, tip) => h("dl", { class: "kv" }, h("dt", tip ? hint(tip, {}, "kv-" + k) : null, k), h("dd", null, v || "—"));
     this.head.replaceChildren(h("div", { class: "group" }, h("div", { class: "row row-grid" }, h("div", null, reasonEl(j, "headline"), h("code", { class: "cmd" }, j.command), jobMeta(j)), h("div", { class: "row-control" }, jobBadge(j, "job-state"), cancel))));
     this.details.replaceChildren(
@@ -1598,17 +1648,24 @@ const jobDetail = {
           kv("Branch", j.branch),
           kv("Commit", (j.commit || "").slice(0, 10)),
           kv("Kind", j.kind, "What sort of run it is, read from the command: go-test, js-test, build and so on, or other."),
-          kv("Box", j.box + " · " + sizeLabel(j.size, j.gpu)),
+          kv(live ? "Runs on" : "Ran on", hostLinkEl(j.machine)),
+          kv(cloud ? "Size" : "Box", boxName(j)),
           kv("Started", stamp(j.startedAt)),
           kv(live ? "Running for" : "Took", elapsed(j)),
           kv("Exit", j.exit == null ? (j.state === "lost" ? "never read" : "—") : String(j.exit), j.exit == null ? (j.state === "lost" ? RESULT_HINTS.lost : null) : exitHint(j.exit)),
           jobUse(j.usage).map((r) => kv(...r)),
-          kv("Host", j.agent?.host),
+          kv("Agent's machine", j.agent?.host, "Where the agent that asked for this run works, and its worktree is."),
           kv("Worktree", j.agent?.worktree),
         ),
       ),
     );
-    const note = S.cloud
+    const note = cloud
+      ? live
+        ? "The log is on the cloud host while the job runs. Its end shows here once the job is done."
+        : j.tail
+          ? "The end of the log, its last 2 KiB."
+          : "No log was reported."
+      : S.cloud
       ? j.tail
         ? "The whole log is on the PC's dashboard. This is its last 2 KiB, as the host last reported it."
         : "The log is on the PC's dashboard."
@@ -1617,8 +1674,8 @@ const jobDetail = {
         : tailer.status;
     this.logHead.replaceChildren(h("span", null, live && !tailer.gone ? h("span", { class: "dot dot-on" }) : null), h("span", null, note || "Log"));
     this.files.replaceChildren(...[filesSection(j)].filter(Boolean));
-    if (tailer.gone && !S.cloud && j.state === "lost" && !j.tail) tailer.pre.textContent = "No log was kept: the box went before boxd could read it.";
-    tailer.pre.hidden = S.cloud && !j.tail;
+    if (tailer.gone && !S.cloud && !cloud && j.state === "lost" && !j.tail) tailer.pre.textContent = "No log was kept: the box went before boxd could read it.";
+    tailer.pre.hidden = (S.cloud || cloud) && !j.tail;
   },
   leave() {
     stopTail();

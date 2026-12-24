@@ -268,6 +268,7 @@ func TestControllerSingleHostUnreachableFallbackAndStaleIndicator(t *testing.T) 
 			Jobs: []dash.Job{
 				{Key: "b1/j1/t", State: dash.JobRunning},
 				{Key: "b2/j2/t", State: dash.JobDone},
+				{Key: "repo/j3/t", State: dash.JobRunning, Machine: dash.CloudMachine + "modal"}, // not the PC's
 			},
 			Now: now,
 		},
