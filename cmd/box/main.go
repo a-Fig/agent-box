@@ -54,7 +54,8 @@ const usage = `usage:
                                             printed, --yes answers every question
   box setup run [--disk <GB>] [--yes]       make this Linux machine a host, or print the line that connects
                                             one more machine to it
-  box setup files <folder>                  write the scripts that make a machine a host; runs nothing
+  box setup files <folder>                  write the scripts that make a machine a host, over any
+                                            already there; runs nothing
   box setup modal --token-in <file|-> [--cap 25] [--max-concurrent 4] [--max-timeout 1h]
           [--mode function|sandbox] [--keep 5m] [--name modal] [--endpoint URL] [--dry-run]
                                             deploy the Modal cloud runner, set its spend cap, and add it to hosts.json

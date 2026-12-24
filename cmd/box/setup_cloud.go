@@ -44,7 +44,7 @@ const setupUsage = `usage:
   box setup run [--disk <GB>] [--yes]       make this computer run jobs for coding agents (Ubuntu or
                                             Debian, with sudo), or connect one more computer to it
   box setup files <folder>                  write the scripts that make a machine a host, from this
-                                            box's release; it runs nothing
+                                            box's release, over any already there; it runs nothing
   box setup modal --token-in <file|-> [--name modal] [--cap 25] [--max-concurrent 4]
           [--max-timeout 1h] [--mode function|sandbox] [--keep 5m] [--endpoint URL] [--dry-run]
                                             deploy the Modal cloud runner, set its budget, add it to hosts.json;
@@ -129,7 +129,7 @@ func runSetup(ctx context.Context, a *App, args []string, stdin io.Reader) int {
 			if runtime.GOOS == "linux" {
 				fmt.Fprintf(a.Out, "Next: sudo %s --build-base\nThe details: %s\n", filepath.Join(dir, "setup-host.sh"), provisionDocs)
 			} else { // which script and flags depends on whose machine it is
-				fmt.Fprintf(a.Out, "Next, on the Windows machine, the steps for its kind:\n  a gaming PC or a spare machine: %s\n  a laptop you use yourself: %s\n", provisionDocs, overflowDocs)
+				fmt.Fprintf(a.Out, "Next, on the machine that will run jobs, the steps for its kind:\n  a Linux server, a gaming PC or a spare Windows machine: %s\n  a Windows laptop someone also uses: %s\n", provisionDocs, overflowDocs)
 			}
 		}
 	case "carry":

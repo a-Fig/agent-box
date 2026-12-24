@@ -249,7 +249,9 @@ func (g *guide) hostScript(ctx context.Context, flags ...string) (string, error)
 	if err := writeHostFiles(dir); err != nil {
 		return "", err
 	}
-	args := []string{"env"}
+	// Without XDG_CONFIG_HOME, and with -H below: in the owner's home, root would leave an Incus
+	// config there that their own incus can't read.
+	args := []string{"env", "-u", "XDG_CONFIG_HOME"}
 	newClient := slices.Contains(flags, "--new-client")
 	if g.disk > 0 && slices.Contains(flags, "--build-base") {
 		args = append(args, fmt.Sprintf("AGENTS_POOL_SIZE=%dGiB", g.disk))
@@ -265,7 +267,6 @@ func (g *guide) hostScript(ctx context.Context, flags ...string) (string, error)
 		if err != nil || r.Code != 0 {
 			return "", errors.New("this needs root, and sudo didn't allow it here. Run box setup as root instead. Nothing was changed")
 		}
-		// -H: with the owner's home, root would leave files there that their incus can't read.
 		args = append(append(sudo, "-H"), args...)
 	}
 	var log bytes.Buffer

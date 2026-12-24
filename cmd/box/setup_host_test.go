@@ -60,7 +60,7 @@ func TestGuideMakesAHost(t *testing.T) {
 	if err := g.run(context.Background(), ""); err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
-	if len(w.scripts) != 1 || !strings.HasPrefix(w.scripts[0], "sudo -H env AGENTS_POOL_SIZE=100GiB bash ") ||
+	if len(w.scripts) != 1 || !strings.HasPrefix(w.scripts[0], "sudo -H env -u XDG_CONFIG_HOME AGENTS_POOL_SIZE=100GiB bash ") ||
 		!strings.HasSuffix(w.scripts[0], "setup-host.sh --build-base --new-client --remote server-1") {
 		t.Errorf("ran %q", w.scripts)
 	}
@@ -149,7 +149,7 @@ func TestGuideHostWithoutATerminal(t *testing.T) {
 	if err := g.run(context.Background(), "run"); err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
-	if len(w.scripts) != 1 || !strings.HasPrefix(w.scripts[0], "sudo -n -H env AGENTS_POOL_SIZE=80GiB ") {
+	if len(w.scripts) != 1 || !strings.HasPrefix(w.scripts[0], "sudo -n -H env -u XDG_CONFIG_HOME AGENTS_POOL_SIZE=80GiB ") {
 		t.Errorf("ran %q", w.scripts)
 	}
 	g, w, _ = newHost(t, "")
