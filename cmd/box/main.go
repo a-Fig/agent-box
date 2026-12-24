@@ -48,10 +48,11 @@ const usage = `usage:
                                             pause or resume a cloud runner, or pause and cancel all its jobs
   box setup                                 let this machine's coding agents use your other computers, step
                                             by step; run it again to see what's on or turn it off
-  box setup send [--connect '<line>'] [--yes]
+  box setup send [--connect <host>|'<line>'] [--yes]
                                             turn it on without the first question, go on after a problem, or
-                                            check it again; --connect takes the line the host's setup
-                                            printed, --yes answers every question
+                                            check it again; on a tailnet it asks your host, and you approve
+                                            on its dashboard; --connect names that host, or takes the line
+                                            its setup printed; --yes answers every question
   box setup run [--disk <GB>] [--yes]       make this Linux machine a host, or print the line that connects
                                             one more machine to it
   box setup files <folder>                  write the scripts that make a machine a host, over any

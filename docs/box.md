@@ -337,8 +337,19 @@ runs one small throwaway job as proof; what is there already is kept, so
 `box setup send`, which starts with this part, also adds what is missing and checks again (`box join`
 sets up an agent again that has the tools but can't start them). A host not called `pc`, or beside
 others, is added to `hosts.json`. Turning it off does what `box join --leave` does and leaves
-the host connected, because a connect line works once. Without a terminal it changes nothing and
-prints the state; `box setup send --yes [--connect '<line>']` is the form for that case.
+the host connected, because a connect line works once.
+
+On a tailnet no line has to be copied (#757). `box setup send` asks the owner's Linux devices there
+whether they are hosts (`GET /api/connect`, answered by `boxd`), and asks the one chosen, or the one
+`--connect <name>` names. That host's dashboard shows the request with a 4-digit code, the same one
+setup shows, and Approve and Refuse. After Approve the host makes a single-use connect line, limited to
+the `agents` project as ever, and setup goes on with it. A request ends after 10 minutes, or 90 seconds
+after setup stops waiting. The host's page lists the computers that may use it and removes one. Only
+devices signed in as the dashboard's owner can ask or approve, so an approval proves no more than that:
+a program on one of them could click too. A box can't: the host keeps boxes off the tailnet
+([ports.md](ports.md#what-it-must-not-do)). An overflow host can't be asked, since connecting it takes
+its waker's address. Without a terminal it changes nothing and prints the state;
+`box setup send --yes [--connect '<line>']` is the form for that case.
 
 On Ubuntu and Debian there is a second switch, "This computer runs jobs for coding agents" (#580). Turning it on
 checks the machine (Linux 6.12, 6 GB of RAM, 75 GB free), says what it will change,

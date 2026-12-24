@@ -27,6 +27,7 @@ for file in internal/dash/devserver/*.test.mjs; do
   case $name in
     jobs | notes) scenario=busy ;;
     history) scenario=week ;;
+    asks) scenario=asking ;;
     controller | order) scenario=controller ;;
     *) scenario=headless ;;
   esac

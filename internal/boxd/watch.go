@@ -63,6 +63,7 @@ type Watcher struct {
 	cpusErr string // why placeBoxes last failed
 
 	mu           sync.Mutex
+	asks         []ask      // computers asking to connect (connect.go)
 	drainMu      sync.Mutex // one drain, or one drain's end, at a time; taken before mu
 	draining     bool       // new runs are refused for an idle shutdown (drain.go)
 	drains       int        // how many drains have begun; the latest one's number
@@ -161,6 +162,9 @@ func (w *Watcher) Run(ctx context.Context, coolIdle bool) {
 				w.logf("boxd: %v", err)
 			}
 		}
+		w.mu.Lock()
+		w.dropAsks()
+		w.mu.Unlock()
 		w.keepServices(ctx)
 		w.capOverflowExpiries(ctx)
 		if coolIdle {
@@ -917,6 +921,7 @@ func (w *Watcher) state() dash.State {
 	c := w.cloudState()
 	s.Cloud, s.CloudPaused, s.Controller = c.Cloud, c.CloudPaused, c.Controller
 	s.Priorities, s.HostsOff = w.fleet.Priorities, w.fleet.HostsOff
+	s.Asks = w.waiting()
 	return s
 }
 

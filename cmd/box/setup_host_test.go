@@ -121,6 +121,14 @@ func TestGuideAddsTheDashboard(t *testing.T) {
 	}
 	mustContain(t, out.String(), "lets only ana@example.test open it", "The dashboard is at https://server-1.example.ts.net,", "box setup send --connect")
 
+	// boxd was here before the host was: the whole setup prints its address too, not only the line.
+	g, w, out = newDashHost(t, "2\n\ny\ny\nn\n")
+	w.out = w.dashOut + w.out
+	if err := g.run(context.Background(), ""); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	mustContain(t, out.String(), "box setup send --connect 'echo "+testFpr)
+
 	// A host that joined a tailnet later: box setup says so and box setup run adds it.
 	g, w, out = newDashHost(t, "")
 	wasHost(g, true)

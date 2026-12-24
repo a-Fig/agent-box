@@ -46,6 +46,7 @@ var scenarios = []struct {
 	{"full", "The caps are full (a GPU box and a medium box), and runs were turned away today.", buildFull},
 	{"tray-down", "The tray hasn't been seen for 14 minutes, so a mode request from a phone isn't being picked up.", buildTrayDown},
 	{"no-tray", "A Linux server with no tray: nothing has ever enforced modes, so it stays in Shared and the page offers no mode switch.", buildNoTray},
+	{"asking", "The Linux server of no-tray, with two computers whose box setup asks to use it.", buildAsking},
 	{"headless", "Nobody is logged on to the PC: the headless enforcer holds Full, and a request for Shared from a phone waits for the tray.", buildHeadless},
 	{"lost", "boxd restarted and found a job's box gone: the job is lost.", buildLost},
 	{"week", "A week of history: jobs, box-hours, modes and refusals.", buildWeek},
@@ -166,6 +167,7 @@ type world struct {
 	since      time.Time        // how far back history goes
 	others     []dash.Machine   // hosts besides the PC, in the controller's scenario
 	source     string           // State.Source
+	asks       []dash.Ask       // State.Asks
 	priorities *dash.Priorities // State.Priorities
 	hostsOff   map[string]dash.HostOff
 	updates    *dash.UpdateInfo
@@ -632,7 +634,7 @@ func (w *world) finish(name, about string) Scenario {
 	return Scenario{
 		Name:  name,
 		About: about,
-		State: dash.State{Machines: append([]dash.Machine{*m}, w.others...), Boxes: boxes, Jobs: state, Cloud: w.cloud, Controller: w.control, Source: w.source, Priorities: w.priorities, HostsOff: w.hostsOff, Now: w.now, Updates: w.updates},
+		State: dash.State{Machines: append([]dash.Machine{*m}, w.others...), Boxes: boxes, Jobs: state, Cloud: w.cloud, Controller: w.control, Source: w.source, Priorities: w.priorities, HostsOff: w.hostsOff, Asks: w.asks, Now: w.now, Updates: w.updates},
 		Jobs:  dash.JobsPage{Jobs: done},
 		Day:   w.historyFor(dash.RangeDay, done),
 		Week:  w.historyFor(dash.RangeWeek, done),
@@ -952,6 +954,14 @@ func buildNoTray(w *world) {
 	w.running(lb, lantern, 1, "main", 6*time.Minute, dash.JobRunning)
 	w.history(w.now.Add(-24*time.Hour), 9)
 	w.segment(w.now.Add(-24*time.Hour), w.now, dash.ModeShared)
+}
+
+func buildAsking(w *world) {
+	buildNoTray(w)
+	w.asks = []dash.Ask{
+		{Code: "4821", Name: "studio-laptop", At: w.now.Add(-20 * time.Second)},
+		{Code: "1377", Name: "travel-laptop", At: w.now.Add(-5 * time.Second)},
+	}
 }
 
 func buildHeadless(w *world) {

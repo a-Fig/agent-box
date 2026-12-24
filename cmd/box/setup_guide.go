@@ -9,6 +9,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -41,30 +42,31 @@ var errNoGit = errors.New("box copies your work with git, which isn't installed 
 var errStopped = errors.New("stopped")
 
 type guide struct {
-	a       *App
-	c       joinConfig
-	goos    string
-	in      *bufio.Reader // nil when nobody can be asked
-	stdin   io.Reader
-	yes     bool   // the owner already said yes to each step
-	connect string // the host's connect line, given up front
-	disk    int    // GB for a new host's boxes; 0 asks, or takes the default with yes
-	root    bool
-	hasBoxd bool // releases have a boxd for this machine
-	getBoxd func(context.Context) ([]byte, error)
-	boxd    []byte // it, once downloaded
-	noOwner func() bool
-	facts   func(context.Context) (hostFacts, error)
-	canHost bool // the second switch is here
-	hostOn  func() bool
-	oldPath bool   // this terminal's PATH is from before the incus client was installed
-	again   string // the command that goes on from where a stop left it, once something was begun
+	a        *App
+	c        joinConfig
+	goos     string
+	in       *bufio.Reader // nil when nobody can be asked
+	stdin    io.Reader
+	yes      bool   // the owner already said yes to each step
+	connect  string // the host's connect line, given up front
+	disk     int    // GB for a new host's boxes; 0 asks, or takes the default with yes
+	root     bool
+	hasBoxd  bool // releases have a boxd for this machine
+	getBoxd  func(context.Context) ([]byte, error)
+	boxd     []byte // it, once downloaded
+	noOwner  func() bool
+	askEvery time.Duration // between looks while a host's owner decides
+	facts    func(context.Context) (hostFacts, error)
+	canHost  bool // the second switch is here
+	hostOn   func() bool
+	oldPath  bool   // this terminal's PATH is from before the incus client was installed
+	again    string // the command that goes on from where a stop left it, once something was begun
 }
 
 // runGuide is box setup, box setup send and box setup run.
 func runGuide(ctx context.Context, a *App, args []string, stdin io.Reader) int {
 	g := &guide{a: a, goos: runtime.GOOS, stdin: stdin, root: os.Geteuid() == 0, canHost: hostKind().fits(), hostOn: hostIsOn,
-		hasBoxd: runtime.GOARCH == "amd64", getBoxd: releasedBoxd, noOwner: boxdHasNoOwner,
+		hasBoxd: runtime.GOARCH == "amd64", getBoxd: releasedBoxd, noOwner: boxdHasNoOwner, askEvery: 2 * time.Second,
 		facts: func(ctx context.Context) (hostFacts, error) { return readHostFacts(ctx, a.R) }}
 	only := ""
 	if len(args) > 0 {
@@ -73,7 +75,7 @@ func runGuide(ctx context.Context, a *App, args []string, stdin io.Reader) int {
 		fs.SetOutput(a.Err)
 		fs.Usage = func() { fmt.Fprint(a.Err, setupUsage) }
 		if only == "send" {
-			fs.StringVar(&g.connect, "connect", "", "the line the host's setup printed, in quotes")
+			fs.StringVar(&g.connect, "connect", "", "a host's name on your tailnet, or the line its setup printed, in quotes")
 		} else {
 			fs.IntVar(&g.disk, "disk", 0, "GB of disk boxes may use")
 		}
@@ -214,7 +216,7 @@ func (g *guide) run(ctx context.Context, only string) error {
 	case !change:
 		g.say("Nothing was changed.")
 		if st.on() && pick != "2" {
-			g.say("To check it or finish what is missing: box setup send\nTo add another computer: box setup send --connect '<the line its setup printed>'")
+			g.say("To check it or finish what is missing: box setup send\nTo add another computer: box setup send --connect <its name on your tailnet, or in quotes the line\nits setup printed>")
 		}
 		return nil
 	case pick == "2" && on:
@@ -238,7 +240,7 @@ func (g *guide) pick(ctx context.Context) (string, error) {
 }
 
 func (g *guide) nobody() {
-	g.say("\nNobody can answer questions here, so nothing was changed. To change it, run box setup in a\nterminal. Or, to turn it on once this computer's owner has said yes:\n\n  box setup send --yes --connect '<the line the host's setup printed>'\n\n--connect isn't needed when a host is already connected.")
+	g.say("\nNobody can answer questions here, so nothing was changed. To change it, run box setup in a\nterminal. Or, to turn it on once this computer's owner has said yes:\n\n  box setup send --yes --connect '<the line the host's setup printed>'\n\n--connect isn't needed when a host is already connected. Without it, on your tailnet, it asks the host\nthere, and the owner approves that on the host's dashboard.")
 	if g.canHost {
 		g.say("To have this computer run jobs: box setup run --yes")
 	}
@@ -414,7 +416,7 @@ func (g *guide) turnOn(ctx context.Context, st machineState) error {
 			return err
 		}
 	} else {
-		g.say("\nHosts already connected: %s. To add another: box setup send --connect '<the line it printed>'", andList(st.hosts))
+		g.say("\nHosts already connected: %s. To add another: box setup send --connect <its name on your\ntailnet, or in quotes the line its setup printed>", andList(st.hosts))
 	}
 	if err := g.joinAgents(ctx, st); err != nil {
 		return err
@@ -558,12 +560,18 @@ func parseConnect(s string) (connectLine, error) {
 func (g *guide) connectHost(ctx context.Context, st machineState) (string, error) {
 	var l connectLine
 	var err error
-	if g.connect != "" {
+	if strings.ContainsAny(g.connect, " \t") {
 		if l, err = parseConnect(g.connect); err != nil {
 			return "", err
 		}
+	} else if h, ask, err := g.chooseHost(ctx); err != nil {
+		return "", err
+	} else if ask {
+		if l, err = g.reach(ctx, h, st); err != nil {
+			return "", err
+		}
 	} else if g.in == nil {
-		return "", errors.New("no host is connected. Give the line the host's setup printed: box setup send --yes --connect '<line>'")
+		return "", errors.New("no host is connected, and none on a tailnet can be asked. Give the line the host's setup printed: box setup send --yes --connect '<line>'")
 	}
 	if l.name == "" {
 		g.say("\nWhich computer should they use? Setting one up ends by printing a line like this:\n\n  %s\n\nNone set up yet? Start there: %s\n", connectExample, provisionDocs)
@@ -583,15 +591,33 @@ func (g *guide) connectHost(ctx context.Context, st machineState) (string, error
 	addrs, there := st.remotes[l.name]
 	switch {
 	case there && slices.Contains(addrs, l.addr):
-		g.say("\n%s is already connected. If it was set up again since, do this first: incus remote remove %s", l.name, l.name)
+		g.say("\n%s is already connected. If it was set up again or took this computer out since, do\nthis, then run this again: incus remote remove %s", l.name, l.name)
 	case there:
-		return "", fmt.Errorf("the incus client already has another host called %s, so nothing was changed. To replace it: incus remote remove %s, then run box setup send --connect '<its line>'", l.name, l.name)
+		return "", errTaken(l.name, "'<its line>'")
 	default:
 		if err := g.addRemote(ctx, l); err != nil {
 			return "", err
 		}
 	}
 	return g.listHost(l, st)
+}
+
+// reach is how to connect to h: the line it gives once its owner approves, or the remote the incus
+// client has for it already.
+func (g *guide) reach(ctx context.Context, h askable, st machineState) (connectLine, error) {
+	for _, addr := range st.remotes[h.id] {
+		if u, err := url.Parse(addr); err == nil && strings.EqualFold(u.Hostname(), h.name) {
+			return connectLine{name: h.id, addr: addr, project: g.a.Project}, nil
+		}
+	}
+	if len(st.remotes[h.id]) > 0 { // before the owner is asked for nothing
+		return connectLine{}, errTaken(h.id, h.show)
+	}
+	return g.askHost(ctx, h)
+}
+
+func errTaken(name, connect string) error {
+	return fmt.Errorf("the incus client already has another host called %s, so nothing was changed. To replace it: incus remote remove %s, then run box setup send --connect %s", name, name, connect)
 }
 
 func (g *guide) addRemote(ctx context.Context, l connectLine) error {

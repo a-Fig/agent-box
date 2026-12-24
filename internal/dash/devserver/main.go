@@ -132,6 +132,13 @@ func (s *server) routes() http.Handler {
 	api("POST /api/updates/check", s.control(s.handleUpdatesCheck))
 	api("POST /api/cloud/usage", s.control(s.handleCloudUsage))
 	api("POST /api/cloud/pause", s.control(s.handleCloudPause))
+	api("POST /api/asks/{code}", s.control(s.handleAsk))
+	api("GET /api/clients", func(w http.ResponseWriter, r *http.Request) {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		writeJSON(w, http.StatusOK, s.clients)
+	})
+	api("POST /api/clients/{fingerprint}/remove", s.control(s.handleClientRemove))
 	api("POST /api/queue/{job}/cancel", s.control(s.handleQueueCancel))
 	api("POST /api/queue/{job}/front", s.control(s.handleQueueFront))
 	api("/api/", func(w http.ResponseWriter, r *http.Request) {

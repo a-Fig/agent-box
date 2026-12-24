@@ -1504,6 +1504,21 @@ a.file-row:focus-visible .file-get {
 .banner strong {
   font-weight: 600;
 }
+/* A computer asking to use the host: its buttons sit beside the text, or below it on a phone. */
+.ask {
+  flex-wrap: wrap;
+}
+.ask-text {
+  flex: 1 1 18rem;
+}
+.ask-code {
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.06em;
+}
+.ask-actions {
+  display: flex;
+  gap: 0.5rem;
+}
 
 /* The machine: its mode, what it holds and what fits. */
 .machine-head {

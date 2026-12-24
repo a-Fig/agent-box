@@ -234,6 +234,7 @@ func TrimState(st dash.State) dash.State {
 	out.Machines = slices.Clone(st.Machines)
 	out.Boxes = slices.Clone(st.Boxes)
 	out.Priorities, out.HostsOff = nil, nil // a copy of the controller's own
+	out.Asks = nil                          // answered on the host's own page only
 	if st.Jobs == nil {
 		return out
 	}

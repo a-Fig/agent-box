@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -29,6 +30,8 @@ type Server struct {
 	Controller FleetManager
 	// Notes is where this host's notes are read and written (notes.go).
 	Notes HostNotesStore
+
+	lineMu sync.Mutex // held while a connect line is made (connect.go)
 }
 
 // Handler routes the API and serves the page.
@@ -53,6 +56,7 @@ func (s *Server) Handler() http.Handler {
 	s.controlRoutes(mux)
 	s.cloudRoutes(mux)
 	s.notesRoutes(mux)
+	s.connectRoutes(mux)
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, dash.CodeNotFound, "no such endpoint")
 	})

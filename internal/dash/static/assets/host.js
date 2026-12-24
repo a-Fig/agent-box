@@ -16,6 +16,7 @@ import { drift, releaseStatus } from "./versions.js";
 import { cloudPage, cloudLeave } from "./cloud.js";
 import { useSection } from "./use.js";
 import { notesSection, notesLeave } from "./notes.js";
+import { clientsSection, clientsLeave } from "./clients.js";
 
 export { host, hostKind, hostLink };
 
@@ -262,6 +263,7 @@ const host = {
     if (!checking) checkErr = null;
     ed = null;
     notesLeave();
+    clientsLeave();
     cloudLeave();
   },
   update(el, id) {
@@ -283,6 +285,7 @@ const host = {
         q.length ? queueSection(q) : null,
         section("Boxes", bx.length ? plural(bx.length, "box", "boxes") : null, h("div", { class: "group" }, bx.length ? bx.map((b) => boxRow(b, false)) : h("p", { class: "row-empty" }, "No boxes on " + m.name + "."))),
         notesSection(m),
+        clientsSection(m),
         section("Builds", null, group(buildRows(m).filter(Boolean))),
         section("Box sizes", null, group(setupRows(m))),
         section("Limits and expiry", null, group(limitRows(m))),

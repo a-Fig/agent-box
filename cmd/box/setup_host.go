@@ -313,7 +313,8 @@ func (g *guide) hostScript(ctx context.Context, flags ...string) (string, error)
 	steps := &stepWriter{g: g, log: &log, tailnet: g.tailnet(ctx).name != ""}
 	r, err := g.a.R.Run(ctx, Cmd{Name: args[0], Args: args[1:], Stdout: steps, Stderr: steps, Console: true})
 	if err == nil && r.Code == 0 {
-		if m := dashboardRe.FindStringSubmatch(log.String()); m != nil {
+		// A full setup prints that address too, when boxd is here already.
+		if m := dashboardRe.FindStringSubmatch(log.String()); m != nil && slices.Contains(flags, "--dashboard") {
 			return m[1], nil
 		}
 		if m := hostLineRe.FindString(log.String()); m != "" {

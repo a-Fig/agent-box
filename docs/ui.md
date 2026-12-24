@@ -265,6 +265,8 @@ The same set everywhere, since everywhere is the same page.
 | Publish or close a box's port | sets `user.box.port` on the box, or clears it for port 0, as `box expose` does (#460, [ports.md](ports.md)). From the box's opened row on Boxes; the page asks for the port first. Not on Cloudflare: the controller doesn't carry it |
 | Extend a box | adds 1h, 4h or 24h to `user.expires` and holds the box until then (`user.box.hold-until`): a job's end or a launch short of room won't take that time (#198) |
 | Make a box or a service box | **New box** on Boxes, in box app only (#462, #463). **Box**: size, the GPU or not (asked when every PC has one), time to keep it, an optional name and reason, as `box new`. **Service**: name, size (no GPU), command, optional port to publish, reason, as `box service add` ([services.md](services.md)). box app runs the same `box` code on the laptop through `window.boxConnections`, so the room, My PC and GPU checks, the spare-box reclaim and the refusals are box's own; the dialog stays open until box answers and says a refusal in plain words. A browser tab has no laptop to run it on and shows no button. It goes to the laptop's default PC, as `box new` does |
+| Let a computer use this host | answers a request from `box setup` on a new computer (#757, [box.md](box.md#joining-agents)): a banner on Overview and the host's page with the computer's Tailscale name and its code. Requests live in `boxd`'s memory. Not on Cloudflare |
+| Remove a computer | takes its certificate out of Incus's trusted ones, after a confirm. The host's page lists those limited to the `agents` project; one trusted for all of Incus isn't shown |
 | Move a queued job to the front | reorders boxd's queue (docs/queue.md) |
 | Cancel a queued job | takes it out of the queue and deletes its snapshot, after a confirm on the page |
 
@@ -495,7 +497,8 @@ From boxd the page polls nothing. It opens one `GET /api/events` server-sent-eve
 - The first event is `state`, the full `/api/state`.
 - After that, each event carries one whole object, which replaces the old one: `machine`, `box`,
   `job`, `box-gone`, `job-gone`, `updates`, `cloud` (`{cloud, cloudPaused, controller}`, all three
-  at once) and `fleet` (`{priorities, hostsOff}`, both at once).
+  at once), `fleet` (`{priorities, hostsOff}`, both at once) and `asks` (the computers waiting to
+  connect).
 - On reconnect the page starts over from `state`. There is no replay. If `/api/state` fails too, the
   page shows "PC unreachable" and tries again every 10s.
 - A running job's `job` events carry its `tail`, so Overview's log tails are live without a call.
@@ -555,6 +558,12 @@ controller, which counts the minute from when it queued the control, is the one 
 | `POST /api/cloud/pause` | `{paused}`. 200 with `{cloud, cloudPaused, controller}`. While `cloudPaused`, `box` reads it from the `/api/state` it already fetches when probing the fleet and starts no new cloud job ("cloud paused from the dashboard"); running jobs go on, and `box cloud stop` stops them. In memory too: a restart of boxd resumes. When boxd has a fleet controller, the controller holds the pause instead: boxd sets it there first (502 `controller` if the controller doesn't take it, and nothing changes) and reads it back every minute, so a pause pressed on the Cloudflare page shows here and outlives a restart ([dashboard-cloud.md](dashboard-cloud.md#the-cloud-launch-pause)). |
 | `POST /api/fleet/priorities` | `{hosts}`, the fleet's whole tier list, sent on to the fleet controller (#568). 200 with `{hosts, by, at}`, 400 for a list it refuses, 404 `no-manager` without a controller, 502 `controller` if it doesn't take it, and then nothing changes. |
 | `POST /api/hosts/{id}/off` | `{off}`: turns the host with that ID on the controller off or on, the same way. 200 with `{off, by, at}`. |
+| `GET /api/connect` | `{id}`, what `box` calls this host: it can be asked (#757). 404 on an overflow host, and on a boxd from before. |
+| `POST /api/connect` | from `box setup` on a new computer: `{name}`. 200 with `{id, code}`: `id` is that computer's secret, `code` what the page shows. 409 while 5 are waiting. |
+| `POST /api/connect/{id}` | the same computer, every 2s: `{state, line}`, `state` one of `waiting`, `approved`, `refused` and `gone`. `line` is the connect line, made at the first look after the approval. 502 `incus` when the token couldn't be made; the next look tries again. |
+| `POST /api/asks/{code}` | `{approve}`, the owner's answer. 200 with the requests still waiting, 404 when that computer isn't. |
+| `GET /api/clients` | `[{name, fingerprint}]`, the certificates Incus limits to the boxes' project. `name` is empty for one added with a pasted line. |
+| `POST /api/clients/{fingerprint}/remove` | `{}`. 200 with the ones left. |
 | `POST /api/updates/check` | `{}`. Queries GitHub for the latest stable release (read-only, coalescing concurrent clicks), updates `State.updates`, broadcasts `updates` over SSE, and answers 200 with `{latest, checkedAt}` (or 502 `update-check` on lookup failure). |
 | `POST /api/queue/{job}/cancel` | `{}`, `job` being `<box>.<id>`. 204. 409 `not-running` unless the job is waiting. |
 | `POST /api/queue/{job}/front` | `{}`. 200 with the `Job` at place 1; the others' new places follow as `job` events. 409 `not-running` unless the job is waiting. |
@@ -616,6 +625,7 @@ controller, which counts the minute from when it queued the control, is the one 
   - full, with refusals and three jobs queued;
   - tray down;
   - no tray: a Linux server, whose mode stays Shared;
+  - asking: that server, with two computers whose `box setup` asks to use it;
   - headless: nobody logged on, the headless enforcer holding Full, a mode request waiting for the
     tray;
   - a lost job;
