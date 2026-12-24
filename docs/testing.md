@@ -8,7 +8,7 @@ Unit tests prove the logic with fakes; they do not prove that Incus, WSL, Window
 | Plain Go logic | `go test ./...` on a box; `go vet ./...` and `gofmt` in the same pass |
 | `cmd/box` behaviour | The unit tests, then the live smoke test's job, detach and pull checks |
 | Queue or dashboard behaviour | The unit tests and `scripts/browser-tests.sh`, then the matching live check below |
-| Provisioning, tray or mode enforcement | The full live smoke test on the real PC, in Shared or Full |
+| Provisioning, tray or mode enforcement | The unit tests; the live smoke test on the real PC when it's worth it, before or after the merge |
 | Docs only | Links, headings and the reader path; no live run |
 
 If `box` refuses a run with exit 75, use the laptop path below.
@@ -54,8 +54,8 @@ box rm incus-parity
 
 ## Live smoke test on the real PC
 
-Changes to `box`, provisioning or the tray are tried against the real PC before they merge. This
-is the checklist that passed on 2026-11-24 (Incus 7.6, all seven checks). Run it from Windows
+A merge doesn't wait for this (Tyler, 2026-12-23). It is for a change to `box`, provisioning or
+the tray whose tests leave a real doubt, or for a nightly once it is on the PC. This is the checklist that passed on 2026-11-24 (Incus 7.6, all seven checks). Run it from Windows
 PowerShell on the laptop, at the repository root, with the restricted remote `pc` set up and the
 tray in Shared or Full. It creates disposable boxes and removes only the ones it creates.
 
