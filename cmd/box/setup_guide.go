@@ -22,8 +22,8 @@ import (
 // does each step itself and proves it with a real run. What is on is read from what is installed
 // rather than from a file of its own. There is one switch so far: this machine's agents can use the
 // owner's other computers (#576). Running jobs here becomes the second one where setup can do all of
-// it; until then it isn't shown. Each step checks before it acts, so running it again repairs or
-// goes on.
+// it; until then it isn't shown. Each step checks before it acts, so box setup send goes on after a
+// problem.
 
 const (
 	provisionDocs = "https://github.com/a-Fig/agent-box/blob/main/provision/README.md"
@@ -34,9 +34,9 @@ const (
 const connectExample = "echo <fingerprint> | incus remote add pc https://<host>:8443 --token <token> --project agents"
 
 // errNoAnswer is a question nobody answered: the input ended.
-var errNoAnswer = errors.New("stopped: no answer. To go on from here: box setup send")
+var errNoAnswer = errors.New("stopped: no answer")
 
-var errStopped = errors.New("stopped. To go on from here: box setup send")
+var errStopped = errors.New("stopped")
 
 type guide struct {
 	a       *App
@@ -47,6 +47,7 @@ type guide struct {
 	yes     bool   // the owner already said yes to each step
 	connect string // the host's connect line, given up front
 	oldPath bool   // this terminal's PATH is from before the incus client was installed
+	again   string // the command that goes on from where a stop left it, once something was begun
 }
 
 // runGuide is box setup and box setup send.
@@ -69,6 +70,9 @@ func runGuide(ctx context.Context, a *App, args []string, stdin io.Reader) int {
 	var err error
 	if g.c, err = a.JoinConfig(io.Discard); err == nil {
 		err = g.run(ctx, send)
+	}
+	if g.again != "" && (errors.Is(err, errStopped) || errors.Is(err, errNoAnswer)) {
+		err = fmt.Errorf("%w. To go on from here: %s", err, g.again)
 	}
 	if err != nil {
 		fmt.Fprintln(a.Err, "box:", err)
@@ -299,7 +303,7 @@ func (g *guide) show(st machineState) {
 			continue
 		}
 		name := a.Name
-		if slices.Contains(ready, name) {
+		if several := func(o agentState) bool { return o.Name == name && o.Where != a.Where }; slices.ContainsFunc(st.agents, several) {
 			name += " in " + a.Where
 		}
 		without = append(without, name)
@@ -313,6 +317,7 @@ func (g *guide) show(st machineState) {
 }
 
 func (g *guide) turnOn(ctx context.Context, st machineState) error {
+	g.again = "box setup send"
 	g.say("\nYour coding agents run tests and builds on another computer instead of this one. Each run copies the\nrepo being worked in to it, uncommitted files too.")
 	if !st.git {
 		return errors.New("box copies your work with git, which isn't installed here. Install it (https://git-scm.com/downloads), then run box setup send")
@@ -505,7 +510,7 @@ func (g *guide) connectHost(ctx context.Context, st machineState) (string, error
 	case there && slices.Contains(addrs, l.addr):
 		g.say("\n%s is already connected. If it was set up again since, do this first: incus remote remove %s", l.name, l.name)
 	case there:
-		return "", fmt.Errorf("the incus client already has another host called %s, so nothing was changed. To replace it: incus remote remove %s, then run box setup send", l.name, l.name)
+		return "", fmt.Errorf("the incus client already has another host called %s, so nothing was changed. To replace it: incus remote remove %s, then run box setup send --connect '<its line>'", l.name, l.name)
 	default:
 		if err := g.addRemote(ctx, l); err != nil {
 			return "", err
@@ -529,7 +534,7 @@ func (g *guide) addRemote(ctx context.Context, l connectLine) error {
 	}
 	// The client shows the certificate's fingerprint when it asks.
 	if m := shownRe.FindStringSubmatch(out); m != nil && !strings.EqualFold(m[1], l.fingerprint) {
-		return fmt.Errorf("didn't connect to %s: the machine at %s isn't the one that printed the line, or the line lacks the fingerprint it starts with. Get a new line on the host, then run box setup send", l.name, l.addr)
+		return fmt.Errorf("didn't connect to %s: the machine at %s isn't the one that printed the line, or the line lacks the fingerprint it starts with. Get a new line on the host, then run box setup send --connect '<the new line>'", l.name, l.addr)
 	}
 	if err == nil {
 		err = errors.New(endLine(out))
@@ -538,7 +543,7 @@ func (g *guide) addRemote(ctx context.Context, l connectLine) error {
 	if l.name != "pc" {
 		again += " --remote " + l.name
 	}
-	return fmt.Errorf("couldn't connect to %s: %s\nThe token works once, and only while the host is up. Check the host answers at %s, get a new line there (%s), then run box setup send",
+	return fmt.Errorf("couldn't connect to %s: %s\nThe token works once, and only while the host is up. Check the host answers at %s, get a new line there (%s), then run box setup send --connect '<the new line>'",
 		l.name, strings.ReplaceAll(err.Error(), l.token, "<token>"), l.addr, again)
 }
 
@@ -674,9 +679,9 @@ func (g *guide) turnOff(ctx context.Context, st machineState) error {
 	if err := join(ctx, c, true); err != nil {
 		return err
 	}
-	// join can't take the server out of one whose CLI isn't on PATH, and said how to.
+	// join takes the server out with the agent's own CLI, so not when that isn't on PATH or fails.
 	if left := readyAgents(joinStatus(g.c).Agents); len(left) > 0 {
-		return fmt.Errorf("not all off: %s still %s box's tools; what is left to do is above", andList(left), pick(len(left), "has", "have"))
+		return fmt.Errorf("not all off: %s still %s box's tools. box takes them out with the agent's own command, so get that working in this terminal, then run box setup again", andList(left), pick(len(left), "has", "have"))
 	}
 	g.say("\nOff: this computer's agents no longer have box's tools. A session already open may keep them until\nit restarts.")
 	// The connection stays: a connect line works once, so without it turning this on again needs a new one.

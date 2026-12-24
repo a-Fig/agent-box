@@ -47,10 +47,11 @@ const usage = `usage:
   box cloud pause|resume|stop [--host name]
                                             pause or resume a cloud runner, or pause and cancel all its jobs
   box setup                                 let this machine's coding agents use your other computers, step
-                                            by step; run it again to see what's on, go on or turn it off
+                                            by step; run it again to see what's on or turn it off
   box setup send [--connect '<line>'] [--yes]
-                                            turn it on without the first question; --connect takes the line
-                                            the host's setup printed, --yes answers every question
+                                            turn it on without the first question, go on after a problem, or
+                                            check it again; --connect takes the line the host's setup
+                                            printed, --yes answers every question
   box setup files <folder>                  write the scripts that make a machine a host; runs nothing
   box setup modal --token-in <file|-> [--cap 25] [--max-concurrent 4] [--max-timeout 1h]
           [--mode function|sandbox] [--keep 5m] [--name modal] [--endpoint URL] [--dry-run]

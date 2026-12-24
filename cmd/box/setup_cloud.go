@@ -35,11 +35,12 @@ const wranglerPin = "wrangler@4.135.0"
 const setupUsage = `usage:
   box setup                                 let this machine's coding agents use your other computers:
                                             it does the steps and checks them; run it again to see
-                                            what's on, go on or turn it off
+                                            what's on or turn it off
   box setup send [--connect '<line>'] [--yes]
-                                            turn it on without the first question. --connect takes
-                                            the line the host's setup printed; --yes answers yes to
-                                            every step, for use without a terminal
+                                            turn it on without the first question, go on after a
+                                            problem, or check it again. --connect takes the line the
+                                            host's setup printed; --yes answers yes to every step,
+                                            for use without a terminal
   box setup files <folder>                  write the scripts that make a machine a host, from this
                                             box's release; it runs nothing
   box setup modal --token-in <file|-> [--name modal] [--cap 25] [--max-concurrent 4]
