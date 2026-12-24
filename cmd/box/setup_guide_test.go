@@ -405,6 +405,24 @@ func TestGuideNamesTheFolderWithoutTools(t *testing.T) {
 		{Name: "Claude Code", Where: "/a", MCP: true}, {Name: "Claude Code", Where: "/b"}, {Name: "Codex", Where: "/c", Note: "codex isn't on PATH here"},
 	}})
 	mustContain(t, out.String(), "Claude Code can use pc.", "Claude Code in /b doesn't have box's tools yet. To add them: box setup send")
+
+	out.Reset()
+	g.show(machineState{hosts: []string{"pc"}, agents: []agentState{
+		{Name: "Codex", Where: "/c", MCP: true}, {Name: "Claude Code", Where: "/a"}, {Name: "Claude Code", Where: "/b"},
+	}})
+	mustContain(t, out.String(), "Claude Code in /a and Claude Code in /b don't have")
+}
+
+// A stop names the command that goes on only once something was begun: stopping at "Turn it off?"
+// must not send someone to the command that turns it on.
+func TestGuideStopSaysHowToGoOn(t *testing.T) {
+	for answers, want := range map[string]bool{"y\n": true, "": false} {
+		g, _, _ := newGuide(t, answers)
+		_ = g.run(context.Background(), false)
+		if got := g.again != ""; got != want {
+			t.Errorf("%q: goes on with %q", answers, g.again)
+		}
+	}
 }
 
 func TestGuideWithoutAgents(t *testing.T) {
