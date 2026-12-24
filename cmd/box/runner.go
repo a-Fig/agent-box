@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"slices"
 	"strings"
+	"time"
 )
 
 // Cmd is one external command (incus or git).
@@ -39,8 +40,19 @@ type Runner interface {
 
 type execRunner struct{}
 
+// cancelledPipeWait is how long a cancelled command's output may stay open once it is killed. A
+// process it started can hold it far longer: Git Bash's half-made child waits 300 s for a parent
+// killed while forking (#755).
+const cancelledPipeWait = 2 * time.Second
+
 func (execRunner) Run(ctx context.Context, c Cmd) (Result, error) {
 	cmd := exec.CommandContext(ctx, c.Name, c.Args...)
+	cmd.Cancel = func() error {
+		// Set here, not above: a command that ends by itself keeps its output open for as long
+		// as a slow reader, such as a pager, takes to read it.
+		cmd.WaitDelay = cancelledPipeWait
+		return cmd.Process.Kill()
+	}
 	cmd.Dir = c.Dir
 	if !c.Console {
 		hideWindow(cmd)
