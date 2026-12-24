@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -258,6 +259,59 @@ func TestNoRoomIsNotAskedForAtEveryCommand(t *testing.T) {
 	m.full = false
 	m.clock = m.clock.Add(machineRetry)
 	if err := use(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAnIdleT3CodesMemoryIsLetGoOnce(t *testing.T) {
+	oldRun, oldCgroup := sessionsRun, t3Cgroup
+	sessionsRun, t3Cgroup = t.TempDir(), t.TempDir()
+	t.Cleanup(func() { sessionsRun, t3Cgroup = oldRun, oldCgroup })
+	now, cpu := time.Now(), 40*time.Second
+	push := filepath.Join(t3Cgroup, "memory.reclaim")
+	// look is one look by the timer, d after the last, with T3 Code having used that much CPU
+	// since. It says whether the memory was pushed out.
+	look := func(d, used time.Duration) bool {
+		t.Helper()
+		now, cpu = now.Add(d), cpu+used
+		stat := fmt.Sprintf("usage_usec %d\nuser_usec 1\n", cpu.Microseconds())
+		if err := errors.Join(os.WriteFile(filepath.Join(t3Cgroup, "cpu.stat"), []byte(stat), 0o600), os.WriteFile(push, nil, 0o600),
+			os.WriteFile(filepath.Join(t3Cgroup, "memory.current"), []byte("1048576\n"), 0o600), restT3(now)); err != nil {
+			t.Fatal(err)
+		}
+		b, _ := os.ReadFile(push)
+		return len(b) > 0
+	}
+	const tick = 30 * time.Second
+	idle := func(what string) {
+		t.Helper()
+		for i := tick; i < restAfter; i += tick {
+			if look(tick, tick/100) {
+				t.Fatalf("%s: pushed out after only %s idle", what, i)
+			}
+		}
+		if !look(tick, tick/100) {
+			t.Fatalf("%s: still in memory after %s idle", what, restAfter)
+		}
+		if look(tick, tick/100) || look(time.Hour, 0) {
+			t.Fatalf("%s: pushed out twice", what)
+		}
+	}
+	look(0, 0)
+	if look(tick, tick/100) || look(3*time.Hour, 0) {
+		t.Fatal("pushed out for the time it was frozen")
+	}
+	look(tick, tick/10)
+	idle("at first")
+	look(tick, tick/10)
+	idle("after a thread worked")
+}
+
+func TestNoT3CodeIsNothingToLetGo(t *testing.T) {
+	old := t3Cgroup
+	t3Cgroup = filepath.Join(t.TempDir(), "gone")
+	t.Cleanup(func() { t3Cgroup = old })
+	if err := restT3(time.Now()); err != nil {
 		t.Fatal(err)
 	}
 }
