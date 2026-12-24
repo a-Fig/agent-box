@@ -231,7 +231,7 @@ def _restrict_jobs_mount() -> None:
     core.restrict_jobs_mount(JOBS_MOUNT)
 
 
-def _execute_in_workspace(job_id: str, rec: dict[str, Any]) -> tuple[int, str]:
+def _execute_in_workspace(job_id: str, rec: dict[str, Any], meter: core.JobMeter) -> tuple[int, str]:
     """Copy bundle to an isolated temp dir, drop privileges, and stream output to job.log.
 
     Returns the exit code and what the job's reportCmd printed.
@@ -338,6 +338,7 @@ def _execute_in_workspace(job_id: str, rec: dict[str, Any]) -> tuple[int, str]:
             reader.start()
             while proc.poll() is None:
                 now_mono = time.monotonic()
+                metered = meter.sample()
                 if now_mono - start_mono >= timeout_sec:
                     timed_out = True
                     break
@@ -351,6 +352,7 @@ def _execute_in_workspace(job_id: str, rec: dict[str, Any]) -> tuple[int, str]:
                     if isinstance(cur, dict) and cur.get("state") == "running":
                         cur["logBytes"] = log_bytes
                         cur["tail"] = tail
+                        cur["meter"] = metered
                         _save_job_if_not_cancelled(job_id, cur)
                     last_commit = now_mono
                 time.sleep(0.5)
@@ -409,11 +411,12 @@ def _run_function_job(job_id: str) -> None:
             jobs_volume.commit()
         else:
             core.transition_job(rec, "running", now=core.utc_now(), attempt=1)
+        meter = core.JobMeter(rec["size"], rec.get("meter"))
         if not _save_job_if_not_cancelled(job_id, rec):
             completed = True
             return
 
-        exit_code, report = _execute_in_workspace(job_id, rec)
+        exit_code, report = _execute_in_workspace(job_id, rec, meter)
         log_bytes, tail = _read_tail_and_size(log_file)
 
         if _is_cancelled(job_id):
@@ -427,6 +430,7 @@ def _run_function_job(job_id: str) -> None:
             latest["gpuType"] = DEPLOYED_GPU_TYPE
 
         latest["report"] = report
+        latest["meter"] = meter.sample()
         final_state = "cancelled" if exit_code == 137 and _is_cancelled(job_id) else "done"
         core.transition_job(
             latest,
@@ -457,7 +461,7 @@ def _run_function_job(job_id: str) -> None:
 
 @app.function(
     image=base_image,
-    cpu=core.pinned(core.SIZES["mini"].cpu_cores),
+    cpu=core.job_cpu("mini"),
     memory=core.job_memory("mini"),
     timeout=MAX_FUNCTION_TIMEOUT_SEC,
     volumes={JOBS_MOUNT: jobs_volume},
@@ -469,7 +473,7 @@ def run_mini(job_id: str) -> None:
 
 @app.function(
     image=base_image,
-    cpu=core.pinned(core.SIZES["small"].cpu_cores),
+    cpu=core.job_cpu("small"),
     memory=core.job_memory("small"),
     timeout=MAX_FUNCTION_TIMEOUT_SEC,
     volumes={JOBS_MOUNT: jobs_volume},
@@ -481,7 +485,7 @@ def run_small(job_id: str) -> None:
 
 @app.function(
     image=base_image,
-    cpu=core.pinned(core.SIZES["medium"].cpu_cores),
+    cpu=core.job_cpu("medium"),
     memory=core.job_memory("medium"),
     timeout=MAX_FUNCTION_TIMEOUT_SEC,
     volumes={JOBS_MOUNT: jobs_volume},
@@ -493,7 +497,7 @@ def run_medium(job_id: str) -> None:
 
 @app.function(
     image=base_image,
-    cpu=core.pinned(core.SIZES["large"].cpu_cores),
+    cpu=core.job_cpu("large"),
     memory=core.job_memory("large"),
     timeout=MAX_FUNCTION_TIMEOUT_SEC,
     volumes={JOBS_MOUNT: jobs_volume},
@@ -505,7 +509,7 @@ def run_large(job_id: str) -> None:
 
 @app.function(
     image=base_image,
-    cpu=core.pinned(core.SIZES["gpu"].cpu_cores),
+    cpu=core.job_cpu("gpu"),
     memory=core.job_memory("gpu"),
     gpu=DEPLOYED_GPU_TYPE,
     timeout=MAX_FUNCTION_TIMEOUT_SEC,
@@ -587,7 +591,7 @@ def run_sandbox_job(job_id: str) -> None:
         sb_kwargs: dict[str, Any] = {
             "image": base_image,
             "cpu": core.pinned(size_spec.cpu_cores),
-            "memory": core.job_memory(rec["size"]),
+            "memory": core.sandbox_memory(rec["size"]),
             "timeout": total_timeout,
             "app": app,
         }

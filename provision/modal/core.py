@@ -17,7 +17,8 @@ import os
 from pathlib import Path, PurePosixPath, PureWindowsPath
 import re
 import tarfile
-from typing import Any, Iterable, Mapping, MutableMapping
+import time
+from typing import Any, Callable, Iterable, Mapping, MutableMapping
 
 from rates import (
     CPU_CORE_SEC_USD,
@@ -122,9 +123,12 @@ WEB_MEMORY_LIMIT_MIB = 2048
 SUPERVISOR_CPU_CORES = 0.25
 SUPERVISOR_MEMORY_MIB = 256
 SUPERVISOR_MEMORY_LIMIT_MIB = 1024
-# A job may use up to this many times its size's memory before Modal kills it, and the estimate
-# counts that much; a size's memory is about a quarter of its cost.
+# A job may use up to this many times its size's memory before Modal kills it.
 JOB_MEMORY_LIMIT_FACTOR = 2
+# A Function job reserves this share of its size's CPU and memory and may use up to its limits.
+# Modal bills the higher of the two, so what a job leaves idle costs a quarter of what it did;
+# JobMeter measures the use for the cap (#770).
+JOB_REQUEST_FRACTION = 0.25
 # A sandbox's supervisor starts before its job does (spawn, image, Sandbox.create); this much of
 # that is counted on top of the job's own run time, erring high.
 SUPERVISOR_START_SEC = 60.0
@@ -143,8 +147,8 @@ def pinned(cores: float) -> tuple[float, float]:
     """A Modal CPU (request, limit) pair holding a container to the cores it reserves.
 
     Modal bills CPU and memory at the higher of the request and the use, and a container may
-    otherwise burst 16 cores past its request, so without the limit the cap's estimate could
-    run low (#362).
+    otherwise burst 16 cores past its request. Nothing measures these containers (a sandbox, and
+    the runner's own), so without the limit the cap's estimate could run low (#362).
     """
     return (cores, cores)
 
@@ -154,10 +158,22 @@ def memory_limit(request_mib: int, limit_mib: int) -> tuple[int, int]:
     return (int(request_mib), int(limit_mib))
 
 
-def job_memory(size: str) -> tuple[int, int]:
-    """A job's memory request (its size) and limit (JOB_MEMORY_LIMIT_FACTOR times that)."""
+def sandbox_memory(size: str) -> tuple[int, int]:
+    """A sandbox's memory request (its size) and limit (JOB_MEMORY_LIMIT_FACTOR times that)."""
     mib = SIZES[size].memory_mib
     return memory_limit(mib, mib * JOB_MEMORY_LIMIT_FACTOR)
+
+
+def job_cpu(size: str) -> tuple[float, float]:
+    """A Function job's CPU request (JOB_REQUEST_FRACTION of its size) and limit (its size)."""
+    cores = SIZES[size].cpu_cores
+    return (cores * JOB_REQUEST_FRACTION, cores)
+
+
+def job_memory(size: str) -> tuple[int, int]:
+    """A Function job's memory request (JOB_REQUEST_FRACTION of its size) and limit."""
+    mib = SIZES[size].memory_mib
+    return memory_limit(int(mib * JOB_REQUEST_FRACTION), mib * JOB_MEMORY_LIMIT_FACTOR)
 
 
 def utc_now(now: datetime | None = None) -> datetime:
@@ -679,10 +695,12 @@ def estimate_job_cost(
     duration_sec: float,
     mode: str = "function",
     gpu_type: str = DEFAULT_GPU_TYPE,
+    meter: Mapping[str, Any] | None = None,
 ) -> dict[str, float | int]:
     """Calculate Modal compute cost for a job run.
 
-    1x Function: cpu_cores * sec * cpu_rate + mem_gib * sec * mem_rate (+ gpu_rate * sec)
+    1x Function: cpu_cores * sec * cpu_rate + mem_gib * sec * mem_rate (+ gpu_rate * sec), with
+    what `meter` (JobMeter) measured for the seconds it covers, and the job's limits for the rest.
     3x Sandbox: CPU and memory rates are multiplied by SANDBOX_CPU_MEM_MULTIPLIER (3.0); GPU stays 1x.
     """
     if size not in SIZES:
@@ -700,8 +718,22 @@ def estimate_job_cost(
     # after; a Sandbox is terminated when it ends. A sandbox job also bills its supervisor
     # Function, which starts first and scales down after (#362).
     billed = sec + CONTAINER_BOOT_SEC + (SCALEDOWN_SEC if mode == "function" else 0.0)
-    cpu_cost = spec.cpu_cores * billed * CPU_CORE_SEC_USD * mult
-    mem_cost = spec.mem_gib * JOB_MEMORY_LIMIT_FACTOR * billed * MEM_GIB_SEC_USD * mult
+    cpu_core_sec = spec.cpu_cores * billed
+    mem_gib_sec = spec.mem_gib * JOB_MEMORY_LIMIT_FACTOR * billed
+    cpu_sec = spec.cpu_cores * sec
+    if meter and mode == "function":
+        # The container is idle while it boots and scales down, so those cost its reservation.
+        idle = billed - sec
+        unmetered = max(0.0, sec - float(meter["sec"]))
+        cpu_sec = float(meter["cpuSec"]) + spec.cpu_cores * unmetered
+        cpu_core_sec = cpu_sec + job_cpu(size)[0] * idle
+        mem_gib_sec = (
+            float(meter["memGiBSec"])
+            + spec.mem_gib * JOB_MEMORY_LIMIT_FACTOR * unmetered
+            + job_memory(size)[0] / 1024.0 * idle
+        )
+    cpu_cost = cpu_core_sec * CPU_CORE_SEC_USD * mult
+    mem_cost = mem_gib_sec * MEM_GIB_SEC_USD * mult
     gpu_cost = GPU_RATES_USD_PER_SEC[gpu_type] * billed if spec.gpu else 0.0
     supervisor_cost = (
         function_cost_usd(
@@ -712,13 +744,64 @@ def estimate_job_cost(
     )
 
     total_usd = round(cpu_cost + mem_cost + gpu_cost + supervisor_cost, 6)
-    cpu_sec = round(spec.cpu_cores * sec, 3)
     gpu_sec: float | int = round(sec, 3) if spec.gpu else 0
     return {
         "usd": total_usd,
-        "cpuSec": cpu_sec,
+        "cpuSec": round(cpu_sec, 3),
         "gpuSec": gpu_sec,
     }
+
+
+class JobMeter:
+    """What Modal bills a Function job for: at each moment, the higher of its request and its use.
+
+    The use comes from the container's cgroup v1 files, which Modal's containers have (there are
+    no v2 ones, 2026-12-24). `earlier` is what an attempt before a preemption measured. Seconds it
+    couldn't measure are left out, and estimate_job_cost charges them at the job's limits.
+    """
+
+    def __init__(
+        self,
+        size: str,
+        earlier: Mapping[str, Any] | None = None,
+        *,
+        cgroup: str | os.PathLike[str] = "/sys/fs/cgroup",
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self._cpu_request = job_cpu(size)[0]
+        self._mem_request = job_memory(size)[0] / 1024.0
+        self._cgroup = Path(cgroup)
+        self._clock = clock
+        start = earlier or {}
+        self._sec = float(start.get("sec", 0.0))
+        self._cpu_sec = float(start.get("cpuSec", 0.0))
+        self._mem_gib_sec = float(start.get("memGiBSec", 0.0))
+        self._last = self._read()
+
+    def _read(self) -> tuple[float, float, float] | None:
+        try:
+            cpu_ns = int((self._cgroup / "cpuacct/cpuacct.usage").read_text())
+            mem = int((self._cgroup / "memory/memory.usage_in_bytes").read_text())
+        except (OSError, ValueError):
+            return None
+        return self._clock(), cpu_ns / 1e9, mem / 1024**3
+
+    def sample(self) -> dict[str, float] | None:
+        """Count the time since the last sample, and return the totals (None before there are any)."""
+        now, last = self._read(), self._last
+        self._last = now
+        if now is not None and last is not None:
+            sec = now[0] - last[0]
+            self._sec += sec
+            self._cpu_sec += max(self._cpu_request * sec, now[1] - last[1])
+            self._mem_gib_sec += max(self._mem_request, last[2], now[2]) * sec
+        if self._sec <= 0:
+            return None
+        return {
+            "sec": round(self._sec, 3),
+            "cpuSec": round(self._cpu_sec, 3),
+            "memGiBSec": round(self._mem_gib_sec, 3),
+        }
 
 
 def function_cost_usd(cpu_cores: float, memory_mib: float, duration_sec: float) -> float:
@@ -852,6 +935,7 @@ def compute_budget(state: Mapping[str, Any], now: datetime | None = None) -> dic
                     _running_elapsed_sec(job, ts),
                     job.get("mode", "function"),
                     job.get("gpuType", cfg.get("gpuType", DEFAULT_GPU_TYPE)),
+                    job.get("meter"),
                 )
                 running_usd += float(est["usd"])
 
@@ -976,7 +1060,7 @@ def build_job_response(
     gpu_type = job.get("gpuType", cfg.get("gpuType", DEFAULT_GPU_TYPE))
 
     if job.get("state") == "running" or _is_kept_sandbox(job, ts):
-        cost = estimate_job_cost(size, _running_elapsed_sec(job, ts), mode, gpu_type)
+        cost = estimate_job_cost(size, _running_elapsed_sec(job, ts), mode, gpu_type, job.get("meter"))
     elif job.get("cost") is not None:
         cost = dict(job["cost"])
     else:
@@ -1190,6 +1274,7 @@ def transition_job(
             duration,
             job.get("mode", "function"),
             job.get("gpuType", DEFAULT_GPU_TYPE),
+            job.get("meter"),
         )
         if job.get("mode") == "sandbox" and keep_sec > 0 and new_state == "done":
             keep_dt = datetime.fromtimestamp(ts.timestamp() + keep_sec, tz=timezone.utc)
