@@ -123,7 +123,7 @@ func fakeSSH(dir string, args []string) int {
 	if err != nil {
 		return 255
 	}
-	time.AfterFunc(8*time.Second, func() { os.Exit(0) })
+	time.AfterFunc(4*time.Second, func() { os.Exit(0) }) // Windows can't delete the test's folders before
 	for {
 		c, err := l.Accept()
 		if err != nil {

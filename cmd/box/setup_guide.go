@@ -647,15 +647,19 @@ func (g *guide) addRemote(ctx context.Context, l connectLine) error {
 		g.say("Connected to %s.", l.name)
 		return nil
 	}
+	next := "Get a new line on the host, then run box setup send --connect '<the new line>'"
+	if l.ssh != "" {
+		next = "To try again with a new line: box setup send --connect ssh:" + l.ssh
+	}
 	// The client shows the certificate's fingerprint when it asks.
 	if m := shownRe.FindStringSubmatch(out); m != nil && !strings.EqualFold(m[1], l.fingerprint) {
-		return fmt.Errorf("didn't connect to %s: the machine at %s isn't the one that printed the line, or the line lacks the fingerprint it starts with. Get a new line on the host, then run box setup send --connect '<the new line>'", l.name, l.addr)
+		return fmt.Errorf("didn't connect to %s: the machine at %s isn't the one that printed the line, or the line lacks the fingerprint it starts with. %s", l.name, l.addr, next)
 	}
 	if err == nil {
 		err = errors.New(endLine(out))
 	}
 	if l.ssh != "" {
-		return fmt.Errorf("couldn't connect to %s over SSH: %s\nTo try again with a new line: box setup send --connect ssh:%s", l.name, strings.ReplaceAll(err.Error(), l.token, "<token>"), l.ssh)
+		return fmt.Errorf("couldn't connect to %s over SSH: %s\n%s", l.name, strings.ReplaceAll(err.Error(), l.token, "<token>"), next)
 	}
 	again := "setup-host.sh --client-only --new-client"
 	if l.name != "pc" {
