@@ -244,6 +244,8 @@ What differs from Daytona, by E2B's docs:
   is the same there.
 - **A finished sandbox is paused**, which costs no compute, so the time kept for `box pull` is free.
   The pause takes about 4 seconds for each GiB of memory, 16 for a medium, and a run's result waits for it.
+  If `box jobs` or `box status` is what first sees that a job ended, box may exit before the pause does.
+  Box's estimate then bills that job to its time limit and up to 35 minutes more, though E2B doesn't.
 - **A lost result can be read for longer.** A sandbox pauses at its time limit instead of being deleted,
   and E2B keeps it for an hour after that.
 - **Setup builds four images**, one for each size, because E2B fixes a sandbox's CPUs and memory in its
