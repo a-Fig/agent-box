@@ -126,6 +126,7 @@ offload runs.
 | `box setup`, `box setup send` | Shows whether this machine's agents can use your hosts, and on Ubuntu or Debian whether it runs jobs itself, and turns either on or off; `send` turns it on, or adds what is missing and checks it again. |
 | `box setup modal`, `box setup cloudflare` | Deploys the Modal cloud runner ($25/mo default cap) or the free Cloudflare fleet manager after showing costs (`--dry-run` previews). Run `setup modal` again to update the runner's code; it keeps your cap. `setup cloudflare --redeploy` updates the manager's code and keeps its tokens. |
 | `box setup daytona` | Adds Daytona sandboxes as metered overflow with an API key and nothing to deploy ($25/mo default cap, [docs/cloud.md](docs/cloud.md#box-setup-daytona)). |
+| `box setup e2b` | The same with E2B's sandboxes, not tried on E2B itself yet; runs are 50 minutes at most ([docs/cloud.md](docs/cloud.md#box-setup-e2b)). |
 | `box setup manager --url <tailnet URL>` | Uses a host's `boxd` as the fleet manager instead of Cloudflare ([docs/cloud.md](docs/cloud.md#a-host-as-the-fleet-manager)). Run `box setup carry` afterward to migrate state ([moving the manager](docs/cloud.md#moving-the-manager)). |
 | `box hosts set <name>`, `box hosts remove <name>` | Updates a host's priority, role (`overflow`/`always-on`), waker URL, on/off switch, or cloud limits; removes a host from `hosts.json`. Also editable in `box app`'s Connections page. |
 | `box hosts notes <name>` | Views a host's prose, specs, and agent observations (`edit` opens `$EDITOR`; `set --spec k=v` updates specs). Requires a fleet manager. |
@@ -194,7 +195,7 @@ long-term direction.
 Start with the [documentation map](docs/README.md) to find the right page:
 
 - [docs/box.md](docs/box.md): every `box` command, flag, and setting
-- [docs/cloud.md](docs/cloud.md): Modal and Daytona overflow, fleet managers, costs, and `box setup`
+- [docs/cloud.md](docs/cloud.md): Modal, Daytona and E2B overflow, fleet managers, costs, and `box setup`
 - [docs/agents/join.md](docs/agents/join.md): agent-driven client setup
 - [provision/README.md](provision/README.md): Linux and Windows host provisioning
 - [docs/queue.md](docs/queue.md): how queued runs wait and start

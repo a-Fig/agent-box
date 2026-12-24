@@ -117,7 +117,7 @@ show the job running there now, with its log's last lines, or how long the box h
 the jobs it ran before, each linked to its page (#184, 2026-11-25).
 
 **Jobs**: running and finished, filterable by repo, agent, kind, host and result. Each says which
-host it runs on: a PC, or a cloud host such as Modal or Daytona, whose jobs `box` reports as they start and end
+host it runs on: a PC, or a cloud host such as Modal, Daytona or E2B, whose jobs `box` reports as they start and end
 (#753). A cloud job shows only its log's last 2KiB, can't be cancelled here and isn't in History. A
 PC's own page lists that PC's jobs and the cloud's; Cloudflare's lists every host's. A PC's job shows
 its whole log, from the box or, once that is gone, from the copy `boxd` keeps for 7 days, and only
@@ -142,7 +142,7 @@ The same binding runs `box cloud stop` and `box cloud resume` for a cloud host's
 **Stop jobs** and **Resume runner**, which a browser tab leaves out: the runner's token stays on
 the laptop. Each
 form is a command's flags, drawn from `connKinds` in that file, so a new kind of host is one entry
-there plus its setup command. Today Modal, Daytona and the fleet controller connect from the page (the controller with `box setup cloudflare`, #464, or on a host as below, and only while there is none: setting it up again makes new tokens every host must copy, so that stays a terminal command); the PC shows its setup instructions, and every host can be changed (priority, a PC's role and waker, and a runner's limits and
+there plus its setup command. Today Modal, Daytona, E2B and the fleet controller connect from the page (the controller with `box setup cloudflare`, #464, or on a host as below, and only while there is none: setting it up again makes new tokens every host must copy, so that stays a terminal command); the PC shows its setup instructions, and every host can be changed (priority, a PC's role and waker, and a runner's limits and
 pause) or removed. Secrets go to `box setup` on stdin and never come back to the page. In a browser
 tab, the page lists the hosts it knows and the commands.
 

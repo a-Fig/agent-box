@@ -7,6 +7,7 @@ agent-box runs on machines you own first. Three optional components sit beside t
   [`runner-v1`](runner-protocol.md).
 - **Daytona sandboxes** (`kind: "daytona"`): the same overflow on [Daytona](https://daytona.com),
   with an API key and nothing to deploy ([below](#box-setup-daytona)).
+- **E2B sandboxes** (`kind: "e2b"`): the same on [E2B](https://e2b.dev) ([below](#box-setup-e2b)).
 - **Fleet manager** (also called the fleet controller): holds each host's last dashboard state, the
   global cloud-launch pause, the fleet tier list, host on/off switches, and host notes over
   [`controller-v1`](controller-protocol.md). Runs in one of two places:
@@ -17,19 +18,20 @@ agent-box runs on machines you own first. Three optional components sit beside t
     no Cloudflare dependency, but goes down whenever that host sleeps or turns off and only answers
     on the tailnet ([below](#a-host-as-the-fleet-manager)).
 
-None of them is required. `box setup modal`, `box setup daytona`, `box setup cloudflare`, and
-`box setup manager` all support `--dry-run` to preview every step and config diff without making network calls or
+None of them is required. `box setup modal`, `box setup daytona`, `box setup e2b`,
+`box setup cloudflare`, and `box setup manager` all support `--dry-run` to preview every step and config diff without making network calls or
 writing files.
 
 ## What it costs
 
-The aim is $0 a month. Prices and plan limits are as of 2026-11-27 (Daytona's: 2026-12-24); check
+The aim is $0 a month. Prices and plan limits are as of 2026-11-27 (Daytona's and E2B's: 2026-12-24); check
 the providers' pages before relying on them.
 
 | | Free part | What needs a card |
 | --- | --- | --- |
 | Modal runner | Modal's Starter plan includes $30 of compute credit a month. box caps the runner at $25 a month by default, and it keeps no warm containers (`min_containers=0`), so an idle runner costs nothing; its endpoint bills while it answers and for about a minute after. | Spending past the monthly credit. Set a hard limit in Modal too (below). |
 | Daytona sandboxes | A new account comes with free credit. After it, a medium sandbox is about $0.27 an hour, billed by the second, and box's image (1.5 GiB) about $0.12 a month. box caps it at $25 a month by default, and nothing runs between jobs. | Spending past the free credit. Set a hard limit in Daytona too ([below](#box-setup-daytona)). |
+| E2B sandboxes | A new account comes with $100 of credit, once. After it, a medium sandbox is about $0.27 an hour ($0.000014 per vCPU-second and $0.0000045 per GiB-second), and a paused one costs no compute. box caps it at $25 a month by default, and nothing runs between jobs. | Spending past the credit. Set a hard limit in E2B too ([below](#box-setup-e2b)). |
 | Fleet controller | Workers Free: 100,000 requests a day and SQLite Durable Objects, with no D1, KV or R2. A host sends about 2,000 to 3,000 requests a day, so a handful of hosts fit. | Nothing. Past the daily limit Cloudflare refuses requests until the next day; it doesn't bill. |
 
 Modal bills two ways, chosen by the host's `mode`:
@@ -44,7 +46,8 @@ Each cloud run prints a cost line, and `box status` shows the month's spend agai
 ## Budget guardrails
 
 Several limits stack, so one mistake doesn't become a bill. These are the Modal runner's; Daytona
-has the same settings, and [its section](#box-setup-daytona) says what differs:
+and E2B have the same settings, and their sections ([Daytona](#box-setup-daytona), [E2B](#box-setup-e2b))
+say what differs:
 
 - **`capUSD`** (default 25): the runner's monthly cap. Once spent plus running cost reaches it,
   the runner answers `402 budget` and `box run` moves on to your other hosts (exit 75 if none can
@@ -219,28 +222,39 @@ leaves the old one, which is safe to delete.
 
 ## `box setup e2b`
 
-[E2B](https://e2b.dev) rents Linux VMs by the second (#772). It has nowhere to host a runner, so
-`box` does the runner's part itself: it starts one sandbox for each job, runs the job there and
-reads its log, all from your machine. Nothing is deployed and no CLI is needed, only an API key
-from [its console](https://console.e2b.dev/?tab=keys).
+[E2B](https://e2b.dev) rents Linux VMs by the second (#772). It works as [Daytona](#box-setup-daytona)
+does: `box` is the runner, with the same flags, the same limits kept on one computer, and the same reach
+for `box cloud stop`.
 
-What to know before connecting it (E2B's docs, 2026-12-24):
+**Nothing here has run on E2B itself yet** (2026-12-24). It is written from E2B's docs, API spec and SDK
+source, and tested against a stand-in. `TestE2BLive` in `cmd/box` runs one real job, given a key.
 
-- **Cost.** $0.000014 per vCPU-second and $0.0000045 per GiB-second while a sandbox runs, so a
-  medium box is about $0.27 an hour. The Hobby plan starts with a one-time $100 credit.
-- **Hobby's limits.** A sandbox runs for at most an hour, so a job's longest timeout is 50 minutes,
-  on Pro too: E2B's API doesn't say which plan a key is on. Ten run at once, each of up
-  to 8 vCPUs, 8 GiB and 25 GiB of free disk, so a medium or large box has less disk there than on a
-  PC. There are no GPUs.
-- **After a job** its sandbox is paused, which costs no compute, and its files stay for `box pull`
-  for five minutes (`keepSec`). E2B deletes it after an hour, the least it allows.
-- **If your machine goes away mid-job,** the job runs on. Its sandbox pauses at its time limit, and
-  its result can still be read for an hour after that.
-- **Setup builds four images,** one for each size, because E2B fixes a sandbox's CPUs and memory in
-  its image. A later `box` that installs other tools builds its own, and the first job of each size
-  waits for that.
-- **The spend `box` shows counts only this machine's jobs.** E2B's API has no figure to read, so set
-  a monthly spending limit on [its Limits page](https://console.e2b.dev/?tab=limits) as the backstop.
+Make an API key in [E2B's console](https://console.e2b.dev/?tab=keys) and save it to a file, alone on
+one line:
+
+```sh
+box setup e2b --dry-run --token-in e2b-key.txt   # see the plan first
+box setup e2b --token-in e2b-key.txt             # or --token-in - to read stdin
+```
+
+What differs from Daytona, by E2B's docs:
+
+- **Runs are 50 minutes at most**, which is also the default `--max-timeout`. E2B's Hobby plan ends a
+  sandbox after an hour. Pro allows a day, but the API doesn't say which plan a key is on, so the limit
+  is the same there.
+- **A finished sandbox is paused**, which costs no compute, so the time kept for `box pull` is free.
+- **A lost result can be read for longer.** A sandbox pauses at its time limit instead of being deleted,
+  and E2B keeps it for an hour after that.
+- **Setup builds four images**, one for each size, because E2B fixes a sandbox's CPUs and memory in its
+  image. When a later `box` changes the tools in it, the first job of each size waits for a new one.
+- **Hobby allows** ten sandboxes at once, and 25 GiB of free disk in each, so medium and large have less
+  disk than on a PC.
+
+**The hard limit is E2B's own**: a monthly spending limit for each project, on
+[its Limits page](https://console.e2b.dev/?tab=limits).
+
+`box hosts remove e2b` deletes the token file. Box's templates (`agent-box-…`) and the API key stay in
+the E2B account until you delete them there.
 
 ## `box setup cloudflare`
 
