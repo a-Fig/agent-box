@@ -333,6 +333,9 @@ if ($LASTEXITCODE -ne 75) { throw 'Expected exit 75 for a third GPU box' }
 Pop-Location
 ```
 
+A box of another size gets the GPU too: `& $box run ... --gpu --size small -- 'nvidia-smi && nproc'`
+lists the RTX 3070 and prints 2 (passed 2026-12-23).
+
 Pick My PC in the tray. Within a tick both GPU boxes show `STOPPED` in `box ls`,
 and `nvidia-smi` on Windows no longer lists their processes. Then:
 

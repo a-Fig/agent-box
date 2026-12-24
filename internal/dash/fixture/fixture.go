@@ -524,7 +524,7 @@ func Allot(m *dash.Machine, boxes []dash.Box) {
 		m.Allocated.Memory += b.MemLimit
 		m.Allocated.Instances++
 		m.Allocated.Disk += bytesOf(sz.Disk)
-		if sz.GPU {
+		if b.GPU {
 			gpus++
 		}
 		b.CPUs = sz.CPUs
@@ -542,7 +542,8 @@ func Allot(m *dash.Machine, boxes []dash.Box) {
 		return max(n, 0)
 	}
 	m.Room = dash.Room{Mini: fits("mini"), Small: fits("small"), Medium: fits("medium"), Large: fits("large")}
-	m.Room.GPU = max(min(fits("gpu"), mode.GPUBoxes-gpus), 0)
+	m.Room.GPUAny = max(min(m.Room.Mini, mode.GPUBoxes-gpus), 0)
+	m.Room.GPU = min(fits("gpu"), m.Room.GPUAny)
 }
 
 // finish works out what follows from the boxes and jobs: allocations, room,

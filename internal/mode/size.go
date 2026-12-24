@@ -1,6 +1,7 @@
 package mode
 
 import (
+	"cmp"
 	"math"
 	"strconv"
 	"strings"
@@ -18,8 +19,18 @@ type Size struct {
 	Disk   string `json:"disk"`   // root disk size
 	// GPU boxes get the PC's RTX 3070 (GPUDevices, GPUEnv). Up to GPUBoxes
 	// share it, always as throwaways, and the tray stops them rather than
-	// pausing them, because a frozen CUDA process keeps its VRAM.
+	// pausing them, because a frozen CUDA process keeps its VRAM. The gpu size
+	// always has it; a box of any other size can too (WithGPU).
 	GPU bool `json:"gpu,omitempty"`
+}
+
+// Label is the size as LookupSize reads it back: "medium", "gpu", or
+// "medium+gpu" for a medium box with the GPU.
+func (s Size) Label() string {
+	if s.GPU {
+		return WithGPU(s.Name)
+	}
+	return s.Name
 }
 
 // Sizes is the size table, smallest first. docs/DESIGN.md and the box skill
@@ -58,8 +69,21 @@ var MemoryBudgets = map[Mode]string{MyPC: "12GiB", Shared: "12GiB", Full: "32GiB
 // MemoryCapKey is the project key the tray sets from MemoryBudgets.
 const MemoryCapKey = "limits.memory"
 
-// GPUSize is the name of the GPU box size.
+// GPUSize is the size of a box asked for with the GPU and no size.
 const GPUSize = "gpu"
+
+// GPUKey is the instance config key, "true", of a box that has the GPU.
+const GPUKey = "user.box.gpu"
+
+const plusGPU = "+gpu"
+
+// WithGPU is the label of size name with the GPU; "" is the gpu size.
+func WithGPU(name string) string {
+	if name == "" || name == GPUSize || strings.HasSuffix(name, plusGPU) {
+		return cmp.Or(name, GPUSize)
+	}
+	return name + plusGPU
+}
 
 // GPUBoxes is how many GPU boxes may run at once. They share the card's time
 // about evenly, but nothing divides its 8GB: past that, Windows moves the overflow
@@ -95,8 +119,8 @@ var GPUEnv = map[string]string{
 // so `box` can tell the agent its job was killed on purpose.
 const StoppedKey = "user.box.stopped"
 
-// IsGPU says whether an instance's config records the GPU size.
-func IsGPU(config map[string]string) bool { return config[SizeKey] == GPUSize }
+// IsGPU says whether an instance's config records that it has the GPU.
+func IsGPU(config map[string]string) bool { return SizeOf(config).GPU }
 
 // SizeKey is the instance config key that holds a box's size.
 const SizeKey = "user.box.size"
@@ -114,23 +138,26 @@ func SizeNames() string {
 	return strings.Join(n, ", ")
 }
 
-// LookupSize finds a size by name.
+// LookupSize finds a size by name or label ("medium", "medium+gpu").
 func LookupSize(name string) (Size, bool) {
+	name, gpu := strings.CutSuffix(name, plusGPU)
 	for _, s := range Sizes {
-		if s.Name == name {
+		if s.Name == name && !(gpu && s.GPU) {
+			s.GPU = s.GPU || gpu
 			return s, true
 		}
 	}
 	return Size{}, false
 }
 
-// SizeOf is the size an instance's config records; medium when the key is
-// missing or unknown.
+// SizeOf is the size an instance's config records, with the GPU if it has
+// it; medium when the size is missing or unknown.
 func SizeOf(config map[string]string) Size {
-	if s, ok := LookupSize(config[SizeKey]); ok {
-		return s
+	s, ok := LookupSize(config[SizeKey])
+	if !ok {
+		s, _ = LookupSize(DefaultSize)
 	}
-	s, _ := LookupSize(DefaultSize)
+	s.GPU = s.GPU || config[GPUKey] == "true"
 	return s
 }
 

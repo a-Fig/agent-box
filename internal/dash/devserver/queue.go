@@ -111,9 +111,7 @@ func (s *server) fits(j *dash.Job) bool {
 	if i := s.findBox(j.Box); i >= 0 {
 		return s.sc.State.Boxes[i].State == dash.BoxRunning && !s.busy(j.Box)
 	}
-	m := s.machine()
-	room := map[string]int{"mini": m.Room.Mini, "small": m.Room.Small, "medium": m.Room.Medium, "large": m.Room.Large, "gpu": m.Room.GPU}
-	return room[j.Size] > 0
+	return s.machine().Room.Fits(j.Size, j.GPU) > 0
 }
 
 // stepQueue starts the first waiting job that fits, if the PC isn't frozen, and keeps each waiting

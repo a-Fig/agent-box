@@ -419,7 +419,7 @@ func evaluateCandidate(index int, c fleetCandidate, req pickRequest, sz mode.Siz
 
 func evaluateGPUCandidate(ev hostEval, req pickRequest, sz mode.Size) hostEval {
 	c := ev.candidate
-	if req.Box != "" && (c.RepoBox == nil && c.HasGPU || c.RepoBox != nil && c.RepoBox.Size != mode.GPUSize) {
+	if req.Box != "" && (c.RepoBox == nil && c.HasGPU || c.RepoBox != nil && !isGPUSize(c.RepoBox.Size)) {
 		ev.invalid = true
 		ev.markUnavailable("", invalidGPUBox(req.Box).Error(), req, sz)
 		return ev
@@ -430,7 +430,7 @@ func evaluateGPUCandidate(ev hostEval, req pickRequest, sz mode.Size) hostEval {
 		return ev
 	}
 	if req.Box != "" {
-		if c.RepoBox == nil || !boxMatches(c.RepoBox, req.Box) || c.RepoBox.Size != mode.GPUSize || c.RepoBoxThrowaway {
+		if c.RepoBox == nil || !boxMatches(c.RepoBox, req.Box) || !isGPUSize(c.RepoBox.Size) || c.RepoBoxThrowaway {
 			ev.markUnavailable("", fmt.Sprintf("box %s is not a reusable GPU box on this host", req.Box), req, sz)
 			return ev
 		}
@@ -466,13 +466,17 @@ func evaluateGPUCandidate(ev hostEval, req pickRequest, sz mode.Size) hostEval {
 		ev.markRoomHeld(req, sz)
 		return ev
 	}
-	if sizeFits(c.Sizes, mode.GPUSize) {
+	room := sz.Name
+	if c.Host.Kind != "" {
+		room = mode.GPUSize // a cloud runner has one GPU size, whatever the run asks
+	}
+	if sizeFits(c.Sizes, room) {
 		ev.canStart = true
 		ev.startAff = repoHostAffinity(c, req)
 		ev.startReason = "GPU free with room"
 		return ev
 	}
-	ev.markUnavailable(refusedFull, "no room for a gpu box", req, sz)
+	ev.markUnavailable(refusedFull, "no room for a "+sz.Label()+" box", req, sz)
 	return ev
 }
 

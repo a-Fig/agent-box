@@ -165,6 +165,18 @@ func TestCapacityEstimateForNamedBoxDependsOnWhetherItExists(t *testing.T) {
 	}
 }
 
+// A GPU run is pointed at a smaller box that still has the GPU, never at large (more CPUs).
+func TestCapacitySuggestsASmallerGPUBox(t *testing.T) {
+	hostsTestPath(t)
+	f := &fakePC{t: t, refuse: memoryRefusal, mode: "full", project: map[string]string{"limits.memory": "5GiB", "info": "{}"}}
+	a, out := testApp(f)
+	t.Chdir(newRepo(t))
+	code := run(context.Background(), a, []string{"run", "--gpu", "--no-queue", "--reason", testReason, "true"}, nil)
+	if code != exitPaused || !strings.Contains(out.String(), "A medium box with the GPU appears to fit now") {
+		t.Fatalf("run --gpu = %d, %q", code, out)
+	}
+}
+
 func TestCapacityDistinguishesContainerAndInstanceLimits(t *testing.T) {
 	for _, tc := range []struct{ resource, message string }{
 		{"containers", `Error: Reached maximum number of instances of type "container" in project "agents"`},

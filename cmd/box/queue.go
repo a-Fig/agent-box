@@ -171,7 +171,7 @@ func (a *App) enqueue(ctx context.Context, q queueRun) (r JobResult, msg string,
 			req.OriginKey = repoOriginKey(q.rp.Top, q.info.Repo)
 		}
 	}
-	if q.new && req.Size == "" {
+	if q.sz.GPU || q.new && req.Size == "" { // the request says GPU apart from the size
 		req.Size = q.sz.Name
 	}
 	req.HistoryKey = q.rp.OriginKey

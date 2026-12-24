@@ -121,7 +121,7 @@ offload runs.
 | Command | What it does |
 |---|---|
 | `box status` | Shows host availability, mode, room per size, and this repo's box. |
-| `box run --reason "..." -- <cmd>` | Runs a command on a box (`--new` throwaway, `--size mini\|small\|medium\|large`, `--gpu`). |
+| `box run --reason "..." -- <cmd>` | Runs a command on a box (`--new` throwaway, `--size mini\|small\|medium\|large`, `--gpu` with any size). |
 | `box jobs`, `box job <id>` | Lists fleet jobs, or reattaches to one after Ctrl-C. |
 | `box cancel <id>` | Stops a running job or removes a queued job. |
 | `box pull <id> <path> <dir>` | Copies files out of a job's checkout. |
@@ -158,7 +158,7 @@ runs inside a WSL2 distro. This repository provides three pieces of glue:
 | small | 2 | 2 GiB | 18 GiB |
 | medium (default) | 4 | 4 GiB | 30 GiB |
 | large | 8 | 8 GiB | 40 GiB |
-| gpu (PC's RTX 3070, shared by up to two) | 6 | 8 GiB | 40 GiB |
+| gpu (`--gpu` alone: PC's RTX 3070, shared by up to two) | 6 | 8 GiB | 40 GiB |
 
 **Box lifetime.** A repo keeps its box for 2 hours after its last job so the next run starts warm.
 After 3 idle minutes, the host stops the box and restarts it on the next run with checkout and

@@ -28,7 +28,8 @@
           "small": 2,
           "medium": 1,
           "large": 0,
-          "gpu": 0
+          "gpu": 0,
+          "gpuAny": 2
         },
         "wslMemory": 7557968035,
         "boxd": {

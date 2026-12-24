@@ -60,12 +60,13 @@ func HostConfig(gpu bool) dash.Config {
 	return c
 }
 
-// sizeOf is a waiting job's size.
+// sizeOf is a waiting job's size, with the GPU if it asked for it.
 func (it *queued) sizeOf() mode.Size {
-	if sz, ok := mode.LookupSize(it.Size); ok {
-		return sz
+	sz, ok := mode.LookupSize(it.Size)
+	if !ok {
+		sz, _ = mode.LookupSize(mode.DefaultSize)
 	}
-	sz, _ := mode.LookupSize(mode.DefaultSize)
+	sz.GPU = sz.GPU || it.GPU
 	return sz
 }
 
@@ -183,7 +184,7 @@ func keptThrowawayWindow(in Instance, now time.Time) bool {
 func (w *Watcher) claimThrowaway(ctx context.Context, box, repoKey, size, job string, startStopped bool) (bool, error) {
 	return w.reserveThrowaway(ctx, box, job, func(in Instance) bool {
 		return claimable(in, w.Now(), startStopped) && in.Config[jobrun.ThrowawayRepoKey] == repoKey &&
-			mode.SizeOf(in.Config).Name == size
+			mode.SizeOf(in.Config).Label() == size
 	})
 }
 
@@ -405,34 +406,21 @@ func (w *Watcher) roomFor(it *queued, byName map[string]Instance, room dash.Room
 		return dash.RefusedFull // a throwaway's name is taken; it waits for a fresh one
 	}
 	sz := it.sizeOf()
-	var fits int
-	switch sz.Name {
-	case "mini":
-		fits = room.Mini
-	case "small":
-		fits = room.Small
-	case "medium":
-		fits = room.Medium
-	case "large":
-		fits = room.Large
-	case mode.GPUSize:
-		fits = room.GPU
-		if fits < 1 && gpuBoxes(w.lastIns) >= mode.GPUBoxes {
-			return dash.RefusedGPUBusy // else the GPU can take one more, and a gpu box has no room (#632)
-		}
+	switch {
+	case room.Fits(sz.Name, sz.GPU) > 0:
+		return ""
+	case sz.GPU && gpuBoxes(w.lastIns) >= mode.GPUBoxes:
+		return dash.RefusedGPUBusy // else the GPU can take one more, and a box this size has no room (#632)
 	}
-	if fits < 1 {
-		return dash.RefusedFull
-	}
-	return ""
+	return dash.RefusedFull
 }
 
 // holdsRoom says whether a job that waits because of why has waited long enough to get the next
 // room (dash.QueueHold, #631). Only one that room alone can start holds it. The rest would keep
 // boxes idle for nothing: a job in My PC, one waiting for the GPU while others have it, one Incus just
 // refused (noRoomBackoff), one with a box already, and one too big for the caps even once every box
-// that ends by itself is gone. A GPU job doesn't fit beside another GPU box in Shared, so there it
-// waits for that box, which can train for hours, and holds nothing (#745). With w.mu held.
+// that ends by itself is gone. A GPU job too big to fit beside another GPU box (two of the gpu size
+// in Shared) waits for that box, which can train for hours, and holds nothing (#745). With w.mu held.
 func (w *Watcher) holdsRoom(it *queued, why string, now time.Time, byName map[string]Instance) bool {
 	if _, exists := byName[it.Box]; exists || now.Sub(it.QueuedAt) < dash.QueueHold || now.Before(w.noRoom[it.Job]) {
 		return false

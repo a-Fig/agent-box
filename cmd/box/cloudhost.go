@@ -426,6 +426,10 @@ func (c *cloudHost) start(ctx context.Context, o RunOpts, sz mode.Size, prepared
 	if o.Timeout > 0 && timeoutSec == 0 {
 		timeoutSec = 1
 	}
+	size := sz.Name
+	if sz.GPU {
+		size = mode.GPUSize // the one size a runner gives the GPU
+	}
 	spec := cloudJobSpec{
 		ID:         bareID,
 		Repo:       prepared.repo.Name,
@@ -433,7 +437,7 @@ func (c *cloudHost) start(ctx context.Context, o RunOpts, sz mode.Size, prepared
 		Cmd:        cloudCommand(o.Cmd),
 		Env:        env,
 		TimeoutSec: timeoutSec,
-		Size:       sz.Name,
+		Size:       size,
 		Reason:     o.Reason,
 		Source:     prepared.snap.source,
 		ReportCmd:  cloudReportCmd(),

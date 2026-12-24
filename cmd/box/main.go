@@ -88,8 +88,9 @@ Sizes & GPU (CPUs, RAM, disk; identical in every mode):
   %s.
   --size picks the size of a newly launched box (default medium). Existing boxes
   are never resized; requesting a different size launches a throwaway.
-  --gpu is shorthand for --size gpu (two GPU boxes share the card in Full, one fits in Shared; always throwaways;
-  exits 75 on hosts without a GPU; stopped by the tray in My PC).
+  --gpu gives the box the PC's GPU, at any --size (alone it is --size gpu). At most two GPU boxes
+  share the card; in Shared two of size gpu don't fit. Always throwaways; exits 75 on hosts
+  without a GPU; stopped by the tray in My PC.
   CPU throwaways may reuse an idle box for the same repo and size (--fresh skips reuse).
   If an Incus image lookup hits EOF, box retries the launch once.
 
@@ -218,13 +219,13 @@ func run(ctx context.Context, a *App, args []string, stdin io.Reader) int {
 	case "new":
 		ttl := fs.Duration("ttl", idleTTL, "lifetime, stored as user.expires; it also holds the box until then")
 		size := fs.String("size", "", mode.SizeNames()+" (default "+mode.DefaultSize+")")
-		gpu := fs.Bool("gpu", false, "same as --size gpu")
+		gpu := fs.Bool("gpu", false, "give the box the GPU; without --size, a box of size gpu")
 		reason := fs.String("reason", "", "why this needs a box (optional; 10 to 300 characters)")
 		if parseInterspersed(fs, args[1:]) != nil || fs.NArg() > 1 {
 			return 2
 		}
-		if !gpuSize(a, size, *gpu) {
-			return 2
+		if *gpu {
+			*size = mode.WithGPU(*size)
 		}
 		why, err := checkReason(*reason, false, "--reason")
 		if err != nil {
@@ -251,7 +252,7 @@ func run(ctx context.Context, a *App, args []string, stdin io.Reader) int {
 		ttl := fs.Duration("ttl", idleTTL, "initial lifetime of a --new box before the job starts")
 		timeout := fs.Duration("timeout", 0, "kill the command after this long (exit 124)")
 		size := fs.String("size", "", "size of a box this run launches: "+mode.SizeNames()+" (default "+mode.DefaultSize+")")
-		gpu := fs.Bool("gpu", false, "same as --size gpu: run in a throwaway GPU box")
+		gpu := fs.Bool("gpu", false, "run in a throwaway box with the GPU; without --size, one of size gpu")
 		envs := envFlags{}
 		fs.Var(envs, "env", "K=V passed to the command (repeatable; no secrets)")
 		reason := fs.String("reason", "", "required: one or two sentences (10 to 300 characters) on why this run needs a box")
@@ -266,8 +267,8 @@ func run(ctx context.Context, a *App, args []string, stdin io.Reader) int {
 			fmt.Fprintln(a.Err, "box: --box cannot be used with --new or --fresh")
 			return 2
 		}
-		if !gpuSize(a, size, *gpu) {
-			return 2
+		if *gpu {
+			*size = mode.WithGPU(*size)
 		}
 		why, err := checkReason(*reason, true, "--reason")
 		if err != nil {
@@ -282,7 +283,7 @@ func run(ctx context.Context, a *App, args []string, stdin io.Reader) int {
 		if err == nil && r.State == stateQueued {
 			// This process follows the job through the queue and into its box (#93).
 			info := jobMeta{Reason: why, Command: displayCommand(fs.Args()), Agent: agentInfo{Worktree: dir}, Source: r.Source}
-			a.recordQueuedOnHost(info, r.Job, r.fleetHost, *size == mode.GPUSize, r.throwaway)
+			a.recordQueuedOnHost(info, r.Job, r.fleetHost, isGPUSize(*size), r.throwaway)
 			r, err = a.followQueuedResult(ctx, r)
 			if r.Source == nil {
 				r.Source = info.Source
@@ -586,19 +587,6 @@ func run(ctx context.Context, a *App, args []string, stdin io.Reader) int {
 	}
 	fmt.Fprint(a.Err, usageText())
 	return 2
-}
-
-// gpuSize folds --gpu into --size, refusing --gpu with another size.
-func gpuSize(a *App, size *string, gpu bool) bool {
-	if !gpu {
-		return true
-	}
-	if *size != "" && *size != mode.GPUSize {
-		fmt.Fprintf(a.Err, "box: --gpu and --size %s don't mix\n", *size)
-		return false
-	}
-	*size = mode.GPUSize
-	return true
 }
 
 // parseInterspersed lets flags follow positional arguments ("box new foo --ttl 2h").

@@ -34,7 +34,7 @@ type StatusReport struct {
 	Replaceable int        `json:"replaceable,omitempty"`
 	Sizes       []SizeRoom `json:"sizes"`
 	Room        string     `json:"room"` // like "1 large, or 2 medium, or 4 small, or 8 mini"; "none (disk: 205GiB of 210GiB allocated)"; "no limit"
-	// GPU is "free", "free, but no room ...", "in use: job X; 1 more fits",
+	// GPU is "free", "free, at size small or smaller", "free, but no room ...", "in use: job X; 1 more fits",
 	// "unavailable: ..." (My PC) or gpuNone.
 	GPU     string            `json:"gpu"`
 	Repo    string            `json:"repo,omitempty"`    // when run in a git repo
@@ -283,7 +283,7 @@ func (a *App) probeHostStatus(ctx context.Context, opts hostProbeOpts) hostStatu
 	}
 
 	if repoBox != nil {
-		s.RepoBox = &RepoBox{Name: repoBox.Name, Size: mode.SizeOf(repoBox.Config).Name, Status: repoBox.Status, Expires: repoBox.Config[expiresKey], Running: []JobInfo{}}
+		s.RepoBox = &RepoBox{Name: repoBox.Name, Size: mode.SizeOf(repoBox.Config).Label(), Status: repoBox.Status, Expires: repoBox.Config[expiresKey], Running: []JobInfo{}}
 		if mode.ProtectedDeadline(s.RepoBox.Expires) {
 			s.RepoBox.Expires, s.RepoBox.protected = "", true // the year 9999: a job holds the box, and boxd sets its expiry after
 		}
@@ -349,10 +349,18 @@ func (a *App) gpuStatus(ctx context.Context, s StatusReport, insts []instance) s
 			holders = append(holders, holder)
 		}
 	}
-	room := true
-	for _, sz := range s.Sizes {
-		if sz.GPU && sz.Fits == 0 {
-			room = false
+	// The biggest size with room; the gpu size comes last.
+	room, upTo := false, ""
+	for _, sz := range slices.Backward(s.Sizes) {
+		if sz.Fits != 0 {
+			room = true
+			if !sz.GPU {
+				upTo = " at size " + sz.Name
+				if sz.Name != mode.Sizes[0].Name {
+					upTo += " or smaller"
+				}
+			}
+			break
 		}
 	}
 	used := "in use: " + strings.Join(holders, "; ")
@@ -360,11 +368,14 @@ func (a *App) gpuStatus(ctx context.Context, s StatusReport, insts []instance) s
 	case left <= 0:
 		return used
 	case len(holders) > 0 && room:
-		return fmt.Sprintf("%s; %d more fits", used, left)
+		return fmt.Sprintf("%s; %d more fits%s", used, left, upTo)
 	case len(holders) > 0:
-		return used + "; no room for another gpu box now"
+		return used + "; no room for another GPU box now"
 	case !room:
-		return "free, but no room for a gpu box now"
+		return "free, but no room for a GPU box now"
+	}
+	if upTo != "" {
+		return "free," + upTo
 	}
 	return "free"
 }

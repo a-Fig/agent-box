@@ -21,6 +21,7 @@ import (
 
 	"github.com/a-Fig/agent-box/internal/dash"
 	"github.com/a-Fig/agent-box/internal/jobrun"
+	"github.com/a-Fig/agent-box/internal/mode"
 )
 
 // fakeIncus is a project whose boxes and job files a test sets.
@@ -366,6 +367,9 @@ func (f *fakeIncus) CLI(_ context.Context, stdin string, args ...string) ([]byte
 			}
 		}
 		in := inst(args[2], "Running", size, t0)
+		if slices.Contains(args, mode.GPUKey+"=true") {
+			in.Config[mode.GPUKey] = "true"
+		}
 		if origin != "" {
 			in.Config[jobrun.RepoOriginKey] = origin
 		}

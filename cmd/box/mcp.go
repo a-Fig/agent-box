@@ -114,11 +114,11 @@ var tools = []tool{
 
 // sizeArg is the size property of box_run.
 var sizeArg = map[string]any{"type": "string", "enum": sizeEnum(),
-	"description": "Box size: mini (1 CPU: lint or one test package), small (quick unit tests, or a server you leave running), medium (default), large (big Gradle/Android builds or memory-hungry suites), or gpu. Existing repo boxes are never resized; requesting a different size uses a throwaway."}
+	"description": "Box size: mini (1 CPU: lint or one test package), small (quick unit tests, or a server you leave running), medium (default), large (big Gradle/Android builds or memory-hungry suites), or gpu (6 CPUs, 8 GiB, with the GPU). Existing repo boxes are never resized; requesting a different size uses a throwaway."}
 
 // gpuArg is the gpu property of box_run.
 var gpuArg = map[string]any{"type": "boolean",
-	"description": "Shorthand for size: gpu (CUDA/PyTorch, or heavy WebGL). WebGL needs Chromium flags --use-gl=angle --use-angle=gl-egl --ignore-gpu-blocklist, and host pinned to the PC: a cloud GPU draws it on the CPU. Always uses a throwaway. In Full, two GPU boxes share the card's speed and 8 GB; in Shared one fits. When no more fit, runs with push queue and others exit 75. Exits 75 on hosts without a GPU or in My PC mode (which stops GPU boxes)."}
+	"description": "Give the box the PC's GPU (CUDA/PyTorch, or heavy WebGL), at any size; without size, size: gpu. A WebGL check needs little, so a small or medium one starts sooner. WebGL needs Chromium flags --use-gl=angle --use-angle=gl-egl --ignore-gpu-blocklist, and host pinned to the PC: a cloud GPU draws it on the CPU. Always uses a throwaway. At most two GPU boxes share the card's speed and 8 GB (in Shared, two of size gpu don't fit). When no more fit, runs with push queue and others exit 75. Exits 75 on hosts without a GPU or in My PC mode (which stops GPU boxes)."}
 
 func sizeEnum() []string {
 	var n []string
@@ -139,7 +139,7 @@ var jobOutput = obj(map[string]any{
 	"why":      str("In state queued: wait reason: full (no room), gpu-busy (other boxes hold the GPU), or mypc."),
 	"capacity": obj(map[string]any{
 		"limits":      map[string]any{"type": "array", "items": str("Limiting resource, queue (next room is reserved for a waiting job), or unknown.")},
-		"smallerSize": str("Smaller size that appears to fit on the selected host now."),
+		"smallerSize": str("Smaller size that appears to fit on the selected host now; for a GPU run, keep gpu: true with it."),
 	}, "limits"),
 	"exitCode": map[string]any{"type": []string{"integer", "null"},
 		"description": "Command's exit code when state is done; 75 when paused or refused; null while the job is still running."},
@@ -504,10 +504,7 @@ func callTool(ctx context.Context, base *App, params json.RawMessage, notify fun
 	}
 	args := p.Arguments
 	if args.GPU {
-		if args.Size != "" && args.Size != mode.GPUSize {
-			return textResult("gpu and size "+args.Size+" don't mix", true)
-		}
-		args.Size = mode.GPUSize
+		args.Size = mode.WithGPU(args.Size)
 	}
 	out := &tailBuffer{max: 32 << 10}
 	a := *base
@@ -651,9 +648,9 @@ func callTool(ctx context.Context, base *App, params json.RawMessage, notify fun
 		info := jobMeta{Reason: reason, Command: displayCommand([]string{args.Command}), Agent: agentInfo{Worktree: filepath.FromSlash(args.Dir)}, Source: r.Source, envKey: envKey(args.Env)}
 		startWatch := func(throwaway, queued bool) bool {
 			if r.fleetHost != nil {
-				return a.startWatchOnHost(info, r.Job, *r.fleetHost, args.Size == mode.GPUSize, throwaway, queued)
+				return a.startWatchOnHost(info, r.Job, *r.fleetHost, isGPUSize(args.Size), throwaway, queued)
 			}
-			return a.startWatch(info, r.Job, args.Size == mode.GPUSize, throwaway, queued)
+			return a.startWatch(info, r.Job, isGPUSize(args.Size), throwaway, queued)
 		}
 		holding := false
 		if err == nil && r.Job != "" && r.State != stateDone && a.holdsRuns() {

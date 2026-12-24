@@ -387,6 +387,12 @@ func lookupSize(name string) (mode.Size, error) {
 	return sz, nil
 }
 
+// isGPUSize says whether a size value ("gpu", "small+gpu") has the GPU.
+func isGPUSize(name string) bool {
+	sz, _ := mode.LookupSize(name)
+	return sz.GPU
+}
+
 // errNoRoom is a launch that Incus refused for the project's limits. Callers
 // treat it like a paused PC: nothing starts (exit 75). It names no machine: the host may be
 // an overflow laptop, and callers put the host's name in front when there are several.
@@ -535,7 +541,7 @@ func (a *App) inspectGPUBox(ctx context.Context, in instance) (gpuBoxState, stri
 
 // claimGPU checks that fewer than mode.GPUBoxes boxes, not counting except,
 // hold the GPU. Throwaway GPU boxes that are done are then deleted,
-// since they hold 8GiB of the project's memory and would block the next one:
+// since they hold room under the project's caps and would block the next one:
 // stopped ones the tray marked (reclaimable) or that are past startup, and
 // running ones past startup that run no job and whose job didn't end under
 // jobrun.PullGrace ago. Any other running, paused or
@@ -636,7 +642,10 @@ func reusableBox(in *instance, requestedSize string, checkOrigin bool, originKey
 			return existingBoxOrigin{}
 		}
 	}
-	if have := mode.SizeOf(in.Config).Name; requestedSize != "" && have != requestedSize {
+	if requestedSize == mode.GPUSize && mode.IsGPU(in.Config) {
+		return nil // --gpu alone takes a named GPU box whatever its size
+	}
+	if have := mode.SizeOf(in.Config).Label(); requestedSize != "" && have != requestedSize {
 		return existingBoxSize(have)
 	}
 	return nil
@@ -867,7 +876,7 @@ func (a *App) launch(ctx context.Context, name string, ttl time.Duration, throwa
 			break
 		}
 		if !a.fitsWithout(ctx, insts, spare, sz) {
-			fmt.Fprintf(a.Err, "box: deleting the %d kept throwaways and idle boxes wouldn't make room for a %s box; leaving them\n", len(spare), sz.Name)
+			fmt.Fprintf(a.Err, "box: deleting the %d kept throwaways and idle boxes wouldn't make room for a %s box; leaving them\n", len(spare), sz.Label())
 			break
 		}
 		gone := spare[0]
@@ -996,7 +1005,7 @@ func (a *App) launchOnce(ctx context.Context, name string, ttl time.Duration, th
 					resource = "unknown"
 				}
 			}
-			return &errNoRoom{size: sz.Name, resource: resource, reason: firstLine(strings.TrimPrefix(err.Error(), "incus "+verb+": "))}
+			return &errNoRoom{size: sz.Label(), resource: resource, reason: firstLine(strings.TrimPrefix(err.Error(), "incus "+verb+": "))}
 		}
 	}
 	return err

@@ -87,8 +87,8 @@ func (w *Watcher) reconcileIdleStops(ctx context.Context) {
 }
 
 func (w *Watcher) idleStopJob(in Instance, now time.Time) (dash.Job, bool) {
-	size, known := mode.LookupSize(in.Config[mode.SizeKey])
-	if in.Status != "Running" || !validBoxName.MatchString(in.Name) || !known || size.GPU || !idleExpiry(in, now) {
+	_, known := mode.LookupSize(in.Config[mode.SizeKey])
+	if in.Status != "Running" || !validBoxName.MatchString(in.Name) || !known || mode.IsGPU(in.Config) || !idleExpiry(in, now) {
 		return dash.Job{}, false
 	}
 	j, ok := w.finishedIdleJob(in)
