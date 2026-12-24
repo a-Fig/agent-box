@@ -85,3 +85,20 @@ func TestRenewalWithABusyLockKeepsTheLease(t *testing.T) {
 		t.Error("a renewal that found the lock busy says the lease is lost")
 	}
 }
+
+// Opening the lock file can outlast a release's short wait on a slow disk. A free lock is taken
+// all the same, or the lease would stay held after its owner is done (#743).
+func TestAFreeLeaseLockIsTakenAfterTheWaitRanOut(t *testing.T) {
+	e := newPushEnv(t, &fakePC{t: t}, "thread-1")
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	lock, err := e.a.lockLeases(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+	if second, err := e.a.lockLeases(ctx); err == nil {
+		second.Close()
+		t.Error("took a lock that is held")
+	}
+}
