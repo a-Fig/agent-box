@@ -1,0 +1,1197 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"mime/multipart"
+	"net/http"
+	"net/url"
+	"os"
+	"path"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+	"unicode/utf8"
+
+	"github.com/a-Fig/agent-box/internal/dash"
+	"github.com/a-Fig/agent-box/internal/mode"
+)
+
+// A sandbox service (Daytona, E2B) rents Linux machines by the second and has nowhere to run a
+// runner of ours, so box is the runner: sandboxHost answers the runner-v1 protocol
+// (docs/runner-protocol.md) inside this process, and cloudHost talks to it as it does to Modal's.
+// What a hosted runner would know, the jobs, the month's spend, the cap and the pause, is in a
+// state file on this machine, so each machine has its own.
+//
+// No process of ours stays with a job. A script in the sandbox runs it and writes down how it
+// ended, whoever asks about the job reads that, and the sandbox's own time limit ends it if nobody
+// asks again.
+
+// sandboxRef finds one sandbox again. Host and Token are the provider's own, for a service that
+// gives each sandbox an address or key.
+type sandboxRef struct {
+	ID    string `json:"id"`
+	Host  string `json:"host,omitempty"`
+	Token string `json:"token,omitempty"`
+}
+
+type sandboxSpec struct {
+	Job   string
+	Size  mode.Size
+	Image string
+	TTL   time.Duration // the service deletes the sandbox after this, whatever happens to us
+}
+
+// sandboxInfo is a sandbox box started, found by the label it was created with.
+type sandboxInfo struct {
+	Ref sandboxRef
+	Job string
+}
+
+type sandboxLimits struct {
+	Sizes        []string
+	MaxLife      time.Duration // the longest a sandbox can live
+	MaxSandboxes int           // the most at once
+	KeepFree     bool          // a kept sandbox costs nothing and isn't using up MaxLife
+	// ReadableAfter is how long after its time limit a sandbox still answers exec and read, for a
+	// service that pauses it then instead of deleting it.
+	ReadableAfter time.Duration
+}
+
+// sandboxProvider is one sandbox service. Errors are *cloudHTTPStatusError with the service's own
+// status where it answered, and errSandboxGone when the sandbox no longer exists. Commands run as
+// root.
+type sandboxProvider interface {
+	limits() sandboxLimits
+	// rate is what a sandbox of this size costs, in USD a second.
+	rate(size mode.Size) float64
+	// check says whether the service takes our key.
+	check(ctx context.Context) error
+	// image returns the image or template for size, building it when the account has none yet.
+	image(ctx context.Context, size mode.Size) (string, error)
+	// create starts a sandbox and returns once it takes commands.
+	create(ctx context.Context, spec sandboxSpec) (sandboxRef, error)
+	// list returns the account's sandboxes that box started, on this machine or another.
+	list(ctx context.Context) ([]sandboxInfo, error)
+	// extend makes the sandbox live d from now.
+	extend(ctx context.Context, ref sandboxRef, d time.Duration) error
+	// keep holds an ended job's files for d from now, then deletes them. Only box pull uses the
+	// sandbox after it, and calls keep again with the time left.
+	keep(ctx context.Context, ref sandboxRef, d time.Duration) error
+	// kill deletes the sandbox; one already gone is no error.
+	kill(ctx context.Context, ref sandboxRef) error
+	// exec runs a bash script and returns its stdout.
+	exec(ctx context.Context, ref sandboxRef, script string) (out []byte, exit int, err error)
+	// write creates the file at p, and its directory.
+	write(ctx context.Context, ref sandboxRef, p string, body io.ReadSeeker) error
+	read(ctx context.Context, ref sandboxRef, p string) (io.ReadCloser, error)
+}
+
+var errSandboxGone = errors.New("the sandbox no longer exists")
+
+const (
+	sandboxRoot        = "/work" // the checkout is /work/<repo>, and our files /work/.agent-box
+	sandboxStartTTL    = 30 * time.Minute
+	sandboxGrace       = 5 * time.Minute  // for the checkout before the job and the report after it
+	sandboxUnseen      = 30 * time.Minute // how long an ended job waits for someone to read its result
+	sandboxExecTimeout = time.Minute
+	sandboxMaxReport   = 64 << 10
+	sandboxTail        = 2 << 10
+	sandboxGoneMessage = "Sandbox is no longer kept; files are unavailable."
+)
+
+type sandboxConfig struct {
+	CapUSD        float64 `json:"capUSD"`
+	MaxConcurrent int     `json:"maxConcurrent"`
+	MaxTimeoutSec int     `json:"maxTimeoutSec"`
+	KeepSec       int     `json:"keepSec"`
+	Mode          string  `json:"mode"`
+}
+
+type sandboxState struct {
+	Config *sandboxConfig `json:"config,omitempty"`
+	Paused bool           `json:"paused,omitempty"`
+	Jobs   []*sandboxJob  `json:"jobs"`
+}
+
+type sandboxJob struct {
+	ID         string     `json:"id"`
+	Size       string     `json:"size"`
+	State      string     `json:"state"` // runner-v1's
+	Exit       *int       `json:"exit,omitempty"`
+	Sandbox    sandboxRef `json:"sandbox"`
+	RateUSD    float64    `json:"rateUSD"`
+	TimeoutSec int        `json:"timeoutSec"`
+	CreatedAt  time.Time  `json:"createdAt"`
+	StartedAt  *time.Time `json:"startedAt,omitempty"`
+	EndedAt    *time.Time `json:"endedAt,omitempty"`
+	// Deadline is when the service deletes the sandbox if we do nothing more.
+	Deadline time.Time `json:"deadline"`
+	// BilledTo is when the sandbox stops costing, known once the job ended.
+	BilledTo  *time.Time `json:"billedTo,omitempty"`
+	KeepUntil *time.Time `json:"keepUntil,omitempty"`
+	// Cancelling says a cancel is deleting the sandbox, so its absence means cancelled, not lost.
+	Cancelling bool  `json:"cancelling,omitempty"`
+	LogBytes   int64 `json:"logBytes"`
+}
+
+func (j *sandboxJob) active() bool { return j.State == "queued" || j.State == "running" }
+
+// endUnread ends a job that left no exit code, which is what a cancel leaves too.
+func (j *sandboxJob) endUnread(at, billedTo time.Time) {
+	j.State, j.EndedAt, j.BilledTo = "lost", &at, &billedTo
+	if j.Cancelling {
+		code := 137
+		j.State, j.Exit = "cancelled", &code
+	}
+}
+
+func (j *sandboxJob) billed(now time.Time) time.Duration {
+	if j.Sandbox.ID == "" && j.active() {
+		return 0
+	}
+	end := now
+	if j.BilledTo != nil {
+		end = *j.BilledTo
+	} else if end.After(j.Deadline) {
+		end = j.Deadline
+	}
+	return max(0, end.Sub(j.CreatedAt))
+}
+
+func (j *sandboxJob) cost(now time.Time) float64 { return j.RateUSD * j.billed(now).Seconds() }
+
+type sandboxHost struct {
+	name string
+	dir  string // state.json, its lock and logs/
+	root string // sandboxRoot, or a test's directory
+	p    sandboxProvider
+	now  func() time.Time
+
+	mu   sync.Mutex
+	seen map[string]int64 // job ID to the log size last reported, so a wait ends when it grows
+}
+
+func newSandboxHost(name, stateDir string, p sandboxProvider, now func() time.Time) (*sandboxHost, error) {
+	if stateDir == "" {
+		return nil, errors.New("no state directory to keep this host's jobs and spend in")
+	}
+	if now == nil {
+		now = time.Now
+	}
+	return &sandboxHost{name: name, dir: filepath.Join(stateDir, "cloud", name), root: sandboxRoot, p: p, now: now, seen: map[string]int64{}}, nil
+}
+
+// do answers a runner-v1 request, as a runner's HTTP server would.
+func (h *sandboxHost) do(req *http.Request) (*http.Response, error) {
+	if req.Body != nil {
+		defer req.Body.Close()
+	}
+	ctx := req.Context()
+	status, body, err := h.route(req)
+	if ctx.Err() != nil {
+		if rc, ok := body.(io.Closer); ok {
+			rc.Close()
+		}
+		return nil, ctx.Err()
+	}
+	if err != nil {
+		status, body = sandboxErrorReply(err)
+	}
+	resp := &http.Response{
+		StatusCode: status, Status: strconv.Itoa(status) + " " + http.StatusText(status),
+		Proto: "HTTP/1.1", ProtoMajor: 1, ProtoMinor: 1, Header: http.Header{}, ContentLength: -1, Request: req,
+	}
+	if rc, ok := body.(io.ReadCloser); ok {
+		resp.Header.Set("Content-Type", "application/x-tar")
+		resp.Body = rc
+		return resp, nil
+	}
+	raw, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	resp.Header.Set("Content-Type", "application/json")
+	resp.ContentLength = int64(len(raw))
+	resp.Body = io.NopCloser(bytes.NewReader(raw))
+	return resp, nil
+}
+
+func runnerError(status int, code, format string, args ...any) error {
+	return &cloudHTTPStatusError{status: status, code: code, msg: fmt.Sprintf(format, args...)}
+}
+
+// sandboxErrorReply: a service that couldn't be reached says nothing about the job, so it is a 502,
+// which the client retries.
+func sandboxErrorReply(err error) (int, cloudErrorEnvelope) {
+	var se *cloudHTTPStatusError
+	if !errors.As(err, &se) {
+		return http.StatusBadGateway, cloudErrorEnvelope{Error: "unavailable", Message: err.Error()}
+	}
+	code := se.code
+	if code == "" {
+		code = "provider"
+	}
+	return se.status, cloudErrorEnvelope{Error: code, Message: se.msg}
+}
+
+// providerError turns a service's answer about a job we have into the runner's. Its 404 or 409
+// would read as the runner's own, and being over its rate limit passes.
+func providerError(err error) error {
+	var se *cloudHTTPStatusError
+	if !errors.As(err, &se) || passingStatus(se.status) || se.status == http.StatusUnauthorized {
+		return err
+	}
+	status := http.StatusFailedDependency
+	if se.status == http.StatusTooManyRequests {
+		status = http.StatusBadGateway
+	}
+	return &cloudHTTPStatusError{status: status, code: "provider", msg: se.msg}
+}
+
+// startError is providerError for a job that didn't start: what may work on another host now, or
+// here later, turns the run away instead of failing it.
+func startError(err error) error {
+	status := http.StatusConflict
+	var se *cloudHTTPStatusError
+	if errors.As(err, &se) && !passingStatus(se.status) && se.status != http.StatusTooManyRequests {
+		switch se.status {
+		case http.StatusPaymentRequired, http.StatusUnauthorized:
+			status = se.status
+		default:
+			status = http.StatusFailedDependency
+		}
+	}
+	return runnerError(status, "provider", "couldn't start a sandbox: %v", err)
+}
+
+func (h *sandboxHost) route(req *http.Request) (int, any, error) {
+	ctx := req.Context()
+	_, rest, _ := strings.Cut(req.URL.EscapedPath(), "/v1/")
+	parts := strings.Split(rest, "/")
+	for i, p := range parts {
+		var err error
+		if parts[i], err = url.PathUnescape(p); err != nil {
+			return 0, nil, runnerError(http.StatusBadRequest, "invalid", "bad path")
+		}
+	}
+	q := req.URL.Query()
+	number := func(key string, def int64) int64 {
+		if n, err := strconv.ParseInt(q.Get(key), 10, 64); err == nil && n >= 0 {
+			return n
+		}
+		return def
+	}
+	reply := func(v any, err error) (int, any, error) { return http.StatusOK, v, err }
+
+	switch req.Method + " " + parts[0] {
+	case "GET probe":
+		return reply(h.probe(ctx))
+	case "POST pause":
+		var body cloudPauseState
+		if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
+			return 0, nil, runnerError(http.StatusBadRequest, "invalid", "bad pause request: %v", err)
+		}
+		return reply(body, h.update(ctx, func(st *sandboxState) error { st.Paused = body.Paused; return nil }))
+	case "POST stop":
+		return reply(h.stop(ctx))
+	case "PUT config":
+		return reply(h.configure(ctx, req.Body))
+	case "POST jobs":
+		if len(parts) == 1 {
+			return h.submit(req)
+		}
+	case "GET jobs":
+		if len(parts) == 1 {
+			return reply(h.list(ctx, int(number("limit", 20))))
+		}
+	}
+	if parts[0] != "jobs" || len(parts) < 2 || len(parts) > 3 {
+		return 0, nil, runnerError(http.StatusNotFound, "not_found", "no such route")
+	}
+	st, err := h.load(ctx)
+	if err != nil {
+		return 0, nil, err
+	}
+	j := st.job(parts[1])
+	if j == nil {
+		return 0, nil, runnerError(http.StatusNotFound, "not_found", "No such job %s.", parts[1])
+	}
+	switch req.Method + " " + strings.Join(parts[2:], "") {
+	case "GET ":
+		return reply(h.get(ctx, *j, int(number("wait", 0))))
+	case "GET log":
+		return reply(h.log(ctx, *j, number("offset", 0), number("limit", dash.MaxLogChunk)))
+	case "POST cancel":
+		return reply(h.cancel(ctx, *j))
+	case "GET file":
+		return reply(h.file(ctx, *j, q.Get("path")))
+	}
+	return 0, nil, runnerError(http.StatusNotFound, "not_found", "no such route")
+}
+
+// State.
+
+func (st *sandboxState) job(id string) *sandboxJob {
+	for _, j := range st.Jobs {
+		if j.ID == id {
+			return j
+		}
+	}
+	return nil
+}
+
+func (st *sandboxState) activeJobs() []*sandboxJob {
+	var out []*sandboxJob
+	for _, j := range st.Jobs {
+		if j.active() {
+			out = append(out, j)
+		}
+	}
+	return out
+}
+
+// budget counts a job in the month its sandbox started.
+func (st *sandboxState) budget(now time.Time) *cloudBudget {
+	month := now.UTC().Format("2006-01")
+	b := &cloudBudget{Month: month, CapUSD: st.Config.CapUSD, WarnAt: 0.75}
+	for _, j := range st.Jobs {
+		if j.CreatedAt.UTC().Format("2006-01") != month {
+			continue
+		}
+		if j.active() {
+			b.RunningUSD += j.cost(now)
+		} else {
+			b.SpentUSD += j.cost(now)
+		}
+	}
+	return b
+}
+
+func (h *sandboxHost) withState(ctx context.Context, save bool, fn func(*sandboxState) error) error {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	lock, err := openLocked(ctx, filepath.Join(h.dir, ".lock"))
+	if err != nil {
+		return fmt.Errorf("lock %s's state: %w", h.name, err)
+	}
+	defer lock.Close()
+	st := &sandboxState{}
+	p := filepath.Join(h.dir, "state.json")
+	raw, err := os.ReadFile(p)
+	if err == nil {
+		err = json.Unmarshal(raw, st)
+	}
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		// Starting afresh would forget the month's spend and any running sandbox.
+		return runnerError(http.StatusFailedDependency, "state", "read %s: %v", p, err)
+	}
+	if st.Config == nil {
+		c := h.defaultConfig()
+		st.Config = &c
+	}
+	if err := fn(st); err != nil || !save {
+		return err
+	}
+	st.Jobs = slices.DeleteFunc(st.Jobs, h.forget)
+	raw, err = json.MarshalIndent(st, "", "  ")
+	if err != nil {
+		return err
+	}
+	return retryInUse(func() error { return writeSecretFile(p, raw) })
+}
+
+// forget drops a job a month after it ended, and its log. By then its month's spend is over.
+func (h *sandboxHost) forget(j *sandboxJob) bool {
+	if j.active() || h.now().Sub(j.CreatedAt) < 31*24*time.Hour {
+		return false
+	}
+	os.Remove(h.logPath(j.ID))
+	os.Remove(h.reportPath(j.ID))
+	return true
+}
+
+func (h *sandboxHost) update(ctx context.Context, fn func(*sandboxState) error) error {
+	return h.withState(ctx, true, fn)
+}
+
+func (h *sandboxHost) load(ctx context.Context) (*sandboxState, error) {
+	var st *sandboxState
+	err := h.withState(ctx, false, func(s *sandboxState) error { st = s; return nil })
+	return st, err
+}
+
+// updateJob changes job id if it is still active, and returns it as it is then.
+func (h *sandboxHost) updateJob(ctx context.Context, id string, fn func(*sandboxJob)) (sandboxJob, error) {
+	var out sandboxJob
+	err := h.update(ctx, func(st *sandboxState) error {
+		j := st.job(id)
+		if j == nil {
+			return runnerError(http.StatusNotFound, "not_found", "No such job %s.", id)
+		}
+		if j.active() {
+			fn(j)
+		}
+		out = *j
+		return nil
+	})
+	return out, err
+}
+
+func (h *sandboxHost) logPath(id string) string    { return filepath.Join(h.dir, "logs", id+".log") }
+func (h *sandboxHost) reportPath(id string) string { return filepath.Join(h.dir, "logs", id+".report") }
+
+func (h *sandboxHost) defaultConfig() sandboxConfig {
+	l := h.p.limits()
+	c := sandboxConfig{CapUSD: 25, MaxConcurrent: min(4, l.MaxSandboxes), KeepSec: 300, Mode: cloudModeSandbox}
+	c.MaxTimeoutSec = min(3600, l.longestJob(c.KeepSec))
+	return c
+}
+
+// longestJob is the longest timeout, in seconds, that a sandbox's life has room for with keepSec
+// after it.
+func (l sandboxLimits) longestJob(keepSec int) int {
+	if l.KeepFree {
+		keepSec = 0
+	}
+	return int((l.MaxLife - sandboxGrace).Seconds()) - keepSec
+}
+
+// configure takes the settings given and leaves the others.
+func (h *sandboxHost) configure(ctx context.Context, body io.Reader) (sandboxConfig, error) {
+	var out sandboxConfig
+	raw, err := io.ReadAll(io.LimitReader(body, cloudMaxBodyBytes))
+	if err != nil {
+		return out, err
+	}
+	l := h.p.limits()
+	bad := func(format string, args ...any) error {
+		return runnerError(http.StatusBadRequest, "invalid", format, args...)
+	}
+	err = h.update(ctx, func(st *sandboxState) error {
+		c := *st.Config
+		dec := json.NewDecoder(bytes.NewReader(raw))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&c); err != nil {
+			return bad("bad config: %v", err)
+		}
+		switch {
+		case c.CapUSD < 0:
+			return bad("capUSD must be a non-negative number.")
+		case c.MaxConcurrent < 1 || c.MaxConcurrent > l.MaxSandboxes:
+			return bad("maxConcurrent must be between 1 and %d.", l.MaxSandboxes)
+		case c.MaxTimeoutSec < 1:
+			return bad("maxTimeoutSec must be at least 1.")
+		case c.KeepSec < 0:
+			return bad("keepSec must not be negative.")
+		case c.Mode != cloudModeSandbox:
+			return bad("mode must be %q: every job here runs in a sandbox.", cloudModeSandbox)
+		case c.MaxTimeoutSec > l.longestJob(c.KeepSec):
+			return bad("maxTimeoutSec can be at most %d with keepSec %d: a sandbox lives at most %s.", max(0, l.longestJob(c.KeepSec)), c.KeepSec, l.MaxLife)
+		}
+		st.Config, out = &c, c
+		return nil
+	})
+	return out, err
+}
+
+func (h *sandboxHost) probe(ctx context.Context) (cloudProbeResponse, error) {
+	if err := h.p.check(ctx); err != nil {
+		return cloudProbeResponse{}, err
+	}
+	st, err := h.load(ctx)
+	if err != nil {
+		return cloudProbeResponse{}, err
+	}
+	if len(st.activeJobs()) >= st.Config.MaxConcurrent {
+		if st, err = h.refresh(ctx, st); err != nil {
+			return cloudProbeResponse{}, err
+		}
+	}
+	return cloudProbeResponse{
+		Protocol: 1, Sizes: h.p.limits().Sizes, Running: len(st.activeJobs()), MaxConcurrent: st.Config.MaxConcurrent,
+		Paused: st.Paused, MaxTimeoutSec: st.Config.MaxTimeoutSec, Budget: st.budget(h.now()),
+	}, nil
+}
+
+// refresh asks after every active job, since one that ended counts as running until someone does.
+// A job that can't be asked after stays as it was.
+func (h *sandboxHost) refresh(ctx context.Context, st *sandboxState) (*sandboxState, error) {
+	active := st.activeJobs()
+	if len(active) == 0 {
+		return st, nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	var wg sync.WaitGroup
+	for _, j := range active {
+		wg.Go(func() { _, _, _ = h.observe(ctx, *j, 0, 0) })
+	}
+	wg.Wait()
+	return h.load(context.WithoutCancel(ctx))
+}
+
+// Jobs.
+
+func (h *sandboxHost) view(j sandboxJob, st *sandboxState, seen sandboxSeen) cloudJob {
+	now := h.now()
+	secs := j.billed(now).Seconds()
+	out := cloudJob{
+		ID: j.ID, State: j.State, Exit: j.Exit, Attempt: 1, StartedAt: j.StartedAt, EndedAt: j.EndedAt,
+		LogBytes: j.LogBytes, Mode: cloudModeSandbox, Budget: st.budget(now),
+		Cost: &cloudJobCost{USD: j.cost(now)},
+	}
+	if sz, ok := mode.LookupSize(j.Size); ok {
+		out.Cost.CPUSec = secs * float64(sz.CPUs)
+	}
+	if j.active() {
+		out.LogBytes, out.Tail = seen.size, seen.tail
+		return out
+	}
+	if tail, _, err := h.localLog(j.ID, max(0, j.LogBytes-sandboxTail), sandboxTail); err == nil {
+		out.Tail = tailText(tail, j.LogBytes > sandboxTail)
+	}
+	return out
+}
+
+// tailText drops the part of a character that a cut left at the start.
+func tailText(b []byte, cut bool) string {
+	for i := 0; cut && i < 3 && len(b) > 0 && !utf8.RuneStart(b[0]); i++ {
+		b = b[1:]
+	}
+	return strings.ToValidUTF8(string(b), "\uFFFD")
+}
+
+func (h *sandboxHost) list(ctx context.Context, limit int) (cloudJobList, error) {
+	out := cloudJobList{Jobs: []cloudJob{}}
+	st, err := h.load(ctx)
+	if err != nil {
+		return out, err
+	}
+	if st, err = h.refresh(ctx, st); err != nil {
+		return out, err
+	}
+	jobs := slices.Clone(st.Jobs)
+	slices.SortStableFunc(jobs, func(a, b *sandboxJob) int { return b.CreatedAt.Compare(a.CreatedAt) })
+	for _, j := range jobs[:min(len(jobs), max(1, limit))] {
+		out.Jobs = append(out.Jobs, h.view(*j, st, sandboxSeen{}))
+	}
+	return out, nil
+}
+
+func (h *sandboxHost) get(ctx context.Context, j sandboxJob, wait int) (cloudJob, error) {
+	h.mu.Lock()
+	last := h.seen[j.ID]
+	h.mu.Unlock()
+	j, seen, err := h.observe(ctx, j, min(wait, cloudFollowWaitSec), last)
+	if err != nil {
+		return cloudJob{}, err
+	}
+	h.mu.Lock()
+	h.seen[j.ID] = seen.size
+	h.mu.Unlock()
+	st, err := h.load(ctx)
+	if err != nil {
+		return cloudJob{}, err
+	}
+	out := h.view(j, st, seen)
+	if raw, err := os.ReadFile(h.reportPath(j.ID)); err == nil && !j.active() {
+		out.Report = string(raw)
+	}
+	return out, nil
+}
+
+func (h *sandboxHost) admit(st *sandboxState) error {
+	b := st.budget(h.now())
+	active := len(st.activeJobs())
+	switch {
+	case st.Paused:
+		return runnerError(http.StatusLocked, "paused", "Runner is paused; not accepting new jobs.")
+	case b.SpentUSD+b.RunningUSD >= b.CapUSD:
+		return runnerError(http.StatusPaymentRequired, "budget", "Monthly spend cap ($%.2f) reached.", b.CapUSD)
+	case active >= st.Config.MaxConcurrent:
+		return runnerError(http.StatusConflict, "busy", "Runner is at maxConcurrent (%d/%d).", active, st.Config.MaxConcurrent)
+	}
+	return nil
+}
+
+var validSnapshotRef = regexp.MustCompile(`^[0-9]{8}-[0-9]{6}-[0-9a-f]+$`)
+
+func (h *sandboxHost) checkSpec(spec *cloudJobSpec) (mode.Size, error) {
+	bad := func(format string, args ...any) (mode.Size, error) {
+		return mode.Size{}, runnerError(http.StatusBadRequest, "invalid", format, args...)
+	}
+	sz, ok := mode.LookupSize(spec.Size)
+	switch {
+	case !validBox.MatchString(spec.Repo):
+		return bad("Invalid or missing repo name.")
+	case !validSnapshotRef.MatchString(spec.Ref):
+		return bad("Invalid or missing bundle ref.")
+	case spec.ID != spec.Repo+"."+spec.Ref:
+		return bad("Job id must match <repo>.<ref>.")
+	case len(spec.Cmd) == 0 || spec.Cmd[0] == "":
+		return bad("cmd must be a non-empty list of strings.")
+	case !ok || !slices.Contains(h.p.limits().Sizes, spec.Size):
+		return bad("Invalid size %q; expected one of %s.", spec.Size, strings.Join(h.p.limits().Sizes, ", "))
+	case spec.TimeoutSec < 0:
+		return bad("timeoutSec must be a non-negative integer.")
+	}
+	args := slices.Concat(spec.Cmd, []string{spec.ReportCmd})
+	for k, v := range spec.Env {
+		if k == "" || strings.Contains(k, "=") {
+			return bad("Invalid environment variable name %q.", k)
+		}
+		args = append(args, k, v)
+	}
+	if slices.ContainsFunc(args, func(s string) bool { return strings.ContainsRune(s, 0) }) {
+		return bad("cmd, env and reportCmd can't hold a NUL byte.")
+	}
+	return sz, nil
+}
+
+func (h *sandboxHost) submit(req *http.Request) (int, any, error) {
+	ctx := req.Context()
+	spec, bundle, err := h.readSubmission(req)
+	if bundle != nil {
+		defer os.Remove(bundle.Name())
+		defer bundle.Close()
+	}
+	if err != nil {
+		return 0, nil, err
+	}
+	sz, err := h.checkSpec(spec)
+	if err != nil {
+		return 0, nil, err
+	}
+	st, err := h.load(ctx)
+	if err != nil {
+		return 0, nil, err
+	}
+	if st.job(spec.ID) == nil && len(st.activeJobs()) >= st.Config.MaxConcurrent {
+		if _, err := h.refresh(ctx, st); err != nil {
+			return 0, nil, err
+		}
+	}
+
+	var known *cloudJob
+	var ttl time.Duration
+	now := h.now()
+	err = h.update(ctx, func(st *sandboxState) error {
+		if j := st.job(spec.ID); j != nil {
+			v := h.view(*j, st, sandboxSeen{})
+			known = &v
+			return nil
+		}
+		if spec.TimeoutSec == 0 {
+			spec.TimeoutSec = st.Config.MaxTimeoutSec
+		}
+		if spec.TimeoutSec > st.Config.MaxTimeoutSec {
+			return runnerError(http.StatusBadRequest, "timeout_cap", "Requested timeoutSec (%d) exceeds runner maxTimeoutSec (%d).", spec.TimeoutSec, st.Config.MaxTimeoutSec)
+		}
+		if err := h.admit(st); err != nil {
+			return err
+		}
+		keep := time.Duration(st.Config.KeepSec) * time.Second
+		ttl = min(time.Duration(spec.TimeoutSec)*time.Second+sandboxGrace+max(keep, sandboxUnseen), h.p.limits().MaxLife)
+		st.Jobs = append(st.Jobs, &sandboxJob{
+			ID: spec.ID, Size: spec.Size, State: "queued", RateUSD: h.p.rate(sz), TimeoutSec: spec.TimeoutSec,
+			CreatedAt: now, Deadline: now.Add(sandboxStartTTL),
+		})
+		return nil
+	})
+	if err != nil {
+		return 0, nil, err
+	}
+	if known != nil {
+		return http.StatusOK, known, nil
+	}
+
+	var j sandboxJob
+	ref, err := h.start(ctx, spec, sz, bundle, ttl)
+	after := context.WithoutCancel(ctx)
+	if err == nil {
+		j, err = h.updateJob(after, spec.ID, func(j *sandboxJob) {
+			started := h.now()
+			j.State, j.StartedAt, j.Deadline = "running", &started, started.Add(ttl)
+		})
+		if err == nil && (j.active() || j.State == "done") {
+			return http.StatusCreated, map[string]string{"id": spec.ID, "state": "queued"}, nil
+		}
+	}
+	// Nothing runs without its record, so whatever failed, the sandbox goes.
+	killed := h.killQuietly(after, ref)
+	j, uerr := h.updateJob(after, spec.ID, func(j *sandboxJob) {
+		ended, billedTo := h.now(), j.Deadline
+		if killed {
+			billedTo = ended
+		}
+		j.endUnread(ended, billedTo)
+	})
+	if uerr == nil && j.State == "cancelled" { // not turned away, which would run it elsewhere
+		return 0, nil, runnerError(http.StatusFailedDependency, "cancelled", "Job %s was cancelled while it started.", spec.ID)
+	}
+	return 0, nil, errors.Join(startError(err), uerr)
+}
+
+// killQuietly reports whether the sandbox is gone. One that isn't goes at its Deadline.
+func (h *sandboxHost) killQuietly(ctx context.Context, ref sandboxRef) bool {
+	if ref.ID == "" {
+		return true
+	}
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	return h.p.kill(ctx, ref) == nil
+}
+
+// readSubmission reads the spec, and spools the bundle to a file so its size is known.
+func (h *sandboxHost) readSubmission(req *http.Request) (*cloudJobSpec, *os.File, error) {
+	bad := func(err error) error {
+		return runnerError(http.StatusBadRequest, "invalid", "bad submission: %v", err)
+	}
+	mr, err := req.MultipartReader()
+	if err != nil {
+		return nil, nil, bad(err)
+	}
+	var spec *cloudJobSpec
+	var bundle *os.File
+	for {
+		var part *multipart.Part
+		if part, err = mr.NextPart(); err != nil {
+			break
+		}
+		switch part.FormName() {
+		case "spec":
+			spec = &cloudJobSpec{}
+			err = json.NewDecoder(part).Decode(spec)
+		case "bundle":
+			if bundle == nil {
+				if bundle, err = os.CreateTemp("", "box-bundle-"); err == nil {
+					_, err = io.Copy(bundle, part)
+				}
+			}
+		}
+		if err != nil {
+			break
+		}
+	}
+	switch {
+	case err != io.EOF:
+		return nil, bundle, bad(err)
+	case spec == nil || bundle == nil:
+		return nil, bundle, bad(errors.New("it needs a spec and a bundle"))
+	}
+	_, err = bundle.Seek(0, io.SeekStart)
+	return spec, bundle, err
+}
+
+// start makes the job's sandbox and launches the job in it. The ref it returns with an error is a
+// sandbox to delete.
+func (h *sandboxHost) start(ctx context.Context, spec *cloudJobSpec, sz mode.Size, bundle io.ReadSeeker, ttl time.Duration) (sandboxRef, error) {
+	image, err := h.p.image(ctx, sz)
+	if err != nil {
+		return sandboxRef{}, err
+	}
+	created := h.now()
+	ref, err := h.p.create(ctx, sandboxSpec{Job: spec.ID, Size: sz, Image: image, TTL: sandboxStartTTL})
+	if err != nil {
+		return ref, err
+	}
+	// Recorded at once: cancel and the bill need it if the rest is slow or we die.
+	j, err := h.updateJob(context.WithoutCancel(ctx), spec.ID, func(j *sandboxJob) {
+		j.Sandbox, j.CreatedAt, j.Deadline = ref, created, created.Add(sandboxStartTTL)
+	})
+	if err != nil {
+		return ref, err
+	}
+	if !j.active() {
+		return ref, errors.New("the job was cancelled")
+	}
+	if err := h.p.write(ctx, ref, h.control("repo.bundle"), bundle); err != nil {
+		return ref, fmt.Errorf("upload the checkout: %w", err)
+	}
+	if err := h.p.write(ctx, ref, h.control("run.sh"), strings.NewReader(h.runScript(spec))); err != nil {
+		return ref, fmt.Errorf("upload the job: %w", err)
+	}
+	if err := h.p.extend(ctx, ref, ttl); err != nil {
+		return ref, fmt.Errorf("set the sandbox's time limit: %w", err)
+	}
+	_, exit, err := h.exec(ctx, ref, h.launchScript())
+	if err == nil && exit != 0 {
+		err = fmt.Errorf("the job's script didn't start (exit %d)", exit)
+	}
+	return ref, err
+}
+
+func (h *sandboxHost) exec(ctx context.Context, ref sandboxRef, script string) ([]byte, int, error) {
+	ctx, cancel := context.WithTimeout(ctx, sandboxExecTimeout)
+	defer cancel()
+	return h.p.exec(ctx, ref, script)
+}
+
+// observe asks a job's sandbox how it is, waiting up to wait seconds for it to end or for its log
+// to outgrow last, and records an end it finds. An ended job answers from this machine.
+func (h *sandboxHost) observe(ctx context.Context, j sandboxJob, wait int, last int64) (sandboxJob, sandboxSeen, error) {
+	if !j.active() {
+		return j, sandboxSeen{size: j.LogBytes}, nil
+	}
+	if h.now().After(j.Deadline.Add(h.p.limits().ReadableAfter)) {
+		// Its time limit passed, and nobody read how it ended.
+		j, err := h.lost(ctx, j, j.Deadline)
+		return j, sandboxSeen{size: j.LogBytes}, err
+	}
+	if j.State == "queued" {
+		if wait > 0 { // another box process is starting it
+			select {
+			case <-ctx.Done():
+			case <-time.After(time.Second):
+			}
+		}
+		return j, sandboxSeen{}, ctx.Err()
+	}
+	out, exit, err := h.exec(ctx, j.Sandbox, h.statusScript(min(wait, 20), last))
+	if errors.Is(err, errSandboxGone) {
+		j, err := h.lost(ctx, j, h.now())
+		return j, sandboxSeen{size: j.LogBytes}, err
+	}
+	if err != nil {
+		return j, sandboxSeen{}, providerError(err)
+	}
+	seen, ok := parseSandboxSeen(out)
+	if exit != 0 || !ok {
+		return j, sandboxSeen{}, fmt.Errorf("couldn't read the job's state in its sandbox (exit %d)", exit)
+	}
+	if seen.exit == nil && seen.alive {
+		return j, seen, nil
+	}
+	if j, err = h.finish(ctx, j, seen); err != nil {
+		return j, seen, err
+	}
+	seen.size = j.LogBytes
+	return j, seen, nil
+}
+
+// lost records that a job's sandbox went, at billedTo, without its result being read.
+func (h *sandboxHost) lost(ctx context.Context, j sandboxJob, billedTo time.Time) (sandboxJob, error) {
+	return h.updateJob(context.WithoutCancel(ctx), j.ID, func(j *sandboxJob) {
+		now := h.now()
+		j.endUnread(now, billedTo)
+	})
+}
+
+// finish saves an ended job's log and report here, records its end, and then has the service keep
+// the sandbox only as long as box pull may want it.
+func (h *sandboxHost) finish(ctx context.Context, j sandboxJob, seen sandboxSeen) (sandboxJob, error) {
+	size, err := h.saveLog(ctx, j)
+	if err != nil {
+		return j, fmt.Errorf("read the ended job's log: %w", providerError(err))
+	}
+	if len(seen.report) > 0 {
+		if err := retryInUse(func() error { return writeSecretFile(h.reportPath(j.ID), seen.report) }); err != nil {
+			return j, err
+		}
+	}
+	// From here on it finishes even if the caller goes away.
+	ctx = context.WithoutCancel(ctx)
+	var keep time.Duration
+	first := false
+	err = h.update(ctx, func(st *sandboxState) error {
+		rec := st.job(j.ID)
+		if rec == nil {
+			return runnerError(http.StatusNotFound, "not_found", "No such job %s.", j.ID)
+		}
+		if rec.active() {
+			first = true
+			now := h.now()
+			ended := now
+			if seen.ended != nil {
+				ended = *seen.ended
+			}
+			rec.endUnread(ended, rec.Deadline) // billed to there until keep or kill below says otherwise
+			rec.LogBytes = size
+			if seen.exit != nil {
+				rec.State, rec.Exit = "done", seen.exit
+				keep = time.Duration(st.Config.KeepSec) * time.Second
+			}
+		}
+		j = *rec
+		return nil
+	})
+	if err != nil || !first {
+		return j, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	until := h.now()
+	if keep > 0 && h.p.keep(ctx, j.Sandbox, keep) == nil {
+		until = until.Add(keep)
+	} else {
+		keep = 0
+		if !h.killQuietly(ctx, j.Sandbox) {
+			return j, nil
+		}
+	}
+	err = h.update(ctx, func(st *sandboxState) error {
+		rec := st.job(j.ID)
+		if rec == nil {
+			return nil
+		}
+		billed := until
+		if h.p.limits().KeepFree {
+			billed = until.Add(-keep)
+		}
+		rec.BilledTo = &billed
+		if keep > 0 {
+			rec.KeepUntil = &until
+		}
+		j = *rec
+		return nil
+	})
+	return j, err
+}
+
+func (h *sandboxHost) saveLog(ctx context.Context, j sandboxJob) (int64, error) {
+	rc, err := h.p.read(ctx, j.Sandbox, h.control("log"))
+	if err != nil {
+		return 0, err
+	}
+	defer rc.Close()
+	p := h.logPath(j.ID)
+	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+		return 0, err
+	}
+	f, err := os.CreateTemp(filepath.Dir(p), ".log-")
+	if err != nil {
+		return 0, err
+	}
+	defer os.Remove(f.Name())
+	n, err := io.Copy(f, rc)
+	if err := errors.Join(err, f.Close()); err != nil {
+		return 0, err
+	}
+	return n, retryInUse(func() error { return os.Rename(f.Name(), p) })
+}
+
+func (h *sandboxHost) localLog(id string, offset, limit int64) ([]byte, int64, error) {
+	f, err := os.Open(h.logPath(id))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, 0, nil
+	}
+	if err != nil {
+		return nil, 0, err
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return nil, 0, err
+	}
+	b, err := io.ReadAll(io.NewSectionReader(f, offset, limit))
+	return b, fi.Size(), err
+}
+
+func (h *sandboxHost) log(ctx context.Context, j sandboxJob, offset, limit int64) (dash.LogChunk, error) {
+	limit = max(1, min(limit, dash.MaxLogChunk))
+	var data []byte
+	var size int64
+	var err error
+	switch {
+	case !j.active():
+		data, size, err = h.localLog(j.ID, offset, limit)
+	case j.State == "running":
+		var out []byte
+		var exit int
+		out, exit, err = h.exec(ctx, j.Sandbox, h.logScript(offset, limit))
+		if errors.Is(err, errSandboxGone) {
+			err = nil // the job's own state says what became of it
+			break
+		}
+		if err != nil {
+			return dash.LogChunk{}, providerError(err)
+		}
+		head, body, ok := strings.Cut(string(out), "\n")
+		if ok && exit == 0 {
+			if size, err = strconv.ParseInt(head, 10, 64); err == nil {
+				data, err = base64.StdEncoding.DecodeString(strings.TrimSpace(body))
+			}
+		} else {
+			err = fmt.Errorf("couldn't read the job's log in its sandbox (exit %d)", exit)
+		}
+	}
+	if err != nil {
+		return dash.LogChunk{}, err
+	}
+	next := offset + int64(len(data))
+	chunk := dash.LogChunk{Offset: next, Data: string(data), EOF: next >= size, LogBytes: max(size, next)}
+	if !utf8.Valid(data) {
+		chunk.Data, chunk.DataBase64 = strings.ToValidUTF8(chunk.Data, "\uFFFD"), base64.StdEncoding.EncodeToString(data)
+	}
+	return chunk, nil
+}
+
+func (h *sandboxHost) cancel(ctx context.Context, j sandboxJob) (cloudCancelResponse, error) {
+	reply := func(j sandboxJob) cloudCancelResponse {
+		r := cloudCancelResponse{Cancelled: j.State == "cancelled"}
+		if j.Exit != nil {
+			r.Exit = *j.Exit
+		}
+		return r
+	}
+	if !j.active() {
+		return reply(j), nil
+	}
+	j, err := h.updateJob(ctx, j.ID, func(j *sandboxJob) { j.Cancelling = true })
+	if err != nil || !j.active() {
+		return reply(j), err
+	}
+	var size int64
+	if j.State == "running" {
+		saveCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+		size, _ = h.saveLog(saveCtx, j) // what it printed so far; the cancel matters more
+		cancel()
+	}
+	if j.Sandbox.ID != "" {
+		if err := h.p.kill(ctx, j.Sandbox); err != nil {
+			return cloudCancelResponse{}, fmt.Errorf("the sandbox couldn't be deleted, so job %s may still be running: %w", j.ID, providerError(err))
+		}
+	}
+	// A job that is still starting has no sandbox yet: its submit sees this and deletes the one it made.
+	var out sandboxJob
+	err = h.update(context.WithoutCancel(ctx), func(st *sandboxState) error {
+		rec := st.job(j.ID)
+		if rec == nil {
+			return runnerError(http.StatusNotFound, "not_found", "No such job %s.", j.ID)
+		}
+		if rec.active() || rec.State == "cancelled" { // a follower may have seen the sandbox go first
+			now, code := h.now(), 137
+			rec.State, rec.Exit, rec.EndedAt, rec.BilledTo, rec.LogBytes = "cancelled", &code, &now, &now, size
+		}
+		out = *rec
+		return nil
+	})
+	return reply(out), err
+}
+
+// stop cancels this machine's jobs and deletes every other sandbox on the account that box started:
+// ones kept for box pull, ones whose record was lost, and other machines' too. It is the brake.
+func (h *sandboxHost) stop(ctx context.Context) (cloudStopResponse, error) {
+	var out cloudStopResponse
+	st, err := h.load(ctx)
+	if err != nil {
+		return out, err
+	}
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	var errs []error
+	each := func(fn func() (bool, error)) {
+		wg.Go(func() {
+			counted, err := fn()
+			mu.Lock()
+			defer mu.Unlock()
+			if err != nil {
+				errs = append(errs, err)
+			} else if counted {
+				out.Stopped++
+			}
+		})
+	}
+	for _, j := range st.activeJobs() {
+		each(func() (bool, error) {
+			r, err := h.cancel(ctx, *j)
+			return r.Cancelled, err
+		})
+	}
+	wg.Wait()
+	left, err := h.p.list(ctx)
+	if err != nil {
+		return out, errors.Join(append(errs, fmt.Errorf("list the account's sandboxes: %w", providerError(err)))...)
+	}
+	for _, s := range left {
+		j := st.job(s.Job)
+		if j != nil && j.active() {
+			continue // cancelled above; the service's list lags
+		}
+		each(func() (bool, error) {
+			if err := h.p.kill(ctx, s.Ref); err != nil {
+				return false, fmt.Errorf("delete sandbox %s: %w", s.Ref.ID, providerError(err))
+			}
+			return j == nil, nil
+		})
+	}
+	wg.Wait()
+	err = h.update(ctx, func(st *sandboxState) error {
+		now := h.now()
+		for _, j := range st.Jobs {
+			if !j.active() && j.KeepUntil != nil && j.KeepUntil.After(now) {
+				j.KeepUntil = &now
+				if j.BilledTo.After(now) {
+					j.BilledTo = &now
+				}
+			}
+		}
+		return nil
+	})
+	return out, errors.Join(append(errs, err)...)
+}
+
+// file streams a tar of one path in the job's checkout.
+func (h *sandboxHost) file(ctx context.Context, j sandboxJob, rel string) (io.ReadCloser, error) {
+	clean := path.Clean(rel)
+	if rel == "" || path.IsAbs(rel) || strings.ContainsAny(rel, "\x00\\") || clean == ".." || strings.HasPrefix(clean, "../") {
+		return nil, runnerError(http.StatusBadRequest, "invalid", "path must be relative to the checkout.")
+	}
+	gone := runnerError(http.StatusConflict, "gone", sandboxGoneMessage)
+	if !j.active() && (j.KeepUntil == nil || !h.now().Before(*j.KeepUntil)) || j.State == "queued" {
+		return nil, gone
+	}
+	repo, _, _ := strings.Cut(j.ID, ".")
+	target := path.Join(h.root, repo, clean)
+	tmp := h.control(fmt.Sprintf("pull-%d.tar", time.Now().UnixNano()))
+	out, exit, err := h.exec(ctx, j.Sandbox, pullScript(target, tmp))
+	switch {
+	case errors.Is(err, errSandboxGone):
+		return nil, gone
+	case err != nil:
+		return nil, providerError(err)
+	case exit == 3:
+		return nil, runnerError(http.StatusNotFound, "not_found", "%s is not in the job's checkout.", rel)
+	case exit != 0:
+		return nil, runnerError(http.StatusFailedDependency, "tar", "couldn't pack %s: %s", rel, firstLine(string(out)))
+	}
+	rc, err := h.p.read(ctx, j.Sandbox, tmp)
+	if err != nil {
+		return nil, providerError(err)
+	}
+	return &keptReader{ReadCloser: rc, done: func() {
+		if j.KeepUntil == nil {
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+		defer cancel()
+		if left := j.KeepUntil.Sub(h.now()); left > 0 {
+			_ = h.p.keep(ctx, j.Sandbox, left)
+		} else {
+			h.killQuietly(ctx, j.Sandbox)
+		}
+	}}, nil
+}
+
+// keptReader runs done once the reader is closed.
+type keptReader struct {
+	io.ReadCloser
+	done func()
+	once sync.Once
+}
+
+func (r *keptReader) Close() error {
+	err := r.ReadCloser.Close()
+	r.once.Do(r.done)
+	return err
+}
