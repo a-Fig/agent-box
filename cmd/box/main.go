@@ -46,11 +46,11 @@ const usage = `usage:
                                             copy a file or directory from a job or box into local-dir
   box cloud pause|resume|stop [--host name]
                                             pause or resume a cloud runner, or pause and cancel all its jobs
-  box setup                                 set this machine up, step by step: ask what it should do,
-                                            do it and check it; run it again to go on or undo it
+  box setup                                 let this machine's coding agents use your other computers, step
+                                            by step; run it again to see what's on, go on or turn it off
   box setup send [--connect '<line>'] [--yes]
-                                            only the part that sends jobs; --connect takes the line the
-                                            host's setup printed, --yes answers every question
+                                            turn it on without the first question; --connect takes the line
+                                            the host's setup printed, --yes answers every question
   box setup modal --token-in <file|-> [--cap 25] [--max-concurrent 4] [--max-timeout 1h]
           [--mode function|sandbox] [--keep 5m] [--name modal] [--endpoint URL] [--dry-run]
                                             deploy the Modal cloud runner, set its spend cap, and add it to hosts.json

@@ -106,7 +106,7 @@ func mustContain(t *testing.T, out string, want ...string) {
 }
 
 func TestGuideSendsJobsFromStartToFinish(t *testing.T) {
-	g, w, out := newGuide(t, "1\n"+testConnect+"\ny\n")
+	g, w, out := newGuide(t, "y\n"+testConnect+"\ny\n")
 	if err := g.run(context.Background(), false); err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
@@ -120,30 +120,43 @@ func TestGuideSendsJobsFromStartToFinish(t *testing.T) {
 	if exists(filepath.Join(dir, "hosts.json")) {
 		t.Error("the default remote alone needs no hosts.json")
 	}
-	mustContain(t, out.String(), "sends jobs   no", "Connected to pc.", "It worked: the job ran on pc",
-		"Done. This machine:\n  sends jobs   yes: Claude Code can use pc", "Start a new session of Claude Code")
+	mustContain(t, out.String(), "[ ] My coding agents can use my other computers\n\nTurn it on? [Y/n]", "Connected to pc.", "It worked: the job ran on pc",
+		"[x] My coding agents can use my other computers\n      Claude Code can use pc.", "Start a new session of Claude Code")
 	if strings.Contains(out.String(), "tok-secret") {
 		t.Errorf("the token was printed:\n%s", out)
 	}
 
-	// Again: everything is there, so nothing is asked or added and it is proved again.
+	// Again: it is on, and Enter leaves it on.
 	out.Reset()
-	g.in = bufio.NewReader(strings.NewReader("1\n"))
-	if err := g.run(context.Background(), false); err != nil {
+	g.in = bufio.NewReader(strings.NewReader("\n"))
+	if err := g.run(context.Background(), false); err != nil || !w.agents.has("claude") {
 		t.Fatalf("%v\n%s", err, out)
 	}
-	mustContain(t, out.String(), "Hosts already connected: pc", "Claude Code already has box's tools", "4  Stop sending jobs", "It worked")
+	mustContain(t, out.String(), "[x] My coding agents", "Turn it off? [y/N]", "Nothing was changed.")
+
+	// setup send does what is left, here nothing, and proves it again.
+	out.Reset()
+	if err := g.run(context.Background(), true); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	mustContain(t, out.String(), "Hosts already connected: pc", "Claude Code already has box's tools", "It worked")
 	if len(w.added) != 1 {
 		t.Error("the remote was added twice")
 	}
 
-	// And undone.
+	// And turned off. The host stays connected, so Enter turns it on again without a new line.
 	out.Reset()
-	g.in = bufio.NewReader(strings.NewReader("4\n"))
+	g.in = bufio.NewReader(strings.NewReader("y\n"))
 	if err := g.run(context.Background(), false); err != nil || w.agents.has("claude") {
 		t.Fatalf("leave: %v\n%s", err, out)
 	}
-	mustContain(t, out.String(), "no longer have box's tools")
+	mustContain(t, out.String(), "no longer have box's tools", "pc stays connected")
+	out.Reset()
+	g.in = bufio.NewReader(strings.NewReader("\ny\n"))
+	if err := g.run(context.Background(), false); err != nil || !w.agents.has("claude") || len(w.added) != 1 {
+		t.Fatalf("on again: %v\n%s", err, out)
+	}
+	mustContain(t, out.String(), "[ ] My coding agents", "pc is connected, but no coding agent has box's tools.", "Turn it on? [Y/n]")
 }
 
 func TestGuideChangesNothingWithoutAnAnswer(t *testing.T) {
@@ -154,13 +167,12 @@ func TestGuideChangesNothingWithoutAnAnswer(t *testing.T) {
 		wantErr bool
 		want    string
 	}{
-		"enter":            {answers: "\n", want: "Nothing was changed."},
-		"input ended":      {answers: "", want: "box setup send --yes --connect"},
-		"no terminal":      {noTTY: true, want: "box setup send --yes --connect"},
-		"send, no --yes":   {noTTY: true, send: true, want: "nothing was changed"},
-		"no connect line":  {answers: "1\n\n", wantErr: true, want: "Which machine should run the jobs?"},
-		"a wrong one":      {answers: "1\nhello\n", wantErr: true, want: "That isn't a connect line"},
-		"run jobs, so far": {answers: "2\n", want: "setup-host.sh --build-base"},
+		"no":              {answers: "maybe\nn\n", want: "Please answer y or n.\n\nTurn it on? [Y/n] Nothing was changed."},
+		"input ended":     {answers: "", want: "box setup send --yes --connect"},
+		"no terminal":     {noTTY: true, want: "box setup send --yes --connect"},
+		"send, no --yes":  {noTTY: true, send: true, want: "nothing was changed"},
+		"no connect line": {answers: "\n\n", wantErr: true, want: "Which computer should they use?"},
+		"a wrong one":     {answers: "\nhello\n", wantErr: true, want: "That isn't a connect line"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			g, w, out := newGuide(t, c.answers)
@@ -196,14 +208,14 @@ func TestGuideWithoutATerminal(t *testing.T) {
 }
 
 func TestGuideInstallsTheClientOnlyAfterAYes(t *testing.T) {
-	g, w, out := newGuide(t, "1\nn\n")
+	g, w, out := newGuide(t, "y\nn\n")
 	w.path["incus"], w.path["apt-get"] = false, true
 	if err := g.run(context.Background(), false); err == nil || len(w.ran) != 0 {
 		t.Fatalf("said no, ran %q, error %v", w.ran, err)
 	}
 	mustContain(t, out.String(), "the incus command-line client (not Incus itself)", "apt-get install -y incus-client")
 
-	g, w, out = newGuide(t, "1\ny\n"+testConnect+"\ny\n")
+	g, w, out = newGuide(t, "y\ny\n"+testConnect+"\ny\n")
 	w.path["incus"], w.path["apt-get"] = false, true
 	if err := g.run(context.Background(), false); err != nil || len(w.ran) != 1 {
 		t.Fatalf("ran %q, error %v\n%s", w.ran, err, out)
@@ -211,7 +223,7 @@ func TestGuideInstallsTheClientOnlyAfterAYes(t *testing.T) {
 	mustContain(t, out.String(), "The incus client is installed.", "It worked")
 
 	// No package manager it knows.
-	g, w, _ = newGuide(t, "1\n")
+	g, w, _ = newGuide(t, "y\n")
 	w.path["incus"] = false
 	if err := g.run(context.Background(), false); err == nil || !strings.Contains(err.Error(), "linuxcontainers.org") {
 		t.Errorf("error %v", err)
@@ -294,7 +306,7 @@ func TestGuideSameCommandTwice(t *testing.T) {
 			t.Errorf("%s still counts as connected", name)
 		} else if name == "lab" {
 			out.Reset()
-			g.roles(st)
+			g.show(st)
 			mustContain(t, out.String(), "lab is in hosts.json, but not connected here")
 		}
 		if err := g.run(context.Background(), true); err != nil {
@@ -350,15 +362,15 @@ func lookT(t *testing.T, g *guide) machineState {
 
 func TestGuideProof(t *testing.T) {
 	// No room or My PC: connected all the same.
-	g, w, out := newGuide(t, "1\ny\n")
+	g, w, out := newGuide(t, "y\ny\n")
 	w.remotes["pc"], w.mode = testAddr, "mypc"
 	if err := g.run(context.Background(), false); err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
-	mustContain(t, out.String(), "It couldn't start now", "Set up, but the check didn't run a job", "yes: Claude Code can use pc")
+	mustContain(t, out.String(), "It couldn't start now", "Set up, but the check didn't run a job", "[x] My coding agents", "Claude Code can use pc.")
 
 	// A job that fails is a failure.
-	g, w, _ = newGuide(t, "1\ny\n")
+	g, w, _ = newGuide(t, "y\ny\n")
 	w.remotes["pc"], w.exit, w.log = testAddr, "1", "cat: broken\n"
 	if err := g.run(context.Background(), false); err == nil || !strings.Contains(err.Error(), "the check job failed") {
 		t.Errorf("error %v", err)
@@ -366,7 +378,7 @@ func TestGuideProof(t *testing.T) {
 }
 
 func TestGuideWithoutAgents(t *testing.T) {
-	g, w, out := newGuide(t, "1\n")
+	g, w, out := newGuide(t, "y\n")
 	w.remotes["pc"], w.path["claude"] = testAddr, false
 	if err := os.RemoveAll(filepath.Join(w.home, ".claude")); err != nil {
 		t.Fatal(err)

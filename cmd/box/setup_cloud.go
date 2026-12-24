@@ -32,13 +32,13 @@ import (
 const wranglerPin = "wrangler@4.135.0"
 
 const setupUsage = `usage:
-  box setup                                 set this machine up: it asks what the machine should do,
-                                            does the steps and checks them; run it again to go on
-                                            or undo it
+  box setup                                 let this machine's coding agents use your other computers:
+                                            it does the steps and checks them; run it again to see
+                                            what's on, go on or turn it off
   box setup send [--connect '<line>'] [--yes]
-                                            only the part that sends jobs to your hosts. --connect
-                                            takes the line the host's setup printed; --yes answers
-                                            yes to every step, for use without a terminal
+                                            turn it on without the first question. --connect takes
+                                            the line the host's setup printed; --yes answers yes to
+                                            every step, for use without a terminal
   box setup modal --token-in <file|-> [--name modal] [--cap 25] [--max-concurrent 4]
           [--max-timeout 1h] [--mode function|sandbox] [--keep 5m] [--endpoint URL] [--dry-run]
                                             deploy the Modal cloud runner, set its budget, add it to hosts.json;
