@@ -334,11 +334,11 @@ use my other computers", on or off as read from what is installed (no file recor
 whether to change it. Turning it on installs the `incus` client with winget, Homebrew or apt, reads
 the host's connect line (it runs only the `incus remote add` in it), does what `box join` does, and
 runs one small throwaway job as proof; what is there already is kept, so
-`box setup send`, which starts with this part, also repairs and checks again. A host not called `pc`, or
-beside others, is added to `hosts.json`. Turning it off does what `box join --leave` does and leaves
+`box setup send`, which starts with this part, also adds what is missing and checks again (`box join`
+sets up an agent again that has the tools but can't start them). A host not called `pc`, or beside
+others, is added to `hosts.json`. Turning it off does what `box join --leave` does and leaves
 the host connected, because a connect line works once. Without a terminal it changes nothing and
-prints the state; `box setup send --yes [--connect '<line>']` is the form for that case. `box setup files <folder>` writes the scripts those steps run, from the same
-release as `box`, so a host needs no checkout (#578).
+prints the state; `box setup send --yes [--connect '<line>']` is the form for that case.
 
 On Linux there is a second switch, "This computer runs jobs for coding agents" (#580). Turning it on
 checks the machine (Ubuntu or Debian, Linux 6.12, 6 GB of RAM, 75 GB free), says what it will change,
@@ -347,7 +347,8 @@ a failure names the full log, and running it again goes on. It ends with the lin
 another computer, or connects this one's own agents. `box setup run [--disk <GB>] [--yes]` is the same
 without the first question, and on a host it only makes one more line. Turning it off stops the boxes
 and Incus, at boot too, and keeps the disk and the connected computers for turning it on again. A
-Windows host is still set up by the steps in `provision/README.md`.
+Windows host is still set up by the steps in `provision/README.md`. `box setup files <folder>` writes
+the scripts those steps run, from the same release as `box`, so a host needs no checkout (#578).
 
 `box join` configures only agents already installed on the machine (CLI on `PATH` or config folder
 present):

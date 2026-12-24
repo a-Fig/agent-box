@@ -35,11 +35,12 @@ const wranglerPin = "wrangler@4.135.0"
 const setupUsage = `usage:
   box setup                                 let this machine's coding agents use your other computers:
                                             it does the steps and checks them; run it again to see
-                                            what's on, go on or turn it off
+                                            what's on or turn it off
   box setup send [--connect '<line>'] [--yes]
-                                            turn it on without the first question. --connect takes
-                                            the line the host's setup printed; --yes answers yes to
-                                            every step, for use without a terminal
+                                            turn it on without the first question, go on after a
+                                            problem, or check it again. --connect takes the line the
+                                            host's setup printed; --yes answers yes to every step,
+                                            for use without a terminal
   box setup run [--disk <GB>] [--yes]       make this computer run jobs for coding agents (Ubuntu or
                                             Debian, with sudo), or connect one more computer to it
   box setup files <folder>                  write the scripts that make a machine a host, from this
