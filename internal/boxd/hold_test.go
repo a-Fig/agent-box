@@ -346,3 +346,37 @@ func testHoldsRoomForAGPUJob(t *testing.T, r *queueRig) {
 		t.Fatalf("launched %q, want the GPU job", got)
 	}
 }
+
+// A job short of only the GPU takes the finished GPU box, not the idle CPU box that would go first
+// for room (#751).
+func TestQueueForTheGPUKeepsIdleCPUBoxes(t *testing.T) {
+	r := holdRig(t, "32", "small", "small+gpu", "small+gpu") // busy-0 to busy-2
+	r.f.set(func() {
+		for _, in := range r.f.ins[:2] {
+			in.Config[jobrun.ThrowawayKey] = "true"
+			r.f.jobs[in.Name][0].state, r.f.jobs[in.Name][0].exit = "done", "0"
+		}
+	})
+	r.c.add(3 * time.Second)
+	r.poll() // sees both jobs end
+	r.c.add(10 * time.Minute)
+	r.f.set(func() {
+		for i, in := range r.f.ins[:2] { // the CPU box expires first
+			in.Config[jobrun.ExpiresKey] = r.c.now().Add(time.Duration(10+i) * time.Minute).Format(time.RFC3339)
+		}
+	})
+	r.poll()
+	r.add(sized("job", "s", "small+gpu"))
+	r.poll()
+	var deleted []string
+	r.f.set(func() {
+		for _, c := range r.f.cli {
+			if strings.HasPrefix(c, "delete ") {
+				deleted = append(deleted, c)
+			}
+		}
+	})
+	if got := r.launched(); got != "job" || !slices.Equal(deleted, []string{"delete busy-1 --force"}) {
+		t.Fatalf("launched %q after %v, want only the finished GPU box deleted", got, deleted)
+	}
+}
