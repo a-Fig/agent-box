@@ -83,8 +83,8 @@ func runGuide(ctx context.Context, a *App, args []string, stdin io.Reader) int {
 			fs.IntVar(&g.disk, "disk", 0, "GB of disk boxes may use")
 		}
 		fs.BoolVar(&g.yes, "yes", false, "do every step without asking")
-		if fs.Parse(args[1:]) != nil || fs.NArg() != 0 {
-			return 2
+		if err := fs.Parse(args[1:]); err != nil || fs.NArg() != 0 {
+			return badUsage(fs, err)
 		}
 	}
 	if canAsk(stdin) {

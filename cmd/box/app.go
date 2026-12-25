@@ -106,8 +106,8 @@ func browse(link string) error {
 // runUI is box ui: the dashboard in the browser.
 func runUI(ctx context.Context, a *App, fs *flag.FlagSet, args []string) int {
 	given := fs.String("url", "", "the dashboard's address (default: https://<host>/ of the remote)")
-	if fs.Parse(args) != nil || fs.NArg() != 0 {
-		return 2
+	if err := fs.Parse(args); err != nil || fs.NArg() != 0 {
+		return badUsage(fs, err)
 	}
 	page, err := a.pageURL(ctx, *given)
 	if err != nil {
@@ -132,8 +132,8 @@ func runApp(ctx context.Context, a *App, fs *flag.FlagSet, args []string) int {
 	given := fs.String("url", "", "the dashboard's address (default: https://<host>/ of the remote)")
 	wait := fs.Bool("wait", false, "stay until the window closes")
 	fromLauncher := fs.Bool("from-launcher", false, "started from the window's Start menu shortcut, with no terminal to tell")
-	if fs.Parse(args) != nil || fs.NArg() != 0 {
-		return 2
+	if err := fs.Parse(args); err != nil || fs.NArg() != 0 {
+		return badUsage(fs, err)
 	}
 	if *fromLauncher {
 		// Started from the shortcut, box has no terminal: what goes wrong goes to the window's log.
