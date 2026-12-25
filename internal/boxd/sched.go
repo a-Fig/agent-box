@@ -189,18 +189,17 @@ func keptThrowawayWindow(in Instance, now time.Time) bool {
 // claimThrowaway reserves an idle CPU throwaway for client-side job setup.
 // The same conditional write that takes it out of the pool protects its
 // expiry. A client that disappears leaves a claim that expires on its own.
-// A client that starts what it claims (startStopped) may also take a
-// throwaway boxd stopped for idling; older clients get running ones only.
-func (w *Watcher) claimThrowaway(ctx context.Context, box, repoKey, size, job string, startStopped bool) (bool, error) {
+// It may be a throwaway boxd stopped for idling: the client starts what it claims.
+func (w *Watcher) claimThrowaway(ctx context.Context, box, repoKey, size, job string) (bool, error) {
 	return w.reserveThrowaway(ctx, box, job, func(in Instance) bool {
-		return claimable(in, w.Now(), startStopped) && in.Config[jobrun.ThrowawayRepoKey] == repoKey &&
+		return claimable(in, w.Now()) && in.Config[jobrun.ThrowawayRepoKey] == repoKey &&
 			mode.SizeOf(in.Config).Label() == size
 	})
 }
 
-func claimable(in Instance, now time.Time, startStopped bool) bool {
+func claimable(in Instance, now time.Time) bool {
 	expires, _ := time.Parse(time.RFC3339, in.Config[jobrun.ExpiresKey])
-	cooled := startStopped && in.Status == "Stopped" && in.Config[jobrun.ThrowawayStopKey] == jobrun.ThrowawayStopped
+	cooled := in.Status == "Stopped" && in.Config[jobrun.ThrowawayStopKey] == jobrun.ThrowawayStopped
 	return (in.Status == "Running" || cooled) && in.Config[jobrun.ThrowawayRepoKey] != "" && expires.After(now.Add(controlTimeout))
 }
 

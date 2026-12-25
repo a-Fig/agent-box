@@ -1134,7 +1134,7 @@ func TestSafetyNetRecoversAWatcherKilledMidSend(t *testing.T) {
 func TestDigestLeadsTheResult(t *testing.T) {
 	report := "#box-digest go\n" +
 		`{"Action":"fail","Package":"p","Test":"TestQueue"}` + "\n" +
-		`{"Action":"pass","Package":"p","Test":"TestOther"}` + "\n" +
+		`{"Action":"box-count","Package":"p","Pass":1}` + "\n" +
 		`{"Action":"output","Package":"p","Test":"TestQueue","Output":"    queue_test.go:88: expected 2 got 3\n"}` + "\n"
 	want := "FAIL: 1 of 2 tests failed (go test)\np\n  TestQueue  queue_test.go:88: expected 2 got 3\n"
 

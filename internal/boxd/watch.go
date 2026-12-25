@@ -718,16 +718,6 @@ func (w *Watcher) applyBoxes(now time.Time, ins []Instance, boxes map[string]das
 // setup-host.sh sets it to allow on WSL and to block elsewhere.
 const gpuProjectKey = "restricted.devices.unix-char"
 
-// incusTrue reads an Incus boolean as Incus does (shared/util/boolean.go): true, 1, yes or on,
-// in any case.
-func incusTrue(v string) bool {
-	switch strings.ToLower(v) {
-	case "true", "1", "yes", "on":
-		return true
-	}
-	return false
-}
-
 // keepControls keeps the fields controls write to the project (the name, the
 // update setting, a mode request, history days) as machine has them, for a
 // poll that read the project before a control wrote it (#298).
@@ -737,7 +727,7 @@ func (w *Watcher) applyMachine(now time.Time, ins []Instance, proj Project, boxe
 		Boxd: w.Version, Config: w.hostConfig(w.HasGPU != nil && w.HasGPU()), NoTray: w.NoTray}
 	// A GPU box needs the device and the project's say-so, as box's own check reads it: "block"
 	// refuses, and so does an unset key on a restricted project, where Incus defaults it to block.
-	blocked := cfg[gpuProjectKey] == "block" || (cfg[gpuProjectKey] == "" && incusTrue(cfg["restricted"]))
+	blocked := cfg[gpuProjectKey] == "block" || (cfg[gpuProjectKey] == "" && cfg["restricted"] == "true")
 	switch {
 	case blocked && !m.Config.GPU:
 		m.Config.GPUWhy = "both"

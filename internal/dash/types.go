@@ -807,8 +807,8 @@ type ClaimThrowawayBody struct {
 	RepoKey string `json:"repoKey"`
 	Size    string `json:"size"`
 	Job     string `json:"job"`
-	// StartStopped says the client starts a stopped box it claims, so boxd
-	// may hand it one it stopped for idling.
+	// StartStopped is always true, for a boxd up to v0.2.0: only then does that
+	// one hand out a box it stopped for idling.
 	StartStopped bool `json:"startStopped,omitempty"`
 }
 
