@@ -45,7 +45,7 @@ Windows refuses to run scripts until it is told otherwise: `Set-ExecutionPolicy 
    .\install-pc.ps1 -AcceptVmp [-InstallDir D:\agent-box\wsl\agents] [-BoxtrayPath C:\...\boxtray.exe] [-BuildBase]
    ```
    If Windows features had to be enabled, it asks for a reboot; run it again afterwards.
-3. **`setup-host.sh --tailscale`** runs by itself at the end of step 2 (inside the distro, as root). To run it again by hand: `wsl -d agents -u root --exec bash /opt/agent-box-provision/setup-host.sh [--build-base|--rebuild-base]`; a host already on the tailnet keeps its Tailscale steps without the flag. On WSL it keeps the PC's caps and the GPU keys. On an existing host whose `agent-base` predates `#194`, ordinary reruns keep the legacy `default` profile's cloud-init intact until `--rebuild-base` publishes the new image.
+3. **`setup-host.sh --tailscale`** runs by itself at the end of step 2 (inside the distro, as root). To run it again by hand: `wsl -d agents -u root --exec bash /opt/agent-box-provision/setup-host.sh [--build-base|--rebuild-base]`; a host already on the tailnet keeps its Tailscale steps without the flag. On WSL it keeps the PC's caps and the GPU keys.
 4. Add the agents' client cert (setup prints its `incus remote add` line), then `incus remote add pc https://agent-box.<tailnet>.ts.net:8443 --token ...` on the laptop. Use the tailnet name, not an IP: Incus serves a Let's Encrypt certificate for that name (`https-cert.sh`, needs HTTPS certificates enabled in the tailnet's DNS settings, before the first client connects: after that Incus keeps the self-signed one that client pinned), so the client trusts it without pinning and renewals need no client change.
 
 ## Updating boxd
@@ -58,21 +58,11 @@ provision/deploy-boxd.sh user@pc-host      # or AGENT_BOX_PC=user@pc-host; boxd 
 
 It sends one tar over SSH and pipes it into the distro with a `.cmd` (the distro has no `/mnt/c`, and cmd keeps a binary stdin intact where PowerShell doesn't). In the distro, `install-boxd.sh` checks the SHA-256 sums and changes nothing on a mismatch. One install runs at a time. A running boxd that is healthy is kept as `boxd.old`, with its unit as `agent-box-boxd.service.old`; an unhealthy one isn't, so a retry never replaces the last good build. Then it restarts the service. After 8 seconds the service must be active, must not have restarted itself, must answer HTTP, and boxd must have logged no WARNING (such as a missing `INCUS_CONF`). If any of that fails, or the script is cut off after swapping files, it puts the old ones back, restarts them, and fails. It was written after the PC's unit was found older than this folder's (2026-11-25), and tried on the PC that day: a deploy, a checksum mismatch, and a rollback from a boxd that exits at once.
 
-Released builds update themselves (docs/releasing.md). `agent-box-update.timer` runs `update-boxd.sh` 2 minutes after the distro starts, then hourly: it takes GitHub's latest stable release when it is newer than the installed boxd, checks the release's `SHA256SUMS`, refuses a boxd whose `-version` doesn't say the tag, and installs through that release's `install-boxd.sh`. It never moves to an older release, and leaves alone a boxd that isn't one, such as `deploy-boxd.sh`'s. `AGENT_BOX_NO_UPDATE=1` in `/etc/agent-box/update.env` turns it off. To put a boxd on releases, or install a prerelease or an older one by hand, run `agent-box-update-boxd <tag>` as root in the distro.
+Released builds update themselves: `agent-box-update.timer` runs `update-boxd.sh` hourly, on the host's update channel ([docs/releasing.md](../docs/releasing.md#how-each-part-updates)). `AGENT_BOX_NO_UPDATE=1` in `/etc/agent-box/update.env` turns it off. To put a boxd on releases, or install a prerelease or an older one by hand, run `agent-box-update-boxd <tag>` as root in the distro.
 
 Files: `default-profile.yaml` (project `agents`'s `default` profile: limits, nesting, cache volume), `agent-base.yaml` (build-only cloud-init passed during `--build-base` / `--rebuild-base`, disabled in the published image), `incus-preseed.yaml` (Incus init), `wsl.conf` (copied to `/etc/wsl.conf`).
 
-### Switching the expiry timer to host job state
-
-Setup, checkout deploys and release updates install the wrapper used by the existing
-`agent-box-reaper.timer`. Run `/usr/local/sbin/agent-box-reaper --dry-run` as root in
-the distro to verify the installed path. Update both the interactive tray and the
-headless enforcer to a build that leaves expiry to the timer.
-
-The wrapper uses timestamp expiry on hosts with an older or missing boxd. This keeps
-idle boxes expiring during setup and rollback. Timestamp expiry leaves protected boxes
-in place until a capable boxd returns and can reconcile them. Drain older jobs carrying
-the 24-hour deadline before relying on timestamp expiry.
+`/usr/local/sbin/agent-box-reaper --dry-run`, as root in the distro, shows which expired boxes the timer would delete.
 
 ## What changes on the PC, and how to undo it
 
@@ -84,7 +74,7 @@ the 24-hour deadline before relying on timestamp expiry.
 | | registry `HKLM:\SOFTWARE\OpenSSH\DefaultShell` | `Remove-ItemProperty HKLM:\SOFTWARE\OpenSSH -Name DefaultShell` |
 | | `standby-timeout-ac` = 0 | `powercfg /change standby-timeout-ac 30` (or your old value) |
 | `install-pc.ps1` | Windows features WSL and Virtual Machine Platform, only if they were off. VMP can cost a few percent in games and some anti-cheats object. | `Disable-WindowsOptionalFeature -Online -FeatureName VirtualMachinePlatform` (and `Microsoft-Windows-Subsystem-Linux`), then reboot. Do not do this while other WSL distros matter to you. |
-| | `%USERPROFILE%\.wslconfig`: `[wsl2] memory, swap, vmIdleTimeout`, `[experimental] autoMemoryReclaim, sparseVhd`. Other keys are kept; first backup is `.wslconfig.agent-box.bak`. | restore the backup, or delete those five keys; `wsl --shutdown` |
+| | `%USERPROFILE%\.wslconfig`: `[wsl2] memory, swap, vmIdleTimeout`, `[experimental] autoMemoryReclaim, sparseVhd`. Other keys are kept, and the file is written back as UTF-8; first backup is `.wslconfig.agent-box.bak`. | restore the backup, or delete those five keys; `wsl --shutdown` |
 | | WSL distro `agents` (one VHDX under `-InstallDir`, default `<biggest drive>\agent-box\wsl\agents`) | `wsl --unregister agents` (deletes the distro and all boxes), then delete the folder |
 | | `/etc/wsl.conf` in the distro | goes with the distro |
 | | Scheduled Task `agent-box-wsl-keepalive` | `Unregister-ScheduledTask agent-box-wsl-keepalive -Confirm:$false` |
@@ -106,17 +96,7 @@ the 24-hour deadline before relying on timestamp expiry.
 - **Modes and limits.** Setup sets `limits.instances=10` (`AGENTS_MAX_BOXES`), `limits.cpu=32` (`AGENTS_CPU_CAP`) and `limits.disk=320GiB` (`AGENTS_DISK_CAP`), and `limits.memory=12GiB` (`AGENTS_MEM_CAP`) only on a new project. From then on the tray sets `limits.memory` and `limits.cpu` by mode (32GiB and 32 CPUs in Full, 12GiB and 12 otherwise, never below what boxes hold), puts each box's `limits.cpu` back to its size's, and re-enforces them every tick. A mode check in `box` is advisory; the tray's per-tick enforcement is what holds the limits. Per-box `limits.memory` is set by size at launch (1/2/4/8GiB). The VM ceiling is installed RAM minus 6 GB (`-MemoryGB`, 26 on the PC) with 24GB of swap (`-SwapGB`), which the tray uses to hand frozen boxes' RAM back to Windows. Why these numbers: `../docs/DESIGN.md` (Box sizes, Memory).
 - **Kernel.** Incus 7.x needs Linux 6.12+. `install-pc.ps1` runs `wsl --update`; `setup-host.sh` fails if `uname -r` is older (then `wsl --shutdown` and re-run). Changing `.wslconfig` applies after `wsl --shutdown`, which stops every WSL distro.
 - **The tray has no client cert.** It runs `incus` as root inside the distro (`wsl.exe -d agents -u root --exec incus`), which talks to Incus over the local socket as admin. So anything that can run `wsl.exe` as the PC's Windows user can change the modes, and agents, with their restricted cert over the network, can't.
-- **VMs.** `setup-host.sh` reports whether `/dev/kvm` exists. If not, `nestedVirtualization=true` under `[wsl2]` in `.wslconfig` is the usual fix on Windows 11.
 
 ## Boxes are compute, not storage
 
-Boxes are throwaway. Nothing on one is kept: push work to git before the box goes.
-
-- **Expiry.** `box` stamps every box with `user.expires` (RFC3339 UTC): a reserved date in year 9999 while a job runs, so nothing reaps it (24h from now from a `box` older than that), and 2h after the job finishes (so an idle box lives 2h). A job whose exit box never reads (no push, no `box_job`) would keep that, so boxd, which sees every job end, sets the same 2h (30 minutes for a throwaway, as box gives it) once nothing else runs there, in a write Incus refuses if the box changed since boxd read it, and only over the job's own expiry (#53). A throwaway's room can then be taken for a launch; `box job` gives its end from boxd's history once the box is gone (#90).
-- **Reaper.** `agent-box-reaper.timer` runs `/usr/local/sbin/agent-box-reaper` (`provision/reaper.sh`)
-  inside the distro in every mode, freeing RAM and disk. When `boxd` supports `-reap`, it applies
-  host job-state protection (protecting active jobs, services, and `user.box.hold-until`); during
-  setup or rollback it falls back to timestamp-based `user.expires` deletion. Instances with a
-  missing or malformed `user.expires` are skipped, and failed deletes retry on the next run.
-- **Disk caps.** Root disk 18/30/40GiB per box by size, set by `box` at launch. `default-profile.yaml` gives other launches the 30GiB default. The 320GiB project cap includes the shared 30GiB cache volume. Rerunning setup applies the lower cache quota in place on Btrfs. If usage is already over 30GiB, free space before applying the quota so writes can continue. This WSL ext4 configuration lacks the project quotas needed by an Incus `dir` pool.
-- **Only `/cache` survives**, and it is a cache: it can be wiped at any time (Go, npm, Gradle, uv and browser downloads rebuild it).
+When boxes expire, what deletes them and what survives: [docs/DESIGN.md](../docs/DESIGN.md#boxes-are-compute-not-storage). Rerunning setup applies the cache volume's quota in place. If the cache already holds more than that, free space first, so writes can continue.

@@ -133,8 +133,8 @@ func TestStartGoesOnWhenTheCapsCantBeSet(t *testing.T) {
 	}
 }
 
-// A start asked for during an idle shutdown is held to the same check, then and once the
-// runtime is down.
+// A run that wakes the host during an idle shutdown is held to the same check once the
+// runtime is down, and is told why no start followed.
 func TestStartDuringAShutdownIsRefusedOnABusyMachine(t *testing.T) {
 	now := time.Date(2026, 12, 10, 6, 0, 0, 0, time.UTC)
 	read := &fakeReader{up: true, stopWait: make(chan struct{})}
@@ -147,22 +147,13 @@ func TestStartDuringAShutdownIsRefusedOnABusyMachine(t *testing.T) {
 	now = now.Add(IdleAfter)
 	done := make(chan struct{})
 	go func() { srv.idleTick(ctx, IdleAfter); close(done) }()
-	waitStopping(t, ctx, c.State)
-	// Roomy now: the start is taken, to follow the shutdown.
-	if st, err := c.Start(ctx); err != nil || st.Runtime != Stopping {
-		t.Fatalf("start during the shutdown = %+v, %v", st, err)
-	}
-	// Busy by the time the runtime is down: no start follows.
+	woke := wakeDuringShutdown(t, c)
 	read.setMachine(Machine{CPUs: 8, MemTotal: 16 << 30, MemFree: 2 << 30, DiskFree: 50 << 30})
-	var busy *BusyError
-	if _, err := c.Start(ctx); !errors.As(err, &busy) {
-		t.Fatalf("a second start, on a machine now busy = %v", err)
-	}
 	close(read.stopWait)
 	<-done
-	// The caller who waited through the shutdown is told why no start followed it.
-	if st, err := c.State(ctx); err != nil || st.Runtime != Off || !strings.Contains(st.Reason, "its machine is in use: 2.0GiB RAM free") {
-		t.Fatalf("after the shutdown: %+v, %v", st, err)
+	var busy *BusyError
+	if err := <-woke; !errors.As(err, &busy) || !strings.Contains(err.Error(), "its machine is in use: 2.0GiB RAM free") {
+		t.Fatalf("wake through a shutdown, on a machine now busy = %v", err)
 	}
 	if starts, _ := read.counts(); starts != 0 {
 		t.Fatalf("%d starts on a machine with no room", starts)

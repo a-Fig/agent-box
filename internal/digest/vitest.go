@@ -33,6 +33,7 @@ type vitestReport struct {
 	} `json:"testResults"`
 }
 
+// vitestDigest digests a vitest JSON report that vitestReduce cut down.
 func vitestDigest(report string, max int) string {
 	var r vitestReport
 	if json.Unmarshal([]byte(strings.TrimSpace(report)), &r) != nil || r.NumTotalTests == nil {
@@ -105,23 +106,12 @@ func vitestDigest(report string, max int) string {
 }
 
 // vitestSkips names the skipped and todo tests when there are few (#317), as goSkips
-// does. vitest gives no reason. A whole report has them in its results, and the box's
-// cut-down one in skipped.
+// does. vitest gives no reason.
 func vitestSkips(d *writer, n int, r vitestReport) {
 	if n == 0 || n > skipNames {
 		return
 	}
-	names := r.Skipped
-	if names == nil {
-		for _, f := range r.TestResults {
-			for _, a := range f.AssertionResults {
-				if a.Status == "pending" || a.Status == "skipped" || a.Status == "todo" {
-					names = append(names, a.FullName)
-				}
-			}
-		}
-	}
-	for _, name := range names {
+	for _, name := range r.Skipped {
 		if !d.line("  skipped " + name) {
 			return
 		}

@@ -52,7 +52,8 @@ func allActive(out []byte, n int) bool {
 
 // wslMemory is the most memory WSL's VM may have on a machine with total bytes of RAM, given
 // the text of %USERPROFILE%\.wslconfig (empty when there is none): its [wsl2] memory= key, and
-// otherwise WSL's default, half the machine. A value it can't read is taken as the default.
+// otherwise WSL's default, half the machine. As in WSL, quotes around the value don't count, the first
+// memory= line is the one used, and a value that isn't a size is the default.
 func wslMemory(cfg string, total int64) int64 {
 	section := ""
 	for _, line := range strings.Split(cfg, "\n") {
@@ -68,7 +69,7 @@ func wslMemory(cfg string, total int64) int64 {
 		}
 		// The sizes WSL takes (ParseMemorySize in its stringshared.h): bytes, or a unit in capitals
 		// with or without its B, in powers of two. Anything else it ignores.
-		val = strings.TrimSpace(val)
+		val = strings.TrimSpace(strings.ReplaceAll(val, `"`, ""))
 		digits := strings.TrimRight(val, "BKMGT")
 		shift, ok := map[string]int{"": 0, "B": 0, "K": 10, "KB": 10, "M": 20, "MB": 20, "G": 30, "GB": 30, "T": 40, "TB": 40}[val[len(digits):]]
 		if n, err := strconv.ParseInt(digits, 10, 64); ok && err == nil && n > 0 {
@@ -77,6 +78,7 @@ func wslMemory(cfg string, total int64) int64 {
 			}
 			return n << shift
 		}
+		break
 	}
 	return total / 2
 }

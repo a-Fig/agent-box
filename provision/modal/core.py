@@ -23,8 +23,7 @@ from typing import Any, Callable, Iterable, Mapping, MutableMapping
 
 from rates import (
     CPU_CORE_SEC_USD,
-    DEFAULT_GPU_TYPE,
-    GPU_RATES_USD_PER_SEC,
+    GPU_SEC_USD,
     MEM_GIB_SEC_USD,
     SANDBOX_CPU_MEM_MULTIPLIER,
 )
@@ -65,7 +64,6 @@ SAFE_ENV_KEYS = (
 VALID_BOX_RE = re.compile(r"^[a-z][a-z0-9-]{0,62}$")
 VALID_REF_RE = re.compile(r"^[0-9]{8}-[0-9]{6}-[0-9a-f]+$")
 VALID_JOB_ID_RE = re.compile(r"^[a-z][a-z0-9-]*\.[0-9]{8}-[0-9]{6}-[0-9a-f]+$")
-VALID_HEX_OID_RE = re.compile(r"^(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})$")
 
 DEFAULT_CONFIG: dict[str, Any] = {
     "capUSD": 25.0,
@@ -75,11 +73,10 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "maxTimeoutSec": 3600,
     "keepSec": 0,
     "mode": "function",
-    "gpuType": DEFAULT_GPU_TYPE,
 }
 
 MUTABLE_CONFIG_KEYS = frozenset(
-    {"capUSD", "creditUSD", "warnAt", "maxConcurrent", "maxTimeoutSec", "keepSec", "mode", "gpuType"}
+    {"capUSD", "creditUSD", "warnAt", "maxConcurrent", "maxTimeoutSec", "keepSec", "mode"}
 )
 CONFIG_RESPONSE_KEYS = ("capUSD", "maxConcurrent", "maxTimeoutSec", "keepSec", "mode")
 
@@ -91,7 +88,6 @@ class SizeSpec:
     name: str
     cpus: int
     mem_gib: int
-    disk_gib: int
     gpu: bool = False
 
     @property
@@ -102,11 +98,11 @@ class SizeSpec:
 # Mirrors internal/mode/size.go. Modal calls a core physical, but holds a container with a limit of 2
 # to 2 CPUs (a cgroup quota of 200%, nproc 2; measured 2026-12-25), so a size's CPUs aren't halved.
 SIZES: dict[str, SizeSpec] = {
-    "mini": SizeSpec(name="mini", cpus=1, mem_gib=1, disk_gib=18, gpu=False),
-    "small": SizeSpec(name="small", cpus=2, mem_gib=2, disk_gib=18, gpu=False),
-    "medium": SizeSpec(name="medium", cpus=4, mem_gib=4, disk_gib=30, gpu=False),
-    "large": SizeSpec(name="large", cpus=8, mem_gib=8, disk_gib=40, gpu=False),
-    "gpu": SizeSpec(name="gpu", cpus=6, mem_gib=8, disk_gib=40, gpu=True),
+    "mini": SizeSpec(name="mini", cpus=1, mem_gib=1, gpu=False),
+    "small": SizeSpec(name="small", cpus=2, mem_gib=2, gpu=False),
+    "medium": SizeSpec(name="medium", cpus=4, mem_gib=4, gpu=False),
+    "large": SizeSpec(name="large", cpus=8, mem_gib=8, gpu=False),
+    "gpu": SizeSpec(name="gpu", cpus=6, mem_gib=8, gpu=True),
 }
 SIZE_ORDER = ("mini", "small", "medium", "large", "gpu")
 
@@ -248,24 +244,16 @@ def report_args(report_cmd: str) -> list[str]:
     return ["timeout", "-k", "1", "10", "bash", "-c", report_cmd]
 
 
-def restrict_jobs_mount(
-    jobs_mount: str | os.PathLike[str],
-    *,
-    euid: int | None = None,
-    chmod_fn: Any = None,
-    stat_fn: Any = None,
-) -> None:
+def restrict_jobs_mount(jobs_mount: str | os.PathLike[str]) -> None:
     """Fail-closed enforcement that Function workers run as root with 0700 root-owned /jobs."""
-    uid = os.geteuid() if euid is None else euid
+    uid = os.geteuid()
     if uid != 0:
         raise PermissionError(
             f"Function worker must run as root (euid=0) to isolate {jobs_mount}; got euid={uid}"
         )
     mount_str = os.fspath(jobs_mount)
-    do_chmod = os.chmod if chmod_fn is None else chmod_fn
-    do_stat = os.stat if stat_fn is None else stat_fn
-    do_chmod(mount_str, 0o700)
-    st = do_stat(mount_str)
+    os.chmod(mount_str, 0o700)
+    st = os.stat(mount_str)
     if st.st_uid != 0 or (st.st_mode & 0o077) != 0:
         raise PermissionError(
             f"{mount_str} must be owned by uid 0 with mode 0700 (got uid={st.st_uid}, mode={oct(st.st_mode & 0o777)})"
@@ -277,11 +265,9 @@ def upload_bundle_to_sandbox(sb: Any, bundle_bytes: bytes, chunk_size: int = 262
     proc = sb.exec("sh", "-c", "cat > /tmp/repo.bundle")
     for idx in range(0, len(bundle_bytes), chunk_size):
         proc.stdin.write(bundle_bytes[idx : idx + chunk_size])
-        if hasattr(proc.stdin, "drain"):
-            proc.stdin.drain()
-    proc.stdin.write_eof()
-    if hasattr(proc.stdin, "drain"):
         proc.stdin.drain()
+    proc.stdin.write_eof()
+    proc.stdin.drain()
     rc = proc.wait()
     if rc != 0:
         raise RuntimeError(f"bundle upload into sandbox failed with exit code {rc}")
@@ -404,33 +390,6 @@ def _is_finite_number(value: Any) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
 
 
-_INT_QUERY_RE = re.compile(r"^-?[0-9]+$")
-
-
-def parse_int_query(
-    raw: str | None,
-    name: str,
-    default: int,
-    *,
-    min_value: int = 0,
-    max_value: int | None = None,
-) -> int:
-    """Parse an integer query parameter or raise ValueError for 400 invalid responses.
-
-    Missing (`None`) yields `default`; explicit empty (`""`) raises `ValueError`.
-    """
-    if raw is None:
-        return default
-    if not isinstance(raw, str) or not _INT_QUERY_RE.match(raw):
-        raise ValueError(f"{name} must be an integer.")
-    val = int(raw)
-    if val < min_value:
-        raise ValueError(f"{name} must be >= {min_value}.")
-    if max_value is not None:
-        return min(val, max_value)
-    return val
-
-
 def build_clean_env(
     base_env: Mapping[str, str],
     user_env: Mapping[str, str] | None = None,
@@ -511,16 +470,6 @@ def validate_config_update(
             if val not in MODES:
                 return False, 400, "invalid", "mode must be 'function' or 'sandbox'.", None
             merged[key] = val
-        elif key == "gpuType":
-            if not isinstance(val, str) or val not in GPU_RATES_USD_PER_SEC:
-                return (
-                    False,
-                    400,
-                    "invalid",
-                    f"Unsupported gpuType {val!r}; expected one of {', '.join(GPU_RATES_USD_PER_SEC)}.",
-                    None,
-                )
-            merged[key] = val
 
     if merged["mode"] == "sandbox" and int(merged["maxTimeoutSec"]) + int(merged["keepSec"]) > MAX_SANDBOX_LIFETIME_SEC:
         return (
@@ -535,32 +484,14 @@ def validate_config_update(
     return True, 200, "", "", merged
 
 
-def _valid_source_revision(source: Any) -> bool:
-    if not isinstance(source, Mapping):
-        return False
-    snap = source.get("snapshotCommit")
-    commit = source.get("commit", "")
-    dirty = source.get("dirty")
-    if not isinstance(snap, str) or not VALID_HEX_OID_RE.match(snap):
-        return False
-    if not isinstance(commit, str):
-        return False
-    if commit == "":
-        return dirty is None
-    if not VALID_HEX_OID_RE.match(commit):
-        return False
-    return dirty is None or isinstance(dirty, bool)
-
-
 def validate_spec(
     spec: Any,
     config: Mapping[str, Any] | None = None,
-    *,
-    deployed_gpu_type: str | None = None,
 ) -> tuple[bool, int, str, str, dict[str, Any] | None]:
     """Validate a runner-v1 job spec and return normalized fields.
 
-    Returns (ok, status_code, error_code, message, normalized_spec).
+    Returns (ok, status_code, error_code, message, normalized_spec). The spec's `reason` and
+    `source` have no use here, so they aren't checked or kept.
     """
     cfg = normalize_config(config)
     if not isinstance(spec, Mapping):
@@ -621,19 +552,9 @@ def validate_spec(
         )
     timeout_sec = max_timeout if raw_timeout == 0 else raw_timeout
 
-    reason = spec.get("reason", "")
-    if reason is None:
-        reason = ""
-    if not isinstance(reason, str):
-        return False, 400, "invalid", "reason must be a string.", None
-
     report_cmd = spec.get("reportCmd", "")
     if not isinstance(report_cmd, str):
         return False, 400, "invalid", "reportCmd must be a string.", None
-
-    source = spec.get("source")
-    if source is not None and not _valid_source_revision(source):
-        return False, 400, "invalid", "source must be a valid SourceRevision.", None
 
     mode = spec.get("mode")
     if mode is None:
@@ -652,21 +573,7 @@ def validate_spec(
             None,
         )
 
-    gpu_type = spec.get("gpuType")
-    if gpu_type is None:
-        gpu_type = cfg.get("gpuType", DEFAULT_GPU_TYPE)
-    elif not isinstance(gpu_type, str) or gpu_type not in GPU_RATES_USD_PER_SEC:
-        return (
-            False,
-            400,
-            "invalid",
-            f"Unsupported gpuType {gpu_type!r}; expected one of {', '.join(GPU_RATES_USD_PER_SEC)}.",
-            None,
-        )
-    if mode == "function" and size == "gpu" and deployed_gpu_type:
-        gpu_type = deployed_gpu_type
-
-    normalized: dict[str, Any] = {
+    return True, 200, "", "", {
         "id": job_id,
         "repo": repo,
         "ref": ref,
@@ -674,25 +581,15 @@ def validate_spec(
         "env": env,
         "timeoutSec": timeout_sec,
         "size": size,
-        "reason": reason,
         "mode": mode,
-        "gpuType": gpu_type,
         "reportCmd": report_cmd,
     }
-    if source is not None:
-        normalized["source"] = {
-            "commit": source["commit"],
-            "dirty": source["dirty"],
-            "snapshotCommit": source["snapshotCommit"],
-        }
-    return True, 200, "", "", normalized
 
 
 def estimate_job_cost(
     size: str,
     duration_sec: float,
     mode: str = "function",
-    gpu_type: str = DEFAULT_GPU_TYPE,
     meter: Mapping[str, Any] | None = None,
 ) -> dict[str, float | int]:
     """Calculate Modal compute cost for a job run.
@@ -705,8 +602,6 @@ def estimate_job_cost(
         raise ValueError(f"unknown size {size!r}")
     if mode not in MODES:
         raise ValueError(f"unknown mode {mode!r}")
-    if gpu_type not in GPU_RATES_USD_PER_SEC:
-        raise ValueError(f"unknown gpu_type {gpu_type!r}")
 
     sec = max(0.0, float(duration_sec))
     spec = SIZES[size]
@@ -732,7 +627,7 @@ def estimate_job_cost(
         )
     cpu_cost = cpu_core_sec * CPU_CORE_SEC_USD * mult
     mem_cost = mem_gib_sec * MEM_GIB_SEC_USD * mult
-    gpu_cost = GPU_RATES_USD_PER_SEC[gpu_type] * billed if spec.gpu else 0.0
+    gpu_cost = GPU_SEC_USD * billed if spec.gpu else 0.0
     supervisor_cost = (
         function_cost_usd(
             SUPERVISOR_CPU_CORES, SUPERVISOR_MEMORY_LIMIT_MIB, sec + SUPERVISOR_START_SEC + SCALEDOWN_SEC
@@ -827,37 +722,11 @@ def runner_cost_id(container: str, task_id: str) -> str:
     return f"{RUNNER_COST_PREFIX}{container}-{safe}"
 
 
-def container_cost_by_month(
-    started: datetime,
-    now: datetime,
-    cpu_cores: float,
-    memory_mib: float,
-    ahead_sec: float = OVERHEAD_AHEAD_SEC,
-) -> dict[str, float]:
-    """A container's spend from `started` to `now + ahead_sec`, split by UTC month."""
-    start = utc_now(started)
-    end = utc_now(now).timestamp() + max(0.0, ahead_sec)
-    out: dict[str, float] = {}
-    cur = start.timestamp()
-    while cur < end:
-        at = datetime.fromtimestamp(cur, tz=timezone.utc)
-        if at.month == 12:
-            nxt = datetime(at.year + 1, 1, 1, tzinfo=timezone.utc).timestamp()
-        else:
-            nxt = datetime(at.year, at.month + 1, 1, tzinfo=timezone.utc).timestamp()
-        seg_end = min(end, nxt)
-        out[month_key(at)] = round(function_cost_usd(cpu_cores, memory_mib, seg_end - cur), 6)
-        cur = seg_end
-    return out
-
-
 def write_cost_record(
     costs_root: str | os.PathLike[str],
     month: str,
     job_id: str,
     usd: float,
-    *,
-    settled_at: str | None = None,
 ) -> Path:
     """Atomically persist one job's monthly spend record under `<costs_root>/<month>/<job_id>.json`."""
     month_dir = Path(costs_root) / month
@@ -865,8 +734,6 @@ def write_cost_record(
     target = month_dir / f"{job_id}.json"
     tmp = month_dir / f".{job_id}.tmp.{os.getpid()}"
     payload = {"jobId": job_id, "month": month, "usd": round(float(usd), 6)}
-    if settled_at:
-        payload["settledAt"] = settled_at
     tmp.write_text(json.dumps(payload), encoding="utf-8")
     os.replace(tmp, target)
     return target
@@ -918,34 +785,21 @@ def compute_budget(state: Mapping[str, Any], now: datetime | None = None) -> dic
     costs = state.get("costs") or {}
     prefix = f"cost:{month}:"
 
-    if "spentUSD" in state and state["spentUSD"] is not None:
-        spent_usd = float(state["spentUSD"])
-    else:
-        spent_usd = sum(
-            float(v)
-            for k, v in costs.items()
-            if (k == month or k.startswith(prefix) or ":" not in k)
-        )
+    spent_usd = sum(float(v) for k, v in costs.items() if k.startswith(prefix))
 
-    if "runningUSD" in state and state["runningUSD"] is not None:
-        running_usd = float(state["runningUSD"])
-    else:
-        jobs = state.get("jobs") or {}
-        job_iter = jobs.values() if isinstance(jobs, Mapping) else jobs
-        running_usd = 0.0
-        for job in job_iter:
-            job_id = job.get("id", "")
-            if cost_entry_key(month, job_id) in costs:
-                continue
-            if job.get("state") == "running" or _is_kept_sandbox(job, ts):
-                est = estimate_job_cost(
-                    job.get("size", "medium"),
-                    _running_elapsed_sec(job, ts),
-                    job.get("mode", "function"),
-                    job.get("gpuType", cfg.get("gpuType", DEFAULT_GPU_TYPE)),
-                    job.get("meter"),
-                )
-                running_usd += float(est["usd"])
+    running_usd = 0.0
+    for job in (state.get("jobs") or {}).values():
+        job_id = job.get("id", "")
+        if cost_entry_key(month, job_id) in costs:
+            continue
+        if job.get("state") == "running" or _is_kept_sandbox(job, ts):
+            est = estimate_job_cost(
+                job.get("size", "medium"),
+                _running_elapsed_sec(job, ts),
+                job.get("mode", "function"),
+                job.get("meter"),
+            )
+            running_usd += float(est["usd"])
 
     return {
         "month": month,
@@ -959,23 +813,17 @@ def compute_budget(state: Mapping[str, Any], now: datetime | None = None) -> dic
 
 def count_active_jobs(state: Mapping[str, Any]) -> int:
     """Count queued and running jobs in state."""
-    if "running" in state and state["running"] is not None:
-        return int(state["running"])
-    jobs = state.get("jobs") or {}
-    job_iter = jobs.values() if isinstance(jobs, Mapping) else jobs
-    return sum(1 for j in job_iter if j.get("state") in ACTIVE_STATES)
+    return sum(1 for j in (state.get("jobs") or {}).values() if j.get("state") in ACTIVE_STATES)
 
 
 def check_admission(
     state: Mapping[str, Any],
-    spec: Mapping[str, Any],
     now: datetime | None = None,
 ) -> tuple[bool, int, str, str]:
     """Enforce runner-v1 pause, monthly spend cap, and concurrency limits.
 
     Returns (ok, status_code, error_code, message).
     """
-    del spec  # Reserved for per-size or GPU admission checks if needed later.
     cfg = normalize_config(state.get("config"))
     if bool(state.get("paused", False)):
         return False, 423, "paused", "Runner is paused; not accepting new jobs."
@@ -1065,10 +913,9 @@ def build_job_response(
     cfg = normalize_config(state.get("config"))
     mode = job.get("mode", cfg["mode"])
     size = job.get("size", "medium")
-    gpu_type = job.get("gpuType", cfg.get("gpuType", DEFAULT_GPU_TYPE))
 
     if job.get("state") == "running" or _is_kept_sandbox(job, ts):
-        cost = estimate_job_cost(size, _running_elapsed_sec(job, ts), mode, gpu_type, job.get("meter"))
+        cost = estimate_job_cost(size, _running_elapsed_sec(job, ts), mode, job.get("meter"))
     elif job.get("cost") is not None:
         cost = dict(job["cost"])
     else:
@@ -1093,29 +940,22 @@ def build_job_response(
 
 
 def build_log_chunk(
-    data: bytes | str,
+    data: bytes,
     offset: int = 0,
     limit: int = MAX_LOG_CHUNK,
     *,
     paused: bool = False,
     stopped: bool = False,
-    total_bytes: int | None = None,
+    total_bytes: int,
 ) -> dict[str, Any]:
     """Build a dash.LogChunk JSON object matching docs/protocol/runner-v1/log-chunk.json.
 
-    With total_bytes, data is already the slice that starts at offset (read_log_slice) and
-    total_bytes is the whole log's size; without it, data is the whole log.
+    data is the slice that starts at offset (read_log_slice), and total_bytes the whole log's size.
     """
-    raw = data.encode("utf-8") if isinstance(data, str) else bytes(data)
     if offset < 0:
         raise ValueError("offset must be non-negative")
     clamped_limit = max(1, min(int(limit), MAX_LOG_CHUNK))
-    if total_bytes is None:
-        total = len(raw)
-        chunk = raw[offset : offset + clamped_limit]
-    else:
-        total = int(total_bytes)
-        chunk = raw[:clamped_limit]
+    chunk = data[:clamped_limit]
     next_offset = offset + len(chunk)
 
     try:
@@ -1128,13 +968,13 @@ def build_log_chunk(
     payload: dict[str, Any] = {
         "offset": next_offset,
         "data": text,
-        "eof": next_offset >= total,
+        "eof": next_offset >= total_bytes,
         "paused": bool(paused),
     }
     if stopped:
         payload["stopped"] = True
-    if total > 0:
-        payload["logBytes"] = total
+    if total_bytes > 0:
+        payload["logBytes"] = total_bytes
     if not valid_utf8:
         payload["dataBase64"] = base64.b64encode(chunk).decode("ascii")
     return payload
@@ -1216,10 +1056,7 @@ def new_job_record(spec: Mapping[str, Any], now: datetime | None = None) -> dict
         "env": dict(spec.get("env") or {}),
         "timeoutSec": int(spec["timeoutSec"]),
         "size": spec["size"],
-        "reason": spec.get("reason", ""),
-        "source": spec.get("source"),
         "mode": spec["mode"],
-        "gpuType": spec.get("gpuType", DEFAULT_GPU_TYPE),
         "reportCmd": spec.get("reportCmd", ""),
         "state": "queued",
         "exit": None,
@@ -1230,9 +1067,7 @@ def new_job_record(spec: Mapping[str, Any], now: datetime | None = None) -> dict
         "logBytes": 0,
         "tail": "",
         "cost": {"usd": 0.0, "cpuSec": 0.0, "gpuSec": 0},
-        "sandboxId": None,
         "keepUntil": None,
-        "errorMessage": None,
     }
 
 
@@ -1246,7 +1081,6 @@ def transition_job(
     log_bytes: int | None = None,
     tail: str | None = None,
     keep_sec: int = 0,
-    error_message: str | None = None,
 ) -> MutableMapping[str, Any]:
     """Transition a job record along valid runner-v1 state edges."""
     if new_state not in ALL_STATES:
@@ -1281,7 +1115,6 @@ def transition_job(
             job.get("size", "medium"),
             duration,
             job.get("mode", "function"),
-            job.get("gpuType", DEFAULT_GPU_TYPE),
             job.get("meter"),
         )
         if job.get("mode") == "sandbox" and keep_sec > 0 and new_state == "done":
@@ -1292,8 +1125,6 @@ def transition_job(
         job["logBytes"] = int(log_bytes)
     if tail is not None:
         job["tail"] = tail
-    if error_message is not None:
-        job["errorMessage"] = error_message
     job["state"] = new_state
     return job
 
@@ -1395,49 +1226,3 @@ def snapshot_dict_state(
         "jobs": jobs,
         "costs": spend,
     }
-
-
-def find_existing_job(store: Mapping[str, Any], spec: Any) -> Mapping[str, Any] | None:
-    """Look up an existing job by valid spec.id before config-dependent validation."""
-    if not isinstance(spec, Mapping):
-        return None
-    job_id = spec.get("id")
-    if not valid_job_id(job_id):
-        return None
-    existing = store.get(job_entry_key(job_id))
-    return existing if isinstance(existing, Mapping) else None
-
-
-def submit_job(
-    store: MutableMapping[str, Any],
-    spec: Any,
-    now: datetime | None = None,
-    *,
-    costs_root: str | os.PathLike[str] | None = None,
-    deployed_gpu_type: str | None = None,
-) -> tuple[int, dict[str, Any]]:
-    """Validate, deduplicate, and admit a POST /v1/jobs submission against `store`.
-
-    Checks idempotency by `spec.id` before config-dependent validation so retries after a
-    config change (such as lowering maxTimeoutSec) still return 200 with the existing job.
-    """
-    ts = utc_now(now)
-    state = snapshot_dict_state(store, costs_root=costs_root, now=ts)
-
-    existing = find_existing_job(store, spec)
-    if existing is not None:
-        return 200, build_job_response(existing, state, ts)
-
-    ok, status, err_code, msg, norm = validate_spec(
-        spec, state["config"], deployed_gpu_type=deployed_gpu_type
-    )
-    if not ok or norm is None:
-        return status, error_envelope(err_code, msg)
-
-    ok, status, err_code, msg = check_admission(state, norm, ts)
-    if not ok:
-        return status, error_envelope(err_code, msg)
-
-    rec = new_job_record(norm, ts)
-    store[job_entry_key(norm["id"])] = rec
-    return 201, {"id": norm["id"], "state": "queued"}
