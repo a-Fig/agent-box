@@ -222,10 +222,9 @@ func TestDaytonaImage(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f, d := newFakeDaytona(t)
 			f.builds = tc.builds
-			name := ""
 			if tc.had != "" { // learn the name first
 				f.builds = append([]string{tc.had}, tc.builds...)
-				name, _ = d.image(t.Context(), mode.Size{})
+				d.image(t.Context(), mode.Size{})
 				for n := range f.images {
 					if strings.HasPrefix(n, "agent-box-") {
 						f.images[n] = tc.had
@@ -238,7 +237,7 @@ func TestDaytonaImage(t *testing.T) {
 				if err == nil || !strings.Contains(err.Error(), tc.err) {
 					t.Errorf("%v", err)
 				}
-			} else if err != nil || len(got) != len("agent-box-")+12 || tc.had == "ready" && got != name {
+			} else if err != nil || !strings.HasPrefix(got, "id-agent-box-") {
 				t.Errorf("%q, %v", got, err)
 			}
 			if f.built != tc.built {
@@ -348,7 +347,7 @@ func TestSetupDaytona(t *testing.T) {
 	if strings.Contains(out.String()+errb.String(), daytonaTestKey) {
 		t.Error("it printed the key")
 	}
-	for _, want := range []string{"$10.00 a month", "monthly budget", "image: agent-box-", "4 at once"} {
+	for _, want := range []string{"$10.00 a month", "monthly budget", "image: id-agent-box-", "4 at once"} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("no %q in\n%s", want, out)
 		}

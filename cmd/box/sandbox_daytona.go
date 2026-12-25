@@ -138,7 +138,8 @@ func daytonaDockerfile() string {
 }
 
 // image finds the account's image by a name that says what is in it, so a box release with another
-// toolchain builds its own.
+// toolchain builds its own. It returns the image's ID: one name can hold a different copy in each
+// region, and Daytona then refuses to start it in "earth", the cheapest.
 func (d *daytona) image(ctx context.Context, _ mode.Size) (string, error) {
 	dockerfile := daytonaDockerfile()
 	name := fmt.Sprintf("agent-box-%x", sha256.Sum256([]byte(dockerfile)))[:len("agent-box-")+12]
@@ -154,7 +155,7 @@ func (d *daytona) image(ctx context.Context, _ mode.Size) (string, error) {
 		case err != nil:
 			return "", fmt.Errorf("find box's image: %w", err)
 		case img.Status == "ready":
-			return name, nil
+			return img.ID, nil
 		case img.Status == "failed" && built:
 			reason := "no reason given"
 			if img.Error != nil {
