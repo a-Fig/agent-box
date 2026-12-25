@@ -129,8 +129,10 @@ can copy from it, billed at the sandbox rate; the runner's `keepSec`), and `--en
 `modal deploy` doesn't print the URL.
 
 A Modal workspace has one runner, so a second `--name` for it is refused before anything is
-deployed. To add a runner in another workspace, sign the `modal` CLI in to that workspace and give
-its URL too: `--name <other> --endpoint https://<workspace>--agent-box-runner-web-app.modal.run`.
+deployed. To add a runner in another workspace, first switch the `modal` CLI to that workspace
+(`modal profile activate <workspace>`), then give its URL too:
+`--name <other> --endpoint https://<workspace>--agent-box-runner-web-app.modal.run`. If the deploy
+prints another URL, setup stops there and writes nothing.
 
 What it does:
 

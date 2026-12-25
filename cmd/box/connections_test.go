@@ -182,12 +182,12 @@ func TestSetupModalRefusesASecondNameForTheRunner(t *testing.T) {
 		req.URL.Scheme, req.URL.Host = "http", strings.TrimPrefix(srv.endpoint(), "http://")
 		return srv.doHTTP(req)
 	}
-	deploys := 0
+	deploys, printed := 0, first
 	a.R = &setupRunner{reply: func(c Cmd) (Result, error) {
 		if c.Args[0] == "deploy" {
 			deploys++
 		}
-		return Result{Stdout: first}, nil
+		return Result{Stdout: printed}, nil
 	}}
 	token, _ := os.ReadFile(filepath.Join(dir, "modal-token.json"))
 	setup := func(args ...string) int {
@@ -200,6 +200,10 @@ func TestSetupModalRefusesASecondNameForTheRunner(t *testing.T) {
 			t.Fatalf("%v: exit %d, %d deploys: %s", args, c, deploys, errb)
 		}
 	}
+	// The modal CLI is still signed in to the first workspace, so the deploy goes there.
+	if c := setup("--name", "other", "--endpoint", other); c != 1 || !strings.Contains(errb.String(), "deployed at "+first+", not at --endpoint "+other) {
+		t.Fatalf("deploy to the wrong workspace: exit %d: %s", c, errb)
+	}
 	after, _ := os.ReadFile(filepath.Join(dir, "hosts.json"))
 	if _, err := os.Stat(filepath.Join(dir, "other-token.json")); !bytes.Equal(before, after) || !os.IsNotExist(err) {
 		t.Fatalf("a refusal wrote something (token file: %v):\n%s", err, after)
@@ -207,9 +211,11 @@ func TestSetupModalRefusesASecondNameForTheRunner(t *testing.T) {
 
 	// Another workspace's runner is a host of its own, and stays one: rerun with the modal CLI
 	// signed in to the first workspace, setup changes neither.
+	printed = other
 	if c := setup("--name", "other", "--endpoint", other); c != 0 {
 		t.Fatalf("second workspace: exit %d: %s", c, errb)
 	}
+	printed = first
 	if c := setup("--name", "other"); c != 1 || !strings.Contains(errb.String(), "--name modal updates it") {
 		t.Fatalf("rerun in the first workspace: exit %d: %s", c, errb)
 	}
@@ -234,6 +240,28 @@ func TestHostsRemoveOneOfTheSameHost(t *testing.T) {
 	}
 	if _, hosts := readHostsJSON(t, dir); len(hosts) != 1 || hosts[0]["name"] != "pc" {
 		t.Fatalf("hosts: %v", hosts)
+	}
+}
+
+// Of two entries for one runner, either can hold the token that works.
+func TestHostsRemoveOneOfTheSameRunnerKeepsBothTokens(t *testing.T) {
+	a, dir, out, errb := connTestApp(t, `{"hosts":[{"name":"modal","kind":"modal","endpoint":"https://r.example","token_file":"modal-token.json"},{"name":"modal2","kind":"modal","endpoint":"https://r.example","token_file":"modal2-token.json"}]}`, nil)
+	first, second := filepath.Join(dir, "modal-token.json"), filepath.Join(dir, "modal2-token.json")
+	for _, f := range []string{first, second} {
+		if err := os.WriteFile(f, []byte("{}"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if c := run(context.Background(), a, []string{"hosts", "remove", "modal2"}, nil); c != 0 {
+		t.Fatalf("exit %d: %s", c, errb)
+	}
+	for _, f := range []string{first, second} {
+		if _, err := os.Stat(f); err != nil {
+			t.Error(err)
+		}
+	}
+	if !strings.Contains(out.String(), "modal uses the token file "+first) || !strings.Contains(out.String(), "modal2's token file is kept: "+second) {
+		t.Errorf("output: %s", out)
 	}
 }
 

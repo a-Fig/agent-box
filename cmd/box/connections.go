@@ -621,9 +621,16 @@ func (a *App) removeHost(name string) error {
 	twin := slices.IndexFunc(hosts, func(h fleetHost) bool { t, _ := jobHostTag(h); return h.Name != name && t == tag })
 	if twin >= 0 {
 		fmt.Fprintf(a.Out, "removed %s: it was the same host as %s, which stays\n", name, hosts[twin].Name)
-	} else {
-		fmt.Fprintf(a.Out, "removed %s: box sends it no more jobs\n", name)
+		// Either token can be the one that works, so neither file is deleted.
+		if host.Kind != "" {
+			fmt.Fprintf(a.Out, "%s uses the token file %s\n", hosts[twin].Name, hosts[twin].TokenFile)
+			if host.TokenFile != hosts[twin].TokenFile {
+				fmt.Fprintf(a.Out, "%s's token file is kept: %s\n", name, host.TokenFile)
+			}
+		}
+		return nil
 	}
+	fmt.Fprintf(a.Out, "removed %s: box sends it no more jobs\n", name)
 	// The token file goes with the host when box setup made it and no other host uses it.
 	dir, _ := agentBoxConfigDir()
 	shared := slices.ContainsFunc(hosts, func(h fleetHost) bool { return h.Name != name && h.TokenFile == host.TokenFile })
@@ -631,9 +638,6 @@ func (a *App) removeHost(name string) error {
 		if err := os.Remove(host.TokenFile); err == nil {
 			fmt.Fprintln(a.Out, "deleted its token file", host.TokenFile)
 		}
-	}
-	if twin >= 0 {
-		return nil
 	}
 	if host.Kind == "" {
 		fmt.Fprintf(a.Out, "Its boxes and boxd are untouched, and so is the Incus remote %s (incus remote remove %s removes it).\n", host.Remote, host.Remote)

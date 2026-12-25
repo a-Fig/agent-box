@@ -368,12 +368,14 @@ func (a *App) setupModal(ctx context.Context, o modalSetup) error {
 	if r.Code != 0 {
 		return fmt.Errorf("modal deploy exited %d; the end of its output:\n%s", r.Code, lastLines(strings.TrimSpace(r.Stdout+"\n"+r.Stderr), 30))
 	}
-	endpoint := o.Endpoint
+	endpoint, printed := o.Endpoint, pickModalURL(r.Stdout+"\n"+r.Stderr)
 	if endpoint == "" {
-		endpoint = pickModalURL(r.Stdout + "\n" + r.Stderr)
+		endpoint = printed
 		if endpoint == "" {
 			return errors.New("modal deploy didn't print the runner's URL; run again with --endpoint https://<workspace>--agent-box-runner-web-app.modal.run")
 		}
+	} else if printed != "" && strings.TrimRight(printed, "/") != strings.TrimRight(endpoint, "/") {
+		return fmt.Errorf("the runner was deployed at %s, not at --endpoint %s, and hosts.json is unchanged. If the modal CLI is signed in to the wrong workspace, switch it (modal profile activate <workspace>) and run this again; if not, correct --endpoint", printed, endpoint)
 	}
 	fmt.Fprintln(out, "runner:", endpoint)
 	if err := taken(endpoint); err != nil {

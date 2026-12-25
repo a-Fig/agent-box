@@ -2135,17 +2135,19 @@ func TestCloudPausedFromAHostTheRunLeavesOut(t *testing.T) {
 	}
 }
 
-// pcDropsAtLaunch turns a host off when a run launches a box on it.
-type pcDropsAtLaunch struct {
+// pcsDropAtLaunch turns hosts off when a run launches a box.
+type pcsDropAtLaunch struct {
 	Runner
-	pc *fakeFleetHost
+	pcs []*fakeFleetHost
 }
 
-func (d pcDropsAtLaunch) Run(ctx context.Context, c Cmd) (Result, error) {
+func (d pcsDropAtLaunch) Run(ctx context.Context, c Cmd) (Result, error) {
 	if slices.Contains(c.Args, "launch") {
-		d.pc.mu.Lock()
-		d.pc.unreachable = true
-		d.pc.mu.Unlock()
+		for _, pc := range d.pcs {
+			pc.mu.Lock()
+			pc.unreachable = true
+			pc.mu.Unlock()
+		}
 	}
 	return d.Runner.Run(ctx, c)
 }
@@ -2175,7 +2177,7 @@ func TestCloudPauseHoldsForTheRun(t *testing.T) {
 				}
 				return ff.httpDo(req)
 			})
-			a.R = pcDropsAtLaunch{a.R, pc}
+			a.R = pcsDropAtLaunch{a.R, []*fakeFleetHost{pc}}
 			r, err := a.Run(context.Background(), RunOpts{Dir: dir, Cmd: []string{"go", "test"}, Reason: "The pause was read before the PC dropped off."})
 			srv.mu.Lock()
 			defer srv.mu.Unlock()
@@ -2183,6 +2185,41 @@ func TestCloudPauseHoldsForTheRun(t *testing.T) {
 				t.Fatalf("Run = %+v, err=%v: PC off %v, cloud started %d jobs, want %d; stderr %q", r, err, pc.unreachable, srv.startHits, want, errOut.String())
 			}
 		})
+	}
+}
+
+// The same, when the PC that said so isn't one the run may use, so only the run remembers it. It
+// is read for the first cloud host, and is gone when the run turns to the second.
+func TestCloudPauseFromOutsideThePinHoldsForTheRun(t *testing.T) {
+	srv, srv2 := newFakeRunnerV1(t), newFakeRunnerV1(t)
+	pc := &fakeFleetHost{remote: "pc", project: mode.Project, mode: "full", queueCapable: true, cloudPaused: true}
+	pc2 := &fakeFleetHost{remote: "pc2", project: mode.Project, mode: "full", queueCapable: true}
+	ff := newFakeFleet(t, pc, pc2)
+	ff.dashHosts["https://pc.example.com"], ff.dashHosts["https://pc2.example.com"] = pc, pc2
+	a, _, errOut, dir := cloudDispatchTestApp(t, ff, []fleetHost{
+		{Name: "pc", Remote: "pc", Project: mode.Project, DashboardURL: "https://pc.example.com"},
+		{Name: "pc2", Remote: "pc2", Project: mode.Project, DashboardURL: "https://pc2.example.com"},
+		{Name: "cloud", Kind: "modal", Endpoint: srv.endpoint(), TokenFile: srv.writeTokenFile(t, t.TempDir(), "modal.json"), Mode: "function"},
+		{Name: "cloud2", Kind: "modal", Endpoint: srv2.endpoint(), TokenFile: srv2.writeTokenFile(t, t.TempDir(), "modal.json"), Mode: "function", Priority: -2},
+	}, func(req *http.Request) (*http.Response, error) {
+		for _, s := range []*fakeRunnerV1{srv, srv2} {
+			if strings.HasPrefix(req.URL.String(), s.endpoint()) {
+				return s.doHTTP(req)
+			}
+		}
+		h := ff.dashHosts["https://"+req.URL.Host]
+		h.mu.Lock()
+		down := h.unreachable
+		h.mu.Unlock()
+		if down {
+			return nil, errors.New("connection refused")
+		}
+		return ff.httpDo(req)
+	})
+	a.R = pcsDropAtLaunch{a.R, []*fakeFleetHost{pc, pc2}}
+	r, err := a.Run(context.Background(), RunOpts{Dir: dir, Host: "pc2,cloud,cloud2", Cmd: []string{"go", "test"}, Reason: "The PC that paused the cloud is outside the pin."})
+	if !pc.unreachable || srv.startHits+srv2.startHits != 0 || !strings.Contains(errOut.String(), "cloud2: "+cloudPausedWhy) {
+		t.Fatalf("Run = %+v, err=%v: PC off %v, cloud started %d and %d jobs while paused; stderr %q", r, err, pc.unreachable, srv.startHits, srv2.startHits, errOut.String())
 	}
 }
 
