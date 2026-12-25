@@ -170,6 +170,9 @@ func (f *fakeIncus) Instances(context.Context) ([]Instance, error) {
 	ins := append([]Instance(nil), f.ins...)
 	for i := range ins {
 		ins[i].Config = maps.Clone(ins[i].Config)
+		if ins[i].ExpandedConfig == nil {
+			ins[i].ExpandedConfig = ins[i].Config
+		}
 	}
 	return ins, f.err
 }
@@ -229,7 +232,7 @@ func (f *fakeIncus) Exec(_ context.Context, box, script string, args ...string) 
 		b.WriteString(f.counters)
 		for _, j := range f.jobs[box] {
 			if skip[j.name] && j.state == "done" {
-				fmt.Fprintf(&b, "J %s done - 0 0 - -\n", j.name) // scanScript reads nothing of these
+				fmt.Fprintf(&b, "J %s done - 0 - -\n", j.name) // scanScript reads nothing of these
 				continue
 			}
 			meta, tail := "-", "-"
@@ -249,7 +252,7 @@ func (f *fakeIncus) Exec(_ context.Context, box, script string, args ...string) 
 			if exit == "" {
 				exit = "-"
 			}
-			fmt.Fprintf(&b, "J %s %s %s %d %d %s %s\n", j.name, j.state, exit, len(j.log), j.endedAt, meta, tail)
+			fmt.Fprintf(&b, "J %s %s %s %d %s %s\n", j.name, j.state, exit, j.endedAt, meta, tail)
 		}
 		return []byte(b.String()), nil
 	}
@@ -409,7 +412,7 @@ var t0 = time.Date(2026, 11, 24, 18, 0, 0, 0, time.UTC)
 func inst(name, status, size string, created time.Time) Instance {
 	in := Instance{Name: name, Status: status, CreatedAt: created,
 		Config: map[string]string{"user.box.size": size, "limits.cpu": "2", "limits.memory": "4GiB", "user.expires": "2026-11-25T00:00:00Z"}}
-	in.State = &InstanceState{Pid: 1}
+	in.State = &InstanceState{}
 	in.State.Memory.Usage = 1 << 30
 	return in
 }
@@ -436,7 +439,12 @@ func newWatcher(t *testing.T, dir string, f *fakeIncus, c *clock) *Watcher {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &Watcher{Incus: f, Hist: h, Now: c.now, MachineID: "pc", MachineName: "PC", Logf: t.Logf}
+	q, err := OpenQueue(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &Watcher{Incus: f, Hist: h, Queue: q, Now: c.now, MachineID: "pc", MachineName: "PC", Logf: t.Logf,
+		WSLMemory: func() int64 { return 0 }, Whois: func(context.Context, string) string { return "" }}
 }
 
 func readEvents(t *testing.T, dir string) []record {
@@ -750,25 +758,19 @@ func TestAPI(t *testing.T) {
 		return resp.StatusCode
 	}
 	var st dash.State
-	if get("/api/state", &st) != 200 || len(st.Jobs) != 1 || st.Queue || st.Priority != nil {
-		t.Fatalf("state %+v (want Queue=false and Priority=nil when unset)", st)
+	if get("/api/state", &st) != 200 || len(st.Jobs) != 1 || !st.Queue || st.Priority != nil {
+		t.Fatalf("state %+v (want Queue=true, and Priority=nil when unset)", st)
 	}
-	q, err := OpenQueue(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	w.Queue = q
 	prio := 10
 	w.Priority = &prio
-	if get("/api/state", &st) != 200 || !st.Queue || st.Priority == nil || *st.Priority != 10 {
-		t.Fatalf("state with queue+priority = %+v, want Queue=true and Priority=10", st)
+	if get("/api/state", &st) != 200 || st.Priority == nil || *st.Priority != 10 {
+		t.Fatalf("state with a priority = %+v, want Priority=10", st)
 	}
 	zero := 0
 	w.Priority = &zero
 	if get("/api/state", &st) != 200 || st.Priority == nil || *st.Priority != 0 {
 		t.Fatalf("state with explicit zero priority = %+v, want Priority=0", st)
 	}
-	w.Queue = nil
 	w.Priority = nil
 	key := url.PathEscape(st.Jobs[0].Key)
 	var chunk dash.LogChunk
@@ -880,22 +882,11 @@ func TestJobEndedBeatsTheBoxGoing(t *testing.T) {
 	}
 	srv := httptest.NewServer((&Server{W: w}).Handler())
 	defer srv.Close()
-	post := func(body string) int {
-		req, _ := http.NewRequest("POST", srv.URL+"/api/jobs/ended", strings.NewReader(body))
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set(dash.ControlHeader, "1")
-		resp, err := http.DefaultClient.Do(req)
-		if err != nil {
-			t.Fatal(err)
-		}
-		resp.Body.Close()
-		return resp.StatusCode
-	}
 	body := `{"box":"tmp-1a2b","id":"20261124-180100-ab12","exit":0,"endedAt":"2026-11-24T18:02:30Z","tail":"x\nPASS\n"}`
-	if code := post(body); code != 204 {
+	if code, _ := postTo(t, srv.URL+"/api/jobs/ended", body); code != 204 {
 		t.Fatalf("ended: %d", code)
 	}
-	if code := post(body); code != 404 {
+	if code, _ := postTo(t, srv.URL+"/api/jobs/ended", body); code != 404 {
 		t.Fatalf("a second report: %d", code)
 	}
 	f.set(func() { f.ins = nil })

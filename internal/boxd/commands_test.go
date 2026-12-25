@@ -171,14 +171,8 @@ func TestCommandPollerRunsControls(t *testing.T) {
 	if len(modeWrites) != 1 || !strings.Contains(modeWrites[0], `"mode":"shared"`) || !strings.Contains(modeWrites[0], `"by":"cloudflare"`) {
 		t.Fatalf("mode requests written: %v", modeWrites)
 	}
-	var acts []string
-	for _, rec := range readEvents(t, r.dir+"/history") {
-		if rec.Type == recControl {
-			acts = append(acts, rec.Control.Action+":"+rec.Control.By)
-		}
-	}
-	if strings.Join(acts, ",") != "mode shared:cloudflare" {
-		t.Fatalf("controls recorded: %v", acts)
+	if got := r.controls(); got != "mode shared pc:cloudflare" {
+		t.Fatalf("controls recorded: %s", got)
 	}
 
 	// Failed checks are 403 and run nothing.

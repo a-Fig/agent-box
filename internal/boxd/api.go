@@ -16,6 +16,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/a-Fig/agent-box/internal/controller"
 	"github.com/a-Fig/agent-box/internal/dash"
 	"github.com/a-Fig/agent-box/internal/dash/static"
 )
@@ -26,8 +27,9 @@ type Server struct {
 	Updates         *UpdateChecker
 	Page            fs.FS // static.FS, or a folder while working on the page
 	ReuseThrowaways bool
-	// Controller, when boxd has a fleet controller, holds the pause on cloud launches (cloud.go).
-	Controller FleetManager
+	// Controller, when boxd has a fleet controller, holds the pause on cloud launches, the tier
+	// list and which hosts are off (cloud.go).
+	Controller *controller.Client
 	// Notes is where this host's notes are read and written (notes.go).
 	Notes HostNotesStore
 

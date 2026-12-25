@@ -228,9 +228,6 @@ type Version struct {
 	// UpdatesOff says AGENT_BOX_NO_UPDATE turns this part's own updates off, whatever the host's
 	// choice (Machine.Updates): the tray's environment, or boxd's /etc/agent-box/update.env.
 	UpdatesOff bool `json:"updatesOff,omitempty"`
-	// Channels says the build follows the host's update channel and its hold (#329); false from one
-	// before, which follows stable releases only.
-	Channels bool `json:"channels,omitempty"`
 }
 
 // String is the short commit, with "+" for a modified build, or "unknown".
@@ -816,9 +813,6 @@ type ClaimThrowawayBody struct {
 	RepoKey string `json:"repoKey"`
 	Size    string `json:"size"`
 	Job     string `json:"job"`
-	// StartStopped says the client starts a stopped box it claims, so boxd
-	// may hand it one it stopped for idling.
-	StartStopped bool `json:"startStopped,omitempty"`
 }
 
 // PoolExpiryBody asks boxd to set the deadline for the current pool owner.

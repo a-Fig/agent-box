@@ -19,8 +19,9 @@ var All = []Mode{MyPC, Shared, Full}
 // ProjectModeKey is the Incus project key `box` reads to learn the mode.
 const ProjectModeKey = "user.agent-box.mode"
 
-// DrainingKey is set on the project, to "true", while an overflow host's boxd has agreed to
-// an idle shutdown (#439): box leaves a run unstarted there, and wakes the host again.
+// DrainingKey is set on the project when an overflow host's boxd agrees to an idle shutdown
+// (#439), to the time that ends (RFC3339): until then box leaves a run unstarted there, and
+// wakes the host again.
 const DrainingKey = "user.agent-box.draining"
 
 // ProjectTraySeenKey is when the active enforcer last ticked (RFC3339, UTC),

@@ -124,12 +124,6 @@ laptop and agent reaches.
   API, which mounts a stopped box's disk, and can do so in My PC. In Incus 7.6's source
   (read 2026-11-30), a failed mount is a 500, and a 404 can mean a missing box as well as a missing
   file. So after the reads, `boxd` checks that the box still has the same UID.
-
-  An older `boxd` wrote only a start time, so its job may have run and is settled the same way,
-  without a UID. The box counts as the same one if this job was the last to reserve its setup, or
-  if the box was made before the start. An older `boxd` also left that time on a job whose launch
-  Incus refused for room. If that job has no box when `boxd` is upgraded, it is reported `lost`
-  though it never ran.
 - **Scheduling.** Each poll (3s), `boxd` works out what each job waits for: My PC, the GPU
   (`gpu-busy`, only while two boxes have it), or room for its size (`full`, for a GPU job too). A job on the repo's existing box needs no room, running or stopped (`boxd`
   starts a stopped one). `boxd` starts at most one job at a time; the caps are read again on the

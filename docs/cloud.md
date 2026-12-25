@@ -400,9 +400,7 @@ where box no longer looks.
 
 The cloud pause is kept in `/var/lib/agent-box/cloud-pause.json`, host notes (#478) in
 `/var/lib/agent-box/notes.json`, the tier list (#537) in `/var/lib/agent-box/priorities.json` and
-which hosts are off (#567) in `/var/lib/agent-box/hosts-off.json`. `"pause_file"`, `"notes_file"`,
-`"priorities_file"` and `"off_file"` in the `manager` block move them, but only to somewhere under `/var/lib/agent-box`, the one place
-boxd can write. Moving any of them drops what that file held.
+which hosts are off (#567) in `/var/lib/agent-box/hosts-off.json`.
 
 A host-run manager doesn't queue the dashboard's controls, and has no need to: the Worker queues
 them because it can't reach a host, and on the tailnet each host's own dashboard and controls

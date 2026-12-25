@@ -1,7 +1,6 @@
 package boxd
 
 import (
-	"net/http"
 	"slices"
 	"strings"
 	"testing"
@@ -169,14 +168,7 @@ func TestQueueFrontGoesAheadOfTheHold(t *testing.T) {
 	r.add(sized("med", "a", "medium"))
 	r.c.add(dash.QueueHold)
 	rep := r.add(sized("vip", "b", "small"))
-	req, _ := http.NewRequest("POST", r.srv.URL+"/api/queue/"+rep.Job+"/front", strings.NewReader("{}"))
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set(dash.ControlHeader, "1")
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	resp.Body.Close()
+	r.post("/api/queue/"+rep.Job+"/front", "{}")
 	r.end("busy-0")
 	r.poll()
 	if got := r.launched(); got != "vip" {

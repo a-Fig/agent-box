@@ -64,11 +64,7 @@ func (c *UpdateChecker) check(ctx context.Context, notify func(dash.UpdateInfo))
 }
 
 func (c *UpdateChecker) run(call *inflightCheck, notify func(dash.UpdateInfo)) {
-	base := c.BaseCtx
-	if base == nil {
-		base = context.Background()
-	}
-	ctx, cancel := context.WithTimeout(base, updateCheckTimeout)
+	ctx, cancel := context.WithTimeout(c.BaseCtx, updateCheckTimeout)
 	defer cancel()
 
 	rel, err := c.Lookup.Latest(ctx)

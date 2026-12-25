@@ -595,7 +595,7 @@ func newest(a, b *dash.Job) int {
 
 // match says whether j passes f, whose Q is lower case.
 func (f *Filter) match(j *dash.Job) bool {
-	if f.Repo != "" && f.Repo != j.Repo && f.Repo != repoShort(j.Repo) {
+	if f.Repo != "" && f.Repo != j.Repo && f.Repo != dash.RepoShort(j.Repo) {
 		return false
 	}
 	if (f.Agent != "" && f.Agent != j.Agent.Session) || (f.Kind != "" && f.Kind != j.Kind) ||
@@ -665,8 +665,6 @@ func endOf(j dash.Job) time.Time {
 	}
 	return j.StartedAt
 }
-
-func repoShort(url string) string { return dash.RepoShort(url) }
 
 // Live is what the watcher knows now, for the history's last bucket.
 type Live struct {
@@ -745,10 +743,10 @@ func (h *History) buckets(start time.Time, step time.Duration, n int, upto time.
 			b.Jobs.ByResult[r]++
 		}
 		b.Jobs.ByKind[j.Kind]++
-		b.Jobs.ByRepo[repoShort(j.Repo)]++
+		b.Jobs.ByRepo[dash.RepoShort(j.Repo)]++
 		b.Jobs.ByAgent[j.Agent.Session]++
 		if j.State == dash.JobDone && j.EndedAt != nil {
-			r := repoShort(j.Repo)
+			r := dash.RepoShort(j.Repo)
 			durs[i][r] = append(durs[i][r], j.EndedAt.Sub(j.StartedAt).Seconds())
 		}
 	}

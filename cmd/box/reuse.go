@@ -112,7 +112,7 @@ func (a *App) claimIdleThrowaway(ctx context.Context, insts []instance, repoKey,
 			continue
 		}
 		// Run starts a stopped one after its setup reservation (startIfStopped).
-		req := dash.ClaimThrowawayBody{RepoKey: repoKey, Size: sz.Name, Job: in.Name + "." + ref, StartStopped: true}
+		req := dash.ClaimThrowawayBody{RepoKey: repoKey, Size: sz.Name, Job: in.Name + "." + ref}
 		status, err := a.poolPost(ctx, in.Name, "claim", req)
 		switch {
 		case err == nil && status == http.StatusNoContent:

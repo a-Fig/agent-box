@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io/fs"
+	"maps"
 	"reflect"
 	"slices"
 	"strconv"
@@ -35,12 +36,12 @@ type Watcher struct {
 	MachineName string
 	// ControllerID is this host's ID on the fleet manager, which files its notes under it (#499).
 	ControllerID string
-	WSLMemory    func() int64  // bytes the distro's VM holds; nil reads 0
+	WSLMemory    func() int64  // bytes the distro's VM holds
 	HasGPU       func() bool   // whether this host can give a box a GPU; nil reads false
 	NoTray       bool          // no tray can run here (not WSL), so the mode stays as set: Machine.NoTray
 	Version      *dash.Version // this boxd's build, shown as Machine.Boxd; nil if unknown
 	Logf         func(format string, args ...any)
-	// Queue is the waiting jobs (docs/queue.md); nil runs without one.
+	// Queue is the waiting jobs (docs/queue.md).
 	Queue *Queue
 	// Logs keeps ended jobs' logs off their boxes (#258); nil keeps none.
 	Logs *LogKeeper
@@ -50,7 +51,7 @@ type Watcher struct {
 	// Overflow is set on an overflow host (boxd.json's role): a finished box
 	// is kept overflowKeep, not the always-on times (#439).
 	Overflow bool
-	// Whois names the device at a tailnet address, for the history; nil uses
+	// Whois names the device at a tailnet address, for the history; "" uses
 	// the login.
 	Whois func(ctx context.Context, ip string) string
 	// Ports publishes boxes' ports to the tailnet (ports.go) in a loop of its
@@ -64,10 +65,8 @@ type Watcher struct {
 
 	mu           sync.Mutex
 	asks         []ask      // computers asking to connect (connect.go)
-	drainMu      sync.Mutex // one drain, or one drain's end, at a time; taken before mu
-	draining     bool       // new runs are refused for an idle shutdown (drain.go)
-	drains       int        // how many drains have begun; the latest one's number
-	clearing     bool       // a stale drain key is being cleared
+	drainMu      sync.Mutex // one drain at a time; taken before mu
+	drainUntil   time.Time  // new runs are refused until then, for an idle shutdown (drain.go)
 	polled       bool
 	swept        map[string]bool // boxes (name@created) sweepEnded has looked at
 	machine      dash.Machine
@@ -84,13 +83,8 @@ type Watcher struct {
 	noRoom       map[string]time.Time // queued job -> not before (noRoomBackoff)
 	promoting    map[string]bool      // box -> a claimed job's expiry write is in flight
 	started      map[string]dash.Job  // queued jobs started, until a scan sees them
-	recentOrigin map[string]string    // repo box -> originKey launched since last fresh poll (#380)
 	lastIns      []Instance
 	lastProj     Project
-	// projWrites counts controls that wrote the project and updated
-	// machine (wroteProject), so a poll that read the project before one
-	// skips its machine update rather than undo it for a cycle (#298).
-	projWrites   int
 	cpu          map[string]cpuMark
 	useMarks     map[string]useMark // box -> its last reading (usage.go)
 	boxAggs      map[string]*boxAgg // box UID -> its use since its last line
@@ -126,7 +120,6 @@ func (w *Watcher) init() {
 	w.useMarks, w.boxAggs, w.jobAggs = map[string]useMark{}, map[string]*boxAgg{}, map[string]*useAgg{}
 	w.died, w.qview = map[string]time.Time{}, map[string]dash.Job{}
 	w.noRoom, w.started = map[string]time.Time{}, map[string]dash.Job{}
-	w.recentOrigin = map[string]string{}
 	w.promoting = map[string]bool{}
 	w.machine = dash.Machine{ID: w.MachineID, Name: w.MachineName, ControllerID: w.ControllerID, Boxd: w.Version, Config: w.hostConfig(false), NoTray: w.NoTray}
 	jobs, boxes := w.Hist.Open()
@@ -137,9 +130,7 @@ func (w *Watcher) init() {
 		w.known[b.id()] = b
 	}
 	w.lastMode = w.Hist.LastMode()
-	if w.Queue != nil {
-		w.Queue.setMachine(w.MachineID)
-	}
+	w.Queue.setMachine(w.MachineID)
 }
 
 func (w *Watcher) logf(format string, args ...any) {
@@ -195,7 +186,6 @@ func (w *Watcher) Instances() ([]Instance, bool) {
 func (w *Watcher) Poll(ctx context.Context) {
 	w.mu.Lock()
 	w.init()
-	writes := w.projWrites
 	w.mu.Unlock()
 	now := w.Now().UTC()
 	ins, err := w.Incus.Instances(ctx)
@@ -219,13 +209,7 @@ func (w *Watcher) Poll(ctx context.Context) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.polled = true
-	// A control wrote the project since this poll read it: proj is older than
-	// what the control put in machine, so those fields stay as they are until
-	// the next poll (#298). The rest, room above all, is still this poll's.
-	fresh := w.projWrites == writes
-	if fresh {
-		w.Hist.SetDays(historyDays(proj.Config)) // before the jobs: applyJobs asks which are too old
-	}
+	w.Hist.SetDays(historyDays(proj.Config)) // before the jobs: applyJobs asks which are too old
 	boxes := map[string]dash.Box{}
 	present := map[string]Instance{}
 	for _, in := range ins {
@@ -244,17 +228,13 @@ func (w *Watcher) Poll(ctx context.Context) {
 		boxes[in.Name] = w.box(now, in)
 	}
 	w.applyBoxes(now, ins, boxes)
-	w.applyMachine(now, ins, proj, boxes, !fresh)
+	w.applyMachine(now, ins, proj)
 	w.placeBoxes(ins)
 	if now.Sub(w.sampled) >= SampleEvery {
 		w.sampled = now
 		w.sample(now, ins, boxes)
 	}
 	w.lastIns, w.lastProj = ins, proj
-	w.clearStaleDrain(proj)
-	if !w.startDone.After(now) {
-		clear(w.recentOrigin)
-	}
 	w.schedule(now, ins)
 }
 
@@ -275,7 +255,7 @@ func (w *Watcher) scanAll(ctx context.Context, ins []Instance) (map[string][]sca
 			defer wg.Done()
 			c, cancel := context.WithTimeout(ctx, execTimeout)
 			defer cancel()
-			b, err := w.Incus.Exec(c, name, scanScript, slices.Collect(mapKeys(skip))...)
+			b, err := w.Incus.Exec(c, name, scanScript, slices.Collect(maps.Keys(skip))...)
 			if err != nil {
 				w.logf("boxd: scan %s: %v", name, err)
 				return
@@ -289,24 +269,6 @@ func (w *Watcher) scanAll(ctx context.Context, ins []Instance) (map[string][]sca
 		}(in.Name)
 	}
 	wg.Wait()
-	// A scan finds a box by name. If the box was replaced by one of the same name after ins was
-	// listed, its scan may have read the new box and must not be stamped with the old one's UID:
-	// such a box counts as not scanned this time. A successful list that confirms a box is gone
-	// keeps its last scan. If the list fails, none of the scans can be verified.
-	if len(out) == 0 {
-		return out, use
-	}
-	uid, err := w.Incus.InstanceUIDs(ctx)
-	if err != nil {
-		w.logf("boxd: verifying scans: %v", err)
-		return nil, nil
-	}
-	for _, in := range ins {
-		if u, ok := uid[in.Name]; ok && u != boxUID(in) {
-			delete(out, in.Name)
-			delete(use, in.Name)
-		}
-	}
 	return out, use
 }
 
@@ -386,16 +348,6 @@ func (w *Watcher) endJob(b dash.JobEndedBody) bool {
 		return true
 	}
 	return false
-}
-
-func mapKeys(m map[string]bool) func(func(string) bool) {
-	return func(yield func(string) bool) {
-		for k := range m {
-			if !yield(k) {
-				return
-			}
-		}
-	}
 }
 
 // diedAfter is how long a job may look died (its wrapper gone, no .exit)
@@ -635,12 +587,8 @@ func lastElem(p string) string {
 
 func (w *Watcher) box(now time.Time, in Instance) dash.Box {
 	sz := mode.SizeOf(in.Config)
-	cfg := in.ExpandedConfig
-	if cfg == nil {
-		cfg = in.Config
-	}
 	repo := w.repoOf[in.Name]
-	if repo == "" && w.Hist != nil && !unsetTime(in.CreatedAt) {
+	if repo == "" && !unsetTime(in.CreatedAt) {
 		if r := w.Hist.BoxRepo(in.Name, in.CreatedAt.UTC()); r != "" {
 			w.repoOf[in.Name] = r
 			repo = r
@@ -660,8 +608,8 @@ func (w *Watcher) box(now time.Time, in Instance) dash.Box {
 		}
 	}
 	b.PublicPort = w.Ports.PublicPort(in, b.Port)
-	b.MemLimit, _ = mode.ParseBytes(cfg["limits.memory"])
-	b.CPUs, _ = strconv.Atoi(cfg["limits.cpu"])
+	b.MemLimit, _ = mode.ParseBytes(in.ExpandedConfig["limits.memory"])
+	b.CPUs, _ = strconv.Atoi(in.ExpandedConfig["limits.cpu"])
 	if in.State != nil {
 		b.MemUsed = in.State.Memory.Usage
 		if prev, ok := w.cpu[in.Name]; ok && b.CPUs > 0 && in.Status == "Running" {
@@ -728,10 +676,7 @@ func incusTrue(v string) bool {
 	return false
 }
 
-// keepControls keeps the fields controls write to the project (the name, the
-// update setting, a mode request, history days) as machine has them, for a
-// poll that read the project before a control wrote it (#298).
-func (w *Watcher) applyMachine(now time.Time, ins []Instance, proj Project, boxes map[string]dash.Box, keepControls bool) {
+func (w *Watcher) applyMachine(now time.Time, ins []Instance, proj Project) {
 	cfg := proj.Config
 	m := dash.Machine{ID: w.MachineID, Name: w.MachineName, ControllerID: w.ControllerID, Reachable: true, Mode: cfg[mode.ProjectModeKey],
 		Boxd: w.Version, Config: w.hostConfig(w.HasGPU != nil && w.HasGPU()), NoTray: w.NoTray}
@@ -794,13 +739,8 @@ func (w *Watcher) applyMachine(now time.Time, ins []Instance, proj Project, boxe
 		m.Enforcer = e
 	}
 	m.HistoryDays = historyDays(cfg)
-	if keepControls {
-		m.Name, m.Updates, m.ModeRequested, m.HistoryDays = w.machine.Name, w.machine.Updates, w.machine.ModeRequested, w.machine.HistoryDays
-	}
 	m.Caps, m.Allocated, m.Room = allot(cfg, proj, ins)
-	if w.WSLMemory != nil {
-		m.WSLMemory = w.WSLMemory()
-	}
+	m.WSLMemory = w.WSLMemory()
 
 	if cur := (modeRec{m.Mode}); m.Mode != "" && (w.lastMode == nil || *w.lastMode != cur) {
 		w.lastMode = &cur
@@ -823,12 +763,8 @@ func allot(cfg map[string]string, proj Project, ins []Instance) (caps, held dash
 	caps.Disk, _ = mode.ParseBytes(cfg["limits.disk"])
 	for _, in := range ins {
 		sz := mode.SizeOf(in.Config)
-		ecfg := in.ExpandedConfig
-		if ecfg == nil {
-			ecfg = in.Config
-		}
-		cpu, _ := strconv.Atoi(ecfg["limits.cpu"])
-		mem, ok := mode.ParseBytes(ecfg["limits.memory"])
+		cpu, _ := strconv.Atoi(in.ExpandedConfig["limits.cpu"])
+		mem, ok := mode.ParseBytes(in.ExpandedConfig["limits.memory"])
 		if !ok {
 			mem, _ = mode.ParseBytes(sz.Memory)
 		}
@@ -899,12 +835,7 @@ func (w *Watcher) State() dash.State {
 
 func (w *Watcher) state() dash.State {
 	w.init()
-	var prio *int
-	if w.Priority != nil {
-		v := *w.Priority
-		prio = &v
-	}
-	s := dash.State{Machines: []dash.Machine{w.machine}, Boxes: []dash.Box{}, Jobs: []dash.Job{}, Queue: w.Queue != nil, QueueUser: w.Queue != nil, QueueHistory: w.Queue != nil, Priority: prio, Now: w.Now().UTC()}
+	s := dash.State{Machines: []dash.Machine{w.machine}, Boxes: []dash.Box{}, Jobs: []dash.Job{}, Queue: true, QueueUser: true, QueueHistory: true, Priority: w.Priority, Now: w.Now().UTC()}
 	for _, b := range w.boxes {
 		s.Boxes = append(s.Boxes, b)
 	}

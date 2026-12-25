@@ -504,6 +504,24 @@ func TestBoxBypassReadsTheDrainKeyOnAnOverflowDefaultHost(t *testing.T) {
 	}
 }
 
+// The drain key holds the time the drain ends. Past it the host takes runs; a value box can't
+// read as a time counts as a drain.
+func TestDrainingEndsAtTheKeysTime(t *testing.T) {
+	pc := &fakeFleetHost{remote: "pc", project: mode.Project, mode: "full", keys: map[string]string{}}
+	a, _, _ := fleetDispatchTestApp(t, newFakeFleet(t, pc), []fleetHost{{Name: "pc", Remote: "pc", Project: mode.Project, Role: roleOverflow}})
+	for value, want := range map[string]bool{
+		"": false,
+		a.Now().Add(time.Minute).UTC().Format(time.RFC3339):  true,
+		a.Now().Add(-time.Minute).UTC().Format(time.RFC3339): false,
+		"true": true,
+	} {
+		pc.keys[mode.DrainingKey] = value
+		if got := a.draining(context.Background()); got != want {
+			t.Errorf("draining with the key at %q = %v, want %v", value, got, want)
+		}
+	}
+}
+
 // An asleep host whose machine hasn't room for the run now is full for it: nothing wakes it,
 // and a smaller run that fits still may. A reading with no machine is left to the waker.
 func TestAsleepHostOnABusyMachineIsFullForTheRun(t *testing.T) {

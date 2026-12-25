@@ -25,11 +25,12 @@ import (
 // covers them all. From then on boxd refuses the queue, and mode.DrainingKey on the project
 // tells box, which launches straight on Incus, to leave its run unstarted. The key is set
 // before the boxes are counted, and box reads it after its box exists and before its job
-// starts, so one of the two always sees the other.
+// starts, so one of the two always sees the other. It holds the time the drain ends, so a
+// drain that no shutdown follows ends by itself.
 
-// drainHold is how long a drain refuses runs before boxd takes it back. The waker shuts the
-// runtime down within seconds of a drain; a boxd that is still running after this long
-// wasn't shut down, and goes back to taking runs.
+// drainHold is how long a drain refuses runs. The waker shuts the runtime down within
+// seconds of a drain; a boxd that is still running after this long wasn't shut down, and
+// takes runs again.
 const drainHold = 2 * time.Minute
 
 var errDraining = errors.New("this host is shutting down after idling; a run wakes it again")
@@ -45,10 +46,8 @@ type DrainReply struct {
 // Left says what the runtime still holds, "" for nothing. It reads Incus afresh: the poll's
 // listing can be seconds old, and a box launched since then must count.
 func (w *Watcher) Left(ctx context.Context) (string, error) {
-	if w.Queue != nil {
-		if n := len(w.Queue.list()); n > 0 {
-			return fmt.Sprintf("%d queued job(s)", n), nil
-		}
+	if n := len(w.Queue.list()); n > 0 {
+		return fmt.Sprintf("%d queued job(s)", n), nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, controlTimeout)
 	defer cancel()
@@ -75,92 +74,49 @@ var errNotOverflow = errors.New("only an overflow host drains: this boxd's confi
 
 // Drain makes boxd refuse new runs if nothing is left, and says what is left if something
 // is. The refusal starts first and the count comes second, so a run that arrives meanwhile
-// is either refused or counted. One drain, or its end, runs at a time (drainMu): the key a
-// drain sets is never cleared by an older one's end.
+// is either refused or counted. One drain runs at a time (drainMu): the key a drain sets is
+// never cleared by another that found something left. One asked for again counts again, and
+// its hold starts over.
 func (w *Watcher) Drain(ctx context.Context) (left string, err error) {
 	if !w.Overflow {
 		return "", errNotOverflow
 	}
 	w.drainMu.Lock()
 	defer w.drainMu.Unlock()
-	// A drain asked for again is a new one: it counts again, and its hold starts over, so
-	// the earlier one's timer doesn't end it.
-	w.mu.Lock()
-	w.draining = true
-	w.drains++
-	gen := w.drains
-	w.mu.Unlock()
-	if err = w.setProject(ctx, []string{"project", "set", mode.Project, mode.DrainingKey + "=true"}); err == nil {
+	until := w.Now().UTC().Add(drainHold).Truncate(time.Second) // the key holds whole seconds
+	w.setDrain(until)
+	if err = w.setProject(ctx, []string{"project", "set", mode.Project, mode.DrainingKey + "=" + until.Format(time.RFC3339)}); err == nil {
 		left, err = w.Left(ctx)
 	}
 	if err != nil || left != "" {
-		w.endDrainLocked(context.WithoutCancel(ctx), gen)
+		w.setDrain(time.Time{})
+		if err := w.ClearDrain(context.WithoutCancel(ctx)); err != nil {
+			w.logf("boxd: can't clear %s, so box leaves runs unstarted here until %s: %v", mode.DrainingKey, until.Format(time.RFC3339), err)
+		}
 		return left, err
 	}
 	w.logf("boxd: draining: nothing is left, so new runs are refused until the runtime is shut down")
-	time.AfterFunc(drainHold, func() { w.endDrain(context.Background(), gen) })
 	return "", nil
+}
+
+func (w *Watcher) setDrain(until time.Time) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.drainUntil = until
 }
 
 // Draining says whether boxd is refusing new runs for a shutdown.
 func (w *Watcher) Draining() bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	return w.draining
+	return w.drainUntil.After(w.Now())
 }
 
-// endDrain takes drain gen back, unless a later one has replaced it.
-func (w *Watcher) endDrain(ctx context.Context, gen int) {
-	w.drainMu.Lock()
-	defer w.drainMu.Unlock()
-	w.endDrainLocked(ctx, gen)
-}
-
-// endDrainLocked is endDrain with drainMu held.
-func (w *Watcher) endDrainLocked(ctx context.Context, gen int) {
-	w.mu.Lock()
-	if gen != w.drains || !w.draining {
-		w.mu.Unlock()
-		return
-	}
-	w.draining = false
-	w.mu.Unlock()
-	if err := w.setProject(ctx, []string{"project", "unset", mode.Project, mode.DrainingKey}); err != nil {
-		w.logf("boxd: can't clear %s, so box will keep leaving runs unstarted here: %v", mode.DrainingKey, err)
-		return
-	}
-	w.logf("boxd: no longer draining: the runtime wasn't shut down")
-}
-
-// ClearStaleDrain clears a drain this boxd didn't make. The key is in Incus's database, so
-// it outlives the shutdown it was set for, and the boxd that starts afterwards takes runs.
-// boxd calls it before it serves; a poll that still finds the key calls it again.
-func (w *Watcher) ClearStaleDrain(ctx context.Context) error {
-	w.drainMu.Lock()
-	defer w.drainMu.Unlock()
-	if w.Draining() {
-		return nil // the key is this boxd's own
-	}
+// ClearDrain clears the key. It is in Incus's database, so it outlives the shutdown it was set
+// for, and a run can start the runtime again before the time it holds: boxd calls this before
+// it serves.
+func (w *Watcher) ClearDrain(ctx context.Context) error {
 	return w.setProject(ctx, []string{"project", "unset", mode.Project, mode.DrainingKey})
-}
-
-// clearStaleDrain has ClearStaleDrain run when a poll finds the key and no drain, one at a
-// time. With w.mu held.
-func (w *Watcher) clearStaleDrain(proj Project) {
-	if proj.Config[mode.DrainingKey] == "" || w.draining || w.clearing {
-		return
-	}
-	w.clearing = true
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), controlTimeout)
-		defer cancel()
-		if err := w.ClearStaleDrain(ctx); err != nil {
-			w.logf("boxd: can't clear a stale %s: %v", mode.DrainingKey, err)
-		}
-		w.mu.Lock()
-		w.clearing = false
-		w.mu.Unlock()
-	}()
 }
 
 func (s *Server) drainRoutes(mux *http.ServeMux) {

@@ -62,7 +62,6 @@ func (w *Watcher) SetUpdates(ctx context.Context, channel, by string) (dash.Mach
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	w.projWrites++ // a poll that read the project before this write skips its machine update (#298)
 	w.record(record{Type: recControl, At: w.Now().UTC(), Control: &controlRec{Action: "updates " + channel, Target: w.MachineID, By: by}})
 	hold := ""
 	if w.machine.Updates != nil {
@@ -95,7 +94,6 @@ func (w *Watcher) BackToStable(ctx context.Context, by string) (dash.Machine, er
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	w.projWrites++ // a poll that read the project before this write skips its machine update (#298)
 	w.record(record{Type: recControl, At: w.Now().UTC(), Control: &controlRec{Action: "back to stable from " + hold, Target: w.MachineID, By: by}})
 	u := dash.UpdateSetting{Channel: update.ChannelStable}
 	if w.machine.Updates != nil {
@@ -108,12 +106,11 @@ func (w *Watcher) BackToStable(ctx context.Context, by string) (dash.Machine, er
 }
 
 // BackFrom is the nightly Go back to stable would hold on m: the newer of the nightlies boxd and
-// the tray run, or "" when neither runs one. A build from before #329 (no Channels) knows no hold
-// and follows stable only, so it can't go back and isn't counted.
+// the tray run, or "" when neither runs one.
 func BackFrom(m dash.Machine) string {
 	hold := ""
 	for _, v := range []*dash.Version{m.Boxd, m.Tray} {
-		if v != nil && v.Channels && update.Nightly(v.Tag) && update.After(v.Tag, hold) {
+		if v != nil && update.Nightly(v.Tag) && update.After(v.Tag, hold) {
 			hold = v.Tag
 		}
 	}

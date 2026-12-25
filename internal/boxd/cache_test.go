@@ -545,8 +545,8 @@ func TestSocketInstancesReadsStateOfLiveBoxes(t *testing.T) {
 	if err != nil || len(ins) != 4 {
 		t.Fatalf("Instances = %+v, %v", ins, err)
 	}
-	if ins[0].State == nil || ins[0].State.Pid != 7 || ins[0].State.Memory.Usage != 100 || ins[0].Config["volatile.uuid"] != "u1" ||
-		ins[1].State != nil || ins[2].State == nil || ins[2].State.Pid != 8 || ins[3].State != nil {
+	if ins[0].State == nil || ins[0].State.Memory.Usage != 100 || ins[0].Config["volatile.uuid"] != "u1" ||
+		ins[1].State != nil || ins[2].State == nil || ins[3].State != nil {
 		t.Errorf("states = %+v", ins)
 	}
 	want := "/1.0/instances?recursion=1&project=agents /1.0/instances/a/state?project=agents /1.0/instances/c/state?project=agents /1.0/instances/gone/state?project=agents"

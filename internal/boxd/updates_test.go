@@ -35,7 +35,7 @@ func newUpdateTestServer(t *testing.T, lookup ReleaseLookup, c *clock) (*Watcher
 	w.Poll(context.Background())
 	var checker *UpdateChecker
 	if lookup != nil {
-		checker = &UpdateChecker{Lookup: lookup, Now: c.now}
+		checker = &UpdateChecker{Lookup: lookup, Now: c.now, BaseCtx: context.Background()}
 	}
 	srv := &Server{W: w, Updates: checker}
 	ts := httptest.NewServer(Owners([]string{"owner@example.com"}, srv.Handler()))
@@ -243,7 +243,7 @@ func TestUpdateCheckCoalescesConcurrentClicks(t *testing.T) {
 			return update.Release{}, ctx.Err()
 		}
 	}}
-	checker := &UpdateChecker{Lookup: lookup}
+	checker := &UpdateChecker{Lookup: lookup, BaseCtx: context.Background()}
 	var notifications atomic.Int32
 	notify := func(dash.UpdateInfo) { notifications.Add(1) }
 	type result struct {

@@ -2,6 +2,7 @@ package boxd
 
 import (
 	"context"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -56,18 +57,10 @@ func overflowBoxes(t *testing.T, r *queueRig) (boxes map[string]Instance, shorte
 	})
 	boxes = map[string]Instance{}
 	for _, in := range r.f.ins {
-		in.Config = cloneConfig(in.Config)
+		in.Config = maps.Clone(in.Config)
 		boxes[in.Name] = in
 	}
 	return boxes, shortened
-}
-
-func cloneConfig(c map[string]string) map[string]string {
-	out := make(map[string]string, len(c))
-	for k, v := range c {
-		out[k] = v
-	}
-	return out
 }
 
 func TestOverflowHostShortensFinishedBoxes(t *testing.T) {
@@ -213,14 +206,8 @@ func TestReaperDeletesABoxTheOverflowHostShortened(t *testing.T) {
 
 func TestLoadConfigRole(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "boxd.json")
-	// Turned off by hand, cooling stays off whatever the role.
-	for _, c := range []Config{{Role: RoleOverflow}, {}, {CoolIdleThrowaways: true, Role: RoleOverflow}} {
-		if c.CoolIdle() {
-			t.Errorf("%+v cools idle boxes", c)
-		}
-	}
-	if !(Config{CoolIdleThrowaways: true}).CoolIdle() {
-		t.Error("an always-on host with cooling on doesn't cool")
+	if (Config{Role: RoleOverflow}).CoolIdle() || !(Config{}).CoolIdle() {
+		t.Error("idle boxes are cooled on an always-on host, and only there")
 	}
 	for body, want := range map[string]string{
 		`{}`:                       "",

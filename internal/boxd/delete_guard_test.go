@@ -26,13 +26,20 @@ func seedEnded(t *testing.T, r *queueRig, box dash.Box, id string, ended time.Ti
 	}
 }
 
+// guardRig is a rig that has polled its one box, w, made an hour ago and in status.
+func guardRig(t *testing.T, status string) *queueRig {
+	t.Helper()
+	r := newQueueRig(t, nil)
+	r.f.set(func() { r.f.ins = []Instance{inst("w", status, "small", t0.Add(-time.Hour))} })
+	r.poll()
+	return r
+}
+
 func TestDeleteGuardEmptyActiveRecentExpiredStale(t *testing.T) {
 	created := t0.Add(-time.Hour)
 
 	// Empty: no jobs, unconfirmed deletes on the first click.
-	r := newQueueRig(t, nil)
-	r.f.set(func() { r.f.ins = []Instance{inst("w", "Running", "small", created)} })
-	r.poll()
+	r := guardRig(t, "Running")
 	box, err := r.w.boxFor("w", created)
 	if err != nil {
 		t.Fatal(err)
@@ -57,9 +64,7 @@ func TestDeleteGuardEmptyActiveRecentExpiredStale(t *testing.T) {
 	}
 
 	// Recent: ended a minute ago refuses unconfirmed.
-	r = newQueueRig(t, nil)
-	r.f.set(func() { r.f.ins = []Instance{inst("w", "Running", "small", created)} })
-	r.poll()
+	r = guardRig(t, "Running")
 	box, _ = r.w.boxFor("w", created)
 	seedEnded(t, r, box, "20261124-175800-ab12", t0.Add(-time.Minute))
 	if code, b := r.post("/api/boxes/w/delete", deleteBody(created, false)); code != 409 || !strings.Contains(string(b), dash.CodeNeedsConfirm) {
@@ -67,9 +72,7 @@ func TestDeleteGuardEmptyActiveRecentExpiredStale(t *testing.T) {
 	}
 
 	// Expired: ended 3 minutes ago deletes unconfirmed.
-	r = newQueueRig(t, nil)
-	r.f.set(func() { r.f.ins = []Instance{inst("w", "Running", "small", created)} })
-	r.poll()
+	r = guardRig(t, "Running")
 	box, _ = r.w.boxFor("w", created)
 	seedEnded(t, r, box, "20261124-175700-ab12", t0.Add(-3*time.Minute))
 	if code, b := r.post("/api/boxes/w/delete", deleteBody(created, false)); code != 204 {
@@ -78,18 +81,15 @@ func TestDeleteGuardEmptyActiveRecentExpiredStale(t *testing.T) {
 
 	// Stale UI: the page last saw an empty box, but a job has since been
 	// recorded on it. The unconfirmed request must refuse, not delete.
-	r = newQueueRig(t, nil)
-	r.f.set(func() { r.f.ins = []Instance{inst("w", "Running", "small", created)} })
-	r.poll()
+	r = guardRig(t, "Running")
 	box, _ = r.w.boxFor("w", created)
 	seedEnded(t, r, box, "20261124-175900-ab12", t0.Add(-30*time.Second))
 	if code, b := r.post("/api/boxes/w/delete", deleteBody(created, false)); code != 409 {
 		t.Fatalf("stale UI unconfirmed: %d %s", code, b)
 	}
-	if last := r.f.cli; len(last) > 0 && last[len(last)-1] == "delete w --force" {
-		t.Fatalf("stale UI deleted the box: %v", last)
+	if r.cliCount("delete w --force") != 0 {
+		t.Fatalf("stale UI deleted the box: %v", r.f.cli)
 	}
-	_ = box
 }
 
 func TestDashboardDeleteDefersToIdleStop(t *testing.T) {
@@ -111,25 +111,30 @@ func TestDashboardDeleteDefersToIdleStop(t *testing.T) {
 	}
 }
 
-// When the probe cannot establish the box's state — here the box is
-// replaced while it is scanned, so the scan is dropped — the unconfirmed
-// delete answers a retryable error (not the warning), and deletes nothing.
+// When the probe can't read the box, the unconfirmed delete answers a
+// retryable error (not the warning), and deletes nothing.
 func TestDeleteGuardRefusesWhenProbeCannotEstablishState(t *testing.T) {
-	created := t0.Add(-time.Hour)
-	r := newQueueRig(t, nil)
-	r.f.set(func() { r.f.ins = []Instance{inst("w", "Running", "small", created)} })
-	r.poll()
-	r.f.set(func() {
-		r.f.onScan = func(box string) { r.f.ins[0].CreatedAt = t0 }
-	})
-	code, b := r.post("/api/boxes/w/delete", deleteBody(created, false))
+	r := guardRig(t, "Running")
+	r.w.Incus = scanRefusedIncus{r.f}
+	code, b := r.post("/api/boxes/w/delete", deleteBody(t0.Add(-time.Hour), false))
 	if code != 502 || !strings.Contains(string(b), dash.CodeIncus) || strings.Contains(string(b), dash.CodeNeedsConfirm) {
 		t.Fatalf("probe cannot establish state, unconfirmed: %d %s", code, b)
 	}
-	for _, c := range r.f.cli {
-		if c == "delete w --force" {
-			t.Fatalf("the box was deleted on a failed probe: %v", r.f.cli)
-		}
+	if r.cliCount("delete w --force") != 0 {
+		t.Fatalf("the box was deleted on a failed probe: %v", r.f.cli)
+	}
+}
+
+// A box replaced while the probe reads it isn't the one the page saw: the
+// delete is refused, and the new box stays.
+func TestDeleteGuardRefusesABoxReplacedDuringTheProbe(t *testing.T) {
+	r := guardRig(t, "Running")
+	r.f.set(func() {
+		r.f.onScan = func(string) { r.f.ins[0].CreatedAt = t0 }
+	})
+	code, b := r.post("/api/boxes/w/delete", deleteBody(t0.Add(-time.Hour), false))
+	if code != 409 || !strings.Contains(string(b), `"gone"`) || r.cliCount("delete w --force") != 0 {
+		t.Fatalf("replaced during the probe: %d %s, CLI %v", code, b, r.f.cli)
 	}
 }
 
@@ -137,19 +142,15 @@ func TestDeleteGuardRefusesWhenProbeCannotEstablishState(t *testing.T) {
 // either. The Frozen box is probed too: its job warns, nothing is deleted.
 func TestDeleteGuardProbesFrozenBox(t *testing.T) {
 	created := t0.Add(-time.Hour)
-	r := newQueueRig(t, nil)
-	r.f.set(func() { r.f.ins = []Instance{inst("w", "Frozen", "small", created)} })
-	r.poll() // boxd sees a frozen, empty box
+	r := guardRig(t, "Frozen") // boxd sees a frozen, empty box
 	r.f.set(func() {
 		r.f.jobs["w"] = []fakeJob{{name: "w.20261124-175900-ab12", state: "running", log: "x", meta: metaJSON}}
 	}) // it froze mid-job; no Watcher poll follows
 	if code, b := r.post("/api/boxes/w/delete", deleteBody(created, false)); code != 409 || !strings.Contains(string(b), dash.CodeNeedsConfirm) {
 		t.Fatalf("frozen job, unconfirmed: %d %s", code, b)
 	}
-	for _, c := range r.f.cli {
-		if c == "delete w --force" {
-			t.Fatalf("the frozen box was deleted without a warning: %v", r.f.cli)
-		}
+	if r.cliCount("delete w --force") != 0 {
+		t.Fatalf("the frozen box was deleted without a warning: %v", r.f.cli)
 	}
 }
 
@@ -158,9 +159,7 @@ func TestDeleteGuardProbesFrozenBox(t *testing.T) {
 // only live and history get to call a loss recent.
 func TestDeleteGuardOldDeadLogDoesNotWarn(t *testing.T) {
 	created := t0.Add(-time.Hour)
-	r := newQueueRig(t, nil)
-	r.f.set(func() { r.f.ins = []Instance{inst("w", "Running", "small", created)} })
-	r.poll()
+	r := guardRig(t, "Running")
 	old := "w.20261124-173000-ab12" // on this box, 30 minutes before now
 	r.f.set(func() {
 		r.f.jobs["w"] = []fakeJob{{name: old, state: "died", log: "x", meta: metaJSON}}
@@ -168,11 +167,7 @@ func TestDeleteGuardOldDeadLogDoesNotWarn(t *testing.T) {
 	if code, b := r.post("/api/boxes/w/delete", deleteBody(created, false)); code != 204 {
 		t.Fatalf("old dead log, unconfirmed: %d %s", code, b)
 	}
-	deleted := false
-	for _, c := range r.f.cli {
-		deleted = deleted || c == "delete w --force"
-	}
-	if !deleted {
+	if r.cliCount("delete w --force") != 1 {
 		t.Fatalf("the box was not deleted past an old dead log: %v", r.f.cli)
 	}
 }
@@ -190,18 +185,14 @@ func (s scanRefusedIncus) Exec(ctx context.Context, name, script string, args ..
 // a retryable error, no warning dialog, and no delete.
 func TestDeleteGuardFrozenExecRefusedFailsClosed(t *testing.T) {
 	created := t0.Add(-time.Hour)
-	r := newQueueRig(t, nil)
-	r.f.set(func() { r.f.ins = []Instance{inst("w", "Frozen", "small", created)} })
-	r.poll()
+	r := guardRig(t, "Frozen")
 	r.w.Incus = scanRefusedIncus{r.f}
 	code, b := r.post("/api/boxes/w/delete", deleteBody(created, false))
 	if code != 502 || !strings.Contains(string(b), dash.CodeIncus) || strings.Contains(string(b), dash.CodeNeedsConfirm) {
 		t.Fatalf("frozen exec refused, unconfirmed: %d %s", code, b)
 	}
-	for _, c := range r.f.cli {
-		if c == "delete w --force" {
-			t.Fatalf("the box was deleted when its state could not be checked: %v", r.f.cli)
-		}
+	if r.cliCount("delete w --force") != 0 {
+		t.Fatalf("the box was deleted when its state could not be checked: %v", r.f.cli)
 	}
 }
 
@@ -210,22 +201,16 @@ func TestDeleteGuardFrozenExecRefusedFailsClosed(t *testing.T) {
 // starts no jobs, so it alone deletes without a probe.
 func TestDeleteGuardUnknownStatusFailsClosed(t *testing.T) {
 	created := t0.Add(-time.Hour)
-	r := newQueueRig(t, nil)
-	r.f.set(func() { r.f.ins = []Instance{inst("w", "Created", "small", created)} })
-	r.poll()
+	r := guardRig(t, "Created")
 	code, b := r.post("/api/boxes/w/delete", deleteBody(created, false))
 	if code != 502 || !strings.Contains(string(b), dash.CodeIncus) || strings.Contains(string(b), dash.CodeNeedsConfirm) {
 		t.Fatalf("unknown status, unconfirmed: %d %s", code, b)
 	}
-	for _, c := range r.f.cli {
-		if c == "delete w --force" {
-			t.Fatalf("the box was deleted in an unknown state: %v", r.f.cli)
-		}
+	if r.cliCount("delete w --force") != 0 {
+		t.Fatalf("the box was deleted in an unknown state: %v", r.f.cli)
 	}
 
-	r = newQueueRig(t, nil)
-	r.f.set(func() { r.f.ins = []Instance{inst("w", "Stopped", "small", created)} })
-	r.poll()
+	r = guardRig(t, "Stopped")
 	if code, b := r.post("/api/boxes/w/delete", deleteBody(created, false)); code != 204 {
 		t.Fatalf("stopped, unconfirmed: %d %s", code, b)
 	}
@@ -236,19 +221,15 @@ func TestDeleteGuardUnknownStatusFailsClosed(t *testing.T) {
 // fresh, refuse, and delete nothing (#251 review).
 func TestDeleteGuardProbesJobStartedAfterPoll(t *testing.T) {
 	created := t0.Add(-time.Hour)
-	r := newQueueRig(t, nil)
-	r.f.set(func() { r.f.ins = []Instance{inst("w", "Running", "small", created)} })
-	r.poll() // boxd sees an empty box
+	r := guardRig(t, "Running") // boxd sees an empty box
 	r.f.set(func() {
 		r.f.jobs["w"] = []fakeJob{{name: "w.20261124-175900-ab12", state: "running", log: "x", meta: metaJSON}}
 	}) // a job starts; no Watcher poll follows
 	if code, b := r.post("/api/boxes/w/delete", deleteBody(created, false)); code != 409 || !strings.Contains(string(b), dash.CodeNeedsConfirm) {
 		t.Fatalf("job started after the poll, unconfirmed: %d %s", code, b)
 	}
-	for _, c := range r.f.cli {
-		if c == "delete w --force" {
-			t.Fatalf("the box was deleted without a warning: %v", r.f.cli)
-		}
+	if r.cliCount("delete w --force") != 0 {
+		t.Fatalf("the box was deleted without a warning: %v", r.f.cli)
 	}
 	if _, err := r.w.boxFor("w", created); err != nil {
 		t.Fatalf("box after the refused delete: %v", err)

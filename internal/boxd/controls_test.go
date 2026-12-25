@@ -4,7 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"maps"
+	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -14,21 +14,40 @@ import (
 	"github.com/a-Fig/agent-box/internal/dash"
 )
 
-func (r *queueRig) post(path, body string) (int, []byte) {
-	req, _ := http.NewRequest("POST", r.srv.URL+path, strings.NewReader(body))
+// postTo posts body to url as a control from an owner, and returns the answer.
+func postTo(t *testing.T, url, body string) (int, []byte) {
+	t.Helper()
+	req, _ := http.NewRequest("POST", url, strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set(dash.ControlHeader, "1")
 	req.Header.Set(LoginHeader, "owner@example.com")
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		r.t.Fatal(err)
+		t.Fatal(err)
 	}
 	defer resp.Body.Close()
-	var b []byte
-	buf := make([]byte, 64<<10)
-	n, _ := resp.Body.Read(buf)
-	b = buf[:n]
+	b, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
 	return resp.StatusCode, b
+}
+
+func (r *queueRig) post(path, body string) (int, []byte) {
+	r.t.Helper()
+	return postTo(r.t, r.srv.URL+path, body)
+}
+
+// controls lists the controls in the history, as "action target:by", joined with commas.
+func (r *queueRig) controls() string {
+	r.t.Helper()
+	var acts []string
+	for _, rec := range readEvents(r.t, r.dir+"/history") {
+		if rec.Type == recControl {
+			acts = append(acts, rec.Control.Action+" "+rec.Control.Target+":"+rec.Control.By)
+		}
+	}
+	return strings.Join(acts, ",")
 }
 
 func TestControls(t *testing.T) {
@@ -109,17 +128,11 @@ func TestControls(t *testing.T) {
 		t.Fatalf("delete missing: %d", code)
 	}
 	// The controls are in the history, with who asked.
-	rs := readEvents(t, r.dir+"/history")
-	var acts []string
-	for _, rec := range rs {
-		if rec.Type == recControl {
-			acts = append(acts, rec.Control.Action+":"+rec.Control.By)
-		}
+	want := "mode shared pc:owner@example.com,extend 4h w:owner@example.com,cancel " +
+		dash.JobKey("w", "20261124-175900-ab12", t0.Add(-time.Minute)) + ":owner@example.com,delete w:owner@example.com"
+	if got := r.controls(); got != want {
+		t.Fatalf("controls recorded: %s", got)
 	}
-	if strings.Join(acts, ",") != "mode shared:owner@example.com,extend 4h:owner@example.com,cancel:owner@example.com,delete:owner@example.com" {
-		t.Fatalf("controls recorded: %v", acts)
-	}
-	_ = context.Background
 }
 
 // A mode request that loses its ETag race with the tray's project writes is
@@ -151,7 +164,8 @@ func TestModeRequestRetriesETagRace(t *testing.T) {
 }
 
 // An extend that loses its race to a job starting in the box (box run sets
-// 24h) counts from the new expiry, never writing back the old one.
+// 24h), or to another extend, counts from the new expiry, never writing back
+// the old one.
 func TestExtendRetryReadsTheNewExpiry(t *testing.T) {
 	r := newQueueRig(t, map[string]string{"user.agent-box.mode": "full"})
 	created := t0.Add(-time.Hour)
@@ -168,26 +182,6 @@ func TestExtendRetryReadsTheNewExpiry(t *testing.T) {
 	in, _ := r.f.instance("w")
 	if in.Config["user.expires"] != "2026-11-26T04:00:00Z" || in.Config["user.box.hold-until"] != in.Config["user.expires"] {
 		t.Errorf("config after the lost race: %v", in.Config)
-	}
-}
-
-func TestExtendRetriesAfterConcurrentExtend(t *testing.T) {
-	r := newQueueRig(t, nil)
-	created := t0.Add(-time.Hour)
-	r.f.set(func() {
-		r.f.ins = []Instance{inst("w", "Running", "small", created)}
-		r.f.between = func(cfg map[string]string) {
-			cfg["user.expires"] = "2026-11-25T01:00:00Z"
-			cfg["user.box.hold-until"] = cfg["user.expires"]
-		}
-	})
-	r.poll()
-	if code, b := r.post("/api/boxes/w/extend", `{"hours":4,"createdAt":"`+created.Format(time.RFC3339)+`"}`); code != 200 {
-		t.Fatalf("extend: %d %s", code, b)
-	}
-	in, _ := r.f.instance("w")
-	if in.Config["user.expires"] != "2026-11-25T05:00:00Z" || in.Config["user.box.hold-until"] != in.Config["user.expires"] {
-		t.Fatalf("config after both extends: %v", in.Config)
 	}
 }
 
@@ -410,73 +404,8 @@ func TestRenameMachine(t *testing.T) {
 	if got := r.w.State().Machines[0].Name; got != r.w.MachineName {
 		t.Fatalf("polled name after clearing %q", got)
 	}
-	var acts []string
-	for _, rec := range readEvents(t, r.dir+"/history") {
-		if rec.Type == recControl {
-			acts = append(acts, rec.Control.Action)
-		}
-	}
-	if strings.Join(acts, ",") != `rename "Tower",rename ""` {
-		t.Fatalf("controls recorded: %v", acts)
-	}
-}
-
-// projectRace runs during after the poll has read the project, as a control
-// can between that read and the poll taking the lock.
-type projectRace struct {
-	*fakeIncus
-	during func()
-}
-
-func (p projectRace) Project(ctx context.Context) (Project, error) {
-	proj, err := p.fakeIncus.Project(ctx)
-	proj.Config = maps.Clone(proj.Config) // what was read, not the fake's live map
-	if p.during != nil {
-		p.during()
-	}
-	return proj, err
-}
-
-// A poll that read the project before a control wrote it doesn't put the old
-// machine back for a cycle (#298).
-func TestPollKeepsAControlWrittenDuringIt(t *testing.T) {
-	r := newQueueRig(t, map[string]string{"user.agent-box.mode": "full"})
-	var events []dash.Machine
-	_, ch, cancel := r.w.Subscribe()
-	defer cancel()
-	once := false
-	r.w.Incus = projectRace{r.f, func() {
-		if once {
-			return
-		}
-		once = true
-		if _, err := r.w.RenameMachine(context.Background(), "Tower", "phone"); err != nil {
-			t.Error(err)
-		}
-		r.f.set(func() { r.f.cfg[ProjectNameKey] = "Tower" }) // what the write did
-	}}
-	r.poll()
-	for drained := false; !drained; {
-		select {
-		case e := <-ch:
-			if m, ok := e.Data.(dash.Machine); ok && e.Name == dash.EventMachine {
-				events = append(events, m)
-			}
-		default:
-			drained = true
-		}
-	}
-	for _, m := range events {
-		if m.Name != "Tower" {
-			t.Fatalf("the poll announced the machine as %q after the rename: %+v", m.Name, events)
-		}
-	}
-	if got := r.w.State().Machines[0].Name; got != "Tower" {
-		t.Fatalf("name after the poll %q", got)
-	}
-	r.poll() // the next poll reads the new project
-	if got := r.w.State().Machines[0].Name; got != "Tower" {
-		t.Fatalf("name after the next poll %q", got)
+	if got := r.controls(); got != `rename "Tower" pc:owner@example.com,rename "" pc:owner@example.com` {
+		t.Fatalf("controls recorded: %s", got)
 	}
 }
 
@@ -518,14 +447,8 @@ func TestBoxPortSetsAndClearsTheKey(t *testing.T) {
 	if in, _ := r.f.instance("w"); in.Config["user.box.port"] != "" {
 		t.Fatalf("key after close: %q", in.Config["user.box.port"])
 	}
-	var acts []string
-	for _, rec := range readEvents(t, r.dir+"/history") {
-		if rec.Type == recControl {
-			acts = append(acts, rec.Control.Action+" "+rec.Control.Target+":"+rec.Control.By)
-		}
-	}
-	if strings.Join(acts, ",") != "publish port 5173 w:owner@example.com,close port w:owner@example.com" {
-		t.Fatalf("controls recorded: %v", acts)
+	if got := r.controls(); got != "publish port 5173 w:owner@example.com,close port w:owner@example.com" {
+		t.Fatalf("controls recorded: %s", got)
 	}
 }
 

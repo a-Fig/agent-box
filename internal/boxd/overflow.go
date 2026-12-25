@@ -21,7 +21,7 @@ const overflowKeep = jobrun.OverflowKeep
 // two minutes later anyway, and a run inside those minutes would have to
 // start it again.
 func (c Config) CoolIdle() bool {
-	return c.CoolIdleThrowaways && c.Role != RoleOverflow
+	return c.Role != RoleOverflow
 }
 
 // endedKeep is how long a box with config cfg stays after its last job ended.

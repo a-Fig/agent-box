@@ -1,7 +1,6 @@
 package boxd
 
 import (
-	"encoding/json"
 	"errors"
 	"maps"
 	"net/http/httptest"
@@ -12,7 +11,6 @@ import (
 	"time"
 
 	"github.com/a-Fig/agent-box/internal/dash"
-	"github.com/a-Fig/agent-box/internal/jobrun"
 )
 
 // cutShort queues a job, for the repo's box or a throwaway, and starts it. As
@@ -87,37 +85,6 @@ func (r *queueRig) scripts(box string) (n int) {
 	return n
 }
 
-// #373: boxd stopped after a job's start script ran and before it took the
-// job off the queue, and the job died with its box. The next boxd ran it again.
-func TestQueueStartCutShortThenBoxStoppedOrDeleted(t *testing.T) {
-	for _, throwaway := range []bool{false, true} {
-		name := "stopped repo box"
-		if throwaway {
-			name = "deleted throwaway"
-		}
-		t.Run(name, func(t *testing.T) {
-			r, job, box, dir := cutShort(t, throwaway, "exec ")
-			r.f.set(func() {
-				if throwaway {
-					r.f.ins = nil // stopped, then reaped
-				} else {
-					r.f.ins[0].Status = "Stopped"
-					r.f.jobs[box] = []fakeJob{{name: job, state: "died", log: "published\n"}}
-				}
-			})
-			r.restartFrom(dir)
-			r.polls(3)
-			if n := r.scripts(box); n != 0 {
-				t.Errorf("ran the job again: %v", r.f.cli)
-			}
-			_, id, _ := strings.Cut(job, ".")
-			if j, ok := r.w.JobByID(box, id); !ok || j.State != dash.JobLost {
-				t.Errorf("job %+v, known %v; want it lost", j, ok)
-			}
-		})
-	}
-}
-
 // bothBoxes runs a test for a job on the repo's box and for one on a throwaway.
 func bothBoxes(t *testing.T, test func(t *testing.T, throwaway bool)) {
 	t.Run("repo box", func(t *testing.T) { test(t, false) })
@@ -147,25 +114,9 @@ func (r *queueRig) wantState(job, state string) dash.Job {
 	return j
 }
 
-// olderBoxd rewrites the job's file in dir as a boxd from before #373 wrote it.
-func olderBoxd(t *testing.T, dir, job string) {
-	t.Helper()
-	p := filepath.Join(dir, job+".json")
-	var m map[string]json.RawMessage
-	b, err := os.ReadFile(p)
-	if err != nil || json.Unmarshal(b, &m) != nil || m["starting"] == nil || m["phase"] == nil {
-		t.Fatalf("%s: %v", b, err)
-	}
-	delete(m, "phase")
-	delete(m, "boxUID")
-	if b, err = json.Marshal(m); err == nil {
-		err = os.WriteFile(p, b, 0o600)
-	}
-	if err != nil {
-		t.Fatal(err)
-	}
-}
-
+// #373: boxd stopped after a job's start script ran and before it took the
+// job off the queue, and the job died with its box. The next boxd ran it again.
+//
 // Found: any one of the job's files on its stopped box says it started. Its
 // exit code is its result. Without one it died with its box.
 func TestQueueCutShortJobFoundOnStoppedBox(t *testing.T) {
@@ -267,45 +218,6 @@ func TestQueueCutShortJobIsLostWithItsBox(t *testing.T) {
 				r.polls(3)
 				r.wantRuns(box, 0, 0)
 				r.wantState(job, dash.JobLost)
-			})
-		}
-	})
-}
-
-// A job an older boxd was starting may have run, and has no box UID.
-func TestQueueCutShortJobFromOlderBoxd(t *testing.T) {
-	bothBoxes(t, func(t *testing.T, throwaway bool) {
-		for _, tc := range []struct {
-			name    string
-			change  func(r *queueRig, job, box string) // under the fake's lock
-			scripts int
-		}{
-			{"found", func(r *queueRig, job, box string) {
-				r.f.ins[0].Status = "Stopped"
-				r.f.jobs[box] = []fakeJob{{name: job, state: "died", log: "x"}}
-			}, 0},
-			{"absent, set up by its start", func(r *queueRig, _, _ string) {
-				r.f.ins[0].CreatedAt = r.c.now().Add(time.Second)
-			}, 1},
-			{"absent, there before its start", func(r *queueRig, _, _ string) {
-				r.f.ins[0].CreatedAt = t0
-				delete(r.f.ins[0].Config, jobrun.SetupKey)
-			}, 1},
-			{"replaced", func(r *queueRig, _, box string) {
-				r.f.ins = []Instance{inst(box, "Running", "small", r.c.now().Add(time.Second))}
-			}, 0},
-			{"gone", func(r *queueRig, _, _ string) { r.f.ins = nil }, 0},
-		} {
-			t.Run(tc.name, func(t *testing.T) {
-				r, job, box, dir := cutShort(t, throwaway, "exec ")
-				olderBoxd(t, dir, job)
-				r.f.set(func() { tc.change(r, job, box) })
-				r.restartFrom(dir)
-				r.polls(3)
-				r.wantRuns(box, tc.scripts, 0)
-				if tc.scripts == 0 {
-					r.wantState(job, dash.JobLost)
-				}
 			})
 		}
 	})

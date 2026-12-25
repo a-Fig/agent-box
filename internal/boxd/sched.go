@@ -189,18 +189,18 @@ func keptThrowawayWindow(in Instance, now time.Time) bool {
 // claimThrowaway reserves an idle CPU throwaway for client-side job setup.
 // The same conditional write that takes it out of the pool protects its
 // expiry. A client that disappears leaves a claim that expires on its own.
-// A client that starts what it claims (startStopped) may also take a
-// throwaway boxd stopped for idling; older clients get running ones only.
-func (w *Watcher) claimThrowaway(ctx context.Context, box, repoKey, size, job string, startStopped bool) (bool, error) {
+// It may take a throwaway boxd stopped for idling: the client starts what it
+// claims.
+func (w *Watcher) claimThrowaway(ctx context.Context, box, repoKey, size, job string) (bool, error) {
 	return w.reserveThrowaway(ctx, box, job, func(in Instance) bool {
-		return claimable(in, w.Now(), startStopped) && in.Config[jobrun.ThrowawayRepoKey] == repoKey &&
+		return claimable(in, w.Now()) && in.Config[jobrun.ThrowawayRepoKey] == repoKey &&
 			mode.SizeOf(in.Config).Label() == size
 	})
 }
 
-func claimable(in Instance, now time.Time, startStopped bool) bool {
+func claimable(in Instance, now time.Time) bool {
 	expires, _ := time.Parse(time.RFC3339, in.Config[jobrun.ExpiresKey])
-	cooled := startStopped && in.Status == "Stopped" && in.Config[jobrun.ThrowawayStopKey] == jobrun.ThrowawayStopped
+	cooled := in.Status == "Stopped" && in.Config[jobrun.ThrowawayStopKey] == jobrun.ThrowawayStopped
 	return (in.Status == "Running" || cooled) && in.Config[jobrun.ThrowawayRepoKey] != "" && expires.After(now.Add(controlTimeout))
 }
 
@@ -243,10 +243,6 @@ func (w *Watcher) reserveThrowaway(ctx context.Context, box, job string, matches
 		}
 		return changes
 	})
-}
-
-func (w *Watcher) evictPooled(ctx context.Context, box, uid string) (bool, error) {
-	return w.evictThrowaway(ctx, box, uid, true)
 }
 
 func (w *Watcher) evictThrowaway(ctx context.Context, box, uid string, pooled bool) (bool, error) {
@@ -464,9 +460,6 @@ const noRoomBackoff = 30 * time.Second
 // poll began: a start that finished after it ran on room this poll's data
 // doesn't show yet, so nothing starts until the next poll.
 func (w *Watcher) schedule(now time.Time, ins []Instance) {
-	if w.Queue == nil {
-		return
-	}
 	stale := w.startDone.After(now)
 	byName := map[string]Instance{}
 	for _, in := range ins {
@@ -642,18 +635,9 @@ func (w *Watcher) QueuedView(job string) (dash.Job, bool) {
 	return j, true
 }
 
-// Queued lists the waiting jobs in order.
-func (w *Watcher) Queued() []dash.Job {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	return w.queuedJobs()
-}
-
+// queuedJobs lists the waiting jobs in order. With w.mu held.
 func (w *Watcher) queuedJobs() []dash.Job {
 	out := []dash.Job{}
-	if w.Queue == nil {
-		return out
-	}
 	for i, it := range w.Queue.list() {
 		j, ok := w.qview[it.Job]
 		if !ok {
@@ -676,11 +660,11 @@ func (w *Watcher) AddQueued(r dash.QueueRequest, body io.Reader, now time.Time) 
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.init()
-	if w.draining {
+	if w.drainUntil.After(w.Now()) {
 		os.Remove(tmp)
 		return nil, errDraining
 	}
-	return w.Queue.commitStaged(it, tmp, w.lastIns, w.recentOrigin)
+	return w.Queue.commitStaged(it, tmp, w.lastIns)
 }
 
 // Enqueued records a job just added and works out its place and wait.
@@ -795,8 +779,8 @@ func (w *Watcher) dropQueued(it *queued, j dash.Job, now time.Time, why string) 
 // errNotIdle means the selected box is no longer safe to evict.
 var errNotIdle = errors.New("no longer idle")
 
-// stillIdle checks for running jobs, then reads the box again to verify its
-// UID, status, expiry and hold before each delete attempt.
+// stillIdle checks a repo box for running jobs, then reads it again to verify
+// its UID, status, expiry and hold before each delete attempt.
 func (w *Watcher) stillIdle(ctx context.Context, in Instance) bool {
 	noRunningJobs := false
 	if in.Status == "Running" {
@@ -811,9 +795,6 @@ func (w *Watcher) stillIdle(ctx context.Context, in Instance) bool {
 		if current.Name == in.Name {
 			if boxUID(current) != boxUID(in) || (current.Status == "Running" && !noRunningJobs) {
 				return false
-			}
-			if in.Config[jobrun.ThrowawayKey] == "true" {
-				return keptThrowaway(current, w.Now())
 			}
 			if in.Config[jobrun.ThrowawayStopKey] == jobrun.ThrowawayStopped && current.Config[jobrun.ThrowawayStopKey] != jobrun.ThrowawayStopped {
 				return false // being started again
@@ -830,11 +811,9 @@ func (w *Watcher) startQueued(it *queued, reuse bool, sz mode.Size, evict []Inst
 	defer cancel()
 	var err error
 	for _, in := range evict {
-		box, what := in.Name, "kept throwaway"
-		if in.Config[jobrun.ThrowawayKey] != "true" {
-			what = "idle box"
-		}
+		box, what := in.Name, "idle box"
 		if in.Config[jobrun.ThrowawayKey] == "true" {
+			what = "kept throwaway"
 			var evicted bool
 			evicted, err = w.evictThrowaway(ctx, box, boxUID(in), in.Config[jobrun.ThrowawayRepoKey] != "")
 			if err == nil && !evicted {
@@ -894,9 +873,6 @@ func (w *Watcher) startQueued(it *queued, reuse bool, sz mode.Size, evict []Inst
 		w.dropQueued(it, it.view, w.Now().UTC(), err.Error())
 	default:
 		j := it.startedView(started, sz)
-		if !it.New && it.OriginKey != "" {
-			w.recentOrigin[it.Box] = it.OriginKey
-		}
 		// GET /api/queue/{job} until a scan sees it. A scan that saw it before this start returned
 		// won't clear a later entry, which would keep its box busy for good (#600).
 		if _, ok := w.jobByID(it.Box, it.ID); !ok {
@@ -998,7 +974,7 @@ func (w *Watcher) startJob(ctx context.Context, it *queued, reuse bool, sz mode.
 	}
 	remote := workRoot + "/.box/" + it.Job
 	pushStart := time.Now()
-	if _, err := w.Incus.CLI(ctx, "", "file", "push", "--create-dirs", w.Queue.BundlePath(it.Job), box+remote+".bundle"); err != nil {
+	if _, err := w.Incus.CLI(ctx, "", "file", "push", "--create-dirs", w.Queue.bundle(it.Job), box+remote+".bundle"); err != nil {
 		return fmt.Errorf("push the snapshot: %w", err)
 	}
 	how := "ready"

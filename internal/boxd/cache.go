@@ -50,9 +50,6 @@ type CacheStore interface {
 // bring usage down to about cacheTrimTargetPct. It returns the number of
 // entries removed and the first non-ErrNotExist error encountered, if any.
 func TrimGoCache(ctx context.Context, store CacheStore, now func() time.Time, dryRun bool, logf func(string, ...any)) (int, error) {
-	if now == nil {
-		now = time.Now
-	}
 	used, total, ok, err := store.Usage(ctx)
 	if err != nil {
 		return 0, err

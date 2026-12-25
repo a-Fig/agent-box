@@ -98,9 +98,15 @@ func newPublishTestWatcher(t *testing.T, now func() time.Time) (*Watcher, *fakeI
 		t.Fatal(err)
 	}
 	f := &fakeIncus{cfg: map[string]string{"user.agent-box.mode": "shared"}}
+	q, err := OpenQueue(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	w := &Watcher{
 		Incus:       f,
 		Hist:        hist,
+		Queue:       q,
+		WSLMemory:   func() int64 { return 0 },
 		Now:         now,
 		MachineID:   "pc",
 		MachineName: "Gaming PC",

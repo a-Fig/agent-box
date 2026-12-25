@@ -28,16 +28,6 @@ import (
 // The same goes for the tier list and which hosts are off (#568), but only with a controller:
 // without one they aren't kept anywhere, and the page has no order or On/Off.
 
-// FleetManager reads and sets what the fleet controller keeps for every laptop: the pause on cloud
-// launches, the tier list and which hosts are off. *controller.Client is one.
-type FleetManager interface {
-	CloudPause(ctx context.Context) (controller.CloudPause, error)
-	SetCloudPause(ctx context.Context, paused bool, by string) (controller.CloudPause, error)
-	Fleet(ctx context.Context) (controller.Fleet, error)
-	PutPriorities(ctx context.Context, hosts map[string]int, by string) (controller.Priorities, error)
-	SetHostOff(ctx context.Context, id string, off bool, by string) (controller.HostOffChange, error)
-}
-
 // fleetTimeout bounds a call to the controller from the page.
 const fleetTimeout = 5 * time.Second
 
@@ -195,7 +185,7 @@ func (w *Watcher) setFleet(change func(*dash.FleetState)) {
 
 // readFleet is the controller's pause, and its tier list and hosts off, nil from a controller that
 // can't give them (one from before #537, or one that can't read its list): the pause still counts.
-func readFleet(ctx context.Context, c FleetManager) (controller.CloudPause, *dash.FleetState, error) {
+func readFleet(ctx context.Context, c *controller.Client) (controller.CloudPause, *dash.FleetState, error) {
 	ctx, cancel := context.WithTimeout(ctx, fleetTimeout)
 	defer cancel()
 	f, err := c.Fleet(ctx)
@@ -222,7 +212,7 @@ func readFleet(ctx context.Context, c FleetManager) (controller.CloudPause, *das
 // and then every interval until ctx ends, so a change made on the Cloudflare page shows here, and
 // survives a boxd restart. A failed read keeps what boxd last knew. It costs one controller request
 // a minute. box reads the controller itself, so the mirror only feeds the page.
-func SyncFleet(ctx context.Context, w *Watcher, c FleetManager, interval time.Duration) {
+func SyncFleet(ctx context.Context, w *Watcher, c *controller.Client, interval time.Duration) {
 	t := time.NewTicker(interval)
 	defer t.Stop()
 	for {
@@ -265,16 +255,11 @@ func (w *Watcher) ReportCloud(b dash.CloudUsageBody, by string) bool {
 			return false
 		}
 		c := *h
-		if c.Budget != nil {
-			g := *c.Budget
-			c.Budget = &g
-		}
 		c.ReportedAt, c.ReportedBy = w.Now().UTC(), by
 		w.cloud[c.Name] = c
 	}
 	if b.Controller != nil {
-		u := *b.Controller
-		w.controller = &u
+		w.controller = b.Controller
 	}
 	if b.Host != nil || b.Controller != nil {
 		w.emit(dash.Event{Name: dash.EventCloud, Data: w.cloudState()})
@@ -355,20 +340,13 @@ func (w *Watcher) PauseCloud(paused bool, by string) dash.CloudState {
 	return w.cloudState()
 }
 
-// cloudState copies the cloud fields, hosts by name; w.mu is held.
+// cloudState is the cloud fields, hosts by name; w.mu is held. What its pointers hold is
+// replaced whole, never changed.
 func (w *Watcher) cloudState() dash.CloudState {
-	st := dash.CloudState{Cloud: []dash.CloudHost{}, CloudPaused: w.cloudPaused}
+	st := dash.CloudState{Cloud: []dash.CloudHost{}, CloudPaused: w.cloudPaused, Controller: w.controller}
 	for _, c := range w.cloud {
-		if c.Budget != nil {
-			g := *c.Budget
-			c.Budget = &g
-		}
 		st.Cloud = append(st.Cloud, c)
 	}
 	slices.SortFunc(st.Cloud, func(a, b dash.CloudHost) int { return strings.Compare(a.Name, b.Name) })
-	if w.controller != nil {
-		u := *w.controller
-		st.Controller = &u
-	}
 	return st
 }
