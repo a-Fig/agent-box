@@ -236,7 +236,7 @@ func TestAwakeOrSilentWakerProbesTheHost(t *testing.T) {
 func TestStatusShowsAnAsleepHost(t *testing.T) {
 	since := wakeTestNow.Add(-130 * time.Minute)
 	st := wake.State{Runtime: wake.Off, Since: since, Machine: &wake.Machine{
-		At: wakeTestNow.Add(-10 * time.Second), CPUPct: 12.4, MemTotal: 16 << 30, MemFree: 9<<30 + 1<<29, DiskFree: 80 << 30,
+		At: wakeTestNow.Add(-10 * time.Second), CPUs: 16, CPUPct: 12.4, MemTotal: 16 << 30, MemFree: 9<<30 + 1<<29, DiskFree: 80 << 30,
 	}}
 	a, incus := wakeTestApp(t, st, nil)
 	s := a.probeFleet(context.Background(), "", []fleetHost{overflowLaptop()}, -1, 1)
@@ -271,7 +271,7 @@ func TestAsleepLine(t *testing.T) {
 		"asleep, runtime starting for 40s":                     {Runtime: wake.Starting, RuntimeSince: &since},
 		"asleep, runtime failed (incus didn't answer in 3m0s)": {Runtime: wake.Failed, RuntimeReason: "incus didn't answer in 3m0s"},
 		"asleep, runtime off; machine 3% CPU, 1GiB of 8GiB RAM free, 20GiB disk free (read 7m ago); no room for a box now": {
-			Runtime: wake.Off, Machine: &wake.Machine{At: wakeTestNow.Add(-7 * time.Minute), CPUPct: 3, MemTotal: 8 << 30, MemFree: 1 << 30, DiskFree: 20 << 30},
+			Runtime: wake.Off, Machine: &wake.Machine{At: wakeTestNow.Add(-7 * time.Minute), CPUs: 8, CPUPct: 3, MemTotal: 8 << 30, MemFree: 1 << 30, DiskFree: 20 << 30},
 		},
 	} {
 		row.now = wakeTestNow

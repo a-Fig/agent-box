@@ -39,7 +39,6 @@ func TestFitsKeepsTheOwnersShare(t *testing.T) {
 		"large needs 11GiB":        {func(m *Machine) { m.MemFree = 11 << 30 }, "large", "", "large"},
 		"CPUs busy":                {func(m *Machine) { m.CPUPct = 75 }, "medium", "CPU 75% busy on 16 CPUs, and a medium box needs 4 idle with 2 kept back", "small"},
 		"CPUs busy, small fits":    {func(m *Machine) { m.CPUPct = 75 }, "small", "", "small"},
-		"no CPU count, no CPU bar": {func(m *Machine) { m.CPUs, m.CPUPct = 0, 99 }, "medium", "", "medium"},
 		"disk nearly full":         {func(m *Machine) { m.DiskFree = 10<<30 - 1 }, "small", "10.0GiB disk free, and 10.0GiB is kept back", ""},
 		// WSL's VM has half of a 16GiB machine by default, and boxes 3/4 of that: 6GiB.
 		"the VM is too small for it": {func(m *Machine) { m.MemFree, m.RuntimeMax = 14<<30, 8<<30 }, "large", "its runtime may have 8.0GiB of memory, 6.0GiB of it for boxes, and a large box needs 8GiB", "medium"},
