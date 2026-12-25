@@ -122,23 +122,15 @@ offload runs.
 | `box jobs`, `box job <id>` | Lists fleet jobs, or reattaches to one after Ctrl-C. |
 | `box cancel <id>` | Stops a running job or removes a queued job. |
 | `box pull <id> <path> <dir>` | Copies files out of a job's checkout. |
-| `box cloud pause\|resume\|stop` | Pauses or resumes a cloud runner, or pauses and stops all its running jobs. |
-| `box setup`, `box setup send` | Shows whether this machine's agents can use your hosts, and on Ubuntu or Debian whether it runs jobs itself, and turns either on or off; `send` turns it on, or adds what is missing and checks it again. |
-| `box setup modal`, `box setup cloudflare` | Deploys the Modal cloud runner ($25/mo default cap) or the free Cloudflare fleet manager after showing costs (`--dry-run` previews). Run `setup modal` again to update the runner's code; it keeps your cap. `setup cloudflare --redeploy` updates the manager's code and keeps its tokens. |
-| `box setup daytona` | Adds Daytona sandboxes as metered overflow with an API key and nothing to deploy ($25/mo default cap, [docs/cloud.md](docs/cloud.md#box-setup-daytona)). |
-| `box setup manager --url <tailnet URL>` | Uses a host's `boxd` as the fleet manager instead of Cloudflare ([docs/cloud.md](docs/cloud.md#a-host-as-the-fleet-manager)). Run `box setup carry` afterward to migrate state ([moving the manager](docs/cloud.md#moving-the-manager)). |
-| `box hosts set <name>`, `box hosts remove <name>` | Updates a host's priority, role (`overflow`/`always-on`), waker URL, on/off switch, or cloud limits; removes a host from `hosts.json`. Also editable in `box app`'s Connections page. |
-| `box hosts notes <name>` | Views a host's prose, specs, and agent observations (`edit` opens `$EDITOR`; `set --spec k=v` updates specs). Requires a fleet manager. |
-| `box new`, `box ls`, `box rm` | Creates, lists, and deletes boxes manually. |
-| `box service add <name> --port N -- <cmd>` | Runs a non-expiring service box that restarts on exit and after reboot or My PC ([docs/services.md](docs/services.md)). |
-| `box sessions up`, `add`, `pair` | Runs T3 Code threads on the host instead of the laptop, Murmur included; each checkout's commands get a box that stops a minute after the last one ([docs/sessions.md](docs/sessions.md)). |
-| `box expose <box> <port>` | Publishes one port of a box at an owner-only HTTPS tailnet URL ([docs/ports.md](docs/ports.md)). |
+| `box setup`, `box setup send` | Shows whether this machine's agents can use your hosts and whether it runs jobs itself, and turns either on or off; `send` turns the first on. |
+| `box setup modal`, `daytona`, `cloudflare` | Adds a metered cloud overflow ($25/mo default cap) or the free Cloudflare fleet manager, after showing costs (`--dry-run` previews). |
 | `box ui`, `box app` | Opens the dashboard in your browser or in a standalone window on Windows. |
-| `box join [--leave]` | Sets up installed coding agents on this machine, or removes the setup. |
-| `box help advanced` | Owner-only dashboard controls (such as extending a box) from a terminal. |
 | `box update` | Updates `box` now (`--channel off\|stable\|nightly\|host` sets auto-updates; `--rollback` reverts). |
 
-See [docs/box.md](docs/box.md) for every flag, exit code, setting, and multi-host option.
+[docs/box.md](docs/box.md) has every command, flag, exit code, setting, and multi-host option.
+[Cloud hosts and fleet managers](docs/cloud.md), [service boxes](docs/services.md),
+[published ports](docs/ports.md) and [T3 Code threads on a host](docs/sessions.md) have pages of
+their own.
 
 ## How it works
 
@@ -191,15 +183,9 @@ long-term direction.
 
 ## Documentation
 
-Start with the [documentation map](docs/README.md) to find the right page:
-
-- [docs/box.md](docs/box.md): every `box` command, flag, and setting
-- [docs/cloud.md](docs/cloud.md): Modal and Daytona overflow, fleet managers, costs, and `box setup`
-- [docs/agents/join.md](docs/agents/join.md): agent-driven client setup
-- [provision/README.md](provision/README.md): Linux and Windows host provisioning
-- [docs/queue.md](docs/queue.md): how queued runs wait and start
-- [docs/ui.md](docs/ui.md): dashboard, Connections, and tray controls
-- [docs/testing.md](docs/testing.md) and [docs/releasing.md](docs/releasing.md): testing and shipping releases
+The [documentation map](docs/README.md) has the right page for each task. Most people need
+[docs/box.md](docs/box.md) for every command and setting, [docs/cloud.md](docs/cloud.md) for cloud
+hosts and costs, or [docs/agents/join.md](docs/agents/join.md) to have an agent set up a client.
 
 ## The name
 

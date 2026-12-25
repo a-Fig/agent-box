@@ -10,7 +10,7 @@ _Status: frozen v1 contract (2026-11-27), tracking #276, #277, #278, and #280._
 
 - **Protocol version:** `1` (reported by `GET /v1/probe`).
 - **Timestamps:** RFC 3339 UTC (`Z` suffix), matching [`internal/dash/types.go`](../internal/dash/types.go). Nullable timestamps are `null` in JSON when unset.
-- **Job IDs:** Bare IDs of the form `<repo>.<ref>` accepted by `validJob` (`^[a-z][a-z0-9-]*\.[0-9]{8}-[0-9]{6}-[0-9a-f]+$`, [`cmd/box/box.go`](../cmd/box/box.go#L1515)), where `<repo>` satisfies `validBox` (`^[a-z][a-z0-9-]{0,62}$`) and `<ref>` is `YYYYMMDD-HHMMSS-<hex>`. The client chooses `id` before submission so retries are idempotent; fleet qualification (`h1-<tag>~<bare>`, [`cmd/box/job_identity.go`](../cmd/box/job_identity.go)) stays client-side and is never sent on the wire.
+- **Job IDs:** Bare IDs of the form `<repo>.<ref>` accepted by `validJob` (`^[a-z][a-z0-9-]*\.[0-9]{8}-[0-9]{6}-[0-9a-f]+$`, [`cmd/box/box.go`](../cmd/box/box.go)), where `<repo>` satisfies `validBox` (`^[a-z][a-z0-9-]{0,62}$`) and `<ref>` is `YYYYMMDD-HHMMSS-<hex>`. The client chooses `id` before submission so retries are idempotent; fleet qualification (`h1-<tag>~<bare>`, [`cmd/box/job_identity.go`](../cmd/box/job_identity.go)) stays client-side and is never sent on the wire.
 - **Sizes:** `mini`, `small`, `medium`, `large`, `gpu` from [`internal/mode/size.go`](../internal/mode/size.go).
 
 ## Authentication
@@ -102,7 +102,7 @@ Submits a job for execution. Uses `multipart/form-data` with two parts:
    - `timeoutSec` (`int`): run timeout in seconds; `0` selects the runner's `maxTimeoutSec`
    - `size` (`string`): one of `mini`, `small`, `medium`, `large`, `gpu`. A GPU run is always `gpu`, whatever size it asked for (#748)
    - `reason` (`string`): agent's reason for running remotely
-   - `source` (`dash.SourceRevision`): exact JSON fields `commit`, `dirty`, `snapshotCommit` from [`internal/dash/types.go`](../internal/dash/types.go#L217-L221)
+   - `source` (`dash.SourceRevision`): exact JSON fields `commit`, `dirty`, `snapshotCommit` from [`internal/dash/types.go`](../internal/dash/types.go)
    - `reportCmd` (`string,omitempty`): bash that the runner runs in the checkout once the command ends or times out, for at most 10 seconds; what it prints comes back as the job's `report`. `box` sends the script that cuts the job's test reports down for the [failure digest](DESIGN.md#failure-digest), its output packed with gzip and base64 (#719). In sandbox mode without `keepSec`, the sandbox can end with the job's timeout before this runs, and then there is no `report`. A runner from before this ignores it, and its jobs have no digest
 2. `bundle` (`application/octet-stream`): `git bundle` bytes containing the worktree snapshot at `refs/agent-box/<ref>`.
 
@@ -143,7 +143,7 @@ Fetches a single job, with optional long-polling.
 
 ### `GET /v1/jobs/{id}/log?offset=&limit=`
 
-Reads a chunk of a job's log using the exact `dash.LogChunk` JSON schema from [`internal/dash/types.go`](../internal/dash/types.go#L381-L389).
+Reads a chunk of a job's log using the exact `dash.LogChunk` JSON schema from [`internal/dash/types.go`](../internal/dash/types.go).
 
 - **Query:** `offset` (`int64`, default `0`), `limit` (`int64`, capped at `dash.MaxLogChunk` = `65536` bytes).
 - **Response:** `200 OK`, [`log-chunk.json`](protocol/runner-v1/log-chunk.json):
@@ -194,13 +194,3 @@ Updates mutable runner configuration.
   - `maxTimeoutSec` (`int`): maximum job timeout in seconds
   - `keepSec` (`int`): post-job sandbox retention in `sandbox` mode
   - `mode` (`string`): `function | sandbox`
-
-## v1 Scope & Open Design Decisions
-
-- **No D1 and no R2 in v1:** The fleet state controller uses Durable Object SQLite only (see [`docs/controller-protocol.md`](controller-protocol.md)); R2 object storage and retention lifecycle rules arrive with retained logs (#258).
-- **Hibernated WebSocket deferred:** No server-to-host push transport in v1; deferred until a feature requires it (#169 / #279).
-- **Self-hosted `cmd/boxctl` deferred:** No standalone Go+SQLite controller binary in v1; S6 ships an in-memory reference `http.Handler` for Go tests.
-- **Open design decisions for Tyler:**
-  1. **Cloud `pull` in v1:** `box pull` is refused in `function` mode and available only during `keepSec` in `sandbox` mode until R2-backed retention (#258) lands.
-  2. **Cloud host `priority` default:** Cloud hosts default to `priority: -2` when omitted in `hosts.json` (after an overflow host's `-1`) so free local PC hosts are preferred before metered cloud spend.
-  3. **Split pause controls:** Pausing the PC lives on the dashboard (`boxd`), while `box cloud pause` talks directly to the runner (`POST /v1/pause`), keeping Modal tokens off the PC.

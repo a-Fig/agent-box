@@ -2,34 +2,6 @@
 
 Cloudflare Worker + SQLite Durable Object implementing the [`controller-v1`](../docs/controller-protocol.md) fleet state cache. It also serves the dashboard behind Cloudflare Access ([dashboard-cloud.md](../docs/dashboard-cloud.md)): the page from `internal/dash/static`, `GET /api/state` from the cached host states, the page's controls queued for each host to collect, and the pause on cloud launches.
 
-## Layout
-
-- `src/index.js`: Worker entrypoint (`GET /v1/health`, bearer auth, route/ID/body-size validation, forwarding the buffered body to the `FLEET` Durable Object; the Access check on `/api/*`).
-- `src/access.js`: verifies the `Cf-Access-Jwt-Assertion` token (RS256 with WebCrypto, the team's keys cached for an hour and fetched again on an unknown `kid`; `aud`, `iss`, `exp`, and `email` in `OWNERS`).
-- `src/fleet.js`: `Fleet` SQLite Durable Object (`hosts`, `usage`, `meta` and `commands` tables, validates the 256 KiB-capped payload once via `JSON.parse`, stores serialized `state`, and embeds it directly on reads; marks `viewer_seen_at` on each owner `/api/*` request; queues controls, hands them to their host, keeps results and the cloud pause).
-- `src/http.js`: routes, body limits, and the control paths matched segment by segment (`matchControl`).
-- `src/dash.js`: joins the hosts' cached states into one `dash.State` for `GET /api/state`, and finds a job for `GET /api/jobs/{key}`.
-- `wrangler.jsonc`: Worker, `FLEET` SQLite Durable Object migration and Static Assets config (no D1, KV, or R2). The assets are `../internal/dash/static`, the files boxd embeds; its `.assetsignore` leaves out the Go and its `_headers` gives the page boxd's security headers.
-
-## Dashboard API
-
-Every `/api/*` request needs a Cloudflare Access token for an email in `OWNERS`:
-
-| Answer | When |
-| --- | --- |
-| `503 not_configured` | `ACCESS_TEAM`, `ACCESS_AUD` or `OWNERS` isn't set |
-| `401 unauthorized` | no `Cf-Access-Jwt-Assertion`, or its token doesn't verify |
-| `403 forbidden` | the token's email isn't in `OWNERS` |
-| `200` `GET /api/state` | every host's last state joined, with `source: "controller"` and each machine's `seenAt` and `stale` |
-| `200` `GET /api/jobs/{key}` | the job from a host's cached state |
-| `202` `POST` a control | queued for the host in `X-Agent-Box-Host`; needs `X-Agent-Box: 1` and a JSON body of at most 16 KiB |
-| `200` `GET /api/commands/{id}` | `queued`, `running`, `done` (with the host's `result`) or `expired` |
-| `200` `POST /api/cloud/pause` | sets the pause on cloud launches, `by` the Access email |
-| `200` `POST /api/hosts/{id}/off` | turns a host off or on for every laptop, `by` the Access email |
-| `404 not_on_controller` | a job no host reported lately, and any other `/api/*` path |
-
-Hosts collect controls with `GET /v1/hosts/{id}/commands` and answer them with `POST /v1/hosts/{id}/commands/{cid}/result`; boxd reads and sets the pause with `/v1/cloud/pause` ([controller-protocol.md](../docs/controller-protocol.md)).
-
 ## Local Tests
 
 Requires Node 22+ (uses built-in `node:test` and `node:sqlite`, zero `npm ci` dependencies):

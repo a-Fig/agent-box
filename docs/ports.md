@@ -2,6 +2,7 @@
 
 A box can publish one port, such as a dev server or a small HTTP service, at an HTTPS address on
 the owner's tailnet (#190, #402). Nothing else in a box is reachable from outside it.
+Tried on the PC on 2026-12-06.
 
 ```
 box expose web 5173        # https://<host>.<tailnet>.ts.net:7801/ -> port 5173 of box web
@@ -103,26 +104,6 @@ box expose web off
 - **Other sites.** A page on another site can send the owner's browser to a published address
   (a form post or an image). A service that changes things on such requests should check
   `Origin`, as it would anywhere.
-
-## Tried on the PC, 2026-12-06
-
-With a `boxd` built from the branch (3467917):
-
-- A box's test server answered the laptop at its published address with 200, and showed
-  `Host: localhost:<port>` and no `Tailscale-*` header, though the laptop sent a forged
-  `Tailscale-User-Login`. The loopback listener with no login answered 403. From inside a box, the
-  node's tailnet address and the bridge gateway on the published port didn't connect.
-- A stopped box answered 502. `box expose <box> off` returned once the port was closed, and a
-  request right after it didn't connect; `box expose` again gave the next port, not the old one.
-- A second box that wrote `user.box.public-port` with the first box's port, and sorted before it,
-  got a port of its own; the first kept its address. That box then replaced its interface address
-  with one off the bridge: its port answered 502 and `boxd` logged why.
-- After `systemctl restart agent-box-boxd` the same box answered at the same port, and a
-  `tailscale serve` entry left in the range by hand was turned off.
-- The MCP server from #402 (`sharp-search` in Docker, `-p 8080:8080`) answered `initialize`,
-  `tools/list` and a search through its published address.
-- The PC lost power twice during the tests, as it does (Kernel-Power 41). Each time the published
-  port was back at the same number within 20 s of `boxd` starting, once `tailscaled` was up.
 
 ## Not built
 
