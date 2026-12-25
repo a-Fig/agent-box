@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"crypto/rand"
@@ -245,7 +244,7 @@ func (a *App) setupModal(ctx context.Context, o modalSetup) error {
 	if o.Mode == cloudModeSandbox && o.MaxTimeout+o.Keep > 24*time.Hour {
 		return errors.New("--max-timeout plus --keep must be at most 24h in sandbox mode (Modal's sandbox limit)")
 	}
-	if o.Endpoint != "" && !validCloudEndpoint(o.Endpoint) {
+	if o.Endpoint != "" && !controller.ValidControllerURL(o.Endpoint) {
 		return errors.New("--endpoint must be an absolute https:// URL without credentials, query, or fragment")
 	}
 	if o.TokenIn == "" {
@@ -365,13 +364,7 @@ func (a *App) setupModal(ctx context.Context, o modalSetup) error {
 	if err != nil {
 		return err
 	}
-	var applied struct {
-		CapUSD        float64 `json:"capUSD"`
-		MaxConcurrent int     `json:"maxConcurrent"`
-		MaxTimeoutSec int     `json:"maxTimeoutSec"`
-		KeepSec       int     `json:"keepSec"`
-		Mode          string  `json:"mode"`
-	}
+	var applied sandboxConfig
 	if err := ch.doJSON(ctx, http.MethodPut, "/v1/config", config, &applied); err != nil {
 		var se *cloudHTTPStatusError
 		if errors.As(err, &se) && se.status == http.StatusUnauthorized {
@@ -599,8 +592,8 @@ func agentBoxConfigDir() (string, error) {
 }
 
 // readModalToken reads proxy-auth headers from a file or stdin ("-"). It
-// takes the token file's own {"headers":{...}} form, a flat JSON object,
-// "Name: value" lines, or Modal's two bare lines (token ID, then secret).
+// takes the token file's own {"headers":{...}} form, or the token ID and secret
+// on two lines.
 func readModalToken(src string, stdin io.Reader) (map[string]string, error) {
 	var raw []byte
 	var err error
@@ -627,44 +620,24 @@ func parseModalToken(raw []byte) (map[string]string, error) {
 	if text == "" {
 		return nil, errors.New("it is empty")
 	}
-	headers := map[string]string{}
-	if strings.HasPrefix(text, "{") {
-		var wrapped cloudTokenFile
-		if json.Unmarshal([]byte(text), &wrapped) == nil && len(wrapped.Headers) > 0 {
-			headers = wrapped.Headers
-		} else if err := json.Unmarshal([]byte(text), &headers); err != nil {
-			return nil, errors.New(`want {"headers":{"Modal-Key":"...","Modal-Secret":"..."}}, "Name: value" lines, or the token ID and secret on two lines`)
+	bad := errors.New(`want the token ID and secret on two lines, or {"headers":{"Modal-Key":"...","Modal-Secret":"..."}}`)
+	if !strings.HasPrefix(text, "{") {
+		f := strings.Fields(text)
+		if len(f) != 2 {
+			return nil, bad
 		}
-	} else {
-		var bare []string
-		sc := bufio.NewScanner(strings.NewReader(text))
-		for sc.Scan() {
-			line := strings.TrimSpace(sc.Text())
-			if line == "" {
-				continue
-			}
-			if k, v, ok := strings.Cut(line, ":"); ok && !strings.Contains(k, " ") {
-				headers[strings.TrimSpace(k)] = strings.TrimSpace(v)
-			} else {
-				bare = append(bare, line)
-			}
-		}
-		switch {
-		case len(bare) == 2 && len(headers) == 0:
-			headers["Modal-Key"], headers["Modal-Secret"] = bare[0], bare[1]
-		case len(bare) != 0:
-			return nil, errors.New(`want "Name: value" lines, or the token ID and secret on two lines`)
-		}
+		return map[string]string{"Modal-Key": f[0], "Modal-Secret": f[1]}, nil
 	}
-	for k, v := range headers {
+	var file cloudTokenFile
+	if json.Unmarshal([]byte(text), &file) != nil || len(file.Headers) == 0 {
+		return nil, bad
+	}
+	for k, v := range file.Headers {
 		if strings.TrimSpace(k) == "" || strings.TrimSpace(v) == "" {
 			return nil, errors.New("a header name or value is empty")
 		}
 	}
-	if len(headers) == 0 {
-		return nil, errors.New("it holds no headers")
-	}
-	return headers, nil
+	return file.Headers, nil
 }
 
 // pickModalURL finds the runner's web endpoint in modal deploy's output,
