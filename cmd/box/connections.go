@@ -365,7 +365,7 @@ func (a *App) managerKinds(ctx context.Context, hosts []fleetHost, down map[stri
 func runHosts(ctx context.Context, a *App, args []string) int {
 	fs := flag.NewFlagSet("box hosts "+args[0], flag.ContinueOnError)
 	fs.SetOutput(a.Err)
-	fs.Usage = func() { fmt.Fprint(a.Err, usageText()) }
+	fs.Usage = func() { fmt.Fprint(a.Err, commandUsage("hosts")) }
 	var c hostChange
 	var err error
 	switch args[0] {
@@ -380,9 +380,8 @@ func runHosts(ctx context.Context, a *App, args []string) int {
 		role := fs.String("role", "", "")
 		wakeURL := fs.String("wake", "", "")
 		off := fs.Bool("off", false, "")
-		if parseInterspersed(fs, args[1:]) != nil || fs.NArg() != 1 {
-			fmt.Fprint(a.Err, usageText())
-			return 2
+		if err := parseInterspersed(fs, args[1:]); err != nil || fs.NArg() != 1 {
+			return badUsage(fs, err)
 		}
 		fs.Visit(func(f *flag.Flag) {
 			switch f.Name {
@@ -410,9 +409,8 @@ func runHosts(ctx context.Context, a *App, args []string) int {
 		})
 		err = a.changeHost(ctx, fs.Arg(0), c)
 	case "remove":
-		if parseInterspersed(fs, args[1:]) != nil || fs.NArg() != 1 {
-			fmt.Fprint(a.Err, usageText())
-			return 2
+		if err := parseInterspersed(fs, args[1:]); err != nil || fs.NArg() != 1 {
+			return badUsage(fs, err)
 		}
 		err = a.removeHost(fs.Arg(0))
 	}
