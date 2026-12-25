@@ -205,10 +205,10 @@ config:
         permissions: "0755"
         content: |
           #!/bin/bash
-          # One-time toolchain install run during `setup-host.sh --build-base`. Bump GO_VERSION here to update Go.
+          # One-time toolchain install run during `setup-host.sh --build-base`.
           set -euo pipefail
           export DEBIAN_FRONTEND=noninteractive
-          GO_VERSION=1.27.3
+          GO_VERSION=1.27.5 # go.mod's; sandbox/toolchain_test.go holds them together
           arch=$(dpkg --print-architecture)
 
           mkdir -p /cache/go-build /cache/go-mod /cache/npm /cache/gradle/init.d /cache/robolectric-m2 /cache/uv \
