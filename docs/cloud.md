@@ -48,7 +48,9 @@ has the same settings, and [its section](#box-setup-daytona) says what differs:
 
 - **`capUSD`** (default 25): the runner's monthly cap. Once spent plus running cost reaches it,
   the runner answers `402 budget` and `box run` moves on to your other hosts (exit 75 if none can
-  take the run). `box status` shows "cap reached". Spent is the runner's own estimate at Modal's
+  take the run). `box status` shows "cap reached". Jobs already running then go on, so
+  the total can pass the cap: by about $2 at most for four busy large jobs of an hour, or $6 in
+  sandbox mode. Spent is the runner's own estimate at Modal's
   list rates (`provision/modal/rates.py`), meant to err high (#362). It counts:
   - each job's container, from its boot (30 s allowed) and, for a Function, through its 60 s
     scaledown after the job;
@@ -58,11 +60,12 @@ has the same settings, and [its section](#box-setup-daytona) says what differs:
     minutes ahead.
 
   Modal bills CPU and memory at the higher of what a container reserves and what it uses, so
-  the runner gives every container limits (`(request, limit)` pairs). A job may use its size's CPU
-  and twice its memory; past that memory it is killed. A Function job reserves a quarter of its
-  size, so a job that waits on one test or the network costs far less than a busy one (#770). The
-  CPU and memory above the reservation depend on Modal's machine having them to spare; measured on
-  2026-12-24, busy jobs got the same CPU as with all of it reserved. The runner reads the
+  the runner gives every container limits (`(request, limit)` pairs). A job may use its size's CPUs,
+  the same number as on your own hosts (#782), and twice its memory; past that memory it is killed.
+  A Function job reserves an eighth of its CPUs and a quarter of its memory, so a job that waits on
+  one test or the network costs far less than a busy one (#770). The CPU and memory above the
+  reservation depend on Modal's machine having them to spare; measured on 2026-12-25, busy medium
+  jobs got 3.8 to 3.9 of 4 CPUs and large ones 7.3 to 7.5 of 8, in runs of a few seconds. The runner reads the
   container's CPU and memory about twice a second, and the estimate counts the higher of that and
   the reservation, or the limits for any seconds it couldn't measure. The container can't see all
   the CPU it is billed for, so what it reads is raised by half: Modal billed three busy jobs for

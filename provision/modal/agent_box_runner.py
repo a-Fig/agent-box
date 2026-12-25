@@ -598,7 +598,7 @@ def run_sandbox_job(job_id: str) -> None:
 
         sb_kwargs: dict[str, Any] = {
             "image": base_image,
-            "cpu": core.pinned(size_spec.cpu_cores),
+            "cpu": core.pinned(float(size_spec.cpus)),
             "memory": core.sandbox_memory(rec["size"]),
             "timeout": total_timeout,
             "app": app,
