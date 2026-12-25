@@ -129,7 +129,8 @@ Cloudflare, which doesn't carry the box's files.
 **The sidebar** (#286, 2026-11-27) lists the daily pages (Overview, Boxes, Jobs, History), then
 **Fleet**: each PC and configured cloud host (Modal #278, Cloudflare controller #277) as a link to
 its page with a one-line status summary, using `hostKind` in `host.js` for per-kind labels and
-icons. Its foot mirrors Murmur's: connection status, Settings button, and an out-of-step notice
+icons. boxd forgets the cloud hosts when it restarts, until a `box` reports them again, so `box app`
+also lists the ones in the laptop's `hosts.json` at once, "Checking…" until each answers. Its foot mirrors Murmur's: connection status, Settings button, and an out-of-step notice
 linking to a host's page if its builds have drifted past the 2-hour auto-update window. A newly
 published release does not trigger a notice, since both builds install it within the hour.
 
@@ -145,6 +146,15 @@ form is a command's flags, drawn from `connKinds` in that file, so a new kind of
 there plus its setup command. Today Modal, Daytona and the fleet controller connect from the page (the controller with `box setup cloudflare`, #464, or on a host as below, and only while there is none: setting it up again makes new tokens every host must copy, so that stays a terminal command); the PC shows its setup instructions, and every host can be changed (priority, a PC's role and waker, and a runner's limits and
 pause) or removed. Secrets go to `box setup` on stdin and never come back to the page. In a browser
 tab, the page lists the hosts it knows and the commands.
+
+The page asks for its list in parts, because a host can be slow: a Modal runner that has been idle
+took about 9 s to answer, and about 1 s after that (measured 2026-12-25). `hosts` reads the laptop's
+files and asks nobody, so every row is there at once. Then `probe` asks one host each and `fleet` the
+controller, all at the same time, and each row fills in as its answer comes. Checked again, a row
+keeps what it last said until then. The order shows from the laptop's copy, and can be moved once
+the controller has answered. `list` is the whole answer in one, for a page or a `box` from before
+these: the page comes from the PC and the ops from the laptop, so their versions can differ.
+`internal/dash/devserver/loading.test.mjs` checks it.
 
 With a fleet controller, Connected is its tier list (#539, `assets/order.js`): numbered tiers in the
 order box tries them, hosts that share a number in one tier. A host is dragged into a tier or
@@ -175,8 +185,7 @@ pc's boxd" with the host's name from `hosts.json`; a move not yet carried
 ([cloud.md](cloud.md#moving-the-manager)) shows there as a warning. With none, **Fleet controller
 on a host** sits beside Cloudflare under Add. Its form is one choice among the hosts in
 `hosts.json` that have a tailnet `dashboard_url`, and above it the page shows what
-`box setup manager` says of each (a host that answered the list's probe is asked what it is; one
-that didn't is said to be unasked), so a host that sleeps is named, and marked "(sleeps)" in the choice, before anything is written. Connect runs
+`box setup manager` says of each (each is asked what it is), so a host that sleeps is named, and marked "(sleeps)" in the choice, before anything is written. Connect runs
 `box setup manager --url`, which writes the laptop's side; the steps for each host stay on the
 page, since box can't write a host's `/etc/agent-box`. With a controller set, neither kind offers
 Connect: moving it has steps on every host and stays a terminal's job, and each row names the
