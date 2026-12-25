@@ -143,7 +143,7 @@ func main() {
 
 	srv := &boxd.Server{
 		W:               w,
-		Updates:         &boxd.UpdateChecker{Lookup: update.Client{}, BaseCtx: ctx},
+		Updates:         &boxd.UpdateChecker{Lookup: update.Client{}},
 		ReuseThrowaways: cfg.ReuseThrowaways,
 	}
 	if *page != "" {
