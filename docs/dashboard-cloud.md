@@ -115,7 +115,7 @@ POST /api/boxes/{name}/pool-expiry
 
 The Worker doesn't check the path: any `POST` under `/api/` that it doesn't answer itself is
 queued as sent. One that isn't a control gets a `403` from boxd as its result, so a new control
-needs adding in boxd only.
+needs adding in boxd only. The devserver has its own list, `commandPaths`, for previews.
 
 It answers `202` with
 [page-command-queued.json](protocol/controller-v1/page-command-queued.json). The page then
