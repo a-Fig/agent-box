@@ -398,12 +398,9 @@ func TestLaunchTriesAnotherPooledBoxAfterEvictionConflict(t *testing.T) {
 	}
 }
 
-func TestLaunchTakesAnIdleBoxWhenBoxdCantBeAskedForAThrowaway(t *testing.T) {
-	const pooled, idle = "widget-0001", "s-widget-123456"
-	f := &fakePC{t: t, remotes: testRemotes, refuse: memoryRefusal, kept: map[string]bool{pooled: true}}
-	a, out := testApp(f)
-	sz := mustSize(t, "small")
-	f.insts = []instance{
+// pooledAndIdle is a kept throwaway and a stopped idle repo box, which a launch short of room may take.
+func pooledAndIdle(a *App, pooled, idle string, sz mode.Size) []instance {
+	return []instance{
 		{Name: pooled, Status: "Running", Config: map[string]string{
 			jobrun.ThrowawayKey:     "true",
 			jobrun.ThrowawayRepoKey: "pool",
@@ -416,6 +413,14 @@ func TestLaunchTakesAnIdleBoxWhenBoxdCantBeAskedForAThrowaway(t *testing.T) {
 			mode.SizeKey:            sz.Name,
 		}},
 	}
+}
+
+func TestLaunchTakesAnIdleBoxWhenBoxdCantBeAskedForAThrowaway(t *testing.T) {
+	const pooled, idle = "widget-0001", "s-widget-123456"
+	f := &fakePC{t: t, remotes: testRemotes, refuse: memoryRefusal, kept: map[string]bool{pooled: true}}
+	a, out := testApp(f)
+	sz := mustSize(t, "small")
+	f.insts = pooledAndIdle(a, pooled, idle, sz)
 	a.HTTP = func(*http.Request) (*http.Response, error) { return nil, errors.New("connection refused") }
 	a.R = lookupRunner(func(ctx context.Context, cmd Cmd) (Result, error) {
 		if slices.Contains(cmd.Args, "delete") {
@@ -436,19 +441,7 @@ func TestLaunchTakesNoSecondBoxWhenAnEvictionTimesOut(t *testing.T) {
 	f := &fakePC{t: t, remotes: testRemotes, refuse: memoryRefusal, kept: map[string]bool{pooled: true}}
 	a, _ := testApp(f)
 	sz := mustSize(t, "small")
-	f.insts = []instance{
-		{Name: pooled, Status: "Running", Config: map[string]string{
-			jobrun.ThrowawayKey:     "true",
-			jobrun.ThrowawayRepoKey: "pool",
-			jobrun.ExpiresKey:       a.Now().Add(20 * time.Minute).Format(time.RFC3339),
-			mode.SizeKey:            sz.Name,
-		}},
-		{Name: idle, Status: "Stopped", Config: map[string]string{
-			jobrun.ThrowawayStopKey: jobrun.ThrowawayStopped,
-			jobrun.ExpiresKey:       a.Now().Add(20 * time.Minute).Format(time.RFC3339),
-			mode.SizeKey:            sz.Name,
-		}},
-	}
+	f.insts = pooledAndIdle(a, pooled, idle, sz)
 	a.HTTP = func(*http.Request) (*http.Response, error) { return nil, context.DeadlineExceeded }
 	if err := a.launch(context.Background(), "new-1", time.Hour, true, sz); !isNoRoom(err) {
 		t.Fatalf("launch: %v, want no room", err)

@@ -10,7 +10,6 @@ Modal ASGI web endpoint (`requires_proxy_auth=True`) backed by:
 
 import asyncio
 import base64
-import inspect
 import json
 import os
 from pathlib import Path
@@ -22,7 +21,7 @@ import sys
 import tempfile
 import threading
 import time
-from typing import Any
+from typing import Annotated, Any
 import uuid
 
 import modal
@@ -46,9 +45,6 @@ MAX_FUNCTION_TIMEOUT_SEC = 86400
 # Toolchain versions mirror go.mod and provision/agent-base.yaml (built by provision/setup-host.sh).
 GO_VERSION = "1.27.5"  # matches go.mod
 NODE_MAJOR = "22"  # matches .github/workflows/test.yml and agent-base Node LTS
-DEPLOYED_GPU_TYPE = os.environ.get("AGENT_BOX_GPU_TYPE", rates.DEFAULT_GPU_TYPE)
-if DEPLOYED_GPU_TYPE not in rates.GPU_RATES_USD_PER_SEC:
-    raise ValueError(f"Unsupported AGENT_BOX_GPU_TYPE {DEPLOYED_GPU_TYPE!r}")
 
 app = modal.App(APP_NAME)
 jobs_volume = modal.Volume.from_name(JOBS_VOLUME_NAME, create_if_missing=True)
@@ -136,10 +132,6 @@ def _bundle_path(job_id: str) -> Path:
     return _job_dir(job_id) / "bundle.git"
 
 
-def _read_tail_and_size(log_file: Path) -> tuple[int, str]:
-    return core.read_log_tail(log_file)
-
-
 def _record_monthly_cost_best_effort(job_id: str, job: dict[str, Any]) -> None:
     """Persist settled job spend to the Volume ledger and Dict cache without failing state changes."""
     cost_usd = float((job.get("cost") or {}).get("usd", 0.0))
@@ -150,13 +142,7 @@ def _record_monthly_cost_best_effort(job_id: str, job: dict[str, Any]) -> None:
         if not _VOLUME_LOCK.acquire(timeout=VOLUME_LOCK_WAIT_SEC):
             raise TimeoutError("the Volume is busy")
         try:
-            core.write_cost_record(
-                COSTS_DIR,
-                month,
-                job_id,
-                cost_usd,
-                settled_at=core.format_rfc3339(ts),
-            )
+            core.write_cost_record(COSTS_DIR, month, job_id, cost_usd)
             jobs_volume.commit()
         finally:
             _VOLUME_LOCK.release()
@@ -199,19 +185,23 @@ def _read_report(run: Any) -> str:
 
 
 def _mark_job_lost(job_id: str, message: str, *, log_file: Path | None = None) -> None:
-    """Persist `lost` status first so a Volume read/write failure can never strand an active job."""
+    """Persist `lost` status first so a Volume read/write failure can never strand an active job.
+
+    Does nothing to a job that has ended or was cancelled.
+    """
     if state_dict.get(core.cancelled_entry_key(job_id)):
         return
     key = core.job_entry_key(job_id)
     rec = state_dict.get(key)
     if not isinstance(rec, dict) or rec.get("state") in core.TERMINAL_STATES:
         return
+    print(f"[box] {job_id} is lost: {message}", file=sys.stderr)
     log_bytes = rec.get("logBytes", 0)
     tail = rec.get("tail", "")
     if log_file is not None:
         try:
             if log_file.exists():
-                log_bytes, tail = _read_tail_and_size(log_file)
+                log_bytes, tail = core.read_log_tail(log_file)
         except Exception as exc:
             print(f"[box] warning: failed to read log in _mark_job_lost for {job_id}: {exc}", file=sys.stderr)
     core.transition_job(
@@ -220,15 +210,9 @@ def _mark_job_lost(job_id: str, message: str, *, log_file: Path | None = None) -
         now=core.utc_now(),
         log_bytes=log_bytes,
         tail=tail,
-        error_message=message,
     )
     if _save_job_if_not_cancelled(job_id, rec):
         _record_monthly_cost_best_effort(job_id, rec)
-
-
-def _restrict_jobs_mount() -> None:
-    """Fail-closed enforcement that Function containers isolate /jobs from the `agent` user."""
-    core.restrict_jobs_mount(JOBS_MOUNT)
 
 
 def _execute_in_workspace(job_id: str, rec: dict[str, Any], meter: core.JobMeter) -> tuple[int, str]:
@@ -355,7 +339,7 @@ def _execute_in_workspace(job_id: str, rec: dict[str, Any], meter: core.JobMeter
                     break
                 if now_mono - last_commit >= COMMIT_INTERVAL_SEC:
                     jobs_volume.commit()
-                    log_bytes, tail = _read_tail_and_size(log_file)
+                    log_bytes, tail = core.read_log_tail(log_file)
                     cur = state_dict.get(core.job_entry_key(job_id))
                     if isinstance(cur, dict) and cur.get("state") == "running":
                         cur["logBytes"] = log_bytes
@@ -393,22 +377,16 @@ def _execute_in_workspace(job_id: str, rec: dict[str, Any], meter: core.JobMeter
 
 def _run_function_job(job_id: str) -> None:
     log_file = _log_path(job_id)
-    completed = False
     try:
-        _restrict_jobs_mount()
+        core.restrict_jobs_mount(JOBS_MOUNT)
         jobs_volume.reload()
         if _is_cancelled(job_id):
-            completed = True
             return
 
         key = core.job_entry_key(job_id)
         rec = state_dict.get(key)
         if not isinstance(rec, dict) or rec.get("state") in core.TERMINAL_STATES:
-            completed = True
             return
-
-        if rec.get("size") == "gpu":
-            rec["gpuType"] = DEPLOYED_GPU_TYPE
 
         log_file.parent.mkdir(parents=True, exist_ok=True)
         if rec.get("state") == "running":
@@ -421,28 +399,22 @@ def _run_function_job(job_id: str) -> None:
             core.transition_job(rec, "running", now=core.utc_now(), attempt=1)
         meter = core.JobMeter(rec["size"], rec.get("meter"))
         if not _save_job_if_not_cancelled(job_id, rec):
-            completed = True
             return
 
         exit_code, report = _execute_in_workspace(job_id, rec, meter)
-        log_bytes, tail = _read_tail_and_size(log_file)
+        log_bytes, tail = core.read_log_tail(log_file)
 
         if _is_cancelled(job_id):
-            completed = True
             return
         latest = state_dict.get(key)
         if not isinstance(latest, dict) or latest.get("state") in core.TERMINAL_STATES:
-            completed = True
             return
-        if latest.get("size") == "gpu":
-            latest["gpuType"] = DEPLOYED_GPU_TYPE
 
         latest["report"] = report
         latest["meter"] = meter.sample()
-        final_state = "cancelled" if exit_code == 137 and _is_cancelled(job_id) else "done"
         core.transition_job(
             latest,
-            final_state,
+            "done",
             now=core.utc_now(),
             exit_code=exit_code,
             log_bytes=log_bytes,
@@ -450,7 +422,6 @@ def _run_function_job(job_id: str) -> None:
         )
         if _save_job_if_not_cancelled(job_id, latest):
             _record_monthly_cost_best_effort(job_id, latest)
-        completed = True
     except Exception as exc:
         try:
             log_file.parent.mkdir(parents=True, exist_ok=True)
@@ -460,11 +431,9 @@ def _run_function_job(job_id: str) -> None:
         except Exception:
             pass
         _mark_job_lost(job_id, str(exc), log_file=log_file)
-        completed = True
         raise
     finally:
-        if not completed:
-            _mark_job_lost(job_id, "worker exited unexpectedly", log_file=log_file)
+        _mark_job_lost(job_id, "worker exited unexpectedly", log_file=log_file)
 
 
 @app.function(
@@ -519,7 +488,7 @@ def run_large(job_id: str) -> None:
     image=base_image,
     cpu=core.job_cpu("gpu"),
     memory=core.job_memory("gpu"),
-    gpu=DEPLOYED_GPU_TYPE,
+    gpu=rates.GPU_TYPE,
     timeout=MAX_FUNCTION_TIMEOUT_SEC,
     volumes={JOBS_MOUNT: jobs_volume},
     retries=modal.Retries(max_retries=2),
@@ -535,11 +504,6 @@ FUNCTION_BY_SIZE = {
     "large": run_large,
     "gpu": run_gpu,
 }
-
-
-def _upload_bundle_to_sandbox(sb: Any, bundle_bytes: bytes) -> None:
-    """Stream bundle bytes into /tmp/repo.bundle inside the Sandbox, draining each chunk."""
-    core.upload_bundle_to_sandbox(sb, bundle_bytes)
 
 
 def _drain_sandbox_log(sb: Any, remote_log: str, local_log: Path, offset: int) -> int:
@@ -576,17 +540,14 @@ def run_sandbox_job(job_id: str) -> None:
     log_file.parent.mkdir(parents=True, exist_ok=True)
     key = core.job_entry_key(job_id)
     sb = None
-    completed = False
 
     try:
         jobs_volume.reload()
         if _is_cancelled(job_id):
-            completed = True
             return
 
         rec = state_dict.get(key)
         if not isinstance(rec, dict) or rec.get("state") in core.TERMINAL_STATES:
-            completed = True
             return
 
         cfg = core.normalize_config(state_dict.get("config"))
@@ -594,7 +555,6 @@ def run_sandbox_job(job_id: str) -> None:
         timeout_sec = int(rec.get("timeoutSec", 3600))
         total_timeout = min(core.MAX_SANDBOX_LIFETIME_SEC, timeout_sec + keep_sec)
         size_spec = core.SIZES[rec["size"]]
-        gpu_arg = rec.get("gpuType", DEPLOYED_GPU_TYPE) if size_spec.gpu else None
 
         sb_kwargs: dict[str, Any] = {
             "image": base_image,
@@ -603,21 +563,19 @@ def run_sandbox_job(job_id: str) -> None:
             "timeout": total_timeout,
             "app": app,
         }
-        if gpu_arg:
-            sb_kwargs["gpu"] = gpu_arg
+        if size_spec.gpu:
+            sb_kwargs["gpu"] = rates.GPU_TYPE
 
         # Never mount /jobs inside the Sandbox so untrusted code cannot access other jobs or _costs.
         sb = modal.Sandbox.create("sleep", str(total_timeout), **sb_kwargs)
         state_dict[core.sandbox_entry_key(job_id)] = sb.object_id
-        rec["sandboxId"] = sb.object_id
         core.transition_job(rec, "running", now=core.utc_now(), attempt=1)
         if not _save_job_if_not_cancelled(job_id, rec):
             sb.terminate()
-            completed = True
             return
 
         bundle_bytes = _bundle_path(job_id).read_bytes()
-        _upload_bundle_to_sandbox(sb, bundle_bytes)
+        core.upload_bundle_to_sandbox(sb, bundle_bytes)
 
         workdir = f"/work/{rec['repo']}"
         remote_log = "/tmp/agent-box-job.log"
@@ -659,7 +617,7 @@ def run_sandbox_job(job_id: str) -> None:
             remote_offset = _drain_sandbox_log(sb, remote_log, log_file, remote_offset)
             if now_mono - last_commit >= COMMIT_INTERVAL_SEC:
                 jobs_volume.commit()
-                log_bytes, tail = _read_tail_and_size(log_file)
+                log_bytes, tail = core.read_log_tail(log_file)
                 cur = state_dict.get(key)
                 if isinstance(cur, dict) and cur.get("state") == "running":
                     cur["logBytes"] = log_bytes
@@ -686,17 +644,16 @@ def run_sandbox_job(job_id: str) -> None:
             report = _read_report(
                 lambda: sb.exec(*core.report_args(rec["reportCmd"]), workdir=workdir, text=False).stdout.read()
             )
-        log_bytes, tail = _read_tail_and_size(log_file)
+        log_bytes, tail = core.read_log_tail(log_file)
         effective_keep = 0
         if not _is_cancelled(job_id):
             latest = state_dict.get(key)
             if isinstance(latest, dict) and latest.get("state") not in core.TERMINAL_STATES:
                 latest["report"] = report
-                final_state = "cancelled" if cancelled else "done"
-                effective_keep = 0 if (cancelled or timed_out) else keep_sec
+                effective_keep = 0 if timed_out else keep_sec
                 core.transition_job(
                     latest,
-                    final_state,
+                    "done",
                     now=core.utc_now(),
                     exit_code=exit_code,
                     log_bytes=log_bytes,
@@ -720,7 +677,6 @@ def run_sandbox_job(job_id: str) -> None:
                                     latest.get("size", "medium"),
                                     max(ran + effective_keep, float(total_timeout)),
                                     "sandbox",
-                                    latest.get("gpuType", DEPLOYED_GPU_TYPE),
                                 ),
                             },
                         )
@@ -743,7 +699,6 @@ def run_sandbox_job(job_id: str) -> None:
                         latest.get("size", "medium"),
                         total_dur,
                         "sandbox",
-                        latest.get("gpuType", DEPLOYED_GPU_TYPE),
                     )
                     latest["keepUntil"] = core.format_rfc3339(settled_at)
                     if _save_job_if_not_cancelled(job_id, latest):
@@ -751,7 +706,6 @@ def run_sandbox_job(job_id: str) -> None:
                             job_id,
                             {**latest, "endedAt": core.format_rfc3339(settled_at)},
                         )
-        completed = True
     except Exception as exc:
         try:
             log_file.parent.mkdir(parents=True, exist_ok=True)
@@ -761,7 +715,6 @@ def run_sandbox_job(job_id: str) -> None:
         except Exception:
             pass
         _mark_job_lost(job_id, str(exc), log_file=log_file)
-        completed = True
         raise
     finally:
         if sb is not None:
@@ -769,12 +722,11 @@ def run_sandbox_job(job_id: str) -> None:
                 sb.terminate()
             except Exception:
                 pass
-        if not completed:
-            _mark_job_lost(job_id, "sandbox supervisor exited unexpectedly", log_file=log_file)
+        _mark_job_lost(job_id, "sandbox supervisor exited unexpectedly", log_file=log_file)
 
 
-def _cancel_backing_execution(job_id: str, rec: dict[str, Any]) -> None:
-    sb_id = state_dict.get(core.sandbox_entry_key(job_id)) or rec.get("sandboxId")
+def _cancel_backing_execution(job_id: str) -> None:
+    sb_id = state_dict.get(core.sandbox_entry_key(job_id))
     if sb_id:
         try:
             modal.Sandbox.from_id(sb_id).terminate()
@@ -815,9 +767,6 @@ class ModalBackend:
             return None
         cancelled = bool(state_dict.get(core.cancelled_entry_key(job_id)))
         return core.apply_cancellation_tombstone(rec, cancelled)
-
-    def save_job(self, job_id: str, rec: dict[str, Any]) -> None:
-        state_dict[core.job_entry_key(job_id)] = rec
 
     def set_paused(self, paused: bool) -> None:
         state_dict["paused"] = paused
@@ -869,11 +818,11 @@ class ModalBackend:
         state_dict[core.cancelled_entry_key(job_id)] = True
         core.transition_job(rec, "cancelled", now=core.utc_now(), exit_code=137)
         state_dict[core.job_entry_key(job_id)] = rec
-        _cancel_backing_execution(job_id, rec)
+        _cancel_backing_execution(job_id)
         _record_monthly_cost_best_effort(job_id, rec)
 
     def pull_sandbox_tar(self, rec: dict[str, Any], rel: str) -> tuple[int, str, bytes]:
-        sb_id = state_dict.get(core.sandbox_entry_key(rec["id"])) or rec.get("sandboxId")
+        sb_id = state_dict.get(core.sandbox_entry_key(rec["id"]))
         if not sb_id:
             return 409, "gone", b""
         sb = modal.Sandbox.from_id(sb_id)
@@ -891,7 +840,7 @@ class ModalBackend:
 
 def app_factory(backend: Any = None, admission_lock: asyncio.Lock | None = None):
     """Build the runner-v1 FastAPI ASGI application cleanly without forward-ref annotation pitfalls."""
-    from fastapi import FastAPI, Request
+    from fastapi import FastAPI, Query, Request
     from fastapi.exceptions import RequestValidationError
     from fastapi.responses import JSONResponse, Response
 
@@ -944,13 +893,11 @@ def app_factory(backend: Any = None, admission_lock: asyncio.Lock | None = None)
             if existing is not None:
                 return JSONResponse(status_code=200, content=core.build_job_response(existing, state))
 
-            ok, status, err_code, msg, norm = core.validate_spec(
-                spec_obj, state["config"], deployed_gpu_type=DEPLOYED_GPU_TYPE
-            )
+            ok, status, err_code, msg, norm = core.validate_spec(spec_obj, state["config"])
             if not ok or norm is None:
                 return _err(status, err_code, msg)
 
-            ok, status, err_code, msg = core.check_admission(state, norm)
+            ok, status, err_code, msg = core.check_admission(state)
             if not ok:
                 return _err(status, err_code, msg)
 
@@ -963,43 +910,23 @@ def app_factory(backend: Any = None, admission_lock: asyncio.Lock | None = None)
         return JSONResponse(status_code=201, content={"id": norm["id"], "state": "queued"})
 
     @api.get("/v1/jobs")
-    async def list_jobs(request: Request) -> JSONResponse:
-        try:
-            clamped = core.parse_int_query(
-                request.query_params.get("limit"),
-                "limit",
-                core.DEFAULT_LIST_LIMIT,
-                min_value=1,
-                max_value=core.MAX_LIST_LIMIT,
-            )
-        except ValueError as exc:
-            return _err(400, "invalid", str(exc))
-
-        state = await asyncio.to_thread(svc.load_state, clamped)
+    async def list_jobs(limit: Annotated[int, Query(ge=1)] = core.DEFAULT_LIST_LIMIT) -> JSONResponse:
+        limit = min(limit, core.MAX_LIST_LIMIT)
+        state = await asyncio.to_thread(svc.load_state, limit)
         now = core.utc_now()
         ordered = sorted(
             state["jobs"].values(),
             key=lambda j: j.get("createdAt") or j.get("startedAt") or "",
             reverse=True,
-        )[:clamped]
+        )[:limit]
         return JSONResponse(
             status_code=200,
             content={"jobs": [core.build_job_response(j, state, now) for j in ordered]},
         )
 
     @api.get("/v1/jobs/{job_id}")
-    async def get_job(request: Request, job_id: str) -> JSONResponse:
-        try:
-            wait_sec = core.parse_int_query(
-                request.query_params.get("wait"),
-                "wait",
-                0,
-                min_value=0,
-                max_value=core.MAX_POLL_WAIT_SEC,
-            )
-        except ValueError as exc:
-            return _err(400, "invalid", str(exc))
-
+    async def get_job(job_id: str, wait: Annotated[int, Query(ge=0)] = 0) -> JSONResponse:
+        wait_sec = min(wait, core.MAX_POLL_WAIT_SEC)
         rec = await asyncio.to_thread(svc.get_job, job_id)
         if rec is None:
             return _err(404, "not_found", f"Unknown job {job_id!r}.")
@@ -1021,19 +948,12 @@ def app_factory(backend: Any = None, admission_lock: asyncio.Lock | None = None)
         return JSONResponse(status_code=200, content=core.build_job_response(rec, state, with_report=True))
 
     @api.get("/v1/jobs/{job_id}/log")
-    async def get_job_log(request: Request, job_id: str) -> JSONResponse:
-        try:
-            offset = core.parse_int_query(request.query_params.get("offset"), "offset", 0, min_value=0)
-            limit = core.parse_int_query(
-                request.query_params.get("limit"),
-                "limit",
-                core.MAX_LOG_CHUNK,
-                min_value=1,
-                max_value=core.MAX_LOG_CHUNK,
-            )
-        except ValueError as exc:
-            return _err(400, "invalid", str(exc))
-
+    async def get_job_log(
+        job_id: str,
+        offset: Annotated[int, Query(ge=0)] = 0,
+        limit: Annotated[int, Query(ge=1)] = core.MAX_LOG_CHUNK,
+    ) -> JSONResponse:
+        limit = min(limit, core.MAX_LOG_CHUNK)
         rec = await asyncio.to_thread(svc.get_job, job_id)
         if rec is None:
             return _err(404, "not_found", f"Unknown job {job_id!r}.")
@@ -1157,48 +1077,30 @@ def _bill_web_container() -> None:
     """Count this web container's own uptime toward the monthly cap, as Modal bills it (#362).
 
     Job costs left out the endpoint, so the cap let real spend run about twice the set amount
-    in the 2026-11-30 live test. A thread writes the container's spend so far, counted from
-    its boot and ahead to cover the next write, to the Dict and the Volume ledger each tick, under an ID of its own that the
-    budget sums with the jobs'.
+    in the 2026-11-30 live test. A thread writes the container's spend so far this month, counted
+    ahead to cover its boot and the next write, to the Dict and the Volume ledger each tick, under
+    an ID of its own that the budget sums with the jobs'.
     """
-    cost_id = _WEB_COST_ID
     started = core.utc_now()
-    writing = threading.Lock()  # held while a Volume write is under way
-
-    def bill() -> None:
-        now = core.utc_now()
-        by_month = core.container_cost_by_month(started, now, core.WEB_CPU_CORES, core.WEB_MEMORY_LIMIT_MIB)
-        for month, usd in by_month.items():
-            try:
-                state_dict[core.cost_entry_key(month, cost_id)] = usd
-            except Exception as exc:
-                print(f"[box] warning: failed to record endpoint spend: {exc}", file=sys.stderr)
-        # The Volume copy is written on a thread of its own, one at a time, so a commit that
-        # hangs can't stop the ticks that keep the Dict copy growing.
-        if writing.acquire(blocking=False):
-            threading.Thread(target=write_volume, args=(by_month, now), daemon=True).start()
-
-    def write_volume(by_month: dict[str, float], now: Any) -> None:
-        try:
-            if not _VOLUME_LOCK.acquire(timeout=VOLUME_LOCK_WAIT_SEC):
-                raise TimeoutError("the Volume is busy")
-            try:
-                for month, usd in by_month.items():
-                    core.write_cost_record(COSTS_DIR, month, cost_id, usd, settled_at=core.format_rfc3339(now))
-                jobs_volume.commit()
-            finally:
-                _VOLUME_LOCK.release()
-        except Exception as exc:
-            print(f"[box] warning: failed to commit endpoint spend: {exc}", file=sys.stderr)
-        finally:
-            writing.release()
 
     def loop() -> None:
         while True:
             try:
-                bill()
+                now = core.utc_now()
+                month = core.month_key(now)
+                since = max(started, now.replace(day=1, hour=0, minute=0, second=0, microsecond=0))
+                up_sec = (now - since).total_seconds() + core.OVERHEAD_AHEAD_SEC
+                usd = round(core.function_cost_usd(core.WEB_CPU_CORES, core.WEB_MEMORY_LIMIT_MIB, up_sec), 6)
+                state_dict[core.cost_entry_key(month, _WEB_COST_ID)] = usd
+                if not _VOLUME_LOCK.acquire(timeout=VOLUME_LOCK_WAIT_SEC):
+                    raise TimeoutError("the Volume is busy")
+                try:
+                    core.write_cost_record(COSTS_DIR, month, _WEB_COST_ID, usd)
+                    jobs_volume.commit()
+                finally:
+                    _VOLUME_LOCK.release()
             except Exception as exc:  # keep counting: a dead thread would drop the endpoint from the cap
-                print(f"[box] warning: failed to commit endpoint spend: {exc}", file=sys.stderr)
+                print(f"[box] warning: failed to record endpoint spend: {exc}", file=sys.stderr)
             time.sleep(core.OVERHEAD_TICK_SEC)
 
     threading.Thread(target=loop, name="bill-web-container", daemon=True).start()

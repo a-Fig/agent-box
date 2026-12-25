@@ -85,19 +85,14 @@ func TestRunReasonRequired(t *testing.T) {
 
 	f := &fakePC{t: t}
 	a, _ := testApp(f)
-	dir := jsonString(newRepo(t))
 	// A missing reason gets a default instead (TestMCPOldShapedRun, #34).
-	for _, args := range []string{
-		`{"dir":` + dir + `,"command":"true","reason":"short"}`,
-	} {
-		res := callTool(context.Background(), a, json.RawMessage(`{"name":"box_run","arguments":`+args+`}`), nil)
-		text := res["content"].([]map[string]any)[0]["text"].(string)
-		if res["isError"] != true || !strings.Contains(text, "reason") || !strings.Contains(text, "one or two sentences") {
-			t.Errorf("box_run %s = %v", args, res)
-		}
+	res := callTool(context.Background(), a, json.RawMessage(`{"name":"box_run","arguments":{"dir":`+jsonString(newRepo(t))+`,"command":"true","reason":"short"}}`), nil)
+	text := res["content"].([]map[string]any)[0]["text"].(string)
+	if res["isError"] != true || !strings.Contains(text, "reason") || !strings.Contains(text, "one or two sentences") {
+		t.Errorf("box_run with a short reason = %v", res)
 	}
-	if code := run(context.Background(), a, []string{"new", "--reason", "short"}, nil); code != 2 || f.callList() != "" {
-		t.Errorf("box new with a short reason = %d; calls %q", code, f.callList())
+	if c := f.callList(); c != "" {
+		t.Errorf("box_run with a short reason made Incus calls %q", c)
 	}
 
 	var sawReason bool
@@ -211,8 +206,8 @@ func TestRunWritesMeta(t *testing.T) {
 	m.Setup = nil
 	host, _ := os.Hostname()
 	want := jobMeta{V: 1, Reason: testReason, Command: "go test ./...", Repo: "https://github.com/owner/repo.git",
-		Branch: "feat/x", Commit: head, Source: r.Source, Size: "medium", EnvNames: []string{"BAR", "FOO"}, StartedAt: "2026-11-23T12:00:00Z",
-		Agent: agentInfo{Client: "cli", Session: "thread-1", SessionSource: "t3", Host: host, Worktree: m.Agent.Worktree, Display: "My_Repo"}}
+		Branch: "feat/x", Commit: head, Source: r.Source, Size: "medium", StartedAt: "2026-11-23T12:00:00Z",
+		Agent: agentInfo{Client: "cli", Session: "thread-1", Host: host, Worktree: m.Agent.Worktree, Display: "My_Repo"}}
 	if got, _ := json.Marshal(m); string(got) != string(must(json.Marshal(want))) {
 		t.Errorf("meta =\n%s\nwant\n%s", got, must(json.Marshal(want)))
 	}
@@ -220,7 +215,7 @@ func TestRunWritesMeta(t *testing.T) {
 		t.Errorf("worktree = %q", m.Agent.Worktree)
 	}
 	// Every key boxd reads is there, even when empty.
-	for _, k := range []string{`"v":1`, `"envNames":[`, `"gpu":false`, `"clientVersion":""`} {
+	for _, k := range []string{`"v":1`, `"gpu":false`} {
 		if !strings.Contains(raw, k) {
 			t.Errorf("meta lacks %s:\n%s", k, raw)
 		}
@@ -248,10 +243,10 @@ func TestMetaFromMCP(t *testing.T) {
 		t.Fatal(err)
 	}
 	m, raw := metaOf(t, f)
-	if ag := m.Agent; ag.Client != "claude-code" || ag.ClientVersion != "2.1.0" || ag.Session != "codex-1" || ag.SessionSource != "codex" {
+	if ag := m.Agent; ag.Client != "claude-code" || ag.Session != "codex-1" {
 		t.Errorf("agent = %+v\n%s", ag, raw)
 	}
-	if m.Command != "true" || m.Reason != testReason || strings.Join(m.EnvNames, ",") != "CI" || m.Repo != "" || m.Branch == "" {
+	if m.Command != "true" || m.Reason != testReason || m.Repo != "" || m.Branch == "" {
 		t.Errorf("meta = %s", raw)
 	}
 
@@ -263,7 +258,7 @@ func TestMetaFromMCP(t *testing.T) {
 	if res["isError"] == true {
 		t.Fatalf("box_run = %v", res)
 	}
-	if m, raw := metaOf(t, f); m.Agent.Session != "t3-thread" || m.Agent.SessionSource != "t3" || m.Agent.Client != "cli" {
+	if m, raw := metaOf(t, f); m.Agent.Session != "t3-thread" || m.Agent.Client != "cli" {
 		t.Errorf("agent = %s", raw)
 	}
 }

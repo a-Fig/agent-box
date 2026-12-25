@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 )
@@ -54,12 +53,10 @@ type goEvent struct {
 	FailedBuild string
 }
 
-// Go digests a go test -json report, whole or cut down by goReduce.
-func Go(report string) string { return goDigest(report, MaxBytes) }
-
 // test is one test in a go test report: its package and name.
 type test struct{ pkg, name string }
 
+// goDigest digests a go test -json report that goReduce cut down.
 func goDigest(report string, max int) string {
 	var (
 		failed     []test
@@ -76,7 +73,7 @@ func goDigest(report string, max int) string {
 		skips      []test // skipped tests, for goSkips
 		skipWhy    = map[test]string{}
 		ran        []test            // tests that started (run)
-		ended      = map[test]bool{} // and passed, skipped or failed
+		ended      = map[test]bool{} // and failed
 		module     string            // the checkout's module path (box-module)
 		any        bool
 		reduced    bool // the report is goReduce's (box-start)
@@ -105,9 +102,7 @@ func goDigest(report string, max int) string {
 			json.Unmarshal(sc.Bytes(), &c)
 			pass, skip = pass+c.Pass, skip+c.Skip
 		case e.Action == "box-skip": // counted in box-count
-			if _, ok := skipWhy[t]; !ok {
-				skips = append(skips, t)
-			}
+			skips = append(skips, t)
 			skipWhy[t] = e.Output
 		case e.Action == "box-end":
 			whole = true
@@ -133,16 +128,6 @@ func goDigest(report string, max int) string {
 		case e.Test == "":
 		case e.Action == "run":
 			ran = append(ran, t)
-		case e.Action == "pass":
-			pass++
-			ended[t] = true
-		case e.Action == "skip":
-			skip++
-			ended[t] = true
-			if _, ok := skipWhy[t]; !ok {
-				skips = append(skips, t)
-				skipWhy[t] = ""
-			}
 		case e.Action == "fail" && !seen[t]:
 			seen[t] = true
 			ended[t] = true
@@ -225,7 +210,7 @@ func goDigest(report string, max int) string {
 		d.head(fmt.Sprintf("FAIL: %d tests passed%s%s, but packages failed (go test)", pass, skipped(skip), cut))
 	default:
 		d.head(fmt.Sprintf("PASS: %d tests passed%s%s (go test)", pass, skipped(skip), cut))
-		goSkips(&d, skip, skips, skipWhy, out, module)
+		goSkips(&d, skip, skips, skipWhy, module)
 		return d.String()
 	}
 	for _, p := range buildFail {
@@ -309,55 +294,26 @@ func goDigest(report string, max int) string {
 		}
 		d.item("FAIL "+p, lines...)
 	}
-	goSkips(&d, skip, skips, skipWhy, out, module) // after the failures, if they leave room
+	goSkips(&d, skip, skips, skipWhy, module) // after the failures, if they leave room
 	return d.String()
 }
 
 // skipAt splits t.Skip's line into its file:line and message.
 var skipAt = regexp.MustCompile(`^([^\s:]+\.go:\d+): (.*)$`)
 
-// skipReason picks the reason from a skipped test's output: the last file:line line,
-// which t.Skip prints after any t.Log, else the first line. goReduce picks the same.
-func skipReason(lines []string) string {
-	first, last := "", ""
-	for _, l := range lines {
-		l = strings.TrimSpace(l)
-		if l == "" || strings.HasPrefix(l, "=== ") || strings.HasPrefix(l, "--- ") {
-			continue
-		}
-		if first == "" {
-			first = l
-		}
-		if skipAt.MatchString(l) {
-			last = l
-		}
-	}
-	if last != "" {
-		return last
-	}
-	return first
-}
-
 // skipNames is how many skipped tests a digest names: with more, the count says it.
 const skipNames = 5
 
 // goSkips names the skipped tests when there are few, each with the reason it gave
-// (t.Skip's line, from the reduced report or the test's output), so a test that
-// skipped itself, as a permission test does as root, doesn't pass for one that ran
-// (#317).
-func goSkips(d *writer, n int, skips []test, why map[test]string, out map[test][]string, module string) {
+// (t.Skip's line, which goReduce picks from its output), so a test that skipped
+// itself, as a permission test does as root, doesn't pass for one that ran (#317).
+func goSkips(d *writer, n int, skips []test, why map[test]string, module string) {
 	if n == 0 || n > skipNames || len(skips) == 0 {
 		return
 	}
-	// In the order the box's cut-down report has them, so both give one digest.
-	slices.SortFunc(skips, func(a, b test) int { return strings.Compare(a.pkg+" "+a.name, b.pkg+" "+b.name) })
 	for _, t := range skips {
-		r, ok := why[t]
-		if !ok || r == "" {
-			r = skipReason(out[t])
-		}
 		s := "  skipped " + t.name
-		if r = strings.TrimSpace(r); r != "" {
+		if r := strings.TrimSpace(why[t]); r != "" {
 			if m := skipAt.FindStringSubmatch(r); m != nil { // file:line from the package's dir
 				r = inPackage(m[1], t.pkg, module) + ": " + m[2]
 			}

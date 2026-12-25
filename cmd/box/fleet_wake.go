@@ -66,8 +66,8 @@ func (a *App) wakeClient(host fleetHost) wake.Client {
 
 // noWake is why box won't wake a host whose waker says st, or "" when a run may wake it.
 func noWake(st wake.State, now time.Time) string {
-	// A runtime that is shutting down after idling is woken like one that is off: the
-	// waker finishes the shutdown and starts it again.
+	// A runtime that is shutting down after idling is woken like one that is off: Wake
+	// asks until the shutdown is done and a start follows it.
 	if st.Runtime == wake.Failed && now.Sub(st.Since) < wakeRetryAfter {
 		return asleepWhy(st) + ": box tries it again " + shortDuration(wakeRetryAfter) + " after a failed start"
 	}
