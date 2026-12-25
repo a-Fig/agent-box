@@ -124,10 +124,7 @@ type CommandPoller struct {
 	HostID  string
 	Handler http.Handler // boxd's API: Owners(owners, Server.Handler())
 	Owners  []string
-	// BaseBackoff and MaxBackoff default to the Publisher's.
-	BaseBackoff time.Duration
-	MaxBackoff  time.Duration
-	Logf        func(format string, args ...any)
+	Logf    func(format string, args ...any)
 
 	owners map[string]bool
 }
@@ -154,13 +151,6 @@ func (p *CommandPoller) Run(ctx context.Context) {
 		return
 	}
 	p.owners = ownerSet(p.Owners)
-	base, maxDelay := p.BaseBackoff, p.MaxBackoff
-	if base <= 0 {
-		base = defaultPublishBackoff
-	}
-	if maxDelay <= 0 {
-		maxDelay = defaultPublishMaxBack
-	}
 	var failures int
 	var lastErr string
 	for {
@@ -170,7 +160,7 @@ func (p *CommandPoller) Run(ctx context.Context) {
 		}
 		if err != nil {
 			failures++
-			wait = backoffDelay(base, maxDelay, failures)
+			wait = backoffDelay(defaultPublishBackoff, defaultPublishMaxBack, failures)
 			if msg := err.Error(); failures == 1 || msg != lastErr {
 				p.logf("boxd: controller commands failed (retry in %s): %v", wait, err)
 				lastErr = msg
