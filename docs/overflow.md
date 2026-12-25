@@ -62,10 +62,9 @@ What this doesn't do, as of 2026-12-09:
   keeps its memory until its job ends; nothing is taken from a running box.
 - Incus refuses a cap below what the host's stopped repo boxes already hold. The caps then stay
   as the last start left them, and the log says so.
-- A run that arrives while the host is shutting down is fitted against a machine whose runtime
-  still holds its memory, and again right after the distro stops. Both readings can show less
-  free than there will be, so on a tight machine such a run goes elsewhere. The caller is told
-  why.
+- A run that arrives while the host is shutting down is fitted right after the distro stops.
+  Windows can still show less free than there will be, so on a tight machine such a run goes
+  elsewhere. The caller is told why.
 - The 3 GiB and the 2 CPUs are constants in `room.go`. The runtime's own 1 GiB held up in the
   live test (2026-12-10): with the runtime up and no box, Windows had 0.7 and 1.5 GiB less
   free than with it off (two readings, on a machine in use). With one small box that had just
@@ -294,7 +293,8 @@ down ([the idle shutdown](#the-idle-shutdown)).
   - `starting`: a start is under way.
   - `failed`, with a `reason`: the last start failed. It stays until the next start, or until
     the distro runs. `since` is when that start failed.
-  - `stopping`: an idle shutdown is under way. A start asked for now is kept, and follows it.
+  - `stopping`: an idle shutdown is under way. A start asked for now starts nothing: ask
+    again until it is done.
 - `since` is when this waker first saw the runtime in that state, so it starts over when the
   waker restarts.
 - `machine` is the whole machine's load, read when someone asks: CPU over 200 ms, the CPU
@@ -311,13 +311,13 @@ down ([the idle shutdown](#the-idle-shutdown)).
 
 Starts the runtime and answers with its state, without waiting for the start: `ready` (200) if
 the distro already runs, else `starting` (202). The caller then reads `/v1/state` until it says
-`ready` or `failed`. The waker reads the machine afresh first, so the answer can take a few
+`ready` or `failed`. During an idle shutdown the answer is `stopping` (202), which means ask again.
+The waker reads the machine afresh first, so the answer can take a few
 seconds on a busy machine.
 
 - `?size=mini|small|medium|large` is the box the run wants; without it, medium. When that box
   doesn't fit in what the machine has free, the answer is 409 with the reason and nothing is
-  started ([What a run may take](#what-a-run-may-take)). A start that follows an idle shutdown
-  is checked again once the distro is down.
+  started ([What a run may take](#what-a-run-may-take)).
 - A start that succeeds sets the boxes' CPU and memory caps from the same reading.
 - It needs the header `X-Agent-Box-Wake: 1`, and gets 403 without it. A page in a browser on
   one of the owner's devices reaches the waker through serve with the owner's login, and can't
@@ -337,9 +337,9 @@ seconds on a busy machine.
 - A caller who has gone by the time the waker has read the machine gets no start.
 - While a start is under way `/v1/state` answers `starting` without reading the machine.
 - A start asked for while an idle shutdown is under way answers `stopping` (202). The shutdown
-  isn't called off, because boxd may already refuse runs; once the shutdown has ended the
-  waker starts the distro again if it went down, and leaves one that stayed up as it is. The
-  caller reads `/v1/state` through `stopping` (and `starting`) to `ready`.
+  isn't called off, because boxd may already refuse runs, and the waker doesn't remember the
+  start. The caller asks again until the answer is something else: `starting` once the distro
+  is down, or `ready` if it stayed up.
 - The `wsl.exe` that holds the distro outlives `boxwake`, so a waker that is restarted finds
   the distro running and reads it as `ready`. It doesn't shut that one down when it idles
   (see [the idle shutdown](#the-idle-shutdown)).
