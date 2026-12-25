@@ -148,8 +148,9 @@ read the exit, so the log page takes the `.exit` on disk over boxd's lost too.
 
 Boxd checks the original instance, finished history, guest exits, log readability and holds. Its
 conditional reservation excludes Box claims, pressure eviction, and dashboard deletes and extends
-while the stop is outstanding. Only boxd evicts a kept throwaway: a launch that can't reach it
-leaves that box and tries the next one. Eviction leases
+while the stop is outstanding. Only boxd evicts a kept CPU throwaway: a launch that can't reach it
+leaves that box and tries the next one. When boxd doesn't answer within 2 seconds the launch stops
+there instead, since boxd may still be deleting that box and a second would be lost. Eviction leases
 expire after 30 seconds if the delete is interrupted. After a stop timeout or restart, boxd
 checks Incus operations before releasing a stale reservation on a box that remains running.
 It keeps the reservation while an operation is pending or Incus cannot confirm its state.
