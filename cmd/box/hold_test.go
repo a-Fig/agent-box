@@ -186,10 +186,10 @@ func TestHeldRerunTellsTheStoppedRunsEnd(t *testing.T) {
 		want := "(also ended: " + first + " exit 0, superseded by " + second + ")"
 		if late { // the rerun ends first
 			want = "(also: " + first + ", an earlier run"
-			writeJSON(e.a.statePath(second, ".ended"), jobEnd{Tail: "ok\n"})
+			writeJSON(e.a.statePath(second, ".ended"), jobEnd{Tail: "ok\n", Locator: here(e.a)})
 		} else {
-			writeJSON(e.a.statePath(first, ".ended"), jobEnd{Tail: "old\n"})
-			writeJSON(e.a.statePath(second, ".ended"), jobEnd{Tail: "ok\n"})
+			writeJSON(e.a.statePath(first, ".ended"), jobEnd{Tail: "old\n", Locator: here(e.a)})
+			writeJSON(e.a.statePath(second, ".ended"), jobEnd{Tail: "ok\n", Locator: here(e.a)})
 		}
 		text, _ := await(t, result)
 		if !strings.Contains(text, want) {
@@ -213,7 +213,7 @@ func TestHeldRunIsNotSupersededWhileItsCallIsOpen(t *testing.T) {
 	first, dropped := e.start(t, ctx, nil)
 	eventually(t, "the first run has no watcher", func() bool { return e.a.leaseHeld(first, ".watch") }) // so the rerun sees its record
 	second, result := e.start(t, context.Background(), map[string]any{"new": true})
-	writeJSON(e.a.statePath(second, ".ended"), jobEnd{Tail: "ok\n"})
+	writeJSON(e.a.statePath(second, ".ended"), jobEnd{Tail: "ok\n", Locator: here(e.a)})
 	if text, _ := await(t, result); strings.Contains(text, first) {
 		t.Errorf("the rerun told of a run whose call is open:\n%s", text)
 	}

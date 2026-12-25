@@ -56,16 +56,14 @@ func TestRunWhoseLeaseRanOutRunsNothing(t *testing.T) {
 	a.Now = func() time.Time { return now }
 	a.LeaseEvery = time.Hour // no renewal in time
 	f.afterBundle = func(string) { now = t0.Add(jobrun.RepoLease) }
-	var notices []string
-	a.Notify = func(n jobNotice) { notices = append(notices, n.Event) }
 	started := false
 	f.onStart = func() { started = true }
 	r, err := a.Run(context.Background(), RunOpts{Dir: newRepo(t), Cmd: []string{"go", "test"}})
 	if err == nil || !strings.Contains(err.Error(), "nothing ran") || r.Code != 1 {
 		t.Fatalf("Run = %+v, %v\n%s", r, err, out)
 	}
-	if started || strings.Contains(strings.Join(notices, " "), "starting_job") || strings.Contains(out.String(), "box: job ") {
-		t.Fatalf("the job was started: notices %v\n%s", notices, out)
+	if started || strings.Contains(out.String(), "box: job ") {
+		t.Fatalf("the job was started\n%s", out)
 	}
 }
 

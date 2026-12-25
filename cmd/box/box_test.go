@@ -211,11 +211,20 @@ func (f *fakePC) Run(ctx context.Context, c Cmd) (Result, error) {
 	case "file":
 		if args[1] == "pull" && args[3] == "-" { // one file to stdout
 			f.pulls = append(f.pulls, args[2])
+			box, _, _ := strings.Cut(strings.TrimPrefix(args[2], "pc:"), "/")
+			if f.gone[box] {
+				return Result{Code: 1, Stderr: "Error: Instance not found"}, nil
+			}
 			if msg := f.fileReadErr[args[2]]; msg != "" {
 				return Result{Code: 1, Stderr: msg}, nil
 			}
 			if s, ok := f.files[args[2]]; ok {
 				return Result{Stdout: s}, nil
+			}
+			if f.bash != "" { // the scripts ran in workRoot
+				if b, err := os.ReadFile(args[2][strings.Index(args[2], workRoot):]); err == nil {
+					return Result{Stdout: string(b)}, nil
+				}
 			}
 			return Result{Code: 1, Stderr: "Error: not found"}, nil
 		}
@@ -1023,7 +1032,7 @@ func TestRunEndToEnd(t *testing.T) {
 	}
 	// Run 2 replaced /work/my-repo, so pulling from run 1 refuses clearly (#197).
 	if _, err := a.Pull(ctx, "my-repo.20261123-120000-0001", "a.txt", t.TempDir()); err == nil ||
-		!strings.Contains(err.Error(), "was replaced by job my-repo.20261123-120000-0002") {
+		!strings.Contains(err.Error(), "is now job my-repo.20261123-120000-0002's") {
 		t.Errorf("Pull from replaced job 1 = %v, want replaced error", err)
 	}
 
@@ -1317,36 +1326,5 @@ func TestFinishedJobSaysItWasPaused(t *testing.T) {
 		if paused != strings.Contains(msg, note) {
 			t.Errorf("paused %v: push:\n%s", paused, msg)
 		}
-	}
-}
-
-// A pause seen again after pausedGap is another pause.
-func TestNotePausedKeepsSeparatePauses(t *testing.T) {
-	a, _ := testApp(&fakePC{t: t})
-	a.StateDir = t.TempDir()
-	now := time.Date(2026, 11, 23, 12, 0, 0, 0, time.UTC)
-	a.Now = func() time.Time { return now }
-	a.notePaused("j")
-	now = now.Add(5 * time.Minute)
-	a.notePaused("j")
-	now = now.Add(pausedGap)
-	a.notePaused("j")
-	if got := a.pausesOf("j"); len(got) != 2 || got[0] != "2026-11-23T12:00:00Z" || got[1] != "2026-11-23T12:25:00Z" {
-		t.Fatalf("pauses = %v", got)
-	}
-}
-
-// One long pause, seen every 30 seconds by the watcher, is one pause.
-func TestNotePausedLongPauseIsOne(t *testing.T) {
-	a, _ := testApp(&fakePC{t: t})
-	a.StateDir = t.TempDir()
-	now := time.Date(2026, 11, 23, 12, 0, 0, 0, time.UTC)
-	a.Now = func() time.Time { return now }
-	for i := 0; i < 120; i++ { // an hour
-		a.notePaused("j")
-		now = now.Add(30 * time.Second)
-	}
-	if got := a.pausesOf("j"); len(got) != 1 {
-		t.Fatalf("pauses = %v", got)
 	}
 }

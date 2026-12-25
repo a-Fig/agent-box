@@ -14,7 +14,6 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"slices"
 	"sort"
@@ -217,9 +216,6 @@ type Page struct {
 	NextOffset int64                `json:"nextOffset"`
 	More       bool                 `json:"more"` // the log goes on past this page, or the job is still writing it
 	Text       string               `json:"-"`
-	// Kept: the page is from the copy of the log's end box kept on the laptop
-	// (#258), since neither the box nor boxd could give it.
-	Kept bool `json:"-"`
 }
 
 const (
@@ -278,22 +274,11 @@ func (p Page) pageHead() string {
 	if p.More {
 		s += fmt.Sprintf("; next offset %d", p.NextOffset)
 	}
-	if p.Kept {
-		s += fmt.Sprintf("; the box can't be read, so this is from the log's last %dKiB, kept on this machine", keptLog>>10)
-	}
 	return s
 }
 
-// Cancel stops a running job. It reports the job's exit code: 130 when box
+// cancelJob stops a running job. It reports the job's exit code: 130 when box
 // stopped it, or the code it had already finished with.
-func (a *App) Cancel(ctx context.Context, job string) (cancelled bool, code int, err error) {
-	if !validJob.MatchString(job) {
-		return false, 0, fmt.Errorf("bad job id %q", job)
-	}
-	box, _, _ := strings.Cut(job, ".")
-	return a.cancelJob(ctx, jobID{ID: job, Bare: job, Box: box})
-}
-
 func (a *App) cancelJob(ctx context.Context, id jobID) (cancelled bool, code int, err error) {
 	job, box := id.ID, id.Box
 	res, err := a.incus(ctx, Cmd{Args: []string{"exec", a.target(box), "--", "bash", "-c", cancelScript(id.Bare)}})
@@ -331,53 +316,15 @@ func (a *App) wasCancelled(ctx context.Context, job string) bool {
 	return err == nil && strings.TrimSpace(res.Stdout) == "yes"
 }
 
-// checkoutOwnerCheck is the shell fragment that checks /work/.box/$r.checkout
-// against job: if another job owns /work/$r, it explains so on stderr and exits 4.
-func checkoutOwnerCheck(job string) string {
-	return fmt.Sprintf(`cur=$(cat %[1]s/.box/"$r".checkout 2>/dev/null)
-if [ -n "$cur" ] && [ "$cur" != %[2]s ]; then
-  if [ -f %[1]s/.box/%[2]s.exit ] || [ -f %[1]s/.box/"$cur".exit ]; then
-    echo "job %[3]s's checkout %[1]s/$r was replaced by job $cur; pull right after a job, or run with --fresh (fresh: true)" >&2
-  else
-    echo "checkout %[1]s/$r is in use by job $cur, not %[3]s yet" >&2
-  fi
-  exit 4
-fi
-`, workRoot, jobrun.Shq(job), job)
-}
-
-// checkoutScript prints the checkout a relative path in box pull starts
-// from: the job's /work/<repo>, or the only checkout in the box. When job is
-// set, it also checks that another job hasn't replaced that checkout (#197).
-func checkoutScript(job string) string {
-	s := "# checkout\nr=\n"
-	if job != "" {
-		s += fmt.Sprintf("test -f %[1]s/.box/%[2]s.log || { echo 'no job %[2]s' >&2; exit 3; }\nr=$(cat %[1]s/.box/%[2]s.repo 2>/dev/null)\n", workRoot, job)
-	}
-	s += fmt.Sprintf(`if [ -z "$r" ]; then
-  set --
-  for d in %[1]s/*/; do [ -d "$d" ] && set -- "$@" "$(basename "$d")"; done
-  [ $# = 1 ] || { echo "box: $# checkouts in %[1]s; give an absolute path" >&2; exit 3; }
-  r=$1
-fi
+// checkoutScript prints the only checkout in a box, which a relative path in a
+// box pull by box name starts from.
+func checkoutScript() string {
+	return fmt.Sprintf(`# checkout
+set --
+for d in %[1]s/*/; do [ -d "$d" ] && set -- "$@" "$(basename "$d")"; done
+[ $# = 1 ] || { echo "box: $# checkouts in %[1]s; give an absolute path" >&2; exit 3; }
+echo %[1]s/"$1"
 `, workRoot)
-	if job != "" {
-		s += checkoutOwnerCheck(job)
-	}
-	return s + fmt.Sprintf("echo %s/\"$r\"\n", workRoot)
-}
-
-// checkoutOwnerScript checks whether job's .repo matches repo and, if so,
-// verifies that job still owns /work/<repo> (#197). It prints repo when job's
-// checkout is repo and intact, prints nothing when repo is a different
-// directory, exits 3 if job doesn't exist, and exits 4 if another job owns it.
-func checkoutOwnerScript(job, repo string) string {
-	return "# checkout\n" + fmt.Sprintf(`test -f %[1]s/.box/%[2]s.log || { echo 'no job %[2]s' >&2; exit 3; }
-r=$(cat %[1]s/.box/%[2]s.repo 2>/dev/null)
-if [ -z "$r" ] || [ "$r" != %[3]s ]; then
-  exit 0
-fi
-`, workRoot, job, jobrun.Shq(repo)) + checkoutOwnerCheck(job) + "echo \"$r\"\n"
 }
 
 // isWindowsPath says whether p looks like a Windows path (C:/..., C:\..., or
@@ -391,41 +338,35 @@ func isWindowsPath(p string) bool {
 		p[1] == ':' && (p[2] == '/' || p[2] == '\\')
 }
 
-func (a *App) checkFileOwner(ctx context.Context, box, job, repo string) error {
-	cur, err := a.incusOK(ctx, "file", "pull", a.target(box)+workRoot+"/.box/"+repo+".checkout", "-")
-	if err != nil {
-		switch err.Error() {
-		case "incus file: Error: file does not exist", "incus file: Error: not found":
-			return nil // older boxes have no .checkout file
-		default:
-			return fmt.Errorf("read checkout owner for %s: %w", job, err)
-		}
-	}
-	if cur = strings.TrimSpace(cur); cur != "" && cur != job {
-		return fmt.Errorf("job %s's checkout %s/%s was replaced by job %s; pull right after a job, or run with --fresh (fresh: true)", job, workRoot, repo, cur)
-	}
-	return nil
+// noFile says whether err is incus file pull finding no such file in the box.
+func noFile(err error) bool {
+	return err != nil && (err.Error() == "incus file: Error: file does not exist" || err.Error() == "incus file: Error: not found")
 }
 
-// checkCheckoutOwner verifies that job still owns /work/<repo> if repo is job's
-// checkout. owned is true when repo matches job's checkout (so callers recheck
-// it after transferring files into staging).
-func (a *App) checkCheckoutOwner(ctx context.Context, box, job, repo string) (owned bool, err error) {
-	out, filesOnly, err := a.execCheckoutScript(ctx, box, checkoutOwnerScript(job, repo))
-	if err != nil && filesOnly {
-		jobRepo, rerr := a.incusOK(ctx, "file", "pull", a.target(box)+workRoot+"/.box/"+job+".repo", "-")
-		if rerr != nil {
-			return false, rerr
-		}
-		if strings.TrimSpace(jobRepo) != repo {
-			return false, nil
-		}
-		return true, a.checkFileOwner(ctx, box, job, repo)
+// jobRepo is the directory in /work that job ran in. It and checkFileOwner read
+// the job's files with incus file pull, which works on a running, frozen or
+// stopped box alike.
+func (a *App) jobRepo(ctx context.Context, box, job string) (string, error) {
+	repo, err := a.incusOK(ctx, "file", "pull", a.target(box)+workRoot+"/.box/"+job+".repo", "-")
+	if noFile(err) {
+		return "", fmt.Errorf("no job %s", job)
+	}
+	return strings.TrimSpace(repo), err
+}
+
+// checkFileOwner is an error when another job has /work/<repo> now (#197).
+func (a *App) checkFileOwner(ctx context.Context, box, job, repo string) error {
+	cur, err := a.incusOK(ctx, "file", "pull", a.target(box)+workRoot+"/.box/"+repo+".checkout", "-")
+	if noFile(err) {
+		return nil // older boxes have no .checkout file
 	}
 	if err != nil {
-		return false, err
+		return fmt.Errorf("read checkout owner for %s: %w", job, err)
 	}
-	return out != "", nil
+	if cur = strings.TrimSpace(cur); cur != "" && cur != job {
+		return fmt.Errorf("checkout %s/%s is now job %s's, not job %s's; pull right after a job, or run with --fresh (fresh: true)", workRoot, repo, cur, job)
+	}
+	return nil
 }
 
 func inCheckout(cleaned, base string) bool {
@@ -433,15 +374,16 @@ func inCheckout(cleaned, base string) bool {
 	return cleaned == base || strings.HasPrefix(cleaned, base+"/")
 }
 
-func (a *App) execCheckoutScript(ctx context.Context, box, script string) (stdout string, filesOnly bool, err error) {
-	res, err := a.incus(ctx, Cmd{Args: []string{"exec", a.target(box), "--", "bash", "-c", script}})
+// execCheckoutScript runs checkoutScript in box. down says the box isn't running.
+func (a *App) execCheckoutScript(ctx context.Context, box string) (stdout string, down bool, err error) {
+	res, err := a.incus(ctx, Cmd{Args: []string{"exec", a.target(box), "--", "bash", "-c", checkoutScript()}})
 	if err != nil {
 		return "", false, err
 	}
 	switch res.Code {
 	case 0:
 		return strings.TrimSpace(res.Stdout), false, nil
-	case 3, 4:
+	case 3:
 		msg := strings.TrimSpace(res.Stderr)
 		if msg == "" {
 			msg = fmt.Sprintf("checkout lookup failed for %s", box)
@@ -449,22 +391,16 @@ func (a *App) execCheckoutScript(ctx context.Context, box, script string) (stdou
 		return "", false, errors.New(msg)
 	default:
 		msg := strings.TrimSpace(res.Stderr)
-		filesOnly := strings.Contains(msg, "Instance is not running") || strings.Contains(msg, "Instance is frozen")
-		return "", filesOnly, fmt.Errorf("incus exec: %s", msg)
+		down := strings.Contains(msg, "Instance is not running") || strings.Contains(msg, "Instance is frozen")
+		return "", down, fmt.Errorf("incus exec: %s", msg)
 	}
 }
-
-var windowsDeviceName = regexp.MustCompile(`(?i)^(CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|(?:COM|LPT)[1-9¹²³])$`)
 
 func localPullName(name string) bool {
 	if !filepath.IsLocal(name) || filepath.Base(name) != name {
 		return false
 	}
-	if runtime.GOOS != "windows" {
-		return true
-	}
-	stem, _, _ := strings.Cut(name, ".")
-	return strings.TrimRight(name, " .") == name && !windowsDeviceName.MatchString(strings.TrimRight(stem, " "))
+	return runtime.GOOS != "windows" || strings.TrimRight(name, " .") == name
 }
 
 // cooled says whether boxd stopped box for idling.
@@ -569,9 +505,25 @@ func (a *App) pullBox(ctx context.Context, box, job, remote, local string) (stri
 		return err
 	}
 	var checkedRepo string
-	if !path.IsAbs(remote) {
-		base, filesOnly, err := a.execCheckoutScript(ctx, box, checkoutScript(job))
-		if err != nil && job == "" && filesOnly && a.cooled(ctx, box) {
+	if !path.IsAbs(remote) && job != "" {
+		repo, err := a.jobRepo(ctx, box, job)
+		if err == nil && (repo == "" || strings.ContainsAny(repo, "/\x00\n") || repo == "." || repo == "..") {
+			err = fmt.Errorf("job %s names no checkout; give an absolute path", job)
+		}
+		if err == nil {
+			err = a.checkFileOwner(ctx, box, job, repo)
+		}
+		if err != nil {
+			return "", gone(err)
+		}
+		base := workRoot + "/" + repo
+		remote = path.Join(base, remote)
+		if inCheckout(remote, base) && validBox.MatchString(repo) {
+			checkedRepo = repo
+		}
+	} else if !path.IsAbs(remote) {
+		base, down, err := a.execCheckoutScript(ctx, box)
+		if err != nil && down && a.cooled(ctx, box) {
 			// Without a job there is no .repo to read: start the box boxd
 			// stopped for idling (it stops it again once idle) and look again.
 			// The pull holds no setup reservation, so boxd can stop the box
@@ -580,44 +532,27 @@ func (a *App) pullBox(ctx context.Context, box, job, remote, local string) (stri
 				if err = a.startIfStopped(ctx, box); err != nil {
 					break
 				}
-				if base, filesOnly, err = a.execCheckoutScript(ctx, box, checkoutScript(job)); err == nil || !filesOnly {
+				if base, down, err = a.execCheckoutScript(ctx, box); err == nil || !down {
 					break
 				}
 			}
 		}
-		if err != nil && job != "" && filesOnly {
-			// Use the job files directly when a frozen or stopped box
-			// cannot execute the checkout script.
-			var repo string
-			repo, err = a.incusOK(ctx, "file", "pull", a.target(box)+workRoot+"/.box/"+job+".repo", "-")
-			if repo = strings.TrimSpace(repo); err == nil && (repo == "" || strings.ContainsAny(repo, "/\x00\n") || repo == "." || repo == "..") {
-				err = fmt.Errorf("job %s names no checkout; give an absolute path", job)
-			}
-			if err == nil {
-				err = a.checkFileOwner(ctx, box, job, repo)
-			}
-			base = workRoot + "/" + repo
-		}
 		if err != nil {
-			return "", gone(err)
+			return "", err
 		}
 		remote = path.Join(base, remote)
-		if job != "" && inCheckout(path.Clean(remote), base) {
-			if repo := path.Base(path.Clean(base)); validBox.MatchString(repo) {
-				checkedRepo = repo
-			}
-		}
 	} else if job != "" {
 		cleaned := path.Clean(remote)
 		if rest, ok := strings.CutPrefix(cleaned, workRoot+"/"); ok {
 			repo, _, _ := strings.Cut(rest, "/")
 			if validBox.MatchString(repo) {
-				owned, err := a.checkCheckoutOwner(ctx, box, job, repo)
+				own, err := a.jobRepo(ctx, box, job)
+				if err == nil && own == repo {
+					checkedRepo = repo
+					err = a.checkFileOwner(ctx, box, job, repo)
+				}
 				if err != nil {
 					return "", gone(err)
-				}
-				if owned {
-					checkedRepo = repo
 				}
 			}
 		}
@@ -661,7 +596,7 @@ func (a *App) pullBox(ctx context.Context, box, job, remote, local string) (stri
 	// publishing to dest: another job could have replaced /work/<repo> while
 	// incus file pull was reading it (#197).
 	if checkedRepo != "" {
-		if _, err := a.checkCheckoutOwner(ctx, box, job, checkedRepo); err != nil {
+		if err := a.checkFileOwner(ctx, box, job, checkedRepo); err != nil {
 			return "", gone(err)
 		}
 	}

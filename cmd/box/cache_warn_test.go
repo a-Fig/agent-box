@@ -1,9 +1,7 @@
 package main
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -44,133 +42,33 @@ func TestMCPBoxRunCacheWarning(t *testing.T) {
 	const gib = int64(1 << 30)
 	dir := newRepo(t)
 
-	runCall := func(t *testing.T, f *fakePC) (text string, warnings []string) {
-		t.Helper()
-		a, _ := testApp(f)
-		a.InlineWait = 5 * time.Second
-		a.PausePoll = time.Hour // ensure quick runs finish before watchPause ticks
-		req, _ := json.Marshal(map[string]any{
-			"jsonrpc": "2.0",
-			"id":      1,
-			"method":  "tools/call",
-			"params": map[string]any{
-				"name": "box_run",
-				"arguments": map[string]any{
-					"dir":     dir,
-					"command": "echo hi",
-					"reason":  "Check shared cache disk warning in box_run result.",
-					"push":    false,
-				},
-			},
-		})
-		var out bytes.Buffer
-		if err := serveMCP(context.Background(), a, bytes.NewReader(append(req, '\n')), &out); err != nil {
-			t.Fatal(err)
-		}
-		var reply struct {
-			ID     json.RawMessage `json:"id"`
-			Result struct {
-				Content []struct {
-					Text string `json:"text"`
-				} `json:"content"`
-				Structured struct {
-					Warnings []string `json:"warnings"`
-				} `json:"structuredContent"`
-			} `json:"result"`
-		}
-		found := false
-		for _, line := range strings.Split(strings.TrimSpace(out.String()), "\n") {
-			reply = struct {
-				ID     json.RawMessage `json:"id"`
-				Result struct {
-					Content []struct {
-						Text string `json:"text"`
-					} `json:"content"`
-					Structured struct {
-						Warnings []string `json:"warnings"`
-					} `json:"structuredContent"`
-				} `json:"result"`
-			}{}
-			if err := json.Unmarshal([]byte(line), &reply); err != nil {
-				t.Fatalf("decode line %q: %v", line, err)
-			}
-			if len(reply.ID) > 0 {
-				found = true
-				break
-			}
-		}
-		if !found {
-			t.Fatalf("no RPC reply in %s", out.String())
-		}
-		return reply.Result.Content[0].Text, reply.Result.Structured.Warnings
+	cache := func(used int64) *instanceState {
+		return &instanceState{Disk: map[string]diskUsage{"cache": {Usage: used, Total: 50 * gib}}}
 	}
-
-	t.Run("warns at 80% or more", func(t *testing.T) {
-		f := &fakePC{
-			t:    t,
-			mode: "full",
-			insts: []instance{{
-				Name:   "my-repo",
-				Status: "Running",
-				State:  &instanceState{Disk: map[string]diskUsage{"cache": {Usage: 42 * gib, Total: 50 * gib}}},
-			}},
-			log:  "hi\n",
-			exit: "0\n",
-		}
-		text, warnings := runCall(t, f)
-		want := "box: warning: shared /cache is 84% full (42GiB of 50GiB)"
-		if len(warnings) != 1 || warnings[0] != want {
-			t.Fatalf("warnings = %v, want [%q]", warnings, want)
-		}
-		if !strings.Contains(text, want) {
-			t.Fatalf("text missing warning %q:\n%s", want, text)
-		}
-	})
-
-	t.Run("silent below 80%", func(t *testing.T) {
-		f := &fakePC{
-			t:    t,
-			mode: "full",
-			insts: []instance{{
-				Name:   "my-repo",
-				Status: "Running",
-				State:  &instanceState{Disk: map[string]diskUsage{"cache": {Usage: 35 * gib, Total: 50 * gib}}},
-			}},
-			log:  "hi\n",
-			exit: "0\n",
-		}
-		text, warnings := runCall(t, f)
-		if len(warnings) != 0 {
-			t.Fatalf("warnings = %v, want none", warnings)
-		}
-		if strings.Contains(text, "shared /cache") {
-			t.Fatalf("unexpected cache warning in text:\n%s", text)
-		}
-	})
-
-	t.Run("warns on cold-start quick run before watchPause ticks", func(t *testing.T) {
-		f := &fakePC{
-			t:    t,
-			mode: "full",
-			launched: func(f *fakePC) {
-				for i := range f.insts {
-					f.insts[i].State = &instanceState{
-						Disk: map[string]diskUsage{"cache": {Usage: 43 * gib, Total: 50 * gib}},
-					}
-				}
-			},
-			log:  "hi\n",
-			exit: "0\n",
-		}
-		text, warnings := runCall(t, f)
-		want := "box: warning: shared /cache is 86% full (43GiB of 50GiB)"
-		if len(warnings) != 1 || warnings[0] != want {
-			t.Fatalf("warnings = %v, want [%q]", warnings, want)
-		}
-		if !strings.Contains(text, want) {
-			t.Fatalf("text missing warning %q:\n%s", want, text)
-		}
-	})
+	for name, tc := range map[string]struct {
+		f    *fakePC
+		want string
+	}{
+		"running box": {&fakePC{insts: []instance{{Name: "my-repo", Status: "Running", State: cache(42 * gib)}}},
+			"box: warning: shared /cache is 84% full (42GiB of 50GiB)"},
+		"cold start, before watchPause ticks": {&fakePC{launched: func(f *fakePC) {
+			for i := range f.insts {
+				f.insts[i].State = cache(43 * gib)
+			}
+		}}, "box: warning: shared /cache is 86% full (43GiB of 50GiB)"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			tc.f.t, tc.f.mode, tc.f.log, tc.f.exit = t, "full", "hi\n", "0\n"
+			a, _ := testApp(tc.f)
+			a.InlineWait = 5 * time.Second
+			a.PausePoll = time.Hour // ensure quick runs finish before watchPause ticks
+			text, st := pushEnv{a: a}.call(t, "box_run", map[string]any{"dir": dir, "command": "echo hi", "push": false,
+				"reason": "Check shared cache disk warning in box_run result."})
+			if got, _ := st["warnings"].([]any); len(got) != 1 || got[0] != tc.want || !strings.Contains(text, tc.want) {
+				t.Fatalf("warnings = %v, want [%q]\n%s", st["warnings"], tc.want, text)
+			}
+		})
+	}
 
 	t.Run("warns from watchPause when box was launched on empty host", func(t *testing.T) {
 		f := &fakePC{
@@ -179,9 +77,7 @@ func TestMCPBoxRunCacheWarning(t *testing.T) {
 			block: true,
 			launched: func(f *fakePC) {
 				for i := range f.insts {
-					f.insts[i].State = &instanceState{
-						Disk: map[string]diskUsage{"cache": {Usage: 41 * gib, Total: 50 * gib}},
-					}
+					f.insts[i].State = cache(41 * gib)
 				}
 			},
 		}

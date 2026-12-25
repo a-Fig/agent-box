@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -527,14 +526,9 @@ func TestGPUHostDetection(t *testing.T) {
 	}
 
 	// box_run says refused, 75.
-	repoJSON, _ := json.Marshal(newRepo(t))
-	in := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"box_run","arguments":{"dir":` + string(repoJSON) + `,"command":"nvidia-smi","gpu":true,"push":false,"reason":"Check that the GPU box sees the card."}}}`
-	var resp bytes.Buffer
-	if err := serveMCP(context.Background(), a, strings.NewReader(in), &resp); err != nil {
-		t.Fatal(err)
-	}
-	if got := resp.String(); !strings.Contains(got, `"state":"refused"`) || !strings.Contains(got, `"exitCode":75`) || !strings.Contains(got, "no GPU for boxes") || len(f.launches) != 0 {
-		t.Errorf("box_run = %s", got)
+	text, st := pushEnv{a: a}.call(t, "box_run", map[string]any{"dir": newRepo(t), "command": "nvidia-smi", "gpu": true, "push": false, "reason": "Check that the GPU box sees the card."})
+	if st["state"] != stateRefused || st["exitCode"] != 75.0 || !strings.Contains(text, "no GPU for boxes") || len(f.launches) != 0 {
+		t.Errorf("box_run = %v\n%s", st, text)
 	}
 }
 

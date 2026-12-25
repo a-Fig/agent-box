@@ -237,14 +237,14 @@ func TestJobLookupDoesNotCrossProjectsForSameBareID(t *testing.T) {
 		t.Fatal(err)
 	}
 	source := &dash.SourceRevision{Commit: strings.Repeat("c", 40), Dirty: &dirty, SnapshotCommit: strings.Repeat("d", 40)}
-	local := &jobLocator{Remote: west.Remote, Project: west.Project}
+	local := &fleetHost{Remote: west.Remote, Project: west.Project}
 	if err := writeJSON(a.statePath(testBareJobID, ".json"), jobRecord{Job: testBareJobID, Host: local, Source: source}); err != nil {
 		t.Fatal(err)
 	}
 	if err := writeJSON(a.statePath(testBareJobID, ".result"), jobEnd{Code: exit, Tail: j.Tail}); err != nil {
 		t.Fatal(err)
 	}
-	foreign := jobEnd{Code: exit, Tail: j.Tail, Source: j.Source, Locator: &jobLocator{Remote: west.Remote, Project: "agents"}}
+	foreign := jobEnd{Code: exit, Tail: j.Tail, Source: j.Source, Locator: &fleetHost{Remote: west.Remote, Project: "agents"}}
 	if err := writeJSON(a.statePath(testBareJobID, ".ended"), foreign); err != nil {
 		t.Fatal(err)
 	}
@@ -327,18 +327,6 @@ func TestStoppedJobLogPageOfAJobThatDied(t *testing.T) {
 	p, end, err = lookup.page(context.Background(), 0, 0)
 	if err != nil || end != nil || p.State != jobDone || p.Code == nil || *p.Code != 0 || p.Text != "why\n" {
 		t.Fatalf("page of a lost job with a saved exit = %+v, end %+v, %v", p, end, err)
-	}
-
-	// The stopped box's full log outranks the end of it kept here (#258).
-	if err := writeJSON(a.statePath(id.ID, ".result"), jobEnd{Code: 0, Tail: "passed", LogBytes: 4}); err != nil {
-		t.Fatal(err)
-	}
-	if err := writeFile(a.statePath(id.ID, ".log"), []byte("kept")); err != nil {
-		t.Fatal(err)
-	}
-	p, _, err = lookup.page(context.Background(), 0, 0)
-	if err != nil || p.Kept || p.Text != "why\n" {
-		t.Fatalf("page of a stopped box with a kept log = %+v, %v", p, err)
 	}
 }
 
@@ -483,14 +471,7 @@ func TestQualifiedJobRetainsResultsByFullID(t *testing.T) {
 		for _, paged := range []bool{true, false} {
 			res, data := lookupTool(t, a, tc.id, paged)
 			tail, _ := data["tail"].(string)
-			code := data["exitCode"]
-			if paged { // a page comes from the log's end kept with the result (#258)
-				tail, _ = data["log"].(string)
-				if p, ok := code.(*int); ok {
-					code = float64(*p)
-				}
-			}
-			if res["isError"] != false || data["job"] != tc.id || code != tc.code || !strings.HasSuffix(tail, tc.tail) || (paged && tail != tc.tail) {
+			if res["isError"] != false || data["job"] != tc.id || data["exitCode"] != tc.code || !strings.HasSuffix(tail, tc.tail) || (paged && tail != tc.tail) {
 				t.Fatalf("retained %s (paged %t) = %v", tc.id, paged, res)
 			}
 		}
@@ -560,7 +541,7 @@ func TestBareJobLooksUpQueueWithoutLocalMarker(t *testing.T) {
 		t.Fatalf("queued MCP result = %v", res)
 	}
 	// Another host's job with this bare ID was cancelled locally.
-	rec := jobRecord{Job: job, Queued: true, Host: &jobLocator{Remote: west.Remote, Project: west.Project}}
+	rec := jobRecord{Job: job, Queued: true, Host: &fleetHost{Remote: west.Remote, Project: west.Project}}
 	if err := writeJSON(a.statePath(job, ".json"), rec); err != nil {
 		t.Fatal(err)
 	}
@@ -579,7 +560,7 @@ func TestBareQueueFollowIgnoresForeignCancellationAfter404(t *testing.T) {
 			a.dashboardURL, a.Err = east.DashboardURL, out
 			a.WatchPoll = time.Millisecond
 			const job = testBareJobID
-			rec := jobRecord{Job: job, Queued: true, Host: &jobLocator{Remote: east.Remote, Project: east.Project}}
+			rec := jobRecord{Job: job, Queued: true, Host: &fleetHost{Remote: east.Remote, Project: east.Project}}
 			if err := writeJSON(a.statePath(job, ".json"), rec); err != nil {
 				t.Fatal(err)
 			}
@@ -632,14 +613,11 @@ func TestBareJobRejectsRetainedResultFromAnotherHost(t *testing.T) {
 	a, _, west, east := lookupTestApp(t, "agents")
 	a.dashboardURL = east.DashboardURL
 	const job = testBareJobID
-	// The first provenance builds wrote a locator object in the host field.
-	if err := writeJSON(a.statePath(job, ".result"), map[string]any{
-		"code": 4, "tail": "west tail", "host": jobLocator{Remote: west.Remote, Project: west.Project},
-	}); err != nil {
+	if err := writeJSON(a.statePath(job, ".result"), jobEnd{Code: 4, Tail: "west tail", Locator: &fleetHost{Remote: west.Remote, Project: west.Project}}); err != nil {
 		t.Fatal(err)
 	}
 	if end, ok := a.jobHostApp(west).recordedEnd(job); !ok || end.Code != 4 {
-		t.Fatalf("legacy result = %+v, found = %t", end, ok)
+		t.Fatalf("saved result = %+v, found = %t", end, ok)
 	}
 	a.R = lookupRunner(func(_ context.Context, cmd Cmd) (Result, error) {
 		if len(cmd.Args) != 8 || cmd.Args[3] != "east:repo" {

@@ -701,9 +701,8 @@ func TestCloudIdentityTagStabilityAndPropagation(t *testing.T) {
 		t.Fatalf("resolveFleetTargets = %+v, bypass=%v, err=%v", targets, bypass, err)
 	}
 
-	// locateJobHost -> watchHost round-trip preserves all cloud fields.
-	loc := locateJobHost(cOther)
-	gotWatch, err := (jobRecord{Host: loc}).watchHost(idOther)
+	// A job record keeps all cloud fields.
+	gotWatch, err := (jobRecord{Host: &cOther}).watchHost(idOther)
 	if err != nil || gotWatch != cOther {
 		t.Fatalf("watchHost round-trip = %+v, %v; want %+v", gotWatch, err, cOther)
 	}
@@ -1482,7 +1481,7 @@ func TestCloudMCPBoxRunLongJobSpawnsWatcherAndDeliversCostNotice(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	end, ok := a.readJobEnd(id, ".ended", true)
+	end, ok := a.readJobEnd(id, ".ended")
 	if !ok || end.Locator == nil || end.Locator.Kind != "modal" || end.Locator.Endpoint != srv.endpoint() || end.Cost == nil || end.Cost.Host != "cloud" {
 		t.Fatalf("saved .ended = %+v, ok=%v", end, ok)
 	}
@@ -1505,11 +1504,11 @@ func TestCloudMCPBoxRunLongJobSpawnsWatcherAndDeliversCostNotice(t *testing.T) {
 		t.Fatal(err)
 	}
 	badEnd := end
-	badEnd.Locator = &jobLocator{Kind: "modal", Endpoint: "https://other.example.com"}
+	badEnd.Locator = &fleetHost{Kind: "modal", Endpoint: "https://other.example.com"}
 	if err := writeJSON(a.statePath(jobID, ".ended"), badEnd); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := a.readJobEnd(id, ".ended", true); ok {
+	if _, ok := a.readJobEnd(id, ".ended"); ok {
 		t.Fatal("readJobEnd accepted mismatched cloud Locator endpoint")
 	}
 
@@ -1626,7 +1625,7 @@ func TestCloudCostLineAndStructuredCost(t *testing.T) {
 	}
 
 	// A sandbox notice has the box_pull guidance, and the cost only once it nears the cap.
-	rec := jobRecord{Job: "h1~j", Host: &jobLocator{Name: "cloud", Kind: "modal", Mode: "sandbox"}}
+	rec := jobRecord{Job: "h1~j", Host: &fleetHost{Name: "cloud", Kind: "modal", Mode: "sandbox"}}
 	end := jobEnd{Code: 0, Cost: &cloudCost{Host: "cloud", Kind: "modal", USD: 0.012, MonthUSD: 3.12, CapUSD: 25, WarnAt: 0.75}}
 	if msg := endMessage(rec, end); !strings.Contains(msg, "box_pull while the sandbox is kept") || strings.Contains(msg, "cap left") {
 		t.Fatalf("sandbox endMessage = %q", msg)

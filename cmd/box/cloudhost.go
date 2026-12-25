@@ -502,9 +502,6 @@ func (c *cloudHost) start(ctx context.Context, o RunOpts, sz mode.Size, prepared
 
 	follow := func() (JobResult, *turnAwayInfo, error) {
 		fmt.Fprintf(c.errOut(), "box: job %s on %s%s\n", pubID.ID, pubID.Box, onHost(c.host.Name))
-		if c.app != nil {
-			c.app.notify(jobNotice{Event: "starting_job", Box: pubID.Box, Job: pubID.ID, Host: c.host.Name})
-		}
 		c.reportJobStart(ctx, pubID, prepared.info, size, sz.GPU, prepared.snap.source)
 		r, err := c.follow(ctx, pubID, o.Wait, prepared.snap.source)
 		return r, nil, err
@@ -702,7 +699,7 @@ func (c *cloudHost) follow(ctx context.Context, pubID jobID, wait time.Duration,
 					Completion: completion,
 					Source:     source,
 					Cost:       r.Cost,
-					Locator:    &jobLocator{Name: c.host.Name, Kind: c.host.Kind, Endpoint: c.host.Endpoint, Mode: c.host.Mode},
+					Locator:    &fleetHost{Name: c.host.Name, Kind: c.host.Kind, Endpoint: c.host.Endpoint, Mode: c.host.Mode},
 				})
 				c.reportJobEnd(ctx, pubID, j)
 				c.reportUsage(ctx)
