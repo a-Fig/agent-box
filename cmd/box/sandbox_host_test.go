@@ -189,7 +189,8 @@ func newSandboxTest(t *testing.T) *sandboxTest {
 	}
 	h.root = filepath.ToSlash(t.TempDir())
 	s.h = h
-	s.c = &cloudHost{host: fleetHost{Name: "rented", Kind: "daytona", Mode: cloudModeSandbox, Endpoint: "https://sandboxes.invalid"}, do: h.do}
+	s.c = &cloudHost{host: fleetHost{Name: "rented", Kind: "daytona", Mode: cloudModeSandbox, Endpoint: "https://sandboxes.invalid"}, do: h.do,
+		app: &App{Warn: func(m string) { t.Log(m) }}}
 
 	repo := t.TempDir()
 	if err := os.WriteFile(filepath.Join(repo, "README.md"), []byte("hello\n"), 0o644); err != nil {

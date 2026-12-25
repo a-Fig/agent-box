@@ -177,7 +177,7 @@ func TestExtractKeptOverlap(t *testing.T) {
 	tw.Close()
 	gz.Close()
 	staging := t.TempDir()
-	top, matched, err := extractKept(&buf, "out", staging)
+	top, matched, err := (&App{}).extractKept(&buf, "out", staging)
 	if err != nil || !matched || strings.Join(top, ",") != "out" {
 		t.Fatalf("extract: %v %v %v", top, matched, err)
 	}

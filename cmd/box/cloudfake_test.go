@@ -15,6 +15,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -1387,6 +1388,67 @@ func TestCloudCancelAndPull(t *testing.T) {
 	srv.mu.Unlock()
 	if _, err := a.Pull(context.Background(), r.Job, "coverage", t.TempDir()); err == nil || !strings.Contains(err.Error(), "Sandbox is no longer kept") {
 		t.Fatalf("gone Pull err = %v", err)
+	}
+}
+
+// A runner names what it packs by its base name, and a Modal one deployed before #801 by its whole
+// path. Both land at local/<base name>, and a name that leaves it writes nothing.
+func TestCloudPullOfANestedPath(t *testing.T) {
+	for _, tc := range []struct {
+		remote string
+		names  []string
+		want   string // the file under local, or "" for an error
+	}{
+		{"out/a.txt", []string{"a.txt"}, "a.txt"},
+		{"out/a.txt", []string{"out/a.txt"}, "a.txt"},
+		{"out/deep", []string{"deep/", "deep/a.txt"}, "deep/a.txt"},
+		{"out/deep", []string{"out/deep/", "out/deep/a.txt"}, "deep/a.txt"},
+		{"out/out", []string{"out/", "out/out"}, "out/out"},
+		{"out/out", []string{"out/out/", "out/out/out"}, "out/out"},
+		{"out/a.txt", []string{"b.txt"}, ""},
+		{"out/a.txt", []string{"../a.txt"}, ""},
+		{"out/a.txt", []string{"/out/a.txt/../../../a.txt"}, ""},
+	} {
+		var buf bytes.Buffer
+		tw := tar.NewWriter(&buf)
+		for _, name := range tc.names {
+			h := &tar.Header{Name: name, Typeflag: tar.TypeReg, Mode: 0o644, Size: 3}
+			if strings.HasSuffix(name, "/") {
+				h.Typeflag, h.Size = tar.TypeDir, 0
+			}
+			if err := tw.WriteHeader(h); err != nil {
+				t.Fatal(err)
+			}
+			if h.Size > 0 {
+				tw.Write([]byte("hi\n"))
+			}
+		}
+		tw.Close()
+		c := &cloudHost{
+			host: fleetHost{Name: "cloud", Kind: "modal", Endpoint: "https://runner.invalid", Mode: cloudModeSandbox},
+			app:  &App{Warn: func(m string) { t.Log(m) }},
+			do: func(*http.Request) (*http.Response, error) {
+				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(&buf)}, nil
+			},
+		}
+		parent := t.TempDir()
+		local := filepath.Join(parent, "local")
+		dest, err := c.pullToDir(t.Context(), "repo.20261127-150405-a1b2", tc.remote, local)
+		if tc.want == "" {
+			left, _ := os.ReadDir(local)
+			around, _ := os.ReadDir(parent)
+			if err == nil || len(left) != 0 || len(around) != 1 {
+				t.Errorf("%s from %q = %q, %v; left %v", tc.remote, tc.names, dest, err, left)
+			}
+			continue
+		}
+		if err != nil || dest != filepath.Join(local, path.Base(tc.remote)) {
+			t.Errorf("%s from %q = %q, %v", tc.remote, tc.names, dest, err)
+			continue
+		}
+		if raw, err := os.ReadFile(filepath.Join(local, filepath.FromSlash(tc.want))); string(raw) != "hi\n" {
+			t.Errorf("%s from %q: %s = %q, %v", tc.remote, tc.names, tc.want, raw, err)
+		}
 	}
 }
 

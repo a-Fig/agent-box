@@ -777,7 +777,7 @@ func (a *App) pullArchive(ctx context.Context, key, kind, rel, name, local, dest
 		return "", err
 	}
 	defer os.RemoveAll(staging)
-	kept, matched, err := extractKept(io.LimitReader(resp.Body, max(jobrun.KeptFilesMax, jobrun.SavedFilesMax)+1), rel, staging)
+	kept, matched, err := a.extractKept(io.LimitReader(resp.Body, max(jobrun.KeptFilesMax, jobrun.SavedFilesMax)+1), rel, staging)
 	if err != nil {
 		return "", fmt.Errorf("%w; reading boxd's copy of the job's kept files: %v", boxErr, err)
 	}
@@ -802,20 +802,31 @@ func (a *App) pullArchive(ctx context.Context, key, kind, rel, name, local, dest
 	return got, nil
 }
 
-// extractKept writes the entries of the gzipped tar r that are rel, or inside it, into staging,
-// under rel's base name. An archive of what a job wrote has absolute names, the checkout's first,
-// which a relative rel starts from. It returns the archive's top-level names and whether any entry matched.
-// Entries other than files and folders are skipped, as a pull drops them.
-func extractKept(r io.Reader, rel, staging string) (top []string, matched bool, err error) {
+// extractKept is extractTar for a gzipped archive boxd holds.
+func (a *App) extractKept(r io.Reader, rel, staging string) (top []string, matched bool, err error) {
 	gz, err := gzip.NewReader(r)
 	if err != nil {
 		return nil, false, err
 	}
-	tr := tar.NewReader(gz)
+	return a.extractTar(gz, rel, staging, false)
+}
+
+// extractTar writes the entries of the tar r that are rel, or inside it, into staging, under rel's
+// base name. An archive of what a job wrote has absolute names, the checkout's first, which a
+// relative rel starts from. An archive of rel alone, a cloud runner's answer to a pull, starts with
+// rel, by its base name or, from a Modal runner deployed before #801, by its whole path. It returns
+// the archive's top-level names and whether any entry matched. Entries other than files and folders
+// are dropped with a warning, so staging holds no link to write through.
+func (a *App) extractTar(r io.Reader, rel, staging string, alone bool) (top []string, matched bool, err error) {
+	tr := tar.NewReader(r)
 	parent := path.Dir(rel)
+	var dropped []string
 	for first := true; ; first = false {
 		h, err := tr.Next()
 		if err == io.EOF {
+			if len(dropped) > 0 {
+				a.warn("box: warning: dropped links and special files: " + strings.Join(dropped, " "))
+			}
 			return top, matched, nil
 		}
 		if err != nil {
@@ -825,6 +836,9 @@ func extractKept(r io.Reader, rel, staging string) (top []string, matched bool, 
 		if first && path.IsAbs(name) && !path.IsAbs(rel) {
 			rel = path.Join(name, rel)
 			parent = path.Dir(rel)
+		}
+		if first && alone && name == path.Base(rel) {
+			rel, parent = name, "."
 		}
 		if first, _, _ := strings.Cut(name, "/"); !slices.Contains(top, first) {
 			top = append(top, first)
@@ -836,10 +850,12 @@ func extractKept(r io.Reader, rel, staging string) (top []string, matched bool, 
 		if parent != "." {
 			out = strings.TrimPrefix(name, strings.TrimSuffix(parent, "/")+"/")
 		}
-		target := filepath.Join(staging, filepath.FromSlash(out))
-		if !filepath.IsLocal(filepath.FromSlash(out)) {
-			return top, matched, fmt.Errorf("bad entry %q", h.Name)
+		for part := range strings.SplitSeq(out, "/") {
+			if !localPullName(part) {
+				return top, matched, fmt.Errorf("can't use %q as a local file name", h.Name)
+			}
 		}
+		target := filepath.Join(staging, filepath.FromSlash(out))
 		switch h.Typeflag {
 		case tar.TypeDir:
 			err = os.MkdirAll(target, 0o755)
@@ -856,6 +872,7 @@ func extractKept(r io.Reader, rel, staging string) (top []string, matched bool, 
 			_, err = io.Copy(f, tr)
 			err = errors.Join(err, f.Close())
 		default:
+			dropped = append(dropped, out)
 			continue
 		}
 		if err != nil {
