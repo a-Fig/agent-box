@@ -72,7 +72,7 @@ func (e *moveEnv) watch(t *testing.T, r JobResult) string {
 	t.Helper()
 	e.a.Thread = "thread-1"
 	e.a.Spawn = func(string, string) error { return nil }
-	if !e.a.startWatchOnHost(e.info(r), r.Job, *r.fleetHost, false, r.throwaway, true) {
+	if !e.a.startWatch(e.info(r), r.Job, r.fleetHost, false, r.throwaway, true) {
 		t.Fatal("no watcher")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
@@ -160,7 +160,7 @@ func TestQueuedRunThatStartedIsNotMoved(t *testing.T) {
 	e := newMoveEnv(t)
 	r := e.queue(t, "")
 	e.beta.keys, e.alpha.notQueued = nil, true
-	rec := jobRecord{Job: r.Job, Host: locateJobHost(*r.fleetHost)}
+	rec := jobRecord{Job: r.Job, Host: r.fleetHost}
 	id, _ := parseJobID(r.Job)
 	moved, end, tried := e.a.jobHostApp(*r.fleetHost).moveQueued(context.Background(), rec, id)
 	if moved != "" || end != nil || !tried || len(e.beta.startJobs) != 0 || !e.a.exists(r.Job, ".plan") {
@@ -316,7 +316,7 @@ func TestQueuedRunDoesNotMoveBehindARunningJob(t *testing.T) {
 			e.gamma.keys = nil
 		}
 		id, _ := parseJobID(r.Job)
-		moved, end, _ := e.a.jobHostApp(*r.fleetHost).moveQueued(context.Background(), jobRecord{Job: r.Job, Host: locateJobHost(*r.fleetHost)}, id)
+		moved, end, _ := e.a.jobHostApp(*r.fleetHost).moveQueued(context.Background(), jobRecord{Job: r.Job, Host: r.fleetHost}, id)
 		if !room && (moved != "" || end != nil || len(e.alpha.cancelled) != 0) {
 			t.Errorf("no room anywhere: moveQueued = %q, %+v, cancelled %v", moved, end, e.alpha.cancelled)
 		}

@@ -22,7 +22,7 @@ func TestMain(m *testing.M) {
 			os.Exit(3)
 		}
 		err := runMCPCall(context.Background(), os.Stdin, os.Stdout, func(ctx context.Context, req mcpCall, notify func(jobNotice)) map[string]any {
-			notify(jobNotice{Event: "launching", Box: "b1"})
+			notify(jobNotice{Event: noticeHolding, Job: "j1"})
 			if strings.Contains(string(req.Params), "block") {
 				<-ctx.Done()
 				return textResult("cause: "+context.Cause(ctx).Error(), false)
@@ -68,7 +68,7 @@ func TestCallExeRunsTheBinaryOnDisk(t *testing.T) {
 	if err != nil || text(res) != "child tools/call for claude-code" {
 		t.Fatalf("res=%v err=%v", res, err)
 	}
-	if len(notes) != 1 || notes[0].Event != "launching" || notes[0].Box != "b1" {
+	if len(notes) != 1 || notes[0].Event != noticeHolding || notes[0].Job != "j1" {
 		t.Fatalf("notices %+v", notes)
 	}
 }

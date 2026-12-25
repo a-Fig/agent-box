@@ -56,7 +56,7 @@ type App struct {
 	Out     io.Writer
 	Err     io.Writer
 	Warn    func(string)    // optional destination for warnings instead of Err
-	Notify  func(jobNotice) // optional destination for job and launch notices
+	Notify  func(jobNotice) // optional destination for a held call's notices
 	Now     func() time.Time
 	Rand    func() string // short random suffix for names and job IDs
 	// PausePoll is how often attach checks whether the box was frozen; zero
@@ -168,7 +168,6 @@ func (a *App) warn(message string) {
 
 type jobNotice struct {
 	Event string `json:"event"`
-	Box   string `json:"box"`
 	Job   string `json:"job,omitempty"`
 	Host  string `json:"host,omitempty"`
 	// Message is what noticeHolding shows as progress.
@@ -1639,7 +1638,6 @@ func (a *App) runOnHost(ctx context.Context, o RunOpts, sz mode.Size, targetHost
 		as = " as ubuntu"
 	}
 	fmt.Fprintf(a.Err, "box: job %s on %s%s%s\n", pubID.ID, box, onHost(hostName), as)
-	a.notify(jobNotice{Event: "starting_job", Box: box, Job: pubID.ID, Host: hostName})
 	started = true
 	_, err = a.incusOK(setupCtx, "exec", a.target(box), "--", "bash", "-lc", startScript(job, id, rp.Name, payload(o), history, o.User, o.Keep))
 	if err == nil && a.Project != mode.Project {
@@ -1764,7 +1762,6 @@ func (a *App) launchThrowaway(ctx context.Context, base string, insts []instance
 		if find(insts, name) != nil {
 			continue
 		}
-		a.notify(jobNotice{Event: "launching_box", Box: name, Host: a.jobHostName})
 		job := name + "." + ref
 		config := a.launchSetup(job)
 		if repoKey != "" {
@@ -2461,13 +2458,7 @@ func (a *App) attach(ctx context.Context, id jobID, wait time.Duration, source *
 			r.Used = a.jobUsed(ctx, id.Bare) // boxd adds the job's use up as it takes the report
 		}
 		end := jobEnd{Host: a.jobHostName, Code: code, Took: max(0, int64(ended.Sub(jobStart(id.Bare))/time.Second)), Tail: keepTail(kept.lastLines(1 << 20)), Digest: r.Digest, Timing: r.Timing, Used: r.Used, Completion: completion, Source: r.Source,
-			Locator: &jobLocator{Remote: a.Remote, Project: a.Project}}
-		// The follow printed the log from its start, so printed.n is its length
-		// and kept its end: kept beside the result for box_job to page once the
-		// box is reclaimed (#258).
-		if a.StateDir != "" && printed.n > 0 && os.MkdirAll(a.StateDir, 0o755) == nil && writeFile(a.statePath(job, ".log"), kept.bytes()) == nil {
-			end.LogBytes = printed.n
-		}
+			Locator: &fleetHost{Remote: a.Remote, Project: a.Project}}
 		a.recordEnd(job, end)
 		return r, nil
 	}
