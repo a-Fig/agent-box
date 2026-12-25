@@ -50,9 +50,6 @@ const LoginHeader = "Tailscale-User-Login"
 // machine one reading.
 const stateFor = 5 * time.Second
 
-// refusedLogEvery is how often the log is told of a request ViaServe couldn't judge.
-const refusedLogEvery = time.Minute
-
 // readTimeout bounds one reading of the machine.
 const readTimeout = 10 * time.Second
 
@@ -125,9 +122,6 @@ type Server struct {
 	dropped   string    // why the start that was to follow the last shutdown didn't; cleared by the next start
 	droppedAt time.Time // when; the state says why for droppedFor
 	budget    Budget    // what the machine had for boxes when the start under way began
-
-	refusedMu sync.Mutex
-	refusedAt time.Time // when a request ViaServe couldn't judge was last logged
 }
 
 func (s *Server) logf(format string, args ...any) {
@@ -218,18 +212,7 @@ func (s *Server) viaServe(peer netip.AddrPort, r *http.Request) bool {
 	}
 	ok, err := s.ViaServe(peer, local)
 	if err != nil {
-		// A program on the machine can bring this about as often as it likes, and the
-		// log has no end, so it is told once a minute at most.
-		s.refusedMu.Lock()
-		now := s.now()
-		tell := s.refusedAt.IsZero() || now.Sub(s.refusedAt) >= refusedLogEvery
-		if tell {
-			s.refusedAt = now
-		}
-		s.refusedMu.Unlock()
-		if tell {
-			s.logf("boxwake: refused a request: can't tell whether tailscale serve made it: %v", err)
-		}
+		s.logf("boxwake: refused a request: can't tell whether tailscale serve made it: %v", err)
 	}
 	return ok && err == nil
 }
@@ -434,7 +417,7 @@ func (s *Server) runStart() {
 	s.mu.Lock()
 	budget := s.budget
 	s.mu.Unlock()
-	if cpus, memory := budget.Caps(); err == nil && cpus > 0 {
+	if cpus, memory := budget.CPUs, budget.Memory; err == nil && cpus > 0 {
 		// Its own time: a runtime that turned ready late has used up the start's.
 		lctx, lcancel := context.WithTimeout(context.Background(), readTimeout)
 		lerr := s.Read.Limit(lctx, cpus, memory)

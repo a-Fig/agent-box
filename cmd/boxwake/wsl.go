@@ -50,26 +50,6 @@ func allActive(out []byte, n int) bool {
 	return true
 }
 
-// vmCaps holds the caps the waker asks for inside what the distro itself has: `nproc` and
-// /proc/meminfo's MemTotal line, as vmRead prints them. WSL's VM may have less memory than
-// Windows has free (its default ceiling is half the machine's), and boxes can't have more
-// than 3/4 of it or its CPUs, the caps provision/setup-host.sh gives a server. Output
-// that can't be read leaves the caps as asked.
-func vmCaps(out []byte, cpus int, memory int64) (int, int64) {
-	f := strings.Fields(string(bytes.ReplaceAll(out, []byte{0}, nil)))
-	// "16", "MemTotal:", "8040228", "kB"
-	if len(f) < 4 || f[1] != "MemTotal:" {
-		return cpus, memory
-	}
-	if n, err := strconv.Atoi(f[0]); err == nil && n > 0 {
-		cpus = min(cpus, n)
-	}
-	if kb, err := strconv.ParseInt(f[2], 10, 64); err == nil && kb > 0 {
-		memory = min(memory, kb<<10*3/4>>30<<30)
-	}
-	return cpus, memory
-}
-
 // wslMemory is the most memory WSL's VM may have on a machine with total bytes of RAM, given
 // the text of %USERPROFILE%\.wslconfig (empty when there is none): its [wsl2] memory= key, and
 // otherwise WSL's default, half the machine. A value it can't read is taken as the default.
@@ -96,6 +76,3 @@ func wslMemory(cfg string, total int64) int64 {
 	}
 	return total / 2
 }
-
-// vmRead is the shell line whose output vmCaps reads.
-const vmRead = "nproc; grep MemTotal: /proc/meminfo"

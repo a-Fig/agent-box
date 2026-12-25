@@ -33,9 +33,6 @@ type vitestReport struct {
 	} `json:"testResults"`
 }
 
-// Vitest digests vitest's JSON report, whole or cut down by vitestReduce.
-func Vitest(report string) string { return vitestDigest(report, MaxBytes) }
-
 func vitestDigest(report string, max int) string {
 	var r vitestReport
 	if json.Unmarshal([]byte(strings.TrimSpace(report)), &r) != nil || r.NumTotalTests == nil {

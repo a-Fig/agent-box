@@ -41,8 +41,6 @@ type Incus interface {
 	Pause(ctx context.Context, name string) error
 	Resume(ctx context.Context, name string) error
 	Stop(ctx context.Context, name string) error
-	// Delete removes the instance and its disk (forced, so a frozen or running one goes too).
-
 	SetInstanceConfig(ctx context.Context, name, key, value string) error
 	// ProjectConfig reads one key of the project's config ("" when unset).
 	ProjectConfig(ctx context.Context, key string) (string, error)

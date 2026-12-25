@@ -9,6 +9,10 @@ import (
 	"testing"
 )
 
+// Go and Vitest digest one report at a whole digest's size.
+func Go(report string) string     { return goDigest(report, MaxBytes) }
+func Vitest(report string) string { return vitestDigest(report, MaxBytes) }
+
 func read(t *testing.T, name string) string {
 	t.Helper()
 	b, err := os.ReadFile(filepath.Join("testdata", name))

@@ -50,8 +50,7 @@ The machine is its owner's, and in use. Three things keep a run inside what is f
   says `room for a medium box`.
 - **The boxes' caps follow what was free.** When a start succeeds, the waker sets the Incus
   project's `limits.memory` and `limits.cpu` from that same reading: free memory less the 3 GiB,
-  in whole GiB, and the idle CPUs less 2.
-  They are held inside what the distro has: 3/4 of the VM's memory, its CPUs. Runs that
+  in whole GiB and never more than the 3/4 of the VM above, and the idle CPUs less 2. Runs that
   arrive while the runtime is up are placed by Incus's own room, like on any host, so together
   they fill what was free at the start and no more. The caps `setup-host.sh` wrote are only the
   ceiling a first start replaces.
@@ -238,7 +237,7 @@ connection's owner can't be told.
 - A request costs one read of the TCP table, one service query and usually one list of the
   machine's processes, a few milliseconds together. The TCP table read is IPv4's, which is why
   `listen` must be IPv4.
-- A request whose connection can't be traced to its owner is logged, once a minute at most.
+- A request whose connection can't be traced to its owner is logged.
 
 Its config is `boxwake.json`, beside the tray's `boxtray.json` (`%APPDATA%\agent-box` on Windows):
 

@@ -38,6 +38,19 @@ func (f *fakeReader) idleCounts() (idles, drains, stops int) {
 	return f.idles, f.drains, f.stops
 }
 
+// waitStopping calls ask (Client.State or Client.Start) until it answers that a shutdown is
+// under way.
+func waitStopping(t *testing.T, ctx context.Context, ask func(context.Context) (State, error)) {
+	t.Helper()
+	for range 400 {
+		if st, err := ask(ctx); err == nil && st.Runtime == Stopping {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatal("the shutdown never showed as stopping")
+}
+
 func (f *fakeReader) hold(what string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -154,15 +167,7 @@ func TestStartDuringAnIdleShutdownFollowsIt(t *testing.T) {
 		srv.idleTick(ctx, IdleAfter)
 		close(done)
 	}()
-	for i := 0; ; i++ {
-		if st, err := c.State(ctx); err == nil && st.Runtime == Stopping {
-			break
-		}
-		if i == 400 {
-			t.Fatal("the shutdown never showed as stopping")
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
+	waitStopping(t, ctx, c.State)
 	woke := make(chan error, 1)
 	go func() {
 		st, err := c.Wake(ctx, time.Millisecond, func(ctx context.Context, d time.Duration) error { time.Sleep(d); return ctx.Err() })
@@ -294,15 +299,7 @@ func TestStartDuringAShutdownThatIsCalledOffFindsItReady(t *testing.T) {
 	now = now.Add(IdleAfter)
 	done := make(chan struct{})
 	go func() { srv.idleTick(ctx, IdleAfter); close(done) }()
-	for i := 0; ; i++ {
-		if st, err := c.Start(ctx); err == nil && st.Runtime == Stopping {
-			break
-		}
-		if i == 400 {
-			t.Fatal("the shutdown never showed as stopping")
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
+	waitStopping(t, ctx, c.Start)
 	close(gate)
 	<-done
 	if st := settled(t, c); st.Runtime != Ready {
@@ -344,15 +341,7 @@ func TestStartDuringAShutdownThatFailsButWentDownStillRuns(t *testing.T) {
 	now = now.Add(IdleAfter)
 	done := make(chan struct{})
 	go func() { srv.idleTick(ctx, IdleAfter); close(done) }()
-	for i := 0; ; i++ {
-		if st, err := c.Start(ctx); err == nil && st.Runtime == Stopping {
-			break
-		}
-		if i == 400 {
-			t.Fatal("the shutdown never showed as stopping")
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
+	waitStopping(t, ctx, c.Start)
 	close(gate) // Stop fails, and the runtime is down anyway
 	<-done
 	if st := settled(t, c); st.Runtime != Ready {

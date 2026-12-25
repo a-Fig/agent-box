@@ -57,11 +57,6 @@ const (
 	// and left it holding ReclaimLeft or less: frozen and in swap, it costs
 	// Windows next to no RAM, so its job may wait for Tyler much longer.
 	FrozenSwappedStop = 4 * time.Hour
-	// ProjectRecheck is how often the mode label is read back (and
-	// rewritten if it differs) even though nothing changed here. Two enforcers
-	// can overlap for a tick when Tyler logs in or out (the headless one
-	// and the tray); whichever ran last may have left its own values.
-	ProjectRecheck = time.Minute
 	// GPUStoppedTTL is how long a GPU box the tray stopped is kept (by
 	// shortening its user.expires), so `box job` can still say what happened
 	// and `box pull` can fetch partial output. Its job is gone either way.
@@ -116,8 +111,6 @@ type Manager struct {
 
 	tickMu      sync.Mutex // serialises Tick (it calls Incus)
 	applied     Mode       // mode the fields below belong to
-	projectDone bool       // mode label set for applied
-	projectAt   time.Time  // when the label was last written or read back
 	frozenSince map[string]frozenAt
 	rc          reclaims
 	swapSet     map[string]int64  // box -> init PID whose memory.swap.max was confirmed last tick
@@ -173,8 +166,8 @@ func (m *Manager) Tick(ctx context.Context, now time.Time) Status {
 
 // tick is Tick's work, with tickMu held and ctx cancelled by BeginRelease.
 func (m *Manager) tick(ctx context.Context, now time.Time) Status {
-	// One read of the project's config serves the handshake, the label
-	// recheck and the caps (see Incus.ProjectConfigs).
+	// One read of the project's config serves the handshake, the mode label
+	// and the caps (see Incus.ProjectConfigs).
 	proj, perr := m.Incus.ProjectConfigs(ctx)
 	var hsErrs []error
 	if m.Handshake {
@@ -188,26 +181,18 @@ func (m *Manager) tick(ctx context.Context, now time.Time) Status {
 	st := Status{Chosen: m.Chosen()}
 	eff := st.Chosen
 	if eff != m.applied {
-		m.applied, m.projectDone = eff, false
+		m.applied = eff
 		m.frozenSince = map[string]frozenAt{}
 		m.rc.forgetAll()
 	}
 	m.rc.init()
 
 	errs := hsErrs
-	if m.projectDone && now.Sub(m.projectAt) >= ProjectRecheck {
-		// Check the label once a minute, from the tick's project read;
-		// write only if it differs.
-		m.projectAt = now
-		if perr == nil && proj[ProjectModeKey] != string(eff) {
-			m.projectDone = false
-		}
-	}
-	if !m.projectDone {
-		if err := m.applyProject(ctx, eff); err != nil {
+	// Two enforcers can overlap for a tick when Tyler logs in or out (the
+	// headless one and the tray), and the other may have left its own label.
+	if perr == nil && proj[ProjectModeKey] != string(eff) {
+		if err := m.Incus.SetProjectConfig(ctx, ProjectModeKey, string(eff)); err != nil {
 			errs = append(errs, err)
-		} else {
-			m.projectDone, m.projectAt = true, now
 		}
 	}
 	ins, err := m.Incus.List(ctx)
@@ -236,11 +221,6 @@ func (m *Manager) tick(ctx context.Context, now time.Time) Status {
 	st.Err = errors.Join(errs...)
 	m.last = st
 	return st
-}
-
-// applyProject records the mode for box. It leaves project limits to applyCaps.
-func (m *Manager) applyProject(ctx context.Context, eff Mode) error {
-	return m.Incus.SetProjectConfig(ctx, ProjectModeKey, string(eff))
 }
 
 // applyCaps sets the project's limits.memory and limits.cpu to the mode's
