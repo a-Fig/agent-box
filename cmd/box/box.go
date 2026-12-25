@@ -1241,13 +1241,14 @@ func (a *App) Ls(ctx context.Context) error {
 
 // RunOpts says what box run does.
 type RunOpts struct {
-	overflow bool     // --box went straight to a default host that hosts.json calls overflow (#439)
-	Dir      string   // local git worktree
-	Cmd      []string // one shell string, or argv to quote
-	Box      string   // box to use; "" is the repo's own box
-	Host     string   // a pinned host (--host, box_run's host): the run goes only there; empty lets fleet pick
-	New      bool     // use a throwaway box, kept KeepEnded after the job, else deleted
-	Fresh    bool     // launch a new throwaway even when a pooled box is idle
+	overflow bool      // --box went straight to a default host that hosts.json calls overflow (#439)
+	moving   *fleetRun // the run of a queued job being moved to another host, snapshot included (queue_move.go)
+	Dir      string    // local git worktree
+	Cmd      []string  // one shell string, or argv to quote
+	Box      string    // box to use; "" is the repo's own box
+	Host     string    // the hosts the run may go to (--host, box_run's host), separated by commas; empty is any
+	New      bool      // use a throwaway box, kept KeepEnded after the job, else deleted
+	Fresh    bool      // launch a new throwaway even when a pooled box is idle
 	// Size of a box launched for this run: "" is medium for a new box and
 	// any size for an existing one.
 	Size string

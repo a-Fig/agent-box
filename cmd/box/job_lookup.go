@@ -52,7 +52,13 @@ func (a *App) lookupJob(raw string) (jobLookup, error) {
 			return jobLookup{}, err
 		}
 	}
-	return jobLookup{app: scoped, id: id, host: host.Name, cloud: ch}, nil
+	l := jobLookup{app: scoped, id: id, host: host.Name, cloud: ch}
+	if next := a.movedTo(id.ID); next != "" {
+		if l, err = a.lookupJob(next); err == nil { // it never moves again, so this ends here
+			a.warn("box: job " + id.ID + " moved to " + l.host + " as job " + next)
+		}
+	}
+	return l, err
 }
 
 func (a *App) jobHostApp(host fleetHost) *App {

@@ -94,7 +94,7 @@ Measured runs through `box run`:
 | Tool | What it does |
 |---|---|
 | `box_status` | Reports each host's mode, room per size, GPU, queue, and this repo's box. With `note`, appends a dated observation to a host's notes log. |
-| `box_run` | Syncs the worktree to a box and runs a command with a required owner-visible reason. Short runs return inline; long runs background in Claude Code, push back to T3 threads, or follow via `box_job`. Busy hosts queue runs automatically. |
+| `box_run` | Syncs the worktree to a box and runs a command with a required owner-visible reason. Short runs return inline; long runs background in Claude Code, push back to T3 threads, or follow via `box_job`. A run that finds no room waits in a queue, and moves if another host gets room first. |
 | `box_job` | Follows a job to completion, reads a slice of its log (`offset`/`limit`), or lists fleet jobs. |
 | `box_cancel` | Stops a running job (exit 130) or removes a queued job. |
 | `box_pull` | Copies a file or directory (such as coverage or build artifacts) from a job or box back to the laptop. |

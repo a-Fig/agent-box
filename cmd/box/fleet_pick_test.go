@@ -86,6 +86,20 @@ func TestResolveFleetTargetsBypassAndPinning(t *testing.T) {
 		}
 	})
 
+	t.Run("a pin can name several hosts", func(t *testing.T) {
+		three := append(slices.Clone(configured), fleetHost{Name: "gamma", Remote: "r3", Project: mode.Project})
+		targets, bypass, err := resolveFleetTargets(def, three, "gamma, alpha,gamma", "")
+		if err != nil || bypass || !slices.Equal(targets, []fleetHost{three[2], three[0]}) {
+			t.Fatalf("resolveFleetTargets = %v, %v, %v", targets, bypass, err)
+		}
+		if _, _, err := resolveFleetTargets(def, three, "alpha,delta", ""); err == nil || !strings.Contains(err.Error(), `host "delta" is not configured (available: alpha, beta, gamma)`) {
+			t.Fatalf("err = %v, want unknown host", err)
+		}
+		if _, _, err := resolveFleetTargets(def, three, "alpha,beta", "named-box"); err == nil || !strings.Contains(err.Error(), "--box needs a single --host") {
+			t.Fatalf("err = %v, want one host for --box", err)
+		}
+	})
+
 	t.Run("explicit --box without --host stays on default host and bypasses fleet", func(t *testing.T) {
 		targets, bypass, err := resolveFleetTargets(def, configured, "", "named-box")
 		if err != nil || !bypass || !slices.Equal(targets, []fleetHost{def}) {

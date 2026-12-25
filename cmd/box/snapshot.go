@@ -169,17 +169,24 @@ func snapshot(ctx context.Context, r Runner, top, id string) (_ worktreeSnapshot
 		source.Dirty = &dirty
 	}
 
-	// git bundle needs a ref; keep it only as long as the bundle takes.
-	ref := "refs/agent-box/" + id
-	if _, err := git(ctx, r, top, nil, "update-ref", ref, commit); err != nil {
-		return worktreeSnapshot{}, err
-	}
-	defer git(context.WithoutCancel(ctx), r, top, nil, "update-ref", "-d", ref)
-	bundle := filepath.Join(tmp, id+".bundle")
-	if _, err := git(ctx, r, top, nil, "bundle", "create", "-q", bundle, ref); err != nil {
+	bundle, err := bundleCommit(ctx, r, top, tmp, id, commit)
+	if err != nil {
 		return worktreeSnapshot{}, err
 	}
 	return worktreeSnapshot{bundle: bundle, top: top, id: id, commit: commit, base: base, source: source, took: time.Since(began)}, nil
+}
+
+// bundleCommit writes a bundle of commit to dir, reachable in it as refs/agent-box/<id>.
+func bundleCommit(ctx context.Context, r Runner, top, dir, id, commit string) (string, error) {
+	// git bundle needs a ref; keep it only as long as the bundle takes.
+	ref := "refs/agent-box/" + id
+	if _, err := git(ctx, r, top, nil, "update-ref", ref, commit); err != nil {
+		return "", err
+	}
+	defer git(context.WithoutCancel(ctx), r, top, nil, "update-ref", "-d", ref)
+	bundle := filepath.Join(dir, id+".bundle")
+	_, err := git(ctx, r, top, nil, "bundle", "create", "-q", bundle, ref)
+	return bundle, err
 }
 
 // copyIndex gives the snapshot an index of its own at index, which env names, with the entries of

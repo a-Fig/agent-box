@@ -71,7 +71,10 @@ Several limits stack, so one mistake doesn't become a bill:
 - **`maxConcurrent`** (default 4): most runs at once; more get `409 busy` and go elsewhere.
 - **`maxTimeoutSec`** (default 3600): the longest run allowed, and the limit of a run
   that sets none. `box` sends a run with a longer `--timeout` to another host or its queue; one
-  pinned here with `--host` is refused.
+  pinned to this host alone with `--host` is refused.
+- **No queue of its own** (#775): a run waiting in another host's queue moves here once this one
+  has room ([queue.md](queue.md#moving-to-another-host)), but one pinned here alone is refused
+  while `maxConcurrent` runs are going.
 - **`priority: -2`**: `box setup modal` adds the runner below owned hosts (priority 0) and an
   overflow host's default (-1), so cloud runs happen only when no owned host can start them. An
   entry an older `box setup modal` wrote at `-1` ties with an overflow host, which wins the tie.

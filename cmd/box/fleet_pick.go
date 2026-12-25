@@ -86,6 +86,8 @@ type pickRequest struct {
 	Queue bool
 	// Wake allows starting on an asleep overflow host, by waking it and waiting.
 	Wake bool
+	// Moving is a queued job's move: a busy repo box, where it would only wait again, is no start.
+	Moving bool
 	// Timeout is the run's own limit (--timeout), 0 for none. A cloud host with a lower one can't
 	// take it, and an owned host's queue can.
 	Timeout time.Duration
@@ -150,85 +152,89 @@ type fleetPick struct {
 // explicit --host pin selects that alias with the same tuple-resolved
 // DashboardURL. Conflicting tuples are rejected before launch, including when
 // pinned.
+//
+// A pin can name several hosts, separated by commas: the run goes to any of
+// them, and to no other.
 func resolveFleetTargets(defaultHost fleetHost, configured []fleetHost, pinnedHost, explicitBox string) (targets []fleetHost, bypassFleet bool, err error) {
-	if pinnedHost != "" && strings.TrimSpace(pinnedHost) == "" {
+	pins := pinnedHosts(pinnedHost)
+	if pinnedHost != "" && len(pins) == 0 {
 		return nil, false, fmt.Errorf("host name cannot be empty")
 	}
-	pin := strings.TrimSpace(pinnedHost)
+	if explicitBox != "" && len(pins) > 1 {
+		return nil, false, fmt.Errorf("--box needs a single --host, not %s", strings.Join(pins, ", "))
+	}
 	if len(configured) == 0 {
-		if pin == "" {
-			return []fleetHost{defaultHost}, true, nil
-		}
 		name := defaultHost.Name
 		if name == "" {
 			name = defaultHost.Remote
 		}
-		if pin == name {
-			return []fleetHost{defaultHost}, true, nil
+		for _, pin := range pins {
+			if pin != name {
+				return nil, false, fmt.Errorf("host %q is not configured (available: %s)", pin, name)
+			}
 		}
-		return nil, false, fmt.Errorf("host %q is not configured (available: %s)", pin, name)
+		return []fleetHost{defaultHost}, true, nil
 	}
-	if pin == "" {
-		if explicitBox != "" {
-			return []fleetHost{defaultHost}, true, nil
-		}
-		seen := make(map[string]bool, len(configured))
-		out := make([]fleetHost, 0, len(configured))
-		for _, host := range configured {
-			resolved, err := resolveConfiguredTuple(host, configured)
-			if err != nil {
-				return nil, false, err
-			}
-			tag, err := jobHostTag(host)
-			if err != nil {
-				return nil, false, err
-			}
-			if seen[tag] {
-				continue
-			}
-			seen[tag] = true
-			out = append(out, fleetHost{
-				Name:         host.Name,
-				Remote:       host.Remote,
-				Project:      host.Project,
-				DashboardURL: resolved.DashboardURL,
-				Priority:     resolved.Priority,
-				Kind:         host.Kind,
-				Endpoint:     host.Endpoint,
-				TokenFile:    resolved.TokenFile,
-				Mode:         resolved.Mode,
-				Role:         host.Role,
-				Wake:         host.Wake,
-				ControllerID: host.ControllerID, // the manager's tier list is keyed by it
-			})
-		}
-		return out, false, nil
+	if len(pins) == 0 && explicitBox != "" {
+		return []fleetHost{defaultHost}, true, nil
 	}
-	names := make([]string, len(configured))
-	for i, host := range configured {
-		names[i] = host.Name
-		if host.Name == pin {
-			resolved, err := resolveConfiguredTuple(host, configured)
-			if err != nil {
-				return nil, false, err
+	picked := configured
+	if len(pins) > 0 {
+		picked = nil
+		for _, pin := range pins {
+			i := slices.IndexFunc(configured, func(h fleetHost) bool { return h.Name == pin })
+			if i < 0 {
+				names := make([]string, len(configured))
+				for i, host := range configured {
+					names[i] = host.Name
+				}
+				return nil, false, fmt.Errorf("host %q is not configured (available: %s)", pin, strings.Join(names, ", "))
 			}
-			return []fleetHost{{
-				Name:         host.Name,
-				Remote:       host.Remote,
-				Project:      host.Project,
-				DashboardURL: resolved.DashboardURL,
-				Priority:     resolved.Priority,
-				Kind:         host.Kind,
-				Endpoint:     host.Endpoint,
-				TokenFile:    resolved.TokenFile,
-				Mode:         resolved.Mode,
-				Role:         host.Role,
-				Wake:         host.Wake,
-				ControllerID: host.ControllerID, // the manager's On/Off is keyed by it
-			}}, false, nil
+			picked = append(picked, configured[i])
 		}
 	}
-	return nil, false, fmt.Errorf("host %q is not configured (available: %s)", pin, strings.Join(names, ", "))
+	seen := make(map[string]bool, len(picked))
+	out := make([]fleetHost, 0, len(picked))
+	for _, host := range picked {
+		resolved, err := resolveConfiguredTuple(host, configured)
+		if err != nil {
+			return nil, false, err
+		}
+		tag, err := jobHostTag(host)
+		if err != nil {
+			return nil, false, err
+		}
+		if seen[tag] {
+			continue
+		}
+		seen[tag] = true
+		out = append(out, fleetHost{
+			Name:         host.Name,
+			Remote:       host.Remote,
+			Project:      host.Project,
+			DashboardURL: resolved.DashboardURL,
+			Priority:     resolved.Priority,
+			Kind:         host.Kind,
+			Endpoint:     host.Endpoint,
+			TokenFile:    resolved.TokenFile,
+			Mode:         resolved.Mode,
+			Role:         host.Role,
+			Wake:         host.Wake,
+			ControllerID: host.ControllerID, // the manager's tier list and On/Off are keyed by it
+		})
+	}
+	return out, false, nil
+}
+
+// pinnedHosts is the hosts a --host names: "pc" or "pc,modal". None means any.
+func pinnedHosts(list string) []string {
+	var names []string
+	for _, name := range strings.Split(list, ",") {
+		if name = strings.TrimSpace(name); name != "" {
+			names = append(names, name)
+		}
+	}
+	return names
 }
 
 func resolveConfiguredTuple(host fleetHost, configured []fleetHost) (fleetHost, error) {
@@ -507,6 +513,10 @@ func evaluateCPUCandidate(ev hostEval, req pickRequest, sz mode.Size) hostEval {
 		} else {
 			switch c.RepoBox.Status {
 			case "Running":
+				if req.Moving && len(c.RepoBox.Running) > 0 {
+					ev.markUnavailable(refusedFull, fmt.Sprintf("box %s is running another job", boxLabel(c.RepoBox, targetBox)), req, sz)
+					return ev
+				}
 				ev.canStart = true
 				ev.startAff = repoBoxAffinity(c.RepoBox)
 				if len(c.RepoBox.Running) == 0 {

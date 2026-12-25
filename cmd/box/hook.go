@@ -68,7 +68,7 @@ func (a *App) Hook(stdin io.Reader, out io.Writer) {
 	baseDir := a.t3BaseDir()
 	for _, e := range ents {
 		job, ok := strings.CutSuffix(e.Name(), ".ended")
-		if !ok || have[job+".notified"] || !have[job+".json"] || a.heldBySupersede(job) || a.leaseHeld(job, ".attached") {
+		if !ok || have[job+".notified"] || !have[job+".json"] || a.heldBySupersede(job) || a.attached(job) {
 			continue
 		}
 		rec, err := a.readWatchRecord(job)

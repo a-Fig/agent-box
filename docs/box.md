@@ -86,9 +86,10 @@ display ([docs/ui.md](ui.md#agent-identity)).
 ### Queueing, pausing, disconnects, and exit codes
 
 - **Queueing.** Runs that cannot start immediately (no room, GPU busy, or My PC) wait in the host's
-  queue, and `box run` follows them through the queue into their box. Pressing Ctrl-C leaves a job
-  queued (`box job` reattaches; `box cancel` drops it). `--no-queue` exits `75` immediately instead.
-  GPU runs never wait out My PC.
+  queue, and `box run` follows them through the queue into their box. If another host the run may
+  use gets room first, the job moves there ([queue.md](queue.md#moving-to-another-host)). Pressing
+  Ctrl-C leaves a job queued (`box job` reattaches; `box cancel` drops it). `--no-queue` exits `75`
+  immediately instead. GPU runs never wait out My PC.
 - **Exit 75 (refused vs. paused).** `box run` returns the command's exit code, or **`75`** when a
   run was refused (host paused, unreachable, or not queued; nothing started) or when the box is
   frozen mid-run (`job X is paused`).
@@ -318,8 +319,9 @@ lifecycle commands (`new`, `ls`, `rm`, `--box`) are CLI-only.
   which waits up to 10 minutes per call and returns the full digest and tail.
 - **Queueing over MCP.** With `push: true`, runs that cannot start immediately queue and return
   `state: queued`, `position`, and `why`. The watcher nudges once after 20 minutes and reports
-  completion or 24-hour expiry ([queue.md](queue.md)). `queue: false`, GPU runs in My PC, and
-  non-push runs return `state: refused` (exit 75) immediately.
+  completion or 24-hour expiry ([queue.md](queue.md)). It also moves the job to another host that
+  gets room first, and the result then names the new job ID with `(was <old ID>)`. `queue: false`,
+  GPU runs in My PC, and non-push runs return `state: refused` (exit 75) immediately.
 - **Saved logs and safety net.** `box` keeps the exit code, 32 KiB tail, and 256 KiB of log locally
   once read (#258), and `boxd` keeps the last 16 MiB of every ended job's log for 7 days (1 GiB cap,
   failed jobs kept longest) so `box_job` paging works from any laptop after the box is gone. Later
@@ -441,10 +443,13 @@ Incus remotes must already exist in `incus remote list`.
 
 - **Host selection.** `box run` and `box_run` pick the highest-priority host that can start without
   waiting on another checkout (breaking ties by repo affinity, then registry order). If none can
-  start, queueable runs queue on the highest-priority eligible host. Results name the host and return
-  a qualified job ID; an absent or empty `hosts.json` keeps single-host behavior and bare job IDs.
-- **Pinning.** `--host <name>` (`host` in `box_run`) pins a run to one host: it starts, queues, or is
-  refused there and never moves (#536). `--box` uses the default host unless `--host` is set.
+  start, queueable runs queue on the highest-priority eligible host, and move to another that gets
+  room first (#165). Results name the host and return a qualified job ID; an absent or empty
+  `hosts.json` keeps single-host behavior and bare job IDs.
+- **Pinning.** `--host <name>` (`host` in `box_run`) pins a run to one host: it starts, queues, or
+  is refused there and goes nowhere else (#536). `--host pc,modal` keeps it to those two: it picks
+  between them, and moves only between them while queued (#165). `--box` uses the default host
+  unless `--host` is set.
 - **Fleet manager tier list (`GET /v1/fleet`, #537).** When a fleet manager is configured, its tier
   list overrides `hosts.json` and `boxd` priorities for every host it names (cached locally for
   offline fallback; never fails closed, unlike the cloud pause). Update it from Connections or
