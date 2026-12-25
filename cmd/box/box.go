@@ -1027,10 +1027,19 @@ func (a *App) heldExpiry(ctx context.Context, box string, until time.Time) strin
 // With lease, a run on a repo box reserves it for jobrun.RepoLease and keeps
 // any later reservation there (#371); otherwise for jobrun.SetupTTL. It
 // returns when the reservation it wrote ends.
-func (a *App) reserveSetup(ctx context.Context, box, job string, pooled, lease bool) (time.Time, error) {
+func (a *App) reserveSetup(ctx context.Context, box, job string, pooled, lease, checkOrigin bool, originKey string) (time.Time, error) {
 	check := func() error {
 		if err := ctx.Err(); err != nil {
 			return err
+		}
+		if checkOrigin {
+			rawOrigin, err := a.incusOK(ctx, "config", "get", a.target(box), jobrun.RepoOriginKey)
+			if err != nil {
+				return err
+			}
+			if have := strings.TrimSpace(rawOrigin); have != "" && have != originKey {
+				return existingBoxOrigin{}
+			}
 		}
 		raw, err := a.incusOK(ctx, "config", "get", a.target(box), jobrun.DirectEvictKey)
 		if err != nil {
@@ -1511,6 +1520,7 @@ func (a *App) runOnHost(ctx context.Context, o RunOpts, sz mode.Size, targetHost
 	repoKey := ""
 	prior := ""
 	var until time.Time
+	origSz := sz
 	if !o.New {
 		// ensureBox reserves a stopped box's setup before it starts it, which
 		// gives a custom-project box the 24-hour expiry, so the expiry a failed
@@ -1542,12 +1552,20 @@ func (a *App) runOnHost(ctx context.Context, o RunOpts, sz mode.Size, targetHost
 			info.Size, info.GPU = sz.Name, sz.GPU
 		}
 		if !o.New {
+			// Validate ownership again while reserving setup in case the box
+			// was deleted and recreated by another repo during snapshot().
 			if a.Project != mode.Project && prior == "" {
 				raw, _ := a.incusOK(setupCtx, "config", "get", a.target(box), expiresKey)
 				prior = strings.TrimSpace(raw)
 			}
-			until, err = a.reserveSetup(setupCtx, box, box+"."+id, false, a.Project == mode.Project)
-			if err != nil {
+			until, err = a.reserveSetup(setupCtx, box, box+"."+id, false, a.Project == mode.Project, checkOrigin, originKey)
+			if errors.As(err, &otherRepo) {
+				sz = origSz
+				info.Size, info.GPU = sz.Name, sz.GPU
+				prior = ""
+				a.warn(fmt.Sprintf("box: %s belongs to another repo, so this run uses a throwaway %s box", box, mode.SizeText(sz.Label())))
+				o.New = true
+			} else if err != nil {
 				pubID, _ := runJobID(targetHost, box+"."+id, box)
 				return setupFailed(JobResult{Job: pubID.ID, Box: box, Host: a.jobHostName, Code: 1, Source: snap.source, fleetHost: targetHost}, fmt.Errorf("reserve job setup: %w", err))
 			}
@@ -1604,7 +1622,7 @@ func (a *App) runOnHost(ctx context.Context, o RunOpts, sz mode.Size, targetHost
 			raw, _ := a.incusOK(setupCtx, "config", "get", a.target(box), expiresKey)
 			prior = strings.TrimSpace(raw)
 		}
-		until, err = a.reserveSetup(setupCtx, box, job, reused, false)
+		until, err = a.reserveSetup(setupCtx, box, job, reused, false, false, "")
 		if err != nil {
 			return setupFailed(r, fmt.Errorf("reserve job setup: %w", err))
 		}
@@ -1848,7 +1866,7 @@ func (a *App) ensureBox(ctx context.Context, box, job string, inst *instance, sz
 		}
 		err = a.launch(ctx, box, idleTTL, false, sz, config...)
 	} else {
-		if _, err := a.reserveSetup(ctx, box, job, false, a.Project == mode.Project); err != nil {
+		if _, err := a.reserveSetup(ctx, box, job, false, a.Project == mode.Project, checkOrigin, originKey); err != nil {
 			return mode.Size{}, "", err
 		}
 		err = a.startIfStopped(ctx, box)
@@ -1876,7 +1894,7 @@ func (a *App) ensureBox(ctx context.Context, box, job string, inst *instance, sz
 	case now.Status == "Running":
 		return mode.SizeOf(now.Config), "", nil
 	case inst == nil: // someone else launched it but it isn't running yet
-		if _, err := a.reserveSetup(ctx, box, job, false, a.Project == mode.Project); err != nil {
+		if _, err := a.reserveSetup(ctx, box, job, false, a.Project == mode.Project, checkOrigin, originKey); err != nil {
 			return mode.Size{}, "", err
 		}
 		if err := a.startIfStopped(ctx, box); err != nil {

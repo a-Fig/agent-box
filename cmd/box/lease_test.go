@@ -16,7 +16,7 @@ func TestRepoBoxSetupIsALease(t *testing.T) {
 	f := &fakePC{t: t, insts: []instance{{Name: "my-repo", Status: "Running", Config: map[string]string{}}}}
 	a, _ := testApp(f)
 	t0 := a.Now()
-	until, err := a.reserveSetup(context.Background(), "my-repo", "my-repo.a", false, true)
+	until, err := a.reserveSetup(context.Background(), "my-repo", "my-repo.a", false, true, false, "")
 	if err != nil || !until.Equal(t0.Add(jobrun.RepoLease)) {
 		t.Fatalf("reserveSetup = %v, %v", until, err)
 	}
@@ -26,7 +26,7 @@ func TestRepoBoxSetupIsALease(t *testing.T) {
 
 	// An older client's 10 minutes stays.
 	f.inst("my-repo").Config[jobrun.SetupKey] = jobrun.SetupValue("my-repo.old", t0)
-	if until, err := a.reserveSetup(context.Background(), "my-repo", "my-repo.a", false, true); err != nil || !until.Equal(t0.Add(jobrun.SetupTTL)) {
+	if until, err := a.reserveSetup(context.Background(), "my-repo", "my-repo.a", false, true, false, ""); err != nil || !until.Equal(t0.Add(jobrun.SetupTTL)) {
 		t.Fatalf("over an older client's reservation: %v, %v", until, err)
 	}
 
@@ -40,7 +40,7 @@ func TestRepoBoxSetupIsALease(t *testing.T) {
 	}
 
 	// A throwaway keeps SetupTTL.
-	if until, err := a.reserveSetup(context.Background(), "my-repo", "my-repo.c", false, false); err != nil || !until.Equal(a.Now().Add(jobrun.SetupTTL)) {
+	if until, err := a.reserveSetup(context.Background(), "my-repo", "my-repo.c", false, false, false, ""); err != nil || !until.Equal(a.Now().Add(jobrun.SetupTTL)) {
 		t.Fatalf("a throwaway's reservation = %v, %v", until, err)
 	}
 }
