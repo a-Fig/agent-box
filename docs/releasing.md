@@ -184,7 +184,8 @@ and `AGENT_BOX_NO_UPDATE=1` turns all of this off.
     logon.
   - `boxtray.exe --update <tag>` installs a release, nightly or test prerelease by hand, logging
     to `boxtray.log`. It is also the rollback: one older than the latest stable release pins, so
-    the hourly check skips that release until a newer one (`boxtray-update.json`).
+    the hourly check skips that release until a newer one (`boxtray-update.json`). The pin is
+    written first, and nothing is installed when GitHub can't say what the latest release is.
 - **boxwake.exe** (`cmd/boxwake/update.go`, #571). The waker checks hourly with the same steps,
   keeping `boxwake.old.exe`, and looks at `boxwake.exe` once a minute. When that is another release
   than its own, it starts the new one with `-after-update`, watches it for 2 s, and exits.

@@ -190,6 +190,42 @@ func TestTrayUpdateByHandToAnOlderReleaseStays(t *testing.T) {
 	}
 }
 
+// A rollback that couldn't be pinned would be undone within the hour, so it isn't made; one that
+// fails leaves the pin as it was.
+func TestTrayUpdateByHandChangesNothingWhenItFails(t *testing.T) {
+	gh := &trayReleases{} // the lookup of the latest release fails
+	u, _, _ := newTestTrayUpdater(t, "v0.4.0", "v0.4.0", gh)
+	os.WriteFile(u.Pin, []byte(`{"skip":"v0.4.1"}`), 0o644)
+	unchanged := func(why string) {
+		t.Helper()
+		err := u.Install(t.Context(), "v0.3.0")
+		b, _ := os.ReadFile(u.Exe)
+		if err == nil || !strings.HasPrefix(string(b), "boxtray v0.4.0") || u.skip() != "v0.4.1" {
+			t.Errorf("%s: %v, boxtray.exe %q, skipping %q", why, err, b, u.skip())
+		}
+	}
+	unchanged("no pin to write")
+	gh.latest = "v0.4.2"
+	gh.body = "boxtray v0.2.0 (oops)\n"
+	unchanged("a bad download")
+}
+
+// The running tray may look as soon as the file has changed, so the pin is there before it.
+func TestTrayUpdateByHandPinsBeforeItInstalls(t *testing.T) {
+	u, _, _ := newTestTrayUpdater(t, "v0.4.0", "v0.4.0", &trayReleases{latest: "v0.4.0"})
+	pinned := "never ran"
+	u.Run = func(ctx context.Context, exe string, args ...string) (string, error) {
+		pinned = u.skip() // the download's --version probe, just before the swap
+		return readVersion(ctx, exe, args...)
+	}
+	if err := u.Install(t.Context(), "v0.3.0"); err != nil {
+		t.Fatal(err)
+	}
+	if pinned != "v0.4.0" {
+		t.Fatalf("skipping %q at the swap, want v0.4.0", pinned)
+	}
+}
+
 // A dev build on disk (its --version names no tag) is probed once an hour, not every tick.
 func TestTrayDevBuildOnDiskIsProbedHourly(t *testing.T) {
 	gh := &trayReleases{latest: "v0.4.0"}

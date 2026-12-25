@@ -161,18 +161,35 @@ func (u *trayUpdater) Install(ctx context.Context, tag string) error {
 	if err != nil {
 		return err
 	}
-	if err := u.install(ctx, rel); err != nil {
-		return err
-	}
-	skip := ""
+	// The pin goes first: the running tray may look as soon as the file has changed.
 	channel := update.ChannelStable
 	if u.Setting != nil {
-		channel, _, _ = u.Setting(ctx)
+		if channel, _, err = u.Setting(ctx); err != nil {
+			u.Logf("--update: can't read the host's update choice (%v): pinning as on stable", err)
+		}
 	}
-	if latest, err := update.ChannelRelease(ctx, u.GitHub, channel); err == nil && update.After(latest.Tag, rel.Tag) {
+	latest, err := update.ChannelRelease(ctx, u.GitHub, channel)
+	if err != nil && !errors.Is(err, update.ErrNoStable) {
+		return fmt.Errorf("can't tell whether the hourly check would undo it, so nothing was installed: %w", err)
+	}
+	was, skip := u.skip(), ""
+	if update.After(latest.Tag, rel.Tag) {
 		skip = latest.Tag
+	}
+	if err := u.pin(skip); err != nil {
+		return err
+	}
+	if err := u.install(ctx, rel); err != nil {
+		u.pin(was)
+		return err
+	}
+	if skip != "" {
 		u.Logf("--update: the hourly check won't install %s; a newer release or --update %s will", skip, skip)
 	}
+	return nil
+}
+
+func (u *trayUpdater) pin(skip string) error {
 	b, _ := json.Marshal(map[string]string{"skip": skip})
 	return os.WriteFile(u.Pin, b, 0o644)
 }
