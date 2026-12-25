@@ -9,63 +9,64 @@ import (
 	"github.com/a-Fig/agent-box/internal/jobrun"
 )
 
-// #371: a run on a repo box reserves its setup for a short lease that keeps
-// any later reservation, and a renewal protects it again after another run
-// took the key.
-func TestRepoBoxSetupIsALease(t *testing.T) {
+// #371: a run ends its reservation on a repo box once its job has started, so the box can stop soon
+// after it. The key holds one run, so one it took over from a run that may still be uploading is
+// put back, and a newer run's is left alone.
+func TestRepoBoxSetupReservationEndsWithTheSetup(t *testing.T) {
+	ctx := context.Background()
 	f := &fakePC{t: t, insts: []instance{{Name: "my-repo", Status: "Running", Config: map[string]string{}}}}
 	a, _ := testApp(f)
 	t0 := a.Now()
-	until, err := a.reserveSetup(context.Background(), "my-repo", "my-repo.a", false, true, false, "")
-	if err != nil || !until.Equal(t0.Add(jobrun.RepoLease)) {
-		t.Fatalf("reserveSetup = %v, %v", until, err)
+	reserve := func(job string, others *time.Time) {
+		t.Helper()
+		if err := a.reserveSetup(ctx, "my-repo", job, false, others, false, ""); err != nil {
+			t.Fatal(err)
+		}
+		if got := f.inst("my-repo").Config; got[jobrun.SetupKey] != jobrun.SetupValue(job, a.Now()) || got[expiresKey] != jobrun.ProtectedExpiry {
+			t.Fatalf("config after %s reserved = %v", job, got)
+		}
 	}
-	if got := f.inst("my-repo").Config; got[jobrun.SetupKey] != jobrun.SetupUntil("my-repo.a", until) || got[expiresKey] != jobrun.ProtectedExpiry {
-		t.Fatalf("config after the reservation = %v", got)
+	key := func(want string) {
+		t.Helper()
+		if got := f.inst("my-repo").Config[jobrun.SetupKey]; got != want {
+			t.Fatalf("setup key = %q, want %q", got, want)
+		}
 	}
 
-	// An older client's 10 minutes stays.
-	f.inst("my-repo").Config[jobrun.SetupKey] = jobrun.SetupValue("my-repo.old", t0)
-	if until, err := a.reserveSetup(context.Background(), "my-repo", "my-repo.a", false, true, false, ""); err != nil || !until.Equal(t0.Add(jobrun.SetupTTL)) {
-		t.Fatalf("over an older client's reservation: %v, %v", until, err)
-	}
-
-	// Run B took the key with a lease ending before A's renewal would.
-	f.inst("my-repo").Config[jobrun.SetupKey] = jobrun.SetupUntil("my-repo.b", t0.Add(time.Minute))
+	var aOthers, bOthers time.Time
+	reserve("my-repo.a", &aOthers)
 	a.Now = func() time.Time { return t0.Add(2 * time.Minute) }
-	until, err = a.renewSetup(context.Background(), "my-repo", "my-repo.a")
-	if want := t0.Add(2*time.Minute + jobrun.RepoLease); err != nil || !until.Equal(want) ||
-		f.inst("my-repo").Config[jobrun.SetupKey] != jobrun.SetupUntil("my-repo.a", want) {
-		t.Fatalf("renewSetup = %v, %v; config %v", until, err, f.inst("my-repo").Config)
-	}
+	reserve("my-repo.b", &bOthers)
+	reserve("my-repo.b", &bOthers) // once before starting a stopped box, and again after
+	a.endSetup(ctx, "my-repo", "my-repo.a", aOthers)
+	key(jobrun.SetupValue("my-repo.b", a.Now())) // b is still uploading
+	a.endSetup(ctx, "my-repo", "my-repo.b", bOthers)
+	key(jobrun.SetupUntil("my-repo.b", t0.Add(jobrun.SetupTTL))) // a may be, for its own 10 minutes
 
-	// A throwaway keeps SetupTTL.
-	if until, err := a.reserveSetup(context.Background(), "my-repo", "my-repo.c", false, false, false, ""); err != nil || !until.Equal(a.Now().Add(jobrun.SetupTTL)) {
-		t.Fatalf("a throwaway's reservation = %v, %v", until, err)
+	a.Now = func() time.Time { return t0.Add(jobrun.SetupTTL) }
+	var cOthers time.Time
+	reserve("my-repo.c", &cOthers)
+	a.endSetup(ctx, "my-repo", "my-repo.c", cOthers)
+	if owner, until := jobrun.SetupOwner(f.inst("my-repo").Config); owner != "my-repo.c" || until.After(a.Now()) {
+		t.Fatalf("a run on its own left %q", f.inst("my-repo").Config[jobrun.SetupKey])
 	}
 }
 
-// A run whose lease ran out during the upload never starts its job: the box
-// may have been stopped or made again, and the start would record a failed
-// checkout that looks like a failed test.
-func TestRunWhoseLeaseRanOutRunsNothing(t *testing.T) {
-	f := &fakePC{t: t, insts: []instance{{Name: "my-repo", Status: "Running"}}, log: "ok\n", exit: "0\n"}
-	a, out := testApp(f)
-	t0 := a.Now()
-	now := t0
-	a.Now = func() time.Time { return now }
-	a.LeaseEvery = time.Hour // no renewal in time
-	f.afterBundle = func(string) { now = t0.Add(jobrun.RepoLease) }
-	var notices []string
-	a.Notify = func(n jobNotice) { notices = append(notices, n.Event) }
-	started := false
-	f.onStart = func() { started = true }
-	r, err := a.Run(context.Background(), RunOpts{Dir: newRepo(t), Cmd: []string{"go", "test"}})
-	if err == nil || !strings.Contains(err.Error(), "nothing ran") || r.Code != 1 {
-		t.Fatalf("Run = %+v, %v\n%s", r, err, out)
-	}
-	if started || strings.Contains(strings.Join(notices, " "), "starting_job") || strings.Contains(out.String(), "box: job ") {
-		t.Fatalf("the job was started: notices %v\n%s", notices, out)
+// A whole run on a repo box, new or stopped, leaves no reservation behind.
+func TestRunOnARepoBoxLeavesNoReservation(t *testing.T) {
+	for _, status := range []string{"", "Running", "Stopped"} {
+		f := &fakePC{t: t, log: "ok\n", exit: "0\n"}
+		if status != "" {
+			f.insts = []instance{{Name: "my-repo", Status: status, Config: map[string]string{}}}
+		}
+		a, out := testApp(f)
+		r, err := a.Run(context.Background(), RunOpts{Dir: newRepo(t), Cmd: []string{"go", "test"}})
+		if err != nil || r.Code != 0 {
+			t.Fatalf("%q: Run = %+v, %v\n%s", status, r, err, out)
+		}
+		if owner, until := jobrun.SetupOwner(f.inst("my-repo").Config); !strings.HasPrefix(owner, "my-repo.") || until.After(a.Now()) {
+			t.Errorf("%q: the run left %q", status, f.inst("my-repo").Config[jobrun.SetupKey])
+		}
 	}
 }
 

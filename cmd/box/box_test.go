@@ -666,7 +666,7 @@ func TestRunRetriesExpiryOnETagRace(t *testing.T) {
 	if err != nil || r.Code != 0 || strings.Contains(out.String(), "warning") {
 		t.Fatalf("Run = %d, %v\n%s", r.Code, err, out)
 	}
-	if got := strings.Count(f.callList(), "config"); got != 16 {
+	if got := strings.Count(f.callList(), "config"); got != 18 {
 		t.Errorf("config calls = %d: %s", got, f.callList())
 	}
 }
