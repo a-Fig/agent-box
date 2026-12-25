@@ -116,6 +116,7 @@ func (a *App) readHosts(path, configDir string) ([]fleetHost, error) {
 	hosts := make([]fleetHost, len(config.Hosts))
 	names := make(map[string]bool, len(config.Hosts))
 	targets := make(map[string]string, len(config.Hosts)) // job host tag to the host's name
+	var same *sameHostError
 	for i, raw := range config.Hosts {
 		host := raw.fleetHost
 		for _, s := range []*string{&host.Name, &host.Remote, &host.Project, &host.Kind, &host.Endpoint, &host.TokenFile, &host.Mode, &host.ControllerID, &host.Role, &host.Wake, &host.SSH} {
@@ -202,13 +203,29 @@ func (a *App) readHosts(path, configDir string) ([]fleetHost, error) {
 		if err != nil {
 			return nil, fmt.Errorf("%s: host %d: %w", path, i+1, err)
 		}
-		if first, dup := targets[tag]; dup {
-			return nil, fmt.Errorf("%s: hosts %q and %q are the same host; keep one of them", path, first, host.Name)
+		if first, dup := targets[tag]; dup && same == nil {
+			same = &sameHostError{path: path, first: first, second: host.Name}
+		} else if !dup {
+			targets[tag] = host.Name
 		}
-		targets[tag] = host.Name
 		hosts[i] = host
 	}
+	if same != nil {
+		same.hosts = hosts
+		return nil, same
+	}
 	return hosts, nil
+}
+
+// sameHostError is two hosts.json entries for one host. It carries every host in the file, so that
+// box hosts remove can take one out.
+type sameHostError struct {
+	path, first, second string
+	hosts               []fleetHost
+}
+
+func (e *sameHostError) Error() string {
+	return fmt.Sprintf("%s: hosts %q and %q are the same host; keep one of them (box hosts remove %s)", e.path, e.first, e.second, e.second)
 }
 
 func validDashboardURL(raw string) bool {

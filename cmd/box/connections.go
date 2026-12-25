@@ -593,7 +593,9 @@ func (a *App) changeHost(ctx context.Context, name string, c hostChange) error {
 // removeHost takes a host out of hosts.json, and says what is left of it elsewhere.
 func (a *App) removeHost(name string) error {
 	hosts, err := a.configuredHosts()
-	if err != nil {
+	if same := (*sameHostError)(nil); errors.As(err, &same) {
+		hosts = same.hosts
+	} else if err != nil {
 		return err
 	}
 	if len(hosts) == 0 {
@@ -615,10 +617,12 @@ func (a *App) removeHost(name string) error {
 	}); err != nil {
 		return err
 	}
-	fmt.Fprintf(a.Out, "removed %s: box sends it no more jobs\n", name)
-	if host.Kind == "" {
-		fmt.Fprintf(a.Out, "Its boxes and boxd are untouched, and so is the Incus remote %s (incus remote remove %s removes it).\n", host.Remote, host.Remote)
-		return nil
+	tag, _ := jobHostTag(host)
+	twin := slices.IndexFunc(hosts, func(h fleetHost) bool { t, _ := jobHostTag(h); return h.Name != name && t == tag })
+	if twin >= 0 {
+		fmt.Fprintf(a.Out, "removed %s: it was the same host as %s, which stays\n", name, hosts[twin].Name)
+	} else {
+		fmt.Fprintf(a.Out, "removed %s: box sends it no more jobs\n", name)
 	}
 	// The token file goes with the host when box setup made it and no other host uses it.
 	dir, _ := agentBoxConfigDir()
@@ -627,6 +631,13 @@ func (a *App) removeHost(name string) error {
 		if err := os.Remove(host.TokenFile); err == nil {
 			fmt.Fprintln(a.Out, "deleted its token file", host.TokenFile)
 		}
+	}
+	if twin >= 0 {
+		return nil
+	}
+	if host.Kind == "" {
+		fmt.Fprintf(a.Out, "Its boxes and boxd are untouched, and so is the Incus remote %s (incus remote remove %s removes it).\n", host.Remote, host.Remote)
+		return nil
 	}
 	if k, ok := sandboxKindOf(host.Kind); ok {
 		fmt.Fprintf(a.Out, "A job still running there goes on until its time limit; box can't stop it now. %s\n", k.Left)
@@ -675,6 +686,7 @@ func (a *App) planHosts(edit func([]map[string]json.RawMessage) ([]map[string]js
 	if err != nil {
 		return nil, err
 	}
+	count := len(hosts)
 	if hosts, err = edit(hosts); err != nil {
 		return nil, err
 	}
@@ -682,15 +694,9 @@ func (a *App) planHosts(edit func([]map[string]json.RawMessage) ([]map[string]js
 	if err != nil {
 		return nil, err
 	}
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return nil, err
-	}
-	// Checked as a copy: a change that breaks hosts.json is refused before it lands.
-	if err := writeFileAtomic(p+".new", after, 0o644); err != nil {
-		return nil, err
-	}
-	defer os.Remove(p + ".new")
-	if _, err := a.readHosts(p+".new", dir); err != nil {
+	// Taking out one of several duplicates helps, even when another is left.
+	var same *sameHostError
+	if err := a.checkHosts(p, after); err != nil && !(errors.As(err, &same) && len(hosts) < count) {
 		return nil, err
 	}
 	return func() error {
@@ -700,6 +706,21 @@ func (a *App) planHosts(edit func([]map[string]json.RawMessage) ([]map[string]js
 		fmt.Fprintf(a.Out, "%s:\n%s", p, lineDiff(before, after))
 		return nil
 	}, nil
+}
+
+// checkHosts reads data as the hosts.json at p from a copy beside it, so that a change that breaks
+// hosts.json is refused before it lands.
+func (a *App) checkHosts(p string, data []byte) error {
+	dir := filepath.Dir(p)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	if err := writeFileAtomic(p+".new", data, 0o644); err != nil {
+		return err
+	}
+	defer os.Remove(p + ".new")
+	_, err := a.readHosts(p+".new", dir)
+	return err
 }
 
 // readHostsFile reads hosts.json as raw fields, so a rewrite keeps the ones box doesn't know.

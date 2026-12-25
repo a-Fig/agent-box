@@ -287,6 +287,30 @@ func (a *App) setupModal(ctx context.Context, o modalSetup) error {
 			costKeep = "as long as it does now"
 		}
 	}
+	// A workspace has one runner, so a second host for it would be the first under another name.
+	// modal deploy names the workspace only once it has run: a new name needs --endpoint to say it
+	// is another one.
+	hosts, err := a.configuredHosts()
+	if err != nil {
+		return err
+	}
+	taken := func(endpoint string) error {
+		for _, h := range hosts {
+			if h.Kind != hostKindModal || h.Name == o.Name {
+				continue
+			}
+			if endpoint == "" && !rerun {
+				return fmt.Errorf("%s is your Modal host already: --name %s updates it. For a runner in another Modal workspace, add --endpoint https://<workspace>--agent-box-runner-web-app.modal.run", h.Name, h.Name)
+			}
+			if strings.TrimRight(h.Endpoint, "/") == strings.TrimRight(endpoint, "/") {
+				return fmt.Errorf("%s is the runner at %s already: --name %s updates it", h.Name, endpoint, h.Name)
+			}
+		}
+		return nil
+	}
+	if err := taken(o.Endpoint); err != nil {
+		return err
+	}
 	configJSON, _ := plainJSON(config, "")
 	fmt.Fprintf(out, modalCostText, costCap, costKeep)
 	fmt.Fprintln(out)
@@ -352,6 +376,9 @@ func (a *App) setupModal(ctx context.Context, o modalSetup) error {
 		}
 	}
 	fmt.Fprintln(out, "runner:", endpoint)
+	if err := taken(endpoint); err != nil {
+		return err
+	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
@@ -381,13 +408,13 @@ func (a *App) setupModal(ctx context.Context, o modalSetup) error {
 	if err != nil {
 		return err
 	}
+	if err := a.checkHosts(hostsPath, after); err != nil {
+		return err
+	}
 	if err := writeFileAtomic(hostsPath, after, 0o644); err != nil {
 		return err
 	}
 	fmt.Fprintf(out, "%s:\n%s", hostsPath, lineDiff(before, after))
-	if _, err := a.configuredHosts(); err != nil {
-		return fmt.Errorf("hosts.json no longer parses: %w", err)
-	}
 	if line := a.firstNotes(ctx, o.Name, cloudNotes("Modal cloud runner"), cloudSpecs); line != "" {
 		fmt.Fprintln(out, line)
 	}
@@ -623,7 +650,7 @@ func parseModalToken(raw []byte) (map[string]string, error) {
 	bad := errors.New(`want the token ID and secret on two lines, or {"headers":{"Modal-Key":"...","Modal-Secret":"..."}}`)
 	if !strings.HasPrefix(text, "{") {
 		f := strings.Fields(text)
-		if len(f) != 2 {
+		if len(f) != 2 || strings.Contains(text, ":") { // a colon: header lines, not an ID and secret
 			return nil, bad
 		}
 		return map[string]string{"Modal-Key": f[0], "Modal-Secret": f[1]}, nil

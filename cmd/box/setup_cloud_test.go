@@ -360,6 +360,8 @@ func TestParseModalToken(t *testing.T) {
 		{"bare lines", "k\r\ns\r\n", ""},
 		{"empty", "  \n", "empty"},
 		{"one bare line", "k\n", "two lines"},
+		{"header lines", "Modal-Key:k\nModal-Secret:s\n", "two lines"},
+		{"one header line", "Modal-Key: k\n", "two lines"},
 		{"no headers", `{"Modal-Key":"k","Modal-Secret":"s"}`, "two lines"},
 		{"empty value", `{"headers":{"Modal-Key":"k","Modal-Secret":""}}`, "empty"},
 	} {
