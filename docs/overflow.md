@@ -311,7 +311,8 @@ down ([the idle shutdown](#the-idle-shutdown)).
 
 Starts the runtime and answers with its state, without waiting for the start: `ready` (200) if
 the distro already runs, else `starting` (202). The caller then reads `/v1/state` until it says
-`ready` or `failed`. The waker reads the machine afresh first, so the answer can take a few
+`ready` or `failed`. During an idle shutdown the answer is `stopping` (202), which means ask again.
+The waker reads the machine afresh first, so the answer can take a few
 seconds on a busy machine.
 
 - `?size=mini|small|medium|large` is the box the run wants; without it, medium. When that box

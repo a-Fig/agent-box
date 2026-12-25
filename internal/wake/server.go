@@ -300,7 +300,8 @@ func (s *Server) readLocked(ctx context.Context) (State, error) {
 	return st, nil
 }
 
-// start begins starting the runtime and says where it stands: ready already, or starting.
+// start begins starting the runtime and says where it stands: ready already, starting, or
+// stopping, when an idle shutdown is under way and the caller has to ask again.
 // It doesn't wait: a caller reads /v1/state until that says ready or failed. A start that
 // is under way is every caller's, so two callers cause one start. Only a runtime that is
 // off is started, so the one a failed start shuts down is one that start brought up, never

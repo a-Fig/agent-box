@@ -166,7 +166,11 @@ func wakeDuringShutdown(t *testing.T, c Client) <-chan error {
 		}
 		woke <- err
 	}()
-	<-waiting
+	select {
+	case <-waiting:
+	case err := <-woke:
+		t.Fatalf("Wake returned during the shutdown: %v", err)
+	}
 	return woke
 }
 
