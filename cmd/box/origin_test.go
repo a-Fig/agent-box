@@ -17,31 +17,13 @@ func newRepoWithOrigin(t *testing.T, folder, origin string) string {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	r := execRunner{}
-	ctx := context.Background()
-	for _, args := range [][]string{
-		{"init", "-q"},
-		{"config", "user.email", "test@example.com"},
-		{"config", "user.name", "Test"},
-	} {
-		if _, err := git(ctx, r, dir, nil, args...); err != nil {
-			t.Fatal(err)
-		}
-	}
+	gitT(t, dir, "init", "-q")
 	if origin != "" {
-		if _, err := git(ctx, r, dir, nil, "remote", "add", "origin", origin); err != nil {
-			t.Fatal(err)
-		}
+		gitT(t, dir, "remote", "add", "origin", origin)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("hello\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := git(ctx, r, dir, nil, "add", "a.txt"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := git(ctx, r, dir, nil, "commit", "-q", "-m", "init"); err != nil {
-		t.Fatal(err)
-	}
+	write(t, filepath.Join(dir, "a.txt"), "hello\n")
+	gitT(t, dir, "add", "a.txt")
+	gitT(t, dir, "commit", "-q", "-m", "init")
 	return dir
 }
 
@@ -50,10 +32,9 @@ func TestRepoOriginKey(t *testing.T) {
 		t.Fatalf("empty origin = %q, want empty", got)
 	}
 	a1 := repoOriginKey("", "https://github.com/alice/utils.git")
-	a2 := repoOriginKey("", "https://GITHUB.COM/alice/utils.git/")
-	a3 := repoOriginKey("", "https://x-access-token:secret@github.com/alice/utils.git?token=abc#frag")
-	if a1 == "" || a1 != a2 || a1 != a3 {
-		t.Fatalf("normalized HTTPS keys differ: %q %q %q", a1, a2, a3)
+	a2 := repoOriginKey("", "https://x-access-token:secret@github.com/alice/utils.git?token=abc#frag")
+	if a1 == "" || a1 != a2 {
+		t.Fatalf("HTTPS keys with and without a token differ: %q %q", a1, a2)
 	}
 	// Self-hosted HTTP(S) paths preserve .git so /srv/utils and /srv/utils.git stay distinct.
 	if repoOriginKey("", "https://git.example.com/srv/utils") == repoOriginKey("", "https://git.example.com/srv/utils.git") {
@@ -63,10 +44,9 @@ func TestRepoOriginKey(t *testing.T) {
 		t.Fatalf("alice and bob hashed identically: %q", a1)
 	}
 	s1 := repoOriginKey("", "git@github.com:alice/utils.git")
-	s2 := repoOriginKey("", "git@GITHUB.COM:alice/utils.git/")
-	s3 := repoOriginKey("", "git@github.com:bob/utils.git")
-	if s1 != s2 || s1 == s3 {
-		t.Fatalf("scp keys: %q %q %q", s1, s2, s3)
+	s2 := repoOriginKey("", "git@github.com:bob/utils.git")
+	if s1 == s2 {
+		t.Fatalf("scp keys of alice and bob: %q", s1)
 	}
 	// Self-hosted SSH paths preserve .git so /srv/utils and /srv/utils.git stay distinct.
 	if repoOriginKey("", "git@host:/srv/utils") == repoOriginKey("", "git@host:/srv/utils.git") {
@@ -82,8 +62,8 @@ func TestRepoOriginKey(t *testing.T) {
 	if repoOriginKey("", "ssh://alice@host/utils.git") == repoOriginKey("", "ssh://bob@host/utils.git") {
 		t.Fatal("distinct ssh:// accounts hashed identically")
 	}
-	if repoOriginKey("", "ssh://alice:pass1@host/utils.git") != repoOriginKey("", "ssh://alice@HOST/utils.git/") {
-		t.Fatal("same ssh:// account with password/case variation hashed differently")
+	if repoOriginKey("", "ssh://alice:pass1@host/utils.git") != repoOriginKey("", "ssh://alice@host/utils.git") {
+		t.Fatal("same ssh:// account with and without a password hashed differently")
 	}
 	// Local paths resolve relative to repoTop and preserve .git suffix.
 	if repoOriginKey("/tmp/a/wt", "../utils.git") == repoOriginKey("/tmp/b/wt", "../utils.git") {
@@ -119,7 +99,7 @@ func TestOpenRepoBoxNameDropsQueryToken(t *testing.T) {
 
 func TestRunRecordsAndEnforcesRepoOrigin(t *testing.T) {
 	aliceDir := newRepoWithOrigin(t, "wt-alice", "https://github.com/alice/utils.git")
-	aliceSameDir := newRepoWithOrigin(t, "wt-alice-2", "https://token:secret@GITHUB.COM/alice/utils.git/")
+	aliceSameDir := newRepoWithOrigin(t, "wt-alice-2", "https://token:secret@github.com/alice/utils.git")
 	bobDir := newRepoWithOrigin(t, "wt-bob", "https://github.com/bob/utils.git")
 	localDir := newRepoWithOrigin(t, "utils", "")
 
@@ -254,70 +234,6 @@ func TestRunOriginRaceFallsBackToThrowaway(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "box: utils belongs to another repo, so this run uses a throwaway medium box") {
 		t.Fatalf("output = %s", out)
-	}
-}
-
-type originReplaceRunner struct {
-	*fakePC
-	replaced  bool
-	box       string
-	winnerKey string
-}
-
-func (r *originReplaceRunner) Run(ctx context.Context, c Cmd) (Result, error) {
-	// Right before reserveSetup reads user.box.origin (after reach + snapshot),
-	// replace the running repo box with another origin's instance.
-	if c.Name == "incus" && len(c.Args) >= 6 && c.Args[2] == "config" && c.Args[3] == "get" &&
-		strings.HasSuffix(c.Args[4], ":"+r.box) && c.Args[5] == jobrun.RepoOriginKey && !r.replaced {
-		r.replaced = true
-		r.mu.Lock()
-		for i := range r.insts {
-			if r.insts[i].Name == r.box {
-				r.insts[i].Config = map[string]string{
-					"user.box.size":      "medium",
-					jobrun.RepoOriginKey: r.winnerKey,
-				}
-			}
-		}
-		r.mu.Unlock()
-	}
-	return r.fakePC.Run(ctx, c)
-}
-
-func TestRunDirectReplacementDuringSnapshotFallsBackToThrowaway(t *testing.T) {
-	bobDir := newRepoWithOrigin(t, "wt-bob", "https://github.com/bob/utils.git")
-	aliceKey := repoOriginKey("", "https://github.com/alice/utils.git")
-	bobKey := repoOriginKey("", "https://github.com/bob/utils.git")
-
-	f := &fakePC{
-		t:    t,
-		exit: "0",
-		insts: []instance{{
-			Name:   "utils",
-			Status: "Running",
-			Config: map[string]string{"user.box.size": "medium", jobrun.RepoOriginKey: bobKey},
-		}},
-	}
-	rr := &originReplaceRunner{fakePC: f, box: "utils", winnerKey: aliceKey}
-	a, out := testApp(f)
-	a.R = rr
-
-	r, err := a.Run(context.Background(), RunOpts{Dir: bobDir, Cmd: []string{"true"}})
-	if err != nil || r.Code != 0 || r.Box == "utils" || !strings.HasPrefix(r.Box, "utils-") {
-		t.Fatalf("replaced run = %+v, %v\n%s", r, err, out)
-	}
-	if !strings.Contains(out.String(), "box: utils belongs to another repo, so this run uses a throwaway medium box") {
-		t.Fatalf("output = %s", out)
-	}
-	// Verify Alice's replacement box was never given Bob's setup lease or bundle.
-	aliceBox := f.inst("utils")
-	if aliceBox.Config[jobrun.SetupKey] != "" {
-		t.Fatalf("wrote setup lease onto Alice's replacement box: %+v", aliceBox.Config)
-	}
-	for target := range f.files {
-		if strings.HasPrefix(target, "pc:utils/") {
-			t.Fatalf("pushed file %q into Alice's replacement box", target)
-		}
 	}
 }
 

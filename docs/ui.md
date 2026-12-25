@@ -310,9 +310,9 @@ The same set everywhere, since everywhere is the same page.
 - the command, and its `kind` (see Use cases below);
 - the repo (remote URL without credentials), branch and commit;
 - the laptop's hostname and the worktree path;
-- the client: `box mcp` takes the MCP `initialize` `clientInfo` name and version, for example
+- the client: `box mcp` takes the MCP `initialize` `clientInfo` name, for example
   `claude-code` or `codex`; the CLI says `cli`;
-- the session, as `session` and `sessionSource`. Murmur has no variable for its session name (its
+- the session, as `session`. Murmur has no variable for its session name (its
   daemon gives names out; read 2026-11-24), so none is recorded. In order: `T3CODE_THREAD_ID`
   (`t3`), the T3 thread, which Claude Code and the commands Codex runs see; a tool call's
   `_meta.threadId` (`t3`), since Codex starts MCP servers with a bare environment; then
@@ -322,7 +322,7 @@ The same set everywhere, since everywhere is the same page.
 - the size and the GPU flag.
 
 It is self-reported by the agent's own cert, so it is for display, never for decisions. `--env`
-values are never recorded, only their names.
+names and values are never recorded.
 
 ### Use cases
 

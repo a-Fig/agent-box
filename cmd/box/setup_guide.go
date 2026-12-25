@@ -799,7 +799,7 @@ func (g *guide) prove(ctx context.Context, host string) (proved bool, err error)
 	start := time.Now()
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
-	r, err := a.Run(ctx, RunOpts{Dir: dir, Host: host, Cmd: []string{"cat hello.txt"}, New: true, TTL: idleTTL, Size: "small",
+	r, err := a.Run(ctx, RunOpts{Dir: dir, Host: host, Cmd: []string{"cat hello.txt"}, New: true, Size: "small",
 		Reason: "box setup's check that this machine can send jobs here.", Wake: true})
 	where := r.Host
 	if where == "" {
