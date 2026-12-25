@@ -54,11 +54,13 @@ const forget = () => probing.clear();
 
 // Each time the page gets its whole state (it opens, or the PC comes back): ask the cloud hosts boxd
 // has no report of, and all of them the first time. box reports each answer to boxd, whose event
-// then updates the page.
+// then updates the page. The controller's page gets its state every few seconds, and box's reports
+// don't reach it, so it asks once.
 let gen = null;
 async function askCloud() {
   if (!inApp() || gen === S.gen) return;
   const first = gen === null;
+  if (S.cloud && !first) return;
   gen = S.gen;
   try {
     await configured();

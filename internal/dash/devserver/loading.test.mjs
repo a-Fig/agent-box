@@ -153,3 +153,22 @@ test("a host removed while another is still asked goes, and the old answers don'
   await line(page, "modal").getByText("$3.16 of $25.00").waitFor();
   assert.equal(await page.locator('[data-key="conn-remove-daytona"]').count(), 0);
 });
+
+test("the order can't be moved until a host it doesn't name has said its priority", async (t) => {
+  const { page, say } = await open(t, "#connections");
+  const named = { hosts: { modal: -1, daytona: -1 } };
+  await say("fleet", { ...answers.fleet, order: named });
+  await line(page, "controller").getByText("2,412 of 100,000").waitFor();
+  assert.equal(await page.locator('[data-key^="tier-down-"]').count(), 0);
+  // Its boxd puts it below the cloud, which hosts.json didn't say.
+  await say("pc", { ...answers.pc, values: { priority: "-2" } });
+  await page.locator('[data-key="tier-up-pc"]').waitFor();
+  assert.ok(await page.locator('[data-key="tier-up-pc"]').isEnabled());
+});
+
+test("a hosts.json that can't be read is said once", async (t) => {
+  const { page, asked } = await open(t, "#connections", [], { kinds, connections: [], config: "C:\\Users\\you\\agent-box", error: "hosts.json: unexpected end" });
+  await page.getByRole("button", { name: "Check again" }).waitFor();
+  assert.equal(await page.locator(".row-error").count(), 1);
+  assert.deepEqual(asked, []);
+});

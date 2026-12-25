@@ -152,7 +152,8 @@ took about 9 s to answer, and about 1 s after that (measured 2026-12-25). `hosts
 files and asks nobody, so every row is there at once. Then `probe` asks one host each and `fleet` the
 controller, all at the same time, and each row fills in as its answer comes. Checked again, a row
 keeps what it last said until then. The order shows from the laptop's copy, and can be moved once
-the controller has answered. `list` is the whole answer in one, for a page or a `box` from before
+the controller has answered, and every host it doesn't name. `list` is the whole answer in
+one, for a page or a `box` from before
 these: the page comes from the PC and the ops from the laptop, so their versions can differ.
 `internal/dash/devserver/loading.test.mjs` checks it.
 

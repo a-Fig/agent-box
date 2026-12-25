@@ -57,7 +57,8 @@ async function load() {
       showConfigured(got);
       bump();
       const hosts = list.connections.filter((c) => c.id);
-      await Promise.all([...hosts.map((c) => probe(c.name).then((now) => mine() && answered(c, now))), loadFleet(mine)]);
+      // hosts.json that can't be read stops fleet too, and list.error says so already.
+      if (!got.error) await Promise.all([...hosts.map((c) => probe(c.name).then((now) => mine() && answered(c, now))), loadFleet(mine)]);
     } else await loadList(mine);
   }
   await agentsRead;
@@ -355,6 +356,8 @@ function connectedSections() {
   // A host the order doesn't name keeps its own priority, so it shows where that puts it.
   const items = hosts.map((c) => ({ id: c.id, priority: order.hosts[c.id] ?? Number(c.values?.priority || 0) }));
   for (const [id, priority] of Object.entries(order.hosts)) if (!known.has(id)) items.push({ id, priority });
+  // A PC's own priority can be its boxd's, which only its answer has, and a move saves every place.
+  const unplaced = hosts.some((c) => c.checking && !(c.id in order.hosts));
   const render = (id, handle, arrows) => {
     const here = hosts.filter((c) => c.id === id); // two names in hosts.json can be one host
     return here.length ? here.map((c, i) => connectionRow(c, i ? null : handle, i ? null : arrows)) : strangerRow(id, handle, arrows, id in order.hosts ? () => saveOrder(without(order.hosts, id)) : null);
@@ -366,7 +369,7 @@ function connectedSections() {
     loose: Object.keys(hostsOff()).filter((id) => !known.has(id) && !(id in order.hosts)),
     cloud: new Set([...hosts.filter((c) => c.kind !== "pc").map((c) => c.id), ...strangersPaid(order.hosts, known)]),
     render,
-    save: order.why || order.cached || busy ? null : saveOrder,
+    save: order.why || order.cached || unplaced || busy ? null : saveOrder,
     why: order.why,
     after: [orderErr ? h("p", { class: "row-error tier-about", role: "alert" }, orderErr) : null, others.length ? group(others.map((c) => connectionRow(c))) : null],
   });
