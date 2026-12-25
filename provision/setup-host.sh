@@ -782,10 +782,22 @@ if [ "$BUILD_BASE" -eq 1 ]; then
     ' </dev/null
     incus config unset "$builder" cloud-init.user-data --project "$PROJECT"
     incus stop "$builder" --project "$PROJECT"
-    # --reuse deletes the old image and moves the alias only once the new one is published.
-    incus publish "$builder" --project "$PROJECT" --alias agent-base --reuse \
-      description="agent-box base: git, build-essential, Go, Node LTS, uv, JDK 17, Android SDK (lazy), gh, Chromium libraries, Docker" \
+    # Without --alias --reuse, which deletes the old image and its alias before it makes the new alias:
+    # a box launched in between finds no image, and an interruption there leaves none. Repointing the
+    # alias is one step.
+    pub_out=$(LC_ALL=C incus publish "$builder" --project "$PROJECT" \
+      description="agent-box base: git, build-essential, Go, Node LTS, uv, JDK 17, Android SDK (lazy), gh, Chromium libraries, Docker") \
       || die "failed to publish image from '$builder'"
+    new_fp=$(printf '%s\n' "$pub_out" | awk '{ for (i=1; i<=NF; i++) if (length($i) == 64 && $i ~ /^[0-9a-f]+$/) fp=$i } END { print fp }')
+    [[ "$new_fp" =~ ^[0-9a-f]{64}$ ]] || die "could not parse published image fingerprint from: $pub_out"
+    if [ "$BASE_EXISTS" -eq 1 ]; then
+      incus query -X PATCH -d "{\"target\":\"$new_fp\"}" \
+        '/1.0/images/aliases/agent-base?project=default' >/dev/null \
+        || die "could not confirm 'agent-base' alias switch to $new_fp"
+    else
+      incus image alias create agent-base "$new_fp" --project default \
+        || die "failed to create 'agent-base' alias for $new_fp"
+    fi
     incus delete "$builder" --project "$PROJECT"
     if warm_image agent-base agent-base-warm; then
       note "published and warmed 'agent-base' (images are shared via the default project)"
