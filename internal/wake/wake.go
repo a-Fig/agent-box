@@ -25,7 +25,7 @@ const (
 	Off      = "off"      // only the waker runs
 	Starting = "starting" // a start is under way
 	Ready    = "ready"    // the runtime is up: the host is asked as any host is
-	Stopping = "stopping" // an idle shutdown is under way; a start asked for now follows it
+	Stopping = "stopping" // an idle shutdown is under way; a start is asked for again until it is done
 	Failed   = "failed"   // the last start or stop failed; Reason says why
 )
 
@@ -99,7 +99,8 @@ func (c Client) State(ctx context.Context) (State, error) {
 }
 
 // Start asks the waker to start the runtime, and returns where that stands: ready already,
-// or starting. It doesn't wait for the start; Wake does.
+// or starting, or stopping, when it must be asked again. It doesn't wait for the start;
+// Wake does.
 func (c Client) Start(ctx context.Context) (State, error) {
 	return c.do(ctx, http.MethodPost, "/v1/start")
 }
@@ -151,9 +152,10 @@ func (c Client) do(ctx context.Context, method, path string) (State, error) {
 const wakeMisses = 3
 
 // Wake starts the runtime and waits until it is ready, asking every `every`; sleep waits
-// between questions. A runtime that is shutting down is waited for, and started again. It returns the ready state, or why the runtime isn't ready: the
-// waker's own reason for a failed start, or ctx's end. Two callers waking one host wait on
-// the same start.
+// between questions. While the runtime is shutting down it asks for the start again, so one
+// follows the shutdown. It returns the ready state, or why the runtime isn't ready: the
+// waker's own reason for a failed start, its refusal (BusyError), or ctx's end. Two callers
+// waking one host wait on the same start.
 func (c Client) Wake(ctx context.Context, every time.Duration, sleep func(context.Context, time.Duration) error) (State, error) {
 	st, err := c.Start(ctx)
 	if err != nil {
@@ -167,17 +169,19 @@ func (c Client) Wake(ctx context.Context, every time.Duration, sleep func(contex
 			return st, fmt.Errorf("the start failed: %s", st.Reason)
 		case Off:
 			// The waker dropped the start: it restarted, or something shut the runtime down.
-			if st.Reason != "" {
-				return st, fmt.Errorf("the runtime is off, and no start is under way: %s", st.Reason)
-			}
 			return st, errors.New("the runtime is off again, and no start is under way")
 		}
-		// Starting, or Stopping: an idle shutdown was under way when the start was asked
-		// for, and the waker starts the runtime again as soon as that is done.
 		if err := sleep(ctx, every); err != nil {
 			return st, fmt.Errorf("gave up waiting for the runtime, which is still %s: %w", st.Runtime, err)
 		}
-		next, err := c.State(ctx)
+		ask := c.State
+		if st.Runtime == Stopping {
+			ask = c.Start // the waker starts nothing during a shutdown, and keeps no start for later
+		}
+		next, err := ask(ctx)
+		if busy := (*BusyError)(nil); errors.As(err, &busy) {
+			return State{}, err
+		}
 		if err != nil {
 			if misses++; misses >= wakeMisses || ctx.Err() != nil {
 				return st, fmt.Errorf("the waker stopped answering while the runtime was %s: %w", st.Runtime, err)
