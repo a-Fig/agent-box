@@ -8,7 +8,7 @@ RATES_UPDATED = "2026-11-27"
 RATES_SOURCE = "modal.com/pricing"
 
 # Standard 1x Modal Function compute rates (USD per second).
-# Modal bills CPU in physical cores (1 physical core = 2 vCPUs).
+# Modal bills CPU by the core; one busy CPU in a container is billed as at least one (core.CPU_USE_FACTOR).
 CPU_CORE_SEC_USD = 0.0000131
 MEM_GIB_SEC_USD = 0.00000222
 

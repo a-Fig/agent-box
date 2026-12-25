@@ -320,20 +320,15 @@ class GoldenFixturesTest(unittest.TestCase):
 
 class SizingAndCostTest(unittest.TestCase):
     def test_size_table_mirrors_go_sizes(self) -> None:
-        self.assertEqual(core.SIZES["mini"].vcpus, 1)
-        self.assertEqual(core.SIZES["mini"].cpu_cores, 0.5)
+        self.assertEqual(core.SIZES["mini"].cpus, 1)
         self.assertEqual(core.SIZES["mini"].mem_gib, 1)
-        self.assertEqual(core.SIZES["small"].vcpus, 2)
-        self.assertEqual(core.SIZES["small"].cpu_cores, 1.0)
+        self.assertEqual(core.SIZES["small"].cpus, 2)
         self.assertEqual(core.SIZES["small"].mem_gib, 2)
-        self.assertEqual(core.SIZES["medium"].vcpus, 4)
-        self.assertEqual(core.SIZES["medium"].cpu_cores, 2.0)
+        self.assertEqual(core.SIZES["medium"].cpus, 4)
         self.assertEqual(core.SIZES["medium"].mem_gib, 4)
-        self.assertEqual(core.SIZES["large"].vcpus, 8)
-        self.assertEqual(core.SIZES["large"].cpu_cores, 4.0)
+        self.assertEqual(core.SIZES["large"].cpus, 8)
         self.assertEqual(core.SIZES["large"].mem_gib, 8)
-        self.assertEqual(core.SIZES["gpu"].vcpus, 6)
-        self.assertEqual(core.SIZES["gpu"].cpu_cores, 3.0)
+        self.assertEqual(core.SIZES["gpu"].cpus, 6)
         self.assertEqual(core.SIZES["gpu"].mem_gib, 8)
         self.assertTrue(core.SIZES["gpu"].gpu)
 
@@ -343,9 +338,9 @@ class SizingAndCostTest(unittest.TestCase):
         fn_sec = 100.0 + core.CONTAINER_BOOT_SEC + core.SCALEDOWN_SEC
         # Memory is counted at its limit, JOB_MEMORY_LIMIT_FACTOR times the size's.
         mem_gib = 4 * core.JOB_MEMORY_LIMIT_FACTOR
-        expected_fn = round(2.0 * fn_sec * rates.CPU_CORE_SEC_USD + mem_gib * fn_sec * rates.MEM_GIB_SEC_USD, 6)
+        expected_fn = round(4.0 * fn_sec * rates.CPU_CORE_SEC_USD + mem_gib * fn_sec * rates.MEM_GIB_SEC_USD, 6)
         self.assertEqual(fn_cost["usd"], expected_fn)
-        self.assertEqual(fn_cost["cpuSec"], 200.0)
+        self.assertEqual(fn_cost["cpuSec"], 400.0)
         self.assertEqual(fn_cost["gpuSec"], 0)
 
         sb_cost = core.estimate_job_cost("medium", 100.0, mode="sandbox")
@@ -354,16 +349,16 @@ class SizingAndCostTest(unittest.TestCase):
         sb_sec = 100.0 + core.CONTAINER_BOOT_SEC
         supervisor = core.function_cost_usd(core.SUPERVISOR_CPU_CORES, core.SUPERVISOR_MEMORY_LIMIT_MIB, 220.0)
         self.assertGreater(supervisor, 0)
-        expected_sb = (2.0 * rates.CPU_CORE_SEC_USD + mem_gib * rates.MEM_GIB_SEC_USD) * sb_sec * 3.0 + supervisor
+        expected_sb = (4.0 * rates.CPU_CORE_SEC_USD + mem_gib * rates.MEM_GIB_SEC_USD) * sb_sec * 3.0 + supervisor
         self.assertAlmostEqual(sb_cost["usd"], round(expected_sb, 6), places=6)
-        self.assertEqual(sb_cost["cpuSec"], 200.0)
+        self.assertEqual(sb_cost["cpuSec"], 400.0)
         self.assertEqual(sb_cost["gpuSec"], 0)
 
     def test_gpu_rates_1x_in_both_modes(self) -> None:
         for gpu_type, gpu_rate in rates.GPU_RATES_USD_PER_SEC.items():
             fn = core.estimate_job_cost("gpu", 60.0, mode="function", gpu_type=gpu_type)
             sb = core.estimate_job_cost("gpu", 60.0, mode="sandbox", gpu_type=gpu_type)
-            per_sec = 3.0 * rates.CPU_CORE_SEC_USD + 8 * core.JOB_MEMORY_LIMIT_FACTOR * rates.MEM_GIB_SEC_USD
+            per_sec = 6.0 * rates.CPU_CORE_SEC_USD + 8 * core.JOB_MEMORY_LIMIT_FACTOR * rates.MEM_GIB_SEC_USD
             fn_sec = 60.0 + core.CONTAINER_BOOT_SEC + core.SCALEDOWN_SEC
             sb_sec = 60.0 + core.CONTAINER_BOOT_SEC
             self.assertAlmostEqual(fn["usd"], per_sec * fn_sec + gpu_rate * fn_sec, places=5)
@@ -413,17 +408,17 @@ class SizingAndCostTest(unittest.TestCase):
             return got
 
     def test_job_meter_counts_the_higher_of_request_and_use(self) -> None:
-        # A medium job reserves 0.5 cores and 1 GiB, and may use 2 cores and 8 GiB.
+        # A medium job reserves 0.5 cores and 1 GiB, and may use 4 cores and 8 GiB.
         idle = self._metered("medium", [(0, 5.0, 0.1), (10, 5.1, 0.1)])
         self.assertEqual(idle, {"sec": 10.0, "cpuSec": 5.0, "memGiBSec": 10.0})
         busy = self._metered("medium", [(0, 5.0, 3.0), (10, 17.0, 2.0)])
         self.assertEqual(busy, {"sec": 10.0, "cpuSec": 12.0 * core.CPU_USE_FACTOR, "memGiBSec": 30.0})
         # Modal holds the container to its limit, so the factor doesn't pass it.
-        full = self._metered("medium", [(0, 0.0, 0.1), (10, 20.0, 0.1)])
-        self.assertEqual(full, {"sec": 10.0, "cpuSec": 20.0, "memGiBSec": 10.0})
+        full = self._metered("medium", [(0, 0.0, 0.1), (10, 40.0, 0.1)])
+        self.assertEqual(full, {"sec": 10.0, "cpuSec": 40.0, "memGiBSec": 10.0})
         # Each stretch is billed on its own: an idle one doesn't offset a busy one.
-        both = self._metered("medium", [(0, 0.0, 0.1), (10, 20.0, 0.1), (20, 20.0, 0.1)])
-        self.assertEqual(both, {"sec": 20.0, "cpuSec": 25.0, "memGiBSec": 20.0})
+        both = self._metered("medium", [(0, 0.0, 0.1), (10, 40.0, 0.1), (20, 40.0, 0.1)])
+        self.assertEqual(both, {"sec": 20.0, "cpuSec": 45.0, "memGiBSec": 20.0})
         # What an attempt before a preemption measured is kept.
         again = self._metered("medium", [(0, 0.0, 0.1), (10, 0.0, 0.1)], earlier=busy)
         self.assertEqual(again, {"sec": 20.0, "cpuSec": 23.0, "memGiBSec": 40.0})
@@ -443,9 +438,9 @@ class SizingAndCostTest(unittest.TestCase):
         self.assertEqual(cost["cpuSec"], 80.0)
         # Seconds no meter covers cost the most the job could have used in them.
         cost = core.estimate_job_cost("medium", 130.0, meter=meter)
-        self.assertAlmostEqual(cost["usd"], (80.0 + 60.0) * cpu + (150.0 + 240.0) * mem + reserved, places=6)
+        self.assertAlmostEqual(cost["usd"], (80.0 + 120.0) * cpu + (150.0 + 240.0) * mem + reserved, places=6)
         # A job at its limits throughout costs no more than one that nothing measured.
-        full = core.estimate_job_cost("medium", 100.0, meter={"sec": 100.0, "cpuSec": 200.0, "memGiBSec": 800.0})
+        full = core.estimate_job_cost("medium", 100.0, meter={"sec": 100.0, "cpuSec": 400.0, "memGiBSec": 800.0})
         self.assertLessEqual(full["usd"], core.estimate_job_cost("medium", 100.0)["usd"])
         # The GPU is reserved whole, and a sandbox isn't measured.
         gpu = core.estimate_job_cost("gpu", 100.0, meter=meter)
@@ -479,7 +474,7 @@ class SizingAndCostTest(unittest.TestCase):
         # limits are counted where it isn't (#770).
         self.assertEqual(core.pinned(2.0), (2.0, 2.0))
         self.assertEqual(core.sandbox_memory("medium"), (4096, 4096 * core.JOB_MEMORY_LIMIT_FACTOR))
-        self.assertEqual(core.job_cpu("medium"), (0.5, 2.0))
+        self.assertEqual(core.job_cpu("medium"), (0.5, 4.0))
         self.assertEqual(core.job_memory("medium"), (1024, 4096 * core.JOB_MEMORY_LIMIT_FACTOR))
         self.assertIsInstance(core.job_memory("small")[1], int)
         src = (MODAL_DIR / "agent_box_runner.py").read_text(encoding="utf-8")

@@ -86,31 +86,27 @@ CONFIG_RESPONSE_KEYS = ("capUSD", "maxConcurrent", "maxTimeoutSec", "keepSec", "
 
 @dataclass(frozen=True)
 class SizeSpec:
-    """Resource spec mirroring internal/mode/size.go (CPUs -> Modal physical cores)."""
+    """Resource spec mirroring internal/mode/size.go. Its CPUs are Modal's cores, one for one (#782)."""
 
     name: str
-    vcpus: int
+    cpus: int
     mem_gib: int
     disk_gib: int
     gpu: bool = False
-
-    @property
-    def cpu_cores(self) -> float:
-        """Modal allocates physical cores where 1 physical core = 2 vCPUs."""
-        return self.vcpus / 2.0
 
     @property
     def memory_mib(self) -> int:
         return self.mem_gib * 1024
 
 
-# Mirrors internal/mode/size.go CPUs (1, 2, 4, 8, 6 vCPUs -> 0.5, 1.0, 2.0, 4.0, 3.0 physical cores).
+# Mirrors internal/mode/size.go. Modal calls a core physical, but holds a container with a limit of 2
+# to 2 CPUs (a cgroup quota of 200%, nproc 2; measured 2026-12-25), so a size's CPUs aren't halved.
 SIZES: dict[str, SizeSpec] = {
-    "mini": SizeSpec(name="mini", vcpus=1, mem_gib=1, disk_gib=18, gpu=False),
-    "small": SizeSpec(name="small", vcpus=2, mem_gib=2, disk_gib=18, gpu=False),
-    "medium": SizeSpec(name="medium", vcpus=4, mem_gib=4, disk_gib=30, gpu=False),
-    "large": SizeSpec(name="large", vcpus=8, mem_gib=8, disk_gib=40, gpu=False),
-    "gpu": SizeSpec(name="gpu", vcpus=6, mem_gib=8, disk_gib=40, gpu=True),
+    "mini": SizeSpec(name="mini", cpus=1, mem_gib=1, disk_gib=18, gpu=False),
+    "small": SizeSpec(name="small", cpus=2, mem_gib=2, disk_gib=18, gpu=False),
+    "medium": SizeSpec(name="medium", cpus=4, mem_gib=4, disk_gib=30, gpu=False),
+    "large": SizeSpec(name="large", cpus=8, mem_gib=8, disk_gib=40, gpu=False),
+    "gpu": SizeSpec(name="gpu", cpus=6, mem_gib=8, disk_gib=40, gpu=True),
 }
 SIZE_ORDER = ("mini", "small", "medium", "large", "gpu")
 
@@ -126,10 +122,11 @@ SUPERVISOR_MEMORY_MIB = 256
 SUPERVISOR_MEMORY_LIMIT_MIB = 1024
 # A job may use up to this many times its size's memory before Modal kills it.
 JOB_MEMORY_LIMIT_FACTOR = 2
-# A Function job reserves this share of its size's CPU and memory and may use up to its limits.
-# Modal bills the higher of the two, so what a job leaves idle costs a quarter of what it did;
-# JobMeter measures the use for the cap (#770).
-JOB_REQUEST_FRACTION = 0.25
+# A Function job reserves these shares of its size's CPUs and memory and may use up to its limits.
+# Modal bills the higher of the two, so what a job leaves idle costs little; JobMeter measures the
+# use for the cap (#770).
+JOB_CPU_REQUEST_FRACTION = 0.125
+JOB_MEMORY_REQUEST_FRACTION = 0.25
 # A sandbox's supervisor starts before its job does (spawn, image, Sandbox.create); this much of
 # that is counted on top of the job's own run time, erring high.
 SUPERVISOR_START_SEC = 60.0
@@ -166,15 +163,15 @@ def sandbox_memory(size: str) -> tuple[int, int]:
 
 
 def job_cpu(size: str) -> tuple[float, float]:
-    """A Function job's CPU request (JOB_REQUEST_FRACTION of its size) and limit (its size)."""
-    cores = SIZES[size].cpu_cores
-    return (cores * JOB_REQUEST_FRACTION, cores)
+    """A Function job's CPU request (JOB_CPU_REQUEST_FRACTION of its size) and limit (its size)."""
+    cpus = float(SIZES[size].cpus)
+    return (cpus * JOB_CPU_REQUEST_FRACTION, cpus)
 
 
 def job_memory(size: str) -> tuple[int, int]:
-    """A Function job's memory request (JOB_REQUEST_FRACTION of its size) and limit."""
+    """A Function job's memory request (JOB_MEMORY_REQUEST_FRACTION of its size) and limit."""
     mib = SIZES[size].memory_mib
-    return memory_limit(int(mib * JOB_REQUEST_FRACTION), mib * JOB_MEMORY_LIMIT_FACTOR)
+    return memory_limit(int(mib * JOB_MEMORY_REQUEST_FRACTION), mib * JOB_MEMORY_LIMIT_FACTOR)
 
 
 def utc_now(now: datetime | None = None) -> datetime:
@@ -700,7 +697,7 @@ def estimate_job_cost(
 ) -> dict[str, float | int]:
     """Calculate Modal compute cost for a job run.
 
-    1x Function: cpu_cores * sec * cpu_rate + mem_gib * sec * mem_rate (+ gpu_rate * sec), with
+    1x Function: cpus * sec * cpu_rate + mem_gib * sec * mem_rate (+ gpu_rate * sec), with
     what `meter` (JobMeter) measured for the seconds it covers, and the job's limits for the rest.
     3x Sandbox: CPU and memory rates are multiplied by SANDBOX_CPU_MEM_MULTIPLIER (3.0); GPU stays 1x.
     """
@@ -719,14 +716,14 @@ def estimate_job_cost(
     # after; a Sandbox is terminated when it ends. A sandbox job also bills its supervisor
     # Function, which starts first and scales down after (#362).
     billed = sec + CONTAINER_BOOT_SEC + (SCALEDOWN_SEC if mode == "function" else 0.0)
-    cpu_core_sec = spec.cpu_cores * billed
+    cpu_core_sec = spec.cpus * billed
     mem_gib_sec = spec.mem_gib * JOB_MEMORY_LIMIT_FACTOR * billed
-    cpu_sec = spec.cpu_cores * sec
+    cpu_sec = spec.cpus * sec
     if meter and mode == "function":
         # The container is idle while it boots and scales down, so those cost its reservation.
         idle = billed - sec
         unmetered = max(0.0, sec - float(meter["sec"]))
-        cpu_sec = float(meter["cpuSec"]) + spec.cpu_cores * unmetered
+        cpu_sec = float(meter["cpuSec"]) + spec.cpus * unmetered
         cpu_core_sec = cpu_sec + job_cpu(size)[0] * idle
         mem_gib_sec = (
             float(meter["memGiBSec"])

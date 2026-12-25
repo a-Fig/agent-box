@@ -17,7 +17,7 @@ Implements the [`runner-v1`](../../docs/runner-protocol.md) HTTP+JSON backend on
 
 ## Execution Tiers
 
-- **Function mode (default, 1x rates):** Routes jobs to `run_mini`, `run_small`, `run_medium`, `run_large`, or `run_gpu` with `retries=modal.Retries(max_retries=2)`. Commands execute as unprivileged `agent` user with an allowlisted env and `0700` `/jobs`. Preemption restarts append `[box] restarted after preemption (attempt N)` to the job log. Each reserves a quarter of its size and may use all of it, and `core.JobMeter` measures what Modal bills for the cap (#770). Files are not retained after completion (`GET /v1/jobs/{id}/file` returns `409 gone`).
+- **Function mode (default, 1x rates):** Routes jobs to `run_mini`, `run_small`, `run_medium`, `run_large`, or `run_gpu` with `retries=modal.Retries(max_retries=2)`. Commands execute as unprivileged `agent` user with an allowlisted env and `0700` `/jobs`. Preemption restarts append `[box] restarted after preemption (attempt N)` to the job log. Each reserves an eighth of its CPUs and a quarter of its memory and may use all of its size, and `core.JobMeter` measures what Modal bills for the cap (#770). Files are not retained after completion (`GET /v1/jobs/{id}/file` returns `409 gone`).
 - **Sandbox mode (`mode: "sandbox"`, 3x CPU/RAM, 1x GPU):** Non-preemptible `modal.Sandbox` (without `/jobs` mount) retained for `keepSec` seconds after completion so `GET /v1/jobs/{id}/file?path=rel` can stream tar archives via atomic `O_NOFOLLOW` descriptor walks.
 
 ## Deploy & Test
