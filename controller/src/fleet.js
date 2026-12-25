@@ -170,7 +170,7 @@ export class Fleet {
   }
 
   // A setting saved as JSON in meta, or fallback if it was never set. A row that can't be parsed
-  // throws, so the request is a 500: box takes that as paused, and nothing is saved over it.
+  // throws, so the request fails: box takes that as paused, and nothing is saved over it.
   #meta(key, fallback) {
     this.#ensureSchema();
     const rows = this.#sql.exec("SELECT value FROM meta WHERE key = ?", key).toArray();
@@ -185,9 +185,12 @@ export class Fleet {
     return rows.length ? rows[0].value : null;
   }
 
-  // The pause on cloud launches, as cloud-pause.json; unpaused if nobody has set it.
+  // The pause on cloud launches, as cloud-pause.json; unpaused if nobody has set it. A
+  // row without a boolean paused throws too, so it never reads as unpaused.
   cloudPause() {
-    return this.#meta("cloud_pause", { paused: false });
+    const p = this.#meta("cloud_pause", { paused: false });
+    if (typeof p?.paused !== "boolean") throw new Error("the saved cloud pause has no boolean paused");
+    return p;
   }
 
   #setCloudPause(paused, by, nowIso) {

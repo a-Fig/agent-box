@@ -110,7 +110,7 @@ Non-2xx JSON responses use the same error envelope as `runner-v1`:
 | `405` | `method_not_allowed` | Known route, other method; `Allow` lists the ones it takes | — |
 | `409` | `conflict` | A notes `PUT` from a revision that's no longer current | — |
 | `413` | `too_large` | Request body over the route's limit (`262144` bytes for a state push) | [`error-too-large.json`](protocol/controller-v1/error-too-large.json) |
-| `500` | `internal` | A manager on a host can't read or save its cloud pause, notes, priorities or off file | — |
+| `500` | `internal` | A manager on a host can't read or save its cloud pause, notes, priorities or off file. The Worker has no such answer: if a setting it saved can't be read, the request fails with Cloudflare's own error page, which isn't JSON | — |
 
 The dashboard's `/api/*` on the same Worker ([dashboard-cloud.md](dashboard-cloud.md)) is checked with Cloudflare Access instead of bearer tokens, and adds `503` `not_configured` (Access isn't set up) and `404` `not_on_controller` (a boxd path the controller doesn't answer). Its controls are in [The dashboard's controls](#the-dashboards-controls) below.
 

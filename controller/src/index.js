@@ -48,12 +48,13 @@ function authorize(request, env, requiredRole) {
   const isHost = constantTimeEqual(token, env?.HOST_TOKEN);
   const isClient = constantTimeEqual(token, env?.CLIENT_TOKEN);
   if (requiredRole === "any") {
-    if (isHost || isClient) return { ok: true };
+    if (isHost) return { ok: true, role: "host" };
+    if (isClient) return { ok: true, role: "client" };
   } else if (requiredRole === "host") {
-    if (isHost) return { ok: true };
+    if (isHost) return { ok: true, role: "host" };
     if (isClient) return { ok: false, response: jsonError(403, "forbidden", "Token lacks permission for this endpoint.") };
   } else {
-    if (isClient) return { ok: true };
+    if (isClient) return { ok: true, role: "client" };
     if (isHost) return { ok: false, response: jsonError(403, "forbidden", "Token lacks permission for this endpoint.") };
   }
   return { ok: false, response: jsonError(401, "unauthorized", "Missing or invalid bearer token.") };
@@ -88,7 +89,8 @@ async function handleApi(request, env, verify) {
   }
   // The Fleet object trusts x-controller-by as the verified Access email: only this Worker
   // can reach it, and it sets the header itself.
-  const headers = new Headers({ "x-controller-by": checked.email });
+  // x-controller-role is for a Fleet still on the old code mid-rollout: drop it once this is deployed.
+  const headers = new Headers({ "x-controller-role": "owner", "x-controller-by": checked.email });
   for (const name of ["content-type", "x-agent-box", "x-agent-box-host"]) {
     const value = request.headers.get(name);
     if (value !== null) headers.set(name, value);
@@ -158,6 +160,7 @@ async function handleV1(request, env, url) {
   const headers = new Headers();
   const contentType = request.headers.get("content-type");
   if (contentType) headers.set("content-type", contentType);
+  headers.set("x-controller-role", auth.role);
 
   let body;
   const limit = BODY_LIMITS[matched.route];

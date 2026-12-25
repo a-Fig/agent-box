@@ -106,3 +106,23 @@ test("the page's POST /api/hosts/{id}/off needs X-Agent-Box: 1, and by is the Ac
     s.close();
   }
 });
+
+test("a saved setting that can't be read fails the request, and isn't written over", async () => {
+  const s = await setup();
+  try {
+    await s.put("pc", { off: true });
+    s.storage.sql.exec("UPDATE meta SET value = '{not json' WHERE key = 'hosts_off'");
+    await assert.rejects(s.put("modal", { off: true }));
+    assert.equal(s.storage.sql.exec("SELECT value FROM meta WHERE key = 'hosts_off'").one().value, "{not json");
+
+    // A pause of the wrong shape isn't "not paused".
+    s.storage.sql.exec("DELETE FROM meta WHERE key = 'hosts_off'");
+    for (const bad of ["{}", "null"]) {
+      s.storage.sql.exec("INSERT OR REPLACE INTO meta (key, value) VALUES ('cloud_pause', ?)", bad);
+      await assert.rejects(s.v1("/v1/fleet"), /cloud pause/);
+      await assert.rejects(s.v1("/v1/cloud/pause"), /cloud pause/);
+    }
+  } finally {
+    s.close();
+  }
+});
