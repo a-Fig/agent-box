@@ -284,8 +284,8 @@ func readStoppedLog(ctx context.Context, inc Incus, j dash.Job, offset, limit in
 	return logPage(data, offset, size, raw), nil
 }
 
-// logPage is a page of a log of size bytes that no longer grows: data, read from offset, cut at a
-// character's start unless raw.
+// logPage is a page of a log that was size bytes when read: data, from offset, cut at a character's
+// start unless raw. It is marked stopped, which readLog undoes for a running box's.
 func logPage(data []byte, offset, size int64, raw bool) dash.LogChunk {
 	if !raw && offset+int64(len(data)) < size {
 		// A character cut by the chunk's end comes whole in the next one. At

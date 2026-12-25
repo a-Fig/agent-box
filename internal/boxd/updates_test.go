@@ -237,3 +237,26 @@ func TestUpdateCheckUnconfigured(t *testing.T) {
 		t.Fatalf("unconfigured: %d %s", code, body)
 	}
 }
+
+// leavingLookup is a page that closes once the stable release is found.
+type leavingLookup struct{ leave context.CancelFunc }
+
+func (leavingLookup) Latest(context.Context) (update.Release, error) {
+	return update.Release{Tag: "v0.3.1"}, nil
+}
+
+func (l leavingLookup) Newest(ctx context.Context) (update.Release, error) {
+	l.leave()
+	return update.Release{}, ctx.Err()
+}
+
+// A check its page left halfway says nothing: it would clear a nightly known from before.
+func TestUpdateCheckLeftHalfwayKeepsWhatWasKnown(t *testing.T) {
+	ctx, leave := context.WithCancel(context.Background())
+	known := dash.UpdateInfo{Latest: "v0.3.0", Nightly: "v0.3.1-nightly.20261126.1", CheckedAt: t0}
+	c := &UpdateChecker{Lookup: leavingLookup{leave}, info: known}
+	_, err := c.check(ctx, func(i dash.UpdateInfo) { t.Errorf("announced %+v", i) })
+	if !errors.Is(err, context.Canceled) || c.info != known {
+		t.Fatalf("%v, now %+v", err, c.info)
+	}
+}

@@ -36,11 +36,11 @@ type UpdateChecker struct {
 }
 
 func (c *UpdateChecker) check(ctx context.Context, notify func(dash.UpdateInfo)) (dash.UpdateInfo, error) {
-	ctx, cancel := context.WithTimeout(ctx, updateCheckTimeout)
+	lookup, cancel := context.WithTimeout(ctx, updateCheckTimeout)
 	defer cancel()
 
 	var info dash.UpdateInfo
-	rel, err := c.Lookup.Latest(ctx)
+	rel, err := c.Lookup.Latest(lookup)
 	switch {
 	case errors.Is(err, update.ErrNoStable):
 	case err != nil:
@@ -51,8 +51,11 @@ func (c *UpdateChecker) check(ctx context.Context, notify func(dash.UpdateInfo))
 		info.Latest = rel.Tag
 	}
 	// The nightly channel's release too, for a host on it (#329). Its failure leaves it unsaid.
-	if rel, err := c.Lookup.Newest(ctx); err == nil && update.After(rel.Tag, info.Latest) {
+	if rel, err := c.Lookup.Newest(lookup); err == nil && update.After(rel.Tag, info.Latest) {
 		info.Nightly = rel.Tag
+	}
+	if err := ctx.Err(); err != nil {
+		return dash.UpdateInfo{}, err // the page went, which may be all that failed Newest
 	}
 
 	c.mu.Lock()
