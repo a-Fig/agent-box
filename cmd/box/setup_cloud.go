@@ -53,6 +53,11 @@ const setupUsage = `usage:
                                             deploy the Modal cloud runner, set its budget, add it to hosts.json;
                                             run again, it updates the code and token and keeps
                                             every setting you give no flag for
+  box setup daytona --token-in <file|-> [--name daytona] [--cap 25] [--max-concurrent 4]
+          [--max-timeout 1h] [--keep 5m] [--dry-run]
+                                            rent sandboxes from Daytona when your hosts are busy: build
+                                            box's image there, set the budget, add it to hosts.json;
+                                            run again, it takes a new key and keeps the other settings
   box setup cloudflare [--redeploy] [--dry-run]
                                             deploy the free fleet controller, write controller.json;
                                             --redeploy updates its code and keeps its tokens
@@ -148,8 +153,27 @@ func runSetup(ctx context.Context, a *App, args []string, stdin io.Reader) int {
 		fmt.Fprint(a.Out, setupUsage)
 		return 0
 	default:
-		fmt.Fprintf(a.Err, "box: unknown setup target %q (want send, run, files, modal, cloudflare, manager or carry)\n", args[0])
-		return 2
+		k, ok := sandboxKindOf(args[0])
+		if !ok {
+			fmt.Fprintf(a.Err, "box: unknown setup target %q (want send, run, files, modal, %s, cloudflare, manager or carry)\n", args[0], strings.Join(sandboxKindIDs(), ", "))
+			return 2
+		}
+		o := sandboxSetup{}
+		fs.StringVar(&o.Name, "name", k.ID, "host name in hosts.json")
+		fs.Float64Var(&o.CapUSD, "cap", 0, "monthly budget cap in USD")
+		fs.IntVar(&o.MaxConcurrent, "max-concurrent", 0, "most jobs at once")
+		fs.DurationVar(&o.MaxTimeout, "max-timeout", 0, "longest allowed run")
+		fs.DurationVar(&o.Keep, "keep", 0, "how long a sandbox stays after its job, for box pull")
+		fs.StringVar(&o.TokenIn, "token-in", "", "file holding the API key, or - for stdin")
+		fs.BoolVar(&o.DryRun, "dry-run", false, "print the plan only")
+		if fs.Parse(args[1:]) != nil || fs.NArg() != 0 {
+			fmt.Fprint(a.Err, setupUsage)
+			return 2
+		}
+		o.Stdin = stdin
+		o.Given = map[string]bool{}
+		fs.Visit(func(f *flag.Flag) { o.Given[f.Name] = true })
+		err = a.setupSandbox(ctx, k, o)
 	}
 	if err != nil {
 		fmt.Fprintln(a.Err, "box:", err)
@@ -244,7 +268,7 @@ func (a *App) setupModal(ctx context.Context, o modalSetup) error {
 	costCap, costKeep := fmt.Sprintf("$%.2f a month", o.CapUSD), o.Keep.String()
 	// A runner that is already set up (this is a new token, or newer code) keeps the settings no
 	// flag names: the defaults would raise a lowered spend cap without a word.
-	mode, rerun, err := modalHostMode(hostsPath, a.Remote, a.Project, o.Name)
+	mode, rerun, err := cloudHostMode(hostsPath, a.Remote, a.Project, hostKindModal, o.Name)
 	if err != nil {
 		return err
 	}
@@ -288,7 +312,7 @@ func (a *App) setupModal(ctx context.Context, o modalSetup) error {
 		fmt.Fprintf(out, "5. write the token to %s (mode 0600)\n", tokenFile)
 		fmt.Fprintf(out, "6. PUT %s/v1/config %s\n", strings.TrimRight(endpoint, "/"), configJSON)
 		fmt.Fprintf(out, "7. update %s:\n", hostsPath)
-		before, after, err := mergeModalHost(hostsPath, a.Remote, a.Project, o.Name, endpoint, tokenFile, o.Mode)
+		before, after, err := mergeCloudHost(hostsPath, a.Remote, a.Project, hostKindModal, o.Name, endpoint, tokenFile, o.Mode)
 		if err != nil {
 			return err
 		}
@@ -360,7 +384,7 @@ func (a *App) setupModal(ctx context.Context, o modalSetup) error {
 	if applied.Mode == cloudModeSandbox {
 		fmt.Fprintf(out, "sandboxes stay %s after each job, for box pull\n", time.Duration(applied.KeepSec)*time.Second)
 	}
-	before, after, err := mergeModalHost(hostsPath, a.Remote, a.Project, o.Name, endpoint, tokenFile, applied.Mode)
+	before, after, err := mergeCloudHost(hostsPath, a.Remote, a.Project, hostKindModal, o.Name, endpoint, tokenFile, applied.Mode)
 	if err != nil {
 		return err
 	}
@@ -371,7 +395,7 @@ func (a *App) setupModal(ctx context.Context, o modalSetup) error {
 	if _, err := a.configuredHosts(); err != nil {
 		return fmt.Errorf("hosts.json no longer parses: %w", err)
 	}
-	if line := a.firstNotes(ctx, o.Name, modalNotes, modalSpecs); line != "" {
+	if line := a.firstNotes(ctx, o.Name, cloudNotes("Modal cloud runner"), cloudSpecs); line != "" {
 		fmt.Fprintln(out, line)
 	}
 	fmt.Fprintln(out)
@@ -658,17 +682,17 @@ func pickModalURL(output string) string {
 	return ""
 }
 
-// modalHostMode is the mode of the modal host hosts.json already has by that name, and whether it
-// has one.
-func modalHostMode(hostsPath, remote, project, name string) (mode string, found bool, err error) {
+// cloudHostMode is the mode of the host of that kind hosts.json already has by that name, and
+// whether it has one.
+func cloudHostMode(hostsPath, remote, project, kind, name string) (mode string, found bool, err error) {
 	_, _, hosts, err := readHostsFile(hostsPath, remote, project)
 	if err != nil {
 		return "", false, err
 	}
 	for _, h := range hosts {
-		var kind string
-		_ = json.Unmarshal(h["kind"], &kind)
-		if rawName(h) != name || kind != hostKindModal {
+		var hostKind string
+		_ = json.Unmarshal(h["kind"], &hostKind)
+		if rawName(h) != name || hostKind != kind {
 			continue
 		}
 		_ = json.Unmarshal(h["mode"], &mode)
@@ -680,12 +704,12 @@ func modalHostMode(hostsPath, remote, project, name string) (mode string, found 
 	return "", false, nil
 }
 
-// mergeModalHost returns hosts.json before and after adding or updating the
-// named modal host. Other hosts, their fields, and other top-level keys stay
+// mergeCloudHost returns hosts.json before and after adding or updating the
+// named cloud host. Other hosts, their fields, and other top-level keys stay
 // as they were; an existing entry keeps its fields (priority included) and
 // gets the new endpoint, token file and mode. With no hosts yet, box used
 // the default remote alone, so that host goes in first and keeps working.
-func mergeModalHost(hostsPath, remote, project, name, endpoint, tokenFile, mode string) (before, after []byte, err error) {
+func mergeCloudHost(hostsPath, remote, project, kind, name, endpoint, tokenFile, mode string) (before, after []byte, err error) {
 	before, top, hosts, err := readHostsFile(hostsPath, remote, project)
 	if err != nil {
 		return nil, nil, err
@@ -698,14 +722,14 @@ func mergeModalHost(hostsPath, remote, project, name, endpoint, tokenFile, mode 
 	}
 	found := false
 	for _, h := range hosts {
-		var n, kind string
+		var n, hostKind string
 		_ = json.Unmarshal(h["name"], &n)
-		_ = json.Unmarshal(h["kind"], &kind)
+		_ = json.Unmarshal(h["kind"], &hostKind)
 		if strings.TrimSpace(n) != name {
 			continue
 		}
-		if kind != hostKindModal {
-			return nil, nil, fmt.Errorf("%s already has a host named %q that isn't a modal host; pick another --name", hostsPath, name)
+		if hostKind != kind {
+			return nil, nil, fmt.Errorf("%s already has a host named %q that isn't a %s host; pick another --name", hostsPath, name, kind)
 		}
 		set(h, "endpoint", endpoint)
 		set(h, "token_file", tokenFile)
@@ -718,7 +742,7 @@ func mergeModalHost(hostsPath, remote, project, name, endpoint, tokenFile, mode 
 	if !found {
 		h := map[string]json.RawMessage{}
 		set(h, "name", name)
-		set(h, "kind", hostKindModal)
+		set(h, "kind", kind)
 		set(h, "endpoint", endpoint)
 		set(h, "token_file", tokenFile)
 		set(h, "mode", mode)

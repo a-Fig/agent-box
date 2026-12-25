@@ -16,10 +16,16 @@ func (a *App) lockLeases(ctx context.Context) (*os.File, error) {
 	if a.StateDir == "" {
 		return nil, errors.New("no state directory")
 	}
-	if err := os.MkdirAll(a.StateDir, 0o755); err != nil {
+	return openLocked(ctx, filepath.Join(a.StateDir, ".lease-lock"))
+}
+
+// openLocked opens the lock file at p, creating it, and waits for its lock until ctx ends. Closing
+// the file, or the process ending, releases it.
+func openLocked(ctx context.Context, p string) (*os.File, error) {
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 		return nil, err
 	}
-	f, err := os.OpenFile(filepath.Join(a.StateDir, ".lease-lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	f, err := os.OpenFile(p, os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return nil, err
 	}

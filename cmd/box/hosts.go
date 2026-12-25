@@ -174,7 +174,8 @@ func (a *App) readHosts(path, configDir string) ([]fleetHost, error) {
 			if host.Name == "" {
 				return nil, fmt.Errorf("%s: host %d requires a name", path, i+1)
 			}
-			if host.Kind != hostKindModal {
+			_, sandboxed := sandboxKindOf(host.Kind)
+			if host.Kind != hostKindModal && !sandboxed {
 				return nil, fmt.Errorf("%s: host %d unknown kind %q", path, i+1, host.Kind)
 			}
 			if host.Remote != "" || host.Project != "" {
@@ -189,7 +190,11 @@ func (a *App) readHosts(path, configDir string) ([]fleetHost, error) {
 			if !filepath.IsAbs(host.TokenFile) {
 				host.TokenFile = filepath.Join(configDir, host.TokenFile)
 			}
-			if host.Mode == "" {
+			if sandboxed && host.Mode == "" {
+				host.Mode = cloudModeSandbox
+			} else if sandboxed && host.Mode != cloudModeSandbox {
+				return nil, fmt.Errorf("%s: host %d mode must be %q on a %s host", path, i+1, cloudModeSandbox, host.Kind)
+			} else if host.Mode == "" {
 				host.Mode = cloudModeFunction
 			} else if host.Mode != cloudModeFunction && host.Mode != cloudModeSandbox {
 				return nil, fmt.Errorf("%s: host %d cloud mode must be %q or %q", path, i+1, cloudModeFunction, cloudModeSandbox)
@@ -218,6 +223,13 @@ func (a *App) readHosts(path, configDir string) ([]fleetHost, error) {
 			ep := strings.TrimRight(host.Endpoint, "/")
 			key = "cloud:" + host.Kind + "\x00" + ep
 			targetDesc = ep
+			// Two Modal entries with one endpoint are one runner. A service has the same endpoint for
+			// every account, and job IDs tell hosts apart by it.
+			if _, ok := sandboxKindOf(host.Kind); ok {
+				if _, dup := priorities[key]; dup {
+					return nil, fmt.Errorf("%s: host %d is a second %s host at %s; box can use one", path, i+1, host.Kind, ep)
+				}
+			}
 		}
 		if prev, ok := priorities[key]; ok && prev != host.Priority {
 			return nil, fmt.Errorf("%s: conflicting priorities for %s (%d and %d)", path, targetDesc, prev, host.Priority)
