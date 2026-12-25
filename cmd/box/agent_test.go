@@ -622,7 +622,7 @@ func TestPullRejectsNonLocalWindowsName(t *testing.T) {
 	}
 	f := &fakePC{t: t}
 	a, _ := testApp(f)
-	for _, p := range []string{`/tmp/parent\nested.txt`, `/tmp/CON.txt`} {
+	for _, p := range []string{`/tmp/parent\nested.txt`, `/tmp/CON`} {
 		if _, err := a.Pull(context.Background(), "my-repo", p, t.TempDir()); err == nil || !strings.Contains(err.Error(), "local file name") {
 			t.Errorf("Pull(%q) = %v", p, err)
 		}
