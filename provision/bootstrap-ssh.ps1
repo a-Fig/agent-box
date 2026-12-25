@@ -9,23 +9,15 @@
   Touches no disks, partitions or boot config. Safe to re-run.
 .PARAMETER PublicKey
   One line, e.g. 'ssh-ed25519 AAAA... laptop'.
-.PARAMETER TailnetCidr
-  Source range allowed to reach SSH. Default 100.64.0.0/10 (Tailscale CGNAT range).
-.PARAMETER KeepDefaultRule
-  Leave the stock any-source OpenSSH firewall rule enabled.
-.PARAMETER Inventory
-  Print a short hardware inventory at the end.
 #>
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory = $true)][string]$PublicKey,
-    [string]$TailnetCidr = '100.64.0.0/10',
-    [switch]$KeepDefaultRule,
-    [switch]$Inventory
+    [Parameter(Mandatory = $true)][string]$PublicKey
 )
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2
+$TailnetCidr = '100.64.0.0/10'   # Tailscale's CGNAT range
 
 function Step([string]$m) { Write-Host "==> $m" -ForegroundColor Cyan }
 function Note([string]$m) { Write-Host "    $m" }
@@ -94,12 +86,9 @@ Get-NetFirewallRule -DisplayName $ruleName -ErrorAction SilentlyContinue | Remov
 New-NetFirewallRule -DisplayName $ruleName -Direction Inbound -Action Allow -Protocol TCP -LocalPort 22 `
     -RemoteAddress $TailnetCidr -Profile Any | Out-Null
 Note "rule '$ruleName' created"
-$stock = Get-NetFirewallRule -Name 'OpenSSH-Server-In-TCP' -ErrorAction SilentlyContinue
-if ($stock -and -not $KeepDefaultRule) {
+if (Get-NetFirewallRule -Name 'OpenSSH-Server-In-TCP' -ErrorAction SilentlyContinue) {
     Disable-NetFirewallRule -Name 'OpenSSH-Server-In-TCP'
     Note "stock rule 'OpenSSH-Server-In-TCP' disabled (it allowed any source)"
-} elseif ($stock) {
-    Write-Warning 'Stock any-source SSH rule left enabled (-KeepDefaultRule): SSH is NOT tailnet-only.'
 }
 
 # --- default shell, power --------------------------------------------------
@@ -113,16 +102,6 @@ Step 'Power: never sleep on AC'
 & powercfg.exe /change standby-timeout-ac 0
 if ($LASTEXITCODE -ne 0) { throw "powercfg failed (exit $LASTEXITCODE)" }
 Note 'standby-timeout-ac = 0'
-
-if ($Inventory) {
-    Step 'Inventory'
-    "User: $env:USERNAME"
-    (Get-CimInstance Win32_OperatingSystem).Caption
-    (Get-CimInstance Win32_Processor).Name
-    'RAM GB: ' + [math]::Round((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1GB)
-    Get-CimInstance Win32_VideoController | ForEach-Object Name
-    Get-PhysicalDisk | Format-Table FriendlyName, MediaType, @{n = 'GB'; e = { [math]::Round($_.Size / 1GB) } }
-}
 
 Write-Host ''
 Write-Host 'Done. Test from the laptop (over the tailnet): ssh <user>@<tailnet-name-or-100.x-address>' -ForegroundColor Green

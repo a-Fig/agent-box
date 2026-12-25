@@ -107,3 +107,25 @@ func TestOwnersCommandsAreOnlyInAdvancedHelp(t *testing.T) {
 		t.Errorf("the main help lists box extend, or doesn't point to box help advanced")
 	}
 }
+
+// Wrong arguments print the lines about that command, not the whole help.
+func TestCommandUsageIsOnlyThatCommand(t *testing.T) {
+	for _, name := range []string{"status", "run", "job", "jobs", "cancel", "pull", "cloud", "setup", "new", "rm", "ls", "service",
+		"sessions", "expose", "mcp", "join", "ui", "app", "update", "hosts", "extend"} {
+		got := commandUsage(name)
+		if !strings.HasPrefix(got, "usage:\n  box "+name+" ") || strings.Contains(got, "\n\n") {
+			t.Errorf("%s: %s", name, got)
+		}
+		for line := range strings.Lines(got) {
+			if strings.HasPrefix(line, "  box ") && !strings.HasPrefix(line, "  box "+name+" ") {
+				t.Errorf("%s lists %s", name, line)
+			}
+		}
+	}
+	for _, args := range [][]string{{"jobs", "--x"}, {"new", "a", "b"}, {"ui", "a"}, {"app", "a"}, {"setup", "send", "a"}} {
+		a, out := testApp(&fakePC{t: t})
+		if c := run(context.Background(), a, args, nil); c != 2 || strings.Count(out.String(), "usage:") != 1 {
+			t.Errorf("box %v: exit %d: %s", args, c, out)
+		}
+	}
+}

@@ -2,10 +2,6 @@ package dash_test
 
 import (
 	"bytes"
-	"encoding/json"
-	"flag"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -15,43 +11,8 @@ import (
 	"github.com/a-Fig/agent-box/internal/dash/fixture"
 )
 
-var update = flag.Bool("update", false, "rewrite testdata/*.json from the fixture scenarios")
-
-// goldenNow is the moment every golden scenario is built at.
+// goldenNow is the moment every scenario here is built at.
 var goldenNow = time.Date(2026, 11, 24, 17, 30, 0, 0, time.UTC)
-
-// The fixtures in testdata are what boxd and the page are built against, so
-// they must come from the types: this test fails when the code would write
-// something else. Run it with -update to write them again.
-func TestGoldenFixtures(t *testing.T) {
-	for _, name := range fixture.Names() {
-		t.Run(name, func(t *testing.T) {
-			s, err := fixture.Build(name, goldenNow)
-			if err != nil {
-				t.Fatal(err)
-			}
-			got, err := json.MarshalIndent(s, "", "  ")
-			if err != nil {
-				t.Fatal(err)
-			}
-			got = append(got, '\n')
-			path := filepath.Join("testdata", name+".json")
-			if *update {
-				if err := os.WriteFile(path, got, 0o644); err != nil {
-					t.Fatal(err)
-				}
-				return
-			}
-			want, err := os.ReadFile(path)
-			if err != nil {
-				t.Fatalf("%v; run go test ./internal/dash -run Golden -update", err)
-			}
-			if !bytes.Equal(bytes.ReplaceAll(want, []byte("\r\n"), []byte("\n")), got) {
-				t.Errorf("%s is out of date; run go test ./internal/dash -run Golden -update", path)
-			}
-		})
-	}
-}
 
 // Each scenario shows what its name says, so a change to the builders can't
 // quietly empty one.

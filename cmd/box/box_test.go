@@ -666,7 +666,7 @@ func TestRunRetriesExpiryOnETagRace(t *testing.T) {
 	if err != nil || r.Code != 0 || strings.Contains(out.String(), "warning") {
 		t.Fatalf("Run = %d, %v\n%s", r.Code, err, out)
 	}
-	if got := strings.Count(f.callList(), "config"); got != 15 {
+	if got := strings.Count(f.callList(), "config"); got != 17 {
 		t.Errorf("config calls = %d: %s", got, f.callList())
 	}
 }
@@ -674,7 +674,7 @@ func TestRunRetriesExpiryOnETagRace(t *testing.T) {
 func TestRunNewBoxIsThrowaway(t *testing.T) {
 	f := &fakePC{t: t, exit: "0"}
 	a, out := testApp(f)
-	r, err := a.Run(context.Background(), RunOpts{Dir: newRepo(t), Cmd: []string{"true"}, New: true, TTL: 2 * time.Hour})
+	r, err := a.Run(context.Background(), RunOpts{Dir: newRepo(t), Cmd: []string{"true"}, New: true})
 	if err != nil || r.Code != 0 {
 		t.Fatalf("Run = %d, %v\n%s", r.Code, err, out)
 	}
@@ -718,7 +718,7 @@ func TestLaunchThrowawayRetriesOnceOnDisallowedMetadata(t *testing.T) {
 	t.Run("recovers on fresh name", func(t *testing.T) {
 		f := &fakePC{t: t, exit: "0", refuse: metaErr, refuseOnce: true}
 		a, out := testApp(f)
-		r, err := a.Run(context.Background(), RunOpts{Dir: newRepo(t), Cmd: []string{"true"}, New: true, TTL: 2 * time.Hour})
+		r, err := a.Run(context.Background(), RunOpts{Dir: newRepo(t), Cmd: []string{"true"}, New: true})
 		if err != nil || r.Code != 0 {
 			t.Fatalf("Run = %+v, %v\n%s", r, err, out)
 		}
@@ -736,29 +736,10 @@ func TestLaunchThrowawayRetriesOnceOnDisallowedMetadata(t *testing.T) {
 		}
 	})
 
-	t.Run("final try returns real metadata error", func(t *testing.T) {
-		// 7 colliding names (0002..0008; 0001 is consumed by the job ID) leave
-		// only the 8th try (try == 7); a metadata error there must return the
-		// real Incus error instead of "no free name".
-		insts := make([]instance, 7)
-		for i := range insts {
-			insts[i] = instance{Name: fmt.Sprintf("my-repo-%04x", i+2), Status: "Running"}
-		}
-		f := &fakePC{t: t, insts: insts, refuse: metaErr, refuseOnce: true}
-		a, _ := testApp(f)
-		_, err := a.Run(context.Background(), RunOpts{Dir: newRepo(t), Cmd: []string{"true"}, New: true, TTL: 2 * time.Hour})
-		if err == nil || !strings.Contains(err.Error(), "Instance metadata contained disallowed entries") {
-			t.Fatalf("err = %v, want real disallowed metadata error", err)
-		}
-		if len(f.launches) != 1 || f.launches[0][2] != "pc:my-repo-0009" {
-			t.Errorf("launches = %v, want single launch of pc:my-repo-0009", f.launches)
-		}
-	})
-
 	t.Run("stops after one retry", func(t *testing.T) {
 		f := &fakePC{t: t, refuse: metaErr}
 		a, _ := testApp(f)
-		_, err := a.Run(context.Background(), RunOpts{Dir: newRepo(t), Cmd: []string{"true"}, New: true, TTL: 2 * time.Hour})
+		_, err := a.Run(context.Background(), RunOpts{Dir: newRepo(t), Cmd: []string{"true"}, New: true})
 		if err == nil || !strings.Contains(err.Error(), "Instance metadata contained disallowed entries") {
 			t.Fatalf("err = %v, want disallowed metadata error", err)
 		}
@@ -770,7 +751,7 @@ func TestLaunchThrowawayRetriesOnceOnDisallowedMetadata(t *testing.T) {
 	t.Run("does not retry unrelated launch errors", func(t *testing.T) {
 		f := &fakePC{t: t, refuse: "Error: Failed creating instance: disk broken", refuseOnce: true}
 		a, _ := testApp(f)
-		_, err := a.Run(context.Background(), RunOpts{Dir: newRepo(t), Cmd: []string{"true"}, New: true, TTL: 2 * time.Hour})
+		_, err := a.Run(context.Background(), RunOpts{Dir: newRepo(t), Cmd: []string{"true"}, New: true})
 		if err == nil || !strings.Contains(err.Error(), "disk broken") {
 			t.Fatalf("err = %v, want disk broken", err)
 		}

@@ -102,20 +102,6 @@ const (
 // IsService reports whether the box is marked to run a long-lived service.
 func IsService(config map[string]string) bool { return config[ServiceKey] == "true" }
 
-// RepoLease is how long a run on a repo box reserves its setup at a time
-// (#371). The run renews it about every LeaseRenew while it sets up and never
-// starts its job once it has run out, so an idle repo box can stop soon after
-// its last job instead of waiting out SetupTTL.
-//
-// LeaseMargin is how much of the lease box run wants left before it starts
-// the job: it judges the lease by the laptop's clock, the PC's reaper by its
-// own, so this allows for some skew between them.
-const (
-	RepoLease   = 3 * time.Minute
-	LeaseRenew  = time.Minute
-	LeaseMargin = 30 * time.Second
-)
-
 func SetupValue(job string, now time.Time) string {
 	return SetupUntil(job, now.Add(SetupTTL))
 }
@@ -124,16 +110,14 @@ func SetupUntil(job string, until time.Time) string {
 	return job + " " + until.UTC().Format(time.RFC3339Nano)
 }
 
-// Lease is the setup value for job renewing its lease at now, and when it
-// ends: the later of the reservation already in cfg and now plus RepoLease.
-// Keeping the later one means a run never cuts short another run's
-// reservation, which may still be uploading: the key holds only the newest.
-func Lease(cfg map[string]string, job string, now time.Time) (string, time.Time) {
-	until := now.Round(0).Add(RepoLease)
-	if _, have := SetupOwner(cfg); have.After(until) {
-		until = have
+// OtherSetup is the later of others and the end of a reservation in cfg that isn't job's. The key
+// holds one run's reservation, so a run that takes it over on a repo box keeps this end and puts
+// it back once its own job has started: the earlier run may still be uploading (#371).
+func OtherSetup(cfg map[string]string, job string, others time.Time) time.Time {
+	if owner, until := SetupOwner(cfg); owner != job && until.After(others) {
+		return until
 	}
-	return SetupUntil(job, until), until
+	return others
 }
 
 func SetupOwner(cfg map[string]string) (string, time.Time) {

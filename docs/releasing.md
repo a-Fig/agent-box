@@ -183,8 +183,9 @@ and `AGENT_BOX_NO_UPDATE=1` turns all of this off.
     headless enforcer's gap is a few seconds; the tray's is covered by the headless one, as at
     logon.
   - `boxtray.exe --update <tag>` installs a release, nightly or test prerelease by hand, logging
-    to `boxtray.log`. It is also the rollback: one older than the latest stable release pins, so
-    the hourly check skips that release until a newer one (`boxtray-update.json`).
+    to `boxtray.log`. It is also the rollback: one older than the host channel's latest release
+    pins, so the hourly check skips that release until a newer one (`boxtray-update.json`). The pin
+    is written first, and nothing is installed when GitHub can't say what the latest release is.
 - **boxwake.exe** (`cmd/boxwake/update.go`, #571). The waker checks hourly with the same steps,
   keeping `boxwake.old.exe`, and looks at `boxwake.exe` once a minute. When that is another release
   than its own, it starts the new one with `-after-update`, watches it for 2 s, and exits.
@@ -198,8 +199,7 @@ and `AGENT_BOX_NO_UPDATE=1` turns all of this off.
     tray's does (`boxwake-update.json`).
 - **boxd.** An `agent-box-update.timer` in the distro runs `update-boxd.sh` 2 minutes after the
   distro starts, so a PC coming out of My PC updates early (#554), then hourly. It reads the
-  host's channel and hold, has the installed boxd pick the release (`boxd -update-target`; a boxd
-  from before #329 doesn't know it, and the script takes the latest stable release itself), fetches
+  host's channel and hold, has the installed boxd pick the release (`boxd -update-target`), fetches
   the release's `boxd`, unit and `install-boxd.sh`, checks them and probes the new boxd, and runs that
   `install-boxd.sh`, which health-checks the new boxd and rolls back. A boxd that isn't a release
   (`deploy-boxd.sh`'s, or one from before `-version`) is left alone, so a boxd first goes onto
