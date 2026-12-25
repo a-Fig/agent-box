@@ -157,7 +157,6 @@ type heartbeat struct {
 	inc   mode.Incus
 	who   string // mode.EnforcerTray or mode.EnforcerHeadless
 	build string // this binary's version, as JSON
-	every time.Duration
 	last  time.Time
 	// usage, if set, reads the whole machine's use, written with each beat (#294). A beat without
 	// it (nil) still counts: the use is for the page, the heartbeat for the mode.
@@ -169,17 +168,17 @@ func newHeartbeat(inc mode.Incus, who string, logf func(string, ...any)) *heartb
 	v := version.Get()
 	v.UpdatesOff = update.EnvOff(os.Getenv(update.NoUpdateEnv)) // the page says it overrides the host's choice
 	b, _ := json.Marshal(v)
-	return &heartbeat{inc: inc, who: who, build: string(b), every: heartbeatEvery, logf: logf}
+	return &heartbeat{inc: inc, who: who, build: string(b), logf: logf}
 }
 
-// beat writes the keys unless it did within the last h.every, all in one
+// beat writes the keys unless it did within the last heartbeatEvery, all in one
 // incus call (one wsl.exe spawn), which Incus applies together: a dashboard
 // that sees a fresh time also sees the right name. The first beat (last is
 // zero: this enforcer has just taken over) writes its version too. The
 // machine's use rides along when it reads. A failed write is retried on the
 // next tick.
 func (h *heartbeat) beat(ctx context.Context, now time.Time) {
-	if !h.last.IsZero() && now.Sub(h.last) < h.every {
+	if !h.last.IsZero() && now.Sub(h.last) < heartbeatEvery {
 		return
 	}
 	kv := map[string]string{

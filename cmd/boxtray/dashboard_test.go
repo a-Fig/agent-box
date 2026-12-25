@@ -45,69 +45,46 @@ func TestParseServeStatus(t *testing.T) {
 	}
 }
 
-func TestParseTailscaleStatus(t *testing.T) {
-	for in, want := range map[string]string{
-		`{"Self":{"DNSName":"agent-box.example.ts.net."}}`: "https://agent-box.example.ts.net/",
-		`{"Self":{"DNSName":"agent-box.example.ts.net"}}`:  "https://agent-box.example.ts.net/",
-	} {
-		if got, err := parseTailscaleStatus([]byte(in)); err != nil || got != want {
-			t.Errorf("%s: got %q, %v", in, got, err)
-		}
-	}
-	for _, bad := range []string{``, `nope`, `{"Self":{}}`, `{"Self":{"DNSName":"."}}`} {
-		if got, err := parseTailscaleStatus([]byte(bad)); err == nil {
-			t.Errorf("%q: got %q", bad, got)
-		}
-	}
-}
-
-func TestSaveModeKeepsDashboardURL(t *testing.T) {
+func TestSaveKeysKeepsTheOtherKeys(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "boxtray.json")
 	if err := os.WriteFile(p, []byte(`{"mode":"my-pc","dashboard_url":"https://dash.example/","other":1}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := saveMode(p, mode.Full); err != nil {
+	if err := saveKeys(p, map[string]any{"mode": mode.Full}); err != nil {
 		t.Fatal(err)
-	}
-	if got := loadMode(p); got != mode.Full {
-		t.Errorf("mode %q", got)
 	}
 	if got := loadDashboardURL(p); got != "https://dash.example/" {
 		t.Errorf("dashboard_url %q", got)
 	}
-	if b, _ := os.ReadFile(p); !strings.Contains(string(b), `"other":1`) {
-		t.Errorf("other keys lost: %s", b)
+	if b, _ := os.ReadFile(p); !strings.Contains(string(b), `"other":1`) || !strings.Contains(string(b), `"mode":"full"`) {
+		t.Errorf("got %s", b)
 	}
 	if got := loadDashboardURL(filepath.Join(t.TempDir(), "none.json")); got != "" {
 		t.Errorf("missing file: %q", got)
 	}
 }
 
-// fakeTailscale answers the resolver's two commands.
+// fakeTailscale answers the resolver's command.
 type fakeTailscale struct {
-	serve, status string
-	err           error
-	calls         int
+	serve string
+	err   error
+	calls int
 }
 
-func (f *fakeTailscale) run(_ context.Context, args ...string) ([]byte, error) {
+func (f *fakeTailscale) run(context.Context, ...string) ([]byte, error) {
 	f.calls++
 	if f.err != nil {
 		return nil, f.err
 	}
-	if len(args) > 1 && args[1] == "serve" {
-		return []byte(f.serve), nil
-	}
-	return []byte(f.status), nil
+	return []byte(f.serve), nil
 }
 
 func TestDashResolverPrecedence(t *testing.T) {
 	const serve = `{"Web":{"serve.example:443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:7766"}}}}}`
-	const status = `{"Self":{"DNSName":"self.example."}}`
 	ctx := context.Background()
 	up := true
 	explicit := ""
-	ts := &fakeTailscale{serve: serve, status: status}
+	ts := &fakeTailscale{serve: serve}
 	d := &dashResolver{
 		explicit: func() string { return explicit },
 		up:       func(context.Context) bool { return up },
@@ -121,16 +98,7 @@ func TestDashResolverPrecedence(t *testing.T) {
 		}
 	}
 
-	if !d.needsWarm() {
-		t.Error("nothing known yet: should warm")
-	}
 	want("serve status", "https://serve.example/")
-	if d.needsWarm() {
-		t.Error("known: shouldn't warm")
-	}
-
-	ts.serve = `{}`
-	want("tailscale status", "https://self.example/")
 
 	explicit = "https://mine.example/"
 	n := ts.calls
@@ -146,14 +114,14 @@ func TestDashResolverPrecedence(t *testing.T) {
 
 	up = false
 	n = ts.calls
-	want("cached while WSL is down", "https://self.example/")
+	want("cached while WSL is down", "https://serve.example/")
 	if ts.calls != n {
 		t.Error("a lookup while WSL is down would start it")
 	}
 
 	up = true
 	ts.err = errors.New("wsl failed")
-	want("cached when the lookup fails", "https://self.example/")
+	want("cached when the lookup fails", "https://serve.example/")
 
 	empty := &dashResolver{explicit: func() string { return "" }, up: func(context.Context) bool { return false }, run: ts.run}
 	if _, err := empty.resolve(ctx); err == nil || !strings.Contains(err.Error(), "dashboard_url") {
@@ -189,32 +157,15 @@ func TestDashResolverLeavesWSLAlone(t *testing.T) {
 		busy:     func() bool { return busy },
 		run:      ts.run,
 	}
-	// Release memory in progress: neither a click nor a warm-up may run wsl.exe -d agents.
+	// Release memory in progress: a click may not run wsl.exe -d agents.
 	if _, err := d.resolve(ctx); err == nil {
 		t.Error("resolve while releasing, with nothing cached: want an error")
 	}
-	if _, err := d.refresh(ctx); err == nil {
-		t.Error("refresh (warm) while releasing: want an error")
-	}
 	busy, up = false, false
-	if _, err := d.refresh(ctx); err == nil {
-		t.Error("refresh (warm) while WSL is down: want an error")
+	if _, err := d.resolve(ctx); err == nil {
+		t.Error("resolve while WSL is down: want an error")
 	}
 	if ts.calls != 0 {
 		t.Fatalf("ran %d commands in a distro that is down or being stopped", ts.calls)
-	}
-
-	// A release that starts between the two lookups stops the second.
-	up = true
-	ts.serve = `{}`
-	d.run = func(ctx context.Context, args ...string) ([]byte, error) {
-		busy = true
-		return ts.run(ctx, args...)
-	}
-	if _, err := d.refresh(ctx); err == nil {
-		t.Error("want an error")
-	}
-	if ts.calls != 1 {
-		t.Errorf("ran %d commands, want 1", ts.calls)
 	}
 }

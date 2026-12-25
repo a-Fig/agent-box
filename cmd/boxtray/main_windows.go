@@ -15,6 +15,7 @@ import (
 	"os/exec"
 	"runtime"
 	"runtime/debug"
+	"slices"
 	"sync"
 	"time"
 
@@ -50,7 +51,7 @@ func main() {
 		runDashboard(page)
 		return
 	}
-	if headlessRequested(os.Args[1:]) {
+	if slices.Contains(os.Args[1:], "--headless") {
 		runHeadless()
 		return
 	}
@@ -77,36 +78,27 @@ func main() {
 	// name for an instant every tick, so a tray that starts in that instant
 	// sees it, and exiting (code 0, no restart) would leave Full enforced all
 	// session. One tray per session is the Local\ mutex above.
-	if _, err := holdTrayActive(); err != nil && !errors.Is(err, windows.ERROR_ALREADY_EXISTS) {
+	if _, err := createMutex(trayActiveMutex); err != nil && !errors.Is(err, windows.ERROR_ALREADY_EXISTS) {
 		// Not fatal: without it the headless enforcer would run beside us.
 		lg.Printf("could not create %s (%v): the headless enforcer will not see this tray", trayActiveMutex, err)
 	}
 
-	// A missing config folder costs only the saved mode, never the tray.
+	// A missing config folder costs only dashboard_url, never the tray.
 	cfg, err := configPath()
 	if err != nil {
-		lg.Printf("no config path (%v): the chosen mode will not be saved", err)
+		lg.Printf("no config path (%v): boxtray.json's dashboard_url is not read", err)
 		cfg = ""
 	}
 	host := newHostFile()
-	mgr := mode.New(mode.CLI{Run: wslIncus}, loadMode(cfg))
-	if hs := host.load(); hs.Mode != "" {
-		mgr.SetSaved(hs.Mode, hs.At)
-	}
+	mgr := mode.New(mode.CLI{Run: wslIncus}, mode.MyPC)
+	mgr.SetSaved(host.load().startPick())
 	mgr.Reclaim = mode.CgroupReclaim{Run: wslRoot}
 	// The newer of host.json's pick and the project's wins (a headless enforcer
 	// or a dashboard request may have changed it since this tray last ran).
-	// boxtray.json is the start-up pick if neither has one.
-	mgr.Handshake, mgr.SeedChosen, mgr.Logf = true, true, lg.Printf
+	mgr.Handshake, mgr.Logf = true, lg.Printf
 	mgr.Persist = func(m mode.Mode, at time.Time) {
 		if err := host.save(m, at); err != nil {
 			lg.Printf("could not save the mode in host.json: %v", err)
-		}
-		if cfg == "" {
-			return
-		}
-		if err := saveMode(cfg, m); err != nil {
-			lg.Printf("could not save the mode: %v", err)
 		}
 	}
 	lg.Printf("mode at start: %s", mgr.Chosen())
@@ -158,9 +150,6 @@ func main() {
 	report := func(st mode.Status) {
 		sl.observe(st)
 		drop.observe(st)
-		if !st.Down {
-			dash.warm()
-		}
 		if t != nil {
 			t.setStatus(st)
 		}
@@ -180,7 +169,7 @@ func main() {
 	up := autoUpdater(os.Args[1:], guardedProjectSetting(mgr), lg.Printf, func(start func() bool) {
 		finish := func() bool {
 			drop.setPaused(true)
-			if finishUpdate(&releases, mgr, quitTimeout, lg.Printf, start) {
+			if finishUpdate(&releases, quitTimeout, lg.Printf, start) {
 				cancel()
 				return true
 			}
@@ -229,8 +218,7 @@ func main() {
 		t.restartIcon()
 	}
 	lg.Printf("exit: message loop ended")
-	// Stop ticking, then let a release in flight finish and store the last
-	// pick, so the headless enforcer that takes over applies it (#204).
+	// Stop ticking, then let a release in flight finish.
 	// A WSL shutdown in flight ends first: the mode loop runs it.
 	cancel()
 	drop.setPaused(true)
@@ -239,7 +227,7 @@ func main() {
 	case <-time.After(quitTimeout):
 		lg.Printf("quit: gave up waiting for the mode loop after %s", quitTimeout)
 	}
-	beforeQuit(&releases, mgr, quitTimeout, lg.Printf)
+	beforeQuit(&releases, quitTimeout, lg.Printf)
 	lg.Printf("exit")
 }
 

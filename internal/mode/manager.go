@@ -97,17 +97,12 @@ type Manager struct {
 	// the project's chosen mode, publishes its own picks there, and applies
 	// the dashboard's requests. Both enforcers set it.
 	Handshake bool
-	// SeedChosen makes a manager that finds no chosen mode in the project
-	// publish its own, so the tray's saved pick becomes the project's. The
-	// headless enforcer leaves it off: its Full is a default, not a choice.
-	SeedChosen bool
-	// Persist, if set, is called with a mode adopted from the project or a
-	// request and its time, or a seeded one and no time, so the enforcer can
-	// save it on Windows like a menu click.
+	// Persist, if set, is called with a mode and its time when it is adopted
+	// from the project or a request, or is newer than the project's at the
+	// first sync, so the enforcer can save it on Windows like a menu click.
 	Persist func(Mode, time.Time)
-	// HostOff, if set, says the host is down and meant to stay down, with the
-	// pick saved on Windows. Storing a pick in Incus would start it, so
-	// BeginRelease and StorePending leave that to the first tick after a start.
+	// HostOff, if set, says the host is down and meant to stay down, so a
+	// caller outside the mode loop leaves it alone: any Incus call starts it.
 	HostOff func(context.Context) bool
 	// Logf, if set, records adopted and dropped requests.
 	Logf func(format string, args ...any)
@@ -116,7 +111,6 @@ type Manager struct {
 	chosen      Mode
 	choiceAt    time.Time // when chosen was picked: a click, or a request's time
 	chosenDirty bool      // chosen is not yet stored in ProjectChosenKey
-	seedAt      time.Time // the time a seeded pick is stored under (choiceAt stays zero)
 
 	chosenSynced bool // ProjectChosenKey was read once (guarded by tickMu)
 
@@ -497,13 +491,7 @@ func (m *Manager) thaw(ctx context.Context, eff Mode, in Instance, state string)
 // Otherwise it cancels the tick or Guard call in progress and waits for it,
 // drops queued and running reclaims and waits for their wsl.exe calls to end,
 // and keeps any new tick or Guard call from calling out until EndRelease.
-//
-// With Handshake set it then stores the latest pick that no tick has stored
-// yet (a click the cancelled tick never wrote, or one made during that
-// write), bounded by ctx: once the distro is
-// down, an enforcer that takes over (the headless one, after Quit) reads the
-// pick from the project, and would otherwise apply an older one (#204).
-func (m *Manager) BeginRelease(ctx context.Context) bool {
+func (m *Manager) BeginRelease() bool {
 	if !m.releasing.CompareAndSwap(false, true) {
 		return false
 	}
@@ -514,11 +502,6 @@ func (m *Manager) BeginRelease(ctx context.Context) bool {
 	m.cancelMu.Unlock()
 	m.tickMu.Lock()
 	m.rc.forgetAll()
-	if m.Handshake && !m.hostOff(ctx) {
-		if err := m.storeChosen(ctx); err != nil {
-			m.logf("release memory: %v", err)
-		}
-	}
 	m.tickMu.Unlock()
 	m.rc.wait()
 	return true

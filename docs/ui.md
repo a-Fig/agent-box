@@ -653,10 +653,11 @@ controller, which counts the minute from when it queued the control, is the one 
   runs `tailscale serve --bg --https=443 http://127.0.0.1:7766`; port 7766 was chosen so nothing
   else on the distro takes it.
 - The tray's **Open dashboard** item opens `https://agent-box.<tailnet>.ts.net`. It asks the
-  distro's Tailscale for that name (`tailscale serve status --json`, then `tailscale status
-  --json`), keeps the last answer so a click after Release memory still opens the window (which
-  waits on its "PC unreachable" screen), and takes `dashboard_url` in `boxtray.json` over both
-  (`cmd/boxtray/dashboard.go`). What goes wrong goes to `boxtray.log`.
+  distro's Tailscale for that name (`tailscale serve status --json`), keeps the last answer so a
+  later click after Release memory still opens the window (which waits on its "PC unreachable"
+  screen), and takes `dashboard_url` in `boxtray.json` over it (`cmd/boxtray/dashboard.go`).
+  What goes wrong goes to `boxtray.log`, and so does a click with WSL down before any lookup
+  has worked, which opens nothing.
 - The laptop's `box ui` and `box app` get that address from the `pc` remote's host name.
 
 ## Build history (original order of work)

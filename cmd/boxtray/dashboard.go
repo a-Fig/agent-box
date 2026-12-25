@@ -70,24 +70,6 @@ func parseServeStatus(b []byte) (string, error) {
 	return "", errors.New("tailscale serve status: nothing on 443 proxies to boxd")
 }
 
-// parseTailscaleStatus is the distro's own MagicDNS name in `tailscale status --json`, which is
-// the name Tailscale serve answers on.
-func parseTailscaleStatus(b []byte) (string, error) {
-	var st struct {
-		Self struct {
-			DNSName string `json:"DNSName"`
-		} `json:"Self"`
-	}
-	if err := json.Unmarshal(b, &st); err != nil {
-		return "", fmt.Errorf("tailscale status: %v", err)
-	}
-	name := strings.TrimSuffix(st.Self.DNSName, ".")
-	if name == "" {
-		return "", errors.New("tailscale status: no DNS name")
-	}
-	return checkDashURL("https://" + name + "/")
-}
-
 // dashResolver finds the dashboard's address. It keeps the last one it looked up, so a click while
 // WSL is stopped (after Release memory) still opens the window, whose "PC unreachable" screen
 // waits for boxd to come back.
@@ -128,8 +110,7 @@ func (d *dashResolver) resolve(ctx context.Context) (string, error) {
 // stopped by Release memory.
 var errDown = errors.New("WSL isn't running")
 
-// canRun says whether a command may run in the distro now. Asked before each one, so a Release
-// memory that starts between them stops the lookup.
+// canRun says whether a command may run in the distro now.
 func (d *dashResolver) canRun(ctx context.Context) bool {
 	if d.busy != nil && d.busy() {
 		return false
@@ -149,42 +130,16 @@ func (d *dashResolver) refresh(ctx context.Context) (string, error) {
 	return u, nil
 }
 
-// lookup asks Tailscale in the distro: the serve config first, the node's own name second.
+// lookup asks Tailscale in the distro what it serves.
 func (d *dashResolver) lookup(ctx context.Context) (string, error) {
 	if !d.canRun(ctx) {
 		return "", errDown
 	}
 	out, err := d.run(ctx, "tailscale", "serve", "status", "--json")
-	if err == nil {
-		u, perr := parseServeStatus(out)
-		if perr == nil {
-			return u, nil
-		}
-		err = perr
+	if err != nil {
+		return "", err
 	}
-	if !d.canRun(ctx) {
-		return "", errDown
-	}
-	out, err2 := d.run(ctx, "tailscale", "status", "--json", "--peers=false")
-	if err2 != nil {
-		return "", errors.Join(err, err2)
-	}
-	u, err2 := parseTailscaleStatus(out)
-	if err2 != nil {
-		return "", errors.Join(err, err2)
-	}
-	return u, nil
-}
-
-// needsWarm says whether a lookup ahead of a click would help: no dashboard_url, and no address
-// looked up yet.
-func (d *dashResolver) needsWarm() bool {
-	if d.explicit() != "" {
-		return false
-	}
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	return d.cached == ""
+	return parseServeStatus(out)
 }
 
 // parseDashboardArgs reads `--dashboard --url <url>`. ok is false when args don't ask for the
