@@ -37,34 +37,34 @@ func portBox(name, status, addr, port string) Instance {
 // portRig is a Ports whose tailscale is a set of served ports.
 type portRig struct {
 	*Ports
-	served   map[int]serveKind
+	served   map[int]bool
 	calls    []string
 	serveErr error
 }
 
 func testPorts(t *testing.T, file string) *portRig {
-	r := &portRig{served: map[int]serveKind{}}
+	r := &portRig{served: map[int]bool{}}
 	r.Ports = &Ports{
 		Owners: []string{"owner@example.com"},
 		File:   file,
 		Logf:   t.Logf,
-		Serve: func(_ context.Context, port int, kind serveKind, on bool) error {
+		Serve: func(_ context.Context, port int, on bool) error {
 			if r.serveErr != nil {
 				return r.serveErr
 			}
 			r.calls = append(r.calls, fmt.Sprintf("%d %v", port, on))
 			if on {
-				r.served[port] = kind
+				r.served[port] = true
 				return nil
 			}
-			if r.served[port] != kind {
+			if !r.served[port] {
 				return errors.New("no matching handler")
 			}
 			delete(r.served, port)
 			return nil
 		},
-		Served: func(context.Context) (serveStatus, error) {
-			return serveStatus{ports: maps.Clone(r.served)}, r.serveErr
+		Served: func(context.Context) (map[int]bool, error) {
+			return maps.Clone(r.served), r.serveErr
 		},
 		Listen: func(string) (net.Listener, error) { return net.Listen("tcp", "127.0.0.1:0") },
 		BridgeAddrs: func() ([]net.Addr, error) {
@@ -101,7 +101,7 @@ func (r *portRig) targets() string {
 func TestPortsSyncGivesEachPublishedBoxAPortOfItsOwn(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "ports.json")
 	r := testPorts(t, file)
-	r.served[443], r.served[7850] = serveHTTPS, serveHTTPS // the dashboard, and an entry an earlier boxd left
+	r.served[443], r.served[7850] = true, true // the dashboard, and an entry an earlier boxd left
 	ctx := context.Background()
 	boxes := []Instance{
 		portBox("a", "Running", "10.22.127.5", "8080"),
@@ -154,7 +154,7 @@ func TestPortsSyncGivesEachPublishedBoxAPortOfItsOwn(t *testing.T) {
 	// A new boxd reads the file: the same boxes answer at the same ports, and
 	// the entry of a box that went meanwhile is turned off.
 	again := testPorts(t, file)
-	again.served = map[int]serveKind{443: serveHTTPS, 7802: serveHTTPS, 7803: serveHTTPS, 7804: serveHTTPS, 7805: serveHTTPS, 7806: serveHTTPS}
+	again.served = map[int]bool{443: true, 7802: true, 7803: true, 7804: true, 7805: true, 7806: true}
 	again.serveErr = errors.New("tailscaled isn't up")
 	again.Sync(ctx, boxes[:7]) // 0early is gone
 	if again.PublicPort(Instance{Name: "d", CreatedAt: t0}, 9000) != 0 || len(again.open) != 0 {
@@ -178,23 +178,17 @@ func TestPortsSyncGivesEachPublishedBoxAPortOfItsOwn(t *testing.T) {
 
 func TestPortsWaitForOldServeEntryToCloseBeforeListening(t *testing.T) {
 	r := testPorts(t, filepath.Join(t.TempDir(), "ports.json"))
-	r.served[7800] = serveTCP
+	r.served[7800] = true
 	serve := r.Serve
 	off := 0
-	r.Serve = func(ctx context.Context, port int, kind serveKind, on bool) error {
+	r.Serve = func(ctx context.Context, port int, on bool) error {
 		if port == 7800 && !on {
 			off++
-			if kind != serveTCP {
-				t.Fatalf("off used %q, want %q", kind, serveTCP)
-			}
-			if off == 1 {
+			if off <= 2 {
 				return errors.New("off failed")
 			}
-			if off == 2 {
-				return nil // status still reports an entry
-			}
 		}
-		return serve(ctx, port, kind, on)
+		return serve(ctx, port, on)
 	}
 	listen := r.Listen
 	listens := 0
@@ -214,8 +208,8 @@ func TestPortsWaitForOldServeEntryToCloseBeforeListening(t *testing.T) {
 		}
 	}
 	r.Sync(ctx, []Instance{web, other})
-	if listens != 1 || r.PublicPort(web, 8080) != 7800 || r.served[7800] != serveHTTPS {
-		t.Fatalf("after cleanup: %d binds, port %d, kind %q", listens, r.PublicPort(web, 8080), r.served[7800])
+	if listens != 1 || r.PublicPort(web, 8080) != 7800 || !r.served[7800] {
+		t.Fatalf("after cleanup: %d binds, port %d, served %v", listens, r.PublicPort(web, 8080), r.served[7800])
 	}
 }
 
@@ -230,14 +224,14 @@ func TestPortsOffErrorChecksWhetherEntryIsGone(t *testing.T) {
 				delete(r.served, 7800)
 			}
 			serve := r.Serve
-			r.Serve = func(ctx context.Context, port int, kind serveKind, on bool) error {
+			r.Serve = func(ctx context.Context, port int, on bool) error {
 				if !on {
-					if err := serve(ctx, port, kind, on); err != nil {
+					if err := serve(ctx, port, on); err != nil {
 						return err
 					}
 					return context.DeadlineExceeded
 				}
-				return serve(ctx, port, kind, on)
+				return serve(ctx, port, on)
 			}
 			delete(web.Config, jobrun.PortKey)
 			r.Sync(ctx, []Instance{web})
@@ -248,73 +242,10 @@ func TestPortsOffErrorChecksWhetherEntryIsGone(t *testing.T) {
 	}
 }
 
-func TestPortsWaitForTCPForwardToTheirListenerToClose(t *testing.T) {
-	for _, tc := range []struct {
-		port int
-		kind serveKind
-	}{
-		{7800, serveTCP},
-		{7443, serveTLS},
-	} {
-		t.Run(string(tc.kind), func(t *testing.T) {
-			r := testPorts(t, filepath.Join(t.TempDir(), "ports.json"))
-			r.served[tc.port] = tc.kind
-			serve, served := r.Serve, r.Served
-			r.Serve = func(ctx context.Context, port int, kind serveKind, on bool) error {
-				if port == tc.port && !on {
-					return errors.New("off failed")
-				}
-				return serve(ctx, port, kind, on)
-			}
-			r.Served = func(ctx context.Context) (serveStatus, error) {
-				s, err := served(ctx)
-				if s.ports[tc.port] == tc.kind {
-					s.tcpTargets = map[int]bool{7801: true}
-				}
-				return s, err
-			}
-			listen, binds := r.Listen, 0
-			r.Listen = func(addr string) (net.Listener, error) {
-				if addr == "127.0.0.1:7801" {
-					binds++
-				}
-				return listen(addr)
-			}
-			boxes := []Instance{
-				portBox("a", "Running", "10.22.127.5", "8080"),
-				portBox("b", "Running", "10.22.127.6", "8080"),
-				portBox("c", "Running", "10.22.127.7", "8080"),
-			}
-			ctx := context.Background()
-			r.Sync(ctx, boxes)
-			if binds != 0 || r.PublicPort(boxes[1], 8080) != 0 || r.PublicPort(boxes[2], 8080) != 7802 {
-				t.Fatalf("while forward remains: %d binds, ports %d and %d", binds, r.PublicPort(boxes[1], 8080), r.PublicPort(boxes[2], 8080))
-			}
-			delete(r.served, tc.port)
-			r.Sync(ctx, boxes)
-			if binds != 1 || r.PublicPort(boxes[1], 8080) != 7801 {
-				t.Fatalf("after forward removal: %d binds, port %d", binds, r.PublicPort(boxes[1], 8080))
-			}
-		})
-	}
-}
-
-func TestParseServeStatusReadsProtocols(t *testing.T) {
-	status, err := parseServeStatus([]byte(`{
-		"TCP": {"7800":{"HTTPS":true},"7801":{"HTTP":true},
-			"7443":{"TCPForward":"127.0.0.1:7802"},
-			"7803":{"TCPForward":"localhost:7807","TerminateTLS":"node.example.ts.net"},
-			"7804":{},"7809":{"TCPForward":"192.0.2.1:7880"}},
-		"Foreground":{"session":{"TCP":{"7805":{"TCPForward":"[::ffff:127.0.0.1]:7806"}}}},
-		"Services":{"svc:test":{"TCP":{"443":{"TCPForward":"127.0.0.1:7808"}}}}
-	}`))
-	want := map[int]serveKind{7800: serveHTTPS, 7801: serveHTTP, 7443: serveTCP, 7803: serveTLS, 7804: "", 7805: "", 7809: serveTCP}
-	if err != nil || !maps.Equal(status.ports, want) {
-		t.Fatalf("got %v, %v; want %v", status.ports, err, want)
-	}
-	targets := map[int]bool{7802: true, 7806: true, 7807: true, 7808: true}
-	if !maps.Equal(status.tcpTargets, targets) {
-		t.Fatalf("TCP destinations: got %v, want %v", status.tcpTargets, targets)
+func TestParseServeStatus(t *testing.T) {
+	ports, err := parseServeStatus([]byte(`{"TCP":{"443":{"HTTPS":true},"7801":{"TCPForward":"127.0.0.1:22"}},"Web":{}}`))
+	if err != nil || !maps.Equal(ports, map[int]bool{443: true, 7801: true}) {
+		t.Fatalf("got %v, %v", ports, err)
 	}
 }
 

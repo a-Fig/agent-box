@@ -46,9 +46,9 @@ type Ports struct {
 	// restart of boxd or the host.
 	File string
 	// Serve turns `tailscale serve` for a loopback port on or off; nil is TailscaleServe.
-	Serve func(ctx context.Context, port int, kind serveKind, on bool) error
-	// Served reads the configured serve ports and TCP destinations; nil is TailscaleServed.
-	Served func(ctx context.Context) (serveStatus, error)
+	Serve func(ctx context.Context, port int, on bool) error
+	// Served reads the public ports `tailscale serve` has; nil is TailscaleServed.
+	Served func(ctx context.Context) (map[int]bool, error)
 	// Listen opens a loopback port; nil is net.Listen.
 	Listen func(addr string) (net.Listener, error)
 	// BridgeAddrs lists the host's addresses on the boxes' bridge; nil reads incusbr0.
@@ -65,7 +65,7 @@ type Ports struct {
 	loaded  bool
 	state   portState
 	open    map[int]*http.Server // public port -> its loopback listener
-	served  map[int]serveKind    // public ports `tailscale serve` has
+	served  map[int]bool         // public ports `tailscale serve` has
 	cleaned bool                 // the serve entries an earlier boxd left were read
 	old     map[int]bool         // those entries, until each is turned off
 	unsaved bool                 // the last write of File failed
@@ -254,7 +254,7 @@ func (p *Ports) Sync(ctx context.Context, ins []Instance) {
 
 	// The listeners and `tailscale serve`, outside the lock: requests go on meanwhile.
 	if p.open == nil {
-		p.open, p.served = map[int]*http.Server{}, map[int]serveKind{}
+		p.open, p.served = map[int]*http.Server{}, map[int]bool{}
 	}
 	if !p.cleaned {
 		// An entry outlives boxd. One for a port nothing publishes now would
@@ -268,30 +268,20 @@ func (p *Ports) Sync(ctx context.Context, ins []Instance) {
 		// Every one in the range is turned off below, and those in use are
 		// then written new: an old entry may forward somewhere else, or have
 		// more handlers than the one boxd writes.
-		for pub, kind := range have.ports {
+		for pub := range have {
 			if pub >= PublicPortMin && pub <= PublicPortMax {
-				p.served[pub], p.old[pub] = kind, true
+				p.served[pub], p.old[pub] = true, true
 			}
 		}
 	}
-	for pub, kind := range p.served {
+	for pub := range p.served {
 		if _, ok := targets[pub]; ok && !p.old[pub] {
 			continue
 		}
-		err := p.serve(ctx, pub, kind, false)
-		// An old web entry can have more than one handler. A failed
-		// command can also have applied, so check what remains in either case.
-		if p.old[pub] || err != nil {
-			have, statusErr := p.listServed(ctx)
-			switch remaining, present := have.ports[pub]; {
-			case statusErr != nil:
-				err = fmt.Errorf("checking serve status: %w", statusErr)
-			case present:
-				p.served[pub] = remaining
-				if err == nil {
-					err = errors.New("serve entry still present")
-				}
-			default:
+		err := p.serve(ctx, pub, false)
+		if err != nil {
+			// A failed command can have applied, and it fails when the entry is already gone.
+			if have, statusErr := p.listServed(ctx); statusErr == nil && !have[pub] {
 				err = nil
 			}
 		}
@@ -313,7 +303,7 @@ func (p *Ports) Sync(ctx context.Context, ins []Instance) {
 	// A box's port counts as closed once its serve entry is off, not before.
 	p.mu.Lock()
 	for name, a := range p.live {
-		if _, served := p.served[a.pub]; boxOf[a.pub] != name && !served {
+		if boxOf[a.pub] != name && !p.served[a.pub] {
 			delete(p.live, name)
 		}
 	}
@@ -323,21 +313,6 @@ func (p *Ports) Sync(ctx context.Context, ins []Instance) {
 			continue
 		}
 		if p.open[pub] == nil {
-			// The public port of a TCP forward can differ from its destination.
-			have, err := p.listServed(ctx)
-			if err != nil {
-				p.say(strconv.Itoa(pub), "boxd: ports: checking serve status for %d: %v", pub, err)
-				continue
-			}
-			if kind, present := have.ports[pub]; present {
-				p.served[pub], p.old[pub] = kind, true
-				p.say(strconv.Itoa(pub), "boxd: ports: waiting for serve entry on %d to close", pub)
-				continue
-			}
-			if have.tcpTargets[pub] {
-				p.say(strconv.Itoa(pub), "boxd: ports: waiting for TCP forwarding to loopback port %d to close", pub)
-				continue
-			}
 			ln, err := p.listen("127.0.0.1:" + strconv.Itoa(pub))
 			if err != nil {
 				p.say(strconv.Itoa(pub), "boxd: ports: %v", err)
@@ -347,12 +322,12 @@ func (p *Ports) Sync(ctx context.Context, ins []Instance) {
 			p.open[pub] = srv
 			go srv.Serve(ln)
 		}
-		if _, served := p.served[pub]; !served {
-			if err := p.serve(ctx, pub, serveHTTPS, true); err != nil {
+		if !p.served[pub] {
+			if err := p.serve(ctx, pub, true); err != nil {
 				p.say(strconv.Itoa(pub), "boxd: ports: tailscale serve on %d: %v", pub, err)
 				continue
 			}
-			p.served[pub] = serveHTTPS
+			p.served[pub] = true
 		}
 		p.say(strconv.Itoa(pub), "boxd: ports: %d is on the tailnet for %s", pub, name)
 		if !unread[name] {
@@ -515,17 +490,14 @@ func (p *Ports) listen(addr string) (net.Listener, error) {
 	return net.Listen("tcp", addr)
 }
 
-func (p *Ports) serve(ctx context.Context, port int, kind serveKind, on bool) error {
-	if kind == "" {
-		return errors.New("unmanaged serve entry")
-	}
+func (p *Ports) serve(ctx context.Context, port int, on bool) error {
 	if p.Serve != nil {
-		return p.Serve(ctx, port, kind, on)
+		return p.Serve(ctx, port, on)
 	}
-	return TailscaleServe(ctx, port, kind, on)
+	return TailscaleServe(ctx, port, on)
 }
 
-func (p *Ports) listServed(ctx context.Context) (serveStatus, error) {
+func (p *Ports) listServed(ctx context.Context) (map[int]bool, error) {
 	if p.Served != nil {
 		return p.Served(ctx)
 	}
@@ -551,13 +523,13 @@ const serveTimeout = 10 * time.Second
 // TailscaleServe is Ports.Serve outside tests: HTTPS on the node's tailnet
 // name at port, forwarded to the same port on loopback. Tailnet only: never
 // Funnel.
-func TailscaleServe(ctx context.Context, port int, kind serveKind, on bool) error {
+func TailscaleServe(ctx context.Context, port int, on bool) error {
 	ctx, cancel := context.WithTimeout(ctx, serveTimeout)
 	defer cancel()
 	n := strconv.Itoa(port)
 	args := []string{"serve", "--bg", "--https=" + n, "http://127.0.0.1:" + n}
 	if !on {
-		args = []string{"serve", "--" + string(kind) + "=" + n, "off"}
+		args = []string{"serve", "--https=" + n, "off"}
 	}
 	out, err := exec.CommandContext(ctx, "tailscale", args...).CombinedOutput()
 	if err != nil {
@@ -567,93 +539,25 @@ func TailscaleServe(ctx context.Context, port int, kind serveKind, on bool) erro
 }
 
 // TailscaleServed reads `tailscale serve status --json`.
-func TailscaleServed(ctx context.Context) (serveStatus, error) {
+func TailscaleServed(ctx context.Context) (map[int]bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, serveTimeout)
 	defer cancel()
 	out, err := exec.CommandContext(ctx, "tailscale", "serve", "status", "--json").Output()
 	if err != nil {
-		return serveStatus{}, err
+		return nil, err
 	}
 	return parseServeStatus(out)
 }
 
-type serveKind string
-
-const (
-	serveHTTPS serveKind = "https"
-	serveHTTP  serveKind = "http"
-	serveTCP   serveKind = "tcp"
-	serveTLS   serveKind = "tls-terminated-tcp"
-)
-
-type serveStatus struct {
-	ports      map[int]serveKind
-	tcpTargets map[int]bool // loopback destination ports, independent of the public port
-}
-
-func parseServeStatus(out []byte) (serveStatus, error) {
-	type tcpConfig struct {
-		TCP map[int]struct {
-			HTTPS, HTTP              bool
-			TCPForward, TerminateTLS string
-		}
-	}
-	type serveConfig struct {
-		tcpConfig
-		Services map[string]tcpConfig
-	}
-	var status struct {
-		serveConfig
-		Foreground map[string]serveConfig
-	}
+// parseServeStatus is the public ports in the status, whatever each one serves.
+func parseServeStatus(out []byte) (map[int]bool, error) {
+	var status struct{ TCP map[int]struct{} }
 	if err := json.Unmarshal(out, &status); err != nil {
-		return serveStatus{}, err
+		return nil, err
 	}
-	ports := make(map[int]serveKind, len(status.TCP))
-	for port, h := range status.TCP {
-		switch {
-		case h.TCPForward != "" && h.TerminateTLS != "":
-			ports[port] = serveTLS
-		case h.TCPForward != "":
-			ports[port] = serveTCP
-		case h.HTTPS:
-			ports[port] = serveHTTPS
-		case h.HTTP:
-			ports[port] = serveHTTP
-		default:
-			ports[port] = ""
-		}
+	ports := map[int]bool{}
+	for port := range status.TCP {
+		ports[port] = true
 	}
-	for _, fg := range status.Foreground {
-		for port := range fg.TCP {
-			ports[port] = "" // a background off command cannot remove a foreground entry
-		}
-	}
-	targets := map[int]bool{}
-	addTargets := func(cfg tcpConfig) {
-		for _, h := range cfg.TCP {
-			host, port, err := net.SplitHostPort(h.TCPForward)
-			if err != nil {
-				continue // web handlers and Unix socket forwards have no TCP destination
-			}
-			// A hostname may resolve to loopback. Only exclude IPs we know cannot.
-			if ip := net.ParseIP(host); ip != nil && !ip.IsLoopback() && !ip.IsUnspecified() {
-				continue
-			}
-			if n, err := strconv.Atoi(port); err == nil {
-				targets[n] = true
-			}
-		}
-	}
-	addConfigTargets := func(cfg serveConfig) {
-		addTargets(cfg.tcpConfig)
-		for _, svc := range cfg.Services {
-			addTargets(svc)
-		}
-	}
-	addConfigTargets(status.serveConfig)
-	for _, fg := range status.Foreground {
-		addConfigTargets(fg)
-	}
-	return serveStatus{ports: ports, tcpTargets: targets}, nil
+	return ports, nil
 }
