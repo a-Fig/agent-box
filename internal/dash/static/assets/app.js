@@ -90,9 +90,24 @@ function fleetRow(m, r) {
   // The same dots as Overview's card: hollow when the host doesn't answer, red when it answers but
   // nothing applies its mode.
   const dot = !m.reachable ? "dot-off" : !alive ? "dot-bad" : modeDot(m.mode);
+  // The hint says what the line says, in the same order.
+  const quiet = "The controller hasn't heard from this host for a few minutes: it may be asleep or off.";
+  const about = !m.reachable
+    ? "The host isn't answering: it may be asleep or off."
+    : !alive
+      ? m.stale && m.seenAt
+        ? "At its last report nothing applied the mode on this host, so mode changes wait. " + quiet
+        : "Nothing applies the mode on this host, so mode changes wait."
+      : m.stale && m.seenAt
+        ? quiet + " Its mode, boxes and jobs are as it last reported them."
+      : fixed
+        ? (MODE_HINTS[m.mode] || "") + " No tray runs on this host, so its mode stays as it is."
+      : req
+        ? "Switching to " + modeLabel(req.mode) + ", asked from " + req.by + "."
+        : (MODE_HINTS[m.mode] || "") + (m.enforcer === "headless" ? " Nobody is logged on, so the headless enforcer applies it." : "");
   return h(
     "a",
-    hint(hostKind(m).label + ": " + (MODE_HINTS[m.mode] || ""), { class: "menu-button side-host", href: hostLink(m), "data-key": "host-" + m.id, "aria-current": r.name === "fleet" && r.key === m.id ? "page" : null, onclick: () => setDrawer(false) }, "inner"),
+    hint(hostKind(m).label + ": " + about, { class: "menu-button side-host", href: hostLink(m), "data-key": "host-" + m.id, "aria-current": r.name === "fleet" && r.key === m.id ? "page" : null, onclick: () => setDrawer(false) }, "inner"),
     icon(hostKind(m).icon),
     h("span", { class: "label side-host-text" }, h("span", { class: "side-host-name truncate" }, m.name), h("span", { class: "side-host-line" }, h("span", { class: "dot " + dot }), state)),
   );

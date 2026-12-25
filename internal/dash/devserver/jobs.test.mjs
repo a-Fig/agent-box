@@ -13,12 +13,14 @@ before(async () => {
 });
 after(() => browser?.close());
 
-async function jobsPage(t) {
+// hide leaves a job out of the state the page gets, though boxd has it.
+async function jobsPage(t, hide = () => false) {
   const page = await browser.newPage();
   page.setDefaultTimeout(5000);
   t.after(() => page.close());
   const state = await (await page.request.get(fixture + "/api/state")).json();
-  await page.route("**/api/state", (route) => route.fulfill({ json: state }));
+  const shown = { ...state, jobs: state.jobs.filter((j) => !hide(j, state)) };
+  await page.route("**/api/state", (route) => route.fulfill({ json: shown }));
   await page.addInitScript(() => {
     window.EventSource = class extends EventTarget {
       constructor() {
@@ -98,19 +100,69 @@ test("a running job's badge has no animation: one costs a tenth of a core for as
   assert.deepEqual(await page.evaluate(() => document.getAnimations().map((a) => a.animationName)), []);
 });
 
-test("deleting a box with a running job asks first, in boxd's words, and deletes only once confirmed", async (t) => {
-  const { page, state } = await jobsPage(t);
-  const job = state.jobs.find((j) => j.state === "running");
+// The deletes the page asked for, as it posted them.
+function deletes(page) {
+  const posts = [];
+  page.on("request", (r) => r.url().endsWith("/delete") && posts.push(r.postDataJSON()));
+  return posts;
+}
+const runningOnBox = (state) => state.jobs.filter((j) => j.state === "running" && state.boxes.some((b) => b.uid === j.boxUid && b.machine === j.machine));
+
+test("a delete refused late, for a job the page didn't know of, leaves the open dialog alone", async (t) => {
+  const { page, state } = await jobsPage(t, (j, st) => j.boxUid && j.boxUid === runningOnBox(st)[0].boxUid);
+  const posts = deletes(page);
+  const [hidden, ...rest] = runningOnBox(state);
+  const other = rest.find((j) => j.boxUid !== hidden.boxUid);
+  let answer;
+  const held = new Promise((ok) => (answer = ok));
+  await page.route("**/delete", async (route) => {
+    await held;
+    await route.continue();
+  });
+  await page.route("**/cancel", (route) => route.fulfill({ json: {} })); // the job stays for the next test
   await page.goto(fixture + "/#boxes");
-  const del = page.locator(`[data-key="del-${job.machine}/${job.box}"]`);
+  const del = page.locator(`[data-key="del-${hidden.machine}/${hidden.box}"]`);
   await del.click();
+  await page.goto(fixture + "/#jobs/" + encodeURIComponent(other.key));
+  await page.locator(`[data-key="cancel-${other.key}"]`).first().click();
+  const dialog = page.getByRole("alertdialog");
+  await dialog.getByText("Cancel this job?").waitFor();
+  const refused = page.waitForResponse("**/delete");
+  answer();
+  assert.equal((await refused).status(), 409);
+  await page.locator(".toast.bad").filter({ hasText: "nothing was deleted" }).waitFor();
+  assert.match(await dialog.textContent(), /Cancel this job\?/);
+  await page.keyboard.press("Enter");
+  await dialog.waitFor({ state: "detached" });
+  assert.deepEqual(posts.map((p) => p.confirmed), [false]);
+
+  await page.goto(fixture + "/#boxes");
+  await del.click();
+  await dialog.getByText(`Delete ${hidden.box}?`).waitFor();
+  assert.equal(posts.length, 1);
+  await dialog.getByRole("button", { name: "Delete box" }).click();
+  await del.waitFor({ state: "detached" });
+  assert.deepEqual(posts[1], { ...posts[0], confirmed: true });
+});
+
+test("deleting a box with a running job asks on the click, before any request, and deletes only once confirmed", async (t) => {
+  const { page, state } = await jobsPage(t);
+  const posts = deletes(page);
+  const [job] = runningOnBox(state);
+  const key = `del-${job.machine}/${job.box}`;
+  await page.goto(fixture + "/#boxes");
+  const del = page.locator(`[data-key="${key}"]`);
+  await del.focus();
+  await page.keyboard.press("Enter");
   const dialog = page.getByRole("alertdialog");
   await dialog.getByText("Boxes are compute, not storage").waitFor();
   assert.match(await dialog.textContent(), new RegExp(`Delete ${job.box}\\?.* would be interrupted and lost`));
-  await dialog.getByRole("button", { name: "Keep it" }).click();
+  assert.deepEqual(posts, []);
+  await page.keyboard.press("Escape");
   await dialog.waitFor({ state: "detached" });
-  assert.equal(await del.count(), 1);
+  assert.equal(await page.evaluate(() => document.activeElement.dataset.key), key);
   await del.click();
   await dialog.getByRole("button", { name: "Delete box" }).click();
   await del.waitFor({ state: "detached" });
+  assert.deepEqual(posts, [{ createdAt: state.boxes.find((b) => b.uid === job.boxUid).createdAt, confirmed: true }]);
 });

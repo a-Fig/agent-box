@@ -305,24 +305,43 @@ function cancelJob(j) {
   });
 }
 
-// boxd says when a delete would interrupt a job or lose what one just wrote (#247), and only then
-// does the page ask first.
-function deleteBox(b, confirmed = false) {
-  return act(boxKeyOf("del", b), async () => {
-    try {
-      await post("/api/boxes/" + encodeURIComponent(b.name) + "/delete", { createdAt: b.createdAt, confirmed }, b.machine);
-      S.boxes.delete(b.machine + "/" + b.name);
-    } catch (e) {
-      if (e.code !== "needs-confirmation") throw e;
-      confirmDialog({
-        valid: () => sameBox(b),
-        goneText: "Box " + b.name + " went away or was replaced, so nothing was deleted.",
-        title: "Delete " + b.name + "?",
-        body: e.message + " Boxes are compute, not storage: anything on it that wasn't pushed is gone.",
-        action: "Delete box",
-        run: () => deleteBox(b, true),
-      });
-    }
+// Deleting asks first only when a job on the box would be interrupted, or ended so recently that boxd
+// may still be copying its log and files off (#247, dash.RecentJobWindow).
+const RECENT_MS = 2 * 60 * 1000;
+// The boxes boxd refused to delete unconfirmed, for a job this page didn't know of.
+const refusedDelete = new Set();
+
+// The dialog opens on the click or not at all: a reply can take a minute on Cloudflare, and a dialog
+// it opened would land on whatever the user is doing by then. So a refusal is a toast, and the next
+// click asks. On Cloudflare its body can come cut off, with no code.
+function deleteBox(b) {
+  const now = clock.now();
+  const active = jobsOf((j) => ranOn(j, b) && ["running", "paused", "queued"].includes(j.state)).length;
+  const recent = jobsOf((j) => ranOn(j, b) && ["done", "lost"].includes(j.state) && Date.parse(j.endedAt) <= now && Date.parse(j.endedAt) > now - RECENT_MS).length;
+  const box = boxKey(b);
+  const send = (confirmed) =>
+    act(
+      boxKeyOf("del", b),
+      () =>
+        post("/api/boxes/" + encodeURIComponent(b.name) + "/delete", { createdAt: b.createdAt, confirmed }, b.machine).catch((e) => {
+          if (confirmed || !["needs-confirmation", "http-409"].includes(e.code)) throw e;
+          refusedDelete.add(box);
+          throw new Error("A job on " + b.name + " is still working or just ended, so nothing was deleted. Click Delete again to confirm.");
+        }),
+      () => S.boxes.delete(b.machine + "/" + b.name),
+    );
+  if (!active && !recent && !refusedDelete.has(box)) return send(false);
+  const why = [];
+  if (active) why.push(plural(active, "job") + " on it " + (active === 1 ? "is" : "are") + " still working and would be interrupted and lost.");
+  if (recent) why.push(plural(recent, "job") + " on it ended in the last 2 minutes; deleting now can lose the log and files boxd is still copying off the box.");
+  if (!why.length) why.push("When you last tried, a job on it was still working or had just ended. Deleting now can lose its work.");
+  confirmDialog({
+    valid: () => sameBox(b),
+    goneText: "Box " + b.name + " went away or was replaced, so nothing was deleted.",
+    title: "Delete " + b.name + "?",
+    body: why.join(" ") + " Boxes are compute, not storage: anything on it that wasn't pushed is gone.",
+    action: "Delete box",
+    run: () => send(true),
   });
 }
 
@@ -968,7 +987,7 @@ function loadBoxJobs(b) {
   // snapshot, which may lack jobs the old one had.
   const mine = { state: "loading", jobs: prev?.shown || prev?.jobs || [], more: prev?.more || false, gen: S.gen };
   boxJobs.set(k, mine);
-  const p = new URLSearchParams({ box: b.name, machine: b.machine, uid: b.uid || "", limit: String(BOX_JOBS) });
+  const p = new URLSearchParams({ box: b.name, machine: b.machine, uid: b.uid || "", created: b.createdAt, limit: String(BOX_JOBS) }); // created is for boxd 0.2.0
   api("/api/jobs?" + p)
     .then((page) => {
       if (boxJobs.get(k) !== mine) return;

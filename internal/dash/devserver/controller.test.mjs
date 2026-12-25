@@ -205,7 +205,7 @@ test("a stale host's card says its tray as at its last report", async (t) => {
   assert.equal(await line.locator(".dot-off").count(), 1);
 });
 
-test("a stale host whose tray was down says so in its line", async (t) => {
+test("a stale host whose tray was down says so in its line and its tip", async (t) => {
   const page = await browser.newPage();
   t.after(() => page.close());
   await page.route("**/api/state", async (route) => {
@@ -218,6 +218,7 @@ test("a stale host whose tray was down says so in its line", async (t) => {
   const row = page.locator('[data-key="host-studio"]');
   await row.waitFor();
   assert.match(await row.innerText(), /Nothing enforcing/);
+  assert.match(await row.getAttribute("data-tip"), /At its last report nothing applied the mode/);
 });
 
 test("a first load the controller refuses says why, not that the PC is unreachable", async (t) => {
@@ -242,3 +243,36 @@ test("history and logs are on the PC's dashboard", async (t) => {
   await page.getByText(/The whole log is on the PC's dashboard/).waitFor();
   assert.ok(!asked.some((p) => p.startsWith("/api/history") || p.endsWith("/log")), asked.join(" "));
 });
+
+// A 409 that lists a job with a very long command is over the controller's limit, and comes back as
+// the start of its text (boxd's resultBody): no code, no message.
+for (const known of [true, false])
+  test(`a busy box is deleted once confirmed though boxd's refusal comes cut off, with its job ${known ? "" : "not "}on the page`, async (t) => {
+    const page = await browser.newPage();
+    page.setDefaultTimeout(8000);
+    t.after(() => page.close());
+    const state = await (await page.request.get(fixture + "/api/state")).json();
+    const box = state.boxes.find((b) => b.machine === "pc" && state.jobs.some((j) => j.state === "running" && j.boxUid === b.uid));
+    await page.route("**/api/state", async (route) => {
+      const st = await (await route.fetch()).json();
+      if (!known) st.jobs = st.jobs.filter((j) => j.boxUid !== box.uid);
+      await route.fulfill({ json: st });
+    });
+    await page.route("**/api/commands/*", async (route) => {
+      const c = await (await route.fetch()).json();
+      if (c.result?.status === 409) c.result.body = JSON.stringify(c.result.body).slice(0, -1);
+      await route.fulfill({ json: c });
+    });
+    const posts = [];
+    page.on("request", (r) => r.url().endsWith("/delete") && posts.push(r.postDataJSON()));
+    await page.goto(fixture + "/#boxes");
+    const del = page.locator(`[data-key="del-pc/${box.name}"]`);
+    await del.click();
+    if (!known) {
+      await page.locator(".toast.bad").filter({ hasText: "Click Delete again to confirm" }).waitFor();
+      await del.click();
+    }
+    await page.getByRole("alertdialog").getByRole("button", { name: "Delete box" }).click();
+    await del.waitFor({ state: "detached" });
+    assert.deepEqual(posts.at(-1), { createdAt: box.createdAt, confirmed: true });
+  });
