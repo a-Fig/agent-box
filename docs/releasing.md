@@ -199,8 +199,7 @@ and `AGENT_BOX_NO_UPDATE=1` turns all of this off.
     tray's does (`boxwake-update.json`).
 - **boxd.** An `agent-box-update.timer` in the distro runs `update-boxd.sh` 2 minutes after the
   distro starts, so a PC coming out of My PC updates early (#554), then hourly. It reads the
-  host's channel and hold, has the installed boxd pick the release (`boxd -update-target`; a boxd
-  from before #329 doesn't know it, and the script takes the latest stable release itself), fetches
+  host's channel and hold, has the installed boxd pick the release (`boxd -update-target`), fetches
   the release's `boxd`, unit and `install-boxd.sh`, checks them and probes the new boxd, and runs that
   `install-boxd.sh`, which health-checks the new boxd and rolls back. A boxd that isn't a release
   (`deploy-boxd.sh`'s, or one from before `-version`) is left alone, so a boxd first goes onto
