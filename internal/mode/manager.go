@@ -43,7 +43,7 @@ var holdFormat = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{
 func Held(cfg map[string]string, t time.Time) time.Time {
 	// UTC only, so older reapers interpret the hold the same way.
 	v := cfg[HoldKey]
-	if h, err := time.Parse(time.RFC3339, v); err == nil && h.Year() != 9999 && holdFormat.MatchString(v) && h.After(t) {
+	if h, err := time.Parse(time.RFC3339, v); err == nil && holdFormat.MatchString(v) && h.After(t) {
 		return h
 	}
 	return t
