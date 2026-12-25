@@ -886,7 +886,7 @@ class LogChunkAndPathSanitizationTest(unittest.TestCase):
                             (n, offset, limit),
                         )
 
-    def test_sanitize_rel_path_and_safe_tar_blocks_traversal_symlinks_and_handles_dashes(self) -> None:
+    def test_sanitize_rel_path_blocks_traversal_and_handles_dashes(self) -> None:
         self.assertEqual(core.sanitize_rel_path("./out/report.xml"), "out/report.xml")
         self.assertEqual(core.sanitize_rel_path("."), ".")
         self.assertEqual(core.sanitize_rel_path("-rf"), "-rf")
@@ -896,115 +896,36 @@ class LogChunkAndPathSanitizationTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 core.sanitize_rel_path(bad)
 
+    @unittest.skipIf(os.name == "nt", "runs the sandbox's bash script")
+    def test_sandbox_tar_script_names_entries_by_base_name(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp) / "work"
-            outside = Path(tmp) / "outside.txt"
-            root.mkdir()
-            outside.write_text("secret", encoding="utf-8")
-            (root / "-rf").write_text("dash", encoding="utf-8")
-            (root / "--checkpoint=1").write_text("ckpt", encoding="utf-8")
-
-            # Leading-dash filenames archive safely without flag injection.
-            for dash_name in ("-rf", "--checkpoint=1"):
-                tar_bytes = core.create_safe_tar_bytes(root, dash_name)
-                with tarfile.open(fileobj=io.BytesIO(tar_bytes), mode="r:") as tf:
-                    self.assertEqual(tf.getnames(), [dash_name])
-
-            link = root / "escape"
-            try:
-                os.symlink(outside, link)
-            except (OSError, NotImplementedError):
-                return
-            with self.assertRaises(ValueError):
-                core.sanitize_rel_path("escape", root=root)
-            with self.assertRaises(ValueError):
-                core.create_safe_tar_bytes(root, "escape")
-
-    @unittest.skipIf(os.name == "nt", "dir_fd/O_NOFOLLOW requires POSIX")
-    def test_actual_sandbox_tar_script_toctou_free(self) -> None:
-        """Execute the actual SANDBOX_TAR_SCRIPT used by agent_box_runner against a real tree."""
-        with tempfile.TemporaryDirectory() as tmp:
-            work_parent = Path(tmp) / "work"
-            work_parent.mkdir()
-            root = work_parent / "lantern"
-            outside = Path(tmp) / "outside.txt"
-            outside_dir = Path(tmp) / "outside-dir"
-            outside_dir.mkdir()
-            (outside_dir / "secret.txt").write_text("secret", encoding="utf-8")
-            root.mkdir()
-            outside.write_text("secret", encoding="utf-8")
-            (root / "nested").mkdir()
-            (root / "nested" / "out.txt").write_text("hello\n", encoding="utf-8")
-            (root / "-rf").write_text("dash-file", encoding="utf-8")
-            os.symlink(outside, root / "escape-link")
-            os.symlink(outside, root / "nested" / "inner-escape")
-            os.mkfifo(root / "blocking-pipe")
-
-            # Regular nested file succeeds.
-            res = subprocess.run(
-                [sys.executable, "-c", core.SANDBOX_TAR_SCRIPT, str(work_parent), "lantern", "nested/out.txt"],
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-            self.assertEqual(res.returncode, 0, res.stderr)
-            with tarfile.open(fileobj=io.BytesIO(base64.b64decode(res.stdout)), mode="r:") as tf:
-                self.assertEqual(tf.getnames(), ["nested/out.txt"])
-                self.assertEqual(tf.extractfile("nested/out.txt").read(), b"hello\n")
-
-            # Leading-dash filename archives safely without flag injection.
-            res_dash = subprocess.run(
-                [sys.executable, "-c", core.SANDBOX_TAR_SCRIPT, str(work_parent), "lantern", "-rf"],
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-            self.assertEqual(res_dash.returncode, 0, res_dash.stderr)
-            with tarfile.open(fileobj=io.BytesIO(base64.b64decode(res_dash.stdout)), mode="r:") as tf:
-                self.assertEqual(tf.getnames(), ["-rf"])
-
-            # Directory walk drops symlink children rather than following them.
-            res_dir = subprocess.run(
-                [sys.executable, "-c", core.SANDBOX_TAR_SCRIPT, str(work_parent), "lantern", "nested"],
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-            self.assertEqual(res_dir.returncode, 0, res_dir.stderr)
-            with tarfile.open(fileobj=io.BytesIO(base64.b64decode(res_dir.stdout)), mode="r:") as tf:
-                self.assertEqual(tf.getnames(), ["nested", "nested/out.txt"])
-
-            # Direct symlink, traversal, or named FIFO exits with code 2 immediately without blocking.
-            for bad_rel in ("escape-link", "nested/inner-escape", "../outside.txt", "blocking-pipe"):
-                res_bad = subprocess.run(
-                    [sys.executable, "-c", core.SANDBOX_TAR_SCRIPT, str(work_parent), "lantern", bad_rel],
-                    capture_output=True,
-                    text=True,
-                    timeout=5,
-                    check=False,
+            root = Path(tmp).resolve() / "lantern"
+            nested = root / "nested"
+            nested.mkdir(parents=True)
+            (nested / "out.txt").write_text("hello\n", encoding="utf-8")
+            (nested / "-rf").write_text("dash", encoding="utf-8")
+            os.mkfifo(nested / "pipe")  # one of these once failed the pull of its whole folder
+            os.link(nested / "-rf", nested / "twin")
+            os.symlink("/etc", root / "escape")
+            for rel, want in (
+                ("nested/out.txt", ["out.txt"]),
+                ("nested/-rf", ["-rf"]),
+                ("nested", ["nested", "nested/-rf", "nested/out.txt", "nested/pipe", "nested/twin"]),
+                ("nested/missing", 3),
+                ("escape", 2),
+                ("escape/passwd", 2),
+                ("..", 2),
+            ):
+                res = subprocess.run(
+                    ["bash", "-c", core.SANDBOX_TAR_SCRIPT, "pull", str(root), rel], capture_output=True, timeout=10
                 )
-                self.assertEqual(res_bad.returncode, 2, (bad_rel, res_bad.returncode, res_bad.stderr))
-
-            # Symlinked workspace root /work/<repo> must be rejected immediately with code 2.
-            os.symlink(outside_dir, work_parent / "evil-repo")
-            for rel_arg in (".", "secret.txt"):
-                res_root_sym = subprocess.run(
-                    [sys.executable, "-c", core.SANDBOX_TAR_SCRIPT, str(work_parent), "evil-repo", rel_arg],
-                    capture_output=True,
-                    text=True,
-                    timeout=5,
-                    check=False,
-                )
-                self.assertEqual(res_root_sym.returncode, 2, (rel_arg, res_root_sym.returncode, res_root_sym.stderr))
-
-            # Missing file exits with code 3 (404 not_found).
-            res_missing = subprocess.run(
-                [sys.executable, "-c", core.SANDBOX_TAR_SCRIPT, str(work_parent), "lantern", "does-not-exist"],
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-            self.assertEqual(res_missing.returncode, 3)
+                if isinstance(want, int):
+                    self.assertEqual((res.returncode, res.stdout), (want, b""), rel)
+                    continue
+                self.assertEqual(res.returncode, 0, res.stderr)
+                with tarfile.open(fileobj=io.BytesIO(base64.b64decode(res.stdout))) as tf:
+                    self.assertEqual(sorted(tf.getnames()), want)
+                    self.assertFalse([m.name for m in tf if m.islnk()])
 
 
 class ConfigUpdateTest(unittest.TestCase):

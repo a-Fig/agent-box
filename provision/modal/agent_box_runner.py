@@ -877,7 +877,7 @@ class ModalBackend:
         if not sb_id:
             return 409, "gone", b""
         sb = modal.Sandbox.from_id(sb_id)
-        proc = sb.exec("python3", "-c", core.SANDBOX_TAR_SCRIPT, "/work", rec["repo"], rel)
+        proc = sb.exec("bash", "-c", core.SANDBOX_TAR_SCRIPT, "pull", f"/work/{rec['repo']}", rel)
         encoded = "".join(c.decode("ascii") if isinstance(c, bytes) else c for c in proc.stdout)
         rc = proc.wait()
         if rc == 2:
