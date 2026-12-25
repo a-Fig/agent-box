@@ -36,7 +36,7 @@ type fakeSandboxes struct {
 
 	createErr, execErr, keepErr, killErr, checkErr, readErr error
 	slowRead                                                func(context.Context) // before a read's end
-	onCreate, onExtend                                      func()
+	onCreate, onExtend, onKeep                              func()
 	afterExec                                               func(script string) error
 	maxLife                                                 time.Duration // 0: a day
 }
@@ -92,7 +92,13 @@ func (f *fakeSandboxes) extend(_ context.Context, ref sandboxRef, d time.Duratio
 	return f.alive(ref)
 }
 
-func (f *fakeSandboxes) keep(_ context.Context, ref sandboxRef, d time.Duration) error {
+func (f *fakeSandboxes) keep(ctx context.Context, ref sandboxRef, d time.Duration) error {
+	if end, ok := ctx.Deadline(); ok && time.Until(end) < 40*time.Second {
+		return context.DeadlineExceeded // E2B takes 32 seconds to pause a large sandbox
+	}
+	if f.onKeep != nil {
+		f.onKeep()
+	}
 	if f.keepErr != nil {
 		return f.keepErr
 	}
@@ -326,6 +332,41 @@ func TestSandboxHostRunsAJob(t *testing.T) {
 	s.skew = 10 * time.Minute
 	if _, err := s.c.pullToDir(t.Context(), spec.ID, "README.md", dest); err == nil || !strings.Contains(err.Error(), sandboxGoneMessage) {
 		t.Errorf("pulling after the keep window: %v", err)
+	}
+}
+
+// TestSandboxHostSlowKeep is a list that finds an ended job whose sandbox takes long to pause.
+func TestSandboxHostSlowKeep(t *testing.T) {
+	needSandboxShell(t)
+	s := newSandboxTest(t)
+	keeping, kept := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	s.p.onKeep = func() { once.Do(func() { close(keeping); <-kept }) }
+	s.p.keepErr = errors.New("no room to pause it")
+	spec := s.spec("echo made >made")
+	s.mustSubmit(spec)
+	s.ended()
+	start := time.Now()
+	jobs, err := s.c.list(t.Context(), 5)
+	if err != nil || len(jobs) != 1 || jobs[0].State != "done" || time.Since(start) > 9*time.Second {
+		t.Fatalf("after %v, jobs = %+v, %v", time.Since(start), jobs, err)
+	}
+	<-keeping
+	record := func() *sandboxJob {
+		st, err := s.h.load(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return st.job(spec.ID)
+	}
+	if record().KeepUntil == nil {
+		t.Error("box pull is refused while the sandbox pauses")
+	}
+	close(kept)
+	for end := time.Now().Add(10 * time.Second); record().KeepUntil != nil; time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("a sandbox that couldn't be kept still counts as kept")
+		}
 	}
 }
 

@@ -1,4 +1,4 @@
-// A cloud host's page (#fleet/cloud/<name>, #280): a cloud runner (Modal or Daytona) as box last
+// A cloud host's page (#fleet/cloud/<name>, #280): a cloud runner (Modal, Daytona or E2B) as box last
 // reported it to this boxd (dash/cloud.go): what it has spent this month against its cap, what
 // runs on it, and the page's pause on cloud launches. Cloud hosts have no boxd, mode or boxes, so
 // they get a page of their own rather than the PC's.

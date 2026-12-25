@@ -65,6 +65,7 @@ const usage = `usage:
           [--keep 5m] [--name daytona] [--dry-run]
                                             use Daytona's sandboxes as a cloud host: check the key, build the
                                             image, set the spend cap, and add it to hosts.json
+  box setup e2b --token-in <file|-> [...]   the same with E2B's sandboxes, and the same flags
   box setup cloudflare [--redeploy] [--dry-run]
                                             deploy the free Cloudflare fleet controller and write controller.json
                                             (--redeploy updates code while keeping existing tokens)
@@ -138,7 +139,7 @@ Multiple hosts & cloud:
   cloud runner immediately with box cloud pause|resume|stop; its monthly cap is box's
   estimate (set a hard spend limit with the provider too).
   box setup is for humans, except box setup send --yes once the machine's owner agreed.
-  modal, daytona and cloudflare explain costs and read secrets only from a file or stdin
+  modal, daytona, e2b and cloudflare explain costs and read secrets only from a file or stdin
   (--dry-run previews changes; see docs/cloud.md).
 
 Settings:

@@ -10,7 +10,7 @@ Pick the page for the task in front of you. For an overview and quick start, see
 | Set up a host | [README: Get started](../README.md#get-started) | [provision/README.md](../provision/README.md), then [DESIGN.md](DESIGN.md) for host architecture |
 | Connect a coding agent | [agents/join.md](agents/join.md) | [box.md](box.md) for commands and MCP tools |
 | Run work and follow jobs | [box.md](box.md) | [queue.md](queue.md) when a run waits; [DESIGN.md](DESIGN.md) for push, digests, and box lifetime |
-| Add Modal or Daytona overflow, or a fleet manager | [cloud.md](cloud.md) | [dashboard-cloud.md](dashboard-cloud.md) for the Cloudflare dashboard |
+| Add Modal, Daytona or E2B overflow, or a fleet manager | [cloud.md](cloud.md) | [dashboard-cloud.md](dashboard-cloud.md) for the Cloudflare dashboard |
 | Keep a small server running on a host | [services.md](services.md) | [ports.md](ports.md) for publishing its port on the tailnet |
 | Run T3 Code threads on a host, off the laptop | [sessions.md](sessions.md) | [services.md](services.md) for the box that stays up |
 | Expose a port from a box | [ports.md](ports.md) | [ui.md](ui.md#who-may-look-and-act) for the owner check it shares |
@@ -47,7 +47,7 @@ Changes to `box`, provisioning, or the tray require the live smoke test in
 |---|---|---|
 | [box.md](box.md) | Agents and humans running work on a box | Current `box` CLI and MCP reference |
 | [agents/join.md](agents/join.md) | Coding agents setting up a client machine | Current step-by-step agent instructions |
-| [cloud.md](cloud.md) | Owners adding Modal, Daytona or a fleet manager | Current costs, guardrails, and `box setup` walkthroughs |
+| [cloud.md](cloud.md) | Owners adding Modal, Daytona, E2B or a fleet manager | Current costs, guardrails, and `box setup` walkthroughs |
 | [dashboard-cloud.md](dashboard-cloud.md) | Owners and contributors using the Cloudflare dashboard | Current Cloudflare Access, polling, and remote controls |
 | [queue.md](queue.md) | Contributors and agents waiting on a run | Current queue behavior, scheduling, and API |
 | [services.md](services.md) | Owners running long-lived service boxes | Current `box service` behavior and limits |

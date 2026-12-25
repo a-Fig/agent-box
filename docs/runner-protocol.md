@@ -53,7 +53,7 @@ Non-2xx JSON responses use a uniform error envelope:
 
 ## A runner inside `box`
 
-A sandbox service such as Daytona rents Linux machines and has nowhere to host a runner, so for it
+A sandbox service such as Daytona or E2B rents Linux machines and has nowhere to host a runner, so for it
 `sandboxHost` (`cmd/box/sandbox_host.go`) answers this protocol inside the `box` process, and the
 client code above it is the same as for Modal (#771).
 
@@ -61,7 +61,7 @@ client code above it is the same as for Modal (#771).
   each job with its cost, and ended jobs' logs. A lock file orders the `box` processes that share it.
 - **The job** runs under a script in the sandbox that writes its log, report and exit code to files.
   Any `box` process can read them, so none has to stay. Each sandbox has a time limit at the service,
-  set before the job starts, which deletes it if no `box` comes back.
+  set before the job starts, which ends it if no `box` comes back.
 - **A service** is a `sandboxProvider` (create, delete, run a command, copy a file) and an entry in
   `sandboxKinds` (`cmd/box/sandbox_kinds.go`), which gives it a `box setup` command and a place on the
   Connections page. The image is `provision/sandbox/toolchain.sh`, shared by all of them.
@@ -161,7 +161,7 @@ Cancels a queued or running job.
 
 - **Response:**
   - `200 OK`, [`cancel.json`](protocol/runner-v1/cancel.json): `{"cancelled": true, "exit": 137}`. For a job that had already ended, `cancelled` is `false` and `exit` is its own.
-  - `424 Failed Dependency`, `lost`: the job was lost, so there is no exit code to give. Only the hosts `box` answers for itself (Daytona) send it.
+  - `424 Failed Dependency`, `lost`: the job was lost, so there is no exit code to give. Only the hosts `box` answers for itself (Daytona and E2B) send it.
 
 ### `GET /v1/jobs/{id}/file?path=rel`
 

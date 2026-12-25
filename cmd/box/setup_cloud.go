@@ -58,6 +58,7 @@ const setupUsage = `usage:
                                             rent sandboxes from Daytona when your hosts are busy: build
                                             box's image there, set the budget, add it to hosts.json;
                                             run again, it takes a new key and keeps the other settings
+  box setup e2b --token-in <file|-> [...]   the same with E2B's sandboxes, and the same flags
   box setup cloudflare [--redeploy] [--dry-run]
                                             deploy the free fleet controller, write controller.json;
                                             --redeploy updates its code and keeps its tokens

@@ -46,6 +46,15 @@ var sandboxKinds = []sandboxKind{{
 	},
 	Hard: "Set a hard limit in Daytona too: a monthly budget on the key's project, in its dashboard. With automatic top-up off, an empty wallet stops new sandboxes as well.",
 	Left: "Box's image (agent-box-...) is still in your Daytona account, and the API key still works: delete both at https://app.daytona.com.",
+}, {
+	ID: "e2b", Label: "E2B", Endpoint: e2bEndpoint, New: newE2B,
+	Header: func(key string) map[string]string { return map[string]string{"X-API-Key": key} },
+	Key:    "an API key from https://console.e2b.dev/?tab=keys",
+	Prices: []string{
+		"E2B bills by the second: about $0.27 an hour for box's medium size, at its list prices of 2026-12-24. A new account comes with $100 of credit, once.",
+	},
+	Hard: "Set a hard limit in E2B too: a monthly spending limit at https://console.e2b.dev/?tab=limits.",
+	Left: "Box's templates (agent-box-...) are still in your E2B account, and the API key still works: delete both at https://console.e2b.dev.",
 }}
 
 func sandboxKindOf(id string) (sandboxKind, bool) {
@@ -88,7 +97,7 @@ func (k sandboxKind) costText(limit, keep string) string {
 	} else {
 		line(fmt.Sprintf("Nothing runs between jobs. A sandbox stays %s after its job (--keep) so box pull can copy from it, and that time is billed too.", keep))
 	}
-	line(fmt.Sprintf("If this computer goes offline during a job, the sandbox is billed until the job's time limit and about %d minutes more, or %d and --keep if that is longer.", int((sandboxGrace + sandboxUnseen).Minutes()), int(sandboxGrace.Minutes())))
+	line(fmt.Sprintf("If this computer goes offline during a job, the sandbox is billed until the job's time limit and up to about %d minutes more, or %d and --keep if that is longer.", int((sandboxGrace + sandboxUnseen).Minutes()), int(sandboxGrace.Minutes())))
 	line(k.Hard)
 	line(fmt.Sprintf("Each job copies the repo it runs in, uncommitted changes included, to %s's computers.", k.Label))
 	return b.String()

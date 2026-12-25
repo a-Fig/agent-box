@@ -593,6 +593,7 @@ function tabPage() {
       group([
         row("Modal", ["Metered overflow when every PC is busy. ", cmd("box setup modal --token-in -")]),
         row("Daytona", ["Metered overflow in Daytona's sandboxes, with nothing to deploy. ", cmd("box setup daytona --token-in -")]),
+        row("E2B", ["Metered overflow in E2B's sandboxes, with nothing to deploy. ", cmd("box setup e2b --token-in -")]),
         row("Fleet controller", ["A free Cloudflare Worker that keeps each host's last state. ", cmd("box setup cloudflare")]),
         row("Fleet controller on a host", ["One of your own hosts keeps it instead; only your tailnet reaches it. ", cmd("box setup manager --url https://<host>.<tailnet>.ts.net")]),
         row("PC", "Set the PC up with provision/ (docs/DESIGN.md), add it as an Incus remote, then add it to hosts.json."),
