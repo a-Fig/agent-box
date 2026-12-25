@@ -54,12 +54,19 @@ Several limits stack, so one mistake doesn't become a bill:
     minutes ahead.
 
   Modal bills CPU and memory at the higher of what a container reserves and what it uses, so
-  the runner gives every container limits (`(request, limit)` pairs) and the estimate counts
-  them: CPU is held to what each container reserves, and a job's memory may reach twice its
-  size's (the runner's own containers get more room, since they hold whole bundles and logs). A job past its memory
-  limit is killed. Modal's own bill can still differ, since it adds things box
-  doesn't see. Modal's billing report can't replace the estimate: it is for Team and
-  Enterprise plans only, and reports only whole days or hours.
+  the runner gives every container limits (`(request, limit)` pairs). A job may use its size's CPU
+  and twice its memory; past that memory it is killed. A Function job reserves a quarter of its
+  size, so a job that waits on one test or the network costs far less than a busy one (#770). The
+  CPU and memory above the reservation depend on Modal's machine having them to spare; measured on
+  2026-12-24, busy jobs got the same CPU as with all of it reserved. The runner reads the
+  container's CPU and memory about twice a second, and the estimate counts the higher of that and
+  the reservation, or the limits for any seconds it couldn't measure. The container can't see all
+  the CPU it is billed for, so what it reads is raised by half: Modal billed three busy jobs for
+  1.23 to 1.51 times their reading (2026-12-24). The boot and the 60 s scaledown count as idle. A
+  sandbox and the runner's own containers aren't measured: their CPU is held to what they reserve,
+  and the estimate counts their memory limit. Modal's own bill can still differ, since it adds
+  things box doesn't see. `modal billing report --show-resources` gives the bill itself, but only in whole
+  hours or days, so it can check the estimate and not replace it.
 - **`warnAt`** (default 0.75): the fraction of the cap at which `box status` shows "warning".
 - **`maxConcurrent`** (default 4): most runs at once; more get `409 busy` and go elsewhere.
 - **`maxTimeoutSec`** (default 3600): the longest run allowed, and the limit of a run

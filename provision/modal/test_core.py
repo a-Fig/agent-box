@@ -387,20 +387,112 @@ class SizingAndCostTest(unittest.TestCase):
         self.assertAlmostEqual(got["2027-01"], rate * 60, places=6)
         self.assertEqual(core.container_cost_by_month(start, start, 0.5, 512, ahead_sec=0), {})
 
+    def _metered(self, size: str, readings: list, earlier: dict | None = None) -> dict | None:
+        """JobMeter's totals over (seconds, CPU seconds used so far, GiB held) readings; None is unreadable."""
+        with tempfile.TemporaryDirectory() as tmp:
+            cpu, mem = Path(tmp, "cpuacct/cpuacct.usage"), Path(tmp, "memory/memory.usage_in_bytes")
+            cpu.parent.mkdir()
+            mem.parent.mkdir()
+            now = 0.0
+
+            def write(reading) -> None:
+                nonlocal now
+                if reading is None:
+                    cpu.unlink(missing_ok=True)
+                    return
+                now, used, held = reading
+                cpu.write_text(f"{int(used * 1e9)}\n")
+                mem.write_text(f"{int(held * 1024**3)}\n")
+
+            write(readings[0])
+            meter = core.JobMeter(size, earlier, cgroup=tmp, clock=lambda: now)
+            got = None
+            for reading in readings[1:]:
+                write(reading)
+                got = meter.sample()
+            return got
+
+    def test_job_meter_counts_the_higher_of_request_and_use(self) -> None:
+        # A medium job reserves 0.5 cores and 1 GiB, and may use 2 cores and 8 GiB.
+        idle = self._metered("medium", [(0, 5.0, 0.1), (10, 5.1, 0.1)])
+        self.assertEqual(idle, {"sec": 10.0, "cpuSec": 5.0, "memGiBSec": 10.0})
+        busy = self._metered("medium", [(0, 5.0, 3.0), (10, 17.0, 2.0)])
+        self.assertEqual(busy, {"sec": 10.0, "cpuSec": 12.0 * core.CPU_USE_FACTOR, "memGiBSec": 30.0})
+        # Modal holds the container to its limit, so the factor doesn't pass it.
+        full = self._metered("medium", [(0, 0.0, 0.1), (10, 20.0, 0.1)])
+        self.assertEqual(full, {"sec": 10.0, "cpuSec": 20.0, "memGiBSec": 10.0})
+        # Each stretch is billed on its own: an idle one doesn't offset a busy one.
+        both = self._metered("medium", [(0, 0.0, 0.1), (10, 20.0, 0.1), (20, 20.0, 0.1)])
+        self.assertEqual(both, {"sec": 20.0, "cpuSec": 25.0, "memGiBSec": 20.0})
+        # What an attempt before a preemption measured is kept.
+        again = self._metered("medium", [(0, 0.0, 0.1), (10, 0.0, 0.1)], earlier=busy)
+        self.assertEqual(again, {"sec": 20.0, "cpuSec": 23.0, "memGiBSec": 40.0})
+
+    def test_job_meter_leaves_out_what_it_cannot_read(self) -> None:
+        self.assertIsNone(self._metered("medium", [None, None]))
+        got = self._metered("medium", [(0, 0.0, 0.1), (10, 0.0, 0.1), None, (30, 9.0, 0.1), (35, 9.0, 0.1)])
+        self.assertEqual(got, {"sec": 15.0, "cpuSec": 7.5, "memGiBSec": 15.0})
+
+    def test_metered_function_cost(self) -> None:
+        cpu, mem = rates.CPU_CORE_SEC_USD, rates.MEM_GIB_SEC_USD
+        idle_sec = core.CONTAINER_BOOT_SEC + core.SCALEDOWN_SEC
+        reserved = (0.5 * cpu + 1.0 * mem) * idle_sec  # while it boots and scales down
+        meter = {"sec": 100.0, "cpuSec": 80.0, "memGiBSec": 150.0}
+        cost = core.estimate_job_cost("medium", 100.0, meter=meter)
+        self.assertAlmostEqual(cost["usd"], 80.0 * cpu + 150.0 * mem + reserved, places=6)
+        self.assertEqual(cost["cpuSec"], 80.0)
+        # Seconds no meter covers cost the most the job could have used in them.
+        cost = core.estimate_job_cost("medium", 130.0, meter=meter)
+        self.assertAlmostEqual(cost["usd"], (80.0 + 60.0) * cpu + (150.0 + 240.0) * mem + reserved, places=6)
+        # A job at its limits throughout costs no more than one that nothing measured.
+        full = core.estimate_job_cost("medium", 100.0, meter={"sec": 100.0, "cpuSec": 200.0, "memGiBSec": 800.0})
+        self.assertLessEqual(full["usd"], core.estimate_job_cost("medium", 100.0)["usd"])
+        # The GPU is reserved whole, and a sandbox isn't measured.
+        gpu = core.estimate_job_cost("gpu", 100.0, meter=meter)
+        self.assertGreater(gpu["usd"], rates.GPU_RATES_USD_PER_SEC[core.DEFAULT_GPU_TYPE] * (100.0 + idle_sec))
+        self.assertEqual(
+            core.estimate_job_cost("medium", 100.0, mode="sandbox", meter=meter),
+            core.estimate_job_cost("medium", 100.0, mode="sandbox"),
+        )
+
+    def test_a_metered_job_is_budgeted_and_settled_by_its_use(self) -> None:
+        t0 = datetime(2026, 12, 24, 15, 0, 0, tzinfo=timezone.utc)
+        store: dict = {}
+        spec = {"id": "lantern.20261224-150000-a1b2", "repo": "lantern", "ref": "20261224-150000-a1b2",
+                "cmd": ["true"], "timeoutSec": 900, "size": "medium", "mode": "function"}
+        core.submit_job(store, spec, now=t0)
+        rec = next(v for v in store.values() if isinstance(v, dict) and v.get("id") == spec["id"])
+        core.transition_job(rec, "running", now=t0, attempt=1)
+        now = t0 + timedelta(seconds=100)
+        rec["meter"] = {"sec": 95.0, "cpuSec": 47.5, "memGiBSec": 95.0}
+        want = core.estimate_job_cost("medium", 100.0, meter=rec["meter"])
+        self.assertLess(want["usd"], core.estimate_job_cost("medium", 100.0)["usd"] / 2)
+        state = {"config": dict(core.DEFAULT_CONFIG), "jobs": {rec["id"]: rec}}
+        self.assertEqual(core.compute_budget(state, now)["runningUSD"], want["usd"])
+        # A cancelled job settles from the last measurement and its limits for the seconds since.
+        core.transition_job(rec, "cancelled", now=now, exit_code=130)
+        self.assertEqual(rec["cost"], want)
+
     def test_every_container_has_limits_the_estimate_counts(self) -> None:
-        # Modal bills max(request, use): CPU is held to the request, and memory to a limit the
-        # estimate counts, so use can't pass what the cap counts (#362).
+        # Modal bills max(request, use), so use can't pass what the cap counts: a container is held
+        # to what the estimate counts (#362), or is a Function job, whose use is measured and whose
+        # limits are counted where it isn't (#770).
         self.assertEqual(core.pinned(2.0), (2.0, 2.0))
-        self.assertEqual(core.job_memory("medium"), (4096, 4096 * core.JOB_MEMORY_LIMIT_FACTOR))
+        self.assertEqual(core.sandbox_memory("medium"), (4096, 4096 * core.JOB_MEMORY_LIMIT_FACTOR))
+        self.assertEqual(core.job_cpu("medium"), (0.5, 2.0))
+        self.assertEqual(core.job_memory("medium"), (1024, 4096 * core.JOB_MEMORY_LIMIT_FACTOR))
         self.assertIsInstance(core.job_memory("small")[1], int)
         src = (MODAL_DIR / "agent_box_runner.py").read_text(encoding="utf-8")
         cpus = re.findall(r"(?:\bcpu=|\"cpu\": )([^,\n]+)", src)
         mems = re.findall(r"(?:\bmemory=|\"memory\": )([^\n]+)", src)
         self.assertEqual((len(cpus), len(mems)), (8, 8), (cpus, mems))
         for cpu in cpus:
-            self.assertTrue(cpu.startswith("core.pinned("), cpu)
+            self.assertTrue(cpu.startswith(("core.job_cpu(", "core.pinned(")), cpu)
         for mem in mems:
-            self.assertTrue(mem.startswith(("core.job_memory(", "core.memory_limit(")), mem)
+            self.assertTrue(mem.startswith(("core.job_memory(", "core.sandbox_memory(", "core.memory_limit(")), mem)
+        # Only the five Function sizes, which run under a JobMeter, reserve less than they may use.
+        self.assertEqual(sum(cpu.startswith("core.job_cpu(") for cpu in cpus), 5, cpus)
+        self.assertEqual(sum(mem.startswith("core.job_memory(") for mem in mems), 5, mems)
         # The runner's own containers are deployed at the limits their estimates count.
         self.assertIn("memory=core.memory_limit(core.WEB_MEMORY_MIB, core.WEB_MEMORY_LIMIT_MIB),", src)
         self.assertIn("memory=core.memory_limit(core.SUPERVISOR_MEMORY_MIB, core.SUPERVISOR_MEMORY_LIMIT_MIB),", src)

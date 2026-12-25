@@ -119,7 +119,9 @@ Fetches a single job, with optional long-polling.
   - `tail` (`string`): trailing log excerpt (`dash.TailBytes` = 2 KiB)
   - `report` (`string,omitempty`): the first 64 KiB of what `reportCmd` printed; not in the job list
   - `mode` (`string`): `function | sandbox`
-  - `cost` (`object`): `{"usd": number, "cpuSec": number, "gpuSec": number}`
+  - `cost` (`object`): `{"usd": number, "cpuSec": number, "gpuSec": number}`. `cpuSec` is the
+    estimate of the core-seconds billed while the job ran: the higher of what it reserved and what
+    it used. `usd` also counts its container's boot and scaledown
   - `budget` (`object`): current monthly budget snapshot (same schema as `/v1/probe`)
 
 ### `GET /v1/jobs/{id}/log?offset=&limit=`
