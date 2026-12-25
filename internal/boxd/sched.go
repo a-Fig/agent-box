@@ -50,7 +50,7 @@ var leaseEvery = jobrun.LeaseRenew
 // HostConfig is Machine.Config: the size table and the expiry constants, and whether this host
 // has a GPU for a GPU box.
 func HostConfig(gpu bool) dash.Config {
-	c := dash.Config{GPU: gpu, IdleExpiry: int(idleTTL / time.Second), JobExpiry: int(jobTTL / time.Second),
+	c := dash.Config{GPU: gpu, IdleExpiry: int(idleTTL / time.Second),
 		KeptAfterJob: int(jobrun.EndedKeep / time.Second)}
 	for _, s := range mode.Sizes {
 		mem, _ := mode.ParseBytes(s.Memory)

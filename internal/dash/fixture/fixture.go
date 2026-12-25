@@ -422,7 +422,7 @@ func usageFor(j dash.Job) *dash.Usage {
 	top := math.Round(30 + 70*rnd.Float64())
 	u := &dash.Usage{CPUs: sz.CPUs, CPUSeconds: read, CPUMaxPct: top, CPUPct: math.Round(top * (0.3 + 0.5*rnd.Float64())),
 		MemLimit: limit, MemSeconds: read, MemMax: int64(float64(limit) * (0.15 + 0.7*rnd.Float64())),
-		CPUWaitPct: ptr(math.Round(top / 5)), MemWaitPct: ptr(0.0), Shared: rnd.IntN(20) == 0}
+		CPUWaitPct: ptr(math.Round(top / 5)), Shared: rnd.IntN(20) == 0}
 	if top >= 90 {
 		u.CPUHighSeconds = math.Round(read * 0.4 * rnd.Float64())
 	}
@@ -437,7 +437,7 @@ func usageFor(j dash.Job) *dash.Usage {
 		}
 	}
 	u.MemAvg = u.MemMax * 7 / 10
-	u.SwapMax, u.SwapAvg, u.MemSwapMax = ptr(swap), ptr(swap/3), ptr(u.MemMax+swap)
+	u.SwapMax, u.MemSwapMax = ptr(swap), ptr(u.MemMax+swap)
 	return u
 }
 
@@ -682,21 +682,18 @@ const sampleDays = 14
 // span buckets the finished jobs, box lives, refusals and samples up to upto.
 func (w *world) span(start time.Time, step time.Duration, n int, upto time.Time, done []dash.Job) dash.History {
 	h := dash.History{Buckets: make([]dash.Bucket, n), Segments: []dash.Segment{}}
-	durs := make([]map[string][]float64, n)
 	for i := range h.Buckets {
 		h.Buckets[i] = dash.Bucket{
 			Start: start.Add(time.Duration(i) * step),
 			Jobs: dash.JobCounts{ByResult: map[string]int{}, ByKind: map[string]int{}, ByRepo: map[string]int{},
 				ByAgent: map[string]int{}},
-			BoxHours:      dash.BoxHours{BySize: map[string]float64{}},
-			Refusals:      dash.RefusalCounts{ByWhy: map[string]int{}},
-			MedianSeconds: dash.Medians{ByRepo: map[string]float64{}},
-			MemCap:        w.machine.Caps.Memory,
+			BoxHours: dash.BoxHours{BySize: map[string]float64{}},
+			Refusals: dash.RefusalCounts{ByWhy: map[string]int{}},
+			MemCap:   w.machine.Caps.Memory,
 		}
 		if b := &h.Buckets[i]; !b.Start.Before(w.now.Add(-sampleDays * 24 * time.Hour).Truncate(24 * time.Hour)) {
 			b.MemSamples = int(step.Minutes())
 		}
-		durs[i] = map[string][]float64{}
 	}
 	at := func(t time.Time) int {
 		if t.Before(start) || t.After(upto) {
@@ -729,7 +726,7 @@ func (w *world) span(start time.Time, step time.Duration, n int, upto time.Time,
 				to = ptr(j.StartedAt.Add(10 * time.Minute))
 			}
 			end := *to
-			if j.Box == repoShort(j.Repo) {
+			if j.Box == dash.RepoShort(j.Repo) {
 				end = end.Add(2 * time.Hour)
 				if i+1 < len(js) && js[i+1].StartedAt.Before(end) {
 					end = js[i+1].StartedAt
@@ -765,16 +762,8 @@ func (w *world) span(start time.Time, step time.Duration, n int, upto time.Time,
 		b := &h.Buckets[i]
 		b.Jobs.ByResult[j.Result()]++
 		b.Jobs.ByKind[j.Kind]++
-		b.Jobs.ByRepo[repoShort(j.Repo)]++
+		b.Jobs.ByRepo[dash.RepoShort(j.Repo)]++
 		b.Jobs.ByAgent[j.Agent.Session]++
-		if j.EndedAt != nil && j.State == dash.JobDone {
-			durs[i][repoShort(j.Repo)] = append(durs[i][repoShort(j.Repo)], j.EndedAt.Sub(j.StartedAt).Seconds())
-		}
-	}
-	for i, byRepo := range durs {
-		for r, ds := range byRepo {
-			h.Buckets[i].MedianSeconds.ByRepo[r] = dash.Median(ds)
-		}
 	}
 	for _, r := range w.refusals {
 		if i := at(r.at); i >= 0 {
@@ -828,11 +817,6 @@ func earlier(a, b time.Time) time.Time {
 }
 
 func round2(f float64) float64 { return math.Round(f*100) / 100 }
-
-// repoShort is a repo's last path element, as the page names it.
-func repoShort(url string) string {
-	return url[strings.LastIndex(url, "/")+1:]
-}
 
 // tail is the last dash.TailBytes of a log, from a line's start.
 func tail(log string) string {
@@ -1092,7 +1076,7 @@ func buildController(w *world) {
 // unfinished, as a running job's is.
 func (w *world) log(j dash.Job, n int, live bool) string {
 	var b strings.Builder
-	r := repoShort(j.Repo)
+	r := dash.RepoShort(j.Repo)
 	fmt.Fprintf(&b, "$ %s\n", j.Command)
 	fail := j.Exit != nil && *j.Exit != 0 && *j.Exit != 130
 	pkgs := []string{"internal/store", "internal/sync", "internal/api", "internal/config", "internal/metrics", "cmd/" + r, "internal/wire", "internal/cache"}
