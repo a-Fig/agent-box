@@ -1044,17 +1044,22 @@ func TestReconcileRecoversAWatcherKilledMidSend(t *testing.T) {
 	}
 }
 
-// A note about a paused or queued job that T3 doesn't take is sent at a later
-// look, and only once.
-func TestTellOnceRetriesARefusedNote(t *testing.T) {
+// A note about a paused or queued job waits for T3 to be running, and then is
+// sent once however the send went, since a failed one may have arrived.
+func TestTellOnceSendsANoteOnce(t *testing.T) {
 	e := newPushEnv(t, &fakePC{t: t}, "thread-1")
 	rec := jobRecord{Job: testBareJobID, Thread: "thread-1"}
-	e.push.fails = 1
-	for range 3 {
-		e.a.tellOnce(context.Background(), rec, ".paused", "it is paused")
+	look := func() { e.a.tellOnce(context.Background(), rec, ".paused", "it is paused") }
+	e.push.mute = errors.New("no running T3 Code server")
+	if look(); e.push.tries != 0 {
+		t.Fatalf("%d sends while T3 is closed, want none", e.push.tries)
 	}
-	if e.push.count() != 1 || e.push.tries != 2 {
-		t.Errorf("%d notes after %d tries, want 1 after 2", e.push.count(), e.push.tries)
+	e.push.mute, e.push.err = nil, errors.New("timed out")
+	for range 20 {
+		look()
+	}
+	if e.push.tries != 1 {
+		t.Errorf("%d sends in 20 looks, want 1", e.push.tries)
 	}
 }
 

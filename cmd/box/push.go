@@ -736,6 +736,7 @@ func (a *App) recordEnd(job string, end jobEnd) {
 			os.Remove(filepath.Join(a.StateDir, e.Name()))
 			os.Remove(a.statePath(job, ".log"))
 			os.Remove(a.statePath(job, ".pauses")) // a run with no watch record has nothing else to prune them (#319)
+			os.Remove(a.statePath(job, ".pauseseen"))
 			os.Remove(a.statePath(job, ".attached"))
 		}
 	}
@@ -1545,14 +1546,19 @@ func (a *App) threadBusy(ctx context.Context, thread string) bool {
 
 // tellOnce sends word of a job that hasn't ended (paused, still queued), once,
 // with ext as its mark. Into a busy thread it sends nothing: the message would
-// wait in T3's queue and could arrive when it is no longer true. The caller's
-// next look at the job tries again, as it does when the send fails.
+// wait in T3's queue and could arrive when it is no longer true. Nor does it
+// when T3 can't say (it is closed). The caller's next look at the job tries
+// again. A send that fails isn't tried again: T3 may have taken the message,
+// and losing one of these is fine where a note at every look isn't.
 func (a *App) tellOnce(ctx context.Context, rec jobRecord, ext, msg string) {
-	if a.exists(rec.Job, ext) || a.threadBusy(ctx, rec.Thread) {
+	if a.exists(rec.Job, ext) {
 		return
 	}
-	if won, _ := a.claimBy(rec.Job, ext, "watcher"); won && a.Push.Send(ctx, rec.Thread, msg) != nil {
-		os.Remove(a.statePath(rec.Job, ext))
+	if busy, err := a.Push.Busy(ctx, rec.Thread); busy || err != nil {
+		return
+	}
+	if won, _ := a.claimBy(rec.Job, ext, "watcher"); won {
+		a.Push.Send(ctx, rec.Thread, msg)
 	}
 }
 

@@ -65,6 +65,7 @@ type fakePC struct {
 	remotes      string            // output of incus remote list --format json
 	files        map[string]string // content of each pushed file, by its target
 	fileReadErr  map[string]string // incus errors when reading individual files
+	readDrops    map[string]int    // how many more reads of a file lose their session
 	cancelled    bool              // the .cancelled probe finds the mark
 	starts       []string          // each job's start script, as run in the box
 	followErr    int               // this many follows fail with a transport error
@@ -217,6 +218,10 @@ func (f *fakePC) Run(ctx context.Context, c Cmd) (Result, error) {
 			}
 			if msg := f.fileReadErr[args[2]]; msg != "" {
 				return Result{Code: 1, Stderr: msg}, nil
+			}
+			if f.readDrops[args[2]] > 0 {
+				f.readDrops[args[2]]--
+				return Result{Code: 1, Stderr: "Error: connection lost"}, nil
 			}
 			if s, ok := f.files[args[2]]; ok {
 				return Result{Stdout: s}, nil

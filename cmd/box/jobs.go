@@ -343,11 +343,23 @@ func noFile(err error) bool {
 	return err != nil && (err.Error() == "incus file: Error: file does not exist" || err.Error() == "incus file: Error: not found")
 }
 
-// jobRepo is the directory in /work that job ran in. It and checkFileOwner read
-// the job's files with incus file pull, which works on a running, frozen or
-// stopped box alike.
+// readMark is the text of a file in box's /work/.box. incus file pull reads it
+// from a running, frozen or stopped box alike.
+func (a *App) readMark(ctx context.Context, box, name string) (text string, err error) {
+	file := workRoot + "/.box/" + name
+	err = a.retryLost(ctx, box, file, func() error {
+		text, err = a.incusOK(ctx, "file", "pull", a.target(box)+file, "-")
+		return err
+	})
+	if lostSession(err) {
+		err = fmt.Errorf("%w; run box pull again", err)
+	}
+	return text, err
+}
+
+// jobRepo is the directory in /work that job ran in.
 func (a *App) jobRepo(ctx context.Context, box, job string) (string, error) {
-	repo, err := a.incusOK(ctx, "file", "pull", a.target(box)+workRoot+"/.box/"+job+".repo", "-")
+	repo, err := a.readMark(ctx, box, job+".repo")
 	if noFile(err) {
 		return "", fmt.Errorf("no job %s", job)
 	}
@@ -356,7 +368,7 @@ func (a *App) jobRepo(ctx context.Context, box, job string) (string, error) {
 
 // checkFileOwner is an error when another job has /work/<repo> now (#197).
 func (a *App) checkFileOwner(ctx context.Context, box, job, repo string) error {
-	cur, err := a.incusOK(ctx, "file", "pull", a.target(box)+workRoot+"/.box/"+repo+".checkout", "-")
+	cur, err := a.readMark(ctx, box, repo+".checkout")
 	if noFile(err) {
 		return nil // older boxes have no .checkout file
 	}
@@ -422,34 +434,41 @@ func lostSession(err error) bool {
 	return err != nil && strings.Contains(err.Error(), "connection lost")
 }
 
+// retryLost runs pull, which copies remote from box, again when its session drops.
+func (a *App) retryLost(ctx context.Context, box, remote string, pull func() error) error {
+	for try := 1; ; try++ {
+		err := pull()
+		if !lostSession(err) {
+			return err
+		}
+		if try == pullTries || ctx.Err() != nil {
+			tries := fmt.Sprintf("%d tries", try)
+			if try == 1 {
+				tries = "1 try"
+			}
+			return fmt.Errorf("%w (after %s)", err, tries)
+		}
+		a.warn(fmt.Sprintf("box: the copy of %s from %s dropped (%v); trying again (%d of %d)", remote, box, err, try+1, pullTries))
+	}
+}
+
 // transfer copies remote on box into a new staging directory in local and returns it. When the
 // session drops it tries again into another, new directory: removing the first may fail on
 // Windows while something still holds a file in it, so that removal is only best effort.
-func (a *App) transfer(ctx context.Context, box, remote, local string) (string, error) {
-	for try := 1; ; try++ {
-		staging, err := os.MkdirTemp(local, ".box-pull-")
-		if err != nil {
-			return "", err
+func (a *App) transfer(ctx context.Context, box, remote, local string) (staging string, err error) {
+	err = a.retryLost(ctx, box, remote, func() error {
+		if staging, err = os.MkdirTemp(local, ".box-pull-"); err != nil {
+			return err
 		}
-		_, err = a.incusOK(ctx, "file", "pull", "-r", a.target(box)+remote, staging)
-		if err == nil {
-			return staging, nil
+		if _, err = a.incusOK(ctx, "file", "pull", "-r", a.target(box)+remote, staging); err == nil {
+			return nil
 		}
 		if rerr := os.RemoveAll(staging); rerr != nil {
 			a.warn(fmt.Sprintf("box: warning: couldn't remove %s: %v", staging, rerr))
 		}
-		if !lostSession(err) || try == pullTries || ctx.Err() != nil {
-			if lostSession(err) {
-				tries := fmt.Sprintf("%d tries", try)
-				if try == 1 {
-					tries = "1 try"
-				}
-				return "", fmt.Errorf("%w (after %s)", err, tries)
-			}
-			return "", err
-		}
-		a.warn(fmt.Sprintf("box: the copy of %s from %s dropped (%v); trying again (%d of %d)", remote, box, err, try+1, pullTries))
-	}
+		return err
+	})
+	return staging, err
 }
 
 // Pull copies a file or directory from a box into the local directory

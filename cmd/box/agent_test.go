@@ -492,6 +492,28 @@ func TestPullRefusesWhenOwnerChangesDuringTransfer(t *testing.T) {
 	}
 }
 
+// The reads around a pull by job ID outlast a dropped session as the copy does
+// (#309): one in the last check would throw away a finished copy.
+func TestPullRetriesDroppedOwnerReads(t *testing.T) {
+	const job = "my-repo.20261123-120000-0001"
+	const repo, owner = "pc:my-repo/work/.box/" + job + ".repo", "pc:my-repo/work/.box/my-repo.checkout"
+	f := &fakePC{t: t, files: map[string]string{repo: "my-repo\n", owner: job + "\n"}, readDrops: map[string]int{repo: 1, owner: 1}}
+	drops := 1
+	f.pull = func(_, staging string) {
+		write(t, filepath.Join(staging, "result.txt"), "done\n")
+		f.readDrops[owner] = drops
+	}
+	a, _ := testApp(f)
+	if _, err := a.Pull(context.Background(), job, "result.txt", t.TempDir()); err != nil {
+		t.Fatalf("pull with one drop at each read: %v", err)
+	}
+	drops = pullTries
+	if _, err := a.Pull(context.Background(), job, "result.txt", t.TempDir()); err == nil ||
+		!strings.Contains(err.Error(), "connection lost (after 3 tries); run box pull again") {
+		t.Errorf("pull whose last check keeps dropping = %v, want the drop and a hint", err)
+	}
+}
+
 func TestPullAbsolutePathChecksCheckoutOnlyInsideWorkRepo(t *testing.T) {
 	const job, prefix = "my-repo.20261123-120000-0001", "pc:my-repo/work/.box/"
 	f := &fakePC{t: t, files: map[string]string{prefix + job + ".repo": "my-repo\n", prefix + "my-repo.checkout": "my-repo.20261123-120500-0002\n"}}
