@@ -71,16 +71,6 @@ done
 exit 0
 `, jobDir, maxScanJobs, dash.MaxJobMetaBytes, dash.TailBytes)
 
-// logScript prints the log's size, then up to limit bytes of it from offset.
-// It exits 3 when the job isn't there.
-func logScript(job string, offset int64) string {
-	return fmt.Sprintf(`cd %s 2>/dev/null || exit 3
-test -f %[2]s.log || exit 3
-echo $(( $(wc -c < %[2]s.log) ))
-tail -c +%[3]d %[2]s.log | head -c %[4]d
-`, jobDir, job, offset+1, dash.MaxLogChunk)
-}
-
 // maxScanJobs bounds a scan of a long-lived box.
 const maxScanJobs = 200
 

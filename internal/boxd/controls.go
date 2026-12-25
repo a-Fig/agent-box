@@ -372,13 +372,7 @@ func (w *Watcher) SetBoxPort(ctx context.Context, name string, createdAt time.Ti
 // with it pending.
 func (w *Watcher) RequestMode(ctx context.Context, req dash.ModeRequest) (dash.Machine, error) {
 	b, _ := json.Marshal(req)
-	ctx, cancel := context.WithTimeout(ctx, controlTimeout)
-	defer cancel()
-	// The tray writes the project's keys every few seconds (jobrun.RetryETag).
-	if err := jobrun.RetryETag(ctx, func() error {
-		_, err := w.Incus.CLI(ctx, "", "project", "set", mode.Project, mode.ProjectModeRequestKey+"="+string(b))
-		return err
-	}); err != nil {
+	if err := w.setProject(ctx, []string{"project", "set", mode.Project, mode.ProjectModeRequestKey + "=" + string(b)}); err != nil {
 		return dash.Machine{}, err
 	}
 	w.mu.Lock()
@@ -396,17 +390,11 @@ const ProjectNameKey = "user.agent-box.name"
 
 // RenameMachine writes the host's name, or unsets it for "", and announces the machine with it.
 func (w *Watcher) RenameMachine(ctx context.Context, name, by string) (dash.Machine, error) {
-	ctx, cancel := context.WithTimeout(ctx, controlTimeout)
-	defer cancel()
 	args := []string{"project", "unset", mode.Project, ProjectNameKey}
 	if name != "" {
 		args = []string{"project", "set", mode.Project, ProjectNameKey + "=" + name}
 	}
-	// The tray writes the project's keys every few seconds (jobrun.RetryETag).
-	if err := jobrun.RetryETag(ctx, func() error {
-		_, err := w.Incus.CLI(ctx, "", args...)
-		return err
-	}); err != nil {
+	if err := w.setProject(ctx, args); err != nil {
 		return dash.Machine{}, err
 	}
 	w.mu.Lock()

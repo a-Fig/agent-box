@@ -326,15 +326,6 @@ func (f *fakeIncus) Exec(_ context.Context, box, script string, args ...string) 
 		}
 		return nil, &ExitError{Code: 1}
 	}
-	for _, j := range f.jobs[box] {
-		if strings.Contains(script, j.name+".log") {
-			var off int
-			fmt.Sscanf(script[strings.Index(script, "tail -c +")+len("tail -c +"):], "%d", &off)
-			data := j.log[min(off-1, len(j.log)):]
-			data = data[:min(len(data), dash.MaxLogChunk)]
-			return []byte(fmt.Sprintf("%d\n%s", len(j.log), data)), nil
-		}
-	}
 	return nil, &ExitError{Code: 3}
 }
 
