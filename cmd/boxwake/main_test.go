@@ -116,7 +116,11 @@ func TestWSLMemoryReadsTheOwnersCeiling(t *testing.T) {
 		"no file":                 {"", 8 << 30},
 		"no memory key":           {"[wsl2]\r\nswap=4GB\r\n", 8 << 30},
 		"a ceiling in GB":         {"\ufeff[wsl2]\r\nmemory=6GB\r\n[experimental]\r\nsparseVhd=true\r\n", 6 << 30},
-		"in MB, spaced, any case": {"[WSL2]\n Memory = 4096mb \n", 4 << 30},
+		"in MB, spaced":           {"[WSL2]\n Memory = 4096MB \n", 4 << 30},
+		"a unit without its B":    {"[wsl2]\nmemory=4G\n", 4 << 30},
+		"plain bytes":             {"[wsl2]\nmemory=4294967296\n", 4 << 30},
+		"in TB":                   {"[wsl2]\nmemory=1TB\n", total},
+		"small letters, no size":  {"[wsl2]\nmemory=4gb\n", 8 << 30}, // WSL ignores it too
 		"more than the machine":   {"[wsl2]\nmemory=64GB\n", total},
 		"comments after both":     {"[wsl2] # mine\nmemory=6GB # for Docker\n", 6 << 30},
 		"another section's key":   {"[experimental]\nmemory=2GB\n", 8 << 30},

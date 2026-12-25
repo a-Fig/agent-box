@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/a-Fig/agent-box/internal/desktop"
@@ -52,11 +53,15 @@ func browse(link string) error {
 	return nil
 }
 
-// dashOpener is the tray's side of Open dashboard.
-type dashOpener struct{ res *dashResolver }
+// dashOpener is the tray's side of Open dashboard. Both methods return at once; the work is on
+// a goroutine of its own, never the UI thread.
+type dashOpener struct {
+	res     *dashResolver
+	warming atomic.Bool
+	next    atomic.Int64 // UnixNano: no warm lookup before this
+}
 
-// open finds the address and starts the window's process. It returns at once; the work is on a
-// goroutine of its own, never the UI thread.
+// open finds the address and starts the window's process.
 func (o *dashOpener) open() {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), dashLookupTimeout)
@@ -86,5 +91,26 @@ func (o *dashOpener) open() {
 			return
 		}
 		lg.Printf("Open dashboard: %s", page)
+	}()
+}
+
+// warmEvery spaces out warm's lookups while they fail (Tailscale not up yet in the distro).
+const warmEvery = time.Minute
+
+// warm looks the address up while the distro runs, so a click after WSL has stopped still
+// has one. Called on every status report; it runs one lookup at a time, at
+// most every warmEvery, until one has succeeded.
+func (o *dashOpener) warm() {
+	if !o.res.needsWarm() || time.Now().UnixNano() < o.next.Load() || !o.warming.CompareAndSwap(false, true) {
+		return
+	}
+	o.next.Store(time.Now().Add(warmEvery).UnixNano())
+	go func() {
+		defer o.warming.Store(false)
+		ctx, cancel := context.WithTimeout(context.Background(), dashLookupTimeout)
+		defer cancel()
+		if _, err := o.res.refresh(ctx); err != nil {
+			lg.Printf("dashboard address not found yet: %v", err)
+		}
 	}()
 }

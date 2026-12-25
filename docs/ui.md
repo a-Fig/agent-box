@@ -280,16 +280,17 @@ The same set everywhere, since everywhere is the same page.
 - **The tray stays the only writer of `user.agent-box.mode`.** `boxd` writes only
   `mode-request`. Both patch single keys (`incus project set`, or a PATCH of one key), never a PUT
   of the whole project config.
-- **The tray applies a request** within one tick: it saves the request to `boxtray.json`, then
-  clears the key.
+- **The tray applies a request** within one tick: it saves the request to `host.json` and
+  the project, then clears the key.
   - A request older than 10 minutes is dropped, so one written while the tray was down isn't
     applied days later.
 - **The chosen mode lives in the project: `user.agent-box.chosen`** (`{mode, at}` JSON), written by
   whichever enforcer is active when a click or a request is applied. The tray and the headless
   enforcer both adopt it when they start enforcing, so a pick made from the page while nobody is
-  logged on survives the hand-over in both directions. `boxtray.json` is the tray's local copy: it
-  seeds an empty project once, and every adopted pick is saved to it. The headless enforcer's Full is
-  only the default until something is chosen.
+  logged on survives the hand-over in both directions. Every pick is also saved on Windows, in
+  `%LOCALAPPDATA%\agent-box\host.json`, which an enforcer starts from; the newer of the two wins. With
+  no pick in either, the tray starts from My PC and the headless enforcer from Full, only until
+  something is chosen.
 - **The last choice wins**, whether it was a tray click or a page request. The tray compares the
   request's `at` with the time of its own last click.
 - **The tray writes `user.agent-box.tray-seen`** (RFC3339 UTC) every 30s, plus `user.agent-box.enforcer`
@@ -654,10 +655,10 @@ controller, which counts the minute from when it queued the control, is the one 
   else on the distro takes it.
 - The tray's **Open dashboard** item opens `https://agent-box.<tailnet>.ts.net`. It asks the
   distro's Tailscale for that name (`tailscale serve status --json`), keeps the last answer so a
-  later click after Release memory still opens the window (which waits on its "PC unreachable"
+  click after Release memory still opens the window (which waits on its "PC unreachable"
   screen), and takes `dashboard_url` in `boxtray.json` over it (`cmd/boxtray/dashboard.go`).
-  What goes wrong goes to `boxtray.log`, and so does a click with WSL down before any lookup
-  has worked, which opens nothing.
+  What goes wrong goes to `boxtray.log`, and so does a click when WSL has been down
+  since the tray started, which opens nothing.
 - The laptop's `box ui` and `box app` get that address from the `pc` remote's host name.
 
 ## Build history (original order of work)

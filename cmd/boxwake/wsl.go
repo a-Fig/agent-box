@@ -66,12 +66,16 @@ func wslMemory(cfg string, total int64) int64 {
 		if !ok || section != "[wsl2]" || !strings.EqualFold(strings.TrimSpace(key), "memory") {
 			continue
 		}
-		// WSL writes sizes as 8GB or 512MB, and means powers of two.
-		val = strings.ToUpper(strings.TrimSpace(val))
-		for suffix, mult := range map[string]int64{"GB": 1 << 30, "MB": 1 << 20} {
-			if n, err := strconv.ParseInt(strings.TrimSuffix(val, suffix), 10, 64); err == nil && strings.HasSuffix(val, suffix) && n > 0 {
-				return min(n*mult, total)
+		// The sizes WSL takes (ParseMemorySize in its stringshared.h): bytes, or a unit in capitals
+		// with or without its B, in powers of two. Anything else it ignores.
+		val = strings.TrimSpace(val)
+		digits := strings.TrimRight(val, "BKMGT")
+		shift, ok := map[string]int{"": 0, "B": 0, "K": 10, "KB": 10, "M": 20, "MB": 20, "G": 30, "GB": 30, "T": 40, "TB": 40}[val[len(digits):]]
+		if n, err := strconv.ParseInt(digits, 10, 64); ok && err == nil && n > 0 {
+			if n > total>>shift {
+				return total
 			}
+			return n << shift
 		}
 	}
 	return total / 2

@@ -31,8 +31,8 @@ var errStandAside = errors.New("an interactive tray is running")
 type loopCfg struct {
 	// Manager returns the manager to tick. run calls it at the start and again
 	// each time it resumes from idle, so a headless enforcer that stood aside
-	// while the tray worked starts from a clean slate: its cached "mode label
-	// already written" would otherwise be stale.
+	// while the tray worked starts from the latest pick, with nothing cached
+	// about the boxes from before.
 	Manager func() *mode.Manager
 	// Idle, if set and true, means another enforcer holds the PC: run writes
 	// nothing and calls nothing in Incus, and holds no power request.

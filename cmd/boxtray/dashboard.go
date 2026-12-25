@@ -72,7 +72,8 @@ func parseServeStatus(b []byte) (string, error) {
 
 // dashResolver finds the dashboard's address. It keeps the last one it looked up, so a click while
 // WSL is stopped (after Release memory) still opens the window, whose "PC unreachable" screen
-// waits for boxd to come back.
+// waits for boxd to come back. The address isn't kept on disk: a tray that has never seen WSL up has
+// none, and a click then only logs why.
 type dashResolver struct {
 	explicit func() string                                             // boxtray.json's dashboard_url
 	up       func(context.Context) bool                                // the distro runs; a lookup would otherwise start it
@@ -140,6 +141,17 @@ func (d *dashResolver) lookup(ctx context.Context) (string, error) {
 		return "", err
 	}
 	return parseServeStatus(out)
+}
+
+// needsWarm says whether a lookup ahead of a click would help: no dashboard_url, and no address
+// looked up yet.
+func (d *dashResolver) needsWarm() bool {
+	if d.explicit() != "" {
+		return false
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.cached == ""
 }
 
 // parseDashboardArgs reads `--dashboard --url <url>`. ok is false when args don't ask for the

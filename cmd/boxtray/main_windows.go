@@ -150,6 +150,9 @@ func main() {
 	report := func(st mode.Status) {
 		sl.observe(st)
 		drop.observe(st)
+		if !st.Down {
+			dash.warm()
+		}
 		if t != nil {
 			t.setStatus(st)
 		}

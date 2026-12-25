@@ -98,7 +98,13 @@ func TestDashResolverPrecedence(t *testing.T) {
 		}
 	}
 
+	if !d.needsWarm() {
+		t.Error("nothing known yet: should warm")
+	}
 	want("serve status", "https://serve.example/")
+	if d.needsWarm() {
+		t.Error("known: shouldn't warm")
+	}
 
 	explicit = "https://mine.example/"
 	n := ts.calls
@@ -157,13 +163,16 @@ func TestDashResolverLeavesWSLAlone(t *testing.T) {
 		busy:     func() bool { return busy },
 		run:      ts.run,
 	}
-	// Release memory in progress: a click may not run wsl.exe -d agents.
+	// Release memory in progress: neither a click nor a warm-up may run wsl.exe -d agents.
 	if _, err := d.resolve(ctx); err == nil {
 		t.Error("resolve while releasing, with nothing cached: want an error")
 	}
+	if _, err := d.refresh(ctx); err == nil {
+		t.Error("refresh (warm) while releasing: want an error")
+	}
 	busy, up = false, false
-	if _, err := d.resolve(ctx); err == nil {
-		t.Error("resolve while WSL is down: want an error")
+	if _, err := d.refresh(ctx); err == nil {
+		t.Error("refresh (warm) while WSL is down: want an error")
 	}
 	if ts.calls != 0 {
 		t.Fatalf("ran %d commands in a distro that is down or being stopped", ts.calls)
