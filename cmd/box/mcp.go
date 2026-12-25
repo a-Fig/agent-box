@@ -312,7 +312,6 @@ func serveMCP(ctx context.Context, a *App, in io.Reader, out io.Writer) error {
 }
 
 type toolArgs struct {
-	Name    string            `json:"name"`
 	Dir     string            `json:"dir"`
 	Command string            `json:"command"`
 	Box     string            `json:"box"`

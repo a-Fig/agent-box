@@ -5,7 +5,7 @@ package modalrunner
 import "embed"
 
 // FS holds the files modal deploy needs: the app and the two modules it
-// imports. Tests, the smoke script and the README stay out.
+// imports. Tests and the README stay out.
 //
 //go:embed agent_box_runner.py core.py rates.py
 var FS embed.FS

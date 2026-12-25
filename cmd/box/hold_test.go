@@ -18,7 +18,7 @@ import (
 func newHoldEnv(t *testing.T, f *fakePC, thread string) pushEnv {
 	t.Helper()
 	e := newPushEnv(t, f, thread)
-	e.a.Client = clientInfo{Name: "claude-code", Version: "2.1.355"}
+	e.a.Client = clientInfo{Name: "claude-code"}
 	was := e.a.Getenv
 	e.a.Getenv = func(k string) string {
 		if k == autoBackground {

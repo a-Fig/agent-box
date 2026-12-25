@@ -18,16 +18,16 @@ import (
 func TestParseCounters(t *testing.T) {
 	// The file cache and reclaimable kernel memory are left out, and tmpfs, which the kernel
 	// counts in the cache, is put back. Swap leaves out pages that are in RAM too.
-	c, ok := parseCounters([]byte("U 1000 700 200 100 300 50 5 -1 2\nJ a b\n"))
-	if want := (counters{mem: 400, swap: 250, cpuWait: 5, memWait: -1, oom: 2}); !ok || c != want {
+	c, ok := parseCounters([]byte("U 1000 700 200 100 300 50 -1 2\nJ a b\n"))
+	if want := (counters{mem: 400, swap: 250, cpuWait: -1, oom: 2}); !ok || c != want {
 		t.Fatalf("counters %+v, %v", c, ok)
 	}
-	for _, s := range []string{"", "U 1000 700 200 300 5 -1 2\n", "U x 700 200 100 300 50 5 5 2\n"} {
+	for _, s := range []string{"", "U 1000 700 200 300 5 2\n", "U x 700 200 100 300 50 5 2\n"} {
 		if c, ok := parseCounters([]byte(s)); ok {
 			t.Errorf("%q gave %+v", s, c)
 		}
 	}
-	for _, s := range []string{"U 1000 0 0 0 -1 0 5 5 0\n", "U 1000 0 0 0 300 -1 5 5 0\n"} {
+	for _, s := range []string{"U 1000 0 0 0 -1 0 5 0\n", "U 1000 0 0 0 300 -1 5 0\n"} {
 		if c, ok := parseCounters([]byte(s)); !ok || c.swap != -1 {
 			t.Errorf("%q gave %+v, %v", s, c, ok)
 		}
@@ -95,7 +95,7 @@ func (u *useBox) step(d time.Duration, pct float64, mem int64) {
 		state.CPU.Usage += int64(pct / 100 * 2 * float64(d))
 		u.in.State = &state
 		u.f.ins = []Instance{u.in}
-		u.f.counters = fmt.Sprintf("U %d 0 0 0 %d 0 %d %d %d\n", mem, u.cur.swap, u.cur.cpuWait, u.cur.memWait, u.cur.oom)
+		u.f.counters = fmt.Sprintf("U %d 0 0 0 %d 0 %d %d\n", mem, u.cur.swap, u.cur.cpuWait, u.cur.oom)
 	})
 }
 
@@ -126,11 +126,11 @@ func TestJobUsageIsRecordedWhenItEnds(t *testing.T) {
 	if got.MemLimit != 4<<30 || got.MemMax != 15<<28 || got.MemHighSeconds != 3 || got.OOMKills != 1 || got.Shared {
 		t.Errorf("memory: %+v", got)
 	}
-	if got.SwapMax == nil || *got.SwapMax != 1<<30 || got.SwapAvg == nil || *got.SwapAvg != 3<<30/8 {
+	if got.SwapMax == nil || *got.SwapMax != 1<<30 {
 		t.Errorf("swap: %+v", got)
 	}
-	if got.CPUWaitPct == nil || *got.CPUWaitPct != 37.5 || got.MemWaitPct == nil || *got.MemWaitPct != 0 {
-		t.Errorf("waits: %+v", got)
+	if got.CPUWaitPct == nil || *got.CPUWaitPct != 37.5 {
+		t.Errorf("CPU wait: %+v", got)
 	}
 	if len(u.w.jobAggs) != 0 {
 		t.Errorf("left %d totals behind", len(u.w.jobAggs))

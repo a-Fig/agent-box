@@ -208,4 +208,11 @@ func TestPullSaysNoKeptCopy(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "Instance not found") || !strings.Contains(err.Error(), "no kept copy") {
 		t.Errorf("err = %v", err)
 	}
+
+	f.gone = nil // the box is there, but reads from it keep dropping
+	f.readDrops = map[string]int{"pc:my-repo/work/.box/" + job + ".repo": pullTries}
+	_, err = a.Pull(context.Background(), job, "out", t.TempDir())
+	if err == nil || !strings.Contains(err.Error(), "run box pull again") || strings.Contains(err.Error(), "rerun the job") {
+		t.Errorf("after dropped reads, err = %v, want only the advice to pull again", err)
+	}
 }

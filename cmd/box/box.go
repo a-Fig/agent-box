@@ -62,8 +62,6 @@ type App struct {
 	// PausePoll is how often attach checks whether the box was frozen; zero
 	// is pausePoll.
 	PausePoll time.Duration
-	// LeaseEvery is how often a run renews its setup lease; 0 is jobrun.LeaseRenew.
-	LeaseEvery time.Duration
 	// PollTimeout bounds each of those checks (zero is pollTimeout), and
 	// ProbeTimeout bounds each probe after a job's result is known (zero is
 	// probeTimeout), so a freeze there can't hold the result back.
@@ -127,8 +125,6 @@ type App struct {
 	Fresh func() *App
 	// createOnly makes a launch leave the box stopped (sessions_shell.go).
 	createOnly bool
-	// remotes, when set, keeps the Incus remotes this process has read (app.go). Host clones share it.
-	remotes *remoteCache
 }
 
 func newApp() *App {
@@ -151,7 +147,6 @@ func newApp() *App {
 		Browse:     browse,
 		Spawn:      spawnWatcher,
 		StateDir:   defaultStateDir(),
-		remotes:    &remoteCache{},
 	}
 	r.hosts = a.configuredHosts
 	if p := findT3(os.Getenv); p != "" {
@@ -239,10 +234,9 @@ type diskUsage struct {
 
 const cacheWarnPct = 80
 
-// cacheDiskSample reads shared /cache usage from the first running instance
-// that reports it. known is true when any instance reported a positive /cache
-// quota; warning is non-empty when usage is at or above cacheWarnPct.
-func cacheDiskSample(insts []instance) (warning string, known bool) {
+// cacheWarning reads shared /cache usage from the first running instance that
+// reports it: a warning when usage is at or above cacheWarnPct, else "".
+func cacheWarning(insts []instance) string {
 	for _, in := range insts {
 		if in.State == nil {
 			continue
@@ -253,11 +247,11 @@ func cacheDiskSample(insts []instance) (warning string, known bool) {
 		}
 		if d.Usage*100 >= d.Total*cacheWarnPct {
 			pct := d.Usage * 100 / d.Total
-			return fmt.Sprintf("box: warning: shared /cache is %d%% full (%s of %s)", pct, gib(d.Usage), gib(d.Total)), true
+			return fmt.Sprintf("box: warning: shared /cache is %d%% full (%s of %s)", pct, gib(d.Usage), gib(d.Total))
 		}
-		return "", true
+		return ""
 	}
-	return "", false
+	return ""
 }
 
 func (a *App) list(ctx context.Context) ([]instance, error) {
@@ -444,19 +438,9 @@ func (a *App) hasGPU(ctx context.Context) bool {
 	case "block":
 		return false
 	case "":
-		return !incusTrue(a.projectKey(ctx, "restricted"))
+		return a.projectKey(ctx, "restricted") != "true"
 	}
 	return true
-}
-
-// incusTrue reads an Incus boolean as Incus does (shared/util/boolean.go): true, 1, yes or on,
-// in any case.
-func incusTrue(v string) bool {
-	switch strings.ToLower(v) {
-	case "true", "1", "yes", "on":
-		return true
-	}
-	return false
 }
 
 // isTempFail says whether err means "not now": no room, the GPU is taken, or
@@ -1007,8 +991,6 @@ func (a *App) launchOnce(ctx context.Context, name string, ttl time.Duration, th
 					resource = "instances"
 				case "container":
 					resource = "containers"
-				case "virtual-machine":
-					resource = "virtual-machines"
 				default:
 					resource = "unknown"
 				}
@@ -1039,10 +1021,9 @@ func (a *App) heldExpiry(ctx context.Context, box string, until time.Time) strin
 
 // Publish the setup owner before pushing files. The second reservation read
 // also catches a cleanup that reserved the box while config set was starting.
-// With lease, a run on a repo box reserves it for jobrun.RepoLease and keeps
-// any later reservation there (#371); otherwise for jobrun.SetupTTL. It
-// returns when the reservation it wrote ends.
-func (a *App) reserveSetup(ctx context.Context, box, job string, pooled, lease, checkOrigin bool, originKey string) (time.Time, error) {
+// others, unless nil, collects the end of another run's reservation this one
+// takes over (jobrun.OtherSetup), for endSetup.
+func (a *App) reserveSetup(ctx context.Context, box, job string, pooled bool, others *time.Time, checkOrigin bool, originKey string) error {
 	check := func() error {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -1065,25 +1046,23 @@ func (a *App) reserveSetup(ctx context.Context, box, job string, pooled, lease, 
 		}
 		return nil
 	}
-	var until time.Time
 	err := jobrun.RetryETag(ctx, func() error {
 		if err := check(); err != nil {
 			return err
+		}
+		if others != nil {
+			raw, err := a.incusOK(ctx, "config", "get", a.target(box), jobrun.SetupKey)
+			if err != nil {
+				return err
+			}
+			*others = jobrun.OtherSetup(map[string]string{jobrun.SetupKey: strings.TrimSpace(raw)}, job, *others)
 		}
 		now := a.Now()
 		expiry := jobrun.ProtectedExpiry
 		if a.Project != mode.Project {
 			expiry = a.heldExpiry(ctx, box, now.Add(jobTTL))
 		}
-		setup := jobrun.SetupValue(job, now)
-		until = now.Add(jobrun.SetupTTL)
-		if lease {
-			var err error
-			if setup, until, err = a.leaseValue(ctx, box, job, now); err != nil {
-				return err
-			}
-		}
-		args := []string{"config", "set", a.target(box), expiresKey + "=" + expiry, jobrun.SetupKey + "=" + setup}
+		args := []string{"config", "set", a.target(box), expiresKey + "=" + expiry, jobrun.SetupKey + "=" + jobrun.SetupValue(job, now)}
 		if pooled {
 			args = append(args, jobrun.ThrowawayClaimKey+"=")
 		}
@@ -1091,34 +1070,30 @@ func (a *App) reserveSetup(ctx context.Context, box, job string, pooled, lease, 
 		return err
 	})
 	if err != nil {
-		return time.Time{}, err
+		return err
 	}
-	return until, check()
+	return check()
 }
 
-// leaseValue reads the box's setup reservation and returns job's lease over
-// it (jobrun.Lease). The read and the write are separate steps, so an older
-// client can write in between; docs/DESIGN.md accepts that.
-func (a *App) leaseValue(ctx context.Context, box, job string, now time.Time) (string, time.Time, error) {
-	raw, err := a.incusOK(ctx, "config", "get", a.target(box), jobrun.SetupKey)
-	if err != nil {
-		return "", time.Time{}, err
-	}
-	v, until := jobrun.Lease(map[string]string{jobrun.SetupKey: strings.TrimSpace(raw)}, job, now)
-	return v, until, nil
-}
-
-// renewSetup renews job's lease on a repo box while it sets up.
-func (a *App) renewSetup(ctx context.Context, box, job string) (until time.Time, err error) {
-	err = jobrun.RetryETag(ctx, func() error {
-		var v string
-		if v, until, err = a.leaseValue(ctx, box, job, a.Now()); err != nil {
+// endSetup ends job's reservation on a repo box once the job has started, so
+// the box can stop soon after its last job (#371). It leaves others, the end
+// of a reservation job took over, and a box another run has reserved since.
+// The read and the write are two commands: a run reserving the box between
+// them loses its reservation (docs/DESIGN.md). One this fails to end runs out.
+func (a *App) endSetup(ctx context.Context, box, job string, others time.Time) {
+	ctx, cancel := a.probeCtx(ctx)
+	defer cancel()
+	jobrun.RetryETag(ctx, func() error {
+		raw, err := a.incusOK(ctx, "config", "get", a.target(box), jobrun.SetupKey)
+		if err != nil {
 			return err
 		}
-		_, err := a.incusOK(ctx, "config", "set", a.target(box), jobrun.SetupKey+"="+v)
+		if owner, _ := jobrun.SetupOwner(map[string]string{jobrun.SetupKey: strings.TrimSpace(raw)}); owner != job {
+			return nil
+		}
+		_, err = a.incusOK(ctx, "config", "set", a.target(box), jobrun.SetupKey+"="+jobrun.SetupUntil(job, others))
 		return err
 	})
-	return until, err
 }
 
 // restoreExpiry puts back the expiry a box had before reserveSetup, unless
@@ -1173,17 +1148,12 @@ func (a *App) confirmProtection(ctx context.Context, box, job string) error {
 	})
 }
 
-// launchSetup reserves setup on a box being launched: a lease for a repo
-// box, SetupTTL for a throwaway.
-func (a *App) launchSetup(job string, lease bool) []string {
+// launchSetup reserves setup on a box being launched.
+func (a *App) launchSetup(job string) []string {
 	if a.Project != mode.Project {
 		return nil
 	}
-	v := jobrun.SetupValue(job, a.Now())
-	if lease {
-		v, _ = jobrun.Lease(nil, job, a.Now())
-	}
-	return []string{"-c", jobrun.SetupKey + "=" + v}
+	return []string{"-c", jobrun.SetupKey + "=" + jobrun.SetupValue(job, a.Now())}
 }
 
 // Only agents has a host reaper to reconcile a protected deadline.
@@ -1251,7 +1221,6 @@ type RunOpts struct {
 	// Size of a box launched for this run: "" is medium for a new box and
 	// any size for an existing one.
 	Size string
-	TTL  time.Duration
 	Wait time.Duration     // stop following after this long; 0 waits for the end
 	Env  map[string]string // passed to the command; no secrets (see checkEnv)
 	// Timeout makes the box kill the command after this long (exit 124).
@@ -1361,12 +1330,10 @@ type JobResult struct {
 	Used string     `json:"used,omitempty"`
 	Cost *cloudCost `json:"cost,omitempty"`
 
-	throwaway  bool       // a queued job's box is a throwaway, kept after the job
-	fleetHost  *fleetHost // exact fleet destination when dispatched via fleet routing
-	cacheKnown bool       // whether watchPause observed /cache disk state
-	cacheWarn  string     // one-line /cache warning observed while following
-	ended      time.Time  // when a done job ended, from its .exit; zero if unknown
-	recorded   bool       // the output is the end recorded on the laptop, the box's log out of reach
+	throwaway bool       // a queued job's box is a throwaway, kept after the job
+	fleetHost *fleetHost // exact fleet destination when dispatched via fleet routing
+	ended     time.Time  // when a done job ended, from its .exit; zero if unknown
+	recorded  bool       // the output is the end recorded on the laptop, the box's log out of reach
 	// paused is when box saw the job paused during its run (#319), RFC3339 times
 	// space-separated, for a done job's result. A string keeps JobResult comparable.
 	paused string
@@ -1537,7 +1504,12 @@ func (a *App) runOnHost(ctx context.Context, o RunOpts, sz mode.Size, targetHost
 	reused := false
 	repoKey := ""
 	prior := ""
-	var until time.Time
+	// On a repo box, the end of another run's reservation that this run takes
+	// over; nil in a custom project, where a reservation just runs out.
+	var others *time.Time
+	if a.Project == mode.Project {
+		others = new(time.Time)
+	}
 	origSz := sz
 	if !o.New {
 		// ensureBox reserves a stopped box's setup before it starts it, which
@@ -1549,7 +1521,7 @@ func (a *App) runOnHost(ctx context.Context, o RunOpts, sz mode.Size, targetHost
 				prior = strings.TrimSpace(raw)
 			}
 		}
-		actual, paused, err := a.ensureBox(setupCtx, box, box+"."+id, inst, sz, o.Size, checkOrigin, originKey)
+		actual, paused, err := a.ensureBox(setupCtx, box, box+"."+id, inst, sz, o.Size, others, checkOrigin, originKey)
 		var have existingBoxSize
 		var otherRepo existingBoxOrigin
 		switch {
@@ -1576,7 +1548,7 @@ func (a *App) runOnHost(ctx context.Context, o RunOpts, sz mode.Size, targetHost
 				raw, _ := a.incusOK(setupCtx, "config", "get", a.target(box), expiresKey)
 				prior = strings.TrimSpace(raw)
 			}
-			until, err = a.reserveSetup(setupCtx, box, box+"."+id, false, a.Project == mode.Project, checkOrigin, originKey)
+			err = a.reserveSetup(setupCtx, box, box+"."+id, false, others, checkOrigin, originKey)
 			if errors.As(err, &otherRepo) {
 				sz = origSz
 				info.Size, info.GPU = sz.Name, sz.GPU
@@ -1590,11 +1562,7 @@ func (a *App) runOnHost(ctx context.Context, o RunOpts, sz mode.Size, targetHost
 		}
 	}
 	if o.New {
-		ttl := o.TTL
-		if ttl == 0 {
-			ttl = idleTTL
-		}
-		if ttl == idleTTL && !o.Fresh {
+		if !o.Fresh {
 			repoKey = throwawayRepoKey(info.Repo, sz)
 			if repoKey != "" && !a.poolEnabled(ctx) {
 				repoKey = ""
@@ -1607,7 +1575,7 @@ func (a *App) runOnHost(ctx context.Context, o RunOpts, sz mode.Size, targetHost
 			fmt.Fprintf(a.Err, "box: reusing idle throwaway %s\n", box)
 		} else {
 			var err error
-			if box, err = a.launchThrowaway(setupCtx, rp.Name, insts, ttl, sz, repoKey, id); err != nil {
+			if box, err = a.launchThrowaway(setupCtx, rp.Name, insts, sz, repoKey, id); err != nil {
 				if isTempFail(err) {
 					return handleTurnAway(false, err)
 				}
@@ -1634,9 +1602,6 @@ func (a *App) runOnHost(ctx context.Context, o RunOpts, sz mode.Size, targetHost
 	}
 	hostName := a.jobHostName
 	r := JobResult{Job: pubID.ID, Box: box, Host: hostName, Code: 1, Source: snap.source, throwaway: o.New, fleetHost: targetHost}
-	// A repo box's reservation is a short lease, renewed while this run
-	// sets up (#371), so the box can stop soon after its last job.
-	leased := !o.New && a.Project == mode.Project
 	if o.New {
 		// reserveSetup gives a custom-project box a 24-hour expiry; a failed
 		// upload puts the old one back.
@@ -1644,23 +1609,10 @@ func (a *App) runOnHost(ctx context.Context, o RunOpts, sz mode.Size, targetHost
 			raw, _ := a.incusOK(setupCtx, "config", "get", a.target(box), expiresKey)
 			prior = strings.TrimSpace(raw)
 		}
-		until, err = a.reserveSetup(setupCtx, box, job, reused, false, false, "")
+		err = a.reserveSetup(setupCtx, box, job, reused, nil, false, "")
 		if err != nil {
 			return setupFailed(r, fmt.Errorf("reserve job setup: %w", err))
 		}
-	}
-	var held *jobrun.Held
-	stopLease := func() {}
-	if leased {
-		held = jobrun.NewHeld(until, jobrun.LeaseMargin)
-		every := a.LeaseEvery
-		if every == 0 {
-			every = jobrun.LeaseRenew
-		}
-		stopLease = jobrun.StartLease(setupCtx, held, every, a.Now, func(ctx context.Context) (time.Time, error) {
-			return a.renewSetup(ctx, box, job)
-		})
-		defer stopLease()
 	}
 	// boxd may have stopped the repo's box, or the claimed throwaway, for
 	// idling since it was listed.
@@ -1698,13 +1650,6 @@ func (a *App) runOnHost(ctx context.Context, o RunOpts, sz mode.Size, targetHost
 	if err := setupCtx.Err(); err != nil {
 		return uploadFailed(err)
 	}
-	stopLease()
-	if held != nil && !held.Valid(a.Now()) {
-		// The reaper may have stopped the box, or it may have been made
-		// again under its name: the upload may be gone. Starting anyway
-		// would record a checkout failure that looks like a failed run.
-		return r, nil, fmt.Errorf("setting up %s took longer than its %s reservation, so nothing ran; run it again", box, jobrun.RepoLease)
-	}
 	// An overflow host shuts its runtime down when it idles, and its boxd may have agreed
 	// to that since this host was probed (#439). This run's box exists by now, so either
 	// boxd counted it and refused, or the project says a shutdown is on: then nothing
@@ -1732,6 +1677,9 @@ func (a *App) runOnHost(ctx context.Context, o RunOpts, sz mode.Size, targetHost
 		if protectErr := a.confirmProtection(ctx, box, job); protectErr != nil && err == nil {
 			a.warn(fmt.Sprintf("box: warning: checking job protection on %s: %v", box, protectErr))
 		}
+	}
+	if err == nil && !o.New && others != nil {
+		a.endSetup(ctx, box, job, *others)
 	}
 	if err != nil {
 		// The tray stops GPU boxes in My PC, and another run may then
@@ -1787,30 +1735,10 @@ func (a *App) runOnHost(ctx context.Context, o RunOpts, sz mode.Size, targetHost
 		}
 		return r, nil, startErr
 	}
-	cacheWarn, cacheKnown := cacheDiskSample(insts)
-	if cacheWarn != "" {
-		a.warn(cacheWarn)
+	if w := cacheWarning(insts); w != "" {
+		a.warn(w)
 	}
 	attached, err := a.attach(ctx, pubID, o.Wait, snap.source)
-	switch {
-	case cacheWarn != "":
-	case attached.cacheWarn != "":
-		a.warn(attached.cacheWarn)
-	case !cacheKnown && !attached.cacheKnown && err == nil && (attached.State == stateDone || attached.State == stateDetached):
-		// Cold start where no box was running before launch and the job ended
-		// before watchPause polled: take one bounded sample while the box is up.
-		limit := a.PollTimeout
-		if limit <= 0 {
-			limit = pollTimeout
-		}
-		look, cancel := context.WithTimeout(ctx, limit)
-		if after, lerr := a.list(look); lerr == nil {
-			if w, _ := cacheDiskSample(after); w != "" {
-				a.warn(w)
-			}
-		}
-		cancel()
-	}
 	r.State, r.Code, r.Digest, r.Timing, r.Used, r.Source = attached.State, attached.Code, attached.Digest, attached.Timing, attached.Used, attached.Source
 	recoveredEnd := false
 	if err != nil && ctx.Err() == nil && !sz.GPU && a.Project == mode.Project {
@@ -1855,7 +1783,7 @@ func (a *App) runOnHost(ctx context.Context, o RunOpts, sz mode.Size, targetHost
 // retries once under a fresh suffix on Incus's btrfs first-launch metadata
 // error (jobrun.IsDisallowedMetadata), which warms the image cache on the
 // failed try but leaves the old name's empty container dir poisoned on disk.
-func (a *App) launchThrowaway(ctx context.Context, base string, insts []instance, ttl time.Duration, sz mode.Size, repoKey, ref string) (string, error) {
+func (a *App) launchThrowaway(ctx context.Context, base string, insts []instance, sz mode.Size, repoKey, ref string) (string, error) {
 	retriedMeta := false
 	// Unnamed: if there's no room, boxd's queue names a box of its own (#143).
 	fmt.Fprintln(a.Err, "box: launching a throwaway box")
@@ -1865,17 +1793,15 @@ func (a *App) launchThrowaway(ctx context.Context, base string, insts []instance
 			continue
 		}
 		job := name + "." + ref
-		config := a.launchSetup(job, false)
+		config := a.launchSetup(job)
 		if repoKey != "" {
 			config = append(config, "-c", jobrun.ThrowawayRepoKey+"="+repoKey, "-c", jobrun.ThrowawayOwnerKey+"="+job)
 		}
-		err := a.launch(ctx, name, ttl, true, sz, config...)
+		err := a.launch(ctx, name, idleTTL, true, sz, config...)
 		if err == nil {
 			return name, a.confirmGPU(ctx, name, sz)
 		}
-		if jobrun.IsDisallowedMetadata(err) && !retriedMeta && try < 7 {
-			// Guard try < 7 so a metadata error on the final slot returns the
-			// real Incus error rather than "no free name for a throwaway box".
+		if jobrun.IsDisallowedMetadata(err) && !retriedMeta {
 			retriedMeta = true
 			fmt.Fprintf(a.Err, "box: %s hit Incus's first-launch metadata error; retrying once with a fresh box\n", name)
 			insts = append(insts, instance{Name: name})
@@ -1896,19 +1822,19 @@ func (a *App) launchThrowaway(ctx context.Context, base string, insts []instance
 // ensureBox launches or starts a reused box and returns the size of the box it
 // actually used. When a concurrent run launches or starts it first, it carries
 // on with that one.
-func (a *App) ensureBox(ctx context.Context, box, job string, inst *instance, sz mode.Size, requestedSize string, checkOrigin bool, originKey string) (actual mode.Size, paused string, err error) {
+func (a *App) ensureBox(ctx context.Context, box, job string, inst *instance, sz mode.Size, requestedSize string, others *time.Time, checkOrigin bool, originKey string) (actual mode.Size, paused string, err error) {
 	if inst != nil && inst.Status == "Running" {
 		return mode.SizeOf(inst.Config), "", nil
 	}
 	if inst == nil {
 		fmt.Fprintf(a.Err, "box: launching %s\n", box)
-		config := a.launchSetup(job, true)
+		config := a.launchSetup(job)
 		if checkOrigin && originKey != "" {
 			config = append(config, "-c", jobrun.RepoOriginKey+"="+originKey)
 		}
 		err = a.launch(ctx, box, idleTTL, false, sz, config...)
 	} else {
-		if _, err := a.reserveSetup(ctx, box, job, false, a.Project == mode.Project, checkOrigin, originKey); err != nil {
+		if err := a.reserveSetup(ctx, box, job, false, others, checkOrigin, originKey); err != nil {
 			return mode.Size{}, "", err
 		}
 		err = a.startIfStopped(ctx, box)
@@ -1936,7 +1862,7 @@ func (a *App) ensureBox(ctx context.Context, box, job string, inst *instance, sz
 	case now.Status == "Running":
 		return mode.SizeOf(now.Config), "", nil
 	case inst == nil: // someone else launched it but it isn't running yet
-		if _, err := a.reserveSetup(ctx, box, job, false, a.Project == mode.Project, checkOrigin, originKey); err != nil {
+		if err := a.reserveSetup(ctx, box, job, false, others, checkOrigin, originKey); err != nil {
 			return mode.Size{}, "", err
 		}
 		if err := a.startIfStopped(ctx, box); err != nil {
@@ -2439,7 +2365,7 @@ func pausedGPU(job string) string {
 // alone proves nothing: the tray writes it before it freezes, and a freeze
 // can fail. A look that errors or stalls past PollTimeout waits for the next
 // tick.
-func (a *App) watchPause(ctx context.Context, box string, stop context.CancelFunc, hit, gpu, cacheKnown *atomic.Bool, cacheWarn *atomic.Pointer[string]) {
+func (a *App) watchPause(ctx context.Context, box string, stop context.CancelFunc, hit, gpu *atomic.Bool) {
 	every := a.PausePoll
 	if every <= 0 {
 		every = pausePoll
@@ -2461,14 +2387,6 @@ func (a *App) watchPause(ctx context.Context, box string, stop context.CancelFun
 		cancel()
 		if err != nil {
 			continue
-		}
-		if w, known := cacheDiskSample(insts); known {
-			if cacheKnown != nil {
-				cacheKnown.Store(true)
-			}
-			if w != "" && cacheWarn != nil {
-				cacheWarn.Store(&w)
-			}
 		}
 		in := find(insts, box)
 		if in == nil {
@@ -2504,8 +2422,7 @@ func (a *App) attach(ctx context.Context, id jobID, wait time.Duration, source *
 	kept := &lineTail{}
 	tail := &tailWriter{w: &lockedWriter{&wmu, io.MultiWriter(a.Out, kept)}}
 	printed := &countWriter{w: tail}
-	var hit, gpu, cacheKnown atomic.Bool
-	var cacheWarn atomic.Pointer[string]
+	var hit, gpu atomic.Bool
 	var res Result
 	var err error
 	// broke: the last follow lost its connection and the job's end is unread.
@@ -2515,7 +2432,7 @@ func (a *App) attach(ctx context.Context, id jobID, wait time.Duration, source *
 		watched := make(chan struct{})
 		go func() {
 			defer close(watched)
-			a.watchPause(run, box, stop, &hit, &gpu, &cacheKnown, &cacheWarn)
+			a.watchPause(run, box, stop, &hit, &gpu)
 		}()
 		res, err = a.incus(run, Cmd{
 			Args:   []string{"exec", a.target(box), "--", "bash", "-c", followScript(id.Bare, printed.n)},
@@ -2535,10 +2452,6 @@ func (a *App) attach(ctx context.Context, id jobID, wait time.Duration, source *
 		if !a.sleep(follow, reattachWaits[try]) {
 			break
 		}
-	}
-	r.cacheKnown = cacheKnown.Load()
-	if w := cacheWarn.Load(); w != nil {
-		r.cacheWarn = *w
 	}
 	if r.Source == nil {
 		r.Source = ef.source()

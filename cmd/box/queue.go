@@ -213,7 +213,7 @@ func (a *App) enqueue(ctx context.Context, q queueRun) (r JobResult, msg string,
 	}
 	box, _, _ := strings.Cut(rep.Job, ".")
 	if !q.new && box != q.box {
-		a.warn(fmt.Sprintf("box: %s belongs to another repo, so this run uses a throwaway %s box", q.box, q.sz.Name))
+		a.warn(fmt.Sprintf("box: %s belongs to another repo, so this run uses a throwaway %s box", q.box, mode.SizeText(q.sz.Label())))
 		q.new = true
 	}
 	pubID, err := runJobID(q.host, rep.Job, box)

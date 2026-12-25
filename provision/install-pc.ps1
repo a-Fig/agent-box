@@ -205,48 +205,23 @@ $wantCfg = [ordered]@{
 }
 $cfgPath = Join-Path $env:USERPROFILE '.wslconfig'
 # >>> wslconfig merge (provision/test-wslconfig.ps1 runs this block on test files)
-# Read the bytes and decode them strictly ourselves: PowerShell 5.1's Get-Content assumes the ANSI
-# code page without a BOM. Only UTF-8 (with or without a BOM) and UTF-16 with a BOM are rewritten,
-# in the encoding they came in; each line keeps its own terminator (CRLF, LF or none at the end).
+# Not Get-Content, which in PowerShell 5.1 takes a file without a BOM for ANSI. ReadAllLines also reads
+# UTF-16 with a BOM, and the strict decoder throws on an ANSI file instead of damaging it. The file is
+# written back as UTF-8 with CRLF.
 $lines = New-Object System.Collections.Generic.List[string]
-$terms = New-Object System.Collections.Generic.List[string]
-$enc = New-Object Text.UTF8Encoding($false, $true)
 if (Test-Path -LiteralPath $cfgPath) {
-    $bytes = [IO.File]::ReadAllBytes($cfgPath)
-    $skip = 0
-    $refuse = "$cfgPath is not valid UTF-8 or UTF-16, so it is left alone. Save it as UTF-8 (Notepad: Save As, Encoding UTF-8) and re-run, or set these by hand: [wsl2] memory=${MemoryGB}GB, swap=${SwapGB}GB, vmIdleTimeout=-1; [experimental] autoMemoryReclaim=gradual, sparseVhd=true."
-    # UTF-32 first: its little-endian BOM starts with UTF-16's.
-    if ($bytes.Length -ge 4 -and (($bytes[0] -eq 0xFF -and $bytes[1] -eq 0xFE -and $bytes[2] -eq 0 -and $bytes[3] -eq 0) -or ($bytes[0] -eq 0 -and $bytes[1] -eq 0 -and $bytes[2] -eq 0xFE -and $bytes[3] -eq 0xFF))) { throw $refuse }
-    if ($bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF) { $enc = New-Object Text.UTF8Encoding($true, $true); $skip = 3 }
-    elseif ($bytes.Length -ge 2 -and $bytes[0] -eq 0xFF -and $bytes[1] -eq 0xFE) { $enc = New-Object Text.UnicodeEncoding($false, $true, $true); $skip = 2 }
-    elseif ($bytes.Length -ge 2 -and $bytes[0] -eq 0xFE -and $bytes[1] -eq 0xFF) { $enc = New-Object Text.UnicodeEncoding($true, $true, $true); $skip = 2 }
-    try { $text = $enc.GetString($bytes, $skip, $bytes.Length - $skip) }
-    catch { throw $refuse }
-    $pos = 0
-    while ($pos -lt $text.Length) {
-        $nl = $text.IndexOfAny([char[]]"`r`n", $pos)
-        if ($nl -lt 0) { $lines.Add($text.Substring($pos)); $terms.Add(''); break }
-        $t = "$($text[$nl])"
-        if ($text[$nl] -eq "`r" -and $nl + 1 -lt $text.Length -and $text[$nl + 1] -eq "`n") { $t = "`r`n" }
-        $lines.Add($text.Substring($pos, $nl - $pos)); $terms.Add($t)
-        $pos = $nl + $t.Length
+    try { $lines.AddRange([IO.File]::ReadAllLines($cfgPath, (New-Object Text.UTF8Encoding($false, $true)))) }
+    catch [Text.DecoderFallbackException] {
+        throw "$cfgPath is not valid UTF-8 or UTF-16, so it is left alone. Save it as UTF-8 (Notepad: Save As, Encoding UTF-8) and re-run, or set these by hand: [wsl2] memory=${MemoryGB}GB, swap=${SwapGB}GB, vmIdleTimeout=-1; [experimental] autoMemoryReclaim=gradual, sparseVhd=true."
     }
 }
-$eol = "`r`n"   # for new lines: the file's first terminator, else CRLF
-foreach ($t in $terms) { if ($t) { $eol = $t; break } }
-function Add-CfgLine([int]$at, [string]$line) {
-    $term = $eol
-    if ($at -eq $lines.Count -and $at -gt 0 -and $terms[$at - 1] -eq '') { $terms[$at - 1] = $eol; $term = '' }   # keep "no final newline"
-    $lines.Insert($at, $line); $terms.Insert($at, $term)
-}
-function Join-Cfg { $sb = New-Object Text.StringBuilder; for ($i = 0; $i -lt $lines.Count; $i++) { [void]$sb.Append($lines[$i]).Append($terms[$i]) }; $sb.ToString() }
-$original = Join-Cfg
+$original = $lines -join "`n"
 foreach ($section in $wantCfg.Keys) {
     $start = -1
     for ($i = 0; $i -lt $lines.Count; $i++) { if ($lines[$i].Trim() -ieq "[$section]") { $start = $i; break } }
     if ($start -lt 0) {
-        if ($lines.Count -gt 0 -and $lines[$lines.Count - 1].Trim() -ne '') { Add-CfgLine $lines.Count '' }
-        Add-CfgLine $lines.Count "[$section]"
+        if ($lines.Count -gt 0 -and $lines[$lines.Count - 1].Trim() -ne '') { $lines.Add('') }
+        $lines.Add("[$section]")
         $start = $lines.Count - 1
     }
     $end = $lines.Count
@@ -262,17 +237,17 @@ foreach ($section in $wantCfg.Keys) {
         if (-not $found) {
             $at = $end   # before the blank lines that end the section
             while ($at -gt $start + 1 -and $lines[$at - 1].Trim() -eq '') { $at-- }
-            Add-CfgLine $at "$key=$val"; $end++
+            $lines.Insert($at, "$key=$val"); $end++
         }
     }
 }
-$cfgChanged = (Join-Cfg) -ne $original
+$cfgChanged = ($lines -join "`n") -cne $original
 if ($cfgChanged) {
     if (Test-Path -LiteralPath $cfgPath) {
         $bak = "$cfgPath.agent-box.bak"
         if (-not (Test-Path -LiteralPath $bak)) { Copy-Item -LiteralPath $cfgPath -Destination $bak; Note "backup: $bak" }
     }
-    [IO.File]::WriteAllText($cfgPath, (Join-Cfg), $enc)
+    [IO.File]::WriteAllLines($cfgPath, $lines)
     Note "updated $cfgPath (other settings kept)"
 } else {
     Note 'already up to date'
@@ -532,29 +507,25 @@ if ($Overflow) {
         Note "wrote $wakeCfg"
         if ($owners.Count -eq 0) { Write-Warning "No owner was found (is the distro on the tailnet?). Add your tailnet login to `"owners`" in $wakeCfg, or the waker lets nobody in." }
     }
-    if ($BoxwakePath) {
-        $logDir = Join-Path $env:LOCALAPPDATA 'agent-box'
-        New-Item -ItemType Directory -Force -Path $logDir | Out-Null
-        # Its own copy (the old waker was stopped at the top), so the task doesn't hang on a build folder.
-        $wake = Join-Path $logDir 'boxwake.exe'
-        Copy-Item -LiteralPath (Resolve-Path -LiteralPath $BoxwakePath).Path -Destination $wake -Force
-        # S4U, as the keep-alive on the PC: no window, no stored password, and WSL needs only the
-        # user's token. It starts at logon and runs until the machine restarts, signed in or not.
-        $wAction = New-ScheduledTaskAction -Execute $wake -Argument "-config `"$wakeCfg`" -log `"$(Join-Path $logDir 'boxwake.log')`"" -WorkingDirectory (Split-Path $wake)
-        $wPrinc = New-ScheduledTaskPrincipal -UserId $me -LogonType S4U -RunLevel Limited
-        $wSett = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable `
-            -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1)
-        Register-ScheduledTask -TaskName $WakeTask -Action $wAction -Trigger (New-ScheduledTaskTrigger -AtLogOn -User $me) -Principal $wPrinc -Settings $wSett -Force `
-            -Description 'agent-box: the overflow host''s waker (starts the distro for a run, shuts it down when idle)' | Out-Null
-        Note "registered for $me (at logon): $wake"
-    } else {
-        Note 'no -BoxwakePath given; not registering the waker'
-    }
+    $logDir = Join-Path $env:LOCALAPPDATA 'agent-box'
+    New-Item -ItemType Directory -Force -Path $logDir | Out-Null
+    # Its own copy (the old waker was stopped at the top), so the task doesn't hang on a build folder.
+    $wake = Join-Path $logDir 'boxwake.exe'
+    Copy-Item -LiteralPath (Resolve-Path -LiteralPath $BoxwakePath).Path -Destination $wake -Force
+    # S4U, as the keep-alive on the PC: no window, no stored password, and WSL needs only the
+    # user's token. It starts at logon and runs until the machine restarts, signed in or not.
+    $wAction = New-ScheduledTaskAction -Execute $wake -Argument "-config `"$wakeCfg`" -log `"$(Join-Path $logDir 'boxwake.log')`"" -WorkingDirectory (Split-Path $wake)
+    $wPrinc = New-ScheduledTaskPrincipal -UserId $me -LogonType S4U -RunLevel Limited
+    $wSett = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable `
+        -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1)
+    Register-ScheduledTask -TaskName $WakeTask -Action $wAction -Trigger (New-ScheduledTaskTrigger -AtLogOn -User $me) -Principal $wPrinc -Settings $wSett -Force `
+        -Description 'agent-box: the overflow host''s waker (starts the distro for a run, shuts it down when idle)' | Out-Null
+    Note "registered for $me (at logon): $wake"
     # An overflow host's runtime is off until a run wakes it.
     Step "Shutting the '$Distro' distro down"
     Invoke-Wsl @('--terminate', $Distro) -AllowFail | Out-Null
     Note 'off (this one distro only; wsl --shutdown is never run)'
-    if ($BoxwakePath) { Start-ScheduledTask -TaskName $WakeTask -ErrorAction SilentlyContinue }
+    Start-ScheduledTask -TaskName $WakeTask -ErrorAction SilentlyContinue
 
     Write-Host ''
     Write-Host 'Done. Three things are left, all yours to run:' -ForegroundColor Green

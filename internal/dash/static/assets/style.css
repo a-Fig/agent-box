@@ -2351,6 +2351,15 @@ a.hbar:hover .truncate {
   align-items: center;
   gap: 0.5rem;
 }
+.icon.conn-checking,
+.side-host-line .icon {
+  width: 0.75rem;
+  height: 0.75rem;
+}
+.icon.conn-checking {
+  display: inline-block;
+  vertical-align: -0.1em;
+}
 .conn-actions {
   display: flex;
   flex-wrap: wrap;

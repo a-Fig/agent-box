@@ -378,7 +378,7 @@ func (w *stepWriter) Write(p []byte) (int, error) {
 			continue
 		}
 		step, ok := strings.CutPrefix(line, "==> ")
-		if !ok || strings.HasPrefix(step, "Done.") || strings.HasPrefix(step, "Dashboard") || strings.HasPrefix(step, "Virtual machines") || !w.tailnet && tailnetStepRe.MatchString(step) {
+		if !ok || strings.HasPrefix(step, "Done.") || strings.HasPrefix(step, "Dashboard") || !w.tailnet && tailnetStepRe.MatchString(step) {
 			continue
 		}
 		step, _, _ = strings.Cut(step, " (") // what is in brackets is for the script's own readers

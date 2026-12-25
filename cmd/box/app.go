@@ -12,7 +12,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/a-Fig/agent-box/internal/desktop"
@@ -25,25 +24,8 @@ type incusRemote struct {
 	LastWorkingAddr string   `json:"LastWorkingAddr"`
 }
 
-// remoteCache holds the Incus remotes once read: asking starts a process, and a queued run's
-// watcher needs the address at every poll.
-type remoteCache struct {
-	mu     sync.Mutex
-	byName map[string]incusRemote
-}
-
-// remote is a.Remote's entry in the list of Incus remotes. One the cache lacks is looked for
-// again, since it may have been added since.
+// remote is a.Remote's entry in the list of Incus remotes.
 func (a *App) remote(ctx context.Context) (incusRemote, error) {
-	c := a.remotes
-	if c == nil {
-		c = &remoteCache{}
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if r, ok := c.byName[a.Remote]; ok {
-		return r, nil
-	}
 	res, err := a.incus(ctx, Cmd{Args: []string{"remote", "list", "--format", "json"}})
 	if err != nil {
 		return incusRemote{}, err
@@ -55,7 +37,6 @@ func (a *App) remote(ctx context.Context) (incusRemote, error) {
 	if err := json.Unmarshal([]byte(res.Stdout), &remotes); err != nil {
 		return incusRemote{}, fmt.Errorf("incus remote list: %v", err)
 	}
-	c.byName = remotes
 	r, ok := remotes[a.Remote]
 	if !ok {
 		return incusRemote{}, fmt.Errorf("no incus remote %q (BOX_REMOTE); --url gives the dashboard's address", a.Remote)
@@ -125,8 +106,8 @@ func browse(link string) error {
 // runUI is box ui: the dashboard in the browser.
 func runUI(ctx context.Context, a *App, fs *flag.FlagSet, args []string) int {
 	given := fs.String("url", "", "the dashboard's address (default: https://<host>/ of the remote)")
-	if fs.Parse(args) != nil || fs.NArg() != 0 {
-		return 2
+	if err := fs.Parse(args); err != nil || fs.NArg() != 0 {
+		return badUsage(fs, err)
 	}
 	page, err := a.pageURL(ctx, *given)
 	if err != nil {
@@ -150,10 +131,9 @@ const appStartWait = 2 * time.Second
 func runApp(ctx context.Context, a *App, fs *flag.FlagSet, args []string) int {
 	given := fs.String("url", "", "the dashboard's address (default: https://<host>/ of the remote)")
 	wait := fs.Bool("wait", false, "stay until the window closes")
-	devtools := fs.Bool("devtools", false, "let the window open the web view's developer tools")
 	fromLauncher := fs.Bool("from-launcher", false, "started from the window's Start menu shortcut, with no terminal to tell")
-	if fs.Parse(args) != nil || fs.NArg() != 0 {
-		return 2
+	if err := fs.Parse(args); err != nil || fs.NArg() != 0 {
+		return badUsage(fs, err)
 	}
 	if *fromLauncher {
 		// Started from the shortcut, box has no terminal: what goes wrong goes to the window's log.
@@ -179,7 +159,7 @@ func runApp(ctx context.Context, a *App, fs *flag.FlagSet, args []string) int {
 		// The window is box app's long-running process, so it runs box mcp's hourly check too
 		// (#551). What it installs is used by CLI calls and the next launch; Settings says so.
 		go autoUpdate(ctx, a)
-		if err := desktop.Run(ctx, desktop.Options{URL: page, Open: a.Browse, Debug: *devtools, Connections: a.connectionsCall(ctx)}); err != nil {
+		if err := desktop.Run(ctx, desktop.Options{URL: page, Open: a.Browse, Connections: a.connectionsCall(ctx)}); err != nil {
 			return fail(err)
 		}
 		return 0
@@ -205,11 +185,7 @@ func runApp(ctx context.Context, a *App, fs *flag.FlagSet, args []string) int {
 	}
 	defer logf.Close()
 	start, _ := logf.Seek(0, io.SeekEnd)
-	child := []string{"app", "--wait", "--url", page}
-	if *devtools {
-		child = append(child, "--devtools")
-	}
-	exited, err := desktop.Detach(exe, child, logf)
+	exited, err := desktop.Detach(exe, []string{"app", "--wait", "--url", page}, logf)
 	if err != nil {
 		return fail(err)
 	}
