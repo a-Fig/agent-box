@@ -510,8 +510,8 @@ func (h *History) EndedHere(in Instance) bool {
 }
 
 // LastEnded is the job that started last of those recorded on the box
-// on the box in, if it has ended: the one whose 24h the box holds. A
-// queued job's name is when it was queued, so the newest name may not be it.
+// on the box in, if it has ended. A queued job's name is when it was queued,
+// so the newest name may not be it.
 func (h *History) LastEnded(in Instance) (dash.Job, bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -522,21 +522,6 @@ func (h *History) LastEnded(in Instance) (dash.Job, bool) {
 		}
 	}
 	return out, out.Box != "" && (out.State == dash.JobDone || out.State == dash.JobLost)
-}
-
-// LatestEnd is when the last of the jobs recorded on the box in ended, or the
-// zero time. With two jobs on one box that isn't LastEnded's end: the job
-// that started first can end last.
-func (h *History) LatestEnd(in Instance) time.Time {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	var out time.Time
-	for _, j := range h.byBox[in.Name] {
-		if ranOnInstance(*j, in) && j.EndedAt != nil && j.EndedAt.After(out) {
-			out = *j.EndedAt
-		}
-	}
-	return out
 }
 
 // Open returns the jobs recorded as started but not ended, and the boxes

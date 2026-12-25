@@ -422,22 +422,15 @@ shut down once its boxes are gone, so each of those minutes holds the owner's me
 nothing. With `"role": "overflow"` in `/etc/agent-box/boxd.json`, boxd keeps a box 5 minutes
 after its last job ended, a throwaway and a repo box alike.
 
-- When a job ends, the always-on expiry is written first, as on any host: by boxd, by the
-  throwaway pool, or by an older `box`, which doesn't know the host's role. On its next pass, a
-  few seconds later, boxd pulls that down to 5 minutes after the job's end. The reaper deletes
-  the box once the expiry passes, as it does on any host.
-- Only an expiry a job's end gave is shortened. A box with a job running or being set up, a
-  service, and a claimed box keep theirs. A hold still stands: `box new`'s own time, or the
-  dashboard's.
+- When a job ends, the reaper's check gives the box its expiry as on any host, but 5 minutes
+  after that end, and deletes the box once it passes. A hold still stands: `box new`'s own time,
+  or the dashboard's.
 - A second run inside the 5 minutes can reuse a repo box or a pooled throwaway, and the box gets
   a fresh 5 minutes when that run ends. The 5 minutes count from the last job to end on the box.
 - A run's files can be pulled for 5 minutes after it ends; its log and result stay in boxd's
   history. `box run --new` and the pushed result say 5 minutes when `hosts.json` gives the host
   the overflow role (#561). An older `box` says 30.
-- An expiry written by hand (`incus config set`) that is no later than the always-on one looks
-  the same as a job's, so it is shortened too. A hold isn't.
-- A host with no role, the PC included, behaves exactly as before: the keep times, what it
-  reports, and the writes it makes are unchanged, and tests hold that.
+- A host with no role, the PC included, keeps the always-on times and reports them.
 - The host reports the 5 minutes in its `/api/state` config (`keptAfterJob`), and its role as
   `overflow: true` there (#528). A box launched
   with no job yet keeps the 2 hours it gets anywhere.

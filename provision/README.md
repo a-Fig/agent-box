@@ -112,7 +112,7 @@ the 24-hour deadline before relying on timestamp expiry.
 
 Boxes are throwaway. Nothing on one is kept: push work to git before the box goes.
 
-- **Expiry.** `box` stamps every box with `user.expires` (RFC3339 UTC): a reserved date in year 9999 while a job runs, so nothing reaps it (24h from now from a `box` older than that), and 2h after the job finishes (so an idle box lives 2h). A job whose exit box never reads (no push, no `box_job`) would keep that, so boxd, which sees every job end, sets the same 2h (30 minutes for a throwaway, as box gives it) once nothing else runs there, in a write Incus refuses if the box changed since boxd read it, and only over the job's own expiry (#53). A throwaway's room can then be taken for a launch; `box job` gives its end from boxd's history once the box is gone (#90).
+- **Expiry.** `box` stamps every box with `user.expires` (RFC3339 UTC): a reserved date in year 9999 while a job runs, so nothing reaps it (24h from now from a `box` older than that). boxd, which sees every job end, then sets 2h from that end (30 minutes for a throwaway) once nothing else runs there, in a write Incus refuses if the box changed since boxd read it (#53). A throwaway's room can then be taken for a launch; `box job` gives its end from boxd's history once the box is gone (#90).
 - **Reaper.** `agent-box-reaper.timer` runs `/usr/local/sbin/agent-box-reaper` (`provision/reaper.sh`)
   inside the distro in every mode, freeing RAM and disk. When `boxd` supports `-reap`, it applies
   host job-state protection (protecting active jobs, services, and `user.box.hold-until`); during
