@@ -21,6 +21,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -2131,5 +2132,109 @@ func TestCloudPausedFromAHostTheRunLeavesOut(t *testing.T) {
 	defer srv.mu.Unlock()
 	if err != nil || r.Code != exitPaused || srv.startHits != 0 || !strings.Contains(errOut.String(), cloudPausedWhy) {
 		t.Fatalf("Run = %+v, err=%v: cloud started %d jobs while paused; stderr %q", r, err, srv.startHits, errOut.String())
+	}
+}
+
+// pcDropsAtLaunch turns a host off when a run launches a box on it.
+type pcDropsAtLaunch struct {
+	Runner
+	pc *fakeFleetHost
+}
+
+func (d pcDropsAtLaunch) Run(ctx context.Context, c Cmd) (Result, error) {
+	if slices.Contains(c.Args, "launch") {
+		d.pc.mu.Lock()
+		d.pc.unreachable = true
+		d.pc.mu.Unlock()
+	}
+	return d.Runner.Run(ctx, c)
+}
+
+// A pause the run has read holds for the rest of it. Here the PC that said so has room, drops off
+// as the run starts there, and says nothing when the run turns to the cloud.
+func TestCloudPauseHoldsForTheRun(t *testing.T) {
+	for _, paused := range []bool{true, false} {
+		t.Run(fmt.Sprintf("paused %v", paused), func(t *testing.T) {
+			srv := newFakeRunnerV1(t)
+			tok := srv.writeTokenFile(t, t.TempDir(), "modal.json")
+			pc := &fakeFleetHost{remote: "pc", project: mode.Project, mode: "full", queueCapable: true, cloudPaused: paused}
+			ff := newFakeFleet(t, pc)
+			ff.dashHosts["https://pc.example.com"] = pc
+			a, _, errOut, dir := cloudDispatchTestApp(t, ff, []fleetHost{
+				{Name: "pc", Remote: "pc", Project: mode.Project, DashboardURL: "https://pc.example.com"},
+				{Name: "cloud", Kind: "modal", Endpoint: srv.endpoint(), TokenFile: tok, Mode: "function", Priority: -2},
+			}, func(req *http.Request) (*http.Response, error) {
+				if strings.HasPrefix(req.URL.String(), srv.endpoint()) {
+					return srv.doHTTP(req)
+				}
+				pc.mu.Lock()
+				down := pc.unreachable
+				pc.mu.Unlock()
+				if down {
+					return nil, errors.New("connection refused")
+				}
+				return ff.httpDo(req)
+			})
+			a.R = pcDropsAtLaunch{a.R, pc}
+			r, err := a.Run(context.Background(), RunOpts{Dir: dir, Cmd: []string{"go", "test"}, Reason: "The pause was read before the PC dropped off."})
+			srv.mu.Lock()
+			defer srv.mu.Unlock()
+			if want := map[bool]int{true: 0, false: 1}[paused]; !pc.unreachable || srv.startHits != want {
+				t.Fatalf("Run = %+v, err=%v: PC off %v, cloud started %d jobs, want %d; stderr %q", r, err, pc.unreachable, srv.startHits, want, errOut.String())
+			}
+		})
+	}
+}
+
+// A PC whose Incus doesn't answer still has its say when its boxd does.
+func TestCloudPausedFromAHostWithoutIncus(t *testing.T) {
+	srv := newFakeRunnerV1(t)
+	tok := srv.writeTokenFile(t, t.TempDir(), "modal.json")
+	pc := &fakeFleetHost{remote: "pc", project: mode.Project, mode: "full", queueCapable: true, cloudPaused: true, unreachable: true}
+	ff := newFakeFleet(t, pc)
+	ff.dashHosts["https://pc.example.com"] = pc
+	a, _, errOut, dir := cloudDispatchTestApp(t, ff, []fleetHost{
+		{Name: "pc", Remote: "pc", Project: mode.Project, DashboardURL: "https://pc.example.com"},
+		{Name: "cloud", Kind: "modal", Endpoint: srv.endpoint(), TokenFile: tok, Mode: "function", Priority: -2},
+	}, func(req *http.Request) (*http.Response, error) {
+		if strings.HasPrefix(req.URL.String(), srv.endpoint()) {
+			return srv.doHTTP(req)
+		}
+		return ff.httpDo(req)
+	})
+	r, err := a.Run(context.Background(), RunOpts{Dir: dir, Cmd: []string{"go", "test"}, Reason: "Paused on a PC whose Incus is down."})
+	srv.mu.Lock()
+	defer srv.mu.Unlock()
+	if srv.startHits != 0 || !strings.Contains(errOut.String(), cloudPausedWhy) {
+		t.Fatalf("Run = %+v, err=%v: cloud started %d jobs while paused; stderr %q", r, err, srv.startHits, errOut.String())
+	}
+}
+
+// A run that starts on a PC asks no other PC about the pause: one that is off takes 10 s to say
+// nothing.
+func TestCloudPauseIsAskedOnlyForACloudHost(t *testing.T) {
+	srv := newFakeRunnerV1(t)
+	tok := srv.writeTokenFile(t, t.TempDir(), "modal.json")
+	pc := &fakeFleetHost{remote: "pc", project: mode.Project, mode: "full", queueCapable: true}
+	ff := newFakeFleet(t, pc)
+	ff.dashHosts["https://pc.example.com"] = pc
+	var pc2Asked atomic.Int32
+	a, _, errOut, dir := cloudDispatchTestApp(t, ff, []fleetHost{
+		{Name: "pc", Remote: "pc", Project: mode.Project, DashboardURL: "https://pc.example.com"},
+		{Name: "pc2", Remote: "pc2", Project: mode.Project, DashboardURL: "https://pc2.example.com"},
+		{Name: "cloud", Kind: "modal", Endpoint: srv.endpoint(), TokenFile: tok, Mode: "function", Priority: -2},
+	}, func(req *http.Request) (*http.Response, error) {
+		switch {
+		case strings.HasPrefix(req.URL.String(), srv.endpoint()):
+			return srv.doHTTP(req)
+		case req.URL.Host == "pc2.example.com":
+			pc2Asked.Add(1)
+			return nil, errors.New("connection refused")
+		}
+		return ff.httpDo(req)
+	})
+	r, err := a.Run(context.Background(), RunOpts{Dir: dir, Host: "pc,cloud", Cmd: []string{"go", "test"}, Reason: "Starts on the PC it is pinned to."})
+	if err != nil || r.Host != "pc" || pc2Asked.Load() != 0 {
+		t.Fatalf("Run = %+v, err=%v: asked pc2 %d times; stderr %q", r, err, pc2Asked.Load(), errOut.String())
 	}
 }

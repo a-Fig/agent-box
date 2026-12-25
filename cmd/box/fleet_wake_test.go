@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -27,7 +28,10 @@ func wakeTestApp(t *testing.T, st wake.State, err error) (a *App, incus *int) {
 	incus = new(int)
 	a = newApp()
 	a.Now = func() time.Time { return wakeTestNow }
+	var mu sync.Mutex
 	a.R = fleetTestRunner(func(context.Context, Cmd) (Result, error) {
+		mu.Lock()
+		defer mu.Unlock()
 		*incus++
 		return Result{}, errors.New("remote unreachable")
 	})

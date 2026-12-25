@@ -98,6 +98,7 @@ type fleetCandidate struct {
 	BoxdAvailable      bool     // positively established boxd queue capability on this host
 	Queued             *int     // boxd queue depth; set whenever BoxdAvailable is true
 	RoomHeld           bool     // a job queued there for dash.QueueHold gets the next room, so no new box starts before it (#631)
+	CloudPaused        bool     // a boxd host's page has cloud launches paused (holdCloudPause)
 	Unavailable        string   // non-empty when a reachable host refuses new starts (e.g. cloud paused/budget/busy)
 	// Asleep is what an overflow host's waker said when its runtime isn't up and a run may
 	// wake it (#439). Nothing else is known of the host until it is woken and probed.

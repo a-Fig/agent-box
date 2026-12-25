@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -122,8 +123,8 @@ const (
 // A pause that can't be read within 2 s counts as set, since the pause is about
 // money. So does a manager that replaced another whose pause hasn't been
 // carried over: it can't say whether one was set. Without a controller each
-// boxd keeps its own (boxdCloudPause).
-func (a *App) cloudPauseReason(ctx context.Context) string {
+// boxd keeps its own (boxdCloudPause), and the hosts named in silent aren't asked.
+func (a *App) cloudPauseReason(ctx context.Context, silent ...string) string {
 	if cfg, _, err := configuredController(); err == nil && cfg != nil && strings.TrimSpace(cfg.PreviousURL) != "" {
 		return cloudPauseMoved
 	}
@@ -132,7 +133,7 @@ func (a *App) cloudPauseReason(ctx context.Context) string {
 		return cloudPauseUnknown
 	}
 	if client == nil {
-		return a.boxdCloudPause(ctx)
+		return a.boxdCloudPause(ctx, silent)
 	}
 	ctx, cancel := context.WithTimeout(ctx, cloudPauseTimeout)
 	defer cancel()
@@ -147,9 +148,10 @@ func (a *App) cloudPauseReason(ctx context.Context) string {
 }
 
 // boxdCloudPause asks every configured boxd host at once whether its page has cloud launches
-// paused, whichever hosts the run may use. One that can't be reached says nothing: the PC is
-// often off, and cloud runs are for then. A slow one gets as long as its probe does (#535).
-func (a *App) boxdCloudPause(ctx context.Context) string {
+// paused, whichever hosts the run may use, except those named in silent. One that can't be reached
+// says nothing: the PC is often off, and cloud runs are for then. A slow one gets as long as its
+// probe does (#535).
+func (a *App) boxdCloudPause(ctx context.Context, silent []string) string {
 	hosts, err := a.configuredHosts()
 	if err != nil {
 		return cloudPauseUnknown
@@ -159,7 +161,7 @@ func (a *App) boxdCloudPause(ctx context.Context) string {
 	var paused atomic.Bool
 	var wg sync.WaitGroup
 	for _, h := range hosts {
-		if !isBoxdHost(h) {
+		if !isBoxdHost(h) || slices.Contains(silent, h.Name) {
 			continue
 		}
 		wg.Go(func() {

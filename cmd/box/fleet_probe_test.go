@@ -249,7 +249,6 @@ func TestProbeFleetCandidateTimeoutIsolation(t *testing.T) {
 	t.Run("timeout during Incus probe fails closed", func(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), 120*time.Millisecond)
 		defer cancel()
-		var boxdCalled atomic.Bool
 		a := newApp()
 		a.R = fleetTestRunner(func(ctx context.Context, cmd Cmd) (Result, error) {
 			switch strings.Join(cmd.Args[2:4], " ") {
@@ -265,13 +264,12 @@ func TestProbeFleetCandidateTimeoutIsolation(t *testing.T) {
 			return Result{Code: 1}, nil
 		})
 		a.HTTP = func(_ *http.Request) (*http.Response, error) {
-			boxdCalled.Store(true)
-			return nil, fmt.Errorf("unexpected")
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"queue":true,"jobs":[]}`))}, nil
 		}
 		cands := a.probeFleetCandidates(ctx, []fleetHost{{Name: "pc", Remote: "pc", Project: mode.Project, DashboardURL: "https://pc.example.com"}}, pickRequest{}, "")
 		c := cands[0]
-		if !c.Reachable || c.Error != "context deadline exceeded" || len(c.Sizes) != 0 || c.BoxdAvailable || boxdCalled.Load() {
-			t.Fatalf("incus timeout candidate = %+v, boxdCalled=%v", c, boxdCalled.Load())
+		if !c.Reachable || c.Error != "context deadline exceeded" || len(c.Sizes) != 0 || c.BoxdAvailable {
+			t.Fatalf("incus timeout candidate = %+v", c)
 		}
 		if pick := pickFleetHost(cands, pickRequest{}); pick.Action != pickRefuse {
 			t.Fatalf("pick = %+v, want refuse", pick)
@@ -319,7 +317,6 @@ func TestProbeFleetCandidateFailedCapReadFailsClosed(t *testing.T) {
 	// The project's config is one read (list), its allocation counters another (info).
 	for _, failTarget := range []string{"list", "info"} {
 		t.Run("EOF on "+failTarget, func(t *testing.T) {
-			var brokenBoxdCalls atomic.Int32
 			a := newApp()
 			a.R = fleetTestRunner(func(_ context.Context, cmd Cmd) (Result, error) {
 				if strings.Join(cmd.Args, " ") == "--project agents list broken: --format json" ||
@@ -341,10 +338,7 @@ func TestProbeFleetCandidateFailedCapReadFailsClosed(t *testing.T) {
 				}
 				return Result{Code: 1}, nil
 			})
-			a.HTTP = func(req *http.Request) (*http.Response, error) {
-				if strings.HasPrefix(req.URL.String(), "https://broken.example.com") {
-					brokenBoxdCalls.Add(1)
-				}
+			a.HTTP = func(*http.Request) (*http.Response, error) {
 				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"queue":true,"jobs":[]}`))}, nil
 			}
 
@@ -354,8 +348,8 @@ func TestProbeFleetCandidateFailedCapReadFailsClosed(t *testing.T) {
 			}
 			cands := a.probeFleetCandidates(context.Background(), targets, pickRequest{}, "")
 			broken, healthy := cands[0], cands[1]
-			if !broken.Reachable || broken.Error == "" || len(broken.Sizes) != 0 || broken.BoxdAvailable || brokenBoxdCalls.Load() != 0 {
-				t.Fatalf("broken candidate = %+v, boxdCalls=%d; want failed closed", broken, brokenBoxdCalls.Load())
+			if !broken.Reachable || broken.Error == "" || len(broken.Sizes) != 0 || broken.BoxdAvailable {
+				t.Fatalf("broken candidate = %+v; want failed closed", broken)
 			}
 			if !healthy.Reachable || healthy.Error != "" || len(healthy.Sizes) == 0 || healthy.Sizes[0].Fits != -1 {
 				t.Fatalf("healthy candidate = %+v; want unlimited room from genuinely unset limits", healthy)
@@ -653,7 +647,7 @@ func TestProbeFleetTiers(t *testing.T) {
 			{Name: "alpha", Remote: "r-alpha", Project: mode.Project, DashboardURL: "https://alpha.example.com", Priority: 10},
 			{Name: "beta", Remote: "r-beta", Project: mode.Project, DashboardURL: "https://beta.example.com", Priority: 0},
 		}
-		cands, rest := a.probeFleetTiers(context.Background(), nil, targets, pickRequest{}, "")
+		cands, rest := a.probeFleetTiers(context.Background(), nil, targets, pickRequest{}, "", new(string))
 		if len(cands) != 2 || len(rest) != 0 || len(*probed) != 2 {
 			t.Fatalf("boxd-capable cands=%d rest=%d probed=%v, want both probed together", len(cands), len(rest), *probed)
 		}
@@ -673,7 +667,7 @@ func TestProbeFleetTiers(t *testing.T) {
 			{Name: "high", Remote: "r-high", Project: "work", Priority: 10},
 			{Name: "mid", Remote: "r-mid", Project: "work", Priority: 5},
 		}
-		cands, rest := a.probeFleetTiers(context.Background(), nil, targets, pickRequest{}, "")
+		cands, rest := a.probeFleetTiers(context.Background(), nil, targets, pickRequest{}, "", new(string))
 		if !slices.Equal(*probed, []string{"r-high"}) {
 			t.Fatalf("probed = %v, want [r-high]", *probed)
 		}
@@ -694,7 +688,7 @@ func TestProbeFleetTiers(t *testing.T) {
 			{Name: "low", Remote: "r-low", Project: "work", Priority: -1},
 			{Name: "boxd", Remote: "r-boxd", Project: mode.Project, Priority: 0},
 		}
-		cands, rest := a.probeFleetTiers(context.Background(), nil, targets, pickRequest{}, "")
+		cands, rest := a.probeFleetTiers(context.Background(), nil, targets, pickRequest{}, "", new(string))
 		if !slices.Equal(*probed, []string{"r-boxd"}) || len(cands) != 1 || len(rest) != 1 || rest[0].Name != "low" {
 			t.Fatalf("probed=%v cands=%+v rest=%+v, want [r-boxd] and rest=[low]", *probed, cands, rest)
 		}
@@ -717,7 +711,7 @@ func TestProbeFleetTiers(t *testing.T) {
 			{Name: "low", Remote: "r-low", Project: "work", Priority: -1},
 			{Name: "sunk", Remote: "r-sunk", Project: "work", Priority: -5},
 		}
-		cands, rest := a.probeFleetTiers(context.Background(), nil, targets, pickRequest{}, "")
+		cands, rest := a.probeFleetTiers(context.Background(), nil, targets, pickRequest{}, "", new(string))
 		if !slices.Equal(*probed, []string{"r-boxd", "r-low"}) || len(rest) != 1 || rest[0].Name != "sunk" {
 			t.Fatalf("probed=%v rest=%+v, want [r-boxd r-low] and rest=[sunk]", *probed, rest)
 		}
@@ -739,7 +733,7 @@ func TestProbeFleetTiers(t *testing.T) {
 			{Name: "mid", Remote: "r-mid", Project: "work", Priority: 5},
 			{Name: "low", Remote: "r-low", Project: "work", Priority: 0},
 		}
-		cands, rest := a.probeFleetTiers(context.Background(), nil, targets, pickRequest{Queue: true}, "")
+		cands, rest := a.probeFleetTiers(context.Background(), nil, targets, pickRequest{Queue: true}, "", new(string))
 		if !slices.Equal(*probed, []string{"r-high", "r-mid"}) {
 			t.Fatalf("probed = %v, want [r-high r-mid]", *probed)
 		}
@@ -772,7 +766,7 @@ func TestProbeFleetTiers(t *testing.T) {
 			{Name: "two", Remote: "r2", Project: mode.Project, DashboardURL: "https://two.example.com", Priority: 15},
 			{Name: "three", Remote: "r3", Project: mode.Project, DashboardURL: "https://three.example.com", Priority: 15},
 		}
-		cands, rest := a.probeFleetTiers(context.Background(), nil, targets, pickRequest{}, "")
+		cands, rest := a.probeFleetTiers(context.Background(), nil, targets, pickRequest{}, "", new(string))
 		if len(rest) != 0 || cands[0].Priority != 0 || cands[1].Priority != 20 || cands[2].Priority != 15 {
 			t.Fatalf("cands=%+v rest=%+v, want priorities [0 20 15]", cands, rest)
 		}

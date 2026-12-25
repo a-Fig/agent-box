@@ -94,7 +94,7 @@ func ordered(a *App, targets []fleetHost) []fleetHost {
 func route(t *testing.T, a *App, targets []fleetHost) (fleetPick, []fleetCandidate) {
 	t.Helper()
 	ordered := ordered(a, targets)
-	cands, _ := a.probeFleetTiers(context.Background(), nil, ordered, pickRequest{}, "")
+	cands, _ := a.probeFleetTiers(context.Background(), nil, ordered, pickRequest{}, "", new(string))
 	return pickFleetHost(cands, pickRequest{}), cands
 }
 
