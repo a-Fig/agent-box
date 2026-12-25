@@ -38,6 +38,7 @@ func portBox(name, status, addr, port string) Instance {
 type portRig struct {
 	*Ports
 	served   map[int]bool
+	forwards map[int]bool // where TCP forwards go
 	calls    []string
 	serveErr error
 }
@@ -63,8 +64,8 @@ func testPorts(t *testing.T, file string) *portRig {
 			delete(r.served, port)
 			return nil
 		},
-		Served: func(context.Context) (map[int]bool, error) {
-			return maps.Clone(r.served), r.serveErr
+		Served: func(context.Context) (serveStatus, error) {
+			return serveStatus{maps.Clone(r.served), r.forwards}, r.serveErr
 		},
 		Listen: func(string) (net.Listener, error) { return net.Listen("tcp", "127.0.0.1:0") },
 		BridgeAddrs: func() ([]net.Addr, error) {
@@ -242,10 +243,63 @@ func TestPortsOffErrorChecksWhetherEntryIsGone(t *testing.T) {
 	}
 }
 
+// A raw forward to boxd's listener gets past the owner check, so boxd doesn't listen behind one, nor
+// when it can't tell.
+func TestPortsDontListenBehindATCPForward(t *testing.T) {
+	for name, tc := range map[string]struct{ set, clear func(r *portRig) }{
+		"on its public port": {
+			func(r *portRig) { r.served[7801] = true },
+			func(r *portRig) { delete(r.served, 7801) },
+		},
+		"on another port": {
+			func(r *portRig) { r.forwards = map[int]bool{7801: true} },
+			func(r *portRig) { r.forwards = nil },
+		},
+		"status unreadable": {
+			func(r *portRig) { r.serveErr = errors.New("tailscaled isn't up") },
+			func(r *portRig) { r.serveErr = nil },
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := testPorts(t, filepath.Join(t.TempDir(), "ports.json"))
+			ctx := context.Background()
+			a, b := portBox("a", "Running", "10.22.127.5", "8080"), portBox("b", "Running", "10.22.127.6", "8080")
+			r.Sync(ctx, []Instance{a}) // boxd has started, and cleared what was there
+			tc.set(r)
+			serve := r.Serve
+			r.Serve = func(ctx context.Context, port int, on bool) error {
+				if !on {
+					return errors.New("cannot remove web handler; currently serving TCP")
+				}
+				return serve(ctx, port, on)
+			}
+			for range 2 {
+				r.Sync(ctx, []Instance{a, b})
+				if r.open[7801] != nil || r.PublicPort(b, 8080) != 0 || r.PublicPort(a, 8080) != 7800 {
+					t.Fatalf("listening %v, ports %d and %d", r.open[7801] != nil, r.PublicPort(a, 8080), r.PublicPort(b, 8080))
+				}
+			}
+			tc.clear(r)
+			r.Sync(ctx, []Instance{a, b})
+			if r.open[7801] == nil || r.PublicPort(b, 8080) != 7801 {
+				t.Fatalf("once it is gone: listening %v, port %d", r.open[7801] != nil, r.PublicPort(b, 8080))
+			}
+		})
+	}
+}
+
 func TestParseServeStatus(t *testing.T) {
-	ports, err := parseServeStatus([]byte(`{"TCP":{"443":{"HTTPS":true},"7801":{"TCPForward":"127.0.0.1:22"}},"Web":{}}`))
-	if err != nil || !maps.Equal(ports, map[int]bool{443: true, 7801: true}) {
-		t.Fatalf("got %v, %v", ports, err)
+	st, err := parseServeStatus([]byte(`{
+		"TCP": {"443":{"HTTPS":true},"7443":{"TCPForward":"127.0.0.1:7802"},
+			"7803":{"TCPForward":"localhost:7807","TerminateTLS":"node.example.ts.net"}},
+		"Foreground":{"session":{"TCP":{"7805":{"TCPForward":"[::1]:7806"}}}},
+		"Services":{"svc:test":{"TCP":{"444":{"TCPForward":"127.0.0.1:7808"}}}}
+	}`))
+	if want := map[int]bool{443: true, 7443: true, 7803: true, 7805: true}; err != nil || !maps.Equal(st.ports, want) {
+		t.Errorf("ports %v, %v; want %v", st.ports, err, want)
+	}
+	if want := map[int]bool{7802: true, 7806: true, 7807: true, 7808: true}; !maps.Equal(st.forwards, want) {
+		t.Errorf("forwards %v, want %v", st.forwards, want)
 	}
 }
 
