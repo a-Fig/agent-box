@@ -4,10 +4,8 @@
 # host's update channel chooses (#329), off, stable or nightly, set on the
 # dashboard and kept in the agents project (user.agent-box.updates and
 # user.agent-box.update-hold). The installed boxd chooses it
-# (boxd -update-target); one from before that takes GitHub's latest stable
-# release when it is newer, as before. With a TAG it installs that release, a
-# prerelease or an older one included, as a move made by hand
-# (docs/releasing.md).
+# (boxd -update-target). With a TAG it installs that release, a prerelease or
+# an older one included, as a move made by hand (docs/releasing.md).
 #
 # It downloads the release's boxd, unit and install-boxd.sh, checks them
 # against the release's SHA256SUMS, runs the new boxd with -version and
@@ -28,24 +26,6 @@ TAG=${1:-}
 say() { printf 'update-boxd: %s\n' "$*"; }
 fail() { printf 'update-boxd: %s\n' "$*" >&2; exit 1; }
 is_tag() { printf '%s' "$1" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'; }
-
-# newer A B: whether release A is newer than release B. X.Y.Z compares as
-# numbers; with the same X.Y.Z, a release is newer than any prerelease of it,
-# and prereleases compare as sort -V does (nightly.YYYYMMDD.N).
-newer() {
-  local a=${1#v} b=${2#v} ca cb
-  ca=${a%%-*} cb=${b%%-*}
-  if [ "$ca" != "$cb" ]; then
-    [ "$(printf '%s\n%s\n' "$ca" "$cb" | sort -V | tail -n1)" = "$ca" ]
-    return
-  fi
-  case "$a,$b" in
-    *-*,*-*) [ "$a" != "$b" ] && [ "$(printf '%s\n%s\n' "$a" "$b" | sort -V | tail -n1)" = "$a" ] ;;
-    *-*,*) return 1 ;;
-    *,*-*) return 0 ;;
-    *) return 1 ;;
-  esac
-}
 
 [ "$(id -u)" = 0 ] || fail "run as root"
 if [ -z "$TAG" ] && [ "${AGENT_BOX_NO_UPDATE:-0}" != 0 ]; then
@@ -74,46 +54,8 @@ if [ -z "$TAG" ]; then
   if [ "$channel" = off ]; then
     exit 0 # off on the dashboard: quiet, as an up-to-date hour is
   fi
-  errs=$(mktemp)
-  rc=0
-  TAG=$("$BOXD" -update-target -channel "$channel" -hold "$hold" 2>"$errs") || rc=$?
-  why=$(cat "$errs")
-  rm -f "$errs"
-  case $rc in
-    0)
-      [ -n "$TAG" ] || exit 0 # nothing newer on the channel: quiet
-      if [ -n "$hold" ] && newer "$cur" "$TAG"; then
-        say "going back to stable: $cur to $TAG, as asked on the dashboard"
-      fi
-      ;;
-    *)
-      # A boxd from before -update-target fails on the flag: the latest stable release, below.
-      case $why in
-        *"flag provided but not defined"*) TAG= ;;
-        *) fail "choosing a release: $why" ;;
-      esac
-      ;;
-  esac
-fi
-if [ -z "$TAG" ]; then
-  latest=$(mktemp)
-  status=$(curl -sL -m 30 -o "$latest" -w '%{http_code}' -H 'Accept: application/vnd.github+json' \
-    "https://api.github.com/repos/$REPO/releases/latest") || status="curl failed"
-  TAG=$(sed -n 's/^[[:space:]]*"tag_name":[[:space:]]*"\([^"]*\)".*/\1/p' "$latest" | head -n1)
-  rm -f "$latest"
-  case "$status" in
-    200) ;;
-    404) say "no stable release yet: nothing to do"; exit 0 ;;
-    *) fail "reading the latest release: $status" ;;
-  esac
-  [ -n "$TAG" ] || fail "the latest release has no tag_name"
-  if [ "$cur" = "$TAG" ]; then
-    exit 0 # the timer's usual hour: quiet
-  fi
-  if [ -n "$cur" ] && newer "$cur" "$TAG"; then
-    say "boxd $cur is newer than the latest release $TAG: keeping it"
-    exit 0
-  fi
+  TAG=$("$BOXD" -update-target -channel "$channel" -hold "$hold") || fail "boxd couldn't choose a release"
+  [ -n "$TAG" ] || exit 0 # nothing newer on the channel: quiet
 fi
 is_tag "$TAG" || fail "$TAG is not a release tag like v1.2.3"
 if [ "$cur" = "$TAG" ]; then
