@@ -53,25 +53,13 @@ func TestConfiguredHostsFile(t *testing.T) {
 				{Name: "archive", Remote: "cold", Project: "existing-project", Priority: -5},
 			},
 		},
-		{
-			name: "compatible aliases with matching priority",
-			data: `{"hosts":[
-				{"name":"primary","remote":"pc","priority":5},
-				{"name":"primary-dash","remote":"pc","dashboard_url":"https://example.com","priority":5}
-			]}`,
-			want: []fleetHost{
-				{Name: "primary", Remote: "pc", Project: "existing-project", Priority: 5},
-				{Name: "primary-dash", Remote: "pc", Project: "existing-project", DashboardURL: "https://example.com", Priority: 5},
-			},
-		},
 		{name: "invalid controller_id", data: `{"hosts":[{"name":"primary","remote":"pc","controller_id":"BAD_ID"}]}`, wantErr: "host 1 controller_id"},
 		{name: "empty host list", data: `{"hosts":[]}`},
 		{name: "malformed JSON", data: `{"hosts":`, wantErr: "parse"},
 		{name: "missing name", data: `{"hosts":[{"name":" ","remote":"pc"}]}`, wantErr: "host 1 requires a name and remote"},
 		{name: "missing remote", data: `{"hosts":[{"name":"primary","remote":" "}]}`, wantErr: "host 1 requires a name and remote"},
 		{name: "duplicate name", data: `{"hosts":[{"name":"primary","remote":"pc"},{"name":"primary","remote":"spare"}]}`, wantErr: `duplicate host name "primary"`},
-		{name: "conflicting priorities on aliases", data: `{"hosts":[{"name":"a","remote":"pc","priority":10},{"name":"b","remote":"pc","priority":5}]}`, wantErr: "conflicting priorities for pc/existing-project"},
-		{name: "conflicting explicit and default priority on aliases", data: `{"hosts":[{"name":"a","remote":"pc","priority":10},{"name":"b","remote":"pc"}]}`, wantErr: "conflicting priorities for pc/existing-project"},
+		{name: "same host twice", data: `{"hosts":[{"name":"a","remote":"pc"},{"name":"b","remote":"pc","dashboard_url":"https://example.com"}]}`, wantErr: `hosts "a" and "b" are the same host; keep one of them`},
 		{name: "relative dashboard URL", data: `{"hosts":[{"name":"primary","remote":"pc","dashboard_url":"/dash"}]}`, wantErr: "host 1 dashboard_url"},
 		{name: "dashboard URL scheme", data: `{"hosts":[{"name":"primary","remote":"pc","dashboard_url":"ftp://example.com"}]}`, wantErr: "host 1 dashboard_url"},
 		{name: "dashboard URL missing hostname", data: `{"hosts":[{"name":"primary","remote":"pc","dashboard_url":"https://:8443"}]}`, wantErr: "host 1 dashboard_url"},

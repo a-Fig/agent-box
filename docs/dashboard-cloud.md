@@ -164,8 +164,9 @@ doesn't need the PC, and the PC can be off while the cloud spends.
 - When box has a controller configured, it reads the pause before it chooses a cloud host. If
   the pause is set, or can't be read within 2 s, cloud hosts are unavailable:
   "cloud paused from the dashboard" or "can't confirm cloud launches aren't paused". It fails
-  closed because the pause is about money. Without a controller, #308's pause in boxd applies
-  as before.
+  closed because the pause is about money. Without a controller, box asks
+  every boxd host in `hosts.json` that isn't asleep, even one the run can't use: a pause on any of
+  them (#308) stops cloud launches, and a host that doesn't answer isn't counted as paused.
 - When boxd has a controller, its own `POST /api/cloud/pause` (the tailnet page's button)
   sets the controller's pause with `PUT /v1/cloud/pause`, so both pages show one switch. If the
   controller doesn't take it, boxd answers 502 and changes nothing. boxd also reads the pause

@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/a-Fig/agent-box/internal/controller"
@@ -116,11 +117,12 @@ const (
 	cloudPauseMoved   = "the fleet manager moved and its cloud pause wasn't carried over: run box setup carry"
 )
 
-// cloudPauseReason reads the controller's pause on cloud launches
-// (docs/dashboard-cloud.md): why cloud hosts can't start, or "" when they may.
-// Without a controller it is "". A pause that can't be read within 2 s counts
-// as set, since the pause is about money. So does a manager that replaced
-// another whose pause hasn't been carried over: it can't say whether one was set.
+// cloudPauseReason reads the pause on cloud launches (docs/dashboard-cloud.md):
+// why cloud hosts can't start, or "" when they may. The controller keeps it.
+// A pause that can't be read within 2 s counts as set, since the pause is about
+// money. So does a manager that replaced another whose pause hasn't been
+// carried over: it can't say whether one was set. Without a controller each
+// boxd keeps its own (boxdCloudPause).
 func (a *App) cloudPauseReason(ctx context.Context) string {
 	if cfg, _, err := configuredController(); err == nil && cfg != nil && strings.TrimSpace(cfg.PreviousURL) != "" {
 		return cloudPauseMoved
@@ -130,7 +132,7 @@ func (a *App) cloudPauseReason(ctx context.Context) string {
 		return cloudPauseUnknown
 	}
 	if client == nil {
-		return ""
+		return a.boxdCloudPause(ctx)
 	}
 	ctx, cancel := context.WithTimeout(ctx, cloudPauseTimeout)
 	defer cancel()
@@ -139,6 +141,38 @@ func (a *App) cloudPauseReason(ctx context.Context) string {
 	case err != nil:
 		return cloudPauseUnknown
 	case p.Paused:
+		return cloudPausedWhy
+	}
+	return ""
+}
+
+// boxdCloudPause asks every configured boxd host at once whether its page has cloud launches
+// paused, whichever hosts the run may use. One that can't be reached says nothing: the PC is
+// often off, and cloud runs are for then. A slow one gets as long as its probe does (#535).
+func (a *App) boxdCloudPause(ctx context.Context) string {
+	hosts, err := a.configuredHosts()
+	if err != nil {
+		return cloudPauseUnknown
+	}
+	ctx, cancel := context.WithTimeout(ctx, fleetProbeTimeout)
+	defer cancel()
+	var paused atomic.Bool
+	var wg sync.WaitGroup
+	for _, h := range hosts {
+		if !isBoxdHost(h) {
+			continue
+		}
+		wg.Go(func() {
+			if st, ok := a.wakeState(ctx, h); ok && st.Asleep() {
+				return
+			}
+			if state, ok := a.jobHostApp(h).readFleetBoxdState(ctx, h.DashboardURL); ok && state.CloudPaused {
+				paused.Store(true)
+			}
+		})
+	}
+	wg.Wait()
+	if paused.Load() {
 		return cloudPausedWhy
 	}
 	return ""
@@ -166,28 +200,8 @@ func (a *App) enrichControllerStatus(ctx context.Context, hosts []fleetHost, row
 	cctx, cancel := context.WithTimeout(ctx, controllerTimeout)
 	defer cancel()
 
-	var hostsResp controller.HostsResponse
-	var hostsErr error
-	var usageResp controller.UsageResponse
-	var usageErr error
-
-	var wg sync.WaitGroup
-	wg.Go(func() {
-		hostsResp, hostsErr = client.Hosts(cctx)
-	})
-	if !listOnly && current != nil {
-		wg.Go(func() {
-			usageResp, usageErr = client.Usage(cctx)
-		})
-	}
-	wg.Wait()
-
-	if !listOnly && current != nil && usageErr == nil {
-		u := usageResp
-		current.ControllerUsage = &u
-	}
-
-	if !anyUnreachable || hostsErr != nil {
+	hostsResp, err := client.Hosts(cctx)
+	if err != nil {
 		return
 	}
 
@@ -317,36 +331,7 @@ func formatControllerAgo(seen, now time.Time) string {
 
 func formatControllerUsage(u controller.UsageResponse) string {
 	if u.Limit > 0 {
-		return fmt.Sprintf("controller: %s of %s requests today", formatIntCommas(u.Requests), formatIntCommas(u.Limit))
+		return fmt.Sprintf("controller: %d of %d requests today", u.Requests, u.Limit)
 	}
-	return fmt.Sprintf("controller: %s requests today", formatIntCommas(u.Requests))
-}
-
-func formatIntCommas(n int) string {
-	neg := n < 0
-	if neg {
-		n = -n
-	}
-	s := fmt.Sprintf("%d", n)
-	if len(s) <= 3 {
-		if neg {
-			return "-" + s
-		}
-		return s
-	}
-	var out []byte
-	rem := len(s) % 3
-	if rem > 0 {
-		out = append(out, s[:rem]...)
-	}
-	for i := rem; i < len(s); i += 3 {
-		if len(out) > 0 {
-			out = append(out, ',')
-		}
-		out = append(out, s[i:i+3]...)
-	}
-	if neg {
-		return "-" + string(out)
-	}
-	return string(out)
+	return fmt.Sprintf("controller: %d requests today", u.Requests)
 }

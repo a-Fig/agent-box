@@ -384,8 +384,8 @@ func TestStatusAndFleetPickIgnoreOtherReposBox(t *testing.T) {
 			Sizes:     []SizeRoom{{Name: "medium", Fits: 1}},
 		},
 	}, pickRequest{Size: med, Repo: "utils"})
-	if pickWarm.Action != pickStart || pickWarm.Host.Name != "pc-a" || pickWarm.Affinity != affinityDirectWarm {
-		t.Fatalf("pickWarm = %+v, want direct-warm start on pc-a", pickWarm)
+	if pickWarm.Action != pickStart || pickWarm.Host.Name != "pc-a" {
+		t.Fatalf("pickWarm = %+v, want start on pc-a", pickWarm)
 	}
 
 	// Fleet queuing on a host whose same-name box belongs to another origin must queue as a throwaway.

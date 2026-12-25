@@ -102,9 +102,6 @@ func (a *App) runFleet(ctx context.Context, o RunOpts, sz mode.Size, targets []f
 		// most 2 s, and only on the error paths before the list is applied).
 		defer order()
 	}
-	if o.Box != "" && len(targets) == 1 && targets[0].Kind != "" {
-		return JobResult{Code: 2}, errors.New("--box needs an Incus host")
-	}
 	movable := len(targets) > 1 && o.Box == "" && o.moving == nil // before the order's switched-off hosts matter
 	var prepared fleetRun
 	if o.moving != nil {
@@ -182,7 +179,7 @@ func (a *App) runFleet(ctx context.Context, o RunOpts, sz mode.Size, targets []f
 				r.Host = reporter.jobHostName
 			}
 			if len(candidates) == 1 && pick.Why != "" && candidates[0].BoxdAvailable {
-				reporter.refuse(ctx, msg, info, func(context.Context) string { return pick.Why })
+				reporter.refuse(ctx, msg, info, pick.Why)
 			} else {
 				fmt.Fprintln(a.Err, "box:", msg)
 			}
@@ -212,9 +209,6 @@ func (a *App) runFleet(ctx context.Context, o RunOpts, sz mode.Size, targets []f
 			var away *turnAwayInfo
 			var err error
 			if selected.Kind != "" {
-				if o.Box != "" {
-					return JobResult{Code: 2}, errors.New("--box needs an Incus host")
-				}
 				var ch *cloudHost
 				ch, err = hostApp.newCloudHost(selected)
 				if err != nil {

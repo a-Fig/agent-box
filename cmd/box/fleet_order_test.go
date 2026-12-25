@@ -223,7 +223,7 @@ func TestManagerFleetOrder(t *testing.T) {
 	t.Run("the manager answers, and the list is kept", func(t *testing.T) {
 		writeControllerConfig(t, srv.URL, "client-secret")
 		o, ok := app(state).managerFleetOrder(context.Background())
-		if !ok || o.Hosts["pc"] != 4 || !o.Cached.IsZero() {
+		if !ok || o.Hosts["pc"] != 4 || !o.FetchedAt.IsZero() {
 			t.Fatalf("order = %+v, %v", o, ok)
 		}
 		if c, ok := app(state).readFleetOrderCache(); !ok || c.Hosts["pc"] != 4 || !c.FetchedAt.Equal(orderNow) {
@@ -234,7 +234,7 @@ func TestManagerFleetOrder(t *testing.T) {
 	t.Run("unreachable: the cached copy", func(t *testing.T) {
 		writeControllerConfig(t, "http://127.0.0.1:1", "client-secret")
 		o, ok := app(state).managerFleetOrder(context.Background())
-		if !ok || o.Hosts["pc"] != 4 || !o.Cached.Equal(orderNow) {
+		if !ok || o.Hosts["pc"] != 4 || !o.FetchedAt.Equal(orderNow) {
 			t.Fatalf("order = %+v, %v", o, ok)
 		}
 		if o, ok := app(t.TempDir()).managerFleetOrder(context.Background()); ok {
@@ -251,7 +251,7 @@ func TestManagerFleetOrder(t *testing.T) {
 				return nil, r.Context().Err()
 			}
 			o, ok := a.managerFleetOrder(context.Background())
-			if !ok || o.Hosts["pc"] != 4 || !o.Cached.Equal(orderNow) {
+			if !ok || o.Hosts["pc"] != 4 || !o.FetchedAt.Equal(orderNow) {
 				t.Fatalf("order = %+v, %v", o, ok)
 			}
 		})

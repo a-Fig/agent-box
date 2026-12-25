@@ -498,7 +498,7 @@ func (a *App) changeHost(ctx context.Context, name string, c hostChange) error {
 			return fmt.Errorf("%s is a cloud runner: --wake applies to a PC", name)
 		case *c.Wake != "" && !overflow:
 			return fmt.Errorf("%s is always-on: --wake applies to an overflow host (--role overflow)", name)
-		case *c.Wake != "" && !validCloudEndpoint(*c.Wake):
+		case *c.Wake != "" && !controller.ValidControllerURL(*c.Wake):
 			return errors.New("--wake must be an https:// URL (or http:// on loopback) without credentials, query or fragment")
 		}
 	}
@@ -558,13 +558,7 @@ func (a *App) changeHost(ctx context.Context, name string, c hostChange) error {
 			return err
 		}
 		if len(runner) > 0 {
-			var applied struct {
-				CapUSD        float64 `json:"capUSD"`
-				MaxConcurrent int     `json:"maxConcurrent"`
-				MaxTimeoutSec int     `json:"maxTimeoutSec"`
-				KeepSec       int     `json:"keepSec"`
-				Mode          string  `json:"mode"`
-			}
+			var applied sandboxConfig
 			if err := ch.doJSON(ctx, http.MethodPut, "/v1/config", runner, &applied); err != nil {
 				return fmt.Errorf("the runner refused the change: %w", err)
 			}
@@ -575,7 +569,7 @@ func (a *App) changeHost(ctx context.Context, name string, c hostChange) error {
 			fmt.Fprintln(a.Out)
 		}
 		if c.Paused != nil {
-			if _, err := ch.pause(ctx, *c.Paused); err != nil {
+			if err := ch.pause(ctx, *c.Paused); err != nil {
 				return err
 			}
 			if *c.Paused {

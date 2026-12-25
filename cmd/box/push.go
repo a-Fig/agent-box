@@ -1315,18 +1315,6 @@ func (a *App) followCloud(ctx context.Context, rec jobRecord, id jobID) (end job
 	if err != nil {
 		return jobEnd{}, false
 	}
-	start := jobStart(id.Bare)
-	took := func(j cloudJob) int64 {
-		s := start
-		if j.StartedAt != nil && !j.StartedAt.IsZero() {
-			s = *j.StartedAt
-		}
-		e := a.Now()
-		if j.EndedAt != nil && !j.EndedAt.IsZero() {
-			e = *j.EndedAt
-		}
-		return max(int64(0), int64(e.Sub(s)/time.Second))
-	}
 	var lastTail string
 	backoff := 5 * time.Second
 	for ctx.Err() == nil {
@@ -1337,11 +1325,12 @@ func (a *App) followCloud(ctx context.Context, rec jobRecord, id jobID) (end job
 		}
 		if err != nil {
 			if strings.HasPrefix(err.Error(), "no job ") {
-				ch.reportJobEnd(ctx, id, cloudJob{State: "lost", Tail: lastTail})
+				gone := cloudJob{State: "lost", Tail: lastTail}
+				ch.reportJobEnd(ctx, id, gone)
 				return jobEnd{
 					Code:   exitPaused,
 					Lost:   true,
-					Took:   max(int64(0), int64(a.Now().Sub(start)/time.Second)),
+					Took:   gone.took(id.Bare, a.Now()),
 					Tail:   lastTail,
 					Source: rec.Source,
 				}, true
@@ -1365,19 +1354,13 @@ func (a *App) followCloud(ctx context.Context, rec jobRecord, id jobID) (end job
 					return jobEnd{}, false
 				}
 			}
-			code := 0
-			if j.Exit != nil {
-				code = *j.Exit
-			} else if j.State == "cancelled" {
-				code = exitDetached
-			}
 			tail := ch.readTail(ctx, id.Bare, j)
 			if tail == "" {
 				tail = lastTail
 			}
 			return jobEnd{
-				Code:       code,
-				Took:       took(j),
+				Code:       j.exitCode(),
+				Took:       j.took(id.Bare, a.Now()),
 				Tail:       tail,
 				Digest:     cloudDigest(j.Report),
 				Completion: completionExited,
@@ -1393,7 +1376,7 @@ func (a *App) followCloud(ctx context.Context, rec jobRecord, id jobID) (end job
 			return jobEnd{
 				Code:   exitPaused,
 				Lost:   true,
-				Took:   took(j),
+				Took:   j.took(id.Bare, a.Now()),
 				Tail:   tail,
 				Source: rec.Source,
 				Cost:   ch.makeCost(j),

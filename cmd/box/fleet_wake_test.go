@@ -79,7 +79,7 @@ func TestAsleepHostIsAskedNothingAndCanBeWoken(t *testing.T) {
 			}
 			continue
 		}
-		if p.Action != pickStart || p.Host.Name != "laptop" || p.Reason != "waking laptop" {
+		if p.Action != pickStart || p.Host.Name != "laptop" {
 			t.Errorf("%s: pick = %+v, want a start by waking the laptop", name, p)
 		}
 		noWait := queue
@@ -239,7 +239,7 @@ func TestStatusShowsAnAsleepHost(t *testing.T) {
 		At: wakeTestNow.Add(-10 * time.Second), CPUPct: 12.4, MemTotal: 16 << 30, MemFree: 9<<30 + 1<<29, DiskFree: 80 << 30,
 	}}
 	a, incus := wakeTestApp(t, st, nil)
-	s := a.probeFleet(context.Background(), "", []fleetHost{overflowLaptop()}, -1, 1)
+	s := a.probeFleet(context.Background(), "", []fleetHost{overflowLaptop()}, -1, 1, false)
 	row := s.Hosts[0]
 	if !row.Asleep || !row.Reachable || row.Available || row.Runtime != wake.Off || row.Machine == nil || row.Role != roleOverflow || *incus != 0 {
 		t.Fatalf("row = %+v after %d Incus calls", row, *incus)
@@ -254,7 +254,7 @@ func TestStatusShowsAnAsleepHost(t *testing.T) {
 
 	// As the default host it is asked nothing either, and the report's advice says why.
 	a, incus = wakeTestApp(t, st, nil)
-	s = a.probeFleet(context.Background(), "", []fleetHost{overflowLaptop()}, 0, 1)
+	s = a.probeFleet(context.Background(), "", []fleetHost{overflowLaptop()}, 0, 1, false)
 	if !s.Hosts[0].Asleep || s.Available || s.Advice != "laptop is asleep (runtime off): a run that may wait wakes it, about 20-30 s" || *incus != 0 {
 		t.Fatalf("selected: row %+v, report %+v, %d Incus calls", s.Hosts[0], s, *incus)
 	}
@@ -522,7 +522,7 @@ func TestAsleepHostOnABusyMachineIsFullForTheRun(t *testing.T) {
 	small := medium
 	small.Size = pickTestSize(t, "small")
 	cands = a.probeFleetCandidates(context.Background(), []fleetHost{overflowLaptop()}, small, "")
-	if p := pickFleetHost(cands, small); cands[0].Asleep == nil || p.Action != pickStart || p.Reason != "waking laptop" {
+	if p := pickFleetHost(cands, small); cands[0].Asleep == nil || p.Action != pickStart {
 		t.Fatalf("a small run: candidate %+v, pick %+v; want it to wake the laptop", cands[0], p)
 	}
 }

@@ -22,7 +22,7 @@ func TestCloudPauseFromController(t *testing.T) {
 		t.Helper()
 		a := newApp()
 		a.HTTP = runner.doHTTP
-		cands := a.probeFleetCandidates(context.Background(), []fleetHost{cloud}, pickRequest{}, "")
+		cands, _ := a.probeFleetTiers(context.Background(), nil, []fleetHost{cloud}, pickRequest{}, "")
 		if len(cands) != 1 || !cands[0].Reachable {
 			t.Fatalf("candidates = %+v", cands)
 		}
@@ -111,7 +111,7 @@ func TestCloudPauseFromControllerInStatus(t *testing.T) {
 	}
 	a := newApp()
 	a.HTTP = runner.doHTTP
-	rep := a.probeFleet(context.Background(), "", []fleetHost{cloud}, -1, 1)
+	rep := a.probeFleet(context.Background(), "", []fleetHost{cloud}, -1, 1, false)
 	if len(rep.Hosts) != 1 || rep.Hosts[0].Available || rep.Hosts[0].Unavailable != cloudPausedWhy {
 		t.Fatalf("hosts = %+v", rep.Hosts)
 	}

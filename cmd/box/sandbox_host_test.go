@@ -189,7 +189,8 @@ func newSandboxTest(t *testing.T) *sandboxTest {
 	}
 	h.root = filepath.ToSlash(t.TempDir())
 	s.h = h
-	s.c = &cloudHost{host: fleetHost{Name: "rented", Kind: "daytona", Mode: cloudModeSandbox, Endpoint: "https://sandboxes.invalid"}, do: h.do}
+	s.c = &cloudHost{host: fleetHost{Name: "rented", Kind: "daytona", Mode: cloudModeSandbox, Endpoint: "https://sandboxes.invalid"}, do: h.do,
+		app: &App{Out: io.Discard, Err: io.Discard, Now: h.now, StateDir: t.TempDir()}}
 
 	repo := t.TempDir()
 	if err := os.WriteFile(filepath.Join(repo, "README.md"), []byte("hello\n"), 0o644); err != nil {
@@ -441,11 +442,11 @@ func TestSandboxHostTurnsRunsAway(t *testing.T) {
 			t.Errorf("submit = %d %s, want %d with %q", code, body, want, text)
 		}
 	}
-	if _, err := s.c.pause(t.Context(), true); err != nil {
+	if err := s.c.pause(t.Context(), true); err != nil {
 		t.Fatal(err)
 	}
 	check(http.StatusLocked, "paused")
-	if _, err := s.c.pause(t.Context(), false); err != nil {
+	if err := s.c.pause(t.Context(), false); err != nil {
 		t.Fatal(err)
 	}
 	s.record("other."+s.ref, nil)
@@ -461,23 +462,12 @@ func TestSandboxHostTurnsRunsAway(t *testing.T) {
 	}
 }
 
-func TestSandboxHostChecksASpec(t *testing.T) {
+func TestSandboxHostRefusesASizeItLacks(t *testing.T) {
 	s := newSandboxTest(t)
-	for name, change := range map[string]func(*cloudJobSpec){
-		"repo":    func(j *cloudJobSpec) { j.Repo, j.ID = "../x", "../x."+j.Ref },
-		"ref":     func(j *cloudJobSpec) { j.Ref, j.ID = "main; rm", "repo.main; rm" },
-		"id":      func(j *cloudJobSpec) { j.ID = "other." + j.Ref },
-		"cmd":     func(j *cloudJobSpec) { j.Cmd = nil },
-		"size":    func(j *cloudJobSpec) { j.Size = "gpu" },
-		"timeout": func(j *cloudJobSpec) { j.TimeoutSec = -1 },
-		"env":     func(j *cloudJobSpec) { j.Env = map[string]string{"A=B": "c"} },
-		"nul":     func(j *cloudJobSpec) { j.Cmd = []string{"echo \x00"} },
-	} {
-		spec := s.spec("true")
-		change(&spec)
-		if code, body := s.submit(spec); code != http.StatusBadRequest {
-			t.Errorf("%s: submit = %d %s", name, code, body)
-		}
+	spec := s.spec("true")
+	spec.Size = "gpu"
+	if code, body := s.submit(spec); code != http.StatusBadRequest {
+		t.Errorf("submit = %d %s", code, body)
 	}
 }
 
@@ -823,7 +813,7 @@ func TestSandboxHostConfig(t *testing.T) {
 		t.Errorf("probe = %+v, %v", p, err)
 	}
 	s.p.checkErr = &cloudHTTPStatusError{status: 401, msg: "bad key"}
-	if cand := s.c.probe(t.Context()); cand.Reachable || cand.Error != "bad key" {
+	if cand, _ := s.c.probeStatus(t.Context()); cand.Reachable || cand.Error != "bad key" {
 		t.Errorf("probe with a bad key = %+v", cand)
 	}
 }

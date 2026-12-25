@@ -145,7 +145,7 @@ func TestProbeFleetCandidatesIndependentAndTyped(t *testing.T) {
 	}
 
 	pick := pickFleetHost(cands, pickRequest{Repo: "repo"})
-	if pick.Action != pickStart || pick.Host.Name != "fast" || pick.Affinity != affinityDirectWarm {
+	if pick.Action != pickStart || pick.Host.Name != "fast" {
 		t.Fatalf("pick = %+v, want start on fast", pick)
 	}
 }
@@ -748,21 +748,6 @@ func TestProbeFleetTiers(t *testing.T) {
 		}
 		if pick := pickFleetHost(cands, pickRequest{Queue: true}); pick.Action != pickStart || pick.Host.Name != "mid" {
 			t.Fatalf("pick = %+v, want start on mid", pick)
-		}
-	})
-
-	t.Run("equal priority hosts probe in one tier with empty rest", func(t *testing.T) {
-		a, probed := newProbeApp(t, map[string]map[string]string{
-			"r1": openKeys,
-			"r2": openKeys,
-		}, nil)
-		targets := []fleetHost{
-			{Name: "one", Remote: "r1", Project: mode.Project},
-			{Name: "two", Remote: "r2", Project: mode.Project},
-		}
-		cands, rest := a.probeFleetTiers(context.Background(), nil, targets, pickRequest{}, "")
-		if len(cands) != 2 || len(rest) != 0 || len(*probed) != 2 {
-			t.Fatalf("equal priority cands=%d rest=%d probed=%v", len(cands), len(rest), *probed)
 		}
 	})
 

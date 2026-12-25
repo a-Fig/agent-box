@@ -101,7 +101,7 @@ func (a *App) saveOrder(ctx context.Context, hosts map[string]int) (*orderInfo, 
 		return nil, err
 	}
 	c, _ := a.readFleetOrderCache() // which hosts are off stays as it was
-	a.writeFleetOrderCache(fleetOrderCache{FetchedAt: a.clock().UTC(), Hosts: p.Hosts, Off: c.Off})
+	a.writeFleetOrderCache(fleetOrder{FetchedAt: a.clock().UTC(), Hosts: p.Hosts, Off: c.Off})
 	return orderOf(p), nil
 }
 

@@ -412,7 +412,8 @@ skill files, the hook, and the two auto-background env entries (edited skills ar
 
 To configure multiple hosts, create `agent-box/hosts.json` in your user config directory (`%APPDATA%`
 on Windows, `$XDG_CONFIG_HOME` or `~/.config` on Linux, `~/Library/Application Support` on macOS).
-Incus remotes must already exist in `incus remote list`.
+Incus remotes must already exist in `incus remote list`. Two entries for the same remote and project,
+or the same cloud runner, are refused.
 
 ```json
 {

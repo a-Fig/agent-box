@@ -325,11 +325,11 @@ func TestHostsRemoveDefaultHostWithoutHostsJSON(t *testing.T) {
 	}
 }
 
-func TestHostsSetRefusedByHostsJSONLeavesTheRunnerAlone(t *testing.T) {
+func TestHostsSetRefusedFirstLeavesTheRunnerAlone(t *testing.T) {
 	srv := newFakeRunnerV1(t)
-	// Two hosts on one endpoint must share a priority, so giving one another is refused.
-	a, _, _, errb := connTestApp(t, `{"hosts":[{"name":"pc","remote":"pc","project":"agents"},{"name":"modal","kind":"modal","endpoint":"ENDPOINT","token_file":"modal-token.json"},{"name":"modal2","kind":"modal","endpoint":"ENDPOINT","token_file":"modal-token.json"}]}`, srv)
-	if c := run(context.Background(), a, []string{"hosts", "set", "modal", "--priority", "5", "--cap", "99"}, nil); c != 1 || !strings.Contains(errb.String(), "conflicting priorities") {
+	// Turning a host off needs a fleet manager, and there is none.
+	a, _, _, errb := connTestApp(t, `{"hosts":[{"name":"pc","remote":"pc","project":"agents"},{"name":"modal","kind":"modal","endpoint":"ENDPOINT","token_file":"modal-token.json"}]}`, srv)
+	if c := run(context.Background(), a, []string{"hosts", "set", "modal", "--off", "--cap", "99"}, nil); c != 1 || !strings.Contains(errb.String(), noManagerOff) {
 		t.Fatalf("exit %d: %s", c, errb)
 	}
 	srv.mu.Lock()

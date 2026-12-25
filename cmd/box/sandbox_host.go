@@ -14,7 +14,6 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -628,40 +627,6 @@ func (h *sandboxHost) admit(st *sandboxState) error {
 	return nil
 }
 
-var validSnapshotRef = regexp.MustCompile(`^[0-9]{8}-[0-9]{6}-[0-9a-f]+$`)
-
-func (h *sandboxHost) checkSpec(spec *cloudJobSpec) (mode.Size, error) {
-	bad := func(format string, args ...any) (mode.Size, error) {
-		return mode.Size{}, runnerError(http.StatusBadRequest, "invalid", format, args...)
-	}
-	sz, ok := mode.LookupSize(spec.Size)
-	switch {
-	case !validBox.MatchString(spec.Repo):
-		return bad("Invalid or missing repo name.")
-	case !validSnapshotRef.MatchString(spec.Ref):
-		return bad("Invalid or missing bundle ref.")
-	case spec.ID != spec.Repo+"."+spec.Ref:
-		return bad("Job id must match <repo>.<ref>.")
-	case len(spec.Cmd) == 0 || spec.Cmd[0] == "":
-		return bad("cmd must be a non-empty list of strings.")
-	case !ok || !slices.Contains(h.p.limits().Sizes, spec.Size):
-		return bad("Invalid size %q; expected one of %s.", spec.Size, strings.Join(h.p.limits().Sizes, ", "))
-	case spec.TimeoutSec < 0:
-		return bad("timeoutSec must be a non-negative integer.")
-	}
-	args := slices.Concat(spec.Cmd, []string{spec.ReportCmd})
-	for k, v := range spec.Env {
-		if k == "" || strings.Contains(k, "=") {
-			return bad("Invalid environment variable name %q.", k)
-		}
-		args = append(args, k, v)
-	}
-	if slices.ContainsFunc(args, func(s string) bool { return strings.ContainsRune(s, 0) }) {
-		return bad("cmd, env and reportCmd can't hold a NUL byte.")
-	}
-	return sz, nil
-}
-
 func (h *sandboxHost) submit(req *http.Request) (int, any, error) {
 	ctx := req.Context()
 	spec, bundle, err := h.readSubmission(req)
@@ -672,9 +637,9 @@ func (h *sandboxHost) submit(req *http.Request) (int, any, error) {
 	if err != nil {
 		return 0, nil, err
 	}
-	sz, err := h.checkSpec(spec)
-	if err != nil {
-		return 0, nil, err
+	sz, ok := mode.LookupSize(spec.Size)
+	if !ok || !slices.Contains(h.p.limits().Sizes, spec.Size) {
+		return 0, nil, runnerError(http.StatusBadRequest, "invalid", "Invalid size %q; expected one of %s.", spec.Size, strings.Join(h.p.limits().Sizes, ", "))
 	}
 	st, err := h.load(ctx)
 	if err != nil {

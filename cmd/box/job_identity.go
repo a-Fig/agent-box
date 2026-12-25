@@ -67,16 +67,6 @@ func jobHostTag(host fleetHost) (string, error) {
 	return hex.EncodeToString(sum[:jobHostTagBytes]), nil
 }
 
-func sameHostDestination(a, b fleetHost) bool {
-	if a.Kind != b.Kind {
-		return false
-	}
-	if a.Kind != "" {
-		return strings.TrimRight(a.Endpoint, "/") == strings.TrimRight(b.Endpoint, "/")
-	}
-	return a.Remote == b.Remote && a.Project == b.Project
-}
-
 // resolveHost uses the configured destination for a qualified ID, or the
 // supplied default when that exact destination matches. Bare IDs use the default.
 func (id jobID) resolveHost(defaultHost fleetHost, hosts []fleetHost) (fleetHost, error) {
@@ -87,49 +77,10 @@ func (id jobID) resolveHost(defaultHost fleetHost, hosts []fleetHost) (fleetHost
 }
 
 func resolveJobHost(hostTag string, defaultHost fleetHost, hosts []fleetHost) (fleetHost, error) {
-	var match fleetHost
-	found := false
 	for _, host := range hosts {
-		tag, err := jobHostTag(host)
-		if err != nil || tag != hostTag {
-			continue
+		if tag, err := jobHostTag(host); err == nil && tag == hostTag {
+			return host, nil
 		}
-		if !found {
-			match = host
-			found = true
-			continue
-		}
-		if !sameHostDestination(match, host) {
-			return fleetHost{}, fmt.Errorf("multiple destinations match job host %s", hostTag)
-		}
-		targetDesc := host.Remote + "/" + host.Project
-		if host.Kind != "" {
-			targetDesc = strings.TrimRight(host.Endpoint, "/")
-		}
-		if match.DashboardURL == "" {
-			match.DashboardURL = host.DashboardURL
-		} else if host.DashboardURL != "" && strings.TrimRight(match.DashboardURL, "/") != strings.TrimRight(host.DashboardURL, "/") {
-			return fleetHost{}, fmt.Errorf("conflicting dashboard URLs for job host %s", targetDesc)
-		}
-		if match.TokenFile == "" {
-			match.TokenFile = host.TokenFile
-		} else if host.TokenFile != "" && match.TokenFile != host.TokenFile {
-			return fleetHost{}, fmt.Errorf("conflicting token files for job host %s", targetDesc)
-		}
-		if match.Mode == "" {
-			match.Mode = host.Mode
-		} else if host.Mode != "" && match.Mode != host.Mode {
-			return fleetHost{}, fmt.Errorf("conflicting modes for job host %s", targetDesc)
-		}
-		if match.Priority != host.Priority {
-			return fleetHost{}, fmt.Errorf("conflicting priorities for job host %s (%d and %d)", targetDesc, match.Priority, host.Priority)
-		}
-		if match.ControllerID == "" {
-			match.ControllerID = host.ControllerID
-		}
-	}
-	if found {
-		return match, nil
 	}
 	if tag, err := jobHostTag(defaultHost); err == nil && tag == hostTag {
 		return defaultHost, nil
