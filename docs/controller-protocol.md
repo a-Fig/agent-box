@@ -170,7 +170,7 @@ Returns the host's waiting controls and marks them collected, so each is handed 
 - **Auth:** `HOST_TOKEN`
 - **Response:** `200 OK`, [`commands.json`](protocol/controller-v1/commands.json):
   - `pollSec` (`int`): when to ask next: `3` while an owner has made an `/api/*` request in the last 5 minutes, else `30`.
-  - `commands` (`[]object`), in queue order: `id`, `method` (`POST`), `path` (the boxd API path, rebuilt from the page's with `{name}` decoded and `{key}` escaped as one segment), `body` (the page's JSON), `by` (the owner's verified Access email), `createdAt`.
+  - `commands` (`[]object`), in queue order: `id`, `method` (`POST`), `path` (the boxd API path as the page sent it, which the host has to check), `body` (the page's JSON), `by` (the owner's verified Access email), `createdAt`.
 - Only controls queued for this `{id}`, uncollected, and at most 60 s old. Once collected a control doesn't expire.
 
 ### `POST /v1/hosts/{id}/commands/{cid}/result`
@@ -252,7 +252,7 @@ Routes:
 
 Behind the Access check, for an owner (fixtures [`page-command-queued.json`](protocol/controller-v1/page-command-queued.json), [`page-command.json`](protocol/controller-v1/page-command.json)):
 
-- `POST` on one of the 11 control paths in [dashboard-cloud.md](dashboard-cloud.md#from-the-page-to-the-controller), matched segment by segment: fixed segments exactly (an escaped `/` is not a separator), `{name}` decoding to a box name, `{key}` to a job key. It needs `X-Agent-Box: 1` (else `403`), `X-Agent-Box-Host` naming a host that has pushed state (else `400`), and a JSON body of at most `16384` bytes (`400`, `413`). It is answered `202` with `{"id": "c-…", "status": "queued"}`. Another method on those paths is `405`.
+- Any `POST` under `/api/` that isn't one of the Worker's own routes is queued as a control, its path unchecked. boxd has the list of controls ([dashboard-cloud.md](dashboard-cloud.md#from-the-page-to-the-controller)) and answers `403` to any other. It needs `X-Agent-Box: 1` (else `403`), `X-Agent-Box-Host` naming a host that has pushed state (else `400`), and a JSON body of at most `16384` bytes (`400`, `413`). It is answered `202` with `{"id": "c-…", "status": "queued"}`. Another method on such a path is `404` `not_on_controller`.
 - `GET /api/commands/{id}`: `id`, `host`, `createdAt`, and `status`: `queued`, `running` (collected), `done` (with `result` as the host sent it) or `expired` (uncollected 60 s after it was queued). `404` once it is gone.
 - `POST /api/cloud/pause` `{"paused": bool}`, with `X-Agent-Box: 1`, sets the pause with `by` the Access email, and answers as `GET /v1/cloud/pause`. `GET /api/state` carries `cloudPaused`, and `cloudPausedBy` and `cloudPausedAt` once it has been set.
 - `POST /api/fleet/priorities` `{"hosts": {...}}`, with `X-Agent-Box: 1`, replaces the tier list with `by` the Access email, under the same rules as `PUT /v1/fleet/priorities`, and answers as it does.

@@ -216,8 +216,6 @@ test("GET /api/jobs/{key} answers from the cached jobs; other /api/* paths are n
       ["GET", "/api/history"],
       ["GET", "/api/events"],
       ["GET", "/api/jobs/%E0%A4%A"],
-      ["POST", "/api/cloud"],
-      ["POST", "/api/boxes/lantern"],
     ]) {
       const r = await s.api(p, { method });
       assert.equal(r.status, 404, `${method} ${p}`);
