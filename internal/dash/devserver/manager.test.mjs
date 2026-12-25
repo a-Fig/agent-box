@@ -1,14 +1,12 @@
 // Connections' fleet controller rows (#530): Cloudflare or one of the owner's hosts, never both.
 // Run as host.test.mjs says: the devserver with -scenario headless -still. Each test stands in
-// for box app with its own answers. SHOTS=<dir> also writes the pictures a PR shows.
+// for box app with its own answers.
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
-import path from "node:path";
 import { after, before, test } from "node:test";
 
 const { chromium } = createRequire(import.meta.url)("playwright-core");
 const fixture = process.env.DASH_FIXTURE_URL || "http://127.0.0.1:7767";
-const shots = process.env.SHOTS;
 let browser;
 
 before(async () => {
@@ -66,7 +64,6 @@ async function connectionsPage(t, answer) {
 }
 
 const kindRow = (page, label) => page.locator(".row", { has: page.locator(".row-title", { hasText: new RegExp("^" + label + "$") }) });
-const shot = async (page, name) => shots && (await page.screenshot({ path: path.join(shots, name), fullPage: true }));
 
 test("with no controller, a host the owner has is offered beside Cloudflare, with what setup says of it", async (t) => {
   let connected = false;
@@ -78,13 +75,11 @@ test("with no controller, a host the owner has is offered beside Cloudflare, wit
   const row = kindRow(page, "Fleet controller on a host");
   await row.locator('[data-key="conn-add-manager"]').waitFor();
   await kindRow(page, "Fleet controller").locator('[data-key="conn-add-cloudflare"]').waitFor();
-  await shot(page, "after-none.png");
 
   await row.locator('[data-key="conn-add-manager"]').click();
   const costText = await row.locator(".conn-cost").textContent();
   assert.match(costText, /pc: WARNING: pc\.example\.ts\.net is a Windows PC its owner uses/);
   assert.deepEqual(await row.locator("select[name=url] option").allTextContents(), ["pc (sleeps)", "lent (sleeps)"]);
-  await shot(page, "after-form.png");
 
   await row.locator("select[name=url]").selectOption(lentURL);
   await row.locator('[data-key="conn-submit-kind:manager"]').click();
@@ -101,7 +96,6 @@ test("with no controller, a host the owner has is offered beside Cloudflare, wit
   await page.goto(fixture + "/#overview");
   await page.goto(fixture + "/#connections");
   await kindRow(page, "Fleet controller on a host").locator(".conn-log", { hasText: "On the manager host" }).waitFor();
-  await shot(page, "after-connected.png");
 });
 
 test("a controller on Cloudflare says so, and a host is then a terminal's move", async (t) => {
