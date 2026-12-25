@@ -144,8 +144,8 @@ test("Settings' Updates row says what runs, switches the channel and goes back t
   const nightly = "v0.3.2-nightly.20261128.1";
   const { page, state } = await hostPage(t, (state) => {
     const m = state.machines[0];
-    m.boxd = { ...m.boxd, tag: nightly, channels: true };
-    m.tray = { ...m.tray, commit: m.boxd.commit, tag: nightly, updatesOff: true, channels: true };
+    m.boxd = { ...m.boxd, tag: nightly };
+    m.tray = { ...m.tray, commit: m.boxd.commit, tag: nightly, updatesOff: true };
     m.updates = { channel: "nightly" };
     state.updates = { latest: "v0.3.1", nightly, checkedAt: state.now };
   });
@@ -248,8 +248,8 @@ test("builds that differ are judged by the host's update channel", async (t) => 
   const long = new Date(Date.now() - 3 * 3600e3).toISOString();
   const { page, state } = await hostPage(t, (state) => {
     const m = state.machines[0];
-    Object.assign(m.boxd, { tag: "v0.3.0", since: long, channels: true });
-    Object.assign(m.tray, { tag: "v0.2.0", since: long, channels: true });
+    Object.assign(m.boxd, { tag: "v0.3.0", since: long });
+    Object.assign(m.tray, { tag: "v0.2.0", since: long });
     m.updates = { channel: "off" };
   });
   const m = state.machines[0];
@@ -257,12 +257,6 @@ test("builds that differ are judged by the host's update channel", async (t) => 
   // Off: neither installs anything by itself, so a day apart is no fault.
   await row(page, "Different builds").getByText("Updates are off for tray", { exact: false }).waitFor();
   assert.equal(await notice.count(), 0);
-
-  // A tray from before the choice follows stable releases whatever it says.
-  m.tray.channels = false;
-  await event(page, "machine", m);
-  await row(page, "Out of step").waitFor();
-  m.tray.channels = true;
 
   // Nightly: a nightly on one should reach the other, and warns once it hasn't.
   m.updates = { channel: "nightly" };
