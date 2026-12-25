@@ -30,8 +30,9 @@ import (
 
 // drainHold is how long a drain refuses runs. The waker shuts the runtime down within
 // seconds of a drain; a boxd that is still running after this long wasn't shut down, and
-// takes runs again.
-const drainHold = 2 * time.Minute
+// takes runs again. box compares the end with the laptop's clock, and a WSL clock can fall
+// behind while its machine sleeps, so the hold also has to outlast that lag.
+const drainHold = 10 * time.Minute
 
 var errDraining = errors.New("this host is shutting down after idling; a run wakes it again")
 

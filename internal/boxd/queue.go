@@ -52,7 +52,8 @@ type queued struct {
 	// runs anything, and kept until the job leaves the queue.
 	Starting *time.Time `json:"starting,omitempty"`
 	// Phase is how far that start got: phaseSetup, then phaseScript, written
-	// before the start script runs. Only phaseSetup says the script never ran.
+	// before the start script runs. Only phaseSetup says the script never ran:
+	// v0.2.0 writes Starting alone, then runs the script.
 	Phase string `json:"phase,omitempty"`
 	// BoxUID is the box (boxUID) phaseScript's script was sent to.
 	BoxUID string `json:"boxUID,omitempty"`
@@ -413,7 +414,7 @@ func (q *Queue) mark(it *queued, t time.Time, phase, uid string) error {
 type scriptRun struct {
 	job string
 	at  time.Time // when the start began
-	uid string    // the box's boxUID
+	uid string    // the box's boxUID; "" from v0.2.0, which didn't keep it
 }
 
 // scriptRun is the start of it whose script may have run, or nil when none
@@ -428,8 +429,16 @@ func (q *Queue) scriptRun(it *queued) *scriptRun {
 }
 
 // on says whether in is the box the script was for, and not one made since
-// under its name.
-func (r *scriptRun) on(in Instance) bool { return boxUID(in) == r.uid }
+// under its name. Without a UID, it is when that start was the last to reserve
+// its setup, or when it was there before the start began. v0.2.0 writes queue
+// files without one, so that part can go once no v0.2.0 host is left to upgrade.
+func (r *scriptRun) on(in Instance) bool {
+	if r.uid != "" {
+		return boxUID(in) == r.uid
+	}
+	owner, _ := jobrun.SetupOwner(in.Config)
+	return owner == r.job || !unsetTime(in.CreatedAt) && !in.CreatedAt.After(r.at)
+}
 
 // startMark is when a start of it last began, or nil. The starter writes it
 // while the scheduler reads, so it is read under the store's lock.

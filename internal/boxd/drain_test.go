@@ -15,7 +15,7 @@ import (
 )
 
 // The key holds when the drain ends: a rig's clock starts at t0, 18:00.
-const drainSet = "project set " + mode.Project + " " + mode.DrainingKey + "=2026-11-24T18:02:00Z"
+const drainSet = "project set " + mode.Project + " " + mode.DrainingKey + "=2026-11-24T18:10:00Z"
 const drainUnset = "project unset " + mode.Project + " " + mode.DrainingKey
 
 // overflowRig is a rig whose boxd is an overflow host's: only that one drains.

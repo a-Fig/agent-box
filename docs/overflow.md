@@ -385,9 +385,11 @@ asks boxd, and boxd has the last word.
 so boxd can't refuse it at the door. They meet on the project instead:
 
 - A drain sets `user.agent-box.draining` on the Incus project first, to the time the drain ends
-  (two minutes on), and counts the boxes second.
+  (ten minutes on), and counts the boxes second.
 - `box`, on an overflow host, reads that key after its box exists and before it starts the job. A
-  time that has passed is no drain; a value that isn't a time is one.
+  time that has passed is no drain; a value that isn't a time is one. The time is the runtime's and
+  `box` compares it with the laptop's clock, so this assumes the runtime's clock is less than ten
+  minutes behind (WSL's can fall behind while the machine sleeps).
 - So either boxd counts the run's box and refuses the drain, or `box` sees the key, starts
   nothing, finds the host `stopping` and wakes it again. The run says so:
   `<host> began shutting down after idling; nothing started`.
@@ -401,7 +403,7 @@ so boxd can't refuse it at the door. They meet on the project instead:
 - boxd's queue refuses with code `draining` (409) during a drain. Overflow hosts take no queued
   runs anyway.
 - The key is in Incus's database, so it outlives the shutdown it was set for. The boxd that
-  starts after a wake clears it before it serves, so a run needn't wait out the two minutes.
+  starts after a wake clears it before it serves, so a run needn't wait out the ten minutes.
 - Only a boxd whose `boxd.json` says `"role": "overflow"` drains; any other answers 409.
 - boxd counts the boxes of the `agents` project only, so `hosts.json` refuses a `wake` URL on
   a host whose project is another one.
@@ -409,7 +411,7 @@ so boxd can't refuse it at the door. They meet on the project instead:
   `overflow`. A client that lists the host without the role doesn't read it.
 - If the distro isn't shut down after a drain (`--terminate` failed), the drain ends by itself
   at the key's time, and the host takes runs again. The waker tries again after the next idle
-  spell.
+  spell, which on the default times comes first and starts the ten minutes over.
 
 `boxd -idle` and `boxd -drain` ask the boxd running on the host, on its loopback address as the
 host's first owner: exit 0 for nothing held (and, with `-drain`, now draining), 3 with what is
