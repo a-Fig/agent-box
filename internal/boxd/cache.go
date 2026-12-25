@@ -60,6 +60,11 @@ func TrimGoCache(ctx context.Context, sock *Socket, volumeDir string, dryRun boo
 	var old []entry
 	err = fs.WalkDir(root.FS(), ".", func(rel string, d fs.DirEntry, err error) error {
 		if err == nil {
+			// Go keeps entries one level down. A box can make any other directory: thousands
+			// deep, or with a name that isn't UTF-8, which root.FS() fails on.
+			if shard, _ := path.Match("[0-9a-f][0-9a-f]", rel); d.IsDir() && rel != "." && !shard {
+				return fs.SkipDir
+			}
 			if ok, _ := path.Match("[0-9a-f][0-9a-f]/*-[ad]", rel); !ok || !d.Type().IsRegular() {
 				return nil
 			}

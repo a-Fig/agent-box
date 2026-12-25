@@ -58,6 +58,12 @@ func TestTrimGoCache(t *testing.T) {
 	for _, rel := range foreign {
 		writeAgedFile(t, filepath.Join(gb, rel), 500, 72*time.Hour)
 	}
+	// A name that isn't UTF-8 once ended the whole trim.
+	for _, bad := range []string{"\xff", "ff/\xff"} {
+		if err := os.Mkdir(filepath.Join(gb, bad), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
 	var logged string
 	trim := func(used int64, dryRun bool) {
 		t.Helper()
