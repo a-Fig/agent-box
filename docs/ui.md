@@ -616,9 +616,8 @@ controller, which counts the minute from when it queued the control, is the one 
 ### The contract and the devserver
 
 - **The contract** is `internal/dash`: the Go types plus the `kind` table.
-- **Fixtures** are generated from those types in a golden test, one per scenario
-  (`internal/dash/fixture` builds them; `go test ./internal/dash -run Golden -update` writes
-  `internal/dash/testdata/<scenario>.json`, built at 2026-11-24T17:30:00Z):
+- **Fixtures** are built from those types by `internal/dash/fixture`, one per scenario, for the
+  devserver and the tests:
   - empty;
   - busy (three boxes, two running jobs);
   - My PC, with a job paused and two jobs queued;

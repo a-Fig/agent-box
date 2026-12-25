@@ -1,10 +1,9 @@
 // Package fixture builds the dashboard's scenarios from the dash types: what
-// boxd would answer for an empty PC, a busy one, one in My PC, and so on. The golden test in internal/dash writes them to internal/dash/testdata
-// at a fixed time; the devserver builds them at the current time.
+// boxd would answer for an empty PC, a busy one, one in My PC, and so on. The
+// devserver builds them at the current time, the tests at a fixed one.
 //
 // Everything here is made up: the repos, agents, hosts and paths are fiction,
-// since the repo is public. A scenario is the same for the same now, so the
-// golden files only change when the code does.
+// since the repo is public. A scenario is the same for the same now.
 package fixture
 
 import (
