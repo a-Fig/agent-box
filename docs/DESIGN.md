@@ -112,7 +112,7 @@ box app [--url U] [--wait]       # the same page in a window of its own (interna
 2. Runs the command with an Incus exec of `bash -lc`, under `nohup` with output going to `/work/.box/<job>.log`, so a dropped connection loses nothing. `box job <id>` reattaches with `tail -f`.
 3. Exits with the remote exit code, or 75 when the run can't go ahead and wasn't queued (`--no-queue`, a box paused mid-run, the PC out of reach), so callers can fall back to running locally.
 
-By default it reuses one box per repo, which keeps caches and `node_modules` warm. `--new` uses a throwaway box. A CPU run can claim an idle throwaway for the same HTTP(S) Git origin and size through boxd. boxd uses the same Incus reservation for reuse and eviction, and checks the job owner before changing expiry. Fresh launches work with older hosts. `--fresh` always launches a fresh throwaway. `--size` sets the size of a box the run launches (medium by default); when the repo's box exists in another size, the run uses a throwaway of the requested size and says so.
+By default it reuses one box per repo, which keeps caches and `node_modules` warm. `--new` uses a throwaway box. A CPU run can claim an idle throwaway for the same HTTP(S) Git origin and size through boxd. boxd uses the same Incus reservation for reuse and eviction. Fresh launches work with older hosts. `--fresh` always launches a fresh throwaway. `--size` sets the size of a box the run launches (medium by default); when the repo's box exists in another size, the run uses a throwaway of the requested size and says so.
 
 Pooling is off until the host advertises it. Upgrade the clients that can mutate the Incus project
 and let their older commands finish before setting `"reuseThrowaways": true` in `boxd.json`.
@@ -148,8 +148,8 @@ read the exit, so the log page takes the `.exit` on disk over boxd's lost too.
 
 Boxd checks the original instance, finished history, guest exits, log readability and holds. Its
 conditional reservation excludes Box claims, pressure eviction, and dashboard deletes and extends
-while the stop is outstanding. Clients with Incus access can reserve an unmarked, running,
-unpooled box for pressure eviction when boxd is unreachable or denies access. Eviction leases
+while the stop is outstanding. Only boxd evicts a kept throwaway: a launch that can't reach it
+leaves that box and tries the next one. Eviction leases
 expire after 30 seconds if the delete is interrupted. After a stop timeout or restart, boxd
 checks Incus operations before releasing a stale reservation on a box that remains running.
 It keeps the reservation while an operation is pending or Incus cannot confirm its state.

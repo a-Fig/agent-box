@@ -767,7 +767,7 @@ func (a *App) hasEndedJob(ctx context.Context, box string) bool {
 // short of room takes idle ones after the kept throwaways. Idle is what
 // keptThrowaways checks (keptScript: no job running there, and one ended),
 // on a running box whose expiry is still the idle one set when its last job
-// ended (idleTTL), so not one whose next job has set its 24h, or a stopped
+// ended (idleTTL), so not one whose next job protects it, or a stopped
 // one boxd marked when it stopped it for idling. Never a held one
 // (mode.Held): a person's extend, or box new --ttl.
 func (a *App) idleRepoBoxes(ctx context.Context, insts []instance) []instance {
@@ -810,7 +810,7 @@ func idleRepoWindow(in instance, now time.Time) bool {
 
 // stillIdle reads the config after checking the guest, so a setup that
 // reserves the box during the probe is visible before the delete.
-func (a *App) stillIdle(ctx context.Context, selected instance, lease string) bool {
+func (a *App) stillIdle(ctx context.Context, selected instance) bool {
 	throwaway := selected.Config[throwawayKey] == "true"
 	if selected.Status != "Stopped" && !a.hasEndedJob(ctx, selected.Name) {
 		return false
@@ -825,13 +825,6 @@ func (a *App) stillIdle(ctx context.Context, selected instance, lease string) bo
 				return false
 			}
 			if throwaway {
-				if lease != "" {
-					if in.Config[jobrun.DirectEvictKey] != lease || in.Config[jobrun.ThrowawayRepoKey] != "" ||
-						in.Config[jobrun.ThrowawayStopKey] != "" {
-						return false
-					}
-					delete(in.Config, jobrun.DirectEvictKey) // ignore this request's own reservation
-				}
 				if selected.Status == "Stopped" {
 					return stoppedIdleThrowaway(in, a.Now())
 				}
@@ -893,13 +886,10 @@ func (a *App) launch(ctx context.Context, name string, ttl time.Duration, throwa
 			rerr = a.evictPooled(ctx, gone)
 		} else if useBoxd {
 			rerr = a.evictKept(ctx, gone)
-			if errors.Is(rerr, errDirectEviction) {
-				rerr = a.evictKeptDirect(context.WithoutCancel(ctx), gone)
-			}
 		}
 		if !pooled && !useBoxd {
 			rerr = jobrun.RetryETag(context.WithoutCancel(ctx), func() error {
-				if !a.stillIdle(ctx, gone, "") {
+				if !a.stillIdle(ctx, gone) {
 					return errNotIdle
 				}
 				args := []string{"delete", a.target(gone.Name)}
@@ -1130,7 +1120,7 @@ func (a *App) renewSetup(ctx context.Context, box, job string) (until time.Time,
 // custom project the guards that read it are box's own eviction when a launch
 // is short of room (idleRepoWindow, stillIdle) and the reaper
 // (internal/boxd/expiry.go), which both skip a box whose setup deadline is
-// ahead. Once that run's job starts, confirmProtection gives the box the job
+// ahead. Once that run's job starts, runOnHost gives the box the job
 // expiry, and a box with a running job has no ended job to be evicted for.
 func (a *App) restoreExpiry(ctx context.Context, box, job, prior string) {
 	ctx, cancel := a.probeCtx(ctx)
@@ -1149,29 +1139,6 @@ func (a *App) restoreExpiry(ctx context.Context, box, job, prior string) {
 	if err != nil {
 		a.warn(fmt.Sprintf("box: warning: restoring the expiry of %s: %v", box, err))
 	}
-}
-
-// A legacy client can shorten the deadline while the bundle is still being
-// uploaded. Once the wrapper is visible, check the write and repair it if
-// this job is still running.
-func (a *App) confirmProtection(ctx context.Context, box, job string) error {
-	ctx, cancel := a.probeCtx(ctx)
-	defer cancel()
-	if a.Project != mode.Project {
-		return a.setExpiry(ctx, box, jobTTL)
-	}
-	return jobrun.RetryETag(ctx, func() error {
-		raw, err := a.incusOK(ctx, "config", "get", a.target(box), expiresKey)
-		if err != nil || mode.ProtectedDeadline(strings.TrimSpace(raw)) {
-			return err
-		}
-		out, err := a.incusOK(ctx, "exec", a.target(box), "--", "bash", "-c", runningScript())
-		if err != nil || !slices.Contains(strings.Fields(out), job) {
-			return err
-		}
-		_, err = a.incusOK(ctx, "config", "set", a.target(box), expiresKey+"="+jobrun.ProtectedExpiry)
-		return err
-	})
 }
 
 // launchSetup reserves setup on a box being launched: a lease for a repo
@@ -1730,10 +1697,13 @@ func (a *App) runOnHost(ctx context.Context, o RunOpts, sz mode.Size, targetHost
 	a.notify(jobNotice{Event: "starting_job", Box: box, Job: pubID.ID, Host: hostName})
 	started = true
 	_, err = a.incusOK(setupCtx, "exec", a.target(box), "--", "bash", "-lc", startScript(job, id, rp.Name, payload(o), history, o.User, o.Keep))
-	if err == nil || a.Project == mode.Project {
-		if protectErr := a.confirmProtection(ctx, box, job); protectErr != nil && err == nil {
+	if err == nil && a.Project != mode.Project {
+		// Counts the job's time from its start, not from its setup.
+		probe, cancel := a.probeCtx(ctx)
+		if protectErr := a.setExpiry(probe, box, jobTTL); protectErr != nil {
 			a.warn(fmt.Sprintf("box: warning: checking job protection on %s: %v", box, protectErr))
 		}
+		cancel()
 	}
 	if err != nil {
 		// The tray stops GPU boxes in My PC, and another run may then
@@ -2571,7 +2541,7 @@ func (a *App) attach(ctx context.Context, id jobID, wait time.Duration, source *
 			}
 		}
 		r.ended = ended
-		a.markIdle(ctx, box, id.Bare)
+		a.markIdle(ctx, box)
 		reported := a.reportEnded(ctx, id.Bare, code, ended, tail.String())
 		r.State, r.Code, r.Digest, r.Timing = stateDone, code, ef.digest(), ef.timing()
 		if reported {
@@ -2750,7 +2720,7 @@ func (a *App) probeLimit() time.Duration {
 
 // markIdle shortens the box's expiry to idleTTL once a job has ended, unless
 // another job is still running there (it would lose its jobTTL window).
-func (a *App) markIdle(ctx context.Context, box, job string) {
+func (a *App) markIdle(ctx context.Context, box string) {
 	ctx, cancel := a.probeCtx(ctx)
 	defer cancel()
 	managed, err := a.hostManagesExpiry(ctx, box)
@@ -2762,8 +2732,7 @@ func (a *App) markIdle(ctx context.Context, box, job string) {
 		return
 	}
 	if strings.TrimSpace(repoKey) != "" {
-		a.poolExpiry(ctx, box, job, true)
-		return
+		return // another run can claim a pooled box at any moment
 	}
 	throwaway, err := a.incusOK(ctx, "config", "get", a.target(box), throwawayKey)
 	if err != nil {
