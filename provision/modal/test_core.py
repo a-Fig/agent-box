@@ -10,6 +10,7 @@ import json
 import os
 import re
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -926,6 +927,22 @@ class LogChunkAndPathSanitizationTest(unittest.TestCase):
                 with tarfile.open(fileobj=io.BytesIO(base64.b64decode(res.stdout))) as tf:
                     self.assertEqual(sorted(tf.getnames()), want)
                     self.assertFalse([m.name for m in tf if m.islnk()])
+
+            # tar exits 1 when a file changed as it was read, and the archive is good; 2 is a failure.
+            fake = Path(tmp) / "bin" / "tar"
+            fake.parent.mkdir()
+            for tar_exit, want in ((1, 0), (2, 1)):
+                fake.write_text(f'#!/bin/sh\n{shutil.which("tar")} "$@"\nexit {tar_exit}\n', encoding="utf-8")
+                fake.chmod(0o755)
+                res = subprocess.run(
+                    ["bash", "-c", core.SANDBOX_TAR_SCRIPT, "pull", str(root), "nested/out.txt"],
+                    capture_output=True,
+                    timeout=10,
+                    env={**os.environ, "PATH": f"{fake.parent}:{os.environ['PATH']}"},
+                )
+                self.assertEqual(res.returncode, want, res.stderr)
+                with tarfile.open(fileobj=io.BytesIO(base64.b64decode(res.stdout))) as tf:
+                    self.assertEqual(tf.extractfile("out.txt").read(), b"hello\n")
 
 
 class ConfigUpdateTest(unittest.TestCase):

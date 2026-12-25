@@ -284,7 +284,7 @@ func (s *sandboxTest) logText(id string) string {
 func TestSandboxHostRunsAJob(t *testing.T) {
 	needSandboxShell(t)
 	s := newSandboxTest(t)
-	spec := s.spec(`cat README.md; echo "$GREETING"; false | cat; echo piped=$?; mkdir -p out/deep; echo made >out/deep/f; exit 3`)
+	spec := s.spec(`cat README.md; echo "$GREETING"; false | cat; echo piped=$?; mkdir -p out/deep; echo made >out/deep/f; ln out/deep/f out/deep/twin; exit 3`)
 	spec.Env = map[string]string{"GREETING": "it's $HOME"}
 	spec.ReportCmd = "cat out/deep/f"
 	s.mustSubmit(spec)
@@ -315,8 +315,10 @@ func TestSandboxHostRunsAJob(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if raw, _ := os.ReadFile(filepath.Join(got, "f")); string(raw) != "made\n" {
-		t.Errorf("pulled %q", raw)
+	for _, name := range []string{"f", "twin"} { // two names of one file
+		if raw, _ := os.ReadFile(filepath.Join(got, name)); string(raw) != "made\n" {
+			t.Errorf("pulled %s = %q", name, raw)
+		}
 	}
 	if len(s.p.kept) != 2 || s.p.kept[1] > 5*time.Minute {
 		t.Errorf("after the pull, kept %v", s.p.kept)

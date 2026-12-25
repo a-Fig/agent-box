@@ -288,11 +288,13 @@ def upload_bundle_to_sandbox(sb: Any, bundle_bytes: bytes, chunk_size: int = 262
 # Run by bash in a Sandbox with the checkout and the path in it to pack: a base64 tar of that path, named
 # by its base name, on stdout. Exit 2 says a link leads it out of the checkout, 3 that it isn't there.
 # A file with a second hard link is packed whole each time, since box drops links as it unpacks.
+# tar's exit 1, a file that changed or went as it was read, still counts, as in jobrun.SaveScript.
 SANDBOX_TAR_SCRIPT = '''
-set -o pipefail
 real=$(realpath -e -- "$1/$2") || exit 3
 case $real/ in "$1"/*) ;; *) exit 2 ;; esac
 tar --hard-dereference -C "$(dirname "$1/$2")" -cf - -- "$(basename "$1/$2")" | base64 -w0
+s=("${PIPESTATUS[@]}")
+[ "${s[0]}" -le 1 ] && [ "${s[1]}" = 0 ] || exit 1
 '''
 
 
