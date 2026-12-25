@@ -2,20 +2,18 @@ import { findJob, mergeStates } from "./dash.js";
 import {
   COMMAND_ID_RE,
   HOST_ID_RE,
-  MAX_BODY_BYTES,
   MAX_RESULT_BODY_BYTES,
   isApiPath,
+  isPlainObject,
   jsonError,
   jsonResponse,
   matchApiRoute,
   matchRoute,
-  readLimitedBody,
-  requiredRole,
   toRFC3339,
 } from "./http.js";
 import { checkHostOff, withHostOff } from "./hostoff.js";
 import { checkPriorities, prioritiesJSON } from "./priorities.js";
-import { NOTES_HISTORY, NoteError, applyAppend, applyPut, notesJSON } from "./notes.js";
+import { NoteError, applyAppend, applyPut, notesJSON } from "./notes.js";
 
 export const DAILY_LIMIT = 100000;
 export const STALE_MS = 180 * 1000;
@@ -31,10 +29,6 @@ export const SLOW_POLL_SEC = 30;
 const RFC3339_RE = /^\d{4}-\d{2}-\d{2}[Tt]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:[Zz]|[+-]\d{2}:\d{2})$/;
 const utf8Decoder = new TextDecoder("utf-8", { fatal: true });
 const utf8Encoder = new TextEncoder();
-
-function isPlainObject(value) {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
 
 function newCommandId() {
   const bytes = crypto.getRandomValues(new Uint8Array(6));
@@ -71,11 +65,6 @@ export class Fleet {
   // writes no row, and is counted with the next request that writes one.
   #pendingUsage = new Map();
 
-  /**
-   * @param {{ storage: { sql: { exec: (query: string, ...bindings: unknown[]) => any } } }} ctx
-   * @param {Record<string, unknown>} env
-   * @param {{ now?: () => Date | number | string }} [options]
-   */
   constructor(ctx, env, options = {}) {
     this.#sql = ctx.storage.sql;
     this.#now = options.now ?? (() => new Date());
@@ -131,21 +120,12 @@ export class Fleet {
         result_at INTEGER
       )`
     );
-    // Host notes (#478), one row a host, doc the notes as GET answers them; notes_history
-    // holds the last NOTES_HISTORY versions each change replaced.
+    // Host notes (#478), one row a host, doc the notes as GET answers them.
     this.#sql.exec(
       `CREATE TABLE IF NOT EXISTS notes (
         id TEXT PRIMARY KEY,
         rev INTEGER NOT NULL,
         doc TEXT NOT NULL
-      )`
-    );
-    this.#sql.exec(
-      `CREATE TABLE IF NOT EXISTS notes_history (
-        id TEXT NOT NULL,
-        rev INTEGER NOT NULL,
-        doc TEXT NOT NULL,
-        PRIMARY KEY (id, rev)
       )`
     );
     this.#initialized = true;
@@ -157,21 +137,8 @@ export class Fleet {
     return rows.length ? JSON.parse(rows[0].doc) : { id, rev: 0 };
   }
 
-  // GET /v1/hosts/{id}/notes, or with ?rev=N an earlier version kept in notes_history.
-  #getNotes(id, url) {
-    const cur = this.#notes(id);
-    const raw = url.searchParams.get("rev");
-    if (raw === null || raw === "") return jsonResponse(200, cur);
-    const rev = /^[0-9]{1,15}$/.test(raw) ? Number(raw) : 0;
-    if (rev < 1) return jsonError(400, "bad_request", "rev must be a revision number.");
-    if (rev === cur.rev) return jsonResponse(200, cur);
-    const rows = this.#sql.exec("SELECT doc FROM notes_history WHERE id = ? AND rev = ?", id, rev).toArray();
-    if (rows.length) return jsonResponse(200, JSON.parse(rows[0].doc));
-    return jsonError(404, "not_found", `Revision ${rev} isn't kept; the last ${NOTES_HISTORY + 1} are.`);
-  }
-
-  // PUT /v1/hosts/{id}/notes or POST .../notes/log: the change applied, the version it
-  // replaces kept, and the notes as they now are.
+  // PUT /v1/hosts/{id}/notes or POST .../notes/log: the change applied, and the notes as they
+  // now are.
   // body is the request's JSON, undefined when it wasn't JSON.
   #writeNotes(body, id, appendOnly, nowIso) {
     if (body === undefined) return jsonError(400, "bad_request", "Malformed JSON body.");
@@ -182,15 +149,6 @@ export class Fleet {
     } catch (err) {
       if (err instanceof NoteError) return jsonError(err.status, err.code, err.message);
       throw err;
-    }
-    if (cur.rev > 0) {
-      this.#sql.exec("INSERT OR REPLACE INTO notes_history (id, rev, doc) VALUES (?, ?, ?)", id, cur.rev, JSON.stringify(cur));
-      this.#sql.exec(
-        "DELETE FROM notes_history WHERE id = ? AND rev <= (SELECT max(rev) FROM notes_history WHERE id = ?) - ?",
-        id,
-        id,
-        NOTES_HISTORY
-      );
     }
     this.#sql.exec(
       `INSERT INTO notes (id, rev, doc) VALUES (?, ?, ?)
@@ -211,37 +169,25 @@ export class Fleet {
     );
   }
 
-  /**
-   * When an owner last made an /api/* request (RFC 3339), or null if none has. The control
-   * poll interval reads it.
-   * @returns {string | null}
-   */
+  // A setting saved as JSON in meta, or fallback if it was never set. A row that can't be parsed
+  // throws, so the request is a 500: box takes that as paused, and nothing is saved over it.
+  #meta(key, fallback) {
+    this.#ensureSchema();
+    const rows = this.#sql.exec("SELECT value FROM meta WHERE key = ?", key).toArray();
+    return rows.length ? JSON.parse(rows[0].value) : fallback;
+  }
+
+  // When an owner last made an /api/* request (RFC 3339), or null if none has. The control
+  // poll interval reads it.
   viewerSeenAt() {
     this.#ensureSchema();
     const rows = this.#sql.exec("SELECT value FROM meta WHERE key = 'viewer_seen_at'").toArray();
     return rows.length ? rows[0].value : null;
   }
 
-  /**
-   * The pause on cloud launches, as cloud-pause.json; unpaused if nobody has set it.
-   * @returns {{ paused: boolean, by?: string, at?: string }}
-   */
+  // The pause on cloud launches, as cloud-pause.json; unpaused if nobody has set it.
   cloudPause() {
-    return this.#readCloudPause() ?? { paused: false }; // a bad row reads as never set
-  }
-
-  /** The saved pause, unpaused if never set, or null if its row can't be read. */
-  #readCloudPause() {
-    this.#ensureSchema();
-    const rows = this.#sql.exec("SELECT value FROM meta WHERE key = 'cloud_pause'").toArray();
-    if (rows.length === 0) return { paused: false };
-    try {
-      const p = JSON.parse(rows[0].value);
-      if (isPlainObject(p) && typeof p.paused === "boolean") return pauseJSON(p);
-    } catch {
-      // falls through to null
-    }
-    return null;
+    return this.#meta("cloud_pause", { paused: false });
   }
 
   #setCloudPause(paused, by, nowIso) {
@@ -250,22 +196,9 @@ export class Fleet {
     return p;
   }
 
-  /**
-   * The tier list as priorities.json, {hosts: {}} if nobody has set it; null if its row can't be
-   * read, which is an error rather than "no priorities".
-   * @returns {{ hosts: Record<string, number>, by?: string, at?: string } | null}
-   */
+  // The tier list as priorities.json, {hosts: {}} if nobody has set it.
   priorities() {
-    this.#ensureSchema();
-    const rows = this.#sql.exec("SELECT value FROM meta WHERE key = 'priorities'").toArray();
-    if (rows.length === 0) return { hosts: {} };
-    try {
-      const p = JSON.parse(rows[0].value);
-      if (isPlainObject(p) && isPlainObject(p.hosts)) return prioritiesJSON(p);
-    } catch {
-      // falls through to null
-    }
-    return null;
+    return this.#meta("priorities", { hosts: {} });
   }
 
   // Replaces the whole list with body's; by is who set it.
@@ -277,31 +210,16 @@ export class Fleet {
     return jsonResponse(200, p);
   }
 
-  /**
-   * The hosts turned off, by ID, {} if none is; null if the row can't be read, which is an error
-   * rather than "every host is on".
-   * @returns {Record<string, { by?: string, at: string }> | null}
-   */
+  // The hosts turned off, {id: {by, at}}, {} if none is.
   hostsOff() {
-    this.#ensureSchema();
-    const rows = this.#sql.exec("SELECT value FROM meta WHERE key = 'hosts_off'").toArray();
-    if (rows.length === 0) return {};
-    try {
-      const off = JSON.parse(rows[0].value);
-      if (isPlainObject(off)) return off;
-    } catch {
-      // falls through to null
-    }
-    return null;
+    return this.#meta("hosts_off", {});
   }
 
   // Turns one host off or on; by is who did.
   #setHostOff(id, body, nowIso) {
     const change = checkHostOff(body);
     if (change.error) return jsonError(400, "bad_request", change.error);
-    const now = this.hostsOff();
-    if (now === null) return jsonError(500, "internal", "Can't read which hosts are off, so nothing changed.");
-    const next = withHostOff(now, id, change, nowIso);
+    const next = withHostOff(this.hostsOff(), id, change, nowIso);
     if (next.error) return jsonError(400, "bad_request", next.error);
     this.#setMeta("hosts_off", JSON.stringify(next.hosts));
     return jsonResponse(200, change.by ? { off: change.off, by: change.by, at: nowIso } : { off: change.off, at: nowIso });
@@ -316,7 +234,7 @@ export class Fleet {
   // Worker sets x-controller-by to the verified Access email.
   async #api(request, url) {
     const by = request.headers.get("x-controller-by") ?? "";
-    if (request.headers.get("x-controller-role") !== "owner" || by === "") {
+    if (by === "") {
       return jsonError(403, "forbidden", "Token lacks permission for this endpoint.");
     }
     this.#ensureSchema();
@@ -339,10 +257,9 @@ export class Fleet {
       state.cloudPaused = pause.paused;
       if (pause.by) state.cloudPausedBy = pause.by;
       if (pause.at) state.cloudPausedAt = pause.at;
-      const priorities = this.priorities();
-      if (priorities) state.priorities = priorities; // left out when it can't be read
+      state.priorities = this.priorities();
       const off = this.hostsOff();
-      if (off && Object.keys(off).length) state.hostsOff = off;
+      if (Object.keys(off).length) state.hostsOff = off;
       return jsonResponse(200, state);
     }
     if (matched.route === "job") {
@@ -527,11 +444,9 @@ export class Fleet {
     this.#pendingUsage.clear();
   }
 
-  /**
-   * Handles controller-v1 and dashboard /api/* requests routed to the singleton Fleet Durable Object.
-   * @param {Request} request
-   * @returns {Promise<Response>}
-   */
+  // controller-v1 and the dashboard's /api/*. The Worker (index.js) is the only caller, and has
+  // checked a /v1/ request's method, token, host ID and body size, and an /api/ request's Access
+  // login and body size.
   async fetch(request) {
     const url = new URL(request.url);
     if (isApiPath(url.pathname)) {
@@ -540,18 +455,6 @@ export class Fleet {
     const matched = matchRoute(url.pathname);
     if (!matched) {
       return jsonError(404, "not_found", "Unknown route.");
-    }
-    if (!matched.methods.includes(request.method)) {
-      return jsonError(405, "method_not_allowed", "Method not allowed.", { Allow: matched.methods.join(", ") });
-    }
-
-    const role = request.headers.get("x-controller-role");
-    const expectedRole = requiredRole(matched, request.method);
-    if (expectedRole === "any" ? role !== "host" && role !== "client" : role !== expectedRole) {
-      return jsonError(403, "forbidden", "Token lacks permission for this endpoint.");
-    }
-    if (matched.rawId !== undefined && !HOST_ID_RE.test(matched.rawId)) {
-      return jsonError(400, "bad_request", "Invalid host ID.");
     }
 
     this.#ensureSchema();
@@ -573,13 +476,9 @@ export class Fleet {
     }
 
     if (matched.route === "fleet") {
-      // Any one unreadable is a 500, as boxd's manager answers: box takes it as paused.
+      const cloudPause = this.cloudPause();
       const priorities = this.priorities();
-      if (priorities === null) return jsonError(500, "internal", "Can't read the saved priorities.");
-      const cloudPause = this.#readCloudPause();
-      if (cloudPause === null) return jsonError(500, "internal", "Can't read the saved cloud pause.");
       const off = this.hostsOff();
-      if (off === null) return jsonError(500, "internal", "Can't read which hosts are off.");
       return jsonResponse(200, Object.keys(off).length ? { cloudPause, priorities, off } : { cloudPause, priorities });
     }
     if (matched.route === "priorities") {
@@ -594,7 +493,7 @@ export class Fleet {
       return jsonResponse(200, { notes: rows.map((row) => notesJSON(JSON.parse(row.doc))) });
     }
     if (matched.route === "host_notes" && request.method === "GET") {
-      return this.#getNotes(matched.rawId, url);
+      return jsonResponse(200, this.#notes(matched.rawId));
     }
     if (matched.route === "host_notes" || matched.route === "note_log") {
       return this.#writeNotes(await readJSON(request), matched.rawId, matched.route === "note_log", nowIso);
@@ -623,18 +522,7 @@ export class Fleet {
 
     if (matched.route === "host_state") {
       const hostId = matched.rawId;
-      const limited = await readLimitedBody(request, MAX_BODY_BYTES);
-      if (limited.tooLarge) {
-        return jsonError(413, "too_large", "Request body exceeds the 262144-byte limit.");
-      }
-
-      let body;
-      try {
-        body = JSON.parse(utf8Decoder.decode(limited.bytes));
-      } catch {
-        return jsonError(400, "bad_request", "Malformed JSON request body.");
-      }
-
+      const body = await readJSON(request);
       if (
         !isPlainObject(body) ||
         body.id !== hostId ||

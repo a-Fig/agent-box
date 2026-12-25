@@ -11,11 +11,7 @@ const ALGORITHM = { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" };
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 
-/**
- * Accepts the team as its bare name ("myteam") and, forgivingly, as its domain or URL.
- * @param {string} team
- * @returns {string}
- */
+// Accepts the team as its bare name ("myteam") and, forgivingly, as its domain or URL.
 export function teamName(team) {
   return team
     .trim()
@@ -24,10 +20,7 @@ export function teamName(team) {
     .replace(/\.cloudflareaccess\.com$/i, "");
 }
 
-/**
- * The issuer Access puts in its tokens, and where its signing keys are published.
- * @param {string} team
- */
+// The issuer Access puts in its tokens, and where its signing keys are published.
 export function teamUrls(team) {
   const issuer = `https://${teamName(team)}.cloudflareaccess.com`;
   return { issuer, certs: `${issuer}/cdn-cgi/access/certs` };
@@ -48,15 +41,12 @@ function base64urlJSON(s) {
   return value;
 }
 
-/**
- * Makes a verifier with its own JWKS cache. The Worker keeps one per isolate.
- * @param {{ fetch?: typeof fetch, now?: () => number }} [options]
- * @returns {(token: string, config: { team: string, aud: string }) => Promise<{ ok: true, email: string } | { ok: false, reason: string }>}
- */
+// Makes a verifier with its own JWKS cache; options are fetch and now, for tests. The Worker
+// keeps one per isolate. It answers { ok: true, email } or { ok: false, reason }.
 export function createAccessVerifier(options = {}) {
   const doFetch = options.fetch ?? ((...args) => globalThis.fetch(...args));
   const now = options.now ?? (() => Date.now());
-  /** @type {Map<string, { fetchedAt: number, keys: Map<string, CryptoKey> }>} */
+  // certs URL -> { fetchedAt, keys: Map of kid to CryptoKey }
   const cache = new Map();
 
   async function fetchKeys(certsUrl) {
@@ -122,11 +112,7 @@ export function createAccessVerifier(options = {}) {
   };
 }
 
-/**
- * OWNERS as a set of lower-cased emails.
- * @param {unknown} owners
- * @returns {Set<string>}
- */
+// OWNERS as a set of lower-cased emails.
 export function parseOwners(owners) {
   if (typeof owners !== "string") return new Set();
   return new Set(owners.split(",").map((s) => s.trim().toLowerCase()).filter(Boolean));

@@ -2,50 +2,14 @@
 // GET /v1/fleet, with the same rules as internal/controller/hostoff.go.
 import test from "node:test";
 import assert from "node:assert/strict";
-import fs from "node:fs";
-import path from "node:path";
-import { fileURLToPath } from "node:url";
-import { makeWorker, Fleet } from "../src/index.js";
-import { createAccessVerifier } from "../src/access.js";
 import { MAX_PAUSE_BYTES } from "../src/http.js";
-import { createMockStorage } from "./sqlshim.mjs";
-import { AUD, TEAM, fakeCerts, makeKey, signToken } from "./jwt.mjs";
-
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
-const FIXTURES = path.join(ROOT, "docs", "protocol", "controller-v1");
-const HOST_TOKEN = "host-secret-token";
-const CLIENT_TOKEN = "client-secret-token";
-
-function readFixture(name) {
-  return JSON.parse(fs.readFileSync(path.join(FIXTURES, name), "utf8"));
-}
-
-const key = await makeKey("k1");
+import { CLIENT_TOKEN, HOST_TOKEN, readFixture, setup as setupWorker } from "./harness.mjs";
 
 async function setup() {
-  let nowMs = Date.parse("2026-12-10T17:00:00Z");
-  const storage = createMockStorage();
-  const fleet = new Fleet({ storage }, {}, { now: () => new Date(nowMs) });
-  const worker = makeWorker({ verifyAccess: createAccessVerifier({ fetch: fakeCerts([key]).fetch }) });
-  const env = {
-    HOST_TOKEN,
-    CLIENT_TOKEN,
-    ACCESS_TEAM: TEAM,
-    ACCESS_AUD: AUD,
-    OWNERS: "owner@example.com",
-    FLEET: { idFromName: (n) => n, get: () => ({ fetch: (req) => fleet.fetch(req) }) },
-  };
-  const jwt = await signToken(key);
-  const send = (pathname, init) => worker.fetch(new Request(`https://ctl.example${pathname}`, init), env);
+  const base = await setupWorker({ start: "2026-12-10T17:00:00Z" });
+  const { send, jwt } = base;
   return {
-    storage,
-    setNow(iso) {
-      nowMs = Date.parse(iso);
-    },
-    v1(pathname, { method = "GET", token = CLIENT_TOKEN, body } = {}) {
-      const headers = token ? { authorization: `Bearer ${token}` } : {};
-      return send(pathname, { method, headers, body });
-    },
+    ...base,
     put(id, body, token = HOST_TOKEN) {
       return send(`/v1/hosts/${id}/off`, {
         method: "PUT",
@@ -61,7 +25,6 @@ async function setup() {
     },
     state: async () => (await send("/api/state", { headers: { "cf-access-jwt-assertion": jwt } })).json(),
     fleet: async () => (await send("/v1/fleet", { headers: { authorization: `Bearer ${CLIENT_TOKEN}` } })).json(),
-    close: () => storage.close(),
   };
 }
 
@@ -139,19 +102,6 @@ test("the page's POST /api/hosts/{id}/off needs X-Agent-Box: 1, and by is the Ac
     assert.equal("hostsOff" in (await s.state()), false);
     // Answered by the Worker, never queued for a host.
     assert.equal(s.storage.sql.exec("SELECT count(*) AS n FROM commands").one().n, 0);
-  } finally {
-    s.close();
-  }
-});
-
-test("a saved row that can't be read is a 500, and isn't written over", async () => {
-  const s = await setup();
-  try {
-    assert.equal((await s.put("pc", { off: true })).status, 200);
-    s.storage.sql.exec("UPDATE meta SET value = '{not json' WHERE key = 'hosts_off'");
-    assert.equal((await s.v1("/v1/fleet")).status, 500);
-    assert.equal((await s.put("modal", { off: true })).status, 500);
-    assert.equal(s.storage.sql.exec("SELECT value FROM meta WHERE key = 'hosts_off'").one().value, "{not json");
   } finally {
     s.close();
   }

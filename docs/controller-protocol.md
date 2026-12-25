@@ -63,8 +63,8 @@ error, and writes the new one with the ordinary routes: `PUT /v1/cloud/pause` wh
 `PUT /v1/fleet/priorities` when the new one has no tier list, `PUT /v1/hosts/{id}/off` for each host
 that was off, and for each host with no notes there, `PUT
 /v1/hosts/{id}/notes` at revision 0 when it has prose, then `POST /v1/hosts/{id}/notes/log` per
-spec author and per log entry. Host states, the request count, queued commands and the notes' history stay
-behind. [cloud.md](cloud.md#moving-the-manager) has the steps.
+spec author and per log entry. Host states, the request count and queued commands stay behind.
+[cloud.md](cloud.md#moving-the-manager) has the steps.
 
 ## Conventions
 
@@ -243,10 +243,10 @@ A host's notes, as every notes route answers them:
 Routes:
 
 - **`GET /v1/notes`** (either token): `{"notes": [...]}`, every host with notes, by ID.
-- **`GET /v1/hosts/{id}/notes`** (either token): one host's notes. With `?rev=N`, an earlier version: the manager keeps the last `20` each change replaced, and answers `404` for older ones.
-- **`PUT /v1/hosts/{id}/notes`** (client token): `{rev, by, prose, specs}` replaces the prose and specs: an empty or missing `prose` removes it. `rev` is the revision it was read at: if the notes changed since, `409` `conflict`, and nothing changes. A spec left out is removed. A field whose text didn't change keeps who set it and when. It adds nothing to the log, but the oldest entries go if the new prose and specs need their room; the version it replaced keeps them.
+- **`GET /v1/hosts/{id}/notes`** (either token): one host's notes.
+- **`PUT /v1/hosts/{id}/notes`** (client token): `{rev, by, prose, specs}` replaces the prose and specs: an empty or missing `prose` removes it. `rev` is the revision it was read at: if the notes changed since, `409` `conflict`, and nothing changes. A spec left out is removed. A field whose text didn't change keeps who set it and when. It adds nothing to the log, but the oldest entries go if the new prose and specs need their room.
 - **`POST /v1/hosts/{id}/notes/log`** (client token): `{by, text, specs}` appends `text` to the log, sets `specs` (an empty value removes one), or both. It needs no `rev` and never changes the prose. This is the write agents get.
-- A host's token reads notes but can't write them (`403`). The client token is the one box on the laptop holds, for the owner and for agents alike, so the manager can't tell them apart: what limits agents is that box gives them only the append, and every change records `by` and keeps the version it replaced.
+- A host's token reads notes but can't write them (`403`). The client token is the one box on the laptop holds, for the owner and for agents alike, so the manager can't tell them apart: what limits agents is that box gives them only the append, and every change records `by`.
 
 ### The dashboard's controls
 

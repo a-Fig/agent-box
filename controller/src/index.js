@@ -20,12 +20,7 @@ export { Fleet };
 
 const encoder = new TextEncoder();
 
-/**
- * Constant-time UTF-8 string comparison; rejects missing or empty strings fail-closed.
- * @param {unknown} a
- * @param {unknown} b
- * @returns {boolean}
- */
+// Constant-time UTF-8 string comparison; a missing or empty string never matches.
 export function constantTimeEqual(a, b) {
   if (typeof a !== "string" || typeof b !== "string" || a.length === 0 || b.length === 0) {
     return false;
@@ -53,13 +48,12 @@ function authorize(request, env, requiredRole) {
   const isHost = constantTimeEqual(token, env?.HOST_TOKEN);
   const isClient = constantTimeEqual(token, env?.CLIENT_TOKEN);
   if (requiredRole === "any") {
-    if (isHost) return { ok: true, role: "host" };
-    if (isClient) return { ok: true, role: "client" };
+    if (isHost || isClient) return { ok: true };
   } else if (requiredRole === "host") {
-    if (isHost) return { ok: true, role: "host" };
+    if (isHost) return { ok: true };
     if (isClient) return { ok: false, response: jsonError(403, "forbidden", "Token lacks permission for this endpoint.") };
   } else {
-    if (isClient) return { ok: true, role: "client" };
+    if (isClient) return { ok: true };
     if (isHost) return { ok: false, response: jsonError(403, "forbidden", "Token lacks permission for this endpoint.") };
   }
   return { ok: false, response: jsonError(401, "unauthorized", "Missing or invalid bearer token.") };
@@ -94,7 +88,7 @@ async function handleApi(request, env, verify) {
   }
   // The Fleet object trusts x-controller-by as the verified Access email: only this Worker
   // can reach it, and it sets the header itself.
-  const headers = new Headers({ "x-controller-role": "owner", "x-controller-by": checked.email });
+  const headers = new Headers({ "x-controller-by": checked.email });
   for (const name of ["content-type", "x-agent-box", "x-agent-box-host"]) {
     const value = request.headers.get(name);
     if (value !== null) headers.set(name, value);
@@ -112,21 +106,13 @@ async function handleApi(request, env, verify) {
   return fleetStub(env).fetch(new Request(url.toString(), { method: request.method, headers, body }));
 }
 
-/**
- * Makes the Worker. Tests pass their own Access verifier (its JWKS fetch and clock); deployed,
- * one verifier and its key cache live for the isolate.
- * @param {{ verifyAccess?: ReturnType<typeof createAccessVerifier> }} [options]
- */
+// Makes the Worker. Tests pass their own Access verifier as options.verifyAccess (its JWKS fetch
+// and clock); deployed, one verifier and its key cache live for the isolate.
 export function makeWorker(options = {}) {
   const verifyAccess = options.verifyAccess ?? createAccessVerifier();
   return {
-    /**
-     * Cloudflare Worker entrypoint: controller-v1 under /v1/, the dashboard's API under /api/.
-     * The page itself is Workers Static Assets, served before the Worker runs.
-     * @param {Request} request
-     * @param {Record<string, any>} env
-     * @returns {Promise<Response>}
-     */
+    // controller-v1 under /v1/, the dashboard's API under /api/. The page itself is Workers
+    // Static Assets, served before the Worker runs.
     async fetch(request, env) {
       const url = new URL(request.url);
       if (isApiPath(url.pathname)) {
@@ -172,7 +158,6 @@ async function handleV1(request, env, url) {
   const headers = new Headers();
   const contentType = request.headers.get("content-type");
   if (contentType) headers.set("content-type", contentType);
-  headers.set("x-controller-role", auth.role);
 
   let body;
   const limit = BODY_LIMITS[matched.route];

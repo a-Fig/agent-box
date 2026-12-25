@@ -182,8 +182,7 @@ while any host is off.
   the Worker itself, never queued. It replaces the whole list, with `by` the Access email, and
   answers as `PUT /v1/fleet/priorities` does ([priorities.json](protocol/controller-v1/priorities.json)).
   The rules and limits are in [controller-protocol.md](controller-protocol.md#get-v1fleet-put-v1fleetpriorities).
-- `GET /api/state` carries the list as `priorities`, left out when it can't be read, so that the
-  page can't save over a list it didn't see.
+- `GET /api/state` carries the list as `priorities`.
 - The page's Connections draws it as tiers to drag hosts between ([ui.md](ui.md), #539).
 - `POST /api/hosts/{id}/off` `{"off": bool}`, with `X-Agent-Box: 1`, turns a host off or on the
   same way: answered by the Worker, `by` the Access email

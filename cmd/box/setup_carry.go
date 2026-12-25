@@ -34,9 +34,7 @@ const carryNotCarriedText = `Not carried, and not needed:
     new manager;
   - the request count, which is the old manager's own and starts again;
   - controls waiting in a Worker's queue: press them again if a host hadn't
-    taken them;
-  - the notes' earlier versions: each host's current notes are carried, with
-    today's date on them.
+    taken them.
 `
 
 // managerEnd is one manager and the tokens box holds for it.

@@ -1,18 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import fs from "node:fs";
-import path from "node:path";
-import { fileURLToPath } from "node:url";
 import worker, { Fleet, constantTimeEqual } from "../src/index.js";
 import { MAX_BODY_BYTES } from "../src/http.js";
+import { readFixture, readFixtureText } from "./harness.mjs";
 import { createMockStorage } from "./sqlshim.mjs";
-
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
-const FIXTURES = path.join(ROOT, "docs", "protocol", "controller-v1");
-
-function readFixture(name) {
-  return JSON.parse(fs.readFileSync(path.join(FIXTURES, name), "utf8"));
-}
 
 function makeEnv({ hostToken = "host-secret-token", clientToken = "client-secret-token", now = "2026-11-27T15:52:00Z" } = {}) {
   const storage = createMockStorage();
@@ -30,10 +21,7 @@ function makeEnv({ hostToken = "host-secret-token", clientToken = "client-secret
           async fetch(req) {
             const clone = req.clone();
             if (req.method === "PUT") {
-              receivedBodies.push({
-                role: req.headers.get("x-controller-role"),
-                body: await clone.text(),
-              });
+              receivedBodies.push(await clone.text());
             }
             return fleet.fetch(req);
           },
@@ -172,23 +160,25 @@ test("Worker validates routes (404), methods (405), host IDs (400), and 256 KiB 
     assert.equal(clTooLarge.status, 413);
     assert.deepEqual(await clTooLarge.json(), tooLargeFixture);
 
-    // 413 via chunked stream exceeding 262144 bytes without Content-Length
-    const bigStream = new ReadableStream({
-      start(controller) {
-        controller.enqueue(new Uint8Array(131072).fill(0x20));
-        controller.enqueue(new Uint8Array(131073).fill(0x20));
-        controller.close();
-      },
-    });
-    const streamTooLarge = await worker.fetch(
+    // A chunked stream without Content-Length: 262144 bytes are taken, one more is 413.
+    const putStream = (size) => worker.fetch(
       new Request("https://ctl.example/v1/hosts/pc/state", {
         method: "PUT",
         headers: { authorization: `Bearer ${env.HOST_TOKEN}` },
-        body: bigStream,
+        body: new ReadableStream({
+          start(controller) {
+            const bytes = new TextEncoder().encode(readFixtureText("put-state.json").padEnd(size));
+            controller.enqueue(bytes.subarray(0, 1000));
+            controller.enqueue(bytes.subarray(1000));
+            controller.close();
+          },
+        }),
         duplex: "half",
       }),
       env
     );
+    assert.equal((await putStream(MAX_BODY_BYTES)).status, 204);
+    const streamTooLarge = await putStream(MAX_BODY_BYTES + 1);
     assert.equal(streamTooLarge.status, 413);
     assert.deepEqual(await streamTooLarge.json(), tooLargeFixture);
   } finally {
@@ -199,7 +189,7 @@ test("Worker validates routes (404), methods (405), host IDs (400), and 256 KiB 
 test("Worker passes raw body verbatim to DO and serves PUT -> GET /v1/hosts -> GET /v1/usage", async () => {
   const { env, receivedBodies, close } = makeEnv({ now: "2026-11-27T15:52:00Z" });
   try {
-    const putRaw = fs.readFileSync(path.join(FIXTURES, "put-state.json"), "utf8");
+    const putRaw = readFixtureText("put-state.json");
 
     const putRes = await worker.fetch(
       new Request("https://ctl.example/v1/hosts/pc/state", {
@@ -207,16 +197,13 @@ test("Worker passes raw body verbatim to DO and serves PUT -> GET /v1/hosts -> G
         headers: {
           authorization: `Bearer ${env.HOST_TOKEN}`,
           "content-type": "application/json",
-          "x-controller-role": "client", // untrusted client header must be overwritten
         },
         body: putRaw,
       }),
       env
     );
     assert.equal(putRes.status, 204);
-    assert.equal(receivedBodies.length, 1);
-    assert.equal(receivedBodies[0].role, "host");
-    assert.equal(receivedBodies[0].body, putRaw);
+    assert.deepEqual(receivedBodies, [putRaw]);
 
     const hostsRes = await worker.fetch(
       new Request("https://ctl.example/v1/hosts", {
