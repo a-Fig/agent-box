@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -36,8 +35,8 @@ const (
 var errNoRoom = errors.New("no room")
 
 // errMayHaveRun is a start that failed after its script was sent (#377). The
-// script may have run, so the job stays queued at its script mark and a look
-// in its box settles it (lookQueued), instead of being reported as never run.
+// script may have run, so the job stays queued at its script mark until a scan
+// of its box settles it (settleRun), instead of being reported as never run.
 var errMayHaveRun = errors.New("its start script may have run")
 
 // errLeaseRanOut is a start whose setup lease on a repo box ran out before
@@ -456,14 +455,14 @@ func (w *Watcher) holdsRoom(it *queued, why string, now time.Time, byName map[st
 }
 
 // noRoomBackoff is how long a job waits after Incus refused its launch for
-// room that boxd's own count said was there, or after a look in its box that
-// couldn't tell whether it had run. Other jobs start meanwhile.
+// room that boxd's own count said was there. Other jobs start meanwhile.
 const noRoomBackoff = 30 * time.Second
 
 // schedule runs at the end of each poll, with w.mu held. now is when the
 // poll began: a start that finished after it ran on room this poll's data
-// doesn't show yet, so nothing starts until the next poll.
-func (w *Watcher) schedule(now time.Time, ins []Instance) {
+// doesn't show yet, so nothing starts until the next poll. scans is that
+// poll's (scanAll), already applied to the jobs.
+func (w *Watcher) schedule(now time.Time, ins []Instance, scans map[string][]scanned) {
 	if w.Queue == nil {
 		return
 	}
@@ -481,7 +480,7 @@ func (w *Watcher) schedule(now time.Time, ins []Instance) {
 	pos := 0
 	for _, it := range w.Queue.list() {
 		run := w.Queue.scriptRun(it)
-		if run != nil && !stale && !w.Queue.isStarting(it) && w.settleRun(it, run, now, byName) {
+		if run != nil && !stale && !w.Queue.isStarting(it) && w.settleRun(it, run, now, byName, scans) {
 			continue
 		}
 		if now.Sub(it.QueuedAt) > dash.QueueMaxAge && !w.Queue.isStarting(it) && run == nil {
@@ -503,11 +502,8 @@ func (w *Watcher) schedule(now time.Time, ins []Instance) {
 			w.qview[it.Job] = j
 			w.emit(dash.Event{Name: dash.EventJob, Data: j})
 		}
-		// A look needs no room and starts nothing, so it can run in My PC too.
-		// Not on a frozen box: a script sent to it may still be waiting to run.
-		st := byName[it.Box].Status
-		look := run != nil && (st == "Running" || st == "Stopped")
-		if (j.Why == "" || look) && w.starting == "" && !stale && !now.Before(w.noRoom[it.Job]) &&
+		// A job whose script may have run never starts again.
+		if run == nil && j.Why == "" && w.starting == "" && !stale && !now.Before(w.noRoom[it.Job]) &&
 			(pick == nil || running[j.Agent.Session] < running[pick.view.Agent.Session]) {
 			pick = it
 		}
@@ -517,10 +513,6 @@ func (w *Watcher) schedule(now time.Time, ins []Instance) {
 	}
 	w.starting = pick.Job
 	w.Queue.setStarting(pick, true)
-	if run := w.Queue.scriptRun(pick); run != nil {
-		go w.lookQueued(pick, run)
-		return
-	}
 	in, exists := byName[pick.Box]
 	reuse := exists && (!pick.New || w.Queue.startMark(pick) != nil)
 	sz := pick.sizeOf()
@@ -531,99 +523,28 @@ func (w *Watcher) schedule(now time.Time, ins []Instance) {
 	go w.startQueued(pick, reuse, sz, w.evicting)
 }
 
-// settleRun takes a job whose script may have run off the queue when this poll
-// already says enough, and says whether it did: a scan saw the job's files, or
-// its box is gone or replaced, so nothing can say whether it ran and it is
-// lost. Otherwise lookQueued looks in its box. With w.mu held.
-func (w *Watcher) settleRun(it *queued, run *scriptRun, now time.Time, byName map[string]Instance) bool {
+// settleRun takes a job whose script may have run off the queue once it is
+// known what became of it, and says whether it did. It started if a scan saw
+// it. It is lost if a scan of its box didn't, or if its box is stopped, gone or
+// replaced. While its box is frozen or couldn't be scanned, it waits: a script
+// sent to a frozen box may still be waiting to run. With w.mu held.
+func (w *Watcher) settleRun(it *queued, run *scriptRun, now time.Time, byName map[string]Instance, scans map[string][]scanned) bool {
 	if j, ok := w.jobByID(it.Box, it.ID); ok {
 		w.leaveQueue(it, j)
 		return true
 	}
-	if in, ok := byName[it.Box]; ok && run.on(in) {
-		return false
+	if in, ok := byName[it.Box]; ok && run.on(in) && in.Status != "Stopped" {
+		if _, scanned := scans[it.Box]; !scanned {
+			return false
+		}
 	}
 	// Its start is the cut-short one's, not its queued time: box tells the
 	// agent of a lost job that never started that it didn't run, and the agent
 	// may then run it again.
 	j := it.startedView(run.at, it.sizeOf())
 	j.BoxUID, j.Machine = run.uid, w.MachineID
-	w.dropQueued(it, j, now, "its start was cut short and its box is gone, so it may have run")
+	w.dropQueued(it, j, now, "its start was cut short and no scan of its box saw it, so it may have run")
 	return true
-}
-
-// lookQueued looks in its box for a job whose script may have run. One that
-// didn't run goes back to waiting, for a later poll to start.
-func (w *Watcher) lookQueued(it *queued, run *scriptRun) {
-	found, in, exit, err := w.startedInBox(context.Background(), it.Box, run)
-	if err == nil && !found {
-		err = w.Queue.markStarting(it, run.at)
-	}
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	w.starting = ""
-	w.Queue.setStarting(it, false)
-	if err != nil {
-		w.logf("boxd: queue: %s: can't tell yet whether it ran: %v", it.Job, err)
-		w.noRoom[it.Job] = w.Now().UTC().Add(noRoomBackoff)
-		return
-	}
-	if !found {
-		return
-	}
-	w.logf("boxd: queue: %s had started before its start was cut short", it.Job)
-	j := it.startedView(run.at, mode.SizeOf(in.Config))
-	j.BoxUID, j.Machine = boxUID(in), w.MachineID
-	w.leaveQueue(it, j)
-	if _, ok := w.jobByID(it.Box, it.ID); ok {
-		return // a scan saw it meanwhile
-	}
-	// From here it is like a job a scan saw: the next poll follows it, or
-	// records it lost if its box is stopped.
-	w.live[j.Key] = &j
-	w.record(record{Type: recJobStart, At: j.StartedAt, Job: &j})
-	w.emit(dash.Event{Name: dash.EventJob, Data: j})
-	if exit != nil && in.Status == "Stopped" {
-		// No scan reads a stopped box's exit code, so it is recorded here.
-		before, now := j, w.Now().UTC()
-		j.State, j.Exit, j.EndedAt = dash.JobDone, exit, &now
-		w.settle(j.Key, &j, before)
-	}
-}
-
-// startedInBox says whether the job's script ran: any of its files is in the
-// box. It reads them through Incus's file API, which mounts a stopped box's
-// disk (Exec needs a running box). An error means it can't tell. Otherwise in
-// is the box, and exit the job's exit code if it ended there.
-func (w *Watcher) startedInBox(ctx context.Context, box string, run *scriptRun) (found bool, in Instance, exit *int, err error) {
-	ctx, cancel := context.WithTimeout(ctx, execTimeout)
-	defer cancel()
-	for _, ext := range []string{".log", ".pid", ".exit"} {
-		b, _, err := w.Incus.FileRange(ctx, box, jobDir+"/"+run.job+ext, 0, 16)
-		if errors.Is(err, fs.ErrNotExist) {
-			continue
-		}
-		if err != nil {
-			return false, in, nil, fmt.Errorf("read its %s: %w", ext, err)
-		}
-		found = true
-		if code, err := strconv.Atoi(strings.TrimSpace(string(b))); ext == ".exit" && err == nil {
-			exit = &code
-		}
-	}
-	// Incus also says not found when the box is gone, and another box may have
-	// its name by now. schedule saw the script's box before these reads, so if
-	// it is there after them, they read that box.
-	ins, err := w.Incus.Instances(ctx)
-	if err != nil {
-		return false, in, nil, err
-	}
-	for _, in := range ins {
-		if in.Name == box && run.on(in) {
-			return found, in, exit, nil
-		}
-	}
-	return false, in, nil, errors.New("its box went during the look")
 }
 
 // QueuedView is a waiting job with its place and wait, if it is waiting.
@@ -879,8 +800,7 @@ func (w *Watcher) startQueued(it *queued, reuse bool, sz mode.Size, evict []Inst
 	w.Queue.setStarting(it, false)
 	switch {
 	case errors.Is(err, errMayHaveRun):
-		w.logf("boxd: queue: %s: %v; it waits for a look in its box", it.Job, err)
-		w.noRoom[it.Job] = w.startDone.Add(noRoomBackoff)
+		w.logf("boxd: queue: %s: %v; it waits for a scan of its box", it.Job, err)
 	case errors.Is(err, errLeaseRanOut):
 		w.logf("boxd: queue: %s: %v; it waits to be set up again", it.Job, err) // it waits on
 		w.noRoom[it.Job] = w.startDone.Add(noRoomBackoff)

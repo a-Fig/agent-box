@@ -294,7 +294,7 @@ func TestQueueRefusalsAndLimits(t *testing.T) {
 	}
 
 	// A failed reply after dispatch may have run the job (#377), so it stays
-	// queued for a look in its box. Here the box is gone, so the job is lost.
+	// queued for a scan of its box. Here the box is gone, so the job is lost.
 	r.f.set(func() {
 		r.f.cfg["user.agent-box.mode"] = "full"
 		r.f.cliErr = func(args []string) error {
@@ -320,7 +320,7 @@ func TestQueueRefusalsAndLimits(t *testing.T) {
 	for _, j := range r.w.State().Jobs {
 		jobs = append(jobs, j)
 	}
-	// TestQueueStartFailedAfterScriptIsSettledByALook checks that its start
+	// TestQueueStartFailedAfterScriptIsSettledByAScan checks that its start
 	// time says it was lost, not that it never ran; this clock doesn't move.
 	if len(jobs) != 1 || jobs[0].State != dash.JobLost {
 		t.Fatalf("after a failed start: %+v", jobs)
@@ -786,8 +786,8 @@ func TestQueueLeavesIdleRepoBoxesThatCantMakeRoom(t *testing.T) {
 	}
 }
 
-// A start cut short by a boxd restart doesn't run the job twice: boxd looks
-// in the box first, and starts it only if its files aren't there.
+// A start cut short by a boxd restart doesn't run the job twice, whether or
+// not a scan finds it in its box.
 func TestQueueStartCutShortIsNotRepeated(t *testing.T) {
 	for _, inBox := range []bool{true, false} {
 		r := newQueueRig(t, map[string]string{"user.agent-box.mode": "mypc", "limits.memory": "24GiB", "limits.instances": "10"})
@@ -815,16 +815,23 @@ func TestQueueStartCutShortIsNotRepeated(t *testing.T) {
 			}
 			r.f.cfg["user.agent-box.mode"] = "full"
 		})
-		for range 2 { // one to look, one to start
+		for range 2 {
 			r.c.add(3 * time.Second)
 			r.poll()
 		}
 		cli := strings.Join(r.f.cli, "\n")
-		if strings.Contains(cli, "launch ") || strings.Contains(cli, "exec "+box+" -- bash -lc ") == inBox {
+		if strings.Contains(cli, "launch ") || strings.Contains(cli, "exec "+box+" -- bash -lc ") {
 			t.Fatalf("in box %v: %s", inBox, cli)
 		}
 		if q := r.w.Queued(); len(q) != 0 {
 			t.Fatalf("in box %v: still queued: %+v", inBox, q)
+		}
+		want := dash.JobLost
+		if inBox {
+			want = dash.JobRunning
+		}
+		if j, ok := r.w.JobByID(box, strings.TrimPrefix(rep.Job, box+".")); !ok || j.State != want {
+			t.Fatalf("in box %v: job %+v, known %v; want it %s", inBox, j, ok, want)
 		}
 	}
 }

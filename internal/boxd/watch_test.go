@@ -42,6 +42,7 @@ type fakeIncus struct {
 	cliErr        func(args []string) error
 	cliOut        map[string]string // a CLI command, its arguments joined -> what it prints
 	files         map[string]string // <box><path> -> its content
+	scanErr       error             // what a scan of a box's jobs fails with
 	fileErr       func() error      // runs, under the lock, as FileRange reads
 	cancel        string            // the last cancel script
 	// SetConfigIf: each expiry write made, as "<box> <expiry>", and a write that
@@ -224,6 +225,9 @@ func (f *fakeIncus) Exec(_ context.Context, box, script string, args ...string) 
 	if strings.HasPrefix(script, "# boxd scan") {
 		if f.onScan != nil {
 			f.onScan(box)
+		}
+		if f.scanErr != nil {
+			return nil, f.scanErr
 		}
 		var b strings.Builder
 		b.WriteString(f.counters)

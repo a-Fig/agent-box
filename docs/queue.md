@@ -111,19 +111,15 @@ laptop and agent reaches.
   One left at `script` may have run. That includes a start whose script was sent but failed, with no
   `.pid` or `.exit` found right after (#377): the job stays queued instead of being reported as never
   run, since an agent told that may run it again.
-  - **It started** if a scan saw it, or if its `.log`, `.pid` or `.exit` is in the box. It isn't run
-    again. On a stopped box its `.exit` is its result, and without one it is `lost`.
-  - **It didn't start** if none of those files is in the same box. It goes back to `setup` and is
-    retried. If its throwaway has stopped, it waits until that box is reaped, then gets a new one.
-  - **If `boxd` can't tell** (a read failed, or the box is frozen), the job waits and other jobs go
-    ahead. After a failed look, it looks again 30 seconds later or more.
-  - **If the box is gone or replaced**, the job is `lost` and isn't run again. It keeps the
-    cut-short start's time, so the agent hears that it was lost, not that it never ran.
+  - **It started** if a scan of the box's jobs saw it. It leaves the queue as a running job.
+  - **It is `lost`** if a scan of the same box didn't see it, or if the box is stopped, gone or
+    replaced. It isn't run again, even if it never ran or had finished. It keeps the cut-short
+    start's time, so the agent hears that it was lost, not that it never ran.
+  - **It waits** while the box is frozen or can't be scanned, and other jobs go ahead.
 
-  Until that's settled, the job can't be cancelled from the queue. `boxd` looks through Incus's file
-  API, which mounts a stopped box's disk, and can do so in My PC. In Incus 7.6's source
-  (read 2026-11-30), a failed mount is a 500, and a 404 can mean a missing box as well as a missing
-  file. So after the reads, `boxd` checks that the box still has the same UID.
+  Until that's settled, the job can't be cancelled from the queue. Until 2026-12, `boxd` read the
+  job's files in the box to tell "never ran" and "finished" from "may have run". No one had seen
+  a start cut short there, so it was removed.
 
   An older `boxd` wrote only a start time, so its job may have run and is settled the same way,
   without a UID. The box counts as the same one if this job was the last to reserve its setup, or
@@ -140,7 +136,7 @@ laptop and agent reaches.
   - The start script, payload and launch flags live in `internal/jobrun`, which both `box` and
     `boxd` use, so a queued job looks like any other.
   - A launch the caps refuse, or a failure in My PC, leaves the job waiting. Any other failure before
-    the start script is sent drops it as `lost`; one after leaves it queued for a look in its box
+    the start script is sent drops it as `lost`; one after leaves it queued for a scan of its box
     (#377). A throwaway launched for it is deleted if the start script hadn't been sent.
 - **The job's name and key.** The name, `<box>.<id>`, is fixed when the job is queued; a
   throwaway's name gets its random suffix then. Its key changes when it starts:

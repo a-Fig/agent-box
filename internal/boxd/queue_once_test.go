@@ -3,7 +3,6 @@ package boxd
 import (
 	"encoding/json"
 	"errors"
-	"maps"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -65,8 +64,8 @@ func (r *queueRig) restartFrom(dir string) {
 	r.f.set(func() { r.f.cli, r.f.cliErr = nil, nil })
 }
 
-// polls polls n times, each past the wait after a start or look that must be
-// tried again.
+// polls polls n times, each past the wait after a start that must be tried
+// again.
 func (r *queueRig) polls(n int) {
 	r.t.Helper()
 	for range n {
@@ -85,37 +84,6 @@ func (r *queueRig) scripts(box string) (n int) {
 		}
 	})
 	return n
-}
-
-// #373: boxd stopped after a job's start script ran and before it took the
-// job off the queue, and the job died with its box. The next boxd ran it again.
-func TestQueueStartCutShortThenBoxStoppedOrDeleted(t *testing.T) {
-	for _, throwaway := range []bool{false, true} {
-		name := "stopped repo box"
-		if throwaway {
-			name = "deleted throwaway"
-		}
-		t.Run(name, func(t *testing.T) {
-			r, job, box, dir := cutShort(t, throwaway, "exec ")
-			r.f.set(func() {
-				if throwaway {
-					r.f.ins = nil // stopped, then reaped
-				} else {
-					r.f.ins[0].Status = "Stopped"
-					r.f.jobs[box] = []fakeJob{{name: job, state: "died", log: "published\n"}}
-				}
-			})
-			r.restartFrom(dir)
-			r.polls(3)
-			if n := r.scripts(box); n != 0 {
-				t.Errorf("ran the job again: %v", r.f.cli)
-			}
-			_, id, _ := strings.Cut(job, ".")
-			if j, ok := r.w.JobByID(box, id); !ok || j.State != dash.JobLost {
-				t.Errorf("job %+v, known %v; want it lost", j, ok)
-			}
-		})
-	}
 }
 
 // bothBoxes runs a test for a job on the repo's box and for one on a throwaway.
@@ -166,61 +134,15 @@ func olderBoxd(t *testing.T, dir, job string) {
 	}
 }
 
-// Found: any one of the job's files on its stopped box says it started. Its
-// exit code is its result. Without one it died with its box.
-func TestQueueCutShortJobFoundOnStoppedBox(t *testing.T) {
-	bothBoxes(t, func(t *testing.T, throwaway bool) {
-		for _, tc := range []struct{ ext, data, state string }{
-			{".log", "", dash.JobLost}, {".pid", "123\n", dash.JobLost}, {".exit", "3\n", dash.JobDone},
-		} {
-			t.Run(tc.ext, func(t *testing.T) {
-				r, job, box, dir := cutShort(t, throwaway, "exec ")
-				r.f.set(func() {
-					r.f.ins[0].Status = "Stopped"
-					r.f.files = map[string]string{box + jobDir + "/" + job + tc.ext: tc.data}
-				})
-				r.restartFrom(dir)
-				r.polls(3)
-				r.wantRuns(box, 0, 0)
-				if j := r.wantState(job, tc.state); tc.state == dash.JobDone && (j.Exit == nil || *j.Exit != 3) {
-					t.Fatalf("exit: %+v", j)
-				}
-			})
-		}
-	})
-}
-
-// Absent on the same stopped box: the script never ran, so the job runs once.
-// boxd starts the repo's box. A throwaway's job waits for its name, as before.
-func TestQueueCutShortJobAbsentFromStoppedBoxRunsOnce(t *testing.T) {
-	bothBoxes(t, func(t *testing.T, throwaway bool) {
-		r, _, box, dir := cutShort(t, throwaway, "exec ")
-		r.f.set(func() { r.f.ins[0].Status = "Stopped" })
-		r.restartFrom(dir)
-		r.polls(3)
-		if throwaway {
-			r.wantRuns(box, 0, 1)
-			r.f.set(func() { r.f.ins = nil }) // reaped after the look
-			r.polls(3)
-		}
-		r.wantRuns(box, 1, 0)
-	})
-}
-
 // Can't tell: the job waits, keeps its place past 24 hours, can't be
-// cancelled, and doesn't hold up other jobs. A later look settles it.
-func TestQueueCutShortJobWaitsWhenBoxCannotBeRead(t *testing.T) {
+// cancelled, and doesn't hold up other jobs. A later scan settles it.
+func TestQueueCutShortJobWaitsForAScan(t *testing.T) {
 	bothBoxes(t, func(t *testing.T, throwaway bool) {
 		r, job, box, dir := cutShort(t, throwaway, "exec ")
-		r.f.set(func() {
-			r.f.ins[0].Status = "Stopped"
-			r.f.fileErr = func() error { return errors.New("mount failed") }
-		})
+		r.f.set(func() { r.f.scanErr = errors.New("exec failed") })
 		r.restartFrom(dir)
 		_, other, _ := r.enqueue(small("other", "quiet-otter"), "B")
-		r.polls(1) // looks in the first job's box
-		r.c.add(PollEvery)
-		r.poll()
+		r.polls(1)
 		otherBox, _, _ := strings.Cut(other.Job, ".")
 		r.wantRuns(otherBox, 1, 1)
 		r.c.add(dash.QueueMaxAge)
@@ -229,40 +151,27 @@ func TestQueueCutShortJobWaitsWhenBoxCannotBeRead(t *testing.T) {
 		if r.w.CancelQueued(job, "tyler") {
 			t.Fatal("cancelled a job that may have run")
 		}
-		r.f.set(func() {
-			r.f.fileErr = nil
-			r.f.jobs[box] = []fakeJob{{name: job, state: "died", log: "x"}}
-		})
-		r.polls(3)
+		r.f.set(func() { r.f.scanErr = nil })
+		r.polls(1)
 		r.wantRuns(box, 0, 0)
 		r.wantState(job, dash.JobLost)
 	})
 }
 
-// Gone or replaced: nothing can say whether the job ran, so it is lost. That
-// holds too for a box replaced while boxd looks in it.
-func TestQueueCutShortJobIsLostWithItsBox(t *testing.T) {
+// #373: boxd stopped after a job's start script was sent and before it took
+// the job off the queue, and the next boxd ran it again. The job may have run
+// when its box is gone, replaced or stopped, or doesn't have it, so it is lost.
+func TestQueueCutShortJobIsLostNotRunAgain(t *testing.T) {
 	bothBoxes(t, func(t *testing.T, throwaway bool) {
-		for _, how := range []string{"gone", "replaced", "replaced during the look"} {
+		for how, change := range map[string]func(r *queueRig){
+			"gone":     func(r *queueRig) { r.f.ins = nil },
+			"replaced": func(r *queueRig) { r.f.ins[0].Config["volatile.uuid"] = "replacement" },
+			"stopped":  func(r *queueRig) { r.f.ins[0].Status = "Stopped" },
+			"absent":   func(*queueRig) {},
+		} {
 			t.Run(how, func(t *testing.T) {
 				r, job, box, dir := cutShort(t, throwaway, "exec ")
-				replace := func() {
-					in := r.f.ins[0]
-					in.Config = maps.Clone(in.Config)
-					in.Config["volatile.uuid"] = "replacement"
-					r.f.ins[0] = in
-				}
-				r.f.set(func() {
-					switch how {
-					case "gone":
-						r.f.ins = nil
-					case "replaced":
-						replace()
-					default:
-						r.f.ins[0].Status = "Stopped"
-						r.f.fileErr = func() error { replace(); return nil }
-					}
-				})
+				r.f.set(func() { change(r) })
 				r.restartFrom(dir)
 				r.polls(3)
 				r.wantRuns(box, 0, 0)
@@ -272,38 +181,40 @@ func TestQueueCutShortJobIsLostWithItsBox(t *testing.T) {
 	})
 }
 
-// A job an older boxd was starting may have run, and has no box UID.
+// A job an older boxd was starting may have run, and has no box UID. It waits
+// while the box it was for is frozen, and is lost once that box is not there.
 func TestQueueCutShortJobFromOlderBoxd(t *testing.T) {
 	bothBoxes(t, func(t *testing.T, throwaway bool) {
 		for _, tc := range []struct {
-			name    string
-			change  func(r *queueRig, job, box string) // under the fake's lock
-			scripts int
+			name   string
+			change func(r *queueRig, box string) // under the fake's lock
+			queued int
 		}{
-			{"found", func(r *queueRig, job, box string) {
-				r.f.ins[0].Status = "Stopped"
-				r.f.jobs[box] = []fakeJob{{name: job, state: "died", log: "x"}}
-			}, 0},
-			{"absent, set up by its start", func(r *queueRig, _, _ string) {
+			{"set up by its start", func(r *queueRig, _ string) {
 				r.f.ins[0].CreatedAt = r.c.now().Add(time.Second)
 			}, 1},
-			{"absent, there before its start", func(r *queueRig, _, _ string) {
+			{"there before its start", func(r *queueRig, _ string) {
 				r.f.ins[0].CreatedAt = t0
 				delete(r.f.ins[0].Config, jobrun.SetupKey)
 			}, 1},
-			{"replaced", func(r *queueRig, _, box string) {
+			{"replaced", func(r *queueRig, box string) {
 				r.f.ins = []Instance{inst(box, "Running", "small", r.c.now().Add(time.Second))}
 			}, 0},
-			{"gone", func(r *queueRig, _, _ string) { r.f.ins = nil }, 0},
+			{"gone", func(r *queueRig, _ string) { r.f.ins = nil }, 0},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				r, job, box, dir := cutShort(t, throwaway, "exec ")
 				olderBoxd(t, dir, job)
-				r.f.set(func() { tc.change(r, job, box) })
+				r.f.set(func() {
+					tc.change(r, box)
+					for i := range r.f.ins {
+						r.f.ins[i].Status = "Frozen"
+					}
+				})
 				r.restartFrom(dir)
 				r.polls(3)
-				r.wantRuns(box, tc.scripts, 0)
-				if tc.scripts == 0 {
+				r.wantRuns(box, 0, tc.queued)
+				if tc.queued == 0 {
 					r.wantState(job, dash.JobLost)
 				}
 			})
@@ -389,8 +300,8 @@ func TestQueueScriptWaitsForItsMark(t *testing.T) {
 }
 
 // Without a restart: My PC froze the box mid-start, so the job stayed queued,
-// and then stopped the box. The look settles it while the mode is still My PC,
-// as #367's shutdown needs. The job isn't run again.
+// and then stopped the box. That settles it while the mode is still My PC, as
+// #367's shutdown needs. The job isn't run again.
 func TestQueueStartPausedThenBoxStopped(t *testing.T) {
 	r := newQueueRig(t, map[string]string{"user.agent-box.mode": "full", "limits.memory": "24GiB", "limits.instances": "10"})
 	r.f.set(func() { r.f.ins = []Instance{inst("widget", "Running", "small", r.c.now())} })
@@ -414,25 +325,20 @@ func TestQueueStartPausedThenBoxStopped(t *testing.T) {
 	r.poll()
 	r.polls(2)
 	r.wantRuns("widget", 1, 1)
-	r.f.set(func() {
-		r.f.ins[0].Status = "Stopped"
-		r.f.jobs["widget"] = []fakeJob{{name: rep.Job, state: "died", log: "x"}}
-		r.f.cliErr = nil
-	})
+	r.f.set(func() { r.f.ins[0].Status, r.f.cliErr = "Stopped", nil })
 	r.polls(3)
 	r.wantRuns("widget", 1, 0)
 	r.wantState(rep.Job, dash.JobLost)
 }
 
-// A scan that sees the job takes it off the queue without a look, and its end
-// is the one boxd reports, even after its box is gone.
+// A scan that sees the job takes it off the queue, and its end is the one boxd
+// reports, even after its box is gone.
 func TestQueueCutShortJobSeenByAScan(t *testing.T) {
 	r, job, box, dir := cutShort(t, false, "exec ")
 	meta := strings.TrimSuffix(string(queueMeta("quiet-otter")), "}") + `,"queuedAt":"` + t0.Format(time.RFC3339) +
 		`","startedAt":"` + r.c.now().Format(time.RFC3339) + `"}`
 	r.f.set(func() {
 		r.f.jobs[box] = []fakeJob{{name: job, state: "running", log: "x", meta: meta}}
-		r.f.fileErr = func() error { return errors.New("looked in the box") }
 	})
 	r.restartFrom(dir)
 	r.polls(1)

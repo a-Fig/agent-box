@@ -255,7 +255,7 @@ func (w *Watcher) Poll(ctx context.Context) {
 	if !w.startDone.After(now) {
 		clear(w.recentOrigin)
 	}
-	w.schedule(now, ins)
+	w.schedule(now, ins, scans)
 }
 
 // scanAll scans the running boxes' job files, in parallel. A box missing from

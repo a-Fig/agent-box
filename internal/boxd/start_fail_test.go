@@ -9,27 +9,25 @@ import (
 )
 
 // #377: a start whose script was sent but failed, with no .pid or .exit found
-// right after, may have run. It stays queued and a look in its box settles
-// it; only a job shown not to have run is started again, and none is
-// reported as never run.
-func TestQueueStartFailedAfterScriptIsSettledByALook(t *testing.T) {
+// right after, may have run. It stays queued until a scan of its box settles
+// it. It isn't started again, nor reported as never run.
+func TestQueueStartFailedAfterScriptIsSettledByAScan(t *testing.T) {
 	for _, tc := range []struct {
-		name            string
-		after           func(r *queueRig, job, box string) // under the fake's lock, after the failed start
-		scripts, queued int
-		state           string // how the job ended, or "" while it waits
+		name   string
+		after  func(r *queueRig, job, box string) // under the fake's lock, after the failed start
+		queued int
+		state  string // how the job ended, or "" while it waits
 	}{
 		// The fake's .pid check never finds a job (it matches .log), so each
-		// case reaches the poll after the failure. Here a scan sees the job
-		// first; #375's tests cover a look that finds its files.
+		// case reaches the poll after the failure.
 		{"found", func(r *queueRig, job, box string) {
 			r.f.jobs[box] = []fakeJob{{name: job, state: "running", log: "x"}}
-		}, 1, 0, dash.JobRunning},
-		{"absent", func(*queueRig, string, string) {}, 2, 0, ""},
+		}, 0, dash.JobRunning},
+		{"absent", func(*queueRig, string, string) {}, 0, dash.JobLost},
 		{"unreadable", func(r *queueRig, _, _ string) {
-			r.f.fileErr = func() error { return errors.New("mount failed") }
-		}, 1, 1, ""},
-		{"box gone", func(r *queueRig, _, _ string) { r.f.ins = nil }, 1, 0, dash.JobLost},
+			r.f.scanErr = errors.New("exec failed")
+		}, 1, ""},
+		{"box gone", func(r *queueRig, _, _ string) { r.f.ins = nil }, 0, dash.JobLost},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newQueueRig(t, map[string]string{"user.agent-box.mode": "full", "limits.memory": "24GiB", "limits.instances": "10"})
@@ -62,11 +60,10 @@ func TestQueueStartFailedAfterScriptIsSettledByALook(t *testing.T) {
 				t.Fatalf("after the failed start the job is %+v, queued %v; want it still queued", v, ok)
 			}
 			r.polls(3)
-			r.wantRuns(box, tc.scripts, tc.queued)
+			r.wantRuns(box, 1, tc.queued)
 			if tc.state == dash.JobLost {
 				r.wantState(job, tc.state) // lost, not never run
 			} else if tc.state != "" {
-				// A scan may see a job that started before the look does.
 				if j, ok := r.w.JobByID(box, strings.TrimPrefix(job, box+".")); !ok || j.State != tc.state {
 					t.Fatalf("job %+v, known %v; want it %s", j, ok, tc.state)
 				}
