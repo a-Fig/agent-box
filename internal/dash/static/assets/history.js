@@ -4,22 +4,19 @@
 // results wear the status colors. Every mark has a tooltip (tip.js), shown on hover, focus and tap,
 // and every chart with two or more series a legend, so nothing rests on color alone.
 
-import { h, s, icon, dur, bytes, stamp, clock } from "./dom.js";
+import { h, s, icon, dur, bytes, stamp } from "./dom.js";
 import { S, api, changed } from "./store.js";
 import { empty, section, modeLabel, jobsHref, MODE_HINTS, RESULT_HINTS } from "./views.js";
 import { rove, hint } from "./tip.js";
-import { runTimesTable, runTimesPlot, sizeUseTable, boxTimeBars, RUN_BY, RUN_VIEWS, RUN_SCALES } from "./usage.js";
+import { runTimesTable, runTimesPlot, sizeUseTable, boxTimeBars, RUN_BY, RUN_VIEWS, RUN_SCALES, SIZES, SIZE_COLORS } from "./usage.js";
 
 export { history };
 
 const H = { range: "day", by: "byResult", view: "plot", scale: "log", data: {}, loading: {}, error: {}, at: {} };
 
 const RESULT_COLORS = { pass: "var(--success)", fail: "var(--destructive)", cancelled: "var(--muted-foreground)", lost: "var(--warning)" };
-const SIZES = ["mini", "small", "medium", "large", "gpu"];
-// Each size keeps the color it had before mini (#606), which takes the next one.
-const SIZE_COLORS = ["small", "medium", "large", "gpu", "mini"];
 const KINDS = ["go-test", "go-build", "js-test", "py-test", "gradle", "build", "gpu", "other"];
-const slot = (i) => "var(--s" + (i < 0 ? 8 : (i % 8) + 1) + ")"; // -1, a kind the table lacks, is drawn as other
+const slot = (i) => "var(--s" + (i < 0 ? 8 : (i % 8) + 1) + ")"; // -1, a kind the table lacks, is drawn as other; there is no --s6
 const MODE_COLORS = { full: "var(--mode-full)", shared: "var(--mode-shared)", mypc: "var(--mode-mypc)" }; // as on every page
 const WHY = { mypc: "My PC", full: "caps full", "gpu-busy": "GPU busy" };
 
@@ -332,17 +329,15 @@ const history = {
     this.sig = "";
     this.ro?.disconnect();
     this.w = el.clientWidth;
-    if (typeof ResizeObserver !== "undefined") {
-      this.ro = new ResizeObserver(() => {
-        if (el.clientWidth && el.clientWidth !== this.w) {
-          this.w = el.clientWidth;
-          // Dragging a window's edge resizes every frame: redraw once it settles.
-          clearTimeout(this.resized);
-          this.resized = setTimeout(changed, 100);
-        }
-      });
-      this.ro.observe(el);
-    }
+    this.ro = new ResizeObserver(() => {
+      if (el.clientWidth && el.clientWidth !== this.w) {
+        this.w = el.clientWidth;
+        // Dragging a window's edge resizes every frame: redraw once it settles.
+        clearTimeout(this.resized);
+        this.resized = setTimeout(changed, 100);
+      }
+    });
+    this.ro.observe(el);
     this.update(el);
     if (!S.cloud) load(H.range);
   },
@@ -488,7 +483,7 @@ const history = {
         chart("Busiest repos", "Jobs started.", hbars(Object.entries(totals(B, (b) => b.jobs.byRepo)), () => "var(--s7)", String, 6, "(no repo)", (k) => ({ f: { repo: k, since }, say: "Open these jobs" }))),
         chart("Busiest agents", "Jobs started, by session.", hbars(Object.entries(totals(B, (b) => b.jobs.byAgent)), () => "var(--s7)", String, 6, "unknown agent", (k) => ({ f: { agent: k, since }, say: "Open these jobs" }))),
       ),
-      h("p", { class: "muted", "data-now": clock.now() }, H.loading[range] ? "Refreshing…" : (range === "day" ? "Each bar is an hour. " : "Each bar is a day, midnight to midnight UTC. ") + (H.at[range] ? "Loaded " + new Date(H.at[range]).toLocaleTimeString() + "." : "")),
+      h("p", { class: "muted" }, H.loading[range] ? "Refreshing…" : (range === "day" ? "Each bar is an hour. " : "Each bar is a day, midnight to midnight UTC. ") + (H.at[range] ? "Loaded " + new Date(H.at[range]).toLocaleTimeString() + "." : "")),
     ];
   },
 };

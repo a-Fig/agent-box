@@ -97,3 +97,20 @@ test("a running job's badge has no animation: one costs a tenth of a core for as
   assert.ok(await section(page, "Running").locator("a.row").count());
   assert.deepEqual(await page.evaluate(() => document.getAnimations().map((a) => a.animationName)), []);
 });
+
+test("deleting a box with a running job asks first, in boxd's words, and deletes only once confirmed", async (t) => {
+  const { page, state } = await jobsPage(t);
+  const job = state.jobs.find((j) => j.state === "running");
+  await page.goto(fixture + "/#boxes");
+  const del = page.locator(`[data-key="del-${job.machine}/${job.box}"]`);
+  await del.click();
+  const dialog = page.getByRole("alertdialog");
+  await dialog.getByText("Boxes are compute, not storage").waitFor();
+  assert.match(await dialog.textContent(), new RegExp(`Delete ${job.box}\\?.* would be interrupted and lost`));
+  await dialog.getByRole("button", { name: "Keep it" }).click();
+  await dialog.waitFor({ state: "detached" });
+  assert.equal(await del.count(), 1);
+  await del.click();
+  await dialog.getByRole("button", { name: "Delete box" }).click();
+  await del.waitFor({ state: "detached" });
+});

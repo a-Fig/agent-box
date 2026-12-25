@@ -239,11 +239,6 @@ func (s *server) handleJobs(w http.ResponseWriter, r *http.Request) {
 	defer s.mu.Unlock()
 	page := dash.JobsPage{Jobs: []dash.Job{}}
 	for _, j := range s.done {
-		if box.UID != "" && j.RanOn(box) && (page.Last == nil || endOf(j).After(endOf(*page.Last))) {
-			page.Last = &j
-		}
-	}
-	for _, j := range s.done {
 		u := strings.TrimSuffix(strings.TrimSuffix(j.Repo, "/"), ".git")
 		short := u[strings.LastIndex(u, "/")+1:]
 		switch {
@@ -265,13 +260,6 @@ func (s *server) handleJobs(w http.ResponseWriter, r *http.Request) {
 		page.Jobs = append(page.Jobs, j)
 	}
 	writeJSON(w, http.StatusOK, page)
-}
-
-func endOf(j dash.Job) time.Time {
-	if j.EndedAt != nil {
-		return *j.EndedAt
-	}
-	return j.StartedAt
 }
 
 func (s *server) findJob(key string) (*dash.Job, bool) {
@@ -568,8 +556,7 @@ func (s *server) handleCancel(r *http.Request, body []byte) (int, any, error) {
 	return http.StatusOK, *j, nil
 }
 
-// matchesText is the jobs search: q in any one field, case folded by strings.ToLower (Unicode's
-// simple lower-case mapping, code point by code point). The page folds the same way.
+// matchesText is the jobs search: q in any one field, lower-cased as boxd does it.
 func matchesText(q string, fields ...string) bool {
 	q = strings.ToLower(q)
 	for _, f := range fields {

@@ -325,9 +325,8 @@ func ranOnInstance(j dash.Job, in Instance) bool {
 }
 
 // ranOn is dash.Job.RanOn for boxd's own paths: the watcher, the log endpoint and the reaper. A job
-// recorded without a BoxUID falls back to holds, the rule boxd used before jobs had one, and not
-// to the dashboard's tighter dash.BoxJobSkew: these paths act on running jobs, and the tighter
-// rule would mark a live one lost whose box was made minutes after it was named.
+// recorded without a BoxUID falls back to holds, the rule boxd used before jobs had one, where the
+// dashboard shows it on no box: these paths act on running jobs, and would mark a live one lost.
 func ranOn(j dash.Job, b dash.Box) bool {
 	if j.BoxUID == "" {
 		return j.Box == b.Name && j.Machine == b.Machine && holds(b.CreatedAt, j.StartedAt)
@@ -738,14 +737,6 @@ func (w *Watcher) applyMachine(now time.Time, ins []Instance, proj Project, boxe
 	// A GPU box needs the device and the project's say-so, as box's own check reads it: "block"
 	// refuses, and so does an unset key on a restricted project, where Incus defaults it to block.
 	blocked := cfg[gpuProjectKey] == "block" || (cfg[gpuProjectKey] == "" && incusTrue(cfg["restricted"]))
-	switch {
-	case blocked && !m.Config.GPU:
-		m.Config.GPUWhy = "both"
-	case blocked:
-		m.Config.GPUWhy = "blocked"
-	case !m.Config.GPU:
-		m.Config.GPUWhy = "device"
-	}
 	m.Config.GPU = m.Config.GPU && !blocked
 	for key, set := range map[string]*bool{"limits.cpu": &m.Config.Capped.CPU, "limits.memory": &m.Config.Capped.Memory,
 		"limits.instances": &m.Config.Capped.Instances, "limits.disk": &m.Config.Capped.Disk} {

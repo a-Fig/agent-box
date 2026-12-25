@@ -114,7 +114,7 @@ function orderList({ tiers, render, save, loose = [] }) {
     });
     return node;
   };
-  const host = (id, name = id) => {
+  const host = (id) => {
     if (!save) return render(id, null, null);
     const placed = tiers.some((ids) => ids.includes(id));
     const handle = h(
@@ -128,7 +128,7 @@ function orderList({ tiers, render, save, loose = [] }) {
           dragged = id;
           grip = e.currentTarget;
           e.dataTransfer.effectAllowed = "move";
-          e.dataTransfer.setData("text/plain", name);
+          e.dataTransfer.setData("text/plain", id);
           e.dataTransfer.setDragImage(e.currentTarget.closest(".row"), 16, 16);
           // Not at once: Chromium ends a drag whose start moves the page under it.
           setTimeout(() => el.classList.add("dragging"));
@@ -144,7 +144,7 @@ function orderList({ tiers, render, save, loose = [] }) {
     const arrow = (dir) => {
       const slot = step(tiers, id, dir);
       const what = !placed ? "Put in the order, last" : !slot ? (dir < 0 ? "Already first" : "Already last") : slot.gap != null ? "Give it a tier of its own, " + (dir < 0 ? "earlier" : "later") : "Join tier " + (slot.tier + 1);
-      return h("button", { class: "icon-btn tier-move", type: "button", "aria-disabled": slot ? null : "true", title: what, "aria-label": name + ": " + what, "data-key": "tier-" + (dir < 0 ? "up-" : "down-") + id, onclick: () => go(id, slot) }, icon(dir < 0 ? "up" : "down"));
+      return h("button", { class: "icon-btn tier-move", type: "button", "aria-disabled": slot ? null : "true", title: what, "aria-label": id + ": " + what, "data-key": "tier-" + (dir < 0 ? "up-" : "down-") + id, onclick: () => go(id, slot) }, icon(dir < 0 ? "up" : "down"));
     };
     return render(id, handle, h("span", { class: "tier-moves" }, placed ? [arrow(-1), arrow(1)] : arrow(-1)));
   };

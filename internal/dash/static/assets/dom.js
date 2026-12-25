@@ -127,11 +127,6 @@ function tickTimes(root) {
     const text = el.dataset.pre + fmtTime(el.dataset.time, el.dataset.t) + el.dataset.post;
     if (el.textContent !== text) el.textContent = text;
   }
-  // Something that shows from a time on, such as a queued job's nudged badge.
-  for (const el of root.querySelectorAll("[data-show-after]")) {
-    const hide = clock.now() < Date.parse(el.dataset.showAfter);
-    if (el.hidden !== hide) el.hidden = hide;
-  }
 }
 
 // Made once: toLocaleString makes a formatter per call, which was a quarter of a redraw.

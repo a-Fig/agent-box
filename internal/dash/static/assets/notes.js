@@ -8,11 +8,10 @@
 // token, which can't write notes (#482), so they are read-only there.
 
 import { h, icon, timeEl } from "./dom.js";
-import { S, api, changed } from "./store.js";
+import { S, api, inApp, call, changed } from "./store.js";
 
 export { notesSection, notesLeave };
 
-const inApp = () => typeof window.boxConnections === "function";
 const MAX_SPECS = 32; // controller.MaxNoteSpecs
 
 // The host's ID on the manager, which its notes are kept under.
@@ -23,7 +22,7 @@ let ed = null; // the open editor: { id, rev, saving, err, conflict, el, prose, 
 
 async function read(id) {
   if (inApp()) {
-    const r = await window.boxConnections("notes", JSON.stringify({ id }));
+    const r = await call("notes", { id });
     if (!r?.ok) throw Object.assign(new Error(r?.error || "Couldn't read the notes."), { code: r?.noManager ? "no-manager" : "laptop" });
     return { notes: r.notes, editable: true };
   }
@@ -32,7 +31,7 @@ async function read(id) {
 
 async function write(id, body) {
   if (inApp()) {
-    const r = await window.boxConnections("notes-save", JSON.stringify({ id, ...body }));
+    const r = await call("notes-save", { id, ...body });
     if (!r?.ok) throw Object.assign(new Error(r?.error || "Couldn't save the notes."), { code: r?.conflict ? "conflict" : "laptop" });
     return { notes: r.notes, editable: true };
   }

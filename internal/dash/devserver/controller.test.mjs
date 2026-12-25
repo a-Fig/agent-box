@@ -205,7 +205,7 @@ test("a stale host's card says its tray as at its last report", async (t) => {
   assert.equal(await line.locator(".dot-off").count(), 1);
 });
 
-test("a stale host whose tray was down says so in its line and its tip", async (t) => {
+test("a stale host whose tray was down says so in its line", async (t) => {
   const page = await browser.newPage();
   t.after(() => page.close());
   await page.route("**/api/state", async (route) => {
@@ -218,7 +218,6 @@ test("a stale host whose tray was down says so in its line and its tip", async (
   const row = page.locator('[data-key="host-studio"]');
   await row.waitFor();
   assert.match(await row.innerText(), /Nothing enforcing/);
-  assert.match(await row.getAttribute("data-tip"), /At its last report nothing applied the mode/);
 });
 
 test("a first load the controller refuses says why, not that the PC is unreachable", async (t) => {

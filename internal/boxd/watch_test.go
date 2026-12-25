@@ -583,21 +583,17 @@ func TestJobsCarryTheirBoxUID(t *testing.T) {
 	c.add(40 * time.Second)
 	w.Poll(context.Background())
 
-	ids := func(b dash.Box) (out []string, last string) {
-		p := w.Hist.Finished(Filter{Box: b})
-		for _, j := range p.Jobs {
+	ids := func(b dash.Box) (out []string) {
+		for _, j := range w.Hist.Finished(Filter{Box: b}).Jobs {
 			out = append(out, j.ID)
 		}
-		if p.Last != nil {
-			last = p.Last.ID
-		}
-		return out, last
+		return out
 	}
-	if got, last := ids(dash.Box{Name: "widget", Machine: "pc", UID: "u2", CreatedAt: repl}); strings.Join(got, ",") != "20261124-180052-cc03" || last != got[0] {
-		t.Fatalf("the replacement's jobs: %v, last %s", got, last)
+	if got := ids(dash.Box{Name: "widget", Machine: "pc", UID: "u2", CreatedAt: repl}); strings.Join(got, ",") != "20261124-180052-cc03" {
+		t.Fatalf("the replacement's jobs: %v", got)
 	}
-	if got, last := ids(dash.Box{Name: "widget", Machine: "pc", UID: "u1", CreatedAt: t0}); strings.Join(got, ",") != "20261124-180040-bb02,20261124-175940-aa01" || last != got[0] {
-		t.Fatalf("the first box's jobs: %v, last %s", got, last)
+	if got := ids(dash.Box{Name: "widget", Machine: "pc", UID: "u1", CreatedAt: t0}); strings.Join(got, ",") != "20261124-180040-bb02,20261124-175940-aa01" {
+		t.Fatalf("the first box's jobs: %v", got)
 	}
 
 	// Without a volatile.uuid, a box's UID is its creation time to the nanosecond.
@@ -820,7 +816,7 @@ func TestAPI(t *testing.T) {
 		t.Fatal("secret written to the history")
 	}
 	if get("/api/history?range=year", nil) != 400 || get("/api/jobs?limit=500", nil) != 400 ||
-		get("/api/jobs?box=widget", nil) != 400 || get("/api/jobs?box=widget&machine=pc&uid=u1&created=soon", nil) != 400 {
+		get("/api/jobs?box=widget", nil) != 400 || get("/api/jobs?box=widget&machine=pc", nil) != 400 {
 		t.Fatal("bad queries accepted")
 	}
 	var page dash.JobsPage

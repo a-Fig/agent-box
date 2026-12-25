@@ -23,9 +23,7 @@ func TestRanOn(t *testing.T) {
 		{"the replacement's job, on the first box", Job{Box: "widget", Machine: "pc", BoxUID: "u2", StartedAt: t0.Add(2 * time.Minute)}, first, false},
 		{"another name", Job{Box: "gadget", Machine: "pc", BoxUID: "u1", StartedAt: t0}, first, false},
 		{"another machine", Job{Box: "widget", Machine: "pc2", BoxUID: "u1", StartedAt: t0}, first, false},
-		// Jobs recorded before BoxUID: the time rule.
-		{"legacy, within the skew", Job{Box: "widget", Machine: "pc", StartedAt: t0.Add(-BoxJobSkew)}, first, true},
-		{"legacy, before the skew", Job{Box: "widget", Machine: "pc", StartedAt: t0.Add(-BoxJobSkew - time.Second)}, first, false},
+		{"no UID", Job{Box: "widget", Machine: "pc", StartedAt: t0}, first, false},
 	}
 	for _, c := range cases {
 		if got := c.j.RanOn(c.b); got != c.want {
@@ -35,11 +33,11 @@ func TestRanOn(t *testing.T) {
 }
 
 func TestParseBoxQuery(t *testing.T) {
-	ok := url.Values{"box": {"widget"}, "machine": {"pc"}, "uid": {"u1"}, "created": {"2026-11-25T12:00:00Z"}}
-	if b, err := ParseBoxQuery(ok); err != nil || b.UID != "u1" || b.CreatedAt.Hour() != 12 {
+	ok := url.Values{"box": {"widget"}, "machine": {"pc"}, "uid": {"u1"}}
+	if b, err := ParseBoxQuery(ok); err != nil || b.UID != "u1" {
 		t.Fatalf("%+v %v", b, err)
 	}
-	for _, drop := range []string{"box", "machine", "uid", "created"} {
+	for _, drop := range []string{"box", "machine", "uid"} {
 		q := url.Values{}
 		for k, v := range ok {
 			if k != drop {

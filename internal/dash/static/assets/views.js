@@ -3,14 +3,14 @@
 // redraws only around them, so typing and scrolling survive the stream's events.
 
 import { h, icon, clock, dur, bytes, pct, shortRepo, plural, stamp, hhmm, timeEl } from "./dom.js";
-import { S, api, post, changed, toast, jobsOf, boxOf, machineOf, setMachine, trayAlive, noTray } from "./store.js";
+import { S, api, post, inApp, call, changed, toast, jobsOf, boxOf, machineOf, setMachine, trayAlive, noTray } from "./store.js";
 import { fleetLine } from "./use.js";
 import { hint, hideTip } from "./tip.js";
 import { jobUse } from "./usage.js";
 import { hostKind, hostLink } from "./host.js";
 import { cloudLink } from "./cloud.js";
 
-export { overview, boxes, jobs, jobsHref, modeDot, jobDetail, confirmDialog, checkDialog, empty, section, modeLabel, jobBox, fold, machineCard, banners, runningRow, boxRow, queued, queueSection, control, tailsOpen, setTails, MODE_HINTS, RESULT_HINTS };
+export { overview, boxes, jobs, jobsHref, modeDot, jobDetail, confirmDialog, checkDialog, empty, section, modeLabel, machineCard, banners, runningRow, boxRow, queued, queueSection, control, tailsOpen, setTails, MODE_HINTS, RESULT_HINTS };
 
 const MODES = [
   ["full", "Full"],
@@ -105,22 +105,14 @@ function elapsed(j) {
   return dur((Date.parse(j.endedAt) - Date.parse(j.startedAt)) / 1000);
 }
 
-// A job's box is the box of that name made no later than 10 minutes after the job started
-// (dash.JobBoxGrace: box run --new starts the job's clock before it launches the box). Names get
-// reused, and a later box of that name holds none of this job's log.
-const JOB_BOX_GRACE_MS = 10 * 60 * 1000;
+// ranOn says whether j ran on b, as dash.Job.RanOn does: by the box's uid, which a later box of the
+// name doesn't share. jobBox is the box j ran on while it is there.
+function ranOn(j, b) {
+  return !!j.boxUid && j.box === b.name && j.machine === b.machine && j.boxUid === b.uid;
+}
 function jobBox(j) {
   const b = boxOf(j.machine, j.box);
-  return b && Date.parse(b.createdAt) <= Date.parse(j.startedAt) + JOB_BOX_GRACE_MS ? b : null;
-}
-// ranOn says whether j ran on b, as dash.Job.RanOn does: by the box's uid, which a later box of
-// the name doesn't share. A job recorded before jobs carried boxUid (2026-11-25) has none, and
-// for those alone a time rule stands in: a start no earlier than dash.BoxJobSkew before the box.
-const BOX_JOB_SKEW_MS = 60 * 1000;
-function ranOn(j, b) {
-  if (j.box !== b.name || j.machine !== b.machine) return false;
-  if (j.boxUid) return j.boxUid === b.uid;
-  return Date.parse(j.startedAt) >= Date.parse(b.createdAt) - BOX_JOB_SKEW_MS;
+  return b && ranOn(j, b) ? b : null;
 }
 
 // A job's box and size. A cloud job has no box: it has a container of its own.
@@ -313,58 +305,25 @@ function cancelJob(j) {
   });
 }
 
-// Deleting warns only when work would be interrupted or recent output lost
-// (#247, dash.RecentJobWindow): a box with neither deletes on the first click.
-const RECENT_MS = 2 * 60 * 1000;
-
-function deleteRisk(b) {
-  const now = clock.now();
-  const active = jobsOf((j) => ranOn(j, b) && (j.state === "running" || j.state === "paused" || j.state === "queued"));
-  const recent = jobsOf((j) => ranOn(j, b) && (j.state === "done" || j.state === "lost") && j.endedAt && Date.parse(j.endedAt) <= now && Date.parse(j.endedAt) > now - RECENT_MS);
-  return { active, recent };
-}
-
-function deleteBodyText(name, { active, recent }) {
-  const parts = [];
-  if (active.length) parts.push(plural(active.length, "job") + " on it " + (active.length === 1 ? "is" : "are") + " still working and would be interrupted and lost.");
-  if (recent.length) parts.push(plural(recent.length, "job") + " on it ended in the last 2 minutes; deleting now can lose the log and files boxd is still copying off the box.");
-  return parts.join(" ") + " Boxes are compute, not storage: anything on it that wasn't pushed is gone.";
-}
-
-function confirmDelete(b, risk) {
-  confirmDialog({
-    valid: () => sameBox(b),
-    goneText: "Box " + b.name + " went away or was replaced, so nothing was deleted.",
-    title: "Delete " + b.name + "?",
-    body: deleteBodyText(b.name, risk),
-    action: "Delete box",
-    run: () => act(boxKeyOf("del", b), () => post("/api/boxes/" + encodeURIComponent(b.name) + "/delete", { createdAt: b.createdAt, confirmed: true }, b.machine), () => S.boxes.delete(b.machine + "/" + b.name)),
+// boxd says when a delete would interrupt a job or lose what one just wrote (#247), and only then
+// does the page ask first.
+function deleteBox(b, confirmed = false) {
+  return act(boxKeyOf("del", b), async () => {
+    try {
+      await post("/api/boxes/" + encodeURIComponent(b.name) + "/delete", { createdAt: b.createdAt, confirmed }, b.machine);
+      S.boxes.delete(b.machine + "/" + b.name);
+    } catch (e) {
+      if (e.code !== "needs-confirmation") throw e;
+      confirmDialog({
+        valid: () => sameBox(b),
+        goneText: "Box " + b.name + " went away or was replaced, so nothing was deleted.",
+        title: "Delete " + b.name + "?",
+        body: e.message + " Boxes are compute, not storage: anything on it that wasn't pushed is gone.",
+        action: "Delete box",
+        run: () => deleteBox(b, true),
+      });
+    }
   });
-}
-
-async function deleteBox(b) {
-  const risk = deleteRisk(b);
-  if (risk.active.length || risk.recent.length) {
-    confirmDelete(b, risk);
-    return;
-  }
-  // No warning needed. The server rechecks: work that appeared after this
-  // page's last update comes back as needs-confirmation, and only then does
-  // the dialog open.
-  const key = boxKeyOf("del", b);
-  if (busy.has(key)) return;
-  busy.add(key);
-  changed();
-  try {
-    await post("/api/boxes/" + encodeURIComponent(b.name) + "/delete", { createdAt: b.createdAt, confirmed: false }, b.machine);
-    S.boxes.delete(b.machine + "/" + b.name);
-  } catch (e) {
-    if (e.code === "needs-confirmation" && (e.warning?.active?.length || e.warning?.recent?.length)) confirmDelete(b, { active: e.warning.active || [], recent: e.warning.recent || [] });
-    else toast(e.message || "That didn't work.", true);
-  } finally {
-    busy.delete(key);
-    changed();
-  }
 }
 
 // A box control's key: two hosts' boxes can share a name.
@@ -420,7 +379,6 @@ function extendBox(b, hours) {
 // window.boxConnections runs them on the laptop (cmd/box/connections.go) with box's own checks,
 // reclaim and refusals; a browser tab has no laptop to run them on, so the button is only in box
 // app. They go to the laptop's default PC, as box new does.
-const inApp = () => typeof window.boxConnections === "function";
 const NEW_TTLS = [
   ["1h", "1 hour"],
   ["2h", "2 hours"],
@@ -538,7 +496,7 @@ function newBoxDialog() {
     go.replaceChildren(icon("retry", "spin"), svc ? "Starting…" : "Making…");
     const values = svc ? { size, command: command.value.trim(), port: p, reason: why } : { size: withGPU ? size + "+gpu" : size, ttl: ttl.value, reason: why };
     try {
-      const r = await window.boxConnections(svc ? "service" : "new", JSON.stringify({ name: n, values }));
+      const r = await call(svc ? "service" : "new", { name: n, values });
       if (!r?.ok) throw new Error(r?.error || "box didn't make it.");
       close();
       // A service says where it answers, or that its address is still coming.
@@ -588,17 +546,9 @@ const WHY = {
   "gpu-busy": () => "the GPU is in use",
   mypc: () => "the PC is in My PC",
 };
-// After dash.QueueNudge in line the agent is told once that the job still waits.
-const NUDGE_MS = 20 * 60 * 1000;
 
 function jobName(j) {
   return j.box + "." + j.id;
-}
-
-// The nudged badge, shown by the 1s ticker once its time comes (dom.js tickTimes).
-function nudgedBadge(j) {
-  const at = new Date(Date.parse(j.queuedAt) + NUDGE_MS).toISOString();
-  return h("span", hint("It has waited 20+ minutes in the queue. The agent may have been told it still waits, and box_cancel takes it off.", { class: "badge badge-warn", "data-show-after": at, hidden: clock.now() < Date.parse(at) }, "q-" + j.key + "-nudged"), "nudged");
 }
 
 function heldAhead(j) {
@@ -660,7 +610,6 @@ function queueRow(j) {
     h(
       "div",
       { class: "row-control" },
-      nudgedBadge(j),
       j.position > 1 ? control("front-" + j.key, hint("Puts this job first in line. A free box goes to the session with the fewest jobs running, so a job of another session can still start before it.", { host: j.machine, class: "btn btn-xs btn-outline", onclick: () => frontJob(j) }), icon("front"), "Move to front") : h("span", hint("First in line. When there is room it starts, unless a job of a session with fewer jobs running fits too: that one goes first. Once it holds the next room, no job that needs a new box does.", { class: "badge" }, "q-" + j.key + "-next"), "next"),
       control("dequeue-" + j.key, hint("Takes the job out of the queue, after you confirm. It never runs, and its agent is told.", { host: j.machine, class: "btn btn-xs btn-danger-ghost", onclick: () => dequeueJob(j) }), "Cancel"),
     ),
@@ -698,7 +647,6 @@ function machineCard(m, linked = false) {
     }),
   );
   const state = h("span", { class: "badge " + modeBadge(m.mode) }, modeLabel(m.mode));
-  const enforcerBadge = headless ? h("span", hint("Nobody is logged on to the PC, so the headless enforcer, a background task, applies the mode. The tray takes over at logon.", { class: "badge badge-outline" }, true), "headless") : null;
   let note = null;
   if (fixed) note = h("p", { class: "mode-note" }, "No tray runs on this host, so its mode stays " + modeLabel(m.mode) + ".");
   else if (req) {
@@ -729,7 +677,7 @@ function machineCard(m, linked = false) {
     h(
       "div",
       { class: "row" },
-      h("div", { class: "machine-head" }, linked && h("a", { class: "machine-name", href: "#fleet/" + encodeURIComponent(m.id), "data-key": "card-" + m.id }, h("span", { class: "dot " + (m.reachable ? "dot-on" : "dot-off") }), m.name, icon("chevron", "machine-chev")), state, enforcerBadge, switcher),
+      h("div", { class: "machine-head" }, linked && h("a", { class: "machine-name", href: "#fleet/" + encodeURIComponent(m.id), "data-key": "card-" + m.id }, h("span", { class: "dot " + (m.reachable ? "dot-on" : "dot-off") }), m.name, icon("chevron", "machine-chev")), state, switcher),
       note,
     ),
     h("div", { class: "row" }, h("div", { class: "meters" }, meter("Box CPUs", m.allocated.cpu, m.caps.cpu, n, "CPUs assigned across existing boxes against the project cap (a limit, not cores set aside). Modes change this cap, not each box's CPU limit."), meter("Box memory", m.allocated.memory, m.caps.memory, bytes, "Memory assigned across existing boxes against the project cap. New boxes start only when their size fits."), meter("Boxes", m.allocated.instances, m.caps.instances, n, "Existing boxes against the maximum allowed at once."), meter("Disk", m.allocated.disk, m.caps.disk, bytes, "Disk used by boxes and base images against the project cap."))),
@@ -986,8 +934,8 @@ function portLine(b) {
 // has and the box's finished jobs from history (/api/jobs?box=&uid=), matched by its uid. A box is
 // one generation of its name, so what is open is keyed by its createdAt too.
 const opened = new Set();
-// by boxKey: { state: loading|ok|error, jobs, last, more, error, gen, shown }. last is the box's
-// job that ended last, from boxd; shown is what the row listed when last drawn.
+// by boxKey: { state: loading|ok|error, jobs, more, error, gen, shown }. shown is what the row
+// listed when last drawn.
 const boxJobs = new Map();
 const BOX_JOBS = 20;
 
@@ -1015,16 +963,16 @@ function loadBoxJobs(b) {
   const k = boxKey(b);
   const prev = boxJobs.get(k);
   // The controller has no history: only the jobs in the state, which boxDone adds.
-  if (S.cloud) return boxJobs.set(k, { state: "pc", jobs: [], last: null, more: false, gen: S.gen });
+  if (S.cloud) return boxJobs.set(k, { state: "pc", jobs: [], more: false, gen: S.gen });
   // Until boxd answers, the row keeps what it showed: after a reconnect the stream holds a new
   // snapshot, which may lack jobs the old one had.
-  const mine = { state: "loading", jobs: prev?.shown || prev?.jobs || [], last: prev?.last || null, more: prev?.more || false, gen: S.gen };
+  const mine = { state: "loading", jobs: prev?.shown || prev?.jobs || [], more: prev?.more || false, gen: S.gen };
   boxJobs.set(k, mine);
-  const p = new URLSearchParams({ box: b.name, machine: b.machine, uid: b.uid || "", created: b.createdAt, limit: String(BOX_JOBS) });
+  const p = new URLSearchParams({ box: b.name, machine: b.machine, uid: b.uid || "", limit: String(BOX_JOBS) });
   api("/api/jobs?" + p)
     .then((page) => {
       if (boxJobs.get(k) !== mine) return;
-      Object.assign(mine, { state: "ok", jobs: page.jobs || [], last: page.last || null, more: !!page.more, shown: null });
+      Object.assign(mine, { state: "ok", jobs: page.jobs || [], more: !!page.more, shown: null });
     })
     .catch((e) => {
       if (boxJobs.get(k) !== mine) return;
@@ -1089,11 +1037,10 @@ function boxDetail(b, job) {
   if (load) load.shown = all;
   const done = all.slice(0, BOX_JOBS);
   // Jobs overlap, so the one that ended last, not the one that started last, says since when the
-  // box is idle: boxd names it (last), and the stream adds any that ended since.
-  const last = lastEnded([load?.last, ...all]);
-  // Without its history, an idle time is stated only from a job of this box that is known: one the
-  // stream has, or the last job boxd named before (kept through a reconnect's reload).
-  const known = load?.state === "ok" || !!load?.last || [...S.jobs.values()].some((j) => ended(j) && ranOn(j, b));
+  // box is idle.
+  const last = lastEnded(all);
+  // Without its history, an idle time is stated only from a job of this box that is known.
+  const known = load?.state === "ok" || all.length > 0;
   let now;
   if (job) now = runningRow(job, false);
   else if (!known) {
@@ -1195,18 +1142,9 @@ const boxes = {
 const F = { q: "", repo: "", agent: "", kind: "", machine: "", result: "", since: "", until: "" };
 const list = { jobs: [], more: false, loading: false, error: "", seq: 0 };
 
-// Search folds case as the server does (Go's strings.ToLower): each code point by Unicode's
-// simple lower-case mapping. Lower-casing one code point at a time gives that, except for
-// U+0130 (İ), whose full mapping is two code points; its simple mapping is i.
-function fold(s) {
-  let out = "";
-  for (const ch of s || "") out += ch === "\u0130" ? "i" : ch.toLowerCase();
-  return out;
-}
-
 function matches(j) {
-  const q = fold(F.q.trim());
-  if (q && ![j.reason, j.command, j.branch].some((v) => fold(v).includes(q))) return false;
+  const q = F.q.trim().toLowerCase();
+  if (q && ![j.reason, j.command, j.branch].some((v) => (v || "").toLowerCase().includes(q))) return false;
   if (F.repo && shortRepo(j.repo) !== F.repo) return false;
   if (F.agent && j.agent?.session !== F.agent) return false;
   if (F.kind && j.kind !== F.kind) return false;
@@ -1466,31 +1404,7 @@ function waitingPage(j) {
       : empty("list", "The job left the queue", "It was cancelled, or it started and has since left the page's list. Look for " + jobName(j) + " in Jobs.", h("a", { class: "btn btn-sm btn-outline", href: "#jobs" }, "Back to Jobs"));
     return h("div", { class: "page" }, back, body);
   }
-  const kv = (k, v) => h("dl", { class: "kv" }, h("dt", null, k), h("dd", null, v || "—"));
-  return h(
-    "div",
-    { class: "page" },
-    back,
-    h("div", { class: "section" }, h("div", { class: "group" }, h("div", { class: "row row-grid" }, h("div", null, reasonEl(now, "headline"), h("code", { class: "cmd" }, now.command)), h("div", { class: "row-control" }, h("span", hint("Waiting in the PC's queue: it starts by itself once a box of its size fits.", { class: "badge" }, true), "queued"), nudgedBadge(now))))),
-    section(
-      "In the queue",
-      null,
-      h(
-        "div",
-        { class: "group detail-grid" },
-        kv("Place", now.position === 1 ? "next" : String(now.position) + " in line"),
-        kv("Waiting", timeEl("elapsed", now.queuedAt)),
-        kv("Why", whyText(now)),
-        kv("Queued", stamp(now.queuedAt)),
-        kv("Agent", (now.agent?.session || "unknown") + (now.agent?.client ? " · " + now.agent.client : "")),
-        kv("Repo", now.repo),
-        kv("Branch", now.branch),
-        kv("Host", hostLinkEl(now.machine)),
-        kv("Box", boxName(now)),
-      ),
-      h("div", { class: "row-control queue-actions" }, now.position > 1 ? control("front-" + now.key, { host: now.machine, class: "btn btn-sm btn-outline", onclick: () => frontJob(now) }, icon("front"), "Move to front") : null, control("dequeue-" + now.key, { host: now.machine, class: "btn btn-sm btn-danger-ghost", onclick: () => dequeueJob(now) }, "Cancel")),
-    ),
-  );
+  return h("div", { class: "page" }, back, h("div", { class: "group" }, queueRow(now)));
 }
 
 // A job's files (#461): its checkout in its box, a folder at a time, each file a download. What

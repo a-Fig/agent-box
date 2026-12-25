@@ -315,7 +315,7 @@ func TestJobsFilter(t *testing.T) {
 	}
 }
 
-// box, machine, uid and created ask for one box's jobs, by its UID, and its last-ended job.
+// box, machine and uid ask for one box's jobs, by its UID.
 func TestJobsOfBox(t *testing.T) {
 	s, ts := start(t, "week")
 	var b dash.Box
@@ -332,19 +332,16 @@ func TestJobsOfBox(t *testing.T) {
 	stray := s.done[0]
 	stray.Key, stray.Box, stray.BoxUID, stray.StartedAt = "stray", b.Name, "another", b.CreatedAt.Add(time.Minute)
 	s.done = append(s.done, stray)
-	p := url.Values{"box": {b.Name}, "machine": {b.Machine}, "uid": {b.UID}, "created": {b.CreatedAt.Format(time.RFC3339)}, "limit": {"200"}}
+	p := url.Values{"box": {b.Name}, "machine": {b.Machine}, "uid": {b.UID}, "limit": {"200"}}
 	_, _, body := call(t, ts, "GET", "/api/jobs?"+p.Encode(), "", false)
 	var page dash.JobsPage
 	json.Unmarshal(body, &page)
-	if len(page.Jobs) != n || page.Last == nil {
-		t.Fatalf("%d jobs (want %d), last %v", len(page.Jobs), n, page.Last)
+	if len(page.Jobs) != n {
+		t.Fatalf("%d jobs (want %d)", len(page.Jobs), n)
 	}
 	for _, j := range page.Jobs {
 		if j.BoxUID != b.UID {
 			t.Errorf("%s is box %s's", j.Key, j.BoxUID)
-		}
-		if j.EndedAt.After(*page.Last.EndedAt) {
-			t.Errorf("%s ended after the last job", j.Key)
 		}
 	}
 	if code, _, _ := call(t, ts, "GET", "/api/jobs?box="+b.Name, "", false); code != 400 {
@@ -441,7 +438,7 @@ func TestJobAndReusedBox(t *testing.T) {
 	}
 }
 
-// The search folds case one way, the way the page does: strings.ToLower, field by field.
+// The search lower-cases as boxd does (strings.ToLower), field by field.
 func TestSearchFolding(t *testing.T) {
 	cases := []struct {
 		q, field string

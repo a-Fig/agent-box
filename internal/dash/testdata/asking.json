@@ -77,7 +77,6 @@
             }
           ],
           "gpu": false,
-          "gpuWhy": "device",
           "capped": {
             "cpu": true,
             "memory": true,
