@@ -160,7 +160,8 @@ func (h *sandboxHost) logScript(offset, limit int64) string {
 }
 
 // pullScript packs target into tmp under its base name, with every name of a hard-linked file
-// whole, since box drops links as it unpacks. Exit 3 says it isn't there.
+// whole, since box drops links as it unpacks. Exit 3 says it isn't there. tar's exit 1, a file that
+// changed or went as it was read, still counts, as in jobrun.SaveScript.
 func pullScript(target, tmp string) string {
-	return fmt.Sprintf("t=%s\n[ -e \"$t\" ] || exit 3\ntar --hard-dereference -C \"$(dirname \"$t\")\" -cf %s -- \"$(basename \"$t\")\" 2>&1\n", shellQuote(target), shellQuote(tmp))
+	return fmt.Sprintf("t=%s\n[ -e \"$t\" ] || exit 3\ntar --hard-dereference -C \"$(dirname \"$t\")\" -cf %s -- \"$(basename \"$t\")\" 2>&1 || [ $? = 1 ]\n", shellQuote(target), shellQuote(tmp))
 }

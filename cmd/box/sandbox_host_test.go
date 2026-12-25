@@ -326,6 +326,27 @@ func TestSandboxHostRunsAJob(t *testing.T) {
 	if _, err := s.c.pullToDir(t.Context(), spec.ID, "out/none", dest); err == nil || !strings.Contains(err.Error(), "not in the job's checkout") {
 		t.Errorf("pulling a missing path: %v", err)
 	}
+
+	// tar exits 1 when a file changed as it was read, and the archive is good; 2 is a failure.
+	realTar, err := exec.LookPath("tar")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	for _, exit := range []int{1, 2} {
+		if err := os.WriteFile(filepath.Join(bin, "tar"), fmt.Appendf(nil, "#!/bin/sh\n%s \"$@\"\nexit %d\n", realTar, exit), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		got, err := s.c.pullToDir(t.Context(), spec.ID, "out/deep/f", t.TempDir())
+		if exit == 2 {
+			if err == nil || !strings.Contains(err.Error(), "couldn't pack") {
+				t.Errorf("pulling when tar fails: %v", err)
+			}
+		} else if raw, _ := os.ReadFile(got); err != nil || string(raw) != "made\n" {
+			t.Errorf("pulling a file that changed: %q, %v", raw, err)
+		}
+	}
 	s.skew = 10 * time.Minute
 	if _, err := s.c.pullToDir(t.Context(), spec.ID, "README.md", dest); err == nil || !strings.Contains(err.Error(), sandboxGoneMessage) {
 		t.Errorf("pulling after the keep window: %v", err)
