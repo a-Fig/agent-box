@@ -15,7 +15,7 @@
 // chart is one tab stop (rove, which marks it data-rove), and
 // the arrow keys move between its marks: a day's charts hold over a hundred marks.
 
-export { syncTip, rove, hint, hideTip };
+export { syncTip, rove, hint, hide as hideTip };
 
 let el = null; // the tooltip, made on first use
 let at = null; // the mark it is showing
@@ -41,7 +41,6 @@ function hide() {
   point = null;
   el.hidden = true;
 }
-const hideTip = hide;
 
 // Above the mark and centred on it, kept inside the window; under it when there is no room above.
 // Measured at 0,0 first: a box left near the right edge would measure narrow.

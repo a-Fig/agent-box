@@ -5,7 +5,7 @@
 import { h, s, dur, bytes, plural, stamp } from "./dom.js";
 import { rove, hint } from "./tip.js";
 
-export { runTimesTable, runTimesPlot, sizeUseTable, boxTimeBars, jobUse, RUN_BY, RUN_VIEWS, RUN_SCALES };
+export { runTimesTable, runTimesPlot, sizeUseTable, boxTimeBars, jobUse, RUN_BY, RUN_VIEWS, RUN_SCALES, SIZES, SIZE_COLORS };
 
 const SIZES = ["mini", "small", "medium", "large", "gpu"];
 // Each size keeps the color it had before mini (#606), which takes the next one.
@@ -95,40 +95,23 @@ function tickDur(sec) {
   return dur(sec);
 }
 
+// A size has the color of its slot in the other charts, or a darker step of it where that is too
+// pale for a thin line (--bp-s*, in Light).
+const seriesColor = (n) => "var(--bp-s" + n + ", var(--s" + n + "))";
+
 function rowColor(by, key) {
-  if (by === "byResult") return key === "pass" ? "var(--bp-pass)" : key === "fail" ? "var(--bp-fail)" : "var(--bp-s7)";
-  if (by === "bySize") {
-    const i = SIZE_COLORS.indexOf(key);
-    return i >= 0 ? "var(--bp-s" + (i + 1) + ")" : "var(--bp-s7)";
-  }
-  return "var(--bp-s7)";
+  if (by === "byResult" && key === "pass") return "var(--success-foreground)";
+  if (by === "byResult" && key === "fail") return "var(--destructive-foreground)";
+  const i = by === "bySize" ? SIZE_COLORS.indexOf(key) : -1;
+  return seriesColor(i >= 0 ? i + 1 : 7);
 }
 
-// Measure text width in CSS pixels via an offscreen canvas using the page's active sans font,
-// falling back to a conservative glyph-width estimate when canvas measurement isn't available.
+// Measure text width in CSS pixels on an offscreen canvas, in the page's own font.
 let measureCtx = null;
 function textW(str, size = 10, weight = 400) {
-  str = String(str);
-  if (typeof document !== "undefined") {
-    try {
-      if (!measureCtx) measureCtx = document.createElement("canvas").getContext("2d");
-      if (measureCtx) {
-        const fam = getComputedStyle(document.body).fontFamily || "sans-serif";
-        measureCtx.font = `${weight} ${size}px ${fam}`;
-        return measureCtx.measureText(str).width * 1.04;
-      }
-    } catch {}
-  }
-  let em = 0;
-  for (const ch of str) {
-    if (ch === " ") em += 0.32;
-    else if ("ilI.:,;'|!".includes(ch)) em += 0.38;
-    else if ("MWmw@%".includes(ch)) em += 1.05;
-    else if (ch >= "A" && ch <= "Z") em += 0.78;
-    else if (ch.charCodeAt(0) > 127) em += 1.0;
-    else em += 0.64;
-  }
-  return em * size;
+  measureCtx ??= document.createElement("canvas").getContext("2d");
+  measureCtx.font = `${weight} ${size}px ${getComputedStyle(document.body).fontFamily}`;
+  return measureCtx.measureText(String(str)).width * 1.04;
 }
 
 function fitText(text, maxPx, size = 12, weight = 500) {
@@ -145,36 +128,18 @@ function fitText(text, maxPx, size = 12, weight = 500) {
   return (lo > 0 ? chars.slice(0, lo).join("") : "") + "…";
 }
 
-// Seconds-preserving duration for tooltips so distinct >= 1h durations stay distinguishable.
-function exactDur(sec) {
-  sec = Math.max(0, Math.round(sec));
-  if (sec < 3600) return dur(sec);
-  const sPart = sec % 60;
-  const mTotal = Math.floor(sec / 60);
-  const mPart = mTotal % 60;
-  const hTotal = Math.floor(mTotal / 60);
-  if (hTotal < 48) return hTotal + "h " + String(mPart).padStart(2, "0") + "m" + (sPart ? " " + String(sPart).padStart(2, "0") + "s" : "");
-  const dPart = Math.floor(hTotal / 24);
-  const hPart = hTotal % 24;
-  let out = dPart + "d " + hPart + "h";
-  if (mPart || sPart) out += " " + String(mPart).padStart(2, "0") + "m";
-  if (sPart) out += " " + String(sPart).padStart(2, "0") + "s";
-  return out;
-}
-
-function rowTip(name, r, hasIQR) {
+function rowTip(name, r) {
   const head = name + " · " + plural(r.jobs, "job");
-  if (r.jobs <= 1) return head + "\n" + exactDur(r.p50);
-  const lines = [head, "p50 (median): " + exactDur(r.p50) + " · avg: " + exactDur(r.mean)];
-  if (hasIQR) lines.push("p25–p75: " + exactDur(r.p25) + " – " + exactDur(r.p75));
-  if (r.min != null) {
-    if (r.jobs >= P99_JOBS) lines.push("p1: " + exactDur(r.p1) + (r.min < r.p1 ? " · min: " + exactDur(r.min) : ""));
-    else lines.push("min: " + exactDur(r.min) + " (under " + P99_JOBS + " jobs for p1)");
-  }
-  lines.push("p10–p90: " + exactDur(r.p10) + " – " + exactDur(r.p90));
-  if (r.jobs >= P99_JOBS) lines.push("p99: " + exactDur(r.p99) + (r.max > r.p99 ? " · max: " + exactDur(r.max) : ""));
-  else lines.push("max: " + exactDur(r.max) + " (under " + P99_JOBS + " jobs for p99)");
-  return lines.join("\n");
+  if (r.jobs <= 1) return head + "\n" + dur(r.p50);
+  const many = r.jobs >= P99_JOBS;
+  return [
+    head,
+    "p50 (median): " + dur(r.p50) + " · avg: " + dur(r.mean),
+    "p25–p75: " + dur(r.p25) + " – " + dur(r.p75),
+    many ? "p1: " + dur(r.p1) + (r.min < r.p1 ? " · min: " + dur(r.min) : "") : "min: " + dur(r.min) + " (under " + P99_JOBS + " jobs for p1)",
+    "p10–p90: " + dur(r.p10) + " – " + dur(r.p90),
+    many ? "p99: " + dur(r.p99) + (r.max > r.p99 ? " · max: " + dur(r.max) : "") : "max: " + dur(r.max) + " (under " + P99_JOBS + " jobs for p99)",
+  ].join("\n");
 }
 
 // Inline legend glyphs (18x12 SVG) so every part of the box plot explains itself.
@@ -182,7 +147,8 @@ function bpKey(kids) {
   return s("svg", { class: "bp-key", viewBox: "0 0 18 12", "aria-hidden": "true" }, kids);
 }
 
-function bpLegend(hasIQR, hasP1, hasMin, hasP99, hasMax) {
+// many and few: whether a row has P99_JOBS jobs or more, and fewer.
+function bpLegend(many, few) {
   const items = [
     [
       "whisker",
@@ -194,16 +160,12 @@ function bpLegend(hasIQR, hasP1, hasMin, hasP99, hasMax) {
         s("line", { x1: 16, x2: 16, y1: 2.5, y2: 9.5, stroke: "currentColor", "stroke-width": 1.5, "stroke-linecap": "round" }),
       ]),
     ],
-  ];
-  if (hasIQR) {
-    items.push([
+    [
       "iqr",
       "p25–p75",
       "The box is the middle half of jobs (25th to 75th percentile).",
       bpKey([s("rect", { x: 2, y: 2, width: 14, height: 8, rx: 2, fill: "currentColor", "fill-opacity": 0.22, stroke: "currentColor", "stroke-width": 1.5 })]),
-    ]);
-  }
-  items.push(
+    ],
     [
       "p50",
       "p50 (median)",
@@ -216,8 +178,8 @@ function bpLegend(hasIQR, hasP1, hasMin, hasP99, hasMax) {
       "The mean, shown beneath the box. A few long jobs pull it right of the median.",
       bpKey([s("polygon", { class: "bp-mean", points: "9,2.5 13,9.5 5,9.5" })]),
     ],
-  );
-  if (hasP1) {
+  ];
+  if (many) {
     items.push([
       "p1",
       "p1",
@@ -228,7 +190,7 @@ function bpLegend(hasIQR, hasP1, hasMin, hasP99, hasMax) {
       ]),
     ]);
   }
-  if (hasMin) {
+  if (few) {
     items.push([
       "min",
       "min (<" + P99_JOBS + ")",
@@ -239,7 +201,7 @@ function bpLegend(hasIQR, hasP1, hasMin, hasP99, hasMax) {
       ]),
     ]);
   }
-  if (hasP99) {
+  if (many) {
     items.push([
       "p99",
       "p99",
@@ -250,7 +212,7 @@ function bpLegend(hasIQR, hasP1, hasMin, hasP99, hasMax) {
       ]),
     ]);
   }
-  if (hasMax) {
+  if (few) {
     items.push([
       "max",
       "max (<" + P99_JOBS + ")",
@@ -274,13 +236,10 @@ function runTimesPlot(rt, by, scale = "log", width = 640) {
     { key: "all", name: "All jobs", r: rt.all, all: true, color: "var(--foreground)" },
     ...names.slice(0, 8).map((k) => ({ key: by + "-" + k, name: runTimeLabel(by, k), r: rt[by][k], all: false, color: rowColor(by, k) })),
   ];
-  const hasRowIQR = (r) => r.p25 != null && r.p75 != null;
-  const anyIQR = rows.some(({ r }) => hasRowIQR(r));
   const tailOf = (r) => (r.jobs >= P99_JOBS ? r.p99 : r.max);
   const tailLabel = (r) => dur(tailOf(r));
-  // The low end mirrors the tail: p1, or the shortest job under P99_JOBS. A boxd from before it
-  // sends neither, and the plot starts at p10.
-  const headOf = (r) => (r.min == null ? null : r.jobs >= P99_JOBS ? r.p1 : r.min);
+  // The low end mirrors the tail: p1, or the shortest job under P99_JOBS.
+  const headOf = (r) => (r.jobs >= P99_JOBS ? r.p1 : r.min);
 
   const W = Math.max(260, Math.floor(width));
   const narrow = W < 580;
@@ -297,12 +256,7 @@ function runTimesPlot(rt, by, scale = "log", width = 640) {
   );
 
   // Compute axis domain first so we can reserve enough room on the right for both tail and end-tick labels.
-  const vals = [];
-  for (const { r } of rows) {
-    vals.push(r.p10, r.p50, r.p90, r.mean, tailOf(r));
-    if (headOf(r) != null) vals.push(headOf(r));
-    if (hasRowIQR(r)) vals.push(r.p25, r.p75);
-  }
+  const vals = rows.flatMap(({ r }) => [headOf(r), r.p10, r.p25, r.p50, r.p75, r.p90, r.mean, tailOf(r)]);
   const maxVal = Math.max(1, ...vals);
   const posVals = vals.filter((v) => v > 0);
   const minPos = posVals.length ? Math.min(...posVals) : 1;
@@ -418,8 +372,6 @@ function runTimesPlot(rt, by, scale = "log", width = 640) {
     const isP99 = r.jobs >= P99_JOBS;
     const tail = tailOf(r);
     const head = headOf(r);
-    const low = head ?? r.p10;
-    const rowIQR = hasRowIQR(r);
 
     // Subtle horizontal track guide connecting each row's label to its box plot.
     kids.push(s("line", { class: "bp-rail", x1: plotLeft, x2: plotRight, y1: cy, y2: cy }));
@@ -448,15 +400,15 @@ function runTimesPlot(rt, by, scale = "log", width = 640) {
     const x90 = xOf(r.p90);
     const xMean = xOf(r.mean);
     const xTail = xOf(tail);
-    const xHead = xOf(low);
-    const xBoxL = rowIQR ? xOf(r.p25) : x10;
-    const xBoxR = rowIQR ? xOf(r.p75) : x90;
+    const xHead = xOf(head);
+    const xBoxL = xOf(r.p25);
+    const xBoxR = xOf(r.p75);
     const strokeOp = all ? 0.72 : 1;
     // Average pointer tucked cleanly beneath the box baseline, with a clear gap below the
     // rounded p50 median bar cap (cy + 8.5 + 1.25 = cy + 9.75).
     const meanPts = `${xMean},${cy + 12} ${xMean + 4},${cy + 17} ${xMean - 4},${cy + 17}`;
 
-    if (low === tail) {
+    if (head === tail) {
       // All percentiles coincide: draw one crisp marker at p50, and still draw the mean pointer when
       // a few outliers pull the average away from the tied percentiles.
       kids.push(
@@ -468,51 +420,41 @@ function runTimesPlot(rt, by, scale = "log", width = 640) {
       }
     } else {
       // Dashed extension from p1/min to p10, mirroring the tail.
-      if (head != null && x10 - xHead > 2) {
+      if (x10 - xHead > 2) {
         kids.push(s("line", { x1: xHead, x2: x10, y1: cy, y2: cy, stroke: color, "stroke-width": 1.25, "stroke-dasharray": "2 3", "stroke-opacity": all ? 0.65 : 0.85 }));
       }
       // Dashed tail extension from p90 to p99/max.
       if (xTail - x90 > 2) {
         kids.push(s("line", { x1: x90, x2: xTail, y1: cy, y2: cy, stroke: color, "stroke-width": 1.25, "stroke-dasharray": "2 3", "stroke-opacity": all ? 0.65 : 0.85 }));
       }
-      // Whiskers and end-caps: when quartiles exist, whiskers sit outside the IQR box and zero-length
-      // whisker caps are skipped. Without quartiles (older boxd), draw whiskers only so p10-p90 never
-      // masquerades as an IQR box.
-      if (rowIQR) {
-        if (xBoxL - x10 > 1) {
-          kids.push(
-            s("line", { x1: x10, x2: xBoxL, y1: cy, y2: cy, stroke: color, "stroke-width": 1.5, "stroke-opacity": strokeOp }),
-            s("line", { x1: x10, x2: x10, y1: cy - 4.5, y2: cy + 4.5, stroke: color, "stroke-width": 1.5, "stroke-opacity": strokeOp, "stroke-linecap": "round" }),
-          );
-        }
-        if (x90 - xBoxR > 1) {
-          kids.push(
-            s("line", { x1: xBoxR, x2: x90, y1: cy, y2: cy, stroke: color, "stroke-width": 1.5, "stroke-opacity": strokeOp }),
-            s("line", { x1: x90, x2: x90, y1: cy - 4.5, y2: cy + 4.5, stroke: color, "stroke-width": 1.5, "stroke-opacity": strokeOp, "stroke-linecap": "round" }),
-          );
-        }
-        if (xBoxR - xBoxL >= 1.5) {
-          kids.push(
-            s("rect", {
-              class: "bp-box",
-              x: xBoxL,
-              y: cy - 6.5,
-              width: xBoxR - xBoxL,
-              height: 13,
-              rx: 3,
-              fill: color,
-              "fill-opacity": all ? 0.14 : 0.24,
-              stroke: color,
-              "stroke-width": 1.5,
-              "stroke-opacity": strokeOp,
-            }),
-          );
-        }
-      } else if (x90 - x10 > 1) {
+      // Whiskers and end-caps sit outside the box; a zero-length one is skipped.
+      if (xBoxL - x10 > 1) {
         kids.push(
-          s("line", { x1: x10, x2: x90, y1: cy, y2: cy, stroke: color, "stroke-width": 1.5, "stroke-opacity": strokeOp }),
+          s("line", { x1: x10, x2: xBoxL, y1: cy, y2: cy, stroke: color, "stroke-width": 1.5, "stroke-opacity": strokeOp }),
           s("line", { x1: x10, x2: x10, y1: cy - 4.5, y2: cy + 4.5, stroke: color, "stroke-width": 1.5, "stroke-opacity": strokeOp, "stroke-linecap": "round" }),
+        );
+      }
+      if (x90 - xBoxR > 1) {
+        kids.push(
+          s("line", { x1: xBoxR, x2: x90, y1: cy, y2: cy, stroke: color, "stroke-width": 1.5, "stroke-opacity": strokeOp }),
           s("line", { x1: x90, x2: x90, y1: cy - 4.5, y2: cy + 4.5, stroke: color, "stroke-width": 1.5, "stroke-opacity": strokeOp, "stroke-linecap": "round" }),
+        );
+      }
+      if (xBoxR - xBoxL >= 1.5) {
+        kids.push(
+          s("rect", {
+            class: "bp-box",
+            x: xBoxL,
+            y: cy - 6.5,
+            width: xBoxR - xBoxL,
+            height: 13,
+            rx: 3,
+            fill: color,
+            "fill-opacity": all ? 0.14 : 0.24,
+            stroke: color,
+            "stroke-width": 1.5,
+            "stroke-opacity": strokeOp,
+          }),
         );
       }
       // Median bar (p50), completely unobstructed inside the box.
@@ -523,7 +465,7 @@ function runTimesPlot(rt, by, scale = "log", width = 640) {
       }
       // Tail dot: always shown for multi-job rows with spread (even when p99 ties p90).
       if (r.jobs > 1) {
-        if (head != null) kids.push(isP99 ? s("circle", { class: "bp-p1", cx: xHead, cy, r: 2.75, fill: color }) : s("circle", { class: "bp-min", cx: xHead, cy, r: 2.75, stroke: color }));
+        kids.push(isP99 ? s("circle", { class: "bp-p1", cx: xHead, cy, r: 2.75, fill: color }) : s("circle", { class: "bp-min", cx: xHead, cy, r: 2.75, stroke: color }));
         kids.push(isP99 ? s("circle", { class: "bp-p99", cx: xTail, cy, r: 2.75, fill: color }) : s("circle", { class: "bp-max", cx: xTail, cy, r: 2.75, stroke: color }));
       }
     }
@@ -534,9 +476,8 @@ function runTimesPlot(rt, by, scale = "log", width = 640) {
     const w50 = textW(l50, 11, 600);
     const cx50 = Math.min(W - w50 / 2 - 1, Math.max(plotLeft + w50 / 2, x50));
     kids.push(s("text", { class: "bp-med-lbl", x: cx50, y: cy - 13, "text-anchor": "middle" }, l50));
-    // The low end is p1/min, or p10 from a boxd that sends neither.
-    if (low < r.p50) {
-      const lHead = dur(low);
+    if (head < r.p50) {
+      const lHead = dur(head);
       if (xHead - 7 - textW(lHead, 10) >= p10MinX) {
         kids.push(s("text", { class: "bp-lbl bp-head-lbl", x: xHead - 7, y: cy + 3.5, "text-anchor": "end" }, lHead));
       }
@@ -552,36 +493,32 @@ function runTimesPlot(rt, by, scale = "log", width = 640) {
     // Hit targets, keyed so redraws keep focus, in a row of their own so the arrow keys move along
     // a row's parts and up and down between rows. The whole row (its name too) shows every figure;
     // each part of the plot shows its own.
-    const tipText = rowTip(name, r, rowIQR);
+    const tipText = rowTip(name, r);
     const hits = [
       s("rect", { class: "hit", x: 0, y: rowTop, width: W, height: rowH, rx: 6, tabindex: -1, "data-key": "run-row-" + key, "data-tip": tipText, "aria-label": tipText.replace(/\n/g, "; ") }),
     ];
     const who = name + " · " + plural(r.jobs, "job") + "\n";
     const parts = [];
-    if (r.jobs > 1 && low !== tail) {
-      if (head != null && x10 - xHead > 0.5) {
-        parts.push(["low", xHead - 6, x10, isP99 ? "p1: " + exactDur(r.p1) + (r.min < r.p1 ? " · min: " + exactDur(r.min) : "") : "min: " + exactDur(r.min)]);
+    if (r.jobs > 1 && head !== tail) {
+      if (x10 - xHead > 0.5) {
+        parts.push(["low", xHead - 6, x10, isP99 ? "p1: " + dur(r.p1) + (r.min < r.p1 ? " · min: " + dur(r.min) : "") : "min: " + dur(r.min)]);
       }
-      if (rowIQR) {
-        parts.push(["p10", x10, xBoxL, "p10: " + exactDur(r.p10)]);
-        parts.push(["box", xBoxL, xBoxR, "p25: " + exactDur(r.p25) + " · p75: " + exactDur(r.p75) + "\np50 (median): " + exactDur(r.p50)]);
-        parts.push(["p90", xBoxR, x90, "p90: " + exactDur(r.p90)]);
-      } else {
-        parts.push(["p10-p90", x10, x90, "p10: " + exactDur(r.p10) + " · p90: " + exactDur(r.p90) + "\np50 (median): " + exactDur(r.p50)]);
-      }
+      parts.push(["p10", x10, xBoxL, "p10: " + dur(r.p10)]);
+      parts.push(["box", xBoxL, xBoxR, "p25: " + dur(r.p25) + " · p75: " + dur(r.p75) + "\np50 (median): " + dur(r.p50)]);
+      parts.push(["p90", xBoxR, x90, "p90: " + dur(r.p90)]);
       if (xTail - x90 > 0.5) {
-        parts.push(["high", x90, xTail + 6, isP99 ? "p99: " + exactDur(r.p99) + (r.max > r.p99 ? " · max: " + exactDur(r.max) : "") : "max: " + exactDur(r.max)]);
+        parts.push(["high", x90, xTail + 6, isP99 ? "p99: " + dur(r.p99) + (r.max > r.p99 ? " · max: " + dur(r.max) : "") : "max: " + dur(r.max)]);
       }
     }
     // A part of no length isn't drawn, so it has no target; one too thin to point at is widened
     // about its middle, and a later one wins where they meet. The average's sits under the box.
     // In x order, so the arrow keys move left to right. Keys use ":", which repo names don't hold.
-    const meanDrawn = r.jobs > 1 && (low !== tail || r.mean !== r.p50);
+    const meanDrawn = r.jobs > 1 && (head !== tail || r.mean !== r.p50);
     const marks = parts.filter(([, a, b]) => b - a > 0.5).map(([k, a, b, text]) => {
       const mid = (a + b) / 2, half = Math.max((b - a) / 2, 4);
       return [k, mid, { x: mid - half, y: cy - 9, width: half * 2, height: 18, rx: 3 }, text];
     });
-    if (meanDrawn) marks.push(["avg", xMean, { x: xMean - 6, y: cy + 10, width: 12, height: 9, rx: 2 }, "Average: " + exactDur(r.mean)]);
+    if (meanDrawn) marks.push(["avg", xMean, { x: xMean - 6, y: cy + 10, width: 12, height: 9, rx: 2 }, "Average: " + dur(r.mean)]);
     for (const [k, , box, text] of marks.sort((a, b) => a[1] - b[1])) {
       const t = who + text;
       hits.push(s("rect", { class: "hit bp-part", ...box, tabindex: -1, "data-key": "run-row-" + key + ":" + k, "data-tip": t, "aria-label": t.replace(/\n/g, "; ") }));
@@ -589,13 +526,11 @@ function runTimesPlot(rt, by, scale = "log", width = 640) {
     kids.push(s("g", { class: "row" }, hits));
   });
 
-  const hasP1 = rows.some(({ r }) => r.jobs >= P99_JOBS && r.min != null);
-  const hasMin = rows.some(({ r }) => r.jobs < P99_JOBS && r.jobs > 1 && r.min != null);
-  const hasP99 = rows.some(({ r }) => r.jobs >= P99_JOBS);
-  const hasMax = rows.some(({ r }) => r.jobs < P99_JOBS && r.jobs > 1);
+  const many = rows.some(({ r }) => r.jobs >= P99_JOBS);
+  const few = rows.some(({ r }) => r.jobs < P99_JOBS && r.jobs > 1);
   return [
     rove(s("svg", { class: "bp-plot", viewBox: `0 0 ${W} ${height}`, role: "group", "aria-label": "Job run times (" + (scale === "linear" ? "linear" : "log") + " scale)" }, kids)),
-    bpLegend(anyIQR, hasP1, hasMin, hasP99, hasMax),
+    bpLegend(many, few),
   ];
 }
 

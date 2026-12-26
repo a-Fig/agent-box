@@ -190,5 +190,5 @@ The types are in `internal/dash` (`QueueRequest`, `QueueReply`). Every POST need
 2. **`box` (`cmd/box/queue.go`):** queueing on no room or pause, snapshot upload, `box watch`
    following queued jobs, 20-minute nudge, `--no-queue`/`queue: false`, and CLI `box run` queueing (#93).
 3. **Dashboard:** Queue section on Overview and Jobs with position, reason, agent, size, wait,
-   "nudged" badge, **Move to front**, and **Cancel**; waiting job detail page; `full`/`mypc`
+   **Move to front**, and **Cancel**; waiting job detail page; `full`/`mypc`
    fixtures; and History queue counts with p50/p90 waits.

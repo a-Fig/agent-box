@@ -10,7 +10,7 @@
 
 import { clock } from "./dom.js";
 
-export { S, api, post, applyUpdates, applyCloud, start, retryNow, changed, setChanged, setToast, toast, jobsOf, machineOf, boxOf, setMachine, trayAlive, noTray, heardAt, RETRY_MS };
+export { S, api, post, inApp, call, applyUpdates, applyCloud, start, retryNow, changed, setChanged, setToast, toast, jobsOf, machineOf, boxOf, setMachine, trayAlive, noTray, heardAt, RETRY_MS };
 
 const RETRY_MS = 10000;
 const POLL_MS = 10000; // the controller's /api/state, while the tab is visible
@@ -20,7 +20,6 @@ const S = {
   conn: "loading", // loading, live, down; on the controller also lagging, when an ask failed
   cloud: false, // served by the fleet controller on Cloudflare (State.source "controller")
   refused: null, // on Cloudflare, why the controller gave no state yet (an ApiError)
-  lastTry: 0,
   nextTry: 0,
   machines: new Map(),
   boxes: new Map(),
@@ -34,7 +33,6 @@ const S = {
   asks: [], // computers asking to use this host (dash.Ask); none on Cloudflare
   hostsOff: {}, // the hosts turned off, by their ID on the controller (dash.HostOff)
   orderSaving: false, // while this page saves an order: what it shows is newer than what it is sent
-  orderSkipped: null, // the last order boxd sent meanwhile, shown if the save fails
   offSaved: "", // when the controller took this page's last On or Off
   toast: null,
 };
@@ -54,11 +52,10 @@ function changed() {
 
 class ApiError extends Error {
   // cloud: the answer came from the fleet controller, which the page can tell before it has a state.
-  constructor(status, code, message, warning, cloud = false) {
+  constructor(status, code, message, cloud = false) {
     super(message);
     this.status = status;
     this.code = code;
-    this.warning = warning;
     this.cloud = cloud;
   }
 }
@@ -74,7 +71,7 @@ async function request(path, opts = {}) {
     throw new ApiError(0, "unreachable", S.cloud ? "Cloudflare didn't answer." : "The PC didn't answer.");
   }
   // Cloudflare Access sends a browser whose sign-in ended to its login page. boxd never redirects.
-  if (res.type === "opaqueredirect") throw new ApiError(0, "signed-out", "The Cloudflare sign-in has ended: reload the page to sign in again.", undefined, true);
+  if (res.type === "opaqueredirect") throw new ApiError(0, "signed-out", "The Cloudflare sign-in has ended: reload the page to sign in again.", true);
   let body = null;
   if (res.status !== 204)
     try {
@@ -89,8 +86,8 @@ function answer(status, body) {
   if (status < 200 || status > 299) {
     const fallback = status >= 502 ? (S.cloud ? "Cloudflare didn't answer." : "The PC didn't answer.") : "Request failed (" + status + ").";
     // The controller's envelope is { error: code, message }; boxd's is { error: message, code }.
-    if (typeof body?.message === "string") throw new ApiError(status, body.error || "http-" + status, body.message || fallback, undefined, true);
-    throw new ApiError(status, body?.code || "http-" + status, body?.error || fallback, body?.warning);
+    if (typeof body?.message === "string") throw new ApiError(status, body.error || "http-" + status, body.message || fallback, true);
+    throw new ApiError(status, body?.code || "http-" + status, body?.error || fallback);
   }
   return body;
 }
@@ -98,6 +95,14 @@ function answer(status, body) {
 async function api(path, opts = {}) {
   const { status, body } = await request(path, opts);
   return answer(status, body);
+}
+
+// box app's window has window.boxConnections(op, arg), which runs box on the laptop (cmd/box/
+// connections.go); a browser tab has no laptop to ask.
+const inApp = () => typeof window.boxConnections === "function";
+
+async function call(op, arg) {
+  return window.boxConnections(op, JSON.stringify(arg || {}));
 }
 
 // Controls are POSTs with a JSON body and the X-Agent-Box header, which another site can't send
@@ -119,17 +124,16 @@ async function post(path, body, host) {
   return answer(r.status, r.body);
 }
 
-const COMMAND_WAIT_MS = 60000; // a control expires a minute after it is queued, uncollected
-// The page asks a little past that minute, so that the controller, which counts it from when it
-// queued the control, is the one to say it expired: until then the host may still collect it.
-const COMMAND_GRACE_MS = 5000;
+// The controller lets a control nobody collected expire a minute after it queued it. The page asks 5s
+// longer, so the controller is the one to say so.
+const COMMAND_WAIT_MS = 65000;
 const COMMAND_POLL_MS = 1000;
 const NO_ANSWER = "The host didn't answer, so nothing was done. It may be asleep or off.";
 const UNSURE = "The host hasn't said how that went. Look again in a minute.";
 
 // The host's reply to a queued control: { status, body }, as boxd answered it.
 async function command(id) {
-  const until = Date.now() + COMMAND_WAIT_MS + COMMAND_GRACE_MS;
+  const until = Date.now() + COMMAND_WAIT_MS;
   // Once the host has taken the control, or an ask went unanswered, the page can't say nothing was done.
   let unsure = false;
   while (Date.now() < until) {
@@ -211,8 +215,7 @@ function applyCloud(c) {
 // them as they were: keep what was saved.
 function applyFleet(f, oldOff = false) {
   const oldOrder = S.cloud && S.priorities?.at && f.priorities && !(Date.parse(f.priorities.at) > Date.parse(S.priorities.at));
-  if (S.orderSaving) S.orderSkipped = S.cloud ? null : f.priorities;
-  else if (!oldOrder) S.priorities = f.priorities || null;
+  if (!S.orderSaving && !oldOrder) S.priorities = f.priorities || null;
   if (!oldOff) S.hostsOff = f.hostsOff || {};
 }
 
@@ -221,9 +224,8 @@ let retryTimer = 0;
 
 async function start() {
   clearTimeout(retryTimer);
-  S.lastTry = Date.now();
   try {
-    applyState(await api("/api/state", { redirect: "manual" }));
+    applyState(await api("/api/state"));
     S.refused = null;
     changed();
     if (S.cloud) poll();
