@@ -184,8 +184,8 @@ func (s *server) handleEvents(w http.ResponseWriter, r *http.Request) {
 
 // handleJobs filters the finished jobs as boxd's history will: by repo (its URL or last path
 // element), agent (the session), kind, machine, result, box (one box, by box, machine, uid and
-// created; the page also gets the box's last-ended job), q (a substring of the reason, command or
-// branch) and limit. before is the last job of the page before, by key: the jobs after it in
+// created; the page also gets the box's last-ended job), q (a substring of the reason, command,
+// branch or agent) and limit. before is the last job of the page before, by key: the jobs after it in
 // (startedAt, key) order, newest first, so jobs that started in the same second aren't skipped.
 func (s *server) handleJobs(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
@@ -237,12 +237,16 @@ func (s *server) handleJobs(w http.ResponseWriter, r *http.Request) {
 	text := q.Get("q")
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	page := dash.JobsPage{Jobs: []dash.Job{}}
+	page := dash.JobsPage{Jobs: []dash.Job{}, Repos: dash.RepoNames(func(yield func(*dash.Job) bool) {
+		for i := range s.done {
+			if !yield(&s.done[i]) {
+				return
+			}
+		}
+	})}
 	for _, j := range s.done {
-		u := strings.TrimSuffix(strings.TrimSuffix(j.Repo, "/"), ".git")
-		short := u[strings.LastIndex(u, "/")+1:]
 		switch {
-		case q.Get("repo") != "" && q.Get("repo") != j.Repo && q.Get("repo") != short,
+		case q.Get("repo") != "" && q.Get("repo") != j.Repo && q.Get("repo") != dash.RepoShort(j.Repo),
 			q.Get("agent") != "" && q.Get("agent") != j.Agent.Session,
 			q.Get("kind") != "" && q.Get("kind") != j.Kind,
 			q.Get("machine") != "" && q.Get("machine") != j.Machine,
@@ -250,7 +254,7 @@ func (s *server) handleJobs(w http.ResponseWriter, r *http.Request) {
 			since != nil && j.StartedAt.Before(*since), until != nil && !j.StartedAt.Before(*until),
 			box.UID != "" && !j.RanOn(box),
 			before != nil && newest(*before, j) >= 0,
-			text != "" && !matchesText(text, j.Reason, j.Command, j.Branch):
+			text != "" && !matchesText(text, j.Reason, j.Command, j.Branch, j.Agent.Session):
 			continue
 		}
 		if len(page.Jobs) == limit {

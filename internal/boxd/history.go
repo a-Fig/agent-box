@@ -595,7 +595,7 @@ func (f *Filter) match(j *dash.Job) bool {
 		return false
 	}
 	has := func(s string) bool { return strings.Contains(strings.ToLower(s), f.Q) }
-	return f.Q == "" || has(j.Reason) || has(j.Command) || has(j.Branch)
+	return f.Q == "" || has(j.Reason) || has(j.Command) || has(j.Branch) || has(j.Agent.Session)
 }
 
 // Finished returns finished jobs that match f, newest first.
@@ -611,6 +611,7 @@ func (h *History) Finished(f Filter) dash.JobsPage {
 	if f.Box.UID != "" {
 		from = h.byBox[f.Box.Name]
 	}
+	p.Repos = dash.RepoNames(maps.Values(h.jobs))
 	var all []*dash.Job
 	for _, j := range from {
 		if j.State != dash.JobDone && j.State != dash.JobLost {

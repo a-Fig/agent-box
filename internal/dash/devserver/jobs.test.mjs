@@ -100,22 +100,24 @@ test("a search that matches nothing empties the list, and clearing it brings the
 
 test("the filters share one row, and under a narrow window's search the selects do", async (t) => {
   const { page } = await jobsPage(t, undefined, () => ({ cloud: [modal] }));
+  await page.getByLabel("Result", { exact: true }).selectOption("pass"); // Clear joins the row
   const rows = () => page.locator(".filters > *").evaluateAll((els) => {
     const by = new Map();
     for (const el of els) {
-      const top = Math.round(el.getBoundingClientRect().top);
-      by.set(top, [...(by.get(top) || []), el.querySelector("input, select").getAttribute("aria-label")]);
+      const { top, height } = el.getBoundingClientRect();
+      const middle = Math.round(top + height / 2);
+      by.set(middle, [...(by.get(middle) || []), el.querySelector("input, select")?.getAttribute("aria-label") || el.textContent]);
     }
     return [...by.values()];
   });
-  const selects = ["Repo", "Agent", "Kind", "Host", "Result"];
+  const selects = ["Repo", "Kind", "Host", "Result"];
   for (const width of [1600, 1264, 1040]) {
     await page.setViewportSize({ width, height: 800 });
-    assert.deepEqual(await rows(), [["Search jobs", ...selects]], width + "px");
+    assert.deepEqual(await rows(), [["Search jobs", ...selects, "Clear"]], width + "px");
   }
   for (const width of [1039, 768]) {
     await page.setViewportSize({ width, height: 800 });
-    assert.deepEqual(await rows(), [["Search jobs"], selects], width + "px");
+    assert.deepEqual(await rows(), [["Search jobs"], [...selects, "Clear"]], width + "px");
   }
 });
 
@@ -129,7 +131,6 @@ test("each filter keeps only its jobs", async (t) => {
   const result = (j) => (j.state === "lost" ? "lost" : j.exit == null ? "" : j.exit === 0 ? "pass" : j.exit === 130 ? "cancelled" : "fail");
   const of = {
     Repo: (j) => j.repo.replace(/\.git$/, "").split("/").pop(),
-    Agent: (j) => j.agent.session,
     Kind: (j) => j.kind,
     Host: (j) => j.machine,
     Result: result,
@@ -143,8 +144,81 @@ test("each filter keeps only its jobs", async (t) => {
     const keys = await page.locator(".content a.row").evaluateAll((els) => els.map((el) => el.dataset.key));
     assert.ok(keys.length, label);
     assert.deepEqual([...new Set(keys.map((k) => field(byKey.get(k))))], [value], label);
+    assert.ok(await page.locator(".filters .field.on").getByLabel(label, { exact: true }).count(), label + " isn't marked");
     await page.getByLabel(label, { exact: true }).selectOption("");
   }
+  assert.equal(await page.locator(".filters .on").count(), 0);
+});
+
+test("Repo lists a repo whose jobs aren't loaded", async (t) => {
+  const { page } = await jobsPage(t);
+  await page.route("**/api/jobs?*", async (route) => {
+    const body = await (await route.fetch()).json();
+    await route.fulfill({ json: { ...body, repos: [...body.repos, "zz-long-ago"] } });
+  });
+  await page.reload();
+  await page.getByLabel("Repo", { exact: true }).locator("option", { hasText: "zz-long-ago" }).waitFor({ state: "attached" });
+});
+
+test("the address keeps the filters: a reload, a job and back, the sidebar's Jobs, and Clear", async (t) => {
+  const { page } = await jobsPage(t);
+  const hash = () => page.evaluate(() => location.hash);
+  const count = await finished(page).locator("a.row").count();
+  const result = page.getByLabel("Result", { exact: true });
+  const search = page.getByLabel("Search jobs");
+  const clear = page.getByRole("button", { name: "Clear", exact: true });
+  assert.equal(await clear.count(), 0);
+  await result.selectOption("pass");
+  await search.fill("go test");
+  await page.waitForFunction(() => location.hash === "#jobs?q=go+test&result=pass");
+  await page.reload();
+  await finished(page).locator("a.row").first().waitFor();
+  assert.equal(await search.inputValue(), "go test");
+  assert.equal(await result.inputValue(), "pass");
+  await finished(page).locator("a.row").first().click();
+  await page.getByRole("link", { name: "Jobs", exact: true }).and(page.locator(".back")).click();
+  await finished(page).locator("a.row").first().waitFor();
+  assert.equal(await hash(), "#jobs?q=go+test&result=pass");
+  // A search left within its pause doesn't write over the next page's address.
+  await search.fill("go");
+  await page.locator('[data-key="nav-history"]').click();
+  await page.waitForTimeout(400);
+  assert.equal(await hash(), "#history");
+  await page.goBack();
+  await result.waitFor();
+  assert.equal(await result.inputValue(), "pass");
+  await page.locator('[data-key="nav-jobs"]').click();
+  await page.waitForFunction(() => location.hash === "#jobs" && !document.querySelector(".filters .on"));
+  assert.equal(await search.inputValue(), "");
+  await search.click();
+  await page.keyboard.type("no job says this"); // Clear comes with the first letter, and typing goes on
+  assert.equal(await search.inputValue(), "no job says this");
+  await page.getByText("No jobs match").waitFor();
+  await clear.click();
+  await finished(page).locator("a.row").first().waitFor();
+  assert.equal(await finished(page).locator("a.row").count(), count);
+  assert.equal(await search.inputValue(), "");
+  assert.equal(await search.evaluate((el) => el === document.activeElement), true);
+  await page.waitForFunction(() => location.hash === "#jobs");
+});
+
+test("a job's page links its agent to that agent's jobs, and the search finds an agent", async (t) => {
+  const { page, state } = await jobsPage(t);
+  const job = state.jobs.find((j) => j.state === "done");
+  const agent = job.agent.session;
+  const agents = () => page.locator(".content a.row .meta > span:first-child").evaluateAll((els) => [...new Set(els.map((el) => el.textContent.split("·")[0].trim()))]);
+  await page.locator(`[data-key="job-${job.key}"]`).click();
+  await page.locator(".content .meta").getByRole("link", { name: agent }).click();
+  await page.locator(".chip").getByText(agent).waitFor();
+  await finished(page).locator("a.row").first().waitFor();
+  assert.deepEqual(await agents(), [agent]);
+  await page.getByRole("button", { name: "Clear the agent filter" }).click();
+  await page.locator(".chip").waitFor({ state: "detached" });
+  assert.ok((await agents()).length > 1);
+  await page.getByLabel("Search jobs").fill(agent);
+  await page.waitForFunction((a) => location.hash === "#jobs?q=" + a, agent);
+  await frame(page);
+  assert.deepEqual(await agents(), [agent]);
 });
 
 test("a cloud host with no jobs left says how many are kept, not to try another search", async (t) => {
