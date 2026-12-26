@@ -183,7 +183,7 @@ func main() {
 	}()
 	if w.Overflow {
 		// A drain from before the shutdown that this start follows (#439). If Incus isn't
-		// answering yet, it ends at the time the key holds.
+		// answering yet, it ends at the time mode.DrainUntilKey holds.
 		cctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 		if err := w.ClearDrain(cctx); err != nil {
 			log.Printf("boxd: clearing a drain from before this start: %v", err)

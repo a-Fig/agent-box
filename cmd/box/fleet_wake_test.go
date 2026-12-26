@@ -504,20 +504,24 @@ func TestBoxBypassReadsTheDrainKeyOnAnOverflowDefaultHost(t *testing.T) {
 	}
 }
 
-// The drain key holds the time the drain ends. Past it the host takes runs; a value box can't
-// read as a time counts as a drain.
-func TestDrainingEndsAtTheKeysTime(t *testing.T) {
+// A drain ends at the time in the second key, and past it the host takes runs. Without that
+// time, as from an older boxd, or with one box can't read, it is still a drain.
+func TestDrainingEndsAtItsTime(t *testing.T) {
 	pc := &fakeFleetHost{remote: "pc", project: mode.Project, mode: "full", keys: map[string]string{}}
 	a, _, _ := fleetDispatchTestApp(t, newFakeFleet(t, pc), []fleetHost{{Name: "pc", Remote: "pc", Project: mode.Project, Role: roleOverflow}})
-	for value, want := range map[string]bool{
-		"": false,
-		a.Now().Add(time.Minute).UTC().Format(time.RFC3339):  true,
-		a.Now().Add(-time.Minute).UTC().Format(time.RFC3339): false,
-		"true": true,
+	for _, tc := range []struct {
+		draining, until string
+		want            bool
+	}{
+		{"", "", false},
+		{"true", a.Now().Add(time.Minute).UTC().Format(time.RFC3339), true},
+		{"true", a.Now().Add(-time.Minute).UTC().Format(time.RFC3339), false},
+		{"true", "", true},
+		{"true", "soon", true},
 	} {
-		pc.keys[mode.DrainingKey] = value
-		if got := a.draining(context.Background()); got != want {
-			t.Errorf("draining with the key at %q = %v, want %v", value, got, want)
+		pc.keys[mode.DrainingKey], pc.keys[mode.DrainUntilKey] = tc.draining, tc.until
+		if got := a.draining(context.Background()); got != tc.want {
+			t.Errorf("draining with the keys at %q and %q = %v, want %v", tc.draining, tc.until, got, tc.want)
 		}
 	}
 }

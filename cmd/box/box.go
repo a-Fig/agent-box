@@ -293,17 +293,20 @@ func (a *App) mode(ctx context.Context) string {
 }
 
 // draining says whether the host's boxd has agreed to an idle shutdown (mode.DrainingKey) that
-// isn't over. A host that can't be asked counts, as the shutdown may be what took it away, and
-// so does a value that isn't a time.
+// isn't over (mode.DrainUntilKey). A host that can't be asked counts, as the shutdown may be what
+// took it away, and so does an end that is missing (an older boxd sets none) or isn't a time.
 func (a *App) draining(ctx context.Context) bool {
 	out, err := a.incusOK(ctx, "project", "get", a.target(a.Project), mode.DrainingKey)
 	if err != nil {
 		return true
 	}
-	if out = strings.TrimSpace(out); out == "" {
+	if strings.TrimSpace(out) == "" {
 		return false
 	}
-	until, err := time.Parse(time.RFC3339, out)
+	if out, err = a.incusOK(ctx, "project", "get", a.target(a.Project), mode.DrainUntilKey); err != nil {
+		return true
+	}
+	until, err := time.Parse(time.RFC3339, strings.TrimSpace(out))
 	return err != nil || until.After(a.Now())
 }
 

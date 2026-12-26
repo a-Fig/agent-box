@@ -14,9 +14,10 @@ import (
 	"github.com/a-Fig/agent-box/internal/mode"
 )
 
-// The key holds when the drain ends: a rig's clock starts at t0, 18:00.
-const drainSet = "project set " + mode.Project + " " + mode.DrainingKey + "=2026-11-24T18:10:00Z"
-const drainUnset = "project unset " + mode.Project + " " + mode.DrainingKey
+// DrainUntilKey holds when the drain ends: a rig's clock starts at t0, 18:00. An older box
+// knows only the "true". An empty value unsets a key.
+const drainSet = "project set " + mode.Project + " " + mode.DrainingKey + "=true " + mode.DrainUntilKey + "=2026-11-24T18:10:00Z"
+const drainUnset = "project set " + mode.Project + " " + mode.DrainingKey + "= " + mode.DrainUntilKey + "="
 
 // overflowRig is a rig whose boxd is an overflow host's: only that one drains.
 func overflowRig(t *testing.T, cfg map[string]string) *queueRig {
@@ -82,7 +83,7 @@ func TestDrainWithSomethingLeftIsTakenBack(t *testing.T) {
 		if reply.Draining || !strings.Contains(reply.Left, "kept") {
 			t.Fatalf("drain with a kept box = %+v", reply)
 		}
-		// The key was set before the count and cleared after it.
+		// The keys were set before the count and cleared after it.
 		r.f.mu.Lock()
 		set, unset := slices.Index(r.f.cli, drainSet), slices.Index(r.f.cli, drainUnset)
 		r.f.mu.Unlock()
@@ -136,8 +137,8 @@ func TestAnAlwaysOnHostDoesNotDrain(t *testing.T) {
 	}
 }
 
-// The key outlives the shutdown it was set for. The boxd that starts next clears it.
-func TestClearDrainUnsetsTheKey(t *testing.T) {
+// The keys outlive the shutdown they were set for. The boxd that starts next clears them.
+func TestClearDrainUnsetsBothKeys(t *testing.T) {
 	r := overflowRig(t, map[string]string{mode.ProjectModeKey: dash.ModeShared})
 	if err := r.w.ClearDrain(context.Background()); err != nil || r.cliCount(drainUnset) != 1 {
 		t.Fatalf("ClearDrain = %v, writes %v", err, r.f.cli)

@@ -25,8 +25,8 @@ import (
 // covers them all. From then on boxd refuses the queue, and mode.DrainingKey on the project
 // tells box, which launches straight on Incus, to leave its run unstarted. The key is set
 // before the boxes are counted, and box reads it after its box exists and before its job
-// starts, so one of the two always sees the other. It holds the time the drain ends, so a
-// drain that no shutdown follows ends by itself.
+// starts, so one of the two always sees the other. mode.DrainUntilKey holds the time the drain
+// ends, so a drain that no shutdown follows ends by itself.
 
 // drainHold is how long a drain refuses runs. The waker shuts the runtime down within
 // seconds of a drain; a boxd that is still running after this long wasn't shut down, and
@@ -75,7 +75,7 @@ var errNotOverflow = errors.New("only an overflow host drains: this boxd's confi
 
 // Drain makes boxd refuse new runs if nothing is left, and says what is left if something
 // is. The refusal starts first and the count comes second, so a run that arrives meanwhile
-// is either refused or counted. One drain runs at a time (drainMu): the key a drain sets is
+// is either refused or counted. One drain runs at a time (drainMu): the keys a drain sets are
 // never cleared by another that found something left. One asked for again counts again, and
 // its hold starts over.
 func (w *Watcher) Drain(ctx context.Context) (left string, err error) {
@@ -84,9 +84,9 @@ func (w *Watcher) Drain(ctx context.Context) (left string, err error) {
 	}
 	w.drainMu.Lock()
 	defer w.drainMu.Unlock()
-	until := w.Now().UTC().Add(drainHold).Truncate(time.Second) // the key holds whole seconds
+	until := w.Now().UTC().Add(drainHold).Truncate(time.Second) // DrainUntilKey holds whole seconds
 	w.setDrain(until)
-	if err = w.setProject(ctx, []string{"project", "set", mode.Project, mode.DrainingKey + "=" + until.Format(time.RFC3339)}); err == nil {
+	if err = w.setDrainKeys(ctx, "true", until.Format(time.RFC3339)); err == nil {
 		left, err = w.Left(ctx)
 	}
 	if err != nil || left != "" {
@@ -113,11 +113,16 @@ func (w *Watcher) Draining() bool {
 	return w.drainUntil.After(w.Now())
 }
 
-// ClearDrain clears the key. It is in Incus's database, so it outlives the shutdown it was set
-// for, and a run can start the runtime again before the time it holds: boxd calls this before
-// it serves.
+// ClearDrain clears both keys. They are in Incus's database, so they outlive the shutdown they
+// were set for, and a run can start the runtime again before the drain's end: boxd calls this
+// before it serves.
 func (w *Watcher) ClearDrain(ctx context.Context) error {
-	return w.setProject(ctx, []string{"project", "unset", mode.Project, mode.DrainingKey})
+	return w.setDrainKeys(ctx, "", "")
+}
+
+// setDrainKeys writes both keys in one update; "" unsets one.
+func (w *Watcher) setDrainKeys(ctx context.Context, draining, until string) error {
+	return w.setProject(ctx, []string{"project", "set", mode.Project, mode.DrainingKey + "=" + draining, mode.DrainUntilKey + "=" + until})
 }
 
 func (s *Server) drainRoutes(mux *http.ServeMux) {
