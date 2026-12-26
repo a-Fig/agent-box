@@ -77,27 +77,6 @@ export function isApiPath(pathname) {
   return pathname === "/api" || pathname.startsWith("/api/");
 }
 
-const BOX_NAME_RE = /^[a-z][a-z0-9-]{0,62}$/;
-// eslint-disable-next-line no-control-regex
-const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f-\u009f]/;
-
-// The controls the page may send (docs/dashboard-cloud.md, "Phase B"), the list boxd checks
-// too (internal/boxd/commands.go). {name} is a box name, {key} a job key and {job} a queued
-// job's name (<box>.<id>), each one path segment.
-export const CONTROL_ROUTES = [
-  ["api", "mode"],
-  ["api", "machine", "name"],
-  ["api", "machine", "updates"],
-  ["api", "machine", "updates", "back"],
-  ["api", "machine", "history"],
-  ["api", "updates", "check"],
-  ["api", "jobs", "{key}", "cancel"],
-  ["api", "queue", "{job}", "cancel"],
-  ["api", "queue", "{job}", "front"],
-  ["api", "boxes", "{name}", "delete"],
-  ["api", "boxes", "{name}", "extend"],
-];
-
 function decodeSegment(seg) {
   try {
     return decodeURIComponent(seg);
@@ -106,56 +85,18 @@ function decodeSegment(seg) {
   }
 }
 
-// A queued job's name, <box>.<id>, as boxd's validJob has it.
-const QUEUED_JOB_RE = /^[a-z][a-z0-9-]*\.[0-9]{8}-[0-9]{6}-[0-9a-f]+$/;
-
-// A dash.JobKey: box/id/started, with no empty, dot or control-character parts.
-function validJobKey(key) {
-  const parts = key.split("/");
-  if (parts.length !== 3 || !BOX_NAME_RE.test(parts[0])) return false;
-  return parts.every((p) => p !== "" && p !== "." && p !== ".." && !CONTROL_CHAR_RE.test(p));
-}
-
-// Matches a control path segment by segment, as boxd does: fixed segments must be exactly
-// the route's (an escaped slash or dot is not one), and a {name} or {key} segment must decode
-// to a box name or job key. Returns the path rebuilt from its parts, which is what is queued,
-// or null.
-export function matchControl(pathname) {
-  if (!pathname.startsWith("/")) return null;
-  const segs = pathname.slice(1).split("/");
-  for (const route of CONTROL_ROUTES) {
-    if (route.length !== segs.length) continue;
-    const out = [];
-    let ok = true;
-    for (let i = 0; ok && i < route.length; i++) {
-      const want = route[i];
-      if (want === "{name}") {
-        const v = decodeSegment(segs[i]);
-        ok = v !== null && BOX_NAME_RE.test(v);
-        out.push(v);
-      } else if (want === "{job}") {
-        const v = decodeSegment(segs[i]);
-        ok = v !== null && QUEUED_JOB_RE.test(v);
-        out.push(v);
-      } else if (want === "{key}") {
-        const v = decodeSegment(segs[i]);
-        ok = v !== null && validJobKey(v);
-        out.push(ok ? encodeURIComponent(v) : "");
-      } else {
-        ok = segs[i] === want;
-        out.push(want);
-      }
-    }
-    if (ok) return "/" + out.join("/");
-  }
-  return null;
-}
-
 export const COMMAND_ID_RE = /^c-[0-9a-f]{12}$/;
 
-// Matches the dashboard API paths the controller answers to { route, methods } and the path's
-// id, key or path. Everything else under /api/ is a boxd path the controller doesn't serve.
-export function matchApiRoute(pathname) {
+/**
+ * Matches the dashboard API paths the controller answers. Any other POST is a control, queued
+ * for its host with the path as sent: boxd has the list of controls and refuses the rest
+ * (allowedCommand in internal/boxd/commands.go). Any other GET is a boxd path the controller
+ * doesn't serve.
+ * @param {string} pathname
+ * @param {string} method
+ * @returns {{ route: "state" | "cloud_pause" | "notes" | "priorities" | "host_off" | "command" | "job" | "control", methods: string[], id?: string, key?: string, path?: string } | null}
+ */
+export function matchApiRoute(pathname, method) {
   if (pathname === "/api/state") return { route: "state", methods: ["GET"] };
   if (pathname === "/api/cloud/pause") return { route: "cloud_pause", methods: ["POST"] };
   if (pathname === "/api/notes") return { route: "notes", methods: ["GET", "POST"] };
@@ -164,13 +105,12 @@ export function matchApiRoute(pathname) {
   if (m) return { route: "host_off", methods: ["POST"], id: m[1] };
   m = /^\/api\/commands\/([^/]+)$/.exec(pathname);
   if (m) return { route: "command", methods: ["GET"], id: m[1] };
-  const control = matchControl(pathname);
-  if (control) return { route: "control", methods: ["POST"], path: control };
   m = /^\/api\/jobs\/([^/]+)$/.exec(pathname);
   if (m) {
     const key = decodeSegment(m[1]);
     if (key !== null) return { route: "job", methods: ["GET"], key };
   }
+  if (method === "POST") return { route: "control", methods: ["POST"], path: pathname };
   return null;
 }
 

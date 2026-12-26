@@ -31,8 +31,9 @@ const (
 )
 
 // commandRoutes are the controls the controller may ask for: the page's own
-// (docs/dashboard-cloud.md), all POST. {name} is a box name, {key} a job key
-// and {job} a queued job's name (<box>.<id>).
+// (docs/dashboard-cloud.md), all POST. The Worker passes on any path, so this
+// is the only list. {name} is a box name, {key} a job key and {job} a queued
+// job's name (<box>.<id>).
 var commandRoutes = [][]string{
 	{"api", "mode"},
 	{"api", "machine", "name"},

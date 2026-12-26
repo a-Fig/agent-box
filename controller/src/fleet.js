@@ -251,7 +251,7 @@ export class Fleet {
     this.#recordUsage(nowIso.slice(0, 10));
     this.#setMeta("viewer_seen_at", nowIso);
 
-    const matched = matchApiRoute(url.pathname);
+    const matched = matchApiRoute(url.pathname, request.method);
     if (!matched) {
       return jsonError(404, "not_on_controller", "This is on the host's own dashboard, not the controller's.");
     }

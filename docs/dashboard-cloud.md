@@ -80,7 +80,8 @@ The page sends its controls as it does to boxd: the same `POST` paths and bodies
 `X-Agent-Box-Host: <host id>`, the controller's id for the host the control concerns (each machine in `/api/state` carries it as `controllerId`, since boxd's `controller.id` can differ from its machine ID): the machine of the box, job or
 host page it was pressed on.
 
-The Worker accepts only these paths (the same list boxd checks):
+These are the controls. boxd has the only list of them (`commandRoutes` in
+`internal/boxd/commands.go`):
 
 ```
 POST /api/mode
@@ -96,7 +97,11 @@ POST /api/boxes/{name}/delete
 POST /api/boxes/{name}/extend
 ```
 
-It queues the control and answers `202` with
+The Worker doesn't check the path: any `POST` under `/api/` that it doesn't answer itself is
+queued as sent. One that isn't a control gets a `403` from boxd as its result, so a new control
+needs adding in boxd only. The devserver has its own list, `commandPaths`, for previews.
+
+It answers `202` with
 [page-command-queued.json](protocol/controller-v1/page-command-queued.json). The page then
 asks `GET /api/commands/{id}` every second, for up to 65 s
 ([page-command.json](protocol/controller-v1/page-command.json)): 5 s past a control's minute, so
@@ -119,7 +124,7 @@ for 10 minutes. The two routes are in
 boxd collects controls only when its controller config has `"commands": true`. It is off by
 default, because it lets a page outside the tailnet change the PC. For each control, boxd:
 
-1. checks the path against its own copy of the list, whatever the controller sent;
+1. checks the path against its list, the only check it gets;
 2. checks that `by` is in its `owners`, so the Access email must also be a tailnet owner;
 3. runs it through `Server.Handler()` in process, as a request from loopback with
    `X-Agent-Box: 1`, `Content-Type: application/json` and the `Tailscale-User-Login` header

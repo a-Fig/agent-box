@@ -2,7 +2,7 @@
 // page's controls queued per host, collected by boxd, answered, and the cloud-launch pause.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { CONTROL_ROUTES, MAX_CONTROL_BYTES, MAX_RESULT_BODY_BYTES, MAX_RESULT_REQUEST_BYTES } from "../src/http.js";
+import { MAX_CONTROL_BYTES, MAX_RESULT_BODY_BYTES, MAX_RESULT_REQUEST_BYTES } from "../src/http.js";
 import { COMMAND_KEEP_MS, COMMAND_TTL_MS, VIEWER_WINDOW_MS } from "../src/fleet.js";
 import { CLIENT_TOKEN, HOST_TOKEN, key, readFixture, setup as setupWorker } from "./harness.mjs";
 import { signToken } from "./jwt.mjs";
@@ -131,62 +131,39 @@ test("controls need an owner's Access login, and the host side the host token", 
   }
 });
 
-test("only the eleven control paths are queued, matched segment by segment", async () => {
+test("a POST the Worker doesn't answer itself is queued as sent, for boxd to check", async () => {
   const s = await setup();
   try {
     await s.put("pc");
-    const accepted = CONTROL_ROUTES.map((route) => "/" + route.map((seg) =>
-      seg === "{name}" ? "lantern" : seg === "{key}" ? encodeURIComponent(JOB_KEY) : seg === "{job}" ? "lantern.20261129-180000-ab12" : seg
-    ).join("/"));
-    assert.equal(accepted.length, 11);
-    for (const p of accepted) await s.queue(p, {});
-    const { commands } = await s.collect("pc");
-    assert.deepEqual(commands.map((c) => c.path), accepted, "queued as the page sent them");
-    assert.ok(commands.every((c) => c.method === "POST" && c.by === "owner@example.com"));
-
-    // Escapes in a name or key decode, and the path is queued rebuilt.
-    await s.queue("/api/boxes/%6cantern/extend", {});
-    assert.equal((await s.collect("pc")).commands[0].path, "/api/boxes/lantern/extend");
-
-    for (const p of [
-      "/api/mode%2F",
-      "/api/mode/",
-      "/api/Mode",
-      "/api/machine%2Fname",
-      "/api/machine/updates%2Fback",
-      "/api/boxes/lantern%2Fdelete",
-      "/api/boxes/Lantern/delete",
+    const paths = [
+      "/api/mode",
+      "/api/jobs/" + encodeURIComponent(JOB_KEY) + "/cancel",
+      "/api/boxes/%6cantern/extend",
       "/api/boxes/a%2Fb/delete",
-      "/api/boxes/%2E%2E/delete",
-      "/api/boxes//delete",
-      "/api/boxes/lantern/delete/now",
-      "/api/boxes/lantern/start",
-      "/api/jobs/" + JOB_KEY + "/cancel",
-      "/api/jobs/" + encodeURIComponent("lantern/../x") + "/cancel",
-      "/api/jobs/" + encodeURIComponent("lantern/7") + "/cancel",
-      "/api/jobs/" + encodeURIComponent("lantern/7/a\u0001b") + "/cancel",
-      "/api/jobs/%E0%A4%A/cancel",
-      "/api/queue/lantern/cancel",
-      "/api/queue/Lantern.20261129-180000-ab12/front",
-      "/api/queue/" + encodeURIComponent("lantern.20261129-180000-ab12/x") + "/cancel",
-      "/api/queue/lantern.20261129-180000-ab12/start",
-      "/api/cloud/pause/now",
-    ]) {
-      const res = await s.control(p);
-      assert.equal(res.status, 404, p);
-      assert.equal((await res.json()).error, "not_on_controller", p);
-    }
+      "/api/not/a/control",
+    ];
+    for (const p of paths) await s.queue(p, {});
+    const { commands } = await s.collect("pc");
+    assert.deepEqual(commands.map((c) => c.path), paths);
+    assert.ok(commands.every((c) => c.method === "POST" && c.by === "owner@example.com"));
 
     for (const method of ["GET", "PUT", "DELETE", "PATCH"]) {
       const res = await s.control("/api/mode", { method });
-      assert.equal(res.status, 405, method);
-      assert.equal(res.headers.get("allow"), "POST");
+      assert.equal(res.status, 404, method);
+      assert.equal((await res.json()).error, "not_on_controller", method);
     }
-    const getPause = await s.control("/api/cloud/pause", { method: "GET" });
-    assert.equal(getPause.status, 405);
-    assert.equal((await s.control("/api/commands/c-000000000000", { method: "POST" })).status, 405);
-
-    assert.deepEqual((await s.collect("pc")).commands, [], "nothing refused was queued");
+    // The Worker's own routes are never queued.
+    for (const [method, p] of [
+      ["GET", "/api/cloud/pause"],
+      ["GET", "/api/fleet/priorities"],
+      ["GET", "/api/hosts/pc/off"],
+      ["POST", "/api/state"],
+      ["POST", "/api/commands/c-000000000000"],
+      ["POST", "/api/jobs/" + encodeURIComponent(JOB_KEY)],
+    ]) {
+      assert.equal((await s.control(p, { method })).status, 405, `${method} ${p}`);
+    }
+    assert.deepEqual((await s.collect("pc")).commands, []);
   } finally {
     s.close();
   }
