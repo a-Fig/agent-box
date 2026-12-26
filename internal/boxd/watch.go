@@ -83,6 +83,7 @@ type Watcher struct {
 	noRoom       map[string]time.Time // queued job -> not before (noRoomBackoff)
 	promoting    map[string]bool      // box -> a claimed job's expiry write is in flight
 	started      map[string]dash.Job  // queued jobs started, until a scan sees them
+	recentOrigin map[string]string    // repo box -> originKey launched since last fresh poll (#380)
 	lastIns      []Instance
 	lastProj     Project
 	cpu          map[string]cpuMark
@@ -120,6 +121,7 @@ func (w *Watcher) init() {
 	w.useMarks, w.boxAggs, w.jobAggs = map[string]useMark{}, map[string]*boxAgg{}, map[string]*useAgg{}
 	w.died, w.qview = map[string]time.Time{}, map[string]dash.Job{}
 	w.noRoom, w.started = map[string]time.Time{}, map[string]dash.Job{}
+	w.recentOrigin = map[string]string{}
 	w.promoting = map[string]bool{}
 	w.machine = dash.Machine{ID: w.MachineID, Name: w.MachineName, ControllerID: w.ControllerID, Boxd: w.Version, Config: w.hostConfig(false), NoTray: w.NoTray}
 	jobs, boxes := w.Hist.Open()
@@ -235,6 +237,9 @@ func (w *Watcher) Poll(ctx context.Context) {
 		w.sample(now, ins, boxes)
 	}
 	w.lastIns, w.lastProj = ins, proj
+	if !w.startDone.After(now) {
+		clear(w.recentOrigin)
+	}
 	w.schedule(now, ins)
 }
 

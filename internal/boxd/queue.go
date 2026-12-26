@@ -254,7 +254,7 @@ func (q *Queue) stageBundle(r dash.QueueRequest, body io.Reader, now time.Time) 
 // against both existing instances (ins) and queued jobs, finalizes it.Box and
 // it.Job, and persists the bundle and metadata. Callers holding Watcher.mu
 // preserve the Watcher.mu -> Queue.mu lock order.
-func (q *Queue) commitStaged(it *queued, tmp string, ins []Instance) (*queued, error) {
+func (q *Queue) commitStaged(it *queued, tmp string, ins []Instance, recentOrigin map[string]string) (*queued, error) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	var used int64
@@ -273,6 +273,9 @@ func (q *Queue) commitStaged(it *queued, tmp string, ins []Instance) (*queued, e
 				conflict = true
 				break
 			}
+		}
+		if have := recentOrigin[it.Box]; have != "" && have != it.OriginKey {
+			conflict = true
 		}
 		if !conflict {
 			for _, o := range q.items {
