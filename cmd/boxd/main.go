@@ -111,11 +111,11 @@ func main() {
 	if err := boxd.CheckClient(os.Getenv, exec.LookPath); err != nil {
 		log.Printf("boxd: WARNING: job scans, logs and queued starts will fail: %v", err)
 	}
-	hist, err := boxd.OpenHistory(cfg.HistoryDir, time.Now)
+	hist, err := boxd.OpenHistory(filepath.Join(boxd.StateDir, "history"), time.Now)
 	if err != nil {
 		log.Fatalf("boxd: history: %v", err)
 	}
-	queue, err := boxd.OpenQueue(cfg.QueueDir)
+	queue, err := boxd.OpenQueue(filepath.Join(boxd.StateDir, "queue"))
 	if err != nil {
 		log.Fatalf("boxd: queue: %v", err)
 	}
@@ -131,8 +131,8 @@ func main() {
 		MachineID: cfg.MachineID, MachineName: cfg.MachineName, ControllerID: boxd.ControllerHostID(cfg), WSLMemory: wslMemory, HasGPU: hasGPU, NoTray: !inWSL() || cfg.Role == boxd.RoleOverflow, Logf: log.Printf,
 		Cores: boxd.ReadCores("/sys/devices/system/cpu"), Cgroups: "/sys/fs/cgroup",
 	}
-	w.Logs = &boxd.LogKeeper{Dir: filepath.Join(filepath.Dir(cfg.HistoryDir), "logs"), Now: time.Now}
-	w.Ports = &boxd.Ports{Owners: cfg.Owners, File: filepath.Join(filepath.Dir(cfg.HistoryDir), "ports.json"), Logf: log.Printf}
+	w.Logs = &boxd.LogKeeper{Dir: filepath.Join(boxd.StateDir, "logs"), Now: time.Now}
+	w.Ports = &boxd.Ports{Owners: cfg.Owners, File: filepath.Join(boxd.StateDir, "ports.json"), Logf: log.Printf}
 	go w.Ports.Run(ctx, w.Instances)
 	go w.Run(ctx, cfg.CoolIdle())
 	pub := boxd.NewPublisherFromConfig(cfg, w, log.Printf)
@@ -152,7 +152,7 @@ func main() {
 		srv.Controller = pub.Client
 		go boxd.SyncFleet(ctx, w, pub.Client, time.Minute)
 	}
-	manager, err := boxd.NewManager(cfg.Manager)
+	manager, err := boxd.NewManager(cfg.Manager, boxd.StateDir)
 	if err != nil {
 		log.Fatalf("boxd: %v", err)
 	}
@@ -179,8 +179,8 @@ func main() {
 		hs.Shutdown(sctx)
 	}()
 	if w.Overflow {
-		// A drain from before the shutdown that this start follows (#439). A poll tries
-		// again if Incus isn't answering yet.
+		// A drain from before the shutdown that this start follows (#439). If Incus isn't
+		// answering yet, a poll clears it.
 		cctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 		if err := w.ClearStaleDrain(cctx); err != nil {
 			log.Printf("boxd: clearing a drain from before this start: %v", err)

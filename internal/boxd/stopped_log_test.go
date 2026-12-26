@@ -102,24 +102,9 @@ func (i interceptFileRange) FileRange(ctx context.Context, box, path string, off
 }
 
 func TestStoppedJobLogPagesMatchingInstance(t *testing.T) {
-	const job = "w.20261124-180100-ab12"
-	c := &clock{t: t0.Add(time.Minute)}
 	log := "aé\xff" + strings.Repeat("long test output\n", 6000)
-	in := inst("w", "Stopped", "small", t0)
-	in.Config["volatile.uuid"] = "original"
-	f := &fakeIncus{
-		ins:  []Instance{in},
-		cfg:  map[string]string{"user.agent-box.mode": "full"},
-		jobs: map[string][]fakeJob{"w": {{name: job, state: "done", exit: "1", log: log, meta: metaJSON}}},
-	}
-	w := newWatcher(t, t.TempDir(), f, c)
-	started, ended, exit := c.now(), c.now().Add(time.Second), 1
-	j := dash.Job{Box: "w", ID: "20261124-180100-ab12", Machine: "pc", BoxUID: "original", State: dash.JobDone,
-		StartedAt: started, EndedAt: &ended, Exit: &exit}
-	j.Key = dash.JobKey(j.Box, j.ID, j.StartedAt)
-	if err := w.Hist.Record(record{Type: recJobEnd, At: ended, Job: &j}); err != nil {
-		t.Fatal(err)
-	}
+	f, w, j := keptLogSetup(t, log)
+	w.Logs = nil // no kept copy to fall back to
 	w.Poll(context.Background())
 	h := (&Server{W: w}).Handler()
 	path := "/api/jobs/" + url.PathEscape(j.Key) + "/log"

@@ -53,7 +53,7 @@ type queued struct {
 	Starting *time.Time `json:"starting,omitempty"`
 	// Phase is how far that start got: phaseSetup, then phaseScript, written
 	// before the start script runs. Only phaseSetup says the script never ran:
-	// a boxd from before #373 wrote Starting alone, then ran the script.
+	// v0.2.0 writes Starting alone, then runs the script.
 	Phase string `json:"phase,omitempty"`
 	// BoxUID is the box (boxUID) phaseScript's script was sent to.
 	BoxUID string `json:"boxUID,omitempty"`
@@ -113,10 +113,8 @@ func OpenQueue(dir string) (*Queue, error) {
 	return q, nil
 }
 
+// bundle is where a waiting job's snapshot is.
 func (q *Queue) bundle(job string) string { return filepath.Join(q.dir, job+".bundle") }
-
-// BundlePath is where a waiting job's snapshot is.
-func (q *Queue) BundlePath(job string) string { return q.bundle(job) }
 
 var (
 	validBoxName  = regexp.MustCompile(`^[a-z][a-z0-9-]{0,62}$`)
@@ -142,8 +140,8 @@ func check(r *dash.QueueRequest) error {
 	if r.GPU {
 		r.Size, r.New = cmp.Or(r.Size, mode.GPUSize), true // a GPU run always gets a throwaway, as box run does
 	}
-	if r.New && len(r.Box) > 50 { // room for the random suffix
-		r.Box = strings.TrimRight(r.Box[:50], "-")
+	if r.New {
+		r.Box = trimBoxBase(r.Box)
 	}
 	if m := strings.TrimSpace(string(r.Meta)); m == "" || m == "null" {
 		r.Meta = json.RawMessage("{}")
@@ -185,6 +183,7 @@ func validOriginKey(s string) bool {
 	return err == nil
 }
 
+// trimBoxBase leaves room in a throwaway's name for its random suffix.
 func trimBoxBase(box string) string {
 	if len(box) > 50 {
 		return strings.TrimRight(box[:50], "-")
@@ -212,15 +211,6 @@ func randHex(n int) string {
 	b := make([]byte, n)
 	rand.Read(b)
 	return hex.EncodeToString(b)
-}
-
-// Add stores a checked request and its bundle, read from body.
-func (q *Queue) Add(r dash.QueueRequest, body io.Reader, now time.Time) (*queued, error) {
-	tmp, it, err := q.stageBundle(r, body, now)
-	if err != nil {
-		return nil, err
-	}
-	return q.commitStaged(it, tmp, nil, nil)
 }
 
 // stageBundle streams body to a temporary file without holding locks.
@@ -284,10 +274,8 @@ func (q *Queue) commitStaged(it *queued, tmp string, ins []Instance, recentOrigi
 				break
 			}
 		}
-		if !conflict {
-			if have := recentOrigin[it.Box]; have != "" && have != it.OriginKey {
-				conflict = true
-			}
+		if have := recentOrigin[it.Box]; have != "" && have != it.OriginKey {
+			conflict = true
 		}
 		if !conflict {
 			for _, o := range q.items {
@@ -429,7 +417,7 @@ func (q *Queue) mark(it *queued, t time.Time, phase, uid string) error {
 type scriptRun struct {
 	job string
 	at  time.Time // when the start began
-	uid string    // the box's boxUID; "" from a boxd before #373
+	uid string    // the box's boxUID; "" from v0.2.0, which didn't keep it
 }
 
 // scriptRun is the start of it whose script may have run, or nil when none
@@ -445,7 +433,8 @@ func (q *Queue) scriptRun(it *queued) *scriptRun {
 
 // on says whether in is the box the script was for, and not one made since
 // under its name. Without a UID, it is when that start was the last to reserve
-// its setup, or when it was there before the start began.
+// its setup, or when it was there before the start began. v0.2.0 writes queue
+// files without one, so that part can go once no v0.2.0 host is left to upgrade.
 func (r *scriptRun) on(in Instance) bool {
 	if r.uid != "" {
 		return boxUID(in) == r.uid
@@ -490,18 +479,12 @@ func (q *Queue) StartingFor(box string) []dash.Job {
 func viewOf(it *queued) dash.Job {
 	at := it.QueuedAt
 	j := dash.Job{Key: dash.JobKey(it.Box, it.ID, at), ID: it.ID, Box: it.Box, State: dash.JobQueued,
-		StartedAt: at, QueuedAt: &at, Size: it.Size, GPU: it.GPU, Command: strings.Join(it.Command, " ")}
-	if j.Size == "" {
-		j.Size = mode.DefaultSize
-	}
+		StartedAt: at, QueuedAt: &at, Command: strings.Join(it.Command, " ")}
 	var m meta
 	if json.Unmarshal(it.Meta, &m) == nil {
 		fillMeta(&j, &m)
-		j.Size, j.GPU = it.Size, it.GPU
-		if j.Size == "" {
-			j.Size = mode.DefaultSize
-		}
 	}
+	j.Size, j.GPU = cmp.Or(it.Size, mode.DefaultSize), it.GPU
 	j.Kind = dash.Classify(j.Command, j.GPU)
 	return j
 }

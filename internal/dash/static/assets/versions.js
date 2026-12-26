@@ -36,7 +36,7 @@ function drift(b, t, trayUp, updates) {
   if (!c) return { text: "boxd and tray are different builds", why: "Both say " + b.tag + " but were built from different commits." };
   const [newer, older, behind, ahead] = c > 0 ? [b, t, "tray", "boxd"] : [t, b, "boxd", "tray"];
   const part = behind === "tray" ? t : b;
-  const channel = (part.channels && updates?.channel) || "stable"; // a build from before the choice follows stable
+  const channel = updates?.channel || "stable";
   if (channel === "off" || part.updatesOff) return { text: ahead + " runs " + newer.tag + ", " + behind + " " + older.tag, why: "Updates are off for " + behind + ", so it stays on " + older.tag + " until you install another build or turn them on." };
   if (behind === "tray" && !trayUp) return { text: "tray is behind boxd", why: "The tray isn't running, so it can't update; it checks for a release hourly while it runs." };
   // The nightly channel installs nightlies newer than the one it holds. Any other prerelease was

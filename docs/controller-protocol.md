@@ -20,9 +20,7 @@ On a host, boxd serves `/v1/*` from `internal/controller`'s `MemServer` when `bo
 ```json
 "manager": {
   "host_token_file": "/etc/agent-box/controller-host-token",
-  "client_token_file": "/etc/agent-box/controller-client-token",
-  "pause_file": "/var/lib/agent-box/cloud-pause.json",
-  "priorities_file": "/var/lib/agent-box/priorities.json"
+  "client_token_file": "/etc/agent-box/controller-client-token"
 }
 ```
 
@@ -31,21 +29,17 @@ On a host, boxd serves `/v1/*` from `internal/controller`'s `MemServer` when `bo
 - It's reached at the host's `tailscale serve` address (`https://<host>.<tailnet>.ts.net`), so
   only the tailnet can use it. Modal and guest hosts outside the tailnet can't.
 - The manager's own boxd publishes to it over loopback (`"url": "http://127.0.0.1:7766"`).
-- Only the cloud pause, host notes, the tier list, which hosts are off and cloud hosts' limits are written to disk
-  (`pause_file` and `priorities_file`, which default to the paths above, `notes_file`, which
-  defaults to `/var/lib/agent-box/notes.json`, `off_file`, to
-  `/var/lib/agent-box/hosts-off.json`, and `limits_file`, to `/var/lib/agent-box/limits.json`).
-  The tier list's file, `off_file` and `limits_file` are read and written
-  as the pause's is, and one that can't be read makes `GET /v1/fleet` answer `500`, never an
+- Only the cloud pause, host notes, the tier list, which hosts are off and cloud hosts' limits are
+  written to disk (`cloud-pause.json`, `notes.json`, `priorities.json`, `hosts-off.json` and
+  `limits.json` in `/var/lib/agent-box`, the one place boxd can write: `ProtectSystem=strict`). The
+  last three are read and written as the pause's is, and one that can't be read makes `GET /v1/fleet` answer `500`, never an
   empty list. Host states
   are kept in memory. A notes file that can't be read answers `500` to every notes route, and
   one that can't be written answers a write `500` and leaves the notes as they were. After the
   manager restarts, hosts push again within about five minutes, which is the publisher's longest
   backoff. If the pause file can't be read,
   `GET /v1/cloud/pause` answers `500`, which box treats as paused. If it can't be written, a
-  `PUT` answers `500` and the pause doesn't change. A missing file means not paused, so moving
-  `pause_file` drops a pause that was set. boxd can write only under `/var/lib/agent-box`
-  (`ProtectSystem=strict`), so the file has to live there.
+  `PUT` answers `500` and the pause doesn't change. A missing file means not paused.
 - Not on a host: the dashboard's queued controls, which the tailnet makes unnecessary (the
   Worker queues them because it can't reach a host, and on the tailnet each host's own page and
   controls answer directly), and one page for every host (`/api/*` across hosts), which only
@@ -191,7 +185,7 @@ The pause on cloud launches, kept in the controller (`meta` key `cloud_pause`).
 
 What the manager holds for the whole fleet (#537): the cloud pause and the tier list, which says
 which host box tries first. The Worker keeps the list in `meta` key `priorities`, a host-run
-manager in `priorities_file`.
+manager in `priorities.json`.
 
 - **Auth:** `GET` takes either token; `PUT` takes `HOST_TOKEN`, as the pause's does: agents
   hold the client token, and the list decides where paid runs go. The client token gets `403`.
@@ -212,7 +206,7 @@ manager in `priorities_file`.
 
 Turns a host off or on for every laptop (#567). box starts and queues no new run on a host that
 is off; jobs already there go on. Any host ID can be off, whether or not it pushes state. The
-Worker keeps them in `meta` key `hosts_off`, a host-run manager in `off_file`.
+Worker keeps them in `meta` key `hosts_off`, a host-run manager in `hosts-off.json`.
 
 - **Auth:** `HOST_TOKEN`, as the tier list: turning a free host off can send runs to a paid one.
   The client token gets `403`.
@@ -232,7 +226,7 @@ keeps what the owner wants. box gives it to the runner with
 [`PUT /v1/config`](runner-protocol.md#put-v1config) when it probes the host for a run, before the run
 starts; a runner that refuses gets no runs until it takes them, since a lowered cap that never
 arrived would go on spending. The Worker keeps them in `meta` key `host_limits`, a host-run manager in
-`limits_file`.
+`limits.json`.
 
 - **Auth:** `HOST_TOKEN`, as the tier list. The client token gets `403`.
 - **Request:** at least one of `capUSD` (`0` to `1000000`, `0` for no cap), `maxConcurrent` (a whole

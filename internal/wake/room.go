@@ -29,18 +29,17 @@ type Budget struct {
 
 // Budget is what boxes may take of a machine read as m, whose runtime is off: what is free,
 // less the owner's share and the runtime's own, and never more than the runtime can give
-// its boxes (boxShare). Memory is in whole GiB, as Incus caps are. A reading without a CPU
-// count (a waker from before the count) gives no CPU budget: -1.
+// its boxes (boxShare). Memory is in whole GiB, as Incus caps are.
 func (m Machine) Budget() Budget {
-	b := Budget{CPUs: -1, Memory: (m.MemFree - OwnerMemory - RuntimeMemory) >> 30 << 30}
+	b := Budget{
+		CPUs:   max(int(float64(m.CPUs)*(100-m.CPUPct)/100)-OwnerCPUs, 0),
+		Memory: (m.MemFree - OwnerMemory - RuntimeMemory) >> 30 << 30,
+	}
 	if b.Memory < 0 {
 		b.Memory = 0
 	}
 	if m.RuntimeMax > 0 {
 		b.Memory = min(b.Memory, m.boxShare())
-	}
-	if m.CPUs > 0 {
-		b.CPUs = max(int(float64(m.CPUs)*(100-m.CPUPct)/100)-OwnerCPUs, 0)
 	}
 	return b
 }
@@ -56,7 +55,7 @@ func (m Machine) Fits(sz mode.Size) string {
 		return fmt.Sprintf("its runtime may have %s of memory, %s of it for boxes, and a %s box needs %s", gib(m.RuntimeMax), gib(m.boxShare()), sz.Name, sz.Memory)
 	case b.Memory < need:
 		return fmt.Sprintf("%s RAM free, and a %s box needs %s with %s kept back", gib(m.MemFree), sz.Name, sz.Memory, gib(OwnerMemory+RuntimeMemory))
-	case b.CPUs >= 0 && b.CPUs < sz.CPUs:
+	case b.CPUs < sz.CPUs:
 		return fmt.Sprintf("CPU %.0f%% busy on %d CPUs, and a %s box needs %d idle with %d kept back", m.CPUPct, m.CPUs, sz.Name, sz.CPUs, OwnerCPUs)
 	case m.DiskFree < OwnerDisk:
 		return fmt.Sprintf("%s disk free, and %s is kept back", gib(m.DiskFree), gib(OwnerDisk))

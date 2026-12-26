@@ -20,5 +20,6 @@ func notesHandler(now func() time.Time) http.Handler {
 		Specs: map[string]string{"gpu": "Example GPU, 8 GB", "reliability": "crashes ~2x a week", "availability": "weekends; evenings are My PC"}})
 	client.AppendNote(ctx, id, controller.AppendNoteRequest{By: "agent: claude-code t3 example-thread", Text: "Lost power during job pc.20261126-040000-abcd; the PC rebooted."})
 	client.AppendNote(ctx, id, controller.AppendNoteRequest{By: "agent: codex t3 other-thread", Text: "Disk was slow during a large build: about 40 MB/s writes."})
-	return (&boxd.Server{W: &boxd.Watcher{}, Notes: boxd.HostNotesStore{Client: client, ID: id, Editable: true}}).Handler()
+	w := &boxd.Watcher{Whois: func(context.Context, string) string { return "" }}
+	return (&boxd.Server{W: w, Notes: boxd.HostNotesStore{Client: client, ID: id, Editable: true}}).Handler()
 }

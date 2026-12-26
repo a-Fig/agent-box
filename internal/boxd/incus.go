@@ -61,7 +61,6 @@ type Instance struct {
 // InstanceState is GET /1.0/instances/{name}/state; nil for a stopped box, or one deleted since
 // the list.
 type InstanceState struct {
-	Pid    int64 `json:"pid"`
 	Memory struct {
 		Usage int64 `json:"usage"`
 	} `json:"memory"`
