@@ -2213,40 +2213,75 @@ a.hbar:hover .truncate {
 
 /* A cloud host's page (cloud.js): its spend takes the width two meters would. */
 .cloud-meters {
-  grid-template-columns: minmax(0, 2fr) repeat(2, minmax(0, 1fr));
+  grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
 }
 .meter-under {
   margin-top: 0.375rem;
   font-size: 0.75rem;
   color: var(--muted-foreground);
 }
-.cloud-limits {
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 1rem 1.5rem;
-  max-width: 44rem;
-}
-.cloud-limits > .conn-actions,
-.cloud-limits > .row-error {
-  grid-column: 1 / -1;
-}
-.row > .row-description + .cloud-limits:first-child {
-  margin-top: 0;
-}
-.cloud-pause {
+.cloud-requests {
   margin-left: auto;
 }
+.cloud-requests.near {
+  color: var(--warning-foreground);
+}
+.limit-field {
+  width: 7rem;
+}
+.limit-unit {
+  font-size: 0.75rem;
+  color: var(--muted-foreground);
+}
+.limit-unit:first-child {
+  margin-left: 0.6875rem;
+}
+.limit-unit:first-child + input {
+  padding-left: 0;
+}
+.limit-unit:last-child {
+  margin-right: 0.6875rem;
+}
+.limits-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem 1.5rem;
+}
+.limits-foot > :first-child {
+  flex: 1 1 16rem;
+}
+.limits-foot > .row-control {
+  margin-left: auto;
+}
+.limits-foot[hidden],
+.limits-foot > [hidden] {
+  display: none;
+}
+.limits-note {
+  padding: 0 1rem;
+  font-size: 0.75rem;
+  color: var(--muted-foreground);
+}
 @media (max-width: 767px) {
+  .cloud-head {
+    flex-wrap: wrap;
+  }
+  .cloud-head > .host-title {
+    flex-basis: calc(100% - 3.375rem); /* all but the icon, so the buttons go under */
+  }
+  .cloud-head .host-name {
+    flex-wrap: wrap;
+  }
   .cloud-meters {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-  .cloud-spend {
-    grid-column: 1 / -1;
-  }
-  .cloud-limits {
     grid-template-columns: minmax(0, 1fr);
   }
-  .cloud-pause {
+  .cloud-requests {
     margin-left: 0;
+  }
+  .limits .row-grid {
+    grid-template-columns: minmax(0, 1fr) auto; /* a short box fits beside its label */
   }
 }
 

@@ -60,9 +60,9 @@ test("the sidebar's Fleet shows each cloud host's state and spend", async (t) =>
   const { page } = await cloudPage(t, [host("ok"), host("warm", { budget: budget(19.5, 25) }), host("capped", { budget: budget(25, 25) }), host("held", { paused: true })], "#overview");
   const cases = [
     ["ok", "dot-on", "Ready · $3 of $25"],
-    ["warm", "dot-warn", "Near its cap · $19.50 of $25"],
+    ["warm", "dot-warn", "Near cap · $19.50 of $25"],
     ["capped", "dot-bad", "Cap reached · $25 of $25"],
-    ["held", "dot-off", "Paused on the runner · $3 of $25"],
+    ["held", "dot-off", "Paused · $3 of $25"],
   ];
   for (const [name, dot, line] of cases) {
     const row = sideRow(page, name);
@@ -81,7 +81,7 @@ test("the spend meter warns at warnAt and turns red at the cap", async (t) => {
   await page.getByText("$3.16 of $25.00", { exact: true }).waitFor();
   await page.getByText("$0.04 of it is jobs still running · $30.00 of free credit covers it so far", { exact: true }).waitFor();
   await page.getByText("2 of 4", { exact: true }).waitFor();
-  await page.getByText("2,412 of 100,000", { exact: true }).waitFor();
+  await page.getByText("Controller: 2,412 of 100,000 requests today", { exact: true }).waitFor();
   assert.equal(await page.title(), "modal · agent-box");
 
   const c = state.cloud[0];
@@ -92,8 +92,8 @@ test("the spend meter warns at warnAt and turns red at the cap", async (t) => {
   await event(page, "cloud", { cloud: [c], cloudPaused: false });
   assert.equal(await spend.getAttribute("class"), "bar full");
   await page.locator(".badge-bad").getByText("Cap reached").waitFor();
-  // An event without the controller takes its meter away.
-  assert.equal(await page.getByRole("meter", { name: "Controller requests" }).count(), 0);
+  // An event without the controller takes its requests away.
+  assert.equal(await page.getByText("requests today", { exact: false }).count(), 0);
 });
 
 test("Pause and Resume post the page's cloud pause and show it", async (t) => {
@@ -105,7 +105,6 @@ test("Pause and Resume post the page's cloud pause and show it", async (t) => {
     assert.equal(route.request().headers()["x-agent-box"], "1");
     await route.fulfill({ json: { cloud: state.cloud, cloudPaused: body.paused, controller: state.controller } });
   });
-  await page.getByText("box cloud stop", { exact: true }).first().waitFor();
   await page.getByRole("button", { name: "Pause cloud launches" }).click();
   await page.getByRole("button", { name: "Resume cloud launches" }).waitFor();
   await page.getByText("Cloud launches are paused from this page.").waitFor();
@@ -130,10 +129,20 @@ test("a cloud host nobody reported has a page that says so", async (t) => {
   assert.equal(await page.locator('[data-key^="host-cloud-"]').count(), 0);
 });
 
+test("on a phone the name keeps its line, with the buttons under it", async (t) => {
+  const { page } = await cloudPage(t, [host("modal-gpu", { running: 2, paused: true })], "#fleet/cloud/modal-gpu");
+  await page.setViewportSize({ width: 390, height: 844 });
+  const name = await page.getByRole("heading", { name: "modal-gpu", exact: true }).boundingBox();
+  const pause = await page.getByRole("button", { name: "Pause cloud launches" }).boundingBox();
+  assert.ok(name.height < 40, "the name wraps: " + name.height);
+  assert.ok(pause.y > name.y + name.height, "the button is beside the name");
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "the page scrolls sideways");
+});
+
 test("in a browser tab the runner's buttons are left out and the page says where they are", async (t) => {
   const { page } = await cloudPage(t, [host("modal", { running: 2, paused: true })], "#fleet/cloud/modal");
   await page.getByRole("heading", { name: "modal", exact: true }).waitFor();
-  await page.getByText("ends them, as does Stop jobs in box app on the laptop.", { exact: false }).waitFor();
+  await page.getByText("box cloud stop ends running jobs", { exact: true }).waitFor();
   assert.equal(await page.getByRole("button", { name: "Stop jobs" }).count(), 0);
   assert.equal(await page.getByRole("button", { name: "Resume runner" }).count(), 0);
 });
@@ -145,7 +154,6 @@ test("in box app, Stop jobs asks first, then runs box cloud stop on the laptop",
     calls.push([op, JSON.parse(arg)]);
     return answer;
   });
-  await page.getByText("Stop jobs ends them.", { exact: false }).waitFor();
   await page.getByRole("button", { name: "Stop jobs" }).click();
   const dialog = page.getByRole("alertdialog");
   await dialog.getByText("Stop jobs on modal?").waitFor();
@@ -210,12 +218,17 @@ test("a cloud host's page changes its limits from a browser tab, and says when t
   assert.equal(await cap.inputValue(), "25");
   assert.equal(await page.getByLabel("Longest run (minutes)").inputValue(), "60");
   assert.equal(await page.getByLabel("Kept after a job (minutes)").inputValue(), "5");
-  assert.equal(await save.isDisabled(), true);
+  assert.equal(await save.count(), 0);
 
   await cap.fill("-4");
   await save.click();
-  await page.getByRole("alert").getByText("Monthly cap (USD) must be a number from 0 to 1,000,000.").waitFor();
+  await page.getByRole("alert").getByText("Monthly cap must be a number from 0 to 1,000,000.").waitFor();
   assert.deepEqual(sent, []);
+  await page.getByRole("button", { name: "Discard" }).click();
+  await save.waitFor({ state: "hidden" });
+  assert.equal(await cap.inputValue(), "25");
+  assert.equal(await page.getByRole("alert").count(), 0);
+  assert.equal(await save.count(), 0);
 
   // What is typed outlives an event's redraw, and only what changed is sent.
   await cap.fill("40");
@@ -226,7 +239,7 @@ test("a cloud host's page changes its limits from a browser tab, and says when t
   await page.getByText("The runner still has $25.00 a month, runs up to 60 min.", { exact: false }).waitFor();
   assert.deepEqual(sent, [["/api/hosts/tona/limits", { capUSD: 40, maxTimeoutSec: 90 }]]);
   assert.equal(await cap.inputValue(), "40");
-  assert.equal(await save.isDisabled(), true);
+  assert.equal(await save.count(), 0);
 
   // box gave them to the runner: no longer waiting. One it refuses says why.
   const has = daytona({ budget: budget(3, 40), maxTimeoutSec: 90, reportedAt: "2026-11-24T17:31:00Z" });
@@ -247,20 +260,20 @@ test("the month's spend is corrected to a typed total, and later jobs add to it"
   });
   const spent = page.getByLabel("Spent this month (USD)");
   const report = (more) => event(page, "cloud", { cloud: [{ ...had, ...more }], cloudPaused: false, controller: state.controller });
-  assert.equal(await spent.inputValue(), "3.5");
+  assert.equal(await spent.inputValue(), "3.50");
   assert.equal(await page.getByText("corrected by hand", { exact: false }).count(), 0);
   await spent.fill("18.2");
   await page.getByRole("button", { name: "Save", exact: true }).click();
   await page.getByText("The runner still has $3.50 spent.", { exact: false }).waitFor();
   assert.deepEqual(sent, [{ spentAdjust: { month: "2026-11", usd: 14.7 } }]);
-  assert.equal(await spent.inputValue(), "18.2");
+  assert.equal(await spent.inputValue(), "18.20");
 
   // The runner has it, and a job then costs a dollar.
   await report({ budget: budget(18.7, 25, { runningUSD: 0.5 }), spentAdjust: sent[0].spentAdjust });
   await page.getByText("$19.20 of $25.00", { exact: true }).waitFor();
   await page.getByText("corrected by hand, box had counted $4.50", { exact: false }).waitFor();
   assert.equal(await page.getByText("The runner still has").count(), 0);
-  assert.equal(await spent.inputValue(), "19.2");
+  assert.equal(await spent.inputValue(), "19.20");
   // A second correction replaces the first.
   await spent.fill("10");
   await page.getByRole("button", { name: "Save", exact: true }).click();

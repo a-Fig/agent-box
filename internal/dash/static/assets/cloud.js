@@ -14,6 +14,7 @@ import { S, cloudID, post, applyCloud, changed, toast, inApp, call } from "./sto
 import { hint } from "./tip.js";
 import { section, empty, confirmDialog } from "./views.js";
 import { hostKind } from "./host.js";
+import { row } from "./settings.js";
 import { ours } from "./laptop.js";
 
 export { cloudPage, cloudStatus, cloudLink, cloudLine, cloudLeave };
@@ -49,9 +50,9 @@ function cloudStatus(c) {
   const cap = b?.capUSD || 0;
   const spent = spend(c);
   if (S.cloudPaused) return { key: "paused", label: "Paused", dot: "dot-off", badge: "badge-outline", why: "Cloud launches are paused from this page, so box sends no new job to a cloud host." + (c.paused ? " The runner itself is paused too." : "") };
-  if (c.paused) return { key: "paused", label: "Paused on the runner", dot: "dot-off", badge: "badge-outline", why: "The runner itself is paused, so it takes no job from any agent. " + (inApp() ? "Resume runner starts it again." : "box cloud resume, or Resume runner in box app, starts it again.") };
+  if (c.paused) return { key: "paused", label: "Paused on the runner", short: "Paused", dot: "dot-off", badge: "badge-outline", why: "The runner itself is paused, so it takes no job from any agent. " + (inApp() ? "Resume runner starts it again." : "box cloud resume, or Resume runner in box app, starts it again.") };
   if (cap > 0 && spent >= cap) return { key: "capped", label: "Cap reached", dot: "dot-bad", badge: "badge-bad", why: "This month's spend reached the runner's cap, so it takes no new job until next month or a higher cap." };
-  if (cap > 0 && b.warnAt > 0 && spent / cap >= b.warnAt) return { key: "warn", label: "Near its cap", dot: "dot-warn", badge: "badge-warn", why: "This month's spend passed " + Math.round(b.warnAt * 100) + "% of the runner's cap." };
+  if (cap > 0 && b.warnAt > 0 && spent / cap >= b.warnAt) return { key: "warn", label: "Near its cap", short: "Near cap", dot: "dot-warn", badge: "badge-warn", why: "This month's spend passed " + Math.round(b.warnAt * 100) + "% of the runner's cap." };
   if (c.maxConcurrent > 0 && c.running >= c.maxConcurrent) return { key: "busy", label: "Busy", dot: "dot-shared", badge: "badge-shared", why: "Every job slot on the runner is taken; the next cloud run waits for one." };
   return { key: "ready", label: "Ready", dot: "dot-on", badge: "badge-on", why: "Takes cloud jobs when the PCs have no room." };
 }
@@ -60,7 +61,7 @@ function cloudStatus(c) {
 function cloudLine(c) {
   const st = cloudStatus(c);
   const cap = c.budget?.capUSD || 0;
-  return st.label + (c.budget ? " · " + usdShort(spend(c)) + (cap > 0 ? " of " + usdShort(cap) : "") : "");
+  return (st.short || st.label) + (c.budget ? " · " + usdShort(spend(c)) + (cap > 0 ? " of " + usdShort(cap) : "") : "");
 }
 
 const MODES = {
@@ -142,11 +143,6 @@ function runnerButtons(c) {
   return out;
 }
 
-// What ends jobs already running, said where the pause is explained.
-function stopHow() {
-  return inApp() ? ["Stop jobs ends them."] : [h("code", null, "box cloud stop"), " ends them, as does Stop jobs in box app on the laptop."];
-}
-
 // A meter as the PC's card draws them, with a line under it. cls is "", "hot" or "full".
 function meter(label, value, p, cls, tip, under, key) {
   return h(
@@ -180,12 +176,22 @@ function spendMeter(c) {
 function runningMeter(c) {
   const max = c.maxConcurrent || 0;
   const p = max ? Math.min(100, (c.running / max) * 100) : null;
-  return meter("Running", c.running + " of " + max, p, max && c.running >= max ? "full" : "", "Jobs running on the runner now, of the most it runs at once.", null, "running");
+  // The button that ends them is in box app only.
+  const under = c.running > 0 && !inApp() ? [h("code", null, "box cloud stop"), " ends running jobs"] : null;
+  return meter("Running", c.running + " of " + max, p, max && c.running >= max ? "full" : "", "Jobs running on the runner now, of the most it runs at once.", under, "running");
 }
 
-function controllerMeter(u) {
-  const p = u.limit ? Math.min(100, (u.requests / u.limit) * 100) : null;
-  return meter("Controller requests", count(u.requests) + " of " + count(u.limit), p, p >= 100 ? "full" : p >= 80 ? "hot" : "", "Requests the fleet controller (a free Cloudflare Worker) has answered today, of its free daily limit.", "requests today" + (u.day ? " (" + u.day + ", UTC)" : ""), "controller");
+// Under the meters: how old they are, and the fleet controller's own requests, which aren't this
+// host's.
+function reportLine(c) {
+  const u = S.controller;
+  const near = u?.limit && u.requests / u.limit >= 0.8;
+  return h(
+    "div",
+    { class: "row room" },
+    h("span", null, h("span", hint("box reports a cloud host each time it probes one or a job on it ends.", {}, "cloud-reported"), "Reported"), timeEl("ago", c.reportedAt, (c.reportedBy ? " from " + c.reportedBy : "") + " ")),
+    u ? h("span", { class: "cloud-requests" + (near ? " near" : "") }, h("span", hint("Requests the fleet controller (a free Cloudflare Worker) has answered today" + (u.day ? " (" + u.day + ", UTC)" : "") + ", of its free daily limit.", {}, "cloud-controller"), "Controller"), ": " + count(u.requests) + " of " + count(u.limit) + " requests today") : null,
+  );
 }
 
 // The limits a person can change here. now is what the runner last reported, in the field's unit:
@@ -195,26 +201,29 @@ function controllerMeter(u) {
 // box's estimate, so later jobs add to it (dash.SpentAdjust).
 const mins = (sec) => (sec == null ? null : Math.round((sec / 60) * 100) / 100);
 const cents = (v) => Math.round(v * 100) / 100;
+const money = (v) => (Number.isInteger(v) ? String(v) : v.toFixed(2));
 const LIMITS = [
   {
     name: "spentAdjust",
     flag: "spent",
-    label: "Spent this month (USD)",
+    label: "Spent this month",
+    unit: "$",
     // Until box reports this month's spend there is none to correct.
     now: (c) => (c.spentAdjust && c.budget?.month >= new Date(clock.now()).toISOString().slice(0, 7) ? cents(spend(c)) : null),
     wanted: (c, a) => (a.month === c.budget?.month ? cents(estimate(c) + a.usd) : null),
     send: (c, v) => ({ month: c.budget.month, usd: Math.round((v - estimate(c)) * 1e6) / 1e6 }),
-    of: (v) => v,
+    of: money,
     to: (v) => v,
     min: 0,
     max: 1e6,
-    about: "box only estimates this. Type the total from the provider's own page, before any free credit, and the cap counts from it. It is most exact with no job running.",
+    about: ["An ", "estimate", ". Correct it with the total on the provider's own page."],
+    tip: "Type the total before any free credit. The cap counts from it and later jobs add to it, until the month ends. It is most exact with no job running.",
     show: (v) => usd(v) + " spent",
   },
-  { name: "capUSD", flag: "cap", label: "Monthly cap (USD)", now: (c) => (c.budget ? c.budget.capUSD || 0 : null), of: (v) => v, to: (v) => v, min: 0, max: 1e6, about: "At the cap the runner takes no new job until next month. 0 is no cap.", show: (v) => (v ? usd(v) + " a month" : "no monthly cap") },
-  { name: "maxConcurrent", flag: "max-concurrent", label: "Jobs at once", now: (c) => c.maxConcurrent || null, of: (v) => v, to: (v) => v, whole: true, min: 1, max: 100, about: "A run past this waits, or goes to another host.", show: (v) => v + " at once" },
-  { name: "maxTimeoutSec", flag: "max-timeout", label: "Longest run (minutes)", now: (c) => c.maxTimeoutSec || null, of: mins, to: (v) => Math.round(v * 60), min: 1 / 60, max: 1440, about: "The runner ends a job still going after this.", show: (v) => "runs up to " + mins(v) + " min" },
-  { name: "keepSec", flag: "keep", label: "Kept after a job (minutes)", now: (c) => (c.mode === "sandbox" ? (c.keepSec ?? null) : null), of: mins, to: (v) => Math.round(v * 60), min: 0, max: 1440, about: "How long a sandbox stays for box pull. Its machine is paid for meanwhile, unless the provider stops it first.", show: (v) => "kept " + mins(v) + " min" },
+  { name: "capUSD", flag: "cap", label: "Monthly cap", unit: "$", now: (c) => (c.budget ? c.budget.capUSD || 0 : null), of: money, to: (v) => v, min: 0, max: 1e6, about: "No new jobs past this until next month. 0 is no cap.", show: (v) => (v ? usd(v) + " a month" : "no monthly cap") },
+  { name: "maxConcurrent", flag: "max-concurrent", label: "Jobs at once", now: (c) => c.maxConcurrent || null, of: (v) => v, to: (v) => v, whole: true, min: 1, max: 100, about: "More wait, or go to another host.", show: (v) => v + " at once" },
+  { name: "maxTimeoutSec", flag: "max-timeout", label: "Longest run", unit: "min", now: (c) => c.maxTimeoutSec || null, of: mins, to: (v) => Math.round(v * 60), min: 1 / 60, max: 1440, about: "A job still going after this is ended.", show: (v) => "runs up to " + mins(v) + " min" },
+  { name: "keepSec", flag: "keep", label: "Kept after a job", unit: "min", now: (c) => (c.mode === "sandbox" ? (c.keepSec ?? null) : null), of: mins, to: (v) => Math.round(v * 60), min: 0, max: 1440, about: ["How long ", "box pull", " can still copy files."], show: (v) => "kept " + mins(v) + " min", tip: "The sandbox's machine is paid for meanwhile, unless the provider stops it first." },
 ];
 
 const drafts = new Map(); // a cloud host's name → { limit: what is typed }, so a redraw keeps it
@@ -289,52 +298,59 @@ function limitsLine(c) {
   return set.length ? h("p", { class: "row-description" }, ...set) : null;
 }
 
+const UNITS = { $: " (USD)", min: " (minutes)" };
+
+// One limit, as a Settings row: what it is on the left, its box on the right. With a tip, about is
+// in three parts and the middle one carries it.
+function limitRow(c, f) {
+  const id = "limit-" + f.name;
+  const input = h("input", { id, name: f.name, "data-key": id, type: "text", inputmode: "decimal", autocomplete: "off", "aria-label": f.label + (UNITS[f.unit] || ""), "aria-describedby": id + "-about", readonly: saving === c.name, value: drafts.get(c.name)?.[f.name] ?? String(f.of(limitNow(c, f))) });
+  const unit = f.unit && h("span", { class: "limit-unit", "aria-hidden": "true" }, f.unit);
+  return row(h("label", { for: id }, f.label), h("span", { id: id + "-about" }, f.tip ? [f.about[0], h("span", hint(f.tip, {}, id), f.about[1]), f.about[2]] : f.about), h("div", { class: "field limit-field" }, f.unit === "$" ? unit : null, input, f.unit === "$" ? null : unit));
+}
+
 function limitsSection(c) {
-  const more = h("p", { class: "row-description" }, "On or Off, and where it comes in the order, are on ", h("a", { href: "#connections" }, "Connections"), ".");
+  const more = h("a", { href: "#connections" }, "Reorder or turn off");
   if (!S.priorities && !inApp()) {
-    return section("Spend and limits", null, h("div", { class: "group" }, h("div", { class: "row" }, h("p", { class: "row-description" }, "With no fleet controller to keep them, these are changed on the laptop: in box app, or with ", h("code", null, "box hosts set <name> --cap 40"), "."))));
+    return section("Spend and limits", more, h("div", { class: "group" }, h("div", { class: "row" }, h("p", { class: "row-description" }, "With no fleet controller to keep them, these are changed on the laptop: in box app, or with ", h("code", null, "box hosts set <name> --cap 40"), "."))));
   }
   const busy = saving === c.name;
-  const nothing = () => {
+  const err = limitsErr?.name === c.name ? h("p", { class: "row-error", role: "alert" }, limitsErr.text) : null;
+  const line = limitsLine(c);
+  const actions = h(
+    "div",
+    { class: "row-control" },
+    h("button", { class: "btn btn-sm btn-ghost", type: "button", "data-key": "limits-discard", disabled: busy, onclick: () => (drafts.delete(c.name), (limitsErr = null), changed()) }, "Discard"),
+    h("button", { class: "btn btn-sm btn-primary", type: "submit", "data-key": "limits-save", disabled: busy }, busy ? "Saving…" : "Save"),
+  );
+  const foot = h("div", { class: "row limits-foot" }, h("div", null, line, err), actions);
+  // Save and Discard are there only while something typed differs.
+  const show = () => {
     const { change, error } = typedLimits(c);
-    return !error && !Object.keys(change).length;
+    actions.hidden = !busy && !error && !Object.keys(change).length;
+    foot.hidden = actions.hidden && !line && !err;
   };
-  const save = h("button", { class: "btn btn-sm btn-primary", type: "submit", "data-key": "limits-save", disabled: busy || nothing() }, busy ? "Saving…" : "Save");
-  const fields = LIMITS.filter((f) => limitNow(c, f) != null).map((f) => {
-    const id = "limit-" + f.name;
-    const input = h("input", { id, name: f.name, "data-key": id, type: "text", inputmode: "decimal", autocomplete: "off", "aria-describedby": id + "-about", readonly: busy, value: drafts.get(c.name)?.[f.name] ?? String(f.of(limitNow(c, f))) });
-    return h("div", { class: "conn-field" }, h("label", { for: id, class: "row-title" }, f.label), h("div", { class: "field" }, input), h("p", { class: "row-description", id: id + "-about" }, f.about));
-  });
+  show();
   return section(
     "Spend and limits",
-    null,
+    more,
     h(
-      "div",
-      { class: "group" },
-      h(
-        "div",
-        { class: "row" },
-        limitsLine(c),
-        h(
-          "form",
-          {
-            class: "conn-form cloud-limits",
-            oninput: (e) => {
-              drafts.set(c.name, { ...drafts.get(c.name), [e.target.name]: e.target.value.trim() });
-              save.disabled = nothing();
-            },
-            onsubmit: (e) => {
-              e.preventDefault();
-              saveLimits(c);
-            },
-          },
-          fields,
-          h("div", { class: "conn-actions" }, save),
-          limitsErr?.name === c.name ? h("p", { class: "row-error", role: "alert" }, limitsErr.text) : null,
-        ),
-      ),
-      h("div", { class: "row" }, c.kind === "modal" ? null : h("p", { class: "row-description" }, "Each laptop counts its own spend and jobs here, so with several the cap and jobs at once hold for each, and a corrected spend fits only the one that reported last."), more),
+      "form",
+      {
+        class: "group limits",
+        oninput: (e) => {
+          drafts.set(c.name, { ...drafts.get(c.name), [e.target.name]: e.target.value.trim() });
+          show();
+        },
+        onsubmit: (e) => {
+          e.preventDefault();
+          saveLimits(c);
+        },
+      },
+      LIMITS.filter((f) => limitNow(c, f) != null).map((f) => limitRow(c, f)),
+      foot,
     ),
+    c.kind === "modal" ? null : h("p", { class: "limits-note" }, h("span", hint("With several laptops, a corrected spend fits only the one that reported last.", {}, "limits-laptops"), "Each laptop"), " counts its own spend and jobs here."),
   );
 }
 
@@ -356,7 +372,7 @@ function cloudPage(el, key) {
   const paused = S.cloudPaused;
   const pauseBtn = h(
     "button",
-    hint(paused ? "Let box launch cloud jobs again." : "Stop box from launching new cloud jobs, on every cloud host.", { class: "btn btn-sm " + (paused ? "btn-primary" : "btn-outline") + " cloud-pause", type: "button", "data-key": "cloud-pause", "aria-disabled": pausing ? "true" : null, "aria-pressed": paused ? "true" : "false", onclick: togglePause }),
+    hint(paused ? "Let box launch cloud jobs again." : "Stop box from launching new cloud jobs, on every cloud host and for every agent. Jobs already running go on.", { class: "btn btn-sm " + (paused ? "btn-primary" : "btn-outline") + " cloud-pause", type: "button", "data-key": "cloud-pause", "aria-disabled": pausing ? "true" : null, "aria-pressed": paused ? "true" : "false", onclick: togglePause }),
     icon(paused ? "play" : "pause"),
     pausing ? (paused ? "Resuming…" : "Pausing…") : paused ? "Resume cloud launches" : "Pause cloud launches",
   );
@@ -364,26 +380,22 @@ function cloudPage(el, key) {
     h(
       "div",
       { class: "page" },
-      h("div", { class: "page-head host-head" }, h("span", { class: "host-ico" }, icon(kind.icon)), h("div", { class: "host-title" }, h("div", { class: "host-name" }, h("h2", null, c.name)), h("p", null, kind.about))),
-      paused ? h("div", { class: "banner", role: "status" }, icon("pause"), h("div", null, h("strong", null, "Cloud launches are paused from this page. "), "box sends no new job to a cloud host until you resume. Jobs already running go on.")) : null,
-      section(
-        "Now",
-        null,
+      h(
+        "div",
+        { class: "page-head host-head cloud-head" },
+        h("span", { class: "host-ico" }, icon(kind.icon)),
         h(
           "div",
-          { class: "group" },
-          h(
-            "div",
-            { class: "row" },
-            h("div", { class: "machine-head" }, h("span", hint(st.why, { class: "badge " + st.badge }, "cloud-state"), h("span", { class: "dot " + st.dot }), st.label), h("span", hint(MODES[c.mode] || "", { class: "badge badge-outline" }, "cloud-mode"), c.mode || "function"), pauseBtn, ...runnerButtons(c)),
-            h("p", { class: "mode-note" }, "Pausing stops new cloud launches from this page, for every agent. Jobs already running keep going. ", ...stopHow()),
-            pauseErr ? h("p", { class: "row-error", role: "alert" }, pauseErr) : null,
-            runnerErr?.name === c.name ? h("p", { class: "row-error", role: "alert" }, runnerErr.text) : null,
-          ),
-          h("div", { class: "row" }, h("div", { class: "meters cloud-meters" }, spendMeter(c), runningMeter(c), S.controller ? controllerMeter(S.controller) : null)),
-          h("div", { class: "row room" }, h("span", { class: "muted" }, timeEl("ago", c.reportedAt, "Reported " + (c.reportedBy ? "from " + c.reportedBy + " " : "")), ". box reports a cloud host each time it probes one or a job on it ends.")),
+          { class: "host-title" },
+          h("div", { class: "host-name" }, h("h2", null, c.name), h("span", hint(st.why, { class: "badge " + st.badge }, "cloud-state"), h("span", { class: "dot " + st.dot }), st.label)),
+          h("p", null, kind.label + ", ", h("span", hint(MODES[c.mode] || "", {}, "cloud-mode"), (c.mode || "function") + " mode"), ". Takes jobs when the PCs have no room."),
         ),
+        h("div", { class: "row-control" }, ...runnerButtons(c), pauseBtn),
       ),
+      pauseErr ? h("p", { class: "row-error", role: "alert" }, pauseErr) : null,
+      runnerErr?.name === c.name ? h("p", { class: "row-error", role: "alert" }, runnerErr.text) : null,
+      paused ? h("div", { class: "banner", role: "status" }, icon("pause"), h("div", null, h("strong", null, "Cloud launches are paused from this page. "), "box sends no new job to a cloud host until you resume. Jobs already running go on.")) : null,
+      h("div", { class: "group" }, h("div", { class: "row" }, h("div", { class: "meters cloud-meters" }, spendMeter(c), runningMeter(c))), reportLine(c)),
       limitsSection(c),
     ),
   );
