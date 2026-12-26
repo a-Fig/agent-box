@@ -383,38 +383,30 @@ asks boxd, and boxd has the last word.
 **A run can't land in a runtime that is going down.** `box` launches its box straight on Incus,
 so boxd can't refuse it at the door. They meet on the project instead:
 
-- A drain first sets two keys on the Incus project: `user.agent-box.draining` to `true`, and
-  `user.agent-box.draining-until` to the time the drain ends, ten minutes on. It counts the boxes
-  second.
-- `box`, on an overflow host, reads them after its box exists and before it starts the job. Once
-  the time has passed it is no drain; `true` with no time, or one `box` can't read, is one. The time is the runtime's and
-  `box` compares it with the laptop's clock, so this assumes the runtime's clock is less than ten
-  minutes behind (WSL's can fall behind while the machine sleeps).
-- So either boxd counts the run's box and refuses the drain, or `box` sees the drain, starts
+- A drain sets `user.agent-box.draining` on the Incus project first and counts the boxes second.
+- `box`, on an overflow host, reads that key after its box exists and before it starts the job.
+- So either boxd counts the run's box and refuses the drain, or `box` sees the key, starts
   nothing, finds the host `stopping` and wakes it again. The run says so:
   `<host> began shutting down after idling; nothing started`.
-- The shutdown can also take Incus away before `box` gets as far as reading the keys, and the
+- The shutdown can also take Incus away before `box` gets as far as reading the key, and the
   run's setup then fails. `box` asks the waker, and if the runtime is `stopping` or `off` it
   wakes the host again the same way:
   `<host> shut down after idling as the run was set up; nothing started`.
 - Either happens once a run. A host that turns the run away twice is left out like any other.
-- `box run --box`, which goes straight to the default host, reads the keys too, but doesn't
+- `box run --box`, which goes straight to the default host, reads the key too, but doesn't
   wake the host: it is refused, and says that a run without `--box`, or with `--host`, does.
 - boxd's queue refuses with code `draining` (409) during a drain. Overflow hosts take no queued
   runs anyway.
-- The keys are in Incus's database, so they outlive the shutdown they were set for. The boxd that
-  starts after a wake clears both before it serves, so a run needn't wait out the ten minutes.
+- The key is in Incus's database, so it outlives the shutdown it was set for. The boxd that
+  starts after a wake clears it before it serves, and a poll clears it if that failed.
 - Only a boxd whose `boxd.json` says `"role": "overflow"` drains; any other answers 409.
 - boxd counts the boxes of the `agents` project only, so `hosts.json` refuses a `wake` URL on
   a host whose project is another one.
-- What isn't covered: `box` reads the keys only on a host its own `hosts.json` calls
-  `overflow`. A client that lists the host without the role doesn't read them.
-- If the distro isn't shut down after a drain (`--terminate` failed), the drain ends by itself
-  at its time, and the host takes runs again. The waker tries again after the next idle
-  spell, which on the default times comes first and starts the ten minutes over.
-- A `box` or boxd from before 2026-12-25 knows only the `true`. Such a `box` keeps off a host that
-  drained and wasn't shut down until its boxd clears the keys: at its next start, or when a later
-  drain finds something left.
+- What isn't covered: `box` reads the key only on a host its own `hosts.json` calls
+  `overflow`. A client that lists the host without the role doesn't read it.
+- If the distro isn't shut down after a drain (`--terminate` failed), boxd takes the drain back
+  by itself after two minutes, clears the key at its next poll and takes runs again. The waker tries
+  again after the next idle spell.
 
 `boxd -idle` and `boxd -drain` ask the boxd running on the host, on its loopback address as the
 host's first owner: exit 0 for nothing held (and, with `-drain`, now draining), 3 with what is

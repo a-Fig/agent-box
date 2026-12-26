@@ -14,10 +14,8 @@ import (
 	"github.com/a-Fig/agent-box/internal/mode"
 )
 
-// DrainUntilKey holds when the drain ends: a rig's clock starts at t0, 18:00. An older box
-// knows only the "true". An empty value unsets a key.
-const drainSet = "project set " + mode.Project + " " + mode.DrainingKey + "=true " + mode.DrainUntilKey + "=2026-11-24T18:10:00Z"
-const drainUnset = "project set " + mode.Project + " " + mode.DrainingKey + "= " + mode.DrainUntilKey + "="
+const drainSet = "project set " + mode.Project + " " + mode.DrainingKey + "=true"
+const drainUnset = "project unset " + mode.Project + " " + mode.DrainingKey
 
 // overflowRig is a rig whose boxd is an overflow host's: only that one drains.
 func overflowRig(t *testing.T, cfg map[string]string) *queueRig {
@@ -83,7 +81,7 @@ func TestDrainWithSomethingLeftIsTakenBack(t *testing.T) {
 		if reply.Draining || !strings.Contains(reply.Left, "kept") {
 			t.Fatalf("drain with a kept box = %+v", reply)
 		}
-		// The keys were set before the count and cleared after it.
+		// The key was set before the count and cleared after it.
 		r.f.mu.Lock()
 		set, unset := slices.Index(r.f.cli, drainSet), slices.Index(r.f.cli, drainUnset)
 		r.f.mu.Unlock()
@@ -137,11 +135,44 @@ func TestAnAlwaysOnHostDoesNotDrain(t *testing.T) {
 	}
 }
 
-// The keys outlive the shutdown they were set for. The boxd that starts next clears them.
-func TestClearDrainUnsetsBothKeys(t *testing.T) {
+// The key outlives the shutdown it was set for. The boxd that starts next clears it, and if
+// that fails each poll tries again.
+func TestADrainFromBeforeTheShutdownIsCleared(t *testing.T) {
 	r := overflowRig(t, map[string]string{mode.ProjectModeKey: dash.ModeShared})
-	if err := r.w.ClearDrain(context.Background()); err != nil || r.cliCount(drainUnset) != 1 {
-		t.Fatalf("ClearDrain = %v, writes %v", err, r.f.cli)
+	r.f.set(func() {
+		r.f.cfg[mode.DrainingKey] = "true"
+		r.f.cliErr = func([]string) error { return context.DeadlineExceeded }
+	})
+	if err := r.w.ClearStaleDrain(context.Background()); err == nil {
+		t.Fatal("ClearStaleDrain hid that Incus didn't answer")
+	}
+	r.poll()
+	r.f.set(func() { r.f.cliErr = nil })
+	r.poll()
+	if n := r.cliCount(drainUnset); n != 3 {
+		t.Fatalf("a stale drain key was cleared %d times, want 3 tries: %v", n, r.f.cli)
+	}
+	r.f.set(func() { delete(r.f.cfg, mode.DrainingKey) }) // as Incus now reads
+	r.poll()
+	if n := r.cliCount(drainUnset); n != 3 {
+		t.Fatalf("a poll cleared a key that isn't set: %v", r.f.cli)
+	}
+}
+
+// A poll leaves the key of the drain under way, and clears it once the hold has passed.
+func TestAPollClearsTheKeyOnlyAfterTheHold(t *testing.T) {
+	r := overflowRig(t, map[string]string{mode.ProjectModeKey: dash.ModeShared})
+	r.drain()
+	r.f.set(func() { r.f.cfg[mode.DrainingKey] = "true" }) // as Incus now reads
+	r.c.add(drainHold - time.Second)
+	r.poll()
+	if !r.w.Draining() || r.cliCount(drainUnset) != 0 {
+		t.Fatalf("a poll during a drain: draining %v, writes %v", r.w.Draining(), r.f.cli)
+	}
+	r.c.add(time.Second)
+	r.poll()
+	if r.w.Draining() || r.cliCount(drainUnset) != 1 {
+		t.Fatalf("a poll after the hold: draining %v, writes %v", r.w.Draining(), r.f.cli)
 	}
 }
 

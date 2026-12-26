@@ -202,6 +202,11 @@ func (w *Watcher) Poll(ctx context.Context) {
 		}
 		return
 	}
+	if proj.Config[mode.DrainingKey] != "" {
+		if err := w.ClearStaleDrain(ctx); err != nil {
+			w.logf("boxd: can't clear a stale %s: %v", mode.DrainingKey, err)
+		}
+	}
 	scans, use := w.scanAll(ctx, ins)
 
 	w.mu.Lock()
