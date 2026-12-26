@@ -1,9 +1,6 @@
 // The dashboard's view of the cache (docs/dashboard-cloud.md, "Phase A"): every host's last
 // reported dash.State joined into one, which the page reads as it reads boxd's.
-
-function isPlainObject(value) {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
+import { isPlainObject } from "./http.js";
 
 function list(value) {
   return Array.isArray(value) ? value : [];
@@ -18,19 +15,12 @@ function parseState(row) {
   }
 }
 
-/**
- * Joins the hosts' cached states into one dash.State.
- *
- * - machines, boxes and jobs are the hosts' lists joined, in host-ID order; each machine
- *   carries its host's seenAt and stale (now - seenAt > staleMs);
- * - updates comes from the most recently seen host that reports one;
- * - now is the controller's clock, and source says the state came from here.
- *
- * @param {{ id: string, state: string, seen_at: string }[]} rows
- * @param {Date} now
- * @param {number} staleMs
- * @param {(d: Date) => string} toRFC3339
- */
+// Joins the hosts' cached states (rows of id, state as JSON text, and seen_at) into one dash.State.
+//
+// - machines, boxes and jobs are the hosts' lists joined, in host-ID order; each machine
+//   carries its host's seenAt and stale (now - seenAt > staleMs);
+// - updates comes from the most recently seen host that reports one;
+// - now is the controller's clock, and source says the state came from here.
 export function mergeStates(rows, now, staleMs, toRFC3339) {
   const nowMs = now.getTime();
   const machines = [];
@@ -77,11 +67,7 @@ export function mergeStates(rows, now, staleMs, toRFC3339) {
   return merged;
 }
 
-/**
- * Finds a job by key in the hosts' cached states, newest host first.
- * @param {{ state: string, seen_at: string }[]} rows
- * @param {string} key
- */
+// Finds a job by key in the hosts' cached states, newest host first.
 export function findJob(rows, key) {
   const newest = [...rows].sort((a, b) => (Date.parse(b.seen_at) || 0) - (Date.parse(a.seen_at) || 0));
   for (const row of newest) {

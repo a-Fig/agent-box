@@ -1,5 +1,5 @@
 {
-  "about": "Host notes (#478), run in order against a fresh manager whose clock reads now: boxd's MemServer (internal/controller/notes_test.go) and the Worker (controller/test/notes.test.mjs). token is host, client or none. fill pads a body field with x's to that many characters. times repeats a step, and $i in a body string is the repeat's number from 0. $rev in a body is the last rev a step without ?rev returned. expect is matched as a subset; logLength is the log's length, and firstLogText, firstLogStart and lastLogStart check the first and last entries' text. The hosts are made up.",
+  "about": "Host notes (#478), run in order against a fresh manager whose clock reads now: boxd's MemServer (internal/controller/notes_test.go) and the Worker (controller/test/notes.test.mjs). token is host, client or none. fill pads a body field with x's to that many characters. times repeats a step, and $i in a body string is the repeat's number from 0. $rev in a body is the last rev a step returned. expect is matched as a subset; logLength is the log's length, and firstLogText, firstLogStart and lastLogStart check the first and last entries' text. The hosts are made up.",
   "now": "2026-12-10T05:00:00Z",
   "steps": [
     {"name": "a host with no notes has rev 0", "token": "host", "method": "GET", "path": "/v1/hosts/example-pc/notes",
@@ -46,10 +46,6 @@
      "body": {"rev": "$rev", "by": "owner"}, "fill": {"prose": 16384}, "status": 413, "expect": {"error": "too_large"}},
     {"name": "a request over 32 KiB is refused", "token": "client", "method": "PUT", "path": "/v1/hosts/example-pc/notes",
      "body": {"rev": "$rev", "by": "owner"}, "fill": {"prose": 33000}, "status": 413, "expect": {"error": "too_large"}},
-    {"name": "an earlier version can be read", "token": "client", "method": "GET", "path": "/v1/hosts/example-pc/notes?rev=40",
-     "status": 200, "expect": {"rev": 40}},
-    {"name": "only the last 21 versions are kept", "token": "client", "method": "GET", "path": "/v1/hosts/example-pc/notes?rev=1",
-     "status": 404, "expect": {"error": "not_found"}},
     {"name": "a PUT that leaves a spec out removes it", "token": "client", "method": "PUT", "path": "/v1/hosts/example-pc/notes",
      "body": {"rev": "$rev", "by": "owner", "prose": "An example PC. It crashes now and then.", "specs": {"gpu": "Example GPU, 8 GB"}},
      "status": 200, "expect": {"rev": 54, "prose": {"by": "owner"}, "specs": {"gpu": {"by": "owner"}}}, "specCount": 1},

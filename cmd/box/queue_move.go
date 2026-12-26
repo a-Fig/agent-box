@@ -132,11 +132,11 @@ func (a *App) moveQueued(ctx context.Context, rec jobRecord, id jobID) (moved st
 	})
 	req := fleetPickRequest(o, sz, plan.Repo)
 	req.Queue, req.Moving = false, true
-	if len(others) == 0 || !home.canStartOn(ctx, others, req, plan.Info.Repo) {
+	run := fleetRun{repo: plan.Repo, info: plan.Info}
+	if len(others) == 0 || !home.canStartOn(ctx, others, req, plan.Info.Repo, &run.cloudPaused) {
 		return "", nil, true
 	}
 
-	run := fleetRun{repo: plan.Repo, info: plan.Info}
 	run.info.envKey = envKey(o.Env)
 	run.ref = home.Now().UTC().Format("20060102-150405") + "-" + home.Rand()
 	if run.snap, err = plan.bundle(ctx, home.R, run.ref); err != nil {
@@ -173,15 +173,15 @@ func (a *App) moveQueued(ctx context.Context, rec jobRecord, id jobID) (moved st
 	return r.Job, nil, true
 }
 
-// canStartOn says whether one of targets can start the run now.
-func (a *App) canStartOn(ctx context.Context, targets []fleetHost, req pickRequest, origin string) bool {
-	cands, rest := a.probeFleetTiers(ctx, nil, targets, req, origin)
+// canStartOn says whether one of targets can start the run now. paused is probeFleetTiers's.
+func (a *App) canStartOn(ctx context.Context, targets []fleetHost, req pickRequest, origin string, paused *string) bool {
+	cands, rest := a.probeFleetTiers(ctx, nil, targets, req, origin, paused)
 	for {
 		pick := pickFleetHost(cands, req)
 		if !needsLowerTierProbe(pick, cands, rest) || ctx.Err() != nil {
 			return pick.Action == pickStart && ctx.Err() == nil
 		}
-		cands, rest = a.probeFleetTiers(ctx, cands, rest, req, origin)
+		cands, rest = a.probeFleetTiers(ctx, cands, rest, req, origin, paused)
 	}
 }
 

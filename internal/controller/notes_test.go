@@ -116,7 +116,7 @@ func runNotesScenario(t *testing.T, s *MemServer) {
 			if rec.Code != step.Status {
 				t.Fatalf("%s: status %d, want %d: %v", step.Name, rec.Code, step.Status, got)
 			}
-			if r, ok := got["rev"].(float64); ok && rec.Code == http.StatusOK && !strings.Contains(step.Path, "?") {
+			if r, ok := got["rev"].(float64); ok && rec.Code == http.StatusOK {
 				rev = r
 			}
 		}
@@ -160,14 +160,6 @@ func TestNotesFileKeepsNotesAcrossRestarts(t *testing.T) {
 	s := &MemServer{HostToken: "h", ClientToken: "c", NotesFile: path}
 	runNotesScenario(t, s)
 	again := &MemServer{HostToken: "h", ClientToken: "c", NotesFile: path}
-	rec := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodGet, "/v1/hosts/example-pc/notes?rev=40", nil)
-	req.Header.Set("Authorization", "Bearer c")
-	again.ServeHTTP(rec, req)
-	var n HostNotes
-	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &n) != nil || n.Rev != 40 {
-		t.Fatalf("after a restart, rev 40 = %d %s", rec.Code, rec.Body)
-	}
 	srv := httptest.NewServer(again)
 	defer srv.Close()
 	client := &Client{URL: srv.URL, Token: "c"}

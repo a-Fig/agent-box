@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/a-Fig/agent-box/internal/dash"
+	"github.com/a-Fig/agent-box/internal/mask"
 )
 
 // The history is JSON lines in Dir (docs/ui.md, "History"): events-DATE.jsonl,
@@ -281,7 +282,7 @@ func (h *History) Record(r record) error {
 	r.At = r.At.UTC()
 	if r.Job != nil {
 		j := *r.Job
-		j.Command, j.Reason, j.Tail, j.Repo = Mask(j.Command), Mask(j.Reason), Mask(j.Tail), Mask(j.Repo)
+		j.Command, j.Reason, j.Tail, j.Repo = mask.Mask(j.Command), mask.Mask(j.Reason), mask.Mask(j.Tail), mask.Mask(j.Repo)
 		if r.Type == recJobStart {
 			j.Tail = ""
 		}
@@ -289,7 +290,7 @@ func (h *History) Record(r record) error {
 	}
 	if r.Refusal != nil {
 		f := *r.Refusal
-		f.Reason = Mask(f.Reason)
+		f.Reason = mask.Mask(f.Reason)
 		r.Refusal = &f
 	}
 	b, err := json.Marshal(r)

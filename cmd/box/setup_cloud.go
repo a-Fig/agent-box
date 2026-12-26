@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"crypto/rand"
@@ -246,7 +245,7 @@ func (a *App) setupModal(ctx context.Context, o modalSetup) error {
 	if o.Mode == cloudModeSandbox && o.MaxTimeout+o.Keep > 24*time.Hour {
 		return errors.New("--max-timeout plus --keep must be at most 24h in sandbox mode (Modal's sandbox limit)")
 	}
-	if o.Endpoint != "" && !validCloudEndpoint(o.Endpoint) {
+	if o.Endpoint != "" && !controller.ValidControllerURL(o.Endpoint) {
 		return errors.New("--endpoint must be an absolute https:// URL without credentials, query, or fragment")
 	}
 	if o.TokenIn == "" {
@@ -288,6 +287,30 @@ func (a *App) setupModal(ctx context.Context, o modalSetup) error {
 		if !o.Given["keep"] {
 			costKeep = "as long as it does now"
 		}
+	}
+	// A workspace has one runner, so a second host for it would be the first under another name.
+	// modal deploy names the workspace only once it has run: a new name needs --endpoint to say it
+	// is another one.
+	hosts, err := a.configuredHosts()
+	if err != nil {
+		return err
+	}
+	taken := func(endpoint string) error {
+		for _, h := range hosts {
+			if h.Kind != hostKindModal || h.Name == o.Name {
+				continue
+			}
+			if endpoint == "" && !rerun {
+				return fmt.Errorf("%s is your Modal host already: --name %s updates it. For a runner in another Modal workspace, add --endpoint https://<workspace>--agent-box-runner-web-app.modal.run", h.Name, h.Name)
+			}
+			if strings.TrimRight(h.Endpoint, "/") == strings.TrimRight(endpoint, "/") {
+				return fmt.Errorf("%s is the runner at %s already: --name %s updates it", h.Name, endpoint, h.Name)
+			}
+		}
+		return nil
+	}
+	if err := taken(o.Endpoint); err != nil {
+		return err
 	}
 	configJSON, _ := plainJSON(config, "")
 	fmt.Fprintf(out, modalCostText, costCap, costKeep)
@@ -346,14 +369,19 @@ func (a *App) setupModal(ctx context.Context, o modalSetup) error {
 	if r.Code != 0 {
 		return fmt.Errorf("modal deploy exited %d; the end of its output:\n%s", r.Code, lastLines(strings.TrimSpace(r.Stdout+"\n"+r.Stderr), 30))
 	}
-	endpoint := o.Endpoint
+	endpoint, printed := o.Endpoint, pickModalURL(r.Stdout+"\n"+r.Stderr)
 	if endpoint == "" {
-		endpoint = pickModalURL(r.Stdout + "\n" + r.Stderr)
+		endpoint = printed
 		if endpoint == "" {
 			return errors.New("modal deploy didn't print the runner's URL; run again with --endpoint https://<workspace>--agent-box-runner-web-app.modal.run")
 		}
+	} else if printed != "" && strings.TrimRight(printed, "/") != strings.TrimRight(endpoint, "/") {
+		return fmt.Errorf("the runner was deployed at %s, not at --endpoint %s, and hosts.json is unchanged. If the modal CLI is signed in to the wrong workspace, switch it (modal profile activate <workspace>) and run this again; if not, correct --endpoint", printed, endpoint)
 	}
 	fmt.Fprintln(out, "runner:", endpoint)
+	if err := taken(endpoint); err != nil {
+		return err
+	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
@@ -366,13 +394,7 @@ func (a *App) setupModal(ctx context.Context, o modalSetup) error {
 	if err != nil {
 		return err
 	}
-	var applied struct {
-		CapUSD        float64 `json:"capUSD"`
-		MaxConcurrent int     `json:"maxConcurrent"`
-		MaxTimeoutSec int     `json:"maxTimeoutSec"`
-		KeepSec       int     `json:"keepSec"`
-		Mode          string  `json:"mode"`
-	}
+	var applied sandboxConfig
 	if err := ch.doJSON(ctx, http.MethodPut, "/v1/config", config, &applied); err != nil {
 		var se *cloudHTTPStatusError
 		if errors.As(err, &se) && se.status == http.StatusUnauthorized {
@@ -389,13 +411,13 @@ func (a *App) setupModal(ctx context.Context, o modalSetup) error {
 	if err != nil {
 		return err
 	}
+	if err := a.checkHosts(hostsPath, after); err != nil {
+		return err
+	}
 	if err := writeFileAtomic(hostsPath, after, 0o644); err != nil {
 		return err
 	}
 	fmt.Fprintf(out, "%s:\n%s", hostsPath, lineDiff(before, after))
-	if _, err := a.configuredHosts(); err != nil {
-		return fmt.Errorf("hosts.json no longer parses: %w", err)
-	}
 	if line := a.firstNotes(ctx, o.Name, cloudNotes("Modal cloud runner"), cloudSpecs); line != "" {
 		fmt.Fprintln(out, line)
 	}
@@ -611,8 +633,8 @@ func readSecret(src string, stdin io.Reader) ([]byte, error) {
 }
 
 // readModalToken reads proxy-auth headers from a file or stdin ("-"). It
-// takes the token file's own {"headers":{...}} form, a flat JSON object,
-// "Name: value" lines, or Modal's two bare lines (token ID, then secret).
+// takes the token file's own {"headers":{...}} form, or the token ID and secret
+// on two lines.
 func readModalToken(src string, stdin io.Reader) (map[string]string, error) {
 	raw, err := readSecret(src, stdin)
 	if err != nil {
@@ -630,44 +652,24 @@ func parseModalToken(raw []byte) (map[string]string, error) {
 	if text == "" {
 		return nil, errors.New("it is empty")
 	}
-	headers := map[string]string{}
-	if strings.HasPrefix(text, "{") {
-		var wrapped cloudTokenFile
-		if json.Unmarshal([]byte(text), &wrapped) == nil && len(wrapped.Headers) > 0 {
-			headers = wrapped.Headers
-		} else if err := json.Unmarshal([]byte(text), &headers); err != nil {
-			return nil, errors.New(`want {"headers":{"Modal-Key":"...","Modal-Secret":"..."}}, "Name: value" lines, or the token ID and secret on two lines`)
+	bad := errors.New(`want the token ID and secret on two lines, or {"headers":{"Modal-Key":"...","Modal-Secret":"..."}}`)
+	if !strings.HasPrefix(text, "{") {
+		f := strings.Fields(text)
+		if len(f) != 2 || strings.Contains(text, ":") { // a colon: header lines, not an ID and secret
+			return nil, bad
 		}
-	} else {
-		var bare []string
-		sc := bufio.NewScanner(strings.NewReader(text))
-		for sc.Scan() {
-			line := strings.TrimSpace(sc.Text())
-			if line == "" {
-				continue
-			}
-			if k, v, ok := strings.Cut(line, ":"); ok && !strings.Contains(k, " ") {
-				headers[strings.TrimSpace(k)] = strings.TrimSpace(v)
-			} else {
-				bare = append(bare, line)
-			}
-		}
-		switch {
-		case len(bare) == 2 && len(headers) == 0:
-			headers["Modal-Key"], headers["Modal-Secret"] = bare[0], bare[1]
-		case len(bare) != 0:
-			return nil, errors.New(`want "Name: value" lines, or the token ID and secret on two lines`)
-		}
+		return map[string]string{"Modal-Key": f[0], "Modal-Secret": f[1]}, nil
 	}
-	for k, v := range headers {
+	var file cloudTokenFile
+	if json.Unmarshal([]byte(text), &file) != nil || len(file.Headers) == 0 {
+		return nil, bad
+	}
+	for k, v := range file.Headers {
 		if strings.TrimSpace(k) == "" || strings.TrimSpace(v) == "" {
 			return nil, errors.New("a header name or value is empty")
 		}
 	}
-	if len(headers) == 0 {
-		return nil, errors.New("it holds no headers")
-	}
-	return headers, nil
+	return file.Headers, nil
 }
 
 // pickModalURL finds the runner's web endpoint in modal deploy's output,

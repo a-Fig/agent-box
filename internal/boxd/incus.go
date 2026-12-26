@@ -243,21 +243,17 @@ func (s *Socket) Project(ctx context.Context) (Project, error) {
 // CacheUsage reads the project's shared cache volume usage and quota from Incus.
 // ok is false when the volume does not exist or reports no quota.
 func (s *Socket) CacheUsage(ctx context.Context) (used, total int64, ok bool, err error) {
-	path := "/1.0/storage-pools/default/volumes/custom/cache/state?project=" + url.QueryEscape(s.Proj)
 	var st struct {
 		Usage struct {
 			Used  int64 `json:"used"`
 			Total int64 `json:"total"`
 		} `json:"usage"`
 	}
-	err = s.get(ctx, path, &st)
+	err = s.get(ctx, "/1.0/storage-pools/default/volumes/custom/cache/state?project="+url.QueryEscape(s.Proj), &st)
 	if errors.As(err, &errNotFound{}) {
 		return 0, 0, false, nil
 	}
-	if err != nil || st.Usage.Total <= 0 {
-		return 0, 0, false, err
-	}
-	return st.Usage.Used, st.Usage.Total, true, nil
+	return st.Usage.Used, st.Usage.Total, st.Usage.Total > 0, err
 }
 
 func (s *Socket) Exec(ctx context.Context, name, script string, args ...string) ([]byte, error) {

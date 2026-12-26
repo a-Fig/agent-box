@@ -2,12 +2,9 @@ package controller
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
-	"io/fs"
 	"maps"
 	"net/http"
-	"os"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -86,20 +83,12 @@ func (s *MemServer) handlePutHostOff(w http.ResponseWriter, r *http.Request, id 
 // loadOffLocked reads OffFile once. A missing file is no host off; one that
 // can't be read or parsed is an error, never "every host is on".
 func (s *MemServer) loadOffLocked() error {
-	if s.offLoaded || s.OffFile == "" {
+	if s.offLoaded {
 		return nil
-	}
-	b, err := os.ReadFile(s.OffFile)
-	if errors.Is(err, fs.ErrNotExist) {
-		s.offLoaded = true
-		return nil
-	}
-	if err != nil {
-		return err
 	}
 	var off map[string]HostOff
-	if err := json.Unmarshal(b, &off); err != nil {
-		return fmt.Errorf("%s: %w", s.OffFile, err)
+	if err := readSaved(s.OffFile, &off); err != nil {
+		return err
 	}
 	s.off, s.offLoaded = off, true
 	return nil

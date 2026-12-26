@@ -5,11 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"maps"
 	"math"
 	"net/http"
-	"os"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -125,20 +123,12 @@ func (s *MemServer) handleFleet(w http.ResponseWriter) {
 // loadPrioritiesLocked reads PrioritiesFile once. A missing file is an empty
 // list; one that can't be read or parsed is an error, never "no priorities".
 func (s *MemServer) loadPrioritiesLocked() error {
-	if s.prioritiesLoaded || s.PrioritiesFile == "" {
+	if s.prioritiesLoaded {
 		return nil
-	}
-	b, err := os.ReadFile(s.PrioritiesFile)
-	if errors.Is(err, fs.ErrNotExist) {
-		s.prioritiesLoaded = true
-		return nil
-	}
-	if err != nil {
-		return err
 	}
 	var p Priorities
-	if err := json.Unmarshal(b, &p); err != nil {
-		return fmt.Errorf("%s: %w", s.PrioritiesFile, err)
+	if err := readSaved(s.PrioritiesFile, &p); err != nil {
+		return err
 	}
 	s.priorities, s.prioritiesLoaded = p, true
 	return nil

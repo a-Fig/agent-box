@@ -20,11 +20,9 @@ import (
 func TestFleetJobsListUniqueDestinationsWithPartialResults(t *testing.T) {
 	a, out, west, east := lookupTestApp(t, "work")
 	a.HTTP = func(*http.Request) (*http.Response, error) { return nil, fmt.Errorf("dashboard offline") }
-	alias := west
-	alias.Name = "West alias"
 	westAgents := fleetHost{Name: "West agents", Remote: west.Remote, Project: "agents"}
 	offline := fleetHost{Name: "Offline", Remote: "offline", Project: "agents"}
-	writeLookupTestHosts(t, west, alias, offline, east, westAgents)
+	writeLookupTestHosts(t, west, offline, east, westAgents)
 	a.Remote, a.Project = "unregistered", "agents"
 	errs := new(bytes.Buffer)
 	a.Err = errs
@@ -70,7 +68,7 @@ func TestFleetJobsListUniqueDestinationsWithPartialResults(t *testing.T) {
 		t.Fatalf("box jobs exited %d: %s", c, errs)
 	}
 	cli := out.String()
-	if !strings.HasPrefix(cli, "HOST") || !strings.Contains(cli, westAgents.Name) || strings.Contains(cli, alias.Name) || !strings.Contains(errs.String(), "Offline (offline/agents): host offline") {
+	if !strings.HasPrefix(cli, "HOST") || !strings.Contains(cli, westAgents.Name) || !strings.Contains(errs.String(), "Offline (offline/agents): host offline") {
 		t.Fatalf("fleet CLI output = %q, stderr = %q", cli, errs)
 	}
 	fields := strings.Fields(cli)
@@ -189,20 +187,18 @@ func TestFleetJobsPreserveDefaultListings(t *testing.T) {
 	}
 }
 
-func TestFleetJobsReportUnavailableAndConflictingHosts(t *testing.T) {
+func TestFleetJobsReportUnavailableHosts(t *testing.T) {
 	a, _, west, east := lookupTestApp(t, "work")
 	a.HTTP = func(*http.Request) (*http.Response, error) { return nil, fmt.Errorf("dashboard offline") }
-	alias := west
-	alias.Name, alias.DashboardURL = "Conflicting alias", "https://example.com/conflict"
-	writeLookupTestHosts(t, west, alias, east)
+	writeLookupTestHosts(t, west, east)
 	a.R = lookupRunner(func(_ context.Context, cmd Cmd) (Result, error) {
-		if cmd.Args[2] != "list" || cmd.Args[3] != "east:" {
+		if cmd.Args[2] != "list" {
 			return Result{}, fmt.Errorf("unexpected Incus args %q", cmd.Args)
 		}
 		return Result{}, fmt.Errorf("host offline")
 	})
 	jobs, err := a.listJobs(context.Background(), "")
-	if len(jobs) != 0 || err == nil || !strings.Contains(err.Error(), "conflicting dashboard URLs") || !strings.Contains(err.Error(), "East (east/agents): host offline") {
+	if len(jobs) != 0 || err == nil || !strings.Contains(err.Error(), "West (west/work): host offline") || !strings.Contains(err.Error(), "East (east/agents): host offline") {
 		t.Fatalf("listing with no reachable destination = %v, %v", jobs, err)
 	}
 }

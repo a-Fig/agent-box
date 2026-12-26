@@ -9,6 +9,7 @@ import (
 
 	"github.com/a-Fig/agent-box/internal/controller"
 	"github.com/a-Fig/agent-box/internal/dash"
+	"github.com/a-Fig/agent-box/internal/mask"
 )
 
 const (
@@ -21,16 +22,11 @@ const (
 // Publisher subscribes to a Watcher and pushes coalesced, trimmed state
 // snapshots to a fleet controller (docs/controller-protocol.md).
 type Publisher struct {
-	Watcher     *Watcher
-	Client      *controller.Client
-	HostID      string
-	HostName    string
-	Now         func() time.Time
-	MinGap      time.Duration
-	Heartbeat   time.Duration
-	BaseBackoff time.Duration
-	MaxBackoff  time.Duration
-	Logf        func(format string, args ...any)
+	Watcher  *Watcher
+	Client   *controller.Client
+	HostID   string
+	HostName string
+	Logf     func(format string, args ...any)
 
 	seq int64
 }
@@ -71,44 +67,8 @@ func NewPublisherFromConfig(cfg Config, w *Watcher, logf func(string, ...any)) *
 		Client:   &controller.Client{URL: cfg.Controller.URL, Token: token},
 		HostID:   hostID,
 		HostName: cfg.MachineName,
-		Now:      time.Now,
 		Logf:     logf,
 	}
-}
-
-func (p *Publisher) now() time.Time {
-	if p.Now != nil {
-		return p.Now().UTC()
-	}
-	return time.Now().UTC()
-}
-
-func (p *Publisher) minGap() time.Duration {
-	if p.MinGap > 0 {
-		return p.MinGap
-	}
-	return defaultPublishMinGap
-}
-
-func (p *Publisher) heartbeat() time.Duration {
-	if p.Heartbeat > 0 {
-		return p.Heartbeat
-	}
-	return defaultPublishHeartbeat
-}
-
-func (p *Publisher) baseBackoff() time.Duration {
-	if p.BaseBackoff > 0 {
-		return p.BaseBackoff
-	}
-	return defaultPublishBackoff
-}
-
-func (p *Publisher) maxBackoff() time.Duration {
-	if p.MaxBackoff > 0 {
-		return p.MaxBackoff
-	}
-	return defaultPublishMaxBack
 }
 
 func (p *Publisher) logf(format string, args ...any) {
@@ -134,19 +94,11 @@ func (p *Publisher) Run(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
-		var closed bool
-		dirty, closed = drainWatcherEvents(ch, dirty)
-		if closed {
-			cancel()
-			_, ch, cancel = p.Watcher.Subscribe()
-			dirty = true
-		}
-
-		now := p.now()
+		now := time.Now().UTC()
 		due := p.nextDue(dirty, lastAttempt, lastSuccess, backoffUntil)
 		if !now.Before(due) {
 			err := p.pushOnce(ctx, now)
-			doneAt := p.now()
+			doneAt := time.Now().UTC()
 			lastAttempt = doneAt
 			if err == nil {
 				if failures > 0 {
@@ -163,7 +115,7 @@ func (p *Publisher) Run(ctx context.Context) {
 				}
 				failures++
 				dirty = true
-				delay := backoffDelay(p.baseBackoff(), p.maxBackoff(), failures)
+				delay := backoffDelay(defaultPublishBackoff, defaultPublishMaxBack, failures)
 				backoffUntil = doneAt.Add(delay)
 				msg := err.Error()
 				if failures == 1 || msg != lastErr {
@@ -195,11 +147,11 @@ func (p *Publisher) nextDue(dirty bool, lastAttempt, lastSuccess, backoffUntil t
 	var due time.Time
 	if dirty {
 		if !lastSuccess.IsZero() {
-			due = lastSuccess.Add(p.minGap())
+			due = lastSuccess.Add(defaultPublishMinGap)
 		}
 	} else {
 		if !lastAttempt.IsZero() {
-			due = lastAttempt.Add(p.heartbeat())
+			due = lastAttempt.Add(defaultPublishHeartbeat)
 		}
 	}
 	if backoffUntil.After(due) {
@@ -224,10 +176,10 @@ func (p *Publisher) pushOnce(ctx context.Context, now time.Time) error {
 func maskState(st dash.State) dash.State {
 	for i := range st.Jobs {
 		j := &st.Jobs[i]
-		j.Command, j.Reason, j.Tail, j.Repo = Mask(j.Command), Mask(j.Reason), Mask(j.Tail), Mask(j.Repo)
+		j.Command, j.Reason, j.Tail, j.Repo = mask.Mask(j.Command), mask.Mask(j.Reason), mask.Mask(j.Tail), mask.Mask(j.Repo)
 	}
 	for i := range st.Boxes {
-		st.Boxes[i].Repo = Mask(st.Boxes[i].Repo)
+		st.Boxes[i].Repo = mask.Mask(st.Boxes[i].Repo)
 	}
 	return st
 }
@@ -260,17 +212,6 @@ func fitPutStateRequest(id, name string, seq int64, now time.Time, st dash.State
 	for i := range req.State.Jobs {
 		req.State.Jobs[i].Tail = ""
 	}
-	if fitsBodyCap(req) {
-		return req, true
-	}
-
-	// Step 3: drop excess jobs until within MaxBodyBytes.
-	for len(req.State.Jobs) > 0 {
-		req.State.Jobs = req.State.Jobs[:len(req.State.Jobs)/2]
-		if fitsBodyCap(req) {
-			return req, true
-		}
-	}
 	return req, fitsBodyCap(req)
 }
 
@@ -291,18 +232,4 @@ func backoffDelay(base, maxDelay time.Duration, failures int) time.Duration {
 		return maxDelay
 	}
 	return d
-}
-
-func drainWatcherEvents(ch <-chan dash.Event, dirty bool) (newDirty, closed bool) {
-	for {
-		select {
-		case _, ok := <-ch:
-			if !ok {
-				return true, true
-			}
-			dirty = true
-		default:
-			return dirty, false
-		}
-	}
 }

@@ -17,87 +17,53 @@ import (
 // timeout so boxd answers with a clear 502 error before the browser gives up.
 const updateCheckTimeout = 10 * time.Second
 
-// ReleaseLookup finds the latest stable release. update.Client implements it;
+// ReleaseLookup finds the latest releases. update.Client implements it;
 // tests pass a fake so go test never calls GitHub.
 type ReleaseLookup interface {
 	Latest(ctx context.Context) (update.Release, error)
+	// Newest is the nightly channel's release (#329).
+	Newest(ctx context.Context) (update.Release, error)
 }
 
-// UpdateChecker queries the stable release channel on demand, caches the last
-// successful result in memory, and coalesces concurrent checks into one lookup.
-// Checking is strictly read-only and leaves running builds alone.
+// UpdateChecker queries the release channels on demand and caches the last
+// successful result in memory. Checking is strictly read-only and leaves running builds alone.
 type UpdateChecker struct {
-	Lookup  ReleaseLookup
-	Now     func() time.Time // defaults to time.Now
-	BaseCtx context.Context  // optional shutdown context; defaults to context.Background()
+	Lookup ReleaseLookup
+	Now    func() time.Time // defaults to time.Now
 
-	mu       sync.Mutex
-	info     dash.UpdateInfo
-	inflight *inflightCheck
-}
-
-type inflightCheck struct {
-	done chan struct{}
+	mu   sync.Mutex
 	info dash.UpdateInfo
-	err  error
 }
 
-// Each caller can stop waiting without canceling the shared lookup.
 func (c *UpdateChecker) check(ctx context.Context, notify func(dash.UpdateInfo)) (dash.UpdateInfo, error) {
-	if err := ctx.Err(); err != nil {
-		return dash.UpdateInfo{}, err
-	}
-	c.mu.Lock()
-	call := c.inflight
-	if call == nil {
-		call = &inflightCheck{done: make(chan struct{})}
-		c.inflight = call
-		go c.run(call, notify)
-	}
-	c.mu.Unlock()
-	select {
-	case <-call.done:
-		return call.info, call.err
-	case <-ctx.Done():
-		return dash.UpdateInfo{}, ctx.Err()
-	}
-}
-
-func (c *UpdateChecker) run(call *inflightCheck, notify func(dash.UpdateInfo)) {
-	ctx, cancel := context.WithTimeout(c.BaseCtx, updateCheckTimeout)
+	lookup, cancel := context.WithTimeout(ctx, updateCheckTimeout)
 	defer cancel()
 
-	rel, err := c.Lookup.Latest(ctx)
 	var info dash.UpdateInfo
+	rel, err := c.Lookup.Latest(lookup)
 	switch {
 	case errors.Is(err, update.ErrNoStable):
-		err = nil
-	case err == nil && !update.StableTag(rel.Tag):
-		err = fmt.Errorf("latest release %q is not a stable release tag", rel.Tag)
-	case err == nil:
+	case err != nil:
+		return info, err
+	case !update.StableTag(rel.Tag):
+		return info, fmt.Errorf("latest release %q is not a stable release tag", rel.Tag)
+	default:
 		info.Latest = rel.Tag
 	}
 	// The nightly channel's release too, for a host on it (#329). Its failure leaves it unsaid.
-	if n, ok := c.Lookup.(interface {
-		Newest(context.Context) (update.Release, error)
-	}); ok && err == nil {
-		if rel, nerr := n.Newest(ctx); nerr == nil && update.After(rel.Tag, info.Latest) {
-			info.Nightly = rel.Tag
-		}
+	if rel, err := c.Lookup.Newest(lookup); err == nil && update.After(rel.Tag, info.Latest) {
+		info.Nightly = rel.Tag
+	}
+	if err := ctx.Err(); err != nil {
+		return dash.UpdateInfo{}, err // the page went, which may be all that failed Newest
 	}
 
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if err == nil {
-		info.CheckedAt = c.now().UTC()
-		c.info = info
-		if notify != nil {
-			notify(info)
-		}
-	}
-	call.info, call.err = info, err
-	c.inflight = nil
-	close(call.done)
+	info.CheckedAt = c.now().UTC()
+	c.info = info
+	notify(info)
+	return info, nil
 }
 
 func (c *UpdateChecker) now() time.Time {

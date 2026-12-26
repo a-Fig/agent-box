@@ -60,18 +60,6 @@ func (a *App) listJobs(ctx context.Context, box string) ([]JobInfo, error) {
 	for i := range lists {
 		result := &lists[i]
 		host := result.host
-		if !result.bare {
-			tag, err := jobHostTag(host)
-			if err == nil {
-				// A row should only advertise IDs that the reader can resolve.
-				resolved, resolveErr := resolveJobHost(tag, fleetHost{}, hosts)
-				host.DashboardURL, host.TokenFile, host.Mode, err = resolved.DashboardURL, resolved.TokenFile, resolved.Mode, resolveErr
-			}
-			if err != nil {
-				result.err = err
-				continue
-			}
-		}
 		app := a.jobHostApp(host)
 		app.Warn = func(msg string) { result.warnings = append(result.warnings, msg) }
 		wg.Go(func() {

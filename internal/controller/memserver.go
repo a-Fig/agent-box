@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"net/http"
 	"os"
@@ -28,9 +27,6 @@ type MemServer struct {
 	HostToken   string
 	ClientToken string
 	Now         func() time.Time
-	DailyLimit  int
-	// PollSec is the pollSec GET /v1/hosts/{id}/commands answers (default 30).
-	PollSec int
 	// PauseFile, when set, keeps the cloud pause across restarts: it is read
 	// on first use and written on each PUT. Hosts push their state again within
 	// about five minutes (the publisher's longest backoff), so only the pause
@@ -48,15 +44,11 @@ type MemServer struct {
 	// keeps the tier list.
 	OffFile string
 
-	mu        sync.Mutex
-	hosts     map[string]storedHost
-	usageDay  string
-	requests  int
-	waiting   map[string][]Command // host ID -> queued, uncollected commands
-	collected map[string]string    // command ID -> host ID that collected it
-	results   map[string]CommandResult
-	nextCmd   int
-	pause     CloudPause
+	mu       sync.Mutex
+	hosts    map[string]HostRecord
+	usageDay string
+	requests int
+	pause    CloudPause
 
 	pauseLoaded bool // PauseFile has been read
 	notes       map[string]storedNotes
@@ -69,23 +61,11 @@ type MemServer struct {
 	offLoaded bool // OffFile has been read
 }
 
-type storedHost struct {
-	record HostRecord
-	seq    int64
-}
-
 func (s *MemServer) now() time.Time {
 	if s.Now != nil {
 		return s.Now().UTC()
 	}
 	return time.Now().UTC()
-}
-
-func (s *MemServer) dailyLimit() int {
-	if s.DailyLimit > 0 {
-		return s.DailyLimit
-	}
-	return defaultDailyLimit
 }
 
 func (s *MemServer) countRequest(now time.Time) (day string, count int) {
@@ -117,7 +97,7 @@ func (s *MemServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if !s.authorize(w, r, s.ClientToken, s.HostToken) {
 			return
 		}
-		writeJSON(w, http.StatusOK, UsageResponse{Day: day, Requests: count, Limit: s.dailyLimit()})
+		writeJSON(w, http.StatusOK, UsageResponse{Day: day, Requests: count, Limit: defaultDailyLimit})
 	case r.URL.Path == "/v1/cloud/pause" && r.Method == http.MethodGet:
 		if !s.authorizeAny(w, r) {
 			return
@@ -166,7 +146,7 @@ func (s *MemServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if !s.authorizeAny(w, r) {
 			return
 		}
-		s.handleGetNotes(w, r, hostRoute(r.URL.Path, "notes"))
+		s.handleGetNotes(w, hostRoute(r.URL.Path, "notes"))
 	// Notes are the client token's only write (#478): box on the laptop
 	// writes them for the owner and for agents. A host's token can't.
 	case r.Method == http.MethodPut && hostRoute(r.URL.Path, "notes") != "":
@@ -183,17 +163,7 @@ func (s *MemServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if !s.authorize(w, r, s.HostToken, s.ClientToken) {
 			return
 		}
-		s.handleCommands(w, hostRoute(r.URL.Path, "commands"), now)
-	case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/v1/hosts/") && strings.HasSuffix(r.URL.Path, "/result"):
-		if !s.authorize(w, r, s.HostToken, s.ClientToken) {
-			return
-		}
-		parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/v1/hosts/"), "/")
-		if len(parts) != 4 || parts[1] != "commands" || parts[3] != "result" {
-			writeError(w, http.StatusNotFound, "not_found", "Unknown route.")
-			return
-		}
-		s.handleResult(w, r, parts[0], parts[2])
+		s.handleCommands(w, hostRoute(r.URL.Path, "commands"))
 	case r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/v1/hosts/") && strings.HasSuffix(r.URL.Path, "/state"):
 		if !s.authorize(w, r, s.HostToken, s.ClientToken) {
 			return
@@ -218,94 +188,14 @@ func hostRoute(path, leaf string) string {
 	return id
 }
 
-// QueueCommand queues cmd for host as the Worker does for a page's control,
-// filling in its ID and createdAt when unset, and returns its ID.
-func (s *MemServer) QueueCommand(host string, cmd Command) string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if cmd.ID == "" {
-		s.nextCmd++
-		cmd.ID = fmt.Sprintf("c-%d", s.nextCmd)
-	}
-	if cmd.CreatedAt.IsZero() {
-		cmd.CreatedAt = s.now()
-	}
-	if s.waiting == nil {
-		s.waiting = make(map[string][]Command)
-	}
-	s.waiting[host] = append(s.waiting[host], cmd)
-	return cmd.ID
-}
-
-// Result returns the result a host posted for command id.
-func (s *MemServer) Result(id string) (CommandResult, bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	r, ok := s.results[id]
-	return r, ok
-}
-
-func (s *MemServer) handleCommands(w http.ResponseWriter, id string, now time.Time) {
+// handleCommands answers with no commands: only the Worker's page queues controls, and
+// a host-run manager's owners use boxd's own page.
+func (s *MemServer) handleCommands(w http.ResponseWriter, id string) {
 	if !ValidHostID(id) {
 		writeError(w, http.StatusBadRequest, "bad_request", "Invalid host ID.")
 		return
 	}
-	s.mu.Lock()
-	out := []Command{}
-	for _, c := range s.waiting[id] {
-		if now.Sub(c.CreatedAt) > CommandTTL {
-			continue // expired uncollected
-		}
-		out = append(out, c)
-		if s.collected == nil {
-			s.collected = make(map[string]string)
-		}
-		s.collected[c.ID] = id
-	}
-	delete(s.waiting, id)
-	s.mu.Unlock()
-	poll := s.PollSec
-	if poll <= 0 {
-		poll = defaultPollSec
-	}
-	writeJSON(w, http.StatusOK, CommandsResponse{PollSec: poll, Commands: out})
-}
-
-func (s *MemServer) handleResult(w http.ResponseWriter, r *http.Request, id, cid string) {
-	s.mu.Lock()
-	owner, ok := s.collected[cid]
-	s.mu.Unlock()
-	if !ok || owner != id {
-		writeError(w, http.StatusNotFound, "not_found", "Unknown command.")
-		return
-	}
-	// The body is at most MaxResultBodyBytes; allow room for the envelope.
-	r.Body = http.MaxBytesReader(w, r.Body, MaxResultBodyBytes+1024)
-	var res CommandResult
-	if err := json.NewDecoder(r.Body).Decode(&res); err != nil {
-		var maxErr *http.MaxBytesError
-		if errors.As(err, &maxErr) {
-			writeError(w, http.StatusRequestEntityTooLarge, "too_large", "Result exceeds the size limit.")
-			return
-		}
-		writeError(w, http.StatusBadRequest, "bad_request", "Malformed JSON body.")
-		return
-	}
-	if len(res.Body) > MaxResultBodyBytes {
-		writeError(w, http.StatusRequestEntityTooLarge, "too_large", fmt.Sprintf("Result body exceeds the %d-byte limit.", MaxResultBodyBytes))
-		return
-	}
-	if res.Status < 100 || res.Status > 599 {
-		writeError(w, http.StatusBadRequest, "bad_request", "Invalid status.")
-		return
-	}
-	s.mu.Lock()
-	if s.results == nil {
-		s.results = make(map[string]CommandResult)
-	}
-	s.results[cid] = res
-	s.mu.Unlock()
-	w.WriteHeader(http.StatusNoContent)
+	writeJSON(w, http.StatusOK, CommandsResponse{PollSec: defaultPollSec, Commands: []Command{}})
 }
 
 func (s *MemServer) handlePutPause(w http.ResponseWriter, r *http.Request, now time.Time) {
@@ -334,22 +224,33 @@ func (s *MemServer) handlePutPause(w http.ResponseWriter, r *http.Request, now t
 
 // loadPauseLocked reads PauseFile once. A missing file is the zero pause.
 func (s *MemServer) loadPauseLocked() error {
-	if s.pauseLoaded || s.PauseFile == "" {
+	if s.pauseLoaded {
 		return nil
 	}
-	b, err := os.ReadFile(s.PauseFile)
+	var p CloudPause
+	if err := readSaved(s.PauseFile, &p); err != nil {
+		return err
+	}
+	s.pause, s.pauseLoaded = p, true
+	return nil
+}
+
+// readSaved reads the JSON saved at path into v. No path or no file there leaves v
+// as it was; a file that can't be read or parsed is an error.
+func readSaved(path string, v any) error {
+	if path == "" {
+		return nil
+	}
+	b, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
-		s.pauseLoaded = true
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	var p CloudPause
-	if err := json.Unmarshal(b, &p); err != nil {
-		return fmt.Errorf("%s: %w", s.PauseFile, err)
+	if err := json.Unmarshal(b, v); err != nil {
+		return fmt.Errorf("%s: %w", path, err)
 	}
-	s.pause, s.pauseLoaded = p, true
 	return nil
 }
 
@@ -429,15 +330,8 @@ func (s *MemServer) handlePutState(w http.ResponseWriter, r *http.Request, id st
 		return
 	}
 
-	r.Body = http.MaxBytesReader(w, r.Body, MaxBodyBytes)
-	body, err := io.ReadAll(r.Body)
-	if err != nil {
-		var maxErr *http.MaxBytesError
-		if errors.As(err, &maxErr) {
-			writeError(w, http.StatusRequestEntityTooLarge, "too_large", fmt.Sprintf("Request body exceeds the %d-byte limit.", MaxBodyBytes))
-			return
-		}
-		writeError(w, http.StatusBadRequest, "bad_request", "Unable to read request body.")
+	body, ok := readLimited(w, r, MaxBodyBytes)
+	if !ok {
 		return
 	}
 
@@ -453,16 +347,13 @@ func (s *MemServer) handlePutState(w http.ResponseWriter, r *http.Request, id st
 
 	s.mu.Lock()
 	if s.hosts == nil {
-		s.hosts = make(map[string]storedHost)
+		s.hosts = make(map[string]HostRecord)
 	}
-	s.hosts[id] = storedHost{
-		record: HostRecord{
-			ID:     id,
-			Name:   req.Name,
-			SeenAt: now,
-			State:  req.State,
-		},
-		seq: req.Seq,
+	s.hosts[id] = HostRecord{
+		ID:     id,
+		Name:   req.Name,
+		SeenAt: now,
+		State:  req.State,
 	}
 	s.mu.Unlock()
 
@@ -479,7 +370,7 @@ func (s *MemServer) handleHosts(w http.ResponseWriter, now time.Time) {
 
 	hosts := make([]HostRecord, 0, len(ids))
 	for _, id := range ids {
-		rec := s.hosts[id].record
+		rec := s.hosts[id]
 		rec.Stale = now.Sub(rec.SeenAt) > StaleAfter
 		hosts = append(hosts, rec)
 	}

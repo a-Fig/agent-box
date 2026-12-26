@@ -196,6 +196,39 @@ type cloudJob struct {
 	Budget    *cloudBudget  `json:"budget,omitempty"`
 }
 
+// times is when the job started and ended: its ID's time and now, until the runner says.
+func (j cloudJob) times(bareID string, now time.Time) (start, end time.Time) {
+	start, end = jobStart(bareID), now
+	if j.StartedAt != nil && !j.StartedAt.IsZero() {
+		start = *j.StartedAt
+	}
+	if j.EndedAt != nil && !j.EndedAt.IsZero() {
+		end = *j.EndedAt
+	}
+	return start, end
+}
+
+func (j cloudJob) took(bareID string, now time.Time) int64 {
+	start, end := j.times(bareID, now)
+	return max(int64(0), int64(end.Sub(start)/time.Second))
+}
+
+func (j cloudJob) exitCode() int {
+	switch {
+	case j.Exit != nil:
+		return *j.Exit
+	case j.State == "cancelled":
+		return exitDetached
+	}
+	return 0
+}
+
+func (j cloudJob) info(bareID string) JobInfo {
+	start, _ := j.times(bareID, time.Time{})
+	box, _, _ := strings.Cut(bareID, ".")
+	return JobInfo{Job: bareID, Box: box, State: mapCloudJobState(j.State), Code: j.Exit, Started: start.UTC(), LogBytes: j.LogBytes}
+}
+
 type cloudJobList struct {
 	Jobs []cloudJob `json:"jobs"`
 }
@@ -343,25 +376,6 @@ func readCloudError(status int, body []byte) cloudErrorEnvelope {
 	return env
 }
 
-func (c *cloudHost) out() io.Writer {
-	if c.app != nil && c.app.Out != nil {
-		return c.app.Out
-	}
-	return io.Discard
-}
-
-func (c *cloudHost) errOut() io.Writer {
-	if c.app != nil && c.app.Err != nil {
-		return c.app.Err
-	}
-	return io.Discard
-}
-
-func (c *cloudHost) probe(ctx context.Context) fleetCandidate {
-	cand, _ := c.probeStatus(ctx)
-	return cand
-}
-
 func (c *cloudHost) probeStatus(ctx context.Context) (fleetCandidate, cloudProbeResponse) {
 	probeCtx, cancel := context.WithTimeout(ctx, cloudProbeTimeout)
 	defer cancel()
@@ -412,9 +426,6 @@ func (c *cloudHost) probeStatus(ctx context.Context) (fleetCandidate, cloudProbe
 }
 
 func (c *cloudHost) start(ctx context.Context, o RunOpts, sz mode.Size, prepared *fleetRun) (JobResult, *turnAwayInfo, error) {
-	if o.Box != "" {
-		return JobResult{Code: 2}, nil, errors.New("--box needs an Incus host")
-	}
 	if prepared == nil || prepared.snap.bundle == "" {
 		return JobResult{Code: 1}, nil, errors.New("cloud run requires a prepared worktree snapshot")
 	}
@@ -488,7 +499,7 @@ func (c *cloudHost) start(ctx context.Context, o RunOpts, sz mode.Size, prepared
 		if ctx.Err() != nil {
 			return unconfirmed, nil, ctx.Err()
 		}
-		return unconfirmed, nil, fmt.Errorf("%s: submission could not be confirmed; check box jobs: %w", hostLabel(c.host), err)
+		return unconfirmed, nil, fmt.Errorf("%s: submission could not be confirmed; check box jobs: %w", c.host.Name, err)
 	}
 	defer resp.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, cloudMaxBodyBytes))
@@ -496,11 +507,11 @@ func (c *cloudHost) start(ctx context.Context, o RunOpts, sz mode.Size, prepared
 		if ctx.Err() != nil {
 			return unconfirmed, nil, ctx.Err()
 		}
-		return unconfirmed, nil, fmt.Errorf("%s: submission could not be confirmed; check box jobs: %w", hostLabel(c.host), err)
+		return unconfirmed, nil, fmt.Errorf("%s: submission could not be confirmed; check box jobs: %w", c.host.Name, err)
 	}
 
 	follow := func() (JobResult, *turnAwayInfo, error) {
-		fmt.Fprintf(c.errOut(), "box: job %s on %s%s\n", pubID.ID, pubID.Box, onHost(c.host.Name))
+		fmt.Fprintf(c.app.Err, "box: job %s on %s%s\n", pubID.ID, pubID.Box, onHost(c.host.Name))
 		c.reportJobStart(ctx, pubID, prepared.info, size, sz.GPU, prepared.snap.source)
 		r, err := c.follow(ctx, pubID, o.Wait, prepared.snap.source)
 		return r, nil, err
@@ -511,7 +522,7 @@ func (c *cloudHost) start(ctx context.Context, o RunOpts, sz mode.Size, prepared
 		var submitted cloudJob
 		if err := json.Unmarshal(body, &submitted); err != nil {
 			return JobResult{Job: pubID.ID, Box: pubID.Box, Host: c.host.Name, Code: 1, Source: prepared.snap.source, fleetHost: &hostCopy},
-				nil, fmt.Errorf("%s: submission could not be confirmed; check box jobs: %w", hostLabel(c.host), err)
+				nil, fmt.Errorf("%s: submission could not be confirmed; check box jobs: %w", c.host.Name, err)
 		}
 		return follow()
 	case http.StatusPaymentRequired, http.StatusConflict, http.StatusLocked:
@@ -519,7 +530,7 @@ func (c *cloudHost) start(ctx context.Context, o RunOpts, sz mode.Size, prepared
 		return JobResult{State: statePaused, Code: exitPaused}, &turnAwayInfo{msg: env.Message}, nil
 	case http.StatusBadRequest:
 		env := readCloudError(resp.StatusCode, body)
-		return JobResult{Code: 2}, nil, fmt.Errorf("%s: %s", hostLabel(c.host), env.Message)
+		return JobResult{Code: 2}, nil, fmt.Errorf("%s: %s", c.host.Name, env.Message)
 	default:
 		env := readCloudError(resp.StatusCode, body)
 		if passingStatus(resp.StatusCode) {
@@ -533,9 +544,9 @@ func (c *cloudHost) start(ctx context.Context, o RunOpts, sz mode.Size, prepared
 			if ctx.Err() != nil {
 				return unconfirmed, nil, ctx.Err()
 			}
-			return unconfirmed, nil, fmt.Errorf("%s: submission could not be confirmed; check box jobs (%s)", hostLabel(c.host), env.Message)
+			return unconfirmed, nil, fmt.Errorf("%s: submission could not be confirmed; check box jobs (%s)", c.host.Name, env.Message)
 		}
-		return JobResult{Code: 1}, nil, fmt.Errorf("%s: %s", hostLabel(c.host), env.Message)
+		return JobResult{Code: 1}, nil, fmt.Errorf("%s: %s", c.host.Name, env.Message)
 	}
 }
 
@@ -562,35 +573,15 @@ func (c *cloudHost) follow(ctx context.Context, pubID jobID, wait time.Duration,
 
 	var logOffset int64
 	kept := &lineTail{}
-	out := io.MultiWriter(c.out(), kept)
+	out := io.MultiWriter(c.app.Out, kept)
 	drain := func(dctx context.Context) error {
-		for {
-			chunk, err := c.logChunk(dctx, pubID.Bare, logOffset, dash.MaxLogChunk)
-			if err != nil {
-				var se *cloudHTTPStatusError
-				if errors.As(err, &se) && se.status == http.StatusNotFound {
-					return nil
-				}
-				return err
-			}
-			raw, err := decodeLogChunkData(chunk)
-			if err != nil {
-				return err
-			}
-			if len(raw) > 0 {
-				if _, err := out.Write(raw); err != nil {
-					return err
-				}
-			}
-			if chunk.Offset > logOffset {
-				logOffset = chunk.Offset
-			} else {
-				logOffset += int64(len(raw))
-			}
-			if chunk.EOF || len(raw) == 0 {
-				return nil
-			}
+		var err error
+		logOffset, err = c.readLog(dctx, pubID.Bare, logOffset, out)
+		var se *cloudHTTPStatusError
+		if errors.As(err, &se) && se.status == http.StatusNotFound {
+			return nil
 		}
+		return err
 	}
 
 	// retry waits out a passing failure, and gives up once they have gone on for cloudRetryFor.
@@ -604,15 +595,11 @@ func (c *cloudHost) follow(ctx context.Context, pubID jobID, wait time.Duration,
 			failingSince = time.Now()
 		}
 		if time.Since(failingSince) >= cloudRetryFor {
-			return fmt.Errorf("%s: %w; job %s may still be running (box job %s)", hostLabel(c.host), err, pubID.ID, pubID.ID)
-		}
-		pause := 2 * time.Second
-		if c.app != nil {
-			pause = c.app.watchWait(pause)
+			return fmt.Errorf("%s: %w; job %s may still be running (box job %s)", c.host.Name, err, pubID.ID, pubID.ID)
 		}
 		select {
 		case <-ctx.Done():
-		case <-time.After(pause):
+		case <-time.After(c.app.watchWait(2 * time.Second)):
 		}
 		return ctx.Err()
 	}
@@ -652,13 +639,7 @@ func (c *cloudHost) follow(ctx context.Context, pubID jobID, wait time.Duration,
 
 		switch j.State {
 		case "done", "cancelled":
-			drainCtx := ctx
-			var cancelDrain context.CancelFunc
-			if c.app != nil {
-				drainCtx, cancelDrain = c.app.probeCtx(ctx)
-			} else {
-				drainCtx, cancelDrain = context.WithTimeout(context.WithoutCancel(ctx), probeTimeout)
-			}
+			drainCtx, cancelDrain := c.app.probeCtx(ctx)
 			if j.LogBytes > logOffset {
 				if derr := drainAll(drainCtx); derr != nil && logOffset == 0 && j.Tail != "" {
 					_, _ = io.WriteString(out, j.Tail)
@@ -668,41 +649,24 @@ func (c *cloudHost) follow(ctx context.Context, pubID jobID, wait time.Duration,
 			}
 			cancelDrain()
 
-			code := 0
-			if j.Exit != nil {
-				code = *j.Exit
-			} else if j.State == "cancelled" {
-				code = exitDetached
+			r.State, r.Code, r.Digest, r.Cost = stateDone, j.exitCode(), cloudDigest(j.Report), c.makeCost(j)
+			completion := completionExited
+			if j.State == "cancelled" && c.app.exists(pubID.ID, ".notified") {
+				completion = completionCancelled
 			}
-			r.State, r.Code, r.Digest, r.Cost = stateDone, code, cloudDigest(j.Report), c.makeCost(j)
-			if c.app != nil {
-				ended := c.app.Now()
-				if j.EndedAt != nil && !j.EndedAt.IsZero() {
-					ended = *j.EndedAt
-				}
-				start := jobStart(pubID.Bare)
-				if j.StartedAt != nil && !j.StartedAt.IsZero() {
-					start = *j.StartedAt
-				}
-				took := max(int64(0), int64(ended.Sub(start)/time.Second))
-				completion := completionExited
-				if j.State == "cancelled" && c.app.exists(pubID.ID, ".notified") {
-					completion = completionCancelled
-				}
-				c.app.recordEnd(pubID.ID, jobEnd{
-					Host:       c.host.Name,
-					Code:       code,
-					Took:       took,
-					Tail:       keepTail(kept.lastLines(1 << 20)),
-					Digest:     r.Digest,
-					Completion: completion,
-					Source:     source,
-					Cost:       r.Cost,
-					Locator:    &fleetHost{Name: c.host.Name, Kind: c.host.Kind, Endpoint: c.host.Endpoint, Mode: c.host.Mode},
-				})
-				c.reportJobEnd(ctx, pubID, j)
-				c.reportUsage(ctx)
-			}
+			c.app.recordEnd(pubID.ID, jobEnd{
+				Host:       c.host.Name,
+				Code:       r.Code,
+				Took:       j.took(pubID.Bare, c.app.Now()),
+				Tail:       keepTail(kept.lastLines(1 << 20)),
+				Digest:     r.Digest,
+				Completion: completion,
+				Source:     source,
+				Cost:       r.Cost,
+				Locator:    &fleetHost{Name: c.host.Name, Kind: c.host.Kind, Endpoint: c.host.Endpoint, Mode: c.host.Mode},
+			})
+			c.reportJobEnd(ctx, pubID, j)
+			c.reportUsage(ctx)
 			return r, nil
 		case "lost":
 			if j.LogBytes > logOffset {
@@ -725,13 +689,9 @@ func (c *cloudHost) follow(ctx context.Context, pubID jobID, wait time.Duration,
 		}
 		failingSince = time.Time{}
 		if time.Since(startedCall) < 50*time.Millisecond {
-			poll := 50 * time.Millisecond
-			if c.app != nil && c.app.WatchPoll > 0 {
-				poll = c.app.WatchPoll
-			}
 			select {
 			case <-followCtx.Done():
-			case <-time.After(poll):
+			case <-time.After(c.app.watchWait(50 * time.Millisecond)):
 			}
 		}
 	}
@@ -739,7 +699,7 @@ func (c *cloudHost) follow(ctx context.Context, pubID jobID, wait time.Duration,
 	if ctx.Err() != nil {
 		return r, ctx.Err()
 	}
-	fmt.Fprintln(c.errOut(), stillRunning(pubID.ID, wait, true))
+	fmt.Fprintln(c.app.Err, stillRunning(pubID.ID, wait, true))
 	r.State, r.Code = stateDetached, exitDetached
 	return r, nil
 }
@@ -771,6 +731,34 @@ func decodeLogChunkData(chunk dash.LogChunk) ([]byte, error) {
 		return base64.StdEncoding.DecodeString(chunk.DataBase64)
 	}
 	return []byte(chunk.Data), nil
+}
+
+// readLog writes the job's log to w from offset to its end so far, and returns the offset it
+// reached, also with an error, so a caller can go on from there.
+func (c *cloudHost) readLog(ctx context.Context, bareID string, offset int64, w io.Writer) (int64, error) {
+	for {
+		chunk, err := c.logChunk(ctx, bareID, offset, dash.MaxLogChunk)
+		if err != nil {
+			return offset, err
+		}
+		raw, err := decodeLogChunkData(chunk)
+		if err != nil {
+			return offset, err
+		}
+		if len(raw) > 0 {
+			if _, err := w.Write(raw); err != nil {
+				return offset, err
+			}
+		}
+		if chunk.Offset > offset {
+			offset = chunk.Offset
+		} else {
+			offset += int64(len(raw))
+		}
+		if chunk.EOF || len(raw) == 0 {
+			return offset, nil
+		}
+	}
 }
 
 func (c *cloudHost) page(ctx context.Context, bareID string, offset, limit int64) (Page, error) {
@@ -808,28 +796,16 @@ func (c *cloudHost) page(ctx context.Context, bareID string, offset, limit int64
 	}
 	text := string(raw)
 
-	state := mapCloudJobState(j.State)
-	started := jobStart(bareID)
-	if j.StartedAt != nil && !j.StartedAt.IsZero() {
-		started = j.StartedAt.UTC()
-	}
+	info := j.info(bareID)
 	nextOffset := chunk.Offset
 	if nextOffset < offset {
 		nextOffset = offset + int64(len(text))
 	}
-	logBytes := max(chunk.LogBytes, j.LogBytes, nextOffset)
-	more := !chunk.EOF || nextOffset < logBytes || state == jobRunning || state == jobStarting
+	info.LogBytes = max(chunk.LogBytes, j.LogBytes, nextOffset)
+	more := !chunk.EOF || nextOffset < info.LogBytes || info.State == jobRunning || info.State == jobStarting
 
-	box, _, _ := strings.Cut(bareID, ".")
 	return Page{
-		JobInfo: JobInfo{
-			Job:      bareID,
-			Box:      box,
-			State:    state,
-			Code:     j.Exit,
-			Started:  started,
-			LogBytes: logBytes,
-		},
+		JobInfo:    info,
 		Offset:     offset,
 		NextOffset: nextOffset,
 		More:       more,
@@ -854,41 +830,12 @@ func mapCloudJobState(state string) string {
 
 func (c *cloudHost) readTail(ctx context.Context, bareID string, j cloudJob) string {
 	if j.LogBytes > 0 {
-		var dctx context.Context
-		var cancel context.CancelFunc
-		if c.app != nil {
-			dctx, cancel = c.app.probeCtx(ctx)
-		} else {
-			dctx, cancel = context.WithTimeout(context.WithoutCancel(ctx), probeTimeout)
-		}
+		dctx, cancel := c.app.probeCtx(ctx)
 		defer cancel()
-		offset := max(int64(0), j.LogBytes-keptTail)
 		tail := &lineTail{}
-		var wrote bool
-		for {
-			chunk, err := c.logChunk(dctx, bareID, offset, dash.MaxLogChunk)
-			if err != nil {
-				break
-			}
-			raw, err := decodeLogChunkData(chunk)
-			if err != nil {
-				break
-			}
-			if len(raw) > 0 {
-				_, _ = tail.Write(raw)
-				wrote = true
-			}
-			if chunk.Offset > offset {
-				offset = chunk.Offset
-			} else {
-				offset += int64(len(raw))
-			}
-			if chunk.EOF || len(raw) == 0 {
-				break
-			}
-		}
-		if wrote {
-			return keepTail(tail.lastLines(1 << 20))
+		_, _ = c.readLog(dctx, bareID, max(int64(0), j.LogBytes-keptTail), tail)
+		if got := keepTail(tail.lastLines(1 << 20)); got != "" {
+			return got
 		}
 	}
 	return keepTail(j.Tail)
@@ -901,19 +848,7 @@ func (c *cloudHost) listJobs(ctx context.Context, limit int) ([]JobInfo, error) 
 	}
 	jobs := make([]JobInfo, 0, len(raw))
 	for _, j := range raw {
-		started := jobStart(j.ID)
-		if j.StartedAt != nil && !j.StartedAt.IsZero() {
-			started = j.StartedAt.UTC()
-		}
-		box, _, _ := strings.Cut(j.ID, ".")
-		jobs = append(jobs, JobInfo{
-			Job:      j.ID,
-			Box:      box,
-			State:    mapCloudJobState(j.State),
-			Code:     j.Exit,
-			Started:  started,
-			LogBytes: j.LogBytes,
-		})
+		jobs = append(jobs, j.info(j.ID))
 	}
 	return jobs, nil
 }
@@ -1016,12 +951,8 @@ func (c *cloudHost) pullToDir(ctx context.Context, bareID, remote, local string)
 	return c.app.publishPull(staging, rel, name, local, dest)
 }
 
-func (c *cloudHost) pause(ctx context.Context, paused bool) (bool, error) {
-	var out cloudPauseState
-	if err := c.doJSON(ctx, http.MethodPost, "/v1/pause", cloudPauseState{Paused: paused}, &out); err != nil {
-		return false, err
-	}
-	return out.Paused, nil
+func (c *cloudHost) pause(ctx context.Context, paused bool) error {
+	return c.doJSON(ctx, http.MethodPost, "/v1/pause", cloudPauseState{Paused: paused}, &cloudPauseState{})
 }
 
 func (c *cloudHost) stop(ctx context.Context) (int, error) {

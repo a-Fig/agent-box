@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -29,7 +28,6 @@ type recordingController struct {
 	fail     bool
 	pushes   []recordedPush
 	failures int
-	pushed   chan recordedPush
 }
 
 func newRecordingController(now func() time.Time) *recordingController {
@@ -39,7 +37,6 @@ func newRecordingController(now func() time.Time) *recordingController {
 			ClientToken: "client-secret",
 			Now:         now,
 		},
-		pushed: make(chan recordedPush, 32),
 	}
 }
 
@@ -67,10 +64,6 @@ func (rc *recordingController) ServeHTTP(w http.ResponseWriter, r *http.Request)
 			rc.mu.Lock()
 			rc.pushes = append(rc.pushes, recordedPush{req: req})
 			rc.mu.Unlock()
-			select {
-			case rc.pushed <- recordedPush{req: req}:
-			default:
-			}
 			return
 		}
 	}
@@ -419,43 +412,6 @@ func TestPublisherBackoffWithoutLogSpam(t *testing.T) {
 		synctest.Wait()
 		<-done
 	})
-}
-
-func TestPublisherEndToEndHTTP(t *testing.T) {
-	w, _ := newPublishTestWatcher(t, time.Now)
-	rc := newRecordingController(time.Now)
-	srv := httptest.NewServer(rc)
-	defer srv.Close()
-
-	pub := &Publisher{
-		Watcher:  w,
-		Client:   &controller.Client{URL: srv.URL, Token: "host-secret"},
-		HostID:   "pc",
-		HostName: "Gaming PC",
-	}
-
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() {
-		pub.Run(ctx)
-		close(done)
-	}()
-
-	select {
-	case p := <-rc.pushed:
-		if p.req.Seq != 1 || p.req.ID != "pc" {
-			t.Fatalf("unexpected push = %+v", p.req)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("timed out waiting for HTTP push")
-	}
-
-	cancel()
-	select {
-	case <-done:
-	case <-time.After(5 * time.Second):
-		t.Fatal("publisher did not stop on context cancel")
-	}
 }
 
 func TestPublisherTrimsAndEnforcesBodyCap(t *testing.T) {

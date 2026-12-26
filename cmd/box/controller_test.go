@@ -142,7 +142,7 @@ func TestControllerReachableMakesZeroControllerCalls(t *testing.T) {
 
 	a, _ := testApp(&fakePC{t: t, mode: "shared"})
 	s, err := a.fleetStatus(context.Background(), "", false)
-	if err != nil || !s.Reachable || s.ControllerUsage != nil {
+	if err != nil || !s.Reachable {
 		t.Fatalf("fleetStatus() = %+v, %v", s, err)
 	}
 	hostsCalls, usageCalls := cc.counts()
@@ -153,73 +153,6 @@ func TestControllerReachableMakesZeroControllerCalls(t *testing.T) {
 	writeStatus(&out, s)
 	if strings.Contains(out.String(), "controller:") {
 		t.Fatalf("unexpected controller usage line when all hosts reachable:\n%s", out.String())
-	}
-}
-
-func TestControllerFetchesHostsAndUsageConcurrentlyWhenUnreachable(t *testing.T) {
-	now := time.Date(2026, 11, 27, 15, 45, 0, 0, time.UTC)
-	ms := &controller.MemServer{
-		HostToken:   "host-tok",
-		ClientToken: "client-tok",
-		Now:         func() time.Time { return now },
-	}
-
-	// Barrier proves /v1/hosts and /v1/usage execute concurrently: sequential
-	// calls would block on the barrier until context timeout.
-	bothArrived := make(chan struct{})
-	var arrivedMu sync.Mutex
-	seen := map[string]bool{}
-	barrierHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/v1/hosts" || r.URL.Path == "/v1/usage" {
-			arrivedMu.Lock()
-			seen[r.URL.Path] = true
-			if seen["/v1/hosts"] && seen["/v1/usage"] {
-				select {
-				case <-bothArrived:
-				default:
-					close(bothArrived)
-				}
-			}
-			arrivedMu.Unlock()
-			select {
-			case <-bothArrived:
-			case <-r.Context().Done():
-				return
-			}
-		}
-		ms.ServeHTTP(w, r)
-	})
-	srv := httptest.NewServer(barrierHandler)
-	defer srv.Close()
-
-	hostClient := &controller.Client{URL: srv.URL, Token: "host-tok"}
-	if err := hostClient.PutState(context.Background(), "pc", controller.PutStateRequest{
-		ID:     "pc",
-		Name:   "PC",
-		Seq:    1,
-		SentAt: now.Add(-5 * time.Minute),
-		State: dash.State{
-			Machines: []dash.Machine{{ID: "pc", Mode: dash.ModeShared}},
-			Now:      now.Add(-5 * time.Minute),
-		},
-	}); err != nil {
-		t.Fatal(err)
-	}
-
-	writeControllerConfig(t, srv.URL, "client-tok")
-
-	a := newApp()
-	a.R = fleetTestRunner(func(_ context.Context, _ Cmd) (Result, error) {
-		return Result{Code: 1, Stderr: "connection refused"}, nil
-	})
-	s, err := a.fleetStatus(context.Background(), "", false)
-	if err != nil || s.Reachable || s.LastSeen == nil || s.ControllerUsage == nil {
-		t.Fatalf("concurrent unreachable fallback = %+v, err=%v", s, err)
-	}
-	var out strings.Builder
-	writeStatus(&out, s)
-	if !strings.Contains(out.String(), "requests today") {
-		t.Fatalf("missing controller usage line:\n%s", out.String())
 	}
 }
 
@@ -307,12 +240,11 @@ func TestControllerSingleHostUnreachableFallbackAndStaleIndicator(t *testing.T) 
 		t.Fatalf("unexpected stale output:\n%s", out.String())
 	}
 
-	// Verify MCP box_status surfaces the cached fallback and usage too.
+	// Verify MCP box_status surfaces the cached fallback too.
 	res := callTool(context.Background(), a, json.RawMessage(`{"name":"box_status","arguments":{}}`), nil)
 	content := res["content"].([]map[string]any)
 	text := content[0]["text"].(string)
-	if !strings.Contains(text, "pc: unreachable, last seen 14m ago (stale): Shared · 2 boxes · 1 running") ||
-		!strings.Contains(text, "requests today") {
+	if !strings.Contains(text, "pc: unreachable, last seen 14m ago (stale): Shared · 2 boxes · 1 running") {
 		t.Fatalf("MCP box_status text = %q", text)
 	}
 }
@@ -377,8 +309,8 @@ func TestControllerFleetAtMostOneHostsCallAndControllerID(t *testing.T) {
 		t.Fatal(err)
 	}
 	hostsCalls, usageCalls := cc.counts()
-	if hostsCalls != 1 || usageCalls != 1 {
-		t.Fatalf("controller calls for 2 unreachable hosts = hosts:%d usage:%d, want 1/1", hostsCalls, usageCalls)
+	if hostsCalls != 1 || usageCalls != 0 {
+		t.Fatalf("controller calls for 2 unreachable hosts = hosts:%d usage:%d, want 1/0", hostsCalls, usageCalls)
 	}
 
 	var out strings.Builder
@@ -398,10 +330,10 @@ func TestControllerOutageDegradesGracefully(t *testing.T) {
 
 	writeControllerConfig(t, srv.URL, "client-tok")
 
-	// Reachable PC still succeeds without controller usage.
+	// Reachable PC still succeeds.
 	a, _ := testApp(&fakePC{t: t, mode: "full"})
 	s, err := a.fleetStatus(context.Background(), "", false)
-	if err != nil || !s.Reachable || !s.Available || s.ControllerUsage != nil {
+	if err != nil || !s.Reachable || !s.Available {
 		t.Fatalf("reachable during controller outage = %+v, %v", s, err)
 	}
 
@@ -411,17 +343,7 @@ func TestControllerOutageDegradesGracefully(t *testing.T) {
 		return Result{Code: 1, Stderr: "connection refused"}, nil
 	})
 	s2, err := downApp.fleetStatus(context.Background(), "", false)
-	if err != nil || s2.Reachable || s2.LastSeen != nil || s2.ControllerUsage != nil || !strings.Contains(s2.Advice, "can't reach pc") {
+	if err != nil || s2.Reachable || s2.LastSeen != nil || !strings.Contains(s2.Advice, "can't reach pc") {
 		t.Fatalf("unreachable during controller outage = %+v, %v", s2, err)
-	}
-}
-
-func TestFormatControllerUsageCommas(t *testing.T) {
-	got := formatControllerUsage(controller.UsageResponse{Day: "2026-11-27", Requests: 2412, Limit: 100000})
-	if got != "controller: 2,412 of 100,000 requests today" {
-		t.Fatalf("got %q", got)
-	}
-	if gotZero := formatControllerUsage(controller.UsageResponse{Requests: 0, Limit: 100000}); gotZero != "controller: 0 of 100,000 requests today" {
-		t.Fatalf("got %q", gotZero)
 	}
 }

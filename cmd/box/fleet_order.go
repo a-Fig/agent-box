@@ -26,19 +26,13 @@ const (
 	fleetOrderTimeout = 2 * time.Second // as cloudPauseTimeout: it is read before each routed run
 )
 
-type fleetOrderCache struct {
+// fleetOrder is the tier list box applies, and the file its last copy is kept in. FetchedAt is
+// zero when the manager gave the list just now, else when the cached copy was fetched.
+type fleetOrder struct {
 	FetchedAt time.Time      `json:"fetchedAt"`
 	Hosts     map[string]int `json:"hosts"`
 	// Off is the hosts the owner turned off (#567), by ID (host_off.go).
 	Off map[string]controller.HostOff `json:"off,omitempty"`
-}
-
-// fleetOrder is the tier list box applies. Cached is zero when the manager
-// gave it just now, else when the cached copy was fetched.
-type fleetOrder struct {
-	Hosts  map[string]int
-	Off    map[string]controller.HostOff
-	Cached time.Time
 }
 
 // orderSource says where a fleet's order came from, when the manager's tier
@@ -70,7 +64,7 @@ func (a *App) managerFleetOrder(ctx context.Context) (fleetOrder, bool) {
 		var f controller.Fleet
 		f, err = client.Fleet(ctx)
 		if err == nil {
-			a.writeFleetOrderCache(fleetOrderCache{FetchedAt: a.clock().UTC(), Hosts: f.Priorities.Hosts, Off: f.Off})
+			a.writeFleetOrderCache(fleetOrder{FetchedAt: a.clock().UTC(), Hosts: f.Priorities.Hosts, Off: f.Off})
 			return fleetOrder{Hosts: f.Priorities.Hosts, Off: f.Off}, true
 		}
 		var api *controller.APIError
@@ -78,14 +72,10 @@ func (a *App) managerFleetOrder(ctx context.Context) (fleetOrder, bool) {
 			return fleetOrder{}, false
 		}
 	}
-	c, ok := a.readFleetOrderCache()
-	if !ok {
-		return fleetOrder{}, false
-	}
-	return fleetOrder{Hosts: c.Hosts, Off: c.Off, Cached: c.FetchedAt}, true
+	return a.readFleetOrderCache()
 }
 
-func (a *App) writeFleetOrderCache(c fleetOrderCache) {
+func (a *App) writeFleetOrderCache(c fleetOrder) {
 	path := a.fleetOrderPath()
 	if path == "" {
 		return
@@ -99,18 +89,18 @@ func (a *App) writeFleetOrderCache(c fleetOrderCache) {
 	}
 }
 
-func (a *App) readFleetOrderCache() (fleetOrderCache, bool) {
+func (a *App) readFleetOrderCache() (fleetOrder, bool) {
 	path := a.fleetOrderPath()
 	if path == "" {
-		return fleetOrderCache{}, false
+		return fleetOrder{}, false
 	}
 	b, err := os.ReadFile(path)
 	if err != nil {
-		return fleetOrderCache{}, false
+		return fleetOrder{}, false
 	}
-	var c fleetOrderCache
+	var c fleetOrder
 	if json.Unmarshal(b, &c) != nil || c.FetchedAt.IsZero() {
-		return fleetOrderCache{}, false
+		return fleetOrder{}, false
 	}
 	return c, true
 }
@@ -126,10 +116,10 @@ func (o fleetOrder) priority(h fleetHost) (int, bool) {
 func (o fleetOrder) source(hosts []fleetHost) *orderSource {
 	for _, h := range hosts {
 		if _, ok := o.priority(h); ok {
-			if o.Cached.IsZero() {
+			if o.FetchedAt.IsZero() {
 				return &orderSource{From: "manager"}
 			}
-			at := o.Cached.UTC()
+			at := o.FetchedAt.UTC()
 			return &orderSource{From: "cache", AsOf: &at}
 		}
 	}

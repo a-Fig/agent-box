@@ -43,10 +43,13 @@ box expose web off
   and `publicPort` (where it answers, once it does) on the box, and `box expose` waits for that.
   Taking a port off and publishing it again gives a new address.
 - **`tailscale serve` entries outlive `boxd`.** On startup, `boxd` clears old entries in its
-  range using each entry's protocol. It opens a port once the old entry is gone, so a published
-  port drops for a moment during a restart. Before opening a listener, `boxd` also checks
-  whether any TCP forward points at its loopback port. If an entry blocks the listener,
-  `boxd` logs it and checks again on the next pass.
+  range. It opens a port once the old entry is gone, so a published port drops for a moment
+  during a restart. `boxd` only writes web entries and only clears those.
+- **`boxd` never listens behind a raw TCP forward**, since whoever connects through one can write
+  their own `Tailscale-User-Login`, and the owner check trusts that header on loopback. Before it
+  opens a listener it reads `tailscale serve status`. An entry it can't clear on that public port,
+  or a TCP forward from any port to that one, keeps the port closed, with a line in the log, until
+  it is removed. `boxd` doesn't notice a forward added after the listener is open.
 - **`boxd` reports what took effect.** `publicPort` is set once the listener and the serve entry
   are up for the port the box asks for now, and stays until the serve entry is off, though
   forwarding stops at once.

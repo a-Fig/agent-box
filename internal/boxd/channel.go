@@ -39,15 +39,7 @@ func (s *Server) backToStable(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	m, err := s.W.BackToStable(r.Context(), s.device(r))
-	if ce, ok := err.(*controlError); ok {
-		writeError(w, ce.status, ce.code, ce.msg)
-		return
-	}
-	if err != nil {
-		writeError(w, http.StatusBadGateway, dash.CodeIncus, err.Error())
-		return
-	}
-	writeJSON(w, http.StatusOK, m)
+	writeControl(w, err, func() { writeJSON(w, http.StatusOK, m) })
 }
 
 // SetUpdates writes the host's channel, stable as unset, and announces the machine with it. It
