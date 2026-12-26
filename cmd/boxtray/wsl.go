@@ -20,13 +20,3 @@ func distroNames(out []byte) (names []string) {
 	}
 	return names
 }
-
-// distroListed reports whether that output names the distro.
-func distroListed(out []byte, distro string) bool {
-	for _, n := range distroNames(out) {
-		if strings.EqualFold(n, distro) {
-			return true
-		}
-	}
-	return false
-}

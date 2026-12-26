@@ -87,7 +87,8 @@ const (
 	// stop is confirmed, then ThrowawayStopped identifies the kept disk.
 	ThrowawayStopKey = "user.box.idle-stop"
 	ThrowawayStopped = "stopped"
-	// A client can fence cooling through Incus while boxd is unavailable.
+	// The reaper's reservation while it deletes a box. A v0.2.0 box CLI
+	// also writes it, to evict a kept box itself while boxd is down.
 	DirectEvictKey = "user.box.direct-evict-until"
 	EvictTTL       = 30 * time.Second
 	// PortKey is the one port in the box that boxd publishes to the tailnet

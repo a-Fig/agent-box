@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -216,7 +217,8 @@ func TestJobsListsNewestFirst(t *testing.T) {
 func TestCancel(t *testing.T) {
 	f := &fakePC{t: t, insts: []instance{{Name: "my-repo", Status: "Running"}}, script: "cancelled 130\n"}
 	a, _ := testApp(f)
-	ok, code, err := a.Cancel(context.Background(), "my-repo.20261123-120000-0001")
+	id := jobID{ID: "my-repo.20261123-120000-0001", Bare: "my-repo.20261123-120000-0001", Box: "my-repo"}
+	ok, code, err := a.cancelJob(context.Background(), id)
 	if err != nil || !ok || code != 130 {
 		t.Fatalf("Cancel = %v, %d, %v", ok, code, err)
 	}
@@ -224,16 +226,16 @@ func TestCancel(t *testing.T) {
 		t.Errorf("expiry after cancel = %q, want idle", got)
 	}
 	f.script = "finished 0\n"
-	if ok, code, err := a.Cancel(context.Background(), "my-repo.20261123-120000-0001"); err != nil || ok || code != 0 {
+	if ok, code, err := a.cancelJob(context.Background(), id); err != nil || ok || code != 0 {
 		t.Errorf("Cancel of a finished job = %v, %d, %v", ok, code, err)
 	}
 	f.script, f.scriptRC = "", 3
-	if _, _, err := a.Cancel(context.Background(), "my-repo.20261123-120000-0001"); err == nil || !strings.Contains(err.Error(), "no job") {
+	if _, _, err := a.cancelJob(context.Background(), id); err == nil || !strings.Contains(err.Error(), "no job") {
 		t.Errorf("unknown job: %v", err)
 	}
 	for _, id := range []string{"x", "my-repo.1; reboot", "../x.20261123-120000-01"} {
-		if _, _, err := a.Cancel(context.Background(), id); err == nil {
-			t.Errorf("Cancel(%q) accepted", id)
+		if _, _, _, err := a.CancelAny(context.Background(), id); err == nil {
+			t.Errorf("CancelAny(%q) accepted", id)
 		}
 	}
 }
@@ -246,20 +248,13 @@ func TestJobScriptsRequireMatchingJob(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(workRoot, ".box"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Mkdir(filepath.Join(workRoot, "checkout"), 0o755); err != nil {
-		t.Fatal(err)
-	}
 	job := "sample.20261123-120000-0001"
 	ctx := context.Background()
-	res, err := (execRunner{}).Run(ctx, Cmd{Name: bash, Args: []string{"-c", checkoutScript(job)}})
-	if err != nil || res.Code != 3 || !strings.Contains(res.Stderr, "no job") {
-		t.Errorf("lookup of nonexistent job = %+v, %v", res, err)
-	}
 	file := workRoot + "/.box/" + job
 	write(t, file+".log", "starting\n")
 	// Delay PID publication, then model a job finishing before it can be cancelled.
 	setup := "sleep() { echo 0 > " + shq(file+".exit") + "; }\n"
-	res, err = (execRunner{}).Run(ctx, Cmd{Name: bash, Args: []string{"-c", setup + cancelScript(job)}})
+	res, err := (execRunner{}).Run(ctx, Cmd{Name: bash, Args: []string{"-c", setup + cancelScript(job)}})
 	if err != nil || res.Code != 0 || strings.TrimSpace(res.Stdout) != "finished 0" {
 		t.Errorf("cancel during startup = %+v, %v", res, err)
 	}
@@ -383,13 +378,17 @@ func TestPullFromStoppedBox(t *testing.T) {
 	if _, err := a.Pull(context.Background(), job, "result.txt", t.TempDir()); err == nil || !strings.Contains(err.Error(), "names no checkout") {
 		t.Errorf("bad .repo: %v", err)
 	}
-	// A stopped box whose checkout was replaced by another job refuses pulls
+	// A job the box never had isn't pulled from.
+	if _, err := a.Pull(context.Background(), "my-repo-725d.20261123-110000-0003", "result.txt", t.TempDir()); err == nil || !strings.Contains(err.Error(), "no job my-repo-725d.20261123-110000-0003") {
+		t.Errorf("unknown job: %v", err)
+	}
+	// A box whose checkout was replaced by another job refuses pulls
 	// for the earlier job, for both relative and in-checkout absolute paths (#197).
 	other := "my-repo-725d.20261123-120500-0002"
 	f.files["pc:my-repo-725d/work/.box/"+job+".repo"] = "my-repo\n"
 	f.files["pc:my-repo-725d/work/.box/my-repo.checkout"] = other + "\n"
 	for _, remote := range []string{"result.txt", "/work/my-repo/result.txt"} {
-		if _, err := a.Pull(context.Background(), job, remote, t.TempDir()); err == nil || !strings.Contains(err.Error(), "was replaced by job "+other) {
+		if _, err := a.Pull(context.Background(), job, remote, t.TempDir()); err == nil || !strings.Contains(err.Error(), "is now job "+other+"'s, not job "+job+"'s") {
 			t.Errorf("Pull(stopped, %q) = %v, want replaced error", remote, err)
 		}
 	}
@@ -451,152 +450,86 @@ func TestPullRejectsWindowsPathsAndNamesRemoteOnError(t *testing.T) {
 	}
 }
 
-func TestPullDetectsReplacedCheckout(t *testing.T) {
+func TestCheckoutScript(t *testing.T) {
 	bash := gitBash(t)
 	old := workRoot
 	workRoot = filepath.ToSlash(t.TempDir())
 	defer func() { workRoot = old }()
-
-	boxDir := filepath.Join(workRoot, ".box")
-	if err := os.MkdirAll(boxDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Mkdir(filepath.Join(workRoot, "my-repo"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-
-	job1 := "my-repo.20261123-120000-0001"
-	job2 := "my-repo.20261123-120500-0002"
-	for _, j := range []string{job1, job2} {
-		write(t, filepath.Join(boxDir, j+".log"), "ok\n")
-		write(t, filepath.Join(boxDir, j+".repo"), "my-repo\n")
-	}
-	ctx := context.Background()
-
-	// While job1 owns the checkout, both relative and in-checkout absolute scripts accept it.
-	write(t, filepath.Join(boxDir, "my-repo.checkout"), job1+"\n")
-	for _, script := range []string{checkoutScript(job1), checkoutOwnerScript(job1, "my-repo")} {
-		res, err := (execRunner{}).Run(ctx, Cmd{Name: bash, Args: []string{"-c", script}})
-		if err != nil || res.Code != 0 {
-			t.Fatalf("owner script for active job1 = %+v, %v", res, err)
+	for i, repo := range []string{".box", "my-repo", "other-repo"} {
+		if err := os.Mkdir(filepath.Join(workRoot, repo), 0o755); err != nil {
+			t.Fatal(err)
 		}
-	}
-
-	// While job1 is still running (no .exit) and job2 hasn't checked out yet (no .exit),
-	// pulling job2 says the checkout is still in use by job1.
-	res, err := (execRunner{}).Run(ctx, Cmd{Name: bash, Args: []string{"-c", checkoutScript(job2)}})
-	if err != nil || res.Code != 4 || !strings.Contains(res.Stderr, "is in use by job "+job1+", not "+job2+" yet") {
-		t.Fatalf("waiting job2 script = %+v, %v", res, err)
-	}
-
-	// Once job1 finishes and job2 takes over the checkout, pulling job1 refuses clearly.
-	write(t, filepath.Join(boxDir, job1+".exit"), "0\n")
-	write(t, filepath.Join(boxDir, "my-repo.checkout"), job2+"\n")
-	for _, script := range []string{checkoutScript(job1), checkoutOwnerScript(job1, "my-repo")} {
-		res, err := (execRunner{}).Run(ctx, Cmd{Name: bash, Args: []string{"-c", script}})
-		if err != nil || res.Code != 4 || !strings.Contains(res.Stderr, "was replaced by job "+job2) {
-			t.Fatalf("replaced job1 script = %+v, %v", res, err)
+		res, err := (execRunner{}).Run(context.Background(), Cmd{Name: bash, Args: []string{"-c", checkoutScript()}})
+		if err != nil {
+			t.Fatal(err)
 		}
-	}
-
-	// Pulling by bare box name ignores job ownership and returns the current checkout.
-	res, err = (execRunner{}).Run(ctx, Cmd{Name: bash, Args: []string{"-c", checkoutScript("")}})
-	if err != nil || res.Code != 0 || strings.TrimSpace(res.Stdout) != workRoot+"/my-repo" {
-		t.Fatalf("box-name checkout script = %+v, %v", res, err)
-	}
-
-	// An absolute path under a DIFFERENT /work/<other> directory is not owned by
-	// job1 (whose .repo is my-repo), so checkoutOwnerScript allows it even when
-	// another job owns other-repo.
-	write(t, filepath.Join(boxDir, "other-repo.checkout"), job2+"\n")
-	res, err = (execRunner{}).Run(ctx, Cmd{Name: bash, Args: []string{"-c", checkoutOwnerScript(job1, "other-repo")}})
-	if err != nil || res.Code != 0 || strings.TrimSpace(res.Stdout) != "" {
-		t.Fatalf("other-repo owner script = %+v, %v", res, err)
+		if i == 1 && (res.Code != 0 || strings.TrimSpace(res.Stdout) != workRoot+"/my-repo") {
+			t.Errorf("one checkout = %+v", res)
+		}
+		if i != 1 && (res.Code != 3 || !strings.Contains(res.Stderr, "give an absolute path")) {
+			t.Errorf("%d checkouts = %+v", i, res)
+		}
 	}
 }
 
 func TestPullRefusesWhenOwnerChangesDuringTransfer(t *testing.T) {
-	job1 := "my-repo.20261123-120000-0001"
-	job2 := "my-repo.20261123-120500-0002"
-
-	t.Run("relative path", func(t *testing.T) {
-		bash := gitBash(t)
-		old := workRoot
-		workRoot = filepath.ToSlash(t.TempDir())
-		defer func() { workRoot = old }()
-
-		boxDir := filepath.Join(workRoot, ".box")
-		if err := os.MkdirAll(boxDir, 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Mkdir(filepath.Join(workRoot, "my-repo"), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		write(t, filepath.Join(boxDir, job1+".log"), "ok\n")
-		write(t, filepath.Join(boxDir, job1+".repo"), "my-repo\n")
-		write(t, filepath.Join(boxDir, job1+".exit"), "0\n")
-		write(t, filepath.Join(boxDir, "my-repo.checkout"), job1+"\n")
-
-		f := &fakePC{t: t, bash: bash}
+	const job1, job2 = "my-repo.20261123-120000-0001", "my-repo.20261123-120500-0002"
+	const owner = "pc:my-repo/work/.box/my-repo.checkout"
+	for _, remote := range []string{"result.txt", "/work/my-repo/result.txt"} {
+		f := &fakePC{t: t, files: map[string]string{"pc:my-repo/work/.box/" + job1 + ".repo": "my-repo\n", owner: job1 + "\n"}}
 		f.pull = func(_, staging string) {
 			write(t, filepath.Join(staging, "result.txt"), "mixed-from-job2\n")
-			// Another job takes over /work/my-repo while incus file pull runs.
-			write(t, filepath.Join(boxDir, "my-repo.checkout"), job2+"\n")
+			f.files[owner] = job2 + "\n" // another job takes /work/my-repo over while incus file pull runs
 		}
 		a, _ := testApp(f)
 		local := t.TempDir()
-		if _, err := a.Pull(context.Background(), job1, "result.txt", local); err == nil ||
-			!strings.Contains(err.Error(), "was replaced by job "+job2) {
-			t.Fatalf("Pull across owner change = %v, want replaced error", err)
+		if _, err := a.Pull(context.Background(), job1, remote, local); err == nil || !strings.Contains(err.Error(), "is now job "+job2+"'s") {
+			t.Fatalf("Pull(%q) across owner change = %v, want replaced error", remote, err)
 		}
 		if entries, err := os.ReadDir(local); err != nil || len(entries) != 0 {
-			t.Errorf("local dir after aborted pull = %v, %v; want nothing published and staging removed", entries, err)
+			t.Errorf("local dir after aborted pull of %q = %v, %v; want nothing published and staging removed", remote, entries, err)
 		}
-	})
+	}
+}
 
-	t.Run("absolute path in checkout", func(t *testing.T) {
-		f := &fakePC{t: t, script: "my-repo\n"}
-		f.pull = func(_, staging string) {
-			write(t, filepath.Join(staging, "result.txt"), "mixed-from-job2\n")
-			f.scriptRC = 4
-			f.scriptErr = "job " + job1 + "'s checkout /work/my-repo was replaced by job " + job2
-		}
-		a, _ := testApp(f)
-		local := t.TempDir()
-		if _, err := a.Pull(context.Background(), job1, "/work/my-repo/result.txt", local); err == nil ||
-			!strings.Contains(err.Error(), "was replaced by job "+job2) {
-			t.Fatalf("absolute Pull across owner change = %v, want replaced error", err)
-		}
-		if entries, err := os.ReadDir(local); err != nil || len(entries) != 0 {
-			t.Errorf("local after aborted absolute pull = %v, %v; want nothing published", entries, err)
-		}
-	})
+// The reads around a pull by job ID outlast a dropped session as the copy does
+// (#309): one in the last check would throw away a finished copy.
+func TestPullRetriesDroppedOwnerReads(t *testing.T) {
+	const job = "my-repo.20261123-120000-0001"
+	const repo, owner = "pc:my-repo/work/.box/" + job + ".repo", "pc:my-repo/work/.box/my-repo.checkout"
+	f := &fakePC{t: t, files: map[string]string{repo: "my-repo\n", owner: job + "\n"}, readDrops: map[string]int{repo: 1, owner: 1}}
+	drops := 1
+	f.pull = func(_, staging string) {
+		write(t, filepath.Join(staging, "result.txt"), "done\n")
+		f.readDrops[owner] = drops
+	}
+	a, _ := testApp(f)
+	if _, err := a.Pull(context.Background(), job, "result.txt", t.TempDir()); err != nil {
+		t.Fatalf("pull with one drop at each read: %v", err)
+	}
+	drops = pullTries
+	if _, err := a.Pull(context.Background(), job, "result.txt", t.TempDir()); err == nil ||
+		!strings.Contains(err.Error(), "connection lost (after 3 tries); run box pull again") {
+		t.Errorf("pull whose last check keeps dropping = %v, want the drop and a hint", err)
+	}
 }
 
 func TestPullAbsolutePathChecksCheckoutOnlyInsideWorkRepo(t *testing.T) {
-	job := "my-repo.20261123-120000-0001"
-	f := &fakePC{t: t, scriptRC: 4, scriptErr: "job " + job + "'s checkout /work/my-repo was replaced by job my-repo.20261123-120500-0002"}
+	const job, prefix = "my-repo.20261123-120000-0001", "pc:my-repo/work/.box/"
+	f := &fakePC{t: t, files: map[string]string{prefix + job + ".repo": "my-repo\n", prefix + "my-repo.checkout": "my-repo.20261123-120500-0002\n"}}
 	f.pull = func(src, dst string) { write(t, filepath.Join(dst, filepath.Base(src)), "ok\n") }
 	a, _ := testApp(f)
 
-	// In-checkout absolute path checks ownership and refuses when replaced.
-	if _, err := a.Pull(context.Background(), job, "/work/my-repo/internal/dash/testdata", t.TempDir()); err == nil ||
-		!strings.Contains(err.Error(), "was replaced by job") {
+	// In-checkout absolute path checks ownership and refuses when replaced, before any transfer.
+	if _, err := a.Pull(context.Background(), job, "/work/my-repo/internal/dash/testdata", t.TempDir()); err == nil || !strings.Contains(err.Error(), "is now job") {
 		t.Fatalf("in-checkout absolute pull = %v, want replaced error", err)
 	}
-	if len(f.pulls) != 0 {
+	if slices.Contains(f.pulls, "pc:my-repo/work/my-repo/internal/dash/testdata") {
 		t.Fatalf("pulled despite replaced checkout: %v", f.pulls)
 	}
 
-	// Absolute path in a different /work/<other> checkout: checkoutOwnerScript
-	// returns empty stdout (not job's .repo), so Pull proceeds without post-recheck.
-	f.scriptRC, f.scriptErr, f.script = 0, "", ""
-	if _, err := a.Pull(context.Background(), job, "/work/other-repo/out.txt", t.TempDir()); err != nil {
-		t.Errorf("Pull(/work/other-repo/out.txt) = %v, want success", err)
-	}
-
-	// Absolute paths outside /work/<repo> (/tmp and /work/.box) skip the checkout check.
-	f.scriptRC, f.scriptErr = 4, "should not be called"
+	// Absolute paths outside /work/<repo> (/tmp and /work/.box) read no job file.
+	f.fileReadErr = map[string]string{prefix + job + ".repo": "should not be read"}
 	for _, p := range []string{"/tmp/out.txt", "/work/.box/" + job + ".log"} {
 		if _, err := a.Pull(context.Background(), job, p, t.TempDir()); err != nil {
 			t.Errorf("Pull(%q) = %v, want success outside /work/<repo>", p, err)
@@ -605,7 +538,7 @@ func TestPullAbsolutePathChecksCheckoutOnlyInsideWorkRepo(t *testing.T) {
 }
 
 func TestPull(t *testing.T) {
-	f := &fakePC{t: t, script: "/work/my-repo\n"}
+	f := &fakePC{t: t, files: map[string]string{"pc:my-repo/work/.box/my-repo.20261123-120000-0001.repo": "my-repo\n"}}
 	f.pull = func(src, dst string) {
 		dir := filepath.Join(dst, "coverage")
 		os.MkdirAll(filepath.Join(dir, "sub"), 0o755)
@@ -619,7 +552,7 @@ func TestPull(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Pull: %v\n%s", err, out)
 	}
-	if dest != filepath.Join(local, "coverage") || f.pulls[0] != "pc:my-repo/work/my-repo/coverage" {
+	if dest != filepath.Join(local, "coverage") || !slices.Contains(f.pulls, "pc:my-repo/work/my-repo/coverage") {
 		t.Errorf("dest = %s, pulled %v", dest, f.pulls)
 	}
 	if b, _ := os.ReadFile(filepath.Join(dest, "sub", "a.txt")); string(b) != "covered\n" {
@@ -641,7 +574,7 @@ func TestPull(t *testing.T) {
 		t.Errorf("second pull: %v", err)
 	}
 	// Absolute paths skip the checkout lookup; a box name works as the source.
-	if _, err := a.Pull(context.Background(), "my-repo", "/tmp/coverage", t.TempDir()); err != nil || f.pulls[1] != "pc:my-repo/tmp/coverage" {
+	if _, err := a.Pull(context.Background(), "my-repo", "/tmp/coverage", t.TempDir()); err != nil || !slices.Contains(f.pulls, "pc:my-repo/tmp/coverage") {
 		t.Errorf("absolute pull: %v, %v", err, f.pulls)
 	}
 	for _, bad := range [][2]string{{"Bad;box", "x"}, {"my-repo", "/"}, {"my-repo", ""}} {
@@ -711,7 +644,7 @@ func TestPullRejectsNonLocalWindowsName(t *testing.T) {
 	}
 	f := &fakePC{t: t}
 	a, _ := testApp(f)
-	for _, p := range []string{`/tmp/parent\nested.txt`, `/tmp/CON.txt`} {
+	for _, p := range []string{`/tmp/parent\nested.txt`, `/tmp/CON`} {
 		if _, err := a.Pull(context.Background(), "my-repo", p, t.TempDir()); err == nil || !strings.Contains(err.Error(), "local file name") {
 			t.Errorf("Pull(%q) = %v", p, err)
 		}
@@ -1409,7 +1342,7 @@ func TestAgentToolsEndToEnd(t *testing.T) {
 	if err != nil || strings.ReplaceAll(p.Text, "\r", "") != "art" || p.NextOffset != 5 || !p.More {
 		t.Errorf("page = %+v, %v", p, err)
 	}
-	cancelled, code, err := a.Cancel(ctx, r.Job)
+	_, cancelled, code, err := a.CancelAny(ctx, r.Job)
 	if err != nil || !cancelled || code != exitDetached {
 		t.Fatalf("Cancel = %v, %d, %v", cancelled, code, err)
 	}

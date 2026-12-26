@@ -45,10 +45,6 @@ var commandRoutes = [][]string{
 	{"api", "queue", "{job}", "front"},
 	{"api", "boxes", "{name}", "delete"},
 	{"api", "boxes", "{name}", "extend"},
-	{"api", "boxes", "{name}", "claim"},
-	{"api", "boxes", "{name}", "evict-idle"},
-	{"api", "boxes", "{name}", "evict-kept"},
-	{"api", "boxes", "{name}", "pool-expiry"},
 }
 
 // allowedCommand reports whether method and path name one of commandRoutes,

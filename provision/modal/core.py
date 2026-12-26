@@ -10,14 +10,12 @@ import base64
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime, timezone
-import io
 import json
 import math
 import os
 from pathlib import Path, PurePosixPath, PureWindowsPath
 import re
 import sys
-import tarfile
 import time
 from typing import Any, Callable, Iterable, Mapping, MutableMapping
 
@@ -273,93 +271,17 @@ def upload_bundle_to_sandbox(sb: Any, bundle_bytes: bytes, chunk_size: int = 262
         raise RuntimeError(f"bundle upload into sandbox failed with exit code {rc}")
 
 
-# Executed via `python3 -c` inside a Sandbox (and directly in unit tests) for TOCTOU-free tar export.
-# Args: <work_parent> <repo_name> <rel_path>
-# Exit codes: 0=ok (base64 tar on stdout), 2=symlink escape / FIFO / illegal path, 3=not found.
-SANDBOX_TAR_SCRIPT = (
-    "import base64, errno, io, os, stat, sys, tarfile\n"
-    "O_NOFOLLOW = getattr(os, 'O_NOFOLLOW', 0)\n"
-    "O_NONBLOCK = getattr(os, 'O_NONBLOCK', 0)\n"
-    "def _open_rel(parent_fd, parts):\n"
-    "    cur_fd = os.dup(parent_fd)\n"
-    "    try:\n"
-    "        for i, part in enumerate(parts):\n"
-    "            if part in ('', '.'):\n"
-    "                continue\n"
-    "            if part == '..' or '/' in part:\n"
-    "                raise PermissionError('traversal')\n"
-    "            nxt = os.open(part, os.O_RDONLY | O_NOFOLLOW | O_NONBLOCK, dir_fd=cur_fd)\n"
-    "            os.close(cur_fd)\n"
-    "            cur_fd = nxt\n"
-    "            if i < len(parts) - 1 and not stat.S_ISDIR(os.fstat(cur_fd).st_mode):\n"
-    "                raise NotADirectoryError(part)\n"
-    "        return cur_fd\n"
-    "    except Exception:\n"
-    "        os.close(cur_fd)\n"
-    "        raise\n"
-    "def _add_fd(tf, fd, arc_path):\n"
-    "    st = os.fstat(fd)\n"
-    "    if stat.S_ISDIR(st.st_mode):\n"
-    "        try:\n"
-    "            names = sorted(os.listdir(fd))\n"
-    "            ti = tarfile.TarInfo(name=arc_path)\n"
-    "            ti.type = tarfile.DIRTYPE\n"
-    "            ti.mode = stat.S_IMODE(st.st_mode)\n"
-    "            ti.mtime = int(st.st_mtime)\n"
-    "            tf.addfile(ti)\n"
-    "            for name in names:\n"
-    "                try:\n"
-    "                    child_fd = os.open(name, os.O_RDONLY | O_NOFOLLOW | O_NONBLOCK, dir_fd=fd)\n"
-    "                except OSError as exc:\n"
-    "                    if exc.errno in (errno.ELOOP, errno.ENOENT):\n"
-    "                        continue\n"
-    "                    raise\n"
-    "                child_arc = name if arc_path == '.' else f'{arc_path}/{name}'\n"
-    "                _add_fd(tf, child_fd, child_arc)\n"
-    "        finally:\n"
-    "            os.close(fd)\n"
-    "    elif stat.S_ISREG(st.st_mode):\n"
-    "        ti = tarfile.TarInfo(name=arc_path)\n"
-    "        ti.size = st.st_size\n"
-    "        ti.mode = stat.S_IMODE(st.st_mode)\n"
-    "        ti.mtime = int(st.st_mtime)\n"
-    "        with os.fdopen(fd, 'rb') as fh:\n"
-    "            tf.addfile(ti, fh)\n"
-    "    else:\n"
-    "        os.close(fd)\n"
-    "        raise PermissionError('non-regular file rejected')\n"
-    "work_parent, repo_name, rel = sys.argv[1], sys.argv[2], sys.argv[3]\n"
-    "if not repo_name or repo_name in ('.', '..') or '/' in repo_name:\n"
-    "    sys.exit(2)\n"
-    "try:\n"
-    "    parent_fd = os.open(work_parent, os.O_RDONLY | O_NOFOLLOW | O_NONBLOCK)\n"
-    "    if not stat.S_ISDIR(os.fstat(parent_fd).st_mode):\n"
-    "        os.close(parent_fd)\n"
-    "        sys.exit(2)\n"
-    "except OSError as exc:\n"
-    "    sys.exit(2 if exc.errno == errno.ELOOP else 3)\n"
-    "rel_parts = [] if rel == '.' else [p for p in rel.split('/') if p not in ('', '.')]\n"
-    "parts = [repo_name] + rel_parts\n"
-    "try:\n"
-    "    target_fd = _open_rel(parent_fd, parts)\n"
-    "except PermissionError:\n"
-    "    os.close(parent_fd)\n"
-    "    sys.exit(2)\n"
-    "except OSError as exc:\n"
-    "    os.close(parent_fd)\n"
-    "    if exc.errno == errno.ELOOP:\n"
-    "        sys.exit(2)\n"
-    "    sys.exit(3)\n"
-    "os.close(parent_fd)\n"
-    "buf = io.BytesIO()\n"
-    "arc = '.' if not rel_parts else '/'.join(rel_parts)\n"
-    "try:\n"
-    "    with tarfile.open(fileobj=buf, mode='w', dereference=False) as tf:\n"
-    "        _add_fd(tf, target_fd, arc)\n"
-    "except PermissionError:\n"
-    "    sys.exit(2)\n"
-    "sys.stdout.write(base64.b64encode(buf.getvalue()).decode('ascii'))\n"
-)
+# Run by bash in a Sandbox with the checkout and the path in it to pack: a base64 tar of that path, named
+# by its base name, on stdout. Exit 2 says a link leads it out of the checkout, 3 that it isn't there.
+# A file with a second hard link is packed whole each time, since box drops links as it unpacks.
+# tar's exit 1, a file that changed or went as it was read, still counts, as in jobrun.SaveScript.
+SANDBOX_TAR_SCRIPT = '''
+real=$(realpath -e -- "$1/$2") || exit 3
+case $real/ in "$1"/*) ;; *) exit 2 ;; esac
+tar --hard-dereference -C "$(dirname "$1/$2")" -cf - -- "$(basename "$1/$2")" | base64 -w0
+s=("${PIPESTATUS[@]}")
+[ "${s[0]}" -le 1 ] && [ "${s[1]}" = 0 ] || exit 1
+'''
 
 
 def error_envelope(code: str, message: str) -> dict[str, str]:
@@ -980,11 +902,11 @@ def build_log_chunk(
     return payload
 
 
-def sanitize_rel_path(rel_path: Any, root: str | os.PathLike[str] | None = None) -> str:
+def sanitize_rel_path(rel_path: Any) -> str:
     """Validate and normalize a relative path for /v1/jobs/{id}/file?path=rel.
 
-    Rejects empty paths, NUL bytes, backslashes, absolute paths, Windows drive paths,
-    `..` traversal segments, and (when `root` is provided) symlink escapes outside `root`.
+    Rejects empty paths, NUL bytes, backslashes, absolute paths, Windows drive paths, and
+    `..` traversal segments.
     """
     if not isinstance(rel_path, str) or not rel_path:
         raise ValueError("path must be a non-empty relative path")
@@ -1006,43 +928,7 @@ def sanitize_rel_path(rel_path: Any, root: str | os.PathLike[str] | None = None)
             raise ValueError("parent traversal ('..') is not allowed")
         clean_parts.append(part)
 
-    normalized = "/".join(clean_parts) if clean_parts else "."
-
-    if root is not None:
-        root_real = os.path.realpath(os.fspath(root))
-        raw_target = root_real if not clean_parts else os.path.join(root_real, *clean_parts)
-        target_real = os.path.realpath(raw_target)
-        if target_real != root_real and not target_real.startswith(root_real + os.sep):
-            raise ValueError("path escapes workspace via symlink")
-
-    return normalized
-
-
-def create_safe_tar_bytes(root: str | os.PathLike[str], rel_path: str) -> bytes:
-    """Atomically validate `rel_path` under `root` and build a tar archive without flag injection."""
-    norm = sanitize_rel_path(rel_path, root=root)
-    root_real = os.path.realpath(os.fspath(root))
-    raw_target = root_real if norm == "." else os.path.join(root_real, *norm.split("/"))
-    if not os.path.lexists(raw_target):
-        raise FileNotFoundError(norm)
-    target_real = os.path.realpath(raw_target)
-    if target_real != root_real and not target_real.startswith(root_real + os.sep):
-        raise ValueError("path escapes workspace via symlink")
-    if not os.path.exists(target_real):
-        raise FileNotFoundError(norm)
-
-    def _filter(ti: tarfile.TarInfo) -> tarfile.TarInfo | None:
-        if ti.issym():
-            parent = os.path.dirname(os.path.join(root_real, ti.name))
-            link_dest = os.path.realpath(os.path.join(parent, ti.linkname))
-            if link_dest != root_real and not link_dest.startswith(root_real + os.sep):
-                return None
-        return ti
-
-    buf = io.BytesIO()
-    with tarfile.open(fileobj=buf, mode="w", dereference=False) as tf:
-        tf.add(target_real, arcname=norm, recursive=True, filter=_filter)
-    return buf.getvalue()
+    return "/".join(clean_parts) if clean_parts else "."
 
 
 def new_job_record(spec: Mapping[str, Any], now: datetime | None = None) -> dict[str, Any]:

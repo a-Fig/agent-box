@@ -130,23 +130,6 @@ func TestChattyFail(t *testing.T) { for i := 0; i < 1000; i++ { t.Log("noise", i
 	}
 }
 
-// A vitest config that sets reporters keeps them: vitest runs untouched.
-func TestVitestConfigReportersKept(t *testing.T) {
-	needs(t, "bash")
-	dir := t.TempDir()
-	os.WriteFile(filepath.Join(dir, "vitest.config.ts"), []byte("export default { test: { reporters: ['junit'] } }\n"), 0o644)
-	os.WriteFile(filepath.Join(dir, "vitest"), []byte("#!/bin/sh\necho \"args: $*\"\n"), 0o755)
-	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
-	log, _, _ := run(t, dir, "vitest run")
-	if strings.TrimSpace(log) != "args: run" {
-		t.Fatalf("got %q", log)
-	}
-	os.Remove(filepath.Join(dir, "vitest.config.ts"))
-	if log, _, _ := run(t, dir, "vitest run"); !strings.Contains(log, "--reporter=json") {
-		t.Fatalf("without a config: %q", log)
-	}
-}
-
 // A cut-down report that lost its end says so, and a second report with no
 // room left is named, not dropped.
 func TestGoCutShortAndNoRoom(t *testing.T) {

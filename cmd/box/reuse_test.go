@@ -91,76 +91,21 @@ func TestStoppedCPUThrowawayRechecksIdentityAndHold(t *testing.T) {
 				current.Config["volatile.uuid"] = "replacement"
 			}
 			a, _ := testApp(&fakePC{t: t, insts: []instance{current}})
-			if a.stillIdle(context.Background(), selected, "") {
+			if a.stillIdle(context.Background(), selected) {
 				t.Fatalf("pressure recheck accepted %s: %+v", change, current)
 			}
 		})
 	}
 }
 
-func TestKeptEvictionRefusesUnverifiedLegacyFallback(t *testing.T) {
+func TestKeptEvictionTakesA404AsNotIdle(t *testing.T) {
 	a, _ := testApp(&fakePC{t: t})
 	a.dashboardURL = "https://fixture.example.com"
 	a.HTTP = func(*http.Request) (*http.Response, error) {
 		return &http.Response{StatusCode: http.StatusNotFound, Body: http.NoBody}, nil
 	}
 	if err := a.evictKept(context.Background(), instance{Name: "kept", Status: "Running"}); err != errNotIdle {
-		t.Fatalf("generic 404 permitted unreserved eviction: %v", err)
-	}
-}
-
-func TestLaunchReclaimsUnpooledThrowawayWhenBoxdIsUnavailable(t *testing.T) {
-	for _, tc := range []struct {
-		name     string
-		status   int
-		stopping bool
-	}{
-		{name: "offline"},
-		{name: "forbidden", status: http.StatusForbidden},
-		{name: "bad gateway", status: http.StatusBadGateway},
-		{name: "service unavailable", status: http.StatusServiceUnavailable},
-		{name: "gateway timeout", status: http.StatusGatewayTimeout},
-		{name: "stop reserved during fallback", status: http.StatusBadGateway, stopping: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			const name = "kept"
-			cfg := map[string]string{
-				jobrun.ThrowawayKey: "true",
-				jobrun.ExpiresKey:   "2026-11-23T12:20:00Z",
-				mode.SizeKey:        "small",
-			}
-			f := &fakePC{t: t, refuse: memoryRefusal, kept: map[string]bool{name: true},
-				insts: []instance{{Name: name, Status: "Running", Config: cfg}}}
-			a, out := testApp(f)
-			a.dashboardURL = "https://fixture.example.com"
-			a.HTTP = func(*http.Request) (*http.Response, error) {
-				if tc.status != 0 {
-					return &http.Response{StatusCode: tc.status, Body: http.NoBody}, nil
-				}
-				return nil, errors.New("boxd unavailable")
-			}
-			a.R = lookupRunner(func(ctx context.Context, cmd Cmd) (Result, error) {
-				args := strings.Join(cmd.Args, " ")
-				if tc.stopping && strings.Contains(args, "config set pc:"+name+" "+jobrun.DirectEvictKey+"=") {
-					cfg[jobrun.ThrowawayStopKey] = "stop token"
-				}
-				if strings.Contains(args, "delete pc:"+name+" ") {
-					if cfg[jobrun.DirectEvictKey] == "" {
-						t.Fatal("direct delete ran without a reservation")
-					}
-					f.refuse = ""
-				}
-				return f.Run(ctx, cmd)
-			})
-			err := a.launch(context.Background(), "new", time.Hour, true, mustSize(t, "small"))
-			if tc.stopping {
-				if !isNoRoom(err) || f.names() != name || strings.Contains(f.callList(), "delete") {
-					t.Fatalf("evicted while cooling: %v, %s\n%s", err, f.names(), out)
-				}
-			} else if err != nil || f.names() != "new" {
-				t.Fatalf("launch did not reclaim %s: %v, %s\n%s", name, err, f.names(), out)
-			}
-		})
+		t.Fatalf("eviction of a box boxd has no more = %v", err)
 	}
 }
 
@@ -202,7 +147,7 @@ func TestMarkIdleKeepsThrowawayExpiryDuringCooling(t *testing.T) {
 				}
 				return res, err
 			})
-			a.markIdle(context.Background(), box, box+".20261123-120000-0001")
+			a.markIdle(context.Background(), box)
 			if cfg[jobrun.ExpiresKey] != a.Now().Add(endedKeep).Format(time.RFC3339) {
 				t.Fatalf("markIdle extended the retrieval window: %v", cfg)
 			}
@@ -285,16 +230,6 @@ func TestRunClaimsMatchingThrowawayOrLaunches(t *testing.T) {
 					}
 					return &http.Response{StatusCode: status, Body: http.NoBody}, nil
 				}
-				if strings.HasSuffix(r.URL.Path, "/pool-expiry") {
-					var req dash.PoolExpiryBody
-					if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Job == "" {
-						t.Fatalf("bad pool expiry request %+v: %v", req, err)
-					}
-					if tt.status == http.StatusNoContent {
-						f.insts[0].Config[jobrun.ThrowawayClaimKey] = ""
-					}
-					return &http.Response{StatusCode: tt.status, Body: http.NoBody}, nil
-				}
 				claims++
 				var req dash.ClaimThrowawayBody
 				if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.RepoKey != repoKey || req.Size != sz.Name ||
@@ -335,8 +270,8 @@ func TestRunClaimsMatchingThrowawayOrLaunches(t *testing.T) {
 	}
 }
 
-func TestMarkIdleUsesOwnerCheckedExpiryForPooledBox(t *testing.T) {
-	const box, job = "my-repo-9999", "my-repo-9999.20261123-120000-0001"
+func TestMarkIdleLeavesAPooledBoxAlone(t *testing.T) {
+	const box = "my-repo-9999"
 	f := &fakePC{t: t, remotes: testRemotes}
 	a, _ := testApp(f)
 	deadline := a.Now().Add(jobTTL).Format(time.RFC3339)
@@ -344,18 +279,9 @@ func TestMarkIdleUsesOwnerCheckedExpiryForPooledBox(t *testing.T) {
 		jobrun.ThrowawayRepoKey: "pool",
 		jobrun.ExpiresKey:       deadline,
 	}}}
-	post := false
-	a.HTTP = func(r *http.Request) (*http.Response, error) {
-		var got dash.PoolExpiryBody
-		if err := json.NewDecoder(r.Body).Decode(&got); err != nil || got.Job != job || !got.Ended {
-			t.Fatalf("expiry request = %+v, %v", got, err)
-		}
-		post = r.URL.Path == "/api/boxes/"+box+"/pool-expiry"
-		return &http.Response{StatusCode: http.StatusConflict, Body: http.NoBody}, nil
-	}
-	a.markIdle(context.Background(), box, job)
-	if !post || f.insts[0].Config[jobrun.ExpiresKey] != deadline {
-		t.Fatalf("older job changed expiry after boxd refused it: %v", f.insts[0].Config)
+	a.markIdle(context.Background(), box)
+	if f.insts[0].Config[jobrun.ExpiresKey] != deadline {
+		t.Fatalf("changed the expiry of a box another run can claim: %v", f.insts[0].Config)
 	}
 }
 
