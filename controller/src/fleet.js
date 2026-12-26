@@ -201,7 +201,9 @@ export class Fleet {
 
   // The tier list as priorities.json, {hosts: {}} if nobody has set it.
   priorities() {
-    return this.#meta("priorities", { hosts: {} });
+    const p = this.#meta("priorities", { hosts: {} });
+    if (!isPlainObject(p?.hosts)) throw new Error("the saved priorities have no hosts");
+    return p;
   }
 
   // Replaces the whole list with body's; by is who set it.
@@ -213,9 +215,12 @@ export class Fleet {
     return jsonResponse(200, p);
   }
 
-  // The hosts turned off, {id: {by, at}}, {} if none is.
+  // The hosts turned off, {id: {by, at}}, {} if none is. A row of the wrong shape throws, so it
+  // never reads as every host on.
   hostsOff() {
-    return this.#meta("hosts_off", {});
+    const off = this.#meta("hosts_off", {});
+    if (!isPlainObject(off)) throw new Error("the saved hosts off aren't an object");
+    return off;
   }
 
   // Turns one host off or on; by is who did.

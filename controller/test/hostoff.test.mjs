@@ -115,12 +115,20 @@ test("a saved setting that can't be read fails the request, and isn't written ov
     await assert.rejects(s.put("modal", { off: true }));
     assert.equal(s.storage.sql.exec("SELECT value FROM meta WHERE key = 'hosts_off'").one().value, "{not json");
 
-    // A pause of the wrong shape isn't "not paused".
+    // A row of the wrong shape isn't "not paused", "every host is on" or "no tiers".
     s.storage.sql.exec("DELETE FROM meta WHERE key = 'hosts_off'");
-    for (const bad of ["{}", "null"]) {
-      s.storage.sql.exec("INSERT OR REPLACE INTO meta (key, value) VALUES ('cloud_pause', ?)", bad);
-      await assert.rejects(s.v1("/v1/fleet"), /cloud pause/);
-      await assert.rejects(s.v1("/v1/cloud/pause"), /cloud pause/);
+    for (const [key, bad, error] of [
+      ["cloud_pause", "{}", /cloud pause/],
+      ["cloud_pause", "null", /cloud pause/],
+      ["hosts_off", "[]", /hosts off/],
+      ["hosts_off", "null", /hosts off/],
+      ["priorities", "{}", /priorities/],
+      ["priorities", "null", /priorities/],
+    ]) {
+      s.storage.sql.exec("INSERT INTO meta (key, value) VALUES (?, ?)", key, bad);
+      await assert.rejects(s.v1("/v1/fleet"), error, `${key} ${bad}`);
+      if (key === "cloud_pause") await assert.rejects(s.v1("/v1/cloud/pause"), error);
+      s.storage.sql.exec("DELETE FROM meta WHERE key = ?", key);
     }
   } finally {
     s.close();
