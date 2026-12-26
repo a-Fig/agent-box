@@ -66,7 +66,7 @@ type modeRec struct {
 	Mode string `json:"mode"`
 }
 
-// controlRec is something done from the page (step 4 of docs/ui.md).
+// controlRec is something done from the page (docs/ui.md, Controls).
 type controlRec struct {
 	Action string `json:"action"`
 	Target string `json:"target"`

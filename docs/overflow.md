@@ -8,23 +8,10 @@ This page covers what exists as of 2026-12-10. The installer and the runtime ran
 16 GB Windows 11 laptop (WSL 3.0.5), by the live test in `docs/testing.md`; the measurements
 below that carry that date are from it.
 
-## What is built
-
-- **The role.** `"role": "overflow"` in `hosts.json` (`box hosts set <name> --role overflow`). An
-  overflow host never takes a queued run, and with no priority of its own it comes after always-on
-  hosts and before cloud ones. Its priority decides its place like any host's (`docs/box.md`).
-- **The waker, `boxwake`.** A small program that runs outside the host's runtime and answers one
-  question: is the runtime up. `box` asks it before anything else, so an idle overflow host shows
-  as `asleep` in `box hosts`, `box status` and `box_status`, and nothing is asked of its WSL
-  distro.
-- **Waking on demand.** When `box run` picks an asleep host it asks the waker to start the
-  runtime, waits for `ready`, and runs there as on any host.
-- **Room.** A run wakes the host only when its box fits in what the machine has free now, and
-  the boxes' caps are set from that at each start.
-- **The short teardown.** `"role": "overflow"` in the host's `boxd.json` makes its boxd keep a
-  finished box five minutes, not the always-on 30 minutes or 2 hours.
-- **The idle shutdown.** Once the runtime has held nothing for two minutes, the waker asks boxd
-  to refuse new runs and shuts the distro down. A run that arrives meanwhile wakes it again.
+An idle overflow host is `asleep` until a run that fits what its machine has free wakes it. It never
+takes a queued run. Its boxes go five minutes after their last job, and its runtime shuts down once
+it has held nothing for two minutes. [box.md](box.md#overflow-hosts-and-waking-on-demand) has the
+role, priority and waker settings.
 
 ## What a run may take
 

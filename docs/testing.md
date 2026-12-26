@@ -55,9 +55,9 @@ box rm incus-parity
 ## Live smoke test on the real PC
 
 A merge doesn't wait for this (Tyler, 2026-12-23). It is for a change to `box`, provisioning or
-the tray whose tests leave a real doubt, or for a nightly once it is on the PC. This is the checklist that passed on 2026-11-24 (Incus 7.6, all seven checks). Run it from Windows
-PowerShell on the laptop, at the repository root, with the restricted remote `pc` set up and the
-tray in Shared or Full. It creates disposable boxes and removes only the ones it creates.
+the tray whose tests leave a real doubt, or for a nightly once it is on the PC. All of it passed on
+2026-11-24 (Incus 7.6). Run it from Windows PowerShell on the laptop, at the repository root, with
+the restricted remote `pc` set up and the tray in Shared or Full. It creates disposable boxes and removes only the ones it creates.
 
 ### Build box and make a test box
 
@@ -76,49 +76,27 @@ if ($LASTEXITCODE -ne 0) { throw "Creating $name failed" }
 
 `box ls` shows names, status and expiry. Leave other boxes alone; the project allows 10 (`limits.instances`).
 
-### Run the repository tests and check the idle expiry
+### Jobs, detach, logs and pull
+
+Run these from the repository, each with `--reason "Live smoke test of agent-box (docs/testing.md)."`,
+and with `--box $name` unless the row says otherwise. `box` below is `& $box`.
+
+| Do | Expect |
+|---|---|
+| `box status` here, and from a folder outside Git | Both show mode, capacity and advice. Here it also shows the repo's box, or says it has yet to be created. |
+| `box run … -- go test ./internal/...` | It passes. `incus --project agents config get "pc:$name" user.expires` is then two hours after the job's end, in UTC, once the cleanup timer has seen it, within a few minutes. |
+| `box run … -- 'echo started; sleep 75; echo finished; exit 7'`, then Ctrl-C once after `started` | `box ls` shows `job protected`. `box job <id>` reattaches, ends with `finished` and exits 7. |
+| `box run … --new -- 'echo ok'` | It prints `ok`, and its last line says the box is kept 30 minutes for `box pull`. `box ls` still lists the box; remove it with `box rm`. A run short of room may take it sooner. |
+| `box run … --env SMOKE_LABEL=tools -- 'printf "%s\n" "$SMOKE_LABEL"'` | It prints `tools`. |
+| `box run … --timeout 1s -- 'sleep 20'`, then with `'trap "" TERM; sleep 20'` | Both exit 124, the second after the 10-second grace. |
+| The job below, then Ctrl-C after `CHILD_PID` | `box jobs --box $name` shows it running. |
+| `box job <id> --offset 2 --limit 4` | It prints `cdef` and next offset `6`. MCP `box_job` gives `nextOffset` in `structuredContent`. |
+| `box cancel <id>`, then `box job <id>` | It exits 130, and `incus --project agents exec "pc:$name" -- ps -o stat= -p <CHILD_PID>` shows no live child. |
+| `box pull <id> smoke-file.txt <dir>` and `box pull <id> smoke-tree <dir>` | The files hold `file-ok` and `dir-ok`. |
 
 ```powershell
-function Assert-BoxExpiry([string]$Name, [double]$Hours, [DateTimeOffset]$From = [DateTimeOffset]::UtcNow) {
-    $raw = incus --project agents config get "pc:$Name" user.expires
-    if ($LASTEXITCODE -ne 0) { throw "Could not read expiry for $Name" }
-    if ($raw -notmatch 'Z$') { throw "Expected a UTC expiry for $Name, got $raw" }
-    $left = ([DateTimeOffset]::Parse($raw) - $From).TotalHours
-    if ([Math]::Abs($left - $Hours) -gt (5.0 / 60.0)) {
-        throw "Expected $Name to expire about ${Hours}h from now, got $raw"
-    }
-    Write-Host "$Name expires at $raw"
-}
-
-Assert-BoxExpiry $name 2
-Push-Location -LiteralPath $repo
-try {
-    & $box run --reason "Live smoke test of agent-box (docs/testing.md)." --box $name -- go test ./internal/...
-    if ($LASTEXITCODE -ne 0) { throw 'Remote Go tests failed' }
-} finally { Pop-Location }
-$ended = [DateTimeOffset]::UtcNow
-# Wait for the cleanup timer to observe the end, after setup grace.
-Assert-BoxExpiry $name 2 $ended
+& $box run --reason "Live smoke test of agent-box (docs/testing.md)." --box $name -- 'echo abcdefghijk; echo file-ok > smoke-file.txt; mkdir -p smoke-tree/sub; echo dir-ok > smoke-tree/sub/result.txt; sleep 180 & child=$!; echo "CHILD_PID=$child"; wait "$child"'
 ```
-
-### Detach with Ctrl-C and reattach
-
-```powershell
-Push-Location -LiteralPath $repo
-& $box run --reason "Live smoke test of agent-box (docs/testing.md)." --box $name -- 'echo smoke-job-started; sleep 75; echo smoke-job-finished; exit 7'
-```
-
-After `smoke-job-started` appears, press Ctrl-C once. Record the job ID printed by `box`. Keep the PowerShell session open and use its prompt to check the expiry and reattach.
-
-```powershell
-& $box ls  # This box should show job protected.
-$job = '<job ID printed by box run>'
-& $box job $job
-if ($LASTEXITCODE -ne 7) { throw 'Reattached job did not return 7' }
-Pop-Location
-```
-
-The reattached log should end with `smoke-job-finished`. A reusable box can show `job protected` through the 10-minute setup grace. After the timer reconciles it, check that the expiry is two hours from when the job ended.
 
 ### Verify My PC mode and restricted access
 
@@ -153,82 +131,8 @@ if (($denial -join "`n") -notmatch '(?i)restricted|forbidden|not authorized|perm
 if ($LASTEXITCODE -ne 0) { throw "Could not remove smoke box $name" }
 ```
 
-### Verify automatic cleanup of a throwaway
-
-```powershell
-Push-Location -LiteralPath $repo
-try {
-    $log = & $box run --reason "Live smoke test of agent-box (docs/testing.md)." --new -- 'echo throwaway-smoke-ok' 2>&1
-    if ($LASTEXITCODE -ne 0) { throw ($log -join "`n") }
-} finally { Pop-Location }
-$text = $log -join "`n"
-$jobLine = [regex]::Match($text, '(?m)^box: job \S+ on (?<box>\S+)')
-if (-not $jobLine.Success -or $text -notmatch 'throwaway-smoke-ok') {
-    throw "Missing throwaway output or box name`n$text"
-}
-$throwaway = $jobLine.Groups['box'].Value
-$instances = incus --project agents list pc: --format json | ConvertFrom-Json
-if ($LASTEXITCODE -ne 0) { throw 'Could not list instances after the run' }
-if (-not ($instances | Where-Object { $_.name -eq $throwaway })) { throw "Throwaway $throwaway is already gone" }
-& $box rm $throwaway
-```
-
-The throwaway is kept for 30 minutes after a run ends, for `box pull`, and the
-run's last line says so (since #86). A queued job or a launch short of room may take it sooner.
-
-If a previous step left the named smoke box behind, use `box ls` to confirm the printed name and remove only that box.
-
-### Test status, job control, log pages, and artifact pulls
-
-Run `box status` in the repo and again from a directory outside Git, such as the laptop's temp
-directory. Both show mode, capacity and advice. The repo run also shows its named box or tells
-you that it has yet to be created.
-
-```powershell
-& $box status
-Push-Location -LiteralPath $env:TEMP
-try { & $box status } finally { Pop-Location }
-$name = 'toolsmoke-' + [Guid]::NewGuid().ToString('N').Substring(0, 10)
-& $box new $name
-if ($LASTEXITCODE -ne 0) { throw "Creating $name failed" }
-& $box run --reason "Live smoke test of agent-box (docs/testing.md)." --box $name --env SMOKE_LABEL=tools -- 'printf "%s\n" "$SMOKE_LABEL"'
-if ($LASTEXITCODE -ne 0) { throw 'Environment smoke failed' }
-& $box run --reason "Live smoke test of agent-box (docs/testing.md)." --box $name --timeout 1s -- 'sleep 20'
-if ($LASTEXITCODE -ne 124) { throw 'Expected exit 124 from the timeout' }
-```
-
-The environment check prints `tools`. To test forced termination, repeat the timeout with
-`trap "" TERM; sleep 20` as the shell command. It returns `124` after the 10-second grace period.
-
-Start a job that produces a log, leaves two artifacts and waits on a child.
-
-```powershell
-& $box run --reason "Live smoke test of agent-box (docs/testing.md)." --box $name -- 'echo abcdefghijk; echo file-ok > smoke-file.txt; mkdir -p smoke-tree/sub; echo dir-ok > smoke-tree/sub/result.txt; sleep 180 & child=$!; echo "CHILD_PID=$child"; wait "$child"'
-```
-
-After `CHILD_PID` appears, record the job ID and PID and press Ctrl-C to detach.
-
-```powershell
-$job = '<printed job ID>'
-$child = '<printed child PID>'
-& $box jobs --box $name
-& $box job $job --offset 2 --limit 4
-& $box cancel $job
-& $box job $job
-if ($LASTEXITCODE -ne 130) { throw 'Cancelled job did not return 130' }
-incus --project agents exec "pc:$name" -- ps -o stat= -p $child
-$out = Join-Path (Resolve-Path .).Path ".scratch/smoke/$name"
-& $box pull $job smoke-file.txt $out
-& $box pull $job smoke-tree $out
-Get-Content (Join-Path $out 'smoke-file.txt')
-Get-Content (Join-Path $out 'smoke-tree/sub/result.txt')
-& $box rm $name
-```
-
-The jobs list shows the job running before cancellation. The page prints `cdef` and reports
-next offset `6`. The same job ID and offsets can be tested with MCP `box_job`, which returns
-`nextOffset` in `structuredContent`. Cancellation should report exit `130`, and `ps` should
-show no live child. The two pulls should print `file-ok` and `dir-ok`.
+If a step failed before that, `box ls` shows whether the smoke box is still there. Remove only that
+one.
 
 ### Box sizes
 

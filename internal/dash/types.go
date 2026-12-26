@@ -1,5 +1,5 @@
 // Package dash is the contract between the dashboard's server (boxd), its page
-// and its devserver: the JSON shapes of docs/ui.md, and the table that sorts a
+// and its devserver: the JSON shapes they share, and the table that sorts a
 // command into a kind. Nothing here reads Incus or the clock.
 //
 // Conventions: times are RFC3339 UTC, sizes are bytes, cpuPct is the share of
@@ -153,7 +153,8 @@ type UpdatesBody struct {
 const HostStaleAfter = 180 * time.Second
 
 // HostUsage is the whole machine now: its logical CPUs and how busy they are (all of them, 0 to
-// 100), its physical memory and how much is in use, and its GPU when it has an NVIDIA one.
+// 100), its physical memory and how much is in use, and its GPU when it has an NVIDIA one. The
+// memory and CPU come from Windows, the GPU from nvidia-smi.
 type HostUsage struct {
 	At       time.Time `json:"at"`
 	CPUs     int       `json:"cpus"`

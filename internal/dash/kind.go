@@ -5,9 +5,8 @@ import (
 	"strings"
 )
 
-// A kind says what a run was for. The table is docs/ui.md's, in one place;
-// the first row with a pattern in the command wins, so `go vet ./... && go
-// test ./...` is a go-test.
+// A kind says what a run was for. In kindTable, the first row with a pattern
+// in the command wins, so `go vet ./... && go test ./...` is a go-test.
 const (
 	KindGoTest  = "go-test"
 	KindGoBuild = "go-build"

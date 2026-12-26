@@ -5,9 +5,6 @@ A run that cannot start now can wait on the host instead of falling back to the 
 For the commands, start with [Using `box`](box.md); this page covers queue
 behaviour, storage, scheduling and the API.
 
-_Origin: planned 2026-11-24 at Tyler's request; the design below is Claude's, built first and
-reviewed by Tyler afterwards._
-
 ## Why
 
 Before the queue, a run with no room (the caps were full) or a paused PC (My PC) got exit 75,
@@ -183,12 +180,3 @@ The types are in `internal/dash` (`QueueRequest`, `QueueReply`). Every POST need
 - `/api/history` buckets carry `queued: {jobs, started, medianWaitSeconds, p90WaitSeconds}`: the
   jobs queued in the bucket (cancelled and dropped ones too), and the queued jobs that started in it
   with their waits' median (p50) and 90th percentile (p90).
-
-## Implementation layout
-
-1. **`boxd`:** queue store, scheduler, starter, and HTTP API.
-2. **`box` (`cmd/box/queue.go`):** queueing on no room or pause, snapshot upload, `box watch`
-   following queued jobs, 20-minute nudge, `--no-queue`/`queue: false`, and CLI `box run` queueing (#93).
-3. **Dashboard:** Queue section on Overview and Jobs with position, reason, agent, size, wait,
-   **Move to front**, and **Cancel**; waiting job detail page; `full`/`mypc`
-   fixtures; and History queue counts with p50/p90 waits.

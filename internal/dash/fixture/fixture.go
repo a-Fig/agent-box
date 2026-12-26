@@ -34,7 +34,7 @@ type Scenario struct {
 	Logs map[string]string `json:"logs"`
 }
 
-// The scenarios, in docs/ui.md's order.
+// The scenarios, one fixture each.
 var scenarios = []struct {
 	name, about string
 	build       func(*world)

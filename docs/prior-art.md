@@ -3,8 +3,7 @@
 Researched 2026-11-25 for the fleet (#159, #161-#171). Tyler's rule: don't reinvent the wheel;
 steal ideas and credit where they came from. A fleet issue or PR that takes an idea names the
 system here. Every fact below was read from the linked source on 2026-11-25; a claim that could
-not be checked there is left out. [ideas.md](ideas.md) has single-host ideas (BOINC's suspend
-settings, Slurm's fair share) and is not repeated here.
+not be checked there is left out.
 
 What sets agent-box apart from most of these: its hosts are personal machines, each with an
 owner who comes first, there are a handful of them, and nothing is always on. Systems built for
@@ -109,8 +108,8 @@ EngFlow and others ([remote_execution.proto](https://github.com/bazelbuild/remot
 - *A job is a long-running operation you can reattach to.* `Execute` returns an operation name and
   `WaitExecution` reattaches to it, which is #164's job ID that carries its host.
 - *Cache results by input.* The action cache answers repeated actions without running them. That
-  needs hermetic actions; ours are arbitrary shell commands, so at most the "same tree, same
-  command" replay in ideas.md.
+  needs hermetic actions; ours are arbitrary shell commands, so at most a "same tree, same
+  command" replay.
 - *Bazel's fallback modes.* `--remote_local_fallback` runs locally if remote fails, and dynamic
   execution races local against remote and keeps the first to finish
   ([dynamic execution](https://bazel.build/remote/dynamic)). Don't copy either into `box`: both
