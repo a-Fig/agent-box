@@ -464,6 +464,10 @@ out and keeps its token file.
   Hosts match by `controller_id` (falling back to `name`), so laptops using different local names must
   set `controller_id`. Use `box cloud pause` (which fails closed) rather than `--off` to stop spending.
 
+- **A cloud host's limits.** With a fleet manager they can be set on the host's page from any browser
+  (#564). `box` gives them to the runner before it next starts a run there, and sends no runs to one
+  that refuses them ([cloud.md](cloud.md#changing-the-limits-on-the-dashboard)).
+
 ### Overflow hosts and waking on demand
 
 - **Role (`"role": "overflow"`, #439).** Set via `box hosts set <name> --role overflow`. Overflow

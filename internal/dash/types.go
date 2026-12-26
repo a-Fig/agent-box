@@ -493,6 +493,8 @@ type State struct {
 	// show and change. Both are absent without a controller.
 	Priorities *Priorities        `json:"priorities,omitempty"`
 	HostsOff   map[string]HostOff `json:"hostsOff,omitempty"`
+	// HostLimits is the limits set on cloud hosts' pages (#564), kept and keyed as HostsOff is.
+	HostLimits map[string]HostLimits `json:"hostLimits,omitempty"`
 	// Asks is the computers waiting for the owner to let them use this host (#757).
 	Asks []Ask `json:"asks,omitempty"`
 	// Source is SourceController when the fleet controller built this state from the hosts' last

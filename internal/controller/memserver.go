@@ -43,6 +43,9 @@ type MemServer struct {
 	// OffFile, when set, keeps which hosts are off (#567), as PrioritiesFile
 	// keeps the tier list.
 	OffFile string
+	// LimitsFile, when set, keeps the cloud hosts' limits (#564), as OffFile
+	// keeps which hosts are off.
+	LimitsFile string
 
 	mu       sync.Mutex
 	hosts    map[string]HostRecord
@@ -59,6 +62,9 @@ type MemServer struct {
 
 	off       map[string]HostOff
 	offLoaded bool // OffFile has been read
+
+	limits       map[string]HostLimits
+	limitsLoaded bool // LimitsFile has been read
 }
 
 func (s *MemServer) now() time.Time {
@@ -137,6 +143,12 @@ func (s *MemServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.handlePutHostOff(w, r, hostRoute(r.URL.Path, "off"), now)
+	// A cap is money, so agents' token can't change it.
+	case r.Method == http.MethodPut && hostRoute(r.URL.Path, "limits") != "":
+		if !s.authorize(w, r, s.HostToken, s.ClientToken) {
+			return
+		}
+		s.handlePutLimits(w, r, hostRoute(r.URL.Path, "limits"), now)
 	case r.URL.Path == "/v1/notes" && r.Method == http.MethodGet:
 		if !s.authorizeAny(w, r) {
 			return

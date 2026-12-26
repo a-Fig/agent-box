@@ -123,9 +123,8 @@ func (a *App) moveQueued(ctx context.Context, rec jobRecord, id jobID) (moved st
 	if err != nil || bypass {
 		return "", nil, true
 	}
-	if list, ok := home.startFleetOrder(ctx)(); ok {
-		targets = list.apply(targets)
-	}
+	list, _ := home.startFleetOrder(ctx)()
+	targets = list.apply(targets)
 	others := slices.DeleteFunc(slices.Clone(targets), func(t fleetHost) bool {
 		tag, err := jobHostTag(t)
 		return err != nil || tag == id.hostTag

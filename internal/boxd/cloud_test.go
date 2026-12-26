@@ -309,8 +309,18 @@ func TestFleetThroughController(t *testing.T) {
 	if st.Priorities == nil || st.Priorities.Hosts["modal"] != -1 || st.HostsOff["modal"].By != "owner@example.com" {
 		t.Fatalf("the page has %+v, %+v", st.Priorities, st.HostsOff)
 	}
+	if code, b := r.post("/api/hosts/daytona/limits", `{"capUSD":40,"by":"someone"}`); code != 200 {
+		t.Fatalf("limits: %d %s", code, b)
+	}
+	st = r.w.State()
+	if l := st.HostLimits["daytona"]; l.CapUSD == nil || *l.CapUSD != 40 || l.By != "owner@example.com" || l.At == nil {
+		t.Fatalf("the page has %+v", st.HostLimits)
+	}
+	if _, fs, err := readFleet(ctx, host); err != nil || len(fs.HostLimits) != 1 {
+		t.Errorf("readFleet = %+v, %v", fs, err)
+	}
 	// It is the controller's own, so boxd doesn't send it back.
-	if sent := controller.TrimState(st); sent.Priorities != nil || sent.HostsOff != nil {
+	if sent := controller.TrimState(st); sent.Priorities != nil || sent.HostsOff != nil || sent.HostLimits != nil {
 		t.Errorf("published %+v, %+v", sent.Priorities, sent.HostsOff)
 	}
 
@@ -326,6 +336,8 @@ func TestFleetThroughController(t *testing.T) {
 	}{
 		{host, "/api/hosts/pc/off", `{}`, 400, "{off}"},
 		{host, "/api/hosts/PC/off", `{"off":true}`, 400, "host ID"},
+		{host, "/api/hosts/daytona/limits", `{"capUSD":-1}`, 400, "capUSD"},
+		{host, "/api/hosts/daytona/limits", `{"capUSD":"x"}`, 400, ""},
 		{host, "/api/fleet/priorities", `{"hosts":{"pc":999999}}`, 400, "priorit"},
 		{host, "/api/fleet/priorities", `{}`, 400, "hosts"},
 		{host, "/api/fleet/priorities", `{"hosts":{"pc":null}}`, 400, "number"},

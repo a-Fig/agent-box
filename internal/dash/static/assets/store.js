@@ -10,7 +10,7 @@
 
 import { clock } from "./dom.js";
 
-export { S, api, post, inApp, call, applyUpdates, applyCloud, start, retryNow, changed, setChanged, setToast, toast, jobsOf, machineOf, boxOf, setMachine, trayAlive, noTray, heardAt, RETRY_MS };
+export { S, hostID, cloudID, api, post, inApp, call, applyUpdates, applyCloud, start, retryNow, changed, setChanged, setToast, toast, jobsOf, machineOf, boxOf, setMachine, trayAlive, noTray, heardAt, RETRY_MS };
 
 const RETRY_MS = 10000;
 const POLL_MS = 10000; // the controller's /api/state, while the tab is visible
@@ -33,6 +33,8 @@ const S = {
   asks: [], // computers asking to use this host (dash.Ask); none on Cloudflare
   hostsOff: {}, // the hosts turned off, by their ID on the controller (dash.HostOff)
   orderSaving: false, // while this page saves an order: what it shows is newer than what it is sent
+  hostLimits: {}, // the limits set on cloud hosts' pages, by the same IDs (dash.HostLimits)
+  limitsSaved: "", // when the controller took this page's last limits
   offSaved: "", // when the controller took this page's last On or Off
   toast: null,
 };
@@ -99,6 +101,11 @@ async function api(path, opts = {}) {
 
 // box app's window has window.boxConnections(op, arg), which runs box on the laptop (cmd/box/
 // connections.go); a browser tab has no laptop to ask.
+// controller.SanitizeHostID, the key of a host with no controller ID of its own.
+const hostID = (name) => name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 40).replace(/-$/, "") || "pc";
+// A cloud host's ID on the fleet controller, made from its name when an older box didn't report it.
+const cloudID = (c) => c.id || hostID(c.name);
+
 const inApp = () => typeof window.boxConnections === "function";
 
 async function call(op, arg) {
@@ -197,7 +204,8 @@ function applyState(st) {
   applyUpdates(st.updates);
   S.cloud = st.source === "controller";
   applyCloud(st);
-  applyFleet(st, S.cloud && Date.parse(st.now) <= Date.parse(S.offSaved));
+  const before = (saved) => S.cloud && Date.parse(st.now) <= Date.parse(saved);
+  applyFleet(st, before(S.offSaved), before(S.limitsSaved));
   S.asks = st.asks || [];
   S.gen++;
   S.conn = "live";
@@ -210,13 +218,14 @@ function applyCloud(c) {
   S.controller = c.controller || null;
 }
 
-// The controller's tier list and hosts off, of a state or an EventFleet (dash.FleetState). boxd's
+// The controller's tier list, hosts off and cloud limits, of a state or an EventFleet (dash.FleetState). boxd's
 // come in order, so each is taken. A poll answered on Cloudflare before a save and read after it has
 // them as they were: keep what was saved.
-function applyFleet(f, oldOff = false) {
+function applyFleet(f, oldOff = false, oldLimits = false) {
   const oldOrder = S.cloud && S.priorities?.at && f.priorities && !(Date.parse(f.priorities.at) > Date.parse(S.priorities.at));
   if (!S.orderSaving && !oldOrder) S.priorities = f.priorities || null;
   if (!oldOff) S.hostsOff = f.hostsOff || {};
+  if (!oldLimits) S.hostLimits = f.hostLimits || {};
 }
 
 let es = null;

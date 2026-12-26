@@ -5,10 +5,12 @@
 //
 // Stopping a runner's jobs, and resuming a runner, take its token, which stays on the laptop
 // (docs/runner-protocol.md). So those two buttons show only in box app's window, whose
-// window.boxConnections runs box cloud stop and resume there (cmd/box/connections.go, #459).
+// window.boxConnections runs box cloud stop and resume there (cmd/box/connections.go, #459). Its
+// limits can be changed anywhere (#564): the fleet controller keeps them, and box gives them to the
+// runner before it next sends a run there.
 
-import { h, icon, timeEl } from "./dom.js";
-import { S, post, applyCloud, changed, toast, inApp, call } from "./store.js";
+import { h, icon, timeEl, clock } from "./dom.js";
+import { S, cloudID, post, applyCloud, changed, toast, inApp, call } from "./store.js";
 import { hint } from "./tip.js";
 import { section, empty, confirmDialog } from "./views.js";
 import { hostKind } from "./host.js";
@@ -32,6 +34,12 @@ const count = (n) => (n || 0).toLocaleString("en-US");
 function spend(c) {
   const b = c.budget;
   return b ? (b.spentUSD || 0) + (b.runningUSD || 0) : 0;
+}
+
+// The spend without the correction typed on this page (#838): box's own estimate.
+function estimate(c) {
+  const a = c.spentAdjust;
+  return spend(c) - (a && a.month === c.budget?.month ? a.usd : 0);
 }
 
 // One state for a cloud host, for its dot, badge and sidebar line. The page's pause comes first:
@@ -84,6 +92,7 @@ async function togglePause() {
 function cloudLeave() {
   if (!pausing) pauseErr = "";
   if (!runnerBusy) runnerErr = null;
+  if (!saving) drafts.clear(), (limitsErr = null);
 }
 
 // While box cloud runs: { name, op } of the cloud host and stop or resume. runnerErr is what went
@@ -156,6 +165,7 @@ function spendMeter(c) {
   const spent = spend(c);
   const under = [];
   if (b.runningUSD > 0) under.push(usd(b.runningUSD) + " of it is jobs still running");
+  if (Math.abs(spent - estimate(c)) >= 0.005) under.push("corrected by hand, box had counted " + usd(estimate(c)));
   if (b.creditUSD > 0) under.push(usd(b.creditUSD) + " of free credit" + (spent <= b.creditUSD ? " covers it so far" : ", used up"));
   if (!cap) {
     under.push("no monthly cap is set");
@@ -176,6 +186,156 @@ function runningMeter(c) {
 function controllerMeter(u) {
   const p = u.limit ? Math.min(100, (u.requests / u.limit) * 100) : null;
   return meter("Controller requests", count(u.requests) + " of " + count(u.limit), p, p >= 100 ? "full" : p >= 80 ? "hot" : "", "Requests the fleet controller (a free Cloudflare Worker) has answered today, of its free daily limit.", "requests today" + (u.day ? " (" + u.day + ", UTC)" : ""), "controller");
+}
+
+// The limits a person can change here. now is what the runner last reported, in the field's unit:
+// null for one it doesn't report, which has no field. min and max are the controller's
+// (controller/src/limits.js); a runner can have lower ones. flag is box hosts set's. The spend isn't a
+// limit, but goes the same way: what is typed is the month's total, and what is sent is that less
+// box's estimate, so later jobs add to it (dash.SpentAdjust).
+const mins = (sec) => (sec == null ? null : Math.round((sec / 60) * 100) / 100);
+const cents = (v) => Math.round(v * 100) / 100;
+const LIMITS = [
+  {
+    name: "spentAdjust",
+    flag: "spent",
+    label: "Spent this month (USD)",
+    // Until box reports this month's spend there is none to correct.
+    now: (c) => (c.spentAdjust && c.budget?.month >= new Date(clock.now()).toISOString().slice(0, 7) ? cents(spend(c)) : null),
+    wanted: (c, a) => (a.month === c.budget?.month ? cents(estimate(c) + a.usd) : null),
+    send: (c, v) => ({ month: c.budget.month, usd: Math.round((v - estimate(c)) * 1e6) / 1e6 }),
+    of: (v) => v,
+    to: (v) => v,
+    min: 0,
+    max: 1e6,
+    about: "box only estimates this. Type the total from the provider's own page, before any free credit, and the cap counts from it. It is most exact with no job running.",
+    show: (v) => usd(v) + " spent",
+  },
+  { name: "capUSD", flag: "cap", label: "Monthly cap (USD)", now: (c) => (c.budget ? c.budget.capUSD || 0 : null), of: (v) => v, to: (v) => v, min: 0, max: 1e6, about: "At the cap the runner takes no new job until next month. 0 is no cap.", show: (v) => (v ? usd(v) + " a month" : "no monthly cap") },
+  { name: "maxConcurrent", flag: "max-concurrent", label: "Jobs at once", now: (c) => c.maxConcurrent || null, of: (v) => v, to: (v) => v, whole: true, min: 1, max: 100, about: "A run past this waits, or goes to another host.", show: (v) => v + " at once" },
+  { name: "maxTimeoutSec", flag: "max-timeout", label: "Longest run (minutes)", now: (c) => c.maxTimeoutSec || null, of: mins, to: (v) => Math.round(v * 60), min: 1 / 60, max: 1440, about: "The runner ends a job still going after this.", show: (v) => "runs up to " + mins(v) + " min" },
+  { name: "keepSec", flag: "keep", label: "Kept after a job (minutes)", now: (c) => (c.mode === "sandbox" ? (c.keepSec ?? null) : null), of: mins, to: (v) => Math.round(v * 60), min: 0, max: 1440, about: "How long a sandbox stays for box pull. Its machine is paid for meanwhile, unless the provider stops it first.", show: (v) => "kept " + mins(v) + " min" },
+];
+
+const drafts = new Map(); // a cloud host's name → { limit: what is typed }, so a redraw keeps it
+let saving = ""; // the host whose limits are being saved
+let limitsErr = null; // { name, text } of the last save
+
+const wanted = (c) => S.hostLimits[cloudID(c)] || {};
+// What the controller wants for a field, in the field's own value, or null.
+const want = (c, f) => {
+  const w = wanted(c)[f.name];
+  return w == null ? null : f.wanted ? f.wanted(c, w) : w;
+};
+const limitNow = (c, f) => (f.now(c) == null && f.wanted ? null : (want(c, f) ?? f.now(c)));
+
+// What Save would send: the fields that differ from now, or why it can't.
+function typedLimits(c) {
+  const change = {};
+  const typed = {}; // in the fields' own values, for box hosts set
+  for (const f of LIMITS) {
+    const text = drafts.get(c.name)?.[f.name];
+    const now = limitNow(c, f);
+    if (text == null || now == null || text === String(f.of(now))) continue;
+    const v = Number(text);
+    if (text === "" || !(v >= f.min && v <= f.max) || (f.whole && !Number.isInteger(v))) return { error: f.label + " must be a " + (f.whole ? "whole " : "") + "number from " + (f.min < 1 ? (f.min ? "1 second" : 0) : f.min) + " to " + count(f.max) + "." };
+    if (f.to(v) === now) continue;
+    typed[f.name] = f.to(v);
+    change[f.name] = f.send ? f.send(c, v) : f.to(v);
+  }
+  return { change, typed };
+}
+
+async function saveLimits(c) {
+  if (saving) return;
+  const { change, typed, error } = typedLimits(c);
+  limitsErr = error ? { name: c.name, text: error } : null;
+  if (error || !Object.keys(change).length) {
+    if (!error) drafts.delete(c.name);
+    changed();
+    return;
+  }
+  saving = c.name;
+  changed();
+  const id = cloudID(c);
+  try {
+    if (S.priorities) {
+      const got = inApp() ? await call("limits", { id, limits: change }) : await post("/api/hosts/" + id + "/limits", change);
+      S.hostLimits = { ...S.hostLimits, [id]: got };
+      S.limitsSaved = got.at;
+    } else {
+      // No controller keeps them, so box app gives them to the runner itself.
+      const values = Object.fromEntries(LIMITS.filter((f) => f.name in change).map((f) => [f.flag, typed[f.name] + (f.name.endsWith("Sec") ? "s" : "")]));
+      const r = await call("set", { kind: c.kind, name: c.name, values });
+      if (!r?.ok) throw new Error(r?.error || "That didn't work.");
+    }
+    drafts.delete(c.name);
+    toast("Saved " + c.name + ".");
+  } catch (e) {
+    limitsErr = { name: c.name, text: "Not saved: " + String(e?.message || e) };
+  } finally {
+    saving = "";
+    changed();
+  }
+}
+
+// Where the limits stand: refused by the runner, on their way to it, or who set them.
+function limitsLine(c) {
+  const w = wanted(c);
+  const waiting = LIMITS.filter((f) => want(c, f) != null && f.now(c) != null && f.now(c) !== want(c, f));
+  const set = w.at ? [timeEl("ago", w.at, "Set "), w.by ? " by " + w.by : "", ". "] : [];
+  if (waiting.length && c.limitsError && Date.parse(c.reportedAt) >= Date.parse(w.at)) return h("p", { class: "row-error", role: "alert" }, "The runner didn't take this change, so box sends it no runs until it is changed again: " + c.limitsError);
+  if (waiting.length) return h("p", { class: "row-description", role: "status" }, ...set, "The runner still has " + waiting.map((f) => f.show(f.now(c))).join(", ") + ". box gives it the change before it next sends a run there.");
+  return set.length ? h("p", { class: "row-description" }, ...set) : null;
+}
+
+function limitsSection(c) {
+  const more = h("p", { class: "row-description" }, "On or Off, and where it comes in the order, are on ", h("a", { href: "#connections" }, "Connections"), ".");
+  if (!S.priorities && !inApp()) {
+    return section("Spend and limits", null, h("div", { class: "group" }, h("div", { class: "row" }, h("p", { class: "row-description" }, "With no fleet controller to keep them, these are changed on the laptop: in box app, or with ", h("code", null, "box hosts set <name> --cap 40"), "."))));
+  }
+  const busy = saving === c.name;
+  const nothing = () => {
+    const { change, error } = typedLimits(c);
+    return !error && !Object.keys(change).length;
+  };
+  const save = h("button", { class: "btn btn-sm btn-primary", type: "submit", "data-key": "limits-save", disabled: busy || nothing() }, busy ? "Saving…" : "Save");
+  const fields = LIMITS.filter((f) => limitNow(c, f) != null).map((f) => {
+    const id = "limit-" + f.name;
+    const input = h("input", { id, name: f.name, "data-key": id, type: "text", inputmode: "decimal", autocomplete: "off", "aria-describedby": id + "-about", readonly: busy, value: drafts.get(c.name)?.[f.name] ?? String(f.of(limitNow(c, f))) });
+    return h("div", { class: "conn-field" }, h("label", { for: id, class: "row-title" }, f.label), h("div", { class: "field" }, input), h("p", { class: "row-description", id: id + "-about" }, f.about));
+  });
+  return section(
+    "Spend and limits",
+    null,
+    h(
+      "div",
+      { class: "group" },
+      h(
+        "div",
+        { class: "row" },
+        limitsLine(c),
+        h(
+          "form",
+          {
+            class: "conn-form cloud-limits",
+            oninput: (e) => {
+              drafts.set(c.name, { ...drafts.get(c.name), [e.target.name]: e.target.value.trim() });
+              save.disabled = nothing();
+            },
+            onsubmit: (e) => {
+              e.preventDefault();
+              saveLimits(c);
+            },
+          },
+          fields,
+          h("div", { class: "conn-actions" }, save),
+          limitsErr?.name === c.name ? h("p", { class: "row-error", role: "alert" }, limitsErr.text) : null,
+        ),
+      ),
+      h("div", { class: "row" }, c.kind === "modal" ? null : h("p", { class: "row-description" }, "Each laptop counts its own spend and jobs here, so with several the cap and jobs at once hold for each, and a corrected spend fits only the one that reported last."), more),
+    ),
+  );
 }
 
 function cloudPage(el, key) {
@@ -224,6 +384,7 @@ function cloudPage(el, key) {
           h("div", { class: "row room" }, h("span", { class: "muted" }, timeEl("ago", c.reportedAt, "Reported " + (c.reportedBy ? "from " + c.reportedBy + " " : "")), ". box reports a cloud host each time it probes one or a job on it ends.")),
         ),
       ),
+      limitsSection(c),
     ),
   );
 }

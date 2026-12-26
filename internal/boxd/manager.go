@@ -43,6 +43,7 @@ func NewManager(cfg *ManagerConfig, dir string) (http.Handler, error) {
 		NotesFile:      filepath.Join(dir, "notes.json"),
 		PrioritiesFile: filepath.Join(dir, "priorities.json"),
 		OffFile:        filepath.Join(dir, "hosts-off.json"),
+		LimitsFile:     filepath.Join(dir, "limits.json"),
 	}, nil
 }
 

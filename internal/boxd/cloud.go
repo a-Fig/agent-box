@@ -26,8 +26,8 @@ import (
 // and boxd mirrors it, so the tailnet page and the Cloudflare page show one switch.
 
 //
-// The same goes for the tier list and which hosts are off (#568), but only with a controller:
-// without one they aren't kept anywhere, and the page has no order or On/Off.
+// The same goes for the tier list, which hosts are off (#568) and the cloud hosts' limits (#564), but
+// only with a controller: without one they aren't kept anywhere, and the page can't set them.
 
 // fleetTimeout bounds a call to the controller from the page.
 const fleetTimeout = 5 * time.Second
@@ -37,6 +37,7 @@ func (s *Server) cloudRoutes(mux *http.ServeMux) {
 	mux.Handle("POST /api/cloud/pause", control(http.HandlerFunc(s.cloudPause)))
 	mux.Handle("POST /api/fleet/priorities", control(http.HandlerFunc(s.fleetPriorities)))
 	mux.Handle("POST /api/hosts/{id}/off", control(http.HandlerFunc(s.hostOff)))
+	mux.Handle("POST /api/hosts/{id}/limits", control(http.HandlerFunc(s.hostLimits)))
 }
 
 func (s *Server) cloudUsage(w http.ResponseWriter, r *http.Request) {
@@ -144,6 +145,30 @@ func (s *Server) hostOff(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// hostLimits sets a cloud host's limits on the controller; box gives them to the runner (#564).
+func (s *Server) hostLimits(w http.ResponseWriter, r *http.Request) {
+	var l dash.HostLimits
+	if !decode(w, r, &l) {
+		return
+	}
+	id := r.PathValue("id")
+	l.By, l.At = by(r), nil
+	s.setFleet(w, r, func(ctx context.Context) (any, error) {
+		got, err := s.Controller.SetHostLimits(ctx, id, l)
+		if err != nil {
+			return nil, err
+		}
+		s.W.setFleet(func(f *dash.FleetState) {
+			f.HostLimits = maps.Clone(f.HostLimits)
+			if f.HostLimits == nil {
+				f.HostLimits = map[string]dash.HostLimits{}
+			}
+			f.HostLimits[id] = got
+		})
+		return got, nil
+	})
+}
+
 // setFleet answers with what save returns once the controller has taken a change, under pauseMu as
 // cloudPause is.
 func (s *Server) setFleet(w http.ResponseWriter, r *http.Request, save func(context.Context) (any, error)) {
@@ -199,7 +224,7 @@ func readFleet(ctx context.Context, c *controller.Client) (controller.CloudPause
 		return controller.CloudPause{}, nil, err
 	}
 	list := dash.Priorities(f.Priorities)
-	st := &dash.FleetState{Priorities: &list}
+	st := &dash.FleetState{Priorities: &list, HostLimits: f.Limits}
 	for id, off := range f.Off {
 		if st.HostsOff == nil {
 			st.HostsOff = map[string]dash.HostOff{}

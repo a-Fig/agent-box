@@ -12,6 +12,7 @@ import {
   toRFC3339,
 } from "./http.js";
 import { checkHostOff, withHostOff } from "./hostoff.js";
+import { checkLimits, withLimits } from "./limits.js";
 import { checkPriorities, prioritiesJSON } from "./priorities.js";
 import { NoteError, applyAppend, applyPut, notesJSON } from "./notes.js";
 
@@ -95,7 +96,8 @@ export class Fleet {
     );
     // Small settings and marks: "viewer_seen_at" is when an owner last made an /api/* request,
     // "cloud_pause" the pause on cloud launches as cloud-pause.json, "priorities" the tier list
-    // as priorities.json (#537), "hosts_off" the hosts turned off, {id: {by, at}} (#567).
+    // as priorities.json (#537), "hosts_off" the hosts turned off, {id: {by, at}} (#567),
+    // "host_limits" the cloud hosts' limits, {id: {capUSD, ..., by, at}} (#564).
     this.#sql.exec(
       `CREATE TABLE IF NOT EXISTS meta (
         key TEXT PRIMARY KEY,
@@ -233,6 +235,24 @@ export class Fleet {
     return jsonResponse(200, change.by ? { off: change.off, by: change.by, at: nowIso } : { off: change.off, at: nowIso });
   }
 
+  // The cloud hosts' limits, {id: {capUSD, ..., by, at}}, {} if none is set. A row of the wrong
+  // shape throws, so a lowered cap is never forgotten quietly.
+  hostLimits() {
+    const limits = this.#meta("host_limits", {});
+    if (!isPlainObject(limits)) throw new Error("the saved host limits aren't an object");
+    return limits;
+  }
+
+  // Sets the limits body gives for one host and keeps its others; by is who did.
+  #setHostLimits(id, body, nowIso) {
+    const change = checkLimits(body);
+    if (change.error) return jsonError(400, "bad_request", change.error);
+    const next = withLimits(this.hostLimits(), id, change, nowIso);
+    if (next.error) return jsonError(400, "bad_request", next.error);
+    this.#setMeta("host_limits", JSON.stringify(next.hosts));
+    return jsonResponse(200, next.set);
+  }
+
   #pollSec(nowMs) {
     const seen = Date.parse(this.viewerSeenAt() ?? "");
     return Number.isFinite(seen) && nowMs - seen <= VIEWER_WINDOW_MS ? FAST_POLL_SEC : SLOW_POLL_SEC;
@@ -268,6 +288,8 @@ export class Fleet {
       state.priorities = this.priorities();
       const off = this.hostsOff();
       if (Object.keys(off).length) state.hostsOff = off;
+      const limits = this.hostLimits();
+      if (Object.keys(limits).length) state.hostLimits = limits;
       return jsonResponse(200, state);
     }
     if (matched.route === "job") {
@@ -318,6 +340,10 @@ export class Fleet {
     if (matched.route === "host_off") {
       if (!HOST_ID_RE.test(matched.id)) return jsonError(400, "bad_request", "Invalid host ID.");
       return this.#setHostOff(matched.id, isPlainObject(body) ? { ...body, by } : body, nowIso);
+    }
+    if (matched.route === "host_limits") {
+      if (!HOST_ID_RE.test(matched.id)) return jsonError(400, "bad_request", "Invalid host ID.");
+      return this.#setHostLimits(matched.id, isPlainObject(body) ? { ...body, by } : body, nowIso);
     }
     return this.#queueControl(request.headers.get("x-agent-box-host") ?? "", matched.path, body, by, now.getTime());
   }
@@ -487,13 +513,20 @@ export class Fleet {
       const cloudPause = this.cloudPause();
       const priorities = this.priorities();
       const off = this.hostsOff();
-      return jsonResponse(200, Object.keys(off).length ? { cloudPause, priorities, off } : { cloudPause, priorities });
+      const limits = this.hostLimits();
+      const fleet = { cloudPause, priorities };
+      if (Object.keys(off).length) fleet.off = off;
+      if (Object.keys(limits).length) fleet.limits = limits;
+      return jsonResponse(200, fleet);
     }
     if (matched.route === "priorities") {
       return this.#setPriorities(await readJSON(request), nowIso);
     }
     if (matched.route === "host_off") {
       return this.#setHostOff(matched.rawId, await readJSON(request), nowIso);
+    }
+    if (matched.route === "host_limits") {
+      return this.#setHostLimits(matched.rawId, await readJSON(request), nowIso);
     }
 
     if (matched.route === "notes") {

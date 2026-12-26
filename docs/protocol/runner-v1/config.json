@@ -3,5 +3,9 @@
   "maxConcurrent": 4,
   "maxTimeoutSec": 3600,
   "keepSec": 900,
+  "spentAdjust": {
+    "month": "2026-11",
+    "usd": 1.5
+  },
   "mode": "function"
 }

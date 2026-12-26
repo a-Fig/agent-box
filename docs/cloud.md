@@ -8,7 +8,7 @@ agent-box runs on machines you own first. Three optional components sit beside t
 - **Daytona sandboxes** (`kind: "daytona"`): the same overflow on [Daytona](https://daytona.com),
   with an API key and nothing to deploy ([below](#box-setup-daytona)).
 - **Fleet manager** (also called the fleet controller): holds each host's last dashboard state, the
-  global cloud-launch pause, the fleet tier list, host on/off switches, and host notes over
+  global cloud-launch pause, the fleet tier list, host on/off switches, cloud hosts' limits, and host notes over
   [`controller-v1`](controller-protocol.md). Runs in one of two places:
   - **Cloudflare Workers** (`box setup cloudflare`): serves the dashboard from anywhere behind
     Cloudflare Access ([dashboard-cloud.md](dashboard-cloud.md)), never sleeps, and costs $0 on the
@@ -180,6 +180,30 @@ the runner deployed in your Modal workspace, where it costs nothing idle, and pr
 `modal app stop agent-box-runner`, which deletes it. Both show the `hosts.json` diff they wrote,
 and a change that would make `hosts.json` fail to parse is refused before it is written.
 
+### Changing the limits on the dashboard
+
+A cloud host's page has a **Spend and limits** section (#564): the monthly cap, jobs at once, the
+longest run and how long a sandbox is kept. It works in any browser when there is a fleet manager, which keeps
+the limits; the runner's token never leaves the laptop, so `box` gives them to the runner before it
+next sends a run there, and the page says so until then. In `box app` they apply at once. A runner
+that refuses them gets no runs until they change, and the page shows why. Jobs already running
+keep the limits they started with.
+
+The month's spend is box's estimate, so it can be corrected there too (#838): type the total from the
+provider's own page, before any free credit, or run `box hosts set modal --spent 18.20`. The cap and
+its warning count from it, and later jobs add to it. It lasts for that month. It
+is most exact with no job running: a provider's page may lag, and the dashboard compares the total
+with box's last report, which `--spent` asks the runner for afresh. Daytona's spend is counted on each
+laptop, so with several a correction fits only the one that reported last.
+
+From then on the manager's limits win: `box hosts set` and `box setup` change them there too, and
+refuse on a laptop without `controller-host-token`, or while the manager doesn't answer. With no
+manager, only `box app` can save. Removing a host leaves its limits on the manager, so one set up
+again under the same name gets them back.
+The manager, the hosts' `boxd` and `box` all have to be from 2026-12-26 or later: an older `box`
+ignores limits set on the page. A Modal runner deployed before then doesn't report how long it keeps
+a sandbox, nor takes a corrected spend, so those fields show after `box setup modal` deploys it again.
+
 ## `box setup daytona`
 
 You need an API key from [Daytona's dashboard](https://app.daytona.com/dashboard/keys) that can read
@@ -272,12 +296,13 @@ with an error when the deploy lands on a different URL, since that Worker has no
 
 ## Choosing a manager
 
-The fleet manager stores five pieces of shared state: each host's last status, the global
-cloud-launch pause, the tier list, host on/off switches, and host notes. While it is unreachable:
+The fleet manager stores six pieces of shared state: each host's last status, the global
+cloud-launch pause, the tier list, host on/off switches, cloud hosts' limits, and host notes. While it is unreachable:
 
 - **Cloud launches stop.** `box` fails closed when it cannot confirm cloud launches are unpaused (#308).
 - **Offline host status** is unavailable in `box status`.
 - **Host notes** cannot be edited or refreshed (cached copies show with their age).
+- **Cloud hosts' limits** can't be changed.
 - **Tier list and host on/off** fall back to the last cached copy.
 - **Off-tailnet dashboard** (Cloudflare only) is unavailable.
 
@@ -376,10 +401,10 @@ While `previous_url` stands, cloud launches stop: the pause is about money, and 
 the new manager can't say whether one was set. A PC that was turned off takes runs again until the
 carry, since the new manager doesn't know yet that it was. If the old manager is gone for good,
 `box setup carry --forget` drops the record without copying; pause cloud launches again if they
-were paused, set the tier list again, and turn off again any host that was off.
+were paused, set the tier list and any cloud host's limits again, and turn off again any host that was off.
 
 The carry never overwrites. A pause is only ever set, never cleared; a host is only ever turned
-off; a tier list with any host in it on the new manager stays as it is, and so do the notes of a
+off; a cloud host's limits are set only where the new manager has none; a tier list with any host in it on the new manager stays as it is, and so do the notes of a
 host that has some there. A new
 manager from before the tier list (#537) can't take one: the carry says so and keeps the record,
 so update that manager and carry again. An old manager that can't read its own list still has its
@@ -405,8 +430,9 @@ or asleep. Until a host is changed, the pause button on its dashboard writes to 
 where box no longer looks.
 
 The cloud pause is kept in `/var/lib/agent-box/cloud-pause.json`, host notes (#478) in
-`/var/lib/agent-box/notes.json`, the tier list (#537) in `/var/lib/agent-box/priorities.json` and
-which hosts are off (#567) in `/var/lib/agent-box/hosts-off.json`.
+`/var/lib/agent-box/notes.json`, the tier list (#537) in `/var/lib/agent-box/priorities.json`,
+which hosts are off (#567) in `/var/lib/agent-box/hosts-off.json` and cloud hosts' limits (#564) in
+`/var/lib/agent-box/limits.json`.
 
 A host-run manager doesn't queue the dashboard's controls, and has no need to: the Worker queues
 them because it can't reach a host, and on the tailnet each host's own dashboard and controls

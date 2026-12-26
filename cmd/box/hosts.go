@@ -46,6 +46,10 @@ type fleetHost struct {
 	// off is why box starts nothing here, when the owner turned the host off on the fleet
 	// manager (host_off.go).
 	off string
+	// limits is what the owner set on a cloud host's page (host_limits.go), nil if nothing.
+	limits *controller.HostLimits
+	// limitsUnread says the manager didn't answer, so a cloud host takes no run.
+	limitsUnread bool
 }
 
 // roleOverflow is the role of a host its owner set aside for overflow (#439).

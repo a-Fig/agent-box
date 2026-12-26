@@ -69,6 +69,7 @@ type fakeRunnerV1 struct {
 	budget        cloudBudget
 	mode          string
 	keepSec       int
+	spentAdjust   *dash.SpentAdjust
 	configPuts    []map[string]any
 	jobs          map[string]*fakeCloudJob
 	jobOrder      []string
@@ -181,13 +182,15 @@ func (f *fakeRunnerV1) serve(w http.ResponseWriter, r *http.Request) {
 		f.probeHits++
 		running := f.runningCountLocked()
 		resp := struct {
-			Protocol      int          `json:"protocol"`
-			Sizes         []string     `json:"sizes"`
-			Running       int          `json:"running"`
-			MaxConcurrent int          `json:"maxConcurrent"`
-			Paused        bool         `json:"paused"`
-			MaxTimeoutSec int          `json:"maxTimeoutSec"`
-			Budget        *cloudBudget `json:"budget"`
+			Protocol      int               `json:"protocol"`
+			Sizes         []string          `json:"sizes"`
+			Running       int               `json:"running"`
+			MaxConcurrent int               `json:"maxConcurrent"`
+			Paused        bool              `json:"paused"`
+			MaxTimeoutSec int               `json:"maxTimeoutSec"`
+			KeepSec       int               `json:"keepSec"`
+			SpentAdjust   *dash.SpentAdjust `json:"spentAdjust,omitempty"`
+			Budget        *cloudBudget      `json:"budget"`
 		}{
 			Protocol:      1,
 			Sizes:         slices.Clone(f.sizes),
@@ -195,6 +198,8 @@ func (f *fakeRunnerV1) serve(w http.ResponseWriter, r *http.Request) {
 			MaxConcurrent: f.maxConcurrent,
 			Paused:        f.paused,
 			MaxTimeoutSec: f.maxTimeoutSec,
+			KeepSec:       f.keepSec,
+			SpentAdjust:   f.spentAdjust,
 			Budget:        &f.budget,
 		}
 		f.mu.Unlock()
@@ -373,6 +378,11 @@ func (f *fakeRunnerV1) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		if v, ok := req["keepSec"].(float64); ok {
 			f.keepSec = int(v)
+		}
+		if v, ok := req["spentAdjust"].(map[string]any); ok {
+			next := dash.SpentAdjust{Month: v["month"].(string), USD: v["usd"].(float64)}
+			f.budget.SpentUSD += next.USD - f.spentAdjust.USD
+			f.spentAdjust = &next
 		}
 		if v, ok := req["mode"].(string); ok {
 			f.mode = v

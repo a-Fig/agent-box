@@ -51,6 +51,9 @@ export function matchRoute(pathname) {
   // Turning a free host off can send runs to a paid one (#567), so it takes the list's token.
   m = /^\/v1\/hosts\/([^/]*)\/off$/.exec(pathname);
   if (m) return { route: "host_off", methods: ["PUT"], role: "host", rawId: m[1] };
+  // A cap is money, so agents' token can't change it (#564).
+  m = /^\/v1\/hosts\/([^/]*)\/limits$/.exec(pathname);
+  if (m) return { route: "host_limits", methods: ["PUT"], role: "host", rawId: m[1] };
   m = /^\/v1\/hosts\/([^/]*)\/notes$/.exec(pathname);
   if (m) return { route: "host_notes", methods: ["GET", "PUT"], rawId: m[1] };
   m = /^\/v1\/hosts\/([^/]*)\/notes\/log$/.exec(pathname);
@@ -94,7 +97,7 @@ export const COMMAND_ID_RE = /^c-[0-9a-f]{12}$/;
  * doesn't serve.
  * @param {string} pathname
  * @param {string} method
- * @returns {{ route: "state" | "cloud_pause" | "notes" | "priorities" | "host_off" | "command" | "job" | "control", methods: string[], id?: string, key?: string, path?: string } | null}
+ * @returns {{ route: "state" | "cloud_pause" | "notes" | "priorities" | "host_off" | "host_limits" | "command" | "job" | "control", methods: string[], id?: string, key?: string, path?: string } | null}
  */
 export function matchApiRoute(pathname, method) {
   if (pathname === "/api/state") return { route: "state", methods: ["GET"] };
@@ -103,6 +106,8 @@ export function matchApiRoute(pathname, method) {
   if (pathname === "/api/fleet/priorities") return { route: "priorities", methods: ["POST"] };
   let m = /^\/api\/hosts\/([^/]+)\/off$/.exec(pathname);
   if (m) return { route: "host_off", methods: ["POST"], id: m[1] };
+  m = /^\/api\/hosts\/([^/]+)\/limits$/.exec(pathname);
+  if (m) return { route: "host_limits", methods: ["POST"], id: m[1] };
   m = /^\/api\/commands\/([^/]+)$/.exec(pathname);
   if (m) return { route: "command", methods: ["GET"], id: m[1] };
   m = /^\/api\/jobs\/([^/]+)$/.exec(pathname);

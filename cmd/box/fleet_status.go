@@ -102,6 +102,9 @@ func (a *App) fleetStatus(ctx context.Context, dir string, listOnly bool) (Statu
 	var readOrder func() (fleetOrder, bool)
 	if len(hosts) > 0 {
 		readOrder = a.startFleetOrder(ctx)
+		withOrder := *a
+		withOrder.readOrder = readOrder
+		a = &withOrder
 	}
 	if selected < 0 && (!listOnly || len(hosts) == 0) {
 		selected = len(hosts)
@@ -238,12 +241,13 @@ func (a *App) probeCloudStatus(ctx context.Context, host fleetHost) fleetHostSta
 	if row.CloudMode == "" {
 		row.CloudMode = cloudModeFunction
 	}
+	host = a.withLimits(ctx, host)
 	ch, err := a.newCloudHost(host)
 	if err != nil {
 		row.Error = firstLine(err.Error())
 		return row
 	}
-	cand, p := ch.probeStatus(ctx)
+	cand, p := ch.probeWithLimits(ctx)
 	if cand.Reachable && cand.Error == "" {
 		a.reportCloudUsage(ctx, host, p)
 	}
@@ -262,6 +266,9 @@ func (a *App) probeCloudStatus(ctx context.Context, host fleetHost) fleetHostSta
 		return row
 	}
 	row.Available = cand.Unavailable == ""
+	if p.LimitsError != "" || cand.Unavailable == limitsUnknown {
+		row.Unavailable = cand.Unavailable
+	}
 	row.Running = p.Running
 	row.MaxConcurrent = p.MaxConcurrent
 	row.maxTimeout = time.Duration(p.MaxTimeoutSec) * time.Second

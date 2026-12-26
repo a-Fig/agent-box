@@ -39,12 +39,21 @@ type CloudBudget struct {
 // (`box cloud pause`). ReportedAt and ReportedBy are boxd's: when the report came and from which
 // device.
 type CloudHost struct {
-	Name          string       `json:"name"`
-	Kind          string       `json:"kind"`
-	Mode          string       `json:"mode"`
-	Paused        bool         `json:"paused"`
-	Running       int          `json:"running"`
-	MaxConcurrent int          `json:"maxConcurrent"`
+	// ID is the host's ID on the fleet controller. A box from before limits (#564) doesn't send it.
+	ID            string `json:"id,omitempty"`
+	Name          string `json:"name"`
+	Kind          string `json:"kind"`
+	Mode          string `json:"mode"`
+	Paused        bool   `json:"paused"`
+	Running       int    `json:"running"`
+	MaxConcurrent int    `json:"maxConcurrent"`
+	// MaxTimeoutSec and KeepSec are the longest run and how long a sandbox is kept after its job. A
+	// box or runner from before limits (#564) doesn't report them. LimitsError is why the runner
+	// didn't take the limits set on its page.
+	MaxTimeoutSec int          `json:"maxTimeoutSec,omitempty"`
+	KeepSec       *int         `json:"keepSec,omitempty"`
+	SpentAdjust   *SpentAdjust `json:"spentAdjust,omitempty"` // what the runner has; one from before it (#838) reports none
+	LimitsError   string       `json:"limitsError,omitempty"`
 	Budget        *CloudBudget `json:"budget"`
 	ReportedAt    time.Time    `json:"reportedAt"`
 	ReportedBy    string       `json:"reportedBy"`
@@ -88,11 +97,31 @@ type HostOff struct {
 	At *time.Time `json:"at,omitempty"`
 }
 
+// HostLimits is what the owner set on a cloud host's page (#564), each limit nil until it is set.
+type HostLimits struct {
+	CapUSD        *float64     `json:"capUSD,omitempty"`
+	MaxConcurrent *int         `json:"maxConcurrent,omitempty"`
+	MaxTimeoutSec *int         `json:"maxTimeoutSec,omitempty"`
+	KeepSec       *int         `json:"keepSec,omitempty"`
+	SpentAdjust   *SpentAdjust `json:"spentAdjust,omitempty"`
+	By            string       `json:"by,omitempty"`
+	At            *time.Time   `json:"at,omitempty"`
+}
+
+// SpentAdjust corrects a cloud host's spend for one month (#838). The runner's figure is an estimate,
+// and the owner can read the real one in the provider's own dashboard: USD is that less the estimate,
+// so spend after the correction still adds to it. Another month's does nothing.
+type SpentAdjust struct {
+	Month string  `json:"month"` // YYYY-MM
+	USD   float64 `json:"usd"`
+}
+
 // FleetState is EventFleet's data: State's copy of what the fleet controller keeps for every
-// laptop, the tier list and which hosts are off.
+// laptop, the tier list, which hosts are off and the cloud hosts' limits.
 type FleetState struct {
-	Priorities *Priorities        `json:"priorities,omitempty"`
-	HostsOff   map[string]HostOff `json:"hostsOff,omitempty"`
+	Priorities *Priorities           `json:"priorities,omitempty"`
+	HostsOff   map[string]HostOff    `json:"hostsOff,omitempty"`
+	HostLimits map[string]HostLimits `json:"hostLimits,omitempty"`
 }
 
 // CloudPauseBody is POST /api/cloud/pause. The reply is the CloudState.
@@ -132,12 +161,20 @@ func (b CloudUsageBody) Validate() error {
 		switch {
 		case h.Name == "" || utf8.RuneCountInString(h.Name) > 64:
 			return errors.New("host.name is 1 to 64 characters")
+		case len(h.ID) > 40 || strings.Trim(h.ID, "abcdefghijklmnopqrstuvwxyz0123456789-") != "":
+			return errors.New("host.id is at most 40 of a-z, 0-9 and -")
 		case h.Kind == "" || utf8.RuneCountInString(h.Kind) > 32:
 			return errors.New("host.kind is 1 to 32 characters")
 		case h.Mode != "" && h.Mode != "function" && h.Mode != "sandbox":
 			return errors.New("host.mode is function or sandbox")
 		case h.Running < 0 || h.MaxConcurrent < 0 || h.Running > 1e6 || h.MaxConcurrent > 1e6:
 			return errors.New("host.running and host.maxConcurrent are counts")
+		case h.MaxTimeoutSec < 0 || h.KeepSec != nil && *h.KeepSec < 0:
+			return errors.New("host.maxTimeoutSec and host.keepSec are seconds")
+		case h.SpentAdjust != nil && (len(h.SpentAdjust.Month) > 16 || math.Abs(h.SpentAdjust.USD) > 1e9):
+			return errors.New("host.spentAdjust is {month, usd}")
+		case utf8.RuneCountInString(h.LimitsError) > 500:
+			return errors.New("host.limitsError is at most 500 characters")
 		}
 		if g := h.Budget; g != nil {
 			if utf8.RuneCountInString(g.Month) > 16 {

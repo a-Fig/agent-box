@@ -272,12 +272,14 @@ func (a *App) setupModal(ctx context.Context, o modalSetup) error {
 	if err != nil {
 		return err
 	}
-	if rerun {
-		for key, name := range map[string]string{"capUSD": "cap", "maxConcurrent": "max-concurrent", "maxTimeoutSec": "max-timeout", "keepSec": "keep", "mode": "mode"} {
-			if !o.Given[name] {
-				delete(config, key)
-			}
+	asked := map[string]any{} // what a flag named
+	for key, name := range map[string]string{"capUSD": "cap", "maxConcurrent": "max-concurrent", "maxTimeoutSec": "max-timeout", "keepSec": "keep", "mode": "mode"} {
+		if o.Given[name] {
+			asked[key] = config[key]
 		}
+	}
+	if rerun {
+		config = asked
 		if !o.Given["mode"] {
 			o.Mode = mode
 		}
@@ -346,6 +348,10 @@ func (a *App) setupModal(ctx context.Context, o modalSetup) error {
 		return nil
 	}
 
+	saveLimits, err := a.planLimits(ctx, namedHost(hosts, o.Name, hostKindModal), asked)
+	if err != nil {
+		return err
+	}
 	if r, err := a.R.Run(ctx, Cmd{Name: "modal", Args: []string{"--version"}}); err != nil || r.Code != 0 {
 		return errors.New("modal CLI not found: install it (pip install modal), run modal setup, then try again")
 	}
@@ -418,6 +424,9 @@ func (a *App) setupModal(ctx context.Context, o modalSetup) error {
 		return err
 	}
 	fmt.Fprintf(out, "%s:\n%s", hostsPath, lineDiff(before, after))
+	if err := saveLimits(ctx); err != nil {
+		return err
+	}
 	if line := a.firstNotes(ctx, o.Name, cloudNotes("Modal cloud runner"), cloudSpecs); line != "" {
 		fmt.Fprintln(out, line)
 	}

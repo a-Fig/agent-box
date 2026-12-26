@@ -916,6 +916,29 @@ class LogChunkAndPathSanitizationTest(unittest.TestCase):
 
 
 class ConfigUpdateTest(unittest.TestCase):
+    def test_a_correction_counts_toward_the_cap_in_its_month_only(self) -> None:
+        now = datetime(2026, 11, 27, 15, 0, 0, tzinfo=timezone.utc)
+        costs = {core.cost_entry_key(m, "a"): 3.0 for m in ("2026-11", "2026-12")}
+        for usd, spent, ok in ((22.0, 25.0, False), (21.0, 24.0, True), (-9.0, 0.0, True)):
+            _, _, _, _, cfg = core.validate_config_update({}, {"spentAdjust": {"month": "2026-11", "usd": usd}})
+            state = {"config": cfg, "costs": costs}
+            self.assertEqual(core.compute_budget(state, now)["spentUSD"], spent)
+            self.assertEqual(core.check_admission(state, now)[0], ok)
+            self.assertEqual(core.build_probe_response(state, now)["spentAdjust"], {"month": "2026-11", "usd": usd})
+            self.assertEqual(core.compute_budget(state, now.replace(month=12))["spentUSD"], 3.0)
+
+    def test_a_correction_below_settled_spend_comes_off_running_jobs(self) -> None:
+        now = datetime(2026, 11, 27, 15, 0, 0, tzinfo=timezone.utc)
+        job = {"id": "b", "state": "running", "startedAt": "2026-11-27T05:00:00Z"}
+        state = {"config": {}, "costs": {core.cost_entry_key("2026-11", "a"): 0.1}, "jobs": {"b": job}}
+        running = core.compute_budget(state, now)["runningUSD"]
+        self.assertGreater(running, 0.2)
+        for total in (0.2, 0.0):
+            state["config"] = {"spentAdjust": {"month": "2026-11", "usd": total - 0.1 - running}}
+            b = core.compute_budget(state, now)
+            self.assertEqual(b["spentUSD"], 0)
+            self.assertAlmostEqual(b["runningUSD"], total, places=5)
+
     def test_config_validation_and_sandbox_24h_cap(self) -> None:
         ok, _, _, _, merged = core.validate_config_update(
             core.DEFAULT_CONFIG,
@@ -940,6 +963,9 @@ class ConfigUpdateTest(unittest.TestCase):
             {"maxConcurrent": True},
             {"maxTimeoutSec": 0},
             {"keepSec": -1},
+            {"spentAdjust": 5},
+            {"spentAdjust": {"month": "December", "usd": 5}},
+            {"spentAdjust": {"month": "2026-11"}},
             {"mode": "ec2"},
             {"capUSD": -5},
         ):

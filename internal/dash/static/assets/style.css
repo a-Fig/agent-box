@@ -2220,6 +2220,18 @@ a.hbar:hover .truncate {
   font-size: 0.75rem;
   color: var(--muted-foreground);
 }
+.cloud-limits {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1rem 1.5rem;
+  max-width: 44rem;
+}
+.cloud-limits > .conn-actions,
+.cloud-limits > .row-error {
+  grid-column: 1 / -1;
+}
+.row > .row-description + .cloud-limits:first-child {
+  margin-top: 0;
+}
 .cloud-pause {
   margin-left: auto;
 }
@@ -2229,6 +2241,9 @@ a.hbar:hover .truncate {
   }
   .cloud-spend {
     grid-column: 1 / -1;
+  }
+  .cloud-limits {
+    grid-template-columns: minmax(0, 1fr);
   }
   .cloud-pause {
     margin-left: 0;
