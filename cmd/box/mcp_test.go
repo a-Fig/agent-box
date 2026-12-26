@@ -144,7 +144,7 @@ func TestMCPRunCancelDetaches(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- serveMCP(ctx, a, input, &out) }()
 	io.WriteString(request, `{"jsonrpc":"2.0","id":"run","method":"tools/call","params":{"name":"box_run","arguments":{"dir":`+jsonString(newRepo(t))+`,"command":"true","new":true,"reason":"Run the tests in a box for this change."}}}`+"\n")
-	for !strings.Contains(f.callList(), "file file exec config exec") {
+	for !strings.Contains(f.callList(), "file file exec exec") {
 		select {
 		case <-ctx.Done():
 			t.Fatalf("never followed job: %s", f.callList())
