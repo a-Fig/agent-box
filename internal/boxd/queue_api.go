@@ -25,10 +25,6 @@ func (s *Server) enqueue(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, dash.CodeForbidden, "a control needs the "+dash.ControlHeader+" header")
 		return
 	}
-	if s.W.Queue == nil {
-		writeError(w, http.StatusNotFound, dash.CodeNotFound, "this boxd has no queue")
-		return
-	}
 	r.Body = http.MaxBytesReader(w, r.Body, dash.QueueBytes+1<<20)
 	mr, err := r.MultipartReader()
 	if err != nil {

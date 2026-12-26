@@ -392,8 +392,8 @@ so boxd can't refuse it at the door. They meet on the project instead:
 - What isn't covered: `box` reads the key only on a host its own `hosts.json` calls
   `overflow`. A client that lists the host without the role doesn't read it.
 - If the distro isn't shut down after a drain (`--terminate` failed), boxd takes the drain back
-  by itself after two minutes and takes runs again. The waker tries again after the next idle
-  spell.
+  by itself after two minutes, clears the key at its next poll and takes runs again. The waker tries
+  again after the next idle spell.
 
 `boxd -idle` and `boxd -drain` ask the boxd running on the host, on its loopback address as the
 host's first owner: exit 0 for nothing held (and, with `-drain`, now draining), 3 with what is

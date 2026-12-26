@@ -233,12 +233,8 @@ func (w *Watcher) track(now time.Time, in Instance, c *counters) {
 		return
 	}
 
-	cfg := in.ExpandedConfig
-	if cfg == nil {
-		cfg = in.Config
-	}
-	cpus, _ := strconv.Atoi(cfg["limits.cpu"])
-	limit, _ := mode.ParseBytes(cfg["limits.memory"])
+	cpus, _ := strconv.Atoi(in.ExpandedConfig["limits.cpu"])
+	limit, _ := mode.ParseBytes(in.ExpandedConfig["limits.memory"])
 	pct := -1.0 // unknown
 	if d := mark.cpu - prev.cpu; in.State != nil && cpus > 0 && prev.cpu > 0 && d >= 0 {
 		pct = min(float64(d)/1e9/secs/float64(cpus)*100, 100)

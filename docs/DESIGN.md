@@ -102,14 +102,12 @@ again costs the next run about a second (from the laptop on 2026-11-30, `incus s
 first exec took 1.0-1.5s, against 0.3s for an exec on a running box), so waiting longer than a
 fix-and-rerun loop buys little. It keeps its expiry, checkout, caches and logs. Incus counts it against the caps, so starting it
 takes no new room, and a launch short of room deletes it as it would an idle running one. The next run starts it: `box run` and boxd's queue after reserving the job's setup (waiting
-out a stop under way), and so does a client whose pooled claim boxd answers with a stopped throwaway. No throwaway is kept warm any more: the
+out a stop under way), and a pooled claim, whose client starts what it claims. No throwaway is kept warm any more: the
 3 minutes are the warm window, and a throwaway whose files are saved, or whose job was cancelled, doesn't get them, nor does what is left of its
 own launch's setup reservation keep it up (#640). Log paging and `box pull` read a stopped box's files. A hold keeps a
 box from being deleted, not running, so a held box is stopped too. A box with a running or starting
-job, a GPU box, a frozen box and every box in My PC are left to the tray. Cooling is on unless
-`boxd.json` has `"coolIdleThrowaways": false`; the key is named for when only throwaways were
-cooled, and it was off by default until every client could page a stopped box (2026-11-26). A
-client from before repo boxes were cooled doesn't wait out a stop: a run it starts in the moment a
+job, a GPU box, a frozen box and every box in My PC are left to the tray. An overflow
+host doesn't cool: its finished boxes are deleted minutes later anyway. A client from before repo boxes were cooled doesn't wait out a stop: a run it starts in the moment a
 stop lands fails its setup, and a rerun starts the box. A job that died without an exit
 file doesn't keep its box up, even as the last one, once no process in the box names it in its
 command line or environment. One that still runs, is starting or can't be checked does (#384: a

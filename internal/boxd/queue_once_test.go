@@ -87,37 +87,6 @@ func (r *queueRig) scripts(box string) (n int) {
 	return n
 }
 
-// #373: boxd stopped after a job's start script ran and before it took the
-// job off the queue, and the job died with its box. The next boxd ran it again.
-func TestQueueStartCutShortThenBoxStoppedOrDeleted(t *testing.T) {
-	for _, throwaway := range []bool{false, true} {
-		name := "stopped repo box"
-		if throwaway {
-			name = "deleted throwaway"
-		}
-		t.Run(name, func(t *testing.T) {
-			r, job, box, dir := cutShort(t, throwaway, "exec ")
-			r.f.set(func() {
-				if throwaway {
-					r.f.ins = nil // stopped, then reaped
-				} else {
-					r.f.ins[0].Status = "Stopped"
-					r.f.jobs[box] = []fakeJob{{name: job, state: "died", log: "published\n"}}
-				}
-			})
-			r.restartFrom(dir)
-			r.polls(3)
-			if n := r.scripts(box); n != 0 {
-				t.Errorf("ran the job again: %v", r.f.cli)
-			}
-			_, id, _ := strings.Cut(job, ".")
-			if j, ok := r.w.JobByID(box, id); !ok || j.State != dash.JobLost {
-				t.Errorf("job %+v, known %v; want it lost", j, ok)
-			}
-		})
-	}
-}
-
 // bothBoxes runs a test for a job on the repo's box and for one on a throwaway.
 func bothBoxes(t *testing.T, test func(t *testing.T, throwaway bool)) {
 	t.Run("repo box", func(t *testing.T) { test(t, false) })
@@ -147,7 +116,7 @@ func (r *queueRig) wantState(job, state string) dash.Job {
 	return j
 }
 
-// olderBoxd rewrites the job's file in dir as a boxd from before #373 wrote it.
+// olderBoxd rewrites the job's file in dir as v0.2.0 writes it.
 func olderBoxd(t *testing.T, dir, job string) {
 	t.Helper()
 	p := filepath.Join(dir, job+".json")
@@ -166,6 +135,9 @@ func olderBoxd(t *testing.T, dir, job string) {
 	}
 }
 
+// #373: boxd stopped after a job's start script ran and before it took the
+// job off the queue, and the job died with its box. The next boxd ran it again.
+//
 // Found: any one of the job's files on its stopped box says it started. Its
 // exit code is its result. Without one it died with its box.
 func TestQueueCutShortJobFoundOnStoppedBox(t *testing.T) {
@@ -272,7 +244,7 @@ func TestQueueCutShortJobIsLostWithItsBox(t *testing.T) {
 	})
 }
 
-// A job an older boxd was starting may have run, and has no box UID.
+// A job v0.2.0 was starting may have run, and has no box UID.
 func TestQueueCutShortJobFromOlderBoxd(t *testing.T) {
 	bothBoxes(t, func(t *testing.T, throwaway bool) {
 		for _, tc := range []struct {

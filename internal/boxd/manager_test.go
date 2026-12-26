@@ -29,10 +29,8 @@ func TestManagerServesControllerBesideTheDashboard(t *testing.T) {
 	cfg := &ManagerConfig{
 		HostTokenFile:   writeToken(t, dir, "host", "host-secret"),
 		ClientTokenFile: writeToken(t, dir, "client", "client-secret"),
-		PauseFile:       filepath.Join(dir, "cloud-pause.json"),
-		PrioritiesFile:  filepath.Join(dir, "priorities.json"),
 	}
-	manager, err := NewManager(cfg)
+	manager, err := NewManager(cfg, dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -57,12 +55,12 @@ func TestManagerServesControllerBesideTheDashboard(t *testing.T) {
 	if p, err := client.CloudPause(context.Background()); err != nil || !p.Paused {
 		t.Fatalf("pause = %+v, %v", p, err)
 	}
-	// The tier list goes to priorities_file.
+	// The tier list goes to its file in dir.
 	if _, err := host.PutPriorities(context.Background(), map[string]int{"pc": 10}, "owner@example.com"); err != nil {
 		t.Fatalf("put priorities: %v", err)
 	}
-	if b, err := os.ReadFile(cfg.PrioritiesFile); err != nil || !strings.Contains(string(b), `"pc":10`) {
-		t.Fatalf("priorities_file = %q, %v", b, err)
+	if b, err := os.ReadFile(filepath.Join(dir, "priorities.json")); err != nil || !strings.Contains(string(b), `"pc":10`) {
+		t.Fatalf("priorities.json = %q, %v", b, err)
 	}
 
 	// A request without a tailnet owner login still gets the owner check off /v1/*.
@@ -91,27 +89,13 @@ func TestNewManagerRefusesBadTokens(t *testing.T) {
 		{"same token", ManagerConfig{HostTokenFile: same, ClientTokenFile: same}, "same token"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := NewManager(&tc.cfg)
+			_, err := NewManager(&tc.cfg, dir)
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("NewManager error = %v, want %q", err, tc.want)
 			}
 		})
 	}
-	if h, err := NewManager(nil); h != nil || err != nil {
+	if h, err := NewManager(nil, dir); h != nil || err != nil {
 		t.Fatalf("NewManager(nil) = %v, %v", h, err)
-	}
-}
-
-func TestLoadConfigManagerPauseFileDefault(t *testing.T) {
-	p := filepath.Join(t.TempDir(), "boxd.json")
-	if err := os.WriteFile(p, []byte(`{"manager":{"host_token_file":"/h","client_token_file":"/c"}}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	c, err := LoadConfig(p)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if c.Manager == nil || c.Manager.PauseFile != "/var/lib/agent-box/cloud-pause.json" || c.Manager.NotesFile != "/var/lib/agent-box/notes.json" || c.Manager.PrioritiesFile != "/var/lib/agent-box/priorities.json" || c.Manager.OffFile != "/var/lib/agent-box/hosts-off.json" {
-		t.Fatalf("manager = %+v", c.Manager)
 	}
 }

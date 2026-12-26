@@ -241,10 +241,6 @@ func (w *Watcher) reserveThrowaway(ctx context.Context, box, job string, matches
 	})
 }
 
-func (w *Watcher) evictPooled(ctx context.Context, box, uid string) (bool, error) {
-	return w.evictThrowaway(ctx, box, uid, true)
-}
-
 func (w *Watcher) evictThrowaway(ctx context.Context, box, uid string, pooled bool) (bool, error) {
 	w.Logs.Wait(ctx, box) // an ended job's log is being kept: let it finish first (#258)
 	ctx, cancel := context.WithTimeout(ctx, controlTimeout)
@@ -411,9 +407,6 @@ const noRoomBackoff = 30 * time.Second
 // poll began: a start that finished after it ran on room this poll's data
 // doesn't show yet, so nothing starts until the next poll.
 func (w *Watcher) schedule(now time.Time, ins []Instance) {
-	if w.Queue == nil {
-		return
-	}
 	stale := w.startDone.After(now)
 	byName := map[string]Instance{}
 	for _, in := range ins {
@@ -589,18 +582,9 @@ func (w *Watcher) QueuedView(job string) (dash.Job, bool) {
 	return j, true
 }
 
-// Queued lists the waiting jobs in order.
-func (w *Watcher) Queued() []dash.Job {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	return w.queuedJobs()
-}
-
+// queuedJobs lists the waiting jobs in order. With w.mu held.
 func (w *Watcher) queuedJobs() []dash.Job {
 	out := []dash.Job{}
-	if w.Queue == nil {
-		return out
-	}
 	for i, it := range w.Queue.list() {
 		j, ok := w.qview[it.Job]
 		if !ok {
@@ -623,7 +607,7 @@ func (w *Watcher) AddQueued(r dash.QueueRequest, body io.Reader, now time.Time) 
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.init()
-	if w.draining {
+	if w.drainUntil.After(w.Now()) {
 		os.Remove(tmp)
 		return nil, errDraining
 	}
@@ -742,8 +726,8 @@ func (w *Watcher) dropQueued(it *queued, j dash.Job, now time.Time, why string) 
 // errNotIdle means the selected box is no longer safe to evict.
 var errNotIdle = errors.New("no longer idle")
 
-// stillIdle checks for running jobs, then reads the box again to verify its
-// UID, status, expiry and hold before each delete attempt.
+// stillIdle checks a repo box for running jobs, then reads it again to verify
+// its UID, status, expiry and hold before each delete attempt.
 func (w *Watcher) stillIdle(ctx context.Context, in Instance) bool {
 	noRunningJobs := false
 	if in.Status == "Running" {
@@ -758,9 +742,6 @@ func (w *Watcher) stillIdle(ctx context.Context, in Instance) bool {
 		if current.Name == in.Name {
 			if boxUID(current) != boxUID(in) || (current.Status == "Running" && !noRunningJobs) {
 				return false
-			}
-			if in.Config[jobrun.ThrowawayKey] == "true" {
-				return keptThrowaway(current, w.Now())
 			}
 			if in.Config[jobrun.ThrowawayStopKey] == jobrun.ThrowawayStopped && current.Config[jobrun.ThrowawayStopKey] != jobrun.ThrowawayStopped {
 				return false // being started again
@@ -777,11 +758,9 @@ func (w *Watcher) startQueued(it *queued, reuse bool, sz mode.Size, evict []Inst
 	defer cancel()
 	var err error
 	for _, in := range evict {
-		box, what := in.Name, "kept throwaway"
-		if in.Config[jobrun.ThrowawayKey] != "true" {
-			what = "idle box"
-		}
+		box, what := in.Name, "idle box"
 		if in.Config[jobrun.ThrowawayKey] == "true" {
+			what = "kept throwaway"
 			var evicted bool
 			evicted, err = w.evictThrowaway(ctx, box, boxUID(in), in.Config[jobrun.ThrowawayRepoKey] != "")
 			if err == nil && !evicted {
@@ -922,7 +901,7 @@ func (w *Watcher) startJob(ctx context.Context, it *queued, reuse bool, sz mode.
 	}
 	remote := workRoot + "/.box/" + it.Job
 	pushStart := time.Now()
-	if _, err := w.Incus.CLI(ctx, "", "file", "push", "--create-dirs", w.Queue.BundlePath(it.Job), box+remote+".bundle"); err != nil {
+	if _, err := w.Incus.CLI(ctx, "", "file", "push", "--create-dirs", w.Queue.bundle(it.Job), box+remote+".bundle"); err != nil {
 		return fmt.Errorf("push the snapshot: %w", err)
 	}
 	how := "ready"
