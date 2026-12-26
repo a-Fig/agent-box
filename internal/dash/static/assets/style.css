@@ -1552,17 +1552,23 @@ a.file-row:focus-visible .file-get {
   margin-left: auto;
 }
 
-/* Jobs: the filters in one row above the list. */
+/* Jobs: the filters in one row above the list. The five selects and the search fit from a 1040px
+   window up; below it the search has a row of its own, so no select wraps alone. */
 .filters {
   display: flex;
   flex-wrap: wrap;
   gap: 0.5rem;
 }
 .filters .field {
-  flex: 0 1 9.5rem;
+  flex: 1 1 5.5rem;
 }
 .filters .field.search {
-  flex: 1 1 16rem;
+  flex: 4 1 14rem;
+}
+@media (max-width: 1039px) {
+  .filters .field.search {
+    flex-basis: 100%;
+  }
 }
 .detail-grid.group > * + * {
   border-top: 0;
