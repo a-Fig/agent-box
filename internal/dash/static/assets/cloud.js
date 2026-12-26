@@ -177,7 +177,7 @@ function runningMeter(c) {
   const max = c.maxConcurrent || 0;
   const p = max ? Math.min(100, (c.running / max) * 100) : null;
   // The button that ends them is in box app only.
-  const under = c.running > 0 && !inApp() ? [h("code", null, "box cloud stop"), " ends running jobs"] : null;
+  const under = c.running > 0 && !inApp() ? [h("code", null, "box cloud stop --host " + (/^[\w.-]+$/.test(c.name) ? c.name : '"' + c.name + '"')), " ends running jobs and pauses the runner"] : null;
   return meter("Running", c.running + " of " + max, p, max && c.running >= max ? "full" : "", "Jobs running on the runner now, of the most it runs at once.", under, "running");
 }
 
@@ -247,7 +247,7 @@ function typedLimits(c) {
     const now = limitNow(c, f);
     if (text == null || now == null || text === String(f.of(now))) continue;
     const v = Number(text);
-    if (text === "" || !(v >= f.min && v <= f.max) || (f.whole && !Number.isInteger(v))) return { error: f.label + " must be a " + (f.whole ? "whole " : "") + "number from " + (f.min < 1 ? (f.min ? "1 second" : 0) : f.min) + " to " + count(f.max) + "." };
+    if (text === "" || !(v >= f.min && v <= f.max) || (f.whole && !Number.isInteger(v))) return { error: f.label + " must be a " + (f.whole ? "whole " : "") + "number from " + (f.min < 1 ? (f.min ? "1 second" : 0) : f.min) + " to " + count(f.max) + (f.unit === "min" ? " minutes." : f.unit === "$" ? " dollars." : ".") };
     if (f.to(v) === now) continue;
     typed[f.name] = f.to(v);
     change[f.name] = f.send ? f.send(c, v) : f.to(v);
@@ -310,17 +310,16 @@ function limitRow(c, f) {
 }
 
 function limitsSection(c) {
-  const more = h("a", { href: "#connections" }, "Reorder or turn off");
   if (!S.priorities && !inApp()) {
-    return section("Spend and limits", more, h("div", { class: "group" }, h("div", { class: "row" }, h("p", { class: "row-description" }, "With no fleet controller to keep them, these are changed on the laptop: in box app, or with ", h("code", null, "box hosts set <name> --cap 40"), "."))));
+    return section("Spend and limits", null, h("div", { class: "group" }, h("div", { class: "row" }, h("p", { class: "row-description" }, "With no fleet controller to keep them, these are changed on the laptop: in box app, or with ", h("code", null, "box hosts set <name> --cap 40"), "."))));
   }
   const busy = saving === c.name;
-  const err = limitsErr?.name === c.name ? h("p", { class: "row-error", role: "alert" }, limitsErr.text) : null;
+  let err = limitsErr?.name === c.name ? h("p", { class: "row-error", role: "alert" }, limitsErr.text) : null;
   const line = limitsLine(c);
   const actions = h(
     "div",
     { class: "row-control" },
-    h("button", { class: "btn btn-sm btn-ghost", type: "button", "data-key": "limits-discard", disabled: busy, onclick: () => (drafts.delete(c.name), (limitsErr = null), changed()) }, "Discard"),
+    h("button", { class: "btn btn-sm btn-ghost", type: "button", "data-key": "limits-discard", disabled: busy, onclick: (e) => (e.currentTarget.form.focus(), drafts.delete(c.name), (limitsErr = null), changed()) }, "Discard"),
     h("button", { class: "btn btn-sm btn-primary", type: "submit", "data-key": "limits-save", disabled: busy }, busy ? "Saving…" : "Save"),
   );
   const foot = h("div", { class: "row limits-foot" }, h("div", null, line, err), actions);
@@ -333,24 +332,30 @@ function limitsSection(c) {
   show();
   return section(
     "Spend and limits",
-    more,
+    h("a", { href: "#connections" }, "Reorder or turn off"),
     h(
       "form",
       {
         class: "group limits",
+        // Discard and Save go away once pressed, so the focus moves here and Tab goes on from it.
+        tabindex: -1,
+        "data-key": "limits",
         oninput: (e) => {
+          err?.remove(); // it was about what was typed before
+          err = limitsErr = null;
           drafts.set(c.name, { ...drafts.get(c.name), [e.target.name]: e.target.value.trim() });
           show();
         },
         onsubmit: (e) => {
           e.preventDefault();
+          if (document.activeElement?.type === "submit") e.currentTarget.focus();
           saveLimits(c);
         },
       },
       LIMITS.filter((f) => limitNow(c, f) != null).map((f) => limitRow(c, f)),
       foot,
     ),
-    c.kind === "modal" ? null : h("p", { class: "limits-note" }, h("span", hint("With several laptops, a corrected spend fits only the one that reported last.", {}, "limits-laptops"), "Each laptop"), " counts its own spend and jobs here."),
+    c.kind === "modal" ? null : h("p", { class: "limits-note" }, h("span", hint("With several laptops, a corrected spend fits only the one that reported last.", {}, "limits-laptops"), "Each laptop"), " counts its own spend and jobs here, so the cap and jobs at once hold for each."),
   );
 }
 

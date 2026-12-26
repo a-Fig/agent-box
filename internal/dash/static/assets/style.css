@@ -2220,6 +2220,17 @@ a.hbar:hover .truncate {
   font-size: 0.75rem;
   color: var(--muted-foreground);
 }
+/* With no room beside the name, the buttons go under it. */
+.cloud-head,
+.cloud-head .host-name {
+  flex-wrap: wrap;
+}
+.cloud-head > .host-title {
+  flex-basis: 18rem;
+}
+.limits:focus {
+  outline: none;
+}
 .cloud-requests {
   margin-left: auto;
 }
@@ -2265,14 +2276,8 @@ a.hbar:hover .truncate {
   color: var(--muted-foreground);
 }
 @media (max-width: 767px) {
-  .cloud-head {
-    flex-wrap: wrap;
-  }
   .cloud-head > .host-title {
     flex-basis: calc(100% - 3.375rem); /* all but the icon, so the buttons go under */
-  }
-  .cloud-head .host-name {
-    flex-wrap: wrap;
   }
   .cloud-meters {
     grid-template-columns: minmax(0, 1fr);

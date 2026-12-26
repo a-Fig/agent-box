@@ -129,20 +129,22 @@ test("a cloud host nobody reported has a page that says so", async (t) => {
   assert.equal(await page.locator('[data-key^="host-cloud-"]').count(), 0);
 });
 
-test("on a phone the name keeps its line, with the buttons under it", async (t) => {
-  const { page } = await cloudPage(t, [host("modal-gpu", { running: 2, paused: true })], "#fleet/cloud/modal-gpu");
-  await page.setViewportSize({ width: 390, height: 844 });
-  const name = await page.getByRole("heading", { name: "modal-gpu", exact: true }).boundingBox();
-  const pause = await page.getByRole("button", { name: "Pause cloud launches" }).boundingBox();
-  assert.ok(name.height < 40, "the name wraps: " + name.height);
-  assert.ok(pause.y > name.y + name.height, "the button is beside the name");
-  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "the page scrolls sideways");
+test("in a narrow window the name keeps its line, with the buttons under it", async (t) => {
+  const { page } = await cloudPage(t, [host("modal-gpu", { running: 2, paused: true })], "#fleet/cloud/modal-gpu", () => {}, () => ({ ok: true }));
+  for (const width of [360, 390, 768]) {
+    await page.setViewportSize({ width, height: 844 });
+    const name = await page.getByRole("heading", { name: "modal-gpu", exact: true }).boundingBox();
+    const pause = await page.getByRole("button", { name: "Pause cloud launches" }).boundingBox();
+    assert.ok(name.height < 40, "the name wraps: " + name.height);
+    assert.ok(pause.y > name.y + name.height, "the button is beside the name");
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "the page scrolls sideways");
+  }
 });
 
 test("in a browser tab the runner's buttons are left out and the page says where they are", async (t) => {
   const { page } = await cloudPage(t, [host("modal", { running: 2, paused: true })], "#fleet/cloud/modal");
   await page.getByRole("heading", { name: "modal", exact: true }).waitFor();
-  await page.getByText("box cloud stop ends running jobs", { exact: true }).waitFor();
+  await page.getByText("box cloud stop --host modal ends running jobs and pauses the runner", { exact: true }).waitFor();
   assert.equal(await page.getByRole("button", { name: "Stop jobs" }).count(), 0);
   assert.equal(await page.getByRole("button", { name: "Resume runner" }).count(), 0);
 });
@@ -222,11 +224,20 @@ test("a cloud host's page changes its limits from a browser tab, and says when t
 
   await cap.fill("-4");
   await save.click();
-  await page.getByRole("alert").getByText("Monthly cap must be a number from 0 to 1,000,000.").waitFor();
+  await page.getByRole("alert").getByText("Monthly cap must be a number from 0 to 1,000,000 dollars.").waitFor();
   assert.deepEqual(sent, []);
   await page.getByRole("button", { name: "Discard" }).click();
   await save.waitFor({ state: "hidden" });
+  assert.equal(await page.evaluate(() => document.activeElement.dataset.key), "limits");
   assert.equal(await cap.inputValue(), "25");
+  assert.equal(await page.getByRole("alert").count(), 0);
+  assert.equal(await save.count(), 0);
+
+  // An error goes once what it was about is typed over.
+  await cap.fill("-4");
+  await save.click();
+  await page.getByRole("alert").waitFor();
+  await cap.fill("25");
   assert.equal(await page.getByRole("alert").count(), 0);
   assert.equal(await save.count(), 0);
 
