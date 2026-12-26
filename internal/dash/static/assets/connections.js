@@ -6,12 +6,12 @@
 // browser tab the page lists the hosts it knows and the commands that change them.
 
 import { h, icon, timeEl } from "./dom.js";
-import { S, changed, post, toast } from "./store.js";
+import { S, changed, post, toast, inApp, call } from "./store.js";
 import { section, empty, confirmDialog } from "./views.js";
 import { hostKind } from "./host.js";
 import { row, group } from "./settings.js";
 import { cloudLine } from "./cloud.js";
-import { inApp, call, configured, probe, forget } from "./laptop.js";
+import { configured, probe, forget } from "./laptop.js";
 import { tiersOf, numbers, orderList, orderBusy, orderSaver } from "./order.js";
 
 export { connections };
@@ -600,17 +600,13 @@ const saveFleetOrder = orderSaver({
   },
   send: async (hosts) => {
     S.orderSaving = true;
-    S.orderSkipped = null;
     try {
       return await post("/api/fleet/priorities", { hosts });
     } finally {
       S.orderSaving = false;
     }
   },
-  failed: (e) => {
-    if (S.orderSkipped) S.priorities = S.orderSkipped;
-    toast(e, true);
-  },
+  failed: (e) => toast(e, true),
 });
 
 // controller.SanitizeHostID, the key of a host with no controller ID of its own.

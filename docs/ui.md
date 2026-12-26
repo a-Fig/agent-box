@@ -263,7 +263,7 @@ The same set everywhere, since everywhere is the same page.
 | Mode: Full / Shared / My PC | writes `user.agent-box.mode-request` as `{mode, at, by}` (by = the device) on the project. See the mode handshake below. |
 | Rename a host | writes `user.agent-box.name` on the project, or unsets it for an empty name, which goes back to `machineName` in `boxd.json` (#291). At most 40 characters on one line, with no format characters such as bidi overrides. Only a label: agents and `box` address the host by its ID |
 | Cancel a job | what `box cancel` does, except that it doesn't leave the `.cancelled` mark that keeps the agent's watcher quiet, and it adds "box: cancelled from the dashboard by <device>" to the log, so the agent hears that the job ended and why |
-| Delete a box | `incus delete --force`. The page confirms only when a job on that box is starting, running or paused, or ended within the last 2 minutes (#247); otherwise the first click deletes. boxd rechecks on an unconfirmed request and refuses with the warning when work appeared after the page's last update |
+| Delete a box | `incus delete --force`. The page confirms only when a job on that box is starting, running or paused, or ended within the last 2 minutes (#247); otherwise the first click deletes. boxd rechecks an unconfirmed request, and refuses it when work appeared after the page's last update; the page then says so, and the next click asks. No reply opens the dialog, since on Cloudflare one can come a minute later |
 | Publish or close a box's port | sets `user.box.port` on the box, or clears it for port 0, as `box expose` does (#460, [ports.md](ports.md)). From the box's opened row on Boxes; the page asks for the port first. Not on Cloudflare: the controller doesn't carry it |
 | Extend a box | adds 1h, 4h or 24h to `user.expires` and holds the box until then (`user.box.hold-until`): a job's end or a launch short of room won't take that time (#198) |
 | Make a box or a service box | **New box** on Boxes, in box app only (#462, #463). **Box**: size, the GPU or not (asked when every PC has one), time to keep it, an optional name and reason, as `box new`. **Service**: name, size (no GPU), command, optional port to publish, reason, as `box service add` ([services.md](services.md)). box app runs the same `box` code on the laptop through `window.boxConnections`, so the room, My PC and GPU checks, the spare-box reclaim and the refusals are box's own; the dialog stays open until box answers and says a refusal in plain words. A browser tab has no laptop to run it on and shows no button. It goes to the laptop's default PC, as `box new` does |
@@ -457,27 +457,22 @@ JSON over HTTPS, on the same origin as the page.
   - 502 when Incus failed.
   - The codes are constants in `internal/dash` (`CodeFrozen` and the rest).
 - **In a path**, a job's key is one segment, escaped (`encodeURIComponent`), since it holds `/`.
-- **A job's box** is the box of its name made no later than 10 minutes after the job started
-  (`createdAt <= startedAt + 10m`, `dash.JobBoxGrace`): `box run --new` makes the job's ID and
-  start before it launches the box, so a throwaway's `createdAt` is a few seconds after its job's
-  `startedAt`. A box of the name made later is a reuse of the name, not the job's: the page
+- **A job's box** is the box with its `boxUid`. A later box of its name isn't the job's: the page
   shows the log `boxd` kept, or the `tail` without one.
 - **A box's jobs** are the ones whose `boxUid` is its `uid` (`dash.Job.RanOn`). boxd records the
   `uid` (Incus's `volatile.uuid`, else `createdAt` to the nanosecond) with a job when it first finds
   the job's files on a box, so no clock decides it. A time rule can't be right both ways: one loose
   enough for `box run --new` (the ID is stamped before the bundle and launch, and the laptop's clock
   may be off) lets a replacement box made seconds later list its predecessor's jobs, and a tight one
-  hides the box's own. Jobs recorded before 2026-11-25 have no `boxUid`; for them alone the old
-  rule stands: a start no earlier than `createdAt` less one minute (`dash.BoxJobSkew`); boxd's
-  watcher, log endpoint and reaper keep their looser ten minutes (`dash.JobBoxGrace`), since they act
-  on running jobs. A scan whose box was replaced after the poll listed it is dropped. The page
-  asks boxd with `box`, `machine`, `uid` and `created`, and merges the stream's jobs by the same
-  rule. After a reconnect it asks again, since the new snapshot holds only the last 50, and keeps
-  showing what it had until boxd answers.
-- **A box's idle time** comes from the job of it that ended last, which boxd returns as the page's
-  `last` (jobs overlap, so a page ordered by start may not hold it), or a later one from the stream.
+  hides the box's own. A job without a `boxUid` (from before 2026-11-25) shows on no box; boxd's
+  watcher, log endpoint and reaper still place it by a ten-minute rule (`dash.JobBoxGrace`), since
+  they act on running jobs. A scan whose box was replaced after the poll listed it is dropped. The
+  page asks boxd with `box`, `machine` and `uid`, and merges the stream's jobs by the same rule.
+  After a reconnect it asks again, since the new snapshot holds only the last 50, and keeps showing
+  what it had until boxd answers.
+- **A box's idle time** comes from the job of it that ended last, of its last 20 and the stream's.
   When the history can't load, the row says so with a retry, and states an idle time only from a job
-  of the box it knows (from the stream, or the `last` of an earlier answer).
+  of the box it knows.
 - **A box control names its box** by name and `createdAt`, for the same reason: delete and extend
   send `{createdAt}` (the box the page saw), `boxd` compares it with the box's own under the same
   lock as the change, and answers 409 `code: "gone"` when the name now belongs to another box. The
@@ -529,7 +524,7 @@ controller, which counts the minute from when it queued the control, is the one 
 |---|---|
 | `GET /api/state` | `{machines, boxes, jobs, updates, cloud, cloudPaused, controller, now}`, the three cloud fields left out while empty. `jobs` holds the running, paused and queued jobs plus the last 50 finished. `updates` is `{latest, checkedAt}`. Before the first successful check, `checkedAt` is omitted. An empty `latest` after a successful check means there is no stable release. |
 | `GET /api/events` | SSE, as above |
-| `GET /api/jobs?repo=&agent=&kind=&machine=&result=&since=&until=&box=&uid=&created=&q=&before=&limit=` | `{jobs, more, last}`: finished jobs from history, newest first. `repo` is the URL or its last element, `agent` the session, `box` with `machine`, `uid` and `created` (its `createdAt`) one box: its jobs as above, and `last`, the one of them that ended last (400 without all four), `q` a substring of the reason, the command or the branch (each field on its own), with both sides lower-cased by Go's `strings.ToLower` (Unicode's simple mapping, code point by code point; the page folds the same way), `since` and `until` (RFC 3339) the jobs that started in `[since, until)`, which History's charts open, `limit` 1 to 200 (50). Jobs are ordered by `startedAt` and then key, newest first, and `before` is the last job's key: the page after it. Start times have one-second resolution, so a time alone would skip jobs that started together. `more` says there are more. |
+| `GET /api/jobs?repo=&agent=&kind=&machine=&result=&since=&until=&box=&uid=&q=&before=&limit=` | `{jobs, more}`: finished jobs from history, newest first. `repo` is the URL or its last element, `agent` the session, `box` with `machine` and `uid` one box: its jobs as above (400 without all three), `q` a substring of the reason, the command or the branch (each field on its own), with both sides lower-cased, `since` and `until` (RFC 3339) the jobs that started in `[since, until)`, which History's charts open, `limit` 1 to 200 (50). Jobs are ordered by `startedAt` and then key, newest first, and `before` is the last job's key: the page after it. Start times have one-second resolution, so a time alone would skip jobs that started together. `more` says there are more. |
 | `GET /api/jobs/{key}` | one `Job`, running or from history, for a job the page has let go |
 | `GET /api/jobs/{key}/log?offset=` | `{offset, data, eof, paused}`, at most 64KiB per call, cut at a UTF-8 character's start. `offset` is where to ask next. `eof` means nothing more for now. For a finished job whose original box is stopped, boxd reads the file in place and returns `stopped: true` and `logBytes`. `stopped=1` requests only stopped files, with an optional byte `limit` and `dataBase64` when the exact bytes aren't valid UTF-8. Once the box is gone or reused, boxd serves the copy of the log it kept when the job ended (its last 16MiB, kept 7 days, up to 1GiB in all, failed jobs' last to go), with `stopped: true`; a page asked for before the copy starts begins where it does. Without a copy, the page shows the kept `tail`. |
 | `GET /api/jobs/{key}/report` | `JobReport`, the test digest and timing of an ended job whose files boxd saved, kept 7 days; `box job` reads it once the box has stopped or gone. |

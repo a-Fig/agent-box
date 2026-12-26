@@ -179,10 +179,6 @@ type Config struct {
 	Sizes []SizeSpec `json:"sizes"`
 	// GPU is whether this host can give a box a GPU: boxd found the device a GPU box needs.
 	GPU bool `json:"gpu"`
-	// GPUWhy is what rules the GPU out when GPU is false: "device" (no /dev/dxg in the distro),
-	// "blocked" (the project's restricted.devices.unix-char is block, as setup-host.sh sets it off
-	// WSL) or "both". Empty when GPU is true.
-	GPUWhy string `json:"gpuWhy,omitempty"`
 	// Capped says which of Machine.Caps the project sets. An unset cap doesn't limit, but a cap
 	// set to 0 does (no boxes, no CPUs): Caps alone can't tell the two apart.
 	Capped Capped `json:"capped"`
@@ -348,8 +344,7 @@ type Job struct {
 	Key string `json:"key"` // box/id/startedAt: names and IDs get reused
 	ID  string `json:"id"`
 	Box string `json:"box"`
-	// BoxUID is the UID of the box the job ran on, recorded when boxd first saw it there. Jobs
-	// recorded before 2026-11-25 have "" (see RanOn).
+	// BoxUID is the UID of the box the job ran on, recorded when boxd first saw it there.
 	BoxUID string `json:"boxUid,omitempty"`
 	// Machine is the host it runs on: a Machine's ID, or CloudMachine and a cloud host's name.
 	Machine   string     `json:"machine"`
@@ -444,24 +439,11 @@ const MaxQueueMetaBytes = MaxJobMetaBytes - (1 << 10)
 // startedAt + JobBoxGrace; a box of that name made later is a reuse of the name.
 const JobBoxGrace = 10 * time.Minute
 
-// BoxJobSkew is, for a job without a BoxUID, how much before its box's creation it may have
-// started and still count as the box's (RanOn). It is JobBoxGrace's inequality read from the box's
-// side, but tighter: a replacement box that lists its predecessor's jobs shows someone else's work.
-const BoxJobSkew = time.Minute
-
 // RanOn says whether j ran on b: by the box's UID, which a box made later under the same name
-// doesn't share. A job recorded before boxd kept BoxUID (2026-11-25) has none, and for those
-// alone a time rule stands in: the box's name and a start no earlier than BoxJobSkew before the
-// box was made. That rule can't be right both ways (box run --new names a job before it launches
-// the box, and the laptop's clock may be off), which is why jobs now carry the UID.
+// doesn't share. A start time can't say it: box run --new names a job before it launches the box,
+// and the laptop's clock may be off.
 func (j Job) RanOn(b Box) bool {
-	if j.Box != b.Name || j.Machine != b.Machine {
-		return false
-	}
-	if j.BoxUID != "" {
-		return j.BoxUID == b.UID
-	}
-	return !j.StartedAt.Before(b.CreatedAt.Add(-BoxJobSkew))
+	return j.BoxUID != "" && j.Box == b.Name && j.Machine == b.Machine && j.BoxUID == b.UID
 }
 
 // JobKey makes a job's key from its box, ID and start.
@@ -580,18 +562,13 @@ type Client struct {
 	Fingerprint string `json:"fingerprint"`
 }
 
-// ParseBoxQuery reads the box GET /api/jobs asks about: box (its name), machine, uid and created
-// (its createdAt, RFC3339, for jobs recorded before BoxUID; see RanOn). All four are needed.
+// ParseBoxQuery reads the box GET /api/jobs asks about: box (its name), machine and uid. All three
+// are needed.
 func ParseBoxQuery(q url.Values) (Box, error) {
 	b := Box{Name: q.Get("box"), Machine: q.Get("machine"), UID: q.Get("uid")}
 	if b.Name == "" || b.Machine == "" || b.UID == "" {
-		return Box{}, fmt.Errorf("box needs machine, uid and created as well")
+		return Box{}, fmt.Errorf("box needs machine and uid as well")
 	}
-	t, err := time.Parse(time.RFC3339, q.Get("created"))
-	if err != nil {
-		return Box{}, fmt.Errorf("created must be an RFC3339 time")
-	}
-	b.CreatedAt = t
 	return b, nil
 }
 
@@ -600,9 +577,6 @@ func ParseBoxQuery(q url.Values) (Box, error) {
 type JobsPage struct {
 	Jobs []Job `json:"jobs"`
 	More bool  `json:"more"`
-	// Last, when the query names one box (uid), is that box's job that ended last of all its
-	// history: jobs overlap, so it may not be on a page ordered by start.
-	Last *Job `json:"last,omitempty"`
 }
 
 // LogChunk is GET /api/jobs/{key}/log?offset=: at most MaxLogChunk bytes
@@ -898,7 +872,7 @@ func pluralJobs(n int, noun string) string {
 }
 
 // DeleteConflictBody is the 409 reply to an unconfirmed delete the server
-// refused: the warning the page should now show.
+// refused, for work on the box the page may not know of.
 type DeleteConflictBody struct {
 	Error   string        `json:"error"`
 	Code    string        `json:"code"`
