@@ -60,8 +60,8 @@ error, and writes the new one with the ordinary routes: `PUT /v1/cloud/pause` wh
 `PUT /v1/fleet/priorities` when the new one has no tier list, `PUT /v1/hosts/{id}/off` for each host
 that was off, and for each host with no notes there, `PUT
 /v1/hosts/{id}/notes` at revision 0 when it has prose, then `POST /v1/hosts/{id}/notes/log` per
-spec author and per log entry. Host states, the request count, queued commands and the notes' history stay
-behind. [cloud.md](cloud.md#moving-the-manager) has the steps.
+spec author and per log entry. Host states, the request count and queued commands stay behind.
+[cloud.md](cloud.md#moving-the-manager) has the steps.
 
 ## Conventions
 
@@ -107,7 +107,7 @@ Non-2xx JSON responses use the same error envelope as `runner-v1`:
 | `405` | `method_not_allowed` | Known route, other method; `Allow` lists the ones it takes | — |
 | `409` | `conflict` | A notes `PUT` from a revision that's no longer current | — |
 | `413` | `too_large` | Request body over the route's limit (`262144` bytes for a state push) | [`error-too-large.json`](protocol/controller-v1/error-too-large.json) |
-| `500` | `internal` | A manager on a host can't read or save its cloud pause, notes, priorities or off file | — |
+| `500` | `internal` | A manager on a host can't read or save its cloud pause, notes, priorities or off file. The Worker has no such answer: if a setting it saved can't be read, the request fails with Cloudflare's own error page, which isn't JSON | — |
 
 The dashboard's `/api/*` on the same Worker ([dashboard-cloud.md](dashboard-cloud.md)) is checked with Cloudflare Access instead of bearer tokens, and adds `503` `not_configured` (Access isn't set up) and `404` `not_on_controller` (a boxd path the controller doesn't answer). Its controls are in [The dashboard's controls](#the-dashboards-controls) below.
 
@@ -240,10 +240,10 @@ A host's notes, as every notes route answers them:
 Routes:
 
 - **`GET /v1/notes`** (either token): `{"notes": [...]}`, every host with notes, by ID.
-- **`GET /v1/hosts/{id}/notes`** (either token): one host's notes. With `?rev=N`, an earlier version: the manager keeps the last `20` each change replaced, and answers `404` for older ones.
-- **`PUT /v1/hosts/{id}/notes`** (client token): `{rev, by, prose, specs}` replaces the prose and specs: an empty or missing `prose` removes it. `rev` is the revision it was read at: if the notes changed since, `409` `conflict`, and nothing changes. A spec left out is removed. A field whose text didn't change keeps who set it and when. It adds nothing to the log, but the oldest entries go if the new prose and specs need their room; the version it replaced keeps them.
+- **`GET /v1/hosts/{id}/notes`** (either token): one host's notes.
+- **`PUT /v1/hosts/{id}/notes`** (client token): `{rev, by, prose, specs}` replaces the prose and specs: an empty or missing `prose` removes it. `rev` is the revision it was read at: if the notes changed since, `409` `conflict`, and nothing changes. A spec left out is removed. A field whose text didn't change keeps who set it and when. It adds nothing to the log, but the oldest entries go if the new prose and specs need their room.
 - **`POST /v1/hosts/{id}/notes/log`** (client token): `{by, text, specs}` appends `text` to the log, sets `specs` (an empty value removes one), or both. It needs no `rev` and never changes the prose. This is the write agents get.
-- A host's token reads notes but can't write them (`403`). The client token is the one box on the laptop holds, for the owner and for agents alike, so the manager can't tell them apart: what limits agents is that box gives them only the append, and every change records `by` and keeps the version it replaced.
+- A host's token reads notes but can't write them (`403`). The client token is the one box on the laptop holds, for the owner and for agents alike, so the manager can't tell them apart: what limits agents is that box gives them only the append, and every change records `by`.
 
 ### The dashboard's controls
 

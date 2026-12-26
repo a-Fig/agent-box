@@ -1,15 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import fs from "node:fs";
-import path from "node:path";
-import { fileURLToPath } from "node:url";
 import worker, { Fleet } from "../src/index.js";
+import { readFixture } from "./harness.mjs";
 import { createMockStorage } from "./sqlshim.mjs";
 
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
-const scenario = JSON.parse(
-  fs.readFileSync(path.join(ROOT, "docs", "protocol", "controller-v1", "notes-scenario.json"), "utf8")
-);
+const scenario = readFixture("notes-scenario.json");
 const TOKENS = { host: "host-secret-token", client: "client-secret-token" };
 
 // expect is a subset of got: an object's listed keys, an array's every element.
@@ -61,7 +56,7 @@ test("the Worker follows notes-scenario.json (#478)", async () => {
         );
         got = await res.json();
         assert.equal(res.status, step.status, `${step.name}: status (${JSON.stringify(got)})`);
-        if (res.status === 200 && Number.isInteger(got.rev) && !step.path.includes("?")) rev = got.rev;
+        if (res.status === 200 && Number.isInteger(got.rev)) rev = got.rev;
       }
       if (step.expect) assertSubset(got, step.expect, step.name);
       if (step.logLength !== undefined) assert.equal((got.log ?? []).length, step.logLength, `${step.name}: log length`);

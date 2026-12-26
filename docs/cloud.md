@@ -395,8 +395,8 @@ A second move before the carry still carries from the first manager. What was wr
 one in between is not read.
 
 Not carried, and not needed: each host's last state (a host pushes again once its `boxd.json`
-names the new manager), the request count, the notes' earlier versions, and controls waiting in
-a Worker's queue (press them again if a host hadn't taken them).
+names the new manager), the request count, and controls waiting in a Worker's queue
+(press them again if a host hadn't taken them).
 
 Each host still learns the new URL by hand, one `controller` block per host, because box can't
 write a host's `/etc/agent-box`. The carry ends with the hosts in `hosts.json` that the new

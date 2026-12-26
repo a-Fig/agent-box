@@ -162,9 +162,8 @@ while any host is off.
   ([the dashboard's controls](controller-protocol.md#the-dashboards-controls)). The rules and limits
   are with [the list](controller-protocol.md#get-v1fleet-put-v1fleetpriorities) and
   [the off switch](controller-protocol.md#put-v1hostsidoff).
-- `GET /api/state` carries the list as `priorities`, left out when it can't be read, so that the
-  page can't save over a list it didn't see. It carries the hosts that are off as `hostsOff`, host
-  ID to `{by, at}`, left out when there are none.
+- `GET /api/state` carries the list as `priorities`. It carries the hosts that are off as
+  `hostsOff`, host ID to `{by, at}`, left out when there are none.
 - The page's Connections draws it as tiers to drag hosts between ([ui.md](ui.md), #539).
 - A PC's own dashboard takes the same two `POST`s and sends them on with its host token, `by` the
   tailnet login. boxd mirrors the list and the hosts off with the pause, from `GET /v1/fleet` once a

@@ -32,9 +32,6 @@ const (
 
 	// MaxResultBodyBytes caps a command result's encoded body (docs/dashboard-cloud.md).
 	MaxResultBodyBytes = 16 << 10
-
-	// CommandTTL is how long a queued, uncollected command waits before it expires.
-	CommandTTL = 60 * time.Second
 )
 
 // HealthResponse is returned by GET /v1/health.

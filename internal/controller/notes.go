@@ -1,15 +1,11 @@
 package controller
 
 import (
+	"cmp"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"io"
-	"io/fs"
 	"net/http"
-	"os"
 	"slices"
-	"strconv"
 	"time"
 	"unicode/utf8"
 )
@@ -35,8 +31,6 @@ const (
 	MaxNoteSpecValue = 200
 	// MaxNoteBy caps who a change is recorded as, in characters.
 	MaxNoteBy = 100
-	// NotesHistory is how many earlier versions of a host's notes are kept.
-	NotesHistory = 20
 )
 
 // NoteText is a host's prose: the owner's free text, who wrote it and when.
@@ -254,10 +248,8 @@ func applyAppendNote(cur HostNotes, req AppendNoteRequest, now time.Time) (HostN
 	return finishNotes(next, keep)
 }
 
-// storedNotes is a host's notes and its earlier versions, newest last.
 type storedNotes struct {
-	Notes   HostNotes   `json:"notes"`
-	History []HostNotes `json:"history,omitempty"`
+	Notes HostNotes `json:"notes"`
 }
 
 type notesFile struct {
@@ -269,22 +261,11 @@ func (s *MemServer) loadNotesLocked() error {
 	if s.notesLoaded {
 		return nil
 	}
-	s.notes = map[string]storedNotes{}
-	if s.NotesFile != "" {
-		b, err := os.ReadFile(s.NotesFile)
-		if err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return err
-		}
-		if err == nil {
-			var f notesFile
-			if err := json.Unmarshal(b, &f); err != nil {
-				return fmt.Errorf("%s: %w", s.NotesFile, err)
-			}
-			if f.Hosts != nil {
-				s.notes = f.Hosts
-			}
-		}
+	var f notesFile
+	if err := readSaved(s.NotesFile, &f); err != nil {
+		return err
 	}
+	s.notes = f.Hosts
 	s.notesLoaded = true
 	return nil
 }
@@ -301,73 +282,36 @@ func (s *MemServer) handleAllNotes(w http.ResponseWriter) {
 		writeError(w, http.StatusInternalServerError, "internal", "Can't read the saved notes.")
 		return
 	}
-	slices.SortFunc(out.Notes, func(a, b HostNotes) int {
-		if a.ID < b.ID {
-			return -1
-		}
-		if a.ID > b.ID {
-			return 1
-		}
-		return 0
-	})
+	slices.SortFunc(out.Notes, func(a, b HostNotes) int { return cmp.Compare(a.ID, b.ID) })
 	writeJSON(w, http.StatusOK, out)
 }
 
-// handleGetNotes is a host's notes, or with ?rev=N an earlier version of them.
-func (s *MemServer) handleGetNotes(w http.ResponseWriter, r *http.Request, id string) {
+func (s *MemServer) handleGetNotes(w http.ResponseWriter, id string) {
 	if !ValidHostID(id) {
 		writeError(w, http.StatusBadRequest, "bad_request", "Invalid host ID.")
 		return
 	}
 	s.mu.Lock()
 	err := s.loadNotesLocked()
-	st := s.notes[id]
+	cur := s.notes[id].Notes
 	s.mu.Unlock()
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal", "Can't read the saved notes.")
 		return
 	}
-	cur := st.Notes
 	cur.ID = id
-	raw := r.URL.Query().Get("rev")
-	if raw == "" {
-		writeJSON(w, http.StatusOK, cur)
-		return
-	}
-	rev, perr := strconv.ParseInt(raw, 10, 64)
-	if perr != nil || rev < 1 {
-		writeError(w, http.StatusBadRequest, "bad_request", "rev must be a revision number.")
-		return
-	}
-	if rev == cur.Rev {
-		writeJSON(w, http.StatusOK, cur)
-		return
-	}
-	for _, old := range st.History {
-		if old.Rev == rev {
-			writeJSON(w, http.StatusOK, old)
-			return
-		}
-	}
-	writeError(w, http.StatusNotFound, "not_found", fmt.Sprintf("Revision %d isn't kept; the last %d are.", rev, NotesHistory+1))
+	writeJSON(w, http.StatusOK, cur)
 }
 
 // handleWriteNotes applies a PUT (replace) or POST (append) to a host's notes
-// and saves them, keeping the version it replaces.
+// and saves them.
 func (s *MemServer) handleWriteNotes(w http.ResponseWriter, r *http.Request, id string, appendOnly bool, now time.Time) {
 	if !ValidHostID(id) {
 		writeError(w, http.StatusBadRequest, "bad_request", "Invalid host ID.")
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, MaxNotesRequestBytes)
-	body, err := io.ReadAll(r.Body)
-	if err != nil {
-		var maxErr *http.MaxBytesError
-		if errors.As(err, &maxErr) {
-			writeError(w, http.StatusRequestEntityTooLarge, "too_large", fmt.Sprintf("Request body exceeds the %d-byte limit.", MaxNotesRequestBytes))
-			return
-		}
-		writeError(w, http.StatusBadRequest, "bad_request", "Unable to read request body.")
+	body, ok := readLimited(w, r, MaxNotesRequestBytes)
+	if !ok {
 		return
 	}
 	var put PutNotesRequest
@@ -386,8 +330,7 @@ func (s *MemServer) handleWriteNotes(w http.ResponseWriter, r *http.Request, id 
 		writeError(w, http.StatusInternalServerError, "internal", "Can't read the saved notes.")
 		return
 	}
-	st := s.notes[id]
-	cur := st.Notes
+	cur := s.notes[id].Notes
 	cur.ID = id
 	var next HostNotes
 	var nerr *noteError
@@ -400,18 +343,11 @@ func (s *MemServer) handleWriteNotes(w http.ResponseWriter, r *http.Request, id 
 		writeError(w, nerr.status, nerr.code, nerr.msg)
 		return
 	}
-	updated := storedNotes{Notes: next, History: st.History}
-	if cur.Rev > 0 {
-		updated.History = append(slices.Clone(st.History), cur)
-		if len(updated.History) > NotesHistory {
-			updated.History = updated.History[len(updated.History)-NotesHistory:]
-		}
-	}
 	all := make(map[string]storedNotes, len(s.notes)+1)
 	for k, v := range s.notes {
 		all[k] = v
 	}
-	all[id] = updated
+	all[id] = storedNotes{Notes: next}
 	if s.NotesFile != "" {
 		if err := writeFileAtomic(s.NotesFile, notesFile{Hosts: all}); err != nil {
 			writeError(w, http.StatusInternalServerError, "internal", "Can't save the notes, so they didn't change.")

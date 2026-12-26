@@ -20,12 +20,7 @@ export { Fleet };
 
 const encoder = new TextEncoder();
 
-/**
- * Constant-time UTF-8 string comparison; rejects missing or empty strings fail-closed.
- * @param {unknown} a
- * @param {unknown} b
- * @returns {boolean}
- */
+// Constant-time UTF-8 string comparison; a missing or empty string never matches.
 export function constantTimeEqual(a, b) {
   if (typeof a !== "string" || typeof b !== "string" || a.length === 0 || b.length === 0) {
     return false;
@@ -94,6 +89,7 @@ async function handleApi(request, env, verify) {
   }
   // The Fleet object trusts x-controller-by as the verified Access email: only this Worker
   // can reach it, and it sets the header itself.
+  // x-controller-role is for a Fleet still on the old code mid-rollout: drop it once this is deployed.
   const headers = new Headers({ "x-controller-role": "owner", "x-controller-by": checked.email });
   for (const name of ["content-type", "x-agent-box", "x-agent-box-host"]) {
     const value = request.headers.get(name);
@@ -112,21 +108,13 @@ async function handleApi(request, env, verify) {
   return fleetStub(env).fetch(new Request(url.toString(), { method: request.method, headers, body }));
 }
 
-/**
- * Makes the Worker. Tests pass their own Access verifier (its JWKS fetch and clock); deployed,
- * one verifier and its key cache live for the isolate.
- * @param {{ verifyAccess?: ReturnType<typeof createAccessVerifier> }} [options]
- */
+// Makes the Worker. Tests pass their own Access verifier as options.verifyAccess (its JWKS fetch
+// and clock); deployed, one verifier and its key cache live for the isolate.
 export function makeWorker(options = {}) {
   const verifyAccess = options.verifyAccess ?? createAccessVerifier();
   return {
-    /**
-     * Cloudflare Worker entrypoint: controller-v1 under /v1/, the dashboard's API under /api/.
-     * The page itself is Workers Static Assets, served before the Worker runs.
-     * @param {Request} request
-     * @param {Record<string, any>} env
-     * @returns {Promise<Response>}
-     */
+    // controller-v1 under /v1/, the dashboard's API under /api/. The page itself is Workers
+    // Static Assets, served before the Worker runs.
     async fetch(request, env) {
       const url = new URL(request.url);
       if (isApiPath(url.pathname)) {

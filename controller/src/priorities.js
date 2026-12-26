@@ -1,22 +1,14 @@
 // The fleet's tier list (#537): host ID to priority, higher first. The same rules as
 // internal/controller/priorities.go, which boxd's manager applies. Both are tested against
 // docs/protocol/controller-v1/priorities.json and fleet.json.
-import { HOST_ID_RE } from "./http.js";
+import { HOST_ID_RE, isPlainObject } from "./http.js";
 
 export const MAX_PRIORITY_HOSTS = 64;
 export const MAX_PRIORITY = 1000; // a priority is from -MAX_PRIORITY to MAX_PRIORITY
 export const MAX_PRIORITIES_BY = 100; // characters
 
-function isPlainObject(value) {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
-
-/**
- * Checks a {hosts, by} body. Returns the list, its IDs sorted as Go writes a map, and by
- * trimmed; or { error } with the message for a 400.
- * @param {unknown} body
- * @returns {{ hosts: Record<string, number>, by: string } | { error: string }}
- */
+// Checks a {hosts, by} body. Returns the list, its IDs sorted as Go writes a map, and by
+// trimmed; or { error } with the message for a 400.
 export function checkPriorities(body) {
   if (!isPlainObject(body) || !isPlainObject(body.hosts) || (body.by != null && typeof body.by !== "string")) {
     return { error: "The body needs hosts, an object of host IDs to priorities, and optionally a string by." };
@@ -41,10 +33,7 @@ export function checkPriorities(body) {
   return { hosts: Object.fromEntries(entries), by };
 }
 
-/**
- * The list as priorities.json has it: hosts, then by and at once someone has set it.
- * @param {{ hosts: Record<string, number>, by?: string, at?: string }} p
- */
+// The list as priorities.json has it: hosts, then by and at once someone has set it.
 export function prioritiesJSON(p) {
   const out = { hosts: p.hosts };
   if (p.by) out.by = p.by;

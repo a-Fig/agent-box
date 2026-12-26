@@ -93,11 +93,55 @@ func TestPollInterval(t *testing.T) {
 	}
 }
 
-// commandRig is a CommandPoller on a MemServer controller and boxd's real
-// handler, behind Owners, over a fake Incus.
+// commandQueue is the Worker's side of the controls: it hands out what was queued for
+// a host once and keeps the results posted back.
+type commandQueue struct {
+	pollSec int
+	mu      sync.Mutex
+	waiting []controller.Command
+	results map[string]controller.CommandResult
+}
+
+func (q *commandQueue) add(cmd controller.Command) string {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if cmd.ID == "" {
+		cmd.ID = fmt.Sprintf("c-%d", len(q.waiting))
+	}
+	q.waiting = append(q.waiting, cmd)
+	return cmd.ID
+}
+
+func (q *commandQueue) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if r.Header.Get("Authorization") != "Bearer host-secret" {
+		w.WriteHeader(http.StatusUnauthorized)
+		return
+	}
+	if r.Method == http.MethodGet && r.URL.Path == "/v1/hosts/pc/commands" {
+		writeJSON(w, http.StatusOK, controller.CommandsResponse{PollSec: q.pollSec, Commands: q.waiting})
+		q.waiting = nil
+		return
+	}
+	id, ok := strings.CutSuffix(strings.TrimPrefix(r.URL.Path, "/v1/hosts/pc/commands/"), "/result")
+	var res controller.CommandResult
+	if !ok || r.Method != http.MethodPost || json.NewDecoder(r.Body).Decode(&res) != nil {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	if q.results == nil {
+		q.results = map[string]controller.CommandResult{}
+	}
+	q.results[id] = res
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// commandRig is a CommandPoller on a commandQueue and boxd's real handler,
+// behind Owners, over a fake Incus.
 type commandRig struct {
 	*queueRig
-	mem    *controller.MemServer
+	queue  *commandQueue
 	poller *CommandPoller
 	logs   []string
 }
@@ -105,11 +149,11 @@ type commandRig struct {
 func newCommandRig(t *testing.T) *commandRig {
 	r := &commandRig{
 		queueRig: newQueueRig(t, map[string]string{"user.agent-box.mode": "full", "limits.memory": "24GiB"}),
-		mem:      &controller.MemServer{HostToken: "host-secret", ClientToken: "client-secret", Now: func() time.Time { return t0 }},
+		queue:    &commandQueue{pollSec: 30},
 	}
 	owners := []string{"owner@example.com"}
 	r.poller = &CommandPoller{
-		Client:  &controller.Client{URL: "https://ctrl.test", Token: "host-secret", HTTP: &http.Client{Transport: handlerTransport{r.mem}}},
+		Client:  &controller.Client{URL: "https://ctrl.test", Token: "host-secret", HTTP: &http.Client{Transport: handlerTransport{r.queue}}},
 		HostID:  "pc",
 		Handler: Owners(owners, (&Server{W: r.w}).Handler()),
 		Owners:  owners,
@@ -121,7 +165,7 @@ func newCommandRig(t *testing.T) *commandRig {
 
 func (r *commandRig) result(id string) (controller.CommandResult, dash.ErrorBody) {
 	r.t.Helper()
-	res, ok := r.mem.Result(id)
+	res, ok := r.queue.results[id]
 	if !ok {
 		r.t.Fatalf("no result for %s; logs %v", id, r.logs)
 	}
@@ -139,12 +183,12 @@ func TestCommandPollerRunsControls(t *testing.T) {
 	mode := fixture.Commands[0] // POST /api/mode {"mode":"shared"} by owner@example.com
 	mode.By = "Owner@Example.com"
 	mode.CreatedAt = t0
-	r.mem.QueueCommand("pc", mode)
-	notOwner := r.mem.QueueCommand("pc", controller.Command{Method: "POST", Path: "/api/mode", Body: json.RawMessage(`{"mode":"my-pc"}`), By: "stranger@example.com"})
-	notControl := r.mem.QueueCommand("pc", controller.Command{Method: "POST", Path: "/api/queue", Body: json.RawMessage(`{}`), By: "owner@example.com"})
-	getMode := r.mem.QueueCommand("pc", controller.Command{Method: "GET", Path: "/api/mode", By: "owner@example.com"})
-	badBody := r.mem.QueueCommand("pc", controller.Command{Method: "POST", Path: "/api/mode", Body: json.RawMessage(`{"mode":"bored"}`), By: "owner@example.com"})
-	noBody := r.mem.QueueCommand("pc", controller.Command{Method: "POST", Path: "/api/boxes/nope/extend", By: "owner@example.com"})
+	r.queue.add(mode)
+	notOwner := r.queue.add(controller.Command{Method: "POST", Path: "/api/mode", Body: json.RawMessage(`{"mode":"my-pc"}`), By: "stranger@example.com"})
+	notControl := r.queue.add(controller.Command{Method: "POST", Path: "/api/queue", Body: json.RawMessage(`{}`), By: "owner@example.com"})
+	getMode := r.queue.add(controller.Command{Method: "GET", Path: "/api/mode", By: "owner@example.com"})
+	badBody := r.queue.add(controller.Command{Method: "POST", Path: "/api/mode", Body: json.RawMessage(`{"mode":"bored"}`), By: "owner@example.com"})
+	noBody := r.queue.add(controller.Command{Method: "POST", Path: "/api/boxes/nope/extend", By: "owner@example.com"})
 	cliBefore := len(r.f.cli)
 
 	wait, err := r.poller.pollOnce(context.Background())
@@ -206,7 +250,7 @@ func TestCommandPollerCancelsJob(t *testing.T) {
 	})
 	r.poll()
 	key := dash.JobKey("w", "20261124-175900-ab12", t0.Add(-time.Minute))
-	id := r.mem.QueueCommand("pc", controller.Command{Method: "POST", Path: "/api/jobs/" + strings.ReplaceAll(key, "/", "%2F") + "/cancel", By: "owner@example.com"})
+	id := r.queue.add(controller.Command{Method: "POST", Path: "/api/jobs/" + strings.ReplaceAll(key, "/", "%2F") + "/cancel", By: "owner@example.com"})
 	if _, err := r.poller.pollOnce(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -252,7 +296,7 @@ func TestResultBody(t *testing.T) {
 
 // flakyController fails GET /v1/hosts/pc/commands while fail is set and counts the calls.
 type flakyController struct {
-	mem   *controller.MemServer
+	queue commandQueue
 	mu    sync.Mutex
 	fail  bool
 	gets  int
@@ -272,7 +316,7 @@ func (f *flakyController) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	f.mu.Unlock()
-	f.mem.ServeHTTP(w, r)
+	f.queue.ServeHTTP(w, r)
 }
 
 func (f *flakyController) counts() (gets, fails int) {
@@ -289,7 +333,7 @@ func (f *flakyController) setFail(v bool) {
 
 func TestCommandPollerIntervalAndBackoff(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		fc := &flakyController{mem: &controller.MemServer{HostToken: "host-secret", PollSec: 3}}
+		fc := &flakyController{queue: commandQueue{pollSec: 3}}
 		var logsMu sync.Mutex
 		var logs []string
 		p := &CommandPoller{

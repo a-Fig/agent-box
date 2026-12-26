@@ -1,5 +1,6 @@
 // Host notes (#478): the same rules as internal/controller/notes.go, which boxd's manager
 // applies. Both are tested against docs/protocol/controller-v1/notes-scenario.json.
+import { isPlainObject } from "./http.js";
 
 export const MAX_NOTES_BYTES = 16384; // prose, spec keys and values, log entries and every by
 export const MAX_NOTES_REQUEST_BYTES = 32768;
@@ -8,17 +9,12 @@ export const MAX_NOTE_ENTRY = 500; // characters
 export const MAX_NOTE_SPECS = 32;
 export const MAX_NOTE_SPEC_VALUE = 200; // characters
 export const MAX_NOTE_BY = 100; // characters
-export const NOTES_HISTORY = 20;
 
 const SPEC_KEY_RE = /^[a-z0-9-]{1,32}$/;
 const encoder = new TextEncoder();
 
 const chars = (s) => [...s].length;
 const bytes = (s) => encoder.encode(s).byteLength;
-
-function isPlainObject(value) {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
 
 function isText(value) {
   return typeof value === "string" && value.isWellFormed();
@@ -63,10 +59,7 @@ function notesBytes(n) {
   return total;
 }
 
-/**
- * A host's notes as GET answers them: id, rev, then prose, specs (by name) and log when set.
- * @param {{ id: string, rev: number, prose?: object, specs?: Record<string, object>, log?: object[] }} n
- */
+// A host's notes as GET answers them: id, rev, then prose, specs (by name) and log when set.
 export function notesJSON(n) {
   const out = { id: n.id, rev: n.rev };
   if (n.prose) out.prose = n.prose;
@@ -76,7 +69,8 @@ export function notesJSON(n) {
   return out;
 }
 
-/** keep is how many of the newest log entries must stay: an append's own entry gets 413, not a 200 that dropped it. */
+// keep is how many of the newest log entries must stay: an append's own entry gets 413, not a
+// 200 that dropped it.
 function finish(n, keep = 0) {
   const specs = n.specs ?? {};
   if (Object.keys(specs).length > MAX_NOTE_SPECS) throw bad(`A host has at most ${MAX_NOTE_SPECS} specs.`);
@@ -93,10 +87,8 @@ function finish(n, keep = 0) {
   return notesJSON(next);
 }
 
-/**
- * PUT /v1/hosts/{id}/notes: cur with the body's prose and specs. A field that changed is
- * recorded as by the body's by at nowIso; one that didn't keeps who set it.
- */
+// PUT /v1/hosts/{id}/notes: cur with the body's prose and specs. A field that changed is
+// recorded as by the body's by at nowIso; one that didn't keeps who set it.
 export function applyPut(cur, body, nowIso) {
   if (!isPlainObject(body)) throw bad("Malformed JSON body.");
   checkBy(body.by);
@@ -119,7 +111,7 @@ export function applyPut(cur, body, nowIso) {
   return finish(next);
 }
 
-/** POST /v1/hosts/{id}/notes/log: cur with the body's entry logged and its specs set. */
+// POST /v1/hosts/{id}/notes/log: cur with the body's entry logged and its specs set.
 export function applyAppend(cur, body, nowIso) {
   if (!isPlainObject(body)) throw bad("Malformed JSON body.");
   checkBy(body.by);
