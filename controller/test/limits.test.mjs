@@ -75,6 +75,7 @@ test("the page's change needs X-Agent-Box: 1, is by the Access email, and is nev
 
 test("saved limits that can't be read fail the request, and aren't written over", async (t) => {
   const s = await setup(t);
+  await s.fleet(); // makes the tables
   for (const bad of ["{not json", "[]", "null"]) {
     s.storage.sql.exec("INSERT INTO meta (key, value) VALUES ('host_limits', ?)", bad);
     await assert.rejects(s.fleet());

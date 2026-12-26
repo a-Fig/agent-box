@@ -293,7 +293,8 @@ cloud-launch pause, the tier list, host on/off switches, cloud hosts' limits, an
 - **Cloud launches stop.** `box` fails closed when it cannot confirm cloud launches are unpaused (#308).
 - **Offline host status** is unavailable in `box status`.
 - **Host notes** cannot be edited or refreshed (cached copies show with their age).
-- **Tier list, host on/off and cloud hosts' limits** fall back to the last cached copy.
+- **Cloud hosts' limits** can't be changed.
+- **Tier list and host on/off** fall back to the last cached copy.
 - **Off-tailnet dashboard** (Cloudflare only) is unavailable.
 
 Runs on owned hosts continue unaffected. Because availability matters most, prefer managers in this order:

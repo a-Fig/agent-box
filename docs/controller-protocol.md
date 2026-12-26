@@ -237,8 +237,8 @@ arrived would go on spending. The Worker keeps them in `meta` key `host_limits`,
   the manager holds for the host, `by` and `at` (the manager's time).
 - **Reading it:** `GET /v1/fleet` has `limits`, host ID to that object, as in
   [`fleet-limits.json`](protocol/controller-v1/fleet-limits.json), left out when no host has any.
-  When the manager doesn't answer, box uses the last copy it read. A manager from before this answers
-  `404` to the `PUT` and never sends `limits`.
+  When the manager doesn't answer, cloud launches count as paused, so no run can miss them. A manager
+  from before this answers `404` to the `PUT` and never sends `limits`.
 
 ### Host notes
 

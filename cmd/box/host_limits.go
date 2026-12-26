@@ -16,8 +16,8 @@ import (
 // The limits a cloud host's page sets (#564). The page can be open anywhere, but only a laptop has
 // the runner's token, so the fleet manager keeps what the owner wants and box gives it to the runner
 // when it probes it for a run, before anything starts there. A runner that doesn't take them gets no
-// run: a lowered cap that never arrived would go on spending. As with the hosts turned off
-// (host_off.go), the last copy counts when the manager doesn't answer.
+// run: a lowered cap that never arrived would go on spending. Nor does any cloud host while the
+// manager doesn't answer, since cloud launches count as paused then.
 
 const oldManagerLimits = "the fleet controller is from before limits: update it (box setup cloudflare --redeploy, or the managing host's boxd)"
 

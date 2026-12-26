@@ -42,8 +42,8 @@ func (f *fakeRunnerV1) puts() []map[string]any {
 	return append([]map[string]any(nil), f.configPuts...)
 }
 
-// A run gives the runner the limits set on the dashboard before it starts there, once, and from the
-// cached copy when the manager doesn't answer.
+// A run gives the runner the limits set on the dashboard before it starts there, once. With the
+// manager down no cloud run starts, so none can miss its limits.
 func TestRunAppliesTheDashboardsLimits(t *testing.T) {
 	a, dir, runner, mgr, posts, srv := limitsApp(t, false)
 	ctx := context.Background()
@@ -65,14 +65,8 @@ func TestRunAppliesTheDashboardsLimits(t *testing.T) {
 	}
 
 	srv.Close()
-	runner.mu.Lock()
-	runner.budget.CapUSD = 99
-	runner.mu.Unlock()
-	if r, err := a.Run(ctx, opts); err != nil || r.Code != 0 {
-		t.Fatalf("Run with the manager down = %+v, %v", r, err)
-	}
-	if puts := runner.puts(); len(puts) != 2 || puts[1]["capUSD"] != 40.0 {
-		t.Errorf("config puts = %v, want the cap from the cached copy", puts)
+	if r, err := a.Run(ctx, opts); err != nil || r.Code != exitPaused {
+		t.Fatalf("Run with the manager down = %+v, %v; want it refused", r, err)
 	}
 }
 
