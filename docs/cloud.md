@@ -191,8 +191,10 @@ keep the limits they started with.
 
 The month's spend is box's estimate, so it can be corrected there too (#838): type the total from the
 provider's own page, before any free credit, or run `box hosts set modal --spent 18.20`. The cap and
-its warning count from it, and later jobs add to it. It lasts for that month. A
-provider's page may lag, and then a total read while jobs run comes out low.
+its warning count from it, and later jobs add to it. It lasts for that month. It
+is most exact with no job running: a provider's page may lag, and the dashboard compares the total
+with box's last report, which `--spent` asks the runner for afresh. Daytona's spend is counted on each
+laptop, so with several a correction fits only the one that reported last.
 
 From then on the manager's limits win: `box hosts set` and `box setup` change them there too, and
 refuse on a laptop without `controller-host-token`, or while the manager doesn't answer. With no

@@ -379,7 +379,9 @@ func (st *sandboxState) budget(now time.Time) *cloudBudget {
 		}
 	}
 	if adj := st.Config.SpentAdjust; adj.Month == month {
-		b.SpentUSD = max(0, b.SpentUSD+adj.USD)
+		// What settled spend can't absorb comes off running jobs', so the total is the owner's figure.
+		spent := b.SpentUSD + adj.USD
+		b.SpentUSD, b.RunningUSD = max(0, spent), max(0, b.RunningUSD+min(0, spent))
 	}
 	return b
 }

@@ -9,7 +9,7 @@
 // limits can be changed anywhere (#564): the fleet controller keeps them, and box gives them to the
 // runner before it next sends a run there.
 
-import { h, icon, timeEl } from "./dom.js";
+import { h, icon, timeEl, clock } from "./dom.js";
 import { S, cloudID, post, applyCloud, changed, toast, inApp, call } from "./store.js";
 import { hint } from "./tip.js";
 import { section, empty, confirmDialog } from "./views.js";
@@ -200,14 +200,15 @@ const LIMITS = [
     name: "spentAdjust",
     flag: "spent",
     label: "Spent this month (USD)",
-    now: (c) => (c.budget && c.spentAdjust ? cents(spend(c)) : null),
+    // Until box reports this month's spend there is none to correct.
+    now: (c) => (c.spentAdjust && c.budget?.month >= new Date(clock.now()).toISOString().slice(0, 7) ? cents(spend(c)) : null),
     wanted: (c, a) => (a.month === c.budget?.month ? cents(estimate(c) + a.usd) : null),
     send: (c, v) => ({ month: c.budget.month, usd: Math.round((v - estimate(c)) * 1e6) / 1e6 }),
     of: (v) => v,
     to: (v) => v,
     min: 0,
     max: 1e6,
-    about: "box only estimates this. Type the total from the provider's own page, before any free credit, and the cap counts from it.",
+    about: "box only estimates this. Type the total from the provider's own page, before any free credit, and the cap counts from it. It is most exact with no job running.",
     show: (v) => usd(v) + " spent",
   },
   { name: "capUSD", flag: "cap", label: "Monthly cap (USD)", now: (c) => (c.budget ? c.budget.capUSD || 0 : null), of: (v) => v, to: (v) => v, min: 0, max: 1e6, about: "At the cap the runner takes no new job until next month. 0 is no cap.", show: (v) => (v ? usd(v) + " a month" : "no monthly cap") },
@@ -332,7 +333,7 @@ function limitsSection(c) {
           limitsErr?.name === c.name ? h("p", { class: "row-error", role: "alert" }, limitsErr.text) : null,
         ),
       ),
-      h("div", { class: "row" }, c.kind === "modal" ? null : h("p", { class: "row-description" }, "Each laptop counts its own spend and jobs here, so with several the cap and jobs at once hold for each."), more),
+      h("div", { class: "row" }, c.kind === "modal" ? null : h("p", { class: "row-description" }, "Each laptop counts its own spend and jobs here, so with several the cap and jobs at once hold for each, and a corrected spend fits only the one that reported last."), more),
     ),
   );
 }

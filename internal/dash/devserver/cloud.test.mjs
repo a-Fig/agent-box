@@ -22,6 +22,7 @@ async function cloudPage(t, cloud, hash, arrange = () => {}, app = null) {
   t.after(() => page.close());
   const state = await (await page.request.get(fixture + "/api/state")).json();
   state.cloud = cloud;
+  state.now = "2026-11-24T17:30:00Z";
   state.controller = { day: "2026-11-24", requests: 2412, limit: 100000 };
   arrange(state);
   await page.route("**/api/state", (route) => route.fulfill({ json: state }));
@@ -270,6 +271,10 @@ test("the month's spend is corrected to a typed total, and later jobs add to it"
   await page.getByText("$1.00 of $25.00", { exact: true }).waitFor();
   assert.equal(await spent.inputValue(), "1");
   assert.equal(await page.getByText("The runner still has").count(), 0);
+  // With only last month's report there is nothing to correct yet.
+  await report({ budget: { ...budget(20, 25), month: "2026-10" } });
+  await page.getByText("$20.00 of $25.00", { exact: true }).waitFor();
+  assert.equal(await spent.count(), 0);
 });
 
 test("a refused save keeps what was typed, and a host that reports no keep has no field for it", async (t) => {

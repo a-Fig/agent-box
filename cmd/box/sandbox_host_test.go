@@ -888,4 +888,24 @@ func TestSandboxHostMonthAndForgetting(t *testing.T) {
 			t.Errorf("%+v: probe %+v, %v; %+v", tc, p, err, p.Budget)
 		}
 	}
+	// A total below what running jobs have run up holds, and typing another replaces it.
+	now := time.Date(2026, 11, 24, 17, 0, 0, 0, time.UTC)
+	from, end := now.Add(-100*time.Second), now.Add(-50*time.Second)
+	run := &sandboxState{Config: &sandboxConfig{}, Jobs: []*sandboxJob{
+		{ID: "done", State: "done", RateUSD: 0.02, CreatedAt: from, EndedAt: &end, BilledTo: &end},
+		{ID: "running", State: "running", Sandbox: sandboxRef{ID: "s"}, RateUSD: 0.04, CreatedAt: from, Deadline: now.Add(time.Hour)},
+	}}
+	if b := run.budget(now); math.Abs(b.SpentUSD-1) > 1e-9 || math.Abs(b.RunningUSD-4) > 1e-9 {
+		t.Fatalf("budget = %+v", b)
+	}
+	for _, total := range []float64{2, 2, 0, 9} {
+		adj, err := spentAdjust(cloudProbeResponse{Budget: run.budget(now), SpentAdjust: &run.Config.SpentAdjust}, total)
+		if err != nil {
+			t.Fatal(err)
+		}
+		run.Config.SpentAdjust = adj
+		if b := run.budget(now); math.Abs(b.SpentUSD+b.RunningUSD-total) > 1e-4 || b.SpentUSD < 0 || b.RunningUSD < 0 {
+			t.Errorf("total %v: %+v with %+v", total, b, adj)
+		}
+	}
 }

@@ -85,7 +85,7 @@ Reports runner availability, supported sizes, concurrency, pause state, timeout 
   - `spentAdjust` (`object`, optional): the correction in `spentUSD`, as `PUT /v1/config` has it; a runner from before #838 leaves it out
   - `budget` (`object`):
     - `month` (`string`): `YYYY-MM`
-    - `spentUSD` (`number`): settled spend this month, with this month's `spentAdjust` in it and never below 0
+    - `spentUSD` (`number`): settled spend this month, with this month's `spentAdjust` in it and never below 0: what is left of a negative one comes off `runningUSD`
     - `runningUSD` (`number`): estimated accrued spend for active jobs
     - `capUSD` (`number`): configured monthly cap
     - `creditUSD` (`number`): remaining or monthly credit reference

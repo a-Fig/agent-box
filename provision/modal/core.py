@@ -715,8 +715,6 @@ def compute_budget(state: Mapping[str, Any], now: datetime | None = None) -> dic
     prefix = f"cost:{month}:"
 
     spent_usd = sum(float(v) for k, v in costs.items() if k.startswith(prefix))
-    if cfg["spentAdjust"]["month"] == month:
-        spent_usd = max(0.0, spent_usd + cfg["spentAdjust"]["usd"])
 
     running_usd = 0.0
     for job in (state.get("jobs") or {}).values():
@@ -731,6 +729,12 @@ def compute_budget(state: Mapping[str, Any], now: datetime | None = None) -> dic
                 job.get("meter"),
             )
             running_usd += float(est["usd"])
+
+    if cfg["spentAdjust"]["month"] == month:
+        # What settled spend can't absorb comes off running jobs', so the total is the owner's figure.
+        spent_usd += cfg["spentAdjust"]["usd"]
+        running_usd = max(0.0, running_usd + min(0.0, spent_usd))
+        spent_usd = max(0.0, spent_usd)
 
     return {
         "month": month,

@@ -927,6 +927,18 @@ class ConfigUpdateTest(unittest.TestCase):
             self.assertEqual(core.build_probe_response(state, now)["spentAdjust"], {"month": "2026-11", "usd": usd})
             self.assertEqual(core.compute_budget(state, now.replace(month=12))["spentUSD"], 3.0)
 
+    def test_a_correction_below_settled_spend_comes_off_running_jobs(self) -> None:
+        now = datetime(2026, 11, 27, 15, 0, 0, tzinfo=timezone.utc)
+        job = {"id": "b", "state": "running", "startedAt": "2026-11-27T05:00:00Z"}
+        state = {"config": {}, "costs": {core.cost_entry_key("2026-11", "a"): 0.1}, "jobs": {"b": job}}
+        running = core.compute_budget(state, now)["runningUSD"]
+        self.assertGreater(running, 0.2)
+        for total in (0.2, 0.0):
+            state["config"] = {"spentAdjust": {"month": "2026-11", "usd": total - 0.1 - running}}
+            b = core.compute_budget(state, now)
+            self.assertEqual(b["spentUSD"], 0)
+            self.assertAlmostEqual(b["runningUSD"], total, places=5)
+
     def test_config_validation_and_sandbox_24h_cap(self) -> None:
         ok, _, _, _, merged = core.validate_config_update(
             core.DEFAULT_CONFIG,

@@ -692,6 +692,9 @@ func (a *App) changeHost(ctx context.Context, name string, c hostChange) error {
 			if applied.Mode == cloudModeSandbox {
 				fmt.Fprintf(a.Out, ", sandboxes kept %s", shortDuration(time.Duration(applied.KeepSec)*time.Second))
 			}
+			if c.Spent != nil {
+				fmt.Fprintf(a.Out, ", $%.2f spent this month", *c.Spent)
+			}
 			fmt.Fprintln(a.Out)
 			if err := saveLimits(ctx); err != nil {
 				return err
