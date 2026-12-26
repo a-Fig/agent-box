@@ -69,7 +69,6 @@ type Watcher struct {
 	drains       int        // how many drains have begun; the latest one's number
 	clearing     bool       // a stale drain key is being cleared
 	polled       bool
-	swept        map[string]bool // boxes (name@created) sweepEnded has looked at
 	machine      dash.Machine
 	trayVer      string    // user.agent-box.tray-version as last read
 	traySince    time.Time // when it took that value
@@ -82,7 +81,6 @@ type Watcher struct {
 	starting     string               // the queued job being started, one at a time
 	startDone    time.Time            // when the last start finished
 	noRoom       map[string]time.Time // queued job -> not before (noRoomBackoff)
-	promoting    map[string]bool      // box -> a claimed job's expiry write is in flight
 	started      map[string]dash.Job  // queued jobs started, until a scan sees them
 	recentOrigin map[string]string    // repo box -> originKey launched since last fresh poll (#380)
 	lastIns      []Instance
@@ -127,7 +125,6 @@ func (w *Watcher) init() {
 	w.died, w.qview = map[string]time.Time{}, map[string]dash.Job{}
 	w.noRoom, w.started = map[string]time.Time{}, map[string]dash.Job{}
 	w.recentOrigin = map[string]string{}
-	w.promoting = map[string]bool{}
 	w.machine = dash.Machine{ID: w.MachineID, Name: w.MachineName, ControllerID: w.ControllerID, Boxd: w.Version, Config: w.hostConfig(false), NoTray: w.NoTray}
 	jobs, boxes := w.Hist.Open()
 	for _, j := range jobs {
@@ -166,7 +163,6 @@ func (w *Watcher) Run(ctx context.Context, coolIdle bool) {
 		w.dropAsks()
 		w.mu.Unlock()
 		w.keepServices(ctx)
-		w.capOverflowExpiries(ctx)
 		if coolIdle {
 			w.coolIdleBoxes(ctx)
 		} else {
@@ -236,11 +232,7 @@ func (w *Watcher) Poll(ctx context.Context) {
 	}
 	// Jobs first, so a box's repo is known before the box is built.
 	w.applyJobs(now, ins, scans, "")
-	w.sweepEnded(now, ins, scans)
 	for _, in := range ins {
-		if in.Status == "Frozen" {
-			w.promoteClaim(in)
-		}
 		boxes[in.Name] = w.box(now, in)
 	}
 	w.applyBoxes(now, ins, boxes)
@@ -447,9 +439,6 @@ func (w *Watcher) applyJobs(now time.Time, ins []Instance, scans map[string][]sc
 			if j.Repo != "" {
 				w.repoOf[box] = j.Repo
 			}
-			if s.State == "running" && in.Config[jobrun.ThrowawayOwnerKey] == s.Job {
-				w.promoteClaim(in)
-			}
 			before := *j
 			if s.Tail != "" {
 				j.Tail = s.Tail
@@ -498,31 +487,6 @@ func (w *Watcher) applyJobs(now time.Time, ins []Instance, scans map[string][]sc
 			}
 		}
 		w.settle(key, j, before)
-	}
-}
-
-// With w.mu held. A frozen box can have started just before My PC paused it.
-func (w *Watcher) promoteClaim(in Instance) {
-	job := in.Config[jobrun.ThrowawayOwnerKey]
-	if in.Config[jobrun.ThrowawayClaimKey] == "" || w.promoting[in.Name] || !poolJobMatches(in.Name, job) {
-		return
-	}
-	w.promoting[in.Name] = true
-	go w.promotePoolJob(in.Name, job)
-}
-
-// Retry from a later poll if the client lost its connection at startup or
-// the current Incus lookup failed.
-func (w *Watcher) promotePoolJob(box, job string) {
-	defer func() {
-		w.mu.Lock()
-		delete(w.promoting, box)
-		w.mu.Unlock()
-	}()
-	ctx, cancel := context.WithTimeout(context.Background(), controlTimeout)
-	defer cancel()
-	if _, err := w.setPoolExpiry(ctx, box, job, false); err != nil {
-		w.logf("boxd: promoting the claim for %s: %v", job, err)
 	}
 }
 
@@ -717,16 +681,6 @@ func (w *Watcher) applyBoxes(now time.Time, ins []Instance, boxes map[string]das
 // setup-host.sh sets it to allow on WSL and to block elsewhere.
 const gpuProjectKey = "restricted.devices.unix-char"
 
-// incusTrue reads an Incus boolean as Incus does (shared/util/boolean.go): true, 1, yes or on,
-// in any case.
-func incusTrue(v string) bool {
-	switch strings.ToLower(v) {
-	case "true", "1", "yes", "on":
-		return true
-	}
-	return false
-}
-
 // keepControls keeps the fields controls write to the project (the name, the
 // update setting, a mode request, history days) as machine has them, for a
 // poll that read the project before a control wrote it (#298).
@@ -736,7 +690,7 @@ func (w *Watcher) applyMachine(now time.Time, ins []Instance, proj Project, boxe
 		Boxd: w.Version, Config: w.hostConfig(w.HasGPU != nil && w.HasGPU()), NoTray: w.NoTray}
 	// A GPU box needs the device and the project's say-so, as box's own check reads it: "block"
 	// refuses, and so does an unset key on a restricted project, where Incus defaults it to block.
-	blocked := cfg[gpuProjectKey] == "block" || (cfg[gpuProjectKey] == "" && incusTrue(cfg["restricted"]))
+	blocked := cfg[gpuProjectKey] == "block" || (cfg[gpuProjectKey] == "" && cfg["restricted"] == "true")
 	m.Config.GPU = m.Config.GPU && !blocked
 	for key, set := range map[string]*bool{"limits.cpu": &m.Config.Capped.CPU, "limits.memory": &m.Config.Capped.Memory,
 		"limits.instances": &m.Config.Capped.Instances, "limits.disk": &m.Config.Capped.Disk} {

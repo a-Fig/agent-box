@@ -141,13 +141,9 @@ func (w *Watcher) reapInstance(ctx context.Context, selected Instance, dryRun bo
 			return nil
 		}
 		if update {
-			changes := map[string]string{
+			return map[string]string{
 				jobrun.ExpiresKey: deadline.Format(time.RFC3339Nano), jobrun.ThrowawayClaimKey: "",
 			}
-			if mode.ProtectedDeadline(in.Config[mode.HoldKey]) {
-				changes[mode.HoldKey] = ""
-			}
-			return changes
 		}
 		return map[string]string{jobrun.DirectEvictKey: lease}
 	})

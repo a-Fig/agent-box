@@ -6,17 +6,18 @@
 // browser tab the page lists the hosts it knows and the commands that change them.
 
 import { h, icon, timeEl } from "./dom.js";
-import { S, changed, post, toast } from "./store.js";
+import { S, changed, post, toast, inApp, call } from "./store.js";
 import { section, empty, confirmDialog } from "./views.js";
 import { hostKind } from "./host.js";
 import { row, group } from "./settings.js";
+import { cloudLine } from "./cloud.js";
+import { configured, probe, forget } from "./laptop.js";
 import { tiersOf, numbers, orderList, orderBusy, orderSaver } from "./order.js";
 
 export { connections };
 
-const inApp = () => typeof window.boxConnections === "function";
-
-let list = null; // connList from box
+let list = null; // connList from box; a connection has checking while its host is asked
+let fleetRead = false; // whether the fleet controller's part of list has been asked for yet
 let agents = null; // agentsInfo from box: the coding agents box join sets up (#466)
 let agentsErr = "";
 let loading = false;
@@ -40,29 +41,86 @@ function bump() {
   changed();
 }
 
-async function call(op, arg) {
-  return window.boxConnections(op, JSON.stringify(arg || {}));
-}
-
+// The rows are drawn at once from this laptop's files, and each fills in as its host answers. A
+// later load takes over from one still waiting.
+let loads = 0;
 async function load() {
-  if (loading) return;
+  const n = ++loads;
+  const mine = () => n === loads;
   loading = true;
   loadErr = "";
   bump();
+  const agentsRead = loadAgents().then(bump);
+  const got = await configured().catch(() => null);
+  if (mine()) {
+    if (got) {
+      showConfigured(got);
+      bump();
+      const hosts = list.connections.filter((c) => c.id);
+      // hosts.json that can't be read stops fleet too, and list.error says so already.
+      if (!got.error) await Promise.all([...hosts.map((c) => probe(c.name).then((now) => mine() && answered(c, now))), loadFleet(mine)]);
+    } else await loadList(mine);
+  }
+  await agentsRead;
+  if (!mine()) return;
+  loading = false;
+  bump();
+}
+
+const same = (a, b) => a.name === b.name && a.kind === b.kind && a.id === b.id;
+
+// Until a host answers, its row keeps what it last said here.
+function showConfigured(got) {
+  const was = list;
+  list = {
+    ...got,
+    connections: got.connections.map((c) => {
+      const old = was?.connections.find((o) => same(o, c));
+      return { ...c, ...(old && { state: old.state, line: old.line, values: old.values }), checking: true };
+    }),
+    ...(was && { kinds: was.kinds, order: was.order, off: was.off }),
+  };
+}
+
+function answered(c, now) {
+  list.connections = list.connections.map((x) => (same(x, c) ? { ...x, ...now, checking: false } : x));
+  bump();
+}
+
+// The fleet controller's own row, the order and the hosts off. An order saved while this was read is
+// newer.
+async function loadFleet(mine) {
+  const { order, off } = list;
+  try {
+    const got = await call("fleet");
+    if (!mine()) return;
+    if (list.order === order) list.order = got.order;
+    if (list.off === off) list.off = got.off;
+    list.kinds = got.kinds;
+    list.connections = [...list.connections.filter((c) => c.id), ...(got.controller ? [got.controller] : [])];
+    fleetRead = true;
+  } catch (e) {
+    if (!mine()) return;
+    loadErr = String(e?.message || e);
+    list.connections = list.connections.map((c) => (c.id ? c : { ...c, checking: false, state: "down", line: "Couldn't be read" }));
+  }
+  bump();
+}
+
+// A box from before the ops above answers with the whole list, once every host has.
+async function loadList(mine) {
   const was = list?.order;
   const wasOff = list?.off;
   try {
-    // The agents are read from their config files, so this is quick beside list's probes.
-    const [got] = await Promise.all([call("list"), loadAgents()]);
+    const got = await call("list");
+    if (!mine()) return;
     // The order is read before the probes end, so one saved meanwhile is newer.
     if (list && list.order !== was) got.order = list.order;
     if (list && list.off !== wasOff) got.off = list.off;
     list = got;
+    fleetRead = true;
   } catch (e) {
-    loadErr = String(e?.message || e);
-  } finally {
-    loading = false;
-    bump();
+    if (mine()) loadErr = String(e?.message || e);
   }
 }
 
@@ -93,7 +151,7 @@ async function run(key, op, arg) {
   }
   // Join and Leave change the agents' files even when one of them fails; only they need reading.
   if (key === "agents") await loadAgents(), bump();
-  else if (results.get(key)?.ok) load();
+  else if (results.get(key)?.ok) forget(), load();
 }
 
 const kindOf = (id) => list?.kinds.find((k) => k.id === id);
@@ -298,6 +356,8 @@ function connectedSections() {
   // A host the order doesn't name keeps its own priority, so it shows where that puts it.
   const items = hosts.map((c) => ({ id: c.id, priority: order.hosts[c.id] ?? Number(c.values?.priority || 0) }));
   for (const [id, priority] of Object.entries(order.hosts)) if (!known.has(id)) items.push({ id, priority });
+  // A PC's own priority can be its boxd's, which only its answer has, and a move saves every place.
+  const unplaced = hosts.some((c) => c.checking && !(c.id in order.hosts));
   const render = (id, handle, arrows) => {
     const here = hosts.filter((c) => c.id === id); // two names in hosts.json can be one host
     return here.length ? here.map((c, i) => connectionRow(c, i ? null : handle, i ? null : arrows)) : strangerRow(id, handle, arrows, id in order.hosts ? () => saveOrder(without(order.hosts, id)) : null);
@@ -309,10 +369,17 @@ function connectedSections() {
     loose: Object.keys(hostsOff()).filter((id) => !known.has(id) && !(id in order.hosts)),
     cloud: new Set([...hosts.filter((c) => c.kind !== "pc").map((c) => c.id), ...strangersPaid(order.hosts, known)]),
     render,
-    save: order.why || busy ? null : saveOrder,
+    save: order.why || order.cached || unplaced || busy ? null : saveOrder,
     why: order.why,
     after: [orderErr ? h("p", { class: "row-error tier-about", role: "alert" }, orderErr) : null, others.length ? group(others.map((c) => connectionRow(c))) : null],
   });
+}
+
+// What a host last said, from this page or boxd, while it is asked again.
+function checkingLine(c) {
+  const seen = c.kind !== "pc" && c.id && S.cloudHosts.get(c.name);
+  const last = c.line || (seen ? cloudLine(seen) : "");
+  return [icon("retry", "spin conn-checking"), " ", last ? last + " · checking…" : "Checking…" + (c.kind === "modal" ? " Modal can take 10 seconds to start its runner." : "")];
 }
 
 function connectionRow(c, handle = null, arrows = null) {
@@ -325,6 +392,8 @@ function connectionRow(c, handle = null, arrows = null) {
       ? "box stops sending jobs to " + c.name + ". The PC, its boxes and its boxd stay as they are, and you can add it back to hosts.json."
       : "box stops sending jobs to " + c.name + " and deletes the token file box setup made for it. " + (k?.removed || "");
   // With an order to change, a host's place in it is its priority.
+  const placed = list.order?.hosts[c.id];
+  const values = placed == null ? c.values || {} : { ...c.values, priority: String(placed) };
   const options = list.order && !list.order.why && c.id ? k?.options?.filter((f) => f.flag !== "priority") : k?.options;
   const controls = [
     arrows,
@@ -354,12 +423,12 @@ function connectionRow(c, handle = null, arrows = null) {
         "div",
         null,
         h("div", { class: "row-title conn-name" }, handle, kindIcon(c.kind), c.name, h("span", { class: "badge badge-outline" }, k?.label || c.kind)),
-        h("p", { class: "row-description" }, h("span", { class: "dot " + (DOTS[c.state] || "dot-off") }), " ", c.line || "", c.where ? h("span", { class: "muted" }, " · " + c.where) : null),
+        h("p", { class: "row-description" }, c.checking ? checkingLine(c) : [h("span", { class: "dot " + (DOTS[c.state] || "dot-off") }), " ", c.line || ""], c.where ? h("span", { class: "muted" }, " · " + c.where) : null),
         offLine(c.id),
       ),
       controls.length ? h("div", { class: "row-control conn-actions" }, controls) : null,
     ),
-    editing ? form(key, options, c.values || {}, ({ values }) => run(key, "set", { kind: c.kind, name: c.name, values }), "Save", "Saving…") : null,
+    editing ? form(key, options, values, ({ values }) => run(key, "set", { kind: c.kind, name: c.name, values }), "Save", "Saving…") : null,
     outcome(key),
   );
 }
@@ -391,7 +460,7 @@ function kindRow(k) {
       "div",
       { class: "row-grid" },
       h("div", null, h("div", { class: "row-title conn-name" }, kindIcon(k.id), k.label), h("p", { class: "row-description" }, k.about), canAdd ? null : h("p", { class: "row-description" }, how, h("code", null, k.setup), then)),
-      canAdd && !adding ? h("div", { class: "row-control" }, h("button", { class: "btn btn-sm btn-outline", type: "button", disabled: !!busy, "data-key": "conn-add-" + k.id, onclick: () => (drafts.clear(), (open = { what: "add", key: k.id }), results.delete(key), bump()) }, icon("plus"), "Connect")) : null,
+      canAdd && !adding ? h("div", { class: "row-control" }, h("button", { class: "btn btn-sm btn-outline", type: "button", disabled: !!busy || (k.id === "manager" && !fleetRead), "data-key": "conn-add-" + k.id, onclick: () => (drafts.clear(), (open = { what: "add", key: k.id }), results.delete(key), bump()) }, icon("plus"), "Connect")) : null,
     ),
     adding && k.cost ? h("pre", { class: "conn-log conn-cost" }, k.cost.trim()) : null,
     adding ? form(key, k.connect || [], null, ({ values, secrets }) => run(key, "add", { kind: k.id, values, secrets }), "Connect", k.working || "Connecting…") : null,
@@ -406,7 +475,7 @@ function appPage() {
     h("p", null, "Hosts configured on this laptop, their live status, and installed coding agents. Local host config saves to ", h("code", null, list?.config || "hosts.json"), "."),
     h("button", { class: "btn btn-sm btn-outline", type: "button", disabled: loading, "data-key": "conn-refresh", onclick: load }, icon("retry", loading ? "spin" : ""), loading ? "Checking…" : "Check again"),
   );
-  if (!list) return h("div", { class: "page" }, head, loadErr ? h("p", { class: "row-error", role: "alert" }, loadErr) : empty("retry", "Checking each connection…", "Every host is asked how it is, which takes a few seconds."));
+  if (!list) return h("div", { class: "page" }, head, loadErr ? h("p", { class: "row-error", role: "alert" }, loadErr) : empty("retry", "Reading this laptop's connections…"));
   return h(
     "div",
     { class: "page" },
@@ -600,7 +669,7 @@ function tabPage() {
 const connections = {
   mount(el) {
     el.dataset.ver = "";
-    if (inApp() && !busy) load(); // each time: the order may have been changed elsewhere since
+    if (inApp() && !busy && !loading) load(); // each time: the order may have been changed elsewhere since
     this.update(el);
   },
   leave() {

@@ -82,7 +82,7 @@ func TestLaunchDistinguishesQuotaFromOrdinaryErrors(t *testing.T) {
 func TestRunWithoutRoomExits75(t *testing.T) {
 	for name, o := range map[string]RunOpts{
 		"repo box":  {Cmd: []string{"true"}, Size: "large"},
-		"throwaway": {Cmd: []string{"true"}, New: true, TTL: time.Hour},
+		"throwaway": {Cmd: []string{"true"}, New: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := &fakePC{t: t, refuse: memoryRefusal}
@@ -280,11 +280,6 @@ func TestMCPSize(t *testing.T) {
 		if got := strings.Join(schema.Properties["size"].Enum, ","); got != "mini,small,medium,large,gpu" {
 			t.Errorf("%s size enum = %q", tl.Name, got)
 		}
-	}
-	f := &fakePC{t: t}
-	a, _ := testApp(f)
-	if code := run(context.Background(), a, []string{"new", "s", "--size", "small"}, nil); code != 0 || len(f.launches) != 1 || !strings.Contains(strings.Join(f.launches[0], " "), "limits.memory=2GiB") {
-		t.Errorf("box new = %d, launches %q", code, f.launches)
 	}
 }
 

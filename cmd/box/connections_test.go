@@ -547,3 +547,91 @@ type noIncus struct{}
 func (noIncus) Run(context.Context, Cmd) (Result, error) {
 	return Result{}, errors.New("incus: remote unreachable")
 }
+
+// The page draws the connections before any host is asked (op hosts), then asks for each on its own
+// (op probe), so one that is slow holds up only its own row.
+func TestConnectionsInParts(t *testing.T) {
+	srv := newFakeRunnerV1(t)
+	a, _, _, _ := connTestApp(t, `{"hosts":[
+		{"name":"pc","remote":"pc","project":"agents","role":"overflow","priority":3},
+		{"name":"modal","kind":"modal","endpoint":"ENDPOINT","token_file":"modal-token.json","mode":"sandbox"},
+		{"name":"stuck","kind":"modal","endpoint":"https://stuck.example","token_file":"modal-token.json"}]}`, srv)
+	a.R = noIncus{}
+	var asked atomic.Int32
+	a.HTTP = func(req *http.Request) (*http.Response, error) {
+		asked.Add(1)
+		if req.URL.Host == "stuck.example" {
+			t.Error("asked a host the page didn't name")
+		}
+		return srv.doHTTP(req)
+	}
+	call := a.connectionsCall(context.Background())
+	got, err := call("hosts", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	l := got.(connList)
+	if asked.Load() != 0 || len(l.Connections) != 3 || len(l.Kinds) != len(connKinds) || l.Order != nil {
+		t.Fatalf("hosts (asked %d): %+v", asked.Load(), l)
+	}
+	for _, c := range l.Connections {
+		if c.State != "checking" || c.Line != "" || c.ID != c.Name {
+			t.Errorf("before it is asked: %+v", c)
+		}
+	}
+	if v := l.Connections[0].Values; v["role"] != "overflow" || v["priority"] != "3" {
+		t.Errorf("the PC's options: %v", v)
+	}
+	// What only the runner knows is left out, not shown as something else.
+	if v := l.Connections[1].Values; v["mode"] != "sandbox" || len(v) != 2 {
+		t.Errorf("the runner's options: %v", v)
+	}
+
+	got, err = call("probe", `{"name":"modal"}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c := got.(connection); c.State != "ok" || c.Values["cap"] != "25" || !strings.Contains(c.Line, "$3.16 of $25.00 this month") {
+		t.Errorf("probe: %+v", c)
+	}
+	got, err = call("probe", `{"name":"pc"}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c := got.(connection); c.State != "down" || !strings.Contains(c.Line, "remote unreachable") {
+		t.Errorf("probe of a PC that is down: %+v", c)
+	}
+	if _, err := call("probe", `{"name":"gone"}`); err == nil || !strings.Contains(err.Error(), `no host named "gone"`) {
+		t.Errorf("probe of no host: %v", err)
+	}
+}
+
+// Op fleet gives the controller's part, and keeps the order for the next op hosts, which says that
+// its copy may be behind.
+func TestConnectionsFleetPart(t *testing.T) {
+	a, _, _, _, _, url := orderEditApp(t, map[string]int{"main-pc": 1}, true)
+	call := a.connectionsCall(context.Background())
+	hosts := func() connList {
+		t.Helper()
+		got, err := call("hosts", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got.(connList)
+	}
+	l := hosts()
+	if c := l.Connections[len(l.Connections)-1]; c.ID != "" || c.Where != url || c.State != "checking" || l.Order != nil {
+		t.Fatalf("before the controller is asked: %+v", l)
+	}
+	got, err := call("fleet", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := got.(fleetConnection)
+	if f.Controller == nil || f.Controller.State != "ok" || f.Order == nil || f.Order.Hosts["main-pc"] != 1 || f.Order.Cached || len(f.Kinds) != len(connKinds) {
+		t.Fatalf("fleet: %+v", f)
+	}
+	if l = hosts(); l.Order == nil || !l.Order.Cached || l.Order.Hosts["main-pc"] != 1 {
+		t.Fatalf("the kept order: %+v", l.Order)
+	}
+}

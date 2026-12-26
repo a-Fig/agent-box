@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -14,41 +15,13 @@ import (
 	"github.com/a-Fig/agent-box/internal/mode"
 )
 
-func TestConfigRoundTripAndDefaults(t *testing.T) {
-	p := filepath.Join(t.TempDir(), "sub", "boxtray.json")
-	if got := loadMode(p); got != mode.MyPC {
-		t.Fatalf("missing file: %q", got)
+func TestDistroNames(t *testing.T) {
+	out := []byte{0xff, 0xfe}
+	for _, r := range "Ubuntu\r\nagents\r\n" {
+		out = append(out, byte(r), 0)
 	}
-	if err := saveMode(p, mode.Full); err != nil {
-		t.Fatal(err)
-	}
-	if got := loadMode(p); got != mode.Full {
-		t.Fatalf("got %q", got)
-	}
-	if err := saveMode(p, "bogus"); err != nil {
-		t.Fatal(err)
-	}
-	if got := loadMode(p); got != mode.MyPC {
-		t.Fatalf("unknown mode: %q", got)
-	}
-}
-
-func TestDistroListed(t *testing.T) {
-	utf16 := func(s string) []byte {
-		b := []byte{0xff, 0xfe}
-		for _, r := range s {
-			b = append(b, byte(r), 0)
-		}
-		return b
-	}
-	if !distroListed(utf16("Ubuntu\r\nagents\r\n"), "agents") {
-		t.Error("agents should be listed")
-	}
-	if distroListed(utf16("agents-old\r\n"), "agents") {
-		t.Error("prefix match")
-	}
-	if distroListed(utf16("There are no running distributions.\r\n"), "agents") {
-		t.Error("none running")
+	if got := distroNames(out); !slices.Equal(got, []string{"Ubuntu", "agents"}) {
+		t.Errorf("got %q", got)
 	}
 }
 
@@ -116,7 +89,6 @@ func (n *noIncus) List(context.Context) ([]mode.Instance, error) {
 func (n *noIncus) Pause(context.Context, string) error  { n.calls++; return nil }
 func (n *noIncus) Resume(context.Context, string) error { n.calls++; return nil }
 func (n *noIncus) Stop(context.Context, string) error   { n.calls++; return nil }
-func (n *noIncus) Delete(context.Context, string) error { n.calls++; return nil }
 func (n *noIncus) SetInstanceConfig(context.Context, string, string, string) error {
 	n.calls++
 	return nil
@@ -166,7 +138,7 @@ func TestRunSkipsIncusWhileHostDownAndHoldsAwake(t *testing.T) {
 func TestRunStartsTheDistroOutsideARelease(t *testing.T) {
 	s := &fakeSensors{up: false}
 	m := mode.New(&noIncus{}, mode.MyPC)
-	if !m.BeginRelease(context.Background()) {
+	if !m.BeginRelease() {
 		t.Fatal("BeginRelease")
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -204,7 +176,7 @@ func TestRunStartCutShortByAReleaseIsRetriedAtOnce(t *testing.T) {
 	go run(ctx, loopCfg{Manager: func() *mode.Manager { return m }}, s, time.Hour, wake, func(st mode.Status) { results <- st })
 
 	<-s.entered
-	if !m.BeginRelease(context.Background()) { // returns once the start has ended
+	if !m.BeginRelease() { // returns once the start has ended
 		t.Fatal("BeginRelease")
 	}
 	<-results
@@ -310,8 +282,8 @@ func TestIconRetrySucceedsAfterFailures(t *testing.T) {
 	for r.try() {
 		c.t = c.t.Add(iconRetryEvery)
 	}
-	if !r.added || r.gaveUp || r.tries != 4 {
-		t.Fatalf("added=%v gaveUp=%v tries=%d", r.added, r.gaveUp, r.tries)
+	if !r.added || r.tries != 4 {
+		t.Fatalf("added=%v tries=%d", r.added, r.tries)
 	}
 	if r.try() || n != 4 {
 		t.Fatal("kept adding after success")
@@ -324,8 +296,8 @@ func TestIconRetryGivesUpAfterTwoMinutes(t *testing.T) {
 	for r.try() {
 		c.t = c.t.Add(iconRetryEvery)
 	}
-	if !r.gaveUp || r.added {
-		t.Fatalf("added=%v gaveUp=%v", r.added, r.gaveUp)
+	if r.added {
+		t.Fatal("added")
 	}
 	if got := c.t.Sub(time.Unix(0, 0)); got != iconRetryLimit {
 		t.Fatalf("gave up at %v, want %v", got, iconRetryLimit)

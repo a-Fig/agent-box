@@ -295,10 +295,9 @@ lifecycle commands (`new`, `ls`, `rm`, `--box`) are CLI-only.
   the full log (#331, #714). A run that failed although its tests passed keeps 32 KiB. Use `box_job`
   with `offset`/`limit` to page logs without waiting (`logBase64` preserves invalid UTF-8 bytes), or
   omit `id` to list fleet jobs.
-- Info notifications announce throwaway launches and job IDs before start. Cancelling a tool call
-  stops setup or detaches without killing a started job.
-- Sessions holding an older tool list can still pass removed `box`/`wait` args or omit `reason`; `box`
-  warns, records `(no reason given) <command>`, and sends `notifications/tools/list_changed` on startup.
+- Cancelling a tool call stops setup or detaches without killing a started job.
+- `box` sends `notifications/tools/list_changed` on startup, so a session whose server restarted
+  after an update rereads the tools.
 
 ### Long runs: backgrounding, push, and queueing
 
@@ -322,9 +321,9 @@ lifecycle commands (`new`, `ls`, `rm`, `--box`) are CLI-only.
   completion or 24-hour expiry ([queue.md](queue.md)). It also moves the job to another host that
   gets room first, and the result then names the new job ID with `(was <old ID>)`. `queue: false`,
   GPU runs in My PC, and non-push runs return `state: refused` (exit 75) immediately.
-- **Saved logs and safety net.** `box` keeps the exit code, 32 KiB tail, and 256 KiB of log locally
-  once read (#258), and `boxd` keeps the last 16 MiB of every ended job's log for 7 days (1 GiB cap,
-  failed jobs kept longest) so `box_job` paging works from any laptop after the box is gone. Later
+- **Saved logs and safety net.** `box` keeps the exit code and 32 KiB tail locally once read, and
+  `boxd` keeps the last 16 MiB of every ended job's log for 7 days (1 GiB cap, failed jobs kept
+  longest) so `box_job` paging works from any laptop after the box is gone. Later
   `box_*` calls surface unacknowledged finishes via `finished since you last looked: ...`. Duplicate
   notices can occur only if `box_job` and the watcher race or the watcher dies before recording its
   acknowledgement ([DESIGN.md](DESIGN.md#pushing-results-to-the-agent)).

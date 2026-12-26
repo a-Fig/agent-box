@@ -52,8 +52,6 @@ func (m *Manager) SetSaved(c Mode, at time.Time) {
 	m.mu.Unlock()
 }
 
-func (m *Manager) hostOff(ctx context.Context) bool { return m.HostOff != nil && m.HostOff(ctx) }
-
 func (m *Manager) logf(format string, args ...any) {
 	if m.Logf != nil {
 		m.Logf(format, args...)
@@ -97,19 +95,15 @@ func (m *Manager) handshake(ctx context.Context, now time.Time, proj map[string]
 			m.logf("mode %s adopted from the project (chosen %s)", v.Mode, v.At.Format(time.RFC3339))
 		}
 		m.mu.Lock()
-		seeded, c := false, m.chosen
-		if m.choiceAt.After(v.At) {
+		c, at := m.chosen, m.choiceAt
+		ours := at.After(v.At)
+		if ours {
 			m.chosenDirty = true // the pick saved on Windows is newer
-		} else if cur == "" && m.SeedChosen {
-			// Stored with the time of seeding, but not stamped on the local
-			// pick: a request older than that is still newer than this old pick.
-			m.chosenDirty, m.seedAt, seeded = true, now, true
 		}
 		m.mu.Unlock()
-		if seeded && m.Persist != nil {
-			// Without a time, so an older request adopted below replaces it
-			// there too.
-			m.Persist(c, time.Time{})
+		if ours && m.Persist != nil {
+			// For the tray's default, which isn't saved there yet.
+			m.Persist(c, at)
 		}
 		m.chosenSynced = true
 	}
@@ -160,10 +154,6 @@ func (m *Manager) Synced() bool { return !m.Handshake || m.chosenSynced }
 func (m *Manager) publishChosen(ctx context.Context) error {
 	m.mu.Lock()
 	dirty, v := m.chosenDirty, chosenValue{m.chosen, m.choiceAt}
-	if v.At.IsZero() {
-		v.At = m.seedAt
-	}
-	picked := m.choiceAt
 	m.mu.Unlock()
 	if !dirty {
 		return nil
@@ -173,74 +163,11 @@ func (m *Manager) publishChosen(ctx context.Context) error {
 		return fmt.Errorf("store the chosen mode: %w", err)
 	}
 	m.mu.Lock()
-	if m.choiceAt.Equal(picked) { // not replaced while writing
+	if m.choiceAt.Equal(v.At) { // not replaced while writing
 		m.chosenDirty = false
 	}
 	m.mu.Unlock()
 	return nil
-}
-
-// storeChosen calls publishChosen until the project holds the latest pick: a
-// pick made while a write was in flight is written next. ctx bounds it all.
-func (m *Manager) storeChosen(ctx context.Context) error {
-	for {
-		if err := m.publishChosen(ctx); err != nil {
-			return err
-		}
-		m.mu.Lock()
-		dirty := m.chosenDirty
-		m.mu.Unlock()
-		if !dirty {
-			return nil
-		}
-		if err := ctx.Err(); err != nil {
-			return fmt.Errorf("store the chosen mode: %w", err)
-		}
-	}
-}
-
-// StorePending is for an enforcer that is about to exit (the tray's Quit). It
-// cancels a tick in flight, waits for it to end, then stores the latest pick
-// not yet in the project, so the enforcer that takes over applies it rather
-// than an older one (#204). A failed write is retried until ctx ends. It
-// reports whether a pick was waiting; with none, or with the host off
-// (HostOff), it returns at once.
-func (m *Manager) StorePending(ctx context.Context) (bool, error) {
-	if !m.Handshake || m.hostOff(ctx) {
-		return false, nil
-	}
-	m.cancelMu.Lock()
-	if m.tickCancel != nil {
-		m.tickCancel()
-	}
-	m.cancelMu.Unlock()
-	for !m.tickMu.TryLock() {
-		select {
-		case <-ctx.Done():
-			return false, fmt.Errorf("wait for the tick in flight: %w", ctx.Err())
-		case <-time.After(10 * time.Millisecond):
-		}
-	}
-	defer m.tickMu.Unlock()
-	m.mu.Lock()
-	dirty := m.chosenDirty
-	m.mu.Unlock()
-	if !dirty {
-		return false, nil
-	}
-	// Incus may still be starting (Quit right after Release memory): keep
-	// trying until ctx ends, not just once.
-	for {
-		err := m.storeChosen(ctx)
-		if err == nil || ctx.Err() != nil {
-			return true, err
-		}
-		select {
-		case <-ctx.Done():
-			return true, err
-		case <-time.After(time.Second):
-		}
-	}
 }
 
 // clearRequest empties the request key, but only if it still holds raw: a

@@ -49,6 +49,7 @@ async function notesPage(t, notes, { app } = {}) {
       // box app's binding, as cmd/box/notes.go answers it.
       window.appCalls = [];
       window.boxConnections = async (op, arg) => {
+        if (op === "hosts") throw new Error('unknown op "hosts"'); // a box from before it
         window.appCalls.push([op, JSON.parse(arg)]);
         const n = { id: "pc", rev: op === "notes" ? 1 : 2, prose: { text: op === "notes" ? "From the laptop." : "Saved.", by: "owner", at: "2026-12-10T05:00:00Z" } };
         return { ok: true, notes: n, editable: true };

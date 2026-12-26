@@ -34,14 +34,13 @@ func (rec jobRecord) inProfile(baseDir string) bool {
 // reconcilePushes runs alongside MCP. Retrying after startup lets an expired
 // watcher or send lease be recovered without another tool call.
 func (a *App) reconcilePushes(ctx context.Context, interval time.Duration) {
-	baseDir := a.t3BaseDir()
-	if baseDir == "" || a.StateDir == "" || a.Push == nil {
+	if a.StateDir == "" || a.Push == nil {
 		return
 	}
 	tick := time.NewTicker(interval)
 	defer tick.Stop()
-	for wake := true; ; wake = false {
-		a.reconcileProfile(ctx, baseDir, wake)
+	for {
+		a.reconcileProfile(ctx)
 		select {
 		case <-ctx.Done():
 			return
@@ -64,9 +63,11 @@ func notifiedJobs(ents []os.DirEntry) map[string]bool {
 	return m
 }
 
-// With wake, as on box mcp's first pass, a detached watcher still holding an ended job
-// while it waits to retry its send gets a .wake file, so it tries again now (#254).
-func (a *App) reconcileProfile(ctx context.Context, baseDir string, wake bool) {
+// reconcileProfile takes over this T3 profile's owed jobs that no watcher follows (a laptop
+// sleep or reboot kills watchers). A session with a relative T3CODE_HOME has no profile, and
+// takes over the records without one.
+func (a *App) reconcileProfile(ctx context.Context) {
+	baseDir := a.t3BaseDir()
 	entries, err := os.ReadDir(a.StateDir)
 	if err != nil {
 		return
@@ -88,9 +89,6 @@ func (a *App) reconcileProfile(ctx context.Context, baseDir string, wake bool) {
 			continue
 		}
 		if a.leaseHeld(job, ".watch") || a.leaseHeld(job, ".sending") {
-			if wake && a.exists(job, ".ended") && a.leaseHeld(job, ".watch") {
-				_ = writeFile(a.statePath(job, ".wake"), nil)
-			}
 			continue
 		}
 		// Watch claims the lease again so a detached watcher or a second MCP

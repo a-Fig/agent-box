@@ -126,6 +126,9 @@ func (f *fakePC) finish(code, log string) {
 	f.mu.Unlock()
 }
 
+// here is the host a bare job's saved end names.
+func here(a *App) *fleetHost { return &fleetHost{Remote: a.Remote, Project: a.Project} }
+
 var pullArgs = map[string]any{"from": "x", "remotePath": "y", "localDir": "relative"}
 
 func TestRunInlineResultWithinWindow(t *testing.T) {
@@ -137,8 +140,8 @@ func TestRunInlineResultWithinWindow(t *testing.T) {
 	if len(*e.spawns) != 0 {
 		t.Errorf("spawned a watcher for a finished run: %v", *e.spawns)
 	}
-	// Only the recorded end and the log's end, for a box_job after the box has gone.
-	if ents, _ := os.ReadDir(e.a.StateDir); len(ents) != 2 || !strings.HasSuffix(ents[0].Name(), ".log") || !strings.HasSuffix(ents[1].Name(), ".result") {
+	// Only the recorded end, for a box_job after the box has gone.
+	if ents, _ := os.ReadDir(e.a.StateDir); len(ents) != 1 || !strings.HasSuffix(ents[0].Name(), ".result") {
 		t.Errorf("state files for an inline result: %v", ents)
 	}
 }
@@ -159,46 +162,20 @@ func TestJobAfterBoxGoneGivesRecordedEnd(t *testing.T) {
 	if st["state"] != "done" || st["exitCode"] != 3.0 || !strings.Contains(st["tail"].(string), "hello") || !strings.Contains(text, "recorded when it ended") {
 		t.Errorf("box_job after the box went = %v\n%s", st, text)
 	}
-	// A page comes from the log's end kept on the laptop (#258).
-	if text, st := e.call(t, "box_job", map[string]any{"id": job, "offset": 0}); st["exitCode"] != 3.0 || st["log"] != "hello\n" || st["logBytes"] != 6.0 || st["more"] != false || !strings.Contains(text, "the box can't be read") {
-		t.Errorf("box_job page after the box went = %v\n%s", st, text)
-	}
-	// Without the kept log, the recorded end still answers.
-	os.Remove(e.a.statePath(job, ".log"))
+	// With no boxd to page the log from, the recorded end still answers a page.
 	if _, st := e.call(t, "box_job", map[string]any{"id": job, "offset": 0}); st["exitCode"] != 3.0 || !strings.Contains(st["tail"].(string), "hello") {
-		t.Errorf("box_job page after the box went, without the kept log = %v", st)
+		t.Errorf("box_job page after the box went = %v", st)
 	}
 	if text, _ := e.call(t, "box_job", map[string]any{"id": job, "offset": -1}); !strings.Contains(text, "can't be negative") {
 		t.Errorf("a bad offset after the box went = %q", text)
 	}
 	// A lost guess from a watcher that lost the race doesn't hide the real end.
-	writeJSON(e.a.statePath(job, ".ended"), jobEnd{Code: exitPaused, Lost: true})
+	writeJSON(e.a.statePath(job, ".ended"), jobEnd{Code: exitPaused, Lost: true, Locator: here(e.a)})
 	if end, ok := e.a.recordedEnd(job); !ok || end.Code != 3 {
 		t.Errorf("recorded end under a lost .ended = %+v, %v", end, ok)
 	}
 	if _, ok := e.a.recordedEnd("../" + job); ok {
 		t.Error("recordedEnd read a path outside the state directory")
-	}
-}
-
-// A long log keeps its last keptLog bytes: a page before them starts where
-// they do, and pages go on to the end (#258).
-func TestKeptLogPagesTheLogsEnd(t *testing.T) {
-	log := strings.Repeat("0123456789abcde\n", (keptLog+4096)/16)
-	e := newPushEnv(t, &fakePC{t: t, log: log, exit: "1\n"}, "thread-1")
-	_, st := e.run(t, "go test ./...")
-	job := st["job"].(string)
-	e.f.mu.Lock()
-	e.f.insts, e.f.log, e.f.exit = nil, "", ""
-	e.f.mu.Unlock()
-	start := len(log) - keptLog
-	_, st = e.call(t, "box_job", map[string]any{"id": job, "offset": 0, "limit": 100})
-	if st["offset"] != float64(start) || st["nextOffset"] != float64(start+100) || st["log"] != log[start:start+100] || st["more"] != true || st["logBytes"] != float64(len(log)) {
-		t.Fatalf("first page = offset %v next %v more %v bytes %v", st["offset"], st["nextOffset"], st["more"], st["logBytes"])
-	}
-	_, st = e.call(t, "box_job", map[string]any{"id": job, "offset": len(log) - 10})
-	if st["log"] != log[len(log)-10:] || st["more"] != false || st["exitCode"] != 1.0 {
-		t.Errorf("last page = %v", st)
 	}
 }
 
@@ -278,18 +255,6 @@ func TestRunRefusedHasNoPush(t *testing.T) {
 	_, st := e.run(t, "true")
 	if st["state"] != "refused" || st["exitCode"] != 75.0 || st["push"] != nil || len(*e.spawns) != 0 {
 		t.Errorf("structured = %v, spawns %v", st, *e.spawns)
-	}
-}
-
-// A session holding an older tool list still sends these (#34): the run goes
-// ahead, with a notice.
-func TestRunIgnoresObsoleteParameters(t *testing.T) {
-	e := newPushEnv(t, &fakePC{t: t}, "thread-1")
-	for _, extra := range []map[string]any{{"box": "mine"}, {"wait": "10m"}} {
-		text, st := e.call(t, "box_run", e.runArgs(extra, "true"))
-		if !strings.Contains(text, "no longer takes") || !strings.Contains(text, "ignored") || st["job"] == nil {
-			t.Errorf("%v = %q", extra, text)
-		}
 	}
 }
 
@@ -398,25 +363,6 @@ func TestFailureDigestKeepsTheLogsLastLines(t *testing.T) {
 	got := endedMessage(r, jobEnd{Code: 130, Tail: tail, Digest: "FAIL: 1 of 2 tests failed (go test)\np\n  TestQ  q_test.go:8: no\n"})
 	if !strings.Contains(got, "q_test.go:8: no\nc\nd\nbox: job cancelled from the dashboard by laptop\nDetails:") || strings.Contains(got, "\nb\n") {
 		t.Errorf("message = %q", got)
-	}
-}
-
-// An exit 0 whose digest wasn't read (boxd's copy of a queued job's end, a
-// reducer that died) isn't called a pass: the tail shows what the run printed.
-func TestExitZeroWithoutReadDigestKeepsTheTail(t *testing.T) {
-	r := jobRecord{Job: "my-repo.20261123-120000-0001"}
-	got := endedMessage(r, jobEnd{Tail: "--- FAIL: TestQ\nFAIL p\n"})
-	if !strings.Contains(got, "\n--- FAIL: TestQ\nFAIL p\nDetails:") {
-		t.Errorf("message = %q", got)
-	}
-}
-
-// A reason given in no box_run is the command, masked before it is cut, so
-// the cut can't take the part of a secret the mask needs to find it.
-func TestMissingReasonMasksBeforeCutting(t *testing.T) {
-	cmd := "curl https://user:" + strings.Repeat("ab12", 16) + "@example.com/x"
-	if got := missingReason(cmd); strings.Contains(got, "ab12ab12") {
-		t.Errorf("missingReason = %q", got)
 	}
 }
 
@@ -619,7 +565,7 @@ func TestSafetyNetKeepsOfferingUntilNotified(t *testing.T) {
 	// Another session's job isn't mentioned.
 	other := jobRecord{Job: "other-box.20261123-120000-0009", Thread: "thread-2"}
 	writeJSON(e.a.statePath(other.Job, ".json"), other)
-	writeJSON(e.a.statePath(other.Job, ".ended"), jobEnd{Code: 9})
+	writeJSON(e.a.statePath(other.Job, ".ended"), jobEnd{Code: 9, Locator: here(e.a)})
 
 	f.finish("2", "")
 	e.push.setErr(errors.New("t3 is not running"))
@@ -659,43 +605,6 @@ func TestSendingLeaseKeepsRestartsFromSendingAlongside(t *testing.T) {
 	e.a.Now = func() time.Time { return now.Add(sendLease + time.Second) }
 	if err := e.a.Watch(context.Background(), job); err != nil || e.push.count() != 1 {
 		t.Errorf("no retry after the lease expired: %v, %d", err, e.push.count())
-	}
-}
-
-func TestSafetyNetRestartsLostWatchers(t *testing.T) {
-	e := newPushEnv(t, &fakePC{t: t, block: true}, "thread-1")
-	_, st := e.run(t, "sleep 600")
-	job := st["job"].(string)
-	if len(*e.spawns) != 1 {
-		t.Fatalf("spawns after box_run = %v", *e.spawns)
-	}
-	// No lease: the watcher died with a sleep or reboot.
-	e.call(t, "box_pull", pullArgs)
-	if len(*e.spawns) != 2 || (*e.spawns)[1] != job {
-		t.Fatalf("spawns after a box_* call = %v", *e.spawns)
-	}
-	// A live lease means it lives.
-	token, err := e.a.acquireLease(context.Background(), job, ".watch", watchLease)
-	if err != nil {
-		t.Fatal(err)
-	}
-	e.call(t, "box_pull", pullArgs)
-	if len(*e.spawns) != 2 {
-		t.Errorf("restarted a live watcher: %v", *e.spawns)
-	}
-	// An expired one doesn't.
-	now := e.a.Now()
-	e.a.Now = func() time.Time { return now.Add(time.Hour) }
-	e.call(t, "box_pull", pullArgs)
-	if len(*e.spawns) != 3 {
-		t.Errorf("didn't restart a watcher whose lease ran out: %v", *e.spawns)
-	}
-	e.a.releaseLease(job, ".watch", token)
-	// Nothing to restart once the job was delivered.
-	e.a.markNotified(job, "box_job")
-	e.call(t, "box_pull", pullArgs)
-	if len(*e.spawns) != 3 {
-		t.Errorf("restarted a delivered job's watcher: %v", *e.spawns)
 	}
 }
 
@@ -890,7 +799,7 @@ func TestPushFromAnOverflowHostSaysFiveMinutes(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		b, err := json.Marshal(jobRecord{Job: id.ID, Host: locateJobHost(tc.host), New: tc.throwaway})
+		b, err := json.Marshal(jobRecord{Job: id.ID, Host: &tc.host, New: tc.throwaway})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1090,9 +999,10 @@ func TestLineTailKeepsTheLastKeptLog(t *testing.T) {
 }
 
 // A watcher that dies with its MCP server (Codex keeps it inside its job
-// object) leaves leases that expire: the safety net restarts it once they
-// have, within sendLease of a death mid-send, and the end is pushed once.
-func TestSafetyNetRecoversAWatcherKilledMidSend(t *testing.T) {
+// object, and a sleep or reboot kills any) leaves leases that expire: the
+// reconcile takes its job over once they have, within sendLease of a death
+// mid-send, and the end is pushed once.
+func TestReconcileRecoversAWatcherKilledMidSend(t *testing.T) {
 	f := &fakePC{t: t, block: true}
 	e := newPushEnv(t, f, "thread-1")
 	_, st := e.run(t, "go test ./...")
@@ -1100,7 +1010,7 @@ func TestSafetyNetRecoversAWatcherKilledMidSend(t *testing.T) {
 	now := e.a.Now()
 	e.a.Now = func() time.Time { return now }
 	// Killed while sending: its .ended written, its leases left behind.
-	end := jobEnd{Code: 1, Tail: "FAIL x", Locator: &jobLocator{Remote: e.a.Remote, Project: e.a.Project}}
+	end := jobEnd{Code: 1, Tail: "FAIL x", Locator: here(e.a)}
 	if err := writeJSON(e.a.statePath(job, ".ended"), end); err != nil {
 		t.Fatal(err)
 	}
@@ -1109,23 +1019,47 @@ func TestSafetyNetRecoversAWatcherKilledMidSend(t *testing.T) {
 			t.Fatal(ext, won, err)
 		}
 	}
-	*e.spawns = nil
-	if line := e.a.safetyNet(""); !strings.Contains(line, job+" exit 1") || len(*e.spawns) != 0 {
-		t.Errorf("while the leases hold: %q, spawns %v", line, *e.spawns)
+	ctx := context.Background()
+	if line := e.a.safetyNet(""); !strings.Contains(line, job+" exit 1") {
+		t.Errorf("an end no watcher has sent isn't offered: %q", line)
 	}
+	e.a.reconcileProfile(ctx)
 	now = now.Add(watchLease + time.Second) // .watch gone, .sending still held
-	if e.a.safetyNet(""); len(*e.spawns) != 0 {
-		t.Errorf("restarted while .sending holds: %v", *e.spawns)
+	e.a.reconcileProfile(ctx)
+	if token, _, _ := e.a.readLease(job, ".sending"); token != "dead" {
+		t.Errorf("a reconcile took the send while its lease held: %q", token)
 	}
 	now = now.Add(sendLease - watchLease)
-	if e.a.safetyNet(""); len(*e.spawns) != 1 {
-		t.Fatalf("after the leases expired, spawns = %v", *e.spawns)
-	}
-	if err := e.a.Watch(context.Background(), job); err != nil || e.push.count() != 1 || !strings.Contains(e.push.sent[0].msg, "ended, exit 1") {
-		t.Errorf("restarted watcher: %v, %+v", err, e.push.sent)
+	e.a.reconcileProfile(ctx)
+	eventually(t, "the reconcile never sent the end", func() bool { return e.a.exists(job, ".notified") })
+	waitForReconciledWatchRelease(t, ctx, e.a, job)
+	if e.push.count() != 1 || !strings.Contains(e.push.sent[0].msg, "ended, exit 1") {
+		t.Errorf("pushed %+v", e.push.sent)
 	}
 	if line := e.a.safetyNet(""); line != "" {
 		t.Errorf("after delivery: %q", line)
+	}
+	if e.a.reconcileProfile(ctx); e.a.exists(job, ".watch") || e.push.count() != 1 {
+		t.Error("a delivered job was taken over again")
+	}
+}
+
+// A note about a paused or queued job waits for T3 to be running, and then is
+// sent once however the send went, since a failed one may have arrived.
+func TestTellOnceSendsANoteOnce(t *testing.T) {
+	e := newPushEnv(t, &fakePC{t: t}, "thread-1")
+	rec := jobRecord{Job: testBareJobID, Thread: "thread-1"}
+	look := func() { e.a.tellOnce(context.Background(), rec, ".paused", "it is paused") }
+	e.push.mute = errors.New("no running T3 Code server")
+	if look(); e.push.tries != 0 {
+		t.Fatalf("%d sends while T3 is closed, want none", e.push.tries)
+	}
+	e.push.mute, e.push.err = nil, errors.New("timed out")
+	for range 20 {
+		look()
+	}
+	if e.push.tries != 1 {
+		t.Errorf("%d sends in 20 looks, want 1", e.push.tries)
 	}
 }
 
@@ -1134,7 +1068,7 @@ func TestSafetyNetRecoversAWatcherKilledMidSend(t *testing.T) {
 func TestDigestLeadsTheResult(t *testing.T) {
 	report := "#box-digest go\n" +
 		`{"Action":"fail","Package":"p","Test":"TestQueue"}` + "\n" +
-		`{"Action":"pass","Package":"p","Test":"TestOther"}` + "\n" +
+		`{"Action":"box-count","Package":"p","Pass":1}` + "\n" +
 		`{"Action":"output","Package":"p","Test":"TestQueue","Output":"    queue_test.go:88: expected 2 got 3\n"}` + "\n"
 	want := "FAIL: 1 of 2 tests failed (go test)\np\n  TestQueue  queue_test.go:88: expected 2 got 3\n"
 
@@ -1213,7 +1147,7 @@ func TestDetachedWatcherDeliversOnceT3IsBack(t *testing.T) {
 	job := st["job"].(string)
 	f.finish("0", "ok\n")
 	e.a.DeliverFor = watchDeliverFor
-	e.push.fails = 9 // more than one deliver's four tries: T3 is down for a while
+	e.push.fails = 9 // T3 is down for a while
 	if err := e.a.Watch(context.Background(), job); err != nil {
 		t.Fatal(err)
 	}

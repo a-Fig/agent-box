@@ -10,12 +10,14 @@ import json
 import os
 import re
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tarfile
 import tempfile
 import types
 import unittest
+from unittest import mock
 
 MODAL_DIR = Path(__file__).resolve().parent
 FIXTURES_DIR = MODAL_DIR.parent.parent / "docs" / "protocol" / "runner-v1"
@@ -34,8 +36,6 @@ def _load_fixture(name: str) -> dict:
 class StdlibAndStaticSafetyTest(unittest.TestCase):
     def test_no_modal_import_in_core_or_rates(self) -> None:
         self.assertNotIn("modal", sys.modules)
-        self.assertEqual(rates.RATES_UPDATED, "2026-11-27")
-        self.assertEqual(rates.SANDBOX_CPU_MEM_MULTIPLIER, 3.0)
 
     def test_runner_has_no_postponed_annotations_local_import_hazard(self) -> None:
         """Prevent P0 FastAPI startup bug: future annotations + function-local FastAPI imports."""
@@ -53,17 +53,7 @@ class StdlibAndStaticSafetyTest(unittest.TestCase):
             "because FastAPI resolves stringified route annotations in module globals.",
         )
 
-        # Also verify app_factory exists and route handler annotations are resolvable.
         fn_map = {n.name: n for n in tree.body if isinstance(n, ast.FunctionDef)}
-        self.assertIn("app_factory", fn_map)
-        app_fn = fn_map["app_factory"]
-        route_handlers = [
-            n
-            for n in app_fn.body
-            if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.decorator_list
-        ]
-        self.assertGreaterEqual(len(route_handlers), 10)
-
         # The one web container takes requests concurrently, so a long-poll can't hold up a cancel,
         # pause or stop.
         web = fn_map["web_app"]
@@ -123,7 +113,10 @@ class StdlibAndStaticSafetyTest(unittest.TestCase):
             self.assertIn("/v1/jobs", paths)
             self.assertIn("/v1/jobs/{job_id}/file", paths)
             self._stop_and_cancel_wait_for_a_submission(runner)
+            self._a_repeated_submission_gets_the_first_ones_job(runner)
+            self._query_numbers_are_checked_and_capped(runner)
             self._a_busy_volume_hides_no_jobs_or_spend(runner)
+            self._the_web_container_bills_its_uptime(runner)
         finally:
             if prev is None:
                 sys.modules.pop("modal", None)
@@ -156,6 +149,102 @@ class StdlibAndStaticSafetyTest(unittest.TestCase):
 
         asyncio.run(stop_during_a_submission())
 
+    def _a_repeated_submission_gets_the_first_ones_job(self, runner) -> None:
+        import asyncio
+
+        spec = {**_load_fixture("job-spec.json"), "timeoutSec": 900}
+        store: dict = {}
+
+        def write_bundle_and_spawn(norm: dict, _bundle: bytes) -> None:
+            store[core.job_entry_key(norm["id"])] = core.new_job_record(norm)
+
+        backend = types.SimpleNamespace(
+            load_state=lambda newest=0: core.snapshot_dict_state(store),
+            get_job=lambda job_id: store.get(core.job_entry_key(job_id)),
+            write_bundle_and_spawn=write_bundle_and_spawn,
+        )
+        api = runner.app_factory(backend=backend, admission_lock=asyncio.Lock())
+        submit = next(r.endpoint for r in api.routes if r.path == "/v1/jobs" and "POST" in r.methods)
+
+        async def form() -> dict:
+            return {"spec": json.dumps(spec), "bundle": b"pack"}
+
+        first = asyncio.run(submit(types.SimpleNamespace(form=form)))
+        self.assertEqual((first.status_code, json.loads(first.body)), (201, _load_fixture("job-queued.json")))
+
+        # A limit the job is now over, and a pause: the same ID still gets its job.
+        store["config"] = {**core.DEFAULT_CONFIG, "maxTimeoutSec": 60}
+        store["paused"] = True
+        second = asyncio.run(submit(types.SimpleNamespace(form=form)))
+        body = json.loads(second.body)
+        self.assertEqual((second.status_code, body["id"], body["state"]), (200, spec["id"], "queued"))
+
+    def _query_numbers_are_checked_and_capped(self, runner) -> None:
+        import asyncio
+
+        asked = []
+
+        def load_state(newest: int = 0) -> dict:
+            asked.append(newest)
+            return {"config": {}, "jobs": {}}
+
+        api = runner.app_factory(backend=types.SimpleNamespace(load_state=load_state))
+
+        def get(path: str, query: str) -> tuple[int, dict]:
+            sent = []
+
+            async def receive() -> dict:
+                return {"type": "http.request", "body": b"", "more_body": False}
+
+            async def send(message: dict) -> None:
+                sent.append(message)
+
+            scope = {"type": "http", "method": "GET", "path": path, "query_string": query.encode(), "headers": []}
+            asyncio.run(api(scope, receive, send))
+            return sent[0]["status"], json.loads(b"".join(m.get("body", b"") for m in sent))
+
+        job = "/v1/jobs/a.20261127-150000-0001"
+        for path, query in (
+            ("/v1/jobs", "limit=abc"),
+            ("/v1/jobs", "limit=0"),
+            (job, "wait=-1"),
+            (job + "/log", "offset="),
+            (job + "/log", "limit=1.5"),
+        ):
+            status, body = get(path, query)
+            self.assertEqual((status, body["error"]), (400, "invalid"), (path, query))
+        self.assertEqual(get("/v1/jobs", "limit=500"), (200, {"jobs": []}))
+        self.assertEqual(get("/v1/jobs", ""), (200, {"jobs": []}))
+        self.assertEqual(asked, [core.MAX_LIST_LIMIT, core.DEFAULT_LIST_LIMIT])
+
+    def _the_web_container_bills_its_uptime(self, runner) -> None:
+        rate = core.function_cost_usd(core.WEB_CPU_CORES, core.WEB_MEMORY_LIMIT_MIB, 1.0)
+        boot = datetime(2026, 12, 31, 23, 50, 0, tzinfo=timezone.utc)
+        clock = [boot]
+        ticks = iter([boot + timedelta(minutes=9), boot + timedelta(minutes=12)])
+        real_now = core.utc_now
+        loops = []
+
+        def sleep(_sec: float) -> None:
+            clock[0] = next(ticks)  # StopIteration ends the loop
+
+        runner.state_dict = {}
+        with tempfile.TemporaryDirectory() as costs, mock.patch.object(
+            core, "utc_now", lambda now=None: real_now(now or clock[0])
+        ):
+            runner.COSTS_DIR = costs
+            with mock.patch.object(
+                runner.threading, "Thread", lambda target, **_: types.SimpleNamespace(start=lambda: loops.append(target))
+            ):
+                runner._bill_web_container()
+            with mock.patch.object(runner.time, "sleep", sleep), self.assertRaises(StopIteration):
+                loops[0]()
+            # Each month has its own part, counted with the boot and two ticks ahead.
+            for month, sec in (("2026-12", 540 + 150), ("2027-01", 120 + 150)):
+                key = core.cost_entry_key(month, runner._WEB_COST_ID)
+                self.assertAlmostEqual(runner.state_dict[key], rate * sec, places=6)
+                self.assertEqual(core.read_monthly_costs(costs, month), {key: runner.state_dict[key]})
+
     def _a_busy_volume_hides_no_jobs_or_spend(self, runner) -> None:
         month = core.month_key()
         runner.state_dict = {
@@ -169,32 +258,10 @@ class StdlibAndStaticSafetyTest(unittest.TestCase):
             with runner._VOLUME_LOCK:
                 state = runner.ModalBackend().load_state()
         self.assertEqual(core.count_active_jobs(state), 1)
-        self.assertEqual(core.check_admission(state, {})[1:3], (402, "budget"))
+        self.assertEqual(core.check_admission(state)[1:3], (402, "budget"))
 
 
 class GoldenFixturesTest(unittest.TestCase):
-    def test_all_fixtures_discovered(self) -> None:
-        names = sorted(p.name for p in FIXTURES_DIR.glob("*.json"))
-        self.assertEqual(
-            names,
-            [
-                "cancel.json",
-                "config.json",
-                "error-budget.json",
-                "error-busy.json",
-                "error-gone.json",
-                "error-paused.json",
-                "job-done.json",
-                "job-list.json",
-                "job-queued.json",
-                "job-spec.json",
-                "log-chunk.json",
-                "pause.json",
-                "probe.json",
-                "stop.json",
-            ],
-        )
-
     def test_probe_fixture_schema(self) -> None:
         fixture = _load_fixture("probe.json")
         now = datetime(2026, 11, 27, 15, 10, 0, tzinfo=timezone.utc)
@@ -230,10 +297,10 @@ class GoldenFixturesTest(unittest.TestCase):
     def test_job_spec_and_queued_fixtures(self) -> None:
         spec_fx = _load_fixture("job-spec.json")
         queued_fx = _load_fixture("job-queued.json")
-        store: dict = {}
-        status, body = core.submit_job(store, spec_fx)
-        self.assertEqual(status, 201)
-        self.assertEqual(body, queued_fx)
+        ok, _, _, msg, norm = core.validate_spec(spec_fx)
+        self.assertTrue(ok, msg)
+        rec = core.new_job_record(norm)
+        self.assertEqual({k: rec[k] for k in queued_fx}, queued_fx)
 
     def test_job_done_and_job_list_fixtures_schema(self) -> None:
         done_fx = _load_fixture("job-done.json")
@@ -262,8 +329,7 @@ class GoldenFixturesTest(unittest.TestCase):
         fixture = _load_fixture("log-chunk.json")
         tail_bytes = fixture["data"].encode("utf-8")
         prefix_len = fixture["logBytes"] - len(tail_bytes)
-        full_log = b"x" * prefix_len + tail_bytes
-        got = core.build_log_chunk(full_log, offset=prefix_len, limit=core.MAX_LOG_CHUNK, paused=False, stopped=True)
+        got = core.build_log_chunk(tail_bytes, offset=prefix_len, stopped=True, total_bytes=fixture["logBytes"])
         self.assertEqual(got, fixture)
 
     def test_config_fixture(self) -> None:
@@ -276,19 +342,16 @@ class GoldenFixturesTest(unittest.TestCase):
         paused_fx = _load_fixture("error-paused.json")
         budget_fx = _load_fixture("error-budget.json")
         busy_fx = _load_fixture("error-busy.json")
-        gone_fx = _load_fixture("error-gone.json")
 
-        spec = _load_fixture("job-spec.json")
         now = datetime(2026, 11, 27, 15, 0, 0, tzinfo=timezone.utc)
 
-        ok, status, code, msg = core.check_admission({"paused": True, "config": core.DEFAULT_CONFIG}, spec, now)
+        ok, status, code, msg = core.check_admission({"paused": True, "config": core.DEFAULT_CONFIG}, now)
         self.assertFalse(ok)
         self.assertEqual(status, 423)
         self.assertEqual(core.error_envelope(code, msg), paused_fx)
 
         ok, status, code, msg = core.check_admission(
-            {"paused": False, "config": core.DEFAULT_CONFIG, "spentUSD": 25.0, "runningUSD": 0.0},
-            spec,
+            {"paused": False, "config": core.DEFAULT_CONFIG, "costs": {"cost:2026-11:prev": 25.0}},
             now,
         )
         self.assertFalse(ok)
@@ -296,42 +359,15 @@ class GoldenFixturesTest(unittest.TestCase):
         self.assertEqual(core.error_envelope(code, msg), budget_fx)
 
         ok, status, code, msg = core.check_admission(
-            {"paused": False, "config": core.DEFAULT_CONFIG, "spentUSD": 0.0, "runningUSD": 0.0, "running": 4},
-            spec,
+            {"paused": False, "config": core.DEFAULT_CONFIG, "jobs": {n: {"id": n, "state": "queued"} for n in "abcd"}},
             now,
         )
         self.assertFalse(ok)
         self.assertEqual(status, 409)
         self.assertEqual(core.error_envelope(code, msg), busy_fx)
 
-        self.assertEqual(
-            core.error_envelope("gone", "Sandbox is no longer kept; files are unavailable."),
-            gone_fx,
-        )
-
-    def test_control_response_shapes(self) -> None:
-        cancel_fx = _load_fixture("cancel.json")
-        pause_fx = _load_fixture("pause.json")
-        stop_fx = _load_fixture("stop.json")
-        self.assertEqual(set(cancel_fx.keys()), {"cancelled", "exit"})
-        self.assertEqual(set(pause_fx.keys()), {"paused"})
-        self.assertEqual(set(stop_fx.keys()), {"stopped"})
-
 
 class SizingAndCostTest(unittest.TestCase):
-    def test_size_table_mirrors_go_sizes(self) -> None:
-        self.assertEqual(core.SIZES["mini"].cpus, 1)
-        self.assertEqual(core.SIZES["mini"].mem_gib, 1)
-        self.assertEqual(core.SIZES["small"].cpus, 2)
-        self.assertEqual(core.SIZES["small"].mem_gib, 2)
-        self.assertEqual(core.SIZES["medium"].cpus, 4)
-        self.assertEqual(core.SIZES["medium"].mem_gib, 4)
-        self.assertEqual(core.SIZES["large"].cpus, 8)
-        self.assertEqual(core.SIZES["large"].mem_gib, 8)
-        self.assertEqual(core.SIZES["gpu"].cpus, 6)
-        self.assertEqual(core.SIZES["gpu"].mem_gib, 8)
-        self.assertTrue(core.SIZES["gpu"].gpu)
-
     def test_function_and_sandbox_cost_math(self) -> None:
         fn_cost = core.estimate_job_cost("medium", 100.0, mode="function")
         # A Function's container is billed from its boot to the end of its scaledown window (#362).
@@ -355,32 +391,16 @@ class SizingAndCostTest(unittest.TestCase):
         self.assertEqual(sb_cost["gpuSec"], 0)
 
     def test_gpu_rates_1x_in_both_modes(self) -> None:
-        for gpu_type, gpu_rate in rates.GPU_RATES_USD_PER_SEC.items():
-            fn = core.estimate_job_cost("gpu", 60.0, mode="function", gpu_type=gpu_type)
-            sb = core.estimate_job_cost("gpu", 60.0, mode="sandbox", gpu_type=gpu_type)
-            per_sec = 6.0 * rates.CPU_CORE_SEC_USD + 8 * core.JOB_MEMORY_LIMIT_FACTOR * rates.MEM_GIB_SEC_USD
-            fn_sec = 60.0 + core.CONTAINER_BOOT_SEC + core.SCALEDOWN_SEC
-            sb_sec = 60.0 + core.CONTAINER_BOOT_SEC
-            self.assertAlmostEqual(fn["usd"], per_sec * fn_sec + gpu_rate * fn_sec, places=5)
-            supervisor = core.function_cost_usd(core.SUPERVISOR_CPU_CORES, core.SUPERVISOR_MEMORY_LIMIT_MIB, 180.0)
-            self.assertAlmostEqual(sb["usd"], per_sec * sb_sec * 3.0 + gpu_rate * sb_sec + supervisor, places=5)
-            self.assertEqual(fn["gpuSec"], 60.0)
-            self.assertEqual(sb["gpuSec"], 60.0)
-
-    def test_runner_container_cost_by_month(self) -> None:
-        rate = core.WEB_CPU_CORES * rates.CPU_CORE_SEC_USD + (core.WEB_MEMORY_MIB / 1024) * rates.MEM_GIB_SEC_USD
-        start = datetime(2026, 11, 27, 16, 0, 0, tzinfo=timezone.utc)
-        # Ten minutes up, counted with its boot and two ticks ahead.
-        got = core.container_cost_by_month(start, start + timedelta(minutes=10), core.WEB_CPU_CORES, core.WEB_MEMORY_MIB)
-        self.assertEqual(list(got), ["2026-11"])
-        self.assertAlmostEqual(got["2026-11"], rate * (600 + 30 + 120), places=6)
-        # Across a month (and a year) boundary, each month gets its own part.
-        start = datetime(2026, 12, 31, 23, 59, 0, tzinfo=timezone.utc)
-        got = core.container_cost_by_month(start, start + timedelta(minutes=2), core.WEB_CPU_CORES, core.WEB_MEMORY_MIB, ahead_sec=0)
-        self.assertEqual(sorted(got), ["2026-12", "2027-01"])
-        self.assertAlmostEqual(got["2026-12"], rate * 60, places=6)
-        self.assertAlmostEqual(got["2027-01"], rate * 60, places=6)
-        self.assertEqual(core.container_cost_by_month(start, start, 0.5, 512, ahead_sec=0), {})
+        fn = core.estimate_job_cost("gpu", 60.0, mode="function")
+        sb = core.estimate_job_cost("gpu", 60.0, mode="sandbox")
+        per_sec = 6.0 * rates.CPU_CORE_SEC_USD + 8 * core.JOB_MEMORY_LIMIT_FACTOR * rates.MEM_GIB_SEC_USD
+        fn_sec = 60.0 + core.CONTAINER_BOOT_SEC + core.SCALEDOWN_SEC
+        sb_sec = 60.0 + core.CONTAINER_BOOT_SEC
+        self.assertAlmostEqual(fn["usd"], per_sec * fn_sec + rates.GPU_SEC_USD * fn_sec, places=5)
+        supervisor = core.function_cost_usd(core.SUPERVISOR_CPU_CORES, core.SUPERVISOR_MEMORY_LIMIT_MIB, 180.0)
+        self.assertAlmostEqual(sb["usd"], per_sec * sb_sec * 3.0 + rates.GPU_SEC_USD * sb_sec + supervisor, places=5)
+        self.assertEqual(fn["gpuSec"], 60.0)
+        self.assertEqual(sb["gpuSec"], 60.0)
 
     def _metered(self, size: str, readings: list, earlier: dict | None = None) -> dict | None:
         """JobMeter's totals over (seconds, CPU seconds used so far, GiB held) readings; None is unreadable."""
@@ -444,7 +464,7 @@ class SizingAndCostTest(unittest.TestCase):
         self.assertLessEqual(full["usd"], core.estimate_job_cost("medium", 100.0)["usd"])
         # The GPU is reserved whole, and a sandbox isn't measured.
         gpu = core.estimate_job_cost("gpu", 100.0, meter=meter)
-        self.assertGreater(gpu["usd"], rates.GPU_RATES_USD_PER_SEC[core.DEFAULT_GPU_TYPE] * (100.0 + idle_sec))
+        self.assertGreater(gpu["usd"], rates.GPU_SEC_USD * (100.0 + idle_sec))
         self.assertEqual(
             core.estimate_job_cost("medium", 100.0, mode="sandbox", meter=meter),
             core.estimate_job_cost("medium", 100.0, mode="sandbox"),
@@ -452,11 +472,9 @@ class SizingAndCostTest(unittest.TestCase):
 
     def test_a_metered_job_is_budgeted_and_settled_by_its_use(self) -> None:
         t0 = datetime(2026, 12, 24, 15, 0, 0, tzinfo=timezone.utc)
-        store: dict = {}
         spec = {"id": "lantern.20261224-150000-a1b2", "repo": "lantern", "ref": "20261224-150000-a1b2",
                 "cmd": ["true"], "timeoutSec": 900, "size": "medium", "mode": "function"}
-        core.submit_job(store, spec, now=t0)
-        rec = next(v for v in store.values() if isinstance(v, dict) and v.get("id") == spec["id"])
+        rec = core.new_job_record(core.validate_spec(spec)[4], t0)
         core.transition_job(rec, "running", now=t0, attempt=1)
         now = t0 + timedelta(seconds=100)
         rec["meter"] = {"sec": 95.0, "cpuSec": 47.5, "memGiBSec": 95.0}
@@ -491,7 +509,7 @@ class SizingAndCostTest(unittest.TestCase):
         # The runner's own containers are deployed at the limits their estimates count.
         self.assertIn("memory=core.memory_limit(core.WEB_MEMORY_MIB, core.WEB_MEMORY_LIMIT_MIB),", src)
         self.assertIn("memory=core.memory_limit(core.SUPERVISOR_MEMORY_MIB, core.SUPERVISOR_MEMORY_LIMIT_MIB),", src)
-        self.assertIn("core.container_cost_by_month(started, now, core.WEB_CPU_CORES, core.WEB_MEMORY_LIMIT_MIB)", src)
+        self.assertIn("core.function_cost_usd(core.WEB_CPU_CORES, core.WEB_MEMORY_LIMIT_MIB, up_sec)", src)
         self.assertIn("SUPERVISOR_CPU_CORES, SUPERVISOR_MEMORY_LIMIT_MIB,", (MODAL_DIR / "core.py").read_text(encoding="utf-8"))
 
     def test_runner_overhead_counts_toward_the_cap(self) -> None:
@@ -508,7 +526,7 @@ class SizingAndCostTest(unittest.TestCase):
             snap = core.snapshot_dict_state(store, costs_root=costs_dir, now=now)
             budget = core.compute_budget(snap, now=now)
             self.assertEqual(budget["spentUSD"], 5.0)
-            ok, status, code, _ = core.check_admission(snap, {}, now=now)
+            ok, status, code, _ = core.check_admission(snap, now=now)
             self.assertEqual((ok, status, code), (False, 402, "budget"))
 
     def test_state_is_read_by_key_from_what_the_volume_lists(self) -> None:
@@ -563,7 +581,7 @@ class SizingAndCostTest(unittest.TestCase):
         now = datetime(2026, 11, 27, 16, 10, 0, tzinfo=timezone.utc)
         with tempfile.TemporaryDirectory() as tmp:
             costs_dir = Path(tmp) / "_costs"
-            core.write_cost_record(costs_dir, "2026-11", "a.20261127-150000-0001", 1.25, settled_at="2026-11-27T15:05:00Z")
+            core.write_cost_record(costs_dir, "2026-11", "a.20261127-150000-0001", 1.25)
             core.write_cost_record(costs_dir, "2026-11", "b.20261127-151000-0002", 0.50)
             # Even if Dict lost all cost:* keys after 7 idle days, Volume ledger recovers them.
             store = {
@@ -623,15 +641,6 @@ class ValidationAndLifecycleTest(unittest.TestCase):
         self.assertTrue(ok)
         self.assertEqual(norm["mode"], "sandbox")
 
-        # Function GPU normalizes gpuType to deployed worker GPU type.
-        ok, _, _, _, norm = core.validate_spec(
-            self._spec(size="gpu", gpuType="H100"),
-            core.DEFAULT_CONFIG,
-            deployed_gpu_type="T4",
-        )
-        self.assertTrue(ok)
-        self.assertEqual(norm["gpuType"], "T4")
-
         ok, status, err, _, _ = core.validate_spec(self._spec(timeoutSec=3601), core.DEFAULT_CONFIG)
         self.assertFalse(ok)
         self.assertEqual((status, err), (400, "timeout_cap"))
@@ -651,7 +660,6 @@ class ValidationAndLifecycleTest(unittest.TestCase):
             self._spec(repo="other"),
             self._spec(mode="vm"),
             self._spec(env={"K": 123}),
-            self._spec(source={"commit": "bad", "dirty": False, "snapshotCommit": "a" * 40}),
         ):
             ok, status, err, _, _ = core.validate_spec(bad, core.DEFAULT_CONFIG)
             self.assertFalse(ok)
@@ -683,28 +691,24 @@ class ValidationAndLifecycleTest(unittest.TestCase):
         )
 
     def test_restrict_jobs_mount_fails_closed(self) -> None:
+        def restrict(euid: int = 0, st_uid: int = 0, chmod_error: Exception | None = None) -> None:
+            with (
+                mock.patch("os.geteuid", lambda: euid, create=True),
+                mock.patch("os.chmod", side_effect=chmod_error),
+                mock.patch("os.stat", lambda _p: types.SimpleNamespace(st_uid=st_uid, st_mode=0o40700)),
+            ):
+                core.restrict_jobs_mount("/jobs")
+
         # Non-root worker must fail closed.
         with self.assertRaises(PermissionError):
-            core.restrict_jobs_mount("/jobs", euid=1000)
-
+            restrict(euid=1000)
         # chmod failure must propagate rather than silently succeeding.
-        def _boom_chmod(_p, _mode):
-            raise PermissionError("chmod denied")
-
         with self.assertRaises(PermissionError):
-            core.restrict_jobs_mount("/jobs", euid=0, chmod_fn=_boom_chmod)
-
-        # Bad ownership or loose mode must fail closed.
-        fake_stat_bad = type("St", (), {"st_uid": 1000, "st_mode": 0o40700})()
+            restrict(chmod_error=PermissionError("chmod denied"))
+        # Bad ownership must fail closed.
         with self.assertRaises(PermissionError):
-            core.restrict_jobs_mount(
-                "/jobs", euid=0, chmod_fn=lambda _p, _m: None, stat_fn=lambda _p: fake_stat_bad
-            )
-
-        fake_stat_ok = type("St", (), {"st_uid": 0, "st_mode": 0o40700})()
-        core.restrict_jobs_mount(
-            "/jobs", euid=0, chmod_fn=lambda _p, _m: None, stat_fn=lambda _p: fake_stat_ok
-        )
+            restrict(st_uid=1000)
+        restrict()
 
     def test_upload_bundle_to_sandbox_drains_per_chunk_without_buffer_overflow(self) -> None:
         class _BoundedStdin:
@@ -778,30 +782,13 @@ class ValidationAndLifecycleTest(unittest.TestCase):
                     "state": "running",
                     "size": "gpu",
                     "mode": "function",
-                    "gpuType": "T4",
                     "startedAt": core.format_rfc3339(started),
                 }
             },
         }
-        ok, status, code, _ = core.check_admission(state, self._spec(), now)
+        ok, status, code, _ = core.check_admission(state, now)
         self.assertFalse(ok)
         self.assertEqual((status, code), (402, "budget"))
-
-    def test_idempotent_duplicate_submit_survives_config_changes(self) -> None:
-        store: dict = {}
-        spec = self._spec(timeoutSec=900)
-        t0 = datetime(2026, 11, 27, 15, 0, 0, tzinfo=timezone.utc)
-        status1, body1 = core.submit_job(store, spec, now=t0)
-        self.assertEqual(status1, 201)
-        self.assertEqual(body1, {"id": spec["id"], "state": "queued"})
-
-        # Lower maxTimeoutSec below 900 and pause the runner: duplicate id must still return 200.
-        store["config"] = {**core.DEFAULT_CONFIG, "maxTimeoutSec": 60}
-        store["paused"] = True
-        status2, body2 = core.submit_job(store, spec, now=t0 + timedelta(seconds=5))
-        self.assertEqual(status2, 200)
-        self.assertEqual(body2["id"], spec["id"])
-        self.assertEqual(body2["state"], "queued")
 
     def test_state_transitions_and_preemption_guard(self) -> None:
         rec = core.new_job_record(
@@ -838,21 +825,9 @@ class ValidationAndLifecycleTest(unittest.TestCase):
 
 
 class LogChunkAndPathSanitizationTest(unittest.TestCase):
-    def test_parse_int_query(self) -> None:
-        self.assertEqual(core.parse_int_query(None, "limit", 20, min_value=1, max_value=200), 20)
-        self.assertEqual(core.parse_int_query("500", "limit", 20, min_value=1, max_value=200), 200)
-        self.assertEqual(core.parse_int_query("0", "offset", 0, min_value=0), 0)
-        # Empty query values (?offset=, ?limit=, ?wait=) must reject with ValueError (400 invalid).
-        for param_name, min_val in (("offset", 0), ("limit", 1), ("wait", 0)):
-            with self.assertRaises(ValueError):
-                core.parse_int_query("", param_name, 0, min_value=min_val)
-        for bad in ("abc", "1.5", "-1", "1_0", " 1"):
-            with self.assertRaises(ValueError):
-                core.parse_int_query(bad, "offset", 0, min_value=0)
-
     def test_log_chunk_paging_and_invalid_utf8(self) -> None:
         raw = b"a\xffb\xe2\x82\xac"
-        c1 = core.build_log_chunk(raw, offset=0, limit=3, stopped=True)
+        c1 = core.build_log_chunk(raw[:3], offset=0, limit=3, stopped=True, total_bytes=len(raw))
         self.assertEqual(c1["offset"], 3)
         self.assertEqual(c1["data"], "a\ufffdb")
         self.assertEqual(c1["dataBase64"], base64.b64encode(b"a\xffb").decode("ascii"))
@@ -860,7 +835,7 @@ class LogChunkAndPathSanitizationTest(unittest.TestCase):
         self.assertTrue(c1["stopped"])
         self.assertEqual(c1["logBytes"], len(raw))
 
-        c2 = core.build_log_chunk(raw, offset=3, limit=10, stopped=True)
+        c2 = core.build_log_chunk(raw[3:], offset=3, limit=10, stopped=True, total_bytes=len(raw))
         self.assertEqual(c2["offset"], len(raw))
         self.assertEqual(c2["data"], "€")
         self.assertNotIn("dataBase64", c2)
@@ -879,14 +854,10 @@ class LogChunkAndPathSanitizationTest(unittest.TestCase):
                 self.assertEqual(core.read_log_tail(path), (len(raw), core.compute_tail(raw)), n)
                 for offset in (0, 1, 3, len(raw) // 2, len(raw), len(raw) + 7):
                     for limit in (1, 3, 100, core.MAX_LOG_CHUNK):
-                        data, total = core.read_log_slice(path, offset, limit)
-                        self.assertEqual(
-                            core.build_log_chunk(data, offset=offset, limit=limit, stopped=True, total_bytes=total),
-                            core.build_log_chunk(raw, offset=offset, limit=limit, stopped=True),
-                            (n, offset, limit),
-                        )
+                        got = core.read_log_slice(path, offset, limit)
+                        self.assertEqual(got, (raw[offset : offset + limit], len(raw)), (n, offset, limit))
 
-    def test_sanitize_rel_path_and_safe_tar_blocks_traversal_symlinks_and_handles_dashes(self) -> None:
+    def test_sanitize_rel_path_blocks_traversal_and_handles_dashes(self) -> None:
         self.assertEqual(core.sanitize_rel_path("./out/report.xml"), "out/report.xml")
         self.assertEqual(core.sanitize_rel_path("."), ".")
         self.assertEqual(core.sanitize_rel_path("-rf"), "-rf")
@@ -896,115 +867,52 @@ class LogChunkAndPathSanitizationTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 core.sanitize_rel_path(bad)
 
+    @unittest.skipIf(os.name == "nt", "runs the sandbox's bash script")
+    def test_sandbox_tar_script_names_entries_by_base_name(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp) / "work"
-            outside = Path(tmp) / "outside.txt"
-            root.mkdir()
-            outside.write_text("secret", encoding="utf-8")
-            (root / "-rf").write_text("dash", encoding="utf-8")
-            (root / "--checkpoint=1").write_text("ckpt", encoding="utf-8")
-
-            # Leading-dash filenames archive safely without flag injection.
-            for dash_name in ("-rf", "--checkpoint=1"):
-                tar_bytes = core.create_safe_tar_bytes(root, dash_name)
-                with tarfile.open(fileobj=io.BytesIO(tar_bytes), mode="r:") as tf:
-                    self.assertEqual(tf.getnames(), [dash_name])
-
-            link = root / "escape"
-            try:
-                os.symlink(outside, link)
-            except (OSError, NotImplementedError):
-                return
-            with self.assertRaises(ValueError):
-                core.sanitize_rel_path("escape", root=root)
-            with self.assertRaises(ValueError):
-                core.create_safe_tar_bytes(root, "escape")
-
-    @unittest.skipIf(os.name == "nt", "dir_fd/O_NOFOLLOW requires POSIX")
-    def test_actual_sandbox_tar_script_toctou_free(self) -> None:
-        """Execute the actual SANDBOX_TAR_SCRIPT used by agent_box_runner against a real tree."""
-        with tempfile.TemporaryDirectory() as tmp:
-            work_parent = Path(tmp) / "work"
-            work_parent.mkdir()
-            root = work_parent / "lantern"
-            outside = Path(tmp) / "outside.txt"
-            outside_dir = Path(tmp) / "outside-dir"
-            outside_dir.mkdir()
-            (outside_dir / "secret.txt").write_text("secret", encoding="utf-8")
-            root.mkdir()
-            outside.write_text("secret", encoding="utf-8")
-            (root / "nested").mkdir()
-            (root / "nested" / "out.txt").write_text("hello\n", encoding="utf-8")
-            (root / "-rf").write_text("dash-file", encoding="utf-8")
-            os.symlink(outside, root / "escape-link")
-            os.symlink(outside, root / "nested" / "inner-escape")
-            os.mkfifo(root / "blocking-pipe")
-
-            # Regular nested file succeeds.
-            res = subprocess.run(
-                [sys.executable, "-c", core.SANDBOX_TAR_SCRIPT, str(work_parent), "lantern", "nested/out.txt"],
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-            self.assertEqual(res.returncode, 0, res.stderr)
-            with tarfile.open(fileobj=io.BytesIO(base64.b64decode(res.stdout)), mode="r:") as tf:
-                self.assertEqual(tf.getnames(), ["nested/out.txt"])
-                self.assertEqual(tf.extractfile("nested/out.txt").read(), b"hello\n")
-
-            # Leading-dash filename archives safely without flag injection.
-            res_dash = subprocess.run(
-                [sys.executable, "-c", core.SANDBOX_TAR_SCRIPT, str(work_parent), "lantern", "-rf"],
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-            self.assertEqual(res_dash.returncode, 0, res_dash.stderr)
-            with tarfile.open(fileobj=io.BytesIO(base64.b64decode(res_dash.stdout)), mode="r:") as tf:
-                self.assertEqual(tf.getnames(), ["-rf"])
-
-            # Directory walk drops symlink children rather than following them.
-            res_dir = subprocess.run(
-                [sys.executable, "-c", core.SANDBOX_TAR_SCRIPT, str(work_parent), "lantern", "nested"],
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-            self.assertEqual(res_dir.returncode, 0, res_dir.stderr)
-            with tarfile.open(fileobj=io.BytesIO(base64.b64decode(res_dir.stdout)), mode="r:") as tf:
-                self.assertEqual(tf.getnames(), ["nested", "nested/out.txt"])
-
-            # Direct symlink, traversal, or named FIFO exits with code 2 immediately without blocking.
-            for bad_rel in ("escape-link", "nested/inner-escape", "../outside.txt", "blocking-pipe"):
-                res_bad = subprocess.run(
-                    [sys.executable, "-c", core.SANDBOX_TAR_SCRIPT, str(work_parent), "lantern", bad_rel],
-                    capture_output=True,
-                    text=True,
-                    timeout=5,
-                    check=False,
+            root = Path(tmp).resolve() / "lantern"
+            nested = root / "nested"
+            nested.mkdir(parents=True)
+            (nested / "out.txt").write_text("hello\n", encoding="utf-8")
+            (nested / "-rf").write_text("dash", encoding="utf-8")
+            os.mkfifo(nested / "pipe")  # one of these once failed the pull of its whole folder
+            os.link(nested / "-rf", nested / "twin")
+            os.symlink("/etc", root / "escape")
+            for rel, want in (
+                ("nested/out.txt", ["out.txt"]),
+                ("nested/-rf", ["-rf"]),
+                ("nested", ["nested", "nested/-rf", "nested/out.txt", "nested/pipe", "nested/twin"]),
+                ("nested/missing", 3),
+                ("escape", 2),
+                ("escape/passwd", 2),
+                ("..", 2),
+            ):
+                res = subprocess.run(
+                    ["bash", "-c", core.SANDBOX_TAR_SCRIPT, "pull", str(root), rel], capture_output=True, timeout=10
                 )
-                self.assertEqual(res_bad.returncode, 2, (bad_rel, res_bad.returncode, res_bad.stderr))
+                if isinstance(want, int):
+                    self.assertEqual((res.returncode, res.stdout), (want, b""), rel)
+                    continue
+                self.assertEqual(res.returncode, 0, res.stderr)
+                with tarfile.open(fileobj=io.BytesIO(base64.b64decode(res.stdout))) as tf:
+                    self.assertEqual(sorted(tf.getnames()), want)
+                    self.assertFalse([m.name for m in tf if m.islnk()])
 
-            # Symlinked workspace root /work/<repo> must be rejected immediately with code 2.
-            os.symlink(outside_dir, work_parent / "evil-repo")
-            for rel_arg in (".", "secret.txt"):
-                res_root_sym = subprocess.run(
-                    [sys.executable, "-c", core.SANDBOX_TAR_SCRIPT, str(work_parent), "evil-repo", rel_arg],
+            # tar exits 1 when a file changed as it was read, and the archive is good; 2 is a failure.
+            fake = Path(tmp) / "bin" / "tar"
+            fake.parent.mkdir()
+            for tar_exit, want in ((1, 0), (2, 1)):
+                fake.write_text(f'#!/bin/sh\n{shutil.which("tar")} "$@"\nexit {tar_exit}\n', encoding="utf-8")
+                fake.chmod(0o755)
+                res = subprocess.run(
+                    ["bash", "-c", core.SANDBOX_TAR_SCRIPT, "pull", str(root), "nested/out.txt"],
                     capture_output=True,
-                    text=True,
-                    timeout=5,
-                    check=False,
+                    timeout=10,
+                    env={**os.environ, "PATH": f"{fake.parent}:{os.environ['PATH']}"},
                 )
-                self.assertEqual(res_root_sym.returncode, 2, (rel_arg, res_root_sym.returncode, res_root_sym.stderr))
-
-            # Missing file exits with code 3 (404 not_found).
-            res_missing = subprocess.run(
-                [sys.executable, "-c", core.SANDBOX_TAR_SCRIPT, str(work_parent), "lantern", "does-not-exist"],
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-            self.assertEqual(res_missing.returncode, 3)
+                self.assertEqual(res.returncode, want, res.stderr)
+                with tarfile.open(fileobj=io.BytesIO(base64.b64decode(res.stdout))) as tf:
+                    self.assertEqual(tf.extractfile("out.txt").read(), b"hello\n")
 
 
 class ConfigUpdateTest(unittest.TestCase):

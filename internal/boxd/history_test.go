@@ -63,7 +63,7 @@ func TestHistoryRangeAndPrune(t *testing.T) {
 
 	r := h.Range(dash.RangeDay, Live{Mode: modeRec{Mode: "mypc"}, MemCap: 12 << 30})
 	b := r.Buckets[21] // 16:00, both jobs
-	if b.Jobs.ByResult["pass"] != 1 || b.Jobs.ByResult["fail"] != 1 || b.Jobs.ByRepo["widget"] != 2 || b.MedianSeconds.ByRepo["widget"] != 600 {
+	if b.Jobs.ByResult["pass"] != 1 || b.Jobs.ByResult["fail"] != 1 || b.Jobs.ByRepo["widget"] != 2 {
 		t.Fatalf("16:00 bucket: %+v", b)
 	}
 	if r.Buckets[22].BoxHours.BySize["medium"] != 1 || r.Buckets[22].MemUsed != 4<<30 ||

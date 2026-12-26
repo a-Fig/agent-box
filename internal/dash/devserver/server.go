@@ -657,57 +657,6 @@ func (s *server) handlePort(r *http.Request, body []byte) (int, any, error) {
 	return http.StatusOK, *bx, nil
 }
 
-// handleJobEnded is box's report that a run ended, sent before it deletes a throwaway. Only a
-// job running now is ended by it. The devserver's tails are made up, so it masks nothing; boxd
-// masks this tail as it masks every tail.
-func (s *server) handleJobEnded(r *http.Request, body []byte) (int, any, error) {
-	var b dash.JobEndedBody
-	if err := decode(body, &b); err != nil {
-		return 0, nil, err
-	}
-	if b.Box == "" || b.ID == "" || b.EndedAt.IsZero() {
-		return 0, nil, fail(http.StatusBadRequest, dash.CodeBadRequest, "box, id and endedAt are required")
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for i := range s.sc.State.Jobs {
-		j := &s.sc.State.Jobs[i]
-		if j.Box == b.Box && j.ID == b.ID && (j.State == dash.JobRunning || j.State == dash.JobPaused) {
-			if b.Tail != "" {
-				s.logs[j.Key] = b.Tail
-			}
-			s.end(j, b.Exit)
-			ended := b.EndedAt.UTC()
-			j.EndedAt = &ended
-			if b.Tail != "" {
-				j.Tail = fixture.Tail(b.Tail)
-			}
-			s.done[slices.IndexFunc(s.done, func(d dash.Job) bool { return d.Key == j.Key })] = *j
-			s.publish(dash.EventJob, *j)
-			return http.StatusNoContent, nil, nil
-		}
-	}
-	return 0, nil, fail(http.StatusNotFound, dash.CodeNotFound, "no running job %s on %s", b.ID, b.Box)
-}
-
-func (s *server) handleRefusal(r *http.Request, body []byte) (int, any, error) {
-	var b dash.RefusalBody
-	if err := decode(body, &b); err != nil {
-		return 0, nil, err
-	}
-	if !slices.Contains(dash.Refusals, b.Why) {
-		return 0, nil, fail(http.StatusBadRequest, dash.CodeBadRequest, "why must be one of %s", strings.Join(dash.Refusals, ", "))
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for _, h := range []*dash.History{&s.sc.Day, &s.sc.Week, &s.sc.Month} {
-		if n := len(h.Buckets); n > 0 {
-			h.Buckets[n-1].Refusals.ByWhy[b.Why]++
-		}
-	}
-	return http.StatusNoContent, nil, nil
-}
-
 func (s *server) handleUpdatesCheck(_ *http.Request, _ []byte) (int, any, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -783,48 +732,6 @@ func (s *server) cloudState() dash.CloudState {
 		st.Cloud = []dash.CloudHost{}
 	}
 	return st
-}
-
-// handleCloudUsage keeps a cloud report as boxd's POST /api/cloud/usage does.
-func (s *server) handleCloudUsage(r *http.Request, body []byte) (int, any, error) {
-	var b dash.CloudUsageBody
-	if err := decode(body, &b); err != nil {
-		return 0, nil, err
-	}
-	if err := b.Validate(); err != nil {
-		return 0, nil, fail(http.StatusBadRequest, dash.CodeBadRequest, "%s", err.Error())
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if h := b.Host; h != nil {
-		c := *h
-		c.ReportedAt, c.ReportedBy = s.now().UTC().Truncate(time.Second), "devserver"
-		i := slices.IndexFunc(s.sc.State.Cloud, func(x dash.CloudHost) bool { return x.Name == c.Name })
-		if i < 0 {
-			s.sc.State.Cloud = append(s.sc.State.Cloud, c)
-		} else {
-			s.sc.State.Cloud[i] = c
-		}
-	}
-	if b.Controller != nil {
-		u := *b.Controller
-		s.sc.State.Controller = &u
-	}
-	if b.Host != nil || b.Controller != nil {
-		s.publish(dash.EventCloud, s.cloudState())
-	}
-	if b.Job != nil {
-		j := *b.Job
-		if i := slices.IndexFunc(s.sc.State.Jobs, func(x dash.Job) bool { return x.Key == j.Key }); i < 0 {
-			s.sc.State.Jobs = append(s.sc.State.Jobs, j)
-		} else {
-			old := s.sc.State.Jobs[i]
-			old.State, old.Exit, old.EndedAt, old.Tail = j.State, j.Exit, j.EndedAt, j.Tail
-			j, s.sc.State.Jobs[i] = old, old
-		}
-		s.publish(dash.EventJob, j)
-	}
-	return http.StatusNoContent, nil, nil
 }
 
 // handleAsk answers a computer that asks to connect. One let in is trusted at once here; on a host

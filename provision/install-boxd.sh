@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # install-boxd.sh: install a boxd build and its unit in the agents distro, as
-# root, from the folder this script is in. deploy-boxd.sh sends that folder
-# and runs this; it isn't meant to be run by hand, but it can be.
+# root, from the folder this script is in. deploy-boxd.sh and update-boxd.sh
+# run it as package-boxd-install.sh packs it, with reaper.sh and
+# block-tailnet.sh inside as the two write_packaged_ functions called below.
 #
 # The folder holds boxd, agent-box-boxd.service and SHA256SUMS. Nothing is
 # changed unless every checksum matches. A running boxd that is healthy is kept
@@ -35,20 +36,13 @@ say "checksums OK"
 
 # The wrapper works with either binary, so it can be installed before the
 # swap and left in place on rollback. Use a rename for the running timer.
-if declare -F write_packaged_reaper >/dev/null; then
-  write_packaged_reaper > "$REAPER.new"
-else
-  cat "$HERE/reaper.sh" > "$REAPER.new"
-fi
+write_packaged_reaper > "$REAPER.new"
 chmod 0755 "$REAPER.new"
 mv -f "$REAPER.new" "$REAPER"
 
 # Here too, so a host set up before #760 gets it with an update. boxd works without it, so a failure
 # doesn't stop the install.
-block_tailnet() {
-  if declare -F write_packaged_tailnet_block >/dev/null; then write_packaged_tailnet_block; else cat "$HERE/block-tailnet.sh"; fi | sh
-}
-if block_tailnet; then
+if write_packaged_tailnet_block | sh; then
   say "boxes are kept off this host's tailnet"
 else
   say "WARNING: boxes can still reach this host's tailnet: running provision/setup-host.sh again sets the block"

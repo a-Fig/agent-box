@@ -80,8 +80,4 @@ func (m Machine) Largest() string {
 	return name
 }
 
-// Caps are the Incus project limits for b: a box counts against limits.cpu at the CPUs it
-// runs on, so the caps are the budget.
-func (b Budget) Caps() (cpus int, memory int64) { return b.CPUs, b.Memory }
-
 func gib(n int64) string { return fmt.Sprintf("%.1fGiB", float64(n)/(1<<30)) }

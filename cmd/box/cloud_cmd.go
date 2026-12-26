@@ -10,9 +10,8 @@ import (
 
 func runCloud(ctx context.Context, a *App, fs *flag.FlagSet, args []string) int {
 	hostName := fs.String("host", "", "cloud host name from hosts.json")
-	if parseInterspersed(fs, args) != nil || fs.NArg() != 1 {
-		fmt.Fprint(a.Err, usageText())
-		return 2
+	if err := parseInterspersed(fs, args); err != nil || fs.NArg() != 1 {
+		return badUsage(fs, err)
 	}
 	action := fs.Arg(0)
 	switch action {

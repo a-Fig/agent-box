@@ -31,7 +31,8 @@ async function connectionsPage(t, answer) {
   await page.exposeFunction("fixtureAnswer", (op) => answer(op));
   await page.addInitScript(() => {
     window.fixtureCalls = [];
-    window.boxConnections = (op, arg) => (window.fixtureCalls.push(op), window.fixtureAnswer(op, arg));
+    // A box from before op hosts: loading.test.mjs has one that knows it.
+    window.boxConnections = (op, arg) => (op === "hosts" ? Promise.reject(new Error('unknown op "hosts"')) : (window.fixtureCalls.push(op), window.fixtureAnswer(op, arg)));
   });
   await page.goto(fixture + "/#connections");
   await page.getByRole("heading", { name: "Agents" }).waitFor();
@@ -85,7 +86,7 @@ test("a failed Join says why and still reads the agents again", async (t) => {
   await page.getByRole("button", { name: "Join", exact: true }).last().click();
   await page.getByRole("alert").getByText("claude: boom; antigravity: bad json").waitFor();
   await agentLine(page, "Codex").getByText("box's tools and skill are set up").waitFor();
-  assert.ok(!(await page.evaluate(() => window.fixtureCalls)).slice(1).includes("list"), "Join read the hosts again");
+  assert.equal((await page.evaluate(() => window.fixtureCalls)).filter((op) => op === "list").length, 1, "Join read the hosts again");
 });
 
 test("Join runs box join, shows its log and reads the agents again", async (t) => {

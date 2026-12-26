@@ -139,8 +139,43 @@ func TestRunThatArrivesBeforeTheDrainKeepsTheRuntimeUp(t *testing.T) {
 	}
 }
 
-// A start asked for while the runtime goes down isn't refused or lost: the shutdown ends,
-// and the runtime comes straight back up. The caller sees stopping, then ready.
+// wakeDuringShutdown calls c.Wake once the runtime is shutting down, and returns when Wake
+// has been told so and waits. Its result comes on the channel.
+func wakeDuringShutdown(t *testing.T, c Client) <-chan error {
+	t.Helper()
+	ctx := context.Background()
+	for i := 0; ; i++ {
+		if st, err := c.State(ctx); err == nil && st.Runtime == Stopping {
+			break
+		}
+		if i == 400 {
+			t.Fatal("the shutdown never showed as stopping")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	waiting, woke := make(chan struct{}), make(chan error, 1)
+	var once sync.Once
+	go func() {
+		st, err := c.Wake(ctx, time.Millisecond, func(ctx context.Context, d time.Duration) error {
+			once.Do(func() { close(waiting) })
+			time.Sleep(d)
+			return ctx.Err()
+		})
+		if err == nil && st.Runtime != Ready {
+			err = errors.New("woke to " + st.Runtime)
+		}
+		woke <- err
+	}()
+	select {
+	case <-waiting:
+	case err := <-woke:
+		t.Fatalf("Wake returned during the shutdown: %v", err)
+	}
+	return woke
+}
+
+// A run that wakes the host while the runtime goes down isn't refused or lost: the shutdown
+// ends, and the runtime comes back up. Nothing starts before that.
 func TestStartDuringAnIdleShutdownFollowsIt(t *testing.T) {
 	now := time.Date(2026, 12, 10, 6, 0, 0, 0, time.UTC)
 	read := &fakeReader{up: true, stopWait: make(chan struct{})}
@@ -154,36 +189,7 @@ func TestStartDuringAnIdleShutdownFollowsIt(t *testing.T) {
 		srv.idleTick(ctx, IdleAfter)
 		close(done)
 	}()
-	for i := 0; ; i++ {
-		if st, err := c.State(ctx); err == nil && st.Runtime == Stopping {
-			break
-		}
-		if i == 400 {
-			t.Fatal("the shutdown never showed as stopping")
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	woke := make(chan error, 1)
-	go func() {
-		st, err := c.Wake(ctx, time.Millisecond, func(ctx context.Context, d time.Duration) error { time.Sleep(d); return ctx.Err() })
-		if err == nil && st.Runtime != Ready {
-			err = errors.New("woke to " + st.Runtime)
-		}
-		woke <- err
-	}()
-	// Its start is taken while the runtime is still going down, and starts nothing yet.
-	for i := 0; ; i++ {
-		srv.mu.Lock()
-		want := srv.wantStart
-		srv.mu.Unlock()
-		if want {
-			break
-		}
-		if i == 400 {
-			t.Fatal("the start asked for during the shutdown wasn't kept")
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
+	woke := wakeDuringShutdown(t, c)
 	if starts, _ := read.counts(); starts != 0 {
 		t.Fatalf("%d starts while the runtime was still going down", starts)
 	}
@@ -195,7 +201,7 @@ func TestStartDuringAnIdleShutdownFollowsIt(t *testing.T) {
 	if starts, stops := read.counts(); starts != 1 || stops != 1 {
 		t.Fatalf("%d starts, %d stops: want the shutdown, then one start", starts, stops)
 	}
-	// That start set the boxes' caps, from a reading taken after the shutdown.
+	// That start set the boxes' caps.
 	if got := read.limited(); len(got) != 1 || got[0] != "5 CPUs, 5GiB" {
 		t.Fatalf("caps set by the start that followed the shutdown: %v", got)
 	}
@@ -278,8 +284,8 @@ func TestWatchIdleStopsWithItsContext(t *testing.T) {
 	}
 }
 
-// A start asked for during a shutdown that is then called off finds the runtime ready, and
-// starts nothing: a start that failed would shut down the runtime that just took a run.
+// A run that wakes the host during a shutdown that is then called off finds the runtime
+// ready, and starts nothing.
 func TestStartDuringAShutdownThatIsCalledOffFindsItReady(t *testing.T) {
 	now := time.Date(2026, 12, 10, 6, 0, 0, 0, time.UTC)
 	gate := make(chan struct{})
@@ -294,25 +300,14 @@ func TestStartDuringAShutdownThatIsCalledOffFindsItReady(t *testing.T) {
 	now = now.Add(IdleAfter)
 	done := make(chan struct{})
 	go func() { srv.idleTick(ctx, IdleAfter); close(done) }()
-	for i := 0; ; i++ {
-		if st, err := c.Start(ctx); err == nil && st.Runtime == Stopping {
-			break
-		}
-		if i == 400 {
-			t.Fatal("the shutdown never showed as stopping")
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
+	woke := wakeDuringShutdown(t, c)
 	close(gate)
 	<-done
-	if st := settled(t, c); st.Runtime != Ready {
-		t.Fatalf("after a shutdown that was called off: %+v", st)
+	if err := <-woke; err != nil {
+		t.Fatalf("a wake through a shutdown that was called off: %v", err)
 	}
 	if starts, stops := read.counts(); starts != 0 || stops != 0 {
 		t.Fatalf("%d starts, %d stops: want neither for a runtime that stayed up", starts, stops)
-	}
-	if _, err := c.Wake(ctx, time.Millisecond, func(ctx context.Context, d time.Duration) error { time.Sleep(d); return ctx.Err() }); err != nil {
-		t.Fatalf("a wake after the shutdown was called off: %v", err)
 	}
 }
 
@@ -331,7 +326,7 @@ func TestShutdownOfARuntimeThatWentOffAsksNothing(t *testing.T) {
 }
 
 // A shutdown that fails but takes the runtime down all the same (Stop gave up waiting)
-// still owes the start that was asked for during it.
+// is followed by the start a waiting run asks for.
 func TestStartDuringAShutdownThatFailsButWentDownStillRuns(t *testing.T) {
 	now := time.Date(2026, 12, 10, 6, 0, 0, 0, time.UTC)
 	read := &fakeReader{up: true, stopErr: errors.New("wsl.exe --terminate: timed out"), stopDown: true}
@@ -344,19 +339,11 @@ func TestStartDuringAShutdownThatFailsButWentDownStillRuns(t *testing.T) {
 	now = now.Add(IdleAfter)
 	done := make(chan struct{})
 	go func() { srv.idleTick(ctx, IdleAfter); close(done) }()
-	for i := 0; ; i++ {
-		if st, err := c.Start(ctx); err == nil && st.Runtime == Stopping {
-			break
-		}
-		if i == 400 {
-			t.Fatal("the shutdown never showed as stopping")
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
+	woke := wakeDuringShutdown(t, c)
 	close(gate) // Stop fails, and the runtime is down anyway
 	<-done
-	if st := settled(t, c); st.Runtime != Ready {
-		t.Fatalf("after a shutdown that failed and went down: %+v", st)
+	if err := <-woke; err != nil {
+		t.Fatalf("a wake through a shutdown that failed and went down: %v", err)
 	}
 	if starts, _ := read.counts(); starts != 1 {
 		t.Fatalf("%d starts, want the one that was asked for", starts)

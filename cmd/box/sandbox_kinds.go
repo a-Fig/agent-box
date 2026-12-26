@@ -310,15 +310,7 @@ func (a *App) setupSandbox(ctx context.Context, k sandboxKind, o sandboxSetup) e
 
 // readAPIKey reads a key on one line from a file, or from stdin ("-").
 func readAPIKey(src string, stdin io.Reader) (string, error) {
-	var raw []byte
-	var err error
-	if src != "-" {
-		raw, err = os.ReadFile(src)
-	} else if stdin == nil {
-		return "", errors.New("--token-in -: no stdin")
-	} else {
-		raw, err = io.ReadAll(io.LimitReader(stdin, 64<<10))
-	}
+	raw, err := readSecret(src, stdin)
 	if err != nil {
 		return "", fmt.Errorf("read the key: %w", err)
 	}

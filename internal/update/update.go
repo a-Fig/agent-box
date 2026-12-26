@@ -6,6 +6,7 @@ package update
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -27,6 +28,27 @@ type Release struct {
 	Tag    string
 	Assets map[string]string
 }
+
+// apiRelease is a release as GitHub's API sends it.
+type apiRelease struct {
+	TagName string `json:"tag_name"`
+	Draft   bool   `json:"draft"`
+	Assets  []struct {
+		Name string `json:"name"`
+		URL  string `json:"browser_download_url"`
+	} `json:"assets"`
+}
+
+func (r apiRelease) release() Release {
+	rel := Release{Tag: r.TagName, Assets: map[string]string{}}
+	for _, a := range r.Assets {
+		rel.Assets[a.Name] = a.URL
+	}
+	return rel
+}
+
+// githubAPI is Client.API's default.
+const githubAPI = "https://api.github.com"
 
 // Client talks to GitHub's API. The zero value uses api.github.com and http.DefaultClient.
 type Client struct {
@@ -59,29 +81,15 @@ func (c Client) ByTag(ctx context.Context, tag string) (Release, error) {
 }
 
 func (c Client) release(ctx context.Context, path string) (Release, error) {
-	api := c.API
-	if api == "" {
-		api = "https://api.github.com"
-	}
-	b, err := c.get(ctx, api+path, 1<<20)
+	b, err := c.get(ctx, cmp.Or(c.API, githubAPI)+path, 1<<20)
 	if err != nil {
 		return Release{}, err
 	}
-	var r struct {
-		TagName string `json:"tag_name"`
-		Assets  []struct {
-			Name string `json:"name"`
-			URL  string `json:"browser_download_url"`
-		} `json:"assets"`
-	}
+	var r apiRelease
 	if err := json.Unmarshal(b, &r); err != nil {
 		return Release{}, fmt.Errorf("release: %w", err)
 	}
-	rel := Release{Tag: r.TagName, Assets: map[string]string{}}
-	for _, a := range r.Assets {
-		rel.Assets[a.Name] = a.URL
-	}
-	return rel, nil
+	return r.release(), nil
 }
 
 // Asset downloads a release's asset and checks it against the release's SHA256SUMS. The sum

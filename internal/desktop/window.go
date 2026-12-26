@@ -45,7 +45,6 @@ func Run(ctx context.Context, opts Options) error {
 	after := beforeWindow()
 	var w glaze.WebView
 	w, err = glaze.NewWithOptions(glaze.Options{
-		Debug:   opts.Debug,
 		OnClose: func() { w.Terminate() },
 		OnURLChange: func(u string) {
 			mu.Lock()

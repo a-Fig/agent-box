@@ -181,10 +181,9 @@ type Config struct {
 	// Capped says which of Machine.Caps the project sets. An unset cap doesn't limit, but a cap
 	// set to 0 does (no boxes, no CPUs): Caps alone can't tell the two apart.
 	Capped Capped `json:"capped"`
-	// Seconds: a throwaway box's expiry when it is made for a job and no job runs, the expiry
-	// while a job runs, and how long a throwaway outlives its job (for box_pull and the log).
+	// Seconds: a throwaway box's expiry when it is made for a job and no job runs, and how long a
+	// throwaway outlives its job (for box_pull and the log).
 	IdleExpiry   int `json:"idleExpiry"`
-	JobExpiry    int `json:"jobExpiry"`
 	KeptAfterJob int `json:"keptAfterJob"`
 	// Overflow is true on an overflow host (boxd.json's role, #439): a machine its owner also
 	// uses, whose runtime is off until a run wakes it. box setup manager warns against making
@@ -402,13 +401,11 @@ type Usage struct {
 	MemAvg         int64   `json:"memAvg"`
 	MemMax         int64   `json:"memMax"`
 	MemHighSeconds float64 `json:"memHighSeconds"`
-	SwapAvg        *int64  `json:"swapAvg"` // null when there's no data
-	SwapMax        *int64  `json:"swapMax"`
+	SwapMax        *int64  `json:"swapMax"`    // null when there's no data
 	MemSwapMax     *int64  `json:"memSwapMax"` // the most RAM and swap in one reading; null when swap can't be read, even if RAM was
-	// How much of the time some task stalled for a core or for memory, from 0 to 100. Null when
-	// there's no data. Other boxes on the same cores raise CPUWaitPct too.
+	// How much of the time some task stalled for a core, from 0 to 100. Null when there's no
+	// data. Other boxes on the same cores raise it too.
 	CPUWaitPct *float64 `json:"cpuWaitPct"`
-	MemWaitPct *float64 `json:"memWaitPct"`
 	OOMKills   int64    `json:"oomKills"`
 	// Shared is whether another job ran on the box at the same time: the figures are the box's,
 	// so they include it.
@@ -616,23 +613,17 @@ type RefusalCounts struct {
 	ByWhy map[string]int `json:"byWhy"`
 }
 
-// Medians is a bucket's median run time of finished jobs, by repo.
-type Medians struct {
-	ByRepo map[string]float64 `json:"byRepo"`
-}
-
 // Bucket is one hour (range=day) or one day (range=week). MemUsed is the
 // mean of the minute samples; MemCap the project's memory cap.
 type Bucket struct {
-	Start         time.Time     `json:"start"`
-	Jobs          JobCounts     `json:"jobs"`
-	BoxHours      BoxHours      `json:"boxHours"`
-	Refusals      RefusalCounts `json:"refusals"`
-	MedianSeconds Medians       `json:"medianSeconds"`
-	MemUsed       int64         `json:"memUsed"`
-	MemSamples    int           `json:"memSamples"` // minute samples behind MemUsed: 0 is no data, not no use
-	MemCap        int64         `json:"memCap"`
-	Queued        QueueCounts   `json:"queued"`
+	Start      time.Time     `json:"start"`
+	Jobs       JobCounts     `json:"jobs"`
+	BoxHours   BoxHours      `json:"boxHours"`
+	Refusals   RefusalCounts `json:"refusals"`
+	MemUsed    int64         `json:"memUsed"`
+	MemSamples int           `json:"memSamples"` // minute samples behind MemUsed: 0 is no data, not no use
+	MemCap     int64         `json:"memCap"`
+	Queued     QueueCounts   `json:"queued"`
 	// Waits are the waits behind Queued, so a range's p50 and p90 come from
 	// the waits themselves rather than from its buckets' figures.
 	Waits []float64 `json:"-"`
@@ -790,15 +781,9 @@ type ClaimThrowawayBody struct {
 	RepoKey string `json:"repoKey"`
 	Size    string `json:"size"`
 	Job     string `json:"job"`
-	// StartStopped says the client starts a stopped box it claims, so boxd
-	// may hand it one it stopped for idling.
+	// StartStopped is always true, for a boxd up to v0.2.0: only then does that
+	// one hand out a box it stopped for idling.
 	StartStopped bool `json:"startStopped,omitempty"`
-}
-
-// PoolExpiryBody asks boxd to set the deadline for the current pool owner.
-type PoolExpiryBody struct {
-	Job   string `json:"job"`
-	Ended bool   `json:"ended"`
 }
 
 // JobEndedBody is POST /api/jobs/ended, sent by box as a best effort (2s timeout) once it has
@@ -835,13 +820,6 @@ func ValidMachineName(name string) bool {
 	return utf8.RuneCountInString(name) <= MaxMachineName && !strings.ContainsFunc(name, func(r rune) bool {
 		return unicode.IsControl(r) || unicode.Is(unicode.Cf, r)
 	})
-}
-
-// BoxBody names which box a control is for: the box of the path's name made at CreatedAt.
-// Names are reused, so a page that saw an older box of the name must not act on a newer one;
-// boxd compares CreatedAt with the box's own and answers 409 CodeGone when they differ.
-type BoxBody struct {
-	CreatedAt time.Time `json:"createdAt"`
 }
 
 // RecentJobWindow is how long after a job ends deleting its box still
