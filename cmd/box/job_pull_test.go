@@ -35,17 +35,23 @@ func TestQualifiedPullRoutesSameBareID(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			target := tc.host.Remote + ":repo"
-			checkout := []string{"--project", tc.host.Project, "exec", target, "--", "bash", "-c"}
+			checkout := []string{"--project", tc.host.Project, "exec", target, "--", "bash", "-c", checkoutScript()}
+			jobFile := func(name string) []string {
+				return []string{"--project", tc.host.Project, "file", "pull", target + workRoot + "/.box/" + name, "-"}
+			}
 			transfer := []string{"--project", tc.host.Project, "file", "pull", "-r", target + workRoot + "/checkout/result.txt"}
 			var calls []string
 			a.R = lookupRunner(func(_ context.Context, cmd Cmd) (Result, error) {
 				switch {
-				case slices.Equal(cmd.Args, append(slices.Clone(checkout), checkoutScript(tc.bare))):
+				case tc.bare == "" && slices.Equal(cmd.Args, checkout):
 					calls = append(calls, "checkout")
 					return Result{Stdout: workRoot + "/checkout\n"}, nil
-				case tc.bare != "" && slices.Equal(cmd.Args, append(slices.Clone(checkout), checkoutOwnerScript(tc.bare, "checkout"))):
-					calls = append(calls, "owner")
+				case tc.bare != "" && slices.Equal(cmd.Args, jobFile(tc.bare+".repo")):
+					calls = append(calls, "repo")
 					return Result{Stdout: "checkout\n"}, nil
+				case tc.bare != "" && slices.Equal(cmd.Args, jobFile("checkout.checkout")):
+					calls = append(calls, "owner")
+					return Result{Stdout: tc.bare + "\n"}, nil
 				case len(cmd.Args) == 7 && slices.Equal(cmd.Args[:6], transfer):
 					calls = append(calls, "transfer")
 					write(t, filepath.Join(cmd.Args[6], "result.txt"), tc.host.Name+" artifact")
@@ -69,7 +75,7 @@ func TestQualifiedPullRoutesSameBareID(t *testing.T) {
 			}
 			want := []string{"checkout", "transfer"}
 			if tc.bare != "" {
-				want = append(want, "owner")
+				want = []string{"repo", "owner", "transfer", "owner"}
 			}
 			if !slices.Equal(calls, want) {
 				t.Fatalf("pull calls = %v, want %v", calls, want)
@@ -78,7 +84,7 @@ func TestQualifiedPullRoutesSameBareID(t *testing.T) {
 	}
 }
 
-func TestQualifiedFrozenPullRejectsReplacementDuringTransfer(t *testing.T) {
+func TestQualifiedPullRejectsReplacementDuringTransfer(t *testing.T) {
 	a, _, west, _ := lookupTestApp(t, "work")
 	id := requireQualifiedJobID(t, west, testBareJobID).ID
 	target := west.Remote + ":repo"
@@ -88,10 +94,6 @@ func TestQualifiedFrozenPullRejectsReplacementDuringTransfer(t *testing.T) {
 	a.R = lookupRunner(func(_ context.Context, cmd Cmd) (Result, error) {
 		if len(cmd.Args) < 5 || cmd.Args[1] != west.Project {
 			t.Fatalf("wrong Incus project: %q", cmd.Args)
-		}
-		if len(cmd.Args) == 8 && cmd.Args[2] == "exec" && cmd.Args[3] == target &&
-			(cmd.Args[7] == checkoutScript(testBareJobID) || cmd.Args[7] == checkoutOwnerScript(testBareJobID, "checkout")) {
-			return Result{Code: 1, Stderr: "Instance is frozen"}, nil
 		}
 		switch cmd.Args[4] {
 		case target + workRoot + "/.box/" + testBareJobID + ".repo":
@@ -107,12 +109,12 @@ func TestQualifiedFrozenPullRejectsReplacementDuringTransfer(t *testing.T) {
 			owner = nextOwner
 			return Result{}, nil
 		default:
-			t.Fatalf("unexpected frozen-box pull request: %q", cmd.Args)
+			t.Fatalf("unexpected pull request: %q", cmd.Args)
 			return Result{}, nil
 		}
 	})
 	local := t.TempDir()
-	if _, err := a.Pull(context.Background(), id, "result.txt", local); err == nil || !strings.Contains(err.Error(), "was replaced by job "+nextOwner) || ownerReads != 2 {
+	if _, err := a.Pull(context.Background(), id, "result.txt", local); err == nil || !strings.Contains(err.Error(), "is now job "+nextOwner) || ownerReads != 2 {
 		t.Fatalf("pull across checkout replacement = %v, owner reads = %d", err, ownerReads)
 	}
 	if entries, err := os.ReadDir(local); err != nil || len(entries) != 0 {

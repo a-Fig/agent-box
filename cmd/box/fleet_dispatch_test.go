@@ -416,9 +416,6 @@ func TestFleetRunPicksBestHostIssuesQualifiedIDAndBareGuestID(t *testing.T) {
 	a, out, repoDir := fleetDispatchTestApp(t, ff, hosts)
 	a.Remote, a.Project = beta.remote, beta.project
 
-	var notices []jobNotice
-	a.Notify = func(n jobNotice) { notices = append(notices, n) }
-
 	r, err := a.Run(context.Background(), RunOpts{Dir: repoDir, Cmd: []string{"echo beta-ok"}, Reason: "Fleet dispatch affinity and qualified ID test."})
 	if err != nil {
 		t.Fatalf("Run: %v\n%s", err, out.String())
@@ -432,9 +429,6 @@ func TestFleetRunPicksBestHostIssuesQualifiedIDAndBareGuestID(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "box: job "+r.Job+" on widget on beta") {
 		t.Fatalf("stderr missing qualified ID and host:\n%s", out.String())
-	}
-	if want := (jobNotice{Event: "starting_job", Box: "widget", Job: r.Job, Host: "beta"}); !slices.Equal(notices, []jobNotice{want}) {
-		t.Fatalf("notices = %+v, want %+v", notices, want)
 	}
 
 	// Incus guest files/scripts must receive the bare ID, never the qualified prefix.
@@ -468,7 +462,7 @@ func TestFleetRunPicksBestHostIssuesQualifiedIDAndBareGuestID(t *testing.T) {
 		t.Fatalf("fleet jobs = %+v, %v, want %s on %s", jobs, err, r.Job, r.Host)
 	}
 	// An earlier filtered listing may have created a second, bare result.
-	a.recordEnd(id.Bare, jobEnd{Code: 1})
+	a.recordEnd(id.Bare, jobEnd{Code: 1, Locator: here(a)})
 	out.Reset()
 	if code := run(context.Background(), a, []string{"jobs", "--box", "widget"}, nil); code != 0 || !slices.Contains(strings.Fields(out.String()), r.Job) {
 		t.Fatalf("box jobs --box code=%d out=%q", code, out.String())
@@ -536,18 +530,15 @@ func TestFleetRunRecoversQualifiedResultWhenCoolingInterruptsFollow(t *testing.T
 	ff.dashHosts[host.DashboardURL] = beta
 	a, out, dir := fleetDispatchTestApp(t, ff, []fleetHost{host})
 	var job string
-	a.Notify = func(n jobNotice) {
-		if n.Event == "starting_job" {
-			job = n.Job
-		}
-	}
 	a.R = lookupRunner(func(ctx context.Context, cmd Cmd) (Result, error) {
 		if isScript(cmd, "# follow") {
+			_, said, _ := strings.Cut(out.String(), "box: job ")
+			job, _, _ = strings.Cut(said, " ")
 			id, err := parseJobID(job)
 			if err != nil || id.hostTag == "" {
 				t.Fatalf("following without a qualified job ID: %q, %v", job, err)
 			}
-			a.recordEnd(id.Bare, jobEnd{Code: 3})
+			a.recordEnd(id.Bare, jobEnd{Code: 3, Locator: here(a)})
 			a.recordEnd(id.ID, jobEnd{Host: host.Name, Code: 7})
 			return Result{}, nil // The guest cooled before the exit marker reached the client.
 		}
@@ -852,7 +843,7 @@ func TestMCPBoxRunFleetWatcherAndSchema(t *testing.T) {
 		return callTool(context.Background(), a, params, func(jobNotice) {})
 	}
 
-	// Detached running fleet job starts watcher via startWatchOnHost with saved Host locator.
+	// Detached running fleet job starts watcher with its host saved.
 	res := callRun(map[string]any{"dir": repoDir, "command": "sleep 60", "reason": "Fleet MCP detached watcher check."})
 	if res["isError"] == true {
 		t.Fatalf("detached box_run error: %+v", res)
@@ -985,18 +976,12 @@ func TestFleetRunRetriesPreStartSetupFailures(t *testing.T) {
 				{Name: "second", Remote: second.remote, Project: second.project},
 			}
 			a, out, dir := fleetDispatchTestApp(t, ff, hosts)
-			var starts []jobNotice
-			a.Notify = func(n jobNotice) {
-				if n.Event == "starting_job" {
-					starts = append(starts, n)
-				}
-			}
 			r, err := a.Run(context.Background(), RunOpts{
 				Dir: dir, New: failure != "repo launch", Cmd: []string{"true"}, Reason: "Retry on a healthy host when the first host fails during setup.",
 			})
 			if err != nil || r.Code != 0 || r.Host != "second" || len(first.startJobs) != 0 || len(second.startJobs) != 1 ||
-				len(starts) != 1 || starts[0].Host != "second" || ff.snapshots != 1 {
-				t.Fatalf("run = %+v, %v; starts=%+v, snapshots=%d; out=%q", r, err, starts, ff.snapshots, out)
+				strings.Count(out.String(), "box: job ") != 1 || !strings.Contains(out.String(), "box: job "+r.Job+" ") || ff.snapshots != 1 {
+				t.Fatalf("run = %+v, %v; snapshots=%d; out=%q", r, err, ff.snapshots, out)
 			}
 		})
 	}

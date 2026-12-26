@@ -884,13 +884,13 @@ function untitled(el) {
   return el;
 }
 
-// When the reaper deletes the box (user.expires). A job's start sets it 24h ahead, and once the
-// job ends box or boxd brings it down to 2h, or 30 minutes for a throwaway, never before an
-// extend's hold (user.box.hold-until, mode.Held).
+// When the reaper deletes the box (user.expires). A job's setup takes the expiry away, and once
+// the job ends the reaper sets one: 2h, 30 minutes for a throwaway, or 5 on an overflow host,
+// never before an extend's hold (user.box.hold-until, mode.Held).
 function expiry(b) {
   if (!b.expiresAt) return h("span", hint("Nothing deletes this box on a timer; delete it when it's no longer needed.", {}, "box-" + b.name + "-expiry"), "no expiry");
   const due = Date.parse(b.expiresAt) <= clock.now();
-  const tip = (due ? "Due to be deleted " + stamp(b.expiresAt) + ", with anything on it. " : "Deleted " + stamp(b.expiresAt) + ", with anything on it. ") + "A job starting sets this a day ahead; when a job ends it is usually reset to 2 hours from then (30 minutes for a throwaway). An extend holds the box until the time it sets, whatever its jobs do.";
+  const tip = (due ? "Due to be deleted " + stamp(b.expiresAt) + ", with anything on it. " : "Deleted " + stamp(b.expiresAt) + ", with anything on it. ") + "A box has no expiry while a job runs in it; when the job ends it usually gets 2 hours from then (30 minutes for a throwaway, 5 for either on an overflow host). An extend holds the box until the time it sets, whatever its jobs do.";
   return h("span", hint(tip, {}, "box-" + b.name + "-expiry"), untitled(timeEl("expires", b.expiresAt)));
 }
 

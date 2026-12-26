@@ -34,10 +34,6 @@ func TestAllowedCommand(t *testing.T) {
 		{"POST", "/api/queue/%77.20261124-175900-ab12/front", "/api/queue/w.20261124-175900-ab12/front"},
 		{"POST", "/api/boxes/w/delete", "/api/boxes/w/delete"},
 		{"POST", "/api/boxes/w-2/extend", "/api/boxes/w-2/extend"},
-		{"POST", "/api/boxes/w/claim", "/api/boxes/w/claim"},
-		{"POST", "/api/boxes/w/evict-idle", "/api/boxes/w/evict-idle"},
-		{"POST", "/api/boxes/w/evict-kept", "/api/boxes/w/evict-kept"},
-		{"POST", "/api/boxes/w/pool-expiry", "/api/boxes/w/pool-expiry"},
 		// An escaped plain name is the same box.
 		{"POST", "/api/boxes/%77/delete", "/api/boxes/w/delete"},
 

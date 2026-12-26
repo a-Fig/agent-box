@@ -58,7 +58,7 @@ func (a *App) stoppedEnd(ctx context.Context, id jobID, r JobResult, printed int
 	}
 	a.recordEnd(id.ID, jobEnd{Host: a.jobHostName, Code: code, Took: took, Tail: keepTail(log), Completion: completion, Source: r.Source,
 		Digest: r.Digest, Timing: r.Timing, Used: r.Used,
-		Locator: &jobLocator{Remote: a.Remote, Project: a.Project}})
+		Locator: &fleetHost{Remote: a.Remote, Project: a.Project}})
 	r.State, r.Code = stateDone, code
 	return r, nil, true
 }

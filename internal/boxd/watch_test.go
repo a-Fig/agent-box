@@ -49,7 +49,6 @@ type fakeIncus struct {
 	expirySets []string
 	between    func(cfg map[string]string)
 	running    map[string][]string // jobs the running-jobs script sees that no scan has yet
-	runChecks  int                 // running-jobs scripts run
 	afterRun   func(box string)    // runs after each running-jobs script, under f.mu
 	onScan     func(box string)    // runs, under the lock, as a scan of box starts
 	counters   string              // the counters line each scan starts with
@@ -280,7 +279,6 @@ func (f *fakeIncus) Exec(_ context.Context, box, script string, args ...string) 
 		return nil, nil
 	}
 	if strings.HasPrefix(script, "# running jobs") {
-		f.runChecks++
 		for _, in := range f.ins {
 			if in.Name == box && in.Status == "Stopped" {
 				return nil, &ExitError{Code: 1, Stderr: "Instance is not running"}

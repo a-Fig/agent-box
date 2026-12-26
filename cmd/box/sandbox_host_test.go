@@ -284,7 +284,7 @@ func (s *sandboxTest) logText(id string) string {
 func TestSandboxHostRunsAJob(t *testing.T) {
 	needSandboxShell(t)
 	s := newSandboxTest(t)
-	spec := s.spec(`cat README.md; echo "$GREETING"; false | cat; echo piped=$?; mkdir -p out/deep; echo made >out/deep/f; exit 3`)
+	spec := s.spec(`cat README.md; echo "$GREETING"; false | cat; echo piped=$?; mkdir -p out/deep; echo made >out/deep/f; ln out/deep/f out/deep/twin; exit 3`)
 	spec.Env = map[string]string{"GREETING": "it's $HOME"}
 	spec.ReportCmd = "cat out/deep/f"
 	s.mustSubmit(spec)
@@ -315,14 +315,37 @@ func TestSandboxHostRunsAJob(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if raw, _ := os.ReadFile(filepath.Join(got, "f")); string(raw) != "made\n" {
-		t.Errorf("pulled %q", raw)
+	for _, name := range []string{"f", "twin"} { // two names of one file
+		if raw, _ := os.ReadFile(filepath.Join(got, name)); string(raw) != "made\n" {
+			t.Errorf("pulled %s = %q", name, raw)
+		}
 	}
 	if len(s.p.kept) != 2 || s.p.kept[1] > 5*time.Minute {
 		t.Errorf("after the pull, kept %v", s.p.kept)
 	}
 	if _, err := s.c.pullToDir(t.Context(), spec.ID, "out/none", dest); err == nil || !strings.Contains(err.Error(), "not in the job's checkout") {
 		t.Errorf("pulling a missing path: %v", err)
+	}
+
+	// tar exits 1 when a file changed as it was read, and the archive is good; 2 is a failure.
+	realTar, err := exec.LookPath("tar")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	for _, exit := range []int{1, 2} {
+		if err := os.WriteFile(filepath.Join(bin, "tar"), fmt.Appendf(nil, "#!/bin/sh\n%s \"$@\"\nexit %d\n", realTar, exit), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		got, err := s.c.pullToDir(t.Context(), spec.ID, "out/deep/f", t.TempDir())
+		if exit == 2 {
+			if err == nil || !strings.Contains(err.Error(), "couldn't pack") {
+				t.Errorf("pulling when tar fails: %v", err)
+			}
+		} else if raw, _ := os.ReadFile(got); err != nil || string(raw) != "made\n" {
+			t.Errorf("pulling a file that changed: %q, %v", raw, err)
+		}
 	}
 	s.skew = 10 * time.Minute
 	if _, err := s.c.pullToDir(t.Context(), spec.ID, "README.md", dest); err == nil || !strings.Contains(err.Error(), sandboxGoneMessage) {

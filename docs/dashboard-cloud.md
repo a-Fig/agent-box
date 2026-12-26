@@ -106,10 +106,6 @@ POST /api/queue/{job}/cancel
 POST /api/queue/{job}/front
 POST /api/boxes/{name}/delete
 POST /api/boxes/{name}/extend
-POST /api/boxes/{name}/claim
-POST /api/boxes/{name}/evict-idle
-POST /api/boxes/{name}/evict-kept
-POST /api/boxes/{name}/pool-expiry
 ```
 
 It queues the control and answers `202` with

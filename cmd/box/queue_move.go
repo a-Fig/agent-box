@@ -95,7 +95,6 @@ func (a *App) moveQueued(ctx context.Context, rec jobRecord, id jobID) (moved st
 	h := *home
 	h.Out, h.Err = io.Discard, io.Discard
 	h.Warn = func(string) {}
-	h.Notify = nil
 	h.KeepEnded = endedKeep // the agent reads the job's log and files after it ends
 	h.NoReattach = true
 	home = &h
@@ -193,7 +192,7 @@ func (a *App) recordMove(old string, r JobResult, o RunOpts) error {
 		return err
 	}
 	next := rec
-	next.Job, next.MovedFrom, next.Host = r.Job, old, locateJobHost(*r.fleetHost)
+	next.Job, next.MovedFrom, next.Host = r.Job, old, r.fleetHost
 	next.Queued, next.New = r.State == stateQueued, r.throwaway || o.New
 	if r.Source != nil {
 		next.Source = r.Source

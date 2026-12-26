@@ -15,6 +15,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -695,9 +696,8 @@ func TestCloudIdentityTagStabilityAndPropagation(t *testing.T) {
 		t.Fatalf("Incus tag changed: %s", got)
 	}
 
-	// locateJobHost -> watchHost round-trip preserves all cloud fields.
-	loc := locateJobHost(cOther)
-	gotWatch, err := (jobRecord{Host: loc}).watchHost(idOther)
+	// A job record keeps all cloud fields.
+	gotWatch, err := (jobRecord{Host: &cOther}).watchHost(idOther)
 	if err != nil || gotWatch != cOther {
 		t.Fatalf("watchHost round-trip = %+v, %v; want %+v", gotWatch, err, cOther)
 	}
@@ -1353,6 +1353,67 @@ func TestCloudCancelAndPull(t *testing.T) {
 	}
 }
 
+// A runner names what it packs by its base name, and a Modal one deployed before #801 by its whole
+// path. Both land at local/<base name>, and a name that leaves it writes nothing.
+func TestCloudPullOfANestedPath(t *testing.T) {
+	for _, tc := range []struct {
+		remote string
+		names  []string
+		want   string // the file under local, or "" for an error
+	}{
+		{"out/a.txt", []string{"a.txt"}, "a.txt"},
+		{"out/a.txt", []string{"out/a.txt"}, "a.txt"},
+		{"out/deep", []string{"deep/", "deep/a.txt"}, "deep/a.txt"},
+		{"out/deep", []string{"out/deep/", "out/deep/a.txt"}, "deep/a.txt"},
+		{"out/out", []string{"out/", "out/out"}, "out/out"},
+		{"out/out", []string{"out/out/", "out/out/out"}, "out/out"},
+		{"out/a.txt", []string{"b.txt"}, ""},
+		{"out/a.txt", []string{"../a.txt"}, ""},
+		{"out/a.txt", []string{"/out/a.txt/../../../a.txt"}, ""},
+	} {
+		var buf bytes.Buffer
+		tw := tar.NewWriter(&buf)
+		for _, name := range tc.names {
+			h := &tar.Header{Name: name, Typeflag: tar.TypeReg, Mode: 0o644, Size: 3}
+			if strings.HasSuffix(name, "/") {
+				h.Typeflag, h.Size = tar.TypeDir, 0
+			}
+			if err := tw.WriteHeader(h); err != nil {
+				t.Fatal(err)
+			}
+			if h.Size > 0 {
+				tw.Write([]byte("hi\n"))
+			}
+		}
+		tw.Close()
+		c := &cloudHost{
+			host: fleetHost{Name: "cloud", Kind: "modal", Endpoint: "https://runner.invalid", Mode: cloudModeSandbox},
+			app:  &App{Warn: func(m string) { t.Log(m) }},
+			do: func(*http.Request) (*http.Response, error) {
+				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(&buf)}, nil
+			},
+		}
+		parent := t.TempDir()
+		local := filepath.Join(parent, "local")
+		dest, err := c.pullToDir(t.Context(), "repo.20261127-150405-a1b2", tc.remote, local)
+		if tc.want == "" {
+			left, _ := os.ReadDir(local)
+			around, _ := os.ReadDir(parent)
+			if err == nil || len(left) != 0 || len(around) != 1 {
+				t.Errorf("%s from %q = %q, %v; left %v", tc.remote, tc.names, dest, err, left)
+			}
+			continue
+		}
+		if err != nil || dest != filepath.Join(local, path.Base(tc.remote)) {
+			t.Errorf("%s from %q = %q, %v", tc.remote, tc.names, dest, err)
+			continue
+		}
+		if raw, err := os.ReadFile(filepath.Join(local, filepath.FromSlash(tc.want))); string(raw) != "hi\n" {
+			t.Errorf("%s from %q: %s = %q, %v", tc.remote, tc.names, tc.want, raw, err)
+		}
+	}
+}
+
 func TestCloudMCPBoxRunLongJobSpawnsWatcherAndDeliversCostNotice(t *testing.T) {
 	srv := newFakeRunnerV1(t)
 	srv.jobDelay = 120 * time.Millisecond
@@ -1445,7 +1506,7 @@ func TestCloudMCPBoxRunLongJobSpawnsWatcherAndDeliversCostNotice(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	end, ok := a.readJobEnd(id, ".ended", true)
+	end, ok := a.readJobEnd(id, ".ended")
 	if !ok || end.Locator == nil || end.Locator.Kind != "modal" || end.Locator.Endpoint != srv.endpoint() || end.Cost == nil || end.Cost.Host != "cloud" {
 		t.Fatalf("saved .ended = %+v, ok=%v", end, ok)
 	}
@@ -1468,11 +1529,11 @@ func TestCloudMCPBoxRunLongJobSpawnsWatcherAndDeliversCostNotice(t *testing.T) {
 		t.Fatal(err)
 	}
 	badEnd := end
-	badEnd.Locator = &jobLocator{Kind: "modal", Endpoint: "https://other.example.com"}
+	badEnd.Locator = &fleetHost{Kind: "modal", Endpoint: "https://other.example.com"}
 	if err := writeJSON(a.statePath(jobID, ".ended"), badEnd); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := a.readJobEnd(id, ".ended", true); ok {
+	if _, ok := a.readJobEnd(id, ".ended"); ok {
 		t.Fatal("readJobEnd accepted mismatched cloud Locator endpoint")
 	}
 
@@ -1589,7 +1650,7 @@ func TestCloudCostLineAndStructuredCost(t *testing.T) {
 	}
 
 	// A sandbox notice has the box_pull guidance, and the cost only once it nears the cap.
-	rec := jobRecord{Job: "h1~j", Host: &jobLocator{Name: "cloud", Kind: "modal", Mode: "sandbox"}}
+	rec := jobRecord{Job: "h1~j", Host: &fleetHost{Name: "cloud", Kind: "modal", Mode: "sandbox"}}
 	end := jobEnd{Code: 0, Cost: &cloudCost{Host: "cloud", Kind: "modal", USD: 0.012, MonthUSD: 3.12, CapUSD: 25, WarnAt: 0.75}}
 	if msg := endMessage(rec, end); !strings.Contains(msg, "box_pull while the sandbox is kept") || strings.Contains(msg, "cap left") {
 		t.Fatalf("sandbox endMessage = %q", msg)

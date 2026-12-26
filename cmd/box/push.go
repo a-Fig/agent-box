@@ -58,9 +58,8 @@ import (
 // watchDeliverFor, then leaves the result to the next box mcp's reconcile (#254).
 const (
 	deliverWait     = 30 * time.Second
-	deliverWaitMax  = 5 * time.Minute
+	deliverWaitMax  = 2 * time.Minute
 	watchDeliverFor = 24 * time.Hour
-	deliverWakePoll = 5 * time.Second
 )
 
 // inlineWait is how long box_run follows a job, counted from the command's
@@ -182,7 +181,8 @@ func defaultStateDir() string {
 // would kill the watcher with the MCP server. Codex starts MCP servers in a
 // job that forbids that (access denied, seen 2026-11-25), so the watcher then
 // starts inside it: it lives as long as the MCP server, which Codex keeps for
-// its session, and if it dies the safety net restarts it (safetyNet).
+// its session, and if it dies the next box mcp takes the job over
+// (reconcilePushes).
 func spawnWatcher(stateDir, job string) error {
 	exe, err := os.Executable()
 	if err != nil {
@@ -232,7 +232,7 @@ type jobRecord struct {
 	Job       string               `json:"job"`
 	Thread    string               `json:"thread"` // the session the result is for
 	T3BaseDir string               `json:"t3BaseDir,omitempty"`
-	Host      *jobLocator          `json:"host,omitempty"`
+	Host      *fleetHost           `json:"host,omitempty"`
 	Source    *dash.SourceRevision `json:"source,omitempty"`
 	// Session is Claude Code's session ID, when box_run ran under Claude
 	// Code: box hook tells only that session, not a claude started inside it.
@@ -253,36 +253,6 @@ type jobRecord struct {
 	MovedFrom string `json:"movedFrom,omitempty"`
 }
 
-type jobLocator struct {
-	Name         string `json:"name,omitempty"`
-	Remote       string `json:"remote"`
-	Project      string `json:"project"`
-	DashboardURL string `json:"dashboard_url,omitempty"`
-	Priority     int    `json:"priority,omitempty"`
-	Kind         string `json:"kind,omitempty"`
-	Endpoint     string `json:"endpoint,omitempty"`
-	TokenFile    string `json:"token_file,omitempty"`
-	Mode         string `json:"mode,omitempty"`
-	ControllerID string `json:"controller_id,omitempty"`
-	Role         string `json:"role,omitempty"`
-}
-
-func locateJobHost(h fleetHost) *jobLocator {
-	return &jobLocator{
-		Name:         h.Name,
-		Remote:       h.Remote,
-		Project:      h.Project,
-		DashboardURL: h.DashboardURL,
-		Priority:     h.Priority,
-		Kind:         h.Kind,
-		Endpoint:     h.Endpoint,
-		TokenFile:    h.TokenFile,
-		Mode:         h.Mode,
-		ControllerID: h.ControllerID,
-		Role:         h.Role,
-	}
-}
-
 func (rec jobRecord) noticeJob() string {
 	job := rec.Job
 	if rec.Host != nil {
@@ -298,19 +268,7 @@ func (rec jobRecord) watchHost(id jobID) (fleetHost, error) {
 	if rec.Host == nil {
 		return fleetHost{}, fmt.Errorf("no saved host for qualified job %s", id.ID)
 	}
-	host := fleetHost{
-		Name:         rec.Host.Name,
-		Remote:       rec.Host.Remote,
-		Project:      rec.Host.Project,
-		DashboardURL: rec.Host.DashboardURL,
-		Priority:     rec.Host.Priority,
-		Kind:         rec.Host.Kind,
-		Endpoint:     rec.Host.Endpoint,
-		TokenFile:    rec.Host.TokenFile,
-		Mode:         rec.Host.Mode,
-		ControllerID: rec.Host.ControllerID,
-		Role:         rec.Host.Role,
-	}
+	host := *rec.Host
 	tag, err := jobHostTag(host)
 	if err != nil || (id.hostTag != "" && tag != id.hostTag) {
 		return fleetHost{}, fmt.Errorf("saved host does not match job %s", id.ID)
@@ -360,33 +318,11 @@ type jobEnd struct {
 	Completion string               `json:"completion,omitempty"` // observed along with the exit file
 	Source     *dash.SourceRevision `json:"source,omitempty"`
 	Host       string               `json:"host,omitempty"`
-	Locator    *jobLocator          `json:"hostLocator,omitempty"` // identifies the target for bare job IDs
+	Locator    *fleetHost           `json:"hostLocator,omitempty"` // identifies the target for bare job IDs
 	Cost       *cloudCost           `json:"cost,omitempty"`
 	Paused     []string             `json:"paused,omitempty"` // when box saw it paused (#319)
-	// LogBytes is the log's whole length when box read the end, and <job>.log
-	// its last keptLog bytes, so box_job pages them once the box is gone (#258).
-	LogBytes int64 `json:"logBytes,omitempty"`
 
 	endedAt time.Time // when the job ended, when endedElsewhere knows; not saved
-}
-
-// Early provenance builds stored the locator in the host field.
-func (e *jobEnd) UnmarshalJSON(data []byte) error {
-	type plainEnd jobEnd
-	fields := struct {
-		*plainEnd
-		Host json.RawMessage `json:"host"`
-	}{plainEnd: (*plainEnd)(e)}
-	if err := json.Unmarshal(data, &fields); err != nil {
-		return err
-	}
-	if len(fields.Host) == 0 {
-		return nil
-	}
-	if fields.Host[0] == '{' && e.Locator == nil {
-		return json.Unmarshal(fields.Host, &e.Locator)
-	}
-	return json.Unmarshal(fields.Host, &e.Host)
 }
 
 const (
@@ -596,17 +532,9 @@ func (a *App) releaseLease(job, ext, token string) {
 }
 
 // startWatch records a running or queued job and starts its watcher. It
-// says whether the result will be pushed.
-func (a *App) startWatch(info jobMeta, job string, gpu, throwaway, queued bool) bool {
-	return a.startWatchRecord(info, job, nil, gpu, throwaway, queued)
-}
-
-func (a *App) startWatchOnHost(info jobMeta, job string, host fleetHost, gpu, throwaway, queued bool) bool {
-	locator := locateJobHost(host)
-	return a.startWatchRecord(info, job, locator, gpu, throwaway, queued)
-}
-
-func (a *App) startWatchRecord(info jobMeta, job string, host *jobLocator, gpu, throwaway, queued bool) bool {
+// says whether the result will be pushed. host is the host the job's qualified
+// ID names, and nil for a bare ID, whose host is a's own.
+func (a *App) startWatch(info jobMeta, job string, host *fleetHost, gpu, throwaway, queued bool) bool {
 	if !a.canPush() {
 		return false
 	}
@@ -616,7 +544,7 @@ func (a *App) startWatchRecord(info jobMeta, job string, host *jobLocator, gpu, 
 	}
 	baseDir := a.t3BaseDir()
 	if err == nil && id.hostTag == "" {
-		host = &jobLocator{Remote: a.Remote, Project: a.Project, DashboardURL: a.dashboardURL}
+		host = &fleetHost{Remote: a.Remote, Project: a.Project, DashboardURL: a.dashboardURL}
 	}
 	rec := jobRecord{Job: job, Host: host, Source: info.Source, Thread: a.thread(), T3BaseDir: baseDir, Session: a.getenv("CLAUDE_CODE_SESSION_ID"), Reason: info.Reason, Command: info.Command, Worktree: info.Agent.Worktree, GPU: gpu, New: throwaway, Queued: queued, Env: info.envKey}
 	if err == nil && (id.hostTag != "" || rec.Host != nil) {
@@ -655,11 +583,11 @@ func (a *App) startWatchRecord(info jobMeta, job string, host *jobLocator, gpu, 
 	return true
 }
 
-// safetyNet runs at the start of every box_* call. It restarts watchers that
-// are gone (a laptop sleep or reboot kills them) and returns a line about
-// jobs of this session that have ended and not reached the agent yet, or "".
-// A job stays in the line until its .notified exists. skip is a job the call
-// is about to report itself.
+// safetyNet runs at the start of every box_* call. It returns a line about
+// jobs of this session that have ended and not reached the agent yet, or "",
+// and prunes old state. A job stays in the line until its .notified exists.
+// skip is a job the call is about to report itself. reconcilePushes is what
+// restarts a watcher that is gone.
 func (a *App) safetyNet(skip string) string {
 	thread := a.thread()
 	if thread == "" || a.StateDir == "" {
@@ -717,10 +645,10 @@ func (a *App) safetyNet(skip string) string {
 		}
 		target, err := a.watchTarget(rec, id)
 		if err != nil {
-			a.warn("box: warning: cannot restart the watcher: " + err.Error())
+			a.warn("box: warning: cannot watch " + job + ": " + err.Error())
 			continue
 		}
-		if end, ok := target.readJobEnd(id, ".ended", rec.Host != nil); ok {
+		if end, ok := target.readJobEnd(id, ".ended"); ok {
 			if a.heldBySupersede(job) || a.attached(job) {
 				continue // a newer run's push tells it, or its own box_run call
 			}
@@ -728,17 +656,6 @@ func (a *App) safetyNet(skip string) string {
 				lines = append(lines, fmt.Sprintf("%s lost (exit 75)", job))
 			} else {
 				lines = append(lines, fmt.Sprintf("%s exit %d", job, end.Code))
-			}
-			if a.leaseHeld(job, ".sending") || a.leaseHeld(job, ".watch") {
-				continue
-			}
-		} else if a.leaseHeld(job, ".watch") {
-			continue
-		}
-		// Running with no watcher, or ended with nobody sending it: start one.
-		if a.Spawn != nil {
-			if err := a.Spawn(a.StateDir, job); err != nil && !errors.Is(err, errWatcherInJob) {
-				a.warn("box: warning: restarting the watcher for " + job + ": " + err.Error())
 			}
 		}
 	}
@@ -792,9 +709,6 @@ func (a *App) recordEnd(job string, end jobEnd) {
 		return
 	}
 	writeJSON(a.statePath(job, ".result"), end)
-	if end.LogBytes == 0 {
-		os.Remove(a.statePath(job, ".log")) // a log kept by an earlier read of it is not this end's
-	}
 	ents, _ := os.ReadDir(a.StateDir)
 	for _, e := range ents {
 		job, ok := strings.CutSuffix(e.Name(), ".result")
@@ -825,31 +739,26 @@ func (a *App) recordedEnd(job string) (jobEnd, bool) {
 		return jobEnd{}, false
 	}
 	for _, ext := range []string{".result", ".ended"} {
-		if end, ok := a.readJobEnd(id, ext, false); ok && !end.Lost && !end.Dropped {
+		if end, ok := a.readJobEnd(id, ext); ok && !end.Lost && !end.Dropped {
 			return end, true
 		}
 	}
 	return jobEnd{}, false
 }
 
-func (a *App) readJobEnd(id jobID, ext string, scopedWatch bool) (end jobEnd, ok bool) {
+func (a *App) readJobEnd(id jobID, ext string) (end jobEnd, ok bool) {
 	if readJSON(a.statePath(id.ID, ext), &end) != nil {
 		return jobEnd{}, false
 	}
-	if end.Locator != nil || id.hostTag != "" || a.Project != mode.Project || scopedWatch {
-		return end, a.jobSourceMatchesHost(id, end.Locator)
-	}
-	// Only a legacy bare job in agents can use a record without a locator.
-	rec, err := a.readWatchRecord(id.ID)
-	return end, err != nil || rec.Host == nil
+	return end, a.jobSourceMatchesHost(id, end.Locator)
 }
 
-func (a *App) jobSourceMatchesHost(id jobID, host *jobLocator) bool {
+func (a *App) jobSourceMatchesHost(id jobID, host *fleetHost) bool {
 	if host == nil {
 		return id.hostTag != ""
 	}
 	if id.hostTag != "" {
-		tag, err := jobHostTag(fleetHost{Remote: host.Remote, Project: host.Project, Kind: host.Kind, Endpoint: host.Endpoint})
+		tag, err := jobHostTag(*host)
 		return err == nil && tag == id.hostTag
 	}
 	return host.Kind == "" && host.Remote == a.Remote && host.Project == a.Project
@@ -901,7 +810,7 @@ func (l *lineTail) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// keptLog is how much of a job's log box keeps on the laptop with its end.
+// keptLog is how much of a followed log lineTail keeps.
 const keptLog = 256 << 10
 
 // bytes is a copy of the last keptLog bytes written.
@@ -1102,24 +1011,6 @@ func endMessage(rec jobRecord, end jobEnd) string {
 // ansiCodes are a terminal's colours and cursor moves, noise to an agent.
 var ansiCodes = regexp.MustCompile("\x1b\\[[0-9;?]*[A-Za-z]")
 
-// send delivers a message, retrying a few times.
-func (a *App) send(ctx context.Context, thread, msg string) error {
-	var err error
-	for try := 0; try < 4; try++ {
-		if try > 0 {
-			select {
-			case <-ctx.Done():
-				return ctx.Err()
-			case <-time.After(a.watchWait(5 * time.Second)):
-			}
-		}
-		if err = a.Push.Send(ctx, thread, msg); err == nil {
-			return nil
-		}
-	}
-	return err
-}
-
 // watchWait is d, or WatchPoll when tests set it.
 func (a *App) watchWait(d time.Duration) time.Duration {
 	if a.WatchPoll > 0 {
@@ -1201,15 +1092,21 @@ func (a *App) Watch(ctx context.Context, job string) error {
 		}
 	}()
 
-	end, ok := target.readJobEnd(id, ".ended", rec.Host != nil)
+	end, ok := target.readJobEnd(id, ".ended")
 	if !ok {
 		if !target.jobSourceMatchesHost(id, rec.Host) {
 			rec.Source = nil
 		}
 		var ended bool
-		if rec.Host != nil && rec.Host.Kind != "" {
+		saved, ok := target.readJobEnd(id, ".result")
+		switch ok = ok && !saved.Lost && !saved.Dropped; {
+		case ok && saved.Completion == completionExited:
+			end, ended = saved, true
+		case ok && saved.Completion == completionCancelled:
+			target.markNotified(job, "cancel")
+		case rec.Host != nil && rec.Host.Kind != "":
 			end, ended = target.followCloud(ctx, rec, id)
-		} else {
+		default:
 			end, ended = target.follow(ctx, rec, id)
 		}
 		if !ended {
@@ -1226,14 +1123,14 @@ func (a *App) Watch(ctx context.Context, job string) error {
 		}
 		end.Host = target.jobHostName
 		if rec.Host != nil && rec.Host.Kind != "" {
-			end.Locator = &jobLocator{
+			end.Locator = &fleetHost{
 				Name:     rec.Host.Name,
 				Kind:     rec.Host.Kind,
 				Endpoint: rec.Host.Endpoint,
 				Mode:     rec.Host.Mode,
 			}
 		} else {
-			end.Locator = &jobLocator{Remote: target.Remote, Project: target.Project}
+			end.Locator = &fleetHost{Remote: target.Remote, Project: target.Project}
 		}
 		if err := writeJSON(a.statePath(job, ".ended"), end); err != nil {
 			return fmt.Errorf("recording the end of %s: %w", job, err)
@@ -1245,8 +1142,7 @@ func (a *App) Watch(ctx context.Context, job string) error {
 // keepDelivering delivers end, and when the send fails (usually T3 closed or restarting),
 // tries again with a growing wait for DeliverFor, still holding the watch lease, so the
 // result reaches its thread when T3 is back even if no box mcp starts to reconcile it
-// (#254). A box mcp that starts meanwhile can't take the job over while the lease is
-// held, so its first reconcile leaves a .wake file that cuts the wait short.
+// (#254).
 func (a *App) keepDelivering(ctx context.Context, rec jobRecord, end jobEnd) error {
 	wait, until := deliverWait, a.Now().Add(a.DeliverFor)
 	for {
@@ -1257,42 +1153,15 @@ func (a *App) keepDelivering(ctx context.Context, rec jobRecord, end jobEnd) err
 			}
 			return err
 		}
-		if !a.sleepUnlessWoken(ctx, rec.Job, wait) {
+		if !a.sleep(ctx, wait) {
 			return ctx.Err()
 		}
 		wait = min(2*wait, deliverWaitMax)
 	}
 }
 
-// sleepUnlessWoken waits d, looking every deliverWakePoll for the .wake file a starting
-// box mcp leaves, and returns early, removing it, when it finds one.
-func (a *App) sleepUnlessWoken(ctx context.Context, job string, d time.Duration) bool {
-	deadline := time.Now().Add(a.watchWait(d))
-	for {
-		if a.exists(job, ".wake") {
-			_ = os.Remove(a.statePath(job, ".wake"))
-			return true
-		}
-		if !time.Now().Before(deadline) {
-			return true
-		}
-		if !a.sleep(ctx, deliverWakePoll) {
-			return false
-		}
-	}
-}
-
 func (a *App) followCloud(ctx context.Context, rec jobRecord, id jobID) (end jobEnd, ended bool) {
 	job := rec.Job
-	if saved, ok := a.readJobEnd(id, ".result", rec.Host != nil); ok && !saved.Lost && !saved.Dropped {
-		switch saved.Completion {
-		case completionExited:
-			return saved, true
-		case completionCancelled:
-			a.markNotified(job, "cancel")
-			return jobEnd{}, false
-		}
-	}
 	host, err := rec.watchHost(id)
 	if err != nil {
 		return jobEnd{}, false
@@ -1380,20 +1249,10 @@ func (a *App) followCloud(ctx context.Context, rec jobRecord, id jobID) (end job
 // or the agent cancelled the job.
 func (a *App) follow(ctx context.Context, rec jobRecord, id jobID) (end jobEnd, ended bool) {
 	job := rec.Job
-	if saved, ok := a.readJobEnd(id, ".result", rec.Host != nil); ok && !saved.Lost && !saved.Dropped {
-		switch saved.Completion {
-		case completionExited:
-			return saved, true
-		case completionCancelled:
-			a.markNotified(job, "cancel")
-			return jobEnd{}, false
-		}
-	}
 	w := *a
 	tail := &lineTail{}
 	w.Out, w.Err = tail, io.Discard
 	w.Warn = func(string) {}
-	w.Notify = nil
 	w.Thread = rec.Thread
 	w.KeepEnded = endedKeep
 	w.NoReattach = true // the loop below retries, and probes before it says lost
@@ -1610,7 +1469,7 @@ func (a *App) deliver(ctx context.Context, rec jobRecord, end jobEnd) error {
 	for _, o := range others {
 		msg += "\n\n" + o.msg
 	}
-	if err := a.send(ctx, rec.Thread, msg); err != nil {
+	if err := a.Push.Send(ctx, rec.Thread, msg); err != nil {
 		return err // .ended stays, so box_* results keep offering it
 	}
 	a.markNotified(rec.Job, "watcher")
@@ -1656,14 +1515,19 @@ func (a *App) threadBusy(ctx context.Context, thread string) bool {
 
 // tellOnce sends word of a job that hasn't ended (paused, still queued), once,
 // with ext as its mark. Into a busy thread it sends nothing: the message would
-// wait in T3's queue and could arrive when it is no longer true. The caller's
-// next look at the job tries again.
+// wait in T3's queue and could arrive when it is no longer true. Nor does it
+// when T3 can't say (it is closed). The caller's next look at the job tries
+// again. A send that fails isn't tried again: T3 may have taken the message,
+// and losing one of these is fine where a note at every look isn't.
 func (a *App) tellOnce(ctx context.Context, rec jobRecord, ext, msg string) {
-	if a.exists(rec.Job, ext) || a.threadBusy(ctx, rec.Thread) {
+	if a.exists(rec.Job, ext) {
+		return
+	}
+	if busy, err := a.Push.Busy(ctx, rec.Thread); busy || err != nil {
 		return
 	}
 	if won, _ := a.claimBy(rec.Job, ext, "watcher"); won {
-		a.send(ctx, rec.Thread, msg)
+		a.Push.Send(ctx, rec.Thread, msg)
 	}
 }
 
@@ -1686,8 +1550,7 @@ type owedEnd struct {
 // thread and profile that is still owed and that nobody is sending, so one
 // turn tells them all (#517). A job whose lease it takes, and whose watcher
 // then finds the lease held, leaves the end to this send; if the send fails,
-// the end is still owed, and this watcher's next try, reconcile or the
-// safety net send it.
+// the end is still owed, and this watcher's next try or reconcile sends it.
 func (a *App) takeOwedEnds(ctx context.Context, rec jobRecord) []owedEnd {
 	ents, err := os.ReadDir(a.StateDir)
 	if err != nil {
@@ -1711,7 +1574,7 @@ func (a *App) takeOwedEnds(ctx context.Context, rec jobRecord) []owedEnd {
 		if err != nil {
 			continue
 		}
-		end, ok := target.readJobEnd(id, ".ended", other.Host != nil)
+		end, ok := target.readJobEnd(id, ".ended")
 		if !ok {
 			continue
 		}
@@ -1729,31 +1592,10 @@ func (a *App) takeOwedEnds(ctx context.Context, rec jobRecord) []owedEnd {
 	return out
 }
 
-// pausedGap is how long after box last saw a job paused that seeing it paused
-// again counts as another pause: box_job and the watcher see one pause many
-// times, the watcher every 30 seconds while it lasts.
-const pausedGap = 20 * time.Minute
-
-// notePaused records, on this laptop, that box saw job paused now (#319),
+// notePaused records, on this laptop, when box first saw job paused (#319),
 // so its final result can say so even when it is read after the job ended.
-// <job>.pauses has when each pause was first seen; <job>.pauseseen when the
-// latest was last seen, so one long pause stays one.
 func (a *App) notePaused(job string) {
-	if a.StateDir == "" || os.MkdirAll(a.StateDir, 0o755) != nil {
-		return
-	}
-	now := a.Now().UTC()
-	b, _ := os.ReadFile(a.statePath(job, ".pauseseen"))
-	writeFile(a.statePath(job, ".pauseseen"), []byte(now.Format(time.RFC3339)))
-	if last, err := time.Parse(time.RFC3339, strings.TrimSpace(string(b))); err == nil && now.Sub(last) < pausedGap {
-		return
-	}
-	f, err := os.OpenFile(a.statePath(job, ".pauses"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
-	if err != nil {
-		return
-	}
-	defer f.Close()
-	fmt.Fprintln(f, now.Format(time.RFC3339))
+	a.claimBy(job, ".pauses", a.Now().UTC().Format(time.RFC3339))
 }
 
 // pausesOf is when box saw job paused, oldest first.

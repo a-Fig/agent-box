@@ -499,7 +499,7 @@ func (w *writer) line(s string) bool {
 
 // item adds one failure, a line and its continuation lines, all or none;
 // once the digest is full, it counts the failure instead.
-func (w *writer) item(s string, more ...string) bool {
+func (w *writer) item(s string, more ...string) {
 	all := clip(s) + "\n"
 	for _, m := range more {
 		all += clip(m) + "\n"
@@ -507,10 +507,9 @@ func (w *writer) item(s string, more ...string) bool {
 	if w.full || w.b.Len()+len(all) > w.max-reserve {
 		w.full = true
 		w.dropped++
-		return false
+		return
 	}
 	w.b.WriteString(all)
-	return true
 }
 
 func (w *writer) String() string {

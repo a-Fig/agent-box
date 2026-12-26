@@ -66,8 +66,8 @@ func projectSetting(inc mode.Incus) func(context.Context) (string, string, error
 	}
 }
 
-// Only the project reads need the guard. The restart stores the pending mode
-// using the same manager lock.
+// guardedProjectSetting is projectSetting behind the manager's Guard, so Release memory can stop
+// the read. The rest of the update doesn't touch the distro.
 func guardedProjectSetting(m *mode.Manager) func(context.Context) (string, string, error) {
 	read := projectSetting(m.Incus)
 	return func(ctx context.Context) (string, string, error) {
