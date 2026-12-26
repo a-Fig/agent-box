@@ -4,9 +4,9 @@
 // results wear the status colors. Every mark has a tooltip (tip.js), shown on hover, focus and tap,
 // and every chart with two or more series a legend, so nothing rests on color alone.
 
-import { h, s, icon, dur, bytes, stamp } from "./dom.js";
+import { h, s, dur, bytes, stamp } from "./dom.js";
 import { S, api, changed } from "./store.js";
-import { empty, section, modeLabel, jobsHref, MODE_HINTS, RESULT_HINTS } from "./views.js";
+import { empty, modeLabel, jobsHref, MODE_HINTS, RESULT_HINTS } from "./views.js";
 import { rove, hint } from "./tip.js";
 import { runTimesTable, runTimesPlot, sizeUseTable, boxTimeBars, RUN_BY, RUN_VIEWS, RUN_SCALES, SIZES, SIZE_COLORS } from "./usage.js";
 

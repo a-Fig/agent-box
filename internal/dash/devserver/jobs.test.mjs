@@ -145,6 +145,17 @@ test("a delete refused late, for a job the page didn't know of, leaves the open 
   assert.deepEqual(posts[1], { ...posts[0], confirmed: true });
 });
 
+test("deleting a box a job is just starting in asks on the click, though the job has no box uid yet", async (t) => {
+  const { page, state } = await jobsPage(t, (j, st) => j.boxUid && j.boxUid === runningOnBox(st)[0].boxUid);
+  const posts = deletes(page);
+  const [job] = runningOnBox(state);
+  await event(page, "job", { ...job, state: "queued", boxUid: "", queuedAt: job.startedAt, position: 1, why: "" });
+  await page.goto(fixture + "/#boxes");
+  await page.locator(`[data-key="del-${job.machine}/${job.box}"]`).click();
+  await page.getByRole("alertdialog").getByText("would be interrupted and lost").waitFor();
+  assert.deepEqual(posts, []);
+});
+
 test("deleting a box with a running job asks on the click, before any request, and deletes only once confirmed", async (t) => {
   const { page, state } = await jobsPage(t);
   const posts = deletes(page);

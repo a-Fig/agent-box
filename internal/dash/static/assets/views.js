@@ -316,7 +316,9 @@ const refusedDelete = new Set();
 // click asks. On Cloudflare its body can come cut off, with no code.
 function deleteBox(b) {
   const now = clock.now();
-  const active = jobsOf((j) => ranOn(j, b) && ["running", "paused", "queued"].includes(j.state)).length;
+  // A job that is starting has no box uid yet: it is the queued one that waits for nothing.
+  const starting = (j) => j.state === "queued" && !j.why && j.box === b.name && j.machine === b.machine;
+  const active = jobsOf((j) => starting(j) || (ranOn(j, b) && ["running", "paused"].includes(j.state))).length;
   const recent = jobsOf((j) => ranOn(j, b) && ["done", "lost"].includes(j.state) && Date.parse(j.endedAt) <= now && Date.parse(j.endedAt) > now - RECENT_MS).length;
   const box = boxKey(b);
   const send = (confirmed) =>

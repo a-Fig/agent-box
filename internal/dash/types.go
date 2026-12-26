@@ -871,7 +871,7 @@ func pluralJobs(n int, noun string) string {
 }
 
 // DeleteConflictBody is the 409 reply to an unconfirmed delete the server
-// refused: Error is the warning the page shows before it asks again, confirmed.
+// refused, for work on the box the page may not know of.
 type DeleteConflictBody struct {
 	Error   string        `json:"error"`
 	Code    string        `json:"code"`

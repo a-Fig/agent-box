@@ -186,15 +186,21 @@ test("box app: an order saved while the list is being read stays", async (t) => 
 test("box app: a list that arrives while a form is typed in keeps the focus and the caret", async (t) => {
   const { answer } = app(saved);
   let release;
-  let lists = 0;
+  let held = null;
   const page = await open(t, async (op, arg) => {
-    if (op === "list" && lists++) await new Promise((r) => (release = r));
+    await held;
     return answer(op, arg);
   });
+  // The page draws again on the click and on each answer, which can replace a field as the test takes
+  // it. So every answer waits for release, and the click's own redraw is waited for.
+  const refresh = async () => {
+    held = new Promise((r) => (release = r));
+    await page.locator('[data-key="conn-refresh"]').click();
+    await page.getByRole("button", { name: "Checking…" }).waitFor();
+  };
   await until(page, [["pc", "lab"], ["modal"]]);
-  // The click draws the list again; wait for that, or it can replace a field as the test takes it.
-  await page.locator('[data-key="conn-refresh"]').click();
-  await page.getByRole("button", { name: "Checking…" }).waitFor();
+  await page.getByRole("button", { name: "Check again" }).waitFor();
+  await refresh();
   await page.locator(".tier .row", { hasText: "$3.16" }).getByRole("button", { name: "Change" }).click();
   const cap = page.getByLabel("Monthly cap, USD");
   await cap.focus();
@@ -205,8 +211,7 @@ test("box app: a list that arrives while a form is typed in keeps the focus and 
   await page.keyboard.type("5");
   assert.equal(await cap.inputValue(), "150");
   // A value selected before the redraw is still replaced by what is typed after it.
-  await page.locator('[data-key="conn-refresh"]').click();
-  await page.getByRole("button", { name: "Checking…" }).waitFor();
+  await refresh();
   await cap.selectText();
   release();
   await page.getByRole("button", { name: "Check again" }).waitFor();
