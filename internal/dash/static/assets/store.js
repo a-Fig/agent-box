@@ -10,7 +10,7 @@
 
 import { clock } from "./dom.js";
 
-export { S, hostID, api, post, inApp, call, applyUpdates, applyCloud, start, retryNow, changed, setChanged, setToast, toast, jobsOf, machineOf, boxOf, setMachine, trayAlive, noTray, heardAt, RETRY_MS };
+export { S, hostID, cloudID, api, post, inApp, call, applyUpdates, applyCloud, start, retryNow, changed, setChanged, setToast, toast, jobsOf, machineOf, boxOf, setMachine, trayAlive, noTray, heardAt, RETRY_MS };
 
 const RETRY_MS = 10000;
 const POLL_MS = 10000; // the controller's /api/state, while the tab is visible
@@ -103,6 +103,8 @@ async function api(path, opts = {}) {
 // connections.go); a browser tab has no laptop to ask.
 // controller.SanitizeHostID, the key of a host with no controller ID of its own.
 const hostID = (name) => name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 40).replace(/-$/, "") || "pc";
+// A cloud host's ID on the fleet controller, made from its name when an older box didn't report it.
+const cloudID = (c) => c.id || hostID(c.name);
 
 const inApp = () => typeof window.boxConnections === "function";
 

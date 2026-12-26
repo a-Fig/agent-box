@@ -1193,11 +1193,12 @@ func (a *App) reprobeCloud(ctx context.Context, name string) {
 	if err != nil {
 		return
 	}
+	host = a.withLimits(ctx, host)
 	ch, err := a.newCloudHost(host)
 	if err != nil {
 		return
 	}
-	if cand, p := ch.probeStatus(ctx); cand.Reachable && cand.Error == "" {
+	if cand, p := ch.probeWithLimits(ctx); cand.Reachable && cand.Error == "" {
 		a.reportCloudUsage(ctx, host, p)
 	}
 }

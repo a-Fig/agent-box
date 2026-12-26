@@ -408,9 +408,6 @@ func (a *App) setupModal(ctx context.Context, o modalSetup) error {
 		}
 		return fmt.Errorf("set the runner's budget (PUT /v1/config): %w", err)
 	}
-	if err := saveLimits(ctx); err != nil {
-		return err
-	}
 	// The runner's answer, not the flags: it is what a rerun left as it was, too.
 	fmt.Fprintf(out, "budget: $%.2f a month, %d at once, runs up to %s, %s mode\n", applied.CapUSD, applied.MaxConcurrent, time.Duration(applied.MaxTimeoutSec)*time.Second, applied.Mode)
 	if applied.Mode == cloudModeSandbox {
@@ -427,6 +424,9 @@ func (a *App) setupModal(ctx context.Context, o modalSetup) error {
 		return err
 	}
 	fmt.Fprintf(out, "%s:\n%s", hostsPath, lineDiff(before, after))
+	if err := saveLimits(ctx); err != nil {
+		return err
+	}
 	if line := a.firstNotes(ctx, o.Name, cloudNotes("Modal cloud runner"), cloudSpecs); line != "" {
 		fmt.Fprintln(out, line)
 	}

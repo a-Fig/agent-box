@@ -30,7 +30,7 @@ func (a *App) postCloudUsage(ctx context.Context, host fleetHost, p cloudProbeRe
 	if mode == "" {
 		mode = cloudModeFunction
 	}
-	body := dash.CloudUsageBody{Host: &dash.CloudHost{Name: host.Name, Kind: host.Kind, Mode: mode, Paused: p.Paused, Running: p.Running, MaxConcurrent: p.MaxConcurrent,
+	body := dash.CloudUsageBody{Host: &dash.CloudHost{ID: notesID(host.Name, host.ControllerID), Name: host.Name, Kind: host.Kind, Mode: mode, Paused: p.Paused, Running: p.Running, MaxConcurrent: p.MaxConcurrent,
 		MaxTimeoutSec: p.MaxTimeoutSec, KeepSec: p.KeepSec, LimitsError: p.LimitsError}}
 	if b := p.Budget; b != nil {
 		body.Host.Budget = &dash.CloudBudget{Month: b.Month, SpentUSD: b.SpentUSD, RunningUSD: b.RunningUSD, CapUSD: b.CapUSD, CreditUSD: b.CreditUSD, WarnAt: b.WarnAt}
@@ -109,7 +109,9 @@ func (c *cloudHost) reportUsage(ctx context.Context) {
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cloudUsageTimeout)
 	defer cancel()
-	if cand, p := c.probeStatus(ctx); cand.Reachable && cand.Error == "" {
+	limited := *c
+	limited.host = a.withLimits(ctx, c.host)
+	if cand, p := limited.probeWithLimits(ctx); cand.Reachable && cand.Error == "" {
 		a.postCloudUsage(ctx, c.host, p)
 	}
 }

@@ -88,7 +88,9 @@ type App struct {
 	dashboardURL string
 	// home is the App a host-scoped one (jobHostApp) came from: the default host's boxd, where
 	// cloud usage reports go. nil on the App itself.
-	home        *App
+	home *App
+	// readOrder is box status's one read of the fleet manager's list, for the cloud hosts it probes.
+	readOrder   func() (fleetOrder, bool)
 	jobHostName string // display name for a qualified job destination
 	// boxdDisabled keeps a qualified lookup outside boxd's fixed project on Incus.
 	boxdDisabled bool

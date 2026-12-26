@@ -39,6 +39,8 @@ type CloudBudget struct {
 // (`box cloud pause`). ReportedAt and ReportedBy are boxd's: when the report came and from which
 // device.
 type CloudHost struct {
+	// ID is the host's ID on the fleet controller. A box from before limits (#564) doesn't send it.
+	ID            string `json:"id,omitempty"`
 	Name          string `json:"name"`
 	Kind          string `json:"kind"`
 	Mode          string `json:"mode"`
@@ -149,6 +151,8 @@ func (b CloudUsageBody) Validate() error {
 		switch {
 		case h.Name == "" || utf8.RuneCountInString(h.Name) > 64:
 			return errors.New("host.name is 1 to 64 characters")
+		case len(h.ID) > 40 || strings.Trim(h.ID, "abcdefghijklmnopqrstuvwxyz0123456789-") != "":
+			return errors.New("host.id is at most 40 of a-z, 0-9 and -")
 		case h.Kind == "" || utf8.RuneCountInString(h.Kind) > 32:
 			return errors.New("host.kind is 1 to 32 characters")
 		case h.Mode != "" && h.Mode != "function" && h.Mode != "sandbox":

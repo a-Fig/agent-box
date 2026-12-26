@@ -194,7 +194,7 @@ test("in box app, a stop says it is stopping until box answers, and a failed res
 });
 
 // Limits (#564).
-const daytona = (more = {}) => host("Day Tona", { kind: "daytona", mode: "sandbox", running: 0, maxTimeoutSec: 3600, keepSec: 300, ...more });
+const daytona = (more = {}) => host("Day Tona", { id: "tona", kind: "daytona", mode: "sandbox", running: 0, maxTimeoutSec: 3600, keepSec: 300, ...more });
 const managed = (more = {}) => (state) => Object.assign(state, { priorities: { hosts: {} }, hostLimits: {} }, more);
 
 test("a cloud host's page changes its limits from a browser tab, and says when the runner has them", async (t) => {
@@ -223,7 +223,7 @@ test("a cloud host's page changes its limits from a browser tab, and says when t
   assert.equal(await cap.inputValue(), "40");
   await save.click();
   await page.getByText("The runner still has $25.00 a month, runs up to 60 min.", { exact: false }).waitFor();
-  assert.deepEqual(sent, [["/api/hosts/day-tona/limits", { capUSD: 40, maxTimeoutSec: 90 }]]);
+  assert.deepEqual(sent, [["/api/hosts/tona/limits", { capUSD: 40, maxTimeoutSec: 90 }]]);
   assert.equal(await cap.inputValue(), "40");
   assert.equal(await save.isDisabled(), true);
 

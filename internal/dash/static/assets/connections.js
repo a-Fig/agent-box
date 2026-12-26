@@ -6,7 +6,7 @@
 // browser tab the page lists the hosts it knows and the commands that change them.
 
 import { h, icon, timeEl } from "./dom.js";
-import { S, hostID, changed, post, toast, inApp, call } from "./store.js";
+import { S, cloudID, changed, post, toast, inApp, call } from "./store.js";
 import { section, empty, confirmDialog } from "./views.js";
 import { hostKind } from "./host.js";
 import { row, group } from "./settings.js";
@@ -612,14 +612,14 @@ const saveFleetOrder = orderSaver({
 function fleetOrder() {
   const known = new Map();
   for (const m of S.machines.values()) known.set(m.controllerId || m.id, m);
-  for (const c of S.cloudHosts.values()) known.set(hostID(c.name), c);
+  for (const c of S.cloudHosts.values()) known.set(cloudID(c), c);
   const hosts = S.priorities.hosts;
   return orderSection({
     count: String(known.size),
     order: S.priorities,
     items: [...new Set([...known.keys(), ...Object.keys(hosts)])].filter((id) => id in hosts).map((id) => ({ id, priority: hosts[id] })),
     loose: [...new Set([...known.keys(), ...Object.keys(S.hostsOff)])].filter((id) => !(id in hosts)),
-    cloud: new Set([...[...S.cloudHosts.values()].map((c) => hostID(c.name)), ...strangersPaid(hosts, known)]),
+    cloud: new Set([...[...S.cloudHosts.values()].map(cloudID), ...strangersPaid(hosts, known)]),
     render: (id, handle, arrows) => {
       const m = known.get(id);
       if (!m) return strangerRow(id, handle, arrows, id in hosts ? () => saveFleetOrder(without(hosts, id)) : null);

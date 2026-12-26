@@ -70,6 +70,31 @@ func TestRunAppliesTheDashboardsLimits(t *testing.T) {
 	}
 }
 
+// No cloud run starts when the manager says launches aren't paused but can't give the limits, with
+// an old copy of its list or none. One from before the list has no limits to miss.
+func TestNoRunWhereTheLimitsAreUnknown(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct{ status, code int }{{500, exitPaused}, {404, 0}} {
+		for _, cached := range []bool{true, false} {
+			a, dir, runner, _, _, _ := limitsApp(t, false)
+			if cached {
+				a.managerFleetOrder(ctx)
+			}
+			inner := a.HTTP
+			a.HTTP = func(r *http.Request) (*http.Response, error) {
+				if r.URL.Path == "/v1/fleet" {
+					return &http.Response{StatusCode: tc.status, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(`{"error":"internal","message":"no list"}`))}, nil
+				}
+				return inner(r)
+			}
+			r, err := a.Run(ctx, RunOpts{Dir: dir, Cmd: []string{"true"}, Reason: "The limits can't be read for this run."})
+			if err != nil || r.Code != tc.code || (runner.startHits == 0) != (tc.code != 0) {
+				t.Errorf("fleet %d, cached %v: Run = %+v, %v; %d starts", tc.status, cached, r, err, runner.startHits)
+			}
+		}
+	}
+}
+
 // A runner that doesn't take the limits gets no run, and the page is told why.
 func TestNoRunWhereTheLimitsWereRefused(t *testing.T) {
 	a, dir, runner, mgr, posts, _ := limitsApp(t, false)
@@ -88,14 +113,28 @@ func TestNoRunWhereTheLimitsWereRefused(t *testing.T) {
 	if err != nil || r.Code != exitPaused {
 		t.Fatalf("Run = %+v, %v; want it refused", r, err)
 	}
-	runner.mu.Lock()
-	defer runner.mu.Unlock()
 	if runner.startHits != 0 {
 		t.Error("a job started")
 	}
+	// box status and a probe for the page say so too: a report without it would clear it there.
+	s, err := a.fleetStatus(ctx, "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, h := range s.Hosts {
+		if h.Kind != "" && (h.Available || !strings.Contains(h.Unavailable, "no such cap")) {
+			t.Errorf("status %+v", h)
+		}
+	}
+	a.reprobeCloud(ctx, "My Modal")
 	got := posts.got()
-	if len(got) == 0 || !strings.Contains(got[0].Host.LimitsError, "no such cap") || got[0].Host.Budget.CapUSD != 25 || got[0].Validate() != nil {
-		t.Errorf("reported %+v", got)
+	if len(got) < 3 {
+		t.Fatalf("reported %+v", got)
+	}
+	for _, b := range got {
+		if h := b.Host; h == nil || h.ID != "my-modal" || !strings.Contains(h.LimitsError, "no such cap") || h.Budget.CapUSD != 25 || b.Validate() != nil {
+			t.Errorf("reported %+v", h)
+		}
 	}
 }
 
@@ -128,9 +167,6 @@ func TestHostsSetLimits(t *testing.T) {
 		if token {
 			if c != 0 || *l.CapUSD != 12 || *l.MaxConcurrent != 2 || l.By != notesBy || len(runner.puts()) != 1 {
 				t.Errorf("exit %d (%s), limits %+v, puts %v", c, a.Err, l, runner.puts())
-			}
-			if o, ok := a.readFleetOrderCache(); !ok || *o.Limits["my-modal"].CapUSD != 12 {
-				t.Errorf("cache %+v", o)
 			}
 			srv.Close()
 			if c := run(ctx, a, set, nil); c != 1 || len(runner.puts()) != 1 {

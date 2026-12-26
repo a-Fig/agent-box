@@ -131,9 +131,8 @@ func (a *App) runFleet(ctx context.Context, o RunOpts, sz mode.Size, targets []f
 	}
 	pickReq := fleetPickRequest(o, sz, rp)
 	if order != nil {
-		if list, ok := order(); ok {
-			targets = list.apply(targets)
-		}
+		list, _ := order()
+		targets = list.apply(targets)
 	}
 	candidates, rest := a.probeFleetTiers(ctx, nil, targets, pickReq, info.Repo, &prepared.cloudPaused)
 

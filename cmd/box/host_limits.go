@@ -19,6 +19,8 @@ import (
 // run: a lowered cap that never arrived would go on spending. Nor does any cloud host while the
 // manager doesn't answer, since cloud launches count as paused then.
 
+const limitsUnknown = "can't confirm its limits: the fleet controller didn't answer"
+
 const oldManagerLimits = "the fleet controller is from before limits: update it (box setup cloudflare --redeploy, or the managing host's boxd)"
 
 // hostLimits is what the manager holds for a cloud host, nil if nothing.
@@ -51,6 +53,9 @@ func limitsChange(want controller.HostLimits, p cloudProbeResponse) map[string]a
 // probeWithLimits is probeStatus of a runner that has the host's limits first.
 func (c *cloudHost) probeWithLimits(ctx context.Context) (fleetCandidate, cloudProbeResponse) {
 	cand, p := c.probeStatus(ctx)
+	if c.host.limitsUnread && cand.Unavailable == "" {
+		cand.Unavailable = limitsUnknown
+	}
 	if c.host.limits == nil || !cand.Reachable || cand.Error != "" {
 		return cand, p
 	}
@@ -67,6 +72,17 @@ func (c *cloudHost) probeWithLimits(ctx context.Context) (fleetCandidate, cloudP
 		return cand, p
 	}
 	return c.probeStatus(ctx)
+}
+
+// withLimits is a cloud host with its limits as the manager has them now, for a probe outside a run:
+// box status, and those that report to the page. Without them a report would drop a refusal.
+func (a *App) withLimits(ctx context.Context, h fleetHost) fleetHost {
+	read := a.readOrder
+	if read == nil {
+		read = a.startFleetOrder(ctx)
+	}
+	o, _ := read()
+	return o.apply([]fleetHost{h})[0]
 }
 
 // planLimits is for a command that gives a runner limits itself (box hosts set, box setup). The
@@ -88,10 +104,7 @@ func (a *App) planLimits(ctx context.Context, host fleetHost, given map[string]a
 	}
 	f, has, err := a.managerFleet(ctx)
 	if err != nil {
-		if c, ok := a.readFleetOrderCache(); ok && c.hostLimits(host) != nil {
-			return nil, fmt.Errorf("the fleet controller keeps %s's limits and didn't answer, so nothing was changed: %w", host.Name, err)
-		}
-		return none, nil
+		return nil, fmt.Errorf("the fleet controller may keep %s's limits and didn't answer, so nothing was changed: %w", host.Name, err)
 	}
 	if !has || (fleetOrder{Limits: f.Limits}).hostLimits(host) == nil {
 		return none, nil
@@ -129,7 +142,6 @@ func (a *App) saveLimits(ctx context.Context, client *controller.Client, host fl
 	if err != nil {
 		return got, fmt.Errorf("the fleet controller didn't take %s's limits: %w", host.Name, err)
 	}
-	a.managerFleetOrder(ctx) // the cached copy, so a manager that then stops answering doesn't undo this
 	return got, nil
 }
 

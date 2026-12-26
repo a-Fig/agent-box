@@ -263,9 +263,6 @@ func (a *App) setupSandbox(ctx context.Context, k sandboxKind, o sandboxSetup) e
 	if err != nil {
 		return err
 	}
-	if err := saveLimits(ctx); err != nil {
-		return err
-	}
 	if !rerun { // the state of one removed before is still here, for its month's spend
 		if err := h.update(ctx, func(st *sandboxState) error { st.Paused = false; return nil }); err != nil {
 			return err
@@ -307,6 +304,9 @@ func (a *App) setupSandbox(ctx context.Context, k sandboxKind, o sandboxSetup) e
 	fmt.Fprintf(out, "%s:\n%s", hostsPath, lineDiff(before, after))
 	if _, err := a.configuredHosts(); err != nil {
 		return fmt.Errorf("hosts.json no longer parses: %w", err)
+	}
+	if err := saveLimits(ctx); err != nil {
+		return err
 	}
 	if line := a.firstNotes(ctx, o.Name, cloudNotes(k.Label+" sandboxes"), cloudSpecs); line != "" {
 		fmt.Fprintln(out, line)

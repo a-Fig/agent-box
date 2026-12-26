@@ -189,6 +189,9 @@ next sends a run there, and the page says so until then. In `box app` they apply
 that refuses them gets no runs until they change, and the page shows why. Jobs already running
 keep the limits they started with.
 
+Removing a host leaves its limits on the manager, so one set up again under the same name gets them
+back at its first run.
+
 From then on the manager's limits win: `box hosts set` and `box setup` change them there too, and
 refuse on a laptop without `controller-host-token`. With no manager, only `box app` can save.
 The manager, the hosts' `boxd` and `box` all have to be from 2026-12-26 or later: an older `box`

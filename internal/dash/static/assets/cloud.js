@@ -10,7 +10,7 @@
 // runner before it next sends a run there.
 
 import { h, icon, timeEl } from "./dom.js";
-import { S, hostID, post, applyCloud, changed, toast, inApp, call } from "./store.js";
+import { S, cloudID, post, applyCloud, changed, toast, inApp, call } from "./store.js";
 import { hint } from "./tip.js";
 import { section, empty, confirmDialog } from "./views.js";
 import { hostKind } from "./host.js";
@@ -196,7 +196,7 @@ const drafts = new Map(); // a cloud host's name → { limit: what is typed }, s
 let saving = ""; // the host whose limits are being saved
 let limitsErr = null; // { name, text } of the last save
 
-const wanted = (c) => S.hostLimits[hostID(c.name)] || {};
+const wanted = (c) => S.hostLimits[cloudID(c)] || {};
 const limitNow = (c, f) => wanted(c)[f.name] ?? f.now(c);
 
 // What Save would send: the fields that differ from now, or why it can't.
@@ -224,7 +224,7 @@ async function saveLimits(c) {
   }
   saving = c.name;
   changed();
-  const id = hostID(c.name);
+  const id = cloudID(c);
   try {
     if (S.priorities) {
       const got = inApp() ? await call("limits", { id, limits: change }) : await post("/api/hosts/" + id + "/limits", change);

@@ -33,8 +33,11 @@ type fleetOrder struct {
 	Hosts     map[string]int `json:"hosts"`
 	// Off is the hosts the owner turned off (#567), by ID (host_off.go).
 	Off map[string]controller.HostOff `json:"off,omitempty"`
-	// Limits is the limits set on cloud hosts' pages (#564), by ID (host_limits.go).
-	Limits map[string]controller.HostLimits `json:"limits,omitempty"`
+	// Limits is the limits set on cloud hosts' pages (#564), by ID (host_limits.go). The file
+	// leaves them out: an old cap must not be used.
+	Limits map[string]controller.HostLimits `json:"-"`
+	// unread says there is a manager and it didn't answer, so a cloud host's limits aren't known.
+	unread bool
 }
 
 // orderSource says where a fleet's order came from, when the manager's tier
@@ -54,7 +57,7 @@ func (a *App) fleetOrderPath() string {
 // managerFleetOrder reads the tier list from GET /v1/fleet. ok is false with
 // no manager configured (no request is made) and with a manager from before
 // #537 (404 or 405), whose missing list is no reason to use an old copy.
-// Any other failure gives the cached copy, if there is one.
+// Any other failure gives the cached copy, if there is one, marked unread either way.
 func (a *App) managerFleetOrder(ctx context.Context) (fleetOrder, bool) {
 	client, err := a.configuredControllerClient()
 	if err == nil && client == nil {
@@ -74,7 +77,9 @@ func (a *App) managerFleetOrder(ctx context.Context) (fleetOrder, bool) {
 			return fleetOrder{}, false
 		}
 	}
-	return a.readFleetOrderCache()
+	c, ok := a.readFleetOrderCache()
+	c.unread = true
+	return c, ok
 }
 
 func (a *App) writeFleetOrderCache(c fleetOrder) {
@@ -140,10 +145,14 @@ func (a *App) startFleetOrder(ctx context.Context) func() (fleetOrder, bool) {
 
 // apply gives each target the list's number, when the list names it, and
 // marks it so that its boxd's own priority doesn't replace it. A host the
-// owner turned off is marked too: it isn't probed, and takes no run. A cloud host gets its limits.
+// owner turned off is marked too: it isn't probed, and takes no run. A cloud host gets its limits, or
+// takes no run when they couldn't be read.
 func (o fleetOrder) apply(targets []fleetHost) []fleetHost {
 	for i := range targets {
-		targets[i].off, targets[i].limits = o.hostOff(targets[i]), o.hostLimits(targets[i])
+		targets[i].off = o.hostOff(targets[i])
+		if targets[i].limitsUnread = o.unread && targets[i].Kind != ""; !o.unread {
+			targets[i].limits = o.hostLimits(targets[i])
+		}
 		if p, ok := o.priority(targets[i]); ok {
 			targets[i].Priority, targets[i].managerPriority = p, true
 		}
