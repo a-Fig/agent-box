@@ -325,7 +325,7 @@ func gpuAllowed(cfg map[string]string) bool {
 	case "block":
 		return false
 	case "":
-		return !incusTrue(cfg["restricted"])
+		return cfg["restricted"] != "true"
 	}
 	return true
 }
@@ -631,22 +631,7 @@ func (a *App) projectConfigStrict(ctx context.Context) (map[string]string, error
 	if err != nil {
 		return nil, err
 	}
-	var ps []struct {
-		Name   string            `json:"name"`
-		Config map[string]string `json:"config"`
-	}
-	if err := json.Unmarshal([]byte(out), &ps); err != nil {
-		return nil, fmt.Errorf("incus project list: %w", err)
-	}
-	for _, p := range ps {
-		if p.Name == a.Project {
-			if p.Config == nil {
-				p.Config = map[string]string{}
-			}
-			return p.Config, nil
-		}
-	}
-	return nil, fmt.Errorf("incus project list: no project %s on %s", a.Project, a.Remote)
+	return mode.ProjectListConfig([]byte(out), a.Project)
 }
 
 // projectKey reads one key of the box project's config; "" if unset or unreadable.

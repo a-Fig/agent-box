@@ -151,60 +151,23 @@ func (a *App) probeFleet(ctx context.Context, dir string, hosts []fleetHost, sel
 	wg.Go(func() { notes, _, _ = a.allHostNotes(ctx, notesLineAge) })
 	for i, host := range hosts {
 		wg.Go(func() {
+			if host.Kind != "" && i >= visible {
+				return
+			}
 			hostCtx, cancel := context.WithTimeout(ctx, fleetProbeTimeout)
 			defer cancel()
-			app := *a
-			if host.Kind != "" {
-				if i >= visible {
-					return
-				}
-				rows[i] = app.probeCloudStatus(hostCtx, host)
-				return
-			}
-			app.Remote, app.Project = host.Remote, host.Project
-			app.Warn = func(string) {}
-			// An asleep overflow host's row is what its waker said: its runtime is asked nothing.
-			if st, ok := app.wakeState(hostCtx, host); ok && st.Asleep() {
-				if i == selected {
-					current = app.asleepReport(host, st)
-				}
-				if i < visible {
-					rows[i] = asleepRow(host, st, app.clock())
-				}
-				return
-			}
-			repoDir := ""
+			repoDir, warn := "", func(string) {}
 			if i == selected {
 				repoDir = dir
-				app.Warn = func(message string) { warnings = append(warnings, message) }
+				warn = func(message string) { warnings = append(warnings, message) }
 			}
-			s := app.Status(hostCtx, repoDir)
-			if s.Reachable && hostCtx.Err() != nil {
-				s = StatusReport{
-					Remote: s.Remote, Reachable: true, Mode: s.Mode, Update: s.Update, Repo: s.Repo,
-					MaxBoxes: -1, SlotsFree: -1, Error: hostCtx.Err().Error(),
-					Advice: fmt.Sprintf("unavailable: incomplete status for %s (%s)", host.Remote, hostCtx.Err()),
-				}
-			}
+			row, s := a.probeHost(hostCtx, host, repoDir, i < visible, warn)
 			if i == selected {
 				current = s
 			}
-			if i >= visible {
-				return
+			if i < visible {
+				rows[i] = row
 			}
-			row := fleetHostStatus{
-				Name: host.Name, Remote: host.Remote, Project: host.Project, Priority: host.Priority, Role: host.Role,
-				Reachable: s.Reachable, Available: s.Available, Error: s.Error,
-				Mode: s.Mode, Room: s.Room, Sizes: s.Sizes, GPU: s.GPU,
-			}
-			if s.Reachable && s.Error == "" {
-				queued, _, _, hostPrio, _, _ := app.fleetBoxdState(hostCtx, host.DashboardURL)
-				row.Queued = queued
-				if hostPrio != nil {
-					row.Priority = *hostPrio
-				}
-			}
-			rows[i] = row
 		})
 	}
 	wg.Wait()
@@ -221,6 +184,46 @@ func (a *App) probeFleet(ctx context.Context, dir string, hosts []fleetHost, sel
 	attachNotes(notes, hosts, rows)
 	current.Hosts = rows
 	return current
+}
+
+// probeHost asks one host how it is: its row, and a PC's own report. A host that isn't listed has
+// no row, so its boxd isn't asked.
+func (a *App) probeHost(ctx context.Context, host fleetHost, dir string, listed bool, warn func(string)) (row fleetHostStatus, s StatusReport) {
+	app := *a
+	if host.Kind != "" {
+		return app.probeCloudStatus(ctx, host), s
+	}
+	app.Remote, app.Project = host.Remote, host.Project
+	app.Warn = func(string) {}
+	// An asleep overflow host's row is what its waker said: its runtime is asked nothing.
+	if st, ok := app.wakeState(ctx, host); ok && st.Asleep() {
+		return asleepRow(host, st, app.clock()), app.asleepReport(host, st)
+	}
+	app.Warn = warn
+	s = app.Status(ctx, dir)
+	if s.Reachable && ctx.Err() != nil {
+		s = StatusReport{
+			Remote: s.Remote, Reachable: true, Mode: s.Mode, Update: s.Update, Repo: s.Repo,
+			MaxBoxes: -1, SlotsFree: -1, Error: ctx.Err().Error(),
+			Advice: fmt.Sprintf("unavailable: incomplete status for %s (%s)", host.Remote, ctx.Err()),
+		}
+	}
+	if !listed {
+		return row, s
+	}
+	row = fleetHostStatus{
+		Name: host.Name, Remote: host.Remote, Project: host.Project, Priority: host.Priority, Role: host.Role,
+		Reachable: s.Reachable, Available: s.Available, Error: s.Error,
+		Mode: s.Mode, Room: s.Room, Sizes: s.Sizes, GPU: s.GPU,
+	}
+	if s.Reachable && s.Error == "" {
+		var prio *int
+		row.Queued, _, _, prio, _, _ = app.fleetBoxdState(ctx, host.DashboardURL)
+		if prio != nil {
+			row.Priority = *prio
+		}
+	}
+	return row, s
 }
 
 func (a *App) probeCloudStatus(ctx context.Context, host fleetHost) fleetHostStatus {

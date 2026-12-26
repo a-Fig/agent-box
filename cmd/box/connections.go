@@ -157,7 +157,8 @@ type connection struct {
 	// ID is a host's key in the fleet controller's tier list; the controller's own row has none.
 	ID   string `json:"id,omitempty"`
 	Kind string `json:"kind"`
-	// State is ok, warn, down or asleep, and Line says it in words.
+	// State is ok, warn, down or asleep, and Line says it in words; checking, with no line, before
+	// it is asked (connectionsAsConfigured).
 	State string `json:"state"`
 	Line  string `json:"line"`
 	Where string `json:"where,omitempty"`
@@ -178,7 +179,9 @@ type connList struct {
 }
 
 // connections lists the hosts in hosts.json (or the default host without it) and the fleet
-// controller, each as it answers now.
+// controller, each as it answers now. It answers when the slowest has, so the page asks for the
+// parts instead (connectionsAsConfigured, probeConnection, fleetConnection) and draws each as it
+// comes; a page from before those asks for this.
 func (a *App) connections(ctx context.Context) connList {
 	out := connList{Kinds: connKinds, Connections: []connection{}}
 	out.Config, _ = agentBoxConfigDir()
@@ -190,67 +193,168 @@ func (a *App) connections(ctx context.Context) connList {
 		out.Error = err.Error()
 		return out
 	}
-	hosts, _ := a.configuredHosts()
+	hosts, _ := a.listedHosts()
+	down := map[string]bool{}
 	for _, row := range s.Hosts {
-		c := connection{Name: row.Name, Kind: hostKindID(row.Kind), Values: map[string]string{"priority": strconv.Itoa(row.Priority)}, ID: notesID(row.Name, "")}
-		switch {
-		case row.Asleep:
-			c.State, c.Line = "asleep", "Asleep · runtime "+row.Runtime
-			if row.RuntimeReason != "" {
-				c.Line += ": " + row.RuntimeReason
-			}
-		case !row.Reachable || row.Error != "":
-			c.State, c.Line = "down", "Not answering"
-			if row.Error != "" {
-				c.Line += ": " + row.Error
-			}
-		case row.Kind == "":
-			c.State, c.Line = "ok", strings.TrimSpace(row.Mode+" · "+row.Room)
-		default:
-			c.State, c.Line = "ok", fmt.Sprintf("%d of %d running", row.Running, row.MaxConcurrent)
-			if b := row.Budget; b != nil && b.CapUSD > 0 {
-				c.Line += fmt.Sprintf(" · $%.2f of $%.2f this month", b.SpentUSD+b.RunningUSD, b.CapUSD)
-				if b.SpentUSD+b.RunningUSD >= b.CapUSD {
-					c.State, c.Line = "warn", c.Line+", cap reached"
-				}
-			}
-			if row.Paused {
-				c.State, c.Line = "warn", "Paused · "+c.Line
-			}
-			c.Values["cap"] = ""
-			if b := row.Budget; b != nil {
-				c.Values["cap"] = strconv.FormatFloat(b.CapUSD, 'f', -1, 64)
-			}
-			c.Values["max-concurrent"] = strconv.Itoa(row.MaxConcurrent)
-			if row.maxTimeout > 0 {
-				c.Values["max-timeout"] = shortDuration(row.maxTimeout)
-			}
-			c.Values["paused"] = strconv.FormatBool(row.Paused)
-		}
-		if row.Kind != "" {
-			c.Values["mode"] = row.CloudMode
-		} else {
-			c.Values["role"] = "always-on"
-			if row.Role == roleOverflow {
-				c.Values["role"] = roleOverflow
-			}
-		}
+		// By name: hosts.json may have changed since the probes read it.
 		if i := slices.IndexFunc(hosts, func(h fleetHost) bool { return h.Name == row.Name }); i >= 0 {
-			c.ID = notesID(hosts[i].Name, hosts[i].ControllerID)
-			if hosts[i].Kind != "" {
-				c.Where = hosts[i].Endpoint
-			} else {
-				c.Values["wake"] = hosts[i].Wake
-				c.Where = hosts[i].Remote + "/" + hosts[i].Project
-			}
-		} else {
-			c.Where = row.Remote + "/" + row.Project
+			out.Connections = append(out.Connections, hostConnection(hosts[i], row))
 		}
+		down[row.Name] = !row.Reachable
+	}
+	if c := a.controllerConnection(ctx, hosts, true); c != nil {
+		out.Connections = append(out.Connections, *c)
+	} else {
+		// A host that didn't answer the probe above isn't asked again, and waited for again.
+		out.Kinds = a.managerKinds(ctx, hosts, down)
+	}
+	return out
+}
+
+// listedHosts is the hosts in hosts.json, or the default host without it.
+func (a *App) listedHosts() ([]fleetHost, error) {
+	hosts, err := a.configuredHosts()
+	if err == nil && len(hosts) == 0 {
+		hosts = []fleetHost{{Name: a.Remote, Remote: a.Remote, Project: a.Project}}
+	}
+	return hosts, err
+}
+
+// connectionsAsConfigured is the list as this laptop's files have it, with nothing asked: every
+// connection's state is checking, and the order is the copy box last read.
+func (a *App) connectionsAsConfigured() connList {
+	out := connList{Kinds: connKinds, Connections: []connection{}}
+	out.Config, _ = agentBoxConfigDir()
+	hosts, err := a.listedHosts()
+	if err != nil {
+		out.Error = err.Error()
+		return out
+	}
+	for _, h := range hosts {
+		c := connection{Name: h.Name, ID: notesID(h.Name, h.ControllerID), Kind: hostKindID(h.Kind), State: "checking"}
+		c.Where, c.Values = hostOptions(h)
+		c.Values["priority"] = strconv.Itoa(h.Priority)
 		out.Connections = append(out.Connections, c)
 	}
-	cfg, _, cfgErr := configuredController()
+	if c := a.controllerConnection(context.Background(), hosts, false); c != nil {
+		out.Connections = append(out.Connections, *c)
+		if o, ok := a.readFleetOrderCache(); ok {
+			out.Order, out.Off = orderOf(controller.Priorities{Hosts: o.Hosts}), o.Off
+			out.Order.Cached = true
+		}
+	}
+	return out
+}
+
+// probeConnection is one host of the list as it answers now. Nothing else waits for it, so it has
+// as long as a cloud runner's cold start may take, where a fleet probe gives up sooner.
+func (a *App) probeConnection(ctx context.Context, name string) (connection, error) {
+	hosts, err := a.listedHosts()
+	if err != nil {
+		return connection{}, err
+	}
+	i := slices.IndexFunc(hosts, func(h fleetHost) bool { return h.Name == name })
+	if i < 0 {
+		return connection{}, unknownHost(name, hosts)
+	}
+	timeout := fleetProbeTimeout
+	if hosts[i].Kind != "" {
+		timeout = cloudProbeTimeout
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	row, _ := a.probeHost(ctx, hosts[i], "", true, func(string) {})
+	return hostConnection(hosts[i], row), nil
+}
+
+// fleetConnection is what the page shows of the fleet controller, asked now: its own row, the
+// order and the hosts off, or, with none, the kinds with the owner's hosts to choose from.
+type fleetConnection struct {
+	Controller *connection                   `json:"controller,omitempty"`
+	Order      *orderInfo                    `json:"order,omitempty"`
+	Off        map[string]controller.HostOff `json:"off,omitempty"`
+	Kinds      []connKind                    `json:"kinds"`
+}
+
+func (a *App) fleetConnection(ctx context.Context) (fleetConnection, error) {
+	hosts, err := a.listedHosts()
+	if err != nil {
+		return fleetConnection{}, err
+	}
+	out := fleetConnection{Kinds: connKinds}
+	var wg sync.WaitGroup
+	wg.Go(func() { out.Order, out.Off = a.pageOrder(ctx) })
+	if out.Controller = a.controllerConnection(ctx, hosts, true); out.Controller == nil {
+		out.Kinds = a.managerKinds(ctx, hosts, nil)
+	}
+	wg.Wait()
+	return out, nil
+}
+
+// hostOptions is where a host is, and its options as hosts.json has them; a cloud runner has the
+// rest of its own.
+func hostOptions(h fleetHost) (where string, values map[string]string) {
+	if h.Kind != "" {
+		mode := h.Mode
+		if mode == "" {
+			mode = cloudModeFunction
+		}
+		return h.Endpoint, map[string]string{"mode": mode}
+	}
+	role := "always-on"
+	if h.Role == roleOverflow {
+		role = roleOverflow
+	}
+	return h.Remote + "/" + h.Project, map[string]string{"role": role, "wake": h.Wake}
+}
+
+// hostConnection is a host as its probe found it.
+func hostConnection(h fleetHost, row fleetHostStatus) connection {
+	c := connection{Name: h.Name, ID: notesID(h.Name, h.ControllerID), Kind: hostKindID(h.Kind)}
+	c.Where, c.Values = hostOptions(h)
+	c.Values["priority"] = strconv.Itoa(row.Priority)
 	switch {
-	case cfgErr != nil:
+	case row.Asleep:
+		c.State, c.Line = "asleep", "Asleep · runtime "+row.Runtime
+		if row.RuntimeReason != "" {
+			c.Line += ": " + row.RuntimeReason
+		}
+	case !row.Reachable || row.Error != "":
+		c.State, c.Line = "down", "Not answering"
+		if row.Error != "" {
+			c.Line += ": " + row.Error
+		}
+	case row.Kind == "":
+		c.State, c.Line = "ok", strings.TrimSpace(row.Mode+" · "+row.Room)
+	default:
+		c.State, c.Line = "ok", fmt.Sprintf("%d of %d running", row.Running, row.MaxConcurrent)
+		if b := row.Budget; b != nil && b.CapUSD > 0 {
+			c.Line += fmt.Sprintf(" · $%.2f of $%.2f this month", b.SpentUSD+b.RunningUSD, b.CapUSD)
+			if b.SpentUSD+b.RunningUSD >= b.CapUSD {
+				c.State, c.Line = "warn", c.Line+", cap reached"
+			}
+		}
+		if row.Paused {
+			c.State, c.Line = "warn", "Paused · "+c.Line
+		}
+		c.Values["cap"] = ""
+		if b := row.Budget; b != nil {
+			c.Values["cap"] = strconv.FormatFloat(b.CapUSD, 'f', -1, 64)
+		}
+		c.Values["max-concurrent"] = strconv.Itoa(row.MaxConcurrent)
+		if row.maxTimeout > 0 {
+			c.Values["max-timeout"] = shortDuration(row.maxTimeout)
+		}
+		c.Values["paused"] = strconv.FormatBool(row.Paused)
+	}
+	return c
+}
+
+// controllerConnection is the fleet controller's row, nil when there is none. Without ask it is
+// only what controller.json says.
+func (a *App) controllerConnection(ctx context.Context, hosts []fleetHost, ask bool) *connection {
+	cfg, _, cfgErr := configuredController()
+	if cfgErr != nil {
 		c := connection{Name: "controller", Kind: "cloudflare", State: "down", Line: cfgErr.Error()}
 		// Which kind it is still shows from the URL, when that much can be read.
 		if dir, err := agentBoxConfigDir(); err == nil {
@@ -258,34 +362,32 @@ func (a *App) connections(ctx context.Context) connList {
 				c.Kind = "manager"
 			}
 		}
-		out.Connections = append(out.Connections, c)
-	case cfg != nil:
-		// Where the manager is now (#530): Cloudflare, or one of the owner's hosts by name.
-		c := connection{Name: "controller", Kind: "cloudflare", Where: cfg.URL, State: "ok"}
-		where := "On Cloudflare"
-		if workerURLRe.FindString(cfg.URL) == "" {
-			c.Kind, where = "manager", "On "+managerHostName(cfg.URL, hosts)+"'s boxd"
-		}
-		if cl, err := a.configuredControllerClient(); err != nil || cl == nil {
-			c.State, c.Line = "down", fmt.Sprint(err)
-		} else if u, err := cl.Usage(ctx); err != nil {
-			c.State, c.Line = "down", where+" · not answering: "+firstLine(err.Error())
-		} else {
-			c.Line = where + " · " + strings.TrimPrefix(formatControllerUsage(u), "controller: ")
-		}
-		if cfg.PreviousURL != "" && c.State == "ok" {
-			c.State, c.Line = "warn", where+" · moved from "+cfg.PreviousURL+": cloud launches are stopped until box setup carry has run"
-		}
-		out.Connections = append(out.Connections, c)
-	default:
-		// A host that didn't answer the probe above isn't asked again, and waited for again.
-		down := map[string]bool{}
-		for _, row := range s.Hosts {
-			down[row.Name] = !row.Reachable
-		}
-		out.Kinds = a.managerKinds(ctx, hosts, down)
+		return &c
 	}
-	return out
+	if cfg == nil {
+		return nil
+	}
+	// Where the manager is now (#530): Cloudflare, or one of the owner's hosts by name.
+	c := connection{Name: "controller", Kind: "cloudflare", Where: cfg.URL, State: "ok"}
+	where := "On Cloudflare"
+	if workerURLRe.FindString(cfg.URL) == "" {
+		c.Kind, where = "manager", "On "+managerHostName(cfg.URL, hosts)+"'s boxd"
+	}
+	if !ask {
+		c.State = "checking"
+		return &c
+	}
+	if cl, err := a.configuredControllerClient(); err != nil || cl == nil {
+		c.State, c.Line = "down", fmt.Sprint(err)
+	} else if u, err := cl.Usage(ctx); err != nil {
+		c.State, c.Line = "down", where+" · not answering: "+firstLine(err.Error())
+	} else {
+		c.Line = where + " · " + strings.TrimPrefix(formatControllerUsage(u), "controller: ")
+	}
+	if cfg.PreviousURL != "" && c.State == "ok" {
+		c.State, c.Line = "warn", where+" · moved from "+cfg.PreviousURL+": cloud launches are stopped until box setup carry has run"
+	}
+	return &c
 }
 
 // managerHostName is the host in hosts.json whose boxd answers at base, or base's own name.
@@ -365,7 +467,7 @@ func (a *App) managerKinds(ctx context.Context, hosts []fleetHost, down map[stri
 func runHosts(ctx context.Context, a *App, args []string) int {
 	fs := flag.NewFlagSet("box hosts "+args[0], flag.ContinueOnError)
 	fs.SetOutput(a.Err)
-	fs.Usage = func() { fmt.Fprint(a.Err, usageText()) }
+	fs.Usage = func() { fmt.Fprint(a.Err, commandUsage("hosts")) }
 	var c hostChange
 	var err error
 	switch args[0] {
@@ -380,9 +482,8 @@ func runHosts(ctx context.Context, a *App, args []string) int {
 		role := fs.String("role", "", "")
 		wakeURL := fs.String("wake", "", "")
 		off := fs.Bool("off", false, "")
-		if parseInterspersed(fs, args[1:]) != nil || fs.NArg() != 1 {
-			fmt.Fprint(a.Err, usageText())
-			return 2
+		if err := parseInterspersed(fs, args[1:]); err != nil || fs.NArg() != 1 {
+			return badUsage(fs, err)
 		}
 		fs.Visit(func(f *flag.Flag) {
 			switch f.Name {
@@ -410,9 +511,8 @@ func runHosts(ctx context.Context, a *App, args []string) int {
 		})
 		err = a.changeHost(ctx, fs.Arg(0), c)
 	case "remove":
-		if parseInterspersed(fs, args[1:]) != nil || fs.NArg() != 1 {
-			fmt.Fprint(a.Err, usageText())
-			return 2
+		if err := parseInterspersed(fs, args[1:]); err != nil || fs.NArg() != 1 {
+			return badUsage(fs, err)
 		}
 		err = a.removeHost(fs.Arg(0))
 	}
@@ -773,7 +873,8 @@ type connResult struct {
 }
 
 // connectionsCall is what the Connections page calls in box app's window (internal/desktop binds
-// it as window.boxConnections): op is list, add, set, remove, stop or resume, arg its JSON. add,
+// it as window.boxConnections): op is hosts, probe, fleet, list, add, set, remove, stop or resume,
+// arg its JSON. hosts, probe and fleet are the list in parts, for a page that draws each as it comes. add,
 // set and remove run box setup and box hosts with the form's values as flags, and stop and resume
 // run box cloud on a cloud host, one at a time. self, update, channel and rollback are Settings'
 // row for this laptop's box (#465). notes and notes-save are a host page's notes (#499), and order
@@ -808,10 +909,15 @@ func (a *App) connectionsCall(ctx context.Context) func(op, arg string) (any, er
 				return nil, fmt.Errorf("bad request: %w", err)
 			}
 		}
-		if op == "list" {
-			return a.connections(ctx), nil
-		}
 		switch op {
+		case "list":
+			return a.connections(ctx), nil
+		case "hosts":
+			return a.connectionsAsConfigured(), nil
+		case "probe":
+			return a.probeConnection(ctx, req.Name)
+		case "fleet":
+			return a.fleetConnection(ctx)
 		case "self":
 			return selfInfo(ctx, updaterFor)
 		case "update", "channel", "rollback":

@@ -409,23 +409,9 @@ func (a *App) canPush() bool {
 
 func (a *App) statePath(job, ext string) string { return filepath.Join(a.StateDir, job+ext) }
 
-// writeFile replaces path whole: a uniquely named temporary file, then a rename.
+// writeFile replaces path whole, readable only by this user.
 func writeFile(path string, b []byte) error {
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".tmp-*")
-	if err != nil {
-		return err
-	}
-	_, werr := tmp.Write(b)
-	cerr := tmp.Close()
-	if err := errors.Join(werr, cerr); err != nil {
-		os.Remove(tmp.Name())
-		return err
-	}
-	if err := os.Rename(tmp.Name(), path); err != nil {
-		os.Remove(tmp.Name())
-		return err
-	}
-	return nil
+	return writeFileAtomic(path, b, 0o600)
 }
 
 func writeJSON(path string, v any) error {

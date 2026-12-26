@@ -66,7 +66,7 @@ func TestAsleepHostIsAskedNothingAndCanBeWoken(t *testing.T) {
 		"failed long": {wake.State{Runtime: wake.Failed, Reason: "wsl: no such distro", Since: wakeTestNow.Add(-wakeRetryAfter)}, ""},
 		"failed just": {wake.State{Runtime: wake.Failed, Reason: "wsl: no such distro", Since: wakeTestNow.Add(-wakeRetryAfter + time.Second)},
 			"asleep (runtime failed: wsl: no such distro): box tries it again 10m after a failed start"},
-		"stopping": {wake.State{Runtime: wake.Stopping, Since: wakeTestNow}, ""}, // the waker starts it again after the shutdown
+		"stopping": {wake.State{Runtime: wake.Stopping, Since: wakeTestNow}, ""}, // box asks for the start again until the shutdown is done
 	} {
 		a, incus := wakeTestApp(t, c.st, nil)
 		cands := a.probeFleetCandidates(context.Background(), []fleetHost{overflowLaptop()}, queue, "")
@@ -394,12 +394,15 @@ func TestRunOnAHostThatBeginsItsIdleShutdownWakesItAgain(t *testing.T) {
 		defer laptop.mu.Unlock()
 		st, code := wake.State{Runtime: wake.Ready, Since: wakeTestNow}, 200
 		if req.Method == http.MethodPost {
-			// The waker finishes the shutdown and starts the runtime again: a new boxd,
-			// which isn't draining.
-			starts++
-			down, laptop.preStartError = false, ""
-			delete(laptop.keys, mode.DrainingKey)
-			st, code = wake.State{Runtime: wake.Stopping, Since: wakeTestNow, Reason: "an idle shutdown is under way"}, 202
+			if down || laptop.keys[mode.DrainingKey] == "true" {
+				// The shutdown ends after this answer, and the next start brings up a
+				// new boxd, which isn't draining.
+				down, laptop.preStartError = false, ""
+				delete(laptop.keys, mode.DrainingKey)
+				st, code = wake.State{Runtime: wake.Stopping, Since: wakeTestNow, Reason: "an idle shutdown is under way"}, 202
+			} else {
+				starts++
+			}
 		} else if down || laptop.keys[mode.DrainingKey] == "true" {
 			st.Runtime = wake.Stopping
 		}

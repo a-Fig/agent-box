@@ -12,7 +12,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"sort"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -53,18 +52,15 @@ func checkReason(s string, required bool, what string) (string, error) {
 
 // clientInfo is the MCP client that started box mcp, from initialize.
 type clientInfo struct {
-	Name    string `json:"name"`
-	Version string `json:"version"`
+	Name string `json:"name"`
 }
 
 // agentInfo says who asked for a run.
 type agentInfo struct {
-	Client        string `json:"client"`
-	ClientVersion string `json:"clientVersion"`
-	Session       string `json:"session"`
-	SessionSource string `json:"sessionSource"`
-	Host          string `json:"host"`
-	Worktree      string `json:"worktree"`
+	Client   string `json:"client"`
+	Session  string `json:"session"`
+	Host     string `json:"host"`
+	Worktree string `json:"worktree"`
 	// Display is what the dashboard calls the agent: the Murmur session
 	// name, which box can't learn (see session), so the worktree's folder.
 	Display string `json:"display"`
@@ -82,7 +78,6 @@ type jobMeta struct {
 	Agent     agentInfo            `json:"agent"`
 	Size      string               `json:"size"`
 	GPU       bool                 `json:"gpu"`
-	EnvNames  []string             `json:"envNames"`
 	StartedAt string               `json:"startedAt"`
 	// QueuedAt is set by boxd on a job that waited in its queue.
 	QueuedAt string         `json:"queuedAt,omitempty"`
@@ -137,12 +132,12 @@ func (a *App) session() (id, source string) {
 }
 
 func (a *App) agent(worktree string) agentInfo {
-	ag := agentInfo{Client: a.Client.Name, ClientVersion: a.Client.Version, Worktree: filepath.FromSlash(worktree),
+	ag := agentInfo{Client: a.Client.Name, Worktree: filepath.FromSlash(worktree),
 		Display: filepath.Base(filepath.FromSlash(worktree))}
 	if ag.Client == "" {
-		ag.Client, ag.ClientVersion = "cli", ""
+		ag.Client = "cli"
 	}
-	ag.Session, ag.SessionSource = a.session()
+	ag.Session, _ = a.session()
 	ag.Host, _ = os.Hostname()
 	return ag
 }
@@ -150,13 +145,8 @@ func (a *App) agent(worktree string) agentInfo {
 // runInfo is what a run records: its .meta, and the parts a refusal sends.
 func (a *App) runInfo(ctx context.Context, rp repo, o RunOpts, sz mode.Size) jobMeta {
 	branch, _ := git(ctx, a.R, rp.Top, nil, "symbolic-ref", "-q", "--short", "HEAD")
-	names := []string{}
-	for k := range o.Env {
-		names = append(names, k)
-	}
-	sort.Strings(names)
 	return jobMeta{V: 1, Reason: o.Reason, Command: displayCommand(o.Cmd), Repo: rp.Origin,
-		Branch: branch, Agent: a.agent(rp.Top), Size: sz.Name, GPU: sz.GPU, EnvNames: names, User: o.User}
+		Branch: branch, Agent: a.agent(rp.Top), Size: sz.Name, GPU: sz.GPU, User: o.User}
 }
 
 func (m *jobMeta) setSource(source *dash.SourceRevision) {

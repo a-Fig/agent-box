@@ -32,7 +32,7 @@ import (
 
 // What a passing go test leaves for a job's reportCmd to print, and its digest.
 var (
-	passReport = packReport("#box-digest go\n" + `{"Action":"pass","Package":"p","Test":"TestA"}` + "\n")
+	passReport = packReport("#box-digest go\n" + `{"Action":"box-count","Package":"p","Pass":1}` + "\n")
 	passDigest = "PASS: 1 tests passed (go test)\n"
 )
 

@@ -47,6 +47,8 @@ type orderInfo struct {
 	By    string         `json:"by,omitempty"`
 	At    *time.Time     `json:"at,omitempty"`
 	Why   string         `json:"why,omitempty"`
+	// Cached is that this is the copy box last read, not the manager's answer: it can be behind.
+	Cached bool `json:"cached,omitempty"`
 }
 
 func orderOf(p controller.Priorities) *orderInfo {
@@ -78,6 +80,7 @@ func (a *App) pageOrder(ctx context.Context) (*orderInfo, map[string]controller.
 	if err != nil || !has {
 		return nil, nil
 	}
+	a.writeFleetOrderCache(fleetOrder{FetchedAt: a.clock().UTC(), Hosts: f.Priorities.Hosts, Off: f.Off})
 	o := orderOf(f.Priorities)
 	if c, err := a.hostTokenClient(); err != nil {
 		o.Why = "The order and On/Off can't be changed here: " + firstLine(err.Error())

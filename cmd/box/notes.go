@@ -242,14 +242,13 @@ func runHostNotes(ctx context.Context, a *App, args []string) int {
 	}
 	fs := flag.NewFlagSet("box hosts notes", flag.ContinueOnError)
 	fs.SetOutput(a.Err)
-	fs.Usage = func() { fmt.Fprint(a.Err, usageText()) }
+	fs.Usage = func() { fmt.Fprint(a.Err, commandUsage("hosts")) }
 	var specs specFlags
 	if sub == "set" {
 		fs.Var(&specs, "spec", "")
 	}
-	if parseInterspersed(fs, args) != nil || fs.NArg() != 1 || (sub == "set" && len(specs) == 0) {
-		fmt.Fprint(a.Err, usageText())
-		return 2
+	if err := parseInterspersed(fs, args); err != nil || fs.NArg() != 1 || (sub == "set" && len(specs) == 0) {
+		return badUsage(fs, err)
 	}
 	name := fs.Arg(0)
 	id, err := a.hostNotesID(name)

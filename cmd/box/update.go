@@ -153,10 +153,7 @@ func (u *updater) readStamp() stamp {
 func (u *updater) writeStamp(s stamp) {
 	b, _ := json.Marshal(s)
 	os.MkdirAll(u.Dir, 0o755)
-	tmp := u.stampPath() + ".tmp"
-	if os.WriteFile(tmp, b, 0o644) == nil {
-		os.Rename(tmp, u.stampPath())
-	}
+	writeFileAtomic(u.stampPath(), b, 0o644)
 }
 
 // lock takes update.lock, or reports false if another update holds it.
@@ -486,12 +483,7 @@ func skillSync(c joinConfig, was ...string) error {
 		if !slices.Contains(was, hex.EncodeToString(sum[:])) || string(b) == skills.Box {
 			continue
 		}
-		tmp := p + ".tmp"
-		err = os.WriteFile(tmp, []byte(skills.Box), 0o644)
-		if err == nil {
-			err = os.Rename(tmp, p)
-		}
-		if err != nil {
+		if err := writeFileAtomic(p, []byte(skills.Box), 0o644); err != nil {
 			errs = append(errs, err)
 			continue
 		}
@@ -522,7 +514,7 @@ func autoUpdate(ctx context.Context, a *App) {
 }
 
 // appCheckWait bounds box app's check before it opens the window: a slow download shouldn't keep
-// the window shut. A check it cuts off is left to the window's (see appCheck).
+// the window shut. The hourly check after one it cuts off tries again.
 var appCheckWait = 30 * time.Second
 
 // appCheck is box app's check before it starts the window (#551): auto, so it does nothing within
@@ -535,24 +527,9 @@ func appCheck(ctx context.Context, a *App) {
 	if err != nil {
 		return
 	}
-	before := u.readStamp().Checked
 	cctx, cancel := context.WithTimeout(ctx, appCheckWait)
 	defer cancel()
 	u.auto(cctx)
-	if cctx.Err() == nil {
-		return
-	}
-	// Cut off, most likely mid-download on a slow link (or by Ctrl-C, after which the window
-	// still opens). auto wrote the stamp before the download,
-	// so the window's first check would skip for an hour and the next launch would be cut off
-	// again: put the check time back, and the window's check, with auto's own longer limit,
-	// downloads it now.
-	if unlock, ok := u.lock(); ok {
-		s := u.readStamp()
-		s.Checked = before
-		u.writeStamp(s)
-		unlock()
-	}
 }
 
 // autoCheck is box update --auto: one round of box mcp's check, under the same lock and stamp, for

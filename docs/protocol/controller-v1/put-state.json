@@ -81,7 +81,6 @@
             "disk": true
           },
           "idleExpiry": 7200,
-          "jobExpiry": 86400,
           "keptAfterJob": 1800
         }
       }
