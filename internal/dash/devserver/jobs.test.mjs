@@ -13,12 +13,16 @@ before(async () => {
 });
 after(() => browser?.close());
 
-// hide leaves a job out of the state the page gets, though boxd has it.
-async function jobsPage(t, hide = () => false) {
+// A cloud host, which busy has none of: with one, Jobs shows its Host select.
+const modal = { name: "modal", kind: "modal", mode: "function", paused: false, running: 0, maxConcurrent: 4, budget: null, reportedAt: new Date().toISOString(), reportedBy: "laptop" };
+
+// hide leaves a job out of the state the page gets, though boxd has it. more is added to that state.
+async function jobsPage(t, hide = () => false, more = () => ({})) {
   const page = await browser.newPage();
   page.setDefaultTimeout(5000);
   t.after(() => page.close());
   const state = await (await page.request.get(fixture + "/api/state")).json();
+  Object.assign(state, more(state));
   const shown = { ...state, jobs: state.jobs.filter((j) => !hide(j, state)) };
   await page.route("**/api/state", (route) => route.fulfill({ json: shown }));
   await page.addInitScript(() => {
@@ -92,6 +96,61 @@ test("a search that matches nothing empties the list, and clearing it brings the
   await page.getByRole("button", { name: "Clear filters" }).click();
   await finished(page).locator("a.row").first().waitFor();
   assert.equal(await finished(page).locator("a.row").count(), count);
+});
+
+test("the filters share one row, and under a narrow window's search the selects do", async (t) => {
+  const { page } = await jobsPage(t, undefined, () => ({ cloud: [modal] }));
+  const rows = () => page.locator(".filters > *").evaluateAll((els) => {
+    const by = new Map();
+    for (const el of els) {
+      const top = Math.round(el.getBoundingClientRect().top);
+      by.set(top, [...(by.get(top) || []), el.querySelector("input, select").getAttribute("aria-label")]);
+    }
+    return [...by.values()];
+  });
+  const selects = ["Repo", "Agent", "Kind", "Host", "Result"];
+  for (const width of [1600, 1264, 1040]) {
+    await page.setViewportSize({ width, height: 800 });
+    assert.deepEqual(await rows(), [["Search jobs", ...selects]], width + "px");
+  }
+  for (const width of [1039, 768]) {
+    await page.setViewportSize({ width, height: 800 });
+    assert.deepEqual(await rows(), [["Search jobs"], selects], width + "px");
+  }
+});
+
+test("each filter keeps only its jobs", async (t) => {
+  const { page, state } = await jobsPage(t, undefined, ({ jobs }) => {
+    const j = jobs.find((x) => x.state === "done");
+    return { cloud: [modal], jobs: [...jobs, { ...j, key: j.key + "-cloud", machine: "cloud/modal" }] };
+  });
+  const all = [...state.jobs, ...(await (await page.request.get(fixture + "/api/jobs?limit=200")).json()).jobs];
+  const byKey = new Map(all.map((j) => ["job-" + j.key, j]));
+  const result = (j) => (j.state === "lost" ? "lost" : j.exit == null ? "" : j.exit === 0 ? "pass" : j.exit === 130 ? "cancelled" : "fail");
+  const of = {
+    Repo: (j) => j.repo.replace(/\.git$/, "").split("/").pop(),
+    Agent: (j) => j.agent.session,
+    Kind: (j) => j.kind,
+    Host: (j) => j.machine,
+    Result: result,
+  };
+  for (const [label, field] of Object.entries(of)) {
+    const value = field(state.jobs.find((j) => j.state === "done"));
+    const loaded = page.waitForResponse("**/api/jobs?*");
+    await page.getByLabel(label, { exact: true }).selectOption(value);
+    await loaded;
+    await frame(page);
+    const keys = await page.locator(".content a.row").evaluateAll((els) => els.map((el) => el.dataset.key));
+    assert.ok(keys.length, label);
+    assert.deepEqual([...new Set(keys.map((k) => field(byKey.get(k))))], [value], label);
+    await page.getByLabel(label, { exact: true }).selectOption("");
+  }
+});
+
+test("a cloud host with no jobs left says how many are kept, not to try another search", async (t) => {
+  const { page } = await jobsPage(t, undefined, () => ({ cloud: [modal] }));
+  await page.getByLabel("Host", { exact: true }).selectOption("cloud/modal");
+  await page.getByText("Only the 50 newest cloud jobs are kept").waitFor();
 });
 
 test("a running job's badge has no animation: one costs a tenth of a core for as long as a job runs", async (t) => {

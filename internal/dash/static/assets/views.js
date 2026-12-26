@@ -1287,7 +1287,7 @@ const jobs = {
     }
     if (!live.length && !waiting.length && !done.length) {
       if (list.loading) kids.push(empty("retry", "Loading jobs…", null));
-      else if (filtered) kids.push(empty("search", "No jobs match", "Try another search, or clear the filters.", h("button", { class: "btn btn-sm btn-outline", onclick: clearFilters }, "Clear filters")));
+      else if (filtered) kids.push(empty("search", "No jobs match", isCloud(F.machine) && !S.cloud ? "Only the 50 newest cloud jobs are kept, and none of them match." : "Try another search, or clear the filters.", h("button", { class: "btn btn-sm btn-outline", onclick: clearFilters }, "Clear filters")));
       else kids.push(empty("list", "No jobs yet", "When an agent runs something with box run, it shows here with its reason."));
     }
     // Taking the finished section out and back in would lay it all out again, so what is above it
