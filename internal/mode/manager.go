@@ -57,11 +57,6 @@ const (
 	// and left it holding ReclaimLeft or less: frozen and in swap, it costs
 	// Windows next to no RAM, so its job may wait for Tyler much longer.
 	FrozenSwappedStop = 4 * time.Hour
-	// ProjectRecheck is how often the mode label is read back (and
-	// rewritten if it differs) even though nothing changed here. Two enforcers
-	// can overlap for a tick when Tyler logs in or out (the headless one
-	// and the tray); whichever ran last may have left its own values.
-	ProjectRecheck = time.Minute
 	// GPUStoppedTTL is how long a GPU box the tray stopped is kept (by
 	// shortening its user.expires), so `box job` can still say what happened
 	// and `box pull` can fetch partial output. Its job is gone either way.
@@ -97,17 +92,12 @@ type Manager struct {
 	// the project's chosen mode, publishes its own picks there, and applies
 	// the dashboard's requests. Both enforcers set it.
 	Handshake bool
-	// SeedChosen makes a manager that finds no chosen mode in the project
-	// publish its own, so the tray's saved pick becomes the project's. The
-	// headless enforcer leaves it off: its Full is a default, not a choice.
-	SeedChosen bool
-	// Persist, if set, is called with a mode adopted from the project or a
-	// request and its time, or a seeded one and no time, so the enforcer can
-	// save it on Windows like a menu click.
+	// Persist, if set, is called with a mode and its time when it is adopted
+	// from the project or a request, or is newer than the project's at the
+	// first sync, so the enforcer can save it on Windows like a menu click.
 	Persist func(Mode, time.Time)
-	// HostOff, if set, says the host is down and meant to stay down, with the
-	// pick saved on Windows. Storing a pick in Incus would start it, so
-	// BeginRelease and StorePending leave that to the first tick after a start.
+	// HostOff, if set, says the host is down and meant to stay down, so a
+	// caller outside the mode loop leaves it alone: any Incus call starts it.
 	HostOff func(context.Context) bool
 	// Logf, if set, records adopted and dropped requests.
 	Logf func(format string, args ...any)
@@ -116,14 +106,11 @@ type Manager struct {
 	chosen      Mode
 	choiceAt    time.Time // when chosen was picked: a click, or a request's time
 	chosenDirty bool      // chosen is not yet stored in ProjectChosenKey
-	seedAt      time.Time // the time a seeded pick is stored under (choiceAt stays zero)
 
 	chosenSynced bool // ProjectChosenKey was read once (guarded by tickMu)
 
 	tickMu      sync.Mutex // serialises Tick (it calls Incus)
 	applied     Mode       // mode the fields below belong to
-	projectDone bool       // mode label set for applied
-	projectAt   time.Time  // when the label was last written or read back
 	frozenSince map[string]frozenAt
 	rc          reclaims
 	swapSet     map[string]int64  // box -> init PID whose memory.swap.max was confirmed last tick
@@ -179,8 +166,8 @@ func (m *Manager) Tick(ctx context.Context, now time.Time) Status {
 
 // tick is Tick's work, with tickMu held and ctx cancelled by BeginRelease.
 func (m *Manager) tick(ctx context.Context, now time.Time) Status {
-	// One read of the project's config serves the handshake, the label
-	// recheck and the caps (see Incus.ProjectConfigs).
+	// One read of the project's config serves the handshake, the mode label
+	// and the caps (see Incus.ProjectConfigs).
 	proj, perr := m.Incus.ProjectConfigs(ctx)
 	var hsErrs []error
 	if m.Handshake {
@@ -194,26 +181,18 @@ func (m *Manager) tick(ctx context.Context, now time.Time) Status {
 	st := Status{Chosen: m.Chosen()}
 	eff := st.Chosen
 	if eff != m.applied {
-		m.applied, m.projectDone = eff, false
+		m.applied = eff
 		m.frozenSince = map[string]frozenAt{}
 		m.rc.forgetAll()
 	}
 	m.rc.init()
 
 	errs := hsErrs
-	if m.projectDone && now.Sub(m.projectAt) >= ProjectRecheck {
-		// Check the label once a minute, from the tick's project read;
-		// write only if it differs.
-		m.projectAt = now
-		if perr == nil && proj[ProjectModeKey] != string(eff) {
-			m.projectDone = false
-		}
-	}
-	if !m.projectDone {
-		if err := m.applyProject(ctx, eff); err != nil {
+	// Two enforcers can overlap for a tick when Tyler logs in or out (the
+	// headless one and the tray), and the other may have left its own label.
+	if perr == nil && proj[ProjectModeKey] != string(eff) {
+		if err := m.Incus.SetProjectConfig(ctx, ProjectModeKey, string(eff)); err != nil {
 			errs = append(errs, err)
-		} else {
-			m.projectDone, m.projectAt = true, now
 		}
 	}
 	ins, err := m.Incus.List(ctx)
@@ -242,11 +221,6 @@ func (m *Manager) tick(ctx context.Context, now time.Time) Status {
 	st.Err = errors.Join(errs...)
 	m.last = st
 	return st
-}
-
-// applyProject records the mode for box. It leaves project limits to applyCaps.
-func (m *Manager) applyProject(ctx context.Context, eff Mode) error {
-	return m.Incus.SetProjectConfig(ctx, ProjectModeKey, string(eff))
 }
 
 // applyCaps sets the project's limits.memory and limits.cpu to the mode's
@@ -497,13 +471,7 @@ func (m *Manager) thaw(ctx context.Context, eff Mode, in Instance, state string)
 // Otherwise it cancels the tick or Guard call in progress and waits for it,
 // drops queued and running reclaims and waits for their wsl.exe calls to end,
 // and keeps any new tick or Guard call from calling out until EndRelease.
-//
-// With Handshake set it then stores the latest pick that no tick has stored
-// yet (a click the cancelled tick never wrote, or one made during that
-// write), bounded by ctx: once the distro is
-// down, an enforcer that takes over (the headless one, after Quit) reads the
-// pick from the project, and would otherwise apply an older one (#204).
-func (m *Manager) BeginRelease(ctx context.Context) bool {
+func (m *Manager) BeginRelease() bool {
 	if !m.releasing.CompareAndSwap(false, true) {
 		return false
 	}
@@ -514,11 +482,6 @@ func (m *Manager) BeginRelease(ctx context.Context) bool {
 	m.cancelMu.Unlock()
 	m.tickMu.Lock()
 	m.rc.forgetAll()
-	if m.Handshake && !m.hostOff(ctx) {
-		if err := m.storeChosen(ctx); err != nil {
-			m.logf("release memory: %v", err)
-		}
-	}
 	m.tickMu.Unlock()
 	m.rc.wait()
 	return true

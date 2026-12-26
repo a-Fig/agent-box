@@ -55,13 +55,13 @@ func TestFitsKeepsTheOwnersShare(t *testing.T) {
 		}
 	}
 	// The caps are the budget: whole GiB, and limits.cpu at the CPUs boxes run on.
-	if cpus, memory := roomy.Budget().Caps(); cpus != 12 || memory != 6<<30 {
-		t.Errorf("caps = %d CPUs, %d bytes; want 12 and 6GiB", cpus, memory)
+	if b := roomy.Budget(); b.CPUs != 12 || b.Memory != 6<<30 {
+		t.Errorf("caps = %d CPUs, %d bytes; want 12 and 6GiB", b.CPUs, b.Memory)
 	}
 	// And never more than the runtime can give its boxes.
 	roomy.MemFree, roomy.RuntimeMax = 14<<30, 8<<30
-	if _, memory := roomy.Budget().Caps(); memory != 6<<30 {
-		t.Errorf("memory cap inside an 8GiB VM = %d bytes, want 6GiB", memory)
+	if b := roomy.Budget(); b.Memory != 6<<30 {
+		t.Errorf("memory cap inside an 8GiB VM = %d bytes, want 6GiB", b.Memory)
 	}
 }
 

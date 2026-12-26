@@ -362,7 +362,7 @@ func TestTrayFollowsTheHostsChannel(t *testing.T) {
 func TestTraySkipsUpdateDuringRelease(t *testing.T) {
 	inc := &noIncus{}
 	m := mode.New(inc, mode.MyPC)
-	if !m.BeginRelease(t.Context()) {
+	if !m.BeginRelease() {
 		t.Fatal("could not begin Release memory")
 	}
 	defer m.EndRelease()
@@ -405,7 +405,7 @@ func TestReleaseCutsShortTrayUpdateRead(t *testing.T) {
 		<-updateDone
 		t.Fatal("update never started reading its setting")
 	}
-	if !m.BeginRelease(ctx) {
+	if !m.BeginRelease() {
 		t.Fatal("could not begin Release memory")
 	}
 	defer m.EndRelease()
@@ -437,7 +437,7 @@ func TestTraySkipsUpdateWhenReleaseFinishesDuringVersionProbe(t *testing.T) {
 	callsAtRelease := 0
 	u.Run = func(ctx context.Context, exe string, args ...string) (string, error) {
 		if s.up {
-			if !m.BeginRelease(ctx) {
+			if !m.BeginRelease() {
 				t.Fatal("could not begin Release memory")
 			}
 			s.up = false

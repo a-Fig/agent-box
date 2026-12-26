@@ -50,29 +50,10 @@ func allActive(out []byte, n int) bool {
 	return true
 }
 
-// vmCaps holds the caps the waker asks for inside what the distro itself has: `nproc` and
-// /proc/meminfo's MemTotal line, as vmRead prints them. WSL's VM may have less memory than
-// Windows has free (its default ceiling is half the machine's), and boxes can't have more
-// than 3/4 of it or its CPUs, the caps provision/setup-host.sh gives a server. Output
-// that can't be read leaves the caps as asked.
-func vmCaps(out []byte, cpus int, memory int64) (int, int64) {
-	f := strings.Fields(string(bytes.ReplaceAll(out, []byte{0}, nil)))
-	// "16", "MemTotal:", "8040228", "kB"
-	if len(f) < 4 || f[1] != "MemTotal:" {
-		return cpus, memory
-	}
-	if n, err := strconv.Atoi(f[0]); err == nil && n > 0 {
-		cpus = min(cpus, n)
-	}
-	if kb, err := strconv.ParseInt(f[2], 10, 64); err == nil && kb > 0 {
-		memory = min(memory, kb<<10*3/4>>30<<30)
-	}
-	return cpus, memory
-}
-
 // wslMemory is the most memory WSL's VM may have on a machine with total bytes of RAM, given
 // the text of %USERPROFILE%\.wslconfig (empty when there is none): its [wsl2] memory= key, and
-// otherwise WSL's default, half the machine. A value it can't read is taken as the default.
+// otherwise WSL's default, half the machine. As in WSL, quotes around the value don't count, the first
+// memory= line is the one used, and a value that isn't a size is the default.
 func wslMemory(cfg string, total int64) int64 {
 	section := ""
 	for _, line := range strings.Split(cfg, "\n") {
@@ -86,16 +67,18 @@ func wslMemory(cfg string, total int64) int64 {
 		if !ok || section != "[wsl2]" || !strings.EqualFold(strings.TrimSpace(key), "memory") {
 			continue
 		}
-		// WSL writes sizes as 8GB or 512MB, and means powers of two.
-		val = strings.ToUpper(strings.TrimSpace(val))
-		for suffix, mult := range map[string]int64{"GB": 1 << 30, "MB": 1 << 20} {
-			if n, err := strconv.ParseInt(strings.TrimSuffix(val, suffix), 10, 64); err == nil && strings.HasSuffix(val, suffix) && n > 0 {
-				return min(n*mult, total)
+		// The sizes WSL takes (ParseMemorySize in its stringshared.h): bytes, or a unit in capitals
+		// with or without its B, in powers of two. Anything else it ignores.
+		val = strings.TrimSpace(strings.ReplaceAll(val, `"`, ""))
+		digits := strings.TrimRight(val, "BKMGT")
+		shift, ok := map[string]int{"": 0, "B": 0, "K": 10, "KB": 10, "M": 20, "MB": 20, "G": 30, "GB": 30, "T": 40, "TB": 40}[val[len(digits):]]
+		if n, err := strconv.ParseInt(digits, 10, 64); ok && err == nil && n > 0 {
+			if n > total>>shift {
+				return total
 			}
+			return n << shift
 		}
+		break
 	}
 	return total / 2
 }
-
-// vmRead is the shell line whose output vmCaps reads.
-const vmRead = "nproc; grep MemTotal: /proc/meminfo"
