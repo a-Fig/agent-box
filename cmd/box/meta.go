@@ -231,71 +231,56 @@ func (a *App) pushMeta(ctx context.Context, box, remote, tmp string, m jobMeta) 
 const refusalTimeout = 2 * time.Second
 
 // errCause is the refusal cause of err: no room or the GPU taken.
-func errCause(err error) func(context.Context) string {
-	return func(context.Context) string {
-		var g *errGPUBusy
-		switch {
-		case errors.As(err, &g):
-			return refusedGPUBusy
-		case isNoRoom(err):
-			return refusedFull
-		}
-		return ""
+func errCause(err error) string {
+	var g *errGPUBusy
+	switch {
+	case errors.As(err, &g):
+		return refusedGPUBusy
+	case isNoRoom(err):
+		return refusedFull
 	}
+	return ""
 }
 
 // pausedCause is the refusal cause of paused, a reach or check result. Only
 // My PC has a cause boxd counts. An unreachable PC or a frozen box in another
 // mode sends nothing.
-func (a *App) pausedCause(paused string) func(context.Context) string {
-	return func(ctx context.Context) string {
-		if !strings.HasSuffix(paused, " is in My PC mode") {
-			return ""
-		}
+func pausedCause(paused string) string {
+	if strings.HasSuffix(paused, " is in My PC mode") {
 		return refusedMyPC
 	}
+	return ""
 }
 
 // turnAway queues a run that can't start now when q.o.Queue allows and the
-// cause is one the queue waits out (queueable); otherwise, or if boxd won't
+// cause why is one the queue waits out (queueable); otherwise, or if boxd won't
 // take it, it refuses the run as before: exit 75.
-func (a *App) turnAway(ctx context.Context, q queueRun, msg string, cause func(context.Context) string) JobResult {
-	if q.o.Queue {
-		cctx, cancel := context.WithTimeout(ctx, refusalTimeout)
-		why := cause(cctx)
-		cancel()
-		if queueable(why, q.sz) {
-			r, qmsg, _ := a.enqueue(ctx, q)
-			if qmsg == "" {
-				return r
-			}
-			msg += "; not queued: " + qmsg
+func (a *App) turnAway(ctx context.Context, q queueRun, msg, why string) JobResult {
+	if q.o.Queue && queueable(why, q.sz) {
+		r, qmsg, _ := a.enqueue(ctx, q)
+		if qmsg == "" {
+			return r
 		}
-		cause = func(context.Context) string { return why }
+		msg += "; not queued: " + qmsg
 	}
 	detail := a.capacityHint(ctx, q.sz, q.o.Box, q.limits)
 	if detail != nil {
 		msg = "refused: " + msg + "; nothing started"
 	}
-	a.refuse(ctx, msg, q.info, cause)
+	a.refuse(ctx, msg, q.info, why)
 	a.printCapacity(detail)
 	return JobResult{State: statePaused, Code: exitPaused, Capacity: detail}
 }
 
-// refuse prints msg and tells boxd the cause, as a best effort: errors are
-// dropped, so the agent only hears the refusal. cause runs only when there
-// is somewhere to post; "" sends nothing.
-func (a *App) refuse(ctx context.Context, msg string, m jobMeta, cause func(context.Context) string) {
+// refuse prints msg and tells boxd the cause why, as a best effort: errors are
+// dropped, so the agent only hears the refusal. "" sends nothing.
+func (a *App) refuse(ctx context.Context, msg string, m jobMeta, why string) {
 	fmt.Fprintf(a.Err, "box: %s\n", msg)
-	if a.Post == nil {
+	if a.Post == nil || why == "" {
 		return
 	}
 	ctx, cancel := context.WithTimeout(ctx, refusalTimeout)
 	defer cancel()
-	why := cause(ctx)
-	if why == "" {
-		return
-	}
 	address := a.boxdURL(ctx, "/api/refusals")
 	if address == "" {
 		return

@@ -145,8 +145,10 @@ doesn't need the PC, and the PC can be off while the cloud spends.
 - When box has a controller configured, it reads the pause before it chooses a cloud host. If
   the pause is set, or can't be read within 2 s, cloud hosts are unavailable:
   "cloud paused from the dashboard" or "can't confirm cloud launches aren't paused". It fails
-  closed because the pause is about money. Without a controller, #308's pause in boxd applies
-  as before.
+  closed because the pause is about money. Without a controller, box asks
+  every boxd host in `hosts.json` that isn't asleep, even one the run can't use: a pause on any of
+  them (#308) stops cloud launches, and a host that doesn't answer isn't counted as paused. Either
+  way, a pause the run has read holds until the run ends, even if the host that said so drops off.
 - When boxd has a controller, its own `POST /api/cloud/pause` (the tailnet page's button)
   sets the controller's pause with `PUT /v1/cloud/pause`, so both pages show one switch. If the
   controller doesn't take it, boxd answers 502 and changes nothing. boxd also reads the pause
@@ -165,9 +167,8 @@ while any host is off.
   ([the dashboard's controls](controller-protocol.md#the-dashboards-controls)). The rules and limits
   are with [the list](controller-protocol.md#get-v1fleet-put-v1fleetpriorities) and
   [the off switch](controller-protocol.md#put-v1hostsidoff).
-- `GET /api/state` carries the list as `priorities`, left out when it can't be read, so that the
-  page can't save over a list it didn't see. It carries the hosts that are off as `hostsOff`, host
-  ID to `{by, at}`, left out when there are none.
+- `GET /api/state` carries the list as `priorities`. It carries the hosts that are off as
+  `hostsOff`, host ID to `{by, at}`, left out when there are none.
 - The page's Connections draws it as tiers to drag hosts between ([ui.md](ui.md), #539).
 - A PC's own dashboard takes the same two `POST`s and sends them on with its host token, `by` the
   tailnet login. boxd mirrors the list and the hosts off with the pause, from `GET /v1/fleet` once a

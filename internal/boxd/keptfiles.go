@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"time"
 
@@ -117,35 +116,14 @@ func (k *LogKeeper) KeepFiles(ctx context.Context, inc Incus, j dash.Job, kind a
 // pruneFiles deletes the kind's archives past their age, then the oldest until they fit its
 // limit. With k.mu held.
 func (k *LogKeeper) pruneFiles(kind archiveKind) {
-	now := k.Now()
 	paths, _ := filepath.Glob(filepath.Join(k.Dir, "*"+kind.ext))
-	type kept struct {
-		path string
-		size int64
-		mod  time.Time
-	}
-	var all []kept
-	var total int64
+	var files []keptLog
 	for _, p := range paths {
-		st, err := os.Stat(p)
-		if err != nil {
-			continue
+		if st, err := os.Stat(p); err == nil {
+			files = append(files, keptLog{path: p, size: st.Size(), mod: st.ModTime()})
 		}
-		if now.Sub(st.ModTime()) > kind.age {
-			os.Remove(p)
-			continue
-		}
-		all = append(all, kept{p, st.Size(), st.ModTime()})
-		total += st.Size()
 	}
-	slices.SortFunc(all, func(a, b kept) int { return a.mod.Compare(b.mod) })
-	for _, f := range all {
-		if total <= kind.all {
-			break
-		}
-		os.Remove(f.path)
-		total -= f.size
-	}
+	k.sweep(files, kind.age, kind.all)
 }
 
 // Files opens j's archive of one kind and says when it expires. fs.ErrNotExist when boxd kept none, or

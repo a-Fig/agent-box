@@ -68,7 +68,7 @@ func TestFleetProbesIndependently(t *testing.T) {
 	s := a.probeFleet(ctx, "", []fleetHost{
 		{Name: "down", Remote: "slow", Project: "frozen"},
 		{Name: "ready", Remote: "fast", Project: "work", DashboardURL: "https://example.com/dashboard/"},
-	}, 1, 2)
+	}, 1, 2, false)
 	if !s.Available || s.Remote != "fast" || len(s.Hosts) != 2 {
 		t.Fatalf("selected host = %+v", s)
 	}
@@ -103,7 +103,7 @@ func TestFleetStatusTimeoutAfterConnecting(t *testing.T) {
 		}
 		return Result{Code: 1}, nil
 	})
-	s := a.probeFleet(ctx, "", []fleetHost{{Name: "primary", Remote: "pc", Project: "agents"}}, 0, 1)
+	s := a.probeFleet(ctx, "", []fleetHost{{Name: "primary", Remote: "pc", Project: "agents"}}, 0, 1, false)
 	row := s.Hosts[0]
 	if !s.Reachable || s.Available || !row.Reachable || row.Available || row.Mode != "full" || len(row.Sizes) != 0 || row.Error != "context deadline exceeded" {
 		t.Fatalf("timed out status = %+v; row = %+v", s, row)
@@ -183,7 +183,7 @@ func TestWriteFleetPriorityDisplay(t *testing.T) {
 		s := a.probeFleet(context.Background(), "", []fleetHost{
 			{Name: "primary", Remote: "pc", Project: "agents", DashboardURL: "https://pc.example.com", Priority: 10},
 			{Name: "backup", Remote: "spare", Project: "agents", DashboardURL: "https://spare.example.com", Priority: 5},
-		}, 0, 2)
+		}, 0, 2, false)
 		if len(s.Hosts) != 2 || s.Hosts[0].Priority != 25 || s.Hosts[1].Priority != 5 {
 			t.Fatalf("probeFleet hosts = %+v, want priorities [25 5]", s.Hosts)
 		}

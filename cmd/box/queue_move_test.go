@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"strings"
@@ -286,6 +288,52 @@ func TestQueuedRunMovesToACloudHost(t *testing.T) {
 	msg := e.watch(t, r)
 	if srv.startHits != 1 || !strings.Contains(msg, "on modal (was "+r.Job+") ended, exit 0") {
 		t.Fatalf("started on modal %d times, pushed:\n%s", srv.startHits, msg)
+	}
+}
+
+// A pause read as a queued run looks for room holds as it moves. Here the PC that said so is the one
+// it leaves, whose boxd stops answering once the job is off its queue.
+func TestCloudPauseHoldsForAMove(t *testing.T) {
+	srv := newFakeRunnerV1(t)
+	host := func(remote string) *fakeFleetHost {
+		return &fakeFleetHost{remote: remote, project: mode.Project, mode: "full", keys: fullHost}
+	}
+	pc, pc2 := host("pc"), host("pc2")
+	pc.queueCapable, pc.cloudPaused = true, true
+	ff := newFakeFleet(t, pc, pc2)
+	ff.dashHosts["https://pc.example.com"], ff.dashHosts["https://pc2.example.com"] = pc, pc2
+	a, out, _, repo := cloudDispatchTestApp(t, ff, []fleetHost{
+		{Name: "pc", Remote: "pc", Project: mode.Project, DashboardURL: "https://pc.example.com"},
+		{Name: "pc2", Remote: "pc2", Project: mode.Project, DashboardURL: "https://pc2.example.com"},
+		{Name: "modal", Kind: "modal", Endpoint: srv.endpoint(), TokenFile: srv.writeTokenFile(t, t.TempDir(), "token"), Mode: "function", Priority: 1},
+	}, func(req *http.Request) (*http.Response, error) {
+		if strings.HasPrefix(req.URL.String(), srv.endpoint()) {
+			return srv.doHTTP(req)
+		}
+		pc.mu.Lock()
+		gone := len(pc.cancelled) != 0
+		pc.mu.Unlock()
+		if gone && req.URL.Host == "pc.example.com" {
+			return nil, errors.New("connection refused")
+		}
+		return ff.httpDo(req)
+	})
+	seq := 0
+	a.Rand = func() string { seq++; return fmt.Sprintf("%04x", seq) }
+	e := &moveEnv{a: a, out: out, dir: repo, alpha: pc, push: &fakePusher{}}
+	a.Push = e.push
+	r, err := a.Run(context.Background(), RunOpts{Dir: repo, Cmd: []string{"go", "test"}, Reason: "Wait for a PC or Modal.", Queue: true})
+	if err != nil || r.State != stateQueued || r.Host != "pc" {
+		t.Fatalf("Run = %+v, %v", r, err)
+	}
+	id, _ := parseJobID(r.Job)
+	box, ref, _ := strings.Cut(id.Bare, ".")
+	at := a.Now()
+	pc.queuedJobs = []dash.Job{{ID: ref, Box: box, State: dash.JobQueued, StartedAt: at, QueuedAt: &at}}
+	pc2.keys = nil // room now
+	msg := e.watch(t, r)
+	if len(pc.cancelled) != 1 || srv.startHits != 0 || len(pc2.startJobs) != 1 {
+		t.Fatalf("cancelled %v, started %d on modal and %d on pc2, pushed:\n%s", pc.cancelled, srv.startHits, len(pc2.startJobs), msg)
 	}
 }
 

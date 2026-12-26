@@ -25,15 +25,6 @@ type Client struct {
 	HTTP  *http.Client
 }
 
-// Health calls GET /v1/health.
-func (c *Client) Health(ctx context.Context) (HealthResponse, error) {
-	var out HealthResponse
-	if err := c.doJSON(ctx, http.MethodGet, "/v1/health", false, nil, &out); err != nil {
-		return HealthResponse{}, err
-	}
-	return out, nil
-}
-
 // PutState calls PUT /v1/hosts/{id}/state with the host bearer token.
 func (c *Client) PutState(ctx context.Context, id string, req PutStateRequest) error {
 	if id == "" {
@@ -46,13 +37,13 @@ func (c *Client) PutState(ctx context.Context, id string, req PutStateRequest) e
 	if err != nil {
 		return fmt.Errorf("controller: encode put state: %w", err)
 	}
-	return c.doJSON(ctx, http.MethodPut, "/v1/hosts/"+url.PathEscape(id)+"/state", true, body, nil)
+	return c.doJSON(ctx, http.MethodPut, "/v1/hosts/"+url.PathEscape(id)+"/state", body, nil)
 }
 
 // Hosts calls GET /v1/hosts with the client bearer token.
 func (c *Client) Hosts(ctx context.Context) (HostsResponse, error) {
 	var out HostsResponse
-	if err := c.doJSON(ctx, http.MethodGet, "/v1/hosts", true, nil, &out); err != nil {
+	if err := c.doJSON(ctx, http.MethodGet, "/v1/hosts", nil, &out); err != nil {
 		return HostsResponse{}, err
 	}
 	return out, nil
@@ -61,7 +52,7 @@ func (c *Client) Hosts(ctx context.Context) (HostsResponse, error) {
 // Usage calls GET /v1/usage with the client bearer token.
 func (c *Client) Usage(ctx context.Context) (UsageResponse, error) {
 	var out UsageResponse
-	if err := c.doJSON(ctx, http.MethodGet, "/v1/usage", true, nil, &out); err != nil {
+	if err := c.doJSON(ctx, http.MethodGet, "/v1/usage", nil, &out); err != nil {
 		return UsageResponse{}, err
 	}
 	return out, nil
@@ -74,7 +65,7 @@ func (c *Client) Commands(ctx context.Context, id string) (CommandsResponse, err
 		return CommandsResponse{}, errors.New("controller: host id is required")
 	}
 	var out CommandsResponse
-	if err := c.doJSON(ctx, http.MethodGet, "/v1/hosts/"+url.PathEscape(id)+"/commands", true, nil, &out); err != nil {
+	if err := c.doJSON(ctx, http.MethodGet, "/v1/hosts/"+url.PathEscape(id)+"/commands", nil, &out); err != nil {
 		return CommandsResponse{}, err
 	}
 	return out, nil
@@ -89,13 +80,13 @@ func (c *Client) PostResult(ctx context.Context, id, cid string, res CommandResu
 	if err != nil {
 		return fmt.Errorf("controller: encode command result: %w", err)
 	}
-	return c.doJSON(ctx, http.MethodPost, "/v1/hosts/"+url.PathEscape(id)+"/commands/"+url.PathEscape(cid)+"/result", true, body, nil)
+	return c.doJSON(ctx, http.MethodPost, "/v1/hosts/"+url.PathEscape(id)+"/commands/"+url.PathEscape(cid)+"/result", body, nil)
 }
 
 // CloudPause calls GET /v1/cloud/pause with either bearer token.
 func (c *Client) CloudPause(ctx context.Context) (CloudPause, error) {
 	var out CloudPause
-	if err := c.doJSON(ctx, http.MethodGet, "/v1/cloud/pause", true, nil, &out); err != nil {
+	if err := c.doJSON(ctx, http.MethodGet, "/v1/cloud/pause", nil, &out); err != nil {
 		return CloudPause{}, err
 	}
 	return out, nil
@@ -109,7 +100,7 @@ func (c *Client) SetCloudPause(ctx context.Context, paused bool, by string) (Clo
 		return CloudPause{}, fmt.Errorf("controller: encode cloud pause: %w", err)
 	}
 	var out CloudPause
-	if err := c.doJSON(ctx, http.MethodPut, "/v1/cloud/pause", true, body, &out); err != nil {
+	if err := c.doJSON(ctx, http.MethodPut, "/v1/cloud/pause", body, &out); err != nil {
 		return CloudPause{}, err
 	}
 	return out, nil
@@ -121,7 +112,7 @@ func (c *Client) SetCloudPause(ctx context.Context, paused bool, by string) (Clo
 // pause is taken as on, as CloudPause's errors are.
 func (c *Client) Fleet(ctx context.Context) (Fleet, error) {
 	var out Fleet
-	if err := c.doJSON(ctx, http.MethodGet, "/v1/fleet", true, nil, &out); err != nil {
+	if err := c.doJSON(ctx, http.MethodGet, "/v1/fleet", nil, &out); err != nil {
 		return Fleet{}, err
 	}
 	return out, nil
@@ -139,7 +130,7 @@ func (c *Client) PutPriorities(ctx context.Context, hosts map[string]int, by str
 		return Priorities{}, fmt.Errorf("controller: encode priorities: %w", err)
 	}
 	var out Priorities
-	if err := c.doJSON(ctx, http.MethodPut, "/v1/fleet/priorities", true, body, &out); err != nil {
+	if err := c.doJSON(ctx, http.MethodPut, "/v1/fleet/priorities", body, &out); err != nil {
 		return Priorities{}, err
 	}
 	return out, nil
@@ -156,7 +147,7 @@ func (c *Client) SetHostOff(ctx context.Context, id string, off bool, by string)
 		return HostOffChange{}, fmt.Errorf("controller: encode host off: %w", err)
 	}
 	var out HostOffChange
-	if err := c.doJSON(ctx, http.MethodPut, "/v1/hosts/"+url.PathEscape(id)+"/off", true, body, &out); err != nil {
+	if err := c.doJSON(ctx, http.MethodPut, "/v1/hosts/"+url.PathEscape(id)+"/off", body, &out); err != nil {
 		return HostOffChange{}, err
 	}
 	return out, nil
@@ -165,7 +156,7 @@ func (c *Client) SetHostOff(ctx context.Context, id string, off bool, by string)
 // Notes calls GET /v1/notes: every host's notes (#478).
 func (c *Client) Notes(ctx context.Context) (NotesResponse, error) {
 	var out NotesResponse
-	if err := c.doJSON(ctx, http.MethodGet, "/v1/notes", true, nil, &out); err != nil {
+	if err := c.doJSON(ctx, http.MethodGet, "/v1/notes", nil, &out); err != nil {
 		return NotesResponse{}, err
 	}
 	return out, nil
@@ -174,7 +165,7 @@ func (c *Client) Notes(ctx context.Context) (NotesResponse, error) {
 // HostNotes calls GET /v1/hosts/{id}/notes: one host's notes, rev 0 when it has none. Either token reads them.
 func (c *Client) HostNotes(ctx context.Context, id string) (HostNotes, error) {
 	var out HostNotes
-	if err := c.doJSON(ctx, http.MethodGet, "/v1/hosts/"+id+"/notes", true, nil, &out); err != nil {
+	if err := c.doJSON(ctx, http.MethodGet, "/v1/hosts/"+id+"/notes", nil, &out); err != nil {
 		return HostNotes{}, err
 	}
 	return out, nil
@@ -197,13 +188,13 @@ func (c *Client) writeNotes(ctx context.Context, method, path string, req any) (
 		return HostNotes{}, fmt.Errorf("controller: encode notes: %w", err)
 	}
 	var out HostNotes
-	if err := c.doJSON(ctx, method, path, true, body, &out); err != nil {
+	if err := c.doJSON(ctx, method, path, body, &out); err != nil {
 		return HostNotes{}, err
 	}
 	return out, nil
 }
 
-func (c *Client) doJSON(ctx context.Context, method, path string, auth bool, reqBody []byte, dst any) error {
+func (c *Client) doJSON(ctx context.Context, method, path string, reqBody []byte, dst any) error {
 	base := strings.TrimRight(strings.TrimSpace(c.URL), "/")
 	if base == "" {
 		return errors.New("controller: URL is required")
@@ -225,7 +216,7 @@ func (c *Client) doJSON(ctx context.Context, method, path string, auth bool, req
 	if reqBody != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	if auth && c.Token != "" {
+	if c.Token != "" {
 		req.Header.Set("Authorization", "Bearer "+c.Token)
 	}
 

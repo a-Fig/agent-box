@@ -35,13 +35,11 @@ func TestGoldenFixtures(t *testing.T) {
 		if !want.OK || want.Protocol != 1 {
 			t.Fatalf("unexpected health fixture: %+v", want)
 		}
-		srv := httptest.NewServer(&MemServer{HostToken: "host-secret", ClientToken: "client-secret"})
-		defer srv.Close()
-
-		c := &Client{URL: srv.URL}
-		got, err := c.Health(context.Background())
-		if err != nil || got != want {
-			t.Fatalf("Health() = %+v, %v; want %+v", got, err, want)
+		rec := httptest.NewRecorder()
+		(&MemServer{}).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/health", nil))
+		var got HealthResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil || rec.Code != http.StatusOK || got != want {
+			t.Fatalf("GET /v1/health = %d %s, want %+v", rec.Code, rec.Body, want)
 		}
 	})
 

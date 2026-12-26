@@ -12,6 +12,7 @@ import (
 
 	"github.com/a-Fig/agent-box/internal/controller"
 	"github.com/a-Fig/agent-box/internal/dash"
+	"github.com/a-Fig/agent-box/internal/mask"
 )
 
 // Cloud hosts on the page (#280; dash/cloud.go says how the reports flow). boxd only keeps what box
@@ -305,7 +306,7 @@ func (w *Watcher) reportCloudJob(j dash.Job) {
 		}
 		j = old
 	}
-	j.Command, j.Reason, j.Tail, j.Repo = Mask(j.Command), Mask(j.Reason), Mask(j.Tail), Mask(j.Repo)
+	j.Command, j.Reason, j.Tail, j.Repo = mask.Mask(j.Command), mask.Mask(j.Reason), mask.Mask(j.Tail), mask.Mask(j.Repo)
 	j.Kind = dash.Classify(j.Command, j.GPU)
 	if w.cloudJobs == nil {
 		w.cloudJobs = map[string]dash.Job{}

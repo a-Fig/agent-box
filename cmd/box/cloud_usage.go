@@ -57,9 +57,6 @@ func (a *App) postCloud(ctx context.Context, b dash.CloudUsageBody) {
 // reportJob tells the default host's boxd of a job on this cloud host, so the dashboard lists it
 // (#753): a best effort within cloudUsageTimeout, as the usage is.
 func (c *cloudHost) reportJob(ctx context.Context, id jobID, j dash.Job) {
-	if c.app == nil {
-		return
-	}
 	_, ref, _ := strings.Cut(id.Bare, ".")
 	j.ID, j.Box, j.Machine, j.StartedAt = ref, id.Box, dash.CloudMachine+c.host.Name, jobStart(id.Bare)
 	j.Key = dash.JobKey(j.Box, j.ID, j.StartedAt)
@@ -80,13 +77,7 @@ func (c *cloudHost) reportJobStart(ctx context.Context, id jobID, m jobMeta, siz
 // its watcher and a cancel call it; a job none of those sees end shows as lost. boxd has the rest
 // from the start's report, unless it restarted since: then the watch record gives what it can.
 func (c *cloudHost) reportJobEnd(ctx context.Context, id jobID, j cloudJob) {
-	if c.app == nil {
-		return
-	}
-	ended := c.app.Now().UTC()
-	if j.EndedAt != nil && !j.EndedAt.IsZero() {
-		ended = *j.EndedAt
-	}
+	_, ended := j.times(id.Bare, c.app.Now().UTC())
 	code := 0
 	if j.Exit != nil {
 		code = *j.Exit
@@ -112,7 +103,7 @@ func (c *cloudHost) reportJobEnd(ctx context.Context, id jobID, j cloudJob) {
 // include it, and reports that; both within cloudUsageTimeout.
 func (c *cloudHost) reportUsage(ctx context.Context) {
 	a := c.app
-	if a == nil || a.Post == nil {
+	if a.Post == nil {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cloudUsageTimeout)

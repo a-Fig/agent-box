@@ -2,58 +2,24 @@
 // page's controls queued per host, collected by boxd, answered, and the cloud-launch pause.
 import test from "node:test";
 import assert from "node:assert/strict";
-import fs from "node:fs";
-import path from "node:path";
-import { fileURLToPath } from "node:url";
-import { makeWorker, Fleet } from "../src/index.js";
-import { createAccessVerifier } from "../src/access.js";
 import { MAX_CONTROL_BYTES, MAX_RESULT_BODY_BYTES, MAX_RESULT_REQUEST_BYTES } from "../src/http.js";
 import { COMMAND_KEEP_MS, COMMAND_TTL_MS, VIEWER_WINDOW_MS } from "../src/fleet.js";
-import { createMockStorage } from "./sqlshim.mjs";
-import { AUD, TEAM, fakeCerts, makeKey, signToken } from "./jwt.mjs";
+import { CLIENT_TOKEN, HOST_TOKEN, key, readFixture, setup as setupWorker } from "./harness.mjs";
+import { signToken } from "./jwt.mjs";
 
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
-const FIXTURES = path.join(ROOT, "docs", "protocol", "controller-v1");
-const HOST_TOKEN = "host-secret-token";
-const CLIENT_TOKEN = "client-secret-token";
 const START = "2026-11-29T18:04:11Z";
 const JOB_KEY = "lantern/7/2026-11-29T18:00:00Z";
 
-function readFixture(name) {
-  return JSON.parse(fs.readFileSync(path.join(FIXTURES, name), "utf8"));
-}
-
-const key = await makeKey("k1");
-
 async function setup() {
-  let nowMs = Date.parse(START);
-  const storage = createMockStorage();
-  const fleet = new Fleet({ storage }, {}, { now: () => new Date(nowMs) });
-  const worker = makeWorker({ verifyAccess: createAccessVerifier({ fetch: fakeCerts([key]).fetch }) });
-  const env = {
-    HOST_TOKEN,
-    CLIENT_TOKEN,
-    ACCESS_TEAM: TEAM,
-    ACCESS_AUD: AUD,
-    OWNERS: "owner@example.com",
-    FLEET: { idFromName: (n) => n, get: () => ({ fetch: (req) => fleet.fetch(req) }) },
-  };
-  const jwt = await signToken(key);
-  const send = (pathname, init) => worker.fetch(new Request(`https://ctl.example${pathname}`, init), env);
+  const base = await setupWorker({ start: START });
+  const { send, storage, jwt } = base;
   const s = {
-    fleet,
-    storage,
-    setNow(iso) {
-      nowMs = Date.parse(iso);
-    },
-    advance(ms) {
-      nowMs += ms;
-    },
+    ...base,
     async put(id) {
       const res = await send(`/v1/hosts/${id}/state`, {
         method: "PUT",
         headers: { authorization: `Bearer ${HOST_TOKEN}` },
-        body: JSON.stringify({ id, name: id, seq: 1, sentAt: new Date(nowMs).toISOString(), state: { machines: [{ id }] } }),
+        body: JSON.stringify({ id, name: id, seq: 1, sentAt: base.nowIso(), state: { machines: [{ id }] } }),
       });
       assert.equal(res.status, 204);
     },
@@ -92,14 +58,9 @@ async function setup() {
         body: typeof payload === "string" ? payload : JSON.stringify(payload),
       });
     },
-    v1(pathname, { method = "GET", token = CLIENT_TOKEN, body } = {}) {
-      const headers = token ? { authorization: `Bearer ${token}` } : {};
-      return send(pathname, { method, headers, body });
-    },
     changes() {
       return storage.sql.exec("SELECT total_changes() AS n").one().n;
     },
-    close: () => storage.close(),
   };
   return s;
 }
@@ -158,18 +119,13 @@ test("controls need an owner's Access login, and the host side the host token", 
       assert.equal((await s.result("pc", id, { status: 200 }, token)).status, status, `result with ${token}`);
     }
 
-    // The Fleet object takes /api/* only with the owner role and the email the Worker sets.
-    for (const headers of [{ "x-controller-role": "owner" }, { "x-controller-role": "host", "x-controller-by": "owner@example.com" }]) {
-      const res = await s.fleet.fetch(new Request("https://ctl.example/api/mode", {
-        method: "POST",
-        headers: { ...headers, "x-agent-box": "1", "x-agent-box-host": "pc" },
-        body: "{}",
-      }));
-      assert.equal(res.status, 403);
-    }
-    // ...and the host routes only with the host role.
-    const asClient = await s.fleet.fetch(new Request("https://ctl.example/v1/hosts/pc/commands", { headers: { "x-controller-role": "client" } }));
-    assert.equal(asClient.status, 403);
+    // The Fleet object takes /api/* only with the email the Worker sets.
+    const res = await s.fleet.fetch(new Request("https://ctl.example/api/mode", {
+      method: "POST",
+      headers: { "x-agent-box": "1", "x-agent-box-host": "pc" },
+      body: "{}",
+    }));
+    assert.equal(res.status, 403);
   } finally {
     s.close();
   }

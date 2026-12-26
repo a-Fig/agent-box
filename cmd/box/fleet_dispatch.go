@@ -28,6 +28,8 @@ type fleetRun struct {
 	info jobMeta
 	snap worktreeSnapshot
 	ref  string
+
+	cloudPaused string // why this run may not start on a cloud host, once it has read a pause
 }
 
 // runDispatch routes a validated RunOpts either directly to the default host
@@ -133,7 +135,7 @@ func (a *App) runFleet(ctx context.Context, o RunOpts, sz mode.Size, targets []f
 			targets = list.apply(targets)
 		}
 	}
-	candidates, rest := a.probeFleetTiers(ctx, nil, targets, pickReq, info.Repo)
+	candidates, rest := a.probeFleetTiers(ctx, nil, targets, pickReq, info.Repo, &prepared.cloudPaused)
 
 	var failedSetup JobResult
 	var setupErr error
@@ -141,9 +143,10 @@ func (a *App) runFleet(ctx context.Context, o RunOpts, sz mode.Size, targets []f
 	var lastLimits []string
 	redrained := map[string]bool{} // hosts that began an idle shutdown under this run
 	for {
+		a.holdCloudPause(candidates, &prepared.cloudPaused) // a host woken below can have a pause to report
 		pick := pickFleetHost(candidates, pickReq)
 		if needsLowerTierProbe(pick, candidates, rest) && ctx.Err() == nil {
-			candidates, rest = a.probeFleetTiers(ctx, candidates, rest, pickReq, info.Repo)
+			candidates, rest = a.probeFleetTiers(ctx, candidates, rest, pickReq, info.Repo, &prepared.cloudPaused)
 			continue
 		}
 		if pick.Action == pickRefuse {
@@ -179,7 +182,7 @@ func (a *App) runFleet(ctx context.Context, o RunOpts, sz mode.Size, targets []f
 				r.Host = reporter.jobHostName
 			}
 			if len(candidates) == 1 && pick.Why != "" && candidates[0].BoxdAvailable {
-				reporter.refuse(ctx, msg, info, func(context.Context) string { return pick.Why })
+				reporter.refuse(ctx, msg, info, pick.Why)
 			} else {
 				fmt.Fprintln(a.Err, "box:", msg)
 			}

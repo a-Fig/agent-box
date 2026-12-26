@@ -2,7 +2,6 @@ package boxd
 
 import (
 	"context"
-	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
@@ -14,7 +13,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode/utf8"
 
 	"github.com/a-Fig/agent-box/internal/dash"
 	"github.com/a-Fig/agent-box/internal/jobrun"
@@ -191,10 +189,17 @@ func (k *LogKeeper) prune() {
 			os.Remove(p)
 		}
 	}
+	k.sweep(k.logs(""), keptLogsFor, keptLogsMax)
+}
+
+// sweep deletes the files past age, then the oldest until the rest fit limit, failed jobs' last.
+// With k.mu held.
+func (k *LogKeeper) sweep(files []keptLog, age time.Duration, limit int64) {
+	now := k.Now()
 	var kept []keptLog
 	var total int64
-	for _, l := range k.logs("") {
-		if now.Sub(l.mod) > keptLogsFor {
+	for _, l := range files {
+		if now.Sub(l.mod) > age {
 			os.Remove(l.path)
 			continue
 		}
@@ -211,7 +216,7 @@ func (k *LogKeeper) prune() {
 		return a.mod.Compare(b.mod)
 	})
 	for _, l := range kept {
-		if total <= keptLogsMax {
+		if total <= limit {
 			break
 		}
 		os.Remove(l.path)
@@ -248,15 +253,5 @@ func (k *LogKeeper) Read(j dash.Job, offset, limit int64, raw bool) (dash.LogChu
 	if _, err := f.ReadAt(data, offset-l.start); err != nil && !errors.Is(err, io.EOF) {
 		return dash.LogChunk{}, fmt.Errorf("reading the kept log: %w", err)
 	}
-	if !raw && offset+int64(len(data)) < size {
-		if cut := cutUTF8(data); len(cut) > 0 {
-			data = cut
-		}
-	}
-	next := offset + int64(len(data))
-	chunk := dash.LogChunk{Offset: next, Data: strings.ToValidUTF8(string(data), "�"), EOF: next >= size, Stopped: true, LogBytes: size}
-	if raw && !utf8.Valid(data) {
-		chunk.DataBase64 = base64.StdEncoding.EncodeToString(data)
-	}
-	return chunk, nil
+	return logPage(data, offset, size, raw), nil
 }

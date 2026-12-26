@@ -162,7 +162,7 @@ func TestSetupManagerWarnsWhenTheManagerSleeps(t *testing.T) {
 		_ = os.WriteFile(filepath.Join(dir, "hosts.json"), []byte(`{"hosts":[{"name":"pc","remote":"pc"},
 			{"name":"lent","remote":"lent","project":"agents","role":"overflow","dashboard_url":"https://agent-box-lent.example.ts.net","wake":"https://lent-machine.example.ts.net:7790"}]}`), 0o644)
 		var out, errb bytes.Buffer
-		a := &App{R: &setupRunner{}, Out: &out, Err: &errb, HTTP: managerState(t, c.state)}
+		a := &App{R: &setupRunner{}, Out: &out, Err: &errb, Project: "agents", HTTP: managerState(t, c.state)}
 		if c.state == "never asked" {
 			a.HTTP = func(req *http.Request) (*http.Response, error) {
 				t.Errorf("%s: asked %s %s", name, req.Method, req.URL)

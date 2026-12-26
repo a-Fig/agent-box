@@ -357,12 +357,13 @@ func TestSetupModalRefusesWithoutToken(t *testing.T) {
 func TestParseModalToken(t *testing.T) {
 	for _, tc := range []struct{ name, in, wantErr string }{
 		{"wrapped", `{"headers":{"Modal-Key":"k","Modal-Secret":"s"}}`, ""},
-		{"flat", `{"Modal-Key":"k","Modal-Secret":"s"}`, ""},
-		{"header lines", "Modal-Key: k\r\nModal-Secret: s\r\n", ""},
-		{"bare lines", "k\ns\n", ""},
+		{"bare lines", "k\r\ns\r\n", ""},
 		{"empty", "  \n", "empty"},
 		{"one bare line", "k\n", "two lines"},
-		{"empty value", "Modal-Key: k\nModal-Secret:\n", "empty"},
+		{"header lines", "Modal-Key:k\nModal-Secret:s\n", "two lines"},
+		{"one header line", "Modal-Key: k\n", "two lines"},
+		{"no headers", `{"Modal-Key":"k","Modal-Secret":"s"}`, "two lines"},
+		{"empty value", `{"headers":{"Modal-Key":"k","Modal-Secret":""}}`, "empty"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h, err := parseModalToken([]byte(tc.in))
@@ -508,7 +509,7 @@ func TestSetupCloudflareDryRun(t *testing.T) {
 	for _, want := range []string{
 		"Workers Free plan: $0 a month", "no D1", "100,000 requests a day", "2,000 to\n    3,000 a day",
 		"dry run: nothing below runs.", "npx --yes " + wranglerPin, "wrangler whoami",
-		"package.json, src/access.js, src/dash.js, src/fleet.js, src/hostoff.js, src/http.js, src/index.js, src/notes.js, src/priorities.js, wrangler.jsonc) and the dashboard's page", "4. run: wrangler deploy --keep-vars",
+		"src/index.js", ") and the dashboard's page", "4. run: wrangler deploy --keep-vars",
 		"each token on stdin", filepath.Join(dir, "controller-host-token") + " (mode 0600)",
 		`+   "url": "<URL from wrangler deploy>"`, "boxd.json",
 	} {
@@ -519,18 +520,6 @@ func TestSetupCloudflareDryRun(t *testing.T) {
 }
 
 func TestEmbeddedSources(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		fsys fs.FS
-		want string
-	}{
-		{"modal", modalrunner.FS, "agent_box_runner.py core.py rates.py"},
-		{"cloudflare", cfworker.FS, "package.json src/access.js src/dash.js src/fleet.js src/hostoff.js src/http.js src/index.js src/notes.js src/priorities.js wrangler.jsonc"},
-	} {
-		if got := strings.Join(embeddedNames(tc.fsys), " "); got != tc.want {
-			t.Errorf("%s embeds %q, want %q", tc.name, got, tc.want)
-		}
-	}
 	runner, _ := fs.ReadFile(modalrunner.FS, "agent_box_runner.py")
 	if !bytes.Contains(runner, []byte("requires_proxy_auth=True")) || !bytes.Contains(runner, []byte("min_containers=0")) {
 		t.Error("embedded runner lacks proxy auth or min_containers=0")

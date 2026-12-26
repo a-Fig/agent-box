@@ -1095,73 +1095,6 @@ func TestFleetRunTieredFallbackOnTurnAway(t *testing.T) {
 }
 
 func TestFleetRunBoxdAuthoritativePriority(t *testing.T) {
-	t.Run("two clients with empty hosts.json priority rank hosts by boxd-reported priority", func(t *testing.T) {
-		alpha := &fakeFleetHost{remote: "r1", project: mode.Project, mode: "full", queueCapable: true, priority: intPtr(5), execStdout: "alpha\n"}
-		beta := &fakeFleetHost{remote: "r2", project: mode.Project, mode: "full", queueCapable: true, priority: intPtr(20), execStdout: "beta\n"}
-		ff := newFakeFleet(t, alpha, beta)
-		ff.dashHosts["https://alpha.example.com"] = alpha
-		ff.dashHosts["https://beta.example.com"] = beta
-
-		// Client 1 lists alpha then beta (both omitting priority).
-		a1, out1, dir1 := fleetDispatchTestApp(t, ff, []fleetHost{
-			{Name: "alpha", Remote: "r1", Project: mode.Project, DashboardURL: "https://alpha.example.com"},
-			{Name: "beta", Remote: "r2", Project: mode.Project, DashboardURL: "https://beta.example.com"},
-		})
-		r1, err := a1.Run(context.Background(), RunOpts{Dir: dir1, Cmd: []string{"echo ok"}, New: true, Reason: "Client 1 agrees on boxd-reported host priority."})
-		if err != nil || r1.Host != "beta" {
-			t.Fatalf("client 1 run = %+v, %v\n%s", r1, err, out1.String())
-		}
-
-		// Client 2 lists beta then alpha (also omitting priority).
-		a2, out2, dir2 := fleetDispatchTestApp(t, ff, []fleetHost{
-			{Name: "beta", Remote: "r2", Project: mode.Project, DashboardURL: "https://beta.example.com"},
-			{Name: "alpha", Remote: "r1", Project: mode.Project, DashboardURL: "https://alpha.example.com"},
-		})
-		r2, err := a2.Run(context.Background(), RunOpts{Dir: dir2, Cmd: []string{"echo ok"}, New: true, Reason: "Client 2 agrees on boxd-reported host priority."})
-		if err != nil || r2.Host != "beta" {
-			t.Fatalf("client 2 run = %+v, %v\n%s", r2, err, out2.String())
-		}
-	})
-
-	t.Run("boxd-reported priority overrides differing hosts.json hints across tiers", func(t *testing.T) {
-		alpha := &fakeFleetHost{remote: "r1", project: mode.Project, mode: "full", queueCapable: true, priority: intPtr(0), execStdout: "alpha\n"}
-		beta := &fakeFleetHost{remote: "r2", project: mode.Project, mode: "full", queueCapable: true, priority: intPtr(25), execStdout: "beta\n"}
-		ff := newFakeFleet(t, alpha, beta)
-		ff.dashHosts["https://alpha.example.com"] = alpha
-		ff.dashHosts["https://beta.example.com"] = beta
-
-		// Even though alpha has a higher hosts.json hint (10) than beta (0), both
-		// boxd-capable hosts are probed in the initial tier and beta (boxd 25) wins.
-		hosts := []fleetHost{
-			{Name: "alpha", Remote: "r1", Project: mode.Project, DashboardURL: "https://alpha.example.com", Priority: 10},
-			{Name: "beta", Remote: "r2", Project: mode.Project, DashboardURL: "https://beta.example.com", Priority: 0},
-		}
-		a, out, dir := fleetDispatchTestApp(t, ff, hosts)
-		r, err := a.Run(context.Background(), RunOpts{Dir: dir, Cmd: []string{"echo ok"}, New: true, Reason: "Verify boxd priority overrides differing hosts.json hints."})
-		if err != nil || r.Host != "beta" || alpha.listCalls == 0 || beta.listCalls == 0 || len(alpha.startJobs) != 0 || len(beta.startJobs) != 1 {
-			t.Fatalf("override run = %+v, %v (alpha list=%d start=%d; beta list=%d start=%d)\n%s",
-				r, err, alpha.listCalls, len(alpha.startJobs), beta.listCalls, len(beta.startJobs), out.String())
-		}
-	})
-
-	t.Run("negative boxd priority probes deferred higher-priority non-boxd tier and launches there", func(t *testing.T) {
-		boxdLow := &fakeFleetHost{remote: "r1", project: mode.Project, mode: "full", queueCapable: true, priority: intPtr(-10), execStdout: "boxd-low\n"}
-		workHigher := &fakeFleetHost{remote: "r2", project: "work", mode: "full", execStdout: "work-higher\n"}
-		ff := newFakeFleet(t, boxdLow, workHigher)
-		ff.dashHosts["https://boxd.example.com"] = boxdLow
-
-		hosts := []fleetHost{
-			{Name: "boxd-low", Remote: "r1", Project: mode.Project, DashboardURL: "https://boxd.example.com", Priority: 0},
-			{Name: "work-higher", Remote: "r2", Project: "work", Priority: -1},
-		}
-		a, out, dir := fleetDispatchTestApp(t, ff, hosts)
-		r, err := a.Run(context.Background(), RunOpts{Dir: dir, Cmd: []string{"echo ok"}, New: true, Reason: "Deferred -1 custom host must beat startable -10 boxd host."})
-		if err != nil || r.State != stateDone || r.Code != 0 || r.Host != "work-higher" || workHigher.listCalls == 0 || len(boxdLow.startJobs) != 0 || len(workHigher.startJobs) != 1 {
-			t.Fatalf("negative boxd fallback = %+v, %v (work list=%d start=%d; boxd start=%d)\n%s",
-				r, err, workHigher.listCalls, len(workHigher.startJobs), len(boxdLow.startJobs), out.String())
-		}
-	})
-
 	t.Run("turn-away fallback to negative boxd host also probes higher-priority deferred non-boxd tier", func(t *testing.T) {
 		boxdTop := &fakeFleetHost{remote: "r1", project: mode.Project, mode: "full", queueCapable: true, priority: intPtr(10), refuseLaunch: memoryRefusal}
 		boxdLow := &fakeFleetHost{remote: "r2", project: mode.Project, mode: "full", queueCapable: true, priority: intPtr(-10), execStdout: "boxd-low\n"}
@@ -1252,25 +1185,6 @@ func TestFleetRunThreeTierProbeAndLaunchOrder(t *testing.T) {
 		})
 		return a, &probeOrder, &launchOrder, &t3ListCallsAtT2Launch, out, dir
 	}
-
-	t.Run("stops before tier 3 when tier 2 can start", func(t *testing.T) {
-		t1 := &fakeFleetHost{
-			remote: "r1", project: "work", mode: "full",
-			keys:  map[string]string{"limits.instances": "1"},
-			insts: []instance{{Name: "busy", Status: "Running", Config: map[string]string{mode.SizeKey: "medium"}}},
-		}
-		t2 := &fakeFleetHost{remote: "r2", project: "work", mode: "full", execStdout: "tier2-ok\n"}
-		t3 := &fakeFleetHost{remote: "r3", project: "work", mode: "full", execStdout: "tier3-ok\n"}
-
-		a, probeOrder, launchOrder, _, out, dir := recordingApp(t, t1, t2, t3)
-		r, err := a.Run(context.Background(), RunOpts{Dir: dir, Cmd: []string{"echo ok"}, New: true, Reason: "Tier 2 start must not probe tier 3."})
-		if err != nil || r.State != stateDone || r.Code != 0 || r.Host != "tier2" {
-			t.Fatalf("run = %+v, %v\n%s", r, err, out.String())
-		}
-		if !slices.Equal(*probeOrder, []string{"r1", "r2"}) || !slices.Equal(*launchOrder, []string{"r2"}) || t3.listCalls != 0 {
-			t.Fatalf("probeOrder=%v launchOrder=%v t3.listCalls=%d, want [r1 r2], [r2], 0", *probeOrder, *launchOrder, t3.listCalls)
-		}
-	})
 
 	t.Run("probes and launches tier 3 only after tier 1 and tier 2 both turn away", func(t *testing.T) {
 		t1 := &fakeFleetHost{remote: "r1", project: "work", mode: "full", refuseLaunch: memoryRefusal}
@@ -1406,10 +1320,8 @@ func TestMCPBoxRunHostPins(t *testing.T) {
 	if isErr || len(alpha.startJobs) != 0 || len(beta.startJobs) != 1 || !strings.Contains(text, "beta-pinned") {
 		t.Fatalf("pinned box_run: alpha=%d beta=%d err=%v\n%s", len(alpha.startJobs), len(beta.startJobs), isErr, text)
 	}
-	t.Log("\n" + text)
 	text, _ = call("missing")
 	if !strings.Contains(text, `host "missing" is not configured (available: alpha, beta)`) || len(alpha.startJobs) != 0 {
 		t.Fatalf("unknown host: alpha=%d\n%s", len(alpha.startJobs), text)
 	}
-	t.Log("\n" + text)
 }

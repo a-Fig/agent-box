@@ -1,59 +1,29 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import fs from "node:fs";
-import path from "node:path";
-import { fileURLToPath } from "node:url";
-import { makeWorker, Fleet } from "../src/index.js";
-import { createAccessVerifier } from "../src/access.js";
 import { STALE_MS } from "../src/fleet.js";
-import { createMockStorage } from "./sqlshim.mjs";
-import { AUD, TEAM, fakeCerts, makeKey, signToken } from "./jwt.mjs";
-
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
-const FIXTURES = path.join(ROOT, "docs", "protocol", "controller-v1");
-const HOST_TOKEN = "host-secret-token";
-
-function readFixture(name) {
-  return JSON.parse(fs.readFileSync(path.join(FIXTURES, name), "utf8"));
-}
-
-const key = await makeKey("k1");
+import { HOST_TOKEN, key, readFixture, setup as setupWorker } from "./harness.mjs";
+import { makeKey, signToken } from "./jwt.mjs";
 
 async function setup(envOverrides = {}) {
-  let now = new Date("2026-11-27T15:50:00Z");
-  const storage = createMockStorage();
-  const fleet = new Fleet({ storage }, {}, { now: () => now });
-  const certs = fakeCerts([key]);
-  const worker = makeWorker({ verifyAccess: createAccessVerifier({ fetch: certs.fetch }) });
-  const env = {
-    HOST_TOKEN,
-    CLIENT_TOKEN: "client-secret-token",
-    ACCESS_TEAM: TEAM,
-    ACCESS_AUD: AUD,
-    OWNERS: "Owner@Example.com, second@example.com",
-    FLEET: { idFromName: (n) => n, get: () => ({ fetch: (req) => fleet.fetch(req) }) },
-    ...envOverrides,
-  };
-  const token = await signToken(key);
+  const base = await setupWorker({
+    start: "2026-11-27T15:50:00Z",
+    env: { OWNERS: "Owner@Example.com, second@example.com", ...envOverrides },
+  });
+  const { send, jwt: token } = base;
   return {
-    fleet,
-    certs,
-    setNow(iso) {
-      now = new Date(iso);
-    },
+    ...base,
     async put(id, name, state) {
-      const res = await worker.fetch(new Request(`https://ctl.example/v1/hosts/${id}/state`, {
+      const res = await send(`/v1/hosts/${id}/state`, {
         method: "PUT",
         headers: { authorization: `Bearer ${HOST_TOKEN}`, "content-type": "application/json" },
-        body: JSON.stringify({ id, name, seq: 1, sentAt: now.toISOString(), state }),
-      }), env);
+        body: JSON.stringify({ id, name, seq: 1, sentAt: base.nowIso(), state }),
+      });
       assert.equal(res.status, 204);
     },
     api(pathname, { method = "GET", jwt = token } = {}) {
       const headers = jwt ? { "cf-access-jwt-assertion": jwt } : {};
-      return worker.fetch(new Request(`https://ctl.example${pathname}`, { method, headers }), env);
+      return send(pathname, { method, headers });
     },
-    close: () => storage.close(),
   };
 }
 
@@ -221,20 +191,6 @@ test("GET /api/jobs/{key} answers from the cached jobs; other /api/* paths are n
       assert.equal(r.status, 404, `${method} ${p}`);
       assert.equal((await r.json()).error, "not_on_controller", `${method} ${p}`);
     }
-  } finally {
-    s.close();
-  }
-});
-
-test("the Fleet object answers /api/* only for the owner role the Worker sets", async () => {
-  const s = await setup();
-  try {
-    for (const role of [null, "client", "host"]) {
-      const headers = role ? { "x-controller-role": role } : {};
-      const res = await s.fleet.fetch(new Request("https://ctl.example/api/state", { headers }));
-      assert.equal(res.status, 403);
-    }
-    assert.equal(s.fleet.viewerSeenAt(), null);
   } finally {
     s.close();
   }

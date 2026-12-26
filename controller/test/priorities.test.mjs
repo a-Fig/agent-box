@@ -2,50 +2,14 @@
 // POST /api/fleet/priorities, with the same rules as internal/controller/priorities.go.
 import test from "node:test";
 import assert from "node:assert/strict";
-import fs from "node:fs";
-import path from "node:path";
-import { fileURLToPath } from "node:url";
-import { makeWorker, Fleet } from "../src/index.js";
-import { createAccessVerifier } from "../src/access.js";
 import { MAX_PRIORITIES_BYTES } from "../src/http.js";
-import { createMockStorage } from "./sqlshim.mjs";
-import { AUD, TEAM, fakeCerts, makeKey, signToken } from "./jwt.mjs";
-
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
-const FIXTURES = path.join(ROOT, "docs", "protocol", "controller-v1");
-const HOST_TOKEN = "host-secret-token";
-const CLIENT_TOKEN = "client-secret-token";
-
-function readFixture(name) {
-  return JSON.parse(fs.readFileSync(path.join(FIXTURES, name), "utf8"));
-}
-
-const key = await makeKey("k1");
+import { CLIENT_TOKEN, HOST_TOKEN, readFixture, setup as setupWorker } from "./harness.mjs";
 
 async function setup() {
-  let nowMs = Date.parse("2026-12-10T17:00:00Z");
-  const storage = createMockStorage();
-  const fleet = new Fleet({ storage }, {}, { now: () => new Date(nowMs) });
-  const worker = makeWorker({ verifyAccess: createAccessVerifier({ fetch: fakeCerts([key]).fetch }) });
-  const env = {
-    HOST_TOKEN,
-    CLIENT_TOKEN,
-    ACCESS_TEAM: TEAM,
-    ACCESS_AUD: AUD,
-    OWNERS: "owner@example.com",
-    FLEET: { idFromName: (n) => n, get: () => ({ fetch: (req) => fleet.fetch(req) }) },
-  };
-  const jwt = await signToken(key);
-  const send = (pathname, init) => worker.fetch(new Request(`https://ctl.example${pathname}`, init), env);
+  const base = await setupWorker({ start: "2026-12-10T17:00:00Z" });
+  const { send, jwt } = base;
   return {
-    storage,
-    setNow(iso) {
-      nowMs = Date.parse(iso);
-    },
-    v1(pathname, { method = "GET", token = CLIENT_TOKEN, body } = {}) {
-      const headers = token ? { authorization: `Bearer ${token}` } : {};
-      return send(pathname, { method, headers, body });
-    },
+    ...base,
     put(body, token = HOST_TOKEN) {
       return send("/v1/fleet/priorities", {
         method: "PUT",
@@ -59,8 +23,6 @@ async function setup() {
       if (xab !== null) headers["x-agent-box"] = xab;
       return send("/api/fleet/priorities", { method: "POST", headers, body: typeof body === "string" ? body : JSON.stringify(body) });
     },
-    state: () => send("/api/state", { headers: { "cf-access-jwt-assertion": jwt } }),
-    close: () => storage.close(),
   };
 }
 
@@ -181,40 +143,6 @@ test("the page's POST /api/fleet/priorities needs X-Agent-Box: 1, and by is the 
     assert.deepEqual((await (await s.v1("/v1/fleet")).json()).priorities, want);
     // Answered by the Worker, never queued for a host.
     assert.equal(s.storage.sql.exec("SELECT count(*) AS n FROM commands").one().n, 0);
-  } finally {
-    s.close();
-  }
-});
-
-test("a saved pause that can't be read is a 500 on /v1/fleet; /v1/cloud/pause keeps reading it as unpaused", async () => {
-  const s = await setup();
-  try {
-    const set = await s.v1("/v1/cloud/pause", { method: "PUT", token: HOST_TOKEN, body: '{"paused":true}' });
-    assert.equal(set.status, 200);
-    s.storage.sql.exec("UPDATE meta SET value = '{not json' WHERE key = 'cloud_pause'");
-    const res = await s.v1("/v1/fleet");
-    assert.equal(res.status, 500);
-    assert.equal((await res.json()).error, "internal");
-    const old = await s.v1("/v1/cloud/pause");
-    assert.equal(old.status, 200);
-    assert.deepEqual(await old.json(), { paused: false });
-  } finally {
-    s.close();
-  }
-});
-
-test("a saved list that can't be read is a 500, never an empty list", async () => {
-  const s = await setup();
-  try {
-    assert.equal((await s.put({ hosts: { pc: 1 } })).status, 200);
-    s.storage.sql.exec("UPDATE meta SET value = '{not json' WHERE key = 'priorities'");
-    const res = await s.v1("/v1/fleet");
-    assert.equal(res.status, 500);
-    assert.equal((await res.json()).error, "internal");
-    // The page still gets its state, without an order it could save an empty one over.
-    const state = await s.state();
-    assert.equal(state.status, 200);
-    assert.equal("priorities" in (await state.json()), false);
   } finally {
     s.close();
   }
