@@ -40,17 +40,14 @@ var errNoRoom = errors.New("no room")
 // in its box settles it (lookQueued), instead of being reported as never run.
 var errMayHaveRun = errors.New("its start script may have run")
 
-// errLeaseRanOut is a start whose setup lease on a repo box ran out before
-// its script could run (#371): the job stays queued and is set up again.
-var errLeaseRanOut = errors.New("setup lease ran out")
-
-// leaseEvery is how often a start renews its setup lease on a repo box.
-var leaseEvery = jobrun.LeaseRenew
+// errBoxReplaced is a start whose repo box was deleted or made again under its
+// name during setup: the job stays queued and is set up again.
+var errBoxReplaced = errors.New("its box was replaced during setup")
 
 // HostConfig is Machine.Config: the size table and the expiry constants, and whether this host
 // has a GPU for a GPU box.
 func HostConfig(gpu bool) dash.Config {
-	c := dash.Config{GPU: gpu, IdleExpiry: int(idleTTL / time.Second), JobExpiry: int(jobTTL / time.Second),
+	c := dash.Config{GPU: gpu, IdleExpiry: int(idleTTL / time.Second),
 		KeptAfterJob: int(jobrun.EndedKeep / time.Second)}
 	for _, s := range mode.Sizes {
 		mem, _ := mode.ParseBytes(s.Memory)
@@ -189,18 +186,17 @@ func keptThrowawayWindow(in Instance, now time.Time) bool {
 // claimThrowaway reserves an idle CPU throwaway for client-side job setup.
 // The same conditional write that takes it out of the pool protects its
 // expiry. A client that disappears leaves a claim that expires on its own.
-// A client that starts what it claims (startStopped) may also take a
-// throwaway boxd stopped for idling; older clients get running ones only.
-func (w *Watcher) claimThrowaway(ctx context.Context, box, repoKey, size, job string, startStopped bool) (bool, error) {
+// It may be a throwaway boxd stopped for idling: the client starts what it claims.
+func (w *Watcher) claimThrowaway(ctx context.Context, box, repoKey, size, job string) (bool, error) {
 	return w.reserveThrowaway(ctx, box, job, func(in Instance) bool {
-		return claimable(in, w.Now(), startStopped) && in.Config[jobrun.ThrowawayRepoKey] == repoKey &&
+		return claimable(in, w.Now()) && in.Config[jobrun.ThrowawayRepoKey] == repoKey &&
 			mode.SizeOf(in.Config).Label() == size
 	})
 }
 
-func claimable(in Instance, now time.Time, startStopped bool) bool {
+func claimable(in Instance, now time.Time) bool {
 	expires, _ := time.Parse(time.RFC3339, in.Config[jobrun.ExpiresKey])
-	cooled := startStopped && in.Status == "Stopped" && in.Config[jobrun.ThrowawayStopKey] == jobrun.ThrowawayStopped
+	cooled := in.Status == "Stopped" && in.Config[jobrun.ThrowawayStopKey] == jobrun.ThrowawayStopped
 	return (in.Status == "Running" || cooled) && in.Config[jobrun.ThrowawayRepoKey] != "" && expires.After(now.Add(controlTimeout))
 }
 
@@ -881,7 +877,7 @@ func (w *Watcher) startQueued(it *queued, reuse bool, sz mode.Size, evict []Inst
 	case errors.Is(err, errMayHaveRun):
 		w.logf("boxd: queue: %s: %v; it waits for a look in its box", it.Job, err)
 		w.noRoom[it.Job] = w.startDone.Add(noRoomBackoff)
-	case errors.Is(err, errLeaseRanOut):
+	case errors.Is(err, errBoxReplaced):
 		w.logf("boxd: queue: %s: %v; it waits to be set up again", it.Job, err) // it waits on
 		w.noRoom[it.Job] = w.startDone.Add(noRoomBackoff)
 	case errors.Is(err, errNoRoom):
@@ -912,17 +908,8 @@ func (w *Watcher) startJob(ctx context.Context, it *queued, reuse bool, sz mode.
 	began := time.Now() // the run's timing line (#255): box is from here to the upload
 	box := it.Box
 	dispatched := false
-	// A repo box's reservation is a short lease, renewed while this start
-	// sets up (#371), so the box can stop soon after its last job.
-	setup := func(cfg map[string]string) (string, time.Time) {
-		if it.New {
-			return jobrun.SetupValue(it.Job, w.Now()), time.Time{}
-		}
-		return jobrun.Lease(cfg, it.Job, w.Now())
-	}
 	if !reuse {
-		v, _ := setup(nil)
-		extra := []string{"-c", jobrun.SetupKey + "=" + v}
+		extra := []string{"-c", jobrun.SetupKey + "=" + jobrun.SetupValue(it.Job, w.Now())}
 		if !it.New && it.OriginKey != "" {
 			extra = append(extra, "-c", jobrun.RepoOriginKey+"="+it.OriginKey)
 		}
@@ -946,7 +933,7 @@ func (w *Watcher) startJob(ctx context.Context, it *queued, reuse bool, sz mode.
 	// stop). The setup reservation fences a new stop before it is started.
 	start, uid := false, ""
 	originMismatch := false
-	var until time.Time
+	var others time.Time // the end of another run's reservation this one takes over
 	reserved, err := w.Incus.SetConfigIf(ctx, box, func(in Instance) map[string]string {
 		originMismatch = false
 		if it.originConflictsWith(in) {
@@ -957,11 +944,10 @@ func (w *Watcher) startJob(ctx context.Context, it *queued, reuse bool, sz mode.
 		if (in.Status != "Running" && !start) || jobrun.ThrowawayClaimed(in.Config, w.Now()) {
 			return nil
 		}
-		var v string
-		v, until = setup(in.Config)
+		others = jobrun.OtherSetup(in.Config, it.Job, others)
 		changes := map[string]string{
 			jobrun.ExpiresKey: jobrun.ProtectedExpiry,
-			jobrun.SetupKey:   v,
+			jobrun.SetupKey:   jobrun.SetupValue(it.Job, w.Now()),
 		}
 		if in.Config[jobrun.ThrowawayStopKey] == jobrun.ThrowawayStopped {
 			changes[jobrun.ThrowawayStopKey] = ""
@@ -977,19 +963,6 @@ func (w *Watcher) startJob(ctx context.Context, it *queued, reuse bool, sz mode.
 	if !reserved {
 		dispatched = true // any competing reservation owns the box now
 		return errNoRoom
-	}
-	var held *jobrun.Held
-	stopLease := func() {}
-	if !it.New {
-		held = jobrun.NewHeld(until, 0)
-		stopLease = jobrun.StartLease(ctx, held, leaseEvery, w.Now, func(ctx context.Context) (time.Time, error) {
-			until, err := w.renewLease(ctx, box, uid, it.Job)
-			if err != nil {
-				w.logf("boxd: queue: %s: renewing its setup lease: %v", it.Job, err)
-			}
-			return until, err
-		})
-		defer stopLease()
 	}
 	if start {
 		if _, err := w.Incus.CLI(ctx, "", "start", box); err != nil && !strings.Contains(strings.ToLower(err.Error()), "already running") {
@@ -1027,24 +1000,14 @@ func (w *Watcher) startJob(ctx context.Context, it *queued, reuse bool, sz mode.
 		return fmt.Errorf("push the .meta: %w", err)
 	}
 	payload := jobrun.Payload(it.Env, it.Command, time.Duration(it.Timeout)*time.Second)
-	stopLease()
-	if held != nil {
-		// One last renewal also checks that the box is the one reserved,
-		// for an upload too short for the renewals to have checked it.
-		until, err := w.renewLease(ctx, box, uid, it.Job)
-		switch {
-		case errors.Is(err, jobrun.ErrLeaseLost):
-			held.Lose()
-		case err == nil:
-			held.Renewed(until, w.Now())
-		}
-		if !held.Valid(w.Now()) {
-			// The reaper may have stopped the box, or it may have been made
-			// again under its name, so the upload may be gone. Nothing has run.
-			if err == nil {
-				err = fmt.Errorf("setting up %s took longer than its %s lease", box, jobrun.RepoLease)
-			}
-			return fmt.Errorf("%w: %v", errLeaseRanOut, err)
+	if !it.New {
+		// A box made again under its name doesn't hold the upload. Nothing has run.
+		same := false
+		if _, err := w.Incus.SetConfigIf(ctx, box, func(in Instance) map[string]string {
+			same = boxUID(in) == uid
+			return nil
+		}); err == nil && !same {
+			return fmt.Errorf("%w: %s", errBoxReplaced, box)
 		}
 	}
 	if err := w.Queue.markScript(it, now, uid); err != nil {
@@ -1059,6 +1022,9 @@ func (w *Watcher) startJob(ctx context.Context, it *queued, reuse bool, sz mode.
 		if _, perr := w.Incus.Exec(check, box, "test -e "+remote+".pid -o -e "+remote+".exit"); perr != nil {
 			return fmt.Errorf("%w: start: %w", errMayHaveRun, err)
 		}
+	}
+	if !it.New {
+		w.endSetup(ctx, box, it.Job, others)
 	}
 	check, cancel := context.WithTimeout(context.WithoutCancel(ctx), execTimeout)
 	defer cancel()
@@ -1078,23 +1044,20 @@ func (w *Watcher) startJob(ctx context.Context, it *queued, reuse bool, sz mode.
 	return nil
 }
 
-// renewLease renews job's setup lease on box, if it is still the box with
-// uid. Under the same name, a box made since doesn't hold the upload, so its
-// lease isn't renewed and runs out: the start then runs nothing.
-func (w *Watcher) renewLease(ctx context.Context, box, uid, job string) (time.Time, error) {
-	var renewed time.Time
-	ok, err := w.Incus.SetConfigIf(ctx, box, func(in Instance) map[string]string {
-		if boxUID(in) != uid {
+// endSetup ends job's reservation on a repo box once the job has started, so
+// the box can stop soon after its last job (#371). It leaves others, the end
+// of a reservation job took over, and a box another run has reserved since.
+func (w *Watcher) endSetup(ctx context.Context, box, job string, others time.Time) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), execTimeout)
+	defer cancel()
+	if _, err := w.Incus.SetConfigIf(ctx, box, func(in Instance) map[string]string {
+		if owner, _ := jobrun.SetupOwner(in.Config); owner != job {
 			return nil
 		}
-		var v string
-		v, renewed = jobrun.Lease(in.Config, job, w.Now())
-		return map[string]string{jobrun.SetupKey: v}
-	})
-	if err == nil && !ok {
-		err = fmt.Errorf("%w: %s was deleted or replaced", jobrun.ErrLeaseLost, box)
+		return map[string]string{jobrun.SetupKey: jobrun.SetupUntil(job, others)}
+	}); err != nil {
+		w.logf("boxd: queue: %s: ending its setup reservation: %v", job, err)
 	}
-	return renewed, err
 }
 
 // reapEnded gives a box whose job has ended, with nothing else running

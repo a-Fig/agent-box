@@ -20,7 +20,7 @@ func TestGoParentWithOwnFailure(t *testing.T) {
 {"Action":"fail","Package":"p","Test":"TestB/y"}
 {"Action":"fail","Package":"p","Test":"TestB"}
 `
-	got := Go(report)
+	got := goRaw(t, report, "")
 	if !strings.HasPrefix(got, "FAIL: 3 of 3 tests failed") || !strings.Contains(got, "TestA  a_test.go:5: parent broke too") || strings.Contains(got, "  TestB ") {
 		t.Fatalf("got:\n%s", got)
 	}
@@ -38,7 +38,7 @@ func TestGoLogBeforeFail(t *testing.T) {
 		{"marked", line("3: before", "") + line("4: broke", "error") + line("5: after", "") + end, "TestA  a_test.go:4: broke"},
 		{"unmarked", line("3: before", "") + line("4: broke", "") + end, "TestA  a_test.go:4: broke"},
 	} {
-		if got := Go(c.report); !strings.Contains(got, c.want) {
+		if got := goRaw(t, c.report, ""); !strings.Contains(got, c.want) {
 			t.Errorf("%s: got:\n%s", c.name, got)
 		}
 	}
@@ -47,7 +47,6 @@ func TestGoLogBeforeFail(t *testing.T) {
 // goReduce keeps a chatty test's t.Error line, and the line that continues
 // it, past its first 40 lines.
 func TestReduceKeepsLateError(t *testing.T) {
-	needs(t, "jq")
 	var b strings.Builder
 	for i := 0; i < 100; i++ {
 		fmt.Fprintf(&b, `{"Action":"output","Package":"p","Test":"TestA","Output":"    a_test.go:3: noise %d\n"}`+"\n", i)
@@ -55,15 +54,7 @@ func TestReduceKeepsLateError(t *testing.T) {
 	b.WriteString(`{"Action":"output","Package":"p","Test":"TestA","Output":"    a_test.go:4: the end\n","OutputType":"error"}` + "\n")
 	b.WriteString(`{"Action":"output","Package":"p","Test":"TestA","Output":"        why it ended\n","OutputType":"error-continue"}` + "\n")
 	b.WriteString(`{"Action":"fail","Package":"p","Test":"TestA"}` + "\n" + `{"Action":"fail","Package":"p"}` + "\n")
-	f := filepath.Join(t.TempDir(), "r.json")
-	if err := os.WriteFile(f, []byte(b.String()), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	out, err := exec.Command("jq", "-nRc", goReduce, f).Output()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := Go(string(out)); !strings.Contains(got, "TestA  a_test.go:4: the end\n      why it ended") {
+	if got := goRaw(t, b.String(), ""); !strings.Contains(got, "TestA  a_test.go:4: the end\n      why it ended") {
 		t.Fatalf("got:\n%s", got)
 	}
 }
@@ -101,20 +92,13 @@ func module(t *testing.T, test string) string {
 // Passes are counted, not listed, before the cut, so thousands of them
 // can't push a failure out of the report and make the digest say PASS.
 func TestReduceManyPassesKeepsTheFailure(t *testing.T) {
-	needs(t, "jq")
 	var b strings.Builder
 	for i := 0; i < 20000; i++ {
 		fmt.Fprintf(&b, `{"Action":"pass","Package":"example.com/some/long/package/path","Test":"TestMany/case_number_%d","Elapsed":0}`+"\n", i)
 	}
 	b.WriteString(`{"Action":"fail","Package":"example.com/some/long/package/path","Test":"TestLast"}` + "\n")
 	b.WriteString(`{"Action":"fail","Package":"example.com/some/long/package/path"}` + "\n")
-	f := filepath.Join(t.TempDir(), "r.json")
-	os.WriteFile(f, []byte(b.String()), 0o644)
-	out, err := exec.Command("jq", "-nRc", goReduce, f).Output()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := Go(string(out)); !strings.HasPrefix(got, "FAIL: 1 of 20001 tests failed (go test)") {
+	if got := goRaw(t, b.String(), ""); !strings.HasPrefix(got, "FAIL: 1 of 20001 tests failed (go test)") {
 		t.Fatalf("got:\n%s", got)
 	}
 }
@@ -170,7 +154,7 @@ func TestGoCutShortAndNoRoom(t *testing.T) {
 {"Action":"fail","Package":"p","Test":"TestA"}
 {"Action":"output","Package":"p","Test":"TestA","Output":"    a_test.go:3: no\n"}
 `
-	if got := Go(cut); !strings.HasPrefix(got, "FAIL: 1 of 1 tests failed, report cut short (go test)") {
+	if got := goDigest(cut, MaxBytes); !strings.HasPrefix(got, "FAIL: 1 of 1 tests failed, report cut short (go test)") {
 		t.Fatalf("got:\n%s", got)
 	}
 	var g strings.Builder
@@ -190,7 +174,7 @@ func TestGoCutShortAndNoRoom(t *testing.T) {
 // until the timeout, and an assertion (#110).
 func TestGoRaceTimeoutAndPaths(t *testing.T) {
 	report := read(t, "racetimeout.json")
-	got := Parse(goHead + "\n" + report + `{"Action":"box-module","Package":"example.com/dd"}` + "\n")
+	got := goRaw(t, report, "example.com/dd")
 	for _, want := range []string{
 		"FAIL: 2 of 3 tests failed, and go test timed out (go test)",
 		"TestRace  r/r_test.go:8: data race",
@@ -203,7 +187,7 @@ func TestGoRaceTimeoutAndPaths(t *testing.T) {
 		}
 	}
 	// Without the module, an assertion keeps go test's own path.
-	if got := Go(report); !strings.Contains(got, "TestAdd  a_test.go:5:") {
+	if got := goRaw(t, report, ""); !strings.Contains(got, "TestAdd  a_test.go:5:") {
 		t.Errorf("without box-module:\n%s", got)
 	}
 	if inPackage("x_test.go:3", "other.org/p", "example.com/dd") != "x_test.go:3" || inPackage("x_test.go:3", "example.com/ddx/p", "example.com/dd") != "x_test.go:3" {
@@ -223,7 +207,7 @@ func TestGoTestMainPanic(t *testing.T) {
 {"Action":"output","Package":"example.com/oddgo/mainpanic","Output":"\t_testmain.go:45 +0x9b\n"}
 {"Action":"fail","Package":"example.com/oddgo/mainpanic","Elapsed":0.01}
 `
-	if got := Go(report); !strings.Contains(got, "FAIL example.com/oddgo/mainpanic  mainpanic/p_test.go:4: panic: boom in TestMain") {
+	if got := goRaw(t, report, ""); !strings.Contains(got, "FAIL example.com/oddgo/mainpanic  mainpanic/p_test.go:4: panic: boom in TestMain") {
 		t.Fatalf("got:\n%s", got)
 	}
 }
@@ -277,7 +261,7 @@ func TestGoParentThatOnlyLogged(t *testing.T) {
 		// Without marks (before Go 1.25) any line of its own still counts.
 		{"unmarked", strings.ReplaceAll(child, `,"OutputType":"error"`, "") + parent("    x_test.go:4: setup", ""), true},
 	} {
-		got := Go(c.report)
+		got := goRaw(t, c.report, "")
 		head := "FAIL: 1 of 1 tests failed"
 		if c.listed {
 			head = "FAIL: 2 of 2 tests failed"
@@ -305,7 +289,7 @@ func TestGoTimeoutListsUnfinishedTests(t *testing.T) {
 {"Action":"output","Package":"p","Output":"FAIL\tp\t600.1s\n"}
 {"Action":"fail","Package":"p"}
 `
-	got := Go(report)
+	got := goRaw(t, report, "")
 	for _, want := range []string{
 		"FAIL: 1 of 2 tests failed, and go test timed out (go test)",
 		"TestBroken  b_test.go:7: broke",
@@ -322,7 +306,7 @@ func TestGoTimeoutListsUnfinishedTests(t *testing.T) {
 	}
 	// Only the timeout: the head says so rather than "0 of 1 failed".
 	only := strings.ReplaceAll(strings.ReplaceAll(report, `{"Action":"fail","Package":"p","Test":"TestBroken"}`, `{"Action":"pass","Package":"p","Test":"TestBroken"}`), `"OutputType":"error"`, `"OutputType":""`)
-	if got := Go(only); !strings.HasPrefix(got, "FAIL: go test timed out; 2 tests passed (go test)") {
+	if got := goRaw(t, only, ""); !strings.HasPrefix(got, "FAIL: go test timed out; 2 tests passed (go test)") {
 		t.Errorf("timeout only:\n%s", got)
 	}
 }
@@ -330,7 +314,6 @@ func TestGoTimeoutListsUnfinishedTests(t *testing.T) {
 // A hung test that logged past the reducer's first 40 lines still shows as
 // timed out: the reducer keeps go test's timeout line wherever it is (#318).
 func TestReduceKeepsTheTimeoutLine(t *testing.T) {
-	needs(t, "jq")
 	var b strings.Builder
 	b.WriteString(`{"Action":"run","Package":"p","Test":"TestWaits"}` + "\n")
 	for i := 0; i < 60; i++ {
@@ -338,13 +321,7 @@ func TestReduceKeepsTheTimeoutLine(t *testing.T) {
 	}
 	b.WriteString(`{"Action":"output","Package":"p","Test":"TestWaits","Output":"panic: test timed out after 10m0s\n"}` + "\n")
 	b.WriteString(`{"Action":"fail","Package":"p"}` + "\n")
-	cmd := exec.Command("jq", "-nRc", goReduce)
-	cmd.Stdin = strings.NewReader(b.String())
-	out, err := cmd.Output()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := Go(string(out)); !strings.Contains(got, "TIMEOUT p: go test timed out after 10m0s; still running, not failed:\n  TestWaits") {
+	if got := goRaw(t, b.String(), ""); !strings.Contains(got, "TIMEOUT p: go test timed out after 10m0s; still running, not failed:\n  TestWaits") {
 		t.Fatalf("reduced:\n%s", got)
 	}
 }
@@ -359,7 +336,7 @@ func TestGoParentFatalError(t *testing.T) {
 {"Action":"output","Package":"p","Test":"TestA","Output":"fatal error: stack overflow\n"}
 {"Action":"fail","Package":"p"}
 `
-	if got := Go(report); !strings.HasPrefix(got, "FAIL: 2 of 2 tests failed") || !strings.Contains(got, "  TestA ") {
+	if got := goRaw(t, report, ""); !strings.HasPrefix(got, "FAIL: 2 of 2 tests failed") || !strings.Contains(got, "  TestA ") {
 		t.Fatalf("got:\n%s", got)
 	}
 }
@@ -373,7 +350,7 @@ func TestGoTimeoutCap(t *testing.T) {
 	}
 	b.WriteString(`{"Action":"output","Package":"p","Output":"panic: test timed out after 10m0s\n"}` + "\n")
 	b.WriteString(`{"Action":"fail","Package":"p"}` + "\n")
-	got := Go(b.String())
+	got := goRaw(t, b.String(), "")
 	if len(got) > MaxBytes || !strings.Contains(got, "more still running") || strings.Contains(got, "more failures") {
 		t.Fatalf("%d bytes:\n%s", len(got), got)
 	}

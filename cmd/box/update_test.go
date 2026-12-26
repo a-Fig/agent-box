@@ -25,7 +25,6 @@ type fakeReleases struct {
 	newest string // the nightly channel's; "" is latest
 	asks   int
 	body   map[string]string // tag -> the asset's content, if not the usual
-	stall  bool              // Asset waits until ctx ends, as a slow download does
 }
 
 func (f *fakeReleases) Latest(ctx context.Context) (update.Release, error) {
@@ -49,10 +48,6 @@ func (f *fakeReleases) ByTag(ctx context.Context, tag string) (update.Release, e
 }
 
 func (f *fakeReleases) Asset(ctx context.Context, rel update.Release, name string) ([]byte, error) {
-	if f.stall {
-		<-ctx.Done()
-		return nil, ctx.Err()
-	}
 	if b, ok := f.body[rel.Tag]; ok {
 		return []byte(b), nil
 	}
@@ -441,44 +436,27 @@ func TestConnectionsSelfUpdate(t *testing.T) {
 	}
 }
 
-// box app checks before it opens the window (#551), so the window starts from the new box.
-func TestAppCheckInstallsBeforeTheWindow(t *testing.T) {
-	gh := &fakeReleases{latest: "v0.3.1"}
-	u, _, _ := newTestUpdater(t, "box v0.3.0 (e823842)\n", gh)
+// box app checks before it opens the window (#551), so the window starts from the new box, and
+// box update --auto is one round of box mcp's check, for the tray to run (#552).
+func TestOneCheckInstalls(t *testing.T) {
 	prev := makeUpdater
-	makeUpdater = func(*App, io.Writer) (*updater, error) { return u, nil }
 	t.Cleanup(func() { makeUpdater = prev })
+	for name, check := range map[string]func(context.Context, *App){"appCheck": appCheck, "autoCheck": autoCheck} {
+		t.Run(name, func(t *testing.T) {
+			u, _, _ := newTestUpdater(t, "box v0.3.0 (e823842)\n", &fakeReleases{latest: "v0.3.1"})
+			makeUpdater = func(*App, io.Writer) (*updater, error) { return u, nil }
 
-	t.Setenv(update.NoUpdateEnv, "1")
-	appCheck(context.Background(), &App{})
-	if got := read(t, u.Exe); !strings.HasPrefix(got, "box v0.3.0") {
-		t.Fatalf("with %s set, box.exe = %q", update.NoUpdateEnv, got)
-	}
-	t.Setenv(update.NoUpdateEnv, "")
-	appCheck(context.Background(), &App{})
-	if got := read(t, u.Exe); !strings.HasPrefix(got, "box v0.3.1") {
-		t.Fatalf("box.exe = %q", got)
-	}
-}
-
-// A check cut off before the window opens leaves the check time as it was, so the window's
-// first check, with auto's longer limit, downloads the release.
-func TestAppCheckCutOffLeavesItToTheWindow(t *testing.T) {
-	gh := &fakeReleases{latest: "v0.3.1", stall: true}
-	u, _, _ := newTestUpdater(t, "box v0.3.0 (e823842)\n", gh)
-	prev, prevWait := makeUpdater, appCheckWait
-	makeUpdater = func(*App, io.Writer) (*updater, error) { return u, nil }
-	appCheckWait = 50 * time.Millisecond
-	t.Cleanup(func() { makeUpdater, appCheckWait = prev, prevWait })
-
-	appCheck(context.Background(), &App{})
-	if s := u.readStamp(); !s.Checked.IsZero() {
-		t.Fatalf("stamp after a cut-off check: %+v", s)
-	}
-	gh.stall = false
-	u.auto(context.Background()) // the window's first check
-	if got := read(t, u.Exe); !strings.HasPrefix(got, "box v0.3.1") {
-		t.Fatalf("box.exe = %q", got)
+			t.Setenv(update.NoUpdateEnv, "1")
+			check(context.Background(), &App{})
+			if got := read(t, u.Exe); !strings.HasPrefix(got, "box v0.3.0") {
+				t.Fatalf("with %s set, box.exe = %q", update.NoUpdateEnv, got)
+			}
+			t.Setenv(update.NoUpdateEnv, "")
+			check(context.Background(), &App{})
+			if got := read(t, u.Exe); !strings.HasPrefix(got, "box v0.3.1") {
+				t.Fatalf("box.exe = %q", got)
+			}
+		})
 	}
 }
 
@@ -633,24 +611,4 @@ func TestHostHoldPinAndUnread(t *testing.T) {
 			t.Fatal("not a host with host.json")
 		}
 	})
-}
-
-// box update --auto is one round of box mcp's check, for the tray to run (#552).
-func TestAutoCheck(t *testing.T) {
-	gh := &fakeReleases{latest: "v0.3.1"}
-	u, _, _ := newTestUpdater(t, "box v0.3.0 (e823842)\n", gh)
-	prev := makeUpdater
-	makeUpdater = func(*App, io.Writer) (*updater, error) { return u, nil }
-	t.Cleanup(func() { makeUpdater = prev })
-
-	t.Setenv(update.NoUpdateEnv, "1")
-	autoCheck(context.Background(), &App{})
-	if got := read(t, u.Exe); !strings.HasPrefix(got, "box v0.3.0") {
-		t.Fatalf("with %s set, box.exe = %q", update.NoUpdateEnv, got)
-	}
-	t.Setenv(update.NoUpdateEnv, "")
-	autoCheck(context.Background(), &App{})
-	if got := read(t, u.Exe); !strings.HasPrefix(got, "box v0.3.1") {
-		t.Fatalf("box.exe = %q", got)
-	}
 }

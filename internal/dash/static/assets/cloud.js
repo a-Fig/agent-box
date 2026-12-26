@@ -12,6 +12,7 @@ import { S, post, applyCloud, changed, toast } from "./store.js";
 import { hint } from "./tip.js";
 import { section, empty, confirmDialog } from "./views.js";
 import { hostKind } from "./host.js";
+import { inApp, ours } from "./laptop.js";
 
 export { cloudPage, cloudStatus, cloudLink, cloudLine, cloudLeave };
 
@@ -84,8 +85,6 @@ function cloudLeave() {
   if (!pausing) pauseErr = "";
   if (!runnerBusy) runnerErr = null;
 }
-
-const inApp = () => typeof window.boxConnections === "function";
 
 // While box cloud runs: { name, op } of the cloud host and stop or resume. runnerErr is what went
 // wrong last, for the host named.
@@ -182,6 +181,12 @@ function controllerMeter(u) {
 function cloudPage(el, key) {
   const name = key.slice(CLOUD_KEY.length);
   const c = S.cloudHosts.get(name);
+  const asked = !c && ours().get(name);
+  if (asked) {
+    const back = h("a", { class: "btn btn-sm btn-outline", href: "#connections" }, "Open Connections");
+    el.replaceChildren(h("div", { class: "page" }, asked.state ? empty(asked.state === "down" ? "offline" : "cloud", name, asked.line, back) : empty("retry", "Checking " + name + "…", "This laptop's box is asking it how it is.")));
+    return;
+  }
   if (!c) {
     el.replaceChildren(h("div", { class: "page" }, empty("offline", "No such cloud host", "No box has reported a cloud host called " + name + " to this PC since boxd started. One shows up here once box probes it.", h("a", { class: "btn btn-sm btn-outline", href: "#overview" }, "Back to Overview"))));
     return;

@@ -48,8 +48,7 @@ func main() {
 	}
 	if *target {
 		// update-boxd.sh asks the boxd it would replace, so the choice of release is internal/update's,
-		// as the tray's is (#329). A boxd from before it fails on the flag, and the script takes the
-		// latest stable release itself, as before.
+		// as the tray's is (#329).
 		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 		defer cancel()
 		rel, ok, err := update.Target(ctx, update.Client{}, *channel, version.Tag, *hold)

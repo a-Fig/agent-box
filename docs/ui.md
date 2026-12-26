@@ -129,7 +129,8 @@ Cloudflare, which doesn't carry the box's files.
 **The sidebar** (#286, 2026-11-27) lists the daily pages (Overview, Boxes, Jobs, History), then
 **Fleet**: each PC and configured cloud host (Modal #278, Cloudflare controller #277) as a link to
 its page with a one-line status summary, using `hostKind` in `host.js` for per-kind labels and
-icons. Its foot mirrors Murmur's: connection status, Settings button, and an out-of-step notice
+icons. boxd forgets the cloud hosts when it restarts, until a `box` reports them again, so `box app`
+also lists the ones in the laptop's `hosts.json` at once, "Checking…" until each answers. Its foot mirrors Murmur's: connection status, Settings button, and an out-of-step notice
 linking to a host's page if its builds have drifted past the 2-hour auto-update window. A newly
 published release does not trigger a notice, since both builds install it within the hour.
 
@@ -145,6 +146,16 @@ form is a command's flags, drawn from `connKinds` in that file, so a new kind of
 there plus its setup command. Today Modal, Daytona and the fleet controller connect from the page (the controller with `box setup cloudflare`, #464, or on a host as below, and only while there is none: setting it up again makes new tokens every host must copy, so that stays a terminal command); the PC shows its setup instructions, and every host can be changed (priority, a PC's role and waker, and a runner's limits and
 pause) or removed. Secrets go to `box setup` on stdin and never come back to the page. In a browser
 tab, the page lists the hosts it knows and the commands.
+
+The page asks for its list in parts, because a host can be slow: a Modal runner that has been idle
+took about 9 s to answer, and about 1 s after that (measured 2026-12-25). `hosts` reads the laptop's
+files and asks nobody, so every row is there at once. Then `probe` asks one host each and `fleet` the
+controller, all at the same time, and each row fills in as its answer comes. Checked again, a row
+keeps what it last said until then. The order shows from the laptop's copy, and can be moved once
+the controller has answered, and every host it doesn't name. `list` is the whole answer in
+one, for a page or a `box` from before
+these: the page comes from the PC and the ops from the laptop, so their versions can differ.
+`internal/dash/devserver/loading.test.mjs` checks it.
 
 With a fleet controller, Connected is its tier list (#539, `assets/order.js`): numbered tiers in the
 order box tries them, hosts that share a number in one tier. A host is dragged into a tier or
@@ -175,8 +186,7 @@ pc's boxd" with the host's name from `hosts.json`; a move not yet carried
 ([cloud.md](cloud.md#moving-the-manager)) shows there as a warning. With none, **Fleet controller
 on a host** sits beside Cloudflare under Add. Its form is one choice among the hosts in
 `hosts.json` that have a tailnet `dashboard_url`, and above it the page shows what
-`box setup manager` says of each (a host that answered the list's probe is asked what it is; one
-that didn't is said to be unasked), so a host that sleeps is named, and marked "(sleeps)" in the choice, before anything is written. Connect runs
+`box setup manager` says of each (each is asked what it is), so a host that sleeps is named, and marked "(sleeps)" in the choice, before anything is written. Connect runs
 `box setup manager --url`, which writes the laptop's side; the steps for each host stay on the
 page, since box can't write a host's `/etc/agent-box`. With a controller set, neither kind offers
 Connect: moving it has steps on every host and stays a terminal's job, and each row names the
@@ -310,9 +320,9 @@ The same set everywhere, since everywhere is the same page.
 - the command, and its `kind` (see Use cases below);
 - the repo (remote URL without credentials), branch and commit;
 - the laptop's hostname and the worktree path;
-- the client: `box mcp` takes the MCP `initialize` `clientInfo` name and version, for example
+- the client: `box mcp` takes the MCP `initialize` `clientInfo` name, for example
   `claude-code` or `codex`; the CLI says `cli`;
-- the session, as `session` and `sessionSource`. Murmur has no variable for its session name (its
+- the session, as `session`. Murmur has no variable for its session name (its
   daemon gives names out; read 2026-11-24), so none is recorded. In order: `T3CODE_THREAD_ID`
   (`t3`), the T3 thread, which Claude Code and the commands Codex runs see; a tool call's
   `_meta.threadId` (`t3`), since Codex starts MCP servers with a bare environment; then
@@ -322,7 +332,7 @@ The same set everywhere, since everywhere is the same page.
 - the size and the GPU flag.
 
 It is self-reported by the agent's own cert, so it is for display, never for decisions. `--env`
-values are never recorded, only their names.
+names and values are never recorded.
 
 ### Use cases
 
@@ -543,7 +553,7 @@ controller, which counts the minute from when it queued the control, is the one 
 | `GET /api/jobs/{key}/report` | `JobReport`, the test digest and timing of an ended job whose files boxd saved, kept 7 days; `box job` reads it once the box has stopped or gone. |
 | `GET /api/jobs/{key}/files?path=` | A folder of the job's checkout, `path` inside it ("" for the checkout) (#461). A script in the box checks the job still owns `/work/<repo>`, as `box pull` does, resolves the path, links included, and refuses one that ends outside the checkout (a job could plant `ln -s /`), then lists the folder. 200 with `FileList` (`{path, entries: [{name, type: dir\|file\|link\|other, size}], more}`, at most 500 entries). 404 when the job, its box or the path is gone; 409 `frozen` or `box-down` while the box doesn't run, `replaced` when a later job replaced the checkout, `in-use` while another job that hasn't ended holds it (this one is queued behind it). |
 | `GET /api/jobs/{key}/file?path=` | One file of the checkout, after the same checks, streamed from Incus's files API as `application/octet-stream` with `Content-Disposition: attachment` and `nosniff`, so it never opens as a page of the dashboard's origin. 400 for a folder. |
-| `GET /api/history?range=day\|week\|month` | `{range, buckets, segments, queued, previous, runTimes, sizeUse, boxTime}`, where each bucket is `{start, jobs: {byResult, byKind, byRepo, byAgent}, boxHours: {bySize}, refusals: {byWhy}, medianSeconds: {byRepo}, memUsed, memSamples, memCap, queued}`, oldest first. A day has 24 hourly buckets, a week 7 daily ones and a month 30, each a UTC day. `queued` is the range's `{jobs, started, medianWaitSeconds, p90WaitSeconds}`, from the waits themselves rather than the buckets' figures. `previous` is `{byResult, boxHours, refused, queued}` added up over the span just before, cut where now falls in this one (at 18:00, a day's `previous` runs to 18:00 the day before), for the page's change against it. `jobs` counts by start; `memUsed` is the mean of the minute samples and `memSamples` how many there were. A bucket without samples has `memSamples` 0: no data, not no use. `runTimes` (mean, min, p1, p10, p25, p50, p75, p90, p99 and max, in all and by result, size, repo and kind) and `sizeUse` (how much of each size its jobs used) come from the range's passed and failed jobs, not from its buckets, since a percentile can't be rebuilt from theirs. `boxTime` is each size's seconds working, at low CPU, idle, frozen and stopped, from the minute samples, and how much of its idle and stopped time passed while jobs were queued (`internal/dash/summary.go`); `boxTimeSince` is set when that covers only part of the range. The mode timeline is `segments: [{start, end, mode}]`. |
+| `GET /api/history?range=day\|week\|month` | `{range, buckets, segments, queued, previous, runTimes, sizeUse, boxTime}`, where each bucket is `{start, jobs: {byResult, byKind, byRepo, byAgent}, boxHours: {bySize}, refusals: {byWhy}, memUsed, memSamples, memCap, queued}`, oldest first. A day has 24 hourly buckets, a week 7 daily ones and a month 30, each a UTC day. `queued` is the range's `{jobs, started, medianWaitSeconds, p90WaitSeconds}`, from the waits themselves rather than the buckets' figures. `previous` is `{byResult, boxHours, refused, queued}` added up over the span just before, cut where now falls in this one (at 18:00, a day's `previous` runs to 18:00 the day before), for the page's change against it. `jobs` counts by start; `memUsed` is the mean of the minute samples and `memSamples` how many there were. A bucket without samples has `memSamples` 0: no data, not no use. `runTimes` (mean, min, p1, p10, p25, p50, p75, p90, p99 and max, in all and by result, size, repo and kind) and `sizeUse` (how much of each size its jobs used) come from the range's passed and failed jobs, not from its buckets, since a percentile can't be rebuilt from theirs. `boxTime` is each size's seconds working, at low CPU, idle, frozen and stopped, from the minute samples, and how much of its idle and stopped time passed while jobs were queued (`internal/dash/summary.go`); `boxTimeSince` is set when that covers only part of the range. The mode timeline is `segments: [{start, end, mode}]`. |
 | `GET /api/notes` | `{notes, editable}`: this host's notes on the fleet manager (#499), as `GET /v1/hosts/{id}/notes` answers them ([controller-protocol.md](controller-protocol.md#host-notes)), under `Machine.controllerId`, and whether this page can change them. boxd reads them with its host token, or through its own manager when it is one; only then is `editable` true, since a host's token can't write notes. 404 `no-manager` without a manager, or with one deployed before notes; 502 `controller` when it doesn't answer. |
 | `POST /api/notes` | `{rev, prose, specs}`, the revision they were read at; an emptied spec is left out. 200 with `{notes, editable}`, recorded as by the device that asked. 403 `read-only` unless this boxd is the manager; 409 `conflict` when they changed since `rev`; 400 for what the manager refuses, with its message. |
 | `POST /api/machine/history` | `{days}`, one of 30, 90, 180 or 365. 200 with the `Machine`. Fewer days than before deletes what is older after the next poll, so the page asks first. |
@@ -616,9 +626,8 @@ controller, which counts the minute from when it queued the control, is the one 
 ### The contract and the devserver
 
 - **The contract** is `internal/dash`: the Go types plus the `kind` table.
-- **Fixtures** are generated from those types in a golden test, one per scenario
-  (`internal/dash/fixture` builds them; `go test ./internal/dash -run Golden -update` writes
-  `internal/dash/testdata/<scenario>.json`, built at 2026-11-24T17:30:00Z):
+- **Fixtures** are built from those types by `internal/dash/fixture`, one per scenario, for the
+  devserver and the tests:
   - empty;
   - busy (three boxes, two running jobs);
   - My PC, with a job paused and two jobs queued;

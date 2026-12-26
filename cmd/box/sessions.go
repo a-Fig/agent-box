@@ -397,13 +397,7 @@ var claudeToken = regexp.MustCompile(`^sk-ant-oat[0-9A-Za-z_-]+$`)
 
 // SessionsLogin gives the sessions' Claude Code a token from `claude setup-token`.
 func (a *App) SessionsLogin(ctx context.Context, src string, stdin io.Reader) error {
-	var b []byte
-	var err error
-	if src == "-" {
-		b, err = io.ReadAll(io.LimitReader(stdin, 64<<10))
-	} else {
-		b, err = os.ReadFile(src)
-	}
+	b, err := readSecret(src, stdin)
 	if err != nil {
 		return fmt.Errorf("read the token: %w", err)
 	}

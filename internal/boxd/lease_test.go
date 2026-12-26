@@ -9,76 +9,69 @@ import (
 	"github.com/a-Fig/agent-box/internal/jobrun"
 )
 
-// #371: a start on a repo box holds a short lease while it sets up. When the
-// lease runs out before the script, the box may have been stopped or made
-// again, so nothing runs: the job stays queued and is set up again, once.
-func TestQueueStartWhoseLeaseRanOutRunsOnceLater(t *testing.T) {
-	r := newQueueRig(t, map[string]string{"user.agent-box.mode": "full", "limits.memory": "24GiB", "limits.instances": "10"})
-	r.f.set(func() { r.f.ins = []Instance{inst("widget", "Running", "small", r.c.now())} })
-	spec := small("widget", "quiet-otter")
-	spec.New = false
-	code, rep, eb := r.enqueue(spec, "B")
-	if code != 201 {
-		t.Fatalf("enqueue: %d %+v", code, eb)
-	}
-	box, _, _ := strings.Cut(rep.Job, ".")
-	slow := true
-	var lease string
-	r.f.set(func() {
-		r.f.cliErr = func(args []string) error {
-			if slow && strings.HasPrefix(strings.Join(args, " "), "file push") {
-				slow = false
-				for _, in := range r.f.ins {
-					if in.Name == box {
-						lease = in.Config[jobrun.SetupKey]
-					}
-				}
-				r.c.add(jobrun.RepoLease + time.Second) // the upload outlasts the lease
+// #371: a start on a repo box ends its reservation once its job has started, so the box can stop
+// soon after it. One it took over from a run that may still be uploading is put back instead.
+func TestQueueStartEndsItsReservation(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		other time.Duration // how long another run's reservation still has when the job starts
+	}{{"alone", 0}, {"another run is uploading", 7 * time.Minute}} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newQueueRig(t, map[string]string{"user.agent-box.mode": "full", "limits.memory": "24GiB", "limits.instances": "10"})
+			spec := small("widget", "quiet-otter")
+			spec.New = false
+			r.f.set(func() { r.f.ins = []Instance{inst("widget", "Running", "small", r.c.now())} })
+			code, rep, eb := r.enqueue(spec, "B")
+			if code != 201 {
+				t.Fatalf("enqueue: %d %+v", code, eb)
 			}
-			return nil
-		}
-	})
-	r.c.add(PollEvery)
-	start := r.c.now()
-	r.poll()
-	if owner, until := jobrun.SetupOwner(map[string]string{jobrun.SetupKey: lease}); owner != rep.Job || !until.Equal(start.Add(jobrun.RepoLease)) {
-		t.Fatalf("the start reserved %q, want a %s lease for %s", lease, jobrun.RepoLease, rep.Job)
+			box, _, _ := strings.Cut(rep.Job, ".")
+			r.c.add(PollEvery)
+			start := r.c.now()
+			var during string
+			r.f.set(func() {
+				if tc.other != 0 {
+					r.f.ins[0].Config[jobrun.SetupKey] = jobrun.SetupUntil("widget.other", start.Add(tc.other))
+				}
+				r.f.cliErr = func(args []string) error {
+					if strings.HasPrefix(strings.Join(args, " "), "file push") {
+						during = r.f.ins[0].Config[jobrun.SetupKey]
+					}
+					return nil
+				}
+			})
+			r.poll()
+			r.wantRuns(box, 1, 0)
+			if during != jobrun.SetupValue(rep.Job, start) {
+				t.Fatalf("reserved %q during the upload, want %s for %s", during, jobrun.SetupTTL, rep.Job)
+			}
+			var after map[string]string
+			r.f.set(func() { after = r.f.ins[0].Config })
+			owner, until := jobrun.SetupOwner(after)
+			if owner != rep.Job || (tc.other == 0 && until.After(start)) || (tc.other != 0 && !until.Equal(start.Add(tc.other))) {
+				t.Fatalf("after the start: %q", after[jobrun.SetupKey])
+			}
+		})
 	}
-	r.wantRuns(box, 0, 1)
-	r.polls(2)
-	r.wantRuns(box, 1, 0)
 }
 
-// A start's renewal keeps the later end and takes the key back after another
-// run took it, but never renews a box made since under the same name.
-func TestStartRenewsItsLeaseOnlyOnItsBox(t *testing.T) {
+// A run that reserved the box after this one keeps its reservation.
+func TestEndSetupLeavesANewerReservation(t *testing.T) {
 	r := newQueueRig(t, map[string]string{"user.agent-box.mode": "full"})
 	in := inst("widget", "Running", "small", t0)
-	in.Config[jobrun.SetupKey] = jobrun.SetupUntil("widget.other", r.c.now().Add(time.Minute))
+	newer := jobrun.SetupValue("widget.newer", r.c.now())
+	in.Config[jobrun.SetupKey] = newer
 	r.f.set(func() { r.f.ins = []Instance{in} })
-	uid := boxUID(in)
-	key := func() (v string) {
-		r.f.set(func() { v = r.f.ins[0].Config[jobrun.SetupKey] })
-		return v
-	}
-
-	until, err := r.w.renewLease(context.Background(), "widget", uid, "widget.a")
-	if want := r.c.now().Add(jobrun.RepoLease); err != nil || !until.Equal(want) || key() != jobrun.SetupUntil("widget.a", want) {
-		t.Fatalf("renewLease = %v, %v; key %q", until, err, key())
-	}
-	r.f.set(func() { r.f.ins[0].Config[jobrun.SetupKey] = jobrun.SetupValue("widget.old", r.c.now()) })
-	if until, err := r.w.renewLease(context.Background(), "widget", uid, "widget.a"); err != nil || !until.Equal(r.c.now().Add(jobrun.SetupTTL)) {
-		t.Fatalf("over an older client's 10 minutes: %v, %v", until, err)
-	}
-
-	r.f.set(func() { r.f.ins = []Instance{inst("widget", "Running", "small", t0.Add(time.Hour))} })
-	if _, err := r.w.renewLease(context.Background(), "widget", uid, "widget.a"); err == nil || key() != "" {
-		t.Fatalf("renewed a box made since: %v; key %q", err, key())
-	}
+	r.w.endSetup(context.Background(), "widget", "widget.a", time.Time{})
+	r.f.set(func() {
+		if got := r.f.ins[0].Config[jobrun.SetupKey]; got != newer {
+			t.Errorf("key = %q, want %q", got, newer)
+		}
+	})
 }
 
-// A box replaced under its name during the upload runs nothing, even when the
-// upload is too short for a timed renewal: the last renewal checks the UID.
+// A box replaced under its name during the upload runs nothing: the job stays
+// queued, is set up again and runs once.
 func TestQueueStartOnAReplacedBoxRunsNothing(t *testing.T) {
 	r := newQueueRig(t, map[string]string{"user.agent-box.mode": "full", "limits.memory": "24GiB", "limits.instances": "10"})
 	r.f.set(func() { r.f.ins = []Instance{inst("widget", "Running", "small", r.c.now())} })
