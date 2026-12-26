@@ -187,6 +187,7 @@ func (f *fakeRunnerV1) serve(w http.ResponseWriter, r *http.Request) {
 			MaxConcurrent int          `json:"maxConcurrent"`
 			Paused        bool         `json:"paused"`
 			MaxTimeoutSec int          `json:"maxTimeoutSec"`
+			KeepSec       int          `json:"keepSec"`
 			Budget        *cloudBudget `json:"budget"`
 		}{
 			Protocol:      1,
@@ -195,6 +196,7 @@ func (f *fakeRunnerV1) serve(w http.ResponseWriter, r *http.Request) {
 			MaxConcurrent: f.maxConcurrent,
 			Paused:        f.paused,
 			MaxTimeoutSec: f.maxTimeoutSec,
+			KeepSec:       f.keepSec,
 			Budget:        &f.budget,
 		}
 		f.mu.Unlock()

@@ -11,6 +11,7 @@
   "maxConcurrent": 4,
   "paused": false,
   "maxTimeoutSec": 3600,
+  "keepSec": 300,
   "budget": {
     "month": "2026-11",
     "spentUSD": 3.12,

@@ -190,11 +190,11 @@ func (a *App) setupSandbox(ctx context.Context, k sandboxKind, o sandboxSetup) e
 		return err
 	}
 
-	config := map[string]any{}
+	config, asked := map[string]any{}, map[string]any{} // asked is what a flag named
 	d := k.defaults()
 	set := func(name, key string, given, def any) {
 		if o.Given[name] {
-			config[key] = given
+			config[key], asked[key] = given, given
 		} else if !rerun {
 			config[key] = def
 		}
@@ -235,6 +235,10 @@ func (a *App) setupSandbox(ctx context.Context, k sandboxKind, o sandboxSetup) e
 		return nil
 	}
 
+	saveLimits, err := a.planLimits(ctx, namedHost(hosts, o.Name, k.ID), asked)
+	if err != nil {
+		return err
+	}
 	key, err := readAPIKey(o.TokenIn, o.Stdin)
 	if err != nil {
 		return err
@@ -257,6 +261,9 @@ func (a *App) setupSandbox(ctx context.Context, k sandboxKind, o sandboxSetup) e
 	}
 	applied, err := h.configure(ctx, bytes.NewReader(configJSON))
 	if err != nil {
+		return err
+	}
+	if err := saveLimits(ctx); err != nil {
 		return err
 	}
 	if !rerun { // the state of one removed before is still here, for its month's spend

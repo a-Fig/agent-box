@@ -153,6 +153,23 @@ func (c *Client) SetHostOff(ctx context.Context, id string, off bool, by string)
 	return out, nil
 }
 
+// SetHostLimits calls PUT /v1/hosts/{id}/limits with the host bearer token (#564): the limits
+// given are set and the others stay. A 404 is a manager from before limits.
+func (c *Client) SetHostLimits(ctx context.Context, id string, l HostLimits) (HostLimits, error) {
+	if id == "" {
+		return HostLimits{}, errors.New("controller: host id is required")
+	}
+	body, err := json.Marshal(l)
+	if err != nil {
+		return HostLimits{}, fmt.Errorf("controller: encode host limits: %w", err)
+	}
+	var out HostLimits
+	if err := c.doJSON(ctx, http.MethodPut, "/v1/hosts/"+url.PathEscape(id)+"/limits", body, &out); err != nil {
+		return HostLimits{}, err
+	}
+	return out, nil
+}
+
 // Notes calls GET /v1/notes: every host's notes (#478).
 func (c *Client) Notes(ctx context.Context) (NotesResponse, error) {
 	var out NotesResponse

@@ -522,7 +522,7 @@ func (h *sandboxHost) probe(ctx context.Context) (cloudProbeResponse, error) {
 	}
 	return cloudProbeResponse{
 		Protocol: 1, Sizes: h.p.limits().Sizes, Running: len(st.activeJobs()), MaxConcurrent: st.Config.MaxConcurrent,
-		Paused: st.Paused, MaxTimeoutSec: st.Config.MaxTimeoutSec, Budget: st.budget(h.now()),
+		Paused: st.Paused, MaxTimeoutSec: st.Config.MaxTimeoutSec, KeepSec: &st.Config.KeepSec, Budget: st.budget(h.now()),
 	}, nil
 }
 

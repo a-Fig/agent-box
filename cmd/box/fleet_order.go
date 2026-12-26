@@ -33,6 +33,8 @@ type fleetOrder struct {
 	Hosts     map[string]int `json:"hosts"`
 	// Off is the hosts the owner turned off (#567), by ID (host_off.go).
 	Off map[string]controller.HostOff `json:"off,omitempty"`
+	// Limits is the limits set on cloud hosts' pages (#564), by ID (host_limits.go).
+	Limits map[string]controller.HostLimits `json:"limits,omitempty"`
 }
 
 // orderSource says where a fleet's order came from, when the manager's tier
@@ -64,8 +66,8 @@ func (a *App) managerFleetOrder(ctx context.Context) (fleetOrder, bool) {
 		var f controller.Fleet
 		f, err = client.Fleet(ctx)
 		if err == nil {
-			a.writeFleetOrderCache(fleetOrder{FetchedAt: a.clock().UTC(), Hosts: f.Priorities.Hosts, Off: f.Off})
-			return fleetOrder{Hosts: f.Priorities.Hosts, Off: f.Off}, true
+			a.writeFleetOrderCache(fleetOrder{FetchedAt: a.clock().UTC(), Hosts: f.Priorities.Hosts, Off: f.Off, Limits: f.Limits})
+			return fleetOrder{Hosts: f.Priorities.Hosts, Off: f.Off, Limits: f.Limits}, true
 		}
 		var api *controller.APIError
 		if errors.As(err, &api) && (api.Status == http.StatusNotFound || api.Status == http.StatusMethodNotAllowed) {
@@ -138,10 +140,10 @@ func (a *App) startFleetOrder(ctx context.Context) func() (fleetOrder, bool) {
 
 // apply gives each target the list's number, when the list names it, and
 // marks it so that its boxd's own priority doesn't replace it. A host the
-// owner turned off is marked too: it isn't probed, and takes no run.
+// owner turned off is marked too: it isn't probed, and takes no run. A cloud host gets its limits.
 func (o fleetOrder) apply(targets []fleetHost) []fleetHost {
 	for i := range targets {
-		targets[i].off = o.hostOff(targets[i])
+		targets[i].off, targets[i].limits = o.hostOff(targets[i]), o.hostLimits(targets[i])
 		if p, ok := o.priority(targets[i]); ok {
 			targets[i].Priority, targets[i].managerPriority = p, true
 		}

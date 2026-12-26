@@ -865,7 +865,7 @@ func (w *Watcher) state() dash.State {
 	s.Jobs = append(s.Jobs, w.Hist.Finished(Filter{Limit: dash.FinishedInState}).Jobs...)
 	c := w.cloudState()
 	s.Cloud, s.CloudPaused, s.Controller = c.Cloud, c.CloudPaused, c.Controller
-	s.Priorities, s.HostsOff = w.fleet.Priorities, w.fleet.HostsOff
+	s.Priorities, s.HostsOff, s.HostLimits = w.fleet.Priorities, w.fleet.HostsOff, w.fleet.HostLimits
 	s.Asks = w.waiting()
 	return s
 }

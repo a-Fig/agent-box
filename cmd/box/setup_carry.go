@@ -209,6 +209,9 @@ func (a *App) carryManager(ctx context.Context, out io.Writer, from, to managerE
 	if !a.carryOff(ctx, out, fleet, newFleet, oldTiersErr, newTiersErr, owner, dryRun) {
 		done = false
 	}
+	if !a.carryLimits(ctx, out, fleet, newFleet, oldTiersErr, newTiersErr, owner, dryRun) {
+		done = false
+	}
 
 	existing := map[string]bool{}
 	for _, n := range have.Notes {

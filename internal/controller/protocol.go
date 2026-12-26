@@ -121,7 +121,14 @@ type Fleet struct {
 	// Off is the hosts the owner turned off (#567), by ID, left out when there
 	// are none. A manager from before #567 never sends it.
 	Off map[string]HostOff `json:"off,omitempty"`
+	// Limits is what the owner set on cloud hosts' pages (#564), by ID, left out
+	// when nothing is. A manager from before limits never sends it.
+	Limits map[string]HostLimits `json:"limits,omitempty"`
 }
+
+// HostLimits is one cloud host's limits: a PUT /v1/hosts/{id}/limits sends the
+// ones to set and By, and the manager answers with all it now holds.
+type HostLimits = dash.HostLimits
 
 // HostOff is who turned a host off, and when. box starts no new run on one.
 type HostOff struct {
@@ -230,8 +237,8 @@ func TrimState(st dash.State) dash.State {
 	out := st
 	out.Machines = slices.Clone(st.Machines)
 	out.Boxes = slices.Clone(st.Boxes)
-	out.Priorities, out.HostsOff = nil, nil // a copy of the controller's own
-	out.Asks = nil                          // answered on the host's own page only
+	out.Priorities, out.HostsOff, out.HostLimits = nil, nil, nil // a copy of the controller's own
+	out.Asks = nil                                               // answered on the host's own page only
 	if st.Jobs == nil {
 		return out
 	}

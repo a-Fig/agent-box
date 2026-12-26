@@ -133,7 +133,8 @@ token files, the `modal` and `wrangler` CLIs), not the PC's, so the page does th
 `box hosts set|remove` on the laptop (`cmd/box/connections.go`) and returns what they printed.
 The same binding runs `box cloud stop` and `box cloud resume` for a cloud host's page (#459), its
 **Stop jobs** and **Resume runner**, which a browser tab leaves out: the runner's token stays on
-the laptop. Each
+the laptop. That page's **Limits** (#564) can be saved from a browser tab too, since the fleet
+controller keeps them ([cloud.md](cloud.md#changing-the-limits-on-the-dashboard)). Each
 form is a command's flags, drawn from `connKinds` in that file, so a new kind of host is one entry
 there plus its setup command. Today Modal, Daytona and the fleet controller connect from the page (the controller with `box setup cloudflare`, #464, or on a host as below, and only while there is none: setting it up again makes new tokens every host must copy, so that stays a terminal command); the PC shows its setup instructions, and every host can be changed (priority, a PC's role and waker, and a runner's limits and
 pause) or removed. Secrets go to `box setup` on stdin and never come back to the page. In a browser
@@ -545,6 +546,7 @@ controller, which counts the minute from when it queued the control, is the one 
 | `POST /api/cloud/pause` | `{paused}`. 200 with `{cloud, cloudPaused, controller}`. While `cloudPaused`, `box` reads it from `/api/state` before it chooses a cloud host and starts no new cloud job ("cloud paused from the dashboard"); running jobs go on, and `box cloud stop` stops them. In memory too: a restart of boxd resumes. When boxd has a fleet controller, the controller holds the pause instead: boxd sets it there first (502 `controller` if the controller doesn't take it, and nothing changes) and reads it back every minute, so a pause pressed on the Cloudflare page shows here and outlives a restart ([dashboard-cloud.md](dashboard-cloud.md#the-cloud-launch-pause)). |
 | `POST /api/fleet/priorities` | `{hosts}`, the fleet's whole tier list, sent on to the fleet controller (#568). 200 with `{hosts, by, at}`, 400 for a list it refuses, 404 `no-manager` without a controller, 502 `controller` if it doesn't take it, and then nothing changes. |
 | `POST /api/hosts/{id}/off` | `{off}`: turns the host with that ID on the controller off or on, the same way. 200 with `{off, by, at}`. |
+| `POST /api/hosts/{id}/limits` | any of `{capUSD, maxConcurrent, maxTimeoutSec, keepSec}`: a cloud host's limits, sent on the same way (#564). 200 with all it has, `by` and `at`. |
 | `GET /api/connect` | `{id}`, what `box` calls this host: it can be asked (#757). 404 on an overflow host, and on a boxd from before. |
 | `POST /api/connect` | from `box setup` on a new computer: `{name}`. 200 with `{id, code}`: `id` is that computer's secret, `code` what the page shows. 409 while 5 are waiting. |
 | `POST /api/connect/{id}` | the same computer, every 2s: `{state, line}`, `state` one of `waiting`, `approved`, `refused` and `gone`. `line` is the connect line, made at the first look after the approval. 502 `incus` when the token couldn't be made; the next look tries again. |

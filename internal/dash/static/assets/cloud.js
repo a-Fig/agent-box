@@ -5,10 +5,12 @@
 //
 // Stopping a runner's jobs, and resuming a runner, take its token, which stays on the laptop
 // (docs/runner-protocol.md). So those two buttons show only in box app's window, whose
-// window.boxConnections runs box cloud stop and resume there (cmd/box/connections.go, #459).
+// window.boxConnections runs box cloud stop and resume there (cmd/box/connections.go, #459). Its
+// limits can be changed anywhere (#564): the fleet controller keeps them, and box gives them to the
+// runner before it next sends a run there.
 
 import { h, icon, timeEl } from "./dom.js";
-import { S, post, applyCloud, changed, toast, inApp, call } from "./store.js";
+import { S, hostID, post, applyCloud, changed, toast, inApp, call } from "./store.js";
 import { hint } from "./tip.js";
 import { section, empty, confirmDialog } from "./views.js";
 import { hostKind } from "./host.js";
@@ -84,6 +86,7 @@ async function togglePause() {
 function cloudLeave() {
   if (!pausing) pauseErr = "";
   if (!runnerBusy) runnerErr = null;
+  if (!saving) drafts.clear(), (limitsErr = null);
 }
 
 // While box cloud runs: { name, op } of the cloud host and stop or resume. runnerErr is what went
@@ -178,6 +181,130 @@ function controllerMeter(u) {
   return meter("Controller requests", count(u.requests) + " of " + count(u.limit), p, p >= 100 ? "full" : p >= 80 ? "hot" : "", "Requests the fleet controller (a free Cloudflare Worker) has answered today, of its free daily limit.", "requests today" + (u.day ? " (" + u.day + ", UTC)" : ""), "controller");
 }
 
+// The limits a person can change here. now is what the runner last reported, in the field's unit:
+// null for one it doesn't report, which has no field. min and max are the controller's
+// (controller/src/limits.js); a runner can have lower ones. flag is box hosts set's.
+const mins = (sec) => (sec == null ? null : Math.round((sec / 60) * 100) / 100);
+const LIMITS = [
+  { name: "capUSD", flag: "cap", label: "Monthly cap (USD)", now: (c) => (c.budget ? c.budget.capUSD || 0 : null), of: (v) => v, to: (v) => v, min: 0, max: 1e6, about: "At the cap the runner takes no new job until next month. 0 is no cap.", show: (v) => (v ? usd(v) + " a month" : "no monthly cap") },
+  { name: "maxConcurrent", flag: "max-concurrent", label: "Jobs at once", now: (c) => c.maxConcurrent || null, of: (v) => v, to: (v) => v, whole: true, min: 1, max: 100, about: "A run past this waits, or goes to another host.", show: (v) => v + " at once" },
+  { name: "maxTimeoutSec", flag: "max-timeout", label: "Longest run (minutes)", now: (c) => c.maxTimeoutSec || null, of: mins, to: (v) => Math.round(v * 60), min: 1 / 60, max: 1440, about: "The runner ends a job still going after this.", show: (v) => "runs up to " + mins(v) + " min" },
+  { name: "keepSec", flag: "keep", label: "Kept after a job (minutes)", now: (c) => (c.mode === "sandbox" ? (c.keepSec ?? null) : null), of: mins, to: (v) => Math.round(v * 60), min: 0, max: 1440, about: "How long a sandbox stays for box pull. Its machine is paid for meanwhile, unless the provider stops it first.", show: (v) => "kept " + mins(v) + " min" },
+];
+
+const drafts = new Map(); // a cloud host's name → { limit: what is typed }, so a redraw keeps it
+let saving = ""; // the host whose limits are being saved
+let limitsErr = null; // { name, text } of the last save
+
+const wanted = (c) => S.hostLimits[hostID(c.name)] || {};
+const limitNow = (c, f) => wanted(c)[f.name] ?? f.now(c);
+
+// What Save would send: the fields that differ from now, or why it can't.
+function typedLimits(c) {
+  const change = {};
+  for (const f of LIMITS) {
+    const text = drafts.get(c.name)?.[f.name];
+    const now = limitNow(c, f);
+    if (text == null || now == null || text === String(f.of(now))) continue;
+    const v = Number(text);
+    if (text === "" || !(v >= f.min && v <= f.max) || (f.whole && !Number.isInteger(v))) return { error: f.label + " must be a " + (f.whole ? "whole " : "") + "number from " + (f.min < 1 ? (f.min ? "1 second" : 0) : f.min) + " to " + count(f.max) + "." };
+    if (f.to(v) !== now) change[f.name] = f.to(v);
+  }
+  return { change };
+}
+
+async function saveLimits(c) {
+  if (saving) return;
+  const { change, error } = typedLimits(c);
+  limitsErr = error ? { name: c.name, text: error } : null;
+  if (error || !Object.keys(change).length) {
+    if (!error) drafts.delete(c.name);
+    changed();
+    return;
+  }
+  saving = c.name;
+  changed();
+  const id = hostID(c.name);
+  try {
+    if (S.priorities) {
+      const got = inApp() ? await call("limits", { id, limits: change }) : await post("/api/hosts/" + id + "/limits", change);
+      S.hostLimits = { ...S.hostLimits, [id]: got };
+      S.limitsSaved = got.at;
+    } else {
+      // No controller keeps them, so box app gives them to the runner itself.
+      const values = Object.fromEntries(LIMITS.filter((f) => f.name in change).map((f) => [f.flag, change[f.name] + (f.name.endsWith("Sec") ? "s" : "")]));
+      const r = await call("set", { kind: c.kind, name: c.name, values });
+      if (!r?.ok) throw new Error(r?.error || "That didn't work.");
+    }
+    drafts.delete(c.name);
+    toast("Saved " + c.name + "'s limits.");
+  } catch (e) {
+    limitsErr = { name: c.name, text: "Not saved: " + String(e?.message || e) };
+  } finally {
+    saving = "";
+    changed();
+  }
+}
+
+// Where the limits stand: refused by the runner, on their way to it, or who set them.
+function limitsLine(c) {
+  const w = wanted(c);
+  const waiting = LIMITS.filter((f) => w[f.name] != null && f.now(c) != null && f.now(c) !== w[f.name]);
+  const set = w.at ? [timeEl("ago", w.at, "Set "), w.by ? " by " + w.by : "", ". "] : [];
+  if (waiting.length && c.limitsError && Date.parse(c.reportedAt) >= Date.parse(w.at)) return h("p", { class: "row-error", role: "alert" }, "The runner didn't take these limits, so box sends it no runs until they change: " + c.limitsError);
+  if (waiting.length) return h("p", { class: "row-description", role: "status" }, ...set, "The runner still has " + waiting.map((f) => f.show(f.now(c))).join(", ") + ". box gives it the new limits before it next sends a run there.");
+  return set.length ? h("p", { class: "row-description" }, ...set) : null;
+}
+
+function limitsSection(c) {
+  const more = h("p", { class: "row-description" }, "On or Off, and where it comes in the order, are on ", h("a", { href: "#connections" }, "Connections"), ".");
+  if (!S.priorities && !inApp()) {
+    return section("Limits", null, h("div", { class: "group" }, h("div", { class: "row" }, h("p", { class: "row-description" }, "With no fleet controller to keep them, limits are changed on the laptop: in box app, or with ", h("code", null, "box hosts set <name> --cap 40"), "."))));
+  }
+  const busy = saving === c.name;
+  const nothing = () => {
+    const { change, error } = typedLimits(c);
+    return !error && !Object.keys(change).length;
+  };
+  const save = h("button", { class: "btn btn-sm btn-primary", type: "submit", "data-key": "limits-save", disabled: busy || nothing() }, busy ? "Saving…" : "Save limits");
+  const fields = LIMITS.filter((f) => limitNow(c, f) != null).map((f) => {
+    const id = "limit-" + f.name;
+    const input = h("input", { id, name: f.name, "data-key": id, type: "text", inputmode: "decimal", autocomplete: "off", "aria-describedby": id + "-about", readonly: busy, value: drafts.get(c.name)?.[f.name] ?? String(f.of(limitNow(c, f))) });
+    return h("div", { class: "conn-field" }, h("label", { for: id, class: "row-title" }, f.label), h("div", { class: "field" }, input), h("p", { class: "row-description", id: id + "-about" }, f.about));
+  });
+  return section(
+    "Limits",
+    null,
+    h(
+      "div",
+      { class: "group" },
+      h(
+        "div",
+        { class: "row" },
+        limitsLine(c),
+        h(
+          "form",
+          {
+            class: "conn-form cloud-limits",
+            oninput: (e) => {
+              drafts.set(c.name, { ...drafts.get(c.name), [e.target.name]: e.target.value.trim() });
+              save.disabled = nothing();
+            },
+            onsubmit: (e) => {
+              e.preventDefault();
+              saveLimits(c);
+            },
+          },
+          fields,
+          h("div", { class: "conn-actions" }, save),
+          limitsErr?.name === c.name ? h("p", { class: "row-error", role: "alert" }, limitsErr.text) : null,
+        ),
+      ),
+      h("div", { class: "row" }, c.kind === "modal" ? null : h("p", { class: "row-description" }, "Each laptop counts its own spend and jobs here, so with several the cap and jobs at once hold for each."), more),
+    ),
+  );
+}
+
 function cloudPage(el, key) {
   const name = key.slice(CLOUD_KEY.length);
   const c = S.cloudHosts.get(name);
@@ -224,6 +351,7 @@ function cloudPage(el, key) {
           h("div", { class: "row room" }, h("span", { class: "muted" }, timeEl("ago", c.reportedAt, "Reported " + (c.reportedBy ? "from " + c.reportedBy + " " : "")), ". box reports a cloud host each time it probes one or a job on it ends.")),
         ),
       ),
+      limitsSection(c),
     ),
   );
 }

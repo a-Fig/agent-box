@@ -98,7 +98,8 @@ func (s *MemServer) handleFleet(w http.ResponseWriter) {
 	pauseErr := s.loadPauseLocked()
 	prioErr := s.loadPrioritiesLocked()
 	offErr := s.loadOffLocked()
-	f := Fleet{CloudPause: s.pause, Priorities: s.priorities, Off: maps.Clone(s.off)}
+	limitsErr := s.loadLimitsLocked()
+	f := Fleet{CloudPause: s.pause, Priorities: s.priorities, Off: maps.Clone(s.off), Limits: maps.Clone(s.limits)}
 	f.Priorities.Hosts = maps.Clone(s.priorities.Hosts)
 	s.mu.Unlock()
 	// Box takes an error here as paused, as it does from GET /v1/cloud/pause.
@@ -112,6 +113,10 @@ func (s *MemServer) handleFleet(w http.ResponseWriter) {
 	}
 	if offErr != nil {
 		writeError(w, http.StatusInternalServerError, "internal", "Can't read which hosts are off.")
+		return
+	}
+	if limitsErr != nil {
+		writeError(w, http.StatusInternalServerError, "internal", "Can't read the saved limits.")
 		return
 	}
 	if f.Priorities.Hosts == nil {

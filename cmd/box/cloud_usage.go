@@ -30,7 +30,8 @@ func (a *App) postCloudUsage(ctx context.Context, host fleetHost, p cloudProbeRe
 	if mode == "" {
 		mode = cloudModeFunction
 	}
-	body := dash.CloudUsageBody{Host: &dash.CloudHost{Name: host.Name, Kind: host.Kind, Mode: mode, Paused: p.Paused, Running: p.Running, MaxConcurrent: p.MaxConcurrent}}
+	body := dash.CloudUsageBody{Host: &dash.CloudHost{Name: host.Name, Kind: host.Kind, Mode: mode, Paused: p.Paused, Running: p.Running, MaxConcurrent: p.MaxConcurrent,
+		MaxTimeoutSec: p.MaxTimeoutSec, KeepSec: p.KeepSec, LimitsError: p.LimitsError}}
 	if b := p.Budget; b != nil {
 		body.Host.Budget = &dash.CloudBudget{Month: b.Month, SpentUSD: b.SpentUSD, RunningUSD: b.RunningUSD, CapUSD: b.CapUSD, CreditUSD: b.CreditUSD, WarnAt: b.WarnAt}
 	}

@@ -41,6 +41,8 @@ type ManagerConfig struct {
 	PrioritiesFile string `json:"priorities_file"`
 	// OffFile keeps which hosts the owner turned off (#567).
 	OffFile string `json:"off_file"`
+	// LimitsFile keeps the cloud hosts' limits (#564).
+	LimitsFile string `json:"limits_file"`
 }
 
 // Config is /etc/agent-box/boxd.json, written by provision/setup-host.sh.
@@ -124,6 +126,9 @@ func LoadConfig(path string) (Config, error) {
 	}
 	if c.Manager != nil && c.Manager.OffFile == "" {
 		c.Manager.OffFile = "/var/lib/agent-box/hosts-off.json"
+	}
+	if c.Manager != nil && c.Manager.LimitsFile == "" {
+		c.Manager.LimitsFile = "/var/lib/agent-box/limits.json"
 	}
 	if c.Controller != nil {
 		c.Controller.URL = strings.TrimSpace(c.Controller.URL)

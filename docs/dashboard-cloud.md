@@ -162,13 +162,16 @@ doesn't need the PC, and the PC can be off while the cloud spends.
 The fleet's tier list (#537), host ID to priority, also lives in the controller, so it holds
 while any host is off.
 
-- The page's `POST /api/fleet/priorities` and `POST /api/hosts/{id}/off` (#567) are answered by the
+- The page's `POST /api/fleet/priorities`, `POST /api/hosts/{id}/off` (#567) and
+  `POST /api/hosts/{id}/limits` (#564) are answered by the
   Worker itself, never queued, with `by` the Access email
   ([the dashboard's controls](controller-protocol.md#the-dashboards-controls)). The rules and limits
-  are with [the list](controller-protocol.md#get-v1fleet-put-v1fleetpriorities) and
-  [the off switch](controller-protocol.md#put-v1hostsidoff).
+  are with [the list](controller-protocol.md#get-v1fleet-put-v1fleetpriorities),
+  [the off switch](controller-protocol.md#put-v1hostsidoff) and
+  [cloud hosts' limits](controller-protocol.md#put-v1hostsidlimits).
 - `GET /api/state` carries the list as `priorities`. It carries the hosts that are off as
-  `hostsOff`, host ID to `{by, at}`, left out when there are none.
+  `hostsOff`, host ID to `{by, at}`, and cloud hosts' limits as `hostLimits`, each left out when
+  there are none.
 - The page's Connections draws it as tiers to drag hosts between ([ui.md](ui.md), #539).
 - A PC's own dashboard takes the same two `POST`s and sends them on with its host token, `by` the
   tailnet login. boxd mirrors the list and the hosts off with the pause, from `GET /v1/fleet` once a

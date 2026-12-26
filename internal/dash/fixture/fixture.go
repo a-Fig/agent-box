@@ -169,6 +169,7 @@ type world struct {
 	asks       []dash.Ask       // State.Asks
 	priorities *dash.Priorities // State.Priorities
 	hostsOff   map[string]dash.HostOff
+	hostLimits map[string]dash.HostLimits
 	updates    *dash.UpdateInfo
 }
 
@@ -630,7 +631,7 @@ func (w *world) finish(name, about string) Scenario {
 	return Scenario{
 		Name:  name,
 		About: about,
-		State: dash.State{Machines: append([]dash.Machine{*m}, w.others...), Boxes: boxes, Jobs: state, Cloud: w.cloud, Controller: w.control, Source: w.source, Priorities: w.priorities, HostsOff: w.hostsOff, Asks: w.asks, Now: w.now, Updates: w.updates},
+		State: dash.State{Machines: append([]dash.Machine{*m}, w.others...), Boxes: boxes, Jobs: state, Cloud: w.cloud, Controller: w.control, Source: w.source, Priorities: w.priorities, HostsOff: w.hostsOff, HostLimits: w.hostLimits, Asks: w.asks, Now: w.now, Updates: w.updates},
 		Jobs:  dash.JobsPage{Jobs: done},
 		Day:   w.historyFor(dash.RangeDay, done),
 		Week:  w.historyFor(dash.RangeWeek, done),
@@ -968,7 +969,7 @@ func buildCloud(w *world) {
 	month := w.now.Format("2006-01")
 	host := func(name, mode string, running, max int, spent, live, cap, credit float64, paused bool, ago time.Duration) dash.CloudHost {
 		return dash.CloudHost{
-			Name: name, Kind: "modal", Mode: mode, Paused: paused, Running: running, MaxConcurrent: max,
+			Name: name, Kind: "modal", Mode: mode, Paused: paused, Running: running, MaxConcurrent: max, MaxTimeoutSec: 3600, KeepSec: ptr(300),
 			Budget:     &dash.CloudBudget{Month: month, SpentUSD: spent, RunningUSD: live, CapUSD: cap, CreditUSD: credit, WarnAt: 0.75},
 			ReportedAt: w.now.Add(-ago), ReportedBy: "laptop",
 		}
@@ -989,6 +990,7 @@ func buildCloud(w *world) {
 	saved, off := w.now.Add(-3*time.Hour), w.now.Add(-25*time.Minute)
 	w.priorities = &dash.Priorities{Hosts: map[string]int{"pc": 2, "studio": 2, "modal": -1}, By: "owner@example.com", At: &saved}
 	w.hostsOff = map[string]dash.HostOff{"modal-gpu": {By: "owner@example.com", At: &off}}
+	w.hostLimits = map[string]dash.HostLimits{"modal-spare": {CapUSD: ptr(20.0), By: "owner@example.com", At: &off}}
 }
 
 func buildLost(w *world) {

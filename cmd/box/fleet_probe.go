@@ -185,7 +185,7 @@ func (a *App) probeFleetCandidate(ctx context.Context, host fleetHost, req pickR
 		if err != nil {
 			return fleetCandidate{Host: host, Priority: host.Priority, Error: err.Error()}
 		}
-		cand, p := c.probeStatus(ctx)
+		cand, p := c.probeWithLimits(ctx)
 		if cand.Reachable && cand.Error == "" {
 			a.reportCloudUsage(ctx, host, p)
 		}

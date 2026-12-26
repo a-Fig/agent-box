@@ -272,12 +272,14 @@ func (a *App) setupModal(ctx context.Context, o modalSetup) error {
 	if err != nil {
 		return err
 	}
-	if rerun {
-		for key, name := range map[string]string{"capUSD": "cap", "maxConcurrent": "max-concurrent", "maxTimeoutSec": "max-timeout", "keepSec": "keep", "mode": "mode"} {
-			if !o.Given[name] {
-				delete(config, key)
-			}
+	asked := map[string]any{} // what a flag named
+	for key, name := range map[string]string{"capUSD": "cap", "maxConcurrent": "max-concurrent", "maxTimeoutSec": "max-timeout", "keepSec": "keep", "mode": "mode"} {
+		if o.Given[name] {
+			asked[key] = config[key]
 		}
+	}
+	if rerun {
+		config = asked
 		if !o.Given["mode"] {
 			o.Mode = mode
 		}
@@ -346,6 +348,10 @@ func (a *App) setupModal(ctx context.Context, o modalSetup) error {
 		return nil
 	}
 
+	saveLimits, err := a.planLimits(ctx, namedHost(hosts, o.Name, hostKindModal), asked)
+	if err != nil {
+		return err
+	}
 	if r, err := a.R.Run(ctx, Cmd{Name: "modal", Args: []string{"--version"}}); err != nil || r.Code != 0 {
 		return errors.New("modal CLI not found: install it (pip install modal), run modal setup, then try again")
 	}
@@ -401,6 +407,9 @@ func (a *App) setupModal(ctx context.Context, o modalSetup) error {
 			return errors.New("Modal refused the token (401): it must be a proxy-auth token (ID wk-..., secret ws-...), not an API token (ak-...), and allowed in the runner's environment: modal workspace proxy-tokens allow <wk-id> main; then run box setup modal again")
 		}
 		return fmt.Errorf("set the runner's budget (PUT /v1/config): %w", err)
+	}
+	if err := saveLimits(ctx); err != nil {
+		return err
 	}
 	// The runner's answer, not the flags: it is what a rerun left as it was, too.
 	fmt.Fprintf(out, "budget: $%.2f a month, %d at once, runs up to %s, %s mode\n", applied.CapUSD, applied.MaxConcurrent, time.Duration(applied.MaxTimeoutSec)*time.Second, applied.Mode)

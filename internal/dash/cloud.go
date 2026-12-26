@@ -39,12 +39,18 @@ type CloudBudget struct {
 // (`box cloud pause`). ReportedAt and ReportedBy are boxd's: when the report came and from which
 // device.
 type CloudHost struct {
-	Name          string       `json:"name"`
-	Kind          string       `json:"kind"`
-	Mode          string       `json:"mode"`
-	Paused        bool         `json:"paused"`
-	Running       int          `json:"running"`
-	MaxConcurrent int          `json:"maxConcurrent"`
+	Name          string `json:"name"`
+	Kind          string `json:"kind"`
+	Mode          string `json:"mode"`
+	Paused        bool   `json:"paused"`
+	Running       int    `json:"running"`
+	MaxConcurrent int    `json:"maxConcurrent"`
+	// MaxTimeoutSec and KeepSec are the longest run and how long a sandbox is kept after its job. A
+	// box or runner from before limits (#564) doesn't report them. LimitsError is why the runner
+	// didn't take the limits set on its page.
+	MaxTimeoutSec int          `json:"maxTimeoutSec,omitempty"`
+	KeepSec       *int         `json:"keepSec,omitempty"`
+	LimitsError   string       `json:"limitsError,omitempty"`
 	Budget        *CloudBudget `json:"budget"`
 	ReportedAt    time.Time    `json:"reportedAt"`
 	ReportedBy    string       `json:"reportedBy"`
@@ -88,11 +94,22 @@ type HostOff struct {
 	At *time.Time `json:"at,omitempty"`
 }
 
+// HostLimits is what the owner set on a cloud host's page (#564), each limit nil until it is set.
+type HostLimits struct {
+	CapUSD        *float64   `json:"capUSD,omitempty"`
+	MaxConcurrent *int       `json:"maxConcurrent,omitempty"`
+	MaxTimeoutSec *int       `json:"maxTimeoutSec,omitempty"`
+	KeepSec       *int       `json:"keepSec,omitempty"`
+	By            string     `json:"by,omitempty"`
+	At            *time.Time `json:"at,omitempty"`
+}
+
 // FleetState is EventFleet's data: State's copy of what the fleet controller keeps for every
-// laptop, the tier list and which hosts are off.
+// laptop, the tier list, which hosts are off and the cloud hosts' limits.
 type FleetState struct {
-	Priorities *Priorities        `json:"priorities,omitempty"`
-	HostsOff   map[string]HostOff `json:"hostsOff,omitempty"`
+	Priorities *Priorities           `json:"priorities,omitempty"`
+	HostsOff   map[string]HostOff    `json:"hostsOff,omitempty"`
+	HostLimits map[string]HostLimits `json:"hostLimits,omitempty"`
 }
 
 // CloudPauseBody is POST /api/cloud/pause. The reply is the CloudState.
@@ -138,6 +155,10 @@ func (b CloudUsageBody) Validate() error {
 			return errors.New("host.mode is function or sandbox")
 		case h.Running < 0 || h.MaxConcurrent < 0 || h.Running > 1e6 || h.MaxConcurrent > 1e6:
 			return errors.New("host.running and host.maxConcurrent are counts")
+		case h.MaxTimeoutSec < 0 || h.KeepSec != nil && *h.KeepSec < 0:
+			return errors.New("host.maxTimeoutSec and host.keepSec are seconds")
+		case utf8.RuneCountInString(h.LimitsError) > 500:
+			return errors.New("host.limitsError is at most 500 characters")
 		}
 		if g := h.Budget; g != nil {
 			if utf8.RuneCountInString(g.Month) > 16 {

@@ -37,7 +37,7 @@ func NewManager(cfg *ManagerConfig) (http.Handler, error) {
 	if host == client {
 		return nil, fmt.Errorf("manager: host_token_file and client_token_file hold the same token")
 	}
-	return &controller.MemServer{HostToken: host, ClientToken: client, PauseFile: cfg.PauseFile, NotesFile: cfg.NotesFile, PrioritiesFile: cfg.PrioritiesFile, OffFile: cfg.OffFile}, nil
+	return &controller.MemServer{HostToken: host, ClientToken: client, PauseFile: cfg.PauseFile, NotesFile: cfg.NotesFile, PrioritiesFile: cfg.PrioritiesFile, OffFile: cfg.OffFile, LimitsFile: cfg.LimitsFile}, nil
 }
 
 // WithManager sends /v1/* to manager and everything else to next. A nil manager is next.

@@ -31,10 +31,11 @@ On a host, boxd serves `/v1/*` from `internal/controller`'s `MemServer` when `bo
 - It's reached at the host's `tailscale serve` address (`https://<host>.<tailnet>.ts.net`), so
   only the tailnet can use it. Modal and guest hosts outside the tailnet can't.
 - The manager's own boxd publishes to it over loopback (`"url": "http://127.0.0.1:7766"`).
-- Only the cloud pause, host notes, the tier list and which hosts are off are written to disk
+- Only the cloud pause, host notes, the tier list, which hosts are off and cloud hosts' limits are written to disk
   (`pause_file` and `priorities_file`, which default to the paths above, `notes_file`, which
-  defaults to `/var/lib/agent-box/notes.json`, and `off_file`, to
-  `/var/lib/agent-box/hosts-off.json`). The tier list's file and `off_file` are read and written
+  defaults to `/var/lib/agent-box/notes.json`, `off_file`, to
+  `/var/lib/agent-box/hosts-off.json`, and `limits_file`, to `/var/lib/agent-box/limits.json`).
+  The tier list's file, `off_file` and `limits_file` are read and written
   as the pause's is, and one that can't be read makes `GET /v1/fleet` answer `500`, never an
   empty list. Host states
   are kept in memory. A notes file that can't be read answers `500` to every notes route, and
@@ -58,7 +59,7 @@ Moving the manager needs no route of its own (#529). box reads `GET /v1/fleet` a
 `GET /v1/notes` on the old one, or `GET /v1/cloud/pause` for the pause when `/v1/fleet` answers an
 error, and writes the new one with the ordinary routes: `PUT /v1/cloud/pause` when a pause was set,
 `PUT /v1/fleet/priorities` when the new one has no tier list, `PUT /v1/hosts/{id}/off` for each host
-that was off, and for each host with no notes there, `PUT
+that was off, `PUT /v1/hosts/{id}/limits` for each cloud host with no limits there, and for each host with no notes there, `PUT
 /v1/hosts/{id}/notes` at revision 0 when it has prose, then `POST /v1/hosts/{id}/notes/log` per
 spec author and per log entry. Host states, the request count and queued commands stay behind.
 [cloud.md](cloud.md#moving-the-manager) has the steps.
@@ -81,7 +82,7 @@ Authorization: Bearer <token>
 
 Tokens are validated with constant-time comparison:
 
-- **`HOST_TOKEN`**: authorizes host state writes (`PUT /v1/hosts/{id}/state`), collecting and answering controls (`/v1/hosts/{id}/commands`), setting the cloud pause (`PUT /v1/cloud/pause`) and the tier list (`PUT /v1/fleet/priorities`), and turning a host off or on (`PUT /v1/hosts/{id}/off`): agents hold the client token, and all three decide where paid runs go.
+- **`HOST_TOKEN`**: authorizes host state writes (`PUT /v1/hosts/{id}/state`), collecting and answering controls (`/v1/hosts/{id}/commands`), setting the cloud pause (`PUT /v1/cloud/pause`) and the tier list (`PUT /v1/fleet/priorities`), turning a host off or on (`PUT /v1/hosts/{id}/off`) and setting a cloud host's limits (`PUT /v1/hosts/{id}/limits`): agents hold the client token, and these decide where paid runs go and what they may cost.
 - **`CLIENT_TOKEN`**: authorizes client reads (`GET /v1/hosts`, `GET /v1/usage`) and its only write, host notes (`PUT /v1/hosts/{id}/notes`, `POST /v1/hosts/{id}/notes/log`).
 - **Either token** reads the cloud pause (`GET /v1/cloud/pause`), the fleet (`GET /v1/fleet`) and host notes (`GET /v1/notes`, `GET /v1/hosts/{id}/notes`).
 
@@ -224,6 +225,27 @@ Worker keeps them in `meta` key `hosts_off`, a host-run manager in `off_file`.
   manager doesn't answer, box uses the last copy it read, as for the tier list. A manager from
   before #567 answers `404` to the `PUT` and never sends `off`.
 
+### `PUT /v1/hosts/{id}/limits`
+
+Sets a cloud host's limits, monthly cap included (#564). The manager has no runner token, so it only
+keeps what the owner wants. box gives it to the runner with
+[`PUT /v1/config`](runner-protocol.md#put-v1config) when it probes the host for a run, before the run
+starts; a runner that refuses gets no runs until it takes them, since a lowered cap that never
+arrived would go on spending. The Worker keeps them in `meta` key `host_limits`, a host-run manager in
+`limits_file`.
+
+- **Auth:** `HOST_TOKEN`, as the tier list. The client token gets `403`.
+- **Request:** at least one of `capUSD` (`0` to `1000000`, `0` for no cap), `maxConcurrent` (a whole
+  number, `1` to `100`), `maxTimeoutSec` (`1` to `86400`) and `keepSec` (`0` to `86400`), and `by`,
+  optional, trimmed, at most `100` characters. A limit left out keeps its value. The body is at most
+  `4096` bytes (`413`). At most `64` hosts can have limits (`400`).
+- **Response:** `200 OK`, [`host-limits.json`](protocol/controller-v1/host-limits.json): every limit
+  the manager holds for the host, `by` and `at` (the manager's time).
+- **Reading it:** `GET /v1/fleet` has `limits`, host ID to that object, as in
+  [`fleet-limits.json`](protocol/controller-v1/fleet-limits.json), left out when no host has any.
+  When the manager doesn't answer, box uses the last copy it read. A manager from before this answers
+  `404` to the `PUT` and never sends `limits`.
+
 ### Host notes
 
 What box's numbers don't say about a host (#478): prose the owner writes, short structured specs, and a log of dated observations. They live on the manager so they can be read while the host is down, and any host ID can have them, including hosts that never push state (Modal, the laptop). boxd's `MemServer` (`internal/controller/notes.go`) and the Worker (`controller/src/notes.js`) apply the same rules, and both are tested against [`notes-scenario.json`](protocol/controller-v1/notes-scenario.json).
@@ -254,6 +276,7 @@ Behind the Access check, for an owner (fixtures [`page-command-queued.json`](pro
 - `POST /api/cloud/pause` `{"paused": bool}`, with `X-Agent-Box: 1`, sets the pause with `by` the Access email, and answers as `GET /v1/cloud/pause`. `GET /api/state` carries `cloudPaused`, and `cloudPausedBy` and `cloudPausedAt` once it has been set.
 - `POST /api/fleet/priorities` `{"hosts": {...}}`, with `X-Agent-Box: 1`, replaces the tier list with `by` the Access email, under the same rules as `PUT /v1/fleet/priorities`, and answers as it does.
 - `POST /api/hosts/{id}/off` `{"off": bool}`, with `X-Agent-Box: 1`, turns a host off or on with `by` the Access email, under the same rules as `PUT /v1/hosts/{id}/off`, and answers as it does.
+- `POST /api/hosts/{id}/limits`, with `X-Agent-Box: 1`, sets a cloud host's limits with `by` the Access email, under the same rules as `PUT /v1/hosts/{id}/limits`, and answers as it does.
 - Controls are deleted 10 minutes after they were queued, or after their result came if that is later. The deletion runs when a control is queued, the only thing that adds rows.
 
 ## Push & Read Cadence

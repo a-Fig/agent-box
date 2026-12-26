@@ -1,0 +1,216 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"maps"
+	"net/http"
+	"slices"
+
+	"github.com/a-Fig/agent-box/internal/controller"
+)
+
+// The limits a cloud host's page sets (#564). The page can be open anywhere, but only a laptop has
+// the runner's token, so the fleet manager keeps what the owner wants and box gives it to the runner
+// when it probes it for a run, before anything starts there. A runner that doesn't take them gets no
+// run: a lowered cap that never arrived would go on spending. As with the hosts turned off
+// (host_off.go), the last copy counts when the manager doesn't answer.
+
+const oldManagerLimits = "the fleet controller is from before limits: update it (box setup cloudflare --redeploy, or the managing host's boxd)"
+
+// hostLimits is what the manager holds for a cloud host, nil if nothing.
+func (o fleetOrder) hostLimits(h fleetHost) *controller.HostLimits {
+	if l, ok := o.Limits[notesID(h.Name, h.ControllerID)]; ok && h.Kind != "" {
+		return &l
+	}
+	return nil
+}
+
+// limitsChange is the PUT /v1/config body that gives the runner the limits it doesn't have yet. A
+// Modal runner from before #564 doesn't report keepSec, so that one waits for a redeploy.
+func limitsChange(want controller.HostLimits, p cloudProbeResponse) map[string]any {
+	change := map[string]any{}
+	if want.CapUSD != nil && (p.Budget == nil || p.Budget.CapUSD != *want.CapUSD) {
+		change["capUSD"] = *want.CapUSD
+	}
+	if want.MaxConcurrent != nil && p.MaxConcurrent != *want.MaxConcurrent {
+		change["maxConcurrent"] = *want.MaxConcurrent
+	}
+	if want.MaxTimeoutSec != nil && p.MaxTimeoutSec != *want.MaxTimeoutSec {
+		change["maxTimeoutSec"] = *want.MaxTimeoutSec
+	}
+	if want.KeepSec != nil && p.KeepSec != nil && *p.KeepSec != *want.KeepSec {
+		change["keepSec"] = *want.KeepSec
+	}
+	return change
+}
+
+// probeWithLimits is probeStatus of a runner that has the host's limits first.
+func (c *cloudHost) probeWithLimits(ctx context.Context) (fleetCandidate, cloudProbeResponse) {
+	cand, p := c.probeStatus(ctx)
+	if c.host.limits == nil || !cand.Reachable || cand.Error != "" {
+		return cand, p
+	}
+	change := limitsChange(*c.host.limits, p)
+	if len(change) == 0 {
+		return cand, p
+	}
+	putCtx, cancel := context.WithTimeout(ctx, cloudProbeTimeout)
+	defer cancel()
+	if err := c.doJSON(putCtx, http.MethodPut, "/v1/config", change, nil); err != nil {
+		why := []rune(firstLine(err.Error()))
+		p.LimitsError = string(why[:min(len(why), 300)])
+		cand.Unavailable = "its runner didn't take the limits set on the dashboard: " + p.LimitsError
+		return cand, p
+	}
+	return c.probeStatus(ctx)
+}
+
+// planLimits is for a command that gives a runner limits itself (box hosts set, box setup). The
+// manager's would win at the next run, so where it holds any for the host, save changes them there
+// too. It refuses here, before anything is changed, when this laptop can't. given is the runner's
+// PUT /v1/config body.
+func (a *App) planLimits(ctx context.Context, host fleetHost, given map[string]any) (save func(context.Context) error, err error) {
+	none := func(context.Context) error { return nil }
+	raw, err := json.Marshal(given)
+	if err != nil {
+		return nil, err
+	}
+	var l controller.HostLimits // mode isn't one, and stays the runner's own
+	if err := json.Unmarshal(raw, &l); err != nil {
+		return nil, err
+	}
+	if l == (controller.HostLimits{}) {
+		return none, nil
+	}
+	f, has, err := a.managerFleet(ctx)
+	if err != nil {
+		if c, ok := a.readFleetOrderCache(); ok && c.hostLimits(host) != nil {
+			return nil, fmt.Errorf("the fleet controller keeps %s's limits and didn't answer, so nothing was changed: %w", host.Name, err)
+		}
+		return none, nil
+	}
+	if !has || (fleetOrder{Limits: f.Limits}).hostLimits(host) == nil {
+		return none, nil
+	}
+	client, err := a.hostTokenClient()
+	if err != nil {
+		return nil, err
+	}
+	if client == nil {
+		return nil, fmt.Errorf("%s's limits are set on the dashboard, and can't be changed from here: %s. Change them on the host's page", host.Name, hostTokenMissing)
+	}
+	return func(ctx context.Context) error {
+		_, err := a.saveLimits(ctx, client, host, l)
+		if err == nil {
+			fmt.Fprintf(a.Out, "%s: the fleet controller has these limits too, for every laptop\n", host.Name)
+		}
+		return err
+	}, nil
+}
+
+// namedHost is the cloud host box setup is setting up: hosts.json's entry, or a new one.
+func namedHost(hosts []fleetHost, name, kind string) fleetHost {
+	if i := slices.IndexFunc(hosts, func(h fleetHost) bool { return h.Name == name && h.Kind == kind }); i >= 0 {
+		return hosts[i]
+	}
+	return fleetHost{Name: name, Kind: kind}
+}
+
+func (a *App) saveLimits(ctx context.Context, client *controller.Client, host fleetHost, l controller.HostLimits) (controller.HostLimits, error) {
+	l.By, l.At = notesBy, nil
+	got, err := client.SetHostLimits(ctx, notesID(host.Name, host.ControllerID), l)
+	if isTooOld(err) {
+		return got, errors.New(oldManagerLimits)
+	}
+	if err != nil {
+		return got, fmt.Errorf("the fleet controller didn't take %s's limits: %w", host.Name, err)
+	}
+	a.managerFleetOrder(ctx) // the cached copy, so a manager that then stops answering doesn't undo this
+	return got, nil
+}
+
+// isTooOld says whether the manager answered as one that doesn't have the route.
+func isTooOld(err error) bool {
+	var api *controller.APIError
+	return errors.As(err, &api) && (api.Status == http.StatusNotFound || api.Status == http.StatusMethodNotAllowed)
+}
+
+// limitsCall is a cloud host's page in box app: the manager keeps the limits, and a runner this
+// laptop has a token for gets them now, so the page needn't wait for a run.
+func (a *App) limitsCall(ctx context.Context, id string, l controller.HostLimits) (controller.HostLimits, error) {
+	client, err := a.hostTokenClient()
+	if err == nil && client == nil {
+		err = errors.New(hostTokenMissing)
+	}
+	if err != nil {
+		return l, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, cloudControlTimeout)
+	defer cancel()
+	got, err := a.saveLimits(ctx, client, fleetHost{Name: id, ControllerID: id}, l)
+	if err != nil {
+		return got, err
+	}
+	hosts, err := a.configuredHosts()
+	if err != nil {
+		return got, nil // saved; the next run applies it
+	}
+	for _, h := range hosts {
+		if h.Kind == "" || notesID(h.Name, h.ControllerID) != id {
+			continue
+		}
+		h.limits = &got
+		if c, err := a.newCloudHost(h); err == nil {
+			if cand, p := c.probeWithLimits(ctx); cand.Reachable && cand.Error == "" {
+				a.reportCloudUsage(ctx, h, p)
+			}
+		}
+	}
+	return got, nil
+}
+
+// carryLimits sets the old manager's limits on the new one. A host that has some there keeps them.
+func (a *App) carryLimits(ctx context.Context, out io.Writer, from, to controller.Fleet, fromErr, toErr error, owner *controller.Client, dryRun bool) (done bool) {
+	switch {
+	case fromErr != nil && fromErr != errNoTierList:
+		fmt.Fprintf(out, "  cloud hosts' limits: NOT carried: the old manager couldn't give them (%v).\n", fromErr)
+		return false
+	case len(from.Limits) == 0:
+		fmt.Fprintln(out, "  cloud hosts' limits: none, so there is nothing to carry.")
+		return true
+	case toErr != nil && toErr != errNoTierList:
+		fmt.Fprintf(out, "  cloud hosts' limits: NOT carried: the new manager couldn't say which it has (%v).\n", toErr)
+		return false
+	}
+	done = true
+	for _, id := range slices.Sorted(maps.Keys(from.Limits)) {
+		if _, ok := to.Limits[id]; ok {
+			fmt.Fprintf(out, "  limits for %s: the new manager already has some, which stay as they are.\n", id)
+			continue
+		}
+		l, verb := from.Limits[id], "carried"
+		if l.At = nil; l.By == "" {
+			l.By = carryBy
+		}
+		err := toErr
+		if err == nil && dryRun {
+			verb = "would be carried"
+		} else if err == nil {
+			_, err = owner.SetHostLimits(ctx, id, l)
+		}
+		if err == errNoTierList || isTooOld(err) {
+			err = errors.New("the new manager's version is too old to keep them: update it, then carry again")
+		}
+		if err != nil {
+			fmt.Fprintf(out, "  limits for %s: NOT carried (%v).\n", id, err)
+			done = false
+			continue
+		}
+		fmt.Fprintf(out, "  limits for %s: %s.\n", id, verb)
+	}
+	return done
+}

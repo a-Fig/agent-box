@@ -81,6 +81,7 @@ Reports runner availability, supported sizes, concurrency, pause state, timeout 
   - `maxConcurrent` (`int`): configured concurrency ceiling
   - `paused` (`bool`): whether new submissions are turned away (`423 paused`)
   - `maxTimeoutSec` (`int`): maximum allowed `timeoutSec`
+  - `keepSec` (`int`, optional): how long a sandbox is kept after its job; a runner from before 2026-12-26 leaves it out
   - `budget` (`object`):
     - `month` (`string`): `YYYY-MM`
     - `spentUSD` (`number`): settled spend this month

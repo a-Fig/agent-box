@@ -6,7 +6,7 @@
 // browser tab the page lists the hosts it knows and the commands that change them.
 
 import { h, icon, timeEl } from "./dom.js";
-import { S, changed, post, toast, inApp, call } from "./store.js";
+import { S, hostID, changed, post, toast, inApp, call } from "./store.js";
 import { section, empty, confirmDialog } from "./views.js";
 import { hostKind } from "./host.js";
 import { row, group } from "./settings.js";
@@ -609,9 +609,6 @@ const saveFleetOrder = orderSaver({
   failed: (e) => toast(e, true),
 });
 
-// controller.SanitizeHostID, the key of a host with no controller ID of its own.
-const hostID = (name) => name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 40).replace(/-$/, "") || "pc";
-
 function fleetOrder() {
   const known = new Map();
   for (const m of S.machines.values()) known.set(m.controllerId || m.id, m);
@@ -648,7 +645,7 @@ function tabPage() {
       null,
       group([
         row("List the hosts", "With their names in hosts.json and how each answers now.", cmd("box hosts")),
-        row("Change one", "Its priority, and a cloud runner's cap, mode, jobs at once, longest run, keep and pause.", cmd("box hosts set <name> --cap 40")),
+        row("Change one", "Its priority, and a cloud runner's cap, mode, jobs at once, longest run, keep and pause. A cloud host's own page changes its limits too.", cmd("box hosts set <name> --cap 40")),
         row("Remove one", "box sends it no more jobs; it says what is still deployed.", cmd("box hosts remove <name>")),
       ]),
     ),

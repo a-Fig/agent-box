@@ -773,6 +773,7 @@ def build_probe_response(state: Mapping[str, Any], now: datetime | None = None) 
         "maxConcurrent": int(cfg["maxConcurrent"]),
         "paused": bool(state.get("paused", False)),
         "maxTimeoutSec": int(cfg["maxTimeoutSec"]),
+        "keepSec": int(cfg["keepSec"]),
         "budget": compute_budget(state, now),
     }
 

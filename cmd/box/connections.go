@@ -605,6 +605,10 @@ func (a *App) changeHost(ctx context.Context, name string, c hostChange) error {
 	if len(runner) == 0 && c.Paused == nil && c.Priority == nil && c.Role == nil && c.Wake == nil && c.Off == nil {
 		return errors.New("nothing to change: give --off, --priority, --role or --wake, or a cloud host's --cap, --mode, --max-concurrent, --max-timeout, --keep or --paused")
 	}
+	saveLimits, err := a.planLimits(ctx, host, runner)
+	if err != nil {
+		return err
+	}
 	write := func() error { return nil }
 	saveOff := func(context.Context) error { return nil }
 	if c.Off != nil {
@@ -667,6 +671,9 @@ func (a *App) changeHost(ctx context.Context, name string, c hostChange) error {
 				fmt.Fprintf(a.Out, ", sandboxes kept %s", shortDuration(time.Duration(applied.KeepSec)*time.Second))
 			}
 			fmt.Fprintln(a.Out)
+			if err := saveLimits(ctx); err != nil {
+				return err
+			}
 		}
 		if c.Paused != nil {
 			if err := ch.pause(ctx, *c.Paused); err != nil {
@@ -878,7 +885,8 @@ type connResult struct {
 // set and remove run box setup and box hosts with the form's values as flags, and stop and resume
 // run box cloud on a cloud host, one at a time. self, update, channel and rollback are Settings'
 // row for this laptop's box (#465). notes and notes-save are a host page's notes (#499), and order
-// saves the fleet's tier list (#539), and off turns a host off or on there (#568).
+// saves the fleet's tier list (#539), off turns a host off or on there (#568), and limits sets a
+// cloud host's (#564).
 func (a *App) connectionsCall(ctx context.Context) func(op, arg string) (any, error) {
 	var mu sync.Mutex
 	// The running box is found once: on Linux os.Executable follows the rename an update makes, so
@@ -896,13 +904,14 @@ func (a *App) connectionsCall(ctx context.Context) func(op, arg string) (any, er
 	}
 	return func(op, arg string) (any, error) {
 		var req struct {
-			Kind    string            `json:"kind"`
-			Name    string            `json:"name"`
-			Values  map[string]string `json:"values"`
-			Secrets map[string]string `json:"secrets"`
-			Hosts   map[string]int    `json:"hosts"` // op order: the whole tier list
-			ID      string            `json:"id"`    // op off
-			Off     *bool             `json:"off"`
+			Kind    string                `json:"kind"`
+			Name    string                `json:"name"`
+			Values  map[string]string     `json:"values"`
+			Secrets map[string]string     `json:"secrets"`
+			Hosts   map[string]int        `json:"hosts"` // op order: the whole tier list
+			ID      string                `json:"id"`    // op off
+			Off     *bool                 `json:"off"`
+			Limits  controller.HostLimits `json:"limits"` // op limits, with id
 		}
 		if arg != "" {
 			if err := json.Unmarshal([]byte(arg), &req); err != nil {
@@ -954,6 +963,12 @@ func (a *App) connectionsCall(ctx context.Context) func(op, arg string) (any, er
 				return nil, err
 			}
 			return save(ctx)
+		case "limits":
+			// A cloud host's limits, by its ID on the manager as for off (#564).
+			if req.ID == "" {
+				return nil, errors.New("limits needs id")
+			}
+			return a.limitsCall(ctx, req.ID, req.Limits)
 		case "agents":
 			c, err := a.JoinConfig(io.Discard)
 			if err != nil {
@@ -1026,7 +1041,11 @@ func (a *App) connectionsCall(ctx context.Context) func(op, arg string) (any, er
 					args = append(args, "--"+f.Flag+"="+strings.TrimSpace(v))
 				}
 			}
-			code = runHosts(ctx, &app, args)
+			if code = runHosts(ctx, &app, args); code == 0 && k.ID != "pc" {
+				cctx, cancel := context.WithTimeout(ctx, cloudControlTimeout)
+				a.reprobeCloud(cctx, req.Name) // a cloud host's page shows what the runner has now
+				cancel()
+			}
 		case "remove":
 			code = runHosts(ctx, &app, []string{"remove", req.Name})
 		case "join", "leave":
