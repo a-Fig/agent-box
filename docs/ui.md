@@ -79,20 +79,12 @@ answers, the window goes to it (2026-11-24).
 - **Agents' text is shown, never run.** Commands, branches and log tails are written by agents.
   The page sets them with `textContent` only, never as HTML, under a strict Content-Security-Policy
   (`default-src 'self'`, no inline script).
-- **The spike (step 0) on the PC, 2026-11-24.** `boxd` behind `tailscale serve` answered the
-  laptop with its owner's login. A `Tailscale-User-Login` header the laptop sent itself was
-  replaced by the real one. A request to `127.0.0.1:7766` with no header got 403 `not-owner`. From
-  inside a box, `127.0.0.1:7766`, the bridge gateway's `:7766`, and the node's tailnet address on
-  80 and 443 all failed to connect, although the box resolves the `ts.net` name (public DNS
-  answers with the tailnet address): `tailscaled` binds its serve listener to `tailscale0`. A
-  request from a tagged device wasn't tried (none could run one); `boxd` lets in only listed
-  logins, so a tagged device's missing header, or its `tagged-devices` pseudo-login, is refused
-  either way (`internal/boxd` tests). Chrome on the laptop (through the Claude in Chrome
-  extension) couldn't open the page or Incus's own UI on 8443, while `curl` reached both, so that
-  is a browser network setting to look at in step 5, not `boxd`.
-- **Boxes can't reach `boxd`.** A test from inside a box checks that neither the distro's
-  `127.0.0.1:7766` nor the serve address answers: boxes are on `incusbr0` with no route to the
-  host's loopback, and the host keeps them off the tailnet ([ports.md](ports.md#what-it-must-not-do)).
+- **A forged login doesn't pass.** On the PC on 2026-11-24, `tailscale serve` replaced a
+  `Tailscale-User-Login` header the laptop sent itself with the real one.
+- **Boxes can't reach `boxd`.** They are on `incusbr0` with no route to the host's loopback, and the
+  host keeps them off the tailnet ([ports.md](ports.md#what-it-must-not-do)). From inside a box,
+  `127.0.0.1:7766`, the bridge gateway's `:7766`, and the node's tailnet address on 80 and 443 all
+  failed to connect (2026-11-24).
 - **The repo is public:** the tailnet name and logins live in config on the PC, never in code.
 
 ## What it shows
@@ -129,7 +121,8 @@ Cloudflare, which doesn't carry the box's files.
 **The sidebar** (#286, 2026-11-27) lists the daily pages (Overview, Boxes, Jobs, History), then
 **Fleet**: each PC and configured cloud host (Modal #278, Cloudflare controller #277) as a link to
 its page with a one-line status summary, using `hostKind` in `host.js` for per-kind labels and
-icons. Its foot mirrors Murmur's: connection status, Settings button, and an out-of-step notice
+icons. boxd forgets the cloud hosts when it restarts, until a `box` reports them again, so `box app`
+also lists the ones in the laptop's `hosts.json` at once, "Checking…" until each answers. Its foot mirrors Murmur's: connection status, Settings button, and an out-of-step notice
 linking to a host's page if its builds have drifted past the 2-hour auto-update window. A newly
 published release does not trigger a notice, since both builds install it within the hour.
 
@@ -145,6 +138,16 @@ form is a command's flags, drawn from `connKinds` in that file, so a new kind of
 there plus its setup command. Today Modal, Daytona and the fleet controller connect from the page (the controller with `box setup cloudflare`, #464, or on a host as below, and only while there is none: setting it up again makes new tokens every host must copy, so that stays a terminal command); the PC shows its setup instructions, and every host can be changed (priority, a PC's role and waker, and a runner's limits and
 pause) or removed. Secrets go to `box setup` on stdin and never come back to the page. In a browser
 tab, the page lists the hosts it knows and the commands.
+
+The page asks for its list in parts, because a host can be slow: a Modal runner that has been idle
+took about 9 s to answer, and about 1 s after that (measured 2026-12-25). `hosts` reads the laptop's
+files and asks nobody, so every row is there at once. Then `probe` asks one host each and `fleet` the
+controller, all at the same time, and each row fills in as its answer comes. Checked again, a row
+keeps what it last said until then. The order shows from the laptop's copy, and can be moved once
+the controller has answered, and every host it doesn't name. `list` is the whole answer in
+one, for a page or a `box` from before
+these: the page comes from the PC and the ops from the laptop, so their versions can differ.
+`internal/dash/devserver/loading.test.mjs` checks it.
 
 With a fleet controller, Connected is its tier list (#539, `assets/order.js`): numbered tiers in the
 order box tries them, hosts that share a number in one tier. A host is dragged into a tier or
@@ -175,8 +178,7 @@ pc's boxd" with the host's name from `hosts.json`; a move not yet carried
 ([cloud.md](cloud.md#moving-the-manager)) shows there as a warning. With none, **Fleet controller
 on a host** sits beside Cloudflare under Add. Its form is one choice among the hosts in
 `hosts.json` that have a tailnet `dashboard_url`, and above it the page shows what
-`box setup manager` says of each (a host that answered the list's probe is asked what it is; one
-that didn't is said to be unasked), so a host that sleeps is named, and marked "(sleeps)" in the choice, before anything is written. Connect runs
+`box setup manager` says of each (each is asked what it is), so a host that sleeps is named, and marked "(sleeps)" in the choice, before anything is written. Connect runs
 `box setup manager --url`, which writes the laptop's side; the steps for each host stay on the
 page, since box can't write a host's `/etc/agent-box`. With a controller set, neither kind offers
 Connect: moving it has steps on every host and stays a terminal's job, and each row names the
@@ -261,7 +263,7 @@ The same set everywhere, since everywhere is the same page.
 | Mode: Full / Shared / My PC | writes `user.agent-box.mode-request` as `{mode, at, by}` (by = the device) on the project. See the mode handshake below. |
 | Rename a host | writes `user.agent-box.name` on the project, or unsets it for an empty name, which goes back to `machineName` in `boxd.json` (#291). At most 40 characters on one line, with no format characters such as bidi overrides. Only a label: agents and `box` address the host by its ID |
 | Cancel a job | what `box cancel` does, except that it doesn't leave the `.cancelled` mark that keeps the agent's watcher quiet, and it adds "box: cancelled from the dashboard by <device>" to the log, so the agent hears that the job ended and why |
-| Delete a box | `incus delete --force`. The page confirms only when a job on that box is starting, running or paused, or ended within the last 2 minutes (#247); otherwise the first click deletes. boxd rechecks on an unconfirmed request and refuses with the warning when work appeared after the page's last update |
+| Delete a box | `incus delete --force`. The page confirms only when a job on that box is starting, running or paused, or ended within the last 2 minutes (#247); otherwise the first click deletes. boxd rechecks an unconfirmed request, and refuses it when work appeared after the page's last update; the page then says so, and the next click asks. No reply opens the dialog, since on Cloudflare one can come a minute later |
 | Publish or close a box's port | sets `user.box.port` on the box, or clears it for port 0, as `box expose` does (#460, [ports.md](ports.md)). From the box's opened row on Boxes; the page asks for the port first. Not on Cloudflare: the controller doesn't carry it |
 | Extend a box | adds 1h, 4h or 24h to `user.expires` and holds the box until then (`user.box.hold-until`): a job's end or a launch short of room won't take that time (#198) |
 | Make a box or a service box | **New box** on Boxes, in box app only (#462, #463). **Box**: size, the GPU or not (asked when every PC has one), time to keep it, an optional name and reason, as `box new`. **Service**: name, size (no GPU), command, optional port to publish, reason, as `box service add` ([services.md](services.md)). box app runs the same `box` code on the laptop through `window.boxConnections`, so the room, My PC and GPU checks, the spare-box reclaim and the refusals are box's own; the dialog stays open until box answers and says a refusal in plain words. A browser tab has no laptop to run it on and shows no button. It goes to the laptop's default PC, as `box new` does |
@@ -280,16 +282,17 @@ The same set everywhere, since everywhere is the same page.
 - **The tray stays the only writer of `user.agent-box.mode`.** `boxd` writes only
   `mode-request`. Both patch single keys (`incus project set`, or a PATCH of one key), never a PUT
   of the whole project config.
-- **The tray applies a request** within one tick: it saves the request to `boxtray.json`, then
-  clears the key.
+- **The tray applies a request** within one tick: it saves the request to `host.json` and
+  the project, then clears the key.
   - A request older than 10 minutes is dropped, so one written while the tray was down isn't
     applied days later.
 - **The chosen mode lives in the project: `user.agent-box.chosen`** (`{mode, at}` JSON), written by
   whichever enforcer is active when a click or a request is applied. The tray and the headless
   enforcer both adopt it when they start enforcing, so a pick made from the page while nobody is
-  logged on survives the hand-over in both directions. `boxtray.json` is the tray's local copy: it
-  seeds an empty project once, and every adopted pick is saved to it. The headless enforcer's Full is
-  only the default until something is chosen.
+  logged on survives the hand-over in both directions. Every pick is also saved on Windows, in
+  `%LOCALAPPDATA%\agent-box\host.json`, which an enforcer starts from; the newer of the two wins. With
+  no pick in either, the tray starts from My PC and the headless enforcer from Full, only until
+  something is chosen.
 - **The last choice wins**, whether it was a tray click or a page request. The tray compares the
   request's `at` with the time of its own last click.
 - **The tray writes `user.agent-box.tray-seen`** (RFC3339 UTC) every 30s, plus `user.agent-box.enforcer`
@@ -304,15 +307,14 @@ The same set everywhere, since everywhere is the same page.
 `box run` records who asked, in `/work/.box/<job>.meta` (JSON) next to `.log` and `.exit`:
 - the reason: one or two sentences from the agent on why this run needs a box. Tyler asked for it
   (2026-11-24). `box run --reason` and `box_run`'s `reason` are required, from 10 to 300
-  characters (a `box_run` from a session with an older tool list that leaves it out is recorded as
-  `(no reason given) <command>`, with a notice), and `box new` takes one too (stored as `user.box.reason`). The page shows it as the
+  characters, and `box new` takes one too (stored as `user.box.reason`). The page shows it as the
   job's headline;
 - the command, and its `kind` (see Use cases below);
 - the repo (remote URL without credentials), branch and commit;
 - the laptop's hostname and the worktree path;
-- the client: `box mcp` takes the MCP `initialize` `clientInfo` name and version, for example
+- the client: `box mcp` takes the MCP `initialize` `clientInfo` name, for example
   `claude-code` or `codex`; the CLI says `cli`;
-- the session, as `session` and `sessionSource`. Murmur has no variable for its session name (its
+- the session, as `session`. Murmur has no variable for its session name (its
   daemon gives names out; read 2026-11-24), so none is recorded. In order: `T3CODE_THREAD_ID`
   (`t3`), the T3 thread, which Claude Code and the commands Codex runs see; a tool call's
   `_meta.threadId` (`t3`), since Codex starts MCP servers with a bare environment; then
@@ -322,22 +324,12 @@ The same set everywhere, since everywhere is the same page.
 - the size and the GPU flag.
 
 It is self-reported by the agent's own cert, so it is for display, never for decisions. `--env`
-values are never recorded, only their names.
+names and values are never recorded.
 
 ### Use cases
 
-`kind` comes from the command by a small table of patterns, kept in one place in `internal/dash`.
-A command that matches none is `other`.
-
-| kind | patterns |
-|---|---|
-| `go-test` | `go test` |
-| `go-build` | `go build`, `go vet` |
-| `js-test` | `vitest`, `jest`, `npm test`, `npm run test` |
-| `py-test` | `pytest`, `uv run pytest` |
-| `gradle` | `gradle`, `./gradlew` |
-| `build` | `make`, `cargo build`, `npm run build` |
-| `gpu` | any run on a GPU box |
+`kind` comes from the command by a small table of patterns, `kindTable` in `internal/dash/kind.go`.
+Any run on a GPU box is `gpu`, and a command that matches no pattern is `other`.
 
 ### Refusals
 
@@ -465,27 +457,22 @@ JSON over HTTPS, on the same origin as the page.
   - 502 when Incus failed.
   - The codes are constants in `internal/dash` (`CodeFrozen` and the rest).
 - **In a path**, a job's key is one segment, escaped (`encodeURIComponent`), since it holds `/`.
-- **A job's box** is the box of its name made no later than 10 minutes after the job started
-  (`createdAt <= startedAt + 10m`, `dash.JobBoxGrace`): `box run --new` makes the job's ID and
-  start before it launches the box, so a throwaway's `createdAt` is a few seconds after its job's
-  `startedAt`. A box of the name made later is a reuse of the name, not the job's: the page
+- **A job's box** is the box with its `boxUid`. A later box of its name isn't the job's: the page
   shows the log `boxd` kept, or the `tail` without one.
 - **A box's jobs** are the ones whose `boxUid` is its `uid` (`dash.Job.RanOn`). boxd records the
   `uid` (Incus's `volatile.uuid`, else `createdAt` to the nanosecond) with a job when it first finds
   the job's files on a box, so no clock decides it. A time rule can't be right both ways: one loose
   enough for `box run --new` (the ID is stamped before the bundle and launch, and the laptop's clock
   may be off) lets a replacement box made seconds later list its predecessor's jobs, and a tight one
-  hides the box's own. Jobs recorded before 2026-11-25 have no `boxUid`; for them alone the old
-  rule stands: a start no earlier than `createdAt` less one minute (`dash.BoxJobSkew`); boxd's
-  watcher, log endpoint and reaper keep their looser ten minutes (`dash.JobBoxGrace`), since they act
-  on running jobs. A scan whose box was replaced after the poll listed it is dropped. The page
-  asks boxd with `box`, `machine`, `uid` and `created`, and merges the stream's jobs by the same
-  rule. After a reconnect it asks again, since the new snapshot holds only the last 50, and keeps
-  showing what it had until boxd answers.
-- **A box's idle time** comes from the job of it that ended last, which boxd returns as the page's
-  `last` (jobs overlap, so a page ordered by start may not hold it), or a later one from the stream.
+  hides the box's own. A job without a `boxUid` (from before 2026-11-25) shows on no box; boxd's
+  watcher, log endpoint and reaper still place it by a ten-minute rule (`dash.JobBoxGrace`), since
+  they act on running jobs. A scan whose box was replaced after the poll listed it is dropped. The
+  page asks boxd with `box`, `machine` and `uid`, and merges the stream's jobs by the same rule.
+  After a reconnect it asks again, since the new snapshot holds only the last 50, and keeps showing
+  what it had until boxd answers.
+- **A box's idle time** comes from the job of it that ended last, of its last 20 and the stream's.
   When the history can't load, the row says so with a retry, and states an idle time only from a job
-  of the box it knows (from the stream, or the `last` of an earlier answer).
+  of the box it knows.
 - **A box control names its box** by name and `createdAt`, for the same reason: delete and extend
   send `{createdAt}` (the box the page saw), `boxd` compares it with the box's own under the same
   lock as the change, and answers 409 `code: "gone"` when the name now belongs to another box. The
@@ -537,13 +524,13 @@ controller, which counts the minute from when it queued the control, is the one 
 |---|---|
 | `GET /api/state` | `{machines, boxes, jobs, updates, cloud, cloudPaused, controller, now}`, the three cloud fields left out while empty. `jobs` holds the running, paused and queued jobs plus the last 50 finished. `updates` is `{latest, checkedAt}`. Before the first successful check, `checkedAt` is omitted. An empty `latest` after a successful check means there is no stable release. |
 | `GET /api/events` | SSE, as above |
-| `GET /api/jobs?repo=&agent=&kind=&machine=&result=&since=&until=&box=&uid=&created=&q=&before=&limit=` | `{jobs, more, last}`: finished jobs from history, newest first. `repo` is the URL or its last element, `agent` the session, `box` with `machine`, `uid` and `created` (its `createdAt`) one box: its jobs as above, and `last`, the one of them that ended last (400 without all four), `q` a substring of the reason, the command or the branch (each field on its own), with both sides lower-cased by Go's `strings.ToLower` (Unicode's simple mapping, code point by code point; the page folds the same way), `since` and `until` (RFC 3339) the jobs that started in `[since, until)`, which History's charts open, `limit` 1 to 200 (50). Jobs are ordered by `startedAt` and then key, newest first, and `before` is the last job's key: the page after it. Start times have one-second resolution, so a time alone would skip jobs that started together. `more` says there are more. |
+| `GET /api/jobs?repo=&agent=&kind=&machine=&result=&since=&until=&box=&uid=&q=&before=&limit=` | `{jobs, more}`: finished jobs from history, newest first. `repo` is the URL or its last element, `agent` the session, `box` with `machine` and `uid` one box: its jobs as above (400 without all three), `q` a substring of the reason, the command or the branch (each field on its own), with both sides lower-cased, `since` and `until` (RFC 3339) the jobs that started in `[since, until)`, which History's charts open, `limit` 1 to 200 (50). Jobs are ordered by `startedAt` and then key, newest first, and `before` is the last job's key: the page after it. Start times have one-second resolution, so a time alone would skip jobs that started together. `more` says there are more. |
 | `GET /api/jobs/{key}` | one `Job`, running or from history, for a job the page has let go |
 | `GET /api/jobs/{key}/log?offset=` | `{offset, data, eof, paused}`, at most 64KiB per call, cut at a UTF-8 character's start. `offset` is where to ask next. `eof` means nothing more for now. For a finished job whose original box is stopped, boxd reads the file in place and returns `stopped: true` and `logBytes`. `stopped=1` requests only stopped files, with an optional byte `limit` and `dataBase64` when the exact bytes aren't valid UTF-8. Once the box is gone or reused, boxd serves the copy of the log it kept when the job ended (its last 16MiB, kept 7 days, up to 1GiB in all, failed jobs' last to go), with `stopped: true`; a page asked for before the copy starts begins where it does. Without a copy, the page shows the kept `tail`. |
 | `GET /api/jobs/{key}/report` | `JobReport`, the test digest and timing of an ended job whose files boxd saved, kept 7 days; `box job` reads it once the box has stopped or gone. |
 | `GET /api/jobs/{key}/files?path=` | A folder of the job's checkout, `path` inside it ("" for the checkout) (#461). A script in the box checks the job still owns `/work/<repo>`, as `box pull` does, resolves the path, links included, and refuses one that ends outside the checkout (a job could plant `ln -s /`), then lists the folder. 200 with `FileList` (`{path, entries: [{name, type: dir\|file\|link\|other, size}], more}`, at most 500 entries). 404 when the job, its box or the path is gone; 409 `frozen` or `box-down` while the box doesn't run, `replaced` when a later job replaced the checkout, `in-use` while another job that hasn't ended holds it (this one is queued behind it). |
 | `GET /api/jobs/{key}/file?path=` | One file of the checkout, after the same checks, streamed from Incus's files API as `application/octet-stream` with `Content-Disposition: attachment` and `nosniff`, so it never opens as a page of the dashboard's origin. 400 for a folder. |
-| `GET /api/history?range=day\|week\|month` | `{range, buckets, segments, queued, previous, runTimes, sizeUse, boxTime}`, where each bucket is `{start, jobs: {byResult, byKind, byRepo, byAgent}, boxHours: {bySize}, refusals: {byWhy}, medianSeconds: {byRepo}, memUsed, memSamples, memCap, queued}`, oldest first. A day has 24 hourly buckets, a week 7 daily ones and a month 30, each a UTC day. `queued` is the range's `{jobs, started, medianWaitSeconds, p90WaitSeconds}`, from the waits themselves rather than the buckets' figures. `previous` is `{byResult, boxHours, refused, queued}` added up over the span just before, cut where now falls in this one (at 18:00, a day's `previous` runs to 18:00 the day before), for the page's change against it. `jobs` counts by start; `memUsed` is the mean of the minute samples and `memSamples` how many there were. A bucket without samples has `memSamples` 0: no data, not no use. `runTimes` (mean, min, p1, p10, p25, p50, p75, p90, p99 and max, in all and by result, size, repo and kind) and `sizeUse` (how much of each size its jobs used) come from the range's passed and failed jobs, not from its buckets, since a percentile can't be rebuilt from theirs. `boxTime` is each size's seconds working, at low CPU, idle, frozen and stopped, from the minute samples, and how much of its idle and stopped time passed while jobs were queued (`internal/dash/summary.go`); `boxTimeSince` is set when that covers only part of the range. The mode timeline is `segments: [{start, end, mode}]`. |
+| `GET /api/history?range=day\|week\|month` | `{range, buckets, segments, queued, previous, runTimes, sizeUse, boxTime}`, where each bucket is `{start, jobs: {byResult, byKind, byRepo, byAgent}, boxHours: {bySize}, refusals: {byWhy}, memUsed, memSamples, memCap, queued}`, oldest first. A day has 24 hourly buckets, a week 7 daily ones and a month 30, each a UTC day. `queued` is the range's `{jobs, started, medianWaitSeconds, p90WaitSeconds}`, from the waits themselves rather than the buckets' figures. `previous` is `{byResult, boxHours, refused, queued}` added up over the span just before, cut where now falls in this one (at 18:00, a day's `previous` runs to 18:00 the day before), for the page's change against it. `jobs` counts by start; `memUsed` is the mean of the minute samples and `memSamples` how many there were. A bucket without samples has `memSamples` 0: no data, not no use. `runTimes` (mean, min, p1, p10, p25, p50, p75, p90, p99 and max, in all and by result, size, repo and kind) and `sizeUse` (how much of each size its jobs used) come from the range's passed and failed jobs, not from its buckets, since a percentile can't be rebuilt from theirs. `boxTime` is each size's seconds working, at low CPU, idle, frozen and stopped, from the minute samples, and how much of its idle and stopped time passed while jobs were queued (`internal/dash/summary.go`); `boxTimeSince` is set when that covers only part of the range. The mode timeline is `segments: [{start, end, mode}]`. |
 | `GET /api/notes` | `{notes, editable}`: this host's notes on the fleet manager (#499), as `GET /v1/hosts/{id}/notes` answers them ([controller-protocol.md](controller-protocol.md#host-notes)), under `Machine.controllerId`, and whether this page can change them. boxd reads them with its host token, or through its own manager when it is one; only then is `editable` true, since a host's token can't write notes. 404 `no-manager` without a manager, or with one deployed before notes; 502 `controller` when it doesn't answer. |
 | `POST /api/notes` | `{rev, prose, specs}`, the revision they were read at; an emptied spec is left out. 200 with `{notes, editable}`, recorded as by the device that asked. 403 `read-only` unless this boxd is the manager; 409 `conflict` when they changed since `rev`; 400 for what the manager refuses, with its message. |
 | `POST /api/machine/history` | `{days}`, one of 30, 90, 180 or 365. 200 with the `Machine`. Fewer days than before deletes what is older after the next poll, so the page asks first. |
@@ -572,71 +559,17 @@ controller, which counts the minute from when it queued the control, is the one 
 
 ### Shapes
 
-- **`Machine`:** `{id, name, reachable, mode, modeRequested: {mode, at, by} | null,
-  trayLastSeen, enforcer: tray|headless|"", caps: {cpu,
-  memory, instances, disk}, allocated: {cpu, memory, instances, disk}, room: {mini, small, medium,
-  large, gpu, gpuAny}, wslMemory, boxd: Version | null, tray: Version | null, host: HostUsage | null}`.
-  `room` is how many more boxes of each size fit; `gpuAny` is how many more could have the GPU, of the
-  smallest size (#748; a `boxd` from before it sends none).
-  `HostUsage` is `{at, cpus, cpuPct, memTotal, memUsed, gpu: {name, memTotal, memUsed, pct} | absent}`:
-  the whole machine as Windows sees it, which boxd can't from inside WSL. The active enforcer reads
-  it (memory and CPU from Windows, the GPU from `nvidia-smi`) and writes it with its heartbeat to
-  `user.agent-box.host-usage`, every 30s (#294). `null` from a tray older than that.
-  `Version` is `{commit, time, modified, tag, since}`, the commit and release a binary was built
-  from (`internal/version`). `boxd` is the serving boxd's; `tray` is `user.agent-box.tray-version`,
-  which the active enforcer writes when it starts enforcing. `since` is when boxd first saw that build
-  run: its own start, or when the tray's key took its value. The host's page shows both, with a
-  note when they differ: on 2026-11-25 the PC twice ran a boxd hours older than the repo, and nothing
-  showed it. Both update hourly from the host's channel, so the note says which one updates
-  ("tray updates at its hourly check"), and it turns to a warning only when the two have differed
-  for over 2 hours. Which one is behind is decided by release tag, as the updaters decide
-  (`update.After`): a nightly of v0.3.0 is behind v0.3.0 on the same commit. A dev build never
-  updates itself, only the nightly channel installs a nightly, updates can be off, and a stopped tray
-  checks for nothing; the note says so instead of warning.
-  `trayLastSeen` is the active enforcer's heartbeat, and `enforcer` says which one wrote it; `""` is a
-  key never written, or one holding a value boxtray doesn't write.
-- **`Box`:** `{name, machine, size, gpu, state, throwaway, repo, createdAt, uid, expiresAt, memUsed,
-  memLimit, cpus, cpuPct, port, publicPort, service}`. `uid` tells it from other boxes of its name. `port` is
-  the box's published port and `publicPort` where it answers on this host's tailnet name
-  ([ports.md](ports.md)); both are left out when it publishes none. `service` is true on a service
-  box ([services.md](services.md)), which has no `expiresAt`.
-- **`Job`:** `{key, id, box, boxUid, machine, state: running|done|paused|lost|queued, exit, startedAt, endedAt,
-  reason, command, kind, repo, branch, commit, agent: {client, session, host, worktree}, size, gpu, tail,
-  queuedAt, position, why, holding}`. `queuedAt` is set on a job that went through the queue. While it waits,
-  `startedAt` is `queuedAt`, `position` is its place from 1, and `why` is one of the refusal causes;
-  `holding` is true on the one that gets the next room ([queue.md](queue.md)). Every change to these
-  comes as a `job` event. When it starts, `job-gone` takes its waiting key and
-  the running job comes under its own key with the same box and ID.
-- **`CloudHost`:** `{name, kind, mode: function|sandbox, paused, running, maxConcurrent, budget:
-  {month, spentUSD, runningUSD, capUSD, creditUSD, warnAt} | null, reportedAt, reportedBy}`, a cloud
-  runner's probe as `box` reported it (`paused` is the runner's own, `box cloud pause`). Its page is
-  `#fleet/cloud/<name>`: spend (settled plus running) against the cap, amber from `warnAt`, red at
-  the cap, and the page's pause.
+The JSON shapes are the Go types in `internal/dash/types.go`, and `CloudHost` in
+`internal/dash/cloud.go`, with what each field means beside it.
 
 ### The contract and the devserver
 
 - **The contract** is `internal/dash`: the Go types plus the `kind` table.
-- **Fixtures** are generated from those types in a golden test, one per scenario
-  (`internal/dash/fixture` builds them; `go test ./internal/dash -run Golden -update` writes
-  `internal/dash/testdata/<scenario>.json`, built at 2026-11-24T17:30:00Z):
-  - empty;
-  - busy (three boxes, two running jobs);
-  - My PC, with a job paused and two jobs queued;
-  - full, with refusals and three jobs queued;
-  - tray down;
-  - no tray: a Linux server, whose mode stays Shared;
-  - asking: that server, with two computers whose `box setup` asks to use it;
-  - headless: nobody logged on, the headless enforcer holding Full, a mode request waiting for the
-    tray;
-  - a lost job;
-  - a week of history;
-  - cloud: the PC in My PC and four cloud hosts, one of them Daytona, well under, past the warning, at the cap, and paused
-    on the runner, with the controller's requests.
-  - controller: the page on Cloudflare (`source: "controller"`, [dashboard-cloud.md](dashboard-cloud.md)),
-    with a fresh host and a stale one. The devserver then answers only `/api/state`,
-    `/api/jobs/{key}` and the controls the controller carries, as the controller does: each is
-    answered 202, and `/api/commands/{id}` says `done` with the devserver's own reply a second
-    later for the PC, and `expired` after 3 seconds for the stale host.
+- **Fixtures** are built from those types by `internal/dash/fixture`, one per scenario, for the
+  devserver and the tests. `scenarios` in `internal/dash/fixture/fixture.go` lists them. In
+  `controller`, the page on Cloudflare ([dashboard-cloud.md](dashboard-cloud.md)), the devserver
+  answers only what the controller does: a control gets 202, then `done` a second later for the PC,
+  or `expired` after 3 seconds for the stale host.
 - **The devserver** is `internal/dash/devserver`, like Murmur's `internal/web/devserver`. It serves
   the page with a chosen fixture, replays SSE events on a timer, and fakes the controls. The page is
   built against it, so the page and `boxd` are built at the same time.
@@ -653,21 +586,12 @@ controller, which counts the minute from when it queued the control, is the one 
   runs `tailscale serve --bg --https=443 http://127.0.0.1:7766`; port 7766 was chosen so nothing
   else on the distro takes it.
 - The tray's **Open dashboard** item opens `https://agent-box.<tailnet>.ts.net`. It asks the
-  distro's Tailscale for that name (`tailscale serve status --json`, then `tailscale status
-  --json`), keeps the last answer so a click after Release memory still opens the window (which
-  waits on its "PC unreachable" screen), and takes `dashboard_url` in `boxtray.json` over both
-  (`cmd/boxtray/dashboard.go`). What goes wrong goes to `boxtray.log`.
+  distro's Tailscale for that name (`tailscale serve status --json`), keeps the last answer so a
+  click after Release memory still opens the window (which waits on its "PC unreachable"
+  screen), and takes `dashboard_url` in `boxtray.json` over it (`cmd/boxtray/dashboard.go`).
+  What goes wrong goes to `boxtray.log`, and so does a click when WSL has been down
+  since the tray started, which opens nothing.
 - The laptop's `box ui` and `box app` get that address from the `pc` remote's host name.
-
-## Build history (original order of work)
-
-0. **Spike:** `tailscale serve` plus the owner check with a hello page on the real PC.
-1. **Contract:** `internal/dash` types, `kind` table, fixtures, devserver, and `.meta`/refusal recording in `box`.
-2. **`boxd` read side:** Incus polling, JSONL history, `/api/state`, `/api/events`, logs, and owner check.
-3. **Page:** built in parallel against the devserver, then wired live.
-4. **Controls:** mode handshake, tray heartbeat, cancel, delete, extend.
-5. **Entry points:** `box ui`, `box app`, tray **Open dashboard**, and unreachable screen.
-6. **History:** charts, box plots, usage, and mode timeline.
 
 ## Not built yet
 

@@ -224,7 +224,7 @@ func TestIdleStopKeepsReservationUntilAmbiguousStopIsVerified(t *testing.T) {
 	if current.Status != "Running" || !jobrun.IdleStopReserved(current.Config) || current.Config[jobrun.ExpiresKey] != in.Config[jobrun.ExpiresKey] {
 		t.Fatalf("ambiguous stop released the reservation or changed expiry: %+v", current)
 	}
-	if claimed, err := r.w.claimThrowaway(ctx, in.Name, idleRepoKey, "small", in.Name+".20261124-180000-bbbb", true); err != nil || claimed {
+	if claimed, err := r.w.claimThrowaway(ctx, in.Name, idleRepoKey, "small", in.Name+".20261124-180000-bbbb"); err != nil || claimed {
 		t.Fatalf("claim during an ambiguous stop = %t, %v", claimed, err)
 	}
 	if _, err := r.w.ExtendBox(ctx, in.Name, in.CreatedAt, 1, "fixture"); err == nil {
@@ -275,7 +275,7 @@ func TestIdleStopReleasesStaleReservationWithNoOperation(t *testing.T) {
 	}
 }
 
-func TestClaimTakesAStoppedThrowawayOnlyForClientsThatStartIt(t *testing.T) {
+func TestClaimTakesAStoppedThrowaway(t *testing.T) {
 	r := newQueueRig(t, map[string]string{"user.agent-box.mode": "full"})
 	in := idleFinished(t, r, "cooled", r.c.now().Add(-idleStopAfter-time.Second), true)
 	r.poll()
@@ -286,10 +286,7 @@ func TestClaimTakesAStoppedThrowawayOnlyForClientsThatStartIt(t *testing.T) {
 	}
 	r.poll()
 	job := in.Name + ".20261124-180000-bbbb"
-	if claimed, err := r.w.claimThrowaway(ctx, in.Name, idleRepoKey, "small", job, false); err != nil || claimed {
-		t.Fatalf("older client claimed a stopped box: %t, %v", claimed, err)
-	}
-	if claimed, err := r.w.claimThrowaway(ctx, in.Name, idleRepoKey, "small", job, true); err != nil || !claimed {
+	if claimed, err := r.w.claimThrowaway(ctx, in.Name, idleRepoKey, "small", job); err != nil || !claimed {
 		t.Fatalf("claim of a cooled box = %t, %v", claimed, err)
 	}
 	got, _ := r.f.instance(in.Name)

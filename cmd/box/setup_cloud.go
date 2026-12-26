@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -598,20 +599,22 @@ func agentBoxConfigDir() (string, error) {
 	return filepath.Join(dir, "agent-box"), nil
 }
 
+// readSecret reads what --token-in names: a file, or stdin ("-"), at most 64 KiB of it.
+func readSecret(src string, stdin io.Reader) ([]byte, error) {
+	if src != "-" {
+		return os.ReadFile(src)
+	}
+	if stdin == nil {
+		return nil, errors.New("--token-in -: no stdin")
+	}
+	return io.ReadAll(io.LimitReader(stdin, 64<<10))
+}
+
 // readModalToken reads proxy-auth headers from a file or stdin ("-"). It
 // takes the token file's own {"headers":{...}} form, a flat JSON object,
 // "Name: value" lines, or Modal's two bare lines (token ID, then secret).
 func readModalToken(src string, stdin io.Reader) (map[string]string, error) {
-	var raw []byte
-	var err error
-	if src == "-" {
-		if stdin == nil {
-			return nil, errors.New("--token-in -: no stdin")
-		}
-		raw, err = io.ReadAll(io.LimitReader(stdin, 64<<10))
-	} else {
-		raw, err = os.ReadFile(src)
-	}
+	raw, err := readSecret(src, stdin)
 	if err != nil {
 		return nil, fmt.Errorf("read the token: %w", err)
 	}
@@ -720,34 +723,23 @@ func mergeCloudHost(hostsPath, remote, project, kind, name, endpoint, tokenFile,
 	set := func(h map[string]json.RawMessage, k string, v any) {
 		h[k], _ = plainJSON(v, "")
 	}
-	found := false
-	for _, h := range hosts {
-		var n, hostKind string
-		_ = json.Unmarshal(h["name"], &n)
-		_ = json.Unmarshal(h["kind"], &hostKind)
-		if strings.TrimSpace(n) != name {
-			continue
-		}
-		if hostKind != kind {
-			return nil, nil, fmt.Errorf("%s already has a host named %q that isn't a %s host; pick another --name", hostsPath, name, kind)
-		}
-		set(h, "endpoint", endpoint)
-		set(h, "token_file", tokenFile)
-		set(h, "mode", mode)
-		if _, ok := h["priority"]; !ok {
-			set(h, "priority", cloudPriority)
-		}
-		found = true
-	}
-	if !found {
+	i := slices.IndexFunc(hosts, func(h map[string]json.RawMessage) bool { return rawName(h) == name })
+	if i < 0 {
 		h := map[string]json.RawMessage{}
 		set(h, "name", name)
 		set(h, "kind", kind)
-		set(h, "endpoint", endpoint)
-		set(h, "token_file", tokenFile)
-		set(h, "mode", mode)
+		hosts, i = append(hosts, h), len(hosts)
+	}
+	h := hosts[i]
+	var hostKind string
+	if _ = json.Unmarshal(h["kind"], &hostKind); hostKind != kind {
+		return nil, nil, fmt.Errorf("%s already has a host named %q that isn't a %s host; pick another --name", hostsPath, name, kind)
+	}
+	set(h, "endpoint", endpoint)
+	set(h, "token_file", tokenFile)
+	set(h, "mode", mode)
+	if _, ok := h["priority"]; !ok {
 		set(h, "priority", cloudPriority)
-		hosts = append(hosts, h)
 	}
 	after, err = hostsFileBytes(top, hosts)
 	return before, after, err
@@ -920,7 +912,7 @@ func writeFileAtomic(p string, data []byte, perm os.FileMode) error {
 	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
 		return err
 	}
-	f, err := os.CreateTemp(filepath.Dir(p), "."+filepath.Base(p)+".tmp-")
+	f, err := os.CreateTemp(filepath.Dir(p), ".tmp-*") // reconcile sweeps this name from the state folder
 	if err != nil {
 		return err
 	}

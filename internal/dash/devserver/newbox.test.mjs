@@ -31,7 +31,8 @@ async function boxesPage(t, answer, gpu = false) {
     await page.exposeFunction("fixtureAnswer", (op, arg) => answer(op, JSON.parse(arg)));
     await page.addInitScript(() => {
       window.fixtureCalls = [];
-      window.boxConnections = (op, arg) => (window.fixtureCalls.push([op, JSON.parse(arg)]), window.fixtureAnswer(op, arg));
+      // A box from before op hosts: loading.test.mjs has one that knows it.
+      window.boxConnections = (op, arg) => (op === "hosts" ? Promise.reject(new Error('unknown op "hosts"')) : (window.fixtureCalls.push([op, JSON.parse(arg)]), window.fixtureAnswer(op, arg)));
     });
   }
   await page.goto(fixture + "/#boxes");

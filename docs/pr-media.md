@@ -31,7 +31,7 @@ Paste the printed lines under `## Screenshots` in the body.
 ## Taking the pictures
 
 **The dashboard.** `go run ./internal/dash/devserver -scenario busy` serves the page with fixture
-data on 127.0.0.1:7767 (`docs/ui.md` lists the scenarios), so before and after use the same data.
+data on 127.0.0.1:7767 (`internal/dash/fixture/fixture.go` lists the scenarios), so before and after use the same data.
 Take the before from a worktree of the PR's base commit, the after from the branch.
 
 **The site.** `cd site && python3 -m http.server 8787`, then open http://localhost:8787/.

@@ -307,7 +307,7 @@ func TestReleaseCancelsATickInFlightAndBlocksNewOnes(t *testing.T) {
 	done := make(chan Status, 1)
 	go func() { done <- m.Tick(context.Background(), t0) }()
 	<-inc.entered
-	if !m.BeginRelease(context.Background()) {
+	if !m.BeginRelease() {
 		t.Fatal("first release refused")
 	}
 	// Checked on the List, not on done: Tick's result is sent after it
@@ -320,7 +320,7 @@ func TestReleaseCancelsATickInFlightAndBlocksNewOnes(t *testing.T) {
 	if st := <-done; !st.Down || st.Err != nil {
 		t.Fatalf("the cancelled tick reads as an error: %+v", st)
 	}
-	if m.BeginRelease(context.Background()) {
+	if m.BeginRelease() {
 		t.Fatal("a second release ran while one is held")
 	}
 	f.take()
@@ -344,7 +344,7 @@ func TestReleaseDropsReclaimsAndStartsNone(t *testing.T) {
 	m.Tick(context.Background(), t0)
 	m.SetChosen(MyPC)
 	m.Tick(context.Background(), t0.Add(time.Second))
-	m.BeginRelease(context.Background()) // returns once the blocked reclaim was cancelled and ended
+	m.BeginRelease() // returns once the blocked reclaim was cancelled and ended
 	r.mu.Lock()
 	r.block = false
 	r.mu.Unlock()
@@ -496,7 +496,7 @@ func TestGuardAndReleaseNeverOverlap(t *testing.T) {
 		got <- result{tried, err}
 	}()
 	<-entered
-	m.BeginRelease(context.Background())
+	m.BeginRelease()
 	select {
 	case <-ended: // the release waited for the start to end
 	default:

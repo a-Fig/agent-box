@@ -38,7 +38,8 @@ async function cloudPage(t, cloud, hash, arrange = () => {}, app = null) {
   if (app) {
     await page.exposeFunction("fixtureConnections", app);
     await page.addInitScript(() => {
-      window.boxConnections = (op, arg) => window.fixtureConnections(op, arg);
+      // A box from before op hosts: loading.test.mjs has one that knows it.
+      window.boxConnections = (op, arg) => (op === "hosts" ? Promise.reject(new Error('unknown op "hosts"')) : window.fixtureConnections(op, arg));
     });
   }
   await page.goto(fixture + "/" + hash);

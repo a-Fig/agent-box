@@ -8,6 +8,7 @@ package update
 // than the hold when one is out (#354), else for the latest stable release, even though it is older.
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -136,22 +137,11 @@ func Target(ctx context.Context, gh Lister, channel, running, hold string) (Rele
 // prereleases (vX.Y.Z-test.N) and drafts are left out; they install only by hand. GitHub lists
 // newest first, and pruning keeps seven nightlies, so the first page holds it.
 func (c Client) Newest(ctx context.Context) (Release, error) {
-	api := c.API
-	if api == "" {
-		api = "https://api.github.com"
-	}
-	b, err := c.get(ctx, api+"/repos/"+Repo+"/releases?per_page=50", 8<<20)
+	b, err := c.get(ctx, cmp.Or(c.API, githubAPI)+"/repos/"+Repo+"/releases?per_page=50", 8<<20)
 	if err != nil {
 		return Release{}, err
 	}
-	var list []struct {
-		TagName string `json:"tag_name"`
-		Draft   bool   `json:"draft"`
-		Assets  []struct {
-			Name string `json:"name"`
-			URL  string `json:"browser_download_url"`
-		} `json:"assets"`
-	}
+	var list []apiRelease
 	if err := json.Unmarshal(b, &list); err != nil {
 		return Release{}, err
 	}
@@ -160,10 +150,7 @@ func (c Client) Newest(ctx context.Context) (Release, error) {
 		if r.Draft || !ValidTag(r.TagName) || strings.Contains(r.TagName, "-test.") || !After(r.TagName, best.Tag) {
 			continue
 		}
-		best = Release{Tag: r.TagName, Assets: map[string]string{}}
-		for _, a := range r.Assets {
-			best.Assets[a.Name] = a.URL
-		}
+		best = r.release()
 	}
 	if best.Tag == "" {
 		return Release{}, ErrNoStable

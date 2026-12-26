@@ -23,4 +23,4 @@ description: Run heavy test suites and builds from your worktree on a disposable
 
 **Sizes:** `mini` (1 CPU), `small` (2), `medium` (4, default), `large` (8); `gpu: true` with any (max 2; My PC stops them).
 
-**Toolchain:** Ubuntu 24.04, Go 1.27.3, Node LTS, `uv`, JDK 17, Android SDK 34/35 (lazy), `gh`, `git`, `build-essential`, Chromium libs (Puppeteer: `--no-sandbox`), Playwright (`npx playwright install chromium`, cached), Docker.
+**Toolchain:** Ubuntu 24.04, Go 1.27, Node LTS, `uv`, JDK 17, Android SDK 34/35 (lazy), `gh`, `git`, `build-essential`, Chromium libs (Puppeteer: `--no-sandbox`), Playwright (`npx playwright install chromium`, cached), Docker.

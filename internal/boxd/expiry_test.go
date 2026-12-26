@@ -175,25 +175,7 @@ func TestExpiryLeavesStoppedThrowawayUntilRetentionEnds(t *testing.T) {
 	}
 }
 
-func TestExpiryRepairsDeadlineAndHoldExtendedByLegacyDashboard(t *testing.T) {
-	const extended = "9999-01-01T01:00:00Z"
-	in := expiryBox("Running", extended)
-	in.Config[mode.HoldKey] = extended
-	in.Config[jobrun.SetupKey] = jobrun.SetupValue(expiryJob, t0)
-	in.Config[jobrun.ThrowawayKey] = "true"
-	end := t0.Add(time.Hour)
-	f := &fakeIncus{ins: []Instance{in}, jobs: map[string][]fakeJob{
-		in.Name: {{name: expiryJob, state: "done", endedAt: end.Unix()}},
-	}}
-	reapAt(t, f, end.Add(time.Minute))
-	got, ok := f.instance(in.Name)
-	if !ok || got.Config[mode.HoldKey] != "" || got.Config[jobrun.ExpiresKey] != end.Add(jobrun.EndedKeep).Format(time.RFC3339) ||
-		!keptThrowaway(got, end.Add(time.Minute)) {
-		t.Fatalf("reconciled config: %v", got.Config)
-	}
-}
-
-func TestAbandonedLegacyClaimIgnoresPreviousSetupOwner(t *testing.T) {
+func TestAbandonedClaimIgnoresPreviousSetupOwner(t *testing.T) {
 	now := t0.Add(time.Hour)
 	in := expiryBox("Running", now.Add(-time.Minute).Format(time.RFC3339))
 	in.Config[jobrun.ThrowawayKey] = "true"

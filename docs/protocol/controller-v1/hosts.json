@@ -84,7 +84,6 @@
                 "disk": true
               },
               "idleExpiry": 7200,
-              "jobExpiry": 86400,
               "keptAfterJob": 1800
             }
           }
@@ -219,7 +218,6 @@
                 }
               ],
               "gpu": false,
-              "gpuWhy": "device",
               "capped": {
                 "cpu": true,
                 "memory": true,
@@ -227,7 +225,6 @@
                 "disk": true
               },
               "idleExpiry": 7200,
-              "jobExpiry": 86400,
               "keptAfterJob": 1800
             }
           }

@@ -115,7 +115,7 @@ func TestServiceWithExpiryIsNotIdleLaunchCapacity(t *testing.T) {
 	if got := a.spareBoxes(ctx, f.insts); len(got) != 0 {
 		t.Fatalf("service selected for eviction: %v", got)
 	}
-	if a.stillIdle(ctx, in, "") {
+	if a.stillIdle(ctx, in) {
 		t.Fatal("live eviction check accepted a box newly marked as a service")
 	}
 }

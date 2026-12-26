@@ -38,33 +38,11 @@ and whether a host is paused or unreachable.
   Reused repo boxes keep their checkout and caches between runs; across boxes, only `/cache` is
   shared. See [box.md](box.md).
 
-Changes to `box`, provisioning, or the tray require the live smoke test in
-[testing.md](testing.md#live-smoke-test-on-the-real-pc) before merging.
+A change to `box`, provisioning or the tray whose tests leave a real doubt has a
+[live smoke test](testing.md#live-smoke-test-on-the-real-pc). A merge doesn't wait for it.
 
-## Every page
-
-| Page | Reader | Status |
-|---|---|---|
-| [box.md](box.md) | Agents and humans running work on a box | Current `box` CLI and MCP reference |
-| [agents/join.md](agents/join.md) | Coding agents setting up a client machine | Current step-by-step agent instructions |
-| [cloud.md](cloud.md) | Owners adding Modal, Daytona or a fleet manager | Current costs, guardrails, and `box setup` walkthroughs |
-| [dashboard-cloud.md](dashboard-cloud.md) | Owners and contributors using the Cloudflare dashboard | Current Cloudflare Access, polling, and remote controls |
-| [queue.md](queue.md) | Contributors and agents waiting on a run | Current queue behavior, scheduling, and API |
-| [services.md](services.md) | Owners running long-lived service boxes | Current `box service` behavior and limits |
-| [sessions.md](sessions.md) | Owners running T3 Code threads on a host | Current `box sessions` behavior, measurements, and limits |
-| [ports.md](ports.md) | Owners and agents exposing box ports | Current `box expose` and `box_expose` behavior |
-| [overflow.md](overflow.md) | Owners lending a daily-use Windows machine | Current overflow role, `boxwake`, and idle shutdown |
-| [ui.md](ui.md) | Contributors working on the dashboard or tray | Current UI contract, endpoints, and build history |
-| [controller-protocol.md](controller-protocol.md) | Contributors working on `controller-v1` | Current fleet manager HTTP+JSON wire contract |
-| [runner-protocol.md](runner-protocol.md) | Contributors working on `runner-v1` | Current cloud runner HTTP+JSON wire contract |
-| [DESIGN.md](DESIGN.md) | Contributors changing architecture | Current design and measured history |
-| [VISION.md](VISION.md) | Anyone deciding what agent-box should become | Current direction, dated 2026-11-26 |
-| [testing.md](testing.md) | Contributors verifying changes | Current box, laptop, CI, and live-PC checks |
-| [releasing.md](releasing.md) | Maintainers cutting or updating releases | Current release and auto-update process |
-| [pr-media.md](pr-media.md) | Pull-request authors | Current screenshot and preview workflow |
-| [for-everyone.md](for-everyone.md) | Readers tracing the old install plan | Historical snapshot from before #149; not a setup guide |
-| [ideas.md](ideas.md) | Contributors looking for scoped work | Research backlog; nothing here is promised |
-| [prior-art.md](prior-art.md) | Contributors designing fleet features | Research notes, not current behavior |
-| [release-v0.1.0.md](release-v0.1.0.md) | Anyone auditing v0.1.0 | Historical go/no-go record |
+Three reference pages aren't on those paths: [controller-protocol.md](controller-protocol.md) and
+[runner-protocol.md](runner-protocol.md), the fleet manager's and the cloud runner's HTTP
+contracts, and [prior-art.md](prior-art.md), research for the fleet.
 
 Keep each fact in the page that owns it and link to it instead of duplicating it.

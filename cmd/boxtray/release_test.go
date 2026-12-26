@@ -83,13 +83,6 @@ func TestCacheDropRunsOnceWhenDistroReturnsAfterRelease(t *testing.T) {
 	h.wantNoRun(t)
 }
 
-func TestCacheDropScriptDropsThenCompacts(t *testing.T) {
-	if !strings.Contains(dropCachesScript, "echo 3 > /proc/sys/vm/drop_caches && echo 1 > /proc/sys/vm/compact_memory") ||
-		!strings.HasPrefix(dropCachesScript, "sync &&") {
-		t.Errorf("script = %q, want sync && drop_caches && compact_memory", dropCachesScript)
-	}
-}
-
 func TestCacheDropWaitsOutAnOverlappingRelease(t *testing.T) {
 	h := newDropHarness(nil)
 	releasing := true

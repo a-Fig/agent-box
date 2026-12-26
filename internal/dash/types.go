@@ -1,5 +1,5 @@
 // Package dash is the contract between the dashboard's server (boxd), its page
-// and its devserver: the JSON shapes of docs/ui.md, and the table that sorts a
+// and its devserver: the JSON shapes they share, and the table that sorts a
 // command into a kind. Nothing here reads Incus or the clock.
 //
 // Conventions: times are RFC3339 UTC, sizes are bytes, cpuPct is the share of
@@ -153,7 +153,8 @@ type UpdatesBody struct {
 const HostStaleAfter = 180 * time.Second
 
 // HostUsage is the whole machine now: its logical CPUs and how busy they are (all of them, 0 to
-// 100), its physical memory and how much is in use, and its GPU when it has an NVIDIA one.
+// 100), its physical memory and how much is in use, and its GPU when it has an NVIDIA one. The
+// memory and CPU come from Windows, the GPU from nvidia-smi.
 type HostUsage struct {
 	At       time.Time `json:"at"`
 	CPUs     int       `json:"cpus"`
@@ -178,17 +179,12 @@ type Config struct {
 	Sizes []SizeSpec `json:"sizes"`
 	// GPU is whether this host can give a box a GPU: boxd found the device a GPU box needs.
 	GPU bool `json:"gpu"`
-	// GPUWhy is what rules the GPU out when GPU is false: "device" (no /dev/dxg in the distro),
-	// "blocked" (the project's restricted.devices.unix-char is block, as setup-host.sh sets it off
-	// WSL) or "both". Empty when GPU is true.
-	GPUWhy string `json:"gpuWhy,omitempty"`
 	// Capped says which of Machine.Caps the project sets. An unset cap doesn't limit, but a cap
 	// set to 0 does (no boxes, no CPUs): Caps alone can't tell the two apart.
 	Capped Capped `json:"capped"`
-	// Seconds: a throwaway box's expiry when it is made for a job and no job runs, the expiry
-	// while a job runs, and how long a throwaway outlives its job (for box_pull and the log).
+	// Seconds: a throwaway box's expiry when it is made for a job and no job runs, and how long a
+	// throwaway outlives its job (for box_pull and the log).
 	IdleExpiry   int `json:"idleExpiry"`
-	JobExpiry    int `json:"jobExpiry"`
 	KeptAfterJob int `json:"keptAfterJob"`
 	// Overflow is true on an overflow host (boxd.json's role, #439): a machine its owner also
 	// uses, whose runtime is off until a run wakes it. box setup manager warns against making
@@ -348,8 +344,7 @@ type Job struct {
 	Key string `json:"key"` // box/id/startedAt: names and IDs get reused
 	ID  string `json:"id"`
 	Box string `json:"box"`
-	// BoxUID is the UID of the box the job ran on, recorded when boxd first saw it there. Jobs
-	// recorded before 2026-11-25 have "" (see RanOn).
+	// BoxUID is the UID of the box the job ran on, recorded when boxd first saw it there.
 	BoxUID string `json:"boxUid,omitempty"`
 	// Machine is the host it runs on: a Machine's ID, or CloudMachine and a cloud host's name.
 	Machine   string     `json:"machine"`
@@ -407,13 +402,11 @@ type Usage struct {
 	MemAvg         int64   `json:"memAvg"`
 	MemMax         int64   `json:"memMax"`
 	MemHighSeconds float64 `json:"memHighSeconds"`
-	SwapAvg        *int64  `json:"swapAvg"` // null when there's no data
-	SwapMax        *int64  `json:"swapMax"`
+	SwapMax        *int64  `json:"swapMax"`    // null when there's no data
 	MemSwapMax     *int64  `json:"memSwapMax"` // the most RAM and swap in one reading; null when swap can't be read, even if RAM was
-	// How much of the time some task stalled for a core or for memory, from 0 to 100. Null when
-	// there's no data. Other boxes on the same cores raise CPUWaitPct too.
+	// How much of the time some task stalled for a core, from 0 to 100. Null when there's no
+	// data. Other boxes on the same cores raise it too.
 	CPUWaitPct *float64 `json:"cpuWaitPct"`
-	MemWaitPct *float64 `json:"memWaitPct"`
 	OOMKills   int64    `json:"oomKills"`
 	// Shared is whether another job ran on the box at the same time: the figures are the box's,
 	// so they include it.
@@ -446,24 +439,11 @@ const MaxQueueMetaBytes = MaxJobMetaBytes - (1 << 10)
 // startedAt + JobBoxGrace; a box of that name made later is a reuse of the name.
 const JobBoxGrace = 10 * time.Minute
 
-// BoxJobSkew is, for a job without a BoxUID, how much before its box's creation it may have
-// started and still count as the box's (RanOn). It is JobBoxGrace's inequality read from the box's
-// side, but tighter: a replacement box that lists its predecessor's jobs shows someone else's work.
-const BoxJobSkew = time.Minute
-
 // RanOn says whether j ran on b: by the box's UID, which a box made later under the same name
-// doesn't share. A job recorded before boxd kept BoxUID (2026-11-25) has none, and for those
-// alone a time rule stands in: the box's name and a start no earlier than BoxJobSkew before the
-// box was made. That rule can't be right both ways (box run --new names a job before it launches
-// the box, and the laptop's clock may be off), which is why jobs now carry the UID.
+// doesn't share. A start time can't say it: box run --new names a job before it launches the box,
+// and the laptop's clock may be off.
 func (j Job) RanOn(b Box) bool {
-	if j.Box != b.Name || j.Machine != b.Machine {
-		return false
-	}
-	if j.BoxUID != "" {
-		return j.BoxUID == b.UID
-	}
-	return !j.StartedAt.Before(b.CreatedAt.Add(-BoxJobSkew))
+	return j.BoxUID != "" && j.Box == b.Name && j.Machine == b.Machine && j.BoxUID == b.UID
 }
 
 // JobKey makes a job's key from its box, ID and start.
@@ -582,18 +562,13 @@ type Client struct {
 	Fingerprint string `json:"fingerprint"`
 }
 
-// ParseBoxQuery reads the box GET /api/jobs asks about: box (its name), machine, uid and created
-// (its createdAt, RFC3339, for jobs recorded before BoxUID; see RanOn). All four are needed.
+// ParseBoxQuery reads the box GET /api/jobs asks about: box (its name), machine and uid. All three
+// are needed.
 func ParseBoxQuery(q url.Values) (Box, error) {
 	b := Box{Name: q.Get("box"), Machine: q.Get("machine"), UID: q.Get("uid")}
 	if b.Name == "" || b.Machine == "" || b.UID == "" {
-		return Box{}, fmt.Errorf("box needs machine, uid and created as well")
+		return Box{}, fmt.Errorf("box needs machine and uid as well")
 	}
-	t, err := time.Parse(time.RFC3339, q.Get("created"))
-	if err != nil {
-		return Box{}, fmt.Errorf("created must be an RFC3339 time")
-	}
-	b.CreatedAt = t
 	return b, nil
 }
 
@@ -602,9 +577,6 @@ func ParseBoxQuery(q url.Values) (Box, error) {
 type JobsPage struct {
 	Jobs []Job `json:"jobs"`
 	More bool  `json:"more"`
-	// Last, when the query names one box (uid), is that box's job that ended last of all its
-	// history: jobs overlap, so it may not be on a page ordered by start.
-	Last *Job `json:"last,omitempty"`
 }
 
 // LogChunk is GET /api/jobs/{key}/log?offset=: at most MaxLogChunk bytes
@@ -642,23 +614,17 @@ type RefusalCounts struct {
 	ByWhy map[string]int `json:"byWhy"`
 }
 
-// Medians is a bucket's median run time of finished jobs, by repo.
-type Medians struct {
-	ByRepo map[string]float64 `json:"byRepo"`
-}
-
 // Bucket is one hour (range=day) or one day (range=week). MemUsed is the
 // mean of the minute samples; MemCap the project's memory cap.
 type Bucket struct {
-	Start         time.Time     `json:"start"`
-	Jobs          JobCounts     `json:"jobs"`
-	BoxHours      BoxHours      `json:"boxHours"`
-	Refusals      RefusalCounts `json:"refusals"`
-	MedianSeconds Medians       `json:"medianSeconds"`
-	MemUsed       int64         `json:"memUsed"`
-	MemSamples    int           `json:"memSamples"` // minute samples behind MemUsed: 0 is no data, not no use
-	MemCap        int64         `json:"memCap"`
-	Queued        QueueCounts   `json:"queued"`
+	Start      time.Time     `json:"start"`
+	Jobs       JobCounts     `json:"jobs"`
+	BoxHours   BoxHours      `json:"boxHours"`
+	Refusals   RefusalCounts `json:"refusals"`
+	MemUsed    int64         `json:"memUsed"`
+	MemSamples int           `json:"memSamples"` // minute samples behind MemUsed: 0 is no data, not no use
+	MemCap     int64         `json:"memCap"`
+	Queued     QueueCounts   `json:"queued"`
 	// Waits are the waits behind Queued, so a range's p50 and p90 come from
 	// the waits themselves rather than from its buckets' figures.
 	Waits []float64 `json:"-"`
@@ -816,15 +782,9 @@ type ClaimThrowawayBody struct {
 	RepoKey string `json:"repoKey"`
 	Size    string `json:"size"`
 	Job     string `json:"job"`
-	// StartStopped says the client starts a stopped box it claims, so boxd
-	// may hand it one it stopped for idling.
+	// StartStopped is always true, for a boxd up to v0.2.0: only then does that
+	// one hand out a box it stopped for idling.
 	StartStopped bool `json:"startStopped,omitempty"`
-}
-
-// PoolExpiryBody asks boxd to set the deadline for the current pool owner.
-type PoolExpiryBody struct {
-	Job   string `json:"job"`
-	Ended bool   `json:"ended"`
 }
 
 // JobEndedBody is POST /api/jobs/ended, sent by box as a best effort (2s timeout) once it has
@@ -861,13 +821,6 @@ func ValidMachineName(name string) bool {
 	return utf8.RuneCountInString(name) <= MaxMachineName && !strings.ContainsFunc(name, func(r rune) bool {
 		return unicode.IsControl(r) || unicode.Is(unicode.Cf, r)
 	})
-}
-
-// BoxBody names which box a control is for: the box of the path's name made at CreatedAt.
-// Names are reused, so a page that saw an older box of the name must not act on a newer one;
-// boxd compares CreatedAt with the box's own and answers 409 CodeGone when they differ.
-type BoxBody struct {
-	CreatedAt time.Time `json:"createdAt"`
 }
 
 // RecentJobWindow is how long after a job ends deleting its box still
@@ -919,7 +872,7 @@ func pluralJobs(n int, noun string) string {
 }
 
 // DeleteConflictBody is the 409 reply to an unconfirmed delete the server
-// refused: the warning the page should now show.
+// refused, for work on the box the page may not know of.
 type DeleteConflictBody struct {
 	Error   string        `json:"error"`
 	Code    string        `json:"code"`
