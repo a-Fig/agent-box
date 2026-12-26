@@ -1383,20 +1383,17 @@ func (a *App) runOnHost(ctx context.Context, o RunOpts, sz mode.Size, targetHost
 	}
 	handleTurnAway := func(paused bool, err error) (JobResult, *turnAwayInfo, error) {
 		q := qr(paused)
-		msg, cause := err.Error(), errCause(err)
+		msg, why := err.Error(), errCause(err)
 		if paused {
-			cause = a.pausedCause(msg)
+			why = pausedCause(msg)
 			msg += "; nothing started"
 		} else {
 			q.limits = launchLimits(err)
 		}
 		if targetHost != nil {
-			cctx, cancel := context.WithTimeout(ctx, refusalTimeout)
-			why := cause(cctx)
-			cancel()
 			return JobResult{State: statePaused, Code: exitPaused}, &turnAwayInfo{why: why, msg: msg, queue: q}, nil
 		}
-		return a.turnAway(ctx, q, msg, cause), nil, nil
+		return a.turnAway(ctx, q, msg, why), nil, nil
 	}
 
 	insts, paused := a.reach(ctx)

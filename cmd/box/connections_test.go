@@ -173,6 +173,98 @@ func TestHostsRemoveModalDeletesItsTokenAndSaysWhatStays(t *testing.T) {
 	}
 }
 
+// A second name for the workspace's one runner is refused before anything is deployed or written.
+func TestSetupModalRefusesASecondNameForTheRunner(t *testing.T) {
+	const first, other = "https://me--agent-box-runner-web-app.modal.run", "https://other--agent-box-runner-web-app.modal.run"
+	srv := newFakeRunnerV1(t)
+	a, dir, _, errb := connTestApp(t, strings.ReplaceAll(pcAndModal, "ENDPOINT", first), srv)
+	a.HTTP = func(req *http.Request) (*http.Response, error) {
+		req.URL.Scheme, req.URL.Host = "http", strings.TrimPrefix(srv.endpoint(), "http://")
+		return srv.doHTTP(req)
+	}
+	deploys, printed := 0, first
+	a.R = &setupRunner{reply: func(c Cmd) (Result, error) {
+		if c.Args[0] == "deploy" {
+			deploys++
+		}
+		return Result{Stdout: printed}, nil
+	}}
+	token, _ := os.ReadFile(filepath.Join(dir, "modal-token.json"))
+	setup := func(args ...string) int {
+		errb.Reset()
+		return run(context.Background(), a, append([]string{"setup", "modal", "--token-in", "-"}, args...), bytes.NewReader(token))
+	}
+	before, _ := os.ReadFile(filepath.Join(dir, "hosts.json"))
+	for _, args := range [][]string{{"--name", "other"}, {"--name", "other", "--dry-run"}, {"--name", "other", "--endpoint", first + "/"}} {
+		if c := setup(args...); c != 1 || deploys != 0 || !strings.Contains(errb.String(), "--name modal updates it") {
+			t.Fatalf("%v: exit %d, %d deploys: %s", args, c, deploys, errb)
+		}
+	}
+	// The modal CLI is still signed in to the first workspace, so the deploy goes there.
+	if c := setup("--name", "other", "--endpoint", other); c != 1 || !strings.Contains(errb.String(), "deployed at "+first+", not at --endpoint "+other) {
+		t.Fatalf("deploy to the wrong workspace: exit %d: %s", c, errb)
+	}
+	after, _ := os.ReadFile(filepath.Join(dir, "hosts.json"))
+	if _, err := os.Stat(filepath.Join(dir, "other-token.json")); !bytes.Equal(before, after) || !os.IsNotExist(err) {
+		t.Fatalf("a refusal wrote something (token file: %v):\n%s", err, after)
+	}
+
+	// Another workspace's runner is a host of its own, and stays one: rerun with the modal CLI
+	// signed in to the first workspace, setup changes neither.
+	printed = other
+	if c := setup("--name", "other", "--endpoint", other); c != 0 {
+		t.Fatalf("second workspace: exit %d: %s", c, errb)
+	}
+	printed = first
+	if c := setup("--name", "other"); c != 1 || !strings.Contains(errb.String(), "--name modal updates it") {
+		t.Fatalf("rerun in the first workspace: exit %d: %s", c, errb)
+	}
+	if _, hosts := readHostsJSON(t, dir); len(hosts) != 3 || hosts[2]["endpoint"] != other {
+		t.Fatalf("hosts: %v", hosts)
+	}
+}
+
+// box hosts remove works on a hosts.json that lists one host more than once, which nothing else
+// reads.
+func TestHostsRemoveOneOfTheSameHost(t *testing.T) {
+	a, dir, out, errb := connTestApp(t, `{"hosts":[{"name":"pc","remote":"pc"},{"name":"desk","remote":"pc"},{"name":"tower","remote":"pc"}]}`, nil)
+	if c := run(context.Background(), a, []string{"hosts"}, nil); c != 1 || !strings.Contains(errb.String(), "box hosts remove desk") {
+		t.Fatalf("box hosts: exit %d: %s", c, errb)
+	}
+	for _, name := range []string{"desk", "tower"} {
+		out.Reset()
+		errb.Reset()
+		if c := run(context.Background(), a, []string{"hosts", "remove", name}, nil); c != 0 || !strings.Contains(out.String(), "the same host as pc") {
+			t.Fatalf("remove %s: exit %d: %s%s", name, c, out, errb)
+		}
+	}
+	if _, hosts := readHostsJSON(t, dir); len(hosts) != 1 || hosts[0]["name"] != "pc" {
+		t.Fatalf("hosts: %v", hosts)
+	}
+}
+
+// Of two entries for one runner, either can hold the token that works.
+func TestHostsRemoveOneOfTheSameRunnerKeepsBothTokens(t *testing.T) {
+	a, dir, out, errb := connTestApp(t, `{"hosts":[{"name":"modal","kind":"modal","endpoint":"https://r.example","token_file":"modal-token.json"},{"name":"modal2","kind":"modal","endpoint":"https://r.example","token_file":"modal2-token.json"}]}`, nil)
+	first, second := filepath.Join(dir, "modal-token.json"), filepath.Join(dir, "modal2-token.json")
+	for _, f := range []string{first, second} {
+		if err := os.WriteFile(f, []byte("{}"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if c := run(context.Background(), a, []string{"hosts", "remove", "modal2"}, nil); c != 0 {
+		t.Fatalf("exit %d: %s", c, errb)
+	}
+	for _, f := range []string{first, second} {
+		if _, err := os.Stat(f); err != nil {
+			t.Error(err)
+		}
+	}
+	if !strings.Contains(out.String(), "modal uses the token file "+first) || !strings.Contains(out.String(), "modal2's token file is kept: "+second) {
+		t.Errorf("output: %s", out)
+	}
+}
+
 func TestConnectionsListsKindsAndRunnerValues(t *testing.T) {
 	srv := newFakeRunnerV1(t)
 	a, _, _, _ := connTestApp(t, `{"hosts":[{"name":"modal","kind":"modal","endpoint":"ENDPOINT","token_file":"modal-token.json"}]}`, srv)
@@ -325,11 +417,11 @@ func TestHostsRemoveDefaultHostWithoutHostsJSON(t *testing.T) {
 	}
 }
 
-func TestHostsSetRefusedByHostsJSONLeavesTheRunnerAlone(t *testing.T) {
+func TestHostsSetRefusedFirstLeavesTheRunnerAlone(t *testing.T) {
 	srv := newFakeRunnerV1(t)
-	// Two hosts on one endpoint must share a priority, so giving one another is refused.
-	a, _, _, errb := connTestApp(t, `{"hosts":[{"name":"pc","remote":"pc","project":"agents"},{"name":"modal","kind":"modal","endpoint":"ENDPOINT","token_file":"modal-token.json"},{"name":"modal2","kind":"modal","endpoint":"ENDPOINT","token_file":"modal-token.json"}]}`, srv)
-	if c := run(context.Background(), a, []string{"hosts", "set", "modal", "--priority", "5", "--cap", "99"}, nil); c != 1 || !strings.Contains(errb.String(), "conflicting priorities") {
+	// Turning a host off needs a fleet manager, and there is none.
+	a, _, _, errb := connTestApp(t, `{"hosts":[{"name":"pc","remote":"pc","project":"agents"},{"name":"modal","kind":"modal","endpoint":"ENDPOINT","token_file":"modal-token.json"}]}`, srv)
+	if c := run(context.Background(), a, []string{"hosts", "set", "modal", "--off", "--cap", "99"}, nil); c != 1 || !strings.Contains(errb.String(), noManagerOff) {
 		t.Fatalf("exit %d: %s", c, errb)
 	}
 	srv.mu.Lock()

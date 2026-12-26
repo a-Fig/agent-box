@@ -67,20 +67,10 @@ const (
 // overflow says whether the host's owner lent it for overflow: it takes no queued runs.
 func (h fleetHost) overflow() bool { return h.Role == roleOverflow }
 
+// rawFleetHost is a hosts.json entry as written: whether it sets a priority decides the default.
 type rawFleetHost struct {
-	Name         string `json:"name"`
-	Remote       string `json:"remote"`
-	Project      string `json:"project"`
-	DashboardURL string `json:"dashboard_url"`
-	Priority     *int   `json:"priority,omitempty"`
-	Kind         string `json:"kind,omitempty"`
-	Endpoint     string `json:"endpoint,omitempty"`
-	TokenFile    string `json:"token_file,omitempty"`
-	Mode         string `json:"mode,omitempty"`
-	ControllerID string `json:"controller_id,omitempty"`
-	Role         string `json:"role,omitempty"`
-	Wake         string `json:"wake,omitempty"`
-	SSH          string `json:"ssh,omitempty"`
+	fleetHost
+	Priority *int `json:"priority,omitempty"`
 }
 
 // configuredHosts reads agent-box/hosts.json in the user's config directory.
@@ -125,21 +115,12 @@ func (a *App) readHosts(path, configDir string) ([]fleetHost, error) {
 
 	hosts := make([]fleetHost, len(config.Hosts))
 	names := make(map[string]bool, len(config.Hosts))
-	priorities := make(map[string]int, len(config.Hosts))
+	targets := make(map[string]string, len(config.Hosts)) // job host tag to the host's name
+	var same *sameHostError
 	for i, raw := range config.Hosts {
-		host := fleetHost{
-			Name:         strings.TrimSpace(raw.Name),
-			Remote:       strings.TrimSpace(raw.Remote),
-			Project:      strings.TrimSpace(raw.Project),
-			DashboardURL: raw.DashboardURL,
-			Kind:         strings.TrimSpace(raw.Kind),
-			Endpoint:     strings.TrimSpace(raw.Endpoint),
-			TokenFile:    strings.TrimSpace(raw.TokenFile),
-			Mode:         strings.TrimSpace(raw.Mode),
-			ControllerID: strings.TrimSpace(raw.ControllerID),
-			Role:         strings.TrimSpace(raw.Role),
-			Wake:         strings.TrimSpace(raw.Wake),
-			SSH:          strings.TrimSpace(raw.SSH),
+		host := raw.fleetHost
+		for _, s := range []*string{&host.Name, &host.Remote, &host.Project, &host.Kind, &host.Endpoint, &host.TokenFile, &host.Mode, &host.ControllerID, &host.Role, &host.Wake, &host.SSH} {
+			*s = strings.TrimSpace(*s)
 		}
 		if host.Role == roleAlwaysOn {
 			host.Role = "" // the default, as --role always-on writes it
@@ -147,7 +128,7 @@ func (a *App) readHosts(path, configDir string) ([]fleetHost, error) {
 		if host.Role != "" && (host.Role != roleOverflow || host.Kind != "") {
 			return nil, fmt.Errorf("%s: host %d role must be %q, on a PC, or left out (always-on)", path, i+1, roleOverflow)
 		}
-		if host.Wake != "" && (!host.overflow() || !validCloudEndpoint(host.Wake)) {
+		if host.Wake != "" && (!host.overflow() || !controller.ValidControllerURL(host.Wake)) {
 			return nil, fmt.Errorf("%s: host %d wake must be an absolute https:// URL (or http:// on loopback) without credentials, query, or fragment, on an overflow host", path, i+1)
 		}
 		if host.SSH != "" && (host.Kind != "" || !sshName.MatchString(host.SSH)) {
@@ -181,7 +162,7 @@ func (a *App) readHosts(path, configDir string) ([]fleetHost, error) {
 			if host.Remote != "" || host.Project != "" {
 				return nil, fmt.Errorf("%s: host %d cloud host cannot set remote or project", path, i+1)
 			}
-			if !validCloudEndpoint(host.Endpoint) {
+			if !controller.ValidControllerURL(host.Endpoint) {
 				return nil, fmt.Errorf("%s: host %d endpoint must be an absolute https:// URL (or http:// on loopback) without credentials, query, or fragment", path, i+1)
 			}
 			if host.TokenFile == "" {
@@ -217,46 +198,38 @@ func (a *App) readHosts(path, configDir string) ([]fleetHost, error) {
 		if host.DashboardURL != "" && !validDashboardURL(host.DashboardURL) {
 			return nil, fmt.Errorf("%s: host %d dashboard_url must be an absolute HTTP(S) URL without credentials, query, or fragment", path, i+1)
 		}
-		key := "incus:" + host.Remote + "\x00" + host.Project
-		targetDesc := host.Remote + "/" + host.Project
-		if host.Kind != "" {
-			ep := strings.TrimRight(host.Endpoint, "/")
-			key = "cloud:" + host.Kind + "\x00" + ep
-			targetDesc = ep
-			// Two Modal entries with one endpoint are one runner. A service has the same endpoint for
-			// every account, and job IDs tell hosts apart by it.
-			if _, ok := sandboxKindOf(host.Kind); ok {
-				if _, dup := priorities[key]; dup {
-					return nil, fmt.Errorf("%s: host %d is a second %s host at %s; box can use one", path, i+1, host.Kind, ep)
-				}
-			}
+		// Job IDs tell hosts apart by this tag, so two entries for one destination are one host.
+		tag, err := jobHostTag(host)
+		if err != nil {
+			return nil, fmt.Errorf("%s: host %d: %w", path, i+1, err)
 		}
-		if prev, ok := priorities[key]; ok && prev != host.Priority {
-			return nil, fmt.Errorf("%s: conflicting priorities for %s (%d and %d)", path, targetDesc, prev, host.Priority)
+		if first, dup := targets[tag]; dup && same == nil {
+			same = &sameHostError{path: path, first: first, second: host.Name}
+		} else if !dup {
+			targets[tag] = host.Name
 		}
-		priorities[key] = host.Priority
 		hosts[i] = host
 	}
+	if same != nil {
+		same.hosts = hosts
+		return nil, same
+	}
 	return hosts, nil
+}
+
+// sameHostError is two hosts.json entries for one host. It carries every host in the file, so that
+// box hosts remove can take one out.
+type sameHostError struct {
+	path, first, second string
+	hosts               []fleetHost
+}
+
+func (e *sameHostError) Error() string {
+	return fmt.Sprintf("%s: hosts %q and %q are the same host; keep one of them (box hosts remove %s)", e.path, e.first, e.second, e.second)
 }
 
 func validDashboardURL(raw string) bool {
 	u, err := url.Parse(raw)
 	return err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Hostname() != "" &&
 		u.User == nil && u.RawQuery == "" && !u.ForceQuery && !strings.Contains(raw, "#")
-}
-
-func validCloudEndpoint(raw string) bool {
-	u, err := url.Parse(raw)
-	if err != nil || !u.IsAbs() || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || strings.Contains(raw, "#") {
-		return false
-	}
-	if u.Scheme == "https" {
-		return true
-	}
-	if u.Scheme == "http" {
-		h := u.Hostname()
-		return h == "127.0.0.1" || strings.EqualFold(h, "localhost") || h == "::1"
-	}
-	return false
 }

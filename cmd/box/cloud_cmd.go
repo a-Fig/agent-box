@@ -39,19 +39,19 @@ func runCloud(ctx context.Context, a *App, fs *flag.FlagSet, args []string) int 
 
 	switch action {
 	case "pause":
-		if _, err := ch.pause(ctx, true); err != nil {
+		if err := ch.pause(ctx, true); err != nil {
 			fmt.Fprintln(a.Err, "box:", err)
 			return 1
 		}
 		fmt.Fprintf(a.Out, "paused %s\n", host.Name)
 	case "resume":
-		if _, err := ch.pause(ctx, false); err != nil {
+		if err := ch.pause(ctx, false); err != nil {
 			fmt.Fprintln(a.Err, "box:", err)
 			return 1
 		}
 		fmt.Fprintf(a.Out, "resumed %s\n", host.Name)
 	case "stop":
-		if _, err := ch.pause(ctx, true); err != nil {
+		if err := ch.pause(ctx, true); err != nil {
 			fmt.Fprintln(a.Err, "box:", err)
 			return 1
 		}

@@ -263,7 +263,7 @@ func (a *App) probeConnection(ctx context.Context, name string) (connection, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	row, _, _ := a.probeHost(ctx, hosts[i], "", true, func(string) {})
+	row, _ := a.probeHost(ctx, hosts[i], "", true, func(string) {})
 	return hostConnection(hosts[i], row), nil
 }
 
@@ -598,7 +598,7 @@ func (a *App) changeHost(ctx context.Context, name string, c hostChange) error {
 			return fmt.Errorf("%s is a cloud runner: --wake applies to a PC", name)
 		case *c.Wake != "" && !overflow:
 			return fmt.Errorf("%s is always-on: --wake applies to an overflow host (--role overflow)", name)
-		case *c.Wake != "" && !validCloudEndpoint(*c.Wake):
+		case *c.Wake != "" && !controller.ValidControllerURL(*c.Wake):
 			return errors.New("--wake must be an https:// URL (or http:// on loopback) without credentials, query or fragment")
 		}
 	}
@@ -658,13 +658,7 @@ func (a *App) changeHost(ctx context.Context, name string, c hostChange) error {
 			return err
 		}
 		if len(runner) > 0 {
-			var applied struct {
-				CapUSD        float64 `json:"capUSD"`
-				MaxConcurrent int     `json:"maxConcurrent"`
-				MaxTimeoutSec int     `json:"maxTimeoutSec"`
-				KeepSec       int     `json:"keepSec"`
-				Mode          string  `json:"mode"`
-			}
+			var applied sandboxConfig
 			if err := ch.doJSON(ctx, http.MethodPut, "/v1/config", runner, &applied); err != nil {
 				return fmt.Errorf("the runner refused the change: %w", err)
 			}
@@ -675,7 +669,7 @@ func (a *App) changeHost(ctx context.Context, name string, c hostChange) error {
 			fmt.Fprintln(a.Out)
 		}
 		if c.Paused != nil {
-			if _, err := ch.pause(ctx, *c.Paused); err != nil {
+			if err := ch.pause(ctx, *c.Paused); err != nil {
 				return err
 			}
 			if *c.Paused {
@@ -699,7 +693,9 @@ func (a *App) changeHost(ctx context.Context, name string, c hostChange) error {
 // removeHost takes a host out of hosts.json, and says what is left of it elsewhere.
 func (a *App) removeHost(name string) error {
 	hosts, err := a.configuredHosts()
-	if err != nil {
+	if same := (*sameHostError)(nil); errors.As(err, &same) {
+		hosts = same.hosts
+	} else if err != nil {
 		return err
 	}
 	if len(hosts) == 0 {
@@ -721,11 +717,20 @@ func (a *App) removeHost(name string) error {
 	}); err != nil {
 		return err
 	}
-	fmt.Fprintf(a.Out, "removed %s: box sends it no more jobs\n", name)
-	if host.Kind == "" {
-		fmt.Fprintf(a.Out, "Its boxes and boxd are untouched, and so is the Incus remote %s (incus remote remove %s removes it).\n", host.Remote, host.Remote)
+	tag, _ := jobHostTag(host)
+	twin := slices.IndexFunc(hosts, func(h fleetHost) bool { t, _ := jobHostTag(h); return h.Name != name && t == tag })
+	if twin >= 0 {
+		fmt.Fprintf(a.Out, "removed %s: it was the same host as %s, which stays\n", name, hosts[twin].Name)
+		// Either token can be the one that works, so neither file is deleted.
+		if host.Kind != "" {
+			fmt.Fprintf(a.Out, "%s uses the token file %s\n", hosts[twin].Name, hosts[twin].TokenFile)
+			if host.TokenFile != hosts[twin].TokenFile {
+				fmt.Fprintf(a.Out, "%s's token file is kept: %s\n", name, host.TokenFile)
+			}
+		}
 		return nil
 	}
+	fmt.Fprintf(a.Out, "removed %s: box sends it no more jobs\n", name)
 	// The token file goes with the host when box setup made it and no other host uses it.
 	dir, _ := agentBoxConfigDir()
 	shared := slices.ContainsFunc(hosts, func(h fleetHost) bool { return h.Name != name && h.TokenFile == host.TokenFile })
@@ -733,6 +738,10 @@ func (a *App) removeHost(name string) error {
 		if err := os.Remove(host.TokenFile); err == nil {
 			fmt.Fprintln(a.Out, "deleted its token file", host.TokenFile)
 		}
+	}
+	if host.Kind == "" {
+		fmt.Fprintf(a.Out, "Its boxes and boxd are untouched, and so is the Incus remote %s (incus remote remove %s removes it).\n", host.Remote, host.Remote)
+		return nil
 	}
 	if k, ok := sandboxKindOf(host.Kind); ok {
 		fmt.Fprintf(a.Out, "A job still running there goes on until its time limit; box can't stop it now. %s\n", k.Left)
@@ -781,6 +790,7 @@ func (a *App) planHosts(edit func([]map[string]json.RawMessage) ([]map[string]js
 	if err != nil {
 		return nil, err
 	}
+	count := len(hosts)
 	if hosts, err = edit(hosts); err != nil {
 		return nil, err
 	}
@@ -788,15 +798,9 @@ func (a *App) planHosts(edit func([]map[string]json.RawMessage) ([]map[string]js
 	if err != nil {
 		return nil, err
 	}
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return nil, err
-	}
-	// Checked as a copy: a change that breaks hosts.json is refused before it lands.
-	if err := writeFileAtomic(p+".new", after, 0o644); err != nil {
-		return nil, err
-	}
-	defer os.Remove(p + ".new")
-	if _, err := a.readHosts(p+".new", dir); err != nil {
+	// Taking out one of several duplicates helps, even when another is left.
+	var same *sameHostError
+	if err := a.checkHosts(p, after); err != nil && !(errors.As(err, &same) && len(hosts) < count) {
 		return nil, err
 	}
 	return func() error {
@@ -806,6 +810,21 @@ func (a *App) planHosts(edit func([]map[string]json.RawMessage) ([]map[string]js
 		fmt.Fprintf(a.Out, "%s:\n%s", p, lineDiff(before, after))
 		return nil
 	}, nil
+}
+
+// checkHosts reads data as the hosts.json at p from a copy beside it, so that a change that breaks
+// hosts.json is refused before it lands.
+func (a *App) checkHosts(p string, data []byte) error {
+	dir := filepath.Dir(p)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	if err := writeFileAtomic(p+".new", data, 0o644); err != nil {
+		return err
+	}
+	defer os.Remove(p + ".new")
+	_, err := a.readHosts(p+".new", dir)
+	return err
 }
 
 // readHostsFile reads hosts.json as raw fields, so a rewrite keeps the ones box doesn't know.

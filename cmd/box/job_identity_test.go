@@ -113,21 +113,3 @@ func TestResolveJobHost(t *testing.T) {
 		}
 	}
 }
-
-func TestResolveJobHostDashboardAliases(t *testing.T) {
-	primary := fleetHost{Name: "primary", Remote: "west", Project: "agents"}
-	alias := fleetHost{Name: "alias", Remote: "west", Project: "agents", DashboardURL: "https://example.com/dashboard/"}
-	id := requireQualifiedJobID(t, primary, testBareJobID)
-	want := primary
-	want.DashboardURL = alias.DashboardURL
-	sameURL := alias
-	sameURL.DashboardURL = strings.TrimSuffix(alias.DashboardURL, "/")
-	if got, err := id.resolveHost(primary, []fleetHost{primary, alias, sameURL}); err != nil || got != want {
-		t.Fatalf("aliases resolved to %+v, %v, want %+v", got, err, want)
-	}
-	conflicting := alias
-	conflicting.DashboardURL = "https://example.net/dashboard"
-	if got, err := id.resolveHost(primary, []fleetHost{primary, alias, conflicting}); err == nil || got != (fleetHost{}) || !strings.Contains(err.Error(), "conflicting dashboard URLs") {
-		t.Fatalf("conflicting aliases resolved to %+v, %v, want no host and conflict error", got, err)
-	}
-}

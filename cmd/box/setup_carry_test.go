@@ -68,7 +68,7 @@ func carryFixture(t *testing.T) (dir string, old *controller.MemServer, a *App, 
 
 	old = &controller.MemServer{HostToken: "host-secret", ClientToken: "client-secret"}
 	out = &bytes.Buffer{}
-	a = &App{R: &setupRunner{}, Out: out, Err: out, Remote: "pc"}
+	a = &App{R: &setupRunner{}, Out: out, Err: out, Remote: "pc", Project: "agents"}
 	a.HTTP = managers(map[string]http.Handler{oldManager: old})
 	ctx := context.Background()
 	if _, err := a.managerClient(oldManager, "host-secret").SetCloudPause(ctx, true, "tyler"); err != nil {

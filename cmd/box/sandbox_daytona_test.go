@@ -456,7 +456,7 @@ func TestSandboxHostsInHostsJSON(t *testing.T) {
 	for _, tc := range []struct{ name, hosts, err string }{
 		{"one", entry("d", ""), ""},
 		{"function mode", entry("d", `,"mode":"function"`), `mode must be "sandbox"`},
-		{"two", entry("d", "") + "," + entry("e", ""), "box can use one"},
+		{"two", entry("d", "") + "," + entry("e", ""), `hosts "d" and "e" are the same host`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			a, _, _, _ := connTestApp(t, `{"hosts":[`+tc.hosts+`]}`, nil)

@@ -47,21 +47,6 @@ const (
 	affinityDirectWarm
 )
 
-func (a pickAffinity) String() string {
-	switch a {
-	case affinityDirectWarm:
-		return "direct-warm"
-	case affinityRepoStopped:
-		return "repo-stopped"
-	case affinityRepoBusy:
-		return "repo-busy"
-	case affinityWarmHost:
-		return "warm-host"
-	default:
-		return "cold"
-	}
-}
-
 // pickRequest carries an already-normalized run request for target selection.
 // CLI/MCP flag validation and --host filtering happen before pickFleetHost.
 type pickRequest struct {
@@ -111,10 +96,10 @@ type fleetCandidate struct {
 	RepoBoxOtherOrigin bool     // true when the host's same-name repo box belongs to another Git origin (#380)
 	WarmThrowaway      bool     // positive probe evidence of an idle claimable throwaway + enabled pool for this repo and size
 	BoxdAvailable      bool     // positively established boxd queue capability on this host
-	Queued             *int     // optional boxd queue depth when BoxdAvailable is true; nil if depth unknown
+	Queued             *int     // boxd queue depth; set whenever BoxdAvailable is true
 	RoomHeld           bool     // a job queued there for dash.QueueHold gets the next room, so no new box starts before it (#631)
+	CloudPaused        bool     // a boxd host's page has cloud launches paused (holdCloudPause)
 	Unavailable        string   // non-empty when a reachable host refuses new starts (e.g. cloud paused/budget/busy)
-	CloudPaused        bool     // a boxd host's page has cloud launches paused (applyDashboardCloudPause)
 	// Asleep is what an overflow host's waker said when its runtime isn't up and a run may
 	// wake it (#439). Nothing else is known of the host until it is woken and probed.
 	Asleep *wake.State
@@ -129,13 +114,12 @@ type fleetCandidate struct {
 // fleetPick is the pure picker's decision. Host is populated for pickStart and
 // pickQueue, and empty for pickRefuse.
 type fleetPick struct {
-	Action   pickAction
-	Host     fleetHost
-	Affinity pickAffinity
-	Invalid  bool
-	Why      string // refusedFull, refusedGPUBusy, refusedMyPC, or ""
-	Reason   string
-	Limits   []string
+	Action  pickAction
+	Host    fleetHost
+	Invalid bool
+	Why     string // refusedFull, refusedGPUBusy, refusedMyPC, or ""
+	Reason  string // why it refuses; empty for the others
+	Limits  []string
 }
 
 // resolveFleetTargets determines which hosts to probe and whether fleet probing
@@ -146,12 +130,6 @@ type fleetPick struct {
 //     single-host defaults with zero fleet probes).
 //   - An explicit --box was given without --host (keeps the named box on
 //     defaultHost so it cannot silently select a same-name box on another host).
-//
-// Compatible aliases sharing the same (Remote, Project) tuple collapse to one
-// destination in registry order with the tuple's consistent DashboardURL. An
-// explicit --host pin selects that alias with the same tuple-resolved
-// DashboardURL. Conflicting tuples are rejected before launch, including when
-// pinned.
 //
 // A pin can name several hosts, separated by commas: the run goes to any of
 // them, and to no other.
@@ -178,52 +156,23 @@ func resolveFleetTargets(defaultHost fleetHost, configured []fleetHost, pinnedHo
 	if len(pins) == 0 && explicitBox != "" {
 		return []fleetHost{defaultHost}, true, nil
 	}
-	picked := configured
-	if len(pins) > 0 {
-		picked = nil
-		for _, pin := range pins {
-			i := slices.IndexFunc(configured, func(h fleetHost) bool { return h.Name == pin })
-			if i < 0 {
-				names := make([]string, len(configured))
-				for i, host := range configured {
-					names[i] = host.Name
-				}
-				return nil, false, fmt.Errorf("host %q is not configured (available: %s)", pin, strings.Join(names, ", "))
+	if len(pins) == 0 {
+		return slices.Clone(configured), false, nil
+	}
+	for _, pin := range pins {
+		i := slices.IndexFunc(configured, func(h fleetHost) bool { return h.Name == pin })
+		if i < 0 {
+			names := make([]string, len(configured))
+			for i, host := range configured {
+				names[i] = host.Name
 			}
-			picked = append(picked, configured[i])
+			return nil, false, fmt.Errorf("host %q is not configured (available: %s)", pin, strings.Join(names, ", "))
+		}
+		if !slices.Contains(targets, configured[i]) { // --host pc,pc
+			targets = append(targets, configured[i])
 		}
 	}
-	seen := make(map[string]bool, len(picked))
-	out := make([]fleetHost, 0, len(picked))
-	for _, host := range picked {
-		resolved, err := resolveConfiguredTuple(host, configured)
-		if err != nil {
-			return nil, false, err
-		}
-		tag, err := jobHostTag(host)
-		if err != nil {
-			return nil, false, err
-		}
-		if seen[tag] {
-			continue
-		}
-		seen[tag] = true
-		out = append(out, fleetHost{
-			Name:         host.Name,
-			Remote:       host.Remote,
-			Project:      host.Project,
-			DashboardURL: resolved.DashboardURL,
-			Priority:     resolved.Priority,
-			Kind:         host.Kind,
-			Endpoint:     host.Endpoint,
-			TokenFile:    resolved.TokenFile,
-			Mode:         resolved.Mode,
-			Role:         host.Role,
-			Wake:         host.Wake,
-			ControllerID: host.ControllerID, // the manager's tier list and On/Off are keyed by it
-		})
-	}
-	return out, false, nil
+	return targets, false, nil
 }
 
 // pinnedHosts is the hosts a --host names: "pc" or "pc,modal". None means any.
@@ -235,14 +184,6 @@ func pinnedHosts(list string) []string {
 		}
 	}
 	return names
-}
-
-func resolveConfiguredTuple(host fleetHost, configured []fleetHost) (fleetHost, error) {
-	tag, err := jobHostTag(host)
-	if err != nil {
-		return fleetHost{}, err
-	}
-	return resolveJobHost(tag, fleetHost{}, configured)
 }
 
 // pickFleetHost selects a target host from candidates (already filtered by
@@ -270,13 +211,7 @@ func pickFleetHost(candidates []fleetCandidate, req pickRequest) fleetPick {
 		}
 	}
 	if bestStart >= 0 {
-		ev := evals[bestStart]
-		return fleetPick{
-			Action:   pickStart,
-			Host:     ev.candidate.Host,
-			Affinity: ev.startAff,
-			Reason:   ev.startReason,
-		}
+		return fleetPick{Action: pickStart, Host: candidates[bestStart].Host}
 	}
 
 	if req.Queue {
@@ -288,14 +223,7 @@ func pickFleetHost(candidates []fleetCandidate, req pickRequest) fleetPick {
 		}
 		if bestQueue >= 0 {
 			ev := evals[bestQueue]
-			return fleetPick{
-				Action:   pickQueue,
-				Host:     ev.candidate.Host,
-				Affinity: ev.queueAff,
-				Why:      ev.queueWhy,
-				Reason:   fmt.Sprintf("queue on %s: %s", hostLabel(ev.candidate.Host), waitText(ev.queueWhy)),
-				Limits:   ev.refuseLimits,
-			}
+			return fleetPick{Action: pickQueue, Host: ev.candidate.Host, Why: ev.queueWhy, Limits: ev.refuseLimits}
 		}
 	}
 
@@ -308,7 +236,6 @@ type hostEval struct {
 	canStart     bool
 	invalid      bool
 	startAff     pickAffinity
-	startReason  string
 	canQueue     bool
 	queueWhy     string
 	queueAff     pickAffinity
@@ -382,11 +309,6 @@ func evaluateCandidate(index int, c fleetCandidate, req pickRequest, sz mode.Siz
 		ev.markUnavailable(c.startRefusal.why, c.startRefusal.msg, req, sz)
 		return ev
 	}
-	if req.Box != "" && c.Host.Kind != "" {
-		ev.invalid = true
-		ev.markUnavailable("", "--box needs an Incus host", req, sz)
-		return ev
-	}
 	if c.Asleep != nil {
 		// An asleep host is empty, so it can start the run, at the price of a cold start.
 		// What it has room for is known only once it is up: the run is routed again then.
@@ -397,7 +319,7 @@ func evaluateCandidate(index int, c fleetCandidate, req pickRequest, sz mode.Siz
 		case sz.GPU:
 			ev.markUnavailable("", why+": a GPU run doesn't wake a host", req, sz)
 		default:
-			ev.canStart, ev.startAff, ev.startReason = true, affinityCold, "waking "+hostLabel(c.Host)
+			ev.canStart, ev.startAff = true, affinityCold
 		}
 		return ev
 	}
@@ -466,11 +388,6 @@ func evaluateGPUCandidate(ev hostEval, req pickRequest, sz mode.Size) hostEval {
 		// project caps, so ensureBox starts/reuses it without needing new-box Fits.
 		ev.canStart = true
 		ev.startAff = repoBoxAffinity(c.RepoBox)
-		if c.RepoBox.Status == "Stopped" {
-			ev.startReason = "starting stopped GPU box"
-		} else {
-			ev.startReason = "reusing running GPU box"
-		}
 		return ev
 	}
 	if c.RoomHeld {
@@ -484,7 +401,6 @@ func evaluateGPUCandidate(ev hostEval, req pickRequest, sz mode.Size) hostEval {
 	if sizeFits(c.Sizes, room) {
 		ev.canStart = true
 		ev.startAff = repoHostAffinity(c, req)
-		ev.startReason = "GPU free with room"
 		return ev
 	}
 	ev.markUnavailable(refusedFull, "no room for a "+mode.SizeText(sz.Label())+" box", req, sz)
@@ -519,11 +435,6 @@ func evaluateCPUCandidate(ev hostEval, req pickRequest, sz mode.Size) hostEval {
 				}
 				ev.canStart = true
 				ev.startAff = repoBoxAffinity(c.RepoBox)
-				if len(c.RepoBox.Running) == 0 {
-					ev.startReason = "reusing idle repo box"
-				} else {
-					ev.startReason = "reusing busy repo box"
-				}
 				return ev
 			case "Stopped":
 				// SizeRoom.Fits measures room for an additional allocation and
@@ -531,7 +442,6 @@ func evaluateCPUCandidate(ev hostEval, req pickRequest, sz mode.Size) hostEval {
 				// stopped box without allocating a new one, and Run revalidates.
 				ev.canStart = true
 				ev.startAff = affinityRepoStopped
-				ev.startReason = "starting stopped repo box"
 				return ev
 			case "Frozen":
 				ev.markUnavailable("", fmt.Sprintf("box %s is paused", boxLabel(c.RepoBox, targetBox)), req, sz)
@@ -554,14 +464,12 @@ func evaluateCPUCandidate(ev hostEval, req pickRequest, sz mode.Size) hostEval {
 	if usesThrowaway && !req.Fresh && hasRepoWarmThrowaway(c, req) {
 		ev.canStart = true
 		ev.startAff = affinityDirectWarm
-		ev.startReason = "reusing warm throwaway"
 		return ev
 	}
 
 	if sizeFits(c.Sizes, sz.Name) {
 		ev.canStart = true
 		ev.startAff = repoHostAffinity(c, req)
-		ev.startReason = "room for " + sz.Name
 		return ev
 	}
 
@@ -621,10 +529,9 @@ func betterStart(a, b hostEval) bool {
 // mode.Project):
 //  1. higher effective host priority
 //  2. active wait (room or GPU) before My PC (owner-paused wait)
-//  3. known queue depth before unknown depth
-//  4. shorter queue depth when both hosts reported one
-//  5. higher repo affinity
-//  6. stable configuration order
+//  3. shorter queue
+//  4. higher repo affinity
+//  5. stable configuration order
 func betterQueue(a, b hostEval) bool {
 	if a.candidate.Priority != b.candidate.Priority {
 		return a.candidate.Priority > b.candidate.Priority
@@ -634,25 +541,13 @@ func betterQueue(a, b hostEval) bool {
 	if aActive != bActive {
 		return aActive
 	}
-	aKnown, aLen := queueDepth(a.candidate.Queued)
-	bKnown, bLen := queueDepth(b.candidate.Queued)
-	if aKnown != bKnown {
-		return aKnown
-	}
-	if aKnown && bKnown && aLen != bLen {
+	if aLen, bLen := *a.candidate.Queued, *b.candidate.Queued; aLen != bLen {
 		return aLen < bLen
 	}
 	if a.queueAff != b.queueAff {
 		return a.queueAff > b.queueAff
 	}
 	return a.index < b.index
-}
-
-func queueDepth(q *int) (bool, int) {
-	if q == nil || *q < 0 {
-		return false, 0
-	}
-	return true, *q
 }
 
 func buildRefusal(evals []hostEval) fleetPick {
@@ -662,7 +557,7 @@ func buildRefusal(evals []hostEval) fleetPick {
 			Action:  pickRefuse,
 			Invalid: ev.invalid,
 			Why:     ev.refuseWhy,
-			Reason:  fmt.Sprintf("%s: %s", hostLabel(ev.candidate.Host), ev.refuseReason),
+			Reason:  fmt.Sprintf("%s: %s", ev.candidate.Host.Name, ev.refuseReason),
 			Limits:  ev.refuseLimits,
 		}
 	}
@@ -670,7 +565,7 @@ func buildRefusal(evals []hostEval) fleetPick {
 	sharedWhy := evals[0].refuseWhy
 	var limits []string
 	for i, ev := range evals {
-		parts[i] = fmt.Sprintf("%s: %s", hostLabel(ev.candidate.Host), ev.refuseReason)
+		parts[i] = fmt.Sprintf("%s: %s", ev.candidate.Host.Name, ev.refuseReason)
 		for _, resource := range ev.refuseLimits {
 			if !slices.Contains(limits, resource) {
 				limits = append(limits, resource)
@@ -778,17 +673,4 @@ func candidateQueueAffinity(c fleetCandidate, req pickRequest, sz mode.Size) pic
 		return affinityDirectWarm
 	}
 	return repoHostAffinity(c, req)
-}
-
-func hostLabel(h fleetHost) string {
-	if h.Name != "" {
-		return h.Name
-	}
-	if h.Remote != "" {
-		return h.Remote
-	}
-	if h.Endpoint != "" {
-		return h.Endpoint
-	}
-	return "unknown"
 }

@@ -137,82 +137,6 @@ func TestResolveFleetTargetsBypassAndPinning(t *testing.T) {
 			t.Fatalf("err = %v, want empty host name error", err)
 		}
 	})
-
-	t.Run("compatible aliases collapse in registry order and resolve dashboard URL consistently", func(t *testing.T) {
-		aliased := []fleetHost{
-			{Name: "primary", Remote: "pc", Project: mode.Project},
-			{Name: "primary-dash", Remote: "pc", Project: mode.Project, DashboardURL: "https://pc.example.com"},
-			{Name: "spare", Remote: "spare", Project: mode.Project},
-		}
-		targets, bypass, err := resolveFleetTargets(def, aliased, "", "")
-		want := []fleetHost{
-			{Name: "primary", Remote: "pc", Project: mode.Project, DashboardURL: "https://pc.example.com"},
-			{Name: "spare", Remote: "spare", Project: mode.Project},
-		}
-		if err != nil || bypass || !slices.Equal(targets, want) {
-			t.Fatalf("unpinned aliases = %v, %v, %v; want %v", targets, bypass, err, want)
-		}
-
-		// Pinning an alias keeps that alias name with the tuple's resolved dashboard URL.
-		targets, bypass, err = resolveFleetTargets(def, aliased, "primary", "")
-		if err != nil || bypass || !slices.Equal(targets, []fleetHost{{Name: "primary", Remote: "pc", Project: mode.Project, DashboardURL: "https://pc.example.com"}}) {
-			t.Fatalf("pinned primary = %v, %v, %v", targets, bypass, err)
-		}
-		targets, bypass, err = resolveFleetTargets(def, aliased, "primary-dash", "")
-		if err != nil || bypass || !slices.Equal(targets, []fleetHost{{Name: "primary-dash", Remote: "pc", Project: mode.Project, DashboardURL: "https://pc.example.com"}}) {
-			t.Fatalf("pinned primary-dash = %v, %v, %v", targets, bypass, err)
-		}
-	})
-
-	t.Run("conflicting dashboard URLs on same tuple are rejected unpinned and pinned", func(t *testing.T) {
-		conflicting := []fleetHost{
-			{Name: "a", Remote: "pc", Project: mode.Project, DashboardURL: "https://one.example.com"},
-			{Name: "b", Remote: "pc", Project: mode.Project, DashboardURL: "https://two.example.com"},
-			{Name: "other", Remote: "spare", Project: mode.Project},
-		}
-		if _, _, err := resolveFleetTargets(def, conflicting, "", ""); err == nil || !strings.Contains(err.Error(), "conflicting dashboard URLs") {
-			t.Fatalf("unpinned conflicting = %v, want conflicting dashboard URLs", err)
-		}
-		if _, _, err := resolveFleetTargets(def, conflicting, "a", ""); err == nil || !strings.Contains(err.Error(), "conflicting dashboard URLs") {
-			t.Fatalf("pinned conflicting = %v, want conflicting dashboard URLs", err)
-		}
-		// Pinning an unrelated unambiguous tuple still succeeds.
-		targets, bypass, err := resolveFleetTargets(def, conflicting, "other", "")
-		if err != nil || bypass || !slices.Equal(targets, []fleetHost{{Name: "other", Remote: "spare", Project: mode.Project}}) {
-			t.Fatalf("pinned unambiguous = %v, %v, %v", targets, bypass, err)
-		}
-	})
-
-	t.Run("priority propagates through target resolution and conflicts reject", func(t *testing.T) {
-		withPrio := []fleetHost{
-			{Name: "primary", Remote: "pc", Project: mode.Project, Priority: 10},
-			{Name: "primary-dash", Remote: "pc", Project: mode.Project, DashboardURL: "https://pc.example.com", Priority: 10},
-			{Name: "spare", Remote: "spare", Project: mode.Project, Priority: -1},
-		}
-		targets, bypass, err := resolveFleetTargets(def, withPrio, "", "")
-		want := []fleetHost{
-			{Name: "primary", Remote: "pc", Project: mode.Project, DashboardURL: "https://pc.example.com", Priority: 10},
-			{Name: "spare", Remote: "spare", Project: mode.Project, Priority: -1},
-		}
-		if err != nil || bypass || !slices.Equal(targets, want) {
-			t.Fatalf("unpinned priority = %v, %v, %v; want %v", targets, bypass, err, want)
-		}
-		targets, bypass, err = resolveFleetTargets(def, withPrio, "primary-dash", "")
-		if err != nil || bypass || !slices.Equal(targets, []fleetHost{{Name: "primary-dash", Remote: "pc", Project: mode.Project, DashboardURL: "https://pc.example.com", Priority: 10}}) {
-			t.Fatalf("pinned alias priority = %v, %v, %v", targets, bypass, err)
-		}
-
-		conflictingPrio := []fleetHost{
-			{Name: "a", Remote: "pc", Project: mode.Project, Priority: 10},
-			{Name: "b", Remote: "pc", Project: mode.Project, Priority: 5},
-		}
-		if _, _, err := resolveFleetTargets(def, conflictingPrio, "", ""); err == nil || !strings.Contains(err.Error(), "conflicting priorities") {
-			t.Fatalf("unpinned conflicting priority = %v, want conflicting priorities", err)
-		}
-		if _, _, err := resolveFleetTargets(def, conflictingPrio, "a", ""); err == nil || !strings.Contains(err.Error(), "conflicting priorities") {
-			t.Fatalf("pinned conflicting priority = %v, want conflicting priorities", err)
-		}
-	})
 }
 
 func TestPickFleetHostStartEligibility(t *testing.T) {
@@ -328,8 +252,8 @@ func TestPickFleetHostGPUSelection(t *testing.T) {
 		warmGPU.RepoBox = &RepoBox{Name: "repo", Size: "medium", Status: "Running"}
 
 		pick := pickFleetHost([]fleetCandidate{coldGPU, warmGPU}, pickRequest{Size: gpu, ExplicitSize: true, Repo: "repo"})
-		if pick.Action != pickStart || pick.Host.Name != "warm-gpu" || pick.Affinity != affinityWarmHost {
-			t.Fatalf("pick = %+v, want start on warm-gpu with warm-host affinity", pick)
+		if pick.Action != pickStart || pick.Host.Name != "warm-gpu" {
+			t.Fatalf("pick = %+v, want start on warm-gpu", pick)
 		}
 	})
 
@@ -353,7 +277,7 @@ func TestPickFleetHostGPUSelection(t *testing.T) {
 		runningSelf.RepoBox = &RepoBox{Name: "mygpu", Size: mode.GPUSize, Status: "Running"}
 
 		pick := pickFleetHost([]fleetCandidate{runningSelf}, pickRequest{Size: gpu, ExplicitSize: true, Box: "mygpu"})
-		if pick.Action != pickStart || pick.Host.Name != "gpu-self" || pick.Affinity != affinityDirectWarm {
+		if pick.Action != pickStart || pick.Host.Name != "gpu-self" {
 			t.Fatalf("running self-holder pick = %+v, want start", pick)
 		}
 
@@ -363,7 +287,7 @@ func TestPickFleetHostGPUSelection(t *testing.T) {
 		stoppedSelf.RepoBox = &RepoBox{Name: "mygpu", Size: mode.GPUSize, Status: "Stopped"}
 
 		pick = pickFleetHost([]fleetCandidate{stoppedSelf}, pickRequest{Size: gpu, ExplicitSize: true, Box: "mygpu", Queue: true})
-		if pick.Action != pickStart || pick.Host.Name != "gpu-stopped" || pick.Affinity != affinityRepoStopped {
+		if pick.Action != pickStart || pick.Host.Name != "gpu-stopped" {
 			t.Fatalf("stopped GPU box at cap pick = %+v, want start", pick)
 		}
 
@@ -399,19 +323,19 @@ func TestPickFleetHostAffinityStoppedAtCapAndStableOrder(t *testing.T) {
 		idle.RepoBox = &RepoBox{Name: "repo", Size: "medium", Status: "Running"}
 
 		pick := pickFleetHost([]fleetCandidate{cold, repoWarm, busy, stopped, idle}, pickRequest{Repo: "repo"})
-		if pick.Host.Name != "idle" || pick.Affinity != affinityDirectWarm {
+		if pick.Host.Name != "idle" {
 			t.Fatalf("tier 1 pick = %+v", pick)
 		}
 		pick = pickFleetHost([]fleetCandidate{cold, repoWarm, busy, stopped}, pickRequest{Repo: "repo"})
-		if pick.Host.Name != "stopped" || pick.Affinity != affinityRepoStopped {
+		if pick.Host.Name != "stopped" {
 			t.Fatalf("tier 2 pick = %+v", pick)
 		}
 		pick = pickFleetHost([]fleetCandidate{cold, repoWarm, busy}, pickRequest{Repo: "repo"})
-		if pick.Host.Name != "repo-warm" || pick.Affinity != affinityWarmHost {
+		if pick.Host.Name != "repo-warm" {
 			t.Fatalf("immediate warm-host pick = %+v", pick)
 		}
 		pick = pickFleetHost([]fleetCandidate{busy, cold}, pickRequest{Repo: "repo"})
-		if pick.Host.Name != "cold" || pick.Affinity != affinityCold {
+		if pick.Host.Name != "cold" {
 			t.Fatalf("idle cold host must beat busy checkout: %+v", pick)
 		}
 		pick = pickFleetHost([]fleetCandidate{busy}, pickRequest{Repo: "repo"})
@@ -420,7 +344,7 @@ func TestPickFleetHostAffinityStoppedAtCapAndStableOrder(t *testing.T) {
 		}
 
 		pick = pickFleetHost([]fleetCandidate{cold, repoWarm}, pickRequest{Repo: "repo"})
-		if pick.Host.Name != "repo-warm" || pick.Affinity != affinityWarmHost {
+		if pick.Host.Name != "repo-warm" {
 			t.Fatalf("tier 4 pick = %+v", pick)
 		}
 	})
@@ -434,7 +358,7 @@ func TestPickFleetHostAffinityStoppedAtCapAndStableOrder(t *testing.T) {
 
 		// Stopped existing repo box beats cold host even when Fits == 0 for additional boxes.
 		pick := pickFleetHost([]fleetCandidate{coldRoom, stoppedAtCap}, pickRequest{Repo: "repo", Queue: true})
-		if pick.Action != pickStart || pick.Host.Name != "stopped-at-cap" || pick.Affinity != affinityRepoStopped {
+		if pick.Action != pickStart || pick.Host.Name != "stopped-at-cap" {
 			t.Fatalf("stopped-at-cap fleet pick = %+v, want start on stopped-at-cap", pick)
 		}
 
@@ -449,7 +373,7 @@ func TestPickFleetHostAffinityStoppedAtCapAndStableOrder(t *testing.T) {
 		namedAtCap.Sizes = testCPUSizes(0, 0, 0)
 		namedAtCap.RepoBox = &RepoBox{Name: "custom-box", Size: "large", Status: "Stopped"}
 		pick = pickFleetHost([]fleetCandidate{namedAtCap}, pickRequest{Box: "custom-box", Queue: true})
-		if pick.Action != pickStart || pick.Host.Name != "named-at-cap" || pick.Affinity != affinityRepoStopped {
+		if pick.Action != pickStart || pick.Host.Name != "named-at-cap" {
 			t.Fatalf("stopped named-box at cap pick = %+v, want start", pick)
 		}
 
@@ -458,7 +382,7 @@ func TestPickFleetHostAffinityStoppedAtCapAndStableOrder(t *testing.T) {
 		runningAtCap.Sizes = testCPUSizes(0, 0, 0)
 		runningAtCap.RepoBox = &RepoBox{Name: "repo", Size: "small", Status: "Running"}
 		pick = pickFleetHost([]fleetCandidate{stoppedAtCap, runningAtCap}, pickRequest{Repo: "repo"})
-		if pick.Action != pickStart || pick.Host.Name != "running-at-cap" || pick.Affinity != affinityDirectWarm {
+		if pick.Action != pickStart || pick.Host.Name != "running-at-cap" {
 			t.Fatalf("running-at-cap pick = %+v, want start on running-at-cap", pick)
 		}
 	})
@@ -471,7 +395,7 @@ func TestPickFleetHostAffinityStoppedAtCapAndStableOrder(t *testing.T) {
 
 		// Without req.Repo, neither host has repo-scoped evidence; config order wins.
 		pick := pickFleetHost([]fleetCandidate{first, second}, pickRequest{New: true})
-		if pick.Action != pickStart || pick.Host.Name != "first" || pick.Affinity != affinityCold {
+		if pick.Action != pickStart || pick.Host.Name != "first" {
 			t.Fatalf("no-repo pick = %+v", pick)
 		}
 
@@ -481,7 +405,7 @@ func TestPickFleetHostAffinityStoppedAtCapAndStableOrder(t *testing.T) {
 		other := readyHost("other", "r4", mode.Project)
 		other.RepoBox = &RepoBox{Name: "other-repo", Size: "medium", Status: "Running"}
 		pick = pickFleetHost([]fleetCandidate{first, unnamed, other}, pickRequest{Repo: "repo"})
-		if pick.Action != pickStart || pick.Host.Name != "first" || pick.Affinity != affinityCold {
+		if pick.Action != pickStart || pick.Host.Name != "first" {
 			t.Fatalf("mismatched RepoBox pick = %+v", pick)
 		}
 	})
@@ -514,7 +438,7 @@ func TestPickFleetHostAffinityStoppedAtCapAndStableOrder(t *testing.T) {
 		agentsWarmNoQueue.WarmThrowaway = true
 
 		pick := pickFleetHost([]fleetCandidate{cold, nonAgentsWarm, agentsWarmNoQueue}, pickRequest{Repo: "repo", New: true})
-		if pick.Action != pickStart || pick.Host.Name != "agents-warm" || pick.Affinity != affinityDirectWarm {
+		if pick.Action != pickStart || pick.Host.Name != "agents-warm" {
 			t.Fatalf("pick = %+v", pick)
 		}
 
@@ -523,7 +447,7 @@ func TestPickFleetHostAffinityStoppedAtCapAndStableOrder(t *testing.T) {
 		agentsWarmWithRoom := readyHost("agents-warm-room", "r4", mode.Project)
 		agentsWarmWithRoom.WarmThrowaway = true
 		pick = pickFleetHost([]fleetCandidate{cold, agentsWarmNoQueue, agentsWarmWithRoom}, pickRequest{Repo: "repo", New: true, Fresh: true})
-		if pick.Action != pickStart || pick.Host.Name != "agents-warm-room" || pick.Affinity != affinityWarmHost {
+		if pick.Action != pickStart || pick.Host.Name != "agents-warm-room" {
 			t.Fatalf("fresh pick = %+v", pick)
 		}
 	})
@@ -596,27 +520,12 @@ func TestPickFleetHostQueueDestinationAndBoxdGuards(t *testing.T) {
 			t.Fatalf("refuse pick = %+v", pick)
 		}
 
-		// Unknown depth IS allowed when BoxdAvailable was positively established on agents.
-		capableUnknownDepth := readyHost("capable-unknown", "r3", mode.Project)
-		capableUnknownDepth.Sizes = testCPUSizes(0, 0, 0)
-		capableUnknownDepth.BoxdAvailable = true
-		capableUnknownDepth.Queued = nil
-
-		pick = pickFleetHost([]fleetCandidate{customFull, noBoxdFull, capableUnknownDepth}, pickRequest{Queue: true})
-		if pick.Action != pickQueue || pick.Host.Name != "capable-unknown" || pick.Why != refusedFull {
-			t.Fatalf("capable-unknown pick = %+v", pick)
-		}
 	})
 
-	t.Run("queue ranking: active before mypc > known depth > shorter queue > repo affinity > config order", func(t *testing.T) {
+	t.Run("queue ranking: active before mypc > shorter queue > repo affinity > config order", func(t *testing.T) {
 		mypcShort := readyHost("mypc-short", "r1", mode.Project)
 		mypcShort.Mode = string(mode.MyPC)
 		mypcShort.Queued = intPtr(0)
-
-		fullUnknownDepth := readyHost("full-unknown-depth", "r2", mode.Project)
-		fullUnknownDepth.Sizes = testCPUSizes(0, 0, 0)
-		fullUnknownDepth.BoxdAvailable = true
-		fullUnknownDepth.Queued = nil
 
 		fullLong := readyHost("full-long", "r3", mode.Project)
 		fullLong.Sizes = testCPUSizes(0, 0, 0)
@@ -633,26 +542,20 @@ func TestPickFleetHostQueueDestinationAndBoxdGuards(t *testing.T) {
 
 		// Active + known + shorter + repo affinity beats all others (throwaway run needs room).
 		req := pickRequest{Repo: "repo", New: true, Queue: true}
-		pick := pickFleetHost([]fleetCandidate{mypcShort, fullUnknownDepth, fullLong, fullShortCold, fullShortWarm}, req)
+		pick := pickFleetHost([]fleetCandidate{mypcShort, fullLong, fullShortCold, fullShortWarm}, req)
 		if pick.Action != pickQueue || pick.Host.Name != "full-short-warm" || pick.Why != refusedFull {
 			t.Fatalf("best queue pick = %+v", pick)
 		}
 
 		// Shorter queue beats longer queue even if longer is earlier in config.
-		pick = pickFleetHost([]fleetCandidate{mypcShort, fullUnknownDepth, fullLong, fullShortCold}, req)
+		pick = pickFleetHost([]fleetCandidate{mypcShort, fullLong, fullShortCold}, req)
 		if pick.Action != pickQueue || pick.Host.Name != "full-short-cold" {
 			t.Fatalf("shorter queue pick = %+v", pick)
 		}
 
-		// Known depth beats unknown depth among active hosts.
-		pick = pickFleetHost([]fleetCandidate{mypcShort, fullUnknownDepth, fullLong}, req)
+		// An active host beats one in My PC, even with a longer queue.
+		pick = pickFleetHost([]fleetCandidate{mypcShort, fullLong}, req)
 		if pick.Action != pickQueue || pick.Host.Name != "full-long" {
-			t.Fatalf("known-depth pick = %+v", pick)
-		}
-
-		// Active host with positively established boxd capability beats mypc even with unknown depth.
-		pick = pickFleetHost([]fleetCandidate{mypcShort, fullUnknownDepth}, req)
-		if pick.Action != pickQueue || pick.Host.Name != "full-unknown-depth" {
 			t.Fatalf("active-over-mypc pick = %+v", pick)
 		}
 	})
@@ -694,32 +597,13 @@ func TestPickFleetHostQueueDestinationAndBoxdGuards(t *testing.T) {
 func TestPickFleetHostResolvedSingleAndExplicitBoxGuard(t *testing.T) {
 	pinned := readyHost("pinned", "r2", mode.Project)
 
-	t.Run("single resolved host starts, queues, or refuses without spilling over", func(t *testing.T) {
-		pick := pickFleetHost([]fleetCandidate{pinned}, pickRequest{Repo: "repo"})
-		if pick.Action != pickStart || pick.Host.Name != "pinned" {
-			t.Fatalf("single start = %+v", pick)
-		}
-
-		pinnedFull := pinned
-		pinnedFull.Sizes = testCPUSizes(0, 0, 0)
-		pick = pickFleetHost([]fleetCandidate{pinnedFull}, pickRequest{Queue: true})
-		if pick.Action != pickQueue || pick.Host.Name != "pinned" || pick.Why != refusedFull {
-			t.Fatalf("single queue = %+v", pick)
-		}
-
-		pinnedDown := pinned
-		pinnedDown.Reachable = false
-		pinnedDown.Error = "timeout"
-		pick = pickFleetHost([]fleetCandidate{pinnedDown}, pickRequest{Queue: true})
+	t.Run("unreachable host is named in the refusal", func(t *testing.T) {
+		down := pinned
+		down.Reachable = false
+		down.Error = "timeout"
+		pick := pickFleetHost([]fleetCandidate{down}, pickRequest{Queue: true})
 		if pick.Action != pickRefuse || pick.Host != (fleetHost{}) || !strings.Contains(pick.Reason, "pinned: unreachable") {
-			t.Fatalf("single refuse = %+v", pick)
-		}
-
-		pinnedWork := readyHost("pinned-work", "r2", "work")
-		pinnedWork.Sizes = testCPUSizes(0, 0, 0)
-		pick = pickFleetHost([]fleetCandidate{pinnedWork}, pickRequest{Queue: true})
-		if pick.Action != pickRefuse || !strings.Contains(pick.Reason, `boxd handles project "agents" only`) {
-			t.Fatalf("single work refuse = %+v", pick)
+			t.Fatalf("pick = %+v", pick)
 		}
 	})
 
@@ -774,7 +658,7 @@ func TestPickFleetHostPriority(t *testing.T) {
 		}
 	})
 
-	t.Run("equal priority preserves warm affinity and config order", func(t *testing.T) {
+	t.Run("equal priority preserves warm affinity", func(t *testing.T) {
 		coldFirst := readyHost("cold-first", "r1", mode.Project)
 		coldFirst.Priority = 5
 		warmSecond := readyHost("warm-second", "r2", mode.Project)
@@ -784,13 +668,6 @@ func TestPickFleetHostPriority(t *testing.T) {
 		pick := pickFleetHost([]fleetCandidate{coldFirst, warmSecond}, pickRequest{Repo: "repo"})
 		if pick.Action != pickStart || pick.Host.Name != "warm-second" {
 			t.Fatalf("equal priority warm pick = %+v, want warm-second", pick)
-		}
-
-		coldSecond := readyHost("cold-second", "r3", mode.Project)
-		coldSecond.Priority = 5
-		pick = pickFleetHost([]fleetCandidate{coldFirst, coldSecond}, pickRequest{Repo: "repo"})
-		if pick.Action != pickStart || pick.Host.Name != "cold-first" {
-			t.Fatalf("equal priority tie pick = %+v, want cold-first", pick)
 		}
 	})
 

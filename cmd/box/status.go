@@ -11,7 +11,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/a-Fig/agent-box/internal/controller"
 	"github.com/a-Fig/agent-box/internal/dash"
 	"github.com/a-Fig/agent-box/internal/jobrun"
 	"github.com/a-Fig/agent-box/internal/mode"
@@ -42,11 +41,10 @@ type StatusReport struct {
 	Update  string            `json:"update,omitempty"`  // a newer stable release is out than this box
 	Hosts   []fleetHostStatus `json:"hosts,omitempty"`
 	// Order is where the hosts' order came from, when the fleet manager's tier list set it.
-	Order           *orderSource              `json:"order,omitempty"`
-	LastSeen        *time.Time                `json:"lastSeen,omitempty"`
-	LastState       *dash.State               `json:"lastState,omitempty"`
-	LastStateStale  bool                      `json:"lastStateStale,omitempty"`
-	ControllerUsage *controller.UsageResponse `json:"controllerUsage,omitempty"`
+	Order          *orderSource `json:"order,omitempty"`
+	LastSeen       *time.Time   `json:"lastSeen,omitempty"`
+	LastState      *dash.State  `json:"lastState,omitempty"`
+	LastStateStale bool         `json:"lastStateStale,omitempty"`
 	// Notes is the default host's notes in one line, without hosts.json (#478).
 	Notes string `json:"notes,omitempty"`
 	now   time.Time
@@ -665,9 +663,6 @@ func writeStatus(w io.Writer, s StatusReport) {
 		fmt.Fprintln(w, s.Update)
 	}
 	if !s.Reachable || s.Error != "" {
-		if s.ControllerUsage != nil {
-			fmt.Fprintln(w, formatControllerUsage(*s.ControllerUsage))
-		}
 		return
 	}
 	m := s.Mode
@@ -707,8 +702,5 @@ func writeStatus(w io.Writer, s StatusReport) {
 		}
 	case s.Repo != "":
 		fmt.Fprintf(w, "repo box: %s (not created yet)\n", s.Repo)
-	}
-	if s.ControllerUsage != nil {
-		fmt.Fprintln(w, formatControllerUsage(*s.ControllerUsage))
 	}
 }
