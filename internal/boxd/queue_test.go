@@ -412,11 +412,12 @@ func testQueueDeletesKeptThrowawayForRoom(t *testing.T, short, scenario string) 
 		t.Fatalf("made room from a box with a job running: %v", r.f.cli)
 	}
 
-	// fresh's job ended and nobody read it: boxd gives it 30 minutes, as box
-	// would (its result stays in boxd's history, #90), so its room is spare.
+	// fresh's job ended and nobody read it: boxd gives it 30 minutes (its
+	// result stays in boxd's history, #90), so its room is spare.
 	r.f.set(func() {
-		r.f.jobs["fresh-0001"][0].state, r.f.jobs["fresh-0001"][0].exit = "done", "0"
-		r.f.ins[1].Config["user.expires"] = r.c.now().Add(jobTTL).Format(time.RFC3339)
+		j := &r.f.jobs["fresh-0001"][0]
+		j.state, j.exit, j.endedAt = "done", "0", r.c.now().Unix()
+		r.f.ins[1].Config["user.expires"] = jobrun.ProtectedExpiry
 	})
 	r.c.add(3 * time.Second)
 	r.poll()

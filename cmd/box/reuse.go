@@ -5,7 +5,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -18,58 +17,35 @@ import (
 	"github.com/a-Fig/agent-box/internal/mode"
 )
 
-// repoOriginKey hashes a repo's origin identity so a repo box only serves runs
-// from the same origin, without storing any URL or credentials in shared Incus
-// config. HTTP(S) drops credentials/query/fragment; SSH and SCP keep the
-// account username (never password); local paths resolve relative to repoTop.
-// All schemes preserve any ".git" path suffix so self-hosted servers or local
-// directories with both "utils" and "utils.git" stay distinct. Returns "" when
-// the repo has no origin.
+// repoOriginKey hashes a repo's origin so a repo box only serves runs from the
+// same origin, without storing any URL or credentials in shared Incus config. A
+// URL drops its password, query and fragment, and its user name too unless it is
+// SSH's, where the account can decide which repo a path names. A local path
+// resolves relative to repoTop. Otherwise two spellings of one origin (another
+// case, a trailing slash) are two origins, which costs a throwaway box. Returns
+// "" when the repo has no origin.
 func repoOriginKey(repoTop, rawOrigin string) string {
-	raw := strings.TrimSpace(rawOrigin)
-	if raw == "" {
-		return ""
-	}
-	var canonical string
+	canonical := strings.TrimSpace(rawOrigin)
 	switch {
-	case strings.Contains(raw, "://"):
-		u, err := url.Parse(raw)
-		if err != nil || u.Scheme == "" {
-			canonical = raw
+	case canonical == "":
+		return ""
+	case strings.Contains(canonical, "://"):
+		u, err := url.Parse(canonical)
+		if err != nil {
 			break
 		}
-		scheme := strings.ToLower(u.Scheme)
-		u.Scheme = scheme
-		u.Host = strings.ToLower(u.Host)
-		u.RawQuery, u.Fragment = "", ""
-		switch scheme {
-		case "file":
-			u.User = nil
-			u.Path = filepath.ToSlash(filepath.Clean(u.Path))
-		case "ssh":
-			if u.User != nil {
-				u.User = url.User(u.User.Username())
-			}
-			u.Path = strings.TrimRight(u.Path, "/")
-		default:
-			u.User = nil
-			u.Path = strings.TrimRight(u.Path, "/")
-		}
-		canonical = u.String()
-	case isSCPOrigin(raw):
-		host, p, _ := strings.Cut(raw, ":")
-		if user, h, hasAt := strings.Cut(host, "@"); hasAt {
-			host = user + "@" + strings.ToLower(h)
+		if u.Scheme == "ssh" && u.User != nil {
+			u.User = url.User(u.User.Username())
 		} else {
-			host = strings.ToLower(host)
+			u.User = nil
 		}
-		canonical = host + ":" + strings.TrimRight(p, "/")
-	default:
-		p := raw
-		if repoTop != "" && !filepath.IsAbs(p) {
-			p = filepath.Join(repoTop, p)
+		u.RawQuery, u.Fragment = "", ""
+		canonical = u.String()
+	case !isSCPOrigin(canonical):
+		if repoTop != "" && !filepath.IsAbs(canonical) {
+			canonical = filepath.Join(repoTop, canonical)
 		}
-		canonical = "local:" + filepath.ToSlash(filepath.Clean(p))
+		canonical = "local:" + filepath.ToSlash(filepath.Clean(canonical))
 	}
 	return fmt.Sprintf("%x", sha256.Sum256([]byte(canonical)))
 }
@@ -112,7 +88,7 @@ func (a *App) claimIdleThrowaway(ctx context.Context, insts []instance, repoKey,
 			continue
 		}
 		// Run starts a stopped one after its setup reservation (startIfStopped).
-		req := dash.ClaimThrowawayBody{RepoKey: repoKey, Size: sz.Name, Job: in.Name + "." + ref}
+		req := dash.ClaimThrowawayBody{RepoKey: repoKey, Size: sz.Name, Job: in.Name + "." + ref, StartStopped: true}
 		status, err := a.poolPost(ctx, in.Name, "claim", req)
 		switch {
 		case err == nil && status == http.StatusNoContent:
@@ -134,25 +110,19 @@ func (a *App) poolEnabled(ctx context.Context) bool {
 }
 
 func (a *App) poolPost(ctx context.Context, box, action string, req any) (int, error) {
-	status, _, err := a.poolRequest(ctx, box, action, req)
-	return status, err
-}
-
-func (a *App) poolRequest(ctx context.Context, box, action string, req any) (int, []byte, error) {
 	body, err := json.Marshal(req)
 	if err != nil {
-		return 0, nil, err
+		return 0, err
 	}
 	probe, cancel := context.WithTimeout(ctx, refusalTimeout)
 	defer cancel()
-	return a.boxdDo(probe, http.MethodPost, "/api/boxes/"+box+"/"+action, "application/json", bytes.NewReader(body))
+	status, _, err := a.boxdDo(probe, http.MethodPost, "/api/boxes/"+box+"/"+action, "application/json", bytes.NewReader(body))
+	return status, err
 }
 
 func (a *App) evictPooled(ctx context.Context, in instance) error {
 	return a.evictThroughBoxd(ctx, in, "evict-idle")
 }
-
-var errDirectEviction = errors.New("kept box eviction can use Incus directly")
 
 func (a *App) evictKept(ctx context.Context, in instance) error {
 	return a.evictThroughBoxd(ctx, in, "evict-kept")
@@ -163,61 +133,15 @@ func (a *App) evictThroughBoxd(ctx context.Context, in instance, action string) 
 	if uid == "" {
 		uid = in.CreatedAt.UTC().Format(time.RFC3339Nano)
 	}
-	status, body, err := a.poolRequest(ctx, in.Name, action, struct{ UID string }{uid})
-	canUseIncus := action == "evict-kept" && in.Status == "Running" && in.Config[jobrun.ThrowawayStopKey] == ""
+	status, err := a.poolPost(ctx, in.Name, action, struct{ UID string }{uid})
 	if err != nil {
-		if canUseIncus && ctx.Err() == nil {
-			return errDirectEviction
-		}
 		return err
 	}
 	switch status {
 	case http.StatusNoContent:
 		return nil
-	case http.StatusConflict:
-		return errNotIdle
-	case http.StatusForbidden, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
-		if canUseIncus {
-			return errDirectEviction
-		}
-	case http.StatusNotFound:
-		var legacy dash.ErrorBody
-		if canUseIncus &&
-			json.Unmarshal(body, &legacy) == nil && legacy.Code == dash.CodeNotFound && legacy.Error == "no such endpoint" {
-			return errDirectEviction
-		}
+	case http.StatusConflict, http.StatusNotFound:
 		return errNotIdle
 	}
 	return fmt.Errorf("boxd eviction returned HTTP %d", status)
-}
-
-// The CLI can use Incus even when boxd is unavailable. Its short reservation
-// keeps cooling out, and a fresh read catches a stop that reserved first.
-func (a *App) evictKeptDirect(ctx context.Context, in instance) error {
-	ctx, cancel := context.WithTimeout(ctx, jobrun.EvictTTL/2)
-	defer cancel()
-	until := a.Now().Add(jobrun.EvictTTL).UTC()
-	lease := until.Format(time.RFC3339Nano)
-	err := jobrun.RetryETag(ctx, func() error {
-		if !a.stillIdle(ctx, in, "") {
-			return errNotIdle
-		}
-		_, err := a.incusOK(ctx, "config", "set", a.target(in.Name), jobrun.DirectEvictKey+"="+lease)
-		return err
-	})
-	if err != nil {
-		return err
-	}
-	return jobrun.RetryETag(ctx, func() error {
-		if ctx.Err() != nil || !until.After(a.Now()) || !a.stillIdle(ctx, in, lease) {
-			return errNotIdle
-		}
-		_, err := a.incusOK(ctx, "delete", a.target(in.Name), "--force")
-		return err
-	})
-}
-
-func (a *App) poolExpiry(ctx context.Context, box, job string, ended bool) {
-	// boxd also observes the job files, so losing this hint is safe.
-	a.poolPost(ctx, box, "pool-expiry", dash.PoolExpiryBody{Job: job, Ended: ended})
 }

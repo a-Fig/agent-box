@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -21,61 +20,6 @@ func gpuConfig(extra ...string) map[string]string {
 	return c
 }
 
-func TestGPURunLaunchesThrowawayWithDevices(t *testing.T) {
-	for name, args := range map[string][]string{
-		"--gpu":      {"--gpu"},
-		"--size gpu": {"--size", "gpu"},
-	} {
-		t.Run(name, func(t *testing.T) {
-			// The repo's own box exists, but a GPU run never uses it.
-			f := &fakePC{t: t, mode: "shared", insts: []instance{{Name: "my-repo", Status: "Running"}}, exit: "0"}
-			a, out := testApp(f)
-			r, err := a.Run(context.Background(), RunOpts{Dir: newRepo(t), Cmd: []string{"nvidia-smi"}, Size: sizeFlag(t, args)})
-			if err != nil || r.Code != 0 || r.Box == "my-repo" {
-				t.Fatalf("Run = %+v, %v\n%s", r, err, out)
-			}
-			if len(f.launches) != 1 {
-				t.Fatalf("launches = %q", f.launches)
-			}
-			got := strings.Join(f.launches[0], " ")
-			for _, want := range []string{"-c user.box.size=gpu", "-c limits.cpu=6", "-c limits.memory=8GiB", "-d root,size=40GiB",
-				"-c " + throwawayKey + "=true", "-c environment.LD_LIBRARY_PATH=/usr/lib/wsl/lib", "-c environment.GALLIUM_DRIVER=d3d12",
-				"-c environment.PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/lib/wsl/lib"} {
-				if !strings.Contains(got, want) {
-					t.Errorf("launch %s\nlacks %s", got, want)
-				}
-			}
-			var in struct {
-				Devices map[string]map[string]string `json:"devices"`
-			}
-			if err := json.Unmarshal([]byte(f.stdins[0]), &in); err != nil || !reflect.DeepEqual(in.Devices, mode.GPUDevices) {
-				t.Errorf("launch stdin = %q (%v)", f.stdins[0], err)
-			}
-			if f.names() != "my-repo" { // the throwaway is gone once its job is done
-				t.Errorf("boxes = %s", f.names())
-			}
-		})
-	}
-}
-
-// sizeFlag runs the --gpu/--size flags through the CLI's folding.
-func sizeFlag(t *testing.T, args []string) string {
-	size, gpu := "", false
-	for i := 0; i < len(args); i++ {
-		switch args[i] {
-		case "--gpu":
-			gpu = true
-		case "--size":
-			i++
-			size = args[i]
-		}
-	}
-	if gpu {
-		return mode.WithGPU(size)
-	}
-	return size
-}
-
 func TestGPUOnAnySize(t *testing.T) {
 	runFlags := func(size string) []string {
 		return []string{"run", "--gpu", "--size", size, "--reason", "Check WebGL on the GPU box.", "--", "true"}
@@ -87,10 +31,13 @@ func TestGPUOnAnySize(t *testing.T) {
 		{[]string{"new", "--gpu", "--size", "large"}, []string{"-c user.box.size=large", "-c user.box.gpu=true", "-c limits.cpu=8", "-c environment.GALLIUM_DRIVER=d3d12"}},
 		{[]string{"new", "--size", "gpu"}, []string{"-c user.box.size=gpu", "-c user.box.gpu=true", "-c limits.cpu=6"}},
 		{runFlags("small"), []string{"-c user.box.size=small", "-c user.box.gpu=true", "-c limits.cpu=2", "-c limits.memory=2GiB", "-d root,size=18GiB", "-c " + throwawayKey + "=true"}},
-		{runFlags("gpu"), []string{"-c user.box.size=gpu", "-c limits.cpu=6"}},
+		{runFlags("gpu"), []string{"-c user.box.size=gpu", "-c limits.cpu=6", "-c limits.memory=8GiB", "-d root,size=40GiB",
+			"-c " + throwawayKey + "=true", "-c environment.LD_LIBRARY_PATH=/usr/lib/wsl/lib",
+			"-c environment.PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/lib/wsl/lib"}},
 	} {
 		t.Run(strings.Join(tc.args[:3], " ")+" "+tc.want[0], func(t *testing.T) {
-			f := &fakePC{t: t, exit: "0"}
+			// The repo's own box exists, but a GPU run never uses it.
+			f := &fakePC{t: t, insts: []instance{{Name: "my-repo", Status: "Running"}}, exit: "0"}
 			a, out := testApp(f)
 			t.Chdir(newRepo(t))
 			if code := run(context.Background(), a, tc.args, nil); code != 0 || len(f.launches) != 1 {
@@ -107,6 +54,9 @@ func TestGPUOnAnySize(t *testing.T) {
 			}
 			if err := json.Unmarshal([]byte(f.stdins[0]), &in); err != nil || !reflect.DeepEqual(in.Devices, mode.GPUDevices) {
 				t.Errorf("launch stdin = %q (%v)", f.stdins[0], err)
+			}
+			if tc.args[0] == "run" && f.names() != "my-repo" { // the throwaway is gone once its job is done
+				t.Errorf("boxes = %s", f.names())
 			}
 		})
 	}
@@ -302,20 +252,14 @@ func TestGPURunWithBox(t *testing.T) {
 }
 
 func TestGPUBoxStoppedByTrayTellsTheAgent(t *testing.T) {
-	for why, want := range map[string]string{
-		"mypc": "box: the GPU box was stopped because the PC's owner switched it to My PC; rerun later or on CPU\n",
-	} {
-		t.Run(why, func(t *testing.T) {
-			f := &fakePC{t: t, mode: "mypc", stopFor: why,
-				insts: []instance{{Name: "my-repo-1234", Status: "Running", Config: gpuConfig(throwawayKey, "true")}}}
-			a, out := testApp(f)
-			if code := run(context.Background(), a, []string{"job", "my-repo-1234.20261123-110000-beef"}, nil); code != exitPaused {
-				t.Fatalf("box job = %d\n%s", code, out)
-			}
-			if !strings.Contains(out.String(), want) || strings.Contains(out.String(), "Instance is not running") {
-				t.Errorf("output = %s", out)
-			}
-		})
+	f := &fakePC{t: t, mode: "mypc", stopFor: "mypc",
+		insts: []instance{{Name: "my-repo-1234", Status: "Running", Config: gpuConfig(throwawayKey, "true")}}}
+	a, out := testApp(f)
+	if code := run(context.Background(), a, []string{"job", "my-repo-1234.20261123-110000-beef"}, nil); code != exitPaused {
+		t.Fatalf("box job = %d\n%s", code, out)
+	}
+	if want := "box: the GPU box was stopped because the PC's owner switched it to My PC; rerun later or on CPU\n"; !strings.Contains(out.String(), want) || strings.Contains(out.String(), "Instance is not running") {
+		t.Errorf("output = %s", out)
 	}
 	// box run --gpu: the follow can fail between the tray's mark and the stop
 	// showing in incus. The agent hears the GPU message and no reattach hint
@@ -330,9 +274,9 @@ func TestGPUBoxStoppedByTrayTellsTheAgent(t *testing.T) {
 		t.Errorf("box run --gpu said:\n%s", s)
 	}
 	// Back in Shared, the stopped box still explains itself.
-	f := &fakePC{t: t, mode: "shared",
+	f = &fakePC{t: t, mode: "shared",
 		insts: []instance{{Name: "my-repo-1234", Status: "Stopped", Config: gpuConfig(throwawayKey, "true", mode.StoppedKey, "mypc")}}}
-	a, out := testApp(f)
+	a, out = testApp(f)
 	r, err := a.Job(context.Background(), "my-repo-1234.20261123-110000-beef", time.Minute)
 	if err != nil || r.Code != exitPaused || !strings.Contains(out.String(), "switched it to My PC") || strings.Contains(out.String(), "Instance is not running") {
 		t.Errorf("Job = %+v, %v\n%s", r, err, out)
@@ -527,14 +471,9 @@ func TestGPUHostDetection(t *testing.T) {
 	}
 
 	// box_run says refused, 75.
-	repoJSON, _ := json.Marshal(newRepo(t))
-	in := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"box_run","arguments":{"dir":` + string(repoJSON) + `,"command":"nvidia-smi","gpu":true,"push":false,"reason":"Check that the GPU box sees the card."}}}`
-	var resp bytes.Buffer
-	if err := serveMCP(context.Background(), a, strings.NewReader(in), &resp); err != nil {
-		t.Fatal(err)
-	}
-	if got := resp.String(); !strings.Contains(got, `"state":"refused"`) || !strings.Contains(got, `"exitCode":75`) || !strings.Contains(got, "no GPU for boxes") || len(f.launches) != 0 {
-		t.Errorf("box_run = %s", got)
+	text, st := pushEnv{a: a}.call(t, "box_run", map[string]any{"dir": newRepo(t), "command": "nvidia-smi", "gpu": true, "push": false, "reason": "Check that the GPU box sees the card."})
+	if st["state"] != stateRefused || st["exitCode"] != 75.0 || !strings.Contains(text, "no GPU for boxes") || len(f.launches) != 0 {
+		t.Errorf("box_run = %v\n%s", st, text)
 	}
 }
 

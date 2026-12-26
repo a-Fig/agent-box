@@ -9,6 +9,10 @@ import (
 	"testing"
 )
 
+// Go and Vitest digest one report at a whole digest's size.
+func Go(report string) string     { return goDigest(report, MaxBytes) }
+func Vitest(report string) string { return vitestDigest(report, MaxBytes) }
+
 func read(t *testing.T, name string) string {
 	t.Helper()
 	b, err := os.ReadFile(filepath.Join("testdata", name))
@@ -16,6 +20,31 @@ func read(t *testing.T, name string) string {
 		t.Fatal(err)
 	}
 	return string(b)
+}
+
+// jq cuts a raw report down as the job's box does.
+func jq(t *testing.T, flags, prog, report string) string {
+	t.Helper()
+	needs(t, "jq")
+	c := exec.Command("jq", flags, prog)
+	c.Stdin = strings.NewReader(report)
+	out, err := c.Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(out)
+}
+
+// goRaw digests a raw go test -json report from the module a box-module event would name.
+func goRaw(t *testing.T, report, module string) string {
+	t.Helper()
+	return goDigest(jq(t, "-nRc", goReduce, report)+`{"Action":"box-module","Package":"`+module+`"}`, MaxBytes)
+}
+
+// vitestRaw digests a raw vitest JSON report.
+func vitestRaw(t *testing.T, report string) string {
+	t.Helper()
+	return vitestDigest(jq(t, "-sc", vitestReduce, report), MaxBytes)
 }
 
 // go.json is testdata/gofail's go test -json report from a box (Go 1.27):
@@ -34,7 +63,7 @@ example.com/gofail
 `
 
 func TestGo(t *testing.T) {
-	if got := Go(read(t, "go.json")); got != wantGo {
+	if got := goRaw(t, read(t, "go.json"), ""); got != wantGo {
 		t.Fatalf("got:\n%s\nwant:\n%s", got, wantGo)
 	}
 }
@@ -45,10 +74,10 @@ func TestGoPass(t *testing.T) {
 {"Action":"output","Package":"p","Output":"ok  \tp\t0.1s\n"}
 {"Action":"pass","Package":"p"}
 `
-	if got, want := Go(report), "PASS: 1 tests passed, 1 skipped (go test)\n  skipped TestB\n"; got != want {
+	if got, want := goRaw(t, report, ""), "PASS: 1 tests passed, 1 skipped (go test)\n  skipped TestB\n"; got != want {
 		t.Fatalf("got %q, want %q", got, want)
 	}
-	if got := Go("not json\n"); got != "" {
+	if got := goDigest("not json\n", MaxBytes); got != "" {
 		t.Fatalf("no events gave %q", got)
 	}
 }
@@ -56,8 +85,7 @@ func TestGoPass(t *testing.T) {
 // A few skipped tests are named with the reason t.Skip gave, its file:line from the
 // checkout; more than skipNames are only counted (#317).
 func TestGoSkips(t *testing.T) {
-	report := `{"Action":"box-module","Package":"m"}
-{"Action":"output","Package":"m/sub","Test":"TestRoot","Output":"=== RUN   TestRoot\n","OutputType":"frame"}
+	report := `{"Action":"output","Package":"m/sub","Test":"TestRoot","Output":"=== RUN   TestRoot\n","OutputType":"frame"}
 {"Action":"output","Package":"m/sub","Test":"TestRoot","Output":"    perm_test.go:11: \n"}
 {"Action":"output","Package":"m/sub","Test":"TestRoot","Output":"    perm_test.go:12: uid 0\n"}
 {"Action":"output","Package":"m/sub","Test":"TestRoot","Output":"    perm_test.go:14: running as root\n"}
@@ -67,25 +95,14 @@ func TestGoSkips(t *testing.T) {
 {"Action":"pass","Package":"m/sub"}
 `
 	want := "PASS: 1 tests passed, 1 skipped (go test)\n  skipped TestRoot  sub/perm_test.go:14: running as root\n"
-	if got := Go(report); got != want {
+	if got := goRaw(t, report, "m"); got != want {
 		t.Fatalf("got %q, want %q", got, want)
-	}
-	if _, err := exec.LookPath("jq"); err == nil && runtime.GOOS != "windows" {
-		c := exec.Command("jq", "-nRc", goReduce)
-		c.Stdin = strings.NewReader(report)
-		out, err := c.Output()
-		if err != nil {
-			t.Fatal(err)
-		}
-		if got := Go(`{"Action":"box-module","Package":"m"}` + "\n" + string(out)); got != want {
-			t.Fatalf("reduced: got %q, want %q", got, want)
-		}
 	}
 	var b strings.Builder
 	for i := range skipNames + 1 {
 		b.WriteString(`{"Action":"skip","Package":"p","Test":"TestS` + string(rune('a'+i)) + `"}` + "\n")
 	}
-	if got, want := Go(b.String()), "PASS: 0 tests passed, 6 skipped (go test)\n"; got != want {
+	if got, want := goRaw(t, b.String(), ""), "PASS: 0 tests passed, 6 skipped (go test)\n"; got != want {
 		t.Fatalf("many skips: got %q, want %q", got, want)
 	}
 }
@@ -98,7 +115,7 @@ func TestGoPackageFailure(t *testing.T) {
 {"Action":"fail","Package":"p"}
 `
 	want := "FAIL: go test timed out; 1 tests passed (go test)\nTIMEOUT p: go test timed out after 1s.\n  go test's -timeout (default 10m) sets this limit, not box's timeout.\n"
-	if got := Go(report); got != want {
+	if got := goRaw(t, report, ""); got != want {
 		t.Fatalf("got %q, want %q", got, want)
 	}
 }
@@ -111,7 +128,7 @@ func TestGoCap(t *testing.T) {
 		b.WriteString(`{"Action":"output","Package":"p","Test":"` + n + `","Output":"    a_test.go:9: ` + strings.Repeat("long message ", 30) + `\n"}` + "\n")
 		b.WriteString(`{"Action":"fail","Package":"p","Test":"` + n + `"}` + "\n")
 	}
-	got := Go(b.String())
+	got := goRaw(t, b.String(), "")
 	if len(got) > MaxBytes {
 		t.Fatalf("digest is %d bytes", len(got))
 	}
@@ -129,17 +146,17 @@ internal/digest/testdata/vitestfail/math.test.js
 
 // vitest.json is testdata/vitestfail's report from a box (vitest 3.2.4).
 func TestVitest(t *testing.T) {
-	if got := Vitest(read(t, "vitest.json")); got != wantVitest {
+	if got := vitestRaw(t, read(t, "vitest.json")); got != wantVitest {
 		t.Fatalf("got:\n%s\nwant:\n%s", got, wantVitest)
 	}
 	pass := `{"numTotalTests":4,"numPassedTests":4,"numFailedTests":0,"numPendingTests":0,"numTodoTests":0,"testResults":[]}`
-	if got, want := Vitest(pass), "PASS: 4 tests passed (vitest)\n"; got != want {
+	if got, want := vitestRaw(t, pass), "PASS: 4 tests passed (vitest)\n"; got != want {
 		t.Fatalf("got %q, want %q", got, want)
 	}
 }
 
 func TestParse(t *testing.T) {
-	out := goHead + "\n" + `{"Action":"pass","Package":"p","Test":"TestA"}` + "\n" + vitestHead + "\n" +
+	out := goHead + "\n" + `{"Action":"box-count","Package":"p","Pass":1}` + "\n" + vitestHead + "\n" +
 		`{"numTotalTests":1,"numPassedTests":1,"testResults":[]}` + "\n"
 	want := "PASS: 1 tests passed (go test)\nPASS: 1 tests passed (vitest)\n"
 	if got := Parse(out); got != want {
@@ -172,28 +189,6 @@ func TestRel(t *testing.T) {
 	} {
 		if got := rel(p); got != want {
 			t.Errorf("rel(%q) = %q, want %q", p, got, want)
-		}
-	}
-}
-
-// The cut-down report from the box gives the same digest as the whole one.
-func TestReduceKeepsDigest(t *testing.T) {
-	needs(t, "jq")
-	for _, c := range []struct {
-		file, prog, flags string
-		parse             func(string) string
-	}{
-		{"go.json", goReduce, "-nRc", Go},
-		{"racetimeout.json", goReduce, "-nRc", Go},
-		{"vitest.json", vitestReduce, "-sc", Vitest},
-	} {
-		out, err := exec.Command("jq", c.flags, c.prog, filepath.Join("testdata", c.file)).Output()
-		if err != nil {
-			t.Fatalf("%s: %v", c.file, err)
-		}
-		full, cut := c.parse(read(t, c.file)), c.parse(string(out))
-		if full != cut || full == "" {
-			t.Fatalf("%s: reduced digest differs:\n%s\nfull:\n%s", c.file, cut, full)
 		}
 	}
 }
@@ -241,7 +236,7 @@ func TestGoWrapper(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := Go(string(report)); !strings.HasPrefix(got, "FAIL: 4 of 7 tests failed") {
+	if got := goRaw(t, string(report), ""); !strings.HasPrefix(got, "FAIL: 4 of 7 tests failed") {
 		t.Fatalf("digest from the wrapper's report:\n%s", got)
 	}
 	out, err := exec.Command("bash", "-c", Script(prefix)).Output()
@@ -296,7 +291,7 @@ func TestVitestWrapper(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v\n%s", command, err, log)
 		}
-		if got := Vitest(string(report)); got != wantVitest {
+		if got := vitestRaw(t, string(report)); got != wantVitest {
 			t.Fatalf("%s: digest:\n%s", command, got)
 		}
 	}

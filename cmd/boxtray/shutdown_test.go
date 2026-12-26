@@ -192,7 +192,7 @@ func TestShutdownChecksAgainRightBefore(t *testing.T) {
 func TestShutdownLeavesARunningReleaseAlone(t *testing.T) {
 	h := newShutdownHarness(t)
 	h.tick(0)
-	if !h.m.BeginRelease(context.Background()) {
+	if !h.m.BeginRelease() {
 		t.Fatal("BeginRelease")
 	}
 	reads := h.reads
@@ -220,7 +220,7 @@ func TestReleaseCutsTheShutdownsChecksShort(t *testing.T) {
 	ticked := make(chan bool, 1)
 	go func() { ticked <- h.tick(0) }()
 	<-entered
-	if !h.m.BeginRelease(context.Background()) {
+	if !h.m.BeginRelease() {
 		t.Fatal("BeginRelease")
 	}
 	if !ended {
@@ -253,7 +253,7 @@ func TestReleaseCutsTheHeartbeatShort(t *testing.T) {
 		},
 	}, s, time.Hour, wake, func(st mode.Status) { results <- st })
 	<-entered
-	if !m.BeginRelease(context.Background()) {
+	if !m.BeginRelease() {
 		t.Fatal("BeginRelease")
 	}
 	if !ended {
@@ -289,7 +289,7 @@ func TestReleaseCuttingATickShortIsNoError(t *testing.T) {
 	ticked := make(chan mode.Status, 1)
 	go func() { ticked <- h.m.Tick(context.Background(), h.now) }()
 	<-inc.entered
-	if !h.m.BeginRelease(context.Background()) {
+	if !h.m.BeginRelease() {
 		t.Fatal("BeginRelease")
 	}
 	st := <-ticked
@@ -301,33 +301,79 @@ func TestReleaseCuttingATickShortIsNoError(t *testing.T) {
 	}
 }
 
-// A request a little older than the seed wins, and still wins after a
-// restart: the seed must not look newer in host.json.
-func TestARequestAdoptedOverASeedSurvivesARestart(t *testing.T) {
-	inc := &keyIncus{keys: map[string]string{}}
-	host := &hostFile{path: filepath.Join(t.TempDir(), "host.json")}
-	start := func() *mode.Manager {
-		m := mode.New(inc, mode.Shared) // boxtray.json's pick
-		if hs := host.load(); hs.Mode != "" {
-			m.SetSaved(hs.Mode, hs.At)
+// startTray is a manager as the tray starts one: from host.json and the project.
+func startTray(t *testing.T, inc mode.Incus, host *hostFile) *mode.Manager {
+	m := mode.New(inc, mode.MyPC)
+	m.SetSaved(host.load().startPick())
+	m.Handshake = true
+	m.Persist = func(c mode.Mode, at time.Time) {
+		if err := host.save(c, at); err != nil {
+			t.Error(err)
 		}
-		m.Handshake, m.SeedChosen = true, true
-		m.Persist = func(c mode.Mode, at time.Time) {
-			if err := host.save(c, at); err != nil {
-				t.Error(err)
-			}
-		}
-		return m
 	}
+	return m
+}
+
+// A tray with no pick, or one an older tray saved without a time, takes the
+// project's or a waiting request over it, and still does after a restart.
+func TestTrayStartsFromTheOldestPickWithoutATimedOne(t *testing.T) {
 	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
-	inc.keys[mode.ProjectModeRequestKey] = `{"mode":"mypc","at":"` + now.Add(-time.Minute).Format(time.RFC3339) + `","by":"phone"}`
-	for i := range 2 {
-		if st := start().Tick(context.Background(), now.Add(time.Duration(i)*time.Minute)); st.Chosen != mode.MyPC {
-			t.Fatalf("start %d: %+v", i+1, st)
-		}
-		if hs := host.load(); hs.Mode != mode.MyPC {
-			t.Fatalf("start %d: host.json has %+v", i+1, hs)
-		}
+	at := now.Add(-time.Minute).Format(time.RFC3339)
+	for name, c := range map[string]struct {
+		file, key, val string
+		want           mode.Mode
+	}{
+		"nothing saved anywhere":        {`{"wsl_shutdown":true}`, "", "", mode.MyPC},
+		"the project's pick":            {`{"wsl_shutdown":true}`, mode.ProjectChosenKey, `{"mode":"full","at":"` + at + `"}`, mode.Full},
+		"a request":                     {`{}`, mode.ProjectModeRequestKey, `{"mode":"shared","at":"` + at + `","by":"phone"}`, mode.Shared},
+		"a request over a pick untimed": {`{"mode":"full","at":"0001-01-01T00:00:00Z"}`, mode.ProjectModeRequestKey, `{"mode":"shared","at":"` + at + `","by":"phone"}`, mode.Shared},
+		"a pick untimed":                {`{"mode":"full","at":"0001-01-01T00:00:00Z"}`, "", "", mode.Full},
+	} {
+		t.Run(name, func(t *testing.T) {
+			inc := &keyIncus{keys: map[string]string{}}
+			if c.key != "" {
+				inc.keys[c.key] = c.val
+			}
+			host := &hostFile{path: filepath.Join(t.TempDir(), "host.json")}
+			if err := os.WriteFile(host.path, []byte(c.file), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			for i := range 2 {
+				m := startTray(t, inc, host)
+				if hs := host.load(); hs.Mode == "" && keepOff(hs, m) {
+					t.Fatal("WSL stays off on the default, so the project's pick is never read")
+				}
+				if st := m.Tick(context.Background(), now.Add(time.Duration(i)*time.Minute)); st.Chosen != c.want {
+					t.Fatalf("start %d: %+v", i+1, st)
+				}
+				if hs := host.load(); hs.Mode != c.want || hs.At.IsZero() {
+					t.Fatalf("start %d: host.json has %+v", i+1, hs)
+				}
+			}
+		})
+	}
+}
+
+// A click no tick stored before the tray went is in host.json, and the
+// headless enforcer applies and stores it, over the project's older one.
+func TestHeadlessTakesOverAPickTheTrayNeverPublished(t *testing.T) {
+	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+	inc := &keyIncus{keys: map[string]string{mode.ProjectChosenKey: `{"mode":"full","at":"` + now.Add(-time.Hour).Format(time.RFC3339) + `"}`}}
+	host := &hostFile{path: filepath.Join(t.TempDir(), "host.json")}
+	tray := startTray(t, inc, host)
+	tray.Tick(context.Background(), now)
+	tray.SetChosenAt(mode.MyPC, now.Add(time.Second)) // the menu's pick
+	tray.Persist(mode.MyPC, now.Add(time.Second))
+
+	headless := mode.New(inc, mode.Full)
+	hs := host.load()
+	headless.SetSaved(hs.Mode, hs.At)
+	headless.Handshake = true
+	if st := headless.Tick(context.Background(), now.Add(time.Minute)); st.Chosen != mode.MyPC {
+		t.Fatalf("headless: %+v", st)
+	}
+	if got := inc.keys[mode.ProjectChosenKey]; got != `{"mode":"mypc","at":"2026-11-30T12:00:01Z"}` {
+		t.Fatalf("the project has %s", got)
 	}
 }
 

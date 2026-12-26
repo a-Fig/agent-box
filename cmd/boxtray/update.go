@@ -66,8 +66,8 @@ func projectSetting(inc mode.Incus) func(context.Context) (string, string, error
 	}
 }
 
-// Only the project reads need the guard. The restart stores the pending mode
-// using the same manager lock.
+// guardedProjectSetting is projectSetting behind the manager's Guard, so Release memory can stop
+// the read. The rest of the update doesn't touch the distro.
 func guardedProjectSetting(m *mode.Manager) func(context.Context) (string, string, error) {
 	read := projectSetting(m.Incus)
 	return func(ctx context.Context) (string, string, error) {
@@ -154,25 +154,49 @@ func (u *trayUpdater) maintain(ctx context.Context, active bool) {
 
 // Install is `boxtray.exe --update <tag>`: that release, a nightly, a test prerelease or an older
 // one, put in place by hand. The running tray and headless enforcer restart into it within a tick.
-// One older than the channel's latest release pins: the hourly check
-// skips that release until a newer one comes out, as box update --rollback does.
+// When the hourly check would replace it, the release it would install is pinned: the check
+// skips that one until a newer one comes out, as box update --rollback does.
 func (u *trayUpdater) Install(ctx context.Context, tag string) error {
 	rel, err := u.GitHub.ByTag(ctx, tag)
 	if err != nil {
 		return err
 	}
+	// The pin goes first: the running tray may look as soon as the file has changed.
+	channel, hold := update.ChannelStable, ""
+	if u.Setting != nil {
+		if channel, hold, err = u.Setting(ctx); err != nil {
+			u.Logf("--update: can't read the host's update choice (%v): pinning as on stable; on a nightly host the hourly check may undo this", err)
+		}
+	}
+	if update.Channel(channel) == update.ChannelOff {
+		channel = update.ChannelStable // for when updates are turned on again
+	}
+	next, undoes, err := update.Target(ctx, u.GitHub, channel, rel.Tag, hold)
+	if err != nil {
+		return fmt.Errorf("can't tell whether the hourly check would undo it, so nothing was installed: %w", err)
+	}
+	was, skip := u.skip(), ""
+	if undoes {
+		skip = next.Tag
+	}
+	if err := u.pin(skip); err != nil {
+		return fmt.Errorf("can't write the pin, so nothing was installed: %w", err)
+	}
 	if err := u.install(ctx, rel); err != nil {
+		if err := u.pin(was); err != nil {
+			u.Logf("--update: can't put the old pin back: %v", err)
+		}
 		return err
 	}
-	skip := ""
-	channel := update.ChannelStable
-	if u.Setting != nil {
-		channel, _, _ = u.Setting(ctx)
-	}
-	if latest, err := update.ChannelRelease(ctx, u.GitHub, channel); err == nil && update.After(latest.Tag, rel.Tag) {
-		skip = latest.Tag
+	if undoes && update.Held(rel.Tag, hold) { // no pin stops that (update.PinSkips)
+		u.Logf("--update: %s isn't newer than %s, which this host went back from: unless updates are Off, the hourly check replaces it with %s", rel.Tag, hold, skip)
+	} else if undoes {
 		u.Logf("--update: the hourly check won't install %s; a newer release or --update %s will", skip, skip)
 	}
+	return nil
+}
+
+func (u *trayUpdater) pin(skip string) error {
 	b, _ := json.Marshal(map[string]string{"skip": skip})
 	return os.WriteFile(u.Pin, b, 0o644)
 }

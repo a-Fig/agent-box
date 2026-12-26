@@ -48,8 +48,7 @@ const jobStateFn = `jobstate() {
 // state can't change, and reading it cost five forks and three execs per
 // ended job on every poll: with 200 ended jobs a scan took 1.6s, against 16ms
 // without (measured on the PC, 2026-12-20). Without .exit (died or lost) it is
-// still read, so a job boxd called lost that is in fact running stays visible
-// (sweepEnded).
+// still read, so a job boxd called lost that is in fact running stays visible.
 var scanScript = "# boxd scan\n" + usageScript + jobrun.AliveFn + jobStateFn + fmt.Sprintf(`cd %s 2>/dev/null || exit 0
 declare -A skip; for s in "$@"; do skip[$s]=1; done
 logs=(*.log); [ -e "${logs[0]}" ] || exit 0

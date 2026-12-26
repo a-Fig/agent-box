@@ -136,7 +136,7 @@ laptop and agent reaches.
   next poll.
 - **Starting.** `boxd` starts a queued job by doing what `box run` does. It launches the box if
   needed (a throwaway, or the repo's box with box new's 2h expiry) or reuses it, then pushes the
-  bundle and the `.meta`, sets the 24h job expiry, and runs the same start script.
+  bundle and the `.meta`, protects the box from expiry, and runs the same start script.
   - The start script, payload and launch flags live in `internal/jobrun`, which both `box` and
     `boxd` use, so a queued job looks like any other.
   - A launch the caps refuse, or a failure in My PC, leaves the job waiting. Any other failure before

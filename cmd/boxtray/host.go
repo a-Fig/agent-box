@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -12,13 +13,23 @@ import (
 
 // hostState is host.json: the chosen mode where both enforcers can read it
 // while WSL is off, and the owner's shutdown setting. Mode and At are the
-// same pair as mode.ProjectChosenKey, and the newer At wins. A seeded pick has
-// no time here, so any timed one replaces it. Only the active enforcer writes
-// them; only a person writes WSLShutdown.
+// same pair as mode.ProjectChosenKey, and the newer At wins. Only the active
+// enforcer writes them; only a person writes WSLShutdown.
 type hostState struct {
 	Mode        mode.Mode `json:"mode"` // "" when no pick is saved
 	At          time.Time `json:"at"`
 	WSLShutdown bool      `json:"wsl_shutdown"`
+}
+
+// startPick is the pick the tray starts from: the saved one, or My PC, the
+// safe choice on a gaming machine. The default, and a pick an older tray saved
+// without a time, get the oldest one, so any pick or request made with a time
+// replaces them.
+func (s hostState) startPick() (mode.Mode, time.Time) {
+	if s.At.IsZero() {
+		s.At = time.Unix(0, 0).UTC()
+	}
+	return cmp.Or(s.Mode, mode.MyPC), s.At
 }
 
 // hostFile reads and writes host.json, in %LOCALAPPDATA%\agent-box. The tray

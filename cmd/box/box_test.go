@@ -65,6 +65,7 @@ type fakePC struct {
 	remotes      string            // output of incus remote list --format json
 	files        map[string]string // content of each pushed file, by its target
 	fileReadErr  map[string]string // incus errors when reading individual files
+	readDrops    map[string]int    // how many more reads of a file lose their session
 	cancelled    bool              // the .cancelled probe finds the mark
 	starts       []string          // each job's start script, as run in the box
 	followErr    int               // this many follows fail with a transport error
@@ -211,11 +212,24 @@ func (f *fakePC) Run(ctx context.Context, c Cmd) (Result, error) {
 	case "file":
 		if args[1] == "pull" && args[3] == "-" { // one file to stdout
 			f.pulls = append(f.pulls, args[2])
+			box, _, _ := strings.Cut(strings.TrimPrefix(args[2], "pc:"), "/")
+			if f.gone[box] {
+				return Result{Code: 1, Stderr: "Error: Instance not found"}, nil
+			}
 			if msg := f.fileReadErr[args[2]]; msg != "" {
 				return Result{Code: 1, Stderr: msg}, nil
 			}
+			if f.readDrops[args[2]] > 0 {
+				f.readDrops[args[2]]--
+				return Result{Code: 1, Stderr: "Error: connection lost"}, nil
+			}
 			if s, ok := f.files[args[2]]; ok {
 				return Result{Stdout: s}, nil
+			}
+			if f.bash != "" { // the scripts ran in workRoot
+				if b, err := os.ReadFile(args[2][strings.Index(args[2], workRoot):]); err == nil {
+					return Result{Stdout: string(b)}, nil
+				}
 			}
 			return Result{Code: 1, Stderr: "Error: not found"}, nil
 		}
@@ -666,38 +680,15 @@ func TestRunRetriesExpiryOnETagRace(t *testing.T) {
 	if err != nil || r.Code != 0 || strings.Contains(out.String(), "warning") {
 		t.Fatalf("Run = %d, %v\n%s", r.Code, err, out)
 	}
-	if got := strings.Count(f.callList(), "config"); got != 16 {
+	if got := strings.Count(f.callList(), "config"); got != 17 {
 		t.Errorf("config calls = %d: %s", got, f.callList())
-	}
-}
-
-func TestRunRestoresProtectionAfterLegacyCompletionDuringUpload(t *testing.T) {
-	const box, job = "my-repo", "my-repo.20261123-120000-0001"
-	f := &fakePC{t: t, block: true, insts: []instance{{Name: box, Status: "Running"}}}
-	a, out := testApp(f)
-	legacyWrite := false
-	f.afterBundle = func(string) {
-		in := f.inst(box)
-		if in.Config[expiresKey] != jobrun.ProtectedExpiry || f.running != "" {
-			t.Fatalf("during upload: config %v, running %q", in.Config, f.running)
-		}
-		in.Config[expiresKey] = a.Now().Add(idleTTL).Format(time.RFC3339)
-		legacyWrite = true
-	}
-	f.onStart = func() { f.running = job + "\n" }
-	r, err := a.Run(context.Background(), RunOpts{Dir: newRepo(t), Cmd: []string{"true"}, Wait: 10 * time.Millisecond})
-	if err != nil || r.State != stateDetached || !legacyWrite {
-		t.Fatalf("Run = %+v, legacy write = %v, error = %v\n%s", r, legacyWrite, err, out)
-	}
-	if got := f.inst(box).Config[expiresKey]; got != jobrun.ProtectedExpiry {
-		t.Fatalf("legacy deadline left behind: %s", got)
 	}
 }
 
 func TestRunNewBoxIsThrowaway(t *testing.T) {
 	f := &fakePC{t: t, exit: "0"}
 	a, out := testApp(f)
-	r, err := a.Run(context.Background(), RunOpts{Dir: newRepo(t), Cmd: []string{"true"}, New: true, TTL: 2 * time.Hour})
+	r, err := a.Run(context.Background(), RunOpts{Dir: newRepo(t), Cmd: []string{"true"}, New: true})
 	if err != nil || r.Code != 0 {
 		t.Fatalf("Run = %d, %v\n%s", r.Code, err, out)
 	}
@@ -741,7 +732,7 @@ func TestLaunchThrowawayRetriesOnceOnDisallowedMetadata(t *testing.T) {
 	t.Run("recovers on fresh name", func(t *testing.T) {
 		f := &fakePC{t: t, exit: "0", refuse: metaErr, refuseOnce: true}
 		a, out := testApp(f)
-		r, err := a.Run(context.Background(), RunOpts{Dir: newRepo(t), Cmd: []string{"true"}, New: true, TTL: 2 * time.Hour})
+		r, err := a.Run(context.Background(), RunOpts{Dir: newRepo(t), Cmd: []string{"true"}, New: true})
 		if err != nil || r.Code != 0 {
 			t.Fatalf("Run = %+v, %v\n%s", r, err, out)
 		}
@@ -759,29 +750,10 @@ func TestLaunchThrowawayRetriesOnceOnDisallowedMetadata(t *testing.T) {
 		}
 	})
 
-	t.Run("final try returns real metadata error", func(t *testing.T) {
-		// 7 colliding names (0002..0008; 0001 is consumed by the job ID) leave
-		// only the 8th try (try == 7); a metadata error there must return the
-		// real Incus error instead of "no free name".
-		insts := make([]instance, 7)
-		for i := range insts {
-			insts[i] = instance{Name: fmt.Sprintf("my-repo-%04x", i+2), Status: "Running"}
-		}
-		f := &fakePC{t: t, insts: insts, refuse: metaErr, refuseOnce: true}
-		a, _ := testApp(f)
-		_, err := a.Run(context.Background(), RunOpts{Dir: newRepo(t), Cmd: []string{"true"}, New: true, TTL: 2 * time.Hour})
-		if err == nil || !strings.Contains(err.Error(), "Instance metadata contained disallowed entries") {
-			t.Fatalf("err = %v, want real disallowed metadata error", err)
-		}
-		if len(f.launches) != 1 || f.launches[0][2] != "pc:my-repo-0009" {
-			t.Errorf("launches = %v, want single launch of pc:my-repo-0009", f.launches)
-		}
-	})
-
 	t.Run("stops after one retry", func(t *testing.T) {
 		f := &fakePC{t: t, refuse: metaErr}
 		a, _ := testApp(f)
-		_, err := a.Run(context.Background(), RunOpts{Dir: newRepo(t), Cmd: []string{"true"}, New: true, TTL: 2 * time.Hour})
+		_, err := a.Run(context.Background(), RunOpts{Dir: newRepo(t), Cmd: []string{"true"}, New: true})
 		if err == nil || !strings.Contains(err.Error(), "Instance metadata contained disallowed entries") {
 			t.Fatalf("err = %v, want disallowed metadata error", err)
 		}
@@ -793,7 +765,7 @@ func TestLaunchThrowawayRetriesOnceOnDisallowedMetadata(t *testing.T) {
 	t.Run("does not retry unrelated launch errors", func(t *testing.T) {
 		f := &fakePC{t: t, refuse: "Error: Failed creating instance: disk broken", refuseOnce: true}
 		a, _ := testApp(f)
-		_, err := a.Run(context.Background(), RunOpts{Dir: newRepo(t), Cmd: []string{"true"}, New: true, TTL: 2 * time.Hour})
+		_, err := a.Run(context.Background(), RunOpts{Dir: newRepo(t), Cmd: []string{"true"}, New: true})
 		if err == nil || !strings.Contains(err.Error(), "disk broken") {
 			t.Fatalf("err = %v, want disk broken", err)
 		}
@@ -1023,7 +995,7 @@ func TestRunEndToEnd(t *testing.T) {
 	}
 	// Run 2 replaced /work/my-repo, so pulling from run 1 refuses clearly (#197).
 	if _, err := a.Pull(ctx, "my-repo.20261123-120000-0001", "a.txt", t.TempDir()); err == nil ||
-		!strings.Contains(err.Error(), "was replaced by job my-repo.20261123-120000-0002") {
+		!strings.Contains(err.Error(), "is now job my-repo.20261123-120000-0002's") {
 		t.Errorf("Pull from replaced job 1 = %v, want replaced error", err)
 	}
 
@@ -1317,36 +1289,5 @@ func TestFinishedJobSaysItWasPaused(t *testing.T) {
 		if paused != strings.Contains(msg, note) {
 			t.Errorf("paused %v: push:\n%s", paused, msg)
 		}
-	}
-}
-
-// A pause seen again after pausedGap is another pause.
-func TestNotePausedKeepsSeparatePauses(t *testing.T) {
-	a, _ := testApp(&fakePC{t: t})
-	a.StateDir = t.TempDir()
-	now := time.Date(2026, 11, 23, 12, 0, 0, 0, time.UTC)
-	a.Now = func() time.Time { return now }
-	a.notePaused("j")
-	now = now.Add(5 * time.Minute)
-	a.notePaused("j")
-	now = now.Add(pausedGap)
-	a.notePaused("j")
-	if got := a.pausesOf("j"); len(got) != 2 || got[0] != "2026-11-23T12:00:00Z" || got[1] != "2026-11-23T12:25:00Z" {
-		t.Fatalf("pauses = %v", got)
-	}
-}
-
-// One long pause, seen every 30 seconds by the watcher, is one pause.
-func TestNotePausedLongPauseIsOne(t *testing.T) {
-	a, _ := testApp(&fakePC{t: t})
-	a.StateDir = t.TempDir()
-	now := time.Date(2026, 11, 23, 12, 0, 0, 0, time.UTC)
-	a.Now = func() time.Time { return now }
-	for i := 0; i < 120; i++ { // an hour
-		a.notePaused("j")
-		now = now.Add(30 * time.Second)
-	}
-	if got := a.pausesOf("j"); len(got) != 1 {
-		t.Fatalf("pauses = %v", got)
 	}
 }

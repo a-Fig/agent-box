@@ -40,7 +40,6 @@ func (s *Server) controlRoutes(mux *http.ServeMux) {
 	mux.Handle("POST /api/boxes/{name}/claim", control(http.HandlerFunc(s.claimThrowaway)))
 	mux.Handle("POST /api/boxes/{name}/evict-idle", control(http.HandlerFunc(s.evictThrowaway)))
 	mux.Handle("POST /api/boxes/{name}/evict-kept", control(http.HandlerFunc(s.evictKeptThrowaway)))
-	mux.Handle("POST /api/boxes/{name}/pool-expiry", control(http.HandlerFunc(s.poolExpiry)))
 }
 
 func (s *Server) throwawayPool(w http.ResponseWriter, _ *http.Request) {
@@ -95,22 +94,6 @@ func (s *Server) evictThrowawayKind(w http.ResponseWriter, r *http.Request, pool
 	defer cancel()
 	evicted, err := s.W.evictThrowaway(ctx, box, req.UID, pooled)
 	poolReply(w, evicted, err)
-}
-
-func (s *Server) poolExpiry(w http.ResponseWriter, r *http.Request) {
-	var req dash.PoolExpiryBody
-	if !decode(w, r, &req) {
-		return
-	}
-	box := r.PathValue("name")
-	if !poolJobMatches(box, req.Job) {
-		writeError(w, http.StatusBadRequest, dash.CodeBadRequest, "expiry needs this box's job ID")
-		return
-	}
-	ctx, cancel := context.WithTimeout(r.Context(), controlTimeout)
-	defer cancel()
-	wrote, err := s.W.setPoolExpiry(ctx, box, req.Job, req.Ended)
-	poolReply(w, wrote, err)
 }
 
 func poolJobMatches(box, job string) bool {

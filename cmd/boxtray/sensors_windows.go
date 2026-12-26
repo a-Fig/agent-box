@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"os/exec"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -111,10 +112,8 @@ type winSensors struct {
 
 // HostUp asks wsl.exe which distros run. It never starts one.
 func (*winSensors) HostUp(ctx context.Context) bool {
-	ctx, cancel := context.WithTimeout(ctx, wslListTimeout)
-	defer cancel()
-	out, err := hidden(exec.CommandContext(ctx, "wsl.exe", "-l", "--running", "-q")).Output()
-	return err == nil && distroListed(out, distro)
+	names, err := runningDistros(ctx)
+	return err == nil && slices.ContainsFunc(names, func(n string) bool { return strings.EqualFold(n, distro) })
 }
 
 // StartHost runs the keep-alive task, which starts the distro and keeps it

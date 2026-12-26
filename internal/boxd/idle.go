@@ -109,7 +109,7 @@ func (w *Watcher) idleStopJob(in Instance, now time.Time) (dash.Job, bool) {
 //
 // A throwaway's launch reserves setup for SetupTTL, which can outlast its job. Once that job's
 // files are saved the job has ended, so its own reservation protects nothing (#640). A repo box's
-// can still stand for another run's upload (jobrun.Lease keeps the later end).
+// can still stand for another run's upload (jobrun.OtherSetup).
 func idleExpiry(in Instance, now time.Time) bool {
 	exp, err := time.Parse(time.RFC3339, in.Config[jobrun.ExpiresKey])
 	ttl := idleTTL

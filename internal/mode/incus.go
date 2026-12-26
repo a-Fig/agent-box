@@ -41,8 +41,6 @@ type Incus interface {
 	Pause(ctx context.Context, name string) error
 	Resume(ctx context.Context, name string) error
 	Stop(ctx context.Context, name string) error
-	// Delete removes the instance and its disk (forced, so a frozen or running one goes too).
-
 	SetInstanceConfig(ctx context.Context, name, key, value string) error
 	// ProjectConfig reads one key of the project's config ("" when unset).
 	ProjectConfig(ctx context.Context, key string) (string, error)
@@ -152,22 +150,28 @@ func (c CLI) ProjectConfigs(ctx context.Context) (map[string]string, error) {
 	if err != nil {
 		return nil, err
 	}
+	return ProjectListConfig(out, Project)
+}
+
+// ProjectListConfig is project's config in `incus project list --format json`: an empty map for no
+// keys, and an error when the project isn't listed.
+func ProjectListConfig(out []byte, project string) (map[string]string, error) {
 	var ps []struct {
 		Name   string            `json:"name"`
 		Config map[string]string `json:"config"`
 	}
 	if err := json.Unmarshal(out, &ps); err != nil {
-		return nil, fmt.Errorf("parse incus project list: %w", err)
+		return nil, fmt.Errorf("incus project list: %w", err)
 	}
 	for _, p := range ps {
-		if p.Name == Project {
+		if p.Name == project {
 			if p.Config == nil {
 				p.Config = map[string]string{}
 			}
 			return p.Config, nil
 		}
 	}
-	return nil, fmt.Errorf("incus project list: no project %s", Project)
+	return nil, fmt.Errorf("incus project list: no project %s", project)
 }
 
 func (c CLI) SetProjectConfig(ctx context.Context, key, value string) error {

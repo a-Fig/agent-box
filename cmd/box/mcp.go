@@ -12,13 +12,11 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
 	"github.com/a-Fig/agent-box/internal/dash"
 	"github.com/a-Fig/agent-box/internal/jobrun"
-	"github.com/a-Fig/agent-box/internal/mask"
 	"github.com/a-Fig/agent-box/internal/mode"
 	"github.com/a-Fig/agent-box/internal/version"
 )
@@ -196,8 +194,7 @@ func serveMCP(ctx context.Context, a *App, in io.Reader, out io.Writer) error {
 	calls := map[string]context.CancelCauseFunc{} // by request id
 	held := map[string]context.CancelCauseFunc{}  // those that only wait for their job (hold.go)
 	closed := false                               // the client is gone
-	var suppressInfo atomic.Bool
-	var client clientInfo // from initialize; read and written only in this loop
+	var client clientInfo                         // from initialize; read and written only in this loop
 	call := mcpCaller(a, a.MCPExe)
 	sc := bufio.NewScanner(in)
 	sc.Buffer(make([]byte, 64<<10), 16<<20) // it grows to a long line
@@ -243,23 +240,10 @@ func serveMCP(ctx context.Context, a *App, in io.Reader, out io.Writer) error {
 			}
 			send(rpcMsg{ID: req.ID, Result: map[string]any{
 				"protocolVersion": p.ProtocolVersion,
-				"capabilities":    map[string]any{"tools": map[string]any{"listChanged": true}, "logging": map[string]any{}},
+				"capabilities":    map[string]any{"tools": map[string]any{"listChanged": true}},
 				"serverInfo":      map[string]any{"name": "box", "version": version.Get().String()},
 			}})
 		case "ping":
-			send(rpcMsg{ID: req.ID, Result: map[string]any{}})
-		case "logging/setLevel":
-			var p struct{ Level string }
-			json.Unmarshal(req.Params, &p)
-			switch p.Level {
-			case "debug", "info":
-				suppressInfo.Store(false)
-			case "notice", "warning", "error", "critical", "alert", "emergency":
-				suppressInfo.Store(true)
-			default:
-				send(rpcMsg{ID: req.ID, Error: &rpcError{-32602, "invalid log level"}})
-				continue
-			}
 			send(rpcMsg{ID: req.ID, Result: map[string]any{}})
 		case "tools/list":
 			send(rpcMsg{ID: req.ID, Result: call(ctx, mcpCall{Method: req.Method, Client: client}, func(jobNotice) {})})
@@ -286,29 +270,20 @@ func serveMCP(ctx context.Context, a *App, in io.Reader, out io.Writer) error {
 				json.Unmarshal(req.Params, &p)
 				progress := 0
 				res := call(callCtx, mcpCall{Method: req.Method, Params: req.Params, Client: cl}, func(note jobNotice) {
-					if note.Event == noticeHolding {
-						callsMu.Lock()
-						held[key] = cancel
-						gone := closed
-						callsMu.Unlock()
-						if gone {
-							cancel(errClientCancelled)
-						} else if len(p.Meta.ProgressToken) > 0 && callCtx.Err() == nil {
-							progress++
-							params, _ := json.Marshal(map[string]any{"progressToken": p.Meta.ProgressToken, "progress": progress, "message": note.Message})
-							send(rpcMsg{Method: "notifications/progress", Params: params})
-						}
+					if note.Event != noticeHolding { // an older box.exe, under a newer server, also tells of launches
 						return
 					}
-					if suppressInfo.Load() || callCtx.Err() != nil {
-						return
+					callsMu.Lock()
+					held[key] = cancel
+					gone := closed
+					callsMu.Unlock()
+					if gone {
+						cancel(errClientCancelled)
+					} else if len(p.Meta.ProgressToken) > 0 && callCtx.Err() == nil {
+						progress++
+						params, _ := json.Marshal(map[string]any{"progressToken": p.Meta.ProgressToken, "progress": progress, "message": note.Message})
+						send(rpcMsg{Method: "notifications/progress", Params: params})
 					}
-					data := struct {
-						jobNotice
-						RequestID json.RawMessage `json:"requestId"`
-					}{note, req.ID}
-					params, _ := json.Marshal(map[string]any{"level": "info", "logger": "box", "data": data})
-					send(rpcMsg{Method: "notifications/message", Params: params})
 				})
 				callsMu.Lock()
 				delete(calls, key)
@@ -337,8 +312,6 @@ func serveMCP(ctx context.Context, a *App, in io.Reader, out io.Writer) error {
 }
 
 type toolArgs struct {
-	Name    string            `json:"name"`
-	TTL     string            `json:"ttl"`
 	Dir     string            `json:"dir"`
 	Command string            `json:"command"`
 	Box     string            `json:"box"`
@@ -517,8 +490,8 @@ func callTool(ctx context.Context, base *App, params json.RawMessage, notify fun
 	var warnings []string
 	a.Warn = func(message string) { warnings = append(warnings, message) }
 
-	// Say what finished since the agent last looked, and restart lost
-	// watchers (push.go). A held box_run would say it when it is long stale.
+	// Say what finished since the agent last looked (push.go). A held box_run
+	// would say it when it is long stale.
 	if net := a.safetyNet(args.ID); net != "" && (p.Name != "box_run" || !a.holdsRuns()) {
 		defer func() {
 			if c, ok := res["content"].([]map[string]any); ok && len(c) > 0 {
@@ -611,22 +584,8 @@ func callTool(ctx context.Context, base *App, params json.RawMessage, notify fun
 		}
 		return textResult(withWarnings("pulled to "+dest), false)
 	case "box_run":
-		// A session that loaded an older box's tools still sends their shape
-		// (#34): what was removed is ignored and a missing reason gets a
-		// default, each with a notice, rather than failing the call.
-		const stale = " Your tool list is from an older box; reload it."
-		if args.Box != "" {
-			a.warn("box: notice: box_run no longer takes box, so " + args.Box + " was ignored: it uses this repo's box, or new: true for a throwaway." + stale)
-		}
-		if args.Wait != "" {
-			a.warn("box: notice: box_run no longer takes wait, so it was ignored: it waits 30 seconds, then returns running." + stale)
-		}
 		if args.Dir == "" || args.Command == "" {
 			return textResult("dir and command are required", true)
-		}
-		if strings.TrimSpace(args.Reason) == "" {
-			args.Reason = missingReason(args.Command)
-			a.warn("box: notice: box_run needs a reason, 10-300 characters on why this needs a box, which the PC's owner sees; this run's is \"" + args.Reason + "\"." + stale)
 		}
 		reason, err := checkReason(args.Reason, true, "reason")
 		if err != nil {
@@ -647,10 +606,7 @@ func callTool(ctx context.Context, base *App, params json.RawMessage, notify fun
 		r, err := a.Run(ctx, RunOpts{Dir: args.Dir, Cmd: []string{args.Command}, New: args.New, Fresh: args.Fresh, Size: args.Size, Wait: wait, Env: args.Env, Timeout: timeout, Reason: reason, Queue: queue, Wake: args.Queue == nil || *args.Queue, User: args.User, Host: args.Host, Keep: args.Keep})
 		info := jobMeta{Reason: reason, Command: displayCommand([]string{args.Command}), Agent: agentInfo{Worktree: filepath.FromSlash(args.Dir)}, Source: r.Source, envKey: envKey(args.Env)}
 		startWatch := func(throwaway, queued bool) bool {
-			if r.fleetHost != nil {
-				return a.startWatchOnHost(info, r.Job, *r.fleetHost, isGPUSize(args.Size), throwaway, queued)
-			}
-			return a.startWatch(info, r.Job, isGPUSize(args.Size), throwaway, queued)
+			return a.startWatch(info, r.Job, r.fleetHost, isGPUSize(args.Size), throwaway, queued)
 		}
 		holding := false
 		if err == nil && r.Job != "" && r.State != stateDone && a.holdsRuns() {
@@ -796,16 +752,6 @@ func callTool(ctx context.Context, base *App, params json.RawMessage, notify fun
 // jobLook is how long box_job follows a job for a wait of 0: long enough to reach the box and read
 // the end of a job that is over.
 var jobLook = 5 * time.Second
-
-// missingReason is the reason recorded for a box_run sent without one by a
-// session holding an older tool list, so the dashboard shows it as such.
-func missingReason(command string) string {
-	c := strings.Join(strings.Fields(mask.Mask(command)), " ") // masked before it is cut, so a cut can't hide a secret from the mask
-	if utf8.RuneCountInString(c) > 80 {
-		c = string([]rune(c)[:80]) + "…"
-	}
-	return "(no reason given) " + c
-}
 
 // setStructured adds key to a result's structuredContent, if it has one; a
 // result without it is text only, which clients show whole.

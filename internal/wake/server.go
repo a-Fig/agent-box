@@ -50,9 +50,6 @@ const LoginHeader = "Tailscale-User-Login"
 // machine one reading.
 const stateFor = 5 * time.Second
 
-// refusedLogEvery is how often the log is told of a request ViaServe couldn't judge.
-const refusedLogEvery = time.Minute
-
 // readTimeout bounds one reading of the machine.
 const readTimeout = 10 * time.Second
 
@@ -74,10 +71,6 @@ const IdleAfter = 2 * time.Minute
 // ExitHolds is the exit code of `boxd -idle` and `boxd -drain` when the runtime holds
 // something: how a waker's Reader tells that answer from a boxd that couldn't be asked.
 const ExitHolds = 3
-
-// droppedFor is how long the state says why a start that waited out a shutdown never came:
-// long enough for the caller that waited, and gone before it reads as the host's standing.
-const droppedFor = time.Minute
 
 // idlePoll is how often the waker asks a runtime that is up whether it holds anything.
 const idlePoll = 30 * time.Second
@@ -120,14 +113,7 @@ type Server struct {
 	idleSince time.Time // since when the runtime has held nothing; zero while it holds something
 	stopping  bool      // an idle shutdown is under way
 	stopSince time.Time // when it began
-	wantStart bool      // a start was asked for during it, and follows it
-	wantSize  mode.Size // the size that start's run asked for; the largest, when several asked
-	dropped   string    // why the start that was to follow the last shutdown didn't; cleared by the next start
-	droppedAt time.Time // when; the state says why for droppedFor
 	budget    Budget    // what the machine had for boxes when the start under way began
-
-	refusedMu sync.Mutex
-	refusedAt time.Time // when a request ViaServe couldn't judge was last logged
 }
 
 func (s *Server) logf(format string, args ...any) {
@@ -218,18 +204,7 @@ func (s *Server) viaServe(peer netip.AddrPort, r *http.Request) bool {
 	}
 	ok, err := s.ViaServe(peer, local)
 	if err != nil {
-		// A program on the machine can bring this about as often as it likes, and the
-		// log has no end, so it is told once a minute at most.
-		s.refusedMu.Lock()
-		now := s.now()
-		tell := s.refusedAt.IsZero() || now.Sub(s.refusedAt) >= refusedLogEvery
-		if tell {
-			s.refusedAt = now
-		}
-		s.refusedMu.Unlock()
-		if tell {
-			s.logf("boxwake: refused a request: can't tell whether tailscale serve made it: %v", err)
-		}
+		s.logf("boxwake: refused a request: can't tell whether tailscale serve made it: %v", err)
 	}
 	return ok && err == nil
 }
@@ -294,11 +269,6 @@ func (s *Server) readLocked(ctx context.Context) (State, error) {
 		// A failed start stays the answer until the next start, or until the runtime is up.
 		// Since is that failure's time, so box's pause after it counts from the latest one.
 		st.Runtime, st.Reason, st.Since = Failed, s.failed, s.failedAt
-	case !up && now.Sub(s.droppedAt) < droppedFor:
-		st.Reason = s.dropped // for the caller who waited through the shutdown
-	}
-	if up {
-		s.dropped = ""
 	}
 	if s.last.Runtime == st.Runtime && st.Runtime != Failed {
 		st.Since = s.last.Since
@@ -313,7 +283,8 @@ func (s *Server) readLocked(ctx context.Context) (State, error) {
 	return st, nil
 }
 
-// start begins starting the runtime and says where it stands: ready already, or starting.
+// start begins starting the runtime and says where it stands: ready already, starting, or
+// stopping, when an idle shutdown is under way and the caller has to ask again.
 // It doesn't wait: a caller reads /v1/state until that says ready or failed. A start that
 // is under way is every caller's, so two callers cause one start. Only a runtime that is
 // off is started, so the one a failed start shuts down is one that start brought up, never
@@ -326,23 +297,8 @@ func (s *Server) start(ctx context.Context, size mode.Size) (State, error) {
 		return s.startingState(), nil
 	}
 	if s.stopping {
-		// The shutdown isn't called off: the runtime already refuses runs. The start
-		// follows it, and the caller reads the state until that says ready. The machine
-		// is read for it now, and again once the runtime is down.
-		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), readTimeout)
-		m, err := s.Read.Machine(rctx)
-		cancel()
-		if err != nil {
-			return State{}, &BusyError{Why: "the machine's free memory and CPU can't be read"}
-		}
-		if why := m.Fits(size); why != "" {
-			return State{}, &BusyError{Why: why}
-		}
-		// Several runs may ask during one shutdown: the largest is the one checked after it.
-		if held, _ := mode.ParseBytes(s.wantSize.Memory); !s.wantStart || need(size) > held {
-			s.wantSize = size
-		}
-		s.wantStart = true
+		// The shutdown isn't called off: the runtime already refuses runs. The caller asks
+		// again until it has ended (Client.Wake).
 		return s.stoppingState(), nil
 	}
 	// A fresh look, whatever the last reading said: the caller is about to act on it.
@@ -365,16 +321,10 @@ func (s *Server) start(ctx context.Context, size mode.Size) (State, error) {
 		s.logf("boxwake: no start: %s", why)
 		return State{}, &BusyError{Why: why}
 	}
-	s.starting, s.startSince, s.failed, s.dropped = true, s.now().UTC(), "", ""
+	s.starting, s.startSince, s.failed = true, s.now().UTC(), ""
 	s.budget = st.Machine.Budget()
 	go s.runStart()
 	return s.startingState(), nil
-}
-
-// need is a size's memory in bytes.
-func need(sz mode.Size) int64 {
-	n, _ := mode.ParseBytes(sz.Memory)
-	return n
 }
 
 func (s *Server) sleep(ctx context.Context, d time.Duration) error {
@@ -434,7 +384,7 @@ func (s *Server) runStart() {
 	s.mu.Lock()
 	budget := s.budget
 	s.mu.Unlock()
-	if cpus, memory := budget.Caps(); err == nil && cpus > 0 {
+	if cpus, memory := budget.CPUs, budget.Memory; err == nil && cpus > 0 {
 		// Its own time: a runtime that turned ready late has used up the start's.
 		lctx, lcancel := context.WithTimeout(context.Background(), readTimeout)
 		lerr := s.Read.Limit(lctx, cpus, memory)
@@ -573,39 +523,14 @@ func (s *Server) shutDown() {
 			s.logf("boxwake: shut the runtime down after it idled")
 		}
 	}
-	// A run may have asked for the runtime meanwhile. One that went down, however that
-	// came about, is started again. One that stayed up is ready as it is, and gets no
-	// start: a start that failed would shut down a runtime that holds a run.
+	// Stop can fail and the runtime go down all the same.
 	upCtx, cancelUp := context.WithTimeout(context.Background(), readTimeout)
 	upNow, upErr := s.Read.Up(upCtx)
 	cancelUp()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	want, wantSize := s.wantStart, s.wantSize
-	s.stopping, s.wantStart, s.idleSince, s.at = false, false, time.Time{}, time.Time{}
-	down := stopped || upErr == nil && !upNow
-	if down {
+	s.stopping, s.idleSince, s.at = false, time.Time{}, time.Time{}
+	if stopped || upErr == nil && !upNow {
 		s.ours = false // whoever starts it next, it isn't this start's any more
-	}
-	if want && down {
-		// The start that waited was let in by a reading from before the shutdown, with the
-		// runtime's memory still taken. The machine is read again: for the caps, and
-		// because the run must still fit. If it doesn't, the caller finds the runtime off.
-		rctx, cancel := context.WithTimeout(context.Background(), readTimeout)
-		m, err := s.Read.Machine(rctx)
-		cancel()
-		if err != nil {
-			s.dropped = "the machine's free memory and CPU can't be read"
-		} else if why := m.Fits(wantSize); why != "" {
-			s.dropped = "its machine is in use: " + why
-		}
-		if s.dropped != "" {
-			s.droppedAt = s.now()
-			s.logf("boxwake: no start after the shutdown: %s", s.dropped)
-			return
-		}
-		s.budget = m.Budget()
-		s.starting, s.startSince, s.failed = true, s.now().UTC(), ""
-		go s.runStart()
 	}
 }

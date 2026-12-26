@@ -16,8 +16,6 @@ import (
 
 func (h *sandboxHost) control(name string) string { return path.Join(h.root, ".agent-box", name) }
 
-func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
-
 // runScript checks the job out, runs it under its time limit, and writes down how it ended.
 func (h *sandboxHost) runScript(spec *cloudJobSpec) string {
 	cmd := spec.Cmd
@@ -35,14 +33,14 @@ func (h *sandboxHost) runScript(spec *cloudJobSpec) string {
 	}
 	argv = append(argv, cmd...)
 	for i, a := range argv {
-		argv[i] = shellQuote(a)
+		argv[i] = shq(a)
 	}
 	return strings.NewReplacer(
-		"@DIR@", shellQuote(h.control("")),
-		"@REPO@", shellQuote(path.Join(h.root, spec.Repo)),
-		"@REF@", shellQuote("refs/agent-box/"+spec.Ref),
+		"@DIR@", shq(h.control("")),
+		"@REPO@", shq(path.Join(h.root, spec.Repo)),
+		"@REF@", shq("refs/agent-box/"+spec.Ref),
 		"@TIMEOUT@", strconv.Itoa(spec.TimeoutSec),
-		"@REPORT@", shellQuote(spec.ReportCmd),
+		"@REPORT@", shq(spec.ReportCmd),
 		"@MAXREPORT@", strconv.Itoa(sandboxMaxReport),
 		"@CMD@", strings.Join(argv, " "),
 	).Replace(`cd @DIR@ || exit 1
@@ -76,7 +74,7 @@ finish $code
 
 // launchScript starts run.sh so that it outlives the command that starts it.
 func (h *sandboxHost) launchScript() string {
-	return "cd " + shellQuote(h.control("")) + ` || exit 1
+	return "cd " + shq(h.control("")) + ` || exit 1
 setsid nohup bash run.sh >/dev/null 2>&1 </dev/null &
 for _ in $(seq 100); do [ -s pid ] && exit 0; sleep 0.1; done
 exit 1
@@ -87,7 +85,7 @@ exit 1
 // seconds passed. It looks for the process before the exit file, so a job that ends in between
 // isn't taken for one that died. Without a pid file nothing has launched the job yet.
 func (h *sandboxHost) statusScript(wait int, last int64) string {
-	return "cd " + shellQuote(h.control("")) + " || exit 1\n" + fmt.Sprintf("wait=%d last=%d tail=%d\n", wait, last, sandboxTail) + `SECONDS=0
+	return "cd " + shq(h.control("")) + " || exit 1\n" + fmt.Sprintf("wait=%d last=%d tail=%d\n", wait, last, sandboxTail) + `SECONDS=0
 while :; do
   started=0 alive=0
   [ -s pid ] && started=1
@@ -156,10 +154,12 @@ func parseSandboxSeen(out []byte) (sandboxSeen, bool) {
 
 // logScript prints the log's size, then up to limit bytes of it from offset, in base64.
 func (h *sandboxHost) logScript(offset, limit int64) string {
-	return fmt.Sprintf("cd %s || exit 1\n[ -f log ] || { echo 0; exit 0; }\nstat -c %%s log\ntail -c +%d log | head -c %d | base64 -w0\n", shellQuote(h.control("")), offset+1, limit)
+	return fmt.Sprintf("cd %s || exit 1\n[ -f log ] || { echo 0; exit 0; }\nstat -c %%s log\ntail -c +%d log | head -c %d | base64 -w0\n", shq(h.control("")), offset+1, limit)
 }
 
-// pullScript packs target into tmp under its base name. Exit 3 says it isn't there.
+// pullScript packs target into tmp under its base name, with every name of a hard-linked file
+// whole, since box drops links as it unpacks. Exit 3 says it isn't there. tar's exit 1, a file that
+// changed or went as it was read, still counts, as in jobrun.SaveScript.
 func pullScript(target, tmp string) string {
-	return fmt.Sprintf("t=%s\n[ -e \"$t\" ] || exit 3\ntar -C \"$(dirname \"$t\")\" -cf %s -- \"$(basename \"$t\")\" 2>&1\n", shellQuote(target), shellQuote(tmp))
+	return fmt.Sprintf("t=%s\n[ -e \"$t\" ] || exit 3\ntar --hard-dereference -C \"$(dirname \"$t\")\" -cf %s -- \"$(basename \"$t\")\" 2>&1 || [ $? = 1 ]\n", shq(target), shq(tmp))
 }
