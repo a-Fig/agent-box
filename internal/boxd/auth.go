@@ -33,14 +33,6 @@ type ControllerConfig struct {
 type ManagerConfig struct {
 	HostTokenFile   string `json:"host_token_file"`
 	ClientTokenFile string `json:"client_token_file"`
-	// PauseFile keeps the cloud pause across restarts.
-	PauseFile string `json:"pause_file"`
-	// NotesFile keeps host notes (#478).
-	NotesFile string `json:"notes_file"`
-	// PrioritiesFile keeps the fleet's tier list (#537).
-	PrioritiesFile string `json:"priorities_file"`
-	// OffFile keeps which hosts the owner turned off (#567).
-	OffFile string `json:"off_file"`
 }
 
 // Config is /etc/agent-box/boxd.json, written by provision/setup-host.sh.
@@ -50,20 +42,12 @@ type Config struct {
 	Owners []string `json:"owners"`
 	// Listen is the loopback address `tailscale serve` proxies to.
 	Listen string `json:"listen"`
-	// HistoryDir holds the JSON-lines history.
-	HistoryDir string `json:"historyDir"`
-	// QueueDir holds the queued jobs and their snapshots.
-	QueueDir string `json:"queueDir"`
 	// MachineID and MachineName are this PC on the page: "pc" and "PC"
 	// unless set.
 	MachineID   string `json:"machineId"`
 	MachineName string `json:"machineName"`
 	// ReuseThrowaways enables pooling after all clients on this host are upgraded.
 	ReuseThrowaways bool `json:"reuseThrowaways"`
-	// CoolIdleThrowaways stops boxes, repo boxes too, that have run no job
-	// for idleStopAfter. On unless set to false; the key keeps the name it had
-	// when only throwaways were cooled.
-	CoolIdleThrowaways bool `json:"coolIdleThrowaways"`
 	// Controller optionally publishes trimmed host state to a fleet controller.
 	Controller *ControllerConfig `json:"controller,omitempty"`
 	// Manager makes this boxd the fleet manager (#357): it serves the
@@ -81,6 +65,9 @@ type Config struct {
 // distro takes it.
 const DefaultListen = "127.0.0.1:7766"
 
+// StateDir holds what boxd keeps across restarts. It is the only place boxd's unit lets it write.
+const StateDir = "/var/lib/agent-box"
+
 // LoadConfig reads the config file and fills in defaults.
 func LoadConfig(path string) (Config, error) {
 	var c Config
@@ -88,7 +75,6 @@ func LoadConfig(path string) (Config, error) {
 	if err != nil {
 		return c, err
 	}
-	c.CoolIdleThrowaways = true
 	if err := json.Unmarshal(b, &c); err != nil {
 		return c, fmt.Errorf("%s: %w", path, err)
 	}
@@ -101,29 +87,11 @@ func LoadConfig(path string) (Config, error) {
 	if c.Listen == "" {
 		c.Listen = DefaultListen
 	}
-	if c.HistoryDir == "" {
-		c.HistoryDir = "/var/lib/agent-box/history"
-	}
-	if c.QueueDir == "" {
-		c.QueueDir = "/var/lib/agent-box/queue"
-	}
 	if c.MachineID == "" {
 		c.MachineID = "pc"
 	}
 	if c.MachineName == "" {
 		c.MachineName = "PC"
-	}
-	if c.Manager != nil && c.Manager.PauseFile == "" {
-		c.Manager.PauseFile = "/var/lib/agent-box/cloud-pause.json"
-	}
-	if c.Manager != nil && c.Manager.NotesFile == "" {
-		c.Manager.NotesFile = "/var/lib/agent-box/notes.json"
-	}
-	if c.Manager != nil && c.Manager.PrioritiesFile == "" {
-		c.Manager.PrioritiesFile = "/var/lib/agent-box/priorities.json"
-	}
-	if c.Manager != nil && c.Manager.OffFile == "" {
-		c.Manager.OffFile = "/var/lib/agent-box/hosts-off.json"
 	}
 	if c.Controller != nil {
 		c.Controller.URL = strings.TrimSpace(c.Controller.URL)

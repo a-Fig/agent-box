@@ -99,14 +99,8 @@ func TestCloudUsageAndPause(t *testing.T) {
 	if next().CloudPaused || r.w.State().CloudPaused {
 		t.Fatal("resume not announced")
 	}
-	var acts []string
-	for _, rec := range readEvents(t, r.dir+"/history") {
-		if rec.Type == recControl {
-			acts = append(acts, rec.Control.Action)
-		}
-	}
-	if strings.Join(acts, ",") != "cloud pause,cloud resume" {
-		t.Fatalf("controls recorded: %v", acts)
+	if got := r.controls(); got != "cloud pause cloud:owner@example.com,cloud resume cloud:owner@example.com" {
+		t.Fatalf("controls recorded: %s", got)
 	}
 }
 
@@ -219,20 +213,10 @@ func TestCloudConcurrent(t *testing.T) {
 		wg.Go(func() {
 			r.w.ReportCloud(dash.CloudUsageBody{Host: &dash.CloudHost{Name: fmt.Sprint("c", i%3), Kind: "modal", Budget: &dash.CloudBudget{SpentUSD: float64(i)}}}, "t")
 			r.w.PauseCloud(i%2 == 0, "t")
-			st := r.w.State()
-			for _, c := range st.Cloud {
-				if c.Budget != nil {
-					c.Budget.SpentUSD = -1 // a copy: this mustn't reach boxd's own
-				}
-			}
+			r.w.State()
 		})
 	}
 	wg.Wait()
-	for _, c := range r.w.State().Cloud {
-		if c.Budget.SpentUSD < 0 {
-			t.Fatal("state shares the kept budget")
-		}
-	}
 }
 
 // With a fleet controller, the page's switch sets the controller's pause, and boxd mirrors the
@@ -286,14 +270,8 @@ func TestCloudPauseThroughController(t *testing.T) {
 	if r.w.State().CloudPaused {
 		t.Fatal("the mirror didn't resume")
 	}
-	var got []string
-	for _, rec := range readEvents(t, r.dir+"/history") {
-		if rec.Type == recControl {
-			got = append(got, rec.Control.Action+" by "+rec.Control.By)
-		}
-	}
-	if len(got) != 2 || got[1] != "cloud resume by owner@example.com" {
-		t.Fatalf("controls recorded: %v", got)
+	if got := r.controls(); got != "cloud pause cloud:owner@example.com,cloud resume cloud:owner@example.com" {
+		t.Fatalf("controls recorded: %s", got)
 	}
 }
 
@@ -308,7 +286,7 @@ func TestFleetThroughController(t *testing.T) {
 	cs := httptest.NewServer(&controller.MemServer{HostToken: "host-secret", ClientToken: "client-secret"})
 	defer cs.Close()
 	host := &controller.Client{URL: cs.URL, Token: "host-secret"}
-	serve := func(c FleetManager) {
+	serve := func(c *controller.Client) {
 		r.srv.Close()
 		r.srv = httptest.NewServer((&Server{W: r.w, Controller: c}).Handler())
 		t.Cleanup(r.srv.Close)
@@ -341,7 +319,7 @@ func TestFleetThroughController(t *testing.T) {
 	old := httptest.NewServer(http.NotFoundHandler())
 	defer old.Close()
 	for _, tc := range []struct {
-		c          FleetManager
+		c          *controller.Client
 		path, body string
 		status     int
 		msg        string

@@ -222,8 +222,8 @@ page (Tyler, 2026-11-28). Updates is Murmur's Settings → About and Updates in 
 On / On, nightly, written only on a press; and **Go back to stable** while either part runs a
 nightly that isn't held. Notes under it say when `AGENT_BOX_NO_UPDATE` overrides the switch and
 what a hold does. The host's page keeps the builds and Check for updates. Only the tray writes
-the mode key; the update keys are boxd's, as the name is (docs/releasing.md, Channels). A boxd
-from before #329 sends no `updates`, and its row isn't shown. In box app's window only, a last
+the mode key; the update keys are boxd's, as the name is (docs/releasing.md, Channels). A host
+that sends no `updates`, as before boxd's first poll, has no row. In box app's window only, a last
 row, **This laptop** (#465), does the same for the laptop's own box through
 `window.boxConnections` (ops `self`, `update`, `channel`, `rollback` in `cmd/box/connections.go`):
 what it runs and what `update.json` last saw (and when a rollback or `AGENT_BOX_NO_UPDATE` keeps
@@ -413,8 +413,7 @@ the job ends, and the job's page and `box job` read the copy (the `log` endpoint
 - **It polls rather than following events.** `/1.0/events` is WebSocket-only, and the standard
   library has no WebSocket client. `boxd` polls `GET /1.0/instances?project=agents&recursion=1`
   every 3s, then `/state` for each box that isn't stopped, and diffs the result to make its own
-  events. After the scans below, a `recursion=1` list (no state) checks that no box was replaced
-  by one of the same name meanwhile.
+  events.
 - **What a poll costs** (measured on the PC, 2026-12-09, four boxes, #243). `recursion=2` reads
   every box's state, stopped ones too, at about 20 ms of incusd CPU each: about 90 ms a list,
   against about 15 ms for `recursion=1`. The project and its state take about 34 ms. Each scan
@@ -466,8 +465,8 @@ JSON over HTTPS, on the same origin as the page.
   may be off) lets a replacement box made seconds later list its predecessor's jobs, and a tight one
   hides the box's own. A job without a `boxUid` (from before 2026-11-25) shows on no box; boxd's
   watcher, log endpoint and reaper still place it by a ten-minute rule (`dash.JobBoxGrace`), since
-  they act on running jobs. A scan whose box was replaced after the poll listed it is dropped. The
-  page asks boxd with `box`, `machine` and `uid`, and merges the stream's jobs by the same rule.
+  they act on running jobs. The page asks boxd with `box`, `machine` and `uid`, and merges the
+  stream's jobs by the same rule.
   After a reconnect it asks again, since the new snapshot holds only the last 50, and keeps showing
   what it had until boxd answers.
 - **A box's idle time** comes from the job of it that ended last, of its last 20 and the stream's.

@@ -39,32 +39,27 @@ func NewPublisherFromConfig(cfg Config, w *Watcher, logf func(string, ...any)) *
 	if cfg.Controller == nil || cfg.Controller.URL == "" {
 		return nil
 	}
-	log := func(format string, args ...any) {
-		if logf != nil {
-			logf(format, args...)
-		}
-	}
 	if !controller.ValidControllerURL(cfg.Controller.URL) {
-		log("boxd: WARNING: controller.url must be https:// or loopback http://; publisher disabled")
+		logf("boxd: WARNING: controller.url must be https:// or loopback http://; publisher disabled")
 		return nil
 	}
 	hostID := ControllerHostID(cfg)
 	if !controller.ValidHostID(hostID) {
-		log("boxd: WARNING: controller.id %q must match ^[a-z0-9-]{1,40}$; publisher disabled", hostID)
+		logf("boxd: WARNING: controller.id %q must match ^[a-z0-9-]{1,40}$; publisher disabled", hostID)
 		return nil
 	}
 	if cfg.Controller.TokenFile == "" {
-		log("boxd: WARNING: controller configured without token_file; publisher disabled")
+		logf("boxd: WARNING: controller configured without token_file; publisher disabled")
 		return nil
 	}
 	raw, err := os.ReadFile(cfg.Controller.TokenFile)
 	if err != nil {
-		log("boxd: WARNING: controller token_file %s: %v; publisher disabled", cfg.Controller.TokenFile, err)
+		logf("boxd: WARNING: controller token_file %s: %v; publisher disabled", cfg.Controller.TokenFile, err)
 		return nil
 	}
 	token := strings.TrimSpace(string(raw))
 	if token == "" {
-		log("boxd: WARNING: controller token_file %s is empty; publisher disabled", cfg.Controller.TokenFile)
+		logf("boxd: WARNING: controller token_file %s is empty; publisher disabled", cfg.Controller.TokenFile)
 		return nil
 	}
 	return &Publisher{

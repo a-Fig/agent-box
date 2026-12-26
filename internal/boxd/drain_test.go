@@ -62,9 +62,9 @@ func TestDrainWithNothingLeftRefusesNewRuns(t *testing.T) {
 		t.Fatalf("%d jobs queued while draining", n)
 	}
 	// boxd wasn't shut down after all: it takes runs again.
-	r.w.endDrain(context.Background(), r.w.drains)
-	if r.w.Draining() || r.cliCount(drainUnset) != 1 {
-		t.Fatalf("after the hold: draining %v, writes %v", r.w.Draining(), r.f.cli)
+	r.c.add(drainHold)
+	if r.w.Draining() {
+		t.Fatal("still draining after the hold")
 	}
 	if code, _, body := r.enqueue(small("site", "quiet-otter"), "bundle"); code != http.StatusCreated {
 		t.Fatalf("enqueue after the drain ended = %d %+v", code, body)
@@ -110,25 +110,23 @@ func TestDrainWithSomethingLeftIsTakenBack(t *testing.T) {
 	})
 }
 
-// A drain asked for again is a new one with its own hold: the earlier one's timer doesn't
-// end it. An always-on host doesn't drain at all.
-func TestAnOlderDrainsEndLeavesTheLatest(t *testing.T) {
+// A drain asked for again is a new one with its own hold.
+func TestASecondDrainStartsTheHoldOver(t *testing.T) {
 	r := overflowRig(t, map[string]string{mode.ProjectModeKey: dash.ModeShared})
 	r.drain()
-	first := r.w.drains
-	if reply := r.drain(); !reply.Draining || r.w.drains == first {
-		t.Fatalf("a second drain while draining = %+v, drain %d after %d", reply, r.w.drains, first)
+	r.c.add(drainHold - time.Second)
+	r.drain()
+	r.c.add(drainHold - time.Second)
+	if !r.w.Draining() {
+		t.Fatal("the second drain ended with the first one's hold")
 	}
-	r.w.endDrain(context.Background(), first) // the first one's timer
-	if !r.w.Draining() || r.cliCount(drainUnset) != 0 {
-		t.Fatalf("the first drain's end took the second one back (draining %v, writes %v)", r.w.Draining(), r.f.cli)
-	}
-	r.w.endDrain(context.Background(), r.w.drains) // its own
-	if r.w.Draining() || r.cliCount(drainUnset) != 1 {
-		t.Fatalf("the latest drain's end: draining %v, writes %v", r.w.Draining(), r.f.cli)
+	r.c.add(time.Second)
+	if r.w.Draining() {
+		t.Fatal("still draining after the second hold")
 	}
 }
 
+// An always-on host doesn't drain at all.
 func TestAnAlwaysOnHostDoesNotDrain(t *testing.T) {
 	r := newQueueRig(t, map[string]string{mode.ProjectModeKey: dash.ModeShared})
 	code, b := r.post("/api/drain", "{}")
@@ -137,26 +135,44 @@ func TestAnAlwaysOnHostDoesNotDrain(t *testing.T) {
 	}
 }
 
-// A poll that finds this boxd's own key, set by the drain under way, leaves it.
-func TestAPollLeavesItsOwnDrainsKey(t *testing.T) {
+// The key outlives the shutdown it was set for. The boxd that starts next clears it, and if
+// that fails each poll tries again.
+func TestADrainFromBeforeTheShutdownIsCleared(t *testing.T) {
 	r := overflowRig(t, map[string]string{mode.ProjectModeKey: dash.ModeShared})
-	r.drain()
-	r.f.set(func() { r.f.cfg[mode.DrainingKey] = "true" }) // as Incus now reads
+	r.f.set(func() {
+		r.f.cfg[mode.DrainingKey] = "true"
+		r.f.cliErr = func([]string) error { return context.DeadlineExceeded }
+	})
+	if err := r.w.ClearStaleDrain(context.Background()); err == nil {
+		t.Fatal("ClearStaleDrain hid that Incus didn't answer")
+	}
 	r.poll()
-	time.Sleep(50 * time.Millisecond)
-	if !r.w.Draining() || r.cliCount(drainUnset) != 0 {
-		t.Fatalf("a poll during a drain: draining %v, writes %v", r.w.Draining(), r.f.cli)
+	r.f.set(func() { r.f.cliErr = nil })
+	r.poll()
+	if n := r.cliCount(drainUnset); n != 3 {
+		t.Fatalf("a stale drain key was cleared %d times, want 3 tries: %v", n, r.f.cli)
+	}
+	r.f.set(func() { delete(r.f.cfg, mode.DrainingKey) }) // as Incus now reads
+	r.poll()
+	if n := r.cliCount(drainUnset); n != 3 {
+		t.Fatalf("a poll cleared a key that isn't set: %v", r.f.cli)
 	}
 }
 
-// The key outlives the shutdown it was set for. The boxd that starts next clears it.
-func TestADrainFromBeforeTheShutdownIsCleared(t *testing.T) {
-	r := overflowRig(t, map[string]string{mode.ProjectModeKey: dash.ModeShared, mode.DrainingKey: "true"})
-	for i := 0; i < 200 && r.cliCount(drainUnset) == 0; i++ {
-		time.Sleep(5 * time.Millisecond)
+// A poll leaves the key of the drain under way, and clears it once the hold has passed.
+func TestAPollClearsTheKeyOnlyAfterTheHold(t *testing.T) {
+	r := overflowRig(t, map[string]string{mode.ProjectModeKey: dash.ModeShared})
+	r.drain()
+	r.f.set(func() { r.f.cfg[mode.DrainingKey] = "true" }) // as Incus now reads
+	r.c.add(drainHold - time.Second)
+	r.poll()
+	if !r.w.Draining() || r.cliCount(drainUnset) != 0 {
+		t.Fatalf("a poll during a drain: draining %v, writes %v", r.w.Draining(), r.f.cli)
 	}
-	if r.cliCount(drainUnset) == 0 {
-		t.Fatalf("a stale drain key wasn't cleared: %v", r.f.cli)
+	r.c.add(time.Second)
+	r.poll()
+	if r.w.Draining() || r.cliCount(drainUnset) != 1 {
+		t.Fatalf("a poll after the hold: draining %v, writes %v", r.w.Draining(), r.f.cli)
 	}
 }
 

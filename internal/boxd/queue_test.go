@@ -99,6 +99,13 @@ func (r *queueRig) settled() {
 	r.t.Fatal("a start never finished")
 }
 
+// Queued is the queue in the order boxd would start it.
+func (w *Watcher) Queued() []dash.Job {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.queuedJobs()
+}
+
 func small(box, session string) dash.QueueRequest {
 	return dash.QueueRequest{Box: box, New: true, Size: "small", Checkout: "widget", Ref: "20261124-180000-aaaa",
 		Command: []string{"go test -race ./..."}, Meta: queueMeta(session)}
@@ -124,7 +131,7 @@ func TestQueueWaitsForRoomThenStarts(t *testing.T) {
 		st.Jobs[0].Reason == "" || st.Jobs[0].QueuedAt == nil || !hasSource(st.Jobs[0]) || st.Jobs[0].Machine != r.w.MachineID || r.w.MachineID == "" {
 		t.Fatalf("state: %+v", st.Jobs)
 	}
-	bundle := r.w.Queue.BundlePath(rep.Job)
+	bundle := r.w.Queue.bundle(rep.Job)
 	if b, _ := os.ReadFile(bundle); string(b) != "BUNDLE" {
 		t.Fatalf("bundle %q", b)
 	}
@@ -231,24 +238,14 @@ func TestQueueIsFairAcrossSessions(t *testing.T) {
 	}
 
 	// Front, then cancel, the one left.
-	req, _ := http.NewRequest("POST", r.srv.URL+"/api/queue/"+first.Job+"/front", strings.NewReader("{}"))
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set(dash.ControlHeader, "1")
-	resp, _ := http.DefaultClient.Do(req)
-	resp.Body.Close()
-	if resp.StatusCode != 200 {
-		t.Fatalf("front: %d", resp.StatusCode)
+	if code, b := r.post("/api/queue/"+first.Job+"/front", "{}"); code != 200 {
+		t.Fatalf("front: %d %s", code, b)
 	}
-	bundle := r.w.Queue.BundlePath(first.Job)
+	bundle := r.w.Queue.bundle(first.Job)
 	r.f.set(func() { r.f.cfg["user.agent-box.mode"] = "mypc" })
 	r.poll()
-	req, _ = http.NewRequest("POST", r.srv.URL+"/api/queue/"+first.Job+"/cancel", strings.NewReader("{}"))
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set(dash.ControlHeader, "1")
-	resp, _ = http.DefaultClient.Do(req)
-	resp.Body.Close()
-	if resp.StatusCode != 204 {
-		t.Fatalf("cancel: %d", resp.StatusCode)
+	if code, b := r.post("/api/queue/"+first.Job+"/cancel", "{}"); code != 204 {
+		t.Fatalf("cancel: %d %s", code, b)
 	}
 	if _, err := os.Stat(bundle); !os.IsNotExist(err) || len(r.w.Queued()) != 0 {
 		t.Fatal("cancel left the job or its snapshot")
@@ -305,14 +302,12 @@ func TestQueueRefusalsAndLimits(t *testing.T) {
 		}
 	})
 	r.poll()
-	time.Sleep(20 * time.Millisecond)
 	if len(r.w.Queued()) != 1 {
 		t.Fatal("a start that may have run left the queue")
 	}
 	r.f.set(func() { r.f.cliErr = nil; r.f.ins = nil })
 	r.c.add(noRoomBackoff + time.Second)
 	r.poll()
-	time.Sleep(20 * time.Millisecond)
 	if len(r.w.Queued()) != 0 {
 		t.Fatal("a start whose box went stayed queued")
 	}
@@ -936,9 +931,6 @@ func TestQueueStartsAStoppedRepoBox(t *testing.T) {
 		r.f.cfg["user.agent-box.mode"] = "full"
 	})
 	r.poll()
-	for i := 0; i < 200 && len(r.w.Queued()) != 0; i++ {
-		time.Sleep(10 * time.Millisecond)
-	}
 	got, _ := r.f.instance("widget")
 	if len(r.w.Queued()) != 0 || got.Status != "Running" || got.Config[jobrun.ThrowawayStopKey] != "" {
 		t.Fatalf("queued job %s didn't start the stopped box: %+v, calls=%v", rep.Job, got, r.f.cli)
@@ -970,12 +962,6 @@ func TestQueueReuseWritesActualBoxSizeInMeta(t *testing.T) {
 		}
 	})
 	r.poll()
-	for i := 0; i < 200; i++ {
-		if len(r.w.Queued()) == 0 {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
 	if len(r.w.Queued()) != 0 {
 		t.Fatal("queued job never started")
 	}
@@ -1125,7 +1111,10 @@ func TestQueueRecordsAndEnforcesRepoOrigin(t *testing.T) {
 
 	// Even if a conflicting repo-box job bypassed enqueue checks (direct-run race),
 	// startJob refuses to reuse Alice's box rather than overwriting her checkout.
-	raced, err := r.w.Queue.Add(bobReq, strings.NewReader("RACED"), r.c.now())
+	tmp, raced, err := r.w.Queue.stageBundle(bobReq, strings.NewReader("RACED"), r.c.now())
+	if err == nil {
+		raced, err = r.w.Queue.commitStaged(raced, tmp, nil, nil)
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1167,7 +1156,7 @@ func TestQueueCarriesUser(t *testing.T) {
 }
 
 // A queued job starts with its repo's shared history, which its bundle may lean on, also after a
-// boxd restart (#723).
+// boxd restart (#723). Its user is in the queue's file too (#521).
 func TestQueueCarriesHistoryKey(t *testing.T) {
 	r := newQueueRig(t, map[string]string{"user.agent-box.mode": "full", "limits.memory": "24GiB", "limits.instances": "10"})
 	if !r.w.State().QueueHistory {
@@ -1178,7 +1167,7 @@ func TestQueueCarriesHistoryKey(t *testing.T) {
 	if code, _, _ := r.enqueue(req, "BUNDLE"); code != 400 {
 		t.Errorf("a bad key: %d, want 400", code)
 	}
-	req.HistoryKey = strings.Repeat("ab", 32)
+	req.HistoryKey, req.User = strings.Repeat("ab", 32), true
 	code, rep, eb := r.enqueue(req, "BUNDLE")
 	if code != 201 {
 		t.Fatalf("enqueue: %d %+v %+v", code, rep, eb)
@@ -1187,31 +1176,11 @@ func TestQueueCarriesHistoryKey(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, ok := q.get(rep.Job); !ok || got.HistoryKey != req.HistoryKey {
+	if got, ok := q.get(rep.Job); !ok || got.HistoryKey != req.HistoryKey || !got.User {
 		t.Errorf("after reopening: %+v, %v", got, ok)
 	}
 	r.poll()
 	if cli := strings.Join(r.f.cli, "\n"); !strings.Contains(cli, jobrun.HistoryDir(req.HistoryKey)) {
 		t.Errorf("the start script doesn't name the shared history: %.600q", cli)
-	}
-}
-
-// A queued job's user survives boxd restarting: it is in the queue's file,
-// which a new boxd reads back (#521).
-func TestQueueKeepsUserAcrossARestart(t *testing.T) {
-	r := newQueueRig(t, map[string]string{"user.agent-box.mode": "full", "limits.memory": "1GiB", "limits.instances": "10"})
-	req := small("widget", "quiet-otter")
-	req.User = true
-	code, rep, eb := r.enqueue(req, "BUNDLE")
-	if code != 201 {
-		t.Fatalf("enqueue: %d %+v %+v", code, rep, eb)
-	}
-	q, err := OpenQueue(r.w.Queue.dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	got, ok := q.get(rep.Job)
-	if !ok || !got.User {
-		t.Fatalf("after reopening: %+v, %v", got, ok)
 	}
 }

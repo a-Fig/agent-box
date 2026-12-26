@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/a-Fig/agent-box/internal/controller"
@@ -20,9 +21,9 @@ import (
 // notes, the tier list and which hosts are off are kept on disk; hosts push their state again within about five
 // minutes of a restart.
 
-// NewManager is the controller's /v1/* for cfg.Manager, or an error naming the token file that
-// can't be used. Nil config is nil, nil.
-func NewManager(cfg *ManagerConfig) (http.Handler, error) {
+// NewManager is the controller's /v1/* for cfg.Manager, keeping its files in dir, or an error
+// naming the token file that can't be used. Nil config is nil, nil.
+func NewManager(cfg *ManagerConfig, dir string) (http.Handler, error) {
 	if cfg == nil {
 		return nil, nil
 	}
@@ -37,7 +38,12 @@ func NewManager(cfg *ManagerConfig) (http.Handler, error) {
 	if host == client {
 		return nil, fmt.Errorf("manager: host_token_file and client_token_file hold the same token")
 	}
-	return &controller.MemServer{HostToken: host, ClientToken: client, PauseFile: cfg.PauseFile, NotesFile: cfg.NotesFile, PrioritiesFile: cfg.PrioritiesFile, OffFile: cfg.OffFile}, nil
+	return &controller.MemServer{HostToken: host, ClientToken: client,
+		PauseFile:      filepath.Join(dir, "cloud-pause.json"),
+		NotesFile:      filepath.Join(dir, "notes.json"),
+		PrioritiesFile: filepath.Join(dir, "priorities.json"),
+		OffFile:        filepath.Join(dir, "hosts-off.json"),
+	}, nil
 }
 
 // WithManager sends /v1/* to manager and everything else to next. A nil manager is next.

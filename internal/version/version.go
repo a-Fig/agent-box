@@ -37,7 +37,6 @@ func Get() dash.Version {
 	}
 	v := from(s, Commit, Time, Modified)
 	v.Tag = Tag
-	v.Channels = true // follows an update channel (#329)
 	return v
 }
 

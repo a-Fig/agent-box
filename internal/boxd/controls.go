@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"net/http"
 	"os/exec"
@@ -118,16 +119,14 @@ func (s *Server) device(r *http.Request) string {
 	if fromController(r.Context()) {
 		return cloudflareDevice
 	}
-	if s.W.Whois != nil {
-		// The last address is the one the nearest proxy (tailscale serve) set.
-		hops := strings.Split(r.Header.Get("X-Forwarded-For"), ",")
-		ip := strings.TrimSpace(hops[len(hops)-1])
-		if net.ParseIP(ip) != nil {
-			ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
-			defer cancel()
-			if d := s.W.Whois(ctx, ip); d != "" {
-				return d
-			}
+	// The last address is the one the nearest proxy (tailscale serve) set.
+	hops := strings.Split(r.Header.Get("X-Forwarded-For"), ",")
+	ip := strings.TrimSpace(hops[len(hops)-1])
+	if net.ParseIP(ip) != nil {
+		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+		defer cancel()
+		if d := s.W.Whois(ctx, ip); d != "" {
+			return d
 		}
 	}
 	return by(r)
@@ -360,7 +359,6 @@ func (w *Watcher) RequestMode(ctx context.Context, req dash.ModeRequest) (dash.M
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	w.projWrites++ // a poll that read the project before this write skips its machine update (#298)
 	w.record(record{Type: recControl, At: req.At, Control: &controlRec{Action: "mode " + req.Mode, Target: w.MachineID, By: req.By}})
 	w.machine.ModeRequested = &req
 	w.emit(dash.Event{Name: dash.EventMachine, Data: w.machine})
@@ -382,7 +380,6 @@ func (w *Watcher) RenameMachine(ctx context.Context, name, by string) (dash.Mach
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	w.projWrites++ // a poll that read the project before this write skips its machine update (#298)
 	w.record(record{Type: recControl, At: w.Now().UTC(), Control: &controlRec{Action: "rename " + strconv.Quote(name), Target: w.MachineID, By: by}})
 	w.machine.Name = name
 	if name == "" {
@@ -461,14 +458,11 @@ func (w *Watcher) boxFor(name string, createdAt time.Time) (dash.Box, error) {
 
 // deleteRisk is the warning for deleting b now, from the jobs boxd knows
 // ran on this instance: live ones, the history's bounded check, and queued
-// jobs a start has begun for (#247). Call it once the box has been probed,
-// so it also counts a job that started after the last poll.
-func (w *Watcher) deleteRisk(b dash.Box) dash.DeleteWarning {
+// jobs a start has begun for (#247), then probed's, the jobs a fresh look in
+// the box found (probeDelete), for one that started after the last poll.
+func (w *Watcher) deleteRisk(b dash.Box, probed []dash.Job) dash.DeleteWarning {
 	now := w.Now().UTC()
-	var warn dash.DeleteWarning
-	if w.Hist != nil {
-		warn = w.Hist.DeleteRiskOn(b, now)
-	}
+	warn := w.Hist.DeleteRiskOn(b, now)
 	seen := map[string]bool{}
 	for _, j := range warn.Active {
 		seen[j.Key] = true
@@ -498,24 +492,23 @@ func (w *Watcher) deleteRisk(b dash.Box) dash.DeleteWarning {
 	for _, j := range live {
 		add(j, ranOn(j, b))
 	}
-	if w.Queue != nil {
-		for _, j := range w.Queue.StartingFor(b.Name) {
-			add(j, j.Box == b.Name)
-		}
+	for _, j := range w.Queue.StartingFor(b.Name) {
+		add(j, j.Box == b.Name)
+	}
+	for _, j := range probed {
+		add(j, true)
 	}
 	return warn
 }
 
-var errProbe = errors.New("the box's jobs could not be read")
-
-// classifyScan turns one box's fresh scan into the delete warning for this
-// request only. It writes nothing: folding the scan into live and the
-// history (applyJobs) would let an earlier poll whose scan predates a
-// newly started job settle that job as lost afterwards.
-func (w *Watcher) classifyScan(in Instance, jobs []scanned) dash.DeleteWarning {
+// probedJobs is a delete's fresh scan of one box as jobs. It writes nothing:
+// folding the scan into live and the history (applyJobs) would let an earlier
+// poll whose scan predates a newly started job settle that job as lost
+// afterwards.
+func (w *Watcher) probedJobs(in Instance, scan []scanned) []dash.Job {
 	now := w.Now().UTC()
-	var warn dash.DeleteWarning
-	for _, s := range jobs {
+	var jobs []dash.Job
+	for _, s := range scan {
 		if s.Skipped && s.State == "done" {
 			continue // the history has it, with its end (deleteRisk); the scan didn't read it
 		}
@@ -549,70 +542,31 @@ func (w *Watcher) classifyScan(in Instance, jobs []scanned) dash.DeleteWarning {
 		default:
 			continue
 		}
-		switch active, recent := j.DeleteClass(now); {
-		case active:
-			warn.Active = append(warn.Active, *j)
-		case recent:
-			warn.Recent = append(warn.Recent, *j)
-		}
+		jobs = append(jobs, *j)
 	}
-	return warn
+	return jobs
 }
 
-// probeDelete scans one box fresh for a delete and classifies the scan
-// (classifyScan); it changes no job state. Running boxes go through
-// scanAll, which drops a scan whose box was replaced while it was read.
-// A Frozen box's processes are paused, so it is read with a short exec
-// directly; failing that, its state is unknown. A Stopped box starts no
-// jobs and needs no probe. Any other status is transient or unknown, so
-// it is errProbe too: never a warningless delete.
-func (w *Watcher) probeDelete(ctx context.Context, in Instance) (dash.DeleteWarning, error) {
+// probeDelete scans one box fresh for a delete; it changes no job state. A
+// Stopped box starts no jobs and needs no probe. A status other than Running
+// or Frozen is transient or unknown, so it is an error too: never a
+// warningless delete.
+func (w *Watcher) probeDelete(ctx context.Context, in Instance) ([]dash.Job, error) {
 	switch in.Status {
-	case "Running":
-		scans, _ := w.scanAll(ctx, []Instance{in})
-		jobs, ok := scans[in.Name]
-		if !ok {
-			return dash.DeleteWarning{}, errProbe
-		}
-		return w.classifyScan(in, jobs), nil
-	case "Frozen":
-		var skip map[string]bool
-		if w.Hist != nil {
-			skip = w.Hist.EndedOn(in)
-		}
-		look, cancel := context.WithTimeout(ctx, execTimeout)
-		defer cancel()
-		out, err := w.Incus.Exec(look, in.Name, scanScript, slices.Collect(mapKeys(skip))...)
-		if err != nil {
-			return dash.DeleteWarning{}, errProbe
-		}
-		return w.classifyScan(in, parseScan(out, skip)), nil
 	case "Stopped":
-		return dash.DeleteWarning{}, nil
+		return nil, nil
+	case "Running", "Frozen":
+	default:
+		return nil, fmt.Errorf("its status is %s", in.Status)
 	}
-	return dash.DeleteWarning{}, errProbe
-}
-
-func mergeWarning(warn *dash.DeleteWarning, more dash.DeleteWarning) {
-	seen := map[string]bool{}
-	for _, j := range warn.Active {
-		seen[j.Key] = true
+	skip := w.Hist.EndedOn(in)
+	ctx, cancel := context.WithTimeout(ctx, execTimeout)
+	defer cancel()
+	out, err := w.Incus.Exec(ctx, in.Name, scanScript, slices.Collect(maps.Keys(skip))...)
+	if err != nil {
+		return nil, fmt.Errorf("scan: %w", err)
 	}
-	for _, j := range warn.Recent {
-		seen[j.Key] = true
-	}
-	for _, j := range more.Active {
-		if !seen[j.Key] {
-			seen[j.Key] = true
-			warn.Active = append(warn.Active, j)
-		}
-	}
-	for _, j := range more.Recent {
-		if !seen[j.Key] {
-			seen[j.Key] = true
-			warn.Recent = append(warn.Recent, j)
-		}
-	}
+	return w.probedJobs(in, parseScan(out, skip)), nil
 }
 
 // DeleteBox deletes a box after checking it is the one the page saw. Its
@@ -624,8 +578,8 @@ func mergeWarning(warn *dash.DeleteWarning, more dash.DeleteWarning) {
 // after it, and a job can freeze before it. Before a warningless delete,
 // DeleteBox scans a Running or Frozen box fresh and classifies the scan
 // for this request (probeDelete — read-only, no live or history writes),
-// rechecks the box's identity after a successful probe, and merges the
-// scan with the known jobs. Known work warns. When the box's job state
+// rechecks the box's identity after a successful probe, and adds the
+// scan to the known jobs. Known work warns. When the box's job state
 // cannot be verified at all, the answer is a retryable error: no delete,
 // and no warning to confirm past.
 //
@@ -673,12 +627,11 @@ func (w *Watcher) DeleteBox(ctx context.Context, name string, createdAt time.Tim
 				return err
 			}
 		}
-		warn := w.deleteRisk(b)
-		mergeWarning(&warn, probed)
-		if warn.Any() {
+		if warn := w.deleteRisk(b, probed); warn.Any() {
 			return &needsConfirmError{warning: warn}
 		}
 		if probeErr != nil {
+			w.logf("boxd: delete %s: %v", name, probeErr)
 			return &controlError{http.StatusBadGateway, dash.CodeIncus, "couldn't check " + name + " for jobs, so nothing was deleted; try again"}
 		}
 	}

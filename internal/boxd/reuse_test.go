@@ -1,7 +1,6 @@
 package boxd
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -46,18 +45,8 @@ func TestClaimThrowawayChecksAndReservesIdleBox(t *testing.T) {
 			claim := func() int {
 				t.Helper()
 				body, _ := json.Marshal(req)
-				request, err := http.NewRequest(http.MethodPost, srv.URL+"/api/boxes/"+in.Name+"/claim", bytes.NewReader(body))
-				if err != nil {
-					t.Fatal(err)
-				}
-				request.Header.Set("Content-Type", "application/json")
-				request.Header.Set(dash.ControlHeader, "1")
-				res, err := http.DefaultClient.Do(request)
-				if err != nil {
-					t.Fatal(err)
-				}
-				res.Body.Close()
-				return res.StatusCode
+				code, _ := postTo(t, srv.URL+"/api/boxes/"+in.Name+"/claim", string(body))
+				return code
 			}
 			if scenario != "idle" {
 				if got := claim(); got != http.StatusConflict {
@@ -77,8 +66,8 @@ func TestClaimThrowawayChecksAndReservesIdleBox(t *testing.T) {
 			if got := claim(); got != http.StatusConflict {
 				t.Fatalf("second claim returned %d, want conflict", got)
 			}
-			if r.w.stillIdle(context.Background(), in) {
-				t.Fatal("eviction accepted a box claimed after the poll")
+			if keptThrowaway(claimed, r.c.now()) {
+				t.Fatal("eviction would take a box claimed after the poll")
 			}
 		})
 	}
@@ -99,7 +88,7 @@ func TestPooledEvictionLosesToClaim(t *testing.T) {
 		cfg[jobrun.ThrowawayClaimKey] = t0.Add(jobrun.ThrowawayClaimTTL).Format(time.RFC3339)
 		cfg[jobrun.ThrowawayOwnerKey] = next
 	}
-	changed, err := r.w.evictPooled(context.Background(), in.Name, boxUID(in))
+	changed, err := r.w.evictThrowaway(context.Background(), in.Name, boxUID(in), true)
 	if changed || err != nil || len(r.f.cli) != 0 {
 		t.Fatalf("stale eviction changed=%v err=%v cli=%v", changed, err, r.f.cli)
 	}
@@ -128,7 +117,7 @@ func TestAbortedEvictionLeaseExpiresPromptly(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	r.w.Incus = abortEvictionAfterClaim{r.f, cancel}
-	changed, err := r.w.evictPooled(ctx, in.Name, boxUID(in))
+	changed, err := r.w.evictThrowaway(ctx, in.Name, boxUID(in), true)
 	if changed || !errors.Is(err, context.Canceled) || len(r.f.cli) != 0 {
 		t.Fatalf("cancelled eviction changed=%t, err=%v, CLI %v", changed, err, r.f.cli)
 	}

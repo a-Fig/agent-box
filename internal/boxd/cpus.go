@@ -105,20 +105,16 @@ func (w *Watcher) placeBoxes(ins []Instance) {
 			boxes = append(boxes, cpuBox{in.Name, n, busy[in.Name]})
 		}
 	}
-	var errs []error
+	err := ""
 	for name, cpus := range placeCPUs(boxes, w.Cores) {
 		file := filepath.Join(w.Cgroups, "lxc.payload."+mode.Project+"_"+name, "cpuset.cpus")
-		b, err := os.ReadFile(file)
-		if err == nil && !slices.Equal(parseCPUs(string(b)), cpus) {
-			err = os.WriteFile(file, []byte(strings.Trim(strings.ReplaceAll(fmt.Sprint(cpus), " ", ","), "[]")), 0o644)
+		b, ferr := os.ReadFile(file)
+		if ferr == nil && !slices.Equal(parseCPUs(string(b)), cpus) {
+			ferr = os.WriteFile(file, []byte(strings.Trim(strings.ReplaceAll(fmt.Sprint(cpus), " ", ","), "[]")), 0o644)
 		}
-		if err != nil && !errors.Is(err, fs.ErrNotExist) { // it can stop meanwhile
-			errs = append(errs, err)
+		if err == "" && ferr != nil && !errors.Is(ferr, fs.ErrNotExist) { // it can stop meanwhile
+			err = ferr.Error()
 		}
-	}
-	err := ""
-	if len(errs) > 0 {
-		err = errs[0].Error()
 	}
 	if err != "" && w.cpusErr == "" { // once, not on every poll
 		w.logf("boxd: choosing boxes' CPUs: %s", err)

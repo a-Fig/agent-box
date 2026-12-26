@@ -46,7 +46,7 @@ func TestScanScriptSkipsEndedJobs(t *testing.T) {
 	if err != nil {
 		t.Fatalf("%v: %s", err, out)
 	}
-	if !strings.Contains(string(out), "J "+ended+" done - 0 0 - -\n") {
+	if !strings.Contains(string(out), "J "+ended+" done - 0 - -\n") {
 		t.Errorf("ended job was read:\n%s", out)
 	}
 	jobs := parseScan(out, skip)
@@ -60,7 +60,7 @@ func TestScanScriptSkipsEndedJobs(t *testing.T) {
 	if s := byJob[ended]; !s.Skipped || s.State != "done" || s.Exit != nil || s.EndedAt != nil {
 		t.Errorf("ended: %+v", s)
 	}
-	if s := byJob[died]; !s.Skipped || s.State != "died" || s.LogBytes != 5 {
+	if s := byJob[died]; !s.Skipped || s.State != "died" {
 		t.Errorf("died: %+v", s)
 	}
 	if s := byJob[fresh]; s.Skipped || s.State != "done" || s.Exit == nil || *s.Exit != 3 || s.EndedAt == nil ||
@@ -72,8 +72,13 @@ func TestScanScriptSkipsEndedJobs(t *testing.T) {
 	// placeholder has none, which would read as ending now.
 	w := &Watcher{Now: time.Now}
 	in := Instance{Name: "repo", Status: "Running", CreatedAt: time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)}
-	warn := w.classifyScan(in, jobs)
-	if len(warn.Active) != 0 || len(warn.Recent) != 1 || warn.Recent[0].ID != "20261201-100002-cc" {
-		t.Errorf("warning: %+v", warn)
+	var warn []string
+	for _, j := range w.probedJobs(in, jobs) {
+		if active, recent := j.DeleteClass(w.Now()); active || recent {
+			warn = append(warn, j.ID)
+		}
+	}
+	if len(warn) != 1 || warn[0] != "20261201-100002-cc" {
+		t.Errorf("jobs a delete warns of: %v", warn)
 	}
 }
