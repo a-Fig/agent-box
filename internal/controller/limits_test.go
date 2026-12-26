@@ -37,7 +37,7 @@ func TestHostLimitsFixtures(t *testing.T) {
 		t.Fatalf("client SetHostLimits = %v, want 403", err)
 	}
 	// Each change sets what it gives and keeps the rest.
-	if _, err := host.SetHostLimits(ctx, "daytona", HostLimits{CapUSD: ptr(10.0), MaxConcurrent: ptr(8), By: "someone"}); err != nil {
+	if _, err := host.SetHostLimits(ctx, "daytona", HostLimits{CapUSD: ptr(10.0), MaxConcurrent: ptr(8), SpentAdjust: set.SpentAdjust, By: "someone"}); err != nil {
 		t.Fatal(err)
 	}
 	got, err := host.SetHostLimits(ctx, "daytona", HostLimits{CapUSD: set.CapUSD, By: " " + set.By + " "})
@@ -83,6 +83,12 @@ func TestHostLimitsValidation(t *testing.T) {
 		{"m", `{"maxConcurrent": 1.5}`, 400, "whole number"},
 		{"m", `{"maxTimeoutSec": 86401}`, 400, "maxTimeoutSec"},
 		{"m", `{"keepSec": -1}`, 400, "keepSec"},
+		{"m", `{"spentAdjust": {"month": "2026-12", "usd": -3.5, "extra": 1}}`, 200, ""},
+		{"m", `{"spentAdjust": 5}`, 400, "needs numbers"},
+		{"m", `{"spentAdjust": {"month": "2026-12", "usd": "5"}}`, 400, "needs numbers"},
+		{"m", `{"spentAdjust": {"month": "2026-12"}}`, 400, "spentAdjust must be"},
+		{"m", `{"spentAdjust": {"month": "December", "usd": 5}}`, 400, "spentAdjust must be"},
+		{"m", `{"spentAdjust": {"month": "2026-12", "usd": 1000001}}`, 400, "spentAdjust must be"},
 		{"m", `{"capUSD": 1, "by": "` + strings.Repeat("é", 101) + `"}`, 400, "by is at most 100"},
 		{"m", `{"capUSD": 1, "by": "` + strings.Repeat(" ", 5000) + `"}`, 413, "limit"},
 		{"M", `{"capUSD": 1}`, 400, "host ID"},

@@ -474,6 +474,7 @@ func runHosts(ctx context.Context, a *App, args []string) int {
 	case "set":
 		priority := fs.Int("priority", 0, "")
 		capUSD := fs.Float64("cap", 0, "")
+		spent := fs.Float64("spent", 0, "")
 		maxConcurrent := fs.Int("max-concurrent", 0, "")
 		maxTimeout := fs.Duration("max-timeout", 0, "")
 		keep := fs.Duration("keep", 0, "")
@@ -491,6 +492,8 @@ func runHosts(ctx context.Context, a *App, args []string) int {
 				c.Priority = priority
 			case "cap":
 				c.Cap = capUSD
+			case "spent":
+				c.Spent = spent
 			case "max-concurrent":
 				c.MaxConcurrent = maxConcurrent
 			case "max-timeout":
@@ -527,6 +530,7 @@ func runHosts(ctx context.Context, a *App, args []string) int {
 type hostChange struct {
 	Priority      *int
 	Cap           *float64
+	Spent         *float64 // what the provider says this month has cost (#838)
 	MaxConcurrent *int
 	MaxTimeout    *time.Duration
 	Keep          *time.Duration
@@ -578,7 +582,7 @@ func (a *App) changeHost(ctx context.Context, name string, c hostChange) error {
 		}
 		runner["mode"] = *c.Mode
 	}
-	if host.Kind == "" && (len(runner) > 0 || c.Paused != nil) {
+	if host.Kind == "" && (len(runner) > 0 || c.Paused != nil || c.Spent != nil) {
 		return fmt.Errorf("%s is a PC: only --off, --priority, --role and --wake apply to it", name)
 	}
 	if c.Role != nil && *c.Role != roleOverflow && *c.Role != "always-on" {
@@ -602,8 +606,26 @@ func (a *App) changeHost(ctx context.Context, name string, c hostChange) error {
 			return errors.New("--wake must be an https:// URL (or http:// on loopback) without credentials, query or fragment")
 		}
 	}
+	if c.Spent != nil {
+		if !(*c.Spent >= 0 && *c.Spent <= controller.MaxCapUSD) {
+			return errors.New("--spent must be the dollars spent this month")
+		}
+		ch, err := a.newCloudHost(host)
+		if err != nil {
+			return err
+		}
+		cand, p := ch.probeStatus(ctx)
+		if !cand.Reachable || cand.Error != "" {
+			return fmt.Errorf("%s didn't say what it has counted, so nothing was changed: %s", name, cand.Error)
+		}
+		adj, err := spentAdjust(p, *c.Spent)
+		if err != nil {
+			return fmt.Errorf("%s: %w", name, err)
+		}
+		runner["spentAdjust"] = adj
+	}
 	if len(runner) == 0 && c.Paused == nil && c.Priority == nil && c.Role == nil && c.Wake == nil && c.Off == nil {
-		return errors.New("nothing to change: give --off, --priority, --role or --wake, or a cloud host's --cap, --mode, --max-concurrent, --max-timeout, --keep or --paused")
+		return errors.New("nothing to change: give --off, --priority, --role or --wake, or a cloud host's --cap, --spent, --mode, --max-concurrent, --max-timeout, --keep or --paused")
 	}
 	saveLimits, err := a.planLimits(ctx, host, runner)
 	if err != nil {
@@ -1040,6 +1062,9 @@ func (a *App) connectionsCall(ctx context.Context) func(op, arg string) (any, er
 				if v, ok := req.Values[f.Flag]; ok && (strings.TrimSpace(v) != "" || f.Type == "text") {
 					args = append(args, "--"+f.Flag+"="+strings.TrimSpace(v))
 				}
+			}
+			if v := req.Values["spent"]; v != "" { // the host's page has it, not the form here
+				args = append(args, "--spent="+v)
 			}
 			if code = runHosts(ctx, &app, args); code == 0 && k.ID != "pc" {
 				cctx, cancel := context.WithTimeout(ctx, cloudControlTimeout)

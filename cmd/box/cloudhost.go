@@ -79,6 +79,8 @@ type cloudProbeResponse struct {
 	MaxTimeoutSec int          `json:"maxTimeoutSec"`
 	KeepSec       *int         `json:"keepSec,omitempty"` // a Modal runner from before #564 leaves it out
 	Budget        *cloudBudget `json:"budget"`
+	// SpentAdjust is the correction the runner adds to spentUSD; one from before #838 leaves it out.
+	SpentAdjust *dash.SpentAdjust `json:"spentAdjust,omitempty"`
 	// LimitsError is box's own: why the runner didn't take the host's limits (probeWithLimits).
 	LimitsError string `json:"-"`
 }

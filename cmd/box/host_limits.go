@@ -7,10 +7,12 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"math"
 	"net/http"
 	"slices"
 
 	"github.com/a-Fig/agent-box/internal/controller"
+	"github.com/a-Fig/agent-box/internal/dash"
 )
 
 // The limits a cloud host's page sets (#564). The page can be open anywhere, but only a laptop has
@@ -32,7 +34,8 @@ func (o fleetOrder) hostLimits(h fleetHost) *controller.HostLimits {
 }
 
 // limitsChange is the PUT /v1/config body that gives the runner the limits it doesn't have yet. A
-// Modal runner from before #564 doesn't report keepSec, so that one waits for a redeploy.
+// Modal runner from before #564 doesn't report keepSec, nor one from before #838 spentAdjust, so those
+// wait for a redeploy. A correction for a month that is over isn't sent.
 func limitsChange(want controller.HostLimits, p cloudProbeResponse) map[string]any {
 	change := map[string]any{}
 	if want.CapUSD != nil && (p.Budget == nil || p.Budget.CapUSD != *want.CapUSD) {
@@ -47,7 +50,22 @@ func limitsChange(want controller.HostLimits, p cloudProbeResponse) map[string]a
 	if want.KeepSec != nil && p.KeepSec != nil && *p.KeepSec != *want.KeepSec {
 		change["keepSec"] = *want.KeepSec
 	}
+	if adj := want.SpentAdjust; adj != nil && p.SpentAdjust != nil && p.Budget != nil && adj.Month == p.Budget.Month && *adj != *p.SpentAdjust {
+		change["spentAdjust"] = *adj
+	}
 	return change
+}
+
+// spentAdjust is the correction that makes this month's spend, running jobs' too, usd.
+func spentAdjust(p cloudProbeResponse, usd float64) (dash.SpentAdjust, error) {
+	if p.Budget == nil || p.SpentAdjust == nil {
+		return dash.SpentAdjust{}, errors.New("its runner is from before --spent: box setup modal deploys it again")
+	}
+	estimate := p.Budget.SpentUSD + p.Budget.RunningUSD
+	if p.SpentAdjust.Month == p.Budget.Month {
+		estimate -= p.SpentAdjust.USD
+	}
+	return dash.SpentAdjust{Month: p.Budget.Month, USD: math.Round((usd-estimate)*1e6) / 1e6}, nil
 }
 
 // probeWithLimits is probeStatus of a runner that has the host's limits first.

@@ -52,6 +52,7 @@ type CloudHost struct {
 	// didn't take the limits set on its page.
 	MaxTimeoutSec int          `json:"maxTimeoutSec,omitempty"`
 	KeepSec       *int         `json:"keepSec,omitempty"`
+	SpentAdjust   *SpentAdjust `json:"spentAdjust,omitempty"` // what the runner has; one from before it (#838) reports none
 	LimitsError   string       `json:"limitsError,omitempty"`
 	Budget        *CloudBudget `json:"budget"`
 	ReportedAt    time.Time    `json:"reportedAt"`
@@ -98,12 +99,21 @@ type HostOff struct {
 
 // HostLimits is what the owner set on a cloud host's page (#564), each limit nil until it is set.
 type HostLimits struct {
-	CapUSD        *float64   `json:"capUSD,omitempty"`
-	MaxConcurrent *int       `json:"maxConcurrent,omitempty"`
-	MaxTimeoutSec *int       `json:"maxTimeoutSec,omitempty"`
-	KeepSec       *int       `json:"keepSec,omitempty"`
-	By            string     `json:"by,omitempty"`
-	At            *time.Time `json:"at,omitempty"`
+	CapUSD        *float64     `json:"capUSD,omitempty"`
+	MaxConcurrent *int         `json:"maxConcurrent,omitempty"`
+	MaxTimeoutSec *int         `json:"maxTimeoutSec,omitempty"`
+	KeepSec       *int         `json:"keepSec,omitempty"`
+	SpentAdjust   *SpentAdjust `json:"spentAdjust,omitempty"`
+	By            string       `json:"by,omitempty"`
+	At            *time.Time   `json:"at,omitempty"`
+}
+
+// SpentAdjust corrects a cloud host's spend for one month (#838). The runner's figure is an estimate,
+// and the owner can read the real one in the provider's own dashboard: USD is that less the estimate,
+// so spend after the correction still adds to it. Another month's does nothing.
+type SpentAdjust struct {
+	Month string  `json:"month"` // YYYY-MM
+	USD   float64 `json:"usd"`
 }
 
 // FleetState is EventFleet's data: State's copy of what the fleet controller keeps for every
@@ -161,6 +171,8 @@ func (b CloudUsageBody) Validate() error {
 			return errors.New("host.running and host.maxConcurrent are counts")
 		case h.MaxTimeoutSec < 0 || h.KeepSec != nil && *h.KeepSec < 0:
 			return errors.New("host.maxTimeoutSec and host.keepSec are seconds")
+		case h.SpentAdjust != nil && (len(h.SpentAdjust.Month) > 16 || math.Abs(h.SpentAdjust.USD) > 1e9):
+			return errors.New("host.spentAdjust is {month, usd}")
 		case utf8.RuneCountInString(h.LimitsError) > 500:
 			return errors.New("host.limitsError is at most 500 characters")
 		}

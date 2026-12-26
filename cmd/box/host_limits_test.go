@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -11,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/a-Fig/agent-box/internal/controller"
+	"github.com/a-Fig/agent-box/internal/dash"
 )
 
 // limitsApp is a laptop with one cloud host, "My Modal" (my-modal on the manager), and a manager.
@@ -176,6 +178,61 @@ func TestHostsSetLimits(t *testing.T) {
 			t.Errorf("without the host token: exit %d, limits %+v, puts %v", c, l, runner.puts())
 		}
 	}
+}
+
+// The owner's figure for the month (#838) reaches the runner once, from the page or box hosts set. A
+// month that is over, and a runner from before it, get none.
+func TestSpentCorrection(t *testing.T) {
+	ctx := context.Background()
+	a, dir, runner, mgr, posts, _ := limitsApp(t, true)
+	set := func(month string, usd float64) {
+		t.Helper()
+		if _, err := mgr.SetHostLimits(ctx, "my-modal", controller.HostLimits{SpentAdjust: &dash.SpentAdjust{Month: month, USD: usd}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	opts := RunOpts{Dir: dir, Cmd: []string{"true"}, Reason: "The runner gets the corrected spend first."}
+	runs := func(code, puts int) {
+		t.Helper()
+		if r, err := a.Run(ctx, opts); err != nil || r.Code != code || len(runner.puts()) != puts {
+			t.Fatalf("Run = %+v, %v; puts %v, want %d", r, err, runner.puts(), puts)
+		}
+	}
+	hosts := func(arg string, code int) {
+		t.Helper()
+		if c := run(ctx, a, []string{"hosts", "set", "My Modal", "--spent", arg}, nil); c != code {
+			t.Fatalf("--spent %s: exit %d: %s", arg, c, a.Err)
+		}
+	}
+	set("2026-11", 5)
+	runs(0, 0) // the runner reports no spentAdjust
+	hosts("9", 1)
+
+	runner.mu.Lock()
+	runner.spentAdjust = &dash.SpentAdjust{}
+	runner.mu.Unlock()
+	set("2026-10", 5)
+	runs(0, 0)
+	set("2026-11", 5)
+	runs(0, 1)
+	runs(0, 1)
+	if h := posts.got()[len(posts.got())-1].Host; h == nil || h.SpentAdjust == nil || h.SpentAdjust.USD != 5 || math.Abs(h.Budget.SpentUSD-8.12) > 1e-9 {
+		t.Errorf("reported %+v", h)
+	}
+	// 3.16 is the runner's own estimate, running jobs' included.
+	hosts("9", 0)
+	f, err := mgr.Fleet(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := f.Limits["my-modal"].SpentAdjust; got == nil || *got != (dash.SpentAdjust{Month: "2026-11", USD: 5.84}) || len(runner.puts()) != 2 {
+		t.Errorf("after --spent 9: %+v, puts %v", got, runner.puts())
+	}
+	hosts("-1", 1)
+	hosts("NaN", 1)
+	// At the cap by the owner's figure, no run starts.
+	hosts("26", 0)
+	runs(exitPaused, 3)
 }
 
 // box app's limits op saves them and gives them to the runner at once; one for a host this laptop

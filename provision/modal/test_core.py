@@ -916,6 +916,17 @@ class LogChunkAndPathSanitizationTest(unittest.TestCase):
 
 
 class ConfigUpdateTest(unittest.TestCase):
+    def test_a_correction_counts_toward_the_cap_in_its_month_only(self) -> None:
+        now = datetime(2026, 11, 27, 15, 0, 0, tzinfo=timezone.utc)
+        costs = {core.cost_entry_key(m, "a"): 3.0 for m in ("2026-11", "2026-12")}
+        for usd, spent, ok in ((22.0, 25.0, False), (21.0, 24.0, True), (-9.0, 0.0, True)):
+            _, _, _, _, cfg = core.validate_config_update({}, {"spentAdjust": {"month": "2026-11", "usd": usd}})
+            state = {"config": cfg, "costs": costs}
+            self.assertEqual(core.compute_budget(state, now)["spentUSD"], spent)
+            self.assertEqual(core.check_admission(state, now)[0], ok)
+            self.assertEqual(core.build_probe_response(state, now)["spentAdjust"], {"month": "2026-11", "usd": usd})
+            self.assertEqual(core.compute_budget(state, now.replace(month=12))["spentUSD"], 3.0)
+
     def test_config_validation_and_sandbox_24h_cap(self) -> None:
         ok, _, _, _, merged = core.validate_config_update(
             core.DEFAULT_CONFIG,
@@ -940,6 +951,9 @@ class ConfigUpdateTest(unittest.TestCase):
             {"maxConcurrent": True},
             {"maxTimeoutSec": 0},
             {"keepSec": -1},
+            {"spentAdjust": 5},
+            {"spentAdjust": {"month": "December", "usd": 5}},
+            {"spentAdjust": {"month": "2026-11"}},
             {"mode": "ec2"},
             {"capUSD": -5},
         ):

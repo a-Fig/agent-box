@@ -111,11 +111,12 @@ const (
 )
 
 type sandboxConfig struct {
-	CapUSD        float64 `json:"capUSD"`
-	MaxConcurrent int     `json:"maxConcurrent"`
-	MaxTimeoutSec int     `json:"maxTimeoutSec"`
-	KeepSec       int     `json:"keepSec"`
-	Mode          string  `json:"mode"`
+	CapUSD        float64          `json:"capUSD"`
+	MaxConcurrent int              `json:"maxConcurrent"`
+	MaxTimeoutSec int              `json:"maxTimeoutSec"`
+	KeepSec       int              `json:"keepSec"`
+	SpentAdjust   dash.SpentAdjust `json:"spentAdjust"`
+	Mode          string           `json:"mode"`
 }
 
 type sandboxState struct {
@@ -377,6 +378,9 @@ func (st *sandboxState) budget(now time.Time) *cloudBudget {
 			b.SpentUSD += j.cost(now)
 		}
 	}
+	if adj := st.Config.SpentAdjust; adj.Month == month {
+		b.SpentUSD = max(0, b.SpentUSD+adj.USD)
+	}
 	return b
 }
 
@@ -522,7 +526,7 @@ func (h *sandboxHost) probe(ctx context.Context) (cloudProbeResponse, error) {
 	}
 	return cloudProbeResponse{
 		Protocol: 1, Sizes: h.p.limits().Sizes, Running: len(st.activeJobs()), MaxConcurrent: st.Config.MaxConcurrent,
-		Paused: st.Paused, MaxTimeoutSec: st.Config.MaxTimeoutSec, KeepSec: &st.Config.KeepSec, Budget: st.budget(h.now()),
+		Paused: st.Paused, MaxTimeoutSec: st.Config.MaxTimeoutSec, KeepSec: &st.Config.KeepSec, SpentAdjust: &st.Config.SpentAdjust, Budget: st.budget(h.now()),
 	}, nil
 }
 

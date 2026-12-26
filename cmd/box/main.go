@@ -30,9 +30,10 @@ const usage = `usage:
   box status                                check host availability, mode, room per size, and this repo's box
   box hosts                                 list configured hosts and their current capacity
   box hosts set <name> [--off[=false]] [--priority N] [--role overflow|always-on] [--wake URL]
-          [--cap USD] [--mode function|sandbox] [--max-concurrent N] [--max-timeout 1h] [--keep 5m] [--paused=true|false]
+          [--cap USD] [--spent USD] [--mode function|sandbox] [--max-concurrent N] [--max-timeout 1h] [--keep 5m] [--paused=true|false]
                                             update a host's settings (--off, --priority: any host; --role, --wake: Incus hosts;
-                                            second line: cloud runners)
+                                            second line: cloud runners; --spent: this month's real
+                                            total from the provider, in place of box's estimate)
   box hosts remove <name>                   remove a host from hosts.json
   box hosts notes [edit] <name>             show a host's notes, or edit prose and specs in $EDITOR
   box hosts notes set <name> --spec k=v...  set host specs (pass an empty value to remove one)

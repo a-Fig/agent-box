@@ -1,6 +1,10 @@
 {
   "capUSD": 40,
   "maxConcurrent": 8,
+  "spentAdjust": {
+    "month": "2026-12",
+    "usd": 4.35
+  },
   "by": "owner@example.com",
   "at": "2026-12-26T18:10:00Z"
 }

@@ -82,9 +82,10 @@ Reports runner availability, supported sizes, concurrency, pause state, timeout 
   - `paused` (`bool`): whether new submissions are turned away (`423 paused`)
   - `maxTimeoutSec` (`int`): maximum allowed `timeoutSec`
   - `keepSec` (`int`, optional): how long a sandbox is kept after its job; a runner from before 2026-12-26 leaves it out
+  - `spentAdjust` (`object`, optional): the correction in `spentUSD`, as `PUT /v1/config` has it; a runner from before #838 leaves it out
   - `budget` (`object`):
     - `month` (`string`): `YYYY-MM`
-    - `spentUSD` (`number`): settled spend this month
+    - `spentUSD` (`number`): settled spend this month, with this month's `spentAdjust` in it and never below 0
     - `runningUSD` (`number`): estimated accrued spend for active jobs
     - `capUSD` (`number`): configured monthly cap
     - `creditUSD` (`number`): remaining or monthly credit reference
@@ -196,4 +197,5 @@ Updates mutable runner configuration.
   - `maxConcurrent` (`int`): concurrent job ceiling
   - `maxTimeoutSec` (`int`): maximum job timeout in seconds
   - `keepSec` (`int`): post-job sandbox retention in `sandbox` mode
+  - `spentAdjust` (`object`): `month` (`YYYY-MM`) and `usd`, the provider's own figure for that month less the runner's estimate (#838), so later jobs add to it. It can be negative. In any other month it does nothing
   - `mode` (`string`): `function | sandbox`

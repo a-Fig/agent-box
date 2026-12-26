@@ -182,12 +182,17 @@ and a change that would make `hosts.json` fail to parse is refused before it is 
 
 ### Changing the limits on the dashboard
 
-A cloud host's page has a **Limits** section (#564): the monthly cap, jobs at once, the longest run
-and how long a sandbox is kept. It works in any browser when there is a fleet manager, which keeps
+A cloud host's page has a **Spend and limits** section (#564): the monthly cap, jobs at once, the
+longest run and how long a sandbox is kept. It works in any browser when there is a fleet manager, which keeps
 the limits; the runner's token never leaves the laptop, so `box` gives them to the runner before it
 next sends a run there, and the page says so until then. In `box app` they apply at once. A runner
 that refuses them gets no runs until they change, and the page shows why. Jobs already running
 keep the limits they started with.
+
+The month's spend is box's estimate, so it can be corrected there too (#838): type the total from the
+provider's own page, before any free credit, or run `box hosts set modal --spent 18.20`. The cap and
+its warning count from it, and later jobs add to it. It lasts for that month. A
+provider's page may lag, and then a total read while jobs run comes out low.
 
 From then on the manager's limits win: `box hosts set` and `box setup` change them there too, and
 refuse on a laptop without `controller-host-token`, or while the manager doesn't answer. With no
@@ -195,7 +200,7 @@ manager, only `box app` can save. Removing a host leaves its limits on the manag
 again under the same name gets them back.
 The manager, the hosts' `boxd` and `box` all have to be from 2026-12-26 or later: an older `box`
 ignores limits set on the page. A Modal runner deployed before then doesn't report how long it keeps
-a sandbox, so that field shows after `box setup modal` deploys it again.
+a sandbox, nor takes a corrected spend, so those fields show after `box setup modal` deploys it again.
 
 ## `box setup daytona`
 

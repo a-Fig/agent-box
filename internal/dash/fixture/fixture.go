@@ -968,7 +968,7 @@ func buildCloud(w *world) {
 	month := w.now.Format("2006-01")
 	host := func(name, mode string, running, max int, spent, live, cap, credit float64, paused bool, ago time.Duration) dash.CloudHost {
 		return dash.CloudHost{
-			Name: name, Kind: "modal", Mode: mode, Paused: paused, Running: running, MaxConcurrent: max, MaxTimeoutSec: 3600, KeepSec: ptr(300),
+			Name: name, Kind: "modal", Mode: mode, Paused: paused, Running: running, MaxConcurrent: max, MaxTimeoutSec: 3600, KeepSec: ptr(300), SpentAdjust: &dash.SpentAdjust{},
 			Budget:     &dash.CloudBudget{Month: month, SpentUSD: spent, RunningUSD: live, CapUSD: cap, CreditUSD: credit, WarnAt: 0.75},
 			ReportedAt: w.now.Add(-ago), ReportedBy: "laptop",
 		}

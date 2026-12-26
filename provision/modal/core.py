@@ -70,13 +70,14 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "maxConcurrent": 4,
     "maxTimeoutSec": 3600,
     "keepSec": 0,
+    "spentAdjust": {"month": "", "usd": 0.0},
     "mode": "function",
 }
 
 MUTABLE_CONFIG_KEYS = frozenset(
-    {"capUSD", "creditUSD", "warnAt", "maxConcurrent", "maxTimeoutSec", "keepSec", "mode"}
+    {"capUSD", "creditUSD", "warnAt", "maxConcurrent", "maxTimeoutSec", "keepSec", "spentAdjust", "mode"}
 )
-CONFIG_RESPONSE_KEYS = ("capUSD", "maxConcurrent", "maxTimeoutSec", "keepSec", "mode")
+CONFIG_RESPONSE_KEYS = ("capUSD", "maxConcurrent", "maxTimeoutSec", "keepSec", "spentAdjust", "mode")
 
 
 @dataclass(frozen=True)
@@ -388,6 +389,12 @@ def validate_config_update(
                     None,
                 )
             merged[key] = val
+        elif key == "spentAdjust":
+            # The month's real spend, from Modal's own page, less this runner's estimate of it (#838).
+            month, usd = (val.get("month"), val.get("usd")) if isinstance(val, Mapping) else (None, None)
+            if not isinstance(month, str) or not re.fullmatch(r"\d{4}-\d{2}", month) or not _is_finite_number(usd):
+                return False, 400, "invalid", "spentAdjust must be a month (YYYY-MM) and usd.", None
+            merged[key] = {"month": month, "usd": float(usd)}
         elif key == "mode":
             if val not in MODES:
                 return False, 400, "invalid", "mode must be 'function' or 'sandbox'.", None
@@ -708,6 +715,8 @@ def compute_budget(state: Mapping[str, Any], now: datetime | None = None) -> dic
     prefix = f"cost:{month}:"
 
     spent_usd = sum(float(v) for k, v in costs.items() if k.startswith(prefix))
+    if cfg["spentAdjust"]["month"] == month:
+        spent_usd = max(0.0, spent_usd + cfg["spentAdjust"]["usd"])
 
     running_usd = 0.0
     for job in (state.get("jobs") or {}).values():
@@ -774,6 +783,7 @@ def build_probe_response(state: Mapping[str, Any], now: datetime | None = None) 
         "paused": bool(state.get("paused", False)),
         "maxTimeoutSec": int(cfg["maxTimeoutSec"]),
         "keepSec": int(cfg["keepSec"]),
+        "spentAdjust": cfg["spentAdjust"],
         "budget": compute_budget(state, now),
     }
 

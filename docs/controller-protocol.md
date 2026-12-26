@@ -230,7 +230,8 @@ arrived would go on spending. The Worker keeps them in `meta` key `host_limits`,
 
 - **Auth:** `HOST_TOKEN`, as the tier list. The client token gets `403`.
 - **Request:** at least one of `capUSD` (`0` to `1000000`, `0` for no cap), `maxConcurrent` (a whole
-  number, `1` to `100`), `maxTimeoutSec` (`1` to `86400`) and `keepSec` (`0` to `86400`), and `by`,
+  number, `1` to `100`), `maxTimeoutSec` (`1` to `86400`), `keepSec` (`0` to `86400`) and `spentAdjust` (#838: `month` as
+  `YYYY-MM`, and `usd` from `-1000000` to `1000000`, what to add to that month's spend), and `by`,
   optional, trimmed, at most `100` characters. A limit left out keeps its value. The body is at most
   `4096` bytes (`413`). At most `64` hosts can have limits (`400`).
 - **Response:** `200 OK`, [`host-limits.json`](protocol/controller-v1/host-limits.json): every limit

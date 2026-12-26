@@ -7,9 +7,12 @@ import (
 	"maps"
 	"math"
 	"net/http"
+	"regexp"
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/a-Fig/agent-box/internal/dash"
 )
 
 // The limits a cloud host's page sets (#564): the manager keeps what the owner wants, and box,
@@ -24,6 +27,8 @@ const (
 
 const maxLimitsBytes = 4096 // a PUT's body
 
+var monthRe = regexp.MustCompile(`^\d{4}-\d{2}$`)
+
 // parseLimits checks a PUT /v1/hosts/{id}/limits body and returns the limits it gives, with by
 // trimmed, or the message for a 400. A null is a limit not given.
 func parseLimits(body []byte) (l HostLimits, msg string) {
@@ -32,13 +37,17 @@ func parseLimits(body []byte) (l HostLimits, msg string) {
 		MaxConcurrent *float64 `json:"maxConcurrent"`
 		MaxTimeoutSec *float64 `json:"maxTimeoutSec"`
 		KeepSec       *float64 `json:"keepSec"`
-		By            string   `json:"by"`
+		SpentAdjust   *struct {
+			Month string   `json:"month"`
+			USD   *float64 `json:"usd"`
+		} `json:"spentAdjust"`
+		By string `json:"by"`
 	}
 	if json.Unmarshal(body, &req) != nil {
-		return l, "The body needs numbers: capUSD, maxConcurrent, maxTimeoutSec or keepSec, and optionally a string by."
+		return l, "The body needs numbers: capUSD, maxConcurrent, maxTimeoutSec, keepSec or a spentAdjust of {month, usd}, and optionally a string by."
 	}
-	if req.CapUSD == nil && req.MaxConcurrent == nil && req.MaxTimeoutSec == nil && req.KeepSec == nil {
-		return l, "The body needs at least one of capUSD, maxConcurrent, maxTimeoutSec and keepSec."
+	if req.CapUSD == nil && req.MaxConcurrent == nil && req.MaxTimeoutSec == nil && req.KeepSec == nil && req.SpentAdjust == nil {
+		return l, "The body needs at least one of capUSD, maxConcurrent, maxTimeoutSec, keepSec and spentAdjust."
 	}
 	if v := req.CapUSD; v != nil && (*v < 0 || *v > MaxCapUSD) {
 		return l, fmt.Sprintf("capUSD must be from 0 to %d.", int(MaxCapUSD))
@@ -62,6 +71,12 @@ func parseLimits(body []byte) (l HostLimits, msg string) {
 		}
 		n := int(*f.v)
 		*f.to = &n
+	}
+	if v := req.SpentAdjust; v != nil {
+		if !monthRe.MatchString(v.Month) || v.USD == nil || math.Abs(*v.USD) > MaxCapUSD {
+			return l, fmt.Sprintf("spentAdjust must be a month (YYYY-MM) and usd from -%[1]d to %[1]d.", int(MaxCapUSD))
+		}
+		l.SpentAdjust = &dash.SpentAdjust{Month: v.Month, USD: *v.USD}
 	}
 	l.By = strings.TrimSpace(req.By)
 	if utf8.RuneCountInString(l.By) > MaxPrioritiesBy {
@@ -98,6 +113,7 @@ func (s *MemServer) handlePutLimits(w http.ResponseWriter, r *http.Request, id s
 	at, had := now, next[id]
 	l.CapUSD, l.MaxConcurrent = cmp.Or(l.CapUSD, had.CapUSD), cmp.Or(l.MaxConcurrent, had.MaxConcurrent)
 	l.MaxTimeoutSec, l.KeepSec = cmp.Or(l.MaxTimeoutSec, had.MaxTimeoutSec), cmp.Or(l.KeepSec, had.KeepSec)
+	l.SpentAdjust = cmp.Or(l.SpentAdjust, had.SpentAdjust)
 	l.At = &at
 	next[id] = l
 	if len(next) > MaxLimitHosts {

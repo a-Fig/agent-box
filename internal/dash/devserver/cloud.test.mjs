@@ -205,7 +205,7 @@ test("a cloud host's page changes its limits from a browser tab, and says when t
     await route.fulfill({ json: { ...sent.at(-1)[1], by: "owner@example.com", at: "2026-11-24T17:30:00Z" } });
   });
   const cap = page.getByLabel("Monthly cap (USD)");
-  const save = page.getByRole("button", { name: "Save limits" });
+  const save = page.getByRole("button", { name: "Save", exact: true });
   assert.equal(await cap.inputValue(), "25");
   assert.equal(await page.getByLabel("Longest run (minutes)").inputValue(), "60");
   assert.equal(await page.getByLabel("Kept after a job (minutes)").inputValue(), "5");
@@ -236,6 +236,42 @@ test("a cloud host's page changes its limits from a browser tab, and says when t
   await page.getByRole("alert").getByText("too short", { exact: false }).waitFor();
 });
 
+test("the month's spend is corrected to a typed total, and later jobs add to it", async (t) => {
+  const had = daytona({ budget: budget(3, 25, { runningUSD: 0.5 }), spentAdjust: { month: "2026-10", usd: 9 } });
+  const { page, state } = await cloudPage(t, [had], "#fleet/cloud/Day%20Tona", managed());
+  const sent = [];
+  await page.route("**/api/hosts/*/limits", async (route) => {
+    sent.push(route.request().postDataJSON());
+    await route.fulfill({ json: { ...sent.at(-1), by: "owner@example.com", at: "2026-11-24T17:30:00Z" } });
+  });
+  const spent = page.getByLabel("Spent this month (USD)");
+  const report = (more) => event(page, "cloud", { cloud: [{ ...had, ...more }], cloudPaused: false, controller: state.controller });
+  assert.equal(await spent.inputValue(), "3.5");
+  assert.equal(await page.getByText("corrected by hand", { exact: false }).count(), 0);
+  await spent.fill("18.2");
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await page.getByText("The runner still has $3.50 spent.", { exact: false }).waitFor();
+  assert.deepEqual(sent, [{ spentAdjust: { month: "2026-11", usd: 14.7 } }]);
+  assert.equal(await spent.inputValue(), "18.2");
+
+  // The runner has it, and a job then costs a dollar.
+  await report({ budget: budget(18.7, 25, { runningUSD: 0.5 }), spentAdjust: sent[0].spentAdjust });
+  await page.getByText("$19.20 of $25.00", { exact: true }).waitFor();
+  await page.getByText("corrected by hand, box had counted $4.50", { exact: false }).waitFor();
+  assert.equal(await page.getByText("The runner still has").count(), 0);
+  assert.equal(await spent.inputValue(), "19.2");
+  // A second correction replaces the first.
+  await spent.fill("10");
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await page.getByText("The runner still has $19.20 spent.", { exact: false }).waitFor();
+  assert.deepEqual(sent[1], { spentAdjust: { month: "2026-11", usd: 5.5 } });
+  // Next month it is over.
+  await report({ budget: { ...budget(1, 25), month: "2026-12" }, spentAdjust: sent[1].spentAdjust });
+  await page.getByText("$1.00 of $25.00", { exact: true }).waitFor();
+  assert.equal(await spent.inputValue(), "1");
+  assert.equal(await page.getByText("The runner still has").count(), 0);
+});
+
 test("a refused save keeps what was typed, and a host that reports no keep has no field for it", async (t) => {
   const { page } = await cloudPage(t, [host("modal", { maxTimeoutSec: 3600 })], "#fleet/cloud/modal", managed());
   await page.route("**/api/hosts/*/limits", (route) => route.fulfill({ status: 502, json: { error: "controller", message: "The controller didn't answer." } }));
@@ -245,6 +281,7 @@ test("a refused save keeps what was typed, and a host that reports no keep has n
   await page.getByRole("alert").getByText("Not saved: The controller didn't answer.").waitFor();
   assert.equal(await cap.inputValue(), "30");
   assert.equal(await page.getByLabel("Kept after a job (minutes)").count(), 0);
+  assert.equal(await page.getByLabel("Spent this month (USD)").count(), 0);
 });
 
 test("limits go through box in box app, and with no controller a tab says where they change", async (t) => {
@@ -256,12 +293,17 @@ test("limits go through box in box app, and with no controller a tab says where 
   };
   const change = async (page) => {
     await page.getByLabel("Monthly cap (USD)").fill("40");
-    await page.getByRole("button", { name: "Save limits" }).click();
-    await page.getByText("Saved modal's limits.").waitFor();
+    await page.getByRole("button", { name: "Save", exact: true }).click();
+    await page.getByText("Saved modal.").waitFor();
   };
   await change((await cloudPage(t, [host("modal")], "#fleet/cloud/modal", managed(), box)).page);
   await change((await cloudPage(t, [host("modal")], "#fleet/cloud/modal", (s) => delete s.priorities, box)).page);
   assert.deepEqual(calls, [["limits", { id: "modal", limits: { capUSD: 40 } }], ["set", { kind: "modal", name: "modal", values: { cap: "40" } }]]);
+  const app = await cloudPage(t, [host("modal", { spentAdjust: { month: "", usd: 0 } })], "#fleet/cloud/modal", (s) => delete s.priorities, box);
+  await app.page.getByLabel("Spent this month (USD)").fill("7.25");
+  await app.page.getByRole("button", { name: "Save", exact: true }).click();
+  await app.page.getByText("Saved modal.").waitFor();
+  assert.deepEqual(calls.at(-1), ["set", { kind: "modal", name: "modal", values: { spent: "7.25" } }]);
   const { page } = await cloudPage(t, [host("modal")], "#fleet/cloud/modal", (s) => delete s.priorities);
   await page.getByText("With no fleet controller to keep them", { exact: false }).waitFor();
   assert.equal(await page.getByLabel("Monthly cap (USD)").count(), 0);
@@ -290,7 +332,7 @@ test("each job and box names its host, and Jobs filters by it", async (t) => {
   await page.goto(fixture + "/#boxes");
   const box = state.boxes[0];
   const label = page.locator(".content .meta-host").first();
-  await label.waitFor();
+  await label.filter({ hasText: pc.name }).waitFor(); // not the Jobs page's row, still there at first
   assert.equal(await page.locator(".content .meta-host").count(), state.boxes.length);
   assert.equal((await label.textContent()).trim(), state.machines.find((m) => m.id === box.machine).name);
 });

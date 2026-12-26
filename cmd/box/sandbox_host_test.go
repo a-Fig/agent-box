@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"mime/multipart"
 	"net/http"
 	"os"
@@ -871,5 +872,20 @@ func TestSandboxHostMonthAndForgetting(t *testing.T) {
 	}
 	if b := st.budget(s.h.now()); b.SpentUSD < 0.1199 || b.SpentUSD > 0.1201 {
 		t.Errorf("spent = %v", b.SpentUSD)
+	}
+	// A correction (#838) counts in its own month.
+	month := s.h.now().UTC().Format("2006-01")
+	for _, tc := range []struct {
+		month string
+		usd   float64
+		want  float64
+	}{{month, 2, 2.12}, {month, -5, 0}, {"2020-01", 2, 0.12}} {
+		if err := s.c.doJSON(t.Context(), http.MethodPut, "/v1/config", map[string]any{"spentAdjust": dash.SpentAdjust{Month: tc.month, USD: tc.usd}}, nil); err != nil {
+			t.Fatal(err)
+		}
+		p, err := s.h.probe(t.Context())
+		if err != nil || math.Abs(p.Budget.SpentUSD-tc.want) > 1e-4 || p.SpentAdjust.USD != tc.usd {
+			t.Errorf("%+v: probe %+v, %v; %+v", tc, p, err, p.Budget)
+		}
 	}
 }

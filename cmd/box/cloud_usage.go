@@ -31,7 +31,7 @@ func (a *App) postCloudUsage(ctx context.Context, host fleetHost, p cloudProbeRe
 		mode = cloudModeFunction
 	}
 	body := dash.CloudUsageBody{Host: &dash.CloudHost{ID: notesID(host.Name, host.ControllerID), Name: host.Name, Kind: host.Kind, Mode: mode, Paused: p.Paused, Running: p.Running, MaxConcurrent: p.MaxConcurrent,
-		MaxTimeoutSec: p.MaxTimeoutSec, KeepSec: p.KeepSec, LimitsError: p.LimitsError}}
+		MaxTimeoutSec: p.MaxTimeoutSec, KeepSec: p.KeepSec, SpentAdjust: p.SpentAdjust, LimitsError: p.LimitsError}}
 	if b := p.Budget; b != nil {
 		body.Host.Budget = &dash.CloudBudget{Month: b.Month, SpentUSD: b.SpentUSD, RunningUSD: b.RunningUSD, CapUSD: b.CapUSD, CreditUSD: b.CreditUSD, WarnAt: b.WarnAt}
 	}

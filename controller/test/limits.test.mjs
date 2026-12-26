@@ -22,7 +22,7 @@ test("a change sets what it gives, keeps the rest, and answers as the fixtures",
   s.setNow(want.at);
   assert.equal((await s.put("daytona", { capUSD: 1e5 }, CLIENT_TOKEN)).status, 403);
   assert.equal("limits" in (await s.fleet()), false);
-  assert.equal((await s.put("daytona", { capUSD: 10, maxConcurrent: 8, by: "someone" })).status, 200);
+  assert.equal((await s.put("daytona", { capUSD: 10, maxConcurrent: 8, spentAdjust: want.spentAdjust, by: "someone" })).status, 200);
   const res = await s.put("daytona", { capUSD: want.capUSD, by: `  ${want.by} ` });
   assert.equal(res.status, 200);
   assert.deepEqual(await res.json(), want);
@@ -46,6 +46,12 @@ test("a change is checked as boxd's manager checks it", async (t) => {
     ["m", { maxConcurrent: 1.5 }, 400, "whole number"],
     ["m", { maxTimeoutSec: 86401 }, 400, "maxTimeoutSec"],
     ["m", { keepSec: -1 }, 400, "keepSec"],
+    ["m", { spentAdjust: { month: "2026-12", usd: -3.5, extra: 1 } }, 200, ""],
+    ["m", { spentAdjust: 5 }, 400, "needs numbers"],
+    ["m", { spentAdjust: { month: "2026-12", usd: "5" } }, 400, "needs numbers"],
+    ["m", { spentAdjust: { month: "2026-12" } }, 400, "spentAdjust must be"],
+    ["m", { spentAdjust: { month: "December", usd: 5 } }, 400, "spentAdjust must be"],
+    ["m", { spentAdjust: { month: "2026-12", usd: 1000001 } }, 400, "spentAdjust must be"],
     ["m", { capUSD: 1, by: "é".repeat(101) }, 400, "by is at most 100"],
     ["m", { capUSD: 1, by: " ".repeat(5000) }, 413, "limit"],
     ["M", { capUSD: 1 }, 400, "host ID"],
