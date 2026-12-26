@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/a-Fig/agent-box/internal/dash"
+	"github.com/a-Fig/agent-box/internal/jobrun"
 )
 
 func (r *queueRig) post(path, body string) (int, []byte) {
@@ -191,13 +192,12 @@ func TestExtendRetriesAfterConcurrentExtend(t *testing.T) {
 	}
 }
 
-func TestExtendReplacesLegacySentinelHold(t *testing.T) {
+func TestExtendHoldsAProtectedBoxFromNow(t *testing.T) {
 	r := newQueueRig(t, nil)
 	created := t0.Add(-time.Hour)
 	r.f.set(func() {
 		in := inst("w", "Running", "small", created)
-		in.Config["user.expires"] = "9999-01-01T01:00:00Z"
-		in.Config["user.box.hold-until"] = in.Config["user.expires"]
+		in.Config["user.expires"] = jobrun.ProtectedExpiry
 		r.f.ins = []Instance{in}
 	})
 	r.poll()
@@ -205,7 +205,7 @@ func TestExtendReplacesLegacySentinelHold(t *testing.T) {
 		t.Fatalf("extend: %d %s", code, b)
 	}
 	in, _ := r.f.instance("w")
-	if in.Config["user.expires"] != "9999-01-01T01:00:00Z" ||
+	if in.Config["user.expires"] != jobrun.ProtectedExpiry ||
 		in.Config["user.box.hold-until"] != r.c.now().Add(4*time.Hour).Format(time.RFC3339) {
 		t.Fatalf("config after extend: %v", in.Config)
 	}
@@ -340,12 +340,11 @@ func TestMachineVersions(t *testing.T) {
 	}
 }
 
-// Machine.Config.GPU needs the device and a project that doesn't block GPU devices, and says
-// which is missing; a cap set to 0 is told apart from one that isn't set.
+// Machine.Config.GPU needs the device and a project that doesn't block GPU devices; a cap set to 0 is told apart from one that isn't set.
 func TestMachineConfigGPUAndCaps(t *testing.T) {
 	r := newQueueRig(t, map[string]string{"user.agent-box.mode": "full", "limits.instances": "0"})
 	m := r.w.Machine()
-	if m.Config.GPU || m.Config.GPUWhy != "device" {
+	if m.Config.GPU {
 		t.Fatalf("no device: %+v", m.Config)
 	}
 	if !m.Config.Capped.Instances || m.Caps.Instances != 0 || m.Config.Capped.CPU {
@@ -356,14 +355,13 @@ func TestMachineConfigGPUAndCaps(t *testing.T) {
 		key        string
 		restricted string
 		gpu        bool
-		why        string
 		have       bool
-	}{{"", "", true, "", true}, {"", "false", true, "", true}, {"", "true", false, "blocked", true}, {"", "Yes", false, "blocked", true}, {"", "0", true, "", true}, {"allow", "true", true, "", true},
-		{"managed", "true", true, "", true}, {"block", "true", false, "blocked", true}, {"block", "", false, "both", false}} {
+	}{{"", "", true, true}, {"", "false", true, true}, {"", "true", false, true}, {"", "0", true, true}, {"allow", "true", true, true},
+		{"managed", "true", true, true}, {"block", "true", false, true}, {"block", "", false, false}} {
 		r.f.set(func() { r.f.cfg["restricted.devices.unix-char"] = c.key; r.f.cfg["restricted"] = c.restricted })
 		r.w.HasGPU = func() bool { return c.have }
 		r.poll()
-		if m := r.w.Machine(); m.Config.GPU != c.gpu || m.Config.GPUWhy != c.why {
+		if m := r.w.Machine(); m.Config.GPU != c.gpu {
 			t.Errorf("key %q restricted %q device %v: %+v", c.key, c.restricted, c.have, m.Config)
 		}
 	}

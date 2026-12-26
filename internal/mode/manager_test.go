@@ -239,38 +239,27 @@ func TestNeverWritesOtherProjectLimitsOrBoxMemory(t *testing.T) {
 	}
 }
 
-// memSets is the project limits.memory writes among calls.
-func memSets(calls []string) []string {
-	var out []string
-	for _, c := range calls {
-		if strings.HasPrefix(c, "project limits.memory=") {
-			out = append(out, c)
-		}
-	}
-	return out
-}
-
 func TestMemoryCapFollowsModeAndOnlyChanges(t *testing.T) {
 	f := newFake("a", "Running")
 	f.logCap = true
 	m := New(f, Full)
 	tick(m, 0)
-	equal(t, memSets(f.take()), []string{"project limits.memory=32GiB"})
+	equal(t, only(f.take(), "project limits.memory="), []string{"project limits.memory=32GiB"})
 	tick(m, 5*time.Second)
-	equal(t, memSets(f.take()), nil) // already right: no write
+	equal(t, only(f.take(), "project limits.memory="), nil) // already right: no write
 	m.SetChosen(Shared)
 	tick(m, 10*time.Second)
-	equal(t, memSets(f.take()), []string{"project limits.memory=12GiB"})
+	equal(t, only(f.take(), "project limits.memory="), []string{"project limits.memory=12GiB"})
 	m.SetChosen(Full)
 	tick(m, 15*time.Second)
 	f.take()
 	m.SetChosen(MyPC)
 	tick(m, 20*time.Second) // My PC's budget
-	equal(t, memSets(f.take()), []string{"project limits.memory=12GiB"})
+	equal(t, only(f.take(), "project limits.memory="), []string{"project limits.memory=12GiB"})
 
 	f.project[MemoryCapKey] = "12884901888" // the same value, written as bytes
 	tick(m, 25*time.Second)
-	equal(t, memSets(f.take()), nil)
+	equal(t, only(f.take(), "project limits.memory="), nil)
 }
 
 func TestMemoryCapNeverBelowWhatBoxesHoldAndTightensAsTheyGo(t *testing.T) {
@@ -282,33 +271,22 @@ func TestMemoryCapNeverBelowWhatBoxesHoldAndTightensAsTheyGo(t *testing.T) {
 	f.project[MemoryCapKey] = "32GiB"
 	m := New(f, Full)
 	tick(m, 0)
-	equal(t, memSets(f.take()), nil)
+	equal(t, only(f.take(), "project limits.memory="), nil)
 
 	f.add("more", "Running")
 	f.config["more"] = map[string]string{SizeKey: "large", MemoryCapKey: "8GiB"}
 	m.SetChosen(Shared) // 22GiB launched, more than Shared's 12GiB
 	tick(m, 5*time.Second)
-	equal(t, memSets(f.take()), []string{"project limits.memory=22GiB"})
+	equal(t, only(f.take(), "project limits.memory="), []string{"project limits.memory=22GiB"})
 
 	f.Delete(context.Background(), "big")
 	f.take()
 	tick(m, 10*time.Second)
-	equal(t, memSets(f.take()), []string{"project limits.memory=14GiB"})
+	equal(t, only(f.take(), "project limits.memory="), []string{"project limits.memory=14GiB"})
 	f.Delete(context.Background(), "more")
 	f.take()
 	tick(m, 15*time.Second)
-	equal(t, memSets(f.take()), []string{"project limits.memory=12GiB"})
-}
-
-// cpuSets is the project limits.cpu writes among calls.
-func cpuSets(calls []string) []string {
-	var out []string
-	for _, c := range calls {
-		if strings.HasPrefix(c, "project limits.cpu=") {
-			out = append(out, c)
-		}
-	}
-	return out
+	equal(t, only(f.take(), "project limits.memory="), []string{"project limits.memory=12GiB"})
 }
 
 // A switch to Shared lowers the CPU cap but never a running box's CPUs: the
@@ -321,7 +299,7 @@ func TestCPUCapFollowsModeNeverResizesBoxes(t *testing.T) {
 	m := New(f, Full)
 	tick(m, 0)
 	calls := f.take()
-	equal(t, cpuSets(calls), []string{"project limits.cpu=32"})
+	equal(t, only(calls, "project limits.cpu="), []string{"project limits.cpu=32"})
 	f.add("c", "Running") // medium: 20 CPUs held
 	tick(m, 5*time.Second)
 	f.take()
@@ -329,7 +307,7 @@ func TestCPUCapFollowsModeNeverResizesBoxes(t *testing.T) {
 	m.SetChosen(Shared)
 	tick(m, 10*time.Second)
 	calls = f.take()
-	equal(t, cpuSets(calls), []string{"project limits.cpu=20"})
+	equal(t, only(calls, "project limits.cpu="), []string{"project limits.cpu=20"})
 	for _, c := range calls {
 		if strings.HasPrefix(c, "set ") && strings.Contains(c, " limits.cpu=") {
 			t.Errorf("Shared resized a box: %s", c)
@@ -338,9 +316,9 @@ func TestCPUCapFollowsModeNeverResizesBoxes(t *testing.T) {
 	f.Delete(context.Background(), "a")
 	f.take()
 	tick(m, 15*time.Second)
-	equal(t, cpuSets(f.take()), []string{"project limits.cpu=12"})
+	equal(t, only(f.take(), "project limits.cpu="), []string{"project limits.cpu=12"})
 	tick(m, 20*time.Second)
-	equal(t, cpuSets(f.take()), nil)
+	equal(t, only(f.take(), "project limits.cpu="), nil)
 }
 
 func TestAllocatedMemoryPrefersExpandedConfig(t *testing.T) {
@@ -364,7 +342,7 @@ func TestMemoryCapReadFailureIsReported(t *testing.T) {
 	f := newFake("a", "Running")
 	f.failOn = "project get"
 	st := tick(New(f, Full), 0)
-	if st.Err == nil || memSets(f.take()) != nil {
+	if st.Err == nil || only(f.take(), "project limits.memory=") != nil {
 		t.Fatalf("err %v", st.Err)
 	}
 }
@@ -387,15 +365,6 @@ func TestFullRaisesPriorityNotCPUs(t *testing.T) {
 	})
 	tick(m, 2*time.Second)
 	equal(t, f.take(), nil)
-}
-
-func TestOnlyDifferingKeysAreSet(t *testing.T) {
-	f := newFake("a", "Running", "b", "Running")
-	f.config["a"] = map[string]string{"limits.cpu": "4", "limits.cpu.priority": "10"} // already right for Full
-	f.config["b"] = map[string]string{"limits.cpu": "4", "limits.cpu.priority": "0"}
-	m := New(f, Full)
-	tick(m, 0)
-	equal(t, f.take(), []string{"project user.agent-box.mode=full", "set b limits.cpu.priority=10"})
 }
 
 func TestReenforcesLimitsAnAgentChanged(t *testing.T) {
@@ -446,18 +415,6 @@ func TestFrozenInstanceStaysFrozenIfLimitsFail(t *testing.T) {
 	f.failOn = ""
 	tick(m, time.Second)
 	equal(t, f.take(), []string{"set a limits.cpu=4", "resume a"})
-}
-
-func TestStoppedInstancesStayStopped(t *testing.T) {
-	f := newFake("a", "Stopped")
-	f.lastUsed["a"] = t0
-	m := New(f, Full)
-	tick(m, 0)
-	for _, c := range f.take() {
-		if strings.HasPrefix(c, "resume") {
-			t.Fatalf("resumed a stopped instance: %s", c)
-		}
-	}
 }
 
 func TestThawSkipsNeverStartedStoppedInstance(t *testing.T) {
@@ -639,7 +596,7 @@ func TestCLIProjectConfigs(t *testing.T) {
 }
 
 // A settled tick makes two incus calls (wsl.exe spawns on Windows): one read
-// of the project's config for the handshake, the label recheck and both caps,
+// of the project's config for the handshake, the mode label and both caps,
 // and the instance list. Each of those reads used to be a call of its own.
 func TestSettledTickCallsIncusTwice(t *testing.T) {
 	proj := `[{"name":"agents","config":{"limits.memory":"12GiB","limits.cpu":"12","user.agent-box.mode":"shared"}}]`
@@ -757,18 +714,16 @@ func TestSizeTable(t *testing.T) {
 	}
 }
 
-// Another enforcer may overwrite the label during a hand-over; a minute later
-// this one reads it back and puts its own value back, with no write otherwise.
+// Another enforcer may overwrite the label during a hand-over; the next tick
+// puts this one's back, with no write otherwise.
 func TestModeLabelIsReadBackAndRepaired(t *testing.T) {
 	f := newFake()
 	m := New(f, Full)
 	tick(m, 0)
 	equal(t, f.take(), []string{"project user.agent-box.mode=full"})
-	tick(m, ProjectRecheck)
-	equal(t, f.take(), nil) // read back, unchanged: no write
+	tick(m, 5*time.Second)
+	equal(t, f.take(), nil) // unchanged: no write
 	f.project[ProjectModeKey] = "mypc"
-	tick(m, ProjectRecheck+ProjectRecheck/2)
-	equal(t, f.take(), nil) // not due yet
-	tick(m, 2*ProjectRecheck)
+	tick(m, 10*time.Second)
 	equal(t, f.take(), []string{"project user.agent-box.mode=full"})
 }

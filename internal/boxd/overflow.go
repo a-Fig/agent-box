@@ -1,12 +1,10 @@
 package boxd
 
 import (
-	"context"
 	"time"
 
 	"github.com/a-Fig/agent-box/internal/dash"
 	"github.com/a-Fig/agent-box/internal/jobrun"
-	"github.com/a-Fig/agent-box/internal/mode"
 )
 
 // RoleOverflow is boxd.json's "role" on an overflow host: a machine someone
@@ -44,84 +42,4 @@ func (w *Watcher) hostConfig(gpu bool) dash.Config {
 		c.Overflow = true
 	}
 	return c
-}
-
-// capOverflowExpiries runs between polls on an overflow host, outside the
-// watcher lock. It pulls the expiry of each box whose last job has ended down
-// to that end plus overflowKeep. reapEnded, the pool and an older box client
-// write the always-on times when a job ends (the client from the laptop,
-// without knowing the host's role), so the cap is applied here, after them.
-// The reaper deletes the box once the expiry passes, and reads the box's jobs
-// itself before it does.
-func (w *Watcher) capOverflowExpiries(ctx context.Context) {
-	if !w.Overflow {
-		return
-	}
-	w.mu.Lock()
-	if !w.machine.Reachable {
-		w.mu.Unlock()
-		return
-	}
-	now := w.Now()
-	var due []idleBox
-	for _, in := range w.lastIns {
-		if j, _, ok := w.overflowCap(in, now); ok && !w.boxBusy(in.Name, "") {
-			due = append(due, idleBox{in: in, job: j})
-		}
-	}
-	w.mu.Unlock()
-
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	for _, c := range due {
-		var until time.Time
-		wrote, err := w.Incus.SetConfigIf(ctx, c.in.Name, func(in Instance) map[string]string {
-			j, at, ok := w.overflowCap(in, w.Now())
-			if !ok || boxUID(in) != boxUID(c.in) || j.Key != c.job.Key {
-				return nil
-			}
-			w.mu.Lock()
-			busy := w.boxBusy(in.Name, "")
-			w.mu.Unlock()
-			if busy {
-				return nil
-			}
-			until = at
-			return map[string]string{jobrun.ExpiresKey: at.Format(time.RFC3339)}
-		})
-		if err != nil {
-			w.logf("boxd: shortening %s's expiry: %v", c.in.Name, err)
-		} else if wrote {
-			w.logf("boxd: overflow host: %s expires %s, %s after its last job ended", c.in.Name,
-				until.Format(time.RFC3339), overflowKeep)
-		}
-	}
-}
-
-// overflowCap is the last job on in, once it has ended, and the expiry an
-// overflow host gives the box for it. It is false unless that expiry is
-// earlier than the one the box has, and unless the box's expiry is still the
-// one a job's end gave it (idleExpiry): a running job's, a setup's, a claim's
-// or a service's is left alone, and a hold still stands (mode.Held).
-func (w *Watcher) overflowCap(in Instance, now time.Time) (dash.Job, time.Time, bool) {
-	if !validBoxName.MatchString(in.Name) || !idleExpiry(in, now) || jobrun.ThrowawayClaimed(in.Config, now) {
-		return dash.Job{}, time.Time{}, false
-	}
-	j, ok := w.finishedIdleJob(in)
-	if !ok {
-		return dash.Job{}, time.Time{}, false
-	}
-	// The keep runs from the last end on the box, as the reaper's does (it
-	// reads the newest exit file). An earlier job can end after the last one
-	// started, and counting from the wrong end had the two rewrite each other.
-	end := w.Hist.LatestEnd(in)
-	if end.Before(*j.EndedAt) {
-		end = *j.EndedAt
-	}
-	cur, err := time.Parse(time.RFC3339, in.Config[jobrun.ExpiresKey])
-	until := mode.Held(in.Config, end.Add(overflowKeep)).UTC().Truncate(time.Second)
-	if err != nil || !cur.After(until) {
-		return dash.Job{}, time.Time{}, false
-	}
-	return j, until, true
 }

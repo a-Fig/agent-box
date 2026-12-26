@@ -116,8 +116,8 @@ func TestChosenModeIsTheProjectsAcrossEnforcers(t *testing.T) {
 	if st := tick(headless, 0); st.Chosen != MyPC {
 		t.Fatalf("headless: %+v", st)
 	}
-	tray, saved := handshakeMgr(f, Shared) // its boxtray.json says Shared
-	tray.SeedChosen = true
+	tray, saved := handshakeMgr(f, MyPC)
+	tray.SetSaved(Shared, t0.Add(-time.Hour)) // its host.json says Shared
 	if st := tick(tray, time.Minute); st.Chosen != MyPC {
 		t.Fatalf("tray did not adopt the project's pick: %+v", st)
 	}
@@ -138,12 +138,6 @@ func TestNothingIsStoredUntilSomeoneChooses(t *testing.T) {
 	tick(m, 0)
 	if f.project[ProjectChosenKey] != "" {
 		t.Fatalf("a default was stored: %q", f.project[ProjectChosenKey])
-	}
-	tray, _ := handshakeMgr(f, Shared)
-	tray.SeedChosen = true // the tray's saved pick seeds an empty project
-	tick(tray, time.Minute)
-	if v := storedChoice(t, f); v.Mode != Shared {
-		t.Fatalf("stored %+v", v)
 	}
 }
 
@@ -195,21 +189,6 @@ func TestASecondRequestArrivingMeanwhileIsNotCleared(t *testing.T) {
 	}
 }
 
-// Seeding an empty project stores the tray's old pick under the time of
-// seeding, but that must not make a slightly older request look outdated.
-func TestSeedingDoesNotOutdateARecentRequest(t *testing.T) {
-	f := newFake()
-	f.project[ProjectModeRequestKey] = reqJSON(t, MyPC, t0.Add(-time.Minute))
-	m, _ := handshakeMgr(f, Shared)
-	m.SeedChosen = true
-	if st := tick(m, 0); st.Chosen != MyPC {
-		t.Fatalf("%+v", st)
-	}
-	if v := storedChoice(t, f); v.Mode != MyPC {
-		t.Fatalf("stored %+v", v)
-	}
-}
-
 // A pick saved on Windows while WSL was off and the project's: the newer wins.
 func TestSavedPickAndTheProjectsTheNewerWins(t *testing.T) {
 	for _, c := range []struct {
@@ -245,47 +224,6 @@ func TestSavedPickAndTheProjectsTheNewerWins(t *testing.T) {
 	}
 }
 
-func TestSeededPickIsPersistedWithoutATime(t *testing.T) {
-	f := newFake()
-	m := New(f, MyPC)
-	m.Handshake, m.SeedChosen = true, true
-	var saved Mode
-	m.Persist = func(c Mode, at time.Time) {
-		if !at.IsZero() {
-			t.Errorf("persisted %s at %s", c, at)
-		}
-		saved = c
-	}
-	tick(m, 0)
-	if v := storedChoice(t, f); saved != MyPC || v.Mode != MyPC || v.At.IsZero() {
-		t.Fatalf("stored %+v, persisted %q", v, saved)
-	}
-}
-
-// With the host off on purpose, neither Release memory nor Quit calls Incus.
-func TestNothingIsStoredWhileTheHostIsOff(t *testing.T) {
-	f := newFake()
-	m, _ := handshakeMgr(f, Full)
-	off := true
-	m.HostOff = func(context.Context) bool { return off }
-	m.SetChosenAt(MyPC, t0)
-	if !m.BeginRelease(context.Background()) {
-		t.Fatal("BeginRelease")
-	}
-	m.EndRelease()
-	if stored, err := m.StorePending(context.Background()); stored || err != nil {
-		t.Fatalf("stored %v, %v", stored, err)
-	}
-	if f.project[ProjectChosenKey] != "" {
-		t.Fatalf("stored %q with the host off", f.project[ProjectChosenKey])
-	}
-	off = false
-	tick(m, 0)
-	if v := storedChoice(t, f); v.Mode != MyPC || !v.At.Equal(t0) {
-		t.Fatalf("stored %+v once the host is back", v)
-	}
-}
-
 func TestOpenOperationsCoverEveryProjectAndSkipEndedOnes(t *testing.T) {
 	var calls [][]string
 	c := CLI{Run: func(_ context.Context, args ...string) ([]byte, error) {
@@ -316,79 +254,5 @@ func TestHandshakeOffTouchesNoRequestKeys(t *testing.T) {
 	m := New(f, Full)
 	if st := tick(m, 0); st.Chosen != Full || f.project[ProjectModeRequestKey] == "" {
 		t.Fatalf("%+v", st)
-	}
-}
-
-func TestReleaseStoresAPickNoTickStored(t *testing.T) {
-	f := newFake()
-	m, _ := handshakeMgr(f, Full)
-	tick(m, 0) // synced: the project holds nothing newer
-	m.SetChosenAt(MyPC, t0.Add(time.Second))
-	if !m.BeginRelease(context.Background()) {
-		t.Fatal("BeginRelease")
-	}
-	defer m.EndRelease()
-	if v := storedChoice(t, f); v.Mode != MyPC || !v.At.Equal(t0.Add(time.Second)) {
-		t.Fatalf("stored %+v, want my-pc from the click", v)
-	}
-}
-
-// A pick made while the release writes the previous one is written too, so
-// the project ends with the latest pick (#204).
-func TestReleaseStoresAPickMadeDuringItsWrite(t *testing.T) {
-	f := newFake()
-	m, _ := handshakeMgr(f, Full)
-	tick(m, 0)
-	m.SetChosenAt(MyPC, t0.Add(time.Second))
-	f.onSet = func(k, _ string) {
-		if k == ProjectChosenKey {
-			f.onSet = nil
-			m.SetChosenAt(Shared, t0.Add(2*time.Second))
-		}
-	}
-	if !m.BeginRelease(context.Background()) {
-		t.Fatal("BeginRelease")
-	}
-	defer m.EndRelease()
-	if v := storedChoice(t, f); v.Mode != Shared || !v.At.Equal(t0.Add(2*time.Second)) {
-		t.Fatalf("stored %+v, want shared, picked during the write", v)
-	}
-}
-
-func TestStorePendingStoresTheLatestPick(t *testing.T) {
-	f := newFake()
-	m, _ := handshakeMgr(f, Full)
-	tick(m, 0)
-	if stored, err := m.StorePending(context.Background()); stored || err != nil {
-		t.Fatalf("nothing pending: got %v, %v", stored, err)
-	}
-	if _, ok := f.project[ProjectChosenKey]; ok {
-		t.Fatal("wrote with nothing pending")
-	}
-	m.SetChosenAt(MyPC, t0.Add(time.Second))
-	f.onSet = func(k, _ string) {
-		if k == ProjectChosenKey {
-			f.onSet = nil
-			m.SetChosenAt(Shared, t0.Add(2*time.Second))
-		}
-	}
-	if stored, err := m.StorePending(context.Background()); !stored || err != nil {
-		t.Fatalf("got %v, %v", stored, err)
-	}
-	if v := storedChoice(t, f); v.Mode != Shared {
-		t.Fatalf("stored %+v, want shared", v)
-	}
-}
-
-// StorePending waits for the tick lock, but no longer than ctx allows.
-func TestStorePendingGivesUpAtTheDeadline(t *testing.T) {
-	m, _ := handshakeMgr(newFake(), Full)
-	m.SetChosenAt(MyPC, t0)
-	m.tickMu.Lock()
-	defer m.tickMu.Unlock()
-	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
-	defer cancel()
-	if _, err := m.StorePending(ctx); err == nil {
-		t.Fatal("want an error once the deadline passes")
 	}
 }

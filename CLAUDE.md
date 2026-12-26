@@ -36,8 +36,8 @@ this file loads into every session, so it stays short and points into `docs/` fo
   Windows; ask before anything that touches its disks or boot config.
 - `incus` create and edit commands read YAML from stdin when it isn't a terminal. Over SSH or in
   a pipe they hang or eat the rest of a script: give them `</dev/null`.
-- The tray rewrites the mode key and box CPU limits every few seconds. To change the mode, change
-  the tray (`%APPDATA%\agent-box\boxtray.json`, then restart it), not the key.
+- The tray rewrites the mode key and box CPU limits every few seconds. To change the mode, use
+  the tray's menu or the dashboard's switch, not the key or `boxtray.json`.
 - Over SSH, `$env:USERDOMAIN` on the PC is `WORKGROUP`; use the Windows identity's name.
 - WSL's ext4 has no project quotas, so the storage pool is btrfs: only it enforces disk sizes.
 - systemd in WSL counts as a container, so units with `ConditionVirtualization=!container` (such
@@ -75,21 +75,15 @@ Tyler's rules:
 
 ## Issue labels
 
-An issue's labels say where it stands without opening it.
+An issue's labels say where it stands without opening it. `gh label list --limit 100` says what
+each means, the areas, `PR needed`, `non-PR needed` and `pending` included.
 
 - **One kind**: `bug`, `Feature`, `Task` (ops, docs, housekeeping) or `question`, which is an
   open design question rather than a missing answer.
-- **One or two areas** (`area: <name>`): `area: cli` (`box` CLI, digest, git sync), `area: mcp`
-  (MCP tools, notifications, harness integration), `area: boxd` (daemon, queue, reaper, sizing,
-  lifecycle), `area: dashboard` (web UI), `area: tray` (Windows tray, modes, gaming yield, WSL
-  memory), `area: fleet` (multi-host, guest hosts, cloud backends), `area: provision` (setup,
-  WSL2/Incus, base image, installers), `area: docs` (docs, site, guides, benchmarks).
+- **One or two areas** (`area: <name>`).
 - **One priority**, from whichever of two scales says more about it: when (`priority: now`,
   `soon`, `future`, `maybe never`) or how much it matters (`priority: low`, `med`, `high`,
   `xhigh`). A closed issue keeps the priority it had.
-- **`PR needed`** when a code change in this repo closes it; **`non-PR needed`** when it needs
-  something a PR can't do: a decision, an account, or a test in the world.
-- **`pending`** while it waits on something already moving: an open PR, a release, a decision.
 - **`from: <name>`** only when the issue is recognisably someone's own request or a model's own
   finding, and the title or body says so: `(from Tyler)`, `(from Sol)`, "Idea (owner)". Don't
   infer it from who typed the issue: when a dogfood report names only a harness, not a model,

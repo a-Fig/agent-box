@@ -3,22 +3,10 @@
 The fleet controller (`controller/`, [controller-protocol.md](controller-protocol.md)) also
 serves the dashboard's page, behind Cloudflare Access, so the page loads from anywhere and
 while the PC sleeps. It shows each host's last reported state. Its controls go to the host
-through the controller and run there as if pressed on the host's own page.
-
-_Status: planned 2026-11-29 for v0.2 (#340). Tyler asked for the dashboard on Cloudflare ("I thought we
-were moving the dashboard to Cloudflare?", 2026-11-28) and chose, on 2026-11-29, to ship the
-view-only page first and the controls right after it, both in v0.2._
+through the controller and run there as if pressed on the host's own page (#340).
 
 The tailnet dashboard that boxd serves stays as it is, with its live stream, logs and history.
 The Cloudflare page is the one that works when the PC can't be reached.
-
-## Phases
-
-1. **View-only** (A). The Worker serves the page, checks Cloudflare Access, and answers
-   `GET /api/state` from the cached host states. boxd doesn't change.
-2. **Controls** (B). The Worker queues the page's controls per host. boxd collects them,
-   runs them through its own handlers and sends back the result. The cloud-launch pause is
-   kept in the controller itself.
 
 ## Hosting
 
@@ -71,17 +59,17 @@ The page, when `source` is `"controller"`:
 - opens no `/api/events` stream. It asks `/api/state` every 10 s while the tab is visible, and
   once more when the tab becomes visible again;
 - names the copy: a line under the header says the page shows what each host last reported;
-- has no logs or history yet (no R2 until #258). The job page and History say they are on the
+- has no logs or history: boxd keeps those on the host. The job page and History say they are on the
   PC's dashboard, and link to it when the state names it.
   `GET /api/jobs/{key}` answers from the cached jobs, and `GET /api/notes` and `POST /api/notes`
   read and save the notes of the host named in `X-Agent-Box-Host` themselves, never queued for it,
   saving them as by the owner's Access email (#499); other `GET /api/*` paths answer
-  `404 {"error":"not_on_controller"}`;
-- in phase A, showed its controls disabled with the tip "Controls arrive with the next release".
-  Phase B sends them (below); the page side is in [ui.md](ui.md#live-updates).
+  `404 {"error":"not_on_controller"}`.
+
+The page side is in [ui.md](ui.md#live-updates).
 
 `/api/state` is also how the controller counts viewers: an `/api/*` request by an owner marks
-"seen a viewer at T", which phase B's poll interval reads.
+"seen a viewer at T", which the hosts' poll interval reads.
 
 ## Phase B: controls
 
@@ -107,10 +95,6 @@ POST /api/queue/{job}/cancel
 POST /api/queue/{job}/front
 POST /api/boxes/{name}/delete
 POST /api/boxes/{name}/extend
-POST /api/boxes/{name}/claim
-POST /api/boxes/{name}/evict-idle
-POST /api/boxes/{name}/evict-kept
-POST /api/boxes/{name}/pool-expiry
 ```
 
 The Worker doesn't check the path: any `POST` under `/api/` that it doesn't answer itself is
@@ -132,16 +116,10 @@ that, and once collected they don't expire.
 
 ### From the controller to the host
 
-`GET /v1/hosts/{id}/commands` (`HOST_TOKEN`) returns the host's waiting controls and marks
-them collected ([commands.json](protocol/controller-v1/commands.json)). Its `pollSec` sets
-when the host asks next:
-
-- 3 while an owner has made an `/api/*` request in the last 5 minutes;
-- 30 otherwise.
-
-`POST /v1/hosts/{id}/commands/{cid}/result` (`HOST_TOKEN`) sends the result back
-([command-result.json](protocol/controller-v1/command-result.json)), with its body cut to
-16 KiB, and answers 204. Results are kept for 10 minutes.
+boxd asks the controller for its host's controls every 3 s for 5 minutes after an owner's last
+`/api/*` request, and every 30 s otherwise. It sends each result back, and the controller keeps it
+for 10 minutes. The two routes are in
+[controller-protocol.md](controller-protocol.md#get-v1hostsidcommands).
 
 boxd collects controls only when its controller config has `"commands": true`. It is off by
 default, because it lets a page outside the tailnet change the PC. For each control, boxd:
@@ -161,11 +139,9 @@ Publisher's backoff on errors, and never blocks boxd.
 The pause on cloud launches (#280, #308) lives in the controller. It is the one control that
 doesn't need the PC, and the PC can be off while the cloud spends.
 
-- `POST /api/cloud/pause` `{"paused": bool}` is answered by the Worker itself, never queued.
-  `GET /api/state` carries `cloudPaused` (#308's field), plus `cloudPausedBy` and
-  `cloudPausedAt`.
-- `GET /v1/cloud/pause` (`CLIENT_TOKEN` or `HOST_TOKEN`) and `PUT /v1/cloud/pause` (`HOST_TOKEN`)
-  read and set it ([cloud-pause.json](protocol/controller-v1/cloud-pause.json)).
+- The page's `POST /api/cloud/pause` is answered by the Worker itself, never queued
+  ([the dashboard's controls](controller-protocol.md#the-dashboards-controls)). Hosts and box use
+  [`/v1/cloud/pause`](controller-protocol.md#get-v1cloudpause-put-v1cloudpause).
 - When box has a controller configured, it reads the pause before it chooses a cloud host. If
   the pause is set, or can't be read within 2 s, cloud hosts are unavailable:
   "cloud paused from the dashboard" or "can't confirm cloud launches aren't paused". It fails
@@ -176,24 +152,23 @@ doesn't need the PC, and the PC can be off while the cloud spends.
   controller doesn't take it, boxd answers 502 and changes nothing. boxd also reads the pause
   with `GET /v1/fleet` (`GET /v1/cloud/pause` if that answers an error) when it starts and every minute after, so a pause pressed on the
   Cloudflare page shows on the tailnet page within a minute.
-- `box cloud pause` (#303) is still the runner's own kill switch, and is unchanged.
+- `box cloud pause` (#303) is still the runner's own kill switch. box sends it to the runner itself,
+  which keeps Modal tokens off the PC.
 
 ### The tier list
 
 The fleet's tier list (#537), host ID to priority, also lives in the controller, so it holds
 while any host is off.
 
-- `POST /api/fleet/priorities` `{"hosts": {"<id>": n}}`, with `X-Agent-Box: 1`, is answered by
-  the Worker itself, never queued. It replaces the whole list, with `by` the Access email, and
-  answers as `PUT /v1/fleet/priorities` does ([priorities.json](protocol/controller-v1/priorities.json)).
-  The rules and limits are in [controller-protocol.md](controller-protocol.md#get-v1fleet-put-v1fleetpriorities).
+- The page's `POST /api/fleet/priorities` and `POST /api/hosts/{id}/off` (#567) are answered by the
+  Worker itself, never queued, with `by` the Access email
+  ([the dashboard's controls](controller-protocol.md#the-dashboards-controls)). The rules and limits
+  are with [the list](controller-protocol.md#get-v1fleet-put-v1fleetpriorities) and
+  [the off switch](controller-protocol.md#put-v1hostsidoff).
 - `GET /api/state` carries the list as `priorities`, left out when it can't be read, so that the
-  page can't save over a list it didn't see.
+  page can't save over a list it didn't see. It carries the hosts that are off as `hostsOff`, host
+  ID to `{by, at}`, left out when there are none.
 - The page's Connections draws it as tiers to drag hosts between ([ui.md](ui.md), #539).
-- `POST /api/hosts/{id}/off` `{"off": bool}`, with `X-Agent-Box: 1`, turns a host off or on the
-  same way: answered by the Worker, `by` the Access email
-  ([rules](controller-protocol.md#put-v1hostsidoff), #567). `GET /api/state` carries the hosts that
-  are off as `hostsOff`, host ID to `{by, at}`, left out when there are none.
 - A PC's own dashboard takes the same two `POST`s and sends them on with its host token, `by` the
   tailnet login. boxd mirrors the list and the hosts off with the pause, from `GET /v1/fleet` once a
   minute, for its own page only: it doesn't publish them back (#568).
@@ -226,19 +201,3 @@ Go. It waits until polling causes a real problem (Tyler's simple-first rule).
   while every host is the owner's. Guest hosts (#8) will need a token for each host.
 - Tokens stay out of logs, errors, state and the repo. The page never sees a token: Access
   cookies only.
-
-## Work split
-
-Each part was its own PR, and tests against the fixtures in
-`docs/protocol/controller-v1/`:
-
-- **Controller (JS, `controller/`).** A: assets, the Access check, `/api/state`, the viewer
-  mark, `/api/jobs/{key}`. B: the control queue and expiry, `/v1/hosts/{id}/commands`, results,
-  the cloud pause.
-- **Page (`internal/dash`).** A: `source` and `seenAt`/`stale` in the types and fixtures, the
-  controller mode in `store.js` (polling, no stream), the copy line, stale hosts, logs and
-  history on the PC, controls disabled. B: `X-Agent-Box-Host`, the 202-then-poll flow, expired
-  controls.
-- **boxd and box (Go).** B: `controller.commands`, the poll loop, the checks, running controls
-  through the handler, results; box reading the cloud pause; boxd's pause going to the
-  controller. `internal/controller`'s client and `MemServer` gain the new endpoints.

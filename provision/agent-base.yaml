@@ -205,24 +205,14 @@ config:
         permissions: "0755"
         content: |
           #!/bin/bash
-          # One-time toolchain install run during `setup-host.sh --build-base`. Bump GO_VERSION here to update Go.
+          # One-time toolchain install run during `setup-host.sh --build-base`.
           set -euo pipefail
           export DEBIAN_FRONTEND=noninteractive
-          GO_VERSION=1.27.3
+          GO_VERSION=1.27.5 # go.mod's; sandbox/toolchain_test.go holds them together
           arch=$(dpkg --print-architecture)
 
-          mkdir -p /cache/go-build /cache/go-mod /cache/npm /cache/gradle/init.d /cache/robolectric-m2 /cache/uv \
-            /cache/puppeteer /cache/ms-playwright /work
-          if [ ! -f /cache/gradle/init.d/agent-box-android.gradle ]; then
-            init_tmp=$(mktemp /cache/gradle/init.d/.agent-box-android.XXXXXX)
-            printf '%s\n' \
-              "// Managed by agent-box. Delegates to each box's own init script so mixed profile versions coexist." \
-              "def f = new File('/etc/agent-box/android-sdk.init.gradle')" \
-              "if (f.isFile()) apply from: f" > "$init_tmp"
-            chmod 0644 "$init_tmp"
-            mv -n "$init_tmp" /cache/gradle/init.d/agent-box-android.gradle || true
-            rm -f "$init_tmp"
-          fi
+          mkdir -p /work
+          . /etc/profile.d/agent-box.sh # makes the /cache folders and Gradle's init script
           chmod a+rwX /cache /cache/go-build /cache/go-mod /cache/npm /cache/gradle /cache/gradle/init.d /cache/robolectric-m2 /cache/uv \
             /cache/puppeteer /cache/ms-playwright || true
           # Puppeteer scripts often pass ~/.cache/puppeteer themselves (pi-vi's smoke does), so
@@ -233,11 +223,9 @@ config:
           done
 
           apt_pkgs="git build-essential curl ca-certificates unzip jq openjdk-17-jdk-headless"
+          apt-get update -qq
           # shellcheck disable=SC2086
-          if ! dpkg -s $apt_pkgs >/dev/null 2>&1; then
-            apt-get update -qq
-            apt-get install -y -qq $apt_pkgs
-          fi
+          apt-get install -y -qq $apt_pkgs
 
           # Chromium's runtime libraries, for Puppeteer and Playwright suites (#38). An explicit list,
           # not `playwright install-deps chromium`: that needs a Playwright download at image build,
@@ -249,53 +237,38 @@ config:
             libxdamage1 libxfixes3 libxrandr2 libgbm1 libegl1 libpango-1.0-0 libcairo2 libasound2t64 libnss3 libnspr4
             libxshmfence1 libgtk-3-0t64 fonts-liberation"
           # shellcheck disable=SC2086
-          if ! dpkg -s $browser_pkgs >/dev/null 2>&1; then
-            apt-get update -qq
-            apt-get install -y -qq --no-install-recommends $browser_pkgs
-          fi
+          apt-get install -y -qq --no-install-recommends $browser_pkgs
 
-          if ! /usr/local/go/bin/go version 2>/dev/null | grep -q "go${GO_VERSION} "; then
-            tmp=$(mktemp -d)
-            curl -fsSL "https://dl.google.com/go/go${GO_VERSION}.linux-${arch}.tar.gz" -o "$tmp/go.tgz"
-            want=$(curl -fsSL "https://dl.google.com/go/go${GO_VERSION}.linux-${arch}.tar.gz.sha256")
-            echo "${want}  $tmp/go.tgz" | sha256sum -c -
-            rm -rf /usr/local/go
-            tar -C /usr/local -xzf "$tmp/go.tgz"
-            rm -rf "$tmp"
-          fi
+          tmp=$(mktemp -d)
+          curl -fsSL "https://dl.google.com/go/go${GO_VERSION}.linux-${arch}.tar.gz" -o "$tmp/go.tgz"
+          want=$(curl -fsSL "https://dl.google.com/go/go${GO_VERSION}.linux-${arch}.tar.gz.sha256")
+          echo "${want}  $tmp/go.tgz" | sha256sum -c -
+          tar -C /usr/local -xzf "$tmp/go.tgz"
+          rm -rf "$tmp"
 
-          if ! command -v node >/dev/null 2>&1; then
-            curl -fsSL https://deb.nodesource.com/setup_lts.x | bash -
-            apt-get install -y -qq nodejs
-          fi
+          curl -fsSL https://deb.nodesource.com/setup_lts.x | bash -
+          apt-get install -y -qq nodejs
 
-          if ! command -v uv >/dev/null 2>&1; then
-            curl -LsSf https://astral.sh/uv/install.sh | env UV_INSTALL_DIR=/usr/local/bin UV_NO_MODIFY_PATH=1 sh
-          fi
+          curl -LsSf https://astral.sh/uv/install.sh | env UV_INSTALL_DIR=/usr/local/bin UV_NO_MODIFY_PATH=1 sh
 
-          if ! command -v gh >/dev/null 2>&1; then
-            install -d -m 0755 /etc/apt/keyrings
-            curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg -o /etc/apt/keyrings/githubcli.gpg
-            echo "deb [arch=${arch} signed-by=/etc/apt/keyrings/githubcli.gpg] https://cli.github.com/packages stable main" \
-              > /etc/apt/sources.list.d/github-cli.list
-            apt-get update -qq
-            apt-get install -y -qq gh
-          fi
+          install -d -m 0755 /etc/apt/keyrings
+          curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg -o /etc/apt/keyrings/githubcli.gpg
+          echo "deb [arch=${arch} signed-by=/etc/apt/keyrings/githubcli.gpg] https://cli.github.com/packages stable main" \
+            > /etc/apt/sources.list.d/github-cli.list
+          apt-get update -qq
+          apt-get install -y -qq gh
 
           # Docker Engine for compose and Testcontainers suites (#397). Runs nested in the unprivileged
           # box (security.nesting) with no extra profile keys; on the btrfs pool it picks the
           # containerd overlayfs snapshotter. Tried in a box on 2026-12-03. Only docker.socket starts
           # at boot, so dockerd and containerd cost nothing until the first docker call.
-          if ! command -v docker >/dev/null 2>&1; then
-            install -d -m 0755 /etc/apt/keyrings
-            curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
-            chmod a+r /etc/apt/keyrings/docker.asc
-            . /etc/os-release
-            echo "deb [arch=${arch} signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu ${VERSION_CODENAME} stable" \
-              > /etc/apt/sources.list.d/docker.list
-            apt-get update -qq
-            apt-get install -y -qq docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
-          fi
+          curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
+          chmod a+r /etc/apt/keyrings/docker.asc
+          . /etc/os-release
+          echo "deb [arch=${arch} signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu ${VERSION_CODENAME} stable" \
+            > /etc/apt/sources.list.d/docker.list
+          apt-get update -qq
+          apt-get install -y -qq docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
           systemctl disable docker.service containerd.service
           systemctl enable docker.socket
           # The install started dockerd in the builder; stop it and drop its state (engine ID

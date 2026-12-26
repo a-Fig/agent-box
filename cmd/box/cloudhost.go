@@ -1,7 +1,6 @@
 package main
 
 import (
-	"archive/tar"
 	"bytes"
 	"compress/gzip"
 	"context"
@@ -502,9 +501,6 @@ func (c *cloudHost) start(ctx context.Context, o RunOpts, sz mode.Size, prepared
 
 	follow := func() (JobResult, *turnAwayInfo, error) {
 		fmt.Fprintf(c.errOut(), "box: job %s on %s%s\n", pubID.ID, pubID.Box, onHost(c.host.Name))
-		if c.app != nil {
-			c.app.notify(jobNotice{Event: "starting_job", Box: pubID.Box, Job: pubID.ID, Host: c.host.Name})
-		}
 		c.reportJobStart(ctx, pubID, prepared.info, size, sz.GPU, prepared.snap.source)
 		r, err := c.follow(ctx, pubID, o.Wait, prepared.snap.source)
 		return r, nil, err
@@ -702,7 +698,7 @@ func (c *cloudHost) follow(ctx context.Context, pubID jobID, wait time.Duration,
 					Completion: completion,
 					Source:     source,
 					Cost:       r.Cost,
-					Locator:    &jobLocator{Name: c.host.Name, Kind: c.host.Kind, Endpoint: c.host.Endpoint, Mode: c.host.Mode},
+					Locator:    &fleetHost{Name: c.host.Name, Kind: c.host.Kind, Endpoint: c.host.Endpoint, Mode: c.host.Mode},
 				})
 				c.reportJobEnd(ctx, pubID, j)
 				c.reportUsage(ctx)
@@ -1010,100 +1006,14 @@ func (c *cloudHost) pullToDir(ctx context.Context, bareID, remote, local string)
 	}
 	defer os.RemoveAll(staging)
 
-	if err := extractCloudTar(staging, rc, func(msg string) {
-		if c.app != nil {
-			c.app.warn(msg)
-		}
-	}); err != nil {
-		return "", err
-	}
-
-	entries, err := os.ReadDir(staging)
+	_, matched, err := c.app.extractTar(rc, rel, staging, true)
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("pull %s from %s: %w", rel, bareID, err)
 	}
-	if len(entries) == 0 {
-		return "", fmt.Errorf("pull %s from %s: empty archive", rel, bareID)
+	if !matched {
+		return "", fmt.Errorf("pull %s from %s: the runner sent no regular file or directory named %q", rel, bareID, name)
 	}
-	if len(entries) == 1 && entries[0].Name() == name {
-		got := filepath.Join(staging, name)
-		if !entries[0].IsDir() {
-			if err := os.CopyFS(local, os.DirFS(staging)); err != nil {
-				return "", err
-			}
-			return dest, nil
-		}
-		if err := os.Mkdir(dest, 0o755); err != nil {
-			return "", err
-		}
-		if err := os.CopyFS(dest, os.DirFS(got)); err != nil {
-			return "", errors.Join(err, os.RemoveAll(dest))
-		}
-		return dest, nil
-	}
-	if err := os.Mkdir(dest, 0o755); err != nil {
-		return "", err
-	}
-	if err := os.CopyFS(dest, os.DirFS(staging)); err != nil {
-		return "", errors.Join(err, os.RemoveAll(dest))
-	}
-	return dest, nil
-}
-
-func extractCloudTar(staging string, r io.Reader, warn func(string)) error {
-	tr := tar.NewReader(r)
-	var dropped []string
-	for {
-		hdr, err := tr.Next()
-		if err == io.EOF {
-			break
-		}
-		if err != nil {
-			return err
-		}
-		clean := path.Clean(strings.TrimPrefix(filepath.ToSlash(hdr.Name), "./"))
-		if clean == "." || clean == "" {
-			continue
-		}
-		if path.IsAbs(clean) || clean == ".." || strings.HasPrefix(clean, "../") {
-			return fmt.Errorf("unsafe tar path %q", hdr.Name)
-		}
-		parts := strings.Split(clean, "/")
-		for _, part := range parts {
-			if !localPullName(part) {
-				return fmt.Errorf("can't use %q as a local file name", part)
-			}
-		}
-		target := filepath.Join(staging, filepath.FromSlash(clean))
-		switch hdr.Typeflag {
-		case tar.TypeDir:
-			if err := os.MkdirAll(target, 0o755); err != nil {
-				return err
-			}
-		case tar.TypeReg, '\x00':
-			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
-				return err
-			}
-			mode := os.FileMode(hdr.Mode) & 0o777
-			if mode == 0 {
-				mode = 0o644
-			}
-			f, err := os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_EXCL, mode|0o600)
-			if err != nil {
-				return err
-			}
-			_, cerr := io.Copy(f, tr)
-			if err := errors.Join(cerr, f.Close()); err != nil {
-				return err
-			}
-		default:
-			dropped = append(dropped, clean)
-		}
-	}
-	if len(dropped) > 0 && warn != nil {
-		warn("box: warning: dropped links and special files: " + strings.Join(dropped, " "))
-	}
-	return nil
+	return c.app.publishPull(staging, rel, name, local, dest)
 }
 
 func (c *cloudHost) pause(ctx context.Context, paused bool) (bool, error) {

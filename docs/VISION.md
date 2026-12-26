@@ -68,7 +68,9 @@ its effort, and where a newcomer would have to start from nothing.
 6. **Starting warm.** Caches and toolchains already there. Today: the shared `/cache` volume and the
    `agent-base` image.
 7. **Choosing where.** With more than one machine, picking the one that's free, fits and is cheapest.
-   Today: one host. Several hosts is the fleet (#159, #161-#171; [prior-art.md](prior-art.md)).
+   Today: `box run` takes the highest-priority host that can start it, the owner's machines before
+   paid cloud ([box.md](box.md#routing-fleet-tier-list-and-onoff-controls)).
+   [prior-art.md](prior-art.md) has where the ideas came from.
 8. **Setup is part of the product.** Every kind of compute in the table above should be a short,
    tested recipe, from "I have this machine" to "my agents use it", in about ten minutes.
 
@@ -102,15 +104,13 @@ Recorded as of 2026-11-26; each could change.
 - **Agent sessions as the main way in.** Usually the agent stays where it is and sends work out.
   Since 2026-12-22 (Tyler, #675) T3 Code threads can also run on the owner's own host
   ([sessions.md](sessions.md)); Coder, Perry and others build their whole product on that.
-- **A marketplace or billing.** Lending compute to others is in scope; selling it is not
-  (`ideas.md`, Appendix C).
+- **A marketplace or billing.** Lending compute to others is in scope; selling it is not.
 - **A CI system.** Boxes serve agents mid-task, not pull requests.
 
 ## Similar projects, and what to steal
 
 Read 2026-11-26 from each project's own README, docs or blog; none was tried, and no claim was checked
-against source code. "Already in ideas.md" marks an idea that doc already has, now with a second
-source. [prior-art.md](prior-art.md) covers the systems the fleet takes ideas from (Bazel remote
+against source code. [prior-art.md](prior-art.md) covers the systems the fleet takes ideas from (Bazel remote
 execution, Buildbarn, Cloudflare Sandbox, ...) and isn't repeated here.
 
 **Crabbox** (openclaw; [README](https://github.com/openclaw/crabbox),
@@ -123,8 +123,7 @@ files. Agents get a generated skill; no MCP server was found. Its trust model is
 on a shared team". Nothing was found about a machine its owner is also using.
 
 - *Send only the diff.* The runner fetches the base commit from origin, so only local changes cross
-  the wire. A fingerprint of HEAD and the changed files skips a sync when nothing changed. (ideas.md
-  asks whether our bundle is incremental.)
+  the wire. A fingerprint of HEAD and the changed files skips a sync when nothing changed.
 - *`.crabboxignore`*, with ordered `!` re-includes, for files a run doesn't need.
 - *A mass-deletion guard* on sync.
 - *Ready pools*: warm boxes that are borrowed, heartbeated and returned.
@@ -137,13 +136,11 @@ directly" that splits a test suite across many Modal sandboxes. Its backends are
 processes, or any provider you can script with shell commands for prepare, create, exec and destroy.
 
 - *Discover locally, run remotely*: list the tests with the framework's own collect command, then
-  feed batches to sandboxes from a queue, longest first, using timings from earlier runs. (Timing
-  splitting is already in ideas.md.)
+  feed batches to sandboxes from a queue, longest first, using timings from earlier runs.
 - *Flaky is its own result*: retries run in parallel and stop at the first pass, and a test that
-  passed on retry exits 2, not 0. (Already in ideas.md.)
+  passed on retry exits 2, not 0.
 - *Logs by test ID*, "to avoid flooding agent context".
-- *Snapshot a prepared setup, apply a small diff per run*: the per-repo warm image ideas.md §4
-  describes.
+- *Snapshot a prepared setup, apply a small diff per run*: a warm image per repo.
 - *An onboarding skill* that sets a repo up for the tool and flags what it changed.
 
 **Perry** ([README](https://github.com/Gricha/perry)). Self-hosted Docker workspaces with Claude
@@ -160,7 +157,7 @@ described.
 
 - *Linked devices*: an agent asks another machine to run an action, and the owner approves it on that
   machine.
-- *`omg doctor`* writes a sanitized report for support. (`box doctor` is already in ideas.md.)
+- *`omg doctor`* writes a sanitized report for support.
 
 **Ferryx** ([README](https://raw.githubusercontent.com/Indosaram/ferryx/HEAD/README.md); its license
 is source-available and limits commercial use, so take ideas, not code). A terminal for coding agents,
@@ -183,8 +180,8 @@ the pages say they are AI-generated and may contain errors). Agent sandboxes in 
 formerly gbrindisi/agentbox ([README](https://github.com/gbrindisi/agentbox)). Local Docker sandboxes
 for running an agent, so isolation rather than compute.
 
-- *Tokens never enter the box*: a proxy injects headers from secret files only it can read. (Already
-  in ideas.md, and #192 in prior-art.md.)
+- *Tokens never enter the box*: a proxy injects headers from secret files only it can read. (#192 in
+  prior-art.md.)
 - *Default-deny egress, checked at every container start*, and a blocked request says which domain
   was blocked.
 

@@ -90,7 +90,7 @@ func (w *wslShutdown) hold(why string) {
 // Release memory, then shuts WSL down. A pick made once `wsl --shutdown` has
 // begun doesn't stop it; the next tick starts WSL again.
 func (w *wslShutdown) attempt(ctx context.Context, m *mode.Manager) bool {
-	if !m.BeginRelease(ctx) {
+	if !m.BeginRelease() {
 		return false // Release memory is running
 	}
 	defer m.EndRelease()

@@ -4,7 +4,7 @@
 // user.agent-box.update-hold); the tray's updater and update-boxd.sh read it at their hourly checks.
 
 import { h, timeEl } from "./dom.js";
-import { S, post, changed, setMachine } from "./store.js";
+import { S, post, inApp, call, changed, setMachine } from "./store.js";
 import { hint } from "./tip.js";
 import { control as button, confirmDialog } from "./views.js";
 import { newer } from "./versions.js";
@@ -134,7 +134,6 @@ function updatesRow(m, row, title) {
 // This laptop's box (#465): the build agents here run, its update channel, Update now and Roll back,
 // as box update does. Only in box app's window, whose window.boxConnections runs them on the laptop
 // (cmd/box/connections.go); a browser tab has no laptop to ask, so the row is left out there.
-const inApp = () => typeof window.boxConnections === "function";
 const LAPTOP_CHOICES = [
   ["off", "Off", "Nothing installs on its own; a press here or box update installs the latest stable release."],
   ["stable", "On", "Stable releases install on their own: box app and box mcp check hourly while they run."],
@@ -143,10 +142,6 @@ const LAPTOP_CHOICES = [
 // info is what box said (selfState); asked, whether this visit to Settings has asked yet; seq
 // numbers the asks, so a slow answer doesn't overwrite a newer one.
 const self = { info: null, asked: false, err: "", busy: "", note: "", seq: 0 };
-
-async function call(op, arg) {
-  return window.boxConnections(op, JSON.stringify(arg || {}));
-}
 
 async function loadSelf() {
   const n = ++self.seq;

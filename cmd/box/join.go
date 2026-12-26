@@ -151,15 +151,7 @@ func (c joinConfig) codexHome() string {
 // skillPaths returns every user skill location for Claude Code, Codex and
 // Antigravity, installed or not: leave and skill-sync look in all of them.
 func (c joinConfig) skillPaths() []string {
-	var paths []string
-	for _, d := range c.claudeDirs() {
-		paths = append(paths, filepath.Join(d, "skills", "box", "SKILL.md"))
-	}
-	paths = append(paths, filepath.Join(c.codexHome(), "skills", "box", "SKILL.md"))
-	for _, h := range c.antigravityHomes() {
-		paths = append(paths, filepath.Join(h, "config", "skills", "box", "SKILL.md"))
-	}
-	return paths
+	return installed{claudeDirs: c.claudeDirs(), codexHome: c.codexHome(), agHomes: c.antigravityHomes()}.skillPaths()
 }
 
 // installed is what box join sets up: the agents on this machine. As in mur
@@ -281,31 +273,9 @@ func isDir(path string) bool {
 // file, or with leave removes it. Other servers, key order and a UTF-8 BOM are
 // kept. A symlinked file is written through the link.
 func setAntigravityMCP(path, exe string, leave bool) (string, error) {
-	if p, err := filepath.EvalSymlinks(path); err == nil {
-		path = p
-	}
-	b, err := os.ReadFile(path)
+	path, root, bom, err := readSettings(path)
 	if err != nil {
-		if !errors.Is(err, os.ErrNotExist) {
-			return "", err
-		}
-		if leave {
-			return "MCP server box wasn't registered (" + path + ")", nil
-		}
-	}
-	bom := bytes.HasPrefix(b, utf8BOM)
-	b = bytes.TrimPrefix(b, utf8BOM)
-	root := &object{}
-	if len(bytes.TrimSpace(b)) > 0 {
-		v, err := decodeOrdered(b)
-		if err != nil {
-			return "", fmt.Errorf("%s: %w", path, err)
-		}
-		o, ok := v.(*object)
-		if !ok {
-			return "", fmt.Errorf("%s: not a JSON object", path)
-		}
-		root = o
+		return "", err
 	}
 	servers, _ := root.get("mcpServers").(*object)
 	if servers == nil && root.has("mcpServers") {

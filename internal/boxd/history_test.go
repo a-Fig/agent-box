@@ -11,9 +11,8 @@ import (
 	"github.com/a-Fig/agent-box/internal/dash"
 )
 
-// A box's jobs come by its UID, and its Last is the job that ended last, which a page ordered by
-// start may not hold: jobs on a box overlap.
-func TestHistoryBoxJobsAndLast(t *testing.T) {
+// A box's jobs come by its UID, not those of a later box of its name.
+func TestHistoryBoxJobs(t *testing.T) {
 	h, err := OpenHistory(t.TempDir(), func() time.Time { return t0 })
 	if err != nil {
 		t.Fatal(err)
@@ -29,10 +28,10 @@ func TestHistoryBoxJobsAndLast(t *testing.T) {
 	add("short", "u1", -30*time.Minute, -25*time.Minute)
 	add("other", "u2", -20*time.Minute, -time.Minute) // a later box of the name
 	p := h.Finished(Filter{Box: dash.Box{Name: "a", Machine: "pc", UID: "u1", CreatedAt: t0.Add(-2 * time.Hour)}, Limit: 1})
-	if len(p.Jobs) != 1 || p.Jobs[0].ID != "short" || !p.More || p.Last == nil || p.Last.ID != "long" {
-		t.Fatalf("page %+v, last %+v", p.Jobs, p.Last)
+	if len(p.Jobs) != 1 || p.Jobs[0].ID != "short" || !p.More {
+		t.Fatalf("page %+v", p.Jobs)
 	}
-	if p := h.Finished(Filter{Limit: 5}); p.Last != nil || len(p.Jobs) != 3 {
+	if p := h.Finished(Filter{Limit: 5}); len(p.Jobs) != 3 {
 		t.Fatalf("a query without a box: %+v", p)
 	}
 }
@@ -64,7 +63,7 @@ func TestHistoryRangeAndPrune(t *testing.T) {
 
 	r := h.Range(dash.RangeDay, Live{Mode: modeRec{Mode: "mypc"}, MemCap: 12 << 30})
 	b := r.Buckets[21] // 16:00, both jobs
-	if b.Jobs.ByResult["pass"] != 1 || b.Jobs.ByResult["fail"] != 1 || b.Jobs.ByRepo["widget"] != 2 || b.MedianSeconds.ByRepo["widget"] != 600 {
+	if b.Jobs.ByResult["pass"] != 1 || b.Jobs.ByResult["fail"] != 1 || b.Jobs.ByRepo["widget"] != 2 {
 		t.Fatalf("16:00 bucket: %+v", b)
 	}
 	if r.Buckets[22].BoxHours.BySize["medium"] != 1 || r.Buckets[22].MemUsed != 4<<30 ||
@@ -95,16 +94,6 @@ func TestHistoryRangeAndPrune(t *testing.T) {
 	}
 	if r.Previous.ByResult["pass"] != 0 || r.Previous.BoxHours != 0 || dash.Total(r.Buckets).ByResult["fail"] != 1 {
 		t.Fatalf("day's previous: %+v", r.Previous)
-	}
-	// Jobs 1 and 2 were recorded before jobs carried their box's UID: a box asks for them by the
-	// time rule, from dash.BoxJobSkew before it was made.
-	boxA := dash.Box{Name: "a", UID: "u-a", CreatedAt: t0.Add(-90*time.Minute + time.Minute)}
-	if p := h.Finished(Filter{Box: boxA}); len(p.Jobs) != 1 || p.Jobs[0].ID != "2" || p.Last == nil || p.Last.ID != "2" {
-		t.Fatalf("legacy jobs by time: %+v", p)
-	}
-	boxA.CreatedAt = t0.Add(-90*time.Minute + dash.BoxJobSkew + time.Second)
-	if p := h.Finished(Filter{Box: boxA}); len(p.Jobs) != 0 || p.Last != nil {
-		t.Fatalf("legacy job before the skew listed: %+v", p)
 	}
 	if p := h.Finished(Filter{Box: dash.Box{Name: "b", UID: "u-b"}}); len(p.Jobs) != 0 {
 		t.Fatalf("box filter: %+v", p)
