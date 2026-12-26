@@ -14,8 +14,7 @@ import (
 	"github.com/a-Fig/agent-box/internal/desktop"
 )
 
-// dashLookupTimeout bounds a click's lookup: two wsl.exe calls, each a second or so when the
-// distro runs.
+// dashLookupTimeout bounds a click's lookup: one wsl.exe call, a second or so when the distro runs.
 const dashLookupTimeout = 30 * time.Second
 
 // runDashboard is `boxtray.exe --dashboard --url <page>`: the dashboard's window, until it is
@@ -98,8 +97,8 @@ func (o *dashOpener) open() {
 // warmEvery spaces out warm's lookups while they fail (Tailscale not up yet in the distro).
 const warmEvery = time.Minute
 
-// warm looks the address up while the distro runs, so the first click is quick and a click after
-// Release memory still has one. Called on every status report; it runs one lookup at a time, at
+// warm looks the address up while the distro runs, so a click after WSL has stopped still
+// has one. Called on every status report; it runs one lookup at a time, at
 // most every warmEvery, until one has succeeded.
 func (o *dashOpener) warm() {
 	if !o.res.needsWarm() || time.Now().UnixNano() < o.next.Load() || !o.warming.CompareAndSwap(false, true) {

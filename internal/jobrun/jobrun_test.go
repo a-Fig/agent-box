@@ -48,16 +48,8 @@ func TestIsDisallowedMetadata(t *testing.T) {
 }
 
 func TestPayloadIncludesDigestWrappers(t *testing.T) {
-	for _, args := range [][]string{
-		{"npm run test:unit"},
-		{"npm -w packages/a test"},
-		{"npm", "--prefix", "packages/a", "test"},
-		{"echo", "hello"},
-	} {
-		got := Payload(nil, args, 0)
-		if !strings.HasPrefix(got, digest.Wrappers) {
-			t.Errorf("Payload(%q) missing digest.Wrappers", args)
-		}
+	if got := Payload(nil, []string{"echo", "hello"}, 0); !strings.HasPrefix(got, digest.Wrappers) {
+		t.Errorf("payload without digest.Wrappers: %q", got)
 	}
 }
 
@@ -118,14 +110,7 @@ func TestJustEnded(t *testing.T) {
 // A job that finds the checkout taken says so in its log, naming the job that
 // holds it, instead of an empty log that reads as a hung command (#408).
 func TestStartScriptSaysWhatItWaitsFor(t *testing.T) {
-	if runtime.GOOS != "linux" {
-		t.Skip("needs bash, flock and setsid")
-	}
-	for _, tool := range []string{"bash", "flock", "setsid", "git"} {
-		if _, err := exec.LookPath(tool); err != nil {
-			t.Skip(tool + " not found")
-		}
-	}
+	needWrapperTools(t)
 	root := t.TempDir()
 	box := filepath.Join(root, ".box")
 	if err := os.MkdirAll(box, 0o755); err != nil {

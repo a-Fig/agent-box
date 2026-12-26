@@ -26,7 +26,7 @@ func saveRun(t *testing.T, a *App, job, command string) jobRecord {
 
 func endRun(t *testing.T, a *App, job string, code int) jobEnd {
 	t.Helper()
-	end := jobEnd{Code: code, Tail: "measured\n"}
+	end := jobEnd{Code: code, Tail: "measured\n", Locator: here(a)}
 	if err := writeJSON(a.statePath(job, ".ended"), end); err != nil {
 		t.Fatal(err)
 	}

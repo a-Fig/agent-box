@@ -408,9 +408,14 @@ func TestKeptThrowawaysGiveWayToALaunch(t *testing.T) {
 	f.refuseOnce = true
 	a, out := testApp(f)
 	a.dashboardURL = "https://fixture.example.com"
-	a.HTTP = func(*http.Request) (*http.Response, error) {
-		body := io.NopCloser(strings.NewReader(`{"code":"not-found","error":"no such endpoint"}`))
-		return &http.Response{StatusCode: http.StatusNotFound, Body: body}, nil
+	a.HTTP = func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path != "/api/boxes/old-0001/evict-kept" {
+			t.Fatalf("boxd was asked for %s", r.URL.Path)
+		}
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		f.insts = f.insts[1:]
+		return &http.Response{StatusCode: http.StatusNoContent, Body: http.NoBody}, nil
 	}
 	if err := a.launch(context.Background(), "new-1", time.Hour, true, mustSize(t, "small")); err != nil {
 		t.Fatalf("launch: %v\n%s", err, out)
@@ -418,7 +423,7 @@ func TestKeptThrowawaysGiveWayToALaunch(t *testing.T) {
 	if names := f.names(); strings.Contains(names, "old-0001") || !strings.Contains(names, "fresh-0002") || !strings.Contains(names, "far-0003") {
 		t.Errorf("boxes left: %s (calls %s)", names, f.callList())
 	}
-	if calls := f.callList(); calls != "launch list list exec exec project project project project exec list config exec list delete launch" {
+	if calls := f.callList(); calls != "launch list list exec exec project project project project launch" {
 		t.Errorf("calls: %s", calls)
 	}
 	if !strings.Contains(out.String(), "box: deleted old-0001, kept after its job, to make room") {
@@ -533,7 +538,7 @@ func TestIdleRepoBoxes(t *testing.T) {
 		}
 		return c
 	}
-	f := &fakePC{t: t, kept: map[string]bool{"newer": true, "older": true, "held": true, "job-24h": true, "old-0001": true, "setup": true},
+	f := &fakePC{t: t, kept: map[string]bool{"newer": true, "older": true, "held": true, "job-24h": true, "old-0001": true, "setup": true, "stopping": true},
 		insts: []instance{
 			{Name: "newer", Status: "Running", Config: cfg("2026-11-23T13:50:00Z")},
 			{Name: "older", Status: "Running", Config: cfg("2026-11-23T12:30:00Z")},
@@ -546,6 +551,7 @@ func TestIdleRepoBoxes(t *testing.T) {
 			// boxd stopped it for idling and marked it so; an unmarked stopped box may be mid-launch.
 			{Name: "cooled", Status: "Stopped", Config: cfg("2026-11-23T13:10:00Z", jobrun.ThrowawayStopKey, jobrun.ThrowawayStopped)},
 			{Name: "stopped", Status: "Stopped", Config: cfg("2026-11-23T13:10:00Z")},
+			// boxd is stopping it for idling. It is as idle as cooled, and Incus deletes it once it stops.
 			{Name: "stopping", Status: "Running", Config: cfg("2026-11-23T13:10:00Z", jobrun.ThrowawayStopKey, "uid 2026-11-23T12:00:00Z nonce")},
 		}}
 	a, _ := testApp(f)
@@ -553,7 +559,7 @@ func TestIdleRepoBoxes(t *testing.T) {
 	for _, in := range a.spareBoxes(context.Background(), f.insts) {
 		names = append(names, in.Name)
 	}
-	if got := strings.Join(names, " "); got != "old-0001 older cooled newer" {
+	if got := strings.Join(names, " "); got != "old-0001 older cooled stopping newer" {
 		t.Errorf("spare = %q", got)
 	}
 }
@@ -794,7 +800,7 @@ func TestCLIBoxJobOnAFinishedQueuedJob(t *testing.T) {
 	// Taken off with box cancel while someone followed it: that follower says so.
 	b.gone = true
 	if err := writeJSON(e.a.statePath(queuedJobName, ".json"), jobRecord{Job: queuedJobName, Queued: true,
-		Host: &jobLocator{Remote: e.a.Remote, Project: e.a.Project}}); err != nil {
+		Host: &fleetHost{Remote: e.a.Remote, Project: e.a.Project}}); err != nil {
 		t.Fatal(err)
 	}
 	os.Remove(e.a.statePath(queuedJobName, ".notified"))

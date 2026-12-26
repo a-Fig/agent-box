@@ -372,27 +372,22 @@ dashboard() {
         install -m 0644 "$HERE/systemd/agent-box-boxd.service" /etc/systemd/system/
       fi
       install -d -m 0755 /etc/agent-box
-      # The owner is the tailnet login this node belongs to. It is read here, never written into
-      # the repo, which is public. A tagged node has no login: the list stays empty and boxd
-      # refuses everyone until it is filled in by hand.
       if [ ! -s /etc/agent-box/boxd.json ]; then
-        owner=$(tailscale status --json 2>/dev/null | python3 -c 'import json, sys
-d = json.load(sys.stdin); u = d.get("User", {}).get(str(d["Self"].get("UserID", "")), {})
-print(u.get("LoginName", "") if not d["Self"].get("Tags") else "")' 2>/dev/null || true)
-        if [ -n "$owner" ]; then owners="[\"$owner\"]"; else owners="[]"; fi
         role=""
         # Its own id and name on the page and in the fleet: boxd's default is the PC's.
         if [ "$WSL" -eq 0 ] || [ "$OVERFLOW" -eq 1 ]; then role=", \"machineId\": \"$REMOTE\", \"machineName\": \"$REMOTE\""; fi
         [ "$OVERFLOW" -eq 0 ] || role=", \"role\": \"overflow\"$role"
-        printf '{"owners": %s, "listen": "127.0.0.1:7766"%s}\n' "$owners" "$role" > /etc/agent-box/boxd.json
+        printf '{"owners": [], "listen": "127.0.0.1:7766"%s}\n' "$role" > /etc/agent-box/boxd.json
         chmod 0644 /etc/agent-box/boxd.json
       elif [ "$OVERFLOW" -eq 1 ] && ! grep -q '"role" *: *"overflow"' /etc/agent-box/boxd.json; then
         # An existing config is its owner's: it is never rewritten.
         note 'WARNING: /etc/agent-box/boxd.json has no "role": "overflow": add it by hand, or the short teardown and the idle shutdown stay off'
       fi
-      # A config written before this node joined the tailnet (an install with no auth key) has no
-      # owner. Once the tailnet names one, it is filled in: an empty list lets nobody in, so there
-      # is nothing of the owner's to overwrite.
+      # The owner is the tailnet login this node belongs to. It is read here, never written into
+      # the repo, which is public. A new config has no owner yet, nor has one written before this node
+      # joined the tailnet (an install with no auth key). An empty list lets nobody in, so there is
+      # nothing of the owner's to overwrite. A tagged node has no login: its list stays empty and
+      # boxd refuses everyone until it is filled in by hand.
       if grep -q '"owners" *: *\[ *\]' /etc/agent-box/boxd.json; then
         if python3 - <<'PY' 2>/dev/null
 import json, subprocess, sys
@@ -406,7 +401,7 @@ c["owners"] = [login]
 json.dump(c, open(p, "w"))
 PY
         then
-          note 'boxd.json had no owners: set to the tailnet login this node now belongs to'
+          note 'boxd.json: owners set to the tailnet login this node belongs to'
           boxd_new=yes
         else
           note 'WARNING: /etc/agent-box/boxd.json has no owners, so boxd lets nobody in: add your tailnet login to "owners", then: sudo systemctl restart agent-box-boxd'
@@ -646,14 +641,7 @@ note "caps: instances=$MAX_BOXES cpu=$CPU_CAP memory=$MEM_NOW (set once) disk=$D
 #   restricted.devices.unix-char=allow             /dev/dxg (default: block)
 # Elsewhere those two are `managed` and `block`, their defaults: there is no /dev/dxg, and a box
 # gets no host paths or character devices.
-# The GPU keys, checked against the reference and Incus's source on 2026-11-24
-# (internal/server/project/permissions.go, internal/server/device/disk.go): disk.paths applies
-# only with disk=allow and only to disks without pool=, so pool volumes pass as under `managed`.
-# It matches whole path components of `source`, opens the path with openat2 so a symlink can't
-# lead outside it, and refuses shift=true. No key enforces `readonly`, but boxes are unprivileged
-# and the files belong to host root, so a box can't write them. unix-char is allow or block for
-# every character device; there is no per-path key, so this lets an agent's cert attach any host
-# character device to a box, not only /dev/dxg (docs/DESIGN.md, Isolation).
+# What the GPU keys let an agent's cert do: docs/DESIGN.md, Isolation.
 # No restricted.* key stops a restricted client cert from creating a custom storage volume: the
 # reference has none for volumes (restricted.devices.disk only limits which disk DEVICES an
 # instance may have; it still lets it attach any pool volume). So the real limit is
@@ -693,43 +681,8 @@ incus storage volume set default cache size="$CACHE_SIZE" --project "$PROJECT"
 note "cache volume size=$CACHE_SIZE (a cache: it may be wiped at any time)"
 
 step "Default profile of the '$PROJECT' project"
-# Detect whether `agent-base` already exists and whether it is a legacy pre-#194 image (lacking
-# `agent_box.cloud_init=disabled`). Treat unexpected Incus read errors as failures, never as absent.
-aliases=$(incus image alias list --format csv) || die "could not list Incus image aliases"
-BASE_EXISTS=0
-BASE_LEGACY=0
-if printf '%s\n' "$aliases" | cut -d, -f1 | grep -qx agent-base; then
-  BASE_EXISTS=1
-  img_yaml=$(incus image show agent-base) || die "could not read image 'agent-base'"
-  img_ci=$(printf '%s\n' "$img_yaml" | awk '
-    /^properties:/ { in_p=1; next }
-    in_p && /^[^ ]/ { in_p=0 }
-    in_p && /^  agent_box\.cloud_init:/ {
-      sub(/^  agent_box\.cloud_init:[[:space:]]*/, "")
-      gsub(/^["'\'']|["'\'']$/, "")
-      print
-      exit
-    }
-  ')
-  [ "$img_ci" = "disabled" ] || BASE_LEGACY=1
-fi
-profile_ud=$(incus profile get default cloud-init.user-data --project "$PROJECT") \
-  || die "could not read cloud-init.user-data from profile 'default'"
-DEFER_PROFILE=0
-if [ "$BASE_LEGACY" -eq 1 ] && [ -n "$profile_ud" ]; then
-  # Do not strip legacy runtime cloud-init.user-data until a new self-contained `agent-base` has
-  # been published: ordinary reruns keep older images working, and a failed --rebuild-base leaves
-  # both the legacy image and its profile intact (#194).
-  DEFER_PROFILE=1
-  if [ "$REBUILD" -eq 1 ]; then
-    note "deferring default-profile.yaml until --rebuild-base publishes the new 'agent-base' (keeps legacy cloud-init intact if the build fails)"
-  else
-    note "keeping existing default profile (legacy 'agent-base' predates #194 and still relies on its cloud-init); run setup-host.sh --rebuild-base to rebuild the image and update the profile"
-  fi
-else
-  incus profile edit default --project "$PROJECT" < "$HERE/default-profile.yaml"
-  note "applied default-profile.yaml (medium-size defaults: limits.cpu=4, limits.memory=4GiB, 30GiB root; nesting, /cache)"
-fi
+incus profile edit default --project "$PROJECT" < "$HERE/default-profile.yaml"
+note "applied default-profile.yaml (medium-size defaults: limits.cpu=4, limits.memory=4GiB, 30GiB root; nesting, /cache)"
 
 # ---------------------------------------------------------------- Tailscale
 step "Tailscale"
@@ -750,19 +703,17 @@ else
   fi
   systemctl enable --now tailscaled >/dev/null 2>&1
 
+  # An overflow host joins under its own name, so it never takes the PC's on a shared tailnet.
+  ts_name=agent-box
+  [ "$OVERFLOW" -eq 0 ] || ts_name=$(printf 'agent-box-%s' "$REMOTE" | tr '_.' '--')
   if [ "$(ts_state)" = Running ]; then
     note "already joined the tailnet; leaving it alone"
   elif [ -n "${TS_AUTHKEY:-}" ]; then
-    # An overflow host joins under its own name, so it never takes the PC's on a shared tailnet.
-    ts_name=agent-box
-    [ "$OVERFLOW" -eq 0 ] || ts_name=$(printf 'agent-box-%s' "$REMOTE" | tr '_.' '--')
     note "joining the tailnet as '$ts_name' (auth key read from \$TS_AUTHKEY, not stored)"
     # --accept-dns=false: keep the host's resolv.conf; boxes use the incusbr0 resolver.
     tailscale up --hostname "$ts_name" --accept-dns=false --authkey "$TS_AUTHKEY"
     unset TS_AUTHKEY
   else
-    ts_name=agent-box
-    [ "$OVERFLOW" -eq 0 ] || ts_name=$(printf 'agent-box-%s' "$REMOTE" | tr '_.' '--')
     note "TS_AUTHKEY not set: NOT joined. Later: sudo tailscale up --hostname $ts_name --accept-dns=false"
     note "(or re-run this script with TS_AUTHKEY set)"
   fi
@@ -779,40 +730,23 @@ fi
 # the empty plain directory behind.
 # Warm in the default project: `agents` has features.images=false so both share storage pool
 # `default` and its images/<fp> cache, while avoiding `agents`'s caps and boxtray's ticks.
-# Still absorb that exact error once and rmdir any leftover plain dir in case of a race.
 warm_image() {
-  local img=$1 name=$2 dir="/var/lib/incus/storage-pools/default/containers/$2" out
+  local img=$1 name=$2 dir="/var/lib/incus/storage-pools/default/containers/$2"
   incus delete --force "$name" --project default >/dev/null 2>&1 || true
   rmdir "$dir" 2>/dev/null || true
-  if ! out=$(incus init "$img" "$name" --project default 2>&1); then
-    if [[ $out == *"Instance metadata contained disallowed entries"* ]]; then
-      note "absorbed Incus 7.6 btrfs first-launch metadata race while warming $img; retrying once"
-      incus delete --force "$name" --project default >/dev/null 2>&1 || true
-      rmdir "$dir" 2>/dev/null || true
-      if ! out=$(incus init "$img" "$name" --project default 2>&1); then
-        out=${out##*$'\n'}
-        if (( ${#out} > 400 )); then out="${out:0:400}..."; fi
-        printf '%s\n' "$out" >&2
-        return 1
-      fi
-    else
-      printf '%s\n' "$out" >&2
-      return 1
-    fi
-  fi
+  incus init "$img" "$name" --project default >/dev/null || return 1
   incus delete --force "$name" --project default >/dev/null || return 1
   rmdir "$dir" 2>/dev/null || true
 }
 
 # ---------------------------------------------------------------- agent-base
+aliases=$(incus image alias list --format csv) || die "could not list Incus image aliases"
+BASE_EXISTS=0
+if printf '%s\n' "$aliases" | cut -d, -f1 | grep -qx agent-base; then BASE_EXISTS=1; fi
 if [ "$BUILD_BASE" -eq 1 ]; then
   step "Building image 'agent-base'"
   if [ "$BASE_EXISTS" -eq 1 ] && [ "$REBUILD" -eq 0 ]; then
-    if [ "$BASE_LEGACY" -eq 1 ]; then
-      note "legacy alias exists (predates #194); pass --rebuild-base to rebuild it and strip cloud-init from the default profile"
-    else
-      note "alias exists; pass --rebuild-base to build again"
-    fi
+    note "alias exists; pass --rebuild-base to build again"
     warm_image agent-base agent-base-warm \
       || note "warning: couldn't warm agent-base; the first box launch will unpack it"
   else
@@ -848,29 +782,23 @@ if [ "$BUILD_BASE" -eq 1 ]; then
     ' </dev/null
     incus config unset "$builder" cloud-init.user-data --project "$PROJECT"
     incus stop "$builder" --project "$PROJECT"
-    # Publish without --alias/--reuse so Incus does not delete the previous `agent-base` image
-    # before the alias is updated (Incus 7.6 publish --reuse deletes the old image first).
-    # Then atomically retarget the existing alias via PATCH /1.0/images/aliases/agent-base (or
-    # create it on a fresh host), keeping the previous fingerprint in the store and leaving the
-    # deferred default-profile update untouched if the alias switch fails.
+    # Without --alias --reuse, which deletes the old image and its alias before it makes the new alias:
+    # a box launched in between finds no image, and an interruption there leaves none. Repointing the
+    # alias is one step.
     pub_out=$(LC_ALL=C incus publish "$builder" --project "$PROJECT" \
-      description="agent-box base: git, build-essential, Go, Node LTS, uv, JDK 17, Android SDK (lazy), gh, Chromium libraries, Docker" \
-      agent_box.cloud_init=disabled) || die "failed to publish image from '$builder'"
+      description="agent-box base: git, build-essential, Go, Node LTS, uv, JDK 17, Android SDK (lazy), gh, Chromium libraries, Docker") \
+      || die "failed to publish image from '$builder'"
     new_fp=$(printf '%s\n' "$pub_out" | awk '{ for (i=1; i<=NF; i++) if (length($i) == 64 && $i ~ /^[0-9a-f]+$/) fp=$i } END { print fp }')
     [[ "$new_fp" =~ ^[0-9a-f]{64}$ ]] || die "could not parse published image fingerprint from: $pub_out"
     if [ "$BASE_EXISTS" -eq 1 ]; then
       incus query -X PATCH -d "{\"target\":\"$new_fp\"}" \
         '/1.0/images/aliases/agent-base?project=default' >/dev/null \
-        || die "could not confirm 'agent-base' alias switch to $new_fp; skipped default-profile update"
+        || die "could not confirm 'agent-base' alias switch to $new_fp"
     else
       incus image alias create agent-base "$new_fp" --project default \
         || die "failed to create 'agent-base' alias for $new_fp"
     fi
     incus delete "$builder" --project "$PROJECT"
-    if [ "$DEFER_PROFILE" -eq 1 ]; then
-      incus profile edit default --project "$PROJECT" < "$HERE/default-profile.yaml"
-      note "applied default-profile.yaml (cloud-init.user-data removed now that 'agent-base' is rebuilt)"
-    fi
     if warm_image agent-base agent-base-warm; then
       note "published and warmed 'agent-base' (images are shared via the default project)"
     else
@@ -880,17 +808,13 @@ if [ "$BUILD_BASE" -eq 1 ]; then
 else
   step "Image 'agent-base'"
   if [ "$BASE_EXISTS" -eq 1 ]; then
-    if [ "$BASE_LEGACY" -eq 1 ]; then
-      note "legacy image exists (predates #194); run setup-host.sh --rebuild-base to rebuild it and strip cloud-init from the default profile"
-    else
-      note "exists (--rebuild-base builds it again)"
-    fi
+    note "exists (--rebuild-base builds it again)"
   else
     note "not built. box launches it, so runs fail with 'Image \"agent-base\" not found' until it is. Build with: setup-host.sh --build-base"
   fi
 fi
 
-# ---------------------------------------------------------------- VM capability
+# ---------------------------------------------------------------- expired boxes
 step "Timer that deletes expired boxes (the reaper: every minute, with or without the tray)"
 # The wrapper uses timestamp expiry until a capable boxd is installed.
 install -m 0755 "$HERE/reaper.sh" /usr/local/sbin/agent-box-reaper.new
@@ -918,16 +842,6 @@ fi
 
 dashboard
 
-step "Virtual machines (/dev/kvm)"
-if [ -e /dev/kvm ]; then
-  note "/dev/kvm present: Incus VMs (incus launch --vm) are possible."
-elif [ "$WSL" -eq 1 ]; then
-  note "/dev/kvm missing: only containers. VMs would need nested virtualization"
-  note "(.wslconfig [wsl2] nestedVirtualization=true on Windows 11, then wsl --shutdown)."
-else
-  note "/dev/kvm missing: only containers (boxes are containers, so that is enough)."
-fi
-
 connect_client
 cat <<'EOF'
 
@@ -935,4 +849,3 @@ cat <<'EOF'
   List / revoke:  incus config trust list ;  incus config trust remove <fingerprint>
 
 EOF
-trap - EXIT

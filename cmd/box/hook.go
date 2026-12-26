@@ -84,7 +84,7 @@ func (a *App) Hook(stdin io.Reader, out io.Writer) {
 		if err != nil {
 			continue
 		}
-		end, ok := target.readJobEnd(id, ".ended", rec.Host != nil)
+		end, ok := target.readJobEnd(id, ".ended")
 		if !ok {
 			continue
 		}

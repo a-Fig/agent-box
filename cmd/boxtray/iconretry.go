@@ -19,10 +19,9 @@ type iconRetry struct {
 	limit time.Duration
 	logf  func(format string, args ...any)
 
-	start  time.Time
-	tries  int
-	added  bool
-	gaveUp bool
+	start time.Time
+	tries int
+	added bool
 }
 
 // restart begins a fresh window of attempts, for instance when Explorer
@@ -31,7 +30,6 @@ func (r *iconRetry) restart() {
 	r.start = r.now()
 	r.tries = 0
 	r.added = false
-	r.gaveUp = false
 }
 
 // try makes one attempt and reports whether another should be scheduled.
@@ -48,7 +46,6 @@ func (r *iconRetry) try() (again bool) {
 	}
 	r.logf("adding the notification icon failed (attempt %d): %v", r.tries, err)
 	if r.now().Sub(r.start) >= r.limit {
-		r.gaveUp = true
 		r.logf("giving up on the notification icon after %s; the mode loop keeps running without it, and a new taskbar (Explorer restart) will try again", r.limit)
 		return false
 	}

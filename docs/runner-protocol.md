@@ -165,7 +165,9 @@ Cancels a queued or running job.
 
 ### `GET /v1/jobs/{id}/file?path=rel`
 
-Streams a tar archive of the relative path `rel` from the job's kept sandbox.
+Streams a tar archive of the relative path `rel` from the job's kept sandbox, its entries named from
+`rel`'s base name (`out/deep` gives `deep/...`). A Modal runner deployed before #801 names them from the
+whole path, and `box` takes both.
 
 - **Response:**
   - `200 OK` (`application/x-tar`): tar stream while the sandbox is kept within `keepSec`.

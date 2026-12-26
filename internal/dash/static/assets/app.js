@@ -12,6 +12,7 @@ import { connections } from "./connections.js";
 import { drift } from "./versions.js";
 import { host, hostKind, hostLink } from "./host.js";
 import { cloudStatus, cloudLink, cloudLine } from "./cloud.js";
+import { ours, askCloud } from "./laptop.js";
 import { syncTip, hint } from "./tip.js";
 
 const root = document.getElementById("root");
@@ -68,7 +69,8 @@ function sidebar(r) {
         "ul",
         { class: "sidebar-menu" },
         [...S.machines.values()].map((m) => h("li", null, fleetRow(m, r))),
-        [...S.cloudHosts.values()].map((c) => h("li", null, cloudRow(c, r))),
+        // This laptop's first, in its order, so a row stays where it is when its host's report comes.
+        [...new Set([...ours().keys(), ...S.cloudHosts.keys()])].map((name) => h("li", null, S.cloudHosts.has(name) ? cloudRow(S.cloudHosts.get(name), r) : askedRow(ours().get(name), r))),
         // Adding, changing and removing what box runs on (#410).
         h("li", null, h("a", { class: "menu-button", href: "#connections", "data-key": "nav-connections", "aria-current": r.name === "connections" ? "page" : null, onclick: () => setDrawer(false) }, icon("plus"), h("span", { class: "label" }, "Connections"))),
       ),
@@ -110,6 +112,18 @@ function fleetRow(m, r) {
     hint(hostKind(m).label + ": " + about, { class: "menu-button side-host", href: hostLink(m), "data-key": "host-" + m.id, "aria-current": r.name === "fleet" && r.key === m.id ? "page" : null, onclick: () => setDrawer(false) }, "inner"),
     icon(hostKind(m).icon),
     h("span", { class: "label side-host-text" }, h("span", { class: "side-host-name truncate" }, m.name), h("span", { class: "side-host-line" }, h("span", { class: "dot " + dot }), state)),
+  );
+}
+
+// A cloud host in this laptop's hosts.json that boxd has no report of, in box app: being asked, or as
+// it answered this laptop.
+function askedRow(c, r) {
+  const line = !c.state ? [icon("retry", "spin"), "Checking…"] : [h("span", { class: "dot " + ({ ok: "dot-on", warn: "dot-warn" }[c.state] || "dot-off") }), c.state === "down" ? "Not answering" : c.line];
+  return h(
+    "a",
+    hint(hostKind(c).label + ": " + (c.line || "This laptop's box is asking it how it is."), { class: "menu-button side-host", href: cloudLink(c), "data-key": "host-cloud-" + c.name, "aria-current": r.name === "fleet" && r.key === "cloud/" + c.name ? "page" : null, onclick: () => setDrawer(false) }, "inner"),
+    icon(hostKind(c).icon),
+    h("span", { class: "label side-host-text" }, h("span", { class: "side-host-name truncate" }, c.name), h("span", { class: "side-host-line truncate" }, line)),
   );
 }
 
@@ -266,6 +280,7 @@ function draw() {
     toastEl();
     return;
   }
+  askCloud();
   const r = route();
   // A host's page has its name as its heading (with the rename), so the top bar says where it is:
   // Fleet. Every other page's name is said once, in the top bar (#293).

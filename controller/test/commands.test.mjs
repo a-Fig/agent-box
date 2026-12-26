@@ -175,14 +175,14 @@ test("controls need an owner's Access login, and the host side the host token", 
   }
 });
 
-test("only the fifteen control paths are queued, matched segment by segment", async () => {
+test("only the eleven control paths are queued, matched segment by segment", async () => {
   const s = await setup();
   try {
     await s.put("pc");
     const accepted = CONTROL_ROUTES.map((route) => "/" + route.map((seg) =>
       seg === "{name}" ? "lantern" : seg === "{key}" ? encodeURIComponent(JOB_KEY) : seg === "{job}" ? "lantern.20261129-180000-ab12" : seg
     ).join("/"));
-    assert.equal(accepted.length, 15);
+    assert.equal(accepted.length, 11);
     for (const p of accepted) await s.queue(p, {});
     const { commands } = await s.collect("pc");
     assert.deepEqual(commands.map((c) => c.path), accepted, "queued as the page sent them");

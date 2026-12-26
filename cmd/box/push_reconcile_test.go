@@ -48,7 +48,7 @@ func saveEndedPush(t *testing.T, a *App, job, thread, profile string) {
 	if err := writeJSON(a.statePath(job, ".json"), jobRecord{Job: job, Thread: thread, T3BaseDir: profile}); err != nil {
 		t.Fatal(err)
 	}
-	if err := writeJSON(a.statePath(job, ".ended"), jobEnd{Code: 7, Tail: "saved completion"}); err != nil {
+	if err := writeJSON(a.statePath(job, ".ended"), jobEnd{Code: 7, Tail: "saved completion", Locator: &fleetHost{Remote: a.Remote, Project: a.Project}}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -110,9 +110,9 @@ func TestReconcileRetriesForSavedProfileAfterLeasesExpire(t *testing.T) {
 	})
 	ctx, cancel := context.WithTimeout(context.Background(), reconcileTestDeadline)
 	defer cancel()
-	a.reconcileProfile(ctx, profile, false)
+	a.reconcileProfile(ctx)
 	advanced.Store(int64(watchLease + time.Second))
-	a.reconcileProfile(ctx, profile, false)
+	a.reconcileProfile(ctx)
 	if len(attempts) != 0 || !a.leaseHeld(job, ".sending") {
 		t.Fatal("live leases did not protect the pending notice")
 	}
@@ -182,10 +182,8 @@ func TestReconcileKeepsLegacyAndAcknowledgementsProfileScoped(t *testing.T) {
 		t.Fatalf("another thread in the profile didn't acknowledge the result: %q", a.notifiedBy(testBareJobID))
 	}
 	saveEndedPush(t, a, legacy, a.Thread, "")
-	var spawns []string
-	a.Spawn = func(_, job string) error { spawns = append(spawns, job); return nil }
-	if got := a.safetyNet(""); !strings.Contains(got, legacy) || strings.Contains(got, testBareJobID) || !slices.Equal(spawns, []string{legacy}) {
-		t.Fatalf("per-call recovery = %q, spawns %v", got, spawns)
+	if got := a.safetyNet(""); !strings.Contains(got, legacy) || strings.Contains(got, testBareJobID) {
+		t.Fatalf("a record without a profile wasn't shown to its thread: %q", got)
 	}
 }
 
@@ -261,7 +259,7 @@ func TestWatchRecordsProfileAndKeepsAnOldUndeliveredResult(t *testing.T) {
 	a := reconciliationApp(t, profile)
 	a.Thread, a.Push = "origin", &fakePusher{}
 	a.Spawn = func(_, _ string) error { return nil }
-	if !a.startWatch(jobMeta{}, testBareJobID, false, false, false) {
+	if !a.startWatch(jobMeta{}, testBareJobID, nil, false, false, false) {
 		t.Fatal("could not save a bare job")
 	}
 	rec, err := a.readWatchRecord(testBareJobID)
@@ -272,7 +270,7 @@ func TestWatchRecordsProfileAndKeepsAnOldUndeliveredResult(t *testing.T) {
 	if got := cli.threadArgs("send", rec.Thread, "-"); !slices.Equal(got, []string{"thread", "send", "--base-dir", profile, "origin", "-"}) {
 		t.Fatalf("send args = %q", got)
 	}
-	a.recordEnd(testBareJobID, jobEnd{Code: 7})
+	a.recordEnd(testBareJobID, jobEnd{Code: 7, Locator: rec.Host})
 	old := time.Now().Add(-recordKeep - time.Hour)
 	for _, ext := range []string{".json", ".result"} {
 		if err := os.Chtimes(a.statePath(testBareJobID, ext), old, old); err != nil {
@@ -291,10 +289,31 @@ func TestWatchRecordsProfileAndKeepsAnOldUndeliveredResult(t *testing.T) {
 	}
 }
 
-func TestRelativeT3ProfileDoesNotEnableStartupRecovery(t *testing.T) {
+// A relative T3CODE_HOME names no profile. Its sessions still recover the jobs they
+// recorded, and nobody else's.
+func TestReconcileUnderARelativeT3Profile(t *testing.T) {
 	a := reconciliationApp(t, filepath.Join("relative", "profile"))
 	if got := a.t3BaseDir(); got != "" {
 		t.Fatalf("relative T3 profile was treated as stable: %q", got)
+	}
+	const other = "repo.20261126-223849-0001"
+	saveEndedPush(t, a, testBareJobID, "owner", "")
+	saveEndedPush(t, a, other, "owner", t.TempDir())
+	pusher := &fakePusher{}
+	a.Push = pusher
+	ctx, cancel := context.WithTimeout(context.Background(), reconcileTestDeadline)
+	defer cancel()
+	a.reconcileProfile(ctx)
+	for !a.exists(testBareJobID, ".notified") {
+		select {
+		case <-time.After(time.Millisecond):
+		case <-ctx.Done():
+			t.Fatal("the stored result wasn't delivered")
+		}
+	}
+	waitForReconciledWatchRelease(t, ctx, a, testBareJobID)
+	if pusher.count() != 1 || a.exists(other, ".notified") {
+		t.Fatalf("%d notices, or another profile's job was taken", pusher.count())
 	}
 }
 
@@ -303,7 +322,7 @@ func TestProfiledBareWatchUsesSavedIncusTarget(t *testing.T) {
 	a.Thread = "origin"
 	a.Spawn = func(_, _ string) error { return nil }
 	a.Push = &fakePusher{}
-	if !a.startWatch(jobMeta{}, testBareJobID, false, false, false) {
+	if !a.startWatch(jobMeta{}, testBareJobID, nil, false, false, false) {
 		t.Fatal("could not save a bare job")
 	}
 	a.Remote, a.Project = "replacement", "other"
@@ -338,11 +357,10 @@ func TestProfiledBareWatchUsesSavedIncusTarget(t *testing.T) {
 func TestBareCompletionNoticeUsesSavedWatchTarget(t *testing.T) {
 	for _, tc := range []struct {
 		name string
-		old  *jobLocator
+		old  *fleetHost
 	}{
-		{name: "another remote", old: &jobLocator{Remote: "original", Project: "work"}},
-		{name: "another project", old: &jobLocator{Remote: "replacement", Project: "agents"}},
-		{name: "unscoped legacy end"},
+		{name: "another remote", old: &fleetHost{Remote: "original", Project: "work"}},
+		{name: "another project", old: &fleetHost{Remote: "replacement", Project: "agents"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			a := reconciliationApp(t, t.TempDir())
@@ -354,7 +372,7 @@ func TestBareCompletionNoticeUsesSavedWatchTarget(t *testing.T) {
 				return Result{}, nil
 			})
 			job := testBareJobID
-			target := &jobLocator{Remote: "replacement", Project: "work"}
+			target := &fleetHost{Remote: "replacement", Project: "work"}
 			dirty := true
 			source := &dash.SourceRevision{Commit: strings.Repeat("c", 40), Dirty: &dirty, SnapshotCommit: strings.Repeat("d", 40)}
 			foreign := &dash.SourceRevision{Commit: strings.Repeat("a", 40), Dirty: &dirty, SnapshotCommit: strings.Repeat("b", 40)}
@@ -509,7 +527,7 @@ func TestOfflineWatchUsesSavedTerminalDisposition(t *testing.T) {
 			a.PausePoll = time.Hour
 			var errOut syncBuffer // what box said, for a failure's message
 			a.Err = &errOut
-			if !a.startWatch(jobMeta{}, job, false, false, false) {
+			if !a.startWatch(jobMeta{}, job, nil, false, false, false) {
 				t.Fatal("could not save the job record")
 			}
 			runner := execRunner{}
@@ -574,41 +592,6 @@ func TestOfflineWatchUsesSavedTerminalDisposition(t *testing.T) {
 // overran (#350); each wait ends as soon as its condition holds, so a passing
 // run is no slower.
 const reconcileTestDeadline = 30 * time.Second
-
-// A box mcp that starts while a detached watcher holds an ended job, waiting to retry its
-// send, can't take the job over; its first pass wakes the watcher instead (#254).
-func TestReconcileWakesASleepingDeliveryOnStartup(t *testing.T) {
-	profile := t.TempDir()
-	a := reconciliationApp(t, profile)
-	job := testBareJobID
-	saveEndedPush(t, a, job, "original-thread", profile)
-	if _, err := a.acquireLease(context.Background(), job, ".watch", watchLease); err != nil {
-		t.Fatal(err)
-	}
-	a.Push = reconcilePusher(func(context.Context, string, string) error {
-		t.Error("reconcile sent while a watcher held the job")
-		return nil
-	})
-	a.reconcileProfile(context.Background(), profile, false)
-	if a.exists(job, ".wake") {
-		t.Fatal("a later reconcile tick woke the watcher; only box mcp's first pass should")
-	}
-	a.reconcileProfile(context.Background(), profile, true)
-	if !a.exists(job, ".wake") {
-		t.Fatal("box mcp's first pass didn't wake the watcher")
-	}
-	a.WatchPoll = 0 // a real wait: only the .wake file can end it early
-	done := make(chan bool, 1)
-	go func() { done <- a.sleepUnlessWoken(context.Background(), job, time.Hour) }()
-	select {
-	case ok := <-done:
-		if !ok || a.exists(job, ".wake") {
-			t.Fatalf("woken %v, .wake left %v", ok, a.exists(job, ".wake"))
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("the watcher slept through the .wake file")
-	}
-}
 
 // syncBuffer is a bytes.Buffer that the follow's goroutines and the test can share.
 type syncBuffer struct {

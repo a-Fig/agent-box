@@ -43,10 +43,10 @@ func (a *App) boxdDo(ctx context.Context, method, path, contentType string, body
 	return a.boxdRequest(ctx, method, address, contentType, body)
 }
 
-func (a *App) boxdRequest(ctx context.Context, method, url, contentType string, body io.Reader) (int, []byte, error) {
+func (a *App) boxdSend(ctx context.Context, method, url, contentType string, body io.Reader) (*http.Response, error) {
 	req, err := http.NewRequestWithContext(ctx, method, url, body)
 	if err != nil {
-		return 0, nil, err
+		return nil, err
 	}
 	if contentType != "" {
 		req.Header.Set("Content-Type", contentType)
@@ -56,7 +56,11 @@ func (a *App) boxdRequest(ctx context.Context, method, url, contentType string, 
 	if do == nil {
 		do = http.DefaultClient.Do
 	}
-	resp, err := do(req)
+	return do(req)
+}
+
+func (a *App) boxdRequest(ctx context.Context, method, url, contentType string, body io.Reader) (int, []byte, error) {
+	resp, err := a.boxdSend(ctx, method, url, contentType, body)
 	if err != nil {
 		return 0, nil, err
 	}
@@ -72,16 +76,7 @@ func (a *App) boxdStream(ctx context.Context, path string) (*http.Response, erro
 	if address == "" {
 		return nil, errors.New("no address for boxd (incus remote " + a.Remote + ")")
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set(dash.ControlHeader, "1")
-	do := a.HTTP
-	if do == nil {
-		do = http.DefaultClient.Do
-	}
-	return do(req)
+	return a.boxdSend(ctx, http.MethodGet, address, "", nil)
 }
 
 // boxdError is boxd's message in an error body, or the status.
@@ -218,7 +213,7 @@ func (a *App) enqueue(ctx context.Context, q queueRun) (r JobResult, msg string,
 	}
 	box, _, _ := strings.Cut(rep.Job, ".")
 	if !q.new && box != q.box {
-		a.warn(fmt.Sprintf("box: %s belongs to another repo, so this run uses a throwaway %s box", q.box, q.sz.Name))
+		a.warn(fmt.Sprintf("box: %s belongs to another repo, so this run uses a throwaway %s box", q.box, mode.SizeText(q.sz.Label())))
 		q.new = true
 	}
 	pubID, err := runJobID(q.host, rep.Job, box)
@@ -527,22 +522,17 @@ func (a *App) waitQueuedJob(ctx context.Context, rec jobRecord, id jobID, seen, 
 	return out, false
 }
 
-// recordQueued writes the record of a job box run queued, so box job and box
-// cancel know it waits in boxd's queue (wasQueued). It has no thread: a CLI
+// recordQueuedOnHost writes the record of a job box run queued, so box job and
+// box cancel know it waits in boxd's queue (wasQueued). It has no thread: a CLI
 // run follows its own job, so no watcher or push is started for it.
-func (a *App) recordQueued(info jobMeta, job string, gpu, throwaway bool) {
-	a.recordQueuedOnHost(info, job, nil, gpu, throwaway)
-}
-
 func (a *App) recordQueuedOnHost(info jobMeta, job string, host *fleetHost, gpu, throwaway bool) {
 	if a.StateDir == "" || os.MkdirAll(a.StateDir, 0o755) != nil {
 		return
 	}
-	loc := &jobLocator{Remote: a.Remote, Project: a.Project}
-	if host != nil {
-		loc = locateJobHost(*host)
+	if host == nil {
+		host = &fleetHost{Remote: a.Remote, Project: a.Project}
 	}
-	rec := jobRecord{Job: job, Host: loc, Source: info.Source, Reason: info.Reason, Command: info.Command, Worktree: info.Agent.Worktree, GPU: gpu, New: throwaway, Queued: true}
+	rec := jobRecord{Job: job, Host: host, Source: info.Source, Reason: info.Reason, Command: info.Command, Worktree: info.Agent.Worktree, GPU: gpu, New: throwaway, Queued: true}
 	if err := writeJSON(a.statePath(job, ".json"), rec); err != nil {
 		a.warn("box: warning: recording queued job " + job + ": " + err.Error())
 	}

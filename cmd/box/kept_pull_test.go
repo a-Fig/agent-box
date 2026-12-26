@@ -40,7 +40,7 @@ func keptArchive(t *testing.T, files map[string]string, dirs ...string) []byte {
 // A job whose box is gone still gives its keep paths, from boxd's copy, and says until when (#258).
 func TestPullFallsBackToKeptFiles(t *testing.T) {
 	const job = "my-repo.20261123-120000-0001"
-	f := &fakePC{t: t, remotes: testRemotes, scriptErr: `Error: Instance not found`, scriptRC: 1}
+	f := &fakePC{t: t, remotes: testRemotes, gone: map[string]bool{"my-repo": true}}
 	a, out := testApp(f)
 	archive := keptArchive(t, map[string]string{"out/report.txt": "report\n", "dist/sub/a": "bin\n"}, "dist", "dist/sub")
 	var calls []string
@@ -97,7 +97,7 @@ func TestPullFallsBackToKeptFiles(t *testing.T) {
 // checkout, or an absolute one.
 func TestPullFallsBackToSavedFiles(t *testing.T) {
 	const job = "my-repo.20261123-120000-0001"
-	f := &fakePC{t: t, remotes: testRemotes, scriptErr: `Error: Instance not found`, scriptRC: 1}
+	f := &fakePC{t: t, remotes: testRemotes, gone: map[string]bool{"my-repo": true}}
 	a, out := testApp(f)
 	archive := keptArchive(t, map[string]string{"/work/my-repo/out/report.txt": "report\n", "/tmp/shots/a.png": "png\n"}, "/work/my-repo")
 	a.HTTP = func(req *http.Request) (*http.Response, error) {
@@ -138,7 +138,7 @@ func TestPullFallsBackToSavedFiles(t *testing.T) {
 
 // With no copy, a pull fails as it did before.
 func TestPullWithoutKeptFilesKeepsTheBoxError(t *testing.T) {
-	f := &fakePC{t: t, remotes: testRemotes, scriptErr: `Error: Instance not found`, scriptRC: 1}
+	f := &fakePC{t: t, remotes: testRemotes, gone: map[string]bool{"my-repo": true}}
 	a, _ := testApp(f)
 	a.HTTP = func(req *http.Request) (*http.Response, error) {
 		rec := httptest.NewRecorder()
@@ -177,7 +177,7 @@ func TestExtractKeptOverlap(t *testing.T) {
 	tw.Close()
 	gz.Close()
 	staging := t.TempDir()
-	top, matched, err := extractKept(&buf, "out", staging)
+	top, matched, err := (&App{}).extractKept(&buf, "out", staging)
 	if err != nil || !matched || strings.Join(top, ",") != "out" {
 		t.Fatalf("extract: %v %v %v", top, matched, err)
 	}
@@ -193,7 +193,7 @@ func TestExtractKeptOverlap(t *testing.T) {
 // A job boxd knows with no kept copy says so beside the box's error.
 func TestPullSaysNoKeptCopy(t *testing.T) {
 	const job = "my-repo.20261123-120000-0001"
-	f := &fakePC{t: t, remotes: testRemotes, scriptErr: `Error: Instance not found`, scriptRC: 1}
+	f := &fakePC{t: t, remotes: testRemotes, gone: map[string]bool{"my-repo": true}}
 	a, _ := testApp(f)
 	a.HTTP = func(req *http.Request) (*http.Response, error) {
 		rec := httptest.NewRecorder()
@@ -207,5 +207,12 @@ func TestPullSaysNoKeptCopy(t *testing.T) {
 	_, err := a.Pull(context.Background(), job, "out", t.TempDir())
 	if err == nil || !strings.Contains(err.Error(), "Instance not found") || !strings.Contains(err.Error(), "no kept copy") {
 		t.Errorf("err = %v", err)
+	}
+
+	f.gone = nil // the box is there, but reads from it keep dropping
+	f.readDrops = map[string]int{"pc:my-repo/work/.box/" + job + ".repo": pullTries}
+	_, err = a.Pull(context.Background(), job, "out", t.TempDir())
+	if err == nil || !strings.Contains(err.Error(), "run box pull again") || strings.Contains(err.Error(), "rerun the job") {
+		t.Errorf("after dropped reads, err = %v, want only the advice to pull again", err)
 	}
 }

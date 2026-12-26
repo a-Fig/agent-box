@@ -82,8 +82,6 @@ const usage = `usage:
                                             stops when idle (box sessions prints more)
   box expose <box> <port>|off               publish one port of a box at an owner-only HTTPS tailnet URL (off closes it)
   box mcp                                   serve MCP on stdio (box_status, box_run, box_job, box_cancel, box_pull, box_expose)
-  box watch [--state dir] <id>              follow a job and push its result to T3 (internal; started by box_run)
-  box hook                                  Claude Code PostToolUse hook for finished jobs (internal; added by box join)
   box join [--leave]                        register box mcp, install the box skill, and configure Claude Code hooks
                                             for installed agents (Claude Code, Codex, Antigravity)
   box ui [--url U]                          open the host's dashboard in your browser
@@ -108,7 +106,6 @@ Sizes & GPU (CPUs, RAM, disk; identical in every mode):
   share the card; in Shared two of size gpu don't fit. Always throwaways; exits 75 on hosts
   without a GPU; stopped by the tray in My PC.
   CPU throwaways may reuse an idle box for the same repo and size (--fresh skips reuse).
-  If an Incus image lookup hits EOF, box retries the launch once.
 
 Queue & exit codes:
   Runs that can't start now (no room, GPU busy, My PC) wait in a host's queue,
@@ -162,6 +159,33 @@ func usageText() string {
 	return fmt.Sprintf(usage, strings.Join(sizes, "; "))
 }
 
+// commandUsage is what usage says about one command, or all of usage for a name it doesn't list.
+func commandUsage(name string) string {
+	commands, _, _ := strings.Cut(usageText(), "\n\n")
+	var b strings.Builder
+	on := false
+	for line := range strings.Lines(commands + "\n" + advancedUsage) {
+		if !strings.HasPrefix(line, "   ") { // not a line that continues the entry above
+			on = strings.HasPrefix(line, "  box "+name+" ")
+		}
+		if on {
+			b.WriteString(line)
+		}
+	}
+	if b.Len() == 0 {
+		return usageText()
+	}
+	return "usage:\n" + b.String() + "box help explains the options and lists every command.\n"
+}
+
+// badUsage is the exit for wrong arguments. A flag error (parse) already printed fs's usage.
+func badUsage(fs *flag.FlagSet, parse error) int {
+	if parse == nil {
+		fs.Usage()
+	}
+	return 2
+}
+
 // envFlags collects repeated --env K=V flags.
 type envFlags map[string]string
 
@@ -202,7 +226,7 @@ func run(ctx context.Context, a *App, args []string, stdin io.Reader) int {
 	}
 	fs := flag.NewFlagSet("box "+args[0], flag.ContinueOnError)
 	fs.SetOutput(a.Err)
-	fs.Usage = func() { fmt.Fprint(a.Err, usageText()) }
+	fs.Usage = func() { fmt.Fprint(a.Err, commandUsage(args[0])) }
 	fail := func(err error) int {
 		fmt.Fprintln(a.Err, "box:", err)
 		return 1
@@ -239,8 +263,8 @@ func run(ctx context.Context, a *App, args []string, stdin io.Reader) int {
 		size := fs.String("size", "", mode.SizeNames()+" (default "+mode.DefaultSize+")")
 		gpu := fs.Bool("gpu", false, "give the box the GPU; without --size, a box of size gpu")
 		reason := fs.String("reason", "", "why this needs a box (optional; 10 to 300 characters)")
-		if parseInterspersed(fs, args[1:]) != nil || fs.NArg() > 1 {
-			return 2
+		if err := parseInterspersed(fs, args[1:]); err != nil || fs.NArg() > 1 {
+			return badUsage(fs, err)
 		}
 		if *gpu {
 			*size = mode.WithGPU(*size)
@@ -267,7 +291,6 @@ func run(ctx context.Context, a *App, args []string, stdin io.Reader) int {
 		host := fs.String("host", "", "run only on this configured host, or on these (comma-separated)")
 		isNew := fs.Bool("new", false, fmt.Sprintf("use a throwaway box, deleted within %d minutes (%d on an overflow host) of the job; box pull still gets what the job wrote for a day", int(endedKeep.Minutes()), int(jobrun.OverflowKeep.Minutes())))
 		fresh := fs.Bool("fresh", false, "launch a new throwaway without reusing an idle box")
-		ttl := fs.Duration("ttl", idleTTL, "initial lifetime of a --new box before the job starts")
 		timeout := fs.Duration("timeout", 0, "kill the command after this long (exit 124)")
 		size := fs.String("size", "", "size of a box this run launches: "+mode.SizeNames()+" (default "+mode.DefaultSize+")")
 		gpu := fs.Bool("gpu", false, "run in a throwaway box with the GPU; without --size, one of size gpu")
@@ -297,7 +320,7 @@ func run(ctx context.Context, a *App, args []string, stdin io.Reader) int {
 		if err != nil {
 			return fail(err)
 		}
-		r, err := a.Run(ctx, RunOpts{Dir: dir, Cmd: fs.Args(), Box: *box, Host: *host, New: *isNew, Fresh: *fresh, TTL: *ttl, Env: envs, Timeout: *timeout, Size: *size, Reason: why, Queue: !*noQueue, Wake: !*noQueue, User: *user, Keep: keep})
+		r, err := a.Run(ctx, RunOpts{Dir: dir, Cmd: fs.Args(), Box: *box, Host: *host, New: *isNew, Fresh: *fresh, Env: envs, Timeout: *timeout, Size: *size, Reason: why, Queue: !*noQueue, Wake: !*noQueue, User: *user, Keep: keep})
 		if err == nil && r.State == stateQueued {
 			// This process follows the job through the queue and into its box (#93).
 			info := jobMeta{Reason: why, Command: displayCommand(fs.Args()), Agent: agentInfo{Worktree: dir}, Source: r.Source}
@@ -312,9 +335,8 @@ func run(ctx context.Context, a *App, args []string, stdin io.Reader) int {
 	case "job":
 		offset := fs.Int64("offset", 0, "print the log from this byte, without waiting")
 		limit := fs.Int64("limit", 0, "print at most this many bytes of the log (default 32KiB)")
-		if parseInterspersed(fs, args[1:]) != nil || fs.NArg() != 1 {
-			fmt.Fprint(a.Err, usageText())
-			return 2
+		if err := parseInterspersed(fs, args[1:]); err != nil || fs.NArg() != 1 {
+			return badUsage(fs, err)
 		}
 		paged := false
 		fs.Visit(func(f *flag.Flag) { paged = paged || f.Name == "offset" || f.Name == "limit" })
@@ -365,9 +387,8 @@ func run(ctx context.Context, a *App, args []string, stdin io.Reader) int {
 		if args[0] == "hosts" && len(args) > 1 && args[1] == "notes" {
 			return runHostNotes(ctx, a, args[2:])
 		}
-		if fs.Parse(args[1:]) != nil || fs.NArg() != 0 {
-			fmt.Fprint(a.Err, usageText())
-			return 2
+		if err := fs.Parse(args[1:]); err != nil || fs.NArg() != 0 {
+			return badUsage(fs, err)
 		}
 		dir, _ := os.Getwd()
 		listOnly := args[0] == "hosts"
@@ -390,9 +411,8 @@ func run(ctx context.Context, a *App, args []string, stdin io.Reader) int {
 		return 0
 	case "jobs":
 		box := fs.String("box", "", "only this box")
-		if fs.Parse(args[1:]) != nil || fs.NArg() != 0 {
-			fmt.Fprint(a.Err, usageText())
-			return 2
+		if err := fs.Parse(args[1:]); err != nil || fs.NArg() != 0 {
+			return badUsage(fs, err)
 		}
 		jobs, err := a.listJobs(ctx, *box)
 		if err != nil {
@@ -403,9 +423,8 @@ func run(ctx context.Context, a *App, args []string, stdin io.Reader) int {
 		}
 		return 0
 	case "cancel":
-		if fs.Parse(args[1:]) != nil || fs.NArg() != 1 {
-			fmt.Fprint(a.Err, usageText())
-			return 2
+		if err := fs.Parse(args[1:]); err != nil || fs.NArg() != 1 {
+			return badUsage(fs, err)
 		}
 		removed, cancelled, c, err := a.CancelAny(ctx, fs.Arg(0))
 		if err != nil {
@@ -418,9 +437,8 @@ func run(ctx context.Context, a *App, args []string, stdin io.Reader) int {
 		fmt.Fprintln(a.Out, cancelText(fs.Arg(0), cancelled, c))
 		return 0
 	case "pull":
-		if fs.Parse(args[1:]) != nil || fs.NArg() != 3 {
-			fmt.Fprint(a.Err, usageText())
-			return 2
+		if err := fs.Parse(args[1:]); err != nil || fs.NArg() != 3 {
+			return badUsage(fs, err)
 		}
 		dest, err := a.Pull(ctx, fs.Arg(0), fs.Arg(1), fs.Arg(2))
 		if err != nil {
@@ -434,9 +452,8 @@ func run(ctx context.Context, a *App, args []string, stdin io.Reader) int {
 		return runSetup(ctx, a, args[1:], stdin)
 	case "join":
 		leave := fs.Bool("leave", false, "unregister box and remove the skill")
-		if fs.Parse(args[1:]) != nil || fs.NArg() != 0 {
-			fmt.Fprint(a.Err, usageText())
-			return 2
+		if err := fs.Parse(args[1:]); err != nil || fs.NArg() != 0 {
+			return badUsage(fs, err)
 		}
 		c, err := a.JoinConfig(a.Out)
 		if err != nil {
@@ -447,9 +464,8 @@ func run(ctx context.Context, a *App, args []string, stdin io.Reader) int {
 		}
 		return 0
 	case "rm":
-		if fs.Parse(args[1:]) != nil || fs.NArg() != 1 {
-			fmt.Fprint(a.Err, usageText())
-			return 2
+		if err := fs.Parse(args[1:]); err != nil || fs.NArg() != 1 {
+			return badUsage(fs, err)
 		}
 		if err := a.Rm(ctx, fs.Arg(0)); err != nil {
 			return fail(err)
@@ -482,9 +498,8 @@ func run(ctx context.Context, a *App, args []string, stdin io.Reader) int {
 	case "sessions":
 		return runSessions(ctx, a, args[1:], stdin)
 	case "expose":
-		if fs.Parse(args[1:]) != nil || fs.NArg() != 2 {
-			fmt.Fprint(a.Err, usageText())
-			return 2
+		if err := fs.Parse(args[1:]); err != nil || fs.NArg() != 2 {
+			return badUsage(fs, err)
 		}
 		port, err := strconv.Atoi(fs.Arg(1))
 		if fs.Arg(1) == "off" {
@@ -497,9 +512,8 @@ func run(ctx context.Context, a *App, args []string, stdin io.Reader) int {
 		}
 		return 0
 	case "extend":
-		if fs.Parse(args[1:]) != nil || fs.NArg() != 2 {
-			fmt.Fprint(a.Err, usageText())
-			return 2
+		if err := fs.Parse(args[1:]); err != nil || fs.NArg() != 2 {
+			return badUsage(fs, err)
 		}
 		hours, err := parseExtendHours(fs.Arg(1))
 		if err != nil {
@@ -532,10 +546,9 @@ func run(ctx context.Context, a *App, args []string, stdin io.Reader) int {
 		rollback := fs.Bool("rollback", false, "swap box.old back in")
 		auto := fs.Bool("auto", false, "box mcp's hourly check, for the tray to run (#552)")
 		channel := fs.String("channel", "", "what the hourly check installs: off, stable, nightly or host")
-		if parseInterspersed(fs, args[1:]) != nil || fs.NArg() > 0 || *rollback && *tag != "" || *channel != "" && (*rollback || *tag != "") ||
+		if err := parseInterspersed(fs, args[1:]); err != nil || fs.NArg() > 0 || *rollback && *tag != "" || *channel != "" && (*rollback || *tag != "") ||
 			*auto && (*rollback || *tag != "" || *channel != "") {
-			fmt.Fprint(a.Err, usageText())
-			return 2
+			return badUsage(fs, err)
 		}
 		if *auto {
 			autoCheck(ctx, a)
@@ -585,9 +598,8 @@ func run(ctx context.Context, a *App, args []string, stdin io.Reader) int {
 		return runApp(ctx, a, fs, args[1:])
 	case "watch":
 		state := fs.String("state", a.StateDir, "directory of per-job push state")
-		if parseInterspersed(fs, args[1:]) != nil || fs.NArg() != 1 {
-			fmt.Fprint(a.Err, usageText())
-			return 2
+		if err := parseInterspersed(fs, args[1:]); err != nil || fs.NArg() != 1 {
+			return badUsage(fs, err)
 		}
 		a.StateDir = *state
 		a.DeliverFor = watchDeliverFor

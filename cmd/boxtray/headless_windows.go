@@ -22,9 +22,6 @@ const (
 	headlessMutex = `Global\agent-box-enforcer`
 )
 
-// holdTrayActive takes trayActiveMutex for the life of the process.
-func holdTrayActive() (windows.Handle, error) { return createMutex(trayActiveMutex) }
-
 func createMutex(name string) (windows.Handle, error) {
 	n, err := windows.UTF16PtrFromString(name)
 	if err != nil {

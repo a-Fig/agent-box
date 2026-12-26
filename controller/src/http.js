@@ -122,10 +122,6 @@ export const CONTROL_ROUTES = [
   ["api", "queue", "{job}", "front"],
   ["api", "boxes", "{name}", "delete"],
   ["api", "boxes", "{name}", "extend"],
-  ["api", "boxes", "{name}", "claim"],
-  ["api", "boxes", "{name}", "evict-idle"],
-  ["api", "boxes", "{name}", "evict-kept"],
-  ["api", "boxes", "{name}", "pool-expiry"],
 ];
 
 function decodeSegment(seg) {
