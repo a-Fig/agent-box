@@ -163,7 +163,7 @@ function jobMeta(j, linked) {
   return h(
     "div",
     { class: "meta" },
-    h("span", null, icon("user"), agent && linked ? h("a", { href: jobsHref({ agent }), title: "This agent's jobs" }, agent) : agent || "unknown agent", j.agent?.client ? h("span", { class: "muted" }, "· " + j.agent.client) : null),
+    h("span", null, icon("user"), agent && linked ? h("a", { href: jobsHref({ agent }), title: "This agent's jobs", "data-key": "job-" + j.key + "-agent" }, agent) : agent || "unknown agent", j.agent?.client ? h("span", { class: "muted" }, "· " + j.agent.client) : null),
     h("span", null, icon("branch"), shortRepo(j.repo), j.branch ? "@" + j.branch : ""),
     jobHost(j),
     boxName(j) && h("span", null, icon("box"), boxName(j)),
@@ -1180,7 +1180,10 @@ function matches(j) {
 }
 
 async function fetchJobs(more = false) {
-  if (!more) filtersToHash();
+  if (!more) {
+    filtersToHash();
+    list.more = false; // it was the last filters'
+  }
   // The controller has no history: Jobs lists the state's jobs, filtered here.
   if (S.cloud) return changed();
   const seq = ++list.seq;
@@ -1259,6 +1262,7 @@ const jobs = {
   },
   leave() {
     clearTimeout(this.typing); // its fetch would put the filters in the next page's address
+    address = null; // the next visit reads its filters from the address, not a search dropped here
   },
   update() {
     // Back, a bookmark or the sidebar's Jobs changed the address: its filters are the page's.

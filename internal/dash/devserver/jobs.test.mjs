@@ -187,6 +187,7 @@ test("the address keeps the filters: a reload, a job and back, the sidebar's Job
   await page.goBack();
   await result.waitFor();
   assert.equal(await result.inputValue(), "pass");
+  assert.equal(await search.inputValue(), "go test");
   await page.locator('[data-key="nav-jobs"]').click();
   await page.waitForFunction(() => location.hash === "#jobs" && !document.querySelector(".filters .on"));
   assert.equal(await search.inputValue(), "");
@@ -208,7 +209,11 @@ test("a job's page links its agent to that agent's jobs, and the search finds an
   const agent = job.agent.session;
   const agents = () => page.locator(".content a.row .meta > span:first-child").evaluateAll((els) => [...new Set(els.map((el) => el.textContent.split("·")[0].trim()))]);
   await page.locator(`[data-key="job-${job.key}"]`).click();
-  await page.locator(".content .meta").getByRole("link", { name: agent }).click();
+  const link = page.locator(".content .meta").getByRole("link", { name: agent });
+  await link.focus();
+  await event(page, "job", job); // redraws the page
+  assert.equal(await link.evaluate((el) => el === document.activeElement), true);
+  await link.click();
   await page.locator(".chip").getByText(agent).waitFor();
   await finished(page).locator("a.row").first().waitFor();
   assert.deepEqual(await agents(), [agent]);
