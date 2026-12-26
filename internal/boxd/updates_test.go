@@ -27,6 +27,10 @@ func (f *fakeReleaseLookup) Latest(ctx context.Context) (update.Release, error) 
 	return f.fn(ctx)
 }
 
+func (f *fakeReleaseLookup) Newest(context.Context) (update.Release, error) {
+	return update.Release{}, update.ErrNoStable
+}
+
 func newUpdateTestServer(t *testing.T, lookup ReleaseLookup, c *clock) (*Watcher, *fakeIncus, *httptest.Server) {
 	t.Helper()
 	f := &fakeIncus{cfg: map[string]string{"user.agent-box.mode": dash.ModeShared}}
@@ -223,70 +227,6 @@ func TestUpdateCheckLifecycleAndAuth(t *testing.T) {
 	}
 }
 
-type joiningContext struct {
-	context.Context
-	joined chan struct{}
-}
-
-func (c joiningContext) Done() <-chan struct{} {
-	close(c.joined)
-	return c.Context.Done()
-}
-
-func TestUpdateCheckCoalescesConcurrentClicks(t *testing.T) {
-	release := make(chan struct{})
-	lookup := &fakeReleaseLookup{fn: func(ctx context.Context) (update.Release, error) {
-		select {
-		case <-release:
-			return update.Release{Tag: "v0.4.0"}, nil
-		case <-ctx.Done():
-			return update.Release{}, ctx.Err()
-		}
-	}}
-	checker := &UpdateChecker{Lookup: lookup}
-	var notifications atomic.Int32
-	notify := func(dash.UpdateInfo) { notifications.Add(1) }
-	type result struct {
-		info dash.UpdateInfo
-		err  error
-	}
-	join := func(ctx context.Context) <-chan result {
-		t.Helper()
-		joined := make(chan struct{})
-		out := make(chan result, 1)
-		go func() {
-			info, err := checker.check(joiningContext{ctx, joined}, notify)
-			out <- result{info, err}
-		}()
-		select {
-		case <-joined:
-		case <-ctx.Done():
-			t.Fatal("caller did not join the check")
-		}
-		return out
-	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	first, cancelFirst := context.WithCancel(ctx)
-	defer cancelFirst()
-	a, b := join(first), join(ctx)
-	cancelFirst()
-	if err := (<-a).err; !errors.Is(err, context.Canceled) {
-		t.Fatalf("first caller: %v, want context.Canceled", err)
-	}
-	close(release)
-	if got := <-b; got.err != nil || got.info.Latest != "v0.4.0" {
-		t.Fatalf("second caller: %+v", got)
-	}
-	if lookups, events := lookup.calls.Load(), notifications.Load(); lookups != 1 || events != 1 {
-		t.Fatalf("coalesced checks: %d lookups, %d events", lookups, events)
-	}
-	if _, err := checker.check(ctx, notify); err != nil || lookup.calls.Load() != 2 {
-		t.Fatalf("next check: err=%v calls=%d", err, lookup.calls.Load())
-	}
-}
-
 func TestUpdateCheckUnconfigured(t *testing.T) {
 	c := &clock{t: t0}
 	_, _, ts := newUpdateTestServer(t, nil, c)
@@ -295,5 +235,28 @@ func TestUpdateCheckUnconfigured(t *testing.T) {
 	json.Unmarshal(body, &eb)
 	if code != http.StatusBadGateway || eb.Code != dash.CodeUpdateCheck {
 		t.Fatalf("unconfigured: %d %s", code, body)
+	}
+}
+
+// leavingLookup is a page that closes once the stable release is found.
+type leavingLookup struct{ leave context.CancelFunc }
+
+func (leavingLookup) Latest(context.Context) (update.Release, error) {
+	return update.Release{Tag: "v0.3.1"}, nil
+}
+
+func (l leavingLookup) Newest(ctx context.Context) (update.Release, error) {
+	l.leave()
+	return update.Release{}, ctx.Err()
+}
+
+// A check its page left halfway says nothing: it would clear a nightly known from before.
+func TestUpdateCheckLeftHalfwayKeepsWhatWasKnown(t *testing.T) {
+	ctx, leave := context.WithCancel(context.Background())
+	known := dash.UpdateInfo{Latest: "v0.3.0", Nightly: "v0.3.1-nightly.20261126.1", CheckedAt: t0}
+	c := &UpdateChecker{Lookup: leavingLookup{leave}, info: known}
+	_, err := c.check(ctx, func(i dash.UpdateInfo) { t.Errorf("announced %+v", i) })
+	if !errors.Is(err, context.Canceled) || c.info != known {
+		t.Fatalf("%v, now %+v", err, c.info)
 	}
 }

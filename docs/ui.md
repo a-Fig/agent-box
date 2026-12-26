@@ -551,7 +551,7 @@ controller, which counts the minute from when it queued the control, is the one 
 | `POST /api/asks/{code}` | `{approve}`, the owner's answer. 200 with the requests still waiting, 404 when that computer isn't. |
 | `GET /api/clients` | `[{name, fingerprint}]`, the certificates Incus limits to the boxes' project. `name` is empty for one added with a pasted line. |
 | `POST /api/clients/{fingerprint}/remove` | `{}`. 200 with the ones left. |
-| `POST /api/updates/check` | `{}`. Queries GitHub for the latest stable release (read-only, coalescing concurrent clicks), updates `State.updates`, broadcasts `updates` over SSE, and answers 200 with `{latest, checkedAt}` (or 502 `update-check` on lookup failure). |
+| `POST /api/updates/check` | `{}`. Queries GitHub for the latest stable release (read-only), updates `State.updates`, broadcasts `updates` over SSE, and answers 200 with `{latest, checkedAt}` (or 502 `update-check` on lookup failure). |
 | `POST /api/queue/{job}/cancel` | `{}`, `job` being `<box>.<id>`. 204. 409 `not-running` unless the job is waiting. |
 | `POST /api/queue/{job}/front` | `{}`. 200 with the `Job` at place 1; the others' new places follow as `job` events. 409 `not-running` unless the job is waiting. |
 | `GET /api/queue/{job}`, `POST /api/queue` | the queue itself, for `box` (docs/queue.md) |

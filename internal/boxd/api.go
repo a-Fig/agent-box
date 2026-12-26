@@ -1,7 +1,6 @@
 package boxd
 
 import (
-	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -18,6 +17,7 @@ import (
 
 	"github.com/a-Fig/agent-box/internal/dash"
 	"github.com/a-Fig/agent-box/internal/dash/static"
+	"github.com/a-Fig/agent-box/internal/mask"
 )
 
 // Server is boxd's HTTP API and page (docs/ui.md, "API"). Wrap it in Owners.
@@ -237,9 +237,8 @@ func (s *Server) log(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	chunk, err := readLog(r.Context(), s.W.Incus, j, offset)
-	var ee *ExitError
 	switch {
-	case errors.As(err, &ee) && ee.Code == 3:
+	case errors.Is(err, fs.ErrNotExist):
 		writeError(w, http.StatusNotFound, dash.CodeNotFound, "the job's log is gone")
 	case err != nil:
 		writeError(w, http.StatusBadGateway, dash.CodeIncus, "reading the log: "+err.Error())
@@ -282,7 +281,16 @@ func readStoppedLog(ctx context.Context, inc Incus, j dash.Job, offset, limit in
 	if err := checkStoppedJob(ctx, inc, j); err != nil {
 		return dash.LogChunk{}, err
 	}
+	return logPage(data, offset, size, raw), nil
+}
+
+// logPage is a page of a log that was size bytes when read: data, from offset, cut at a character's
+// start unless raw. It is marked stopped, which readLog undoes for a running box's.
+func logPage(data []byte, offset, size int64, raw bool) dash.LogChunk {
 	if !raw && offset+int64(len(data)) < size {
+		// A character cut by the chunk's end comes whole in the next one. At
+		// the log's end nothing more follows, so the bytes are kept: dropping
+		// them would never reach eof.
 		if cut := cutUTF8(data); len(cut) > 0 {
 			data = cut
 		}
@@ -292,7 +300,7 @@ func readStoppedLog(ctx context.Context, inc Incus, j dash.Job, offset, limit in
 	if raw && !utf8.Valid(data) {
 		chunk.DataBase64 = base64.StdEncoding.EncodeToString(data)
 	}
-	return chunk, nil
+	return chunk
 }
 
 func checkStoppedJob(ctx context.Context, inc Incus, j dash.Job) error {
@@ -313,25 +321,13 @@ func checkStoppedJob(ctx context.Context, inc Incus, j dash.Job) error {
 func readLog(ctx context.Context, inc Incus, j dash.Job, offset int64) (dash.LogChunk, error) {
 	ctx, cancel := context.WithTimeout(ctx, execTimeout)
 	defer cancel()
-	out, err := inc.Exec(ctx, j.Box, logScript(j.Box+"."+j.ID, offset))
+	data, size, err := inc.FileRange(ctx, j.Box, jobDir+"/"+j.Box+"."+j.ID+".log", offset, dash.MaxLogChunk)
 	if err != nil {
 		return dash.LogChunk{}, err
 	}
-	line, data, _ := bytes.Cut(out, []byte("\n"))
-	size, err := strconv.ParseInt(string(bytes.TrimSpace(line)), 10, 64)
-	if err != nil {
-		return dash.LogChunk{}, errors.New("bad log size")
-	}
-	if offset+int64(len(data)) < size {
-		// A character cut by the chunk's end comes whole in the next one. At
-		// the log's end nothing more follows, so the bytes are kept: dropping
-		// them would never reach eof.
-		if cut := cutUTF8(data); len(cut) > 0 {
-			data = cut
-		}
-	}
-	next := offset + int64(len(data))
-	return dash.LogChunk{Offset: next, Data: strings.ToValidUTF8(string(data), "�"), EOF: next >= size}, nil
+	chunk := logPage(data, offset, size, false)
+	chunk.Stopped, chunk.LogBytes = false, 0
+	return chunk, nil
 }
 
 func (s *Server) history(w http.ResponseWriter, r *http.Request) {
@@ -349,15 +345,14 @@ func (s *Server) history(w http.ResponseWriter, r *http.Request) {
 // refusal records a run box turned away (docs/ui.md, "Refusals").
 func (s *Server) refusal(w http.ResponseWriter, r *http.Request) {
 	var b dash.RefusalBody
-	if err := json.NewDecoder(r.Body).Decode(&b); err != nil {
-		writeError(w, http.StatusBadRequest, dash.CodeBadRequest, "bad JSON: "+err.Error())
+	if !decode(w, r, &b) {
 		return
 	}
 	if !slices.Contains(dash.Refusals, b.Why) {
 		writeError(w, http.StatusBadRequest, dash.CodeBadRequest, "why is one of "+strings.Join(dash.Refusals, ", "))
 		return
 	}
-	b.Reason, b.Size, b.Repo, b.Agent = clip(b.Reason, 300), clip(b.Size, 16), Mask(clip(b.Repo, 300)), clip(b.Agent, 100)
+	b.Reason, b.Size, b.Repo, b.Agent = clip(b.Reason, 300), clip(b.Size, 16), mask.Mask(clip(b.Repo, 300)), clip(b.Agent, 100)
 	s.W.record(record{Type: recRefusal, Refusal: &b})
 	w.WriteHeader(http.StatusNoContent)
 }

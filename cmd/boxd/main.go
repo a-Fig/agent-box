@@ -92,9 +92,7 @@ func main() {
 		cfg, _ := boxd.LoadConfig(*cfgPath)
 		w := &boxd.Watcher{Incus: sock, Now: time.Now, Logf: log.Printf, Overflow: cfg.Role == boxd.RoleOverflow}
 		reapErr := w.ReapExpired(ctx, *dryRun)
-		cacheStore := boxd.NewHostCacheStore(sock, boxd.HostCacheVolumeDir(*project))
-		_, cacheErr := boxd.TrimGoCache(ctx, cacheStore, time.Now, *dryRun, log.Printf)
-		_ = cacheStore.Close()
+		cacheErr := boxd.TrimGoCache(ctx, sock, boxd.HostCacheVolumeDir(*project), *dryRun, log.Printf)
 		if reapErr != nil {
 			log.Fatalf("reaper: %v", reapErr)
 		}
@@ -144,7 +142,7 @@ func main() {
 
 	srv := &boxd.Server{
 		W:               w,
-		Updates:         &boxd.UpdateChecker{Lookup: update.Client{}, BaseCtx: ctx},
+		Updates:         &boxd.UpdateChecker{Lookup: update.Client{}},
 		ReuseThrowaways: cfg.ReuseThrowaways,
 	}
 	if *page != "" {
