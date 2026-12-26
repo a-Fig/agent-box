@@ -76,9 +76,8 @@ func exposeTool(a *App, args string) map[string]any {
 }
 
 func toolText(res map[string]any) (string, bool) {
-	c := res["content"].([]map[string]any)
 	isErr, _ := res["isError"].(bool)
-	return c[0]["text"].(string), isErr
+	return text(res), isErr
 }
 
 // box_expose publishes only this worktree's boxes: the repo's box or one of
@@ -140,10 +139,10 @@ func TestBoxExposeTool(t *testing.T) {
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
 	}
 	for args, want := range map[string]string{
-		`{"dir":` + jsonQuote(dir) + `}`:                           "port must be 1-65535",
-		`{"dir":` + jsonQuote(dir) + `,"port":70000}`:              "port must be 1-65535",
-		`{"dir":` + jsonQuote(dir) + `,"port":8000,"off":true}`:    "not both",
-		`{"dir":` + jsonQuote(dir) + `,"port":8000,"box":"other"}`: "isn't this repo's box",
+		`{"dir":` + jsonString(dir) + `}`:                           "port must be 1-65535",
+		`{"dir":` + jsonString(dir) + `,"port":70000}`:              "port must be 1-65535",
+		`{"dir":` + jsonString(dir) + `,"port":8000,"off":true}`:    "not both",
+		`{"dir":` + jsonString(dir) + `,"port":8000,"box":"other"}`: "isn't this repo's box",
 	} {
 		if text, isErr := toolText(exposeTool(a, args)); !isErr || !strings.Contains(text, want) {
 			t.Errorf("%s: %q", args, text)
@@ -152,18 +151,16 @@ func TestBoxExposeTool(t *testing.T) {
 	if cfg[jobrun.PortKey] != "" {
 		t.Fatalf("a refused call set the port: %q", cfg[jobrun.PortKey])
 	}
-	text, isErr := toolText(exposeTool(a, `{"dir":`+jsonQuote(dir)+`,"port":8000}`))
+	text, isErr := toolText(exposeTool(a, `{"dir":`+jsonString(dir)+`,"port":8000}`))
 	if isErr || cfg[jobrun.PortKey] != "8000" || !strings.Contains(text, "https://pc.example.ts.net:7801/ -> port 8000 of my-repo (your tailnet login only") {
 		t.Fatalf("publish: %q, key %q", text, cfg[jobrun.PortKey])
 	}
 	// Claude Code shows structuredContent, not the text (#33): the address is there too.
-	if res := exposeTool(a, `{"dir":`+jsonQuote(dir)+`,"port":8000}`); !strings.Contains(res["structuredContent"].(map[string]any)["result"].(string), "https://pc.example.ts.net:7801/") {
+	if res := exposeTool(a, `{"dir":`+jsonString(dir)+`,"port":8000}`); !strings.Contains(res["structuredContent"].(map[string]any)["result"].(string), "https://pc.example.ts.net:7801/") {
 		t.Fatalf("publish: %q, key %q", text, cfg[jobrun.PortKey])
 	}
-	text, isErr = toolText(exposeTool(a, `{"dir":`+jsonQuote(dir)+`,"off":true}`))
+	text, isErr = toolText(exposeTool(a, `{"dir":`+jsonString(dir)+`,"off":true}`))
 	if isErr || cfg[jobrun.PortKey] != "" || !strings.Contains(text, "publishes no port now") {
 		t.Fatalf("off: %q, key %q", text, cfg[jobrun.PortKey])
 	}
 }
-
-func jsonQuote(s string) string { b, _ := json.Marshal(s); return string(b) }

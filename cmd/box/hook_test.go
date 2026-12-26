@@ -22,6 +22,7 @@ func hookJob(t *testing.T, a *App, job, thread string, end *jobEnd, notified boo
 		t.Fatal(err)
 	}
 	if end != nil {
+		end.Locator = here(a)
 		if err := writeJSON(a.statePath(job, ".ended"), *end); err != nil {
 			t.Fatal(err)
 		}
@@ -329,7 +330,7 @@ func TestHookSkipsSubagentsAndOtherSessions(t *testing.T) {
 	a := e.a
 	job := "widget.20261123-115000-aaaa"
 	writeJSON(a.statePath(job, ".json"), jobRecord{Job: job, Thread: "thread-a", Session: "sess-1", Command: "go test ./..."})
-	writeJSON(a.statePath(job, ".ended"), jobEnd{Code: 0, Took: 9})
+	writeJSON(a.statePath(job, ".ended"), jobEnd{Code: 0, Took: 9, Locator: here(a)})
 	for _, ev := range []string{`{"session_id":"sess-1","agent_id":"sub-1"}`, `{"session_id":"sess-2"}`} {
 		var out bytes.Buffer
 		a.Hook(strings.NewReader(ev), &out)

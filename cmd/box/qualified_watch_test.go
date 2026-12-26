@@ -30,7 +30,7 @@ func TestQualifiedWatchRestartsOnSavedHosts(t *testing.T) {
 	}
 	westID := requireQualifiedJobID(t, west, testBareJobID).ID
 	eastID := requireQualifiedJobID(t, east, testBareJobID).ID
-	if !a.startWatchOnHost(jobMeta{}, westID, west, false, false, false) || !a.startWatchOnHost(jobMeta{}, eastID, east, false, false, true) {
+	if !a.startWatch(jobMeta{}, westID, &west, false, false, false) || !a.startWatch(jobMeta{}, eastID, &east, false, false, true) {
 		t.Fatal("qualified watchers did not start")
 	}
 	if !slices.Equal(spawns, []string{westID, eastID}) {
@@ -41,20 +41,19 @@ func TestQualifiedWatchRestartsOnSavedHosts(t *testing.T) {
 		host fleetHost
 	}{{westID, west}, {eastID, east}} {
 		rec, err := a.readWatchRecord(tc.id)
-		want := jobLocator{Name: tc.host.Name, Remote: tc.host.Remote, Project: tc.host.Project, DashboardURL: tc.host.DashboardURL, Priority: tc.host.Priority}
-		if err != nil || rec.Host == nil || *rec.Host != want || rec.Thread != "thread-owner" {
+		if err != nil || rec.Host == nil || *rec.Host != tc.host || rec.Thread != "thread-owner" {
 			t.Fatalf("record for %s = %+v, %v", tc.id, rec, err)
 		}
 	}
 
-	// Priority propagates cleanly through locateJobHost -> watchHost.
+	// A job record keeps its host's priority.
 	prioHost := west
 	prioHost.Priority = 12
 	idObj, err := parseJobID(westID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, err := (jobRecord{Host: locateJobHost(prioHost)}).watchHost(idObj); err != nil || got != prioHost {
+	if got, err := (jobRecord{Host: &prioHost}).watchHost(idObj); err != nil || got != prioHost {
 		t.Fatalf("watchHost priority round-trip = %+v, %v; want %+v", got, err, prioHost)
 	}
 
@@ -65,25 +64,6 @@ func TestQualifiedWatchRestartsOnSavedHosts(t *testing.T) {
 	moved := east
 	moved.DashboardURL = "https://example.com/moved"
 	writeLookupTestHosts(t, moved)
-	spawns = nil
-	restarted.safetyNet("")
-	if len(spawns) != 0 {
-		t.Fatalf("another thread recovered watchers: %v", spawns)
-	}
-	restarted.Thread = "thread-owner"
-	restarted.safetyNet(westID)
-	if !slices.Equal(spawns, []string{eastID}) {
-		t.Fatalf("recovery used the wrong ID for its skip key: %v", spawns)
-	}
-	spawns = nil
-	restarted.safetyNet("")
-	slices.Sort(spawns)
-	wantSpawns := []string{westID, eastID}
-	slices.Sort(wantSpawns)
-	if !slices.Equal(spawns, wantSpawns) {
-		t.Fatalf("restarted watchers = %v, want %v", spawns, wantSpawns)
-	}
-
 	var follows []string
 	restarted.R = lookupRunner(func(_ context.Context, cmd Cmd) (Result, error) {
 		if len(cmd.Args) < 4 {
@@ -193,19 +173,19 @@ func TestQualifiedWatchRejectsInvalidSavedRecords(t *testing.T) {
 		return nil, nil
 	}
 	id := requireQualifiedJobID(t, west, testBareJobID).ID
-	if a.startWatchOnHost(jobMeta{}, id, east, false, false, false) || a.exists(id, ".json") {
+	if a.startWatch(jobMeta{}, id, &east, false, false, false) || a.exists(id, ".json") {
 		t.Fatal("mismatched locator was saved at startup")
 	}
 	for _, tc := range []struct {
 		name, job, want string
-		host            *jobLocator
+		host            *fleetHost
 		queued          bool
 	}{
 		{name: "different job", job: requireQualifiedJobID(t, east, testBareJobID).ID, want: "record does not match"},
 		{name: "missing host", job: id, want: "no saved host"},
-		{name: "different project", job: id, host: &jobLocator{Remote: west.Remote, Project: east.Project}, want: "saved host does not match"},
-		{name: "invalid dashboard", job: id, host: &jobLocator{Remote: west.Remote, Project: west.Project, DashboardURL: "https://user@example.com"}, want: "invalid saved dashboard URL"},
-		{name: "queue outside agents", job: id, host: &jobLocator{Remote: west.Remote, Project: west.Project}, queued: true, want: "boxd cannot follow queued job"},
+		{name: "different project", job: id, host: &fleetHost{Remote: west.Remote, Project: east.Project}, want: "saved host does not match"},
+		{name: "invalid dashboard", job: id, host: &fleetHost{Remote: west.Remote, Project: west.Project, DashboardURL: "https://user@example.com"}, want: "invalid saved dashboard URL"},
+		{name: "queue outside agents", job: id, host: &fleetHost{Remote: west.Remote, Project: west.Project}, queued: true, want: "boxd cannot follow queued job"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if err := writeJSON(a.statePath(id, ".json"), jobRecord{Job: tc.job, Thread: a.Thread, Host: tc.host, Queued: tc.queued}); err != nil {

@@ -92,28 +92,13 @@ func TestMCPJobIDSurvivesLongLog(t *testing.T) {
 	f := &fakePC{t: t, insts: []instance{{Name: "agent-box", Status: "Running"}},
 		log: strings.Repeat("x", 40<<10) + "\n", exit: "4\n"}
 	a, _ := testApp(f)
-	in := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"box_job","arguments":{"id":"agent-box.20261123-120000-0001"}}}`
-	var out bytes.Buffer
-	if err := serveMCP(context.Background(), a, strings.NewReader(in), &out); err != nil {
-		t.Fatal(err)
+	text, st := pushEnv{a: a}.call(t, "box_job", map[string]any{"id": "agent-box.20261123-120000-0001"})
+	// Claude Code shows structuredContent, not the text, when a result has both
+	// (#33): the log tail must be there too.
+	if st["job"] != "agent-box.20261123-120000-0001" || st["box"] != "agent-box" || st["state"] != stateDone || st["exitCode"] != 4.0 || !strings.Contains(fmt.Sprint(st["tail"]), "xxx") {
+		t.Errorf("structuredContent = %.500v", st)
 	}
-	var r struct {
-		Result struct {
-			Content []struct {
-				Text string `json:"text"`
-			} `json:"content"`
-			Structured JobResult `json:"structuredContent"`
-			IsError    bool      `json:"isError"`
-		} `json:"result"`
-	}
-	if err := json.Unmarshal(out.Bytes(), &r); err != nil {
-		t.Fatal(err)
-	}
-	want := JobResult{Job: "agent-box.20261123-120000-0001", Box: "agent-box", State: stateDone, Code: 4}
-	if r.Result.Structured != want {
-		t.Errorf("structuredContent = %+v", r.Result.Structured)
-	}
-	first, rest, _ := strings.Cut(r.Result.Content[0].Text, "\n")
+	first, rest, _ := strings.Cut(text, "\n")
 	if first != "job agent-box.20261123-120000-0001 on box agent-box: done, exit code: 4" {
 		t.Errorf("first line = %q", first)
 	}
@@ -148,50 +133,17 @@ func TestMCPCancelDetaches(t *testing.T) {
 	}
 }
 
-func readJobNotice(t *testing.T, dec *json.Decoder, event string) jobNotice {
-	t.Helper()
-	var msg struct {
-		Method string
-		Params struct {
-			Level string
-			Data  struct {
-				jobNotice
-				RequestID json.RawMessage `json:"requestId"`
-			}
-		}
-	}
-	if err := dec.Decode(&msg); err != nil {
-		t.Fatal(err)
-	}
-	if msg.Method != "notifications/message" || msg.Params.Level != "info" || msg.Params.Data.Event != event || len(msg.Params.Data.RequestID) == 0 {
-		t.Fatalf("expected %s notice, got %+v", event, msg)
-	}
-	return msg.Params.Data.jobNotice
-}
-
-func TestMCPRunNoticesDeliveredBeforeCancel(t *testing.T) {
+func TestMCPRunCancelDetaches(t *testing.T) {
 	f := &fakePC{t: t, block: true}
 	a, _ := testApp(f)
-	repoJSON, err := json.Marshal(newRepo(t))
-	if err != nil {
-		t.Fatal(err)
-	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	input, request := io.Pipe()
-	output, response := io.Pipe()
 	defer request.Close()
-	defer output.Close()
-	go func() { response.CloseWithError(serveMCP(ctx, a, input, response)) }()
-	if _, err := io.WriteString(request, `{"jsonrpc":"2.0","id":"run","method":"tools/call","params":{"name":"box_run","arguments":{"dir":`+string(repoJSON)+`,"command":"true","new":true,"reason":"Run the tests in a box for this change."}}}`+"\n"); err != nil {
-		t.Fatal(err)
-	}
-	dec := json.NewDecoder(output)
-	launch := readJobNotice(t, dec, "launching_box")
-	start := readJobNotice(t, dec, "starting_job")
-	if launch.Box != "my-repo-0002" || launch.Job != "" || start.Box != launch.Box || start.Job != "my-repo-0002.20261123-120000-0001" {
-		t.Fatalf("launch = %+v; start = %+v", launch, start)
-	}
+	var out bytes.Buffer
+	done := make(chan error, 1)
+	go func() { done <- serveMCP(ctx, a, input, &out) }()
+	io.WriteString(request, `{"jsonrpc":"2.0","id":"run","method":"tools/call","params":{"name":"box_run","arguments":{"dir":`+jsonString(newRepo(t))+`,"command":"true","new":true,"reason":"Run the tests in a box for this change."}}}`+"\n")
 	for !strings.Contains(f.callList(), "file file exec config exec") {
 		select {
 		case <-ctx.Done():
@@ -199,15 +151,12 @@ func TestMCPRunNoticesDeliveredBeforeCancel(t *testing.T) {
 		case <-time.After(10 * time.Millisecond):
 		}
 	}
-	if _, err := io.WriteString(request, `{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":"run"}}`+"\n"); err != nil {
-		t.Fatal(err)
-	}
+	io.WriteString(request, `{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":"run"}}`+"\n")
 	request.Close()
-	var next rpcMsg
-	if err := dec.Decode(&next); err != io.EOF {
-		t.Fatalf("expected no reply after cancellation, got %+v, %v", next, err)
+	if err := <-done; err != nil || ctx.Err() != nil || out.Len() != 0 {
+		t.Fatalf("after cancellation: %v, reply %q", err, out.String())
 	}
-	if f.names() != launch.Box {
+	if f.names() != "my-repo-0002" {
 		t.Error("cancellation deleted the box")
 	}
 }
@@ -217,110 +166,38 @@ func TestMCPSubmoduleWarningSurvivesLongLog(t *testing.T) {
 	gitT(t, repo, "-c", "protocol.file.allow=always", "submodule", "add", "-q", newRepo(t), "dependency")
 	f := &fakePC{t: t, insts: []instance{{Name: "my-repo", Status: "Running"}}, log: strings.Repeat("x", 40<<10), exit: "0"}
 	a, _ := testApp(f)
-	repoJSON, err := json.Marshal(repo)
-	if err != nil {
-		t.Fatal(err)
-	}
-	in := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"box_run","arguments":{"dir":` + string(repoJSON) + `,"command":"true","reason":"Run the tests in a box for this change."}}}`
-	var out bytes.Buffer
-	if err := serveMCP(context.Background(), a, strings.NewReader(in), &out); err != nil {
-		t.Fatal(err)
-	}
-	dec := json.NewDecoder(&out)
-	readJobNotice(t, dec, "starting_job")
-	var reply struct {
-		Result struct {
-			Content           []struct{ Text string }
-			StructuredContent struct{ Warnings []string }
-		}
-	}
-	if err := dec.Decode(&reply); err != nil {
-		t.Fatal(err)
-	}
+	text, st := pushEnv{a: a}.call(t, "box_run", map[string]any{"dir": repo, "command": "true", "reason": "Run the tests in a box for this change."})
 	const warning = "box: warning: submodules aren't synced and will be empty in the box: dependency"
-	if got := reply.Result.StructuredContent.Warnings; len(got) != 1 || got[0] != warning {
+	if got, _ := st["warnings"].([]any); len(got) != 1 || got[0] != warning {
 		t.Errorf("warnings = %q", got)
 	}
-	if got := strings.SplitN(reply.Result.Content[0].Text, "\n", 5); len(got) < 4 ||
+	if got := strings.SplitN(text, "\n", 5); len(got) < 4 ||
 		got[1] != warning || !strings.HasPrefix(got[2], "source ") || got[3] != "[earlier output cut]" {
 		t.Error("warning and source were not shown ahead of the truncated log")
 	}
 }
 
-// Claude Code shows structuredContent, not the text, when a result has both
-// (#33): the log tail must be there too.
-func TestMCPStructuredCarriesTail(t *testing.T) {
-	f := &fakePC{t: t, insts: []instance{{Name: "agent-box", Status: "Running"}}, log: "hello\n", exit: "3\n"}
-	a, _ := testApp(f)
-	in := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"box_job","arguments":{"id":"agent-box.20261123-120000-0001"}}}`
-	var out bytes.Buffer
-	if err := serveMCP(context.Background(), a, strings.NewReader(in), &out); err != nil {
-		t.Fatal(err)
-	}
-	var r struct {
-		Result struct {
-			Structured map[string]any `json:"structuredContent"`
-		} `json:"result"`
-	}
-	if err := json.Unmarshal(out.Bytes(), &r); err != nil {
-		t.Fatal(err)
-	}
-	if s := r.Result.Structured; s["exitCode"] != 3.0 || !strings.Contains(fmt.Sprint(s["tail"]), "hello") {
-		t.Errorf("structuredContent = %v", s)
-	}
-}
-
-// A session holding an older box's tool list (#34) sends box_run with wait
-// and box and without reason: it runs, with notices, and the reason recorded
-// says none was given.
-func TestMCPOldShapedRun(t *testing.T) {
+// box_run as a client sends it: without a reason nothing runs and the error
+// says what to send; with one, the result carries the log's tail.
+func TestMCPRunNeedsAReason(t *testing.T) {
 	f := &fakePC{t: t, insts: []instance{{Name: "my-repo", Status: "Running"}}, log: "ok\n", exit: "0"}
 	a, _ := testApp(f)
-	repoJSON, err := json.Marshal(newRepo(t))
-	if err != nil {
-		t.Fatal(err)
-	}
-	in := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"box_run","arguments":{"dir":` + string(repoJSON) + `,"command":"go test ./...","timeout":"40m","wait":"2m","box":"other"}}}`
-	var out bytes.Buffer
-	if err := serveMCP(context.Background(), a, strings.NewReader(in), &out); err != nil {
-		t.Fatal(err)
-	}
-	dec := json.NewDecoder(&out)
-	readJobNotice(t, dec, "starting_job")
-	var reply struct {
-		Result struct {
-			IsError           bool
-			StructuredContent struct {
-				State    string
-				Warnings []string
-				Tail     string
-			}
+	repo := jsonString(newRepo(t))
+	for reason, want := range map[string]string{
+		``: `reason is required: give reason one or two sentences`,
+		`,"reason":"Run the tests in a box for this change."`: `\nok\n","source"`,
+	} {
+		in := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"box_run","arguments":{"dir":` + repo + `,"command":"go test ./..."` + reason + `}}}`
+		var out bytes.Buffer
+		if err := serveMCP(context.Background(), a, strings.NewReader(in), &out); err != nil {
+			t.Fatal(err)
+		}
+		if got := out.String(); strings.Count(got, "\n") != 1 || !strings.Contains(got, want) {
+			t.Errorf("box_run with %q = %s", reason, got)
 		}
 	}
-	if err := dec.Decode(&reply); err != nil {
-		t.Fatal(err)
-	}
-	s := reply.Result.StructuredContent
-	if reply.Result.IsError || s.State != stateDone || len(s.Warnings) != 3 || !strings.Contains(s.Tail, "ok") {
-		t.Fatalf("old-shaped box_run = %+v", reply.Result)
-	}
-	for i, want := range []string{"takes box", "takes wait", "needs a reason"} {
-		if !strings.Contains(s.Warnings[i], want) {
-			t.Errorf("notice %d = %q, want %q", i, s.Warnings[i], want)
-		}
-	}
-	if m, _ := metaOf(t, f); m.Reason != "(no reason given) go test ./..." {
-		t.Errorf("recorded reason = %q", m.Reason)
-	}
-}
-
-func TestMissingReason(t *testing.T) {
-	long := missingReason(strings.Repeat("x", 100))
-	if n := utf8.RuneCountInString(long); n != len("(no reason given) ")+81 || n > reasonMax {
-		t.Errorf("long command reason = %q", long)
-	}
-	if _, err := checkReason(missingReason("go"), true, "reason"); err != nil {
-		t.Errorf("a short command's default reason is refused: %v", err)
+	if len(f.starts) != 1 {
+		t.Errorf("%d jobs started, want 1", len(f.starts))
 	}
 }
 

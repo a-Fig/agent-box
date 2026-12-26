@@ -14,7 +14,7 @@ func gpuWatchEnv(t *testing.T, f *fakePC) pushEnv {
 	t.Helper()
 	f.insts = []instance{{Name: "my-repo-1234", Status: "Running", Config: gpuConfig(throwawayKey, "true")}}
 	e := newPushEnv(t, f, "thread-1")
-	if !e.a.startWatch(jobMeta{}, gpuWatchJob, true, true, false) {
+	if !e.a.startWatch(jobMeta{}, gpuWatchJob, nil, true, true, false) {
 		t.Fatal("no watch record")
 	}
 	return e

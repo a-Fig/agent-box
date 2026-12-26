@@ -84,7 +84,6 @@ func (a *App) holdJob(ctx context.Context, job, host string) (detach func(), ok 
 // awaitEnd waits for the watcher to record job's end, on the host it moved to
 // if it did. ok is false when ctx ended first.
 func (a *App) awaitEnd(ctx context.Context, job string) (end jobEnd, ok bool) {
-	looked := a.Now()
 	for {
 		if ctx.Err() != nil {
 			return jobEnd{}, false // nobody reads this call's result
@@ -106,12 +105,6 @@ func (a *App) awaitEnd(ctx context.Context, job string) (end jobEnd, ok bool) {
 				end = jobEnd{Code: exitDetached, Tail: "box: cancelled\n"}
 			}
 			return end, true
-		}
-		if a.Now().Sub(looked) > watchLease {
-			looked = a.Now()
-			if !a.leaseHeld(job, ".watch") && a.Spawn != nil {
-				a.Spawn(a.StateDir, job) // a laptop sleep or reboot kills watchers
-			}
 		}
 		if !a.sleep(ctx, holdPoll) {
 			return jobEnd{}, false
