@@ -46,22 +46,15 @@ A restricted cert can still resume an instance and edit its own `limits.cpu`. So
 
 ## Box sizes
 
-The table lives in `internal/mode/size.go`; `box`, the tray and `box help` read it there.
+The table lives in `internal/mode/size.go`; `box`, the tray and `box help` read it there, and
+[box.md](box.md#sizes) shows it.
 
-| size | CPUs | RAM | root disk |
-|---|---|---|---|
-| mini | 1 | 1GiB | 18GiB |
-| small | 2 | 2GiB | 18GiB |
-| medium (default) | 4 | 4GiB | 30GiB |
-| large | 8 | 8GiB | 40GiB |
-| gpu (`--gpu` without a size) | 6 | 8GiB | 40GiB, plus the RTX 3070 |
-
-A box is the same size in every mode (Tyler, 2026-12-11, #597): an agent that asks for a medium box gets 4 CPUs whatever the owner picked, and a switch never resizes a running box. Until then a box ran on half its CPUs in Shared and the tray rewrote them on every switch, so the same run took twice as long in Shared and changed speed under the agent. A mode now decides how many boxes fit: the project's `limits.cpu` and `limits.memory` follow it (`CPUBudgets`, `MemoryBudgets` in `internal/mode/size.go`).
+A box is the same size in every mode (Tyler, 2026-12-11, #597): an agent that asks for a medium box gets 4 CPUs whatever the owner picked, and a switch never resizes a running box. On half its CPUs in Shared, as before, the same run took twice as long and changed speed under the agent. A mode now decides how many boxes fit: the project's `limits.cpu` and `limits.memory` follow it (`CPUBudgets`, `MemoryBudgets` in `internal/mode/size.go`).
 
 - `box` launches every box with `user.box.size`, `limits.cpu`, `limits.memory` and a root disk `size` on the instance, so no extra profiles are needed. A box without the key (one launched before sizes, or by hand) is medium. Boxes are never resized.
 - The tray puts each box's `limits.cpu` back to its size's on every tick. An agent could rewrite `user.box.size` on its own box to get more CPUs; memory stays as launched, and the project caps still bound the total.
 - `boxd` picks which CPUs a box runs on (`internal/boxd/cpus.go`). Incus gives a box any N of the host's, and Chromium's software renderer pins its threads to CPUs 0 to N-1 without asking which ones the box has, so on CPUs 3, 4, 10 and 11 all of them shared one (measured 2026-12-22, #710). On every poll `boxd` writes each running box's `cpuset.cpus`: either exactly 0 to N-1, or none of those, where the pin fails and the threads use the whole box. It takes the least used CPUs, for boxes with a running job first. A box with half the host's CPUs or more (large and GPU on the PC) takes the least used of all instead: as one of those two sets a build would have only 4 of the PC's 6 cores (3 for a GPU box), and a browser gets about as many cores either way. Incus picks again whenever a box starts or stops, so a box can be back on Incus's CPUs for up to one poll (3 s).
-- Incus counts configured allocations for all boxes, including stopped boxes. With Full's 32 CPUs and 32GiB the project fits ten mini or ten small boxes (the instance cap; CPUs and memory would allow 32 mini or sixteen small), eight medium, or four large; Shared's 12 CPUs and 12GiB fit ten mini, six small, three medium or one large. The CPU and memory budgets agree on purpose, so neither runs out long before the other. The most disk any mix of sizes can reserve under those caps is 294GiB with the 30GiB cache (seven medium and three mini), and the PC holds a 20GiB `sessions` volume besides (2026-12-23), which makes 314GiB. So `limits.disk` is 320GiB and disk is never what a box waits for. At 210GiB, until 2026-12-22, runs queued for disk with 206GiB reserved and 34GiB of the pool used.
+- Incus counts configured allocations for all boxes, including stopped boxes. With Full's 32 CPUs and 32GiB the project fits ten mini or ten small boxes (the instance cap; CPUs and memory would allow 32 mini or sixteen small), eight medium, or four large; Shared's 12 CPUs and 12GiB fit ten mini, six small, three medium or one large. The CPU and memory budgets agree on purpose, so neither runs out long before the other. The most disk any mix of sizes can reserve under those caps is 294GiB with the 30GiB cache (seven medium and three mini), and the PC holds a 20GiB `sessions` volume besides (2026-12-23), which makes 314GiB. So `limits.disk` is 320GiB and disk is never what a box waits for. At 210GiB, runs queued for disk with 34GiB of the pool used.
 - The disk cap is above the btrfs pool's 200GiB on purpose (2026-11-24). Both are allocations, and real use was 3.5GiB: boxes are clones of `agent-base` and write little. What really bounds the disk is the free space on C:, where the distro's sparse VHDX lives (190GB free that day); a pool that grows past that fills C: first, so a bigger pool would buy nothing.
 - `box status` works out what fits now from the caps minus the existing boxes' CPUs, memory and count, and the disk Incus reports in `incus project info`. A size fits if it fits as things are, or once reclaimable GPU boxes (below) are deleted; in that case the CPU and memory caps are the ones the tray will set for the boxes left, max(the mode's budget, what they hold), not today's. A `box run` that Incus refuses for project limits waits in the PC's queue, like one in My PC ([queue.md](queue.md)); `--no-queue` and `box new` exit 75.
 
@@ -84,26 +77,9 @@ plus `environment.LD_LIBRARY_PATH=/usr/lib/wsl/lib` and an `environment.PATH` th
 ## Glue we write
 
 ### 1. `box` (Go, one binary, laptop): CLI + stdio MCP server, shaped like Murmur
-It uses the `incus` client's setup: the `pc` remote, its certificate and the `agents` project. Each command is also an MCP tool with the same behaviour.
+It uses the `incus` client's setup: the `pc` remote, its certificate and the `agents` project. Agents get six of its commands as MCP tools: `box_status`, `box_run`, `box_job`, `box_cancel`, `box_pull` and `box_expose`. [box.md](box.md) has every command and tool.
 
 `box` answers the `incus` commands it runs all the time itself, over Incus's REST API on connections it keeps (`cmd/box/incusapi.go`): `list`, `project get`, `project info`, `project list`, `config get`, `config set`, `exec`, `start`, `file push` of one file, and `file pull` of one file to stdout. The rest go to the `incus` command: launch, delete, recursive pulls, and any remote that isn't one HTTPS address signed in to with the client certificate. The code above it doesn't know the difference: `incusRunner` is a `Runner` that takes the same arguments and gives the same output and exit code. On 2026-12-22 a laptop with a few followed jobs started 113 `incus.exe` a minute, and each followed job held one more open. Exec needs a WebSocket client, which the standard library hasn't got, so `box` depends on [coder/websocket](https://github.com/coder/websocket), which has no dependencies of its own. `TestIncusRunnerLive` compares the two against a real host ([testing.md](testing.md#on-the-laptop)).
-
-```
-box status                       # box_status: advice line, reachability, mode, free slots, room per size, this repo's box (and size) and running jobs
-box run --reason "why" [--box name|--new] [--size S|--gpu] [--env K=V] [--timeout d] -- <cmd...>   # box_run
-box job <id> [--offset N --limit N]   # box_job: follow a job, or page through its log
-box jobs [--box name]            # box_job without an id: jobs from /work/.box (*.pid, *.exit, *.log), newest first
-box cancel <id>                  # box_cancel: kill the job's session (setsid), write .exit 130
-box pull <id|box> <path> <dir>   # box_pull: incus file pull -r into a staging dir inside <dir>
-box new [name] [--ttl 8h] [--size S|--gpu]  # CLI only: incus launch agent-base pc:<name> --project agents, with user.expires and the size
-box rm <name>                    # CLI only
-box ls                           # CLI only
-box mcp                          # serve the tools on stdio: box_status, box_run, box_job (also lists jobs), box_cancel, box_pull, box_expose
-box watch [--state dir] <job>    # follow a job and push its end into the session's T3 thread (box_run starts it detached)
-box join [--leave]               # register box mcp with claude/codex/antigravity (user scope) and install skills/box/SKILL.md
-box ui [--url U]                 # the dashboard (docs/ui.md) in the browser: https://<host>/ of the pc remote
-box app [--url U] [--wait]       # the same page in a window of its own (internal/desktop); for people, so not an MCP tool
-```
 
 `box status` reads `user.agent-box.mode` and the caps from the project, counts slots as `limits.instances` minus existing boxes, and says how many of each size fit (see Box sizes). `box join` uses `claude` and `codex`'s own CLIs to register the MCP server, and edits JSON files in place (preserving key order, other entries and BOMs, via `cmd/box/hook.go`'s ordered JSON helpers) only where there is no CLI: Claude Code's `settings.json` for `box hook`, and Antigravity's `config/mcp_config.json` (in `$GEMINI_HOME`, standalone `~/.gemini` and T3 Code's provider homes under `~/.t3/userdata/providers/antigravity/*`). Env names that look like secrets are refused, since boxes are shared.
 
@@ -203,7 +179,7 @@ Known limits. Subagents share their parent's thread, so a push wakes the parent:
 
 - `limits.cpu=N` is the real cap: the box can use at most N CPUs. `limits.cpu.allowance` and `limits.cpu.priority` only weigh Linux processes against each other, so they do nothing against Windows; what keeps Shared light for the owner is the project's CPU cap, which lets boxes hold about a third of the CPUs they may hold in Full. A box keeps its CPUs and memory in every mode. The tray sets the project caps every tick, never below what existing boxes hold (Incus refuses that), so after a switch to Shared running boxes finish, the caps tighten as they go, and new runs wait in the queue meanwhile (Memory, below).
 - **Every tick** the tray reads each instance's config from `incus list --format json` and sets only the keys that differ, so a limit an agent changed is put back, with no extra calls when nothing changed. In My PC it pauses any running instance on every tick, which also catches an agent resuming one.
-- Game detection was removed on 2026-11-25 (Tyler): the owner switches modes by hand; automatic switching may come later.
+- The owner switches modes by hand: the tray doesn't detect games (Tyler, 2026-11-25).
 - It has no client cert: it runs `incus` as root inside the distro (`wsl.exe -d agents -u root --exec incus`), over the local socket, which is admin. Agents reach Incus only over the network with their restricted cert, so they can't do what it does; anything that can run `wsl.exe` as the PC's Windows user can. The mode is stored in the `agents` project config as `user.agent-box.mode`, so `box` can read it. A mode check in `box` is advisory: an agent can ignore it. The tray's per-tick enforcement is what holds the limits.
 - The tray also holds a Windows power request while any instance is running, so the PC doesn't sleep in the middle of a job.
 - **Logon and logging.** On 2026-11-23 the tray exited with code 1 at logon and nothing recorded why, so no mode was enforced. Now it logs to `%LOCALAPPDATA%\agent-box\boxtray.log` (start, every exit path, mode changes; capped at 1 MB by dropping the older half). If adding the notification icon fails, the tray retries every 2 s for 2 min while the mode loop keeps running, and it adds the icon again on `TaskbarCreated` (Explorer restart). The `agent-box-tray` task's restart setting doesn't restart it after an error exit (#97, tried 2026-11-25); the headless enforcer covers a tray that died.
@@ -212,7 +188,6 @@ Known limits. Subagents share their parent's thread, so a push wakes the parent:
   - **At logon** the headless enforcer stands aside within a tick (5 s) and the tray applies the project's chosen mode. **At logoff** the tray's mutex goes with its process and the headless one is back within a tick, which also covers a tray that crashed (nothing restarts it before the next logon, #97). Both write the mode label, so for a tick or two after a hand-over the label may be the other one's; each tick compares it with its own mode and rewrites it if it differs.
   - **Mode requests and the chosen mode (2026-11-24).** Both enforcers run the handshake in `internal/mode/request.go` (`Manager.Handshake`), described in docs/ui.md. Every tick the active one reads `user.agent-box.mode-request` (`{mode, at, by}`). A request older than 10 minutes, unreadable, or older than the last choice made here is dropped and cleared. Otherwise it is adopted, saved to `host.json`, stored and cleared, in that order, so a failure in between loses nothing. The pick the enforcers act on is the project key `user.agent-box.chosen` (`{mode, at}`), with a copy on Windows in `%LOCALAPPDATA%\agent-box\host.json` for when WSL is off (Memory, below). A new enforcer starts from `host.json` and reads the project's before its first apply; the newer `at` wins, and is stored where it was missing. A click or an adopted request writes both. So the headless enforcer, which has no menu, takes Shared or My PC from the dashboard and keeps it, and the tray comes back to that pick. With no pick saved the tray starts from My PC, dated 1970 so that any pick or request beats it, and stores that in an empty project; the headless enforcer's Full default is never stored. A click and a request race by time (`at`, from the same PC's clock). The request key comes from the one read of the project's config each tick makes anyway (`Incus.ProjectConfigs`, which also serves the mode label and the caps), so it costs no extra `wsl.exe` spawn.
   - **Heartbeat.** Whichever enforcer is active writes `user.agent-box.tray-seen` (RFC3339 UTC, at most every 30 s) and `user.agent-box.enforcer` (`tray` or `headless`), so the dashboard can say which is running. Neither is written while the distro is down or being released: a release cancels a heartbeat in flight and waits for it (#376). When it starts enforcing, it also writes its build as `user.agent-box.tray-version` (docs/ui.md, `Version`). Each beat's keys, the machine's use (`user.agent-box.host-usage`) included, go in one `incus project set`, which Incus applies together or not at all.
-  - **Why the tray task exited 1 at 23:36 on 2026-11-23.** That was the build from before the log existed. In it a failed `newTray` (the notification icon at logon, with Explorer not ready) was `os.Exit(1)`, with nothing logged. Task Scheduler history is off on the PC and the log did not exist, so this is read from the code, not from a record. The build with the icon retry and the log has not been through a logon yet.
 
 #### Memory
 
@@ -244,12 +219,6 @@ The PC has 32 GB (Tyler, 2026-11-24: in Full, leave Windows about 6 GB). `.wslco
 
 ### 4. Cloud sessions (`box sessions`)
 T3 Code and its agents in a small service box, with a box per checkout for the commands they run, started by the first command and stopped a minute after the last ([sessions.md](sessions.md)). It is all in `cmd/box` and the sessions box's own setup: boxd and the tray see a service box and boxes with an expiry, and treat them as such.
-
-## Deferred
-Wake-on-LAN via homeserver (`wakeonlan`), automatic sleep, VMs (needs `/dev/kvm` in WSL), and egress allowlists (see pixels).
-
-## References
-code-on-incus (local only; profile and egress ideas), pixels (remote Incus backend, checkpoints, egress allowlists), Containarium and Coder (heavier control planes; not adopted). Incus docs: projects (limits are allocation caps; `restricted.*` keys), instance options (`limits.cpu` and `limits.memory` update live).
 
 ## Boxes are compute, not storage
 

@@ -66,7 +66,7 @@ type modeRec struct {
 	Mode string `json:"mode"`
 }
 
-// controlRec is something done from the page (step 4 of docs/ui.md).
+// controlRec is something done from the page (docs/ui.md, Controls).
 type controlRec struct {
 	Action string `json:"action"`
 	Target string `json:"target"`
@@ -560,8 +560,7 @@ type Filter struct {
 	// a span of History's, opened from its charts (#292).
 	Since, Until time.Time
 	// Box, when its UID is set, keeps the jobs that ran on that one box
-	// (dash.Job.RanOn), not those of another box of its name, and asks for
-	// the page's Last.
+	// (dash.Job.RanOn), not those of another box of its name.
 	Box dash.Box
 	// Before is the last job of the page before: the page is the jobs after
 	// it in newest-first order.
@@ -619,10 +618,6 @@ func (h *History) Finished(f Filter) dash.JobsPage {
 		if f.match(j) {
 			all = append(all, j)
 		}
-		if f.Box.UID != "" && j.RanOn(f.Box) && (p.Last == nil || lastEnded(*j, *p.Last)) {
-			last := *j
-			p.Last = &last
-		}
 	}
 	slices.SortFunc(all, newest)
 	p.More = len(all) > f.Limit
@@ -632,23 +627,6 @@ func (h *History) Finished(f Filter) dash.JobsPage {
 		p.Jobs[i] = *j
 	}
 	return p
-}
-
-// lastEnded says whether a ended after b, ties broken by key so the answer
-// doesn't depend on map order.
-func lastEnded(a, b dash.Job) bool {
-	ea, eb := endOf(a), endOf(b)
-	if !ea.Equal(eb) {
-		return ea.After(eb)
-	}
-	return a.Key > b.Key
-}
-
-func endOf(j dash.Job) time.Time {
-	if j.EndedAt != nil {
-		return *j.EndedAt
-	}
-	return j.StartedAt
 }
 
 // Live is what the watcher knows now, for the history's last bucket.

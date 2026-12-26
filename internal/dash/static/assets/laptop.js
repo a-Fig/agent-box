@@ -4,15 +4,9 @@
 // container for the first question after a quiet spell) holds up no other. The sidebar and the
 // Connections page share the answers.
 
-import { S, changed } from "./store.js";
+import { S, call, changed, inApp } from "./store.js";
 
-export { inApp, call, configured, probe, forget, askCloud, ours };
-
-const inApp = () => typeof window.boxConnections === "function";
-
-async function call(op, arg) {
-  return window.boxConnections(op, JSON.stringify(arg || {}));
-}
+export { configured, probe, forget, askCloud, ours };
 
 // The cloud hosts in hosts.json by name: { name, kind }, and state and line once the host has
 // answered. boxd keeps what box reports of a cloud host only until it restarts, so the sidebar

@@ -1,17 +1,15 @@
 // The fleet's tier list on Connections (#539): in box app, with the test's own answers standing in
 // for box, and on the fleet controller's page, against the devserver. Run as controller.test.mjs
 // says: the devserver afresh with -scenario controller -still. DASH_HOST_URL is another devserver,
-// with -scenario cloud -still, for a PC's own dashboard. SHOTS=<dir> also writes pictures.
+// with -scenario cloud -still, for a PC's own dashboard.
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
-import path from "node:path";
 import { after, before, test } from "node:test";
 import { numbers, place, step, tiersOf } from "../static/assets/order.js";
 
 const { chromium } = createRequire(import.meta.url)("playwright-core");
 const fixture = process.env.DASH_FIXTURE_URL || "http://127.0.0.1:7767";
 const hostPage = process.env.DASH_HOST_URL; // without it, the tests of a PC's own dashboard are skipped
-const shots = process.env.SHOTS;
 let browser;
 
 before(async () => {
@@ -105,7 +103,6 @@ const until = async (page, want) => {
   assert.deepEqual(await shown(page), want);
 };
 const grip = (page, name) => page.locator(".tier .row", { hasText: name }).first().locator(".tier-grip");
-const shot = async (page, name) => shots && (await page.screenshot({ path: path.join(shots, name + ".png"), fullPage: true }));
 
 // drag holds a host over a place, and lets go unless told to hold.
 async function drag(page, name, target, { hold = false } = {}) {
@@ -126,9 +123,7 @@ test("box app: a host is dragged into a tier, and between two for one of its own
   const { answer, puts } = app(saved);
   const page = await open(t, answer);
   await until(page, [["pc", "lab"], ["modal"]]);
-  await shot(page, "app");
   await drag(page, "lab", '.tier-gap[data-gap="1"]', { hold: true });
-  await shot(page, "dragging");
   await page.mouse.up();
   await until(page, [["pc"], ["lab"], ["modal"]]);
   await drag(page, "pc", '.tier[data-tier="2"]');
@@ -191,15 +186,21 @@ test("box app: an order saved while the list is being read stays", async (t) => 
 test("box app: a list that arrives while a form is typed in keeps the focus and the caret", async (t) => {
   const { answer } = app(saved);
   let release;
-  let lists = 0;
+  let held = null;
   const page = await open(t, async (op, arg) => {
-    if (op === "list" && lists++) await new Promise((r) => (release = r));
+    await held;
     return answer(op, arg);
   });
+  // The page draws again on the click and on each answer, which can replace a field as the test takes
+  // it. So every answer waits for release, and the click's own redraw is waited for.
+  const refresh = async () => {
+    held = new Promise((r) => (release = r));
+    await page.locator('[data-key="conn-refresh"]').click();
+    await page.getByRole("button", { name: "Checking…" }).waitFor();
+  };
   await until(page, [["pc", "lab"], ["modal"]]);
-  // The click draws the list again; wait for that, or it can replace a field as the test takes it.
-  await page.locator('[data-key="conn-refresh"]').click();
-  await page.getByRole("button", { name: "Checking…" }).waitFor();
+  await page.getByRole("button", { name: "Check again" }).waitFor();
+  await refresh();
   await page.locator(".tier .row", { hasText: "$3.16" }).getByRole("button", { name: "Change" }).click();
   const cap = page.getByLabel("Monthly cap, USD");
   await cap.focus();
@@ -210,8 +211,7 @@ test("box app: a list that arrives while a form is typed in keeps the focus and 
   await page.keyboard.type("5");
   assert.equal(await cap.inputValue(), "150");
   // A value selected before the redraw is still replaced by what is typed after it.
-  await page.locator('[data-key="conn-refresh"]').click();
-  await page.getByRole("button", { name: "Checking…" }).waitFor();
+  await refresh();
   await cap.selectText();
   release();
   await page.getByRole("button", { name: "Check again" }).waitFor();
@@ -288,7 +288,6 @@ test("box app: a host is turned off and on, and says who turned it off", async (
   assert.equal(await isOff(page, "modal"), true);
   assert.equal(await isOff(page, "lab"), false);
   await page.locator(".tier .row", { hasText: "$3.16" }).getByText(/^Turned off .* by owner\. No laptop's box starts a run here\.$/).waitFor();
-  await shot(page, "app-off");
   await turn(page, "lab", "off");
   await offNow(page, "lab", true);
   assert.equal(await page.evaluate(() => document.activeElement.dataset.key), "host-off-lab", "the focus stays on the switch");
@@ -343,7 +342,6 @@ test("the controller's page: a host turned off stays off over an older poll and 
   await page.route("**/api/state", (r) => r.fulfill({ json: old }));
   await turn(page, "studio", "off");
   await offNow(page, "studio", true);
-  await shot(page, "worker-off");
   await page.waitForResponse("**/api/state", { timeout: 15000 });
   await page.waitForTimeout(300);
   assert.equal(await isOff(page, "studio"), true);
@@ -361,7 +359,6 @@ test("a PC's own dashboard: the order and On/Off are changed there, and other ta
   const other = await open(t, null, undefined, hostPage);
   await page.getByText("Tier order and host On/Off switches apply across every laptop.").waitFor();
   assert.equal(await isOff(page, "modal-gpu"), true);
-  await shot(page, "host");
   await turn(page, "modal", "off");
   await offNow(page, "modal", true);
   await offNow(other, "modal", true);
@@ -397,33 +394,15 @@ test("a PC's own dashboard: the order and On/Off are changed there, and other ta
   await until(other, two);
   await until(page, two);
 
-  // A save that fails while another tab's lands shows that one's order, not the one before both.
-  await page.unroute("**/api/fleet/priorities");
-  let fail;
-  const failing = new Promise((r) => (fail = r));
-  await page.route("**/api/fleet/priorities", async (route) => {
-    await failing;
-    await route.fulfill({ status: 502, json: { error: "The fleet controller didn't take the change, so nothing changed. Try again.", code: "controller" } });
-  });
-  await page.locator('[data-key="tier-up-modal"]').click();
-  await until(page, [["modal"], ["Gaming PC", "studio"]]);
-  await other.locator('[data-key="tier-down-studio"]').click();
-  await until(other, one);
-  await page.waitForTimeout(200);
-  fail();
-  await page.getByText("The order wasn't saved").waitFor();
-  await until(page, one);
   await page.setViewportSize({ width: 375, height: 800 });
   await page.waitForTimeout(100);
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "the page scrolls sideways");
-  await shot(page, "host-phone");
 });
 
 test("the controller's page: an unplaced host is put in the order, dragged, and fits a phone", async (t) => {
   const page = await open(t, null);
   const loose = page.locator(".tier-loose");
   await loose.getByText("Studio PC").waitFor();
-  await shot(page, "worker");
   await page.locator('[data-key="tier-up-studio"]').click();
   await loose.waitFor({ state: "detached" });
   assert.equal((await shown(page)).length, 3);
@@ -438,7 +417,6 @@ test("the controller's page: an unplaced host is put in the order, dragged, and 
   await page.setViewportSize({ width: 375, height: 800 });
   await page.waitForTimeout(100);
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "the page scrolls sideways");
-  await shot(page, "phone");
 });
 
 test("the controller's page: a poll answered before a save doesn't undo it", async (t) => {

@@ -9,7 +9,7 @@ import (
 )
 
 // A job recorded before jobs carried their box's UID keeps boxd's old rule (holds) in boxd's own
-// paths: its box may have been made minutes after it was named. The dashboard's RanOn stays tight.
+// paths: its box may have been made minutes after it was named. The dashboard's RanOn needs the UID.
 func TestLegacyJobKeepsBoxdGrace(t *testing.T) {
 	j := dash.Job{Box: "w", Machine: "pc", StartedAt: t0}
 	b := dash.Box{Name: "w", Machine: "pc", UID: "u1", CreatedAt: t0.Add(2 * time.Minute)}

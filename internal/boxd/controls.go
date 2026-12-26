@@ -225,7 +225,7 @@ func (s *Server) deleteBox(w http.ResponseWriter, r *http.Request) {
 }
 
 // needsConfirmError is an unconfirmed delete the guard refused (#247): the
-// box has work the page had not shown when it asked.
+// box has work that would be lost.
 type needsConfirmError struct{ warning dash.DeleteWarning }
 
 func (e *needsConfirmError) Error() string { return "delete needs confirmation" }

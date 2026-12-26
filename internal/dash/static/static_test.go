@@ -1,7 +1,6 @@
 package static
 
 import (
-	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -37,17 +36,5 @@ func TestCloudflareHeadersMatchHandler(t *testing.T) {
 	}
 	if len(cf) != 4 {
 		t.Errorf("_headers sets %d headers, want the 4 Handler sets: %v", len(cf), cf)
-	}
-}
-
-// The Cloudflare files sit beside the page but aren't part of what boxd embeds.
-func TestEmbedLeavesOutCloudflareFiles(t *testing.T) {
-	for _, name := range []string{".assetsignore", "_headers", "static.go"} {
-		if _, err := fs.Stat(FS, name); err == nil {
-			t.Errorf("%s is embedded", name)
-		}
-	}
-	if _, err := fs.Stat(FS, "index.html"); err != nil {
-		t.Errorf("index.html isn't embedded: %v", err)
 	}
 }

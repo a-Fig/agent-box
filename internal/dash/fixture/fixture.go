@@ -34,7 +34,7 @@ type Scenario struct {
 	Logs map[string]string `json:"logs"`
 }
 
-// The scenarios, in docs/ui.md's order.
+// The scenarios, one fixture each.
 var scenarios = []struct {
 	name, about string
 	build       func(*world)
@@ -204,13 +204,10 @@ func newWorld(name string, now time.Time) *world {
 	}
 }
 
-// hostConfig is boxd's HostConfig with every cap set and, without a GPU, the device missing.
+// hostConfig is boxd's HostConfig with every cap set.
 func hostConfig(gpu bool) dash.Config {
 	c := boxd.HostConfig(gpu)
 	c.Capped = dash.Capped{CPU: true, Memory: true, Instances: true, Disk: true}
-	if !gpu {
-		c.GPUWhy = "device"
-	}
 	return c
 }
 

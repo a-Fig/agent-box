@@ -8,11 +8,11 @@
 // window.boxConnections runs box cloud stop and resume there (cmd/box/connections.go, #459).
 
 import { h, icon, timeEl } from "./dom.js";
-import { S, post, applyCloud, changed, toast } from "./store.js";
+import { S, post, applyCloud, changed, toast, inApp, call } from "./store.js";
 import { hint } from "./tip.js";
 import { section, empty, confirmDialog } from "./views.js";
 import { hostKind } from "./host.js";
-import { inApp, ours } from "./laptop.js";
+import { ours } from "./laptop.js";
 
 export { cloudPage, cloudStatus, cloudLink, cloudLine, cloudLeave };
 
@@ -98,7 +98,7 @@ async function runner(op, name) {
   runnerErr = null;
   changed();
   try {
-    const r = await window.boxConnections(op, JSON.stringify({ name }));
+    const r = await call(op, { name });
     if (r?.ok) toast(r.log || (op === "stop" ? "Stopped." : "Resumed."));
     else runnerErr = { name, text: r?.error || "That didn't work." };
   } catch (e) {

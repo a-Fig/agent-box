@@ -46,11 +46,8 @@ On a host, boxd serves `/v1/*` from `internal/controller`'s `MemServer` when `bo
   the Worker serves. `/v1/usage` counts requests and reports a limit of 100000, which a
   host doesn't enforce.
 
-A good manager is always on and always online. If the manager is a PC that's off or a laptop
-that's asleep, it takes the cloud pause down with it, and box then stops cloud launches. The
-Worker never sleeps and the free tier costs $0, so it's usually the best choice.
-[cloud.md](cloud.md#choosing-a-manager) has the order to prefer and what stops while the manager
-is down, and `box setup manager` warns when the host it is given sleeps (#528).
+[cloud.md](cloud.md#choosing-a-manager) has which manager to choose and what stops while it is
+down.
 
 Moving the manager needs no route of its own (#529). box reads `GET /v1/fleet` and
 `GET /v1/notes` on the old one, or `GET /v1/cloud/pause` for the pause when `/v1/fleet` answers an
@@ -120,7 +117,7 @@ Unauthenticated liveness and protocol check.
 
 ### `PUT /v1/hosts/{id}/state`
 
-Pushes a host's latest trimmed [`dash.State`](../internal/dash/types.go#L338-L347).
+Pushes a host's latest trimmed `dash.State` (`State` in [`internal/dash/types.go`](../internal/dash/types.go)).
 
 - **Auth:** `HOST_TOKEN`
 - **Path param:** `id` matching `^[a-z0-9-]{1,40}$`
@@ -247,7 +244,7 @@ Routes:
 
 Behind the Access check, for an owner (fixtures [`page-command-queued.json`](protocol/controller-v1/page-command-queued.json), [`page-command.json`](protocol/controller-v1/page-command.json)):
 
-- `POST` on one of the 11 control paths in [dashboard-cloud.md](dashboard-cloud.md#from-the-page-to-the-controller), matched segment by segment: fixed segments exactly (an escaped `/` is not a separator), `{name}` decoding to a box name, `{key}` to a job key. It needs `X-Agent-Box: 1` (else `403`), `X-Agent-Box-Host` naming a host that has pushed state (else `400`), and a JSON body of at most `16384` bytes (`400`, `413`). It is answered `202` with `{"id": "c-…", "status": "queued"}`. Another method on those paths is `405`.
+- `POST` on one of the control paths in [dashboard-cloud.md](dashboard-cloud.md#from-the-page-to-the-controller), matched segment by segment: fixed segments exactly (an escaped `/` is not a separator), `{name}` decoding to a box name, `{key}` to a job key. It needs `X-Agent-Box: 1` (else `403`), `X-Agent-Box-Host` naming a host that has pushed state (else `400`), and a JSON body of at most `16384` bytes (`400`, `413`). It is answered `202` with `{"id": "c-…", "status": "queued"}`. Another method on those paths is `405`.
 - `GET /api/commands/{id}`: `id`, `host`, `createdAt`, and `status`: `queued`, `running` (collected), `done` (with `result` as the host sent it) or `expired` (uncollected 60 s after it was queued). `404` once it is gone.
 - `POST /api/cloud/pause` `{"paused": bool}`, with `X-Agent-Box: 1`, sets the pause with `by` the Access email, and answers as `GET /v1/cloud/pause`. `GET /api/state` carries `cloudPaused`, and `cloudPausedBy` and `cloudPausedAt` once it has been set.
 - `POST /api/fleet/priorities` `{"hosts": {...}}`, with `X-Agent-Box: 1`, replaces the tier list with `by` the Access email, under the same rules as `PUT /v1/fleet/priorities`, and answers as it does.
@@ -259,13 +256,3 @@ Behind the Access check, for an owner (fixtures [`page-command-queued.json`](pro
 - **Host pushes (`boxd`):** `boxd` pushes to `PUT /v1/hosts/{id}/state` on state change at most once every `15s`, plus a `60s` heartbeat when idle (~2k–3k requests/day per host).
 - **Failure backoff:** Failed `PUT` attempts back off starting at `60s` up to `5m` (`300s`).
 - **Client reads (`box`, `box app`, `box ui`):** Clients only query `GET /v1/hosts` when a host is unreachable directly over the tailnet, keeping steady-state controller traffic low.
-
-## v1 Scope & Open Design Decisions
-
-- **No D1 and no R2 in v1:** The controller uses Durable Object SQLite only; R2 object storage and retention lifecycle rules arrive with retained logs (#258).
-- **Hibernated WebSocket deferred:** No server-to-host push transport in v1; deferred until a feature requires it (#169 / #279).
-- **No standalone `cmd/boxctl`:** a self-hosted controller is boxd with a `manager` key (above), not a binary of its own.
-- **Open design decisions for Tyler:**
-  1. **Cloud `pull` in v1:** `box pull` is refused in `function` mode and available only during `keepSec` in `sandbox` mode until R2-backed retention (#258) lands.
-  2. **Cloud host `priority` default:** Cloud hosts default to `priority: -2` when omitted in `hosts.json` (after an overflow host's `-1`) so free local PC hosts are preferred before metered cloud spend.
-  3. **Split pause controls:** Pausing the PC lives on the dashboard (`boxd`), while `box cloud pause` talks directly to the runner (`POST /v1/pause`), keeping Modal tokens off the PC.

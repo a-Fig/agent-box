@@ -127,13 +127,6 @@ function buildRows(m) {
   ];
 }
 
-const gpuWhy = (why) =>
-  ({
-    device: "the PC's GPU isn't visible in the Linux distro",
-    blocked: "the project blocks GPU devices",
-    both: "the PC's GPU isn't visible in the Linux distro and the project blocks GPU devices",
-  })[why] || "no device";
-
 function setupRows(m) {
   const k = m.config || {};
   const rows = [];
@@ -142,7 +135,7 @@ function setupRows(m) {
     rows.push(row((s.gpu ? "GPU" : s.name[0].toUpperCase() + s.name.slice(1)) + " box", "CPUs a box of this size gets, the same in every mode. It also holds " + bytes(s.memory) + " of memory and " + bytes(s.disk) + " of disk.", value(plural(s.cpus ?? s.fullCpus, "CPU"))));
   }
   rows.push(
-    row("GPU boxes", k.gpu ? "This host can give a box of any size a GPU. Up to two run at a time and share its speed and memory." : "This host can't give a box a GPU (" + gpuWhy(k.gpuWhy) + "), so runs that ask for one are turned away.", h("span", { class: "badge " + (k.gpu ? "badge-on" : "badge-outline") }, k.gpu ? "Available" : "Not on this host")),
+    row("GPU boxes", k.gpu ? "This host can give a box of any size a GPU. Up to two run at a time and share its speed and memory." : "This host can't give a box a GPU, so runs that ask for one are turned away. It needs a GPU its Linux can see, and an Incus project that allows GPU devices.", h("span", { class: "badge " + (k.gpu ? "badge-on" : "badge-outline") }, k.gpu ? "Available" : "Not on this host")),
   );
   return rows;
 }
@@ -158,7 +151,6 @@ function limitRows(m) {
     row("Memory", "Maximum memory all boxes together may be assigned. Set by the tray from the active mode.", cap("memory", bytes)),
     row("Disk", "Maximum disk all boxes and base images together may use.", cap("disk", bytes)),
     row("Idle expiry", "Initial expiry for a newly launched box unless a job or hold keeps it longer.", value(dur(k.idleExpiry))),
-    row("Expiry during a job", "The host checks for active work before deleting a box. A job's --timeout still applies.", value("Protected while active")),
     row("Kept after a job", "How long a throwaway box stays after its job ends, ready for the next run. Evicted sooner if another run needs room; the job's log and files are kept apart from it.", value(dur(k.keptAfterJob))),
   ];
 }
