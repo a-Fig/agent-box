@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -79,6 +80,14 @@ func TestHistoryRangeAndPrune(t *testing.T) {
 	}
 	if p := h.Finished(Filter{Q: "", Result: "fail"}); len(p.Jobs) != 1 {
 		t.Fatalf("fail filter: %+v", p)
+	}
+	// The search finds an agent's jobs, and a page names every repo whatever its filters.
+	agent := h.Finished(Filter{Limit: 1}).Jobs[0].Agent.Session
+	if p := h.Finished(Filter{Q: strings.ToUpper(agent)}); agent == "" || len(p.Jobs) == 0 || p.Jobs[0].Agent.Session != agent {
+		t.Fatalf("agent %q searched: %+v", agent, p)
+	}
+	if p := h.Finished(Filter{Q: "no job says this"}); len(p.Jobs) != 0 || !slices.Equal(p.Repos, []string{"widget"}) {
+		t.Fatalf("no match: %+v", p)
 	}
 	// Since and Until keep the jobs that started in [Since, Until): a span History opens.
 	if p := h.Finished(Filter{Since: t0.Add(-2 * time.Hour), Until: t0.Add(-90 * time.Minute)}); len(p.Jobs) != 1 || p.Jobs[0].ID != "1" {
