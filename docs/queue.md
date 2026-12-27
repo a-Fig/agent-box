@@ -97,9 +97,10 @@ sent.
   host token, which agents don't have.
 - **After 20 minutes** the agent gets the same nudge as [below](#behaviour), and after 24 hours the
   run is dropped, with a push saying so.
-- **When the manager doesn't answer,** a new run goes straight to a host, or to a PC's own queue. A
-  run already in the fleet's line waits for the manager to come back. A new run then waits out no
-  queue wait, since the manager keeps those.
+- **When the manager doesn't answer,** a new run goes straight to one of your own hosts, or to a PC's own
+  queue, and none goes to a cloud host, whose spend only the manager knows
+  ([cloud.md](cloud.md#one-count-for-every-computer)). A run already in the fleet's line waits for the
+  manager to come back. A new run then waits out no queue wait, since the manager keeps those.
 
 What can't wait is the same as [below](#behaviour): those runs get exit 75 when no host has room.
 

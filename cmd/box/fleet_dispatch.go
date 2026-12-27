@@ -263,6 +263,7 @@ func (a *App) routeRun(ctx context.Context, o RunOpts, sz mode.Size, targets []f
 				if err != nil {
 					return JobResult{Code: 1}, nil, err
 				}
+				ch.counted = candidate.count
 				r, away, err = ch.start(ctx, o, sz, prepared, candidate.MaxTimeout)
 			} else {
 				r, away, err = hostApp.runOnHost(ctx, o, sz, &selected, prepared)

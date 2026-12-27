@@ -531,7 +531,7 @@ func TestAsleepHostOnABusyMachineIsFullForTheRun(t *testing.T) {
 	}
 	if p := pickFleetHost(cands, medium); p.Action != pickRefuse || !strings.Contains(p.Reason, want) {
 		t.Fatalf("pick = %+v, want a refusal that says why", p)
-	} else if r := (&fleetRefusal{pick: p, candidates: cands}).release("laptop"); r.Why != "busy" {
+	} else if r := (&fleetRefusal{pick: p, candidates: cands}).release("laptop"); r.Why != controller.WhyBusy {
 		t.Errorf("the manager is told %+v", r) // the machine may be free in a minute, so runs can wait for it
 	}
 	small := medium

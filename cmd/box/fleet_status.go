@@ -267,7 +267,7 @@ func (a *App) probeCloudStatus(ctx context.Context, host fleetHost) fleetHostSta
 		return row
 	}
 	row.Available = cand.Unavailable == ""
-	if p.LimitsError != "" || cand.Unavailable == limitsUnknown {
+	if p.LimitsError != "" || cand.Unavailable == limitsUnknown || cand.Unavailable == spendUnknown {
 		row.Unavailable = cand.Unavailable
 	}
 	row.Running = p.Running

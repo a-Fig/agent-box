@@ -513,25 +513,6 @@ func autoUpdate(ctx context.Context, a *App) {
 	}
 }
 
-// appCheckWait bounds box app's check before it opens the window: a slow download shouldn't keep
-// the window shut. The hourly check after one it cuts off tries again.
-var appCheckWait = 30 * time.Second
-
-// appCheck is box app's check before it starts the window (#551): auto, so it does nothing within
-// the hour of another box's check.
-func appCheck(ctx context.Context, a *App) {
-	if update.EnvOff(os.Getenv(update.NoUpdateEnv)) {
-		return
-	}
-	u, err := makeUpdater(a, a.Err)
-	if err != nil {
-		return
-	}
-	cctx, cancel := context.WithTimeout(ctx, appCheckWait)
-	defer cancel()
-	u.auto(cctx)
-}
-
 // autoCheck is box update --auto: one round of box mcp's check, under the same lock and stamp, for
 // the tray to run hourly where no box mcp or box app does (#552). It says what it did, and when
 // it couldn't read the host's channel.

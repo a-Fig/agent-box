@@ -127,6 +127,9 @@ type Fleet struct {
 	// Queue is the runs waiting for a host (#844), in the order they get their turns, left out
 	// when none is. A manager from before the queue never sends it.
 	Queue []dash.Ticket `json:"queue,omitempty"`
+	// Spend is what each cloud host has spent this month and has running (#874), by ID, left out
+	// when no box has reported any. A manager from before it never sends it.
+	Spend map[string]dash.CloudSpend `json:"spend,omitempty"`
 	// KeptFiles says the manager keeps cloud jobs' files (#855). Only the Cloudflare one with an R2
 	// bucket does: boxd's never sends it, nor one from before it.
 	KeptFiles bool `json:"keptFiles,omitempty"`
@@ -255,7 +258,8 @@ func TrimState(st dash.State) dash.State {
 	out.Machines = slices.Clone(st.Machines)
 	out.Boxes = slices.Clone(st.Boxes)
 	out.Priorities, out.HostsOff, out.HostLimits, out.FleetQueue = nil, nil, nil, nil // a copy of the controller's own
-	out.Asks = nil                                                                    // answered on the host's own page only
+	out.CloudSpend = nil
+	out.Asks = nil // answered on the host's own page only
 	if st.Jobs == nil {
 		return out
 	}

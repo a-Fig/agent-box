@@ -124,12 +124,7 @@ func apiStatus(err error) int {
 }
 
 func ticketRequest(job string, o RunOpts, sz mode.Size, targets []fleetHost, info jobMeta) controller.TicketRequest {
-	short := func(s string) string {
-		if r := []rune(s); len(r) > 100 {
-			return string(r[:100])
-		}
-		return s
-	}
+	short := shortName
 	t := controller.TicketRequest{Job: job, Size: sz.Name, SizeSet: o.Size != "", GPU: sz.GPU, Reuse: !o.New && !sz.GPU,
 		TimeoutSec: int(o.Timeout / time.Second), NoWait: !o.Queue,
 		Agent: dash.Agent{Client: short(info.Agent.Client), Session: short(info.Agent.Display), Host: short(info.Agent.Host)}}
@@ -247,16 +242,28 @@ func (t *ticketRun) renew(ctx context.Context) {
 // confirmStart asks the manager, just before the job starts, whether the run still has the host:
 // nil means start it. Without an answer it starts too, since nobody else can have this ticket, and
 // the host checks its own room.
-func (a *App) confirmStart(ctx context.Context, t *ticketRun, pub jobID, host *fleetHost, throwaway bool) *turnAwayInfo {
+//
+// spend is for a cloud host whose month the manager counts. The manager checks its cap and jobs at
+// once and counts the job, so there only its yes starts one.
+func (a *App) confirmStart(ctx context.Context, t *ticketRun, pub jobID, host *fleetHost, throwaway bool, spend *controller.SpendReport) *turnAwayInfo {
 	if t == nil {
+		if spend != nil {
+			return notCounted(errors.New("its queue didn't take the run"))
+		}
 		return nil
 	}
 	lost := &turnAwayInfo{msg: "its turn passed before it could start; nothing started", lost: true}
 	if a.notifiedBy(t.job) == "cancel" {
 		return lost
 	}
-	if _, err := t.client.StartTicket(ctx, t.job, t.host); ctx.Err() == nil && apiStatus(err) == http.StatusConflict {
+	_, err := t.client.StartTicket(ctx, t.job, t.host, spend)
+	if ctx.Err() == nil && apiStatus(err) == http.StatusConflict {
 		return lost
+	}
+	if spend != nil {
+		if no := notCounted(err); no != nil {
+			return no
+		}
 	}
 	t.stop()
 	t.started = pub.ID
@@ -295,7 +302,7 @@ func (f *fleetRefusal) release(host string) controller.TicketRelease {
 		r.Why, r.RetrySec = controller.WhyCap, int(capRetry/time.Second)
 	}
 	if r.Why == "" {
-		r.Why = "busy"
+		r.Why = controller.WhyBusy
 	}
 	return r
 }

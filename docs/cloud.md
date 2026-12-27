@@ -43,6 +43,10 @@ Each cloud run prints a cost line, and `box status` shows the month's spend agai
 
 ## Budget guardrails
 
+With a [fleet manager](#choosing-a-manager), a cloud host's month of spend and its running jobs are
+kept there, one count for all your computers and every kind of host ([below](#one-count-for-every-computer), #874).
+Without one, the runner's own count holds.
+
 Several limits stack, so one mistake doesn't become a bill. These are the Modal runner's; Daytona
 has the same settings, and [its section](#box-setup-daytona) says what differs:
 
@@ -179,6 +183,38 @@ the runner deployed in your Modal workspace, where it costs nothing idle, and pr
 `modal app stop agent-box-runner`, which deletes it. Both show the `hosts.json` diff they wrote,
 and a change that would make `hosts.json` fail to parse is refused before it is written.
 
+### One count for every computer
+
+The manager keeps each cloud host's month (#874, 2026-12-26): what ended jobs cost, what running ones
+have cost so far, and how many run. The dashboard, `box status` and the cap all use it.
+
+- **Before a job starts, the manager checks the cap and jobs at once and counts the job, in one step.**
+  So two computers can't both take the last place. A job counts at its size's price a second, up to its
+  time limit and the time its sandbox can stay after that, until the runner says what it cost.
+- **A job whose computer goes away still counts**, up to that limit. If the computer comes back, what it
+  counted takes the estimate's place.
+- **When the manager doesn't answer, no run starts on a cloud host**, since the money can't be checked.
+  Your own hosts take runs as before, and jobs already running go on.
+- **What was spent before the manager kept count moves over by itself.** The runner, or each computer
+  where `box` is the runner, reports its whole month every time, and the manager keeps the last figure
+  from each, so nothing is added twice. A correction only the runner has moves over with it.
+- **A Modal runner still checks its own cap, jobs at once and pause.** It is a second guard, and it needs no
+  new deploy for this. For Daytona, `box` leaves the first two to the manager and keeps the pause.
+- **When unsure, it counts more.** An older `box` doesn't say what its jobs cost, so they count at the
+  dearest size's price ($1.50 an hour, $2.50 with a GPU) until its computer has a newer one or the
+  runner reports. If `box` misses telling the manager that a job's cost is in the total, the job counts
+  twice until a report finds nothing running there.
+- **An older `box` doesn't report its Daytona spend.** What that computer spent earlier in the month is
+  missing until it has updated and next looks at the host.
+- **Where you set no limit on the dashboard**, the runner's own holds; for Daytona, that of the computer
+  that reported last.
+
+A Modal job's cost reaches the runner's total a moment after the job ends, so the figure can be
+low for a few seconds. Each start has the runner's total read again first.
+
+An older manager keeps no count: the runner's, or each computer's, then holds as before. A manager on
+Cloudflare counts once its Worker is deployed again.
+
 ### Changing the limits on the dashboard
 
 A cloud host's page has a **Spend and limits** section (#564): the monthly cap, jobs at once, the
@@ -195,8 +231,9 @@ The month's spend is box's estimate, so it can be corrected there too (#838): ty
 provider's own page, before any free credit, or run `box hosts set modal --spent 18.20`. The cap and
 its warning count from it, and later jobs add to it. It lasts for that month. It
 is most exact with no job running: a provider's page may lag, and the dashboard compares the total
-with box's last report, which `--spent` asks the runner for afresh. Daytona's spend is counted on each
-laptop, so with several a correction fits only the one that reported last.
+with the total it shows, which `--spent` asks for afresh. With a manager it corrects the one total for
+all your computers. A correction saved with an older manager, while each
+computer had its own count, may need making again.
 
 From then on the manager's limits win: `box hosts set` and `box setup` change them there too, and
 refuse on a laptop without `controller-host-token`, or while the manager doesn't answer. With no
@@ -227,8 +264,9 @@ page work as they do for Modal.
 Daytona has nowhere to host a runner of ours, so `box` itself is the runner
 ([runner-protocol.md](runner-protocol.md#a-runner-inside-box)). What follows from that:
 
-- **The cap, the pause and the job list belong to one computer.** A second computer set up with the same
-  account has its own, so together they can spend both caps. The budget in Daytona covers them all.
+- **The job list and `box cloud pause` belong to one computer.** With a fleet manager the spend, the cap and
+  jobs at once are [shared by all of them](#one-count-for-every-computer); without one, each computer has its
+  own, so together two can spend both caps. The budget in Daytona covers them all.
 - **`box cloud stop` reaches further**: it cancels this computer's jobs and deletes every other sandbox
   box started on the account, including other computers' and ones kept for `box pull`.
 - **A job outlives the `box` that started it.** Its result is read by the next `box` command that asks
@@ -454,7 +492,8 @@ A second move before the carry still carries from the first manager. What was wr
 one in between is not read.
 
 Not carried, and not needed: each host's last state (a host pushes again once its `boxd.json`
-names the new manager), the request count, and controls waiting in a Worker's queue
+names the new manager), each cloud host's spend (the runner, or each computer, reports its month
+again the next time it is asked; a job running during the move is added when it ends), the request count, and controls waiting in a Worker's queue
 (press them again if a host hadn't taken them).
 
 Each host still learns the new URL by hand, one `controller` block per host, because box can't
@@ -465,8 +504,8 @@ where box no longer looks.
 
 The cloud pause is kept in `/var/lib/agent-box/cloud-pause.json`, host notes (#478) in
 `/var/lib/agent-box/notes.json`, the tier list (#537) in `/var/lib/agent-box/priorities.json`,
-which hosts are off (#567) in `/var/lib/agent-box/hosts-off.json` and cloud hosts' limits (#564) in
-`/var/lib/agent-box/limits.json`.
+which hosts are off (#567) in `/var/lib/agent-box/hosts-off.json`, cloud hosts' limits (#564) in
+`/var/lib/agent-box/limits.json` and their spend (#874) in `/var/lib/agent-box/spend.json`.
 
 A host-run manager doesn't queue the dashboard's controls, and has no need to: the Worker queues
 them because it can't reach a host, and on the tailnet each host's own dashboard and controls

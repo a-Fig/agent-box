@@ -2333,11 +2333,6 @@ a.hbar:hover .truncate {
 .limits-foot > [hidden] {
   display: none;
 }
-.limits-note {
-  padding: 0 1rem;
-  font-size: 0.75rem;
-  color: var(--muted-foreground);
-}
 @media (max-width: 767px) {
   .cloud-head > .host-title {
     flex-basis: calc(100% - 3.375rem); /* all but the icon, so the buttons go under */

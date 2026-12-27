@@ -101,7 +101,10 @@ func (s *MemServer) handleFleet(w http.ResponseWriter, now time.Time) {
 	limitsErr := s.loadLimitsLocked()
 	f := Fleet{CloudPause: s.pause, Priorities: s.priorities, Off: maps.Clone(s.off), Limits: maps.Clone(s.limits)}
 	f.Priorities.Hosts = maps.Clone(s.priorities.Hosts)
-	f.Queue, _ = s.queueViewLocked(now) // only shown, so one that can't be read is left out
+	var queueErr error
+	if f.Queue, queueErr = s.queueViewLocked(now); queueErr == nil { // only shown, so one that can't be read is left out
+		f.Spend = s.allSpendLocked(now)
+	}
 	s.mu.Unlock()
 	// Box takes an error here as paused, as it does from GET /v1/cloud/pause.
 	if pauseErr != nil {
