@@ -244,6 +244,17 @@ const hasScript = `l=$(cat); for r in "$@"; do [ -d "$r" ] && [ ! -e "$r/.git/sh
 // the full one (#242, #721). It asks before the command starts, and the start script gets what the
 // checkout lacks from the shared history.
 func (a *App) smallerBundle(ctx context.Context, box string, snap worktreeSnapshot, repos ...string) string {
+	return a.bundleWithout(ctx, snap, func(recent string) ([]string, error) {
+		args := append([]string{"exec", a.target(box), "--", "bash", "-c", hasScript, "bash"}, repos...)
+		res, err := a.incus(ctx, Cmd{Args: args, Stdin: strings.NewReader(recent + "\n")})
+		return strings.Fields(res.Stdout), err
+	})
+}
+
+// bundleWithout is a bundle without the commits that has says the other side holds, of the
+// worktree's latest ones, a line each. It is the full bundle when that is small, has fails or
+// there are none.
+func (a *App) bundleWithout(ctx context.Context, snap worktreeSnapshot, has func(recent string) ([]string, error)) string {
 	if snap.base == "" || snap.top == "" {
 		return snap.bundle
 	}
@@ -254,10 +265,8 @@ func (a *App) smallerBundle(ctx context.Context, box string, snap worktreeSnapsh
 	if err != nil {
 		return snap.bundle
 	}
-	args := append([]string{"exec", a.target(box), "--", "bash", "-c", hasScript, "bash"}, repos...)
-	res, err := a.incus(ctx, Cmd{Args: args, Stdin: strings.NewReader(recent + "\n")})
-	has := strings.Fields(res.Stdout)
-	if err != nil || len(has) == 0 {
+	held, err := has(recent)
+	if err != nil || len(held) == 0 {
 		return snap.bundle
 	}
 	ref := "refs/agent-box/" + snap.id
@@ -267,7 +276,7 @@ func (a *App) smallerBundle(ctx context.Context, box string, snap worktreeSnapsh
 	defer git(context.WithoutCancel(ctx), a.R, snap.top, nil, "update-ref", "-d", ref)
 	inc := filepath.Join(filepath.Dir(snap.bundle), snap.id+".inc.bundle")
 	if _, err := runGit(ctx, a.R, Cmd{Args: []string{"bundle", "create", "-q", inc, "--stdin", ref}, Dir: snap.top,
-		Stdin: strings.NewReader("^" + strings.Join(has, "\n^") + "\n")}); err != nil {
+		Stdin: strings.NewReader("^" + strings.Join(held, "\n^") + "\n")}); err != nil {
 		return snap.bundle
 	}
 	return inc

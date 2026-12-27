@@ -96,6 +96,7 @@ type cloudJobSpec struct {
 	Reason     string               `json:"reason"`
 	Source     *dash.SourceRevision `json:"source"`
 	ReportCmd  string               `json:"reportCmd,omitempty"`
+	HistoryKey string               `json:"historyKey,omitempty"`
 }
 
 // cloudReports is where a cloud job keeps its test reports, seen from its checkout: only the runner
@@ -452,6 +453,24 @@ func (c *cloudHost) probeStatus(ctx context.Context) (fleetCandidate, cloudProbe
 	return cand, p
 }
 
+// smallerBundle is the bundle to send: without the commits the runner has in the repo's history
+// (#876). A runner from before that answers 404, and gets the full one.
+func (c *cloudHost) smallerBundle(ctx context.Context, prepared *fleetRun) string {
+	if prepared.repo.OriginKey == "" {
+		return prepared.snap.bundle
+	}
+	return c.app.bundleWithout(ctx, prepared.snap, func(recent string) ([]string, error) {
+		ctx, cancel := context.WithTimeout(ctx, cloudProbeTimeout)
+		defer cancel()
+		ask := map[string]any{"key": prepared.repo.OriginKey, "commits": strings.Fields(recent)}
+		var got struct {
+			Have []string `json:"have"`
+		}
+		err := c.doJSON(ctx, http.MethodPost, "/v1/history", ask, &got)
+		return got.Have, err
+	})
+}
+
 func (c *cloudHost) start(ctx context.Context, o RunOpts, sz mode.Size, prepared *fleetRun, maxTimeout time.Duration) (JobResult, *turnAwayInfo, error) {
 	if prepared == nil || prepared.snap.bundle == "" {
 		return JobResult{Code: 1}, nil, errors.New("cloud run requires a prepared worktree snapshot")
@@ -494,9 +513,11 @@ func (c *cloudHost) start(ctx context.Context, o RunOpts, sz mode.Size, prepared
 		Reason:     o.Reason,
 		Source:     prepared.snap.source,
 		ReportCmd:  cloudReportCmd(),
+		HistoryKey: prepared.repo.OriginKey,
 	}
 
-	f, err := os.Open(prepared.snap.bundle)
+	bundle := c.smallerBundle(ctx, prepared)
+	f, err := os.Open(bundle)
 	if err != nil {
 		return JobResult{Code: 1}, nil, err
 	}
@@ -519,7 +540,7 @@ func (c *cloudHost) start(ctx context.Context, o RunOpts, sz mode.Size, prepared
 			if err := json.NewEncoder(w).Encode(spec); err != nil {
 				return err
 			}
-			if w, err = mw.CreateFormFile("bundle", filepath.Base(prepared.snap.bundle)); err != nil {
+			if w, err = mw.CreateFormFile("bundle", filepath.Base(bundle)); err != nil {
 				return err
 			}
 			if _, err := io.Copy(w, f); err != nil {

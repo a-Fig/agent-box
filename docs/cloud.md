@@ -179,6 +179,14 @@ the runner deployed in your Modal workspace, where it costs nothing idle, and pr
 `modal app stop agent-box-runner`, which deletes it. Both show the `hosts.json` diff they wrote,
 and a change that would make `hosts.json` fail to parse is refused before it is written.
 
+### Repo history on the Volume
+
+The runner keeps each repo's commits on its Volume, `agent-box-jobs`, so a run uploads only what is
+new since an earlier one (#876). The first run of a repo still uploads all of it, as every run does on
+a runner deployed before this was added (2026-12); `box setup modal` deploys it again. Uncommitted changes aren't
+added, and a function or sandbox job can't read the Volume. `modal volume rm -r agent-box-jobs
+_history` deletes the commits of every repo; the next run of each uploads all of it again.
+
 ### Changing the limits on the dashboard
 
 A cloud host's page has a **Spend and limits** section (#564): the monthly cap, jobs at once, the
