@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -175,15 +177,104 @@ func TestCloudJobs(t *testing.T) {
 		t.Fatalf("its real end came later: %+v", j)
 	}
 
-	for n := 3; n < 3+dash.MaxCloudJobs; n++ {
+	// They have their own 50 in the state, and the history has them all (#846).
+	pc := job(0, dash.JobDone)
+	pc.Machine = "pc"
+	r.w.Hist.Record(record{Type: recJobEnd, At: *pc.EndedAt, Job: &pc})
+	for n := 3; n < 3+dash.FinishedInState; n++ {
 		post(job(n, dash.JobDone))
 	}
-	st := r.w.State()
-	if len(st.Jobs) != dash.MaxCloudJobs {
-		t.Fatalf("%d cloud jobs kept, want %d", len(st.Jobs), dash.MaxCloudJobs)
+	if n := len(r.w.State().Jobs); n != dash.FinishedInState+1 {
+		t.Fatalf("%d jobs in the state, want %d of the cloud's and the PC's one", n, dash.FinishedInState)
 	}
-	if _, ok := r.w.Job(a.Key); ok {
-		t.Fatal("the oldest is still kept")
+	get(pc.Key)
+	page := func(query string) dash.JobsPage {
+		t.Helper()
+		resp, err := http.Get(r.srv.URL + "/api/jobs?" + query)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var p dash.JobsPage
+		if err := json.NewDecoder(resp.Body).Decode(&p); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	first := page("machine=cloud/modal")
+	older := page("machine=cloud/modal&before=" + url.QueryEscape(first.Jobs[len(first.Jobs)-1].Key))
+	if len(first.Jobs) != 50 || !first.More || len(older.Jobs) != 2 || older.Jobs[1].Key != a.Key || older.Jobs[1].Tail != "FAIL" || older.More {
+		t.Fatalf("pages of %d and %d: %+v", len(first.Jobs), len(older.Jobs), older)
+	}
+	if p := page("machine=pc"); len(p.Jobs) != 1 || p.Jobs[0].Key != pc.Key {
+		t.Fatalf("the PC's: %+v", p.Jobs)
+	}
+	// Nothing about a box here, or the PC's charts, counts them.
+	if j, ok := r.w.Hist.JobByID("repo", a.ID); ok {
+		t.Fatalf("a job of the PC's box: %+v", j)
+	}
+	h, n := r.w.Hist.Range(dash.RangeDay, Live{}), 0
+	for _, b := range h.Buckets {
+		n += b.Jobs.ByKind[dash.KindGoTest] + b.Jobs.ByKind[dash.KindOther] + b.Jobs.ByKind[""]
+	}
+	if n != 1 || h.RunTimes.All.Jobs > 1 {
+		t.Fatalf("%d jobs counted, %d timed, want the PC's one", n, h.RunTimes.All.Jobs)
+	}
+}
+
+// A restart of boxd forgets no cloud job (#846): one still running can end after it, and one whose
+// host never reports again is lost once it can't still run.
+func TestCloudJobsSurviveARestart(t *testing.T) {
+	r := newQueueRig(t, map[string]string{"user.agent-box.mode": "full"})
+	job := func(id string) dash.Job {
+		return dash.Job{Key: dash.JobKey("repo", id, t0), ID: id, Box: "repo", Machine: dash.CloudMachine + "modal",
+			State: dash.JobRunning, StartedAt: t0, Command: "go test ./..."}
+	}
+	exit := 0
+	done, runs, stuck := job("done"), job("runs"), job("stuck")
+	for _, j := range []dash.Job{done, runs, stuck} {
+		r.w.ReportCloud(dash.CloudUsageBody{Job: &j}, "")
+	}
+	end := func(j dash.Job) dash.Job {
+		at := t0.Add(time.Minute)
+		j.State, j.Exit, j.EndedAt, j.Command = dash.JobDone, &exit, &at, ""
+		return j
+	}
+	done = end(done)
+	r.w.ReportCloud(dash.CloudUsageBody{Job: &done}, "")
+
+	w := newWatcher(t, filepath.Join(r.dir, "history"), r.f, r.c)
+	w.Poll(context.Background())
+	state := func(w *Watcher, key string) string {
+		j, ok := w.Job(key)
+		if !ok {
+			t.Fatalf("no job %s", key)
+		}
+		return j.State
+	}
+	if got := state(w, done.Key) + state(w, runs.Key) + state(w, stuck.Key); got != "donerunningrunning" {
+		t.Fatalf("after a restart: %s", got)
+	}
+	if _, err := w.CancelJob(context.Background(), runs.Key, ""); err != errJobGone {
+		t.Fatalf("cancel of a cloud job: %v", err)
+	}
+	runs = end(runs)
+	w.ReportCloud(dash.CloudUsageBody{Job: &runs}, "")
+	if j, _ := w.Job(runs.Key); j.State != dash.JobDone || j.Command != "go test ./..." {
+		t.Fatalf("ended after the restart: %+v", j)
+	}
+
+	r.c.add(cloudJobMax)
+	w = newWatcher(t, filepath.Join(r.dir, "history"), r.f, r.c)
+	if n := len(w.State().Jobs); n != 3 || state(w, stuck.Key) != dash.JobLost {
+		t.Fatalf("%d jobs, the stuck one %s", n, state(w, stuck.Key))
+	}
+	// Its real end was the day before it was called lost, and still wins after another restart.
+	stuck = end(stuck)
+	w.ReportCloud(dash.CloudUsageBody{Job: &stuck}, "")
+	w = newWatcher(t, filepath.Join(r.dir, "history"), r.f, r.c)
+	if got := state(w, stuck.Key); got != dash.JobDone {
+		t.Fatalf("the real end was lost: %s", got)
 	}
 }
 

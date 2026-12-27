@@ -14,7 +14,7 @@ import (
 // last report of each host in memory and shows it on the host's page, with how long ago it came.
 //
 // box posts each cloud job the same way, when it starts and when box reads its end, so the page can
-// list it with the PC's own jobs (#753). boxd keeps the newest MaxCloudJobs, also in memory.
+// list it with the PC's own jobs (#753). boxd keeps them in its history, as it does the PC's (#846).
 //
 // The page's pause switch (POST /api/cloud/pause) is boxd's, not the runner's: without a fleet
 // controller, box reads State.CloudPaused when it probes the fleet and launches nothing on a cloud
@@ -81,8 +81,8 @@ type CloudUsageBody struct {
 // Machine in State.Machines has it.
 const CloudMachine = "cloud/"
 
-// MaxCloudJobs is how many cloud jobs boxd keeps.
-const MaxCloudJobs = FinishedInState
+// OnCloud says whether the job is a cloud host's.
+func (j Job) OnCloud() bool { return strings.HasPrefix(j.Machine, CloudMachine) }
 
 // Priorities is the fleet's tier list as the controller answers it (controller.Priorities).
 type Priorities struct {

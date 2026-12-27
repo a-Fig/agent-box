@@ -297,7 +297,7 @@ func formatControllerCachedSummary(seen time.Time, stale bool, st dash.State, no
 	running := 0
 	queued := 0
 	for _, j := range st.Jobs {
-		if strings.HasPrefix(j.Machine, dash.CloudMachine) {
+		if j.OnCloud() {
 			continue // a cloud host's, which this host only lists
 		}
 		switch j.State {
