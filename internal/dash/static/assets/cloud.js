@@ -17,7 +17,7 @@ import { hostKind } from "./host.js";
 import { row } from "./settings.js";
 import { ours } from "./laptop.js";
 
-export { cloudPage, cloudStatus, cloudLink, cloudLine, spendText, cloudLeave };
+export { cloudPage, queueWaitSection, cloudStatus, cloudLink, cloudLine, spendText, cloudLeave };
 
 const CLOUD_KEY = "cloud/";
 
@@ -237,6 +237,8 @@ const LIMITS = [
   { name: "maxConcurrent", flag: "max-concurrent", label: "Jobs at once", now: (c) => c.maxConcurrent || null, of: (v) => v, to: (v) => v, whole: true, min: 1, max: 100, about: "More wait, or go to another host.", show: (v) => v + " at once" },
   { name: "maxTimeoutSec", flag: "max-timeout", label: "Longest run", unit: "min", now: (c) => c.maxTimeoutSec || null, of: mins, to: (v) => Math.round(v * 60), min: 1 / 60, max: 1440, about: "A job still going after this is ended.", show: (v) => "runs up to " + mins(v) + " min" },
   { name: "keepSec", flag: "keep", label: "Kept after a job", unit: "min", now: (c) => (c.mode === "sandbox" ? (c.keepSec ?? null) : null), of: mins, to: (v) => Math.round(v * 60), min: 0, max: 1440, about: ["How long ", "box pull", " can still copy files."], show: (v) => "kept " + mins(v) + " min", tip: "The sandbox's machine is paid for meanwhile, unless the provider stops it first." },
+  // The fleet controller's own, which no runner gets, so any host can have it (#886).
+  { name: "queueWaitSec", flag: "queue-wait", label: "Queue wait", unit: "min", now: (c) => (S.priorities ? (S.hostLimits[cloudID(c)]?.queueWaitSec ?? 0) : null), of: mins, to: (v) => Math.round(v * 60), min: 0, max: 1440, about: ["A job waits this long for ", "another host", " before it can come here."], show: (v) => "after " + mins(v) + " min in the queue", tip: "It counts only while a host with a shorter wait can run the job, even if that one is full now. The shorter wait is taken off this one." },
 ];
 
 const drafts = new Map(); // a cloud host's name → { limit: what is typed }, so a redraw keeps it
@@ -330,6 +332,13 @@ function limitRow(c, f) {
   return row(h("label", { for: id }, f.label), h("span", { id: id + "-about" }, f.tip ? [f.about[0], h("span", hint(f.tip, {}, id), f.about[1]), f.about[2]] : f.about), h("div", { class: "field limit-field" }, f.unit === "$" ? unit : null, input, f.unit === "$" ? null : unit));
 }
 
+// An overflow PC's page has the queue wait alone: its other limits are its own boxd's.
+function queueWaitSection(m) {
+  const c = { id: m.controllerId || m.id, name: m.name || m.id, pc: true };
+  if (!S.priorities || !(m.config?.overflow || S.hostLimits[c.id]?.queueWaitSec)) return null;
+  return limitsSection(c);
+}
+
 function limitsSection(c) {
   if (!S.priorities && !inApp()) {
     return section("Spend and limits", null, h("div", { class: "group" }, h("div", { class: "row" }, h("p", { class: "row-description" }, "With no fleet controller to keep them, these are changed on the laptop: in box app, or with ", h("code", null, "box hosts set <name> --cap 40"), "."))));
@@ -353,7 +362,7 @@ function limitsSection(c) {
   };
   show();
   return section(
-    "Spend and limits",
+    c.pc ? "Overflow" : "Spend and limits",
     h("a", { href: "#connections" }, "Reorder or turn off"),
     h(
       "form",
@@ -377,7 +386,7 @@ function limitsSection(c) {
       LIMITS.filter((f) => limitNow(c, f) != null).map((f) => limitRow(c, f)),
       foot,
     ),
-    c.kind === "modal" ? null : h("p", { class: "limits-note" }, h("span", hint("With several laptops, a corrected spend fits only the one that reported last.", {}, "limits-laptops"), "Each laptop"), " counts its own spend and jobs here, so the cap and jobs at once hold for each."),
+    c.pc || c.kind === "modal" ? null : h("p", { class: "limits-note" }, h("span", hint("With several laptops, a corrected spend fits only the one that reported last.", {}, "limits-laptops"), "Each laptop"), " counts its own spend and jobs here, so the cap and jobs at once hold for each."),
   );
 }
 

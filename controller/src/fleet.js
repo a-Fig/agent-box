@@ -266,7 +266,7 @@ export class Fleet {
       const rows = this.#sql.exec("SELECT id, state, seen_at FROM hosts").toArray();
       this.#rooms = new Map(rows.map((row) => [row.id, roomOf(JSON.parse(row.state), Date.parse(row.seen_at))]));
     }
-    return { prio: this.priorities().hosts, off: this.hostsOff(), paused: this.cloudPause().paused, rooms: this.#rooms };
+    return { prio: this.priorities().hosts, off: this.hostsOff(), limits: this.hostLimits(), paused: this.cloudPause().paused, rooms: this.#rooms };
   }
 
   #pollSec(nowMs) {

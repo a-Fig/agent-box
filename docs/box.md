@@ -10,7 +10,7 @@ the `agents` project.
 ```sh
 box status                            # check availability, mode, room per size, and this repo's box
 box hosts                             # list configured hosts and their current capacity
-box hosts set modal --cap 40          # update a host's priority, role, waker, or cloud limits
+box hosts set modal --cap 40          # update a host's priority, queue wait, role, waker, or cloud limits
 box hosts set pc --off                # stop all laptops from starting runs on pc (--off=false re-enables)
 box hosts remove modal                # remove a host from hosts.json
 box hosts notes pc                    # show prose, specs, and agent observations for a host
@@ -477,6 +477,9 @@ paths, from 48 hours to anything up to 7 days (`"7d"`). A file with only `keep_f
   Hosts match by `controller_id` (falling back to `name`), so laptops using different local names must
   set `controller_id`. Use `box cloud pause` (which fails closed) rather than `--off` to stop spending.
 
+- **Queue wait (`--queue-wait 5m`, #886).** How long a run waits in the fleet's queue before that host
+  may take it, for any host (with a fleet manager and host token); `0` clears it. It counts only while a
+  host with a shorter wait can run the job ([queue.md](queue.md#the-fleets-queue)).
 - **A cloud host's limits.** With a fleet manager they can be set on the host's page from any browser
   (#564). `box` gives them to the runner before it next starts a run there, and sends no runs to one
   that refuses them ([cloud.md](cloud.md#changing-the-limits-on-the-dashboard)).

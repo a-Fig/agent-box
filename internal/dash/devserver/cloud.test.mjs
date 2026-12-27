@@ -274,6 +274,23 @@ test("a cloud host's page changes its limits from a browser tab, and says when t
   await page.getByRole("alert").getByText("too short", { exact: false }).waitFor();
 });
 
+test("a cloud host's queue wait is saved with the controller, which no runner has to take", async (t) => {
+  const { page } = await cloudPage(t, [daytona()], "#fleet/cloud/Day%20Tona", managed({ hostLimits: { tona: { queueWaitSec: 120 } } }));
+  let sent;
+  await page.route("**/api/hosts/*/limits", async (route) => {
+    sent = route.request().postDataJSON();
+    await route.fulfill({ json: { ...sent, by: "owner@example.com", at: "2026-11-24T17:30:00Z" } });
+  });
+  const wait = page.getByLabel("Queue wait (minutes)");
+  assert.equal(await wait.inputValue(), "2");
+  await wait.fill("5");
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await page.getByText("by owner@example.com").waitFor();
+  assert.deepEqual(sent, { queueWaitSec: 300 });
+  assert.equal(await wait.inputValue(), "5");
+  assert.equal(await page.getByText("The runner still has").count(), 0);
+});
+
 test("the month's spend is corrected to a typed total, and later jobs add to it", async (t) => {
   const had = daytona({ budget: budget(3, 25, { runningUSD: 0.5 }), spentAdjust: { month: "2026-10", usd: 9 } });
   const { page, state } = await cloudPage(t, [had], "#fleet/cloud/Day%20Tona", managed());

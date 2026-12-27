@@ -292,7 +292,7 @@ func (f *fleetRefusal) release(host string) controller.TicketRelease {
 	case strings.HasPrefix(f.candidates[0].Unavailable, "cloud paused"):
 		r.Why, r.RetrySec = controller.WhyPaused, int(capRetry/time.Second)
 	case strings.Contains(f.pick.Reason, "monthly cap") || f.candidates[0].startRefusal != nil && f.candidates[0].startRefusal.capped:
-		r.Why, r.RetrySec = "cap", int(capRetry/time.Second)
+		r.Why, r.RetrySec = controller.WhyCap, int(capRetry/time.Second)
 	}
 	if r.Why == "" {
 		r.Why = "busy"

@@ -218,6 +218,30 @@ test("Settings' choices take the arrow keys and last through a reload", async (t
   await page.getByRole("radio", { name: "Light", checked: true }).waitFor();
 });
 
+test("an overflow PC's page has its queue wait and no other limit; an ordinary PC's has neither", async (t) => {
+  const { page, state } = await hostPage(t, (state) => {
+    Object.assign(state, { priorities: { hosts: {} }, hostLimits: {} });
+    Object.assign(state.machines[0], { controllerId: "example-laptop" });
+    state.machines[0].config.overflow = true;
+  });
+  let sent;
+  await page.route("**/api/hosts/*/limits", async (route) => {
+    sent = [new URL(route.request().url()).pathname, route.request().postDataJSON()];
+    await route.fulfill({ json: { queueWaitSec: 120, by: "owner@example.com", at: state.now } });
+  });
+  assert.equal(await page.locator("form.limits input").count(), 1);
+  const wait = page.getByLabel("Queue wait (minutes)");
+  assert.equal(await wait.inputValue(), "0");
+  await wait.fill("2");
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await page.getByText("by owner@example.com").waitFor();
+  assert.deepEqual(sent, ["/api/hosts/example-laptop/limits", { queueWaitSec: 120 }]);
+  assert.equal(await wait.inputValue(), "2");
+
+  const plain = await hostPage(t, (state) => Object.assign(state, { priorities: { hosts: {} }, hostLimits: {} }));
+  assert.equal(await plain.page.locator("form.limits").count(), 0);
+});
+
 test("a host in the sidebar's Fleet opens its page", async (t) => {
   const { page, state } = await hostPage(t);
   await page.goto(fixture + "/#overview");

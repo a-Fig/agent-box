@@ -40,6 +40,21 @@ func limitsApp(t *testing.T, hostToken bool) (a *App, dir string, runner *fakeRu
 	return a, dir, runner, &controller.Client{URL: managerSrv.URL, Token: "host-secret"}, posts, managerSrv
 }
 
+// addPC puts a PC, "pc", in limitsApp's hosts.json too.
+func addPC(t *testing.T) {
+	t.Helper()
+	conf, err := agentBoxConfigDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(conf, "hosts.json")
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, path, strings.Replace(string(raw), `"hosts":[`, `"hosts":[{"name":"pc","remote":"pc"},`, 1))
+}
+
 func (f *fakeRunnerV1) puts() []map[string]any {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -179,6 +194,40 @@ func TestHostsSetLimits(t *testing.T) {
 		} else if c != 1 || *l.CapUSD != 40 || len(runner.puts()) != 0 {
 			t.Errorf("without the host token: exit %d, limits %+v, puts %v", c, l, runner.puts())
 		}
+	}
+}
+
+// The queue wait (#886) is the manager's alone, so no runner hears of it, and a PC can have one.
+func TestHostsSetQueueWait(t *testing.T) {
+	ctx := context.Background()
+	a, _, runner, mgr, _, _ := limitsApp(t, true)
+	addPC(t)
+	for _, tc := range []struct {
+		host, id, wait string
+		code, sec      int
+	}{
+		{"My Modal", "my-modal", "5m", 0, 300},
+		{"pc", "pc", "90s", 0, 90},
+		{"pc", "pc", "0", 0, 0},
+		{"My Modal", "my-modal", "1.5s", 1, 300},
+		{"My Modal", "my-modal", "25h", 1, 300},
+	} {
+		c := run(ctx, a, []string{"hosts", "set", tc.host, "--queue-wait", tc.wait}, nil)
+		f, err := mgr.Fleet(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := f.Limits[tc.id].QueueWaitSec; c != tc.code || got == nil || *got != tc.sec {
+			t.Errorf("%s --queue-wait %s: exit %d (%s), want %d; limits %+v", tc.host, tc.wait, c, a.Err, tc.code, f.Limits)
+		}
+	}
+	if puts := runner.puts(); len(puts) != 0 {
+		t.Errorf("config puts = %v", puts)
+	}
+	b, _, _, _, _, _ := limitsApp(t, false)
+	addPC(t)
+	if c := run(ctx, b, []string{"hosts", "set", "pc", "--queue-wait", "5m"}, nil); c != 1 || !strings.Contains(fmt.Sprint(b.Err), hostTokenMissing) {
+		t.Errorf("without the host token: exit %d: %s", c, b.Err)
 	}
 }
 

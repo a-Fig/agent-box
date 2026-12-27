@@ -188,6 +188,9 @@ next sends a run there, and the page says so until then. In `box app` the runner
 that refuses them gets no runs until they change, and the page shows why. Jobs already running
 keep the limits they started with.
 
+**Queue wait** there is the fleet manager's own, which no runner gets: how long a run waits for another
+host before it may go to this one (#886, [queue.md](queue.md#the-fleets-queue)). An overflow PC's page has it too.
+
 The month's spend is box's estimate, so it can be corrected there too (#838): type the total from the
 provider's own page, before any free credit, or run `box hosts set modal --spent 18.20`. The cap and
 its warning count from it, and later jobs add to it. It lasts for that month. It

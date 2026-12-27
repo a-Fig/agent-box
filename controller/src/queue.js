@@ -69,6 +69,9 @@ export function roomOf(state, seenMs) {
   };
 }
 
+// Why a host can't run a ticket, however long it waits there.
+const CANT_RUN = new Set(["off", "paused", "cap", "offline", "mypc"]);
+
 const NONE = { cpu: 0, memory: 0, instances: 0, disk: 0, gpu: 0 };
 const FIGURES = Object.keys(NONE);
 const plus = (a, b) => Object.fromEntries(FIGURES.map((k) => [k, a[k] + b[k]]));
@@ -99,7 +102,7 @@ const smaller = (a, b) => a.cpu > 0 && a.cpu <= b.cpu && a.memory <= b.memory &&
 // the oldest of the session with the fewest runs. One of the first two kinds that finds no room
 // holds the next room of its best eligible user-managed host: no other run gets a new box there.
 // Returns [{t, host, why, passed, passedCPU}].
-function planLine({ now, tickets, live, prio, off, paused, rooms, marks }) {
+function planLine({ now, tickets, live, prio, off, limits, paused, rooms, marks }) {
   const leased = new Map();
   const held = new Set();
   const holdingTickets = new Set();
@@ -129,9 +132,9 @@ function planLine({ now, tickets, live, prio, off, paused, rooms, marks }) {
     lease(t.host, need(r, t).n);
   };
 
-  // Why host can't take t now, "" when it can. mayHold: only room is missing there, and enough of
-  // it comes free by itself.
-  const attempt = (t, h) => {
+  // Why host can't take t now, "" when it can, before the queue wait. mayHold: only room is missing
+  // there, and enough of it comes free by itself.
+  const check = (t, h) => {
     const no = (why, mayHold = false) => ({ why, mayHold });
     if (Object.hasOwn(off, h.id)) return no("off");
     if (h.cloud && paused) return no("paused");
@@ -159,6 +162,34 @@ function planLine({ now, tickets, live, prio, off, paused, rooms, marks }) {
       return no("full", !gpuTaken && r.most !== null && fits(r.most, n));
     }
     return no("");
+  };
+
+  // Whether h could run t now or once other runs there end.
+  const canRun = (t, h) => {
+    if (CANT_RUN.has(check(t, h).why)) return false;
+    const r = rooms.get(h.id);
+    if (h.cloud || !r || r.most === null || ownBox(r, t, h.id)) return true;
+    const { ok, n } = need(r, t);
+    return !ok || fits(r.most, n);
+  };
+
+  // How long t waits in line before h may take it: what the owner set for h, less the least set for
+  // any host that can run t, so a run never waits for a host that isn't coming. One that is only full
+  // counts as able to run it. A run that can't wait goes at once.
+  const waitSet = (h) => (Object.hasOwn(limits, h.id) ? (limits[h.id].queueWaitSec ?? 0) : 0);
+  const queueWait = (t, h) => {
+    const own = waitSet(h);
+    if (own === 0 || t.noWait) return 0;
+    let least = own;
+    for (const o of t.hosts) if (waitSet(o) < least && canRun(t, o)) least = waitSet(o);
+    return (own - least) * SEC;
+  };
+
+  // check, and whether t has waited long enough for h. Until it has, h holds no room for it either.
+  const attempt = (t, h) => {
+    const got = check(t, h);
+    if ((got.why === "" || got.mayHold) && now < t.at + queueWait(t, h)) return { why: "queue-wait", mayHold: false };
+    return got;
   };
 
   // Whether t has reached its 1x-CPU pass budget on user-managed host h and room alone can start
@@ -493,7 +524,7 @@ export class Queue {
     ];
   }
 
-  // Answers a queue route. fleet is {prio, off, paused, rooms}; body the request's JSON, undefined
+  // Answers a queue route. fleet is {prio, off, limits, paused, rooms}; body the request's JSON, undefined
   // when it had none; asHost whether it came with the host's token or from the owner's page, which
   // can't end a run that started.
   handle(route, job, body, asHost, now, fleet) {

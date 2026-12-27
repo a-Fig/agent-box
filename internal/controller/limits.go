@@ -16,7 +16,8 @@ import (
 )
 
 // The limits a cloud host's page sets (#564): the manager keeps what the owner wants, and box,
-// which has the runner's token, gives it to the runner before it next starts a job there. The
+// which has the runner's token, gives it to the runner before it next starts a job there.
+// queueWaitSec is for any host, and only the queue uses it. The
 // Worker (controller/src/limits.js) checks a body the same way. The runner has checks of its own.
 const (
 	MaxLimitHosts   = 64
@@ -37,6 +38,7 @@ func parseLimits(body []byte) (l HostLimits, msg string) {
 		MaxConcurrent *float64 `json:"maxConcurrent"`
 		MaxTimeoutSec *float64 `json:"maxTimeoutSec"`
 		KeepSec       *float64 `json:"keepSec"`
+		QueueWaitSec  *float64 `json:"queueWaitSec"`
 		SpentAdjust   *struct {
 			Month string   `json:"month"`
 			USD   *float64 `json:"usd"`
@@ -44,10 +46,10 @@ func parseLimits(body []byte) (l HostLimits, msg string) {
 		By string `json:"by"`
 	}
 	if json.Unmarshal(body, &req) != nil {
-		return l, "The body needs numbers: capUSD, maxConcurrent, maxTimeoutSec, keepSec or a spentAdjust of {month, usd}, and optionally a string by."
+		return l, "The body needs numbers: capUSD, maxConcurrent, maxTimeoutSec, keepSec, queueWaitSec or a spentAdjust of {month, usd}, and optionally a string by."
 	}
-	if req.CapUSD == nil && req.MaxConcurrent == nil && req.MaxTimeoutSec == nil && req.KeepSec == nil && req.SpentAdjust == nil {
-		return l, "The body needs at least one of capUSD, maxConcurrent, maxTimeoutSec, keepSec and spentAdjust."
+	if req.CapUSD == nil && req.MaxConcurrent == nil && req.MaxTimeoutSec == nil && req.KeepSec == nil && req.QueueWaitSec == nil && req.SpentAdjust == nil {
+		return l, "The body needs at least one of capUSD, maxConcurrent, maxTimeoutSec, keepSec, queueWaitSec and spentAdjust."
 	}
 	if v := req.CapUSD; v != nil && (*v < 0 || *v > MaxCapUSD) {
 		return l, fmt.Sprintf("capUSD must be from 0 to %d.", int(MaxCapUSD))
@@ -62,6 +64,7 @@ func parseLimits(body []byte) (l HostLimits, msg string) {
 		{"maxConcurrent", req.MaxConcurrent, 1, MaxLimitJobs, &l.MaxConcurrent},
 		{"maxTimeoutSec", req.MaxTimeoutSec, 1, MaxLimitSeconds, &l.MaxTimeoutSec},
 		{"keepSec", req.KeepSec, 0, MaxLimitSeconds, &l.KeepSec},
+		{"queueWaitSec", req.QueueWaitSec, 0, MaxLimitSeconds, &l.QueueWaitSec},
 	} {
 		if f.v == nil {
 			continue
@@ -113,7 +116,7 @@ func (s *MemServer) handlePutLimits(w http.ResponseWriter, r *http.Request, id s
 	at, had := now, next[id]
 	l.CapUSD, l.MaxConcurrent = cmp.Or(l.CapUSD, had.CapUSD), cmp.Or(l.MaxConcurrent, had.MaxConcurrent)
 	l.MaxTimeoutSec, l.KeepSec = cmp.Or(l.MaxTimeoutSec, had.MaxTimeoutSec), cmp.Or(l.KeepSec, had.KeepSec)
-	l.SpentAdjust = cmp.Or(l.SpentAdjust, had.SpentAdjust)
+	l.QueueWaitSec, l.SpentAdjust = cmp.Or(l.QueueWaitSec, had.QueueWaitSec), cmp.Or(l.SpentAdjust, had.SpentAdjust)
 	l.At = &at
 	next[id] = l
 	if len(next) > MaxLimitHosts {
