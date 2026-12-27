@@ -27,7 +27,7 @@ const (
 
 // beforeWindow takes the Start menu shortcut's identity (launcher_windows.go).
 //
-// The web view keeps its GPU process: with --in-process-gpu, which saves about 20 MB, WebView2 159
+// The web view keeps its GPU process: with --in-process-gpu, which saves 10 to 60 MB, WebView2 159
 // draws a select's list as an empty black box (2026-12-26, #870).
 func beforeWindow() { setProcessAppID() }
 
