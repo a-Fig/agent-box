@@ -124,7 +124,7 @@ func (o RunOpts) applyList(list fleetOrder, targets []fleetHost) ([]fleetHost, e
 	case len(targets) != 0:
 		return targets, nil
 	case list.unread:
-		return nil, errors.New("the fleet controller keeps a cloud job's files, and it didn't answer: try again, or run without keep")
+		return nil, fmt.Errorf("the fleet controller keeps a cloud job's files, and it can't be read, so nothing started: %w. Try again, or run without keep", list.unreadWhy)
 	}
 	return nil, errors.New("only the fleet controller on Cloudflare can keep a cloud job's files, and this fleet has none that does. Its owner can set that up with box setup cloudflare (--redeploy for one from before it could)")
 }

@@ -42,6 +42,8 @@ type fleetOrder struct {
 	Waiting int `json:"-"`
 	// unread says there is a manager and it didn't answer, so a cloud host's limits aren't known.
 	unread bool
+	// unreadWhy is the error that made it unread.
+	unreadWhy error
 }
 
 // orderSource says where a fleet's order came from, when the manager's tier
@@ -82,7 +84,7 @@ func (a *App) managerFleetOrder(ctx context.Context) (fleetOrder, bool) {
 		}
 	}
 	c, ok := a.readFleetOrderCache()
-	c.unread = true
+	c.unread, c.unreadWhy = true, err
 	return c, ok
 }
 

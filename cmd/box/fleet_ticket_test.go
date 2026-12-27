@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -720,9 +721,14 @@ func TestRunForOneHostWaitsThere(t *testing.T) {
 	e.alpha.queueTicket = true
 	ctx := context.Background()
 	first := e.queue(t, "") // may use any host, so it waits here
-	r, err := e.a.Run(ctx, e.opts("alpha"))
+	o := e.opts("alpha")
+	o.Keep, o.KeepFor = []string{"out"}, time.Hour
+	r, err := e.a.Run(ctx, o)
 	if err != nil || r.State != stateQueued || r.Host != "alpha" || r.fleetHost == nil || len(e.alpha.enqueued) != 1 {
 		t.Fatalf("Run = %+v, %v\n%s", r, err, e.out)
+	}
+	if q := e.alpha.enqueued[0]; !slices.Equal(q.Keep, o.Keep) || !strings.Contains(string(q.Meta), `"keepSec":3600`) {
+		t.Errorf("sent keep %q, meta %s", q.Keep, q.Meta)
 	}
 	ticket := e.alpha.enqueued[0].Ticket
 	if q := e.line(t); len(q) != 2 || q[0].Job != first.Job || q[1].Job != ticket {

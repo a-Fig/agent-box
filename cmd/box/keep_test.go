@@ -166,7 +166,7 @@ func TestKeepNeedsAControllerForCloud(t *testing.T) {
 	}{
 		"no controller": {&keptController{}, false, "box setup cloudflare", 2},
 		"no bucket":     {&keptController{}, true, "--redeploy", 2},
-		"away":          {&keptController{away: true}, true, "didn't answer", exitPaused},
+		"away":          {&keptController{away: true}, true, "connection refused", exitPaused},
 	} {
 		a, srv, _, dir := keepCloudApp(t, tc.k, "function")
 		if tc.config {
@@ -203,7 +203,7 @@ func TestApplyListKeepsCloudHostsOnlyWithABucket(t *testing.T) {
 			t.Errorf("%s: %+v, %v", name, got, err)
 		}
 	}
-	if _, err := keep.applyList(fleetOrder{unread: true}, []fleetHost{{Kind: "modal"}}); err == nil || !strings.Contains(err.Error(), "didn't answer") {
+	if _, err := keep.applyList(fleetOrder{unread: true, unreadWhy: errors.New("bad token")}, []fleetHost{{Kind: "modal"}}); err == nil || !strings.Contains(err.Error(), "can't be read, so nothing started: bad token") {
 		t.Errorf("controller away: %v", err)
 	}
 }
