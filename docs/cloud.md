@@ -196,19 +196,21 @@ have cost so far, and how many run. The dashboard, `box status` and the cap all 
 - **When the manager doesn't answer, no run starts on a cloud host**, since the money can't be checked.
   Your own hosts take runs as before, and jobs already running go on.
 - **What was spent before the manager kept count moves over by itself.** The runner, or each computer
-  where `box` is the runner, reports its whole month every time, and the manager keeps the highest figure
-  from each, so nothing is added twice.
+  where `box` is the runner, reports its whole month every time, and the manager keeps the last figure
+  from each, so nothing is added twice. A correction only the runner has moves over with it.
 - **A Modal runner still checks its own cap, jobs at once and pause.** It is a second guard, and it needs no
   new deploy for this. For Daytona, `box` leaves the first two to the manager and keeps the pause.
 - **When unsure, it counts more.** An older `box` doesn't say what its jobs cost, so they count at the
   dearest size's price ($1.50 an hour, $2.50 with a GPU) until its computer has a newer one or the
-  runner reports. For Daytona, what an older `box` spent earlier in the month is missing until that
-  computer has updated and next looks at the host.
+  runner reports. If `box` misses telling the manager that a job's cost is in the total, the job counts
+  twice until a report finds nothing running there.
+- **An older `box` doesn't report its Daytona spend.** What that computer spent earlier in the month is
+  missing until it has updated and next looks at the host.
 - **Where you set no limit on the dashboard**, the runner's own holds; for Daytona, that of the computer
   that reported last.
 
-A Modal Function job's cost reaches the runner's total a moment after the job ends, so the figure
-can be low for a few seconds. Each start has the runner's total read again first.
+A Modal job's cost reaches the runner's total a moment after the job ends, so the figure can be
+low for a few seconds. Each start has the runner's total read again first.
 
 An older manager keeps no count: the runner's, or each computer's, then holds as before. A manager on
 Cloudflare counts once its Worker is deployed again.

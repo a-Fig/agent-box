@@ -618,7 +618,10 @@ func (s *MemServer) planLocked(now time.Time) ([]place, error) {
 	refuses := map[string]string{}
 	l := line{refuses: func(id string) string {
 		if _, ok := refuses[id]; !ok {
-			refuses[id], _ = s.refusesLocked(id, now)
+			refuses[id] = ""
+			if e := s.spend[id]; e != nil && now.Sub(e.At) < spendFresh {
+				refuses[id], _ = s.refusesLocked(id, now)
+			}
 		}
 		return refuses[id]
 	}, now: now, tickets: s.queue, prio: s.priorities.Hosts, off: s.off, paused: s.pause.Paused, marks: s.marks, rooms: s.rooms, live: func(t *ticket) bool {

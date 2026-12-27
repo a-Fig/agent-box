@@ -426,7 +426,7 @@ export class Queue {
     const why = new Map();
     return planLine({
       refuses: (id) => {
-        if (!why.has(id)) why.set(id, this.#spend.refuses(id, this.#tickets, fleet.limits[id], now).why);
+        if (!why.has(id)) why.set(id, this.#spend.leavesOut(id, this.#tickets, fleet.limits[id], now));
         return why.get(id);
       },
       ...fleet,
@@ -525,7 +525,7 @@ export class Queue {
     this.#load(now);
     if (!HOST_ID_RE.test(id)) return jsonError(400, "bad_request", "Invalid host ID.");
     const { report, error } = checkReport(body, false);
-    const refused = error ?? this.#spend.report(id, report, now);
+    const refused = error ?? this.#spend.report(id, report, false, now);
     if (refused) return jsonError(400, "bad_request", refused);
     // A job that is counted has ended, even if the request that said so was lost.
     for (const job of report.jobs) {
@@ -602,12 +602,13 @@ export class Queue {
             let cost = oldBoxCost(t, limits);
             if (body.spend !== undefined) {
               const { report, error } = checkReport(body.spend, true);
-              const refused = error ?? this.#spend.report(t.host, report, now);
+              const refused = error ?? this.#spend.report(t.host, report, true, now);
               if (refused) return bad(refused);
               cost = { source: report.source, laptop: report.laptop, rateUSD: report.rateUSD, maxSec: report.maxSec };
             }
             const { why, message } = this.#spend.refuses(t.host, this.#tickets, limits, now);
             if (why) {
+              this.#spend.refused(t.host, now);
               this.#revertPassed(t);
               toWaiting(t);
               this.#save();

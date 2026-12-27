@@ -3,12 +3,14 @@
 // docs/protocol/controller-v1/spend-scenario.json.
 //
 // A host's month is the sum of:
-// - its sources: whoever keeps a count of ended jobs reports it whole, each time. A runner of its
-//   own is one source; where box is the runner, each laptop's file is one.
+// - its sources: whoever keeps a count of ended jobs reports it whole, each time, and its last
+//   figure holds, since a runner may count a job at its dearest first and lower it later. A runner
+//   of its own is one source; where box is the runner, each laptop's file is one.
 // - owed: jobs that ended, or whose laptop went away, that no source has counted yet, at what box
 //   said they cost a second.
 // - the jobs running there, which are the queue's started tickets, at the same rate.
-// When unsure it counts more: a source's figure only goes up within a month.
+// When unsure it counts more: the report that comes with a job's start was read a while before, so
+// it can only raise its source's figure.
 //
 // Times are Unix milliseconds.
 import { isPlainObject, toRFC3339, TICKET_JOB_RE } from "./http.js";
@@ -26,6 +28,10 @@ const SOURCE_RE = /^[a-z0-9-]{1,40}$/;
 const OLD_BOX_RATE_USD = 1.5 / 3600;
 const OLD_BOX_GPU_RATE_USD = 2.5 / 3600;
 
+// How long the line leaves out a host for a cap or a count it was last told of. Then a run is
+// offered it again, and its box asks the runner, whose own limits may have changed.
+const SPEND_FRESH_MS = 15 * 60_000;
+
 const round = (usd) => Math.round(usd * 1e6) / 1e6;
 const monthOf = (ms) => toRFC3339(new Date(ms)).slice(0, 7);
 
@@ -39,11 +45,11 @@ export function checkReport(b, starting) {
     !isPlainObject(b) || typeof b.source !== "string" || !SOURCE_RE.test(b.source) ||
     typeof (b.laptop ?? "") !== "string" || [...(b.laptop ?? "")].length > 100 ||
     typeof (b.whole ?? false) !== "boolean" || typeof b.month !== "string" || !/^\d{4}-\d{2}$/.test(b.month) ||
-    !from(b.spentUSD, 0, MAX_USD) || !from(b.capUSD ?? 0, 0, MAX_USD) ||
+    !from(b.spentUSD, 0, MAX_USD) || !from(b.capUSD ?? 0, 0, MAX_USD) || !from(b.adjustUSD ?? 0, -MAX_USD, MAX_USD) ||
     !whole(b.running ?? 0, 0, 1e6) || !whole(b.maxConcurrent ?? 0, 0, 1e6) ||
     !Array.isArray(jobs) || jobs.length > MAX_JOBS || !jobs.every((j) => typeof j === "string" && TICKET_JOB_RE.test(j))
   ) {
-    return { error: "A spend report needs source, month and spentUSD, and optionally laptop, whole, running, capUSD, maxConcurrent and jobs." };
+    return { error: "A spend report needs source, month and spentUSD, and optionally laptop, whole, running, capUSD, maxConcurrent, adjustUSD and jobs." };
   }
   const report = {
     source: b.source,
@@ -54,6 +60,7 @@ export function checkReport(b, starting) {
     running: b.running ?? 0,
     capUSD: b.capUSD ?? 0,
     maxConcurrent: b.maxConcurrent ?? 0,
+    adjustUSD: b.adjustUSD ?? 0, // a correction the source holds itself
     jobs,
   };
   if (starting) {
@@ -76,7 +83,8 @@ export function oldBoxCost(t, limits) {
 const costAt = (t, at) => t.spend.rateUSD * Math.min(Math.max(0, at - t.startedAt) / 1000, t.spend.maxSec);
 
 export class Spend {
-  #hosts; // {id: {month, sources: {source: usd}, owed: [{job, source, laptop, usd, at}], capUSD, maxConcurrent}}
+  #hosts; // {id: {month, sources: {source: {usd, adjustUSD}}, owed: [{job, source, laptop, usd, at}], capUSD,
+  // maxConcurrent, at}}; at is the last report, or refused start
 
   constructor(hosts) {
     this.#hosts = hosts;
@@ -90,7 +98,7 @@ export class Spend {
   #entry(id, now) {
     const month = monthOf(now);
     const had = Object.hasOwn(this.#hosts, id);
-    const e = had ? this.#hosts[id] : { month, sources: {}, owed: [], capUSD: 0, maxConcurrent: 0 };
+    const e = had ? this.#hosts[id] : { month, sources: {}, owed: [], capUSD: 0, maxConcurrent: 0, at: 0 };
     if (!had) this.#hosts[id] = e;
     if (e.month !== month) {
       e.month = month;
@@ -100,15 +108,17 @@ export class Spend {
     return e;
   }
 
-  // Takes a report. Returns the message for a 400, or "".
-  report(id, r, now) {
+  // Takes a report. starting: it came with a job's start. Returns the message for a 400, or "".
+  report(id, r, starting, now) {
     if (!Object.hasOwn(this.#hosts, id) && Object.keys(this.#hosts).length >= MAX_SPEND_HOSTS) return "Too many hosts have a spend.";
     const e = this.#entry(id, now);
     if (!Object.hasOwn(e.sources, r.source) && Object.keys(e.sources).length >= MAX_SOURCES) return "Too many sources count this host's spend.";
     e.capUSD = r.capUSD;
     e.maxConcurrent = r.maxConcurrent;
+    e.at = now;
     if (r.month !== e.month) return ""; // read just before a month's end, or by a wrong clock
-    e.sources[r.source] = Math.max(e.sources[r.source] ?? 0, r.spentUSD);
+    const last = starting && Object.hasOwn(e.sources, r.source) ? e.sources[r.source].usd : 0;
+    e.sources[r.source] = { usd: Math.max(last, r.spentUSD), adjustUSD: r.adjustUSD };
     // The report has the jobs it names. With none running there, it has every one of its own.
     const its = (o) => r.whole || (o.source ? o.source === r.source : o.laptop === r.laptop);
     e.owed = e.owed.filter((o) => !r.jobs.includes(o.job) && !(r.running === 0 && its(o)));
@@ -129,11 +139,16 @@ export class Spend {
     const started = tickets.filter((t) => t.state === "started" && t.host === id && t.spend);
     if (!Object.hasOwn(this.#hosts, id) && !started.length) return undefined;
     const e = this.#entry(id, now);
-    const adjust = limits?.spentAdjust?.month === e.month ? limits.spentAdjust.usd : 0;
     let running = 0;
     for (const t of started) running += costAt(t, now);
-    let spent = adjust;
-    for (const source of Object.keys(e.sources).sort()) spent += e.sources[source];
+    let spent = 0;
+    let adjust = 0;
+    for (const source of Object.keys(e.sources).sort()) {
+      spent += e.sources[source].usd;
+      adjust += e.sources[source].adjustUSD;
+    }
+    if (limits?.spentAdjust?.month === e.month) adjust = limits.spentAdjust.usd;
+    spent += adjust;
     for (const o of e.owed) spent += o.usd;
     return {
       month: e.month,
@@ -157,6 +172,17 @@ export class Spend {
       return { why: "busy", message: `It runs all the jobs it may at once (${v.running} of ${v.maxConcurrent}).` };
     }
     return { why: "", message: "" };
+  }
+
+  // Why the line leaves the host out, "" when it doesn't.
+  leavesOut(id, tickets, limits, now) {
+    const fresh = Object.hasOwn(this.#hosts, id) && now - this.#hosts[id].at < SPEND_FRESH_MS;
+    return fresh ? this.refuses(id, tickets, limits, now).why : "";
+  }
+
+  // A start was refused at the time now, so the line leaves the host out for a while.
+  refused(id, now) {
+    this.#entry(id, now).at = now;
   }
 
   // GET /v1/fleet's spend: every host whose month a source counts. With none, only runs of boxes

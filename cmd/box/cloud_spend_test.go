@@ -193,7 +193,7 @@ func TestReportOfARunnersMonth(t *testing.T) {
 	}
 	p := cloudProbeResponse{Budget: &cloudBudget{Month: "2026-11", SpentUSD: 9, RunningUSD: 0.5, CapUSD: 25}, SpentAdjust: &dash.SpentAdjust{Month: "2026-11", USD: 5}}
 	n, v, err := c.reportSpend(ctx, p, "repo.one")
-	if err != nil || n.report.SpentUSD != 4 || n.report.Running != 1 || !n.report.Whole || v.SpentUSD != 4 {
+	if err != nil || n.report.SpentUSD != 4 || n.report.AdjustUSD != 5 || n.report.Running != 1 || !n.report.Whole || v.SpentUSD != 9 {
 		t.Fatalf("reported %+v, %+v, %v", n, v, err)
 	}
 	c.counted = n
@@ -201,7 +201,7 @@ func TestReportOfARunnersMonth(t *testing.T) {
 	if r := c.starting(mode.GPUSize, 0, time.Hour); r.MaxSec != 4200 || r.RateUSD < 0.000164 || r.RateUSD != runnerRate(gpu, "sandbox") {
 		t.Errorf("a start says %+v", r)
 	}
-	if f, err := mgr.Fleet(ctx); err != nil || f.Spend["my-modal"].SpentUSD != 4 {
+	if f, err := mgr.Fleet(ctx); err != nil || f.Spend["my-modal"].SpentUSD != 9 {
 		t.Errorf("the fleet has %+v, %v", f.Spend, err)
 	}
 }

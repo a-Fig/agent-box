@@ -20,13 +20,15 @@ import (
 // docs/protocol/controller-v1/spend-scenario.json.
 //
 // A host's month is the sum of:
-//   - its sources: whoever keeps a count of ended jobs reports it whole, each time. A runner of its
+//   - its sources: whoever keeps a count of ended jobs reports it whole, each time, and its last
+//     figure holds, since a runner may count a job at its dearest first and lower it later. A runner of its
 //     own is one source; where box is the runner, each laptop's file is one.
 //   - owed: jobs that ended, or whose laptop went away, that no source has counted yet, at what box
 //     said they cost a second.
 //   - the jobs running there, which are the queue's started tickets, at the same rate.
 //
-// When unsure it counts more: a source's figure only goes up within a month.
+// When unsure it counts more: the report that comes with a job's start was read a while before, so
+// it can only raise its source's figure.
 
 const (
 	maxRateUSD    = 1 // a second
@@ -40,6 +42,10 @@ const (
 	// Sandboxes).
 	oldBoxRateUSD    = 1.5 / 3600
 	oldBoxGPURateUSD = 2.5 / 3600
+
+	// spendFresh is how long the line leaves out a host for a cap or a count it was last told of.
+	// Then a run is offered it again, and its box asks the runner, whose own limits may have changed.
+	spendFresh = 15 * time.Minute
 )
 
 var sourceRe = regexp.MustCompile(`^[a-z0-9-]{1,40}$`)
@@ -61,6 +67,8 @@ type SpendReport struct {
 	// CapUSD and MaxConcurrent are the runner's own, which hold where the owner set none here.
 	CapUSD        float64 `json:"capUSD"`
 	MaxConcurrent int     `json:"maxConcurrent"`
+	// AdjustUSD is a correction the source holds itself, for a month the owner set none for here.
+	AdjustUSD float64 `json:"adjustUSD,omitempty"`
 	// Jobs is ended jobs that SpentUSD has, by their tickets.
 	Jobs []string `json:"jobs,omitempty"`
 	// RateUSD is what the job starting costs a second, and MaxSec the longest it can.
@@ -90,13 +98,20 @@ type owedJob struct {
 	At     time.Time `json:"at"`
 }
 
+// sourceSpend is one source's last report.
+type sourceSpend struct {
+	USD       float64 `json:"usd"`
+	AdjustUSD float64 `json:"adjustUSD,omitempty"`
+}
+
 // hostSpend is one cloud host's month, as SpendFile keeps it.
 type hostSpend struct {
-	Month         string             `json:"month"`
-	Sources       map[string]float64 `json:"sources"`
-	Owed          []owedJob          `json:"owed,omitempty"`
-	CapUSD        float64            `json:"capUSD"`
-	MaxConcurrent int                `json:"maxConcurrent"`
+	Month         string                 `json:"month"`
+	Sources       map[string]sourceSpend `json:"sources"`
+	Owed          []owedJob              `json:"owed,omitempty"`
+	CapUSD        float64                `json:"capUSD"`
+	MaxConcurrent int                    `json:"maxConcurrent"`
+	At            time.Time              `json:"at"` // the last report, or refused start (spendFresh)
 }
 
 func monthOf(t time.Time) string { return t.UTC().Format("2006-01") }
@@ -107,9 +122,9 @@ func roundUSD(v float64) float64 { return math.Round(v*1e6) / 1e6 }
 func checkReport(r *SpendReport, starting bool) string {
 	jobsOK := len(r.Jobs) <= maxCheckJobs && !slices.ContainsFunc(r.Jobs, func(j string) bool { return !ticketJobRe.MatchString(j) })
 	if !sourceRe.MatchString(r.Source) || utf8.RuneCountInString(r.Laptop) > maxTicketAgent || !monthRe.MatchString(r.Month) ||
-		r.SpentUSD < 0 || r.SpentUSD > MaxCapUSD || r.CapUSD < 0 || r.CapUSD > MaxCapUSD ||
+		r.SpentUSD < 0 || r.SpentUSD > MaxCapUSD || r.CapUSD < 0 || r.CapUSD > MaxCapUSD || math.Abs(r.AdjustUSD) > MaxCapUSD ||
 		r.Running < 0 || r.Running > maxSpendCount || r.MaxConcurrent < 0 || r.MaxConcurrent > maxSpendCount || !jobsOK {
-		return "A spend report needs source, month and spentUSD, and optionally laptop, whole, running, capUSD, maxConcurrent and jobs."
+		return "A spend report needs source, month and spentUSD, and optionally laptop, whole, running, capUSD, maxConcurrent, adjustUSD and jobs."
 	}
 	if starting && (r.RateUSD < 0 || r.RateUSD > maxRateUSD || r.MaxSec < 1 || r.MaxSec > maxSpendSec) {
 		return "A job's start needs rateUSD, what it costs a second, and maxSec, the longest it can cost that."
@@ -146,13 +161,14 @@ func (s *MemServer) spendEntryLocked(id string, now time.Time) *hostSpend {
 		e.Owed = slices.DeleteFunc(e.Owed, func(o owedJob) bool { return monthOf(o.At) != month })
 	}
 	if e.Sources == nil {
-		e.Sources = map[string]float64{}
+		e.Sources = map[string]sourceSpend{}
 	}
 	return e
 }
 
-// takeReportLocked takes a report in, and returns the message for a 400, or "".
-func (s *MemServer) takeReportLocked(id string, r SpendReport, now time.Time) string {
+// takeReportLocked takes a report in, and returns the message for a 400, or "". starting: it came
+// with a job's start.
+func (s *MemServer) takeReportLocked(id string, r SpendReport, starting bool, now time.Time) string {
 	if s.spend[id] == nil && len(s.spend) >= maxSpendHosts {
 		return "Too many hosts have a spend."
 	}
@@ -160,11 +176,15 @@ func (s *MemServer) takeReportLocked(id string, r SpendReport, now time.Time) st
 	if _, ok := e.Sources[r.Source]; !ok && len(e.Sources) >= maxSources {
 		return "Too many sources count this host's spend."
 	}
-	e.CapUSD, e.MaxConcurrent = r.CapUSD, r.MaxConcurrent
+	e.CapUSD, e.MaxConcurrent, e.At = r.CapUSD, r.MaxConcurrent, now
 	if r.Month != e.Month {
 		return "" // read just before a month's end, or by a wrong clock
 	}
-	e.Sources[r.Source] = max(e.Sources[r.Source], r.SpentUSD)
+	n := sourceSpend{USD: r.SpentUSD, AdjustUSD: r.AdjustUSD}
+	if starting {
+		n.USD = max(n.USD, e.Sources[r.Source].USD)
+	}
+	e.Sources[r.Source] = n
 	// The report has the jobs it names. With none running there, it has every one of its own.
 	e.Owed = slices.DeleteFunc(e.Owed, func(o owedJob) bool {
 		its := r.Whole || o.Source == r.Source || o.Source == "" && o.Laptop == r.Laptop
@@ -204,13 +224,15 @@ func (s *MemServer) spendLocked(id string, now time.Time) (dash.CloudSpend, bool
 	if l.MaxConcurrent != nil {
 		v.MaxConcurrent = *l.MaxConcurrent
 	}
+	spent := 0.0
+	for _, source := range slices.Sorted(maps.Keys(e.Sources)) {
+		spent += e.Sources[source].USD
+		v.AdjustUSD += e.Sources[source].AdjustUSD
+	}
 	if a := l.SpentAdjust; a != nil && a.Month == e.Month {
 		v.AdjustUSD = a.USD
 	}
-	spent := v.AdjustUSD
-	for _, source := range slices.Sorted(maps.Keys(e.Sources)) {
-		spent += e.Sources[source]
-	}
+	spent += v.AdjustUSD
 	for _, o := range e.Owed {
 		spent += o.USD
 	}
@@ -251,7 +273,7 @@ func (s *MemServer) startCloudLocked(t *ticket, r *SpendReport, now time.Time) (
 	if r != nil {
 		msg := checkReport(r, true)
 		if msg == "" {
-			msg = s.takeReportLocked(t.Host, *r, now)
+			msg = s.takeReportLocked(t.Host, *r, true, now)
 		}
 		if msg != "" {
 			return http.StatusBadRequest, "bad_request", msg
@@ -259,6 +281,7 @@ func (s *MemServer) startCloudLocked(t *ticket, r *SpendReport, now time.Time) (
 		cost = &ticketCost{Source: r.Source, Laptop: r.Laptop, RateUSD: r.RateUSD, MaxSec: r.MaxSec}
 	}
 	if why, msg := s.refusesLocked(t.Host, now); why != "" {
+		s.spendEntryLocked(t.Host, now).At = now
 		return http.StatusConflict, why, msg
 	}
 	t.Spend = cost
@@ -293,7 +316,7 @@ func (s *MemServer) handleSpend(w http.ResponseWriter, r *http.Request, id strin
 	}
 	msg := checkReport(&req, false)
 	if msg == "" {
-		msg = s.takeReportLocked(id, req, now)
+		msg = s.takeReportLocked(id, req, false, now)
 	}
 	if msg != "" {
 		writeError(w, http.StatusBadRequest, "bad_request", msg)

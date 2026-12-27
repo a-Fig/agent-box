@@ -50,19 +50,18 @@ func (c *cloudHost) reportSpend(ctx context.Context, p cloudProbeResponse, ended
 			return nil, nil, err
 		}
 	}
-	// The correction is the controller's to add.
-	switch adj := p.SpentAdjust; {
-	case b.SettledUSD != nil:
+	// The correction is the controller's to add: the owner's there, or else the runner's.
+	if adj := p.SpentAdjust; adj != nil && adj.Month == b.Month {
+		r.AdjustUSD = adj.USD
+	}
+	r.SpentUSD = max(0, b.SpentUSD-r.AdjustUSD)
+	if b.SettledUSD != nil {
 		r.SpentUSD = *b.SettledUSD
-	case adj != nil && adj.Month == b.Month:
-		r.SpentUSD = max(0, b.SpentUSD-adj.USD)
-	default:
-		r.SpentUSD = b.SpentUSD
 	}
 	if ended != "" {
 		r.Jobs = []string{ended}
 	}
-	if r.Running == 0 && b.RunningUSD > 0 { // Modal keeps an ended job's sandbox, and hasn't billed it yet
+	if r.Running == 0 && b.RunningUSD > 0 { // Modal's runner hasn't put an ended job's cost in its spend yet
 		r.Running, r.Jobs = 1, nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, cloudUsageTimeout)

@@ -257,11 +257,13 @@ against it. The Worker keeps it in the table `spend`, a host-run manager in `spe
 - **Request:** `source` (who counted: `runner`, or an ID of the laptop's own where box is the
   runner), `month` (`YYYY-MM`) and `spentUSD` (the ended jobs of the whole month, without the owner's
   correction). Optional: `laptop` (its name), `whole` (the source counts every laptop's jobs),
+  `adjustUSD` (a correction the runner has itself, used in a month the owner set none for here),
   `running` (jobs it knows of that `spentUSD` doesn't have yet), `capUSD` and `maxConcurrent` (the runner's own, used where the
   owner set none), and `jobs` (tickets of ended jobs that `spentUSD` has; at most `100`).
 - **Response:** `200 OK`: `month`, `spentUSD` (with the correction, never below 0), `runningUSD`, `adjustUSD` (the
   correction), `running`, `capUSD` (`0` for no cap) and `maxConcurrent`.
-- **How it adds up:** the highest `spentUSD` of each source this month, plus jobs that ended or ran out of
+- **How it adds up:** the last `spentUSD` of each source this month (a report that comes with a job's start
+  was read earlier, so it can only raise it), plus jobs that ended or ran out of
   time and no source has yet, plus the queue's started tickets at `rateUSD` for each second since their start, up to
   `maxSec`. A report with `running` at `0` has all its source's jobs, so none of them stays beside it. A
   report for another month changes no figure.
@@ -288,7 +290,8 @@ A ticket's `state` is `waiting`; `reserved`, with the `host` kept for it `until`
   renews a reservation for another minute. A ticket nobody checks for a minute misses its turns.
 - **`POST /v1/queue/{job}/start`** `{"host"}`, right before the command starts. `409` means the
   reservation ran out, so the run must not start. For a cloud host it also checks the monthly cap and the
-  jobs at once (`409` `cap` or `busy`) and counts the job, all in this one request. box adds `spend`: a
+  jobs at once (`409` `cap` or `busy`) and counts the job, all in this one request. A host refused for either is
+  left out of the line until something changes, and offered again 15 minutes after its last report, since its runner's own cap may have been raised. box adds `spend`: a
   [report](#post-v1hostsidspend) with `rateUSD`, what the job costs a second (at most `1`), and `maxSec`, the
   longest it can. Without it, as from an older box, the job counts at $1.50 an hour, or $2.50 with a GPU.
 - **`POST /v1/queue/{job}/release`** `{"host", "why", "unfit", "retrySec"}`: the host didn't take it.
