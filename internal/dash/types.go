@@ -61,6 +61,15 @@ type Resources struct {
 	Disk      int64 `json:"disk"`
 }
 
+// Space is room for new boxes; a negative figure is a resource with no cap.
+type Space struct {
+	CPU       int   `json:"cpu"`
+	Memory    int64 `json:"memory"`
+	Instances int   `json:"instances"`
+	Disk      int64 `json:"disk"`
+	GPU       int   `json:"gpu"` // how many more boxes can have the GPU
+}
+
 // Room is how many boxes of each size fit now; GPU is at most mode.GPUBoxes.
 type Room struct {
 	Mini   int `json:"mini"`
@@ -94,10 +103,15 @@ type Machine struct {
 	Caps          Resources    `json:"caps"`
 	Allocated     Resources    `json:"allocated"`
 	Room          Room         `json:"room"`
-	WSLMemory     int64        `json:"wslMemory"` // bytes the distro's VM holds now
-	Boxd          *Version     `json:"boxd"`      // the boxd serving this; null if its build has no commit
-	Tray          *Version     `json:"tray"`      // the enforcer's build, user.agent-box.tray-version; null: unknown
-	Config        Config       `json:"config"`    // how this host is set up, for its host page
+	// Free is the room a new run has here, counting the kept and idle boxes it may delete, and
+	// MostFree the room once every box that ends by itself has. The fleet's queue reads them (#844).
+	// Null from a boxd from before it.
+	Free      *Space   `json:"free,omitempty"`
+	MostFree  *Space   `json:"mostFree,omitempty"`
+	WSLMemory int64    `json:"wslMemory"` // bytes the distro's VM holds now
+	Boxd      *Version `json:"boxd"`      // the boxd serving this; null if its build has no commit
+	Tray      *Version `json:"tray"`      // the enforcer's build, user.agent-box.tray-version; null: unknown
+	Config    Config   `json:"config"`    // how this host is set up, for its host page
 	// Host is the whole machine as Windows sees it, which boxd can't from inside WSL: the active
 	// enforcer reports it with its heartbeat (#294). Null when it doesn't (a tray from before #294).
 	Host *HostUsage `json:"host"`
@@ -495,6 +509,9 @@ type State struct {
 	HostsOff   map[string]HostOff `json:"hostsOff,omitempty"`
 	// HostLimits is the limits set on cloud hosts' pages (#564), kept and keyed as HostsOff is.
 	HostLimits map[string]HostLimits `json:"hostLimits,omitempty"`
+	// FleetQueue is the runs that wait for any host in the fleet controller's queue (#844), in the
+	// order they get their turns. This host's own queue is in Jobs.
+	FleetQueue []Ticket `json:"fleetQueue,omitempty"`
 	// Asks is the computers waiting for the owner to let them use this host (#757).
 	Asks []Ask `json:"asks,omitempty"`
 	// Source is SourceController when the fleet controller built this state from the hosts' last
@@ -503,6 +520,25 @@ type State struct {
 	// never sets it.
 	Source string    `json:"source,omitempty"`
 	Now    time.Time `json:"now"`
+}
+
+// Ticket is a run waiting in the fleet controller's queue (docs/queue.md). Its code and command stay
+// on the agent's computer until it has a host.
+type Ticket struct {
+	Job   string    `json:"job"` // <repo's box>.<id>
+	At    time.Time `json:"at"`  // when it joined the line
+	Size  string    `json:"size"`
+	GPU   bool      `json:"gpu,omitempty"`
+	Agent Agent     `json:"agent"` // its worktree is left empty
+	Hosts []string  `json:"hosts"` // where it may go
+	// State is "waiting", or "reserved" once Host is kept for it and it is being sent there.
+	State    string `json:"state"`
+	Host     string `json:"host,omitempty"`
+	Position int    `json:"position,omitempty"` // from 1, among those that take turns now
+	Why      string `json:"why,omitempty"`      // what it waits for; "" when it is about to start
+	Front    bool   `json:"front,omitempty"`    // the owner moved it to the front
+	// Asleep is a run whose computer hasn't asked for a minute: it misses its turn and keeps its place.
+	Asleep bool `json:"asleep,omitempty"`
 }
 
 // SourceController is State.Source on the page the fleet controller serves.

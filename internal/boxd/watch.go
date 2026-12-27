@@ -709,8 +709,11 @@ func (w *Watcher) applyMachine(now time.Time, ins []Instance, proj Project) {
 		w.lastMode = &cur
 		w.record(record{Type: recMode, At: now, Mode: &cur})
 	}
-	if !reflect.DeepEqual(w.machine, m) {
-		w.machine = m
+	was := w.machine
+	w.machine = m // spaces reads the mode and enforcer from it
+	m.Free, m.MostFree = w.spaces(now, ins, proj)
+	w.machine = m
+	if !reflect.DeepEqual(was, m) {
 		w.emit(dash.Event{Name: dash.EventMachine, Data: m})
 	}
 }
@@ -758,6 +761,37 @@ func allot(cfg map[string]string, proj Project, ins []Instance) (caps, held dash
 	room.GPUAny = max(min(room.Mini, mode.GPUBoxes-gpuBoxes(ins)), 0)
 	room.GPU = min(fits(mode.GPUSize), room.GPUAny)
 	return caps, held, room
+}
+
+// spaces is what the controller's queue plans with (#844): what a new box can take now, with the
+// boxes a queued job may delete gone (spareBoxes), and once every box that ends by itself is gone
+// too, as holdsRoom counts it. With w.mu held.
+func (w *Watcher) spaces(now time.Time, ins []Instance, proj Project) (free, most *dash.Space) {
+	without := func(gone []Instance) *dash.Space {
+		left := map[string]bool{}
+		for _, in := range gone {
+			left[in.Name] = true
+		}
+		rest := slices.DeleteFunc(slices.Clone(ins), func(in Instance) bool { return left[in.Name] })
+		proj := withoutDisk(proj, gone)
+		caps, held, _ := allot(w.capsAfter(proj.Config, proj, rest), proj, rest)
+		of := func(capv, used int64) int64 {
+			if capv <= 0 {
+				return -1
+			}
+			return max(capv-used, 0)
+		}
+		return &dash.Space{CPU: int(of(int64(caps.CPU), int64(held.CPU))), Memory: of(caps.Memory, held.Memory),
+			Instances: int(of(int64(caps.Instances), int64(held.Instances))), Disk: of(caps.Disk, held.Disk),
+			GPU: max(mode.GPUBoxes-gpuBoxes(rest), 0)}
+	}
+	var ends []Instance
+	for _, in := range ins {
+		if !jobrun.IsService(in.Config) && !mode.Held(in.Config, now).After(now) {
+			ends = append(ends, in)
+		}
+	}
+	return without(w.spareBoxes(ins, now)), without(ends)
 }
 
 // gpuBoxes counts the boxes that have the GPU, which each does until it stops.
@@ -817,7 +851,7 @@ func (w *Watcher) state() dash.State {
 	}
 	c := w.cloudState()
 	s.Cloud, s.CloudPaused, s.Controller = c.Cloud, c.CloudPaused, c.Controller
-	s.Priorities, s.HostsOff, s.HostLimits = w.fleet.Priorities, w.fleet.HostsOff, w.fleet.HostLimits
+	s.Priorities, s.HostsOff, s.HostLimits, s.FleetQueue = w.fleet.Priorities, w.fleet.HostsOff, w.fleet.HostLimits, w.fleet.FleetQueue
 	s.Asks = w.waiting()
 	return s
 }

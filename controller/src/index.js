@@ -4,10 +4,12 @@ import { MAX_NOTES_REQUEST_BYTES } from "./notes.js";
 import {
   HOST_ID_RE,
   MAX_BODY_BYTES,
+  MAX_CHECK_BYTES,
   MAX_CONTROL_BYTES,
   MAX_PAUSE_BYTES,
   MAX_PRIORITIES_BYTES,
   MAX_RESULT_REQUEST_BYTES,
+  MAX_TICKET_BYTES,
   isApiPath,
   jsonError,
   jsonResponse,
@@ -135,6 +137,11 @@ const BODY_LIMITS = {
   host_limits: MAX_PAUSE_BYTES,
   host_notes: MAX_NOTES_REQUEST_BYTES,
   note_log: MAX_NOTES_REQUEST_BYTES,
+  queue: MAX_TICKET_BYTES,
+  queue_check: MAX_CHECK_BYTES,
+  queue_start: MAX_TICKET_BYTES,
+  queue_release: MAX_TICKET_BYTES,
+  queue_front: MAX_TICKET_BYTES,
 };
 
 async function handleV1(request, env, url) {

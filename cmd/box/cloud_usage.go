@@ -78,6 +78,7 @@ func (c *cloudHost) reportJobStart(ctx context.Context, id jobID, m jobMeta, siz
 // its watcher and a cancel call it; a job none of those sees end shows as lost. boxd has the rest
 // from the start's report, unless that never reached it: then the watch record gives what it can.
 func (c *cloudHost) reportJobEnd(ctx context.Context, id jobID, j cloudJob) {
+	c.app.endTicket(id.ID)
 	_, ended := j.times(id.Bare, c.app.Now().UTC())
 	code := 0
 	if j.Exit != nil {

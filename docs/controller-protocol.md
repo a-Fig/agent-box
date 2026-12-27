@@ -29,9 +29,9 @@ On a host, boxd serves `/v1/*` from `internal/controller`'s `MemServer` when `bo
 - It's reached at the host's `tailscale serve` address (`https://<host>.<tailnet>.ts.net`), so
   only the tailnet can use it. Modal and guest hosts outside the tailnet can't.
 - The manager's own boxd publishes to it over loopback (`"url": "http://127.0.0.1:7766"`).
-- Only the cloud pause, host notes, the tier list, which hosts are off and cloud hosts' limits are
-  written to disk (`cloud-pause.json`, `notes.json`, `priorities.json`, `hosts-off.json` and
-  `limits.json` in `/var/lib/agent-box`, the one place boxd can write: `ProtectSystem=strict`). The
+- Only the cloud pause, host notes, the tier list, which hosts are off, cloud hosts' limits and the
+  fleet's queue are written to disk (`cloud-pause.json`, `notes.json`, `priorities.json`,
+  `hosts-off.json`, `limits.json` and `queue.json` in `/var/lib/agent-box`, the one place boxd can write: `ProtectSystem=strict`). The
   last three are read and written as the pause's is, and one that can't be read makes `GET /v1/fleet` answer `500`, never an
   empty list. Host states
   are kept in memory. A notes file that can't be read answers `500` to every notes route, and
@@ -55,7 +55,7 @@ error, and writes the new one with the ordinary routes: `PUT /v1/cloud/pause` wh
 `PUT /v1/fleet/priorities` when the new one has no tier list, `PUT /v1/hosts/{id}/off` for each host
 that was off, `PUT /v1/hosts/{id}/limits` for each cloud host with no limits there, and for each host with no notes there, `PUT
 /v1/hosts/{id}/notes` at revision 0 when it has prose, then `POST /v1/hosts/{id}/notes/log` per
-spec author and per log entry. Host states, the request count and queued commands stay behind.
+spec author and per log entry. Host states, the request count, queued commands and the fleet's queue stay behind.
 [cloud.md](cloud.md#moving-the-manager) has the steps.
 
 ## Conventions
@@ -76,8 +76,8 @@ Authorization: Bearer <token>
 
 Tokens are validated with constant-time comparison:
 
-- **`HOST_TOKEN`**: authorizes host state writes (`PUT /v1/hosts/{id}/state`), collecting and answering controls (`/v1/hosts/{id}/commands`), setting the cloud pause (`PUT /v1/cloud/pause`) and the tier list (`PUT /v1/fleet/priorities`), turning a host off or on (`PUT /v1/hosts/{id}/off`) and setting a cloud host's limits (`PUT /v1/hosts/{id}/limits`): agents hold the client token, and these decide where paid runs go and what they may cost.
-- **`CLIENT_TOKEN`**: authorizes client reads (`GET /v1/hosts`, `GET /v1/usage`) and its only write, host notes (`PUT /v1/hosts/{id}/notes`, `POST /v1/hosts/{id}/notes/log`).
+- **`HOST_TOKEN`**: authorizes host state writes (`PUT /v1/hosts/{id}/state`), collecting and answering controls (`/v1/hosts/{id}/commands`), setting the cloud pause (`PUT /v1/cloud/pause`) and the tier list (`PUT /v1/fleet/priorities`), turning a host off or on (`PUT /v1/hosts/{id}/off`) setting a cloud host's limits (`PUT /v1/hosts/{id}/limits`) and moving a run to the front of the queue (`POST /v1/queue/{job}/front`): agents hold the client token, and these decide where paid runs go and what they may cost.
+- **`CLIENT_TOKEN`**: authorizes client reads (`GET /v1/hosts`, `GET /v1/usage`) and its two kinds of write: host notes (`PUT /v1/hosts/{id}/notes`, `POST /v1/hosts/{id}/notes/log`) and its own runs' tickets in [the fleet's queue](#the-fleets-queue).
 - **Either token** reads the cloud pause (`GET /v1/cloud/pause`), the fleet (`GET /v1/fleet`) and host notes (`GET /v1/notes`, `GET /v1/hosts/{id}/notes`).
 
 A missing or invalid token receives `401` (`unauthorized`); presenting a token without the required role (e.g. `CLIENT_TOKEN` on `PUT`) receives `403` (`forbidden`).
@@ -241,6 +241,36 @@ arrived would go on spending. The Worker keeps them in `meta` key `host_limits`,
   When `GET /v1/fleet` fails, box starts no run on a cloud host, so none can miss them. A manager
   from before this answers `404` to the `PUT` and never sends `limits`.
 
+### The fleet's queue
+
+One line of the runs that want a host (#844, 2026-12-26). [queue.md](queue.md#the-fleets-queue) has the rules,
+and [`queue-scenario.json`](protocol/controller-v1/queue-scenario.json) shows each route: boxd's
+`MemServer` (`internal/controller/queue.go`) and the Worker (`controller/src/queue.js`) are both
+tested against it. The Worker keeps the tickets in the table `tickets`, a host-run manager in
+`queue.json`.
+
+A ticket's `state` is `waiting`; `reserved`, with the `host` kept for it `until` a time; `started`; or
+`gone`, when the manager has no such ticket. `why` says what a waiting one waits for: `full`,
+`gpu-busy`, `mypc`, `off`, `paused`, `offline`, or the word box gave with a release.
+
+- **`POST /v1/queue`** joins the line: `job` (`<repo's box>.<id>`), `size`, `agent`, `hosts` (`id`,
+  `priority`, `cloud`, `overflow`), and optionally `sizeSet`, `gpu`, `reuse`, `timeoutSec` and
+  `noWait`. It never has the code, command or environment. The answer is where the ticket stands,
+  often `reserved` at once. Sending the same `job` again changes nothing. At most `200` tickets.
+- **`POST /v1/queue/check`** `{"jobs": [...]}` answers for each, gives it its turn if it has come, and
+  renews a reservation for another minute. A ticket nobody checks for a minute misses its turns.
+- **`POST /v1/queue/{job}/start`** `{"host"}`, right before the command starts. `409` means the
+  reservation ran out, so the run must not start.
+- **`POST /v1/queue/{job}/release`** `{"host", "why", "unfit", "retrySec"}`: the host didn't take it.
+  `unfit` takes the host off this ticket; otherwise no ticket goes there for `retrySec`, or two
+  minutes, unless the host reports or a run there ends first. The answer is the ticket's next turn.
+- **`DELETE /v1/queue/{job}`**: the run was cancelled or ended.
+- **`POST /v1/queue/{job}/front`** `{"by"}` moves it to the front. This one takes `HOST_TOKEN` alone;
+  the others take either token.
+- **Reading it:** `GET /v1/fleet` has `queue`, the waiting and reserved tickets in line order
+  (`dash.Ticket`), left out when empty. A manager from before this answers `404` to these routes, and
+  box then picks a host itself.
+
 ### Host notes
 
 What box's numbers don't say about a host (#478): prose the owner writes, short structured specs, and a log of dated observations. They live on the manager so they can be read while the host is down, and any host ID can have them, including hosts that never push state (Modal, the laptop). boxd's `MemServer` (`internal/controller/notes.go`) and the Worker (`controller/src/notes.js`) apply the same rules, and both are tested against [`notes-scenario.json`](protocol/controller-v1/notes-scenario.json).
@@ -271,6 +301,7 @@ Behind the Access check, for an owner (fixtures [`page-command-queued.json`](pro
 - `POST /api/cloud/pause` `{"paused": bool}`, with `X-Agent-Box: 1`, sets the pause with `by` the Access email, and answers as `GET /v1/cloud/pause`. `GET /api/state` carries `cloudPaused`, and `cloudPausedBy` and `cloudPausedAt` once it has been set.
 - `POST /api/fleet/priorities` `{"hosts": {...}}`, with `X-Agent-Box: 1`, replaces the tier list with `by` the Access email, under the same rules as `PUT /v1/fleet/priorities`, and answers as it does.
 - `POST /api/hosts/{id}/off` `{"off": bool}`, with `X-Agent-Box: 1`, turns a host off or on with `by` the Access email, under the same rules as `PUT /v1/hosts/{id}/off`, and answers as it does.
+- `POST /api/fleet/queue/{job}/front` and `/cancel`, with `X-Agent-Box: 1`, move a waiting run to the front, with `by` the Access email, or take it off.
 - `POST /api/hosts/{id}/limits`, with `X-Agent-Box: 1`, sets a cloud host's limits with `by` the Access email, under the same rules as `PUT /v1/hosts/{id}/limits`, and answers as it does.
 - Controls are deleted 10 minutes after they were queued, or after their result came if that is later. The deletion runs when a control is queued, the only thing that adds rows.
 
@@ -278,4 +309,5 @@ Behind the Access check, for an owner (fixtures [`page-command-queued.json`](pro
 
 - **Host pushes (`boxd`):** `boxd` pushes to `PUT /v1/hosts/{id}/state` on state change at most once every `15s`, plus a `60s` heartbeat when idle (~2k–3k requests/day per host).
 - **Failure backoff:** Failed `PUT` attempts back off starting at `60s` up to `5m` (`300s`).
+- **Waiting runs:** each computer with a run in the fleet's queue sends one `POST /v1/queue/check` every 15s, however many it has there. A check that changes nothing writes no row. A run that never waits costs four requests.
 - **Client reads (`box`, `box app`, `box ui`):** Clients only query `GET /v1/hosts` when a host is unreachable directly over the tailnet, keeping steady-state controller traffic low.

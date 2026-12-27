@@ -162,9 +162,10 @@ test("Repo lists a repo whose jobs aren't loaded", async (t) => {
 
 test("the address keeps the filters: a reload, a job and back, the sidebar's Jobs, and Clear", async (t) => {
   const { page, state } = await jobsPage(t);
-  // The fixture's jobs change with the time of day, so the search is one that has a match.
-  const q = state.jobs.find((j) => j.state === "done" && j.exit === 0).command.split(" ").slice(0, 2).join(" ");
-  const filters = "#jobs?" + new URLSearchParams({ q, result: "pass" });
+  // What ran depends on the time of day, so the search is one a passed job has.
+  const passed = state.jobs.find((j) => j.state === "done" && j.exit === 0);
+  const words = passed.command.split(" ").slice(0, 2).join(" ");
+  const address = "#jobs?" + new URLSearchParams({ q: words, result: "pass" });
   const hash = () => page.evaluate(() => location.hash);
   const count = await finished(page).locator("a.row").count();
   const result = page.getByLabel("Result", { exact: true });
@@ -172,25 +173,25 @@ test("the address keeps the filters: a reload, a job and back, the sidebar's Job
   const clear = page.getByRole("button", { name: "Clear", exact: true });
   assert.equal(await clear.count(), 0);
   await result.selectOption("pass");
-  await search.fill(q);
-  await page.waitForFunction((f) => location.hash === f, filters);
+  await search.fill(words);
+  await page.waitForFunction((a) => location.hash === a, address);
   await page.reload();
   await finished(page).locator("a.row").first().waitFor();
-  assert.equal(await search.inputValue(), q);
+  assert.equal(await search.inputValue(), words);
   assert.equal(await result.inputValue(), "pass");
   await finished(page).locator("a.row").first().click();
   await page.getByRole("link", { name: "Jobs", exact: true }).and(page.locator(".back")).click();
   await finished(page).locator("a.row").first().waitFor();
-  assert.equal(await hash(), filters);
+  assert.equal(await hash(), address);
   // A search left within its pause doesn't write over the next page's address.
-  await search.fill(q.slice(0, 2));
+  await search.fill(words.slice(0, 2));
   await page.locator('[data-key="nav-history"]').click();
   await page.waitForTimeout(400);
   assert.equal(await hash(), "#history");
   await page.goBack();
   await result.waitFor();
   assert.equal(await result.inputValue(), "pass");
-  assert.equal(await search.inputValue(), q);
+  assert.equal(await search.inputValue(), words);
   await page.locator('[data-key="nav-jobs"]').click();
   await page.waitForFunction(() => location.hash === "#jobs" && !document.querySelector(".filters .on"));
   assert.equal(await search.inputValue(), "");

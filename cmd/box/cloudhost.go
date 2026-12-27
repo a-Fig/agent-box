@@ -470,6 +470,9 @@ func (c *cloudHost) start(ctx context.Context, o RunOpts, sz mode.Size, prepared
 		return JobResult{Code: 1}, nil, err
 	}
 	defer f.Close()
+	if lost := c.app.confirmStart(ctx, prepared.ticket, pubID, &c.host, true); lost != nil {
+		return JobResult{State: statePaused, Code: exitPaused}, lost, nil
+	}
 
 	pr, pw := io.Pipe()
 	mw := multipart.NewWriter(pw)
@@ -532,7 +535,7 @@ func (c *cloudHost) start(ctx context.Context, o RunOpts, sz mode.Size, prepared
 		return follow()
 	case http.StatusPaymentRequired, http.StatusConflict, http.StatusLocked:
 		env := readCloudError(resp.StatusCode, body)
-		return JobResult{State: statePaused, Code: exitPaused}, &turnAwayInfo{msg: env.Message}, nil
+		return JobResult{State: statePaused, Code: exitPaused}, &turnAwayInfo{msg: env.Message, capped: resp.StatusCode == http.StatusPaymentRequired}, nil
 	case http.StatusBadRequest:
 		env := readCloudError(resp.StatusCode, body)
 		return JobResult{Code: 2}, nil, fmt.Errorf("%s: %s", c.host.Name, env.Message)

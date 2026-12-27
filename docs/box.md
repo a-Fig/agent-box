@@ -85,11 +85,12 @@ display ([docs/ui.md](ui.md#agent-identity)).
 
 ### Queueing, pausing, disconnects, and exit codes
 
-- **Queueing.** Runs that cannot start immediately (no room, GPU busy, or My PC) wait in the host's
-  queue, and `box run` follows them through the queue into their box. If another host the run may
-  use gets room first, the job moves there ([queue.md](queue.md#moving-to-another-host)). Pressing
-  Ctrl-C leaves a job queued (`box job` reattaches; `box cancel` drops it). `--no-queue` exits `75`
-  immediately instead. GPU runs never wait out My PC.
+- **Queueing.** Runs that cannot start immediately (no room, GPU busy, or My PC) wait in the fleet's
+  queue, and `box run` follows them into their box on whichever host gets room first
+  ([queue.md](queue.md)). Pressing Ctrl-C leaves a run its place, and `box cancel` drops it. It
+  starts only while something on this computer follows it, so `box job` has to pick it up again.
+  Without a fleet manager they wait in the PC's own queue, which starts them by itself. `--no-queue`
+  exits `75` immediately instead. GPU runs never wait out My PC.
 - **Exit 75 (refused vs. paused).** `box run` returns the command's exit code, or **`75`** when a
   run was refused (host paused, unreachable, or not queued; nothing started) or when the box is
   frozen mid-run (`job X is paused`).
@@ -318,8 +319,8 @@ lifecycle commands (`new`, `ls`, `rm`, `--box`) are CLI-only.
   which waits up to 10 minutes per call and returns the full digest and tail.
 - **Queueing over MCP.** With `push: true`, runs that cannot start immediately queue and return
   `state: queued`, `position`, and `why`. The watcher nudges once after 20 minutes and reports
-  completion or 24-hour expiry ([queue.md](queue.md)). It also moves the job to another host that
-  gets room first, and the result then names the new job ID with `(was <old ID>)`. `queue: false`,
+  completion or 24-hour expiry ([queue.md](queue.md)). It also starts the run when its turn comes,
+  and the result then names the new job ID with `(was <old ID>)`. `queue: false`,
   GPU runs in My PC, and non-push runs return `state: refused` (exit 75) immediately.
 - **Saved logs and safety net.** `box` keeps the exit code and 32 KiB tail locally once read, and
   `boxd` keeps the last 16 MiB of every ended job's log for 7 days (1 GiB cap, failed jobs kept
@@ -444,15 +445,15 @@ out and keeps its token file.
 
 ### Routing, fleet tier list, and on/off controls
 
-- **Host selection.** `box run` and `box_run` pick the highest-priority host that can start without
-  waiting on another checkout (breaking ties by repo affinity, then registry order). If none can
-  start, queueable runs queue on the highest-priority eligible host, and move to another that gets
-  room first (#165). Results name the host and return a qualified job ID; an absent or empty
-  `hosts.json` keeps single-host behavior and bare job IDs.
-- **Pinning.** `--host <name>` (`host` in `box_run`) pins a run to one host: it starts, queues, or
-  is refused there and goes nowhere else (#536). `--host pc,modal` keeps it to those two: it picks
-  between them, and moves only between them while queued (#165). `--box` uses the default host
-  unless `--host` is set.
+- **Host selection.** With a fleet manager, `box run` and `box_run` ask it for a place, and it names
+  the highest-priority host with room or keeps the run in line ([queue.md](queue.md#the-fleets-queue), #844).
+  Without one, or when it doesn't answer, `box` asks the hosts itself and picks the highest-priority
+  host that can start without waiting on another checkout (breaking ties by repo affinity, then
+  registry order); if none can, the run waits in the best PC's own queue. Results name the host and
+  return a qualified job ID; an absent or empty `hosts.json` keeps bare job IDs.
+- **Pinning.** `--host <name>` (`host` in `box_run`) pins a run to one host: it starts, waits, or
+  is refused there and goes nowhere else (#536). `--host pc,modal` keeps it to those two. `--box`
+  uses the default host unless `--host` is set.
 - **Fleet manager tier list (`GET /v1/fleet`, #537).** When a fleet manager is configured, its tier
   list overrides `hosts.json` and `boxd` priorities for every host it names (cached locally for
   offline fallback; never fails closed, unlike the cloud pause). Update it from Connections or
@@ -471,7 +472,7 @@ out and keeps its token file.
 ### Overflow hosts and waking on demand
 
 - **Role (`"role": "overflow"`, #439).** Set via `box hosts set <name> --role overflow`. Overflow
-  hosts never accept queued runs and default to priority `-1` (after always-on `0`, before cloud `-2`;
+  hosts have no queue of their own and default to priority `-1` (after always-on `0`, before cloud `-2`;
   at equal priority overflow still beats cloud).
 - **Waker (`"wake": "https://..."`).** Set via `box hosts set <name> --wake <url>` (`--wake ""` clears
   it; requires project `agents`). While the runtime is off, `box` queries only the waker (`GET /v1/state`)
@@ -491,7 +492,7 @@ out and keeps its token file.
   The dashboard's **Pause cloud launches** blocks new cloud launches globally while running jobs finish;
   in `box app`, a cloud host's page also offers **Stop jobs** and **Resume runner** (#459).
 - **Fleet job listing.** `box jobs` and `box_job` (no `id`) list jobs across all configured hosts,
-  queues, and clouds with qualified IDs. Asleep hosts are skipped with a warning rather than woken
+  queues, and clouds with qualified IDs. A run in the fleet's queue has no host yet, so its ID is bare. Asleep hosts are skipped with a warning rather than woken
   (#549). `box jobs --box` targets the default host. `box_job` returns the newest 20 and any older
   job that hasn't ended; `box jobs` lists them all (#716).
 - **Capacity diagnostics.** Blocked runs report the limiting resource (`queue` means a job waiting
@@ -518,14 +519,16 @@ Host notes (#478) store facts `box` cannot measure (owner prose, key/value specs
 
 ## Owner's commands
 
-These run dashboard controls from a terminal through `boxd`'s endpoints, recording history the same
-way. Agents do not need them, so `box help` hides them under `box help advanced`, and neither the box
+These run dashboard controls from a terminal. Agents do not need them, so `box help` hides them under `box help advanced`, and neither the box
 skill nor MCP exposes them.
 
 - **`box extend <box> 1h|4h|24h`** extends the box's expiry and sets `user.box.hold-until` (matching
   the dashboard's `+1h`/`+4h`/`+24h` buttons, `POST /api/boxes/{name}/extend`). Job completion and
   eviction respect the hold. Service boxes never expire and are refused. A newly created box may take
   a few seconds to appear in `boxd`; check `box ls` for Incus's live list.
+- **`box front <id>`** moves a waiting run to the front of the fleet's queue (#470), so it gets the
+  next room on a host it may use. It is for the owner, or an agent the owner put in charge of the
+  line. It needs `controller-host-token`, which is on the laptop that ran `box setup`.
 
 ## Optional fleet controller (offline status fallback)
 

@@ -276,8 +276,8 @@ The same set everywhere, since everywhere is the same page.
 | Make a box or a service box | **New box** on Boxes, in box app only (#462, #463). **Box**: size, the GPU or not (asked when every PC has one), time to keep it, an optional name and reason, as `box new`. **Service**: name, size (no GPU), command, optional port to publish, reason, as `box service add` ([services.md](services.md)). box app runs the same `box` code on the laptop through `window.boxConnections`, so the room, My PC and GPU checks, the spare-box reclaim and the refusals are box's own; the dialog stays open until box answers and says a refusal in plain words. A browser tab has no laptop to run it on and shows no button. It goes to the laptop's default PC, as `box new` does |
 | Let a computer use this host | answers a request from `box setup` on a new computer (#757, [box.md](box.md#joining-agents)): a banner on Overview and the host's page with the computer's Tailscale name and its code. Requests live in `boxd`'s memory. Not on Cloudflare |
 | Remove a computer | takes its certificate out of Incus's trusted ones, after a confirm. The host's page lists those limited to the `agents` project; one trusted for all of Incus isn't shown |
-| Move a queued job to the front | reorders boxd's queue (docs/queue.md) |
-| Cancel a queued job | takes it out of the queue and deletes its snapshot, after a confirm on the page |
+| Move a waiting job to the front | reorders the fleet's queue, or a PC's own ([queue.md](queue.md)) |
+| Cancel a waiting job | takes it out of either queue, after a confirm on the page |
 
 - **Not on the page:** stop or start a box (a stopped box still holds the caps) or run commands.
   Agents run work; the page watches and steers. Making a box by hand is the exception (#462): to
@@ -560,6 +560,7 @@ controller, which counts the minute from when it queued the control, is the one 
 | `GET /api/clients` | `[{name, fingerprint}]`, the certificates Incus limits to the boxes' project. `name` is empty for one added with a pasted line. |
 | `POST /api/clients/{fingerprint}/remove` | `{}`. 200 with the ones left. |
 | `POST /api/updates/check` | `{}`. Queries GitHub for the latest stable release (read-only), updates `State.updates`, broadcasts `updates` over SSE, and answers 200 with `{latest, checkedAt}` (or 502 `update-check` on lookup failure). |
+| `POST /api/fleet/queue/{job}/front`, `/cancel` | `{}`: a run in the fleet's queue (`State.fleetQueue`), sent on to the fleet controller (#844). 200 with where its ticket stood; the new line follows as a `fleet` event. 409 `not-running` once it has started or gone. |
 | `POST /api/queue/{job}/cancel` | `{}`, `job` being `<box>.<id>`. 204. 409 `not-running` unless the job is waiting. |
 | `POST /api/queue/{job}/front` | `{}`. 200 with the `Job` at place 1; the others' new places follow as `job` events. 409 `not-running` unless the job is waiting. |
 | `GET /api/queue/{job}`, `POST /api/queue` | the queue itself, for `box` (docs/queue.md) |

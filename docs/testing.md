@@ -409,6 +409,10 @@ join` against the real configs.
 mode mypc; now   # 202, then mypc within ~10s
 ```
 
+The run waits in the fleet's queue when there is a fleet manager, so this checks the PC's own queue
+only in a setup without one. With a manager, pin the run to the PC (`host`): `box jobs` lists it as
+queued, `box status` says `fleet queue: 1 waiting`, and it starts within about 20s of Full.
+
 Agent: `box_run`, command `echo queue-smoke-ok`, `new: true`, `size: small`. It returns
 `state: queued`, `position: 1`, `why: mypc`.
 

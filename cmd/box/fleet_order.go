@@ -36,6 +36,8 @@ type fleetOrder struct {
 	// Limits is the limits set on cloud hosts' pages (#564), by ID (host_limits.go). The file
 	// leaves them out: an old cap must not be used.
 	Limits map[string]controller.HostLimits `json:"-"`
+	// Waiting is how many runs wait in the fleet's queue.
+	Waiting int `json:"-"`
 	// unread says there is a manager and it didn't answer, so a cloud host's limits aren't known.
 	unread bool
 }
@@ -70,7 +72,7 @@ func (a *App) managerFleetOrder(ctx context.Context) (fleetOrder, bool) {
 		f, err = client.Fleet(ctx)
 		if err == nil {
 			a.writeFleetOrderCache(fleetOrder{FetchedAt: a.clock().UTC(), Hosts: f.Priorities.Hosts, Off: f.Off, Limits: f.Limits})
-			return fleetOrder{Hosts: f.Priorities.Hosts, Off: f.Off, Limits: f.Limits}, true
+			return fleetOrder{Hosts: f.Priorities.Hosts, Off: f.Off, Limits: f.Limits, Waiting: len(f.Queue)}, true
 		}
 		var api *controller.APIError
 		if errors.As(err, &api) && (api.Status == http.StatusNotFound || api.Status == http.StatusMethodNotAllowed) {

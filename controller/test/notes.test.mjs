@@ -3,23 +3,10 @@ import assert from "node:assert/strict";
 import worker, { Fleet } from "../src/index.js";
 import { readFixture } from "./harness.mjs";
 import { createMockStorage } from "./sqlshim.mjs";
+import { assertSubset } from "./subset.mjs";
 
 const scenario = readFixture("notes-scenario.json");
 const TOKENS = { host: "host-secret-token", client: "client-secret-token" };
-
-// expect is a subset of got: an object's listed keys, an array's every element.
-function assertSubset(got, want, where) {
-  if (Array.isArray(want)) {
-    assert.ok(Array.isArray(got), `${where}: want an array, got ${JSON.stringify(got)}`);
-    assert.equal(got.length, want.length, `${where}: length`);
-    want.forEach((w, i) => assertSubset(got[i], w, `${where}[${i}]`));
-  } else if (want !== null && typeof want === "object") {
-    assert.ok(got !== null && typeof got === "object", `${where}: want an object, got ${JSON.stringify(got)}`);
-    for (const [k, w] of Object.entries(want)) assertSubset(got[k], w, `${where}.${k}`);
-  } else {
-    assert.equal(got, want, where);
-  }
-}
 
 // The step's body with fill and $rev applied.
 function stepBody(step, rev, i) {
