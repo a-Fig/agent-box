@@ -144,10 +144,12 @@ test("a cloud host nobody reported has a page that says so", async (t) => {
 
 test("in a narrow window the name keeps its line, with the buttons under it", async (t) => {
   const { page } = await cloudPage(t, [host("modal-gpu", { running: 2, paused: true })], "#fleet/cloud/modal-gpu", () => {}, () => ({ ok: true }));
+  await page.getByRole("heading", { name: "modal-gpu", exact: true }).waitFor();
   for (const width of [360, 390, 768]) {
     await page.setViewportSize({ width, height: 844 });
-    const name = await page.getByRole("heading", { name: "modal-gpu", exact: true }).boundingBox();
-    const pause = await page.getByRole("button", { name: "Pause cloud launches" }).boundingBox();
+    // Found and measured in one step in the page. A locator does it in two, and the redraw that 768px
+    // brings can replace the elements in between.
+    const [name, pause] = await page.evaluate(() => [".cloud-head h2", '[data-key="cloud-pause"]'].map((s) => document.querySelector(s).getBoundingClientRect().toJSON()));
     assert.ok(name.height < 40, "the name wraps: " + name.height);
     assert.ok(pause.y > name.y + name.height, "the button is beside the name");
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "the page scrolls sideways");
