@@ -315,8 +315,12 @@ test("a refused save keeps what was typed, and a host that reports no keep has n
 
 test("a save shows at once, and is taken back if it fails", async (t) => {
   const { page, state } = await cloudPage(t, [daytona()], "#fleet/cloud/Day%20Tona", managed());
-  let answer;
-  await page.route("**/api/hosts/*/limits", (route) => (answer = (more) => route.fulfill(more)));
+  const asked = [];
+  await page.route("**/api/hosts/*/limits", (route) => void asked.push(route));
+  const answer = async (reply) => {
+    while (!asked.length) await page.waitForTimeout(10);
+    await asked.shift().fulfill(reply);
+  };
   const cap = page.getByLabel("Monthly cap (USD)");
   const jobs = page.getByLabel("Jobs at once");
   const save = page.getByRole("button", { name: "Save", exact: true });
