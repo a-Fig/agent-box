@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/a-Fig/agent-box/internal/dash"
+	"github.com/a-Fig/agent-box/internal/jobrun"
 	"github.com/a-Fig/agent-box/internal/mode"
 )
 
@@ -280,6 +281,114 @@ func (s *sandboxTest) logText(id string) string {
 		s.t.Fatal(err)
 	}
 	return string(raw)
+}
+
+// A service with storage gets a repo's commits once: the next bundle leaves them out, and the job
+// still has them. Once they are gone from there, the run is turned away and the next sends them all.
+func TestSandboxHostHistory(t *testing.T) {
+	needSandboxShell(t)
+	defer func(n int64) { jobrun.HistoryMin = n }(jobrun.HistoryMin)
+	jobrun.HistoryMin = 1
+	s := newSandboxTest(t)
+	s.h.hist = t.TempDir()
+	repo := t.TempDir()
+	git := func(args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", repo, "-c", "user.name=t", "-c", "user.email=t@t"}, args...)...)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	commit := func(name string) string {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(repo, name), []byte(name+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		git("add", ".")
+		git("commit", "-qm", name)
+		return git("rev-parse", "HEAD")
+	}
+	run := 0
+	// submit sends a snapshot on top of the last commit in a new sandbox, without the commits in out.
+	submit := func(out ...string) (spec cloudJobSpec, snap string, code int, body string) {
+		t.Helper()
+		run++
+		s.h.root = filepath.ToSlash(t.TempDir())
+		s.ref = fmt.Sprintf("20261227-10111%d-ab12", run)
+		base := git("rev-parse", "HEAD")
+		snap = commit("uncommitted")
+		ref, file := "refs/agent-box/"+s.ref, filepath.Join(t.TempDir(), "b")
+		git("update-ref", ref, snap)
+		git("reset", "-q", "--hard", base)
+		args := []string{"bundle", "create", "-q", file, ref}
+		for _, c := range out {
+			args = append(args, "^"+c)
+		}
+		git(args...)
+		var err error
+		if s.bundle, err = os.ReadFile(file); err != nil {
+			t.Fatal(err)
+		}
+		spec = s.spec("git log --format=%s | tr '\\n' ' '; cat uncommitted")
+		spec.HistoryKey = "k1"
+		code, body = s.submit(spec)
+		return spec, snap, code, body
+	}
+	ask := func(key string, commits ...string) []string {
+		t.Helper()
+		var got struct{ Have []string }
+		if err := s.c.doJSON(t.Context(), http.MethodPost, "/v1/history", map[string]any{"key": key, "commits": commits}, &got); err != nil {
+			t.Fatal(err)
+		}
+		return got.Have
+	}
+
+	git("init", "-q")
+	one, two := commit("one"), commit("two")
+	if have := ask("k1", two, one); len(have) != 0 {
+		t.Errorf("before any job it has %v", have)
+	}
+	spec, snap, code, body := submit()
+	if code != http.StatusCreated {
+		t.Fatalf("submit = %d %s", code, body)
+	}
+	if j := s.wait(spec.ID); s.logText(spec.ID) != "uncommitted two one uncommitted\n" {
+		t.Errorf("%+v, log %q", j, s.logText(spec.ID))
+	}
+	if have := ask("k1", snap, two, one); !slices.Equal(have, []string{two}) {
+		t.Errorf("after a job it has %v, want %s", have, two)
+	}
+	if have := ask("k2", two); len(have) != 0 {
+		t.Errorf("another repo has %v", have)
+	}
+	idx, _ := filepath.Glob(filepath.Join(s.h.hist, "pack", "*.idx"))
+	if len(idx) != 1 {
+		t.Fatalf("packs: %v", idx)
+	}
+	if objects := git("verify-pack", "-v", idx[0]); !strings.Contains(objects, one) || strings.Contains(objects, snap) {
+		t.Errorf("the history holds the snapshot %s, or lacks %s:\n%s", snap, one, objects)
+	}
+
+	three := commit("three")
+	if spec, _, code, body = submit(two); code != http.StatusCreated {
+		t.Fatalf("submit without what it has = %d %s", code, body)
+	}
+	if j := s.wait(spec.ID); s.logText(spec.ID) != "uncommitted three two one uncommitted\n" {
+		t.Errorf("%+v, log %q", j, s.logText(spec.ID))
+	}
+	if have := ask("k1", three, two); !slices.Equal(have, []string{three, two}) {
+		t.Errorf("after the second job it has %v", have)
+	}
+
+	s.h.hist = t.TempDir() // someone deleted the volume
+	if _, _, code, body = submit(three); code != http.StatusConflict || !strings.Contains(body, "sends them all") {
+		t.Errorf("submit without what it lost = %d %s", code, body)
+	}
+	if have := ask("k1", three, two); len(have) != 0 {
+		t.Errorf("after losing them it has %v", have)
+	}
 }
 
 func TestSandboxHostRunsAJob(t *testing.T) {

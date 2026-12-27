@@ -29,7 +29,7 @@ the providers' pages before relying on them.
 | | Free part | What needs a card |
 | --- | --- | --- |
 | Modal runner | Modal's Starter plan includes $30 of compute credit a month. box caps the runner at $25 a month by default, and it keeps no warm containers (`min_containers=0`), so an idle runner costs nothing; its endpoint bills while it answers and for about a minute after. | Spending past the monthly credit. Set a hard limit in Modal too (below). |
-| Daytona sandboxes | A new account comes with free credit. After it, a medium sandbox is about $0.27 an hour, billed by the second, and box's image (1.5 GiB) about $0.12 a month. box caps it at $25 a month by default, and nothing runs between jobs. | Spending past the free credit. Set a hard limit in Daytona too ([below](#box-setup-daytona)). |
+| Daytona sandboxes | A new account comes with free credit. After it, a medium sandbox is about $0.27 an hour, billed by the second, and box's image (1.5 GiB) about $0.12 a month. Repos' commits cost about $0.08 per GiB a month. box caps it at $25 a month by default, and nothing runs between jobs. | Spending past the free credit. Set a hard limit in Daytona too ([below](#box-setup-daytona)). |
 | Fleet controller | Workers Free: 100,000 requests a day and SQLite Durable Objects, and R2 up to 10 GB for [files cloud runs keep](#files-cloud-runs-keep). A host sends about 2,000 to 3,000 requests a day, so a handful of hosts fit. | Turning R2 on asks for a payment method, and past 10 GB it is $0.015 a GB a month. The rest needs none: past the daily limit Cloudflare refuses requests until the next day; it doesn't bill. |
 
 Modal bills two ways, chosen by the host's `mode`:
@@ -257,7 +257,8 @@ a sandbox, nor takes a corrected spend, so those fields show after `box setup mo
 ## `box setup daytona`
 
 You need an API key from [Daytona's dashboard](https://app.daytona.com/dashboard/keys) that can read
-and write sandboxes and images, and delete them. box uses Daytona's v2 API; keys from the older
+and write sandboxes, images and volumes, and delete the first two. Without volumes everything works, but
+[every run uploads the whole repo](#repo-history-on-a-daytona-volume). box uses Daytona's v2 API; keys from the older
 app.daytona.io don't work with it (seen 2026-12-24). Save the key to a file, alone on one line:
 
 ```sh
@@ -297,9 +298,19 @@ any of them, whatever the account's default is: a narrower one costs 1.15 to 2 t
 budget on the key's project, in its dashboard. An empty wallet also stops new sandboxes while automatic
 top-up is off.
 
-`box hosts remove daytona` deletes the token file. Box's image and the API key stay in the Daytona
-account until you delete them there. A box release that changes the toolchain builds a new image and
+`box hosts remove daytona` deletes the token file. Box's image, the volume and the API key stay in the
+Daytona account until you delete them there. A box release that changes the toolchain builds a new image and
 leaves the old one, which is safe to delete.
+
+### Repo history on a Daytona volume
+
+Each repo's commits stay on a volume in the Daytona account, `agent-box-history`, so a run uploads only
+what is new since an earlier one, as [on Modal](#repo-history-on-the-volume). A job's sandbox gets only its
+own repo's folder, and loses it before the command starts. Uncommitted changes aren't added.
+
+Each computer goes by what its own last job of the repo saw there, so its first run of a repo uploads
+everything even when another computer's jobs have added it. Deleting the volume is safe: the next run of
+each repo is turned away once, to another host or the queue, and the one after uploads everything again.
 
 ## `box setup cloudflare`
 

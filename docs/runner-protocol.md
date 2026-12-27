@@ -107,6 +107,8 @@ Optional: which of a repo's commits the runner has, so that a submission can lea
 
 Modal's runner keeps each repo's commits in a bare git repo on its Volume, `_history/<historyKey>.git`. The job's own container puts what is missing back into the bundle before the checkout, and adds what a large bundle brought. If a history is deleted between the question and the job, the job is `lost` and its log says to run it again. The next full bundle starts the history over.
 
+For Daytona, `box` answers from what this computer's last job of that repo found in the history, since only a sandbox can look ([cloud.md](cloud.md#repo-history-on-a-daytona-volume)). If the commits are gone by the time the job starts, the submission gets a `409` and `box` forgets them.
+
 ### `POST /v1/jobs`
 
 Submits a job for execution. Uses `multipart/form-data` with two parts:

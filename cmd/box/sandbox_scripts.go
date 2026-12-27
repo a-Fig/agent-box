@@ -8,11 +8,13 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/a-Fig/agent-box/internal/jobrun"
 )
 
 // The scripts sandboxHost runs in a job's sandbox. Its files are in <root>/.agent-box: the bundle and
-// run.sh go in, and pid, started, log, report, ended and exit come out. Each of those but the log
-// appears whole or not at all, and exit comes last.
+// run.sh go in, and pid, started, log, history, report, ended and exit come out. Each of those but
+// the log appears whole or not at all, and exit comes last.
 
 func (h *sandboxHost) control(name string) string { return path.Join(h.root, ".agent-box", name) }
 
@@ -42,6 +44,7 @@ func (h *sandboxHost) runScript(spec *cloudJobSpec) string {
 		"@TIMEOUT@", strconv.Itoa(spec.TimeoutSec),
 		"@REPORT@", shq(spec.ReportCmd),
 		"@MAXREPORT@", strconv.Itoa(sandboxMaxReport),
+		"@HISTORY@", h.historyScript(),
 		"@CMD@", strings.Join(argv, " "),
 	).Replace(`cd @DIR@ || exit 1
 put() { printf '%s\n' "$2" >"$1.tmp" && mv "$1.tmp" "$1"; }
@@ -56,6 +59,7 @@ if ! { git init -q "$repo" && git -C "$repo" fetch -q "$PWD/repo.bundle" @REF@ &
   { printf '[box] failed to unpack bundle: '; cat unpack; } >>log
   finish 1
 fi
+@HISTORY@
 rm -f repo.bundle
 SECONDS=0
 (cd "$repo" && exec timeout -k 5 @TIMEOUT@ @CMD@) >>log 2>&1 </dev/null
@@ -70,6 +74,42 @@ if [ -n "$report" ]; then
 fi
 finish $code
 `)
+}
+
+// A repo's history is a folder that outlives the sandbox: pack/ has git packs, and tips/ an empty
+// file named after each commit whose own history the packs hold whole. Files are only ever added,
+// each at once and a tip last, so jobs can share it without a lock.
+
+// restoreScript copies the history into the checkout, before the bundle that builds on it.
+func (h *sandboxHost) restoreScript(spec *cloudJobSpec, needs []string) string {
+	return "repo=" + shq(path.Join(h.root, spec.Repo)) + "\ncd " + shq(h.hist) + ` || exit 1
+git init -q "$repo" || exit 1
+for i in pack/*.idx; do cp "${i%.idx}.pack" "$i" "$repo/.git/objects/pack/" || exit 1; done
+! printf '%s\n' ` + strings.Join(needs, " ") + ` | git -C "$repo" cat-file --batch-check | grep -q ' missing$'
+`
+}
+
+// historyScript is the part of run.sh that adds a large bundle's commits to the history, all but the
+// snapshot, which can hold uncommitted work. It then takes the history away from the job, after
+// listing what it holds in the file history.
+func (h *sandboxHost) historyScript() string {
+	return "hist=" + shq(h.hist) + "\nif [ -d \"$hist\" ]; then\n  if [ \"$(stat -c %s repo.bundle)\" -ge " + strconv.FormatInt(jobrun.HistoryMin, 10) + ` ]; then (
+    set -eo pipefail
+    mkdir -p "$hist/pack" "$hist/tips"
+    base=$(git -C "$repo" rev-parse -q --verify FETCH_HEAD^)
+    [ ! -e "$hist/tips/$base" ] || exit 0
+    { echo "$base"; ls "$hist/tips" | git -C "$repo" cat-file --batch-check | sed -n 's/^\([0-9a-f]*\) commit .*/^\1/p'; } |
+      git -C "$repo" pack-objects -q --revs --non-empty "$PWD/history-pack" >/dev/null
+    for ext in pack idx; do
+      for f in history-pack-*.$ext; do
+        [ ! -e "$f" ] || [ -e "$hist/pack/${f#history-}" ] || cp "$f" "$hist/pack/${f#history-}"
+      done
+    done
+    : >"$hist/tips/$base"
+  ) >/dev/null 2>&1; rm -f history-pack-*; fi
+  put history "$(ls "$hist/tips" 2>/dev/null | tr '\n' ' ')"
+  umount "$hist" 2>/dev/null
+fi`
 }
 
 // launchScript starts run.sh so that it outlives the command that starts it.
@@ -102,6 +142,7 @@ echo "size=$size"
 echo "ended=$(cat ended 2>/dev/null)"
 echo "tail=$(tail -c $tail log 2>/dev/null | base64 -w0)"
 [ -n "$code" ] && [ -f report ] && echo "report=$(base64 -w0 report)"
+[ -n "$code" ] && [ -f history ] && echo "history=$(cat history)"
 exit 0
 `
 }
@@ -117,6 +158,8 @@ type sandboxSeen struct {
 	ended  *time.Time
 	tail   string
 	report []byte
+	// history is the commits the repo's history holds, or nil when the job had none to look at.
+	history []string
 }
 
 func parseSandboxSeen(out []byte) (sandboxSeen, bool) {
@@ -145,6 +188,8 @@ func parseSandboxSeen(out []byte) (sandboxSeen, bool) {
 		case "tail":
 			b, _ := base64.StdEncoding.DecodeString(v)
 			s.tail = tailText(b, true)
+		case "history":
+			s.history = append([]string{}, strings.Fields(v)...)
 		case "report":
 			s.report, _ = base64.StdEncoding.DecodeString(v)
 		}

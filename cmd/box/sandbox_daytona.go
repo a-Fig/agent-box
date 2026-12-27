@@ -37,6 +37,11 @@ const (
 	daytonaJobLabel = "agent-box-job"
 )
 
+// daytonaVolume keeps each repo's commits between sandboxes, a folder a repo. It is a bucket: every
+// sandbox sees a file as soon as it is written, and an account needs no approval for one, as it did
+// for a disk volume (2026-12-27).
+const daytonaVolume = "agent-box-history"
+
 // daytona is the Daytona provider. Its API creates and deletes sandboxes with the account's key.
 // Commands and files go to each sandbox's toolbox, at the address (sandboxRef.Host) and with the
 // token that creating it returned, so the account's key only ever goes to the API.
@@ -185,7 +190,7 @@ func (d *daytona) create(ctx context.Context, spec sandboxSpec) (sandboxRef, err
 		AccessToken     string `json:"access_token"`
 		ToolboxProxyURL string `json:"toolbox_proxy_url"`
 	}
-	err := d.api(ctx, http.MethodPost, "/sandboxes", map[string]any{
+	body := map[string]any{
 		"image": spec.Image, "cpu_arch": "amd64", "region_id": "earth",
 		"idempotency_key": spec.Job, // Daytona wants one from whoever names a region
 		"cpu":             cores, "cores_max": cores, "memory_mib": mem, "memory_max_mib": mem, "disk_mib": disk, "disk_max_mib": disk,
@@ -193,7 +198,20 @@ func (d *daytona) create(ctx context.Context, spec sandboxSpec) (sandboxRef, err
 		"lifecycle_policy":       map[string]any{"timeout_seconds": int(spec.TTL.Seconds()), "on_timeout": "delete"},
 		"create_timeout_seconds": 300,
 		"wait_seconds":           3, // its most
-	}, &sb)
+	}
+	if spec.Repo != "" {
+		body["volumes"] = []map[string]any{{"volume": daytonaVolume, "mount_path": sandboxHistory, "subpath": spec.Repo}}
+	}
+	err := d.api(ctx, http.MethodPost, "/sandboxes", body, &sb)
+	if s := statusOf(err); spec.Repo != "" && (s == http.StatusNotFound || s == http.StatusForbidden) {
+		// No volume yet, or a key that can't use one. Without it a job only uploads more.
+		verr := d.api(ctx, http.MethodPost, "/volumes", map[string]any{"name": daytonaVolume, "type": "bucket"}, nil)
+		if s == http.StatusForbidden || verr != nil && statusOf(verr) != http.StatusConflict { // 409: another run made it
+			delete(body, "volumes")
+		}
+		body["idempotency_key"] = spec.Job + "-2" // Daytona ties the first to the request that failed
+		err = d.api(ctx, http.MethodPost, "/sandboxes", body, &sb)
+	}
 	if err != nil {
 		return sandboxRef{}, err
 	}
