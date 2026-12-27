@@ -1311,6 +1311,7 @@ type JobResult struct {
 	fleetHost *fleetHost // exact fleet destination when dispatched via fleet routing
 	ended     time.Time  // when a done job ended, from its .exit; zero if unknown
 	recorded  bool       // the output is the end recorded on the laptop, the box's log out of reach
+	dropped   bool       // it left the queue without running
 	// paused is when box saw the job paused during its run (#319), RFC3339 times
 	// space-separated, for a done job's result. A string keeps JobResult comparable.
 	paused string

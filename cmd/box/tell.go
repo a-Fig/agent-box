@@ -127,7 +127,7 @@ func (a *App) tell(text string) string {
 		note.LastJob = &last.Last
 	}
 	name := "note-" + a.Now().UTC().Format("20060102-150405.000") + "-" + a.Rand() + ".json"
-	if dir == "" || writeJSON(filepath.Join(dir, name), note) != nil {
+	if dir == "" || saveNote(filepath.Join(dir, name), note) != nil {
 		return "Thanks! box couldn't save that one here. Nothing for you to fix."
 	}
 	if a.tellAddress() == "" {
@@ -137,6 +137,18 @@ func (a *App) tell(text string) string {
 		a.SendNotes()
 	}
 	return "Thanks! It's on its way to box's devs."
+}
+
+// saveNote writes a note as it is sent. Go's usual escaping would make six bytes of each < and &,
+// and a note full of them too big for the Worker.
+func saveNote(path string, note tellNote) error {
+	var b bytes.Buffer
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(note); err != nil {
+		return err
+	}
+	return writeFile(path, b.Bytes())
 }
 
 func (a *App) unsentNotes() (paths []string) {
@@ -174,7 +186,8 @@ func spawnTellSend(dir string) {
 		if err := cmd.Start(); err != nil {
 			return err
 		}
-		return cmd.Process.Release()
+		go cmd.Wait() // box mcp lives on, and would keep a finished one as a zombie
+		return nil
 	})
 }
 
@@ -275,6 +288,21 @@ func (a *App) rememberEnd(job, state string, exit *int, host *fleetHost) {
 	a.saveLastJob(last)
 }
 
+// rememberFailure updates it when a result says the job was lost, died or never ran, ends that
+// aren't recorded everywhere they are found.
+func (a *App) rememberFailure(r JobResult, err error) {
+	if r.State == jobDied || r.dropped || lostJob(r, err) {
+		state, exit := tellState(r, err)
+		a.rememberEnd(r.Job, state, exit, r.fleetHost)
+	}
+}
+
+// lostJob says whether a cloud host lost the job: it answers paused, with an error, where a job
+// that may still resume has none.
+func lostJob(r JobResult, err error) bool {
+	return r.State == statePaused && r.Job != "" && err != nil
+}
+
 func (a *App) saveLastJob(last lastJobFile) {
 	if dir := a.tellDir(); dir != "" {
 		writeJSON(filepath.Join(dir, "last-job.json"), last) // a failure only costs the next note a detail
@@ -284,6 +312,10 @@ func (a *App) saveLastJob(last lastJobFile) {
 // tellState is a result's state in one word, and its exit code if it has one.
 func tellState(r JobResult, err error) (string, *int) {
 	switch {
+	case r.dropped:
+		return "dropped", &r.Code
+	case lostJob(r, err):
+		return "lost", &r.Code
 	case r.State == stateRefused, r.State == statePaused && r.Job == "":
 		return stateRefused, &r.Code
 	case r.State == stateDetached, r.State == stateRunning:
@@ -324,9 +356,9 @@ const (
 )
 
 // letDown says whether a result is box's failure and not the command's: a run it refused, a job
-// it lost, or an error of its own. Code 2 is a call box couldn't read.
+// it lost or never ran, or an error of its own. Code 2 is a call box couldn't read.
 func letDown(r JobResult, err error) bool {
-	return r.State == stateRefused || r.State == statePaused && r.Job == "" || r.State == jobDied || err != nil && r.Code != 2
+	return r.State == stateRefused || r.State == statePaused && r.Job == "" || r.State == jobDied || r.dropped || err != nil && r.Code != 2
 }
 
 // plainText drops terminal colours, control characters and invisible ones (text direction
@@ -403,7 +435,7 @@ func (a *App) listNotes(ctx context.Context, after int64) error {
 		b, _ := os.ReadFile(seenFile)
 		after, _ = strconv.ParseInt(strings.TrimSpace(string(b)), 10, 64)
 	}
-	count := 0
+	count, full := 0, false
 	for {
 		status, b, err := a.tellRequest(ctx, http.MethodGet, fmt.Sprintf("%s/v1/notes?after=%d", to, after), nil, strings.TrimSpace(string(key)))
 		if err != nil {
@@ -418,11 +450,13 @@ func (a *App) listNotes(ctx context.Context, after int64) error {
 				At time.Time `json:"at"`
 				tellNote
 			} `json:"notes"`
+			Full bool `json:"full"`
 		}
 		if err := json.Unmarshal(b, &page); err != nil {
 			return fmt.Errorf("listing notes: %w", err)
 		}
 		if len(page.Notes) == 0 {
+			full = page.Full
 			break
 		}
 		if count == 0 {
@@ -444,6 +478,9 @@ func (a *App) listNotes(ctx context.Context, after int64) error {
 			after = max(after, n.ID)
 		}
 		count += len(page.Notes)
+	}
+	if full {
+		defer fmt.Fprintln(a.Out, "\nThe inbox is full, so new notes wait with whoever wrote them until old ones are deleted (tell/README.md).")
 	}
 	if count == 0 {
 		fmt.Fprintln(a.Out, "No new notes.")

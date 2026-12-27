@@ -521,9 +521,7 @@ func callTool(ctx context.Context, base *App, params json.RawMessage, notify fun
 	}
 
 	result := func(r JobResult, err error, log string) map[string]any {
-		if r.State == jobDied {
-			a.rememberEnd(r.Job, jobDied, &r.Code, nil)
-		}
+		a.rememberFailure(r, err)
 		if hint := a.tellHint(tellByMCP); hint != "" && letDown(r, err) {
 			warnings = append(warnings, hint)
 		}

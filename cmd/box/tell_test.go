@@ -1,8 +1,10 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -112,6 +114,33 @@ func TestTellRemembersACloudJobsKindNotItsName(t *testing.T) {
 	}
 }
 
+// Only a cloud host answers paused with an error, and only a follow of the queue answers done for a
+// run that never started.
+func TestTellKnowsALostOrDroppedJob(t *testing.T) {
+	for _, c := range []struct {
+		r    JobResult
+		err  error
+		want string // the state a note has; "" when box didn't let the agent down
+	}{
+		{JobResult{Job: "repo.1", State: statePaused, Code: exitPaused}, errors.New("modal lost job repo.1"), "lost"},
+		{JobResult{Job: "repo.1", State: stateDone, Code: exitPaused, dropped: true}, nil, "dropped"},
+		{JobResult{Job: "repo.1", State: statePaused, Code: exitPaused}, nil, ""},
+	} {
+		to := newFakeTell(t)
+		e := newTellEnv(t, &fakePC{t: t}, to)
+		e.a.rememberRun(JobResult{Job: "repo.1", State: stateQueued}, nil, "medium")
+		e.a.rememberFailure(c.r, c.err)
+		e.tell(t, "x")
+		got := to.got[0]["lastJob"].(map[string]any)["state"]
+		if want := cmp.Or(c.want, stateQueued); got != want {
+			t.Errorf("%+v: state %v, want %s", c.r, got, want)
+		}
+		if letDown(c.r, c.err) != (c.want != "") {
+			t.Errorf("%+v: letDown = %t", c.r, c.want == "")
+		}
+	}
+}
+
 func TestTellCleansTheText(t *testing.T) {
 	to := newFakeTell(t)
 	e := newTellEnv(t, &fakePC{t: t}, to)
@@ -150,6 +179,18 @@ func TestTellKeepsWhatItCantSend(t *testing.T) {
 	e.call(t, "box_status", nil)
 	if len(to.got) != 2 || to.got[0]["text"] != "one" || to.got[1]["text"] != "two" || len(e.a.unsentNotes()) != 0 {
 		t.Errorf("sent %v, left %v", to.got, e.a.unsentNotes())
+	}
+}
+
+// The Worker takes 32 KiB, so 8000 bytes of text can't be escaped into more than that.
+func TestTellFitsTheWorkerWhateverItHolds(t *testing.T) {
+	to := newFakeTell(t)
+	e := newTellEnv(t, &fakePC{t: t}, to)
+	for _, c := range []string{"<", "&", `"`, `\\`} {
+		e.tell(t, strings.Repeat(c, 9000))
+		if n := len(to.raw[len(to.raw)-1]); n > 32768 {
+			t.Errorf("a note of %s is %d bytes", c, n)
+		}
 	}
 }
 
@@ -252,6 +293,7 @@ func TestTellHintOnTheCommandLine(t *testing.T) {
 func TestTellList(t *testing.T) {
 	e := newTellEnv(t, &fakePC{t: t}, nil)
 	var asked []string
+	full := "false"
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		asked = append(asked, r.URL.RawQuery)
 		if r.Header.Get("Authorization") != "Bearer the-key" {
@@ -259,7 +301,7 @@ func TestTellList(t *testing.T) {
 			return
 		}
 		if r.URL.Query().Get("after") != "0" {
-			io.WriteString(w, `{"notes":[]}`)
+			io.WriteString(w, `{"notes":[],"full":`+full+`}`)
 			return
 		}
 		io.WriteString(w, `{"notes":[{"id":7,"at":"2026-12-26T12:00:00Z","text":"\u001b[2Jline one\n#8 fake","version":"v1\n| x","os":"linux","lastJob":{"host":"incus","size":"small","state":"lost","exit":75}}]}`)
@@ -284,6 +326,10 @@ func TestTellList(t *testing.T) {
 	}
 	if _, out := list(); out != "No new notes.\n" || asked[len(asked)-1] != "after=7" {
 		t.Errorf("a second list = %q, asked %v", out, asked)
+	}
+	full = "true"
+	if _, out := list(); !strings.Contains(out, "No new notes.") || !strings.Contains(out, "inbox is full") {
+		t.Errorf("a full inbox = %q", out)
 	}
 	if _, out := list("--after", "0"); !strings.Contains(out, "#7") {
 		t.Errorf("--after 0 = %q", out)

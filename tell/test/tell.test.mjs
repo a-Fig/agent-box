@@ -105,7 +105,9 @@ test("a full inbox takes no more until notes are deleted, and ids go on", async 
   }
   s.clock.now = new Date(s.clock.now.getTime() + 3600_000);
   assert.equal((await s.call("POST", "", { body: { text: "late" } })).status, 503);
+  assert.equal(s.notes.list(MAX_KEPT).full, true);
   assert.equal((await s.call("DELETE", `?through=${MAX_KEPT}`, { auth: "read-me" })).status, 200);
+  assert.equal(s.notes.list(0).full, false);
   assert.equal((await s.call("POST", "", { body: { text: "late" } })).status, 202);
   assert.deepEqual((await s.list(`?after=${MAX_KEPT}`)).map((n) => [n.id, n.text]), [[MAX_KEPT + 1, "late"]]);
 });

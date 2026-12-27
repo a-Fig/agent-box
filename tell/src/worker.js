@@ -92,7 +92,7 @@ export function makeWorker() {
       if (request.method === "GET") {
         const after = id(url.searchParams.get("after") ?? "0");
         if (after === null) return json(400, { error: "bad_after" });
-        return json(200, { notes: await inbox().list(after) });
+        return json(200, await inbox().list(after));
       }
       const through = id(url.searchParams.get("through"));
       if (through === null) return json(400, { error: "bad_through" });

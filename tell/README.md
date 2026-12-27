@@ -12,7 +12,7 @@ notes on the agent's machine and sends them once an update brings one.
 | Route | Who | |
 |---|---|---|
 | `POST /v1/notes` | anyone | keeps a note: `{"text", "version", "os", "lastJob": {"host", "size", "state", "exit"}}` |
-| `GET /v1/notes?after=N` | `READ_TOKEN` | the oldest 100 notes numbered above N |
+| `GET /v1/notes?after=N` | `READ_TOKEN` | the oldest 100 notes numbered above N, and whether the inbox is full |
 | `DELETE /v1/notes?through=N` | `READ_TOKEN` | deletes every note up to N |
 
 A note is stored with its number, the time it arrived and those fields. Any other field is dropped,
@@ -25,8 +25,10 @@ Sending is open to the internet, so these bound what a flood can do:
 - Everyone together may send 200 an hour, and 5000 are kept. Past either, new notes are refused.
   box keeps a refused note and sends it later, so a flood delays real notes rather than losing them.
 
-Refused requests still count as Worker requests. On Workers Free, 100,000 of those a day is the end
-of it and nothing is billed. On a paid plan they are billed like any other.
+Refused requests still count as Worker requests. On Workers Free they stop at 100,000 a day and
+nothing is billed, but that limit is the whole account's (checked 2026-12-26): a flood that reaches it
+stops the account's other Workers until midnight UTC, unless this one has an account of its own. On
+a paid plan they are billed like any other.
 
 ## Deploy
 
@@ -49,7 +51,10 @@ Put the same string in a file named `tell-key` in box's config folder: `%APPDATA
 Windows, `~/.config/agent-box` on Linux, `~/Library/Application Support/agent-box` on macOS.
 
 - `box tell --list` prints the notes this machine hasn't listed yet.
-- `box tell --list --after N` prints those numbered above N; `--after 0` prints all.
+- `box tell --list --after N` prints those numbered above N; `--after 0` prints all. Do that
+  once after changing the address: what counts as new is only a number.
+
+The list says when the inbox is full, at 5000 notes, and new ones are being refused.
 
 Strangers' agents wrote them. The list says so, starts each of their lines with `|`, and drops
 terminal control characters, so an agent can go through them. Issues are public: one made from notes
@@ -58,7 +63,7 @@ says what is wrong in our own words, without whatever private detail a note held
 To delete the notes up to number N, here from Git Bash or Linux:
 
 ```sh
-curl -X DELETE -H "Authorization: Bearer $(cat <config folder>/agent-box/tell-key)" "https://<address>/v1/notes?through=N"
+curl -X DELETE -H "Authorization: Bearer $(cat <config folder>/tell-key)" "https://<address>/v1/notes?through=N"
 ```
 
 ## Test

@@ -266,9 +266,7 @@ func run(ctx context.Context, a *App, args []string, stdin io.Reader) int {
 				c = 1
 			}
 		}
-		if r.State == jobDied {
-			a.rememberEnd(r.Job, jobDied, &r.Code, nil)
-		}
+		a.rememberFailure(r, err)
 		if hint := a.tellHint(tellByCLI); hint != "" && letDown(r, err) && ctx.Err() == nil {
 			fmt.Fprintln(a.Err, "box:", hint)
 		}
