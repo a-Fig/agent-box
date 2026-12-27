@@ -1014,6 +1014,7 @@ func TestReconcileRecoversAWatcherKilledMidSend(t *testing.T) {
 	if err := writeJSON(e.a.statePath(job, ".ended"), end); err != nil {
 		t.Fatal(err)
 	}
+	os.Remove(e.a.statePath(job, ".watch")) // the handoff to the watcher that then died
 	for ext, ttl := range map[string]time.Duration{".sending": sendLease, ".watch": watchLease} {
 		if won, err := e.a.claimBy(job, ext, e.a.leaseText("dead", ttl)); !won || err != nil {
 			t.Fatal(ext, won, err)

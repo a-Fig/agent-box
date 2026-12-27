@@ -473,19 +473,36 @@ func (a *App) leaseHeld(job, ext string) bool {
 	return ok && exp.After(a.Now())
 }
 
+// A handoff lease holds a job's .watch for the watcher that is being started, which takes it over.
+// To everyone else it is a held lease, a build from before it included: a box mcp that found the
+// record in the gap used to follow the job itself, and an old one called a queued run lost (#865).
+const (
+	handoffToken = "handoff-"
+	handoffLease = 30 * time.Second // a watcher starts in about a second; a dead one is replaced after this
+)
+
 func (a *App) acquireLease(ctx context.Context, job, ext string, ttl time.Duration) (string, error) {
+	return a.takeLease(ctx, job, ext, "", ttl)
+}
+
+func (a *App) handOffWatch(ctx context.Context, job string) (string, error) {
+	return a.takeLease(ctx, job, ".watch", handoffToken, handoffLease)
+}
+
+// takeLease makes a lease whose token starts with prefix.
+func (a *App) takeLease(ctx context.Context, job, ext, prefix string, ttl time.Duration) (string, error) {
 	lock, err := a.lockLeases(ctx)
 	if err != nil {
 		return "", err
 	}
 	defer lock.Close()
-	if a.leaseHeld(job, ext) {
+	if holder, _, _ := a.readLease(job, ext); a.leaseHeld(job, ext) && (prefix == handoffToken || !strings.HasPrefix(holder, handoffToken)) {
 		return "", errLeaseHeld
 	}
 	if err := retryInUse(func() error { return os.Remove(a.statePath(job, ext)) }); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return "", err
 	}
-	token := strconv.Itoa(os.Getpid()) + "-" + strconv.FormatInt(time.Now().UnixNano(), 36)
+	token := prefix + strconv.Itoa(os.Getpid()) + "-" + strconv.FormatInt(time.Now().UnixNano(), 36)
 	won, err := a.claimBy(job, ext, a.leaseText(token, ttl))
 	if err != nil {
 		return "", err
@@ -557,7 +574,13 @@ func (a *App) startWatch(info jobMeta, job string, host *fleetHost, gpu, throwaw
 		a.warn("box: warning: no push for " + job + ": " + err.Error())
 		return false
 	}
+	// Before the record, which is what makes other box mcp servers look for a watcher. Without the
+	// lease (the lock stayed busy) the watcher still starts, only unguarded.
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	handoff, _ := a.handOffWatch(ctx, job)
+	cancel()
 	if err := writeJSON(a.statePath(job, ".json"), rec); err != nil {
+		a.releaseLease(job, ".watch", handoff)
 		a.warn("box: warning: no push for " + job + ": " + err.Error())
 		return false
 	}
@@ -576,6 +599,7 @@ func (a *App) startWatch(info jobMeta, job string, host *fleetHost, gpu, throwaw
 	}
 	if err != nil {
 		os.Remove(a.statePath(job, ".json"))
+		a.releaseLease(job, ".watch", handoff)
 		a.warn("box: warning: no push for " + job + ": " + err.Error())
 		return false
 	}
@@ -1061,9 +1085,6 @@ func (a *App) Watch(ctx context.Context, job string) error {
 	if err != nil {
 		return err
 	}
-	if a.exists(job, ".notified") {
-		return nil
-	}
 	token, err := a.acquireLease(ctx, job, ".watch", watchLease)
 	if err != nil {
 		if errors.Is(err, errLeaseHeld) {
@@ -1071,7 +1092,8 @@ func (a *App) Watch(ctx context.Context, job string) error {
 		}
 		return err
 	}
-	if err := ctx.Err(); err != nil {
+	// Told already is looked at with the lease, so the handoff doesn't outlast a watcher with nothing to do.
+	if err := ctx.Err(); err != nil || a.exists(job, ".notified") {
 		a.releaseLease(job, ".watch", token)
 		return err
 	}

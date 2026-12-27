@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -91,8 +92,25 @@ func (a *App) reconcileProfile(ctx context.Context) {
 		if a.leaseHeld(job, ".watch") || a.leaseHeld(job, ".sending") {
 			continue
 		}
+		if a.Updated != nil && a.Updated() {
+			a.handOver(ctx, job)
+			continue
+		}
 		// Watch claims the lease again so a detached watcher or a second MCP
 		// process can race this scan safely. Failures remain owed for the next tick.
 		go a.Watch(ctx, job)
+	}
+}
+
+// handOver starts job's watcher from the box.exe on disk, which isn't the one this server runs any
+// more: following here would use the old code for as long as the job lasts (#865). While the two are
+// the same the server follows in process, which saves about 60 MB. The next tick retries a failure.
+func (a *App) handOver(ctx context.Context, job string) {
+	token, err := a.handOffWatch(ctx, job)
+	if err != nil {
+		return
+	}
+	if err := a.Spawn(a.StateDir, job); err != nil && !errors.Is(err, errWatcherInJob) {
+		a.releaseLease(job, ".watch", token)
 	}
 }
