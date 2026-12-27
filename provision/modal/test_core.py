@@ -113,6 +113,7 @@ class StdlibAndStaticSafetyTest(unittest.TestCase):
             self.assertIn("/v1/jobs", paths)
             self.assertIn("/v1/jobs/{job_id}/file", paths)
             self._stop_and_cancel_wait_for_a_submission(runner)
+            self._history_answers_what_the_volume_has(runner)
             self._a_repeated_submission_gets_the_first_ones_job(runner)
             self._query_numbers_are_checked_and_capped(runner)
             self._a_busy_volume_hides_no_jobs_or_spend(runner)
@@ -148,6 +149,28 @@ class StdlibAndStaticSafetyTest(unittest.TestCase):
             self.assertEqual(sorted(cancelled), ["a", "b"])
 
         asyncio.run(stop_during_a_submission())
+
+    def _history_answers_what_the_volume_has(self, runner) -> None:
+        import asyncio
+
+        commits = ["1" * 40, "2" * 40]
+        backend = types.SimpleNamespace(history_has=lambda key, asked: asked[1:] if key == "ab" * 32 else [])
+        api = runner.app_factory(backend=backend)
+        ask = next(r.endpoint for r in api.routes if r.path == "/v1/history")
+
+        def post(body: object) -> tuple[int, dict]:
+            async def read() -> object:
+                return body
+
+            res = asyncio.run(ask(types.SimpleNamespace(json=read)))
+            return res.status_code, json.loads(res.body)
+
+        self.assertEqual(post({"key": "ab" * 32, "commits": commits}), (200, {"have": commits[1:]}))
+        self.assertEqual(post({"key": "nope", "commits": commits})[0], 400)
+
+        # The real backend, with a Volume that has nothing yet.
+        with tempfile.TemporaryDirectory() as empty, mock.patch.object(runner, "JOBS_MOUNT", empty):
+            self.assertEqual(runner.ModalBackend().history_has("ab" * 32, commits), [])
 
     def _a_repeated_submission_gets_the_first_ones_job(self, runner) -> None:
         import asyncio
@@ -259,6 +282,130 @@ class StdlibAndStaticSafetyTest(unittest.TestCase):
                 state = runner.ModalBackend().load_state()
         self.assertEqual(core.count_active_jobs(state), 1)
         self.assertEqual(core.check_admission(state)[1:3], (402, "budget"))
+
+
+class HistoryTest(unittest.TestCase):
+    """Bundles as box makes them, real git and all (#876)."""
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.work = self.root / "work"
+        self.git("init", "-q", str(self.work), cwd=self.root)
+        self.history = core.history_path(self.root / "jobs", "ab" * 32)
+        patch = mock.patch.object(core, "HISTORY_MIN_BYTES", 0)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def git(self, *args: str, cwd: Path | None = None) -> str:
+        who = ["-c", "user.name=t", "-c", "user.email=t@example.com"]
+        done = subprocess.run(["git", *who, *args], cwd=cwd or self.work, check=True, capture_output=True, text=True)
+        return done.stdout.strip()
+
+    def commit(self, text: str) -> str:
+        (self.work / "a.txt").write_text(text)
+        self.git("add", "-A")
+        self.git("commit", "-qm", text)
+        return self.git("rev-parse", "HEAD")
+
+    def bundle(self, *without: str, parent: bool = True) -> Path:
+        """A snapshot of HEAD's tree with one more file, less the commits in `without`."""
+        (self.work / "new.txt").write_text("new")
+        self.git("add", "-A")
+        parents = ["-p", "HEAD"] if parent else []
+        snapshot = self.git("commit-tree", self.git("write-tree"), "-m", "snapshot", *parents)
+        self.git("rm", "-qf", "--cached", "new.txt")
+        self.git("update-ref", "refs/agent-box/x", snapshot)
+        path = self.root / "job.bundle"
+        self.git("bundle", "create", "-q", str(path), "refs/agent-box/x", *(f"^{c}" for c in without))
+        return path
+
+    def checkout(self, bundle: Path) -> tuple[str, int]:
+        """What a job's checkout, which has no history, gets from the bundle: a.txt and its commits."""
+        dest = Path(tempfile.mkdtemp(dir=self.root))
+        self.git("init", "-q", str(dest))
+        self.git("fetch", "-q", str(bundle), "refs/agent-box/x", cwd=dest)
+        self.git("checkout", "-q", "-f", "FETCH_HEAD", cwd=dest)
+        self.assertEqual((dest / "new.txt").read_text(), "new")
+        return (dest / "a.txt").read_text(), int(self.git("rev-list", "--count", "HEAD", cwd=dest))
+
+    def test_a_bundle_gets_back_the_commits_left_out(self) -> None:
+        one = self.commit("one")
+        two = self.commit("two")
+        self.assertEqual(core.history_has(self.history, [one]), [])
+        bundle = self.bundle()
+        core.fill_bundle(bundle, self.history, "x")
+        self.assertEqual(self.checkout(bundle), ("two", 3))
+        three = self.commit("three")
+        # Not the snapshot: only commits of the worktree's branch.
+        snapshot = self.git("rev-parse", "refs/agent-box/x")
+        self.assertEqual(core.history_has(self.history, [snapshot, three, two, one]), [two, one])
+
+        bundle = self.bundle(two)
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.checkout(bundle)
+        core.fill_bundle(bundle, self.history, "x")
+        self.assertEqual(self.checkout(bundle), ("three", 4))
+        self.assertEqual(core.history_has(self.history, [three]), [three])
+
+        bundle = self.bundle(three)  # nothing to add this time
+        core.fill_bundle(bundle, self.history, "x")
+        self.assertEqual(self.checkout(bundle), ("three", 4))
+
+    def test_a_small_bundle_adds_nothing(self) -> None:
+        one = self.commit("one")
+        bundle = self.bundle()
+        core.HISTORY_MIN_BYTES = 1 << 20  # setUp's patch puts it back
+        core.fill_bundle(bundle, self.history, "x")
+        self.assertFalse(self.history.exists())
+        self.assertEqual(self.checkout(bundle), ("one", 2))
+        self.assertEqual(core.history_has(self.history, [one]), [])
+
+    def test_a_snapshot_without_history_adds_nothing(self) -> None:
+        self.commit("one")
+        bundle = self.bundle(parent=False)
+        core.fill_bundle(bundle, self.history, "x")
+        self.assertFalse(self.history.exists())
+        self.assertEqual(self.checkout(bundle), ("one", 1))
+
+    def test_a_history_deleted_since_box_asked_fails_the_job(self) -> None:
+        one = self.commit("one")
+        self.commit("two")
+        with self.assertRaisesRegex(RuntimeError, "no longer has the commits box left out; run it again"):
+            core.fill_bundle(self.bundle(one), self.history, "x")
+
+    def test_a_history_that_cant_be_written_leaves_the_job_alone(self) -> None:
+        self.commit("one")
+        self.history.parent.parent.mkdir()
+        self.history.parent.write_text("a file where the folder goes")
+        bundle = self.bundle()
+        with mock.patch("sys.stderr"):
+            core.fill_bundle(bundle, self.history, "x")
+        self.assertEqual(self.checkout(bundle), ("one", 2))
+
+    def test_a_file_that_is_no_bundle_is_left_to_the_checkout(self) -> None:
+        bundle = self.root / "job.bundle"
+        bundle.write_bytes(b"pack")
+        core.fill_bundle(bundle, self.history, "x")
+        self.assertEqual(bundle.read_bytes(), b"pack")
+
+    def test_the_key_and_the_commits_are_checked(self) -> None:
+        good = {"key": "ab" * 32, "commits": ["0" * 40]}
+        self.assertTrue(core.valid_history_ask(good))
+        for bad in (
+            None,
+            {**good, "key": "../" + "a" * 61},
+            {**good, "key": "ab" * 32 + "\n"},
+            {**good, "commits": []},
+            {**good, "commits": ["HEAD"]},
+            {**good, "commits": ["0" * 40] * (core.MAX_HISTORY_ASK + 1)},
+        ):
+            self.assertFalse(core.valid_history_ask(bad), bad)
+        spec = _load_fixture("job-spec.json")
+        self.assertEqual(core.validate_spec(spec)[4]["historyKey"], "")
+        self.assertEqual(core.validate_spec({**spec, "historyKey": good["key"]})[4]["historyKey"], good["key"])
+        self.assertFalse(core.validate_spec({**spec, "historyKey": "../x"})[0])
 
 
 class GoldenFixturesTest(unittest.TestCase):

@@ -28,6 +28,7 @@ import (
 
 	"github.com/a-Fig/agent-box/internal/controller"
 	"github.com/a-Fig/agent-box/internal/dash"
+	"github.com/a-Fig/agent-box/internal/jobrun"
 	"github.com/a-Fig/agent-box/internal/mode"
 )
 
@@ -87,6 +88,9 @@ type fakeRunnerV1 struct {
 	noTail       bool   // leave a job's tail out, so its output comes only from the log
 	failJobGets  []int  // answer these to the next reads of a job, before any that works
 	failLogGets  []int  // the same for its log
+	// history is the commits POST /v1/history says the runner has of the repo with the key asked
+	// about; nil is a runner from before #876, which has no such endpoint.
+	history map[string][]string
 }
 
 func newFakeRunnerV1(t *testing.T) *fakeRunnerV1 {
@@ -204,6 +208,23 @@ func (f *fakeRunnerV1) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		f.mu.Unlock()
 		f.writeJSON(w, http.StatusOK, resp)
+
+	case r.Method == http.MethodPost && r.URL.Path == "/v1/history" && f.history != nil:
+		var ask struct {
+			Key     string   `json:"key"`
+			Commits []string `json:"commits"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&ask); err != nil || ask.Key == "" || len(ask.Commits) == 0 {
+			f.writeError(w, http.StatusBadRequest, "invalid", "no key or commits")
+			return
+		}
+		have := []string{}
+		for _, c := range ask.Commits {
+			if slices.Contains(f.history[ask.Key], c) {
+				have = append(have, c)
+			}
+		}
+		f.writeJSON(w, http.StatusOK, map[string]any{"have": have})
 
 	case r.Method == http.MethodPost && r.URL.Path == "/v1/jobs":
 		mr, err := r.MultipartReader()
@@ -1231,6 +1252,49 @@ func TestMixedPCAndCloudFleetTieringAndSpillover(t *testing.T) {
 			t.Fatalf("cloud hits = probe:%d start:%d, want 1, 1", srv.probeHits, srv.startHits)
 		}
 	})
+}
+
+// A cloud run leaves out the commits the runner has in the repo's history, and sends them all to a
+// runner that has none of them or is from before it kept any (#876).
+func TestCloudSendsOnlyMissingCommits(t *testing.T) {
+	oldMin := jobrun.HistoryMin
+	jobrun.HistoryMin = 0
+	defer func() { jobrun.HistoryMin = oldMin }()
+	for _, tc := range []struct {
+		name        string
+		origin, out bool
+		history     func(key, head string) map[string][]string
+	}{
+		{"the runner has HEAD", true, true, func(key, head string) map[string][]string { return map[string][]string{key: {head}} }},
+		{"it has another repo's", true, false, func(_, head string) map[string][]string { return map[string][]string{"other": {head}} }},
+		{"an older runner", true, false, func(_, _ string) map[string][]string { return nil }},
+		{"a repo without an origin", false, false, func(_, head string) map[string][]string { return map[string][]string{"": {head}} }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := newFakeRunnerV1(t)
+			tokenFile := srv.writeTokenFile(t, t.TempDir(), "modal.json")
+			hosts := []fleetHost{{Name: "modal", Kind: "modal", Endpoint: srv.endpoint(), TokenFile: tokenFile, Priority: 90}}
+			a, _, _, dir := cloudDispatchTestApp(t, newFakeFleet(t), hosts, srv.doHTTP)
+			if tc.origin {
+				gitT(t, dir, "remote", "add", "origin", "https://example.com/lantern.git")
+			}
+			rp, err := openRepo(context.Background(), execRunner{}, dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			srv.history = tc.history(rp.OriginKey, gitT(t, dir, "rev-parse", "HEAD"))
+			r, err := a.Run(context.Background(), RunOpts{Dir: dir, Cmd: []string{"true"}, Reason: "Missing commits test."})
+			if err != nil || r.Code != 0 || len(srv.jobs) != 1 {
+				t.Fatalf("Run = %+v, %v, %d jobs", r, err, len(srv.jobs))
+			}
+			for _, j := range srv.jobs {
+				header, _, _ := bytes.Cut(j.bundle, []byte("\n\n"))
+				if bytes.Contains(header, []byte("\n-")) != tc.out || j.spec.HistoryKey != rp.OriginKey {
+					t.Errorf("leaves commits out = %v, key %q, header %q", !tc.out, j.spec.HistoryKey, header)
+				}
+			}
+		})
+	}
 }
 
 func TestCloudRedirectRefusedWithoutForwardingHeaders(t *testing.T) {

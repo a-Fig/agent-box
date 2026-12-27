@@ -98,6 +98,15 @@ Reports runner availability, supported sizes, concurrency, pause state, timeout 
 With a fleet manager that counts spend, box reports these figures to it and goes by its answer (#874,
 [controller-protocol.md](controller-protocol.md#post-v1hostsidspend)).
 
+### `POST /v1/history`
+
+Optional: which of a repo's commits the runner has, so that a submission can leave them out (#876). `box` asks before sending a bundle of 1 MiB or more, about the last 1,000 commits of the worktree's `HEAD`. Any answer but a `200` that names some gets the full bundle, so a runner without this endpoint works as before.
+
+- **Request:** `{"key": "<historyKey>", "commits": ["<commit>", ...]}`
+- **Response:** `200 OK`, `{"have": ["<commit>", ...]}`: those the runner has, with all the commits before them.
+
+Modal's runner keeps each repo's commits in a bare git repo on its Volume, `_history/<historyKey>.git`. The job's own container puts what is missing back into the bundle before the checkout, and adds what a large bundle brought. If a history is deleted between the question and the job, the job is `lost` and its log says to run it again. The next full bundle starts the history over.
+
 ### `POST /v1/jobs`
 
 Submits a job for execution. Uses `multipart/form-data` with two parts:
@@ -113,8 +122,9 @@ Submits a job for execution. Uses `multipart/form-data` with two parts:
    - `reason` (`string`): agent's reason for running remotely
    - `source` (`dash.SourceRevision`): exact JSON fields `commit`, `dirty`, `snapshotCommit` from [`internal/dash/types.go`](../internal/dash/types.go)
    - `reportCmd` (`string,omitempty`): bash that the runner runs in the checkout once the command ends or times out, for at most 10 seconds; what it prints comes back as the job's `report`. `box` sends the script that cuts the job's test reports down for the [failure digest](DESIGN.md#failure-digest), its output packed with gzip and base64 (#719). In sandbox mode without `keepSec`, the sandbox can end with the job's timeout before this runs, and then there is no `report`. A runner from before this ignores it, and its jobs have no digest
+   - `historyKey` (`string,omitempty`): which repo this is, the SHA-256 of its origin's URL. A runner that keeps history adds the commits of a bundle of 1 MiB or more to that repo's, all but the snapshot. Left out for a repo without an origin; other runners ignore it
    - `counted` (`bool`, optional): the fleet manager has checked the cap and jobs at once. Sent only to [box as the runner](#a-runner-inside-box), which then skips its own check of both, but takes no job at a cap of `0`. Modal's runner always checks its own
-2. `bundle` (`application/octet-stream`): `git bundle` bytes containing the worktree snapshot at `refs/agent-box/<ref>`.
+2. `bundle` (`application/octet-stream`): `git bundle` bytes containing the worktree snapshot at `refs/agent-box/<ref>`. It may leave out commits the runner said it has (`POST /v1/history`).
 
 - **Responses:**
   - `201 Created`: new job accepted, returning `{"id": "<id>", "state": "queued"}` ([`job-queued.json`](protocol/runner-v1/job-queued.json)).

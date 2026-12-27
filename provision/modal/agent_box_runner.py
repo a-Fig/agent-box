@@ -132,6 +132,13 @@ def _bundle_path(job_id: str) -> Path:
     return _job_dir(job_id) / "bundle.git"
 
 
+def _copy_whole_bundle(rec: dict[str, Any], dest: Path) -> None:
+    """Copy the job's bundle to dest, with the commits box left out of it (#876)."""
+    shutil.copyfile(_bundle_path(rec["id"]), dest)
+    if rec.get("historyKey"):
+        core.fill_bundle(dest, core.history_path(JOBS_MOUNT, rec["historyKey"]), rec["ref"])
+
+
 def _record_monthly_cost_best_effort(job_id: str, job: dict[str, Any]) -> None:
     """Persist settled job spend to the Volume ledger and Dict cache without failing state changes."""
     cost_usd = float((job.get("cost") or {}).get("usd", 0.0))
@@ -222,12 +229,11 @@ def _execute_in_workspace(job_id: str, rec: dict[str, Any], meter: core.JobMeter
     """
     log_file = _log_path(job_id)
     log_file.parent.mkdir(parents=True, exist_ok=True)
-    volume_bundle = _bundle_path(job_id)
 
     with tempfile.TemporaryDirectory(prefix=f"agent-box-{job_id}-") as tmpdir:
         tmp_path = Path(tmpdir)
         isolated_bundle = tmp_path / "repo.bundle"
-        shutil.copyfile(volume_bundle, isolated_bundle)
+        _copy_whole_bundle(rec, isolated_bundle)
 
         work_parent = tmp_path / "work"
         workdir = work_parent / rec["repo"]
@@ -566,6 +572,13 @@ def run_sandbox_job(job_id: str) -> None:
         if size_spec.gpu:
             sb_kwargs["gpu"] = rates.GPU_TYPE
 
+        # Before the sandbox exists: on the supervisor's quarter CPU this can take minutes, which the
+        # sandbox would be billed for and lose from its lifetime.
+        with tempfile.TemporaryDirectory(prefix="agent-box-") as tmpdir:
+            bundle_file = Path(tmpdir) / "repo.bundle"
+            _copy_whole_bundle(rec, bundle_file)
+            bundle_bytes = bundle_file.read_bytes()
+
         # Never mount /jobs inside the Sandbox so untrusted code cannot access other jobs or _costs.
         sb = modal.Sandbox.create("sleep", str(total_timeout), **sb_kwargs)
         state_dict[core.sandbox_entry_key(job_id)] = sb.object_id
@@ -574,7 +587,6 @@ def run_sandbox_job(job_id: str) -> None:
             sb.terminate()
             return
 
-        bundle_bytes = _bundle_path(job_id).read_bytes()
         core.upload_bundle_to_sandbox(sb, bundle_bytes)
 
         workdir = f"/work/{rec['repo']}"
@@ -801,6 +813,16 @@ class ModalBackend:
             _mark_job_lost(job_id, f"spawn failed: {exc}")
             raise
 
+    def history_has(self, key: str, commits: list[str]) -> list[str]:
+        """Which of the commits the Volume has in the history of the repo with this key."""
+        if not _VOLUME_LOCK.acquire(timeout=VOLUME_LOCK_WAIT_SEC):
+            raise TimeoutError("the Volume is busy")
+        try:
+            jobs_volume.reload()
+            return core.history_has(core.history_path(JOBS_MOUNT, key), commits)
+        finally:
+            _VOLUME_LOCK.release()
+
     def read_log(self, job_id: str, offset: int, limit: int) -> tuple[bytes, int]:
         """At most `limit` bytes of the job's log from `offset`, and the log's size."""
         # A commit that hangs mustn't wedge the endpoint: past the wait, read what is here.
@@ -860,6 +882,20 @@ def app_factory(backend: Any = None, admission_lock: asyncio.Lock | None = None)
     async def probe() -> JSONResponse:
         state = await asyncio.to_thread(svc.load_state)
         return JSONResponse(status_code=200, content=core.build_probe_response(state))
+
+    @api.post("/v1/history")
+    async def history(request: Request) -> JSONResponse:
+        try:
+            body = await request.json()
+        except Exception:
+            body = None
+        if not core.valid_history_ask(body):
+            return _err(400, "invalid", f"Request must have a 'key' and 1 to {core.MAX_HISTORY_ASK} 'commits'.")
+        try:
+            have = await asyncio.to_thread(svc.history_has, body["key"], body["commits"])
+        except Exception as exc:
+            return _err(500, "history_failed", f"Couldn't read the history: {exc}")
+        return JSONResponse(status_code=200, content={"have": have})
 
     @api.post("/v1/jobs")
     async def submit_job(request: Request) -> JSONResponse:

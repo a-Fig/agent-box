@@ -231,7 +231,8 @@ When the full bundle is ≥1 MiB, a direct run first asks the box which of the w
 commits it has, in its checkout or in the repo's shared history on `/cache`, and sends only the rest
 (#242, #721). A new box's sync of a 32 MB repo went from 62 s to 9-11 s (2026-12-22). A queued
 run asks any running box about the shared history, if `boxd` advertises `"queueHistory": true` in
-`/api/state` (#723). Cloud runs send the full bundle.
+`/api/state` (#723). A Modal runner keeps such a history on its Volume and is asked the same way
+(#876); one deployed before that, and Daytona, get the full bundle.
 
 ### Timing and resource usage lines
 

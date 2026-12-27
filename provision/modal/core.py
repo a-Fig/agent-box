@@ -15,7 +15,10 @@ import math
 import os
 from pathlib import Path, PurePosixPath, PureWindowsPath
 import re
+import shutil
+import subprocess
 import sys
+import tempfile
 import time
 from typing import Any, Callable, Iterable, Mapping, MutableMapping
 
@@ -62,6 +65,9 @@ SAFE_ENV_KEYS = (
 VALID_BOX_RE = re.compile(r"^[a-z][a-z0-9-]{0,62}$")
 VALID_REF_RE = re.compile(r"^[0-9]{8}-[0-9]{6}-[0-9a-f]+$")
 VALID_JOB_ID_RE = re.compile(r"^[a-z][a-z0-9-]*\.[0-9]{8}-[0-9]{6}-[0-9a-f]+$")
+# repoOriginKey in cmd/box/reuse.go: a SHA-256.
+VALID_HISTORY_KEY_RE = re.compile(r"[0-9a-f]{64}")
+VALID_COMMIT_RE = re.compile(r"[0-9a-f]{40,64}")
 
 DEFAULT_CONFIG: dict[str, Any] = {
     "capUSD": 25.0,
@@ -270,6 +276,112 @@ def upload_bundle_to_sandbox(sb: Any, bundle_bytes: bytes, chunk_size: int = 262
     rc = proc.wait()
     if rc != 0:
         raise RuntimeError(f"bundle upload into sandbox failed with exit code {rc}")
+
+
+# Shared history (#876). The runner keeps each repo's commits in a bare repo on the Volume, as a PC
+# keeps them on /cache (internal/jobrun, #721), so box can leave out of a bundle what is there. It
+# can be deleted at any time: the next full bundle fills it again.
+HISTORY_MIN_BYTES = 1 << 20  # jobrun.HistoryMin: a smaller bundle isn't worth adding
+MAX_HISTORY_ASK = 1000  # historyAsk in cmd/box/snapshot.go
+
+
+def history_path(jobs_root: str | os.PathLike[str], key: str) -> Path:
+    """Where the Volume keeps the history of the repo whose origin has this key."""
+    return Path(jobs_root) / "_history" / f"{key}.git"
+
+
+def valid_history_key(key: Any) -> bool:
+    return isinstance(key, str) and bool(VALID_HISTORY_KEY_RE.fullmatch(key))
+
+
+def valid_history_ask(body: Any) -> bool:
+    """Check the body of POST /v1/history."""
+    if not isinstance(body, Mapping) or not valid_history_key(body.get("key")):
+        return False
+    commits = body.get("commits")
+    return (
+        isinstance(commits, list)
+        and 0 < len(commits) <= MAX_HISTORY_ASK
+        and all(isinstance(c, str) and VALID_COMMIT_RE.fullmatch(c) for c in commits)
+    )
+
+
+def _git(repo: Path, *args: str, stdin: str = "") -> str:
+    """Run git in repo and return what it printed; raise with what it said when it fails."""
+    # gc off: it would go on in the background, in a folder about to be deleted.
+    done = subprocess.run(
+        ["git", "-c", "gc.auto=0", "-C", str(repo), *args], input=stdin.encode(), capture_output=True
+    )
+    if done.returncode != 0:
+        said = done.stderr.decode("utf-8", errors="replace").strip()
+        raise RuntimeError(f"git {args[0]} failed: {said}")
+    return done.stdout.decode("utf-8", errors="replace").strip()
+
+
+def history_has(history: Path, commits: list[str]) -> list[str]:
+    """Which of the commits are in the history."""
+    if not history.is_dir():
+        return []
+    out = _git(history, "cat-file", "--batch-check", stdin="\n".join(commits) + "\n")
+    return [line.split()[0] for line in out.splitlines() if " commit " in line]
+
+
+def fill_bundle(bundle: Path, history: Path, ref: str) -> None:
+    """Put the commits a job's bundle leaves out back into it, from its repo's history.
+
+    A large bundle's commits are added to the history first, all but the snapshot itself. The
+    bundle is replaced, so it can't be the one on the Volume.
+    """
+    partial = False
+    with bundle.open("rb") as fh:
+        for line in fh:
+            if line == b"\n":  # the header's end
+                break
+            partial = partial or line.startswith(b"-")  # "-<commit> <subject>", one it builds on
+    large = bundle.stat().st_size >= HISTORY_MIN_BYTES
+    if not partial and not large:
+        return
+    ref = f"refs/agent-box/{ref}"
+    with tempfile.TemporaryDirectory(prefix="agent-box-history-") as tmp:
+        repo = Path(tmp) / "repo.git"
+        repo.mkdir()
+        _git(repo, "init", "-q", "--bare")
+        if history.is_dir():
+            (repo / "objects/info/alternates").write_text(f"{history}/objects\n")
+        try:
+            _git(repo, "fetch", "-q", str(bundle), f"{ref}:{ref}")
+        except RuntimeError as exc:
+            if not partial:
+                return  # the checkout meets the same error, and says so in the job's log
+            raise RuntimeError(f"the runner no longer has the commits box left out; run it again ({exc})") from exc
+        if large:
+            try:
+                _save_history(repo, history, ref)
+            except (OSError, RuntimeError) as exc:  # only the next upload is slower
+                print(f"[box] warning: couldn't add to {history}: {exc}", file=sys.stderr)
+        if partial:
+            whole = Path(tmp) / "whole.bundle"
+            _git(repo, "bundle", "create", "-q", str(whole), ref)
+            shutil.move(whole, bundle)
+
+
+def _save_history(repo: Path, history: Path, ref: str) -> None:
+    """Add the snapshot's parent to the history. One without a parent, as of a shallow clone, isn't added.
+
+    Jobs may do this at once in different containers: a commit of the Volume adds each one's packs,
+    and only the ref, which nothing reads, goes to the last.
+    """
+    parents = _git(repo, "rev-list", "--parents", "--max-count=1", ref).split()[1:]
+    if not parents or history_has(history, parents):
+        return
+    if not (history / "config").exists():
+        history.mkdir(parents=True, exist_ok=True)
+        _git(history, "init", "-q", "--bare")
+        # Nothing there is ever collected, so what box was told is there stays. One pack a push,
+        # not a file an object: a Volume holds a limited number of files.
+        _git(history, "config", "gc.auto", "0")
+        _git(history, "config", "receive.unpackLimit", "1")
+    _git(repo, "push", "-q", "-f", str(history), f"{parents[0]}:refs/heads/latest")
 
 
 # Run by bash in a Sandbox with the checkout and the path in it to pack: a base64 tar of that path, named
@@ -485,6 +597,10 @@ def validate_spec(
     if not isinstance(report_cmd, str):
         return False, 400, "invalid", "reportCmd must be a string.", None
 
+    history_key = spec.get("historyKey", "")
+    if history_key != "" and not valid_history_key(history_key):
+        return False, 400, "invalid", "historyKey must be a SHA-256 in hex.", None
+
     mode = spec.get("mode")
     if mode is None:
         mode = cfg["mode"]
@@ -512,6 +628,7 @@ def validate_spec(
         "size": size,
         "mode": mode,
         "reportCmd": report_cmd,
+        "historyKey": history_key,
     }
 
 
@@ -959,6 +1076,7 @@ def new_job_record(spec: Mapping[str, Any], now: datetime | None = None) -> dict
         "size": spec["size"],
         "mode": spec["mode"],
         "reportCmd": spec.get("reportCmd", ""),
+        "historyKey": spec.get("historyKey", ""),
         "state": "queued",
         "exit": None,
         "attempt": 1,
