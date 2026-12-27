@@ -26,6 +26,8 @@ type turnAwayInfo struct {
 	lost bool
 	// unfit: the host could never take the run. capped: it reached its monthly cap.
 	unfit, capped bool
+	// broken: a fault there, which other runs ending won't clear (fleetCandidate.broken).
+	broken bool
 }
 
 type fleetRun struct {
@@ -292,7 +294,7 @@ func (a *App) routeRun(ctx context.Context, o RunOpts, sz mode.Size, targets []f
 			if len(away.queue.limits) > 0 {
 				refused.capacityHost, refused.limits = hostApp, away.queue.limits
 			}
-			candidate.startRefusal = away
+			candidate.startRefusal, candidate.broken = away, away.broken
 			continue
 		}
 

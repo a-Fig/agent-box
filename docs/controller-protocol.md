@@ -285,7 +285,8 @@ tested against it. The Worker keeps the tickets in the table `tickets`, a host-r
 
 A ticket's `state` is `waiting`; `reserved`, with the `host` kept for it `until` a time; `started`; or
 `gone`, when the manager has no such ticket. `why` says what a waiting one waits for: `full`,
-`gpu-busy`, `mypc`, `off`, `paused`, `offline`, `queue-wait` (the host's `queueWaitSec` isn't over), or the word box gave with a release.
+`gpu-busy`, `mypc`, `off`, `paused`, `offline`, `cap` or `busy` (the cloud host is at its monthly cap, or at
+its jobs at once), `queue-wait` (the host's `queueWaitSec` isn't over), or the word box gave with a release.
 
 - **`POST /v1/queue`** joins the line: `job` (`<repo's box>.<id>`), `size`, `agent`, `hosts` (`id`,
   `priority`, `cloud`, `overflow`), and optionally `sizeSet`, `gpu`, `reuse`, `timeoutSec` and

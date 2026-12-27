@@ -154,7 +154,7 @@ func TestCloudRunNeedsTheControllersYes(t *testing.T) {
 				t.Fatalf("Run = %+v, %v; %d starts\n%s", r, err, runner.startHits, a.Err)
 			}
 			// "busy" would have runs wait for it instead of going elsewhere (#886).
-			if tc.path == "/spend" && !tc.starts && release.Why != controller.WhyOffline {
+			if !tc.starts && tc.path != "/v1/queue" && release.Why != controller.WhyOffline {
 				t.Errorf("the manager is told %+v", release)
 			}
 			f, err := mgr.Fleet(context.Background())

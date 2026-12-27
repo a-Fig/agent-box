@@ -70,7 +70,7 @@ func (a *App) holdCloudPause(cands []fleetCandidate, paused *string) {
 	}
 	for i := range cands {
 		if *paused != "" && cands[i].Host.Kind != "" && (cands[i].Unavailable == "" || cands[i].Unavailable == spendUnknown) {
-			cands[i].Unavailable = *paused
+			cands[i].Unavailable, cands[i].broken = *paused, *paused != cloudPausedWhy // else it couldn't be read
 		}
 	}
 }

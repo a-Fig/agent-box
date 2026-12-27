@@ -180,5 +180,5 @@ func notCounted(err error) *turnAwayInfo {
 	if err == nil || apiStatus(err) == http.StatusConflict {
 		return nil
 	}
-	return &turnAwayInfo{msg: "the fleet controller didn't count this job (" + firstLine(err.Error()) + "); nothing started"}
+	return &turnAwayInfo{broken: true, msg: "the fleet controller didn't count this job (" + firstLine(err.Error()) + "); nothing started"}
 }
