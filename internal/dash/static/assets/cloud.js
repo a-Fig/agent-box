@@ -17,7 +17,7 @@ import { hostKind } from "./host.js";
 import { row } from "./settings.js";
 import { ours } from "./laptop.js";
 
-export { cloudPage, cloudStatus, cloudLink, cloudLine, cloudLeave };
+export { cloudPage, cloudStatus, cloudLink, cloudLine, spendText, cloudLeave };
 
 const CLOUD_KEY = "cloud/";
 
@@ -28,6 +28,8 @@ function cloudLink(c) {
 const usd = (n) => "$" + (n || 0).toFixed(2);
 // The sidebar's narrower money: whole dollars without the cents, so the cap fits on the line.
 const usdShort = (n) => usd(n).replace(/\.00$/, "");
+// A month's spend is box's own estimate (docs/cloud.md), so it is always shown with a ~.
+const about = (money) => "~" + money;
 const count = (n) => (n || 0).toLocaleString("en-US");
 
 // What this month costs so far: settled spend and what running jobs have run up, as box's own cap
@@ -61,7 +63,15 @@ function cloudStatus(c) {
 function cloudLine(c) {
   const st = cloudStatus(c);
   const cap = c.budget?.capUSD || 0;
-  return (st.short || st.label) + (c.budget ? " · " + usdShort(spend(c)) + (cap > 0 ? " of " + usdShort(cap) : "") : "");
+  return (st.short || st.label) + (c.budget ? " · " + about(usdShort(spend(c))) + (cap > 0 ? " of " + usdShort(cap) : "") : "");
+}
+
+// A line with its spend, the ~$ figure, as a hint that says it is an estimate. The line can be
+// cloudLine's or box's own (cmd/box/connections.go). term is hint's.
+function spendText(line, term) {
+  const [, before, money, after] = /^(.*?)(~\$[\d.]+)(.*)$/.exec(line) || [];
+  if (!money) return line;
+  return [before, h("span", hint("box's estimate, from the provider's list prices. The real bill can differ.", {}, term), money), after];
 }
 
 const MODES = {
@@ -160,17 +170,17 @@ function spendMeter(c) {
   const cap = b.capUSD || 0;
   const spent = spend(c);
   const under = [];
-  if (b.runningUSD > 0) under.push(usd(b.runningUSD) + " of it is jobs still running");
-  if (Math.abs(spent - estimate(c)) >= 0.005) under.push("corrected by hand, box had counted " + usd(estimate(c)));
+  if (b.runningUSD > 0) under.push(about(usd(b.runningUSD)) + " of it is jobs still running");
+  if (Math.abs(spent - estimate(c)) >= 0.005) under.push("corrected by hand, box had counted " + about(usd(estimate(c))));
   if (b.creditUSD > 0) under.push(usd(b.creditUSD) + " of free credit" + (spent <= b.creditUSD ? " covers it so far" : ", used up"));
   if (!cap) {
     under.push("no monthly cap is set");
-    return meter("Spend this month", usd(spent), null, "", "What the runner has spent this month (" + b.month + ").", under.join(" · "), "spend");
+    return meter("Spend this month", spendText(about(usd(spent)), "cloud-estimate"), null, "", "What the runner has spent this month (" + b.month + ").", under.join(" · "), "spend");
   }
   const p = Math.min(100, (spent / cap) * 100);
   const cls = spent >= cap ? "full" : b.warnAt > 0 && spent / cap >= b.warnAt ? "hot" : "";
   const tip = "What the runner has spent this month (" + b.month + "), of its monthly cap. It warns past " + Math.round((b.warnAt || 0) * 100) + "% and takes no new job at the cap.";
-  return meter("Spend this month", usd(spent) + " of " + usd(cap), p, cls, tip, under.join(" · ") || null, "spend");
+  return meter("Spend this month", spendText(about(usd(spent)) + " of " + usd(cap), "cloud-estimate"), p, cls, tip, under.join(" · ") || null, "spend");
 }
 
 function runningMeter(c) {
@@ -374,7 +384,7 @@ function cloudPage(el, key) {
   const asked = !c && ours().get(name);
   if (asked) {
     const back = h("a", { class: "btn btn-sm btn-outline", href: "#connections" }, "Open Connections");
-    el.replaceChildren(h("div", { class: "page" }, asked.state ? empty(asked.state === "down" ? "offline" : "cloud", name, asked.line, back) : empty("retry", "Checking " + name + "…", "This laptop's box is asking it how it is.")));
+    el.replaceChildren(h("div", { class: "page" }, asked.state ? empty(asked.state === "down" ? "offline" : "cloud", name, spendText(asked.line, "cloud-estimate"), back) : empty("retry", "Checking " + name + "…", "This laptop's box is asking it how it is.")));
     return;
   }
   if (!c) {

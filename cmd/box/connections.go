@@ -329,7 +329,7 @@ func hostConnection(h fleetHost, row fleetHostStatus) connection {
 	default:
 		c.State, c.Line = "ok", fmt.Sprintf("%d of %d running", row.Running, row.MaxConcurrent)
 		if b := row.Budget; b != nil && b.CapUSD > 0 {
-			c.Line += fmt.Sprintf(" · $%.2f of $%.2f this month", b.SpentUSD+b.RunningUSD, b.CapUSD)
+			c.Line += fmt.Sprintf(" · ~$%.2f of $%.2f this month", b.SpentUSD+b.RunningUSD, b.CapUSD)
 			if b.SpentUSD+b.RunningUSD >= b.CapUSD {
 				c.State, c.Line = "warn", c.Line+", cap reached"
 			}

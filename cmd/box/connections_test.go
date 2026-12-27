@@ -280,7 +280,7 @@ func TestConnectionsListsKindsAndRunnerValues(t *testing.T) {
 	if c.Kind != "modal" || c.State != "ok" || c.Values["cap"] != "25" || c.Values["max-concurrent"] != "4" || c.Values["max-timeout"] != "1h" || c.Values["mode"] != "function" || c.Values["priority"] != "-2" || c.Values["paused"] != "false" {
 		t.Fatalf("connection: %+v", c)
 	}
-	if !strings.Contains(c.Line, "$3.16 of $25.00 this month") {
+	if !strings.Contains(c.Line, "~$3.16 of $25.00 this month") {
 		t.Errorf("line %q", c.Line)
 	}
 	// Every option a kind offers is a flag box hosts set takes, so the page's form can't send one
@@ -683,7 +683,7 @@ func TestConnectionsInParts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c := got.(connection); c.State != "ok" || c.Values["cap"] != "25" || !strings.Contains(c.Line, "$3.16 of $25.00 this month") {
+	if c := got.(connection); c.State != "ok" || c.Values["cap"] != "25" || !strings.Contains(c.Line, "~$3.16 of $25.00 this month") {
 		t.Errorf("probe: %+v", c)
 	}
 	got, err = call("probe", `{"name":"pc"}`)

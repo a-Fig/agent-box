@@ -59,10 +59,10 @@ const sideRow = (page, name) => page.locator(`[data-key="host-cloud-${name}"]`);
 test("the sidebar's Fleet shows each cloud host's state and spend", async (t) => {
   const { page } = await cloudPage(t, [host("ok"), host("warm", { budget: budget(19.5, 25) }), host("capped", { budget: budget(25, 25) }), host("held", { paused: true })], "#overview");
   const cases = [
-    ["ok", "dot-on", "Ready · $3 of $25"],
-    ["warm", "dot-warn", "Near cap · $19.50 of $25"],
-    ["capped", "dot-bad", "Cap reached · $25 of $25"],
-    ["held", "dot-off", "Paused · $3 of $25"],
+    ["ok", "dot-on", "Ready · ~$3 of $25"],
+    ["warm", "dot-warn", "Near cap · ~$19.50 of $25"],
+    ["capped", "dot-bad", "Cap reached · ~$25 of $25"],
+    ["held", "dot-off", "Paused · ~$3 of $25"],
   ];
   for (const [name, dot, line] of cases) {
     const row = sideRow(page, name);
@@ -73,13 +73,26 @@ test("the sidebar's Fleet shows each cloud host's state and spend", async (t) =>
   }
 });
 
+test("the estimated spend says so on hover, in the sidebar and on the host's page", async (t) => {
+  const { page } = await cloudPage(t, [host("modal")], "#fleet/cloud/modal");
+  const tip = page.locator(".tip");
+  const says = "box's estimate, from the provider's list prices. The real bill can differ.";
+  await sideRow(page, "modal").getByText("~$3", { exact: true }).hover();
+  assert.equal(await tip.textContent(), says);
+  // The rest of the row keeps the host's own hint.
+  await sideRow(page, "modal").locator(".side-host-name").hover();
+  assert.match(await tip.textContent(), /Takes cloud jobs/);
+  await page.locator(".cloud-spend .meter-label strong .hint").hover();
+  assert.equal(await tip.textContent(), says);
+});
+
 test("the spend meter warns at warnAt and turns red at the cap", async (t) => {
   const { page, state } = await cloudPage(t, [host("modal", { running: 2, budget: budget(3.12, 25, { runningUSD: 0.04, creditUSD: 30 }) })], "#fleet/cloud/modal");
   await page.getByRole("heading", { name: "modal", exact: true }).waitFor();
   const spend = page.getByRole("meter", { name: "Spend this month" });
   assert.equal(await spend.getAttribute("class"), "bar");
-  await page.getByText("$3.16 of $25.00", { exact: true }).waitFor();
-  await page.getByText("$0.04 of it is jobs still running · $30.00 of free credit covers it so far", { exact: true }).waitFor();
+  await page.getByText("~$3.16 of $25.00", { exact: true }).waitFor();
+  await page.getByText("~$0.04 of it is jobs still running · $30.00 of free credit covers it so far", { exact: true }).waitFor();
   await page.getByText("2 of 4", { exact: true }).waitFor();
   await page.getByText("Controller: 2,412 of 100,000 requests today", { exact: true }).waitFor();
   assert.equal(await page.title(), "modal · agent-box");
@@ -108,7 +121,7 @@ test("Pause and Resume post the page's cloud pause and show it", async (t) => {
   await page.getByRole("button", { name: "Pause cloud launches" }).click();
   await page.getByRole("button", { name: "Resume cloud launches" }).waitFor();
   await page.getByText("Cloud launches are paused from this page.").waitFor();
-  assert.equal((await sideRow(page, "modal").locator(".side-host-line").textContent()).trim(), "Paused · $3 of $25");
+  assert.equal((await sideRow(page, "modal").locator(".side-host-line").textContent()).trim(), "Paused · ~$3 of $25");
   await page.getByRole("button", { name: "Resume cloud launches" }).click();
   await page.getByRole("button", { name: "Pause cloud launches" }).waitFor();
   assert.deepEqual(posts, [true, false]);
@@ -281,8 +294,8 @@ test("the month's spend is corrected to a typed total, and later jobs add to it"
 
   // The runner has it, and a job then costs a dollar.
   await report({ budget: budget(18.7, 25, { runningUSD: 0.5 }), spentAdjust: sent[0].spentAdjust });
-  await page.getByText("$19.20 of $25.00", { exact: true }).waitFor();
-  await page.getByText("corrected by hand, box had counted $4.50", { exact: false }).waitFor();
+  await page.getByText("~$19.20 of $25.00", { exact: true }).waitFor();
+  await page.getByText("corrected by hand, box had counted ~$4.50", { exact: false }).waitFor();
   assert.equal(await page.getByText("The runner still has").count(), 0);
   assert.equal(await spent.inputValue(), "19.20");
   // A second correction replaces the first.
@@ -292,12 +305,12 @@ test("the month's spend is corrected to a typed total, and later jobs add to it"
   assert.deepEqual(sent[1], { spentAdjust: { month: "2026-11", usd: 5.5 } });
   // Next month it is over.
   await report({ budget: { ...budget(1, 25), month: "2026-12" }, spentAdjust: sent[1].spentAdjust });
-  await page.getByText("$1.00 of $25.00", { exact: true }).waitFor();
+  await page.getByText("~$1.00 of $25.00", { exact: true }).waitFor();
   assert.equal(await spent.inputValue(), "1");
   assert.equal(await page.getByText("The runner still has").count(), 0);
   // With only last month's report there is nothing to correct yet.
   await report({ budget: { ...budget(20, 25), month: "2026-10" } });
-  await page.getByText("$20.00 of $25.00", { exact: true }).waitFor();
+  await page.getByText("~$20.00 of $25.00", { exact: true }).waitFor();
   assert.equal(await spent.count(), 0);
 });
 

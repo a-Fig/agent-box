@@ -27,8 +27,8 @@ const waiting = [row("pc", "pc"), row("modal", "modal"), row("daytona", "daytona
 const order = { hosts: { pc: 1, modal: -1, daytona: -1 } };
 const answers = {
   pc: row("pc", "pc", { state: "ok", line: "Shared · room for 2 medium" }),
-  modal: row("modal", "modal", { state: "ok", line: "0 of 4 running · $3.16 of $25.00 this month", values: { priority: "-2", cap: "25" } }),
-  daytona: row("daytona", "daytona", { state: "ok", line: "0 of 4 running · $0.17 of $25.00 this month" }),
+  modal: row("modal", "modal", { state: "ok", line: "0 of 4 running · ~$3.16 of $25.00 this month", values: { priority: "-2", cap: "25" } }),
+  daytona: row("daytona", "daytona", { state: "ok", line: "0 of 4 running · ~$0.17 of $25.00 this month" }),
   fleet: { controller: { ...waiting[3], state: "ok", line: "On Cloudflare · 2,412 of 100,000 requests today" }, order: { ...order, by: "owner", at: "2026-12-10T09:00:00Z" }, kinds },
 };
 
@@ -97,8 +97,8 @@ test("every host is on the page at once, and fills in as it answers", async (t) 
   await line(page, "controller").getByText("2,412 of 100,000").waitFor();
   await page.locator('[data-key="tier-down-pc"]').waitFor();
   await say("daytona");
-  await line(page, "daytona").getByText("$0.17 of $25.00").waitFor();
-  await side(page, "daytona").getByText("$0.17 of $25.00").waitFor();
+  await line(page, "daytona").getByText("~$0.17 of $25.00").waitFor();
+  await side(page, "daytona").getByText("~$0.17 of $25.00").waitFor();
   await say("pc");
   await line(page, "pc").getByText("room for 2 medium").waitFor();
   await line(page, "modal").getByText("Checking…").waitFor();
@@ -107,13 +107,13 @@ test("every host is on the page at once, and fills in as it answers", async (t) 
   assert.deepEqual(asked.map((q) => q.key), ["modal"], "the sidebar and the page share one probe of a host");
 
   await say("modal");
-  await line(page, "modal").getByText("$3.16 of $25.00").waitFor();
+  await line(page, "modal").getByText("~$3.16 of $25.00").waitFor();
   await page.getByRole("button", { name: "Check again" }).waitFor();
   assert.equal(await page.locator(".conn-checking").count(), 0);
 
   // Asked again, a row keeps what it said.
   await page.locator('[data-key="conn-refresh"]').click();
-  await line(page, "modal").getByText("$3.16 of $25.00 this month · checking…").waitFor();
+  await line(page, "modal").getByText("~$3.16 of $25.00 this month · checking…").waitFor();
   await say("modal", { ...answers.modal, state: "down", line: "Not answering: timed out" });
   await line(page, "modal").getByText("Not answering: timed out").waitFor();
 });
@@ -131,7 +131,7 @@ test("on any page, box app asks the cloud hosts, and boxd's report takes over fr
   await side(page, "modal").getByText("Not answering").waitFor();
   await page.locator(".content").getByText("Not answering: no route").waitFor();
   await page.evaluate((data) => window.fixtureEvents.dispatchEvent(new MessageEvent("cloud", { data })), JSON.stringify({ cloud: [{ name: "modal", kind: "modal", mode: "function", running: 0, maxConcurrent: 4, budget: { month: "2026-12", spentUSD: 3, capUSD: 25 }, reportedAt: "2026-11-26T12:00:00Z" }] }));
-  await side(page, "modal").getByText("Ready · $3 of $25").waitFor();
+  await side(page, "modal").getByText("Ready · ~$3 of $25").waitFor();
   assert.equal(await page.locator('[data-key="host-cloud-modal"]').count(), 1);
 });
 
@@ -150,7 +150,7 @@ test("a host removed while another is still asked goes, and the old answers don'
   await say("modal", { ...answers.modal, line: "from before" });
   await say("daytona");
   await say("modal");
-  await line(page, "modal").getByText("$3.16 of $25.00").waitFor();
+  await line(page, "modal").getByText("~$3.16 of $25.00").waitFor();
   assert.equal(await page.locator('[data-key="conn-remove-daytona"]').count(), 0);
 });
 
