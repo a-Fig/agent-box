@@ -1,7 +1,7 @@
 // The limits a cloud host's page sets (#564): host ID to {capUSD, maxConcurrent, maxTimeoutSec,
-// keepSec, spentAdjust, by, at}, each limit only if it was set. box gives them to the runner before it next
-// starts a job there. The same rules as internal/controller/limits.go, which boxd's manager
-// applies. Both are tested against docs/protocol/controller-v1/host-limits.json and
+// keepSec, queueWaitSec, spentAdjust, by, at}, each limit only if it was set. box gives all but
+// queueWaitSec, the queue's own, to the runner before it next starts a job there. The same rules as
+// internal/controller/limits.go, which boxd's manager applies. Both are tested against docs/protocol/controller-v1/host-limits.json and
 // fleet-limits.json.
 import { isPlainObject } from "./http.js";
 import { MAX_PRIORITIES_BY } from "./priorities.js";
@@ -13,6 +13,7 @@ const WHOLE = [
   ["maxConcurrent", 1, 100],
   ["maxTimeoutSec", 1, 86400],
   ["keepSec", 0, 86400],
+  ["queueWaitSec", 0, 86400], // for any host, and only the queue uses it
 ];
 const NUMBERS = ["capUSD", ...WHOLE.map(([name]) => name)];
 const NAMES = [...NUMBERS, "spentAdjust"];
@@ -24,9 +25,9 @@ export function checkLimits(body) {
   const adjust = isPlainObject(body) ? body.spentAdjust : null;
   const oddAdjust = adjust != null && (!isPlainObject(adjust) || typeof (adjust.month ?? "") !== "string" || typeof (adjust.usd ?? 0) !== "number");
   if (!isPlainObject(body) || oddAdjust || NUMBERS.some((n) => body[n] != null && typeof body[n] !== "number") || (body.by != null && typeof body.by !== "string")) {
-    return { error: "The body needs numbers: capUSD, maxConcurrent, maxTimeoutSec, keepSec or a spentAdjust of {month, usd}, and optionally a string by." };
+    return { error: "The body needs numbers: capUSD, maxConcurrent, maxTimeoutSec, keepSec, queueWaitSec or a spentAdjust of {month, usd}, and optionally a string by." };
   }
-  if (!given.length) return { error: "The body needs at least one of capUSD, maxConcurrent, maxTimeoutSec, keepSec and spentAdjust." };
+  if (!given.length) return { error: "The body needs at least one of capUSD, maxConcurrent, maxTimeoutSec, keepSec, queueWaitSec and spentAdjust." };
   if (body.capUSD != null && !(body.capUSD >= 0 && body.capUSD <= MAX_CAP_USD)) {
     return { error: `capUSD must be from 0 to ${MAX_CAP_USD}.` };
   }

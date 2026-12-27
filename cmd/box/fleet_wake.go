@@ -112,6 +112,11 @@ func (a *App) wakeCandidate(ctx context.Context, c fleetCandidate, req pickReque
 		fmt.Fprintf(a.Err, "box: %s: %s\n", host.Name, why)
 		return fleetCandidate{Host: host, Priority: c.Priority, Reachable: true, Unavailable: why}
 	}
+	failed := func(why string) fleetCandidate {
+		c := gone(why)
+		c.broken = true
+		return c
+	}
 	fmt.Fprintf(a.Err, "box: waking %s, about 20-30 s\n", host.Name)
 	wctx, cancel := context.WithTimeout(ctx, wakeTimeout)
 	waker := a.wakeClient(host)
@@ -123,13 +128,13 @@ func (a *App) wakeCandidate(ctx context.Context, c fleetCandidate, req pickReque
 		return gone(busy.Error())
 	}
 	if err != nil {
-		return gone(fmt.Sprintf("couldn't wake it: %v", err))
+		return failed(fmt.Sprintf("couldn't wake it: %v", err))
 	}
 	for try := 1; ; try++ {
 		next := a.probeFleetCandidates(ctx, []fleetHost{host}, req, repoOrigin)[0]
 		switch {
 		case next.Asleep != nil || next.asleep:
-			return gone("its waker called it ready, and it is asleep again")
+			return failed("its waker called it ready, and it is asleep again")
 		case next.Reachable && next.Error == "":
 			return next
 		case try == wakeProbes || sleepCtx(ctx, wakeSettle) != nil:

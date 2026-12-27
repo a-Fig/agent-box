@@ -49,6 +49,7 @@ Non-2xx JSON responses use a uniform error envelope:
 | `409` | `busy` | Runner at `maxConcurrent`; fleet turn-away to next host | [`error-busy.json`](protocol/runner-v1/error-busy.json) |
 | `409` | `gone` | Sandbox no longer kept (`keepSec` expired or `function` mode); `pull` unavailable | [`error-gone.json`](protocol/runner-v1/error-gone.json) |
 | `423` | `paused` | Runner paused (`POST /v1/pause`); fleet turn-away to next host | [`error-paused.json`](protocol/runner-v1/error-paused.json) |
+| `303` | — | On a submission: `box` never follows the redirect, and asks for the job by ID for up to 2 minutes; if it doesn't turn up, that is an unconfirmed submission | — |
 | `408` / `5xx` / network | — | On a submission: `408` and `5xx` make `box` look the job up; not found, or a network error, is an unconfirmed submission: **do not** retry on another host. While following a job: `408` and `5xx` are retried for up to 2 minutes, or 10 seconds for the last log read once the job has ended | — |
 
 ## A runner inside `box`
@@ -59,6 +60,8 @@ client code above it is the same as for Modal (#771).
 
 - **State** is `cloud/<host>/` in the state directory beside box's job files: the limits, the pause,
   each job with its cost, and ended jobs' logs. A lock file orders the `box` processes that share it.
+  With a fleet manager, that adds up every computer's spend and jobs and checks the cap (#874); `source`
+  there is this computer's ID in its count.
 - **The job** runs under a script in the sandbox that writes its log, report and exit code to files.
   Any `box` process can read them, so none has to stay. Each sandbox has a time limit at the service,
   set before the job starts, which deletes it if no `box` comes back.
@@ -90,6 +93,10 @@ Reports runner availability, supported sizes, concurrency, pause state, timeout 
     - `capUSD` (`number`): configured monthly cap
     - `creditUSD` (`number`): remaining or monthly credit reference
     - `warnAt` (`number`): warning threshold fraction (e.g. `0.75`)
+    - `settledUSD` (`number`, optional): `spentUSD` without the correction, from [box as the runner](#a-runner-inside-box)
+
+With a fleet manager that counts spend, box reports these figures to it and goes by its answer (#874,
+[controller-protocol.md](controller-protocol.md#post-v1hostsidspend)).
 
 ### `POST /v1/history`
 
@@ -116,6 +123,7 @@ Submits a job for execution. Uses `multipart/form-data` with two parts:
    - `source` (`dash.SourceRevision`): exact JSON fields `commit`, `dirty`, `snapshotCommit` from [`internal/dash/types.go`](../internal/dash/types.go)
    - `reportCmd` (`string,omitempty`): bash that the runner runs in the checkout once the command ends or times out, for at most 10 seconds; what it prints comes back as the job's `report`. `box` sends the script that cuts the job's test reports down for the [failure digest](DESIGN.md#failure-digest), its output packed with gzip and base64 (#719). In sandbox mode without `keepSec`, the sandbox can end with the job's timeout before this runs, and then there is no `report`. A runner from before this ignores it, and its jobs have no digest
    - `historyKey` (`string,omitempty`): which repo this is, the SHA-256 of its origin's URL. A runner that keeps history adds the commits of a bundle of 1 MiB or more to that repo's, all but the snapshot. Left out for a repo without an origin; other runners ignore it
+   - `counted` (`bool`, optional): the fleet manager has checked the cap and jobs at once. Sent only to [box as the runner](#a-runner-inside-box), which then skips its own check of both, but takes no job at a cap of `0`. Modal's runner always checks its own
 2. `bundle` (`application/octet-stream`): `git bundle` bytes containing the worktree snapshot at `refs/agent-box/<ref>`. It may leave out commits the runner said it has (`POST /v1/history`).
 
 - **Responses:**
@@ -123,6 +131,7 @@ Submits a job for execution. Uses `multipart/form-data` with two parts:
   - `200 OK`: duplicate `id` (idempotent retry); returns the existing Job object (`{"id", "state", ...}`).
   - `402 budget` / `409 busy` / `423 paused`: fleet turns away to the next configured host (and exits `75` if all hosts turn away).
   - `400 invalid` / `400 timeout_cap`: client error; `box` exits with code `2` without falling back.
+  - `303`: Modal's proxy sends it when a request, its upload included, has taken [over 150 seconds](https://modal.com/docs/guide/webhook-timeouts), and the runner goes on with the request. Four such jobs started 6 to 7 seconds after it (2026-12-26, #876), so `box` keeps asking `GET /v1/jobs/{id}` for up to 2 minutes and follows the job once it is there. It doesn't follow the redirect, which would send the auth headers on. A refusal (`402`, `409`, `423`, `400`) behind a 303 can't be seen, so it ends as a job that never turned up.
   - Network error, `408` or `5xx`: the job may already be queued or running on this runner, so `box` **does not** retry on another host. After `408` or `5xx` it asks `GET /v1/jobs/{id}` and follows the job if it is there and not `lost`; otherwise it returns an unconfirmed-submission error. A proxy in front of the runner can answer these too, with no error envelope (seen on Modal, 2026-12-22, #635). Same-runner retries with the identical `id` are safe via `200 OK` deduplication.
 
 ### `GET /v1/jobs?limit=20`

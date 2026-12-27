@@ -14,6 +14,9 @@ import (
 // With BOX_TEST_MCPCALL set, this test binary stands in for a newer box.exe: `mcp-call` answers
 // with a fake call, so callExe is tested across a real process boundary.
 func TestMain(m *testing.M) {
+	if len(os.Args) > 1 && os.Args[1] == "tell-send" {
+		os.Exit(0) // started by a test's App: it would run every test again, and start more of itself
+	}
 	if d := os.Getenv("BOX_TEST_SSH"); d != "" && strings.HasPrefix(filepath.Base(os.Args[0]), "ssh") {
 		os.Exit(fakeSSH(d, os.Args[1:]))
 	}
@@ -34,7 +37,7 @@ func TestMain(m *testing.M) {
 		}
 		os.Exit(0)
 	}
-	// This machine's own hosts.json stays out of the tests: with it, one started a job on a real
+	// This machine's own hosts.json and unsent notes stay out of the tests: with it, one started a job on a real
 	// host (2026-12-22). TestIncusRunnerLive is there to use the real ones.
 	if os.Getenv("BOX_LIVE_INCUS") == "" {
 		dir, err := os.MkdirTemp("", "box-test-config")
@@ -43,6 +46,8 @@ func TestMain(m *testing.M) {
 		}
 		os.Setenv("APPDATA", dir)
 		os.Setenv("XDG_CONFIG_HOME", dir)
+		os.Setenv("LOCALAPPDATA", dir)
+		os.Setenv("XDG_CACHE_HOME", dir)
 		code := m.Run()
 		os.RemoveAll(dir)
 		os.Exit(code)

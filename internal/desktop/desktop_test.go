@@ -15,23 +15,136 @@ func TestProbe(t *testing.T) {
 	for _, tc := range []struct {
 		status int
 		want   bool
-	}{{200, true}, {403, true}, {502, false}, {503, false}} {
+	}{{200, true}, {302, true}, {403, true}, {502, false}, {503, false}} {
+		var hops atomic.Int32
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			hops.Add(1)
+			if r.Method != http.MethodHead {
+				t.Errorf("method = %s, want HEAD", r.Method)
+			}
 			if r.URL.Path != "/api/state" {
 				t.Errorf("probed %s", r.URL.Path)
 			}
+			if tc.status == 302 {
+				w.Header().Set("Location", "/login")
+			}
 			w.WriteHeader(tc.status)
 		}))
-		if got := probe(context.Background(), srv.Client(), srv.URL+"/"); got != tc.want {
+		if got := probe(context.Background(), probeClient(), srv.URL+"/"); got != tc.want {
 			t.Errorf("status %d: probe = %v, want %v", tc.status, got, tc.want)
+		}
+		if hops.Load() != 1 {
+			t.Errorf("status %d: %d requests, want 1 (must not follow redirects)", tc.status, hops.Load())
 		}
 		srv.Close()
 	}
 	dead := httptest.NewServer(http.NotFoundHandler())
 	dead.Close()
-	if probe(context.Background(), dead.Client(), dead.URL+"/") {
+	if probe(context.Background(), probeClient(), dead.URL+"/") {
 		t.Error("a closed server answered")
 	}
+}
+
+func TestStartupProbe(t *testing.T) {
+	now := time.Date(2026, 12, 27, 8, 0, 0, 0, time.UTC)
+	clock := func() time.Time { return now }
+
+	t.Run("up before ready skips offline and later fallback probes fresh", func(t *testing.T) {
+		sp := startProbeAt(context.Background(), func(context.Context) bool { return true }, clock)
+		<-sp.done
+		var onUpCalled atomic.Int32
+		if !sp.readyUp(func() { onUpCalled.Add(1) }) {
+			t.Fatal("readyUp = false, want true")
+		}
+		if onUpCalled.Load() != 0 {
+			t.Fatalf("onUp called %d times when already ready", onUpCalled.Load())
+		}
+		var fresh atomic.Int32
+		if sp.answers(context.Background(), func(context.Context) bool { fresh.Add(1); return false }) {
+			t.Fatal("answers returned stale true after direct navigation")
+		}
+		if fresh.Load() != 1 {
+			t.Fatalf("fresh called %d times, want 1", fresh.Load())
+		}
+	})
+
+	t.Run("fast failure before ready lets offline probe fresh instead of waiting 10s", func(t *testing.T) {
+		sp := startProbeAt(context.Background(), func(context.Context) bool { return false }, clock)
+		<-sp.done
+		if sp.readyUp(func() { t.Error("onUp called for down PC") }) {
+			t.Fatal("readyUp = true, want false")
+		}
+		var fresh atomic.Int32
+		if !sp.answers(context.Background(), func(context.Context) bool { fresh.Add(1); return true }) || fresh.Load() != 1 {
+			t.Fatalf("offline /api/state did not probe fresh after fast startup failure (fresh=%d)", fresh.Load())
+		}
+	})
+
+	t.Run("up while in flight fires onUp immediately and holds near-simultaneous offline check", func(t *testing.T) {
+		release := make(chan struct{})
+		sp := startProbeAt(context.Background(), func(context.Context) bool {
+			<-release
+			return true
+		}, clock)
+		upped := make(chan struct{}, 1)
+		if sp.readyUp(func() { upped <- struct{}{} }) {
+			t.Fatal("readyUp = true while probe still in flight")
+		}
+		close(release)
+		select {
+		case <-upped:
+		case <-time.After(time.Second):
+			t.Fatal("onUp did not fire when in-flight probe succeeded")
+		}
+		// An offline /api/state arriving right as onUp navigates away shares the fresh positive result.
+		var fresh atomic.Int32
+		if !sp.answers(context.Background(), func(context.Context) bool { fresh.Add(1); return false }) || fresh.Load() != 0 {
+			t.Fatalf("near-simultaneous offline /api/state did not share result (fresh=%d)", fresh.Load())
+		}
+	})
+
+	t.Run("stale positive in-flight result is not reused after fallback", func(t *testing.T) {
+		release := make(chan struct{})
+		cur := now
+		sp := startProbeAt(context.Background(), func(context.Context) bool {
+			<-release
+			return true
+		}, func() time.Time { return cur })
+		upped := make(chan struct{}, 1)
+		sp.readyUp(func() { upped <- struct{}{} })
+		close(release)
+		<-upped
+		cur = cur.Add(holdFor + time.Second)
+		var fresh atomic.Int32
+		if sp.answers(context.Background(), func(context.Context) bool { fresh.Add(1); return false }) || fresh.Load() != 1 {
+			t.Fatalf("stale result was reused (fresh=%d)", fresh.Load())
+		}
+	})
+
+	t.Run("offline state waits on in-flight startup probe without duplicating it", func(t *testing.T) {
+		release := make(chan struct{})
+		var probes atomic.Int32
+		sp := startProbeAt(context.Background(), func(context.Context) bool {
+			probes.Add(1)
+			<-release
+			return false
+		}, clock)
+		sp.readyUp(func() { t.Error("onUp called for down PC") })
+		got := make(chan bool, 1)
+		go func() {
+			got <- sp.answers(context.Background(), func(context.Context) bool {
+				probes.Add(1)
+				return true
+			})
+		}()
+		close(release)
+		if <-got {
+			t.Fatal("answers = true, want false from shared startup probe")
+		}
+		if probes.Load() != 1 {
+			t.Fatalf("probes = %d, want 1", probes.Load())
+		}
+	})
 }
 
 func TestOfflinePage(t *testing.T) {
@@ -172,6 +285,16 @@ func TestKeeper(t *testing.T) {
 		k.tick()
 		if len(*went) != 2 || (*went)[1] != offline {
 			t.Fatalf("went %q", *went)
+		}
+	})
+
+	t.Run("a direct dashboard open that doesn't arrive goes back", func(t *testing.T) {
+		k, now, went := keeperAt(t)
+		k.startDash()
+		*now = now.Add(arriveWithin + time.Second)
+		k.tick()
+		if len(*went) != 1 || (*went)[0] != offline {
+			t.Fatalf("went %q, want [%s]", *went, offline)
 		}
 	})
 

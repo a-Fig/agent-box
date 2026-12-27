@@ -35,4 +35,13 @@ func TestZipped(t *testing.T) {
 	if got, err := io.ReadAll(zr); err != nil || string(got) != plain {
 		t.Errorf("unpacked %.80q, %v; want the plain answer", got, err)
 	}
+
+	// HEAD skips gzip and state building so box app's reachability probe answers without locking Watcher.
+	req := httptest.NewRequest(http.MethodHead, "/api/state", nil)
+	req.Header.Set("Accept-Encoding", "gzip")
+	w = httptest.NewRecorder()
+	(&Server{}).Handler().ServeHTTP(w, req)
+	if w.Code != http.StatusOK || w.Header().Get("Content-Encoding") != "" || w.Body.Len() != 0 {
+		t.Fatalf("HEAD /api/state: %d %v len=%d", w.Code, w.Header(), w.Body.Len())
+	}
 }

@@ -427,7 +427,7 @@ func TestStartCutOffIsPickedUp(t *testing.T) {
 	if s := e.state(t, r.Job); s != controller.TicketReserved {
 		t.Fatalf("state = %s", s)
 	}
-	if _, err := e.client.StartTicket(context.Background(), r.Job, "beta"); err != nil {
+	if _, err := e.client.StartTicket(context.Background(), r.Job, "beta", nil); err != nil {
 		t.Fatal(err)
 	}
 	host := fleetHost{Name: "beta", Remote: "beta", Project: mode.Project, DashboardURL: "https://beta.example.com"}
@@ -453,7 +453,7 @@ func TestStartCutOffIsFoundByEveryCommand(t *testing.T) {
 			t.Fatalf("state = %s", s)
 		}
 		if confirmed {
-			if _, err := e.client.StartTicket(context.Background(), r.Job, "beta"); err != nil {
+			if _, err := e.client.StartTicket(context.Background(), r.Job, "beta", nil); err != nil {
 				t.Fatal(err)
 			}
 		}

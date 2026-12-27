@@ -58,15 +58,25 @@ func TestCloudPauseFromController(t *testing.T) {
 		if c.Unavailable != "cloud paused from the dashboard" {
 			t.Fatalf("Unavailable = %q", c.Unavailable)
 		}
-		if pick := pickFleetHost([]fleetCandidate{c}, pickRequest{}); pick.Action != pickRefuse || !strings.Contains(pick.Reason, "cloud paused from the dashboard") {
+		pick := pickFleetHost([]fleetCandidate{c}, pickRequest{})
+		if pick.Action != pickRefuse || !strings.Contains(pick.Reason, "cloud paused from the dashboard") {
 			t.Fatalf("pick = %+v", pick)
+		}
+		if r := (&fleetRefusal{pick: pick, candidates: []fleetCandidate{c}}).release("cloud"); r.Why != controller.WhyPaused {
+			t.Errorf("the manager is told %+v", r)
 		}
 	})
 
 	t.Run("unreadable", func(t *testing.T) {
 		writeControllerConfig(t, srv.URL, "wrong-token")
-		if c := probe(t); c.Unavailable != "can't confirm cloud launches aren't paused" {
+		c := probe(t)
+		if c.Unavailable != "can't confirm cloud launches aren't paused" {
 			t.Fatalf("Unavailable = %q", c.Unavailable)
+		}
+		// "busy" would have runs wait for it (#886).
+		cands := []fleetCandidate{c}
+		if r := (&fleetRefusal{pick: pickFleetHost(cands, pickRequest{}), candidates: cands}).release("cloud"); r.Why != controller.WhyOffline {
+			t.Errorf("the manager is told %+v", r)
 		}
 	})
 

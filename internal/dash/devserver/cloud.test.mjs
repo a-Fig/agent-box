@@ -144,11 +144,13 @@ test("a cloud host nobody reported has a page that says so", async (t) => {
 
 test("in a narrow window the name keeps its line, with the buttons under it", async (t) => {
   const { page } = await cloudPage(t, [host("modal-gpu", { running: 2, paused: true })], "#fleet/cloud/modal-gpu", () => {}, () => ({ ok: true }));
+  await page.getByRole("heading", { name: "modal-gpu", exact: true }).waitFor();
   for (const width of [360, 390, 768]) {
     await page.setViewportSize({ width, height: 844 });
-    const name = await page.getByRole("heading", { name: "modal-gpu", exact: true }).boundingBox();
-    const pause = await page.getByRole("button", { name: "Pause cloud launches" }).boundingBox();
-    assert.ok(name.height < 40, "the name wraps: " + name.height);
+    // Found and measured in one step in the page. A locator does it in two, and the redraw that
+    // crossing 767px brings can replace the elements in between.
+    const [name, pause] = await page.evaluate(() => [".cloud-head h2", '[data-key="cloud-pause"]'].map((s) => document.querySelector(s).getBoundingClientRect().toJSON()));
+    assert.ok(name.height > 0 && name.height < 40, "the name is hidden or wraps: " + name.height);
     assert.ok(pause.y > name.y + name.height, "the button is beside the name");
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "the page scrolls sideways");
   }
@@ -272,6 +274,23 @@ test("a cloud host's page changes its limits from a browser tab, and says when t
   assert.equal(await page.getByText("The runner still has").count(), 0);
   await event(page, "cloud", { cloud: [{ ...has, maxTimeoutSec: 3600, limitsError: "too short" }], cloudPaused: false, controller: state.controller });
   await page.getByRole("alert").getByText("too short", { exact: false }).waitFor();
+});
+
+test("a cloud host's queue wait is saved with the controller, which no runner has to take", async (t) => {
+  const { page } = await cloudPage(t, [daytona()], "#fleet/cloud/Day%20Tona", managed({ hostLimits: { tona: { queueWaitSec: 120 } } }));
+  let sent;
+  await page.route("**/api/hosts/*/limits", async (route) => {
+    sent = route.request().postDataJSON();
+    await route.fulfill({ json: { ...sent, by: "owner@example.com", at: "2026-11-24T17:30:00Z" } });
+  });
+  const wait = page.getByLabel("Queue wait (minutes)");
+  assert.equal(await wait.inputValue(), "2");
+  await wait.fill("5");
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await page.getByText("by owner@example.com").waitFor();
+  assert.deepEqual(sent, { queueWaitSec: 300 });
+  assert.equal(await wait.inputValue(), "5");
+  assert.equal(await page.getByText("The runner still has").count(), 0);
 });
 
 test("the month's spend is corrected to a typed total, and later jobs add to it", async (t) => {

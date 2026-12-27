@@ -668,6 +668,7 @@ const FLEET_WHY = {
   cap: "the cloud hosts are at their monthly caps",
   offline: "no host it may use has reported lately",
   off: "the hosts it may use are off",
+  "queue-wait": "its queue wait for the next host isn't over",
 };
 
 function fleetHost(id) {

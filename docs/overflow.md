@@ -11,7 +11,8 @@ below that carry that date are from it.
 An idle overflow host is `asleep` until a run that fits what its machine has free wakes it. It never
 takes a run into a queue of its own. Its boxes go five minutes after their last job, and its runtime shuts down once
 it has held nothing for two minutes. [box.md](box.md#overflow-hosts-and-waking-on-demand) has the
-role, priority and waker settings.
+role, priority and waker settings. A [queue wait](queue.md#the-fleets-queue) keeps short waits off it:
+runs then come only once they have waited that long for another host.
 
 ## What a run may take
 

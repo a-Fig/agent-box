@@ -101,6 +101,7 @@ test("a search that matches nothing empties the list, and clearing it brings the
 test("the filters share one row, and under a narrow window's search the selects do", async (t) => {
   const { page } = await jobsPage(t, undefined, () => ({ cloud: [modal] }));
   await page.getByLabel("Result", { exact: true }).selectOption("pass"); // Clear joins the row
+  await frame(page);
   const rows = () => page.locator(".filters > *").evaluateAll((els) => {
     const by = new Map();
     for (const el of els) {
@@ -147,6 +148,7 @@ test("each filter keeps only its jobs", async (t) => {
     assert.ok(await page.locator(".filters .field.on").getByLabel(label, { exact: true }).count(), label + " isn't marked");
     await page.getByLabel(label, { exact: true }).selectOption("");
   }
+  await frame(page);
   assert.equal(await page.locator(".filters .on").count(), 0);
 });
 

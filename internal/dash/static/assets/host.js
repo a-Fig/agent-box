@@ -13,7 +13,7 @@ import { hint } from "./tip.js";
 import { section, empty, machineCard, banners, runningRow, boxRow, queued, queueSection, control } from "./views.js";
 import { row, group } from "./settings.js";
 import { drift, releaseStatus } from "./versions.js";
-import { cloudPage, cloudLeave } from "./cloud.js";
+import { cloudPage, cloudLeave, queueWaitSection } from "./cloud.js";
 import { useSection } from "./use.js";
 import { notesSection, notesLeave } from "./notes.js";
 import { clientsSection, clientsLeave } from "./clients.js";
@@ -277,6 +277,7 @@ const host = {
         section("Running jobs", running.length ? String(running.length) : null, h("div", { class: "group" }, running.length ? running.map((j) => runningRow(j)) : h("p", { class: "row-empty" }, "Nothing is running on " + m.name + "."))),
         q.length ? queueSection(q) : null,
         section("Boxes", bx.length ? plural(bx.length, "box", "boxes") : null, h("div", { class: "group" }, bx.length ? bx.map((b) => boxRow(b, false)) : h("p", { class: "row-empty" }, "No boxes on " + m.name + "."))),
+        queueWaitSection(m),
         notesSection(m),
         clientsSection(m),
         section("Builds", null, group(buildRows(m).filter(Boolean))),

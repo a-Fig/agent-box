@@ -1,0 +1,35 @@
+// Where box tell's notes go (README.md). READ_TOKEN, the secret that reads them, is set with
+// `wrangler secret put`.
+{
+  "name": "agent-box-tell",
+  "main": "src/index.js",
+  "compatibility_date": "2026-09-01",
+  "workers_dev": true,
+  "preview_urls": false,
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "INBOX",
+        "class_name": "Inbox"
+      }
+    ]
+  },
+  // Stops one sender's flood before it reaches the Durable Object. Counted per Cloudflare location,
+  // so src/notes.js has the limits that hold for everyone together.
+  "ratelimits": [
+    {
+      "name": "PER_SENDER",
+      "namespace_id": "8750",
+      "simple": {
+        "limit": 20,
+        "period": 60
+      }
+    }
+  ],
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["Inbox"]
+    }
+  ]
+}
