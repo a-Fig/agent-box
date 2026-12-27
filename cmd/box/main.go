@@ -662,6 +662,10 @@ func run(ctx context.Context, a *App, args []string, stdin io.Reader) int {
 		if err := parseInterspersed(fs, args[1:]); err != nil || fs.NArg() > 1 {
 			return badUsage(fs, err)
 		}
+		pct, err := parseUnder(*under)
+		if err != nil {
+			return fail(err)
+		}
 		switch {
 		case *cancel:
 			msg, err := a.cancelLater(fs.Arg(0))
@@ -672,10 +676,6 @@ func run(ctx context.Context, a *App, args []string, stdin io.Reader) int {
 		case fs.NArg() == 0:
 			a.listLater(ctx)
 		default:
-			pct, err := parseUnder(*under)
-			if err != nil {
-				return fail(err)
-			}
 			task := fs.Arg(0)
 			if task == "-" {
 				b, err := io.ReadAll(stdin)

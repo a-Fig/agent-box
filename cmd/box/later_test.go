@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -129,7 +131,7 @@ func TestLaterStartsAnywayAfterItsLongestWait(t *testing.T) {
 				t.Fatalf("woke %q early", e.woken())
 			}
 			e.pass(&l, 5*time.Minute)
-			if len(e.push.sent) != 1 || !strings.Contains(e.push.sent[0].msg, c.want) || !strings.Contains(e.push.sent[0].msg, "waited 12h") {
+			if len(e.push.sent) != 1 || !strings.Contains(e.push.sent[0].msg, c.want) || !strings.Contains(e.push.sent[0].msg, "waited 12h and reached your --max limit") {
 				t.Fatalf("sent %q", e.push.sent)
 			}
 			e.pass(&l, 10*time.Minute)
@@ -210,6 +212,7 @@ func TestLaterCommand(t *testing.T) {
 	if _, out, _ := run(""); !strings.Contains(out, "PC: 0% (0/100 CPUs, Full) · 1 waiting") ||
 		!strings.Contains(out, "1. "+es[0].id()) ||
 		!strings.Contains(out, "waited 1h30m") ||
+		!strings.Contains(out, "starts by ") ||
 		strings.Contains(out, "<50% for 10m ·") ||
 		!strings.Contains(out, "\n   from stdin\n") {
 		t.Errorf("list = %q", out)
@@ -239,6 +242,7 @@ func TestLaterCommand(t *testing.T) {
 		want string
 	}{
 		{[]string{" "}, "say what to start"},
+		{[]string{"--under", "abc"}, "1 to 100"},
 		{[]string{"x", "--under", "0"}, "1 to 100"},
 		{[]string{"x", "--under", "abc%"}, "1 to 100"},
 		{[]string{"x", "--for", "-1m"}, "--for can't be negative"},
@@ -262,6 +266,47 @@ func TestLaterCommand(t *testing.T) {
 	e.a.Getenv = func(string) string { return "" }
 	if code, _, errOut := run("", "x"); code == 0 || !strings.Contains(errOut, "T3 Code thread") {
 		t.Errorf("outside T3: exit %d, err=%q", code, errOut)
+	}
+}
+
+func TestLaterDirLabel(t *testing.T) {
+	e := newLaterEnv(t)
+	e.a.SpawnLater = func(string) error { return nil }
+	// Inside a git worktree with an opaque folder name, laterDir uses the origin repo name even from a subfolder.
+	wt := filepath.Join(t.TempDir(), "t3-opaque-hash")
+	if err := os.MkdirAll(filepath.Join(wt, "web"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{
+		{"init", "-q"},
+		{"remote", "add", "origin", "https://github.com/example/my-project.git"},
+	} {
+		if _, err := git(context.Background(), e.a.R, wt, nil, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Chdir(filepath.Join(wt, "web"))
+	e.join(t, "t1", "from repo subfolder")
+	if es := e.a.laterEntries(); len(es) != 1 || es[0].Dir != "my-project" {
+		t.Fatalf("git repo Dir = %+v, want my-project", es)
+	}
+
+	// Outside any git repo, laterDir falls back to the folder basename.
+	plain := filepath.Join(t.TempDir(), "scratch-folder")
+	if err := os.Mkdir(plain, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(plain)
+	e.join(t, "t2", "outside git")
+	es := e.a.laterEntries()
+	var got string
+	for _, entry := range es {
+		if entry.Thread == "t2" {
+			got = entry.Dir
+		}
+	}
+	if got != "scratch-folder" {
+		t.Fatalf("non-git Dir = %q, want scratch-folder", got)
 	}
 }
 

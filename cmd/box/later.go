@@ -211,11 +211,11 @@ func laterMessage(e laterEntry, load pcLoad, loadErr error, now time.Time) strin
 	var why string
 	switch {
 	case loadErr != nil:
-		why = fmt.Sprintf("box: you waited %s (your --max limit), though the PC can't be reached. Start anyway:", roughly(now.Sub(e.At)))
+		why = fmt.Sprintf("box: you waited %s and reached your --max limit, though the PC can't be reached. Start anyway:", roughly(now.Sub(e.At)))
 	case load.mypc:
-		why = fmt.Sprintf("box: you waited %s (your --max limit), though the PC is in My PC mode (paused). Start anyway:", roughly(now.Sub(e.At)))
+		why = fmt.Sprintf("box: you waited %s and reached your --max limit, though the PC is in My PC mode (paused). Start anyway:", roughly(now.Sub(e.At)))
 	case load.pct >= e.Under:
-		why = fmt.Sprintf("box: you waited %s (your --max limit), though the PC is still busy (%s). Start anyway:", roughly(now.Sub(e.At)), load.inline())
+		why = fmt.Sprintf("box: you waited %s and reached your --max limit, though the PC is still busy (%s). Start anyway:", roughly(now.Sub(e.At)), load.inline())
 	default:
 		why = fmt.Sprintf("box: the PC has room now (%s), so it's your turn. Start this:", load.inline())
 	}
@@ -308,10 +308,28 @@ func spawnLater(stateDir string) error {
 	if outside := startOutsideJob(stateDir, exe, args...); outside != nil {
 		err = spawnDetached(stateDir, "later.watchlog", args...)
 		if errors.Is(err, errWatcherInJob) {
-			return fmt.Errorf("watcher runs inside this session: %w", outside)
+			return outside
 		}
 	}
 	return err
+}
+
+// laterDir returns the repo name for the current directory (resolving git worktrees through their
+// origin URL via openRepo), falling back to the folder basename outside a git repo.
+func (a *App) laterDir(ctx context.Context) string {
+	wd, err := os.Getwd()
+	if err != nil {
+		return ""
+	}
+	if a.R != nil {
+		if r, err := openRepo(ctx, a.R, wd); err == nil && r.Name != "" {
+			return r.Name
+		}
+	}
+	if base := filepath.Base(wd); base != "" && base != "." && base != string(filepath.Separator) {
+		return base
+	}
+	return ""
 }
 
 // parseUnder parses --under (1 to 100, with an optional trailing %).
@@ -347,14 +365,8 @@ func (a *App) later(ctx context.Context, task string, under int, quiet, longest 
 	if err != nil {
 		return "", fmt.Errorf("can't see how busy the PC is: %w", err)
 	}
-	dir := ""
-	if wd, err := os.Getwd(); err == nil {
-		if base := filepath.Base(wd); base != "" && base != "." && base != string(filepath.Separator) {
-			dir = base
-		}
-	}
 	now := a.Now()
-	e := laterEntry{Thread: a.thread(), T3BaseDir: a.t3BaseDir(), Dir: dir, Task: task, Under: under, For: quiet, At: now, By: now.Add(longest)}
+	e := laterEntry{Thread: a.thread(), T3BaseDir: a.t3BaseDir(), Dir: a.laterDir(ctx), Task: task, Under: under, For: quiet, At: now, By: now.Add(longest)}
 	// Changing the task or options keeps the place in line.
 	var old laterEntry
 	updated := false
@@ -370,7 +382,7 @@ func (a *App) later(ctx context.Context, task string, under int, quiet, longest 
 	}
 	if a.SpawnLater != nil {
 		if err := a.SpawnLater(a.StateDir); err != nil {
-			a.warn("box: warning: couldn't start the background watcher outside this session (" + err.Error() + "). Another open session's box MCP will still wake you, or keep this session open.")
+			a.warn("box: warning: box may not wake you after this session closes, unless another session with box MCP is open (" + err.Error() + ").")
 		}
 	}
 	at := 1 + slices.IndexFunc(a.laterEntries(), func(o laterEntry) bool { return o.Thread == e.Thread })
@@ -439,7 +451,7 @@ func (a *App) listLater(ctx context.Context) {
 		if e.Under != laterUnder || e.For != laterFor {
 			meta = append(meta, fmt.Sprintf("<%d%% for %s", e.Under, shortDuration(e.For)))
 		}
-		meta = append(meta, "max "+e.By.Local().Format("Jan 2 15:04"))
+		meta = append(meta, "starts by "+e.By.Local().Format("Jan 2 15:04"))
 		line := fmt.Sprintf("%d. %s  %s", i+1, e.id(), strings.Join(meta, " · "))
 		if here != "" && e.Thread == here {
 			line += "  (this thread)"

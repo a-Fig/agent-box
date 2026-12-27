@@ -359,9 +359,9 @@ through quiet spells and woke several agents at once.
   already have started.
 - **The longest wait** is 12 hours (`--max`). The agent then starts even if the PC is busy or in My
   PC mode, and its message says so. Agents that reach `--max` together still start one at a time.
-- **Busy or unreachable threads.** If a thread is busy in a turn (or archived), it keeps its place
-  and the next waiting agent can go first. If T3 is closed, everyone stays in line until it reopens.
-  A thread that can't take its message for 7 days is dropped.
+- **Busy or unreachable threads.** If a thread is in a turn, it keeps its place and the next waiting
+  agent can go first. If T3 is closed, everyone stays in line for up to 7 days. A thread that can't
+  take its message for 7 days (archived, deleted, or T3 closed that long) is dropped.
 - **To see or change the line:** `box later` lists waiting agents. `box later -` reads a multi-line
   task from stdin. `box later --cancel` removes this thread, and `box later --cancel <id>` removes
   another. Running `box later "<task>"` again replaces the thread's task and options while keeping
