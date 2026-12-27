@@ -1,6 +1,7 @@
 package boxd
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -137,8 +138,17 @@ func (k *LogKeeper) Keep(ctx context.Context, inc Incus, j dash.Job) error {
 	return nil
 }
 
-// sameBox says the box named j.Box is still the one j ran on.
+// sameBox says the box named j.Box is still the one j ran on. It reads no box's state: Incus
+// answers "Invalid PID -1" for a box that is starting or stopping, and one failed read fails
+// Instances, so another box's start used to lose this job's files (#693).
 func sameBox(ctx context.Context, inc Incus, j dash.Job) error {
+	if j.BoxUID != "" {
+		uids, err := inc.InstanceUIDs(ctx)
+		if err == nil && uids[j.Box] != j.BoxUID {
+			err = fs.ErrNotExist
+		}
+		return err
+	}
 	instances, err := inc.Instances(ctx)
 	if err != nil {
 		return err
@@ -155,6 +165,7 @@ type keptLog struct {
 	size  int64
 	fail  bool
 	mod   time.Time
+	job   string // an archive's job ID, which starts with when the job began
 }
 
 // logs lists the kept logs, or those of job when it isn't "". With k.mu held.
@@ -193,7 +204,8 @@ func (k *LogKeeper) prune() {
 }
 
 // sweep deletes the files past age, then the oldest until the rest fit limit, failed jobs' last.
-// With k.mu held.
+// An archive is as old as its job: its file's time says when it expires, and one kept for 48 hours
+// is dated 5 days back, so by that time each new one was the first to go (#693). With k.mu held.
 func (k *LogKeeper) sweep(files []keptLog, age time.Duration, limit int64) {
 	now := k.Now()
 	var kept []keptLog
@@ -213,7 +225,7 @@ func (k *LogKeeper) sweep(files []keptLog, age time.Duration, limit int64) {
 			}
 			return -1
 		}
-		return a.mod.Compare(b.mod)
+		return cmp.Or(strings.Compare(a.job, b.job), a.mod.Compare(b.mod))
 	})
 	for _, l := range kept {
 		if total <= limit {

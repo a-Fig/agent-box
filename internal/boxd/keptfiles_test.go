@@ -2,6 +2,7 @@ package boxd
 
 import (
 	"context"
+	"errors"
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
@@ -126,5 +127,60 @@ func TestKeptFilesPrune(t *testing.T) {
 	put("d.20261123-000000-eeee.files.tgz", 10, jobrun.KeptFor+time.Minute)
 	if _, _, err := k.Files(dash.Job{Box: "d", ID: "20261123-000000-eeee"}, keptArchive); err == nil {
 		t.Error("served an expired archive")
+	}
+}
+
+// statelessIncus fails to list the boxes with their state, as Incus does while any box starts.
+type statelessIncus struct{ *fakeIncus }
+
+func (statelessIncus) Instances(context.Context) ([]Instance, error) {
+	return nil, errors.New("500 Internal Server Error: Invalid PID -1")
+}
+
+// A job's log and files are kept while another box starts or stops (#693).
+func TestKeptFilesWhileAnotherBoxStarts(t *testing.T) {
+	f, w, j := keptLogSetup(t, "output")
+	f.set(func() {
+		f.files = map[string]string{"w" + jobDir + "/w." + j.ID + ".files.tgz": "archive"}
+	})
+	inc := statelessIncus{f}
+	if err := w.Logs.Keep(context.Background(), inc, j); err != nil {
+		t.Errorf("log: %v", err)
+	}
+	if err := w.Logs.KeepFiles(context.Background(), inc, j, keptArchive); err != nil {
+		t.Errorf("files: %v", err)
+	}
+	f.set(func() { f.ins[0].Config["volatile.uuid"] = "replacement" })
+	if err := w.Logs.KeepFiles(context.Background(), inc, j, keptArchive); err != fs.ErrNotExist {
+		t.Errorf("files of a replaced box: %v", err)
+	}
+}
+
+// When the kept files are over their limit, a new job's stay, however short a time it asked for:
+// a file dated back to expire sooner isn't older (#693).
+func TestKeptFilesPruneKeepsNewShortLivedFiles(t *testing.T) {
+	f, w, j := keptLogSetup(t, "output")
+	old := filepath.Join(w.Logs.Dir, "a.20261123-000000-aaaa.files.tgz")                               // asked for 7 days
+	if err := errors.Join(os.WriteFile(old, nil, 0o600), os.Truncate(old, keptFilesMax)); err != nil { // sparse
+		t.Fatal(err)
+	}
+	at := w.Logs.Now().Add(-24 * time.Hour)
+	os.Chtimes(old, at, at)
+	f.set(func() {
+		f.files = map[string]string{
+			"w" + jobDir + "/w." + j.ID + ".files.tgz": "archive",
+			"w" + jobDir + "/w." + j.ID + ".meta":      `{"v":1,"keepSec":172800}`,
+		}
+	})
+	if err := w.Logs.KeepFiles(context.Background(), f, j, keptArchive); err != nil {
+		t.Fatal(err)
+	}
+	file, _, err := w.Logs.Files(j, keptArchive)
+	if err != nil {
+		t.Fatalf("the new job's files are gone: %v", err)
+	}
+	file.Close()
+	if _, err := os.Stat(old); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the older job's files stayed: %v", err)
 	}
 }

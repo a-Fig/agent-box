@@ -22,7 +22,7 @@ import (
 // archive into Logs.Dir as <box>.<id>.files.tgz, by the same checks as the log, and box pull gets
 // it from GET /api/jobs/{key}/kept once the box can't give the files. An archive is kept for as
 // long as the job's .meta says (keepSec, #855), or jobrun.KeptFor when it says nothing; all of them
-// together take at most keptFilesMax, and the first to expire goes first.
+// together take at most keptFilesMax, and the oldest job's goes first.
 //
 // Saved files go the same way: what every job wrote (jobrun.SaveScript), as <box>.<id>.saved.tgz,
 // kept for jobrun.SavedFor. They have a limit of their own, so they never push out files a run
@@ -148,7 +148,8 @@ func (k *LogKeeper) pruneFiles(kind archiveKind) {
 	var files []keptLog
 	for _, p := range paths {
 		if st, err := os.Stat(p); err == nil {
-			files = append(files, keptLog{path: p, size: st.Size(), mod: st.ModTime()})
+			_, id, _ := strings.Cut(filepath.Base(p), ".")
+			files = append(files, keptLog{path: p, size: st.Size(), mod: st.ModTime(), job: strings.TrimSuffix(id, kind.ext)})
 		}
 	}
 	k.sweep(files, kind.age, kind.all)
