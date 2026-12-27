@@ -228,9 +228,10 @@ const LIMITS = [
 
 const drafts = new Map(); // a cloud host's name → { limit: what is typed }, so a redraw keeps it
 let saving = ""; // the host whose limits are being saved
+let sending = {}; // what is being saved for it: the page shows it as set meanwhile
 let limitsErr = null; // { name, text } of the last save
 
-const wanted = (c) => S.hostLimits[cloudID(c)] || {};
+const wanted = (c) => ({ ...S.hostLimits[cloudID(c)], ...(saving === c.name ? sending : null) });
 // What the controller wants for a field, in the field's own value, or null.
 const want = (c, f) => {
   const w = wanted(c)[f.name];
@@ -264,7 +265,11 @@ async function saveLimits(c) {
     changed();
     return;
   }
+  // The page takes the change at once, and gives back what was typed if it isn't saved.
+  const sent = drafts.get(c.name);
+  drafts.delete(c.name);
   saving = c.name;
+  sending = change;
   changed();
   const id = cloudID(c);
   try {
@@ -278,10 +283,12 @@ async function saveLimits(c) {
       const r = await call("set", { kind: c.kind, name: c.name, values });
       if (!r?.ok) throw new Error(r?.error || "That didn't work.");
     }
-    drafts.delete(c.name);
     toast("Saved " + c.name + ".");
   } catch (e) {
-    limitsErr = { name: c.name, text: "Not saved: " + String(e?.message || e) };
+    const why = "Not saved: " + String(e?.message || e);
+    drafts.set(c.name, { ...sent, ...drafts.get(c.name) });
+    limitsErr = { name: c.name, text: why };
+    if (location.hash !== cloudLink(c)) toast(c.name + ": " + why, true); // its page was left
   } finally {
     saving = "";
     changed();
@@ -290,11 +297,12 @@ async function saveLimits(c) {
 
 // Where the limits stand: refused by the runner, on their way to it, or who set them.
 function limitsLine(c) {
+  if (saving === c.name) return h("p", { class: "row-description", role: "status" }, "Saving…");
   const w = wanted(c);
   const waiting = LIMITS.filter((f) => want(c, f) != null && f.now(c) != null && f.now(c) !== want(c, f));
   const set = w.at ? [timeEl("ago", w.at, "Set "), w.by ? " by " + w.by : "", ". "] : [];
   if (waiting.length && c.limitsError && Date.parse(c.reportedAt) >= Date.parse(w.at)) return h("p", { class: "row-error", role: "alert" }, "The runner didn't take this change, so box sends it no runs until it is changed again: " + c.limitsError);
-  if (waiting.length) return h("p", { class: "row-description", role: "status" }, ...set, "The runner still has " + waiting.map((f) => f.show(f.now(c))).join(", ") + ". box gives it the change before it next sends a run there.");
+  if (waiting.length) return h("p", { class: "row-description", role: "status" }, ...set, "The runner still has " + waiting.map((f) => f.show(f.now(c))).join(", ") + ". box gives it the change " + (inApp() && S.priorities ? "now, or " : "") + "before it next sends a run there.");
   return set.length ? h("p", { class: "row-description" }, ...set) : null;
 }
 
@@ -304,7 +312,7 @@ const UNITS = { $: " (USD)", min: " (minutes)" };
 // in three parts and the middle one carries it.
 function limitRow(c, f) {
   const id = "limit-" + f.name;
-  const input = h("input", { id, name: f.name, "data-key": id, type: "text", inputmode: "decimal", autocomplete: "off", "aria-label": f.label + (UNITS[f.unit] || ""), "aria-describedby": id + "-about", readonly: saving === c.name, value: drafts.get(c.name)?.[f.name] ?? String(f.of(limitNow(c, f))) });
+  const input = h("input", { id, name: f.name, "data-key": id, type: "text", inputmode: "decimal", autocomplete: "off", "aria-label": f.label + (UNITS[f.unit] || ""), "aria-describedby": id + "-about", value: drafts.get(c.name)?.[f.name] ?? String(f.of(limitNow(c, f))) });
   const unit = f.unit && h("span", { class: "limit-unit", "aria-hidden": "true" }, f.unit);
   return row(h("label", { for: id }, f.label), h("span", { id: id + "-about" }, f.tip ? [f.about[0], h("span", hint(f.tip, {}, id), f.about[1]), f.about[2]] : f.about), h("div", { class: "field limit-field" }, f.unit === "$" ? unit : null, input, f.unit === "$" ? null : unit));
 }
@@ -319,14 +327,15 @@ function limitsSection(c) {
   const actions = h(
     "div",
     { class: "row-control" },
-    h("button", { class: "btn btn-sm btn-ghost", type: "button", "data-key": "limits-discard", disabled: busy, onclick: (e) => (e.currentTarget.form.focus(), drafts.delete(c.name), (limitsErr = null), changed()) }, "Discard"),
-    h("button", { class: "btn btn-sm btn-primary", type: "submit", "data-key": "limits-save", disabled: busy }, busy ? "Saving…" : "Save"),
+    h("button", { class: "btn btn-sm btn-ghost", type: "button", "data-key": "limits-discard", onclick: (e) => (e.currentTarget.form.focus(), drafts.delete(c.name), (limitsErr = null), changed()) }, "Discard"),
+    h("button", { class: "btn btn-sm btn-primary", type: "submit", "data-key": "limits-save", disabled: busy }, "Save"),
   );
   const foot = h("div", { class: "row limits-foot" }, h("div", null, line, err), actions);
-  // Save and Discard are there only while something typed differs.
+  // Save and Discard are there only while something typed differs. What is typed during a save
+  // waits for it to end.
   const show = () => {
     const { change, error } = typedLimits(c);
-    actions.hidden = !busy && !error && !Object.keys(change).length;
+    actions.hidden = !error && !Object.keys(change).length;
     foot.hidden = actions.hidden && !line && !err;
   };
   show();

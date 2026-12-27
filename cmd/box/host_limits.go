@@ -10,6 +10,7 @@ import (
 	"math"
 	"net/http"
 	"slices"
+	"sync"
 
 	"github.com/a-Fig/agent-box/internal/controller"
 	"github.com/a-Fig/agent-box/internal/dash"
@@ -170,8 +171,10 @@ func isTooOld(err error) bool {
 }
 
 // limitsCall is a cloud host's page in box app: the manager keeps the limits, and a runner this
-// laptop has a token for gets them now, so the page needn't wait for a run.
-func (a *App) limitsCall(ctx context.Context, id string, l controller.HostLimits) (controller.HostLimits, error) {
+// laptop has a token for gets them now, so the page needn't wait for a run. It answers once the
+// manager has them: a runner can take many seconds to wake, and what it says reaches the page as a
+// report. If box app closes first, the next run gives them.
+func (a *App) limitsCall(ctx context.Context, giving *sync.Mutex, id string, l controller.HostLimits) (controller.HostLimits, error) {
 	client, err := a.hostTokenClient()
 	if err == nil && client == nil {
 		err = errors.New(hostTokenMissing)
@@ -179,28 +182,32 @@ func (a *App) limitsCall(ctx context.Context, id string, l controller.HostLimits
 	if err != nil {
 		return l, err
 	}
-	ctx, cancel := context.WithTimeout(ctx, cloudControlTimeout)
+	saveCtx, cancel := context.WithTimeout(ctx, cloudControlTimeout)
 	defer cancel()
-	got, err := a.saveLimits(ctx, client, fleetHost{Name: id, ControllerID: id}, l)
+	got, err := a.saveLimits(saveCtx, client, fleetHost{Name: id, ControllerID: id}, l)
 	if err != nil {
 		return got, err
 	}
+	go a.giveLimits(ctx, giving, id)
+	return got, nil
+}
+
+// giveLimits gives a runner the limits the manager has for it now. One at a time, so two quick
+// saves can't leave it with the older.
+func (a *App) giveLimits(ctx context.Context, giving *sync.Mutex, id string) {
+	giving.Lock()
+	defer giving.Unlock()
+	ctx, cancel := context.WithTimeout(ctx, cloudControlTimeout)
+	defer cancel()
 	hosts, err := a.configuredHosts()
 	if err != nil {
-		return got, nil // saved; the next run applies it
+		return // saved; the next run applies it
 	}
 	for _, h := range hosts {
-		if h.Kind == "" || notesID(h.Name, h.ControllerID) != id {
-			continue
-		}
-		h.limits = &got
-		if c, err := a.newCloudHost(h); err == nil {
-			if cand, p := c.probeWithLimits(ctx); cand.Reachable && cand.Error == "" {
-				a.reportCloudUsage(ctx, h, p)
-			}
+		if h.Kind != "" && notesID(h.Name, h.ControllerID) == id {
+			a.reprobeCloud(ctx, h.Name)
 		}
 	}
-	return got, nil
 }
 
 // carryLimits sets the old manager's limits on the new one. A host that has some there keeps them.

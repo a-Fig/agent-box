@@ -184,7 +184,7 @@ and a change that would make `hosts.json` fail to parse is refused before it is 
 A cloud host's page has a **Spend and limits** section (#564): the monthly cap, jobs at once, the
 longest run and how long a sandbox is kept. It works in any browser when there is a fleet manager, which keeps
 the limits; the runner's token never leaves the laptop, so `box` gives them to the runner before it
-next sends a run there, and the page says so until then. In `box app` they apply at once. A runner
+next sends a run there, and the page says so until then. In `box app` the runner gets them right after they are saved. A runner
 that refuses them gets no runs until they change, and the page shows why. Jobs already running
 keep the limits they started with.
 
