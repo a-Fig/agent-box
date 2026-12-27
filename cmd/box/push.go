@@ -202,6 +202,7 @@ func spawnDetached(stateDir, log string, args ...string) error {
 	defer logf.Close()
 	return startDetached(func(breakaway bool) error {
 		cmd := exec.Command(exe, args...)
+		cmd.Dir = stateDir // Windows won't delete a worktree that is a process's directory
 		cmd.Stdout, cmd.Stderr = logf, logf
 		detach(cmd, breakaway)
 		if err := cmd.Start(); err != nil {

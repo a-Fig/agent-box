@@ -31,9 +31,9 @@ const (
 	laterFor   = 10 * time.Minute
 	laterMax   = 12 * time.Hour
 	laterPoll  = 30 * time.Second
-	// laterDrop is how long past its longest wait an agent stays in line while its thread can't
-	// take a message: the thread may have been deleted.
-	laterDrop = 24 * time.Hour
+	// laterDrop is how long an agent whose turn it is stays in line while its thread can't take a
+	// message. T3 may only be closed for a long weekend, or the thread may be gone for good.
+	laterDrop = 7 * 24 * time.Hour
 )
 
 // laterEntry is one waiting agent.
@@ -104,12 +104,12 @@ func (a *App) pcLoad(ctx context.Context) (pcLoad, error) {
 	busy := map[string]bool{}
 	for _, j := range s.Jobs {
 		if j.State == stateRunning {
-			busy[j.Box] = true
+			busy[j.Machine+"/"+j.Box] = true // a cloud host may have a box of the same name
 		}
 	}
 	held := 0
 	for _, b := range s.Boxes {
-		if busy[b.Name] {
+		if busy[b.Machine+"/"+b.Name] {
 			held += b.CPUs
 		}
 	}
@@ -120,6 +120,7 @@ func (a *App) pcLoad(ctx context.Context) (pcLoad, error) {
 // laterLine is what the process that keeps the line remembers between looks.
 type laterLine struct {
 	quiet    map[string]time.Time // since when the PC has been quiet enough, by entry
+	failing  map[string]time.Time // since when its thread hasn't taken its message, by entry
 	lastWake time.Time
 }
 
@@ -151,6 +152,21 @@ func (l *laterLine) due(entries []laterEntry, load pcLoad, ok bool, now time.Tim
 
 func (l *laterLine) woke(now time.Time) { l.quiet, l.lastWake = nil, now }
 
+// failed notes whether an entry's thread could be reached, and returns how long it hasn't been.
+func (l *laterLine) failed(id string, err error, now time.Time) time.Duration {
+	if err == nil {
+		delete(l.failing, id)
+		return 0
+	}
+	if l.failing == nil {
+		l.failing = map[string]time.Time{}
+	}
+	if _, had := l.failing[id]; !had {
+		l.failing[id] = now
+	}
+	return now.Sub(l.failing[id])
+}
+
 // laterMessage is the turn that starts a waiting agent.
 func laterMessage(e laterEntry, load pcLoad, loadErr error, now time.Time) string {
 	why := fmt.Sprintf("box: the PC has room now (%s), so it's your turn. Start this:", load)
@@ -173,27 +189,30 @@ func (a *App) laterTick(ctx context.Context, l *laterLine) {
 			cli.baseDir = e.T3BaseDir
 			push = cli
 		}
-		// A thread in a turn, or one T3 can't show (T3 is closed, the thread deleted), keeps its
-		// place, and the next agent may go.
-		if busy, err := push.Busy(ctx, e.Thread); busy || err != nil {
-			if now.Sub(e.By) > laterDrop {
-				os.Remove(a.laterPath(e.id() + ".json"))
+		// A thread in a turn, or one that can't take a message (T3 is closed, the thread archived or
+		// deleted), keeps its place, and the next agent may go.
+		busy, err := push.Busy(ctx, e.Thread)
+		if err == nil && !busy {
+			err = push.Send(ctx, e.Thread, laterMessage(e, load, loadErr, now))
+			if err == nil {
+				a.leaveLater(e.id())
+				l.woke(now)
+				return
 			}
-			continue
 		}
-		// After a failed send the agent stays in line: a second start is a turn wasted, a lost one
-		// leaves it waiting for good.
-		if push.Send(ctx, e.Thread, laterMessage(e, load, loadErr, now)) == nil {
-			os.Remove(a.laterPath(e.id() + ".json"))
-			l.woke(now)
+		if l.failed(e.id(), err, now) > laterDrop {
+			a.leaveLater(e.id())
 		}
-		return
 	}
 }
 
+// leaveLater takes an entry out of line. Another box may be reading its file just then.
+func (a *App) leaveLater(id string) error {
+	return retryInUse(func() error { return os.Remove(a.laterPath(id + ".json")) })
+}
+
 // keepLater keeps the line, in whichever process has its lock. box later starts one that ends with
-// the line (forever false). Each box mcp tries too, for when that one was killed: a reboot, or an
-// agent's job object it couldn't leave (startDetached).
+// the line (forever false). Each box mcp tries too, for when that one was killed, as by a reboot.
 func (a *App) keepLater(ctx context.Context, forever bool) {
 	if a.StateDir == "" || a.Push == nil {
 		return
@@ -237,9 +256,16 @@ func (a *App) keepLater(ctx context.Context, forever bool) {
 
 // spawnLater starts the detached process that keeps the line.
 func spawnLater(stateDir string) error {
-	err := spawnDetached(stateDir, "later.watchlog", "later-watch", "--state", stateDir)
-	if errors.Is(err, errWatcherInJob) {
-		return nil // box mcp takes over if it dies
+	args := []string{"later-watch", "--state", stateDir}
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	if outside := startOutsideJob(stateDir, exe, args...); outside != nil {
+		err = spawnDetached(stateDir, "later.watchlog", args...)
+		if errors.Is(err, errWatcherInJob) {
+			return fmt.Errorf("the process that starts you ends with this session: %w", outside)
+		}
 	}
 	return err
 }
@@ -296,7 +322,7 @@ func (a *App) cancelLater(id string) error {
 	}
 	for _, e := range a.laterEntries() {
 		if e.id() == id {
-			return os.Remove(a.laterPath(id + ".json"))
+			return a.leaveLater(id)
 		}
 	}
 	return errors.New(id + " isn't in line; it may have started already")

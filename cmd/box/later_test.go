@@ -31,7 +31,7 @@ func newLaterEnv(t *testing.T) *laterEnv {
 		}
 		body := fmt.Sprintf(`{"machines":[{"mode":%q,"caps":{"cpu":100}}],
 			"boxes":[{"name":"busy","cpus":%d},{"name":"idle","cpus":50}],
-			"jobs":[{"box":"busy","state":"running"},{"box":"busy","state":"running"},{"box":"idle","state":"done"},{"box":"new","state":"queued"}]}`, e.mode, e.pct)
+			"jobs":[{"box":"busy","state":"running"},{"box":"busy","state":"running"},{"box":"idle","state":"done"},{"box":"idle","machine":"cloud","state":"running"},{"box":"new","state":"queued"}]}`, e.mode, e.pct)
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
 	}
 	return e
@@ -151,7 +151,7 @@ func TestLaterKeepsThePlaceOfAThreadItCantStart(t *testing.T) {
 	if e.woken() != "t2" {
 		t.Fatalf("woke %q, want t2 while t1 is busy", e.woken())
 	}
-	e.push.setErr(errors.New("T3 is closed"))
+	e.push.setErr(errors.New("the thread is archived"))
 	e.pass(&l, 20*time.Minute)
 	if len(e.a.laterEntries()) != 1 {
 		t.Fatal("a failed send took t1 out of line")
@@ -164,7 +164,11 @@ func TestLaterKeepsThePlaceOfAThreadItCantStart(t *testing.T) {
 
 	e.join(t, "gone", "a deleted thread")
 	e.push.mute = errors.New("no such thread")
-	e.pass(&l, laterMax+laterDrop+time.Hour)
+	e.pass(&l, laterDrop)
+	if len(e.a.laterEntries()) != 1 {
+		t.Error("dropped a thread T3 couldn't show for less than a week")
+	}
+	e.pass(&l, time.Hour)
 	if n := len(e.a.laterEntries()); n != 0 {
 		t.Errorf("%d entries left for a thread T3 doesn't have", n)
 	}
@@ -215,6 +219,20 @@ func TestLaterCommand(t *testing.T) {
 	e.a.Getenv = func(string) string { return "" }
 	if code, out := run("", "x"); code == 0 || !strings.Contains(out, "T3 Code thread") {
 		t.Errorf("outside T3: exit %d: %s", code, out)
+	}
+}
+
+// A thread that never takes its message doesn't hold up the ones behind it.
+func TestLaterGoesOnPastAFailedSend(t *testing.T) {
+	e := newLaterEnv(t)
+	e.join(t, "archived", "one")
+	e.now = e.now.Add(time.Second)
+	e.join(t, "t2", "two")
+	e.push.fails = 1
+	var l laterLine
+	e.pass(&l, 11*time.Minute)
+	if e.woken() != "t2" || len(e.a.laterEntries()) != 1 {
+		t.Fatalf("woke %q, %d left", e.woken(), len(e.a.laterEntries()))
 	}
 }
 
