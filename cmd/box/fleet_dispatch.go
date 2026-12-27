@@ -106,17 +106,27 @@ func (a *App) runTargets(o RunOpts, configured []fleetHost) (targets []fleetHost
 			return nil, false, errors.New("user runs need an Incus host (the PC or another box host); cloud hosts run commands as root")
 		}
 	}
-	if len(o.Keep) > 0 {
-		// A cloud host's jobs don't run jobrun's wrapper, so nothing would be kept (#258).
-		targets = slices.DeleteFunc(targets, func(h fleetHost) bool { return h.Kind != "" })
-		if len(targets) == 0 {
-			return nil, false, errors.New("keep needs an Incus host (the PC or another box host)")
-		}
-	}
 	if o.Box != "" && len(targets) == 1 && targets[0].Kind != "" {
 		return nil, false, errors.New("--box needs an Incus host")
 	}
 	return targets, bypassFleet, nil
+}
+
+// applyList puts the manager's list on a run's targets. A run that keeps files loses its cloud
+// hosts unless the manager keeps their files (#855).
+func (o RunOpts) applyList(list fleetOrder, targets []fleetHost) ([]fleetHost, error) {
+	targets = list.apply(targets)
+	if len(o.Keep) == 0 || list.KeptFiles {
+		return targets, nil
+	}
+	targets = slices.DeleteFunc(targets, func(h fleetHost) bool { return h.Kind != "" })
+	switch {
+	case len(targets) != 0:
+		return targets, nil
+	case list.unread:
+		return nil, errors.New("the fleet controller keeps a cloud job's files, and it didn't answer: try again, or run without keep")
+	}
+	return nil, errors.New("only the fleet controller on Cloudflare can keep a cloud job's files, and this fleet has none that does. Its owner can set that up with box setup cloudflare (--redeploy for one from before it could)")
 }
 
 func (a *App) runFleet(ctx context.Context, o RunOpts, sz mode.Size, targets []fleetHost, order func() (fleetOrder, bool)) (JobResult, error) {
@@ -139,9 +149,12 @@ func (a *App) runFleet(ctx context.Context, o RunOpts, sz mode.Size, targets []f
 	if box := cmp.Or(o.Box, rp.Name); !validBox.MatchString(box) {
 		return JobResult{Code: 2}, fmt.Errorf("bad box name %q", box)
 	}
+	var list fleetOrder
 	if order != nil {
-		list, _ := order()
-		targets = list.apply(targets)
+		list, _ = order()
+	}
+	if targets, err = o.applyList(list, targets); err != nil {
+		return JobResult{Code: 1}, err
 	}
 	if o.Box == "" { // a named box has its room already, so its runs wait for nobody
 		if r, asked, err := a.askFleet(ctx, o, sz, targets, &prepared); asked {
@@ -247,7 +260,7 @@ func (a *App) routeRun(ctx context.Context, o RunOpts, sz mode.Size, targets []f
 				if err != nil {
 					return JobResult{Code: 1}, nil, err
 				}
-				r, away, err = ch.start(ctx, o, sz, prepared)
+				r, away, err = ch.start(ctx, o, sz, prepared, candidate.MaxTimeout)
 			} else {
 				r, away, err = hostApp.runOnHost(ctx, o, sz, &selected, prepared)
 			}

@@ -59,6 +59,9 @@ export function matchRoute(pathname) {
     if (!m[2]) return { route: "queue_drop", methods: ["DELETE"], role: "any", job: m[1] };
     return { route: `queue_${m[2]}`, methods: ["POST"], role: m[2] === "front" ? "host" : "client", job: m[1] };
   }
+  // Cloud jobs' kept files (kept.js). A PUT is a job's upload: its signed address is what lets it in.
+  m = /^\/v1\/kept\/([^/]+)$/.exec(pathname);
+  if (m && TICKET_JOB_RE.test(m[1])) return { route: "kept", methods: ["GET", "POST", "PUT"], role: "client", job: m[1] };
   m = /^\/v1\/hosts\/([^/]*)\/state$/.exec(pathname);
   if (m) return { route: "host_state", methods: ["PUT"], role: "host", rawId: m[1] };
   // Turning a free host off can send runs to a paid one (#567), so it takes the list's token.

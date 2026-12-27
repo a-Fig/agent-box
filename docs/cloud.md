@@ -30,14 +30,14 @@ the providers' pages before relying on them.
 | --- | --- | --- |
 | Modal runner | Modal's Starter plan includes $30 of compute credit a month. box caps the runner at $25 a month by default, and it keeps no warm containers (`min_containers=0`), so an idle runner costs nothing; its endpoint bills while it answers and for about a minute after. | Spending past the monthly credit. Set a hard limit in Modal too (below). |
 | Daytona sandboxes | A new account comes with free credit. After it, a medium sandbox is about $0.27 an hour, billed by the second, and box's image (1.5 GiB) about $0.12 a month. box caps it at $25 a month by default, and nothing runs between jobs. | Spending past the free credit. Set a hard limit in Daytona too ([below](#box-setup-daytona)). |
-| Fleet controller | Workers Free: 100,000 requests a day and SQLite Durable Objects, with no D1, KV or R2. A host sends about 2,000 to 3,000 requests a day, so a handful of hosts fit. | Nothing. Past the daily limit Cloudflare refuses requests until the next day; it doesn't bill. |
+| Fleet controller | Workers Free: 100,000 requests a day and SQLite Durable Objects, and R2 up to 10 GB for [files cloud runs keep](#files-cloud-runs-keep). A host sends about 2,000 to 3,000 requests a day, so a handful of hosts fit. | Turning R2 on asks for a payment method, and past 10 GB it is $0.015 a GB a month. The rest needs none: past the daily limit Cloudflare refuses requests until the next day; it doesn't bill. |
 
 Modal bills two ways, chosen by the host's `mode`:
 
-- **`function`** (default): Modal Functions at the 1x rate. Files aren't kept after a run, so
-  `box pull` is refused.
+- **`function`** (default): Modal Functions at the 1x rate. The container is gone after a run, so
+  `box pull` gets only what the run named with `--keep`.
 - **`sandbox`**: Modal Sandboxes, about 3x the CPU and memory rate (GPU is the same), which keep
-  the job's files for `keepSec` seconds so `box pull` works.
+  the job's files for `keepSec` seconds so `box pull` gets any of them.
 
 Each cloud run prints a cost line, and `box status` shows the month's spend against the cap.
 
@@ -266,12 +266,14 @@ What it does:
 2. Writes the worker's source and the dashboard's page (both embedded in `box`) to a temporary
    directory, laid out as in this repository, and runs `wrangler deploy --keep-vars` there
    (vars such as `ACCESS_TEAM` set in Cloudflare's dashboard stay).
-3. Makes two tokens of 32 random bytes each, `HOST_TOKEN` (hosts write state) and
+3. Before that deploy, makes the R2 bucket `agent-box-kept` if it isn't there. An account without R2
+   gets the Worker without the bucket, and box says so.
+4. Makes two tokens of 32 random bytes each, `HOST_TOKEN` (hosts write state) and
    `CLIENT_TOKEN` (clients read it), and stores each with `wrangler secret put`, passing the
    token on stdin, never as an argument.
-4. Writes `controller-client-token` and `controller-host-token` (0600) and `controller.json`
+5. Writes `controller-client-token` and `controller-host-token` (0600) and `controller.json`
    (`url` and `token_file`, other keys kept) in `<config>/agent-box/`. Tokens are never printed.
-5. Prints the `boxd.json` snippet for each host.
+6. Prints the `boxd.json` snippet for each host.
 
 The dashboard at the controller's URL answers only once Cloudflare Access is in front of it and
 `ACCESS_TEAM`, `ACCESS_AUD` and `OWNERS` are set ([controller/README.md](../controller/README.md#deploy));
@@ -288,10 +290,35 @@ On each host (for the PC, inside its `agents` distro):
 From then on, when a host doesn't answer, `box status` shows its last state from the controller,
 and makes no controller requests while every host answers. Running `box setup cloudflare` again
 makes new tokens, so the host token has to be copied again. To update the Worker to the code in
-this `box` (new routes such as host notes, #478), run `box setup cloudflare --redeploy`: it runs
-only that deploy, which keeps the Worker's secrets and vars, so hosts, `controller.json` and the
+this `box` (new routes such as host notes, #478), run `box setup cloudflare --redeploy`: it makes the
+bucket if it's missing and runs that deploy, which keeps the Worker's secrets and vars, so hosts, `controller.json` and the
 dashboard keep working. It refuses when `controller.json` names no `workers.dev` URL, and stops
 with an error when the deploy lands on a different URL, since that Worker has no tokens.
+
+## Files cloud runs keep
+
+A cloud job's machine is gone soon after the job, so what it names with `--keep` goes to an R2 bucket
+in the Cloudflare account that runs the fleet controller, whichever cloud host ran it (#855, Tyler
+2026-12-26). Files kept on your own hosts stay on them.
+
+- **How.** Before the job starts, box asks the controller for an address that takes one upload, for
+  that job only. The job gets that address and no token. When its command ends, whatever its exit code,
+  it packs the paths and uploads them, up to 64 MiB compressed. The log says what was kept and until
+  when, or why nothing was. `box pull` then gets them from the controller.
+- **How long.** 48 hours, or what the run or `hosts.json` asked for, up to 7 days
+  ([box.md](box.md#environment-timeouts-cancel-and-pull)). The Worker deletes expired files hourly.
+- **What it needs.** The Cloudflare controller with its bucket. With a manager on one of your hosts, an
+  account without R2, or a controller deployed before 2026-12-27 (`box setup cloudflare --redeploy`
+  updates it), a run with `--keep` goes only to your own hosts.
+- **What it costs.** R2 is free up to 10 GB stored, then $0.015 a GB a month, and downloads are free
+  (2026-12-26). At 48 hours, 10 GB is about 75 full archives of 64 MiB a day. The packing and upload
+  run on the cloud machine, so they add seconds to the job's bill, and up to 4 minutes when the upload
+  is slow.
+- **What isn't kept.** A job that is cancelled, or that the runner ends at its own longest run, has no
+  time to upload. One that ends at its `--timeout` does, unless that is within 4 minutes of the
+  runner's longest.
+- **Where they sit.** On Cloudflare's servers, readable with the client token. They can hold code or
+  whatever the job wrote.
 
 ## Choosing a manager
 
@@ -300,6 +327,7 @@ cloud-launch pause, the tier list, host on/off switches, cloud hosts' limits, ho
 fleet's queue. While it is unreachable:
 
 - **Cloud launches stop.** `box` fails closed when it cannot confirm cloud launches are unpaused (#308).
+- **Runs with `--keep` don't go to cloud hosts**, and files cloud jobs kept can't be pulled.
 - **The fleet's queue stands still.** Runs in it keep their places. New runs go straight to a host,
   or wait in a PC's own queue ([queue.md](queue.md)).
 - **Offline host status** is unavailable in `box status`.

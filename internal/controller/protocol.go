@@ -127,6 +127,19 @@ type Fleet struct {
 	// Queue is the runs waiting for a host (#844), in the order they get their turns, left out
 	// when none is. A manager from before the queue never sends it.
 	Queue []dash.Ticket `json:"queue,omitempty"`
+	// KeptFiles says the manager keeps cloud jobs' files (#855). Only the Cloudflare one with an R2
+	// bucket does: boxd's never sends it, nor one from before it.
+	KeptFiles bool `json:"keptFiles,omitempty"`
+}
+
+// KeptRequest is POST /v1/kept/{job}: a cloud job will keep files for this long. KeptUpload answers
+// with the address its machine sends the archive to, which needs no token and takes one upload.
+type KeptRequest struct {
+	KeepSec int64 `json:"keepSec"`
+}
+
+type KeptUpload struct {
+	URL string `json:"url"`
 }
 
 // HostLimits is one cloud host's limits: a PUT /v1/hosts/{id}/limits sends the

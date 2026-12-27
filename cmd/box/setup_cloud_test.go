@@ -424,7 +424,7 @@ func TestSetupCloudflare(t *testing.T) {
 				w = "npx --yes " + wranglerPin
 				want = []string{"wrangler --version"}
 			}
-			want = append(want, w+" whoami", w+" deploy --keep-vars", w+" secret put HOST_TOKEN", w+" secret put CLIENT_TOKEN")
+			want = append(want, w+" whoami", w+" r2 bucket create agent-box-kept", w+" deploy --keep-vars", w+" secret put HOST_TOKEN", w+" secret put CLIENT_TOKEN")
 			var lines []string
 			for _, c := range r.calls {
 				lines = append(lines, c.line)
@@ -507,9 +507,9 @@ func TestSetupCloudflareDryRun(t *testing.T) {
 	}
 	s := out.String()
 	for _, want := range []string{
-		"Workers Free plan: $0 a month", "no D1", "100,000 requests a day", "2,000 to\n    3,000 a day",
+		"Workers Free plan: $0 a month", "R2 is free up to 10 GB", "100,000 requests a day", "2,000 to\n    3,000 a day",
 		"dry run: nothing below runs.", "npx --yes " + wranglerPin, "wrangler whoami",
-		"src/index.js", ") and the dashboard's page", "4. run: wrangler deploy --keep-vars",
+		"src/index.js", ") and the dashboard's page", "4. run: wrangler r2 bucket create agent-box-kept", "5. run: wrangler deploy --keep-vars",
 		"each token on stdin", filepath.Join(dir, "controller-host-token") + " (mode 0600)",
 		`+   "url": "<URL from wrangler deploy>"`, "boxd.json",
 	} {
@@ -529,12 +529,52 @@ func TestEmbeddedSources(t *testing.T) {
 	if !bytes.Contains(wcfg, []byte(`"directory": "../internal/dash/static"`)) {
 		t.Errorf("wrangler.jsonc's assets moved; writeControllerTree must follow:\n%s", wcfg)
 	}
-	if !bytes.Contains(wcfg, []byte(`"new_sqlite_classes"`)) || bytes.Contains(wcfg, []byte("d1_databases")) || bytes.Contains(wcfg, []byte("kv_namespaces")) || bytes.Contains(wcfg, []byte("r2_buckets")) {
-		t.Errorf("wrangler.jsonc isn't the free-plan SQLite-only config:\n%s", wcfg)
+	if !bytes.Contains(wcfg, []byte(`"new_sqlite_classes"`)) || bytes.Contains(wcfg, []byte("d1_databases")) || bytes.Contains(wcfg, []byte("kv_namespaces")) || !bytes.Contains(wcfg, []byte(`"bucket_name": "`+keptBucket+`"`)) {
+		t.Errorf("wrangler.jsonc isn't the free-plan config:\n%s", wcfg)
 	}
 	pkg, _ := fs.ReadFile(cfworker.FS, "package.json")
 	if !bytes.Contains(pkg, []byte(strings.TrimPrefix(wranglerPin, "wrangler@"))) {
 		t.Errorf("wranglerPin %s doesn't match controller/package.json", wranglerPin)
+	}
+}
+
+// The bucket for kept files is made if it's missing, and left out of the deploy where there is no R2.
+func TestSetupCloudflareBucket(t *testing.T) {
+	const url = "https://agent-box-controller.me.workers.dev"
+	for name, tc := range map[string]struct {
+		create Result
+		code   int
+		bucket bool // the deployed config has it
+		says   string
+	}{
+		"made":        {Result{}, 0, true, "made the R2 bucket agent-box-kept"},
+		"there":       {Result{Code: 1, Stderr: "The bucket you tried to create already exists, and you own it. [code: 10004]"}, 0, true, "updated;"},
+		"no R2":       {Result{Code: 1, Stderr: "Please enable R2 through the Cloudflare Dashboard. [code: 10042]"}, 0, false, "turn R2 on"},
+		"other error": {Result{Code: 1, Stderr: "Internal error [code: 10001]"}, 1, false, "code: 10001"},
+	} {
+		dir := setupConfigDir(t)
+		_ = os.MkdirAll(dir, 0o700)
+		_ = os.WriteFile(filepath.Join(dir, "controller.json"), []byte(`{"url":"`+url+`"}`), 0o600)
+		var config string
+		r := &setupRunner{reply: func(c Cmd) (Result, error) {
+			switch args := strings.Join(c.Args, " "); {
+			case strings.HasSuffix(args, "r2 bucket create agent-box-kept"):
+				return tc.create, nil
+			case strings.HasSuffix(args, "deploy --keep-vars"):
+				b, _ := os.ReadFile(filepath.Join(c.Dir, "wrangler.jsonc"))
+				config = string(b)
+				return Result{Stdout: url}, nil
+			}
+			return Result{}, nil
+		}}
+		var out bytes.Buffer
+		a := &App{R: r, Out: &out, Err: &out}
+		if code := run(context.Background(), a, []string{"setup", "cloudflare", "--redeploy"}, nil); code != tc.code || !strings.Contains(out.String(), tc.says) {
+			t.Errorf("%s: exit %d: %s", name, code, out.String())
+		}
+		if (config != "") != (tc.code == 0) || strings.Contains(config, `"KEPT"`) != tc.bucket || strings.Contains(config, `"crons"`) != tc.bucket || config != "" && !strings.Contains(config, `"new_sqlite_classes"`) {
+			t.Errorf("%s: deployed %s", name, config)
+		}
 	}
 }
 

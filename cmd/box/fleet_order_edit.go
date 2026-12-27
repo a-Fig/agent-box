@@ -80,7 +80,7 @@ func (a *App) pageOrder(ctx context.Context) (*orderInfo, map[string]controller.
 	if err != nil || !has {
 		return nil, nil
 	}
-	a.writeFleetOrderCache(fleetOrder{FetchedAt: a.clock().UTC(), Hosts: f.Priorities.Hosts, Off: f.Off, Limits: f.Limits})
+	a.writeFleetOrderCache(fleetOrder{FetchedAt: a.clock().UTC(), Hosts: f.Priorities.Hosts, Off: f.Off, Limits: f.Limits, KeptFiles: f.KeptFiles})
 	o := orderOf(f.Priorities)
 	if c, err := a.hostTokenClient(); err != nil {
 		o.Why = "The order and On/Off can't be changed here: " + firstLine(err.Error())

@@ -445,8 +445,12 @@ type cloudflareSetup struct {
 
 const cloudflareCostText = `box setup cloudflare: what this costs
   - It runs on Cloudflare's Workers Free plan: $0 a month, no card needed.
-  - Storage is one SQLite Durable Object (free on Workers Free); it uses no D1,
-    KV or R2.
+  - Its state is in one SQLite Durable Object (free on Workers Free).
+  - Files that cloud runs keep (box run --keep) go to an R2 bucket for 48 hours,
+    or up to 7 days when a run asks. R2 is free up to 10 GB, then $0.015 a GB a
+    month. Turning R2 on is your choice, in Cloudflare's dashboard, and it asks
+    for a payment method. Without R2 the rest works, and runs that keep files
+    go only to your own hosts.
   - Workers Free allows 100,000 requests a day. Each host sends about 2,000 to
     3,000 a day, so a few hosts fit easily; past the limit Cloudflare refuses
     requests until the next day rather than charging.
@@ -485,7 +489,8 @@ func (a *App) setupCloudflare(ctx context.Context, o cloudflareSetup) error {
 		fmt.Fprintln(out, "1. run: wrangler --version (or npx --yes "+wranglerPin+" when wrangler isn't installed)")
 		fmt.Fprintln(out, "2. run: wrangler whoami (wrangler login first if it says you're not signed in)")
 		fmt.Fprintf(out, "3. write the worker (%s) and the dashboard's page to a temporary directory\n", strings.Join(embeddedNames(cfworker.FS), ", "))
-		fmt.Fprintf(out, "4. run: wrangler deploy --keep-vars, which updates %s and keeps its tokens and vars\n", current)
+		fmt.Fprintf(out, "4. run: wrangler r2 bucket create %s, unless it's there or the account has no R2\n", keptBucket)
+		fmt.Fprintf(out, "5. run: wrangler deploy --keep-vars, which updates %s and keeps its tokens and vars\n", current)
 		return nil
 	}
 	if o.DryRun {
@@ -493,19 +498,20 @@ func (a *App) setupCloudflare(ctx context.Context, o cloudflareSetup) error {
 		fmt.Fprintln(out, "1. run: wrangler --version (or npx --yes "+wranglerPin+" when wrangler isn't installed)")
 		fmt.Fprintln(out, "2. run: wrangler whoami (wrangler login first if it says you're not signed in)")
 		fmt.Fprintf(out, "3. write the worker (%s) and the dashboard's page to a temporary directory\n", strings.Join(embeddedNames(cfworker.FS), ", "))
-		fmt.Fprintln(out, "4. run: wrangler deploy --keep-vars")
-		fmt.Fprintln(out, "5. make HOST_TOKEN and CLIENT_TOKEN (32 random bytes each)")
-		fmt.Fprintln(out, "6. run: wrangler secret put HOST_TOKEN, then CLIENT_TOKEN (each token on stdin)")
-		fmt.Fprintf(out, "7. write %s and %s (mode 0600)\n", clientTokenFile, hostTokenFile)
-		fmt.Fprintf(out, "8. update %s:\n", controllerPath)
+		fmt.Fprintf(out, "4. run: wrangler r2 bucket create %s, unless it's there or the account has no R2\n", keptBucket)
+		fmt.Fprintln(out, "5. run: wrangler deploy --keep-vars")
+		fmt.Fprintln(out, "6. make HOST_TOKEN and CLIENT_TOKEN (32 random bytes each)")
+		fmt.Fprintln(out, "7. run: wrangler secret put HOST_TOKEN, then CLIENT_TOKEN (each token on stdin)")
+		fmt.Fprintf(out, "8. write %s and %s (mode 0600)\n", clientTokenFile, hostTokenFile)
+		fmt.Fprintf(out, "9. update %s:\n", controllerPath)
 		before, after, err := mergeControllerConfig(controllerPath, "<URL from wrangler deploy>", clientTokenFile, "")
 		if err != nil {
 			return err
 		}
 		fmt.Fprint(out, lineDiff(before, after))
-		fmt.Fprintln(out, "9. print the boxd.json snippet for each host")
+		fmt.Fprintln(out, "10. print the boxd.json snippet for each host")
 		if oldURL, oldPrev, _ := readControllerMove(controllerPath); previousManager(oldURL, oldPrev, "") != "" {
-			fmt.Fprintf(out, "10. if the deploy made a new manager: copy the cloud pause, tier list, hosts turned off and host notes to it from %s\n", previousManager(oldURL, oldPrev, ""))
+			fmt.Fprintf(out, "11. if the deploy made a new manager: copy the cloud pause, tier list, hosts turned off and host notes to it from %s\n", previousManager(oldURL, oldPrev, ""))
 		}
 		return nil
 	}
@@ -529,6 +535,23 @@ func (a *App) setupCloudflare(ctx context.Context, o cloudflareSetup) error {
 		return err
 	}
 	defer os.RemoveAll(tmp)
+	// In tmp, which has no wrangler config for the command to offer to edit.
+	r, err = wr(tmp, nil, "r2", "bucket", "create", keptBucket)
+	if err != nil {
+		return fmt.Errorf("wrangler r2 bucket create: %w", err)
+	}
+	switch said := r.Stdout + "\n" + r.Stderr; {
+	case r.Code == 0:
+		fmt.Fprintf(out, "made the R2 bucket %s, for the files cloud runs keep\n", keptBucket)
+	case strings.Contains(said, "already exists"):
+	case strings.Contains(said, "10042"): // Cloudflare's code for an account without R2
+		fmt.Fprintln(out, "This account has no R2, so runs that keep files (--keep) go only to your own hosts. To let them use cloud hosts, turn R2 on in Cloudflare's dashboard, then run box setup cloudflare --redeploy.")
+		if err := dropKeptBucket(filepath.Join(worker, "wrangler.jsonc")); err != nil {
+			return err
+		}
+	default:
+		return fmt.Errorf("wrangler r2 bucket create exited %d:\n%s", r.Code, strings.TrimSpace(said))
+	}
 	// --keep-vars: wrangler otherwise deletes vars the embedded config lacks, such as the
 	// dashboard's ACCESS_TEAM and OWNERS when they were set in Cloudflare's dashboard.
 	fmt.Fprintln(out, "deploying the controller: wrangler deploy --keep-vars")
@@ -876,6 +899,24 @@ func writeControllerTree() (tmp, worker string, err error) {
 		return "", "", err
 	}
 	return tmp, worker, nil
+}
+
+// keptBucket is wrangler.jsonc's bucket for the files cloud runs keep (#855).
+const keptBucket = "agent-box-kept"
+
+// dropKeptBucket takes the bucket, and the cron that empties it, out of the wrangler.jsonc at p:
+// a deploy that names a bucket fails on an account without R2.
+func dropKeptBucket(p string) error {
+	b, err := os.ReadFile(p)
+	if err != nil {
+		return err
+	}
+	before, rest, ok := strings.Cut(string(b), `"r2_buckets"`)
+	_, after, ok2 := strings.Cut(rest, `"migrations"`)
+	if !ok || !ok2 {
+		return fmt.Errorf("%s has no r2_buckets before its migrations", p)
+	}
+	return os.WriteFile(p, []byte(before+`"migrations"`+after), 0o600)
 }
 
 // copyFS copies an embedded tree into dst, making it if needed.

@@ -44,7 +44,7 @@ On a host, boxd serves `/v1/*` from `internal/controller`'s `MemServer` when `bo
   Worker queues them because it can't reach a host, and on the tailnet each host's own page and
   controls answer directly), and one page for every host (`/api/*` across hosts), which only
   the Worker serves. `/v1/usage` counts requests and reports a limit of 100000, which a
-  host doesn't enforce.
+  host doesn't enforce. Nor cloud jobs' [kept files](#cloud-jobs-kept-files), which need R2.
 
 [cloud.md](cloud.md#choosing-a-manager) has which manager to choose and what stops while it is
 down.
@@ -101,7 +101,10 @@ Non-2xx JSON responses use the same error envelope as `runner-v1`:
 | `404` | `not_found` | Unknown route, or a control this host didn't collect | — |
 | `405` | `method_not_allowed` | Known route, other method; `Allow` lists the ones it takes | — |
 | `409` | `conflict` | A notes `PUT` from a revision that's no longer current | — |
+| `409` | `already_kept` | A second upload of a cloud job's [kept files](#cloud-jobs-kept-files) | — |
+| `411` | `length_required` | An upload of kept files without its `Content-Length` | — |
 | `413` | `too_large` | Request body over the route's limit (`262144` bytes for a state push) | [`error-too-large.json`](protocol/controller-v1/error-too-large.json) |
+| `501` | `no_bucket` | The controller has no R2 bucket for kept files | — |
 | `500` | `internal` | A manager on a host can't read or save its cloud pause, notes, priorities or off file. The Worker has no such answer: if a setting it saved can't be read, the request fails with Cloudflare's own error page, which isn't JSON | — |
 
 The dashboard's `/api/*` on the same Worker ([dashboard-cloud.md](dashboard-cloud.md)) is checked with Cloudflare Access instead of bearer tokens, and adds `503` `not_configured` (Access isn't set up) and `404` `not_on_controller` (a boxd path the controller doesn't answer, unless it is a `POST`: that is queued as a control). Its controls are in [The dashboard's controls](#the-dashboards-controls) below.
@@ -304,6 +307,22 @@ Behind the Access check, for an owner (fixtures [`page-command-queued.json`](pro
 - `POST /api/fleet/queue/{job}/front` and `/cancel`, with `X-Agent-Box: 1`, move a waiting run to the front, with `by` the Access email, or take it off.
 - `POST /api/hosts/{id}/limits`, with `X-Agent-Box: 1`, sets a cloud host's limits with `by` the Access email, under the same rules as `PUT /v1/hosts/{id}/limits`, and answers as it does.
 - Controls are deleted 10 minutes after they were queued, or after their result came if that is later. The deletion runs when a control is queued, the only thing that adds rows.
+
+### Cloud jobs' kept files
+
+`/v1/kept/{job}` holds the archive of what a cloud job kept (#855), in the R2 bucket bound as `KEPT`.
+`{job}` is the job's ID on its runner. Without the bucket these routes answer `501` `no_bucket`, and
+`GET /v1/fleet` has no `keptFiles`; with it, `keptFiles` is `true`
+([`fleet-kept.json`](protocol/controller-v1/fleet-kept.json)). The manager on a host has neither.
+
+- **`POST`**, `CLIENT_TOKEN`: `{"keepSec": 172800}` (1 to 604800) answers `{"url": "…"}`, the address
+  the job uploads to. It is signed, works for 25 hours, and fixes the job and how long the files last.
+- **`PUT`** to that address, no token: the gzipped tar, with a `Content-Length` of at most 64 MiB
+  (`411` without one, `413` over it). `201` with `{"until": "…"}`. A second upload answers `409`
+  `already_kept` and changes nothing, so a client that lost the first answer can retry. An address that
+  was changed or has expired answers `403`.
+- **`GET`**, `CLIENT_TOKEN`: the archive (`application/gzip`), with `X-Box-Kept-Until`. `404` once it has
+  expired, or when the job kept nothing. An hourly cron deletes expired archives.
 
 ## Push & Read Cadence
 

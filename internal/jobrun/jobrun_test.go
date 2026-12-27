@@ -58,7 +58,7 @@ func TestPayloadIncludesDigestWrappers(t *testing.T) {
 // quote-heavy command past Windows' 32,767-character command line (#378).
 func TestStartScriptPassesThePayloadAsOneArgument(t *testing.T) {
 	start := func(payload string) string {
-		return StartScript("/work", "my-repo.20261125-120000-abcd", "20261125-120000-abcd", "my-repo", payload, "", false, nil)
+		return StartScript("/work", "my-repo.20261125-120000-abcd", "20261125-120000-abcd", "my-repo", payload, "", false, nil, KeepDefault)
 	}
 	payload := `python3 -c 'print("it'\''s")'`
 	got := start(payload)
@@ -71,7 +71,7 @@ func TestStartScriptPassesThePayloadAsOneArgument(t *testing.T) {
 }
 
 func TestStartScriptRecordsCheckoutOwnerUnderLock(t *testing.T) {
-	got := StartScript("/work", "my-repo.20261125-120000-abcd", "20261125-120000-abcd", "my-repo", "true", "", false, nil)
+	got := StartScript("/work", "my-repo.20261125-120000-abcd", "20261125-120000-abcd", "my-repo", "true", "", false, nil, KeepDefault)
 	lockAt := strings.Index(got, "until flock -n 9; do")
 	ownerAt := strings.Index(got, "/work/.box/my-repo.checkout.tmp && mv /work/.box/my-repo.checkout.tmp /work/.box/my-repo.checkout")
 	gitAt := strings.Index(got, "git init -q /work/my-repo")
@@ -134,7 +134,7 @@ func TestStartScriptSaysWhatItWaitsFor(t *testing.T) {
 	}
 
 	job := "my-repo.20261125-120000-abcd"
-	if out, err := exec.Command("bash", "-c", StartScript(root, job, "20261125-120000-abcd", "my-repo", "true", "", false, nil)).CombinedOutput(); err != nil {
+	if out, err := exec.Command("bash", "-c", StartScript(root, job, "20261125-120000-abcd", "my-repo", "true", "", false, nil, KeepDefault)).CombinedOutput(); err != nil {
 		t.Fatalf("start: %v\n%s", err, out)
 	}
 	t.Cleanup(func() { exec.Command("bash", "-c", CancelScript(root, job, 130, "")).Run() })
@@ -285,7 +285,7 @@ func (b *bench) start(job, payload string, user bool) {
 	b.git("update-ref", "refs/agent-box/"+ref, snap)
 	b.git("bundle", "create", "-q", filepath.Join(box, job+".bundle"), "refs/agent-box/"+ref)
 	b.git("reset", "-q")
-	if out, err := exec.Command("bash", "-c", StartScript(b.root, job, ref, "my-repo", payload, "", user, b.keep)).CombinedOutput(); err != nil {
+	if out, err := exec.Command("bash", "-c", StartScript(b.root, job, ref, "my-repo", payload, "", user, b.keep, KeepDefault)).CombinedOutput(); err != nil {
 		b.t.Fatalf("start: %v\n%s", err, out)
 	}
 	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) {
@@ -392,7 +392,7 @@ fi`, true)
 // A root run is the run it was before user mode (#317): nothing acts as
 // ubuntu, and the command runs in the wrapper's own shell.
 func TestStartScriptRunsAsRootUnlessAsked(t *testing.T) {
-	root := StartScript("/work", "my-repo.20261210-120000-0001", "20261210-120000-0001", "my-repo", "true", "", false, nil)
+	root := StartScript("/work", "my-repo.20261210-120000-0001", "20261210-120000-0001", "my-repo", "true", "", false, nil, KeepDefault)
 	for _, s := range []string{"setpriv", "id -u ubuntu", "ubuntu:ubuntu", UserCache, "safe.directory", "__box_nouser"} {
 		if strings.Contains(root, s) {
 			t.Errorf("a root run's script has %q:\n%s", s, root)
@@ -401,7 +401,7 @@ func TestStartScriptRunsAsRootUnlessAsked(t *testing.T) {
 	if !strings.Contains(root, `eval -- "$__box_payload"`) || !strings.Contains(root, `echo "box: checkout failed" >&2`) {
 		t.Errorf("a root run should run the command in its own shell:\n%s", root)
 	}
-	user := StartScript("/work", "my-repo.20261210-120000-0001", "20261210-120000-0001", "my-repo", "true", "", true, nil)
+	user := StartScript("/work", "my-repo.20261210-120000-0001", "20261210-120000-0001", "my-repo", "true", "", true, nil, KeepDefault)
 	if !strings.Contains(user, "setpriv --reuid=ubuntu") || strings.Contains(user, `eval -- "$__box_payload"`) {
 		t.Errorf("a user run should start the command with setpriv:\n%s", user)
 	}
@@ -454,7 +454,7 @@ func TestWaitNetwork(t *testing.T) {
 	}
 
 	// The command's own time starts after the wait.
-	script := StartScript("/work", "j", "r", "repo", "true", "", false, nil)
+	script := StartScript("/work", "j", "r", "repo", "true", "", false, nil, KeepDefault)
 	if wait, cmd := strings.Index(script, "/run/systemd/resolve/resolv.conf"), strings.Index(script, "__box_t2="); wait < 0 || wait > cmd {
 		t.Errorf("the wait is at %d, the command's start at %d", wait, cmd)
 	}

@@ -77,7 +77,8 @@ var tools = []tool{
 		"new":     map[string]any{"type": "boolean", "description": "Run in parallel on a throwaway box. May reuse an idle CPU throwaway for the same repo and size."},
 		"fresh":   map[string]any{"type": "boolean", "description": "Force a brand-new throwaway without reusing an idle box (for clean-build checks)."},
 		"keep": map[string]any{"type": "array", "items": map[string]any{"type": "string"},
-			"description": "Checkout paths box_pull can retrieve for 7 days after the box is deleted (64 MiB compressed max)."},
+			"description": "Checkout paths box_pull can still get by job ID after the box is gone, for 48 hours (64 MiB compressed max). The way to get files back from a cloud host."},
+		"keepFor": str(`How long the keep paths last, e.g. "7d" (the most). Default: 48h unless the owner changed it. Ask for more only when someone needs the files later.`),
 		"size":    sizeArg,
 		"gpu":     gpuArg,
 		"timeout": str(`Kill the command after this duration, e.g. "30m" (exit 124), counted from when the command starts. Default: no limit on your hosts; a cloud host ends a run at its longest allowed, 1h unless the owner changed it.`),
@@ -97,7 +98,7 @@ var tools = []tool{
 	{"box_cancel", "Stop a running job's process session (exit 130), or remove a queued job from the queue.", obj(map[string]any{
 		"id": str("Job ID to cancel."),
 	}, "id"), nil},
-	{"box_pull", "Copy a file or directory (test reports, coverage, build artifacts) from a job or box to <localDir>/<name>. Never overwrites existing files and drops symlinks. Passing a job ID fetches files the job wrote for 24 hours even after its box is deleted, unless all output exceeds 64 MiB compressed; if so, none is saved, so list only needed paths in keep (same 64 MiB cap) or pull right after the job. On cloud hosts, works only in sandbox mode.", obj(map[string]any{
+	{"box_pull", "Copy a file or directory (test reports, coverage, build artifacts) from a job or box to <localDir>/<name>. Never overwrites existing files and drops symlinks. Passing a job ID fetches files the job wrote for 24 hours even after its box is deleted, unless all output exceeds 64 MiB compressed; if so, none is saved, so list only needed paths in keep (same 64 MiB cap) or pull right after the job. On cloud hosts it gets only keep paths (in sandbox mode, any file for a few minutes after the job).", obj(map[string]any{
 		"from":       str("Job ID or box name."),
 		"remotePath": str("Linux path in the box. Relative paths start at the checkout (/work/<repo>); absolute paths start with /."),
 		"localDir":   str("Absolute path to the local destination directory (created if missing)."),
@@ -319,6 +320,7 @@ type toolArgs struct {
 	Fresh   bool              `json:"fresh"`
 	User    bool              `json:"user"`
 	Keep    []string          `json:"keep"`
+	KeepFor string            `json:"keepFor"`
 	Size    string            `json:"size"`
 	GPU     bool              `json:"gpu"`
 	ID      string            `json:"id"`
@@ -598,6 +600,12 @@ func callTool(ctx context.Context, base *App, params json.RawMessage, notify fun
 		if err != nil {
 			return textResult(err.Error(), true)
 		}
+		var keepFor time.Duration
+		if args.KeepFor != "" {
+			if keepFor, err = parseKeepFor(args.KeepFor); err != nil {
+				return textResult("keepFor "+err.Error(), true)
+			}
+		}
 		wait := a.InlineWait
 		if wait == 0 {
 			wait = inlineWait
@@ -606,7 +614,7 @@ func callTool(ctx context.Context, base *App, params json.RawMessage, notify fun
 		// Only a run whose result can be pushed is queued: nothing else
 		// would hear when it starts (docs/queue.md).
 		queue := push && (args.Queue == nil || *args.Queue) && a.canPush()
-		r, err := a.Run(ctx, RunOpts{Dir: args.Dir, Cmd: []string{args.Command}, New: args.New, Fresh: args.Fresh, Size: args.Size, Wait: wait, Env: args.Env, Timeout: timeout, Reason: reason, Queue: queue, Wake: args.Queue == nil || *args.Queue, User: args.User, Host: args.Host, Keep: args.Keep})
+		r, err := a.Run(ctx, RunOpts{Dir: args.Dir, Cmd: []string{args.Command}, New: args.New, Fresh: args.Fresh, Size: args.Size, Wait: wait, Env: args.Env, Timeout: timeout, Reason: reason, Queue: queue, Wake: args.Queue == nil || *args.Queue, User: args.User, Host: args.Host, Keep: args.Keep, KeepFor: keepFor})
 		info := jobMeta{Reason: reason, Command: displayCommand([]string{args.Command}), Agent: agentInfo{Worktree: filepath.FromSlash(args.Dir)}, Source: r.Source, envKey: envKey(args.Env)}
 		startWatch := func(throwaway, queued bool) bool {
 			return a.startWatch(info, r.Job, r.fleetHost, isGPUSize(args.Size), throwaway, queued)

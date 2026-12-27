@@ -1128,7 +1128,7 @@ func TestCloudCommandLeavesADigest(t *testing.T) {
 		out, _ := c.CombinedOutput() // the tests fail
 		return string(out)
 	}
-	log := run("set -o pipefail; " + cloudCommand([]string{"go test ./..."})[0])
+	log := run("set -o pipefail; " + cloudCommand(RunOpts{Cmd: []string{"go test ./..."}}, "")[0])
 	got := cloudDigest(run(cloudReportCmd()))
 	if !strings.HasPrefix(got, "FAIL: ") || !strings.Contains(got, "TestAssert  fail_test.go:12:") {
 		t.Fatalf("digest %q, log:\n%s", got, log)
@@ -1266,7 +1266,7 @@ func TestCloudRedirectRefusedWithoutForwardingHeaders(t *testing.T) {
 	defer os.RemoveAll(filepath.Dir(snap.bundle))
 
 	prep := &fleetRun{repo: repo{Top: dir, Name: "lantern"}, ref: "20261127-150405-a1b2", snap: snap}
-	if _, away, err := ch.start(context.Background(), RunOpts{Cmd: []string{"echo"}, Reason: "Redirect safety test."}, pickTestSize(t, "medium"), prep); err == nil || away != nil || !strings.Contains(err.Error(), "redirect") {
+	if _, away, err := ch.start(context.Background(), RunOpts{Cmd: []string{"echo"}, Reason: "Redirect safety test."}, pickTestSize(t, "medium"), prep, 0); err == nil || away != nil || !strings.Contains(err.Error(), "redirect") {
 		t.Fatalf("start on 302 = away:%v err:%v, want redirect error", away, err)
 	}
 	if targetHits != 0 {
@@ -1585,7 +1585,7 @@ func TestCloudStartAsksForTheGPUSize(t *testing.T) {
 		}
 		defer os.RemoveAll(filepath.Dir(snap.bundle))
 		prep := &fleetRun{repo: repo{Top: dir, Name: "lantern"}, ref: ref, snap: snap}
-		if _, _, err := ch.start(context.Background(), RunOpts{Cmd: []string{"echo"}, Reason: testReason}, pickTestSize(t, size), prep); err != nil {
+		if _, _, err := ch.start(context.Background(), RunOpts{Cmd: []string{"echo"}, Reason: testReason}, pickTestSize(t, size), prep, 0); err != nil {
 			t.Fatal(err)
 		}
 		if got := srv.jobs["lantern."+ref].spec.Size; got != want {
@@ -1616,7 +1616,7 @@ func TestCloudStartContextCancelledMidUploadPreservesJobID(t *testing.T) {
 
 	wantID := requireQualifiedJobID(t, host, "lantern.20261127-150405-a1b2").ID
 	prep := &fleetRun{repo: repo{Top: dir, Name: "lantern"}, ref: "20261127-150405-a1b2", snap: snap}
-	r, away, err := ch.start(ctx, RunOpts{Cmd: []string{"echo"}, Reason: "Mid-upload cancel preserves job ID."}, pickTestSize(t, "medium"), prep)
+	r, away, err := ch.start(ctx, RunOpts{Cmd: []string{"echo"}, Reason: "Mid-upload cancel preserves job ID."}, pickTestSize(t, "medium"), prep, 0)
 	if !errors.Is(err, context.Canceled) || away != nil || r.Job != wantID {
 		t.Fatalf("start on ctx cancel = r:%+v away:%v err:%v (want Job=%s)", r, away, err, wantID)
 	}

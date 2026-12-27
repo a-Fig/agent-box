@@ -261,24 +261,80 @@ func (c *Client) writeNotes(ctx context.Context, method, path string, req any) (
 	return out, nil
 }
 
-func (c *Client) doJSON(ctx context.Context, method, path string, reqBody []byte, dst any) error {
-	base := strings.TrimRight(strings.TrimSpace(c.URL), "/")
-	if base == "" {
-		return errors.New("controller: URL is required")
+// KeptUpload calls POST /v1/kept/{job} with the client bearer token (#855): the address job uploads
+// its kept files to, which then last keepFor.
+func (c *Client) KeptUpload(ctx context.Context, job string, keepFor time.Duration) (string, error) {
+	body, err := json.Marshal(KeptRequest{KeepSec: int64(keepFor / time.Second)})
+	if err != nil {
+		return "", fmt.Errorf("controller: encode kept request: %w", err)
 	}
+	var out KeptUpload
+	if err := c.doJSON(ctx, http.MethodPost, "/v1/kept/"+url.PathEscape(job), body, &out); err != nil {
+		return "", err
+	}
+	if out.URL == "" {
+		return "", errors.New("controller: no upload address in the answer")
+	}
+	return out.URL, nil
+}
+
+// Kept calls GET /v1/kept/{job} with the client bearer token: a cloud job's kept files, a gzipped
+// tar, with dash.KeptUntilHeader. The caller closes the body. A 404 is a job with none. Only ctx
+// limits how long it takes, since an archive can be 64 MiB.
+func (c *Client) Kept(ctx context.Context, job string) (*http.Response, error) {
+	resp, err := c.send(ctx, http.MethodGet, "/v1/kept/"+url.PathEscape(job), nil, true)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes))
+		return nil, apiError(resp.StatusCode, b)
+	}
+	return resp, nil
+}
+
+func (c *Client) doJSON(ctx context.Context, method, path string, reqBody []byte, dst any) error {
 	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, DefaultTimeout)
 		defer cancel()
 	}
+	resp, err := c.send(ctx, method, path, reqBody, false)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
 
+	respBytes, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes))
+	if err != nil {
+		return fmt.Errorf("controller: read %s %s: %w", method, path, err)
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return apiError(resp.StatusCode, respBytes)
+	}
+
+	if dst != nil {
+		if err := json.Unmarshal(respBytes, dst); err != nil {
+			return fmt.Errorf("controller: decode %s %s: %w", method, path, err)
+		}
+	}
+	return nil
+}
+
+// send makes one request. slow lifts the HTTP client's own time limit.
+func (c *Client) send(ctx context.Context, method, path string, reqBody []byte, slow bool) (*http.Response, error) {
+	base := strings.TrimRight(strings.TrimSpace(c.URL), "/")
+	if base == "" {
+		return nil, errors.New("controller: URL is required")
+	}
 	var bodyReader io.Reader
 	if reqBody != nil {
 		bodyReader = bytes.NewReader(reqBody)
 	}
 	req, err := http.NewRequestWithContext(ctx, method, base+path, bodyReader)
 	if err != nil {
-		return fmt.Errorf("controller: build request: %w", err)
+		return nil, fmt.Errorf("controller: build request: %w", err)
 	}
 	if reqBody != nil {
 		req.Header.Set("Content-Type", "application/json")
@@ -296,36 +352,27 @@ func (c *Client) doJSON(ctx context.Context, method, path string, reqBody []byte
 	// cloud runner's client does (cmd/box/cloudhost.go).
 	noRedirect := *httpClient
 	noRedirect.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	if slow {
+		noRedirect.Timeout = 0
+	}
 	resp, err := noRedirect.Do(req)
 	if err != nil {
-		return fmt.Errorf("controller: %s %s: %w", method, path, err)
+		return nil, fmt.Errorf("controller: %s %s: %w", method, path, err)
 	}
-	defer resp.Body.Close()
+	return resp, nil
+}
 
-	respBytes, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes))
-	if err != nil {
-		return fmt.Errorf("controller: read %s %s: %w", method, path, err)
+func apiError(status int, body []byte) error {
+	var er ErrorResponse
+	if json.Unmarshal(body, &er) == nil && (er.Error != "" || er.Message != "") {
+		return &APIError{Status: status, Code: er.Error, Message: er.Message}
 	}
-
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		var er ErrorResponse
-		if json.Unmarshal(respBytes, &er) == nil && (er.Error != "" || er.Message != "") {
-			return &APIError{Status: resp.StatusCode, Code: er.Error, Message: er.Message}
-		}
-		// A body that isn't the error envelope (a proxy's HTML page) is cut, since boxd logs it.
-		msg := strings.TrimSpace(string(respBytes))
-		if len(msg) > maxErrorMessage {
-			msg = msg[:maxErrorMessage] + "…"
-		}
-		return &APIError{Status: resp.StatusCode, Message: msg}
+	// A body that isn't the error envelope (a proxy's HTML page) is cut, since boxd logs it.
+	msg := strings.TrimSpace(string(body))
+	if len(msg) > maxErrorMessage {
+		msg = msg[:maxErrorMessage] + "…"
 	}
-
-	if dst != nil {
-		if err := json.Unmarshal(respBytes, dst); err != nil {
-			return fmt.Errorf("controller: decode %s %s: %w", method, path, err)
-		}
-	}
-	return nil
+	return &APIError{Status: status, Message: msg}
 }
 
 var defaultHTTPClient = &http.Client{Timeout: DefaultTimeout}

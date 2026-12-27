@@ -1208,9 +1208,11 @@ type RunOpts struct {
 	// only, and queues only on a boxd that says it carries it (QueueUser):
 	// a cloud host or an older boxd would run it as root without a word.
 	User bool
-	// Keep is paths in the checkout whose files boxd keeps for box pull once the job ends, after
-	// its box goes or is reused (#258). Incus hosts only.
+	// Keep is paths in the checkout whose files are kept for box pull once the job ends, after
+	// its box goes or is reused (#258): by boxd, or for a cloud job by the fleet controller (#855).
 	Keep []string
+	// KeepFor is how long they are kept (keep.go). Run fills it in when the caller leaves it 0.
+	KeepFor time.Duration
 }
 
 // exitTimeout is the exit code of a command the box killed at its timeout,
@@ -1324,6 +1326,10 @@ func (a *App) Run(ctx context.Context, o RunOpts) (JobResult, error) {
 		return JobResult{Code: 2}, err
 	}
 	if err := checkKeep(o.Keep); err != nil {
+		return JobResult{Code: 2}, err
+	}
+	var err error
+	if o.KeepFor, err = runKeepFor(o); err != nil {
 		return JobResult{Code: 2}, err
 	}
 	sz, err := lookupSize(o.Size)
@@ -1645,7 +1651,7 @@ func (a *App) runOnHost(ctx context.Context, o RunOpts, sz mode.Size, targetHost
 	}
 	fmt.Fprintf(a.Err, "box: job %s on %s%s%s\n", pubID.ID, box, onHost(hostName), as)
 	started = true
-	_, err = a.incusOK(setupCtx, "exec", a.target(box), "--", "bash", "-lc", startScript(job, id, rp.Name, payload(o), history, o.User, o.Keep))
+	_, err = a.incusOK(setupCtx, "exec", a.target(box), "--", "bash", "-lc", startScript(job, id, rp.Name, payload(o), history, o.User, o.Keep, o.KeepFor))
 	if err == nil && a.Project != mode.Project {
 		// Counts the job's time from its start, not from its setup.
 		probe, cancel := a.probeCtx(ctx)
@@ -2688,8 +2694,8 @@ func (a *App) markIdle(ctx context.Context, box string) {
 func payload(o RunOpts) string { return jobrun.Payload(o.Env, o.Cmd, o.Timeout) }
 
 // startScript checks the bundle out and starts the job (jobrun.StartScript).
-func startScript(job, ref, repo, payload, history string, user bool, keep []string) string {
-	return jobrun.StartScript(workRoot, job, ref, repo, payload, history, user, keep)
+func startScript(job, ref, repo, payload, history string, user bool, keep []string, keepFor time.Duration) string {
+	return jobrun.StartScript(workRoot, job, ref, repo, payload, history, user, keep, keepFor)
 }
 
 func shq(s string) string { return jobrun.Shq(s) }

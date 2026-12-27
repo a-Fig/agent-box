@@ -62,6 +62,7 @@ function pauseJSON(p) {
 export class Fleet {
   #sql;
   #now;
+  #keptFiles;
   #initialized = false;
   // Requests not yet added to the usage table, by day: a control poll that finds nothing
   // writes no row, and is counted with the next request that writes one.
@@ -74,7 +75,7 @@ export class Fleet {
     this.#sql = ctx.storage.sql;
     this.#queue = new Queue(this.#sql);
     this.#now = options.now ?? (() => new Date());
-    void env;
+    this.#keptFiles = Boolean(env?.KEPT);
   }
 
   #currentDate() {
@@ -545,6 +546,7 @@ export class Fleet {
       const off = this.hostsOff();
       const limits = this.hostLimits();
       const fleet = { cloudPause, priorities };
+      if (this.#keptFiles) fleet.keptFiles = true;
       if (Object.keys(off).length) fleet.off = off;
       if (Object.keys(limits).length) fleet.limits = limits;
       const queue = this.#queue.view(now.getTime(), this.#queueFleet());
