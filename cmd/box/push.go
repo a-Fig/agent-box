@@ -183,6 +183,11 @@ func defaultStateDir() string {
 // its session, and if it dies the next box mcp takes the job over
 // (reconcilePushes).
 func spawnWatcher(stateDir, job string) error {
+	return spawnDetached(stateDir, job+".watchlog", "watch", "--state", stateDir, job)
+}
+
+// spawnDetached starts this box with args as spawnWatcher says, its output in stateDir/log.
+func spawnDetached(stateDir, log string, args ...string) error {
 	exe, err := os.Executable()
 	if err != nil {
 		return err
@@ -190,13 +195,13 @@ func spawnWatcher(stateDir, job string) error {
 	if err := os.MkdirAll(stateDir, 0o755); err != nil {
 		return err
 	}
-	logf, err := os.OpenFile(filepath.Join(stateDir, job+".watchlog"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	logf, err := os.OpenFile(filepath.Join(stateDir, log), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
 	if err != nil {
 		return err
 	}
 	defer logf.Close()
 	return startDetached(func(breakaway bool) error {
-		cmd := exec.Command(exe, "watch", "--state", stateDir, job)
+		cmd := exec.Command(exe, args...)
 		cmd.Stdout, cmd.Stderr = logf, logf
 		detach(cmd, breakaway)
 		if err := cmd.Start(); err != nil {

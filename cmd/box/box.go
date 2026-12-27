@@ -103,6 +103,8 @@ type App struct {
 	Push     Pusher
 	Spawn    func(stateDir, job string) error
 	StateDir string
+	// SpawnLater starts the detached process that keeps box later's line (later.go).
+	SpawnLater func(stateDir string) error
 	// InlineWait is how long box_run follows a job (zero is inlineWait);
 	// WatchPoll replaces the watcher's waits, for tests.
 	InlineWait time.Duration
@@ -152,6 +154,7 @@ func newApp() *App {
 		Browse:     browse,
 		Spawn:      spawnWatcher,
 		StateDir:   defaultStateDir(),
+		SpawnLater: spawnLater,
 	}
 	r.hosts = a.configuredHosts
 	if p := findT3(os.Getenv); p != "" {

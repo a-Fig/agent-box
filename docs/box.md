@@ -338,6 +338,31 @@ lifecycle commands (`new`, `ls`, `rm`, `--box`) are CLI-only.
   notices can occur only if `box_job` and the watcher race or the watcher dies before recording its
   acknowledgement ([DESIGN.md](DESIGN.md#pushing-results-to-the-agent)).
 
+## Starting when the PC has room
+
+`box later "<task>"` is for an agent told to start its work once the PC isn't busy (#873). The owner
+says so in any words, such as "start this when the PC has room" or "when it's under 50% for 5
+minutes", and the box skill tells the agent the rest. It replaces "wait 4 hours", which slept through
+quiet spells and woke several agents at once.
+
+- **The turn.** The agent ends its turn, and `box` sends the task to its T3 Code thread as a message
+  once the PC has been under 50% for 10 minutes (`--under`, `--for`). The load is the CPUs of boxes
+  with a running job, out of what the [mode](DESIGN.md#2-tray-app-windows-mode-switch) allows. My PC, or a PC that can't be reached, counts
+  as busy. Room on a cloud host doesn't count.
+- **One agent at a time,** the longest waiting first. After each start the 10 minutes begin again, so
+  that agent's first jobs count before the next one starts. Seven waiting agents take over an hour.
+- **The longest wait** is 12 hours (`--max`). The agent then starts even if the PC is busy, and its
+  message says so. Agents that reach it together still start one at a time.
+- **A thread in a turn, or T3 closed,** keeps its place, and the next agent may go first.
+- **To see or change the line:** `box later` lists it. `box later --cancel` takes this thread out, and
+  `box later --cancel <id>` another. Running `box later "<task>"` again replaces the thread's task and
+  numbers, and keeps its place.
+- **Where it runs.** The line is a file per thread in `%LOCALAPPDATA%\agent-box\jobs\later`. A detached
+  `box later-watch` looks at the PC every 30 seconds until the line is empty. If it dies, as in a
+  reboot, an open `box mcp` takes over and the 10 minutes start again.
+
+It decides when agents start, not how many jobs they send then.
+
 ## Joining agents
 
 `box setup` is the guided way to the same place (#576). It shows one switch, "My coding agents can
