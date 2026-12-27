@@ -104,6 +104,8 @@ type fleetCandidate struct {
 
 	MaxTimeout time.Duration // a cloud runner's longest run; 0 when the host sets none
 
+	count *spendCount // set when the fleet controller counts this cloud host's spend and jobs
+
 	startRefusal *turnAwayInfo // pre-start refusal from a live attempt
 	queueError   string        // queue rejection after probing
 }

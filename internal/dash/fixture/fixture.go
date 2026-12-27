@@ -171,6 +171,7 @@ type world struct {
 	hostsOff   map[string]dash.HostOff
 	hostLimits map[string]dash.HostLimits
 	fleetQueue []dash.Ticket
+	cloudSpend map[string]dash.CloudSpend
 	updates    *dash.UpdateInfo
 }
 
@@ -640,7 +641,7 @@ func (w *world) finish(name, about string) Scenario {
 	return Scenario{
 		Name:  name,
 		About: about,
-		State: dash.State{Machines: append([]dash.Machine{*m}, w.others...), Boxes: boxes, Jobs: state, Cloud: w.cloud, Controller: w.control, Source: w.source, Priorities: w.priorities, HostsOff: w.hostsOff, HostLimits: w.hostLimits, FleetQueue: w.fleetQueue, Asks: w.asks, Now: w.now, Updates: w.updates},
+		State: dash.State{Machines: append([]dash.Machine{*m}, w.others...), Boxes: boxes, Jobs: state, Cloud: w.cloud, Controller: w.control, Source: w.source, Priorities: w.priorities, HostsOff: w.hostsOff, HostLimits: w.hostLimits, FleetQueue: w.fleetQueue, CloudSpend: w.cloudSpend, Asks: w.asks, Now: w.now, Updates: w.updates},
 		Jobs:  dash.JobsPage{Jobs: append(slices.Clone(done), cloudDone...)}, // the charts leave the cloud's out, as boxd's do
 		Day:   w.historyFor(dash.RangeDay, done),
 		Week:  w.historyFor(dash.RangeWeek, done),
@@ -999,6 +1000,14 @@ func buildCloud(w *world) {
 	w.priorities = &dash.Priorities{Hosts: map[string]int{"pc": 2, "studio": 2, "modal": -1}, By: "owner@example.com", At: &saved}
 	w.hostsOff = map[string]dash.HostOff{"modal-gpu": {By: "owner@example.com", At: &off}}
 	w.hostLimits = map[string]dash.HostLimits{"modal-spare": {CapUSD: ptr(20.0), By: "owner@example.com", At: &off}}
+	// Two laptops use daytona: the last to report counted $1.05 of its month, the other the rest,
+	// and has a job there.
+	w.cloudSpend = map[string]dash.CloudSpend{}
+	for _, c := range w.cloud {
+		w.cloudSpend[c.Name] = dash.CloudSpend{Month: month, SpentUSD: c.Budget.SpentUSD, RunningUSD: c.Budget.RunningUSD, Running: c.Running, CapUSD: c.Budget.CapUSD, MaxConcurrent: c.MaxConcurrent}
+	}
+	w.cloudSpend["modal-spare"] = dash.CloudSpend{Month: month, SpentUSD: 10, CapUSD: 20, MaxConcurrent: 4}
+	w.cloudSpend["daytona"] = dash.CloudSpend{Month: month, SpentUSD: 7.38, RunningUSD: 0.09, Running: 1, CapUSD: 25, MaxConcurrent: 4}
 	w.fleetLine()
 }
 

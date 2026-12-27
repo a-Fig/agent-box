@@ -170,8 +170,8 @@ while any host is off.
   [the off switch](controller-protocol.md#put-v1hostsidoff) and
   [cloud hosts' limits](controller-protocol.md#put-v1hostsidlimits).
 - `GET /api/state` carries the list as `priorities`. It carries the hosts that are off as
-  `hostsOff`, host ID to `{by, at}`, and cloud hosts' limits as `hostLimits`, each left out when
-  there are none.
+  `hostsOff`, host ID to `{by, at}`, cloud hosts' limits as `hostLimits`, and
+  [their month's spend](controller-protocol.md#post-v1hostsidspend) as `cloudSpend`, each left out when there are none.
 - The fleet's queue ([queue.md](queue.md#the-fleets-queue), #844) works the same way: `GET /api/state` carries it as
   `fleetQueue`, and the Worker answers `POST /api/fleet/queue/{job}/front` and `/cancel` itself.
 - The page's Connections draws it as tiers to drag hosts between ([ui.md](ui.md), #539).

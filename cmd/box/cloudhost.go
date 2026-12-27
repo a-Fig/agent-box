@@ -50,6 +50,9 @@ type cloudHost struct {
 	do      func(*http.Request) (*http.Response, error)
 	headers map[string]string
 	app     *App
+	sandbox *sandboxHost // set where box is the runner
+	// counted is the picked candidate's, for start: set when the fleet controller counts this host.
+	counted *spendCount
 }
 
 type cloudTokenFile struct {
@@ -68,6 +71,8 @@ type cloudBudget struct {
 	CapUSD     float64 `json:"capUSD"`
 	CreditUSD  float64 `json:"creditUSD"`
 	WarnAt     float64 `json:"warnAt"`
+	// SettledUSD is SpentUSD without the owner's correction, from a runner that is box.
+	SettledUSD *float64 `json:"settledUSD,omitempty"`
 }
 
 type cloudProbeResponse struct {
@@ -96,6 +101,9 @@ type cloudJobSpec struct {
 	Reason     string               `json:"reason"`
 	Source     *dash.SourceRevision `json:"source"`
 	ReportCmd  string               `json:"reportCmd,omitempty"`
+	// Counted says the fleet controller checked the cap and the jobs at once. Only box as the runner
+	// is told; a runner of its own checks its own count as well.
+	Counted bool `json:"counted,omitempty"`
 }
 
 // cloudReports is where a cloud job keeps its test reports, seen from its checkout: only the runner
@@ -191,7 +199,9 @@ func costLine(c *cloudCost) string {
 	return fmt.Sprintf("%s · ~$%.2f · ~$%.2f of $%.2f cap left", host, c.USD, left, c.CapUSD)
 }
 
-func (c *cloudHost) makeCost(j cloudJob) *cloudCost {
+// makeCost is what the job cost. month is the host's month by the fleet controller, nil when only
+// the runner counts.
+func (c *cloudHost) makeCost(j cloudJob, month *cloudBudget) *cloudCost {
 	if j.Cost == nil {
 		return nil
 	}
@@ -200,10 +210,13 @@ func (c *cloudHost) makeCost(j cloudJob) *cloudCost {
 		Kind: c.host.Kind,
 		USD:  j.Cost.USD,
 	}
-	if j.Budget != nil {
-		cost.MonthUSD = j.Budget.SpentUSD
-		cost.CapUSD = j.Budget.CapUSD
-		cost.WarnAt = j.Budget.WarnAt
+	if month == nil {
+		month = j.Budget
+	}
+	if month != nil {
+		cost.MonthUSD = month.SpentUSD
+		cost.CapUSD = month.CapUSD
+		cost.WarnAt = month.WarnAt
 	}
 	return cost
 }
@@ -298,18 +311,19 @@ func (a *App) newCloudHost(host fleetHost) (*cloudHost, error) {
 	if do == nil {
 		do = cloudHTTPClient.Do
 	}
+	var sandbox *sandboxHost
 	if k, ok := sandboxKindOf(host.Kind); ok {
-		h, err := newSandboxHost(host.Name, a.StateDir, k.New(host, headers, do), a.Now)
-		if err != nil {
+		if sandbox, err = newSandboxHost(host.Name, a.StateDir, k.New(host, headers, do), a.Now); err != nil {
 			return nil, err
 		}
-		do, headers = h.do, nil
+		do, headers = sandbox.do, nil
 	}
 	return &cloudHost{
 		host:    host,
 		do:      do,
 		headers: headers,
 		app:     a,
+		sandbox: sandbox,
 	}, nil
 }
 
@@ -426,6 +440,13 @@ func (c *cloudHost) probeStatus(ctx context.Context) (fleetCandidate, cloudProbe
 	cand.Reachable = true
 	cand.Mode = string(mode.Full)
 	cand.MaxTimeout = time.Duration(p.MaxTimeoutSec) * time.Second
+	cand.setRoom(p)
+	return cand, p
+}
+
+// setRoom says what a cloud host can take, by the figures in p.
+func (cand *fleetCandidate) setRoom(p cloudProbeResponse) {
+	cand.Sizes, cand.Unavailable = nil, ""
 	room := max(0, p.MaxConcurrent-p.Running)
 	for _, name := range p.Sizes {
 		sz, ok := mode.LookupSize(name)
@@ -449,7 +470,6 @@ func (c *cloudHost) probeStatus(ctx context.Context) (fleetCandidate, cloudProbe
 	case p.Running >= p.MaxConcurrent:
 		cand.Unavailable = fmt.Sprintf("cloud busy (%d/%d running)", p.Running, p.MaxConcurrent)
 	}
-	return cand, p
 }
 
 func (c *cloudHost) start(ctx context.Context, o RunOpts, sz mode.Size, prepared *fleetRun, maxTimeout time.Duration) (JobResult, *turnAwayInfo, error) {
@@ -494,6 +514,7 @@ func (c *cloudHost) start(ctx context.Context, o RunOpts, sz mode.Size, prepared
 		Reason:     o.Reason,
 		Source:     prepared.snap.source,
 		ReportCmd:  cloudReportCmd(),
+		Counted:    c.counted != nil && c.sandbox != nil,
 	}
 
 	f, err := os.Open(prepared.snap.bundle)
@@ -501,8 +522,8 @@ func (c *cloudHost) start(ctx context.Context, o RunOpts, sz mode.Size, prepared
 		return JobResult{Code: 1}, nil, err
 	}
 	defer f.Close()
-	if lost := c.app.confirmStart(ctx, prepared.ticket, pubID, &c.host, true); lost != nil {
-		return JobResult{State: statePaused, Code: exitPaused}, lost, nil
+	if lost := c.app.confirmStart(ctx, prepared.ticket, pubID, &c.host, true, c.starting(size, timeoutSec, maxTimeout)); lost != nil {
+		return JobResult{State: statePaused, Code: exitPaused}, lost, ctx.Err()
 	}
 
 	pr, pw := io.Pipe()
@@ -688,7 +709,8 @@ func (c *cloudHost) follow(ctx context.Context, pubID jobID, wait time.Duration,
 			}
 			cancelDrain()
 
-			r.State, r.Code, r.Digest, r.Cost = stateDone, j.exitCode(), cloudDigest(j.Report), c.makeCost(j)
+			month := c.reportEnd(ctx, pubID, j)
+			r.State, r.Code, r.Digest, r.Cost = stateDone, j.exitCode(), cloudDigest(j.Report), c.makeCost(j, month)
 			completion := completionExited
 			if j.State == "cancelled" && c.app.exists(pubID.ID, ".notified") {
 				completion = completionCancelled
@@ -704,8 +726,6 @@ func (c *cloudHost) follow(ctx context.Context, pubID jobID, wait time.Duration,
 				Cost:       r.Cost,
 				Locator:    &fleetHost{Name: c.host.Name, Kind: c.host.Kind, Endpoint: c.host.Endpoint, Mode: c.host.Mode},
 			})
-			c.reportJobEnd(ctx, pubID, j)
-			c.reportUsage(ctx)
 			return r, nil
 		case "lost":
 			if j.LogBytes > logOffset {
@@ -715,9 +735,8 @@ func (c *cloudHost) follow(ctx context.Context, pubID jobID, wait time.Duration,
 			} else if logOffset == 0 && j.Tail != "" {
 				_, _ = io.WriteString(out, j.Tail)
 			}
-			r.Cost = c.makeCost(j)
+			r.Cost = c.makeCost(j, c.reportEnd(ctx, pubID, j))
 			r.State, r.Code = statePaused, exitPaused
-			c.reportJobEnd(ctx, pubID, j)
 			return r, fmt.Errorf("%s lost job %s: it ended without an exit code, so run it again if you need its result", c.host.Name, pubID.ID)
 		}
 

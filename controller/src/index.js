@@ -141,6 +141,7 @@ const BODY_LIMITS = {
   priorities: MAX_PRIORITIES_BYTES,
   host_off: MAX_PAUSE_BYTES,
   host_limits: MAX_PAUSE_BYTES,
+  host_spend: MAX_TICKET_BYTES,
   host_notes: MAX_NOTES_REQUEST_BYTES,
   note_log: MAX_NOTES_REQUEST_BYTES,
   queue: MAX_TICKET_BYTES,

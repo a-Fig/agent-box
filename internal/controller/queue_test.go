@@ -14,7 +14,10 @@ import (
 )
 
 // The Worker runs the same steps in controller/test/queue.test.mjs.
-func TestQueueScenario(t *testing.T) {
+func TestQueueScenario(t *testing.T) { runScenario(t, "queue-scenario.json") }
+
+// runScenario runs a shared scenario's steps against a fresh manager.
+func runScenario(t *testing.T, name string) {
 	var scenario struct {
 		Now   time.Time `json:"now"`
 		Steps []struct {
@@ -28,7 +31,7 @@ func TestQueueScenario(t *testing.T) {
 			Expect any             `json:"expect"`
 		} `json:"steps"`
 	}
-	if err := json.Unmarshal(readFixture(t, "queue-scenario.json"), &scenario); err != nil {
+	if err := json.Unmarshal(readFixture(t, name), &scenario); err != nil {
 		t.Fatal(err)
 	}
 	now := scenario.Now
@@ -90,7 +93,7 @@ func TestQueueClientAndRestart(t *testing.T) {
 	if err != nil || len(got) != 2 || got[0].State != TicketReserved || got[0].Host != "pc" {
 		t.Fatalf("CheckTickets = %+v, %v", got, err)
 	}
-	if a, err := box.StartTicket(ctx, "web.1", "pc"); err != nil || a.State != TicketStarted {
+	if a, err := box.StartTicket(ctx, "web.1", "pc", nil); err != nil || a.State != TicketStarted {
 		t.Fatalf("StartTicket = %+v, %v", a, err)
 	}
 	if a, err := box.ReleaseTicket(ctx, "api.1", TicketRelease{Host: "pc", Why: WhyUnfit, Unfit: true}); err != nil || a.State != TicketGone || a.Why != WhyUnfit {
@@ -99,7 +102,7 @@ func TestQueueClientAndRestart(t *testing.T) {
 	if a, err := box.DropTicket(ctx, "web.1"); err != nil || a.State != TicketStarted {
 		t.Fatalf("DropTicket = %+v, %v", a, err)
 	}
-	if _, err := box.StartTicket(ctx, "web.1", "pc"); err == nil || err.(*APIError).Status != http.StatusConflict {
+	if _, err := box.StartTicket(ctx, "web.1", "pc", nil); err == nil || err.(*APIError).Status != http.StatusConflict {
 		t.Fatalf("a start with no ticket: %v", err)
 	}
 }
@@ -138,7 +141,7 @@ func TestQueuePassedSurvivesRestart(t *testing.T) {
 	if a, err := box.AddTicket(ctx, TicketRequest{Job: "s1.1", Size: "small", Agent: dash.Agent{Session: "b"}, Hosts: []TicketHost{{ID: "pc"}}}); err != nil || a.State != TicketReserved {
 		t.Fatalf("s1.1 = %+v, %v", a, err)
 	}
-	if _, err := box.StartTicket(ctx, "s1.1", "pc"); err != nil {
+	if _, err := box.StartTicket(ctx, "s1.1", "pc", nil); err != nil {
 		t.Fatal(err)
 	}
 	// Restart past bootSettle with 2 free CPUs; s1's committed +2 credit persists, s2 reserves (+2 pending -> 4).

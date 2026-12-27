@@ -29,7 +29,8 @@ import (
 // runner of ours, so box is the runner: sandboxHost answers the runner-v1 protocol
 // (docs/runner-protocol.md) inside this process, and cloudHost talks to it as it does to Modal's.
 // What a hosted runner would know, the jobs, the month's spend, the cap and the pause, is in a
-// state file on this machine, so each machine has its own.
+// state file on this machine, so each machine has its own. Where there is a fleet controller it adds
+// the machines' spend and jobs up, and checks the cap (cloud_spend.go).
 //
 // No process of ours stays with a job. A script in the sandbox runs it and writes down how it
 // ended, whoever asks about the job reads that, and the sandbox's own time limit ends it if nobody
@@ -378,6 +379,8 @@ func (st *sandboxState) budget(now time.Time) *cloudBudget {
 			b.SpentUSD += j.cost(now)
 		}
 	}
+	settled := b.SpentUSD
+	b.SettledUSD = &settled
 	if adj := st.Config.SpentAdjust; adj.Month == month {
 		// What settled spend can't absorb comes off running jobs', so the total is the owner's figure.
 		spent := b.SpentUSD + adj.USD
@@ -619,15 +622,17 @@ func (h *sandboxHost) get(ctx context.Context, j sandboxJob, wait int) (cloudJob
 	return out, nil
 }
 
-func (h *sandboxHost) admit(st *sandboxState) error {
+// admit checks a new job. counted says the fleet controller has checked it against every laptop's
+// spend and jobs, which this machine's own count doesn't know.
+func (h *sandboxHost) admit(st *sandboxState, counted bool) error {
 	b := st.budget(h.now())
 	active := len(st.activeJobs())
 	switch {
 	case st.Paused:
 		return runnerError(http.StatusLocked, "paused", "Runner is paused; not accepting new jobs.")
-	case b.SpentUSD+b.RunningUSD >= b.CapUSD:
+	case b.CapUSD == 0, !counted && b.SpentUSD+b.RunningUSD >= b.CapUSD: // a cap of 0 takes no job
 		return runnerError(http.StatusPaymentRequired, "budget", "Monthly spend cap ($%.2f) reached.", b.CapUSD)
-	case active >= st.Config.MaxConcurrent:
+	case !counted && active >= st.Config.MaxConcurrent:
 		return runnerError(http.StatusConflict, "busy", "Runner is at maxConcurrent (%d/%d).", active, st.Config.MaxConcurrent)
 	}
 	return nil
@@ -672,7 +677,7 @@ func (h *sandboxHost) submit(req *http.Request) (int, any, error) {
 		if spec.TimeoutSec > st.Config.MaxTimeoutSec {
 			return runnerError(http.StatusBadRequest, "timeout_cap", "Requested timeoutSec (%d) exceeds runner maxTimeoutSec (%d).", spec.TimeoutSec, st.Config.MaxTimeoutSec)
 		}
-		if err := h.admit(st); err != nil {
+		if err := h.admit(st, spec.Counted); err != nil {
 			return err
 		}
 		keep := time.Duration(st.Config.KeepSec) * time.Second

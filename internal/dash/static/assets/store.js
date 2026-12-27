@@ -26,7 +26,7 @@ const S = {
   gen: 0, // counts snapshots (a reconnect replaces the jobs, so what was fetched before may be stale)
   jobs: new Map(), // by key: running, paused and the last finished, from the state and events
   updates: null, // { latest, checkedAt } from boxd's last stable release check, or null
-  cloudHosts: new Map(), // cloud hosts by name, as box last reported them (dash.CloudHost)
+  cloudHosts: new Map(), // cloud hosts by name, as box last reported them (dash.CloudHost), with the controller's count
   cloudPaused: false, // the page's pause on cloud launches
   fleetQueue: [], // runs waiting in the controller's queue, in line order (dash.Ticket)
   controller: null, // the fleet controller's requests today (dash.ControllerUsage), or null
@@ -212,9 +212,24 @@ function applyState(st) {
   S.conn = "live";
 }
 
+// What box reported of each cloud host, and what the controller counts there for every laptop
+// (dash.CloudSpend, #874), by the host's ID. The controller's spend, cap and jobs replace box's.
+let reported = [];
+let counted = {};
+
+function countCloud() {
+  S.cloudHosts = new Map(reported.map((c) => {
+    const n = counted[cloudID(c)];
+    if (!n) return [c.name, c];
+    const budget = { ...c.budget, month: n.month, spentUSD: n.spentUSD, runningUSD: n.runningUSD, capUSD: n.capUSD };
+    return [c.name, { ...c, counted: true, budget, running: n.running, maxConcurrent: n.maxConcurrent, spentAdjust: { month: n.month, usd: n.adjustUSD } }];
+  }));
+}
+
 // The cloud fields of a state, an EventCloud or POST /api/cloud/pause's reply (dash.CloudState).
 function applyCloud(c) {
-  S.cloudHosts = new Map((c.cloud || []).map((x) => [x.name, x]));
+  reported = c.cloud || [];
+  countCloud();
   S.cloudPaused = !!c.cloudPaused;
   S.controller = c.controller || null;
 }
@@ -228,6 +243,8 @@ function applyFleet(f, oldOff = false, oldLimits = false) {
   if (!oldOff) S.hostsOff = f.hostsOff || {};
   if (!oldLimits) S.hostLimits = f.hostLimits || {};
   S.fleetQueue = f.fleetQueue || [];
+  counted = f.cloudSpend || {};
+  countCloud();
 }
 
 let es = null;
