@@ -157,11 +157,13 @@ function jobHost(j) {
   return hostEl(j.machine, tip, "job-" + j.key + "-host");
 }
 
-function jobMeta(j) {
+// linked makes the agent a link to its jobs; a row is a link itself and can't hold one.
+function jobMeta(j, linked) {
+  const agent = j.agent?.session;
   return h(
     "div",
     { class: "meta" },
-    h("span", null, icon("user"), j.agent?.session || "unknown agent", j.agent?.client ? h("span", { class: "muted" }, "· " + j.agent.client) : null),
+    h("span", null, icon("user"), agent && linked ? h("a", { href: jobsHref({ agent }), title: "This agent's jobs", "data-key": "job-" + j.key + "-agent" }, agent) : agent || "unknown agent", j.agent?.client ? h("span", { class: "muted" }, "· " + j.agent.client) : null),
     h("span", null, icon("branch"), shortRepo(j.repo), j.branch ? "@" + j.branch : ""),
     jobHost(j),
     boxName(j) && h("span", null, icon("box"), boxName(j)),
@@ -1159,13 +1161,14 @@ const boxes = {
 // before the next fetch.
 
 // since and until (ISO times) keep the jobs that started in [since, until): a span History's
-// charts open (#292). They have no select; a chip shows them and clears them.
+// charts open (#292). agent comes from a job's page: there are too many agents for a menu, and the
+// search finds them (#845). Neither has a select; a chip shows it and clears it.
 const F = { q: "", repo: "", agent: "", kind: "", machine: "", result: "", since: "", until: "" };
-const list = { jobs: [], more: false, loading: false, error: "", seq: 0 };
+const list = { jobs: [], repos: [], more: false, loading: false, error: "", seq: 0 };
 
 function matches(j) {
   const q = F.q.trim().toLowerCase();
-  if (q && ![j.reason, j.command, j.branch].some((v) => (v || "").toLowerCase().includes(q))) return false;
+  if (q && ![j.reason, j.command, j.branch, j.agent?.session].some((v) => (v || "").toLowerCase().includes(q))) return false;
   if (F.repo && shortRepo(j.repo) !== F.repo) return false;
   if (F.agent && j.agent?.session !== F.agent) return false;
   if (F.kind && j.kind !== F.kind) return false;
@@ -1177,6 +1180,10 @@ function matches(j) {
 }
 
 async function fetchJobs(more = false) {
+  if (!more) {
+    filtersToHash();
+    list.more = false; // it was the last filters'
+  }
   // The controller has no history: Jobs lists the state's jobs, filtered here.
   if (S.cloud) return changed();
   const seq = ++list.seq;
@@ -1192,6 +1199,7 @@ async function fetchJobs(more = false) {
     if (seq !== list.seq) return;
     list.jobs = more ? list.jobs.concat(page.jobs || []) : page.jobs || [];
     list.more = !!page.more;
+    list.repos = page.repos || [];
   } catch (e) {
     if (seq !== list.seq) return;
     list.error = e.message;
@@ -1228,49 +1236,64 @@ function options(label, key, values) {
     f.sel.replaceChildren(h("option", { value: "" }, label), ...values.map(([v, text]) => h("option", { value: v }, text)));
   }
   f.sel.value = F[key];
+  f.el.classList.toggle("on", !!F[key]);
   return f.el;
 }
 
 const jobs = {
   mount(el) {
     filtersFromHash();
-    let t = 0;
-    const search = h("input", { type: "search", placeholder: "Search reasons, commands, branches", "aria-label": "Search jobs", value: F.q });
+    const search = h("input", { type: "search", placeholder: "Search reasons, commands, branches, agents", "aria-label": "Search jobs", value: F.q });
     search.addEventListener("input", () => {
       F.q = search.value;
-      clearTimeout(t);
-      t = setTimeout(() => fetchJobs(), 250);
+      clearTimeout(this.typing);
+      this.typing = setTimeout(() => fetchJobs(), 250);
       this.update(el);
     });
     this.filters = h("div", { class: "filters" });
+    this.clear = h("button", { class: "btn btn-sm btn-ghost", type: "button", onclick: clearFilters }, icon("x"), "Clear");
     this.search = h("label", { class: "field search" }, icon("search"), search);
-    this.listEl = h("div", { class: "section" });
+    this.listEl = h("div", { class: "job-list" });
     this.finished = null;
     const about = S.cloud ? "Runs from your agents: each host's active jobs and last 50 finished. Older jobs live on each host's own dashboard." : "Active and finished runs from your agents.";
     el.replaceChildren(h("div", { class: "page" }, h("div", { class: "page-head" }, h("p", null, about)), h("div", { class: "section" }, this.filters, this.listEl)));
     fetchJobs();
     this.update(el);
   },
+  leave() {
+    clearTimeout(this.typing); // its fetch would put the filters in the next page's address
+    address = null; // the next visit reads its filters from the address, not a search dropped here
+  },
   update() {
+    // Back, a bookmark or the sidebar's Jobs changed the address: its filters are the page's.
+    if (filtersFromHash()) {
+      clearTimeout(this.typing);
+      this.search.querySelector("input").value = F.q;
+      fetchJobs();
+    }
     const known = allJobs();
     const hosts = hostChoices();
-    const uniq = (f) => [...new Set(known.map(f).filter(Boolean))].sort();
+    const repos = [...new Set([...list.repos, ...known.map((j) => (j.repo ? shortRepo(j.repo) : ""))])].filter(Boolean).sort();
+    const filtered = Object.values(F).some(Boolean);
+    this.search.classList.toggle("on", !!F.q);
     const fs = [
       this.search,
-      options("Repo", "repo", uniq((j) => (j.repo ? shortRepo(j.repo) : ""))),
-      options("Agent", "agent", uniq((j) => j.agent?.session)),
+      options("Repo", "repo", repos),
       options("Kind", "kind", KINDS),
       hosts.length > 1 || F.machine ? options("Host", "machine", hosts) : null,
       options("Result", "result", RESULTS),
+      F.agent ? filterChip("agent", F.agent, "user", F.agent, "Clear the agent filter", ["agent"]) : null,
       spanChip(),
+      filtered ? this.clear : null,
     ].filter(Boolean);
-    // Only when they change, so a held-open select or the focused search stays put.
-    if (fs.some((f, i) => this.filters.children[i] !== f) || fs.length !== this.filters.children.length) this.filters.replaceChildren(...fs);
+    // Only what comes or goes is touched: a held-open select closes, and the search loses the focus,
+    // when taken out and put back.
+    for (const el of [...this.filters.children]) if (!fs.includes(el)) el.remove();
+    fs.forEach((f, i) => this.filters.children[i] !== f && this.filters.insertBefore(f, this.filters.children[i] || null));
     const shown = known.filter(matches).sort((a, b) => Date.parse(b.startedAt) - Date.parse(a.startedAt));
     const live = shown.filter((j) => j.state === "running" || j.state === "paused");
     const waiting = shown.filter((j) => j.state === "queued").sort((a, b) => a.position - b.position);
     const done = shown.filter((j) => j.state === "done" || j.state === "lost");
-    const filtered = Object.values(F).some(Boolean);
     const kids = [];
     if (list.error) kids.push(h("div", { class: "banner banner-bad" }, icon("alert"), h("div", null, "Couldn't load finished jobs: " + list.error + " ", h("button", { class: "btn btn-xs btn-outline", onclick: () => fetchJobs() }, "Try again"))));
     if (live.length) kids.push(section("Running", String(live.length), h("div", { class: "group" }, live.map(finishedRow))));
@@ -1283,7 +1306,7 @@ const jobs = {
     if (!done.length) this.finished = null;
     else if (this.finished?.shows.length !== shows.length || shows.some((v, i) => v !== this.finished.shows[i])) {
       const moreBtn = list.more ? h("button", { class: "btn btn-sm btn-outline", disabled: list.loading, onclick: () => fetchJobs(true) }, list.loading ? "Loading…" : "Show older") : null;
-      this.finished = { shows, el: section("Finished", filtered ? plural(done.length, "match", "matches") : null, h("div", { class: "group" }, done.map(finishedRow)), moreBtn) };
+      this.finished = { shows, el: section("Finished", filtered ? list.more ? done.length + "+ matches" : plural(done.length, "match", "matches") : null, h("div", { class: "group" }, done.map(finishedRow)), moreBtn) };
     }
     if (!live.length && !waiting.length && !done.length) {
       if (list.loading) kids.push(empty("retry", "Loading jobs…", null));
@@ -1307,45 +1330,61 @@ function modeDot(mode) {
   return mode === "full" ? "dot-full" : mode === "shared" ? "dot-shared" : "dot-mypc";
 }
 
-// A link to Jobs filtered to f (History's bars): #jobs?kind=go-test. The filters ride in the link,
-// so a new tab or a copied link opens them too; Jobs reads them once and drops them from the
-// address, as its own selects aren't kept there.
+// A link to Jobs filtered to f: #jobs?kind=go-test. Jobs keeps its filters in its address, so a
+// reload, a bookmark or a copied link shows the same jobs (#845). address is the one the filters
+// were last read from or written to: any other one is a navigation.
+let address = null;
 function jobsHref(f) {
-  return "#jobs?" + new URLSearchParams(f);
+  const set = Object.entries(f).map(([k, v]) => [k, v.trim()]).filter(([, v]) => v);
+  return "#jobs" + (set.length ? "?" + new URLSearchParams(set) : "");
 }
 function filtersFromHash() {
-  const q = location.hash.split("?")[1];
-  if (q == null) return;
-  const p = new URLSearchParams(q);
+  if (location.hash === address) return false;
+  address = location.hash;
+  const p = new URLSearchParams(address.split("?")[1]);
   for (const k of Object.keys(F)) F[k] = p.get(k) || "";
-  history.replaceState(null, "", location.pathname + location.search + "#jobs");
+  return true;
+}
+function filtersToHash() {
+  // Replaced, not pushed: Back leaves Jobs rather than undoing a search letter by letter.
+  history.replaceState(null, "", location.pathname + location.search + jobsHref(F));
+  address = location.hash;
 }
 
-// The time span's chip, built once per span so the filter row isn't redrawn under a held select.
-let chip = null;
+// A chip for a filter with no select, built once per value so the filter row isn't redrawn under a
+// held select.
+const chips = {};
+function filterChip(id, sig, glyph, text, label, keys) {
+  if (chips[id]?.sig === sig) return chips[id].el;
+  const clear = () => {
+    for (const k of keys) F[k] = "";
+    fetchJobs();
+    focusSearch(); // the button goes with the chip
+  };
+  const el = h("span", { class: "chip" }, icon(glyph), h("span", { title: text }, text), h("button", { class: "icon-btn chip-x", type: "button", "aria-label": label, onclick: clear }, icon("x")));
+  chips[id] = { sig, el };
+  return el;
+}
 function spanChip() {
-  if (!F.since && !F.until) return (chip = null);
-  const sig = F.since + "|" + F.until;
-  if (chip?.sig === sig) return chip.el;
+  if (!F.since && !F.until) return null;
   const a = new Date(F.since), b = new Date(F.until);
   const time = (d) => d.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
   // A day of History's week or month is a UTC day: the chip names it. An hour shows its times.
   let what = F.since ? "Started after " + stamp(a) : "Started before " + stamp(b);
   if (F.since && F.until && b - a === 86400e3) what = "Started on " + a.toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric", timeZone: "UTC" }) + " (UTC)";
   else if (F.since && F.until) what = "Started " + stamp(a) + " – " + (a.toDateString() === b.toDateString() ? time(b) : stamp(b));
-  const clear = () => {
-    F.since = F.until = "";
-    fetchJobs();
-    document.querySelector(".filters input[type=search]")?.focus(); // the button goes with the chip
-  };
-  chip = { sig, el: h("span", { class: "chip" }, icon("clock"), h("span", null, what), h("button", { class: "icon-btn chip-x", "aria-label": "Clear the time filter", onclick: clear }, icon("x"))) };
-  return chip.el;
+  return filterChip("span", F.since + "|" + F.until, "clock", what, "Clear the time filter", ["since", "until"]);
+}
+function focusSearch() {
+  document.querySelector(".filters input[type=search]")?.focus();
 }
 
 function clearFilters() {
   for (const k of Object.keys(F)) F[k] = "";
-  location.hash = "#jobs";
-  jobs.mount(document.querySelector(".content"));
+  clearTimeout(jobs.typing);
+  jobs.search.querySelector("input").value = "";
+  fetchJobs();
+  focusSearch();
 }
 
 // A job: its reason, what ran, who asked, and its log. The log tails with offset from the box, and
@@ -1418,7 +1457,7 @@ const lookups = new Map();
 function waitingPage(j) {
   const now = S.jobs.get(j.key);
   const ran = now ? null : [...S.jobs.values()].find((x) => x.box === j.box && x.id === j.id && x.state !== "queued");
-  const back = h("a", { class: "btn btn-sm btn-ghost back", href: "#jobs" }, icon("back"), "Jobs");
+  const back = h("a", { class: "btn btn-sm btn-ghost back", href: jobsHref(F) }, icon("back"), "Jobs");
   if (!now) {
     const body = ran
       ? empty("list", "It has started", "This job left the queue and runs as " + jobName(ran) + ".", h("a", { class: "btn btn-sm btn-outline", href: jobLink(ran), "data-key": "ran-" + ran.key }, "Open the running job"))
@@ -1525,7 +1564,7 @@ const jobDetail = {
     this.logBox = h("div", { class: "group" }, this.logHead, tailer.pre);
     this.details = h("div", { class: "section" });
     this.files = h("div");
-    this.body = h("div", { class: "page" }, h("a", { class: "btn btn-sm btn-ghost back", href: "#jobs" }, icon("back"), "Jobs"), this.head, this.logBox, this.files, this.details);
+    this.body = h("div", { class: "page" }, h("a", { class: "btn btn-sm btn-ghost back", href: jobsHref(F) }, icon("back"), "Jobs"), this.head, this.logBox, this.files, this.details);
     el.replaceChildren(this.body);
     this.update(el);
   },
@@ -1593,7 +1632,7 @@ const jobDetail = {
     // it runs, and the paused badge says why it's gone.
     const cancel = j.state === "running" && !cloud ? control("cancel-" + j.key, hint("Kills the command, after you confirm. The job ends with exit 130, and its agent hears it was cancelled.", { host: j.machine, class: "btn btn-sm btn-danger-ghost", onclick: () => cancelJob(j) }), "Cancel job") : null;
     const kv = (k, v, tip) => h("dl", { class: "kv" }, h("dt", tip ? hint(tip, {}, "kv-" + k) : null, k), h("dd", null, v || "—"));
-    this.head.replaceChildren(h("div", { class: "group" }, h("div", { class: "row row-grid" }, h("div", null, reasonEl(j, "headline"), h("code", { class: "cmd" }, j.command), jobMeta(j)), h("div", { class: "row-control" }, jobBadge(j, "job-state"), cancel))));
+    this.head.replaceChildren(h("div", { class: "group" }, h("div", { class: "row row-grid" }, h("div", null, reasonEl(j, "headline"), h("code", { class: "cmd" }, j.command), jobMeta(j, true)), h("div", { class: "row-control" }, jobBadge(j, "job-state"), cancel))));
     this.details.replaceChildren(
       section(
         "Details",

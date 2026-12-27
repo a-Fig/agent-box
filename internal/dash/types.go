@@ -573,9 +573,12 @@ func ParseBoxQuery(q url.Values) (Box, error) {
 
 // JobsPage is GET /api/jobs: finished jobs, newest first. More is true when
 // asking again with before set to the last job's startedAt returns more.
+// Repos names every repo the history has a job of, whatever the filters and
+// the page, sorted: the choices of the page's Repo filter.
 type JobsPage struct {
-	Jobs []Job `json:"jobs"`
-	More bool  `json:"more"`
+	Jobs  []Job    `json:"jobs"`
+	More  bool     `json:"more"`
+	Repos []string `json:"repos,omitempty"`
 }
 
 // LogChunk is GET /api/jobs/{key}/log?offset=: at most MaxLogChunk bytes

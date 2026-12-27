@@ -28,7 +28,7 @@ const VIEWS = {
 // Connections (#410), not from the nav list.
 const PAGES = { ...VIEWS, settings: { title: "Settings", view: settings }, connections: { title: "Connections", view: connections } };
 
-// Routes: #overview, #boxes, #jobs, #jobs?<filters> (read once by Jobs), #jobs/<key>, #history,
+// Routes: #overview, #boxes, #jobs, #jobs?<filters> (Jobs keeps them there), #jobs/<key>, #history,
 // #settings, #connections, #fleet/<host id>.
 function route() {
   const [name, ...rest] = location.hash.slice(1).split("?")[0].split("/");

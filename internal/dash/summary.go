@@ -1,6 +1,8 @@
 package dash
 
 import (
+	"iter"
+	"maps"
 	"math"
 	"slices"
 	"strings"
@@ -157,6 +159,17 @@ func RunTimesOf(jobs []Job, start, upto time.Time) RunTimeSet {
 func RepoShort(url string) string {
 	url = strings.TrimSuffix(strings.TrimSuffix(url, "/"), ".git")
 	return url[strings.LastIndex(url, "/")+1:]
+}
+
+// RepoNames is the short names of jobs' repos, each once, sorted.
+func RepoNames(jobs iter.Seq[*Job]) []string {
+	seen := map[string]bool{}
+	for j := range jobs {
+		if name := RepoShort(j.Repo); name != "" {
+			seen[name] = true
+		}
+	}
+	return slices.Sorted(maps.Keys(seen))
 }
 
 // readThrough says whether secs of readings cover a job that took took: at least 80% of it, or all
