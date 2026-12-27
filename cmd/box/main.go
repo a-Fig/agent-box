@@ -109,9 +109,10 @@ Sizes & GPU (CPUs, RAM, disk; identical in every mode):
   CPU throwaways may reuse an idle box for the same repo and size (--fresh skips reuse).
 
 Queue & exit codes:
-  Runs that can't start now (no room, GPU busy, My PC) wait in a host's queue,
-  and box run follows the job through the queue until it finishes. If another host
-  gets room first, the job moves there under a new ID; its old ID still works.
+  Runs that can't start now (no room, GPU busy, My PC) wait in the fleet's queue, or
+  the PC's own without a fleet manager, and box run follows the job until it finishes.
+  A fleet run's snapshot stays on this machine until its turn, so it starts only while
+  something here follows it; it then gets a new job ID, and its old one still works.
   Ctrl-C leaves a job queued (follow with box job, drop with box cancel).
   GPU runs don't wait out My PC; --no-queue exits 75 immediately instead.
   box run exits with the command's exit code, 124 on --timeout, or 75 when the box
@@ -149,6 +150,8 @@ Settings:
 const advancedUsage = `Advanced: owner-only dashboard controls from the terminal (docs/box.md, "Owner's commands").
 Agents don't need these.
   box extend <name> 1h|4h|24h               extend a box's expiry and hold it until then
+  box front <id>                            move a waiting run to the front of the fleet's queue. For the owner, or
+                                            an agent they put in charge of the line; needs the host token
 `
 
 // usageText is usage with the size table filled in.
@@ -298,7 +301,7 @@ func run(ctx context.Context, a *App, args []string, stdin io.Reader) int {
 		envs := envFlags{}
 		fs.Var(envs, "env", "K=V passed to the command (repeatable; no secrets)")
 		reason := fs.String("reason", "", "required: one or two sentences (10 to 300 characters) on why this run needs a box")
-		noQueue := fs.Bool("no-queue", false, "exit 75 at once when the run can't start now, instead of waiting in the PC's queue")
+		noQueue := fs.Bool("no-queue", false, "exit 75 at once when the run can't start now, instead of waiting in the queue")
 		user := fs.Bool("user", false, "run the command as the box's ubuntu user, not root, so permission checks apply (sudo works)")
 		var keep keepFlags
 		fs.Var(&keep, "keep", "path in the checkout box pull can get for 7 days after the job, even once the box is gone (repeatable)")
@@ -509,6 +512,14 @@ func run(ctx context.Context, a *App, args []string, stdin io.Reader) int {
 			return fail(fmt.Errorf("%q is not a port (1-65535) or off", fs.Arg(1)))
 		}
 		if err := a.Expose(ctx, fs.Arg(0), port); err != nil {
+			return fail(err)
+		}
+		return 0
+	case "front":
+		if err := fs.Parse(args[1:]); err != nil || fs.NArg() != 1 {
+			return badUsage(fs, err)
+		}
+		if err := a.front(ctx, fs.Arg(0)); err != nil {
 			return fail(err)
 		}
 		return 0

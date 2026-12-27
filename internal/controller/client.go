@@ -170,6 +170,56 @@ func (c *Client) SetHostLimits(ctx context.Context, id string, l HostLimits) (Ho
 	return out, nil
 }
 
+// AddTicket calls POST /v1/queue with the client bearer token (#844): the run joins the fleet's
+// queue, and the answer is a host kept for it or its place. Sending it again only asks again. A 404
+// is a manager from before the queue.
+func (c *Client) AddTicket(ctx context.Context, t TicketRequest) (TicketAnswer, error) {
+	return postQueue[TicketAnswer](ctx, c, "", t)
+}
+
+// CheckTickets calls POST /v1/queue/check with the client bearer token: a turn for each job named,
+// and a minute more for each reservation.
+func (c *Client) CheckTickets(ctx context.Context, jobs []string) ([]TicketAnswer, error) {
+	out, err := postQueue[TicketAnswers](ctx, c, "/check", map[string]any{"jobs": jobs})
+	return out.Tickets, err
+}
+
+// StartTicket calls POST /v1/queue/{job}/start with the client bearer token, right before the run
+// starts on host. A 409 means its reservation ran out, so it must not start.
+func (c *Client) StartTicket(ctx context.Context, job, host string) (TicketAnswer, error) {
+	return postQueue[TicketAnswer](ctx, c, "/"+url.PathEscape(job)+"/start", map[string]string{"host": host})
+}
+
+// ReleaseTicket calls POST /v1/queue/{job}/release with the client bearer token: the host didn't
+// take the run. The answer is its next turn.
+func (c *Client) ReleaseTicket(ctx context.Context, job string, r TicketRelease) (TicketAnswer, error) {
+	return postQueue[TicketAnswer](ctx, c, "/"+url.PathEscape(job)+"/release", r)
+}
+
+// FrontTicket calls POST /v1/queue/{job}/front with the host bearer token. A 404 with the code
+// not_queued is a run that isn't waiting.
+func (c *Client) FrontTicket(ctx context.Context, job, by string) (TicketAnswer, error) {
+	return postQueue[TicketAnswer](ctx, c, "/"+url.PathEscape(job)+"/front", map[string]string{"by": by})
+}
+
+// DropTicket calls DELETE /v1/queue/{job}: the run is cancelled, or it ended. State is what the
+// ticket was. With the host bearer token, one that started is a 409.
+func (c *Client) DropTicket(ctx context.Context, job string) (TicketAnswer, error) {
+	var out TicketAnswer
+	err := c.doJSON(ctx, http.MethodDelete, "/v1/queue/"+url.PathEscape(job), nil, &out)
+	return out, err
+}
+
+func postQueue[T any](ctx context.Context, c *Client, path string, req any) (T, error) {
+	var out T
+	body, err := json.Marshal(req)
+	if err != nil {
+		return out, fmt.Errorf("controller: encode ticket: %w", err)
+	}
+	err = c.doJSON(ctx, http.MethodPost, "/v1/queue"+path, body, &out)
+	return out, err
+}
+
 // Notes calls GET /v1/notes: every host's notes (#478).
 func (c *Client) Notes(ctx context.Context) (NotesResponse, error) {
 	var out NotesResponse

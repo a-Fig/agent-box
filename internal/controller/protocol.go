@@ -124,6 +124,9 @@ type Fleet struct {
 	// Limits is what the owner set on cloud hosts' pages (#564), by ID, left out
 	// when nothing is. A manager from before limits never sends it.
 	Limits map[string]HostLimits `json:"limits,omitempty"`
+	// Queue is the runs waiting for a host (#844), in the order they get their turns, left out
+	// when none is. A manager from before the queue never sends it.
+	Queue []dash.Ticket `json:"queue,omitempty"`
 }
 
 // HostLimits is one cloud host's limits: a PUT /v1/hosts/{id}/limits sends the
@@ -237,8 +240,8 @@ func TrimState(st dash.State) dash.State {
 	out := st
 	out.Machines = slices.Clone(st.Machines)
 	out.Boxes = slices.Clone(st.Boxes)
-	out.Priorities, out.HostsOff, out.HostLimits = nil, nil, nil // a copy of the controller's own
-	out.Asks = nil                                               // answered on the host's own page only
+	out.Priorities, out.HostsOff, out.HostLimits, out.FleetQueue = nil, nil, nil, nil // a copy of the controller's own
+	out.Asks = nil                                                                    // answered on the host's own page only
 	if st.Jobs == nil {
 		return out
 	}

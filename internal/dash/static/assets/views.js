@@ -3,7 +3,7 @@
 // redraws only around them, so typing and scrolling survive the stream's events.
 
 import { h, icon, clock, dur, bytes, pct, shortRepo, plural, stamp, hhmm, timeEl } from "./dom.js";
-import { S, api, post, inApp, call, changed, toast, jobsOf, boxOf, machineOf, setMachine, trayAlive, noTray } from "./store.js";
+import { S, api, post, start, cloudID, inApp, call, changed, toast, jobsOf, boxOf, machineOf, setMachine, trayAlive, noTray } from "./store.js";
 import { fleetLine } from "./use.js";
 import { hint, hideTip } from "./tip.js";
 import { jobUse } from "./usage.js";
@@ -208,7 +208,7 @@ async function act(key, fn, done) {
 //
 // On Cloudflare (docs/dashboard-cloud.md, phase B) a control waits for its host up to a minute, so
 // the one in flight says it is working (aria-busy). One the controller doesn't carry (it has no
-// host: the queue, the update check) is drawn as it is, disabled, and says so; it stays focusable
+// host: the update check) is drawn as it is, disabled, and says so; it stays focusable
 // and hoverable (aria-disabled, not disabled), so its tip can say why. A host not heard from for 3
 // minutes keeps its controls, and their tip says the click may expire. working says it is in flight
 // for a control whose module keeps its own busy state (updates.js, keep.js).
@@ -639,8 +639,109 @@ function queueRow(j) {
   );
 }
 
-function queueSection(q) {
-  return section("Queue", plural(q.length, "job") + " waiting", h("div", { class: "group" }, q.map(queueRow)));
+function queueSection(q, title = "Queue") {
+  return section(title, plural(q.length, "job") + " waiting", h("div", { class: "group" }, q.map(queueRow)));
+}
+
+// The fleet's queue (#844): runs that wait for any host, in the controller's line. Their code and
+// command stay on the agent's computer, so a row has neither. The controller answers these controls
+// itself, whichever host the page comes from.
+
+const FLEET_WHY = {
+  full: "no host it may use has room",
+  busy: "no host it may use has room",
+  "gpu-busy": "the GPU is in use",
+  mypc: "the PC is in My PC",
+  paused: "cloud launches are paused",
+  cap: "the cloud hosts are at their monthly caps",
+  offline: "no host it may use has reported lately",
+  off: "the hosts it may use are off",
+};
+
+function fleetHost(id) {
+  const m = [...S.machines.values()].find((x) => (x.controllerId || x.id) === id);
+  if (m) return m.name || m.id;
+  return [...S.cloudHosts.values()].find((c) => cloudID(c) === id)?.name || id;
+}
+
+const ticketPath = (t, what) => "/api/fleet/queue/" + encodeURIComponent(t.job) + "/" + what;
+
+// boxd's stream brings the new line by itself; from Cloudflare the page asks for it.
+function ticketDone() {
+  if (S.cloud) start();
+}
+
+function cancelTicket(t) {
+  confirmDialog({
+    valid: () => S.fleetQueue.some((x) => x.job === t.job),
+    goneText: "The job left the queue.",
+    title: "Take this job out of the queue?",
+    body: "It won't run. The agent that queued it is told it was cancelled.",
+    action: "Cancel job",
+    run: () =>
+      act("ticket-cancel-" + t.job, () => post(ticketPath(t, "cancel")), () => {
+        S.fleetQueue = S.fleetQueue.filter((x) => x.job !== t.job);
+        ticketDone();
+      }),
+  });
+}
+
+function ticketButton(key, tip, cls, onclick, ...kids) {
+  return h("button", hint(tip, { class: "btn btn-xs " + cls, "data-key": key, disabled: busy.has(key), onclick }), ...kids);
+}
+
+function ticketRow(t) {
+  const key = "ticket-" + t.job;
+  const going = t.state === "reserved";
+  const why = going ? "starting on " + fleetHost(t.host) : t.asleep ? "its computer hasn't asked for a minute" : FLEET_WHY[t.why] || t.why || "about to start";
+  const whyTip = going
+    ? "A place is kept for it on this host while its computer sends the code."
+    : t.asleep
+      ? "The code is on the agent's computer, which looks asleep or closed. The job misses its turns until it is back, and keeps its place."
+      : "Queued " + stamp(t.at) + ". It starts by itself on the first host it may use that has room.";
+  const front = "ticket-front-" + t.job;
+  return h(
+    "div",
+    { class: "row row-grid", "data-key": key },
+    h(
+      "div",
+      { class: "queue-item" },
+      h("span", hint("Its place in line. A free place goes to jobs you moved to the front, then to jobs that have waited 15 minutes, then to the oldest job of the session with the fewest jobs running.", { class: "queue-pos num" }, key + "-pos"), t.position ? String(t.position) : "–"),
+      h(
+        "div",
+        null,
+        h("p", { class: "row-title" }, t.job.slice(0, t.job.indexOf("."))),
+        h("code", { class: "cmd" }, t.job),
+        h(
+          "div",
+          { class: "meta" },
+          h("span", null, icon("user"), t.agent?.session || "unknown agent", t.agent?.client ? h("span", { class: "muted" }, "· " + t.agent.client) : null),
+          h("span", null, icon("box"), sizeLabel(t.size, t.gpu)),
+          h("span", hint("The hosts it may use.", {}, key + "-hosts"), icon("cloud"), t.hosts.map(fleetHost).join(", ")),
+          h("span", hint(whyTip, {}, key + "-wait"), icon("hourglass"), untitled(timeEl("elapsed", t.at, "waiting ")), h("span", { class: "muted" }, " · " + why)),
+        ),
+      ),
+    ),
+    h(
+      "div",
+      { class: "row-control" },
+      t.front ? h("span", hint("Moved to the front: it gets the next room.", { class: "badge" }, key + "-first"), "front") : null,
+      going || (t.front && t.position === 1)
+        ? null
+        : ticketButton(front, "Puts this job first in line: it gets the next room on a host it may use, before every other job.", "btn-outline", () => act(front, () => post(ticketPath(t, "front")), ticketDone), icon("front"), "Move to front"),
+      ticketButton("ticket-cancel-" + t.job, "Takes the job out of the queue, after you confirm. It never runs, and its agent is told.", "btn-danger-ghost", () => cancelTicket(t), "Cancel"),
+    ),
+  );
+}
+
+// Both lines: the fleet's, and what waits in a PC's own (runs sent there while the controller
+// didn't answer).
+function queues(q) {
+  const f = S.fleetQueue;
+  return [
+    f.length ? section("Queue", plural(f.length, "job") + " waiting", h("div", { class: "group" }, f.map(ticketRow))) : null,
+    q.length ? queueSection(q, f.length ? "The PC's own queue" : "Queue") : null,
+  ];
 }
 
 // Overview: what is happening on the PC right now.
@@ -1115,7 +1216,7 @@ const overview = {
         ms.flatMap(banners),
         ms.length ? section("Fleet", ms.length > 1 ? plural(ms.length, "host") : null, fleetLine(ms), ms.map((m) => machineCard(m, true))) : null,
         section("Running jobs", running.length ? String(running.length) : null, h("div", { class: "group" }, running.length ? running.map((j) => runningRow(j)) : h("p", { class: "row-empty" }, "Nothing is running. Agents start jobs with box run; they show here as they start."))),
-        q.length ? queueSection(q) : null,
+        queues(q),
         section("Boxes", bx.length ? plural(bx.length, "box", "boxes") : null, h("div", { class: "group" }, bx.length ? bx.map((b) => boxRow(b, false)) : h("p", { class: "row-empty" }, "No boxes. One is made when an agent first runs something here."))),
         done.length ? section("Recently finished", h("a", { href: "#jobs" }, "All jobs →"), h("div", { class: "group" }, done.map(finishedRow))) : null,
       ),
@@ -1297,7 +1398,7 @@ const jobs = {
     const kids = [];
     if (list.error) kids.push(h("div", { class: "banner banner-bad" }, icon("alert"), h("div", null, "Couldn't load finished jobs: " + list.error + " ", h("button", { class: "btn btn-xs btn-outline", onclick: () => fetchJobs() }, "Try again"))));
     if (live.length) kids.push(section("Running", String(live.length), h("div", { class: "group" }, live.map(finishedRow))));
-    if (waiting.length) kids.push(queueSection(waiting));
+    kids.push(...(filtered ? [waiting.length ? queueSection(waiting) : null] : queues(waiting)).filter(Boolean));
     // Most events are a box's, and leave the finished jobs, nearly all of this page, as they were.
     // A finished row shows only its job, which the stream replaces rather than changes, its host's
     // name and times that tick by themselves: so the section stays while its jobs are the same

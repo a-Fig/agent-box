@@ -383,7 +383,7 @@ func TestFleetOrderLowerListedHostsNotProbed(t *testing.T) {
 }
 
 // fleetOrderRunApp is fleetDispatchTestApp with a manager at https://ctrl.test whose
-// GET /v1/fleet answers list; it counts those requests.
+// GET /v1/fleet answers list; it counts those requests. It has no queue.
 func fleetOrderRunApp(t *testing.T, ff *fakeFleet, hosts []fleetHost, list map[string]int) (*App, *bytes.Buffer, string, *atomic.Int32) {
 	t.Helper()
 	a, out, dir := fleetDispatchTestApp(t, ff, hosts)
@@ -397,6 +397,9 @@ func fleetOrderRunApp(t *testing.T, ff *fakeFleet, hosts []fleetHost, list map[s
 	a.HTTP = func(req *http.Request) (*http.Response, error) {
 		if req.URL.Host != "ctrl.test" {
 			return inner(req)
+		}
+		if strings.HasPrefix(req.URL.Path, "/v1/queue") { // a manager from before #844
+			return &http.Response{StatusCode: 404, Body: io.NopCloser(strings.NewReader("{}"))}, nil
 		}
 		body := `{"paused":false}`
 		if req.URL.Path == "/v1/fleet" {

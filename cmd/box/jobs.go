@@ -2,6 +2,7 @@ package main
 
 import (
 	"archive/tar"
+	"cmp"
 	"compress/gzip"
 	"context"
 	"errors"
@@ -194,14 +195,14 @@ func printJobs(a *App, jobs []JobInfo) error {
 		return nil
 	}
 	w := tabwriter.NewWriter(a.Out, 0, 4, 2, ' ', 0)
-	fleet := jobs[0].Host != ""
+	fleet := slices.ContainsFunc(jobs, func(j JobInfo) bool { return j.Host != "" })
 	if fleet {
 		fmt.Fprint(w, "HOST\t")
 	}
 	fmt.Fprintln(w, "JOB\tSTATE\tSTARTED\tLOG")
 	for _, j := range jobs {
 		if fleet {
-			fmt.Fprintf(w, "%s\t", j.Host)
+			fmt.Fprintf(w, "%s\t", cmp.Or(j.Host, "-")) // the fleet's queue has given it none yet
 		}
 		fmt.Fprintf(w, "%s\t%s\t%s\t%dB\n", j.Job, j.stateText(), j.Started.Format(time.RFC3339), j.LogBytes)
 	}
@@ -487,6 +488,9 @@ func (a *App) Pull(ctx context.Context, target, remote, local string) (string, e
 	lookup, err := a.lookupJob(target)
 	if err != nil {
 		return "", err
+	}
+	if lookup.ticket {
+		return "", a.ticketEnd(ctx, lookup.id.ID)
 	}
 	if lookup.cloud != nil {
 		return lookup.cloud.pullToDir(ctx, lookup.id.Bare, remote, local)

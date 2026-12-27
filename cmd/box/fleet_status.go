@@ -115,6 +115,7 @@ func (a *App) fleetStatus(ctx context.Context, dir string, listOnly bool) (Statu
 		return s, nil
 	}
 	if order, ok := readOrder(); ok {
+		s.Waiting = order.Waiting
 		for i := range min(len(s.Hosts), len(hosts)) {
 			if p, ok := order.priority(hosts[i]); ok {
 				s.Hosts[i].Priority = p

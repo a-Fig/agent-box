@@ -172,6 +172,8 @@ while any host is off.
 - `GET /api/state` carries the list as `priorities`. It carries the hosts that are off as
   `hostsOff`, host ID to `{by, at}`, and cloud hosts' limits as `hostLimits`, each left out when
   there are none.
+- The fleet's queue ([queue.md](queue.md#the-fleets-queue), #844) works the same way: `GET /api/state` carries it as
+  `fleetQueue`, and the Worker answers `POST /api/fleet/queue/{job}/front` and `/cancel` itself.
 - The page's Connections draws it as tiers to drag hosts between ([ui.md](ui.md), #539).
 - A PC's own dashboard takes the same two `POST`s and sends them on with its host token, `by` the
   tailnet login. boxd mirrors the list and the hosts off with the pause, from `GET /v1/fleet` once a

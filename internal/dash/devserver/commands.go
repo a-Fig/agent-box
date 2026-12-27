@@ -8,6 +8,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"sync"
 	"time"
 
@@ -88,7 +89,7 @@ func (s *server) handlePriorities(w http.ResponseWriter, r *http.Request) {
 	b.By, b.At = "owner@example.com", &now
 	s.mu.Lock()
 	s.sc.State.Priorities = &b
-	s.publish(dash.EventFleet, dash.FleetState{Priorities: &b, HostsOff: s.sc.State.HostsOff, HostLimits: s.sc.State.HostLimits})
+	s.publishFleet()
 	s.mu.Unlock()
 	writeJSON(w, http.StatusOK, b)
 }
@@ -113,7 +114,7 @@ func (s *server) handleHostOff(w http.ResponseWriter, r *http.Request) {
 	} else {
 		delete(st.HostsOff, r.PathValue("id"))
 	}
-	s.publish(dash.EventFleet, dash.FleetState{Priorities: st.Priorities, HostsOff: st.HostsOff, HostLimits: st.HostLimits})
+	s.publishFleet()
 	s.mu.Unlock()
 	writeJSON(w, http.StatusOK, map[string]any{"off": *b.Off, "by": by, "at": now})
 }
@@ -141,9 +142,47 @@ func (s *server) handleHostLimits(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	st.HostLimits = next
-	s.publish(dash.EventFleet, dash.FleetState{Priorities: st.Priorities, HostsOff: st.HostsOff, HostLimits: next})
+	s.publishFleet()
 	s.mu.Unlock()
 	writeJSON(w, http.StatusOK, b)
+}
+
+// handleTicket moves a run in the fleet's queue to the front, or takes it out.
+func (s *server) handleTicket(w http.ResponseWriter, r *http.Request) {
+	if r.Header.Get(dash.ControlHeader) != "1" {
+		writeJSON(w, http.StatusBadRequest, controllerError{"bad_request", "The control header is missing."})
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	q := slices.Clone(s.sc.State.FleetQueue)
+	i := slices.IndexFunc(q, func(t dash.Ticket) bool { return t.Job == r.PathValue("job") })
+	if i < 0 {
+		writeJSON(w, http.StatusConflict, controllerError{dash.CodeNotRunning, "the job isn't waiting: it has started or gone"})
+		return
+	}
+	t := q[i]
+	q = slices.Delete(q, i, i+1)
+	if r.PathValue("what") == "front" {
+		t.Front = true
+		q = append([]dash.Ticket{t}, q...)
+	}
+	n := 0
+	for i := range q {
+		if q[i].State == "waiting" && !q[i].Asleep {
+			n++
+			q[i].Position = n
+		}
+	}
+	s.sc.State.FleetQueue = q
+	s.publishFleet()
+	writeJSON(w, http.StatusOK, map[string]string{"job": t.Job, "state": t.State})
+}
+
+// publishFleet sends what the fleet controller keeps; s.mu is held.
+func (s *server) publishFleet() {
+	st := &s.sc.State
+	s.publish(dash.EventFleet, dash.FleetState{Priorities: st.Priorities, HostsOff: st.HostsOff, HostLimits: st.HostLimits, FleetQueue: st.FleetQueue})
 }
 
 func (s *server) queueCommand(w http.ResponseWriter, r *http.Request) {

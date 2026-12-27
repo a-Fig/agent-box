@@ -83,7 +83,7 @@ It uses the `incus` client's setup: the `pc` remote, its certificate and the `ag
 
 `box status` reads `user.agent-box.mode` and the caps from the project, counts slots as `limits.instances` minus existing boxes, and says how many of each size fit (see Box sizes). `box join` uses `claude` and `codex`'s own CLIs to register the MCP server, and edits JSON files in place (preserving key order, other entries and BOMs, via `cmd/box/hook.go`'s ordered JSON helpers) only where there is no CLI: Claude Code's `settings.json` for `box hook`, and Antigravity's `config/mcp_config.json` (in `$GEMINI_HOME`, standalone `~/.gemini` and T3 Code's provider homes under `~/.t3/userdata/providers/antigravity/*`). Env names that look like secrets are refused, since boxes are shared.
 
-`box run`:
+`box run` (with a fleet manager, it asks which host may take the run before it sends anything, and waits in line while none can: [queue.md](queue.md)):
 1. Snapshots the worktree as a git commit without touching the user's index: a temporary `GIT_INDEX_FILE`, add everything not ignored, then `write-tree` and `commit-tree`. It sends a `git bundle` with `incus file push`, without the commits the box has already ([box.md](box.md#git-state-and-provenance)), and checks the commit out in `/work/<repo>`.
 2. Runs the command with an Incus exec of `bash -lc`, under `nohup` with output going to `/work/.box/<job>.log`, so a dropped connection loses nothing. `box job <id>` reattaches with `tail -f`.
 3. Exits with the remote exit code, or 75 when the run can't go ahead and wasn't queued (`--no-queue`, a box paused mid-run, the PC out of reach), so callers can fall back to running locally.

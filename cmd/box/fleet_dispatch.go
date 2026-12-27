@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -21,6 +22,10 @@ type turnAwayInfo struct {
 	// draining: the host began an idle shutdown under the run (#439). It is probed again,
 	// which finds it asleep, and woken.
 	draining bool
+	// lost: the fleet manager gave the run's turn to another (fleet_ticket.go).
+	lost bool
+	// unfit: the host could never take the run. capped: it reached its monthly cap.
+	unfit, capped bool
 }
 
 type fleetRun struct {
@@ -30,6 +35,22 @@ type fleetRun struct {
 	ref  string
 
 	cloudPaused string // why this run may not start on a cloud host, once it has read a pause
+
+	ticket *ticketRun // its place in the fleet's queue; nil when no manager has one
+}
+
+// fleetRefusal is why routeRun started and queued nothing.
+type fleetRefusal struct {
+	pick       fleetPick
+	candidates []fleetCandidate
+	// setupErr is what went wrong on the last host that failed to set the run up, and
+	// failedSetup that attempt's result.
+	setupErr    error
+	failedSetup JobResult
+	// capacityHost is the last host that ran out of something, and limits what.
+	capacityHost *App
+	limits       []string
+	lost         bool // its turn passed
 }
 
 // runDispatch routes a validated RunOpts either directly to the default host
@@ -104,42 +125,93 @@ func (a *App) runFleet(ctx context.Context, o RunOpts, sz mode.Size, targets []f
 		// most 2 s, and only on the error paths before the list is applied).
 		defer order()
 	}
-	movable := len(targets) > 1 && o.Box == "" && o.moving == nil // before the order's switched-off hosts matter
-	var prepared fleetRun
-	if o.moving != nil {
-		prepared = *o.moving
-	} else {
-		rp, err := openRepo(ctx, a.R, o.Dir)
-		if err != nil {
-			return JobResult{Code: 1}, err
-		}
-		a.warnSubmodules(ctx, rp.Top)
-		prepared = fleetRun{repo: rp, info: a.runInfo(ctx, rp, o, sz)}
+	rp, err := openRepo(ctx, a.R, o.Dir)
+	if err != nil {
+		return JobResult{Code: 1}, err
 	}
+	a.warnSubmodules(ctx, rp.Top)
+	prepared := fleetRun{repo: rp, info: a.runInfo(ctx, rp, o, sz), ref: a.Now().UTC().Format("20060102-150405") + "-" + a.Rand()}
 	defer func() {
 		if prepared.snap.bundle != "" {
 			os.RemoveAll(filepath.Dir(prepared.snap.bundle))
 		}
 	}()
-	rp, info := prepared.repo, prepared.info
-	box := o.Box
-	if box == "" {
-		box = rp.Name
-	}
-	if !validBox.MatchString(box) {
+	if box := cmp.Or(o.Box, rp.Name); !validBox.MatchString(box) {
 		return JobResult{Code: 2}, fmt.Errorf("bad box name %q", box)
 	}
-	pickReq := fleetPickRequest(o, sz, rp)
 	if order != nil {
 		list, _ := order()
 		targets = list.apply(targets)
 	}
+	if o.Box == "" { // a named box has its room already, so its runs wait for nobody
+		if r, asked, err := a.askFleet(ctx, o, sz, targets, &prepared); asked {
+			return r, err
+		}
+	}
+	r, refused, err := a.routeRun(ctx, o, sz, targets, &prepared)
+	if refused == nil {
+		return r, err
+	}
+	return a.refuseRun(ctx, o, sz, prepared.info, refused)
+}
+
+// snapshotRun takes the worktree's snapshot, once.
+func (a *App) snapshotRun(ctx context.Context, prepared *fleetRun) (err error) {
+	if prepared.snap.bundle == "" {
+		prepared.snap, err = snapshot(ctx, a.R, prepared.repo.Top, prepared.ref)
+	}
+	return err
+}
+
+// refuseRun says why nothing started, and what would fit.
+func (a *App) refuseRun(ctx context.Context, o RunOpts, sz mode.Size, info jobMeta, refused *fleetRefusal) (JobResult, error) {
+	pick, candidates := refused.pick, refused.candidates
+	if pick.Invalid {
+		return JobResult{Code: 2}, fmt.Errorf("%s", pick.Reason)
+	}
+	if refused.setupErr != nil {
+		return refused.failedSetup, refused.setupErr
+	}
+	reporter := a
+	var detail *capacityDetail
+	switch {
+	case len(candidates) == 1:
+		reporter = a.jobHostApp(candidates[0].Host)
+		if candidates[0].Host.Kind == "" {
+			detail = reporter.capacityHint(ctx, sz, o.Box, pick.Limits)
+		} else if len(pick.Limits) != 0 {
+			detail = &capacityDetail{Limits: pick.Limits}
+		}
+	case refused.capacityHost != nil:
+		reporter = refused.capacityHost
+		detail = reporter.capacityHint(ctx, sz, o.Box, refused.limits)
+	case len(pick.Limits) != 0:
+		detail = &capacityDetail{Limits: pick.Limits}
+	}
+	msg := pick.Reason + "; nothing started"
+	r := JobResult{State: statePaused, Code: exitPaused, Capacity: detail}
+	if detail != nil {
+		msg = "refused: " + msg
+		r.Host = reporter.jobHostName
+	}
+	if len(candidates) == 1 && pick.Why != "" && candidates[0].BoxdAvailable {
+		reporter.refuse(ctx, msg, info, pick.Why)
+	} else {
+		fmt.Fprintln(a.Err, "box:", msg)
+	}
+	reporter.printCapacity(detail)
+	return r, nil
+}
+
+// routeRun starts the run on the best of targets that takes it, or puts it in the best queue. A
+// refusal means that none did.
+func (a *App) routeRun(ctx context.Context, o RunOpts, sz mode.Size, targets []fleetHost, prepared *fleetRun) (JobResult, *fleetRefusal, error) {
+	rp, info := prepared.repo, prepared.info
+	box := cmp.Or(o.Box, rp.Name)
+	pickReq := fleetPickRequest(o, sz, rp)
 	candidates, rest := a.probeFleetTiers(ctx, nil, targets, pickReq, info.Repo, &prepared.cloudPaused)
 
-	var failedSetup JobResult
-	var setupErr error
-	var lastCapacityHost *App
-	var lastLimits []string
+	refused := &fleetRefusal{}
 	redrained := map[string]bool{} // hosts that began an idle shutdown under this run
 	for {
 		a.holdCloudPause(candidates, &prepared.cloudPaused) // a host woken below can have a pause to report
@@ -149,44 +221,8 @@ func (a *App) runFleet(ctx context.Context, o RunOpts, sz mode.Size, targets []f
 			continue
 		}
 		if pick.Action == pickRefuse {
-			if pick.Invalid {
-				return JobResult{Code: 2}, fmt.Errorf("%s", pick.Reason)
-			}
-			if setupErr != nil {
-				if o.moving != nil {
-					failedSetup = JobResult{Code: failedSetup.Code} // no job to follow
-				}
-				return failedSetup, setupErr
-			}
-			reporter := a
-			var detail *capacityDetail
-			switch {
-			case len(candidates) == 1:
-				reporter = a.jobHostApp(candidates[0].Host)
-				if candidates[0].Host.Kind == "" {
-					detail = reporter.capacityHint(ctx, sz, o.Box, pick.Limits)
-				} else if len(pick.Limits) != 0 {
-					detail = &capacityDetail{Limits: pick.Limits}
-				}
-			case lastCapacityHost != nil:
-				reporter = lastCapacityHost
-				detail = reporter.capacityHint(ctx, sz, o.Box, lastLimits)
-			case len(pick.Limits) != 0:
-				detail = &capacityDetail{Limits: pick.Limits}
-			}
-			msg := pick.Reason + "; nothing started"
-			r := JobResult{State: statePaused, Code: exitPaused, Capacity: detail}
-			if detail != nil {
-				msg = "refused: " + msg
-				r.Host = reporter.jobHostName
-			}
-			if len(candidates) == 1 && pick.Why != "" && candidates[0].BoxdAvailable {
-				reporter.refuse(ctx, msg, info, pick.Why)
-			} else {
-				fmt.Fprintln(a.Err, "box:", msg)
-			}
-			reporter.printCapacity(detail)
-			return r, nil
+			refused.pick, refused.candidates = pick, candidates
+			return JobResult{}, refused, nil
 		}
 
 		// An asleep overflow host is woken, then probed and routed like any host (#439).
@@ -195,13 +231,8 @@ func (a *App) runFleet(ctx context.Context, o RunOpts, sz mode.Size, targets []f
 			continue
 		}
 
-		if prepared.snap.bundle == "" {
-			prepared.ref = a.Now().UTC().Format("20060102-150405") + "-" + a.Rand()
-			snap, err := snapshot(ctx, a.R, rp.Top, prepared.ref)
-			if err != nil {
-				return JobResult{Code: 1}, err
-			}
-			prepared.snap = snap
+		if err := a.snapshotRun(ctx, prepared); err != nil {
+			return JobResult{Code: 1}, nil, err
 		}
 		selected := pick.Host
 		candidate := findCandidate(candidates, selected)
@@ -214,14 +245,17 @@ func (a *App) runFleet(ctx context.Context, o RunOpts, sz mode.Size, targets []f
 				var ch *cloudHost
 				ch, err = hostApp.newCloudHost(selected)
 				if err != nil {
-					return JobResult{Code: 1}, err
+					return JobResult{Code: 1}, nil, err
 				}
-				r, away, err = ch.start(ctx, o, sz, &prepared)
+				r, away, err = ch.start(ctx, o, sz, prepared)
 			} else {
-				r, away, err = hostApp.runOnHost(ctx, o, sz, &selected, &prepared)
+				r, away, err = hostApp.runOnHost(ctx, o, sz, &selected, prepared)
 			}
 			if away == nil || ctx.Err() != nil {
-				return r, err
+				return r, nil, err
+			}
+			if away.lost {
+				return r, &fleetRefusal{lost: true}, nil
 			}
 			if selected.overflow() && !redrained[selected.Name] && (away.draining || a.wentDown(ctx, selected)) {
 				// The host began its idle shutdown under the run: nothing started, so it
@@ -236,10 +270,10 @@ func (a *App) runFleet(ctx context.Context, o RunOpts, sz mode.Size, targets []f
 				continue
 			}
 			if err != nil {
-				failedSetup, setupErr = r, fmt.Errorf("%s: %w", selected.Name, err)
+				refused.failedSetup, refused.setupErr = r, fmt.Errorf("%s: %w", selected.Name, err)
 			}
 			if len(away.queue.limits) > 0 {
-				lastCapacityHost, lastLimits = hostApp, away.queue.limits
+				refused.capacityHost, refused.limits = hostApp, away.queue.limits
 			}
 			candidate.startRefusal = away
 			continue
@@ -254,29 +288,26 @@ func (a *App) runFleet(ctx context.Context, o RunOpts, sz mode.Size, targets []f
 			} else if !o.New && !sz.GPU && queueSizeMismatch(o, box, sz, *candidate) {
 				hostApp.warn(fmt.Sprintf("box: %s is %s, so this run uses a throwaway %s box", box, mode.SizeText(candidate.RepoBox.Size), mode.SizeText(sz.Label())))
 			}
-			q = fleetQueueRun(o, prepared, box, sz, &selected, *candidate, pick.Why)
+			q = fleetQueueRun(o, *prepared, box, sz, &selected, *candidate, pick.Why)
 		}
 		q.limits = pick.Limits
 		r, msg, failure := hostApp.enqueue(ctx, q)
 		if msg == "" {
-			if movable {
-				a.savePlan(r.Job, o, prepared)
-			}
-			return r, nil
+			return r, nil, nil
 		}
 		// Only try another queue when boxd explicitly rejected the request.
 		// A lost reply can mean the job was accepted and may already be running.
 		switch failure {
 		case queueRejected:
 			if len(q.limits) > 0 {
-				lastCapacityHost, lastLimits = hostApp, q.limits
+				refused.capacityHost, refused.limits = hostApp, q.limits
 			}
 			candidate.BoxdAvailable = false
 			candidate.queueError = msg
 		case queueInvalid:
-			return JobResult{Host: selected.Name, Code: 1}, fmt.Errorf("%s: %s", selected.Name, msg)
+			return JobResult{Host: selected.Name, Code: 1}, nil, fmt.Errorf("%s: %s", selected.Name, msg)
 		default:
-			return JobResult{Host: selected.Name, Code: 1}, fmt.Errorf("%s: queue submission could not be confirmed: %s. Check box jobs for the job before retrying", selected.Name, msg)
+			return JobResult{Host: selected.Name, Code: 1}, nil, fmt.Errorf("%s: queue submission could not be confirmed: %s. Check box jobs for the job before retrying", selected.Name, msg)
 		}
 	}
 }
@@ -293,7 +324,6 @@ func fleetPickRequest(o RunOpts, sz mode.Size, rp repo) pickRequest {
 		Queue:         o.Queue,
 		Wake:          o.Wake,
 		User:          o.User,
-		Moving:        o.moving != nil,
 	}
 	if len(pinnedHosts(o.Host)) != 1 { // a run pinned to one host goes nowhere else, so the runner's own refusal says it best
 		req.Timeout = o.Timeout
@@ -339,17 +369,19 @@ func (a *App) followQueuedResult(ctx context.Context, r JobResult) (JobResult, e
 	}
 	target := a.jobHostApp(*r.fleetHost)
 	res, err := target.followQueuedJob(ctx, id, true)
-	if res.Job == r.Job { // else it moved to another host
-		res.Host = r.Host
-		res.fleetHost = r.fleetHost
-	}
+	res.Host, res.fleetHost = r.Host, r.fleetHost
 	return res, err
 }
 
 // cancelQueuedResult removes a queued job from the destination host's queue,
 // sending the bare job ID to boxd when fleet-dispatched.
 func (a *App) cancelQueuedResult(ctx context.Context, r JobResult) error {
-	a.dropPlan(r.Job)
+	if a.isTicket(r.Job) {
+		if a.cancelTicket(ctx, r.Job) != "" {
+			return errNotQueued
+		}
+		return nil
+	}
 	if r.fleetHost == nil {
 		return a.cancelQueued(ctx, r.Job)
 	}

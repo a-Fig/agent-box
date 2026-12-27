@@ -93,7 +93,7 @@ func (s *MemServer) handlePutPriorities(w http.ResponseWriter, r *http.Request, 
 	writeJSON(w, http.StatusOK, p)
 }
 
-func (s *MemServer) handleFleet(w http.ResponseWriter) {
+func (s *MemServer) handleFleet(w http.ResponseWriter, now time.Time) {
 	s.mu.Lock()
 	pauseErr := s.loadPauseLocked()
 	prioErr := s.loadPrioritiesLocked()
@@ -101,6 +101,7 @@ func (s *MemServer) handleFleet(w http.ResponseWriter) {
 	limitsErr := s.loadLimitsLocked()
 	f := Fleet{CloudPause: s.pause, Priorities: s.priorities, Off: maps.Clone(s.off), Limits: maps.Clone(s.limits)}
 	f.Priorities.Hosts = maps.Clone(s.priorities.Hosts)
+	f.Queue, _ = s.queueViewLocked(now) // only shown, so one that can't be read is left out
 	s.mu.Unlock()
 	// Box takes an error here as paused, as it does from GET /v1/cloud/pause.
 	if pauseErr != nil {

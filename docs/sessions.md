@@ -116,7 +116,7 @@ happens to boxes left frozen is in [services.md](services.md#what-happens-to-it)
 
 ## Not built
 
-- **A place in the queue.** A box can't reach boxd, so a `box_run` from a session that finds no room
+- **A place in a queue.** A box can't reach boxd or the fleet manager, so a `box_run` from a session that finds no room
   is refused, not queued (#741).
 - **Moving a thread between hosts** when the owner switches to My PC. It freezes there.
 - **Other agents than Claude Code.** T3 Code offers what is installed in the sessions box; whether

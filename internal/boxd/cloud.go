@@ -26,8 +26,8 @@ import (
 // and boxd mirrors it, so the tailnet page and the Cloudflare page show one switch.
 
 //
-// The same goes for the tier list, which hosts are off (#568) and the cloud hosts' limits (#564), but
-// only with a controller: without one they aren't kept anywhere, and the page can't set them.
+// The same goes for the tier list, which hosts are off (#568), the cloud hosts' limits (#564) and the
+// fleet's queue (#844), but only with a controller: without one they aren't kept anywhere, and the page can't set them.
 
 // fleetTimeout bounds a call to the controller from the page.
 const fleetTimeout = 5 * time.Second
@@ -38,6 +38,8 @@ func (s *Server) cloudRoutes(mux *http.ServeMux) {
 	mux.Handle("POST /api/fleet/priorities", control(http.HandlerFunc(s.fleetPriorities)))
 	mux.Handle("POST /api/hosts/{id}/off", control(http.HandlerFunc(s.hostOff)))
 	mux.Handle("POST /api/hosts/{id}/limits", control(http.HandlerFunc(s.hostLimits)))
+	mux.Handle("POST /api/fleet/queue/{job}/front", control(http.HandlerFunc(s.fleetTicket)))
+	mux.Handle("POST /api/fleet/queue/{job}/cancel", control(http.HandlerFunc(s.fleetTicket)))
 }
 
 func (s *Server) cloudUsage(w http.ResponseWriter, r *http.Request) {
@@ -169,6 +171,28 @@ func (s *Server) hostLimits(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// fleetTicket moves a run waiting in the controller's queue to the front, or takes it out (#844).
+func (s *Server) fleetTicket(w http.ResponseWriter, r *http.Request) {
+	job, front := r.PathValue("job"), strings.HasSuffix(r.URL.Path, "/front")
+	s.setFleet(w, r, func(ctx context.Context) (any, error) {
+		var got controller.TicketAnswer
+		var err error
+		if front {
+			got, err = s.Controller.FrontTicket(ctx, job, by(r))
+		} else if got, err = s.Controller.DropTicket(ctx, job); err == nil && got.State == controller.TicketGone {
+			err = &controller.APIError{Status: http.StatusNotFound, Code: "not_queued"}
+		}
+		if err != nil {
+			return nil, err
+		}
+		// Every place in the line may have changed, so the page takes the whole line.
+		if f, err := s.Controller.Fleet(ctx); err == nil {
+			s.W.setFleet(func(st *dash.FleetState) { st.FleetQueue = f.Queue })
+		}
+		return got, nil
+	})
+}
+
 // setFleet answers with what save returns once the controller has taken a change, under pauseMu as
 // cloudPause is.
 func (s *Server) setFleet(w http.ResponseWriter, r *http.Request, save func(context.Context) (any, error)) {
@@ -190,6 +214,8 @@ func (s *Server) setFleet(w http.ResponseWriter, r *http.Request, save func(cont
 	switch errors.As(err, &api); {
 	case api != nil && api.Status == http.StatusBadRequest:
 		writeError(w, http.StatusBadRequest, dash.CodeBadRequest, api.Message)
+	case api != nil && (api.Code == "not_queued" || api.Code == "started"):
+		writeError(w, http.StatusConflict, dash.CodeNotRunning, "the job isn't waiting: it has started or gone")
 	case api != nil && (api.Status == http.StatusNotFound || api.Status == http.StatusMethodNotAllowed):
 		writeError(w, http.StatusBadGateway, dash.CodeController, "The fleet controller is too old for this, so nothing changed. Update it first.")
 	default:
@@ -224,7 +250,7 @@ func readFleet(ctx context.Context, c *controller.Client) (controller.CloudPause
 		return controller.CloudPause{}, nil, err
 	}
 	list := dash.Priorities(f.Priorities)
-	st := &dash.FleetState{Priorities: &list, HostLimits: f.Limits}
+	st := &dash.FleetState{Priorities: &list, HostLimits: f.Limits, FleetQueue: f.Queue}
 	for id, off := range f.Off {
 		if st.HostsOff == nil {
 			st.HostsOff = map[string]dash.HostOff{}
