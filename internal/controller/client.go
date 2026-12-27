@@ -11,6 +11,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/a-Fig/agent-box/internal/dash"
 )
 
 // DefaultTimeout bounds controller HTTP requests when the caller's context has no deadline.
@@ -186,8 +188,27 @@ func (c *Client) CheckTickets(ctx context.Context, jobs []string) ([]TicketAnswe
 
 // StartTicket calls POST /v1/queue/{job}/start with either token, right before the run starts on
 // host. A 409 means its reservation ran out, so it must not start.
-func (c *Client) StartTicket(ctx context.Context, job, host string) (TicketAnswer, error) {
-	return postQueue[TicketAnswer](ctx, c, "/"+url.PathEscape(job)+"/start", map[string]string{"host": host})
+//
+// spend is for a cloud host (#874): the job counts there from now on, unless the host is at its cap
+// (409 cap) or its jobs at once (409 busy), and then the ticket waits again.
+func (c *Client) StartTicket(ctx context.Context, job, host string, spend *SpendReport) (TicketAnswer, error) {
+	body := map[string]any{"host": host}
+	if spend != nil {
+		body["spend"] = spend
+	}
+	return postQueue[TicketAnswer](ctx, c, "/"+url.PathEscape(job)+"/start", body)
+}
+
+// ReportSpend calls POST /v1/hosts/{id}/spend with the client bearer token (#874), and returns the
+// host's month as the manager counts it. A 404 is a manager from before that.
+func (c *Client) ReportSpend(ctx context.Context, id string, r SpendReport) (dash.CloudSpend, error) {
+	var out dash.CloudSpend
+	body, err := json.Marshal(r)
+	if err != nil {
+		return out, fmt.Errorf("controller: encode spend: %w", err)
+	}
+	err = c.doJSON(ctx, http.MethodPost, "/v1/hosts/"+url.PathEscape(id)+"/spend", body, &out)
+	return out, err
 }
 
 // ReleaseTicket calls POST /v1/queue/{job}/release with either token: the host didn't take the run.

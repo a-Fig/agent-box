@@ -168,6 +168,10 @@ func (s *Server) hostLimits(w http.ResponseWriter, r *http.Request) {
 			}
 			f.HostLimits[id] = got
 		})
+		// The host's month has the correction in it, and the cap.
+		if f, err := s.Controller.Fleet(ctx); err == nil {
+			s.W.setFleet(func(st *dash.FleetState) { st.CloudSpend = f.Spend })
+		}
 		return got, nil
 	})
 }
@@ -252,7 +256,7 @@ func readFleet(ctx context.Context, c *controller.Client) (controller.CloudPause
 		return controller.CloudPause{}, nil, err
 	}
 	list := dash.Priorities(f.Priorities)
-	st := &dash.FleetState{Priorities: &list, HostLimits: f.Limits, FleetQueue: f.Queue}
+	st := &dash.FleetState{Priorities: &list, HostLimits: f.Limits, FleetQueue: f.Queue, CloudSpend: f.Spend}
 	for id, off := range f.Off {
 		if st.HostsOff == nil {
 			st.HostsOff = map[string]dash.HostOff{}

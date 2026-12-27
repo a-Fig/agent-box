@@ -6,6 +6,7 @@
 // Times here are Unix milliseconds; answers have them as RFC 3339.
 import { HOST_ID_RE, TICKET_JOB_RE, isPlainObject, jsonError, jsonResponse, toRFC3339 } from "./http.js";
 import { MAX_PRIORITIES_BY, MAX_PRIORITY } from "./priorities.js";
+import { Spend, checkReport, oldBoxCost } from "./spend.js";
 
 const SEC = 1000;
 const HOUR = 3600 * SEC;
@@ -43,6 +44,7 @@ function toWaiting(t) {
   delete t.since;
   delete t.until;
   delete t.startedAt;
+  delete t.spend;
   delete t.passedJobs;
   delete t.passedCPU;
 }
@@ -68,6 +70,9 @@ export function roomOf(state, seenMs) {
     holding: list(state?.jobs).some((j) => j.state === "queued" && j.holding === true),
   };
 }
+
+// Why a host can't run a ticket, however long it waits there.
+const CANT_RUN = new Set(["off", "paused", "cap", "offline", "mypc"]);
 
 const NONE = { cpu: 0, memory: 0, instances: 0, disk: 0, gpu: 0 };
 const FIGURES = Object.keys(NONE);
@@ -99,7 +104,7 @@ const smaller = (a, b) => a.cpu > 0 && a.cpu <= b.cpu && a.memory <= b.memory &&
 // the oldest of the session with the fewest runs. One of the first two kinds that finds no room
 // holds the next room of its best eligible user-managed host: no other run gets a new box there.
 // Returns [{t, host, why, passed, passedCPU}].
-function planLine({ now, tickets, live, prio, off, paused, rooms, marks }) {
+function planLine({ now, tickets, live, prio, off, limits, paused, rooms, marks, refuses }) {
   const leased = new Map();
   const held = new Set();
   const holdingTickets = new Set();
@@ -129,12 +134,13 @@ function planLine({ now, tickets, live, prio, off, paused, rooms, marks }) {
     lease(t.host, need(r, t).n);
   };
 
-  // Why host can't take t now, "" when it can. mayHold: only room is missing there, and enough of
-  // it comes free by itself.
-  const attempt = (t, h) => {
+  // Why host can't take t now, "" when it can, before the queue wait. mayHold: only room is missing
+  // there, and enough of it comes free by itself.
+  const check = (t, h) => {
     const no = (why, mayHold = false) => ({ why, mayHold });
     if (Object.hasOwn(off, h.id)) return no("off");
     if (h.cloud && paused) return no("paused");
+    if (h.cloud && refuses(h.id)) return no(refuses(h.id));
     const mark = marks.get(markKey(h.id, t.gpu));
     if (mark && now < mark.until) return no(mark.why);
     const r = rooms.get(h.id);
@@ -159,6 +165,34 @@ function planLine({ now, tickets, live, prio, off, paused, rooms, marks }) {
       return no("full", !gpuTaken && r.most !== null && fits(r.most, n));
     }
     return no("");
+  };
+
+  // Whether h could run t now or once other runs there end.
+  const canRun = (t, h) => {
+    if (CANT_RUN.has(check(t, h).why)) return false;
+    const r = rooms.get(h.id);
+    if (h.cloud || !r || r.most === null || ownBox(r, t, h.id)) return true;
+    const { ok, n } = need(r, t);
+    return !ok || fits(r.most, n);
+  };
+
+  // How long t waits in line before h may take it: what the owner set for h, less the least set for
+  // any host that can run t, so a run never waits for a host that isn't coming. One that is only full
+  // counts as able to run it. A run that can't wait goes at once.
+  const waitSet = (h) => (Object.hasOwn(limits, h.id) ? (limits[h.id].queueWaitSec ?? 0) : 0);
+  const queueWait = (t, h) => {
+    const own = waitSet(h);
+    if (own === 0 || t.noWait) return 0;
+    let least = own;
+    for (const o of t.hosts) if (waitSet(o) < least && canRun(t, o)) least = waitSet(o);
+    return (own - least) * SEC;
+  };
+
+  // check, and whether t has waited long enough for h. Until it has, h holds no room for it either.
+  const attempt = (t, h) => {
+    const { why, mayHold } = check(t, h);
+    if ((why === "" || mayHold) && now < t.at + queueWait(t, h)) return { why: why || "queue-wait", mayHold: false };
+    return { why, mayHold };
   };
 
   // Whether t has reached its 1x-CPU pass budget on user-managed host h and room alone can start
@@ -216,7 +250,8 @@ function planLine({ now, tickets, live, prio, off, paused, rooms, marks }) {
         p.why = "";
         break;
       }
-      if (p.why === "" || p.why === "off") p.why = why;
+      // A host held back only by its queue wait would take the run, so that wait is the reason.
+      if (p.why === "" || p.why === "off" || why === "queue-wait") p.why = why;
       if (mayHold && !held.has(h.id) && !holdingTickets.has(t) && holds === "") {
         if (rk === 0) {
           holds = h.id;
@@ -336,6 +371,8 @@ export class Queue {
   // about came back to life with each reload, and took the turns of runs that could go (#866).
   #asked = new Map();
   #marks = new Map(); // hosts that refused a run: {at, until, why}
+  #spend = null; // the cloud hosts' months (spend.js), loaded and saved with the tickets
+  #savedSpend = "{}";
 
   constructor(sql) {
     this.#sql = sql;
@@ -344,6 +381,8 @@ export class Queue {
   static ensureSchema(sql) {
     // One row a ticket, its rowid the order they joined in, doc the ticket.
     sql.exec("CREATE TABLE IF NOT EXISTS tickets (job TEXT PRIMARY KEY, doc TEXT NOT NULL)");
+    // One row: what each cloud host has spent this month, as spend.js keeps it (#874).
+    sql.exec("CREATE TABLE IF NOT EXISTS spend (id INTEGER PRIMARY KEY CHECK (id = 1), doc TEXT NOT NULL)");
   }
 
   #revertPassed(t) {
@@ -367,6 +406,8 @@ export class Queue {
       const rows = this.#sql.exec("SELECT job, doc FROM tickets ORDER BY rowid").toArray();
       this.#tickets = rows.map((r) => JSON.parse(r.doc));
       this.#saved = new Map(rows.map((r) => [r.job, r.doc]));
+      this.#savedSpend = this.#sql.exec("SELECT doc FROM spend").toArray()[0]?.doc ?? "{}";
+      this.#spend = new Spend(JSON.parse(this.#savedSpend));
     }
     // Reservations that ran out, started runs nobody ended, and tickets a day old.
     for (const t of this.#tickets) {
@@ -374,6 +415,8 @@ export class Queue {
         this.#revertPassed(t);
         toWaiting(t);
       }
+      // Its laptop went away: the job counts for as long as it could have run.
+      if (t.state === "started" && now >= t.until && t.spend) this.#spend.owe(t, t.until, now);
     }
     this.#tickets = this.#tickets.filter(
       (t) => !(t.state === "started" && now >= t.until) && !(t.state === "waiting" && now - t.at >= QUEUE_MAX_AGE_MS)
@@ -395,6 +438,11 @@ export class Queue {
       this.#sql.exec("DELETE FROM tickets WHERE job = ?", job);
       this.#saved.delete(job);
     }
+    const spend = JSON.stringify(this.#spend);
+    if (spend !== this.#savedSpend) {
+      this.#sql.exec("INSERT INTO spend (id, doc) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET doc = excluded.doc", spend);
+      this.#savedSpend = spend;
+    }
   }
 
   #ticket(job) {
@@ -407,7 +455,12 @@ export class Queue {
   }
 
   #plan(now, fleet) {
+    const why = new Map();
     return planLine({
+      refuses: (id) => {
+        if (!why.has(id)) why.set(id, this.#spend.leavesOut(id, this.#tickets, fleet.limits[id], now));
+        return why.get(id);
+      },
       ...fleet,
       now,
       tickets: this.#tickets,
@@ -493,7 +546,29 @@ export class Queue {
     ];
   }
 
-  // Answers a queue route. fleet is {prio, off, paused, rooms}; body the request's JSON, undefined
+  // GET /v1/fleet's spend: each cloud host's month.
+  spend(now, fleet) {
+    this.#load(now);
+    return this.#spend.all(this.#tickets, fleet.limits, now);
+  }
+
+  // POST /v1/hosts/{id}/spend: box reports what it or the runner has counted, and gets the month.
+  report(id, body, now, fleet) {
+    this.#load(now);
+    if (!HOST_ID_RE.test(id)) return jsonError(400, "bad_request", "Invalid host ID.");
+    const { report, error } = checkReport(body, false);
+    const refused = error ?? this.#spend.report(id, report, false, now);
+    if (refused) return jsonError(400, "bad_request", refused);
+    // A job that is counted has ended, even if the request that said so was lost.
+    for (const job of report.jobs) {
+      const t = this.#ticket(job);
+      if (t?.state === "started" && t.host === id) this.#drop(job);
+    }
+    this.#save();
+    return jsonResponse(200, this.#spend.view(id, this.#tickets, fleet.limits[id], now));
+  }
+
+  // Answers a queue route. fleet is {prio, off, paused, rooms, limits}; body the request's JSON, undefined
   // when it had none; asHost whether it came with the host's token or from the owner's page, which
   // can't end a run that started.
   handle(route, job, body, asHost, now, fleet) {
@@ -529,6 +604,7 @@ export class Queue {
           a.host = t.host;
           this.#endMarks(t.host, now); // a run that ended leaves room there
         }
+        if (t.state === "started" && t.spend) this.#spend.owe(t, now, now);
         this.#drop(job);
         this.#save();
         return jsonResponse(200, a);
@@ -550,9 +626,32 @@ export class Queue {
           return jsonError(409, "not_reserved", "The reservation ran out, so another run may have that room.");
         }
         if (t.state === "reserved") {
+          let until = now + (t.timeoutSec > 0 ? t.timeoutSec * SEC + STARTED_SLACK_MS : QUEUE_MAX_AGE_MS);
+          if (t.hosts.some((h) => h.id === t.host && h.cloud)) {
+            // The cap and the jobs at once are checked and the job recorded in this one request, so
+            // two laptops can't both take the last place (#874).
+            const limits = fleet.limits[t.host];
+            let cost = oldBoxCost(t, limits);
+            if (body.spend !== undefined) {
+              const { report, error } = checkReport(body.spend, true);
+              const refused = error ?? this.#spend.report(t.host, report, true, now);
+              if (refused) return bad(refused);
+              cost = { source: report.source, laptop: report.laptop, rateUSD: report.rateUSD, maxSec: report.maxSec };
+            }
+            const { why, message } = this.#spend.refuses(t.host, this.#tickets, limits, now);
+            if (why) {
+              this.#spend.refused(t.host, now);
+              this.#revertPassed(t);
+              toWaiting(t);
+              this.#save();
+              return jsonError(409, why, message);
+            }
+            t.spend = cost;
+            until = now + cost.maxSec * SEC;
+          }
           t.state = "started";
           t.startedAt = now;
-          t.until = now + (t.timeoutSec > 0 ? t.timeoutSec * SEC + STARTED_SLACK_MS : QUEUE_MAX_AGE_MS);
+          t.until = until;
           delete t.passedJobs;
           delete t.passedCPU;
           this.#save();

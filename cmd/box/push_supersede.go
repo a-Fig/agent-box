@@ -112,6 +112,9 @@ func (a *App) heldBySupersede(job string) bool {
 // named, and marked quietly when it ends (heldBySupersede).
 func (a *App) pushMessage(rec jobRecord, end jobEnd) (msg string, folded []string) {
 	lines, folded := a.earlierRuns(rec.Job)
+	if hint := a.tellHint(tellByMCP); hint != "" && (end.Lost || end.Dropped) {
+		lines = append(lines, hint)
+	}
 	return strings.Join(append([]string{endMessage(rec, a.withPauses(rec.Job, end))}, lines...), "\n"), folded
 }
 

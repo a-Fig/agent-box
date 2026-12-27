@@ -738,6 +738,7 @@ func (a *App) recordEnd(job string, end jobEnd) {
 		return
 	}
 	writeJSON(a.statePath(job, ".result"), end)
+	a.rememberEnd(job, endState(end), &end.Code, end.Locator)
 	a.endTicket(job)
 	ents, _ := os.ReadDir(a.StateDir)
 	for _, e := range ents {
@@ -1163,6 +1164,7 @@ func (a *App) Watch(ctx context.Context, job string) error {
 		if err := writeJSON(a.statePath(job, ".ended"), end); err != nil {
 			return fmt.Errorf("recording the end of %s: %w", job, err)
 		}
+		a.rememberEnd(job, endState(end), &end.Code, end.Locator)
 		a.endTicket(job)
 	}
 	return a.keepDelivering(ctx, rec, end)
@@ -1229,8 +1231,7 @@ func (a *App) followCloud(ctx context.Context, rec jobRecord, id jobID) (end job
 		}
 		switch j.State {
 		case "done", "cancelled":
-			ch.reportJobEnd(ctx, id, j)
-			ch.reportUsage(ctx)
+			month := ch.reportEnd(ctx, id, j)
 			if j.State == "cancelled" {
 				saved, _ := a.recordedEnd(job)
 				if saved.Completion == completionCancelled || a.exists(job, ".notified") {
@@ -1249,10 +1250,10 @@ func (a *App) followCloud(ctx context.Context, rec jobRecord, id jobID) (end job
 				Digest:     cloudDigest(j.Report),
 				Completion: completionExited,
 				Source:     rec.Source,
-				Cost:       ch.makeCost(j),
+				Cost:       ch.makeCost(j, month),
 			}, true
 		case "lost":
-			ch.reportJobEnd(ctx, id, j)
+			month := ch.reportEnd(ctx, id, j)
 			tail := ch.readTail(ctx, id.Bare, j)
 			if tail == "" {
 				tail = lastTail
@@ -1263,7 +1264,7 @@ func (a *App) followCloud(ctx context.Context, rec jobRecord, id jobID) (end job
 				Took:   j.took(id.Bare, a.Now()),
 				Tail:   tail,
 				Source: rec.Source,
-				Cost:   ch.makeCost(j),
+				Cost:   ch.makeCost(j, month),
 			}, true
 		}
 		if time.Since(startedCall) < 50*time.Millisecond {

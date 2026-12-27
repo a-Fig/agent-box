@@ -10,7 +10,7 @@ the `agents` project.
 ```sh
 box status                            # check availability, mode, room per size, and this repo's box
 box hosts                             # list configured hosts and their current capacity
-box hosts set modal --cap 40          # update a host's priority, role, waker, or cloud limits
+box hosts set modal --cap 40          # update a host's priority, queue wait, role, waker, or cloud limits
 box hosts set pc --off                # stop all laptops from starting runs on pc (--off=false re-enables)
 box hosts remove modal                # remove a host from hosts.json
 box hosts notes pc                    # show prose, specs, and agent observations for a host
@@ -289,9 +289,9 @@ SDK is likewise fetched lazily into `/cache` (~1 GB on first build, [DESIGN.md](
 
 ## The MCP server
 
-`box mcp` serves six stdio tools: `box_status`, `box_run`, `box_job`, `box_cancel`, `box_pull`, and
-`box_expose` (restricted to the caller's worktree box or its throwaways, [ports.md](ports.md)). Box
-lifecycle commands (`new`, `ls`, `rm`, `--box`) are CLI-only.
+`box mcp` serves seven stdio tools: `box_status`, `box_run`, `box_job`, `box_cancel`, `box_pull`,
+`box_expose` (restricted to the caller's worktree box or its throwaways, [ports.md](ports.md)), and
+`box_tell` ([below](#telling-us-things)). Box lifecycle commands (`new`, `ls`, `rm`, `--box`) are CLI-only.
 
 ### Output format and log paging
 
@@ -367,6 +367,18 @@ quiet spells and woke several agents at once.
   reboot, an open `box mcp` takes over and the 10 minutes start again.
 
 It decides when agents start, not how many jobs they send then.
+
+## Telling us things
+
+`box tell "the queue message didn't say which host I was waiting for"`, or `box_tell` over MCP, sends
+box's developers a note about anything: what was annoying, confusing, broken or missing, or a host
+you wish it had. Half a thought is fine, and so is saying it again. Only the developers can read it.
+
+It answers at once and never fails a script. The note is saved on this machine and sent in the
+background; one that can't go waits there, and a later command tries again. box says how to send one
+when it lets an agent down (a refused run, a lost job, an error of its own), but not when a command
+fails. [What a note holds](../README.md#trust-and-safety) is in the README. `box tell --off` turns
+all of it off on this computer, `box_tell` included, and `box tell --on` turns it back on.
 
 ## Joining agents
 
@@ -507,9 +519,14 @@ paths, from 48 hours to anything up to 7 days (`"7d"`). A file with only `keep_f
   Hosts match by `controller_id` (falling back to `name`), so laptops using different local names must
   set `controller_id`. Use `box cloud pause` (which fails closed) rather than `--off` to stop spending.
 
+- **Queue wait (`--queue-wait 5m`, #886).** How long a run waits in the fleet's queue before that host
+  may take it, for any host (with a fleet manager and host token); `0` clears it. It counts only while a
+  host with a shorter wait can run the job ([queue.md](queue.md#the-fleets-queue)).
 - **A cloud host's limits.** With a fleet manager they can be set on the host's page from any browser
   (#564). `box` gives them to the runner before it next starts a run there, and sends no runs to one
-  that refuses them ([cloud.md](cloud.md#changing-the-limits-on-the-dashboard)).
+  that refuses them ([cloud.md](cloud.md#changing-the-limits-on-the-dashboard)). The manager also keeps the
+  month's spend and running jobs, for all laptops together, and no run starts on a cloud host while it
+  doesn't answer ([cloud.md](cloud.md#one-count-for-every-computer), #874).
 
 ### Overflow hosts and waking on demand
 

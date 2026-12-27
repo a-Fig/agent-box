@@ -43,6 +43,7 @@ A change to `box`, provisioning or the tray whose tests leave a real doubt has a
 
 Three reference pages aren't on those paths: [controller-protocol.md](controller-protocol.md) and
 [runner-protocol.md](runner-protocol.md), the fleet manager's and the cloud runner's HTTP
-contracts, and [prior-art.md](prior-art.md), research for the fleet.
+contracts, and [prior-art.md](prior-art.md), research for the fleet. Reading what agents sent with
+`box tell` is in [tell/README.md](../tell/README.md).
 
 Keep each fact in the page that owns it and link to it instead of duplicating it.

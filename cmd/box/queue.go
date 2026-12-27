@@ -317,10 +317,12 @@ func waitText(why string) string {
 		return "waiting while the PC is in My PC mode"
 	case "busy":
 		return "waiting for room"
-	case controller.WhyPaused, "cap":
+	case controller.WhyPaused, controller.WhyCap:
 		return "waiting while cloud launches are paused or out of budget"
 	case controller.WhyOffline:
 		return "waiting for a host to answer"
+	case controller.WhyQueueWait:
+		return "waiting out a minimum wait the owner set for its next host"
 	case controller.WhyOff:
 		return "waiting while its hosts are off"
 	case "":
@@ -576,7 +578,7 @@ func (a *App) followQueuedJob(ctx context.Context, id jobID, seen bool) (JobResu
 		return r, nil
 	case out.end != nil && out.end.Dropped:
 		fmt.Fprintf(a.Err, "box: job %s left the queue without running (%s)\n", job, droppedWhy(*out.end))
-		r.Code = exitPaused
+		r.Code, r.dropped = exitPaused, true
 		return r, nil
 	case out.end != nil:
 		// It ran and ended between two looks: its kept box has the full log
@@ -661,7 +663,7 @@ func (a *App) CancelAny(ctx context.Context, job string) (removed, cancelled boo
 		}
 		if res.Cancelled {
 			lookup.app.markNotified(lookup.id.ID, "cancel")
-			lookup.cloud.reportJobEnd(ctx, lookup.id, cloudJob{State: "cancelled"})
+			lookup.cloud.reportEnd(ctx, lookup.id, cloudJob{State: "cancelled"})
 		}
 		return false, res.Cancelled, res.Exit, nil
 	}

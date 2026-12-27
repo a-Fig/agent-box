@@ -30,9 +30,10 @@ func cancelText(job string, cancelled bool, code int) string {
 const usage = `usage:
   box status                                check host availability, mode, room per size, and this repo's box
   box hosts                                 list configured hosts and their current capacity
-  box hosts set <name> [--off[=false]] [--priority N] [--role overflow|always-on] [--wake URL]
+  box hosts set <name> [--off[=false]] [--priority N] [--queue-wait 5m] [--role overflow|always-on] [--wake URL]
           [--cap USD] [--spent USD] [--mode function|sandbox] [--max-concurrent N] [--max-timeout 1h] [--keep 5m] [--paused=true|false]
-                                            update a host's settings (--off, --priority: any host; --role, --wake: Incus hosts;
+                                            update a host's settings (--off, --priority, --queue-wait: any host; --role, --wake: Incus hosts;
+                                            --queue-wait: how long a run waits in the queue before this host may take it;
                                             second line: cloud runners; --spent: this month's real
                                             total from the provider, in place of box's estimate)
   box hosts remove <name>                   remove a host from hosts.json
@@ -51,6 +52,8 @@ const usage = `usage:
                                             from stdin; without one it lists who waits; --cancel [id] leaves the line
   box pull <id|box> <remote-path> <local-dir>
                                             copy a file or directory from a job or box into local-dir
+  box tell "<anything>"                     annoying, confusing, broken or missing? Tell box's devs, one line is plenty
+                                            (box tell --off turns this off here, --on turns it back on)
   box cloud pause|resume|stop [--host name]
                                             pause or resume a cloud runner, or pause and cancel all its jobs
   box setup                                 let this machine's coding agents use your other computers, step
@@ -88,7 +91,7 @@ const usage = `usage:
                                             cloud sessions: run T3 Code threads on the host, each checkout on a machine that
                                             stops when idle (box sessions prints more)
   box expose <box> <port>|off               publish one port of a box at an owner-only HTTPS tailnet URL (off closes it)
-  box mcp                                   serve MCP on stdio (box_status, box_run, box_job, box_cancel, box_pull, box_expose)
+  box mcp                                   serve MCP on stdio (box_status, box_run, box_job, box_cancel, box_pull, box_expose, box_tell)
   box join [--leave]                        register box mcp, install the box skill, and configure Claude Code hooks
                                             for installed agents (Claude Code, Codex, Antigravity)
   box ui [--url U]                          open the host's dashboard in your browser
@@ -161,6 +164,7 @@ Agents don't need these.
   box extend <name> 1h|4h|24h               extend a box's expiry and hold it until then
   box front <id>                            move a waiting run to the front of the fleet's queue. For the owner, or
                                             an agent they put in charge of the line; needs the host token
+  box tell --list [--after N]               for box's devs: read the notes agents sent (tell/README.md)
 `
 
 // usageText is usage with the size table filled in.
@@ -267,10 +271,23 @@ func run(ctx context.Context, a *App, args []string, stdin io.Reader) int {
 				c = 1
 			}
 		}
+		a.rememberFailure(r, err)
+		if hint := a.tellHint(tellByCLI); hint != "" && letDown(r, err) && ctx.Err() == nil {
+			fmt.Fprintln(a.Err, "box:", hint)
+		}
 		return c
 	}
 
 	switch args[0] {
+	case "run", "job", "status", "hosts":
+		a.resendNotes()
+	}
+	switch args[0] {
+	case "tell":
+		return runTell(ctx, a, args[1:])
+	case "tell-send": // started by box tell, on its own (tell.go)
+		a.sendNotes(ctx)
+		return 0
 	case "new":
 		ttl := fs.Duration("ttl", idleTTL, "lifetime, stored as user.expires; it also holds the box until then")
 		size := fs.String("size", "", mode.SizeNames()+" (default "+mode.DefaultSize+")")

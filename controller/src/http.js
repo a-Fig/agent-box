@@ -71,6 +71,10 @@ export function matchRoute(pathname) {
   // A cap is money, so agents' token can't change it (#564).
   m = /^\/v1\/hosts\/([^/]*)\/limits$/.exec(pathname);
   if (m) return { route: "host_limits", methods: ["PUT"], role: "host", rawId: m[1] };
+  // What a cloud host has spent, which box counts or asks the runner for (#874): agents' token can
+  // only add to it, and the owner's correction is a limit.
+  m = /^\/v1\/hosts\/([^/]*)\/spend$/.exec(pathname);
+  if (m) return { route: "host_spend", methods: ["POST"], role: "client", rawId: m[1] };
   m = /^\/v1\/hosts\/([^/]*)\/notes$/.exec(pathname);
   if (m) return { route: "host_notes", methods: ["GET", "PUT"], rawId: m[1] };
   m = /^\/v1\/hosts\/([^/]*)\/notes\/log$/.exec(pathname);

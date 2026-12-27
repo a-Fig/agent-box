@@ -48,6 +48,9 @@ type MemServer struct {
 	LimitsFile string
 	// QueueFile, when set, keeps the fleet's queue (#844), written on each change.
 	QueueFile string
+	// SpendFile, when set, keeps what each cloud host has spent this month (#874), written with
+	// QueueFile.
+	SpendFile string
 
 	mu       sync.Mutex
 	hosts    map[string]HostRecord
@@ -74,6 +77,9 @@ type MemServer struct {
 	asked       map[string]time.Time // when each ticket's computer last asked about it
 	marks       map[string]hostMark
 	rooms       map[string]hostRoom
+
+	spend       map[string]*hostSpend
+	spendLoaded bool // SpendFile has been read
 }
 
 func (s *MemServer) now() time.Time {
@@ -158,6 +164,13 @@ func (s *MemServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.handlePutLimits(w, r, hostRoute(r.URL.Path, "limits"), now)
+	// What a cloud host has spent, which box counts or asks the runner for (#874): agents' token
+	// can only add to it, and the owner's correction is a limit.
+	case r.Method == http.MethodPost && hostRoute(r.URL.Path, "spend") != "":
+		if !s.authorize(w, r, s.ClientToken, s.HostToken) {
+			return
+		}
+		s.handleSpend(w, r, hostRoute(r.URL.Path, "spend"), now)
 	case r.URL.Path == "/v1/notes" && r.Method == http.MethodGet:
 		if !s.authorizeAny(w, r) {
 			return

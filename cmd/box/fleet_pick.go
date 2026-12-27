@@ -97,12 +97,15 @@ type fleetCandidate struct {
 	RoomHeld           bool     // a waiting job there gets the next room, so no new box starts before it (#631, #847)
 	CloudPaused        bool     // a boxd host's page has cloud launches paused (holdCloudPause)
 	Unavailable        string   // non-empty when a reachable host refuses new starts (e.g. cloud paused/budget/busy)
+	broken             bool     // Unavailable is a fault there, which other runs ending won't clear
 	// Asleep is what an overflow host's waker said when its runtime isn't up and a run may
 	// wake it (#439). Nothing else is known of the host until it is woken and probed.
 	Asleep *wake.State
 	asleep bool // asleep, and no run may wake it: Unavailable says why
 
 	MaxTimeout time.Duration // a cloud runner's longest run; 0 when the host sets none
+
+	count *spendCount // set when the fleet controller counts this cloud host's spend and jobs
 
 	startRefusal *turnAwayInfo // pre-start refusal from a live attempt
 	queueError   string        // queue rejection after probing
