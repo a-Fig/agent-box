@@ -44,7 +44,7 @@ func (h *sandboxHost) runScript(spec *cloudJobSpec) string {
 		"@TIMEOUT@", strconv.Itoa(spec.TimeoutSec),
 		"@REPORT@", shq(spec.ReportCmd),
 		"@MAXREPORT@", strconv.Itoa(sandboxMaxReport),
-		"@HISTORY@", h.historyScript(),
+		"@HISTORY@", h.historyScript(spec),
 		"@CMD@", strings.Join(argv, " "),
 	).Replace(`cd @DIR@ || exit 1
 put() { printf '%s\n' "$2" >"$1.tmp" && mv "$1.tmp" "$1"; }
@@ -91,8 +91,8 @@ for i in pack/*.idx; do cp "${i%.idx}.pack" "$i" "$repo/.git/objects/pack/" || e
 
 // historyScript is the part of run.sh that adds a large bundle's commits to the history, all but the
 // snapshot, which can hold uncommitted work. It then takes the history away from the job, after
-// listing what it holds in the file history.
-func (h *sandboxHost) historyScript() string {
+// listing its repo and what it holds in the file history.
+func (h *sandboxHost) historyScript(spec *cloudJobSpec) string {
 	return "hist=" + shq(h.hist) + "\nif [ -d \"$hist\" ]; then\n  if [ \"$(stat -c %s repo.bundle)\" -ge " + strconv.FormatInt(jobrun.HistoryMin, 10) + ` ]; then (
     set -eo pipefail
     mkdir -p "$hist/pack" "$hist/tips"
@@ -107,7 +107,7 @@ func (h *sandboxHost) historyScript() string {
     done
     : >"$hist/tips/$base"
   ) >/dev/null 2>&1; rm -f history-pack-*; fi
-  put history "$(ls "$hist/tips" 2>/dev/null | tr '\n' ' ')"
+  put history "$(echo ` + shq(spec.HistoryKey) + `; ls "$hist/tips" 2>/dev/null)"
   umount "$hist" 2>/dev/null
 fi`
 }
@@ -142,7 +142,7 @@ echo "size=$size"
 echo "ended=$(cat ended 2>/dev/null)"
 echo "tail=$(tail -c $tail log 2>/dev/null | base64 -w0)"
 [ -n "$code" ] && [ -f report ] && echo "report=$(base64 -w0 report)"
-[ -n "$code" ] && [ -f history ] && echo "history=$(cat history)"
+[ -n "$code" ] && [ -f history ] && echo "history=$(tr '\n' ' ' <history)"
 exit 0
 `
 }
@@ -158,7 +158,8 @@ type sandboxSeen struct {
 	ended  *time.Time
 	tail   string
 	report []byte
-	// history is the commits the repo's history holds, or nil when the job had none to look at.
+	// history is the commits that the history of repo holds; "" when the job had none to look at.
+	repo    string
 	history []string
 }
 
@@ -189,7 +190,9 @@ func parseSandboxSeen(out []byte) (sandboxSeen, bool) {
 			b, _ := base64.StdEncoding.DecodeString(v)
 			s.tail = tailText(b, true)
 		case "history":
-			s.history = append([]string{}, strings.Fields(v)...)
+			if f := strings.Fields(v); len(f) > 0 {
+				s.repo, s.history = f[0], f[1:]
+			}
 		case "report":
 			s.report, _ = base64.StdEncoding.DecodeString(v)
 		}

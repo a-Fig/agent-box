@@ -129,13 +129,10 @@ type sandboxState struct {
 	Config *sandboxConfig `json:"config,omitempty"`
 	Paused bool           `json:"paused,omitempty"`
 	Jobs   []*sandboxJob  `json:"jobs"`
-	// History is, by repo, the commits its history held when a job last looked (historyScript).
-	History map[string][]string `json:"history,omitempty"`
 }
 
 type sandboxJob struct {
 	ID         string     `json:"id"`
-	Repo       string     `json:"repo,omitempty"` // sandboxSpec.Repo
 	Size       string     `json:"size"`
 	State      string     `json:"state"` // runner-v1's
 	Exit       *int       `json:"exit,omitempty"`
@@ -321,7 +318,7 @@ func (h *sandboxHost) route(req *http.Request) (int, any, error) {
 	case "PUT config":
 		return reply(h.configure(ctx, req.Body))
 	case "POST history":
-		return reply(h.history(ctx, req.Body))
+		return reply(h.history(req.Body))
 	case "POST jobs":
 		if len(parts) == 1 {
 			return h.submit(req)
@@ -694,7 +691,7 @@ func (h *sandboxHost) submit(req *http.Request) (int, any, error) {
 		keep := time.Duration(st.Config.KeepSec) * time.Second
 		ttl = min(time.Duration(spec.TimeoutSec)*time.Second+sandboxGrace+max(keep, sandboxUnseen), h.p.limits().MaxLife)
 		st.Jobs = append(st.Jobs, &sandboxJob{
-			ID: spec.ID, Repo: spec.HistoryKey, Size: spec.Size, State: "queued", RateUSD: h.p.rate(sz), TimeoutSec: spec.TimeoutSec,
+			ID: spec.ID, Size: spec.Size, State: "queued", RateUSD: h.p.rate(sz), TimeoutSec: spec.TimeoutSec,
 			CreatedAt: now, Deadline: now.Add(sandboxStartTTL),
 		})
 		return nil
@@ -859,7 +856,7 @@ func (h *sandboxHost) start(ctx context.Context, spec *cloudJobSpec, sz mode.Siz
 
 // history answers which of a repo's commits a job can get back. It goes by what the last job saw,
 // since only a sandbox can look.
-func (h *sandboxHost) history(ctx context.Context, body io.Reader) (map[string][]string, error) {
+func (h *sandboxHost) history(body io.Reader) (map[string][]string, error) {
 	var ask struct {
 		Key     string
 		Commits []string
@@ -867,13 +864,34 @@ func (h *sandboxHost) history(ctx context.Context, body io.Reader) (map[string][
 	if err := json.NewDecoder(body).Decode(&ask); err != nil {
 		return nil, runnerError(http.StatusBadRequest, "invalid", "bad history request: %v", err)
 	}
-	st, err := h.load(ctx)
-	if err != nil {
-		return nil, err
-	}
-	have := slices.DeleteFunc(ask.Commits, func(c string) bool { return !slices.Contains(st.History[ask.Key], c) })
+	held := h.readHistory()[ask.Key]
+	have := slices.DeleteFunc(ask.Commits, func(c string) bool { return !slices.Contains(held, c) })
 	return map[string][]string{"have": have}, nil
 }
+
+// readHistory is, by repo, the commits its history held when a job last looked (historyScript).
+func (h *sandboxHost) readHistory() map[string][]string {
+	all := map[string][]string{}
+	if raw, err := os.ReadFile(h.historyPath()); err == nil {
+		json.Unmarshal(raw, &all)
+	}
+	return all
+}
+
+// setHistory runs inside update, whose lock orders the writers.
+func (h *sandboxHost) setHistory(repo string, commits []string) error {
+	all := h.readHistory()
+	all[repo] = commits
+	raw, err := json.Marshal(all)
+	if err != nil {
+		return err
+	}
+	return retryInUse(func() error { return writeSecretFile(h.historyPath(), raw) })
+}
+
+// historyPath isn't state.json because an older box, such as a running session's MCP server, writes
+// that back without what it doesn't know.
+func (h *sandboxHost) historyPath() string { return filepath.Join(h.dir, "history.json") }
 
 // restore puts the commits that the bundle leaves out into the job's checkout. If the history no
 // longer has them, the run is turned away and the next one sends the full bundle.
@@ -890,7 +908,7 @@ func (h *sandboxHost) restore(ctx context.Context, ref sandboxRef, spec *cloudJo
 		return nil
 	}
 	return errors.Join(errors.New("the repo's history there no longer has the commits this run left out; the next run sends them all"),
-		h.update(context.WithoutCancel(ctx), func(st *sandboxState) error { delete(st.History, spec.HistoryKey); return nil }))
+		h.update(context.WithoutCancel(ctx), func(*sandboxState) error { return h.setHistory(spec.HistoryKey, nil) }))
 }
 
 // bundleNeeds is the commits a bundle builds on without holding them.
@@ -1017,11 +1035,8 @@ func (h *sandboxHost) finish(ctx context.Context, j sandboxJob, seen sandboxSeen
 			}
 			rec.endUnread(ended, rec.Deadline) // billed to there until keep or kill below says otherwise
 			rec.LogBytes = size
-			if seen.history != nil {
-				if st.History == nil {
-					st.History = map[string][]string{}
-				}
-				st.History[rec.Repo] = seen.history
+			if seen.repo != "" {
+				h.setHistory(seen.repo, seen.history) // without it the next run uploads more
 			}
 			if seen.exit != nil {
 				rec.State, rec.Exit = "done", seen.exit
