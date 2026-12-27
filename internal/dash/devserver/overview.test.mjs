@@ -1,0 +1,116 @@
+// Overview (static/assets/overview.js): each host with its jobs, then what waits and what ended.
+// Run as controller.test.mjs says, with the same scenario.
+import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+import { after, before, test } from "node:test";
+
+const { chromium } = createRequire(import.meta.url)("playwright-core");
+const fixture = process.env.DASH_FIXTURE_URL || "http://127.0.0.1:7767";
+let browser;
+
+before(async () => {
+  browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
+});
+after(() => browser?.close());
+
+// overview opens the page on the fixture's state as arrange leaves it.
+async function overview(t, arrange = () => {}) {
+  const page = await browser.newPage({ viewport: { width: 1536, height: 864 } });
+  page.setDefaultTimeout(5000);
+  t.after(() => page.close());
+  const state = await (await page.request.get(fixture + "/api/state")).json();
+  arrange(state);
+  await page.route("**/api/state", (route) => route.fulfill({ json: state }));
+  await page.goto(fixture + "/#overview");
+  await page.locator(".board").waitFor();
+  return { page, state };
+}
+
+const lane = (page, name) => page.locator(".lane").filter({ has: page.getByRole("heading", { name, exact: true }) });
+const text = async (l) => (await l.innerText()).replace(/\s+/g, " ").trim();
+
+test("every host, cloud ones too, has a line with its own running jobs under it", async (t) => {
+  const { page, state } = await overview(t);
+  const names = [...state.machines, ...state.cloud].map((m) => m.name);
+  assert.deepEqual(await page.locator(".lane h3").allInnerTexts(), names);
+  const live = state.jobs.filter((j) => j.state === "running");
+  assert.equal(await text(page.locator(".board-head h2")), live.length + " jobs running, " + state.fleetQueue.length + " waiting");
+  for (const m of [...state.machines, ...state.cloud]) {
+    const mine = live.filter((j) => j.machine === m.id || j.machine === "cloud/" + m.name);
+    assert.ok(mine.length, m.name);
+    assert.deepEqual((await lane(page, m.name).locator(".line-title").allInnerTexts()).sort(), mine.map((j) => j.reason).sort());
+  }
+  assert.match(await text(lane(page, "modal")), /^modal Room for 3 jobs 1 of 4 jobs ~\$3\.16 of \$25 this month/);
+});
+
+test("a click anywhere on a job's line opens it, and its Cancel asks first and goes to its host", async (t) => {
+  const { page } = await overview(t);
+  const posts = [];
+  await page.route("**/api/jobs/**", (route) => {
+    if (route.request().method() !== "GET") posts.push(route.request().headers()["x-agent-box-host"]);
+    return route.fallback();
+  });
+  const row = lane(page, "Gaming PC").locator(".line").first();
+  await row.getByRole("button", { name: "Cancel job" }).click();
+  const dialog = page.getByRole("alertdialog");
+  await dialog.waitFor();
+  assert.deepEqual(posts, []);
+  assert.match(page.url(), /#overview$/);
+  await dialog.getByRole("button", { name: "Cancel job" }).click();
+  await dialog.waitFor({ state: "hidden" });
+  await page.waitForTimeout(100);
+  assert.deepEqual(posts, ["pc"]);
+  // Its title's link covers the line, so Playwright would call the size covered: click the point.
+  await row.locator(".line-size").click({ force: true });
+  await page.waitForURL(/#jobs\/./);
+});
+
+test("a PC's bar has a block for each box, and says which run a job", async (t) => {
+  const { page, state } = await overview(t);
+  const bar = lane(page, "Gaming PC").locator(".occ > i");
+  const boxes = state.boxes.filter((b) => b.machine === "pc");
+  assert.equal(await bar.count(), boxes.length);
+  const busy = state.jobs.filter((j) => j.machine === "pc" && j.state === "running").length;
+  assert.equal(await lane(page, "Gaming PC").locator(".occ-busy").count(), busy);
+  assert.equal(await lane(page, "Gaming PC").locator(".occ-idle").count(), boxes.length - busy);
+  await lane(page, "Gaming PC").locator(".occ-idle").first().hover();
+  await page.locator(".tip").getByText("Idle").waitFor();
+});
+
+test("a host's line says why no job starts there", async (t) => {
+  const { page } = await overview(t, (st) => {
+    const pc = st.machines.find((m) => m.id === "pc");
+    pc.mode = "mypc";
+    pc.modeRequested = null;
+    st.hostsOff = { modal: {} };
+  });
+  assert.match(await text(lane(page, "Gaming PC")), /^Gaming PC Boxes paused, the PC is yours/);
+  assert.match(await text(lane(page, "Studio PC")), /^Studio PC Last heard from \d+m ago/);
+  assert.equal(await page.locator(".banner-quiet").count(), 0, "said once, on its line");
+  assert.match(await text(lane(page, "modal")), /^modal Turned off/);
+});
+
+test("a cloud host boxd forgot keeps a line while its job runs", async (t) => {
+  const { page } = await overview(t, (st) => (st.cloud = []));
+  assert.equal(await lane(page, "modal").locator(".line").count(), 1);
+});
+
+test("the last jobs to end come first under Finished, and only a failure has a colour", async (t) => {
+  const { page, state } = await overview(t);
+  const ended = state.jobs.filter((j) => j.state === "done" || j.state === "lost").sort((a, b) => Date.parse(b.endedAt) - Date.parse(a.endedAt)).slice(0, 8);
+  const rows = page.locator(".line-short");
+  assert.deepEqual(await rows.locator(".line-title").allInnerTexts(), ended.map((j) => j.reason || j.command));
+  assert.equal(await rows.locator(".line-end .bad").count(), ended.filter((j) => j.state === "lost" || (j.exit && j.exit !== 130)).length);
+});
+
+test("no width of window cuts a host's name or a job's title away", async (t) => {
+  const { page } = await overview(t);
+  for (const width of [1536, 1040, 1039, 800, 390]) {
+    await page.setViewportSize({ width, height: 864 });
+    const got = await page.evaluate(() => ({
+      over: document.documentElement.scrollWidth - innerWidth,
+      least: Math.min(...[...document.querySelectorAll(".lane h3, .line-main")].map((e) => e.getBoundingClientRect().width)),
+    }));
+    assert.ok(got.over <= 0 && got.least > 40, width + ": " + JSON.stringify(got));
+  }
+});

@@ -89,20 +89,29 @@ answers, the window goes to it (2026-11-24).
 
 ## What it shows
 
-**Overview**, the first screen, answering "what's happening on my PC right now":
-- each machine (today the PC; later guest hosts, #8): its mode (Full, Shared or My PC), a mode
-  request waiting to be applied, what fits now (`box status`'s room), the caps against what is allocated, and whether the tray is alive. A host where boxd
-  doesn't run in WSL (`noTray`), such as a Linux server from `provision/setup-host.sh`, has no
-  tray by design: the page says its mode is fixed, with no mode switch and no "nothing is
-  enforcing" warning. A PC whose tray stopped or never started still warns (#379);
-- the fleet in one line: its CPUs and memory, what boxes use of them, and what is open to agents
-  (#294). On Cloudflare it leaves out hosts not heard from for 3 minutes, whose readings are as old
-  as their last report. It counts the machines themselves, while the card's Box CPUs and Box memory
-  are what boxes hold of the project's caps, and the CPU cap can be more than the machine's CPUs:
-  a box's CPU limit sets no CPUs aside. A host's page splits each of its CPUs, memory and GPU into Windows and apps, WSL, boxes,
-  promised to boxes, open to agents and kept for the owner;
-- each box: name, repo, size, state, memory and CPU use, and its expiry;
-- running jobs: command, agent, repo and branch, how long they have run, and a live log tail.
+**Overview**, the first screen, answering "what is my fleet doing now?" (redrawn 2026-12-26, when it
+had grown to three screens, showed the same work under Running jobs and Boxes, and left cloud hosts
+out). It says each fact once and leaves the rest a click away:
+- how many jobs run and wait, then the fleet in one line: its CPUs and memory, what boxes use of
+  them, and what is open to agents (#294). On Cloudflare that line leaves out hosts not heard from
+  for 3 minutes, whose readings are as old as their last report. It counts the machines themselves,
+  while a host's own bar counts what its boxes hold of the project's CPU cap, which can be more than
+  the machine's CPUs: a box's CPU limit sets no CPUs aside;
+- a line for each host, a PC or a cloud one, with what an agent would find there now: the largest box
+  that fits (`box status`'s room), or why none starts (My PC, a mode still being applied, turned off,
+  a spend cap reached, not heard from lately). Its bar has a block for each box, as wide as the box's
+  CPUs: solid runs a job, hatched is idle, grey is frozen. A cloud host's has one for each job it may
+  run at once. The line ends in the PC's mode switch or the cloud host's spend this month. A host
+  where boxd doesn't run in WSL (`noTray`), such as a Linux server from `provision/setup-host.sh`,
+  has no tray by design, so its mode reads as fixed. A PC whose tray stopped or never started still
+  gets a warning above the lines (#379);
+- under each host, the jobs running there: reason, the log's last line, agent, repo and branch, size
+  and time so far. A cloud job shows its command instead, since its log stays with its host;
+- the jobs that wait, each with why, then the last 8 that ended, by when they ended.
+
+Caps, memory, disk and each of a machine's CPUs are on the host's page, which splits its CPUs, memory
+and GPU into Windows and apps, WSL, boxes, promised to boxes, open to agents and kept for the owner.
+`internal/dash/devserver/overview.test.mjs` checks the page in a browser.
 
 **Boxes**: every box with its full state, and the host it is on (#753). A row opens in place (a click, or Enter on its name) to
 show the job running there now, with its log's last lines, or how long the box has been idle, and
@@ -199,8 +208,8 @@ PATH can get only the skill, and its row says so. With none found, the section s
 entry to add by hand. Like the rest of the page it is in box app only.
 
 **A host's page** (`#fleet/<id>`, #289) holds everything the page knows about one host: its
-name, which the pencil beside it changes (#291), the mode switch, caps and room (the card
-Overview shows), its running jobs, queue and boxes, its boxd and tray builds with **Check for updates**, the enforcer, box sizes, caps, expiry times and GPU
+name, which the pencil beside it changes (#291), the mode switch, caps and room,
+its running jobs, queue and boxes, its boxd and tray builds with **Check for updates**, the enforcer, box sizes, caps, expiry times and GPU
 availability. Check for updates compares the running builds with the latest stable release on
 GitHub. It downloads release metadata only. The latest release reads as unknown until the first
 check succeeds. Boxd keeps the last successful result in memory, so it starts fresh after a
@@ -495,7 +504,8 @@ From boxd the page polls nothing. It opens one `GET /api/events` server-sent-eve
   connect).
 - On reconnect the page starts over from `state`. There is no replay. If `/api/state` fails too, the
   page shows "PC unreachable" and tries again every 10s.
-- A running job's `job` events carry its `tail`, so Overview's log tails are live without a call.
+- A running job's `job` events carry its `tail`, so the last log lines on Overview and a host's page are
+  live without a call.
 - The one exception is an open log: the page asks `/log` again from its `offset` every 2s while the
   job runs and the answer said `eof`, and every 5s while it says `paused`.
 

@@ -1,16 +1,15 @@
-// Overview, Boxes and Jobs, and the controls on them. Each view has mount, which builds it when it
+// Boxes and Jobs, and the rows and controls Overview (overview.js) and the hosts' pages share. Each view has mount, which builds it when it
 // opens, and update, which redraws it when something changes; a view with an input or a log
 // redraws only around them, so typing and scrolling survive the stream's events.
 
 import { h, icon, clock, dur, bytes, pct, shortRepo, plural, stamp, hhmm, timeEl } from "./dom.js";
 import { S, api, post, start, cloudID, inApp, call, changed, toast, jobsOf, boxOf, machineOf, setMachine, trayAlive, noTray } from "./store.js";
-import { fleetLine } from "./use.js";
 import { hint, hideTip } from "./tip.js";
 import { jobUse } from "./usage.js";
 import { hostKind, hostLink } from "./host.js";
 import { cloudLink } from "./cloud.js";
 
-export { overview, boxes, jobs, jobsHref, modeDot, jobDetail, confirmDialog, checkDialog, empty, section, modeLabel, machineCard, banners, runningRow, boxRow, queued, queueSection, control, tailsOpen, setTails, MODE_HINTS, RESULT_HINTS };
+export { boxes, jobs, jobsHref, modeDot, jobDetail, confirmDialog, checkDialog, empty, section, modeLabel, machineCard, banners, runningRow, boxRow, queued, queueSection, queueLines, waitFacts, control, modeSwitch, cancelJob, elapsed, result, ranOn, jobLink, sizeLabel, isCloud, hostOf, untitled, enforcerName, tailsOpen, setTails, MODE_HINTS, RESULT_HINTS };
 
 const MODES = [
   ["full", "Full"],
@@ -66,7 +65,7 @@ function result(j) {
   return j.exit === 0 ? "pass" : j.exit === 130 ? "cancelled" : "fail";
 }
 
-// A job's badge sits inside the row's link on Overview and Jobs, where a tab stop of its own would
+// A job's badge sits inside the row's link on Jobs, where a tab stop of its own would
 // be a second one for the same row: there it is the link's inner hint (tip.js), shown when the
 // keyboard focuses the link.
 function jobBadge(j, term = false) {
@@ -609,40 +608,30 @@ function frontJob(j) {
   act("front-" + j.key, () => post("/api/queue/" + encodeURIComponent(jobName(j)) + "/front", {}, j.machine), (job) => job?.key && S.jobs.set(job.key, job));
 }
 
-function queueRow(j) {
+// What a waiting job's row says, whichever line it is in: a tall row here (waitRow), and one line
+// on Overview (overview.js), whose buttons are icons (small).
+function jobFacts(j) {
   const why = whyText(j);
-  return h(
-    "div",
-    { class: "row row-grid" },
-    h(
-      "div",
-      { class: "queue-item" },
-      h("span", hint("Its place in the queue. A free box goes to jobs moved to the front, then to a waiting job that smaller runs have passed by its own CPUs, then to the oldest job of the session with the fewest jobs running.", { class: "queue-pos num" }, "q-" + j.key + "-pos"), String(j.position)),
-      h(
-        "div",
-        null,
-        h("a", { class: "row-title-link", href: jobLink(j), "data-key": "qlink-" + j.key }, reasonEl(j)),
-        h("code", { class: "cmd" }, j.command),
-        h(
-          "div",
-          { class: "meta" },
-          h("span", null, icon("user"), j.agent?.session || "unknown agent", j.agent?.client ? h("span", { class: "muted" }, "· " + j.agent.client) : null),
-          h("span", null, icon("branch"), shortRepo(j.repo), j.branch ? "@" + j.branch : ""),
-          jobHost(j),
-          h("span", null, icon("box"), boxName(j)),
-          h("span", hint("Queued " + stamp(j.queuedAt) + ". It waits because " + why + ", and starts by itself once that clears.", {}, "q-" + j.key + "-wait"), icon("hourglass"), untitled(timeEl("elapsed", j.queuedAt, "waiting ")), h("span", { class: "muted" }, " · " + why)),
-        ),
-      ),
-    ),
-    h(
-      "div",
-      { class: "row-control" },
-      j.position === 1 ? h("span", hint(j.holding ? "First in line and holds the next room: no other job gets a new box before it." : "First in line. A smaller job that fits can still go ahead until smaller runs totaling its CPUs have passed it, or you move it to the front; a job whose turn has come in the fleet's line also goes first.", { class: "badge" }, "q-" + j.key + "-next"), "next") : null,
-      j.position > 1 || (!j.holding && j.why) ? control("front-" + j.key, hint("Puts this job first in line: it gets the next room before every other job.", { host: j.machine, class: "btn btn-xs btn-outline", onclick: () => frontJob(j) }), icon("front"), "Move to front") : null,
-      control("dequeue-" + j.key, hint("Takes the job out of the queue, after you confirm. It never runs, and its agent is told.", { host: j.machine, class: "btn btn-xs btn-danger-ghost", onclick: () => dequeueJob(j) }), "Cancel"),
-    ),
-  );
+  return {
+    pos: String(j.position),
+    posHint: ["Its place in the queue. A free box goes to jobs moved to the front, then to a waiting job that smaller runs have passed by its own CPUs, then to the oldest job of the session with the fewest jobs running.", "q-" + j.key + "-pos"],
+    job: j,
+    agent: j.agent,
+    size: boxName(j),
+    where: [h("span", null, icon("branch"), shortRepo(j.repo), j.branch ? "@" + j.branch : ""), jobHost(j)],
+    hosts: hostOf(j.machine).name,
+    since: j.queuedAt,
+    why,
+    whyHint: ["Queued " + stamp(j.queuedAt) + ". It waits because " + why + ", and starts by itself once that clears.", "q-" + j.key + "-wait"],
+    badge: j.position === 1 ? h("span", hint(j.holding ? "First in line and holds the next room: no other job gets a new box before it." : "First in line. A smaller job that fits can still go ahead until smaller runs totaling its CPUs have passed it, or you move it to the front; a job whose turn has come in the fleet's line also goes first.", { class: "badge" }, "q-" + j.key + "-next"), "next") : null,
+    buttons: (small) => [
+      j.position > 1 || (!j.holding && j.why) ? control("front-" + j.key, hint("Puts this job first in line: it gets the next room before every other job.", { host: j.machine, ...waitButton(small, "Move to front", "btn-outline"), onclick: () => frontJob(j) }), icon("front"), small ? null : "Move to front") : null,
+      control("dequeue-" + j.key, hint("Takes the job out of the queue, after you confirm. It never runs, and its agent is told.", { host: j.machine, ...waitButton(small, "Cancel", "btn-danger-ghost"), onclick: () => dequeueJob(j) }), small ? icon("x") : "Cancel"),
+    ],
+  };
 }
+
+const waitButton = (small, name, cls) => (small ? { class: "icon-btn", "aria-label": name } : { class: "btn btn-xs " + cls });
 
 function queueSection(q, title = "Queue") {
   return section(title, plural(q.length, "job") + " waiting", h("div", { class: "group" }, q.map(waitRow)));
@@ -653,10 +642,41 @@ function queueSection(q, title = "Queue") {
 // (#850): then that host has it as a job too, and the row shows what the job knows. The controller
 // answers these controls itself, whichever host the page comes from.
 
-// A waiting job's row: the fleet's when it has a place in that line, which orders it.
-function waitRow(j) {
-  const t = j.ticket && S.fleetQueue.find((t) => t.job === j.ticket);
-  return t ? ticketRow(t) : queueRow(j);
+// A waiting job's facts, from its job or its ticket: the ticket's when it has a place in the fleet's
+// line, which orders it.
+function waitFacts(x) {
+  const t = x.job ? x : x.ticket && S.fleetQueue.find((t) => t.job === x.ticket);
+  return t ? ticketFacts(t) : jobFacts(x);
+}
+
+function waitRow(x) {
+  const f = waitFacts(x);
+  const [posTip, posKey] = f.posHint;
+  const [whyTip, whyKey] = f.whyHint;
+  return h(
+    "div",
+    { class: "row row-grid", "data-key": f.key },
+    h(
+      "div",
+      { class: "queue-item" },
+      h("span", hint(posTip, { class: "queue-pos num" }, posKey), f.pos),
+      h(
+        "div",
+        null,
+        f.job ? h("a", { class: "row-title-link", href: jobLink(f.job), "data-key": "qlink-" + f.job.key }, reasonEl(f.job)) : h("p", { class: "row-title" }, f.title),
+        h("code", { class: "cmd" }, f.job ? f.job.command : f.id),
+        h(
+          "div",
+          { class: "meta" },
+          h("span", null, icon("user"), f.agent?.session || "unknown agent", f.agent?.client ? h("span", { class: "muted" }, "· " + f.agent.client) : null),
+          f.where,
+          h("span", null, icon("box"), f.size),
+          h("span", hint(whyTip, {}, whyKey), icon("hourglass"), untitled(timeEl("elapsed", f.since, "waiting ")), h("span", { class: "muted" }, " · " + f.why)),
+        ),
+      ),
+    ),
+    h("div", { class: "row-control" }, f.badge, f.buttons(false)),
+  );
 }
 
 const FLEET_WHY = {
@@ -699,11 +719,11 @@ function cancelTicket(t) {
   });
 }
 
-function ticketButton(key, tip, cls, onclick, ...kids) {
-  return h("button", hint(tip, { class: "btn btn-xs " + cls, "data-key": key, disabled: busy.has(key), onclick }), ...kids);
+function ticketButton(key, tip, props, ...kids) {
+  return h("button", hint(tip, { ...props, "data-key": key, disabled: busy.has(key) }), ...kids);
 }
 
-function ticketRow(t) {
+function ticketFacts(t) {
   const key = "ticket-" + t.job;
   const going = t.state === "reserved";
   const j = queued().find((j) => j.ticket === t.job); // it waits on its host
@@ -718,55 +738,46 @@ function ticketRow(t) {
         : "The code is on the agent's computer, which looks asleep or closed. The job misses its turns until it is back, and keeps its place."
       : "Queued " + stamp(t.at) + ". It starts by itself on the first host it may use that has room.";
   const front = "ticket-front-" + t.job;
-  return h(
-    "div",
-    { class: "row row-grid", "data-key": key },
-    h(
-      "div",
-      { class: "queue-item" },
-      h("span", hint("Its place in line. A free place goes to jobs you moved to the front, then to a waiting job that smaller runs have passed by its own CPUs on a PC, then to the oldest job of the session with the fewest jobs running.", { class: "queue-pos num" }, key + "-pos"), t.position ? String(t.position) : "–"),
-      h(
-        "div",
-        null,
-        j ? h("a", { class: "row-title-link", href: jobLink(j), "data-key": "qlink-" + j.key }, reasonEl(j)) : h("p", { class: "row-title" }, t.job.slice(0, t.job.indexOf("."))),
-        h("code", { class: "cmd" }, j ? j.command : t.job),
-        h(
-          "div",
-          { class: "meta" },
-          h("span", null, icon("user"), t.agent?.session || "unknown agent", t.agent?.client ? h("span", { class: "muted" }, "· " + t.agent.client) : null),
-          h("span", null, icon("box"), sizeLabel(t.size, t.gpu)),
-          j
-            ? h("span", hint("It can only run on this host, so its code waits there: it starts even while its agent's computer is closed.", {}, key + "-hosts"), icon("monitor"), "waits on " + fleetHost(t.hosts[0]))
-            : h("span", hint("The hosts it may use.", {}, key + "-hosts"), icon("cloud"), t.hosts.map(fleetHost).join(", ")),
-          h("span", hint(whyTip, {}, key + "-wait"), icon("hourglass"), untitled(timeEl("elapsed", t.at, "waiting ")), h("span", { class: "muted" }, " · " + why)),
-        ),
-      ),
-    ),
-    h(
-      "div",
-      { class: "row-control" },
-      t.front ? h("span", hint("Moved to the front: it gets the next room.", { class: "badge" }, key + "-first"), "front") : null,
+  return {
+    key,
+    pos: t.position ? String(t.position) : "–",
+    posHint: ["Its place in line. A free place goes to jobs you moved to the front, then to a waiting job that smaller runs have passed by its own CPUs on a PC, then to the oldest job of the session with the fewest jobs running.", key + "-pos"],
+    job: j,
+    title: t.job.slice(0, t.job.indexOf(".")),
+    id: t.job,
+    agent: t.agent,
+    size: sizeLabel(t.size, t.gpu),
+    where: j
+      ? h("span", hint("It can only run on this host, so its code waits there: it starts even while its agent's computer is closed.", {}, key + "-hosts"), icon("monitor"), "waits on " + fleetHost(t.hosts[0]))
+      : h("span", hint("The hosts it may use.", {}, key + "-hosts"), icon("cloud"), t.hosts.map(fleetHost).join(", ")),
+    hosts: going ? "" : (j ? "waits on " : "") + t.hosts.map(fleetHost).join(", "),
+    since: t.at,
+    why,
+    whyHint: [whyTip, key + "-wait"],
+    badge: t.front ? h("span", hint("Moved to the front: it gets the next room.", { class: "badge" }, key + "-first"), "front") : null,
+    buttons: (small) => [
       going || (t.front && t.position === 1)
         ? null
-        : ticketButton(front, "Puts this job first in line: it gets the next room on a host it may use, before every other job.", "btn-outline", () => act(front, () => post(ticketPath(t, "front")), ticketDone), icon("front"), "Move to front"),
-      ticketButton("ticket-cancel-" + t.job, "Takes the job out of the queue, after you confirm. It never runs, and its agent is told.", "btn-danger-ghost", () => cancelTicket(t), "Cancel"),
-    ),
-  );
+        : ticketButton(front, "Puts this job first in line: it gets the next room on a host it may use, before every other job.", { ...waitButton(small, "Move to front", "btn-outline"), onclick: () => act(front, () => post(ticketPath(t, "front")), ticketDone) }, icon("front"), small ? null : "Move to front"),
+      ticketButton("ticket-cancel-" + t.job, "Takes the job out of the queue, after you confirm. It never runs, and its agent is told.", { ...waitButton(small, "Cancel", "btn-danger-ghost"), onclick: () => cancelTicket(t) }, small ? icon("x") : "Cancel"),
+    ],
+  };
 }
 
 // Both lines: the fleet's, and what waits in a PC's own (runs sent there while the controller
 // didn't answer). The controller's page always has the whole of the first, so there a job whose
 // ticket isn't in it has started or been cancelled, and its host hasn't said so yet.
-function queues(q) {
-  const f = S.fleetQueue;
-  q = q.filter((j) => !j.ticket || (!S.cloud && !f.some((t) => t.job === j.ticket)));
-  return [
-    f.length ? section("Queue", plural(f.length, "job") + " waiting", h("div", { class: "group" }, f.map(ticketRow))) : null,
-    q.length ? queueSection(q, f.length ? "The PC's own queue" : "Queue") : null,
-  ];
+function queueLines(q) {
+  const fleet = S.fleetQueue;
+  return { fleet, own: q.filter((j) => !j.ticket || (!S.cloud && !fleet.some((t) => t.job === j.ticket))) };
 }
 
-// Overview: what is happening on the PC right now.
+function queues(q) {
+  const { fleet, own } = queueLines(q);
+  return [fleet.length ? queueSection(fleet) : null, own.length ? queueSection(own, fleet.length ? "The PC's own queue" : "Queue") : null];
+}
+
+// A host's mode and room (the host's page, and in short on Overview).
 
 // Who applies the mode (dash.Machine.enforcer): the tray while someone is logged on to the PC, or
 // the headless enforcer while nobody is. "" is a boxd from before the key, when the tray was the
@@ -775,23 +786,26 @@ function enforcerName(m) {
   return m.enforcer === "headless" ? "headless enforcer" : "tray";
 }
 
-// On Overview (linked) the name opens the host's page; the host's page has its name as its
-// heading, so its card leaves the name out.
-function machineCard(m, linked = false) {
-  const now = clock.now();
-  const alive = trayAlive(m);
-  const headless = alive && m.enforcer === "headless";
-  const fixed = noTray(m);
-  const req = fixed ? null : m.modeRequested;
-  const switcher = fixed ? null : h(
+// The switch between modes, or null on a host whose mode is fixed.
+function modeSwitch(m, cls = "") {
+  if (noTray(m)) return null;
+  const req = m.modeRequested;
+  return h(
     "div",
-    { class: "segmented segmented-lg", role: "group", "aria-label": "Mode" },
+    { class: ("segmented " + cls).trim(), role: "group", "aria-label": m.name + "'s mode" },
     MODES.map(([id, label]) => {
       const pending = req?.mode === id;
       const tip = MODE_HINTS[id] + (pending ? " Asked from " + req.by + "; it applies once the " + enforcerName(m) + " picks it up." : "");
       return control("mode-" + m.id + "-" + id, hint(tip, { host: m.id, "aria-pressed": !req && m.mode === id ? "true" : "false", class: pending ? "pending" : null, disabled: busy.has("mode-" + m.id), onclick: () => setMode(m, id) }), label, pending ? h("span", { class: "muted" }, "· pending") : null);
     }),
   );
+}
+
+function machineCard(m) {
+  const alive = trayAlive(m);
+  const headless = alive && m.enforcer === "headless";
+  const fixed = noTray(m);
+  const req = fixed ? null : m.modeRequested;
   const state = h("span", { class: "badge " + modeBadge(m.mode) }, modeLabel(m.mode));
   let note = null;
   if (fixed) note = h("p", { class: "mode-note" }, "No tray runs on this host, so its mode stays " + modeLabel(m.mode) + ".");
@@ -823,7 +837,7 @@ function machineCard(m, linked = false) {
     h(
       "div",
       { class: "row" },
-      h("div", { class: "machine-head" }, linked && h("a", { class: "machine-name", href: "#fleet/" + encodeURIComponent(m.id), "data-key": "card-" + m.id }, h("span", { class: "dot " + (m.reachable ? "dot-on" : "dot-off") }), m.name, icon("chevron", "machine-chev")), state, switcher),
+      h("div", { class: "machine-head" }, state, modeSwitch(m, "segmented-lg")),
       note,
     ),
     h("div", { class: "row" }, h("div", { class: "meters" }, meter("Box CPUs", m.allocated.cpu, m.caps.cpu, n, "CPUs assigned across existing boxes against the project cap (a limit, not cores set aside). Modes change this cap, not each box's CPU limit."), meter("Box memory", m.allocated.memory, m.caps.memory, bytes, "Memory assigned across existing boxes against the project cap. New boxes start only when their size fits."), meter("Boxes", m.allocated.instances, m.caps.instances, n, "Existing boxes against the maximum allowed at once."), meter("Disk", m.allocated.disk, m.caps.disk, bytes, "Disk used by boxes and base images against the project cap."))),
@@ -884,11 +898,12 @@ function askBanner(a, m) {
   );
 }
 
-function banners(m) {
+// Overview says a host is stale on that host's own line, so it leaves that banner out.
+function banners(m, stale = true) {
   const out = S.asks.map((a) => askBanner(a, m));
   // On Cloudflare, a host the controller hasn't heard from for 3 minutes: it is shown as it last
   // reported, not as down, since the controller can't tell asleep from a dropped connection.
-  if (m.stale && m.seenAt)
+  if (stale && m.stale && m.seenAt)
     out.push(
       h(
         "div",
@@ -1221,35 +1236,6 @@ function boxDetail(b, job) {
   );
 }
 
-const overview = {
-  mount(el) {
-    this.update(el);
-  },
-  update(el) {
-    const ms = [...S.machines.values()];
-    const running = jobsOf((j) => j.state === "running" || j.state === "paused");
-    const q = queued();
-    const done = jobsOf((j) => j.state === "done" || j.state === "lost").slice(0, 5);
-    const bx = [...S.boxes.values()].sort((a, b) => a.name.localeCompare(b.name));
-    el.replaceChildren(
-      h(
-        "div",
-        { class: "page" },
-        ms.flatMap(banners),
-        ms.length ? section("Fleet", ms.length > 1 ? plural(ms.length, "host") : null, fleetLine(ms), ms.map((m) => machineCard(m, true))) : null,
-        section("Running jobs", running.length ? String(running.length) : null, h("div", { class: "group" }, running.length ? running.map((j) => runningRow(j)) : h("p", { class: "row-empty" }, "Nothing is running. Agents start jobs with box run; they show here as they start."))),
-        queues(q),
-        section("Boxes", bx.length ? plural(bx.length, "box", "boxes") : null, h("div", { class: "group" }, bx.length ? bx.map((b) => boxRow(b, false)) : h("p", { class: "row-empty" }, "No boxes. One is made when an agent first runs something here."))),
-        done.length ? section("Recently finished", h("a", { href: "#jobs" }, "All jobs →"), h("div", { class: "group" }, done.map(finishedRow))) : null,
-      ),
-    );
-  },
-};
-
-function finishedRow(j) {
-  return h("a", { class: "row row-link", href: jobLink(j), "data-key": "job-" + j.key }, h("div", { class: "row-grid" }, h("div", null, reasonEl(j), h("code", { class: "cmd" }, j.command), jobMeta(j)), h("div", { class: "row-control" }, jobBadge(j))));
-}
-
 // Boxes: every box with its full state, and the controls on it.
 
 const boxes = {
@@ -1278,6 +1264,10 @@ const boxes = {
     );
   },
 };
+
+function finishedRow(j) {
+  return h("a", { class: "row row-link", href: jobLink(j), "data-key": "job-" + j.key }, h("div", { class: "row-grid" }, h("div", null, reasonEl(j), h("code", { class: "cmd" }, j.command), jobMeta(j)), h("div", { class: "row-control" }, jobBadge(j))));
+}
 
 // Jobs: running and finished, with filters. Finished jobs come from /api/jobs with the filters;
 // the state's own jobs (running and the last 50) are merged in, so a job that just ended shows

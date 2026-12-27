@@ -17,7 +17,7 @@ import { hostKind } from "./host.js";
 import { row } from "./settings.js";
 import { ours } from "./laptop.js";
 
-export { cloudPage, cloudStatus, cloudLink, cloudLine, spendText, cloudLeave };
+export { cloudPage, cloudStatus, cloudLink, cloudLine, spendLine, spendText, cloudLeave };
 
 const CLOUD_KEY = "cloud/";
 
@@ -62,8 +62,13 @@ function cloudStatus(c) {
 // The sidebar's one line for a cloud host: its state, then its spend against the cap.
 function cloudLine(c) {
   const st = cloudStatus(c);
+  return [st.short || st.label, spendLine(c)].filter(Boolean).join(" · ");
+}
+
+// This month's spend, of the cap if there is one; "" from a host that reports no budget.
+function spendLine(c) {
   const cap = c.budget?.capUSD || 0;
-  return (st.short || st.label) + (c.budget ? " · " + about(usdShort(spend(c))) + (cap > 0 ? " of " + usdShort(cap) : "") : "");
+  return c.budget ? about(usdShort(spend(c))) + (cap > 0 ? " of " + usdShort(cap) : "") : "";
 }
 
 // A line with its spend, the ~$ figure, as a hint that says it is an estimate. The line can be
