@@ -189,6 +189,7 @@ func (s *Server) fleetTicket(w http.ResponseWriter, r *http.Request) {
 		if f, err := s.Controller.Fleet(ctx); err == nil {
 			s.W.setFleet(func(st *dash.FleetState) { st.FleetQueue = f.Queue })
 		}
+		go s.W.checkTickets(context.WithoutCancel(ctx)) // it may wait in this PC's queue
 		return got, nil
 	})
 }

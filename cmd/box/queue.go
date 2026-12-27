@@ -114,6 +114,7 @@ type queueRun struct {
 	ref    string
 	host   *fleetHost // non-nil for fleet dispatch (qualifies returned job ID)
 	limits []string   // why the host could not start the run immediately
+	ticket string     // its place in the fleet's queue, which then says when it starts
 }
 
 type queueFailure uint8
@@ -170,7 +171,7 @@ func (a *App) enqueue(ctx context.Context, q queueRun) (r JobResult, msg string,
 	if q.sz.GPU || q.new && req.Size == "" { // the request says GPU apart from the size
 		req.Size = q.sz.Name
 	}
-	req.HistoryKey = q.rp.OriginKey
+	req.HistoryKey, req.Ticket = q.rp.OriginKey, q.ticket
 	f, err := os.Open(a.queueBundle(ctx, q, snap))
 	if err != nil {
 		return r, err.Error(), queueInvalid
@@ -228,7 +229,11 @@ func (a *App) enqueue(ctx context.Context, q queueRun) (r JobResult, msg string,
 	if q.new {
 		on = "on a new box, " + box + ","
 	}
-	fmt.Fprintf(a.Err, "box: queued job %s%s, %s (%s); it starts %s when it can\n", pubID.ID, onHost(hostName), place(rep.Position), waitText(rep.Why), on)
+	stays := ""
+	if q.ticket != "" {
+		stays = ", even while this computer is closed or asleep"
+	}
+	fmt.Fprintf(a.Err, "box: queued job %s%s, %s (%s); it starts %s when it can%s\n", pubID.ID, onHost(hostName), place(rep.Position), waitText(rep.Why), on, stays)
 	detail := a.capacityHint(ctx, q.sz, q.o.Box, q.limits)
 	a.printCapacity(detail)
 	return JobResult{Job: pubID.ID, Box: box, Host: hostName, State: stateQueued, Code: exitPaused, Position: rep.Position, Why: rep.Why, Capacity: detail, Source: snap.source, throwaway: q.new, fleetHost: q.host}, "", 0

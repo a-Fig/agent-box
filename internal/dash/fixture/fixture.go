@@ -1016,7 +1016,9 @@ func (w *world) ticket(r *repo, size, why string, ago time.Duration, hosts ...st
 func (w *world) fleetLine() {
 	w.ticket(lantern, "medium", "", 9*time.Minute, "pc", "modal")
 	w.ticket(orbit, "large", dash.RefusedFull, 7*time.Minute, "pc", "modal", "daytona")
-	w.ticket(sparrow, "gpu", dash.RefusedGPUBusy, 4*time.Minute, "pc")
+	held := w.ticket(sparrow, "gpu", dash.RefusedGPUBusy, 4*time.Minute, "pc")
+	j := w.queued(sparrow, 1, "exp/lora-rank", held.Why, 4*time.Minute) // it can only use the PC, so it waits there (#850)
+	j.Ticket, j.Agent, j.Position = held.Job, held.Agent, held.Position
 	w.ticket(tidepool, "small", dash.RefusedFull, 40*time.Second, "pc", "modal", "daytona")
 	t := w.ticket(orbit, "medium", dash.RefusedFull, 26*time.Minute, "pc", "modal")
 	t.Asleep, t.Position = true, 0

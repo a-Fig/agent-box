@@ -1,6 +1,7 @@
 package boxd
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -94,6 +95,7 @@ func (s *Server) cancelQueued(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, dash.CodeNotRunning, "the job isn't waiting: it has started or gone")
 		return
 	}
+	go s.W.checkTickets(context.WithoutCancel(r.Context())) // the fleet's queue drops its ticket now
 	w.WriteHeader(http.StatusNoContent)
 }
 

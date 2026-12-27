@@ -141,6 +141,9 @@ func (a *App) listJobs(ctx context.Context, box string) ([]JobInfo, error) {
 		}
 	}
 	for _, t := range waiting {
+		if slices.ContainsFunc(jobs, func(j JobInfo) bool { return j.ticket == t.Job }) { // it waits on that host
+			continue
+		}
 		name, _, _ := strings.Cut(t.Job, ".")
 		jobs = append(jobs, JobInfo{Job: t.Job, Box: name, State: dash.JobQueued, Started: t.At})
 	}
@@ -180,7 +183,7 @@ func (a *App) listQueueJobs(ctx context.Context, dashboardURL string) []JobInfo 
 	var jobs []JobInfo
 	for _, j := range state.Jobs {
 		if j.State == dash.JobQueued || j.QueuedAt != nil {
-			jobs = append(jobs, JobInfo{Job: j.Box + "." + j.ID, Box: j.Box, State: j.State, Code: j.Exit, Started: j.StartedAt})
+			jobs = append(jobs, JobInfo{Job: j.Box + "." + j.ID, Box: j.Box, State: j.State, Code: j.Exit, Started: j.StartedAt, ticket: j.Ticket})
 		}
 	}
 	return jobs
