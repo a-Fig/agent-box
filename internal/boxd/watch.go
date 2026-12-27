@@ -63,10 +63,16 @@ type Watcher struct {
 	Cgroups string
 	cpusErr string // why placeBoxes last failed
 
+	// Tickets is the fleet's queue, or nil without a fleet controller (tickets.go).
+	Tickets ticketLine
+
 	mu           sync.Mutex
-	asks         []ask      // computers asking to connect (connect.go)
-	drainMu      sync.Mutex // one drain at a time; taken before mu
-	drainUntil   time.Time  // new runs are refused until then, for an idle shutdown (drain.go)
+	turns        map[string]turn // ticket -> what the controller last said
+	turnsAt      time.Time       // when it last answered, or when boxd started
+	over         map[string]bool // tickets whose runs are over, until the controller knows
+	asks         []ask           // computers asking to connect (connect.go)
+	drainMu      sync.Mutex      // one drain at a time; taken before mu
+	drainUntil   time.Time       // new runs are refused until then, for an idle shutdown (drain.go)
 	polled       bool
 	machine      dash.Machine
 	trayVer      string    // user.agent-box.tray-version as last read
@@ -98,7 +104,7 @@ type Watcher struct {
 	reapRetry    time.Duration             // reapNow's wait between tries; 0 is 2s
 	deleting     map[string]bool           // dashboard deletes in flight
 	cloud        map[string]dash.CloudHost // cloud host name -> its last report (cloud.go)
-	cloudJobs    map[string]dash.Job       // job key -> a cloud host's job, as last reported (cloud.go)
+	cloudJobs    map[string]dash.Job       // job key -> a cloud host's running job (cloud.go)
 	cloudPaused  bool                      // the page's cloud pause switch
 	fleet        dash.FleetState           // the controller's tier list and hosts off, for the page
 	pauseMu      sync.Mutex                // orders the controller's copy with cloudPaused and fleet (cloud.go)
@@ -120,10 +126,19 @@ func (w *Watcher) init() {
 	w.died, w.qview = map[string]time.Time{}, map[string]dash.Job{}
 	w.noRoom, w.started = map[string]time.Time{}, map[string]dash.Job{}
 	w.recentOrigin = map[string]string{}
+	w.turns, w.over, w.turnsAt = map[string]turn{}, map[string]bool{}, w.Now()
 	w.machine = dash.Machine{ID: w.MachineID, Name: w.MachineName, ControllerID: w.ControllerID, Boxd: w.Version, Config: w.hostConfig(false), NoTray: w.NoTray}
 	jobs, boxes := w.Hist.Open()
+	w.cloudJobs = map[string]dash.Job{}
 	for _, j := range jobs {
-		w.live[j.Key] = &j
+		if !j.OnCloud() {
+			w.live[j.Key] = &j
+		} else if now := w.Now().UTC(); now.Sub(j.StartedAt) < cloudJobMax {
+			w.cloudJobs[j.Key] = j
+		} else { // its host never reported again, say because it was removed
+			j.State, j.EndedAt = dash.JobLost, &now
+			w.putCloudJob(j)
+		}
 	}
 	for _, b := range boxes {
 		w.known[b.id()] = b
@@ -495,6 +510,7 @@ func (w *Watcher) settle(key string, j *dash.Job, before dash.Job) {
 		}
 		w.record(r)
 		delete(w.live, key)
+		w.endTicket(j.Ticket)
 		if w.Logs != nil {
 			done := w.Logs.begin(j.Box) // now, so an eviction that comes first waits for it
 			go func(j dash.Job) {
@@ -544,6 +560,7 @@ func fillMeta(j *dash.Job, m *meta) {
 		session = lastElem(m.Agent.Worktree)
 	}
 	j.Agent = dash.Agent{Client: m.Agent.Client, Session: session, Host: m.Agent.Host, Worktree: m.Agent.Worktree}
+	j.Ticket = m.Ticket
 	if j.Size == "" {
 		if m.Size != "" {
 			j.Size = m.Size
@@ -824,7 +841,7 @@ func (w *Watcher) State() dash.State {
 
 func (w *Watcher) state() dash.State {
 	w.init()
-	s := dash.State{Machines: []dash.Machine{w.machine}, Boxes: []dash.Box{}, Jobs: []dash.Job{}, Queue: true, QueueUser: true, QueueHistory: true, Priority: w.Priority, Now: w.Now().UTC()}
+	s := dash.State{Machines: []dash.Machine{w.machine}, Boxes: []dash.Box{}, Jobs: []dash.Job{}, Queue: true, QueueUser: true, QueueHistory: true, QueueTicket: w.Tickets != nil, Priority: w.Priority, Now: w.Now().UTC()}
 	for _, b := range w.boxes {
 		s.Boxes = append(s.Boxes, b)
 	}
@@ -837,7 +854,10 @@ func (w *Watcher) state() dash.State {
 	}
 	slices.SortFunc(s.Jobs, func(a, b dash.Job) int { return b.StartedAt.Compare(a.StartedAt) })
 	s.Jobs = append(s.Jobs, w.queuedJobs()...)
-	s.Jobs = append(s.Jobs, w.Hist.Finished(Filter{Limit: dash.FinishedInState}).Jobs...)
+	// Each kind has its own room, so a busy day on a cloud host doesn't push the PC's jobs out.
+	for _, cloud := range []bool{false, true} {
+		s.Jobs = append(s.Jobs, w.Hist.Finished(Filter{Cloud: &cloud, Limit: dash.FinishedInState}).Jobs...)
+	}
 	c := w.cloudState()
 	s.Cloud, s.CloudPaused, s.Controller = c.Cloud, c.CloudPaused, c.Controller
 	s.Priorities, s.HostsOff, s.HostLimits, s.FleetQueue = w.fleet.Priorities, w.fleet.HostsOff, w.fleet.HostLimits, w.fleet.FleetQueue
@@ -859,9 +879,6 @@ func (w *Watcher) Job(key string) (dash.Job, bool) {
 	defer w.mu.Unlock()
 	if j, ok := w.live[key]; ok {
 		return *j, true // copied under the lock: a poll changes the job in place
-	}
-	if j, ok := w.cloudJobs[key]; ok {
-		return j, true
 	}
 	return w.Hist.Job(key)
 }

@@ -283,6 +283,7 @@ type fleetBoxdSnapshot struct {
 	Queue        bool       `json:"queue"`
 	QueueUser    bool       `json:"queueUser"`
 	QueueHistory bool       `json:"queueHistory"`
+	QueueTicket  bool       `json:"queueTicket"`
 	Priority     *int       `json:"priority,omitempty"`
 	Jobs         []dash.Job `json:"jobs"`
 	CloudPaused  bool       `json:"cloudPaused"`

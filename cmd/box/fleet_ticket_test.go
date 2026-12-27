@@ -712,3 +712,85 @@ func TestFrontAndListings(t *testing.T) {
 		t.Fatalf("exit %d\n%s", c, e.out)
 	}
 }
+
+// A run that only the PC can take waits in the PC's queue, with its place in the fleet's (#850).
+func TestRunForOneHostWaitsThere(t *testing.T) {
+	e := newLineEnv(t)
+	e.a.Remote = "alpha"
+	e.alpha.queueTicket = true
+	ctx := context.Background()
+	first := e.queue(t, "") // may use any host, so it waits here
+	r, err := e.a.Run(ctx, e.opts("alpha"))
+	if err != nil || r.State != stateQueued || r.Host != "alpha" || r.fleetHost == nil || len(e.alpha.enqueued) != 1 {
+		t.Fatalf("Run = %+v, %v\n%s", r, err, e.out)
+	}
+	ticket := e.alpha.enqueued[0].Ticket
+	if q := e.line(t); len(q) != 2 || q[0].Job != first.Job || q[1].Job != ticket {
+		t.Fatalf("line = %+v, want %s then %s", q, first.Job, ticket)
+	}
+	if e.a.isTicket(ticket) || e.a.isTicket(r.Job) {
+		t.Error("this computer still follows the ticket")
+	}
+	if !strings.Contains(e.out.String(), "even while this computer is closed") {
+		t.Errorf("output:\n%s", e.out)
+	}
+
+	id, err := parseJobID(r.Job)
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := jobStart(id.Bare)
+	_, ref, _ := strings.Cut(id.Bare, ".")
+	e.alpha.queuedJobs = []dash.Job{{ID: ref, Box: id.Box, State: dash.JobQueued, StartedAt: at, QueuedAt: &at, Ticket: ticket}}
+	jobs, err := e.a.listJobs(ctx, "")
+	if err != nil || len(jobs) != 2 {
+		t.Errorf("jobs = %+v, %v, want each run once", jobs, err)
+	}
+	cfg, _ := os.UserConfigDir()
+	write(t, filepath.Join(cfg, "agent-box", "controller-host-token"), "host-secret\n")
+	if err := e.a.front(ctx, r.Job); err != nil {
+		t.Fatal(err)
+	}
+	if q := e.line(t); q[0].Job != ticket || !q[0].Front {
+		t.Errorf("line = %+v, want %s first", q, ticket)
+	}
+}
+
+// In My PC the repo's box is frozen, so the run gets one of its own.
+func TestRunForAPCInMyPCWaitsThere(t *testing.T) {
+	e := newLineEnv(t)
+	e.alpha.queueTicket, e.alpha.mode = true, "mypc"
+	r, err := e.a.Run(context.Background(), e.opts("alpha"))
+	if err != nil || r.State != stateQueued || len(e.alpha.enqueued) != 1 || !e.alpha.enqueued[0].New || e.alpha.enqueued[0].Ticket == "" {
+		t.Fatalf("Run = %+v, %v; sent %+v\n%s", r, err, e.alpha.enqueued, e.out)
+	}
+}
+
+func TestRunItsHostCantHoldWaitsHere(t *testing.T) {
+	for name, set := range map[string]func(*fakeFleetHost){
+		"an older boxd":  func(h *fakeFleetHost) { h.queueTicket = false },
+		"no space there": func(h *fakeFleetHost) { h.queueHTTPCode = http.StatusInsufficientStorage },
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newLineEnv(t)
+			e.alpha.queueTicket = true
+			set(e.alpha)
+			if r := e.queue(t, "alpha"); e.state(t, r.Job) != controller.TicketWaiting {
+				t.Errorf("job %s is %s", r.Job, e.state(t, r.Job))
+			}
+		})
+	}
+}
+
+// The host may have the run though its answer was lost. Its ticket is dropped, so the host drops it.
+func TestLostAnswerDropsTheTicket(t *testing.T) {
+	e := newLineEnv(t)
+	e.alpha.queueTicket, e.alpha.loseQueueReply = true, true
+	r, err := e.a.Run(context.Background(), e.opts("alpha"))
+	if err == nil || !strings.Contains(err.Error(), "could not be confirmed") {
+		t.Fatalf("Run = %+v, %v", r, err)
+	}
+	if got := e.state(t, e.alpha.enqueued[0].Ticket); got != controller.TicketGone {
+		t.Errorf("the ticket is %s", got)
+	}
+}

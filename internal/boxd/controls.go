@@ -401,7 +401,7 @@ func (w *Watcher) CancelJob(ctx context.Context, key, by string) (dash.Job, erro
 	}
 	w.mu.Unlock()
 	if !live {
-		if _, ok := w.Hist.Job(key); ok {
+		if j, ok := w.Hist.Job(key); ok && j.State != dash.JobRunning { // a cloud host's can be running
 			return dash.Job{}, errEnded
 		}
 		return dash.Job{}, errJobGone

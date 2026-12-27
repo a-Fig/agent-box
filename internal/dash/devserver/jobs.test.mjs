@@ -230,10 +230,34 @@ test("a job's page links its agent to that agent's jobs, and the search finds an
   assert.deepEqual(await agents(), [agent]);
 });
 
-test("a cloud host with no jobs left says how many are kept, not to try another search", async (t) => {
-  const { page } = await jobsPage(t, undefined, () => ({ cloud: [modal] }));
+test("a cloud host that hasn't reported since boxd restarted can still be filtered to by its jobs", async (t) => {
+  const { page } = await jobsPage(t, undefined, ({ jobs }) => {
+    const j = jobs.find((x) => x.state === "done");
+    return { cloud: [], jobs: [...jobs, { ...j, key: j.key + "-cloud", machine: "cloud/modal" }] };
+  });
   await page.getByLabel("Host", { exact: true }).selectOption("cloud/modal");
-  await page.getByText("Only the 50 newest cloud jobs are kept").waitFor();
+  await frame(page);
+  assert.equal(await finished(page).locator("a.row").count(), 1);
+});
+
+test("a cloud job older than the jobs loaded waits for Show older, as the jobs before it do", async (t) => {
+  let old;
+  const { page } = await jobsPage(t, undefined, ({ jobs }) => {
+    const j = jobs.find((x) => x.state === "done");
+    old = { ...j, key: j.key + "-cloud", machine: "cloud/modal", startedAt: "2020-01-01T00:00:00Z", endedAt: "2020-01-01T00:01:00Z" };
+    return { jobs: [...jobs, old] };
+  });
+  await page.route("**/api/jobs?*", async (route) => {
+    const body = await (await route.fetch()).json();
+    await route.fulfill({ json: { ...body, more: !route.request().url().includes("before=") } });
+  });
+  await page.reload();
+  const row = finished(page).locator(`[data-key="job-${old.key}"]`);
+  const older = page.getByRole("button", { name: "Show older" });
+  await older.waitFor();
+  assert.equal(await row.count(), 0);
+  await older.click();
+  await row.waitFor();
 });
 
 test("a running job's badge has no animation: one costs a tenth of a core for as long as a job runs", async (t) => {

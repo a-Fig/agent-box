@@ -380,7 +380,8 @@ export class Queue {
   }
 
   // Answers a queue route. fleet is {prio, off, paused, rooms}; body the request's JSON, undefined
-  // when it had none; asHost whether it came with the host's token or from the owner's page.
+  // when it had none; asHost whether it came with the host's token or from the owner's page, which
+  // can't end a run that started.
   handle(route, job, body, asHost, now, fleet) {
     this.#load(now);
     const bad = (msg) => jsonError(400, "bad_request", msg);

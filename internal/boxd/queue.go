@@ -43,8 +43,9 @@ type queued struct {
 	CheckOrigin bool              `json:"checkOrigin,omitempty"`
 	OriginKey   string            `json:"originKey,omitempty"`
 	HistoryKey  string            `json:"historyKey,omitempty"`
-	User        bool              `json:"user,omitempty"` // run the command as ubuntu (#317)
-	Keep        []string          `json:"keep,omitempty"` // paths to keep after the box goes (#258)
+	User        bool              `json:"user,omitempty"`   // run the command as ubuntu (#317)
+	Keep        []string          `json:"keep,omitempty"`   // paths to keep after the box goes (#258)
+	Ticket      string            `json:"ticket,omitempty"` // its place in the fleet's queue (tickets.go)
 	QueuedAt    time.Time         `json:"queuedAt"`
 	Order       int64             `json:"order"` // lower starts first; front moves a job below the rest
 	Bytes       int64             `json:"bytes"` // the bundle's size
@@ -121,6 +122,7 @@ var (
 	validCheckout = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._-]{0,99}$`)
 	validRef      = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$`)
 	validEnvName  = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+	validTicket   = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}\.[0-9a-zA-Z-]{1,64}$`)
 	secretEnvName = regexp.MustCompile(`TOKEN|SECRET|KEY|PASSWORD|PASSWD|CREDENTIAL`) // box's own rule
 )
 
@@ -166,6 +168,8 @@ func check(r *dash.QueueRequest) error {
 		return errors.New("bad originKey")
 	case r.HistoryKey != "" && !validOriginKey(r.HistoryKey):
 		return errors.New("bad historyKey")
+	case r.Ticket != "" && !validTicket.MatchString(r.Ticket):
+		return errors.New("bad ticket")
 	}
 	for k, v := range r.Env {
 		if !validEnvName.MatchString(k) || secretEnvName.MatchString(strings.ToUpper(k)) || strings.ContainsRune(v, 0) {
@@ -218,7 +222,7 @@ func (q *Queue) stageBundle(r dash.QueueRequest, body io.Reader, now time.Time) 
 	now = now.UTC()
 	it := &queued{Box: r.Box, New: r.New, Size: r.Size, GPU: r.GPU, Checkout: r.Checkout, Ref: r.Ref,
 		Command: r.Command, Env: r.Env, Timeout: r.Timeout, Meta: r.Meta,
-		CheckOrigin: r.CheckOrigin, OriginKey: r.OriginKey, User: r.User, Keep: r.Keep, HistoryKey: r.HistoryKey, QueuedAt: now}
+		CheckOrigin: r.CheckOrigin, OriginKey: r.OriginKey, User: r.User, Keep: r.Keep, HistoryKey: r.HistoryKey, Ticket: r.Ticket, QueuedAt: now}
 	it.ID = now.Format("20060102-150405") + "-" + randHex(2)
 
 	q.mu.Lock()
@@ -484,7 +488,7 @@ func viewOf(it *queued) dash.Job {
 	if json.Unmarshal(it.Meta, &m) == nil {
 		fillMeta(&j, &m)
 	}
-	j.Size, j.GPU = cmp.Or(it.Size, mode.DefaultSize), it.GPU
+	j.Size, j.GPU, j.Ticket = cmp.Or(it.Size, mode.DefaultSize), it.GPU, it.Ticket
 	j.Kind = dash.Classify(j.Command, j.GPU)
 	return j
 }

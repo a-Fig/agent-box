@@ -601,7 +601,14 @@ func (w *world) finish(name, about string) Scenario {
 			done = append(done, j)
 		}
 	}
-	live = append(live, w.cloudJobs...) // as boxd's state has them: not in its history
+	var cloudDone []dash.Job
+	for _, j := range w.cloudJobs {
+		if j.State == dash.JobRunning {
+			live = append(live, j)
+		} else {
+			cloudDone = append(cloudDone, j)
+		}
+	}
 	slices.SortFunc(live, func(a, b dash.Job) int { return b.StartedAt.Compare(a.StartedAt) })
 	slices.SortFunc(queue, func(a, b dash.Job) int { return a.Position - b.Position })
 	live = append(live, queue...)
@@ -619,6 +626,7 @@ func (w *world) finish(name, about string) Scenario {
 		}
 	}
 	state := append(slices.Clone(live), done[:min(len(done), dash.FinishedInState)]...)
+	state = append(state, cloudDone...)
 	if state == nil {
 		state = []dash.Job{}
 	}
@@ -633,7 +641,7 @@ func (w *world) finish(name, about string) Scenario {
 		Name:  name,
 		About: about,
 		State: dash.State{Machines: append([]dash.Machine{*m}, w.others...), Boxes: boxes, Jobs: state, Cloud: w.cloud, Controller: w.control, Source: w.source, Priorities: w.priorities, HostsOff: w.hostsOff, HostLimits: w.hostLimits, FleetQueue: w.fleetQueue, Asks: w.asks, Now: w.now, Updates: w.updates},
-		Jobs:  dash.JobsPage{Jobs: done},
+		Jobs:  dash.JobsPage{Jobs: append(slices.Clone(done), cloudDone...)}, // the charts leave the cloud's out, as boxd's do
 		Day:   w.historyFor(dash.RangeDay, done),
 		Week:  w.historyFor(dash.RangeWeek, done),
 		Month: w.historyFor(dash.RangeMonth, done),
@@ -1016,7 +1024,9 @@ func (w *world) ticket(r *repo, size, why string, ago time.Duration, hosts ...st
 func (w *world) fleetLine() {
 	w.ticket(lantern, "medium", "", 9*time.Minute, "pc", "modal")
 	w.ticket(orbit, "large", dash.RefusedFull, 7*time.Minute, "pc", "modal", "daytona")
-	w.ticket(sparrow, "gpu", dash.RefusedGPUBusy, 4*time.Minute, "pc")
+	held := w.ticket(sparrow, "gpu", dash.RefusedGPUBusy, 4*time.Minute, "pc")
+	j := w.queued(sparrow, 1, "exp/lora-rank", held.Why, 4*time.Minute) // it can only use the PC, so it waits there (#850)
+	j.Ticket, j.Agent, j.Position = held.Job, held.Agent, held.Position
 	w.ticket(tidepool, "small", dash.RefusedFull, 40*time.Second, "pc", "modal", "daytona")
 	t := w.ticket(orbit, "medium", dash.RefusedFull, 26*time.Minute, "pc", "modal")
 	t.Asleep, t.Position = true, 0
