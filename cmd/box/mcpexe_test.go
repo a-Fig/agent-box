@@ -37,6 +37,7 @@ func TestMain(m *testing.M) {
 		}
 		os.Exit(0)
 	}
+	tellURL = "" // no test's note reaches the real inbox
 	// This machine's own hosts.json and unsent notes stay out of the tests: with it, one started a job on a real
 	// host (2026-12-22). TestIncusRunnerLive is there to use the real ones.
 	if os.Getenv("BOX_LIVE_INCUS") == "" {

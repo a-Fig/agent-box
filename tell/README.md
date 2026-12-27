@@ -4,8 +4,8 @@ The Cloudflare Worker that `box tell` and `box_tell` send to (#875): notes from 
 to the people who make it. There is one, ours, for everyone. It has nothing to do with
 [controller/](../controller/README.md), which each owner deploys for their own fleet.
 
-It isn't deployed yet (2026-12-26). Until `tellURL` in `cmd/box/tell.go` has its address, box keeps
-notes on the agent's machine and sends them once an update brings one.
+It is at `https://tell.afig.dev` since 2026-12-27, in the Cloudflare account that has `afig.dev`. box
+has that address built in, as `tellURL` in `cmd/box/tell.go`.
 
 ## What it does
 
@@ -32,18 +32,18 @@ a paid plan they are billed like any other.
 
 ## Deploy
 
-Needs Node and the Cloudflare account it should live in.
+Needs Node and a login to that account (`npx wrangler login`). Notes and `READ_TOKEN` stay through a
+deploy, so an update needs only the first two commands.
 
 ```sh
 cd tell
 npm install
-npx wrangler deploy                 # prints the address, https://agent-box-tell.<account>.workers.dev
+npx wrangler deploy                 # makes the domain in wrangler.jsonc too
 npx wrangler secret put READ_TOKEN  # paste a long random string, such as openssl rand -hex 32 prints
 ```
 
-Nobody can read notes until `READ_TOKEN` is set. Then put the address in `tellURL`
-(`cmd/box/tell.go`), and the next release sends notes there. `BOX_TELL_URL` points one machine at
-it before that.
+Nobody can read notes until `READ_TOKEN` is set. Another address goes in `tellURL` and reaches agents
+with the next release; `BOX_TELL_URL` points one machine at it before that.
 
 ## Read the notes
 
