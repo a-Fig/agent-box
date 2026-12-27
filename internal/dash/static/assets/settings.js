@@ -102,7 +102,7 @@ const settings = {
           null,
           group([
             row("Theme", "Dim is the default.", themeSwitch()),
-            row("Running job logs", "How much of each running job's log Overview and a host's page show. More and Less on a log change this too.", choice("Running job logs", "tails", TAILS, tailsOpen ? "open" : "folded", (v) => setTails(v === "open"))),
+            row("Running job logs", "How much of each running job's log a host's page shows. More and Less on a log change this too.", choice("Running job logs", "tails", TAILS, tailsOpen ? "open" : "folded", (v) => setTails(v === "open"))),
           ]),
         ),
       ),

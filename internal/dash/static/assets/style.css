@@ -1013,16 +1013,6 @@ code {
     gap: 0.125rem;
   }
 }
-a.machine-name {
-  border-radius: var(--control-radius);
-}
-a.machine-name:hover {
-  text-decoration: underline;
-  text-underline-offset: 3px;
-}
-.machine-chev {
-  color: var(--muted-foreground);
-}
 .page-head h2 {
   font-size: 1.375rem;
   font-weight: 700;
@@ -1452,13 +1442,6 @@ a.file-row:focus-visible .file-get {
   flex-wrap: wrap;
   align-items: center;
   gap: 0.75rem 1rem;
-}
-.machine-name {
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-  font-size: 1rem;
-  font-weight: 600;
 }
 .machine-head .segmented {
   margin-left: auto;
@@ -2071,6 +2054,303 @@ a.hbar:hover .truncate {
 .fleet-line span + span::before {
   content: "·";
   margin-right: 0.75rem;
+}
+
+/* Overview (overview.js): lines of jobs under the host they run on, then the ones that wait and the
+ * ones that ended. Every line has the same columns, so the page reads down as one table. */
+.board {
+  max-width: 76rem;
+  gap: 2.25rem;
+}
+.board-head {
+  padding: 0 0.5rem;
+}
+.board-head h2 {
+  font-size: 1.5rem;
+  font-weight: 600;
+  line-height: 1.25;
+  letter-spacing: -0.015em;
+}
+.board-head h2 .muted {
+  font-weight: 500;
+}
+.board-head .fleet-line {
+  margin: 0.375rem 0 0;
+}
+.board-hosts {
+  border-top: 1px solid var(--border);
+}
+.board .section {
+  gap: 0;
+}
+.board .section-head {
+  padding: 0 0.5rem 0.375rem;
+  border-bottom: 1px solid var(--border);
+}
+.lane {
+  padding: 0.5rem 0;
+  border-bottom: 1px solid var(--border);
+}
+.lane-head {
+  display: grid;
+  grid-template-columns: 1.125rem minmax(0, 1fr) 18.5rem 11.5rem; /* the last two as wide as a line's last four */
+  align-items: center;
+  gap: 0 1rem;
+  min-height: 2.25rem;
+  padding: 0 0.5rem;
+}
+.lane-head > .icon {
+  justify-self: center;
+  color: var(--muted-foreground);
+}
+.lane-name {
+  display: flex;
+  align-items: baseline;
+  gap: 0.625rem;
+  min-width: 0;
+}
+.lane-name h3 {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+.lane-name h3 a:hover,
+.line-title a:hover {
+  text-decoration: underline;
+  text-decoration-color: color-mix(in oklab, currentColor 40%, transparent);
+  text-underline-offset: 0.1875rem;
+}
+.lane-state {
+  flex-shrink: 0; /* a long name gives way first */
+  max-width: 75%; /* past that it wraps */
+  font-size: 0.8125rem;
+  color: var(--muted-foreground);
+}
+.lane-state.warn {
+  color: var(--warning-foreground);
+}
+.lane-state.bad {
+  color: var(--destructive-foreground);
+}
+.lane-use {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 6.5rem;
+  align-items: center;
+  gap: 0.75rem;
+  font-size: 0.75rem;
+  color: var(--muted-foreground);
+}
+/* The lane's state says what the switch waits for. */
+.lane-end .pending .muted {
+  display: none;
+}
+.lane-end {
+  justify-self: end;
+  font-size: 0.75rem;
+  color: var(--muted-foreground);
+}
+/* What a host holds: a block for each box, as wide as its share of the CPUs boxes may have, or for
+ * each job slot of a cloud host. Filled runs a job, hatched is idle, and the track is free. */
+.occ {
+  display: flex;
+  height: 0.625rem;
+  border-radius: 0.1875rem;
+  background: color-mix(in oklab, var(--foreground) 8%, transparent);
+  overflow: hidden;
+}
+.occ > i {
+  display: block;
+  height: 100%;
+  border-right: 2px solid var(--background);
+}
+.occ-busy {
+  background: var(--primary);
+}
+.occ-idle {
+  background: repeating-linear-gradient(135deg, color-mix(in oklab, var(--primary) 65%, transparent) 0 2px, transparent 2px 5px);
+}
+.occ-free {
+  background: transparent;
+}
+.occ-frozen {
+  background: color-mix(in oklab, var(--muted-foreground) 60%, transparent);
+}
+.line {
+  position: relative;
+  display: grid;
+  grid-template-columns: 1.125rem minmax(0, 1fr) 14rem 5.5rem 4.5rem 4rem;
+  align-items: center;
+  gap: 0 1rem;
+  min-height: 3rem;
+  padding: 0.375rem 0.5rem;
+  border-radius: var(--radius-md);
+  font-size: 0.8125rem;
+}
+.line:hover {
+  background: var(--row-hover);
+}
+/* The title's link covers the line, so all of it opens the job; its buttons and hints sit above. */
+.line-title a::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+}
+.line-title a:focus-visible {
+  outline: none;
+}
+.line:has(.line-title a:focus-visible) {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+}
+/* The lines are dense with hints, so theirs show on hover and focus without the dots. */
+.board .hint {
+  text-decoration: none;
+}
+.line .hint,
+.line button {
+  position: relative;
+  z-index: 1;
+}
+.line-lead {
+  display: grid;
+  place-items: center;
+  color: var(--muted-foreground);
+}
+.line-lead .icon {
+  width: 0.875rem;
+  height: 0.875rem;
+}
+.line-live {
+  width: 0.5rem;
+  height: 0.5rem;
+  border-radius: 999px;
+  background: var(--primary);
+}
+.line-main,
+.line-who {
+  min-width: 0;
+}
+.line-title,
+.line-sub,
+.line-who > p {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.line-title {
+  font-weight: 500;
+}
+.line-title .badge {
+  margin-left: 0.5rem;
+  vertical-align: 0.0625rem;
+}
+.line-sub,
+.line-who > p + p,
+.line-size {
+  font-size: 0.75rem;
+  color: var(--muted-foreground);
+}
+.line-sub:not(.mono)::first-letter {
+  text-transform: uppercase;
+}
+.line-sub.mono {
+  font-family: var(--font-mono);
+}
+.line-facts {
+  display: contents;
+}
+.line-time {
+  text-align: right;
+  white-space: nowrap;
+}
+.line-end {
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.125rem;
+  font-size: 0.75rem;
+  white-space: nowrap;
+}
+.line-end .icon-btn {
+  color: var(--muted-foreground);
+}
+.line-end .bad,
+.line-lead.bad {
+  color: var(--destructive-foreground);
+}
+.line-end .warn {
+  color: var(--warning-foreground);
+}
+.line-short {
+  min-height: 2.25rem;
+}
+.line-short .line-who > p,
+.line-short .line-time {
+  font-size: 0.75rem;
+  color: var(--muted-foreground);
+}
+.board .row-empty {
+  padding: 0.75rem 0.5rem;
+}
+
+/* Where the columns would leave the title no room: the facts go under it. */
+@media (max-width: 1199px) {
+  .lane-head {
+    grid-template-columns: 1.125rem minmax(0, 1fr) auto;
+    gap: 0.25rem 0.75rem;
+  }
+  .lane-name {
+    display: contents;
+  }
+  .lane-state {
+    max-width: none;
+    grid-area: 2 / 2 / auto / -1;
+  }
+  .lane-use {
+    grid-area: 3 / 2 / auto / -1;
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .lane-end {
+    grid-area: 1 / 3;
+  }
+  .line {
+    grid-template-columns: 1.125rem minmax(0, 1fr) auto;
+    gap: 0.125rem 0.75rem;
+    align-items: start;
+  }
+  .line-title {
+    white-space: normal;
+  }
+  .line-lead {
+    height: 1.25rem;
+  }
+  .line-facts {
+    display: flex;
+    gap: 0.625rem;
+    grid-area: 2 / 2 / auto / -1;
+    font-size: 0.75rem;
+    color: var(--muted-foreground);
+    white-space: nowrap;
+  }
+  .line-who {
+    display: contents;
+  }
+  .line-who > p:first-child:not(:last-child),
+  .line-size {
+    flex-shrink: 0;
+  }
+  .board .fleet-line {
+    display: block;
+  }
+  .board .fleet-line span + span::before {
+    margin: 0 0.375rem;
+  }
+  .line-end {
+    grid-area: 1 / 3;
+  }
 }
 
 /* Empty, loading and unreachable. */

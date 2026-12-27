@@ -11,14 +11,14 @@
 // runner before it next sends a run there.
 
 import { h, icon, timeEl, clock } from "./dom.js";
-import { S, cloudID, post, applyCloud, changed, toast, inApp, call } from "./store.js";
+import { S, cloudID, jobsOf, post, applyCloud, changed, toast, inApp, call } from "./store.js";
 import { hint } from "./tip.js";
 import { section, empty, confirmDialog } from "./views.js";
 import { hostKind } from "./host.js";
 import { row } from "./settings.js";
 import { ours } from "./laptop.js";
 
-export { cloudPage, queueWaitSection, cloudStatus, cloudLink, cloudLine, spendText, cloudLeave };
+export { cloudPage, cloudRunning, queueWait, queueWaitSection, cloudStatus, cloudLink, cloudLine, spendLine, spendText, cloudLeave };
 
 const CLOUD_KEY = "cloud/";
 
@@ -46,6 +46,23 @@ function estimate(c) {
   return spend(c) - (a && a.month === c.budget?.month ? a.usd : 0);
 }
 
+// How many jobs run on it: the controller's count for every laptop, which boxd reads once a minute,
+// or without one the runner's own, which box reports before a launch; and the jobs sent there since.
+// A job's start is when box was asked for it, so one that waited in the queue shows at the next
+// count. A job whose end nobody saw stays running here, so the count is trusted over older ones; a
+// minute's grace on the runner's, as boxd's cloudJobGrace, as a probe takes a while.
+function cloudRunning(c) {
+  const js = jobsOf((j) => j.state === "running" && j.machine === "cloud/" + c.name);
+  const since = (c.counted ? clock.now() : Date.parse(c.reportedAt)) - 60e3;
+  const recent = js.filter((j) => Date.parse(j.startedAt) > since).length;
+  return Math.max(c.running || 0, Math.min(js.length, (c.running || 0) + recent));
+}
+
+// The minutes a run waits for another host before it may go to the one with this ID (#886), or 0.
+function queueWait(id) {
+  return S.priorities ? mins(S.hostLimits[id]?.queueWaitSec ?? 0) : 0;
+}
+
 // One state for a cloud host, for its dot, badge and sidebar line. The page's pause comes first:
 // it is the one a person here can change.
 function cloudStatus(c) {
@@ -56,15 +73,20 @@ function cloudStatus(c) {
   if (c.paused) return { key: "paused", label: "Paused on the runner", short: "Paused", dot: "dot-off", badge: "badge-outline", why: "The runner itself is paused, so it takes no job from any agent. " + (inApp() ? "Resume runner starts it again." : "box cloud resume, or Resume runner in box app, starts it again.") };
   if (cap > 0 && spent >= cap) return { key: "capped", label: "Cap reached", dot: "dot-bad", badge: "badge-bad", why: "This month's spend reached the cap, so it takes no new job until next month or a higher cap." };
   if (cap > 0 && b.warnAt > 0 && spent / cap >= b.warnAt) return { key: "warn", label: "Near its cap", short: "Near cap", dot: "dot-warn", badge: "badge-warn", why: "This month's spend passed " + Math.round(b.warnAt * 100) + "% of the cap." };
-  if (c.maxConcurrent > 0 && c.running >= c.maxConcurrent) return { key: "busy", label: "Busy", dot: "dot-shared", badge: "badge-shared", why: "Every job slot there is taken; the next cloud run waits for one." };
+  if (c.maxConcurrent > 0 && cloudRunning(c) >= c.maxConcurrent) return { key: "busy", label: "Busy", dot: "dot-shared", badge: "badge-shared", why: "Every job slot there is taken; the next cloud run waits for one." };
   return { key: "ready", label: "Ready", dot: "dot-on", badge: "badge-on", why: "Takes cloud jobs when the PCs have no room." };
 }
 
 // The sidebar's one line for a cloud host: its state, then its spend against the cap.
 function cloudLine(c) {
   const st = cloudStatus(c);
+  return [st.short || st.label, spendLine(c)].filter(Boolean).join(" · ");
+}
+
+// This month's spend, of the cap if there is one; "" from a host that reports no budget.
+function spendLine(c) {
   const cap = c.budget?.capUSD || 0;
-  return (st.short || st.label) + (c.budget ? " · " + about(usdShort(spend(c))) + (cap > 0 ? " of " + usdShort(cap) : "") : "");
+  return c.budget ? about(usdShort(spend(c))) + (cap > 0 ? " of " + usdShort(cap) : "") : "";
 }
 
 // A line with its spend, the ~$ figure, as a hint that says it is an estimate. The line can be
@@ -148,7 +170,7 @@ function runnerButtons(c) {
     const tip = "Let the runner take jobs again (box cloud resume)." + (S.cloudPaused ? " Launches from this page stay paused until you resume them too." : "");
     out.push(h("button", hint(tip, { class: "btn btn-sm btn-outline", type: "button", "data-key": "cloud-resume", "aria-disabled": runnerBusy ? "true" : null, onclick: () => runner("resume", c.name) }), doing === "resume" ? "Resuming…" : "Resume runner"));
   }
-  if (c.running > 0) {
+  if (cloudRunning(c) > 0) {
     out.push(h("button", hint("Pause the runner and cancel every job running or queued on it (box cloud stop). Asks first.", { class: "btn btn-sm btn-danger-ghost", type: "button", "data-key": "cloud-stop", "aria-disabled": runnerBusy ? "true" : null, onclick: () => runnerBusy || confirmStop(c) }), doing === "stop" ? "Stopping…" : "Stop jobs"));
   }
   return out;
@@ -189,10 +211,11 @@ function spendMeter(c) {
 
 function runningMeter(c) {
   const max = c.maxConcurrent || 0;
-  const p = max ? Math.min(100, (c.running / max) * 100) : null;
+  const n = cloudRunning(c);
+  const p = max ? Math.min(100, (n / max) * 100) : null;
   // The button that ends them is in box app only.
-  const under = c.running > 0 && !inApp() ? [h("code", null, "box cloud stop --host " + (/^[\w.-]+$/.test(c.name) ? c.name : '"' + c.name + '"')), " ends running jobs and pauses the runner"] : null;
-  return meter("Running", c.running + " of " + max, p, max && c.running >= max ? "full" : "", "Jobs running here now, from every laptop, of the most at once.", under, "running");
+  const under = n > 0 && !inApp() ? [h("code", null, "box cloud stop --host " + (/^[\w.-]+$/.test(c.name) ? c.name : '"' + c.name + '"')), " ends running jobs and pauses the runner"] : null;
+  return meter("Running", n + " of " + max, p, max && n >= max ? "full" : "", "Jobs running here now, from every laptop, of the most at once.", under, "running");
 }
 
 // Under the meters: how old they are, and the fleet controller's own requests, which aren't this
