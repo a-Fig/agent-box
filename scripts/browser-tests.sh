@@ -28,7 +28,7 @@ for file in internal/dash/devserver/*.test.mjs; do
     jobs | notes) scenario=busy ;;
     history) scenario=week ;;
     asks) scenario=asking ;;
-    controller | order) scenario=controller ;;
+    controller | order | overview) scenario=controller ;;
     *) scenario=headless ;;
   esac
   serve $port $scenario

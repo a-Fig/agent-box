@@ -1,5 +1,5 @@
 // A host's page (#fleet/<id>, #289): everything the dashboard knows about one host of the fleet, in
-// one place. Its mode and what fits now (the card Overview shows), its running jobs and boxes, its
+// one place. Its mode and what fits now, its running jobs and boxes, its
 // builds and whether an update is out, and how it is set up. Before, the builds and setup were on
 // Settings, which then held mostly things that couldn't be changed (#290).
 //

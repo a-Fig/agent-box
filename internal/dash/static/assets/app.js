@@ -5,7 +5,8 @@
 
 import { h, icon, tickTimes, timeEl } from "./dom.js";
 import { S, start, retryNow, setChanged, setToast, trayAlive, noTray, jobsOf, RETRY_MS } from "./store.js";
-import { overview, boxes, jobs, jobDetail, modeLabel, modeDot, checkDialog, MODE_HINTS } from "./views.js";
+import { overview } from "./overview.js";
+import { boxes, jobs, jobDetail, modeLabel, modeDot, checkDialog, MODE_HINTS } from "./views.js";
 import { history } from "./history.js";
 import { settings, themeSwitch } from "./settings.js";
 import { connections } from "./connections.js";
@@ -89,7 +90,7 @@ function fleetRow(m, r) {
   const mode = modeLabel(m.mode) + (fixed ? " · fixed" : req ? " → " + modeLabel(req.mode) : "") + (m.enforcer === "headless" ? " · headless" : "");
   // On Cloudflare, a host not heard from for 3 minutes says since when, beside the mode it reported.
   const state = !m.reachable ? "Not answering" : !alive ? "Nothing enforcing" : m.stale && m.seenAt ? [modeLabel(m.mode) + " · ", timeEl("ago", m.seenAt, "heard ")] : mode;
-  // The same dots as Overview's card: hollow when the host doesn't answer, red when it answers but
+  // The dot is hollow when the host doesn't answer, and red when it answers but
   // nothing applies its mode.
   const dot = !m.reachable ? "dot-off" : !alive ? "dot-bad" : modeDot(m.mode);
   // The hint says what the line says, in the same order.

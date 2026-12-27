@@ -46,6 +46,10 @@ const usage = `usage:
   box job <id> [--offset N] [--limit N]     follow a job to completion, or read a slice of its log
   box jobs [--box name]                     list fleet jobs, newest first (--box filters the default host)
   box cancel <id>                           stop a running job (the job exits 130) or remove a queued job
+  box later "<task>" [--under 50] [--for 10m] [--max 12h]
+                                            start this agent's T3 thread on a task once the PC has room (under 50%%
+                                            for 10m), one agent at a time, or after 12h anyway. - reads the task
+                                            from stdin; without one it lists who waits; --cancel [id] leaves the line
   box pull <id|box> <remote-path> <local-dir>
                                             copy a file or directory from a job or box into local-dir
   box tell "<anything>"                     annoying, confusing, broken or missing? Tell box's devs, one line is plenty
@@ -578,6 +582,7 @@ func run(ctx context.Context, a *App, args []string, stdin io.Reader) int {
 		mcpCtx, stop := context.WithCancel(ctx)
 		defer stop()
 		go a.reconcilePushes(mcpCtx, pushReconcileInterval)
+		go a.keepLater(mcpCtx, true)
 		if err := serveMCP(mcpCtx, a, stdin, a.Out); err != nil {
 			return fail(err)
 		}
@@ -647,6 +652,46 @@ func run(ctx context.Context, a *App, args []string, stdin io.Reader) int {
 		if err := a.Watch(ctx, fs.Arg(0)); err != nil {
 			return fail(err)
 		}
+		return 0
+	case "later":
+		under := fs.Int("under", laterUnder, "how busy the PC may be, in percent of its CPUs")
+		quiet := fs.Duration("for", laterFor, "how long it must stay under that")
+		longest := fs.Duration("max", laterMax, "start anyway after this long")
+		cancel := fs.Bool("cancel", false, "leave the line: this thread, or the one with the id given")
+		if err := parseInterspersed(fs, args[1:]); err != nil || fs.NArg() > 1 {
+			return badUsage(fs, err)
+		}
+		switch {
+		case *cancel:
+			if err := a.cancelLater(fs.Arg(0)); err != nil {
+				return fail(err)
+			}
+			fmt.Fprintln(a.Out, "no longer waiting to start")
+		case fs.NArg() == 0:
+			a.listLater(ctx)
+		default:
+			task := fs.Arg(0)
+			if task == "-" {
+				b, err := io.ReadAll(stdin)
+				if err != nil {
+					return fail(err)
+				}
+				task = string(b)
+			}
+			told, err := a.later(ctx, task, *under, *quiet, *longest)
+			if err != nil {
+				return fail(err)
+			}
+			fmt.Fprintln(a.Out, told)
+		}
+		return 0
+	case "later-watch": // started by box later: keeps the line until it is empty
+		state := fs.String("state", a.StateDir, "directory of per-job push state")
+		if err := fs.Parse(args[1:]); err != nil || fs.NArg() != 0 {
+			return badUsage(fs, err)
+		}
+		a.StateDir = *state
+		a.keepLater(ctx, false)
 		return 0
 	case "hook":
 		// Claude Code's PostToolUse hook: never an error, never a delay.

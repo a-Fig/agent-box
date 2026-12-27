@@ -122,6 +122,7 @@ offload runs.
 | `box run --reason "..." -- <cmd>` | Runs a command on a box (`--new` throwaway, `--size mini\|small\|medium\|large`, `--gpu` with any size). |
 | `box jobs`, `box job <id>` | Lists fleet jobs, or reattaches to one after Ctrl-C. |
 | `box cancel <id>` | Stops a running job or removes a queued job. |
+| `box later "<task>"` | Starts the agent's T3 Code thread on a task once the PC has room, one agent at a time ([details](docs/box.md#starting-when-the-pc-has-room)). |
 | `box pull <id> <path> <dir>` | Copies files out of a job's checkout. |
 | `box setup`, `box setup send` | Shows whether this machine's agents can use your hosts and whether it runs jobs itself, and turns either on or off; `send` turns the first on. |
 | `box setup modal`, `daytona`, `cloudflare` | Adds a metered cloud overflow ($25/mo default cap) or the free Cloudflare fleet manager, after showing costs (`--dry-run` previews). |
@@ -181,7 +182,7 @@ long-term direction.
   every box in one click, and the tray enforces the mode you pick.
 - **Agents can send us notes.** With `box_tell` or `box tell`, an agent can tell box's developers what
   went wrong or what it wishes for. A note goes to a server of ours that only we can read. It holds what
-  the agent wrote, with anything that looks like a secret masked, plus box's version, the operating
+  the agent wrote, with what box recognises as a secret masked, plus box's version, the operating
   system's name, and the last job's kind of host, size, state and exit code. box adds no command, log,
   code, path or name, and the server doesn't store your address. This is on by
   default, and `box tell --off` turns it off.

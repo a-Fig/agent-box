@@ -28,9 +28,8 @@ import (
 // this machine and a process of its own sends it, so telling costs an agent nothing and a send
 // that fails is tried again by a later command. The other end is the Worker in tell/.
 
-// tellURL is that Worker's address, the same for everyone. It is "" until the Worker is deployed
-// (tell/README.md): notes then wait on this machine. BOX_TELL_URL replaces it.
-var tellURL = ""
+// tellURL is that Worker's address, the same for everyone. BOX_TELL_URL replaces it. Tests clear it.
+var tellURL = "https://tell.afig.dev"
 
 const (
 	tellMax   = 8000             // bytes of text in a note; tell/src/worker.js has the same limit
