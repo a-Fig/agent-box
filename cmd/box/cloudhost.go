@@ -33,8 +33,8 @@ const (
 	cloudMaxBodyBytes  = 1 << 20
 )
 
-// cloudRetryFor is how long following a job rides out a runner that answers 408 or 5xx. A
-// variable for tests.
+// cloudRetryFor is how long following a job rides out a runner that answers 408 or 5xx, and how
+// long a submission answered with 303 is looked for. A variable for tests.
 var cloudRetryFor = 2 * time.Minute
 
 // cloudHTTPClient never follows redirects so auth headers from token_file are
@@ -353,7 +353,7 @@ func (c *cloudHost) doRequest(ctx context.Context, method, reqPath, contentType 
 	}
 	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
 		resp.Body.Close()
-		return nil, fmt.Errorf("cloud runner refused HTTP redirect (%d)", resp.StatusCode)
+		return nil, &cloudHTTPStatusError{status: resp.StatusCode, msg: fmt.Sprintf("cloud runner refused HTTP redirect (%d)", resp.StatusCode)}
 	}
 	return resp, nil
 }
@@ -530,11 +530,27 @@ func (c *cloudHost) start(ctx context.Context, o RunOpts, sz mode.Size, prepared
 		pw.CloseWithError(err)
 	}()
 
+	follow := func() (JobResult, *turnAwayInfo, error) {
+		fmt.Fprintf(c.app.Err, "box: job %s on %s%s\n", pubID.ID, pubID.Box, onHost(c.host.Name))
+		c.reportJobStart(ctx, pubID, prepared.info, size, sz.GPU, prepared.snap.source)
+		r, err := c.follow(ctx, pubID, o.Wait, prepared.snap.source)
+		return r, nil, err
+	}
+
 	resp, err := c.doRequest(ctx, http.MethodPost, "/v1/jobs", mw.FormDataContentType(), pr)
 	pr.Close()
 	hostCopy := c.host
 	unconfirmed := JobResult{Job: pubID.ID, Box: pubID.Box, Host: c.host.Name, Code: 1, Source: prepared.snap.source, fleetHost: &hostCopy}
 	if err != nil {
+		// Modal answers a request that has taken over 150 seconds with 303, and goes on with it: the
+		// job can turn up some seconds later (#876).
+		var se *cloudHTTPStatusError
+		if errors.As(err, &se) && se.status == http.StatusSeeOther {
+			fmt.Fprintf(c.app.Err, "box: the upload took too long for %s to answer; looking for job %s for up to %s\n", c.host.Name, pubID.ID, shortDuration(cloudRetryFor))
+			if c.jobStarted(ctx, bareID, cloudRetryFor) {
+				return follow()
+			}
+		}
 		if ctx.Err() != nil {
 			return unconfirmed, nil, ctx.Err()
 		}
@@ -547,13 +563,6 @@ func (c *cloudHost) start(ctx context.Context, o RunOpts, sz mode.Size, prepared
 			return unconfirmed, nil, ctx.Err()
 		}
 		return unconfirmed, nil, fmt.Errorf("%s: submission could not be confirmed; check box jobs: %w", c.host.Name, err)
-	}
-
-	follow := func() (JobResult, *turnAwayInfo, error) {
-		fmt.Fprintf(c.app.Err, "box: job %s on %s%s\n", pubID.ID, pubID.Box, onHost(c.host.Name))
-		c.reportJobStart(ctx, pubID, prepared.info, size, sz.GPU, prepared.snap.source)
-		r, err := c.follow(ctx, pubID, o.Wait, prepared.snap.source)
-		return r, nil, err
 	}
 
 	switch resp.StatusCode {
@@ -574,10 +583,7 @@ func (c *cloudHost) start(ctx context.Context, o RunOpts, sz mode.Size, prepared
 		env := readCloudError(resp.StatusCode, body)
 		if passingStatus(resp.StatusCode) {
 			// The job may have started all the same. The runner marks one it couldn't start lost.
-			checkCtx, cancel := context.WithTimeout(ctx, cloudProbeTimeout)
-			j, err := c.job(checkCtx, bareID, 0)
-			cancel()
-			if err == nil && j.State != "lost" {
+			if c.jobStarted(ctx, bareID, 0) {
 				return follow()
 			}
 			if ctx.Err() != nil {
@@ -586,6 +592,27 @@ func (c *cloudHost) start(ctx context.Context, o RunOpts, sz mode.Size, prepared
 			return unconfirmed, nil, fmt.Errorf("%s: submission could not be confirmed; check box jobs (%s)", c.host.Name, env.Message)
 		}
 		return JobResult{Code: 1}, nil, fmt.Errorf("%s: %s", c.host.Name, env.Message)
+	}
+}
+
+// jobStarted reports whether the runner has the job and hasn't lost it. One that isn't there yet is
+// asked for again until patience runs out.
+func (c *cloudHost) jobStarted(ctx context.Context, bareID string, patience time.Duration) bool {
+	for began := time.Now(); ; {
+		checkCtx, cancel := context.WithTimeout(ctx, cloudProbeTimeout)
+		j, err := c.job(checkCtx, bareID, 0)
+		cancel()
+		if err == nil {
+			return j.State != "lost"
+		}
+		if time.Since(began) >= patience {
+			return false
+		}
+		select {
+		case <-ctx.Done():
+			return false
+		case <-time.After(c.app.watchWait(2 * time.Second)):
+		}
 	}
 }
 

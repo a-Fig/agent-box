@@ -970,6 +970,7 @@ func TestCloudPassingFailuresDontEndTheRun(t *testing.T) {
 	}{
 		{"start answers 500", func(f *fakeRunnerV1) { f.startLost = 500 }},
 		{"start answers 408", func(f *fakeRunnerV1) { f.startLost = 408 }},
+		{"start answers 303, before the job can be seen", func(f *fakeRunnerV1) { f.startLost, f.failJobGets = 303, []int{404, 404, 500} }},
 		{"job reads fail", func(f *fakeRunnerV1) { f.failJobGets = []int{408, 500, 502} }},
 		{"a log read of a running job fails", func(f *fakeRunnerV1) {
 			f.jobDelay, f.noHold, f.noTail, f.failLogGets = 200*time.Millisecond, true, true, []int{408, 500}
@@ -992,6 +993,21 @@ func TestCloudPassingFailuresDontEndTheRun(t *testing.T) {
 		r, err := a.Run(context.Background(), RunOpts{Dir: dir, Cmd: []string{"go", "test"}, Reason: "Spawn failure test."})
 		if err == nil || !strings.Contains(err.Error(), "could not be confirmed") || r.Job == "" {
 			t.Fatalf("Run = %+v, err=%v", r, err)
+		}
+	})
+
+	t.Run("a job that never turns up after a 303 is an error", func(t *testing.T) {
+		old := cloudRetryFor
+		cloudRetryFor = 20 * time.Millisecond
+		t.Cleanup(func() { cloudRetryFor = old })
+		srv, a, _, dir := newRun(t)
+		srv.startLost, srv.failJobGets = 303, slices.Repeat([]int{404}, 100000)
+		r, err := a.Run(context.Background(), RunOpts{Dir: dir, Cmd: []string{"go", "test"}, Reason: "Vanished job test."})
+		if err == nil || !strings.Contains(err.Error(), "could not be confirmed") || srv.startHits != 1 {
+			t.Fatalf("Run = %+v, err=%v, starts=%d", r, err, srv.startHits)
+		}
+		if said := fmt.Sprint(a.Err); r.Job == "" || !strings.Contains(said, "looking for job "+r.Job) {
+			t.Errorf("nothing says which job is looked for: %q", said)
 		}
 	})
 
@@ -1218,6 +1234,9 @@ func TestMixedPCAndCloudFleetTieringAndSpillover(t *testing.T) {
 }
 
 func TestCloudRedirectRefusedWithoutForwardingHeaders(t *testing.T) {
+	old := cloudRetryFor
+	cloudRetryFor = 0
+	t.Cleanup(func() { cloudRetryFor = old })
 	var targetHits int
 	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		targetHits++
@@ -1226,7 +1245,7 @@ func TestCloudRedirectRefusedWithoutForwardingHeaders(t *testing.T) {
 	defer target.Close()
 
 	redirector := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		http.Redirect(w, r, target.URL+"/leak", http.StatusFound)
+		http.Redirect(w, r, target.URL+"/leak", http.StatusSeeOther)
 	}))
 	defer redirector.Close()
 
@@ -1245,10 +1264,10 @@ func TestCloudRedirectRefusedWithoutForwardingHeaders(t *testing.T) {
 	}
 
 	if cand, _ := ch.probeStatus(context.Background()); cand.Reachable || !strings.Contains(cand.Error, "redirect") {
-		t.Fatalf("probe on 302 = %+v, want unreachable redirect error", cand)
+		t.Fatalf("probe on 303 = %+v, want unreachable redirect error", cand)
 	}
 	if _, err := ch.pull(context.Background(), "lantern.20261127-150405-a1b2", "out.txt"); err == nil || !strings.Contains(err.Error(), "redirect") {
-		t.Fatalf("pull on 302 err = %v, want redirect error", err)
+		t.Fatalf("pull on 303 err = %v, want redirect error", err)
 	}
 
 	dir := filepath.Join(t.TempDir(), "lantern")
@@ -1267,7 +1286,7 @@ func TestCloudRedirectRefusedWithoutForwardingHeaders(t *testing.T) {
 
 	prep := &fleetRun{repo: repo{Top: dir, Name: "lantern"}, ref: "20261127-150405-a1b2", snap: snap}
 	if _, away, err := ch.start(context.Background(), RunOpts{Cmd: []string{"echo"}, Reason: "Redirect safety test."}, pickTestSize(t, "medium"), prep, 0); err == nil || away != nil || !strings.Contains(err.Error(), "redirect") {
-		t.Fatalf("start on 302 = away:%v err:%v, want redirect error", away, err)
+		t.Fatalf("start on 303 = away:%v err:%v, want redirect error", away, err)
 	}
 	if targetHits != 0 {
 		t.Fatalf("redirect target received %d requests; auth headers leaked across redirect!", targetHits)
