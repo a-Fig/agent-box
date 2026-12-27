@@ -154,7 +154,10 @@ func (a *App) runFleet(ctx context.Context, o RunOpts, sz mode.Size, targets []f
 		list, _ = order()
 	}
 	if targets, err = o.applyList(list, targets); err != nil {
-		return JobResult{Code: 1}, err
+		if list.unread {
+			return JobResult{Code: exitPaused}, err
+		}
+		return JobResult{Code: 2}, err
 	}
 	if o.Box == "" { // a named box has its room already, so its runs wait for nobody
 		if r, asked, err := a.askFleet(ctx, o, sz, targets, &prepared); asked {

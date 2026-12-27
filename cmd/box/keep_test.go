@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -66,6 +67,7 @@ func TestRunKeepFor(t *testing.T) {
 type keptController struct {
 	has     bool // it has a bucket
 	refuse  bool
+	away    bool              // it answers nothing
 	asked   []string          // the jobs an address was asked for, and for how long
 	archive map[string][]byte // by job
 }
@@ -74,6 +76,9 @@ func (k *keptController) do(next func(*http.Request) (*http.Response, error)) fu
 	return func(req *http.Request) (*http.Response, error) {
 		if req.URL.Host != "ctrl.test" {
 			return next(req)
+		}
+		if k.away {
+			return nil, errors.New("connection refused")
 		}
 		rec := httptest.NewRecorder()
 		job, kept := strings.CutPrefix(req.URL.Path, "/v1/kept/")
@@ -157,16 +162,18 @@ func TestKeepNeedsAControllerForCloud(t *testing.T) {
 		k      *keptController
 		config bool
 		want   string
+		code   int
 	}{
-		"no controller": {&keptController{}, false, "box setup cloudflare"},
-		"no bucket":     {&keptController{}, true, "--redeploy"},
+		"no controller": {&keptController{}, false, "box setup cloudflare", 2},
+		"no bucket":     {&keptController{}, true, "--redeploy", 2},
+		"away":          {&keptController{away: true}, true, "didn't answer", exitPaused},
 	} {
 		a, srv, _, dir := keepCloudApp(t, tc.k, "function")
 		if tc.config {
 			addController(t)
 		}
 		o.Dir = dir
-		if r, err := a.Run(context.Background(), o); err == nil || !strings.Contains(err.Error(), tc.want) || srv.startHits != 0 {
+		if r, err := a.Run(context.Background(), o); err == nil || !strings.Contains(err.Error(), tc.want) || r.Code != tc.code || srv.startHits != 0 {
 			t.Errorf("%s: %+v, %v, %d starts", name, r, err, srv.startHits)
 		}
 	}
@@ -230,6 +237,33 @@ func TestCloudPullFallsBackToKeptFiles(t *testing.T) {
 			t.Errorf("%s: a path not kept: %v", cloudMode, err)
 		}
 	}
+}
+
+// A pull that couldn't ask the controller says so, not that the files are gone.
+func TestCloudPullSaysWhyThereIsNoKeptCopy(t *testing.T) {
+	k := &keptController{has: true}
+	a, _, _, dir := keepCloudApp(t, k, "function")
+	r, err := a.Run(context.Background(), RunOpts{Dir: dir, Cmd: []string{"true"}, Reason: testReason})
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(want string) {
+		t.Helper()
+		if _, err := a.Pull(context.Background(), r.Job, "out", t.TempDir()); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%v, want %q", err, want)
+		}
+	}
+	check("fleet controller, if it has one")
+	addController(t)
+	check("has none of this job's")
+	k.away = true
+	check("can't be read")
+	cfg, err := agentBoxConfigDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(cfg, "controller.json"), "{")
+	check("can't be asked")
 }
 
 // The command a cloud job that keeps files gets, run as the Modal runner runs it: the archive goes

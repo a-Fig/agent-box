@@ -138,8 +138,9 @@ Multiple hosts & cloud:
   qualified job ID. --host pc keeps a run to that host, and --host pc,modal to those
   two; --box uses the default host unless --host is given. The dashboard is https://<host>/ (--url overrides).
   Cloud runs print a cost line. box pull gets their --keep paths, and in sandbox mode
-  any file for a few minutes after the job. Control a cloud runner immediately with box cloud pause|resume|stop; its monthly cap is box's
-  estimate (set a hard spend limit with the provider too).
+  any file for a few minutes after the job. Control a cloud runner immediately with
+  box cloud pause|resume|stop; its monthly cap is box's estimate (set a hard spend
+  limit with the provider too).
   box setup is for humans, except box setup send --yes once the machine's owner agreed.
   modal, daytona and cloudflare explain costs and read secrets only from a file or stdin
   (--dry-run previews changes; see docs/cloud.md).

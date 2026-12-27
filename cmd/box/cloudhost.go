@@ -967,7 +967,7 @@ func (c *cloudHost) pullToDir(ctx context.Context, bareID, remote, local string)
 	if c.host.Mode == "" || c.host.Mode == cloudModeFunction {
 		got, err := c.pullKept(ctx, bareID, rel, name, local, dest, errFunctionJob)
 		if err == errFunctionJob {
-			err = fmt.Errorf("%w, and this one kept none that are still there: run it again with keep. The owner can have later jobs keep every file for a while, at about 3x the CPU and memory price: box hosts set %s --mode sandbox --keep 10m", err, c.host.Name)
+			err = fmt.Errorf("%w, and this computer's fleet controller, if it has one, has none of this job's: it ran without keep, hasn't ended, or they expired. The owner can have later jobs keep every file for a while, at about 3x the CPU and memory price: box hosts set %s --mode sandbox --keep 10m", err, c.host.Name)
 		}
 		return got, err
 	}
@@ -997,7 +997,10 @@ func (c *cloudHost) keptUpload(ctx context.Context, bareID string, keepFor time.
 // jobErr, why the job's own machine can't give it, when the controller has none.
 func (c *cloudHost) pullKept(ctx context.Context, bareID, rel, name, local, dest string, jobErr error) (string, error) {
 	client, err := c.app.configuredControllerClient()
-	if err != nil || client == nil {
+	if err != nil {
+		return "", fmt.Errorf("%w; the fleet controller, which may have its kept files, can't be asked: %v", jobErr, err)
+	}
+	if client == nil {
 		return "", jobErr
 	}
 	resp, err := client.Kept(ctx, bareID)

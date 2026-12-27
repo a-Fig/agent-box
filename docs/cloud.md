@@ -316,7 +316,8 @@ in the Cloudflare account that runs the fleet controller, whichever cloud host r
   is slow.
 - **What isn't kept.** A job that is cancelled, or that the runner ends at its own longest run, has no
   time to upload. One that ends at its `--timeout` does, unless that is within 4 minutes of the
-  runner's longest.
+  runner's longest. A full `box setup cloudflare` makes new tokens, so jobs running at that moment
+  can't upload; `--redeploy` keeps the tokens.
 - **Where they sit.** On Cloudflare's servers, readable with the client token. They can hold code or
   whatever the job wrote.
 
