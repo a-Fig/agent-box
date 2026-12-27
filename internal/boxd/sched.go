@@ -676,12 +676,18 @@ func (w *Watcher) CancelQueued(job, by string) bool {
 	if !ok || w.Queue.isStarting(it) || w.Queue.scriptRun(it) != nil {
 		return false
 	}
-	w.Queue.Remove(job)
-	delete(w.qview, job)
-	w.endTicket(it.Ticket)
-	w.record(record{Type: recQueueCancel, Job: &it.view, Control: &controlRec{Action: "cancel", Target: job, By: by}})
-	w.emit(dash.Event{Name: dash.EventJobGone, Data: dash.JobGone{Key: it.view.Key}})
+	w.cancelQueued(it, by)
 	return true
+}
+
+// cancelQueued drops it as cancelled. With w.mu held.
+func (w *Watcher) cancelQueued(it *queued, by string) {
+	w.Queue.Remove(it.Job)
+	delete(w.qview, it.Job)
+	delete(w.noRoom, it.Job)
+	w.endTicket(it.Ticket)
+	w.record(record{Type: recQueueCancel, Job: &it.view, Control: &controlRec{Action: "cancel", Target: it.Job, By: by}})
+	w.emit(dash.Event{Name: dash.EventJobGone, Data: dash.JobGone{Key: it.view.Key}})
 }
 
 // FrontQueued moves a waiting job to the front.

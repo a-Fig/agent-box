@@ -106,8 +106,8 @@ func (w *Watcher) checkTickets(ctx context.Context) {
 	}
 }
 
-// tookTurns keeps what the controller said. A job whose ticket is gone was taken out of the fleet's
-// queue, so it leaves this one.
+// tookTurns keeps what the controller said. A job whose ticket is gone was cancelled in the fleet's
+// queue, or waited its 24 hours there, so it leaves this one.
 func (w *Watcher) tookTurns(got []controller.TicketAnswer, err error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -127,7 +127,11 @@ func (w *Watcher) tookTurns(got []controller.TicketAnswer, err error) {
 			continue // startTurn finds out whether one being set up still has its turn
 		}
 		if a.State == controller.TicketGone {
-			w.dropQueued(it, it.view, now, "it was taken out of the fleet's queue")
+			if now.Sub(it.QueuedAt) > dash.QueueMaxAge-time.Hour { // its ticket is a little older than it
+				w.dropQueued(it, it.view, now, "waited over 24 hours")
+			} else {
+				w.cancelQueued(it, "the fleet's queue")
+			}
 			continue
 		}
 		t := turn{TicketAnswer: a}
@@ -140,9 +144,14 @@ func (w *Watcher) tookTurns(got []controller.TicketAnswer, err error) {
 	}
 }
 
-// inFleetLine says whether the controller decides when it starts. With w.mu held.
+// inFleetLine says whether the controller decides when it starts. Nobody asks the controller
+// anything while no ticket waits, so its silence counts from when the job came. With w.mu held.
 func (w *Watcher) inFleetLine(it *queued) bool {
-	return it.Ticket != "" && w.Tickets != nil && w.Now().Sub(w.turnsAt) <= ticketSilence
+	heard := w.turnsAt
+	if it.QueuedAt.After(heard) {
+		heard = it.QueuedAt
+	}
+	return it.Ticket != "" && w.Tickets != nil && w.Now().Sub(heard) <= ticketSilence
 }
 
 // fleetPlace is the place and reason of a job in the fleet's line, given what it waits for here.

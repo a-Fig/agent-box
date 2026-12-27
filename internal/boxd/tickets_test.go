@@ -180,6 +180,44 @@ func TestQueueTicketsLeaveWithTheirJobs(t *testing.T) {
 	if _, ok := r.waiting(b); ok {
 		t.Error("b left the fleet's queue and still waits here")
 	}
+	box, id, _ := strings.Cut(b, ".")
+	if j, ok := r.w.JobByID(box, id); ok {
+		t.Errorf("b was cancelled and is listed as %s", j.State)
+	}
+
+	// One whose 24 hours are up in the fleet's queue is lost, as in the PC's own.
+	c := r.send("widget.3")
+	r.c.add(dash.QueueMaxAge - time.Minute)
+	if _, err := r.box.DropTicket(context.Background(), "widget.3"); err != nil {
+		t.Fatal(err)
+	}
+	r.check()
+	box, id, _ = strings.Cut(c, ".")
+	if j, _ := r.w.JobByID(box, id); j.State != dash.JobLost {
+		t.Errorf("c waited a day and is listed as %q, want lost", j.State)
+	}
+}
+
+// Nobody asks the manager anything while no ticket waits, and that isn't the manager's silence: a
+// run that comes after a quiet while waits for its turn, even if the first question gets no answer.
+func TestQueueAfterAQuietWhileStillWaitsItsTurn(t *testing.T) {
+	r := newTicketRig(t)
+	r.off(true)
+	r.c.add(2 * ticketSilence)
+	r.check()
+	if _, err := r.box.AddTicket(context.Background(), controller.TicketRequest{Job: "widget.1", Size: "small", Agent: dash.Agent{Session: "s"}, Hosts: []controller.TicketHost{{ID: "pc"}}}); err != nil {
+		t.Fatal(err)
+	}
+	r.down = true
+	req := small("widget", "widget.1")
+	req.Ticket = "widget.1"
+	_, rep, _ := r.enqueue(req, "bundle")
+	r.down = false
+	r.c.add(PollEvery)
+	r.poll()
+	if _, ok := r.waiting(rep.Job); !ok {
+		t.Error("it started before the manager said a word")
+	}
 }
 
 // A turn this host has no room for goes back, so the manager doesn't keep room for it.

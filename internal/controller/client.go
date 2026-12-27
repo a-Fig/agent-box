@@ -190,7 +190,8 @@ func (c *Client) StartTicket(ctx context.Context, job, host string) (TicketAnswe
 	return postQueue[TicketAnswer](ctx, c, "/"+url.PathEscape(job)+"/start", map[string]string{"host": host})
 }
 
-// ReleaseTicket calls POST /v1/queue/{job}/release with either token: the host didn't take the run. The answer is its next turn.
+// ReleaseTicket calls POST /v1/queue/{job}/release with either token: the host didn't take the run.
+// The answer is its next turn.
 func (c *Client) ReleaseTicket(ctx context.Context, job string, r TicketRelease) (TicketAnswer, error) {
 	return postQueue[TicketAnswer](ctx, c, "/"+url.PathEscape(job)+"/release", r)
 }
