@@ -9,7 +9,7 @@ import { hint } from "./tip.js";
 import { fleetLine } from "./use.js";
 import { hostKind, hostLink } from "./host.js";
 import { cloudLink, cloudRunning, cloudStatus, spendLine, spendText } from "./cloud.js";
-import { banners, cancelJob, control, elapsed, enforcerName, hostOf, isCloud, jobLink, modeLabel, modeSwitch, queued, queueLines, ranOn, result, roomFor, section, sizeLabel, untitled, waitFacts, RESULT_HINTS } from "./views.js";
+import { banners, cancelJob, control, elapsed, enforcerName, hostOf, isCloud, jobLink, modeLabel, modeSwitch, queued, queueLines, ranOn, result, roomFor, roomHeld, section, sizeLabel, untitled, waitFacts, HELD, RESULT_HINTS } from "./views.js";
 
 export { overview };
 
@@ -110,7 +110,7 @@ function pcState(m) {
   if (m.mode === "mypc") return { state: "Boxes paused, the PC is yours", tip: "In My PC every box is frozen and no new one starts. Pick Shared or Full to let agents run." };
   const r = roomFor(m);
   const fits = SIZES.filter((s) => r[s] > 0 && r[s] < Infinity);
-  if ((fits.length || r.small > 0) && queued().some((j) => j.holding && j.machine === m.id)) return { state: "Next room is a waiting job's", tip: "The job that waits first in this host's line gets the next room, so no other run gets a new box here until it starts. A run whose repo has its own box here can still use that." };
+  if ((fits.length || r.small > 0) && roomHeld(m)) return { state: HELD.text, tip: HELD.tip };
   const all = fits.length ? "Any one of these could start now" + (fits.some((s) => r[s] > (m.room?.[s] ?? 0)) ? ", some in place of idle boxes: " : ": ") + fits.map((s) => r[s] + " " + s).join(", ") + "." : r.small > 0 ? "The project has no caps, so any size fits." : "No box of any size fits now, so new runs wait.";
   return {
     state: (fits.length ? "Room for " + r[fits[0]] + " " + fits[0] : r.small > 0 ? "Room for any size" : "No room") + (r.gpu > 0 ? ", GPU free" : ""),

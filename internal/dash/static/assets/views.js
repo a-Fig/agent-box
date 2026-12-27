@@ -9,7 +9,7 @@ import { jobUse } from "./usage.js";
 import { hostKind, hostLink } from "./host.js";
 import { cloudLink } from "./cloud.js";
 
-export { boxes, jobs, jobsHref, modeDot, jobDetail, confirmDialog, checkDialog, empty, section, modeLabel, machineCard, banners, runningRow, boxRow, queued, queueSection, queueLines, waitFacts, control, modeSwitch, cancelJob, elapsed, result, ranOn, roomFor, jobLink, sizeLabel, isCloud, hostOf, untitled, enforcerName, tailsOpen, setTails, MODE_HINTS, RESULT_HINTS };
+export { boxes, jobs, jobsHref, modeDot, jobDetail, confirmDialog, checkDialog, empty, section, modeLabel, machineCard, banners, runningRow, boxRow, queued, queueSection, queueLines, waitFacts, control, modeSwitch, cancelJob, elapsed, result, ranOn, roomFor, roomHeld, jobLink, sizeLabel, isCloud, hostOf, untitled, enforcerName, tailsOpen, setTails, HELD, MODE_HINTS, RESULT_HINTS };
 
 const MODES = [
   ["full", "Full"],
@@ -817,6 +817,10 @@ function roomFor(m) {
   return { ...room, gpu: has ? Math.min(f.gpu, room.mini ?? room.small) : 0 };
 }
 
+// Whether a job in the host's own queue holds its next room (#847).
+const roomHeld = (m) => queued().some((j) => j.holding && j.machine === m.id);
+const HELD = { text: "Next room is a waiting job's", tip: "A job waiting in this host's line gets the next room, so no other run gets a new box here until it starts. A run whose repo has its own box here can still use that." };
+
 function machineCard(m) {
   const alive = trayAlive(m);
   const headless = alive && m.enforcer === "headless";
@@ -840,6 +844,8 @@ function machineCard(m) {
   const n = (x) => String(x);
   const r = roomFor(m);
   const gpuRoom = r.gpu;
+  const held = roomHeld(m);
+  const on = (k) => (k > 0 && !held ? "badge-on" : "");
   const fits = [
     ["mini", r.mini ?? 0], // a boxd from before mini (#606) sends none
     ["small", r.small],
@@ -861,8 +867,9 @@ function machineCard(m) {
       "div",
       { class: "row room" },
       h("span", hint("How many more boxes of each size could start now, with what is left under the limits above and with the idle boxes gone that a run may delete. A run that doesn't fit waits in the queue.", {}, true), "Room now:"),
-      fits.map(([size, k]) => h("span", { class: "badge " + (k > 0 ? "badge-on" : "") }, (k === Infinity ? "any" : k) + " " + size)),
-      h("span", { class: "badge " + (gpuRoom > 0 ? "badge-on" : "") }, gpuRoom > 0 ? (gpuBox ? "GPU: " + gpuRoom + " more" : "GPU free") : gpuBox ? "GPU in use" : "no room for GPU"),
+      fits.map(([size, k]) => h("span", { class: "badge " + on(k) }, (k === Infinity ? "any" : k) + " " + size)),
+      h("span", { class: "badge " + on(gpuRoom) }, gpuRoom > 0 ? (gpuBox ? "GPU: " + gpuRoom + " more" : "GPU free") : gpuBox ? "GPU in use" : "no room for GPU"),
+      held ? h("span", hint(HELD.tip, { class: "muted" }, "room-held-" + m.id), HELD.text) : null,
       h(
         "span",
         { class: "section-aside room-aside" },

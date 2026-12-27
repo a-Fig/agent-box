@@ -108,9 +108,12 @@ test("a PC whose next room a waiting job holds doesn't say a new run has room", 
     st.machines.find((m) => m.id === "pc").free = { cpu: 12, memory: 2 ** 40, disk: -1, instances: 9, gpu: 2 };
     st.jobs.push({ ...st.jobs[0], key: "agent-box/w/1", id: "w", machine: "pc", state: "queued", position: 1, why: "full", holding, queuedAt: st.jobs[0].startedAt, exit: null, endedAt: null });
   };
-  const says = async (holding) => lane((await overview(t, held(holding))).page, "Gaming PC").locator(".lane-state").innerText();
-  assert.equal(await says(true), "Next room is a waiting job's");
-  assert.match(await says(false), /^Room for /);
+  const { page } = await overview(t, held(true));
+  assert.equal(await lane(page, "Gaming PC").locator(".lane-state").innerText(), "Next room is a waiting job's");
+  await lane(page, "Gaming PC").getByRole("link", { name: "Gaming PC", exact: true }).click();
+  await page.locator(".room").getByText("Next room is a waiting job's", { exact: true }).waitFor();
+  assert.equal(await page.locator(".room .badge-on").count(), 0, "nor does its page");
+  assert.match(await lane((await overview(t, held(false))).page, "Gaming PC").locator(".lane-state").innerText(), /^Room for /);
 });
 
 test("a host's page and Overview give the same room", async (t) => {
