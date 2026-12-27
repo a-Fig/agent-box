@@ -39,7 +39,15 @@ type Server struct {
 // Handler routes the API and serves the page.
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /api/state", zipped(func(w http.ResponseWriter, r *http.Request) { writeJSON(w, 200, s.state()) }))
+	mux.HandleFunc("GET /api/state", zipped(func(w http.ResponseWriter, r *http.Request) {
+		// HEAD is box app's reachability probe: answer without building or locking state.
+		if r.Method == http.MethodHead {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		writeJSON(w, 200, s.state())
+	}))
 	mux.HandleFunc("GET /api/events", s.events)
 	mux.HandleFunc("GET /api/jobs", zipped(s.jobs))
 	mux.HandleFunc("GET /api/jobs/{key}", s.job)

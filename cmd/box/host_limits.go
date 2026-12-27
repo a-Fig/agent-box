@@ -10,7 +10,9 @@ import (
 	"math"
 	"net/http"
 	"slices"
+	"strings"
 	"sync"
+	"time"
 
 	"github.com/a-Fig/agent-box/internal/controller"
 	"github.com/a-Fig/agent-box/internal/dash"
@@ -69,11 +71,25 @@ func spentAdjust(p cloudProbeResponse, usd float64) (dash.SpentAdjust, error) {
 	return dash.SpentAdjust{Month: p.Budget.Month, USD: math.Round((usd-estimate)*1e6) / 1e6}, nil
 }
 
-// probeWithLimits is probeStatus of a runner that has the host's limits first.
+// probeWithLimits is probeStatus of a runner that has the host's limits first, with the fleet
+// controller's count of its spend and jobs where there is one.
 func (c *cloudHost) probeWithLimits(ctx context.Context) (fleetCandidate, cloudProbeResponse) {
+	return c.probeCounted(ctx, "")
+}
+
+// probeCounted is probeWithLimits after the job of the ticket ended.
+func (c *cloudHost) probeCounted(ctx context.Context, ended string) (fleetCandidate, cloudProbeResponse) {
+	cand, p := c.probeLimited(ctx)
+	if cand.Reachable && cand.Error == "" && p.LimitsError == "" && cand.Unavailable != limitsUnknown {
+		c.count(ctx, &cand, &p, ended)
+	}
+	return cand, p
+}
+
+func (c *cloudHost) probeLimited(ctx context.Context) (fleetCandidate, cloudProbeResponse) {
 	cand, p := c.probeStatus(ctx)
 	if c.host.limitsUnread && cand.Unavailable == "" {
-		cand.Unavailable = limitsUnknown
+		cand.Unavailable, cand.broken = limitsUnknown, true
 	}
 	if c.host.limits == nil || !cand.Reachable || cand.Error != "" {
 		return cand, p
@@ -87,7 +103,7 @@ func (c *cloudHost) probeWithLimits(ctx context.Context) (fleetCandidate, cloudP
 	if err := c.doJSON(putCtx, http.MethodPut, "/v1/config", change, nil); err != nil {
 		why := []rune(firstLine(err.Error()))
 		p.LimitsError = string(why[:min(len(why), 300)])
-		cand.Unavailable = "its runner didn't take the limits set on the dashboard: " + p.LimitsError
+		cand.Unavailable, cand.broken = "its runner didn't take the limits set on the dashboard: "+p.LimitsError, true
 		return cand, p
 	}
 	return c.probeStatus(ctx)
@@ -125,7 +141,11 @@ func (a *App) planLimits(ctx context.Context, host fleetHost, given map[string]a
 	if err != nil {
 		return nil, fmt.Errorf("the fleet controller may keep %s's limits and didn't answer, so nothing was changed: %w", host.Name, err)
 	}
-	if !has || (fleetOrder{Limits: f.Limits}).hostLimits(host) == nil {
+	_, counts := f.Spend[notesID(host.Name, host.ControllerID)] // then the correction is of its total
+	kept := (fleetOrder{Limits: f.Limits}).hostLimits(host)
+	// A queue wait isn't one of the runner's limits.
+	unlimited := kept == nil || *kept == (controller.HostLimits{QueueWaitSec: kept.QueueWaitSec, By: kept.By, At: kept.At})
+	if !has || unlimited && !(counts && l.SpentAdjust != nil) {
 		return none, nil
 	}
 	client, err := a.hostTokenClient()
@@ -141,6 +161,45 @@ func (a *App) planLimits(ctx context.Context, host fleetHost, given map[string]a
 			fmt.Fprintf(a.Out, "%s: the fleet controller has these limits too, for every laptop\n", host.Name)
 		}
 		return err
+	}, nil
+}
+
+// planQueueWait is box hosts set --queue-wait: save tells the manager how long a run waits in the
+// fleet's queue before host may take it (#886). It is the manager's alone, for a PC as for a cloud host.
+func (a *App) planQueueWait(host fleetHost, d time.Duration) (save func(context.Context) error, err error) {
+	if d < 0 || d > controller.MaxLimitSeconds*time.Second || d%time.Second != 0 {
+		return nil, errors.New("--queue-wait must be whole seconds, from 0 to 24h")
+	}
+	client, err := a.configuredControllerClient()
+	if err != nil {
+		return nil, err
+	}
+	if client == nil {
+		return nil, errors.New("--queue-wait needs a fleet controller, which keeps the queue (box setup cloudflare)")
+	}
+	if client, err = a.hostTokenClient(); err != nil {
+		return nil, err
+	}
+	if client == nil {
+		return nil, fmt.Errorf("--queue-wait can't be changed from here: %s", hostTokenMissing)
+	}
+	return func(ctx context.Context) error {
+		sec := int(d / time.Second)
+		got, err := a.saveLimits(ctx, client, host, controller.HostLimits{QueueWaitSec: &sec})
+		var api *controller.APIError
+		old := errors.As(err, &api) && api.Status == http.StatusBadRequest && strings.Contains(api.Message, "at least one of")
+		if old || err == nil && got.QueueWaitSec == nil {
+			return errors.New("the fleet controller is from before --queue-wait: update it (box setup cloudflare --redeploy, or the managing host's boxd)")
+		}
+		if err != nil {
+			return err
+		}
+		if sec == 0 {
+			fmt.Fprintf(a.Out, "%s: takes a run as soon as it is the run's turn, for every laptop\n", host.Name)
+		} else {
+			fmt.Fprintf(a.Out, "%s: takes a run once it has waited %s in the fleet's queue, for every laptop\n", host.Name, shortDuration(d))
+		}
+		return nil
 	}, nil
 }
 

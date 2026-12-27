@@ -44,6 +44,7 @@ func NewManager(cfg *ManagerConfig, dir string) (http.Handler, error) {
 		PrioritiesFile: filepath.Join(dir, "priorities.json"),
 		OffFile:        filepath.Join(dir, "hosts-off.json"),
 		LimitsFile:     filepath.Join(dir, "limits.json"),
+		SpendFile:      filepath.Join(dir, "spend.json"),
 		QueueFile:      filepath.Join(dir, "queue.json"),
 	}, nil
 }

@@ -515,6 +515,8 @@ type State struct {
 	HostsOff   map[string]HostOff `json:"hostsOff,omitempty"`
 	// HostLimits is the limits set on cloud hosts' pages (#564), kept and keyed as HostsOff is.
 	HostLimits map[string]HostLimits `json:"hostLimits,omitempty"`
+	// CloudSpend is what the controller counts of each cloud host (#874), keyed as HostsOff is.
+	CloudSpend map[string]CloudSpend `json:"cloudSpend,omitempty"`
 	// FleetQueue is the runs that wait for any host in the fleet controller's queue (#844), in the
 	// order they get their turns. This host's own queue is in Jobs.
 	FleetQueue []Ticket `json:"fleetQueue,omitempty"`

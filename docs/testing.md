@@ -50,7 +50,7 @@ box rm incus-parity
 - **Windows:** `go vet`, `go test`, a build of `boxtray.exe`, a parse of `install.ps1` and
   `provision/*.ps1`, and the `.wslconfig` merge test. The tests of `cmd/box` are split over
   three runners.
-- **Site and controller:** their Node tests.
+- **Site, controller and tell:** their Node tests.
 
 ## Live smoke test on the real PC
 

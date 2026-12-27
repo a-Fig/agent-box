@@ -874,7 +874,7 @@ func (w *Watcher) state() dash.State {
 	}
 	c := w.cloudState()
 	s.Cloud, s.CloudPaused, s.Controller = c.Cloud, c.CloudPaused, c.Controller
-	s.Priorities, s.HostsOff, s.HostLimits, s.FleetQueue = w.fleet.Priorities, w.fleet.HostsOff, w.fleet.HostLimits, w.fleet.FleetQueue
+	s.Priorities, s.HostsOff, s.HostLimits, s.FleetQueue, s.CloudSpend = w.fleet.Priorities, w.fleet.HostsOff, w.fleet.HostLimits, w.fleet.FleetQueue, w.fleet.CloudSpend
 	s.Asks = w.waiting()
 	return s
 }

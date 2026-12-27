@@ -99,6 +99,7 @@ Measured runs through `box run`:
 | `box_cancel` | Stops a running job (exit 130) or removes a queued job. |
 | `box_pull` | Copies a file or directory (such as coverage or build artifacts) from a job or box back to the laptop. |
 | `box_expose` | Publishes one port of the worktree's box at an owner-only HTTPS tailnet URL, or closes it. |
+| `box_tell` | Sends box's developers a line about anything annoying, confusing, broken or missing. |
 
 Results start with the job ID, exit code, timing, resource usage, and any warnings. For `go test` or
 vitest, they lead with a failure digest (at most 3 KiB): each failed test with its `file:line` and
@@ -178,6 +179,12 @@ long-term direction.
   key into a box on the host ([docs/sessions.md](docs/sessions.md#who-can-do-what)).
 - **Your PC stays yours.** Nothing touches disks, partitions, or boot config. **My PC** freezes
   every box in one click, and the tray enforces the mode you pick.
+- **Agents can send us notes.** With `box_tell` or `box tell`, an agent can tell box's developers what
+  went wrong or what it wishes for. A note goes to a server of ours that only we can read. It holds what
+  the agent wrote, with anything that looks like a secret masked, plus box's version, the operating
+  system's name, and the last job's kind of host, size, state and exit code. box adds no command, log,
+  code, path or name, and the server doesn't store your address. This is on by
+  default, and `box tell --off` turns it off.
 - **Auto-updates.** `box mcp`, `box app`, and the host's tray and `boxd` check GitHub hourly and
   install checksum-verified releases on their configured channel. Disable with
   `box update --channel off` or `AGENT_BOX_NO_UPDATE=1`.

@@ -77,7 +77,7 @@ plus `environment.LD_LIBRARY_PATH=/usr/lib/wsl/lib` and an `environment.PATH` th
 ## Glue we write
 
 ### 1. `box` (Go, one binary, laptop): CLI + stdio MCP server, shaped like Murmur
-It uses the `incus` client's setup: the `pc` remote, its certificate and the `agents` project. Agents get six of its commands as MCP tools: `box_status`, `box_run`, `box_job`, `box_cancel`, `box_pull` and `box_expose`. [box.md](box.md) has every command and tool.
+It uses the `incus` client's setup: the `pc` remote, its certificate and the `agents` project. Agents get seven of its commands as MCP tools: `box_status`, `box_run`, `box_job`, `box_cancel`, `box_pull`, `box_expose` and `box_tell`. [box.md](box.md) has every command and tool.
 
 `box` answers the `incus` commands it runs all the time itself, over Incus's REST API on connections it keeps (`cmd/box/incusapi.go`): `list`, `project get`, `project info`, `project list`, `config get`, `config set`, `exec`, `start`, `file push` of one file, and `file pull` of one file to stdout. The rest go to the `incus` command: launch, delete, recursive pulls, and any remote that isn't one HTTPS address signed in to with the client certificate. The code above it doesn't know the difference: `incusRunner` is a `Runner` that takes the same arguments and gives the same output and exit code. On 2026-12-22 a laptop with a few followed jobs started 113 `incus.exe` a minute, and each followed job held one more open. Exec needs a WebSocket client, which the standard library hasn't got, so `box` depends on [coder/websocket](https://github.com/coder/websocket), which has no dependencies of its own. `TestIncusRunnerLive` compares the two against a real host ([testing.md](testing.md#on-the-laptop)).
 

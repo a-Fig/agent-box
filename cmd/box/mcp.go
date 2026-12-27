@@ -109,6 +109,9 @@ var tools = []tool{
 		"off":  map[string]any{"type": "boolean", "description": "Close the box's published port instead of opening one."},
 		"box":  str("Optional box name: defaults to this repo's box, or name one of its throwaways."),
 	}, "dir"), nil},
+	{"box_tell", "Anything about box annoying, confusing, broken or missing, or a host you wish it had? Tell its devs. One line or half a thought is plenty, and nothing comes back to you. box adds only its version, your OS, and your last job's host kind, size, state and exit code.", obj(map[string]any{
+		"text": str("Whatever you'd like to say, in your own words."),
+	}, "text"), nil},
 }
 
 // sizeArg is the size property of box_run.
@@ -339,6 +342,7 @@ type toolArgs struct {
 	Off     bool              `json:"off"`
 	Note    string            `json:"note"`
 	Host    string            `json:"host"`
+	Text    string            `json:"text"`
 }
 
 // pageResult reports a box_job log page: the summary line, then the bytes.
@@ -494,6 +498,9 @@ func callTool(ctx context.Context, base *App, params json.RawMessage, notify fun
 	a.KeepEnded = endedKeep // a throwaway outlives its job, for box_pull and the log
 	var warnings []string
 	a.Warn = func(message string) { warnings = append(warnings, message) }
+	if p.Name != "box_tell" { // which starts a send of its own
+		a.resendNotes()
+	}
 
 	// Say what finished since the agent last looked (push.go). A held box_run
 	// would say it when it is long stale.
@@ -513,7 +520,17 @@ func callTool(ctx context.Context, base *App, params json.RawMessage, notify fun
 		return text
 	}
 
+	result := func(r JobResult, err error, log string) map[string]any {
+		a.rememberFailure(r, err)
+		if hint := a.tellHint(tellByMCP); hint != "" && letDown(r, err) {
+			warnings = append(warnings, hint)
+		}
+		return jobResult(r, err, log, warnings)
+	}
+
 	switch p.Name {
+	case "box_tell":
+		return textResult(a.tell(args.Text), false)
 	case "box_expose":
 		port := 0
 		switch {
@@ -549,7 +566,10 @@ func callTool(ctx context.Context, base *App, params json.RawMessage, notify fun
 		}
 		st, err := a.fleetStatus(ctx, args.Dir, false)
 		if err != nil {
-			return textResult(err.Error(), true)
+			if hint := a.tellHint(tellByMCP); hint != "" {
+				warnings = append(warnings, hint)
+			}
+			return textResult(withWarnings(err.Error()), true)
 		}
 		var b strings.Builder
 		if noted != "" {
@@ -666,23 +686,23 @@ func callTool(ctx context.Context, base *App, params json.RawMessage, notify fun
 				}
 				a.markNotified(r.Job, "box_run")
 				a.markFolded(r.Job, folded)
-				return jobResult(r, err, end.Tail, warnings)
+				return result(r, err, end.Tail)
 			}
 		} else if holding && r.State == stateDetached {
 			// Nothing else follows this one: no T3 thread, or push: false.
 			lookup, err := a.lookupJob(r.Job)
 			if err != nil {
-				return jobResult(r, err, out.String(), warnings)
+				return result(r, err, out.String())
 			}
 			out.reset() // the follow prints the log from its start
 			r, err := lookup.job(ctx, 0)
-			return jobResult(r, err, out.String(), warnings)
+			return result(r, err, out.String())
 		}
 		log := out.String()
 		if r.State == stateDetached && r.Push != nil && *r.Push {
 			log = dropReattachLines(log)
 		}
-		return jobResult(r, err, log, warnings)
+		return result(r, err, log)
 	case "box_job":
 		if args.ID == "" && args.Offset == nil && args.Limit == nil {
 			jobs, err := a.listJobs(ctx, "")
@@ -732,7 +752,7 @@ func callTool(ctx context.Context, base *App, params json.RawMessage, notify fun
 				if end != nil {
 					box := lookup.id.Box
 					a.warn("box: can't read the log from " + box + " (" + firstLine(err.Error()) + "); this is the tail recorded when the job ended")
-					return jobResult(JobResult{Job: lookup.id.ID, Box: box, Host: lookup.host, State: stateDone, Code: end.Code, Digest: end.Digest, Timing: end.Timing, Used: end.Used, Source: end.Source, Cost: end.Cost, recorded: true}, nil, end.Tail, warnings)
+					return result(JobResult{Job: lookup.id.ID, Box: box, Host: lookup.host, State: stateDone, Code: end.Code, Digest: end.Digest, Timing: end.Timing, Used: end.Used, Source: end.Source, Cost: end.Cost, recorded: true}, nil, end.Tail)
 				}
 				return textResult(err.Error(), true)
 			}
@@ -749,13 +769,13 @@ func callTool(ctx context.Context, base *App, params json.RawMessage, notify fun
 			if j.Source == nil {
 				j.Source = lookup.app.savedJobSource(lookup.id)
 			}
-			return jobResult(JobResult{Job: lookup.id.ID, Box: j.Box, Host: lookup.host, State: stateQueued, Position: j.Position, Why: j.Why, Source: j.Source}, nil, "", warnings)
+			return result(JobResult{Job: lookup.id.ID, Box: j.Box, Host: lookup.host, State: stateQueued, Position: j.Position, Why: j.Why, Source: j.Source}, nil, "")
 		}
 		r, err := lookup.job(ctx, wait)
 		if ctx.Err() == nil { // else nobody reads this result: the push still tells the end
 			a.markRead(lookup.id.ID, r, err, "box_job")
 		}
-		return jobResult(r, err, out.String(), warnings)
+		return result(r, err, out.String())
 	}
 	return textResult("unknown tool "+p.Name, true)
 }

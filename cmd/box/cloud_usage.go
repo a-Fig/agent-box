@@ -101,18 +101,34 @@ func (c *cloudHost) reportJobEnd(ctx context.Context, id jobID, j cloudJob) {
 	c.reportJob(ctx, id, d)
 }
 
-// reportUsage probes the runner again once a job ends, so the page's spend and running count
-// include it, and reports that; both within cloudUsageTimeout.
-func (c *cloudHost) reportUsage(ctx context.Context) {
+// reportEnd is reportJobEnd, and then reportUsage.
+func (c *cloudHost) reportEnd(ctx context.Context, id jobID, j cloudJob) *cloudBudget {
+	ticket := "" // read before it is dropped
+	if c.app.StateDir != "" {
+		ticket = c.app.ticketOf(id.ID)
+	}
+	c.reportJobEnd(ctx, id, j)
+	return c.reportUsage(ctx, ticket)
+}
+
+// reportUsage probes the runner again once a job ends, so that the fleet controller's count and the
+// page's have it, and reports that; both within cloudUsageTimeout. ticket is the ended job's. It
+// returns the host's month where the controller counts it, else nil.
+func (c *cloudHost) reportUsage(ctx context.Context, ticket string) *cloudBudget {
 	a := c.app
-	if a.Post == nil {
-		return
+	if client, _ := a.configuredControllerClient(); client == nil && a.Post == nil {
+		return nil
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cloudUsageTimeout)
 	defer cancel()
 	limited := *c
 	limited.host = a.withLimits(ctx, c.host)
-	if cand, p := limited.probeWithLimits(ctx); cand.Reachable && cand.Error == "" {
+	cand, p := limited.probeCounted(ctx, ticket)
+	if cand.Reachable && cand.Error == "" {
 		a.postCloudUsage(ctx, c.host, p)
 	}
+	if cand.count == nil {
+		return nil
+	}
+	return p.Budget
 }

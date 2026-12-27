@@ -124,7 +124,7 @@ func (s *server) handleHostOff(w http.ResponseWriter, r *http.Request) {
 func (s *server) handleHostLimits(w http.ResponseWriter, r *http.Request) {
 	var b dash.HostLimits
 	if r.Header.Get(dash.ControlHeader) != "1" || json.NewDecoder(r.Body).Decode(&b) != nil {
-		writeJSON(w, http.StatusBadRequest, controllerError{"bad_request", "The body needs numbers: capUSD, maxConcurrent, maxTimeoutSec, keepSec or a spentAdjust of {month, usd}, and optionally a string by."})
+		writeJSON(w, http.StatusBadRequest, controllerError{"bad_request", "The body needs numbers: capUSD, maxConcurrent, maxTimeoutSec, keepSec, queueWaitSec or a spentAdjust of {month, usd}, and optionally a string by."})
 		return
 	}
 	now, id := s.now().UTC().Truncate(time.Second), r.PathValue("id")
@@ -133,7 +133,7 @@ func (s *server) handleHostLimits(w http.ResponseWriter, r *http.Request) {
 	had := st.HostLimits[id]
 	b.CapUSD, b.MaxConcurrent = cmp.Or(b.CapUSD, had.CapUSD), cmp.Or(b.MaxConcurrent, had.MaxConcurrent)
 	b.MaxTimeoutSec, b.KeepSec = cmp.Or(b.MaxTimeoutSec, had.MaxTimeoutSec), cmp.Or(b.KeepSec, had.KeepSec)
-	b.SpentAdjust = cmp.Or(b.SpentAdjust, had.SpentAdjust)
+	b.QueueWaitSec, b.SpentAdjust = cmp.Or(b.QueueWaitSec, had.QueueWaitSec), cmp.Or(b.SpentAdjust, had.SpentAdjust)
 	b.By, b.At = "owner@example.com", &now
 	next := map[string]dash.HostLimits{id: b}
 	for k, v := range st.HostLimits {
@@ -142,6 +142,19 @@ func (s *server) handleHostLimits(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	st.HostLimits = next
+	if v, ok := st.CloudSpend[id]; ok { // as the controller counts them
+		if b.SpentAdjust != nil && b.SpentAdjust.Month == v.Month {
+			v.SpentUSD, v.AdjustUSD = v.SpentUSD-v.AdjustUSD+b.SpentAdjust.USD, b.SpentAdjust.USD
+		}
+		if b.CapUSD != nil {
+			v.CapUSD = *b.CapUSD
+		}
+		if b.MaxConcurrent != nil {
+			v.MaxConcurrent = *b.MaxConcurrent
+		}
+		st.CloudSpend = maps.Clone(st.CloudSpend)
+		st.CloudSpend[id] = v
+	}
 	s.publishFleet()
 	s.mu.Unlock()
 	writeJSON(w, http.StatusOK, b)
@@ -182,7 +195,7 @@ func (s *server) handleTicket(w http.ResponseWriter, r *http.Request) {
 // publishFleet sends what the fleet controller keeps; s.mu is held.
 func (s *server) publishFleet() {
 	st := &s.sc.State
-	s.publish(dash.EventFleet, dash.FleetState{Priorities: st.Priorities, HostsOff: st.HostsOff, HostLimits: st.HostLimits, FleetQueue: st.FleetQueue})
+	s.publish(dash.EventFleet, dash.FleetState{Priorities: st.Priorities, HostsOff: st.HostsOff, HostLimits: st.HostLimits, FleetQueue: st.FleetQueue, CloudSpend: st.CloudSpend})
 }
 
 func (s *server) queueCommand(w http.ResponseWriter, r *http.Request) {

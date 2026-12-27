@@ -1,7 +1,9 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"math"
@@ -25,7 +27,9 @@ func limitsApp(t *testing.T, hostToken bool) (a *App, dir string, runner *fakeRu
 	a, _, _, dir = cloudDispatchTestApp(t, newFakeFleet(t), []fleetHost{host}, runner.doHTTP)
 	posts = &usagePosts{}
 	a.Post, a.dashboardURL = posts.post, "https://pc.example.com"
-	managerSrv = httptest.NewServer(&controller.MemServer{HostToken: "host-secret", ClientToken: "client-secret"})
+	// The month the fake runner counts.
+	november := func() time.Time { return time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC) }
+	managerSrv = httptest.NewServer(&controller.MemServer{HostToken: "host-secret", ClientToken: "client-secret", Now: november})
 	t.Cleanup(managerSrv.Close)
 	conf, err := agentBoxConfigDir()
 	if err != nil {
@@ -38,6 +42,21 @@ func limitsApp(t *testing.T, hostToken bool) (a *App, dir string, runner *fakeRu
 		}
 	}
 	return a, dir, runner, &controller.Client{URL: managerSrv.URL, Token: "host-secret"}, posts, managerSrv
+}
+
+// addPC puts a PC, "pc", in limitsApp's hosts.json too.
+func addPC(t *testing.T) {
+	t.Helper()
+	conf, err := agentBoxConfigDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(conf, "hosts.json")
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, path, strings.Replace(string(raw), `"hosts":[`, `"hosts":[{"name":"pc","remote":"pc"},`, 1))
 }
 
 func (f *fakeRunnerV1) puts() []map[string]any {
@@ -107,7 +126,13 @@ func TestNoRunWhereTheLimitsWereRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 	inner := a.HTTP
+	var release controller.TicketRelease
 	a.HTTP = func(r *http.Request) (*http.Response, error) {
+		if strings.HasSuffix(r.URL.Path, "/release") {
+			body, _ := io.ReadAll(r.Body)
+			json.Unmarshal(body, &release)
+			r.Body = io.NopCloser(bytes.NewReader(body))
+		}
 		if r.Method == http.MethodPut && r.URL.Path == "/v1/config" {
 			return &http.Response{StatusCode: 400, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(`{"error":"invalid","message":"no such cap"}`))}, nil
 		}
@@ -119,6 +144,9 @@ func TestNoRunWhereTheLimitsWereRefused(t *testing.T) {
 	}
 	if runner.startHits != 0 {
 		t.Error("a job started")
+	}
+	if release.Why != controller.WhyOffline { // "busy" would have runs wait for it (#886)
+		t.Errorf("the manager is told %+v", release)
 	}
 	// box status and a probe for the page say so too: a report without it would clear it there.
 	s, err := a.fleetStatus(ctx, "", false)
@@ -156,6 +184,15 @@ func TestHostsSetLimits(t *testing.T) {
 			t.Errorf("fleet %+v, %v; puts %v", f, err, runner.puts())
 		}
 	})
+	t.Run("the manager holds only a queue wait", func(t *testing.T) {
+		a, _, runner, mgr, _, _ := limitsApp(t, false)
+		if _, err := mgr.SetHostLimits(ctx, "my-modal", controller.HostLimits{QueueWaitSec: ptrTo(300), By: "owner@example.com"}); err != nil {
+			t.Fatal(err)
+		}
+		if c := run(ctx, a, set, nil); c != 0 || len(runner.puts()) != 1 {
+			t.Errorf("exit %d (%s), puts %v", c, a.Err, runner.puts())
+		}
+	})
 	for _, token := range []bool{true, false} {
 		a, _, runner, mgr, _, srv := limitsApp(t, token)
 		if _, err := mgr.SetHostLimits(ctx, "my-modal", controller.HostLimits{CapUSD: ptrTo(40.0), MaxConcurrent: ptrTo(2)}); err != nil {
@@ -179,6 +216,56 @@ func TestHostsSetLimits(t *testing.T) {
 		} else if c != 1 || *l.CapUSD != 40 || len(runner.puts()) != 0 {
 			t.Errorf("without the host token: exit %d, limits %+v, puts %v", c, l, runner.puts())
 		}
+	}
+}
+
+// The queue wait (#886) is the manager's alone, so no runner hears of it, and a PC can have one.
+func TestHostsSetQueueWait(t *testing.T) {
+	ctx := context.Background()
+	a, _, runner, mgr, _, _ := limitsApp(t, true)
+	addPC(t)
+	for _, tc := range []struct {
+		host, id, wait string
+		code, sec      int
+	}{
+		{"My Modal", "my-modal", "5m", 0, 300},
+		{"pc", "pc", "90s", 0, 90},
+		{"pc", "pc", "0", 0, 0},
+		{"My Modal", "my-modal", "1.5s", 1, 300},
+		{"My Modal", "my-modal", "25h", 1, 300},
+	} {
+		c := run(ctx, a, []string{"hosts", "set", tc.host, "--queue-wait", tc.wait}, nil)
+		f, err := mgr.Fleet(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := f.Limits[tc.id].QueueWaitSec; c != tc.code || got == nil || *got != tc.sec {
+			t.Errorf("%s --queue-wait %s: exit %d (%s), want %d; limits %+v", tc.host, tc.wait, c, a.Err, tc.code, f.Limits)
+		}
+	}
+	if puts := runner.puts(); len(puts) != 0 {
+		t.Errorf("config puts = %v", puts)
+	}
+	inner := a.HTTP
+	for msg, want := range map[string]string{
+		"The body needs at least one of capUSD and maxConcurrent.": "from before --queue-wait",
+		"The fleet has 64 hosts already.":                          "64 hosts already",
+	} {
+		a.HTTP = func(r *http.Request) (*http.Response, error) {
+			if r.Method == http.MethodPut {
+				return &http.Response{StatusCode: 400, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(`{"error":"invalid","message":"` + msg + `"}`))}, nil
+			}
+			return inner(r)
+		}
+		a.Err = &bytes.Buffer{}
+		if c := run(ctx, a, []string{"hosts", "set", "pc", "--queue-wait", "5m"}, nil); c != 1 || !strings.Contains(fmt.Sprint(a.Err), want) {
+			t.Errorf("controller says %q: exit %d: %s", msg, c, a.Err)
+		}
+	}
+	b, _, _, _, _, _ := limitsApp(t, false)
+	addPC(t)
+	if c := run(ctx, b, []string{"hosts", "set", "pc", "--queue-wait", "5m"}, nil); c != 1 || !strings.Contains(fmt.Sprint(b.Err), hostTokenMissing) {
+		t.Errorf("without the host token: exit %d: %s", c, b.Err)
 	}
 }
 
@@ -221,13 +308,13 @@ func TestSpentCorrection(t *testing.T) {
 	if h := posts.got()[len(posts.got())-1].Host; h == nil || h.SpentAdjust == nil || h.SpentAdjust.USD != 5 || math.Abs(h.Budget.SpentUSD-8.12) > 1e-9 {
 		t.Errorf("reported %+v", h)
 	}
-	// 3.16 is the runner's own estimate, running jobs' included.
+	// The manager has 3.12, the runner's ended jobs, and none running.
 	hosts("9", 0)
 	f, err := mgr.Fleet(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := f.Limits["my-modal"].SpentAdjust; got == nil || *got != (dash.SpentAdjust{Month: "2026-11", USD: 5.84}) || len(runner.puts()) != 2 {
+	if got := f.Limits["my-modal"].SpentAdjust; got == nil || *got != (dash.SpentAdjust{Month: "2026-11", USD: 5.88}) || len(runner.puts()) != 2 {
 		t.Errorf("after --spent 9: %+v, puts %v", got, runner.puts())
 	}
 	hosts("-1", 1)

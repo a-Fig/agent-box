@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -53,9 +54,13 @@ const (
 // Why a ticket waits, besides dash's Refused causes.
 const (
 	WhyOff     = "off"     // the owner turned the host off
-	WhyPaused  = "paused"  // cloud launches are paused, or the cloud host's cap is reached
+	WhyPaused  = "paused"  // cloud launches are paused
+	WhyCap     = "cap"     // the cloud host's month reached its cap
+	WhyBusy    = "busy"    // the cloud host runs all the jobs it may at once
 	WhyOffline = "offline" // the host hasn't reported, or box couldn't reach it
 	WhyUnfit   = "unfit"   // no host in the ticket can take such a run
+	// WhyQueueWait is a run that hasn't waited as long as the owner set for the host (QueueWaitSec).
+	WhyQueueWait = "queue-wait"
 )
 
 // TicketHost is a host the run may go to: Priority counts unless the tier list names the host.
@@ -129,6 +134,8 @@ type ticket struct {
 	// so a release, cancel or expiry undoes the credit; /start commits and clears them.
 	PassedJobs []string `json:"passedJobs,omitempty"`
 	PassedCPU  int      `json:"passedCPU,omitempty"`
+	// Spend is what the run costs, once it started on a cloud host (#874).
+	Spend *ticketCost `json:"spend,omitempty"`
 }
 
 func (t *ticket) repo() string { return t.Job[:strings.IndexByte(t.Job, '.')] }
@@ -142,7 +149,7 @@ func (t *ticket) session() string {
 }
 
 func (t *ticket) wait() {
-	t.State, t.Host, t.Since, t.Until, t.StartedAt = TicketWaiting, "", nil, nil, nil
+	t.State, t.Host, t.Since, t.Until, t.StartedAt, t.Spend = TicketWaiting, "", nil, nil, nil, nil
 }
 
 // hostMark is a host that refused a run: no other is sent there until until, and for defaultRetry
@@ -219,9 +226,11 @@ type line struct {
 	live    func(*ticket) bool
 	prio    map[string]int
 	off     map[string]HostOff
+	limits  map[string]HostLimits
 	paused  bool
 	rooms   map[string]hostRoom
 	marks   map[string]hostMark
+	refuses func(id string) string // why a cloud host takes no new job (#874)
 
 	leased  map[string]dash.Space
 	held    map[string]bool
@@ -270,13 +279,68 @@ func markKey(host string, gpu bool) string {
 }
 
 // try is why host can't take t now, or "" when it can. mayHold is whether only room is missing
-// there, and enough of it comes free by itself.
+// there, and enough of it comes free by itself. A host t hasn't waited long enough for holds no room
+// for it either.
 func (l *line) try(t *ticket, h TicketHost) (why string, mayHold bool) {
+	why, mayHold = l.check(t, h)
+	if (why == "" || mayHold) && l.now.Before(t.At.Add(l.queueWait(t, h))) {
+		return cmp.Or(why, WhyQueueWait), false
+	}
+	return why, mayHold
+}
+
+// queueWait is how long t waits in line before h may take it: what the owner set for h, less the
+// least set for any host that can run t, so a run never waits for a host that isn't coming. One that
+// is only full counts as able to run it. A run that can't wait goes at once.
+func (l *line) queueWait(t *ticket, h TicketHost) time.Duration {
+	set := func(h TicketHost) int {
+		if s := l.limits[h.ID].QueueWaitSec; s != nil {
+			return *s
+		}
+		return 0
+	}
+	own := set(h)
+	if own == 0 || t.NoWait {
+		return 0
+	}
+	least := own
+	for _, o := range t.Hosts {
+		if set(o) < least && l.canRun(t, o) {
+			least = set(o)
+		}
+	}
+	return time.Duration(own-least) * time.Second
+}
+
+// canRun is whether h could run t now or once other runs there end.
+func (l *line) canRun(t *ticket, h TicketHost) bool {
+	switch why, _ := l.check(t, h); why {
+	case WhyOff, WhyPaused, WhyCap, WhyOffline, dash.RefusedMyPC:
+		return false
+	}
+	r, known := l.rooms[h.ID]
+	if h.Cloud || !known || r.most == nil {
+		return true
+	}
+	if _, own := r.ownBox(t, h.ID); own {
+		return true
+	}
+	n, ok := r.need(t)
+	return !ok || fits(*r.most, n)
+}
+
+// check is try before the queue wait.
+func (l *line) check(t *ticket, h TicketHost) (why string, mayHold bool) {
 	if _, off := l.off[h.ID]; off {
 		return WhyOff, false
 	}
 	if h.Cloud && l.paused {
 		return WhyPaused, false
+	}
+	if h.Cloud {
+		if why := l.refuses(h.ID); why != "" {
+			return why, false
+		}
 	}
 	m, marked := l.marks[markKey(h.ID, t.GPU)]
 	if marked && l.now.Before(m.until) {
@@ -404,7 +468,8 @@ func (l *line) plan() []place {
 				p.host, p.why = h.ID, ""
 				break
 			}
-			if p.why == "" || p.why == WhyOff {
+			// A host held back only by its queue wait would take the run, so that wait is the reason.
+			if p.why == "" || p.why == WhyOff || why == WhyQueueWait {
 				p.why = why
 			}
 			if mayHold && !l.held[h.ID] && !holdingTickets[t] && holds == "" {
@@ -552,11 +617,23 @@ func (s *MemServer) loadQueueLocked(now time.Time) error {
 		s.queue, s.queueLoaded, s.queueSince = q, true, now
 		s.asked, s.marks = map[string]time.Time{}, map[string]hostMark{}
 	}
+	if !s.spendLoaded {
+		var spend map[string]*hostSpend
+		if err := readSaved(s.SpendFile, &spend); err != nil {
+			s.queueLoaded = false
+			return err
+		}
+		s.spend, s.spendLoaded = spend, true
+	}
 	// Reservations that ran out, started runs nobody ended, and tickets a day old.
 	for _, t := range s.queue {
 		if t.State == TicketReserved && !now.Before(*t.Until) {
 			s.revertPassedLocked(t)
 			t.wait()
+		}
+		// Its laptop went away: the job counts for as long as it could have run.
+		if t.State == TicketStarted && !now.Before(*t.Until) && t.Spend != nil {
+			s.oweLocked(t, *t.Until, now)
 		}
 	}
 	s.queue = slices.DeleteFunc(s.queue, func(t *ticket) bool {
@@ -565,7 +642,14 @@ func (s *MemServer) loadQueueLocked(now time.Time) error {
 	return nil
 }
 
+// saveQueueLocked saves the cloud hosts' months first: between the two writes an ended job is
+// counted twice, never not at all.
 func (s *MemServer) saveQueueLocked() error {
+	if s.SpendFile != "" && len(s.spend) > 0 {
+		if err := writeFileAtomic(s.SpendFile, s.spend); err != nil {
+			return err
+		}
+	}
 	if s.QueueFile == "" {
 		return nil
 	}
@@ -583,10 +667,19 @@ func (s *MemServer) ticketLocked(job string) *ticket {
 
 // planLocked works the line out from what the manager holds.
 func (s *MemServer) planLocked(now time.Time) ([]place, error) {
-	if err := errors.Join(s.loadPauseLocked(), s.loadPrioritiesLocked(), s.loadOffLocked()); err != nil {
+	if err := errors.Join(s.loadPauseLocked(), s.loadPrioritiesLocked(), s.loadOffLocked(), s.loadLimitsLocked()); err != nil {
 		return nil, err
 	}
-	l := line{now: now, tickets: s.queue, prio: s.priorities.Hosts, off: s.off, paused: s.pause.Paused, marks: s.marks, rooms: s.rooms, live: func(t *ticket) bool {
+	refuses := map[string]string{}
+	l := line{refuses: func(id string) string {
+		if _, ok := refuses[id]; !ok {
+			refuses[id] = ""
+			if e := s.spend[id]; e != nil && now.Sub(e.At) < spendFresh {
+				refuses[id], _ = s.refusesLocked(id, now)
+			}
+		}
+		return refuses[id]
+	}, now: now, tickets: s.queue, prio: s.priorities.Hosts, off: s.off, limits: s.limits, paused: s.pause.Paused, marks: s.marks, rooms: s.rooms, live: func(t *ticket) bool {
 		asked, ok := s.asked[t.Job]
 		if !ok {
 			asked = s.queueSince // since a restart nobody has had time to ask
@@ -807,7 +900,7 @@ func (s *MemServer) serveQueue(w http.ResponseWriter, r *http.Request, now time.
 	defer s.mu.Unlock()
 	fail := func(err error) bool {
 		if err != nil {
-			s.queueLoaded = false // what is saved is what counts
+			s.queueLoaded, s.spendLoaded = false, false // what is saved is what counts
 			writeError(w, http.StatusInternalServerError, "internal", queueUnread)
 		}
 		return err != nil
@@ -865,6 +958,9 @@ func (s *MemServer) serveQueue(w http.ResponseWriter, r *http.Request, now time.
 				s.revertPassedLocked(t)
 			}
 			s.endMarksLocked(t.Host, now) // a run that ended leaves room there
+			if t.State == TicketStarted && t.Spend != nil {
+				s.oweLocked(t, now, now)
+			}
 			s.dropLocked(job)
 			if fail(s.saveQueueLocked()) {
 				return true
@@ -889,7 +985,8 @@ func (s *MemServer) serveQueue(w http.ResponseWriter, r *http.Request, now time.
 		}
 	case action == "start":
 		var req struct {
-			Host string `json:"host"`
+			Host  string       `json:"host"`
+			Spend *SpendReport `json:"spend"`
 		}
 		if json.Unmarshal(body, &req) != nil || !ValidHostID(req.Host) {
 			return bad("The body needs the host it starts on.")
@@ -902,6 +999,23 @@ func (s *MemServer) serveQueue(w http.ResponseWriter, r *http.Request, now time.
 			at, until := now, now.Add(dash.QueueMaxAge)
 			if t.TimeoutSec > 0 {
 				until = now.Add(time.Duration(t.TimeoutSec)*time.Second + startedSlack)
+			}
+			if slices.ContainsFunc(t.Hosts, func(h TicketHost) bool { return h.ID == t.Host && h.Cloud }) {
+				if fail(s.loadLimitsLocked()) {
+					return true
+				}
+				if status, code, msg := s.startCloudLocked(t, req.Spend, now); status == http.StatusConflict {
+					s.revertPassedLocked(t)
+					t.wait()
+					if !fail(s.saveQueueLocked()) {
+						writeError(w, status, code, msg)
+					}
+					return true
+				} else if status != 0 {
+					writeError(w, status, code, msg)
+					return true
+				}
+				until = now.Add(time.Duration(t.Spend.MaxSec) * time.Second)
 			}
 			t.State, t.StartedAt, t.Until = TicketStarted, &at, &until
 			t.PassedJobs, t.PassedCPU = nil, 0 // commit the pass credits
