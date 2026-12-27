@@ -350,9 +350,6 @@ when it lets an agent down (a refused run, a lost job, an error of its own), but
 fails. [What a note holds](../README.md#trust-and-safety) is in the README. `box tell --off` turns
 all of it off on this computer, `box_tell` included, and `box tell --on` turns it back on.
 
-Notes have nowhere to go until our Worker is deployed ([tell/README.md](../tell/README.md), not yet
-on 2026-12-26). Until then box keeps them, and doesn't bring it up when something fails.
-
 ## Joining agents
 
 `box setup` is the guided way to the same place (#576). It shows one switch, "My coding agents can

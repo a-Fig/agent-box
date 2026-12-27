@@ -26,14 +26,14 @@ Sending is open to the internet, so these bound what a flood can do:
   box keeps a refused note and sends it later, so a flood delays real notes rather than losing them.
 
 Refused requests still count as Worker requests. On Workers Free they stop at 100,000 a day and
-nothing is billed, but that limit is the whole account's (checked 2026-12-26): a flood that reaches it
-stops the account's other Workers until midnight UTC, unless this one has an account of its own. On
-a paid plan they are billed like any other.
+nothing is billed, but that limit is the whole account's (checked 2026-12-26). This Worker shares its
+account, so a flood that reaches the limit stops the others there too until midnight UTC. On a paid
+plan they are billed like any other.
 
 ## Deploy
 
 Needs Node and a login to that account (`npx wrangler login`). Notes and `READ_TOKEN` stay through a
-deploy, so an update needs only the first two commands.
+deploy, so an update needs everything but the last command.
 
 ```sh
 cd tell
