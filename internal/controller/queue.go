@@ -1,0 +1,770 @@
+package controller
+
+import (
+	"encoding/json"
+	"errors"
+	"net/http"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/a-Fig/agent-box/internal/dash"
+)
+
+// The fleet's one queue (#844, docs/queue.md). box sends a ticket for each run before it starts
+// it, and keeps the code on its own computer. The manager picks which ticket goes next and to
+// which host, reserves that host for it, and box then starts the run there itself. The Worker
+// (controller/src/queue.js) does the same; both are tested against
+// docs/protocol/controller-v1/queue-scenario.json.
+//
+// Nothing runs between requests: each one that asks for a place works the whole line out again.
+// The host's own check at launch settles what the manager can't see, and box then hands the
+// ticket back.
+const (
+	// TicketTTL is how long a reservation lasts unless box asks again, and how long after its
+	// computer last asked a ticket still takes turns: one asleep misses its turn and keeps its place.
+	TicketTTL = 60 * time.Second
+
+	maxTickets       = 200
+	maxTicketHosts   = 16
+	maxCheckJobs     = 100
+	maxTicketBytes   = 8192
+	maxCheckBytes    = 32768
+	defaultRetry     = 2 * time.Minute
+	maxRetry         = time.Hour
+	startedSlack     = 10 * time.Minute // past its timeout, a started ticket nobody ended is dropped
+	bootSettle       = 10 * time.Second // a host's state this long after a start shows the run's box
+	boxClockSlack    = 5 * time.Second  // between a host's clock and the manager's
+	markLasts        = 5 * time.Second  // a host's state this long after it refused a run is news
+	maxTicketAgent   = 100
+	maxTicketTimeout = 7 * 24 * 3600
+)
+
+// What a ticket's State is.
+const (
+	TicketWaiting  = "waiting"
+	TicketReserved = "reserved" // Host is kept for it until Until
+	TicketStarted  = "started"  // box said it started there; it no longer waits
+	TicketGone     = "gone"     // the manager has no such ticket
+)
+
+// Why a ticket waits, besides dash's Refused causes.
+const (
+	WhyOff     = "off"     // the owner turned the host off
+	WhyPaused  = "paused"  // cloud launches are paused, or the cloud host's cap is reached
+	WhyOffline = "offline" // the host hasn't reported, or box couldn't reach it
+	WhyUnfit   = "unfit"   // no host in the ticket can take such a run
+)
+
+// TicketHost is a host the run may go to: Priority counts unless the tier list names the host.
+type TicketHost struct {
+	ID       string `json:"id"`
+	Priority int    `json:"priority,omitempty"`
+	Cloud    bool   `json:"cloud,omitempty"`
+	Overflow bool   `json:"overflow,omitempty"` // it sleeps when idle, so silence is no reason to skip it
+}
+
+// TicketRequest is POST /v1/queue's body. It carries no code, command or environment.
+type TicketRequest struct {
+	Job  string `json:"job"` // <repo's box>.<id>, the same ID on every host
+	Size string `json:"size"`
+	// SizeSet is whether the run asked for Size, so the repo's own box of another size won't do.
+	SizeSet    bool `json:"sizeSet,omitempty"`
+	GPU        bool `json:"gpu,omitempty"`
+	Reuse      bool `json:"reuse,omitempty"` // it may run in the repo's own box, which needs no room
+	TimeoutSec int  `json:"timeoutSec,omitempty"`
+	// NoWait is a run that can't wait: with no host for it now, the ticket isn't kept.
+	NoWait bool         `json:"noWait,omitempty"`
+	Agent  dash.Agent   `json:"agent"`
+	Hosts  []TicketHost `json:"hosts"`
+}
+
+// TicketAnswer is where a ticket stands. Position counts from 1 among those that take turns now.
+type TicketAnswer struct {
+	Job      string     `json:"job"`
+	State    string     `json:"state"`
+	Host     string     `json:"host,omitempty"`
+	Until    *time.Time `json:"until,omitempty"`
+	Position int        `json:"position,omitempty"`
+	Why      string     `json:"why,omitempty"`
+	At       *time.Time `json:"at,omitempty"` // when it joined the line
+}
+
+// TicketAnswers is POST /v1/queue/check's reply, one for each job asked about, in that order.
+type TicketAnswers struct {
+	Tickets []TicketAnswer `json:"tickets"`
+}
+
+// TicketRelease is POST /v1/queue/{job}/release's body: Host didn't take the run, because of Why.
+type TicketRelease struct {
+	Host string `json:"host"`
+	Why  string `json:"why"`
+	// Unfit is a run Host can never take: it leaves the ticket's hosts. Otherwise no ticket is sent
+	// there for RetrySec, two minutes if 0, unless the host reports or a run there ends first.
+	Unfit    bool `json:"unfit,omitempty"`
+	RetrySec int  `json:"retrySec,omitempty"`
+}
+
+// ticket is a TicketRequest and where it stands, as QueueFile and the Worker's table keep it.
+type ticket struct {
+	TicketRequest
+	At    time.Time  `json:"at"`
+	State string     `json:"state"`
+	Host  string     `json:"host,omitempty"`
+	Since *time.Time `json:"since,omitempty"` // when it was reserved
+	Until *time.Time `json:"until,omitempty"` // when the reservation ends, or a started one is dropped
+	// StartedAt is when box confirmed the start.
+	StartedAt *time.Time `json:"startedAt,omitempty"`
+	Front     *time.Time `json:"front,omitempty"` // when the owner moved it to the front
+	FrontBy   string     `json:"frontBy,omitempty"`
+}
+
+func (t *ticket) repo() string { return t.Job[:strings.IndexByte(t.Job, '.')] }
+
+// session is who takes turns: the agent's session, else its computer.
+func (t *ticket) session() string {
+	if t.Agent.Session != "" {
+		return t.Agent.Session
+	}
+	return "@" + t.Agent.Host
+}
+
+func (t *ticket) wait() {
+	t.State, t.Host, t.Since, t.Until, t.StartedAt = TicketWaiting, "", nil, nil, nil
+}
+
+// hostMark is a host that refused a run: no other is sent there until Until.
+type hostMark struct {
+	at, until time.Time
+	why       string
+}
+
+// hostRoom is what the scheduler needs of a host's last state.
+type hostRoom struct {
+	seen       time.Time
+	mode       string
+	free, most *dash.Space // nil from a boxd that doesn't report them: box finds out
+	sizes      map[string]dash.SizeSpec
+	boxes      []dash.Box
+	holding    bool // the host's own queue gives its next room to a job of its own
+}
+
+func roomOf(st dash.State, seen time.Time) hostRoom {
+	r := hostRoom{seen: seen, boxes: st.Boxes, sizes: map[string]dash.SizeSpec{}}
+	if len(st.Machines) > 0 {
+		m := st.Machines[0]
+		r.mode, r.free, r.most = m.Mode, m.Free, m.MostFree
+		for _, s := range m.Config.Sizes {
+			r.sizes[s.Name] = s
+		}
+	}
+	r.holding = slices.ContainsFunc(st.Jobs, func(j dash.Job) bool { return j.State == dash.JobQueued && j.Holding })
+	return r
+}
+
+// need is what a new box for t takes on this host.
+func (r hostRoom) need(t *ticket) (dash.Space, bool) {
+	s, ok := r.sizes[t.Size]
+	n := dash.Space{CPU: s.CPUs, Memory: s.Memory, Instances: 1, Disk: s.Disk}
+	if t.GPU || s.GPU {
+		n.GPU = 1
+	}
+	return n, ok
+}
+
+func plus(a, b dash.Space) dash.Space {
+	return dash.Space{CPU: a.CPU + b.CPU, Memory: a.Memory + b.Memory, Instances: a.Instances + b.Instances, Disk: a.Disk + b.Disk, GPU: a.GPU + b.GPU}
+}
+
+// fits is whether taken fits in s, where a negative figure is no limit.
+func fits(s, taken dash.Space) bool {
+	in := func(have, want int64) bool { return have < 0 || want <= have }
+	return in(int64(s.CPU), int64(taken.CPU)) && in(s.Memory, taken.Memory) && in(int64(s.Instances), int64(taken.Instances)) &&
+		in(s.Disk, taken.Disk) && in(int64(s.GPU), int64(taken.GPU))
+}
+
+// ownBox is the repo's own box, when t can run in it.
+func (r hostRoom) ownBox(t *ticket) (dash.Box, bool) {
+	for _, b := range r.boxes {
+		if t.Reuse && b.Name == t.repo() && !b.Throwaway && (!t.SizeSet || b.Size == t.Size) {
+			return b, true
+		}
+	}
+	return dash.Box{}, false
+}
+
+// line is one working out of the queue: what each waiting ticket gets now.
+type line struct {
+	now     time.Time
+	tickets []*ticket // in the order they joined
+	live    func(*ticket) bool
+	prio    map[string]int
+	off     map[string]HostOff
+	paused  bool
+	rooms   map[string]hostRoom
+	marks   map[string]hostMark
+
+	leased map[string]dash.Space
+	held   map[string]bool
+}
+
+// place is a waiting ticket's turn: the host it gets now, or why it gets none.
+type place struct {
+	t    *ticket
+	host string
+	why  string
+}
+
+// lease counts a run whose box the host's last state doesn't show yet: one reserved, or started
+// just before.
+func (l *line) lease(t *ticket, used map[string]bool) {
+	r, ok := l.rooms[t.Host]
+	if !ok {
+		return
+	}
+	if _, own := r.ownBox(t); own {
+		return
+	}
+	if t.StartedAt != nil && !r.seen.Before(t.StartedAt.Add(bootSettle)) {
+		return
+	}
+	for _, b := range r.boxes {
+		if key := t.Host + "/" + b.Name; !used[key] && (b.Name == t.repo() || strings.HasPrefix(b.Name, t.repo()+"-")) &&
+			t.Since != nil && !b.CreatedAt.Before(t.Since.Add(-boxClockSlack)) {
+			used[key] = true
+			return
+		}
+	}
+	n, _ := r.need(t)
+	l.leased[t.Host] = plus(l.leased[t.Host], n)
+}
+
+func markKey(host string, gpu bool) string {
+	if gpu {
+		return host + "/gpu"
+	}
+	return host
+}
+
+// try is why host can't take t now, or "" when it can. mayHold is whether only room is missing
+// there, and enough of it comes free by itself.
+func (l *line) try(t *ticket, h TicketHost) (why string, mayHold bool) {
+	if _, off := l.off[h.ID]; off {
+		return WhyOff, false
+	}
+	if h.Cloud && l.paused {
+		return WhyPaused, false
+	}
+	if m, ok := l.marks[markKey(h.ID, t.GPU)]; ok && l.now.Before(m.until) {
+		return m.why, false
+	}
+	r, known := l.rooms[h.ID]
+	stale := l.now.Sub(r.seen) > StaleAfter
+	switch {
+	case h.Cloud, !known, stale && h.Overflow:
+		return "", false // box asks the host itself, and hands the ticket back if it can't
+	case stale:
+		return WhyOffline, false
+	case r.mode == dash.ModeMyPC:
+		return dash.RefusedMyPC, false
+	}
+	if b, ok := r.ownBox(t); ok {
+		if b.State == dash.BoxFrozen {
+			return dash.RefusedMyPC, false
+		}
+		return "", false
+	}
+	n, ok := r.need(t)
+	if r.free == nil || !ok {
+		if l.held[h.ID] || r.holding {
+			return dash.RefusedFull, false
+		}
+		return "", false
+	}
+	after := plus(l.leased[h.ID], n)
+	if n.GPU > 0 && r.free.GPU >= 0 && after.GPU > r.free.GPU {
+		return dash.RefusedGPUBusy, false
+	}
+	if l.held[h.ID] || r.holding || !fits(*r.free, after) {
+		// A GPU run beside another GPU box may wait hours for it, so it holds nothing (#745).
+		gpuTaken := n.GPU > 0 && slices.ContainsFunc(r.boxes, func(b dash.Box) bool { return b.GPU && b.State != dash.BoxStopped })
+		return dash.RefusedFull, !gpuTaken && r.most != nil && fits(*r.most, n)
+	}
+	return "", false
+}
+
+// hosts is t's hosts, best first.
+func (l *line) hosts(t *ticket) []TicketHost {
+	hs := slices.Clone(t.Hosts)
+	for i := range hs {
+		if p, ok := l.prio[hs[i].ID]; ok {
+			hs[i].Priority = p
+		}
+	}
+	slices.SortStableFunc(hs, func(a, b TicketHost) int { return b.Priority - a.Priority })
+	return hs
+}
+
+// plan gives the waiting tickets their turns, in order: those the owner moved to the front, the
+// last moved first, then those that have waited dash.QueueHold, then the oldest of the session with
+// the fewest runs. One of the first two kinds that finds no room holds the next room of its best
+// host: no other run gets a new box there.
+func (l *line) plan() []place {
+	l.leased, l.held = map[string]dash.Space{}, map[string]bool{}
+	running, used := map[string]int{}, map[string]bool{}
+	var wait []*ticket
+	for _, t := range l.tickets {
+		switch {
+		case t.State != TicketWaiting:
+			running[t.session()]++
+			l.lease(t, used)
+		case l.live(t):
+			wait = append(wait, t)
+		}
+	}
+	var out []place
+	for len(wait) > 0 {
+		best := 0
+		for i := range wait {
+			if l.before(wait[i], wait[best], running) {
+				best = i
+			}
+		}
+		t := wait[best]
+		wait = slices.Delete(wait, best, best+1)
+		p := place{t: t}
+		holds := ""
+		for _, h := range l.hosts(t) {
+			why, mayHold := l.try(t, h)
+			if why == "" {
+				p.host, p.why = h.ID, ""
+				break
+			}
+			if p.why == "" || p.why == WhyOff {
+				p.why = why
+			}
+			if holds == "" && mayHold && !l.held[h.ID] {
+				holds = h.ID
+			}
+		}
+		if p.host != "" {
+			running[t.session()]++
+			if r, ok := l.rooms[p.host]; ok {
+				if _, own := r.ownBox(t); !own {
+					n, _ := r.need(t)
+					l.leased[p.host] = plus(l.leased[p.host], n)
+				}
+			}
+		} else if holds != "" && l.rank(t) < 2 {
+			l.held[holds] = true
+		}
+		out = append(out, p)
+	}
+	return out
+}
+
+func (l *line) rank(t *ticket) int {
+	switch {
+	case t.Front != nil:
+		return 0
+	case l.now.Sub(t.At) >= dash.QueueHold:
+		return 1
+	}
+	return 2
+}
+
+// before is whether a goes before b, which joined the line earlier or is a.
+func (l *line) before(a, b *ticket, running map[string]int) bool {
+	ra, rb := l.rank(a), l.rank(b)
+	switch {
+	case ra != rb:
+		return ra < rb
+	case ra == 0:
+		return a.Front.After(*b.Front)
+	case ra == 2:
+		return running[a.session()] < running[b.session()]
+	}
+	return false
+}
+
+// The manager's side.
+
+func (s *MemServer) loadQueueLocked(now time.Time) error {
+	if !s.queueLoaded {
+		var q []*ticket
+		if err := readSaved(s.QueueFile, &q); err != nil {
+			return err
+		}
+		s.queue, s.queueLoaded, s.queueSince = q, true, now
+		s.asked, s.marks = map[string]time.Time{}, map[string]hostMark{}
+	}
+	// Reservations that ran out, started runs nobody ended, and tickets a day old.
+	s.queue = slices.DeleteFunc(s.queue, func(t *ticket) bool {
+		if t.State == TicketReserved && !now.Before(*t.Until) {
+			t.wait()
+		}
+		return t.State == TicketStarted && !now.Before(*t.Until) || t.State == TicketWaiting && now.Sub(t.At) >= dash.QueueMaxAge
+	})
+	return nil
+}
+
+func (s *MemServer) saveQueueLocked() error {
+	if s.QueueFile == "" {
+		return nil
+	}
+	return writeFileAtomic(s.QueueFile, s.queue)
+}
+
+func (s *MemServer) ticketLocked(job string) *ticket {
+	for _, t := range s.queue {
+		if t.Job == job {
+			return t
+		}
+	}
+	return nil
+}
+
+// planLocked works the line out from what the manager holds.
+func (s *MemServer) planLocked(now time.Time) ([]place, error) {
+	if err := errors.Join(s.loadPauseLocked(), s.loadPrioritiesLocked(), s.loadOffLocked()); err != nil {
+		return nil, err
+	}
+	l := line{now: now, tickets: s.queue, prio: s.priorities.Hosts, off: s.off, paused: s.pause.Paused, marks: s.marks, rooms: s.rooms, live: func(t *ticket) bool {
+		asked, ok := s.asked[t.Job]
+		if !ok {
+			asked = s.queueSince // since a restart nobody has had time to ask
+		}
+		return now.Sub(asked) <= TicketTTL
+	}}
+	return l.plan(), nil
+}
+
+// answerLocked gives the asked jobs their turns and says where each stands.
+func (s *MemServer) answerLocked(now time.Time, jobs ...string) ([]TicketAnswer, error) {
+	for _, job := range jobs {
+		s.asked[job] = now
+	}
+	plan, err := s.planLocked(now)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]TicketAnswer, 0, len(jobs))
+	until := now.Add(TicketTTL)
+	for _, job := range jobs {
+		t := s.ticketLocked(job)
+		if t == nil {
+			delete(s.asked, job)
+			out = append(out, TicketAnswer{Job: job, State: TicketGone})
+			continue
+		}
+		at := t.At
+		a := TicketAnswer{Job: job, State: t.State, Host: t.Host, At: &at}
+		switch t.State {
+		case TicketReserved:
+			t.Until = &until
+			a.Until = t.Until
+		case TicketWaiting:
+			i := slices.IndexFunc(plan, func(p place) bool { return p.t == t })
+			if plan[i].host != "" {
+				since := now
+				t.State, t.Host, t.Since, t.Until = TicketReserved, plan[i].host, &since, &until
+				a.State, a.Host, a.Until = t.State, t.Host, t.Until
+				break
+			}
+			a.Position, a.Why = i+1, plan[i].why
+			if t.NoWait {
+				s.dropLocked(job)
+			}
+		}
+		out = append(out, a)
+	}
+	return out, s.saveQueueLocked()
+}
+
+func (s *MemServer) dropLocked(job string) {
+	s.queue = slices.DeleteFunc(s.queue, func(t *ticket) bool { return t.Job == job })
+	delete(s.asked, job)
+}
+
+// clearMarksLocked lets runs go to host again.
+func (s *MemServer) clearMarksLocked(host string) {
+	delete(s.marks, markKey(host, false))
+	delete(s.marks, markKey(host, true))
+}
+
+// sawHostLocked takes in a host's state.
+func (s *MemServer) sawHostLocked(id string, st dash.State, now time.Time) {
+	if s.rooms == nil {
+		s.rooms = map[string]hostRoom{}
+	}
+	s.rooms[id] = roomOf(st, now)
+	for _, gpu := range []bool{false, true} {
+		if m, ok := s.marks[markKey(id, gpu)]; ok && now.Sub(m.at) >= markLasts {
+			delete(s.marks, markKey(id, gpu))
+		}
+	}
+}
+
+// queueViewLocked is the line as pages and box list it: those that take turns in that order, then
+// those whose computer doesn't answer. A started ticket isn't in it.
+func (s *MemServer) queueViewLocked(now time.Time) ([]dash.Ticket, error) {
+	if err := s.loadQueueLocked(now); err != nil {
+		return nil, err
+	}
+	plan, err := s.planLocked(now)
+	if err != nil {
+		return nil, err
+	}
+	var out []dash.Ticket
+	view := func(t *ticket) dash.Ticket {
+		v := dash.Ticket{Job: t.Job, At: t.At, Size: t.Size, GPU: t.GPU, Agent: t.Agent, State: t.State, Host: t.Host, Front: t.Front != nil}
+		for _, h := range t.Hosts {
+			v.Hosts = append(v.Hosts, h.ID)
+		}
+		return v
+	}
+	for _, t := range s.queue {
+		if t.State == TicketReserved {
+			out = append(out, view(t))
+		}
+	}
+	placed := map[*ticket]bool{}
+	for i, p := range plan {
+		v := view(p.t)
+		v.Position, v.Why = i+1, p.why
+		out, placed[p.t] = append(out, v), true
+	}
+	for _, t := range s.queue {
+		if t.State == TicketWaiting && !placed[t] {
+			v := view(t)
+			v.Asleep = true
+			out = append(out, v)
+		}
+	}
+	return out, nil
+}
+
+var (
+	ticketJobRe  = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}\.[0-9a-zA-Z-]{1,64}$`)
+	ticketNameRe = regexp.MustCompile(`^[a-z][a-z-]{0,15}$`)
+)
+
+// checkTicket returns the message for a 400, or "".
+func checkTicket(r *TicketRequest) string {
+	if !ticketJobRe.MatchString(r.Job) {
+		return "job must be <box>.<id>."
+	}
+	if !ticketNameRe.MatchString(r.Size) {
+		return "size must be a box size."
+	}
+	if r.TimeoutSec < 0 || r.TimeoutSec > maxTicketTimeout {
+		return "timeoutSec must be from 0 to a week."
+	}
+	for _, v := range []string{r.Agent.Client, r.Agent.Session, r.Agent.Host} {
+		if utf8.RuneCountInString(v) > maxTicketAgent {
+			return "agent's client, session and host are at most 100 characters each."
+		}
+	}
+	r.Agent.Worktree = "" // a path on someone's computer is nobody's business here
+	if len(r.Hosts) == 0 || len(r.Hosts) > maxTicketHosts {
+		return "hosts must name from 1 to 16 hosts."
+	}
+	for i, h := range r.Hosts {
+		if !ValidHostID(h.ID) || h.Priority < -MaxPriority || h.Priority > MaxPriority {
+			return "each host needs a valid id and priority."
+		}
+		if slices.ContainsFunc(r.Hosts[:i], func(o TicketHost) bool { return o.ID == h.ID }) {
+			return "hosts must name each host once."
+		}
+	}
+	return ""
+}
+
+// queueRoute splits /v1/queue/{job}[/action].
+func queueRoute(path string) (job, action string, ok bool) {
+	rest, ok := strings.CutPrefix(path, "/v1/queue/")
+	if !ok {
+		return "", "", false
+	}
+	job, action, _ = strings.Cut(rest, "/")
+	return job, action, ticketJobRe.MatchString(job) && (action == "" || action == "start" || action == "release" || action == "front")
+}
+
+const queueUnread = "Can't read or save the queue, so nothing changed."
+
+// serveQueue answers /v1/queue and what is under it; false when the path and method aren't one of its.
+func (s *MemServer) serveQueue(w http.ResponseWriter, r *http.Request, now time.Time) bool {
+	job, action, ok := queueRoute(r.URL.Path)
+	add, check := r.URL.Path == "/v1/queue", r.URL.Path == "/v1/queue/check"
+	remove := ok && action == "" && r.Method == http.MethodDelete
+	if !add && !check && !ok || !remove && (r.Method != http.MethodPost || ok && action == "") {
+		return false
+	}
+	switch {
+	case remove: // box cancels its own or says a run ended; a host's page cancels anyone's
+		if !s.authorizeAny(w, r) {
+			return true
+		}
+	case action == "front": // who goes first is the owner's to say, and agents hold the client token
+		if !s.authorize(w, r, s.HostToken, s.ClientToken) {
+			return true
+		}
+	default:
+		if !s.authorize(w, r, s.ClientToken, s.HostToken) {
+			return true
+		}
+	}
+	limit := int64(maxTicketBytes)
+	if check {
+		limit = maxCheckBytes
+	}
+	var body []byte
+	if !remove {
+		var ok bool
+		if body, ok = readLimited(w, r, limit); !ok {
+			return true
+		}
+	}
+	bad := func(msg string) bool {
+		writeError(w, http.StatusBadRequest, "bad_request", msg)
+		return true
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	fail := func(err error) bool {
+		if err != nil {
+			s.queueLoaded = false // what is saved is what counts
+			writeError(w, http.StatusInternalServerError, "internal", queueUnread)
+		}
+		return err != nil
+	}
+	if fail(s.loadQueueLocked(now)) {
+		return true
+	}
+	one := func(job string) bool {
+		a, err := s.answerLocked(now, job)
+		if !fail(err) {
+			writeJSON(w, http.StatusOK, a[0])
+		}
+		return true
+	}
+	t := s.ticketLocked(job)
+	switch {
+	case add:
+		var req TicketRequest
+		if json.Unmarshal(body, &req) != nil {
+			return bad("Malformed JSON body.")
+		}
+		if msg := checkTicket(&req); msg != "" {
+			return bad(msg)
+		}
+		if s.ticketLocked(req.Job) == nil {
+			if len(s.queue) >= maxTickets {
+				writeError(w, http.StatusServiceUnavailable, "queue_full", "The queue is full.")
+				return true
+			}
+			s.queue = append(s.queue, &ticket{TicketRequest: req, At: now, State: TicketWaiting})
+		}
+		return one(req.Job)
+	case check:
+		var req struct {
+			Jobs []string `json:"jobs"`
+		}
+		if json.Unmarshal(body, &req) != nil || len(req.Jobs) == 0 || len(req.Jobs) > maxCheckJobs {
+			return bad("The body needs jobs, a list of 1 to 100 job IDs.")
+		}
+		a, err := s.answerLocked(now, req.Jobs...)
+		if !fail(err) {
+			writeJSON(w, http.StatusOK, TicketAnswers{Tickets: a})
+		}
+		return true
+	case remove:
+		a := TicketAnswer{Job: job, State: TicketGone}
+		if t != nil {
+			tok, _ := parseBearer(r.Header.Get("Authorization"))
+			if t.State == TicketStarted && constantEqual(tok, s.HostToken) {
+				writeError(w, http.StatusConflict, "started", "It started already, so cancel the job on its host.")
+				return true
+			}
+			a.State, a.Host = t.State, t.Host
+			s.clearMarksLocked(t.Host) // a run that ended leaves room there
+			s.dropLocked(job)
+			if fail(s.saveQueueLocked()) {
+				return true
+			}
+		}
+		writeJSON(w, http.StatusOK, a)
+	case action == "front":
+		var req struct {
+			By string `json:"by"`
+		}
+		if json.Unmarshal(body, &req) != nil || utf8.RuneCountInString(req.By) > MaxPrioritiesBy {
+			return bad("The body needs a string by of at most 100 characters.")
+		}
+		if t == nil || t.State != TicketWaiting {
+			writeError(w, http.StatusNotFound, "not_queued", "No such job is waiting.")
+			return true
+		}
+		at := now
+		t.Front, t.FrontBy = &at, strings.TrimSpace(req.By)
+		if !fail(s.saveQueueLocked()) {
+			writeJSON(w, http.StatusOK, TicketAnswer{Job: job, State: t.State, Position: 1})
+		}
+	case action == "start":
+		var req struct {
+			Host string `json:"host"`
+		}
+		if json.Unmarshal(body, &req) != nil || !ValidHostID(req.Host) {
+			return bad("The body needs the host it starts on.")
+		}
+		if t == nil || t.Host != req.Host {
+			writeError(w, http.StatusConflict, "not_reserved", "The reservation ran out, so another run may have that room.")
+			return true
+		}
+		if t.State == TicketReserved {
+			at, until := now, now.Add(dash.QueueMaxAge)
+			if t.TimeoutSec > 0 {
+				until = now.Add(time.Duration(t.TimeoutSec)*time.Second + startedSlack)
+			}
+			t.State, t.StartedAt, t.Until = TicketStarted, &at, &until
+			if fail(s.saveQueueLocked()) {
+				return true
+			}
+		}
+		at := t.At
+		writeJSON(w, http.StatusOK, TicketAnswer{Job: job, State: t.State, Host: t.Host, At: &at})
+	case action == "release":
+		var req TicketRelease
+		if json.Unmarshal(body, &req) != nil || !ValidHostID(req.Host) || !ticketNameRe.MatchString(req.Why) || req.RetrySec < 0 {
+			return bad("The body needs host, why and, optionally, unfit and retrySec.")
+		}
+		if t == nil {
+			writeJSON(w, http.StatusOK, TicketAnswer{Job: job, State: TicketGone})
+			return true
+		}
+		if t.Host == req.Host || t.State == TicketWaiting {
+			t.wait()
+			if req.Unfit {
+				t.Hosts = slices.DeleteFunc(t.Hosts, func(h TicketHost) bool { return h.ID == req.Host })
+				if len(t.Hosts) == 0 {
+					s.dropLocked(job)
+					if !fail(s.saveQueueLocked()) {
+						writeJSON(w, http.StatusOK, TicketAnswer{Job: job, State: TicketGone, Why: WhyUnfit})
+					}
+					return true
+				}
+			} else {
+				retry := min(time.Duration(req.RetrySec)*time.Second, maxRetry)
+				if retry == 0 {
+					retry = defaultRetry
+				}
+				s.marks[markKey(req.Host, t.GPU)] = hostMark{at: now, until: now.Add(retry), why: req.Why}
+				t.Reuse = false // the repo's box there wasn't to be had, so count the room of a new one
+			}
+		}
+		return one(job)
+	}
+	return true
+}

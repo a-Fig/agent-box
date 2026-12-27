@@ -7,7 +7,11 @@ export const MAX_RESULT_REQUEST_BYTES = MAX_RESULT_BODY_BYTES + 1024;
 export const MAX_PAUSE_BYTES = 4096;
 // The tier list's PUT and the page's POST (#537), as boxd's MemServer allows.
 export const MAX_PRIORITIES_BYTES = 8192;
+// A queue ticket, and a check of many (#844).
+export const MAX_TICKET_BYTES = 8192;
+export const MAX_CHECK_BYTES = 32768;
 export const HOST_ID_RE = /^[a-z0-9-]{1,40}$/;
+export const TICKET_JOB_RE = /^[a-z0-9][a-z0-9-]{0,62}\.[0-9a-zA-Z-]{1,64}$/; // <box>.<id>
 
 const JSON_HEADERS = { "content-type": "application/json; charset=utf-8" };
 
@@ -32,7 +36,7 @@ export function jsonError(status, error, message, extraHeaders = {}) {
   return jsonResponse(status, { error, message }, extraHeaders);
 }
 
-// Matches a controller-v1 route path to { route, methods, role, rawId, rawCid }, or null. methods
+// Matches a controller-v1 route path to { route, methods, role, rawId, rawCid, job }, or null. methods
 // are the ones the route takes; role is the bearer token it needs, "host", "client" or "any"
 // (either), and requiredRole has it where it depends on the method.
 export function matchRoute(pathname) {
@@ -46,7 +50,16 @@ export function matchRoute(pathname) {
   // client token, and the list decides where paid runs go.
   if (pathname === "/v1/fleet/priorities") return { route: "priorities", methods: ["PUT"], role: "host" };
   if (pathname === "/v1/notes") return { route: "notes", methods: ["GET"], role: "any" };
-  let m = /^\/v1\/hosts\/([^/]*)\/state$/.exec(pathname);
+  // The queue (#844): agents' token adds tickets, asks about them and drops them. Who goes first
+  // is the owner's to say, so moving one to the front takes a host's.
+  if (pathname === "/v1/queue") return { route: "queue", methods: ["POST"], role: "client" };
+  if (pathname === "/v1/queue/check") return { route: "queue_check", methods: ["POST"], role: "client" };
+  let m = /^\/v1\/queue\/([^/]+)(?:\/(start|release|front))?$/.exec(pathname);
+  if (m && TICKET_JOB_RE.test(m[1])) {
+    if (!m[2]) return { route: "queue_drop", methods: ["DELETE"], role: "any", job: m[1] };
+    return { route: `queue_${m[2]}`, methods: ["POST"], role: m[2] === "front" ? "host" : "client", job: m[1] };
+  }
+  m = /^\/v1\/hosts\/([^/]*)\/state$/.exec(pathname);
   if (m) return { route: "host_state", methods: ["PUT"], role: "host", rawId: m[1] };
   // Turning a free host off can send runs to a paid one (#567), so it takes the list's token.
   m = /^\/v1\/hosts\/([^/]*)\/off$/.exec(pathname);
@@ -97,7 +110,7 @@ export const COMMAND_ID_RE = /^c-[0-9a-f]{12}$/;
  * doesn't serve.
  * @param {string} pathname
  * @param {string} method
- * @returns {{ route: "state" | "cloud_pause" | "notes" | "priorities" | "host_off" | "host_limits" | "command" | "job" | "control", methods: string[], id?: string, key?: string, path?: string } | null}
+ * @returns {{ route: "state" | "cloud_pause" | "notes" | "priorities" | "host_off" | "host_limits" | "queue_front" | "queue_drop" | "command" | "job" | "control", methods: string[], id?: string, job?: string, key?: string, path?: string } | null}
  */
 export function matchApiRoute(pathname, method) {
   if (pathname === "/api/state") return { route: "state", methods: ["GET"] };
@@ -108,6 +121,8 @@ export function matchApiRoute(pathname, method) {
   if (m) return { route: "host_off", methods: ["POST"], id: m[1] };
   m = /^\/api\/hosts\/([^/]+)\/limits$/.exec(pathname);
   if (m) return { route: "host_limits", methods: ["POST"], id: m[1] };
+  m = /^\/api\/fleet\/queue\/([^/]+)\/(front|cancel)$/.exec(pathname);
+  if (m && TICKET_JOB_RE.test(m[1])) return { route: m[2] === "front" ? "queue_front" : "queue_drop", methods: ["POST"], job: m[1] };
   m = /^\/api\/commands\/([^/]+)$/.exec(pathname);
   if (m) return { route: "command", methods: ["GET"], id: m[1] };
   m = /^\/api\/jobs\/([^/]+)$/.exec(pathname);

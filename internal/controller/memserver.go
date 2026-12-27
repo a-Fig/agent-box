@@ -46,6 +46,8 @@ type MemServer struct {
 	// LimitsFile, when set, keeps the cloud hosts' limits (#564), as OffFile
 	// keeps which hosts are off.
 	LimitsFile string
+	// QueueFile, when set, keeps the fleet's queue (#844), written on each change.
+	QueueFile string
 
 	mu       sync.Mutex
 	hosts    map[string]HostRecord
@@ -65,6 +67,13 @@ type MemServer struct {
 
 	limits       map[string]HostLimits
 	limitsLoaded bool // LimitsFile has been read
+
+	queue       []*ticket
+	queueLoaded bool                 // QueueFile has been read
+	queueSince  time.Time            // when it was
+	asked       map[string]time.Time // when each ticket's computer last asked about it
+	marks       map[string]hostMark
+	rooms       map[string]hostRoom
 }
 
 func (s *MemServer) now() time.Time {
@@ -127,7 +136,7 @@ func (s *MemServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if !s.authorizeAny(w, r) {
 			return
 		}
-		s.handleFleet(w)
+		s.handleFleet(w, now)
 	// Like the pause, only a host's token sets the list: boxd's owner-checked
 	// page. Agents hold the client token, and the list decides where paid
 	// runs go (#537 review).
@@ -186,6 +195,7 @@ func (s *MemServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.handlePutState(w, r, id, now)
+	case strings.HasPrefix(r.URL.Path, "/v1/queue") && s.serveQueue(w, r, now):
 	default:
 		writeError(w, http.StatusNotFound, "not_found", "Unknown route.")
 	}
@@ -367,6 +377,7 @@ func (s *MemServer) handlePutState(w http.ResponseWriter, r *http.Request, id st
 		SeenAt: now,
 		State:  req.State,
 	}
+	s.sawHostLocked(id, req.State, now)
 	s.mu.Unlock()
 
 	w.WriteHeader(http.StatusNoContent)

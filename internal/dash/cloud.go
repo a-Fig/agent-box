@@ -117,11 +117,12 @@ type SpentAdjust struct {
 }
 
 // FleetState is EventFleet's data: State's copy of what the fleet controller keeps for every
-// laptop, the tier list, which hosts are off and the cloud hosts' limits.
+// laptop, the tier list, which hosts are off, the cloud hosts' limits and the queue.
 type FleetState struct {
 	Priorities *Priorities           `json:"priorities,omitempty"`
 	HostsOff   map[string]HostOff    `json:"hostsOff,omitempty"`
 	HostLimits map[string]HostLimits `json:"hostLimits,omitempty"`
+	FleetQueue []Ticket              `json:"fleetQueue,omitempty"`
 }
 
 // CloudPauseBody is POST /api/cloud/pause. The reply is the CloudState.

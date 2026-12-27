@@ -14,6 +14,7 @@ import {
 import { checkHostOff, withHostOff } from "./hostoff.js";
 import { checkLimits, withLimits } from "./limits.js";
 import { checkPriorities, prioritiesJSON } from "./priorities.js";
+import { Queue, roomOf } from "./queue.js";
 import { NoteError, applyAppend, applyPut, notesJSON } from "./notes.js";
 
 export const DAILY_LIMIT = 100000;
@@ -65,9 +66,13 @@ export class Fleet {
   // Requests not yet added to the usage table, by day: a control poll that finds nothing
   // writes no row, and is counted with the next request that writes one.
   #pendingUsage = new Map();
+  #queue; // the runs waiting for a host (#844)
+  // What the queue needs of each host's last state, by ID; null until something asks for a place.
+  #rooms = null;
 
   constructor(ctx, env, options = {}) {
     this.#sql = ctx.storage.sql;
+    this.#queue = new Queue(this.#sql);
     this.#now = options.now ?? (() => new Date());
     void env;
   }
@@ -130,6 +135,7 @@ export class Fleet {
         doc TEXT NOT NULL
       )`
     );
+    Queue.ensureSchema(this.#sql);
     this.#initialized = true;
   }
 
@@ -253,6 +259,15 @@ export class Fleet {
     return jsonResponse(200, next.set);
   }
 
+  // What the queue decides with, besides its tickets.
+  #queueFleet() {
+    if (this.#rooms === null) {
+      const rows = this.#sql.exec("SELECT id, state, seen_at FROM hosts").toArray();
+      this.#rooms = new Map(rows.map((row) => [row.id, roomOf(JSON.parse(row.state), Date.parse(row.seen_at))]));
+    }
+    return { prio: this.priorities().hosts, off: this.hostsOff(), paused: this.cloudPause().paused, rooms: this.#rooms };
+  }
+
   #pollSec(nowMs) {
     const seen = Date.parse(this.viewerSeenAt() ?? "");
     return Number.isFinite(seen) && nowMs - seen <= VIEWER_WINDOW_MS ? FAST_POLL_SEC : SLOW_POLL_SEC;
@@ -290,6 +305,8 @@ export class Fleet {
       if (Object.keys(off).length) state.hostsOff = off;
       const limits = this.hostLimits();
       if (Object.keys(limits).length) state.hostLimits = limits;
+      const queue = this.#queue.view(now.getTime(), this.#queueFleet());
+      if (queue.length) state.fleetQueue = queue;
       return jsonResponse(200, state);
     }
     if (matched.route === "job") {
@@ -344,6 +361,13 @@ export class Fleet {
     if (matched.route === "host_limits") {
       if (!HOST_ID_RE.test(matched.id)) return jsonError(400, "bad_request", "Invalid host ID.");
       return this.#setHostLimits(matched.id, isPlainObject(body) ? { ...body, by } : body, nowIso);
+    }
+    if (matched.job !== undefined) {
+      const res = this.#queue.handle(matched.route, matched.job, { by }, true, now.getTime(), this.#queueFleet());
+      if (res.status !== 200) return res;
+      // The page has no use for a ticket that was gone already but to say so.
+      const got = await res.json();
+      return got.state === "gone" ? jsonError(409, "not-running", "the job isn't waiting: it has started or gone") : jsonResponse(200, got);
     }
     return this.#queueControl(request.headers.get("x-agent-box-host") ?? "", matched.path, body, by, now.getTime());
   }
@@ -498,6 +522,12 @@ export class Fleet {
     if (matched.route === "commands") {
       return this.#collect(matched.rawId, now);
     }
+    if (matched.route === "queue_check") {
+      // Every computer with a waiting run asks four times a minute, and mostly nothing changed: like
+      // a poll that finds no control, it is counted with the next request that writes.
+      this.#pendingUsage.set(day, (this.#pendingUsage.get(day) ?? 0) + 1);
+      return this.#queue.handle("queue_check", undefined, await readJSON(request), false, now.getTime(), this.#queueFleet());
+    }
     this.#recordUsage(day);
 
     if (matched.route === "command_result") {
@@ -517,7 +547,14 @@ export class Fleet {
       const fleet = { cloudPause, priorities };
       if (Object.keys(off).length) fleet.off = off;
       if (Object.keys(limits).length) fleet.limits = limits;
+      const queue = this.#queue.view(now.getTime(), this.#queueFleet());
+      if (queue.length) fleet.queue = queue;
       return jsonResponse(200, fleet);
+    }
+    if (matched.route.startsWith("queue")) {
+      const body = request.method === "DELETE" ? undefined : await readJSON(request);
+      const asHost = request.headers.get("x-controller-role") === "host";
+      return this.#queue.handle(matched.route, matched.job, body, asHost, now.getTime(), this.#queueFleet());
     }
     if (matched.route === "priorities") {
       return this.#setPriorities(await readJSON(request), nowIso);
@@ -593,6 +630,8 @@ export class Fleet {
         JSON.stringify(body.state),
         nowIso
       );
+      this.#rooms?.set(hostId, roomOf(body.state, now.getTime()));
+      this.#queue.sawHost(hostId, now.getTime());
       return new Response(null, { status: 204 });
     }
 

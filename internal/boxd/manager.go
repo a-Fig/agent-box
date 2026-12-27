@@ -18,7 +18,7 @@ import (
 //
 // /v1/* takes the controller's bearer tokens, not the owner check: hosts push with HOST_TOKEN
 // and have no tailnet login of their own when they are tagged devices. Only the cloud pause, host
-// notes, the tier list and which hosts are off are kept on disk; hosts push their state again within about five
+// notes, the tier list, which hosts are off and the fleet's queue are kept on disk; hosts push their state again within about five
 // minutes of a restart.
 
 // NewManager is the controller's /v1/* for cfg.Manager, keeping its files in dir, or an error
@@ -44,6 +44,7 @@ func NewManager(cfg *ManagerConfig, dir string) (http.Handler, error) {
 		PrioritiesFile: filepath.Join(dir, "priorities.json"),
 		OffFile:        filepath.Join(dir, "hosts-off.json"),
 		LimitsFile:     filepath.Join(dir, "limits.json"),
+		QueueFile:      filepath.Join(dir, "queue.json"),
 	}, nil
 }
 
