@@ -26,6 +26,7 @@ const S = {
   gen: 0, // counts snapshots (a reconnect replaces the jobs, so what was fetched before may be stale)
   jobs: new Map(), // by key: running, paused and the last finished, from the state and events
   updates: null, // { latest, checkedAt } from boxd's last stable release check, or null
+  overflow: new Map(), // overflow hosts by ID, as box last reported them (dash.OverflowHost)
   cloudHosts: new Map(), // cloud hosts by name, as box last reported them (dash.CloudHost), with the controller's count
   cloudPaused: false, // the page's pause on cloud launches
   fleetQueue: [], // runs waiting in the controller's queue, in line order (dash.Ticket)
@@ -231,6 +232,7 @@ function countCloud() {
 // The cloud fields of a state, an EventCloud or POST /api/cloud/pause's reply (dash.CloudState).
 function applyCloud(c) {
   reported = c.cloud || [];
+  S.overflow = new Map((c.overflow || []).map((o) => [o.id, o]));
   countCloud();
   S.cloudPaused = !!c.cloudPaused;
   S.controller = c.controller || null;

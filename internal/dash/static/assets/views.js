@@ -694,7 +694,7 @@ const FLEET_WHY = {
 function fleetHost(id) {
   const m = [...S.machines.values()].find((x) => (x.controllerId || x.id) === id);
   if (m) return m.name || m.id;
-  return [...S.cloudHosts.values()].find((c) => cloudID(c) === id)?.name || id;
+  return [...S.cloudHosts.values()].find((c) => cloudID(c) === id)?.name || S.overflow.get(id)?.name || id;
 }
 
 const ticketPath = (t, what) => "/api/fleet/queue/" + encodeURIComponent(t.job) + "/" + what;

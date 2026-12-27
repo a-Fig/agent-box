@@ -158,6 +158,20 @@ func (t *ticket) wait() {
 type hostMark struct {
 	at, until time.Time
 	why       string
+	from      int // the least sizeRank it turns away: 0 is every run
+}
+
+// sizeRank is a size's place among box's sizes, smallest first, or -1 for one this manager doesn't
+// know.
+func sizeRank(size string) int {
+	return slices.Index([]string{"mini", "small", "medium", "large"}, size)
+}
+
+// covers is whether the refusal says anything of t: one for room on an overflow host leaves out the
+// smaller runs (#910).
+func (m hostMark) covers(t *ticket) bool {
+	r := sizeRank(t.Size)
+	return r < 0 || r >= m.from
 }
 
 // hostRoom is what the scheduler needs of a host's last state.
@@ -343,6 +357,7 @@ func (l *line) check(t *ticket, h TicketHost) (why string, mayHold bool) {
 		}
 	}
 	m, marked := l.marks[markKey(h.ID, t.GPU)]
+	marked = marked && m.covers(t)
 	if marked && l.now.Before(m.until) {
 		return m.why, false
 	}
@@ -1051,7 +1066,15 @@ func (s *MemServer) serveQueue(w http.ResponseWriter, r *http.Request, now time.
 				if retry == 0 {
 					retry = defaultRetry
 				}
-				s.marks[markKey(req.Host, t.GPU)] = hostMark{at: now, until: now.Add(retry), why: req.Why}
+				m := hostMark{at: now, until: now.Add(retry), why: req.Why}
+				if req.Why == WhyBusy && slices.ContainsFunc(t.Hosts, func(h TicketHost) bool { return h.ID == req.Host && h.Overflow }) {
+					m.from = max(sizeRank(t.Size), 0)
+				}
+				// A larger run already on its way there says nothing new of a smaller one refused before.
+				if old, ok := s.marks[markKey(req.Host, t.GPU)]; ok && now.Before(old.until) {
+					m.from = min(m.from, old.from)
+				}
+				s.marks[markKey(req.Host, t.GPU)] = m
 				if !slices.Contains(t.NoReuse, req.Host) {
 					t.NoReuse = append(t.NoReuse, req.Host)
 				}

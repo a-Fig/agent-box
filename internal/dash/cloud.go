@@ -59,6 +59,27 @@ type CloudHost struct {
 	ReportedBy    string       `json:"reportedBy"`
 }
 
+// OverflowHost is an overflow host as its waker last answered box (docs/overflow.md): its own boxd
+// is off nearly always, so this is all a page knows of it (#910). ID is the host's on the fleet
+// controller. ReportedAt and ReportedBy are boxd's, as a CloudHost's.
+type OverflowHost struct {
+	ID     string `json:"id"`
+	Name   string `json:"name"`
+	Asleep bool   `json:"asleep"`
+	// Failed is why its last start failed, "" when it didn't.
+	Failed string `json:"failed,omitempty"`
+	// Size is the largest box that fits in what the machine has free, and NoRoom why not even the
+	// smallest does. Both are "" when the waker couldn't read the machine, or the host is awake.
+	Size       string    `json:"size,omitempty"`
+	NoRoom     string    `json:"noRoom,omitempty"`
+	CPUPct     float64   `json:"cpuPct,omitempty"`
+	MemFree    int64     `json:"memFree,omitempty"`
+	MemTotal   int64     `json:"memTotal,omitempty"`
+	DiskFree   int64     `json:"diskFree,omitempty"`
+	ReportedAt time.Time `json:"reportedAt"`
+	ReportedBy string    `json:"reportedBy"`
+}
+
 // ControllerUsage is the fleet controller's requests today against its daily limit, as its
 // GET /v1/usage answers (docs/controller-protocol.md).
 type ControllerUsage struct {
@@ -67,10 +88,11 @@ type ControllerUsage struct {
 	Limit    int    `json:"limit"`
 }
 
-// CloudUsageBody is POST /api/cloud/usage: one cloud host's report, the controller's usage, one
-// cloud job, or several of them. boxd sets the host's ReportedAt and ReportedBy itself.
+// CloudUsageBody is POST /api/cloud/usage: one cloud or overflow host's report, the controller's
+// usage, one cloud job, or several of them. boxd sets a host's ReportedAt and ReportedBy itself.
 type CloudUsageBody struct {
 	Host       *CloudHost       `json:"host,omitempty"`
+	Overflow   *OverflowHost    `json:"overflow,omitempty"`
 	Controller *ControllerUsage `json:"controller,omitempty"`
 	// Job is a job that started (running) or ended (done or lost) on a cloud host. Its Machine is
 	// CloudMachine and the host's name.
@@ -148,20 +170,39 @@ type CloudPauseBody struct {
 	Paused bool `json:"paused"`
 }
 
-// CloudState is EventCloud's data and POST /api/cloud/pause's reply: State's three cloud fields.
+// CloudState is EventCloud's data and POST /api/cloud/pause's reply: what State has of box's
+// reports, and the pause.
 type CloudState struct {
 	Cloud       []CloudHost      `json:"cloud"`
+	Overflow    []OverflowHost   `json:"overflow,omitempty"`
 	CloudPaused bool             `json:"cloudPaused"`
 	Controller  *ControllerUsage `json:"controller,omitempty"`
 }
 
-// MaxCloudHosts is how many cloud hosts boxd keeps reports of; a report of one more is refused.
+// MaxCloudHosts is how many cloud hosts, and how many overflow hosts, boxd keeps reports of; a report
+// of one more is refused.
 const MaxCloudHosts = 32
+
+func validHostID(id string) bool {
+	return len(id) <= 40 && strings.Trim(id, "abcdefghijklmnopqrstuvwxyz0123456789-") == ""
+}
 
 // Validate checks a usage report before boxd keeps it.
 func (b CloudUsageBody) Validate() error {
-	if b.Host == nil && b.Controller == nil && b.Job == nil {
-		return errors.New("the body has a host, a controller or a job")
+	if b.Host == nil && b.Overflow == nil && b.Controller == nil && b.Job == nil {
+		return errors.New("the body has a host, an overflow host, a controller or a job")
+	}
+	if h := b.Overflow; h != nil {
+		switch {
+		case h.Name == "" || utf8.RuneCountInString(h.Name) > 64:
+			return errors.New("overflow.name is 1 to 64 characters")
+		case !validHostID(h.ID) || h.ID == "":
+			return errors.New("overflow.id is 1 to 40 of a-z, 0-9 and -")
+		case utf8.RuneCountInString(h.Failed) > 500 || utf8.RuneCountInString(h.NoRoom) > 500 || len(h.Size) > 16:
+			return errors.New("overflow.failed and overflow.noRoom are at most 500 characters, and overflow.size 16")
+		case h.MemFree < 0 || h.MemTotal < 0 || h.DiskFree < 0 || !(h.CPUPct >= 0 && h.CPUPct <= 100):
+			return errors.New("overflow's cpuPct is a percentage, and its memFree, memTotal and diskFree are bytes")
+		}
 	}
 	if j := b.Job; j != nil {
 		name, cloud := strings.CutPrefix(j.Machine, CloudMachine)
@@ -180,7 +221,7 @@ func (b CloudUsageBody) Validate() error {
 		switch {
 		case h.Name == "" || utf8.RuneCountInString(h.Name) > 64:
 			return errors.New("host.name is 1 to 64 characters")
-		case len(h.ID) > 40 || strings.Trim(h.ID, "abcdefghijklmnopqrstuvwxyz0123456789-") != "":
+		case !validHostID(h.ID):
 			return errors.New("host.id is at most 40 of a-z, 0-9 and -")
 		case h.Kind == "" || utf8.RuneCountInString(h.Kind) > 32:
 			return errors.New("host.kind is 1 to 32 characters")

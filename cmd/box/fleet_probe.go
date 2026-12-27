@@ -196,7 +196,11 @@ func (a *App) probeFleetCandidate(ctx context.Context, host fleetHost, req pickR
 
 	// An overflow host's waker answers for it while its runtime is off, and nothing is asked
 	// of the runtime (#439).
-	if st, ok := a.wakeState(hostCtx, host); ok && st.Asleep() {
+	st, ok := a.wakeState(hostCtx, host)
+	if ok {
+		defer a.reportOverflow(ctx, host, st)
+	}
+	if ok && st.Asleep() {
 		c := fleetCandidate{Host: host, Priority: host.Priority, Reachable: true}
 		if why := noWake(st, a.clock()); why != "" {
 			c.Unavailable, c.asleep, c.broken = why, true, true

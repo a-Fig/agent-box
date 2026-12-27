@@ -537,6 +537,7 @@ paths, from 48 hours to anything up to 7 days (`"7d"`). A file with only `keep_f
 - **Waker (`"wake": "https://..."`).** Set via `box hosts set <name> --wake <url>` (`--wake ""` clears
   it; requires project `agents`). While the runtime is off, `box` queries only the waker (`GET /v1/state`)
   and shows the host as `asleep` with its machine's free CPU, RAM, and disk. Checking status never wakes it.
+  It reports the same to the default host's `boxd`, so the dashboard lists the host while it sleeps (#910).
 - **Wake behavior.** When selected, `box run` prints `waking <host>, about 20-30 s`, calls
   `POST /v1/start` (concurrent runs share one wake), and routes once `ready`. Runs whose box does not
   fit free machine resources, `--no-queue`/`queue: false` runs, and GPU runs do not wake asleep hosts

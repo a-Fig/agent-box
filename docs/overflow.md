@@ -31,6 +31,11 @@ The machine is its owner's, and in use. Three things keep a run inside what is f
   The waker reads the machine for that start and answers 409 with the reason when the box
   doesn't fit, so a reading `box` took earlier can't wake a machine that has filled up since.
   A machine it can't read starts nothing.
+- **A refusal for room stops only runs of that size or larger.** The fleet's queue leaves the host
+  alone for two minutes for those, and still offers it smaller ones, which may fit (#910).
+- **The dashboard shows it.** `box` reports each answer of the waker to the default host's `boxd`,
+  so the host is in Fleet while it sleeps, with what fits there or why nothing does (#910). The
+  figures are as old as the last time any `box` looked, which the host's page says.
 - **WSL's own ceiling counts too.** WSL's VM may have half the machine's memory unless the
   owner's `.wslconfig` says otherwise (`[wsl2] memory=`; the waker reads that file and never
   writes it), and boxes get 3/4 of the VM, in whole GiB. On a 16 GB machine that is about 5 GiB

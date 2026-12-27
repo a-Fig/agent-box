@@ -200,7 +200,11 @@ func (a *App) probeHost(ctx context.Context, host fleetHost, dir string, listed 
 	app.Remote, app.Project = host.Remote, host.Project
 	app.Warn = func(string) {}
 	// An asleep overflow host's row is what its waker said: its runtime is asked nothing.
-	if st, ok := app.wakeState(ctx, host); ok && st.Asleep() {
+	st, ok := app.wakeState(ctx, host)
+	if ok {
+		defer a.reportOverflow(ctx, host, st)
+	}
+	if ok && st.Asleep() {
 		return asleepRow(host, st, app.clock()), app.asleepReport(host, st)
 	}
 	app.Warn = warn

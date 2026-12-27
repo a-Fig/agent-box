@@ -37,6 +37,10 @@ const repoOf = (t) => t.job.slice(0, t.job.indexOf("."));
 // Who takes turns: the agent's session, else its computer.
 const sessionOf = (t) => t.agent.session || "@" + (t.agent.host ?? "");
 const markKey = (host, gpu) => (gpu ? host + "/gpu" : host);
+// A size's place among box's sizes, smallest first, or -1 for one this manager doesn't know.
+const sizeRank = (size) => ["mini", "small", "medium", "large"].indexOf(size);
+// Whether a refusal says anything of t: one for room on an overflow host leaves out the smaller runs (#910).
+const covers = (mark, t) => sizeRank(t.size) < 0 || sizeRank(t.size) >= mark.from;
 
 function toWaiting(t) {
   t.state = "waiting";
@@ -141,7 +145,8 @@ function planLine({ now, tickets, live, prio, off, limits, paused, rooms, marks,
     if (Object.hasOwn(off, h.id)) return no("off");
     if (h.cloud && paused) return no("paused");
     if (h.cloud && refuses(h.id)) return no(refuses(h.id));
-    const mark = marks.get(markKey(h.id, t.gpu));
+    const refused = marks.get(markKey(h.id, t.gpu));
+    const mark = refused && covers(refused, t) ? refused : undefined;
     if (mark && now < mark.until) return no(mark.why);
     const r = rooms.get(h.id);
     const stale = r !== undefined && now - r.seen > STALE_AFTER_MS;
@@ -370,7 +375,7 @@ export class Queue {
   // ticket keeps the time too (t.asked), up to ASKED_SAVE_MS old: without it a ticket nobody asks
   // about came back to life with each reload, and took the turns of runs that could go (#866).
   #asked = new Map();
-  #marks = new Map(); // hosts that refused a run: {at, until, why}
+  #marks = new Map(); // hosts that refused a run: {at, until, why, from}, from being the least sizeRank turned away
   #spend = null; // the cloud hosts' months (spend.js), loaded and saved with the tickets
   #savedSpend = "{}";
 
@@ -686,7 +691,11 @@ export class Queue {
     toWaiting(t);
     if (!b.unfit) {
       const retry = Math.min((b.retrySec ?? 0) * SEC, MAX_RETRY_MS) || DEFAULT_RETRY_MS;
-      this.#marks.set(markKey(b.host, t.gpu), { at: now, until: now + retry, why: b.why });
+      const room = b.why === "busy" && t.hosts.some((h) => h.id === b.host && h.overflow);
+      const old = this.#marks.get(markKey(b.host, t.gpu));
+      const from = room ? Math.max(sizeRank(t.size), 0) : 0;
+      // A larger run already on its way there says nothing new of a smaller one refused before.
+      this.#marks.set(markKey(b.host, t.gpu), { at: now, until: now + retry, why: b.why, from: old && now < old.until ? Math.min(from, old.from) : from });
       t.noReuse = [...(t.noReuse ?? []).filter((h) => h !== b.host), b.host];
       return undefined;
     }

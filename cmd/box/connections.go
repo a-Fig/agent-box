@@ -319,6 +319,13 @@ func hostConnection(h fleetHost, row fleetHostStatus) connection {
 		if row.RuntimeReason != "" {
 			c.Line += ": " + row.RuntimeReason
 		}
+		if m := row.Machine; m != nil {
+			if size := m.Largest(); size != "" {
+				c.Line += " · room for a " + size + " box"
+			} else {
+				c.Line += " · no room: " + m.NoRoom()
+			}
+		}
 	case !row.Reachable || row.Error != "":
 		c.State, c.Line = "down", "Not answering"
 		if row.Error != "" {

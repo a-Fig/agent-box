@@ -14,6 +14,7 @@ import { section, empty, machineCard, banners, runningRow, boxRow, queued, queue
 import { row, group } from "./settings.js";
 import { drift, releaseStatus } from "./versions.js";
 import { cloudPage, cloudLeave, queueWaitSection } from "./cloud.js";
+import { overflowOf, overflowNow, overflowPage } from "./overflow.js";
 import { useSection } from "./use.js";
 import { notesSection, notesLeave } from "./notes.js";
 import { clientsSection, clientsLeave } from "./clients.js";
@@ -22,6 +23,7 @@ export { host, hostKind, hostLink };
 
 const KINDS = {
   pc: { icon: "monitor", label: "PC", about: "A Windows PC that runs boxes in WSL." },
+  overflow: { icon: "monitor", label: "Overflow host", about: "Someone's own computer, asleep until a job that fits in what they leave free needs it." },
   modal: { icon: "cloud", label: "Modal", about: "A Modal account that runs jobs in the cloud when the PCs have no room. Each job costs money, against a monthly cap." },
   daytona: { icon: "cloud", label: "Daytona", about: "A Daytona account whose sandboxes run jobs when the PCs have no room. Each job costs money, against a monthly cap." },
   cloud: { icon: "cloud", label: "Cloud", about: "A cloud runner that takes jobs when the PCs have no room. Each job costs money, against a monthly cap." },
@@ -261,6 +263,7 @@ const host = {
   },
   update(el, id) {
     if (id.startsWith("cloud/")) return cloudPage(el, id);
+    if (id.startsWith("overflow/")) return overflowPage(el, id);
     const m = S.machines.get(id);
     if (!m) {
       el.replaceChildren(h("div", { class: "page" }, empty("offline", "No such host", "The fleet has no host called " + id + ". It may have been removed.", h("a", { class: "btn btn-sm btn-outline", href: "#overview" }, "Back to Overview"))));
@@ -270,10 +273,11 @@ const host = {
     const running = jobsOf((j) => j.machine === m.id && (j.state === "running" || j.state === "paused"));
     const q = queued().filter((j) => j.machine === m.id);
     const bx = [...S.boxes.values()].filter((b) => b.machine === m.id).sort((a, b) => a.name.localeCompare(b.name));
+    const asleep = overflowOf(m); // then what it last reported itself is old (#910)
     const rest = [
         banners(m),
-        section("Now", null, machineCard(m)),
-        m.host ? section("Whole machine", null, useSection(m)) : null,
+        asleep ? overflowNow(asleep) : section("Now", null, machineCard(m)),
+        m.host && !asleep ? section("Whole machine", null, useSection(m)) : null,
         section("Running jobs", running.length ? String(running.length) : null, h("div", { class: "group" }, running.length ? running.map((j) => runningRow(j)) : h("p", { class: "row-empty" }, "Nothing is running on " + m.name + "."))),
         q.length ? queueSection(q) : null,
         section("Boxes", bx.length ? plural(bx.length, "box", "boxes") : null, h("div", { class: "group" }, bx.length ? bx.map((b) => boxRow(b, false)) : h("p", { class: "row-empty" }, "No boxes on " + m.name + "."))),

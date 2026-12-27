@@ -139,7 +139,10 @@ Cloudflare, which doesn't carry the box's files.
 **Fleet**: each PC and configured cloud host (Modal #278, Cloudflare controller #277) as a link to
 its page with a one-line status summary, using `hostKind` in `host.js` for per-kind labels and
 icons. boxd forgets the cloud hosts when it restarts, until a `box` reports them again, so `box app`
-also lists the ones in the laptop's `hosts.json` at once, "Checking…" until each answers. Its foot mirrors Murmur's: connection status, Settings button, and an out-of-step notice
+also lists the ones in the laptop's `hosts.json` at once, "Checking…" until each answers. An
+[overflow host](overflow.md) is there too (#910): its own boxd is off while it sleeps, so `box` reports what its
+waker says each time it asks, and the row says what fits there or that nothing does. Its page has the memory,
+CPU and disk behind that. The sidebar's foot mirrors Murmur's: connection status, Settings button, and an out-of-step notice
 linking to a host's page if its builds have drifted past the 2-hour auto-update window. A newly
 published release does not trigger a notice, since both builds install it within the hour.
 
@@ -561,7 +564,7 @@ controller, which counts the minute from when it queued the control, is the one 
 | `POST /api/boxes/{name}/port` | `{port, createdAt}`, `port` 1 to 65535, or 0 to close it (#460). Written to `user.box.port` (cleared for 0), as `box expose` does; the ports loop opens or closes the address within seconds. 200 with the `Box`, which asks for the new port, with `publicPort` 0 until it answers. 400 for a port out of range, 404 and 409 `gone` as for extend. Not in the controller's routes. |
 | `POST /api/refusals` | from `box`, as above |
 | `POST /api/jobs/ended` | from `box`, as above: `{box, id, exit, endedAt, tail}`; 204, or 404 for a job not running |
-| `POST /api/cloud/usage` | from `box`, as a best effort (2s): `{host?, controller?, job?}`, a cloud host's last probe (`CloudHost` without `reportedAt`/`reportedBy`, which boxd sets), the controller's `{day, requests, limit}`, or a `Job` that started or ended on a cloud host, its `machine` `cloud/<host>`. 204, or 400 past 32 hosts. A job goes into the history; the rest is kept in memory only, so a restart of boxd forgets it until the next report. |
+| `POST /api/cloud/usage` | from `box`, as a best effort (2s): `{host?, overflow?, controller?, job?}`, a cloud host's last probe (`CloudHost`) or what an overflow host's waker said (`OverflowHost`), both without `reportedAt`/`reportedBy`, which boxd sets, the controller's `{day, requests, limit}`, or a `Job` that started or ended on a cloud host, its `machine` `cloud/<host>`. 204, or 400 past 32 hosts of either kind. A job goes into the history; the rest is kept in memory only, so a restart of boxd forgets it until the next report. |
 | `POST /api/cloud/pause` | `{paused}`. 200 with `{cloud, cloudPaused, controller}`. While `cloudPaused`, `box` reads it from `/api/state` before it chooses a cloud host and starts no new cloud job ("cloud paused from the dashboard"); running jobs go on, and `box cloud stop` stops them. In memory too: a restart of boxd resumes. When boxd has a fleet controller, the controller holds the pause instead: boxd sets it there first (502 `controller` if the controller doesn't take it, and nothing changes) and reads it back every minute, so a pause pressed on the Cloudflare page shows here and outlives a restart ([dashboard-cloud.md](dashboard-cloud.md#the-cloud-launch-pause)). |
 | `POST /api/fleet/priorities` | `{hosts}`, the fleet's whole tier list, sent on to the fleet controller (#568). 200 with `{hosts, by, at}`, 400 for a list it refuses, 404 `no-manager` without a controller, 502 `controller` if it doesn't take it, and then nothing changes. |
 | `POST /api/hosts/{id}/off` | `{off}`: turns the host with that ID on the controller off or on, the same way. 200 with `{off, by, at}`. |

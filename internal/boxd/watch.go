@@ -97,19 +97,20 @@ type Watcher struct {
 	lastMode     *modeRec
 	sampled      time.Time
 	subs         map[chan dash.Event]struct{}
-	serviceTried map[string]time.Time      // service box -> when boxd last tried to start it
-	idleStopping string                    // box selected by the idle stop worker
-	evicting     []Instance                // boxes the queued start under way deletes for room
-	queueBoxes   map[string]bool           // boxes launched by boxd's queue, not yet seen in applyBoxes
-	idleSkips    map[string]string         // box -> why its last idle stop didn't go ahead; only that worker uses it
-	reapRetry    time.Duration             // reapNow's wait between tries; 0 is 2s
-	deleting     map[string]bool           // dashboard deletes in flight
-	cloud        map[string]dash.CloudHost // cloud host name -> its last report (cloud.go)
-	cloudJobs    map[string]dash.Job       // job key -> a cloud host's running job (cloud.go)
-	cloudPaused  bool                      // the page's cloud pause switch
-	fleet        dash.FleetState           // the controller's tier list and hosts off, for the page
-	pauseMu      sync.Mutex                // orders the controller's copy with cloudPaused and fleet (cloud.go)
-	controller   *dash.ControllerUsage     // the fleet controller's last reported usage
+	serviceTried map[string]time.Time         // service box -> when boxd last tried to start it
+	idleStopping string                       // box selected by the idle stop worker
+	evicting     []Instance                   // boxes the queued start under way deletes for room
+	queueBoxes   map[string]bool              // boxes launched by boxd's queue, not yet seen in applyBoxes
+	idleSkips    map[string]string            // box -> why its last idle stop didn't go ahead; only that worker uses it
+	reapRetry    time.Duration                // reapNow's wait between tries; 0 is 2s
+	deleting     map[string]bool              // dashboard deletes in flight
+	cloud        map[string]dash.CloudHost    // cloud host name -> its last report (cloud.go)
+	overflow     map[string]dash.OverflowHost // the same by an overflow host's ID (#910)
+	cloudJobs    map[string]dash.Job          // job key -> a cloud host's running job (cloud.go)
+	cloudPaused  bool                         // the page's cloud pause switch
+	fleet        dash.FleetState              // the controller's tier list and hosts off, for the page
+	pauseMu      sync.Mutex                   // orders the controller's copy with cloudPaused and fleet (cloud.go)
+	controller   *dash.ControllerUsage        // the fleet controller's last reported usage
 }
 
 type cpuMark struct {
@@ -873,7 +874,7 @@ func (w *Watcher) state() dash.State {
 		s.Jobs = append(s.Jobs, w.Hist.Finished(Filter{Cloud: &cloud, Limit: dash.FinishedInState}).Jobs...)
 	}
 	c := w.cloudState()
-	s.Cloud, s.CloudPaused, s.Controller = c.Cloud, c.CloudPaused, c.Controller
+	s.Cloud, s.Overflow, s.CloudPaused, s.Controller = c.Cloud, c.Overflow, c.CloudPaused, c.Controller
 	s.Priorities, s.HostsOff, s.HostLimits, s.FleetQueue, s.CloudSpend = w.fleet.Priorities, w.fleet.HostsOff, w.fleet.HostLimits, w.fleet.FleetQueue, w.fleet.CloudSpend
 	s.Asks = w.waiting()
 	return s

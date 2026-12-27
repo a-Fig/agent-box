@@ -32,6 +32,7 @@ export function mergeStates(rows, now, staleMs, toRFC3339) {
   // name, and the controller usage from the host seen last: the page lists cloud hosts and their
   // pause switch from these.
   const cloud = new Map();
+  const overflow = new Map(); // overflow hosts the same way (dash.OverflowHost), by ID
   let usage;
   let usageSeen = -Infinity;
   for (const row of [...rows].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))) {
@@ -53,6 +54,11 @@ export function mergeStates(rows, now, staleMs, toRFC3339) {
       const prev = cloud.get(c.name);
       if (!prev || (Date.parse(c.reportedAt) || 0) > (Date.parse(prev.reportedAt) || 0)) cloud.set(c.name, c);
     }
+    for (const o of list(state.overflow)) {
+      if (!isPlainObject(o) || typeof o.id !== "string" || typeof o.name !== "string") continue;
+      const prev = overflow.get(o.id);
+      if (!prev || (Date.parse(o.reportedAt) || 0) > (Date.parse(prev.reportedAt) || 0)) overflow.set(o.id, o);
+    }
     if (isPlainObject(state.controller) && seenMs > usageSeen) {
       usage = state.controller;
       usageSeen = seenMs;
@@ -61,6 +67,7 @@ export function mergeStates(rows, now, staleMs, toRFC3339) {
   const merged = { machines, boxes, jobs };
   if (updates) merged.updates = updates;
   if (cloud.size) merged.cloud = [...cloud.values()].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+  if (overflow.size) merged.overflow = [...overflow.values()].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
   if (usage) merged.controller = usage;
   merged.now = toRFC3339(now);
   merged.source = "controller";

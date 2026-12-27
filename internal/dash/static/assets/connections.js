@@ -11,6 +11,7 @@ import { section, empty, confirmDialog } from "./views.js";
 import { hostKind } from "./host.js";
 import { row, group } from "./settings.js";
 import { cloudLine, spendText } from "./cloud.js";
+import { overflowHosts } from "./overflow.js";
 import { configured, probe, forget } from "./laptop.js";
 import { tiersOf, numbers, orderList, orderBusy, orderSaver } from "./order.js";
 
@@ -613,6 +614,7 @@ function fleetOrder() {
   const known = new Map();
   for (const m of S.machines.values()) known.set(m.controllerId || m.id, m);
   for (const c of S.cloudHosts.values()) known.set(cloudID(c), c);
+  for (const o of overflowHosts()) known.set(o.id, { ...o, kind: "overflow" });
   const hosts = S.priorities.hosts;
   return orderSection({
     count: String(known.size),
@@ -634,7 +636,7 @@ function fleetOrder() {
 function tabPage() {
   const cmd = (text) => h("code", null, text);
   // The page's names aren't always hosts.json's (a PC can be renamed here), so the commands say <name>.
-  const hosts = [...S.machines.values(), ...S.cloudHosts.values()].map((m) => row(m.name, hostKind(m).about));
+  const hosts = [...S.machines.values(), ...overflowHosts().map((o) => ({ ...o, kind: "overflow" })), ...S.cloudHosts.values()].map((m) => row(m.name, hostKind(m).about));
   return h(
     "div",
     { class: "page" },

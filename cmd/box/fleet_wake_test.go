@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/a-Fig/agent-box/internal/controller"
+	"github.com/a-Fig/agent-box/internal/dash"
 	"github.com/a-Fig/agent-box/internal/mode"
 	"github.com/a-Fig/agent-box/internal/wake"
 )
@@ -29,6 +30,7 @@ func wakeTestApp(t *testing.T, st wake.State, err error) (a *App, incus *int) {
 	incus = new(int)
 	a = newApp()
 	a.Now = func() time.Time { return wakeTestNow }
+	a.Post = nil // a report to boxd asks the default host's Incus for its address
 	var mu sync.Mutex
 	a.R = fleetTestRunner(func(context.Context, Cmd) (Result, error) {
 		mu.Lock()
@@ -272,6 +274,48 @@ func TestStatusShowsAnAsleepHost(t *testing.T) {
 	writeStatus(&out, s)
 	if got := out.String(); !strings.HasSuffix(got, "selected host laptop: laptop is asleep (runtime off): a run that may wait wakes it, about 20-30 s\n") {
 		t.Fatalf("writeStatus prints capacity nobody read:\n%s", got)
+	}
+}
+
+// The dashboard learns of an overflow host from box, whichever way box asked its waker (#910).
+func TestOverflowHostIsReportedToBoxd(t *testing.T) {
+	machine := wake.Machine{CPUs: 16, CPUPct: 12, MemTotal: 16 << 30, MemFree: 26 << 30 / 10, DiskFree: 80 << 30}
+	roomy := machine
+	roomy.MemFree = 9 << 30
+	for name, c := range map[string]struct {
+		st   wake.State
+		want dash.OverflowHost
+	}{
+		"full":            {wake.State{Runtime: wake.Off, Since: wakeTestNow, Machine: &machine}, dash.OverflowHost{Asleep: true, NoRoom: "2.6GiB RAM free, and a mini box needs 1GiB with 3.0GiB kept back"}},
+		"roomy":           {wake.State{Runtime: wake.Off, Since: wakeTestNow, Machine: &roomy}, dash.OverflowHost{Asleep: true, Size: "medium"}},
+		"failed":          {wake.State{Runtime: wake.Failed, Reason: "no such distro", Since: wakeTestNow}, dash.OverflowHost{Asleep: true, Failed: "no such distro"}},
+		"failed long ago": {wake.State{Runtime: wake.Failed, Reason: "no such distro", Since: wakeTestNow.Add(-wakeRetryAfter), Machine: &roomy}, dash.OverflowHost{Asleep: true, Size: "medium"}},
+		"awake":           {wake.State{Runtime: wake.Ready, Since: wakeTestNow, Machine: &machine}, dash.OverflowHost{}},
+	} {
+		c.want.ID, c.want.Name = "laptop", "laptop"
+		if m := c.st.Machine; m != nil {
+			c.want.CPUPct, c.want.MemFree, c.want.MemTotal, c.want.DiskFree = m.CPUPct, m.MemFree, m.MemTotal, m.DiskFree
+		}
+		a, _ := wakeTestApp(t, c.st, nil)
+		posts := &usagePosts{err: errors.New("boxd is down")}
+		a.Post, a.dashboardURL = posts.post, "https://pc.example.com"
+		a.probeFleetCandidates(context.Background(), []fleetHost{overflowLaptop()}, pickRequest{Size: pickTestSize(t, "medium")}, "")
+		a.probeFleet(context.Background(), "", []fleetHost{overflowLaptop()}, -1, 1, false)
+		got := posts.got()
+		// The default host's own boxd is off while it sleeps, so there is nobody to tell.
+		a.Remote, a.Project = "laptop", mode.Project
+		a.probeFleetCandidates(context.Background(), []fleetHost{overflowLaptop()}, pickRequest{Size: pickTestSize(t, "medium")}, "")
+		if n := len(posts.got()); c.st.Asleep() && n != 2 {
+			t.Errorf("%s: %d reports, want none to the asleep host itself", name, n)
+		}
+		if len(got) != 2 {
+			t.Fatalf("%s: %d reports, want one a probe", name, len(got))
+		}
+		for _, b := range got {
+			if b.Overflow == nil || *b.Overflow != c.want || b.Validate() != nil {
+				t.Errorf("%s: reported %+v (%v), want %+v", name, b.Overflow, b.Validate(), c.want)
+			}
+		}
 	}
 }
 

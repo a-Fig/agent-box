@@ -134,6 +134,19 @@ test("GET /api/state carries the cloud hosts boxes reported, the newest report p
   }
 });
 
+test("GET /api/state carries the overflow hosts boxes reported, the newest report of each", async () => {
+  const s = await setup();
+  try {
+    const pcState = readFixture("put-state.json").state;
+    const laptop = (memFree, reportedAt) => ({ id: "laptop", name: "laptop", asleep: true, memFree, reportedAt, reportedBy: "laptop" });
+    await s.put("lab", "Lab", { ...pcState, overflow: [laptop(2, "2026-11-27T15:48:00Z")] });
+    await s.put("pc", "Gaming PC", { ...pcState, overflow: [laptop(1, "2026-11-27T15:44:00Z")] });
+    assert.deepEqual((await (await s.api("/api/state")).json()).overflow, [laptop(2, "2026-11-27T15:48:00Z")]);
+  } finally {
+    s.close();
+  }
+});
+
 test("GET /api/state with no hosts yet is an empty state", async () => {
   const s = await setup();
   try {
