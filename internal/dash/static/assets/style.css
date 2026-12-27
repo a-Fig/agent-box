@@ -2110,8 +2110,7 @@ a.hbar:hover .truncate {
   min-width: 0;
 }
 .lane-name h3 {
-  flex-shrink: 0;
-  max-width: 100%;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -2125,7 +2124,8 @@ a.hbar:hover .truncate {
   text-underline-offset: 0.1875rem;
 }
 .lane-state {
-  min-width: 0;
+  flex-shrink: 0; /* a long name gives way first */
+  max-width: 75%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -2300,7 +2300,7 @@ a.hbar:hover .truncate {
 }
 
 /* Where the columns would leave the title no room: the facts go under it. */
-@media (max-width: 1039px) {
+@media (max-width: 1199px) {
   .lane-head {
     grid-template-columns: 1.125rem minmax(0, 1fr) auto;
     gap: 0.25rem 0.75rem;
@@ -2309,6 +2309,7 @@ a.hbar:hover .truncate {
     display: contents;
   }
   .lane-state {
+    max-width: none;
     grid-area: 2 / 2 / auto / -1;
   }
   .lane-use {

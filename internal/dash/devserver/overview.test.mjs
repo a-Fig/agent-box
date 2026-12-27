@@ -91,6 +91,35 @@ test("a host's line says why no job starts there", async (t) => {
   assert.match(await text(lane(page, "modal")), /^modal Turned off/);
 });
 
+test("a PC's room counts the idle boxes a run may delete, and is never called Full, a mode's name", async (t) => {
+  const pc = (free) => (st) => {
+    const m = st.machines.find((m) => m.id === "pc");
+    m.room = { mini: 0, small: 0, medium: 0, large: 0, gpu: 0, gpuAny: 0 };
+    if (free) m.free = free;
+  };
+  const says = async (arrange) => lane((await overview(t, arrange)).page, "Gaming PC").locator(".lane-state").innerText();
+  assert.equal(await says(pc(null)), "No room", "an older boxd's own count");
+  assert.equal(await says(pc({ cpu: 0, memory: 0, disk: -1, instances: 3, gpu: 2 })), "No room");
+  assert.match(await says(pc({ cpu: 12, memory: 2 ** 40, disk: -1, instances: 9, gpu: 2 })), /^Room for \d+ large, GPU free$/);
+});
+
+test("a cloud host counts a job that started after its runner was last asked", async (t) => {
+  const { page } = await overview(t, (st) => Object.assign(st.cloud[0], { running: 0, maxConcurrent: 1 }));
+  assert.match(await text(lane(page, "modal")), /^modal No room 1 of 1 job /);
+});
+
+test("a progress bar shows where it is now", async (t) => {
+  const { page } = await overview(t, (st) => (st.jobs.find((j) => j.machine === "pc" && j.state === "running").tail = "start\n10%\r20%\r100% done\r\n"));
+  await page.locator(".line-sub").getByText("100% done", { exact: true }).waitFor();
+});
+
+test("only a page with no job at all says there are none yet", async (t) => {
+  const none = await overview(t, (st) => Object.assign(st, { jobs: [], fleetQueue: [] }));
+  await none.page.getByText("No jobs yet.").waitFor();
+  const waits = await overview(t, (st) => (st.jobs = []));
+  assert.equal(await waits.page.getByText("No jobs yet.").count(), 0);
+});
+
 test("a cloud host boxd forgot keeps a line while its job runs", async (t) => {
   const { page } = await overview(t, (st) => (st.cloud = []));
   assert.equal(await lane(page, "modal").locator(".line").count(), 1);
@@ -104,14 +133,15 @@ test("the last jobs to end come first under Finished, and only a failure has a c
   assert.equal(await rows.locator(".line-end .bad").count(), ended.filter((j) => j.state === "lost" || (j.exit && j.exit !== 130)).length);
 });
 
-test("no width of window cuts a host's name or a job's title away", async (t) => {
-  const { page } = await overview(t);
-  for (const width of [1536, 1040, 1039, 800, 390]) {
+test("no width of window cuts away a job's title or what a host's line says", async (t) => {
+  const { page } = await overview(t, (st) => (st.machines[0].name = "a host name of the 40 letters it can have"));
+  for (const width of [1536, 1200, 1199, 800, 390]) {
     await page.setViewportSize({ width, height: 864 });
     const got = await page.evaluate(() => ({
       over: document.documentElement.scrollWidth - innerWidth,
+      cut: [...document.querySelectorAll(".lane-state")].filter((e) => e.scrollWidth > e.clientWidth).map((e) => e.innerText),
       least: Math.min(...[...document.querySelectorAll(".lane h3, .line-main")].map((e) => e.getBoundingClientRect().width)),
     }));
-    assert.ok(got.over <= 0 && got.least > 40, width + ": " + JSON.stringify(got));
+    assert.ok(got.over <= 0 && !got.cut.length && got.least > 40, width + ": " + JSON.stringify(got));
   }
 });

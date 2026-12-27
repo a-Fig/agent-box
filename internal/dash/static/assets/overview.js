@@ -39,7 +39,7 @@ const overview = {
         own.length ? waiting(fleet.length ? "Waiting in the PC's own queue" : "Waiting", own) : null,
         done.length
           ? section("Finished", h("a", { href: "#jobs", "data-key": "all-jobs" }, "All jobs →"), h("div", null, done.map(finishedLine)))
-          : running.length ? null : h("p", { class: "row-empty" }, "No jobs yet. Agents start them with box run, and they show here as they start."),
+          : running.length || fleet.length || own.length ? null : h("p", { class: "row-empty" }, "No jobs yet. Agents start them with box run, and they show here as they start."),
       ),
     );
   },
@@ -63,7 +63,10 @@ function lanes(ms, running) {
   };
   const out = [
     ...ms.map((m) => lane(pcHead(m), mine((j) => j.machine === m.id || (!j.machine && ms.length === 1)))),
-    ...[...S.cloudHosts.values()].map((c) => lane(cloudHead(c), mine((j) => j.machine === "cloud/" + c.name))),
+    ...[...S.cloudHosts.values()].map((c) => {
+      const js = mine((j) => j.machine === "cloud/" + c.name);
+      return lane(cloudHead(c, js.length), js);
+    }),
   ];
   for (const id of new Set([...left].map((j) => j.machine))) {
     const o = hostOf(id);
@@ -97,6 +100,22 @@ const OFF = { state: "Turned off", tip: "Turned off on Connections, so box sends
 
 const SIZES = ["large", "medium", "small", "mini"];
 
+// How many more boxes of each size a new run could get on a PC now, and of any size with the GPU:
+// with the kept and idle boxes gone that it may delete (Machine.free), or beside every box there
+// is, from a boxd that doesn't send that.
+function roomFor(m) {
+  const has = m.config?.gpu !== false;
+  const f = m.free;
+  const specs = m.config?.sizes;
+  if (!f || !specs?.length) {
+    const r = m.room || {};
+    return { ...r, gpu: has ? r.gpuAny ?? r.gpu : 0 }; // a boxd from before a small box could have the GPU (#748) sends no gpuAny
+  }
+  const times = (free, each) => (free < 0 || !each ? Infinity : Math.floor(free / each)); // -1: no cap
+  const room = Object.fromEntries(specs.map((s) => [s.name, Math.min(times(f.cpu, s.cpus), times(f.memory, s.memory), times(f.disk, s.disk), times(f.instances, 1))]));
+  return { ...room, gpu: has ? Math.min(f.gpu, room.mini ?? room.small) : 0 };
+}
+
 // What an agent would find on a PC now, in a few words: the largest box that still fits, or why
 // none starts.
 function pcState(m) {
@@ -108,12 +127,11 @@ function pcState(m) {
     ? { state: "Switching to " + modeLabel(req.mode), cls: "warn", tip: "The " + enforcerName(m) + " applies it within a few seconds." }
     : { state: modeLabel(req.mode) + " is waiting", cls: "warn", tip: "Nothing is applying mode requests on this PC now." };
   if (m.mode === "mypc") return { state: "Boxes paused, the PC is yours", tip: "In My PC every box is frozen and no new one starts. Pick Shared or Full to let agents run." };
-  const r = m.room || {};
-  const gpu = r.gpuAny ?? r.gpu; // a boxd from before a small box could have the GPU (#748) sends none
-  const fits = SIZES.filter((s) => r[s] > 0);
-  const all = fits.length ? "Any one of these could start now: " + fits.map((s) => r[s] + " " + s).join(", ") + "." : "No box of any size fits now, so new runs wait.";
+  const r = roomFor(m);
+  const fits = SIZES.filter((s) => r[s] > 0 && r[s] < Infinity);
+  const all = fits.length ? "Any one of these could start now, some in place of idle boxes: " + fits.map((s) => r[s] + " " + s).join(", ") + "." : r.small > 0 ? "The project has no caps, so any size fits." : "No box of any size fits now, so new runs wait.";
   return {
-    state: (fits.length ? "Room for " + r[fits[0]] + " " + fits[0] : "Full") + (gpu > 0 ? ", GPU free" : ""),
+    state: (fits.length ? "Room for " + r[fits[0]] + " " + fits[0] : r.small > 0 ? "Room for any size" : "No room") + (r.gpu > 0 ? ", GPU free" : ""),
     tip: all + (noTray(m) ? " No tray runs on this host, so its mode stays " + modeLabel(m.mode) + "." : ""),
   };
 }
@@ -140,15 +158,17 @@ function pcHead(m) {
   });
 }
 
-function cloudHead(c) {
-  const st = cloudStatus(c);
+// live is how many of its jobs the page knows run: box reports the runner's own count when it asks
+// it, before a launch, so that one is short until it asks again.
+function cloudHead(c, live) {
   const max = c.maxConcurrent || 0;
-  const n = c.running || 0;
+  const n = Math.max(c.running || 0, live);
+  const st = cloudStatus({ ...c, running: n });
   const free = Math.max(0, max - n);
   const state = isOff(cloudID(c))
     ? OFF
-    : st.key === "ready" || (st.key === "warn" && free)
-      ? { state: "Room for " + plural(free, "job") + (st.key === "warn" ? ", near its cap" : ""), cls: st.key === "warn" ? "warn" : "", tip: st.why }
+    : ["ready", "busy", "warn"].includes(st.key)
+      ? { state: (free || !max ? "Room for " + (max ? plural(free, "job") : "jobs") : "No room") + (st.key === "warn" ? ", near its cap" : ""), cls: st.key === "warn" ? "warn" : "", tip: st.why }
       : { state: st.label, cls: st.key === "capped" ? "bad" : "", tip: st.why };
   const text = n + " of " + plural(max, "job");
   return laneHead({
@@ -180,7 +200,8 @@ const agent = (a) => a?.session || "unknown agent";
 const source = (j) => shortRepo(j.repo) + (j.branch ? "@" + j.branch : "");
 
 // The last line its log wrote, or its command until there is one (a cloud job's log stays there).
-const lastLine = (j) => (j.tail || "").trimEnd().split("\n").pop().trim() || j.command;
+// A progress bar redraws its line after a \r, so what follows the last one is what it shows now.
+const lastLine = (j) => (j.tail || "").trimEnd().split(/[\r\n]+/).pop().trim() || j.command;
 
 function runningLine(j) {
   const paused = j.state === "paused";
