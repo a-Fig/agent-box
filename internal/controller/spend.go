@@ -185,10 +185,11 @@ func (s *MemServer) takeReportLocked(id string, r SpendReport, starting bool, no
 		n.USD = max(n.USD, e.Sources[r.Source].USD)
 	}
 	e.Sources[r.Source] = n
-	// The report has the jobs it names. With none running there, it has every one of its own.
+	// The report has the jobs it names. With none running there, it has every one of its own, except
+	// one that came and went since a start's report was read.
 	e.Owed = slices.DeleteFunc(e.Owed, func(o owedJob) bool {
 		its := r.Whole || o.Source == r.Source || o.Source == "" && o.Laptop == r.Laptop
-		return slices.Contains(r.Jobs, o.Job) || r.Running == 0 && its
+		return slices.Contains(r.Jobs, o.Job) || !starting && r.Running == 0 && its
 	})
 	return ""
 }

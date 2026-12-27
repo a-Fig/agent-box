@@ -229,7 +229,8 @@ provider's own page, before any free credit, or run `box hosts set modal --spent
 its warning count from it, and later jobs add to it. It lasts for that month. It
 is most exact with no job running: a provider's page may lag, and the dashboard compares the total
 with the total it shows, which `--spent` asks for afresh. With a manager it corrects the one total for
-all your computers. A correction made while each computer had its own count may need making again.
+all your computers. A correction saved with an older manager, while each
+computer had its own count, may need making again.
 
 From then on the manager's limits win: `box hosts set` and `box setup` change them there too, and
 refuse on a laptop without `controller-host-token`, or while the manager doesn't answer. With no

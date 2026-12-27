@@ -119,9 +119,10 @@ export class Spend {
     if (r.month !== e.month) return ""; // read just before a month's end, or by a wrong clock
     const last = starting && Object.hasOwn(e.sources, r.source) ? e.sources[r.source].usd : 0;
     e.sources[r.source] = { usd: Math.max(last, r.spentUSD), adjustUSD: r.adjustUSD };
-    // The report has the jobs it names. With none running there, it has every one of its own.
+    // The report has the jobs it names. With none running there, it has every one of its own, except
+    // one that came and went since a start's report was read.
     const its = (o) => r.whole || (o.source ? o.source === r.source : o.laptop === r.laptop);
-    e.owed = e.owed.filter((o) => !r.jobs.includes(o.job) && !(r.running === 0 && its(o)));
+    e.owed = e.owed.filter((o) => !r.jobs.includes(o.job) && !(!starting && r.running === 0 && its(o)));
     return "";
   }
 

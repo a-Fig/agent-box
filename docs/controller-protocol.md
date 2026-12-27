@@ -265,7 +265,8 @@ against it. The Worker keeps it in the table `spend`, a host-run manager in `spe
 - **How it adds up:** the last `spentUSD` of each source this month (a report that comes with a job's start
   was read earlier, so it can only raise it), plus jobs that ended or ran out of
   time and no source has yet, plus the queue's started tickets at `rateUSD` for each second since their start, up to
-  `maxSec`. A report with `running` at `0` has all its source's jobs, so none of them stays beside it. A
+  `maxSec`. A report with `running` at `0` has all its source's jobs, so none of them stays beside it (again
+  not one that comes with a start). A
   report for another month changes no figure.
 - **Reading it:** `GET /v1/fleet` has `spend`, host ID to that answer. A manager from before this answers
   `404`, and box then goes by the runner's own count. On any other failure box starts no run there.
