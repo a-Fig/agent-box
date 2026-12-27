@@ -111,7 +111,7 @@ func TestOwnersCommandsAreOnlyInAdvancedHelp(t *testing.T) {
 // Wrong arguments print the lines about that command, not the whole help.
 func TestCommandUsageIsOnlyThatCommand(t *testing.T) {
 	for _, name := range []string{"status", "run", "job", "jobs", "cancel", "pull", "cloud", "setup", "new", "rm", "ls", "service",
-		"sessions", "expose", "mcp", "join", "ui", "app", "update", "hosts", "extend"} {
+		"sessions", "expose", "mcp", "join", "ui", "app", "update", "hosts", "extend", "front"} {
 		got := commandUsage(name)
 		if !strings.HasPrefix(got, "usage:\n  box "+name+" ") || strings.Contains(got, "\n\n") {
 			t.Errorf("%s: %s", name, got)

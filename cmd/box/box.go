@@ -1179,14 +1179,13 @@ func (a *App) Ls(ctx context.Context) error {
 
 // RunOpts says what box run does.
 type RunOpts struct {
-	overflow bool      // --box went straight to a default host that hosts.json calls overflow (#439)
-	moving   *fleetRun // the run of a queued job being moved to another host, snapshot included (queue_move.go)
-	Dir      string    // local git worktree
-	Cmd      []string  // one shell string, or argv to quote
-	Box      string    // box to use; "" is the repo's own box
-	Host     string    // the hosts the run may go to (--host, box_run's host), separated by commas; empty is any
-	New      bool      // use a throwaway box, kept KeepEnded after the job, else deleted
-	Fresh    bool      // launch a new throwaway even when a pooled box is idle
+	overflow bool     // --box went straight to a default host that hosts.json calls overflow (#439)
+	Dir      string   // local git worktree
+	Cmd      []string // one shell string, or argv to quote
+	Box      string   // box to use; "" is the repo's own box
+	Host     string   // the hosts the run may go to (--host, box_run's host), separated by commas; empty is any
+	New      bool     // use a throwaway box, kept KeepEnded after the job, else deleted
+	Fresh    bool     // launch a new throwaway even when a pooled box is idle
 	// Size of a box launched for this run: "" is medium for a new box and
 	// any size for an existing one.
 	Size string
@@ -1343,7 +1342,7 @@ func (a *App) runOnHost(ctx context.Context, o RunOpts, sz mode.Size, targetHost
 	if sz.GPU && !a.hasGPU(ctx) { // refused, not queued: waiting won't bring a GPU
 		limits := []string{"gpu"}
 		if targetHost != nil {
-			return JobResult{State: statePaused, Code: exitPaused}, &turnAwayInfo{msg: errNoGPU{}.Error(), queue: queueRun{limits: limits}}, nil
+			return JobResult{State: statePaused, Code: exitPaused}, &turnAwayInfo{msg: errNoGPU{}.Error(), unfit: true, queue: queueRun{limits: limits}}, nil
 		}
 		fmt.Fprintln(a.Err, "box: refused:", errNoGPU{}.Error()+"; nothing started")
 		detail := &capacityDetail{Limits: limits}
@@ -1630,6 +1629,14 @@ func (a *App) runOnHost(ctx context.Context, o RunOpts, sz mode.Size, targetHost
 		}
 		msg := name + " began shutting down after idling; nothing started"
 		return JobResult{State: statePaused, Code: exitPaused}, &turnAwayInfo{msg: msg, draining: true}, nil
+	}
+	if prepared != nil {
+		if lost := a.confirmStart(ctx, prepared.ticket, pubID, targetHost, o.New); lost != nil {
+			if prior != "" {
+				a.restoreExpiry(ctx, box, job, prior)
+			}
+			return JobResult{State: statePaused, Code: exitPaused}, lost, nil
+		}
 	}
 	// Say the job ID before starting it, so a dropped connection can't lose it.
 	as := ""

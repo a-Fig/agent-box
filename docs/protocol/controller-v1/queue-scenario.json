@@ -2,7 +2,6 @@
   "about": "The fleet's queue (#844), run in order against a fresh manager whose clock starts at now: boxd's MemServer (internal/controller/queue_test.go) and the Worker (controller/test/queue.test.mjs). token is host, client or none. after moves the clock that many seconds before the step. expect is matched as a subset. The hosts and jobs are made up.",
   "now": "2026-12-26T12:00:00Z",
   "steps": [
-    {"name": "no route for a GET", "token": "client", "method": "GET", "path": "/v1/queue", "status": 405, "expect": {"error": "method_not_allowed"}},
     {"name": "a ticket needs a token", "token": "none", "method": "POST", "path": "/v1/queue", "body": {"job": "api.20261226-120000-aaaa", "size": "medium", "agent": {"client": "codex", "session": "one", "host": "laptop"}, "hosts": [{"id": "example-pc", "priority": 1}]}, "status": 401, "expect": {"error": "unauthorized"}},
     {"name": "a host's token can't add one", "token": "host", "method": "POST", "path": "/v1/queue", "body": {"job": "api.20261226-120000-aaaa", "size": "medium", "agent": {"client": "codex", "session": "one", "host": "laptop"}, "hosts": [{"id": "example-pc", "priority": 1}]}, "status": 403, "expect": {"error": "forbidden"}},
     {"name": "agents' token can't reorder the line", "token": "client", "method": "POST", "path": "/v1/queue/api.20261226-120000-aaaa/front", "body": {"by": "agent"}, "status": 403, "expect": {"error": "forbidden"}},

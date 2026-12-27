@@ -91,6 +91,13 @@ func (a *App) listJobs(ctx context.Context, box string) ([]JobInfo, error) {
 			result.jobs, result.err = app.Jobs(hostCtx, box)
 		})
 	}
+	var waiting []dash.Ticket
+	if box == "" {
+		wg.Go(func() {
+			f, _, _ := a.managerFleet(ctx) // box status says when the manager doesn't answer
+			waiting = f.Queue
+		})
+	}
 	wg.Wait()
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -132,6 +139,10 @@ func (a *App) listJobs(ctx context.Context, box string) ([]JobInfo, error) {
 			job.Host = host.Name
 			jobs = append(jobs, job)
 		}
+	}
+	for _, t := range waiting {
+		name, _, _ := strings.Cut(t.Job, ".")
+		jobs = append(jobs, JobInfo{Job: t.Job, Box: name, State: dash.JobQueued, Started: t.At})
 	}
 	if len(failures) == len(lists) && len(jobs) == 0 {
 		return nil, errors.Join(failures...)

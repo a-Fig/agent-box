@@ -71,8 +71,6 @@ type pickRequest struct {
 	Queue bool
 	// Wake allows starting on an asleep overflow host, by waking it and waiting.
 	Wake bool
-	// Moving is a queued job's move: a busy repo box, where it would only wait again, is no start.
-	Moving bool
 	// Timeout is the run's own limit (--timeout), 0 for none. A cloud host with a lower one can't
 	// take it, and an owned host's queue can.
 	Timeout time.Duration
@@ -120,6 +118,7 @@ type fleetPick struct {
 	Why     string // refusedFull, refusedGPUBusy, refusedMyPC, or ""
 	Reason  string // why it refuses; empty for the others
 	Limits  []string
+	Unfit   bool // its one host could never take the run
 }
 
 // resolveFleetTargets determines which hosts to probe and whether fleet probing
@@ -235,6 +234,7 @@ type hostEval struct {
 	candidate    fleetCandidate
 	canStart     bool
 	invalid      bool
+	unfit        bool // it could never take the run
 	startAff     pickAffinity
 	canQueue     bool
 	queueWhy     string
@@ -307,6 +307,7 @@ func evaluateCandidate(index int, c fleetCandidate, req pickRequest, sz mode.Siz
 	}
 	if c.startRefusal != nil {
 		ev.markUnavailable(c.startRefusal.why, c.startRefusal.msg, req, sz)
+		ev.unfit = c.startRefusal.unfit
 		return ev
 	}
 	if c.Asleep != nil {
@@ -318,6 +319,7 @@ func evaluateCandidate(index int, c fleetCandidate, req pickRequest, sz mode.Siz
 			ev.markUnavailable("", why+": a run that may not wait doesn't wake a host", req, sz)
 		case sz.GPU:
 			ev.markUnavailable("", why+": a GPU run doesn't wake a host", req, sz)
+			ev.unfit = true
 		default:
 			ev.canStart, ev.startAff = true, affinityCold
 		}
@@ -329,6 +331,7 @@ func evaluateCandidate(index int, c fleetCandidate, req pickRequest, sz mode.Siz
 	}
 	if c.MaxTimeout > 0 && req.Timeout > c.MaxTimeout {
 		ev.markUnavailable("", fmt.Sprintf("its longest run is %s, less than this run's timeout", shortDuration(c.MaxTimeout)), req, sz)
+		ev.unfit = true
 		return ev
 	}
 	if c.Mode == string(mode.MyPC) {
@@ -354,6 +357,7 @@ func evaluateGPUCandidate(ev hostEval, req pickRequest, sz mode.Size) hostEval {
 	}
 	if !c.HasGPU {
 		ev.markUnavailable("", "no GPU on this host", req, sz)
+		ev.unfit = true
 		ev.refuseLimits = []string{"gpu"}
 		return ev
 	}
@@ -429,10 +433,6 @@ func evaluateCPUCandidate(ev hostEval, req pickRequest, sz mode.Size) hostEval {
 		} else {
 			switch c.RepoBox.Status {
 			case "Running":
-				if req.Moving && len(c.RepoBox.Running) > 0 {
-					ev.markUnavailable(refusedFull, fmt.Sprintf("box %s is running another job", boxLabel(c.RepoBox, targetBox)), req, sz)
-					return ev
-				}
 				ev.canStart = true
 				ev.startAff = repoBoxAffinity(c.RepoBox)
 				return ev
@@ -559,6 +559,7 @@ func buildRefusal(evals []hostEval) fleetPick {
 			Why:     ev.refuseWhy,
 			Reason:  fmt.Sprintf("%s: %s", ev.candidate.Host.Name, ev.refuseReason),
 			Limits:  ev.refuseLimits,
+			Unfit:   ev.unfit || ev.invalid,
 		}
 	}
 	parts := make([]string, len(evals))

@@ -42,6 +42,7 @@ type StatusReport struct {
 	Hosts   []fleetHostStatus `json:"hosts,omitempty"`
 	// Order is where the hosts' order came from, when the fleet manager's tier list set it.
 	Order          *orderSource `json:"order,omitempty"`
+	Waiting        int          `json:"waiting,omitempty"` // runs in the fleet's queue
 	LastSeen       *time.Time   `json:"lastSeen,omitempty"`
 	LastState      *dash.State  `json:"lastState,omitempty"`
 	LastStateStale bool         `json:"lastStateStale,omitempty"`
@@ -650,6 +651,9 @@ func writeStatus(w io.Writer, s StatusReport) {
 	if len(s.Hosts) > 0 {
 		writeFleet(w, s.Hosts)
 		writeOrder(w, s.Order)
+		if s.Waiting > 0 {
+			fmt.Fprintf(w, "fleet queue: %d waiting\n", s.Waiting)
+		}
 		fmt.Fprintf(w, "selected host %s: ", s.Remote)
 	}
 	fmt.Fprintln(w, s.Advice)

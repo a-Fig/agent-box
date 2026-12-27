@@ -49,9 +49,8 @@ import (
 //
 //	<job>.result     the exit code and output tail box read, pushed or not
 //	                 (recordEnd), so box_job can give them after the box has gone
-//	<job>.plan       a queued job's run, env values included, while it may still
-//	                 move to another host (queue_move.go)
-//	<job>.moving     a lease held while it moves
+//
+// fleet_ticket.go has the files of the fleet's queue.
 
 // deliverWait is the first wait between a detached watcher's tries to deliver a result T3
 // didn't take (closed or restarting), doubling up to deliverWaitMax; it tries for
@@ -679,7 +678,7 @@ func (a *App) pruneWatchRecord(job string) {
 	if err := retryInUse(func() error { return os.Remove(a.statePath(job, ".json")) }); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return
 	}
-	for _, ext := range []string{".watch", ".ended", ".sending", ".notified", ".paused", ".superseded", ".pauses", ".pauseseen", ".nudged", ".wake", ".watchlog", ".result", ".log", ".attached", ".plan", ".moving"} {
+	for _, ext := range []string{".watch", ".ended", ".sending", ".notified", ".paused", ".superseded", ".pauses", ".pauseseen", ".nudged", ".wake", ".watchlog", ".result", ".log", ".attached", ".plan", ".moving", ".ticket", ".waiting", ".starting"} {
 		os.Remove(a.statePath(job, ext))
 	}
 }
@@ -709,6 +708,7 @@ func (a *App) recordEnd(job string, end jobEnd) {
 		return
 	}
 	writeJSON(a.statePath(job, ".result"), end)
+	a.endTicket(job)
 	ents, _ := os.ReadDir(a.StateDir)
 	for _, e := range ents {
 		job, ok := strings.CutSuffix(e.Name(), ".result")
@@ -1135,6 +1135,7 @@ func (a *App) Watch(ctx context.Context, job string) error {
 		if err := writeJSON(a.statePath(job, ".ended"), end); err != nil {
 			return fmt.Errorf("recording the end of %s: %w", job, err)
 		}
+		a.endTicket(job)
 	}
 	return a.keepDelivering(ctx, rec, end)
 }

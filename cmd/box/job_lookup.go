@@ -25,6 +25,8 @@ type jobLookup struct {
 	id    jobID
 	host  string
 	cloud *cloudHost
+	// ticket: a run of the fleet's queue that has no job yet (fleet_ticket.go).
+	ticket bool
 }
 
 func (a *App) lookupJob(raw string) (jobLookup, error) {
@@ -32,8 +34,15 @@ func (a *App) lookupJob(raw string) (jobLookup, error) {
 	if err != nil {
 		return jobLookup{}, err
 	}
+	if next := a.movedTo(id.ID); next != "" {
+		l, err := a.lookupJob(next)
+		if err == nil {
+			a.warn("box: job " + id.ID + " started on " + l.host + " as job " + next)
+		}
+		return l, err
+	}
 	if id.hostTag == "" {
-		return jobLookup{app: a, id: id}, nil
+		return jobLookup{app: a, id: id, ticket: a.isTicket(id.ID)}, nil
 	}
 	hosts, err := a.configuredHosts()
 	if err != nil {
@@ -51,13 +60,7 @@ func (a *App) lookupJob(raw string) (jobLookup, error) {
 			return jobLookup{}, err
 		}
 	}
-	l := jobLookup{app: scoped, id: id, host: host.Name, cloud: ch}
-	if next := a.movedTo(id.ID); next != "" {
-		if l, err = a.lookupJob(next); err == nil { // it never moves again, so this ends here
-			a.warn("box: job " + id.ID + " moved to " + l.host + " as job " + next)
-		}
-	}
-	return l, err
+	return jobLookup{app: scoped, id: id, host: host.Name, cloud: ch}, nil
 }
 
 func (a *App) jobHostApp(host fleetHost) *App {
@@ -74,6 +77,16 @@ func (a *App) jobHostApp(host fleetHost) *App {
 
 // A job from another client can be queued without a local marker.
 func (l jobLookup) queued(ctx context.Context) (dash.Job, bool, error) {
+	if l.ticket {
+		if l.app.exists(l.id.ID, ".notified") || l.app.exists(l.id.ID, ".ended") {
+			return dash.Job{}, false, nil
+		}
+		t, found, err := l.app.ticketPlace(ctx, l.id.ID)
+		if t.Asleep {
+			t.Why = "nothing here follows it, so it can't start; box job " + l.id.ID + " in a shell does"
+		}
+		return dash.Job{Box: l.id.Box, State: dash.JobQueued, Position: t.Position, Why: t.Why}, found || err != nil, err
+	}
 	if l.cloud != nil || l.app.Project != mode.Project || l.app.boxdDisabled {
 		return dash.Job{}, false, nil
 	}
@@ -89,6 +102,9 @@ func (l jobLookup) queued(ctx context.Context) (dash.Job, bool, error) {
 }
 
 func (l jobLookup) job(ctx context.Context, wait time.Duration) (JobResult, error) {
+	if l.ticket {
+		return JobResult{Job: l.id.ID, Box: l.id.Box, Code: exitPaused}, l.app.ticketEnd(ctx, l.id.ID)
+	}
 	if l.cloud != nil {
 		r, err := l.cloud.follow(ctx, l.id, wait, l.app.savedJobSource(l.id))
 		r.Host = l.host
@@ -100,6 +116,9 @@ func (l jobLookup) job(ctx context.Context, wait time.Duration) (JobResult, erro
 }
 
 func (l jobLookup) page(ctx context.Context, offset, limit int64) (Page, *jobEnd, error) {
+	if l.ticket {
+		return Page{}, nil, l.app.ticketEnd(ctx, l.id.ID)
+	}
 	if l.cloud != nil {
 		p, err := l.cloud.page(ctx, l.id.Bare, offset, limit)
 		if err == nil {
