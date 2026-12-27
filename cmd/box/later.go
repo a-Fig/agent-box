@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -40,6 +41,7 @@ const (
 type laterEntry struct {
 	Thread    string        `json:"thread"`
 	T3BaseDir string        `json:"t3BaseDir,omitempty"`
+	Dir       string        `json:"dir,omitempty"` // working folder basename, for box later's list
 	Task      string        `json:"task"`
 	Under     int           `json:"under"` // percent
 	For       time.Duration `json:"for"`
@@ -73,15 +75,42 @@ func (a *App) laterEntries() []laterEntry {
 // pcLoad is how much of the PC's CPUs the boxes with a running job hold. A box with none doesn't
 // count: a new run may take its place.
 type pcLoad struct {
-	pct  int
-	mypc bool // the owner has the PC, so nothing starts whatever the load
+	pct      int
+	held     int
+	cap      int
+	modeName string // "Full", "Shared", etc.
+	mypc     bool   // the owner has the PC, so nothing starts whatever the load
 }
 
-func (l pcLoad) String() string {
-	if l.mypc {
-		return "in My PC, so no jobs start"
+func (l pcLoad) detail() string {
+	if l.cap <= 0 {
+		return ""
 	}
-	return fmt.Sprintf("at %d%%", l.pct)
+	if l.modeName != "" {
+		return fmt.Sprintf("%d/%d CPUs, %s", l.held, l.cap, l.modeName)
+	}
+	return fmt.Sprintf("%d/%d CPUs", l.held, l.cap)
+}
+
+func (l pcLoad) summary() string {
+	if l.mypc {
+		return "My PC mode (paused)"
+	}
+	if d := l.detail(); d != "" {
+		return fmt.Sprintf("%d%% (%s)", l.pct, d)
+	}
+	return fmt.Sprintf("%d%%", l.pct)
+}
+
+// inline formats l without parentheses, for messages that wrap it in their own.
+func (l pcLoad) inline() string {
+	if l.mypc {
+		return "My PC mode"
+	}
+	if d := l.detail(); d != "" {
+		return fmt.Sprintf("%d%%, %s", l.pct, d)
+	}
+	return fmt.Sprintf("%d%%", l.pct)
 }
 
 func (a *App) pcLoad(ctx context.Context) (pcLoad, error) {
@@ -114,7 +143,17 @@ func (a *App) pcLoad(ctx context.Context) (pcLoad, error) {
 		}
 	}
 	m := s.Machines[0]
-	return pcLoad{pct: held * 100 / m.Caps.CPU, mypc: m.Mode == string(mode.MyPC)}, nil
+	var modeName string
+	if parsed, ok := mode.Parse(m.Mode); ok {
+		modeName = parsed.Label()
+	}
+	return pcLoad{
+		pct:      held * 100 / m.Caps.CPU,
+		held:     held,
+		cap:      m.Caps.CPU,
+		modeName: modeName,
+		mypc:     m.Mode == string(mode.MyPC),
+	}, nil
 }
 
 // laterLine is what the process that keeps the line remembers between looks.
@@ -169,11 +208,16 @@ func (l *laterLine) failed(id string, err error, now time.Time) time.Duration {
 
 // laterMessage is the turn that starts a waiting agent.
 func laterMessage(e laterEntry, load pcLoad, loadErr error, now time.Time) string {
-	why := fmt.Sprintf("box: the PC has room now (%s), so it's your turn. Start this:", load)
-	if loadErr != nil {
-		why = fmt.Sprintf("box: you have waited %s, the longest you may, though the PC can't be reached. Start this anyway:", roughly(now.Sub(e.At)))
-	} else if load.mypc || load.pct >= e.Under {
-		why = fmt.Sprintf("box: you have waited %s, the longest you may, though the PC is still busy (%s). Start this anyway:", roughly(now.Sub(e.At)), load)
+	var why string
+	switch {
+	case loadErr != nil:
+		why = fmt.Sprintf("box: you waited %s (your --max limit), though the PC can't be reached. Start anyway:", roughly(now.Sub(e.At)))
+	case load.mypc:
+		why = fmt.Sprintf("box: you waited %s (your --max limit), though the PC is in My PC mode (paused). Start anyway:", roughly(now.Sub(e.At)))
+	case load.pct >= e.Under:
+		why = fmt.Sprintf("box: you waited %s (your --max limit), though the PC is still busy (%s). Start anyway:", roughly(now.Sub(e.At)), load.inline())
+	default:
+		why = fmt.Sprintf("box: the PC has room now (%s), so it's your turn. Start this:", load.inline())
 	}
 	return why + "\n\n" + e.Task
 }
@@ -264,10 +308,20 @@ func spawnLater(stateDir string) error {
 	if outside := startOutsideJob(stateDir, exe, args...); outside != nil {
 		err = spawnDetached(stateDir, "later.watchlog", args...)
 		if errors.Is(err, errWatcherInJob) {
-			return fmt.Errorf("the process that starts you ends with this session: %w", outside)
+			return fmt.Errorf("watcher runs inside this session: %w", outside)
 		}
 	}
 	return err
+}
+
+// parseUnder parses --under (1 to 100, with an optional trailing %).
+func parseUnder(s string) (int, error) {
+	s = strings.TrimSuffix(strings.TrimSpace(s), "%")
+	n, err := strconv.Atoi(strings.TrimSpace(s))
+	if err != nil || n < 1 || n > 100 {
+		return 0, errors.New("--under must be a percentage from 1 to 100 (e.g. 50 or 50%)")
+	}
+	return n, nil
 }
 
 // later puts this agent's thread in line, and returns what to tell the agent.
@@ -277,22 +331,36 @@ func (a *App) later(ctx context.Context, task string, under int, quiet, longest 
 	case task == "":
 		return "", errors.New("say what to start: box later \"<the task>\"")
 	case under < 1 || under > 100:
-		return "", errors.New("--under is a percentage, 1 to 100")
-	case quiet < 0 || longest <= 0:
-		return "", errors.New("--for and --max are durations, such as 10m and 12h")
-	case a.thread() == "" || a.Push == nil || a.StateDir == "":
-		return "", errors.New("box later starts an agent by messaging its T3 Code thread, and this isn't one")
+		return "", errors.New("--under must be a percentage from 1 to 100 (e.g. 50 or 50%)")
+	case quiet < 0:
+		return "", errors.New("--for can't be negative (e.g. 10m)")
+	case longest <= 0:
+		return "", errors.New("--max must be greater than 0 (e.g. 12h)")
+	case a.thread() == "":
+		return "", errors.New("box later only works from a T3 Code thread (it wakes the agent by messaging the thread)")
+	case a.Push == nil:
+		return "", errors.New("can't find the T3 Code CLI (t3) to message this thread")
+	case a.StateDir == "":
+		return "", errors.New("box later has no state directory to store waiting agents")
 	}
 	load, err := a.pcLoad(ctx)
 	if err != nil {
 		return "", fmt.Errorf("can't see how busy the PC is: %w", err)
 	}
+	dir := ""
+	if wd, err := os.Getwd(); err == nil {
+		if base := filepath.Base(wd); base != "" && base != "." && base != string(filepath.Separator) {
+			dir = base
+		}
+	}
 	now := a.Now()
-	e := laterEntry{Thread: a.thread(), T3BaseDir: a.t3BaseDir(), Task: task, Under: under, For: quiet, At: now, By: now.Add(longest)}
-	// Changing the task or the numbers keeps the place in line.
+	e := laterEntry{Thread: a.thread(), T3BaseDir: a.t3BaseDir(), Dir: dir, Task: task, Under: under, For: quiet, At: now, By: now.Add(longest)}
+	// Changing the task or options keeps the place in line.
 	var old laterEntry
+	updated := false
 	if readJSON(a.laterPath(e.id()+".json"), &old) == nil {
 		e.At = old.At
+		updated = true
 	}
 	if err := os.MkdirAll(a.laterPath(""), 0o755); err != nil {
 		return "", err
@@ -302,30 +370,48 @@ func (a *App) later(ctx context.Context, task string, under int, quiet, longest 
 	}
 	if a.SpawnLater != nil {
 		if err := a.SpawnLater(a.StateDir); err != nil {
-			a.warn("box: warning: " + err.Error() + "; an open box mcp keeps the line instead")
+			a.warn("box: warning: couldn't start the background watcher outside this session (" + err.Error() + "). Another open session's box MCP will still wake you, or keep this session open.")
 		}
 	}
 	at := 1 + slices.IndexFunc(a.laterEntries(), func(o laterEntry) bool { return o.Thread == e.Thread })
-	return fmt.Sprintf("You're %s in line to start. The PC is %s now. A message starts you once it has been under %d%% for %s, "+
-		"or in %s at the latest; agents start one at a time.\nEnd your turn now: don't poll, and set no timer. "+
-		"To start sooner, if the user says so: box later --cancel, then start.",
-		ordinal(at), load, under, shortDuration(quiet), shortDuration(longest)), nil
+	lead := fmt.Sprintf("You're %s in line to start.", ordinal(at))
+	if updated {
+		lead = fmt.Sprintf("Updated your entry (still %s in line).", ordinal(at))
+	}
+	var state, when string
+	if load.mypc {
+		state = "The PC is in My PC mode now (paused)."
+		when = fmt.Sprintf("once it leaves My PC and stays under %d%% for %s", under, shortDuration(quiet))
+	} else {
+		state = fmt.Sprintf("The PC is at %s now.", load.summary())
+		when = fmt.Sprintf("once it stays under %d%% for %s", under, shortDuration(quiet))
+	}
+	return fmt.Sprintf("%s %s A message starts you %s, or in %s at the latest; agents start one at a time.\n"+
+		"End your turn now: don't poll, and set no timer. If the user tells you to start sooner, run `box later --cancel` first.",
+		lead, state, when, shortDuration(longest)), nil
 }
 
 // cancelLater takes an agent out of line: this thread's, or the one with id.
-func (a *App) cancelLater(id string) error {
-	if id == "" {
+func (a *App) cancelLater(id string) (string, error) {
+	byID := id != ""
+	if !byID {
 		if a.thread() == "" {
-			return errors.New("which one? box later lists them: box later --cancel <id>")
+			return "", errors.New("which one? Run 'box later' to list waiting agents, then 'box later --cancel <id>'.")
 		}
 		id = laterEntry{Thread: a.thread()}.id()
 	}
 	for _, e := range a.laterEntries() {
 		if e.id() == id {
-			return a.leaveLater(id)
+			if err := a.leaveLater(id); err != nil {
+				return "", err
+			}
+			if byID {
+				return fmt.Sprintf("removed %s from the line", id), nil
+			}
+			return "no longer waiting to start", nil
 		}
 	}
-	return errors.New(id + " isn't in line; it may have started already")
+	return "", errors.New(id + " isn't in line; it may have started already")
 }
 
 func (a *App) listLater(ctx context.Context) {
@@ -334,16 +420,33 @@ func (a *App) listLater(ctx context.Context) {
 		fmt.Fprintln(a.Out, "no agent is waiting to start")
 		return
 	}
+	var pc string
 	if load, err := a.pcLoad(ctx); err != nil {
-		fmt.Fprintln(a.Out, "the PC can't be reached:", err)
+		pc = "unreachable (" + err.Error() + ")"
 	} else {
-		fmt.Fprintf(a.Out, "the PC is %s\n", load)
+		pc = load.summary()
 	}
+	fmt.Fprintf(a.Out, "PC: %s · %d waiting (default: <%d%% for %s, one at a time)\n",
+		pc, len(entries), laterUnder, shortDuration(laterFor))
 	now := a.Now()
+	here := a.thread()
 	for i, e := range entries {
+		var meta []string
+		if e.Dir != "" {
+			meta = append(meta, e.Dir)
+		}
+		meta = append(meta, "waited "+roughly(now.Sub(e.At)))
+		if e.Under != laterUnder || e.For != laterFor {
+			meta = append(meta, fmt.Sprintf("<%d%% for %s", e.Under, shortDuration(e.For)))
+		}
+		meta = append(meta, "max "+e.By.Local().Format("Jan 2 15:04"))
+		line := fmt.Sprintf("%d. %s  %s", i+1, e.id(), strings.Join(meta, " · "))
+		if here != "" && e.Thread == here {
+			line += "  (this thread)"
+		}
+		fmt.Fprintln(a.Out, line)
 		task, _, _ := strings.Cut(e.Task, "\n")
-		fmt.Fprintf(a.Out, "%d. %s  waited %s, starts under %d%% for %s, or by %s  %s\n", i+1, e.id(),
-			roughly(now.Sub(e.At)), e.Under, shortDuration(e.For), e.By.Local().Format("Jan 2 15:04"), shortReason(task))
+		fmt.Fprintf(a.Out, "   %s\n", shortReason(task))
 	}
 }
 

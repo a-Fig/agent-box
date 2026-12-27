@@ -30,6 +30,7 @@ box job agent-box.20261123-120000-1a2b  # follow a job to completion (ID printed
 box job <id> --offset 65536 --limit 32768  # read a byte slice of the log without waiting
 box jobs [--box agent-box]            # list jobs newest first: running, done (exit code), died
 box cancel <id>                       # stop a running job (exit 130) or drop a queued job
+box later "<task>"                    # wake this agent's T3 thread once the PC stays under 50% for 10m
 box pull <id> coverage ./out          # copy /work/<repo>/coverage into ./out/coverage
 box cloud pause|resume|stop [--host cloud]  # pause/resume a cloud runner, or pause and cancel all jobs
 box new scratch --ttl 2h --size small # launch a box manually (sets user.expires and size)
@@ -340,33 +341,38 @@ SDK is likewise fetched lazily into `/cache` (~1 GB on first build, [DESIGN.md](
 
 ## Starting when the PC has room
 
-`box later "<task>"` is for an agent told to start its work once the PC isn't busy (#873). The owner
-says so in any words, such as "start this when the PC has room" or "when it's under 50% for 5
-minutes", and the box skill tells the agent the rest. It replaces "wait 4 hours", which slept through
-quiet spells and woke several agents at once.
+`box later "<task>"` is for a T3 Code agent told to start its work once the PC isn't busy (#873).
+The owner says so in any words, such as "start this when the PC has room" or "when it's under 50%
+for 5 minutes", and the box skill tells the agent the rest. It replaces "wait 4 hours", which slept
+through quiet spells and woke several agents at once.
 
-- **The turn.** The agent ends its turn, and `box` sends the task to its T3 Code thread as a message
-  once the PC has been under 50% for 10 minutes (`--under`, `--for`). The load is the CPUs of boxes
-  with a running job, out of what the
-  [mode](DESIGN.md#2-tray-app-windows-mode-switch) allows. My PC, or a PC that can't be reached,
-  counts as busy. Room on a cloud host doesn't count.
+- **How it waits.** The agent ends its turn, and `box` sends the task to its T3 Code thread as a
+  message once the default host (`pc`) stays under 50% active box CPUs for 10 minutes (`--under`,
+  `--for`; `--under` accepts `50` or `50%`). Load is the CPUs of boxes with a running job out of
+  what the [mode](DESIGN.md#2-tray-app-windows-mode-switch) allows (for example, 16 of 32 CPUs in
+  Full or 6 of 12 in Shared; idle boxes don't count). The quiet clock starts when waiting begins,
+  not from past idle time. My PC mode, or a PC that can't be reached, counts as busy. Room on a
+  cloud host doesn't count.
 - **One agent at a time,** the longest waiting first. After each start the 10 minutes begin again, so
   that agent's first jobs count before the next one starts. Seven waiting agents take over an hour.
-  An agent that writes code for longer than that before its first job doesn't count yet, so several
-  can still send their jobs together.
-- **The longest wait** is 12 hours (`--max`). The agent then starts even if the PC is busy, and its
-  message says so. Agents that reach it together still start one at a time.
-- **A thread in a turn, or T3 closed,** keeps its place, and the next agent may go first. A thread
-  that can't take its message for a week leaves the line.
-- **To see or change the line:** `box later` lists it. `box later --cancel` takes this thread out, and
-  `box later --cancel <id>` another. Running `box later "<task>"` again replaces the thread's task and
-  numbers, and keeps its place.
-- **Where it runs.** The line is a file per thread in `%LOCALAPPDATA%\agent-box\jobs\later`. A detached
-  `box later-watch` looks at the PC every 30 seconds until the line is empty. Windows' WMI service
-  starts it, because T3 ends an idle session's own processes after a while. If it dies, as in a
-  reboot, an open `box mcp` takes over and the 10 minutes start again.
+  If an agent spends more than 10 minutes coding before running its first job, the next agent may
+  already have started.
+- **The longest wait** is 12 hours (`--max`). The agent then starts even if the PC is busy or in My
+  PC mode, and its message says so. Agents that reach `--max` together still start one at a time.
+- **Busy or unreachable threads.** If a thread is busy in a turn (or archived), it keeps its place
+  and the next waiting agent can go first. If T3 is closed, everyone stays in line until it reopens.
+  A thread that can't take its message for 7 days is dropped.
+- **To see or change the line:** `box later` lists waiting agents. `box later -` reads a multi-line
+  task from stdin. `box later --cancel` removes this thread, and `box later --cancel <id>` removes
+  another. Running `box later "<task>"` again replaces the thread's task and options while keeping
+  its place in line.
+- **Where it runs.** The line is a file per thread in box's cache folder
+  (`%LOCALAPPDATA%\agent-box\jobs\later` on Windows). A detached `box later-watch` polls the PC
+  every 30 seconds until the line is empty. On Windows, WMI starts it so T3 doesn't end it when an
+  idle session closes. If it dies, as in a reboot, an open `box mcp` takes over and the 10-minute
+  clock starts again.
 
-It decides when agents start, not how many jobs they send then.
+`box later` controls when agents start, not how many jobs they run once started.
 
 ## Telling us things
 

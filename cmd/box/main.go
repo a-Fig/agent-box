@@ -47,9 +47,10 @@ const usage = `usage:
   box jobs [--box name]                     list fleet jobs, newest first (--box filters the default host)
   box cancel <id>                           stop a running job (the job exits 130) or remove a queued job
   box later "<task>" [--under 50] [--for 10m] [--max 12h]
-                                            start this agent's T3 thread on a task once the PC has room (under 50%%
-                                            for 10m), one agent at a time, or after 12h anyway. - reads the task
-                                            from stdin; without one it lists who waits; --cancel [id] leaves the line
+                                            wake this agent's T3 thread once the PC stays under 50%% active box CPUs
+                                            for 10m, one agent at a time, or after 12h anyway. - reads the task from
+                                            stdin; with no task, lists who is waiting; --cancel [id] removes this
+                                            thread (or id) from the line
   box pull <id|box> <remote-path> <local-dir>
                                             copy a file or directory from a job or box into local-dir
   box tell "<anything>"                     annoying, confusing, broken or missing? Tell box's devs, one line is plenty
@@ -654,22 +655,27 @@ func run(ctx context.Context, a *App, args []string, stdin io.Reader) int {
 		}
 		return 0
 	case "later":
-		under := fs.Int("under", laterUnder, "how busy the PC may be, in percent of its CPUs")
-		quiet := fs.Duration("for", laterFor, "how long it must stay under that")
+		under := fs.String("under", strconv.Itoa(laterUnder), "max active box CPU load on the PC, 1 to 100 (optional %)")
+		quiet := fs.Duration("for", laterFor, "how long load must stay under --under")
 		longest := fs.Duration("max", laterMax, "start anyway after this long")
-		cancel := fs.Bool("cancel", false, "leave the line: this thread, or the one with the id given")
+		cancel := fs.Bool("cancel", false, "remove this thread (or the given id) from the line")
 		if err := parseInterspersed(fs, args[1:]); err != nil || fs.NArg() > 1 {
 			return badUsage(fs, err)
 		}
 		switch {
 		case *cancel:
-			if err := a.cancelLater(fs.Arg(0)); err != nil {
+			msg, err := a.cancelLater(fs.Arg(0))
+			if err != nil {
 				return fail(err)
 			}
-			fmt.Fprintln(a.Out, "no longer waiting to start")
+			fmt.Fprintln(a.Out, msg)
 		case fs.NArg() == 0:
 			a.listLater(ctx)
 		default:
+			pct, err := parseUnder(*under)
+			if err != nil {
+				return fail(err)
+			}
 			task := fs.Arg(0)
 			if task == "-" {
 				b, err := io.ReadAll(stdin)
@@ -678,7 +684,7 @@ func run(ctx context.Context, a *App, args []string, stdin io.Reader) int {
 				}
 				task = string(b)
 			}
-			told, err := a.later(ctx, task, *under, *quiet, *longest)
+			told, err := a.later(ctx, task, pct, *quiet, *longest)
 			if err != nil {
 				return fail(err)
 			}

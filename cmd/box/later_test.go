@@ -73,7 +73,7 @@ func TestLaterWakesOneAgentAtATime(t *testing.T) {
 	e := newLaterEnv(t)
 	e.pct = 80
 	told := e.join(t, "t1", "fix the first thing")
-	if !strings.Contains(told, "1st in line") || !strings.Contains(told, "at 80% now") || !strings.Contains(told, "under 50% for 10m, or in 12h") {
+	if !strings.Contains(told, "1st in line") || !strings.Contains(told, "at 80% (80/100 CPUs, Full) now") || !strings.Contains(told, "stays under 50% for 10m, or in 12h") {
 		t.Errorf("told = %q", told)
 	}
 	e.now = e.now.Add(time.Second)
@@ -95,7 +95,7 @@ func TestLaterWakesOneAgentAtATime(t *testing.T) {
 	if e.woken() != "t1" {
 		t.Fatalf("woke %q, want t1 alone", e.woken())
 	}
-	if m := e.push.sent[0].msg; !strings.HasPrefix(m, "box: the PC has room now (at 10%)") || !strings.HasSuffix(m, "\n\nfix the first thing") {
+	if m := e.push.sent[0].msg; !strings.HasPrefix(m, "box: the PC has room now (10%, 10/100 CPUs, Full)") || !strings.HasSuffix(m, "\n\nfix the first thing") {
 		t.Errorf("message = %q", m)
 	}
 	e.pass(&l, 9*time.Minute)
@@ -114,8 +114,8 @@ func TestLaterStartsAnywayAfterItsLongestWait(t *testing.T) {
 		set  func(e *laterEnv)
 		want string
 	}{
-		{"busy", func(e *laterEnv) { e.pct = 90 }, "though the PC is still busy (at 90%)"},
-		{"My PC", func(e *laterEnv) { e.mode = "mypc" }, "though the PC is still busy (in My PC"},
+		{"busy", func(e *laterEnv) { e.pct = 90 }, "though the PC is still busy (90%, 90/100 CPUs, Full)"},
+		{"My PC", func(e *laterEnv) { e.mode = "mypc" }, "though the PC is in My PC mode (paused)"},
 		{"unreachable", func(e *laterEnv) { e.down = true }, "though the PC can't be reached"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -176,49 +176,92 @@ func TestLaterKeepsThePlaceOfAThreadItCantStart(t *testing.T) {
 
 func TestLaterCommand(t *testing.T) {
 	e := newLaterEnv(t)
-	run := func(stdin string, args ...string) (int, string) {
+	run := func(stdin string, args ...string) (int, string, string) {
 		out := e.a.Out.(interface {
 			Reset()
 			String() string
 		})
+		errOut := e.a.Err.(interface {
+			Reset()
+			String() string
+		})
 		out.Reset()
+		errOut.Reset()
 		code := run(context.Background(), e.a, append([]string{"later"}, args...), strings.NewReader(stdin))
-		return code, out.String()
+		return code, out.String(), errOut.String()
 	}
 	spawned := 0
 	e.a.SpawnLater = func(string) error { spawned++; return nil }
-	if code, out := run("", "first task", "--for", "5m", "--under", "40", "--max", "9h"); code != 0 || !strings.Contains(out, "under 40% for 5m, or in 9h") || spawned != 1 {
+	if code, out, _ := run("", "first task", "--for", "5m", "--under", "40%", "--max", "9h"); code != 0 || !strings.Contains(out, "stays under 40% for 5m, or in 9h") || spawned != 1 {
 		t.Fatalf("exit %d, spawned %d: %s", code, spawned, out)
 	}
+	// Non-default thresholds appear in the list.
+	if _, out, _ := run(""); !strings.Contains(out, "<40% for 5m") || !strings.Contains(out, "(this thread)") {
+		t.Errorf("list with custom thresholds = %q", out)
+	}
 	e.now = e.now.Add(90 * time.Minute)
-	if code, out := run("from stdin\nline 2\n", "-"); code != 0 {
+	if code, out, _ := run("from stdin\nline 2\n", "-"); code != 0 || !strings.Contains(out, "Updated your entry (still 1st in line)") {
 		t.Fatalf("exit %d: %s", code, out)
 	}
 	es := e.a.laterEntries()
 	if len(es) != 1 || es[0].Task != "from stdin\nline 2" || e.now.Sub(es[0].At) != 90*time.Minute || es[0].By != e.now.Add(12*time.Hour) {
 		t.Fatalf("a second box later should replace the task and keep the place: %+v", es)
 	}
-	if _, out := run(""); !strings.Contains(out, "the PC is at 0%\n1. "+es[0].id()+"  waited 1h30m, starts under 50% for 10m") || !strings.Contains(out, "from stdin") {
+	if _, out, _ := run(""); !strings.Contains(out, "PC: 0% (0/100 CPUs, Full) · 1 waiting") ||
+		!strings.Contains(out, "1. "+es[0].id()) ||
+		!strings.Contains(out, "waited 1h30m") ||
+		strings.Contains(out, "<50% for 10m ·") ||
+		!strings.Contains(out, "\n   from stdin\n") {
 		t.Errorf("list = %q", out)
 	}
-	if code, _ := run("", "--cancel", "nope"); code == 0 {
+	// Joining while the PC is in My PC mode says so without calling it busy.
+	e.mode = "mypc"
+	if code, out, _ := run("", "while paused"); code != 0 || !strings.Contains(out, "in My PC mode now (paused)") || !strings.Contains(out, "once it leaves My PC and stays under 50% for 10m") {
+		t.Fatalf("mypc join: exit %d: %s", code, out)
+	}
+	e.mode = "full"
+
+	if code, _, _ := run("", "--cancel", "nope"); code == 0 {
 		t.Error("cancelled an id that isn't there")
 	}
-	if code, _ := run("", "--cancel"); code != 0 || len(e.a.laterEntries()) != 0 {
-		t.Error("--cancel didn't take this thread out")
+	if code, out, _ := run("", "--cancel", es[0].id()); code != 0 || !strings.Contains(out, "removed "+es[0].id()+" from the line") || len(e.a.laterEntries()) != 0 {
+		t.Errorf("--cancel <id>: exit %d, out=%q, left=%d", code, out, len(e.a.laterEntries()))
 	}
-	for _, bad := range [][]string{{" "}, {"x", "--under", "0"}, {"x", "--for", "-1m"}, {"x", "--max", "0s"}} {
-		if code, out := run("", bad...); code == 0 {
-			t.Errorf("%q: exit 0: %s", bad, out)
+	// Self-cancel prints "no longer waiting to start".
+	if code, _, _ := run("", "again"); code != 0 {
+		t.Fatalf("rejoin exit %d", code)
+	}
+	if code, out, _ := run("", "--cancel"); code != 0 || !strings.Contains(out, "no longer waiting to start") || len(e.a.laterEntries()) != 0 {
+		t.Errorf("--cancel didn't take this thread out: exit %d, out=%q", code, out)
+	}
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{" "}, "say what to start"},
+		{[]string{"x", "--under", "0"}, "1 to 100"},
+		{[]string{"x", "--under", "abc%"}, "1 to 100"},
+		{[]string{"x", "--for", "-1m"}, "--for can't be negative"},
+		{[]string{"x", "--max", "0s"}, "--max must be greater than 0"},
+	} {
+		if code, _, errOut := run("", tc.args...); code == 0 || !strings.Contains(errOut, tc.want) {
+			t.Errorf("%q: exit %d, err=%q (want %q)", tc.args, code, errOut, tc.want)
 		}
 	}
 	e.down = true
-	if code, out := run("", "x"); code == 0 || len(e.a.laterEntries()) != 0 {
-		t.Errorf("joined with no PC to watch: %s", out)
+	if code, _, errOut := run("", "x"); code == 0 || len(e.a.laterEntries()) != 0 {
+		t.Errorf("joined with no PC to watch: %s", errOut)
 	}
+	e.down = false
+	savedPush := e.a.Push
+	e.a.Push = nil
+	if code, _, errOut := run("", "x"); code == 0 || !strings.Contains(errOut, "T3 Code CLI") {
+		t.Errorf("missing t3 CLI: exit %d, err=%q", code, errOut)
+	}
+	e.a.Push = savedPush
 	e.a.Getenv = func(string) string { return "" }
-	if code, out := run("", "x"); code == 0 || !strings.Contains(out, "T3 Code thread") {
-		t.Errorf("outside T3: exit %d: %s", code, out)
+	if code, _, errOut := run("", "x"); code == 0 || !strings.Contains(errOut, "T3 Code thread") {
+		t.Errorf("outside T3: exit %d, err=%q", code, errOut)
 	}
 }
 
@@ -270,7 +313,7 @@ func TestLaterHasOneKeeper(t *testing.T) {
 	stop()
 	<-firstDone
 	wait("the other takes over", func() bool { return otherLooks.Load() > 0 })
-	if err := e.a.cancelLater(""); err != nil {
+	if _, err := e.a.cancelLater(""); err != nil {
 		t.Fatal(err)
 	}
 	select {
