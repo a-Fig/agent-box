@@ -98,7 +98,7 @@ type Watcher struct {
 	reapRetry    time.Duration             // reapNow's wait between tries; 0 is 2s
 	deleting     map[string]bool           // dashboard deletes in flight
 	cloud        map[string]dash.CloudHost // cloud host name -> its last report (cloud.go)
-	cloudJobs    map[string]dash.Job       // job key -> a cloud host's job, as last reported (cloud.go)
+	cloudJobs    map[string]dash.Job       // job key -> a cloud host's running job (cloud.go)
 	cloudPaused  bool                      // the page's cloud pause switch
 	fleet        dash.FleetState           // the controller's tier list and hosts off, for the page
 	pauseMu      sync.Mutex                // orders the controller's copy with cloudPaused and fleet (cloud.go)
@@ -122,8 +122,16 @@ func (w *Watcher) init() {
 	w.recentOrigin = map[string]string{}
 	w.machine = dash.Machine{ID: w.MachineID, Name: w.MachineName, ControllerID: w.ControllerID, Boxd: w.Version, Config: w.hostConfig(false), NoTray: w.NoTray}
 	jobs, boxes := w.Hist.Open()
+	w.cloudJobs = map[string]dash.Job{}
 	for _, j := range jobs {
-		w.live[j.Key] = &j
+		if !j.OnCloud() {
+			w.live[j.Key] = &j
+		} else if now := w.Now().UTC(); now.Sub(j.StartedAt) < cloudJobMax {
+			w.cloudJobs[j.Key] = j
+		} else { // its host never reported again, say because it was removed
+			j.State, j.EndedAt = dash.JobLost, &now
+			w.putCloudJob(j)
+		}
 	}
 	for _, b := range boxes {
 		w.known[b.id()] = b
@@ -803,7 +811,10 @@ func (w *Watcher) state() dash.State {
 	}
 	slices.SortFunc(s.Jobs, func(a, b dash.Job) int { return b.StartedAt.Compare(a.StartedAt) })
 	s.Jobs = append(s.Jobs, w.queuedJobs()...)
-	s.Jobs = append(s.Jobs, w.Hist.Finished(Filter{Limit: dash.FinishedInState}).Jobs...)
+	// Each kind has its own room, so a busy day on a cloud host doesn't push the PC's jobs out.
+	for _, cloud := range []bool{false, true} {
+		s.Jobs = append(s.Jobs, w.Hist.Finished(Filter{Cloud: &cloud, Limit: dash.FinishedInState}).Jobs...)
+	}
 	c := w.cloudState()
 	s.Cloud, s.CloudPaused, s.Controller = c.Cloud, c.CloudPaused, c.Controller
 	s.Priorities, s.HostsOff, s.HostLimits = w.fleet.Priorities, w.fleet.HostsOff, w.fleet.HostLimits
@@ -825,9 +836,6 @@ func (w *Watcher) Job(key string) (dash.Job, bool) {
 	defer w.mu.Unlock()
 	if j, ok := w.live[key]; ok {
 		return *j, true // copied under the lock: a poll changes the job in place
-	}
-	if j, ok := w.cloudJobs[key]; ok {
-		return j, true
 	}
 	return w.Hist.Job(key)
 }

@@ -15,11 +15,12 @@ import (
 	"github.com/a-Fig/agent-box/internal/mask"
 )
 
-// Cloud hosts on the page (#280; dash/cloud.go says how the reports flow). boxd only keeps what box
-// reported, in memory: a restart forgets the reports, and the next probe reports again.
+// Cloud hosts on the page (#280; dash/cloud.go says how the reports flow). boxd only keeps the hosts'
+// reports in memory: a restart forgets them, and the next probe reports again.
 //
-// A cloud host's jobs are kept here too (#753), apart from the PC's: they have no box to poll, so
-// what box reports of one is all boxd knows, and nothing that decides about boxes sees them.
+// A cloud host's jobs (#753) go into the history with the PC's (#846), and are kept as long. They
+// have no box to poll, so what box reports of one is all boxd knows, and nothing that decides about
+// boxes sees them.
 //
 // The pause lives in boxd's memory too, unless boxd has a fleet controller: then the controller
 // holds it (docs/dashboard-cloud.md, "The cloud-launch pause"), this page's switch sets it there,
@@ -303,9 +304,13 @@ func (w *Watcher) ReportCloud(b dash.CloudUsageBody, by string) bool {
 // probe made before the start can report after it.
 const cloudJobGrace = time.Minute
 
-// reportCloudJob keeps and announces what box said of a cloud host's job. With w.mu held.
+// cloudJobMax is longer than a cloud host runs any job: Modal and Daytona stop one at 24 hours.
+const cloudJobMax = 25 * time.Hour
+
+// reportCloudJob records and announces what box said of a cloud host's job. With w.mu held.
 func (w *Watcher) reportCloudJob(j dash.Job) {
-	if old, ok := w.cloudJobs[j.Key]; ok {
+	w.init()
+	if old, ok := w.Hist.Job(j.Key); ok {
 		if j.State == dash.JobRunning {
 			return
 		}
@@ -318,34 +323,33 @@ func (w *Watcher) reportCloudJob(j dash.Job) {
 	}
 	j.Command, j.Reason, j.Tail, j.Repo = mask.Mask(j.Command), mask.Mask(j.Reason), mask.Mask(j.Tail), mask.Mask(j.Repo)
 	j.Kind = dash.Classify(j.Command, j.GPU)
-	if w.cloudJobs == nil {
-		w.cloudJobs = map[string]dash.Job{}
+	w.putCloudJob(j)
+}
+
+// putCloudJob records a cloud job's start or end, and announces it. The record's time is now, not
+// the job's: the files are read back by day, and the end of a job that was called lost can come a
+// day later than it was. With w.mu held.
+func (w *Watcher) putCloudJob(j dash.Job) {
+	if j.State == dash.JobRunning {
+		w.cloudJobs[j.Key] = j
+		w.record(record{Type: recJobStart, Job: &j})
+	} else {
+		delete(w.cloudJobs, j.Key)
+		w.record(record{Type: recJobEnd, Job: &j, Seconds: j.EndedAt.Sub(j.StartedAt).Seconds()})
 	}
-	w.cloudJobs[j.Key] = j
 	w.emit(dash.Event{Name: dash.EventJob, Data: j})
-	if len(w.cloudJobs) <= dash.MaxCloudJobs {
-		return
-	}
-	oldest := j
-	for _, o := range w.cloudJobs {
-		if o.StartedAt.Before(oldest.StartedAt) {
-			oldest = o
-		}
-	}
-	delete(w.cloudJobs, oldest.Key)
-	w.emit(dash.Event{Name: dash.EventJobGone, Data: dash.JobGone{Key: oldest.Key}})
 }
 
 // loseCloudJobs marks lost the jobs still shown running on a cloud host that says it runs none: no
 // box saw them end, say because the laptop slept. One that box reads the end of later is put
 // right. With w.mu held.
 func (w *Watcher) loseCloudJobs(machine string) {
+	w.init()
 	now := w.Now().UTC()
-	for key, j := range w.cloudJobs {
-		if j.Machine == machine && j.State == dash.JobRunning && now.Sub(j.StartedAt) > cloudJobGrace {
+	for _, j := range w.cloudJobs {
+		if j.Machine == machine && now.Sub(j.StartedAt) > cloudJobGrace {
 			j.State, j.EndedAt = dash.JobLost, &now
-			w.cloudJobs[key] = j
-			w.emit(dash.Event{Name: dash.EventJob, Data: j})
+			w.putCloudJob(j)
 		}
 	}
 }

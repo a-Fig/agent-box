@@ -114,7 +114,8 @@ agent to that agent's jobs. A filter that is on is tinted, **Clear** drops them 
 keeps them (`#jobs?repo=…&result=fail`), so a reload or a shared link shows the same jobs (#845,
 2026-12-26). Each says which
 host it runs on: a PC, or a cloud host such as Modal or Daytona, whose jobs `box` reports as they start and end
-(#753). A cloud job shows only its log's last 2KiB, can't be cancelled here and isn't in History. A
+(#753). A cloud job shows only its log's last 2KiB, can't be cancelled here and isn't counted in
+History's charts, which are the PC's own use. `boxd` keeps it as long as the PC's jobs (#846). A
 PC's own page lists that PC's jobs and the cloud's; Cloudflare's lists every host's. A PC's job shows
 its whole log, from the box or, once that is gone, from the copy `boxd` keeps for 7 days, and only
 its last 2KiB after that. While its box runs, a job's page
@@ -240,7 +241,8 @@ says to reopen it. A box app from before #551 sends no `running`, and the row th
 installs. It asks GitHub nothing until a button is pressed, and asks box again each time Settings
 opens. These ops skip the Connections binding's lock; `update.lock` keeps updates apart.
 
-**History**: charts over a day, a week or 30 days:
+**History**: charts over a day, a week or 30 days, of the PC's own jobs and boxes. A chart's link to
+Jobs names the PC, so the list has the jobs the chart counted (#846):
 - jobs per day by result;
 - box-hours by size;
 - what agents use boxes for: jobs by kind (see Use cases below);
@@ -358,7 +360,8 @@ otherwise), masks the tail as it masks every tail, records the end, and answers 
 
 `boxd` writes JSON lines to `/var/lib/agent-box/history/`, in two kinds of files:
 - **`events-YYYY-MM-DD.jsonl`**:
-  - job started and job ended, with the `.meta`, exit code and duration;
+  - job started and job ended, with the `.meta`, exit code and duration, a cloud host's jobs
+    included, as `box` reports them (#846);
   - box created and box deleted;
   - mode changes and controls (with the device; a mode request is a control);
   - refusals.
@@ -526,9 +529,9 @@ controller, which counts the minute from when it queued the control, is the one 
 
 | Method and path | Returns or does |
 |---|---|
-| `GET /api/state` | `{machines, boxes, jobs, updates, cloud, cloudPaused, controller, now}`, the three cloud fields left out while empty. `jobs` holds the running, paused and queued jobs plus the last 50 finished. `updates` is `{latest, checkedAt}`. Before the first successful check, `checkedAt` is omitted. An empty `latest` after a successful check means there is no stable release. |
+| `GET /api/state` | `{machines, boxes, jobs, updates, cloud, cloudPaused, controller, now}`, the three cloud fields left out while empty. `jobs` holds the running, paused and queued jobs plus the last 50 finished on the PC and the last 50 on the cloud hosts. `updates` is `{latest, checkedAt}`. Before the first successful check, `checkedAt` is omitted. An empty `latest` after a successful check means there is no stable release. |
 | `GET /api/events` | SSE, as above |
-| `GET /api/jobs?repo=&agent=&kind=&machine=&result=&since=&until=&box=&uid=&q=&before=&limit=` | `{jobs, more, repos}`: finished jobs from history, newest first. `repo` is the URL or its last element, `agent` the session, `box` with `machine` and `uid` one box: its jobs as above (400 without all three), `q` a substring of the reason, the command, the branch or the agent (each field on its own), with both sides lower-cased, `since` and `until` (RFC 3339) the jobs that started in `[since, until)`, which History's charts open, `limit` 1 to 200 (50). Jobs are ordered by `startedAt` and then key, newest first, and `before` is the last job's key: the page after it. Start times have one-second resolution, so a time alone would skip jobs that started together. `more` says there are more. `repos` is the short name of every repo the history has a job of, whatever the query, for the page's Repo menu. |
+| `GET /api/jobs?repo=&agent=&kind=&machine=&result=&since=&until=&box=&uid=&q=&before=&limit=` | `{jobs, more, repos}`: finished jobs from history, the cloud hosts' included, newest first. `repo` is the URL or its last element, `agent` the session, `box` with `machine` and `uid` one box: its jobs as above (400 without all three), `q` a substring of the reason, the command, the branch or the agent (each field on its own), with both sides lower-cased, `since` and `until` (RFC 3339) the jobs that started in `[since, until)`, which History's charts open, `limit` 1 to 200 (50). Jobs are ordered by `startedAt` and then key, newest first, and `before` is the last job's key: the page after it. Start times have one-second resolution, so a time alone would skip jobs that started together. `more` says there are more. `repos` is the short name of every repo the history has a job of, whatever the query, for the page's Repo menu. |
 | `GET /api/jobs/{key}` | one `Job`, running or from history, for a job the page has let go |
 | `GET /api/jobs/{key}/log?offset=` | `{offset, data, eof, paused}`, at most 64KiB per call, cut at a UTF-8 character's start. `offset` is where to ask next. `eof` means nothing more for now. For a finished job whose original box is stopped, boxd reads the file in place and returns `stopped: true` and `logBytes`. `stopped=1` requests only stopped files, with an optional byte `limit` and `dataBase64` when the exact bytes aren't valid UTF-8. Once the box is gone or reused, boxd serves the copy of the log it kept when the job ended (its last 16MiB, kept 7 days, up to 1GiB in all, failed jobs' last to go), with `stopped: true`; a page asked for before the copy starts begins where it does. Without a copy, the page shows the kept `tail`. |
 | `GET /api/jobs/{key}/report` | `JobReport`, the test digest and timing of an ended job whose files boxd saved, kept 7 days; `box job` reads it once the box has stopped or gone. |
@@ -545,7 +548,7 @@ controller, which counts the minute from when it queued the control, is the one 
 | `POST /api/boxes/{name}/port` | `{port, createdAt}`, `port` 1 to 65535, or 0 to close it (#460). Written to `user.box.port` (cleared for 0), as `box expose` does; the ports loop opens or closes the address within seconds. 200 with the `Box`, which asks for the new port, with `publicPort` 0 until it answers. 400 for a port out of range, 404 and 409 `gone` as for extend. Not in the controller's routes. |
 | `POST /api/refusals` | from `box`, as above |
 | `POST /api/jobs/ended` | from `box`, as above: `{box, id, exit, endedAt, tail}`; 204, or 404 for a job not running |
-| `POST /api/cloud/usage` | from `box`, as a best effort (2s): `{host?, controller?, job?}`, a cloud host's last probe (`CloudHost` without `reportedAt`/`reportedBy`, which boxd sets), the controller's `{day, requests, limit}`, or a `Job` that started or ended on a cloud host, its `machine` `cloud/<host>`. 204, or 400 past 32 hosts. Kept in memory only (the newest 50 jobs), so a restart of boxd forgets them until the next report. |
+| `POST /api/cloud/usage` | from `box`, as a best effort (2s): `{host?, controller?, job?}`, a cloud host's last probe (`CloudHost` without `reportedAt`/`reportedBy`, which boxd sets), the controller's `{day, requests, limit}`, or a `Job` that started or ended on a cloud host, its `machine` `cloud/<host>`. 204, or 400 past 32 hosts. A job goes into the history; the rest is kept in memory only, so a restart of boxd forgets it until the next report. |
 | `POST /api/cloud/pause` | `{paused}`. 200 with `{cloud, cloudPaused, controller}`. While `cloudPaused`, `box` reads it from `/api/state` before it chooses a cloud host and starts no new cloud job ("cloud paused from the dashboard"); running jobs go on, and `box cloud stop` stops them. In memory too: a restart of boxd resumes. When boxd has a fleet controller, the controller holds the pause instead: boxd sets it there first (502 `controller` if the controller doesn't take it, and nothing changes) and reads it back every minute, so a pause pressed on the Cloudflare page shows here and outlives a restart ([dashboard-cloud.md](dashboard-cloud.md#the-cloud-launch-pause)). |
 | `POST /api/fleet/priorities` | `{hosts}`, the fleet's whole tier list, sent on to the fleet controller (#568). 200 with `{hosts, by, at}`, 400 for a list it refuses, 404 `no-manager` without a controller, 502 `controller` if it doesn't take it, and then nothing changes. |
 | `POST /api/hosts/{id}/off` | `{off}`: turns the host with that ID on the controller off or on, the same way. 200 with `{off, by, at}`. |

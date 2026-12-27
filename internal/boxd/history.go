@@ -130,7 +130,7 @@ type History struct {
 
 	mu       sync.Mutex
 	jobs     map[string]*dash.Job            // by key; put and drop keep byBox in step
-	byBox    map[string]map[string]*dash.Job // the same jobs by box name, then key
+	byBox    map[string]map[string]*dash.Job // the PC's own of them by box name, then key
 	boxes    map[string]*boxSpan
 	modes    []modeAt
 	refusals []refusalAt
@@ -250,10 +250,14 @@ func (h *History) apply(r record) {
 	}
 }
 
-// put records j under its key, in place of the job it had. With h.mu held.
+// put records j under its key, in place of the job it had. A cloud host's job stays out of byBox:
+// a box here can have the same name, and what is decided about it goes by byBox. With h.mu held.
 func (h *History) put(j *dash.Job) {
 	h.drop(j.Key) // its box can have changed
 	h.jobs[j.Key] = j
+	if j.OnCloud() {
+		return
+	}
 	if h.byBox[j.Box] == nil {
 		h.byBox[j.Box] = map[string]*dash.Job{}
 	}
@@ -525,8 +529,9 @@ func (h *History) LastEnded(in Instance) (dash.Job, bool) {
 	return out, out.Box != "" && (out.State == dash.JobDone || out.State == dash.JobLost)
 }
 
-// Open returns the jobs recorded as started but not ended, and the boxes
-// recorded as created but not deleted: what a restart reconciles.
+// Open returns the jobs recorded as started but not ended, a cloud host's
+// included, and the boxes recorded as created but not deleted: what a restart
+// reconciles.
 func (h *History) Open() (jobs []dash.Job, boxes []boxRec) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -566,7 +571,9 @@ type Filter struct {
 	// Before is the last job of the page before: the page is the jobs after
 	// it in newest-first order.
 	Before *dash.Job
-	Limit  int
+	// Cloud, when set, keeps only the cloud hosts' jobs, or only the PC's own.
+	Cloud *bool
+	Limit int
 }
 
 // newest orders jobs newest first: by startedAt, then by key, since start
@@ -585,7 +592,7 @@ func (f *Filter) match(j *dash.Job) bool {
 	}
 	if (f.Agent != "" && f.Agent != j.Agent.Session) || (f.Kind != "" && f.Kind != j.Kind) ||
 		(f.Machine != "" && f.Machine != j.Machine) || (f.Result != "" && f.Result != j.Result()) ||
-		(f.Box.UID != "" && !j.RanOn(f.Box)) {
+		(f.Box.UID != "" && !j.RanOn(f.Box)) || (f.Cloud != nil && *f.Cloud != j.OnCloud()) {
 		return false
 	}
 	if (!f.Since.IsZero() && j.StartedAt.Before(f.Since)) || (!f.Until.IsZero() && !j.StartedAt.Before(f.Until)) {
@@ -638,7 +645,8 @@ type Live struct {
 }
 
 // Range builds GET /api/history: the range's buckets (dash.Window) ending
-// with the one holding now, and the totals of the same span before them.
+// with the one holding now, and the totals of the same span before them. It
+// is the PC's use, so it leaves the cloud hosts' jobs out (#846).
 func (h *History) Range(rng string, live Live) dash.History {
 	now := h.now().UTC()
 	start, step, n, ok := dash.Window(rng, now)
@@ -656,7 +664,7 @@ func (h *History) Range(rng string, live Live) dash.History {
 	out.Segments = segments(h.modes, start, now, live.Mode)
 	var jobs []dash.Job
 	for _, j := range h.jobs {
-		if !j.StartedAt.Before(start) {
+		if !j.OnCloud() && !j.StartedAt.Before(start) {
 			jobs = append(jobs, *j)
 		}
 	}
@@ -697,7 +705,7 @@ func (h *History) buckets(start time.Time, step time.Duration, n int, upto time.
 	h.mu.Lock()
 	for _, j := range h.jobs {
 		i := at(j.StartedAt)
-		if i < 0 {
+		if i < 0 || j.OnCloud() {
 			continue
 		}
 		b := &out[i]

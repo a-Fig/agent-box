@@ -55,9 +55,12 @@ function label(b, range) {
 const STEP = { day: 3600e3, week: 86400e3, month: 86400e3 };
 const PREV = { day: "the day before", week: "the week before", month: "the 30 days before" };
 
+// The charts count the PC's own jobs, not the cloud hosts' (#846), so their links to Jobs name it.
+const pc = () => [...S.machines.keys()][0] || "";
+
 // A link to Jobs for the jobs that started in bucket b (#292).
 function spanOf(b, range) {
-  return { since: new Date(b.start).toISOString(), until: new Date(Date.parse(b.start) + STEP[range]).toISOString() };
+  return { machine: pc(), since: new Date(b.start).toISOString(), until: new Date(Date.parse(b.start) + STEP[range]).toISOString() };
 }
 // A mark that opens Jobs: a click or Enter goes to href. A tap shows the mark's numbers first
 // (tip.js), as every other mark's does; a second tap on it opens its jobs. A tap anywhere else
@@ -478,10 +481,10 @@ const history = {
         chart("How full each size gets", "What jobs used of their boxes. CPU and memory are apart, as a job can need a size for only one of them.", sizeUseTable(d.sizeUse, d.runTimes?.all?.jobs), true),
         chart("How boxes spend their time", "Each size's box time, from the minute samples.", boxTimeBars(d.boxTime, sizeSpecs, d.boxTimeSince), true),
         // The ranked bars share one color that is neither a mode's nor a result's.
-        chart("What agents use boxes for", "Jobs by kind.", hbars(Object.entries(totals(B, (b) => b.jobs.byKind)), () => "var(--s7)", String, 6, "", (k) => ({ f: { kind: k, since }, say: "Open these jobs" }))),
-        chart("Median run time", "Per repo, jobs that passed or failed.", hbars(medians, () => "var(--s7)", dur, 6, "(no repo)", (k) => ({ f: { repo: k, since }, say: "Open these jobs" }))),
-        chart("Busiest repos", "Jobs started.", hbars(Object.entries(totals(B, (b) => b.jobs.byRepo)), () => "var(--s7)", String, 6, "(no repo)", (k) => ({ f: { repo: k, since }, say: "Open these jobs" }))),
-        chart("Busiest agents", "Jobs started, by session.", hbars(Object.entries(totals(B, (b) => b.jobs.byAgent)), () => "var(--s7)", String, 6, "unknown agent", (k) => ({ f: { agent: k, since }, say: "Open these jobs" }))),
+        chart("What agents use boxes for", "Jobs by kind.", hbars(Object.entries(totals(B, (b) => b.jobs.byKind)), () => "var(--s7)", String, 6, "", (k) => ({ f: { kind: k, machine: pc(), since }, say: "Open these jobs" }))),
+        chart("Median run time", "Per repo, jobs that passed or failed.", hbars(medians, () => "var(--s7)", dur, 6, "(no repo)", (k) => ({ f: { repo: k, machine: pc(), since }, say: "Open these jobs" }))),
+        chart("Busiest repos", "Jobs started.", hbars(Object.entries(totals(B, (b) => b.jobs.byRepo)), () => "var(--s7)", String, 6, "(no repo)", (k) => ({ f: { repo: k, machine: pc(), since }, say: "Open these jobs" }))),
+        chart("Busiest agents", "Jobs started, by session.", hbars(Object.entries(totals(B, (b) => b.jobs.byAgent)), () => "var(--s7)", String, 6, "unknown agent", (k) => ({ f: { agent: k, machine: pc(), since }, say: "Open these jobs" }))),
       ),
       h("p", { class: "muted" }, H.loading[range] ? "Refreshing…" : (range === "day" ? "Each bar is an hour. " : "Each bar is a day, midnight to midnight UTC. ") + (H.at[range] ? "Loaded " + new Date(H.at[range]).toLocaleTimeString() + "." : "")),
     ];

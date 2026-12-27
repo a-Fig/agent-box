@@ -226,10 +226,14 @@ test("a job's page links its agent to that agent's jobs, and the search finds an
   assert.deepEqual(await agents(), [agent]);
 });
 
-test("a cloud host with no jobs left says how many are kept, not to try another search", async (t) => {
-  const { page } = await jobsPage(t, undefined, () => ({ cloud: [modal] }));
+test("a cloud host that hasn't reported since boxd restarted can still be filtered to by its jobs", async (t) => {
+  const { page } = await jobsPage(t, undefined, ({ jobs }) => {
+    const j = jobs.find((x) => x.state === "done");
+    return { cloud: [], jobs: [...jobs, { ...j, key: j.key + "-cloud", machine: "cloud/modal" }] };
+  });
   await page.getByLabel("Host", { exact: true }).selectOption("cloud/modal");
-  await page.getByText("Only the 50 newest cloud jobs are kept").waitFor();
+  await finished(page).locator("a.row").first().waitFor();
+  assert.equal(await finished(page).locator("a.row").count(), 1);
 });
 
 test("a running job's badge has no animation: one costs a tenth of a core for as long as a job runs", async (t) => {

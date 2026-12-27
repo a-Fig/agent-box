@@ -289,3 +289,11 @@ test("redraws on narrow resize while keeping keyboard focus and prevents label o
   assert.equal(await page.locator(".tip").evaluate((el) => el.scrollWidth > el.clientWidth + 1), false);
   assert.deepEqual(errors, []);
 });
+
+test("a chart's jobs open as the PC's own, which are the ones it counts", async (t) => {
+  const { page } = await historyPage(t);
+  const { machines } = await (await page.request.get(fixture + "/api/state")).json();
+  const busiest = page.locator(".chart").filter({ has: page.getByRole("heading", { name: "Busiest repos", exact: true }) });
+  const href = await busiest.locator("a.hbar").first().getAttribute("href");
+  assert.equal(new URLSearchParams(href.split("?")[1]).get("machine"), machines[0].id);
+});
