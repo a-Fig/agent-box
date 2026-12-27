@@ -8,7 +8,8 @@ There are two lines:
 - **The fleet's queue** is the usual one. The [fleet manager](cloud.md#choosing-a-manager) keeps one
   line for every host, PCs and clouds alike (#844).
 - **[A PC's own queue](#a-pcs-own-queue)** is in its `boxd`, and is for that PC only. Runs go there
-  when there is no fleet manager, or it doesn't answer.
+  when there is no fleet manager, or it doesn't answer, and when only that PC can take them. Those
+  last keep their place in the fleet's line ([waiting on the PC](#waiting-on-the-pc)).
 
 ## Why
 
@@ -54,7 +55,7 @@ sent.
   next 2 minutes it is offered one run at a time, first in line first.
 - **A computer that is asleep misses its turn.** Its run needs the computer to send the code. A
   ticket nobody has asked about for a minute is skipped, keeps its place, and goes when the computer
-  is back.
+  is back. A run [waiting on the PC](#waiting-on-the-pc) doesn't need its computer.
 - **Something has to follow the run:** the watcher `box` leaves behind in a T3 thread, or the
   `box run`, `box job` or `box_run` call that waits for it. If you stop that with Ctrl-C, the run keeps its
   place, and `box job <id>` follows it again.
@@ -79,11 +80,35 @@ and the Worker's `controller/src/queue.js` do the same, and are tested against t
 [scenario](protocol/controller-v1/queue-scenario.json). The routes are in
 [controller-protocol.md](controller-protocol.md#the-fleets-queue).
 
+### Waiting on the PC
+
+A run that only one PC can take doesn't need to keep its code on the agent's computer. So when it has
+to wait, `box` sends it to that PC's own queue at once, and its ticket stays in the fleet's (#850,
+Tyler 2026-12-26). The laptop can then be closed: the PC starts the run by itself, and the result
+reaches the agent once its laptop is back.
+
+- **Which runs:** those pinned to the PC with `--host` (`host` on `box_run`), those with `--user` or
+  `--keep` while the PC is the only host that isn't a cloud, and every run of a fleet that is just
+  the PC. An agent told that its laptop will be closed pins the run. The price is that a pinned run
+  can't go to Modal or Daytona when they have room first.
+- **It doesn't skip the line.** The manager still says whose turn it is, and the owner's front button
+  and `box front` still move other runs ahead of it. `boxd` asks about its tickets every 15 seconds,
+  as `box` does, and starts a run only on its turn, even if there is room before that.
+- **A turn the PC has no room for after all** goes back to the manager at `boxd`'s next check, and the
+  run keeps its place.
+- **Taken out of either queue, it leaves both.** The dashboard and `box jobs` show it once, and the
+  dashboard's row has the reason and command, which `boxd` knows.
+- **When the manager hasn't answered for 3 minutes,** the PC goes by its own order below until the
+  manager is back. A PC that is off or asleep misses its turns and keeps its runs' places.
+- **An overflow host isn't sent runs this way**, since it shuts down when idle, nor is a `boxd` from
+  before this (its `/api/state` has no `queueTicket`). Their runs wait on the agent's computer.
+
 ## A PC's own queue
 
 `boxd` keeps this one, and it knows only its own PC. It takes the runs `box` sends while the fleet
-manager doesn't answer, and every run that finds no room in a setup without a manager. A run stays
-in it until it starts there. The code goes along, so it starts even when the laptop sleeps.
+manager doesn't answer, every run that finds no room in a setup without a manager, and the runs
+[only it can take](#waiting-on-the-pc). A run stays in it until it starts there. The code goes along,
+so it starts even when the laptop sleeps.
 
 ### Behaviour
 
@@ -139,7 +164,8 @@ in it until it starts there. The code goes along, so it starts even when the lap
 - **Cancel:** `box_cancel` removes a queued job and deletes its snapshot.
 - **On the dashboard:**
   - Overview shows both lines: each run's agent, size, how long it has waited and why. The fleet's
-    has no reason or command, since those stay on the agent's computer.
+    has no reason or command, since those stay on the agent's computer, unless the run
+    [waits on the PC](#waiting-on-the-pc).
   - Controls: cancel, and move to front.
   - History counts queued jobs and their wait times, next to refusals.
 
@@ -217,7 +243,7 @@ The types are in `internal/dash` (`QueueRequest`, `QueueReply`). Every POST need
 `X-Agent-Box: 1`.
 - **`POST /api/queue`** (multipart/form-data): a `request` part, then a `bundle` part.
   - `request` is `{box, new, size, gpu, checkout, ref, command, env, timeout, meta}`. `meta` is the
-    `.meta` box would write.
+    `.meta` box would write. `ticket` is its place in the fleet's queue, if it has one.
   - It returns 201 with `{job, key, position, why}`.
   - A GPU run while the PC is in My PC gets 409 (`frozen`).
 - **`GET /api/queue/{job}`:** one job by its name, whether it is waiting, running or finished. This
@@ -225,7 +251,8 @@ The types are in `internal/dash` (`QueueRequest`, `QueueReply`). Every POST need
 - **`POST /api/queue/{job}/cancel`** (204) and **`/front`** (200, the `Job`): controls. Both get 409
   `not-running` once the job has started, and cancel also while a cut-short start may have run it.
 - Queued jobs appear in `/api/state` as `Job.state: queued` with `queuedAt`, `position`, `why`
-  (one of the refusal causes) and, on the one that gets the next room, `holding: true`.
+  (one of the refusal causes) and, on the one that gets the next room, `holding: true`. One with a
+  place in the fleet's queue has `ticket`, and its `position` and `why` are that queue's.
 - `/api/history` buckets carry `queued: {jobs, started, medianWaitSeconds, p90WaitSeconds}`: the
   jobs queued in the bucket (cancelled and dropped ones too), and the queued jobs that started in it
   with their waits' median (p50) and 90th percentile (p90).

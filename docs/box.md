@@ -88,7 +88,9 @@ display ([docs/ui.md](ui.md#agent-identity)).
 - **Queueing.** Runs that cannot start immediately (no room, GPU busy, or My PC) wait in the fleet's
   queue, and `box run` follows them into their box on whichever host gets room first
   ([queue.md](queue.md)). Pressing Ctrl-C leaves a run its place, and `box cancel` drops it. It
-  starts only while something on this computer follows it, so `box job` has to pick it up again.
+  starts only while something on this computer follows it, so `box job` has to pick it up again. A run
+  that only the PC can take, such as one with `--host pc`, waits on the PC instead and starts even
+  while this computer is closed ([queue.md](queue.md#waiting-on-the-pc), #850).
   Without a fleet manager they wait in the PC's own queue, which starts them by itself. `--no-queue`
   exits `75` immediately instead. GPU runs never wait out My PC.
 - **Exit 75 (refused vs. paused).** `box run` returns the command's exit code, or **`75`** when a
@@ -320,7 +322,8 @@ lifecycle commands (`new`, `ls`, `rm`, `--box`) are CLI-only.
 - **Queueing over MCP.** With `push: true`, runs that cannot start immediately queue and return
   `state: queued`, `position`, and `why`. The watcher nudges once after 20 minutes and reports
   completion or 24-hour expiry ([queue.md](queue.md)). It also starts the run when its turn comes,
-  and the result then names the new job ID with `(was <old ID>)`. `queue: false`,
+  and the result then names the new job ID with `(was <old ID>)`. A run that waits on the PC keeps its
+  ID, since the PC starts it. `queue: false`,
   GPU runs in My PC, and non-push runs return `state: refused` (exit 75) immediately.
 - **Saved logs and safety net.** `box` keeps the exit code and 32 KiB tail locally once read, and
   `boxd` keeps the last 16 MiB of every ended job's log for 7 days (1 GiB cap, failed jobs kept
