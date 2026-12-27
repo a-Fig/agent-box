@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/base64"
@@ -49,6 +50,9 @@ type sandboxSpec struct {
 	Size  mode.Size
 	Image string
 	TTL   time.Duration // the service deletes the sandbox after this, whatever happens to us
+	// Repo is the job's repo (cloudJobSpec.HistoryKey). A service with storage that outlives its
+	// sandboxes mounts that repo's own folder of it at sandboxHistory; "" means none.
+	Repo string
 }
 
 // sandboxInfo is a sandbox box started, found by the label it was created with.
@@ -100,12 +104,14 @@ var errSandboxGone = errors.New("the sandbox no longer exists")
 
 const (
 	sandboxRoot        = "/work" // the checkout is /work/<repo>, and our files /work/.agent-box
+	sandboxHistory     = "/box-history"
 	sandboxStartTTL    = 30 * time.Minute
 	sandboxGrace       = 5 * time.Minute  // for the checkout before the job and the report after it
 	sandboxUnseen      = 30 * time.Minute // how long an ended job waits for someone to read its result
 	sandboxExecTimeout = time.Minute
-	sandboxLaunchWait  = 2 * time.Minute // how long after its start a job may have no process yet
-	sandboxMaxLog      = 64 << 20        // the most of an ended job's log that is copied here
+	sandboxRestoreWait = 10 * time.Minute // for a repo's history, before the upload
+	sandboxLaunchWait  = 2 * time.Minute  // how long after its start a job may have no process yet
+	sandboxMaxLog      = 64 << 20         // the most of an ended job's log that is copied here
 	sandboxMaxReport   = 64 << 10
 	sandboxTail        = 2 << 10
 	sandboxGoneMessage = "Sandbox is no longer kept; files are unavailable."
@@ -177,6 +183,7 @@ type sandboxHost struct {
 	name string
 	dir  string // state.json, its lock and logs/
 	root string // sandboxRoot, or a test's directory
+	hist string // sandboxHistory, or a test's directory
 	p    sandboxProvider
 	now  func() time.Time
 	// maxLog is sandboxMaxLog, or a test's.
@@ -193,7 +200,7 @@ func newSandboxHost(name, stateDir string, p sandboxProvider, now func() time.Ti
 	if now == nil {
 		now = time.Now
 	}
-	return &sandboxHost{name: name, dir: filepath.Join(stateDir, "cloud", name), root: sandboxRoot, p: p, now: now, maxLog: sandboxMaxLog, seen: map[string]int64{}}, nil
+	return &sandboxHost{name: name, dir: filepath.Join(stateDir, "cloud", name), root: sandboxRoot, hist: sandboxHistory, p: p, now: now, maxLog: sandboxMaxLog, seen: map[string]int64{}}, nil
 }
 
 // do answers a runner-v1 request, as a runner's HTTP server would.
@@ -311,6 +318,8 @@ func (h *sandboxHost) route(req *http.Request) (int, any, error) {
 		return reply(h.stop(ctx))
 	case "PUT config":
 		return reply(h.configure(ctx, req.Body))
+	case "POST history":
+		return reply(h.history(req.Body))
 	case "POST jobs":
 		if len(parts) == 1 {
 			return h.submit(req)
@@ -666,7 +675,13 @@ func (h *sandboxHost) submit(req *http.Request) (int, any, error) {
 	var ttl time.Duration
 	now := h.now()
 	err = h.update(ctx, func(st *sandboxState) error {
-		if j := st.job(spec.ID); j != nil {
+		j := st.job(spec.ID)
+		if j != nil && j.State == "lost" && j.StartedAt == nil && !j.BilledTo.After(now) {
+			// It was turned away here, and its turn in the queue came again.
+			st.Jobs = slices.DeleteFunc(st.Jobs, func(o *sandboxJob) bool { return o == j })
+			j = nil
+		}
+		if j != nil {
 			v := h.view(*j, st, sandboxSeen{})
 			known = &v
 			return nil
@@ -709,6 +724,7 @@ func (h *sandboxHost) submit(req *http.Request) (int, any, error) {
 		ended, billedTo := h.now(), j.Deadline
 		if killed {
 			billedTo = ended
+			j.StartedAt = nil // so its next turn in the queue starts it anew
 		}
 		j.endUnread(ended, billedTo)
 	})
@@ -800,7 +816,7 @@ func (h *sandboxHost) start(ctx context.Context, spec *cloudJobSpec, sz mode.Siz
 	}
 	step := sandboxCreating
 	created := h.now()
-	ref, err := h.p.create(ctx, sandboxSpec{Job: spec.ID, Size: sz, Image: image, TTL: sandboxStartTTL})
+	ref, err := h.p.create(ctx, sandboxSpec{Job: spec.ID, Size: sz, Image: image, TTL: sandboxStartTTL, Repo: spec.HistoryKey})
 	if err != nil {
 		return ref, step, err
 	}
@@ -813,6 +829,9 @@ func (h *sandboxHost) start(ctx context.Context, spec *cloudJobSpec, sz mode.Siz
 	}
 	if !j.active() {
 		return ref, step, errors.New("the job was cancelled")
+	}
+	if err := h.restore(ctx, ref, spec, bundle); err != nil {
+		return ref, step, err
 	}
 	if err := h.p.write(ctx, ref, h.control("repo.bundle"), bundle); err != nil {
 		return ref, step, fmt.Errorf("upload the checkout: %w", err)
@@ -841,6 +860,84 @@ func (h *sandboxHost) start(ctx context.Context, spec *cloudJobSpec, sz mode.Siz
 		err = fmt.Errorf("the job's script didn't start (exit %d)", exit)
 	}
 	return ref, step, err
+}
+
+// history answers which of a repo's commits a job can get back. It goes by what the last job saw,
+// since only a sandbox can look.
+func (h *sandboxHost) history(body io.Reader) (map[string][]string, error) {
+	var ask struct {
+		Key     string
+		Commits []string
+	}
+	if err := json.NewDecoder(body).Decode(&ask); err != nil {
+		return nil, runnerError(http.StatusBadRequest, "invalid", "bad history request: %v", err)
+	}
+	held := h.readHistory()[ask.Key]
+	have := slices.DeleteFunc(ask.Commits, func(c string) bool { return !slices.Contains(held, c) })
+	return map[string][]string{"have": have}, nil
+}
+
+// readHistory is, by repo, the commits its history held when a job last looked (historyScript).
+func (h *sandboxHost) readHistory() map[string][]string {
+	all := map[string][]string{}
+	if raw, err := os.ReadFile(h.historyPath()); err == nil {
+		json.Unmarshal(raw, &all)
+	}
+	return all
+}
+
+// setHistory runs inside update, whose lock orders the writers.
+func (h *sandboxHost) setHistory(repo string, commits []string) error {
+	all := h.readHistory()
+	all[repo] = commits
+	raw, err := json.Marshal(all)
+	if err != nil {
+		return err
+	}
+	return retryInUse(func() error { return writeSecretFile(h.historyPath(), raw) })
+}
+
+// historyPath isn't state.json because an older box, such as a running session's MCP server, writes
+// that back without what it doesn't know.
+func (h *sandboxHost) historyPath() string { return filepath.Join(h.dir, "history.json") }
+
+// restore puts the commits that the bundle leaves out into the job's checkout. If the history no
+// longer has them, the run is turned away and the next one sends the full bundle.
+func (h *sandboxHost) restore(ctx context.Context, ref sandboxRef, spec *cloudJobSpec, bundle io.ReadSeeker) error {
+	needs, err := bundleNeeds(bundle)
+	if err != nil || len(needs) == 0 {
+		return err
+	}
+	execCtx, cancel := context.WithTimeout(ctx, sandboxRestoreWait)
+	defer cancel()
+	_, exit, err := h.p.exec(execCtx, ref, h.restoreScript(spec, needs))
+	if err == nil && exit == 0 {
+		return nil
+	}
+	if err == nil {
+		err = errors.New("it no longer has the commits this run left out")
+	}
+	return errors.Join(fmt.Errorf("couldn't get the repo's history there, so the next run sends all of it: %w", err),
+		h.update(context.WithoutCancel(ctx), func(*sandboxState) error { return h.setHistory(spec.HistoryKey, nil) }))
+}
+
+// bundleNeeds is the commits a bundle builds on without holding them.
+func bundleNeeds(bundle io.ReadSeeker) ([]string, error) {
+	if _, err := bundle.Seek(0, io.SeekStart); err != nil {
+		return nil, err
+	}
+	var needs []string
+	for r := bufio.NewReader(bundle); ; {
+		line, err := r.ReadString('\n')
+		if err != nil || line == "\n" { // the header's end
+			_, err := bundle.Seek(0, io.SeekStart)
+			return needs, err
+		}
+		if rest, ok := strings.CutPrefix(line, "-"); ok {
+			commit, _, _ := strings.Cut(strings.TrimSpace(rest), " ")
+			needs = append(needs, commit)
+		}
+	}
 }
 
 func (h *sandboxHost) exec(ctx context.Context, ref sandboxRef, script string) ([]byte, int, error) {
@@ -948,6 +1045,9 @@ func (h *sandboxHost) finish(ctx context.Context, j sandboxJob, seen sandboxSeen
 			}
 			rec.endUnread(ended, rec.Deadline) // billed to there until keep or kill below says otherwise
 			rec.LogBytes = size
+			if seen.repo != "" {
+				h.setHistory(seen.repo, seen.history) // without it the next run uploads more
+			}
 			if seen.exit != nil {
 				rec.State, rec.Exit = "done", seen.exit
 				keep = time.Duration(st.Config.KeepSec) * time.Second

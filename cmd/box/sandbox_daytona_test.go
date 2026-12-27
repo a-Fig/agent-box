@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -40,6 +41,7 @@ type fakeDaytona struct {
 	proc    []string // the answers to a command: the POST's, then each GET's
 	calls   []string
 	fail    map[string]int // "METHOD /path" to a status
+	volume  bool           // the history volume exists
 }
 
 func (f *fakeDaytona) send(req *http.Request) (*http.Response, error) {
@@ -87,6 +89,14 @@ func (f *fakeDaytona) api(w http.ResponseWriter, req *http.Request) {
 			f.t.Error(err)
 		}
 		f.created = append(f.created, body)
+		if body["volumes"] != nil && f.fail["volumes"] != 0 {
+			f.error(w, f.fail["volumes"], "FORBIDDEN", "no can do")
+			return
+		}
+		if body["volumes"] != nil && !f.volume {
+			f.error(w, 404, "VOLUME_NOT_FOUND", "no such volume")
+			return
+		}
 		w.WriteHeader(201)
 		io.WriteString(w, `{"id":"s1","status":"starting","access_token":"sandbox-token","toolbox_proxy_url":"https://`+daytonaToolbox+`/toolbox/"}`)
 	case strings.HasPrefix(p, "/sandboxes/") && req.Method == http.MethodGet:
@@ -101,6 +111,10 @@ func (f *fakeDaytona) api(w http.ResponseWriter, req *http.Request) {
 		fmt.Fprintf(w, `{"id":"s1","status":%q}`, status)
 	case strings.HasPrefix(p, "/sandboxes/"):
 		w.WriteHeader(202)
+		io.WriteString(w, `{}`)
+	case p == "/volumes":
+		f.volume = true
+		w.WriteHeader(201)
 		io.WriteString(w, `{}`)
 	case p == "/images":
 		var body struct{ Name, Dockerfile string }
@@ -189,6 +203,46 @@ func TestDaytonaCreate(t *testing.T) {
 	f.fail["POST /sandboxes"] = 402
 	if _, err = d.create(t.Context(), sandboxSpec{Size: sz}); statusOf(err) != 402 || err.Error() != "Daytona: no can do" {
 		t.Errorf("%v", err)
+	}
+}
+
+// A repo's sandbox gets that repo's folder of the history volume, made the first time. Where it
+// can't have one, it starts without.
+func TestDaytonaCreateVolume(t *testing.T) {
+	sz, _ := mode.LookupSize("small")
+	for _, tc := range []struct {
+		name     string
+		volume   bool
+		fail     map[string]int
+		creates  int
+		attached bool
+	}{
+		{"there", true, nil, 1, true},
+		{"first time", false, nil, 2, true},
+
+		{"can't make one", false, map[string]int{"POST /volumes": 403}, 2, false},
+		{"can't use it", true, map[string]int{"volumes": 403}, 2, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, d := newFakeDaytona(t)
+			f.volume = tc.volume
+			maps.Copy(f.fail, tc.fail)
+			if _, err := d.create(t.Context(), sandboxSpec{Job: "r.1", Size: sz, Repo: "k1"}); err != nil {
+				t.Fatal(err)
+			}
+			last := f.created[len(f.created)-1]
+			got, _ := json.Marshal(last["volumes"])
+			want := "null"
+			if tc.attached {
+				want = `[{"mount_path":"/box-history","subpath":"k1","volume":"agent-box-history"}]`
+			}
+			if len(f.created) != tc.creates || string(got) != want {
+				t.Errorf("%d creates, volumes %s", len(f.created), got)
+			}
+			if tc.creates == 2 && last["idempotency_key"] == f.created[0]["idempotency_key"] {
+				t.Error("the second try reused the first's idempotency key")
+			}
+		})
 	}
 }
 

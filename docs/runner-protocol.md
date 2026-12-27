@@ -107,6 +107,8 @@ Optional: which of a repo's commits the runner has, so that a submission can lea
 
 Modal's runner keeps each repo's commits in a bare git repo on its Volume, `_history/<historyKey>.git`. The job's own container puts what is missing back into the bundle before the checkout, and adds what a large bundle brought. If a history is deleted between the question and the job, the job is `lost` and its log says to run it again. The next full bundle starts the history over.
 
+For Daytona, `box` answers from what this computer's last job of that repo found in the history, since only a sandbox can look ([cloud.md](cloud.md#repo-history-on-a-daytona-volume)). If the commits are gone by the time the job starts, the submission gets a `409` and `box` forgets them.
+
 ### `POST /v1/jobs`
 
 Submits a job for execution. Uses `multipart/form-data` with two parts:
@@ -128,7 +130,7 @@ Submits a job for execution. Uses `multipart/form-data` with two parts:
 
 - **Responses:**
   - `201 Created`: new job accepted, returning `{"id": "<id>", "state": "queued"}` ([`job-queued.json`](protocol/runner-v1/job-queued.json)).
-  - `200 OK`: duplicate `id` (idempotent retry); returns the existing Job object (`{"id", "state", ...}`).
+  - `200 OK`: duplicate `id` (idempotent retry); returns the existing Job object (`{"id", "state", ...}`). [box as the runner](#a-runner-inside-box) starts a job it turned away anew, with `201`.
   - `402 budget` / `409 busy` / `423 paused`: fleet turns away to the next configured host (and exits `75` if all hosts turn away).
   - `400 invalid` / `400 timeout_cap`: client error; `box` exits with code `2` without falling back.
   - `303`: Modal's proxy sends it when a request, its upload included, has taken [over 150 seconds](https://modal.com/docs/guide/webhook-timeouts), and the runner goes on with the request. Four such jobs started 6 to 7 seconds after it (2026-12-26, #876), so `box` keeps asking `GET /v1/jobs/{id}` for up to 2 minutes and follows the job once it is there. It doesn't follow the redirect, which would send the auth headers on. A refusal (`402`, `409`, `423`, `400`) behind a 303 can't be seen, so it ends as a job that never turned up.

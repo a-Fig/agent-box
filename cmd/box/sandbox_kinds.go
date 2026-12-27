@@ -39,13 +39,13 @@ type sandboxKind struct {
 var sandboxKinds = []sandboxKind{{
 	ID: "daytona", Label: "Daytona", Endpoint: daytonaEndpoint, New: newDaytona,
 	Header: func(key string) map[string]string { return map[string]string{"Authorization": "Bearer " + key} },
-	Key:    "an API key from https://app.daytona.com/dashboard/keys that can read and write sandboxes and images, and delete them",
+	Key:    "an API key from https://app.daytona.com/dashboard/keys that can read and write sandboxes, images and volumes, and delete the first two",
 	Prices: []string{
 		"Daytona bills by the second: about $0.27 an hour for box's medium size, at its list prices of 2026-12-24. A new account comes with free credit.",
-		"It also stores box's image, for well under $1 a month.",
+		"It also stores box's image and your repos' commits, for well under $1 a month.",
 	},
 	Hard: "Set a hard limit in Daytona too: a monthly budget on the key's project, in its dashboard. With automatic top-up off, an empty wallet stops new sandboxes as well.",
-	Left: "Box's image (agent-box-...) is still in your Daytona account, and the API key still works: delete both at https://app.daytona.com.",
+	Left: "Box's image (agent-box-...) and your repos' commits (the volume " + daytonaVolume + ") are still in your Daytona account, and the API key still works: delete all three at https://app.daytona.com.",
 }}
 
 func sandboxKindOf(id string) (sandboxKind, bool) {
