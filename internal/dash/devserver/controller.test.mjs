@@ -135,6 +135,24 @@ test("the queue's controls go to the job's host", async (t) => {
   assert.equal(posts[0].host, "pc");
 });
 
+test("the fleet's queue shows each run, and the controller moves and cancels one itself", async (t) => {
+  const { page, posts } = await open(t, "#overview");
+  const rows = page.locator('.row[data-key^="ticket-"]');
+  const text = async (i) => (await rows.nth(i).innerText()).replace(/\s+/g, " ");
+  assert.equal(await rows.count(), 5);
+  assert.match(await text(0), /lantern .* starting on /);
+  assert.match(await text(1), /large .* no host it may use has room/);
+  assert.match(await text(4), /its computer hasn't asked for a minute/);
+  const job = (await rows.nth(3).getAttribute("data-key")).slice("ticket-".length);
+  await rows.nth(3).getByRole("button", { name: "Move to front" }).click();
+  await page.locator(`.row:first-child[data-key="ticket-${job}"] .badge`).waitFor({ timeout: 4000 });
+  await rows.nth(0).getByRole("button", { name: "Cancel" }).click();
+  await page.getByRole("button", { name: "Cancel job" }).click();
+  await page.locator(`[data-key="ticket-${job}"]`).waitFor({ state: "detached", timeout: 4000 });
+  assert.equal(await rows.count(), 4);
+  assert.deepEqual(posts, ["front", "cancel"].map((what) => ({ path: `/api/fleet/queue/${job}/${what}`, host: undefined })));
+});
+
 test("a control's reply stays until the host reports after it", async (t) => {
   const page = await browser.newPage();
   t.after(() => page.close());

@@ -170,6 +170,7 @@ type world struct {
 	priorities *dash.Priorities // State.Priorities
 	hostsOff   map[string]dash.HostOff
 	hostLimits map[string]dash.HostLimits
+	fleetQueue []dash.Ticket
 	updates    *dash.UpdateInfo
 }
 
@@ -631,7 +632,7 @@ func (w *world) finish(name, about string) Scenario {
 	return Scenario{
 		Name:  name,
 		About: about,
-		State: dash.State{Machines: append([]dash.Machine{*m}, w.others...), Boxes: boxes, Jobs: state, Cloud: w.cloud, Controller: w.control, Source: w.source, Priorities: w.priorities, HostsOff: w.hostsOff, HostLimits: w.hostLimits, Asks: w.asks, Now: w.now, Updates: w.updates},
+		State: dash.State{Machines: append([]dash.Machine{*m}, w.others...), Boxes: boxes, Jobs: state, Cloud: w.cloud, Controller: w.control, Source: w.source, Priorities: w.priorities, HostsOff: w.hostsOff, HostLimits: w.hostLimits, FleetQueue: w.fleetQueue, Asks: w.asks, Now: w.now, Updates: w.updates},
 		Jobs:  dash.JobsPage{Jobs: done},
 		Day:   w.historyFor(dash.RangeDay, done),
 		Week:  w.historyFor(dash.RangeWeek, done),
@@ -990,6 +991,35 @@ func buildCloud(w *world) {
 	w.priorities = &dash.Priorities{Hosts: map[string]int{"pc": 2, "studio": 2, "modal": -1}, By: "owner@example.com", At: &saved}
 	w.hostsOff = map[string]dash.HostOff{"modal-gpu": {By: "owner@example.com", At: &off}}
 	w.hostLimits = map[string]dash.HostLimits{"modal-spare": {CapUSD: ptr(20.0), By: "owner@example.com", At: &off}}
+	w.fleetLine()
+}
+
+// ticket adds a run that has waited in the fleet's queue since ago, for why ("" when a place is
+// kept for it on the last of hosts).
+func (w *world) ticket(r *repo, size, why string, ago time.Duration, hosts ...string) *dash.Ticket {
+	at := w.now.Add(-ago)
+	t := dash.Ticket{Job: r.short + "." + at.Format("20060102-150405") + "-" + w.hex(4), At: at, Size: size, GPU: size == "gpu",
+		Agent: agentFor(r, w.rnd), Hosts: hosts, State: "waiting", Why: why}
+	t.Agent.Worktree = ""
+	if why == "" {
+		t.State, t.Host = "reserved", hosts[len(hosts)-1]
+	} else {
+		t.Position = 1
+		for _, o := range w.fleetQueue {
+			t.Position = max(t.Position, o.Position+1)
+		}
+	}
+	w.fleetQueue = append(w.fleetQueue, t)
+	return &w.fleetQueue[len(w.fleetQueue)-1]
+}
+
+func (w *world) fleetLine() {
+	w.ticket(lantern, "medium", "", 9*time.Minute, "pc", "modal")
+	w.ticket(orbit, "large", dash.RefusedFull, 7*time.Minute, "pc", "modal", "daytona")
+	w.ticket(sparrow, "gpu", dash.RefusedGPUBusy, 4*time.Minute, "pc")
+	w.ticket(tidepool, "small", dash.RefusedFull, 40*time.Second, "pc", "modal", "daytona")
+	t := w.ticket(orbit, "medium", dash.RefusedFull, 26*time.Minute, "pc", "modal")
+	t.Asleep, t.Position = true, 0
 }
 
 func buildLost(w *world) {
@@ -1066,6 +1096,7 @@ func buildController(w *world) {
 	w.cloudJob("modal", lantern, 0, "feat/resumable-sync", 16*time.Minute, 6*time.Minute, ptr(0))
 	saved := w.now.Add(-3 * time.Hour)
 	w.priorities = &dash.Priorities{Hosts: map[string]int{"pc": 2, "lab-server": 1, "modal": 1}, By: "owner@example.com", At: &saved}
+	w.fleetLine()
 }
 
 // Logs.

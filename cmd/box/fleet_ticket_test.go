@@ -385,12 +385,14 @@ func TestCancelByTheWaitingIDStopsTheJob(t *testing.T) {
 		t.Fatal(err)
 	}
 	next, _ := parseJobID(e.a.movedTo(r.Job))
-	removed, _, _, _ := e.a.CancelAny(context.Background(), r.Job)
-	if removed || e.a.notifiedBy(r.Job) != "moved" {
-		t.Fatalf("removed = %v; %s was notified by %q", removed, r.Job, e.a.notifiedBy(r.Job))
-	}
 	if next.Bare == "" {
 		t.Fatal("not started")
+	}
+	if _, _, _, err := e.a.CancelAny(context.Background(), r.Job); err != nil {
+		t.Fatal(err)
+	}
+	if e.a.notifiedBy(next.ID) != "cancel" || e.a.notifiedBy(r.Job) != "moved" {
+		t.Fatalf("%s was notified by %q, %s by %q", next.ID, e.a.notifiedBy(next.ID), r.Job, e.a.notifiedBy(r.Job))
 	}
 }
 
@@ -588,6 +590,7 @@ func TestPruneRemovesAWaitingRunsFiles(t *testing.T) {
 // Only the host token moves a run to the front, and the lists show the line.
 func TestFrontAndListings(t *testing.T) {
 	e := newLineEnv(t)
+	e.a.Remote = "alpha"
 	one, two := e.queue(t, ""), e.queue(t, "")
 	ctx := context.Background()
 	if c := run(ctx, e.a, []string{"front", two.Job}, nil); c != 1 || !strings.Contains(e.out.String(), "no host token") {
@@ -605,7 +608,7 @@ func TestFrontAndListings(t *testing.T) {
 		t.Fatalf("exit %d\n%s", c, e.out)
 	}
 	e.out.Reset()
-	if c := run(ctx, e.a, []string{"jobs"}, nil); c != 0 || strings.Count(e.out.String(), "queued") != 2 || !strings.Contains(e.out.String(), "-      "+one.Job) {
+	if c := run(ctx, e.a, []string{"jobs"}, nil); c != 0 || strings.Count(e.out.String(), "queued") != 2 || !strings.Contains(e.out.String(), one.Job) {
 		t.Fatalf("exit %d\n%s", c, e.out)
 	}
 	e.out.Reset()

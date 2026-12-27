@@ -28,6 +28,7 @@ const S = {
   updates: null, // { latest, checkedAt } from boxd's last stable release check, or null
   cloudHosts: new Map(), // cloud hosts by name, as box last reported them (dash.CloudHost)
   cloudPaused: false, // the page's pause on cloud launches
+  fleetQueue: [], // runs waiting in the controller's queue, in line order (dash.Ticket)
   controller: null, // the fleet controller's requests today (dash.ControllerUsage), or null
   priorities: null, // the fleet's tier list (dash.Priorities), or null without a controller
   asks: [], // computers asking to use this host (dash.Ask); none on Cloudflare
@@ -218,7 +219,7 @@ function applyCloud(c) {
   S.controller = c.controller || null;
 }
 
-// The controller's tier list, hosts off and cloud limits, of a state or an EventFleet (dash.FleetState). boxd's
+// The controller's tier list, hosts off, cloud limits and queue, of a state or an EventFleet (dash.FleetState). boxd's
 // come in order, so each is taken. A poll answered on Cloudflare before a save and read after it has
 // them as they were: keep what was saved.
 function applyFleet(f, oldOff = false, oldLimits = false) {
@@ -226,6 +227,7 @@ function applyFleet(f, oldOff = false, oldLimits = false) {
   if (!S.orderSaving && !oldOrder) S.priorities = f.priorities || null;
   if (!oldOff) S.hostsOff = f.hostsOff || {};
   if (!oldLimits) S.hostLimits = f.hostLimits || {};
+  S.fleetQueue = f.fleetQueue || [];
 }
 
 let es = null;
