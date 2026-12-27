@@ -620,7 +620,9 @@ func (s *MemServer) serveQueue(w http.ResponseWriter, r *http.Request, now time.
 		return false
 	}
 	switch {
-	case remove: // box cancels its own or says a run ended; a host's page cancels anyone's
+	case remove, check, action == "start", action == "release":
+		// box for the runs on its own computer, or a PC's boxd for those in its own queue (#850); a
+		// host's page cancels anyone's.
 		if !s.authorizeAny(w, r) {
 			return true
 		}
@@ -701,7 +703,7 @@ func (s *MemServer) serveQueue(w http.ResponseWriter, r *http.Request, now time.
 		a := TicketAnswer{Job: job, State: TicketGone}
 		if t != nil {
 			tok, _ := parseBearer(r.Header.Get("Authorization"))
-			if t.State == TicketStarted && constantEqual(tok, s.HostToken) {
+			if t.State == TicketStarted && constantEqual(tok, s.HostToken) && r.URL.Query().Get("ended") != "1" {
 				writeError(w, http.StatusConflict, "started", "It started already, so cancel the job on its host.")
 				return true
 			}
