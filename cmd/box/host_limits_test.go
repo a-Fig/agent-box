@@ -25,7 +25,9 @@ func limitsApp(t *testing.T, hostToken bool) (a *App, dir string, runner *fakeRu
 	a, _, _, dir = cloudDispatchTestApp(t, newFakeFleet(t), []fleetHost{host}, runner.doHTTP)
 	posts = &usagePosts{}
 	a.Post, a.dashboardURL = posts.post, "https://pc.example.com"
-	managerSrv = httptest.NewServer(&controller.MemServer{HostToken: "host-secret", ClientToken: "client-secret"})
+	// The month the fake runner counts.
+	november := func() time.Time { return time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC) }
+	managerSrv = httptest.NewServer(&controller.MemServer{HostToken: "host-secret", ClientToken: "client-secret", Now: november})
 	t.Cleanup(managerSrv.Close)
 	conf, err := agentBoxConfigDir()
 	if err != nil {
@@ -221,13 +223,13 @@ func TestSpentCorrection(t *testing.T) {
 	if h := posts.got()[len(posts.got())-1].Host; h == nil || h.SpentAdjust == nil || h.SpentAdjust.USD != 5 || math.Abs(h.Budget.SpentUSD-8.12) > 1e-9 {
 		t.Errorf("reported %+v", h)
 	}
-	// 3.16 is the runner's own estimate, running jobs' included.
+	// The manager has 3.12, the runner's ended jobs, and none running.
 	hosts("9", 0)
 	f, err := mgr.Fleet(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := f.Limits["my-modal"].SpentAdjust; got == nil || *got != (dash.SpentAdjust{Month: "2026-11", USD: 5.84}) || len(runner.puts()) != 2 {
+	if got := f.Limits["my-modal"].SpentAdjust; got == nil || *got != (dash.SpentAdjust{Month: "2026-11", USD: 5.88}) || len(runner.puts()) != 2 {
 		t.Errorf("after --spent 9: %+v, puts %v", got, runner.puts())
 	}
 	hosts("-1", 1)

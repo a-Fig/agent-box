@@ -28,7 +28,7 @@ const (
 // ticketLine is the part of the controller's client that a waiting ticket needs.
 type ticketLine interface {
 	CheckTickets(ctx context.Context, jobs []string) ([]controller.TicketAnswer, error)
-	StartTicket(ctx context.Context, job, host string) (controller.TicketAnswer, error)
+	StartTicket(ctx context.Context, job, host string, spend *controller.SpendReport) (controller.TicketAnswer, error)
 	ReleaseTicket(ctx context.Context, job string, r controller.TicketRelease) (controller.TicketAnswer, error)
 	EndTicket(ctx context.Context, job string) error
 }
@@ -175,7 +175,7 @@ func (w *Watcher) startTurn(ctx context.Context, it *queued) error {
 	}
 	ctx, cancel := context.WithTimeout(ctx, fleetTimeout)
 	defer cancel()
-	_, err := w.Tickets.StartTicket(ctx, it.Ticket, t.Host)
+	_, err := w.Tickets.StartTicket(ctx, it.Ticket, t.Host, nil)
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	var api *controller.APIError

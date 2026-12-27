@@ -69,8 +69,22 @@ func spentAdjust(p cloudProbeResponse, usd float64) (dash.SpentAdjust, error) {
 	return dash.SpentAdjust{Month: p.Budget.Month, USD: math.Round((usd-estimate)*1e6) / 1e6}, nil
 }
 
-// probeWithLimits is probeStatus of a runner that has the host's limits first.
+// probeWithLimits is probeStatus of a runner that has the host's limits first, with the fleet
+// controller's count of its spend and jobs where there is one.
 func (c *cloudHost) probeWithLimits(ctx context.Context) (fleetCandidate, cloudProbeResponse) {
+	return c.probeCounted(ctx, "")
+}
+
+// probeCounted is probeWithLimits after the job of the ticket ended.
+func (c *cloudHost) probeCounted(ctx context.Context, ended string) (fleetCandidate, cloudProbeResponse) {
+	cand, p := c.probeLimited(ctx)
+	if cand.Reachable && cand.Error == "" && p.LimitsError == "" && cand.Unavailable != limitsUnknown {
+		c.count(ctx, &cand, &p, ended)
+	}
+	return cand, p
+}
+
+func (c *cloudHost) probeLimited(ctx context.Context) (fleetCandidate, cloudProbeResponse) {
 	cand, p := c.probeStatus(ctx)
 	if c.host.limitsUnread && cand.Unavailable == "" {
 		cand.Unavailable = limitsUnknown
@@ -125,7 +139,8 @@ func (a *App) planLimits(ctx context.Context, host fleetHost, given map[string]a
 	if err != nil {
 		return nil, fmt.Errorf("the fleet controller may keep %s's limits and didn't answer, so nothing was changed: %w", host.Name, err)
 	}
-	if !has || (fleetOrder{Limits: f.Limits}).hostLimits(host) == nil {
+	_, counts := f.Spend[notesID(host.Name, host.ControllerID)] // then the correction is of its total
+	if !has || (fleetOrder{Limits: f.Limits}).hostLimits(host) == nil && !(counts && l.SpentAdjust != nil) {
 		return none, nil
 	}
 	client, err := a.hostTokenClient()

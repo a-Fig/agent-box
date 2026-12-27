@@ -116,6 +116,20 @@ type SpentAdjust struct {
 	USD   float64 `json:"usd"`
 }
 
+// CloudSpend is what the fleet controller counts of a cloud host, for every laptop (#874): the page
+// shows it in place of the last report's own figures.
+type CloudSpend struct {
+	Month string `json:"month"`
+	// SpentUSD is what ended jobs cost, with the owner's correction, AdjustUSD. RunningUSD is what
+	// the Running jobs have cost so far.
+	SpentUSD      float64 `json:"spentUSD"`
+	RunningUSD    float64 `json:"runningUSD"`
+	AdjustUSD     float64 `json:"adjustUSD"`
+	Running       int     `json:"running"`
+	CapUSD        float64 `json:"capUSD"` // 0 is no cap
+	MaxConcurrent int     `json:"maxConcurrent"`
+}
+
 // FleetState is EventFleet's data: State's copy of what the fleet controller keeps for every
 // laptop, the tier list, which hosts are off, the cloud hosts' limits and the queue.
 type FleetState struct {
@@ -123,6 +137,7 @@ type FleetState struct {
 	HostsOff   map[string]HostOff    `json:"hostsOff,omitempty"`
 	HostLimits map[string]HostLimits `json:"hostLimits,omitempty"`
 	FleetQueue []Ticket              `json:"fleetQueue,omitempty"`
+	CloudSpend map[string]CloudSpend `json:"cloudSpend,omitempty"`
 }
 
 // CloudPauseBody is POST /api/cloud/pause. The reply is the CloudState.

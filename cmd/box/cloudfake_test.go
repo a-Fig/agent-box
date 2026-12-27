@@ -2116,7 +2116,7 @@ func TestCloudUsageReportedToBoxdBestEffort(t *testing.T) {
 	hits := srv.probeHits
 	srv.mu.Unlock()
 	ch, _ := a.newCloudHost(hosts[0])
-	ch.reportUsage(context.Background())
+	ch.reportUsage(context.Background(), "")
 	srv.mu.Lock()
 	defer srv.mu.Unlock()
 	if srv.probeHits != hits {

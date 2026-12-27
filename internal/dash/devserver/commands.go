@@ -142,6 +142,19 @@ func (s *server) handleHostLimits(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	st.HostLimits = next
+	if v, ok := st.CloudSpend[id]; ok { // as the controller counts them
+		if b.SpentAdjust != nil && b.SpentAdjust.Month == v.Month {
+			v.SpentUSD, v.AdjustUSD = v.SpentUSD-v.AdjustUSD+b.SpentAdjust.USD, b.SpentAdjust.USD
+		}
+		if b.CapUSD != nil {
+			v.CapUSD = *b.CapUSD
+		}
+		if b.MaxConcurrent != nil {
+			v.MaxConcurrent = *b.MaxConcurrent
+		}
+		st.CloudSpend = maps.Clone(st.CloudSpend)
+		st.CloudSpend[id] = v
+	}
 	s.publishFleet()
 	s.mu.Unlock()
 	writeJSON(w, http.StatusOK, b)
@@ -182,7 +195,7 @@ func (s *server) handleTicket(w http.ResponseWriter, r *http.Request) {
 // publishFleet sends what the fleet controller keeps; s.mu is held.
 func (s *server) publishFleet() {
 	st := &s.sc.State
-	s.publish(dash.EventFleet, dash.FleetState{Priorities: st.Priorities, HostsOff: st.HostsOff, HostLimits: st.HostLimits, FleetQueue: st.FleetQueue})
+	s.publish(dash.EventFleet, dash.FleetState{Priorities: st.Priorities, HostsOff: st.HostsOff, HostLimits: st.HostLimits, FleetQueue: st.FleetQueue, CloudSpend: st.CloudSpend})
 }
 
 func (s *server) queueCommand(w http.ResponseWriter, r *http.Request) {

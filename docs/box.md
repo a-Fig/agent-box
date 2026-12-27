@@ -479,7 +479,9 @@ paths, from 48 hours to anything up to 7 days (`"7d"`). A file with only `keep_f
 
 - **A cloud host's limits.** With a fleet manager they can be set on the host's page from any browser
   (#564). `box` gives them to the runner before it next starts a run there, and sends no runs to one
-  that refuses them ([cloud.md](cloud.md#changing-the-limits-on-the-dashboard)).
+  that refuses them ([cloud.md](cloud.md#changing-the-limits-on-the-dashboard)). The manager also keeps the
+  month's spend and running jobs, for all laptops together, and no run starts on a cloud host while it
+  doesn't answer ([cloud.md](cloud.md#one-count-for-every-computer), #874).
 
 ### Overflow hosts and waking on demand
 

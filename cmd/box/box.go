@@ -1640,7 +1640,7 @@ func (a *App) runOnHost(ctx context.Context, o RunOpts, sz mode.Size, targetHost
 		return JobResult{State: statePaused, Code: exitPaused}, &turnAwayInfo{msg: msg, draining: true}, nil
 	}
 	if prepared != nil {
-		if lost := a.confirmStart(ctx, prepared.ticket, pubID, targetHost, o.New); lost != nil {
+		if lost := a.confirmStart(ctx, prepared.ticket, pubID, targetHost, o.New, nil); lost != nil {
 			if prior != "" {
 				a.restoreExpiry(ctx, box, job, prior)
 			}

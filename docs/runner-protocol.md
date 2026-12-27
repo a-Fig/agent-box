@@ -60,6 +60,8 @@ client code above it is the same as for Modal (#771).
 
 - **State** is `cloud/<host>/` in the state directory beside box's job files: the limits, the pause,
   each job with its cost, and ended jobs' logs. A lock file orders the `box` processes that share it.
+  With a fleet manager, that adds up every computer's spend and jobs and checks the cap (#874); `source`
+  there is this computer's ID in its count.
 - **The job** runs under a script in the sandbox that writes its log, report and exit code to files.
   Any `box` process can read them, so none has to stay. Each sandbox has a time limit at the service,
   set before the job starts, which deletes it if no `box` comes back.
@@ -91,6 +93,10 @@ Reports runner availability, supported sizes, concurrency, pause state, timeout 
     - `capUSD` (`number`): configured monthly cap
     - `creditUSD` (`number`): remaining or monthly credit reference
     - `warnAt` (`number`): warning threshold fraction (e.g. `0.75`)
+    - `settledUSD` (`number`, optional): `spentUSD` without the correction, from [box as the runner](#a-runner-inside-box)
+
+With a fleet manager that counts spend, box reports these figures to it and goes by its answer (#874,
+[controller-protocol.md](controller-protocol.md#post-v1hostsidspend)).
 
 ### `POST /v1/jobs`
 
@@ -107,6 +113,7 @@ Submits a job for execution. Uses `multipart/form-data` with two parts:
    - `reason` (`string`): agent's reason for running remotely
    - `source` (`dash.SourceRevision`): exact JSON fields `commit`, `dirty`, `snapshotCommit` from [`internal/dash/types.go`](../internal/dash/types.go)
    - `reportCmd` (`string,omitempty`): bash that the runner runs in the checkout once the command ends or times out, for at most 10 seconds; what it prints comes back as the job's `report`. `box` sends the script that cuts the job's test reports down for the [failure digest](DESIGN.md#failure-digest), its output packed with gzip and base64 (#719). In sandbox mode without `keepSec`, the sandbox can end with the job's timeout before this runs, and then there is no `report`. A runner from before this ignores it, and its jobs have no digest
+   - `counted` (`bool`, optional): the fleet manager has checked the cap and jobs at once. Sent only to [box as the runner](#a-runner-inside-box), which then skips its own check of both, but takes no job at a cap of `0`. Modal's runner always checks its own
 2. `bundle` (`application/octet-stream`): `git bundle` bytes containing the worktree snapshot at `refs/agent-box/<ref>`.
 
 - **Responses:**

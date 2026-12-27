@@ -618,6 +618,9 @@ func (a *App) changeHost(ctx context.Context, name string, c hostChange) error {
 		if !cand.Reachable || cand.Error != "" {
 			return fmt.Errorf("%s didn't say what it has counted, so nothing was changed: %s", name, cand.Error)
 		}
+		if ch.count(ctx, &cand, &p, ""); cand.Unavailable == spendUnknown {
+			return fmt.Errorf("%s: nothing was changed: %s", name, spendUnknown)
+		}
 		adj, err := spentAdjust(p, *c.Spent)
 		if err != nil {
 			return fmt.Errorf("%s: %w", name, err)

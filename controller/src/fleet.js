@@ -266,7 +266,7 @@ export class Fleet {
       const rows = this.#sql.exec("SELECT id, state, seen_at FROM hosts").toArray();
       this.#rooms = new Map(rows.map((row) => [row.id, roomOf(JSON.parse(row.state), Date.parse(row.seen_at))]));
     }
-    return { prio: this.priorities().hosts, off: this.hostsOff(), paused: this.cloudPause().paused, rooms: this.#rooms };
+    return { prio: this.priorities().hosts, off: this.hostsOff(), paused: this.cloudPause().paused, rooms: this.#rooms, limits: this.hostLimits() };
   }
 
   #pollSec(nowMs) {
@@ -308,6 +308,8 @@ export class Fleet {
       if (Object.keys(limits).length) state.hostLimits = limits;
       const queue = this.#queue.view(now.getTime(), this.#queueFleet());
       if (queue.length) state.fleetQueue = queue;
+      const spend = this.#queue.spend(now.getTime(), this.#queueFleet());
+      if (Object.keys(spend).length) state.cloudSpend = spend;
       return jsonResponse(200, state);
     }
     if (matched.route === "job") {
@@ -551,6 +553,8 @@ export class Fleet {
       if (Object.keys(limits).length) fleet.limits = limits;
       const queue = this.#queue.view(now.getTime(), this.#queueFleet());
       if (queue.length) fleet.queue = queue;
+      const spend = this.#queue.spend(now.getTime(), this.#queueFleet());
+      if (Object.keys(spend).length) fleet.spend = spend;
       return jsonResponse(200, fleet);
     }
     if (matched.route.startsWith("queue")) {
@@ -567,6 +571,9 @@ export class Fleet {
     }
     if (matched.route === "host_limits") {
       return this.#setHostLimits(matched.rawId, await readJSON(request), nowIso);
+    }
+    if (matched.route === "host_spend") {
+      return this.#queue.report(matched.rawId, await readJSON(request), now.getTime(), this.#queueFleet());
     }
 
     if (matched.route === "notes") {
