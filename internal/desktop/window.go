@@ -42,7 +42,7 @@ func Run(ctx context.Context, opts Options) error {
 	// opened only for a document of ours.
 	var mu sync.Mutex
 	at := ""
-	after := beforeWindow()
+	beforeWindow()
 	var w glaze.WebView
 	w, err = glaze.NewWithOptions(glaze.Options{
 		OnClose: func() { w.Terminate() },
@@ -52,7 +52,6 @@ func Run(ctx context.Context, opts Options) error {
 			mu.Unlock()
 		},
 	})
-	after()
 	if err != nil {
 		return err
 	}

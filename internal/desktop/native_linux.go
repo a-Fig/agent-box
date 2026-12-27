@@ -8,7 +8,7 @@ import "github.com/crgimenes/glaze"
 
 type linuxNative struct{}
 
-func beforeWindow() (after func()) { return func() {} }
+func beforeWindow() {}
 
 func newNative(glaze.WebView) native { return linuxNative{} }
 

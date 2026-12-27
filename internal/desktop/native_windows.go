@@ -2,7 +2,6 @@ package desktop
 
 import (
 	"log"
-	"os"
 	"unsafe"
 
 	"github.com/crgimenes/glaze"
@@ -26,19 +25,11 @@ const (
 	iconBig   = 1
 )
 
-// beforeWindow runs WebView2's GPU work in its browser process rather than a process of its own,
-// as Murmur's app does: about 120 MB less memory at idle, and a dashboard needs no isolated GPU.
-// Someone who sets the variable themselves is left to it. The runtime reads it as the web view is
-// made; what this returns puts it back, so a browser the window opens doesn't inherit it.
-func beforeWindow() (after func()) {
-	setProcessAppID() // the Start menu shortcut's (launcher_windows.go)
-	const env = "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"
-	if _, set := os.LookupEnv(env); set {
-		return func() {}
-	}
-	os.Setenv(env, "--in-process-gpu")
-	return func() { os.Unsetenv(env) }
-}
+// beforeWindow takes the Start menu shortcut's identity (launcher_windows.go).
+//
+// The web view keeps its GPU process: with --in-process-gpu, which saves about 20 MB, WebView2 159
+// draws a select's list as an empty black box (2026-12-26, #870).
+func beforeWindow() { setProcessAppID() }
 
 type winNative struct{ hwnd windows.HWND }
 
