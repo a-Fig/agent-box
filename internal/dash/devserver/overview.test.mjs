@@ -130,7 +130,6 @@ test("a host's page and Overview give the same room", async (t) => {
 test("a cloud host counts a job that started after its runner was last asked, and none it had stopped counting", async (t) => {
   const at = (running, minutes) => (st) => {
     const j = st.jobs.find((j) => j.machine === "cloud/modal" && j.state === "running");
-    delete st.cloudSpend; // without a controller's count
     Object.assign(st.cloud[0], { running, maxConcurrent: 1, reportedAt: new Date(Date.parse(j.startedAt) + minutes * 60e3).toISOString() });
   };
   const since = await overview(t, at(0, -5));
@@ -143,7 +142,7 @@ test("a cloud host counts a job that started after its runner was last asked, an
 test("a cloud host goes by the controller's count for every laptop, and a job from the minute since", async (t) => {
   const counts = (running, ago) => (st) => {
     st.jobs.find((j) => j.machine === "cloud/modal" && j.state === "running").startedAt = new Date(Date.parse(st.now) - ago * 1000).toISOString();
-    st.cloudSpend[st.cloud[0].id || "modal"] = { ...st.cloudSpend.modal, running, maxConcurrent: 4 };
+    st.cloudSpend = { modal: { month: "2026-12", spentUSD: 3, runningUSD: 0, capUSD: 25, running, maxConcurrent: 4 } };
   };
   const says = async (running, ago) => text(lane((await overview(t, counts(running, ago))).page, "modal"));
   assert.match(await says(3, 600), /^modal Room for 1 job 3 of 4 jobs /, "other laptops' jobs too");
@@ -157,11 +156,11 @@ test("a host with a queue wait says so beside its room", async (t) => {
     const pc = st.machines.find((m) => m.id === "pc");
     st.hostLimits = { [pc.controllerId || "pc"]: { queueWaitSec: 120 }, modal: { queueWaitSec: 300 }, "modal-spare": { queueWaitSec: 300 } };
   });
-  assert.match(await lane(page, "Gaming PC").locator(".lane-state").innerText(), /^Room for .*, after a 2 min wait$/);
-  assert.equal(await lane(page, "modal").locator(".lane-state").innerText(), "Room for 3 jobs, after a 5 min wait");
+  assert.match(await lane(page, "Gaming PC").locator(".lane-state").innerText(), /^Room for .*, after up to 2 min in the queue$/);
+  assert.equal(await lane(page, "modal").locator(".lane-state").innerText(), "Room for 3 jobs, after up to 5 min in the queue");
   const full = await overview(t, (st) => {
     st.hostLimits = { modal: { queueWaitSec: 300 } };
-    st.cloudSpend.modal = { ...st.cloudSpend.modal, running: 4 };
+    Object.assign(st.cloud[0], { running: 4, maxConcurrent: 4 });
   });
   assert.equal(await lane(full.page, "modal").locator(".lane-state").innerText(), "No room");
 });
@@ -192,7 +191,10 @@ test("the last jobs to end come first under Finished, and only a failure has a c
 });
 
 test("no width of window cuts away a job's title or what a host's line says", async (t) => {
-  const { page } = await overview(t, (st) => (st.machines[0].name = "a host name of the 40 letters it can have"));
+  const { page } = await overview(t, (st) => {
+    st.machines[0].name = "a host name of the 40 letters it can have";
+    st.hostLimits = Object.fromEntries([...st.machines.map((m) => m.controllerId || m.id), ...st.cloud.map((c) => c.id || c.name)].map((id) => [id, { queueWaitSec: 86400 }]));
+  });
   for (const width of [1536, 1200, 1199, 800, 390]) {
     await page.setViewportSize({ width, height: 864 });
     const got = await page.evaluate(() => ({

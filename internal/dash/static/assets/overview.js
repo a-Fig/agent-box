@@ -98,7 +98,7 @@ const OFF = { state: "Turned off", tip: "Turned off on Connections, so box sends
 // What a host with room adds when a run waits for another host before it may go there (#886).
 function waitFor(id, room) {
   const n = room ? queueWait(id) : 0;
-  return n ? { state: ", after a " + n + " min wait", tip: " Its queue wait is " + n + " min: a run that can wait gives another host up to that long before it starts here." } : { state: "", tip: "" };
+  return n ? { state: ", after up to " + n + " min in the queue", tip: " Its queue wait is " + n + " min: a run that can wait gives another host up to that long before it starts here." } : { state: "", tip: "" };
 }
 
 const SIZES = ["large", "medium", "small", "mini"];

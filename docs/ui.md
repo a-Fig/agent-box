@@ -103,7 +103,7 @@ out). It says each fact once and leaves the rest a click away:
   a spend cap reached, not heard from lately, a job in the host's own queue holding the next room). The host's page gives the same room. Its bar has a block for each box, as wide as the box's
   CPUs: solid runs a job, hatched is idle, grey is frozen. A cloud host's has one for each job it may
   run at once, filled by the controller's count for every laptop (#874), or without one the runner's
-  own, which `box` reports before a launch, and the jobs that started since. A host with a queue wait
+  own, which `box` reports before a launch, and the jobs sent there since (one that waited in the queue shows at the next count). A host with a queue wait
   (#886) says how long beside its room. The line ends in the PC's mode switch or the cloud host's spend this month. A host
   where boxd doesn't run in WSL (`noTray`), such as a Linux server from `provision/setup-host.sh`,
   has no tray by design, so its mode reads as fixed. A PC whose tray stopped or never started still

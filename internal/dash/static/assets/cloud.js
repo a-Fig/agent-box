@@ -47,8 +47,9 @@ function estimate(c) {
 }
 
 // How many jobs run on it: the controller's count for every laptop, which boxd reads once a minute,
-// or without one the runner's own, which box reports before a launch; and the jobs that started
-// since. A job whose end nobody saw stays running here, so the count is trusted over older ones; a
+// or without one the runner's own, which box reports before a launch; and the jobs sent there since.
+// A job's start is when box was asked for it, so one that waited in the queue shows at the next
+// count. A job whose end nobody saw stays running here, so the count is trusted over older ones; a
 // minute's grace on the runner's, as boxd's cloudJobGrace, as a probe takes a while.
 function cloudRunning(c) {
   const js = jobsOf((j) => j.state === "running" && j.machine === "cloud/" + c.name);
