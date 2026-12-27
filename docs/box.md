@@ -207,7 +207,8 @@ isolated checkout.
   evicting oldest first.
 - **Dropped pulls and launch recovery.** When its connection drops, `box pull` goes on from the byte
   each file reached (#878), and gives up after 40 seconds of refused tries, or up to 4 minutes of
-  silent ones. It says how far it is every 10 seconds. `box` retries a launch once if Incus image
+  silent ones. It says how far it is every 10 seconds. A pipe comes as an empty file, since reading
+  one makes its box undeletable in Incus. `box` retries a launch once if Incus image
   lookup hits EOF; if a launch still fails after a disconnect, check `box ls` and remove any orphan
   with `box rm`.
 

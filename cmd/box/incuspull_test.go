@@ -24,16 +24,28 @@ type fakeTree struct {
 	f     *fakeIncusAPI
 	files map[string][]byte // by path; a directory's is nil
 	odd   map[string]string // "symlink", "pipe", or "gone" for one deleted since the listing
+	busy  int               // how many HEADs to answer as Incus does for a box that is stopping
 	mod   time.Time
 	// before runs ahead of each GET of a file, the nth of it, and says whether it has answered.
 	before func(w http.ResponseWriter, r *http.Request, path string, nth int) bool
 
 	mu   sync.Mutex
+	hung []string // the pipes it was made to read
 	gets map[string]int
 }
 
 func (s *fakeTree) serve(w http.ResponseWriter, r *http.Request) {
 	p := r.URL.Query().Get("path")
+	s.mu.Lock()
+	busy := r.Method == "HEAD" && s.busy > 0
+	if busy {
+		s.busy--
+	}
+	s.mu.Unlock()
+	if busy {
+		w.WriteHeader(500)
+		return
+	}
 	b, ok := s.files[p]
 	kind := "file"
 	if ok && b == nil {
@@ -44,6 +56,9 @@ func (s *fakeTree) serve(w http.ResponseWriter, r *http.Request) {
 		ok, kind, b = true, "symlink", []byte("/work/elsewhere")
 	case "pipe":
 		if r.Method == "GET" {
+			s.mu.Lock()
+			s.hung = append(s.hung, p)
+			s.mu.Unlock()
 			<-r.Context().Done()
 			return
 		}
@@ -106,9 +121,10 @@ func TestPullTree(t *testing.T) {
 		files["/work/r/out/f"+strings.Repeat("x", i)] = []byte(strings.Repeat("line\n", i))
 	}
 	r, s := pullRunner(t, files)
-	s.odd = map[string]string{"/work/r/out/link": "symlink", "/work/r/out/sub/pipe": "pipe", "/work/r/out/tmp": "gone"}
+	s.odd = map[string]string{"/work/r/out/link": "symlink", "/work/r/out/sub/pipe": "pipe"}
+	s.busy = 2
 	local, res := pullOf(t, r, "/work/r/out")
-	if res.Code != 0 || res.Stderr != "box: warning: dropped links and special files: out/link out/sub/pipe\n" {
+	if res.Code != 0 || res.Stderr != "box: warning: dropped links: out/link\n" {
 		t.Fatalf("pull: %+v", res)
 	}
 	got := map[string][]byte{}
@@ -126,6 +142,10 @@ func TestPullTree(t *testing.T) {
 		return nil
 	})
 	delete(files, "/work/r/out2")
+	files["/work/r/out/sub/pipe"] = nil // it comes as an empty file
+	if len(s.hung) > 0 {
+		t.Errorf("read the pipes %q, which jams their box", s.hung)
+	}
 	if !maps.EqualFunc(got, files, bytes.Equal) {
 		t.Errorf("pulled %d entries, want %d: %q", len(got), len(files), slices.Sorted(maps.Keys(got)))
 	}
@@ -208,12 +228,14 @@ func TestPullTreeChangedFileStartsOver(t *testing.T) {
 }
 
 func TestPullTreeErrors(t *testing.T) {
-	r, s := pullRunner(t, map[string][]byte{"/tmp/d": nil, "/tmp/d/x": []byte("x"), "/tmp/bad": nil, "/tmp/bad/..": []byte("x")})
+	r, s := pullRunner(t, map[string][]byte{"/tmp/d": nil, "/tmp/d/x": []byte("x"), "/tmp/bad": nil, "/tmp/bad/..": []byte("x"), "/tmp/less": nil})
+	s.odd["/tmp/less/file"] = "gone"
 	s.odd["/tmp/link"] = "symlink"
 	s.before = func(w http.ResponseWriter, _ *http.Request, _ string, _ int) bool { panic(http.ErrAbortHandler) }
 	for from, want := range map[string]string{
 		"/tmp/none": "Error: file does not exist\n",
 		"/tmp/link": "Error: it is a link to /work/elsewhere; pull that path\n",
+		"/tmp/less": "Error: /tmp/less/file was deleted during the pull\n",
 		"/tmp/bad":  `Error: can't use "/tmp/bad/.." as a local file name` + "\n",
 		"/tmp/d":    "Error: " + keptDropping + ": ",
 	} {

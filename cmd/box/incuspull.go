@@ -2,9 +2,14 @@ package main
 
 // A pull over HTTPS (#878). The incus command's SFTP session waits a round trip for each 32 KB and
 // several for each file: over a line of 540 KB/s with round trips of 150 to 200 ms it copied
-// 170 KB/s, and 56 files of 5 KB in 40 seconds (2026-12-27). One request a file, 16 at a time,
-// fills the line and gets 200 such files in 2 seconds, from a running, frozen or stopped box. A
-// file whose connection drops goes on from the byte it reached.
+// 170 KB/s, and 56 files of 5 KB in 40 seconds (2026-12-27). Asking for 16 files at a time fills
+// the line, from a running, frozen or stopped box. A file whose connection drops goes on from the
+// byte it reached.
+//
+// Each file is asked about before it is read. Incus opens what it reads, and opening a pipe waits
+// for a writer: the read never ends, and Incus then can't delete the box, which keeps its place on
+// the host until someone opens the pipe's other end there (2026-12-27). Incus calls a pipe an empty
+// file, so nothing empty is read: a pipe comes as an empty file.
 
 import (
 	"context"
@@ -49,7 +54,7 @@ type treePull struct {
 
 	mu         sync.Mutex
 	got, total int64
-	left       []string // links and special files, which aren't copied
+	left       []string // links, which aren't copied
 }
 
 // pullTree copies root, a file or directory of an instance, into the directory local.
@@ -65,7 +70,7 @@ func pullTree(files, root, local string, tell func(got, total int64, dropped err
 		}
 		if len(p.left) > 0 {
 			slices.Sort(p.left)
-			fmt.Fprintln(stderr, "box: warning: dropped links and special files: "+strings.Join(p.left, " "))
+			fmt.Fprintln(stderr, "box: warning: dropped links: "+strings.Join(p.left, " "))
 		}
 		return 0, nil
 	}
@@ -112,20 +117,17 @@ func (p *treePull) get(ctx context.Context, from, to string) ([]string, error) {
 			if from == p.root {
 				return nil, errors.New("file does not exist") // as the incus command says it (noFile)
 			}
-			f.close() // deleted since its directory was listed
-			return nil, errors.Join(os.RemoveAll(to))
+			return nil, fmt.Errorf("%s was deleted during the pull", from)
 		case errors.As(err, &refused) && refused.status < 500: // a box that is stopping answers 500
 			return nil, err
 		}
 		if f.n > before {
 			try = 0
 		}
-		// A read of a pipe or socket never answers or fails, and Incus calls both an empty file.
-		if f.n == 0 && (errors.Is(err, errStalled) || try > 0) && p.empty(ctx, from) {
-			p.leave(from)
-			return nil, nil
-		}
 		if try >= len(pullWaits) {
+			if refused != nil { // the connection is fine
+				return nil, err
+			}
 			return nil, fmt.Errorf("%s: %w", keptDropping, err)
 		}
 		p.note(0, err)
@@ -150,17 +152,20 @@ func (p *treePull) try(ctx context.Context, from string, f *pulledFile) (names [
 			err = fmt.Errorf("%w for %v", errStalled, pullStall)
 		}
 	}()
-	req, err := http.NewRequestWithContext(ctx, "GET", p.h.addr+p.files+url.QueryEscape(from), nil)
-	if err != nil {
-		return nil, err
-	}
-	if f.n > 0 {
-		req.Header.Set("Range", fmt.Sprintf("bytes=%d-", f.n))
-		if f.modified != "" { // a file that has changed comes whole
-			req.Header.Set("If-Range", f.modified)
+	if f.f == nil {
+		resp, err := p.ask(ctx, "HEAD", from, f)
+		if err != nil {
+			return nil, err
+		}
+		resp.Body.Close()
+		switch { // the GET tells why for a 404, which this has no body to
+		case resp.StatusCode >= 500:
+			return nil, &apiError{resp.StatusCode, "incus answered " + resp.Status}
+		case resp.StatusCode == http.StatusOK && resp.Header.Get("X-Incus-Type") == "file" && resp.ContentLength == 0:
+			return nil, f.start(resp.Header)
 		}
 	}
-	resp, err := p.h.client.Do(req)
+	resp, err := p.ask(ctx, "GET", from, f)
 	if err != nil {
 		return nil, err
 	}
@@ -205,23 +210,22 @@ func (p *treePull) try(ctx context.Context, from string, f *pulledFile) (names [
 	return nil, err
 }
 
-// empty says whether Incus takes path for a file with nothing in it.
-func (p *treePull) empty(ctx context.Context, path string) bool {
-	ctx, cancel := context.WithTimeout(ctx, pullStall)
-	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, "HEAD", p.h.addr+p.files+url.QueryEscape(path), nil)
+// ask makes one request for from, for what f doesn't have yet.
+func (p *treePull) ask(ctx context.Context, method, from string, f *pulledFile) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, method, p.h.addr+p.files+url.QueryEscape(from), nil)
 	if err != nil {
-		return false
+		return nil, err
 	}
-	resp, err := p.h.client.Do(req)
-	if err != nil {
-		return false
+	if f.n > 0 {
+		req.Header.Set("Range", fmt.Sprintf("bytes=%d-", f.n))
+		if f.modified != "" { // a file that has changed comes whole
+			req.Header.Set("If-Range", f.modified)
+		}
 	}
-	resp.Body.Close()
-	return resp.StatusCode == http.StatusOK && resp.Header.Get("X-Incus-Type") == "file" && resp.ContentLength == 0
+	return p.h.client.Do(req)
 }
 
-// leave notes a link or special file, by its path from what is pulled.
+// leave notes a link, by its path from what is pulled.
 func (p *treePull) leave(from string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -255,6 +259,9 @@ func (f *pulledFile) start(h http.Header) error {
 	if f.f == nil {
 		mode, _ := strconv.ParseUint(h.Get("X-Incus-Mode"), 8, 32)
 		f.f, f.err = os.OpenFile(f.path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, os.FileMode(mode)&0o777|0o600)
+		if errors.Is(f.err, os.ErrExist) { // the directory is new, so this pull made it
+			f.err = fmt.Errorf("two files are called %s but for upper and lower case, which this computer can't keep apart", filepath.Base(f.path))
+		}
 		return f.err
 	}
 	if f.err = f.f.Truncate(0); f.err == nil {
