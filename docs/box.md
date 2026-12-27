@@ -507,8 +507,8 @@ paths, from 48 hours to anything up to 7 days (`"7d"`). A file with only `keep_f
   queues, and clouds with qualified IDs. A run in the fleet's queue has no host yet, so its ID is bare. Asleep hosts are skipped with a warning rather than woken
   (#549). `box jobs --box` targets the default host. `box_job` returns the newest 20 and any older
   job that hasn't ended; `box jobs` lists them all (#716).
-- **Capacity diagnostics.** Blocked runs report the limiting resource (`queue` means a job waiting
-  >15 minutes holds the next room, [queue.md](queue.md)) and may suggest a smaller size estimate.
+- **Capacity diagnostics.** Blocked runs report the limiting resource (`queue` means a waiting job
+  holds the next room, [queue.md](queue.md)) and may suggest a smaller size estimate.
   Queued runs always keep their requested size and GPU requirement.
 
 ### Host notes

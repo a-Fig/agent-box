@@ -228,7 +228,7 @@ func TestQueueIsFairAcrossSessions(t *testing.T) {
 	r.poll()
 	_, first, _ := r.enqueue(small("a", "quiet-otter"), "A")
 	_, second, _ := r.enqueue(small("b", "brisk-heron"), "B")
-	if first.Why != dash.RefusedMyPC || second.Position != 2 {
+	if first.Why != dash.RefusedMyPC || second.Position != 1 {
 		t.Fatalf("%+v %+v", first, second)
 	}
 	r.f.set(func() { r.f.cfg["user.agent-box.mode"] = "full" })

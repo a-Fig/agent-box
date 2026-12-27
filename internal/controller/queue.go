@@ -121,6 +121,14 @@ type ticket struct {
 	FrontBy   string     `json:"frontBy,omitempty"`
 	// NoReuse is the hosts that refused it although the repo's own box is there: a new one's room counts.
 	NoReuse []string `json:"noReuse,omitempty"`
+	// Passed is how many CPUs of smaller runs have passed this ticket while it waited for room on
+	// each user-managed host (#847). Once a host's count reaches the ticket's own CPUs, it holds
+	// that host's next room.
+	Passed map[string]int `json:"passed,omitempty"`
+	// PassedJobs and PassedCPU record the waiting tickets credited when this reservation was made,
+	// so a release, cancel or expiry undoes the credit; /start commits and clears them.
+	PassedJobs []string `json:"passedJobs,omitempty"`
+	PassedCPU  int      `json:"passedCPU,omitempty"`
 }
 
 func (t *ticket) repo() string { return t.Job[:strings.IndexByte(t.Job, '.')] }
@@ -199,6 +207,11 @@ func (r hostRoom) ownBox(t *ticket, host string) (dash.Box, bool) {
 	return dash.Box{}, false
 }
 
+// smaller reports whether a takes strictly less CPU or memory than b, and no more of either.
+func smaller(a, b dash.Space) bool {
+	return a.CPU > 0 && a.CPU <= b.CPU && a.Memory <= b.Memory && (a.CPU < b.CPU || a.Memory < b.Memory)
+}
+
 // line is one working out of the queue: what each waiting ticket gets now.
 type line struct {
 	now     time.Time
@@ -210,16 +223,19 @@ type line struct {
 	rooms   map[string]hostRoom
 	marks   map[string]hostMark
 
-	leased map[string]dash.Space
-	held   map[string]bool
-	sent   map[string]bool // by markKey: a run is on its way there
+	leased  map[string]dash.Space
+	held    map[string]bool
+	sent    map[string]bool // by markKey: a run is on its way there
+	vPassed map[*ticket]map[string]int
 }
 
 // place is a waiting ticket's turn: the host it gets now, or why it gets none.
 type place struct {
-	t    *ticket
-	host string
-	why  string
+	t         *ticket
+	host      string
+	why       string
+	passed    []*ticket // waiting tickets on host this new-box placement passed
+	passedCPU int
 }
 
 // lease counts a run whose box the host's last state doesn't show yet: one reserved, or started
@@ -316,15 +332,47 @@ func (l *line) hosts(t *ticket) []TicketHost {
 	return hs
 }
 
+// passedOn is how many CPUs of smaller runs have passed t on host, including placements earlier
+// in this plan.
+func (l *line) passedOn(t *ticket, host string) int {
+	return t.Passed[host] + l.vPassed[t][host]
+}
+
+// earnedHold reports whether t has reached its 1x-CPU pass budget on user-managed host h and
+// room alone can start it there (or it already fits for a new box).
+func (l *line) earnedHold(t *ticket, h TicketHost) bool {
+	if h.Cloud || l.passedOn(t, h.ID) == 0 {
+		return false
+	}
+	r, ok := l.rooms[h.ID]
+	if !ok {
+		return false
+	}
+	if _, own := r.ownBox(t, h.ID); own {
+		return false
+	}
+	n, ok := r.need(t)
+	if !ok || n.CPU <= 0 || l.passedOn(t, h.ID) < n.CPU {
+		return false
+	}
+	why, mayHold := l.try(t, h)
+	return why == "" || (why == dash.RefusedFull && mayHold)
+}
+
 // plan gives the waiting tickets their turns, in order: those the owner moved to the front, the
-// last moved first, then those that have waited dash.QueueHold, then the oldest of the session with
-// the fewest runs. One of the first two kinds that finds no room holds the next room of its best
-// host: no other run gets a new box there.
+// last moved first, then those that have been passed by at least their own CPUs on a user-managed
+// host, then the oldest of the session with the fewest runs. One of the first two kinds that finds
+// no room holds the next room of its best eligible user-managed host: no other run gets a new box
+// there.
 func (l *line) plan() []place {
 	l.leased, l.held, l.sent = map[string]dash.Space{}, map[string]bool{}, map[string]bool{}
+	l.vPassed = map[*ticket]map[string]int{}
+	holdingTickets := map[*ticket]bool{}
+	joinIdx := make(map[*ticket]int, len(l.tickets))
 	running, used := map[string]int{}, map[string]bool{}
 	var wait []*ticket
-	for _, t := range l.tickets {
+	for i, t := range l.tickets {
+		joinIdx[t] = i
 		switch {
 		case t.State != TicketWaiting:
 			running[t.session()]++
@@ -337,6 +385,7 @@ func (l *line) plan() []place {
 		}
 	}
 	var out []place
+	var unplaced []*ticket
 	for len(wait) > 0 {
 		best := 0
 		for i := range wait {
@@ -346,6 +395,7 @@ func (l *line) plan() []place {
 		}
 		t := wait[best]
 		wait = slices.Delete(wait, best, best+1)
+		rk := l.rank(t)
 		p := place{t: t}
 		holds := ""
 		for _, h := range l.hosts(t) {
@@ -357,8 +407,16 @@ func (l *line) plan() []place {
 			if p.why == "" || p.why == WhyOff {
 				p.why = why
 			}
-			if holds == "" && mayHold && !l.held[h.ID] {
-				holds = h.ID
+			if mayHold && !l.held[h.ID] && !holdingTickets[t] && holds == "" {
+				if rk == 0 {
+					holds = h.ID
+				} else if rk == 1 {
+					if r, ok := l.rooms[h.ID]; ok {
+						if n, ok := r.need(t); ok && n.CPU > 0 && l.passedOn(t, h.ID) >= n.CPU {
+							holds = h.ID
+						}
+					}
+				}
 			}
 		}
 		if p.host != "" {
@@ -366,12 +424,69 @@ func (l *line) plan() []place {
 			l.sent[markKey(p.host, t.GPU)] = true
 			if r, ok := l.rooms[p.host]; ok {
 				if _, own := r.ownBox(t, p.host); !own {
-					n, _ := r.need(t)
+					n, ok := r.need(t)
 					l.leased[p.host] = plus(l.leased[p.host], n)
+					if ok && n.CPU > 0 {
+						// Credit older live waiting tickets (wherever they sort in fair order)
+						// that need strictly more and are blocked only by room on p.host, at most
+						// one waiting ticket per session so a backlog can't override fairness.
+						cands := make([]*ticket, 0, len(unplaced)+len(wait))
+						for _, w := range unplaced {
+							if joinIdx[w] < joinIdx[t] {
+								cands = append(cands, w)
+							}
+						}
+						for _, w := range wait {
+							if joinIdx[w] < joinIdx[t] {
+								cands = append(cands, w)
+							}
+						}
+						slices.SortFunc(cands, func(a, b *ticket) int { return joinIdx[a] - joinIdx[b] })
+						creditedSession := map[string]bool{}
+						for _, w := range cands {
+							hi := slices.IndexFunc(w.Hosts, func(h TicketHost) bool { return h.ID == p.host && !h.Cloud })
+							if hi < 0 {
+								continue
+							}
+							if _, wOwn := r.ownBox(w, p.host); wOwn {
+								continue
+							}
+							wn, wok := r.need(w)
+							if !wok || !smaller(n, wn) {
+								continue
+							}
+							wwhy, wMayHold := l.try(w, w.Hosts[hi])
+							if wwhy != dash.RefusedFull || !wMayHold {
+								continue
+							}
+							sess := w.session()
+							if creditedSession[sess] {
+								continue
+							}
+							creditedSession[sess] = true
+							if l.passedOn(w, p.host) >= wn.CPU {
+								continue
+							}
+							p.passed = append(p.passed, w)
+							p.passedCPU = n.CPU
+							if l.vPassed[w] == nil {
+								l.vPassed[w] = map[string]int{}
+							}
+							l.vPassed[w][p.host] += n.CPU
+							if l.passedOn(w, p.host) >= wn.CPU && !l.held[p.host] && !holdingTickets[w] {
+								l.held[p.host] = true
+								holdingTickets[w] = true
+							}
+						}
+					}
 				}
 			}
-		} else if holds != "" && l.rank(t) < 2 {
-			l.held[holds] = true
+		} else {
+			if holds != "" {
+				l.held[holds] = true
+				holdingTickets[t] = true
+			}
+			unplaced = append(unplaced, t)
 		}
 		out = append(out, p)
 	}
@@ -379,11 +494,15 @@ func (l *line) plan() []place {
 }
 
 func (l *line) rank(t *ticket) int {
-	switch {
-	case t.Front != nil:
+	if t.Front != nil {
 		return 0
-	case l.now.Sub(t.At) >= dash.QueueHold:
-		return 1
+	}
+	if len(t.Passed) > 0 || len(l.vPassed[t]) > 0 {
+		for _, h := range t.Hosts {
+			if l.earnedHold(t, h) {
+				return 1
+			}
+		}
 	}
 	return 2
 }
@@ -402,6 +521,26 @@ func (l *line) before(a, b *ticket, running map[string]int) bool {
 	return false
 }
 
+// revertPassedLocked undoes the tentative pass credits recorded when t reserved t.Host.
+func (s *MemServer) revertPassedLocked(t *ticket) {
+	if t.Host != "" && t.PassedCPU > 0 && len(t.PassedJobs) > 0 {
+		for _, job := range t.PassedJobs {
+			w := s.ticketLocked(job)
+			if w == nil || w.Passed == nil {
+				continue
+			}
+			w.Passed[t.Host] -= t.PassedCPU
+			if w.Passed[t.Host] <= 0 {
+				delete(w.Passed, t.Host)
+				if len(w.Passed) == 0 {
+					w.Passed = nil
+				}
+			}
+		}
+	}
+	t.PassedJobs, t.PassedCPU = nil, 0
+}
+
 // The manager's side.
 
 func (s *MemServer) loadQueueLocked(now time.Time) error {
@@ -414,10 +553,13 @@ func (s *MemServer) loadQueueLocked(now time.Time) error {
 		s.asked, s.marks = map[string]time.Time{}, map[string]hostMark{}
 	}
 	// Reservations that ran out, started runs nobody ended, and tickets a day old.
-	s.queue = slices.DeleteFunc(s.queue, func(t *ticket) bool {
+	for _, t := range s.queue {
 		if t.State == TicketReserved && !now.Before(*t.Until) {
+			s.revertPassedLocked(t)
 			t.wait()
 		}
+	}
+	s.queue = slices.DeleteFunc(s.queue, func(t *ticket) bool {
 		return t.State == TicketStarted && !now.Before(*t.Until) || t.State == TicketWaiting && now.Sub(t.At) >= dash.QueueMaxAge
 	})
 	return nil
@@ -483,6 +625,17 @@ func (s *MemServer) answerLocked(now time.Time, jobs ...string) ([]TicketAnswer,
 			if plan[i].host != "" {
 				since := now
 				t.State, t.Host, t.Since, t.Until = TicketReserved, plan[i].host, &since, &until
+				if plan[i].passedCPU > 0 && len(plan[i].passed) > 0 {
+					t.PassedCPU = plan[i].passedCPU
+					t.PassedJobs = make([]string, 0, len(plan[i].passed))
+					for _, w := range plan[i].passed {
+						if w.Passed == nil {
+							w.Passed = map[string]int{}
+						}
+						w.Passed[t.Host] += t.PassedCPU
+						t.PassedJobs = append(t.PassedJobs, w.Job)
+					}
+				}
 				a.State, a.Host, a.Until = t.State, t.Host, t.Until
 				break
 			}
@@ -708,6 +861,9 @@ func (s *MemServer) serveQueue(w http.ResponseWriter, r *http.Request, now time.
 				return true
 			}
 			a.State, a.Host = t.State, t.Host
+			if t.State == TicketReserved {
+				s.revertPassedLocked(t)
+			}
 			s.endMarksLocked(t.Host, now) // a run that ended leaves room there
 			s.dropLocked(job)
 			if fail(s.saveQueueLocked()) {
@@ -748,6 +904,7 @@ func (s *MemServer) serveQueue(w http.ResponseWriter, r *http.Request, now time.
 				until = now.Add(time.Duration(t.TimeoutSec)*time.Second + startedSlack)
 			}
 			t.State, t.StartedAt, t.Until = TicketStarted, &at, &until
+			t.PassedJobs, t.PassedCPU = nil, 0 // commit the pass credits
 			if fail(s.saveQueueLocked()) {
 				return true
 			}
@@ -764,6 +921,7 @@ func (s *MemServer) serveQueue(w http.ResponseWriter, r *http.Request, now time.
 			return true
 		}
 		if t.Host == req.Host || t.State == TicketWaiting {
+			s.revertPassedLocked(t)
 			t.wait()
 			if req.Unfit {
 				t.Hosts = slices.DeleteFunc(t.Hosts, func(h TicketHost) bool { return h.ID == req.Host })

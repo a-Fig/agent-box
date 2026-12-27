@@ -100,6 +100,7 @@ type Watcher struct {
 	serviceTried map[string]time.Time      // service box -> when boxd last tried to start it
 	idleStopping string                    // box selected by the idle stop worker
 	evicting     []Instance                // boxes the queued start under way deletes for room
+	queueBoxes   map[string]bool           // boxes launched by boxd's queue, not yet seen in applyBoxes
 	idleSkips    map[string]string         // box -> why its last idle stop didn't go ahead; only that worker uses it
 	reapRetry    time.Duration             // reapNow's wait between tries; 0 is 2s
 	deleting     map[string]bool           // dashboard deletes in flight
@@ -124,6 +125,7 @@ func (w *Watcher) init() {
 	w.repoOf, w.cpu, w.subs = map[string]string{}, map[string]cpuMark{}, map[chan dash.Event]struct{}{}
 	w.useMarks, w.boxAggs, w.jobAggs = map[string]useMark{}, map[string]*boxAgg{}, map[string]*useAgg{}
 	w.died, w.qview = map[string]time.Time{}, map[string]dash.Job{}
+	w.queueBoxes = map[string]bool{}
 	w.noRoom, w.started = map[string]time.Time{}, map[string]dash.Job{}
 	w.recentOrigin = map[string]string{}
 	w.turns, w.over, w.turnsAt = map[string]turn{}, map[string]bool{}, w.Now()
@@ -226,6 +228,7 @@ func (w *Watcher) Poll(ctx context.Context) {
 
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	wasPolled := w.polled
 	w.polled = true
 	w.Hist.SetDays(historyDays(proj.Config)) // before the jobs: applyJobs asks which are too old
 	boxes := map[string]dash.Box{}
@@ -241,7 +244,7 @@ func (w *Watcher) Poll(ctx context.Context) {
 	for _, in := range ins {
 		boxes[in.Name] = w.box(now, in)
 	}
-	w.applyBoxes(now, ins, boxes)
+	directBoxes := w.applyBoxes(now, ins, boxes, wasPolled)
 	w.applyMachine(now, ins, proj)
 	w.placeBoxes(ins)
 	if now.Sub(w.sampled) >= SampleEvery {
@@ -249,6 +252,9 @@ func (w *Watcher) Poll(ctx context.Context) {
 		w.sample(now, ins, boxes)
 	}
 	w.lastIns, w.lastProj = ins, proj
+	for _, in := range directBoxes {
+		w.creditDirectBox(now, in)
+	}
 	if !w.startDone.After(now) {
 		clear(w.recentOrigin)
 	}
@@ -615,9 +621,11 @@ func (w *Watcher) box(now time.Time, in Instance) dash.Box {
 	return b
 }
 
-// applyBoxes records boxes created and deleted, and announces changes.
-func (w *Watcher) applyBoxes(now time.Time, ins []Instance, boxes map[string]dash.Box) {
+// applyBoxes records boxes created and deleted, and announces changes. It returns newly seen
+// boxes that weren't launched by boxd's own queue, once the initial poll has passed.
+func (w *Watcher) applyBoxes(now time.Time, ins []Instance, boxes map[string]dash.Box, wasPolled bool) []Instance {
 	ids := map[string]bool{}
+	var direct []Instance
 	for _, in := range ins {
 		if unsetTime(in.CreatedAt) {
 			continue
@@ -628,6 +636,11 @@ func (w *Watcher) applyBoxes(now time.Time, ins []Instance, boxes map[string]das
 		if _, ok := w.known[rec.id()]; !ok {
 			w.known[rec.id()] = rec
 			w.record(record{Type: recBoxCreate, At: rec.CreatedAt, Box: &rec})
+			if w.queueBoxes[in.Name] {
+				delete(w.queueBoxes, in.Name)
+			} else if wasPolled {
+				direct = append(direct, in)
+			}
 		}
 	}
 	for id, rec := range w.known {
@@ -650,6 +663,7 @@ func (w *Watcher) applyBoxes(now time.Time, ins []Instance, boxes map[string]das
 		}
 	}
 	w.boxes = boxes
+	return direct
 }
 
 // gpuProjectKey is the project key that tells a GPU host from one without (cmd/box's gpuKey):
@@ -774,7 +788,7 @@ func allot(cfg map[string]string, proj Project, ins []Instance) (caps, held dash
 
 // spaces is what the controller's queue plans with (#844): what a new box can take now, with the
 // boxes a queued job may delete gone (spareBoxes), and once every box that ends by itself is gone
-// too, as holdsRoom counts it. With w.mu held.
+// too, as canHoldRoom counts it. With w.mu held.
 func (w *Watcher) spaces(now time.Time, ins []Instance, proj Project) (free, most *dash.Space) {
 	without := func(gone []Instance) *dash.Space {
 		left := map[string]bool{}

@@ -48,7 +48,12 @@ type queued struct {
 	Ticket      string            `json:"ticket,omitempty"` // its place in the fleet's queue (tickets.go)
 	QueuedAt    time.Time         `json:"queuedAt"`
 	Order       int64             `json:"order"` // lower starts first; front moves a job below the rest
-	Bytes       int64             `json:"bytes"` // the bundle's size
+	JoinOrder   int64             `json:"joinOrder,omitempty"`
+	FrontAt     *time.Time        `json:"front,omitempty"`
+	PassedCPUs  int               `json:"passedCPUs,omitempty"`  // CPUs of smaller runs that passed it (#847)
+	Passing     []string          `json:"passing,omitempty"`     // waiting jobs credited once this start runs
+	PassingCPUs int               `json:"passingCPUs,omitempty"` // CPUs to credit to Passing
+	Bytes       int64             `json:"bytes"`                 // the bundle's size
 	// Starting is when a start began, written before it launches a box or
 	// runs anything, and kept until the job leaves the queue.
 	Starting *time.Time `json:"starting,omitempty"`
@@ -262,10 +267,13 @@ func (q *Queue) commitStaged(it *queued, tmp string, ins []Instance, recentOrigi
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	var used int64
+	var maxJoin int64
 	for _, o := range q.items {
 		used += o.Bytes
 		it.Order = max(it.Order, o.Order+1)
+		maxJoin = max(maxJoin, o.JoinOrder)
 	}
+	it.JoinOrder = maxJoin + 1
 	if used+it.Bytes > q.max {
 		os.Remove(tmp)
 		return nil, errQueueFull
@@ -349,7 +357,7 @@ func (q *Queue) Remove(job string) (*queued, bool) {
 }
 
 // Front moves a job ahead of the rest.
-func (q *Queue) Front(job string) bool {
+func (q *Queue) Front(job string, now time.Time) bool {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	it, ok := q.items[job]
@@ -361,8 +369,68 @@ func (q *Queue) Front(job string) bool {
 			it.Order = min(it.Order, o.Order-1)
 		}
 	}
+	t := now.UTC()
+	it.FrontAt = &t
 	q.save(it)
 	return true
+}
+
+// AddPassed records that a smaller run taking cpus CPUs started ahead of each named waiting job.
+func (q *Queue) AddPassed(jobs []string, cpus int) {
+	if cpus <= 0 || len(jobs) == 0 {
+		return
+	}
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	for _, job := range jobs {
+		it, ok := q.items[job]
+		if !ok {
+			continue
+		}
+		it.PassedCPUs += cpus
+		q.save(it)
+	}
+}
+
+func (q *Queue) passedCPUs(it *queued) int {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return it.PassedCPUs
+}
+
+func (q *Queue) frontAt(it *queued) *time.Time {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if it.FrontAt == nil {
+		return nil
+	}
+	t := *it.FrontAt
+	return &t
+}
+
+// SetPassing persists the waiting jobs this start passed, so cut-short starts and restarts still
+// credit them if the job ran, and clears them when a start didn't run.
+func (q *Queue) SetPassing(it *queued, jobs []string, cpus int) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if _, ok := q.items[it.Job]; !ok {
+		return
+	}
+	if cpus <= 0 || len(jobs) == 0 {
+		if len(it.Passing) == 0 && it.PassingCPUs == 0 {
+			return
+		}
+		it.Passing, it.PassingCPUs = nil, 0
+	} else {
+		it.Passing, it.PassingCPUs = slices.Clone(jobs), cpus
+	}
+	q.save(it)
+}
+
+func (q *Queue) passing(it *queued) ([]string, int) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return slices.Clone(it.Passing), it.PassingCPUs
 }
 
 // list is the waiting jobs in their order. The pointers are the store's;

@@ -212,7 +212,7 @@ func TestPickFleetHostRoomHeld(t *testing.T) {
 		t.Errorf("alone: %+v, want queue for room", pick)
 	}
 	pick := pickFleetHost([]fleetCandidate{held}, pickRequest{Size: small, New: true})
-	if pick.Action != pickRefuse || pick.Why != refusedFull || !strings.Contains(pick.Reason, "goes to a job queued over 15 minutes") || !slices.Equal(pick.Limits, []string{"queue"}) {
+	if pick.Action != pickRefuse || pick.Why != refusedFull || !strings.Contains(pick.Reason, "goes to a waiting job ahead of it") || !slices.Equal(pick.Limits, []string{"queue"}) {
 		t.Errorf("without a queue: %+v", pick)
 	}
 	gpuHost := held
