@@ -73,37 +73,42 @@ func (it *queued) sizeOf() mode.Size {
 // gets them in it.evict, taken in the order spareBoxes lists them and without
 // any it doesn't need gone; the starter deletes them first.
 func (w *Watcher) waitsFor(it *queued, byName map[string]Instance) string {
-	it.evict = nil
+	return w.waitsForState(it, byName, w.lastProj, w.lastIns, true)
+}
+
+func (w *Watcher) waitsForState(it *queued, byName map[string]Instance, baseProj Project, baseIns []Instance, setEvict bool) string {
+	if setEvict {
+		it.evict = nil
+	}
 	// Room is judged under the caps the enforcer is about to set, not the ones it has yet to
 	// lower: a box reaped or removed after a switch to Shared would otherwise be replaced under
 	// Full's cap before the tray's next tick (#597).
-	room := w.machine.Room
-	if w.machine.Enforcer != "" {
-		_, _, room = allot(w.capsAfter(w.lastProj.Config, w.lastProj, w.lastIns), w.lastProj, w.lastIns)
-	}
-	why := w.roomFor(it, byName, room)
+	_, _, room := allot(w.capsAfter(baseProj.Config, baseProj, baseIns), baseProj, baseIns)
+	why := w.roomForIns(it, byName, room, baseIns)
 	if why != dash.RefusedFull && why != dash.RefusedGPUBusy {
 		return why
 	}
 	fits := func(gone []Instance) bool {
-		rest := slices.DeleteFunc(slices.Clone(w.lastIns), func(in Instance) bool {
+		rest := slices.DeleteFunc(slices.Clone(baseIns), func(in Instance) bool {
 			return slices.ContainsFunc(gone, func(g Instance) bool { return g.Name == in.Name })
 		})
-		proj := withoutDisk(w.lastProj, gone)
-		_, _, room := allot(w.capsAfter(w.lastProj.Config, proj, rest), proj, rest)
-		return w.roomFor(it, byName, room) == ""
+		proj := withoutDisk(baseProj, gone)
+		_, _, room := allot(w.capsAfter(baseProj.Config, proj, rest), proj, rest)
+		return w.roomForIns(it, byName, room, rest) == ""
 	}
-	spare := w.spareBoxes(w.lastIns, w.Now().UTC())
+	spare := w.spareBoxes(baseIns, w.Now().UTC())
 	for k := 1; k <= len(spare); k++ {
 		if !fits(spare[:k]) {
 			continue
 		}
-		// The last one made room. Of those before it, keep each the job can start without: one
-		// waiting only for the GPU needs no CPU box gone (#751).
-		it.evict = slices.Clone(spare[:k])
-		for i := k - 2; i >= 0; i-- {
-			if less := slices.Delete(slices.Clone(it.evict), i, i+1); fits(less) {
-				it.evict = less
+		if setEvict {
+			// The last one made room. Of those before it, keep each the job can start without: one
+			// waiting only for the GPU needs no CPU box gone (#751).
+			it.evict = slices.Clone(spare[:k])
+			for i := k - 2; i >= 0; i-- {
+				if less := slices.Delete(slices.Clone(it.evict), i, i+1); fits(less) {
+					it.evict = less
+				}
 			}
 		}
 		return ""
@@ -333,6 +338,10 @@ func (w *Watcher) spareBoxes(ins []Instance, now time.Time) []Instance {
 
 // roomFor says what a job waits for with the given room, or "" when it can start.
 func (w *Watcher) roomFor(it *queued, byName map[string]Instance, room dash.Room) string {
+	return w.roomForIns(it, byName, room, w.lastIns)
+}
+
+func (w *Watcher) roomForIns(it *queued, byName map[string]Instance, room dash.Room, ins []Instance) string {
 	if w.machine.Mode == dash.ModeMyPC {
 		return dash.RefusedMyPC
 	}
@@ -363,20 +372,27 @@ func (w *Watcher) roomFor(it *queued, byName map[string]Instance, room dash.Room
 	switch {
 	case room.Fits(sz.Name, sz.GPU) > 0:
 		return ""
-	case sz.GPU && gpuBoxes(w.lastIns) >= mode.GPUBoxes:
+	case sz.GPU && gpuBoxes(ins) >= mode.GPUBoxes:
 		return dash.RefusedGPUBusy // else the GPU can take one more, and a box this size has no room (#632)
 	}
 	return dash.RefusedFull
 }
 
-// holdsRoom says whether a job that waits because of why has waited long enough to get the next
-// room (dash.QueueHold, #631). Only one that room alone can start holds it. The rest would keep
-// boxes idle for nothing: a job in My PC, one waiting for the GPU while others have it, one Incus just
-// refused (noRoomBackoff), one with a box already, and one too big for the caps even once every box
-// that ends by itself is gone. A GPU job too big to fit beside another GPU box (two of the gpu size
-// in Shared) waits for that box, which can train for hours, and holds nothing (#745). With w.mu held.
-func (w *Watcher) holdsRoom(it *queued, why string, now time.Time, byName map[string]Instance) bool {
-	if _, exists := byName[it.Box]; exists || now.Sub(it.QueuedAt) < dash.QueueHold || now.Before(w.noRoom[it.Job]) {
+// smallerSize reports whether a takes strictly less CPU or memory than b, and no more of either.
+func smallerSize(a, b mode.Size) bool {
+	am, _ := mode.ParseBytes(a.Memory)
+	bm, _ := mode.ParseBytes(b.Memory)
+	return a.CPUs > 0 && a.CPUs <= b.CPUs && am <= bm && (a.CPUs < b.CPUs || am < bm)
+}
+
+// canHoldRoom says whether room alone can start a waiting job (so holding the next room won't
+// leave boxes idle for nothing): not a job in My PC, one waiting for the GPU while others have it,
+// one Incus just refused (noRoomBackoff), one with a box already, or one too big for the caps even
+// once every box that ends by itself is gone. A GPU job too big to fit beside another GPU box (two
+// of the gpu size in Shared) waits for that box, which can train for hours, and holds nothing
+// (#745). With w.mu held.
+func (w *Watcher) canHoldRoom(it *queued, why string, now time.Time, byName map[string]Instance) bool {
+	if _, exists := byName[it.Box]; exists || now.Before(w.noRoom[it.Job]) {
 		return false
 	}
 	if why == "" {
@@ -399,6 +415,94 @@ func (w *Watcher) holdsRoom(it *queued, why string, now time.Time, byName map[st
 	return w.roomFor(it, byName, room) == ""
 }
 
+// joinedBefore reports whether a joined the queue earlier than b, independent of Front reordering.
+func joinedBefore(a, b *queued) bool {
+	if !a.QueuedAt.Equal(b.QueuedAt) {
+		return a.QueuedAt.Before(b.QueuedAt)
+	}
+	if a.JoinOrder != 0 && b.JoinOrder != 0 && a.JoinOrder != b.JoinOrder {
+		return a.JoinOrder < b.JoinOrder
+	}
+	if a.Order != b.Order {
+		return a.Order < b.Order
+	}
+	return a.Job < b.Job
+}
+
+// withBox returns a copy of proj/ins with gone removed and a synthetic running box for pick added.
+func (w *Watcher) withBox(pick *queued, sz mode.Size) (Project, []Instance, map[string]Instance) {
+	rest := slices.DeleteFunc(slices.Clone(w.lastIns), func(in Instance) bool {
+		return slices.ContainsFunc(pick.evict, func(g Instance) bool { return g.Name == in.Name })
+	})
+	cfg := map[string]string{mode.SizeKey: sz.Name, "limits.cpu": strconv.Itoa(sz.CPUs), "limits.memory": sz.Memory}
+	if sz.GPU {
+		cfg[mode.GPUKey] = "true"
+	}
+	rest = append(rest, Instance{Name: pick.Box, Status: "Running", Config: cfg})
+	proj := withoutDisk(w.lastProj, pick.evict)
+	if d, ok := proj.Resources["disk"]; ok && d.Usage >= 0 {
+		if b, ok := mode.ParseBytes(sz.Disk); ok {
+			d.Usage += b
+			proj.Resources = maps.Clone(proj.Resources)
+			proj.Resources["disk"] = d
+		}
+	}
+	byName := make(map[string]Instance, len(rest))
+	for _, in := range rest {
+		byName[in.Name] = in
+	}
+	return proj, rest, byName
+}
+
+// creditDirectBox credits waiting jobs passed by a smaller box launched outside boxd's queue
+// (for example, a direct run while no hold was active), at most one job per session. With w.mu held.
+func (w *Watcher) creditDirectBox(now time.Time, in Instance) {
+	if w.Queue == nil || unsetTime(in.CreatedAt) {
+		return
+	}
+	sz := mode.SizeOf(in.Config)
+	if sz.CPUs <= 0 {
+		return
+	}
+	byName := map[string]Instance{}
+	for _, x := range w.lastIns {
+		byName[x.Name] = x
+	}
+	items := w.Queue.list()
+	slices.SortFunc(items, func(a, b *queued) int {
+		if joinedBefore(a, b) {
+			return -1
+		}
+		if joinedBefore(b, a) {
+			return 1
+		}
+		return 0
+	})
+	creditedSession := map[string]bool{}
+	var passed []string
+	for _, it := range items {
+		if w.inFleetLine(it) || in.CreatedAt.Before(it.QueuedAt) || !smallerSize(sz, it.sizeOf()) {
+			continue
+		}
+		if _, exists := byName[it.Box]; exists {
+			continue
+		}
+		if w.waitsForState(it, byName, w.lastProj, w.lastIns, false) != dash.RefusedFull || !w.canHoldRoom(it, dash.RefusedFull, now, byName) {
+			continue
+		}
+		sess := it.view.Agent.Session
+		if creditedSession[sess] {
+			continue
+		}
+		creditedSession[sess] = true
+		if w.Queue.passedCPUs(it) >= it.sizeOf().CPUs {
+			continue
+		}
+		passed = append(passed, it.Job)
+	}
+	w.Queue.AddPassed(passed, sz.CPUs)
+}
+
 // noRoomBackoff is how long a job waits after Incus refused its launch for
 // room that boxd's own count said was there, or after a look in its box that
 // couldn't tell whether it had run. Other jobs start meanwhile.
@@ -417,10 +521,18 @@ func (w *Watcher) schedule(now time.Time, ins []Instance) {
 	for _, j := range w.live {
 		running[j.Agent.Session]++
 	}
-	var pick *queued
-	pickFleet := false // the fleet's queue gave pick its turn, so it goes before this queue's own
-	held := false      // a job nearer the front holds the room
-	pos := 0
+	type itemState struct {
+		it      *queued
+		run     *scriptRun
+		fleet   bool
+		rawWhy  string
+		canHold bool
+		front   *time.Time
+		earned  bool
+		rank    int
+		idx     int
+	}
+	var active []itemState
 	for _, it := range w.Queue.list() {
 		run := w.Queue.scriptRun(it)
 		if run != nil && !stale && !w.Queue.isStarting(it) && w.settleRun(it, run, now, byName) {
@@ -430,20 +542,63 @@ func (w *Watcher) schedule(now time.Time, ins []Instance) {
 			w.dropQueued(it, it.view, now, "waited over 24 hours")
 			continue
 		}
-		j := it.view
-		j.Why = w.waitsFor(it, byName)
 		fleet := w.inFleetLine(it)
+		rawWhy := w.waitsFor(it, byName)
+		canHold := !fleet && w.canHoldRoom(it, rawWhy, now, byName)
+		var front *time.Time
 		if !fleet {
+			front = w.Queue.frontAt(it)
+		}
+		sz := it.sizeOf()
+		earned := canHold && sz.CPUs > 0 && w.Queue.passedCPUs(it) >= sz.CPUs
+		rk := 2
+		switch {
+		case front != nil:
+			rk = 0
+		case earned:
+			rk = 1
+		}
+		active = append(active, itemState{it: it, run: run, fleet: fleet, rawWhy: rawWhy, canHold: canHold, front: front, earned: earned, rank: rk, idx: len(active)})
+	}
+	// Turn order: moved to front (last moved first), then jobs that earned a hold by being passed
+	// by at least their own CPUs (oldest first), then the oldest job of the session with the fewest
+	// running (#847).
+	slices.SortFunc(active, func(a, b itemState) int {
+		if a.rank != b.rank {
+			return a.rank - b.rank
+		}
+		if a.rank == 0 {
+			if c := b.front.Compare(*a.front); c != 0 {
+				return c
+			}
+		}
+		if a.rank == 2 {
+			if ra, rb := running[a.it.view.Agent.Session], running[b.it.view.Agent.Session]; ra != rb {
+				return ra - rb
+			}
+		}
+		return a.idx - b.idx
+	})
+	var pick *queued
+	pickFleet := false // the fleet's queue gave pick its turn, so it goes before this queue's own
+	held := false      // a job nearer the front holds the room
+	pos := 0
+	for _, s := range active {
+		it := s.it
+		j := it.view
+		j.Why = s.rawWhy
+		if !s.fleet {
 			pos++
 			j.Position = pos
 		}
-		if _, exists := byName[it.Box]; held && !exists && j.Why == "" {
+		_, exists := byName[it.Box]
+		if held && !exists && j.Why == "" {
 			j.Why = dash.RefusedFull // its room is the holder's
 		}
-		if fleet {
+		if s.fleet {
 			j.Position, j.Why = w.fleetPlace(it, j.Why)
 		}
-		j.Holding = !held && !fleet && w.holdsRoom(it, j.Why, now, byName)
+		j.Holding = !held && !s.fleet && s.canHold && (s.front != nil || s.earned)
 		held = held || j.Holding
 		if w.Queue.isStarting(it) {
 			j.Why = ""
@@ -455,10 +610,10 @@ func (w *Watcher) schedule(now time.Time, ins []Instance) {
 		// A look needs no room and starts nothing, so it can run in My PC too.
 		// Not on a frozen box: a script sent to it may still be waiting to run.
 		st := byName[it.Box].Status
-		look := run != nil && (st == "Running" || st == "Stopped")
+		look := s.run != nil && (st == "Running" || st == "Stopped")
 		if (j.Why == "" || look) && w.starting == "" && !stale && !now.Before(w.noRoom[it.Job]) &&
-			(pick == nil || fleet && !pickFleet || fleet == pickFleet && running[j.Agent.Session] < running[pick.view.Agent.Session]) {
-			pick, pickFleet = it, fleet
+			(pick == nil || s.fleet && !pickFleet) {
+			pick, pickFleet = it, s.fleet
 		}
 	}
 	if pick == nil || w.machine.Mode == "" && !w.machine.Reachable {
@@ -475,6 +630,45 @@ func (w *Watcher) schedule(now time.Time, ins []Instance) {
 	sz := pick.sizeOf()
 	if reuse {
 		sz = mode.SizeOf(in.Config)
+	}
+	if !reuse {
+		// Credit older waiting jobs (wherever they sorted in fair order) that need strictly more
+		// and are blocked only by room once pick takes its box, at most one per session (#847).
+		afterProj, afterIns, afterByName := w.withBox(pick, sz)
+		cands := slices.Clone(active)
+		slices.SortFunc(cands, func(a, b itemState) int {
+			if joinedBefore(a.it, b.it) {
+				return -1
+			}
+			if joinedBefore(b.it, a.it) {
+				return 1
+			}
+			return 0
+		})
+		creditedSession := map[string]bool{}
+		var passing []string
+		for _, s := range cands {
+			if s.it == pick || s.fleet || !joinedBefore(s.it, pick) || !s.canHold || !smallerSize(sz, s.it.sizeOf()) {
+				continue
+			}
+			if _, ok := byName[s.it.Box]; ok {
+				continue
+			}
+			if s.rawWhy != dash.RefusedFull && w.waitsForState(s.it, afterByName, afterProj, afterIns, false) != dash.RefusedFull {
+				continue
+			}
+			sess := s.it.view.Agent.Session
+			if creditedSession[sess] {
+				continue
+			}
+			creditedSession[sess] = true
+			if s.earned {
+				continue
+			}
+			passing = append(passing, s.it.Job)
+		}
+		w.Queue.SetPassing(pick, passing, sz.CPUs)
+		w.queueBoxes[pick.Box] = true
 	}
 	w.evicting = slices.Clone(pick.evict)
 	go w.startQueued(pick, reuse, sz, w.evicting)
@@ -518,6 +712,7 @@ func (w *Watcher) lookQueued(it *queued, run *scriptRun) {
 		return
 	}
 	if !found {
+		w.Queue.SetPassing(it, nil, 0)
 		return
 	}
 	w.logf("boxd: queue: %s had started before its start was cut short", it.Job)
@@ -692,7 +887,7 @@ func (w *Watcher) cancelQueued(it *queued, by string) {
 
 // FrontQueued moves a waiting job to the front.
 func (w *Watcher) FrontQueued(job, by string) (dash.Job, bool) {
-	if !w.Queue.Front(job) {
+	if !w.Queue.Front(job, w.Now()) {
 		return dash.Job{}, false
 	}
 	w.mu.Lock()
@@ -718,8 +913,11 @@ func (it *queued) startedView(started time.Time, sz mode.Size) dash.Job {
 	return j
 }
 
-// leaveQueue takes a job that started, as j, off the queue. With w.mu held.
+// leaveQueue takes a job that started, as j, off the queue, crediting any waiting jobs it passed.
+// With w.mu held.
 func (w *Watcher) leaveQueue(it *queued, j dash.Job) {
+	passing, cpus := w.Queue.passing(it)
+	w.Queue.AddPassed(passing, cpus)
 	w.Queue.Remove(it.Job)
 	delete(w.qview, it.Job)
 	delete(w.noRoom, it.Job)
@@ -835,15 +1033,21 @@ func (w *Watcher) startQueued(it *queued, reuse bool, sz mode.Size, evict []Inst
 		w.logf("boxd: queue: %s: %v; it waits for a look in its box", it.Job, err)
 		w.noRoom[it.Job] = w.startDone.Add(noRoomBackoff)
 	case errors.Is(err, errBoxReplaced):
+		delete(w.queueBoxes, it.Box)
+		w.Queue.SetPassing(it, nil, 0)
 		w.logf("boxd: queue: %s: %v; it waits to be set up again", it.Job, err) // it waits on
 		w.noRoom[it.Job] = w.startDone.Add(noRoomBackoff)
 	case errors.Is(err, errNoRoom):
+		delete(w.queueBoxes, it.Box)
+		w.Queue.SetPassing(it, nil, 0)
 		w.logf("boxd: queue: %s: no room yet: %v", it.Job, err) // it waits on
 		w.noRoom[it.Job] = w.startDone.Add(noRoomBackoff)
 	case err != nil && w.machine.Mode == dash.ModeMyPC:
 		// My PC froze the box mid-start: wait for it to end.
 		w.logf("boxd: queue: %s: paused mid-start: %v", it.Job, err)
 	case err != nil:
+		delete(w.queueBoxes, it.Box)
+		w.Queue.SetPassing(it, nil, 0)
 		w.dropQueued(it, it.view, w.Now().UTC(), err.Error())
 	default:
 		j := it.startedView(started, sz)

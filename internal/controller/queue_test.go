@@ -103,3 +103,60 @@ func TestQueueClientAndRestart(t *testing.T) {
 		t.Fatalf("a start with no ticket: %v", err)
 	}
 }
+
+// Passed and PassedJobs survive a manager restart, and reverting a reservation after restart
+// still undoes the pass credit (#847).
+func TestQueuePassedSurvivesRestart(t *testing.T) {
+	now := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
+	file := filepath.Join(t.TempDir(), "queue.json")
+	pcState := func(freeCPU int) dash.State {
+		return dash.State{
+			Machines: []dash.Machine{{
+				ID: "pc", Name: "pc", Mode: dash.ModeShared,
+				Free:     &dash.Space{CPU: freeCPU, Memory: -1, Instances: -1, Disk: -1, GPU: 2},
+				MostFree: &dash.Space{CPU: 8, Memory: -1, Instances: -1, Disk: -1, GPU: 2},
+				Config: dash.Config{Sizes: []dash.SizeSpec{
+					{Name: "small", CPUs: 2, Memory: 2 << 30, Disk: 18 << 30},
+					{Name: "medium", CPUs: 4, Memory: 4 << 30, Disk: 30 << 30},
+				}},
+			}},
+		}
+	}
+	start := func(freeCPU int) (*Client, *MemServer) {
+		s := &MemServer{HostToken: "host-tok", ClientToken: "client-tok", Now: func() time.Time { return now }, QueueFile: file}
+		s.sawHostLocked("pc", pcState(freeCPU), now)
+		srv := httptest.NewServer(s)
+		t.Cleanup(srv.Close)
+		return &Client{URL: srv.URL, Token: "client-tok"}, s
+	}
+	ctx := context.Background()
+	box, _ := start(2)
+	// med waits for 4 CPUs; s1 starts (2 passed), then s2 reserves (4 passed, pending).
+	if a, err := box.AddTicket(ctx, TicketRequest{Job: "med.1", Size: "medium", Agent: dash.Agent{Session: "a"}, Hosts: []TicketHost{{ID: "pc"}}}); err != nil || a.State != TicketWaiting {
+		t.Fatalf("med.1 = %+v, %v", a, err)
+	}
+	if a, err := box.AddTicket(ctx, TicketRequest{Job: "s1.1", Size: "small", Agent: dash.Agent{Session: "b"}, Hosts: []TicketHost{{ID: "pc"}}}); err != nil || a.State != TicketReserved {
+		t.Fatalf("s1.1 = %+v, %v", a, err)
+	}
+	if _, err := box.StartTicket(ctx, "s1.1", "pc"); err != nil {
+		t.Fatal(err)
+	}
+	// Restart past bootSettle with 2 free CPUs; s1's committed +2 credit persists, s2 reserves (+2 pending -> 4).
+	now = now.Add(15 * time.Second)
+	box, _ = start(2)
+	if a, err := box.AddTicket(ctx, TicketRequest{Job: "s2.1", Size: "small", Agent: dash.Agent{Session: "c"}, Hosts: []TicketHost{{ID: "pc"}}}); err != nil || a.State != TicketReserved {
+		t.Fatalf("s2.1 = %+v, %v", a, err)
+	}
+	// Restart again while s2 is still reserved: s3 is blocked by med's hold (2+2=4).
+	box, _ = start(2)
+	if a, err := box.AddTicket(ctx, TicketRequest{Job: "s3.1", Size: "small", Agent: dash.Agent{Session: "d"}, Hosts: []TicketHost{{ID: "pc"}}}); err != nil || a.State != TicketWaiting {
+		t.Fatalf("s3.1 while s2 reserved = %+v, %v", a, err)
+	}
+	// Cancelling s2 after the restart reverts its +2 credit (leaving med at 2 < 4), so s3 gets pc!
+	if _, err := box.DropTicket(ctx, "s2.1"); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := box.CheckTickets(ctx, []string{"s3.1"}); err != nil || len(got) != 1 || got[0].State != TicketReserved || got[0].Host != "pc" {
+		t.Fatalf("s3.1 after s2 cancelled = %+v, %v", got, err)
+	}
+}

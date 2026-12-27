@@ -17,7 +17,6 @@ const MAX_TICKET_HOSTS = 16;
 const MAX_CHECK_JOBS = 100;
 const MAX_TICKET_AGENT = 100; // characters
 const MAX_TICKET_TIMEOUT_SEC = 7 * 24 * 3600;
-const QUEUE_HOLD_MS = 15 * 60 * SEC;
 const QUEUE_MAX_AGE_MS = 24 * HOUR;
 const DEFAULT_RETRY_MS = 2 * 60 * SEC;
 const MAX_RETRY_MS = HOUR;
@@ -41,6 +40,8 @@ function toWaiting(t) {
   delete t.since;
   delete t.until;
   delete t.startedAt;
+  delete t.passedJobs;
+  delete t.passedCPU;
 }
 
 // What the scheduler needs of a host's last state, seen at seenMs.
@@ -87,18 +88,27 @@ function ownBox(room, t, host) {
   return room.boxes.find((b) => b.name === repoOf(t) && !b.throwaway && (!t.sizeSet || b.size === t.size));
 }
 
+// Whether a takes strictly less CPU or memory than b, and no more of either.
+const smaller = (a, b) => a.cpu > 0 && a.cpu <= b.cpu && a.memory <= b.memory && (a.cpu < b.cpu || a.memory < b.memory);
+
 // Gives the waiting tickets their turns, in order: those the owner moved to the front, the last
-// moved first, then those that have waited 15 minutes, then the oldest of the session with the
-// fewest runs. One of the first two kinds that finds no room holds the next room of its best
-// host: no other run gets a new box there. Returns [{t, host, why}].
+// moved first, then those passed by at least their own CPUs on a user-managed host (#847), then
+// the oldest of the session with the fewest runs. One of the first two kinds that finds no room
+// holds the next room of its best eligible user-managed host: no other run gets a new box there.
+// Returns [{t, host, why, passed, passedCPU}].
 function planLine({ now, tickets, live, prio, off, paused, rooms, marks }) {
   const leased = new Map();
   const held = new Set();
+  const holdingTickets = new Set();
   const running = new Map();
   const used = new Set();
   const sent = new Set(); // by markKey: a run is on its way there
+  const vPassed = new Map(); // ticket -> Map(host -> added CPUs in this plan)
+  const joinIdx = new Map();
   const runs = (t) => running.get(sessionOf(t)) ?? 0;
   const lease = (host, n) => leased.set(host, plus(leased.get(host) ?? NONE, n));
+  const passedOn = (t, host) =>
+    (t.passed && Object.hasOwn(t.passed, host) ? t.passed[host] : 0) + (vPassed.get(t)?.get(host) ?? 0);
 
   // A run whose box the host's last state doesn't show yet: one reserved, or started just before.
   const leaseRun = (t) => {
@@ -148,7 +158,23 @@ function planLine({ now, tickets, live, prio, off, paused, rooms, marks }) {
     return no("");
   };
 
-  const rank = (t) => (t.front !== undefined ? 0 : now - t.at >= QUEUE_HOLD_MS ? 1 : 2);
+  // Whether t has reached its 1x-CPU pass budget on user-managed host h and room alone can start
+  // it there (or it already fits for a new box).
+  const earnedHold = (t, h) => {
+    if (h.cloud || passedOn(t, h.id) === 0) return false;
+    const r = rooms.get(h.id);
+    if (!r || ownBox(r, t, h.id)) return false;
+    const { ok, n } = need(r, t);
+    if (!ok || n.cpu <= 0 || passedOn(t, h.id) < n.cpu) return false;
+    const { why, mayHold } = attempt(t, h);
+    return why === "" || (why === "full" && mayHold);
+  };
+
+  const rank = (t) => {
+    if (t.front !== undefined) return 0;
+    if ((t.passed || vPassed.has(t)) && t.hosts.some((h) => earnedHold(t, h))) return 1;
+    return 2;
+  };
   // Whether a goes before b, which joined the line earlier or is a.
   const before = (a, b) => {
     const ra = rank(a);
@@ -159,7 +185,9 @@ function planLine({ now, tickets, live, prio, off, paused, rooms, marks }) {
   };
 
   const wait = [];
-  for (const t of tickets) {
+  for (let i = 0; i < tickets.length; i++) {
+    const t = tickets[i];
+    joinIdx.set(t, i);
     if (t.state !== "waiting") {
       running.set(sessionOf(t), runs(t) + 1);
       leaseRun(t);
@@ -169,11 +197,13 @@ function planLine({ now, tickets, live, prio, off, paused, rooms, marks }) {
     }
   }
   const out = [];
+  const unplaced = [];
   while (wait.length > 0) {
     let best = 0;
     for (let i = 1; i < wait.length; i++) if (before(wait[i], wait[best])) best = i;
     const [t] = wait.splice(best, 1);
-    const p = { t, host: "", why: "" };
+    const rk = rank(t);
+    const p = { t, host: "", why: "", passed: [], passedCPU: 0 };
     let holds = "";
     const priority = (h) => (Object.hasOwn(prio, h.id) ? prio[h.id] : (h.priority ?? 0));
     for (const h of [...t.hosts].sort((a, b) => priority(b) - priority(a))) {
@@ -184,15 +214,61 @@ function planLine({ now, tickets, live, prio, off, paused, rooms, marks }) {
         break;
       }
       if (p.why === "" || p.why === "off") p.why = why;
-      if (holds === "" && mayHold && !held.has(h.id)) holds = h.id;
+      if (mayHold && !held.has(h.id) && !holdingTickets.has(t) && holds === "") {
+        if (rk === 0) {
+          holds = h.id;
+        } else if (rk === 1) {
+          const r = rooms.get(h.id);
+          const nd = r ? need(r, t) : { ok: false, n: NONE };
+          if (nd.ok && nd.n.cpu > 0 && passedOn(t, h.id) >= nd.n.cpu) holds = h.id;
+        }
+      }
     }
     if (p.host !== "") {
       running.set(sessionOf(t), runs(t) + 1);
       sent.add(markKey(p.host, t.gpu));
       const r = rooms.get(p.host);
-      if (r && !ownBox(r, t, p.host)) lease(p.host, need(r, t).n);
-    } else if (holds !== "" && rank(t) < 2) {
-      held.add(holds);
+      if (r && !ownBox(r, t, p.host)) {
+        const { ok, n } = need(r, t);
+        lease(p.host, n);
+        if (ok && n.cpu > 0) {
+          // Credit older live waiting tickets (wherever they sort in fair order) that need strictly
+          // more and are blocked only by room on p.host, at most one waiting ticket per session.
+          const cands = [];
+          const tIdx = joinIdx.get(t);
+          for (const w of unplaced) if (joinIdx.get(w) < tIdx) cands.push(w);
+          for (const w of wait) if (joinIdx.get(w) < tIdx) cands.push(w);
+          cands.sort((a, b) => joinIdx.get(a) - joinIdx.get(b));
+          const creditedSession = new Set();
+          for (const w of cands) {
+            const wh = w.hosts.find((h) => h.id === p.host && !h.cloud);
+            if (!wh || ownBox(r, w, p.host)) continue;
+            const wd = need(r, w);
+            if (!wd.ok || !smaller(n, wd.n)) continue;
+            const { why: wwhy, mayHold: wMayHold } = attempt(w, wh);
+            if (wwhy !== "full" || !wMayHold) continue;
+            const sess = sessionOf(w);
+            if (creditedSession.has(sess)) continue;
+            creditedSession.add(sess);
+            if (passedOn(w, p.host) >= wd.n.cpu) continue;
+            p.passed.push(w);
+            p.passedCPU = n.cpu;
+            let byHost = vPassed.get(w);
+            if (!byHost) vPassed.set(w, (byHost = new Map()));
+            byHost.set(p.host, (byHost.get(p.host) ?? 0) + n.cpu);
+            if (passedOn(w, p.host) >= wd.n.cpu && !held.has(p.host) && !holdingTickets.has(w)) {
+              held.add(p.host);
+              holdingTickets.add(w);
+            }
+          }
+        }
+      }
+    } else {
+      if (holds !== "") {
+        held.add(holds);
+        holdingTickets.add(t);
+      }
+      unplaced.push(t);
     }
     out.push(p);
   }
@@ -265,6 +341,22 @@ export class Queue {
     sql.exec("CREATE TABLE IF NOT EXISTS tickets (job TEXT PRIMARY KEY, doc TEXT NOT NULL)");
   }
 
+  #revertPassed(t) {
+    if (t.host && t.passedCPU > 0 && Array.isArray(t.passedJobs)) {
+      for (const job of t.passedJobs) {
+        const w = this.#ticket(job);
+        if (!w?.passed || !Object.hasOwn(w.passed, t.host)) continue;
+        w.passed[t.host] -= t.passedCPU;
+        if (w.passed[t.host] <= 0) {
+          delete w.passed[t.host];
+          if (Object.keys(w.passed).length === 0) delete w.passed;
+        }
+      }
+    }
+    delete t.passedJobs;
+    delete t.passedCPU;
+  }
+
   #load(now) {
     if (this.#tickets === null) {
       const rows = this.#sql.exec("SELECT job, doc FROM tickets ORDER BY rowid").toArray();
@@ -273,10 +365,15 @@ export class Queue {
       this.#since = now;
     }
     // Reservations that ran out, started runs nobody ended, and tickets a day old.
-    this.#tickets = this.#tickets.filter((t) => {
-      if (t.state === "reserved" && now >= t.until) toWaiting(t);
-      return !(t.state === "started" && now >= t.until) && !(t.state === "waiting" && now - t.at >= QUEUE_MAX_AGE_MS);
-    });
+    for (const t of this.#tickets) {
+      if (t.state === "reserved" && now >= t.until) {
+        this.#revertPassed(t);
+        toWaiting(t);
+      }
+    }
+    this.#tickets = this.#tickets.filter(
+      (t) => !(t.state === "started" && now >= t.until) && !(t.state === "waiting" && now - t.at >= QUEUE_MAX_AGE_MS)
+    );
   }
 
   // Writes the rows that changed; a check that changed nothing writes none.
@@ -338,6 +435,16 @@ export class Queue {
         t.state = "reserved";
         t.host = plan[i].host;
         t.since = now;
+        if (plan[i].passedCPU > 0 && plan[i].passed.length > 0) {
+          t.passedCPU = plan[i].passedCPU;
+          t.passedJobs = [];
+          for (const w of plan[i].passed) {
+            if (!w.passed) w.passed = {};
+            const prev = Object.hasOwn(w.passed, t.host) ? w.passed[t.host] : 0;
+            w.passed[t.host] = prev + t.passedCPU;
+            t.passedJobs.push(w.job);
+          }
+        }
       }
       a.state = t.state;
       a.host = t.host;
@@ -410,6 +517,7 @@ export class Queue {
           return jsonError(409, "started", "It started already, so cancel the job on its host.");
         }
         const a = { job, state: t.state };
+        if (t.state === "reserved") this.#revertPassed(t);
         if (t.host) {
           a.host = t.host;
           this.#endMarks(t.host, now); // a run that ended leaves room there
@@ -438,6 +546,8 @@ export class Queue {
           t.state = "started";
           t.startedAt = now;
           t.until = now + (t.timeoutSec > 0 ? t.timeoutSec * SEC + STARTED_SLACK_MS : QUEUE_MAX_AGE_MS);
+          delete t.passedJobs;
+          delete t.passedCPU;
           this.#save();
         }
         return jsonResponse(200, { job, state: t.state, host: t.host, at: rfc(t.at) });
@@ -466,6 +576,7 @@ export class Queue {
     }
     if (!t) return jsonResponse(200, { job, state: "gone" });
     if (t.host !== b.host && t.state !== "waiting") return undefined;
+    this.#revertPassed(t);
     toWaiting(t);
     if (!b.unfit) {
       const retry = Math.min((b.retrySec ?? 0) * SEC, MAX_RETRY_MS) || DEFAULT_RETRY_MS;

@@ -6,7 +6,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/a-Fig/agent-box/internal/dash"
 	"github.com/a-Fig/agent-box/internal/mode"
 	"github.com/a-Fig/agent-box/internal/wake"
 )
@@ -95,7 +94,7 @@ type fleetCandidate struct {
 	WarmThrowaway      bool     // positive probe evidence of an idle claimable throwaway + enabled pool for this repo and size
 	BoxdAvailable      bool     // positively established boxd queue capability on this host
 	Queued             *int     // boxd queue depth; set whenever BoxdAvailable is true
-	RoomHeld           bool     // a job queued there for dash.QueueHold gets the next room, so no new box starts before it (#631)
+	RoomHeld           bool     // a waiting job there gets the next room, so no new box starts before it (#631, #847)
 	CloudPaused        bool     // a boxd host's page has cloud launches paused (holdCloudPause)
 	Unavailable        string   // non-empty when a reachable host refuses new starts (e.g. cloud paused/budget/busy)
 	// Asleep is what an overflow host's waker said when its runtime isn't up and a run may
@@ -287,7 +286,7 @@ func (ev *hostEval) markUnavailable(why, reason string, req pickRequest, sz mode
 // markRoomHeld turns down a run that needs a new box on a host whose next room is a waiting job's.
 // It is no room as any other: the run goes to another host, or queues behind that job.
 func (ev *hostEval) markRoomHeld(req pickRequest, sz mode.Size) {
-	ev.markUnavailable(refusedFull, fmt.Sprintf("the next room goes to a job queued over %d minutes", int(dash.QueueHold.Minutes())), req, sz)
+	ev.markUnavailable(refusedFull, "the next room goes to a waiting job ahead of it", req, sz)
 	ev.refuseLimits = []string{"queue"}
 }
 

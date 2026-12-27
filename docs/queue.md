@@ -36,12 +36,26 @@ sent.
   `--box` runs don't: they go to a box that is already theirs.
 - **Whose turn it is:**
   1. Runs the owner moved to the front, the last one moved first.
-  2. Runs that have waited 15 minutes, oldest first.
+  2. Runs that smaller runs have passed by at least their own CPUs on a user-managed host, oldest
+     first (#847).
   3. The oldest run of the session with the fewest going, so one agent's burst of ten can't hold
      back everyone else.
-- **A small run can go ahead of a big one that doesn't fit**, until the big one is of the first two
-  kinds. Then it gets the next room on its best host: no other run gets a new box there. The cost is
-  idle room until enough boxes end. #847 looks for something better than 15 minutes.
+- **A small run can go ahead of a big one that doesn't fit on a PC or other user-managed host**,
+  until smaller runs totaling at least the big run's own CPUs have passed it there (for example,
+  two `small` runs past a `medium`, or two `medium` runs past a `large`), or the owner moved it to
+  the front. Then it gets the next room on that host: no other run gets a new box there.
+  - Any older waiting run blocked only by room on that host gets credit when a smaller new-box run
+    starts ahead of it (even when the smaller run went first under fairness), at most one waiting
+    run per session per pass so one session's backlog can't override fairer sessions.
+  - Runs reusing their repo's own box, runs on cloud hosts (whose slots are one per run and never
+    fragment), and same-size runs taking turns under fairness never count. Runs started directly on
+    a PC outside the fleet's queue (such as `--box` or an older `box` client) aren't tracked by the
+    fleet manager.
+  - A reservation that is released, cancelled or expires before `/start` undoes its pass credit;
+    `/start` commits it.
+  - A job holds at most one user-managed host (one it earned the hold on, or its best one for a
+    front-moved run), and never holds a host that room alone wouldn't start it on (My PC, GPU busy,
+    offline, or too small). Cloud-eligible smaller runs behind it still spill to Modal or Daytona.
 - **Which host:** the highest-priority one it may use that has room, by the
   [tier list](box.md#routing-fleet-tier-list-and-onoff-controls). With the PC full, a run goes to
   Modal at once, then Daytona, if that host can do it and its monthly cap allows.
@@ -140,21 +154,29 @@ so it starts even when the laptop sleeps.
 - **Order: first in, first out, with one rule for fairness.** When a job can start, the next one is
   the oldest job from the session with the fewest jobs running. One agent's burst of ten can't hold
   back everyone else. A job starts when its size fits, so a small job can start ahead of a waiting
-  large one that doesn't fit yet, until the large one has waited 15 minutes.
-- **After 15 minutes a job gets the next room** (`dash.QueueHold`, #631). Until it starts, no job
-  behind it gets a new box, however small, and neither does a run that skips the queue. Before this
-  rule small jobs could take each bit of room as it came free: on 2026-12-22 a GPU job waited 89
-  minutes while 35 later runs started.
-  - Only the first such job in line holds the room. The next one holds it once that one starts.
-  - A job moved to the front of the line still goes ahead of it.
-  - A job whose box is already there (the repo's own box) takes no new room, so it still starts.
+  large one that doesn't fit yet, until smaller runs totaling at least the large one's own CPUs have
+  passed it.
+- **After smaller runs totaling its own CPUs pass it, a job gets the next room** (#631, #847).
+  Until it starts, no job behind it gets a new box, however small, and neither does a run that skips
+  the queue. Before this rule, small jobs could take each bit of room as it came free: on
+  2026-12-22 a GPU job waited 89 minutes while 35 later runs started. Counting passed CPUs replaces
+  the earlier 15-minute timer: under a flood of small runs a big job locks room after a few passes
+  instead of waiting 15 minutes, transient gaps still take one or two small runs instead of sitting
+  idle, and same-size runs taking turns under fairness never override fairer sessions. Each smaller
+  run credits at most one older waiting job per session so a single session's backlog can't jump
+  ahead of fairer sessions.
+  - Direct runs that launch a smaller box while a job waits for room count toward its passed CPUs
+    too.
+  - Only the first holding job in line holds the room. The next one holds it once that one starts.
+  - A job moved to the front of the line still goes ahead of it, and holds the next room itself if
+    it doesn't fit yet.
+  - A job whose box is already there (the repo's own box) takes no new room, so it still starts and
+    counts for nothing against waiting jobs' pass budgets.
   - A job that more room wouldn't start doesn't hold any: every job in My PC, a GPU job while two
     boxes have the GPU, or while one has it and this one is too big to fit beside it (two of the `gpu` size in Shared), a job in the 30 seconds after Incus refused its launch, and a job too big for
     the mode's caps next to the boxes that don't end by themselves (services and held boxes).
   - The cost is idle room until enough boxes end: when CPUs are what is short, up to 3 for a medium,
     5 for a GPU job of the `gpu` size and 7 for a large.
-  - 15 minutes comes from the 206 queued jobs of 2026-12-03 to 12-22: 9 in 10 started within 16
-    minutes, so most never hold anything, and it is before the 20-minute nudge.
   - `box` checks the `holding` job in `/api/state` before a run that needs a new box or a kept
     throwaway, and sends the run to another host or the queue. Three kinds of run don't check: those
     of a `box` from before this, those with no host registry, and `--box` without `--host`.

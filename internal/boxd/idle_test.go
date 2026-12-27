@@ -476,20 +476,22 @@ func (f stopMeetsEviction) CLI(ctx context.Context, stdin string, args ...string
 // follows the poll finds it too. The job keeps its turn (#644).
 func TestIdleStopLeavesABoxAQueuedJobTakes(t *testing.T) {
 	for _, tc := range []struct {
-		name   string
-		repo   bool
-		waited time.Duration
+		name string
+		repo bool
+		hold bool
 	}{
-		{"a job that holds the room", false, dash.QueueHold},
-		{"a job that just came", false, 0},
-		{"a repo box", true, dash.QueueHold},
+		{"a job that holds the room", false, true},
+		{"a job that just came", false, false},
+		{"a repo box", true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newQueueRig(t, map[string]string{"user.agent-box.mode": "mypc", "limits.instances": "10", "limits.memory": "2GiB"})
-			r.add(small("first", "a"))
+			first := r.add(small("first", "a"))
 			r.c.add(time.Second)
 			r.add(small("second", "b"))
-			r.c.add(tc.waited)
+			if tc.hold {
+				r.w.Queue.AddPassed([]string{first.Job}, 2)
+			}
 			idleFinished(t, r, "candidate", r.c.now().Add(-idleStopAfter-time.Second), false)
 			r.f.set(func() {
 				r.f.cfg["user.agent-box.mode"] = "full"
