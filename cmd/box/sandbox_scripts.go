@@ -76,9 +76,9 @@ finish $code
 `)
 }
 
-// A repo's history is a folder that outlives the sandbox: pack/ has git packs, and tips/ an empty
-// file named after each commit whose own history the packs hold whole. Files are only ever added,
-// each at once and a tip last, so jobs can share it without a lock.
+// A repo's history is a folder that outlives the sandbox: pack/ has git packs, and tips/ a
+// file for each commit that a job added, listing it and those before it, which the packs hold whole.
+// Files are only ever added, each at once and a tip last, so jobs can share it without a lock.
 
 // restoreScript copies the history into the checkout, before the bundle that builds on it.
 func (h *sandboxHost) restoreScript(spec *cloudJobSpec, needs []string) string {
@@ -93,21 +93,22 @@ for i in pack/*.idx; do cp "${i%.idx}.pack" "$i" "$repo/.git/objects/pack/" || e
 // snapshot, which can hold uncommitted work. It then takes the history away from the job, after
 // listing its repo and what it holds in the file history.
 func (h *sandboxHost) historyScript(spec *cloudJobSpec) string {
-	return "hist=" + shq(h.hist) + "\nif [ -d \"$hist\" ]; then\n  if [ \"$(stat -c %s repo.bundle)\" -ge " + strconv.FormatInt(jobrun.HistoryMin, 10) + ` ]; then (
+	return "hist=" + shq(h.hist) + "\nif [ -d \"$hist\" ]; then\n" +
+		`  held() { (cd "$hist/tips" && ls -t | awk 'NR<=50' | xargs -r cat) 2>/dev/null | awk '!seen[$0]++'; }` + "\n  if [ \"$(stat -c %s repo.bundle)\" -ge " + strconv.FormatInt(jobrun.HistoryMin, 10) + ` ]; then (
     set -eo pipefail
     mkdir -p "$hist/pack" "$hist/tips"
     base=$(git -C "$repo" rev-parse -q --verify FETCH_HEAD^)
-    [ ! -e "$hist/tips/$base" ] || exit 0
-    { echo "$base"; ls "$hist/tips" | git -C "$repo" cat-file --batch-check | sed -n 's/^\([0-9a-f]*\) commit .*/^\1/p'; } |
+    [ ! -s "$hist/tips/$base" ] || exit 0
+    { echo "$base"; held | git -C "$repo" cat-file --batch-check | sed -n 's/^\([0-9a-f]*\) commit .*/^\1/p'; } |
       git -C "$repo" pack-objects -q --revs --non-empty "$PWD/history-pack" >/dev/null
     for ext in pack idx; do
       for f in history-pack-*.$ext; do
         [ ! -e "$f" ] || [ -e "$hist/pack/${f#history-}" ] || cp "$f" "$hist/pack/${f#history-}"
       done
     done
-    : >"$hist/tips/$base"
+    git -C "$repo" rev-list --max-count=` + strconv.Itoa(historyAsk) + ` "$base" >"$hist/tips/$base"
   ) >/dev/null 2>&1; rm -f history-pack-*; fi
-  put history "$(echo ` + shq(spec.HistoryKey) + `; ls "$hist/tips" 2>/dev/null)"
+  put history "$(echo ` + shq(spec.HistoryKey) + `; held)"
   umount "$hist" 2>/dev/null
 fi`
 }

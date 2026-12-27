@@ -109,8 +109,9 @@ const (
 	sandboxGrace       = 5 * time.Minute  // for the checkout before the job and the report after it
 	sandboxUnseen      = 30 * time.Minute // how long an ended job waits for someone to read its result
 	sandboxExecTimeout = time.Minute
-	sandboxLaunchWait  = 2 * time.Minute // how long after its start a job may have no process yet
-	sandboxMaxLog      = 64 << 20        // the most of an ended job's log that is copied here
+	sandboxRestoreWait = 10 * time.Minute // for a repo's history, before the upload
+	sandboxLaunchWait  = 2 * time.Minute  // how long after its start a job may have no process yet
+	sandboxMaxLog      = 64 << 20         // the most of an ended job's log that is copied here
 	sandboxMaxReport   = 64 << 10
 	sandboxTail        = 2 << 10
 	sandboxGoneMessage = "Sandbox is no longer kept; files are unavailable."
@@ -674,7 +675,13 @@ func (h *sandboxHost) submit(req *http.Request) (int, any, error) {
 	var ttl time.Duration
 	now := h.now()
 	err = h.update(ctx, func(st *sandboxState) error {
-		if j := st.job(spec.ID); j != nil {
+		j := st.job(spec.ID)
+		if j != nil && j.State == "lost" && j.StartedAt == nil && !j.BilledTo.After(now) {
+			// It was turned away here, and its turn in the queue came again.
+			st.Jobs = slices.DeleteFunc(st.Jobs, func(o *sandboxJob) bool { return o == j })
+			j = nil
+		}
+		if j != nil {
 			v := h.view(*j, st, sandboxSeen{})
 			known = &v
 			return nil
@@ -900,14 +907,16 @@ func (h *sandboxHost) restore(ctx context.Context, ref sandboxRef, spec *cloudJo
 	if err != nil || len(needs) == 0 {
 		return err
 	}
-	_, exit, err := h.exec(ctx, ref, h.restoreScript(spec, needs))
-	if err != nil {
-		return fmt.Errorf("get the repo's history: %w", err)
-	}
-	if exit == 0 {
+	execCtx, cancel := context.WithTimeout(ctx, sandboxRestoreWait)
+	defer cancel()
+	_, exit, err := h.p.exec(execCtx, ref, h.restoreScript(spec, needs))
+	if err == nil && exit == 0 {
 		return nil
 	}
-	return errors.Join(errors.New("the repo's history there no longer has the commits this run left out; the next run sends them all"),
+	if err == nil {
+		err = errors.New("it no longer has the commits this run left out")
+	}
+	return errors.Join(fmt.Errorf("couldn't get the repo's history there, so the next run sends all of it: %w", err),
 		h.update(context.WithoutCancel(ctx), func(*sandboxState) error { return h.setHistory(spec.HistoryKey, nil) }))
 }
 

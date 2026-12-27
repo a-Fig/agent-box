@@ -311,6 +311,8 @@ own repo's folder, and loses it before the command starts. Uncommitted changes a
 Each computer goes by what its own last job of the repo saw there, so its first run of a repo uploads
 everything even when another computer's jobs have added it. Deleting the volume is safe: the next run of
 each repo is turned away once, to another host or the queue, and the one after uploads everything again.
+If a repo's runs keep alternating between those two, its history there is damaged, and deleting the volume
+mends it. Daytona refuses that while a sandbox has it mounted.
 
 ## `box setup cloudflare`
 

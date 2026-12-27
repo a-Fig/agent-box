@@ -357,8 +357,8 @@ func TestSandboxHostHistory(t *testing.T) {
 	if j := s.wait(spec.ID); s.logText(spec.ID) != "uncommitted two one uncommitted\n" {
 		t.Errorf("%+v, log %q", j, s.logText(spec.ID))
 	}
-	if have := ask("k1", snap, two, one); !slices.Equal(have, []string{two}) {
-		t.Errorf("after a job it has %v, want %s", have, two)
+	if have := ask("k1", snap, two, one); !slices.Equal(have, []string{two, one}) {
+		t.Errorf("after a job it has %v, want %s and %s", have, two, one)
 	}
 	if have := ask("k2", two); len(have) != 0 {
 		t.Errorf("another repo has %v", have)
@@ -382,9 +382,41 @@ func TestSandboxHostHistory(t *testing.T) {
 		t.Errorf("after the second job it has %v", have)
 	}
 
+	// A branch from before the last one, sent whole, as another computer would: only its own commit
+	// is added.
+	git("reset", "-q", "--hard", two)
+	side := commit("side")
+	if spec, _, code, body = submit(); code != http.StatusCreated {
+		t.Fatalf("submit a branch = %d %s", code, body)
+	}
+	s.wait(spec.ID)
+	if have := ask("k1", side, three, two, one); !slices.Equal(have, []string{side, three, two, one}) {
+		t.Errorf("after the branch's job it has %v", have)
+	}
+	idx, _ = filepath.Glob(filepath.Join(s.h.hist, "pack", "*.idx"))
+	for i := range idx {
+		if objects := git("verify-pack", "-v", idx[i]); strings.Contains(objects, side) && strings.Contains(objects, one) {
+			t.Errorf("the branch's pack repeats what was there:\n%s", objects)
+		}
+	}
+
+	hist := s.h.hist
 	s.h.hist = t.TempDir() // someone deleted the volume
-	if _, _, code, body = submit(three); code != http.StatusConflict || !strings.Contains(body, "sends them all") {
+	if spec, _, code, body = submit(side); code != http.StatusConflict || !strings.Contains(body, "the next run sends all of it") {
 		t.Errorf("submit without what it lost = %d %s", code, body)
+	}
+	// The queue sends the same job again when its turn comes.
+	s.h.hist = hist
+	if code, body = s.submit(spec); code != http.StatusCreated {
+		t.Errorf("the turned away job, sent again = %d %s", code, body)
+	}
+	if j := s.wait(spec.ID); j.State != "done" {
+		t.Errorf("the turned away job, sent again: %+v", j)
+	}
+
+	s.h.hist = t.TempDir()
+	if _, _, code, _ = submit(side); code != http.StatusConflict {
+		t.Errorf("submit without what it lost again = %d", code)
 	}
 	if have := ask("k1", three, two); len(have) != 0 {
 		t.Errorf("after losing them it has %v", have)
