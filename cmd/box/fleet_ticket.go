@@ -191,7 +191,7 @@ func (a *App) runTicket(ctx context.Context, o RunOpts, sz mode.Size, targets []
 	// A GPU run doesn't wait out My PC, which can last hours.
 	mypc := sz.GPU && ans.Why == refusedMyPC && !slices.ContainsFunc(targets, func(h fleetHost) bool { return h.Kind != "" })
 	if ans.State == controller.TicketWaiting && o.Queue && !mypc {
-		r, err = a.waitInLine(ctx, o, prepared, ans)
+		r, err = a.waitInLine(ctx, o, sz, targets, prepared, ans)
 		waits = err == nil
 		return r, err
 	}
@@ -302,7 +302,7 @@ func (f *fleetRefusal) release(host string) controller.TicketRelease {
 
 // waitInLine keeps what the run's start needs, and gives its place. A run that already waited
 // just stays.
-func (a *App) waitInLine(ctx context.Context, o RunOpts, prepared *fleetRun, ans controller.TicketAnswer) (JobResult, error) {
+func (a *App) waitInLine(ctx context.Context, o RunOpts, sz mode.Size, targets []fleetHost, prepared *fleetRun, ans controller.TicketAnswer) (JobResult, error) {
 	job := prepared.ticket.job
 	r := JobResult{Job: job, Box: prepared.repo.Name, State: stateQueued, Code: exitPaused, Position: ans.Position, Why: ans.Why}
 	if a.isTicket(job) {
@@ -310,6 +310,11 @@ func (a *App) waitInLine(ctx context.Context, o RunOpts, prepared *fleetRun, ans
 	}
 	if err := a.snapshotRun(ctx, prepared); err != nil {
 		return JobResult{Code: 1}, err
+	}
+	if len(targets) == 1 {
+		if r, sent, err := a.waitOnHost(ctx, o, sz, targets[0], prepared); sent {
+			return r, err
+		}
 	}
 	r.Source = prepared.snap.source
 	plan := queuePlan{Opts: o, Repo: prepared.repo, Info: prepared.info, Commit: prepared.snap.commit, Base: prepared.snap.base, Source: prepared.snap.source}
@@ -329,6 +334,44 @@ func (a *App) waitInLine(ctx context.Context, o RunOpts, prepared *fleetRun, ans
 	}
 	fmt.Fprintf(a.Err, "box: queued job %s, %s (%s); its code stays here until a host has room\n", job, where, waitText(ans.Why))
 	return r, nil
+}
+
+// waitOnHost has the run wait in the queue of h, the only host it may use, so it starts there
+// though this computer sleeps (#850). Its ticket goes along, and h's boxd asks for its turn from
+// then on. sent is false when h can't have it, and the run then waits here.
+func (a *App) waitOnHost(ctx context.Context, o RunOpts, sz mode.Size, h fleetHost, prepared *fleetRun) (r JobResult, sent bool, err error) {
+	if h.Kind != "" || h.overflow() {
+		return r, false, nil
+	}
+	hostApp := a.jobHostApp(h)
+	stateCtx, cancel := context.WithTimeout(ctx, fleetProbeTimeout)
+	st, ok := hostApp.readFleetBoxdState(stateCtx, h.DashboardURL)
+	cancel()
+	if !ok || !st.QueueTicket {
+		return r, false, nil
+	}
+	cand := a.probeFleetCandidates(ctx, []fleetHost{h}, fleetPickRequest(o, sz, prepared.repo), prepared.info.Repo)[0]
+	if !cand.BoxdAvailable {
+		return r, false, nil
+	}
+	why := ""
+	if cand.Mode == string(mode.MyPC) {
+		why = refusedMyPC
+	}
+	q := fleetQueueRun(o, *prepared, prepared.repo.Name, sz, &h, cand, why)
+	q.ticket = prepared.ticket.job
+	prepared.ticket.renew(ctx) // a large snapshot can take minutes to send
+	r, msg, failure := hostApp.enqueue(ctx, q)
+	prepared.ticket.stop()
+	switch {
+	case msg == "":
+		return r, true, nil
+	case failure == queueRejected:
+		return r, false, nil
+	case failure == queueInvalid:
+		return JobResult{Host: h.Name, Code: 1}, true, fmt.Errorf("%s: %s", h.Name, msg)
+	}
+	return JobResult{Host: h.Name, Code: 1}, true, fmt.Errorf("%s: queue submission could not be confirmed: %s. Check box jobs for the job before retrying", h.Name, msg)
 }
 
 // isTicket says whether job is a run that waits, or waited, in the fleet's queue.
@@ -731,6 +774,11 @@ func (a *App) front(ctx context.Context, job string) error {
 	}
 	if client == nil {
 		return errors.New(hostTokenMissing)
+	}
+	if l, err := a.lookupJob(job); err == nil && l.id.hostTag != "" && l.cloud == nil { // it may wait on its host
+		if j, found, err := l.app.queuedJob(ctx, l.id.Bare); err == nil && found && j.Ticket != "" {
+			job = j.Ticket
+		}
 	}
 	ans, err := client.FrontTicket(ctx, job, notesBy)
 	if apiStatus(err) == http.StatusNotFound {

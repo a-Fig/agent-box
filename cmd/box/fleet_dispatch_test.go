@@ -35,6 +35,7 @@ type fakeFleetHost struct {
 	detachFollow   bool
 	queueCapable   bool
 	queueUser      bool // its state says it runs a queued user run as ubuntu (#521)
+	queueTicket    bool // its queue takes runs with a place in the fleet's (#850)
 	queueHTTPCode  int
 	loseQueueReply bool
 	notQueued      bool // answer a cancel as boxd does for a job that has started
@@ -267,7 +268,7 @@ func (ff *fakeFleet) httpDo(req *http.Request) (*http.Response, error) {
 	h.boxdHits++
 	switch {
 	case req.Method == http.MethodGet && req.URL.Path == "/api/state":
-		body, _ := json.Marshal(fleetBoxdSnapshot{Queue: h.queueCapable, QueueUser: h.queueUser, Priority: h.priority, Jobs: append([]dash.Job{}, h.queuedJobs...), CloudPaused: h.cloudPaused})
+		body, _ := json.Marshal(fleetBoxdSnapshot{Queue: h.queueCapable, QueueUser: h.queueUser, QueueTicket: h.queueTicket, Priority: h.priority, Jobs: append([]dash.Job{}, h.queuedJobs...), CloudPaused: h.cloudPaused})
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(bytes.NewReader(body))}, nil
 	case req.Method == http.MethodPost && req.URL.Path == "/api/queue":
 		mr, err := req.MultipartReader()

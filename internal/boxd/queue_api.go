@@ -1,6 +1,7 @@
 package boxd
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -67,6 +68,9 @@ func (s *Server) enqueue(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, dash.CodeBadRequest, "storing the snapshot: "+err.Error())
 		return
 	}
+	if it.Ticket != "" {
+		s.W.checkTickets(r.Context()) // so the reply has its place in the fleet's queue
+	}
 	writeJSON(w, http.StatusCreated, s.W.Enqueued(it))
 }
 
@@ -91,6 +95,7 @@ func (s *Server) cancelQueued(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, dash.CodeNotRunning, "the job isn't waiting: it has started or gone")
 		return
 	}
+	go s.W.checkTickets(context.WithoutCancel(r.Context())) // the fleet's queue drops its ticket now
 	w.WriteHeader(http.StatusNoContent)
 }
 

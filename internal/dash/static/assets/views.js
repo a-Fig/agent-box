@@ -643,12 +643,19 @@ function queueRow(j) {
 }
 
 function queueSection(q, title = "Queue") {
-  return section(title, plural(q.length, "job") + " waiting", h("div", { class: "group" }, q.map(queueRow)));
+  return section(title, plural(q.length, "job") + " waiting", h("div", { class: "group" }, q.map(waitRow)));
 }
 
 // The fleet's queue (#844): runs that wait for any host, in the controller's line. Their code and
-// command stay on the agent's computer, so a row has neither. The controller answers these controls
-// itself, whichever host the page comes from.
+// command stay on the agent's computer, so a row has neither, unless the run waits on its host
+// (#850): then that host has it as a job too, and the row shows what the job knows. The controller
+// answers these controls itself, whichever host the page comes from.
+
+// A waiting job's row: the fleet's when it has a place in that line, which orders it.
+function waitRow(j) {
+  const t = j.ticket && S.fleetQueue.find((t) => t.job === j.ticket);
+  return t ? ticketRow(t) : queueRow(j);
+}
 
 const FLEET_WHY = {
   full: "no host it may use has room",
@@ -684,6 +691,7 @@ function cancelTicket(t) {
     run: () =>
       act("ticket-cancel-" + t.job, () => post(ticketPath(t, "cancel")), () => {
         S.fleetQueue = S.fleetQueue.filter((x) => x.job !== t.job);
+        for (const j of queued()) if (j.ticket === t.job) S.jobs.delete(j.key);
         ticketDone();
       }),
   });
@@ -696,11 +704,16 @@ function ticketButton(key, tip, cls, onclick, ...kids) {
 function ticketRow(t) {
   const key = "ticket-" + t.job;
   const going = t.state === "reserved";
-  const why = going ? "starting on " + fleetHost(t.host) : t.asleep ? "its computer hasn't asked for a minute" : FLEET_WHY[t.why] || t.why || "about to start";
+  const j = queued().find((j) => j.ticket === t.job); // it waits on its host
+  const why = going ? "starting on " + fleetHost(t.host) : t.asleep ? (j ? fleetHost(t.hosts[0]) : "its computer") + " hasn't asked for a minute" : FLEET_WHY[t.why] || t.why || "about to start";
   const whyTip = going
-    ? "A place is kept for it on this host while its computer sends the code."
+    ? j
+      ? "A place is kept for it on this host, which starts it."
+      : "A place is kept for it on this host while its computer sends the code."
     : t.asleep
-      ? "The code is on the agent's computer, which looks asleep or closed. The job misses its turns until it is back, and keeps its place."
+      ? j
+        ? "This host looks off. The job misses its turns until the host is back, and keeps its place."
+        : "The code is on the agent's computer, which looks asleep or closed. The job misses its turns until it is back, and keeps its place."
       : "Queued " + stamp(t.at) + ". It starts by itself on the first host it may use that has room.";
   const front = "ticket-front-" + t.job;
   return h(
@@ -713,14 +726,16 @@ function ticketRow(t) {
       h(
         "div",
         null,
-        h("p", { class: "row-title" }, t.job.slice(0, t.job.indexOf("."))),
-        h("code", { class: "cmd" }, t.job),
+        j ? h("a", { class: "row-title-link", href: jobLink(j), "data-key": "qlink-" + j.key }, reasonEl(j)) : h("p", { class: "row-title" }, t.job.slice(0, t.job.indexOf("."))),
+        h("code", { class: "cmd" }, j ? j.command : t.job),
         h(
           "div",
           { class: "meta" },
           h("span", null, icon("user"), t.agent?.session || "unknown agent", t.agent?.client ? h("span", { class: "muted" }, "· " + t.agent.client) : null),
           h("span", null, icon("box"), sizeLabel(t.size, t.gpu)),
-          h("span", hint("The hosts it may use.", {}, key + "-hosts"), icon("cloud"), t.hosts.map(fleetHost).join(", ")),
+          j
+            ? h("span", hint("It can only run on this host, so its code waits there: it starts even while its agent's computer is closed.", {}, key + "-hosts"), icon("monitor"), "waits on " + fleetHost(t.hosts[0]))
+            : h("span", hint("The hosts it may use.", {}, key + "-hosts"), icon("cloud"), t.hosts.map(fleetHost).join(", ")),
           h("span", hint(whyTip, {}, key + "-wait"), icon("hourglass"), untitled(timeEl("elapsed", t.at, "waiting ")), h("span", { class: "muted" }, " · " + why)),
         ),
       ),
@@ -738,9 +753,11 @@ function ticketRow(t) {
 }
 
 // Both lines: the fleet's, and what waits in a PC's own (runs sent there while the controller
-// didn't answer).
+// didn't answer). The controller's page always has the whole of the first, so there a job whose
+// ticket isn't in it has started or been cancelled, and its host hasn't said so yet.
 function queues(q) {
   const f = S.fleetQueue;
+  q = q.filter((j) => !j.ticket || (!S.cloud && !f.some((t) => t.job === j.ticket)));
   return [
     f.length ? section("Queue", plural(f.length, "job") + " waiting", h("div", { class: "group" }, f.map(ticketRow))) : null,
     q.length ? queueSection(q, f.length ? "The PC's own queue" : "Queue") : null,
@@ -1571,7 +1588,7 @@ function waitingPage(j) {
       : empty("list", "The job left the queue", "It was cancelled, or it started and has since left the page's list. Look for " + jobName(j) + " in Jobs.", h("a", { class: "btn btn-sm btn-outline", href: "#jobs" }, "Back to Jobs"));
     return h("div", { class: "page" }, back, body);
   }
-  return h("div", { class: "page" }, back, h("div", { class: "group" }, queueRow(now)));
+  return h("div", { class: "page" }, back, h("div", { class: "group" }, waitRow(now)));
 }
 
 // A job's files (#461): its checkout in its box, a folder at a time, each file a download. What

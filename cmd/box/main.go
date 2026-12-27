@@ -113,6 +113,7 @@ Queue & exit codes:
   the PC's own without a fleet manager, and box run follows the job until it finishes.
   A fleet run's snapshot stays on this machine until its turn, so it starts only while
   something here follows it; it then gets a new job ID, and its old one still works.
+  A run that only the PC can take (--host pc) waits on the PC, and starts without this machine.
   Ctrl-C leaves a job queued (follow with box job, drop with box cancel).
   GPU runs don't wait out My PC; --no-queue exits 75 immediately instead.
   box run exits with the command's exit code, 124 on --timeout, or 75 when the box
@@ -292,7 +293,7 @@ func run(ctx context.Context, a *App, args []string, stdin io.Reader) int {
 		return 0
 	case "run":
 		box := fs.String("box", "", "box to use (default: the repo's own box)")
-		host := fs.String("host", "", "run only on this configured host, or on these (comma-separated)")
+		host := fs.String("host", "", "run only on this configured host, or on these (comma-separated); a run that can only use the PC waits there, so this computer can be closed")
 		isNew := fs.Bool("new", false, fmt.Sprintf("use a throwaway box, deleted within %d minutes (%d on an overflow host) of the job; box pull still gets what the job wrote for a day", int(endedKeep.Minutes()), int(jobrun.OverflowKeep.Minutes())))
 		fresh := fs.Bool("fresh", false, "launch a new throwaway without reusing an idle box")
 		timeout := fs.Duration("timeout", 0, "kill the command after this long (exit 124)")

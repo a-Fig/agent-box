@@ -46,6 +46,7 @@ type JobInfo struct {
 	Code     *int      `json:"exitCode,omitempty"` // when done
 	Started  time.Time `json:"started"`
 	LogBytes int64     `json:"logBytes"`
+	ticket   string    // its place in the fleet's queue while it waits in a host's (dash.Job.Ticket)
 }
 
 // jobStateFn defines jobstate JOB, run in /work/.box: it prints the job's

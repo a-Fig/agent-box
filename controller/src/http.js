@@ -50,14 +50,15 @@ export function matchRoute(pathname) {
   // client token, and the list decides where paid runs go.
   if (pathname === "/v1/fleet/priorities") return { route: "priorities", methods: ["PUT"], role: "host" };
   if (pathname === "/v1/notes") return { route: "notes", methods: ["GET"], role: "any" };
-  // The queue (#844): agents' token adds tickets, asks about them and drops them. Who goes first
-  // is the owner's to say, so moving one to the front takes a host's.
+  // The queue (#844): agents' token adds tickets. Either asks about them, starts and drops them,
+  // since a PC does so for the runs in its own queue (#850). Who goes first is the owner's to say,
+  // so moving one to the front takes a host's.
   if (pathname === "/v1/queue") return { route: "queue", methods: ["POST"], role: "client" };
-  if (pathname === "/v1/queue/check") return { route: "queue_check", methods: ["POST"], role: "client" };
+  if (pathname === "/v1/queue/check") return { route: "queue_check", methods: ["POST"], role: "any" };
   let m = /^\/v1\/queue\/([^/]+)(?:\/(start|release|front))?$/.exec(pathname);
   if (m && TICKET_JOB_RE.test(m[1])) {
     if (!m[2]) return { route: "queue_drop", methods: ["DELETE"], role: "any", job: m[1] };
-    return { route: `queue_${m[2]}`, methods: ["POST"], role: m[2] === "front" ? "host" : "client", job: m[1] };
+    return { route: `queue_${m[2]}`, methods: ["POST"], role: m[2] === "front" ? "host" : "any", job: m[1] };
   }
   m = /^\/v1\/hosts\/([^/]*)\/state$/.exec(pathname);
   if (m) return { route: "host_state", methods: ["PUT"], role: "host", rawId: m[1] };

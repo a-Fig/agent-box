@@ -134,11 +134,13 @@ func main() {
 	w.Logs = &boxd.LogKeeper{Dir: filepath.Join(boxd.StateDir, "logs"), Now: time.Now}
 	w.Ports = &boxd.Ports{Owners: cfg.Owners, File: filepath.Join(boxd.StateDir, "ports.json"), Logf: log.Printf}
 	go w.Ports.Run(ctx, w.Instances)
-	go w.Run(ctx, cfg.CoolIdle())
 	pub := boxd.NewPublisherFromConfig(cfg, w, log.Printf)
 	if pub != nil {
+		w.Tickets = pub.Client // before the first poll, which would start a run whose turn hasn't come
 		go pub.Run(ctx)
+		go w.FollowTickets(ctx)
 	}
+	go w.Run(ctx, cfg.CoolIdle())
 
 	srv := &boxd.Server{
 		W:               w,

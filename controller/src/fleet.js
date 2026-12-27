@@ -553,7 +553,8 @@ export class Fleet {
     }
     if (matched.route.startsWith("queue")) {
       const body = request.method === "DELETE" ? undefined : await readJSON(request);
-      const asHost = request.headers.get("x-controller-role") === "host";
+      // With ended=1 a host says that a run it had in its own queue is over (#850).
+      const asHost = request.headers.get("x-controller-role") === "host" && url.searchParams.get("ended") !== "1";
       return this.#queue.handle(matched.route, matched.job, body, asHost, now.getTime(), this.#queueFleet());
     }
     if (matched.route === "priorities") {
