@@ -113,6 +113,7 @@ Queue & exit codes:
   the PC's own without a fleet manager, and box run follows the job until it finishes.
   A fleet run's snapshot stays on this machine until its turn, so it starts only while
   something here follows it; it then gets a new job ID, and its old one still works.
+  A run that only the PC can take (--host pc) waits on the PC, and starts without this machine.
   Ctrl-C leaves a job queued (follow with box job, drop with box cancel).
   GPU runs don't wait out My PC; --no-queue exits 75 immediately instead.
   box run exits with the command's exit code, 124 on --timeout, or 75 when the box

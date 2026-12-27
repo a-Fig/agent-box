@@ -155,7 +155,7 @@ test("the fleet's queue shows each run, and the controller moves and cancels one
 
 test("a run that waits on the PC shows once, with what the PC knows of it", async (t) => {
   const { page, posts } = await open(t, "#overview");
-  const row = page.locator('.row[data-key^="ticket-sparrow."]');
+  const row = page.locator('.row[data-key^="ticket-sparrow-ml."]');
   assert.match((await row.innerText()).replace(/\s+/g, " "), /waits on .*the GPU is in use/);
   assert.equal(await row.locator("a.row-title-link").count(), 1);
   assert.equal(await page.locator('[data-key^="front-"]').count(), 0, "no second line for the PC");
