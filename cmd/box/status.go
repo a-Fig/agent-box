@@ -564,9 +564,9 @@ func sizeText(s StatusReport, name string) string {
 }
 
 // waitsAdvice ends a status that says a run can't start now but would queue:
-// box run and a pushed box_run wait in the PC's queue (#93); box_run without
+// box run and a pushed box_run wait in the queue (#93); box_run without
 // push still gets 75.
-const waitsAdvice = ": box run, or box_run with push, would wait in the PC's queue"
+const waitsAdvice = ": box run, or box_run with push, would wait in the queue"
 
 func advice(s StatusReport, repoBox *instance) (string, bool) {
 	switch {

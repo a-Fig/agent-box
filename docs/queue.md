@@ -1,9 +1,14 @@
 # The queue
 
-A run that cannot start now can wait on the host instead of falling back to the laptop.
-`box job <id>` follows it, and `box cancel <id>` takes it off.
-For the commands, start with [Using `box`](box.md); this page covers queue
-behaviour, storage, scheduling and the API.
+A run that can't start now waits instead of falling back to the laptop. `box job <id>` follows it,
+and `box cancel <id>` takes it off. For the commands, start with [Using `box`](box.md).
+
+There are two lines:
+
+- **The fleet's queue** is the usual one. The [fleet manager](cloud.md#choosing-a-manager) keeps one
+  line for every host, PCs and clouds alike (#844).
+- **[A PC's own queue](#a-pcs-own-queue)** is in its `boxd`, and is for that PC only. Runs go there
+  when there is no fleet manager, or it doesn't answer.
 
 ## Why
 
@@ -12,7 +17,74 @@ and the agent ran the command on the laptop, often the starving laptop that offl
 spare. Once results arrive as a pushed turn (see the push design in [DESIGN.md](DESIGN.md#pushing-results-to-the-agent)), an agent doesn't need
 to sit and wait. So it can hand the run to a queue and keep working.
 
-## Behaviour
+At first each PC had the only queue there was, and a cloud host had none. A job waited in one PC's
+line though its run was allowed elsewhere: on 2026-12-24 jobs waited 28 to 42 minutes for the PC
+while Modal was starting others. Jobs could then move (#165), but each laptop decided that on its
+own, so a run just sent could take the place a job had waited half an hour for. One line for all
+hosts replaced that (Tyler, 2026-12-26).
+
+## The fleet's queue
+
+**The order is central, and the code stays with the agent.** The manager holds a ticket for each
+run: its size, agent and session, the hosts it may use, and what it needs (a GPU, how long). It has
+no code, command or environment. When a place opens, the manager gives it to the next ticket, and
+`box` on the agent's computer sends the code to that host and starts the run, as if it had just been
+sent.
+
+- **Every run asks first**, even when there is room, so none takes a place another has waited for.
+  `--box` runs don't: they go to a box that is already theirs.
+- **Whose turn it is:**
+  1. Runs the owner moved to the front, the last one moved first.
+  2. Runs that have waited 15 minutes, oldest first.
+  3. The oldest run of the session with the fewest going, so one agent's burst of ten can't hold
+     back everyone else.
+- **A small run can go ahead of a big one that doesn't fit**, until the big one is of the first two
+  kinds. Then it gets the next room on its best host: no other run gets a new box there. The cost is
+  idle room until enough boxes end. #847 looks for something better than 15 minutes.
+- **Which host:** the highest-priority one it may use that has room, by the
+  [tier list](box.md#routing-fleet-tier-list-and-onoff-controls). With the PC full, a run goes to
+  Modal at once, then Daytona, if that host can do it and its monthly cap allows.
+- **A place is kept for a minute** while the code is sent, and `box` renews it for as long as that
+  takes. Right before the command starts, `box` confirms with the manager; if the place was given
+  away meanwhile, nothing starts and the run is back in line.
+- **A host that can't take it after all** (room the manager couldn't see was gone, a cap was
+  reached) hands the ticket back, and the run gets the next host or goes back to its place. The
+  manager sends nothing else to that host for 2 minutes (15 for a cloud host at its monthly cap), or
+  until the host reports again.
+- **A computer that is asleep misses its turn.** Its run needs the computer to send the code. A
+  ticket nobody has asked about for a minute is skipped, keeps its place, and goes when the computer
+  is back.
+- **Something has to follow the run:** the watcher `box` leaves behind in a T3 thread, or the
+  `box run`, `box job` or `box_run` call that waits for it. If you stop that with Ctrl-C, the run keeps its
+  place, and `box job <id>` follows it again.
+- **The ID changes when it starts**, since an ID names its host. The old ID still works on that
+  computer in `box job`, `box cancel` and `box pull`, and the result says `(was <old ID>)`.
+- **The owner can move a run to the front**, on the dashboard or with `box front <id>` (#470). Both need the
+  host token, which agents don't have.
+- **After 20 minutes** the agent gets the same nudge as [below](#behaviour), and after 24 hours the
+  run is dropped, with a push saying so.
+- **When the manager doesn't answer,** a new run goes straight to a host, or to a PC's own queue. A
+  run already in the fleet's line waits for the manager to come back.
+
+What can't wait is the same as [below](#behaviour): those runs get exit 75 when no host has room.
+
+**On the agent's computer**, `box` keeps the run in its state directory: `<job>.plan` has what to
+run, and the snapshot is a commit in the worktree's own repo that no branch names. `cmd/box/fleet_ticket.go`
+lists the other files. All the runs waiting on one computer ask in one request, every 15 seconds.
+
+**On the manager**, nothing runs between requests. Each one that asks for a place works the whole
+line out again, from the tickets and each host's last reported state. `internal/controller/queue.go`
+and the Worker's `controller/src/queue.js` do the same, and are tested against the same
+[scenario](protocol/controller-v1/queue-scenario.json). The routes are in
+[controller-protocol.md](controller-protocol.md#the-fleets-queue).
+
+## A PC's own queue
+
+`boxd` keeps this one, and it knows only its own PC. It takes the runs `box` sends while the fleet
+manager doesn't answer, and every run that finds no room in a setup without a manager. A run stays
+in it until it starts there. The code goes along, so it starts even when the laptop sleeps.
+
+### Behaviour
 
 - **A run that can't start now is queued, not refused.** `box_run` returns
   `state: queued`, with the job ID, the position ("2nd in line"), why it waits (no room, My PC),
@@ -38,7 +110,7 @@ to sit and wait. So it can hand the run to a queue and keep working.
   it reuses `box run`'s snapshot and checkout unchanged. The bundle is deleted when the job starts or
   is cancelled, and it outlives 24 hours only for the restart case below, so the PC stays compute, not storage. The cap is
   2GiB in all; a run that would exceed it isn't queued (507 `queue-full`) and gets exit 75. An
-  overflow host that is shutting down after idling refuses too (409 `draining`, docs/overflow.md).
+  overflow host that is shutting down after idling refuses too (409 `draining`, [overflow.md](overflow.md)).
 - **Order: first in, first out, with one rule for fairness.** When a job can start, the next one is
   the oldest job from the session with the fewest jobs running. One agent's burst of ten can't hold
   back everyone else. A job starts when its size fits, so a small job can start ahead of a waiting
@@ -63,38 +135,14 @@ to sit and wait. So it can hand the run to a queue and keep working.
 - **The nudge.** A job that has waited 20 minutes gets one push: "still queued (why); run it locally
   and box_cancel <job> if you can't wait". The agent decides. Jobs queued over 24 hours are dropped,
   with a push saying so, except one whose cut-short start may have run it (below).
-- **It moves if another host gets room first** ([below](#moving-to-another-host)).
 - **Cancel:** `box_cancel` removes a queued job and deletes its snapshot.
 - **On the dashboard:**
-  - Overview shows a Queue section: each job's reason, agent, size, how long it has waited and why
-    it waits.
+  - Overview shows both lines: each run's agent, size, how long it has waited and why. The fleet's
+    has no reason or command, since those stay on the agent's computer.
   - Controls: cancel, and move to front.
   - History counts queued jobs and their wait times, next to refusals.
 
-## Moving to another host
-
-A job waits in one host's queue, though its run may be allowed on several. On 2026-12-24 jobs waited
-28 to 42 minutes for the PC while Modal was starting others. So a waiting job looks elsewhere (#165):
-
-- About once a minute, whoever follows the job (the laptop's watcher, or a `box run` that waits for
-  it) looks for another host the run allows that can start it now. One whose repo box is running
-  another job doesn't count: the job would only wait there too. If there is a host, it cancels the
-  job where it waits, which `boxd` refuses once the job has started, so it never runs twice. Then it
-  submits the same snapshot again.
-- **Where it may go:** any host, unless `--host` names some: `--host pc,modal` keeps it to those two,
-  and `--host pc` or `--box` to one, so it stays put. A run that a cloud host can't do (`--user`,
-  `--keep`) doesn't go to one.
-- **The ID changes**, since an ID names its host. The old ID still works on that laptop in `box job`,
-  `box cancel` and `box pull`, and the result says `(was <old ID>)`.
-- **It moves once.** If another run takes the room in between, the job goes to the back of a queue
-  and stays there. If no queue takes it, the result says so (exit 75).
-- One job moves at a time per laptop, so ten waiting jobs don't all leave for one free place.
-- A job stays where it is while its laptop is asleep or off, and when it was queued by a `box` from
-  before this. A cloud host has no queue to wait in (#775).
-
-`box` keeps what a move needs in its state directory, in `<job>.plan`, until the job leaves the queue.
-
-## Where it lives
+### Where it lives
 
 `boxd` owns the queue. It already sees every box, the mode and the caps, and it is the one place every
 laptop and agent reaches.
@@ -162,7 +210,7 @@ laptop and agent reaches.
   design) follows the job while it is queued too, and sends the turn when it ends, or the nudge at 20
   minutes.
 
-## API
+### API
 
 The types are in `internal/dash` (`QueueRequest`, `QueueReply`). Every POST needs
 `X-Agent-Box: 1`.

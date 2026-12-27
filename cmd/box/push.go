@@ -246,8 +246,8 @@ type jobRecord struct {
 	Queued bool `json:"queued,omitempty"`
 	// Env is a hash of the run's env, so a run with other env isn't a rerun.
 	Env string `json:"env,omitempty"`
-	// Moved is the job this one became when it moved to another host's queue, and MovedFrom the
-	// one it was (queue_move.go).
+	// Moved is the job this one became when it left the fleet's queue for a host, and MovedFrom
+	// the one it was there (fleet_ticket.go).
 	Moved     string `json:"moved,omitempty"`
 	MovedFrom string `json:"movedFrom,omitempty"`
 }

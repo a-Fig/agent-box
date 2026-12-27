@@ -9,7 +9,7 @@ This page covers what exists as of 2026-12-10. The installer and the runtime ran
 below that carry that date are from it.
 
 An idle overflow host is `asleep` until a run that fits what its machine has free wakes it. It never
-takes a queued run. Its boxes go five minutes after their last job, and its runtime shuts down once
+takes a run into a queue of its own. Its boxes go five minutes after their last job, and its runtime shuts down once
 it has held nothing for two minutes. [box.md](box.md#overflow-hosts-and-waking-on-demand) has the
 role, priority and waker settings.
 

@@ -612,7 +612,7 @@ func TestFrontAndListings(t *testing.T) {
 		t.Fatalf("exit %d\n%s", c, e.out)
 	}
 	e.out.Reset()
-	if c := run(ctx, e.a, []string{"status"}, nil); c != 0 || !strings.Contains(e.out.String(), "fleet queue: 2 waiting") {
+	if c := run(ctx, e.a, []string{"status"}, nil); c != exitPaused || !strings.Contains(e.out.String(), "fleet queue: 2 waiting") {
 		t.Fatalf("exit %d\n%s", c, e.out)
 	}
 }

@@ -79,9 +79,8 @@ has the same settings, and [its section](#box-setup-daytona) says what differs:
 - **`maxTimeoutSec`** (default 3600): the longest run allowed, and the limit of a run
   that sets none. `box` sends a run with a longer `--timeout` to another host or its queue; one
   pinned to this host alone with `--host` is refused.
-- **No queue of its own** (#775): a run waiting in another host's queue moves here once this one
-  has room ([queue.md](queue.md#moving-to-another-host)), but one pinned here alone is refused
-  while `maxConcurrent` runs are going.
+- **It shares the fleet's queue** ([queue.md](queue.md#the-fleets-queue)): a run waits there while
+  `maxConcurrent` runs are going, also one pinned to this host.
 - **`priority: -2`**: `box setup modal` adds the runner below owned hosts (priority 0) and an
   overflow host's default (-1), so cloud runs happen only when no owned host can start them. An
   entry an older `box setup modal` wrote at `-1` ties with an overflow host, which wins the tie.
@@ -296,17 +295,20 @@ with an error when the deploy lands on a different URL, since that Worker has no
 
 ## Choosing a manager
 
-The fleet manager stores six pieces of shared state: each host's last status, the global
-cloud-launch pause, the tier list, host on/off switches, cloud hosts' limits, and host notes. While it is unreachable:
+The fleet manager stores seven pieces of shared state: each host's last status, the global
+cloud-launch pause, the tier list, host on/off switches, cloud hosts' limits, host notes, and the
+fleet's queue. While it is unreachable:
 
 - **Cloud launches stop.** `box` fails closed when it cannot confirm cloud launches are unpaused (#308).
+- **The fleet's queue stands still.** Runs in it keep their places. New runs go straight to a host,
+  or wait in a PC's own queue ([queue.md](queue.md)).
 - **Offline host status** is unavailable in `box status`.
 - **Host notes** cannot be edited or refreshed (cached copies show with their age).
 - **Cloud hosts' limits** can't be changed.
 - **Tier list and host on/off** fall back to the last cached copy.
 - **Off-tailnet dashboard** (Cloudflare only) is unavailable.
 
-Runs on owned hosts continue unaffected. Because availability matters most, prefer managers in this order:
+Jobs already running continue unaffected. Because availability matters most, prefer managers in this order:
 
 1. **Cloudflare** (`box setup cloudflare`). It never sleeps, costs $0 on the free tier, and
    serves the dashboard from anywhere. Fleet state then sits on Cloudflare's servers, behind
