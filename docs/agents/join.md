@@ -13,7 +13,7 @@ Do not install or run anything yet. Explain what setup changes and ask your user
 - **Auto-updates.** While `box mcp` or `box app` runs, `box` checks GitHub hourly and installs
   newer stable releases after verifying checksums. `box update --rollback` reverts to the previous
   build; `box update --channel off` or `AGENT_BOX_NO_UPDATE=1` disables auto-updates.
-- **Registers six MCP tools and the box skill.** Setup covers every installed agent it finds
+- **Registers seven MCP tools and the box skill.** Setup covers every installed agent it finds
   (CLI on `PATH` or config folder present): it registers `box mcp` as a user-scope MCP server for
   Claude Code and Codex when their CLI is on `PATH` (config folders without the CLI get only the
   skill) and for Antigravity via `mcp_config.json`. Uninstalled agents are skipped. It also installs
@@ -28,6 +28,9 @@ Do not install or run anything yet. Explain what setup changes and ask your user
 - **Sends your worktree to the host.** Each run copies the worktree, including uncommitted and
   untracked files (excluding ignored files), to a box on the host. Anyone with access to the host
   can read it. `--env` values are visible inside the box, so secret-like names are refused.
+- **Lets agents send notes to box's developers.** When an agent has something to say about box, it can
+  send a line with `box_tell`. [What a note holds](../../README.md#trust-and-safety) is short, and
+  `box tell --off` turns it off.
 - **May install the `incus` command-line client** (not Incus itself), which `box` uses to reach the
   host: with winget, Homebrew, or apt. Only apt needs sudo.
 - **Needs an existing host.** Its setup prints a line starting `echo` that connects one machine,

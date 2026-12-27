@@ -576,7 +576,7 @@ func (a *App) followQueuedJob(ctx context.Context, id jobID, seen bool) (JobResu
 		return r, nil
 	case out.end != nil && out.end.Dropped:
 		fmt.Fprintf(a.Err, "box: job %s left the queue without running (%s)\n", job, droppedWhy(*out.end))
-		r.Code = exitPaused
+		r.Code, r.dropped = exitPaused, true
 		return r, nil
 	case out.end != nil:
 		// It ran and ended between two looks: its kept box has the full log

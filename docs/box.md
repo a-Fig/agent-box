@@ -289,9 +289,9 @@ SDK is likewise fetched lazily into `/cache` (~1 GB on first build, [DESIGN.md](
 
 ## The MCP server
 
-`box mcp` serves six stdio tools: `box_status`, `box_run`, `box_job`, `box_cancel`, `box_pull`, and
-`box_expose` (restricted to the caller's worktree box or its throwaways, [ports.md](ports.md)). Box
-lifecycle commands (`new`, `ls`, `rm`, `--box`) are CLI-only.
+`box mcp` serves seven stdio tools: `box_status`, `box_run`, `box_job`, `box_cancel`, `box_pull`,
+`box_expose` (restricted to the caller's worktree box or its throwaways, [ports.md](ports.md)), and
+`box_tell` ([below](#telling-us-things)). Box lifecycle commands (`new`, `ls`, `rm`, `--box`) are CLI-only.
 
 ### Output format and log paging
 
@@ -337,6 +337,21 @@ lifecycle commands (`new`, `ls`, `rm`, `--box`) are CLI-only.
   `box_*` calls surface unacknowledged finishes via `finished since you last looked: ...`. Duplicate
   notices can occur only if `box_job` and the watcher race or the watcher dies before recording its
   acknowledgement ([DESIGN.md](DESIGN.md#pushing-results-to-the-agent)).
+
+## Telling us things
+
+`box tell "the queue message didn't say which host I was waiting for"`, or `box_tell` over MCP, sends
+box's developers a note about anything: what was annoying, confusing, broken or missing, or a host
+you wish it had. Half a thought is fine, and so is saying it again. Only the developers can read it.
+
+It answers at once and never fails a script. The note is saved on this machine and sent in the
+background; one that can't go waits there, and a later command tries again. box says how to send one
+when it lets an agent down (a refused run, a lost job, an error of its own), but not when a command
+fails. [What a note holds](../README.md#trust-and-safety) is in the README. `box tell --off` turns
+all of it off on this computer, `box_tell` included, and `box tell --on` turns it back on.
+
+Notes have nowhere to go until our Worker is deployed ([tell/README.md](../tell/README.md), not yet
+on 2026-12-26). Until then box keeps them, and doesn't bring it up when something fails.
 
 ## Joining agents
 

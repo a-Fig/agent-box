@@ -139,12 +139,16 @@ const (
 	pushHeld     = "Default true: if this call disconnects before the job ends (for example, the session closes), the result is pushed to your T3 thread instead."
 )
 
-// toolsFor is the tool list of a client that holds runs, or of one that doesn't.
-func toolsFor(holds bool) []tool {
-	if !holds {
-		return tools
-	}
+// toolsFor is the tool list of a client that holds runs, or of one that doesn't, without box_tell
+// where notes are turned off.
+func toolsFor(holds, noTell bool) []tool {
 	out := slices.Clone(tools)
+	if noTell {
+		out = slices.DeleteFunc(out, func(t tool) bool { return t.Name == "box_tell" })
+	}
+	if !holds {
+		return out
+	}
 	for i, t := range out {
 		if t.Name != "box_run" {
 			continue

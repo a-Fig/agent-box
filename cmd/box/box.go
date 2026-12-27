@@ -103,6 +103,9 @@ type App struct {
 	Push     Pusher
 	Spawn    func(stateDir, job string) error
 	StateDir string
+	// SendNotes starts sending box tell's unsent notes and returns at once (tell.go); nil leaves
+	// them unsent.
+	SendNotes func()
 	// InlineWait is how long box_run follows a job (zero is inlineWait);
 	// WatchPoll replaces the watcher's waits, for tests.
 	InlineWait time.Duration
@@ -153,6 +156,7 @@ func newApp() *App {
 		Spawn:      spawnWatcher,
 		StateDir:   defaultStateDir(),
 	}
+	a.SendNotes = func() { spawnTellSend(a.tellDir()) }
 	r.hosts = a.configuredHosts
 	if p := findT3(os.Getenv); p != "" {
 		a.Push = t3CLI{path: p}
@@ -1307,6 +1311,7 @@ type JobResult struct {
 	fleetHost *fleetHost // exact fleet destination when dispatched via fleet routing
 	ended     time.Time  // when a done job ended, from its .exit; zero if unknown
 	recorded  bool       // the output is the end recorded on the laptop, the box's log out of reach
+	dropped   bool       // it left the queue without running
 	// paused is when box saw the job paused during its run (#319), RFC3339 times
 	// space-separated, for a done job's result. A string keeps JobResult comparable.
 	paused string
@@ -1342,7 +1347,9 @@ func (a *App) Run(ctx context.Context, o RunOpts) (JobResult, error) {
 	if o.Timeout < 0 {
 		return JobResult{Code: 2}, errors.New("timeout must be positive")
 	}
-	return a.runDispatch(ctx, o, sz)
+	r, err := a.runDispatch(ctx, o, sz)
+	a.rememberRun(r, err, sz.Name)
+	return r, err
 }
 
 func (a *App) runOnHost(ctx context.Context, o RunOpts, sz mode.Size, targetHost *fleetHost, prepared *fleetRun) (JobResult, *turnAwayInfo, error) {
