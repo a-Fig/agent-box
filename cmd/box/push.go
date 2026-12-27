@@ -1085,9 +1085,6 @@ func (a *App) Watch(ctx context.Context, job string) error {
 	if err != nil {
 		return err
 	}
-	if a.exists(job, ".notified") {
-		return nil
-	}
 	token, err := a.acquireLease(ctx, job, ".watch", watchLease)
 	if err != nil {
 		if errors.Is(err, errLeaseHeld) {
@@ -1095,7 +1092,8 @@ func (a *App) Watch(ctx context.Context, job string) error {
 		}
 		return err
 	}
-	if err := ctx.Err(); err != nil {
+	// Told already is looked at with the lease, so the handoff doesn't outlast a watcher with nothing to do.
+	if err := ctx.Err(); err != nil || a.exists(job, ".notified") {
 		a.releaseLease(job, ".watch", token)
 		return err
 	}

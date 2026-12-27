@@ -262,6 +262,7 @@ func TestWatchRecordsProfileAndKeepsAnOldUndeliveredResult(t *testing.T) {
 	if !a.startWatch(jobMeta{}, testBareJobID, nil, false, false, false) {
 		t.Fatal("could not save a bare job")
 	}
+	os.Remove(a.statePath(testBareJobID, ".watch")) // no watcher runs here to take the handoff
 	rec, err := a.readWatchRecord(testBareJobID)
 	if err != nil || rec.T3BaseDir != profile || rec.Host == nil || rec.Host.Remote != "original" || rec.Host.Project != "agents" || rec.Thread != "origin" {
 		t.Fatalf("saved record = %+v, %v", rec, err)
