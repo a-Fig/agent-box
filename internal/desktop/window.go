@@ -28,10 +28,17 @@ const Supported = true
 // Run shows the window and returns when it is closed. It must be called from the main goroutine:
 // the UI belongs to the thread that made it.
 func Run(ctx context.Context, opts Options) error {
-	// The window starts on the page's embedded copy, which shows "Connecting to the PC…" while it
-	// asks, and goes to the PC as soon as it answers (keeper).
+	// Probe the PC while the web view boots: when it already answers, the window opens straight
+	// onto the dashboard instead of loading the offline copy first. Otherwise the window shows
+	// the embedded copy ("Connecting to the PC…") and moves over as soon as the probe succeeds.
+	probeCtx, cancelProbe := context.WithCancel(ctx)
+	defer cancelProbe()
+	client := probeClient()
+	check := func(c context.Context) bool { return probe(c, client, opts.URL) }
+	sp := startProbe(probeCtx, check)
+
 	var k *keeper
-	offline, stop, err := serveOffline(opts.URL, func() { k.up() })
+	offline, stop, err := serveOffline(func(c context.Context) bool { return sp.answers(c, check) }, func() { k.up() })
 	if err != nil {
 		return err
 	}
@@ -100,7 +107,12 @@ func Run(ctx context.Context, opts Options) error {
 	}
 	origins, _ := json.Marshal(ours)
 	w.Init(strings.Replace(initScript, "ORIGINS", string(origins), 1))
-	w.Navigate(offline)
+	if sp.readyUp(k.up) {
+		k.startDash()
+		w.Navigate(opts.URL)
+	} else {
+		w.Navigate(offline)
+	}
 
 	// Ctrl-C on `box app --wait` closes the window, as it would end any other command.
 	done := make(chan struct{})
@@ -122,6 +134,7 @@ func Run(ctx context.Context, opts Options) error {
 		}
 	}()
 	w.Run()
+	cancelProbe()
 	return nil
 }
 

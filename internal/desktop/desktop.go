@@ -43,8 +43,17 @@ type Options struct {
 // 15s, so a probe answers well inside it.
 const probeTimeout = 8 * time.Second
 
-// probe says whether the dashboard at page answers: any answer below 500 is boxd's. Tailscale
-// serve answers 502 while boxd is down, which counts as not answering.
+// probeClient returns an HTTP client for reachability checks. It does not follow redirects: a 3xx
+// (such as Cloudflare Access sending a browser to sign in) already means the server answered.
+func probeClient() *http.Client {
+	return &http.Client{
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+}
+
+// probe says whether the dashboard at page answers: any answer below 500 is boxd's (or a
+// controller's sign-in redirect). Tailscale serve answers 502 while boxd is down, which counts as
+// not answering. HEAD avoids transferring (and on newer boxd, building) the full state payload.
 func probe(ctx context.Context, c *http.Client, page string) bool {
 	u, err := url.JoinPath(page, "api/state")
 	if err != nil {
@@ -52,7 +61,7 @@ func probe(ctx context.Context, c *http.Client, page string) bool {
 	}
 	ctx, cancel := context.WithTimeout(ctx, probeTimeout)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodHead, u, nil)
 	if err != nil {
 		return false
 	}
@@ -63,6 +72,83 @@ func probe(ctx context.Context, c *http.Client, page string) bool {
 	}
 	res.Body.Close()
 	return res.StatusCode < 500
+}
+
+// startupProbe runs one reachability check while the web view boots, so a PC that already
+// answered opens straight onto the dashboard instead of loading the offline page first.
+type startupProbe struct {
+	done chan struct{}
+	now  func() time.Time
+
+	mu         sync.Mutex
+	up         bool
+	finishedAt time.Time
+	onUp       func()
+	consumed   bool
+}
+
+func startProbe(ctx context.Context, fn func(context.Context) bool) *startupProbe {
+	return startProbeAt(ctx, fn, time.Now)
+}
+
+func startProbeAt(ctx context.Context, fn func(context.Context) bool, now func() time.Time) *startupProbe {
+	p := &startupProbe{done: make(chan struct{}), now: now}
+	go func() {
+		up := fn(ctx)
+		p.mu.Lock()
+		p.up = up
+		p.finishedAt = p.now()
+		close(p.done)
+		onUp := p.onUp
+		p.mu.Unlock()
+		if up && onUp != nil {
+			onUp()
+		}
+	}()
+	return p
+}
+
+// readyUp reports whether the startup probe already found the PC answering. Whenever the probe
+// has already finished (up or down), it marks it consumed so any later offline /api/state probes
+// fresh: a fast failure during startup (waking network, 502 while boxd starts) shouldn't stall
+// the page for 10 s on a stale negative. If the probe is still in flight, it registers onUp to
+// run as soon as the probe succeeds, without waiting for the offline page's own /api/state.
+func (p *startupProbe) readyUp(onUp func()) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	select {
+	case <-p.done:
+		p.consumed = true
+		return p.up
+	default:
+		p.onUp = onUp
+		return false
+	}
+}
+
+// answers is offlineHandler's check for /api/state. While the startup probe is still in flight,
+// the first request shares it instead of launching a second check; once consumed or stale, each
+// retry runs fresh.
+func (p *startupProbe) answers(ctx context.Context, fresh func(context.Context) bool) bool {
+	p.mu.Lock()
+	first := !p.consumed
+	p.consumed = true
+	p.mu.Unlock()
+	if !first {
+		return fresh(ctx)
+	}
+	select {
+	case <-p.done:
+	case <-ctx.Done():
+		return false
+	}
+	p.mu.Lock()
+	up, age := p.up, p.now().Sub(p.finishedAt)
+	p.mu.Unlock()
+	if up && age >= holdFor {
+		return fresh(ctx)
+	}
+	return up
 }
 
 // holdFor is how long the offline page's /api/state waits for the window to leave once the PC
@@ -102,15 +188,14 @@ func offlineHandler(host string, answers func(context.Context) bool, up func()) 
 
 // serveOffline serves offlineHandler on a loopback port, and returns its address and how to stop
 // it.
-func serveOffline(page string, up func()) (addr string, stop func(), err error) {
+func serveOffline(answers func(context.Context) bool, up func()) (addr string, stop func(), err error) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		return "", nil, err
 	}
-	c := &http.Client{}
 	host := ln.Addr().String()
 	srv := &http.Server{
-		Handler:           offlineHandler(host, func(ctx context.Context) bool { return probe(ctx, c, page) }, up),
+		Handler:           offlineHandler(host, answers, up),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 	go srv.Serve(ln)
@@ -144,6 +229,15 @@ func newKeeper(dash, offline string, navigate func(string)) *keeper {
 	k := &keeper{dash: dash, offline: offline, navigate: navigate, now: time.Now}
 	k.seen = k.now()
 	return k
+}
+
+// startDash records that the window opened directly onto the dashboard, so tick() falls back to
+// the offline page if the navigation doesn't arrive.
+func (k *keeper) startDash() {
+	k.mu.Lock()
+	now := k.now()
+	k.pending, k.seen = now, now
+	k.mu.Unlock()
 }
 
 // up is the offline page's news that the PC answers. A trip already on its way isn't started
