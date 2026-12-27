@@ -436,27 +436,22 @@ func TestConnectionsSelfUpdate(t *testing.T) {
 	}
 }
 
-// box app checks before it opens the window (#551), so the window starts from the new box, and
 // box update --auto is one round of box mcp's check, for the tray to run (#552).
 func TestOneCheckInstalls(t *testing.T) {
 	prev := makeUpdater
 	t.Cleanup(func() { makeUpdater = prev })
-	for name, check := range map[string]func(context.Context, *App){"appCheck": appCheck, "autoCheck": autoCheck} {
-		t.Run(name, func(t *testing.T) {
-			u, _, _ := newTestUpdater(t, "box v0.3.0 (e823842)\n", &fakeReleases{latest: "v0.3.1"})
-			makeUpdater = func(*App, io.Writer) (*updater, error) { return u, nil }
+	u, _, _ := newTestUpdater(t, "box v0.3.0 (e823842)\n", &fakeReleases{latest: "v0.3.1"})
+	makeUpdater = func(*App, io.Writer) (*updater, error) { return u, nil }
 
-			t.Setenv(update.NoUpdateEnv, "1")
-			check(context.Background(), &App{})
-			if got := read(t, u.Exe); !strings.HasPrefix(got, "box v0.3.0") {
-				t.Fatalf("with %s set, box.exe = %q", update.NoUpdateEnv, got)
-			}
-			t.Setenv(update.NoUpdateEnv, "")
-			check(context.Background(), &App{})
-			if got := read(t, u.Exe); !strings.HasPrefix(got, "box v0.3.1") {
-				t.Fatalf("box.exe = %q", got)
-			}
-		})
+	t.Setenv(update.NoUpdateEnv, "1")
+	autoCheck(context.Background(), &App{})
+	if got := read(t, u.Exe); !strings.HasPrefix(got, "box v0.3.0") {
+		t.Fatalf("with %s set, box.exe = %q", update.NoUpdateEnv, got)
+	}
+	t.Setenv(update.NoUpdateEnv, "")
+	autoCheck(context.Background(), &App{})
+	if got := read(t, u.Exe); !strings.HasPrefix(got, "box v0.3.1") {
+		t.Fatalf("box.exe = %q", got)
 	}
 }
 

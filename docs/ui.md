@@ -55,10 +55,11 @@ When the tray sees the distro running again, it drops the shared WSL VM's cache 
 Memory). During the outage, the page shows "PC unreachable", names the
 likely reason (asleep, or memory released from the tray), and retries every 10s. A
 browser that can't load the page at all shows its own error, so `box ui` only opens the address.
-`box app` starts on the page's copy built into `box`, served on loopback, where every `/api` call
-fails as the PC's would, and `/api/state` first checks whether the PC answers now: the page's
+`box app` probes the PC while the window starts; when the PC answers it opens straight onto the
+dashboard, and otherwise it serves the page's embedded copy on loopback, where every `/api` call
+fails as the PC's would and `/api/state` checks whether the PC answers yet: the page's
 "Connecting" and "PC unreachable" screens and its 10s retry are the same, and once the PC
-answers, the window goes to it (2026-11-24).
+answers, the window goes to it.
 
 ## Who may look and act
 
@@ -235,7 +236,7 @@ row, **This laptop** (#465), does the same for the laptop's own box through
 what it runs and what `update.json` last saw (and when a rollback or `AGENT_BOX_NO_UPDATE` keeps
 a release out), the same switch (`box update --channel`; not on a dev build), Update now (Check for
 updates when up to date) and Roll back (with a confirm) when there is a build to go back to. box
-app checks before it opens the window and hourly while it is open, as box mcp does (#551). An
+app checks in the background when the window opens and hourly while it is open, as box mcp does (#551). An
 update installed while the window is open is used by CLI calls and the next window, and the row
 says to reopen it. A box app from before #551 sends no `running`, and the row then says box mcp
 installs. It asks GitHub nothing until a button is pressed, and asks box again each time Settings

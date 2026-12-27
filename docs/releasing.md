@@ -144,7 +144,8 @@ when its channel offers nothing newer than the hold,
 and `AGENT_BOX_NO_UPDATE=1` turns all of this off.
 
 - **box.exe** (`cmd/box/update.go`, `internal/update`). There's no daemon on the laptop. The
-  check runs in `box mcp` and in `box app` (before it opens the window, then hourly in it), and
+  check runs in `box mcp` and in `box app` (in the background when the window opens, then hourly
+  in it), and
   on a host the tray's active enforcer runs it hourly as `box update --auto` with the `box.exe`
   on PATH, logging what it says to `boxtray.log` (`boxtray-headless.log` for the headless
   enforcer) (#552):

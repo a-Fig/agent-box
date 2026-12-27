@@ -68,8 +68,10 @@ class ApiError extends Error {
 // from another site, which reads as no answer at all.
 async function request(path, opts = {}) {
   let res;
+  const early = path === "/api/state" && !opts.method && !opts.signal && window.__stateFetch;
+  if (early) delete window.__stateFetch;
   try {
-    res = await fetch(path, { redirect: "manual", ...opts, signal: opts.signal || AbortSignal.timeout(15000), headers: { Accept: "application/json", ...(opts.headers || {}) } });
+    res = await (early || fetch(path, { redirect: "manual", ...opts, signal: opts.signal || AbortSignal.timeout(15000), headers: { Accept: "application/json", ...(opts.headers || {}) } }));
   } catch {
     throw new ApiError(0, "unreachable", S.cloud ? "Cloudflare didn't answer." : "The PC didn't answer.");
   }
