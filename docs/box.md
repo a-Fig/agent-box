@@ -203,7 +203,7 @@ isolated checkout.
   files created or modified in `/work`, `/tmp`, `/root`, and `/home/ubuntu`, plus untracked checkout
   files (excluding `node_modules`, `.git`, and home dotfiles). Outputs exceeding 64 MiB compressed or
   10 seconds to pack are skipped (including large ignored build directories left by earlier runs on
-  the same box). Pass `--keep` to save specific paths. `boxd` caps saved artifacts at 2 GiB total,
+  the same box). Pass `--keep` to save specific paths. `boxd` caps saved artifacts at 6 GiB total,
   evicting oldest first.
 - **SFTP retries and launch recovery.** `box pull` retries up to 3 times on dropped SFTP connections
   and suggests retrying or gzipping large files (#309). `box` retries a launch once if Incus image

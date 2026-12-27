@@ -36,13 +36,17 @@ type archiveKind struct {
 	age time.Duration // how long each is kept, from its file's time
 }
 
-// keptFilesMax holds 48 hours of kept files: 1.5 GiB came in on 2026-12-26 alone, so the 2 GiB of
-// before dropped files box had promised for longer (#693).
-const keptFilesMax = 8 << 30
+// The limits hold what box promises, 48 hours of kept files and 24 of saved ones. At 2 GiB each they
+// didn't: on 2026-12-27 the last day had brought 1.5 GiB of kept files, and the oldest saved ones
+// were from 12 hours before (#693).
+const (
+	keptFilesMax  = 8 << 30
+	savedFilesMax = 6 << 30
+)
 
 var (
 	keptArchive  = archiveKind{".files.tgz", jobrun.KeptFilesMax, keptFilesMax, jobrun.KeptFor}
-	savedArchive = archiveKind{".saved.tgz", jobrun.SavedFilesMax, 2 << 30, jobrun.SavedFor}
+	savedArchive = archiveKind{".saved.tgz", jobrun.SavedFilesMax, savedFilesMax, jobrun.SavedFor}
 	jobReport    = archiveKind{".report.json", 0, 64 << 20, jobrun.KeptFor} // KeepReport's
 )
 

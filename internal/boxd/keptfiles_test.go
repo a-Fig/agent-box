@@ -97,20 +97,29 @@ func TestKeptFilesNoneKept(t *testing.T) {
 	}
 }
 
+// smallStore makes the kept files' limit 1000 bytes: Windows gives a file its whole size on disk.
+func smallStore(t *testing.T) int64 {
+	all := keptArchive.all
+	keptArchive.all = 1000
+	t.Cleanup(func() { keptArchive.all = all })
+	return keptArchive.all
+}
+
 func TestKeptFilesPrune(t *testing.T) {
+	limit := smallStore(t)
 	dir := t.TempDir()
 	now := t0.Add(30 * 24 * time.Hour)
 	k := &LogKeeper{Dir: dir, Now: func() time.Time { return now }}
 	put := func(name string, size int64, age time.Duration) {
 		p := filepath.Join(dir, name)
-		if err := os.WriteFile(p, nil, 0o600); err != nil || os.Truncate(p, size) != nil { // sparse
+		if err := os.WriteFile(p, nil, 0o600); err != nil || os.Truncate(p, size) != nil {
 			t.Fatal(err)
 		}
 		os.Chtimes(p, now.Add(-age), now.Add(-age))
 	}
 	put("old.20261101-000000-aaaa.files.tgz", 10, jobrun.KeptFor+time.Hour)
-	put("a.20261120-000000-bbbb.files.tgz", keptFilesMax/2+1, 3*time.Hour)
-	put("b.20261121-000000-cccc.files.tgz", keptFilesMax/2, 2*time.Hour)
+	put("a.20261120-000000-bbbb.files.tgz", limit/2+1, 3*time.Hour)
+	put("b.20261121-000000-cccc.files.tgz", limit/2-10, 2*time.Hour)
 	put("c.20261122-000000-dddd.files.tgz", 10, time.Hour)
 	k.mu.Lock()
 	k.pruneFiles(keptArchive)
@@ -159,9 +168,10 @@ func TestKeptFilesWhileAnotherBoxStarts(t *testing.T) {
 // Over the limit, the files saved longest ago go first. Files just saved stay, however short a time
 // their job asked for and however long ago it was queued (#693).
 func TestKeptFilesPruneKeepsFilesJustSaved(t *testing.T) {
+	limit := smallStore(t)
 	f, w, j := keptLogSetup(t, "output")
-	old := filepath.Join(w.Logs.Dir, "a.20991231-000000-aaaa.files.tgz")                               // asked for 7 days
-	if err := errors.Join(os.WriteFile(old, nil, 0o600), os.Truncate(old, keptFilesMax)); err != nil { // sparse
+	old := filepath.Join(w.Logs.Dir, "a.20991231-000000-aaaa.files.tgz") // asked for 7 days
+	if err := errors.Join(os.WriteFile(old, nil, 0o600), os.Truncate(old, limit)); err != nil {
 		t.Fatal(err)
 	}
 	now := time.Now()
