@@ -724,6 +724,7 @@ func (h *sandboxHost) submit(req *http.Request) (int, any, error) {
 		ended, billedTo := h.now(), j.Deadline
 		if killed {
 			billedTo = ended
+			j.StartedAt = nil // so its next turn in the queue starts it anew
 		}
 		j.endUnread(ended, billedTo)
 	})
