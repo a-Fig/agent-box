@@ -170,34 +170,11 @@ func isTooOld(err error) bool {
 	return errors.As(err, &api) && (api.Status == http.StatusNotFound || api.Status == http.StatusMethodNotAllowed)
 }
 
-// limitsGiver gives runners the limits saved in box app, one at a time and always the newest, so
-// two quick saves can't leave a runner with the older.
-type limitsGiver struct {
-	giving sync.Mutex
-	mu     sync.Mutex
-	newest map[string]controller.HostLimits
-}
-
-func (g *limitsGiver) save(id string, l controller.HostLimits) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	if g.newest == nil {
-		g.newest = map[string]controller.HostLimits{}
-	}
-	g.newest[id] = l
-}
-
-func (g *limitsGiver) get(id string) controller.HostLimits {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	return g.newest[id]
-}
-
 // limitsCall is a cloud host's page in box app: the manager keeps the limits, and a runner this
 // laptop has a token for gets them now, so the page needn't wait for a run. It answers once the
 // manager has them: a runner can take many seconds to wake, and what it says reaches the page as a
 // report. If box app closes first, the next run gives them.
-func (a *App) limitsCall(ctx context.Context, g *limitsGiver, id string, l controller.HostLimits) (controller.HostLimits, error) {
+func (a *App) limitsCall(ctx context.Context, giving *sync.Mutex, id string, l controller.HostLimits) (controller.HostLimits, error) {
 	client, err := a.hostTokenClient()
 	if err == nil && client == nil {
 		err = errors.New(hostTokenMissing)
@@ -211,30 +188,24 @@ func (a *App) limitsCall(ctx context.Context, g *limitsGiver, id string, l contr
 	if err != nil {
 		return got, err
 	}
-	g.save(id, got)
-	go a.giveLimits(ctx, g, id)
+	go a.giveLimits(ctx, giving, id)
 	return got, nil
 }
 
-func (a *App) giveLimits(ctx context.Context, g *limitsGiver, id string) {
-	g.giving.Lock()
-	defer g.giving.Unlock()
+// giveLimits gives a runner the limits the manager has for it now. One at a time, so two quick
+// saves can't leave it with the older.
+func (a *App) giveLimits(ctx context.Context, giving *sync.Mutex, id string) {
+	giving.Lock()
+	defer giving.Unlock()
 	ctx, cancel := context.WithTimeout(ctx, cloudControlTimeout)
 	defer cancel()
 	hosts, err := a.configuredHosts()
 	if err != nil {
 		return // saved; the next run applies it
 	}
-	l := g.get(id)
 	for _, h := range hosts {
-		if h.Kind == "" || notesID(h.Name, h.ControllerID) != id {
-			continue
-		}
-		h.limits = &l
-		if c, err := a.newCloudHost(h); err == nil {
-			if cand, p := c.probeWithLimits(ctx); cand.Reachable && cand.Error == "" {
-				a.reportCloudUsage(ctx, h, p)
-			}
+		if h.Kind != "" && notesID(h.Name, h.ControllerID) == id {
+			a.reprobeCloud(ctx, h.Name)
 		}
 	}
 }

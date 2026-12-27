@@ -914,7 +914,7 @@ type connResult struct {
 // cloud host's (#564).
 func (a *App) connectionsCall(ctx context.Context) func(op, arg string) (any, error) {
 	var mu sync.Mutex
-	var limits limitsGiver
+	var giving sync.Mutex // op limits, giving a runner its limits
 	// The running box is found once: on Linux os.Executable follows the rename an update makes, so
 	// asking again after one would find box.old and update that.
 	var exe string
@@ -994,7 +994,7 @@ func (a *App) connectionsCall(ctx context.Context) func(op, arg string) (any, er
 			if req.ID == "" {
 				return nil, errors.New("limits needs id")
 			}
-			return a.limitsCall(ctx, &limits, req.ID, req.Limits)
+			return a.limitsCall(ctx, &giving, req.ID, req.Limits)
 		case "agents":
 			c, err := a.JoinConfig(io.Discard)
 			if err != nil {

@@ -357,7 +357,9 @@ test("limits go through box in box app, and with no controller a tab says where 
     await page.getByRole("button", { name: "Save", exact: true }).click();
     await page.getByText("Saved modal.").waitFor();
   };
-  await change((await cloudPage(t, [host("modal")], "#fleet/cloud/modal", managed(), box)).page);
+  const kept = (await cloudPage(t, [host("modal")], "#fleet/cloud/modal", managed(), box)).page;
+  await change(kept);
+  await kept.getByText("box gives it the change now, or before it next sends a run there.", { exact: false }).waitFor();
   await change((await cloudPage(t, [host("modal")], "#fleet/cloud/modal", (s) => delete s.priorities, box)).page);
   assert.deepEqual(calls, [["limits", { id: "modal", limits: { capUSD: 40 } }], ["set", { kind: "modal", name: "modal", values: { cap: "40" } }]]);
   const app = await cloudPage(t, [host("modal", { spentAdjust: { month: "", usd: 0 } })], "#fleet/cloud/modal", (s) => delete s.priorities, box);
