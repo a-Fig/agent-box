@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"math"
 	"net/http"
@@ -10,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/a-Fig/agent-box/internal/controller"
 	"github.com/a-Fig/agent-box/internal/dash"
@@ -235,20 +237,37 @@ func TestSpentCorrection(t *testing.T) {
 	runs(exitPaused, 3)
 }
 
-// box app's limits op saves them and gives them to the runner at once; one for a host this laptop
-// doesn't have is saved too.
+// box app's limits op answers once they are saved, without waiting for the runner, which then gets
+// the newest; one for a host this laptop doesn't have is saved too.
 func TestConnectionsLimits(t *testing.T) {
 	a, _, runner, mgr, posts, _ := limitsApp(t, true)
 	ctx := context.Background()
-	call := a.connectionsCall(ctx)
-	got, err := call("limits", `{"id":"my-modal","limits":{"capUSD":40}}`)
-	if l, ok := got.(controller.HostLimits); err != nil || !ok || *l.CapUSD != 40 || l.At == nil {
-		t.Fatalf("limits = %+v, %v", got, err)
+	awake := make(chan struct{})
+	inner := a.HTTP
+	a.HTTP = func(r *http.Request) (*http.Response, error) {
+		if "http://"+r.URL.Host == runner.endpoint() {
+			<-awake
+		}
+		return inner(r)
 	}
-	if puts := runner.puts(); len(puts) != 1 || puts[0]["capUSD"] != 40.0 {
+	call := a.connectionsCall(ctx)
+	for _, usd := range []float64{30, 40} { // the runner sleeps through both
+		got, err := call("limits", fmt.Sprintf(`{"id":"my-modal","limits":{"capUSD":%v}}`, usd))
+		if l, ok := got.(controller.HostLimits); err != nil || !ok || *l.CapUSD != usd || l.At == nil {
+			t.Fatalf("limits = %+v, %v", got, err)
+		}
+	}
+	if puts := runner.puts(); len(puts) != 0 {
+		t.Errorf("config puts before the runner woke = %v", puts)
+	}
+	close(awake)
+	for end := time.Now().Add(10 * time.Second); len(posts.got()) < 2 && time.Now().Before(end); {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if puts := runner.puts(); len(puts) == 0 || puts[len(puts)-1]["capUSD"] != 40.0 {
 		t.Errorf("config puts = %v", puts)
 	}
-	if p := posts.got(); len(p) != 1 || p[0].Host.Budget.CapUSD != 40 {
+	if p := posts.got(); len(p) != 2 || p[1].Host.Budget.CapUSD != 40 {
 		t.Errorf("reported %+v", p)
 	}
 	if _, err := call("limits", `{"id":"attic","limits":{"capUSD":3}}`); err != nil {

@@ -313,6 +313,38 @@ test("a refused save keeps what was typed, and a host that reports no keep has n
   assert.equal(await page.getByLabel("Spent this month (USD)").count(), 0);
 });
 
+test("a save shows at once, and is taken back if it fails", async (t) => {
+  const { page, state } = await cloudPage(t, [daytona()], "#fleet/cloud/Day%20Tona", managed());
+  let answer;
+  await page.route("**/api/hosts/*/limits", (route) => (answer = (more) => route.fulfill(more)));
+  const cap = page.getByLabel("Monthly cap (USD)");
+  const jobs = page.getByLabel("Jobs at once");
+  const save = page.getByRole("button", { name: "Save", exact: true });
+  await cap.fill("40.5");
+  await save.click();
+  await page.getByText("Saving…").waitFor();
+  assert.equal(await cap.inputValue(), "40.50");
+  assert.equal(await save.count(), 0);
+  // An event from before the save doesn't bring the old value back.
+  await event(page, "cloud", { cloud: state.cloud, cloudPaused: false, controller: state.controller });
+  assert.equal(await cap.inputValue(), "40.50");
+  // Something typed meanwhile is kept, and can be saved once this save ends.
+  await jobs.fill("7");
+  assert.equal(await save.isDisabled(), true);
+  await answer({ status: 502, json: { error: "controller", message: "No answer." } });
+  await page.getByRole("alert").getByText("Not saved: No answer.").waitFor();
+  assert.equal(await cap.inputValue(), "40.5");
+  assert.equal(await jobs.inputValue(), "7");
+
+  // A page left before the save failed says so where the person is now.
+  await save.click();
+  await page.getByText("Saving…").waitFor();
+  await page.evaluate(() => (location.hash = "#overview"));
+  await cap.waitFor({ state: "detached" });
+  await answer({ status: 502, json: { error: "controller", message: "No answer." } });
+  await page.getByText("Day Tona: Not saved: No answer.").waitFor();
+});
+
 test("limits go through box in box app, and with no controller a tab says where they change", async (t) => {
   const calls = [];
   const box = (op, arg) => {
