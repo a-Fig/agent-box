@@ -87,10 +87,12 @@ to wait, `box` sends it to that PC's own queue at once, and its ticket stays in 
 Tyler 2026-12-26). The laptop can then be closed: the PC starts the run by itself, and the result
 reaches the agent once its laptop is back.
 
-- **Which runs:** those pinned to the PC with `--host` (`host` on `box_run`), those with `--user` or
-  `--keep` while the PC is the only host that isn't a cloud, and every run of a fleet that is just
-  the PC. An agent told that its laptop will be closed pins the run. The price is that a pinned run
-  can't go to Modal or Daytona when they have room first.
+- **Which runs:** those pinned to the PC with `--host` (`host` on `box_run`), those with `--user`
+  while the PC is the only host that isn't a cloud, and every run of a fleet that is just the PC. A
+  run with `--keep` can use cloud hosts too, unless the fleet manager
+  [can't keep their files](cloud.md#files-cloud-runs-keep). An agent told that its laptop will be
+  closed pins the run. The price is that a pinned run can't go to Modal or Daytona when they have
+  room first.
 - **It doesn't skip the line.** The manager still says whose turn it is, and the owner's front button
   and `box front` still move other runs ahead of it. `boxd` asks about its tickets every 15 seconds,
   as `box` does, and starts a run only on its turn, even if there is room before that.

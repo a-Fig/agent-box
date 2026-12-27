@@ -21,8 +21,8 @@ export function readFixture(name) {
 export async function setup({ start, env: overrides = {} }) {
   let nowMs = Date.parse(start);
   const storage = createMockStorage();
-  const fleet = new Fleet({ storage }, {}, { now: () => new Date(nowMs) });
-  const worker = makeWorker({ verifyAccess: createAccessVerifier({ fetch: fakeCerts([key]).fetch }) });
+  const fleet = new Fleet({ storage }, { KEPT: overrides.KEPT }, { now: () => new Date(nowMs) });
+  const worker = makeWorker({ verifyAccess: createAccessVerifier({ fetch: fakeCerts([key]).fetch }), now: () => new Date(nowMs) });
   const env = {
     HOST_TOKEN,
     CLIENT_TOKEN,
@@ -34,6 +34,8 @@ export async function setup({ start, env: overrides = {} }) {
   };
   const send = (pathname, init) => worker.fetch(new Request(`https://ctl.example${pathname}`, init), env);
   return {
+    worker,
+    env,
     fleet,
     storage,
     jwt: await signToken(key),

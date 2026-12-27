@@ -104,10 +104,32 @@ const cloudReports = "../.box/job"
 
 // cloudCommand wraps a job's command as jobrun does on a box, so its test runs leave the reports
 // that the job's reportCmd cuts down for the digest.
-func cloudCommand(args []string) []string {
+//
+// upload is the address a run that keeps files sends them to (#855), else "". The command is then
+// timed in here, so that one killed at its timeout keeps its files too, as on a box. What it kept,
+// or that the upload failed, is in the log, and the exit code stays the command's.
+func cloudCommand(o RunOpts, upload string) []string {
 	setup := `mkdir -p ../.box && basename "$PWD" >` + cloudReports + `.repo && export ` + digest.JobVar + `="$(cd ../.box && pwd)/job"` + "\n"
-	return []string{setup + digest.Wrappers + jobrun.ShellCommand(args)}
+	if upload == "" {
+		return []string{setup + digest.Wrappers + jobrun.ShellCommand(o.Cmd)}
+	}
+	timedOut := ""
+	if o.Timeout > 0 {
+		timedOut = fmt.Sprintf("  [ $__box_code = 124 ] && printf '\\n[box] timed out after %%s\\n' %s\n", jobrun.Shq(shortDuration(o.Timeout)))
+	}
+	files := cloudReports + ".files.tgz"
+	// curl 8.5 doesn't retry when the answer goes to /dev/null: it can't truncate it first.
+	kept := fmt.Sprintf(`__box_http=$(curl -s -o %[1]s.answer -w '%%{http_code}' --retry 2 --retry-all-errors --max-time 100 --retry-max-time 120 -T %[1]s %[2]s)
+      case $__box_http in
+      201 | 409) echo "box: kept $__box_kept: box_pull gets them by job ID until %[3]s, after the job's machine goes too" ;; # 409: an earlier try got there
+      *) echo "box: the files to keep couldn't be uploaded (HTTP $__box_http), so none were kept" ;;
+      esac`, files, jobrun.Shq(upload), jobrun.KeepUntil(o.KeepFor))
+	return []string{setup + "( eval -- " + jobrun.Shq(jobrun.Payload(nil, o.Cmd, o.Timeout)) + " )\n__box_code=$?\n" + timedOut +
+		jobrun.KeepTar(cloudReports, o.Keep, kept) + "exit $__box_code"}
 }
+
+// cloudUploadTime is what a run that keeps files gets past its timeout to pack and upload them.
+const cloudUploadTime = 4 * time.Minute
 
 // cloudReportCmd prints the job's reports cut down for the digest. They are packed because the
 // runner keeps only the first 64 KiB, and 60 failed vitest tests are more than that.
@@ -430,7 +452,7 @@ func (c *cloudHost) probeStatus(ctx context.Context) (fleetCandidate, cloudProbe
 	return cand, p
 }
 
-func (c *cloudHost) start(ctx context.Context, o RunOpts, sz mode.Size, prepared *fleetRun) (JobResult, *turnAwayInfo, error) {
+func (c *cloudHost) start(ctx context.Context, o RunOpts, sz mode.Size, prepared *fleetRun, maxTimeout time.Duration) (JobResult, *turnAwayInfo, error) {
 	if prepared == nil || prepared.snap.bundle == "" {
 		return JobResult{Code: 1}, nil, errors.New("cloud run requires a prepared worktree snapshot")
 	}
@@ -448,6 +470,15 @@ func (c *cloudHost) start(ctx context.Context, o RunOpts, sz mode.Size, prepared
 	if o.Timeout > 0 && timeoutSec == 0 {
 		timeoutSec = 1
 	}
+	upload := ""
+	if len(o.Keep) > 0 {
+		if upload, err = c.keptUpload(ctx, bareID, o.KeepFor); err != nil {
+			return JobResult{State: statePaused, Code: exitPaused}, &turnAwayInfo{msg: "nowhere to keep this run's files: " + firstLine(err.Error())}, nil
+		}
+		if longest := int(maxTimeout / time.Second); timeoutSec > 0 && longest > timeoutSec {
+			timeoutSec = min(timeoutSec+int(cloudUploadTime/time.Second), longest)
+		}
+	}
 	size := sz.Name
 	if sz.GPU {
 		size = mode.GPUSize // the one size a runner gives the GPU
@@ -456,7 +487,7 @@ func (c *cloudHost) start(ctx context.Context, o RunOpts, sz mode.Size, prepared
 		ID:         bareID,
 		Repo:       prepared.repo.Name,
 		Ref:        prepared.ref,
-		Cmd:        cloudCommand(o.Cmd),
+		Cmd:        cloudCommand(o, upload),
 		Env:        env,
 		TimeoutSec: timeoutSec,
 		Size:       size,
@@ -919,10 +950,6 @@ func (c *cloudHost) pullToDir(ctx context.Context, bareID, remote, local string)
 	if !localPullName(name) {
 		return "", fmt.Errorf("can't use %q as a local file name", name)
 	}
-	if c.host.Mode == "" || c.host.Mode == cloudModeFunction {
-		return "", fmt.Errorf("function-mode cloud jobs keep no files, so print what you need or run it on another host. The owner can have later jobs keep them, at about 3x the CPU and memory price: box hosts set %s --mode sandbox --keep 10m", c.host.Name)
-	}
-
 	local, err := filepath.Abs(local)
 	if err != nil {
 		return "", err
@@ -937,6 +964,58 @@ func (c *cloudHost) pullToDir(ctx context.Context, bareID, remote, local string)
 		return "", err
 	}
 
+	if c.host.Mode == "" || c.host.Mode == cloudModeFunction {
+		got, err := c.pullKept(ctx, bareID, rel, name, local, dest, errFunctionJob)
+		if err == errFunctionJob {
+			err = fmt.Errorf("%w, and this computer's fleet controller, if it has one, has none of this job's: it ran without keep, hasn't ended, or they expired. The owner can have later jobs keep every file for a while, at about 3x the CPU and memory price: box hosts set %s --mode sandbox --keep 10m", err, c.host.Name)
+		}
+		return got, err
+	}
+	got, err := c.pullSandbox(ctx, bareID, rel, name, local, dest)
+	if err != nil {
+		return c.pullKept(ctx, bareID, rel, name, local, dest, err)
+	}
+	return got, nil
+}
+
+// errFunctionJob is why a function-mode job's machine gives no files.
+var errFunctionJob = errors.New("a function-mode cloud job keeps only its keep paths")
+
+// keptUpload asks the fleet controller where a job may upload the files it keeps (#855).
+func (c *cloudHost) keptUpload(ctx context.Context, bareID string, keepFor time.Duration) (string, error) {
+	client, err := c.app.configuredControllerClient()
+	if err != nil {
+		return "", err
+	}
+	if client == nil {
+		return "", errors.New("no fleet controller is set up")
+	}
+	return client.KeptUpload(ctx, bareID, keepFor)
+}
+
+// pullKept gets rel from the copy of the job's keep paths that the fleet controller has, or answers
+// jobErr, why the job's own machine can't give it, when the controller has none.
+func (c *cloudHost) pullKept(ctx context.Context, bareID, rel, name, local, dest string, jobErr error) (string, error) {
+	client, err := c.app.configuredControllerClient()
+	if err != nil {
+		return "", fmt.Errorf("%w; the fleet controller, which may have its kept files, can't be asked: %v", jobErr, err)
+	}
+	if client == nil {
+		return "", jobErr
+	}
+	resp, err := client.Kept(ctx, bareID)
+	if s := apiStatus(err); s == http.StatusNotFound || s == http.StatusNotImplemented {
+		return "", jobErr
+	}
+	if err != nil {
+		return "", fmt.Errorf("%w; the fleet controller's copy of its kept files can't be read: %v", jobErr, err)
+	}
+	defer resp.Body.Close()
+	return c.app.unpackKept(resp, "the fleet controller", "kept", rel, name, local, dest, jobErr)
+}
+
+// pullSandbox gets rel from the job's sandbox, while the service still has it.
+func (c *cloudHost) pullSandbox(ctx context.Context, bareID, rel, name, local, dest string) (string, error) {
 	rc, err := c.pull(ctx, bareID, rel)
 	if err != nil {
 		return "", err

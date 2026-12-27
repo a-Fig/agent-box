@@ -37,12 +37,49 @@ func TestKeptFilesServeAfterTheBoxIsReused(t *testing.T) {
 		t.Fatalf("kept: %d %q", rec.Code, rec.Body)
 	}
 	until, err := time.Parse(time.RFC3339, rec.Header().Get(dash.KeptUntilHeader))
-	if err != nil || until.Before(time.Now().Add(jobrun.KeptFor-time.Hour)) {
+	if err != nil || until.Before(w.Logs.Now().Add(jobrun.KeptFor-time.Hour)) {
 		t.Errorf("kept until %v, %v", until, err)
 	}
 	// A replaced box gives nothing to keep.
 	if err := w.Logs.KeepFiles(context.Background(), f, j, keptArchive); err != fs.ErrNotExist {
 		t.Errorf("keep from a replaced box: %v", err)
+	}
+}
+
+// Kept files last as long as the job's .meta says, and 7 days when it says nothing (#855).
+func TestKeptFilesLastAsLongAsTheJobAsked(t *testing.T) {
+	for meta, want := range map[string]time.Duration{
+		`{"v":1,"keepSec":172800}`:   48 * time.Hour,
+		`{"v":1,"keepSec":604800}`:   jobrun.KeptFor,
+		`{"v":1}`:                    jobrun.KeptFor,
+		`{"v":1,"keepSec":60480000}`: jobrun.KeptFor,
+		`{"v":1,"keepSec":-1}`:       jobrun.KeptFor,
+		`not JSON`:                   jobrun.KeptFor,
+	} {
+		f, w, j := keptLogSetup(t, "output")
+		now := time.Now()
+		w.Logs.Now = func() time.Time { return now }
+		f.set(func() {
+			f.files = map[string]string{
+				"w" + jobDir + "/w." + j.ID + ".files.tgz": "archive",
+				"w" + jobDir + "/w." + j.ID + ".meta":      meta,
+			}
+		})
+		if err := w.Logs.KeepFiles(context.Background(), f, j, keptArchive); err != nil {
+			t.Fatal(err)
+		}
+		file, until, err := w.Logs.Files(j, keptArchive)
+		if err != nil {
+			t.Fatal(err)
+		}
+		file.Close()
+		if d := until.Sub(now.Add(want)).Abs(); d > time.Minute {
+			t.Errorf("%s: kept until %v, off by %v", meta, until, d)
+		}
+		now = now.Add(want + time.Minute)
+		if _, _, err := w.Logs.Files(j, keptArchive); err == nil {
+			t.Errorf("%s: served after %v", meta, want)
+		}
 	}
 }
 

@@ -36,10 +36,14 @@ type fleetOrder struct {
 	// Limits is the limits set on cloud hosts' pages (#564), by ID (host_limits.go). The file
 	// leaves them out: an old cap must not be used.
 	Limits map[string]controller.HostLimits `json:"-"`
+	// KeptFiles says the manager keeps cloud jobs' files (#855).
+	KeptFiles bool `json:"keptFiles,omitempty"`
 	// Waiting is how many runs wait in the fleet's queue.
 	Waiting int `json:"-"`
 	// unread says there is a manager and it didn't answer, so a cloud host's limits aren't known.
 	unread bool
+	// unreadWhy is the error that made it unread.
+	unreadWhy error
 }
 
 // orderSource says where a fleet's order came from, when the manager's tier
@@ -71,8 +75,8 @@ func (a *App) managerFleetOrder(ctx context.Context) (fleetOrder, bool) {
 		var f controller.Fleet
 		f, err = client.Fleet(ctx)
 		if err == nil {
-			a.writeFleetOrderCache(fleetOrder{FetchedAt: a.clock().UTC(), Hosts: f.Priorities.Hosts, Off: f.Off, Limits: f.Limits})
-			return fleetOrder{Hosts: f.Priorities.Hosts, Off: f.Off, Limits: f.Limits, Waiting: len(f.Queue)}, true
+			a.writeFleetOrderCache(fleetOrder{FetchedAt: a.clock().UTC(), Hosts: f.Priorities.Hosts, Off: f.Off, Limits: f.Limits, KeptFiles: f.KeptFiles})
+			return fleetOrder{Hosts: f.Priorities.Hosts, Off: f.Off, Limits: f.Limits, KeptFiles: f.KeptFiles, Waiting: len(f.Queue)}, true
 		}
 		var api *controller.APIError
 		if errors.As(err, &api) && (api.Status == http.StatusNotFound || api.Status == http.StatusMethodNotAllowed) {
@@ -80,7 +84,7 @@ func (a *App) managerFleetOrder(ctx context.Context) (fleetOrder, bool) {
 		}
 	}
 	c, ok := a.readFleetOrderCache()
-	c.unread = true
+	c.unread, c.unreadWhy = true, err
 	return c, ok
 }
 

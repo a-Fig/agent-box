@@ -114,12 +114,13 @@ exit "$status"`, secs, Shq("exec 2>&4 3>&- 4>&-\n"+cmd))
 // (#317). See asUbuntu for how.
 //
 // keep is the run's paths in the checkout to keep after the box goes (#258): once the command
-// ends, KeepScript tars them into <job>.files.tgz, which boxd copies off the box.
+// ends, KeepScript tars them into <job>.files.tgz, which boxd copies off the box and keeps for
+// keepFor.
 //
 // history is the repo's shared history (HistoryDir), or "" for none. A bundle may leave out
 // commits the box said it has (#721): those the checkout lacks come from there. After a bundle
 // of HistoryMin or more, the history gets the commits it brought.
-func StartScript(root, job, ref, repo, payload, history string, user bool, keep []string) string {
+func StartScript(root, job, ref, repo, payload, history string, user bool, keep []string, keepFor time.Duration) string {
 	w := root
 	f := w + "/.box/" + job
 	before, guard, after, run, failed := "", "", "", `eval -- "$__box_payload"`, `echo "box: checkout failed" >&2`
@@ -163,7 +164,7 @@ rm -f %[2]s.bundle
 echo $code > %[2]s.exit.tmp && ln %[2]s.exit.tmp %[2]s.exit 2>/dev/null
 rm -f %[2]s.exit.tmp
 `, w, f, repo, ref, Shq(job), before, guard, after, run, failed,
-		waitNetwork("/etc/resolv.conf", "/run/systemd/resolve/resolv.conf"), KeepScript(f, keep)+SaveScript(w, f, saveDirs),
+		waitNetwork("/etc/resolv.conf", "/run/systemd/resolve/resolv.conf"), KeepScript(f, keep, keepFor)+SaveScript(w, f, saveDirs),
 		historyFetch(f, history), historySave(f, history))
 	// The log is created before the job starts, so a follow that begins at
 	// once never sees "no job". The word after the script is its $0.
@@ -218,29 +219,46 @@ func historySave(f, h string) string {
 `, f, h, path.Dir(HistoryRoot), HistoryMin)
 }
 
-// Kept files (#258). KeptFor is how long boxd keeps a job's kept files, and its log, after the
-// job ends; KeptFilesMax caps one job's kept files, compressed.
+// Kept files (#258). KeptFor is how long boxd keeps a job's log and test reports after the job
+// ends, and the longest a run may ask for its kept files. KeepDefault is how long those are kept
+// when nobody says (Tyler, 2026-12-26, #855). KeptFilesMax caps one job's kept files, compressed.
 const (
 	KeptFor      = 7 * 24 * time.Hour
+	KeepDefault  = 48 * time.Hour
 	KeptFilesMax = 64 << 20
 )
 
 // KeepScript is the part of StartScript that tars a run's keep paths, relative to the checkout it
 // runs in, into f.files.tgz once the command ends, and says in the log what it kept and until when.
-// A path with nothing at it is named and skipped. Over KeptFilesMax compressed, it keeps nothing.
 // It runs as root, before the .exit, so the archive is whole when boxd sees the job end. boxd
 // copies the archive within seconds of the end, so archives older than 10 minutes, earlier
 // jobs', are deleted first: a repo box would otherwise collect them on its quota'd disk.
-func KeepScript(f string, keep []string) string {
+func KeepScript(f string, keep []string, keepFor time.Duration) string {
 	if len(keep) == 0 {
 		return ""
 	}
+	return fmt.Sprintf("  find %s -maxdepth 1 -name '*.files.tgz' -mmin +10 -delete 2>/dev/null\n", path.Dir(f)) +
+		KeepTar(f, keep, `echo "box: kept $__box_kept: boxd copies them for box_pull by job ID until `+KeepUntil(keepFor)+`, after the box goes too"`)
+}
+
+// KeepUntil is shell that prints when files kept now for keepFor expire. A job queued by a box
+// from before #855 has no keepFor, and boxd keeps its files for KeptFor.
+func KeepUntil(keepFor time.Duration) string {
+	if keepFor <= 0 {
+		keepFor = KeptFor
+	}
+	return fmt.Sprintf(`$(date -u -d '+%d seconds' '+%%Y-%%m-%%d %%H:%%M UTC')`, int(keepFor/time.Second))
+}
+
+// KeepTar is the shell that tars keep into f.files.tgz and then runs the command kept, for which
+// $__box_kept is what is in the archive and its size. A path with nothing at it is named and
+// skipped. Over KeptFilesMax compressed, it keeps nothing.
+func KeepTar(f string, keep []string, kept string) string {
 	quoted := make([]string, len(keep))
 	for i, p := range keep {
 		quoted[i] = Shq(p)
 	}
-	return fmt.Sprintf(`  find %[7]s -maxdepth 1 -name '*.files.tgz' -mmin +10 -delete 2>/dev/null
-  __box_have=()
+	return fmt.Sprintf(`  __box_have=()
   for __box_p in %[2]s; do
     if [ -e "$__box_p" ] || [ -L "$__box_p" ]; then __box_have+=("$__box_p"); else echo "box: nothing at $__box_p to keep"; fi
   done
@@ -251,10 +269,11 @@ func KeepScript(f string, keep []string) string {
       rm -f %[1]s.files.tgz.tmp
       echo "box: the files to keep come to over %[5]dMiB compressed, so none were kept"
     elif mv %[1]s.files.tgz.tmp %[1]s.files.tgz; then
-      echo "box: kept ${__box_have[*]} ($(( (__box_n + 1023) / 1024 ))KiB): boxd copies them for box_pull by job ID until $(date -u -d '+%[6]d days' '+%%Y-%%m-%%d %%H:%%M UTC'), after the box goes too"
+      __box_kept="${__box_have[*]} ($(( (__box_n + 1023) / 1024 ))KiB)"
+      %[6]s
     fi
   fi
-`, f, strings.Join(quoted, " "), KeptFilesMax+1, KeptFilesMax, KeptFilesMax>>20, int(KeptFor/(24*time.Hour)), path.Dir(f))
+`, f, strings.Join(quoted, " "), KeptFilesMax+1, KeptFilesMax, KeptFilesMax>>20, kept)
 }
 
 // Saved files: what every job wrote, copied off its box as it ends so the box can go at once.

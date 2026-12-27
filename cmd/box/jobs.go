@@ -731,6 +731,11 @@ func (a *App) pullArchive(ctx context.Context, key, kind, rel, name, local, dest
 	if resp.StatusCode != http.StatusOK {
 		return "", boxErr
 	}
+	return a.unpackKept(resp, "boxd", kind, rel, name, local, dest, boxErr)
+}
+
+// unpackKept writes rel to dest from the archive in resp, who's copy of the job's files.
+func (a *App) unpackKept(resp *http.Response, who, kind, rel, name, local, dest string, boxErr error) (string, error) {
 	if err := os.MkdirAll(local, 0o755); err != nil {
 		return "", err
 	}
@@ -741,13 +746,13 @@ func (a *App) pullArchive(ctx context.Context, key, kind, rel, name, local, dest
 	defer os.RemoveAll(staging)
 	kept, matched, err := a.extractKept(io.LimitReader(resp.Body, max(jobrun.KeptFilesMax, jobrun.SavedFilesMax)+1), rel, staging)
 	if err != nil {
-		return "", fmt.Errorf("%w; reading boxd's copy of the job's kept files: %v", boxErr, err)
+		return "", fmt.Errorf("%w; reading the copy %s kept of the job's files: %v", boxErr, who, err)
 	}
 	if !matched && kind == "saved" {
 		return "", fmt.Errorf("%w; boxd's copy has nothing at %s (it leaves out node_modules, .git and tracked files the job didn't change)", boxErr, rel)
 	}
 	if !matched {
-		return "", fmt.Errorf("%w; boxd's copy of this job's kept files holds only %s", boxErr, strings.Join(kept, ", "))
+		return "", fmt.Errorf("%w; the copy %s kept of this job's files holds only %s", boxErr, who, strings.Join(kept, ", "))
 	}
 	got, err := a.publishPull(staging, rel, name, local, dest)
 	if err != nil {
@@ -760,7 +765,7 @@ func (a *App) pullArchive(ctx context.Context, key, kind, rel, name, local, dest
 	if kind == "saved" {
 		until += " (what the job wrote and what git doesn't track, without node_modules and .git)"
 	}
-	a.warn(fmt.Sprintf("box: %s came from the copy boxd kept of the job's files%s, since the box can't give it (%s)", rel, until, firstLine(boxErr.Error())))
+	a.warn(fmt.Sprintf("box: %s came from the copy %s kept of the job's files%s, since the box can't give it (%s)", rel, who, until, firstLine(boxErr.Error())))
 	return got, nil
 }
 

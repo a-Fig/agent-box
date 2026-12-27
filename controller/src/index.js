@@ -1,5 +1,6 @@
 import { createAccessVerifier, parseOwners } from "./access.js";
 import { Fleet } from "./fleet.js";
+import { keptGet, keptPut, keptUpload, sweepKept } from "./kept.js";
 import { MAX_NOTES_REQUEST_BYTES } from "./notes.js";
 import {
   HOST_ID_RE,
@@ -111,9 +112,10 @@ async function handleApi(request, env, verify) {
 }
 
 // Makes the Worker. Tests pass their own Access verifier as options.verifyAccess (its JWKS fetch
-// and clock); deployed, one verifier and its key cache live for the isolate.
+// and clock) and options.now; deployed, one verifier and its key cache live for the isolate.
 export function makeWorker(options = {}) {
   const verifyAccess = options.verifyAccess ?? createAccessVerifier();
+  const now = options.now ?? (() => new Date());
   return {
     // controller-v1 under /v1/, the dashboard's API under /api/. The page itself is Workers
     // Static Assets, served before the Worker runs.
@@ -122,7 +124,11 @@ export function makeWorker(options = {}) {
       if (isApiPath(url.pathname)) {
         return handleApi(request, env, verifyAccess);
       }
-      return handleV1(request, env, url);
+      return handleV1(request, env, url, now);
+    },
+    // The hourly cron in wrangler.jsonc.
+    async scheduled(_event, env) {
+      await sweepKept(env, now());
     },
   };
 }
@@ -142,9 +148,10 @@ const BODY_LIMITS = {
   queue_start: MAX_TICKET_BYTES,
   queue_release: MAX_TICKET_BYTES,
   queue_front: MAX_TICKET_BYTES,
+  kept: MAX_PAUSE_BYTES,
 };
 
-async function handleV1(request, env, url) {
+async function handleV1(request, env, url, now) {
   const matched = matchRoute(url.pathname);
   if (!matched) {
     return jsonError(404, "not_found", "Unknown route.");
@@ -154,6 +161,9 @@ async function handleV1(request, env, url) {
   }
   if (matched.route === "health") {
     return jsonResponse(200, { ok: true, protocol: 1 });
+  }
+  if (matched.route === "kept" && request.method === "PUT") { // a job's machine, which holds no token
+    return keptPut(request, env, url, matched.job, now());
   }
 
   const auth = authorize(request, env, requiredRole(matched, request.method));
@@ -180,6 +190,9 @@ async function handleV1(request, env, url) {
     body = limited.bytes;
   }
 
+  if (matched.route === "kept") {
+    return request.method === "GET" ? keptGet(env, matched.job, now()) : keptUpload(env, matched.job, body, now());
+  }
   return fleetStub(env).fetch(new Request(url.toString(), {
     method: request.method,
     headers,

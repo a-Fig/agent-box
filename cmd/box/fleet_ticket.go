@@ -607,7 +607,12 @@ func (a *App) startTurn(ctx context.Context, rec jobRecord, id jobID, ans contro
 		return gone(err)
 	}
 	list, _ := home.startFleetOrder(ctx)()
-	targets = list.apply(targets)
+	if targets, err = o.applyList(list, targets); err != nil {
+		if list.unread {
+			return nil // it can answer the next time
+		}
+		return gone(err)
+	}
 	client, err := home.configuredControllerClient()
 	if err != nil || client == nil {
 		return nil // hosts of the fleet can come back

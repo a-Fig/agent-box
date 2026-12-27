@@ -23,6 +23,17 @@
       }
     ]
   },
+  // Cloud jobs' kept files (#855). box setup cloudflare makes the bucket, and leaves this out where
+  // the account has no R2. The cron deletes the files that have expired (src/kept.js).
+  "r2_buckets": [
+    {
+      "binding": "KEPT",
+      "bucket_name": "agent-box-kept"
+    }
+  ],
+  "triggers": {
+    "crons": ["17 * * * *"]
+  },
   "migrations": [
     {
       "tag": "v1",

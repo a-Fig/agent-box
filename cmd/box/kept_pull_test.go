@@ -85,7 +85,7 @@ func TestPullFallsBackToKeptFiles(t *testing.T) {
 	}
 	// A path boxd didn't keep fails with the box's error and what was kept.
 	_, err = a.Pull(context.Background(), job, "coverage.out", local)
-	if err == nil || !strings.Contains(err.Error(), "Instance not found") || !strings.Contains(err.Error(), "kept files holds only dist, out") {
+	if err == nil || !strings.Contains(err.Error(), "Instance not found") || !strings.Contains(err.Error(), "the copy boxd kept of this job's files holds only dist, out") {
 		t.Errorf("unkept path: %v", err)
 	}
 	if entries, _ := os.ReadDir(local); len(entries) != 2 {

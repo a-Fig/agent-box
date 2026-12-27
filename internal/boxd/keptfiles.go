@@ -20,8 +20,9 @@ import (
 // Kept files (#258): a run's keep paths, which the job's wrapper tars into <job>.files.tgz when
 // the command ends (jobrun.KeepScript), go with its log. When the job ends boxd copies the
 // archive into Logs.Dir as <box>.<id>.files.tgz, by the same checks as the log, and box pull gets
-// it from GET /api/jobs/{key}/kept once the box can't give the files. An archive is kept for
-// jobrun.KeptFor, like a log; all of them together take at most keptFilesMax, oldest first.
+// it from GET /api/jobs/{key}/kept once the box can't give the files. An archive is kept for as
+// long as the job's .meta says (keepSec, #855), or jobrun.KeptFor when it says nothing; all of them
+// together take at most keptFilesMax, and the first to expire goes first.
 //
 // Saved files go the same way: what every job wrote (jobrun.SaveScript), as <box>.<id>.saved.tgz,
 // kept for jobrun.SavedFor. They have a limit of their own, so they never push out files a run
@@ -30,7 +31,7 @@ type archiveKind struct {
 	ext string
 	one int64         // one job's archive
 	all int64         // all of them together
-	age time.Duration // how long each is kept
+	age time.Duration // how long each is kept, from its file's time
 }
 
 const keptFilesMax = 2 << 30
@@ -100,9 +101,24 @@ func (k *LogKeeper) KeepFiles(ctx context.Context, inc Incus, j dash.Job, kind a
 	if n > kind.one {
 		return fmt.Errorf("the kept files are over %dMiB", kind.one>>20)
 	}
+	var meta []byte
+	if kind == keptArchive {
+		if m, err := inc.FileStream(ctx, j.Box, jobDir+"/"+job+".meta"); err == nil {
+			meta, _ = io.ReadAll(io.LimitReader(m, dash.MaxJobMetaBytes))
+			m.Close()
+		}
+	}
 	// The file endpoint names the box by name: keep nothing if another box took it meanwhile.
 	if err := sameBox(ctx, inc, j); err != nil {
 		return err
+	}
+	if kind == keptArchive {
+		// The file's time says when it expires. One kept for less than the kind's age is dated back
+		// by the difference.
+		at := k.Now().Add(keepFor(meta) - kind.age)
+		if err := os.Chtimes(tmp.Name(), at, at); err != nil {
+			return err
+		}
 	}
 	k.mu.Lock()
 	defer k.mu.Unlock()
@@ -111,6 +127,18 @@ func (k *LogKeeper) KeepFiles(ctx context.Context, inc Incus, j dash.Job, kind a
 	}
 	k.pruneFiles(kind)
 	return nil
+}
+
+// keepFor is how long a job's .meta says its kept files last. A box from before #855 says nothing
+// and its job's log says 7 days.
+func keepFor(meta []byte) time.Duration {
+	var m struct {
+		KeepSec int64 `json:"keepSec"`
+	}
+	if json.Unmarshal(meta, &m) != nil || m.KeepSec <= 0 || m.KeepSec > int64(jobrun.KeptFor/time.Second) {
+		return jobrun.KeptFor
+	}
+	return time.Duration(m.KeepSec) * time.Second
 }
 
 // pruneFiles deletes the kind's archives past their age, then the oldest until they fit its

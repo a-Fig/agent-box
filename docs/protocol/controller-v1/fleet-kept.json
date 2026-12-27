@@ -1,0 +1,9 @@
+{
+  "cloudPause": {
+    "paused": false
+  },
+  "priorities": {
+    "hosts": {}
+  },
+  "keptFiles": true
+}

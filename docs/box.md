@@ -272,11 +272,17 @@ SDK is likewise fetched lazily into `/cache` (~1 GB on first build, [DESIGN.md](
   absolute paths start with `/` (in Git Bash, set `MSYS_NO_PATHCONV=1`). Once the box is
   gone or a later job replaced the checkout, a pull by job ID gets `boxd`'s copy instead: the
   [saved output](#throwaway-boxes) or the `--keep` paths.
-- **Longer retention (`--keep`).** Repeatable (`keep` in MCP; Incus hosts only, #258). Paths inside
-  the checkout are tarred at job end into `/work/.box/<job>.files.tgz` (max 64 MiB compressed; older
-  archives >10m are cleaned first), copied by `boxd` to `/var/lib/agent-box/logs`, and kept for 7 days
-  (2 GiB total cap, oldest evicted first). `box pull` falls back to this archive when the box or
-  checkout is gone. Older `boxd` versions ignore queued keeps and leave direct archives uncopied.
+- **Longer retention (`--keep`).** Repeatable (`keep` in MCP, #258). Paths inside the checkout are
+  tarred when the job ends, up to 64 MiB compressed, and `box pull` gets them by job ID once the box or
+  checkout is gone. They last 48 hours after the job. `--keep-for 7d` (`keepFor`) asks for another time
+  for one run, 7 days at most, and `"keep_for"` in [`hosts.json`](#settings-and-several-hosts) changes the default
+  for this computer (#855).
+  - **On your own hosts** the archive is `/work/.box/<job>.files.tgz` (ones older than 10 minutes are
+    cleaned first), and `boxd` copies it to `/var/lib/agent-box/logs` (2 GiB total cap, oldest evicted
+    first). A `boxd` from before 2026-12-27 keeps it 7 days whatever the run asked.
+  - **On cloud hosts** the job uploads the archive to the fleet controller's R2 bucket
+    ([cloud.md](cloud.md#files-cloud-runs-keep)). Without one, a run with `--keep` goes only to your own
+    hosts.
 - **`/tmp` vs. other paths.** `/tmp` is shared across jobs on a box and cleared whenever the box
   restarts (including after idle cooling); pull `/tmp` files immediately. Other paths outside the
   checkout persist until the box is deleted (#314).
@@ -429,6 +435,9 @@ out and keeps its token file.
 }
 ```
 
+`"keep_for": "72h"` beside `"hosts"` changes how long runs from this computer keep their `--keep`
+paths, from 48 hours to anything up to 7 days (`"7d"`). A file with only `keep_for` in it works too.
+
 ### Host kinds and probing
 
 - **Incus hosts.** `project` defaults to `BOX_PROJECT`. Without `dashboard_url`, `box` derives the
@@ -491,7 +500,7 @@ out and keeps its token file.
 ### Cloud controls and capacity hints
 
 - **Cloud runs.** Push completion notices after 30s, print a cost line (and `structuredContent.cost`),
-  support `box pull` only in `sandbox` mode, and respond immediately to `box cloud pause|resume|stop`.
+  support `box pull` for `--keep` paths (for any file only in `sandbox` mode, while the sandbox is kept), and respond immediately to `box cloud pause|resume|stop`.
   The dashboard's **Pause cloud launches** blocks new cloud launches globally while running jobs finish;
   in `box app`, a cloud host's page also offers **Stop jobs** and **Resume runner** (#459).
 - **Fleet job listing.** `box jobs` and `box_job` (no `id`) list jobs across all configured hosts,

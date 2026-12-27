@@ -154,7 +154,8 @@ runs inside a WSL2 distro. This repository provides three pieces of glue:
 **Box lifetime.** A repo keeps its box for 2 hours after its last job so the next run starts warm.
 After 3 idle minutes, the host stops the box and restarts it on the next run with checkout and
 caches intact. When a job ends, files it wrote are copied off the box so `box_pull` can fetch them
-for 24 hours. Throwaway boxes stop immediately after saving files and stay reusable for 30 minutes.
+for 24 hours. Paths named with `--keep` last 48 hours (`--keep-for`: up to 7 days), and are what a
+cloud run can give back. Throwaway boxes stop immediately after saving files and stay reusable for 30 minutes.
 When capacity runs short, finished throwaways and idle repo boxes are evicted first. Only `/cache`
 outlives boxes: package caches and repos' committed history.
 

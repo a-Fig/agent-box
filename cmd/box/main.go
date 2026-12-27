@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/a-Fig/agent-box/internal/jobrun"
 	"github.com/a-Fig/agent-box/internal/mode"
@@ -38,7 +39,8 @@ const usage = `usage:
   box hosts notes [edit] <name>             show a host's notes, or edit prose and specs in $EDITOR
   box hosts notes set <name> --spec k=v...  set host specs (pass an empty value to remove one)
   box run --reason "why" [--box name | --new] [--size S | --gpu] [--host name,...]
-          [--env K=V]... [--timeout 30m] [--no-queue] [--user] [--keep path]... -- <cmd...>
+          [--env K=V]... [--timeout 30m] [--no-queue] [--user]
+          [--keep path]... [--keep-for 48h] -- <cmd...>
                                             sync this worktree to a box and run cmd
   box job <id> [--offset N] [--limit N]     follow a job to completion, or read a slice of its log
   box jobs [--box name]                     list fleet jobs, newest first (--box filters the default host)
@@ -123,8 +125,9 @@ Queue & exit codes:
 
 Files & permissions:
   Commands run as root. --user runs as ubuntu (passwordless sudo; Incus hosts only)
-  so permission tests fail as expected. --keep paths (Incus hosts only) stay pullable
-  by job ID for 7 days even after the box is deleted.
+  so permission tests fail as expected. --keep paths stay pullable by job ID for 48
+  hours after the job (--keep-for: up to 7d), even once the box is gone. Cloud runs
+  can keep files when the fleet controller has an R2 bucket.
   In box pull, relative remote paths start at the checkout and absolute paths start
   with / (in Git Bash, set MSYS_NO_PATHCONV=1). Pulling by job ID still works once
   the box is gone or a later job replaced the checkout: it gets the copy of what the
@@ -134,9 +137,10 @@ Multiple hosts & cloud:
   With hosts.json, box run picks the best host, names it in the result, and returns a
   qualified job ID. --host pc keeps a run to that host, and --host pc,modal to those
   two; --box uses the default host unless --host is given. The dashboard is https://<host>/ (--url overrides).
-  Cloud runs print a cost line and support box pull only in sandbox mode. Control a
-  cloud runner immediately with box cloud pause|resume|stop; its monthly cap is box's
-  estimate (set a hard spend limit with the provider too).
+  Cloud runs print a cost line. box pull gets their --keep paths, and in sandbox mode
+  any file for a few minutes after the job. Control a cloud runner immediately with
+  box cloud pause|resume|stop; its monthly cap is box's estimate (set a hard spend
+  limit with the provider too).
   box setup is for humans, except box setup send --yes once the machine's owner agreed.
   modal, daytona and cloudflare explain costs and read secrets only from a file or stdin
   (--dry-run previews changes; see docs/cloud.md).
@@ -305,7 +309,12 @@ func run(ctx context.Context, a *App, args []string, stdin io.Reader) int {
 		noQueue := fs.Bool("no-queue", false, "exit 75 at once when the run can't start now, instead of waiting in the queue")
 		user := fs.Bool("user", false, "run the command as the box's ubuntu user, not root, so permission checks apply (sudo works)")
 		var keep keepFlags
-		fs.Var(&keep, "keep", "path in the checkout box pull can get for 7 days after the job, even once the box is gone (repeatable)")
+		fs.Var(&keep, "keep", "path in the checkout box pull can get after the job, even once the box is gone (repeatable)")
+		var keepFor time.Duration
+		fs.Func("keep-for", "how long --keep paths last, like 48h or 7d, at most 7 days (default 48h, or keep_for in hosts.json)", func(s string) (err error) {
+			keepFor, err = parseKeepFor(s)
+			return err
+		})
 		if fs.Parse(args[1:]) != nil {
 			return 2
 		}
@@ -325,7 +334,7 @@ func run(ctx context.Context, a *App, args []string, stdin io.Reader) int {
 		if err != nil {
 			return fail(err)
 		}
-		r, err := a.Run(ctx, RunOpts{Dir: dir, Cmd: fs.Args(), Box: *box, Host: *host, New: *isNew, Fresh: *fresh, Env: envs, Timeout: *timeout, Size: *size, Reason: why, Queue: !*noQueue, Wake: !*noQueue, User: *user, Keep: keep})
+		r, err := a.Run(ctx, RunOpts{Dir: dir, Cmd: fs.Args(), Box: *box, Host: *host, New: *isNew, Fresh: *fresh, Env: envs, Timeout: *timeout, Size: *size, Reason: why, Queue: !*noQueue, Wake: !*noQueue, User: *user, Keep: keep, KeepFor: keepFor})
 		if err == nil && r.State == stateQueued {
 			// This process follows the job through the queue and into its box (#93).
 			info := jobMeta{Reason: why, Command: displayCommand(fs.Args()), Agent: agentInfo{Worktree: dir}, Source: r.Source}
