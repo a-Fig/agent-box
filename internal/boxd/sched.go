@@ -23,7 +23,8 @@ import (
 // The scheduler and the starter. Each poll, boxd works out what every
 // waiting job waits for, and starts at most one: the oldest job of the
 // session with the fewest jobs running, among those that can start now
-// (docs/queue.md). A start launches or reuses the box and starts the job as
+// (docs/queue.md), after any whose turn has come in the fleet's queue
+// (tickets.go). A start launches or reuses the box and starts the job as
 // box run does (internal/jobrun), so it then looks like any other job.
 
 const (
@@ -417,7 +418,8 @@ func (w *Watcher) schedule(now time.Time, ins []Instance) {
 		running[j.Agent.Session]++
 	}
 	var pick *queued
-	held := false // a job nearer the front holds the room
+	pickFleet := false // the fleet's queue gave pick its turn, so it goes before this queue's own
+	held := false      // a job nearer the front holds the room
 	pos := 0
 	for _, it := range w.Queue.list() {
 		run := w.Queue.scriptRun(it)
@@ -428,13 +430,20 @@ func (w *Watcher) schedule(now time.Time, ins []Instance) {
 			w.dropQueued(it, it.view, now, "waited over 24 hours")
 			continue
 		}
-		pos++
 		j := it.view
-		j.Position, j.Why = pos, w.waitsFor(it, byName)
+		j.Why = w.waitsFor(it, byName)
+		fleet := w.inFleetLine(it)
+		if !fleet {
+			pos++
+			j.Position = pos
+		}
 		if _, exists := byName[it.Box]; held && !exists && j.Why == "" {
 			j.Why = dash.RefusedFull // its room is the holder's
 		}
-		j.Holding = !held && w.holdsRoom(it, j.Why, now, byName)
+		if fleet {
+			j.Position, j.Why = w.fleetPlace(it, j.Why)
+		}
+		j.Holding = !held && !fleet && w.holdsRoom(it, j.Why, now, byName)
 		held = held || j.Holding
 		if w.Queue.isStarting(it) {
 			j.Why = ""
@@ -448,8 +457,8 @@ func (w *Watcher) schedule(now time.Time, ins []Instance) {
 		st := byName[it.Box].Status
 		look := run != nil && (st == "Running" || st == "Stopped")
 		if (j.Why == "" || look) && w.starting == "" && !stale && !now.Before(w.noRoom[it.Job]) &&
-			(pick == nil || running[j.Agent.Session] < running[pick.view.Agent.Session]) {
-			pick = it
+			(pick == nil || fleet && !pickFleet || fleet == pickFleet && running[j.Agent.Session] < running[pick.view.Agent.Session]) {
+			pick, pickFleet = it, fleet
 		}
 	}
 	if pick == nil || w.machine.Mode == "" && !w.machine.Reachable {
@@ -627,16 +636,21 @@ func (w *Watcher) Enqueued(it *queued) dash.QueueReply {
 	for _, in := range w.lastIns {
 		byName[in.Name] = in
 	}
-	list := w.Queue.list()
 	j := it.view
-	for i, o := range list {
+	for _, o := range w.Queue.list() {
+		if !w.inFleetLine(o) {
+			j.Position++
+		}
 		if o == it {
-			j.Position = i + 1
+			break
 		}
 	}
 	j.Why = w.waitsFor(it, byName)
 	if _, exists := byName[it.Box]; !exists && j.Why == "" && w.roomHeld() {
 		j.Why = dash.RefusedFull
+	}
+	if w.inFleetLine(it) {
+		j.Position, j.Why = w.fleetPlace(it, j.Why)
 	}
 	w.qview[it.Job] = j
 	w.emit(dash.Event{Name: dash.EventJob, Data: j})
@@ -664,6 +678,7 @@ func (w *Watcher) CancelQueued(job, by string) bool {
 	}
 	w.Queue.Remove(job)
 	delete(w.qview, job)
+	w.endTicket(it.Ticket)
 	w.record(record{Type: recQueueCancel, Job: &it.view, Control: &controlRec{Action: "cancel", Target: job, By: by}})
 	w.emit(dash.Event{Name: dash.EventJobGone, Data: dash.JobGone{Key: it.view.Key}})
 	return true
@@ -702,6 +717,11 @@ func (w *Watcher) leaveQueue(it *queued, j dash.Job) {
 	w.Queue.Remove(it.Job)
 	delete(w.qview, it.Job)
 	delete(w.noRoom, it.Job)
+	if w.turns[it.Ticket].confirmed {
+		delete(w.turns, it.Ticket) // settle ends the ticket with the run
+	} else {
+		w.endTicket(it.Ticket) // the controller may still think it waits
+	}
 	w.record(record{Type: recQueueStart, At: j.StartedAt, Job: &j, Seconds: j.StartedAt.Sub(it.QueuedAt).Seconds()})
 	// The job's key changes from its queued time to its start.
 	w.emit(dash.Event{Name: dash.EventJobGone, Data: dash.JobGone{Key: it.view.Key}})
@@ -713,6 +733,7 @@ func (w *Watcher) dropQueued(it *queued, j dash.Job, now time.Time, why string) 
 	w.Queue.Remove(it.Job)
 	delete(w.qview, it.Job)
 	delete(w.noRoom, it.Job)
+	w.endTicket(it.Ticket)
 	if j.Key != it.view.Key {
 		w.emit(dash.Event{Name: dash.EventJobGone, Data: dash.JobGone{Key: it.view.Key}})
 	}
@@ -920,6 +941,9 @@ func (w *Watcher) startJob(ctx context.Context, it *queued, reuse bool, sz mode.
 	}
 	m["v"], m["queuedAt"], m["startedAt"] = 1, it.QueuedAt.Format(time.RFC3339), now.Format(time.RFC3339)
 	m["size"], m["gpu"], m["setup"] = sz.Name, sz.GPU, setupTiming
+	if it.Ticket != "" {
+		m["ticket"] = it.Ticket
+	}
 	b, _ := json.Marshal(m)
 	tmp := filepath.Join(w.Queue.dir, it.Job+".meta.tmp")
 	if err := os.WriteFile(tmp, b, 0o600); err != nil {
@@ -939,6 +963,9 @@ func (w *Watcher) startJob(ctx context.Context, it *queued, reuse bool, sz mode.
 		}); err == nil && !same {
 			return fmt.Errorf("%w: %s", errBoxReplaced, box)
 		}
+	}
+	if err := w.startTurn(ctx, it); err != nil {
+		return err
 	}
 	if err := w.Queue.markScript(it, now, uid); err != nil {
 		return fmt.Errorf("record the start: %w", err)

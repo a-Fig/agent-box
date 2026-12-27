@@ -392,6 +392,9 @@ type Job struct {
 	// Usage is what its box used while it ran, set when it ends. Null when it ran too briefly to
 	// be read, or ended before boxd kept this (#177).
 	Usage *Usage `json:"usage,omitempty"`
+	// Ticket is the job's ticket in the fleet's queue (Ticket.Job), for one that waited in this
+	// host's queue with a place in that one (#850): the two are the same run.
+	Ticket string `json:"ticket,omitempty"`
 }
 
 // Usage is what a box used over some time, from boxd's readings about every 3 seconds: a maximum
@@ -492,6 +495,8 @@ type State struct {
 	// QueueHistory reports that this boxd's queue carries a HistoryKey, so the bundle may leave
 	// out commits in the shared history (#723).
 	QueueHistory bool `json:"queueHistory,omitempty"`
+	// QueueTicket reports that a job in this boxd's queue can take its turn in the fleet's (#850).
+	QueueTicket bool `json:"queueTicket,omitempty"`
 	// Priority is this host's scheduling priority reported by boxd (higher
 	// wins; nil when unset, meaning default 0).
 	Priority *int        `json:"priority,omitempty"`
@@ -1105,6 +1110,10 @@ type QueueRequest struct {
 	// (#723). A boxd from before it can't start such a job, so box sends the full bundle unless
 	// State says QueueHistory.
 	HistoryKey string `json:"historyKey,omitempty"`
+	// Ticket is the run's place in the fleet's queue (Ticket.Job), which then says when it starts;
+	// boxd ends it with the run (#850). A boxd from before it would start the job in its own order,
+	// so box sends it only to one whose State says QueueTicket.
+	Ticket string `json:"ticket,omitempty"`
 }
 
 // KeptUntilHeader is when a job's kept files expire, as RFC 3339, on GET /api/jobs/{key}/kept,

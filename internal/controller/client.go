@@ -177,21 +177,20 @@ func (c *Client) AddTicket(ctx context.Context, t TicketRequest) (TicketAnswer, 
 	return postQueue[TicketAnswer](ctx, c, "", t)
 }
 
-// CheckTickets calls POST /v1/queue/check with the client bearer token: a turn for each job named,
-// and a minute more for each reservation.
+// CheckTickets calls POST /v1/queue/check with either token: a turn for each job named, and a
+// minute more for each reservation.
 func (c *Client) CheckTickets(ctx context.Context, jobs []string) ([]TicketAnswer, error) {
 	out, err := postQueue[TicketAnswers](ctx, c, "/check", map[string]any{"jobs": jobs})
 	return out.Tickets, err
 }
 
-// StartTicket calls POST /v1/queue/{job}/start with the client bearer token, right before the run
-// starts on host. A 409 means its reservation ran out, so it must not start.
+// StartTicket calls POST /v1/queue/{job}/start with either token, right before the run starts on
+// host. A 409 means its reservation ran out, so it must not start.
 func (c *Client) StartTicket(ctx context.Context, job, host string) (TicketAnswer, error) {
 	return postQueue[TicketAnswer](ctx, c, "/"+url.PathEscape(job)+"/start", map[string]string{"host": host})
 }
 
-// ReleaseTicket calls POST /v1/queue/{job}/release with the client bearer token: the host didn't
-// take the run. The answer is its next turn.
+// ReleaseTicket calls POST /v1/queue/{job}/release with either token: the host didn't take the run. The answer is its next turn.
 func (c *Client) ReleaseTicket(ctx context.Context, job string, r TicketRelease) (TicketAnswer, error) {
 	return postQueue[TicketAnswer](ctx, c, "/"+url.PathEscape(job)+"/release", r)
 }
@@ -208,6 +207,13 @@ func (c *Client) DropTicket(ctx context.Context, job string) (TicketAnswer, erro
 	var out TicketAnswer
 	err := c.doJSON(ctx, http.MethodDelete, "/v1/queue/"+url.PathEscape(job), nil, &out)
 	return out, err
+}
+
+// EndTicket is DropTicket for boxd's own runs (#850): with the host bearer token it ends one that
+// started too.
+func (c *Client) EndTicket(ctx context.Context, job string) error {
+	var out TicketAnswer
+	return c.doJSON(ctx, http.MethodDelete, "/v1/queue/"+url.PathEscape(job)+"?ended=1", nil, &out)
 }
 
 func postQueue[T any](ctx context.Context, c *Client, path string, req any) (T, error) {

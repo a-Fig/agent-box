@@ -77,8 +77,8 @@ Authorization: Bearer <token>
 Tokens are validated with constant-time comparison:
 
 - **`HOST_TOKEN`**: authorizes host state writes (`PUT /v1/hosts/{id}/state`), collecting and answering controls (`/v1/hosts/{id}/commands`), setting the cloud pause (`PUT /v1/cloud/pause`) and the tier list (`PUT /v1/fleet/priorities`), turning a host off or on (`PUT /v1/hosts/{id}/off`) setting a cloud host's limits (`PUT /v1/hosts/{id}/limits`) and moving a run to the front of the queue (`POST /v1/queue/{job}/front`): agents hold the client token, and these decide where paid runs go and what they may cost.
-- **`CLIENT_TOKEN`**: authorizes client reads (`GET /v1/hosts`, `GET /v1/usage`) and its two kinds of write: host notes (`PUT /v1/hosts/{id}/notes`, `POST /v1/hosts/{id}/notes/log`) and its own runs' tickets in [the fleet's queue](#the-fleets-queue).
-- **Either token** reads the cloud pause (`GET /v1/cloud/pause`), the fleet (`GET /v1/fleet`) and host notes (`GET /v1/notes`, `GET /v1/hosts/{id}/notes`).
+- **`CLIENT_TOKEN`**: authorizes client reads (`GET /v1/hosts`, `GET /v1/usage`) and its two kinds of write: host notes (`PUT /v1/hosts/{id}/notes`, `POST /v1/hosts/{id}/notes/log`) and joining [the fleet's queue](#the-fleets-queue) (`POST /v1/queue`).
+- **Either token** reads the cloud pause (`GET /v1/cloud/pause`), the fleet (`GET /v1/fleet`) and host notes (`GET /v1/notes`, `GET /v1/hosts/{id}/notes`), and follows a ticket that is in the queue (its other routes): box does for the runs on its own computer, a PC's boxd for those in its own queue (#850).
 
 A missing or invalid token receives `401` (`unauthorized`); presenting a token without the required role (e.g. `CLIENT_TOKEN` on `PUT`) receives `403` (`forbidden`).
 
@@ -264,9 +264,9 @@ A ticket's `state` is `waiting`; `reserved`, with the `host` kept for it `until`
 - **`POST /v1/queue/{job}/release`** `{"host", "why", "unfit", "retrySec"}`: the host didn't take it.
   `unfit` takes the host off this ticket; otherwise no ticket goes there for `retrySec`, or two
   minutes, unless the host reports or a run there ends first. The answer is the ticket's next turn.
-- **`DELETE /v1/queue/{job}`**: the run was cancelled or ended.
-- **`POST /v1/queue/{job}/front`** `{"by"}` moves it to the front. This one takes `HOST_TOKEN` alone;
-  the others take either token.
+- **`DELETE /v1/queue/{job}`**: the run was cancelled or ended. With `HOST_TOKEN` a run that started
+  is a `409`, since a page cancels it on its host; a boxd whose own run ended adds `?ended=1`.
+- **`POST /v1/queue/{job}/front`** `{"by"}` moves it to the front.
 - **Reading it:** `GET /v1/fleet` has `queue`, the waiting and reserved tickets in line order
   (`dash.Ticket`), left out when empty. A manager from before this answers `404` to these routes, and
   box then picks a host itself.

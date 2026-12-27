@@ -63,10 +63,16 @@ type Watcher struct {
 	Cgroups string
 	cpusErr string // why placeBoxes last failed
 
+	// Tickets is the fleet's queue, or nil without a fleet controller (tickets.go).
+	Tickets ticketLine
+
 	mu           sync.Mutex
-	asks         []ask      // computers asking to connect (connect.go)
-	drainMu      sync.Mutex // one drain at a time; taken before mu
-	drainUntil   time.Time  // new runs are refused until then, for an idle shutdown (drain.go)
+	turns        map[string]turn // ticket -> what the controller last said
+	turnsAt      time.Time       // when it last answered, or when boxd started
+	over         map[string]bool // tickets whose runs are over, until the controller knows
+	asks         []ask           // computers asking to connect (connect.go)
+	drainMu      sync.Mutex      // one drain at a time; taken before mu
+	drainUntil   time.Time       // new runs are refused until then, for an idle shutdown (drain.go)
 	polled       bool
 	machine      dash.Machine
 	trayVer      string    // user.agent-box.tray-version as last read
@@ -120,6 +126,7 @@ func (w *Watcher) init() {
 	w.died, w.qview = map[string]time.Time{}, map[string]dash.Job{}
 	w.noRoom, w.started = map[string]time.Time{}, map[string]dash.Job{}
 	w.recentOrigin = map[string]string{}
+	w.turns, w.over, w.turnsAt = map[string]turn{}, map[string]bool{}, w.Now()
 	w.machine = dash.Machine{ID: w.MachineID, Name: w.MachineName, ControllerID: w.ControllerID, Boxd: w.Version, Config: w.hostConfig(false), NoTray: w.NoTray}
 	jobs, boxes := w.Hist.Open()
 	for _, j := range jobs {
@@ -495,6 +502,7 @@ func (w *Watcher) settle(key string, j *dash.Job, before dash.Job) {
 		}
 		w.record(r)
 		delete(w.live, key)
+		w.endTicket(j.Ticket)
 		if w.Logs != nil {
 			done := w.Logs.begin(j.Box) // now, so an eviction that comes first waits for it
 			go func(j dash.Job) {
@@ -544,6 +552,7 @@ func fillMeta(j *dash.Job, m *meta) {
 		session = lastElem(m.Agent.Worktree)
 	}
 	j.Agent = dash.Agent{Client: m.Agent.Client, Session: session, Host: m.Agent.Host, Worktree: m.Agent.Worktree}
+	j.Ticket = m.Ticket
 	if j.Size == "" {
 		if m.Size != "" {
 			j.Size = m.Size
@@ -824,7 +833,7 @@ func (w *Watcher) State() dash.State {
 
 func (w *Watcher) state() dash.State {
 	w.init()
-	s := dash.State{Machines: []dash.Machine{w.machine}, Boxes: []dash.Box{}, Jobs: []dash.Job{}, Queue: true, QueueUser: true, QueueHistory: true, Priority: w.Priority, Now: w.Now().UTC()}
+	s := dash.State{Machines: []dash.Machine{w.machine}, Boxes: []dash.Box{}, Jobs: []dash.Job{}, Queue: true, QueueUser: true, QueueHistory: true, QueueTicket: w.Tickets != nil, Priority: w.Priority, Now: w.Now().UTC()}
 	for _, b := range w.boxes {
 		s.Boxes = append(s.Boxes, b)
 	}
