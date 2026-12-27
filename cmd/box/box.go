@@ -122,6 +122,9 @@ type App struct {
 	// MCPExe, when set, is the box.exe that box mcp hands each tools/list and tools/call to,
 	// so a long-lived server runs the newest code (mcpexe.go). Empty answers in process.
 	MCPExe string
+	// Updated, when set, says the box.exe on disk is no longer the one this server runs, so the
+	// watchers it starts for others' jobs come from that one (push_reconcile.go).
+	Updated func() bool
 	// Fresh, when set, makes the App each call box mcp answers in process runs on, so a call sees
 	// hosts.json and T3 as they are now, not as they were when the server started.
 	Fresh func() *App

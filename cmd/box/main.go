@@ -555,6 +555,8 @@ func run(ctx context.Context, a *App, args []string, stdin io.Reader) int {
 		go autoUpdate(ctx, a)
 		if exe, err := os.Executable(); err == nil {
 			a.MCPExe, a.Fresh = exe, newApp
+			started := fileStamp(exe)
+			a.Updated = func() bool { return fileStamp(exe) != started }
 		}
 		mcpCtx, stop := context.WithCancel(ctx)
 		defer stop()

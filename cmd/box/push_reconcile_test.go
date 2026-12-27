@@ -623,3 +623,65 @@ func scriptFile(t *testing.T, script string) string {
 	}
 	return p
 }
+
+// Another session's box mcp that scans while a run's watcher is still starting leaves the job to
+// it: one from an older build called a queued run lost there (#865).
+func TestReconcileLeavesAStartingWatcherItsJob(t *testing.T) {
+	a := reconciliationApp(t, t.TempDir())
+	a.Thread, a.Push = "origin", &fakePusher{}
+	held := false // as any build reads it
+	a.Spawn = func(_, job string) error {
+		held = a.exists(job, ".json") && a.leaseHeld(job, ".watch")
+		return nil
+	}
+	if !a.startWatch(jobMeta{}, testBareJobID, nil, false, false, false) || !held {
+		t.Fatalf("the record was there with no lease on its watch (held %v)", held)
+	}
+	ctx := context.Background()
+	if _, err := a.handOffWatch(ctx, testBareJobID); !errors.Is(err, errLeaseHeld) {
+		t.Fatalf("a second starter got the job: %v", err)
+	}
+	if _, err := a.acquireLease(ctx, testBareJobID, ".watch", watchLease); err != nil {
+		t.Fatalf("the started watcher can't take its job: %v", err)
+	}
+	if _, err := a.acquireLease(ctx, testBareJobID, ".watch", watchLease); !errors.Is(err, errLeaseHeld) {
+		t.Fatalf("a second watcher got the job: %v", err)
+	}
+}
+
+// A watcher that can't be started leaves nothing behind.
+func TestFailedWatcherStartDropsItsLease(t *testing.T) {
+	a := reconciliationApp(t, t.TempDir())
+	a.Thread, a.Push = "origin", &fakePusher{}
+	a.Spawn = func(_, _ string) error { return errors.New("no such file") }
+	if a.startWatch(jobMeta{}, testBareJobID, nil, false, false, false) || a.exists(testBareJobID, ".json") || a.exists(testBareJobID, ".watch") {
+		t.Fatal("a failed start left its record or its lease")
+	}
+}
+
+// A server whose box.exe was replaced under it starts the new one's watcher for an orphaned job,
+// once, and tries again when that fails. It never follows the job with its own old code (#865).
+func TestReconcileAfterAnUpdateStartsTheNewBuildsWatcher(t *testing.T) {
+	profile := t.TempDir()
+	a := reconciliationApp(t, profile)
+	saveEndedPush(t, a, testBareJobID, "origin", profile)
+	pusher := &fakePusher{}
+	a.Push, a.Updated = pusher, func() bool { return true }
+	var spawned []string
+	fail := errors.New("mid-update")
+	a.Spawn = func(_, job string) error { spawned = append(spawned, job); return fail }
+	ctx := context.Background()
+	a.reconcileProfile(ctx)
+	if len(spawned) != 1 || a.exists(testBareJobID, ".watch") {
+		t.Fatalf("spawned %q; a failed start must drop its lease", spawned)
+	}
+	fail = errWatcherInJob // started, inside the client's job object
+	a.reconcileProfile(ctx)
+	a.reconcileProfile(ctx)
+	if len(spawned) != 2 || pusher.count() != 0 {
+		t.Fatalf("spawned %q, pushed %d in process", spawned, pusher.count())
+	}
+	if err := a.Watch(ctx, testBareJobID); err != nil || pusher.count() != 1 {
+		t.Fatalf("the new watcher pushed %d: %v", pusher.count(), err)
+	}
+}
