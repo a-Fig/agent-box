@@ -147,10 +147,10 @@ test("in a narrow window the name keeps its line, with the buttons under it", as
   await page.getByRole("heading", { name: "modal-gpu", exact: true }).waitFor();
   for (const width of [360, 390, 768]) {
     await page.setViewportSize({ width, height: 844 });
-    // Found and measured in one step in the page. A locator does it in two, and the redraw that 768px
-    // brings can replace the elements in between.
+    // Found and measured in one step in the page. A locator does it in two, and the redraw that
+    // crossing 767px brings can replace the elements in between.
     const [name, pause] = await page.evaluate(() => [".cloud-head h2", '[data-key="cloud-pause"]'].map((s) => document.querySelector(s).getBoundingClientRect().toJSON()));
-    assert.ok(name.height < 40, "the name wraps: " + name.height);
+    assert.ok(name.height > 0 && name.height < 40, "the name is hidden or wraps: " + name.height);
     assert.ok(pause.y > name.y + name.height, "the button is beside the name");
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "the page scrolls sideways");
   }
