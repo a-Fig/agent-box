@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -22,7 +23,8 @@ import (
 // archive into Logs.Dir as <box>.<id>.files.tgz, by the same checks as the log, and box pull gets
 // it from GET /api/jobs/{key}/kept once the box can't give the files. An archive is kept for as
 // long as the job's .meta says (keepSec, #855), or jobrun.KeptFor when it says nothing; all of them
-// together take at most keptFilesMax, and the first to expire goes first.
+// together take at most keptFilesMax, and the one saved longest ago goes first. One kept for less
+// than jobrun.KeptFor has its seconds in its name: <box>.<id>.172800.files.tgz.
 //
 // Saved files go the same way: what every job wrote (jobrun.SaveScript), as <box>.<id>.saved.tgz,
 // kept for jobrun.SavedFor. They have a limit of their own, so they never push out files a run
@@ -34,11 +36,17 @@ type archiveKind struct {
 	age time.Duration // how long each is kept, from its file's time
 }
 
-const keptFilesMax = 2 << 30
+// The limits hold what box promises, 48 hours of kept files and 24 of saved ones. At 2 GiB each they
+// didn't: on 2026-12-27 the last day had brought 1.5 GiB of kept files, and the oldest saved ones
+// were from 12 hours before (#693).
+const (
+	keptFilesMax  = 8 << 30
+	savedFilesMax = 6 << 30
+)
 
 var (
 	keptArchive  = archiveKind{".files.tgz", jobrun.KeptFilesMax, keptFilesMax, jobrun.KeptFor}
-	savedArchive = archiveKind{".saved.tgz", jobrun.SavedFilesMax, 2 << 30, jobrun.SavedFor}
+	savedArchive = archiveKind{".saved.tgz", jobrun.SavedFilesMax, savedFilesMax, jobrun.SavedFor}
 	jobReport    = archiveKind{".report.json", 0, 64 << 20, jobrun.KeptFor} // KeepReport's
 )
 
@@ -112,17 +120,13 @@ func (k *LogKeeper) KeepFiles(ctx context.Context, inc Incus, j dash.Job, kind a
 	if err := sameBox(ctx, inc, j); err != nil {
 		return err
 	}
-	if kind == keptArchive {
-		// The file's time says when it expires. One kept for less than the kind's age is dated back
-		// by the difference.
-		at := k.Now().Add(keepFor(meta) - kind.age)
-		if err := os.Chtimes(tmp.Name(), at, at); err != nil {
-			return err
-		}
+	name := job + kind.ext
+	if d := keepFor(meta); kind == keptArchive && d < kind.age {
+		name = fmt.Sprintf("%s.%d%s", job, int64(d/time.Second), kind.ext)
 	}
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	if err := os.Rename(tmp.Name(), filepath.Join(k.Dir, job+kind.ext)); err != nil {
+	if err := os.Rename(tmp.Name(), filepath.Join(k.Dir, name)); err != nil {
 		return err
 	}
 	k.pruneFiles(kind)
@@ -141,6 +145,17 @@ func keepFor(meta []byte) time.Duration {
 	return time.Duration(m.KeepSec) * time.Second
 }
 
+// ageOf is how long the archive at path is kept from its file's time: what its name says, or the
+// kind's age.
+func (kind archiveKind) ageOf(path string) time.Duration {
+	if p := strings.Split(strings.TrimSuffix(filepath.Base(path), kind.ext), "."); len(p) == 3 {
+		if sec, err := strconv.ParseInt(p[2], 10, 64); err == nil {
+			return time.Duration(sec) * time.Second
+		}
+	}
+	return kind.age
+}
+
 // pruneFiles deletes the kind's archives past their age, then the oldest until they fit its
 // limit. With k.mu held.
 func (k *LogKeeper) pruneFiles(kind archiveKind) {
@@ -148,10 +163,10 @@ func (k *LogKeeper) pruneFiles(kind archiveKind) {
 	var files []keptLog
 	for _, p := range paths {
 		if st, err := os.Stat(p); err == nil {
-			files = append(files, keptLog{path: p, size: st.Size(), mod: st.ModTime()})
+			files = append(files, keptLog{path: p, size: st.Size(), mod: st.ModTime(), age: kind.ageOf(p)})
 		}
 	}
-	k.sweep(files, kind.age, kind.all)
+	k.sweep(files, kind.all)
 }
 
 // Files opens j's archive of one kind and says when it expires. fs.ErrNotExist when boxd kept none, or
@@ -161,7 +176,11 @@ func (k *LogKeeper) Files(j dash.Job, kind archiveKind) (*os.File, time.Time, er
 	if k == nil || !validJob.MatchString(job) {
 		return nil, time.Time{}, fs.ErrNotExist
 	}
-	f, err := os.Open(filepath.Join(k.Dir, job+kind.ext))
+	path := filepath.Join(k.Dir, job+kind.ext)
+	if timed, _ := filepath.Glob(filepath.Join(k.Dir, job+".*"+kind.ext)); len(timed) > 0 {
+		path = timed[0]
+	}
+	f, err := os.Open(path)
 	if err != nil {
 		return nil, time.Time{}, err
 	}
@@ -170,7 +189,7 @@ func (k *LogKeeper) Files(j dash.Job, kind archiveKind) (*os.File, time.Time, er
 		f.Close()
 		return nil, time.Time{}, err
 	}
-	until := st.ModTime().Add(kind.age)
+	until := st.ModTime().Add(kind.ageOf(path))
 	if !k.Now().Before(until) {
 		f.Close()
 		return nil, time.Time{}, fs.ErrNotExist

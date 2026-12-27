@@ -203,7 +203,7 @@ isolated checkout.
   files created or modified in `/work`, `/tmp`, `/root`, and `/home/ubuntu`, plus untracked checkout
   files (excluding `node_modules`, `.git`, and home dotfiles). Outputs exceeding 64 MiB compressed or
   10 seconds to pack are skipped (including large ignored build directories left by earlier runs on
-  the same box). Pass `--keep` to save specific paths. `boxd` caps saved artifacts at 2 GiB total,
+  the same box). Pass `--keep` to save specific paths. `boxd` caps saved artifacts at 6 GiB total,
   evicting oldest first.
 - **SFTP retries and launch recovery.** `box pull` retries up to 3 times on dropped SFTP connections
   and suggests retrying or gzipping large files (#309). `box` retries a launch once if Incus image
@@ -279,7 +279,7 @@ SDK is likewise fetched lazily into `/cache` (~1 GB on first build, [DESIGN.md](
   for one run, 7 days at most, and `"keep_for"` in [`hosts.json`](#settings-and-several-hosts) changes the default
   for this computer (#855).
   - **On your own hosts** the archive is `/work/.box/<job>.files.tgz` (ones older than 10 minutes are
-    cleaned first), and `boxd` copies it to `/var/lib/agent-box/logs` (2 GiB total cap, oldest evicted
+    cleaned first), and `boxd` copies it to `/var/lib/agent-box/logs` (8 GiB total cap, oldest evicted
     first). A `boxd` from before 2026-12-27 keeps it 7 days whatever the run asked.
   - **On cloud hosts** the job uploads the archive to the fleet controller's R2 bucket
     ([cloud.md](cloud.md#files-cloud-runs-keep)). Without one, a run with `--keep` goes only to your own

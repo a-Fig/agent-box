@@ -137,8 +137,17 @@ func (k *LogKeeper) Keep(ctx context.Context, inc Incus, j dash.Job) error {
 	return nil
 }
 
-// sameBox says the box named j.Box is still the one j ran on.
+// sameBox says the box named j.Box is still the one j ran on. It reads no box's state: Incus
+// answers "Invalid PID -1" for a box that is starting or stopping, and one failed read fails
+// Instances, so another box's start used to lose this job's files (#693).
 func sameBox(ctx context.Context, inc Incus, j dash.Job) error {
+	if j.BoxUID != "" {
+		uids, err := inc.InstanceUIDs(ctx)
+		if err == nil && uids[j.Box] != j.BoxUID {
+			err = fs.ErrNotExist
+		}
+		return err
+	}
 	instances, err := inc.Instances(ctx)
 	if err != nil {
 		return err
@@ -155,6 +164,7 @@ type keptLog struct {
 	size  int64
 	fail  bool
 	mod   time.Time
+	age   time.Duration // how long it is kept from mod
 }
 
 // logs lists the kept logs, or those of job when it isn't "". With k.mu held.
@@ -174,7 +184,7 @@ func (k *LogKeeper) logs(job string) []keptLog {
 		if err != nil || serr != nil {
 			continue
 		}
-		out = append(out, keptLog{path: p, start: start, size: st.Size(), fail: fail, mod: st.ModTime()})
+		out = append(out, keptLog{path: p, start: start, size: st.Size(), fail: fail, mod: st.ModTime(), age: keptLogsFor})
 	}
 	return out
 }
@@ -189,17 +199,17 @@ func (k *LogKeeper) prune() {
 			os.Remove(p)
 		}
 	}
-	k.sweep(k.logs(""), keptLogsFor, keptLogsMax)
+	k.sweep(k.logs(""), keptLogsMax)
 }
 
-// sweep deletes the files past age, then the oldest until the rest fit limit, failed jobs' last.
-// With k.mu held.
-func (k *LogKeeper) sweep(files []keptLog, age time.Duration, limit int64) {
+// sweep deletes the files past their age, then the oldest until the rest fit limit, failed jobs'
+// last. With k.mu held.
+func (k *LogKeeper) sweep(files []keptLog, limit int64) {
 	now := k.Now()
 	var kept []keptLog
 	var total int64
 	for _, l := range files {
-		if now.Sub(l.mod) > age {
+		if now.Sub(l.mod) > l.age {
 			os.Remove(l.path)
 			continue
 		}
