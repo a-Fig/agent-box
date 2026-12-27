@@ -329,5 +329,5 @@ Behind the Access check, for an owner (fixtures [`page-command-queued.json`](pro
 
 - **Host pushes (`boxd`):** `boxd` pushes to `PUT /v1/hosts/{id}/state` on state change at most once every `15s`, plus a `60s` heartbeat when idle (~2k–3k requests/day per host).
 - **Failure backoff:** Failed `PUT` attempts back off starting at `60s` up to `5m` (`300s`).
-- **Waiting runs:** each computer with a run in the fleet's queue sends one `POST /v1/queue/check` every 15s, however many it has there. A check that changes nothing writes no row. A run that never waits costs four requests.
+- **Waiting runs:** each computer with a run in the fleet's queue sends one `POST /v1/queue/check` every 15s, however many it has there. A check that changes nothing writes no row, but for the time each waiting run was last asked about, saved about twice a minute. A run that never waits costs four requests.
 - **Client reads (`box`, `box app`, `box ui`):** Clients only query `GET /v1/hosts` when a host is unreachable directly over the tailnet, keeping steady-state controller traffic low.
