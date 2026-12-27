@@ -14,6 +14,7 @@ import (
 	"path"
 	"strconv"
 	"strings"
+	"sync"
 )
 
 //go:embed index.html assets
@@ -142,13 +143,25 @@ func etagMatches(header, etag string) bool {
 	return false
 }
 
+var embeddedCache = sync.OnceValue(func() map[string]*cachedAsset {
+	return buildAssetCache(FS)
+})
+
 // Handler serves the page's files from fsys (FS, or a folder while working on the page) with
-// its security headers. Embedded files carry content-hash ETags and pre-compressed gzip bodies.
+// its security headers. Embedded files carry content-hash ETags and pre-compressed gzip bodies,
+// built lazily on first request (once per process for FS) so callers that never serve static
+// files — such as box app's fast path — pay no startup compression cost.
 func Handler(fsys fs.FS) http.Handler {
 	files := http.FileServerFS(fsys)
-	var cache map[string]*cachedAsset
+	var getCache func() map[string]*cachedAsset
 	if efs, ok := fsys.(embed.FS); ok {
-		cache = buildAssetCache(efs)
+		if efs == FS {
+			getCache = embeddedCache
+		} else {
+			getCache = sync.OnceValue(func() map[string]*cachedAsset {
+				return buildAssetCache(efs)
+			})
+		}
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
@@ -156,8 +169,8 @@ func Handler(fsys fs.FS) http.Handler {
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("Referrer-Policy", "no-referrer")
 		h.Set("Cache-Control", "no-cache")
-		if cache != nil && (r.Method == http.MethodGet || r.Method == http.MethodHead) && r.Header.Get("Range") == "" {
-			if a := cache[r.URL.Path]; a != nil {
+		if getCache != nil && (r.Method == http.MethodGet || r.Method == http.MethodHead) && r.Header.Get("Range") == "" {
+			if a := getCache()[r.URL.Path]; a != nil {
 				useGzip := a.gz != nil && acceptsGzip(r.Header.Get("Accept-Encoding"))
 				if a.gz != nil {
 					h.Add("Vary", "Accept-Encoding")

@@ -59,7 +59,7 @@ browser that can't load the page at all shows its own error, so `box ui` only op
 dashboard, and otherwise it serves the page's embedded copy on loopback, where every `/api` call
 fails as the PC's would and `/api/state` checks whether the PC answers yet: the page's
 "Connecting" and "PC unreachable" screens and its 10s retry are the same, and once the PC
-answers, the window goes to it.
+answers, the window goes to it (2026-12-27).
 
 ## Who may look and act
 
@@ -235,10 +235,9 @@ row, **This laptop** (#465), does the same for the laptop's own box through
 `window.boxConnections` (ops `self`, `update`, `channel`, `rollback` in `cmd/box/connections.go`):
 what it runs and what `update.json` last saw (and when a rollback or `AGENT_BOX_NO_UPDATE` keeps
 a release out), the same switch (`box update --channel`; not on a dev build), Update now (Check for
-updates when up to date) and Roll back (with a confirm) when there is a build to go back to. box
-app checks in the background when the window opens and hourly while it is open, as box mcp does (#551). An
-update installed while the window is open is used by CLI calls and the next window, and the row
-says to reopen it. A box app from before #551 sends no `running`, and the row then says box mcp
+updates when up to date) and Roll back (with a confirm) when there is a build to go back to. `box app` checks in the background when the window opens and hourly while it is open, as
+`box mcp` does (#551). An update installed while the window is open is used by CLI calls and the
+next window, and the row says to reopen it. A box app from before #551 sends no `running`, and the row then says box mcp
 installs. It asks GitHub nothing until a button is pressed, and asks box again each time Settings
 opens. These ops skip the Connections binding's lock; `update.lock` keeps updates apart.
 

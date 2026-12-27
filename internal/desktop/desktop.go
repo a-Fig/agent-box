@@ -108,28 +108,27 @@ func startProbeAt(ctx context.Context, fn func(context.Context) bool, now func()
 	return p
 }
 
-// readyUp reports whether the startup probe already found the PC answering (marking it consumed so
-// any later fallback to offline probes fresh). If the probe is still in flight, it registers onUp
-// to run as soon as the probe succeeds, without waiting for the offline page's own /api/state.
+// readyUp reports whether the startup probe already found the PC answering. Whenever the probe
+// has already finished (up or down), it marks it consumed so any later offline /api/state probes
+// fresh: a fast failure during startup (waking network, 502 while boxd starts) shouldn't stall
+// the page for 10 s on a stale negative. If the probe is still in flight, it registers onUp to
+// run as soon as the probe succeeds, without waiting for the offline page's own /api/state.
 func (p *startupProbe) readyUp(onUp func()) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	select {
 	case <-p.done:
-		if p.up {
-			p.consumed = true
-			return true
-		}
-		return false
+		p.consumed = true
+		return p.up
 	default:
 		p.onUp = onUp
 		return false
 	}
 }
 
-// answers is offlineHandler's check for /api/state. The first request shares the startup probe
-// (awaiting it if still in flight, or returning its negative result immediately instead of waiting
-// out a second timeout); later retries run fresh.
+// answers is offlineHandler's check for /api/state. While the startup probe is still in flight,
+// the first request shares it instead of launching a second check; once consumed or stale, each
+// retry runs fresh.
 func (p *startupProbe) answers(ctx context.Context, fresh func(context.Context) bool) bool {
 	p.mu.Lock()
 	first := !p.consumed

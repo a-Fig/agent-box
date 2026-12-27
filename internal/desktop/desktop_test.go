@@ -68,21 +68,15 @@ func TestStartupProbe(t *testing.T) {
 		}
 	})
 
-	t.Run("down before ready fails first offline state immediately then retries fresh", func(t *testing.T) {
+	t.Run("fast failure before ready lets offline probe fresh instead of waiting 10s", func(t *testing.T) {
 		sp := startProbeAt(context.Background(), func(context.Context) bool { return false }, clock)
 		<-sp.done
 		if sp.readyUp(func() { t.Error("onUp called for down PC") }) {
 			t.Fatal("readyUp = true, want false")
 		}
 		var fresh atomic.Int32
-		if sp.answers(context.Background(), func(context.Context) bool { fresh.Add(1); return true }) {
-			t.Fatal("first offline /api/state returned true, want immediate false")
-		}
-		if fresh.Load() != 0 {
-			t.Fatalf("first offline /api/state ran fresh probe (%d)", fresh.Load())
-		}
 		if !sp.answers(context.Background(), func(context.Context) bool { fresh.Add(1); return true }) || fresh.Load() != 1 {
-			t.Fatalf("second retry did not run fresh probe (fresh=%d)", fresh.Load())
+			t.Fatalf("offline /api/state did not probe fresh after fast startup failure (fresh=%d)", fresh.Load())
 		}
 	})
 
