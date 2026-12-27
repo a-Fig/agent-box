@@ -182,7 +182,7 @@ type jobNotice struct {
 	Event string `json:"event"`
 	Job   string `json:"job,omitempty"`
 	Host  string `json:"host,omitempty"`
-	// Message is what noticeHolding shows as progress.
+	// Message is what noticeHolding and noticePulling show as progress.
 	Message string `json:"message,omitempty"`
 }
 

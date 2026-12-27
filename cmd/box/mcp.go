@@ -274,12 +274,15 @@ func serveMCP(ctx context.Context, a *App, in io.Reader, out io.Writer) error {
 				json.Unmarshal(req.Params, &p)
 				progress := 0
 				res := call(callCtx, mcpCall{Method: req.Method, Params: req.Params, Client: cl}, func(note jobNotice) {
-					if note.Event != noticeHolding { // an older box.exe, under a newer server, also tells of launches
+					holding := note.Event == noticeHolding
+					if !holding && note.Event != noticePulling { // an older box.exe, under a newer server, also tells of launches
 						return
 					}
 					callsMu.Lock()
-					held[key] = cancel
-					gone := closed
+					if holding {
+						held[key] = cancel
+					}
+					gone := closed && holding
 					callsMu.Unlock()
 					if gone {
 						cancel(errClientCancelled)

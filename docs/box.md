@@ -205,8 +205,9 @@ isolated checkout.
   10 seconds to pack are skipped (including large ignored build directories left by earlier runs on
   the same box). Pass `--keep` to save specific paths. `boxd` caps saved artifacts at 2 GiB total,
   evicting oldest first.
-- **SFTP retries and launch recovery.** `box pull` retries up to 3 times on dropped SFTP connections
-  and suggests retrying or gzipping large files (#309). `box` retries a launch once if Incus image
+- **Dropped pulls and launch recovery.** When its connection drops, `box pull` goes on from the byte
+  each file reached (#878), and gives up after 40 seconds of refused tries, or up to 4 minutes of
+  silent ones. It says how far it is every 10 seconds. `box` retries a launch once if Incus image
   lookup hits EOF; if a launch still fails after a disconnect, check `box ls` and remove any orphan
   with `box rm`.
 

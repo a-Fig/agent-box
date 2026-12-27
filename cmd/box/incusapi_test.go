@@ -40,6 +40,7 @@ type fakeIncusAPI struct {
 	queries []string
 	files   map[string]string // what was pushed: "<type> <mode> <contents>" by path
 	stdin   string            // what the last exec was given
+	pulled  http.HandlerFunc  // answers reads of files instead, when set
 }
 
 func (f *fakeIncusAPI) answer(w http.ResponseWriter, status int, meta any, msg string) {
@@ -76,6 +77,8 @@ func (f *fakeIncusAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			f.config[k] = v
 		}
 		f.answer(w, 200, nil, "")
+	case p == "/1.0/instances/b1/files" && r.Method != "POST" && f.pulled != nil:
+		f.pulled(w, r)
 	case p == "/1.0/instances/b1/files" && r.Method == "POST":
 		path := r.URL.Query().Get("path")
 		if dir := path[:strings.LastIndex(path, "/")]; dir != "" && f.files[dir] == "" {
@@ -324,7 +327,6 @@ func TestIncusRunnerLeavesTheRestToTheCommand(t *testing.T) {
 		{"launch", "pc:agent-base", "pc:b2"},
 		{"delete", "pc:b1", "--force"},
 		{"list", "pc:", "b1", "--format", "json"},
-		{"file", "pull", "-r", "pc:b1/work", "dir"},
 		{"file", "pull", "pc:b1/work/link", "-"},
 		{"config", "get", "images:b1", "k"},
 		{"config", "get", "nowhere:b1", "k"},

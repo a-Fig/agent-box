@@ -5,7 +5,7 @@ package main
 // 5 seconds, and one more held open for each followed job (2026-12-22). incusRunner answers those
 // commands itself over Incus's REST API, on connections it keeps, with the remotes and client
 // certificate the incus command already set up. Whatever it doesn't know goes to the incus command:
-// launch, delete and recursive pulls run seldom and do more than one call.
+// launch and delete run seldom and do more than one call.
 //
 // From a laptop 100 ms away, the incus command takes 2 seconds for what takes a tenth to a third of
 // that here: it opens a connection for each request it makes (2026-12-23).
@@ -74,7 +74,7 @@ func (r *incusRunner) Run(ctx context.Context, c Cmd) (Result, error) {
 	if strings.Join(args, " ") == "remote list --format json" {
 		return r.remoteList(ctx, c)
 	}
-	call, remote := incusCall(project, args, c.Stdin)
+	call, remote := incusCall(project, args, c)
 	if call == nil {
 		return r.next.Run(ctx, c)
 	}
@@ -108,8 +108,8 @@ var errUseCLI = errors.New("needs the incus command")
 type incusFunc func(ctx context.Context, h *incusHost, stdout, stderr io.Writer) (int, error)
 
 // incusCall is the API call for an incus command and the remote it names, or nil for a command
-// that is the incus command's. Only exec reads stdin.
-func incusCall(project string, args []string, stdin io.Reader) (incusFunc, string) {
+// that is the incus command's. Only exec reads c's stdin.
+func incusCall(project string, args []string, c Cmd) (incusFunc, string) {
 	in := "?project=" + url.QueryEscape(project)
 	// raw prints an answer's metadata, as --format json does.
 	raw := func(path string) incusFunc {
@@ -190,7 +190,7 @@ func incusCall(project string, args []string, stdin io.Reader) (incusFunc, strin
 		return setConfig("/1.0/instances/"+url.PathEscape(name)+in, set), remote
 	case args[0] == "exec" && len(args) > 3 && args[2] == "--":
 		remote, name := target(1)
-		return execIn("/1.0/instances/"+url.PathEscape(name)+"/exec"+in, args[3:], stdin), remote
+		return execIn("/1.0/instances/"+url.PathEscape(name)+"/exec"+in, args[3:], c.Stdin), remote
 	case args[0] == "start" && len(args) == 2:
 		remote, name := target(1)
 		return startBox("/1.0/instances/" + url.PathEscape(name) + "/state" + in), remote
@@ -202,6 +202,10 @@ func incusCall(project string, args []string, stdin io.Reader) (incusFunc, strin
 		remote, rest := target(2)
 		name, path, _ := strings.Cut(rest, "/")
 		return readFile("/1.0/instances/" + url.PathEscape(name) + "/files" + in + "&path=" + url.QueryEscape("/"+path)), remote
+	case args[0] == "file" && len(args) == 5 && args[1] == "pull" && args[2] == "-r":
+		remote, rest := target(3)
+		name, path, _ := strings.Cut(rest, "/")
+		return pullTree("/1.0/instances/"+url.PathEscape(name)+"/files"+in+"&path=", "/"+path, args[4], c.Progress), remote
 	}
 	return nil, ""
 }
@@ -586,7 +590,7 @@ func (r *incusRunner) host(ctx context.Context, project, remote string) *incusHo
 		TLSClientConfig:     conf,
 		TLSHandshakeTimeout: 10 * time.Second,
 		IdleConnTimeout:     20 * time.Second, // Incus closes one idle for 30, and a POST sent then fails
-		MaxIdleConnsPerHost: 4,
+		MaxIdleConnsPerHost: pullConns,
 	}}}
 	if r.hosts != nil {
 		r.hosts[remote] = h
