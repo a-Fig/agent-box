@@ -572,6 +572,13 @@ def run_sandbox_job(job_id: str) -> None:
         if size_spec.gpu:
             sb_kwargs["gpu"] = rates.GPU_TYPE
 
+        # Before the sandbox exists: on the supervisor's quarter CPU this can take minutes, which the
+        # sandbox would be billed for and lose from its lifetime.
+        with tempfile.TemporaryDirectory(prefix="agent-box-") as tmpdir:
+            bundle_file = Path(tmpdir) / "repo.bundle"
+            _copy_whole_bundle(rec, bundle_file)
+            bundle_bytes = bundle_file.read_bytes()
+
         # Never mount /jobs inside the Sandbox so untrusted code cannot access other jobs or _costs.
         sb = modal.Sandbox.create("sleep", str(total_timeout), **sb_kwargs)
         state_dict[core.sandbox_entry_key(job_id)] = sb.object_id
@@ -580,10 +587,6 @@ def run_sandbox_job(job_id: str) -> None:
             sb.terminate()
             return
 
-        with tempfile.TemporaryDirectory(prefix="agent-box-") as tmpdir:
-            bundle_file = Path(tmpdir) / "repo.bundle"
-            _copy_whole_bundle(rec, bundle_file)
-            bundle_bytes = bundle_file.read_bytes()
         core.upload_bundle_to_sandbox(sb, bundle_bytes)
 
         workdir = f"/work/{rec['repo']}"

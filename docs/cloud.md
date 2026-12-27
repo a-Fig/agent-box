@@ -183,9 +183,12 @@ and a change that would make `hosts.json` fail to parse is refused before it is 
 
 The runner keeps each repo's commits on its Volume, `agent-box-jobs`, so a run uploads only what is
 new since an earlier one (#876). The first run of a repo still uploads all of it, as every run does on
-a runner deployed before this was added (2026-12); `box setup modal` deploys it again. Uncommitted changes aren't
-added, and a function or sandbox job can't read the Volume. `modal volume rm -r agent-box-jobs
-_history` deletes the commits of every repo; the next run of each uploads all of it again.
+a runner deployed before this was added (2026-12); `box setup modal` deploys it again. Uncommitted
+changes aren't added, and a function or sandbox job can't read the Volume.
+
+`modal volume rm -r agent-box-jobs _history` deletes the commits of every repo; the next run of each
+uploads all of it again. A job adding commits at that moment may leave a broken history, and that
+repo's runs then upload everything until it is deleted again, so it is best done with no jobs running.
 
 ### Changing the limits on the dashboard
 
