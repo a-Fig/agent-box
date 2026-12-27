@@ -181,7 +181,7 @@ long-term direction.
   every box in one click, and the tray enforces the mode you pick.
 - **Agents can send us notes.** With `box_tell` or `box tell`, an agent can tell box's developers what
   went wrong or what it wishes for. A note goes to a server of ours that only we can read. It holds what
-  the agent wrote, with anything that looks like a secret masked, plus box's version, the operating
+  the agent wrote, with what box recognises as a secret masked, plus box's version, the operating
   system's name, and the last job's kind of host, size, state and exit code. box adds no command, log,
   code, path or name, and the server doesn't store your address. This is on by
   default, and `box tell --off` turns it off.
