@@ -50,7 +50,8 @@ sent.
 - **A host that can't take it after all** (room the manager couldn't see was gone, a cap was
   reached) hands the ticket back, and the run gets the next host or goes back to its place. The
   manager sends nothing else to that host for 2 minutes (15 for a cloud host at its monthly cap), or
-  until the host reports again.
+  until the host reports or one of its runs ends. A cloud host doesn't report its room, so for the
+  next 2 minutes it is offered one run at a time, first in line first.
 - **A computer that is asleep misses its turn.** Its run needs the computer to send the code. A
   ticket nobody has asked about for a minute is skipped, keeps its place, and goes when the computer
   is back.

@@ -34,7 +34,7 @@ func (a *App) lookupJob(raw string) (jobLookup, error) {
 	if err != nil {
 		return jobLookup{}, err
 	}
-	if next := a.movedTo(id.ID); next != "" {
+	if next, _ := a.startedAs(id.ID); next != "" {
 		l, err := a.lookupJob(next)
 		if err == nil {
 			a.warn("box: job " + id.ID + " started on " + l.host + " as job " + next)

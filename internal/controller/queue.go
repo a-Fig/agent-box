@@ -119,6 +119,8 @@ type ticket struct {
 	StartedAt *time.Time `json:"startedAt,omitempty"`
 	Front     *time.Time `json:"front,omitempty"` // when the owner moved it to the front
 	FrontBy   string     `json:"frontBy,omitempty"`
+	// NoReuse is the hosts that refused it although the repo's own box is there: a new one's room counts.
+	NoReuse []string `json:"noReuse,omitempty"`
 }
 
 func (t *ticket) repo() string { return t.Job[:strings.IndexByte(t.Job, '.')] }
@@ -135,7 +137,9 @@ func (t *ticket) wait() {
 	t.State, t.Host, t.Since, t.Until, t.StartedAt = TicketWaiting, "", nil, nil, nil
 }
 
-// hostMark is a host that refused a run: no other is sent there until Until.
+// hostMark is a host that refused a run: no other is sent there until until, and for defaultRetry
+// after that only one at a time where the manager can't see the room, so that the first in line
+// gets it.
 type hostMark struct {
 	at, until time.Time
 	why       string
@@ -185,10 +189,10 @@ func fits(s, taken dash.Space) bool {
 		in(s.Disk, taken.Disk) && in(int64(s.GPU), int64(taken.GPU))
 }
 
-// ownBox is the repo's own box, when t can run in it.
-func (r hostRoom) ownBox(t *ticket) (dash.Box, bool) {
+// ownBox is the repo's own box on this host, when t can run in it.
+func (r hostRoom) ownBox(t *ticket, host string) (dash.Box, bool) {
 	for _, b := range r.boxes {
-		if t.Reuse && b.Name == t.repo() && !b.Throwaway && (!t.SizeSet || b.Size == t.Size) {
+		if t.Reuse && !slices.Contains(t.NoReuse, host) && b.Name == t.repo() && !b.Throwaway && (!t.SizeSet || b.Size == t.Size) {
 			return b, true
 		}
 	}
@@ -208,6 +212,7 @@ type line struct {
 
 	leased map[string]dash.Space
 	held   map[string]bool
+	sent   map[string]bool // by markKey: a run is on its way there
 }
 
 // place is a waiting ticket's turn: the host it gets now, or why it gets none.
@@ -224,7 +229,7 @@ func (l *line) lease(t *ticket, used map[string]bool) {
 	if !ok {
 		return
 	}
-	if _, own := r.ownBox(t); own {
+	if _, own := r.ownBox(t, t.Host); own {
 		return
 	}
 	if t.StartedAt != nil && !r.seen.Before(t.StartedAt.Add(bootSettle)) {
@@ -257,20 +262,24 @@ func (l *line) try(t *ticket, h TicketHost) (why string, mayHold bool) {
 	if h.Cloud && l.paused {
 		return WhyPaused, false
 	}
-	if m, ok := l.marks[markKey(h.ID, t.GPU)]; ok && l.now.Before(m.until) {
+	m, marked := l.marks[markKey(h.ID, t.GPU)]
+	if marked && l.now.Before(m.until) {
 		return m.why, false
 	}
 	r, known := l.rooms[h.ID]
 	stale := l.now.Sub(r.seen) > StaleAfter
 	switch {
 	case h.Cloud, !known, stale && h.Overflow:
+		if marked && l.now.Sub(m.until) < defaultRetry && l.sent[markKey(h.ID, t.GPU)] {
+			return m.why, false
+		}
 		return "", false // box asks the host itself, and hands the ticket back if it can't
 	case stale:
 		return WhyOffline, false
 	case r.mode == dash.ModeMyPC:
 		return dash.RefusedMyPC, false
 	}
-	if b, ok := r.ownBox(t); ok {
+	if b, ok := r.ownBox(t, h.ID); ok {
 		if b.State == dash.BoxFrozen {
 			return dash.RefusedMyPC, false
 		}
@@ -312,7 +321,7 @@ func (l *line) hosts(t *ticket) []TicketHost {
 // the fewest runs. One of the first two kinds that finds no room holds the next room of its best
 // host: no other run gets a new box there.
 func (l *line) plan() []place {
-	l.leased, l.held = map[string]dash.Space{}, map[string]bool{}
+	l.leased, l.held, l.sent = map[string]dash.Space{}, map[string]bool{}, map[string]bool{}
 	running, used := map[string]int{}, map[string]bool{}
 	var wait []*ticket
 	for _, t := range l.tickets {
@@ -320,6 +329,9 @@ func (l *line) plan() []place {
 		case t.State != TicketWaiting:
 			running[t.session()]++
 			l.lease(t, used)
+			if t.State == TicketReserved {
+				l.sent[markKey(t.Host, t.GPU)] = true
+			}
 		case l.live(t):
 			wait = append(wait, t)
 		}
@@ -351,8 +363,9 @@ func (l *line) plan() []place {
 		}
 		if p.host != "" {
 			running[t.session()]++
+			l.sent[markKey(p.host, t.GPU)] = true
 			if r, ok := l.rooms[p.host]; ok {
-				if _, own := r.ownBox(t); !own {
+				if _, own := r.ownBox(t, p.host); !own {
 					n, _ := r.need(t)
 					l.leased[p.host] = plus(l.leased[p.host], n)
 				}
@@ -488,10 +501,14 @@ func (s *MemServer) dropLocked(job string) {
 	delete(s.asked, job)
 }
 
-// clearMarksLocked lets runs go to host again.
-func (s *MemServer) clearMarksLocked(host string) {
-	delete(s.marks, markKey(host, false))
-	delete(s.marks, markKey(host, true))
+// endMarksLocked lets runs go to host again.
+func (s *MemServer) endMarksLocked(host string, now time.Time) {
+	for _, gpu := range []bool{false, true} {
+		if m, ok := s.marks[markKey(host, gpu)]; ok {
+			m.until = now
+			s.marks[markKey(host, gpu)] = m
+		}
+	}
 }
 
 // sawHostLocked takes in a host's state.
@@ -689,7 +706,7 @@ func (s *MemServer) serveQueue(w http.ResponseWriter, r *http.Request, now time.
 				return true
 			}
 			a.State, a.Host = t.State, t.Host
-			s.clearMarksLocked(t.Host) // a run that ended leaves room there
+			s.endMarksLocked(t.Host, now) // a run that ended leaves room there
 			s.dropLocked(job)
 			if fail(s.saveQueueLocked()) {
 				return true
@@ -761,7 +778,9 @@ func (s *MemServer) serveQueue(w http.ResponseWriter, r *http.Request, now time.
 					retry = defaultRetry
 				}
 				s.marks[markKey(req.Host, t.GPU)] = hostMark{at: now, until: now.Add(retry), why: req.Why}
-				t.Reuse = false // the repo's box there wasn't to be had, so count the room of a new one
+				if !slices.Contains(t.NoReuse, req.Host) {
+					t.NoReuse = append(t.NoReuse, req.Host)
+				}
 			}
 		}
 		return one(job)

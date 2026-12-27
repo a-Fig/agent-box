@@ -441,6 +441,97 @@ func TestStartCutOffIsPickedUp(t *testing.T) {
 	}
 }
 
+// So do box job and box_cancel, which don't wait for the run, and one the manager never heard of.
+func TestStartCutOffIsFoundByEveryCommand(t *testing.T) {
+	for _, confirmed := range []bool{true, false} {
+		e := newLineEnv(t)
+		r := e.queue(t, "")
+		e.record(r)
+		e.room(t, e.beta, 1)
+		if s := e.state(t, r.Job); s != controller.TicketReserved {
+			t.Fatalf("state = %s", s)
+		}
+		if confirmed {
+			if _, err := e.client.StartTicket(context.Background(), r.Job, "beta"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		host := fleetHost{Name: "beta", Remote: "beta", Project: mode.Project, DashboardURL: "https://beta.example.com"}
+		pub, err := qualifyJobID(host, r.Job)
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeJSON(e.a.statePath(r.Job, ".starting"), startingJob{Job: pub.ID, Host: &host})
+		rec, err := e.a.readWatchRecord(r.Job)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// A follower that asked before the start was cut off doesn't start it again.
+		if err := e.a.startTurn(context.Background(), rec, jobID{ID: r.Job, Bare: r.Job, Box: "widget"}, controller.TicketAnswer{Job: r.Job, State: controller.TicketReserved, Host: "beta"}); err != nil || len(e.beta.startJobs) != 0 {
+			t.Fatalf("startTurn = %v; started %d", err, len(e.beta.startJobs))
+		}
+		if confirmed {
+			if l, err := e.a.lookupJob(r.Job); err != nil || l.ticket || l.id.ID != pub.ID || l.host != "beta" {
+				t.Fatalf("lookupJob = %+v, %v", l, err)
+			}
+			continue
+		}
+		if _, _, _, err := e.a.CancelAny(context.Background(), r.Job); err != nil {
+			t.Fatal(err)
+		}
+		if e.a.notifiedBy(pub.ID) != "cancel" || e.a.notifiedBy(r.Job) != "moved" {
+			t.Fatalf("%s was notified by %q, %s by %q", pub.ID, e.a.notifiedBy(pub.ID), r.Job, e.a.notifiedBy(r.Job))
+		}
+	}
+}
+
+// A T3 thread's run whose watcher died is started by the box job that follows it.
+func TestFollowerStartsWhenTheWatcherIsGone(t *testing.T) {
+	e := newLineEnv(t)
+	r := e.queue(t, "")
+	e.a.Thread = "thread-1"
+	e.a.Spawn = func(string, string) error { return nil }
+	if !e.a.startWatch(e.info(r), r.Job, r.fleetHost, false, r.throwaway, true) {
+		t.Fatal("no watcher")
+	}
+	lease, err := e.a.acquireLease(context.Background(), r.Job, ".watch", time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e.a.starts(r.Job, false) {
+		t.Fatal("a follower starts the run of a live watcher")
+	}
+	e.a.releaseLease(r.Job, ".watch", lease)
+	e.room(t, e.beta, 1)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	if got, err := e.a.followQueuedResult(ctx, r); err != nil || got.State != stateDone || len(e.beta.startJobs) != 1 {
+		t.Fatalf("follow = %+v, %v; started %d\n%s", got, err, len(e.beta.startJobs), e.out)
+	}
+}
+
+// Ctrl-C while a host is asked is no success, and leaves no ticket.
+func TestInterruptedWhileAHostIsAsked(t *testing.T) {
+	e := newLineEnv(t)
+	e.report(t, e.beta, 1) // the host itself is full
+	ctx, cancel := context.WithCancel(context.Background())
+	others := e.a.HTTP
+	e.a.HTTP = func(req *http.Request) (*http.Response, error) {
+		if strings.HasPrefix(req.URL.String(), "https://beta") {
+			cancel()
+			return nil, context.Canceled
+		}
+		return others(req)
+	}
+	r, err := e.a.Run(ctx, e.opts(""))
+	if !errors.Is(err, context.Canceled) || r.Code == 0 {
+		t.Fatalf("Run = %+v, %v\n%s", r, err, e.out)
+	}
+	if q := e.line(t); len(q) != 0 {
+		t.Fatalf("line = %+v", q)
+	}
+}
+
 // One request asks after every run that waits here.
 func TestWaitingRunsAreAskedAfterTogether(t *testing.T) {
 	e := newLineEnv(t)

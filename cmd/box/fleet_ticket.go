@@ -102,6 +102,9 @@ func (a *App) askFleet(ctx context.Context, o RunOpts, sz mode.Size, targets []f
 		return JobResult{Code: 1}, true, ctx.Err()
 	}
 	if err != nil {
+		if apiStatus(err) == 0 { // it may have the ticket, and only its answer was lost
+			go a.dropTicket(ctx, t.job)
+		}
 		if s := apiStatus(err); s != http.StatusNotFound && s != http.StatusMethodNotAllowed { // else it is from before #844
 			a.warn("box: the fleet's queue didn't answer (" + firstLine(err.Error()) + "), so this run doesn't wait its turn there")
 		}
@@ -163,8 +166,11 @@ func (a *App) runTicket(ctx context.Context, o RunOpts, sz mode.Size, targets []
 			once.Queue = false // the line is the manager's
 			res, refused, err := a.routeRun(ctx, once, sz, targets[i:i+1], prepared)
 			t.stop()
-			if refused == nil || ctx.Err() != nil {
+			if refused == nil {
 				return res, err
+			}
+			if ctx.Err() != nil {
+				return JobResult{Code: 1}, ctx.Err()
 			}
 			a.unstart(t)
 			lost, last, release = refused.lost, refused, refused.release(ans.Host)
@@ -440,7 +446,7 @@ func (a *App) waitTicket(ctx context.Context, rec jobRecord, id jobID, watching 
 		return out, true
 	}
 	for ctx.Err() == nil {
-		if out.moved = a.movedTo(job); out.moved != "" {
+		if out.moved, _ = a.startedAs(job); out.moved != "" {
 			return out, false
 		}
 		if who := a.notifiedBy(job); who != "" && (watching || who == "cancel") {
@@ -469,16 +475,15 @@ func (a *App) waitTicket(ctx context.Context, rec jobRecord, id jobID, watching 
 				continue
 			}
 		case ans.State == controller.TicketStarted:
-			// Its start was cut off between the manager's yes and the record.
-			var st startingJob
-			if a.leaseHeld(job, ".moving") || a.movedTo(job) != "" {
+			if a.leaseHeld(job, ".moving") {
 				continue
 			}
-			if readJSON(a.statePath(job, ".starting"), &st) != nil {
-				return dropped("box was stopped as it started; box jobs lists it if it runs")
+			next, err := a.startedAs(job)
+			if err != nil {
+				return dropped(err.Error())
 			}
-			if err := a.recordStart(job, st, nil); err != nil {
-				return dropped("it started as job " + st.Job + ", and following it failed: " + err.Error())
+			if next == "" {
+				return dropped("box was stopped as it started; box jobs lists it if it runs")
 			}
 			continue
 		case ans.State == controller.TicketGone:
@@ -499,14 +504,14 @@ func (a *App) waitTicket(ctx context.Context, rec jobRecord, id jobID, watching 
 	return out, false
 }
 
-// starts says whether this follower is the one that starts job: its watcher, or without one the
-// box run or box job that waits for it.
+// starts says whether this follower is the one that starts job: its watcher, or without a live one
+// the box run or box job that waits for it.
 func (a *App) starts(job string, watching bool) bool {
 	if watching {
 		return true
 	}
 	rec, err := a.readWatchRecord(job)
-	return err == nil && rec.Thread == ""
+	return err == nil && (rec.Thread == "" || !a.leaseHeld(job, ".watch"))
 }
 
 // startTurn starts a waiting run on the host it was given. It either has moved to its job, still
@@ -528,6 +533,11 @@ func (a *App) startTurn(ctx context.Context, rec jobRecord, id jobID, ans contro
 		return nil // another follower starts it
 	}
 	defer home.releaseLease(rec.Job, ".moving", lease)
+	// Another follower may have started or cancelled it since this one asked, or been cut off as it
+	// started it; the next look at it says which.
+	if home.movedTo(rec.Job) != "" || home.notifiedBy(rec.Job) == "cancel" || home.exists(rec.Job, ".starting") {
+		return nil
+	}
 	// Stopping the follower doesn't stop a start: half of one would leave a box with no job.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), startLease)
 	defer cancel()
@@ -638,6 +648,19 @@ func (a *App) movedTo(job string) string {
 	return rec.Moved
 }
 
+// startedAs is movedTo, and first finishes the record of a start that was cut off between
+// confirmStart and recordStart.
+func (a *App) startedAs(job string) (string, error) {
+	var st startingJob
+	if a.StateDir == "" || a.movedTo(job) != "" || a.leaseHeld(job, ".moving") || readJSON(a.statePath(job, ".starting"), &st) != nil {
+		return a.movedTo(job), nil
+	}
+	if err := a.recordStart(job, st, nil); err != nil {
+		return "", fmt.Errorf("it started as job %s, and following it failed: %w", st.Job, err)
+	}
+	return st.Job, nil
+}
+
 // awaitStart waits while another process starts job: until then nothing has it.
 func (a *App) awaitStart(ctx context.Context, job string) {
 	for a.StateDir != "" && a.leaseHeld(job, ".moving") && a.sleep(ctx, time.Second) {
@@ -675,7 +698,7 @@ func (a *App) cancelTicket(ctx context.Context, job string) (started string) {
 	if ans, err := a.dropTicket(ctx, job); err != nil || ans.State == controller.TicketStarted {
 		a.awaitStart(ctx, job)
 	}
-	if next := a.movedTo(job); next != "" {
+	if next, _ := a.startedAs(job); next != "" {
 		return next
 	}
 	a.markNotified(job, "cancel")

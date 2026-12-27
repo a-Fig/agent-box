@@ -80,9 +80,10 @@ function need(room, t) {
   };
 }
 
-// The repo's own box, when t can run in it.
-function ownBox(room, t) {
-  if (!t.reuse) return undefined;
+// The repo's own box on a host, when t can run in it. noReuse is the hosts that refused t although
+// that box is there: a new one's room counts.
+function ownBox(room, t, host) {
+  if (!t.reuse || t.noReuse?.includes(host)) return undefined;
   return room.boxes.find((b) => b.name === repoOf(t) && !b.throwaway && (!t.sizeSet || b.size === t.size));
 }
 
@@ -95,13 +96,14 @@ function planLine({ now, tickets, live, prio, off, paused, rooms, marks }) {
   const held = new Set();
   const running = new Map();
   const used = new Set();
+  const sent = new Set(); // by markKey: a run is on its way there
   const runs = (t) => running.get(sessionOf(t)) ?? 0;
   const lease = (host, n) => leased.set(host, plus(leased.get(host) ?? NONE, n));
 
   // A run whose box the host's last state doesn't show yet: one reserved, or started just before.
   const leaseRun = (t) => {
     const r = rooms.get(t.host);
-    if (!r || ownBox(r, t)) return;
+    if (!r || ownBox(r, t, t.host)) return;
     if (t.startedAt !== undefined && r.seen >= t.startedAt + BOOT_SETTLE_MS) return;
     const repo = repoOf(t);
     for (const b of r.boxes) {
@@ -125,10 +127,13 @@ function planLine({ now, tickets, live, prio, off, paused, rooms, marks }) {
     const r = rooms.get(h.id);
     const stale = r !== undefined && now - r.seen > STALE_AFTER_MS;
     // box asks such a host itself, and hands the ticket back if it can't take the run.
-    if (h.cloud || !r || (stale && h.overflow)) return no("");
+    // For a while after it refused one, it gets one at a time, so that the first in line gets the room.
+    if (h.cloud || !r || (stale && h.overflow)) {
+      return no(mark && now - mark.until < DEFAULT_RETRY_MS && sent.has(markKey(h.id, t.gpu)) ? mark.why : "");
+    }
     if (stale) return no("offline");
     if (r.mode === "mypc") return no("mypc");
-    const own = ownBox(r, t);
+    const own = ownBox(r, t, h.id);
     if (own) return no(own.state === "frozen" ? "mypc" : "");
     const { ok, n } = need(r, t);
     const kept = held.has(h.id) || r.holding;
@@ -158,6 +163,7 @@ function planLine({ now, tickets, live, prio, off, paused, rooms, marks }) {
     if (t.state !== "waiting") {
       running.set(sessionOf(t), runs(t) + 1);
       leaseRun(t);
+      if (t.state === "reserved") sent.add(markKey(t.host, t.gpu));
     } else if (live(t)) {
       wait.push(t);
     }
@@ -182,8 +188,9 @@ function planLine({ now, tickets, live, prio, off, paused, rooms, marks }) {
     }
     if (p.host !== "") {
       running.set(sessionOf(t), runs(t) + 1);
+      sent.add(markKey(p.host, t.gpu));
       const r = rooms.get(p.host);
-      if (r && !ownBox(r, t)) lease(p.host, need(r, t).n);
+      if (r && !ownBox(r, t, p.host)) lease(p.host, need(r, t).n);
     } else if (holds !== "" && rank(t) < 2) {
       held.add(holds);
     }
@@ -404,7 +411,7 @@ export class Queue {
         const a = { job, state: t.state };
         if (t.host) {
           a.host = t.host;
-          this.#clearMarks(t.host); // a run that ended leaves room there
+          this.#endMarks(t.host, now); // a run that ended leaves room there
         }
         this.#drop(job);
         this.#save();
@@ -440,9 +447,12 @@ export class Queue {
     return jsonError(404, "not_found", "Unknown route.");
   }
 
-  #clearMarks(host) {
-    this.#marks.delete(markKey(host, false));
-    this.#marks.delete(markKey(host, true));
+  // Lets runs go to host again.
+  #endMarks(host, now) {
+    for (const gpu of [false, true]) {
+      const mark = this.#marks.get(markKey(host, gpu));
+      if (mark) mark.until = now;
+    }
   }
 
   // A host didn't take the run; undefined when the ticket is still in the line.
@@ -459,7 +469,7 @@ export class Queue {
     if (!b.unfit) {
       const retry = Math.min((b.retrySec ?? 0) * SEC, MAX_RETRY_MS) || DEFAULT_RETRY_MS;
       this.#marks.set(markKey(b.host, t.gpu), { at: now, until: now + retry, why: b.why });
-      t.reuse = false; // the repo's box there wasn't to be had, so count the room of a new one
+      t.noReuse = [...(t.noReuse ?? []).filter((h) => h !== b.host), b.host];
       return undefined;
     }
     t.hosts = t.hosts.filter((h) => h.id !== b.host);

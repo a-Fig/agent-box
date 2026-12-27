@@ -263,7 +263,7 @@ A ticket's `state` is `waiting`; `reserved`, with the `host` kept for it `until`
   reservation ran out, so the run must not start.
 - **`POST /v1/queue/{job}/release`** `{"host", "why", "unfit", "retrySec"}`: the host didn't take it.
   `unfit` takes the host off this ticket; otherwise no ticket goes there for `retrySec`, or two
-  minutes, unless the host reports first. The answer is the ticket's next turn.
+  minutes, unless the host reports or a run there ends first. The answer is the ticket's next turn.
 - **`DELETE /v1/queue/{job}`**: the run was cancelled or ended.
 - **`POST /v1/queue/{job}/front`** `{"by"}` moves it to the front. This one takes `HOST_TOKEN` alone;
   the others take either token.
