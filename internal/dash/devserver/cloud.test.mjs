@@ -288,7 +288,7 @@ test("the month's spend is corrected to a typed total, and later jobs add to it"
   assert.equal(await page.getByText("corrected by hand", { exact: false }).count(), 0);
   await spent.fill("18.2");
   await page.getByRole("button", { name: "Save", exact: true }).click();
-  await page.getByText("The runner still has $3.50 spent.", { exact: false }).waitFor();
+  await page.getByText("The runner still has ~$3.50 spent.", { exact: false }).waitFor();
   assert.deepEqual(sent, [{ spentAdjust: { month: "2026-11", usd: 14.7 } }]);
   assert.equal(await spent.inputValue(), "18.20");
 
@@ -301,7 +301,7 @@ test("the month's spend is corrected to a typed total, and later jobs add to it"
   // A second correction replaces the first.
   await spent.fill("10");
   await page.getByRole("button", { name: "Save", exact: true }).click();
-  await page.getByText("The runner still has $19.20 spent.", { exact: false }).waitFor();
+  await page.getByText("The runner still has ~$19.20 spent.", { exact: false }).waitFor();
   assert.deepEqual(sent[1], { spentAdjust: { month: "2026-11", usd: 5.5 } });
   // Next month it is over.
   await report({ budget: { ...budget(1, 25), month: "2026-12" }, spentAdjust: sent[1].spentAdjust });

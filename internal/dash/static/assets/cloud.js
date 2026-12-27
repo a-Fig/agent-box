@@ -164,23 +164,26 @@ function meter(label, value, p, cls, tip, under, key) {
   );
 }
 
+// Parts of a line, as h's kids, with a dot between them; null with none.
+const dotted = (parts) => (parts.length ? parts.map((p, i) => [i ? " · " : null, p]) : null);
+
 function spendMeter(c) {
   const b = c.budget;
   if (!b) return meter("Spend this month", "not reported", null, "", "The runner didn't report a budget.", null, "spend");
   const cap = b.capUSD || 0;
   const spent = spend(c);
   const under = [];
-  if (b.runningUSD > 0) under.push(about(usd(b.runningUSD)) + " of it is jobs still running");
-  if (Math.abs(spent - estimate(c)) >= 0.005) under.push("corrected by hand, box had counted " + about(usd(estimate(c))));
+  if (b.runningUSD > 0) under.push(spendText(about(usd(b.runningUSD)) + " of it is jobs still running", "cloud-running-estimate"));
+  if (Math.abs(spent - estimate(c)) >= 0.005) under.push(spendText("corrected by hand, box had counted " + about(usd(estimate(c))), "cloud-own-estimate"));
   if (b.creditUSD > 0) under.push(usd(b.creditUSD) + " of free credit" + (spent <= b.creditUSD ? " covers it so far" : ", used up"));
   if (!cap) {
     under.push("no monthly cap is set");
-    return meter("Spend this month", spendText(about(usd(spent)), "cloud-estimate"), null, "", "What the runner has spent this month (" + b.month + ").", under.join(" · "), "spend");
+    return meter("Spend this month", spendText(about(usd(spent)), "cloud-estimate"), null, "", "What the runner has spent this month (" + b.month + ").", dotted(under), "spend");
   }
   const p = Math.min(100, (spent / cap) * 100);
   const cls = spent >= cap ? "full" : b.warnAt > 0 && spent / cap >= b.warnAt ? "hot" : "";
   const tip = "What the runner has spent this month (" + b.month + "), of its monthly cap. It warns past " + Math.round((b.warnAt || 0) * 100) + "% and takes no new job at the cap.";
-  return meter("Spend this month", spendText(about(usd(spent)) + " of " + usd(cap), "cloud-estimate"), p, cls, tip, under.join(" · ") || null, "spend");
+  return meter("Spend this month", spendText(about(usd(spent)) + " of " + usd(cap), "cloud-estimate"), p, cls, tip, dotted(under), "spend");
 }
 
 function runningMeter(c) {
@@ -228,7 +231,7 @@ const LIMITS = [
     max: 1e6,
     about: ["An ", "estimate", ". Correct it with the total on the provider's own page."],
     tip: "Type the total before any free credit. The cap counts from it and later jobs add to it, until the month ends. It is most exact with no job running.",
-    show: (v) => usd(v) + " spent",
+    show: (v) => about(usd(v)) + " spent",
   },
   { name: "capUSD", flag: "cap", label: "Monthly cap", unit: "$", now: (c) => (c.budget ? c.budget.capUSD || 0 : null), of: money, to: (v) => v, min: 0, max: 1e6, about: "No new jobs past this until next month. 0 is no cap.", show: (v) => (v ? usd(v) + " a month" : "no monthly cap") },
   { name: "maxConcurrent", flag: "max-concurrent", label: "Jobs at once", now: (c) => c.maxConcurrent || null, of: (v) => v, to: (v) => v, whole: true, min: 1, max: 100, about: "More wait, or go to another host.", show: (v) => v + " at once" },
@@ -312,7 +315,7 @@ function limitsLine(c) {
   const waiting = LIMITS.filter((f) => want(c, f) != null && f.now(c) != null && f.now(c) !== want(c, f));
   const set = w.at ? [timeEl("ago", w.at, "Set "), w.by ? " by " + w.by : "", ". "] : [];
   if (waiting.length && c.limitsError && Date.parse(c.reportedAt) >= Date.parse(w.at)) return h("p", { class: "row-error", role: "alert" }, "The runner didn't take this change, so box sends it no runs until it is changed again: " + c.limitsError);
-  if (waiting.length) return h("p", { class: "row-description", role: "status" }, ...set, "The runner still has " + waiting.map((f) => f.show(f.now(c))).join(", ") + ". box gives it the change " + (inApp() && S.priorities ? "now, or " : "") + "before it next sends a run there.");
+  if (waiting.length) return h("p", { class: "row-description", role: "status" }, ...set, "The runner still has ", spendText(waiting.map((f) => f.show(f.now(c))).join(", "), "cloud-still-estimate"), ". box gives it the change " + (inApp() && S.priorities ? "now, or " : "") + "before it next sends a run there.");
   return set.length ? h("p", { class: "row-description" }, ...set) : null;
 }
 
