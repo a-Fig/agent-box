@@ -139,7 +139,8 @@ type KeptRequest struct {
 }
 
 type KeptUpload struct {
-	URL string `json:"url"`
+	// Path is what follows the controller's URL, its signature included.
+	Path string `json:"path"`
 }
 
 // HostLimits is one cloud host's limits: a PUT /v1/hosts/{id}/limits sends the

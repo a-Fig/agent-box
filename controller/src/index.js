@@ -191,7 +191,7 @@ async function handleV1(request, env, url, now) {
   }
 
   if (matched.route === "kept") {
-    return request.method === "GET" ? keptGet(env, matched.job, now()) : keptUpload(env, url, matched.job, body, now());
+    return request.method === "GET" ? keptGet(env, matched.job, now()) : keptUpload(env, matched.job, body, now());
   }
   return fleetStub(env).fetch(new Request(url.toString(), {
     method: request.method,

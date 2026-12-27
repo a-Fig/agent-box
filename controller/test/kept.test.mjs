@@ -42,9 +42,9 @@ async function withBucket(t) {
   const ask = async (job, keepSec) => {
     const res = await s.v1(`/v1/kept/${job}`, { method: "POST", body: JSON.stringify({ keepSec }) });
     assert.equal(res.status, 200);
-    const { url } = await res.json();
-    assert.ok(url.startsWith(`https://ctl.example/v1/kept/${job}?`), url);
-    return url.slice("https://ctl.example".length);
+    const { path } = await res.json();
+    assert.ok(path.startsWith(`/v1/kept/${job}?`), path);
+    return path;
   };
   const upload = (address, body = "archive", headers = {}) =>
     s.send(address, { method: "PUT", body, headers: { "content-length": String(body.length), ...headers } });

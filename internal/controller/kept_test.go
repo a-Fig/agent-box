@@ -26,7 +26,7 @@ func TestKeptFiles(t *testing.T) {
 			if json.NewDecoder(r.Body).Decode(&b); b.KeepSec != 172800 {
 				t.Errorf("asked %+v", b)
 			}
-			io.WriteString(w, `{"url":"https://ctl/v1/kept/lantern.1?sig=a"}`)
+			io.WriteString(w, `{"path":"/v1/kept/lantern.1?sig=a"}`)
 		case "POST /v1/kept/lantern.2":
 			io.WriteString(w, `{}`)
 		case "GET /v1/kept/lantern.1":
@@ -38,7 +38,7 @@ func TestKeptFiles(t *testing.T) {
 	}))
 	defer srv.Close()
 	c, ctx := &Client{URL: srv.URL, Token: "c"}, context.Background()
-	if u, err := c.KeptUpload(ctx, "lantern.1", 48*time.Hour); err != nil || u != "https://ctl/v1/kept/lantern.1?sig=a" {
+	if u, err := c.KeptUpload(ctx, "lantern.1", 48*time.Hour); err != nil || u != srv.URL+"/v1/kept/lantern.1?sig=a" {
 		t.Errorf("KeptUpload = %q, %v", u, err)
 	}
 	if u, err := c.KeptUpload(ctx, "lantern.2", time.Hour); err == nil {

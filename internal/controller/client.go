@@ -272,10 +272,10 @@ func (c *Client) KeptUpload(ctx context.Context, job string, keepFor time.Durati
 	if err := c.doJSON(ctx, http.MethodPost, "/v1/kept/"+url.PathEscape(job), body, &out); err != nil {
 		return "", err
 	}
-	if out.URL == "" {
+	if !strings.HasPrefix(out.Path, "/") {
 		return "", errors.New("controller: no upload address in the answer")
 	}
-	return out.URL, nil
+	return strings.TrimRight(strings.TrimSpace(c.URL), "/") + out.Path, nil
 }
 
 // Kept calls GET /v1/kept/{job} with the client bearer token: a cloud job's kept files, a gzipped

@@ -88,7 +88,7 @@ func (k *keptController) do(next func(*http.Request) (*http.Response, error)) fu
 			var b controller.KeptRequest
 			json.NewDecoder(req.Body).Decode(&b)
 			k.asked = append(k.asked, job+" "+(time.Duration(b.KeepSec)*time.Second).String())
-			json.NewEncoder(rec).Encode(controller.KeptUpload{URL: "https://ctrl.test/v1/kept/" + job + "?sig=abc"})
+			json.NewEncoder(rec).Encode(controller.KeptUpload{Path: "/v1/kept/" + job + "?sig=abc"})
 		case kept && k.archive[job] != nil:
 			rec.Header().Set(dash.KeptUntilHeader, "2026-11-29T15:04:05Z")
 			rec.Write(k.archive[job])

@@ -965,15 +965,21 @@ func (c *cloudHost) pullToDir(ctx context.Context, bareID, remote, local string)
 	}
 
 	if c.host.Mode == "" || c.host.Mode == cloudModeFunction {
-		err = fmt.Errorf("function-mode cloud jobs keep only a run's keep paths, so run it again with keep. The owner can have later jobs keep every file for a while, at about 3x the CPU and memory price: box hosts set %s --mode sandbox --keep 10m", c.host.Name)
-	} else {
-		var got string
-		if got, err = c.pullSandbox(ctx, bareID, rel, name, local, dest); err == nil {
-			return got, nil
+		got, err := c.pullKept(ctx, bareID, rel, name, local, dest, errFunctionJob)
+		if err == errFunctionJob {
+			err = fmt.Errorf("%w, and this one kept none that are still there: run it again with keep. The owner can have later jobs keep every file for a while, at about 3x the CPU and memory price: box hosts set %s --mode sandbox --keep 10m", err, c.host.Name)
 		}
+		return got, err
 	}
-	return c.pullKept(ctx, bareID, rel, name, local, dest, err)
+	got, err := c.pullSandbox(ctx, bareID, rel, name, local, dest)
+	if err != nil {
+		return c.pullKept(ctx, bareID, rel, name, local, dest, err)
+	}
+	return got, nil
 }
+
+// errFunctionJob is why a function-mode job's machine gives no files.
+var errFunctionJob = errors.New("a function-mode cloud job keeps only its keep paths")
 
 // keptUpload asks the fleet controller where a job may upload the files it keeps (#855).
 func (c *cloudHost) keptUpload(ctx context.Context, bareID string, keepFor time.Duration) (string, error) {

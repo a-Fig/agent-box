@@ -315,8 +315,8 @@ Behind the Access check, for an owner (fixtures [`page-command-queued.json`](pro
 `GET /v1/fleet` has no `keptFiles`; with it, `keptFiles` is `true`
 ([`fleet-kept.json`](protocol/controller-v1/fleet-kept.json)). The manager on a host has neither.
 
-- **`POST`**, `CLIENT_TOKEN`: `{"keepSec": 172800}` (1 to 604800) answers `{"url": "…"}`, the address
-  the job uploads to. It is signed, works for 25 hours, and fixes the job and how long the files last.
+- **`POST`**, `CLIENT_TOKEN`: `{"keepSec": 172800}` (1 to 604800) answers `{"path": "…"}`, which
+  after the controller's URL is the address the job uploads to. It is signed, works for 25 hours, and fixes the job and how long the files last.
 - **`PUT`** to that address, no token: the gzipped tar, with a `Content-Length` of at most 64 MiB
   (`411` without one, `413` over it). `201` with `{"until": "…"}`. A second upload answers `409`
   `already_kept` and changes nothing, so a client that lost the first answer can retry. An address that

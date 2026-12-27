@@ -32,8 +32,9 @@ function unhex(text) {
 const noBucket = () => jsonError(501, "no_bucket", "This controller has no R2 bucket for kept files: run box setup cloudflare --redeploy.");
 const noFiles = () => jsonError(404, "not_found", "No kept files for this job: it kept none, or they expired.");
 
-// POST /v1/kept/{job}: the address the job uploads its archive to.
-export async function keptUpload(env, url, job, body, now) {
+// POST /v1/kept/{job}: the address the job uploads its archive to, without the host: behind a proxy
+// the Worker may not see the one box used.
+export async function keptUpload(env, job, body, now) {
   if (!env.KEPT) return noBucket();
   let req;
   try {
@@ -47,7 +48,7 @@ export async function keptUpload(env, url, job, body, now) {
   }
   const exp = Math.floor(now.getTime() / 1000) + UPLOAD_SEC;
   const sig = hex(await crypto.subtle.sign("HMAC", await hmacKey(env, "sign"), signed(job, exp, keep)));
-  return jsonResponse(200, { url: `${url.origin}/v1/kept/${job}?exp=${exp}&keep=${keep}&sig=${sig}` });
+  return jsonResponse(200, { path: `/v1/kept/${job}?exp=${exp}&keep=${keep}&sig=${sig}` });
 }
 
 // PUT /v1/kept/{job}?exp&keep&sig: the job's upload. The address is the permission.
