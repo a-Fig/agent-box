@@ -317,10 +317,12 @@ func waitText(why string) string {
 		return "waiting while the PC is in My PC mode"
 	case "busy":
 		return "waiting for room"
-	case controller.WhyPaused, "cap":
+	case controller.WhyPaused, controller.WhyCap:
 		return "waiting while cloud launches are paused or out of budget"
 	case controller.WhyOffline:
 		return "waiting for a host to answer"
+	case controller.WhyQueueWait:
+		return "waiting out a minimum wait the owner set for its next host"
 	case controller.WhyOff:
 		return "waiting while its hosts are off"
 	case "":

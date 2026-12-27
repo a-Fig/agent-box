@@ -86,7 +86,7 @@ func (c *cloudHost) reportSpend(ctx context.Context, p cloudProbeResponse, ended
 func (c *cloudHost) count(ctx context.Context, cand *fleetCandidate, p *cloudProbeResponse, ended string) {
 	n, v, err := c.reportSpend(ctx, *p, ended)
 	if err != nil {
-		cand.Unavailable = spendUnknown
+		cand.Unavailable, cand.broken = spendUnknown, true
 		return
 	}
 	if n == nil {
@@ -180,5 +180,5 @@ func notCounted(err error) *turnAwayInfo {
 	if err == nil || apiStatus(err) == http.StatusConflict {
 		return nil
 	}
-	return &turnAwayInfo{msg: "the fleet controller didn't count this job (" + firstLine(err.Error()) + "); nothing started"}
+	return &turnAwayInfo{broken: true, msg: "the fleet controller didn't count this job (" + firstLine(err.Error()) + "); nothing started"}
 }

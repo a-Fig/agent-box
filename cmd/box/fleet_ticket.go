@@ -294,15 +294,15 @@ func (f *fleetRefusal) release(host string) controller.TicketRelease {
 	case r.Why != "" || len(f.candidates) == 0:
 	case f.candidates[0].Host.off != "":
 		r.Why = controller.WhyOff
-	case !f.candidates[0].Reachable || f.candidates[0].Error != "":
+	case !f.candidates[0].Reachable || f.candidates[0].Error != "" || f.candidates[0].broken:
 		r.Why = controller.WhyOffline
 	case strings.HasPrefix(f.candidates[0].Unavailable, "cloud paused"):
 		r.Why, r.RetrySec = controller.WhyPaused, int(capRetry/time.Second)
 	case strings.Contains(f.pick.Reason, "monthly cap") || f.candidates[0].startRefusal != nil && f.candidates[0].startRefusal.capped:
-		r.Why, r.RetrySec = "cap", int(capRetry/time.Second)
+		r.Why, r.RetrySec = controller.WhyCap, int(capRetry/time.Second)
 	}
 	if r.Why == "" {
-		r.Why = "busy"
+		r.Why = controller.WhyBusy
 	}
 	return r
 }

@@ -236,7 +236,8 @@ arrived would go on spending. The Worker keeps them in `meta` key `host_limits`,
 - **Auth:** `HOST_TOKEN`, as the tier list. The client token gets `403`.
 - **Request:** at least one of `capUSD` (`0` to `1000000`, `0` for no cap), `maxConcurrent` (a whole
   number, `1` to `100`), `maxTimeoutSec` (`1` to `86400`), `keepSec` (`0` to `86400`) and `spentAdjust` (#838: `month` as
-  `YYYY-MM`, and `usd` from `-1000000` to `1000000`, what to add to that month's spend), and `by`,
+  `YYYY-MM`, and `usd` from `-1000000` to `1000000`, what to add to that month's spend) and
+  `queueWaitSec` (#886: `0` to `86400`), and `by`,
   optional, trimmed, at most `100` characters. A limit left out keeps its value. The body is at most
   `4096` bytes (`413`). At most `64` hosts can have limits (`400`).
 - **Response:** `200 OK`, [`host-limits.json`](protocol/controller-v1/host-limits.json): every limit
@@ -245,6 +246,9 @@ arrived would go on spending. The Worker keeps them in `meta` key `host_limits`,
   [`fleet-limits.json`](protocol/controller-v1/fleet-limits.json), left out when no host has any.
   When `GET /v1/fleet` fails, box starts no run on a cloud host, so none can miss them. A manager
   from before this answers `404` to the `PUT` and never sends `limits`.
+- **`queueWaitSec`** is for any host, a PC included, and only the manager's [queue](queue.md#the-fleets-queue) uses it: how
+  long a run waits before that host may take it. box doesn't give it to a runner. A manager from before
+  it answers a change of it alone with `400`.
 
 ### `POST /v1/hosts/{id}/spend`
 
@@ -281,7 +285,8 @@ tested against it. The Worker keeps the tickets in the table `tickets`, a host-r
 
 A ticket's `state` is `waiting`; `reserved`, with the `host` kept for it `until` a time; `started`; or
 `gone`, when the manager has no such ticket. `why` says what a waiting one waits for: `full`,
-`gpu-busy`, `mypc`, `off`, `paused`, `offline`, or the word box gave with a release.
+`gpu-busy`, `mypc`, `off`, `paused`, `offline`, `cap` or `busy` (the cloud host is at its monthly cap, or at
+its jobs at once), `queue-wait` (the host's `queueWaitSec` isn't over), or the word box gave with a release.
 
 - **`POST /v1/queue`** joins the line: `job` (`<repo's box>.<id>`), `size`, `agent`, `hosts` (`id`,
   `priority`, `cloud`, `overflow`), and optionally `sizeSet`, `gpu`, `reuse`, `timeoutSec` and

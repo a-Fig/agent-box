@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -58,6 +59,8 @@ const (
 	WhyBusy    = "busy"    // the cloud host runs all the jobs it may at once
 	WhyOffline = "offline" // the host hasn't reported, or box couldn't reach it
 	WhyUnfit   = "unfit"   // no host in the ticket can take such a run
+	// WhyQueueWait is a run that hasn't waited as long as the owner set for the host (QueueWaitSec).
+	WhyQueueWait = "queue-wait"
 )
 
 // TicketHost is a host the run may go to: Priority counts unless the tier list names the host.
@@ -223,6 +226,7 @@ type line struct {
 	live    func(*ticket) bool
 	prio    map[string]int
 	off     map[string]HostOff
+	limits  map[string]HostLimits
 	paused  bool
 	rooms   map[string]hostRoom
 	marks   map[string]hostMark
@@ -275,8 +279,58 @@ func markKey(host string, gpu bool) string {
 }
 
 // try is why host can't take t now, or "" when it can. mayHold is whether only room is missing
-// there, and enough of it comes free by itself.
+// there, and enough of it comes free by itself. A host t hasn't waited long enough for holds no room
+// for it either.
 func (l *line) try(t *ticket, h TicketHost) (why string, mayHold bool) {
+	why, mayHold = l.check(t, h)
+	if (why == "" || mayHold) && l.now.Before(t.At.Add(l.queueWait(t, h))) {
+		return cmp.Or(why, WhyQueueWait), false
+	}
+	return why, mayHold
+}
+
+// queueWait is how long t waits in line before h may take it: what the owner set for h, less the
+// least set for any host that can run t, so a run never waits for a host that isn't coming. One that
+// is only full counts as able to run it. A run that can't wait goes at once.
+func (l *line) queueWait(t *ticket, h TicketHost) time.Duration {
+	set := func(h TicketHost) int {
+		if s := l.limits[h.ID].QueueWaitSec; s != nil {
+			return *s
+		}
+		return 0
+	}
+	own := set(h)
+	if own == 0 || t.NoWait {
+		return 0
+	}
+	least := own
+	for _, o := range t.Hosts {
+		if set(o) < least && l.canRun(t, o) {
+			least = set(o)
+		}
+	}
+	return time.Duration(own-least) * time.Second
+}
+
+// canRun is whether h could run t now or once other runs there end.
+func (l *line) canRun(t *ticket, h TicketHost) bool {
+	switch why, _ := l.check(t, h); why {
+	case WhyOff, WhyPaused, WhyCap, WhyOffline, dash.RefusedMyPC:
+		return false
+	}
+	r, known := l.rooms[h.ID]
+	if h.Cloud || !known || r.most == nil {
+		return true
+	}
+	if _, own := r.ownBox(t, h.ID); own {
+		return true
+	}
+	n, ok := r.need(t)
+	return !ok || fits(*r.most, n)
+}
+
+// check is try before the queue wait.
+func (l *line) check(t *ticket, h TicketHost) (why string, mayHold bool) {
 	if _, off := l.off[h.ID]; off {
 		return WhyOff, false
 	}
@@ -414,7 +468,8 @@ func (l *line) plan() []place {
 				p.host, p.why = h.ID, ""
 				break
 			}
-			if p.why == "" || p.why == WhyOff {
+			// A host held back only by its queue wait would take the run, so that wait is the reason.
+			if p.why == "" || p.why == WhyOff || why == WhyQueueWait {
 				p.why = why
 			}
 			if mayHold && !l.held[h.ID] && !holdingTickets[t] && holds == "" {
@@ -624,7 +679,7 @@ func (s *MemServer) planLocked(now time.Time) ([]place, error) {
 			}
 		}
 		return refuses[id]
-	}, now: now, tickets: s.queue, prio: s.priorities.Hosts, off: s.off, paused: s.pause.Paused, marks: s.marks, rooms: s.rooms, live: func(t *ticket) bool {
+	}, now: now, tickets: s.queue, prio: s.priorities.Hosts, off: s.off, limits: s.limits, paused: s.pause.Paused, marks: s.marks, rooms: s.rooms, live: func(t *ticket) bool {
 		asked, ok := s.asked[t.Job]
 		if !ok {
 			asked = s.queueSince // since a restart nobody has had time to ask

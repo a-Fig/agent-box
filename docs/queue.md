@@ -59,6 +59,24 @@ sent.
 - **Which host:** the highest-priority one it may use that has room, by the
   [tier list](box.md#routing-fleet-tier-list-and-onoff-controls). With the PC full, a run goes to
   Modal at once, then Daytona, if that host can do it and its monthly cap allows.
+- **A host can have a queue wait** (#886): how long a run is in line before that host may take it, to
+  spare a paid host or a laptop someone is using. It is set on the host's page or with
+  `box hosts set <name> --queue-wait 5m`, both with the host token.
+  - It counts from the shortest wait among the hosts that can run the job, where a host with none set
+    has 0. With a laptop at 2 minutes and a cloud host at 5:
+
+    | Hosts that can run it | The laptop takes it after | The cloud after |
+    |---|---|---|
+    | the PC, the laptop, the cloud | 2 min | 5 min |
+    | the laptop, the cloud | at once | 3 min |
+    | the cloud | | at once |
+  - A host that is only full or busy counts as one that can. One that is off, not answering, in My PC,
+    over its cap or too small doesn't. So when the PC is turned off or goes into My PC, its runs move
+    on at the next check. One that loses power or its network counts as full until its last report is
+    3 minutes old.
+  - It is a floor, not a promise: a run waits longer when every host is full. It is as exact as
+    `box`'s checks, which are 15 seconds apart. A run moved to the front waits it too.
+  - Runs that [can't wait](#behaviour) skip it: they would get exit 75 beside a free host.
 - **A place is kept for a minute** while the code is sent, and `box` renews it for as long as that
   takes. Right before the command starts, `box` confirms with the manager; if the place was given
   away meanwhile, nothing starts and the run is back in line.
@@ -82,7 +100,7 @@ sent.
 - **When the manager doesn't answer,** a new run goes straight to one of your own hosts, or to a PC's own
   queue, and none goes to a cloud host, whose spend only the manager knows
   ([cloud.md](cloud.md#one-count-for-every-computer)). A run already in the fleet's line waits for the
-  manager to come back.
+  manager to come back. A new run then waits out no queue wait, since the manager keeps those.
 
 What can't wait is the same as [below](#behaviour): those runs get exit 75 when no host has room.
 

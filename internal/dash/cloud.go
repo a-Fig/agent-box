@@ -97,15 +97,18 @@ type HostOff struct {
 	At *time.Time `json:"at,omitempty"`
 }
 
-// HostLimits is what the owner set on a cloud host's page (#564), each limit nil until it is set.
+// HostLimits is what the owner set on a host's page (#564), each limit nil until it is set. All but
+// QueueWaitSec are a cloud host's.
 type HostLimits struct {
-	CapUSD        *float64     `json:"capUSD,omitempty"`
-	MaxConcurrent *int         `json:"maxConcurrent,omitempty"`
-	MaxTimeoutSec *int         `json:"maxTimeoutSec,omitempty"`
-	KeepSec       *int         `json:"keepSec,omitempty"`
-	SpentAdjust   *SpentAdjust `json:"spentAdjust,omitempty"`
-	By            string       `json:"by,omitempty"`
-	At            *time.Time   `json:"at,omitempty"`
+	CapUSD        *float64 `json:"capUSD,omitempty"`
+	MaxConcurrent *int     `json:"maxConcurrent,omitempty"`
+	MaxTimeoutSec *int     `json:"maxTimeoutSec,omitempty"`
+	KeepSec       *int     `json:"keepSec,omitempty"`
+	// QueueWaitSec is how long a run waits in the fleet's queue before this host may take it.
+	QueueWaitSec *int         `json:"queueWaitSec,omitempty"`
+	SpentAdjust  *SpentAdjust `json:"spentAdjust,omitempty"`
+	By           string       `json:"by,omitempty"`
+	At           *time.Time   `json:"at,omitempty"`
 }
 
 // SpentAdjust corrects a cloud host's spend for one month (#838). The runner's figure is an estimate,

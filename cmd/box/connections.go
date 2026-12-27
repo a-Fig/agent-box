@@ -483,6 +483,7 @@ func runHosts(ctx context.Context, a *App, args []string) int {
 		role := fs.String("role", "", "")
 		wakeURL := fs.String("wake", "", "")
 		off := fs.Bool("off", false, "")
+		queueWait := fs.Duration("queue-wait", 0, "")
 		if err := parseInterspersed(fs, args[1:]); err != nil || fs.NArg() != 1 {
 			return badUsage(fs, err)
 		}
@@ -510,6 +511,8 @@ func runHosts(ctx context.Context, a *App, args []string) int {
 				c.Wake = wakeURL
 			case "off":
 				c.Off = off
+			case "queue-wait":
+				c.QueueWait = queueWait
 			}
 		})
 		err = a.changeHost(ctx, fs.Arg(0), c)
@@ -537,8 +540,9 @@ type hostChange struct {
 	Mode          *string
 	Paused        *bool
 	Role          *string
-	Wake          *string // "" takes the waker out
-	Off           *bool   // for every laptop, on the fleet manager (#567)
+	Wake          *string        // "" takes the waker out
+	Off           *bool          // for every laptop, on the fleet manager (#567)
+	QueueWait     *time.Duration // likewise (#886)
 }
 
 // changeHost changes a host's options. hosts.json's part is checked first, then a cloud runner
@@ -583,7 +587,7 @@ func (a *App) changeHost(ctx context.Context, name string, c hostChange) error {
 		runner["mode"] = *c.Mode
 	}
 	if host.Kind == "" && (len(runner) > 0 || c.Paused != nil || c.Spent != nil) {
-		return fmt.Errorf("%s is a PC: only --off, --priority, --role and --wake apply to it", name)
+		return fmt.Errorf("%s is a PC: only --off, --priority, --queue-wait, --role and --wake apply to it", name)
 	}
 	if c.Role != nil && *c.Role != roleOverflow && *c.Role != "always-on" {
 		return fmt.Errorf("--role must be %s or always-on", roleOverflow)
@@ -627,12 +631,18 @@ func (a *App) changeHost(ctx context.Context, name string, c hostChange) error {
 		}
 		runner["spentAdjust"] = adj
 	}
-	if len(runner) == 0 && c.Paused == nil && c.Priority == nil && c.Role == nil && c.Wake == nil && c.Off == nil {
-		return errors.New("nothing to change: give --off, --priority, --role or --wake, or a cloud host's --cap, --spent, --mode, --max-concurrent, --max-timeout, --keep or --paused")
+	if len(runner) == 0 && c.Paused == nil && c.Priority == nil && c.Role == nil && c.Wake == nil && c.Off == nil && c.QueueWait == nil {
+		return errors.New("nothing to change: give --off, --priority, --queue-wait, --role or --wake, or a cloud host's --cap, --spent, --mode, --max-concurrent, --max-timeout, --keep or --paused")
 	}
 	saveLimits, err := a.planLimits(ctx, host, runner)
 	if err != nil {
 		return err
+	}
+	saveQueueWait := func(context.Context) error { return nil }
+	if c.QueueWait != nil {
+		if saveQueueWait, err = a.planQueueWait(host, *c.QueueWait); err != nil {
+			return err
+		}
 	}
 	write := func() error { return nil }
 	saveOff := func(context.Context) error { return nil }
@@ -721,6 +731,9 @@ func (a *App) changeHost(ctx context.Context, name string, c hostChange) error {
 		if err := saveOrder(); err != nil {
 			return err
 		}
+	}
+	if err := saveQueueWait(ctx); err != nil {
+		return err
 	}
 	return saveOff(ctx)
 }

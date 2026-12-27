@@ -1,7 +1,9 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"math"
@@ -132,7 +134,13 @@ func TestCloudRunNeedsTheControllersYes(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			a, dir, runner, mgr, _, _ := limitsApp(t, false)
 			inner := a.HTTP
+			var release controller.TicketRelease
 			a.HTTP = func(r *http.Request) (*http.Response, error) {
+				if strings.HasSuffix(r.URL.Path, "/release") {
+					body, _ := io.ReadAll(r.Body)
+					json.Unmarshal(body, &release)
+					r.Body = io.NopCloser(bytes.NewReader(body))
+				}
 				if tc.path != "" && strings.HasSuffix(r.URL.Path, tc.path) {
 					if tc.status == down {
 						return nil, errors.New("connection refused")
@@ -144,6 +152,10 @@ func TestCloudRunNeedsTheControllersYes(t *testing.T) {
 			r, err := a.Run(context.Background(), RunOpts{Dir: dir, Cmd: []string{"true"}, Reason: "Only a counted job may start."})
 			if err != nil || (r.Code == 0) != tc.starts || (runner.startHits == 1) != tc.starts {
 				t.Fatalf("Run = %+v, %v; %d starts\n%s", r, err, runner.startHits, a.Err)
+			}
+			// "busy" would have runs wait for it instead of going elsewhere (#886).
+			if !tc.starts && tc.path != "/v1/queue" && release.Why != controller.WhyOffline {
+				t.Errorf("the manager is told %+v", release)
 			}
 			f, err := mgr.Fleet(context.Background())
 			if err != nil || len(f.Queue) != 0 {
