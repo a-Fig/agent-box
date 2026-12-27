@@ -103,9 +103,37 @@ test("a PC's room counts the idle boxes a run may delete, and is never called Fu
   assert.match(await says(pc({ cpu: 12, memory: 2 ** 40, disk: -1, instances: 9, gpu: 2 })), /^Room for \d+ large, GPU free$/);
 });
 
-test("a cloud host counts a job that started after its runner was last asked", async (t) => {
-  const { page } = await overview(t, (st) => Object.assign(st.cloud[0], { running: 0, maxConcurrent: 1 }));
-  assert.match(await text(lane(page, "modal")), /^modal No room 1 of 1 job /);
+test("a PC whose next room a waiting job holds doesn't say a new run has room", async (t) => {
+  const held = (holding) => (st) => {
+    st.machines.find((m) => m.id === "pc").free = { cpu: 12, memory: 2 ** 40, disk: -1, instances: 9, gpu: 2 };
+    st.jobs.push({ ...st.jobs[0], key: "agent-box/w/1", id: "w", machine: "pc", state: "queued", position: 1, why: "full", holding, queuedAt: st.jobs[0].startedAt, exit: null, endedAt: null });
+  };
+  const says = async (holding) => lane((await overview(t, held(holding))).page, "Gaming PC").locator(".lane-state").innerText();
+  assert.equal(await says(true), "Next room is a waiting job's");
+  assert.match(await says(false), /^Room for /);
+});
+
+test("a host's page and Overview give the same room", async (t) => {
+  const { page } = await overview(t, (st) => {
+    const m = st.machines.find((m) => m.id === "pc");
+    m.room = { mini: 0, small: 0, medium: 0, large: 0, gpu: 0, gpuAny: 0 };
+    m.free = { cpu: 12, memory: 2 ** 40, disk: -1, instances: 9, gpu: 2 };
+  });
+  const says = await lane(page, "Gaming PC").locator(".lane-state").innerText();
+  await lane(page, "Gaming PC").getByRole("link", { name: "Gaming PC", exact: true }).click();
+  await page.locator(".room .badge").getByText(/^Room for (\d+ large)/.exec(says)[1], { exact: true }).waitFor();
+});
+
+test("a cloud host counts a job that started after its runner was last asked, and none it had stopped counting", async (t) => {
+  const at = (running, minutes) => (st) => {
+    const j = st.jobs.find((j) => j.machine === "cloud/modal" && j.state === "running");
+    Object.assign(st.cloud[0], { running, maxConcurrent: 1, reportedAt: new Date(Date.parse(j.startedAt) + minutes * 60e3).toISOString() });
+  };
+  const since = await overview(t, at(0, -5));
+  assert.match(await text(lane(since.page, "modal")), /^modal No room 1 of 1 job /);
+  assert.match(await since.page.locator('[data-key="host-cloud-modal"]').innerText(), /Busy/, "the sidebar agrees");
+  const before = await overview(t, at(0, 5));
+  assert.match(await text(lane(before.page, "modal")), /^modal Room for 1 job 0 of 1 job /);
 });
 
 test("a progress bar shows where it is now", async (t) => {

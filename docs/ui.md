@@ -99,10 +99,10 @@ out). It says each fact once and leaves the rest a click away:
   the machine's CPUs: a box's CPU limit sets no CPUs aside;
 - a line for each host, a PC or a cloud one, with what an agent would find there now: the largest box
   that fits, counting the idle boxes a run may delete, as `box status` does (`Machine.free`), or why none starts (My PC, a mode still being applied, turned off,
-  a spend cap reached, not heard from lately). Its bar has a block for each box, as wide as the box's
+  a spend cap reached, not heard from lately, a job in the host's own queue holding the next room). The host's page gives the same room. Its bar has a block for each box, as wide as the box's
   CPUs: solid runs a job, hatched is idle, grey is frozen. A cloud host's has one for each job it may
-  run at once, filled by the larger of the runner's own count, which `box` reports before a launch, and
-  the jobs the page knows run there. The line ends in the PC's mode switch or the cloud host's spend this month. A host
+  run at once, filled by the runner's own count, which `box` reports before a launch, and
+  the jobs that started since. The line ends in the PC's mode switch or the cloud host's spend this month. A host
   where boxd doesn't run in WSL (`noTray`), such as a Linux server from `provision/setup-host.sh`,
   has no tray by design, so its mode reads as fixed. A PC whose tray stopped or never started still
   gets a warning above the lines (#379);

@@ -9,7 +9,7 @@ import { jobUse } from "./usage.js";
 import { hostKind, hostLink } from "./host.js";
 import { cloudLink } from "./cloud.js";
 
-export { boxes, jobs, jobsHref, modeDot, jobDetail, confirmDialog, checkDialog, empty, section, modeLabel, machineCard, banners, runningRow, boxRow, queued, queueSection, queueLines, waitFacts, control, modeSwitch, cancelJob, elapsed, result, ranOn, jobLink, sizeLabel, isCloud, hostOf, untitled, enforcerName, tailsOpen, setTails, MODE_HINTS, RESULT_HINTS };
+export { boxes, jobs, jobsHref, modeDot, jobDetail, confirmDialog, checkDialog, empty, section, modeLabel, machineCard, banners, runningRow, boxRow, queued, queueSection, queueLines, waitFacts, control, modeSwitch, cancelJob, elapsed, result, ranOn, roomFor, jobLink, sizeLabel, isCloud, hostOf, untitled, enforcerName, tailsOpen, setTails, MODE_HINTS, RESULT_HINTS };
 
 const MODES = [
   ["full", "Full"],
@@ -801,6 +801,22 @@ function modeSwitch(m, cls = "") {
   );
 }
 
+// How many more boxes of each size a new run could get on a PC now, and of any size with the GPU:
+// with the kept and idle boxes gone that it may delete (Machine.free), or beside every box there
+// is, from a boxd that doesn't send that.
+function roomFor(m) {
+  const has = m.config?.gpu !== false;
+  const f = m.free;
+  const specs = m.config?.sizes;
+  if (!f || !specs?.length) {
+    const r = m.room || {};
+    return { ...r, gpu: has ? r.gpuAny ?? r.gpu : 0 }; // a boxd from before a small box could have the GPU (#748) sends no gpuAny
+  }
+  const times = (free, each) => (free < 0 || !each ? Infinity : Math.floor(free / each)); // -1: no cap
+  const room = Object.fromEntries(specs.map((s) => [s.name, Math.min(times(f.cpu, s.cpus), times(f.memory, s.memory), times(f.disk, s.disk), times(f.instances, 1))]));
+  return { ...room, gpu: has ? Math.min(f.gpu, room.mini ?? room.small) : 0 };
+}
+
 function machineCard(m) {
   const alive = trayAlive(m);
   const headless = alive && m.enforcer === "headless";
@@ -822,8 +838,8 @@ function machineCard(m) {
     return h("div", null, h("div", { class: "meter-label" }, h("span", hint(tip, {}, true), label), h("strong", { class: "num" }, fmt(used) + " / " + fmt(cap))), h("div", { class: "bar" + (p >= 100 ? " full" : p >= 80 ? " hot" : ""), role: "meter", "aria-label": label, "aria-valuenow": Math.round(p), "aria-valuemin": 0, "aria-valuemax": 100 }, h("i", { "data-w": p })));
   };
   const n = (x) => String(x);
-  const r = m.room || {};
-  const gpuRoom = r.gpuAny ?? r.gpu; // a boxd from before a small box could have the GPU (#748) sends none
+  const r = roomFor(m);
+  const gpuRoom = r.gpu;
   const fits = [
     ["mini", r.mini ?? 0], // a boxd from before mini (#606) sends none
     ["small", r.small],
@@ -844,8 +860,8 @@ function machineCard(m) {
     h(
       "div",
       { class: "row room" },
-      h("span", hint("How many more boxes of each size could start now, with what is left under the limits above. A run that doesn't fit waits in the queue.", {}, true), "Room now:"),
-      fits.map(([size, k]) => h("span", { class: "badge " + (k > 0 ? "badge-on" : "") }, k + " " + size)),
+      h("span", hint("How many more boxes of each size could start now, with what is left under the limits above and with the idle boxes gone that a run may delete. A run that doesn't fit waits in the queue.", {}, true), "Room now:"),
+      fits.map(([size, k]) => h("span", { class: "badge " + (k > 0 ? "badge-on" : "") }, (k === Infinity ? "any" : k) + " " + size)),
       h("span", { class: "badge " + (gpuRoom > 0 ? "badge-on" : "") }, gpuRoom > 0 ? (gpuBox ? "GPU: " + gpuRoom + " more" : "GPU free") : gpuBox ? "GPU in use" : "no room for GPU"),
       h(
         "span",

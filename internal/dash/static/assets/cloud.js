@@ -10,14 +10,14 @@
 // runner before it next sends a run there.
 
 import { h, icon, timeEl, clock } from "./dom.js";
-import { S, cloudID, post, applyCloud, changed, toast, inApp, call } from "./store.js";
+import { S, cloudID, jobsOf, post, applyCloud, changed, toast, inApp, call } from "./store.js";
 import { hint } from "./tip.js";
 import { section, empty, confirmDialog } from "./views.js";
 import { hostKind } from "./host.js";
 import { row } from "./settings.js";
 import { ours } from "./laptop.js";
 
-export { cloudPage, cloudStatus, cloudLink, cloudLine, spendLine, spendText, cloudLeave };
+export { cloudPage, cloudRunning, cloudStatus, cloudLink, cloudLine, spendLine, spendText, cloudLeave };
 
 const CLOUD_KEY = "cloud/";
 
@@ -45,6 +45,16 @@ function estimate(c) {
   return spend(c) - (a && a.month === c.budget?.month ? a.usd : 0);
 }
 
+// How many jobs run on it: the runner's own count, which box reports before a launch, and the jobs
+// that started since. A job whose end nobody saw stays running here, so the runner's count is
+// trusted over older ones; a minute's grace, as boxd's cloudJobGrace, as a probe takes a while.
+function cloudRunning(c) {
+  const js = jobsOf((j) => j.state === "running" && j.machine === "cloud/" + c.name);
+  const since = Date.parse(c.reportedAt) - 60e3;
+  const recent = js.filter((j) => Date.parse(j.startedAt) > since).length;
+  return Math.max(c.running || 0, Math.min(js.length, (c.running || 0) + recent));
+}
+
 // One state for a cloud host, for its dot, badge and sidebar line. The page's pause comes first:
 // it is the one a person here can change.
 function cloudStatus(c) {
@@ -55,7 +65,7 @@ function cloudStatus(c) {
   if (c.paused) return { key: "paused", label: "Paused on the runner", short: "Paused", dot: "dot-off", badge: "badge-outline", why: "The runner itself is paused, so it takes no job from any agent. " + (inApp() ? "Resume runner starts it again." : "box cloud resume, or Resume runner in box app, starts it again.") };
   if (cap > 0 && spent >= cap) return { key: "capped", label: "Cap reached", dot: "dot-bad", badge: "badge-bad", why: "This month's spend reached the runner's cap, so it takes no new job until next month or a higher cap." };
   if (cap > 0 && b.warnAt > 0 && spent / cap >= b.warnAt) return { key: "warn", label: "Near its cap", short: "Near cap", dot: "dot-warn", badge: "badge-warn", why: "This month's spend passed " + Math.round(b.warnAt * 100) + "% of the runner's cap." };
-  if (c.maxConcurrent > 0 && c.running >= c.maxConcurrent) return { key: "busy", label: "Busy", dot: "dot-shared", badge: "badge-shared", why: "Every job slot on the runner is taken; the next cloud run waits for one." };
+  if (c.maxConcurrent > 0 && cloudRunning(c) >= c.maxConcurrent) return { key: "busy", label: "Busy", dot: "dot-shared", badge: "badge-shared", why: "Every job slot on the runner is taken; the next cloud run waits for one." };
   return { key: "ready", label: "Ready", dot: "dot-on", badge: "badge-on", why: "Takes cloud jobs when the PCs have no room." };
 }
 
@@ -152,7 +162,7 @@ function runnerButtons(c) {
     const tip = "Let the runner take jobs again (box cloud resume)." + (S.cloudPaused ? " Launches from this page stay paused until you resume them too." : "");
     out.push(h("button", hint(tip, { class: "btn btn-sm btn-outline", type: "button", "data-key": "cloud-resume", "aria-disabled": runnerBusy ? "true" : null, onclick: () => runner("resume", c.name) }), doing === "resume" ? "Resuming…" : "Resume runner"));
   }
-  if (c.running > 0) {
+  if (cloudRunning(c) > 0) {
     out.push(h("button", hint("Pause the runner and cancel every job running or queued on it (box cloud stop). Asks first.", { class: "btn btn-sm btn-danger-ghost", type: "button", "data-key": "cloud-stop", "aria-disabled": runnerBusy ? "true" : null, onclick: () => runnerBusy || confirmStop(c) }), doing === "stop" ? "Stopping…" : "Stop jobs"));
   }
   return out;
@@ -193,10 +203,11 @@ function spendMeter(c) {
 
 function runningMeter(c) {
   const max = c.maxConcurrent || 0;
-  const p = max ? Math.min(100, (c.running / max) * 100) : null;
+  const n = cloudRunning(c);
+  const p = max ? Math.min(100, (n / max) * 100) : null;
   // The button that ends them is in box app only.
-  const under = c.running > 0 && !inApp() ? [h("code", null, "box cloud stop --host " + (/^[\w.-]+$/.test(c.name) ? c.name : '"' + c.name + '"')), " ends running jobs and pauses the runner"] : null;
-  return meter("Running", c.running + " of " + max, p, max && c.running >= max ? "full" : "", "Jobs running on the runner now, of the most it runs at once.", under, "running");
+  const under = n > 0 && !inApp() ? [h("code", null, "box cloud stop --host " + (/^[\w.-]+$/.test(c.name) ? c.name : '"' + c.name + '"')), " ends running jobs and pauses the runner"] : null;
+  return meter("Running", n + " of " + max, p, max && n >= max ? "full" : "", "Jobs running on the runner now, of the most it runs at once.", under, "running");
 }
 
 // Under the meters: how old they are, and the fleet controller's own requests, which aren't this
