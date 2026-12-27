@@ -97,6 +97,7 @@ each means, the areas, `PR needed`, `non-PR needed` and `pending` included.
 
 `cmd/box` CLI + MCP · `cmd/boxtray` tray · `cmd/boxwake` an overflow host's waker (`docs/overflow.md`) · `internal/mode` mode logic · `internal/boxd` dashboard server and reaper ·
 `internal/dash` the dashboard's contract, fixtures, devserver and page ·
+`tell/` the Worker that `box tell` sends to ·
 `provision/` PC setup · `docs/`.
 
 <!-- murmur:start -->

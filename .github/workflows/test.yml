@@ -31,6 +31,7 @@ jobs:
           node-version: "22"
       - run: node --test site/test/files.test.mjs
       - run: node --test controller/test/*.test.mjs
+      - run: node --test tell/test/*.test.mjs
 
   # The dashboard's page, in the Chrome the runner comes with.
   test-dashboard:

@@ -307,7 +307,7 @@ func TestToolsForAHoldingClient(t *testing.T) {
 		}
 		return tool{}
 	}
-	held, pushed := find(toolsFor(true)), find(toolsFor(false))
+	held, pushed := find(toolsFor(true, false)), find(toolsFor(false, false))
 	if !strings.Contains(held.Description, boxRunHeld) || strings.Contains(held.Description, "push") {
 		t.Errorf("held description: %s", held.Description)
 	}

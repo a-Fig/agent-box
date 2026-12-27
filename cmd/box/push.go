@@ -732,6 +732,7 @@ func (a *App) recordEnd(job string, end jobEnd) {
 		return
 	}
 	writeJSON(a.statePath(job, ".result"), end)
+	a.rememberEnd(job, endState(end), &end.Code, end.Locator)
 	a.endTicket(job)
 	ents, _ := os.ReadDir(a.StateDir)
 	for _, e := range ents {
@@ -1157,6 +1158,7 @@ func (a *App) Watch(ctx context.Context, job string) error {
 		if err := writeJSON(a.statePath(job, ".ended"), end); err != nil {
 			return fmt.Errorf("recording the end of %s: %w", job, err)
 		}
+		a.rememberEnd(job, endState(end), &end.Code, end.Locator)
 		a.endTicket(job)
 	}
 	return a.keepDelivering(ctx, rec, end)

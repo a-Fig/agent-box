@@ -83,7 +83,7 @@ func callInProcess(a *App) func(ctx context.Context, req mcpCall, notify func(jo
 		if req.Method == "tools/list" {
 			ca := *a
 			ca.Client = req.Client
-			return map[string]any{"tools": toolsFor(ca.holdsRuns())}
+			return map[string]any{"tools": toolsFor(ca.holdsRuns(), tellOff())}
 		}
 		ca := *a
 		if a.Fresh != nil {

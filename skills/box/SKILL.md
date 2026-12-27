@@ -1,6 +1,6 @@
 ---
 name: box
-description: Run heavy test suites and builds from your worktree on a disposable remote Linux box with the box MCP tools (box_status, box_run, box_job, box_pull, box_cancel, box_expose). Use for Go -race, full vitest/jest/pytest suites, Android/Gradle unit tests, anything over about 2 minutes, or several heavy runs at once.
+description: Run heavy test suites and builds from your worktree on a disposable remote Linux box with the box MCP tools (box_status, box_run, box_job, box_pull, box_cancel, box_expose, box_tell). Use for Go -race, full vitest/jest/pytest suites, Android/Gradle unit tests, anything over about 2 minutes, or several heavy runs at once.
 ---
 
 # box: offload heavy runs
@@ -20,6 +20,8 @@ description: Run heavy test suites and builds from your worktree on a disposable
 6. **Parallel & ports:** Repo-box runs take turns; `new: true` runs parallel (`fresh: true` skips reuse). `box_expose` publishes one port over owner-only HTTPS (bind `0.0.0.0`); `off: true` closes it.
 
 **Defaults:** Root; `user: true` runs `ubuntu` (passwordless `sudo`) for permission tests. No secrets in `env` (`TOKEN`/`SECRET`/`KEY`/`PASSWORD`/`PASSWD`/`CREDENTIAL` refused). No tailnet. Owner controls: `box help advanced`.
+
+**Tell us:** Anything annoying, confusing, broken or missing? `box_tell` reaches box's devs; one line is plenty.
 
 **Sizes:** `mini` (1 CPU), `small` (2), `medium` (4, default), `large` (8); `gpu: true` with any (max 2; My PC stops them).
 
