@@ -81,6 +81,11 @@ func TestScenariosShowTheirCase(t *testing.T) {
 			t.Errorf("cloud host %s: %v", c.Name, err)
 		}
 	}
+	for _, o := range get("cloud").State.Overflow {
+		if err := (dash.CloudUsageBody{Overflow: &o}).Validate(); err != nil {
+			t.Errorf("overflow host %s: %v", o.Name, err)
+		}
+	}
 	hosts := map[string]bool{}
 	for _, c := range get("cloud").State.Cloud {
 		hosts[dash.CloudMachine+c.Name] = true

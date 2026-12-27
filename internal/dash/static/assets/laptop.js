@@ -14,12 +14,17 @@ export { configured, probe, forget, askCloud, ours };
 let cloud = new Map();
 const ours = () => cloud;
 
+// The overflow hosts in hosts.json, name to ID. box reports each to boxd as it is asked (#910), and
+// the page shows them from there.
+let overflow = new Map();
+
 // The connections as this laptop's files have them. It throws with a box from before op hosts.
 async function configured() {
   const got = await call("hosts");
   const next = new Map();
   for (const c of got.connections) if (c.id && c.kind !== "pc") next.set(c.name, cloud.get(c.name) || { name: c.name, kind: c.kind });
   cloud = next;
+  overflow = new Map(got.connections.filter((c) => c.id && c.values?.wake).map((c) => [c.name, c.id]));
   changed();
   return got;
 }
@@ -46,8 +51,8 @@ function probe(name) {
 // A probe that began before a host was changed says how it was.
 const forget = () => probing.clear();
 
-// Each time the page gets its whole state (it opens, or the PC comes back): ask the cloud hosts boxd
-// has no report of, and all of them the first time. box reports each answer to boxd, whose event
+// Each time the page gets its whole state (it opens, or the PC comes back): ask the cloud and overflow
+// hosts boxd has no report of, and all of them the first time. box reports each answer to boxd, whose event
 // then updates the page. The controller's page gets its state every few seconds, and box's reports
 // don't reach it, so it asks once.
 let gen = null;
@@ -62,4 +67,5 @@ async function askCloud() {
     return; // a box from before op hosts: the sidebar has what boxd knows
   }
   for (const name of cloud.keys()) if (first || !S.cloudHosts.has(name)) probe(name);
+  for (const [name, id] of overflow) if (first || !S.overflow.has(id)) probe(name);
 }

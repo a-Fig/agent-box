@@ -161,6 +161,7 @@ type world struct {
 	segments   []dash.Segment
 	refusals   []refusal
 	cloud      []dash.CloudHost
+	overflow   []dash.OverflowHost
 	cloudJobs  []dash.Job // the cloud hosts' jobs, as box reported them
 	control    *dash.ControllerUsage
 	since      time.Time        // how far back history goes
@@ -641,7 +642,7 @@ func (w *world) finish(name, about string) Scenario {
 	return Scenario{
 		Name:  name,
 		About: about,
-		State: dash.State{Machines: append([]dash.Machine{*m}, w.others...), Boxes: boxes, Jobs: state, Cloud: w.cloud, Controller: w.control, Source: w.source, Priorities: w.priorities, HostsOff: w.hostsOff, HostLimits: w.hostLimits, FleetQueue: w.fleetQueue, CloudSpend: w.cloudSpend, Asks: w.asks, Now: w.now, Updates: w.updates},
+		State: dash.State{Machines: append([]dash.Machine{*m}, w.others...), Boxes: boxes, Jobs: state, Cloud: w.cloud, Overflow: w.overflow, Controller: w.control, Source: w.source, Priorities: w.priorities, HostsOff: w.hostsOff, HostLimits: w.hostLimits, FleetQueue: w.fleetQueue, CloudSpend: w.cloudSpend, Asks: w.asks, Now: w.now, Updates: w.updates},
 		Jobs:  dash.JobsPage{Jobs: append(slices.Clone(done), cloudDone...)}, // the charts leave the cloud's out, as boxd's do
 		Day:   w.historyFor(dash.RangeDay, done),
 		Week:  w.historyFor(dash.RangeWeek, done),
@@ -990,6 +991,8 @@ func buildCloud(w *world) {
 		host("daytona", "sandbox", 0, 4, 1.05, 0, 25, 0, true, 2*time.Hour),
 	}
 	w.cloud[3].Kind = "daytona"
+	w.overflow = []dash.OverflowHost{{ID: "laptop", Name: "laptop", Asleep: true, NoRoom: "2.6GiB RAM free, and a mini box needs 1GiB with 3.0GiB kept back",
+		CPUPct: 18, MemFree: 26 << 30 / 10, MemTotal: 154 << 30 / 10, DiskFree: 64 << 30, ReportedAt: w.now.Add(-40 * time.Second), ReportedBy: "laptop"}}
 	w.cloudJob("modal", tidepool, 0, "feat/router-cache", 3*time.Minute, 0, nil)
 	w.cloudJob("modal-gpu", sparrow, 1, "exp/lora-rank", 12*time.Minute, 0, nil)
 	w.cloudJob("modal-gpu", sparrow, 1, "exp/lora-rank", 5*time.Minute, 0, nil)

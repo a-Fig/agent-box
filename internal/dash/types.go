@@ -504,8 +504,10 @@ type State struct {
 	Updates  *UpdateInfo `json:"updates,omitempty"`
 	// Cloud is the cloud hosts as box last reported them (POST /api/cloud/usage), by name;
 	// CloudPaused is the page's pause switch, and Controller the fleet controller's daily
-	// requests. All three live in boxd's memory only (cloud.go).
+	// requests. Overflow is the overflow hosts, reported the same way (#910). All of them live in
+	// boxd's memory only (cloud.go).
 	Cloud       []CloudHost      `json:"cloud,omitempty"`
+	Overflow    []OverflowHost   `json:"overflow,omitempty"`
 	CloudPaused bool             `json:"cloudPaused,omitempty"`
 	Controller  *ControllerUsage `json:"controller,omitempty"`
 	// Priorities is the fleet's tier list (#539) and HostsOff the hosts turned off, by their ID on

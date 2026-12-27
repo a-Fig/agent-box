@@ -53,7 +53,7 @@ func (s *Server) cloudUsage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !s.W.ReportCloud(b, s.device(r)) {
-		writeError(w, http.StatusBadRequest, dash.CodeBadRequest, "boxd keeps at most "+itoa(dash.MaxCloudHosts)+" cloud hosts")
+		writeError(w, http.StatusBadRequest, dash.CodeBadRequest, "boxd keeps at most "+itoa(dash.MaxCloudHosts)+" cloud hosts and as many overflow hosts")
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -300,7 +300,7 @@ func SyncFleet(ctx context.Context, w *Watcher, c *controller.Client, interval t
 	}
 }
 
-// ReportCloud keeps a cloud report and announces it. It is false when the report names a
+// ReportCloud keeps a cloud or overflow host's report and announces it. It is false when the report names a
 // host past dash.MaxCloudHosts.
 func (w *Watcher) ReportCloud(b dash.CloudUsageBody, by string) bool {
 	w.mu.Lock()
@@ -316,10 +316,21 @@ func (w *Watcher) ReportCloud(b dash.CloudUsageBody, by string) bool {
 		c.ReportedAt, c.ReportedBy = w.Now().UTC(), by
 		w.cloud[c.Name] = c
 	}
+	if h := b.Overflow; h != nil {
+		if w.overflow == nil {
+			w.overflow = map[string]dash.OverflowHost{}
+		}
+		if _, ok := w.overflow[h.ID]; !ok && len(w.overflow) >= dash.MaxCloudHosts {
+			return false
+		}
+		o := *h
+		o.ReportedAt, o.ReportedBy = w.Now().UTC(), by
+		w.overflow[o.ID] = o
+	}
 	if b.Controller != nil {
 		w.controller = b.Controller
 	}
-	if b.Host != nil || b.Controller != nil {
+	if b.Host != nil || b.Overflow != nil || b.Controller != nil {
 		w.emit(dash.Event{Name: dash.EventCloud, Data: w.cloudState()})
 	}
 	if b.Job != nil {
@@ -409,5 +420,9 @@ func (w *Watcher) cloudState() dash.CloudState {
 		st.Cloud = append(st.Cloud, c)
 	}
 	slices.SortFunc(st.Cloud, func(a, b dash.CloudHost) int { return strings.Compare(a.Name, b.Name) })
+	for _, o := range w.overflow {
+		st.Overflow = append(st.Overflow, o)
+	}
+	slices.SortFunc(st.Overflow, func(a, b dash.OverflowHost) int { return strings.Compare(a.Name, b.Name) })
 	return st
 }

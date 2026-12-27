@@ -58,8 +58,21 @@ func TestCloudUsageAndPause(t *testing.T) {
 		t.Fatalf("after replace %+v", ev)
 	}
 
+	// An overflow host's report is kept beside them (#910).
+	if code, b := r.post("/api/cloud/usage", `{"overflow":{"id":"laptop","name":"Laptop","asleep":true,"memFree":5,"reportedBy":"spoofed"}}`); code != http.StatusNoContent {
+		t.Fatalf("overflow: %d %s", code, b)
+	}
+	if ev = next(); len(ev.Overflow) != 1 || len(ev.Cloud) != 1 {
+		t.Fatalf("after an overflow report %+v", ev)
+	}
+	if o := r.w.State().Overflow; len(o) != 1 || !o[0].Asleep || o[0].MemFree != 5 || o[0].ReportedAt != t0 || o[0].ReportedBy != "owner@example.com" {
+		t.Fatalf("state's overflow hosts %+v", o)
+	}
+
 	for _, bad := range []string{
 		`{}`,
+		`{"overflow":{"name":"x"}}`,
+		`{"overflow":{"id":"x","name":"x","memFree":-1}}`,
 		`not json`,
 		`{"host":{"kind":"modal"}}`,
 		`{"host":{"name":"x","kind":"modal","mode":"vm"}}`,

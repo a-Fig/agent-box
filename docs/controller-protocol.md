@@ -302,7 +302,8 @@ its jobs at once), `queue-wait` (the host's `queueWaitSec` isn't over), or the w
   longest it can. Without it, as from an older box, the job counts at $1.50 an hour, or $2.50 with a GPU.
 - **`POST /v1/queue/{job}/release`** `{"host", "why", "unfit", "retrySec"}`: the host didn't take it.
   `unfit` takes the host off this ticket; otherwise no ticket goes there for `retrySec`, or two
-  minutes, unless the host reports or a run there ends first. The answer is the ticket's next turn.
+  minutes, unless the host reports or a run there ends first. With `why` `busy` from an overflow host that
+  holds only for runs of that size or larger (#910). The answer is the ticket's next turn.
 - **`DELETE /v1/queue/{job}`**: the run was cancelled or ended. With `HOST_TOKEN` a run that started
   is a `409`, since a page cancels it on its host; a boxd whose own run ended adds `?ended=1`.
 - **`POST /v1/queue/{job}/front`** `{"by"}` moves it to the front.

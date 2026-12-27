@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/a-Fig/agent-box/internal/dash"
 	"github.com/a-Fig/agent-box/internal/mode"
 	"github.com/a-Fig/agent-box/internal/version"
 	"github.com/a-Fig/agent-box/internal/wake"
@@ -28,6 +29,32 @@ func (a *App) wakeState(ctx context.Context, host fleetHost) (st wake.State, ok 
 	defer cancel()
 	st, err := a.wakeClient(host).State(ctx)
 	return st, err == nil
+}
+
+// reportOverflow tells the default host's boxd what an overflow host's waker said, for the
+// dashboard: the host's own boxd is off while it is asleep (#910). A best effort within
+// cloudUsageTimeout, as reportCloudUsage is.
+func (a *App) reportOverflow(ctx context.Context, host fleetHost, st wake.State) {
+	to := a
+	if a.home != nil {
+		to = a.home
+	}
+	if st.Asleep() && host.Remote == to.Remote && host.Project == to.Project {
+		return // the boxd to tell is the one that is off
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cloudUsageTimeout)
+	defer cancel()
+	o := dash.OverflowHost{ID: notesID(host.Name, host.ControllerID), Name: host.Name, Asleep: st.Asleep()}
+	if st.Runtime == wake.Failed {
+		o.Failed = st.Reason
+	}
+	if m := st.Machine; m != nil {
+		o.CPUPct, o.MemFree, o.MemTotal, o.DiskFree = m.CPUPct, m.MemFree, m.MemTotal, m.DiskFree
+		if o.Asleep { // awake, its runtime and boxes are already in what isn't free
+			o.Size, o.NoRoom = m.Largest(), m.NoRoom()
+		}
+	}
+	a.postCloud(ctx, dash.CloudUsageBody{Overflow: &o})
 }
 
 // clock is a.Now, or the wall clock for an App built without one.

@@ -79,4 +79,12 @@ func (m Machine) Largest() string {
 	return name
 }
 
+// NoRoom is why not even the smallest box fits in m, or "" when one does.
+func (m Machine) NoRoom() string {
+	if m.Largest() != "" {
+		return ""
+	}
+	return m.Fits(mode.Sizes[0])
+}
+
 func gib(n int64) string { return fmt.Sprintf("%.1fGiB", float64(n)/(1<<30)) }

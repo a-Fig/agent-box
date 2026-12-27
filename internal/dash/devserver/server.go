@@ -731,7 +731,7 @@ func (s *server) reallot() {
 
 // cloudState is the scenario's cloud fields; s.mu is held.
 func (s *server) cloudState() dash.CloudState {
-	st := dash.CloudState{Cloud: slices.Clone(s.sc.State.Cloud), CloudPaused: s.sc.State.CloudPaused, Controller: s.sc.State.Controller}
+	st := dash.CloudState{Cloud: slices.Clone(s.sc.State.Cloud), Overflow: s.sc.State.Overflow, CloudPaused: s.sc.State.CloudPaused, Controller: s.sc.State.Controller}
 	if st.Cloud == nil {
 		st.Cloud = []dash.CloudHost{}
 	}

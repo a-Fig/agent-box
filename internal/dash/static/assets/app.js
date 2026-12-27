@@ -13,6 +13,7 @@ import { connections } from "./connections.js";
 import { drift } from "./versions.js";
 import { host, hostKind, hostLink } from "./host.js";
 import { cloudStatus, cloudLink, cloudLine, spendText } from "./cloud.js";
+import { overflowHosts, overflowOf, overflowState, overflowLink } from "./overflow.js";
 import { ours, askCloud } from "./laptop.js";
 import { syncTip, hint } from "./tip.js";
 
@@ -70,6 +71,7 @@ function sidebar(r) {
         "ul",
         { class: "sidebar-menu" },
         [...S.machines.values()].map((m) => h("li", null, fleetRow(m, r))),
+        overflowHosts().map((o) => h("li", null, overflowRow(o, r))),
         // This laptop's first, in its order, so a row stays where it is when its host's report comes.
         [...new Set([...ours().keys(), ...S.cloudHosts.keys()])].map((name) => h("li", null, S.cloudHosts.has(name) ? cloudRow(S.cloudHosts.get(name), r) : askedRow(ours().get(name), r))),
         // Adding, changing and removing what box runs on (#410).
@@ -84,6 +86,8 @@ function sidebar(r) {
 // its page. A row says what kind of host it is, so cloud hosts can sit beside the PCs later.
 function fleetRow(m, r) {
   // A host with no tray (#379) keeps its mode, so it reads as fine, with "fixed" for the switch.
+  const asleep = overflowOf(m);
+  if (asleep) return overflowRow(asleep, r, m);
   const fixed = noTray(m);
   const alive = fixed || trayAlive(m);
   const req = fixed ? null : m.modeRequested;
@@ -113,6 +117,19 @@ function fleetRow(m, r) {
     hint(hostKind(m).label + ": " + about, { class: "menu-button side-host", href: hostLink(m), "data-key": "host-" + m.id, "aria-current": r.name === "fleet" && r.key === m.id ? "page" : null, onclick: () => setDrawer(false) }, "inner"),
     icon(hostKind(m).icon),
     h("span", { class: "label side-host-text" }, h("span", { class: "side-host-name truncate" }, m.name), h("span", { class: "side-host-line" }, h("span", { class: "dot " + dot }), state)),
+  );
+}
+
+// An overflow host (#910): asleep or awake, and what fits there. With m, a machine that reported
+// before it went to sleep, the row opens that machine's page.
+function overflowRow(o, r, m) {
+  const st = overflowState(o);
+  const key = m ? m.id : "overflow/" + o.id;
+  return h(
+    "a",
+    hint("Overflow host: " + st.why, { class: "menu-button side-host", href: m ? hostLink(m) : overflowLink(o), "data-key": "host-" + key, "aria-current": r.name === "fleet" && r.key === key ? "page" : null, onclick: () => setDrawer(false) }, "inner"),
+    icon("monitor"),
+    h("span", { class: "label side-host-text" }, h("span", { class: "side-host-name truncate" }, m?.name || o.name), h("span", { class: "side-host-line truncate" }, h("span", { class: "dot " + st.dot }), h("span", null, st.line))),
   );
 }
 
