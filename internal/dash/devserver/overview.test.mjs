@@ -46,9 +46,10 @@ test("every host, cloud ones too, has a line with its own running jobs under it"
 test("a click anywhere on a job's line opens it, and its Cancel asks first and goes to its host", async (t) => {
   const { page } = await overview(t);
   const posts = [];
-  await page.route("**/api/jobs/**", (route) => {
-    if (route.request().method() !== "GET") posts.push(route.request().headers()["x-agent-box-host"]);
-    return route.fallback();
+  // Answered here, so the fixture's job keeps running for the other tests.
+  await page.route("**/api/jobs/*/cancel", (route) => {
+    posts.push(route.request().headers()["x-agent-box-host"]);
+    return route.fulfill({ json: {} });
   });
   const row = lane(page, "Gaming PC").locator(".line").first();
   await row.getByRole("button", { name: "Cancel job" }).click();
