@@ -230,9 +230,9 @@ func TestQueuePassCreditsAtMostOneJobPerSession(t *testing.T) {
 }
 
 // A cut-short queued start (errMayHaveRun) persists its Passing list across reload and credits
-// waiting jobs once settleRun or lookQueued confirms it ran (M2).
+// waiting jobs once settleRun, lookQueued, or a retry after lookQueued (!found) confirms it ran (M2).
 func TestQueueCutShortStartStillCreditsPass(t *testing.T) {
-	for _, how := range []string{"settleRun", "lookQueued"} {
+	for _, how := range []string{"settleRun", "lookQueued", "notFoundRetry"} {
 		t.Run(how, func(t *testing.T) {
 			r := holdRig(t, "4", "small", "small")
 			med := r.add(sized("med", "a", "medium"))
@@ -275,25 +275,33 @@ func TestQueueCutShortStartStillCreditsPass(t *testing.T) {
 			}
 			r.f.set(func() {
 				r.f.cliErr = nil
-				if how == "settleRun" {
+				switch how {
+				case "settleRun":
 					meta := strings.Replace(string(queueMeta("b")), "{",
 						`{"queuedAt":"`+t0.Format(time.RFC3339)+`","startedAt":"`+in.CreatedAt.UTC().Format(time.RFC3339)+`",`, 1)
 					r.f.jobs[s1Box] = []fakeJob{{name: s1Box + "." + s1ID, state: "running", log: "x", meta: meta}}
-				} else {
+				case "lookQueued":
 					for i := range r.f.ins {
 						if r.f.ins[i].Name == s1Box {
 							r.f.ins[i].Status = "Stopped"
 						}
 					}
 					r.f.files = map[string]string{s1Box + jobDir + "/" + s1.Job + ".log": "x"}
+				case "notFoundRetry":
+					// No files on s1Box: lookQueued sees !found and clears phaseScript, then the next
+					// poll retries on the existing box (reuse=true) and must still credit Passing.
 				}
 			})
-			if how == "lookQueued" {
+			if how != "settleRun" {
 				r.c.add(noRoomBackoff + time.Second)
 			}
 			r.poll()
-			if _, stillQueued := r.w.QueuedView(s1.Job); stillQueued {
-				t.Fatalf("s1 should have left the queue via %s", how)
+			if how == "notFoundRetry" {
+				r.c.add(PollEvery)
+				r.poll()
+			}
+			if j, ok := r.w.QueuedView(s1.Job); ok && j.State == dash.JobQueued {
+				t.Fatalf("s1 should have left the queue via %s: %+v", how, j)
 			}
 			// Now med has 2 passed CPUs (persisted from s1's cut-short start). One more small finishes its 4-CPU budget.
 			r.end(s1Box)
@@ -625,5 +633,22 @@ func TestQueueForTheGPUKeepsIdleCPUBoxes(t *testing.T) {
 	})
 	if got := r.launched(); got != "job" || !slices.Equal(deleted, []string{"delete busy-1 --force"}) {
 		t.Fatalf("launched %q after %v, want only the finished GPU box deleted", got, deleted)
+	}
+}
+
+// Enqueued returns the job's turn-order position immediately, matching the next poll.
+func TestQueueEnqueuedPositionMatchesTurnOrder(t *testing.T) {
+	r := holdRig(t, "4", "small", "small") // busy-0 and busy-1 run as session "other"
+	r.add(sized("b1", "other", "small"))
+	r.add(sized("b2", "other", "small"))
+	r.add(sized("b3", "other", "small"))
+	r.poll()
+	fresh := r.add(sized("fresh", "idle", "small"))
+	if fresh.Position != 1 {
+		t.Fatalf("fresh session enqueued at position %d, want 1", fresh.Position)
+	}
+	r.poll()
+	if got := r.waiting(fresh.Job).Position; got != 1 {
+		t.Fatalf("after poll fresh is at position %d, want 1", got)
 	}
 }

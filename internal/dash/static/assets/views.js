@@ -637,7 +637,8 @@ function queueRow(j) {
     h(
       "div",
       { class: "row-control" },
-      j.position > 1 ? control("front-" + j.key, hint("Puts this job first in line: it gets the next room before every other job.", { host: j.machine, class: "btn btn-xs btn-outline", onclick: () => frontJob(j) }), icon("front"), "Move to front") : h("span", hint(j.holding ? "First in line and holds the next room: no other job gets a new box before it." : "First in line. When there is room it starts, unless a job of a session with fewer jobs running fits too: that one goes first.", { class: "badge" }, "q-" + j.key + "-next"), "next"),
+      j.position === 1 ? h("span", hint(j.holding ? "First in line and holds the next room: no other job gets a new box before it." : "First in line. A smaller job that fits can still go ahead until smaller runs totaling its CPUs have passed it, or you move it to the front; a job whose turn has come in the fleet's line also goes first.", { class: "badge" }, "q-" + j.key + "-next"), "next") : null,
+      j.position > 1 || (!j.holding && j.why) ? control("front-" + j.key, hint("Puts this job first in line: it gets the next room before every other job.", { host: j.machine, class: "btn btn-xs btn-outline", onclick: () => frontJob(j) }), icon("front"), "Move to front") : null,
       control("dequeue-" + j.key, hint("Takes the job out of the queue, after you confirm. It never runs, and its agent is told.", { host: j.machine, class: "btn btn-xs btn-danger-ghost", onclick: () => dequeueJob(j) }), "Cancel"),
     ),
   );

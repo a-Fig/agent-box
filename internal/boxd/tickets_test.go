@@ -277,3 +277,43 @@ func TestQueueDoesNotStartOnALostTurn(t *testing.T) {
 		t.Errorf("it waits as %+v, want off", j)
 	}
 }
+
+// A local holding job blocks a fleet-turn small job until the local holder starts, so fleet turns
+// can't starve a local job that earned a hold (#847, #850).
+func TestQueueLocalHoldBlocksFleetTurnUntilStarted(t *testing.T) {
+	r := newTicketRig(t)
+	r.f.set(func() {
+		r.f.cfg["user.agent-box.mode"] = "full"
+		r.f.cfg["limits.cpu"] = "4"
+		in := inst("busy-0", "Running", "small", t0)
+		in.Config["limits.cpu"], in.Config["limits.memory"] = "1", "4GiB"
+		r.f.ins = []Instance{in}
+		r.f.jobs["busy-0"] = []fakeJob{{name: "busy-0.20261124-180000-0001", state: "running", log: "x", meta: string(queueMeta("other"))}}
+	})
+	r.poll()
+
+	// A local medium job with an earned hold waits for 4 CPUs while 2 CPUs are free.
+	med := r.add(sized("med", "a", "medium"))
+	r.w.Queue.AddPassed([]string{med.Job}, 4)
+	r.poll()
+	if j, ok := r.waiting(med.Job); !ok || !j.Holding {
+		t.Fatalf("local med = %+v (%v), want holding", j, ok)
+	}
+
+	// A small job in the fleet's line gets its fleet turn, but is held back by the local holder.
+	fl := r.send("widget.1")
+	r.w.mu.Lock()
+	r.w.turns["widget.1"] = turn{TicketAnswer: controller.TicketAnswer{State: controller.TicketReserved, Host: "pc"}, since: r.c.now()}
+	r.w.mu.Unlock()
+	r.poll()
+	if j, ok := r.waiting(fl); !ok || j.Why != dash.RefusedFull {
+		t.Fatalf("fleet job = %+v (%v), want waiting full behind local holder", j, ok)
+	}
+
+	// Once busy-0 ends, the local holder starts first, freeing the hold for the fleet job.
+	r.end("busy-0")
+	r.poll()
+	if _, ok := r.waiting(med.Job); ok {
+		t.Fatalf("local med should have started")
+	}
+}

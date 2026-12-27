@@ -21,11 +21,14 @@ import (
 )
 
 // The scheduler and the starter. Each poll, boxd works out what every
-// waiting job waits for, and starts at most one: the oldest job of the
-// session with the fewest jobs running, among those that can start now
-// (docs/queue.md), after any whose turn has come in the fleet's queue
-// (tickets.go). A start launches or reuses the box and starts the job as
-// box run does (internal/jobrun), so it then looks like any other job.
+// waiting job waits for, and starts at most one (docs/queue.md): when a
+// local waiting job holds the next room (moved to front, or passed by at
+// least its own CPUs), no other new box starts ahead of it; otherwise any
+// job whose turn has come in the fleet's queue goes first (tickets.go),
+// followed by local jobs in turn order (moved to front, earned hold, then
+// oldest job of the session with the fewest running). A start launches or
+// reuses the box and starts the job as box run does (internal/jobrun), so
+// it then looks like any other job.
 
 const (
 	workRoot  = "/work"
@@ -508,40 +511,28 @@ func (w *Watcher) creditDirectBox(now time.Time, in Instance) {
 // couldn't tell whether it had run. Other jobs start meanwhile.
 const noRoomBackoff = 30 * time.Second
 
-// schedule runs at the end of each poll, with w.mu held. now is when the
-// poll began: a start that finished after it ran on room this poll's data
-// doesn't show yet, so nothing starts until the next poll.
-func (w *Watcher) schedule(now time.Time, ins []Instance) {
-	stale := w.startDone.After(now)
-	byName := map[string]Instance{}
-	for _, in := range ins {
-		byName[in.Name] = in
-	}
+type queueItemState struct {
+	it      *queued
+	run     *scriptRun
+	fleet   bool
+	rawWhy  string
+	canHold bool
+	front   *time.Time
+	earned  bool
+	rank    int
+	idx     int
+}
+
+// orderQueue computes each waiting job's scheduling state and sorts items into turn order: moved to
+// front (last moved first), then jobs that earned a hold by being passed by at least their own CPUs
+// (oldest first), then the oldest job of the session with the fewest running (#847). With w.mu held.
+func (w *Watcher) orderQueue(items []*queued, now time.Time, byName map[string]Instance) []queueItemState {
 	running := map[string]int{}
 	for _, j := range w.live {
 		running[j.Agent.Session]++
 	}
-	type itemState struct {
-		it      *queued
-		run     *scriptRun
-		fleet   bool
-		rawWhy  string
-		canHold bool
-		front   *time.Time
-		earned  bool
-		rank    int
-		idx     int
-	}
-	var active []itemState
-	for _, it := range w.Queue.list() {
-		run := w.Queue.scriptRun(it)
-		if run != nil && !stale && !w.Queue.isStarting(it) && w.settleRun(it, run, now, byName) {
-			continue
-		}
-		if now.Sub(it.QueuedAt) > dash.QueueMaxAge && !w.Queue.isStarting(it) && run == nil {
-			w.dropQueued(it, it.view, now, "waited over 24 hours")
-			continue
-		}
+	out := make([]queueItemState, 0, len(items))
+	for _, it := range items {
 		fleet := w.inFleetLine(it)
 		rawWhy := w.waitsFor(it, byName)
 		canHold := !fleet && w.canHoldRoom(it, rawWhy, now, byName)
@@ -558,12 +549,9 @@ func (w *Watcher) schedule(now time.Time, ins []Instance) {
 		case earned:
 			rk = 1
 		}
-		active = append(active, itemState{it: it, run: run, fleet: fleet, rawWhy: rawWhy, canHold: canHold, front: front, earned: earned, rank: rk, idx: len(active)})
+		out = append(out, queueItemState{it: it, run: w.Queue.scriptRun(it), fleet: fleet, rawWhy: rawWhy, canHold: canHold, front: front, earned: earned, rank: rk, idx: len(out)})
 	}
-	// Turn order: moved to front (last moved first), then jobs that earned a hold by being passed
-	// by at least their own CPUs (oldest first), then the oldest job of the session with the fewest
-	// running (#847).
-	slices.SortFunc(active, func(a, b itemState) int {
+	slices.SortFunc(out, func(a, b queueItemState) int {
 		if a.rank != b.rank {
 			return a.rank - b.rank
 		}
@@ -579,6 +567,31 @@ func (w *Watcher) schedule(now time.Time, ins []Instance) {
 		}
 		return a.idx - b.idx
 	})
+	return out
+}
+
+// schedule runs at the end of each poll, with w.mu held. now is when the
+// poll began: a start that finished after it ran on room this poll's data
+// doesn't show yet, so nothing starts until the next poll.
+func (w *Watcher) schedule(now time.Time, ins []Instance) {
+	stale := w.startDone.After(now)
+	byName := map[string]Instance{}
+	for _, in := range ins {
+		byName[in.Name] = in
+	}
+	var keep []*queued
+	for _, it := range w.Queue.list() {
+		run := w.Queue.scriptRun(it)
+		if run != nil && !stale && !w.Queue.isStarting(it) && w.settleRun(it, run, now, byName) {
+			continue
+		}
+		if now.Sub(it.QueuedAt) > dash.QueueMaxAge && !w.Queue.isStarting(it) && run == nil {
+			w.dropQueued(it, it.view, now, "waited over 24 hours")
+			continue
+		}
+		keep = append(keep, it)
+	}
+	active := w.orderQueue(keep, now, byName)
 	var pick *queued
 	pickFleet := false // the fleet's queue gave pick its turn, so it goes before this queue's own
 	held := false      // a job nearer the front holds the room
@@ -636,7 +649,7 @@ func (w *Watcher) schedule(now time.Time, ins []Instance) {
 		// and are blocked only by room once pick takes its box, at most one per session (#847).
 		afterProj, afterIns, afterByName := w.withBox(pick, sz)
 		cands := slices.Clone(active)
-		slices.SortFunc(cands, func(a, b itemState) int {
+		slices.SortFunc(cands, func(a, b queueItemState) int {
 			if joinedBefore(a.it, b.it) {
 				return -1
 			}
@@ -712,7 +725,7 @@ func (w *Watcher) lookQueued(it *queued, run *scriptRun) {
 		return
 	}
 	if !found {
-		w.Queue.SetPassing(it, nil, 0)
+		// Keep Passing: the box may still exist and be reused on retry; a fresh launch overwrites it.
 		return
 	}
 	w.logf("boxd: queue: %s had started before its start was cut short", it.Job)
@@ -832,11 +845,11 @@ func (w *Watcher) Enqueued(it *queued) dash.QueueReply {
 		byName[in.Name] = in
 	}
 	j := it.view
-	for _, o := range w.Queue.list() {
-		if !w.inFleetLine(o) {
+	for _, s := range w.orderQueue(w.Queue.list(), w.Now().UTC(), byName) {
+		if !s.fleet {
 			j.Position++
 		}
-		if o == it {
+		if s.it == it {
 			break
 		}
 	}

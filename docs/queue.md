@@ -158,7 +158,8 @@ so it starts even when the laptop sleeps.
   passed it.
 - **After smaller runs totaling its own CPUs pass it, a job gets the next room** (#631, #847).
   Until it starts, no job behind it gets a new box, however small, and neither does a run that skips
-  the queue. Before this rule, small jobs could take each bit of room as it came free: on
+  the queue or a run waiting on a fleet ticket (whose turn goes back to the manager until the
+  holding job starts). Before this rule, small jobs could take each bit of room as it came free: on
   2026-12-22 a GPU job waited 89 minutes while 35 later runs started. Counting passed CPUs replaces
   the earlier 15-minute timer: under a flood of small runs a big job locks room after a few passes
   instead of waiting 15 minutes, transient gaps still take one or two small runs instead of sitting
