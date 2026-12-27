@@ -2125,10 +2125,7 @@ a.hbar:hover .truncate {
 }
 .lane-state {
   flex-shrink: 0; /* a long name gives way first */
-  max-width: 75%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  max-width: 75%; /* past that it wraps */
   font-size: 0.8125rem;
   color: var(--muted-foreground);
 }

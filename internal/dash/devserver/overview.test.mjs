@@ -156,8 +156,8 @@ test("a host with a queue wait says so beside its room", async (t) => {
     const pc = st.machines.find((m) => m.id === "pc");
     st.hostLimits = { [pc.controllerId || "pc"]: { queueWaitSec: 120 }, modal: { queueWaitSec: 300 }, "modal-spare": { queueWaitSec: 300 } };
   });
-  assert.match(await lane(page, "Gaming PC").locator(".lane-state").innerText(), /^Room for .*, after up to 2 min in the queue$/);
-  assert.equal(await lane(page, "modal").locator(".lane-state").innerText(), "Room for 3 jobs, after up to 5 min in the queue");
+  assert.match(await lane(page, "Gaming PC").locator(".lane-state").innerText(), /^Room for .*, 2 min queue wait$/);
+  assert.equal(await lane(page, "modal").locator(".lane-state").innerText(), "Room for 3 jobs, 5 min queue wait");
   const full = await overview(t, (st) => {
     st.hostLimits = { modal: { queueWaitSec: 300 } };
     Object.assign(st.cloud[0], { running: 4, maxConcurrent: 4 });
