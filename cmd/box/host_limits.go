@@ -10,6 +10,7 @@ import (
 	"math"
 	"net/http"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -74,7 +75,7 @@ func spentAdjust(p cloudProbeResponse, usd float64) (dash.SpentAdjust, error) {
 func (c *cloudHost) probeWithLimits(ctx context.Context) (fleetCandidate, cloudProbeResponse) {
 	cand, p := c.probeStatus(ctx)
 	if c.host.limitsUnread && cand.Unavailable == "" {
-		cand.Unavailable = limitsUnknown
+		cand.Unavailable, cand.broken = limitsUnknown, true
 	}
 	if c.host.limits == nil || !cand.Reachable || cand.Error != "" {
 		return cand, p
@@ -88,7 +89,7 @@ func (c *cloudHost) probeWithLimits(ctx context.Context) (fleetCandidate, cloudP
 	if err := c.doJSON(putCtx, http.MethodPut, "/v1/config", change, nil); err != nil {
 		why := []rune(firstLine(err.Error()))
 		p.LimitsError = string(why[:min(len(why), 300)])
-		cand.Unavailable = "its runner didn't take the limits set on the dashboard: " + p.LimitsError
+		cand.Unavailable, cand.broken = "its runner didn't take the limits set on the dashboard: "+p.LimitsError, true
 		return cand, p
 	}
 	return c.probeStatus(ctx)
@@ -126,8 +127,12 @@ func (a *App) planLimits(ctx context.Context, host fleetHost, given map[string]a
 	if err != nil {
 		return nil, fmt.Errorf("the fleet controller may keep %s's limits and didn't answer, so nothing was changed: %w", host.Name, err)
 	}
-	if !has || (fleetOrder{Limits: f.Limits}).hostLimits(host) == nil {
+	if !has {
 		return none, nil
+	}
+	kept := (fleetOrder{Limits: f.Limits}).hostLimits(host)
+	if kept == nil || *kept == (controller.HostLimits{QueueWaitSec: kept.QueueWaitSec, By: kept.By, At: kept.At}) {
+		return none, nil // a queue wait isn't one of the runner's limits
 	}
 	client, err := a.hostTokenClient()
 	if err != nil {
@@ -168,7 +173,8 @@ func (a *App) planQueueWait(host fleetHost, d time.Duration) (save func(context.
 		sec := int(d / time.Second)
 		got, err := a.saveLimits(ctx, client, host, controller.HostLimits{QueueWaitSec: &sec})
 		var api *controller.APIError
-		if errors.As(err, &api) && api.Status == http.StatusBadRequest || err == nil && got.QueueWaitSec == nil {
+		old := errors.As(err, &api) && api.Status == http.StatusBadRequest && strings.Contains(api.Message, "at least one of")
+		if old || err == nil && got.QueueWaitSec == nil {
 			return errors.New("the fleet controller is from before --queue-wait: update it (box setup cloudflare --redeploy, or the managing host's boxd)")
 		}
 		if err != nil {

@@ -71,7 +71,9 @@ sent.
     | the laptop, the cloud | at once | 3 min |
     | the cloud | | at once |
   - A host that is only full or busy counts as one that can. One that is off, not answering, in My PC,
-    over its cap or too small doesn't, so when the PC goes off its runs move on at the next check.
+    over its cap or too small doesn't. So when the PC is turned off or goes into My PC, its runs move
+    on at the next check. One that loses power or its network counts as full until its last report is
+    3 minutes old.
   - It is a floor, not a promise: a run waits longer when every host is full. It is as exact as
     `box`'s checks, which are 15 seconds apart. A run moved to the front waits it too.
   - Runs that [can't wait](#behaviour) skip it: they would get exit 75 beside a free host.

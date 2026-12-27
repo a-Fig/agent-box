@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -279,7 +280,7 @@ func markKey(host string, gpu bool) string {
 func (l *line) try(t *ticket, h TicketHost) (why string, mayHold bool) {
 	why, mayHold = l.check(t, h)
 	if (why == "" || mayHold) && l.now.Before(t.At.Add(l.queueWait(t, h))) {
-		return WhyQueueWait, false
+		return cmp.Or(why, WhyQueueWait), false
 	}
 	return why, mayHold
 }
@@ -458,7 +459,8 @@ func (l *line) plan() []place {
 				p.host, p.why = h.ID, ""
 				break
 			}
-			if p.why == "" || p.why == WhyOff {
+			// A host held back only by its queue wait would take the run, so that wait is the reason.
+			if p.why == "" || p.why == WhyOff || why == WhyQueueWait {
 				p.why = why
 			}
 			if mayHold && !l.held[h.ID] && !holdingTickets[t] && holds == "" {

@@ -303,7 +303,7 @@ async function saveLimits(c) {
     const why = "Not saved: " + String(e?.message || e);
     drafts.set(c.name, { ...sent, ...drafts.get(c.name) });
     limitsErr = { name: c.name, text: why };
-    if (location.hash !== cloudLink(c)) toast(c.name + ": " + why, true); // its page was left
+    if (location.hash !== (c.link ?? cloudLink(c))) toast(c.name + ": " + why, true); // its page was left
   } finally {
     saving = "";
     changed();
@@ -334,7 +334,7 @@ function limitRow(c, f) {
 
 // An overflow PC's page has the queue wait alone: its other limits are its own boxd's.
 function queueWaitSection(m) {
-  const c = { id: m.controllerId || m.id, name: m.name || m.id, pc: true };
+  const c = { id: m.controllerId || m.id, name: m.name || m.id, pc: true, link: location.hash };
   if (!S.priorities || !(m.config?.overflow || S.hostLimits[c.id]?.queueWaitSec)) return null;
   return limitsSection(c);
 }

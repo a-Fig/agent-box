@@ -1,7 +1,9 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"math"
@@ -122,7 +124,13 @@ func TestNoRunWhereTheLimitsWereRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 	inner := a.HTTP
+	var release controller.TicketRelease
 	a.HTTP = func(r *http.Request) (*http.Response, error) {
+		if strings.HasSuffix(r.URL.Path, "/release") {
+			body, _ := io.ReadAll(r.Body)
+			json.Unmarshal(body, &release)
+			r.Body = io.NopCloser(bytes.NewReader(body))
+		}
 		if r.Method == http.MethodPut && r.URL.Path == "/v1/config" {
 			return &http.Response{StatusCode: 400, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(`{"error":"invalid","message":"no such cap"}`))}, nil
 		}
@@ -134,6 +142,9 @@ func TestNoRunWhereTheLimitsWereRefused(t *testing.T) {
 	}
 	if runner.startHits != 0 {
 		t.Error("a job started")
+	}
+	if release.Why != controller.WhyOffline { // "busy" would have runs wait for it (#886)
+		t.Errorf("the manager is told %+v", release)
 	}
 	// box status and a probe for the page say so too: a report without it would clear it there.
 	s, err := a.fleetStatus(ctx, "", false)
@@ -169,6 +180,15 @@ func TestHostsSetLimits(t *testing.T) {
 		}
 		if f, err := mgr.Fleet(ctx); err != nil || len(f.Limits) != 0 || len(runner.puts()) != 1 {
 			t.Errorf("fleet %+v, %v; puts %v", f, err, runner.puts())
+		}
+	})
+	t.Run("the manager holds only a queue wait", func(t *testing.T) {
+		a, _, runner, mgr, _, _ := limitsApp(t, false)
+		if _, err := mgr.SetHostLimits(ctx, "my-modal", controller.HostLimits{QueueWaitSec: ptrTo(300), By: "owner@example.com"}); err != nil {
+			t.Fatal(err)
+		}
+		if c := run(ctx, a, set, nil); c != 0 || len(runner.puts()) != 1 {
+			t.Errorf("exit %d (%s), puts %v", c, a.Err, runner.puts())
 		}
 	})
 	for _, token := range []bool{true, false} {
@@ -223,6 +243,22 @@ func TestHostsSetQueueWait(t *testing.T) {
 	}
 	if puts := runner.puts(); len(puts) != 0 {
 		t.Errorf("config puts = %v", puts)
+	}
+	inner := a.HTTP
+	for msg, want := range map[string]string{
+		"The body needs at least one of capUSD and maxConcurrent.": "from before --queue-wait",
+		"The fleet has 64 hosts already.":                          "64 hosts already",
+	} {
+		a.HTTP = func(r *http.Request) (*http.Response, error) {
+			if r.Method == http.MethodPut {
+				return &http.Response{StatusCode: 400, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(`{"error":"invalid","message":"` + msg + `"}`))}, nil
+			}
+			return inner(r)
+		}
+		a.Err = &bytes.Buffer{}
+		if c := run(ctx, a, []string{"hosts", "set", "pc", "--queue-wait", "5m"}, nil); c != 1 || !strings.Contains(fmt.Sprint(a.Err), want) {
+			t.Errorf("controller says %q: exit %d: %s", msg, c, a.Err)
+		}
 	}
 	b, _, _, _, _, _ := limitsApp(t, false)
 	addPC(t)

@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/a-Fig/agent-box/internal/controller"
 	"github.com/a-Fig/agent-box/internal/mode"
 	"github.com/a-Fig/agent-box/internal/wake"
 )
@@ -78,6 +79,9 @@ func TestAsleepHostIsAskedNothingAndCanBeWoken(t *testing.T) {
 		}
 		p := pickFleetHost(cands, queue)
 		if c.unavailable != "" {
+			if r := (&fleetRefusal{pick: p, candidates: cands}).release("laptop"); r.Why != controller.WhyOffline {
+				t.Errorf("%s: the manager is told %+v, so runs wait for a host that can't start", name, r)
+			}
 			if p.Action != pickRefuse || !strings.Contains(p.Reason, c.unavailable) {
 				t.Errorf("%s: pick = %+v, want a refusal", name, p)
 			}
@@ -213,6 +217,8 @@ func TestWakeCandidateThatFailsLeavesTheHostOut(t *testing.T) {
 		// The router goes on without it, and doesn't try to wake it again.
 		if p := pickFleetHost([]fleetCandidate{got}, req); p.Action != pickRefuse || !strings.Contains(p.Reason, c.want) {
 			t.Errorf("%s: pick = %+v", name, p)
+		} else if r := (&fleetRefusal{pick: p, candidates: []fleetCandidate{got}}).release("laptop"); r.Why != controller.WhyOffline {
+			t.Errorf("%s: the manager is told %+v, so runs wait for a host that can't start", name, r)
 		}
 	}
 }
@@ -525,6 +531,8 @@ func TestAsleepHostOnABusyMachineIsFullForTheRun(t *testing.T) {
 	}
 	if p := pickFleetHost(cands, medium); p.Action != pickRefuse || !strings.Contains(p.Reason, want) {
 		t.Fatalf("pick = %+v, want a refusal that says why", p)
+	} else if r := (&fleetRefusal{pick: p, candidates: cands}).release("laptop"); r.Why != "busy" {
+		t.Errorf("the manager is told %+v", r) // the machine may be free in a minute, so runs can wait for it
 	}
 	small := medium
 	small.Size = pickTestSize(t, "small")

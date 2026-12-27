@@ -238,6 +238,13 @@ test("an overflow PC's page has its queue wait and no other limit; an ordinary P
   assert.deepEqual(sent, ["/api/hosts/example-laptop/limits", { queueWaitSec: 120 }]);
   assert.equal(await wait.inputValue(), "2");
 
+  // A save that fails says so on the row alone: a toast is for a page that was left.
+  await page.route("**/api/hosts/*/limits", (route) => route.fulfill({ status: 502, json: { error: "no answer" } }));
+  await wait.fill("3");
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await page.getByRole("alert").getByText("Not saved", { exact: false }).waitFor();
+  assert.equal(await page.locator(".toast.bad").count(), 0);
+
   const plain = await hostPage(t, (state) => Object.assign(state, { priorities: { hosts: {} }, hostLimits: {} }));
   assert.equal(await plain.page.locator("form.limits").count(), 0);
 });

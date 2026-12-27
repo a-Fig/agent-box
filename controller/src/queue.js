@@ -187,9 +187,9 @@ function planLine({ now, tickets, live, prio, off, limits, paused, rooms, marks 
 
   // check, and whether t has waited long enough for h. Until it has, h holds no room for it either.
   const attempt = (t, h) => {
-    const got = check(t, h);
-    if ((got.why === "" || got.mayHold) && now < t.at + queueWait(t, h)) return { why: "queue-wait", mayHold: false };
-    return got;
+    const { why, mayHold } = check(t, h);
+    if ((why === "" || mayHold) && now < t.at + queueWait(t, h)) return { why: why || "queue-wait", mayHold: false };
+    return { why, mayHold };
   };
 
   // Whether t has reached its 1x-CPU pass budget on user-managed host h and room alone can start
@@ -247,7 +247,8 @@ function planLine({ now, tickets, live, prio, off, limits, paused, rooms, marks 
         p.why = "";
         break;
       }
-      if (p.why === "" || p.why === "off") p.why = why;
+      // A host held back only by its queue wait would take the run, so that wait is the reason.
+      if (p.why === "" || p.why === "off" || why === "queue-wait") p.why = why;
       if (mayHold && !held.has(h.id) && !holdingTickets.has(t) && holds === "") {
         if (rk === 0) {
           holds = h.id;
