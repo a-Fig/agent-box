@@ -768,7 +768,7 @@ func TestCloudProbeMappingAndPick(t *testing.T) {
 	srv.budget.CapUSD = 25.00
 	srv.mu.Unlock()
 	cand, _ = ch.probeStatus(context.Background())
-	if cand.Unavailable != "monthly cap reached ($25.03 of $25.00)" {
+	if cand.Unavailable != "monthly cap reached (~$25.03 of $25.00)" {
 		t.Fatalf("budget Unavailable = %q", cand.Unavailable)
 	}
 	if pick := pickFleetHost([]fleetCandidate{cand}, pickRequest{}); pick.Action != pickRefuse || !strings.Contains(pick.Reason, "monthly cap reached") {
@@ -1563,7 +1563,7 @@ func TestCloudMCPBoxRunLongJobSpawnsWatcherAndDeliversCostNotice(t *testing.T) {
 	if jobRes["isError"] != false || jobData["state"] != stateDone || jobData["exitCode"] != 0.0 || jobData["cost"] == nil {
 		t.Fatalf("box_job follow-up = %+v", jobRes)
 	}
-	if text := jobRes["content"].([]map[string]any)[0]["text"].(string); !strings.Contains(text, "cloud · ~$0.01 · $21.88 of $25.00 cap left") {
+	if text := jobRes["content"].([]map[string]any)[0]["text"].(string); !strings.Contains(text, "cloud · ~$0.01 · ~$21.88 of $25.00 cap left") {
 		t.Fatalf("box_job text missing cost line:\n%s", text)
 	}
 }
@@ -1636,22 +1636,22 @@ func TestCloudCostLineAndStructuredCost(t *testing.T) {
 		{
 			name: "normal",
 			cost: &cloudCost{Host: "cloud", Kind: "modal", USD: 0.012, MonthUSD: 3.12, CapUSD: 25, WarnAt: 0.75},
-			want: "cloud · ~$0.01 · $21.88 of $25.00 cap left",
+			want: "cloud · ~$0.01 · ~$21.88 of $25.00 cap left",
 		},
 		{
 			name: "warning at warnAt",
 			cost: &cloudCost{Host: "cloud", Kind: "modal", USD: 0.012, MonthUSD: 20.50, CapUSD: 25, WarnAt: 0.75},
-			want: "warning: cloud · ~$0.01 · $4.50 of $25.00 cap left",
+			want: "warning: cloud · ~$0.01 · ~$4.50 of $25.00 cap left",
 		},
 		{
 			name: "cap reached",
 			cost: &cloudCost{Host: "cloud", Kind: "modal", USD: 0.012, MonthUSD: 25.00, CapUSD: 25, WarnAt: 0.75},
-			want: "warning: cloud · ~$0.01 · monthly cap reached ($25.00 of $25.00)",
+			want: "warning: cloud · ~$0.01 · monthly cap reached (~$25.00 of $25.00)",
 		},
 		{
 			name: "uncapped",
 			cost: &cloudCost{Host: "cloud", Kind: "modal", USD: 0.012, MonthUSD: 3.12},
-			want: "cloud · ~$0.01 · $3.12 this month",
+			want: "cloud · ~$0.01 · ~$3.12 this month",
 		},
 	} {
 		if got := costLine(tc.cost); got != tc.want {
@@ -1666,7 +1666,7 @@ func TestCloudCostLineAndStructuredCost(t *testing.T) {
 		t.Fatalf("sandbox endMessage = %q", msg)
 	}
 	end.Cost.MonthUSD = 20.5
-	if msg := endMessage(rec, end); !strings.Contains(msg, "warning: cloud · ~$0.01 · $4.50 of $25.00 cap left") {
+	if msg := endMessage(rec, end); !strings.Contains(msg, "warning: cloud · ~$0.01 · ~$4.50 of $25.00 cap left") {
 		t.Fatalf("sandbox endMessage near the cap = %q", msg)
 	}
 
@@ -1705,7 +1705,7 @@ func TestCloudCostLineAndStructuredCost(t *testing.T) {
 	if !strings.Contains(string(rawSC), `"monthUSD":3.12`) {
 		t.Fatalf("cloud structuredContent missing cost: %s", rawSC)
 	}
-	if text := res["content"].([]map[string]any)[0]["text"].(string); !strings.Contains(text, "cloud · ~$0.01 · $21.88 of $25.00 cap left") {
+	if text := res["content"].([]map[string]any)[0]["text"].(string); !strings.Contains(text, "cloud · ~$0.01 · ~$21.88 of $25.00 cap left") {
 		t.Fatalf("cloud MCP text missing cost line:\n%s", text)
 	}
 	out.Reset()
@@ -1718,7 +1718,7 @@ func TestCloudCostLineAndStructuredCost(t *testing.T) {
 	if c := run(context.Background(), a, []string{"run", "--reason", "Verify CLI prints cloud cost line.", "--", "true"}, nil); c != 0 {
 		t.Fatalf("CLI box run exited %d: %s", c, errOut.String())
 	}
-	if !strings.Contains(errOut.String(), "box: cloud · ~$0.01 · $21.88 of $25.00 cap left") {
+	if !strings.Contains(errOut.String(), "box: cloud · ~$0.01 · ~$21.88 of $25.00 cap left") {
 		t.Fatalf("CLI stderr missing cost line:\n%s", errOut.String())
 	}
 }
@@ -1835,10 +1835,10 @@ func TestCloudStatusLinesAndWriteFleet(t *testing.T) {
 		})
 		want := "hosts: 3 available, 5 of 6 reachable\n" +
 			"  pc (pc/agents): priority 0, full, room 2 medium, GPU free, queue unknown\n" +
-			"  cloud-ok (modal, function): priority -1, 1/4 running · $3.12 of $25.00 this month\n" +
-			"  cloud-warn (modal, sandbox): priority -1, 2/4 running · $20.50 of $25.00 this month · warning\n" +
-			"  cloud-paused (modal, function): priority -1, 0/4 running · $3.12 of $25.00 this month · paused\n" +
-			"  cloud-capped (modal, function): priority -1, 0/4 running · $25.00 of $25.00 this month · cap reached\n" +
+			"  cloud-ok (modal, function): priority -1, 1/4 running · ~$3.12 of $25.00 this month\n" +
+			"  cloud-warn (modal, sandbox): priority -1, 2/4 running · ~$20.50 of $25.00 this month · warning\n" +
+			"  cloud-paused (modal, function): priority -1, 0/4 running · ~$3.12 of $25.00 this month · paused\n" +
+			"  cloud-capped (modal, function): priority -1, 0/4 running · ~$25.00 of $25.00 this month · cap reached\n" +
 			"  cloud-down (modal, function): priority -2, unavailable (dial tcp: connection refused)\n"
 		if out.String() != want {
 			t.Fatalf("writeFleet:\n%s\nwant:\n%s", out.String(), want)
@@ -1854,7 +1854,7 @@ func TestCloudStatusLinesAndWriteFleet(t *testing.T) {
 			},
 		})
 		wantZero := "hosts: 1 available, 1 of 1 reachable\n" +
-			"  cloud (modal, function): 1/4 running · $3.12 of $25.00 this month\n"
+			"  cloud (modal, function): 1/4 running · ~$3.12 of $25.00 this month\n"
 		if out.String() != wantZero {
 			t.Fatalf("writeFleet zero priority:\n%s\nwant:\n%s", out.String(), wantZero)
 		}
@@ -1883,7 +1883,7 @@ func TestCloudStatusLinesAndWriteFleet(t *testing.T) {
 		if c := run(context.Background(), a, []string{"hosts"}, nil); c != 0 {
 			t.Fatalf("box hosts exited %d", c)
 		}
-		wantCloud := "  overflow (modal, function): priority -1, 1/4 running · $3.12 of $25.00 this month"
+		wantCloud := "  overflow (modal, function): priority -1, 1/4 running · ~$3.12 of $25.00 this month"
 		if !strings.Contains(out.String(), wantCloud) {
 			t.Fatalf("box hosts = %q, want %q", out.String(), wantCloud)
 		}

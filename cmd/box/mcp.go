@@ -161,7 +161,7 @@ var jobOutput = obj(map[string]any{
 		"host":     str("Cloud host name."),
 		"kind":     str("Cloud backend kind."),
 		"usd":      map[string]any{"type": "number", "description": "Estimated cost of this run in USD."},
-		"monthUSD": map[string]any{"type": "number", "description": "Month-to-date spend on this cloud host in USD."},
+		"monthUSD": map[string]any{"type": "number", "description": "Estimated month-to-date spend on this cloud host in USD."},
 		"capUSD":   map[string]any{"type": "number", "description": "Monthly spend cap in USD, if set."},
 		"warnAt":   map[string]any{"type": "number", "description": "Warning threshold as a fraction of capUSD."},
 	}),

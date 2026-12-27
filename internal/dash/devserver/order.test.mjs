@@ -45,7 +45,7 @@ const host = (id, name, kind, line, priority) => ({ id, name, kind, state: "ok",
 const connections = [
   host("main-pc", "pc", "pc", "Shared · room for 2 medium", 0),
   host("lab", "lab", "pc", "Full · room for 4 medium", 0),
-  host("modal", "modal", "modal", "Ready · $3.16 of $25.00 this month", -2),
+  host("modal", "modal", "modal", "Ready · ~$3.16 of $25.00 this month", -2),
   { name: "controller", kind: "cloudflare", state: "ok", line: "On Cloudflare · 2,412 of 100,000 requests today", where: "https://controller.example.workers.dev" },
 ];
 const saved = { hosts: { "main-pc": 2, lab: 2, modal: 1 }, by: "owner", at: "2026-12-10T09:00:00Z" };
@@ -201,7 +201,7 @@ test("box app: a list that arrives while a form is typed in keeps the focus and 
   await until(page, [["pc", "lab"], ["modal"]]);
   await page.getByRole("button", { name: "Check again" }).waitFor();
   await refresh();
-  await page.locator(".tier .row", { hasText: "$3.16" }).getByRole("button", { name: "Change" }).click();
+  await page.locator(".tier .row", { hasText: "~$3.16" }).getByRole("button", { name: "Change" }).click();
   const cap = page.getByLabel("Monthly cap, USD");
   await cap.focus();
   await page.keyboard.type("10");
@@ -287,7 +287,7 @@ test("box app: a host is turned off and on, and says who turned it off", async (
   await until(page, [["pc", "lab"], ["modal"]]);
   assert.equal(await isOff(page, "modal"), true);
   assert.equal(await isOff(page, "lab"), false);
-  await page.locator(".tier .row", { hasText: "$3.16" }).getByText(/^Turned off .* by owner\. No laptop's box starts a run here\.$/).waitFor();
+  await page.locator(".tier .row", { hasText: "~$3.16" }).getByText(/^Turned off .* by owner\. No laptop's box starts a run here\.$/).waitFor();
   await turn(page, "lab", "off");
   await offNow(page, "lab", true);
   assert.equal(await page.evaluate(() => document.activeElement.dataset.key), "host-off-lab", "the focus stays on the switch");

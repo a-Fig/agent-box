@@ -11,7 +11,7 @@ import { settings, themeSwitch } from "./settings.js";
 import { connections } from "./connections.js";
 import { drift } from "./versions.js";
 import { host, hostKind, hostLink } from "./host.js";
-import { cloudStatus, cloudLink, cloudLine } from "./cloud.js";
+import { cloudStatus, cloudLink, cloudLine, spendText } from "./cloud.js";
 import { ours, askCloud } from "./laptop.js";
 import { syncTip, hint } from "./tip.js";
 
@@ -118,7 +118,7 @@ function fleetRow(m, r) {
 // A cloud host in this laptop's hosts.json that boxd has no report of, in box app: being asked, or as
 // it answered this laptop.
 function askedRow(c, r) {
-  const line = !c.state ? [icon("retry", "spin"), "Checking…"] : [h("span", { class: "dot " + ({ ok: "dot-on", warn: "dot-warn" }[c.state] || "dot-off") }), c.state === "down" ? "Not answering" : c.line];
+  const line = !c.state ? [icon("retry", "spin"), "Checking…"] : [h("span", { class: "dot " + ({ ok: "dot-on", warn: "dot-warn" }[c.state] || "dot-off") }), c.state === "down" ? "Not answering" : h("span", null, spendText(c.line, "inner"))];
   return h(
     "a",
     hint(hostKind(c).label + ": " + (c.line || "This laptop's box is asking it how it is."), { class: "menu-button side-host", href: cloudLink(c), "data-key": "host-cloud-" + c.name, "aria-current": r.name === "fleet" && r.key === "cloud/" + c.name ? "page" : null, onclick: () => setDrawer(false) }, "inner"),
@@ -135,7 +135,7 @@ function cloudRow(c, r) {
     "a",
     hint(hostKind(c).label + ": " + st.why, { class: "menu-button side-host", href: cloudLink(c), "data-key": "host-cloud-" + c.name, "aria-current": r.name === "fleet" && r.key === "cloud/" + c.name ? "page" : null, onclick: () => setDrawer(false) }, "inner"),
     icon(hostKind(c).icon),
-    h("span", { class: "label side-host-text" }, h("span", { class: "side-host-name truncate" }, c.name), h("span", { class: "side-host-line truncate" }, h("span", { class: "dot " + st.dot }), cloudLine(c))),
+    h("span", { class: "label side-host-text" }, h("span", { class: "side-host-name truncate" }, c.name), h("span", { class: "side-host-line truncate" }, h("span", { class: "dot " + st.dot }), h("span", null, spendText(cloudLine(c), "inner")))),
   );
 }
 

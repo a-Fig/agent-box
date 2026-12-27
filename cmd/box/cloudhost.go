@@ -177,18 +177,18 @@ func costLine(c *cloudCost) string {
 	}
 	if c.CapUSD <= 0 {
 		if c.MonthUSD > 0 {
-			return fmt.Sprintf("%s · ~$%.2f · $%.2f this month", host, c.USD, c.MonthUSD)
+			return fmt.Sprintf("%s · ~$%.2f · ~$%.2f this month", host, c.USD, c.MonthUSD)
 		}
 		return fmt.Sprintf("%s · ~$%.2f", host, c.USD)
 	}
 	if c.MonthUSD >= c.CapUSD {
-		return fmt.Sprintf("warning: %s · ~$%.2f · monthly cap reached ($%.2f of $%.2f)", host, c.USD, c.MonthUSD, c.CapUSD)
+		return fmt.Sprintf("warning: %s · ~$%.2f · monthly cap reached (~$%.2f of $%.2f)", host, c.USD, c.MonthUSD, c.CapUSD)
 	}
 	left := c.CapUSD - c.MonthUSD
 	if c.WarnAt > 0 && c.MonthUSD/c.CapUSD >= c.WarnAt {
-		return fmt.Sprintf("warning: %s · ~$%.2f · $%.2f of $%.2f cap left", host, c.USD, left, c.CapUSD)
+		return fmt.Sprintf("warning: %s · ~$%.2f · ~$%.2f of $%.2f cap left", host, c.USD, left, c.CapUSD)
 	}
-	return fmt.Sprintf("%s · ~$%.2f · $%.2f of $%.2f cap left", host, c.USD, left, c.CapUSD)
+	return fmt.Sprintf("%s · ~$%.2f · ~$%.2f of $%.2f cap left", host, c.USD, left, c.CapUSD)
 }
 
 func (c *cloudHost) makeCost(j cloudJob) *cloudCost {
@@ -445,7 +445,7 @@ func (c *cloudHost) probeStatus(ctx context.Context) (fleetCandidate, cloudProbe
 		cand.Unavailable = "cloud paused"
 	case p.Budget != nil && p.Budget.CapUSD > 0 && p.Budget.SpentUSD+p.Budget.RunningUSD >= p.Budget.CapUSD:
 		spent := p.Budget.SpentUSD + p.Budget.RunningUSD
-		cand.Unavailable = fmt.Sprintf("monthly cap reached ($%.2f of $%.2f)", spent, p.Budget.CapUSD)
+		cand.Unavailable = fmt.Sprintf("monthly cap reached (~$%.2f of $%.2f)", spent, p.Budget.CapUSD)
 	case p.Running >= p.MaxConcurrent:
 		cand.Unavailable = fmt.Sprintf("cloud busy (%d/%d running)", p.Running, p.MaxConcurrent)
 	}

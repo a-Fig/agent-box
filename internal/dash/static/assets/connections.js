@@ -10,7 +10,7 @@ import { S, cloudID, changed, post, toast, inApp, call } from "./store.js";
 import { section, empty, confirmDialog } from "./views.js";
 import { hostKind } from "./host.js";
 import { row, group } from "./settings.js";
-import { cloudLine } from "./cloud.js";
+import { cloudLine, spendText } from "./cloud.js";
 import { configured, probe, forget } from "./laptop.js";
 import { tiersOf, numbers, orderList, orderBusy, orderSaver } from "./order.js";
 
@@ -379,7 +379,7 @@ function connectedSections() {
 function checkingLine(c) {
   const seen = c.kind !== "pc" && c.id && S.cloudHosts.get(c.name);
   const last = c.line || (seen ? cloudLine(seen) : "");
-  return [icon("retry", "spin conn-checking"), " ", last ? last + " · checking…" : "Checking…" + (c.kind === "modal" ? " Modal can take 10 seconds to start its runner." : "")];
+  return [icon("retry", "spin conn-checking"), " ", last ? spendText(last + " · checking…", "spend-" + c.name) : "Checking…" + (c.kind === "modal" ? " Modal can take 10 seconds to start its runner." : "")];
 }
 
 function connectionRow(c, handle = null, arrows = null) {
@@ -423,7 +423,7 @@ function connectionRow(c, handle = null, arrows = null) {
         "div",
         null,
         h("div", { class: "row-title conn-name" }, handle, kindIcon(c.kind), c.name, h("span", { class: "badge badge-outline" }, k?.label || c.kind)),
-        h("p", { class: "row-description" }, c.checking ? checkingLine(c) : [h("span", { class: "dot " + (DOTS[c.state] || "dot-off") }), " ", c.line || ""], c.where ? h("span", { class: "muted" }, " · " + c.where) : null),
+        h("p", { class: "row-description" }, c.checking ? checkingLine(c) : [h("span", { class: "dot " + (DOTS[c.state] || "dot-off") }), " ", spendText(c.line || "", "spend-" + c.name)], c.where ? h("span", { class: "muted" }, " · " + c.where) : null),
         offLine(c.id),
       ),
       controls.length ? h("div", { class: "row-control conn-actions" }, controls) : null,

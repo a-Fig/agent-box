@@ -366,9 +366,9 @@ func writeFleetHost(w io.Writer, host fleetHostStatus, showPriority bool) {
 		parts := []string{fmt.Sprintf("%d/%d running", host.Running, host.MaxConcurrent)}
 		if b := host.Budget; b != nil {
 			if b.CapUSD > 0 {
-				parts = append(parts, fmt.Sprintf("$%.2f of $%.2f this month", b.SpentUSD, b.CapUSD))
+				parts = append(parts, fmt.Sprintf("~$%.2f of $%.2f this month", b.SpentUSD, b.CapUSD))
 			} else {
-				parts = append(parts, fmt.Sprintf("$%.2f this month", b.SpentUSD))
+				parts = append(parts, fmt.Sprintf("~$%.2f this month", b.SpentUSD))
 			}
 		}
 		if host.Paused {
