@@ -545,8 +545,11 @@ func (c *cloudHost) start(ctx context.Context, o RunOpts, sz mode.Size, prepared
 		// Modal answers a request that has taken over 150 seconds with 303, and goes on with it: the
 		// job can turn up some seconds later (#876).
 		var se *cloudHTTPStatusError
-		if errors.As(err, &se) && se.status == http.StatusSeeOther && c.jobStarted(ctx, bareID, cloudRetryFor) {
-			return follow()
+		if errors.As(err, &se) && se.status == http.StatusSeeOther {
+			fmt.Fprintf(c.app.Err, "box: the upload took too long for %s to answer; looking for job %s for up to %s\n", c.host.Name, pubID.ID, shortDuration(cloudRetryFor))
+			if c.jobStarted(ctx, bareID, cloudRetryFor) {
+				return follow()
+			}
 		}
 		if ctx.Err() != nil {
 			return unconfirmed, nil, ctx.Err()

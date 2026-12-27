@@ -1003,8 +1003,11 @@ func TestCloudPassingFailuresDontEndTheRun(t *testing.T) {
 		srv, a, _, dir := newRun(t)
 		srv.startLost, srv.failJobGets = 303, slices.Repeat([]int{404}, 100000)
 		r, err := a.Run(context.Background(), RunOpts{Dir: dir, Cmd: []string{"go", "test"}, Reason: "Vanished job test."})
-		if err == nil || !strings.Contains(err.Error(), "could not be confirmed") || r.Job == "" || srv.startHits != 1 {
+		if err == nil || !strings.Contains(err.Error(), "could not be confirmed") || srv.startHits != 1 {
 			t.Fatalf("Run = %+v, err=%v, starts=%d", r, err, srv.startHits)
+		}
+		if said := fmt.Sprint(a.Err); r.Job == "" || !strings.Contains(said, "looking for job "+r.Job) {
+			t.Errorf("nothing says which job is looked for: %q", said)
 		}
 	})
 
