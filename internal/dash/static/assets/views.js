@@ -148,9 +148,12 @@ function hostLinkEl(id) {
   const o = hostOf(id);
   return o.href ? h("a", { href: o.href }, o.name) : o.name;
 }
-// The hosts to filter Jobs by, as [machine, name].
+// The hosts to filter Jobs by, as [machine, name]: those that report, and cloud hosts that only have
+// jobs, as after a restart of boxd, which forgets the hosts but not their jobs (#846).
 function hostChoices() {
-  return [...S.machines.keys(), ...[...S.cloudHosts.keys()].map((n) => CLOUD_MACHINE + n)].map((id) => [id, hostOf(id).name]);
+  const cloud = [...S.jobs.values()].map((j) => j.machine).filter(isCloud);
+  const ids = new Set([...S.machines.keys(), ...[...S.cloudHosts.keys()].map((n) => CLOUD_MACHINE + n), ...cloud.sort()]);
+  return [...ids].map((id) => [id, hostOf(id).name]);
 }
 function jobHost(j) {
   const tip = j.state === "queued" ? "The host whose queue it waits in." : (j.endedAt ? "The host it ran on" : "The host it runs on") + (isCloud(j.machine) ? ", in the cloud." : ".");
@@ -1411,7 +1414,10 @@ const jobs = {
     const shown = known.filter(matches).sort((a, b) => Date.parse(b.startedAt) - Date.parse(a.startedAt));
     const live = shown.filter((j) => j.state === "running" || j.state === "paused");
     const waiting = shown.filter((j) => j.state === "queued").sort((a, b) => a.position - b.position);
-    const done = shown.filter((j) => j.state === "done" || j.state === "lost");
+    // The state has 50 of the PC's jobs and 50 of the cloud's, which can go further back than the
+    // jobs loaded: those wait for Show older, as the jobs before them do (#846).
+    const oldest = list.more ? Date.parse(list.jobs.at(-1).startedAt) : -Infinity;
+    const done = shown.filter((j) => (j.state === "done" || j.state === "lost") && Date.parse(j.startedAt) >= oldest);
     const kids = [];
     if (list.error) kids.push(h("div", { class: "banner banner-bad" }, icon("alert"), h("div", null, "Couldn't load finished jobs: " + list.error + " ", h("button", { class: "btn btn-xs btn-outline", onclick: () => fetchJobs() }, "Try again"))));
     if (live.length) kids.push(section("Running", String(live.length), h("div", { class: "group" }, live.map(finishedRow))));
@@ -1428,7 +1434,7 @@ const jobs = {
     }
     if (!live.length && !waiting.length && !done.length) {
       if (list.loading) kids.push(empty("retry", "Loading jobs…", null));
-      else if (filtered) kids.push(empty("search", "No jobs match", isCloud(F.machine) && !S.cloud ? "Only the 50 newest cloud jobs are kept, and none of them match." : "Try another search, or clear the filters.", h("button", { class: "btn btn-sm btn-outline", onclick: clearFilters }, "Clear filters")));
+      else if (filtered) kids.push(empty("search", "No jobs match", "Try another search, or clear the filters.", h("button", { class: "btn btn-sm btn-outline", onclick: clearFilters }, "Clear filters")));
       else kids.push(empty("list", "No jobs yet", "When an agent runs something with box run, it shows here with its reason."));
     }
     // Taking the finished section out and back in would lay it all out again, so what is above it
