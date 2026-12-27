@@ -51,6 +51,29 @@ test("the queue outlives the Worker's memory, and a check that changes nothing w
   }
 });
 
+test("a ticket nobody asks about stays asleep when the Worker is loaded again (#866)", async () => {
+  const c = await setup({ start: START });
+  const check = () => c.v1("/v1/queue/check", { method: "POST", body: JSON.stringify({ jobs: [JOB] }) });
+  const reloaded = async (seconds) => {
+    const again = new Fleet({ storage: c.storage }, {}, { now: () => new Date(Date.parse(START) + seconds * 1000) });
+    const res = await again.fetch(new Request("https://ctl.example/v1/fleet", { headers: { "x-controller-role": "client" } }));
+    return (await res.json()).queue.map((t) => [t.job, t.asleep ?? false]);
+  };
+  try {
+    await c.v1("/v1/hosts/example-pc/off", { method: "PUT", token: HOST_TOKEN, body: '{"off":true}' });
+    for (const job of ["web.1", JOB]) await c.v1("/v1/queue", { method: "POST", body: ticket(job) });
+    for (let i = 0; i < 8; i++) { // box asks about one of them every 15 seconds
+      c.advance(15_000);
+      await check();
+      assert.deepEqual((await reloaded((i + 1) * 15 + 14)).find(([job]) => job === JOB), [JOB, false], `asked ${i + 1} times`);
+    }
+    assert.deepEqual(await reloaded(120), [[JOB, false], ["web.1", true]]);
+    assert.deepEqual(await reloaded(181), [["web.1", true], [JOB, true]]);
+  } finally {
+    c.close();
+  }
+});
+
 test("the queue takes at most 200 tickets", async () => {
   const c = await setup({ start: START });
   try {

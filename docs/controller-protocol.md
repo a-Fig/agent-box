@@ -157,6 +157,7 @@ Returns daily controller request usage against the free-tier budget.
   - `requests` (`int`): requests that reached the Durable Object today. Health checks and requests the Worker refuses itself (401, 403, 404, 405, 413) aren't counted, though Cloudflare counts them against the 100k/day too. Durable Object SQLite on Free also allows 100k rows written a day; each `PUT` writes about 2 rows and each read 1, so on a busy fleet that limit comes first.
   - `limit` (`int`): daily request ceiling (e.g. `100000`)
   - A control poll that finds nothing writes no row: it is held in the Durable Object's memory and added with the next request that writes. If the object is evicted in between, those polls go uncounted.
+  - A run waiting in the queue writes about 2 rows a minute while its computer asks about it, so that a reload of the object doesn't make a run nobody asks about look awake (#866).
 
 ### `GET /v1/hosts/{id}/commands`
 
@@ -328,5 +329,5 @@ Behind the Access check, for an owner (fixtures [`page-command-queued.json`](pro
 
 - **Host pushes (`boxd`):** `boxd` pushes to `PUT /v1/hosts/{id}/state` on state change at most once every `15s`, plus a `60s` heartbeat when idle (~2k–3k requests/day per host).
 - **Failure backoff:** Failed `PUT` attempts back off starting at `60s` up to `5m` (`300s`).
-- **Waiting runs:** each computer with a run in the fleet's queue sends one `POST /v1/queue/check` every 15s, however many it has there. A check that changes nothing writes no row. A run that never waits costs four requests.
+- **Waiting runs:** each computer with a run in the fleet's queue sends one `POST /v1/queue/check` every 15s, however many it has there. A check that changes nothing writes no row, but for the time each waiting run was last asked about, saved about twice a minute. A run that never waits costs four requests.
 - **Client reads (`box`, `box app`, `box ui`):** Clients only query `GET /v1/hosts` when a host is unreachable directly over the tailnet, keeping steady-state controller traffic low.
