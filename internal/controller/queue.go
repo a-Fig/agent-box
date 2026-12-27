@@ -504,7 +504,7 @@ func (s *MemServer) dropLocked(job string) {
 // endMarksLocked lets runs go to host again.
 func (s *MemServer) endMarksLocked(host string, now time.Time) {
 	for _, gpu := range []bool{false, true} {
-		if m, ok := s.marks[markKey(host, gpu)]; ok {
+		if m, ok := s.marks[markKey(host, gpu)]; ok && now.Before(m.until) {
 			m.until = now
 			s.marks[markKey(host, gpu)] = m
 		}

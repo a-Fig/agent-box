@@ -603,6 +603,7 @@ func (a *App) recordStart(ticket string, st startingJob, source *dash.SourceRevi
 		return err
 	}
 	next := rec
+	next.Moved = "" // set when another process records this start too
 	next.Job, next.MovedFrom, next.Host, next.Queued, next.New = st.Job, ticket, st.Host, false, st.New
 	if source != nil {
 		next.Source = source
@@ -695,7 +696,7 @@ func (a *App) ticketPlace(ctx context.Context, job string) (t dash.Ticket, found
 // started. With no answer from the manager it is cancelled all the same: only this device starts
 // it, and the ticket is dropped when it is a day old.
 func (a *App) cancelTicket(ctx context.Context, job string) (started string) {
-	if ans, err := a.dropTicket(ctx, job); err != nil || ans.State == controller.TicketStarted {
+	if ans, err := a.dropTicket(ctx, job); err != nil || ans.State == controller.TicketStarted || a.exists(job, ".starting") {
 		a.awaitStart(ctx, job)
 	}
 	if next, _ := a.startedAs(job); next != "" {

@@ -471,8 +471,13 @@ func TestStartCutOffIsFoundByEveryCommand(t *testing.T) {
 			t.Fatalf("startTurn = %v; started %d", err, len(e.beta.startJobs))
 		}
 		if confirmed {
-			if l, err := e.a.lookupJob(r.Job); err != nil || l.ticket || l.id.ID != pub.ID || l.host != "beta" {
-				t.Fatalf("lookupJob = %+v, %v", l, err)
+			for range 2 { // two commands may find it at once
+				if l, err := e.a.lookupJob(r.Job); err != nil || l.ticket || l.id.ID != pub.ID || l.host != "beta" {
+					t.Fatalf("lookupJob = %+v, %v", l, err)
+				}
+				if err := e.a.recordStart(r.Job, startingJob{Job: pub.ID, Host: &host}, nil); err != nil || e.a.movedTo(pub.ID) != "" {
+					t.Fatalf("recordStart = %v; the job moved to %q", err, e.a.movedTo(pub.ID))
+				}
 			}
 			continue
 		}

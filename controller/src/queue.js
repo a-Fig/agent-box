@@ -451,7 +451,7 @@ export class Queue {
   #endMarks(host, now) {
     for (const gpu of [false, true]) {
       const mark = this.#marks.get(markKey(host, gpu));
-      if (mark) mark.until = now;
+      if (mark && now < mark.until) mark.until = now;
     }
   }
 
