@@ -70,6 +70,9 @@ test("a machine that reports itself has one row, which says it is asleep once it
   page = await open(t, "#overview", (s) => seen(s, true, 30));
   assert.equal(await row(page).textContent(), "Asleep · no room");
   assert.equal(await side(page).count(), 0);
+  await page.locator('[data-key="host-laptop"]').click();
+  await page.locator("#content").getByText("No job goes there now: " + why + ".").waitFor();
+  await page.getByText("2.6 GiB of 15.4 GiB").waitFor();
 });
 
 test("box app asks the overflow hosts as it opens, so that box reports them", async (t) => {

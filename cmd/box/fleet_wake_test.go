@@ -286,10 +286,11 @@ func TestOverflowHostIsReportedToBoxd(t *testing.T) {
 		st   wake.State
 		want dash.OverflowHost
 	}{
-		"full":   {wake.State{Runtime: wake.Off, Since: wakeTestNow, Machine: &machine}, dash.OverflowHost{Asleep: true, NoRoom: "2.6GiB RAM free, and a mini box needs 1GiB with 3.0GiB kept back"}},
-		"roomy":  {wake.State{Runtime: wake.Off, Since: wakeTestNow, Machine: &roomy}, dash.OverflowHost{Asleep: true, Size: "medium"}},
-		"failed": {wake.State{Runtime: wake.Failed, Reason: "no such distro", Since: wakeTestNow}, dash.OverflowHost{Asleep: true, Failed: "no such distro"}},
-		"awake":  {wake.State{Runtime: wake.Ready, Since: wakeTestNow, Machine: &machine}, dash.OverflowHost{}},
+		"full":            {wake.State{Runtime: wake.Off, Since: wakeTestNow, Machine: &machine}, dash.OverflowHost{Asleep: true, NoRoom: "2.6GiB RAM free, and a mini box needs 1GiB with 3.0GiB kept back"}},
+		"roomy":           {wake.State{Runtime: wake.Off, Since: wakeTestNow, Machine: &roomy}, dash.OverflowHost{Asleep: true, Size: "medium"}},
+		"failed":          {wake.State{Runtime: wake.Failed, Reason: "no such distro", Since: wakeTestNow}, dash.OverflowHost{Asleep: true, Failed: "no such distro"}},
+		"failed long ago": {wake.State{Runtime: wake.Failed, Reason: "no such distro", Since: wakeTestNow.Add(-wakeRetryAfter), Machine: &roomy}, dash.OverflowHost{Asleep: true, Size: "medium"}},
+		"awake":           {wake.State{Runtime: wake.Ready, Since: wakeTestNow, Machine: &machine}, dash.OverflowHost{}},
 	} {
 		c.want.ID, c.want.Name = "laptop", "laptop"
 		if m := c.st.Machine; m != nil {

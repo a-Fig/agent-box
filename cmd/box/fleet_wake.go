@@ -45,7 +45,7 @@ func (a *App) reportOverflow(ctx context.Context, host fleetHost, st wake.State)
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cloudUsageTimeout)
 	defer cancel()
 	o := dash.OverflowHost{ID: notesID(host.Name, host.ControllerID), Name: host.Name, Asleep: st.Asleep()}
-	if st.Runtime == wake.Failed {
+	if noWake(st, a.clock()) != "" { // later, box tries it again
 		o.Failed = st.Reason
 	}
 	if m := st.Machine; m != nil {

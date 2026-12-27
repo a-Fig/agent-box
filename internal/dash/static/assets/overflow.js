@@ -9,7 +9,7 @@ import { section, empty } from "./views.js";
 import { row, group } from "./settings.js";
 import { queueWaitSection } from "./cloud.js";
 
-export { overflowHosts, overflowOf, overflowState, overflowLink, overflowPage };
+export { overflowHosts, overflowOf, overflowState, overflowLink, overflowNow, overflowPage };
 
 const KEY = "overflow/";
 
@@ -40,6 +40,21 @@ function overflowState(o) {
 
 const value = (v) => h("span", { class: "num settings-value" }, v);
 
+// What its waker last said: whether a job can go there, and the machine behind that.
+function overflowNow(o) {
+  const st = overflowState(o);
+  return section(
+    "Now",
+    h("span", null, timeEl("ago", o.reportedAt, "read "), o.reportedBy ? " by " + o.reportedBy : ""),
+    group([
+      row(o.asleep ? "Takes jobs" : "Awake", st.why, o.asleep ? value(o.failed || o.noRoom ? "Not now" : o.size ? "Up to " + o.size : "If they fit") : null),
+      o.memTotal ? row("Memory free", "3 GiB is kept back, so a mini job needs 4 GiB free, a small one 5 and a medium one 7.", value(bytes(o.memFree || 0) + " of " + bytes(o.memTotal))) : null,
+      o.memTotal ? row("CPU in use", "Two CPUs stay with the owner.", value(Math.round(o.cpuPct || 0) + "%")) : null,
+      o.diskFree ? row("Disk free", "10 GiB stays free.", value(bytes(o.diskFree))) : null,
+    ].filter(Boolean)),
+  );
+}
+
 function overflowPage(el, key) {
   const o = S.overflow.get(key.slice(KEY.length));
   if (!o) {
@@ -57,16 +72,7 @@ function overflowPage(el, key) {
         h("span", { class: "host-ico" }, icon("monitor")),
         h("div", { class: "host-title" }, h("div", { class: "host-name" }, h("h2", null, o.name), h("span", { class: "badge badge-outline" }, h("span", { class: "dot " + st.dot }), st.label)), h("p", null, "Someone's own computer. It sleeps until a job that fits in what they leave free needs it.")),
       ),
-      section(
-        "Now",
-        h("span", null, timeEl("ago", o.reportedAt, "read "), o.reportedBy ? " by " + o.reportedBy : ""),
-        group([
-          row(o.asleep ? "Takes jobs" : "Awake", st.why, o.asleep ? value(o.failed || o.noRoom ? "Not now" : o.size ? "Up to " + o.size : "If they fit") : null),
-          o.memTotal ? row("Memory free", "3 GiB is kept back, so a mini job needs 4 GiB free, a small one 5 and a medium one 7.", value(bytes(o.memFree || 0) + " of " + bytes(o.memTotal))) : null,
-          o.memTotal ? row("CPU in use", "Two CPUs stay with the owner.", value(Math.round(o.cpuPct || 0) + "%")) : null,
-          o.diskFree ? row("Disk free", "10 GiB stays free.", value(bytes(o.diskFree))) : null,
-        ].filter(Boolean)),
-      ),
+      overflowNow(o),
       queueWaitSection({ id: o.id, name: o.name, config: { overflow: true } }),
     ),
   );
