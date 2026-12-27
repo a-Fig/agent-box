@@ -103,6 +103,8 @@ type App struct {
 	Push     Pusher
 	Spawn    func(stateDir, job string) error
 	StateDir string
+	// SpawnLater starts the detached process that keeps box later's line (later.go).
+	SpawnLater func(stateDir string) error
 	// SendNotes starts sending box tell's unsent notes and returns at once (tell.go); nil leaves
 	// them unsent.
 	SendNotes func()
@@ -155,6 +157,7 @@ func newApp() *App {
 		Browse:     browse,
 		Spawn:      spawnWatcher,
 		StateDir:   defaultStateDir(),
+		SpawnLater: spawnLater,
 	}
 	a.SendNotes = func() { spawnTellSend(a.tellDir()) }
 	r.hosts = a.configuredHosts
