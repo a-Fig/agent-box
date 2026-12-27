@@ -161,7 +161,10 @@ test("Repo lists a repo whose jobs aren't loaded", async (t) => {
 });
 
 test("the address keeps the filters: a reload, a job and back, the sidebar's Jobs, and Clear", async (t) => {
-  const { page } = await jobsPage(t);
+  const { page, state } = await jobsPage(t);
+  // The fixture's jobs change with the time of day, so the search is one that has a match.
+  const q = state.jobs.find((j) => j.state === "done" && j.exit === 0).command.split(" ").slice(0, 2).join(" ");
+  const filters = "#jobs?" + new URLSearchParams({ q, result: "pass" });
   const hash = () => page.evaluate(() => location.hash);
   const count = await finished(page).locator("a.row").count();
   const result = page.getByLabel("Result", { exact: true });
@@ -169,25 +172,25 @@ test("the address keeps the filters: a reload, a job and back, the sidebar's Job
   const clear = page.getByRole("button", { name: "Clear", exact: true });
   assert.equal(await clear.count(), 0);
   await result.selectOption("pass");
-  await search.fill("go test");
-  await page.waitForFunction(() => location.hash === "#jobs?q=go+test&result=pass");
+  await search.fill(q);
+  await page.waitForFunction((f) => location.hash === f, filters);
   await page.reload();
   await finished(page).locator("a.row").first().waitFor();
-  assert.equal(await search.inputValue(), "go test");
+  assert.equal(await search.inputValue(), q);
   assert.equal(await result.inputValue(), "pass");
   await finished(page).locator("a.row").first().click();
   await page.getByRole("link", { name: "Jobs", exact: true }).and(page.locator(".back")).click();
   await finished(page).locator("a.row").first().waitFor();
-  assert.equal(await hash(), "#jobs?q=go+test&result=pass");
+  assert.equal(await hash(), filters);
   // A search left within its pause doesn't write over the next page's address.
-  await search.fill("go");
+  await search.fill(q.slice(0, 2));
   await page.locator('[data-key="nav-history"]').click();
   await page.waitForTimeout(400);
   assert.equal(await hash(), "#history");
   await page.goBack();
   await result.waitFor();
   assert.equal(await result.inputValue(), "pass");
-  assert.equal(await search.inputValue(), "go test");
+  assert.equal(await search.inputValue(), q);
   await page.locator('[data-key="nav-jobs"]').click();
   await page.waitForFunction(() => location.hash === "#jobs" && !document.querySelector(".filters .on"));
   assert.equal(await search.inputValue(), "");
@@ -232,8 +235,28 @@ test("a cloud host that hasn't reported since boxd restarted can still be filter
     return { cloud: [], jobs: [...jobs, { ...j, key: j.key + "-cloud", machine: "cloud/modal" }] };
   });
   await page.getByLabel("Host", { exact: true }).selectOption("cloud/modal");
-  await finished(page).locator("a.row").first().waitFor();
+  await frame(page);
   assert.equal(await finished(page).locator("a.row").count(), 1);
+});
+
+test("a cloud job older than the jobs loaded waits for Show older, as the jobs before it do", async (t) => {
+  let old;
+  const { page } = await jobsPage(t, undefined, ({ jobs }) => {
+    const j = jobs.find((x) => x.state === "done");
+    old = { ...j, key: j.key + "-cloud", machine: "cloud/modal", startedAt: "2020-01-01T00:00:00Z", endedAt: "2020-01-01T00:01:00Z" };
+    return { jobs: [...jobs, old] };
+  });
+  await page.route("**/api/jobs?*", async (route) => {
+    const body = await (await route.fetch()).json();
+    await route.fulfill({ json: { ...body, more: !route.request().url().includes("before=") } });
+  });
+  await page.reload();
+  const row = finished(page).locator(`[data-key="job-${old.key}"]`);
+  const older = page.getByRole("button", { name: "Show older" });
+  await older.waitFor();
+  assert.equal(await row.count(), 0);
+  await older.click();
+  await row.waitFor();
 });
 
 test("a running job's badge has no animation: one costs a tenth of a core for as long as a job runs", async (t) => {

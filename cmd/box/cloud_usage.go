@@ -76,7 +76,7 @@ func (c *cloudHost) reportJobStart(ctx context.Context, id jobID, m jobMeta, siz
 
 // reportJobEnd reports a job's end as the runner has it: done, cancelled or lost. The run itself,
 // its watcher and a cancel call it; a job none of those sees end shows as lost. boxd has the rest
-// from the start's report, unless it restarted since: then the watch record gives what it can.
+// from the start's report, unless that never reached it: then the watch record gives what it can.
 func (c *cloudHost) reportJobEnd(ctx context.Context, id jobID, j cloudJob) {
 	_, ended := j.times(id.Bare, c.app.Now().UTC())
 	code := 0

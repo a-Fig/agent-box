@@ -1296,7 +1296,10 @@ const jobs = {
     const shown = known.filter(matches).sort((a, b) => Date.parse(b.startedAt) - Date.parse(a.startedAt));
     const live = shown.filter((j) => j.state === "running" || j.state === "paused");
     const waiting = shown.filter((j) => j.state === "queued").sort((a, b) => a.position - b.position);
-    const done = shown.filter((j) => j.state === "done" || j.state === "lost");
+    // The state has 50 of the PC's jobs and 50 of the cloud's, which can go further back than the
+    // jobs loaded: those wait for Show older, as the jobs before them do (#846).
+    const oldest = list.more ? Date.parse(list.jobs.at(-1).startedAt) : -Infinity;
+    const done = shown.filter((j) => (j.state === "done" || j.state === "lost") && Date.parse(j.startedAt) >= oldest);
     const kids = [];
     if (list.error) kids.push(h("div", { class: "banner banner-bad" }, icon("alert"), h("div", null, "Couldn't load finished jobs: " + list.error + " ", h("button", { class: "btn btn-xs btn-outline", onclick: () => fetchJobs() }, "Try again"))));
     if (live.length) kids.push(section("Running", String(live.length), h("div", { class: "group" }, live.map(finishedRow))));
