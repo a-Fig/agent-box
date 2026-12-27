@@ -156,15 +156,17 @@ func TestKeptFilesWhileAnotherBoxStarts(t *testing.T) {
 	}
 }
 
-// When the kept files are over their limit, a new job's stay, however short a time it asked for:
-// a file dated back to expire sooner isn't older (#693).
-func TestKeptFilesPruneKeepsNewShortLivedFiles(t *testing.T) {
+// Over the limit, the files saved longest ago go first. Files just saved stay, however short a time
+// their job asked for and however long ago it was queued (#693).
+func TestKeptFilesPruneKeepsFilesJustSaved(t *testing.T) {
 	f, w, j := keptLogSetup(t, "output")
-	old := filepath.Join(w.Logs.Dir, "a.20261123-000000-aaaa.files.tgz")                               // asked for 7 days
+	old := filepath.Join(w.Logs.Dir, "a.20991231-000000-aaaa.files.tgz")                               // asked for 7 days
 	if err := errors.Join(os.WriteFile(old, nil, 0o600), os.Truncate(old, keptFilesMax)); err != nil { // sparse
 		t.Fatal(err)
 	}
-	at := w.Logs.Now().Add(-24 * time.Hour)
+	now := time.Now()
+	w.Logs.Now = func() time.Time { return now }
+	at := now.Add(-24 * time.Hour)
 	os.Chtimes(old, at, at)
 	f.set(func() {
 		f.files = map[string]string{
@@ -177,10 +179,18 @@ func TestKeptFilesPruneKeepsNewShortLivedFiles(t *testing.T) {
 	}
 	file, _, err := w.Logs.Files(j, keptArchive)
 	if err != nil {
-		t.Fatalf("the new job's files are gone: %v", err)
+		t.Fatalf("the files just saved are gone: %v", err)
 	}
 	file.Close()
 	if _, err := os.Stat(old); !errors.Is(err, fs.ErrNotExist) {
-		t.Errorf("the older job's files stayed: %v", err)
+		t.Errorf("the files saved a day before stayed: %v", err)
+	}
+	// They expire when the job asked, by a prune too.
+	now = now.Add(48*time.Hour + time.Minute)
+	w.Logs.mu.Lock()
+	w.Logs.pruneFiles(keptArchive)
+	w.Logs.mu.Unlock()
+	if left, _ := filepath.Glob(filepath.Join(w.Logs.Dir, "*.files.tgz")); len(left) != 0 {
+		t.Errorf("left after 48 hours: %v", left)
 	}
 }

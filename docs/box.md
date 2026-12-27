@@ -278,7 +278,7 @@ SDK is likewise fetched lazily into `/cache` (~1 GB on first build, [DESIGN.md](
   for one run, 7 days at most, and `"keep_for"` in [`hosts.json`](#settings-and-several-hosts) changes the default
   for this computer (#855).
   - **On your own hosts** the archive is `/work/.box/<job>.files.tgz` (ones older than 10 minutes are
-    cleaned first), and `boxd` copies it to `/var/lib/agent-box/logs` (2 GiB total cap, oldest evicted
+    cleaned first), and `boxd` copies it to `/var/lib/agent-box/logs` (8 GiB total cap, oldest evicted
     first). A `boxd` from before 2026-12-27 keeps it 7 days whatever the run asked.
   - **On cloud hosts** the job uploads the archive to the fleet controller's R2 bucket
     ([cloud.md](cloud.md#files-cloud-runs-keep)). Without one, a run with `--keep` goes only to your own

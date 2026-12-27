@@ -1,7 +1,6 @@
 package boxd
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -165,7 +164,7 @@ type keptLog struct {
 	size  int64
 	fail  bool
 	mod   time.Time
-	job   string // an archive's job ID, which starts with when the job began
+	age   time.Duration // how long it is kept from mod
 }
 
 // logs lists the kept logs, or those of job when it isn't "". With k.mu held.
@@ -185,7 +184,7 @@ func (k *LogKeeper) logs(job string) []keptLog {
 		if err != nil || serr != nil {
 			continue
 		}
-		out = append(out, keptLog{path: p, start: start, size: st.Size(), fail: fail, mod: st.ModTime()})
+		out = append(out, keptLog{path: p, start: start, size: st.Size(), fail: fail, mod: st.ModTime(), age: keptLogsFor})
 	}
 	return out
 }
@@ -200,18 +199,17 @@ func (k *LogKeeper) prune() {
 			os.Remove(p)
 		}
 	}
-	k.sweep(k.logs(""), keptLogsFor, keptLogsMax)
+	k.sweep(k.logs(""), keptLogsMax)
 }
 
-// sweep deletes the files past age, then the oldest until the rest fit limit, failed jobs' last.
-// An archive is as old as its job: its file's time says when it expires, and one kept for 48 hours
-// is dated 5 days back, so by that time each new one was the first to go (#693). With k.mu held.
-func (k *LogKeeper) sweep(files []keptLog, age time.Duration, limit int64) {
+// sweep deletes the files past their age, then the oldest until the rest fit limit, failed jobs'
+// last. With k.mu held.
+func (k *LogKeeper) sweep(files []keptLog, limit int64) {
 	now := k.Now()
 	var kept []keptLog
 	var total int64
 	for _, l := range files {
-		if now.Sub(l.mod) > age {
+		if now.Sub(l.mod) > l.age {
 			os.Remove(l.path)
 			continue
 		}
@@ -225,7 +223,7 @@ func (k *LogKeeper) sweep(files []keptLog, age time.Duration, limit int64) {
 			}
 			return -1
 		}
-		return cmp.Or(strings.Compare(a.job, b.job), a.mod.Compare(b.mod))
+		return a.mod.Compare(b.mod)
 	})
 	for _, l := range kept {
 		if total <= limit {
