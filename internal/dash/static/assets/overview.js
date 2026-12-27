@@ -8,7 +8,7 @@ import { S, cloudID, jobsOf, noTray, trayAlive } from "./store.js";
 import { hint } from "./tip.js";
 import { fleetLine } from "./use.js";
 import { hostKind, hostLink } from "./host.js";
-import { cloudLink, cloudRunning, cloudStatus, spendLine, spendText } from "./cloud.js";
+import { cloudLink, cloudRunning, cloudStatus, queueWait, spendLine, spendText } from "./cloud.js";
 import { banners, cancelJob, control, elapsed, enforcerName, hostOf, isCloud, jobLink, modeLabel, modeSwitch, queued, queueLines, ranOn, result, roomFor, roomHeld, section, sizeLabel, untitled, waitFacts, HELD, RESULT_HINTS } from "./views.js";
 
 export { overview };
@@ -95,6 +95,12 @@ function laneHead({ icon: ico, name, href, key, state, cls = "", tip, use, end }
 const isOff = (id) => id in (S.hostsOff || {});
 const OFF = { state: "Turned off", tip: "Turned off on Connections, so box sends it no new runs." };
 
+// What a host with room adds when a run waits for another host before it may go there (#886).
+function waitFor(id, room) {
+  const n = room ? queueWait(id) : 0;
+  return n ? { state: ", after a " + n + " min wait", tip: " Its queue wait is " + n + " min: a run that can wait gives another host up to that long before it starts here." } : { state: "", tip: "" };
+}
+
 const SIZES = ["large", "medium", "small", "mini"];
 
 // What an agent would find on a PC now, in a few words: the largest box that still fits, or why
@@ -112,9 +118,10 @@ function pcState(m) {
   const fits = SIZES.filter((s) => r[s] > 0 && r[s] < Infinity);
   if ((fits.length || r.small > 0) && roomHeld(m)) return { state: HELD.text, tip: HELD.tip };
   const all = fits.length ? "Any one of these could start now" + (fits.some((s) => r[s] > (m.room?.[s] ?? 0)) ? ", some in place of idle boxes: " : ": ") + fits.map((s) => r[s] + " " + s).join(", ") + "." : r.small > 0 ? "The project has no caps, so any size fits." : "No box of any size fits now, so new runs wait.";
+  const wait = waitFor(m.controllerId || m.id, fits.length || r.small > 0);
   return {
-    state: (fits.length ? "Room for " + r[fits[0]] + " " + fits[0] : r.small > 0 ? "Room for any size" : "No room") + (r.gpu > 0 ? ", GPU free" : ""),
-    tip: all + (noTray(m) ? " No tray runs on this host, so its mode stays " + modeLabel(m.mode) + "." : ""),
+    state: (fits.length ? "Room for " + r[fits[0]] + " " + fits[0] : r.small > 0 ? "Room for any size" : "No room") + (r.gpu > 0 ? ", GPU free" : "") + wait.state,
+    tip: all + wait.tip + (noTray(m) ? " No tray runs on this host, so its mode stays " + modeLabel(m.mode) + "." : ""),
   };
 }
 
@@ -145,10 +152,11 @@ function cloudHead(c) {
   const n = cloudRunning(c);
   const st = cloudStatus(c);
   const free = Math.max(0, max - n);
+  const wait = waitFor(cloudID(c), free || !max);
   const state = isOff(cloudID(c))
     ? OFF
     : ["ready", "busy", "warn"].includes(st.key)
-      ? { state: (free || !max ? "Room for " + (max ? plural(free, "job") : "jobs") : "No room") + (st.key === "warn" ? ", near its cap" : ""), cls: st.key === "warn" ? "warn" : "", tip: st.why }
+      ? { state: (free || !max ? "Room for " + (max ? plural(free, "job") : "jobs") : "No room") + (st.key === "warn" ? ", near its cap" : "") + wait.state, cls: st.key === "warn" ? "warn" : "", tip: st.why + wait.tip }
       : { state: st.label, cls: st.key === "capped" ? "bad" : "", tip: st.why };
   const text = n + " of " + plural(max, "job");
   return laneHead({

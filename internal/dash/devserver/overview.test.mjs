@@ -130,6 +130,7 @@ test("a host's page and Overview give the same room", async (t) => {
 test("a cloud host counts a job that started after its runner was last asked, and none it had stopped counting", async (t) => {
   const at = (running, minutes) => (st) => {
     const j = st.jobs.find((j) => j.machine === "cloud/modal" && j.state === "running");
+    delete st.cloudSpend; // without a controller's count
     Object.assign(st.cloud[0], { running, maxConcurrent: 1, reportedAt: new Date(Date.parse(j.startedAt) + minutes * 60e3).toISOString() });
   };
   const since = await overview(t, at(0, -5));
@@ -137,6 +138,32 @@ test("a cloud host counts a job that started after its runner was last asked, an
   assert.match(await since.page.locator('[data-key="host-cloud-modal"]').innerText(), /Busy/, "the sidebar agrees");
   const before = await overview(t, at(0, 5));
   assert.match(await text(lane(before.page, "modal")), /^modal Room for 1 job 0 of 1 job /);
+});
+
+test("a cloud host goes by the controller's count for every laptop, and a job from the minute since", async (t) => {
+  const counts = (running, ago) => (st) => {
+    st.jobs.find((j) => j.machine === "cloud/modal" && j.state === "running").startedAt = new Date(Date.parse(st.now) - ago * 1000).toISOString();
+    st.cloudSpend[st.cloud[0].id || "modal"] = { ...st.cloudSpend.modal, running, maxConcurrent: 4 };
+  };
+  const says = async (running, ago) => text(lane((await overview(t, counts(running, ago))).page, "modal"));
+  assert.match(await says(3, 600), /^modal Room for 1 job 3 of 4 jobs /, "other laptops' jobs too");
+  assert.match(await says(0, 10), /^modal Room for 3 jobs 1 of 4 jobs /, "one it hasn't counted yet");
+  assert.match(await says(1, 10), /^modal Room for 3 jobs 1 of 4 jobs /, "one it has counted already");
+  assert.match(await says(0, 600), /^modal Room for 4 jobs 0 of 4 jobs /, "one whose end nobody saw");
+});
+
+test("a host with a queue wait says so beside its room", async (t) => {
+  const { page } = await overview(t, (st) => {
+    const pc = st.machines.find((m) => m.id === "pc");
+    st.hostLimits = { [pc.controllerId || "pc"]: { queueWaitSec: 120 }, modal: { queueWaitSec: 300 }, "modal-spare": { queueWaitSec: 300 } };
+  });
+  assert.match(await lane(page, "Gaming PC").locator(".lane-state").innerText(), /^Room for .*, after a 2 min wait$/);
+  assert.equal(await lane(page, "modal").locator(".lane-state").innerText(), "Room for 3 jobs, after a 5 min wait");
+  const full = await overview(t, (st) => {
+    st.hostLimits = { modal: { queueWaitSec: 300 } };
+    st.cloudSpend.modal = { ...st.cloudSpend.modal, running: 4 };
+  });
+  assert.equal(await lane(full.page, "modal").locator(".lane-state").innerText(), "No room");
 });
 
 test("a progress bar shows where it is now", async (t) => {
