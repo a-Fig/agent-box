@@ -12,6 +12,9 @@ const HOUR = 3600 * SEC;
 // How long a reservation lasts unless box asks again, and how long after its computer last asked
 // a ticket still takes turns: one asleep misses its turn and keeps its place.
 export const TICKET_TTL_MS = 60 * SEC;
+// How old a ticket's saved time of asking may get before a check writes it again. box checks every
+// 15 seconds, so a ticket somebody asks about stays well inside TICKET_TTL_MS after a reload.
+const ASKED_SAVE_MS = 30 * SEC;
 export const MAX_TICKETS = 200;
 const MAX_TICKET_HOSTS = 16;
 const MAX_CHECK_JOBS = 100;
@@ -251,9 +254,11 @@ const rfc = (ms) => toRFC3339(new Date(ms));
 export class Queue {
   #sql;
   #tickets = null; // in the order they joined; the table's copy, loaded once
-  #since = 0; // when it was loaded
   #saved = new Map(); // each ticket's row as last written
-  #asked = new Map(); // when each ticket's computer last asked
+  // When each ticket's computer last asked. Cloudflare drops this object whenever it likes, so the
+  // ticket keeps the time too (t.asked), up to ASKED_SAVE_MS old: without it a ticket nobody asks
+  // about came back to life with each reload, and took the turns of runs that could go (#866).
+  #asked = new Map();
   #marks = new Map(); // hosts that refused a run: {at, until, why}
 
   constructor(sql) {
@@ -270,7 +275,6 @@ export class Queue {
       const rows = this.#sql.exec("SELECT job, doc FROM tickets ORDER BY rowid").toArray();
       this.#tickets = rows.map((r) => JSON.parse(r.doc));
       this.#saved = new Map(rows.map((r) => [r.job, r.doc]));
-      this.#since = now;
     }
     // Reservations that ran out, started runs nobody ended, and tickets a day old.
     this.#tickets = this.#tickets.filter((t) => {
@@ -279,7 +283,7 @@ export class Queue {
     });
   }
 
-  // Writes the rows that changed; a check that changed nothing writes none.
+  // Writes the rows that changed; a check that changed nothing writes none, but for t.asked.
   #save() {
     const keep = new Set();
     for (const t of this.#tickets) {
@@ -311,14 +315,17 @@ export class Queue {
       now,
       tickets: this.#tickets,
       marks: this.#marks,
-      // Since a restart nobody has had time to ask.
-      live: (t) => now - (this.#asked.get(t.job) ?? this.#since) <= TICKET_TTL_MS,
+      live: (t) => now - (this.#asked.get(t.job) ?? t.asked ?? t.at) <= TICKET_TTL_MS,
     });
   }
 
   // Gives the asked jobs their turns and says where each stands.
   #answer(now, fleet, jobs) {
-    for (const job of jobs) this.#asked.set(job, now);
+    for (const job of jobs) {
+      this.#asked.set(job, now);
+      const t = this.#ticket(job);
+      if (t && now - (t.asked ?? t.at) >= ASKED_SAVE_MS) t.asked = now;
+    }
     const plan = this.#plan(now, fleet);
     const out = jobs.map((job) => {
       const t = this.#ticket(job);
