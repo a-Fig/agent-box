@@ -40,6 +40,9 @@ const (
 // sends it on as the call's progress.
 const noticeHolding = "holding"
 
+// noticePulling is the notice of how far a box_pull is, which serveMCP shows as progress too.
+const noticePulling = "pulling"
+
 // holdsRuns says whether this session's client gives the agent a long call's
 // result by itself.
 func (a *App) holdsRuns() bool {

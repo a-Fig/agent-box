@@ -24,6 +24,10 @@ type Cmd struct {
 	Stderr io.Writer // when set, stderr streams here instead of into Result.Stderr
 	// Console lets the command talk to the person at this terminal (an installer, sudo).
 	Console bool
+	// Progress, when set, hears how far a recursive file pull is: the bytes copied, their total (0
+	// when unknown), and why a connection dropped when one did and is tried again. Only
+	// incusRunner calls it, from one goroutine at a time.
+	Progress func(got, total int64, dropped error)
 }
 
 // Result is what a finished command left behind.

@@ -424,23 +424,21 @@ func (a *App) cooled(ctx context.Context, box string) bool {
 	return err == nil && in != nil && in.Status == "Stopped" && in.Config[jobrun.ThrowawayStopKey] == jobrun.ThrowawayStopped
 }
 
-// pullTries is how many times a pull runs incus file pull. It copies over an SFTP session to
-// the box, which ends with "connection lost" when it drops partway: when the link drops, or
-// when the box is stopped or deleted under it (boxd stops a finished throwaway after a few
-// minutes, and the queue may delete it). On 2026-11-28 that hit pulls of 11-15 MB files three
-// times (#309); a new session usually gets through, and a stopped box can still be read.
+// pullTries is how many times a pull runs the incus command's file pull, for a remote box can't
+// reach over HTTPS itself (incusRunner.host). That copies over an SFTP session, which ends with
+// "connection lost" when it drops partway, and starts over (#309). pullTree goes on by itself.
 const pullTries = 3
 
-// lostSession says whether err is incus file pull's SFTP session dropping.
+// lostSession says whether err is a pull whose connection dropped for good.
 func lostSession(err error) bool {
-	return err != nil && strings.Contains(err.Error(), "connection lost")
+	return err != nil && (strings.Contains(err.Error(), "connection lost") || strings.Contains(err.Error(), keptDropping))
 }
 
 // retryLost runs pull, which copies remote from box, again when its session drops.
 func (a *App) retryLost(ctx context.Context, box, remote string, pull func() error) error {
 	for try := 1; ; try++ {
 		err := pull()
-		if !lostSession(err) {
+		if err == nil || !strings.Contains(err.Error(), "connection lost") {
 			return err
 		}
 		if try == pullTries || ctx.Err() != nil {
@@ -462,8 +460,15 @@ func (a *App) transfer(ctx context.Context, box, remote, local string) (staging 
 		if staging, err = os.MkdirTemp(local, ".box-pull-"); err != nil {
 			return err
 		}
-		if _, err = a.incusOK(ctx, "file", "pull", "-r", a.target(box)+remote, staging); err == nil {
+		res, err := a.incus(ctx, Cmd{Args: []string{"file", "pull", "-r", a.target(box) + remote, staging}, Progress: a.pullProgress(path.Base(remote))})
+		if err == nil && res.Code == 0 {
+			if s := strings.TrimSpace(res.Stderr); s != "" {
+				a.warn(s)
+			}
 			return nil
+		}
+		if err == nil {
+			err = fmt.Errorf("incus file: %s", strings.TrimSpace(res.Stderr))
 		}
 		if rerr := os.RemoveAll(staging); rerr != nil {
 			a.warn(fmt.Sprintf("box: warning: couldn't remove %s: %v", staging, rerr))
@@ -471,6 +476,46 @@ func (a *App) transfer(ctx context.Context, box, remote, local string) (staging 
 		return err
 	})
 	return staging, err
+}
+
+// pullBeat is how often a pull says how far it is.
+const pullBeat = 10 * time.Second
+
+// pullProgress says how far the pull of name is every pullBeat, and when its connection drops: on
+// stderr, or as the progress of an MCP call.
+func (a *App) pullProgress(name string) func(got, total int64, dropped error) {
+	began := time.Now()
+	told, toldDrop := began, time.Time{}
+	return func(got, total int64, dropped error) {
+		now := time.Now()
+		switch {
+		case dropped != nil && now.Sub(toldDrop) >= time.Second: // a folder's connections drop together
+			toldDrop = now
+		case dropped != nil || now.Sub(told) < pullBeat:
+			return
+		}
+		told = now
+		msg := pullText(name, got, total, now.Sub(began))
+		if dropped != nil {
+			msg += fmt.Sprintf("; the connection dropped (%v), going on from there", dropped)
+		}
+		fmt.Fprintln(a.Err, "box: "+msg)
+		a.notify(jobNotice{Event: noticePulling, Message: msg})
+	}
+}
+
+// pullText is how far a pull of name is after took: "pulling app.zip: 4.2 of 12.0 MB, 480 KB/s, 16s left".
+func pullText(name string, got, total int64, took time.Duration) string {
+	speed := float64(got) / max(took.Seconds(), 1)
+	of := ""
+	if total > 0 {
+		of = fmt.Sprintf(" of %.1f", float64(total)/1e6)
+	}
+	text := fmt.Sprintf("pulling %s: %.1f%s MB, %.0f KB/s", name, float64(got)/1e6, of, speed/1e3)
+	if total > got && speed > 0 {
+		text += fmt.Sprintf(", %v left", time.Duration(float64(total-got)/speed*float64(time.Second)).Round(time.Second))
+	}
+	return text
 }
 
 // Pull copies a file or directory from a box into the local directory
