@@ -19,7 +19,7 @@ description: Run heavy test suites and builds from your worktree on a disposable
 5. **Logs & files:** `go test`/vitest show failures first (`file:line`). `box_pull` fetches output 24h; >64 MiB compressed isn't saved (pull immediately or `keep`). `keep` paths last 48h; cloud returns only those.
 6. **Parallel & ports:** Repo-box runs take turns; `new: true` runs parallel. `box_expose` publishes one port over owner-only HTTPS (bind `0.0.0.0`).
 
-**Start later:** user wants work to wait until the PC has room? In your shell, `box later "<task, with all you'll need>"` (`--under 50 --for 5m --max 12h` only if given), then end your turn; a message starts you.
+**Start later:** User wants to wait until the PC has room? Run `box later "<task>"` in your shell (`--under 50 --for 10m --max 12h` only if asked; `-` reads stdin), then end your turn; a message starts you.
 
 **Defaults:** Root; `user: true` runs `ubuntu` for permission tests. No secrets in `env`. No tailnet.
 
