@@ -872,6 +872,11 @@ func TestJobEndedBeatsTheBoxGoing(t *testing.T) {
 	if st := w.State(); len(st.Jobs) != 1 || st.Jobs[0].State != dash.JobRunning {
 		t.Fatalf("the throwaway's job isn't seen: %+v", st.Jobs)
 	}
+	// It ends, and box reports it before the next poll.
+	f.set(func() {
+		j := &f.jobs["tmp-1a2b"][0]
+		j.state, j.exit, j.times = "done", "0", "0,1200,30000"
+	})
 	srv := httptest.NewServer((&Server{W: w}).Handler())
 	defer srv.Close()
 	body := `{"box":"tmp-1a2b","id":"20261124-180100-ab12","exit":0,"endedAt":"2026-11-24T18:02:30Z","tail":"x\nPASS\n"}`
@@ -886,6 +891,9 @@ func TestJobEndedBeatsTheBoxGoing(t *testing.T) {
 	st := w.State()
 	if len(st.Jobs) != 1 || st.Jobs[0].Result() != dash.ResultPass || st.Jobs[0].Tail != "x\nPASS\n" {
 		t.Fatalf("after the box went: %+v", st.Jobs)
+	}
+	if p := st.Jobs[0].Phases; p == nil || p.CommandMs == nil || *p.CommandMs != 30000 {
+		t.Errorf("phases = %+v, want the command's 30s", p)
 	}
 }
 
