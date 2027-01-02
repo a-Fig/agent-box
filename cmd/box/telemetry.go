@@ -425,6 +425,7 @@ func classifyToolError(msg, state string, isErr bool) string {
 		strings.Contains(low, "looks like a secret") || strings.Contains(low, "token, secret"):
 		return "secret_env"
 	case strings.Contains(low, "bad arguments") || strings.Contains(low, "is required") ||
+		strings.Contains(low, "are required") ||
 		strings.Contains(low, "characters:") || strings.Contains(low, "must be") ||
 		strings.Contains(low, "give port or off") || strings.Contains(low, "give note too") ||
 		strings.Contains(low, "takes a duration") || strings.Contains(low, "unknown size") ||

@@ -284,6 +284,7 @@ func TestClassifyToolErrorAndPhases(t *testing.T) {
 	}{
 		{"env API_TOKEN looks like a secret; boxes are shared", "", true, "secret_env"},
 		{"reason is required: give reason one or two sentences", "", true, "validation"},
+		{"dir and command are required", "", true, "validation"},
 		{"refused: pc is in My PC mode; nothing started", stateRefused, false, "mypc"},
 		{"the GPU boxes are in use (job foo)", stateRefused, false, "gpu_busy"},
 		{"no room for a large box", stateRefused, false, "capacity"},
