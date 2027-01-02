@@ -119,8 +119,12 @@ func (a *App) Hook(stdin io.Reader, out io.Writer) {
 	for _, job := range jobs {
 		a.claimBy(job, ".notified", "hook")
 	}
-	for _, d := range delivered {
-		a.recordEndDelivery(d.rec, d.end, "hook", 0, 0, len(delivered)-1, len(d.folded))
+	for i, d := range delivered {
+		batched := 0
+		if i == 0 {
+			batched = len(delivered) - 1
+		}
+		a.recordEndDelivery(d.rec, d.end, "hook", 0, 0, batched, len(d.folded))
 		a.recordSupersededDeliveries(d.folded)
 	}
 }

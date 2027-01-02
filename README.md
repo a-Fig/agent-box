@@ -124,7 +124,7 @@ offload runs.
 | `box cancel <id>` | Stops a running job or removes a queued job. |
 | `box later "<task>"` | Wakes this agent's T3 Code thread on a task once the PC has room, one agent at a time ([details](docs/box.md#starting-when-the-pc-has-room)). |
 | `box pull <id> <path> <dir>` | Copies files out of a job's checkout. |
-| `box stats [--days 7] [--json]` | Summarizes this machine's local telemetry (sync/setup phases, MCP tool errors & waste signals, delivery latency). |
+| `box stats [--days 7] [--repo name] [--json]` | Summarizes this machine's local telemetry (sync/setup phases, MCP tool errors & waste signals, delivery latency). |
 | `box setup`, `box setup send` | Shows whether this machine's agents can use your hosts and whether it runs jobs itself, and turns either on or off; `send` turns the first on. |
 | `box setup modal`, `daytona`, `cloudflare` | Adds a metered cloud overflow ($25/mo default cap) or the free Cloudflare fleet manager, after showing costs (`--dry-run` previews). |
 | `box ui`, `box app` | Opens the dashboard in your browser or in a standalone window on Windows. |

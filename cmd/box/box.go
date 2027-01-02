@@ -1400,17 +1400,21 @@ func (a *App) finishRunTrace(trace *runTrace, o RunOpts, r JobResult, err error)
 	} else {
 		s.TotalSetupMs = max(int64(0), time.Since(trace.began).Milliseconds())
 	}
-	if s.Outcome == "" {
-		switch {
-		case err != nil:
-			s.Outcome = "error"
-		case r.State == stateQueued:
-			s.Outcome = "queued"
-		case r.State == stateRefused || (r.State == statePaused && r.Job == ""):
-			s.Outcome = "refused"
-		default:
-			s.Outcome = "started"
+	switch {
+	case err != nil:
+		s.Outcome = "error"
+	case r.State == stateQueued:
+		s.Outcome = "queued"
+		s.FailPhase = ""
+		if r.Why != "" {
+			s.Why = r.Why
 		}
+	case r.State == stateRefused || (r.State == statePaused && r.Job == ""):
+		s.Outcome = "refused"
+	default:
+		s.Outcome = "started"
+		s.FailPhase = ""
+		s.Why = ""
 	}
 	job := r.Job
 	if job == "" {

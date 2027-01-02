@@ -255,7 +255,6 @@ func (a *App) routeRun(ctx context.Context, o RunOpts, sz mode.Size, targets []f
 		}
 		if pick.Action == pickRefuse {
 			if o.trace != nil {
-				o.trace.setup.Outcome = "refused"
 				o.trace.setup.FailPhase = "route"
 				o.trace.setup.Why = pick.Why
 			}

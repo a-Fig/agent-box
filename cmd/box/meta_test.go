@@ -204,14 +204,10 @@ func TestRunWritesMeta(t *testing.T) {
 		t.Errorf("setup = %+v", m.Setup)
 	}
 	m.Setup = nil
-	if m.AttemptID == "" || m.AttemptID != r.attemptID {
-		t.Errorf("attemptId = %q, want %q", m.AttemptID, r.attemptID)
-	}
 	host, _ := os.Hostname()
 	want := jobMeta{V: 1, Reason: testReason, Command: "go test ./...", Repo: "https://github.com/owner/repo.git",
 		Branch: "feat/x", Commit: head, Source: r.Source, Size: "medium", StartedAt: "2026-11-23T12:00:00Z",
-		AttemptID: r.attemptID,
-		Agent:     agentInfo{Client: "cli", Session: "thread-1", Host: host, Worktree: m.Agent.Worktree, Display: "My_Repo"}}
+		Agent: agentInfo{Client: "cli", Session: "thread-1", Host: host, Worktree: m.Agent.Worktree, Display: "My_Repo"}}
 	if got, _ := json.Marshal(m); string(got) != string(must(json.Marshal(want))) {
 		t.Errorf("meta =\n%s\nwant\n%s", got, must(json.Marshal(want)))
 	}

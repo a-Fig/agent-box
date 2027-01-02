@@ -67,17 +67,143 @@ func TestTelemetryRecordReadPruneAndOptOut(t *testing.T) {
 		t.Fatalf("secret was not masked: %q", evs[0].Tool.ErrKind)
 	}
 
-	// Opt-out via BOX_TELEMETRY=0 skips writes.
+	// Opt-out via BOX_TELEMETRY=0 skips writes and attempt ID generation.
 	a.Getenv = func(k string) string {
 		if k == "BOX_TELEMETRY" {
 			return "0"
 		}
 		return ""
 	}
+	if id := a.newAttemptID(); id != "" {
+		t.Fatalf("newAttemptID with BOX_TELEMETRY=0 = %q, want empty", id)
+	}
 	a.recordTelemetry(telemetryEvent{Type: evTool, Tool: &toolTelemetry{Name: "box_status"}})
 	evs, _ = readTelemetry(tdir, now.Add(-24*time.Hour), now.Add(time.Hour))
 	if len(evs) != 1 {
 		t.Fatalf("opt-out wrote event: got %d, want 1", len(evs))
+	}
+}
+
+func TestTelemetrySanitizesUnvalidatedMCPInputsAndDedupsDelivery(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	stateDir := filepath.Join(t.TempDir(), "jobs")
+	a := &App{
+		Remote:   "pc",
+		Project:  "agents",
+		StateDir: stateDir,
+		Now:      func() time.Time { return now },
+		Client:   clientInfo{Name: "claude-code"},
+		Thread:   "t-sec",
+		Getenv:   func(string) string { return "" },
+		Out:      &bytes.Buffer{},
+		Err:      &bytes.Buffer{},
+	}
+
+	// Unknown tool name and raw local path in size/id must never reach JSONL verbatim.
+	unknownTool, _ := json.Marshal(map[string]any{
+		"name":      `C:\Users\alice\secret-tool`,
+		"arguments": map[string]any{},
+	})
+	callTool(context.Background(), a, unknownTool, func(jobNotice) {})
+
+	badSize, _ := json.Marshal(map[string]any{
+		"name":      "box_run",
+		"arguments": map[string]any{"dir": "/repo", "command": "true", "reason": "short", "size": "/home/alice/private"},
+	})
+	callTool(context.Background(), a, badSize, func(jobNotice) {})
+
+	badCancel, _ := json.Marshal(map[string]any{
+		"name":      "box_cancel",
+		"arguments": map[string]any{"id": "../../etc/passwd"},
+	})
+	callTool(context.Background(), a, badCancel, func(jobNotice) {})
+
+	// Delivery deduplication: two deliveries for the same job (including via a moved ticket ID) record only once.
+	ticket := "repo.20270115-120000-1111"
+	realJob := "repo.20270115-120010-2222"
+	if err := os.MkdirAll(stateDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_ = writeJSON(a.statePath(ticket, ".json"), jobRecord{Job: ticket, Moved: realJob, AttemptID: "att-1"})
+	a.recordDelivery("att-1", realJob, now.Add(-2*time.Second), deliveryTelemetry{Method: "inline", State: stateDone, ExitCode: telemetryIntPtr(0)})
+	a.recordDelivery("att-1", realJob, now.Add(-2*time.Second), deliveryTelemetry{Method: "box_job", State: stateDone, ExitCode: telemetryIntPtr(0)})
+	a.recordDelivery("att-1", ticket, now.Add(-2*time.Second), deliveryTelemetry{Method: "push", State: stateDone, ExitCode: telemetryIntPtr(0)})
+
+	// Fleet retry trace: earlier provisional refusal is cleared when final result succeeds.
+	trace := newRunTrace("att-retry", now)
+	trace.setup.FailPhase = "route"
+	trace.setup.Why = refusedMyPC
+	trace.setup.Fallbacks = 1
+	a.finishRunTrace(trace, RunOpts{Cmd: []string{"go test ./..."}}, JobResult{Job: realJob, State: stateDone, Code: 0}, nil)
+
+	evs, err := readTelemetry(a.telemetryDir(), now.Add(-time.Hour), now.Add(time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var toolEvs, delivEvs, setupEvs []telemetryEvent
+	for _, ev := range evs {
+		switch ev.Type {
+		case evTool:
+			toolEvs = append(toolEvs, ev)
+		case evDelivery:
+			delivEvs = append(delivEvs, ev)
+		case evRunSetup:
+			setupEvs = append(setupEvs, ev)
+		}
+	}
+	if len(toolEvs) != 3 {
+		t.Fatalf("got %d tool events, want 3", len(toolEvs))
+	}
+	if toolEvs[0].Tool.Name != "unknown" {
+		t.Errorf("unknown tool logged as %q, want unknown", toolEvs[0].Tool.Name)
+	}
+	if toolEvs[1].Tool.Size != "invalid" {
+		t.Errorf("invalid size logged as %q, want invalid", toolEvs[1].Tool.Size)
+	}
+	if toolEvs[2].Job != "" {
+		t.Errorf("invalid cancel job logged as %q, want empty", toolEvs[2].Job)
+	}
+	if len(delivEvs) != 1 || delivEvs[0].Delivery.Method != "inline" || delivEvs[0].Job != realJob {
+		t.Fatalf("got %d delivery events %+v, want 1 inline for %s", len(delivEvs), delivEvs, realJob)
+	}
+	if len(setupEvs) != 1 || setupEvs[0].Setup.Outcome != "started" || setupEvs[0].Setup.FailPhase != "" || setupEvs[0].Setup.Why != "" || setupEvs[0].Setup.Fallbacks != 1 {
+		t.Fatalf("retry setup event = %+v, want started with fallbacks=1 and cleared failPhase/why", setupEvs)
+	}
+}
+
+func TestStatsQueuedStartAndHookBatchingCountsOnce(t *testing.T) {
+	now := time.Date(2027, 1, 15, 18, 0, 0, 0, time.UTC)
+	events := []telemetryEvent{
+		{
+			At: now.Add(-10 * time.Minute), Type: evRunSetup, AttemptID: "a-q", Job: "alpha.20270115-175000-0001",
+			Setup: &setupTelemetry{Repo: "alpha", BoxMode: "queued", SnapshotMs: 500, BundleBytes: 10 << 20, Outcome: "queued", Why: "full"},
+		},
+		{
+			At: now.Add(-9 * time.Minute), Type: evRunSetup, AttemptID: "a-q", Job: "alpha.20270115-175100-0002",
+			Setup: &setupTelemetry{Repo: "alpha", Host: "pc", HostKind: "incus", BoxMode: "new", QueuedStart: true, IncCheckMs: 100, UploadMs: 300, BundleBytes: 10 << 20, SentBytes: 1 << 20, IncHit: true, Outcome: "started"},
+		},
+		{
+			At: now.Add(-8 * time.Minute), Type: evDelivery, Job: "alpha.20270115-175100-0002",
+			Delivery: &deliveryTelemetry{Method: "push", State: stateDone, Batched: 2},
+		},
+		{
+			At: now.Add(-8 * time.Minute), Type: evDelivery, Job: "alpha.20270115-175100-0003",
+			Delivery: &deliveryTelemetry{Method: "push", State: stateDone, Batched: 0},
+		},
+		{
+			At: now.Add(-8 * time.Minute), Type: evDelivery, Job: "alpha.20270115-175100-0004",
+			Delivery: &deliveryTelemetry{Method: "push", State: stateDone, Batched: 0},
+		},
+	}
+	st := buildStats(events, 7, "", now.Add(-time.Hour), now)
+	if st.Runs.Total != 1 || st.Runs.Queued != 1 || st.Runs.Started != 0 {
+		t.Fatalf("queuedStart double-counted runs: %+v", st.Runs)
+	}
+	if st.Runs.BundleBytes != 10<<20 || st.Runs.SentBytes != 1<<20 || st.Runs.SavedBytes != 9<<20 || st.Runs.IncHits != 1 {
+		t.Fatalf("unexpected bundle accounting: %+v", st.Runs)
+	}
+	if st.Delivery.BatchedTotal != 2 {
+		t.Fatalf("BatchedTotal = %d, want 2", st.Delivery.BatchedTotal)
 	}
 }
 

@@ -241,33 +241,33 @@ func buildStats(events []telemetryEvent, days int, repoFilter string, since, unt
 				continue
 			}
 			s := ev.Setup
-			st.Runs.Total++
-			switch s.Outcome {
-			case "started":
-				st.Runs.Started++
-			case "queued":
-				st.Runs.Queued++
-			case "refused":
-				st.Runs.Refused++
-			default:
-				st.Runs.Errors++
+			if !s.QueuedStart {
+				st.Runs.Total++
+				switch s.Outcome {
+				case "started":
+					st.Runs.Started++
+				case "queued":
+					st.Runs.Queued++
+				case "refused":
+					st.Runs.Refused++
+				default:
+					st.Runs.Errors++
+				}
 			}
 			st.Runs.Fallbacks += s.Fallbacks
-			if s.BundleBytes >= jobrun.HistoryMin || s.IncHit {
-				st.Runs.IncEligible++
-				if s.IncHit {
-					st.Runs.IncHits++
+			if s.SentBytes > 0 {
+				if s.BundleBytes >= jobrun.HistoryMin || s.IncHit {
+					st.Runs.IncEligible++
+					if s.IncHit {
+						st.Runs.IncHits++
+					}
 				}
-			}
-			if s.BundleBytes > 0 {
-				st.Runs.BundleBytes += s.BundleBytes
-				sent := s.SentBytes
-				if sent <= 0 {
-					sent = s.BundleBytes
-				}
-				st.Runs.SentBytes += sent
-				if s.BundleBytes > sent {
-					st.Runs.SavedBytes += s.BundleBytes - sent
+				if s.BundleBytes > 0 {
+					st.Runs.BundleBytes += s.BundleBytes
+					st.Runs.SentBytes += s.SentBytes
+					if s.BundleBytes > s.SentBytes {
+						st.Runs.SavedBytes += s.BundleBytes - s.SentBytes
+					}
 				}
 			}
 			if s.RouteMs > 0 {
@@ -328,13 +328,15 @@ func buildStats(events []telemetryEvent, days int, repoFilter string, since, unt
 					r = &repoAcc{repoRunStats: repoRunStats{Repo: s.Repo}}
 					repos[s.Repo] = r
 				}
-				r.Runs++
+				if !s.QueuedStart {
+					r.Runs++
+				}
 				if s.IncHit {
 					r.IncHits++
 				}
-				if s.BundleBytes > 0 {
+				if s.SentBytes > 0 && s.BundleBytes > 0 {
 					r.bundles = append(r.bundles, s.BundleBytes)
-					r.sents = append(r.sents, cmp.Or(s.SentBytes, s.BundleBytes))
+					r.sents = append(r.sents, s.SentBytes)
 				}
 				if s.SnapshotMs > 0 {
 					r.snaps = append(r.snaps, s.SnapshotMs)

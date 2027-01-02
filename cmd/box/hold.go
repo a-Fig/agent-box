@@ -102,10 +102,16 @@ func (a *App) awaitEnd(ctx context.Context, job string) (end jobEnd, ok bool) {
 			// .result, when there is one, has more of the output.
 			if full, ok := a.recordedEnd(job); ok && !end.Lost && !end.Dropped {
 				full.Paused = end.Paused
+				if full.EndedAt == nil {
+					full.EndedAt = end.EndedAt
+				}
+				if full.AttemptID == "" {
+					full.AttemptID = end.AttemptID
+				}
 				return full, true
 			}
 			if !ended {
-				end = jobEnd{Code: exitDetached, Tail: "box: cancelled\n"}
+				end = jobEnd{Code: exitDetached, Tail: "box: cancelled\n", Completion: completionCancelled}
 			}
 			return end, true
 		}

@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"cmp"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -90,7 +91,8 @@ type setupTelemetry struct {
 	SentBytes    int64  `json:"sentBytes,omitempty"`
 	IncHit       bool   `json:"incHit,omitempty"`
 	Fallbacks    int    `json:"fallbacks,omitempty"`
-	Outcome      string `json:"outcome"` // started, queued, refused, error
+	QueuedStart  bool   `json:"queuedStart,omitempty"` // true for the eventual host start of a fleet-queued ticket
+	Outcome      string `json:"outcome"`               // started, queued, refused, error
 	FailPhase    string `json:"failPhase,omitempty"`
 	Why          string `json:"why,omitempty"`
 }
@@ -176,11 +178,37 @@ func (a *App) telemetryOff() bool {
 }
 
 func (a *App) newAttemptID() string {
+	if a.telemetryDir() == "" || a.telemetryOff() {
+		return ""
+	}
 	now := time.Now
 	if a.Now != nil {
 		now = a.Now
 	}
 	return now().UTC().Format("20060102-150405") + "-" + randHex()
+}
+
+// canonicalToolName returns name when it is a registered MCP tool, else "unknown",
+// so unvalidated client input is never persisted verbatim.
+func canonicalToolName(name string) string {
+	for _, t := range tools {
+		if t.Name == name {
+			return name
+		}
+	}
+	return "unknown"
+}
+
+// canonicalSize returns the normalized box size name, "" if empty, or "invalid"
+// when the caller passed an unrecognized size.
+func canonicalSize(raw string) string {
+	if raw == "" {
+		return ""
+	}
+	if sz, err := lookupSize(raw); err == nil {
+		return sz.Name
+	}
+	return "invalid"
 }
 
 // recordTelemetry appends one best-effort event to today's telemetry JSONL
@@ -238,14 +266,20 @@ func scrubTelemetry(ev *telemetryEvent) {
 		return s
 	}
 	ev.AttemptID = clean(ev.AttemptID)
-	ev.Job = clean(ev.Job)
+	if ev.Job != "" {
+		if id, err := parseJobID(ev.Job); err == nil {
+			ev.Job = id.ID
+		} else {
+			ev.Job = ""
+		}
+	}
 	ev.Client = clean(ev.Client)
 	ev.Session = clean(ev.Session)
 	if ev.Tool != nil {
-		ev.Tool.Name = clean(ev.Tool.Name)
+		ev.Tool.Name = canonicalToolName(ev.Tool.Name)
 		ev.Tool.ErrKind = clean(ev.Tool.ErrKind)
 		ev.Tool.State = clean(ev.Tool.State)
-		ev.Tool.Size = clean(ev.Tool.Size)
+		ev.Tool.Size = canonicalSize(ev.Tool.Size)
 		ev.Tool.JobMode = clean(ev.Tool.JobMode)
 		ev.Tool.Digest = clean(ev.Tool.Digest)
 	}
@@ -274,14 +308,18 @@ func (a *App) maybePruneTelemetry(dir string, now time.Time) {
 	if fi, err := os.Stat(stamp); err == nil && now.Sub(fi.ModTime()) < telemetryPruneInterval {
 		return
 	}
-	_ = writeFile(stamp, []byte(now.UTC().Format(time.RFC3339)+"\n"))
-	_ = os.Chtimes(stamp, now, now)
-	pruneTelemetryDir(dir, now, telemetryKeep)
+	// Only advance the stamp once every expired file was removed, so a file
+	// held open by a concurrent `box stats` reader on Windows is retried.
+	if pruneTelemetryDir(dir, now, telemetryKeep) {
+		_ = writeFile(stamp, []byte(now.UTC().Format(time.RFC3339)+"\n"))
+		_ = os.Chtimes(stamp, now, now)
+	}
 }
 
-func pruneTelemetryDir(dir string, now time.Time, keep time.Duration) {
+func pruneTelemetryDir(dir string, now time.Time, keep time.Duration) bool {
 	cut := now.UTC().Add(-keep).Truncate(24 * time.Hour)
 	files, _ := filepath.Glob(filepath.Join(dir, "events-*.jsonl"))
+	allOK := true
 	for _, f := range files {
 		base := filepath.Base(f)
 		dayStr := strings.TrimSuffix(strings.TrimPrefix(base, "events-"), ".jsonl")
@@ -290,9 +328,24 @@ func pruneTelemetryDir(dir string, now time.Time, keep time.Duration) {
 			continue
 		}
 		if day.Before(cut) {
-			_ = os.Remove(f)
+			if err := os.Remove(f); err != nil && !os.IsNotExist(err) {
+				allOK = false
+			}
 		}
 	}
+	delivFiles, _ := filepath.Glob(filepath.Join(dir, "delivered", "*.deliv"))
+	for _, f := range delivFiles {
+		fi, err := os.Stat(f)
+		if err != nil {
+			continue
+		}
+		if fi.ModTime().Before(cut) {
+			if err := os.Remove(f); err != nil && !os.IsNotExist(err) {
+				allOK = false
+			}
+		}
+	}
+	return allOK
 }
 
 // readTelemetry reads telemetry events in [since, until] from dir, skipping
@@ -458,9 +511,61 @@ func parseElapsedMs(s string) (int64, error) {
 	return d.Milliseconds(), nil
 }
 
-// recordDelivery logs a deliveryTelemetry event for job, computing
+func (a *App) deliveryMarkerPath(job string) string {
+	dir := a.telemetryDir()
+	if dir == "" || job == "" {
+		return ""
+	}
+	return filepath.Join(dir, "delivered", job+".deliv")
+}
+
+func (a *App) deliveryRecorded(job string) bool {
+	p := a.deliveryMarkerPath(job)
+	if p == "" {
+		return false
+	}
+	_, err := os.Stat(p)
+	return err == nil
+}
+
+// claimDelivery atomically claims the first delivery telemetry event for job
+// (after resolving any fleet ticket move) under <telemetry>/delivered/.
+// Returns false if telemetry is off or another path already recorded delivery.
+func (a *App) claimDelivery(job, method string) (resolved string, ok bool) {
+	dir := a.telemetryDir()
+	if dir == "" || a.telemetryOff() || job == "" {
+		return job, false
+	}
+	if next := a.movedTo(job); next != "" {
+		job = next
+	}
+	if _, err := parseJobID(job); err != nil {
+		return "", false
+	}
+	delivDir := filepath.Join(dir, "delivered")
+	if err := os.MkdirAll(delivDir, 0o700); err != nil {
+		return job, false
+	}
+	tmp, err := os.CreateTemp(delivDir, ".claim-*")
+	if err != nil {
+		return job, false
+	}
+	defer os.Remove(tmp.Name())
+	_, werr := tmp.WriteString(method)
+	if err := errors.Join(werr, tmp.Close()); err != nil {
+		return job, false
+	}
+	err = os.Link(tmp.Name(), filepath.Join(delivDir, job+".deliv"))
+	return job, err == nil
+}
+
+// recordDelivery logs a deliveryTelemetry event once per job, computing
 // endedToDeliveredMs from endedAt when non-zero.
 func (a *App) recordDelivery(attemptID, job string, endedAt time.Time, d deliveryTelemetry) {
+	resolved, ok := a.claimDelivery(job, d.Method)
+	if !ok {
+		return
+	}
 	now := time.Now
 	if a.Now != nil {
 		now = a.Now
@@ -473,7 +578,7 @@ func (a *App) recordDelivery(attemptID, job string, endedAt time.Time, d deliver
 		At:        at,
 		Type:      evDelivery,
 		AttemptID: attemptID,
-		Job:       job,
+		Job:       resolved,
 		Delivery:  &d,
 	})
 }

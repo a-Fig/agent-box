@@ -572,7 +572,7 @@ func (a *App) startWatch(info jobMeta, job string, host *fleetHost, gpu, throwaw
 	if err == nil && id.hostTag == "" {
 		host = &fleetHost{Remote: a.Remote, Project: a.Project, DashboardURL: a.dashboardURL}
 	}
-	rec := jobRecord{Job: job, Host: host, Source: info.Source, Thread: a.thread(), T3BaseDir: baseDir, Session: a.getenv("CLAUDE_CODE_SESSION_ID"), Reason: info.Reason, Command: info.Command, Worktree: info.Agent.Worktree, GPU: gpu, New: throwaway, Queued: queued, Env: info.envKey, AttemptID: info.AttemptID}
+	rec := jobRecord{Job: job, Host: host, Source: info.Source, Thread: a.thread(), T3BaseDir: baseDir, Session: a.getenv("CLAUDE_CODE_SESSION_ID"), Reason: info.Reason, Command: info.Command, Worktree: info.Agent.Worktree, GPU: gpu, New: throwaway, Queued: queued, Env: info.envKey, AttemptID: info.attemptID}
 	if err == nil && (id.hostTag != "" || rec.Host != nil) {
 		_, err = rec.watchHost(id)
 	}
@@ -1157,12 +1157,8 @@ func (a *App) Watch(ctx context.Context, job string) error {
 		if end.AttemptID == "" {
 			end.AttemptID = rec.AttemptID
 		}
-		if end.EndedAt == nil {
-			endedAt := end.endedAt
-			if endedAt.IsZero() {
-				endedAt = a.Now().UTC()
-			}
-			t := endedAt.UTC()
+		if end.EndedAt == nil && !end.endedAt.IsZero() {
+			t := end.endedAt.UTC()
 			end.EndedAt = &t
 		}
 		end.Host = target.jobHostName
@@ -1261,6 +1257,10 @@ func (a *App) followCloud(ctx context.Context, rec jobRecord, id jobID) (end job
 			if tail == "" {
 				tail = lastTail
 			}
+			var endedAt time.Time
+			if j.EndedAt != nil && !j.EndedAt.IsZero() {
+				endedAt = j.EndedAt.UTC()
+			}
 			return jobEnd{
 				Code:       j.exitCode(),
 				Took:       j.took(id.Bare, a.Now()),
@@ -1269,6 +1269,7 @@ func (a *App) followCloud(ctx context.Context, rec jobRecord, id jobID) (end job
 				Completion: completionExited,
 				Source:     rec.Source,
 				Cost:       ch.makeCost(j, month),
+				endedAt:    endedAt,
 			}, true
 		case "lost":
 			month := ch.reportEnd(ctx, id, j)
@@ -1276,13 +1277,18 @@ func (a *App) followCloud(ctx context.Context, rec jobRecord, id jobID) (end job
 			if tail == "" {
 				tail = lastTail
 			}
+			var endedAt time.Time
+			if j.EndedAt != nil && !j.EndedAt.IsZero() {
+				endedAt = j.EndedAt.UTC()
+			}
 			return jobEnd{
-				Code:   exitPaused,
-				Lost:   true,
-				Took:   j.took(id.Bare, a.Now()),
-				Tail:   tail,
-				Source: rec.Source,
-				Cost:   ch.makeCost(j, month),
+				Code:    exitPaused,
+				Lost:    true,
+				Took:    j.took(id.Bare, a.Now()),
+				Tail:    tail,
+				Source:  rec.Source,
+				Cost:    ch.makeCost(j, month),
+				endedAt: endedAt,
 			}, true
 		}
 		if time.Since(startedCall) < 50*time.Millisecond {
@@ -1536,7 +1542,7 @@ func (a *App) deliverAttempt(ctx context.Context, rec jobRecord, end jobEnd, pri
 	for _, o := range others {
 		a.markNotified(o.job, "watcher")
 		a.markFolded(o.job, o.folded)
-		a.recordEndDelivery(o.rec, o.end, "push", 0, 0, len(others), len(o.folded))
+		a.recordEndDelivery(o.rec, o.end, "push", 0, 0, 0, len(o.folded))
 		a.recordSupersededDeliveries(o.folded)
 	}
 	return busyPolls, nil

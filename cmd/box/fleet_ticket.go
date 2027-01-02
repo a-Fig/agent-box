@@ -70,12 +70,13 @@ type ticketRun struct {
 // queuePlan is <job>.plan. The snapshot stays in the worktree's repo as a commit that no ref
 // names; git keeps such commits for two weeks.
 type queuePlan struct {
-	Opts   RunOpts              `json:"opts"`
-	Repo   repo                 `json:"repo"`
-	Info   jobMeta              `json:"info"`
-	Commit string               `json:"commit"`
-	Base   string               `json:"base,omitempty"`
-	Source *dash.SourceRevision `json:"source,omitempty"`
+	Opts      RunOpts              `json:"opts"`
+	Repo      repo                 `json:"repo"`
+	Info      jobMeta              `json:"info"`
+	Commit    string               `json:"commit"`
+	Base      string               `json:"base,omitempty"`
+	Source    *dash.SourceRevision `json:"source,omitempty"`
+	AttemptID string               `json:"attemptId,omitempty"`
 }
 
 // startingJob is <job>.starting.
@@ -316,7 +317,18 @@ func (a *App) waitInLine(ctx context.Context, o RunOpts, sz mode.Size, targets [
 		return r, nil
 	}
 	if err := a.snapshotRun(ctx, prepared); err != nil {
+		if o.trace != nil {
+			o.trace.setup.FailPhase = "snapshot"
+		}
 		return JobResult{Code: 1}, err
+	}
+	if o.trace != nil {
+		o.trace.setup.SnapshotMs = prepared.snap.took.Milliseconds()
+		o.trace.setup.BoxMode = "queued"
+		o.trace.setup.Why = ans.Why
+		if st, err := os.Stat(prepared.snap.bundle); err == nil {
+			o.trace.setup.BundleBytes = st.Size()
+		}
 	}
 	if len(targets) == 1 {
 		if r, sent, err := a.waitOnHost(ctx, o, sz, targets[0], prepared); sent {
@@ -324,7 +336,7 @@ func (a *App) waitInLine(ctx context.Context, o RunOpts, sz mode.Size, targets [
 		}
 	}
 	r.Source = prepared.snap.source
-	plan := queuePlan{Opts: o, Repo: prepared.repo, Info: prepared.info, Commit: prepared.snap.commit, Base: prepared.snap.base, Source: prepared.snap.source}
+	plan := queuePlan{Opts: o, Repo: prepared.repo, Info: prepared.info, Commit: prepared.snap.commit, Base: prepared.snap.base, Source: prepared.snap.source, AttemptID: o.attemptID}
 	err := os.MkdirAll(a.StateDir, 0o755)
 	if err == nil {
 		err = writeJSON(a.statePath(job, ".plan"), plan)
@@ -334,6 +346,9 @@ func (a *App) waitInLine(ctx context.Context, o RunOpts, sz mode.Size, targets [
 	}
 	if err != nil {
 		return JobResult{Code: 1}, fmt.Errorf("keeping the run while it waits: %w", err)
+	}
+	if o.trace != nil {
+		o.trace.markSetupDone(time.Now())
 	}
 	where := "in the fleet's queue"
 	if ans.Position > 0 {
@@ -633,11 +648,35 @@ func (a *App) startTurn(ctx context.Context, rec jobRecord, id jobID, ans contro
 	defer os.RemoveAll(filepath.Dir(run.snap.bundle))
 
 	o.Queue, o.Wait = true, time.Second
+	attemptID := plan.AttemptID
+	if attemptID == "" {
+		attemptID = rec.AttemptID
+	}
+	var trace *runTrace
+	if attemptID != "" {
+		trace = newRunTrace(attemptID, time.Now())
+		trace.setup.QueuedStart = true
+		trace.setup.Repo = plan.Repo.Name
+		trace.setup.Size, trace.setup.GPU = sz.Name, sz.GPU
+		trace.setup.Kind = dash.Classify(displayCommand(o.Cmd), sz.GPU)
+		o.attemptID = attemptID
+		o.trace = trace
+	}
 	r, err := home.runTicket(ctx, o, sz, targets, &run, ans)
 	switch {
 	case run.ticket.started != "":
 		st := startingJob{Job: run.ticket.started, Host: r.fleetHost, New: r.throwaway}
 		readJSON(home.statePath(rec.Job, ".starting"), &st) // the same, whatever the run came to
+		if trace != nil {
+			trace.job = st.Job
+			startedRes := r
+			startedRes.Job = st.Job
+			if st.Host != nil {
+				startedRes.fleetHost = st.Host
+				startedRes.Host = st.Host.Name
+			}
+			home.finishRunTrace(trace, o, startedRes, nil)
+		}
 		if err := home.recordStart(rec.Job, st, r.Source); err != nil {
 			return fmt.Errorf("it started as job %s, and following it failed: %w", st.Job, err)
 		}

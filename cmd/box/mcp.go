@@ -643,16 +643,18 @@ func callTool(ctx context.Context, base *App, params json.RawMessage, notify fun
 		}
 		return res
 	case "box_cancel":
-		jobID = args.ID
-		if rec, err := a.readWatchRecord(args.ID); err == nil {
-			attemptID = rec.AttemptID
+		if id, perr := parseJobID(args.ID); perr == nil {
+			jobID = id.ID
+			if rec, err := a.readWatchRecord(id.ID); err == nil {
+				attemptID = rec.AttemptID
+			}
 		}
 		removed, cancelled, c, err := a.CancelAny(ctx, args.ID)
 		if err != nil {
 			return textResult(err.Error(), true)
 		}
-		if removed || cancelled {
-			a.recordDelivery(attemptID, args.ID, time.Time{}, deliveryTelemetry{
+		if (removed || cancelled) && jobID != "" {
+			a.recordDelivery(attemptID, jobID, time.Time{}, deliveryTelemetry{
 				Method:   "cancelled",
 				State:    "cancelled",
 				ExitCode: telemetryIntPtr(exitDetached),
@@ -708,7 +710,7 @@ func callTool(ctx context.Context, base *App, params json.RawMessage, notify fun
 		queue := push && (args.Queue == nil || *args.Queue) && a.canPush()
 		attemptID = a.newAttemptID()
 		r, err := a.Run(ctx, RunOpts{Dir: args.Dir, Cmd: []string{args.Command}, New: args.New, Fresh: args.Fresh, Size: args.Size, Wait: wait, Env: args.Env, Timeout: timeout, Reason: reason, Queue: queue, Wake: args.Queue == nil || *args.Queue, User: args.User, Host: args.Host, Keep: args.Keep, KeepFor: keepFor, attemptID: attemptID})
-		info := jobMeta{Reason: reason, Command: displayCommand([]string{args.Command}), Agent: agentInfo{Worktree: filepath.FromSlash(args.Dir)}, Source: r.Source, AttemptID: attemptID, envKey: envKey(args.Env)}
+		info := jobMeta{Reason: reason, Command: displayCommand([]string{args.Command}), Agent: agentInfo{Worktree: filepath.FromSlash(args.Dir)}, Source: r.Source, envKey: envKey(args.Env), attemptID: attemptID}
 		startWatch := func(throwaway, queued bool) bool {
 			return a.startWatch(info, r.Job, r.fleetHost, isGPUSize(args.Size), throwaway, queued)
 		}
@@ -760,15 +762,17 @@ func callTool(ctx context.Context, base *App, params json.RawMessage, notify fun
 				}
 				a.markNotified(r.Job, "box_run")
 				a.markFolded(r.Job, folded)
-				rec := jobRecord{Job: r.Job, Host: r.fleetHost, AttemptID: attemptID}
-				if saved, rerr := a.readWatchRecord(r.Job); rerr == nil {
-					rec = saved
-					if rec.AttemptID == "" {
-						rec.AttemptID = attemptID
+				if end.Completion != completionCancelled {
+					rec := jobRecord{Job: r.Job, Host: r.fleetHost, AttemptID: attemptID}
+					if saved, rerr := a.readWatchRecord(r.Job); rerr == nil {
+						rec = saved
+						if rec.AttemptID == "" {
+							rec.AttemptID = attemptID
+						}
 					}
+					a.recordEndDelivery(rec, end, "held", 0, 0, 0, len(folded))
+					a.recordSupersededDeliveries(folded)
 				}
-				a.recordEndDelivery(rec, end, "held", 0, 0, 0, len(folded))
-				a.recordSupersededDeliveries(folded)
 				return result(r, err, end.Tail)
 			}
 		} else if holding && r.State == stateDetached {
@@ -842,17 +846,19 @@ func callTool(ctx context.Context, base *App, params json.RawMessage, notify fun
 			res["structuredContent"] = map[string]any{"jobs": append([]JobInfo{}, jobs...), "warnings": append([]string{}, warnings...)}
 			return res
 		}
-		jobID = args.ID
 		a.awaitStart(ctx, args.ID)
 		lookup, err := a.lookupJob(args.ID)
 		if err != nil {
 			return textResult(err.Error(), true)
 		}
 		effectiveID := lookup.id.ID
+		jobID = effectiveID
 		if rec, rerr := a.readWatchRecord(effectiveID); rerr == nil && rec.AttemptID != "" {
 			attemptID = rec.AttemptID
-		} else if rec, rerr := a.readWatchRecord(args.ID); rerr == nil && rec.AttemptID != "" {
-			attemptID = rec.AttemptID
+		} else if id, perr := parseJobID(args.ID); perr == nil && id.ID != effectiveID {
+			if rec, rerr := a.readWatchRecord(id.ID); rerr == nil && rec.AttemptID != "" {
+				attemptID = rec.AttemptID
+			}
 		}
 		if args.Offset != nil || args.Limit != nil {
 			tmeta.JobMode = "page"
@@ -878,7 +884,8 @@ func callTool(ctx context.Context, base *App, params json.RawMessage, notify fun
 		}
 		tmeta.JobMode = "follow"
 		tmeta.WaitZero = args.Wait == "0" || args.Wait == "0s"
-		wasNotified := a.exists(effectiveID, ".notified") || (effectiveID != args.ID && a.exists(args.ID, ".notified"))
+		wasNotified := a.exists(effectiveID, ".notified") || a.deliveryRecorded(effectiveID) ||
+			(effectiveID != args.ID && (a.exists(args.ID, ".notified") || a.deliveryRecorded(args.ID)))
 		activeWatch := !wasNotified && !a.exists(effectiveID, ".ended") &&
 			(a.leaseHeld(effectiveID, ".watch") || a.attached(effectiveID) ||
 				(effectiveID != args.ID && (a.leaseHeld(args.ID, ".watch") || a.attached(args.ID))))
