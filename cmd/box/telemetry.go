@@ -4,6 +4,8 @@ import (
 	"bufio"
 	"bytes"
 	"cmp"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"os"
@@ -267,8 +269,8 @@ func scrubTelemetry(ev *telemetryEvent) {
 	}
 	ev.AttemptID = clean(ev.AttemptID)
 	if ev.Job != "" {
-		if id, err := parseJobID(ev.Job); err == nil {
-			ev.Job = id.ID
+		if id, err := parseJobID(ev.Job); err == nil && len(id.ID) <= maxQualifiedJobIDLength {
+			ev.Job = clean(id.ID)
 		} else {
 			ev.Job = ""
 		}
@@ -511,52 +513,100 @@ func parseElapsedMs(s string) (int64, error) {
 	return d.Milliseconds(), nil
 }
 
-func (a *App) deliveryMarkerPath(job string) string {
-	dir := a.telemetryDir()
-	if dir == "" || job == "" {
-		return ""
+// canonicalDeliveryKey resolves moved tickets and normalizes bare vs qualified
+// job IDs on the same host to one stable key so delivery deduplication and
+// post-push reread detection agree regardless of which ID form a caller passed.
+func (a *App) canonicalDeliveryKey(job string) (resolved, key string, ok bool) {
+	if job == "" {
+		return "", "", false
 	}
-	return filepath.Join(dir, "delivered", job+".deliv")
+	if next := a.movedTo(job); next != "" {
+		job = next
+	}
+	id, err := parseJobID(job)
+	if err != nil || len(id.ID) > maxQualifiedJobIDLength {
+		return "", "", false
+	}
+	tag := id.hostTag
+	if tag == "" && (a.Remote != "" || a.Project != "") {
+		if t, err := jobHostTag(fleetHost{Remote: a.Remote, Project: a.Project}); err == nil {
+			tag = t
+		}
+	}
+	return id.ID, tag + "~" + id.Bare, true
 }
 
-func (a *App) deliveryRecorded(job string) bool {
-	p := a.deliveryMarkerPath(job)
-	if p == "" {
+func (a *App) deliveryMarkerPath(job string) (resolved, path string, ok bool) {
+	dir := a.telemetryDir()
+	if dir == "" {
+		return "", "", false
+	}
+	resolved, key, ok := a.canonicalDeliveryKey(job)
+	if !ok {
+		return "", "", false
+	}
+	sum := sha256.Sum256([]byte(key))
+	return resolved, filepath.Join(dir, "delivered", hex.EncodeToString(sum[:16])+".deliv"), true
+}
+
+// deliveryMethod returns the recorded delivery method for job ("inline",
+// "held", "push", "hook", "box_job", "cancelled", "superseded"), or "" if none.
+func (a *App) deliveryMethod(job string) string {
+	_, p, ok := a.deliveryMarkerPath(job)
+	if !ok {
+		return ""
+	}
+	b, err := os.ReadFile(p)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(b))
+}
+
+// wasPushedOrHeld reports whether job was already delivered asynchronously via
+// push, hook, or held box_run (as opposed to an inline return or manual read).
+func (a *App) wasPushedOrHeld(job string) bool {
+	switch a.deliveryMethod(job) {
+	case "push", "hook", "held":
+		return true
+	case "inline", "box_job", "cancelled", "superseded":
 		return false
 	}
-	_, err := os.Stat(p)
-	return err == nil
+	switch a.notifiedBy(job) {
+	case "watcher", "hook", "box_run":
+		return true
+	}
+	return false
 }
 
 // claimDelivery atomically claims the first delivery telemetry event for job
-// (after resolving any fleet ticket move) under <telemetry>/delivered/.
-// Returns false if telemetry is off or another path already recorded delivery.
+// (after resolving any fleet ticket move and normalizing bare/qualified IDs)
+// under <telemetry>/delivered/. Returns false if telemetry is off or another
+// path already recorded delivery.
 func (a *App) claimDelivery(job, method string) (resolved string, ok bool) {
 	dir := a.telemetryDir()
 	if dir == "" || a.telemetryOff() || job == "" {
 		return job, false
 	}
-	if next := a.movedTo(job); next != "" {
-		job = next
-	}
-	if _, err := parseJobID(job); err != nil {
+	resolved, markerPath, ok := a.deliveryMarkerPath(job)
+	if !ok {
 		return "", false
 	}
-	delivDir := filepath.Join(dir, "delivered")
+	delivDir := filepath.Dir(markerPath)
 	if err := os.MkdirAll(delivDir, 0o700); err != nil {
-		return job, false
+		return resolved, false
 	}
 	tmp, err := os.CreateTemp(delivDir, ".claim-*")
 	if err != nil {
-		return job, false
+		return resolved, false
 	}
 	defer os.Remove(tmp.Name())
 	_, werr := tmp.WriteString(method)
 	if err := errors.Join(werr, tmp.Close()); err != nil {
-		return job, false
+		return resolved, false
 	}
-	err = os.Link(tmp.Name(), filepath.Join(delivDir, job+".deliv"))
-	return job, err == nil
+	err = os.Link(tmp.Name(), markerPath)
+	return resolved, err == nil
 }
 
 // recordDelivery logs a deliveryTelemetry event once per job, computing

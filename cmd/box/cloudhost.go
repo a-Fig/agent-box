@@ -778,6 +778,12 @@ func (c *cloudHost) follow(ctx context.Context, pubID jobID, wait time.Duration,
 
 			month := c.reportEnd(ctx, pubID, j)
 			r.State, r.Code, r.Digest, r.Cost = stateDone, j.exitCode(), cloudDigest(j.Report), c.makeCost(j, month)
+			var endedAt *time.Time
+			if j.EndedAt != nil && !j.EndedAt.IsZero() {
+				t := j.EndedAt.UTC()
+				endedAt = &t
+				r.ended = t
+			}
 			completion := completionExited
 			if j.State == "cancelled" && c.app.exists(pubID.ID, ".notified") {
 				completion = completionCancelled
@@ -791,6 +797,7 @@ func (c *cloudHost) follow(ctx context.Context, pubID jobID, wait time.Duration,
 				Completion: completion,
 				Source:     source,
 				Cost:       r.Cost,
+				EndedAt:    endedAt,
 				Locator:    &fleetHost{Name: c.host.Name, Kind: c.host.Kind, Endpoint: c.host.Endpoint, Mode: c.host.Mode},
 			})
 			return r, nil

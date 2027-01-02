@@ -118,16 +118,31 @@ func TestTelemetrySanitizesUnvalidatedMCPInputsAndDedupsDelivery(t *testing.T) {
 	})
 	callTool(context.Background(), a, badCancel, func(jobNotice) {})
 
-	// Delivery deduplication: two deliveries for the same job (including via a moved ticket ID) record only once.
+	// Delivery deduplication: two deliveries for the same job (including via a moved ticket ID
+	// and bare vs qualified ID on the default host) record only once.
 	ticket := "repo.20270115-120000-1111"
 	realJob := "repo.20270115-120010-2222"
+	qualReal, err := qualifyJobID(fleetHost{Remote: "pc", Project: "agents"}, realJob)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := os.MkdirAll(stateDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	_ = writeJSON(a.statePath(ticket, ".json"), jobRecord{Job: ticket, Moved: realJob, AttemptID: "att-1"})
-	a.recordDelivery("att-1", realJob, now.Add(-2*time.Second), deliveryTelemetry{Method: "inline", State: stateDone, ExitCode: telemetryIntPtr(0)})
+	a.recordDelivery("att-1", qualReal.ID, now.Add(-2*time.Second), deliveryTelemetry{Method: "inline", State: stateDone, ExitCode: telemetryIntPtr(0)})
 	a.recordDelivery("att-1", realJob, now.Add(-2*time.Second), deliveryTelemetry{Method: "box_job", State: stateDone, ExitCode: telemetryIntPtr(0)})
 	a.recordDelivery("att-1", ticket, now.Add(-2*time.Second), deliveryTelemetry{Method: "push", State: stateDone, ExitCode: telemetryIntPtr(0)})
+
+	// An inline delivery does NOT count as a post-push reread, while a push delivery does.
+	if a.wasPushedOrHeld(realJob) || a.wasPushedOrHeld(qualReal.ID) {
+		t.Errorf("inline delivery counted as post-push reread")
+	}
+	pushedJob := "repo.20270115-120020-3333"
+	a.recordDelivery("att-2", pushedJob, now.Add(-2*time.Second), deliveryTelemetry{Method: "push", State: stateDone, ExitCode: telemetryIntPtr(0)})
+	if !a.wasPushedOrHeld(pushedJob) {
+		t.Errorf("push delivery did not count as post-push reread")
+	}
 
 	// Fleet retry trace: earlier provisional refusal is cleared when final result succeeds.
 	trace := newRunTrace("att-retry", now)
@@ -163,8 +178,8 @@ func TestTelemetrySanitizesUnvalidatedMCPInputsAndDedupsDelivery(t *testing.T) {
 	if toolEvs[2].Job != "" {
 		t.Errorf("invalid cancel job logged as %q, want empty", toolEvs[2].Job)
 	}
-	if len(delivEvs) != 1 || delivEvs[0].Delivery.Method != "inline" || delivEvs[0].Job != realJob {
-		t.Fatalf("got %d delivery events %+v, want 1 inline for %s", len(delivEvs), delivEvs, realJob)
+	if len(delivEvs) != 2 || delivEvs[0].Delivery.Method != "inline" || delivEvs[0].Job != qualReal.ID || delivEvs[1].Delivery.Method != "push" {
+		t.Fatalf("got %d delivery events %+v, want [inline %s, push %s]", len(delivEvs), delivEvs, qualReal.ID, pushedJob)
 	}
 	if len(setupEvs) != 1 || setupEvs[0].Setup.Outcome != "started" || setupEvs[0].Setup.FailPhase != "" || setupEvs[0].Setup.Why != "" || setupEvs[0].Setup.Fallbacks != 1 {
 		t.Fatalf("retry setup event = %+v, want started with fallbacks=1 and cleared failPhase/why", setupEvs)

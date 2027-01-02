@@ -2603,8 +2603,9 @@ func (a *App) attach(ctx context.Context, id jobID, wait time.Duration, source *
 		if reported {
 			r.Used = a.jobUsed(ctx, id.Bare) // boxd adds the job's use up as it takes the report
 		}
+		endedUTC := ended.UTC()
 		end := jobEnd{Host: a.jobHostName, Code: code, Took: max(0, int64(ended.Sub(jobStart(id.Bare))/time.Second)), Tail: keepTail(kept.lastLines(1 << 20)), Digest: r.Digest, Timing: r.Timing, Used: r.Used, Completion: completion, Source: r.Source,
-			Locator: &fleetHost{Remote: a.Remote, Project: a.Project}}
+			EndedAt: &endedUTC, Locator: &fleetHost{Remote: a.Remote, Project: a.Project}}
 		a.recordEnd(job, end)
 		return r, nil
 	}
