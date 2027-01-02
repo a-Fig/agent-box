@@ -86,6 +86,8 @@ type jobMeta struct {
 	User bool `json:"user,omitempty"`
 	// KeepSec is how long the job's kept files last (#855); boxd reads it. 0 when it keeps none.
 	KeepSec int64 `json:"keepSec,omitempty"`
+	// AttemptID links this run across client telemetry, queue, watcher, and delivery (#916).
+	AttemptID string `json:"attemptId,omitempty"`
 	// envKey tells runs with different env apart, for superseding (#516).
 	envKey string
 }
@@ -148,7 +150,8 @@ func (a *App) agent(worktree string) agentInfo {
 func (a *App) runInfo(ctx context.Context, rp repo, o RunOpts, sz mode.Size) jobMeta {
 	branch, _ := git(ctx, a.R, rp.Top, nil, "symbolic-ref", "-q", "--short", "HEAD")
 	return jobMeta{V: 1, Reason: o.Reason, Command: displayCommand(o.Cmd), Repo: rp.Origin,
-		Branch: branch, Agent: a.agent(rp.Top), Size: sz.Name, GPU: sz.GPU, User: o.User, KeepSec: int64(o.KeepFor / time.Second)}
+		Branch: branch, Agent: a.agent(rp.Top), Size: sz.Name, GPU: sz.GPU, User: o.User, KeepSec: int64(o.KeepFor / time.Second),
+		AttemptID: o.attemptID}
 }
 
 func (m *jobMeta) setSource(source *dash.SourceRevision) {

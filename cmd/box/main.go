@@ -55,6 +55,9 @@ const usage = `usage:
                                             copy a file or directory from a job or box into local-dir
   box tell "<anything>"                     annoying, confusing, broken or missing? Tell box's devs, one line is plenty
                                             (box tell --off turns this off here, --on turns it back on)
+  box stats [--days 7] [--repo name] [--json]
+                                            summarize local telemetry on this machine (sync/setup phases, MCP tool errors
+                                            and waste signals, result delivery latency)
   box cloud pause|resume|stop [--host name]
                                             pause or resume a cloud runner, or pause and cancel all its jobs
   box setup                                 let this machine's coding agents use your other computers, step
@@ -155,7 +158,7 @@ Multiple hosts & cloud:
 
 Settings:
   BOX_REMOTE (pc, or first Incus host in hosts.json if none uses pc),
-  BOX_PROJECT (agents), BOX_IMAGE (agent-base).
+  BOX_PROJECT (agents), BOX_IMAGE (agent-base), BOX_TELEMETRY (0 disables local flight-recorder logs).
 `
 
 // advancedUsage is box help advanced: the owner's commands, which do what the dashboard's
@@ -286,6 +289,8 @@ func run(ctx context.Context, a *App, args []string, stdin io.Reader) int {
 	switch args[0] {
 	case "tell":
 		return runTell(ctx, a, args[1:])
+	case "stats":
+		return runStats(a, args[1:])
 	case "tell-send": // started by box tell, on its own (tell.go)
 		a.sendNotes(ctx)
 		return 0

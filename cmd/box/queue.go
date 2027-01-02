@@ -145,10 +145,24 @@ func (a *App) enqueue(ctx context.Context, q queueRun) (r JobResult, msg string,
 		ref = a.Now().UTC().Format("20060102-150405") + "-" + a.Rand()
 		s, err := snapshot(ctx, a.R, q.rp.Top, ref)
 		if err != nil {
+			if q.o.trace != nil {
+				q.o.trace.setup.FailPhase = "snapshot"
+			}
 			return r, "can't snapshot the worktree for the queue: " + err.Error(), queueInvalid
 		}
 		defer os.RemoveAll(filepath.Dir(s.bundle))
 		snap = s
+	}
+	if q.o.trace != nil {
+		q.o.trace.setup.Repo = q.rp.Name
+		if a.jobHostName != "" {
+			q.o.trace.setup.Host = a.jobHostName
+		} else {
+			q.o.trace.setup.Host = a.Remote
+		}
+		q.o.trace.setup.HostKind = "incus"
+		q.o.trace.setup.BoxMode = "queued"
+		q.o.trace.setup.SnapshotMs = snap.took.Milliseconds()
 	}
 	q.info.setSource(snap.source)
 	meta, err := json.Marshal(q.info)
@@ -172,7 +186,13 @@ func (a *App) enqueue(ctx context.Context, q queueRun) (r JobResult, msg string,
 		req.Size = q.sz.Name
 	}
 	req.HistoryKey, req.Ticket = q.rp.OriginKey, q.ticket
-	f, err := os.Open(a.queueBundle(ctx, q, snap))
+	incStart := time.Now()
+	bundle := a.queueBundle(ctx, q, snap)
+	if q.o.trace != nil {
+		q.o.trace.setup.IncCheckMs = time.Since(incStart).Milliseconds()
+		q.o.trace.setBundle(snap.bundle, bundle)
+	}
+	f, err := os.Open(bundle)
 	if err != nil {
 		return r, err.Error(), queueInvalid
 	}
@@ -200,13 +220,23 @@ func (a *App) enqueue(ctx context.Context, q queueRun) (r JobResult, msg string,
 		}()
 		pw.CloseWithError(err)
 	}()
+	uploadStart := time.Now()
 	code, b, err := a.boxdDo(ctx, http.MethodPost, "/api/queue", mw.FormDataContentType(), pr)
 	pr.Close()
+	if q.o.trace != nil {
+		q.o.trace.setup.UploadMs = time.Since(uploadStart).Milliseconds()
+	}
 	switch {
 	case err != nil:
+		if q.o.trace != nil {
+			q.o.trace.setup.FailPhase = "queue"
+		}
 		return r, "can't reach boxd to queue the run: " + firstLine(err.Error()), queueUnconfirmed
 	case code != http.StatusCreated:
 		msg := boxdError(code, b)
+		if q.o.trace != nil {
+			q.o.trace.setup.FailPhase = "queue"
+		}
 		return r, "boxd didn't queue the run: " + msg, classifyQueueRejection(code, msg)
 	}
 	var rep dash.QueueReply
@@ -236,6 +266,10 @@ func (a *App) enqueue(ctx context.Context, q queueRun) (r JobResult, msg string,
 	fmt.Fprintf(a.Err, "box: queued job %s%s, %s (%s); it starts %s when it can%s\n", pubID.ID, onHost(hostName), place(rep.Position), waitText(rep.Why), on, stays)
 	detail := a.capacityHint(ctx, q.sz, q.o.Box, q.limits)
 	a.printCapacity(detail)
+	if q.o.trace != nil {
+		q.o.trace.setup.Why = rep.Why
+		q.o.trace.markSetupDone(time.Now())
+	}
 	return JobResult{Job: pubID.ID, Box: box, Host: hostName, State: stateQueued, Code: exitPaused, Position: rep.Position, Why: rep.Why, Capacity: detail, Source: snap.source, throwaway: q.new, fleetHost: q.host}, "", 0
 }
 

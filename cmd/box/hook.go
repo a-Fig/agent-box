@@ -64,7 +64,13 @@ func (a *App) Hook(stdin io.Reader, out io.Writer) {
 	for _, e := range ents {
 		have[e.Name()] = true
 	}
+	type hookDelivered struct {
+		rec    jobRecord
+		end    jobEnd
+		folded []string
+	}
 	var msgs, jobs []string
+	var delivered []hookDelivered
 	baseDir := a.t3BaseDir()
 	for _, e := range ents {
 		job, ok := strings.CutSuffix(e.Name(), ".ended")
@@ -90,6 +96,7 @@ func (a *App) Hook(stdin io.Reader, out io.Writer) {
 		}
 		msg, folded := a.pushMessage(rec, end)
 		msgs, jobs = append(msgs, msg), append(append(jobs, job), folded...)
+		delivered = append(delivered, hookDelivered{rec: rec, end: end, folded: folded})
 	}
 	// Claude Code drops a hook's output at its timeout (5s, set by join). A
 	// hook this slow says nothing, so it can't mark an end it may not deliver.
@@ -111,6 +118,10 @@ func (a *App) Hook(stdin io.Reader, out io.Writer) {
 	// once (parallel tool calls) may both tell it, which is fine.
 	for _, job := range jobs {
 		a.claimBy(job, ".notified", "hook")
+	}
+	for _, d := range delivered {
+		a.recordEndDelivery(d.rec, d.end, "hook", 0, 0, len(delivered)-1, len(d.folded))
+		a.recordSupersededDeliveries(d.folded)
 	}
 }
 

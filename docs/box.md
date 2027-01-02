@@ -252,6 +252,18 @@ Finished results, `box job`, and pushes include:
   for CPU N% of the time` when CPU pressure ≥25%, and `(shared with another job on the box)` when
   jobs overlapped.
 
+### Local telemetry and `box stats`
+
+`box` records a local JSONL flight recorder in `<cache>/agent-box/telemetry/events-YYYY-MM-DD.jsonl`
+(kept 30 days, secret-masked, never sent off this machine; set `BOX_TELEMETRY=0` to turn it off, #916).
+It captures per-run setup/sync phases and bundle sizes (splitting snapshot, incremental-history check,
+and upload), MCP tool durations, response sizes, and waste signals (validation errors, redundant
+`box_job` polls, post-push re-reads, log paging, `safetyNet` fires, client-cancelled holds), and
+result delivery latencies across inline, held, push, hook, and `box_job` paths.
+
+`box stats [--days 7] [--repo name] [--json]` summarizes those local events into a Performance,
+Agent Experience, and Result Delivery report.
+
 ## Browsers and the Android SDK
 
 Boxes include Chromium runtime libraries so headless Puppeteer (`--no-sandbox` as root) and
@@ -467,7 +479,8 @@ skill files, the hook, and the two auto-background env entries (edited skills ar
 
 ## Settings and several hosts
 
-`BOX_REMOTE`, `BOX_PROJECT`, and `BOX_IMAGE` override `pc`, `agents`, and `agent-base`. If
+`BOX_REMOTE`, `BOX_PROJECT`, and `BOX_IMAGE` override `pc`, `agents`, and `agent-base`. `BOX_TELEMETRY=0`
+disables the local telemetry flight recorder (`box stats`). If
 `hosts.json` lists Incus hosts and none uses remote `pc`, the first Incus host becomes the default
 (#582).
 

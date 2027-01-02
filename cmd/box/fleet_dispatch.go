@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"time"
 
 	"github.com/a-Fig/agent-box/internal/mode"
 )
@@ -139,7 +140,13 @@ func (a *App) runFleet(ctx context.Context, o RunOpts, sz mode.Size, targets []f
 	}
 	rp, err := openRepo(ctx, a.R, o.Dir)
 	if err != nil {
+		if o.trace != nil {
+			o.trace.setup.FailPhase = "repo"
+		}
 		return JobResult{Code: 1}, err
+	}
+	if o.trace != nil {
+		o.trace.setup.Repo = rp.Name
 	}
 	a.warnSubmodules(ctx, rp.Top)
 	prepared := fleetRun{repo: rp, info: a.runInfo(ctx, rp, o, sz), ref: a.Now().UTC().Format("20060102-150405") + "-" + a.Rand()}
@@ -227,7 +234,11 @@ func (a *App) routeRun(ctx context.Context, o RunOpts, sz mode.Size, targets []f
 	rp, info := prepared.repo, prepared.info
 	box := cmp.Or(o.Box, rp.Name)
 	pickReq := fleetPickRequest(o, sz, rp)
+	probeStart := time.Now()
 	candidates, rest := a.probeFleetTiers(ctx, nil, targets, pickReq, info.Repo, &prepared.cloudPaused)
+	if o.trace != nil {
+		o.trace.setup.RouteMs += time.Since(probeStart).Milliseconds()
+	}
 
 	refused := &fleetRefusal{}
 	redrained := map[string]bool{} // hosts that began an idle shutdown under this run
@@ -235,22 +246,41 @@ func (a *App) routeRun(ctx context.Context, o RunOpts, sz mode.Size, targets []f
 		a.holdCloudPause(candidates, &prepared.cloudPaused) // a host woken below can have a pause to report
 		pick := pickFleetHost(candidates, pickReq)
 		if needsLowerTierProbe(pick, candidates, rest) && ctx.Err() == nil {
+			t0 := time.Now()
 			candidates, rest = a.probeFleetTiers(ctx, candidates, rest, pickReq, info.Repo, &prepared.cloudPaused)
+			if o.trace != nil {
+				o.trace.setup.RouteMs += time.Since(t0).Milliseconds()
+			}
 			continue
 		}
 		if pick.Action == pickRefuse {
+			if o.trace != nil {
+				o.trace.setup.Outcome = "refused"
+				o.trace.setup.FailPhase = "route"
+				o.trace.setup.Why = pick.Why
+			}
 			refused.pick, refused.candidates = pick, candidates
 			return JobResult{}, refused, nil
 		}
 
 		// An asleep overflow host is woken, then probed and routed like any host (#439).
 		if c := findCandidate(candidates, pick.Host); pick.Action == pickStart && c.Asleep != nil {
+			w0 := time.Now()
 			*c = a.wakeCandidate(ctx, *c, pickReq, info.Repo)
+			if o.trace != nil {
+				o.trace.setup.WakeMs += time.Since(w0).Milliseconds()
+			}
 			continue
 		}
 
 		if err := a.snapshotRun(ctx, prepared); err != nil {
+			if o.trace != nil {
+				o.trace.setup.FailPhase = "snapshot"
+			}
 			return JobResult{Code: 1}, nil, err
+		}
+		if o.trace != nil {
+			o.trace.setup.SnapshotMs = prepared.snap.took.Milliseconds()
 		}
 		selected := pick.Host
 		candidate := findCandidate(candidates, selected)
@@ -293,6 +323,9 @@ func (a *App) routeRun(ctx context.Context, o RunOpts, sz mode.Size, targets []f
 			}
 			if len(away.queue.limits) > 0 {
 				refused.capacityHost, refused.limits = hostApp, away.queue.limits
+			}
+			if o.trace != nil {
+				o.trace.setup.Fallbacks++
 			}
 			candidate.startRefusal, candidate.broken = away, away.broken
 			continue
