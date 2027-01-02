@@ -484,6 +484,9 @@ func callTool(ctx context.Context, base *App, params json.RawMessage, notify fun
 	// Deferred first so it runs last (after safetyNet adds its prefix to res)
 	// and measures the final payload returned to the agent (#916).
 	defer func() {
+		if a.telemetryOff() {
+			return
+		}
 		tmeta.DurMs = time.Since(callBegan).Milliseconds()
 		tmeta.RespBytes = mcpResponseBytes(res)
 		tmeta.Warnings = len(warnings)
@@ -926,7 +929,7 @@ func callTool(ctx context.Context, base *App, params json.RawMessage, notify fun
 		}
 		if ctx.Err() == nil { // else nobody reads this result: the push still tells the end
 			a.markRead(lookup.id.ID, r, err, "box_job")
-			if err == nil && r.State == stateDone {
+			if err == nil && r.State == stateDone && !wasDelivered {
 				endedAt := r.ended
 				var savedEnd jobEnd
 				if readJSON(a.statePath(lookup.id.ID, ".ended"), &savedEnd) == nil && savedEnd.EndedAt != nil && endedAt.IsZero() {

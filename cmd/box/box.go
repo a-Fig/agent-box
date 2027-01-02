@@ -1401,7 +1401,8 @@ func (a *App) finishRunTrace(trace *runTrace, o RunOpts, r JobResult, err error)
 		s.TotalSetupMs = max(int64(0), time.Since(trace.began).Milliseconds())
 	}
 	switch {
-	case err != nil:
+	// An error after setup came from following the job, which still started.
+	case err != nil && trace.setupDone.IsZero():
 		s.Outcome = "error"
 	case r.State == stateQueued:
 		s.Outcome = "queued"

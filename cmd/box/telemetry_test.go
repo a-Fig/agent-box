@@ -745,3 +745,62 @@ func TestRefusedRunTelemetrySaysWhy(t *testing.T) {
 		t.Errorf("fail phase %q, why %q", s.FailPhase, s.Why)
 	}
 }
+
+// A push from before telemetry left only .notified: reading its job again is a
+// re-read, not a new delivery that took all the time since the push.
+func TestReadAfterOldPushIsNoDelivery(t *testing.T) {
+	const pushed, unread = "agent-box.20261123-110000-0001", "agent-box.20261123-110000-0002"
+	f := &fakePC{t: t, insts: []instance{{Name: "agent-box", Status: "Running"}}, log: "ok\n", exit: "0\n"}
+	a, _ := testApp(f)
+	a.StateDir = filepath.Join(t.TempDir(), "jobs")
+	a.Getenv = func(string) string { return "" }
+	if err := os.MkdirAll(a.StateDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	a.markNotified(pushed, "watcher")
+	for _, id := range []string{pushed, pushed, unread} {
+		if _, st := (pushEnv{a: a}).call(t, "box_job", map[string]any{"id": id}); st["state"] != stateDone {
+			t.Fatalf("box_job %s = %v", id, st)
+		}
+	}
+	evs, err := readTelemetry(a.telemetryDir(), a.Now().Add(-time.Hour), a.Now().Add(time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var delivered []string
+	rereads := 0
+	for _, ev := range evs {
+		if ev.Type == evDelivery {
+			delivered = append(delivered, ev.Job)
+		}
+		if ev.Type == evTool && ev.Tool.PostPushReread {
+			rereads++
+		}
+	}
+	if len(delivered) != 1 || !strings.Contains(delivered[0], unread) {
+		t.Errorf("deliveries = %v, want only %s", delivered, unread)
+	}
+	if rereads != 2 {
+		t.Errorf("%d re-reads, want 2", rereads)
+	}
+}
+
+// Losing the host while following a job doesn't make its start a failure.
+func TestFollowErrorStillCountsAsStarted(t *testing.T) {
+	a := &App{StateDir: filepath.Join(t.TempDir(), "jobs"), Getenv: func(string) string { return "" }}
+	began := time.Now()
+	for _, accepted := range []bool{true, false} {
+		trace := newRunTrace("a-1", began)
+		if accepted {
+			trace.markSetupDone(began.Add(time.Second))
+		}
+		a.finishRunTrace(trace, RunOpts{}, JobResult{}, errors.New("connection reset"))
+	}
+	evs, err := readTelemetry(a.telemetryDir(), began.Add(-time.Hour), began.Add(time.Hour))
+	if err != nil || len(evs) != 2 {
+		t.Fatalf("events = %+v, %v", evs, err)
+	}
+	if got := evs[0].Setup.Outcome + " " + evs[1].Setup.Outcome; got != "started error" {
+		t.Errorf("outcomes = %q, want \"started error\"", got)
+	}
+}
